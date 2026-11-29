@@ -150,6 +150,18 @@
       "requires": [
         "getopt"
       ]
+    },
+    {
+      "id": "missing-optstring-wording",
+      "kind": "contract",
+      "purpose": "G155: no optstring gives util-linux getopt's two lines on stderr, without a script name or line.",
+      "requires": [
+        "opt"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "r=0; opt 2>&1 || r=$?; echo $r; opt --version\n",
+      "stdout": "getopt: missing optstring argument\nTry 'getopt --help' for more information.\n2\ngetopt from bash-os 1.0\n"
     }
   ]
 }

@@ -1468,7 +1468,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 builtin_error("%s: mkdir parent: %s", name, strerror(errno)); rc = EXECUTION_FAILURE; break;
             }
             if(mkdir(name, mode & 0777) < 0 && errno != EEXIST){
-                builtin_error("%s: %s", name, strerror(errno)); rc = EXECUTION_FAILURE; break;
+                builtin_error(options->tar_mode ? "%s: Cannot mkdir: %s" : "%s: %s", name, strerror(errno));
+                rc = EXECUTION_FAILURE; break;
             }
             if(pax_delay_dir(&dirs, name, mtime, mode, h, &eff, options) < 0){
                 builtin_error("out of memory"); rc = EXECUTION_FAILURE;
@@ -1568,12 +1569,15 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         default: {
             mkpath_parents(name, 0755);
             if(unlink(name) < 0 && errno != ENOENT && errno != EISDIR){
-                builtin_error("%s: %s", name, strerror(errno)); rc = EXECUTION_FAILURE;
+                builtin_error(options->tar_mode ? "%s: Cannot open: %s" : "%s: %s", name, strerror(errno));
+                rc = EXECUTION_FAILURE;
                 skip_bytes(f, body_padded); break;
             }
             FILE *o = fopen(name, "wb");
             if(!o){
-                builtin_error("%s: %s", name, strerror(errno)); rc = EXECUTION_FAILURE;
+                /* GNU tar: "NAME: Cannot open: REASON" (G154). */
+                builtin_error(options->tar_mode ? "%s: Cannot open: %s" : "%s: %s", name, strerror(errno));
+                rc = EXECUTION_FAILURE;
                 skip_bytes(f, body_padded); break;
             }
             unsigned long left = sparse ? 0 : sz; unsigned char buf[4096]; int short_body = 0;
@@ -1635,6 +1639,9 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     }
     free(found);
     if(pax_unexpected_eof){ builtin_error("Error is not recoverable: exiting now"); rc = 1; }
+    else if(rc && options->tar_mode && options->extract)
+        /* A member tar could not extract: GNU's closing line, status 2. */
+        builtin_error("Exiting with failure status due to previous errors");
     pax_tar_words = pax_unexpected_eof = 0;
     if(ferror(f) || ferror(stdout)) rc = 1;
     return rc;

@@ -56,9 +56,9 @@ bu_read_uptime (double *up_secs, double *idle)
     return sscanf (buf, "%lf %lf", up_secs, idle) == 2 ? 0 : -1;
 }
 
-/* Exact boot time (epoch seconds) from /proc/stat's "btime" line — the same
-   integer GNU `uptime -s` uses. Avoids the +/-1s rounding of now-uptime, which
-   truncates the fractional /proc/uptime value and is read non-atomically.
+/* Boot time (epoch seconds) from /proc/stat's "btime" line, used only when
+   CLOCK_REALTIME is unavailable (procps-ng computes uptime -s as now less
+   /proc/uptime).
    Scans line-by-line so the long "intr" line never truncates the search. */
 static int
 bu_read_btime (time_t *out)
@@ -177,10 +177,14 @@ uptime_builtin (WORD_LIST *list)
     long mm = (u % 3600) / 60;
 
     if (since) {
-        /* Prefer the exact /proc/stat btime (GNU uptime -s); fall back to
-           now - uptime if /proc/stat lacks it. */
+        /* procps-ng 4.0.4 uptime -s: the real time, with its fraction, less
+           the /proc/uptime seconds, truncated (not /proc/stat btime, which
+           can differ by a second). */
+        struct timespec now;
         time_t boot;
-        if (bu_read_btime (&boot) < 0)
+        if (clock_gettime (CLOCK_REALTIME, &now) == 0)
+            boot = (time_t) ((double) now.tv_sec + now.tv_nsec * 1e-9 - up_secs);
+        else if (bu_read_btime (&boot) < 0)
             boot = time (NULL) - (time_t) up_secs;
         struct tm tm;
         localtime_r (&boot, &tm);

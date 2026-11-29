@@ -185,6 +185,18 @@
       "expected_status": 2,
       "stderr": "nonempty",
       "stdout": ""
+    },
+    {
+      "id": "help-exits-zero",
+      "kind": "contract",
+      "purpose": "G157: --help prints usage and exits 0.",
+      "requires": [
+        "uudecode"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "uudecode --help </dev/null | head -1\n",
+      "stdout": "Usage:  uudecode [-o FILE] [<file>...]\n"
     }
   ]
 }

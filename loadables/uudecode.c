@@ -276,6 +276,19 @@ uudecode_builtin (WORD_LIST *list)
 	}
       if (!strcmp (w, "--"))
 	{ list = list->next; break; }
+      if (!strcmp (w, "--help") || !strcmp (w, "-h"))
+	{
+	  /* sharutils-style usage, status 0 (G157). */
+	  fputs ("Usage:  uudecode [-o FILE] [<file>...]\n"
+		 "Decode an encoded file.\n\n"
+		 "  -o FILE                    direct output to FILE\n"
+		 "  -h, --help                 display usage information and exit\n"
+		 "  -v, --version              output version information and exit\n\n"
+		 "With no <file>, or when it is -, read standard input.\n", stdout);
+	  return EXECUTION_SUCCESS;
+	}
+      if (!strcmp (w, "--version") || !strcmp (w, "-v"))
+	{ puts ("uudecode (bash-os) 4.15.2"); return EXECUTION_SUCCESS; }
       builtin_error ("invalid option: %s", w);
       builtin_usage ();
       return EX_USAGE;

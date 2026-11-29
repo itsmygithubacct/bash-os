@@ -171,6 +171,32 @@ locale_keyword (const char *k, int show_cat, int show_key)
   return 0;
 }
 
+/* glibc locale's --help, --usage and --version text (G157). */
+static const char locale_help_text[] =
+  "Usage: locale [OPTION...] NAME\n"
+  "  or:  locale [OPTION...] [-a|-m]\n"
+  "Get locale-specific information.\n"
+  "\n"
+  " System information:\n"
+  "  -a, --all-locales          Write names of available locales\n"
+  "  -m, --charmaps             Write names of available charmaps\n"
+  "\n"
+  " Modify output format:\n"
+  "  -c, --category-name        Write names of selected categories\n"
+  "  -k, --keyword-name         Write names of selected keywords\n"
+  "  -v, --verbose              Print more information\n"
+  "\n"
+  "  -?, --help                 Give this help list\n"
+  "      --usage                Give a short usage message\n"
+  "  -V, --version              Print program version\n"
+  "\n"
+  "For bug reporting instructions, please see:\n"
+  "<http://www.debian.org/Bugs/>.\n";
+static const char locale_usage_text[] =
+  "Usage: locale [-ckv?V] [--category-name] [--keyword-name] [--verbose] [--help]\n"
+  "            [--usage] [--version] NAME\n"
+  "  or:  locale [OPTION...] [-a|-m]\n";
+
 static int
 locale_posix (WORD_LIST *list)
 {
@@ -184,6 +210,12 @@ locale_posix (WORD_LIST *list)
       else if (!strcmp (w, "-c") || !strcmp (w, "--category-name")) show_cat = 1;
       else if (!strcmp (w, "-k") || !strcmp (w, "--keyword-name")) show_key = 1;
       else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) ;
+      else if (!strcmp (w, "-?") || !strcmp (w, "--help"))
+        { fputs (locale_help_text, stdout); return EXECUTION_SUCCESS; }
+      else if (!strcmp (w, "--usage"))
+        { fputs (locale_usage_text, stdout); return EXECUTION_SUCCESS; }
+      else if (!strcmp (w, "-V") || !strcmp (w, "--version"))
+        { puts ("locale (bash-os) 2.41"); return EXECUTION_SUCCESS; }
       else if (w[0] == '-' && w[1] && w[1] != '-' && strspn (w + 1, "amckv") == strlen (w + 1))
         {
           all |= strchr (w, 'a') != NULL; maps |= strchr (w, 'm') != NULL;

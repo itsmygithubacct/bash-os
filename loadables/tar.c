@@ -956,8 +956,11 @@ int tar_builtin(WORD_LIST *list)
         /* -d: GNU tar exits 1 when files differ, 2 on trouble. */
         read_options.compare = mode == 'd';
         read_options.differences = &differences;
-        if (bashos_pax_read(payload, &read_options)) rc = 2;
-        if (member_errors) builtin_error("Exiting with failure status due to previous errors");
+        int read_failed = bashos_pax_read(payload, &read_options) != 0;
+        if (read_failed) rc = 2;
+        /* An extract failure already printed the closing line (pax.c). */
+        if (member_errors && !(read_failed && mode == 'x'))
+            builtin_error("Exiting with failure status due to previous errors");
         else if (!rc && differences) rc = 1;
     }
     goto done;

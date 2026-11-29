@@ -462,6 +462,16 @@ bg_generate (struct bg_ctl *c, int argc, char **argv)
   return exit_code;
 }
 
+/* util-linux getopt's wording, without the script name and line that
+   builtin_error adds when /bin/getopt runs this builtin (G155). */
+static void
+opt_missing_optstring (void)
+{
+  fflush (stdout);
+  fputs ("getopt: missing optstring argument\n"
+         "Try 'getopt --help' for more information.\n", stderr);
+}
+
 int
 opt_builtin (WORD_LIST *list)
 {
@@ -470,7 +480,7 @@ opt_builtin (WORD_LIST *list)
 
   if (!list)
     {
-      builtin_error ("%s: missing optstring argument", c.progname);
+      opt_missing_optstring ();
       return BG_PARAM_ERR;
     }
 
@@ -584,7 +594,7 @@ opt_builtin (WORD_LIST *list)
           bg_free (&c);
           return EXECUTION_SUCCESS;
         case 'V':
-          printf ("opt from bash-os 1.0\n");
+          printf ("getopt from bash-os 1.0\n");
           free (argv);
           bg_free (&c);
           return EXECUTION_SUCCESS;
@@ -601,7 +611,7 @@ opt_builtin (WORD_LIST *list)
     {
       if (optind >= argc)
         {
-          builtin_error ("%s: missing optstring argument", c.progname);
+          opt_missing_optstring ();
           goto err;
         }
       if (bg_install_optstr (&c, argv[optind]) < 0) goto err;

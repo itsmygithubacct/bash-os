@@ -642,6 +642,7 @@ bps_command (const bps_proc *p, int arguments, char *buf, size_t size)
         snprintf (buf, size, "%s", arguments ? (p->args[0] ? p->args : p->comm) : p->comm);
 }
 
+static void bps_usage_error (const char *msg);
 /* -u/-U USERLIST: comma or blank separated names or numeric IDs. */
 static int
 bps_add_user_list (const char *s, uid_t *uids, int *n, int max)
@@ -659,7 +660,7 @@ bps_add_user_list (const char *s, uid_t *uids, int *n, int max)
             errno = 0;
             unsigned long v = strtoul (tok, &end, 10);
             if (errno || *end || end == tok || tok[0] == '-' || (uid_t) v != v) {
-                builtin_error ("user name does not exist: %s", tok);
+                bps_usage_error ("user name does not exist");
                 rc = -1;
                 break;
             }
@@ -674,7 +675,6 @@ bps_add_user_list (const char *s, uid_t *uids, int *n, int max)
     return rc;
 }
 
-static void bps_usage_error (const char *msg);
 
 /* -G/--group/--Group LIST: comma or blank separated group names or numeric IDs. */
 static int

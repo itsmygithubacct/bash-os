@@ -246,6 +246,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nu=$(id -un); g=$(id -gn)\nfor o in \"--user $u\" \"--User $u\" \"--group $g\" \"--Group $g\" \"-G $g\" \"--group=$g\"; do ps $o -o pid= | grep -qx \" *$c\" && echo \"$o: listed\"; done\nkill \"$c\"; wait \"$c\" || :\n"
+    },
+    {
+      "id": "procps-unknown-user-wording",
+      "kind": "parity",
+      "purpose": "G159: -u/-U/--user/--User with no such user print procps's error line and usage, like -G.",
+      "requires": [
+        "ps"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "for o in -u -U --user --User; do r=0; ps $o nosuch_user_g159 >/dev/null 2>&1 || r=$?; m=$(ps $o nosuch_user_g159 2>&1 | head -1) || :; echo \"$o $r $m\"; done\n"
     }
   ]
 }

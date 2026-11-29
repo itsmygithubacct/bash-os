@@ -5,6 +5,16 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `tar -x` reports a member it cannot create as GNU tar does (`NAME: Cannot open: REASON`, or
+  `Cannot mkdir:`) and ends with `Exiting with failure status due to previous errors`, status 2.
+- `ps -u`/`-U`/`--user`/`--User` with an unknown user print procps's `error: user name does not
+  exist` and usage, as `-G` already did.
+- `getopt` (the `opt` builtin) with no optstring prints util-linux's two lines without a script
+  name or line number; `--version` names getopt.
+- `locale` takes `--help`, `-?`, `--usage` and `--version`; `uuencode` and `uudecode` take
+  `--help` and `--version` (`uuencode --help` no longer encodes stdin as a file named `--help`).
+- `uptime -s` is the real time less `/proc/uptime`, truncated, as procps-ng 4.0.4 computes it,
+  instead of `/proc/stat` btime, which could be a second earlier.
 - `awk` counts characters, not bytes, in a multibyte locale: `length`, `substr`, `index`, `match`'s
   `RSTART`/`RLENGTH`, `toupper`/`tolower`, `split` with an empty separator and `printf` `%c`/`%s`
   follow gawk. The C locale is unchanged.

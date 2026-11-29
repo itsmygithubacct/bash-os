@@ -149,6 +149,18 @@
           "id": "migration-locale-child-utf8"
         }
       ]
+    },
+    {
+      "id": "help-usage-version",
+      "kind": "contract",
+      "purpose": "G157: locale --help and --usage print glibc's text and exit 0.",
+      "requires": [
+        "locale"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "locale --help | head -1; locale --usage | head -1; locale -? >/dev/null && echo ok\n",
+      "stdout": "Usage: locale [OPTION...] NAME\nUsage: locale [-ckv?V] [--category-name] [--keyword-name] [--verbose] [--help]\nok\n"
     }
   ]
 }

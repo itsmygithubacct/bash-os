@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "uptime",
-  "reference": "The parity case compares uptime -s with procps-ng uptime, which reports the integer /proc/stat btime. Fixture contracts use the documented uptime interface, hard-coded UTC encodings of fixture btime, and Bash printf's independent epoch-to-calendar-time conversion for the fallback case. Type/help metadata is checked through Bash builtins.",
+  "reference": "The parity case compares uptime -s with procps-ng uptime, which reports the real time less the /proc/uptime seconds, truncated (procps-ng 4.0.4 does not read /proc/stat btime). Fixture contracts use the documented uptime interface, hard-coded UTC encodings of fixture btime, and Bash printf's independent epoch-to-calendar-time conversion for the fallback case. Type/help metadata is checked through Bash builtins.",
   "coverage": [
     "GNU uptime -s parity in UTC",
     "Bash builtin type and help metadata, plus the documented version string",
@@ -73,17 +73,17 @@
     {
       "id": "since-long-stat-line",
       "kind": "contract",
-      "purpose": "Verify -s finds the documented btime line even when a preceding /proc/stat line exceeds 4096 bytes; the expected UTC timestamp is independently encoded from epoch 1700000000.",
-      "script": "export BASHOS_PROC_ROOT=.\nprintf '90061.00 10.00\\n' > uptime\nprintf 'cpu 0\\nintr %05000d\\nbtime 1700000000\\n' 0 > stat\nuptime -s",
+      "purpose": "-s is the real time less /proc/uptime, as procps-ng 4.0.4 computes it; a btime line (here after a /proc/stat line over 4096 bytes) is not used.",
+      "script": "export BASHOS_PROC_ROOT=.\nprintf '90061.50 10.00\\n' > uptime\nprintf 'cpu 0\\nintr %05000d\\nbtime 1700000000\\n' 0 > stat\nbefore=$EPOCHSECONDS\nactual=$(uptime -s)\nafter=$EPOCHSECONDS\nok=0\nfor t in $((before - 90062)) $((before - 90061)) $((after - 90062)) $((after - 90061)); do\n  printf -v e '%(%Y-%m-%d %H:%M:%S)T' \"$t\"; [[ $actual == \"$e\" ]] && ok=1\ndone\n(( ok ))\nprintf 'btime ignored, now-minus-uptime verified\\n'",
       "expected_status": 0,
-      "stdout": "2023-11-14 22:13:20\n",
+      "stdout": "btime ignored, now-minus-uptime verified\n",
       "stderr": "empty"
     },
     {
       "id": "since-fallback-without-btime",
       "kind": "contract",
-      "purpose": "Exercise the documented now-minus-uptime fallback when stat has no btime; independently encode both possible enclosing wall-clock seconds with Bash printf %T.",
-      "script": "export BASHOS_PROC_ROOT=.\nprintf '90061.99 0.00\\n' > uptime\nbefore=$EPOCHSECONDS\nactual=$(uptime -s)\nafter=$EPOCHSECONDS\nprintf -v expected_before '%(%Y-%m-%d %H:%M:%S)T' \"$((before - 90061))\"\nprintf -v expected_after '%(%Y-%m-%d %H:%M:%S)T' \"$((after - 90061))\"\n[[ $actual == \"$expected_before\" || $actual == \"$expected_after\" ]]\nprintf 'fallback timestamp verified\\n'",
+      "purpose": "-s without any /proc/stat: the real time less the fractional /proc/uptime, truncated; both enclosing wall-clock seconds are encoded independently with Bash printf %T.",
+      "script": "export BASHOS_PROC_ROOT=.\nprintf '90061.99 0.00\\n' > uptime\nbefore=$EPOCHSECONDS\nactual=$(uptime -s)\nafter=$EPOCHSECONDS\nok=0\nfor t in $((before - 90062)) $((before - 90061)) $((after - 90062)) $((after - 90061)); do\n  printf -v e '%(%Y-%m-%d %H:%M:%S)T' \"$t\"; [[ $actual == \"$e\" ]] && ok=1\ndone\n(( ok ))\nprintf 'fallback timestamp verified\\n'",
       "expected_status": 0,
       "stdout": "fallback timestamp verified\n",
       "stderr": "empty"

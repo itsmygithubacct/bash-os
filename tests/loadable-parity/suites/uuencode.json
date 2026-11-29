@@ -132,6 +132,18 @@
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "begin-base64 644 empty.dat\n====\n"
+    },
+    {
+      "id": "help-does-not-encode",
+      "kind": "contract",
+      "purpose": "G157: --help prints usage and exits 0 instead of encoding stdin as '--help'.",
+      "requires": [
+        "uuencode"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "uuencode --help </dev/null | head -1\n",
+      "stdout": "Usage:  uuencode [ -<flag> | --<name> ]... [<in-file>] <output-name>\n"
     }
   ]
 }
