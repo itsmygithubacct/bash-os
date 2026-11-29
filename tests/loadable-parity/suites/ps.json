@@ -235,6 +235,17 @@
       "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nps v \"$c\" | head -1\nps s \"$c\" | head -1\nkill \"$c\"; wait \"$c\" || :\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "procps-user-group-long-options",
+      "kind": "parity",
+      "purpose": "G146: --user/--User take a following list as well as =LIST, and --group/--Group/-G select by effective and real group.",
+      "requires": [
+        "ps"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nu=$(id -un); g=$(id -gn)\nfor o in \"--user $u\" \"--User $u\" \"--group $g\" \"--Group $g\" \"-G $g\" \"--group=$g\"; do ps $o -o pid= | grep -qx \" *$c\" && echo \"$o: listed\"; done\nkill \"$c\"; wait \"$c\" || :\n"
     }
   ]
 }

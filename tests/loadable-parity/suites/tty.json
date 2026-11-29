@@ -215,6 +215,15 @@
       "stdout": "0\n"
     },
     {
+      "id": "help_gnu_usage",
+      "purpose": "--help starts with GNU coreutils' usage, description and option lines (G146).",
+      "kind": "contract",
+      "script": "tty --help | head -6",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "Usage: tty [OPTION]...\nPrint the file name of the terminal connected to standard input.\n\n  -s, --silent, --quiet   print nothing, only return an exit status\n      --help        display this help and exit\n      --version     output version information and exit\n"
+    },
+    {
       "id": "version_status",
       "purpose": "--version succeeds (wording is bash-os's own).",
       "kind": "contract",

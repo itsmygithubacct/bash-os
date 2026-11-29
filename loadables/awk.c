@@ -90,6 +90,8 @@
 #endif
 #include <math.h>
 #include <ctype.h>
+#include <wchar.h>
+#include <wctype.h>
 #include <time.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -1882,6 +1884,65 @@ static char *bawk_memdup (const char *s, size_t len)
     p[len] = 0;
     return p;
 }
+/* Multibyte text (G148). POSIX defines length, substr, index, match's
+   RSTART/RLENGTH, printf's %c and %s width/precision, toupper/tolower and
+   split with an empty separator in characters. In a locale with
+   MB_CUR_MAX > 1 these helpers count characters with mbrtowc; an invalid
+   or truncated byte counts as one character, as in gawk. In the C locale
+   every byte is a character and nothing changes. */
+static int bawk_mb (void) { return MB_CUR_MAX > 1; }
+
+/* Byte length of the character at S (at most N bytes); always >= 1. */
+static size_t bawk_mb_clen (const char *s, size_t n) {
+    if (!n) return 0;
+    if (!bawk_mb () || (unsigned char) *s < 0x80) return 1;
+    mbstate_t st; memset (&st, 0, sizeof st);
+    size_t k = mbrtowc (NULL, s, n, &st);
+    return (k == (size_t) -1 || k == (size_t) -2 || k == 0) ? 1 : k;
+}
+
+static size_t bawk_mb_count (const char *s, size_t n) {
+    if (!bawk_mb ()) return n;
+    size_t c = 0;
+    for (size_t i = 0; i < n; c++) i += bawk_mb_clen (s + i, n - i);
+    return c;
+}
+
+/* Byte offset of character K (0-based) in S[0..N); N when K is past the end. */
+static size_t bawk_mb_off (const char *s, size_t n, size_t k) {
+    if (!bawk_mb ()) return k < n ? k : n;
+    size_t i = 0;
+    while (k-- && i < n) i += bawk_mb_clen (s + i, n - i);
+    return i < n ? i : n;
+}
+
+/* toupper/tolower over characters; returns a malloc'd buffer and its length. */
+static char *bawk_mb_case (const char *s, size_t n, int upper, size_t *outlen) {
+    char *o = malloc (n * MB_LEN_MAX / 1 + 1);
+    size_t op = 0;
+    if (!o) { *outlen = 0; return NULL; }
+    mbstate_t in, out; memset (&in, 0, sizeof in); memset (&out, 0, sizeof out);
+    for (size_t i = 0; i < n; ) {
+        wchar_t wc;
+        size_t k = (unsigned char) s[i] < 0x80 ? 1 : mbrtowc (&wc, s + i, n - i, &in);
+        if ((unsigned char) s[i] < 0x80) {
+            o[op++] = (char) (upper ? toupper ((unsigned char) s[i]) : tolower ((unsigned char) s[i]));
+            i++; continue;
+        }
+        if (k == (size_t) -1 || k == (size_t) -2 || k == 0) {
+            memset (&in, 0, sizeof in);
+            o[op++] = s[i++]; continue;
+        }
+        wint_t m = upper ? towupper ((wint_t) wc) : towlower ((wint_t) wc);
+        size_t w = wcrtomb (o + op, (wchar_t) m, &out);
+        if (w == (size_t) -1) { memcpy (o + op, s + i, k); w = k; memset (&out, 0, sizeof out); }
+        op += w; i += k;
+    }
+    o[op] = '\0';
+    *outlen = op;
+    return o;
+}
+
 static void bawk_val_set_mem (bawk_val *v, const char *s, size_t len) {
     char *copy = bawk_memdup (s ? s : "", s ? len : 0);
     free (v->s);
@@ -2206,8 +2267,9 @@ bawk_format (const char *fmt, size_t fmtlen, bawk_val *args, int nargs, size_t *
                 prec = 0;
                 for (q++; isdigit ((unsigned char) *q); q++) if (prec < INT_MAX / 10) prec = prec * 10 + (*q - '0');
             }
-            size_t take = (prec >= 0 && (size_t) prec < sl) ? (size_t) prec : sl;
-            size_t pad = (size_t) width > take ? (size_t) width - take : 0;
+            size_t take = (prec >= 0) ? bawk_mb_off (sv, sl, (size_t) prec) : sl;
+            size_t tchars = bawk_mb_count (sv, take);
+            size_t pad = (size_t) width > tchars ? (size_t) width - tchars : 0;
             if (take + pad > (size_t) INT_MAX) { free (out); return NULL; }
             big = xmalloc (take + pad + 1);
             if (left) { memcpy (big, sv, take); memset (big + take, ' ', pad); }
@@ -2221,7 +2283,36 @@ bawk_format (const char *fmt, size_t fmtlen, bawk_val *args, int nargs, size_t *
             /* POSIX: a numeric argument is a character code; a string
                argument contributes its first character. awk stores
                pure numbers with s==NULL and strings with s!=NULL. */
-            if (a->s != NULL)
+            char mbc[MB_LEN_MAX + 1]; size_t mbl = 0;
+            if (bawk_mb ()) {
+                /* One character, possibly several bytes: a string's first
+                   character, or the encoding of a numeric code point. */
+                if (a->s != NULL) {
+                    char b3[64]; size_t al;
+                    const char *av = bawk_val_to_strl (a, b3, sizeof b3, &al);
+                    mbl = bawk_mb_clen (av, al);
+                    if (mbl > 1) memcpy (mbc, av, mbl);
+                } else {
+                    double dv = bawk_val_to_num (a);
+                    if (dv >= 128 && dv < 0x110000) {
+                        mbstate_t st; memset (&st, 0, sizeof st);
+                        mbl = wcrtomb (mbc, (wchar_t) dv, &st);
+                        if (mbl == (size_t) -1) mbl = 0;
+                    }
+                }
+            }
+            if (mbl > 1) {
+                const char *q = spec + 1; int left = 0; long width = 0;
+                for (; *q && strchr ("-+ #0", *q); q++) if (*q == '-') left = 1;
+                for (; isdigit ((unsigned char) *q); q++) if (width < 512) width = width * 10 + (*q - '0');
+                /* gawk pads a string's character by characters and a numeric
+                   code point by bytes: "%3c" gives "  é" for "é" but " é" for 233. */
+                size_t used = a->s != NULL ? 1 : mbl;
+                size_t pad = (size_t) width > used ? (size_t) width - used : 0;
+                if (left) { memcpy (chunk, mbc, mbl); memset (chunk + mbl, ' ', pad); }
+                else { memset (chunk, ' ', pad); memcpy (chunk + pad, mbc, mbl); }
+                cn = (int) (mbl + pad);
+            } else if (a->s != NULL)
                 cn = snprintf (chunk, sizeof chunk, spec, (int) (unsigned char) a->s[0]);
             else
                 cn = snprintf (chunk, sizeof chunk, spec, (int) bawk_val_to_num (a));
@@ -3870,7 +3961,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
             for (bawk_node *p = n->A; p; p = p->next) args[i++] = bawk_eval (c, p->A);
             switch (n->builtin_id) {
                 case BFN_LENGTH: {
-                    if (n_args == 0) { bawk_val_set_num (&r, (double) (c->fld[0] ? c->fldlen[0] : 0)); break; }
+                    if (n_args == 0) { bawk_val_set_num (&r, (double) (c->fld[0] ? bawk_mb_count (c->fld[0], c->fldlen[0]) : 0)); break; }
                     /* length(array) returns the element count. Detect an array
                        argument from the AST (the evaluated value can't tell us). */
                     bawk_node *arg0 = n->A ? n->A->A : NULL;
@@ -3879,14 +3970,14 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                         if (v && v->is_array) { bawk_val_set_num (&r, (double) v->n_a); break; }
                     }
                     char b[64]; size_t sl;
-                    bawk_val_to_strl (&args[0], b, sizeof b, &sl);
-                    bawk_val_set_num (&r, (double) sl);
+                    const char *ls = bawk_val_to_strl (&args[0], b, sizeof b, &sl);
+                    bawk_val_set_num (&r, (double) bawk_mb_count (ls, sl));
                     break;
                 }
                 case BFN_SUBSTR: {
                     char b[64]; size_t slen;
                     const char *s = bawk_val_to_strl (&args[0], b, sizeof b, &slen);
-                    long long sl = (long long) slen;
+                    long long sl = (long long) bawk_mb_count (s, slen);
                     /* Clamp inputs through double to avoid signed-int overflow on
                        attacker-controlled arguments (e.g. INT_MIN start). */
                     double dstart = bawk_val_to_num (&args[1]);
@@ -3905,7 +3996,9 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     if (start - 1 > sl) { bawk_val_set_str (&r, ""); break; }
                     if (start - 1 + len > sl) len = sl - (start - 1);
                     if (len < 0) len = 0;
-                    bawk_val_set_mem (&r, s + start - 1, (size_t) len);
+                    size_t b0 = bawk_mb_off (s, slen, (size_t) (start - 1));
+                    size_t b1 = bawk_mb_off (s, slen, (size_t) (start - 1 + len));
+                    bawk_val_set_mem (&r, s + b0, b1 - b0);
                     break;
                 }
                 case BFN_INDEX: {
@@ -3913,7 +4006,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     const char *hay = bawk_val_to_strl (&args[0], ab, sizeof ab, &hl);
                     const char *nd  = bawk_val_to_strl (&args[1], bb, sizeof bb, &nl);
                     const char *p = memmem (hay, hl, nd, nl);
-                    bawk_val_set_num (&r, p ? (double) (p - hay + 1) : 0);
+                    bawk_val_set_num (&r, p ? (double) (bawk_mb_count (hay, (size_t) (p - hay)) + 1) : 0);
                     break;
                 }
                 case BFN_SPRINTF: {
@@ -4027,15 +4120,15 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                 case BFN_TOLOWER: {
                     char b[64]; size_t sl;
                     const char *s = bawk_val_to_strl (&args[0], b, sizeof b, &sl);
-                    bawk_val_set_mem (&r, s, sl);
-                    for (size_t k = 0; k < sl; k++) r.s[k] = (char) tolower ((unsigned char) r.s[k]);
+                    size_t ol; char *lo = bawk_mb_case (s, sl, 0, &ol);
+                    bawk_val_set_mem (&r, lo ? lo : s, lo ? ol : sl); free (lo);
                     break;
                 }
                 case BFN_TOUPPER: {
                     char b[64]; size_t sl;
                     const char *s = bawk_val_to_strl (&args[0], b, sizeof b, &sl);
-                    bawk_val_set_mem (&r, s, sl);
-                    for (size_t k = 0; k < sl; k++) r.s[k] = (char) toupper ((unsigned char) r.s[k]);
+                    size_t ol; char *up = bawk_mb_case (s, sl, 1, &ol);
+                    bawk_val_set_mem (&r, up ? up : s, up ? ol : sl); free (up);
                     break;
                 }
                 case BFN_SYSTEM: {
@@ -4216,8 +4309,8 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                         c->RLENGTH = -1;
                         bawk_val_set_num (&r, 0);
                     } else {
-                        c->RSTART = (long) m.rm_so + 1;
-                        c->RLENGTH = (long) (m.rm_eo - m.rm_so);
+                        c->RSTART = (long) bawk_mb_count (s, (size_t) m.rm_so) + 1;
+                        c->RLENGTH = (long) bawk_mb_count (s + m.rm_so, (size_t) (m.rm_eo - m.rm_so));
                         bawk_val_set_num (&r, (double) c->RSTART);
                     }
                     break;
@@ -4279,7 +4372,11 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                         /* Empty FS: one element per character. awk is
                            byte-oriented, so each byte becomes a field (matches
                            GNU awk for single-byte/ASCII text). */
-                        for (const char *p = s; p < send; p++) SPLIT_PUT (p, 1);
+                        for (const char *p = s; p < send; ) {
+                            size_t k = bawk_mb_clen (p, (size_t) (send - p));
+                            SPLIT_PUT (p, k);
+                            p += k;
+                        }
                     } else if (dl == 1 && delim[0] == ' ') {
                         const char *p = s;
                         while (p < send) {

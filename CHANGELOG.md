@@ -5,6 +5,15 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `awk` counts characters, not bytes, in a multibyte locale: `length`, `substr`, `index`, `match`'s
+  `RSTART`/`RLENGTH`, `toupper`/`tolower`, `split` with an empty separator and `printf` `%c`/`%s`
+  follow gawk. The C locale is unchanged.
+- `zcat` hands gzip's other options (`-t`, `-l`, `-v`, `-k`, `-r`, `-1`..`-9`, ...) to the gzip
+  builtin as `gzip -cd`, the way GNU zcat runs.
+- `ps` takes `--user`, `--User`, `--group` and `--Group` with a separate list, and `-G`.
+- `tty --help` prints GNU tty's usage text.
+- `pax -w` reports with GNU tar's wording and name when `BASHOS_PAX_AS=tar` is set, for tar
+  adapters built on pax.
 - `curl` takes several URLs per call and globs them as curl does (`{a,b}`, `[1-10]`, `[01-10:2]`,
   `[a-z]`, `#N` in `-o` names, `-g` to turn it off); the Nth `-o`/`-O` names the Nth URL's output,
   `--remote-name` and `--remote-name-all` are accepted, and `--fail-early` stops at the first

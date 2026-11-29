@@ -674,6 +674,40 @@ bps_add_user_list (const char *s, uid_t *uids, int *n, int max)
     return rc;
 }
 
+static void bps_usage_error (const char *msg);
+
+/* -G/--group/--Group LIST: comma or blank separated group names or numeric IDs. */
+static int
+bps_add_group_list (const char *s, gid_t *gids, int *n, int max)
+{
+    char *copy = strdup (s);
+    if (!copy) { builtin_error ("out of memory"); return -1; }
+    int rc = 0, any = 0;
+    for (char *save = NULL, *tok = strtok_r (copy, ", \t", &save); tok;
+         tok = strtok_r (NULL, ", \t", &save)) {
+        struct group *gr = getgrnam (tok);
+        gid_t gid;
+        if (gr) gid = gr->gr_gid;
+        else {
+            char *end;
+            errno = 0;
+            unsigned long v = strtoul (tok, &end, 10);
+            if (errno || *end || end == tok || tok[0] == '-' || (gid_t) v != v) {
+                bps_usage_error ("group name does not exist");
+                rc = -1;
+                break;
+            }
+            gid = (gid_t) v;
+        }
+        if (*n >= max) { builtin_error ("too many groups"); rc = -1; break; }
+        gids[(*n)++] = gid;
+        any = 1;
+    }
+    if (rc == 0 && !any) { bps_usage_error ("list of real groups must follow -G"); rc = -1; }
+    free (copy);
+    return rc;
+}
+
 static int
 bps_uid_in (uid_t uid, const uid_t *uids, int n)
 {
@@ -1424,7 +1458,8 @@ ps_builtin (WORD_LIST *list)
     int n_ppids = 0;
     int no_headers = 0, threads = 0, end_options = 0, forest = 0, bsd_v = 0, bsd_s = 0;
     int sids[256], n_sids = 0;
-    gid_t gids[64];
+    gid_t gids[64], rgids[64];
+    int n_rgids = 0;
     int n_gids = 0;
     char ttys[64][64];
     int n_ttys = 0;
@@ -1565,11 +1600,32 @@ ps_builtin (WORD_LIST *list)
                 return EXECUTION_FAILURE;
             continue;
         }
-        if (!strncmp (w, "--user=", 7) || !strncmp (w, "--User=", 7)) {
-            if (bps_add_user_list (w + 7, w[2] == 'u' ? euids : ruids,
-                                   w[2] == 'u' ? &n_euids : &n_ruids, 64) < 0)
-                return EXECUTION_FAILURE;
-            continue;
+        /* procps: --user/--User take effective/real user lists, --group/--Group
+           effective/real group lists, as NAME=LIST or NAME LIST. */
+        if (!strncmp (w, "--user", 6) || !strncmp (w, "--User", 6)
+            || !strncmp (w, "--group", 7) || !strncmp (w, "--Group", 7)) {
+            size_t kl = (w[2] == 'u' || w[2] == 'U') ? 6 : 7;
+            if (w[kl] == '\0' || w[kl] == '=') {
+                const char *arg = w[kl] == '=' ? w + kl + 1 : NULL;
+                if (!arg) {
+                    list = list->next;
+                    if (!list) {
+                        bps_usage_error (kl == 6 ? "list of users must follow --User"
+                                                 : "list of real groups must follow --Group");
+                        return EXECUTION_FAILURE;
+                    }
+                    arg = list->word->word;
+                }
+                int bad;
+                if (kl == 6)
+                    bad = bps_add_user_list (arg, w[2] == 'u' ? euids : ruids,
+                                             w[2] == 'u' ? &n_euids : &n_ruids, 64);
+                else
+                    bad = bps_add_group_list (arg, w[2] == 'g' ? gids : rgids,
+                                              w[2] == 'g' ? &n_gids : &n_rgids, 64);
+                if (bad < 0) return EXECUTION_FAILURE;
+                continue;
+            }
         }
         if (w[1] == '-') {
             bps_usage_error ("unknown gnu long option");
@@ -1586,7 +1642,7 @@ ps_builtin (WORD_LIST *list)
                 case 'w':           break;
                 case 'L':           threads = 1; break;
                 case 'o': case 'p': case 'u': case 'U': case 'C':
-                case 'q': case 's': case 'g': case 't': case 'O': {
+                case 'q': case 's': case 'g': case 't': case 'O': case 'G': {
                     /* Argument-taking options inside a combined token, e.g.
                        procps `ps -eo comm` or `ps -ep PID`. The remainder of
                        the token after this letter is the argument; if empty
@@ -1603,6 +1659,7 @@ ps_builtin (WORD_LIST *list)
                                 : opt == 's' ? "list of session IDs must follow -%c"
                                 : opt == 'g' ? "list of session leaders OR effective group names must follow -%c"
                                 : opt == 't' ? "list of ttys must follow -%c"
+                                : opt == 'G' ? "list of real groups must follow -%c"
                                 : "list of users must follow -%c", opt);
                             builtin_usage ();
                             return EXECUTION_FAILURE;
@@ -1628,6 +1685,9 @@ ps_builtin (WORD_LIST *list)
                             return EXECUTION_FAILURE;
                     } else if (opt == 't') {
                         if (bps_add_name_list (arg, ttys, &n_ttys, 64) < 0)
+                            return EXECUTION_FAILURE;
+                    } else if (opt == 'G') {
+                        if (bps_add_group_list (arg, rgids, &n_rgids, 64) < 0)
                             return EXECUTION_FAILURE;
                     } else if (opt == 'g') {
                         /* procps: a number is a session, a name an effective group. */
@@ -1728,7 +1788,7 @@ ps_builtin (WORD_LIST *list)
        -p, -u, -U, -C, --ppid, or BSD a (has a terminal) / x (own process);
        every process with -e or ax, or when nothing selects. */
     int by_select = n_pids > 0 || n_euids > 0 || n_ruids > 0 || n_cmds > 0 || n_ppids > 0
-                    || n_sids > 0 || n_gids > 0 || n_ttys > 0 || bsd_a || bsd_x;
+                    || n_sids > 0 || n_gids > 0 || n_rgids > 0 || n_ttys > 0 || bsd_a || bsd_x;
     if ((bsd_a && bsd_x) || !by_select) all = 1;
     uid_t self = geteuid ();
 
@@ -1753,6 +1813,8 @@ ps_builtin (WORD_LIST *list)
                 keep = sids[i] == p.sid;
             for (int i = 0; !keep && i < n_gids; i++)
                 keep = gids[i] == p.egid;
+            for (int i = 0; !keep && i < n_rgids; i++)
+                keep = rgids[i] == p.rgid;
             if (!keep && n_ttys > 0) {
                 char tn[64];
                 bps_tty_name (&p, tn, sizeof tn);
@@ -1821,6 +1883,7 @@ char *ps_doc[] = {
     "    --ppid LIST  select by parent process ID (selections add up)",
     "    -q LIST   select by process ID (also --quick-pid)",
     "    -s LIST   select by session ID (also --sid); -g LIST by session or group name",
+    "    -G LIST   select by real group (also --Group); --group LIST by effective group",
     "    -t LIST   select by terminal (also --tty; - is no terminal)",
     "    -O LIST   like -o pid,LIST,state,tname,time,args",
     "    --forest  show the process tree (BSD f); BSD v and s: memory and signal formats",

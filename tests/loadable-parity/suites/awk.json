@@ -220,6 +220,17 @@
       "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { NR=2.5; FNR=3.5; print \"assigned\",NR,FNR; print \"expr\",(NR=4.5),(FNR=5.5); print \"read\",NR,FNR; NR=\"004.5\"; FNR=\"005.5\"; print \"str\",NR,FNR; print \"post\",NR++,FNR++; print \"read\",NR,FNR }'\nprintf '%s\\n' a b | awk_cmd 'BEGIN { NR=10; FNR=20; print \"begin\",NR,FNR } { print \"record\",NR,FNR }'\nprintf '%s\\n' a b | awk_cmd 'BEGIN { FNR=20; print \"getline\",(getline x),NR,FNR } { print \"record\",NR,FNR }'\nprintf '%s\\n' a b > counter-file\nawk_cmd -v FNR=20 'BEGIN { print \"file-preset\",FNR } { print \"file-record\",NR,FNR }' counter-file\nawk_cmd 'BEGIN { FNR=20; print \"file-begin\",FNR } { print \"file-record\",NR,FNR }' counter-file\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "utf8-characters",
+      "kind": "parity",
+      "purpose": "G148: in a UTF-8 locale length, substr, index, match, toupper/tolower, split with an empty separator and printf %c/%s count characters, as gawk does.",
+      "requires": [
+        "gawk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "export LC_ALL=C.UTF-8\nawk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { s = \"h\\303\\251llo \\346\\227\\245\\346\\234\\254\"; print length(s), substr(s, 2, 2), substr(s, 7), index(s, \"l\"), index(s, \"\\346\\234\\254\"); print toupper(s), tolower(\"\\303\\211T\\303\\211\"); match(s, /l+o/); print RSTART, RLENGTH; n = split(\"a\\303\\251\\346\\227\\245\", a, \"\"); print n, a[2], a[3]; printf \"[%c][%3c][%-3c][%3c][%-4s][%.2s]\\n\", s, \"\\303\\251\", \"\\303\\251\", 233, \"\\303\\251\", \"\\303\\251\\303\\251\\303\\251\" }'\nprintf 'h\\303\\251\\n' | awk_cmd '{ print length(), length }'\n"
     }
   ]
 }

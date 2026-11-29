@@ -38,6 +38,7 @@
 #include "loadables.h"
 #include "pax-stream.h"
 #include "child-wait.h"
+extern char *this_command_name;
 
 static unsigned long octal(const char *s, size_t n){
     char b[32]; size_t j=0;
@@ -2049,7 +2050,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         free(extra);
         if(ctx->no_recurse) return 0;
         DIR *d = opendir(path);
-        if(!d){ builtin_error("%s: %s", path, strerror(errno)); return 1; }
+        if(!d){ builtin_error(ctx->tar_words ? "%s: Cannot open: %s" : "%s: %s", path, strerror(errno)); return 1; }
         int rc = 0; struct dirent *de;
         char **names = NULL; size_t nn = 0, cap = 0;
         while((de = readdir(d)) != NULL){
@@ -2613,7 +2614,13 @@ int pax_builtin(WORD_LIST *list){
     writer.excludes = excl; writer.nexcludes = nexcl;
     if(mode==1){
         if(writer.update && !append){ builtin_error("-u requires -a"); bashos_pax_xform_free(&writer.xforms); return EX_USAGE; }
+        /* bashy-box's tar.sh drives pax for create; BASHOS_PAX_AS=tar makes
+           the write-path diagnostics GNU tar's ("tar: F: Cannot stat: ..."). */
+        const char *as = get_string_value("BASHOS_PAX_AS");
+        char *saved_name = this_command_name;
+        if(as && !strcmp(as, "tar")){ writer.tar_words = 1; this_command_name = "tar"; }
         int rc = pax_write(archive && strcmp(archive, "-") ? archive : NULL,files,&writer,append);
+        this_command_name = saved_name;
         bashos_pax_xform_free(&writer.xforms);
         return rc;
     }

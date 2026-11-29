@@ -277,9 +277,55 @@ bz_open (const char *path, const char *suffix, char **shown)
     return fd;
 }
 
+/* GNU zcat is `gzip -cd "$@"'. Options this builtin does not implement
+   itself but gzip does (-t -l -v -k -r -L -V -1..-9, --test, --list, ...)
+   hand the whole command to the gzip builtin with -cd in front, so they
+   behave, and fail, exactly as gzip's do. */
+static int
+zcat_wants_gzip (WORD_LIST *list)
+{
+    static const char *const extra[] = {
+        "keep", "list", "recursive", "rsyncable", "test", "verbose",
+        "fast", "best", "help", "version", NULL
+    };
+    for (; list; list = list->next) {
+        const char *w = list->word->word;
+        if (w[0] != '-' || w[1] == '\0') continue;
+        if (w[1] == '-') {
+            if (w[2] == '\0') return 0;            /* `--': operands follow */
+            size_t n = strcspn (w + 2, "=");
+            for (int i = 0; extra[i]; i++)
+                if (!strncmp (extra[i], w + 2, n) && strlen (extra[i]) >= n)
+                    return 1;
+            continue;
+        }
+        for (const char *c = w + 1; *c; c++) {
+            if (*c == 'S') {                        /* -S SUFFIX: the rest is its argument */
+                if (c[1] == '\0' && list->next) list = list->next;
+                break;
+            }
+            if (strchr ("klrtvLV123456789", *c)) return 1;
+        }
+    }
+    return 0;
+}
+
 int
 zcat_builtin (WORD_LIST *list)
 {
+    if (zcat_wants_gzip (list)) {
+        sh_builtin_func_t *gz = find_shell_builtin ("gzip");
+        if (gz) {
+            WORD_DESC cd = { (char *) "-cd", 0 };
+            WORD_LIST head = { list, &cd };
+            /* GNU zcat's diagnostics come from gzip. */
+            char *saved = this_command_name;
+            this_command_name = "gzip";
+            int rc = gz (&head);
+            this_command_name = saved;
+            return rc;
+        }
+    }
     int force = 0, quiet = 0, c;
     const char *suffix = ".gz";
     static const struct bos_longopt longopts[] = {
@@ -359,7 +405,8 @@ char *zcat_doc[] = {
     "Reads each FILE (or stdin if none given, or `-` in the list) as",
     "gzip-format and writes the decompressed bytes to stdout. With -f",
     "(--force), input that is not gzip is copied unchanged, as gzip -cdf",
-    "does; -c, -d, -n, -N, -q and -S SUFFIX are accepted. A missing FILE without a",
+    "does; -c, -d, -n, -N, -q and -S SUFFIX are accepted, and gzip's other",
+    "options (-t, -l, -v, -k, -r, -1..-9, ...) run `gzip -cd' as GNU zcat does. A missing FILE without a",
     "gzip suffix is read as FILE.gz. Diagnostics are gzip's, as GNU zcat runs",
     "gzip -cd. Trailing garbage after the last",
     "member is ignored with gzip's warning (none with -q) and exit status 2;",

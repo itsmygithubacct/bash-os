@@ -8,7 +8,7 @@
  #include "../builtins.h"
  #include "../shell.h"
  #include "bashgetopt.h"
-@@ -30,33 +31,77 @@
+@@ -30,33 +31,82 @@
  
  extern char *ttyname (int);
  
@@ -52,7 +52,12 @@
 +	    }
 +	  if (tty_longopt (arg + 2, "help") )
 +	    {
-+	      builtin_help ();
++	      fputs ("Usage: tty [OPTION]...\n"
++		     "Print the file name of the terminal connected to standard input.\n"
++		     "\n"
++		     "  -s, --silent, --quiet   print nothing, only return an exit status\n"
++		     "      --help        display this help and exit\n"
++		     "      --version     output version information and exit\n", stdout);
 +	      return (sh_chkwrite (EXECUTION_SUCCESS));
 +	    }
 +	  if (tty_longopt (arg + 2, "version"))
@@ -101,7 +106,7 @@
    return (t ? EXECUTION_SUCCESS : EXECUTION_FAILURE);
  }
  
-@@ -66,7 +111,8 @@
+@@ -66,7 +116,8 @@
  	"tty writes the name of the terminal that is opened for standard",
  	"input to standard output.  If the `-s' option is supplied, nothing",
  	"is written; the exit status determines whether or not the standard",
@@ -111,7 +116,7 @@
  	(char *)NULL
  };
  
-@@ -77,6 +123,6 @@
+@@ -77,6 +128,6 @@
  	tty_builtin,		/* function implementing the builtin */
  	BUILTIN_ENABLED,	/* initial flags for builtin */
  	tty_doc,		/* array of long documentation strings. */
