@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -5079,6 +5079,91 @@
+@@ -5079,6 +5079,118 @@
    return (r);
  }
  
@@ -33,6 +33,8 @@
 +    }
 +  putchar ('\n');
 +}
++
++int bashos_gnu_help_print (const char *);
 +
 +int
 +bashos_gnu_help (const char *name, WORD_LIST *args)
@@ -80,8 +82,33 @@
 +    if (found == 0)
 +      return -1;
 +  }
++  return bashos_gnu_help_print (name);
++}
++
++/* Print NAME's GNU synopsis line(s) and the builtin's own help. Returns -1
++   when NAME is not a builtin standing in for a GNU program with a known
++   synopsis. bash's builtin_help (), which builtins call when they meet
++   --help themselves (after another option, or run by timeout or env), comes
++   here as well. */
++int
++bashos_gnu_help_print (const char *name)
++{
++  struct builtin *b;
++  const char *usage = 0;
++  int i;
++
++  if (name == 0 || bashos_standalone_command (name) == 0)
++    return -1;
++  for (i = 0; bashos_gnu_usage_table[i].name; i++)
++    if (strcmp (bashos_gnu_usage_table[i].name, name) == 0)
++      {
++        usage = bashos_gnu_usage_table[i].text;
++        break;
++      }
++  if (usage == 0)
++    return -1;
 +  fputs (usage, stdout);
-+  b = builtin_address_internal (name, 1);
++  b = builtin_address_internal ((char *) name, 1);
 +  if (b && b->long_doc)
 +    for (i = 0; b->long_doc[i]; i++)
 +      bashos_help_line (b->long_doc[i], name);
@@ -92,7 +119,7 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -5193,7 +5278,9 @@
+@@ -5193,7 +5305,9 @@
  
    executing_builtin++;
    executing_command_builtin |= builtin == command_builtin;
@@ -118,3 +145,19 @@
        return ((*function) (list));
      }
  }
+--- builtins/help.def
++++ builtins/help.def
+@@ -194,6 +194,13 @@
+ {
+   int ind;
+ 
++  /* bash-os: a builtin that stands in for a GNU program prints the
++     program's synopsis line and its own help (patches/gnu-help.patch). */
++  {
++    extern int bashos_gnu_help_print (const char *);
++    if (bashos_gnu_help_print (this_command_name) >= 0)
++      return;
++  }
+   current_builtin = builtin_address_internal (this_command_name, 0);
+   if (current_builtin == 0)
+     return;

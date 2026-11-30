@@ -53,6 +53,7 @@
 #include "loadables.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 /* POSIX cksum CRC-32 table (non-reflected, polynomial 0x04C11DB7). */
 static uint32_t bck_table[256];
@@ -717,6 +718,11 @@ bck_print_digest (enum bck_alg alg, const char *name,
 int
 cksum_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("cksum"))
+        return EXECUTION_SUCCESS;
     int rc = EXECUTION_SUCCESS;
     int delim = '\n';   /* '\0' under -z/--zero */
     enum bck_alg selected_alg = BCK_ALG_CRC;

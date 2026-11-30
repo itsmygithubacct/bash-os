@@ -35,6 +35,7 @@
 #include "child-wait.h"
 #include "command-run.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 extern char *nohup_doc[];
 
@@ -180,7 +181,8 @@ nohup_builtin (WORD_LIST *list)
             break;
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (w[1] == '-' && n - 2 <= 4 && !strncmp (w + 2, "help", n - 2)) {
-            for (char **lp = nohup_doc; *lp; lp++) puts (*lp);
+            if (!bos_gnu_help ("nohup"))
+              for (char **lp = nohup_doc; *lp; lp++) puts (*lp);
             return EXECUTION_SUCCESS;
         }
         if (w[1] == '-' && n - 2 <= 7 && !strncmp (w + 2, "version", n - 2)) {

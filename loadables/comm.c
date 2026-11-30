@@ -30,6 +30,7 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 struct bc_line {
     char *buf;
@@ -42,7 +43,8 @@ extern char *comm_doc[];
 static void
 bc_print_help (void)
 {
-    for (char **p = comm_doc; *p; p++)
+    if (!bos_gnu_help ("comm"))
+      for (char **p = comm_doc; *p; p++)
         puts (*p);
 }
 

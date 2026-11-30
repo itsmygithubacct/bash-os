@@ -39,6 +39,7 @@
 #include "loadables.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 /* GNU truncate's file diagnostics: BEFORE 'FILE'AFTER[: REASON]. */
 static void
@@ -187,7 +188,8 @@ truncate_builtin (WORD_LIST *list)
                 break;
             }
             case BOS_OPT_HELP:
-                for (char **d = truncate_doc; *d; d++) puts (*d);
+                if (!bos_gnu_help ("truncate"))
+                  for (char **d = truncate_doc; *d; d++) puts (*d);
                 bos_getopt_free (&g);
                 return EXECUTION_SUCCESS;
             case BOS_OPT_VERSION:

@@ -39,6 +39,7 @@
 #include "shim-prog-name.h"
 #include "gnu-quote.h"
 #include "trap.h"   /* signal_is_trapped / signal_is_hard_ignored */
+#include "bos-gnu-help.h"
 
 /* GNU env (coreutils) exits 125 (EXIT_CANCELED) for EVERY usage/option error
    — invalid signal name, missing option argument, bad -S escape, unterminated
@@ -526,7 +527,8 @@ env_builtin (WORD_LIST *list)
     while (list) {
         const char *w = list->word->word;
         if (!options_done && !operands_started && !strcmp (w, "--help")) {
-            for (char **lp = env_doc; *lp; lp++)
+            if (!bos_gnu_help ("env"))
+              for (char **lp = env_doc; *lp; lp++)
                 puts (*lp);
             return EXECUTION_SUCCESS;
         }

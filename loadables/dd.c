@@ -50,6 +50,7 @@
 #include "loadables.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 /* conv=  */
 #define DDC_NOTRUNC   (1<<0)
@@ -665,7 +666,8 @@ dd_builtin (WORD_LIST *list)
     for (WORD_LIST *l = list; l; l = l->next) {
         const char *arg = l->word->word;
         if (!strcmp (arg, "--help")) {
-            for (char **dp = dd_doc; *dp; dp++) puts (*dp);
+            if (!bos_gnu_help ("dd"))
+              for (char **dp = dd_doc; *dp; dp++) puts (*dp);
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (arg, "--version")) {

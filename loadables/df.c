@@ -41,6 +41,7 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 
 /* Runtime diagnostics use GNU df's "df: MESSAGE" form; usage errors keep the
@@ -104,7 +105,8 @@ extern char *df_doc[];
 static void
 bdf_print_help (void)
 {
-    for (char **lp = df_doc; *lp; lp++)
+    if (!bos_gnu_help ("df"))
+      for (char **lp = df_doc; *lp; lp++)
         puts (*lp);
 }
 

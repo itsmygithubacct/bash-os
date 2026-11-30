@@ -48,6 +48,7 @@
 #include "command-run.h"
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
+#include "bos-gnu-help.h"
 
 /* Parse "30", "30s", "1.5m", "2h" → seconds (double). */
 static int
@@ -320,7 +321,8 @@ timeout_builtin (WORD_LIST *list)
         case BOS_OPT_HELP: {
             char **d;
             bos_getopt_free (&g);
-            for (d = timeout_doc; *d; d++) puts (*d);
+            if (!bos_gnu_help ("timeout"))
+              for (d = timeout_doc; *d; d++) puts (*d);
             return EXECUTION_SUCCESS;
         }
         case BOS_OPT_VERSION:

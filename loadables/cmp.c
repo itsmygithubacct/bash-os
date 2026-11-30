@@ -42,6 +42,7 @@
 #include "loadables.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 /* GNU diffutils says "byte", except in the C/POSIX message locale, where
    POSIX requires "char". */
@@ -165,6 +166,11 @@ bcm_try (void)
 int
 cmp_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("cmp"))
+        return EXECUTION_SUCCESS;
     int lflag = 0, sflag = 0, bflag = 0, c;
     const char *paths[2] = { NULL, NULL };
     int npath = 0;

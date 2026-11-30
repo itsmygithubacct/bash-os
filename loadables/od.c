@@ -39,6 +39,7 @@
 
 #include "loadables.h"
 #include "longopt-normalize.h"
+#include "bos-gnu-help.h"
 
 #define OD_DEFAULT_WIDTH 16   /* default bytes per output line */
 #define OD_MAX_SPECS     16   /* max stacked -t / legacy selectors */
@@ -920,7 +921,8 @@ od_builtin (WORD_LIST *list)
         if (w[1] == '-') {
             /* Only the long-only options remain after normalization. */
             if (!strcmp (w, "--help")) {
-                for (char **dp = od_doc; *dp; dp++) puts (*dp);
+                if (!bos_gnu_help ("od"))
+                  for (char **dp = od_doc; *dp; dp++) puts (*dp);
                 goto out;
             }
             if (!strcmp (w, "--version")) {

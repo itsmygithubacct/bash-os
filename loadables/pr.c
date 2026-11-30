@@ -48,6 +48,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
+#include "bos-gnu-help.h"
 
 typedef struct {
     int    terse;
@@ -1163,6 +1164,11 @@ invalid:
 int
 pr_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("pr"))
+        return EXECUTION_SUCCESS;
     pr_opts o = { .page_lines = 66, .width = 72, .columns = 1,
                   .num_width = PR_DEFAULT_CHARS_PER_NUMBER, .num_sep = '\t',
                   .in_tab = '\t', .out_tab = '\t', .in_tab_width = 8, .out_tab_width = 8,

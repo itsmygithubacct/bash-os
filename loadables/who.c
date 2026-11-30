@@ -27,6 +27,7 @@
 #include "loadables.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 /* GNU who prints ISO times unless LC_TIME is the C or POSIX locale, where it
    keeps the traditional "%b %e %H:%M" (gnulib hard_locale). */
@@ -580,6 +581,11 @@ bw_show_logind (unsigned int mask, int quiet, int idle, int pidcol, int mesg, in
 int
 who_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("who"))
+        return EXECUTION_SUCCESS;
     int headers = 0, quiet = 0, users = 0, all = 0, short_form = 0;
     int mesg = 0, my_line = 0, idle, pid, exits;
     unsigned int mask = 0;

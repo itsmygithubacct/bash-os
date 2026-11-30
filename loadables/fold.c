@@ -36,6 +36,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
+#include "bos-gnu-help.h"
 
 typedef struct { int64_t width; int bflag; int sflag; int cflag; } bf_opts;
 
@@ -328,6 +329,11 @@ bf_fold_stream (FILE *in, const bf_opts *o, const char *name, bl_output *out)
 int
 fold_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("fold"))
+        return EXECUTION_SUCCESS;
     bf_opts o = { .width = 80, .bflag = 0, .sflag = 0, .cflag = 0 };
     bf_files files = {0};
 

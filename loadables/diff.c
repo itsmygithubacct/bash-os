@@ -70,6 +70,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
+#include "bos-gnu-help.h"
 
 enum { BD_NORMAL, BD_UNIFIED, BD_CONTEXT, BD_SBS, BD_ED, BD_IFDEF, BD_RCS };
 /* The formats of the line and group format options, and -D. */
@@ -2427,6 +2428,11 @@ bd_palette_free (void)
 int
 diff_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("diff"))
+        return EXECUTION_SUCCESS;
     bd_opts o = {0};
     bd_parse ps = { &o, 0, NULL, NULL, 0 };
     const char **paths = NULL;

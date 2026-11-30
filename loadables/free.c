@@ -39,6 +39,7 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 typedef enum { BF_K, BF_B, BF_M, BF_G } bf_unit;
 
@@ -248,6 +249,11 @@ bf_print_snapshot (bf_unit u, int human, int si, int total, int wide, int line)
 int
 free_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("free"))
+        return EXECUTION_SUCCESS;
     bf_unit u = BF_K;
     int human = 0;
     int si = 0;

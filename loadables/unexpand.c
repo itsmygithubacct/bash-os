@@ -35,6 +35,7 @@
 #include "tablist.h"
 #include "unwind_prot.h"
 #include "bl-output.h"
+#include "bos-gnu-help.h"
 
 typedef struct {
     bos_tabs tabs;          /* -t stops and extensions (tablist.h) */
@@ -379,6 +380,11 @@ bu_help (void)
 int
 unexpand_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("unexpand"))
+        return EXECUTION_SUCCESS;
     bu_opts o = { .every = 8 };
     unsigned int legacy_size = 0;
     int legacy_seen = 0;

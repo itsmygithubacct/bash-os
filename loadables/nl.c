@@ -51,6 +51,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
+#include "bos-gnu-help.h"
 
 #if defined REG_STARTEND && !defined BNL_NO_STARTEND
 #  define BNL_USE_STARTEND 1
@@ -111,7 +112,8 @@ static const char bnl_zeros[64] =
 static void
 bnl_print_help (bl_output *out)
 {
-    for (char **p = nl_doc; *p; p++) {
+    if (!bos_gnu_help ("nl"))
+      for (char **p = nl_doc; *p; p++) {
         bl_output_write (out, *p, strlen (*p));
         bl_output_byte (out, '\n');
     }

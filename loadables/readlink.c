@@ -35,6 +35,7 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 enum { MODE_PLAIN, MODE_F, MODE_E, MODE_M };
 
@@ -298,6 +299,11 @@ brl_resolve_one (int mode, const char *path, char *out, size_t outsz)
 int
 readlink_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("readlink"))
+        return EXECUTION_SUCCESS;
     int mode = MODE_PLAIN;
     int newline = 1;
     int quiet = 0;

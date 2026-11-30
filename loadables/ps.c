@@ -34,6 +34,7 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 #define BPS_BUF 4096
 #define BPS_MAX_COLS 64
@@ -1444,6 +1445,11 @@ bps_forest_order (const bps_list *l, size_t *order, int *depths)
 int
 ps_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("ps"))
+        return EXECUTION_SUCCESS;
     int all = 0, full = 0, Full = 0, longf = 0, jobs = 0, yflag = 0;
     int bsd = 0, bsd_a = 0, bsd_x = 0, bsd_u = 0, bsd_j = 0, bsd_l = 0, bsd_operand = 0;
     bps_colspec cols[BPS_MAX_COLS];

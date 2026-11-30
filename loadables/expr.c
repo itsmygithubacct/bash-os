@@ -38,6 +38,7 @@
 #include <wctype.h>
 
 #include "loadables.h"
+#include "bos-gnu-help.h"
 
 /* Token / value type. POSIX expr operates on a stack of strings; numeric
    ops read the operands as integers on demand. An integer is an optional
@@ -2184,7 +2185,8 @@ expr_builtin (WORD_LIST *list)
         const char *w = list->word->word;
         size_t n = strlen (w);
         if (n > 2 && !strncmp (w, "--help", n)) {
-            for (char **dp = expr_doc; *dp; dp++) puts (*dp);
+            if (!bos_gnu_help ("expr"))
+              for (char **dp = expr_doc; *dp; dp++) puts (*dp);
             return EXECUTION_SUCCESS;
         }
         if (n > 2 && !strncmp (w, "--version", n)) {

@@ -48,6 +48,7 @@
 #include "bl-output.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 /* coreutils' usage (EXIT_FAILURE) line after an option diagnostic. */
 static void
@@ -1889,6 +1890,11 @@ tac_prepare (tac_job *job, int regex, regex_t *re)
 int
 tac_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("tac"))
+        return EXECUTION_SUCCESS;
     tac_job job;
     memset (&job, 0, sizeof job);
     job.sep = "\n";

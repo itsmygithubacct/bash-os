@@ -34,6 +34,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "tablist.h"
+#include "bos-gnu-help.h"
 
 /* Bash executes this builtin in one thread. Keep its input buffering, but
    avoid locking it for every byte. */
@@ -221,7 +222,8 @@ bx_options (WORD_LIST *list, bx_opts *o, const char **files, size_t *n_files)
                 o->initial_only = 1;
             }
             else if (!eq && bx_long_option (name, "help", length)) {
-                for (char **line = expand_doc; *line; line++) puts (*line);
+                if (!bos_gnu_help ("expand"))
+                  for (char **line = expand_doc; *line; line++) puts (*line);
                 return 1;
             } else if (!eq && bx_long_option (name, "version", length)) {
                 printf ("expand (bash-os builtin, Bash %s)\n", shell_version_string ());

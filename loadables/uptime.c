@@ -28,6 +28,7 @@
 #include <utmp.h>
 
 #include "loadables.h"
+#include "bos-gnu-help.h"
 
 static const char *
 bu_proc_path (const char *name, char *buf, size_t bufsz)
@@ -128,6 +129,11 @@ bu_usage (FILE *out)
 int
 uptime_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("uptime"))
+        return EXECUTION_SUCCESS;
     int pretty = 0, since = 0;
     /* procps options: short ones cluster ("-ps"); long ones may be
        abbreviated to any prefix (their first letters differ). */

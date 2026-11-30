@@ -41,6 +41,7 @@
 #include "loadables.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 typedef struct {
     int   field1;       /* 1-based; 0 = an index beyond INT_MAX (missing) */
@@ -70,7 +71,8 @@ extern char *join_doc[];
 static void
 bj_print_help (void)
 {
-    for (char **p = join_doc; *p; p++)
+    if (!bos_gnu_help ("join"))
+      for (char **p = join_doc; *p; p++)
         puts (*p);
 }
 

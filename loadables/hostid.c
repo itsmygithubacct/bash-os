@@ -23,6 +23,7 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 static int
 bhid_read_machine_id (const char *path, unsigned long *out)
@@ -76,6 +77,11 @@ bhid_read_machine_id (const char *path, unsigned long *out)
 int
 hostid_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("hostid"))
+        return EXECUTION_SUCCESS;
     if (list && list->next == 0) {
         const char *w = list->word->word;
         if (strcmp (w, "--help") == 0 || strcmp (w, "-h") == 0) {

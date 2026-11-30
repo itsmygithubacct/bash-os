@@ -26,6 +26,7 @@
 #include "shim-prog-name.h"
 #include "child-wait.h"
 #include "command-run.h"
+#include "bos-gnu-help.h"
 
 extern char *nice_doc[];
 
@@ -59,7 +60,8 @@ nice_builtin (WORD_LIST *list)
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
 	    if (!strcmp (w, "--help")) {
-	        for (char **lp = nice_doc; *lp; lp++)
+	        if (!bos_gnu_help ("nice"))
+	          for (char **lp = nice_doc; *lp; lp++)
 	            puts (*lp);
 	        return EXECUTION_SUCCESS;
 	    }

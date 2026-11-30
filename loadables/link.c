@@ -28,10 +28,16 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 int
 link_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("link"))
+        return EXECUTION_SUCCESS;
     if (list && strcmp (list->word->word, "--help") == 0) {
         builtin_usage ();
         return EXECUTION_SUCCESS;
