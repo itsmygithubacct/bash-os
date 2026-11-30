@@ -203,6 +203,17 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "numfmt-debug-warnings",
+      "kind": "parity",
+      "purpose": "--debug warns about likely misuse as GNU numfmt does (G214).",
+      "script": "cu() { if [[ $(type -t coreutils) == builtin ]]; then coreutils \"$@\"; else \"$@\"; fi; }; cu numfmt --debug 1000 2>&1; cu numfmt --debug --header 1000 2>&1; cu numfmt --debug --invalid=warn x 5 2>&1; cu numfmt --debug --to=si 1000 2>&1; cu numfmt --debug x 2>&1",
+      "requires": [
+        "numfmt"
+      ],
+      "expected_status": 2,
+      "stderr": "empty"
     }
   ]
 }

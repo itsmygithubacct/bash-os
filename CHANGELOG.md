@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `numfmt --debug` prints GNU's warnings: no conversion option, `--header` with command-line numbers, grouping with no effect, and numbers that failed to convert.
 - `date -d` reads ordinal and numbered day items (`third friday`, `2 monday`) and day abbreviations ending in a dot (`sun.`).
 - `date -d` accepts a day name followed directly by a comma (`sunday,23:00`).
 - `zlib -L N1,N2,...` ends xz blocks at the listed sizes (`xz --block-list`); the output matches

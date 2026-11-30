@@ -4372,6 +4372,7 @@ typedef struct {
   const char *radix;
   size_t radix_len;
   int stop;                  /* an abort-mode conversion error was reported */
+  int debug;                 /* --debug: warn about likely misuse */
 } bcu_numfmt_t;
 
 static const char *const bcu_nf_from_names[] = { "none", "auto", "si", "iec", "iec-i", NULL };
@@ -5051,7 +5052,7 @@ bcu_nf_option (bcu_numfmt_t *nf, const char *name, const char *arg,
   else if (!strcmp (name, "zero-terminated"))
     nf->line_delim = '\0';
   else if (!strcmp (name, "debug"))
-    ;
+    nf->debug = 1;
   else if (!strcmp (name, "help") || !strcmp (name, "version"))
     {
       printf ("Usage: numfmt [OPTION]... [NUMBER]...\n");
@@ -5170,6 +5171,18 @@ bcu_numfmt_run (WORD_LIST *list, bcu_numfmt_t *nf)
       return EXECUTION_FAILURE;
     }
   nf->auto_padding = nf->padding == 0 && nf->delimiter < 0;
+  /* --debug warnings, in GNU numfmt's order and words (G214). */
+  if (nf->debug && nf->from == BCU_SCALE_NONE && nf->to == BCU_SCALE_NONE
+      && !nf->grouping && nf->padding == 0 && !format)
+    builtin_error ("no conversion option specified");
+  if (nf->debug && header && values)
+    builtin_error ("--header ignored with command-line input");
+  if (nf->debug && nf->grouping)
+    {
+      const char *sep = nl_langinfo (THOUSEP);
+      if (!sep || !*sep)
+        builtin_error ("grouping has no effect in this locale");
+    }
 
   int valid = 1;
   if (values)
@@ -5212,6 +5225,8 @@ bcu_numfmt_run (WORD_LIST *list, bcu_numfmt_t *nf)
           return EXECUTION_FAILURE;
         }
     }
+  if (nf->debug && !valid && !nf->stop)
+    builtin_error ("failed to convert some of the input numbers");
   if (nf->stop) return 2;
   if (!valid && (nf->inval == BCU_INVAL_ABORT || nf->inval == BCU_INVAL_FAIL)) return 2;
   return EXECUTION_SUCCESS;
