@@ -5,6 +5,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `zlib -L N1,N2,...` ends xz blocks at the listed sizes (`xz --block-list`); the output matches
+  xz's byte for byte. `date -d` reads `11 pm` like `11pm` before a zone.
 - `zlib` takes `-B BYTES` (a new xz block every BYTES of input) and `-F CHAIN` (an xz filter
   chain in `xz --filters` syntax), both recorded in the stream.
 - `date -d` treats an am/pm time (`sunday 11pm EST`) like a 24-hour one when a zone follows a

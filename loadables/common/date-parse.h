@@ -460,6 +460,20 @@ bd_parse_with_relative (const char *s, const struct timespec *now,
                 while (hl && (head[hl - 1] == ' ' || head[hl - 1] == '\t')) head[--hl] = '\0';
                 const char *hw = strrchr (head, ' ');
                 hw = hw ? hw + 1 : head;
+                /* "11 pm", "11:00 PM": the meridian as its own word (G197). */
+                char joined[64];
+                if (hw != head && (!strcasecmp (hw, "am") || !strcasecmp (hw, "pm") ||
+                                   !strcasecmp (hw, "a.m.") || !strcasecmp (hw, "p.m."))) {
+                    const char *pe = hw - 1;
+                    while (pe > head && pe[-1] == ' ') pe--;
+                    const char *pw = pe;
+                    while (pw > head && pw[-1] != ' ') pw--;
+                    if ((size_t) (pe - pw) + strlen (hw) < sizeof joined) {
+                        memcpy (joined, pw, (size_t) (pe - pw));
+                        strcpy (joined + (pe - pw), hw);
+                        hw = joined;
+                    }
+                }
                 time_t wall;
                 long wall_nsec;
                 if (hl && bd_word_is_time (hw) &&

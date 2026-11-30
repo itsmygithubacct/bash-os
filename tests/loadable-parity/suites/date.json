@@ -194,6 +194,17 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "weekday-spaced-meridian-zone",
+      "kind": "parity",
+      "purpose": "am/pm as its own word ('11 pm') before a zone after a weekday moves the day like '11pm' (G197).",
+      "script": "export TZ=UTC0\nfor s in 'sunday 11 pm EST' 'sunday 11:00 PM PST' 'monday 12:30 am CET'; do date -d \"$s\" '+%a %T'; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

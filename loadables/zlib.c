@@ -275,6 +275,12 @@ static int bz_xz_single = 0;
 static int bz_xz_raw = 0;
 static uint64_t bz_xz_block = 0;               /* -B BYTES: xz --block-size */
 static const char *bz_xz_filters = NULL;       /* -F CHAIN: xz --filters */
+/* -L SIZES: xz --block-list, in bytes; the last one repeats, and a last 0
+   leaves the rest as one block. */
+#define BZ_XZ_BLIST_MAX 64
+static uint64_t bz_xz_blist[BZ_XZ_BLIST_MAX];
+static int bz_xz_nblist = 0;
+static lzma_action bz_xz_flush_action = LZMA_FULL_BARRIER;
 static uint64_t bz_xz_memlimit = UINT64_MAX;  /* -m BYTES: xz decoder limit */        /* -r: raw LZMA2, no container (xz --format=raw) */
 
 static int
@@ -303,7 +309,7 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
       else
         ret = lzma_alone_decoder (&s, bz_xz_memlimit);
     }
-  else if (encode && (bz_xz_filters || bz_xz_block))
+  else if (encode && (bz_xz_filters || bz_xz_block || bz_xz_nblist))
     {
       /* A filter chain and/or a block size (xz --filters, --block-size):
          the stream encoder that splits blocks and records the chain. */
@@ -336,14 +342,51 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
         ret = lzma_raw_encoder (&s, chain);
       else
         {
+          /* The block size bounds the encoder's buffers. With only a
+             --block-list it is the largest listed size, or what is left
+             of a regular file when the list ends in 0 (the rest as one
+             block); xz writes each block's sizes into its header. */
+          uint64_t bsz = bz_xz_block;
+          if (!bsz)
+            {
+              for (int i = 0; i < bz_xz_nblist; i++)
+                if (bz_xz_blist[i] > bsz) bsz = bz_xz_blist[i];
+              if (bz_xz_nblist && bz_xz_blist[bz_xz_nblist - 1] == 0)
+                {
+                  struct stat st;
+                  off_t at = lseek (in_fd, 0, SEEK_CUR);
+                  if (fstat (in_fd, &st) == 0 && S_ISREG (st.st_mode) && at >= 0)
+                    {
+                      uint64_t rest = (uint64_t) (st.st_size - at);
+                      /* xz's own default for that block, which sizes
+                         its header, unless the rest is larger. */
+                      uint64_t dflt = lzma_mt_block_size (chain);
+                      if (dflt != UINT64_MAX && dflt > bsz) bsz = dflt;
+                      if (rest > bsz) bsz = rest;
+                    }
+                  else
+                    bsz = 0;     /* unknown length: see below */
+                }
+              if (bsz == 0) bsz = 1;
+            }
+          bz_xz_flush_action = LZMA_FULL_BARRIER;
+          if (!bz_xz_block && bz_xz_nblist && bz_xz_blist[bz_xz_nblist - 1] == 0 && bsz == 1)
+            {
+              /* A pipe whose rest is one block: the single-threaded
+                 encoder, which needs no bound (LZMA_FULL_FLUSH). */
+              bz_xz_flush_action = LZMA_FULL_FLUSH;
+              ret = lzma_stream_encoder (&s, chain, bz_xz_check);
+              goto xz_init_done;
+            }
           lzma_mt mt;
           memset (&mt, 0, sizeof mt);
           mt.threads = 1;
-          mt.block_size = bz_xz_block;
+          mt.block_size = bsz;
           mt.filters = chain;
           mt.check = bz_xz_check;
           ret = lzma_stream_encoder_mt (&s, &mt);
         }
+    xz_init_done:
       if (have_chain)
         lzma_filters_free (chain, NULL);
     }
@@ -374,12 +417,22 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
   lzma_action action = LZMA_RUN;
   s.next_in = NULL; s.avail_in = 0;
   s.next_out = outbuf; s.avail_out = sizeof outbuf;
+  /* --block-list: the input offset where the current block ends. */
+  int bl_on = encode && bz_xz_nblist && fmt == BZ_XZ && !bz_xz_raw;
+  int bl_i = 0;
+  uint64_t bl_fed = 0, bl_end = bl_on ? bz_xz_blist[0] : 0;
+  if (bl_on && bl_end == 0) bl_on = 0;
 
   for (;;)
     {
-      if (s.avail_in == 0 && action != LZMA_FINISH)
+      if (bl_on && action == LZMA_RUN && s.avail_in == 0 && bl_fed == bl_end)
+        action = bz_xz_flush_action;
+      if (s.avail_in == 0 && action == LZMA_RUN)
         {
-          n = read (in_fd, inbuf, sizeof inbuf);
+          size_t want = sizeof inbuf;
+          if (bl_on && bl_end - bl_fed < want) want = (size_t) (bl_end - bl_fed);
+          n = read (in_fd, inbuf, want);
+          if (n > 0) bl_fed += (uint64_t) n;
           if (n < 0)
             {
               if (errno == EINTR) continue;
@@ -417,6 +470,15 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
           s.avail_out = sizeof outbuf;
         }
 
+      if (ret == LZMA_STREAM_END && (action == LZMA_FULL_BARRIER || action == LZMA_FULL_FLUSH))
+        {
+          /* That block is done: on to the next size in the list. */
+          action = LZMA_RUN;
+          if (bl_i + 1 < bz_xz_nblist) bl_i++;
+          if (bz_xz_blist[bl_i] == 0) bl_on = 0;
+          else bl_end += bz_xz_blist[bl_i];
+          continue;
+        }
       if (ret == LZMA_STREAM_END) break;
       if (ret != LZMA_OK)
         {
@@ -1276,9 +1338,10 @@ zlib_builtin (WORD_LIST *list)
   bz_xz_memlimit = UINT64_MAX;
   bz_xz_block = 0;
   bz_xz_filters = NULL;
+  bz_xz_nblist = 0;
   reset_internal_getopt ();
   /* Single-char flags. -1..-9 also valid (level shortcuts). */
-  while ((opt = internal_getopt (list, "edglvqMzRrsC:m:f:B:F:0123456789")) != -1)
+  while ((opt = internal_getopt (list, "edglvqMzRrsC:m:f:B:F:L:0123456789")) != -1)
     {
       switch (opt)
         {
@@ -1296,6 +1359,24 @@ zlib_builtin (WORD_LIST *list)
             break;
           }
         case 'F': bz_xz_filters = list_optarg; break;
+        case 'L':
+          {
+            const char *p = list_optarg;
+            bz_xz_nblist = 0;
+            while (*p)
+              {
+                char *e = NULL;
+                unsigned long long v = strtoull (p, &e, 10);
+                if (e == p || (*e && *e != ',') || bz_xz_nblist == BZ_XZ_BLIST_MAX)
+                  {
+                    builtin_error ("%s: invalid block list", list_optarg);
+                    return (EX_USAGE);
+                  }
+                bz_xz_blist[bz_xz_nblist++] = (uint64_t) v;
+                p = *e ? e + 1 : e;
+              }
+            break;
+          }
         case 'r': bz_xz_raw = 1; break;
         case 'm':
           {
@@ -1478,6 +1559,8 @@ char *zlib_doc[] = {
   "  -B BYTES starts a new xz block every BYTES of input (xz --block-size),",
   "  and -F CHAIN encodes with that filter chain (xz --filters syntax, e.g.",
   "  \"x86 lzma2:preset=6\"); both record the chain in the stream.",
+  "  -L N1,N2,... ends xz blocks after N1, N2, ... bytes (xz --block-list);",
+  "  the last size repeats, and a last 0 leaves the rest as one block.",
   "",
   "Compression levels: -1 (fastest) to -9 (max) for gzip/zlib/xz.",
   "  zstd accepts -1..-22 (use -f zstd -N).",
@@ -1498,6 +1581,6 @@ struct builtin zlib_struct = {
   zlib_builtin,
   BUILTIN_ENABLED,
   zlib_doc,
-  "zlib [-e|-d] [-g] [-f FORMAT|-z|-R] [-C CHECK] [-s] [-r] [-m BYTES] [-B BYTES] [-F CHAIN] [-N] [FILE] | zlib -l [-v [-v]] [-M] [-q [-q]] -f xz FILE...",
+  "zlib [-e|-d] [-g] [-f FORMAT|-z|-R] [-C CHECK] [-s] [-r] [-m BYTES] [-B BYTES] [-F CHAIN] [-L SIZES] [-N] [FILE] | zlib -l [-v [-v]] [-M] [-q [-q]] -f xz FILE...",
   0
 };
