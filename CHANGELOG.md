@@ -5,6 +5,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `date -d` applies a zone correction after a day of the week to the whole date and time, so it
+  can move the day (`sunday 23:00 -0200` is Monday 01:00 UTC).
 - `date -d` keeps a day of the week given before a time of day with a zone correction
   (`next monday 10:00 +1 hour`, `friday 10:00 -0500`).
 - `sort` takes `--files0-from=F`, `--batch-size=N` and `--compress-program=PROG`.

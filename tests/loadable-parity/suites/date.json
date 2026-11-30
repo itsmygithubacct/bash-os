@@ -161,6 +161,17 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "weekday-zone-correction-crosses-midnight",
+      "kind": "parity",
+      "purpose": "A zone correction applies to the weekday's date and time together, so it can move the day (G187).",
+      "script": "export TZ=UTC0\nfor s in 'sunday 23:00 -0200' 'friday 23:30 -1'; do date -d \"$s\" '+%a %T'; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

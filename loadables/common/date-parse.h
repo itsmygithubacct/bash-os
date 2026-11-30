@@ -419,6 +419,15 @@ bd_parse_with_relative (const char *s, const struct timespec *now,
                 *nsec = base_nsec;
                 return 0;
             }
+            /* The relative items (a day of the week first) act on the wall
+               time in that zone; the correction then applies to the whole
+               date and time, so it can move the day (G187). */
+            if (bd_parse_relative (rest, wall, wall_nsec, 1, dated, out, nsec) == 0) {
+                free (copy);
+                *out -= (time_t) offset;
+                return 0;
+            }
+            continue;
         }
         if (bd_parse_relative (rest, base, base_nsec, utc, dated, out, nsec) == 0) {
             free (copy);
