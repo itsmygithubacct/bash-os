@@ -2256,6 +2256,34 @@ bs_sort (WORD_LIST *list, const char **files)
             continue;
         }
         if (!strcmp (w, "--")) { operands_only = 1; list = list->next; continue; }
+        /* --compress-program=PROG (temporary files are not compressed here)
+           and --batch-size=N (merge fan-in) are accepted (G181). */
+        if (!strcmp (w, "--compress-program") || !strncmp (w, "--compress-program=", 19) ||
+            !strcmp (w, "--batch-size") || !strncmp (w, "--batch-size=", 13)) {
+            int batch = w[2] == 'b';
+            const char *value = strchr (w, '=');
+            if (value) value++;
+            else {
+                if (!list->next) { bos_shim_missing_arg (w, 0, "sort"); return EX_USAGE; }
+                list = list->next;
+                value = list->word->word;
+            }
+            if (batch) {
+                char *end;
+                unsigned long b = strtoul (value, &end, 10);
+                if (!isdigit ((unsigned char) *value) || *end) {
+                    builtin_error ("invalid --batch-size argument '%s'", value);
+                    return EX_USAGE;
+                }
+                if (b < 2) {
+                    builtin_error ("invalid --batch-size argument '%s'", value);
+                    fprintf (stderr, "sort: minimum --batch-size argument is '2'\n");
+                    return EX_USAGE;
+                }
+            }
+            list = list->next;
+            continue;
+        }
         if (!strcmp (w, "--parallel") || !strncmp (w, "--parallel=", 11)) {
             const char *value;
             if (w[10] == '=') value = w + 11;
@@ -2711,13 +2739,77 @@ out:
 int
 sort_builtin (WORD_LIST *list)
 {
+    /* --files0-from=F: the input names, NUL-terminated, from F ("-" is
+       stdin), as if given after "--" (G181). */
+    WORD_LIST *built = NULL;
+    {
+        const char *from = NULL;
+        int operands = 0, after_dd = 0;
+        const char *first_operand = NULL;
+        WORD_LIST *opts = NULL;
+        for (WORD_LIST *p = list; p; p = p->next) {
+            const char *w = p->word->word;
+            if (!after_dd && !strncmp (w, "--files0-from=", 14)) { from = w + 14; continue; }
+            if (!after_dd && !strcmp (w, "--files0-from")) {
+                if (!p->next) { bos_shim_missing_arg (w, 0, "sort"); dispose_words (opts); return EX_USAGE; }
+                p = p->next; from = p->word->word; continue;
+            }
+            if (!after_dd && !strcmp (w, "--")) { after_dd = 1; continue; }
+            if (after_dd || w[0] != '-' || !w[1]) { if (!operands) first_operand = w; operands = 1; }
+            opts = make_word_list (make_word (w), opts);
+        }
+        if (from) {
+            if (operands) {
+                builtin_error ("extra operand '%s'", first_operand);
+                fprintf (stderr, "file operands cannot be combined with --files0-from\n");
+                bos_shim_try_help ("sort");
+                dispose_words (opts);
+                return EX_USAGE;
+            }
+            FILE *f = strcmp (from, "-") ? fopen (from, "r") : stdin;
+            if (!f) {
+                builtin_error ("cannot open '%s' for reading: %s", from, strerror (errno));
+                dispose_words (opts);
+                return 2;
+            }
+            WORD_LIST *names = NULL;
+            char *line = NULL;
+            size_t cap = 0;
+            ssize_t n;
+            unsigned long bad = 0, idx = 0;
+            while ((n = getdelim (&line, &cap, '\0', f)) > 0) {
+                idx++;
+                if (line[n - 1] == '\0') n--;
+                line[n] = '\0';
+                if (!n) { bad = idx; break; }
+                names = make_word_list (make_word (line), names);
+            }
+            free (line);
+            if (f != stdin) fclose (f);
+            if (bad) {
+                builtin_error ("%s:%lu: invalid zero-length file name", from, bad);
+                dispose_words (opts); dispose_words (names);
+                return 2;
+            }
+            opts = make_word_list (make_word ("--"), opts);
+            /* Both lists were built reversed. */
+            WORD_LIST *all = REVERSE_LIST (names, WORD_LIST *);
+            WORD_LIST *head = REVERSE_LIST (opts, WORD_LIST *);
+            WORD_LIST *tail = head;
+            while (tail->next) tail = tail->next;
+            tail->next = all;
+            built = list = head;
+        } else
+            dispose_words (opts);
+    }
     size_t count = 0;
     for (WORD_LIST *p = list; p; p = p->next) count++;
     const char **files = calloc (count ? count : 1, sizeof *files);
-    if (!files) return EXECUTION_FAILURE;
+    if (!files) { if (built) dispose_words (built); return EXECUTION_FAILURE; }
     int rc = bs_sort (list, files);
     bs_debug = 0;
     free (files);
+    if (built) dispose_words (built);
     return rc;
 }
 

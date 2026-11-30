@@ -5,6 +5,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `sort` takes `--files0-from=F`, `--batch-size=N` and `--compress-program=PROG`.
+- `find -printf` `%Tk`/`%Tl` (and `%A`/`%C`) print the space-padded 24- and 12-hour hour.
+- `date -d` reads a signed number after a time of day as a zone correction after a day word too
+  (`tomorrow 10:00 +1 hour`).
 - `date -d` takes items in any order (`tomorrow 10:00`, `next monday 9am`, `3 days ago 10:00`,
   `1970-01-01 UTC 1234567890 seconds`); after a time of day alone, a day of the week moves the date
   and keeps that time.

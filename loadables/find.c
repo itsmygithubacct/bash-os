@@ -1312,6 +1312,15 @@ bf_time_string (char kind, const struct timespec *ts, char *buf, size_t sz)
             snprintf (buf, sz, "%s.%s", tmp, frac);
         return;
     }
+    /* %k and %l (hour 0-23 and 1-12, space-padded): musl's strftime has
+       neither (G180). */
+    if (kind == 'k' || kind == 'l')
+    {
+        int h = tm.tm_hour;
+        if (kind == 'l') h = h % 12 ? h % 12 : 12;
+        snprintf (buf, sz, "%2d", h);
+        return;
+    }
     char one[3] = { '%', kind, '\0' };
     if (strftime (buf, sz, one, &tm) == 0) buf[0] = '\0';
 }

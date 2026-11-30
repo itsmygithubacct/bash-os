@@ -139,6 +139,17 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "zone-correction-after-relative-day",
+      "kind": "parity",
+      "purpose": "A signed number right after a time of day is a zone correction even after a day word (G178).",
+      "script": "export TZ=UTC0\ndate -d '2026-01-07 10:00 +1 hour' '+%F %T'\ndate -d '10:00 +2 hours' +%T",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -1006,6 +1006,9 @@ bd_parse_reordered (const char *s, const struct timespec *now,
             take = 1;
         else if ((!strcmp (lw, "next") || !strcmp (lw, "last") || !strcmp (lw, "this")) && i + 1 < nt)
             take = 2;
+        else if ((lw[0] == '+' || lw[0] == '-') && i > 0 && strchr (tok[i - 1], ':') &&
+                 lw[1] >= '0' && lw[1] <= '9')
+            take = 0;   /* "10:00 +1": a zone correction on the time (G178) */
         else if (i + 1 < nt && strspn (lw + (lw[0] == '+' || lw[0] == '-'), "0123456789") ==
                      strlen (lw + (lw[0] == '+' || lw[0] == '-')) && lw[lw[0] == '+' || lw[0] == '-']) {
             char nw[32];
