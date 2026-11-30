@@ -5,6 +5,11 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `date -d` takes items in any order (`tomorrow 10:00`, `next monday 9am`, `3 days ago 10:00`,
+  `1970-01-01 UTC 1234567890 seconds`); after a time of day alone, a day of the week moves the date
+  and keeps that time.
+- `tail --follow=name` without `--retry` does not wait for a name it cannot open.
+- `zlib -f xz -m BYTES` limits the decoder's memory.
 - `cksum`, `cmp`, `fold`, `paste`, `readlink`, `hostid`, `link`, `uptime`, `free`, `ps` and `diff`
   print the GNU, diffutils or procps-ng `--help` text instead of a one-line usage.
 - `tail` reports a directory as `error reading 'DIR': Is a directory` (status 1), and `tail -f`

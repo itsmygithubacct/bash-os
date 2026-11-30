@@ -631,6 +631,7 @@ tail_builtin (WORD_LIST *list)
     int follow = 0;
     int follow_retry = 0;
     int retry_opt = 0;
+    int name_only = 0;
     bt_watch_pid = 0;
     int quiet = 0;
     int verbose = 0;
@@ -767,6 +768,9 @@ tail_builtin (WORD_LIST *list)
         if (!strcmp (w, "-F") || !strcmp (w, "--follow=name")) {
             follow = 1;
             follow_retry = 1;
+            /* --follow=name alone does not retry a name it cannot open at
+               the start; -F is --follow=name --retry (G177). */
+            if (w[1] == '-') name_only = 1; else { name_only = 0; retry_opt = 1; }
             list = list->next;
             continue;
         }
@@ -861,6 +865,7 @@ tail_builtin (WORD_LIST *list)
     }
 
 operands:;
+    if (retry_opt) name_only = 0;
     if (retry_opt) {
         if (follow)
             follow_retry = 1;
@@ -922,7 +927,7 @@ operands:;
                     fprintf (stderr, "tail: cannot open '%s' for reading: %s\n",
                              p->word->word, strerror (open_error));
                 rc = EXECUTION_FAILURE;
-                if (paths && follow_retry) {
+                if (paths && follow_retry && !name_only) {
                     initial_errors[p_idx] = open_error;
                     paths[p_idx++] = p->word->word;
                 }
@@ -962,7 +967,7 @@ operands:;
         }
         /* -f with nothing left that can be followed ends, as GNU tail
            does; -F keeps trying the names. */
-        if (follow && !follow_retry && p_idx == 0 && named_files) {
+        if (follow && (!follow_retry || name_only) && p_idx == 0 && named_files) {
             fflush (stdout);
             fprintf (stderr, "tail: no files remaining\n");
             rc = EXECUTION_FAILURE;

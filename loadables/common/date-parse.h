@@ -243,7 +243,7 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
             if (*p < '0' || *p > '9') return -1;
             amount = 0;
             while (*p >= '0' && *p <= '9') {
-                if (amount > 100000000LL) return -1;
+                if (amount > 1000000000000LL) return -1;
                 amount = amount * 10 + (*p++ - '0');
             }
             if (neg) amount = -amount;
@@ -320,12 +320,16 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
     struct tm tm;
     time_t t = base;
     if (!(utc ? gmtime_r (&t, &tm) : localtime_r (&t, &tm))) return -1;
-    /* GNU ignores a day of the week when a calendar date is also given. */
-    if (day_number >= 0 && !dated) {
+    /* GNU ignores a day of the week when a calendar date is also given
+       (DATED 1). After a time of day alone (DATED 2) it moves the day and
+       keeps that time ("9am next monday"). */
+    if (day_number >= 0 && dated != 1) {
         tm.tm_mday += (day_number - tm.tm_wday + 7) % 7
             + 7 * (day_ordinal - (0 < day_ordinal && tm.tm_wday != day_number));
-        tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
-        base_nsec = 0;
+        if (!dated) {
+            tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+            base_nsec = 0;
+        }
     }
     if (rel[0] > INT_MAX / 2 || rel[0] < -(INT_MAX / 2) ||
         rel[1] > INT_MAX / 2 || rel[1] < -(INT_MAX / 2) ||
@@ -404,7 +408,19 @@ bd_parse_with_relative (const char *s, const struct timespec *now,
                 return 0;
             }
         }
-        if (bd_parse_relative (rest, base, base_nsec, utc, 1, out, nsec) == 0) {
+        /* Does the prefix name a calendar date, or only a time of day?
+           Parsed against a NOW three days later, a time-only prefix moves
+           with it. */
+        int dated = 1;
+        {
+            struct timespec later = *now;
+            time_t b2;
+            long n2;
+            later.tv_sec += 3 * 86400;
+            if (bd_parse_d (copy, &later, &b2, &n2, utc) == 0 && b2 - base == 3 * 86400)
+                dated = 2;
+        }
+        if (bd_parse_relative (rest, base, base_nsec, utc, dated, out, nsec) == 0) {
             free (copy);
             return 0;
         }
@@ -942,13 +958,95 @@ bd_parse_d (const char *s, const struct timespec *now,
     return bd_parse_items (s, now, out, nsec, utc);
 }
 
+/* Is WORD (lower case) a relative-item word: a unit, "ago", "now",
+   "today", "yesterday", "tomorrow" or a day of the week? 1 unit, 2 other. */
+static int
+bd_rel_word (const char *w)
+{
+    static const char *units[] = { "year", "month", "fortnight", "week", "day",
+        "hour", "minute", "min", "second", "sec", NULL };
+    static const char *other[] = { "ago", "now", "today", "yesterday", "tomorrow", NULL };
+    size_t n = strlen (w);
+    for (int i = 0; units[i]; i++) {
+        size_t len = strlen (units[i]);
+        if (!strcmp (w, units[i]) || (n == len + 1 && !strncmp (w, units[i], len) && w[len] == 's'))
+            return 1;
+    }
+    for (int i = 0; other[i]; i++)
+        if (!strcmp (w, other[i])) return 2;
+    if (bd_weekday_word (w) >= 0) return 2;
+    return 0;
+}
+
+/* GNU takes date items in any order ("tomorrow 10:00", "next monday 9am",
+   "3 days ago 10:00"). Move the relative items after the absolute ones
+   and parse "ABSOLUTE RELATIVE" (G173). */
+static int
+bd_parse_reordered (const char *s, const struct timespec *now,
+                    time_t *out, long *nsec, int utc)
+{
+    size_t len = strlen (s);
+    char *abs = malloc (len + 2), *rel = malloc (len + 2), *copy = strdup (s);
+    int rc = -1, moved = 0;
+    if (!abs || !rel || !copy) goto done;
+    abs[0] = rel[0] = '\0';
+    char *tok[64];
+    int nt = 0;
+    for (char *t = strtok (copy, " \t"); t && nt < 64; t = strtok (NULL, " \t"))
+        tok[nt++] = t;
+    for (int i = 0; i < nt; i++) {
+        char lw[32];
+        size_t k = 0;
+        for (const char *c = tok[i]; *c && k + 1 < sizeof lw; c++)
+            lw[k++] = (char) ((*c >= 'A' && *c <= 'Z') ? *c | 0x20 : *c);
+        lw[k] = '\0';
+        if (k && lw[k - 1] == ',') lw[--k] = '\0';
+        int take = 0;
+        if (bd_rel_word (lw))
+            take = 1;
+        else if ((!strcmp (lw, "next") || !strcmp (lw, "last") || !strcmp (lw, "this")) && i + 1 < nt)
+            take = 2;
+        else if (i + 1 < nt && strspn (lw + (lw[0] == '+' || lw[0] == '-'), "0123456789") ==
+                     strlen (lw + (lw[0] == '+' || lw[0] == '-')) && lw[lw[0] == '+' || lw[0] == '-']) {
+            char nw[32];
+            size_t m = 0;
+            for (const char *c = tok[i + 1]; *c && m + 1 < sizeof nw; c++)
+                nw[m++] = (char) ((*c >= 'A' && *c <= 'Z') ? *c | 0x20 : *c);
+            nw[m] = '\0';
+            if (bd_rel_word (nw) == 1) take = 2;
+        }
+        for (int j = 0; j < (take ? take : 1); j++) {
+            char *dst = take ? rel : abs;
+            if (*dst) strcat (dst, " ");
+            strcat (dst, tok[i + j]);
+        }
+        /* A relative item before an absolute one is what moves. */
+        if (take && *abs == '\0') moved = 1;
+        else if (!take && *rel) moved = 1;
+        if (take) i += take - 1;
+    }
+    if (!moved || !*abs || !*rel) goto done;
+    char *joined = malloc (len + 3);
+    if (!joined) goto done;
+    snprintf (joined, len + 3, "%s %s", abs, rel);
+    rc = bd_parse_with_relative (joined, now, out, nsec, utc);
+    free (joined);
+done:
+    free (abs);
+    free (rel);
+    free (copy);
+    return rc;
+}
+
 static int
 bd_parse_date_rest (const char *s, const struct timespec *now,
                     time_t *out, long *nsec, int utc)
 {
     if (bd_parse_d (s, now, out, nsec, utc) == 0)
         return 0;
-    return bd_parse_with_relative (s, now, out, nsec, utc);
+    if (bd_parse_with_relative (s, now, out, nsec, utc) == 0)
+        return 0;
+    return bd_parse_reordered (s, now, out, nsec, utc);
 }
 
 /* Parse REST in time zone ZONE. The TZ variable the shell would use

@@ -317,6 +317,17 @@
       ],
       "expected_status": 0,
       "stderr": "nonempty"
+    },
+    {
+      "id": "follow-name-without-retry",
+      "kind": "parity",
+      "purpose": "--follow=name without --retry does not wait for a name it cannot open: no files remaining, status 1 (G177).",
+      "script": "r=0; tail --follow=name nosuch || r=$?\necho \"rc=$r\"",
+      "requires": [
+        "tail"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
     }
   ]
 }

@@ -128,6 +128,17 @@
           "id": "mig-w6-date-setter-request"
         }
       ]
+    },
+    {
+      "id": "items-in-any-order",
+      "kind": "parity",
+      "purpose": "Relative items may come before the time of day and absolute items after them, as GNU's parser takes items in any order (G173).",
+      "script": "export TZ=UTC0\nb=2026-01-07\ndate -d \"$b 10:00 tomorrow\" '+%F %T'\ndate -d \"1970-01-01 UTC 1234567890 seconds\" +%s\ndate -d \"2026-01-05 next monday\" +%F\ndate -d \"2026-01-05 9am\" '+%F %T'",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

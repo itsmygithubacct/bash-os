@@ -272,7 +272,8 @@ bz_codec_zlib (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
 /* -C CHECK (xz --check) and -s (xz --single-stream); set per call. */
 static lzma_check bz_xz_check = LZMA_CHECK_CRC64;
 static int bz_xz_single = 0;
-static int bz_xz_raw = 0;        /* -r: raw LZMA2, no container (xz --format=raw) */
+static int bz_xz_raw = 0;
+static uint64_t bz_xz_memlimit = UINT64_MAX;  /* -m BYTES: xz decoder limit */        /* -r: raw LZMA2, no container (xz --format=raw) */
 
 static int
 bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
@@ -298,7 +299,7 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
           ret = lzma_alone_encoder (&s, &opt_lzma);
         }
       else
-        ret = lzma_alone_decoder (&s, UINT64_MAX);
+        ret = lzma_alone_decoder (&s, bz_xz_memlimit);
     }
   else if (bz_xz_raw)
     {
@@ -317,7 +318,7 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
   else
     ret = encode
           ? lzma_easy_encoder (&s, (uint32_t) level, bz_xz_check)
-          : lzma_auto_decoder (&s, UINT64_MAX, bz_xz_single ? 0 : LZMA_CONCATENATED);
+          : lzma_auto_decoder (&s, bz_xz_memlimit, bz_xz_single ? 0 : LZMA_CONCATENATED);
   if (ret != LZMA_OK)
     {
       builtin_error ("lzma init: code=%d", (int) ret);
@@ -1226,14 +1227,27 @@ zlib_builtin (WORD_LIST *list)
   bz_xz_check = LZMA_CHECK_CRC64;
   bz_xz_single = 0;
   bz_xz_raw = 0;
+  bz_xz_memlimit = UINT64_MAX;
   reset_internal_getopt ();
   /* Single-char flags. -1..-9 also valid (level shortcuts). */
-  while ((opt = internal_getopt (list, "edglvqMzRrsC:f:0123456789")) != -1)
+  while ((opt = internal_getopt (list, "edglvqMzRrsC:m:f:0123456789")) != -1)
     {
       switch (opt)
         {
         case 's': bz_xz_single = 1; break;
         case 'r': bz_xz_raw = 1; break;
+        case 'm':
+          {
+            char *e = NULL;
+            unsigned long long v = strtoull (list_optarg, &e, 10);
+            if (e == list_optarg || *e)
+              {
+                builtin_error ("%s: invalid memory limit", list_optarg);
+                return (EX_USAGE);
+              }
+            bz_xz_memlimit = v ? (uint64_t) v : UINT64_MAX;
+            break;
+          }
         case 'C':
           if      (strcmp (list_optarg, "none")   == 0) bz_xz_check = LZMA_CHECK_NONE;
           else if (strcmp (list_optarg, "crc32")  == 0) bz_xz_check = LZMA_CHECK_CRC32;
@@ -1398,7 +1412,8 @@ char *zlib_doc[] = {
   "",
   "xz: -C CHECK picks the integrity check written by -e (none, crc32,",
   "  crc64 (default), sha256); -s decodes only the first stream; -r reads",
-  "  and writes raw LZMA2 data with no container (xz --format=raw).",
+  "  and writes raw LZMA2 data with no container (xz --format=raw);",
+  "  -m BYTES limits the xz decoder's memory (liblzma code 6 when reached).",
   "",
   "Compression levels: -1 (fastest) to -9 (max) for gzip/zlib/xz.",
   "  zstd accepts -1..-22 (use -f zstd -N).",
@@ -1419,6 +1434,6 @@ struct builtin zlib_struct = {
   zlib_builtin,
   BUILTIN_ENABLED,
   zlib_doc,
-  "zlib [-e|-d] [-g] [-f FORMAT|-z|-R] [-C CHECK] [-s] [-N] [FILE] | zlib -l [-v [-v]] [-M] [-q [-q]] -f xz FILE...",
+  "zlib [-e|-d] [-g] [-f FORMAT|-z|-R] [-C CHECK] [-s] [-r] [-m BYTES] [-N] [FILE] | zlib -l [-v [-v]] [-M] [-q [-q]] -f xz FILE...",
   0
 };
