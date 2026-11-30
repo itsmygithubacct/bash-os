@@ -216,6 +216,17 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "ordinal-and-dotted-day-items",
+      "kind": "parity",
+      "purpose": "Ordinals and numbers before a day name count weeks, and a day abbreviation may end in a dot (G207).",
+      "script": "export TZ=UTC0\nb='2026-11-30 12:00'\nfor s in 'first sunday' 'third friday 10:00' 'eleventh friday' '2 monday' '1 sunday' 'sun. 23:00' 'Dec 2 monday'; do date -d \"$s\" '+%a' >/dev/null && echo ok; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

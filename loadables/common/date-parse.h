@@ -1111,10 +1111,88 @@ done:
     return rc;
 }
 
+/* Day-of-week items as GNU reads them (G207): "sun." is "sun", and a
+   number or ordinal word before a day name counts weeks: "third friday"
+   is "2 weeks next friday" ("next DAY" is the first such day after
+   today, or a week on when today is that day), "1 sunday" is "next
+   sunday" and "0 sunday" is "this sunday". A number right after a month
+   name is that month's day and stays. Returns a new string, or NULL when
+   nothing changed. */
+static char *
+bd_normalize_day_items (const char *s)
+{
+    static const char *const ord[] = {
+        "first", "next", "third", "fourth", "fifth", "sixth", "seventh",
+        "eighth", "ninth", "tenth", "eleventh", "twelfth", NULL
+    };
+    static const int ordn[] = { 1, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    size_t n = strlen (s);
+    char *outp = malloc (4 * n + 64);
+    if (!outp) return NULL;
+    size_t o = 0;
+    int changed = 0;
+    const char *p = s, *prev_word = NULL;
+    size_t prev_len = 0;
+    while (*p) {
+        if (*p == ' ' || *p == '\t') { outp[o++] = *p++; continue; }
+        const char *w = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        size_t wl = (size_t) (p - w);
+        /* The next word, if any. */
+        const char *nw = p;
+        while (*nw == ' ' || *nw == '\t') nw++;
+        const char *ne = nw;
+        while (*ne && *ne != ' ' && *ne != '\t' && *ne != ',') ne++;
+        size_t nl = (size_t) (ne - nw);
+        int next_is_day = nl >= 3 && bd_weekday_index (nw) >= 0;
+        if (next_is_day) {
+            /* The day word must be a day name: letters, maybe a dot. */
+            for (size_t k = 0; k < nl; k++)
+                if (!bd_is_alpha (nw[k]) && !(nw[k] == '.' && k + 1 == nl)) { next_is_day = 0; break; }
+        }
+        long count = -1;
+        if (next_is_day) {
+            if (wl <= 3 && strspn (w, "0123456789") == wl) {
+                int after_month = prev_word && prev_len >= 3 && bd_month_index (prev_word) >= 0;
+                if (!after_month) count = strtol (w, NULL, 10);
+            } else {
+                for (int k = 0; ord[k]; k++)
+                    if (wl == strlen (ord[k]) && !strncasecmp (w, ord[k], wl)) { count = ordn[k]; break; }
+                if (count == 1 && wl == 4) count = -1;   /* "next" stays as it is */
+            }
+        }
+        if (count >= 0) {
+            if (count == 0) o += (size_t) sprintf (outp + o, "this");
+            else if (count == 1) o += (size_t) sprintf (outp + o, "next");
+            else o += (size_t) sprintf (outp + o, "%ld weeks next", count - 1);
+            changed = 1;
+        } else if (wl >= 4 && w[wl - 1] == '.' && bd_weekday_index (w) >= 0) {
+            int letters = 1;
+            for (size_t k = 0; k + 1 < wl; k++) if (!bd_is_alpha (w[k])) letters = 0;
+            if (letters) { memcpy (outp + o, w, wl - 1); o += wl - 1; changed = 1; }
+            else { memcpy (outp + o, w, wl); o += wl; }
+        } else {
+            memcpy (outp + o, w, wl); o += wl;
+        }
+        prev_word = w; prev_len = wl;
+    }
+    outp[o] = '\0';
+    if (!changed) { free (outp); return NULL; }
+    return outp;
+}
+
+static int bd_parse_date_rest (const char *, const struct timespec *, time_t *, long *, int);
+
 static int
 bd_parse_date_rest (const char *s, const struct timespec *now,
                     time_t *out, long *nsec, int utc)
 {
+    char *norm = bd_normalize_day_items (s);
+    if (norm) {
+        int nrc = bd_parse_date_rest (norm, now, out, nsec, utc);
+        free (norm);
+        return nrc;
+    }
     if (bd_parse_d (s, now, out, nsec, utc) == 0)
         return 0;
     if (bd_parse_with_relative (s, now, out, nsec, utc) == 0)

@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `date -d` reads ordinal and numbered day items (`third friday`, `2 monday`) and day abbreviations ending in a dot (`sun.`).
 - `date -d` accepts a day name followed directly by a comma (`sunday,23:00`).
 - `zlib -L N1,N2,...` ends xz blocks at the listed sizes (`xz --block-list`); the output matches
   xz's byte for byte. `date -d` reads `11 pm` like `11pm` before a zone.
