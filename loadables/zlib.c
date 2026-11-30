@@ -273,6 +273,8 @@ bz_codec_zlib (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
 static lzma_check bz_xz_check = LZMA_CHECK_CRC64;
 static int bz_xz_single = 0;
 static int bz_xz_raw = 0;
+static uint64_t bz_xz_block = 0;               /* -B BYTES: xz --block-size */
+static const char *bz_xz_filters = NULL;       /* -F CHAIN: xz --filters */
 static uint64_t bz_xz_memlimit = UINT64_MAX;  /* -m BYTES: xz decoder limit */        /* -r: raw LZMA2, no container (xz --format=raw) */
 
 static int
@@ -300,6 +302,50 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
         }
       else
         ret = lzma_alone_decoder (&s, bz_xz_memlimit);
+    }
+  else if (encode && (bz_xz_filters || bz_xz_block))
+    {
+      /* A filter chain and/or a block size (xz --filters, --block-size):
+         the stream encoder that splits blocks and records the chain. */
+      lzma_filter chain[LZMA_FILTERS_MAX + 1];
+      lzma_options_lzma opt_preset;
+      int have_chain = 0;
+      if (bz_xz_filters)
+        {
+          int pos = 0;
+          const char *err = lzma_str_to_filters (bz_xz_filters, &pos, chain,
+                                                 0, NULL);
+          if (err)
+            {
+              builtin_error ("--filters: %s", err);
+              return 1;
+            }
+          have_chain = 1;
+        }
+      else
+        {
+          if (lzma_lzma_preset (&opt_preset, (uint32_t) level))
+            {
+              builtin_error ("lzma preset: %d", level);
+              return 1;
+            }
+          chain[0] = (lzma_filter) { .id = LZMA_FILTER_LZMA2, .options = &opt_preset };
+          chain[1] = (lzma_filter) { .id = LZMA_VLI_UNKNOWN, .options = NULL };
+        }
+      if (bz_xz_raw)
+        ret = lzma_raw_encoder (&s, chain);
+      else
+        {
+          lzma_mt mt;
+          memset (&mt, 0, sizeof mt);
+          mt.threads = 1;
+          mt.block_size = bz_xz_block;
+          mt.filters = chain;
+          mt.check = bz_xz_check;
+          ret = lzma_stream_encoder_mt (&s, &mt);
+        }
+      if (have_chain)
+        lzma_filters_free (chain, NULL);
     }
   else if (bz_xz_raw)
     {
@@ -1228,13 +1274,28 @@ zlib_builtin (WORD_LIST *list)
   bz_xz_single = 0;
   bz_xz_raw = 0;
   bz_xz_memlimit = UINT64_MAX;
+  bz_xz_block = 0;
+  bz_xz_filters = NULL;
   reset_internal_getopt ();
   /* Single-char flags. -1..-9 also valid (level shortcuts). */
-  while ((opt = internal_getopt (list, "edglvqMzRrsC:m:f:0123456789")) != -1)
+  while ((opt = internal_getopt (list, "edglvqMzRrsC:m:f:B:F:0123456789")) != -1)
     {
       switch (opt)
         {
         case 's': bz_xz_single = 1; break;
+        case 'B':
+          {
+            char *e = NULL;
+            unsigned long long v = strtoull (list_optarg, &e, 10);
+            if (e == list_optarg || *e)
+              {
+                builtin_error ("%s: invalid block size", list_optarg);
+                return (EX_USAGE);
+              }
+            bz_xz_block = (uint64_t) v;
+            break;
+          }
+        case 'F': bz_xz_filters = list_optarg; break;
         case 'r': bz_xz_raw = 1; break;
         case 'm':
           {
@@ -1414,6 +1475,9 @@ char *zlib_doc[] = {
   "  crc64 (default), sha256); -s decodes only the first stream; -r reads",
   "  and writes raw LZMA2 data with no container (xz --format=raw);",
   "  -m BYTES limits the xz decoder's memory (liblzma code 6 when reached).",
+  "  -B BYTES starts a new xz block every BYTES of input (xz --block-size),",
+  "  and -F CHAIN encodes with that filter chain (xz --filters syntax, e.g.",
+  "  \"x86 lzma2:preset=6\"); both record the chain in the stream.",
   "",
   "Compression levels: -1 (fastest) to -9 (max) for gzip/zlib/xz.",
   "  zstd accepts -1..-22 (use -f zstd -N).",
@@ -1434,6 +1498,6 @@ struct builtin zlib_struct = {
   zlib_builtin,
   BUILTIN_ENABLED,
   zlib_doc,
-  "zlib [-e|-d] [-g] [-f FORMAT|-z|-R] [-C CHECK] [-s] [-r] [-m BYTES] [-N] [FILE] | zlib -l [-v [-v]] [-M] [-q [-q]] -f xz FILE...",
+  "zlib [-e|-d] [-g] [-f FORMAT|-z|-R] [-C CHECK] [-s] [-r] [-m BYTES] [-B BYTES] [-F CHAIN] [-N] [FILE] | zlib -l [-v [-v]] [-M] [-q [-q]] -f xz FILE...",
   0
 };
