@@ -1119,7 +1119,31 @@ bd_parse_date_rest (const char *s, const struct timespec *now,
         return 0;
     if (bd_parse_with_relative (s, now, out, nsec, utc) == 0)
         return 0;
-    return bd_parse_reordered (s, now, out, nsec, utc);
+    if (bd_parse_reordered (s, now, out, nsec, utc) == 0)
+        return 0;
+    /* "sunday,23:00": a day name may be followed by a comma with no space
+       after it (G203). Retry with a space there. */
+    size_t n = strlen (s);
+    char *sp = malloc (2 * n + 1);
+    if (!sp) return -1;
+    size_t o = 0;
+    int changed = 0;
+    for (size_t i = 0; i < n; i++) {
+        sp[o++] = s[i];
+        if (s[i] == ',' && i + 1 < n && s[i + 1] != ' ' && s[i + 1] != '\t') {
+            size_t w = i;
+            while (w > 0 && bd_is_alpha (s[w - 1])) w--;
+            if (i - w >= 3 && bd_weekday_index (s + w) >= 0) { sp[o++] = ' '; changed = 1; }
+        }
+    }
+    sp[o] = '\0';
+    int rc = -1;
+    if (changed)
+        rc = bd_parse_d (sp, now, out, nsec, utc) == 0
+             || bd_parse_with_relative (sp, now, out, nsec, utc) == 0
+             || bd_parse_reordered (sp, now, out, nsec, utc) == 0 ? 0 : -1;
+    free (sp);
+    return rc;
 }
 
 /* Parse REST in time zone ZONE. The TZ variable the shell would use

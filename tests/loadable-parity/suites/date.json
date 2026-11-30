@@ -205,6 +205,17 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "weekday-comma-no-space",
+      "kind": "parity",
+      "purpose": "A day name followed directly by a comma and a time (G203).",
+      "script": "export TZ=UTC0\nfor s in 'sunday,23:00' 'sun,23:00' 'sunday,11 pm EST'; do date -d \"$s\" '+%a %T'; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
