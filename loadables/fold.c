@@ -34,7 +34,6 @@
 #include <inttypes.h>
 
 #include "loadables.h"
-#include "gnu-help-texts.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
 
@@ -329,8 +328,6 @@ bf_fold_stream (FILE *in, const bf_opts *o, const char *name, bl_output *out)
 int
 fold_builtin (WORD_LIST *list)
 {
-    if (BOS_GNU_HELP (list, bos_gnu_help_fold))
-        return sh_chkwrite (EXECUTION_SUCCESS);
     bf_opts o = { .width = 80, .bflag = 0, .sflag = 0, .cflag = 0 };
     bf_files files = {0};
 

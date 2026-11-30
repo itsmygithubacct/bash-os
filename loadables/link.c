@@ -27,14 +27,11 @@
 #include <errno.h>
 
 #include "loadables.h"
-#include "gnu-help-texts.h"
 #include "shim-prog-name.h"
 
 int
 link_builtin (WORD_LIST *list)
 {
-    if (BOS_GNU_HELP (list, bos_gnu_help_link))
-        return sh_chkwrite (EXECUTION_SUCCESS);
     if (list && strcmp (list->word->word, "--help") == 0) {
         builtin_usage ();
         return EXECUTION_SUCCESS;

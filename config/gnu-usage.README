@@ -1,0 +1,9 @@
+config/gnu-usage/NAME holds the synopsis line(s) the GNU program NAME
+prints at the top of its --help ("Usage: head [OPTION]... [FILE]..." and
+any "  or:  ..." lines; for procps tools their "Usage:" block). Only that
+command-line notation is kept here. build.sh compiles it into the shell
+(patches/gnu-help.patch): NAME --help for a builtin that stands in for the
+program prints these lines and then the builtin's own help text.
+
+To refresh on a host with the programs (coreutils 9.7, diffutils, procps):
+take the leading "Usage:"/"  or:" lines of `LC_ALL=C NAME --help`.

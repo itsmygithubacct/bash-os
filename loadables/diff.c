@@ -68,7 +68,6 @@
 #include <locale.h>
 
 #include "loadables.h"
-#include "gnu-help-texts.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
 
@@ -2428,8 +2427,6 @@ bd_palette_free (void)
 int
 diff_builtin (WORD_LIST *list)
 {
-    if (BOS_GNU_HELP (list, bos_gnu_help_diff))
-        return sh_chkwrite (EXECUTION_SUCCESS);
     bd_opts o = {0};
     bd_parse ps = { &o, 0, NULL, NULL, 0 };
     const char **paths = NULL;

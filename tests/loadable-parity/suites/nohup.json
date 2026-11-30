@@ -110,8 +110,8 @@
     {
       "id": "nohup-help-contract",
       "kind": "contract",
-      "purpose": "The loadable help describes its command and signal behavior.",
-      "script": "metadata=$(nohup --help); [[ $metadata == *'Run CMD with SIGHUP ignored'* && $metadata == *'CMD may be an enabled shell builtin or an external executable.'* ]]; printf 'help-ok\\n'",
+      "purpose": "--help starts with GNU's usage line (G216).",
+      "script": "metadata=$(nohup --help); [[ $metadata == 'Usage: nohup COMMAND [ARG]...'* ]]; printf 'help-ok\\n'",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "help-ok\n"

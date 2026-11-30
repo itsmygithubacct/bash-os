@@ -216,12 +216,12 @@
     },
     {
       "id": "help_gnu_usage",
-      "purpose": "--help starts with GNU coreutils' usage, description and option lines (G146).",
+      "purpose": "--help starts with GNU coreutils' usage line (G146, G216).",
       "kind": "contract",
-      "script": "tty --help | head -6",
+      "script": "tty --help | head -1",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "Usage: tty [OPTION]...\nPrint the file name of the terminal connected to standard input.\n\n  -s, --silent, --quiet   print nothing, only return an exit status\n      --help        display this help and exit\n      --version     output version information and exit\n"
+      "stdout": "Usage: tty [OPTION]...\n"
     },
     {
       "id": "version_status",

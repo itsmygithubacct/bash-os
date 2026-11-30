@@ -40,7 +40,6 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
-#include "gnu-help-texts.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 
@@ -166,8 +165,6 @@ bcm_try (void)
 int
 cmp_builtin (WORD_LIST *list)
 {
-    if (BOS_GNU_HELP (list, bos_gnu_help_cmp))
-        return sh_chkwrite (EXECUTION_SUCCESS);
     int lflag = 0, sflag = 0, bflag = 0, c;
     const char *paths[2] = { NULL, NULL };
     int npath = 0;

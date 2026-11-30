@@ -33,7 +33,6 @@
 #include <time.h>
 
 #include "loadables.h"
-#include "gnu-help-texts.h"
 #include "shim-prog-name.h"
 
 #define BPS_BUF 4096
@@ -1445,8 +1444,6 @@ bps_forest_order (const bps_list *l, size_t *order, int *depths)
 int
 ps_builtin (WORD_LIST *list)
 {
-    if (BOS_GNU_HELP (list, bos_gnu_help_ps))
-        return sh_chkwrite (EXECUTION_SUCCESS);
     int all = 0, full = 0, Full = 0, longf = 0, jobs = 0, yflag = 0;
     int bsd = 0, bsd_a = 0, bsd_x = 0, bsd_u = 0, bsd_j = 0, bsd_l = 0, bsd_operand = 0;
     bps_colspec cols[BPS_MAX_COLS];

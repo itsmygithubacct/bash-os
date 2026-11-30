@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `NAME --help` for a builtin that stands in for a GNU program starts with the program's synopsis line (`Usage: head [OPTION]... [FILE]...`), then the builtin's own help, with internal names such as `bashdate` shown as the command name. The GNU help texts copied in for G152 are replaced, so the sources stay MIT.
 - `numfmt --debug` prints GNU's warnings: no conversion option, `--header` with command-line numbers, grouping with no effect, and numbers that failed to convert.
 - `date -d` reads ordinal and numbered day items (`third friday`, `2 monday`) and day abbreviations ending in a dot (`sun.`).
 - `date -d` accepts a day name followed directly by a comma (`sunday,23:00`).
