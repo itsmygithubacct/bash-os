@@ -429,6 +429,32 @@ bd_parse_with_relative (const char *s, const struct timespec *now,
             }
             continue;
         }
+        /* A named zone after the time of day ("23:00 EST", "UTC-2"): the
+           relative items act on the wall time in that zone, as for a numeric
+           correction, and the zone's offset applies last (G189). */
+        if (!ends_in_time && last != copy && *rest) {
+            char *head = strndup (copy, (size_t) (last - copy));
+            if (head) {
+                size_t hl = strlen (head);
+                while (hl && (head[hl - 1] == ' ' || head[hl - 1] == '\t')) head[--hl] = '\0';
+                const char *hw = strrchr (head, ' ');
+                hw = hw ? hw + 1 : head;
+                time_t wall;
+                long wall_nsec;
+                if (hl && strchr (hw, ':') && strspn (hw, "0123456789:.,") == strlen (hw) &&
+                    bd_parse_d (head, now, &wall, &wall_nsec, 1) == 0) {
+                    long offset = (long) (wall - base);
+                    free (head);
+                    if (bd_parse_relative (rest, wall, wall_nsec, 1, dated, out, nsec) == 0) {
+                        free (copy);
+                        *out -= (time_t) offset;
+                        return 0;
+                    }
+                    continue;
+                }
+                free (head);
+            }
+        }
         if (bd_parse_relative (rest, base, base_nsec, utc, dated, out, nsec) == 0) {
             free (copy);
             return 0;

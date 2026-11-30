@@ -5,6 +5,12 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `date -d` applies a named zone after a weekday and time (`sunday 23:00 EST`) to the whole date
+  and time, as it already did for numeric corrections.
+- `join` takes `-z`/`--zero-terminated`.
+- `uname`, `whoami`, `taskset`, `locale`, `bc` and `strings` report unknown and invalid options in
+  getopt's words (`unrecognized option '--x'`, `invalid option -- 'z'`), with the
+  Try line where GNU prints one; `locale` exits 64 as glibc's does.
 - `date -d` applies a zone correction after a day of the week to the whole date and time, so it
   can move the day (`sunday 23:00 -0200` is Monday 01:00 UTC).
 - `date -d` keeps a day of the week given before a time of day with a zone correction

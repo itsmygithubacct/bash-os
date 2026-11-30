@@ -172,6 +172,17 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "weekday-named-zone-crosses-midnight",
+      "kind": "parity",
+      "purpose": "A named zone after a weekday and time applies to the whole date and time, so it can move the day (G189).",
+      "script": "export TZ=UTC0\nfor s in 'sunday 23:00 EST' 'monday 00:30 CET' 'friday 22:00 PST'; do date -d \"$s\" '+%a %T'; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

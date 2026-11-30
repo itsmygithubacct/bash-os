@@ -158,6 +158,18 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "zero-terminated",
+      "kind": "parity",
+      "purpose": "-z/--zero-terminated reads and writes NUL-terminated lines, and bundles with -i (G190).",
+      "script": "export LC_ALL=C\nprintf 'a 1\\0b 2\\0' > j1\nprintf 'a x\\0b y\\0' > j2\njoin -z j1 j2 | od -An -c\njoin --zero-terminated j1 j2 | od -An -c\nprintf 'A 1\\0b 2\\0' > j3\njoin -zi j3 j2 | od -An -c",
+      "requires": [
+        "join",
+        "od"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

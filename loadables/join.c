@@ -62,6 +62,9 @@ typedef struct {
     FILE *out;
 } bj_opts;
 
+/* The line delimiter: newline, or NUL with -z/--zero-terminated. */
+static int bj_eol = '\n';
+
 extern char *join_doc[];
 
 static void
@@ -125,7 +128,7 @@ bj_add_field (bj_record *r, size_t start, size_t end)
 static int
 bj_split (bj_record *r, size_t len, int sep)
 {
-    if (len && r->line[len - 1] == '\n') len--;
+    if (len && r->line[len - 1] == bj_eol) len--;
     r->nf = 0;
     size_t pos = 0;
     if (sep == 0) {
@@ -209,7 +212,7 @@ bj_emit_default (const bj_opts *o, const bj_record *r1, const bj_record *r2)
             bj_emit_value (o, bj_field (r2, i));
         }
     }
-    fputc ('\n', o->out);
+    fputc (bj_eol, o->out);
 }
 
 static void
@@ -225,7 +228,7 @@ bj_emit_format (const bj_opts *o, const bj_record *r1, const bj_record *r2)
         else                    v = r2 ? bj_field (r2, fnum) : (bj_value) { "", 0 };
         bj_emit_value (o, v);
     }
-    fputc ('\n', o->out);
+    fputc (bj_eol, o->out);
 }
 
 static void
@@ -323,7 +326,7 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
             ssize_t *n, bj_record *r, int track)
 {
     int field = which ? o->field2 : o->field1;
-    *n = getline (&r->line, &r->cap, f);
+    *n = getdelim (&r->line, &r->cap, bj_eol, f);
     if (*n == -1) {
         if (ferror (f)) {
             builtin_error ("%s: read error: %s", ord->name[which], strerror (errno ? errno : EIO));
@@ -341,7 +344,7 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
         && (o->order == BJ_ORDER_ON || ord->seen_unpairable)
         && bj_keycmp (ord->prev[which], key, o) > 0) {
         size_t len = (size_t) *n;
-        if (len && r->line[len - 1] == '\n') len--;
+        if (len && r->line[len - 1] == bj_eol) len--;
         builtin_error ("%s:%lld: is not sorted: %.*s", ord->name[which],
                        ord->lineno[which], (int) (len > INT_MAX ? INT_MAX : len), r->line);
         if (o->order == BJ_ORDER_ON) return -1;
@@ -425,6 +428,11 @@ bj_join (WORD_LIST *list, bj_opts *o)
             list = list->next;
             continue;
         }
+        if (!strcmp (w, "--zero-terminated")) {
+            bj_eol = '\0';
+            list = list->next;
+            continue;
+        }
         if (!strcmp (w, "--header")) {
             o->header = 1;
             list = list->next;
@@ -447,12 +455,16 @@ bj_join (WORD_LIST *list, bj_opts *o)
         const char *attached = w[2] ? w + 2 : NULL;
         const char *arg;
         switch (flag) {
-            case 'i':
-                if (attached && attached[strspn (attached, "i")]) {
-                    bos_shim_bad_option (w, attached[strspn (attached, "i")], "join");
+            case 'z': case 'i':
+                /* -i and -z bundle with each other (-zi, -iz). */
+                if (attached && attached[strspn (attached, "iz")]) {
+                    bos_shim_bad_option (w, attached[strspn (attached, "iz")], "join");
                     return EXECUTION_FAILURE;
                 }
-                o->ignore_case = 1;
+                for (const char *c = w + 1; *c; c++) {
+                    if (*c == 'z') bj_eol = '\0';
+                    else o->ignore_case = 1;
+                }
                 list = list->next;
                 continue;
             case '1': case '2': case 'j': {
@@ -709,6 +721,7 @@ int
 join_builtin (WORD_LIST *list)
 {
     bj_opts o = { .field1 = 1, .field2 = 1, .order = BJ_ORDER_DEFAULT, .out = stdout };
+    bj_eol = '\n';
     int rc = bj_join (list, &o);
     free (o.ofmt);
     return rc;
@@ -721,6 +734,7 @@ char *join_doc[] = {
     "             [-o FORMAT] [--help|--version] FILE1 FILE2",
     "",
     "    -i, --ignore-case  ignore case when comparing join fields",
+    "    -z, --zero-terminated  line delimiter is NUL, not newline",
     "    -1 N        join field for FILE1 (1-based, default 1)",
     "    -2 N        join field for FILE2 (1-based, default 1)",
     "    -j N        equivalent to -1 N -2 N",

@@ -4838,7 +4838,7 @@ bc_builtin (WORD_LIST *list)
                 if (kind == 'e') had_e = 1;
                 else if (!strcmp (arg, "-")) read_stdin_after = -1;
             } else {
-                builtin_error ("%s: invalid option", w);
+                builtin_error ("unrecognized option '%s'", w);
                 goto usage;
             }
             list = list->next;
@@ -4865,7 +4865,7 @@ bc_builtin (WORD_LIST *list)
                 goto next_word;   /* the rest of the word was the argument */
             }
             default:
-                builtin_error ("-%c: invalid option", *c);
+                builtin_error ("invalid option -- '%c'", *c);
                 goto usage;
             }
         }

@@ -224,8 +224,13 @@ locale_posix (WORD_LIST *list)
       else if (w[0] == '-' && w[1])
         {
           fflush (stdout);
-          fprintf (stderr, "locale: invalid option -- '%s'\nTry 'locale --help' for more information.\n", w + 1);
-          return EX_USAGE;
+          /* glibc's argp wording (G191). */
+          if (w[1] == '-')
+            fprintf (stderr, "locale: unrecognized option '%s'\n", w);
+          else
+            fprintf (stderr, "locale: invalid option -- '%c'\n", w[1 + strspn (w + 1, "acmkv")]);
+          fprintf (stderr, "Try `locale --help' or `locale --usage' for more information.\n");
+          return 64;   /* argp exits with EX_USAGE (64) */
         }
       else
         {

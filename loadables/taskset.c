@@ -304,6 +304,28 @@ taskset_builtin (WORD_LIST *list)
   if (strcmp (w, "--version") == 0)
     { puts ("taskset 0.1"); return EXECUTION_SUCCESS; }
 
+  /* util-linux getopt_long wording for options it does not know (G191). */
+  if (w[0] == '-' && w[1] == '-' && w[2])
+    {
+      static const char *const longs[] = { "all-tasks", "pid", "cpu-list", "help", "version", 0 };
+      const char *n = w + 2;
+      size_t nl = strcspn (n, "=");
+      int known = 0;
+      for (int i = 0; longs[i]; i++)
+        if (strncmp (longs[i], n, nl) == 0) known = 1;
+      if (!known)
+        {
+          fprintf (stderr, "taskset: unrecognized option '%s'\nTry 'taskset --help' for more information.\n", w);
+          return EXECUTION_FAILURE;
+        }
+    }
+  else if (w[0] == '-' && w[1] && w[1] != '-' && w[1 + strspn (w + 1, "apchV")])
+    {
+      fprintf (stderr, "taskset: invalid option -- '%c'\nTry 'taskset --help' for more information.\n",
+               w[1 + strspn (w + 1, "apchV")]);
+      return EXECUTION_FAILURE;
+    }
+
   int cpu_list = 0;
   if (strcmp (w, "-cp") == 0)
     {

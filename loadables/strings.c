@@ -200,7 +200,10 @@ int strings_builtin(WORD_LIST *list) {
             }
             list = list->next; continue;
         }
-        builtin_error("unknown option: %s", w);
+        if (w[1] == '-')
+            builtin_error("unrecognized option '%s'", w);
+        else
+            builtin_error("invalid option -- '%c'", w[1]);
         builtin_usage();
         return EXECUTION_FAILURE;
     }
