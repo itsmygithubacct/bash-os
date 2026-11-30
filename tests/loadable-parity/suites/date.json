@@ -150,6 +150,17 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "weekday-time-and-zone-correction",
+      "kind": "parity",
+      "purpose": "A day of the week followed by a time of day with a zone correction keeps the day (G184).",
+      "script": "export TZ=UTC0\nb=2026-01-07\ndate -d \"$b\" +%F >/dev/null\ndate -d '2026-01-07 friday' +%F\nfor s in 'friday 10:00 +1 hour' 'last friday 10:00 -0500'; do date -d \"$s\" '+%a %T'; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

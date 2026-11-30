@@ -369,6 +369,18 @@ bd_parse_with_relative (const char *s, const struct timespec *now,
         time_t base;
         long base_nsec;
         if (bd_parse_d (copy, now, &base, &base_nsec, utc) != 0) continue;
+        /* Does the prefix name a calendar date, or only a time of day?
+           Parsed against a NOW three days later, a time-only prefix moves
+           with it. */
+        int dated = 1;
+        {
+            struct timespec later = *now;
+            time_t b2;
+            long n2;
+            later.tv_sec += 3 * 86400;
+            if (bd_parse_d (copy, &later, &b2, &n2, utc) == 0 && b2 - base == 3 * 86400)
+                dated = 2;
+        }
         const char *rest = bd_skip_space (s + cut);
         /* The prefix must end in the time of day itself ("12:00"), not in
            a zone ("12:00 UTC +1 day" is a day later at 12:00 UTC). */
@@ -407,18 +419,6 @@ bd_parse_with_relative (const char *s, const struct timespec *now,
                 *nsec = base_nsec;
                 return 0;
             }
-        }
-        /* Does the prefix name a calendar date, or only a time of day?
-           Parsed against a NOW three days later, a time-only prefix moves
-           with it. */
-        int dated = 1;
-        {
-            struct timespec later = *now;
-            time_t b2;
-            long n2;
-            later.tv_sec += 3 * 86400;
-            if (bd_parse_d (copy, &later, &b2, &n2, utc) == 0 && b2 - base == 3 * 86400)
-                dated = 2;
         }
         if (bd_parse_relative (rest, base, base_nsec, utc, dated, out, nsec) == 0) {
             free (copy);
