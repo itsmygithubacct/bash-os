@@ -5,6 +5,15 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `pgrep` and `pkill` take options after the pattern, as procps's getopt does, and procps 4.0.4's
+  `-F`/`--pidfile`, `-L`/`--logpidfile`, `-r`/`--runstates`, `-A`/`--ignore-ancestors`,
+  `-w`/`--lightweight`, `--ns`, `--nslist`, `--cgroup`, `-H`/`--require-handler` and `--signal`;
+  `pkill` also takes `-e`/`--echo` and `-q`/`--queue`.
+- `tail` takes `--pid=PID` (with `-f`, it stops once PID has exited, a zombie included) and
+  `-s`/`--sleep-interval`; `--retry` without `-f` warns that it is ignored and prints the tail
+  instead of following.
+- `zlib -f xz` takes `-C CHECK` (none, crc32, crc64, sha256) for the check it writes, and `-s` to
+  decode only the first stream.
 - `tar -x` reports a member it cannot create as GNU tar does (`NAME: Cannot open: REASON`, or
   `Cannot mkdir:`) and ends with `Exiting with failure status due to previous errors`, status 2.
 - `ps -u`/`-U`/`--user`/`--User` with an unknown user print procps's `error: user name does not

@@ -353,6 +353,27 @@ bt_parse_count (const char *s, const char *what, int allow_sign,
    IN_DELETE_SELF and emits appended bytes. POSIX-shape: line-buffered
    writes; multi-file separators on source switch. Loops until SIGINT
    (the parent shell's signal disposition propagates here). */
+/* --pid=PID: follow ends once PID has gone. Set per call. */
+static pid_t bt_watch_pid;
+
+/* PID exists and has not exited: a zombie (a child of the shell running
+   this builtin, which cannot reap it meanwhile) has exited. */
+static int
+bt_pid_running (pid_t pid)
+{
+    char path[64], buf[512], *rp;
+    if (kill (pid, 0) < 0 && errno == ESRCH) return 0;
+    snprintf (path, sizeof path, "/proc/%d/stat", (int) pid);
+    int fd = open (path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 1;
+    ssize_t n = read (fd, buf, sizeof buf - 1);
+    close (fd);
+    if (n <= 0) return 1;
+    buf[n] = '\0';
+    rp = strrchr (buf, ')');
+    return !(rp && rp[1] == ' ' && rp[2] == 'Z');
+}
+
 struct bt_follow_file {
     char *path;
     int wd;
@@ -507,7 +528,9 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry)
         pfd.fd = infd;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        int prc = poll (&pfd, 1, retry ? 250 : -1);
+        if (bt_watch_pid && !bt_pid_running (bt_watch_pid))
+            break;
+        int prc = poll (&pfd, 1, retry ? 250 : bt_watch_pid ? 1000 : -1);
         if (prc < 0) {
             if (errno == EINTR) continue;
             builtin_error ("inotify poll: %s", strerror (errno));
@@ -607,6 +630,8 @@ tail_builtin (WORD_LIST *list)
     long long start_count = 1;
     int follow = 0;
     int follow_retry = 0;
+    int retry_opt = 0;
+    bt_watch_pid = 0;
     int quiet = 0;
     int verbose = 0;
     char delim = '\n';     /* -z/--zero-terminated switches this to NUL */
@@ -739,9 +764,63 @@ tail_builtin (WORD_LIST *list)
             list = list->next;
             continue;
         }
-        if (!strcmp (w, "-F") || !strcmp (w, "--follow=name") || !strcmp (w, "--retry")) {
+        if (!strcmp (w, "-F") || !strcmp (w, "--follow=name")) {
             follow = 1;
             follow_retry = 1;
+            list = list->next;
+            continue;
+        }
+        /* --retry alone does not follow (GNU warns and prints the tail). */
+        if (!strcmp (w, "--retry")) {
+            retry_opt = 1;
+            list = list->next;
+            continue;
+        }
+        /* -s N / --sleep-interval=N: GNU's polling interval. Follow here
+           waits on inotify, so it is checked and otherwise unused. */
+        if (!strcmp (w, "-s") || !strncmp (w, "-s", 2) ||
+            !strcmp (w, "--sleep-interval") || !strncmp (w, "--sleep-interval=", 17)) {
+            const char *v;
+            if (!strcmp (w, "-s") || !strcmp (w, "--sleep-interval")) {
+                if (!list->next) {
+                    if (w[1] == '-') builtin_error ("option '%s' requires an argument", w);
+                    else builtin_error ("option requires an argument -- 's'");
+                    bos_shim_try_help ("tail");
+                    return EXECUTION_FAILURE;
+                }
+                list = list->next;
+                v = list->word->word;
+            } else
+                v = w[1] == '-' ? w + 17 : w + 2;
+            char *e = NULL;
+            double d = strtod (v, &e);
+            if (e == v || *e || d < 0) {
+                builtin_error ("invalid number of seconds: '%s'", v);
+                return EXECUTION_FAILURE;
+            }
+            list = list->next;
+            continue;
+        }
+        /* --pid=PID: with -f, end when PID dies. */
+        if (!strcmp (w, "--pid") || !strncmp (w, "--pid=", 6)) {
+            const char *v;
+            if (!w[5]) {
+                if (!list->next) {
+                    builtin_error ("option '--pid' requires an argument");
+                    bos_shim_try_help ("tail");
+                    return EXECUTION_FAILURE;
+                }
+                list = list->next;
+                v = list->word->word;
+            } else
+                v = w + 6;
+            char *e = NULL;
+            long pv = strtol (v, &e, 10);
+            if (e == v || *e || pv <= 0 || pv > INT_MAX) {
+                builtin_error ("invalid PID: '%s'", v);
+                return EXECUTION_FAILURE;
+            }
+            bt_watch_pid = (pid_t) pv;
             list = list->next;
             continue;
         }
@@ -782,6 +861,16 @@ tail_builtin (WORD_LIST *list)
     }
 
 operands:;
+    if (retry_opt) {
+        if (follow)
+            follow_retry = 1;
+        else
+            fprintf (stderr, "tail: warning: --retry ignored; --retry is useful mainly when following\n");
+    }
+    if (bt_watch_pid && !follow) {
+        fprintf (stderr, "tail: warning: PID ignored; --pid=PID is useful only when following\n");
+        bt_watch_pid = 0;
+    }
     int n_files = 0;
     for (WORD_LIST *p = list; p; p = p->next) n_files++;
     int rc = EXECUTION_SUCCESS;

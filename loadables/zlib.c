@@ -269,6 +269,10 @@ bz_codec_zlib (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
 }
 
 /* ---- xz / lzma (liblzma) -------------------------------------------- */
+/* -C CHECK (xz --check) and -s (xz --single-stream); set per call. */
+static lzma_check bz_xz_check = LZMA_CHECK_CRC64;
+static int bz_xz_single = 0;
+
 static int
 bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
 {
@@ -297,8 +301,8 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
     }
   else
     ret = encode
-          ? lzma_easy_encoder (&s, (uint32_t) level, LZMA_CHECK_CRC64)
-          : lzma_auto_decoder (&s, UINT64_MAX, LZMA_CONCATENATED);
+          ? lzma_easy_encoder (&s, (uint32_t) level, bz_xz_check)
+          : lzma_auto_decoder (&s, UINT64_MAX, bz_xz_single ? 0 : LZMA_CONCATENATED);
   if (ret != LZMA_OK)
     {
       builtin_error ("lzma init: code=%d", (int) ret);
@@ -1204,12 +1208,26 @@ zlib_builtin (WORD_LIST *list)
   int list_mode = 0, list_verbose = 0, list_robot = 0, list_quiet = 0;
   int garbage_status = 0;  /* -g: trailing garbage is exit status 2 */
 
+  bz_xz_check = LZMA_CHECK_CRC64;
+  bz_xz_single = 0;
   reset_internal_getopt ();
   /* Single-char flags. -1..-9 also valid (level shortcuts). */
-  while ((opt = internal_getopt (list, "edglvqMzRf:0123456789")) != -1)
+  while ((opt = internal_getopt (list, "edglvqMzRsC:f:0123456789")) != -1)
     {
       switch (opt)
         {
+        case 's': bz_xz_single = 1; break;
+        case 'C':
+          if      (strcmp (list_optarg, "none")   == 0) bz_xz_check = LZMA_CHECK_NONE;
+          else if (strcmp (list_optarg, "crc32")  == 0) bz_xz_check = LZMA_CHECK_CRC32;
+          else if (strcmp (list_optarg, "crc64")  == 0) bz_xz_check = LZMA_CHECK_CRC64;
+          else if (strcmp (list_optarg, "sha256") == 0) bz_xz_check = LZMA_CHECK_SHA256;
+          else
+            {
+              builtin_error ("%s: unsupported integrity check type", list_optarg);
+              return (EX_USAGE);
+            }
+          break;
         case 'l': list_mode = 1; break;
         case 'v': list_verbose++; break;
         case 'M': list_robot = 1; break;
@@ -1361,6 +1379,9 @@ char *zlib_doc[] = {
   "  totals lines. A directory or non-regular file is skipped (status 2).",
   "  -q drops the skip warnings, -q -q every diagnostic (statuses stay).",
   "",
+  "xz: -C CHECK picks the integrity check written by -e (none, crc32,",
+  "  crc64 (default), sha256); -s decodes only the first stream.",
+  "",
   "Compression levels: -1 (fastest) to -9 (max) for gzip/zlib/xz.",
   "  zstd accepts -1..-22 (use -f zstd -N).",
   "",
@@ -1380,6 +1401,6 @@ struct builtin zlib_struct = {
   zlib_builtin,
   BUILTIN_ENABLED,
   zlib_doc,
-  "zlib [-e|-d] [-g] [-f FORMAT|-z|-R] [-N] [FILE] | zlib -l [-v [-v]] [-M] [-q [-q]] -f xz FILE...",
+  "zlib [-e|-d] [-g] [-f FORMAT|-z|-R] [-C CHECK] [-s] [-N] [FILE] | zlib -l [-v [-v]] [-M] [-q [-q]] -f xz FILE...",
   0
 };
