@@ -1038,7 +1038,7 @@ env_builtin (WORD_LIST *list)
                 fprintf (stderr, "   arg[%d]= \xe2\x80\x98%s\xe2\x80\x99\n",
                          k, argv[k]);
         }
-        bos_run_builtin (program, argv, envp);
+        bos_run_program (program, argv, envp);
         /* execvpe gets its search PATH through getenv. Bash's getenv reads
            its variable tables first, falling back to environ only without
            shell_variables. Detach those tables only in this exec-only child

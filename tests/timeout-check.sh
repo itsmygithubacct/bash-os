@@ -35,16 +35,19 @@ else
   no "timeout .05 /bin/sleep 2"
 fi
 
-if status 7 "$BX" -c 'PATH=; timeout 1 eval "exit 7"'; then
-  ok "timeout 1 eval exit 7 -> 7"
+# COMMAND is a program, as in GNU timeout: a shell builtin such as eval is
+# not one (127), and a builtin that stands in for a program (expr) runs
+# with no PATH at all, its status passed through (G218).
+if status 127 "$BX" -c 'PATH=; timeout 1 eval "exit 7"'; then
+  ok "timeout 1 eval -> 127 (not a program)"
 else
   no "timeout 1 eval exit 7"
 fi
 
-if status 9 "$BX" -c 'PATH=; timeout 0 eval "exit 9"'; then
-  ok "timeout 0 runs the command (exit 9)"
+if status 1 "$BX" -c 'PATH=; timeout 0 expr 0'; then
+  ok "timeout 0 runs the command (expr 0 exits 1)"
 else
-  no "timeout 0 eval exit 9"
+  no "timeout 0 expr 0"
 fi
 
 if status 0 "$BX" -c 'PATH=; timeout 0 /bin/true'; then

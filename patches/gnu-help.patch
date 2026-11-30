@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -5079,6 +5079,118 @@
+@@ -5079,6 +5079,139 @@
    return (r);
  }
  
@@ -43,16 +43,28 @@
 +  const char *usage = 0;
 +  int i;
 +
-+  if (name == 0 || args == 0 || bashos_standalone_command (name) == 0)
++  const char *builtin_name = name;
++
++  if (name == 0 || args == 0)
 +    return -1;
-+  for (i = 0; bashos_gnu_usage_table[i].name; i++)
-+    if (strcmp (bashos_gnu_usage_table[i].name, name) == 0)
++  {
++    const char *program = name;
++    if (bashos_standalone_command (program) == 0)
 +      {
-+        usage = bashos_gnu_usage_table[i].text;
-+        break;
++        if (strncmp (name, "bash", 4) != 0 || bashos_standalone_command (name + 4) == 0)
++          return -1;
++        program = name + 4;
 +      }
-+  if (usage == 0)
-+    return -1;
++    for (i = 0; bashos_gnu_usage_table[i].name; i++)
++      if (strcmp (bashos_gnu_usage_table[i].name, program) == 0)
++        {
++          usage = bashos_gnu_usage_table[i].text;
++          break;
++        }
++    if (usage == 0)
++      return -1;
++    name = program;
++  }
 +  /* --help first, or after operands only: an earlier option is the
 +     builtin's to judge (an invalid one is an error before --help), and with
 +     POSIXLY_CORRECT, as for the commands that run a command and for expr,
@@ -82,7 +94,7 @@
 +    if (found == 0)
 +      return -1;
 +  }
-+  return bashos_gnu_help_print (name);
++  return bashos_gnu_help_print (builtin_name);
 +}
 +
 +/* Print NAME's GNU synopsis line(s) and the builtin's own help. Returns -1
@@ -94,13 +106,22 @@
 +bashos_gnu_help_print (const char *name)
 +{
 +  struct builtin *b;
-+  const char *usage = 0;
++  const char *usage = 0, *program;
 +  int i;
 +
-+  if (name == 0 || bashos_standalone_command (name) == 0)
++  if (name == 0)
 +    return -1;
++  /* An image may carry a builtin as bashNAME (bashwho for who): it is
++     NAME's help, with NAME's synopsis. */
++  program = name;
++  if (bashos_standalone_command (program) == 0)
++    {
++      if (strncmp (name, "bash", 4) != 0 || bashos_standalone_command (name + 4) == 0)
++        return -1;
++      program = name + 4;
++    }
 +  for (i = 0; bashos_gnu_usage_table[i].name; i++)
-+    if (strcmp (bashos_gnu_usage_table[i].name, name) == 0)
++    if (strcmp (bashos_gnu_usage_table[i].name, program) == 0)
 +      {
 +        usage = bashos_gnu_usage_table[i].text;
 +        break;
@@ -111,7 +132,7 @@
 +  b = builtin_address_internal ((char *) name, 1);
 +  if (b && b->long_doc)
 +    for (i = 0; b->long_doc[i]; i++)
-+      bashos_help_line (b->long_doc[i], name);
++      bashos_help_line (b->long_doc[i], program);
 +  fflush (stdout);
 +  return ferror (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 +}
@@ -119,7 +140,7 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -5193,7 +5305,9 @@
+@@ -5193,7 +5326,9 @@
  
    executing_builtin++;
    executing_command_builtin |= builtin == command_builtin;

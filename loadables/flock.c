@@ -254,7 +254,7 @@ static void
 flock_exec_child (char **argv, int is_shell_cmd)
 {
     if (!is_shell_cmd)
-        bos_run_builtin (argv[0], argv, NULL);
+        bos_run_program (argv[0], argv, NULL);
     if (is_shell_cmd)
         execv (argv[0], argv);
     else

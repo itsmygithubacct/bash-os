@@ -4,6 +4,7 @@
 #ifndef BASHOS_COMMAND_RUN_H
 #define BASHOS_COMMAND_RUN_H
 
+#include "findcmd.h"
 #include "execute_cmd.h"
 #include "jobs.h"
 #include "trap.h"
@@ -79,6 +80,42 @@ bos_builtin_environment (char **envp)
     maybe_make_export_env ();
 }
 
+/* A command named to a GNU runner (env, nice, nohup, timeout, xargs,
+   find -exec, flock) is a program. It runs as a builtin only when the
+   builtin stands in for one (config/standalone-commands.list), or for
+   printf (as coreutils printf); bash's own shell builtins (cd, type,
+   echo, true, ...) are left to the PATH search, where cd is no program at
+   all (guest pass 29, G218). */
+static int
+bos_program_builtin (const char *program)
+{
+    extern int bashos_standalone_command (const char *) __attribute__ ((weak));
+    if (strchr (program, '/'))
+        return 0;
+    if (!strcmp (program, "printf"))
+        return 1;
+    if (!bashos_standalone_command)
+        return 1;
+    if (bashos_standalone_command (program))
+        return 1;
+    /* bash's builtins that are also coreutils programs run as the program
+       found on PATH, and as the builtin only where there is none (a system
+       whose coreutils are all builtins). */
+    static const char *const both[] = {
+        "echo", "true", "false", "pwd", "test", "[", "kill", NULL
+    };
+    for (int i = 0; both[i]; i++)
+        if (!strcmp (program, both[i])) {
+            char *found = find_user_command (program);
+            if (found) {
+                free (found);
+                return 0;
+            }
+            return 1;
+        }
+    return 0;
+}
+
 /* Returns only when PROGRAM is not an enabled builtin (an enabled printf
    runs as `coreutils printf` when that bundle is present). The caller then uses
    its existing exec path, including its own 126/127 error handling. A slash
@@ -132,6 +169,16 @@ bos_run_builtin (const char *program, char **argv, char **envp)
         status = EXECUTION_FAILURE;
     fflush (stderr);
     _exit (status == EX_USAGE ? EX_BADUSAGE : status);
+}
+
+/* bos_run_builtin for a runner's command: only a builtin that stands in
+   for a program (bos_program_builtin); otherwise returns, and the caller
+   searches PATH. */
+static void
+bos_run_program (const char *program, char **argv, char **envp)
+{
+    if (bos_program_builtin (program))
+        bos_run_builtin (program, argv, envp);
 }
 
 #endif

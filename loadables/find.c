@@ -1043,7 +1043,7 @@ bf_exec_once (bf_expr *e, const char *path)
         bos_prepare_child ();
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
         if (e->exec_ok) bf_child_null_stdin ();
-        bos_run_builtin (argv[0], argv, NULL);
+        bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
         _exit (127);
     } else if (pid > 0) {
@@ -1126,7 +1126,7 @@ bf_exec_once_in_dir (bf_expr *e, const char *dir, const char *arg_path)
         if (chdir (dir) < 0)
             _exit (126);
         if (e->exec_ok) bf_child_null_stdin ();
-        bos_run_builtin (argv[0], argv, NULL);
+        bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
         _exit (127);
     } else if (pid > 0) {
@@ -1180,7 +1180,7 @@ bf_exec_flush (bf_expr *e)
     if (pid == 0) {
         bos_prepare_child ();
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        bos_run_builtin (argv[0], argv, NULL);
+        bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
         _exit (127);
     } else if (pid > 0) {

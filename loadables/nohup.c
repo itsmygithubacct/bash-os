@@ -255,7 +255,7 @@ nohup_builtin (WORD_LIST *list)
         }
         if (bn_redirect_tty () < 0)
             _exit (BN_USAGE_FAILURE);
-        bos_run_builtin (argv[0], argv, NULL);
+        bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
         int err = errno;
         if (err == ENOEXEC) {
@@ -283,7 +283,7 @@ nohup_builtin (WORD_LIST *list)
 
 char *nohup_doc[] = {
     "Run CMD with SIGHUP ignored and tty fds redirected.",
-    "CMD may be an enabled shell builtin or an external executable.",
+    "CMD is a program; one that a builtin stands in for runs as that builtin.",
     "",
     "    bashnohup CMD [ARGS...]",
     "",

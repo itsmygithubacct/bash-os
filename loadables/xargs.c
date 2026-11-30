@@ -986,7 +986,7 @@ bx_try_spawn_external (pid_t *pid, char **argv, const sigset_t *mask,
 #if defined (_POSIX_SPAWN) && _POSIX_SPAWN >= 0
     extern SigHandler *original_signals[NSIG];
     if (interactive_shell || job_control ||
-        (!strchr (argv[0], '/') && builtin_address_internal (argv[0], 0)))
+        (bos_program_builtin (argv[0]) && builtin_address_internal (argv[0], 0)))
         return 0;
 #if defined (PGRP_PIPE)
     int pipes[2];
@@ -1209,7 +1209,7 @@ bx_launch (char **argv, const sigset_t *mask, bx_spawn_state *state)
             if (slot) VSETATTR (slot, att_exported);
             environ = slot_env;
         }
-        bos_run_builtin (argv[0], argv, NULL);
+        bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
         int code = (errno == ENOENT || errno == ENOTDIR) ? 127 : 126;
         fprintf (stderr, "xargs: %s: %s\n", argv[0], strerror (errno));

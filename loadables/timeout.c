@@ -413,7 +413,7 @@ timeout_builtin (WORD_LIST *list)
                 close (pfd);
             }
         }
-        bos_run_builtin (argv[0], argv, NULL);
+        bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
         /* Preserve execvp's error across diagnostic formatting and flushing. */
         int exec_error = errno;
