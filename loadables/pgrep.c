@@ -52,6 +52,7 @@
 #include <ctype.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <pwd.h>
 #include <grp.h>
 #include <limits.h>
@@ -673,6 +674,9 @@ static struct {
     int require_handler;
     int echo;
     int queue_set; int queue_value;
+    int icase;
+    const char *terminals;
+    long older;                      /* -O SECS; -1 unset */
 } bp_x;
 
 static void
@@ -680,6 +684,57 @@ bp_extra_reset (void)
 {
     free (bp_x.ancestors);
     memset (&bp_x, 0, sizeof bp_x);
+    bp_x.older = -1;
+}
+
+/* Fields 7 (tty_nr) and 22 (starttime, ticks) of /proc/PID/stat. */
+static int
+bp_read_tty_start (int pid, unsigned long *tty, unsigned long long *start)
+{
+    char path[BP_PATH_MAX], buf[1024], *rp, *tok, *save = NULL;
+    int field = 3;
+    bp_proc_pid_path (path, sizeof path, pid, "stat");
+    if (bp_read_file (path, buf, sizeof buf, 0) < 0) return -1;
+    rp = strrchr (buf, ')');
+    if (!rp) return -1;
+    for (tok = strtok_r (rp + 1, " ", &save); tok; tok = strtok_r (NULL, " ", &save), field++) {
+        if (field == 7) *tty = strtoul (tok, NULL, 10);
+        if (field == 22) { *start = strtoull (tok, NULL, 10); return 0; }
+    }
+    return -1;
+}
+
+/* -t LIST: tty names (pts/0, tty1, /dev/pts/0) or "?"/"-" for none. */
+static int
+bp_tty_match (unsigned long tty)
+{
+    const char *w = bp_x.terminals;
+    while (*w) {
+        const char *e = strchr (w, ',');
+        size_t len = e ? (size_t)(e - w) : strlen (w);
+        char name[256], path[300];
+        struct stat st;
+        snprintf (name, sizeof name, "%.*s", (int) len, w);
+        if (!strcmp (name, "?") || !strcmp (name, "-")) {
+            if (tty == 0) return 1;
+        } else {
+            snprintf (path, sizeof path, "%s%s", strncmp (name, "/dev/", 5) ? "/dev/" : "", name);
+            if (stat (path, &st) == 0 && S_ISCHR (st.st_mode) && (unsigned long) st.st_rdev == tty)
+                return 1;
+        }
+        if (!e) break;
+        w = e + 1;
+    }
+    return 0;
+}
+
+static double
+bp_uptime (void)
+{
+    char path[BP_PATH_MAX], buf[128];
+    bp_proc_path (path, sizeof path, "uptime");
+    if (bp_read_file (path, buf, sizeof buf, 0) < 0) return 0;
+    return strtod (buf, NULL);
 }
 
 static int
@@ -793,6 +848,17 @@ bp_extra_match (int pid, int sig)
     }
     if (bp_x.cgroups && !bp_cgroup_match (pid)) return 0;
     if (bp_x.require_handler && !bp_has_handler (pid, sig)) return 0;
+    if (bp_x.terminals || bp_x.older >= 0) {
+        unsigned long tty = 0;
+        unsigned long long start = 0;
+        if (bp_read_tty_start (pid, &tty, &start) < 0) return 0;
+        if (bp_x.terminals && !bp_tty_match (tty)) return 0;
+        if (bp_x.older >= 0) {
+            long hz = sysconf (_SC_CLK_TCK);
+            double age = bp_uptime () - (double) start / (hz > 0 ? hz : 100);
+            if (age < (double) bp_x.older) return 0;
+        }
+    }
     return 1;
 }
 
@@ -1075,7 +1141,7 @@ bp_opt_takes_value (const char *w, int mode)
     static const char *const longs[] = {
         "--delimiter", "--euid", "--uid", "--group", "--parent", "--pgroup",
         "--session", "--pidfile", "--runstates", "--terminal", "--signal",
-        "--ns", "--nslist", "--cgroup", "--queue", NULL
+        "--ns", "--nslist", "--cgroup", "--queue", "--older", NULL
     };
     if (w[1] == '-') {
         for (int i = 0; longs[i]; i++)
@@ -1084,7 +1150,7 @@ bp_opt_takes_value (const char *w, int mode)
     }
     if (mode == BP_MODE_KILL && bp_parse_signal (w + 1, mode) >= 0) return 0;
     for (const char *c = w + 1; *c; c++)
-        if (strchr (mode == BP_MODE_GREP ? "duUGPgsFrt" : "uUGPgsFrtq", *c))
+        if (strchr (mode == BP_MODE_GREP ? "duUGPgsFrtO" : "uUGPgsFrtqO", *c))
             return c[1] == '\0';
     return 0;
 }
@@ -1281,6 +1347,8 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 { 0, "--nslist", 1 }, { 0, "--cgroup", 1 },
                 { 'H', "--require-handler", 0 }, { 0, "--signal", 1 },
                 { 'e', "--echo", 0 }, { 'q', "--queue", 1 },
+                { 'i', "--ignore-case", 0 }, { 't', "--terminal", 1 },
+                { 'O', "--older", 1 },
             };
             int hit = -1;
             const char *value = NULL;
@@ -1330,6 +1398,12 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                     if (sv < 0) { builtin_error ("Unknown signal \"%s\".", value); return EX_USAGE; }
                     sig = sv; break; }
                 case 10: bp_x.echo = 1; break;
+                case 12: bp_x.icase = 1; break;
+                case 13: bp_x.terminals = value; has_selection = 1; break;
+                case 14: {
+                    char *e = NULL; long ov = strtol (value, &e, 10);
+                    if (e == value || *e || ov < 0) { builtin_error ("invalid number: %s", value); return EX_USAGE; }
+                    bp_x.older = ov; has_selection = 1; break; }
                 case 11: {
                     char *e = NULL; long qv = strtol (value, &e, 10);
                     if (e == value || *e) { builtin_error ("invalid queue value: %s", value); return EX_USAGE; }
@@ -1472,6 +1546,11 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                     return sh_chkwrite (EXECUTION_SUCCESS);
                 }
                 if (*c == 'f') { by_cmdline = 1; continue; }
+                if (*c == 'i') { bp_x.icase = 1; bp_x.active = 1; continue; }
+                if (*c == 'A') { bp_x.ignore_ancestors = 1; bp_x.active = 1; continue; }
+                if (*c == 'w') { bp_x.lightweight = 1; bp_x.active = 1; continue; }
+                if (*c == 'H') { bp_x.require_handler = 1; bp_x.active = 1; continue; }
+                if (mode == BP_MODE_KILL && *c == 'e') { bp_x.echo = 1; bp_x.active = 1; continue; }
                 if (*c == 'c') { count_only = 1; continue; }
                 if (*c == 'x') { exact = 1; continue; }
                 if (mode == BP_MODE_GREP && *c == 'l') { lflag = 1; continue; }
@@ -1617,7 +1696,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             snprintf (anchored, len + 5, "^(%s)$", pattern);
             pattern = anchored;
         }
-        int err = regcomp (&regex, pattern, REG_EXTENDED | REG_NOSUB);
+        int err = regcomp (&regex, pattern, REG_EXTENDED | REG_NOSUB | (bp_x.icase ? REG_ICASE : 0));
         free (anchored);
         if (err) {
             char message[256];

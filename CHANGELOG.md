@@ -5,6 +5,12 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `cksum`, `cmp`, `fold`, `paste`, `readlink`, `hostid`, `link`, `uptime`, `free`, `ps` and `diff`
+  print the GNU, diffutils or procps-ng `--help` text instead of a one-line usage.
+- `tail` reports a directory as `error reading 'DIR': Is a directory` (status 1), and `tail -f`
+  with nothing left to follow says `no files remaining` and exits 1 instead of waiting.
+- `pgrep`/`pkill` take `-i`/`--ignore-case`, `-t`/`--terminal` and `-O`/`--older`.
+- `zlib -f xz -r` reads and writes raw LZMA2 data (xz `--format=raw`).
 - `pgrep` and `pkill` take options after the pattern, as procps's getopt does, and procps 4.0.4's
   `-F`/`--pidfile`, `-L`/`--logpidfile`, `-r`/`--runstates`, `-A`/`--ignore-ancestors`,
   `-w`/`--lightweight`, `--ns`, `--nslist`, `--cgroup`, `-H`/`--require-handler` and `--signal`;

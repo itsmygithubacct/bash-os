@@ -31,6 +31,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "gnu-help-texts.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
 
@@ -207,6 +208,8 @@ bp_close_input (FILE *f, int is_stdin)
 int
 paste_builtin (WORD_LIST *list)
 {
+    if (BOS_GNU_HELP (list, bos_gnu_help_paste))
+        return sh_chkwrite (EXECUTION_SUCCESS);
     int sflag = 0;
     unsigned char line_delim = '\n';
     const char *delim_arg = "\t";

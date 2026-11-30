@@ -272,6 +272,7 @@ bz_codec_zlib (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
 /* -C CHECK (xz --check) and -s (xz --single-stream); set per call. */
 static lzma_check bz_xz_check = LZMA_CHECK_CRC64;
 static int bz_xz_single = 0;
+static int bz_xz_raw = 0;        /* -r: raw LZMA2, no container (xz --format=raw) */
 
 static int
 bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
@@ -298,6 +299,20 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
         }
       else
         ret = lzma_alone_decoder (&s, UINT64_MAX);
+    }
+  else if (bz_xz_raw)
+    {
+      lzma_options_lzma opt_raw;
+      if (lzma_lzma_preset (&opt_raw, (uint32_t) level))
+        {
+          builtin_error ("lzma preset: %d", level);
+          return 1;
+        }
+      lzma_filter filters[2] = {
+        { .id = LZMA_FILTER_LZMA2, .options = &opt_raw },
+        { .id = LZMA_VLI_UNKNOWN, .options = NULL },
+      };
+      ret = encode ? lzma_raw_encoder (&s, filters) : lzma_raw_decoder (&s, filters);
     }
   else
     ret = encode
@@ -1210,13 +1225,15 @@ zlib_builtin (WORD_LIST *list)
 
   bz_xz_check = LZMA_CHECK_CRC64;
   bz_xz_single = 0;
+  bz_xz_raw = 0;
   reset_internal_getopt ();
   /* Single-char flags. -1..-9 also valid (level shortcuts). */
-  while ((opt = internal_getopt (list, "edglvqMzRsC:f:0123456789")) != -1)
+  while ((opt = internal_getopt (list, "edglvqMzRrsC:f:0123456789")) != -1)
     {
       switch (opt)
         {
         case 's': bz_xz_single = 1; break;
+        case 'r': bz_xz_raw = 1; break;
         case 'C':
           if      (strcmp (list_optarg, "none")   == 0) bz_xz_check = LZMA_CHECK_NONE;
           else if (strcmp (list_optarg, "crc32")  == 0) bz_xz_check = LZMA_CHECK_CRC32;
@@ -1380,7 +1397,8 @@ char *zlib_doc[] = {
   "  -q drops the skip warnings, -q -q every diagnostic (statuses stay).",
   "",
   "xz: -C CHECK picks the integrity check written by -e (none, crc32,",
-  "  crc64 (default), sha256); -s decodes only the first stream.",
+  "  crc64 (default), sha256); -s decodes only the first stream; -r reads",
+  "  and writes raw LZMA2 data with no container (xz --format=raw).",
   "",
   "Compression levels: -1 (fastest) to -9 (max) for gzip/zlib/xz.",
   "  zstd accepts -1..-22 (use -f zstd -N).",

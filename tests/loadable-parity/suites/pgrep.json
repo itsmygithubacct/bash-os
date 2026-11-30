@@ -329,6 +329,18 @@
       "purpose": "-r, -A and -w are accepted (G163); an absent name matches nothing.",
       "expected_status": 1,
       "stderr": "empty"
+    },
+    {
+      "id": "ignore-case-terminal-older-accepted",
+      "kind": "parity",
+      "requires": [
+        "pgrep",
+        "mkdir"
+      ],
+      "script": "mkdir proc\nexport BASHOS_PROC_ROOT=proc\npgrep -i -t pts/999 -O 1 ZQFIXTURE830",
+      "purpose": "-i, -t and -O are accepted (G167); an absent name matches nothing.",
+      "expected_status": 1,
+      "stderr": "empty"
     }
   ]
 }

@@ -294,6 +294,29 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "follow-missing-no-files-remaining",
+      "kind": "parity",
+      "purpose": "tail -f with no file it can follow says 'no files remaining' and exits 1 (G170).",
+      "script": "r=0; tail -f nosuch || r=$?\necho \"rc=$r\"",
+      "requires": [
+        "tail"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "directory-is-an-error",
+      "kind": "parity",
+      "purpose": "A directory operand is read and reported as EISDIR; the other files still print, status 1 (G170).",
+      "script": "mkdir dd\nprintf 'x\\n' > f\nr=0; tail dd f || r=$?\necho \"rc=$r\"\nr=0; tail -f dd || r=$?\necho \"rc=$r\"",
+      "requires": [
+        "tail",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
     }
   ]
 }

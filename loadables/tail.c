@@ -900,6 +900,7 @@ operands:;
         }
         int p_idx = 0;
         int first = 1;
+        int named_files = 0;
         int initial_zero = !from_start &&
             ((n_bytes >= 0 && n_bytes == 0) || (n_bytes < 0 && n_lines == 0));
         int show_headers = !initial_zero && !quiet && (verbose || n_files > 1);
@@ -907,6 +908,7 @@ operands:;
             /* GNU treats "-" as standard input (header "standard input"). */
             int is_stdin = (strcmp (p->word->word, "-") == 0);
             FILE *f;
+            named_files += !is_stdin;
             if (is_stdin) {
                 if (!stdin_f) stdin_f = bt_open_stdin ();
                 f = stdin_f;
@@ -931,6 +933,19 @@ operands:;
                 printf ("==> %s <==\n", is_stdin ? "standard input" : p->word->word);
             }
             first = 0;
+            {
+                /* GNU reads a directory and reports EISDIR; it is not
+                   followed (G170). */
+                struct stat dst;
+                if (!is_stdin && fstat (fileno (f), &dst) == 0 && S_ISDIR (dst.st_mode)) {
+                    fflush (stdout);
+                    fprintf (stderr, "tail: error reading '%s': %s\n",
+                             p->word->word, strerror (EISDIR));
+                    rc = EXECUTION_FAILURE;
+                    fclose (f);
+                    continue;
+                }
+            }
             if (!initial_zero) {
                 if (bt_process (f, n_bytes, from_start, start_count,
                                 n_lines, delim) < 0)
@@ -943,6 +958,13 @@ operands:;
         }
         if (fflush (stdout) == EOF) {
             builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+            rc = EXECUTION_FAILURE;
+        }
+        /* -f with nothing left that can be followed ends, as GNU tail
+           does; -F keeps trying the names. */
+        if (follow && !follow_retry && p_idx == 0 && named_files) {
+            fflush (stdout);
+            fprintf (stderr, "tail: no files remaining\n");
             rc = EXECUTION_FAILURE;
         }
         if (follow && p_idx > 0) {

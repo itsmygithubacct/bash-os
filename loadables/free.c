@@ -38,6 +38,7 @@
 #include <math.h>
 
 #include "loadables.h"
+#include "gnu-help-texts.h"
 #include "shim-prog-name.h"
 
 typedef enum { BF_K, BF_B, BF_M, BF_G } bf_unit;
@@ -248,6 +249,8 @@ bf_print_snapshot (bf_unit u, int human, int si, int total, int wide, int line)
 int
 free_builtin (WORD_LIST *list)
 {
+    if (BOS_GNU_HELP (list, bos_gnu_help_free))
+        return sh_chkwrite (EXECUTION_SUCCESS);
     bf_unit u = BF_K;
     int human = 0;
     int si = 0;

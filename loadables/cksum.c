@@ -51,6 +51,7 @@
 #include "_mbedtls_sha512.h"
 #include "_monocypher_monocypher.h"
 #include "loadables.h"
+#include "gnu-help-texts.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
 
@@ -717,6 +718,8 @@ bck_print_digest (enum bck_alg alg, const char *name,
 int
 cksum_builtin (WORD_LIST *list)
 {
+    if (BOS_GNU_HELP (list, bos_gnu_help_cksum))
+        return sh_chkwrite (EXECUTION_SUCCESS);
     int rc = EXECUTION_SUCCESS;
     int delim = '\n';   /* '\0' under -z/--zero */
     enum bck_alg selected_alg = BCK_ALG_CRC;
