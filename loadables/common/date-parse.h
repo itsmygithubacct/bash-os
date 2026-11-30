@@ -11,6 +11,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 static int
@@ -351,6 +352,26 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
    Like GNU, the shortest absolute prefix wins, so "2024-01-01 3 hours ago"
    is three hours before midnight; and a signed number right after a time
    of day is its zone ("12:00 -2 days" is 12:00 at UTC-2, then +1 day). */
+
+/* A time-of-day word: "23:00", "10:00:30.5", "11pm", "11:30a.m." (G193). */
+static int
+bd_word_is_time (const char *w)
+{
+    size_t n = strspn (w, "0123456789");
+    if (!n) return 0;
+    const char *r = w + n;
+    int colon = 0;
+    while (*r == ':' || *r == '.' || *r == ',') {
+        if (*r == ':') colon = 1;
+        if (!(r[1] >= '0' && r[1] <= '9')) break;
+        r++;
+        r += strspn (r, "0123456789");
+    }
+    if (!*r) return colon;
+    return !strcasecmp (r, "am") || !strcasecmp (r, "pm") ||
+           !strcasecmp (r, "a.m.") || !strcasecmp (r, "p.m.");
+}
+
 static int
 bd_parse_with_relative (const char *s, const struct timespec *now,
                         time_t *out, long *nsec, int utc)
@@ -441,7 +462,7 @@ bd_parse_with_relative (const char *s, const struct timespec *now,
                 hw = hw ? hw + 1 : head;
                 time_t wall;
                 long wall_nsec;
-                if (hl && strchr (hw, ':') && strspn (hw, "0123456789:.,") == strlen (hw) &&
+                if (hl && bd_word_is_time (hw) &&
                     bd_parse_d (head, now, &wall, &wall_nsec, 1) == 0) {
                     long offset = (long) (wall - base);
                     free (head);

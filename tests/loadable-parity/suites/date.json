@@ -183,6 +183,17 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "weekday-meridian-named-zone",
+      "kind": "parity",
+      "purpose": "An am/pm time with a named zone after a weekday applies the zone to the whole date and time (G193).",
+      "script": "export TZ=UTC0\nfor s in 'sunday 11pm EST' 'monday 12:30am CET' 'sunday 11:00p.m. PST'; do date -d \"$s\" '+%a %T'; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

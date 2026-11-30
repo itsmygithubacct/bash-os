@@ -5,6 +5,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `date -d` treats an am/pm time (`sunday 11pm EST`) like a 24-hour one when a zone follows a
+  weekday.
 - `date -d` applies a named zone after a weekday and time (`sunday 23:00 EST`) to the whole date
   and time, as it already did for numeric corrections.
 - `join` takes `-z`/`--zero-terminated`.
