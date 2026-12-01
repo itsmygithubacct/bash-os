@@ -492,6 +492,14 @@ static int
 sw_columns (const char *arg, int *cols, int *ncols)
 {
     *ncols = 0;
+    /* "+LIST" extends the default columns (swapon(8): --show=+PRIO;
+       guest pass 60, G261). */
+    if (*arg == '+') {
+        static const int defaults[] = { SC_NAME, SC_TYPE, SC_SIZE, SC_USED, SC_PRIO };
+        for (int i = 0; i < 5; i++)
+            cols[(*ncols)++] = defaults[i];
+        arg++;
+    }
     for (const char *p = arg;;) {
         const char *comma = strchr (p, ',');
         size_t len = comma ? (size_t) (comma - p) : strlen (p);
