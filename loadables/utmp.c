@@ -634,8 +634,20 @@ bu_last_field (char *dst, size_t dst_cap, const char *src, size_t field_sz)
 static void
 bu_last_time (char *buf, size_t cap, time_t t, int full)
 {
+  /* full: 0 short, 1 full (-F), 2 ISO-8601 (--time-format iso, guest pass
+     56, G257), 3 no time (--time-format notime). */
   struct tm tm;
+  if (full == 3) { buf[0] = '\0'; return; }
   localtime_r (&t, &tm);
+  if (full == 2)
+    {
+      char z[8];
+      size_t n = strftime (buf, cap, "%Y-%m-%dT%H:%M:%S", &tm);
+      strftime (z, sizeof z, "%z", &tm);   /* +HHMM -> +HH:MM */
+      if (n && strlen (z) == 5)
+        snprintf (buf + n, cap - n, "%.3s:%.2s", z, z + 3);
+      return;
+    }
   strftime (buf, cap, full ? "%a %b %e %H:%M:%S %Y" : "%a %b %e %H:%M", &tm);
 }
 
@@ -666,6 +678,8 @@ bu_last_cmd (WORD_LIST *args)
       if (strcmp (o, "-b") == 0) btmp = 1;
       else if (strcmp (o, "-a") == 0) hostlast = 1;
       else if (strcmp (o, "-F") == 0) full = 1;
+      else if (strcmp (o, "-I") == 0) full = 2;
+      else if (strcmp (o, "-N") == 0) full = 3;
       else if (strcmp (o, "-i") == 0) ip = 1;
       else if (strcmp (o, "-R") == 0) nohost = 1;
       else if (strcmp (o, "-w") == 0) wide = 1;
@@ -781,7 +795,10 @@ bu_last_cmd (WORD_LIST *args)
         {
           char t[64];
           bu_last_time (t, sizeof t, end, full);
-          snprintf (endbuf, sizeof endbuf, "- %s", full ? t : t + 11);
+          if (full == 3)
+            endbuf[0] = '\0';
+          else
+            snprintf (endbuf, sizeof endbuf, "- %s", full ? t : t + 11);
           bu_last_len (lenbuf, sizeof lenbuf, end - when);
         }
       else if (ended == 2)
@@ -841,7 +858,7 @@ bu_last_cmd (WORD_LIST *args)
 
   time_t begins = n ? (time_t) recs[0].ut_tv.tv_sec : st.st_mtime;
   char b[64];
-  bu_last_time (b, sizeof b, begins, 1);
+  bu_last_time (b, sizeof b, begins, full == 2 ? 2 : 1);
   const char *base = strrchr (path, '/');
   base = base ? base + 1 : path;
   printf ("\n%s begins %s\n", base, b);
@@ -890,7 +907,7 @@ char *utmp_doc[] = {
   "    utmp boot [WTMP]              append BOOT_TIME to wtmp",
   "    utmp shutdown [WTMP]          append RUN_LVL to wtmp",
   "    utmp dump [PATH]              who-style listing of utmp/wtmp",
-  "    utmp last [-abFiRwx] [-n N] [-s T] [-t T] [-p T] FILE [USER|TTY...]",
+  "    utmp last [-abFiINRwx] [-n N] [-s T] [-t T] [-p T] FILE [USER|TTY...]",
   "                                  util-linux last listing (-b: lastb)",
   "    utmp lastlog dump [PATH]      dump non-empty lastlog records",
   "    utmp btmp record [-f PATH] USER LINE [HOST]",
