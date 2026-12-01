@@ -1,0 +1,80 @@
+--- builtins/common.c
++++ builtins/common.c
+@@ -331,12 +331,34 @@
+ void
+ sh_wrerror (void)
+ {
++  extern int bashos_script_write_failed;
++  const char *shim;
++
+ #if defined (DONT_REPORT_BROKEN_PIPE_WRITE_ERRORS) && defined (EPIPE)
+-  if (errno != EPIPE)
++  if (errno == EPIPE)
++    return;
+ #endif /* DONT_REPORT_BROKEN_PIPE_WRITE_ERRORS && EPIPE */
++  /* bash-os: in a command script (BASHOS_SHIM_COMMAND set, see error.c), a
++     failed write is the command's: "NAME: write error: REASON", and the
++     script exits non-zero (exit_shell) as the program would. */
++  shim = bashos_shim_display ();
++  if (shim)
++    {
++      if (bashos_script_write_failed == 0)
++        {
++          fprintf (stderr, "%s: %s: %s\n", shim, _("write error"), strerror (errno));
++          fflush (stderr);
++        }
++      bashos_script_write_failed = 1;
++      return;
++    }
+   builtin_error ("%s: %s", _("write error"), strerror (errno));
+ }
+ 
++/* bash-os: set when a write to standard output failed in a command
++   script; exit_shell then exits non-zero. */
++int bashos_script_write_failed = 0;
++
+ void
+ sh_ttyerror (int set)
+ {
+--- builtins/printf.def
++++ builtins/printf.def
+@@ -167,7 +167,10 @@
+     if (nw < 0 || (vflag == 0 && ferror (stdout))) \
+       { \
+ 	QUIT; \
+-	builtin_error ("%s", strerror (errno)); \
++	if (vflag == 0 && bashos_shim_display ()) \
++	  sh_wrerror (); \
++	else \
++	  builtin_error ("%s", strerror (errno)); \
+ 	PRETURN (EXECUTION_FAILURE); \
+       } \
+     tw += nw; \
+--- shell.c
++++ shell.c
+@@ -984,6 +984,25 @@
+ void
+ exit_shell (int s)
+ {
++  /* bash-os: a command script (BASHOS_SHIM_COMMAND set) whose standard
++     output could not be written exits non-zero, as the program would,
++     and says so if nothing has yet (guest pass 45, G238). */
++  {
++    extern int bashos_script_write_failed;
++    const char *shim = bashos_shim_display ();
++
++    if (shim)
++      {
++        errno = 0;
++        if ((fflush (stdout) != 0 || ferror (stdout)) && bashos_script_write_failed == 0)
++          {
++            fprintf (stderr, "%s: write error: %s\n", shim, strerror (errno ? errno : EIO));
++            bashos_script_write_failed = 1;
++          }
++        if (bashos_script_write_failed && s == 0)
++          s = EXECUTION_FAILURE;
++      }
++  }
+   fflush (stdout);		/* XXX */
+   fflush (stderr);
+ 

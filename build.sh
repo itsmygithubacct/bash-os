@@ -296,6 +296,11 @@ patch -p0 -s < "$HERE/patches/async-exec-fifo-release.patch" >>"$LOG" 2>&1 \
 # help text, as the program's --help reads.
 patch -p0 -s < "$HERE/patches/gnu-help.patch" >>"$LOG" 2>&1 \
   || die "gnu-help.patch did not apply (see $LOG)"
+# A command script (BASHOS_SHIM_COMMAND set) reports a failed write to
+# standard output as "NAME: write error: REASON" and exits non-zero, as
+# the program it stands in for would.
+patch -p0 -s < "$HERE/patches/script-write-status.patch" >>"$LOG" 2>&1 \
+  || die "script-write-status.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]
