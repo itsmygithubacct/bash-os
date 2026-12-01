@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -5079,6 +5079,212 @@
+@@ -5079,6 +5079,216 @@
    return (r);
  }
  
@@ -129,7 +129,11 @@
 +  if (usage == 0)
 +    return -1;
 +  fputs (usage, stdout);
-+  b = builtin_address_internal ((char *) name, 1);
++  /* A bashNAME alias prints NAME's own text, not its compatibility note
++     (guest pass 55, G255). */
++  b = program != name ? builtin_address_internal ((char *) program, 1) : 0;
++  if (b == 0 || b->long_doc == 0)
++    b = builtin_address_internal ((char *) name, 1);
 +  if (b && b->long_doc)
 +    {
 +      /* The synopsis is printed above: skip the builtin's own leading
@@ -213,7 +217,7 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -5193,7 +5399,14 @@
+@@ -5193,7 +5403,14 @@
  
    executing_builtin++;
    executing_command_builtin |= builtin == command_builtin;

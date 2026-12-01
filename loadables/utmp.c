@@ -786,7 +786,7 @@ bu_last_cmd (WORD_LIST *args)
         }
       else if (ended == 2)
         {
-          snprintf (endbuf, sizeof endbuf, "- %s", down_is_crash ? "crash" : "down ");
+          snprintf (endbuf, sizeof endbuf, "- %s", down_is_crash ? "crash" : "down");
           bu_last_len (lenbuf, sizeof lenbuf, end - when);
         }
       else
@@ -827,11 +827,11 @@ bu_last_cmd (WORD_LIST *args)
 
       char out[1024];
       if (nohost || hostlast)
-        snprintf (out, sizeof out, "%-*.*s %-*.*s %s %-7s %s%s%s", uw, uw, uname_, lw, lw, lname,
+        snprintf (out, sizeof out, "%-*.*s %-*.*s %s %-8s %s%s%s", uw, uw, uname_, lw, lw, lname,
                   start, endbuf, lenbuf, hostlast && !nohost ? " " : "",
                   hostlast && !nohost ? hname : "");
       else
-        snprintf (out, sizeof out, "%-*.*s %-*.*s %-16.*s %s %-7s %s", uw, uw, uname_, lw, lw, lname,
+        snprintf (out, sizeof out, "%-*.*s %-*.*s %-16.*s %s %-8s %s", uw, uw, uname_, lw, lw, lname,
                   wide ? UT_HOSTSIZE : 16, hname, start, endbuf, lenbuf);
       size_t ol = strlen (out);
       while (ol > 0 && out[ol - 1] == ' ') out[--ol] = '\0';

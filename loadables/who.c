@@ -55,6 +55,10 @@ bw_option (const char *word)
 {
     static const struct { const char *name; int flag; } aliases[] = {
         {"--all", 'a'}, {"--boot", 'b'}, {"--dead", 'd'},
+        /* --lookup canonicalizes host names through DNS; hosts are shown
+           as recorded here, so it is accepted and changes nothing (guest
+           pass 55, G254). It has no short form: '\001' is internal. */
+        {"--lookup", '\001'},
         {"--heading", 'H'}, {"--login", 'l'}, {"--process", 'p'},
         {"--count", 'q'}, {"--runlevel", 'r'}, {"--short", 's'},
         {"--time", 't'}, {"--mesg", 'T'}, {"--message", 'T'},
@@ -630,6 +634,7 @@ who_builtin (WORD_LIST *list)
             case 's': short_form = 1; break;
             case 'T': case 'w': mesg = 1; break;
             case 'm': my_line = 1; break;
+            case '\001': break;
             default:
                 bos_shim_bad_option (w, *c, "who");
                 return EXECUTION_FAILURE;
