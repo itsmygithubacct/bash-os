@@ -1,0 +1,2 @@
+usage: netstat [-tuxlanp]
+       netstat {-V|--version|-h|--help}
