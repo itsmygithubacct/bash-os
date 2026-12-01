@@ -1,0 +1,2 @@
+Usage:
+ chrt [options] <priority> <command> [<argument>...]

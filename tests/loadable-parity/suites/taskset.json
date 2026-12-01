@@ -27,7 +27,7 @@
       "purpose": "Check the loadable's documented --help text, including supported query, set, wrapper and CPU-list forms.",
       "script": "taskset --help",
       "expected_status": 0,
-      "stdout": "taskset \u2014 taskset(1) subset over sched_getaffinity/sched_setaffinity\nusage: taskset [-c] -p PID\n       taskset [-c] -p MASK|LIST PID\n       taskset [-c] MASK|LIST COMMAND [ARG...]\n       taskset --help | --version\n\nMASK is a hexadecimal CPU affinity mask, with optional 0x prefix.\n-c/--cpu-list treats affinity values as CPU lists such as 0,2-3.\n",
+      "stdout": "Usage:\n taskset [options] [mask | cpu-list] [pid|cmd [args...]]\nRun or query commands with a CPU affinity mask.\n\n    taskset [-c] -p PID\n    taskset [-c] -p MASK|LIST PID\n    taskset [-c] MASK|LIST COMMAND [ARG...]\n\nMASK is hexadecimal, with optional 0x prefix. With -c/--cpu-list,\naffinity values are CPU lists such as 0,2-3.\n",
       "stderr": "empty"
     },
     {
