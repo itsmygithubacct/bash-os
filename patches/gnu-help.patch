@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -5079,6 +5079,148 @@
+@@ -5079,6 +5079,187 @@
    return (r);
  }
  
@@ -146,33 +146,81 @@
 +  return ferror (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 +}
 +
++/* bash-os: a builtin that stands in for an external command (see
++   bashos_standalone_command in error.c), under its own name or its
++   bash-prefixed one, checks that its standard output was written, as GNU
++   programs do: with output on a full device or a closed pipe, it reports
++   "NAME: write error: REASON" and fails instead of exiting 0 (guest pass
++   44, G237). Returns 1 for such a builtin and clears any stale stdio error
++   first, so an earlier command's failure is not blamed on it. */
++int
++bashos_write_checked (const char *name)
++{
++  if (name == 0)
++    return 0;
++  if (bashos_standalone_command (name) == 0
++      && (strncmp (name, "bash", 4) != 0 || bashos_standalone_command (name + 4) == 0))
++    return 0;
++  fflush (stdout);
++  clearerr (stdout);
++  return 1;
++}
++
++int
++bashos_write_status (const char *name, int result)
++{
++  const char *shown;
++  int e;
++
++  errno = 0;
++  if (fflush (stdout) == 0 && ferror (stdout) == 0)
++    return result;
++  e = errno ? errno : EIO;
++  clearerr (stdout);
++  shown = bashos_shim_display ();
++  if (shown == 0)
++    shown = (strncmp (name, "bash", 4) == 0 && bashos_standalone_command (name + 4)) ? name + 4 : name;
++  fprintf (stderr, "%s: write error: %s\n", shown, strerror (e));
++  fflush (stderr);
++  return (result == EXECUTION_SUCCESS) ? EXECUTION_FAILURE : result;
++}
++
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -5193,7 +5335,9 @@
+@@ -5193,7 +5374,14 @@
  
    executing_builtin++;
    executing_command_builtin |= builtin == command_builtin;
 -  result = ((*builtin) (words->next));
-+  result = bashos_gnu_help (words->word->word, words->next);
-+  if (result < 0)
-+    result = ((*builtin) (words->next));
++  {
++    int wcheck = bashos_write_checked (words->word->word);
++    result = bashos_gnu_help (words->word->word, words->next);
++    if (result < 0)
++      result = ((*builtin) (words->next));
++    if (wcheck)
++      result = bashos_write_status (words->word->word, result);
++  }
  
    /* This shouldn't happen, but in case `return' comes back instead of
       longjmp'ing, we need to unwind. */
 --- builtins/builtin.def
 +++ builtins/builtin.def
-@@ -79,6 +79,12 @@
+@@ -79,6 +79,15 @@
        this_command_name = command;
        this_shell_builtin = function;	/* overwrite "builtin" as this builtin */
        list = list->next;
+-      return ((*function) (list));
 +      {
 +        extern int bashos_gnu_help (const char *, WORD_LIST *);
++        extern int bashos_write_checked (const char *);
++        extern int bashos_write_status (const char *, int);
++        int wcheck = bashos_write_checked (command);
 +        int r = bashos_gnu_help (command, list);
-+        if (r >= 0)
-+          return r;
++        if (r < 0)
++          r = (*function) (list);
++        return wcheck ? bashos_write_status (command, r) : r;
 +      }
-       return ((*function) (list));
      }
  }
 --- builtins/help.def
