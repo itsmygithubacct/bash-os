@@ -2456,6 +2456,10 @@ bpw_dispatch (WORD_LIST *list)
   const char *cmd = list->word->word;
   if (strcmp (cmd, "--help") == 0 || strcmp (cmd, "-h") == 0) {
       char **d;
+      /* Debian's passwd --help starts with its usage line (guest pass 50,
+         G243); this builtin's own forms follow. */
+      puts ("Usage: passwd [options] [LOGIN]");
+      puts ("");
       for (d = passwd_doc; *d; d++) puts (*d);
       return EXECUTION_SUCCESS;
   }
