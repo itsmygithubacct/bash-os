@@ -862,7 +862,16 @@ ptx_builtin (WORD_LIST *list)
 
 done:
     if (st.out && st.out != stdout) fclose (st.out);
-    else clearerr (stdout);
+    else {
+        /* A failed write to standard output is ptx's failure, as GNU ptx
+           reports it, before the stdio error is cleared (G240). */
+        errno = 0;
+        if ((fflush (stdout) == EOF || ferror (stdout)) && rc == EXECUTION_SUCCESS) {
+            builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+            rc = EXECUTION_FAILURE;
+        }
+        clearerr (stdout);
+    }
     if (st.have_word_re) regfree (&st.word_re);
     if (st.have_ctx_re) regfree (&st.ctx_re);
     px_free_words (&st.ignore);

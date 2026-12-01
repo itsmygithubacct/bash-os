@@ -808,6 +808,13 @@ script_builtin (WORD_LIST *list)
     if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-V")))
       {
         puts ("script (bash-os) 0.1.5");
+        errno = 0;
+        if (fflush (stdout) == EOF || ferror (stdout))
+          {
+            fprintf (stderr, "script: write error: %s\n", strerror (errno ? errno : EIO));
+            clearerr (stdout);
+            return EXECUTION_FAILURE;
+          }
         return EXECUTION_SUCCESS;
       }
     if (!list) { builtin_usage (); return EX_USAGE; }
