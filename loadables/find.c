@@ -1045,7 +1045,12 @@ bf_exec_once (bf_expr *e, const char *path)
         if (e->exec_ok) bf_child_null_stdin ();
         bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
-        _exit (127);
+        {
+            /* As GNU find reports a command it could not run (G219). */
+            int err = errno;
+            fprintf (stderr, "find: '%s': %s\n", argv[0], strerror (err));
+            _exit (err == ENOENT ? 127 : 126);
+        }
     } else if (pid > 0) {
         int status = 0;
         pid_t w;
@@ -1128,7 +1133,12 @@ bf_exec_once_in_dir (bf_expr *e, const char *dir, const char *arg_path)
         if (e->exec_ok) bf_child_null_stdin ();
         bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
-        _exit (127);
+        {
+            /* As GNU find reports a command it could not run (G219). */
+            int err = errno;
+            fprintf (stderr, "find: '%s': %s\n", argv[0], strerror (err));
+            _exit (err == ENOENT ? 127 : 126);
+        }
     } else if (pid > 0) {
         int status = 0;
         pid_t w;
@@ -1182,7 +1192,12 @@ bf_exec_flush (bf_expr *e)
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
         bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
-        _exit (127);
+        {
+            /* As GNU find reports a command it could not run (G219). */
+            int err = errno;
+            fprintf (stderr, "find: '%s': %s\n", argv[0], strerror (err));
+            _exit (err == ENOENT ? 127 : 126);
+        }
     } else if (pid > 0) {
         int status = 0;
         pid_t w;

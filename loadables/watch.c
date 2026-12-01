@@ -480,7 +480,8 @@ bw_run_iteration (char **argv, int exec_form)
 
       bos_prepare_child ();
       if (exec_form) {
-        bos_run_builtin (argv[0], argv, NULL);
+        /* -x runs a program, as procps watch execs it (G219). */
+        bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
       }
       else
