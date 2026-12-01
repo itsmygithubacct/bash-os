@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -5079,6 +5079,187 @@
+@@ -5079,6 +5079,209 @@
    return (r);
  }
  
@@ -172,9 +172,25 @@
 +  const char *shown;
 +  int e;
 +
-+  errno = 0;
++  e = errno;
 +  if (fflush (stdout) == 0 && ferror (stdout) == 0)
-+    return result;
++    {
++      /* A builtin that writes with write(2) reports its own failure; in a
++         command script, a write-type failure still fails the script. */
++      if (result != EXECUTION_SUCCESS && bashos_shim_display ()
++          && (e == ENOSPC || e == EIO || e == EPIPE || e == EFBIG
++#ifdef EDQUOT
++              || e == EDQUOT
++#endif
++             ))
++        {
++          extern int bashos_script_write_failed;
++          bashos_script_write_failed = 1;
++        }
++      return result;
++    }
++  errno = 0;
++  fflush (stdout);
 +  e = errno ? errno : EIO;
 +  clearerr (stdout);
 +  shown = bashos_shim_display ();
@@ -182,13 +198,19 @@
 +    shown = (strncmp (name, "bash", 4) == 0 && bashos_standalone_command (name + 4)) ? name + 4 : name;
 +  fprintf (stderr, "%s: write error: %s\n", shown, strerror (e));
 +  fflush (stderr);
++  /* In a command script, the script fails too (see exit_shell). */
++  if (bashos_shim_display ())
++    {
++      extern int bashos_script_write_failed;
++      bashos_script_write_failed = 1;
++    }
 +  return (result == EXECUTION_SUCCESS) ? EXECUTION_FAILURE : result;
 +}
 +
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -5193,7 +5374,14 @@
+@@ -5193,7 +5396,14 @@
  
    executing_builtin++;
    executing_command_builtin |= builtin == command_builtin;
