@@ -669,9 +669,16 @@ who_builtin (WORD_LIST *list)
         printf (" COMMENT%s\n", exits ? "  EXIT" : "");
     }
 
-    /* No FILE operand, or the default path by its exact name. */
-    if (!file_operand)
-        return bw_show_logind (mask, quiet, idle, pid, mesg, my_line);
+    /* No FILE operand, or the default path by its exact name: logind's
+       sessions where libsystemd can be loaded; otherwise (a static build, or
+       a system without systemd) the utmp file itself, as coreutils who built
+       without systemd reads it (guest pass 54, G254). */
+    if (!file_operand) {
+        struct bw_sd sd;
+        if (bw_load_sd (&sd))
+            return bw_show_logind (mask, quiet, idle, pid, mesg, my_line);
+        path = BW_DEFAULT_PATH;
+    }
 
     /* GNU who treats unavailable explicit inputs and incomplete tails as empty.
        Use a private fd rather than changing libc's process-wide utmp state. */

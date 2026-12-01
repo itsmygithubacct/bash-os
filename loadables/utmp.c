@@ -60,6 +60,8 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <utmp.h>
+#include <sys/utsname.h>
+#include <arpa/inet.h>
 #include "bos-utmp.h"
 #include <lastlog.h>
 
@@ -421,7 +423,10 @@ bu_boot_cmd (WORD_LIST *args)
 {
   const char *path = args ? args->word->word : BU_WTMP;
   struct utmp u;
-  bu_fill_common (&u, "reboot", "~", "");
+  /* the host field holds the kernel release, which last shows on its
+     "reboot   system boot" line, as util-linux's does */
+  struct utsname un;
+  bu_fill_common (&u, "reboot", "~", uname (&un) == 0 ? un.release : "");
   u.ut_type = BOOT_TIME;
   return bu_wtmp_append_path (&u, path) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
@@ -596,6 +601,261 @@ bu_dump_cmd (WORD_LIST *args)
   return EXECUTION_SUCCESS;
 }
 
+/* ---- last: util-linux-style session listing (guest pass 53, G252) ----
+ *
+ * utmp last [-b] [-a] [-F] [-i] [-R] [-w] [-x] [-n N] [-s T] [-t T]
+ *               [-p T] FILE [USER|TTY ...]
+ *
+ * Reads FILE from the end, pairs each login with the next logout on its
+ * line (DEAD_PROCESS), or with the next reboot ("crash") or shutdown
+ * ("down"), and prints util-linux last's layout: user, line, host, login
+ * time, " - " logout, "(HH:MM)" or "still logged in"; boot records as
+ * "reboot   system boot"; and a final "wtmp begins" line. -b is lastb:
+ * every record is one failed login, with no pairing. T is seconds since
+ * the epoch (the scripts convert dates). */
+
+struct bu_ses { char line[UT_LINESIZE + 1]; time_t when; };
+
+/* A utmp string field as last shows it: up to its first NUL (the field is
+   NUL-padded), with control bytes defanged to '?' so nothing raw reaches
+   the terminal (LOG-PARSER-AUDIT Wave 2). */
+static void
+bu_last_field (char *dst, size_t dst_cap, const char *src, size_t field_sz)
+{
+  size_t i, take = (field_sz < dst_cap - 1) ? field_sz : dst_cap - 1;
+  for (i = 0; i < take && src[i] != '\0'; i++)
+    {
+      unsigned char c = (unsigned char) src[i];
+      dst[i] = (c == 0x7f || iscntrl (c)) ? '?' : (char) c;
+    }
+  dst[i] = '\0';
+}
+
+static void
+bu_last_time (char *buf, size_t cap, time_t t, int full)
+{
+  struct tm tm;
+  localtime_r (&t, &tm);
+  strftime (buf, cap, full ? "%a %b %e %H:%M:%S %Y" : "%a %b %e %H:%M", &tm);
+}
+
+static void
+bu_last_len (char *buf, size_t cap, time_t secs)
+{
+  if (secs < 0) secs = 0;
+  long mins = (long) (secs / 60), days = mins / 1440;
+  mins %= 1440;
+  if (days > 0)
+    snprintf (buf, cap, "(%ld+%02ld:%02ld)", days, mins / 60, mins % 60);
+  else
+    snprintf (buf, cap, "(%02ld:%02ld)", mins / 60, mins % 60);
+}
+
+static int
+bu_last_cmd (WORD_LIST *args)
+{
+  int btmp = 0, hostlast = 0, full = 0, ip = 0, nohost = 0, wide = 0, sys = 0;
+  long limit = -1;
+  time_t since = 0, until = 0, present = 0;
+  int have_since = 0, have_until = 0, have_present = 0;
+
+  for (; args && args->word->word[0] == '-' && args->word->word[1]; args = args->next)
+    {
+      const char *o = args->word->word;
+      if (strcmp (o, "--") == 0) { args = args->next; break; }
+      if (strcmp (o, "-b") == 0) btmp = 1;
+      else if (strcmp (o, "-a") == 0) hostlast = 1;
+      else if (strcmp (o, "-F") == 0) full = 1;
+      else if (strcmp (o, "-i") == 0) ip = 1;
+      else if (strcmp (o, "-R") == 0) nohost = 1;
+      else if (strcmp (o, "-w") == 0) wide = 1;
+      else if (strcmp (o, "-x") == 0) sys = 1;
+      else if (args->next && (strcmp (o, "-n") == 0 || strcmp (o, "-s") == 0
+                              || strcmp (o, "-t") == 0 || strcmp (o, "-p") == 0))
+        {
+          char *end;
+          long long v = strtoll (args->next->word->word, &end, 10);
+          if (*end) { builtin_error ("%s: bad number: %s", o, args->next->word->word); return EX_USAGE; }
+          switch (o[1]) {
+            case 'n': limit = (long) v; break;
+            case 's': since = (time_t) v; have_since = 1; break;
+            case 't': until = (time_t) v; have_until = 1; break;
+            default:  present = (time_t) v; have_present = 1; break;
+          }
+          args = args->next;
+        }
+      else { builtin_error ("last: bad option: %s", o); return EX_USAGE; }
+    }
+  if (!args) { builtin_error ("last needs FILE"); return EX_USAGE; }
+  const char *path = args->word->word;
+  WORD_LIST *filters = args->next;
+
+  int fd = open (path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    {
+      builtin_error ("cannot open %s: %s", path, strerror (errno));
+      return EXECUTION_FAILURE;
+    }
+  struct stat st;
+  if (fstat (fd, &st) < 0 || st.st_size < 0 || st.st_size > (off_t) 256 * 1024 * 1024)
+    {
+      builtin_error ("%s: cannot read", path);
+      close (fd);
+      return EXECUTION_FAILURE;
+    }
+  size_t n = (size_t) st.st_size / sizeof (struct utmp);
+  struct utmp *recs = n ? malloc (n * sizeof (struct utmp)) : NULL;
+  if (n && !recs) { close (fd); builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+  size_t got = 0;
+  while (got < n * sizeof (struct utmp))
+    {
+      ssize_t r = read (fd, (char *) recs + got, n * sizeof (struct utmp) - got);
+      if (r <= 0) break;
+      got += (size_t) r;
+    }
+  close (fd);
+  n = got / sizeof (struct utmp);
+
+  struct bu_ses *open_ = NULL;
+  size_t nopen = 0, capopen = 0;
+  time_t lastdown = 0;          /* time of the next reboot/shutdown seen */
+  int down_is_crash = 0;        /* that event was a reboot, not a shutdown */
+  long printed = 0;
+  int uw = wide ? UT_NAMESIZE : 8, lw = wide ? UT_LINESIZE : 12;
+
+  for (size_t k = n; k-- > 0 && (limit < 0 || printed < limit); )
+    {
+      struct utmp *u = &recs[k];
+      char user[UT_NAMESIZE + 1], line[UT_LINESIZE + 1], host[UT_HOSTSIZE + 1];
+      bu_last_field (user, sizeof user, u->ut_user, UT_NAMESIZE);
+      bu_last_field (line, sizeof line, u->ut_line, UT_LINESIZE);
+      bu_last_field (host, sizeof host, u->ut_host, UT_HOSTSIZE);
+      time_t when = (time_t) u->ut_tv.tv_sec;
+      int is_boot = !btmp && u->ut_type == BOOT_TIME;
+      int is_down = !btmp && u->ut_type == RUN_LVL && strcmp (user, "shutdown") == 0;
+      int is_user = btmp || u->ut_type == USER_PROCESS;
+
+      if (!btmp && u->ut_type == DEAD_PROCESS)
+        {
+          if (nopen == capopen)
+            {
+              size_t nc = capopen ? capopen * 2 : 16;
+              struct bu_ses *p = realloc (open_, nc * sizeof *p);
+              if (!p) break;
+              open_ = p; capopen = nc;
+            }
+          snprintf (open_[nopen].line, sizeof open_[nopen].line, "%s", line);
+          open_[nopen++].when = when;
+          continue;
+        }
+      if (!is_user && !is_boot && !(is_down && sys))
+        {
+          if (is_down) { lastdown = when; down_is_crash = 0; nopen = 0; }
+          continue;
+        }
+
+      /* the end of this session or boot */
+      char endbuf[64] = "", lenbuf[32] = "";
+      time_t end = 0;
+      int ended = 0;
+      if (btmp)
+        { end = when; ended = 1; }
+      else if (is_user)
+        {
+          for (size_t j = nopen; j-- > 0; )
+            if (strcmp (open_[j].line, line) == 0)
+              {
+                end = open_[j].when; ended = 1;
+                open_[j] = open_[--nopen];
+                break;
+              }
+          if (!ended && lastdown)
+            {
+              end = lastdown; ended = 2;
+            }
+        }
+      else if (lastdown)
+        { end = lastdown; ended = 1; }
+
+      if (ended == 1)
+        {
+          char t[64];
+          bu_last_time (t, sizeof t, end, full);
+          snprintf (endbuf, sizeof endbuf, "- %s", full ? t : t + 11);
+          bu_last_len (lenbuf, sizeof lenbuf, end - when);
+        }
+      else if (ended == 2)
+        {
+          snprintf (endbuf, sizeof endbuf, "- %s", down_is_crash ? "crash" : "down ");
+          bu_last_len (lenbuf, sizeof lenbuf, end - when);
+        }
+      else
+        snprintf (endbuf, sizeof endbuf, "  %s", is_user ? "still logged in" : "still running");
+
+      if (is_boot) { lastdown = when; down_is_crash = 1; nopen = 0; }
+      if (is_down) { lastdown = when; down_is_crash = 0; nopen = 0; }
+
+      /* filters: USER or TTY operands, and the time window */
+      if (filters)
+        {
+          int match = 0;
+          for (WORD_LIST *w = filters; w; w = w->next)
+            if (strcmp (w->word->word, user) == 0 || strcmp (w->word->word, line) == 0)
+              match = 1;
+          if (!match) continue;
+        }
+      time_t stop = ended ? end : time (NULL);
+      if (have_since && stop < since) continue;
+      if (have_until && when > until) continue;
+      if (have_present && (when > present || stop < present)) continue;
+
+      const char *uname_ = is_boot ? "reboot" : user;
+      const char *lname = is_boot ? "system boot" : is_down ? "system down" : line;
+      char hostbuf[INET6_ADDRSTRLEN + 1];
+      const char *hname = host;
+      if (ip && !is_boot && !is_down)
+        {
+          int32_t *a = u->ut_addr_v6;
+          if (a[1] == 0 && a[2] == 0 && a[3] == 0)
+            inet_ntop (AF_INET, &a[0], hostbuf, sizeof hostbuf);
+          else
+            inet_ntop (AF_INET6, a, hostbuf, sizeof hostbuf);
+          hname = hostbuf;
+        }
+      char start[64];
+      bu_last_time (start, sizeof start, when, full);
+
+      char out[1024];
+      if (nohost || hostlast)
+        snprintf (out, sizeof out, "%-*.*s %-*.*s %s %-7s %s%s%s", uw, uw, uname_, lw, lw, lname,
+                  start, endbuf, lenbuf, hostlast && !nohost ? " " : "",
+                  hostlast && !nohost ? hname : "");
+      else
+        snprintf (out, sizeof out, "%-*.*s %-*.*s %-16.*s %s %-7s %s", uw, uw, uname_, lw, lw, lname,
+                  wide ? UT_HOSTSIZE : 16, hname, start, endbuf, lenbuf);
+      size_t ol = strlen (out);
+      while (ol > 0 && out[ol - 1] == ' ') out[--ol] = '\0';
+      printf ("%s\n", out);
+      printed++;
+    }
+
+  time_t begins = n ? (time_t) recs[0].ut_tv.tv_sec : st.st_mtime;
+  char b[64];
+  bu_last_time (b, sizeof b, begins, 1);
+  const char *base = strrchr (path, '/');
+  base = base ? base + 1 : path;
+  printf ("\n%s begins %s\n", base, b);
+  free (recs);
+  free (open_);
+  if (fflush (stdout) != 0 || ferror (stdout))
+    {
+      clearerr (stdout);
+      builtin_error ("write error: %s", strerror (errno));
+      return EXECUTION_FAILURE;
+    }
+  return EXECUTION_SUCCESS;
+}
+
 int
 utmp_builtin (WORD_LIST *list)
 {
@@ -617,6 +877,7 @@ utmp_builtin (WORD_LIST *list)
   if (strcmp (cmd, "btmp")     == 0) return bu_btmp_cmd (args);
   if (strcmp (cmd, "lastlog")  == 0) return bu_lastlog_cmd (args);
   if (strcmp (cmd, "dump")     == 0) return bu_dump_cmd (args);
+  if (strcmp (cmd, "last")     == 0) return bu_last_cmd (args);
   builtin_error ("unknown subcommand: %s", cmd);
   return EX_USAGE;
 }
@@ -629,6 +890,8 @@ char *utmp_doc[] = {
   "    utmp boot [WTMP]              append BOOT_TIME to wtmp",
   "    utmp shutdown [WTMP]          append RUN_LVL to wtmp",
   "    utmp dump [PATH]              who-style listing of utmp/wtmp",
+  "    utmp last [-abFiRwx] [-n N] [-s T] [-t T] [-p T] FILE [USER|TTY...]",
+  "                                  util-linux last listing (-b: lastb)",
   "    utmp lastlog dump [PATH]      dump non-empty lastlog records",
   "    utmp btmp record [-f PATH] USER LINE [HOST]",
   "    utmp btmp read [-f PATH] [-n N]",
