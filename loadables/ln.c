@@ -544,7 +544,7 @@ char *ln_doc[] = {
     "    -L, --logical    dereference TARGETs that are symbolic links",
     "    -P, --physical   make hard links directly to symbolic links (default)",
     "    -t, --target-directory=DIRECTORY   create the links in DIRECTORY",
-    "    -T, --no-target-directory   treat LINK_NAME as a normal file always",
+    "    -T, --no-target-directory   LINK_NAME is the new name, even if a directory",
     "    -b, --backup[=CONTROL]   back up each existing destination file",
     "    -S, --suffix=SUFFIX   override the usual backup suffix (~)",
     "    -v, --verbose    print name of each linked file",

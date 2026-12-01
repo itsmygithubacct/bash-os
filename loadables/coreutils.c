@@ -2359,10 +2359,10 @@ bcu_factor_cmd (WORD_LIST *list)
           else if (hit == 1)
             {
               printf ("Usage: factor [OPTION] [NUMBER]...\n"
-                      "Print the prime factors of each specified integer NUMBER.  If none\n"
-                      "are specified on the command line, read them from standard input.\n"
+                      "Write each NUMBER followed by its prime factors.  With no NUMBER\n"
+                      "arguments, read the numbers from standard input.\n"
                       "\n"
-                      "  -h, --exponents   print repeated factors in form p^e unless e is 1\n"
+                      "  -h, --exponents   write a factor that repeats as p^e (e above 1)\n"
                       "      --help        display this help and exit\n"
                       "      --version     output version information and exit\n");
               return fflush (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
@@ -2473,7 +2473,8 @@ bcu_yes_run (WORD_LIST *list)
       if (a[1] == '-' && n && !strncmp ("help", a + 2, n))
         {
           puts ("Usage: yes [STRING]...\n  or:  yes OPTION\n"
-                "Repeatedly output a line with all specified STRING(s), or 'y'.");
+                "Print a line of the STRINGs, separated by spaces, over and over until\n"
+                "killed; the line is 'y' when no STRING is given.");
           return EXECUTION_SUCCESS;
         }
       if (a[1] == '-' && n && !strncmp ("version", a + 2, n))
@@ -3016,7 +3017,7 @@ bcu_fmt_usage (void)
          "                              STRING back in front of the refilled lines\n"
          "  -s, --split-only          break long lines without joining short ones\n"
          "  -t, --tagged-paragraph    the first line is indented unlike the second\n"
-         "  -u, --uniform-spacing     one space between words, two after sentences\n"
+         "  -u, --uniform-spacing     space words singly and sentences doubly\n"
          "  -w, --width=WIDTH         widest line allowed (75 columns by default)\n"
          "  -g, --goal=WIDTH          preferred line width (93% of the width by default)\n"
          "      --help        display this help and exit\n"
@@ -4253,9 +4254,9 @@ bcu_nproc_run (WORD_LIST *list)
       else if (len && len <= 4 && !strncmp ("help", name, len) && !eq)
         {
           puts ("Usage: nproc [OPTION]...\n"
-                "Print the number of processing units available to the current process.\n\n"
-                "      --all       print the number of installed processors\n"
-                "      --ignore=N  if possible, exclude N processing units");
+                "Print how many processors this process may run on.\n\n"
+                "      --all       count every installed processor instead\n"
+                "      --ignore=N  leave N out of the count, but never go below 1");
           return EXECUTION_SUCCESS;
         }
       else if (len && len <= 7 && !strncmp ("version", name, len) && !eq)
@@ -6338,56 +6339,51 @@ static void
 bcu_install_help (void)
 {
   fputs ("Usage: install [OPTION]... [-T] SOURCE DEST\n"
-         "  or:  install [OPTION]... SOURCE... DIRECTORY\n"
-         "  or:  install [OPTION]... -t DIRECTORY SOURCE...\n"
-         "  or:  install [OPTION]... -d DIRECTORY...\n"
-         "\n"
-         "In the first three forms, copy SOURCE to DEST or multiple SOURCE(s) to\n"
-         "the existing DIRECTORY, while setting permission modes and owner/group.\n"
-         "In the 4th form, create all components of the given DIRECTORY(ies).\n"
-         "\n"
-         "Mandatory arguments to long options are mandatory for short options too.\n"
-         "      --backup[=CONTROL]  make a backup of each existing destination file\n"
-         "  -b                  like --backup but does not accept an argument\n"
-         "  -c                  (ignored)\n"
-         "  -C, --compare       compare content of source and destination files, and\n"
-         "                        if no change to content, ownership, and permissions,\n"
-         "                        do not modify the destination at all\n"
-         "  -d, --directory     treat all arguments as directory names; create all\n"
-         "                        components of the specified directories\n"
-         "  -D                  create all leading components of DEST except the last,\n"
-         "                        or all components of --target-directory,\n"
-         "                        then copy SOURCE to DEST\n"
-         "      --debug         explain how a file is copied.  Implies -v\n"
-         "  -g, --group=GROUP   set group ownership, instead of process' current group\n"
-         "  -m, --mode=MODE     set permission mode (as in chmod), instead of rwxr-xr-x\n"
-         "  -o, --owner=OWNER   set ownership (super-user only)\n"
-         "  -p, --preserve-timestamps   apply access/modification times of SOURCE files\n"
-         "                        to corresponding destination files\n"
-         "  -s, --strip         strip symbol tables\n"
-         "      --strip-program=PROGRAM  program used to strip binaries\n"
-         "  -S, --suffix=SUFFIX  override the usual backup suffix\n"
-         "  -t, --target-directory=DIRECTORY  copy all SOURCE arguments into DIRECTORY\n"
-         "  -T, --no-target-directory  treat DEST as a normal file\n"
-         "  -v, --verbose       print the name of each created file or directory\n"
-         "      --preserve-context  preserve SELinux security context\n"
-         "  -Z                      set SELinux security context of destination\n"
-         "                            file and each created directory to default type\n"
-         "      --context[=CTX]     like -Z, or if CTX is specified then set the\n"
-         "                            SELinux or SMACK security context to CTX\n"
-         "      --help        display this help and exit\n"
-         "      --version     output version information and exit\n"
-         "\n"
-         "The backup suffix is '~', unless set with --suffix or SIMPLE_BACKUP_SUFFIX.\n"
-         "The version control method may be selected via the --backup option or through\n"
-         "the VERSION_CONTROL environment variable.  Here are the values:\n"
-         "\n"
-         "  none, off       never make backups (even if --backup is given)\n"
-         "  numbered, t     make numbered backups\n"
-         "  existing, nil   numbered if numbered backups exist, simple otherwise\n"
-         "  simple, never   always make simple backups\n"
-         "\n"
-         "This build has no SELinux support: -Z and --context set no context.\n",
+"  or:  install [OPTION]... SOURCE... DIRECTORY\n"
+"  or:  install [OPTION]... -t DIRECTORY SOURCE...\n"
+"  or:  install [OPTION]... -d DIRECTORY...\n"
+"\n"
+"The first three forms copy SOURCE to DEST, or each SOURCE into an\n"
+"existing DIRECTORY, and set the mode, owner and group of each copy.\n"
+"The fourth makes each DIRECTORY, along with any missing parents.\n"
+"\n"
+"An argument a long option requires is required by its short form as well.\n"
+"      --backup[=CONTROL]  keep a backup of any destination replaced\n"
+"  -b                  --backup with no CONTROL\n"
+"  -c                  accepted and ignored\n"
+"  -C, --compare       leave DEST untouched when its contents, owner, group\n"
+"                        and mode already match what would be installed\n"
+"  -d, --directory     every argument is a directory to make, with any\n"
+"                        missing parents\n"
+"  -D                  make DEST's missing parent directories (or those of\n"
+"                        --target-directory) first, then copy\n"
+"      --debug         report how each file is copied; implies -v\n"
+"  -g, --group=GROUP   give copies the group GROUP, not this process's group\n"
+"  -m, --mode=MODE     give copies MODE (chmod syntax), not rwxr-xr-x\n"
+"  -o, --owner=OWNER   give copies the owner OWNER (root only)\n"
+"  -p, --preserve-timestamps   give each copy its SOURCE's access and\n"
+"                        modification times\n"
+"  -s, --strip         remove symbol tables from the copies\n"
+"      --strip-program=PROGRAM  run PROGRAM to strip, not strip\n"
+"  -S, --suffix=SUFFIX  end backup names in SUFFIX\n"
+"  -t, --target-directory=DIRECTORY  copy every SOURCE into DIRECTORY\n"
+"  -T, --no-target-directory  DEST is the new name, even if a directory\n"
+"  -v, --verbose       print each file or directory as it is made\n"
+"      --preserve-context  accepted; no SELinux context is kept\n"
+"  -Z                      accepted; no SELinux context is set\n"
+"      --context[=CTX]     accepted; no SELinux or SMACK context is set\n"
+"      --help        show this help and exit\n"
+"      --version     show version information and exit\n"
+"\n"
+"Backups end in ~, or in the --suffix or SIMPLE_BACKUP_SUFFIX value.\n"
+"CONTROL, or the VERSION_CONTROL variable, chooses the kind of backup:\n"
+"\n"
+"  none, off       no backups, even with --backup\n"
+"  numbered, t     numbered backups (NAME.~1~, NAME.~2~, ...)\n"
+"  existing, nil   numbered where numbered backups already exist, else simple\n"
+"  simple, never   always a single backup NAME~\n"
+"\n"
+"This build has no SELinux support: -Z and --context set no context.\n",
          stdout);
 }
 

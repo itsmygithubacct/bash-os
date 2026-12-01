@@ -103,15 +103,16 @@ static void
 sync_usage (void)
 {
   printf ("Usage: sync [OPTION] [FILE]...\n"
-          "Synchronize cached writes to persistent storage\n"
-          "\n"
-          "If one or more files are specified, sync only them,\n"
-          "or their containing file systems.\n"
-          "\n"
-          "  -d, --data             sync only file data, no unneeded metadata\n"
-          "  -f, --file-system      sync the file systems that contain the files\n"
-          "      --help        display this help and exit\n"
-          "      --version     output version information and exit\n");
+"Write data held in memory out to storage.\n"
+"\n"
+"With FILE arguments, only those files, or the file systems that hold\n"
+"them, are written out.\n"
+"\n"
+"  -d, --data             write a file's data, skipping metadata that is\n"
+"                         not needed to read it back\n"
+"  -f, --file-system      write out every file system holding a FILE\n"
+"      --help             show this help and exit\n"
+"      --version          show version information and exit\n");
 }
 
 int
@@ -180,12 +181,11 @@ sync_builtin (WORD_LIST *list)
 char *sync_doc[] = {
   "Sync disks or specified files.",
   "",
-  "If one or more FILEs is supplied, force completion of pending writes",
-  "to those files. Otherwise, force completion of any pending disk",
-  "writes.",
+  "With FILE arguments, finish the pending writes to those files;",
+  "otherwise finish every pending write on the system.",
   "",
-  "  -d, --data         sync only file data, no unneeded metadata",
-  "  -f, --file-system  sync the file systems that contain the files",
+  "  -d, --data         write a file's data, skipping unneeded metadata",
+  "  -f, --file-system  write out every file system holding a FILE",
   "",
   "Exit Status: zero unless any FILE could not be synced.",
   (char *) NULL

@@ -7,7 +7,7 @@
  * If CMD: execvp it with the modified environment.
  *
  * Flags:
- *   -, -i        start with an empty environment (POSIX -i / clean-env)
+ *   -, -i        run COMMAND with no inherited variables (POSIX -i / clean-env)
  *   -u NAME      remove NAME from the environment
  *   -C DIR       change directory before executing command
  *   -a ARG       pass ARG as command argv[0]

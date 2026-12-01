@@ -405,17 +405,17 @@ struct pmap_map {
 static void pmap_usage (FILE *fp)
 {
   fputs ("\nUsage:\n pmap [options] PID [PID ...]\n\nOptions:\n"
-         " -x, --extended              show details\n"
-         " -X                          show even more details\n"
-         "            WARNING: format changes according to /proc/PID/smaps\n"
-         " -XX                         show everything the kernel provides\n"
-         " -d, --device                show the device format\n"
-         " -q, --quiet                 do not display header and footer\n"
-         " -p, --show-path             show path in the mapping\n"
-         " -A, --range=<low>[,<high>]  limit results to the given range\n\n"
-         " -h, --help     display this help and exit\n"
-         " -V, --version  output version information and exit\n\n"
-         "For more details see pmap(1).\n", fp);
+         " -x, --extended              add RSS and dirty-page columns\n"
+         " -X                          add the main /proc/PID/smaps fields\n"
+         "            (the columns follow what smaps provides)\n"
+         " -XX                         add every smaps field there is\n"
+         " -d, --device                add offset and device columns\n"
+         " -q, --quiet                 leave out the header and total lines\n"
+         " -p, --show-path             name mapped files by full path\n"
+         " -A, --range=<low>[,<high>]  only mappings within these addresses\n\n"
+         " -h, --help     show this help and exit\n"
+         " -V, --version  show version information and exit\n\n"
+         "The pmap(1) manual has more.\n", fp);
 }
 static int pmap_hex (const char *s, size_t n, uint64_t *out)
 {

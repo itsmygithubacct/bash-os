@@ -114,16 +114,17 @@ bu_count_users (void)
 static void
 bu_usage (FILE *out)
 {
-    fputs ("\nUsage:\n"
-           " uptime [options]\n"
-           "\n"
-           "Options:\n"
-           " -p, --pretty   show uptime in pretty format\n"
-           " -h, --help     display this help and exit\n"
-           " -s, --since    system up since\n"
-           " -V, --version  output version information and exit\n"
-           "\n"
-           "For more details see uptime(1).\n", out);
+    fputs ("\n"
+"Usage:\n"
+" uptime [options]\n"
+"\n"
+"Options:\n"
+" -p, --pretty   say how long the system has been up, in words\n"
+" -h, --help     show this help and exit\n"
+" -s, --since    print the time the system came up\n"
+" -V, --version  show version information and exit\n"
+"\n"
+"The uptime(1) manual has more.\n", out);
 }
 
 int

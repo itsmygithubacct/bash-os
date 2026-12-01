@@ -284,19 +284,18 @@ static void
 mkd_usage (void)
 {
     puts ("Usage: mkdir [OPTION]... DIRECTORY...\n"
-          "Create the DIRECTORY(ies), if they do not already exist.\n"
-          "\n"
-          "Mandatory arguments to long options are mandatory for short options too.\n"
-          "  -m, --mode=MODE   set file mode (as in chmod), not a=rwx - umask\n"
-          "  -p, --parents     no error if existing, make parent directories as needed,\n"
-          "                    with their file modes unaffected by any -m option\n"
-          "  -v, --verbose     print a message for each created directory\n"
-          "  -Z                   set SELinux security context of each created directory\n"
-          "                         to the default type\n"
-          "      --context[=CTX]  like -Z, or if CTX is specified then set the SELinux\n"
-          "                         or SMACK security context to CTX\n"
-          "      --help        display this help and exit\n"
-          "      --version     output version information and exit");
+"Make each DIRECTORY that does not exist yet.\n"
+"\n"
+"An argument a long option requires is required by its short form as well.\n"
+"  -m, --mode=MODE   give new directories MODE (chmod syntax) rather than\n"
+"                    a=rwx less the umask\n"
+"  -p, --parents     make missing parents as well, and accept a directory\n"
+"                    that already exists; -m applies only to the last one\n"
+"  -v, --verbose     print a line for each directory made\n"
+"  -Z                   accepted; no SELinux context is set\n"
+"      --context[=CTX]  accepted; no SELinux or SMACK context is set\n"
+"      --help        show this help and exit\n"
+"      --version     show version information and exit");
 }
 
 int
@@ -399,12 +398,13 @@ mkdir_builtin (WORD_LIST *list)
 char *mkdir_doc[] = {
     "Make directories.",
     "",
-    "Create each DIRECTORY, in the order given.",
+    "Make each DIRECTORY, in the order given.",
     "",
-    "    -m, --mode=MODE   set file mode (as in chmod), not a=rwx - umask",
-    "    -p, --parents     no error if existing, make parent directories as",
-    "                      needed, with their file modes unaffected by -m",
-    "    -v, --verbose     print a message for each created directory",
+    "    -m, --mode=MODE   give new directories MODE (chmod syntax) rather",
+    "                      than a=rwx less the umask",
+    "    -p, --parents     make missing parents too, and accept existing",
+    "                      directories; -m applies only to the last one",
+    "    -v, --verbose     print a line for each directory made",
     "    -Z, --context[=CTX]  accepted; SELinux contexts are not supported",
     "",
     "Exit status is 0 on success and 1 if any directory could not be made.",

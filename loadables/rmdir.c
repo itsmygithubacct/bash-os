@@ -200,16 +200,17 @@ static void
 rmdir_usage (void)
 {
   fputs ("Usage: rmdir [OPTION]... DIRECTORY...\n"
-         "Remove the DIRECTORY(ies), if they are empty.\n"
-         "\n"
-         "      --ignore-fail-on-non-empty\n"
-         "                    ignore each failure to remove a non-empty directory\n"
-         "  -p, --parents     remove DIRECTORY and its ancestors;\n"
-         "                    e.g., 'rmdir -p a/b' is similar to 'rmdir a/b a'\n"
-         "\n"
-         "  -v, --verbose     output a diagnostic for every directory processed\n"
-         "      --help        display this help and exit\n"
-         "      --version     output version information and exit\n",
+"Remove each DIRECTORY that is empty.\n"
+"\n"
+"      --ignore-fail-on-non-empty\n"
+"                    say nothing, and do not fail, when a directory still\n"
+"                    has entries\n"
+"  -p, --parents     remove DIRECTORY and then each parent named in it;\n"
+"                    'rmdir -p a/b' works like 'rmdir a/b a'\n"
+"\n"
+"  -v, --verbose     print a line for each directory handled\n"
+"      --help        show this help and exit\n"
+"      --version     show version information and exit\n",
          stdout);
 }
 
@@ -280,10 +281,10 @@ char *rmdir_doc[] = {
   "Remove each DIRECTORY, if it is empty.",
   "",
   "    --ignore-fail-on-non-empty",
-  "                    ignore each failure to remove a non-empty directory",
-  "    -p, --parents   remove DIRECTORY and its ancestors; e.g., 'rmdir -p a/b'",
-  "                    is similar to 'rmdir a/b a'",
-  "    -v, --verbose   output a diagnostic for every directory processed",
+  "                    do not fail for a directory that still has entries",
+  "    -p, --parents   remove DIRECTORY and then each parent named in it;",
+  "                    'rmdir -p a/b' works like 'rmdir a/b a'",
+  "    -v, --verbose   print a line for each directory handled",
   "",
   "The exit status is 0 unless a directory could not be removed.",
   (char *)NULL

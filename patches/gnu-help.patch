@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -5079,6 +5079,139 @@
+@@ -5079,6 +5079,148 @@
    return (r);
  }
  
@@ -131,8 +131,17 @@
 +  fputs (usage, stdout);
 +  b = builtin_address_internal ((char *) name, 1);
 +  if (b && b->long_doc)
-+    for (i = 0; b->long_doc[i]; i++)
-+      bashos_help_line (b->long_doc[i], program);
++    {
++      /* The synopsis is printed above: skip the builtin's own leading
++         "Usage:" and "  or:" lines. */
++      i = 0;
++      while (b->long_doc[i]
++             && (strncmp (b->long_doc[i], "Usage:", 6) == 0
++                 || strncmp (b->long_doc[i], "  or:", 5) == 0))
++        i++;
++      for (; b->long_doc[i]; i++)
++        bashos_help_line (b->long_doc[i], program);
++    }
 +  fflush (stdout);
 +  return ferror (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 +}
@@ -140,7 +149,7 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -5193,7 +5326,9 @@
+@@ -5193,7 +5335,9 @@
  
    executing_builtin++;
    executing_command_builtin |= builtin == command_builtin;

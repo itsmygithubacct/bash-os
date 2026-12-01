@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- The help text of `ls`, `cp`, `mv`, `rm`, `install`, `chmod`, `chown`, `chgrp`, `cut`, `mkdir`, `rmdir`, `sync`, `ptx`, `sed`, `tty`, `[`, `slabtop`, `uptime`, `pmap` and a few others is rewritten in bash-os's own words. Only GNU's synopsis lines and option names are kept, so the sources stay MIT. A builtin's own Usage lines are no longer printed twice after the GNU synopsis.
 - `find -execdir CMD {} +` makes find exit 1 when the command fails or cannot run, as `-exec CMD {} +` does.
 - `find -exec`/`-execdir` report a command they cannot run (`find: 'nosuchprog': No such file or directory`), and `watch -x` runs a program, not a shell builtin.
 - `env`, `timeout`, `nice`, `nohup`, `xargs`, `find -exec` and `flock` run a program, as GNU's do: shell builtins such as `cd`, `type` or `eval` are not found (status 127), `echo`, `true`, `false`, `pwd`, `test` and `kill` run the program on PATH when there is one, and builtins that stand in for programs still run in the shell. `nice` quotes a command it cannot find.

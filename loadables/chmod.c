@@ -528,37 +528,34 @@ static void
 chm_usage (void)
 {
     puts ("Usage: chmod [OPTION]... MODE[,MODE]... FILE...\n"
-          "  or:  chmod [OPTION]... OCTAL-MODE FILE...\n"
-          "  or:  chmod [OPTION]... --reference=RFILE FILE...\n"
-          "Change the mode of each FILE to MODE.\n"
-          "With --reference, change the mode of each FILE to that of RFILE.\n"
-          "\n"
-          "  -c, --changes          like verbose but report only when a change is made\n"
-          "  -f, --silent, --quiet  suppress most error messages\n"
-          "  -v, --verbose          output a diagnostic for every file processed\n"
-          "      --dereference      affect the referent of each symbolic link,\n"
-          "                           rather than the symbolic link itself\n"
-          "  -h, --no-dereference   affect each symbolic link, rather than the referent\n"
-          "      --no-preserve-root  do not treat '/' specially (the default)\n"
-          "      --preserve-root    fail to operate recursively on '/'\n"
-          "      --reference=RFILE  use RFILE's mode instead of specifying MODE values.\n"
-          "                         RFILE is always dereferenced if a symbolic link.\n"
-          "  -R, --recursive        change files and directories recursively\n"
-          "\n"
-          "The following options modify how a hierarchy is traversed when the -R\n"
-          "option is also specified.  If more than one is specified, only the final\n"
-          "one takes effect. -H is the default.\n"
-          "\n"
-          "  -H                     if a command line argument is a symbolic link\n"
-          "                         to a directory, traverse it\n"
-          "  -L                     traverse every symbolic link to a directory\n"
-          "                         encountered\n"
-          "  -P                     do not traverse any symbolic links\n"
-          "\n"
-          "      --help        display this help and exit\n"
-          "      --version     output version information and exit\n"
-          "\n"
-          "Each MODE is of the form '[ugoa]*([-+=]([rwxXst]*|[ugo]))+|[-+=][0-7]+'.");
+"  or:  chmod [OPTION]... OCTAL-MODE FILE...\n"
+"  or:  chmod [OPTION]... --reference=RFILE FILE...\n"
+"Set the permission bits of each FILE from MODE, or copy them from RFILE.\n"
+"\n"
+"  -c, --changes          print a line only for files whose mode changed\n"
+"  -f, --silent, --quiet  leave out most error messages\n"
+"  -v, --verbose          print a line for every file, changed or not\n"
+"      --dereference      change the file a symbolic link points to, not\n"
+"                           the link\n"
+"  -h, --no-dereference   change symbolic links themselves\n"
+"      --no-preserve-root  allow -R on '/' (the default)\n"
+"      --preserve-root    refuse -R on '/'\n"
+"      --reference=RFILE  take the mode from RFILE instead of MODE; a\n"
+"                         symbolic link RFILE is always followed\n"
+"  -R, --recursive        descend into directories\n"
+"\n"
+"With -R, these choose which symbolic links are followed; the last one\n"
+"given wins, and -H is the default:\n"
+"\n"
+"  -H                     follow an argument that is a symbolic link to a\n"
+"                         directory\n"
+"  -L                     follow every symbolic link to a directory\n"
+"  -P                     follow no symbolic links\n"
+"\n"
+"      --help             show this help and exit\n"
+"      --version          show version information and exit\n"
+"\n"
+"A MODE has the form '[ugoa]*([-+=]([rwxXst]*|[ugo]))+|[-+=][0-7]+'.");
 }
 
 int
@@ -805,22 +802,22 @@ usage_fail:
 char *chmod_doc[] = {
     "Change file mode bits.",
     "",
-    "Change the mode of each FILE to MODE, or with --reference to that of",
-    "RFILE. MODE is octal or symbolic: [ugoa]*([-+=]([rwxXst]*|[ugo]))+",
-    "or [-+=][0-7]+, with several separated by commas.",
+    "Set the mode of each FILE from MODE, or with --reference copy RFILE's.",
+    "MODE is octal or symbolic: [ugoa]*([-+=]([rwxXst]*|[ugo]))+",
+    "or [-+=][0-7]+, several of them separated by commas.",
     "",
-    "    -c, --changes          like verbose but report only when a change is made",
-    "    -f, --silent, --quiet  suppress most error messages",
-    "    -v, --verbose          output a diagnostic for every file processed",
-    "        --dereference      affect the referent of each symbolic link",
-    "    -h, --no-dereference   affect each symbolic link, rather than the referent",
-    "        --no-preserve-root  do not treat '/' specially (the default)",
-    "        --preserve-root    fail to operate recursively on '/'",
-    "        --reference=RFILE  use RFILE's mode instead of specifying MODE values",
-    "    -R, --recursive        change files and directories recursively",
-    "    -H  with -R, traverse command-line symbolic links to directories (default)",
-    "    -L  with -R, traverse every symbolic link to a directory",
-    "    -P  with -R, do not traverse any symbolic links",
+    "    -c, --changes          print a line only for files whose mode changed",
+    "    -f, --silent, --quiet  leave out most error messages",
+    "    -v, --verbose          print a line for every file",
+    "        --dereference      change what a symbolic link points to",
+    "    -h, --no-dereference   change symbolic links themselves",
+    "        --no-preserve-root  allow -R on '/' (the default)",
+    "        --preserve-root    refuse -R on '/'",
+    "        --reference=RFILE  take the mode from RFILE",
+    "    -R, --recursive        descend into directories",
+    "    -H  with -R, follow argument links to directories (the default)",
+    "    -L  with -R, follow every symbolic link to a directory",
+    "    -P  with -R, follow no symbolic links",
     "",
     "Exit status is 0 on success and 1 if any file could not be changed.",
     (char *) NULL

@@ -53,9 +53,9 @@
 +	  if (tty_longopt (arg + 2, "help") )
 +	    {
 +	      fputs ("Usage: tty [OPTION]...\n"
-+		     "Print the file name of the terminal connected to standard input.\n"
++		     "Print the name of the terminal open on standard input.\n"
 +		     "\n"
-+		     "  -s, --silent, --quiet   print nothing, only return an exit status\n"
++		     "  -s, --silent, --quiet   print nothing; the exit status says it all\n"
 +		     "      --help        display this help and exit\n"
 +		     "      --version     output version information and exit\n", stdout);
 +	      return (sh_chkwrite (EXECUTION_SUCCESS));

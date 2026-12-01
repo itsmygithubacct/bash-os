@@ -2067,7 +2067,7 @@ bg_print_help (void)
     puts ("      --group-separator=SEP   print SEP on line between matches with context");
     puts ("      --no-group-separator    do not print separator for matches with context");
     puts ("      --color[=WHEN]          highlight matches (always, auto, never)");
-    puts ("Exit status is 0 if any line is selected, 1 otherwise; 2 on an error.");
+    puts ("Exit status: 0 when a line matched, 1 when none did, 2 after an error.");
 }
 
 static void

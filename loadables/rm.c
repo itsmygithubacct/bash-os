@@ -876,44 +876,41 @@ rm_dash_hint (WORD_LIST *list)
 static void
 rm_usage (void)
 {
-  fputs ("Usage: rm [OPTION]... [FILE]...\n"
-         "Remove (unlink) the FILE(s).\n"
-         "\n"
-         "  -f, --force           ignore nonexistent files and arguments, never prompt\n"
-         "  -i                    prompt before every removal\n"
-         "  -I                    prompt once before removing more than three files, or\n"
-         "                          when removing recursively; less intrusive than -i,\n"
-         "                          while still giving protection against most mistakes\n"
-         "      --interactive[=WHEN]  prompt according to WHEN: never, once (-I), or\n"
-         "                          always (-i); without WHEN, prompt always\n"
-         "      --one-file-system  when removing a hierarchy recursively, skip any\n"
-         "                          directory that is on a file system different from\n"
-         "                          that of the corresponding command line argument\n"
-         "      --no-preserve-root  do not treat '/' specially\n"
-         "      --preserve-root[=all]  do not remove '/' (default);\n"
-         "                              with 'all', reject any command line argument\n"
-         "                              on a separate device from its parent\n"
-         "  -r, -R, --recursive   remove directories and their contents recursively\n"
-         "  -d, --dir             remove empty directories\n"
-         "  -v, --verbose         explain what is being done\n"
-         "      --help        display this help and exit\n"
-         "      --version     output version information and exit\n"
-         "\n"
-         "By default, rm does not remove directories.  Use the --recursive (-r or -R)\n"
-         "option to remove each listed directory, too, along with all of its contents.\n"
-         "\n"
-         "Any attempt to remove a file whose last file name component is '.' or '..'\n"
-         "is rejected with a diagnostic.\n"
-         "\n"
-         "To remove a file whose name starts with a '-', for example '-foo',\n"
-         "use one of these commands:\n"
-         "  rm -- -foo\n"
-         "\n"
-         "  rm ./-foo\n"
-         "\n"
-         "If you use rm to remove a file, it might be possible to recover\n"
-         "some of its contents, given sufficient expertise and/or time.  For greater\n"
-         "assurance that the contents are unrecoverable, consider using shred(1).\n",
+  fputs (
+"Usage: rm [OPTION]... [FILE]...\n"
+"Delete each FILE.\n"
+"\n"
+"  -f, --force           say nothing about missing files and never ask\n"
+"  -i                    ask before each removal\n"
+"  -I                    ask once, before removing more than three files or\n"
+"                          before a recursive removal: fewer questions than\n"
+"                          -i, but a guard against the larger mistakes\n"
+"      --interactive[=WHEN]  when to ask: never, once (-I) or always (-i);\n"
+"                          a bare --interactive means always\n"
+"      --one-file-system  under -r, leave alone any directory on a different\n"
+"                          file system from the argument it was reached from\n"
+"      --no-preserve-root  allow removing '/'\n"
+"      --preserve-root[=all]  refuse to remove '/' (the default); with all,\n"
+"                              also refuse an argument on a different device\n"
+"                              from its parent directory\n"
+"  -r, -R, --recursive   remove directories along with everything in them\n"
+"  -d, --dir             remove directories that are empty\n"
+"  -v, --verbose         print each file as it is removed\n"
+"      --help            show this help and exit\n"
+"      --version         show version information and exit\n"
+"\n"
+"Directories are left alone unless -r, -R, --recursive or -d is given.\n"
+"\n"
+"A FILE whose last name component is . or .. is refused with an error.\n"
+"\n"
+"A name that starts with '-', such as -foo, is read as an option. Write\n"
+"it as one of:\n"
+"  rm -- -foo\n"
+"\n"
+"  rm ./-foo\n"
+"\n"
+"Removing a file unlinks its name; the data may still be recoverable\n"
+"from the disk for a while. shred(1) overwrites a file's contents first.\n",
          stdout);
 }
 
@@ -1098,7 +1095,7 @@ char *rm_doc[] = {
   "                        or when removing recursively",
   "    --interactive[=WHEN]  prompt never, once (-I) or always (-i, default)",
   "    --one-file-system   skip directories on other file systems under -r",
-  "    --no-preserve-root  do not treat '/' specially",
+  "    --no-preserve-root  allow removing '/'",
   "    --preserve-root[=all]  refuse '/' (default); with 'all', also refuse",
   "                        operands on a different device than their parent",
   "    -r, -R, --recursive remove directories and their contents recursively",

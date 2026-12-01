@@ -736,7 +736,7 @@ char *join_doc[] = {
     "             [-o FORMAT] [--help|--version] FILE1 FILE2",
     "",
     "    -i, --ignore-case  ignore case when comparing join fields",
-    "    -z, --zero-terminated  line delimiter is NUL, not newline",
+    "    -z, --zero-terminated  lines end in NUL bytes, not newlines",
     "    -1 N        join field for FILE1 (1-based, default 1)",
     "    -2 N        join field for FILE2 (1-based, default 1)",
     "    -j N        equivalent to -1 N -2 N",

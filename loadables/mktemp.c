@@ -332,7 +332,7 @@ mktemp_builtin (WORD_LIST *list)
 }
 
 char *mktemp_doc[] = {
-    "Create a temporary file or directory, safely, and print its name.",
+    "Make a new, uniquely named file or directory and print its name.",
     "",
     "    mktemp [-dqtu] [-p DIR|--tmpdir[=DIR]] [--suffix=SUFF] [-v VAR] [TEMPLATE]",
     "",
