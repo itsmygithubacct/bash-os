@@ -377,6 +377,87 @@ btr_expand_list (const char *s, unsigned char *out, size_t *n_out, size_t max,
     return 0;
 }
 
+
+/* One pass over SET recording what GNU tr's set checks need: where each
+   [:upper:]/[:lower:] class starts in the expanded list, whether any other
+   class or an [=c=] appears, and whether the last element is a class.
+   A multi-character [=ab=] is GNU's error in either set. */
+typedef struct {
+    size_t case_pos[64];
+    int    case_n;
+    int    has_class, has_other_class, has_equiv, ends_with_class;
+} btr_scan_t;
+
+static int
+btr_scan (const char *s, size_t repeat_fill, btr_scan_t *sc)
+{
+    size_t pos = 0;
+    memset (sc, 0, sizeof *sc);
+    while (*s) {
+        const char *start = s, *next = NULL;
+        unsigned char c;
+        size_t count;
+        int is_class = 0, is_case = 0;
+        if (btr_parse_repeat (s, &c, &count, &next)) {
+            /* next is set */
+        } else if (*s == '[' && s[1] == ':' && strstr (s + 2, ":]")) {
+            const char *end = strstr (s + 2, ":]");
+            size_t nlen = (size_t) (end - (s + 2));
+            if (nlen > 0 && nlen <= 10) {
+                is_class = 1;
+                is_case = (nlen == 5 && (!strncmp (s + 2, "upper", 5) || !strncmp (s + 2, "lower", 5)));
+                next = end + 2;
+            }
+        } else if (*s == '[' && s[1] == '=' && strstr (s + 2, "=]") && strstr (s + 2, "=]") > s + 2) {
+            const char *end = strstr (s + 2, "=]");
+            const char *q = s + 2;
+            unsigned char ec;
+            int k = 0;
+            while (q < end && btr_parse_escaped_char (&q, &ec))
+                k++;
+            if (k != 1) {
+                builtin_error ("%.*s: equivalence class operand must be a single character",
+                               (int) (end - (s + 2)), s + 2);
+                return -1;
+            }
+            sc->has_equiv = 1;
+            next = end + 2;
+        }
+        if (!next) {
+            /* An ordinary byte, possibly the low end of a range. */
+            const char *q = s;
+            if (btr_parse_escaped_char (&q, &c) == 0)
+                break;
+            if (*q == '-' && q[1] && q[1] != ']') {
+                const char *r = q + 1;
+                unsigned char hi;
+                if (btr_parse_escaped_char (&r, &hi))
+                    q = r;
+            }
+            next = q;
+        }
+        char *tok = strndup (start, (size_t) (next - start));
+        size_t len = 0;
+        if (!tok || btr_expand_list (tok, NULL, &len, SIZE_MAX, repeat_fill) < 0) {
+            free (tok);
+            return -1;
+        }
+        free (tok);
+        if (is_class) {
+            sc->has_class = 1;
+            if (is_case) {
+                if (sc->case_n < 64)
+                    sc->case_pos[sc->case_n++] = pos;
+            } else
+                sc->has_other_class = 1;
+        }
+        sc->ends_with_class = is_class;
+        pos += len;
+        s = next;
+    }
+    return 0;
+}
+
 static int tr_run (WORD_LIST *list);
 
 /* GNU tr's long options; abbreviations and permuted operands are
@@ -458,6 +539,18 @@ tr_run (WORD_LIST *list)
     if (btr_check_repeats (set1, 1, translate_mode) < 0 ||
         btr_check_repeats (set2, 2, translate_mode) < 0)
         return EXECUTION_FAILURE;
+    btr_scan_t sc1, sc2;
+    if (btr_scan (set1, 0, &sc1) < 0 || btr_scan (set2, 0, &sc2) < 0)
+        return EXECUTION_FAILURE;
+    if (translate_mode && sc2.has_equiv) {
+        builtin_error ("[=c=] expressions may not appear in string2 when translating");
+        return EXECUTION_FAILURE;
+    }
+    if (translate_mode && sc2.has_other_class) {
+        builtin_error ("when translating, the only character classes that may appear in\n"
+                       "string2 are 'upper' and 'lower'");
+        return EXECUTION_FAILURE;
+    }
     if (translate_mode && !set2[0]) {
         if (!tflag && (set1[0] || cflag)) {
             builtin_error ("when not truncating set1, string2 must be non-empty");
@@ -507,6 +600,37 @@ tr_run (WORD_LIST *list)
         if (btr_expand_list (set2, l2, &n2, capacity, repeat_fill) < 0) {
             free (l1); free (l2);
             return EXECUTION_FAILURE;
+        }
+        /* GNU tr's checks on how string2 lines up with string1 (G221). */
+        {
+            btr_scan_t s2f;
+            const char *why = NULL;
+            if (btr_scan (set2, repeat_fill, &s2f) < 0) {
+                free (l1); free (l2);
+                return EXECUTION_FAILURE;
+            }
+            if (!cflag)
+                for (int k = 0; k < s2f.case_n && !why; k++) {
+                    int ok = 0;
+                    for (int m = 0; m < sc1.case_n; m++)
+                        if (sc1.case_pos[m] == s2f.case_pos[k]) ok = 1;
+                    if (!ok)
+                        why = "misaligned [:upper:] and/or [:lower:] construct";
+                }
+            if (!why && n1 > n2 && n2 && !tflag && s2f.ends_with_class)
+                why = "when translating with string1 longer than string2,\n"
+                      "the latter string must not end with a character class";
+            if (!why && cflag && sc1.has_class && n2) {
+                for (size_t k = 1; k < n1 && !why; k++)
+                    if (l2[k < n2 ? k : n2 - 1] != l2[0])
+                        why = "when translating with complemented character classes,\n"
+                              "string2 must map all characters in the domain to one";
+            }
+            if (why) {
+                free (l1); free (l2);
+                builtin_error ("%s", why);
+                return EXECUTION_FAILURE;
+            }
         }
         if (n1 && n2 == 0 && !tflag) {
             free (l1); free (l2);
