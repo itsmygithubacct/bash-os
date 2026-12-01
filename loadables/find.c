@@ -1934,6 +1934,13 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
                 return 0;
             if (e->exec_ok && !bf_ok_prompt (e, p->path, ctx))
                 return 0;
+            /* The "+" form is true, and a command that fails or cannot run
+               makes find exit 1, as with -exec ... + (G220). */
+            if (e->exec_batch) {
+                if (!bf_exec_once_in_dir (e, dirbuf, relbuf))
+                    ctx->exit_status = 1;
+                return 1;
+            }
             return bf_exec_once_in_dir (e, dirbuf, relbuf);
         }
         case BF_EMPTY:

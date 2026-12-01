@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `find -execdir CMD {} +` makes find exit 1 when the command fails or cannot run, as `-exec CMD {} +` does.
 - `find -exec`/`-execdir` report a command they cannot run (`find: 'nosuchprog': No such file or directory`), and `watch -x` runs a program, not a shell builtin.
 - `env`, `timeout`, `nice`, `nohup`, `xargs`, `find -exec` and `flock` run a program, as GNU's do: shell builtins such as `cd`, `type` or `eval` are not found (status 127), `echo`, `true`, `false`, `pwd`, `test` and `kill` run the program on PATH when there is one, and builtins that stand in for programs still run in the shell. `nice` quotes a command it cannot find.
 - `--help` for a builtin carried as `bashNAME` (`bashwho`) starts with `NAME`'s GNU synopsis line.
