@@ -79,6 +79,7 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <utmp.h>
+#include "bos-utmp.h"
 
 #include "loadables.h"
 #include "shim-prog-name.h"

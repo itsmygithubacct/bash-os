@@ -16,6 +16,7 @@
 #include <time.h>
 #include <locale.h>
 #include <utmp.h>
+#include "bos-utmp.h"
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <dirent.h>

@@ -60,6 +60,7 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <utmp.h>
+#include "bos-utmp.h"
 #include <lastlog.h>
 
 #include "loadables.h"

@@ -24,6 +24,7 @@
 #include <fcntl.h>
 #include <time.h>
 #include <utmp.h>
+#include "bos-utmp.h"
 #include <dirent.h>
 #include <ctype.h>
 #include <sys/stat.h>

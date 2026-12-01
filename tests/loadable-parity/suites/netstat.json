@@ -36,7 +36,7 @@
       "purpose": "Check the concise help description against the first sentence in the loadable's published builtin documentation.",
       "script": "help -d netstat",
       "expected_status": 0,
-      "stdout": "netstat - netstat(8) surface (legacy column headers) over bashss.\n",
+      "stdout": "netstat - Show network connections and listening sockets, in netstat's legacy columns.\n",
       "stderr": "empty"
     },
     {

@@ -87,6 +87,7 @@
 #include <pwd.h>
 #include <grp.h>
 #include <utmp.h>
+#include "bos-utmp.h"
 #include <lastlog.h>
 
 #include "_monocypher_monocypher-ed25519.h"

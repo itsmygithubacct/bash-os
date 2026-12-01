@@ -26,6 +26,7 @@
 #include <fcntl.h>
 #include <time.h>
 #include <utmp.h>
+#include "bos-utmp.h"
 
 #include "loadables.h"
 #include "bos-gnu-help.h"

@@ -132,16 +132,16 @@ netstat_builtin (WORD_LIST *list)
 }
 
 char *netstat_doc[] = {
-  "netstat(8) surface (legacy column headers) over bashss.",
+  "Show network connections and listening sockets, in netstat's legacy columns.",
   "",
-  "    bashnetstat [-t] [-u] [-x] [-l] [-a] [-n] [-p]",
-  "    bashnetstat -h | --help",
-  "    bashnetstat --version",
+  "    netstat [-t] [-u] [-x] [-l] [-a] [-n] [-p]",
+  "    netstat -h | --help",
+  "    netstat --version",
   "",
   "net-tools long aliases are also accepted: --tcp, --udp, --unix,",
   "--listening, --all, --numeric, --programs.",
   "",
-  "Identical flag set to bashss; output uses Proto/Recv-Q/Send-Q/Local/",
+  "The same flags as ss; output uses Proto/Recv-Q/Send-Q/Local/",
   "Foreign/State columns. With no family flag, shows TCP + UDP + unix.",
   (char *) NULL
 };
