@@ -812,6 +812,12 @@ bu_last_cmd (WORD_LIST *args)
       if (is_boot) { lastdown = when; down_is_crash = 1; nopen = 0; }
       if (is_down) { lastdown = when; down_is_crash = 0; nopen = 0; }
 
+      /* util-linux leaves two spaces before "(length)" whatever the logout
+         field's width: the field is padded to 8 below, so a longer one (-F,
+         iso) gets its second space here (guest pass 57, G258). */
+      if (lenbuf[0] && strlen (endbuf) >= 8)
+        strncat (endbuf, " ", sizeof endbuf - strlen (endbuf) - 1);
+
       /* filters: USER or TTY operands, and the time window */
       if (filters)
         {
