@@ -92,6 +92,12 @@ fincore_one (const char *path, long pagesize, int bytes, struct fincore_row *row
 int
 fincore_builtin (WORD_LIST *list)
 {
+    /* --version as Debian's fincore has it (guest pass 38, G230). */
+    if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-V")))
+      {
+        puts ("fincore (bash-os) 0.1.5");
+        return EXECUTION_SUCCESS;
+      }
     int headings = 1, bytes = 0;
 
     while (list && list->word->word[0] == '-' && list->word->word[1]) {

@@ -206,7 +206,7 @@ bashbase64_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (!end_opts && !strcmp (w, "--version")) {
-            puts ("bashbase64 1.0 (bash-loadable)");
+            puts ("base64 (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (!end_opts && !strcmp (w, "--")) { end_opts = 1; continue; }

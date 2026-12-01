@@ -1292,7 +1292,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             return bp_pkill_help ();
         }
         if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0) {
-            printf ("%s 1.0 (bash-loadable)\n", self);
+            printf ("%s (bash-os) 1.0\n", self + 4);
             return sh_chkwrite (EXECUTION_SUCCESS);
         }
     }
@@ -1305,7 +1305,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             return bp_pkill_help ();
         }
         if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
-            printf ("%s 1.0 (bash-loadable)\n", self);
+            printf ("%s (bash-os) 1.0\n", self + 4);
             return sh_chkwrite (EXECUTION_SUCCESS);
         }
         /* Signal names such as -USR1, -URG, -PIPE and -PWR overlap
@@ -1557,7 +1557,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             for (c = w + 1; *c; c++) {
                 if (mode == BP_MODE_GREP && *c == 'h') return bp_pgrep_help ();
                 if (mode == BP_MODE_GREP && *c == 'V') {
-                    printf ("%s 1.0 (bash-loadable)\n", self);
+                    printf ("%s (bash-os) 1.0\n", self + 4);
                     return sh_chkwrite (EXECUTION_SUCCESS);
                 }
                 if (*c == 'f') { by_cmdline = 1; continue; }

@@ -616,7 +616,7 @@ du_builtin (WORD_LIST *list)
             continue;
         }
         if (strcmp (w, "--version") == 0) {
-            puts ("bashdu 1.0 (bash-loadable)");
+            puts ("du (bash-os) 1.0");
             goto out;
         }
         if (strcmp (w, "--all") == 0) {

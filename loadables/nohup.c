@@ -186,7 +186,7 @@ nohup_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (w[1] == '-' && n - 2 <= 7 && !strncmp (w + 2, "version", n - 2)) {
-            puts ("bashnohup 1.0 (bash-loadable, coreutils-compatible)");
+            puts ("nohup (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (w[1] == '-' && strchr (w, '=')) {

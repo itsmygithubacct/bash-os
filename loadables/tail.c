@@ -679,7 +679,7 @@ tail_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
-            puts ("bashtail 1.0 (bash-loadable)");
+            puts ("tail (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "-n")) {

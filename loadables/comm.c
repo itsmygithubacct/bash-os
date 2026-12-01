@@ -314,7 +314,7 @@ comm_builtin (WORD_LIST *list)
         const char *w = list->word->word;
         if (!strcmp (w, "--help")) { bc_print_help (); return EXECUTION_SUCCESS; }
         if (!strcmp (w, "--version")) {
-            puts ("bashcomm 1.0 (bash-loadable)");
+            puts ("comm (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--check-order")) { order_mode = BC_ORDER_CHECK; list = list->next; continue; }

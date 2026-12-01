@@ -804,6 +804,12 @@ bsc_print_help (void)
 int
 script_builtin (WORD_LIST *list)
 {
+    /* --version as Debian's script has it (guest pass 38, G230). */
+    if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-V")))
+      {
+        puts ("script (bash-os) 0.1.5");
+        return EXECUTION_SUCCESS;
+      }
     if (!list) { builtin_usage (); return EX_USAGE; }
     const char *cmd = list->word->word;
     WORD_LIST *args = list->next;

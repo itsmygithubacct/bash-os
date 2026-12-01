@@ -61,7 +61,7 @@
       "purpose": "Confirm the documented -V/--version entry points return the loadable's published version string.",
       "script": "PATH=; export PATH\nps --version",
       "expected_status": 0,
-      "stdout": "bashps 1.0 (bash-loadable, procps-compatible)\n",
+      "stdout": "ps (bash-os) 1.0\n",
       "stderr": "empty"
     },
     {

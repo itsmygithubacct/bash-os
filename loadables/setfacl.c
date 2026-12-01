@@ -474,6 +474,12 @@ sf_read_spec_file (const char *path, const char *prev)
 int
 setfacl_builtin (WORD_LIST *list)
 {
+    /* --version as Debian's setfacl has it (guest pass 38, G230). */
+    if (list && !list->next && (!strcmp (list->word->word, "--version")))
+      {
+        puts ("setfacl (bash-os) 0.1.5");
+        return EXECUTION_SUCCESS;
+      }
     sf_ops o = {0};
     const char *restore = NULL;
     /* Entry lists read from -M/-X/--set-file live until the next call. */

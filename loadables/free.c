@@ -268,7 +268,7 @@ free_builtin (WORD_LIST *list)
         const char *w = list->word->word;
         if (!strcmp (w, "--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
         else if (!strcmp (w, "--version")) {
-            puts ("bashfree 1.0 (bash-loadable)");
+            puts ("free (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         else if (!strcmp (w, "--si")) { si = 1; }
@@ -348,7 +348,7 @@ free_builtin (WORD_LIST *list)
                 switch (w[i]) {
                     case 'h': human = 1; break;
                     case 'V':
-                        puts ("bashfree 1.0 (bash-loadable)");
+                        puts ("free (bash-os) 1.0");
                         return EXECUTION_SUCCESS;
                     case 'b': u = BF_B; break;
                     case 'k': u = BF_K; break;

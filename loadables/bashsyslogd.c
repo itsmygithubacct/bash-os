@@ -975,7 +975,7 @@ bashsyslogd_builtin (WORD_LIST *list)
   if (list && list->word && list->word->word
       && strcmp (list->word->word, "--version") == 0)
     {
-      puts ("bashsyslogd 1.0 (bash-loadable)");
+      puts ("syslogd (bash-os) 1.0");
       return EXECUTION_SUCCESS;
     }
 

@@ -598,7 +598,7 @@ who_builtin (WORD_LIST *list)
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
         if (!strcmp (w, "--version")) {
-            puts ("who 1.0 (bash-loadable)"); return EXECUTION_SUCCESS;
+            puts ("who (bash-os) 1.0"); return EXECUTION_SUCCESS;
         }
         if (w[1] == '-') {
             single[0] = bw_option (w);

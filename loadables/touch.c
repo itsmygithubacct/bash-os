@@ -299,7 +299,7 @@ touch_builtin (WORD_LIST *list)
                 return EXECUTION_SUCCESS;
             case BOS_OPT_VERSION:
                 bos_getopt_free (&g);
-                puts ("bashtouch 1.0 (bash-loadable)");
+                puts ("touch (bash-os) 1.0");
                 return EXECUTION_SUCCESS;
             default:
                 bos_getopt_free (&g);

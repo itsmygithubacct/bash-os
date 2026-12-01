@@ -326,7 +326,7 @@ readlink_builtin (WORD_LIST *list)
         if (only_files) { operands[nop++] = w; continue; }
         if (strcmp (w, "--help") == 0) { builtin_usage (); free (operands); return EXECUTION_SUCCESS; }
         if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0) {
-            puts ("bashreadlink 1.0 (bash-loadable)"); free (operands); return EXECUTION_SUCCESS;
+            puts ("readlink (bash-os) 1.0"); free (operands); return EXECUTION_SUCCESS;
         }
         if (strcmp (w, "--canonicalize") == 0) { mode = MODE_F; continue; }
         if (strcmp (w, "--canonicalize-existing") == 0) { mode = MODE_E; continue; }

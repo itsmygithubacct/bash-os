@@ -1525,7 +1525,7 @@ ps_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--version")) {
-            puts ("bashps 1.0 (bash-loadable, procps-compatible)");
+            puts ("ps (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--forest")) { forest = 1; continue; }

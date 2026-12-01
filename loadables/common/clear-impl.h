@@ -89,7 +89,7 @@ bashclear_vt_padding (void)
 static int
 bashclear_version (void)
 {
-  puts ("bashclear 0.1.1 (bash-os; built-in terminal table)");
+  puts ("clear (bash-os) 0.1.1");
   return sh_chkwrite (EXECUTION_SUCCESS);
 }
 

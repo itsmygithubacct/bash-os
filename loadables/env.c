@@ -533,7 +533,7 @@ env_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (!options_done && !operands_started && !strcmp (w, "--version")) {
-            puts ("bashenv 1.0 (bash-loadable, coreutils-compatible)");
+            puts ("env (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (!options_done && !operands_started && !strcmp (w, "--")) {

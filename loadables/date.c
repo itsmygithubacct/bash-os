@@ -575,7 +575,7 @@ date_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--version")) {
-            puts ("bashdate 1.0 (bash-loadable)");
+            puts ("date (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "-u") || !strcmp (w, "--utc")) {

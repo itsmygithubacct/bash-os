@@ -120,7 +120,7 @@
       "id": "nohup-version-contract",
       "kind": "contract",
       "purpose": "Version output identifies the loadable implementation without claiming to be the GNU release.",
-      "script": "metadata=$(nohup --version); [[ $metadata == bashnohup\\ * && $metadata == *bash-loadable* ]]; printf 'version-ok\\n'",
+      "script": "metadata=$(nohup --version); [[ $metadata == nohup\\ * && $metadata == *bash-os* ]]; printf 'version-ok\\n'",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "version-ok\n"

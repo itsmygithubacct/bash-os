@@ -193,7 +193,7 @@
       "kind": "contract",
       "purpose": "Preserve the custom implementation identity independently of GNU version banners.",
       "script": "who --version",
-      "stdout": "who 1.0 (bash-loadable)\n",
+      "stdout": "who (bash-os) 1.0\n",
       "expected_status": 0,
       "stderr": "empty"
     },

@@ -423,7 +423,7 @@ wc_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--version")) {
-            puts ("bashwc 1.0 (bash-loadable)");
+            puts ("wc (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--lines")) { lflag = 1; list = list->next; continue; }

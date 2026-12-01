@@ -643,7 +643,7 @@ nl_builtin (WORD_LIST *list)
                 if (bnl_long[match].opt == 'H')
                     bnl_print_help (&out);
                 else {
-                    const char version[] = "bashnl 1.0 (bash-loadable)\n";
+                    const char version[] = "nl (bash-os) 1.0\n";
                     bl_output_write (&out, version, sizeof version - 1);
                 }
                 bl_output_flush (&out);

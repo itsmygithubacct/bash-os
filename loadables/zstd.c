@@ -395,6 +395,12 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
 int
 zstd_builtin (WORD_LIST *list)
 {
+    /* --version as Debian's zstd has it (guest pass 38, G230). */
+    if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-V")))
+      {
+        puts ("zstd (bash-os) 0.1.5");
+        return EXECUTION_SUCCESS;
+      }
   return bashos_zstd_run (list, 0);
 }
 

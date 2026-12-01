@@ -5054,7 +5054,12 @@ bcu_nf_option (bcu_numfmt_t *nf, const char *name, const char *arg,
     nf->line_delim = '\0';
   else if (!strcmp (name, "debug"))
     nf->debug = 1;
-  else if (!strcmp (name, "help") || !strcmp (name, "version"))
+  else if (!strcmp (name, "version"))
+    {
+      puts ("numfmt (bash-os coreutils)");
+      return -1;
+    }
+  else if (!strcmp (name, "help"))
     {
       printf ("Usage: numfmt [OPTION]... [NUMBER]...\n");
       return -1;

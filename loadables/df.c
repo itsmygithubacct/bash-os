@@ -905,7 +905,7 @@ df_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (strcmp (w, "--version") == 0) {
-            puts ("bashdf 1.0 (bash-loadable)");
+            puts ("df (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (strcmp (w, "--human-readable") == 0) {

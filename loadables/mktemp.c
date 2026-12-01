@@ -155,7 +155,7 @@ mktemp_builtin (WORD_LIST *list)
                 break;
             }
             if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
-            if (!strcmp (w, "--version")) { puts ("bashmktemp 2.0 (bash-loadable)"); return EXECUTION_SUCCESS; }
+            if (!strcmp (w, "--version")) { puts ("mktemp (bash-os) 2.0"); return EXECUTION_SUCCESS; }
             if (!strcmp (w, "--directory")) { dflag = 1; continue; }
             if (!strcmp (w, "--dry-run")) { uflag = 1; continue; }
             if (!strcmp (w, "--quiet")) { qflag = 1; continue; }

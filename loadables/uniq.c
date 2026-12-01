@@ -258,7 +258,7 @@ uniq_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--version")) {
-            puts ("bashuniq 1.0 (bash-os)");
+            puts ("uniq (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--count")) {

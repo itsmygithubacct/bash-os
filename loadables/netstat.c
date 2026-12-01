@@ -62,8 +62,7 @@ netstat_builtin (WORD_LIST *list)
         { builtin_usage (); return EXECUTION_SUCCESS; }
       if (strcmp (w, "--version") == 0)
         {
-          printf ("bashnetstat — netstat(8) surface "
-                  "(legacy headers over bashss)\n");
+          printf ("netstat (bash-os) 1.0\n");
           return fflush (stdout) == 0 && !ferror (stdout)
                  ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
         }

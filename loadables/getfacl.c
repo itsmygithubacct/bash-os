@@ -180,6 +180,12 @@ show_tree (const char *path, int omit_header, int selection, int recursive, int 
 int
 getfacl_builtin (WORD_LIST *list)
 {
+    /* --version as Debian's getfacl has it (guest pass 38, G230). */
+    if (list && !list->next && (!strcmp (list->word->word, "--version")))
+      {
+        puts ("getfacl (bash-os) 0.1.5");
+        return EXECUTION_SUCCESS;
+      }
     int omit_header = 0, selection = 0, recursive = 0;
     gf_absolute = 0; gf_warned = 0; gf_numeric = 0; gf_effective = 0; gf_skip_base = 0;
 

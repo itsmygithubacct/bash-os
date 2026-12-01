@@ -193,7 +193,7 @@ truncate_builtin (WORD_LIST *list)
                 bos_getopt_free (&g);
                 return EXECUTION_SUCCESS;
             case BOS_OPT_VERSION:
-                puts ("bashtruncate 1.0 (bash-loadable)");
+                puts ("truncate (bash-os) 1.0");
                 bos_getopt_free (&g);
                 return EXECUTION_SUCCESS;
             default:

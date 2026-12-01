@@ -3347,6 +3347,12 @@ bl_policy_eval_cmd (WORD_LIST *args)
 int
 login_builtin (WORD_LIST *list)
 {
+    /* --version as Debian's login has it (guest pass 38, G230). */
+    if (list && !list->next && (!strcmp (list->word->word, "--version")))
+      {
+        puts ("login (bash-os) 0.1.5");
+        return EXECUTION_SUCCESS;
+      }
   if (!list) { builtin_usage (); return EX_USAGE; }
   const char *cmd = list->word->word;
   WORD_LIST *args = list->next;

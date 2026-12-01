@@ -347,7 +347,7 @@ ln_builtin (WORD_LIST *list)
             if (v) v++;
 #define LN_IS(s) (nl == strlen (s) && !strncmp (w, s, nl))
             if (LN_IS ("--help")) { builtin_help (); free (ops); return EXECUTION_SUCCESS; }
-            else if (LN_IS ("--version")) { puts ("bashln 2.0 (bash-loadable)"); free (ops); return EXECUTION_SUCCESS; }
+            else if (LN_IS ("--version")) { puts ("ln (bash-os) 2.0"); free (ops); return EXECUTION_SUCCESS; }
             else if (LN_IS ("--symbolic")) o.sym = 1;
             else if (LN_IS ("--relative")) o.rel = 1;
             else if (LN_IS ("--force")) { o.force = 1; o.inter = 0; }

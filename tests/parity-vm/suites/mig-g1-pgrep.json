@@ -295,7 +295,7 @@
       "kind": "parity",
       "purpose": "-V/--version and -h/--help report status 0 and write only to stdout, an unknown option reports status 2 with output only on stderr; the version and help wording is excluded by design (bashpgrep identifies itself differently from procps-ng), so only status and stream choice are compared.",
       "oracle": "procps-ng 4.0.4 pgrep run by the reference bash side against the same fixture processes",
-      "comparison": "Status and stream choice (stdout/stderr empty or text) compared byte-for-byte; version and help text excluded because the builtin reports 'bashpgrep 1.0 (bash-loadable)' by design.",
+      "comparison": "Status and stream choice (stdout/stderr empty or text) compared byte-for-byte; version and help text excluded because the builtin reports 'pgrep (bash-os) 1.0' by design.",
       "covers": [
         "pgrep/pgrep-usage-statuses"
       ],

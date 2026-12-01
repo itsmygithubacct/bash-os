@@ -27,7 +27,7 @@
       "script": "type -t free\nhelp -d free\nfree -V",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "builtin\nfree - Show memory usage from /proc/meminfo.\nbashfree 1.0 (bash-loadable)\n"
+      "stdout": "builtin\nfree - Show memory usage from /proc/meminfo.\nfree (bash-os) 1.0\n"
     },
     {
       "id": "default-meminfo-fields",
