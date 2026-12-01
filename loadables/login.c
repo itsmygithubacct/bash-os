@@ -3348,7 +3348,7 @@ int
 login_builtin (WORD_LIST *list)
 {
     /* --version as Debian's login has it (guest pass 38, G230). */
-    if (list && !list->next && (!strcmp (list->word->word, "--version")))
+    if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-V")))
       {
         puts ("login (bash-os) 0.1.5");
         return EXECUTION_SUCCESS;

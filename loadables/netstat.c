@@ -60,7 +60,7 @@ netstat_builtin (WORD_LIST *list)
       const char *w = p->word->word;
       if (strcmp (w, "-h") == 0 || strcmp (w, "--help") == 0)
         { builtin_usage (); return EXECUTION_SUCCESS; }
-      if (strcmp (w, "--version") == 0)
+      if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0)
         {
           printf ("netstat (bash-os) 1.0\n");
           return fflush (stdout) == 0 && !ferror (stdout)
