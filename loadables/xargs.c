@@ -1478,7 +1478,7 @@ xargs_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         case BOS_OPT_VERSION:
             bos_getopt_free (&g);
-            puts ("bashxargs 1.0 (bash-loadable)");
+            puts ("xargs (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         case BX_OPT_SHOW_LIMITS:
             show_limits = 1;
@@ -2023,10 +2023,10 @@ char *xargs_doc[] = {
     "Run an enabled builtin or external command for each argument batch.",
     "Build and run command lines from stdin.",
     "",
-    "    bashxargs [-0rtpox] [-a FILE] [-E EOF] [-d DELIM] [-n MAX] [-L MAX]",
+    "    xargs [-0rtpox] [-a FILE] [-E EOF] [-d DELIM] [-n MAX] [-L MAX]",
     "              [-P MAX] [-s SIZE] [-I REPL] [--process-slot-var=NAME]",
     "              [--show-limits] [CMD [ARG...]]",
-    "    bashxargs --help | --version",
+    "    xargs --help | --version",
     "",
     "    -d DELIM, --delimiter=DELIM  split literal items at the given byte",
     "    -0        NUL-separated input (pair with `find -print0`)",
@@ -2058,6 +2058,6 @@ struct builtin bashxargs_struct = {
     xargs_builtin,
     BUILTIN_ENABLED,
     xargs_doc,
-    "bashxargs [-0rtpox] [-a FILE] [-E EOF] [-d DELIM] [-n MAX] [-L MAX] [-P MAX] [-s SIZE] [-I REPL] [--process-slot-var=NAME] [--show-limits] [CMD [ARG...]]",
+    "xargs [-0rtpox] [-a FILE] [-E EOF] [-d DELIM] [-n MAX] [-L MAX] [-P MAX] [-s SIZE] [-I REPL] [--process-slot-var=NAME] [--show-limits] [CMD [ARG...]]",
     0
 };

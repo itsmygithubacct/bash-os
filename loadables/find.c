@@ -499,7 +499,7 @@ static void
 bf_print_version (void)
 {
     printf ("find (bash-os) 4.10.0-compatible\n"
-            "bashfind loadable builtin; option-compatible with GNU findutils 4.10 find.\n"
+            "Shell builtin; option-compatible with GNU findutils 4.10 find.\n"
             "License MIT (bash-os); not GNU findutils code.\n");
     fflush (stdout);
 }
@@ -2306,7 +2306,7 @@ find_builtin (WORD_LIST *list)
 char *find_doc[] = {
     "POSIX-shape find(1) — recursive directory search.",
     "",
-    "    bashfind [-H|-L|-P] PATH... [EXPR]",
+    "    find [-H|-L|-P] PATH... [EXPR]",
     "",
     "    -H  follow symlinks only when named on the command line",
     "    -L  follow symlinks at every depth (cycles broken by dev/ino)",
@@ -2384,6 +2384,6 @@ struct builtin bashfind_struct = {
     find_builtin,
     BUILTIN_ENABLED,
     find_doc,
-    "bashfind [-H|-L|-P] PATH... [EXPR]",
+    "find [-H|-L|-P] PATH... [EXPR]",
     0
 };

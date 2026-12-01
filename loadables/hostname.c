@@ -206,14 +206,14 @@ hostname_run (WORD_LIST *list)
             continue;
         }
         if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
-            puts ("bashhostname: get or set the system hostname");
             printf ("Usage: %s [-s | -d | -f | -i | -I | -A | -F FILE | [-n|--dry-run] NAME]\n",
-                    "bashhostname");
+                    "hostname");
+            puts ("Show or set the system's host name.");
             puts ("  -n, --dry-run  print 'would set' audit line, skip sethostname(2)");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
-            puts ("bashhostname 1.0 (bash-loadable, hostname-compatible)");
+            puts ("hostname (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         builtin_error ("unknown flag: %s", w);
@@ -465,20 +465,20 @@ hostname_run (WORD_LIST *list)
 char *hostname_doc[] = {
     "Get or set the system hostname.",
     "",
-    "    bashhostname            # print current hostname",
-    "    bashhostname -s         # short form (strip at first dot)",
-    "    bashhostname -d         # domain form (strip up to and including first dot)",
-    "    bashhostname -f         # fqdn form (full gethostname() result; default)",
-    "    bashhostname -i         # resolved IP address(es) for this host",
-    "    bashhostname -I         # configured non-loopback IP addresses",
-    "    bashhostname -A         # all discoverable FQDNs for this host",
-    "    bashhostname -a         # resolver aliases for this host",
-    "    bashhostname -y         # NIS/YP domain name (getdomainname(2))",
-    "    bashhostname -b ...     # accepted; a name or file is still required to set",
-    "    bashhostname -F FILE    # read hostname from FILE (requires privilege)",
-    "    bashhostname NAME       # sethostname(NAME) -- requires privilege",
-    "    bashhostname -n NAME    # dry-run: print 'would set' audit, no sethostname(2)",
-    "    bashhostname -V, --version",
+    "    hostname            # print current hostname",
+    "    hostname -s         # short form (strip at first dot)",
+    "    hostname -d         # domain form (strip up to and including first dot)",
+    "    hostname -f         # fqdn form (full gethostname() result; default)",
+    "    hostname -i         # resolved IP address(es) for this host",
+    "    hostname -I         # configured non-loopback IP addresses",
+    "    hostname -A         # all discoverable FQDNs for this host",
+    "    hostname -a         # resolver aliases for this host",
+    "    hostname -y         # NIS/YP domain name (getdomainname(2))",
+    "    hostname -b ...     # accepted; a name or file is still required to set",
+    "    hostname -F FILE    # read hostname from FILE (requires privilege)",
+    "    hostname NAME       # sethostname(NAME) -- requires privilege",
+    "    hostname -n NAME    # dry-run: print 'would set' audit, no sethostname(2)",
+    "    hostname -V, --version",
     "",
     "Default form prints the kernel hostname via gethostname(2).",
     "-s, -d, -f, -i, -I, -A are mutually exclusive.",
@@ -505,6 +505,6 @@ struct builtin bashhostname_struct = {
     hostname_builtin,
     BUILTIN_ENABLED,
     hostname_doc,
-    "bashhostname [-b] [-s | -d | -f | -i | -I | -A | -a | -y | -F FILE | NAME | -V | --version]",
+    "hostname [-b] [-s | -d | -f | -i | -I | -A | -a | -y | -F FILE | NAME | -V | --version]",
     0
 };

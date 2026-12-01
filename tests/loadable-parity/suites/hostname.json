@@ -28,7 +28,7 @@
       "id": "help-contract",
       "kind": "contract",
       "purpose": "Check that Bash help publishes the implementation's documented hostname forms, option exclusivity, and fixture hook without invoking hostname itself.",
-      "script": "h=$(help hostname)\n[[ $h == *\"Get or set the system hostname.\"* ]]\n[[ $h == *\"bashhostname -s\"* ]]\n[[ $h == *\"-s, -d, -f, -i, -I, -A are mutually exclusive.\"* ]]\n[[ $h == *\"BASHOS_HOSTNAME_FIXTURE_ROOT\"* ]]\nprintf 'hostname help contract\n'",
+      "script": "h=$(help hostname)\n[[ $h == *\"Get or set the system hostname.\"* ]]\n[[ $h == *\"hostname -s\"* ]]\n[[ $h == *\"-s, -d, -f, -i, -I, -A are mutually exclusive.\"* ]]\n[[ $h == *\"BASHOS_HOSTNAME_FIXTURE_ROOT\"* ]]\nprintf 'hostname help contract\n'",
       "expected_status": 0,
       "stdout": "hostname help contract\n",
       "stderr": "empty"
