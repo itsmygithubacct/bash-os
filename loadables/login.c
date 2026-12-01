@@ -3350,6 +3350,15 @@ login_builtin (WORD_LIST *list)
   if (!list) { builtin_usage (); return EX_USAGE; }
   const char *cmd = list->word->word;
   WORD_LIST *args = list->next;
+  /* --help answers instead of being taken for a subcommand (G222). */
+  if (strcmp (cmd, "--help") == 0 || strcmp (cmd, "-h") == 0)
+    {
+      extern char *login_doc[];
+      puts ("Usage: login lookup|become|login|aging-check|policy-eval [ARG]...");
+      for (int i = 0; login_doc[i]; i++)
+        puts (login_doc[i]);
+      return sh_chkwrite (EXECUTION_SUCCESS);
+    }
   if (strcmp (cmd, "lookup") == 0) return bl_lookup_cmd (args);
   if (strcmp (cmd, "policy-eval") == 0) return bl_policy_eval_cmd (args);
   if (strcmp (cmd, "become") == 0) return bl_become_cmd (args);

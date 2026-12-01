@@ -1118,9 +1118,26 @@ bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
 
 extern char *pgrep_doc[];
 
+extern char *pkill_doc[] __attribute__ ((weak));
+
+static int
+bp_pkill_help (void)
+{
+    if (!pkill_doc) {
+        builtin_usage ();
+        return EXECUTION_SUCCESS;
+    }
+    fputs ("\nUsage:\n pkill [options] <pattern>\n\n", stdout);
+    for (char **line = pkill_doc; *line; line++)
+        puts (*line);
+    return sh_chkwrite (EXECUTION_SUCCESS);
+}
+
 static int
 bp_pgrep_help (void)
 {
+    /* procps's layout first, then the builtin's own text (G222). */
+    fputs ("\nUsage:\n pgrep [options] <pattern>\n\n", stdout);
     for (char **line = pgrep_doc; *line; line++)
         puts (*line);
     return sh_chkwrite (EXECUTION_SUCCESS);
@@ -1272,8 +1289,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
         const char *w = list->word->word;
         if (strcmp (w, "--help") == 0 || strcmp (w, "-h") == 0) {
             if (mode == BP_MODE_GREP) return bp_pgrep_help ();
-            builtin_usage ();
-            return EXECUTION_SUCCESS;
+            return bp_pkill_help ();
         }
         if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0) {
             printf ("%s 1.0 (bash-loadable)\n", self);
@@ -1286,8 +1302,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
             if (mode == BP_MODE_GREP) return bp_pgrep_help ();
-            builtin_usage ();
-            return EXECUTION_SUCCESS;
+            return bp_pkill_help ();
         }
         if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
             printf ("%s 1.0 (bash-loadable)\n", self);
@@ -1773,9 +1788,9 @@ pgrep_builtin (WORD_LIST *list)
 char *pgrep_doc[] = {
     "Find PIDs of running processes by name or cmdline.",
     "",
-    "    bashpgrep [-cflaxv] [-n|-o] [-u|-U USER] [-G GROUP] [-P PID] [-g PGRP] [-s SID] [PATTERN]",
-    "    bashpgrep [-cf] -u USER",
-    "    bashpgrep -h | --help | -V | --version",
+    "    pgrep [-cflaxv] [-n|-o] [-u|-U USER] [-G GROUP] [-P PID] [-g PGRP] [-s SID] [PATTERN]",
+    "    pgrep [-cf] -u USER",
+    "    pgrep -h | --help | -V | --version",
     "",
     "    -f         match against the full command line (/proc/PID/cmdline)",
     "               instead of the comm field (kernel-truncated to 15 chars)",
