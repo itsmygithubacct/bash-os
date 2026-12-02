@@ -1513,7 +1513,14 @@ bf_printf_emit (bf_pinfo *p, const char *fmt, FILE *out)
                     }
                 }
                 break;
-            case 'f': val = p->base; break;
+            case 'f':
+                val = p->base;
+                if (*p->path && p->path[strlen (p->path) - 1] == '/' && strcmp (val, "/"))
+                {
+                    snprintf (buf, sizeof buf, "%s/", val);
+                    val = buf;
+                }
+                break;
             case 'h':
             {
                 const char *slash = strrchr (p->path, '/');
@@ -2194,8 +2201,22 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
     }
 
     /* Find the basename. */
-    const char *base = strrchr (path, '/');
-    base = base ? base + 1 : path;
+    const char *name_path = path;
+    char *trimmed = NULL;
+    size_t len = strlen (path);
+    if (len && path[len - 1] == '/') {
+        while (len > 1 && path[len - 1] == '/') len--;
+        trimmed = strndup (path, len);
+        if (!trimmed) {
+            if (pushed) bf_chain_pop (seen);
+            builtin_error ("out of memory");
+            ctx->exit_status = 1;
+            return;
+        }
+        name_path = trimmed;
+    }
+    const char *base = strrchr (name_path, '/');
+    base = base && base[1] ? base + 1 : name_path;
 
     bf_pinfo info = { .path = path, .base = base, .root = ctx->start_path, .depth = depth,
                       .followed = followed, .st = st };
@@ -2267,6 +2288,7 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
        same inode. */
     if (pushed) bf_chain_pop (seen);
     ctx->pruned = saved_pruned;
+    free (trimmed);
 }
 
 static void
