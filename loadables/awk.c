@@ -73,6 +73,7 @@
 #endif
 
 #include <stdio.h>
+#include <locale.h>
 #include <stdio_ext.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -4768,6 +4769,13 @@ bawk_missing_arg (int c)
              bos_shim_prog_name ("awk"));
 }
 
+static void
+bawk_restore_locale (void *previous)
+{
+    locale_t temporary = uselocale ((locale_t) previous);
+    freelocale (temporary);
+}
+
 int
 awk_builtin (WORD_LIST *list)
 {
@@ -4778,6 +4786,17 @@ awk_builtin (WORD_LIST *list)
     if (!bawk_stdout_full && !isatty (fileno (stdout)) && __flbf (stdout)
         && setvbuf (stdout, NULL, _IOFBF, 0) == 0)
         bawk_stdout_full = 1;
+    if (!strcmp (bos_shim_prog_name ("awk"), "mawk")) {
+        locale_t copy = duplocale (uselocale ((locale_t) 0));
+        locale_t bytes = copy ? newlocale (LC_CTYPE_MASK, "C", copy) : (locale_t) 0;
+        if (!bytes) {
+            if (copy) freelocale (copy);
+            run_unwind_frame ("bashawk-stdout");
+            builtin_error ("cannot select byte-oriented locale");
+            return 1;
+        }
+        add_unwind_protect (bawk_restore_locale, uselocale (bytes));
+    }
     rc = bawk_main (list);
     run_unwind_frame ("bashawk-stdout");
     return rc;
