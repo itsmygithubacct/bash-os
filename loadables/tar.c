@@ -624,6 +624,7 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && !strcmp(w, "--list")) opts = "t";
         else if (!end_options && (!strcmp(w, "--diff") || !strcmp(w, "--compare"))) opts = "d";
         else if (!end_options && !strcmp(w, "--dereference")) opts = "h";
+        else if (!end_options && !strcmp(w, "--hard-dereference")) { writer.hard_dereference = 1; continue; }
         else if (!end_options && !strcmp(w, "--posix")) { writer.format = BASHOS_PAX_FMT_DEFAULT; tar_format_name = "posix"; continue; }
         else if (!end_options && (!strcmp(w, "--old-archive") || !strcmp(w, "--portability"))) { writer.format = BASHOS_PAX_FMT_V7; tar_format_name = "v7"; continue; }
         else if (!end_options && (!strcmp(w, "--listed-incremental") || !strncmp(w, "--listed-incremental=", 21))) {
@@ -745,7 +746,7 @@ int tar_builtin(WORD_LIST *list)
             /* A known option given an argument it does not take. */
             const char *eq = strchr(w, '=');
             static const char *const plain[] = {
-                "--create", "--extract", "--get", "--list", "--diff", "--compare", "--dereference",
+                "--create", "--extract", "--get", "--list", "--diff", "--compare", "--dereference", "--hard-dereference",
                 "--posix", "--old-archive", "--portability", "--incremental", "--gzip", "--gunzip",
                 "--verbose", "--to-stdout", "--same-permissions", "--preserve-permissions",
                 "--no-same-permissions", "--same-owner", "--no-same-owner", "--numeric-owner",

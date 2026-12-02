@@ -72,7 +72,7 @@ enum { BASHOS_PAX_FMT_DEFAULT = 0, BASHOS_PAX_FMT_GNU, BASHOS_PAX_FMT_OLDGNU, BA
 /* Zero-initialize once per output archive and clear on every exit path. */
 struct bashos_pax_write_context {
     struct bashos_pax_hardlink *links;
-    int no_recurse, override_mtime;
+    int no_recurse, hard_dereference, override_mtime;
     time_t mtime;
     /* -o uid:= gid:= uname:= gname:= (tar --owner/--group/--numeric-owner) */
     int override_uid, override_gid, set_uname, set_gname;

@@ -1862,7 +1862,7 @@ void bashos_pax_write_clear(struct bashos_pax_write_context *ctx){
 }
 
 static int remember_hardlink(struct bashos_pax_write_context *ctx, const struct stat *st, const char *path){
-    if(st->st_nlink < 2) return 0;
+    if(ctx->hard_dereference || st->st_nlink < 2) return 0;
     struct bashos_pax_hardlink *entry = malloc(sizeof *entry);
     if(!entry){ builtin_error("out of memory tracking hardlinks"); return 1; }
     entry->path = strdup(path);
@@ -2543,6 +2543,7 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
     else if(!strcmp(kv, "sort:=name")) writer->sort_names = 1;
     else if(!strcmp(kv, "sort:=none")) writer->sort_names = 0;
     else if(!strncmp(kv, "transform:=", 11)) return bashos_pax_xform_add(&writer->xforms, kv + 11);
+    else if(!strcmp(kv, "hard-dereference")) writer->hard_dereference = 1;
     else if(!strcmp(kv, "strip-slash")) writer->strip_slash = 1;
     else if(!strcmp(kv, "sparse")) writer->sparse = 1;
     else if(!strcmp(kv, "acls")) writer->acls = 1;
