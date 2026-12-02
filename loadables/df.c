@@ -66,6 +66,7 @@ typedef struct {
     uint64_t block_size;
     char block_suffix;
     char block_label[32];
+    int output_all;         /* bare --output seen */
     int output_fields[16];
 } bdf_opts;
 
@@ -259,10 +260,14 @@ bdf_parse_block_size (const char *arg, bdf_opts *o)
     } else {
         end = (char *) arg;
     }
+    int bare_unit = end == arg, si = 0;
     if (*end) {
         char c = *end++;
-        if (*end == 'B' && end[1] == '\0')
+        if (*end == 'B' && end[1] == '\0') {
             end++;
+            si = c != 'B';
+        } else if (*end == 'i' && end[1] == 'B' && end[2] == '\0')
+            end += 2;
         if (*end != '\0')
             return -1;
         switch (c) {
@@ -275,14 +280,26 @@ bdf_parse_block_size (const char *arg, bdf_opts *o)
         case 'B': mult = 1; suffix = '\0'; break;
         default: return -1;
         }
+        /* KB, MB, ...: powers of 1000 (GNU); the header says so. */
+        if (si) {
+            uint64_t m = 1;
+            for (uint64_t k = mult; k > 1; k /= 1024)
+                m *= 1000;
+            mult = m;
+            suffix = '\0';
+        }
     }
     if (n > UINT64_MAX / mult)
         return -1;
     o->block_size = n * mult;
     o->block_explicit = 1;
     o->mflag = 0;
-    o->block_suffix = suffix;
-    if (suffix)
+    /* Amounts carry the unit letter only for a bare unit such as -BM;
+       -B1M labels the column 1M-blocks and prints plain numbers. */
+    o->block_suffix = bare_unit ? suffix : '\0';
+    if (si)
+        o->block_label[0] = '\0';
+    else if (suffix)
         snprintf (o->block_label, sizeof o->block_label, "%" PRIu64 "%c-blocks", n, suffix);
     else
         snprintf (o->block_label, sizeof o->block_label, "%" PRIu64 "B-blocks", n);
@@ -322,12 +339,10 @@ bdf_parse_output (const char *spec, bdf_opts *o)
     char *copy, *tok, *save;
 
 
+    /* A bare --output asks for every field, unless a named --output list
+       also appears (GNU); the caller adds them after option parsing. */
     if (spec == NULL) {
-        int defaults[] = { BDF_OUT_SOURCE, BDF_OUT_SIZE, BDF_OUT_USED,
-                           BDF_OUT_AVAIL, BDF_OUT_PCENT, BDF_OUT_TARGET };
-        for (size_t i = 0; i < sizeof defaults / sizeof defaults[0]; i++)
-            if (bdf_output_add (o, defaults[i]) < 0)
-                return -1;
+        o->output_all = 1;
         return 0;
     }
     /* strtok_r skips empty fields, but GNU df rejects them. */
@@ -905,6 +920,7 @@ df_builtin (WORD_LIST *list)
     o.exclude_type = excluded;
     bdf_words positional = {0};
     o.block_size = 1024;
+    int do_sync = 0;
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
         if (strcmp (w, "--help") == 0) {
@@ -941,7 +957,8 @@ df_builtin (WORD_LIST *list)
             o.totalflag = 1;
             continue;
         }
-        if (strcmp (w, "--no-sync") == 0) continue;
+        if (strcmp (w, "--no-sync") == 0) { do_sync = 0; continue; }
+        if (strcmp (w, "--sync") == 0) { do_sync = 1; continue; }
         if (strcmp (w, "--portability") == 0)
             w = "-P";
         if (strcmp (w, "--output") == 0 || strncmp (w, "--output=", 9) == 0) {
@@ -1069,7 +1086,7 @@ df_builtin (WORD_LIST *list)
                     break;
                 case 'l': o.lflag = 1; break;
                 case 'P':
-                    if (o.output_count) goto output_conflict;
+                    if (o.output_count || o.output_all) goto output_conflict;
                     o.Pflag = 1;
                     break;
                 case 't':
@@ -1122,6 +1139,40 @@ df_builtin (WORD_LIST *list)
                 free (positional.v);
                 return EXECUTION_FAILURE;
             }
+        }
+    }
+
+    if (do_sync)
+        sync ();
+
+    if (o.output_all && o.output_count == 0) {
+        static const int all[] = { BDF_OUT_SOURCE, BDF_OUT_FSTYPE, BDF_OUT_ITOTAL,
+            BDF_OUT_IUSED, BDF_OUT_IAVAIL, BDF_OUT_IPCENT, BDF_OUT_SIZE, BDF_OUT_USED,
+            BDF_OUT_AVAIL, BDF_OUT_PCENT, BDF_OUT_FILE, BDF_OUT_TARGET };
+        for (size_t i = 0; i < sizeof all / sizeof all[0]; i++)
+            if (bdf_output_add (&o, all[i]) < 0) {
+                free (positional.v);
+                return EXECUTION_FAILURE;
+            }
+    }
+
+    /* Without a size option, DF_BLOCK_SIZE, BLOCK_SIZE, then BLOCKSIZE set
+       the unit, as GNU df; the first one set decides, and an invalid value
+       leaves the default. -P keeps its POSIX unit (x1-112). */
+    if (!o.block_explicit && !o.kflag && !o.mflag && !o.hflag && !o.Hflag && !o.Pflag) {
+        const char *spec = getenv ("DF_BLOCK_SIZE");
+        if (!spec) spec = getenv ("BLOCK_SIZE");
+        if (!spec) spec = getenv ("BLOCKSIZE");
+        if (spec && *spec == '\'')
+            spec++;
+        if (spec && strcmp (spec, "human-readable") == 0)
+            o.hflag = 1;
+        else if (spec && strcmp (spec, "si") == 0)
+            o.Hflag = 1;
+        else if (spec) {
+            bdf_opts t = o;
+            if (bdf_parse_block_size (spec, &t) == 0)
+                o = t;
         }
     }
 
@@ -1356,6 +1407,8 @@ char *df_doc[] = {
     "    --block-size=SIZE  scale block output by SIZE",
     "    --output[=LIST] select output columns (source,size,used,avail,pcent,target,...)",
     "    --total       show a grand-total row",
+    "    --sync        flush file system buffers before reading usage",
+    "    --no-sync     read usage without flushing first (the default)",
     "    --local       limit listing to local filesystems",
     "    --type=TYPE   limit listing to filesystem type",
     "    --exclude-type=TYPE  exclude filesystem type",
