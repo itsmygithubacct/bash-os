@@ -636,7 +636,7 @@ bp_strip (const char *name, int strip)
     } else
         for (int i = 0; i < strip; i++) {
             const char *slash = strchr (at, '/');
-            if (!slash) break;
+            if (!slash) return NULL;
             at = slash + 1;
             while (*at == '/') at++;
         }
