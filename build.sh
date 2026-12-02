@@ -210,7 +210,7 @@ while read -r stock_name stock_patch; do
 done <<< "$PATCHES_TEXT"
 STAMP=$( { echo "$BASH_SRC_SHA256 ${BASH_PATCHES[*]} $BASH_PATCHLEVEL static=$STATIC strip=$STRIP cc=$CC target=$TARGET cflags=$CFLAGS cppflags=$CPPFLAGS ldflags=$LDFLAGS local_libs=$LOCAL_LIBS extra=${CONFIGURE_EXTRA:-}";
            printf '%s\n' "$SELECTION" "$GNU_REFERENCE"; "$CC" --version;
-           cat VERSION config/versions.sh config/helpers.json config/profiles.json config/loadables.py config/bash-loadables-optional.list config/stage-helpers.py config/build-cache.py config/relocate-build.py config/publish-binary.py config/stock-patches.json config/standalone-commands.list build.sh patches/*.patch;
+           cat VERSION config/versions.sh config/helpers.json config/profiles.json config/loadables.py config/bash-loadables-optional.list config/stage-helpers.py config/build-cache.py config/relocate-build.py config/publish-binary.py config/stock-patches.json config/standalone-commands.list config/gen-longopts.py config/longopt-expand.inc config/longopts-extra build.sh patches/*.patch;
            for _u in config/gnu-usage/*; do printf "%s\n" "$_u"; cat "$_u"; done;
            printf '%s\n' "$PERL_CONFIG";
            printf '%s\n' "$PYTHON_CONFIG";
@@ -312,6 +312,9 @@ for n in sorted(os.listdir(d)):
     print('  { ' + json.dumps(n) + ', ' + json.dumps(t, ensure_ascii=False) + ' },')
 print('  { 0, 0 }\n};')
 PYUSAGE
+# Unambiguous long-option prefixes for the standalone builtins (G269).
+python3 "$HERE/config/gen-longopts.py" "$HERE" > bashos-longopts.h || die "long-option table failed"
+cat "$HERE/config/longopt-expand.inc" >> bashos-gnu-usage.h || die "long-option expansion failed"
 
 # --- 3. stage the loadable sources + helper headers ------------------------
 say "staging loadables"

@@ -217,13 +217,14 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -5193,7 +5403,14 @@
+@@ -5193,7 +5403,15 @@
  
    executing_builtin++;
    executing_command_builtin |= builtin == command_builtin;
 -  result = ((*builtin) (words->next));
 +  {
 +    int wcheck = bashos_write_checked (words->word->word);
++    bashos_expand_longopts (words->word->word, words->next);
 +    result = bashos_gnu_help (words->word->word, words->next);
 +    if (result < 0)
 +      result = ((*builtin) (words->next));
