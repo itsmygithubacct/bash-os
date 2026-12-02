@@ -732,6 +732,31 @@ bcol_try_help (void)
   fputs ("Try 'column --help' for more information.\n", stderr);
 }
 
+struct bcol_attr {
+  const char *name;
+  size_t len;
+  int right, hide, trunc, wrap, noext;
+};
+
+static int
+bcol_attribute (const char *spec, struct bcol_attr *a)
+{
+  a->name = "";
+  for (;;)
+    {
+      size_t n = strcspn (spec, ",");
+      if (n >= 5 && !strncmp (spec, "name=", 5)) { a->name = spec + 5; a->len = n - 5; }
+      else if (n == 5 && !strncmp (spec, "right", n)) a->right = 1;
+      else if (n == 4 && !strncmp (spec, "hide", n)) a->hide = 1;
+      else if (n == 5 && !strncmp (spec, "trunc", n)) a->trunc = 1;
+      else if (n == 4 && !strncmp (spec, "wrap", n)) a->wrap = 1;
+      else if (n == 9 && !strncmp (spec, "noextreme", n)) a->noext = 1;
+      else { builtin_error ("unsupported column attribute: %.*s", (int)n, spec); return -1; }
+      if (!spec[n]) return 0;
+      spec += n + 1;
+    }
+}
+
 int
 column_builtin (WORD_LIST *list)
 {
@@ -745,6 +770,8 @@ column_builtin (WORD_LIST *list)
   const char *files[BCOL_MAX_FILES];
   int n_files = 0;
   int jflag = 0;
+  struct bcol_attr attrs[256] = {0};
+  size_t nattrs = 0;
   const char *colnames = NULL;      /* -N NAMES */
   const char *tname = NULL;         /* -n NAME */
   const char *table_spec[BCOL_N_TABLE_OPTS] = { NULL };  /* by BCOL_* */
@@ -781,6 +808,17 @@ column_builtin (WORD_LIST *list)
       if (strcmp (w, "--keep-empty-lines") == 0
           || strcmp (w, "--table-empty-lines") == 0)
         { keep_empty = 1; continue; }
+      if (!strcmp (w, "--table-column") || !strncmp (w, "--table-column=", 15))
+        {
+          const char *arg = w + 14;
+          if (*arg) arg++;
+          else if (p->next) { p = p->next; arg = p->word->word; }
+          else { bos_shim_missing_arg (w, 0, "column"); return EXECUTION_FAILURE; }
+          if (nattrs >= sizeof attrs / sizeof attrs[0])
+            { builtin_error ("too many column definitions"); return EXECUTION_FAILURE; }
+          if (bcol_attribute (arg, &attrs[nattrs++]) < 0) return EXECUTION_FAILURE;
+          continue;
+        }
       if (strncmp (w, "--table-columns=", 16) == 0)
         { colnames = w + 16; continue; }
       if (strncmp (w, "--table-name=", 13) == 0)
@@ -1029,7 +1067,7 @@ column_builtin (WORD_LIST *list)
                         table_spec[k] = arg;
                   break;
                 }
-              if (*q == 's' || *q == 'o' || *q == 'N' || *q == 'n')
+              if (strchr ("soNnC", *q))
                 {
                   const char *arg = q[1] ? q + 1 : NULL;
                   if (!arg)
@@ -1044,6 +1082,12 @@ column_builtin (WORD_LIST *list)
                     }
                   if (*q == 's')
                     { seps = arg; sflag = 1; }
+                  else if (*q == 'C')
+                    {
+                      if (nattrs >= sizeof attrs / sizeof attrs[0])
+                        { builtin_error ("too many column definitions"); return EXECUTION_FAILURE; }
+                      if (bcol_attribute (arg, &attrs[nattrs++]) < 0) return EXECUTION_FAILURE;
+                    }
                   else if (*q == 'N')
                     colnames = arg;
                   else if (*q == 'n')
@@ -1073,7 +1117,9 @@ column_builtin (WORD_LIST *list)
         }
       tflag = 1;
     }
-  if ((colnames || tname || table_spec[BCOL_R] || table_spec[BCOL_H] || table_spec[BCOL_O]
+  if (colnames && nattrs)
+    { builtin_error ("mutually exclusive arguments: --table-column --table-columns"); return EXECUTION_FAILURE; }
+  if ((nattrs || colnames || tname || table_spec[BCOL_R] || table_spec[BCOL_H] || table_spec[BCOL_O]
        || table_spec[BCOL_T] || table_spec[BCOL_E] || table_spec[BCOL_W])
       && !tflag && !jflag)
     {
@@ -1084,7 +1130,7 @@ column_builtin (WORD_LIST *list)
      else 80 (util-linux). */
   if (!width_given)
     output_width = bcol_term_size (0);
-  if (jflag && !colnames)
+  if (jflag && !colnames && !nattrs)
     {
       builtin_error ("option --table-columns or --table-column required for --json");
       return EXECUTION_FAILURE;
@@ -1213,11 +1259,14 @@ columnar_cleanup:
 
   if (colnames && bcol_names (colnames, &names) != 0)
     { rc = EXECUTION_FAILURE; goto cleanup; }
+  for (size_t k = 0; k < nattrs; k++)
+    if (bcol_row_push (&names, attrs[k].name, attrs[k].len) != 0)
+      { rc = EXECUTION_FAILURE; goto cleanup; }
   /* -N in table output: the names form a header row, measured like data
      and padded through every column; there is one even when NAMES is
      empty, but none without a data row (util-linux). -d keeps the names
      for addressing columns but prints no header. */
-  int header = colnames && !jflag && !noheadings;
+  int header = (colnames || nattrs) && !jflag && !noheadings;
   int hdr = header;     /* rows[0] is the header */
 
   for (int fi = 0; fi < n_streams; fi++)
@@ -1311,6 +1360,11 @@ columnar_cleanup:
       builtin_error ("out of memory");
       rc = EXECUTION_FAILURE;
       goto cleanup;
+    }
+  for (size_t k = 0; k < nattrs; k++)
+    {
+      right[k] = attrs[k].right; hidden[k] = attrs[k].hide;
+      trunc[k] = attrs[k].trunc; wrap[k] = attrs[k].wrap; noext[k] = attrs[k].noext;
     }
   if (n_rows > 0
       && ((table_spec[BCOL_H] && bcol_columns (table_spec[BCOL_H], &names, total, NULL, hidden, NULL, NULL) < 0)
