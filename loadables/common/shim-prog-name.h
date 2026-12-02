@@ -28,6 +28,29 @@ bos_shim_prog_name (const char *fallback)
     return fallback;
 }
 
+/* Whether this builtin runs as a standalone /bin command under the
+   bashy-box shim, which exits as soon as the builtin returns: the
+   unexported BASHOS_SHIM_COMMAND names this builtin and the shell is not
+   interactive. A command that starts a program (setsid, flock -F) may then
+   become that program, keeping its process ID as the exec'd Debian binary
+   does. */
+extern int interactive_shell;
+
+static inline int
+bos_shim_standalone (void)
+{
+    SHELL_VAR *v = find_variable ("BASHOS_SHIM_COMMAND");
+    const char *val, *self = this_command_name;
+    size_t n;
+
+    if (v == 0 || exported_p (v) || array_p (v) || assoc_p (v) || self == 0
+        || interactive_shell)
+        return 0;
+    val = value_cell (v);
+    n = strlen (self);
+    return val && strncmp (val, self, n) == 0 && val[n] == '=';
+}
+
 /* coreutils' usage (EXIT_FAILURE) line. */
 static inline void
 bos_shim_try_help (const char *fallback)

@@ -481,10 +481,11 @@ flock_builtin (WORD_LIST *list)
     fflush (stdout);
     fflush (stderr);
 
-    /* -F in a child bash forked just for this builtin: the command replaces
-       that process, as util-linux execs it in place of flock. Otherwise
-       fork; the calling shell always survives. */
-    pid_t pid = no_fork && bos_owns_process () ? 0 : fork ();
+    /* -F in a child bash forked just for this builtin, or as the /bin
+       command under the shim: the command replaces that process, as
+       util-linux execs it in place of flock. Otherwise fork; the calling
+       shell always survives. */
+    pid_t pid = no_fork && (bos_owns_process () || bos_shim_standalone ()) ? 0 : fork ();
     if (pid < 0) {
         builtin_error ("fork: %s", strerror (errno));
         bos_child_wait_end (&child_wait);

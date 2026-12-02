@@ -29,6 +29,7 @@
 
 #include "loadables.h"
 #include "child-wait.h"
+#include "shim-prog-name.h"
 
 extern char *setsid_doc[];
 
@@ -36,23 +37,38 @@ int
 setsid_builtin (WORD_LIST *list)
 {
     int do_wait = 0, set_ctty = 0, force_fork = 0;
-    /* A builtin always runs the command in a child, so setsid() cannot fail
-       on a group-leader caller.  util-linux forks only for -f or a
-       group-leader caller, and otherwise becomes the command: its caller then
-       waits for the command and sees its status.  The same is done here by
-       waiting whenever util-linux would not have forked. */
+    /* util-linux forks only for -f or a group-leader caller, and otherwise
+       becomes the command: its caller then waits for the command and sees
+       its status.  As the /bin command under the shim this builtin does the
+       same; in a shell it runs the command in a child, and waits whenever
+       util-linux would not have forked. */
 
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help")) { for (char **lp = setsid_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "--version") || !strcmp (w, "-V")) { puts ("setsid from util-linux 2.41.5"); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "-w") || !strcmp (w, "--wait")) { do_wait = 1; list = list->next; continue; }
-        if (!strcmp (w, "-f") || !strcmp (w, "--fork")) { force_fork = 1; list = list->next; continue; }
-        if (!strcmp (w, "-c") || !strcmp (w, "--ctty")) { set_ctty = 1; list = list->next; continue; }
-        builtin_error ("unknown option: %s", w);
-        builtin_usage ();
-        return EXECUTION_FAILURE;
+        if (!strcmp (w, "--version")) { puts ("setsid from util-linux 2.41.5"); return EXECUTION_SUCCESS; }
+        if (!strcmp (w, "--wait")) { do_wait = 1; list = list->next; continue; }
+        if (!strcmp (w, "--fork")) { force_fork = 1; list = list->next; continue; }
+        if (!strcmp (w, "--ctty")) { set_ctty = 1; list = list->next; continue; }
+        if (w[1] == '-') {
+            bos_shim_bad_option (w, 0, "setsid");
+            return EXECUTION_FAILURE;
+        }
+        /* Short options cluster: -fw is -f -w. */
+        for (const char *c = w + 1; *c; c++) {
+            switch (*c) {
+            case 'w': do_wait = 1; break;
+            case 'f': force_fork = 1; break;
+            case 'c': set_ctty = 1; break;
+            case 'h': for (char **lp = setsid_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS;
+            case 'V': puts ("setsid from util-linux 2.41.5"); return EXECUTION_SUCCESS;
+            default:
+                bos_shim_bad_option (w, (unsigned char) *c, "setsid");
+                return EXECUTION_FAILURE;
+            }
+        }
+        list = list->next;
     }
 
     if (!list) {
@@ -76,6 +92,28 @@ setsid_builtin (WORD_LIST *list)
     }
 
     maybe_make_export_env ();
+    /* As the /bin command, util-linux's setsid becomes the program unless
+       it must fork (-f, or it leads its process group). */
+    if (!force_fork && getpgrp () != getpid () && bos_shim_standalone ()) {
+        fflush (stdout);
+        fflush (stderr);
+        bos_child_wait_end (&child_wait);
+        if (setsid () < 0) {
+            builtin_error ("setsid failed: %s", strerror (errno));
+            free (argv);
+            return EXECUTION_FAILURE;
+        }
+        if (set_ctty && ioctl (STDIN_FILENO, TIOCSCTTY, 1) < 0) {
+            builtin_error ("failed to set the controlling terminal: %s", strerror (errno));
+            free (argv);
+            return EXECUTION_FAILURE;
+        }
+        execvp (argv[0], argv);
+        int saved = errno;
+        fprintf (stderr, "setsid: failed to execute %s: %s\n", argv[0], strerror (saved));
+        free (argv);
+        return saved == ENOENT ? 127 : 126;
+    }
     if (!force_fork && getpgrp () != getpid ())
         do_wait = 1;
     fflush (stdout);
@@ -102,7 +140,7 @@ setsid_builtin (WORD_LIST *list)
         }
         execvp (argv[0], argv);
         int saved = errno;
-        fprintf (stderr, "setsid: %s: %s\n", argv[0], strerror (saved));
+        fprintf (stderr, "setsid: failed to execute %s: %s\n", argv[0], strerror (saved));
         _exit (saved == ENOENT ? 127 : 126);
     }
 
@@ -122,7 +160,7 @@ setsid_builtin (WORD_LIST *list)
 char *setsid_doc[] = {
     "Run a program in a new session.",
     "",
-    "    setsid [-w] [-f] [-c] program [args...]",
+    "    setsid [-cfw] program [args...]",
     "",
     "    -w, --wait   wait for the program and return its exit status",
     "    -f, --fork   return at once; without it the command is waited for unless the caller leads a process group",

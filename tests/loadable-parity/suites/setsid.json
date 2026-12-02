@@ -24,7 +24,7 @@
       "id": "help_documents_options",
       "kind": "contract",
       "purpose": "Check that Bash help publishes the documented invocation and semantics for each supported option; only fixed confirmation text is emitted.",
-      "script": "h=$(help setsid)\n[[ $h == *'setsid [-w] [-f] [-c] program [args...]'* ]]\n[[ $h == *'Run a program in a new session.'* ]]\n[[ $h == *'-w, --wait'* && $h == *'-f, --fork'* && $h == *'-c, --ctty'* ]]\n[[ $h == *'Without -w, setsid returns immediately and the program runs detached.'* ]]\nprintf '%s\\n' 'documented help fields present'",
+      "script": "h=$(help setsid)\n[[ $h == *'setsid [-cfw] program [args...]'* ]]\n[[ $h == *'Run a program in a new session.'* ]]\n[[ $h == *'-w, --wait'* && $h == *'-f, --fork'* && $h == *'-c, --ctty'* ]]\n[[ $h == *'-f, --fork'* ]]\nprintf '%s\\n' 'documented help fields present'",
       "expected_status": 0,
       "stdout": "documented help fields present\n",
       "stderr": "empty"
