@@ -2206,7 +2206,7 @@ typedef struct {
     int        scale, ibase;
     int        call_base; /* constants use the function's entry ibase; 0 at top level */
     long       obase;
-    int        mathlib;
+    int        mathlib, standard, warn;
     bc_num     last;
     bc_names   vnames, anames, fnames;
     bc_num    *vars;     int varcap;
@@ -3472,6 +3472,11 @@ bc_parse_stmt (bc_parser *p)
         }
         return n;
     case T_PRINT: {
+        if (p->ip->standard) bc_semantic_error (p, "Error: print statement");
+        else if (p->ip->warn) {
+            bc_flush_for_message (p->ip);
+            fprintf (stderr, "%s %d: (Warning) print statement\n", p->src->name, p->src->line);
+        }
         bc_consume (p);
         n = bc_mk (p, S_PRINT);
         if (!n) return NULL;
@@ -4711,15 +4716,21 @@ bc_run_source (bc_interp *ip, bc_src *src)
     return ip->stop;
 }
 
+static const char *
+bc_exported_value (const char *name)
+{
+    SHELL_VAR *v = find_variable (name);
+    return v && exported_p (v) && !invisible_p (v) ? get_variable_value (v) : NULL;
+}
+
 /* BC_LINE_LENGTH as a separate bc would see it: exported shell variables
    only.  Unset means 70, 0 disables wrapping, and other values below 3
    also mean 70 (GNU bc 1.07). */
 static int
 bc_line_length (void)
 {
-    SHELL_VAR *v = find_variable ("BC_LINE_LENGTH");
-    const char *s;
-    if (!v || !exported_p (v) || invisible_p (v) || !(s = get_variable_value (v)))
+    const char *s = bc_exported_value ("BC_LINE_LENGTH");
+    if (!s)
         return 70;
     long n = strtol (s, NULL, 10);
     if (n > INT_MAX) n = INT_MAX;
@@ -4774,8 +4785,8 @@ bc_usage (FILE *fp)
     fprintf (fp, "usage: bc [-hilqsvw] [--strict-errors] [-e EXPR] [-f FILE] [FILE...]\n");
 }
 
-int
-bc_builtin (WORD_LIST *list)
+static int
+bc_run_args (WORD_LIST *list)
 {
     bc_init_statics ();
 
@@ -4787,6 +4798,7 @@ bc_builtin (WORD_LIST *list)
 
     bc_interp *ip = calloc (1, sizeof *ip);
     if (!ip) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+    ip->standard = bc_exported_value ("POSIXLY_CORRECT") != NULL;
     ip->scale = 0;
     ip->ibase = 10;
     ip->obase = 10;
@@ -4819,8 +4831,9 @@ bc_builtin (WORD_LIST *list)
             size_t olen = eq ? (size_t) (eq - opt) : strlen (opt);
             if (!strcmp (opt, "strict-errors")) strict_errors = 1;
             else if (!strncmp (opt, "mathlib", olen) && olen && !eq) ip->mathlib = 1;
-            else if (olen && !eq && (!strncmp (opt, "quiet", olen) || !strncmp (opt, "standard", olen)
-                     || !strncmp (opt, "warn", olen) || !strncmp (opt, "interactive", olen)))
+            else if (olen && !eq && !strncmp (opt, "standard", olen)) ip->standard = 1;
+            else if (olen && !eq && !strncmp (opt, "warn", olen)) ip->warn = 1;
+            else if (olen && !eq && (!strncmp (opt, "quiet", olen) || !strncmp (opt, "interactive", olen)))
                 ;
             else if (olen && !eq && !strncmp (opt, "help", olen)) { bc_usage (stdout); free (ops); bc_interp_free (ip); free (ip); return sh_chkwrite (EXECUTION_SUCCESS); }
             else if (olen && !eq && !strncmp (opt, "version", olen)) { puts ("bc (bash-os builtin)"); free (ops); bc_interp_free (ip); free (ip); return sh_chkwrite (EXECUTION_SUCCESS); }
@@ -4847,7 +4860,9 @@ bc_builtin (WORD_LIST *list)
         for (const char *c = w + 1; *c; c++) {
             switch (*c) {
             case 'l': ip->mathlib = 1; break;
-            case 'q': case 's': case 'w': case 'i': break;
+            case 's': ip->standard = 1; break;
+            case 'w': ip->warn = 1; break;
+            case 'q': case 'i': break;
             case 'h': bc_usage (stdout); free (ops); bc_interp_free (ip); free (ip); return sh_chkwrite (EXECUTION_SUCCESS);
             case 'v': puts ("bc (bash-os builtin)"); free (ops); bc_interp_free (ip); free (ip); return sh_chkwrite (EXECUTION_SUCCESS);
             case 'e': case 'f': {
@@ -4956,6 +4971,34 @@ usage:
     free (ops);
     return EX_USAGE;
 }
+
+static void
+bc_free_words (void *words)
+{
+    dispose_words (words);
+}
+
+int
+bc_builtin (WORD_LIST *list)
+{
+    const char *env = bc_exported_value ("BC_ENV_ARGS");
+    if (!env || !*env) return bc_run_args (list);
+    WORD_LIST *args = NULL, **tail = &args;
+    char *copy = savestring (env), *save = NULL;
+    for (char *word = strtok_r (copy, " \t\r\n", &save); word;
+         word = strtok_r (NULL, " \t\r\n", &save)) {
+        *tail = make_word_list (make_word (word), NULL);
+        tail = &(*tail)->next;
+    }
+    free (copy);
+    *tail = copy_word_list (list);
+    begin_unwind_frame ("bc-env-args");
+    add_unwind_protect (bc_free_words, args);
+    int rc = bc_run_args (args);
+    run_unwind_frame ("bc-env-args");
+    return rc;
+}
+
 
 char *bc_doc[] = {
     "Arbitrary-precision calculator language (GNU bc compatible).",
