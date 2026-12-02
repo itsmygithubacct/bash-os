@@ -17,7 +17,7 @@
  * (record reblocking, GNU dd byte-exact) and ucase/lcase ARE supported.
  *
  * Block sizes accept POSIX suffixes:
- *   c=1, w=2, b=512, k=1024, K=1000, M=1024^2, G=1024^3
+ *   c=1, w=2, b=512, k=1024, K=1024, M=1024^2, G=1024^3
  *   xN multiplier:  bs=2x1024 → 2048
  *
  * Differences from POSIX:
@@ -114,10 +114,16 @@ dd_parsesize (const char *expr)
             case 'c': factor = 1;          s++; break;
             case 'w': factor = 2;          s++; break;
             case 'b': factor = 512;        s++; break;
-            case 'k': factor = 1024;       s++; break;
-            case 'K': factor = 1000;       s++; break;
-            case 'M': factor = 1048576;    s++; break;
-            case 'G': factor = 1073741824; s++; break;
+            case 'B': s++; break;
+            case 'k': case 'K': case 'M': case 'G': {
+                int power = *s == 'G' ? 3 : *s == 'M' ? 2 : 1;
+                int base = 1024;
+                s++;
+                if (*s == 'B') { base = 1000; s++; }
+                else if (s[0] == 'i' && s[1] == 'B') s += 2;
+                while (power--) factor *= base;
+                break;
+            }
             default: break;
         }
         if (factor != 1) {
@@ -696,9 +702,18 @@ dd_builtin (WORD_LIST *list)
         else if (K ("ibs"))    { if (dd_parse_positive (val, &ibs)   < 0) goto bad_size; }
         else if (K ("obs"))    { if (dd_parse_positive (val, &obs)   < 0) goto bad_size; }
         else if (K ("cbs"))    { if (dd_parse_positive (val, &cbs)   < 0) goto bad_size; }
-        else if (K ("count"))  { if (dd_parse_nonnegative (val, &count) < 0) goto bad_size; }
-        else if (K ("skip"))   { if (dd_parse_nonnegative (val, &skip)  < 0) goto bad_size; }
-        else if (K ("seek"))   { if (dd_parse_nonnegative (val, &seek)  < 0) goto bad_size; }
+        else if (K ("count")) {
+            if (dd_parse_nonnegative (val, &count) < 0) goto bad_size;
+            if (val[strlen (val) - 1] == 'B') iflag |= DDI_COUNT_BYTES;
+        }
+        else if (K ("skip")) {
+            if (dd_parse_nonnegative (val, &skip) < 0) goto bad_size;
+            if (val[strlen (val) - 1] == 'B') iflag |= DDI_SKIP_BYTES;
+        }
+        else if (K ("seek")) {
+            if (dd_parse_nonnegative (val, &seek) < 0) goto bad_size;
+            if (val[strlen (val) - 1] == 'B') oflag |= DDO_SEEK_BYTES;
+        }
         else if (K ("conv"))   { if (dd_parse_flags (val, conv_tbl,   &conv, "invalid conversion:") < 0) return EXECUTION_FAILURE; }
         else if (K ("iflag"))  { if (dd_parse_flags (val, iflag_tbl,  &iflag, "invalid input flag:") < 0) return EXECUTION_FAILURE; }
         else if (K ("oflag"))  { if (dd_parse_flags (val, oflag_tbl,  &oflag, "invalid output flag:") < 0) return EXECUTION_FAILURE; }
@@ -1128,7 +1143,7 @@ char *dd_doc[] = {
     "    bashdd --help | --version",
     "",
     "Block sizes accept POSIX suffixes (c=1, w=2, b=512, k=1024,",
-    "K=1000, M=1024^2, G=1024^3) and 'xN' multipliers (e.g. 2x1024).",
+    "K=1024, M=1024^2, G=1024^3) and 'xN' multipliers (e.g. 2x1024).",
     "",
     "conv=block reblocks newline-delimited records to fixed cbs-byte",
     "records (space-padded / truncated); conv=unblock reverses it",
