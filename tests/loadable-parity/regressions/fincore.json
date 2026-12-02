@@ -162,6 +162,17 @@
       "kind": "deferred",
       "purpose": "Exercise exact cold, resident, and page-boundary counts for mincore-based reporting.",
       "reason": "Exact cold/warm nonempty-file residency and cache transitions require a disposable VM with controlled eviction/warm-up or a reviewed mincore shim. The current runner does not control page-cache state. Empty-file zero counts and nonempty formatting conditional on observed counts are already exercised; neither establishes a live-cache-state claim."
+    },
+    {
+      "id": "round66-raw",
+      "kind": "parity",
+      "purpose": "gap: -r prints raw rows.",
+      "requires": [
+        "fincore"
+      ],
+      "script": "printf x > f\nfincore -r -o RES,PAGES,SIZE f",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

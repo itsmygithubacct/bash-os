@@ -2,7 +2,7 @@
 /* fincore.c — count pages of a file resident in the page cache, as a bash
  * builtin (util-linux fincore).
  *
- *   fincore [-b|--bytes] [-n|--noheadings] FILE...
+ *   fincore [-bnr] [-o LIST] FILE...
  *
  * For each FILE, maps it and calls mincore(2) to report how many pages are
  * currently cached in RAM. Columns: RES PAGES SIZE FILE  (resident bytes,
@@ -17,6 +17,7 @@
 #endif
 
 #include <stdio.h>
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -100,7 +101,7 @@ fincore_builtin (WORD_LIST *list)
         puts ("fincore (bash-os) 0.1.5");
         return EXECUTION_SUCCESS;
       }
-    int headings = 1, bytes = 0;
+    int headings = 1, bytes = 0, raw = 0;
 
     static const char *const names[] = { "RES", "PAGES", "SIZE", "FILE" };
     struct bos_columns cols = { 4, { 0, 1, 2, 3 } };
@@ -110,6 +111,7 @@ fincore_builtin (WORD_LIST *list)
         if (!strcmp (w, "--help")) { extern char *fincore_doc[]; for (char **lp = fincore_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS; }
         if (!strcmp (w, "--noheadings")) headings = 0;
         else if (!strcmp (w, "--bytes")) bytes = 1;
+        else if (!strcmp (w, "--raw")) raw = 1;
         else if (!strcmp (w, "--output") || !strncmp (w, "--output=", 9)) {
             const char *arg = w + 8;
             if (*arg) arg++;
@@ -121,6 +123,7 @@ fincore_builtin (WORD_LIST *list)
             for (const char *c = w + 1; *c; c++) {
                 if (*c == 'n') headings = 0;
                 else if (*c == 'b') bytes = 1;
+                else if (*c == 'r') raw = 1;
                 else if (*c == 'o') {
                     const char *arg = c + 1;
                     if (!*arg) {
@@ -178,6 +181,15 @@ fincore_builtin (WORD_LIST *list)
         }
         for (int j = 0; j < cols.count; j++) {
             int c = cols.index[j], width = widths[c];
+            if (raw) {
+                /* -r: one space between values; a blank, a backslash or
+                   an unprintable byte is written as \xNN. */
+                for (const unsigned char *v = (const unsigned char *) values[c]; *v; v++)
+                    if (*v == ' ' || *v == '\\' || !isprint (*v)) printf ("\\x%02x", *v);
+                    else putchar (*v);
+                putchar (j + 1 == cols.count ? '\n' : ' ');
+                continue;
+            }
             if (c == 3) width = j + 1 == cols.count ? 0 : -width;
             printf ("%*s%c", width, values[c], j + 1 == cols.count ? '\n' : ' ');
         }
@@ -189,11 +201,12 @@ fincore_builtin (WORD_LIST *list)
 char *fincore_doc[] = {
     "Count pages of a file resident in core (the page cache).",
     "",
-    "    fincore [-b|--bytes] [-n|--noheadings] FILE...",
+    "    fincore [-bnr] [-o LIST] FILE...",
     "",
     "Maps each FILE and uses mincore(2). Columns: RES PAGES SIZE FILE.",
     "Sizes use human-readable units by default; -b/--bytes prints bytes.",
-    "Use -n/--noheadings to omit column headings.",
+    "Use -n/--noheadings to omit column headings, -r/--raw to separate",
+    "values by one space without padding.",
     (char *) NULL
 };
 
@@ -202,6 +215,6 @@ struct builtin fincore_struct = {
     fincore_builtin,
     BUILTIN_ENABLED,
     fincore_doc,
-    "fincore [-b|--bytes] [-n|--noheadings] FILE...",
+    "fincore [-bnr] [-o LIST] FILE...",
     0
 };
