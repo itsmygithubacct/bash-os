@@ -27,6 +27,8 @@
  *        tail of it after a '/')
  *   --inodes  count inodes instead of sizes
  *   --files0-from=FILE  take the NUL-separated operands from FILE (- = stdin)
+ *   -t SIZE, --threshold=SIZE  skip entries below SIZE (above -SIZE)
+ *   --time[=WORD], --time-style=STYLE  add a time column
  *
  * No PATH defaults to '.'. Hard-linked files are counted once
  * (we track (dev, ino) seen-set). Sizes use st_blocks * 512 to
@@ -1090,6 +1092,11 @@ char *du_doc[] = {
     "    -X FILE, --exclude-from=FILE   skip the patterns listed in FILE",
     "    --inodes             count inodes instead of sizes",
     "    --files0-from=FILE   read NUL-separated operands from FILE (- is stdin)",
+    "    -t SIZE, --threshold=SIZE   leave out entries smaller than SIZE, or",
+    "                         larger than -SIZE when SIZE is negative",
+    "    --time[=WORD]        add the newest modification time in each entry,",
+    "                         or its access (atime) or status change (ctime) time",
+    "    --time-style=STYLE   full-iso, long-iso (default), iso or +FORMAT",
     "    --help     show usage and exit",
     "    --version  show version and exit",
     "    --all --bytes --apparent-size --block-size=SIZE",
