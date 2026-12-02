@@ -32,7 +32,7 @@
       "purpose": "Check the loadable's documented --version output without treating it as GNU parity.",
       "script": "script --version",
       "expected_status": 0,
-      "stdout": "script 1.0 (bash-loadable)\n",
+      "stdout": "script (bash-os) 0.1.5\n",
       "stderr": "empty"
     },
     {
