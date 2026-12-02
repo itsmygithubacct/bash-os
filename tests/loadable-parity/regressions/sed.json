@@ -166,6 +166,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "printf 'one\\ntwo\\n' > data; printf 'header' > intro\nsed -n 'x;l;P' data\nsed -e '1a queued' -e '0r intro' data\nsed -s -e '0r intro' data data"
+    },
+    {
+      "id": "backup-name-asterisks",
+      "kind": "parity",
+      "purpose": "Expand repeated stars and backup directory templates for a nested input path.",
+      "requires": [
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "mkdir -p sub bak/sub\nprintf 'old\\n' > sub/file\nsed -i'bak/*' 's/old/new/' sub/file\ncat bak/sub/file sub/file\nprintf 'a\\n' > x\nsed -i'*.*.bak' 's/a/b/' x\ncat x.x.bak x"
     }
   ]
 }

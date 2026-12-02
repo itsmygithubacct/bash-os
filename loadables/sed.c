@@ -3636,6 +3636,24 @@ bs_anchor_same (const bs_anchor *a)
     return 1;
 }
 
+/* Expand a GNU backup template against the complete operand spelling. */
+static char *
+bs_backup_path (const char *path, const char *suffix)
+{
+    bs_string result;
+    bs_str_init (&result);
+    size_t len = strlen (path);
+    if (!strchr (suffix, '*')) bs_str_append (&result, path, len);
+    while (*suffix) {
+        size_t n = strcspn (suffix, "*");
+        bs_str_append (&result, suffix, n);
+        suffix += n;
+        if (*suffix) { bs_str_append (&result, path, len); suffix++; }
+    }
+    if (result.failed) { bs_str_free (&result); errno = ENOMEM; return NULL; }
+    return result.str;
+}
+
 /* In-place edit of one operand. The parent directory is held open and every
    replacement is descriptor-relative, so renaming that directory cannot
    redirect the write. --follow-symlinks resolves the final link the same way
@@ -3662,6 +3680,30 @@ bs_inplace (bs_cmd *cmds, int n_cmds, const char *path, const char *suffix, int 
         /* Opening a missing operand is status 2; other path errors are 4. */
         bs_io_error = (err == ENOENT || err == EACCES) ? 2 : 4;
         free (logical); return -1;
+    }
+
+    int bakfd = -1;
+    char *backup = NULL;
+    const char *bakname = NULL;
+    if (suffix && *suffix && strcmp (suffix, "*")) {
+        backup = bs_backup_path (display, suffix);
+        if (!backup) { bs_io_error = 4; goto fail; }
+        char *slash = strrchr (backup, '/');
+        const char *source_slash = strrchr (display, '/');
+        size_t parent_len = slash ? (size_t) (slash + 1 - backup) : 0;
+        size_t source_len = source_slash ? (size_t) (source_slash + 1 - display) : 0;
+        bakname = slash ? slash + 1 : backup;
+        if (parent_len == source_len && !strncmp (backup, display, parent_len))
+            bakfd = fcntl (anc.dirfd, F_DUPFD_CLOEXEC, 3);
+        else {
+            if (slash) *slash = 0;
+            bakfd = open (slash ? (*backup ? backup : "/") : ".", O_PATH | O_DIRECTORY | O_CLOEXEC);
+            if (slash) *slash = '/';
+        }
+        if (bakfd < 0) {
+            builtin_error ("%s: %s", backup, strerror (errno));
+            bs_io_error = 4; goto fail;
+        }
     }
 
     /* Nonblocking open cannot wait for a FIFO writer. The final component is
@@ -3723,22 +3765,9 @@ bs_inplace (bs_cmd *cmds, int n_cmds, const char *path, const char *suffix, int 
         builtin_error ("%s: changed while editing", display);
         bs_io_error = 4; goto done;
     }
-    if (suffix && *suffix) {
-        if (strchr (suffix, '/')) {
-            unlinkat (anc.dirfd, tmpname, 0);
-            builtin_error ("backup suffix must stay in the same directory");
-            bs_io_error = 4; goto done;
-        }
-        char bak[320];
-        int bw = snprintf (bak, sizeof bak, "%s%s", anc.name, suffix);
-        if (bw < 0 || (size_t) bw >= sizeof bak) {
-            unlinkat (anc.dirfd, tmpname, 0);
-            builtin_error ("backup path too long"); bs_io_error = 4; goto done;
-        }
-        if (renameat (anc.dirfd, anc.name, anc.dirfd, bak) != 0) {
-            builtin_error ("rename %s -> %s: %s", display, bak, strerror (errno));
-            unlinkat (anc.dirfd, tmpname, 0); bs_io_error = 4; goto done;
-        }
+    if (bakname && renameat (anc.dirfd, anc.name, bakfd, bakname) != 0) {
+        builtin_error ("rename %s -> %s: %s", display, backup, strerror (errno));
+        unlinkat (anc.dirfd, tmpname, 0); bs_io_error = 4; goto done;
     }
     if (renameat (anc.dirfd, tmpname, anc.dirfd, anc.name) != 0) {
         builtin_error ("rename %s: %s", display, strerror (errno));
@@ -3747,11 +3776,15 @@ bs_inplace (bs_cmd *cmds, int n_cmds, const char *path, const char *suffix, int 
     rc = 0;
 done:
     if (in) fclose (in);
+    free (backup);
+    if (bakfd >= 0) close (bakfd);
     if (anc.dirfd >= 0) close (anc.dirfd);
     free (anc.name);
     free (logical);
     return rc;
 fail:
+    free (backup);
+    if (bakfd >= 0) close (bakfd);
     if (anc.dirfd >= 0) close (anc.dirfd);
     free (anc.name);
     free (logical);
@@ -3778,7 +3811,7 @@ bs_usage (FILE *fp)
 "  --follow-symlinks\n"
 "                 with -i, edit the file a symbolic link points to\n"
 "  -i[SUFFIX], --in-place[=SUFFIX]\n"
-"                 rewrite each file in place; keep the old one as NAME+SUFFIX\n"
+"                 rewrite each file in place; append SUFFIX for backups, or replace each * with NAME\n"
 "  -l N, --line-length=N\n"
 "                 wrap the output of the `l' command at N columns\n"
 "  --posix\n"
