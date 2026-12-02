@@ -50,6 +50,11 @@
         "-lz"
       ]
     },
+    "file": {
+      "libs": [
+        "-lz"
+      ]
+    },
     "more": {
       "helpers": [
         "_bl_key"

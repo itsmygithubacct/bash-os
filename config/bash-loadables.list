@@ -222,7 +222,7 @@ cal|cal
 man|man
 apropos|apropos
 whatis|whatis NAME [NAME ...]
-file|file [-bEhiLs] [-f NAMEFILE] [--mime-type] [--mime-encoding] [--help|--version] [FILE...]
+file|file [-0bEhiLNsZz] [-F SEP] [-f NAMEFILE] [--mime-type] [--mime-encoding] [--help|--version] [FILE...]
 
 # Additional upstream loadables
 pty|pty

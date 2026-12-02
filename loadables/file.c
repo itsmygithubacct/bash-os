@@ -47,6 +47,7 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <zlib.h>
 
 #include "loadables.h"
 #include "shim-prog-name.h"
@@ -901,8 +902,6 @@ bf_classify (const unsigned char *probe, size_t n)
     if (bf_starts_ci (trim, rem, "<!doctype html") ||
         bf_starts_ci (trim, rem, "<html"))
         return "HTML document";
-    if (rem > 1 && (trim[0] == '{' || trim[0] == '['))
-        return "JSON text data";
 
     if (n == 0) return "empty";
     if (bf_is_text (probe, n)) {
@@ -1038,7 +1037,143 @@ typedef struct {
     char desc[512];
     const char *mime;
     const char *charset;
+    const char *zmime;      /* -z: the container's MIME type */
 } bf_result;
+
+/* Output and decompression switches: -0, -F, -N, -z and -Z. */
+static int bf_print0, bf_nopad, bf_uncompress;
+static const char *bf_sep = ":";
+
+/* libmagic's JSON check (is_json.c): a full parse, lenient about a trailing
+   comma; the top level must be an object or array. Values separated by
+   whitespace make NDJSON. */
+static const unsigned char *
+bf_json_ws (const unsigned char *p, const unsigned char *e)
+{
+    while (p < e && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+    return p;
+}
+
+static int bf_json_value (const unsigned char **pp, const unsigned char *e, int lvl);
+
+static int
+bf_json_string (const unsigned char **pp, const unsigned char *e)
+{
+    const unsigned char *p = *pp;   /* just past the opening quote */
+    while (p < e) {
+        unsigned char c = *p++;
+        if (c == '"') { *pp = p; return 1; }
+        if (c == '\\') {
+            if (p >= e) return 0;
+            c = *p++;
+            if (c == 'u') {
+                for (int i = 0; i < 4; i++, p++)
+                    if (p >= e || !isxdigit (*p)) return 0;
+            } else if (!strchr ("\"\\/bfnrt", c)) return 0;
+        }
+    }
+    return 0;
+}
+
+static int
+bf_json_value (const unsigned char **pp, const unsigned char *e, int lvl)
+{
+    const unsigned char *p = bf_json_ws (*pp, e);
+    if (p >= e || lvl > 500) return 0;
+    if (*p == '"') {
+        p++;
+        if (!bf_json_string (&p, e)) return 0;
+    } else if (*p == '[' || *p == '{') {
+        int obj = *p++ == '{';
+        for (;;) {
+            p = bf_json_ws (p, e);
+            if (p >= e) return 0;
+            if (*p == (obj ? '}' : ']')) { p++; break; }
+            if (obj) {
+                if (*p++ != '"' || !bf_json_string (&p, e)) return 0;
+                p = bf_json_ws (p, e);
+                if (p >= e || *p++ != ':') return 0;
+            }
+            if (!bf_json_value (&p, e, lvl + 1)) return 0;
+            if (p >= e) return 0;
+            if (*p == ',') { p++; continue; }
+            if (*p != (obj ? '}' : ']')) return 0;
+            p++;
+            break;
+        }
+    } else if (*p == '-' || isdigit (*p)) {
+        if (*p == '-') p++;
+        const unsigned char *d = p;
+        while (p < e && isdigit (*p)) p++;
+        if (p == d) return 0;
+        if (p < e && *p == '.') {
+            d = ++p;
+            while (p < e && isdigit (*p)) p++;
+            if (p == d) return 0;
+        }
+        if (p < e && (*p == 'e' || *p == 'E')) {
+            p++;
+            if (p < e && (*p == '+' || *p == '-')) p++;
+            d = p;
+            while (p < e && isdigit (*p)) p++;
+            if (p == d) return 0;
+        }
+    } else {
+        static const char *const lit[] = { "true", "false", "null" };
+        size_t k;
+        for (k = 0; k < 3; k++) {
+            size_t l = strlen (lit[k]);
+            if ((size_t) (e - p) >= l && !memcmp (p, lit[k], l)) { p += l; break; }
+        }
+        if (k == 3) return 0;
+    }
+    *pp = bf_json_ws (p, e);
+    return 1;
+}
+
+/* 0 not JSON, 1 JSON, 2 newline-delimited JSON. */
+static int
+bf_json (const unsigned char *buf, size_t n)
+{
+    const unsigned char *p = bf_json_ws (buf, buf + n), *e = buf + n;
+    int values = 0;
+    while (p < e) {
+        if (*p != '{' && *p != '[') return 0;
+        if (!bf_json_value (&p, e, 0)) return 0;
+        values++;
+    }
+    return values == 0 ? 0 : values == 1 ? 1 : 2;
+}
+
+/* libmagic's CSV check (is_csv.c): every line has the same number (at least
+   two) of unquoted commas; decided at line 10, else needs two lines. */
+static int
+bf_csv (const unsigned char *p, size_t n)
+{
+    const unsigned char *e = p + n;
+    size_t nf = 0, tf = 0, nl = 0;
+    while (p < e) {
+        unsigned char c = *p++;
+        if (c == '"') {
+            while (p < e) {
+                if (*p++ == '"') {
+                    if (p < e && *p == '"') { p++; continue; }
+                    break;
+                }
+            }
+        } else if (c == ',') nf++;
+        else if (c == '\n') {
+            nl++;
+            if (!tf) {
+                if (nf < 2) return 0;
+                tf = nf;
+            } else if (tf != nf) return 0;
+            if (nl == 10) return 1;
+            nf = 0;
+        }
+    }
+    return tf >= 2 && nl >= 2;
+}
 
 static unsigned long
 bf_le32 (const unsigned char *p)
@@ -1317,6 +1452,7 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     int text = n && bf_text_info (buf, n, &tx);
     r->mime = NULL;
     r->charset = NULL;
+    r->zmime = NULL;
     r->desc[0] = '\0';
     if (n == 0) {
         snprintf (r->desc, sizeof r->desc, "empty");
@@ -1344,8 +1480,25 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         r->mime = desc[0] == 'H' ? "text/html" : "text/xml";
         return;
     }
+    if (!strncmp (desc, "Unicode text, UTF-16, ", 22)) {
+        snprintf (r->desc, sizeof r->desc, "%s", desc);
+        r->mime = "text/plain";
+        r->charset = desc[22] == 'l' ? "utf-16le" : "utf-16be";
+        return;
+    }
     if (!strcmp (desc, "ASCII text") || !strcmp (desc, "UTF-8 text") || !strcmp (desc, "ISO-8859 text") ||
         !strcmp (desc, "data") || !strcmp (desc, "Unicode text, UTF-8 (with BOM) text")) {
+        int j = text ? bf_json (buf, n) : 0;
+        if (j) {
+            snprintf (r->desc, sizeof r->desc, "%s", j == 2 ? "New Line Delimited JSON text data" : "JSON text data");
+            r->mime = j == 2 ? "application/x-ndjson" : "application/json";
+            return;
+        }
+        if (text && bf_csv (buf, n)) {
+            snprintf (r->desc, sizeof r->desc, "CSV %s text", tx.name);
+            r->mime = "text/csv";
+            return;
+        }
         if (text) {
             snprintf (r->desc, sizeof r->desc, "%s text%s", tx.name, tx.notes);
             r->mime = "text/plain";
@@ -1365,8 +1518,11 @@ static void
 bf_prefix (const char *label, int brief, size_t width)
 {
     if (brief) return;
-    printf ("%s:", label);
-    for (size_t i = strlen (label); i < width; i++) putchar (' ');
+    fputs (label, stdout);
+    if (bf_print0) putchar ('\0');
+    fputs (bf_sep, stdout);
+    if (!bf_nopad)
+        for (size_t i = strlen (label); i < width; i++) putchar (' ');
     putchar (' ');
 }
 
@@ -1407,6 +1563,8 @@ bf_emit (const char *label, int brief, size_t width, int out, const bf_result *r
     else if (out == BF_OUT_TYPE) puts (r->mime);
     else if (out == BF_OUT_ENC) puts (r->charset ? r->charset : "ERROR: (null)");
     else if (!r->charset) puts (r->mime);
+    else if (r->zmime) printf ("%s; charset=%s compressed-encoding=%s; charset=binary\n",
+                               r->mime, r->charset, r->zmime);
     else printf ("%s; charset=%s\n", r->mime, r->charset);
 }
 
@@ -1420,6 +1578,39 @@ bf_inode (bf_result *r, const char *desc, const char *mime)
 
 /* Describe one name. -s (SPECIAL) reads block and character devices like
    regular files. Returns 1 when -E makes a filesystem error a failure. */
+/* -z / -Z: describe a gzip file's payload. -z keeps the container's
+   description in parentheses (without its size note), -Z drops it. */
+static void
+bf_gunzip (const unsigned char *buf, size_t n, bf_result *r)
+{
+    if (!bf_uncompress || n < 18 || buf[0] != 0x1f || buf[1] != 0x8b) return;
+    unsigned char *inner = malloc (BF_BYTES_MAX);
+    if (!inner) return;
+    z_stream z;
+    memset (&z, 0, sizeof z);
+    if (inflateInit2 (&z, MAX_WBITS + 16) != Z_OK) { free (inner); return; }
+    z.next_in = (unsigned char *) buf;
+    z.avail_in = (uInt) n;
+    z.next_out = inner;
+    z.avail_out = BF_BYTES_MAX;
+    int zr = inflate (&z, Z_FINISH);
+    size_t got = BF_BYTES_MAX - z.avail_out;
+    inflateEnd (&z);
+    if (zr != Z_STREAM_END && zr != Z_BUF_ERROR && zr != Z_OK) { free (inner); return; }
+    bf_result in;
+    bf_describe (inner, got, NULL, -1, &in);
+    free (inner);
+    char outer[sizeof r->desc];
+    snprintf (outer, sizeof outer, "%s", r->desc);
+    char *note = strstr (outer, ", original size modulo");
+    if (note) *note = '\0';
+    if (bf_uncompress == 2) snprintf (r->desc, sizeof r->desc, "%s", in.desc);
+    else snprintf (r->desc, sizeof r->desc, "%s (%s)", in.desc, outer);
+    r->zmime = bf_uncompress == 1 ? r->mime : NULL;
+    r->mime = in.mime;
+    r->charset = in.charset;
+}
+
 static int
 bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
          int error_mode, int deref, int special)
@@ -1431,6 +1622,7 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         ssize_t n = bf_read (STDIN_FILENO, buf, BF_BYTES_MAX);
         if (n < 0) n = 0;
         bf_describe (buf, (size_t) n, n >= 4 ? buf + n - 4 : NULL, -1, &res);
+        bf_gunzip (buf, (size_t) n, &res);
         bf_emit ("/dev/stdin", brief, width, out, &res);
         return 0;
     }
@@ -1484,6 +1676,7 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         if (st.st_size >= 4 && (off_t) n == st.st_size) tp = buf + n - 4;
         else if (st.st_size >= 4 && pread (fd, tail, 4, st.st_size - 4) == 4) tp = tail;
         bf_describe (buf, (size_t) n, tp, fd, &res);
+        bf_gunzip (buf, (size_t) n, &res);
         close (fd);
     }
     bf_emit (path, brief, width, out, &res);
@@ -1569,6 +1762,8 @@ file_builtin (WORD_LIST *list)
     int posix = getenv ("POSIXLY_CORRECT") != NULL;
     size_t n_operands = 0;
     const char **operands = malloc ((size_t) (list_length ((GENERIC_LIST *) list) + 1) * sizeof *operands);
+    bf_print0 = bf_nopad = bf_uncompress = 0;
+    bf_sep = ":";
     unsigned char *buf = malloc (BF_BYTES_MAX);
 
     if (!buf || !operands) {
@@ -1609,6 +1804,17 @@ file_builtin (WORD_LIST *list)
             else if (!strcmp (w, "--dereference")) deref = 1;
             else if (!strcmp (w, "--no-dereference")) deref = 0;
             else if (!strcmp (w, "--special-files")) special = 1;
+            else if (!strcmp (w, "--print0")) bf_print0 = 1;
+            else if (!strcmp (w, "--no-pad")) bf_nopad = 1;
+            else if (!strcmp (w, "--uncompress")) bf_uncompress = 1;
+            else if (!strcmp (w, "--uncompress-noreport")) bf_uncompress = 2;
+            else if (!strcmp (w, "--separator") || !strncmp (w, "--separator=", 12)) {
+                const char *v = w[11] == '=' ? w + 12
+                    : (list->next ? (list = list->next)->word->word : NULL);
+                if (!v)
+                    BF_FAIL_USAGE ("option '--separator' requires an argument");
+                bf_sep = v;
+            }
             else if (!strcmp (w, "--files-from") || !strncmp (w, "--files-from=", 13)) {
                 const char *v = w[12] == '=' ? w + 13
                     : (list->next ? (list = list->next)->word->word : NULL);
@@ -1622,10 +1828,10 @@ file_builtin (WORD_LIST *list)
             continue;
         }
         const char *option;
-        for (option = w + 1; *option && strchr ("bEiLhsf", *option); option++)
-            if (*option == 'f')
-                break;              /* the rest of the word is NAMEFILE */
-        if (*option && *option != 'f')
+        for (option = w + 1; *option && strchr ("bEiLhsf0NzZF", *option); option++)
+            if (*option == 'f' || *option == 'F')
+                break;              /* the rest of the word is the value */
+        if (*option && *option != 'f' && *option != 'F')
             BF_FAIL_USAGE ("invalid option -- '%c'", *option);
         for (option = w + 1; *option; option++) {
             if (*option == 'b') brief = 1;
@@ -1633,6 +1839,18 @@ file_builtin (WORD_LIST *list)
             else if (*option == 'i') out = BF_OUT_MIME;
             else if (*option == 'L') deref = 1;
             else if (*option == 's') special = 1;
+            else if (*option == '0') bf_print0 = 1;
+            else if (*option == 'N') bf_nopad = 1;
+            else if (*option == 'z') bf_uncompress = 1;
+            else if (*option == 'Z') bf_uncompress = 2;
+            else if (*option == 'F') {
+                const char *v = option[1] ? option + 1
+                    : (list->next ? (list = list->next)->word->word : NULL);
+                if (!v)
+                    BF_FAIL_USAGE ("option requires an argument -- 'F'");
+                bf_sep = v;
+                break;
+            }
             else if (*option == 'f') {
                 const char *v = option[1] ? option + 1
                     : (list->next ? (list = list->next)->word->word : NULL);
@@ -1649,7 +1867,7 @@ file_builtin (WORD_LIST *list)
         operands[n_operands++] = list->word->word;
 
     if (!n_operands && !did_namefile) {
-        builtin_error ("usage: file [-bEhiLs] [-f NAMEFILE] [--mime-type] [--mime-encoding] FILE [FILE...]");
+        builtin_error ("usage: file [-0bEhiLNsZz] [-F SEP] [-f NAMEFILE] [--mime-type] [--mime-encoding] FILE [FILE...]");
         free (buf);
         free (operands);
         return EXECUTION_FAILURE;
@@ -1674,7 +1892,7 @@ file_builtin (WORD_LIST *list)
 char *file_doc[] = {
     "Identify file types via magic-byte signatures.",
     "",
-    "    file [-bEhiLs] [-f NAMEFILE] [--mime-type] [--mime-encoding] [--help|--version] [FILE...]",
+    "    file [-0bEhiLNsZz] [-F SEP] [-f NAMEFILE] [--mime-type] [--mime-encoding] [--help|--version] [FILE...]",
     "",
     "    -b, --brief    do not prepend `FILE: ' (print the type only)",
     "    -E             report filesystem errors with failure status",
@@ -1686,6 +1904,11 @@ char *file_doc[] = {
     "    -f NAMEFILE, --files-from=NAMEFILE  also describe each name listed,",
     "                   one per line, in NAMEFILE (`-' = standard input)",
     "    -s, --special-files  read block and character devices as files",
+    "    -z, --uncompress  describe the contents of a gzip file too",
+    "    -Z, --uncompress-noreport  describe only the contents of a gzip file",
+    "    -0, --print0   write a NUL after each file name",
+    "    -F SEP, --separator=SEP  put SEP after each name instead of `:'",
+    "    -N, --no-pad   do not align the descriptions",
     "    --help         show this help",
     "    -v, --version  show version",
     "",
