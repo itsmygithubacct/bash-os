@@ -409,6 +409,9 @@ static void pmap_usage (FILE *fp)
          " -X                          add the main /proc/PID/smaps fields\n"
          "            (the columns follow what smaps provides)\n"
          " -XX                         add every smaps field there is\n"
+         " -n, --create-rc             write a default ~/.pmaprc\n"
+         " -N, --create-rc-to=<file>   write a default configuration to file\n"
+         "            (no PID operands with -n or -N)\n"
          " -d, --device                add offset and device columns\n"
          " -q, --quiet                 leave out the header and total lines\n"
          " -p, --show-path             name mapped files by full path\n"
@@ -629,8 +632,37 @@ done:
   free (keys);
   return result;
 }
+/* pmap -n / -N FILE: write the default configuration file (procps's
+   layout: every field commented out), refusing to replace one. */
+static int
+pmap_create_rc (const char *path, int home)
+{
+  static const char rc[] =
+    "# pmap's Config File\n\n# All the entries are case sensitive.\n# Unsupported entries are ignored!\n\n"
+    "[Fields Display]\n\n# To enable a field uncomment its entry\n\n"
+    "#Perm\n#Offset\n#Device\n#Inode\n#Size\n#Rss\n#Pss\n#Shared_Clean\n#Shared_Dirty\n"
+    "#Private_Clean\n#Private_Dirty\n#Referenced\n#Anonymous\n#AnonHugePages\n#Swap\n"
+    "#KernelPageSize\n#MMUPageSize\n#Locked\n#VmFlags\n#Mapping\n\n\n"
+    "[Mapping]\n\n# to show paths in the mapping column uncomment the following line\n#ShowPath\n\n";
+  struct stat st;
+  if (stat (path, &st) == 0) {
+    fputs ("pmap: the file already exists - delete or rename it first\n", stderr);
+    fputs ("pmap: couldn't create the rc file\n", stderr);
+    return 1;
+  }
+  FILE *f = fopen (path, "w");
+  if (!f || fputs (rc, f) == EOF || fclose (f) == EOF) {
+    fputs ("pmap: couldn't create the rc file\n", stderr);
+    return 1;
+  }
+  fprintf (stderr, "pmap: %src file successfully created, feel free to edit the content\n",
+           home ? "~/.pmaprc " : "");
+  return 0;
+}
+
 static int pmap_main (WORD_LIST *args)
 {
+  const char *create_rc = NULL;   /* -n: "~", -N FILE: FILE */
   struct pmap_opts o = { PMAP_PLAIN, 0, 0, 0, 0, UINT64_MAX };
   int any = args != NULL, modes = 0;
   WORD_LIST *p = args;
@@ -641,11 +673,23 @@ static int pmap_main (WORD_LIST *args)
     if (w[1] == '-') {
       const char *eq = strchr (w, '=');
       size_t n = eq ? (size_t) (eq - w) : strlen (w);
-      static const char *const longs[] = { "--extended", "--device", "--quiet", "--show-path", "--range", "--help", "--version", NULL };
-      static const char shorts[] = "xdqpAhV";
+      static const char *const longs[] = { "--extended", "--device", "--quiet", "--show-path", "--range", "--help", "--version",
+                                           "--create-rc", "--create-rc-to", NULL };
+      static const char shorts[] = "xdqpAhVnN";
       int which = -1;
       for (int i = 0; longs[i]; i++) if (strlen (longs[i]) == n && !strncmp (w, longs[i], n)) which = i;
       if (which < 0) { fprintf (stderr, "pmap: unrecognized option '%s'\n", w); pmap_usage (stderr); return 1; }
+      if (shorts[which] == 'N') {
+        arg = eq ? eq + 1 : p->next ? (p = p->next)->word->word : NULL;
+        if (!arg) { fprintf (stderr, "pmap: option '--create-rc-to' requires an argument\n"); pmap_usage (stderr); return 1; }
+        create_rc = arg;
+        continue;
+      }
+      if (shorts[which] == 'n') {
+        if (eq) { fprintf (stderr, "pmap: option '%.*s' doesn't allow an argument\n", (int) n, w); pmap_usage (stderr); return 1; }
+        create_rc = "~";
+        continue;
+      }
       if (shorts[which] == 'A') {
         arg = eq ? eq + 1 : p->next ? (p = p->next)->word->word : NULL;
         if (!arg) { fprintf (stderr, "pmap: option '--range' requires an argument\n"); pmap_usage (stderr); return 1; }
@@ -669,7 +713,14 @@ static int pmap_main (WORD_LIST *args)
         if (pmap_range (arg, &o)) return 1;
         q = " ";   /* the rest of the word was the argument */
         break;
-      case 'c': case 'C': case 'n': case 'N':
+      case 'n': create_rc = "~"; break;
+      case 'N':
+        arg = q[1] ? q + 1 : p->next ? (p = p->next)->word->word : NULL;
+        if (!arg) { fprintf (stderr, "pmap: option requires an argument -- 'N'\n"); pmap_usage (stderr); return 1; }
+        create_rc = arg;
+        q = " ";
+        break;
+      case 'c': case 'C':
         fprintf (stderr, "pmap: option -%c (pmap rc files) is not supported\n", *q); return 1;
       default:
         fprintf (stderr, "pmap: invalid option -- '%c'\n", *q); pmap_usage (stderr); return 1;
@@ -677,6 +728,17 @@ static int pmap_main (WORD_LIST *args)
       if (*q == ' ') break;
     }
     if (modes > 1) { fprintf (stderr, "pmap: options -c, -C, -d, -n, -N, -x, -X are mutually exclusive\n"); return 1; }
+  }
+  if (create_rc) {
+    if (p) { fputs ("pmap: too many arguments\n", stderr); return 1; }
+    if (strcmp (create_rc, "~")) return pmap_create_rc (create_rc, 0);
+    const char *home = getenv ("HOME");
+    char path[PATH_MAX];
+    if (!home || snprintf (path, sizeof path, "%s/.pmaprc", home) >= (int) sizeof path) {
+      fputs ("pmap: couldn't create the rc file\n", stderr);
+      return 1;
+    }
+    return pmap_create_rc (path, 1);
   }
   if (!p) {
     if (!any) pmap_usage (stderr);
