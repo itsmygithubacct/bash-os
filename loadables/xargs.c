@@ -290,7 +290,7 @@ typedef struct {
    empty physical lines do not consume -L's count. NUL mode counts records. */
 typedef struct {
     size_t line;
-    int nonblank, trailing_blank;
+    int nonblank, trailing_blank, warned_nul;
 } bx_input_state;
 
 static void
@@ -386,6 +386,10 @@ bx_read_arg_into (FILE *in, int delimiter, int line_mode, int *errp,
             storage->data = buf;
             storage->capacity = cap = new_cap;
         }
+        if (!c && delimiter < 0 && !input->warned_nul) {
+            builtin_warning ("NUL byte in input argument; use --null for NUL-delimited input");
+            input->warned_nul = 1;
+        }
         buf[len++] = (char) c;
 #if defined (BX_SINGLE_THREADED_STDIO) && defined (__GLIBC__)
         /* The caller's ordinary interval excludes nonlocal signal exits.
@@ -401,7 +405,7 @@ bx_read_arg_into (FILE *in, int delimiter, int line_mode, int *errp,
             size_t room = cap - len - 1;
             while (next < end && (size_t) (next - first) < room) {
                 unsigned char byte = *next;
-                if (BX_ARG_ISSPACE (byte) || byte == '\'' || byte == '"' || byte == '\\')
+                if (!byte || BX_ARG_ISSPACE (byte) || byte == '\'' || byte == '"' || byte == '\\')
                     break;
                 buf[len++] = (char) byte;
                 next++;
@@ -425,12 +429,11 @@ bx_read_arg_into (FILE *in, int delimiter, int line_mode, int *errp,
 }
 
 static char *
-bx_read_arg (FILE *in, int delimiter, int line_mode, int *errp)
+bx_read_arg (FILE *in, int delimiter, int line_mode, int *errp, bx_input_state *input)
 {
     bx_arg_buffer storage = { 0 };
-    bx_input_state input = { 0 };
     char *arg = bx_read_arg_into (in, delimiter, line_mode, errp, &storage, 0,
-                                  &input, NULL);
+                                  input, NULL);
     if (!arg) free (storage.data);
     return arg;
 }
@@ -1702,7 +1705,8 @@ xargs_builtin (WORD_LIST *list)
         /* -I REPL: run CMD once per input, with REPL replaced by the input. */
         char *arg;
         int read_error = 0;
-        while ((arg = bx_read_arg (in, delimiter, 1, &read_error)) != NULL) {
+        bx_input_state input = { 0 };
+        while ((arg = bx_read_arg (in, delimiter, 1, &read_error, &input)) != NULL) {
             /* -E: with -I a whole input line is compared. */
             if (eof_str && !strcmp (arg, eof_str)) { free (arg); bx_eof_seen = 1; break; }
             got_any = 1;

@@ -821,6 +821,17 @@
       "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\ne xargs -n\ne xargs -n x\ne xargs -n 0\ne xargs -P x\ne xargs -P -1\ne xargs -s 0\ne xargs -s 1\ne xargs -L 0\ne xargs -l0\ne xargs -d ab\ne xargs --max-args\ne xargs --version=1\ne xargs --bogus\ne xargs -@\nprintf '1 2 3 4\\n' | xargs -n 3 -x echo || echo \"rc=$?\"\nprintf 'aaaa bbbb\\n' | xargs -x -s 8 echo || echo \"rc=$?\"\nprintf 'a b c\\n' | xargs -x -n 3 -s 9 echo || echo \"rc=$?\"\nprintf 'a b c\\n' | xargs -x -s 9 echo || echo \"rc=$?\"\nprintf 'aaaa\\n' | xargs -I{} -s 9 echo {} || echo \"rc=$?\"\nprintf 'a\\n' | xargs -s 5 echo || echo \"rc=$?\"\nxargs -s 5 echo </dev/null || echo \"rc=$?\"\nxargs -s 4 echo </dev/null || echo \"rc=$?\"\nxargs -s 4 cat </dev/null || echo \"rc=$?\"\nprintf \"a 'b\\n\" | xargs echo || echo \"rc=$?\"\nprintf 'a \"b\\n' | xargs echo || echo \"rc=$?\"\nprintf 'a\\nb\\nc\\n' | xargs -l echo\nprintf 'a\\nb\\n' | xargs -i echo '[{}]'\nprintf 'a\\nb\\n' | xargs --replace=@ echo '<@>'\nprintf 'a b c\\n' | xargs -rt --max-args=2 echo 2>&1\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "text-nul-warning",
+      "kind": "parity",
+      "purpose": "Warn once per invocation in text mode and preserve NUL-delimited input mode.",
+      "requires": [
+        "xargs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "for opt in '' '-I{}' '-0'; do\n printf 'a\\0b\\nc\\0d\\n' | xargs $opt /usr/bin/printf '<%s>\\n' ${opt:+'{}'} 2>log\n wc -l <log\n rm log\ndone"
     }
   ]
 }
