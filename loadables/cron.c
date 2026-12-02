@@ -455,6 +455,9 @@ struct bc_file_env {
     char shell[128];
     char mailto[128];
     int mailto_set;
+    /* Other NAME=VALUE lines so far, as shell assignments (x6-105). */
+    char exports[4096];
+    size_t exports_len;
 };
 
 static int
@@ -682,7 +685,7 @@ bc_env_assignment_append (char *dst, size_t cap, size_t pos,
 
 static const char *
 bc_wrap_command_env (const char *cmd, const char *user, const char *home,
-                     const char *shell, const char *path,
+                     const char *shell, const char *path, const char *exports,
                      char *buf, size_t buflen)
 {
     size_t pos = 0;
@@ -693,6 +696,16 @@ bc_wrap_command_env (const char *cmd, const char *user, const char *home,
     pos = bc_env_assignment_append (buf, buflen, pos, "HOME", home);
     pos = bc_env_assignment_append (buf, buflen, pos, "PATH", path);
     pos = bc_env_assignment_append (buf, buflen, pos, "SHELL", shell);
+    if (exports && *exports) {
+        int n = snprintf (buf + pos, pos < buflen ? buflen - pos : 0, "%s", exports);
+        pos = (n < 0 || n >= (int) (buflen - pos)) ? buflen : pos + (size_t) n;
+    }
+    /* Jobs start in their HOME, as cron's do (x6-106). */
+    if (pos < buflen) {
+        int n = snprintf (buf + pos, buflen - pos, "%s",
+                          "[ -z \"$HOME\" ] || cd -- \"$HOME\" || exit 1; ");
+        pos = (n < 0 || n >= (int) (buflen - pos)) ? buflen : pos + (size_t) n;
+    }
     if (pos >= buflen)
         return cmd;
     if (snprintf (buf + pos, buflen - pos, "%s", cmd) >= (int)(buflen - pos))
@@ -778,8 +791,41 @@ bc_run_command (const char *user, const char *cmd, const struct bc_file_env *env
         setenv ("SHELL", shell, 1);
         const char *shell_name = strrchr (shell, '/');
         shell_name = shell_name ? shell_name + 1 : shell;
-        char wrapped[8192];
-        const char *run_cmd = bc_wrap_command_env (cmd, user, home, shell, path,
+        /* The command ends at its first unescaped %; the rest is its
+           standard input, each later unescaped % a newline (x6-024). */
+        char *own = strdup (cmd);
+        if (!own)
+            _exit (127);
+        char *w = own, *input = NULL;
+        for (char *r = own; *r; r++) {
+            if (*r == '\\' && r[1] == '%') {
+                *w++ = '%';
+                r++;
+            } else if (*r == '%') {
+                input = r + 1;
+                break;
+            } else
+                *w++ = *r;
+        }
+        *w = '\0';
+        FILE *in = tmpfile ();
+        if (in) {
+            if (input) {
+                for (char *r = input; *r; r++) {
+                    if (*r == '\\' && r[1] == '%') {
+                        fputc ('%', in);
+                        r++;
+                    } else
+                        fputc (*r == '%' ? '\n' : *r, in);
+                }
+            }
+            fflush (in);
+            rewind (in);
+            (void) dup2 (fileno (in), STDIN_FILENO);
+        }
+        char wrapped[12288];
+        const char *run_cmd = bc_wrap_command_env (own, user, home, shell, path,
+                                                   env ? env->exports : NULL,
                                                    wrapped, sizeof wrapped);
         execl (shell, shell_name, "-c", run_cmd, (char *) NULL);
         execlp (shell_name, shell_name, "-c", run_cmd, (char *) NULL);
@@ -795,8 +841,9 @@ bc_run_command (const char *user, const char *cmd, const struct bc_file_env *env
 static void
 bc_env_init (struct bc_file_env *e)
 {
-    e->path[0] = e->shell[0] = e->mailto[0] = '\0';
+    e->path[0] = e->shell[0] = e->mailto[0] = e->exports[0] = '\0';
     e->mailto_set = 0;
+    e->exports_len = 0;
 }
 
 static void
@@ -839,7 +886,38 @@ bc_parse_env_line (char *s, struct bc_file_env *e)
         e->mailto_set = 1;
         return 1;
     }
-    return 0;
+    /* NAME=VALUE or NAME = VALUE: exported to the jobs below it. */
+    char *p = s;
+    if (!(isalpha ((unsigned char) *p) || *p == '_'))
+        return 0;
+    while (isalnum ((unsigned char) *p) || *p == '_')
+        p++;
+    char *name_end = p;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p != '=')
+        return 0;
+    p++;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    char name[256], value[2048];
+    size_t nl = (size_t) (name_end - s);
+    if (nl >= sizeof name)
+        return 1;
+    memcpy (name, s, nl);
+    name[nl] = '\0';
+    bc_env_copy_value (value, sizeof value, p);
+    char buf[sizeof e->exports];
+    size_t pos = bc_env_assignment_append (buf, sizeof buf, 0, name, value);
+    if (!*value) {
+        int n = snprintf (buf, sizeof buf, "%s=; export %s; ", name, name);
+        pos = (n < 0 || n >= (int) sizeof buf) ? sizeof buf : (size_t) n;
+    }
+    if (pos < sizeof buf && e->exports_len + pos < sizeof e->exports) {
+        memcpy (e->exports + e->exports_len, buf, pos + 1);
+        e->exports_len += pos;
+    }
+    return 1;
 }
 
 /* Batch IDs have decimal seconds, PID and a six-digit spool-wide
