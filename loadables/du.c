@@ -52,6 +52,7 @@
 #include <fnmatch.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 
 #include "loadables.h"
 #include "gnu-quote.h"
@@ -86,6 +87,9 @@ typedef struct {
     char unit[8];           /* suffix printed after each amount ("K", "kB", "MiB") */
     int max_depth;
     const bdu_words *excludes;
+    int64_t threshold;      /* -t: >0 skip smaller entries, <0 skip larger */
+    int time_kind;          /* --time: 0 off, 'm', 'a' or 'c' */
+    const char *time_style; /* --time-style: strftime format, "" = full-iso */
 } bdu_opts;
 
 static int
@@ -246,8 +250,31 @@ bdu_read_list (const char *file, int delim, bdu_words *words, bdu_words *keep,
     return 0;
 }
 
+/* The time column of --time: TIME_STYLE's format, or full-iso's
+   nanoseconds and zone when the style is empty. */
 static void
-bdu_print (uint64_t amount, const char *path, const bdu_opts *o)
+bdu_format_time (const struct timespec *t, const bdu_opts *o, char *out, size_t n)
+{
+    struct tm tm;
+    time_t sec = t->tv_sec;
+    if (!localtime_r (&sec, &tm)) {
+        snprintf (out, n, "%lld", (long long) sec);
+        return;
+    }
+    if (*o->time_style) {
+        if (strftime (out, n, o->time_style, &tm) == 0)
+            out[0] = '\0';
+        return;
+    }
+    char date[64], zone[16];
+    strftime (date, sizeof date, "%Y-%m-%d %H:%M:%S", &tm);
+    strftime (zone, sizeof zone, "%z", &tm);
+    snprintf (out, n, "%s.%09ld %s", date, (long) t->tv_nsec, zone);
+}
+
+static void
+bdu_print (uint64_t amount, const char *path, const bdu_opts *o,
+           const struct timespec *t)
 {
     char h[48];
     if (o->inodes && o->fmt == BDU_BLOCKS) {
@@ -261,7 +288,44 @@ bdu_print (uint64_t amount, const char *path, const bdu_opts *o)
         uint64_t unit = o->block_size ? o->block_size : 1024;
         snprintf (h, sizeof h, "%" PRIu64 "%s", bytes / unit + (bytes % unit != 0), o->unit);
     }
-    printf ("%s\t%s%c", h, path, o->null_terminate ? '\0' : '\n');
+    if (o->time_kind && t) {
+        char tb[256];
+        bdu_format_time (t, o, tb, sizeof tb);
+        printf ("%s\t%s\t%s%c", h, tb, path, o->null_terminate ? '\0' : '\n');
+    } else
+        printf ("%s\t%s%c", h, path, o->null_terminate ? '\0' : '\n');
+}
+
+/* -t SIZE: an optionally negative size with the -B suffixes; zero is
+   allowed but not "-0". Returns 0, or -1 after GNU's diagnostic. */
+static int bdu_parse_block_size (const char *, bdu_opts *);
+static int
+bdu_threshold_arg (const char *arg, const char *opt, bdu_opts *o)
+{
+    int neg = arg[0] == '-';
+    const char *a = arg + neg;
+    char *end;
+    errno = 0;
+    uintmax_t z = strtoumax (a, &end, 0);
+    if (*a && isdigit ((unsigned char) *a) && !*end && !errno && z == 0) {
+        if (neg) {
+            char *q = bos_quote (arg);
+            builtin_error ("invalid --threshold argument %s", q ? q : arg);
+            free (q);
+            return -1;
+        }
+        o->threshold = 0;
+        return 0;
+    }
+    bdu_opts t = *o;
+    if (bdu_parse_block_size (a, &t) < 0 || t.fmt != BDU_BLOCKS || t.block_size > INT64_MAX) {
+        char *q = bos_quote (arg);
+        builtin_error ("invalid %s argument %s", opt, q ? q : arg);
+        free (q);
+        return -1;
+    }
+    o->threshold = neg ? -(int64_t) t.block_size : (int64_t) t.block_size;
+    return 0;
 }
 
 static int
@@ -393,10 +457,21 @@ bdu_push (dev_t d, ino_t i)
 }
 
 /* Recursive walk. Returns total st_blocks (512-byte units) for path,
-   counted exactly once via (dev, ino) seen-set for hardlinks. */
-static uint64_t
-bdu_walk (const char *path, int depth, dev_t root_dev, const bdu_opts *o, int *err)
+   counted exactly once via (dev, ino) seen-set for hardlinks. With --time,
+   *LATEST is raised to the newest time in the subtree. */
+static void
+bdu_time_max (struct timespec *latest, const struct timespec *t)
 {
+    if (t->tv_sec > latest->tv_sec
+        || (t->tv_sec == latest->tv_sec && t->tv_nsec > latest->tv_nsec))
+        *latest = *t;
+}
+
+static uint64_t
+bdu_walk (const char *path, int depth, dev_t root_dev, const bdu_opts *o, int *err,
+          struct timespec *latest)
+{
+    struct timespec mine = { 0, 0 };
     struct stat st;
     int follow = (o->dereference == 2 || (o->dereference == 1 && depth == 0));
     if (bdu_excluded (path, o))
@@ -429,6 +504,9 @@ bdu_walk (const char *path, int depth, dev_t root_dev, const bdu_opts *o, int *e
        directories and special files add 0 (coreutils NEWS, 9.2: "du
        --apparent now counts apparent sizes only of regular files and
        symbolic links"). Disk usage counts every allocated block. */
+    if (o->time_kind)
+        bdu_time_max (&mine, o->time_kind == 'a' ? &st.st_atim
+                             : o->time_kind == 'c' ? &st.st_ctim : &st.st_mtim);
     uint64_t total;
     if (o->inodes)
         total = 1;
@@ -454,7 +532,7 @@ bdu_walk (const char *path, int depth, dev_t root_dev, const bdu_opts *o, int *e
                 char child[4096];
                 struct stat child_st;
                 snprintf (child, sizeof child, "%s/%s", path, de->d_name);
-                uint64_t child_total = bdu_walk (child, depth + 1, root_dev, o, err);
+                uint64_t child_total = bdu_walk (child, depth + 1, root_dev, o, err, &mine);
                 int child_follow = (o->dereference == 2);
                 if (o->separate_dirs
                     && (child_follow ? stat (child, &child_st) : lstat (child, &child_st)) == 0
@@ -481,8 +559,17 @@ bdu_walk (const char *path, int depth, dev_t root_dev, const bdu_opts *o, int *e
         /* A file encountered during traversal prints only under -a. */
         should_print = (o->aflag && (o->max_depth < 0 || depth <= o->max_depth));
     }
+    /* -t compares the unrounded size: bytes, or inodes (x1-105). */
+    if (should_print && o->threshold) {
+        uint64_t size = o->inodes || o->apparent ? total : total * 512;
+        if (o->threshold > 0 ? size < (uint64_t) o->threshold
+                             : size > (uint64_t) -o->threshold)
+            should_print = 0;
+    }
+    if (latest)
+        bdu_time_max (latest, &mine);
     if (should_print) {
-        bdu_print (total, path, o);
+        bdu_print (total, path, o, &mine);
         if (ferror (stdout))
             *err = 1;
     }
@@ -732,6 +819,56 @@ du_builtin (WORD_LIST *list)
             }
             continue;
         }
+        if (strcmp (w, "--threshold") == 0 || strncmp (w, "--threshold=", 12) == 0) {
+            const char *arg = w[11] ? w + 12 : NULL;
+            if (!arg) {
+                if (!p->next) {
+                    rc = bdu_usage_error ("option '%s' requires an argument", "--threshold");
+                    goto out;
+                }
+                p = p->next;
+                arg = p->word->word;
+            }
+            if (bdu_threshold_arg (arg, "--threshold", &o) < 0) {
+                rc = EXECUTION_FAILURE;
+                goto out;
+            }
+            continue;
+        }
+        if (strcmp (w, "--time") == 0) {
+            o.time_kind = 'm';
+            continue;
+        }
+        if (strncmp (w, "--time=", 7) == 0) {
+            const char *k = w + 7;
+            if (!strcmp (k, "atime") || !strcmp (k, "access") || !strcmp (k, "use"))
+                o.time_kind = 'a';
+            else if (!strcmp (k, "ctime") || !strcmp (k, "status"))
+                o.time_kind = 'c';
+            else {
+                char *q = bos_quote (k);
+                builtin_error ("invalid argument %s for '--time'", q ? q : k);
+                free (q);
+                fprintf (stderr, "Valid arguments are:\n  - 'atime', 'access', 'use'\n  - 'ctime', 'status'\n");
+                bos_shim_try_help ("du");
+                rc = EXECUTION_FAILURE;
+                goto out;
+            }
+            continue;
+        }
+        if (strcmp (w, "--time-style") == 0) {
+            if (!p->next) {
+                rc = bdu_usage_error ("option '%s' requires an argument", "--time-style");
+                goto out;
+            }
+            p = p->next;
+            o.time_style = p->word->word;
+            continue;
+        }
+        if (strncmp (w, "--time-style=", 13) == 0) {
+            o.time_style = w + 13;
+            continue;
+        }
         if (w[0] == '-' && w[1] == '-') {
             rc = bdu_usage_error ("unrecognized option '%s'", w);
             goto out;
@@ -742,6 +879,22 @@ du_builtin (WORD_LIST *list)
                 case 'A': o.apparent = 1; break;
                 case '0': o.null_terminate = 1; break;
                 case 'a': o.aflag = 1; break;
+                case 't': {
+                    const char *arg = w + i + 1;
+                    if (!*arg) {
+                        if (!p->next) {
+                            rc = bdu_usage_error ("option requires an argument -- '%s'", "t");
+                            goto out;
+                        }
+                        p = p->next;
+                        arg = p->word->word;
+                    }
+                    if (bdu_threshold_arg (arg, "-t", &o) < 0) {
+                        rc = EXECUTION_FAILURE;
+                        goto out;
+                    }
+                    goto next_word;
+                }
                 case 'B': {
                     const char *arg = w + i + 1;
                     if (!*arg) {
@@ -838,8 +991,38 @@ du_builtin (WORD_LIST *list)
         }
     }
 
+    if (o.time_kind) {
+        const char *style = o.time_style;
+        if (!style) {
+            style = bdu_env ("TIME_STYLE");
+            if (style && !*style) style = NULL;
+        }
+        if (!style)
+            style = "long-iso";
+        if (!strncmp (style, "posix-", 6))
+            style += 6;
+        if (style[0] == '+')
+            o.time_style = style + 1;
+        else if (!strcmp (style, "full-iso"))
+            o.time_style = "";
+        else if (!strcmp (style, "long-iso"))
+            o.time_style = "%Y-%m-%d %H:%M";
+        else if (!strcmp (style, "iso"))
+            o.time_style = "%Y-%m-%d";
+        else {
+            char *q = bos_quote (style);
+            builtin_error ("invalid argument %s for 'time style'", q ? q : style);
+            free (q);
+            fprintf (stderr, "Valid arguments are:\n  - 'full-iso'\n  - 'long-iso'\n  - 'iso'\n");
+            rc = EXECUTION_FAILURE;
+            bos_shim_try_help ("du");
+            goto out;
+        }
+    }
+
     int err = 0;
     uint64_t grand_total = 0;
+    struct timespec newest = { 0, 0 };
     for (int i = 0; i < paths.n; i++) {
         struct stat st;
         if (files0 && !*paths.v[i]) {
@@ -855,10 +1038,10 @@ du_builtin (WORD_LIST *list)
             err = 1;
             continue;
         }
-        grand_total += bdu_walk (paths.v[i], 0, st.st_dev, &o, &err);
+        grand_total += bdu_walk (paths.v[i], 0, st.st_dev, &o, &err, &newest);
     }
     if (o.cflag)
-        bdu_print (grand_total, "total", &o);
+        bdu_print (grand_total, "total", &o, &newest);
     if (ferror (stdout))
         err = 1;
     /* Free seen set. */
