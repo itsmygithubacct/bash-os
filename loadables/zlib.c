@@ -309,7 +309,8 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
       else
         ret = lzma_alone_decoder (&s, bz_xz_memlimit);
     }
-  else if (encode && (bz_xz_filters || bz_xz_block || bz_xz_nblist))
+  else if ((encode && (bz_xz_filters || bz_xz_block || bz_xz_nblist)) ||
+           (bz_xz_raw && bz_xz_filters))
     {
       /* A filter chain and/or a block size (xz --filters, --block-size):
          the stream encoder that splits blocks and records the chain. */
@@ -339,7 +340,7 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
           chain[1] = (lzma_filter) { .id = LZMA_VLI_UNKNOWN, .options = NULL };
         }
       if (bz_xz_raw)
-        ret = lzma_raw_encoder (&s, chain);
+        ret = encode ? lzma_raw_encoder (&s, chain) : lzma_raw_decoder (&s, chain);
       else
         {
           /* The block size bounds the encoder's buffers. With only a
