@@ -58,7 +58,7 @@
 #include <time.h>
 
 #include "loadables.h"
-#include "gnu-quote.h"
+#include "gnu-longopt.h"
 
 typedef struct { char *text; size_t len; char kind; int nonl; } bp_line;
 
@@ -82,7 +82,7 @@ typedef struct {
 
 typedef struct {
     int strip, reverse, forward, force, batch, silent, remove_empty, backup;
-    int backup_mismatch, dry_run, maxfuzz, ed, loose;
+    int backup_mismatch, dry_run, maxfuzz, ed, loose, backup_kind;
     const char *output, *reject, *suffix, *origfile;
     const char *text;              /* the whole patch */
     size_t text_len;
@@ -1000,20 +1000,28 @@ static int
 bp_backup (const bp_opts *o, const char *name)
 {
     const char *suffix = o->suffix ? o->suffix : ".orig";
-    size_t n = strlen (name) + strlen (suffix) + 1;
-    char *bak = malloc (n);
+    if (o->backup_kind == BOS_BACKUP_NONE) return 0;
+    char *bak = bos_backup_name (name, o->backup_kind, suffix);
     if (!bak) return -1;
-    snprintf (bak, n, "%s%s", name, suffix);
-    unlink (bak);
+    int numbered = o->backup_kind == BOS_BACKUP_NUMBERED ||
+        (o->backup_kind == BOS_BACKUP_EXISTING && strcmp (bak + strlen (name), bos_backup_suffix (suffix)));
+    if (!numbered) unlink (bak);
     if (!bp_exists (name)) {
         /* GNU backs up a file that was not there as an empty one. */
         if (bp_mkdirs (bak) < 0) { free (bak); return -1; }
-        int fd = open (bak, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        int fd = open (bak, O_WRONLY | O_CREAT | (numbered ? O_EXCL : O_TRUNC) | O_CLOEXEC, 0666);
         free (bak);
         return fd < 0 ? -1 : close (fd);
     }
     int rc = link (name, bak);
     if (rc < 0) {
+        /* Never replace a numbered backup another writer just created. */
+        if (numbered) {
+            if (errno == EEXIST) { free (bak); return -1; }
+            int reserved = open (bak, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+            if (reserved < 0) { free (bak); return -1; }
+            close (reserved);
+        }
         /* No hard links here: copy instead. */
         bp_fline *lines;
         size_t count;
@@ -1024,6 +1032,7 @@ bp_backup (const bp_opts *o, const char *name)
             for (size_t i = 0; i < count; i++) free (lines[i].text);
             free (lines);
         }
+        if (rc < 0 && numbered) { int e = errno; unlink (bak); errno = e; }
     }
     free (bak);
     return rc;
@@ -1673,6 +1682,7 @@ patch_builtin (WORD_LIST *list)
 {
     bp_opts o;
     memset (&o, 0, sizeof o);
+    o.backup_kind = BOS_BACKUP_EXISTING;
     o.strip = -1;
     o.backup_mismatch = 1;
     o.maxfuzz = 2;
@@ -1687,7 +1697,7 @@ patch_builtin (WORD_LIST *list)
             size_t nl = eq ? (size_t) (eq - w) : strlen (w);
             const char *val = eq ? eq + 1 : NULL;
             static const char *const with_arg[] = { "--strip", "--input", "--output", "--reject-file",
-                                                    "--directory", "--fuzz", "--suffix", NULL };
+                                                    "--directory", "--version-control", "--fuzz", "--suffix", NULL };
             int takes = 0;
             for (int i = 0; with_arg[i]; i++) if (strlen (with_arg[i]) == nl && !strncmp (w, with_arg[i], nl)) takes = 1;
             if (takes && !val) {
@@ -1701,6 +1711,10 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--output")) o.output = val;
             else if (BP_IS ("--reject-file")) o.reject = val;
             else if (BP_IS ("--directory")) dir = val;
+            else if (BP_IS ("--version-control")) {
+                o.backup_kind = bos_backup_kind ("patch", val);
+                if (o.backup_kind < 0) return 2;
+            }
             else if (BP_IS ("--suffix")) o.suffix = val;
             else if (BP_IS ("--fuzz")) { int r = bp_number (val, &o.maxfuzz); if (r < 0) return bp_number_error ("fuzz factor", val, r); }
             else if (BP_IS ("--reverse")) o.reverse = 1;
@@ -1725,7 +1739,7 @@ patch_builtin (WORD_LIST *list)
         if (!end_options && w[0] == '-' && w[1]) {
             for (int i = 1; w[i]; i++) {
                 char c = w[i];
-                if (strchr ("pioFrdz", c)) {
+                if (strchr ("pioFrdzV", c)) {
                     const char *val = w[i + 1] ? &w[i + 1] : NULL;
                     if (!val) {
                         if (!p->next) return bp_missing_arg (NULL, c);
@@ -1735,6 +1749,10 @@ patch_builtin (WORD_LIST *list)
                     if (c == 'p') { int r = bp_number (val, &o.strip); if (r < 0) return bp_number_error ("strip count", val, r); }
                     else if (c == 'F') { int r = bp_number (val, &o.maxfuzz); if (r < 0) return bp_number_error ("fuzz factor", val, r); }
                     else if (c == 'i') input = val;
+                    else if (c == 'V') {
+                        o.backup_kind = bos_backup_kind ("patch", val);
+                        if (o.backup_kind < 0) return 2;
+                    }
                     else if (c == 'o') o.output = val;
                     else if (c == 'r') o.reject = val;
                     else if (c == 'd') dir = val;
