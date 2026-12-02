@@ -174,9 +174,6 @@ bos_run_builtin (const char *program, char **argv, char **envp)
     _exit (status == EX_USAGE ? EX_BADUSAGE : status);
 }
 
-/* bos_run_builtin for a runner's command: only a builtin that stands in
-   for a program (bos_program_builtin); otherwise returns, and the caller
-   searches PATH. */
 /* Nonzero when a PATH search (ENVP's PATH, or the shell's without ENVP)
    finds an executable PROGRAM, as execvp's would: an unset PATH means
    /bin:/usr/bin and an empty element the current directory. */
@@ -213,13 +210,13 @@ bos_path_finds (const char *program, char **envp)
     }
 }
 
-/* A builtin stands in for a program only where the PATH search would find
-   that program, so `env -i PATH=. printf` fails with 127 as GNU env's does
-   (x6-101). */
+/* bos_run_builtin for a runner's command: only a builtin that stands in
+   for a program (bos_program_builtin); otherwise returns, and the caller
+   searches PATH. */
 static void
 bos_run_program (const char *program, char **argv, char **envp)
 {
-    if (bos_program_builtin (program) && bos_path_finds (program, envp))
+    if (bos_program_builtin (program))
         bos_run_builtin (program, argv, envp);
 }
 

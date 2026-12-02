@@ -1069,7 +1069,16 @@ env_builtin (WORD_LIST *list)
                 fprintf (stderr, "   arg[%d]= \xe2\x80\x98%s\xe2\x80\x99\n",
                          k, argv[k]);
         }
-        bos_run_program (program, argv, envp);
+        /* With PATH set or unset here, a builtin stands in for a program
+           only where that PATH finds it, so `env -i PATH=. printf` fails
+           with 127 as GNU env's does (x6-101). */
+        int path_changed = 0;
+        for (int j = 0; j < n_set; j++)
+            if (!strncmp (setv[j], "PATH=", 5)) path_changed = 1;
+        for (int j = 0; j < n_unset; j++)
+            if (!strcmp (unsetv[j], "PATH")) path_changed = 1;
+        if (!path_changed || bos_path_finds (program, envp))
+            bos_run_program (program, argv, envp);
         /* execvpe gets its search PATH through getenv. Bash's getenv reads
            its variable tables first, falling back to environ only without
            shell_variables. Detach those tables only in this exec-only child
