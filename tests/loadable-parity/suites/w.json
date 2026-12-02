@@ -109,7 +109,7 @@
       "id": "custom-help-version",
       "kind": "contract",
       "purpose": "Help succeeds on stdout without consulting session data. The help/version identity is a bash-os contract, not GNU byte equality.",
-      "script": "w --help > help.txt\nh=$(<help.txt)\n[[ $h == *'Usage: w [-h|-H|--no-header] [--file FILE] [USER]'* && $h == *'--file FILE'* ]] || exit 90\nprintf 'help on stdout\\n'\nw --version",
+      "script": "w --help > help.txt\nh=$(<help.txt)\n[[ $h == *'Usage: w [-h|-H|--no-header] [-s] [-f] [--file FILE] [USER]'* && $h == *'--file FILE'* ]] || exit 90\nprintf 'help on stdout\\n'\nw --version",
       "stdout": "help on stdout\nw 1.0 (bash-loadable)\n",
       "expected_status": 0,
       "stderr": "empty"

@@ -27,7 +27,7 @@
       "purpose": "The static and packaged builtin expose the complete documented option synopsis.",
       "script": "help -s watch",
       "expected_status": 0,
-      "stdout": "watch: watch [-n SEC] [-x] [-b] [-e] [-g] [-d] [-t|--no-title] [-p|--precise] [-C FILE] CMD [ARGS...]\n",
+      "stdout": "watch: watch [-n SEC] [-x] [-b] [-e] [-g] [-q N] [-d] [-t|--no-title] [-p|--precise] [-C FILE] CMD [ARGS...]\n",
       "stderr": "empty"
     },
     {
