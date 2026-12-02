@@ -25,6 +25,8 @@
 #include <sys/mman.h>
 
 #include "loadables.h"
+#include "output-columns.h"
+#include "shim-prog-name.h"
 
 struct fincore_row {
     const char *path;
@@ -100,16 +102,34 @@ fincore_builtin (WORD_LIST *list)
       }
     int headings = 1, bytes = 0;
 
+    static const char *const names[] = { "RES", "PAGES", "SIZE", "FILE" };
+    struct bos_columns cols = { 4, { 0, 1, 2, 3 } };
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help")) { extern char *fincore_doc[]; for (char **lp = fincore_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS; }
         if (!strcmp (w, "--noheadings")) headings = 0;
         else if (!strcmp (w, "--bytes")) bytes = 1;
+        else if (!strcmp (w, "--output") || !strncmp (w, "--output=", 9)) {
+            const char *arg = w + 8;
+            if (*arg) arg++;
+            else if ((list = list->next)) arg = list->word->word;
+            else { bos_shim_missing_arg (w, 0, "fincore"); return EXECUTION_FAILURE; }
+            if (bos_select_columns (&cols, arg, names, 4) < 0) return EXECUTION_FAILURE;
+        }
         else if (w[1] != '-') {
             for (const char *c = w + 1; *c; c++) {
                 if (*c == 'n') headings = 0;
                 else if (*c == 'b') bytes = 1;
+                else if (*c == 'o') {
+                    const char *arg = c + 1;
+                    if (!*arg) {
+                        if (!(list = list->next)) { bos_shim_missing_arg ("-o", 'o', "fincore"); return EXECUTION_FAILURE; }
+                        arg = list->word->word;
+                    }
+                    if (bos_select_columns (&cols, arg, names, 4) < 0) return EXECUTION_FAILURE;
+                    break;
+                }
                 else { builtin_error ("unknown option: -%c", *c); return EXECUTION_FAILURE; }
             }
         } else { builtin_error ("unknown option: %s", w); return EXECUTION_FAILURE; }
@@ -144,11 +164,24 @@ fincore_builtin (WORD_LIST *list)
     else if (res_width < 5) res_width = 5;
     if (headings && size_width < 4) size_width = 4;
     else if (size_width < 5) size_width = 5;
-    if (count && headings)
-        printf ("%*s %*s %*s FILE\n", (int)res_width, "RES", (int)pages_width, "PAGES", (int)size_width, "SIZE");
+    int widths[] = { (int)res_width, (int)pages_width, (int)size_width, headings ? 4 : 0 };
     for (size_t i = 0; i < count; i++)
-        printf ("%*s %*s %*s %s\n", (int)res_width, rows[i].res,
-                (int)pages_width, rows[i].pages, (int)size_width, rows[i].size, rows[i].path);
+        if (strlen (rows[i].path) > (size_t)widths[3]) widths[3] = (int)strlen (rows[i].path);
+    for (size_t i = 0; count && i < count + headings; i++) {
+        const char *const *values = names;
+        const char *fields[4];
+        if (i >= (size_t)headings) {
+            struct fincore_row *row = &rows[i - headings];
+            fields[0] = row->res; fields[1] = row->pages;
+            fields[2] = row->size; fields[3] = row->path;
+            values = fields;
+        }
+        for (int j = 0; j < cols.count; j++) {
+            int c = cols.index[j], width = widths[c];
+            if (c == 3) width = j + 1 == cols.count ? 0 : -width;
+            printf ("%*s%c", width, values[c], j + 1 == cols.count ? '\n' : ' ');
+        }
+    }
     free (rows);
     return ferror (stdout) ? EXECUTION_FAILURE : rc;
 }
