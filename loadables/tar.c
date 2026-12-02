@@ -16,6 +16,7 @@
 #include <pwd.h>
 #include <grp.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include "loadables.h"
 #include "pax-stream.h"
 #include "gzip-stream.h"
@@ -581,6 +582,83 @@ static ssize_t tar_count_write(void *cookie, const char *buf, size_t n)
     return w == n ? (ssize_t) n : w ? (ssize_t) w : -1;
 }
 
+/* Scan with the same reader as -t, then copy complete member records. */
+static int tar_copy_prefix(FILE *in, FILE *out, off_t bytes)
+{
+    char buf[32768];
+    if (fseeko(in, 0, SEEK_SET)) return -1;
+    while (bytes > 0) {
+        size_t n = bytes > (off_t)sizeof buf ? sizeof buf : (size_t)bytes;
+        if (fread(buf, 1, n, in) != n || fwrite(buf, 1, n, out) != n) return -1;
+        bytes -= n;
+    }
+    return 0;
+}
+
+static int tar_concat(FILE *dst, const struct tar_arg *args, size_t used, size_t record)
+{
+    off_t end = 0;
+    struct stat st, src;
+    struct bashos_pax_read_options scan = { .tar_mode = 1, .end_offset = &end };
+    if (fstat(fileno(dst), &st) || !S_ISREG(st.st_mode)) {
+        builtin_error("concatenation requires a regular destination archive"); return 2;
+    }
+    if (flock(fileno(dst), LOCK_EX) || fstat(fileno(dst), &st)) {
+        builtin_error("cannot lock archive: %s", strerror(errno)); return 2;
+    }
+    if (st.st_size && bashos_pax_read(dst, &scan)) return 2;
+    off_t start = end;
+    FILE *added = tmpfile();
+    if (!added) { builtin_error("temporary archive: %s", strerror(errno)); return 2; }
+    int rc = 2;
+    for (size_t i = 0; i < used; i++) {
+        const char *name = args[i].text;
+        if (args[i].directory) {
+            if (chdir(name)) { builtin_error("%s: %s", name, strerror(errno)); goto done; }
+            continue;
+        }
+        FILE *in = fopen(name, "rb");
+        if (!in) { builtin_error("%s: %s", name, strerror(errno)); goto done; }
+        if (fstat(fileno(in), &src) || !S_ISREG(src.st_mode) ||
+            (st.st_dev == src.st_dev && st.st_ino == src.st_ino)) {
+            builtin_error("%s: expected a separate regular archive", name); fclose(in); goto done;
+        }
+        int bad = bashos_pax_read(in, &scan) || tar_copy_prefix(in, added, end);
+        fclose(in);
+        if (bad) { builtin_error("%s: cannot concatenate archive", name); goto done; }
+    }
+    /* Install the end markers on the staged data before changing the archive. */
+    char zero[1024] = {0};
+    if (fwrite(zero, 1, sizeof zero, added) != sizeof zero) goto io_error;
+    off_t bytes = ftello(added);
+    if (bytes < 0) goto io_error;
+    size_t pad = (record - (start % record + bytes % record) % record) % record;
+    while (pad) {
+        size_t n = pad > sizeof zero ? sizeof zero : pad;
+        if (fwrite(zero, 1, n, added) != n) goto io_error;
+        pad -= n;
+    }
+    bytes = ftello(added);
+    if (bytes < 0 || fflush(added) || fseeko(dst, start, SEEK_SET)) goto io_error;
+    if (tar_copy_prefix(added, dst, bytes) || fflush(dst)) {
+        /* Only the original end marker and padding were touched. Restore the
+           logical end even if a write ran out of disk space. */
+        clearerr(dst);
+        if (!fseeko(dst, start, SEEK_SET) && start < st.st_size)
+            fwrite(zero, 1, 512, dst);
+        fflush(dst);
+        ftruncate(fileno(dst), st.st_size);
+        goto io_error;
+    }
+    rc = 0;
+    goto done;
+io_error:
+    builtin_error("archive I/O error: %s", strerror(errno));
+done:
+    fclose(added);
+    return rc;
+}
+
 int tar_builtin(WORD_LIST *list)
 {
     size_t count = 0;
@@ -619,6 +697,7 @@ int tar_builtin(WORD_LIST *list)
         }
         if (!end_options && !strcmp(w, "--version")) { puts("tar (bash-os) 0.1.1"); goto done; }
         if (!end_options && !strcmp(w, "--create")) opts = "c";
+        else if (!end_options && (!strcmp(w, "--catenate") || !strcmp(w, "--concatenate"))) opts = "A";
         else if (!end_options && !strcmp(w, "--extract")) opts = "x";
         else if (!end_options && !strcmp(w, "--get")) opts = "x";
         else if (!end_options && !strcmp(w, "--list")) opts = "t";
@@ -746,7 +825,7 @@ int tar_builtin(WORD_LIST *list)
             /* A known option given an argument it does not take. */
             const char *eq = strchr(w, '=');
             static const char *const plain[] = {
-                "--create", "--extract", "--get", "--list", "--diff", "--compare", "--dereference", "--hard-dereference",
+                "--create", "--catenate", "--concatenate", "--extract", "--get", "--list", "--diff", "--compare", "--dereference", "--hard-dereference",
                 "--posix", "--old-archive", "--portability", "--incremental", "--gzip", "--gunzip",
                 "--verbose", "--to-stdout", "--same-permissions", "--preserve-permissions",
                 "--no-same-permissions", "--same-owner", "--no-same-owner", "--numeric-owner",
@@ -763,7 +842,7 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && old_style) opts = w;
         if (opts) {
             for (; *opts; opts++) {
-                if (*opts == 'c' || *opts == 't' || *opts == 'x' || *opts == 'd') {
+                if (strchr("Actxd", *opts)) {
                     if (mode && mode != *opts) goto conflict;
                     mode = *opts;
                 } else if (*opts == 'z') zip = 1;
@@ -846,14 +925,20 @@ int tar_builtin(WORD_LIST *list)
     saved = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (saved < 0) { builtin_error("save working directory: %s", strerror(errno)); rc = 2; goto done; }
     /* Open the archive before -C affects member paths. */
+    if (mode == 'A' && (zip || !strcmp(archive, "-"))) goto invalid;
     if (!strcmp(archive, "-")) {
         int fd = dup(mode == 'c' ? 1 : 0);
         stream = fd < 0 ? NULL : fdopen(fd, mode == 'c' ? "wb" : "rb");
         if (!stream && fd >= 0) close(fd);
-    } else stream = fopen(archive, mode == 'c' ? "wb" : mode == 'D' ? "r+b" : "rb");
+    } else stream = fopen(archive, mode == 'c' ? "wb" : (mode == 'D' || mode == 'A') ? "r+b" : "rb");
+    if (!stream && mode == 'A' && errno == ENOENT) stream = fopen(archive, "w+bx");
     if (!stream) {
         builtin_error("%s: Cannot open: %s", archive, strerror(errno));
         builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
+    }
+    if (mode == 'A') {
+        rc = tar_concat(stream, args, used, record);
+        goto done;
     }
     FILE *payload = stream;
     if (zip) {

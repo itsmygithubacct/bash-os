@@ -44,6 +44,7 @@ struct bashos_pax_read_options {
        a symlink points to. */
     int compare, dereference;
     int *differences;
+    off_t *end_offset; /* tar -A: scan without listing, return the end of member data */
     /* incremental (tar -G, or -g on list/extract): a directory member's
        dumpdir (GNU 'D' members, GNU.dumpdir records) is printed by a
        listing with verbose > 1; extraction applies its renames (R/T/X)

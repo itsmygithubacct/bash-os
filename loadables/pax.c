@@ -1233,6 +1233,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             rc = EXECUTION_FAILURE; break;
         }
         if(got == 0){
+            if(options->end_offset) *options->end_offset = ftello(f);
             /* GNU tar accepts an archive that ends without its zero blocks. */
             if(!zero_seen && !options->tar_mode){ builtin_error("archive truncated: no end-of-archive marker"); rc = EXECUTION_FAILURE; }
             break;
@@ -1242,7 +1243,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             else builtin_error("archive truncated: short header read (%zu of 512)", got);
             rc = EXECUTION_FAILURE; break;
         }
-        if(zero_block(h)){ zero_seen = 1; break; }
+        if(zero_block(h)){
+            if(options->end_offset) *options->end_offset = ftello(f) - 512;
+            zero_seen = 1; break;
+        }
         int v7 = memcmp(h+257,"ustar",5) && hdr_v7(h);
         if(!v7 && (memcmp(h+257,"ustar",5) || !hdr_checksum_ok(h)) && options->tar_mode && !headers){
             /* GNU tar's words for input that is not an archive at all. */
@@ -1350,7 +1354,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(tl){ free(eff.linkpath); eff.linkpath = tl; ln = unstripped_link = tl; }
         }
 
-        int selected = options->count == 0;
+        int selected = !options->end_offset && options->count == 0;
         for(size_t i = 0; i < options->count; i++){
             const char *wanted = options->members[i]; size_t len = strlen(wanted);
             while(len && wanted[len-1] == '/') len--;
