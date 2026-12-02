@@ -299,7 +299,7 @@ free_builtin (WORD_LIST *list)
     struct timespec seconds = { 1, 0 };
     while (list && list->word->word[0] == '-') {
         const char *w = list->word->word;
-        if (!strcmp (w, "--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
+        if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
         else if (!strcmp (w, "--version")) {
             puts ("free (bash-os) 1.0");
             return EXECUTION_SUCCESS;

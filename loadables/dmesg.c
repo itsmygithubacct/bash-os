@@ -550,7 +550,7 @@ dmesg_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         else if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
-            builtin_usage ();
+            builtin_help ();
             return EXECUTION_SUCCESS;
         }
         else {

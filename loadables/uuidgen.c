@@ -680,8 +680,7 @@ uuidgen_builtin (WORD_LIST *list)
         }
       else if (!strcmp (w, "-h") || !strcmp (w, "--help"))
         {
-          for (int i = 0; uuidgen_doc[i]; i++)
-            printf ("%s\n", uuidgen_doc[i]);
+          builtin_help ();
           return EXECUTION_SUCCESS;
         }
       else if (!strcmp (w, "--version") || !strcmp (w, "-V"))
