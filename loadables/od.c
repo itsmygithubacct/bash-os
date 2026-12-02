@@ -14,8 +14,9 @@
  *   -w[N], --width[=N]            bytes per line (16; bare -w => 32)
  *   --endian=big|little           byte order of multi-byte elements
  *   --traditional                 accept OFFSET and LABEL operands
- *   -s [N]                        bash-os strings: runs of >= N printable
- *                                 chars (not GNU's -s, which is -t d2)
+ *   -s [N]                        as bashod, bash-os strings: runs of >= N
+ *                                 printable chars; as od (the /bin shim),
+ *                                 GNU's -s, which is -t d2
  *
  * Long options take GNU's unambiguous-prefix abbreviations. Reads stdin
  * when no FILE is given. Multiple display modes stack under one address,
@@ -40,6 +41,7 @@
 #include "loadables.h"
 #include "longopt-normalize.h"
 #include "bos-gnu-help.h"
+#include "shim-prog-name.h"
 
 #define OD_DEFAULT_WIDTH 16   /* default bytes per output line */
 #define OD_MAX_SPECS     16   /* max stacked -t / legacy selectors */
@@ -991,7 +993,13 @@ od_builtin (WORD_LIST *list)
                 case 'O': od_add_spec (&o, 'i', 'o', 4); continue;
                 case 'v': o.no_dedup = 1; modern = 1;    continue;
                 case 's':
-                    /* bash-os strings mode: -s, -sN or -s N (not GNU's -s). */
+                    /* Run as od (the /bin shim), -s is GNU's -t d2 (x1-109).
+                       Run as bashod it is the bash-os strings mode: -s,
+                       -sN or -s N. */
+                    if (!strcmp (bos_shim_prog_name (this_command_name ? this_command_name : "bashod"), "od")) {
+                        od_add_spec (&o, 'i', 'd', 2);
+                        continue;
+                    }
                     o.strings_min = 3;
                     if (isdigit ((unsigned char) c[1])) {
                         o.strings_min = atoi (c + 1);
@@ -1181,8 +1189,8 @@ char *od_doc[] = {
     "    -f (fF), -i (dI), -l (dL), -o (o2), -x and -h (x2), and GNU's",
     "    -B (o2), -D (u4), -e and -F (fD), -H and -X (x4), -I and -L (dL),",
     "    -O (o4).",
-    "    -s [N]     bash-os strings mode: print printable-byte runs of",
-    "               length >= N (default 3); GNU's -s (= -t d2) is not provided",
+    "    -s [N]     as bashod, bash-os strings mode: print printable-byte",
+    "               runs of length >= N (default 3); as od, GNU's -s (-t d2)",
     "",
     "BYTES is decimal, 0x hex or 0-prefixed octal, with an optional suffix",
     "b (512), K/k, M/m, G, T, P, E, Z, Y, R, Q (powers of 1024), KB, MB, ...",
