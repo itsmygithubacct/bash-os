@@ -288,6 +288,74 @@ bd_emit (unsigned int pri, unsigned long long us, const char *text,
     free (copy);
 }
 
+static int
+bd_selected (unsigned int pri, unsigned long long us, int kernel_only,
+             int facility_mask, int level_mask, int have_since,
+             unsigned long long since_us, int have_until, unsigned long long until_us)
+{
+    if (kernel_only && BD_FACILITY (pri) != 0) return 0;
+    if (facility_mask && (BD_FACILITY (pri) >= BD_FACILITY_COUNT ||
+                          !((facility_mask >> BD_FACILITY (pri)) & 1))) return 0;
+    if (level_mask && !((level_mask >> BD_LEVEL (pri)) & 1)) return 0;
+    if (have_since && us < since_us) return 0;
+    if (have_until && us > until_us) return 0;
+
+    return 1;
+}
+
+/* -F reads the textual syslog format, not /dev/kmsg's comma-separated records. */
+static int
+bd_read_syslog (const char *path, int kernel_only, int facility_mask, int level_mask,
+                int raw, int no_ts, int human_ts, int decode, int have_since,
+                unsigned long long since_us, int have_until, unsigned long long until_us)
+{
+    FILE *fp = fopen (path, "r");
+    if (!fp) { builtin_error ("cannot open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n;
+    time_t boot = bd_boot_epoch ();
+    unsigned int pri = 0;
+    unsigned long long us = 0;
+    int first = 1;
+    while ((n = getline (&line, &cap, fp)) >= 0) {
+        char *text = line, *end;
+        int continuation = !first;
+        first = 0;
+        if (*text == '<' && isdigit ((unsigned char)text[1])) {
+            unsigned long v = strtoul (text + 1, &end, 10);
+            if (*end == '>' && v <= 191) {
+                pri = (unsigned int)v; text = end + 1;
+                continuation = 0; us = 0;
+            }
+        }
+        if (*text == '[' && (end = strchr (text + 1, ']'))) {
+            *end = 0;
+            unsigned long long stamp;
+            if (bd_parse_seconds_us (text + 1, &stamp) == 0) {
+                us = stamp; text = end + 1;
+                if (*text == ' ') text++;
+                continuation = 0;
+            }
+            *end = ']';
+        }
+        if (!bd_selected (pri, us, kernel_only, facility_mask, level_mask,
+                          have_since, since_us, have_until, until_us)) continue;
+        if (raw) {
+            fwrite (line, 1, (size_t)n, stdout);
+            if (!n || line[n - 1] != '\n') putchar ('\n');
+        } else if (continuation) {
+            printf ("%*s", (no_ts ? 0 : human_ts ? 27 : 15) + (decode ? 15 : 0), "");
+            fputs (text, stdout);
+            if (!n || line[n - 1] != '\n') putchar ('\n');
+        } else bd_emit (pri, us, text, 0, no_ts, human_ts, boot, decode);
+    }
+    int failed = ferror (fp) || ferror (stdout);
+    free (line);
+    fclose (fp);
+    return failed ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
+
 /* Read /dev/kmsg records until EAGAIN (no more records) or EOF on a
    fixture file. Decoded records that pass the filters are emitted. */
 static int
@@ -304,12 +372,8 @@ bd_process_record (const char *record, int kernel_only, int facility_mask,
     if (bd_parse_record (record, &pri, &seq, &us, &text) != 0) return 0;
     (void) seq;
 
-    if (kernel_only && BD_FACILITY (pri) != 0) return 0;
-    if (facility_mask && (BD_FACILITY (pri) >= BD_FACILITY_COUNT ||
-                          !((facility_mask >> BD_FACILITY (pri)) & 1))) return 0;
-    if (level_mask && !((level_mask >> BD_LEVEL (pri)) & 1)) return 0;
-    if (have_since && us < since_us) return 0;
-    if (have_until && us > until_us) return 0;
+    if (!bd_selected (pri, us, kernel_only, facility_mask, level_mask,
+                      have_since, since_us, have_until, until_us)) return 0;
 
     bd_emit (pri, us, text, raw, no_ts, human_ts, boot_epoch, decode);
     return 1;
@@ -455,6 +519,7 @@ dmesg_builtin (WORD_LIST *list)
     int no_ts       = 0;
     int human_ts    = 0;
     int do_clear    = 0;
+    const char *saved = NULL;
     int set_console = -1;      /* -n LEVEL */
     int have_since = 0;
     int have_until = 0;
@@ -507,6 +572,12 @@ dmesg_builtin (WORD_LIST *list)
             }
             have_until = 1;
         }
+        else if (!strcmp (w, "-F") || !strcmp (w, "--file")) {
+            if (!(list = list->next)) { bos_shim_missing_arg (w, 'F', "dmesg"); return EXECUTION_FAILURE; }
+            saved = list->word->word;
+        }
+        else if (!strncmp (w, "--file=", 7)) saved = w + 7;
+        else if (!strncmp (w, "-F", 2) && w[2]) saved = w + 2;
         else if (!strcmp (w, "-f")) {
             list = list->next;
             if (!list) { bos_shim_missing_arg ("-f", 'f', "dmesg"); return EXECUTION_FAILURE; }
@@ -571,6 +642,16 @@ dmesg_builtin (WORD_LIST *list)
         builtin_error ("mutually exclusive arguments: --raw %s",
                        no_ts ? "--notime" : human_ts ? "--ctime" : "--decode");
         return EXECUTION_FAILURE;
+    }
+
+    if (saved) {
+        if (do_clear || set_console >= 0 || follow) {
+            builtin_error ("--file cannot be combined with a live kernel operation");
+            return EXECUTION_FAILURE;
+        }
+        return bd_read_syslog (saved, kernel_only, facility_mask, level_mask,
+                               raw, no_ts, human_ts, decode, have_since, since_us,
+                               have_until, until_us);
     }
 
     /* -n LEVEL: set console log level. SYSLOG_ACTION_CONSOLE_LEVEL
