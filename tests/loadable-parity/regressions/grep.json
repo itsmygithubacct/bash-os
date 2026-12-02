@@ -167,7 +167,7 @@
       ],
       "expected_status": 0,
       "stderr": "empty",
-      "script": "mkdir tree; printf 'one\\ntwo\\n' > tree/keep; cp tree/keep tree/drop; mkfifo fifo\nprintf 'two\\n' > pats; printf 'drop\\n' > globs\ngrep --file pats --before-context 1 tree/keep\ngrep -d recurse -h --exclude-from globs two tree\ngrep --exclude='*' --include keep --max-count=-1 two tree/keep\ngrep --directories skip two tree || echo rc=$?\ngrep -D skip -U -m 1000000000 two fifo tree/keep\ngrep -EF two tree/keep 2>err || echo rc=$?\ntest -s err && echo conflict\nrm err"
+      "script": "mkdir tree; printf 'one\\ntwo\\n' > tree/keep; cp tree/keep tree/drop; mkfifo fifo\nprintf 'two\\n' > pats; printf 'drop \\t\\r\\n' > globs\ngrep --file pats --before-context 1 tree/keep\ngrep -d recurse -h --exclude-from globs two tree\ngrep --exclude='*' --include keep --max-count=-1 two tree/keep\ngrep --directories skip two tree || echo rc=$?\ngrep -D skip -U -m 1000000000 two fifo tree/keep\ngrep -EF two tree/keep 2>err || echo rc=$?\ntest -s err && echo conflict\nrm err"
     },
     {
       "id": "text-dot-over-nul",

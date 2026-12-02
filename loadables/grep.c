@@ -2162,7 +2162,8 @@ bg_exclude_file (bg_opts *o, const char *name)
     ssize_t n;
     int rc = 0;
     while ((n = getline (&line, &cap, in)) >= 0) {
-        if (n && line[n - 1] == '\n') line[--n] = 0;
+        while (n && isspace ((unsigned char) line[n - 1])) n--;
+        line[n] = 0;
         if (bg_file_rule (o, line, 0) < 0) { rc = -1; break; }
     }
     if (ferror (in)) rc = -1;
