@@ -330,29 +330,58 @@ write_error:
     return EXECUTION_FAILURE;
 }
 
-static int bm_squeeze;   /* -s: one blank line for a run of them, on a terminal */
+/* -s squeezes blank-line runs, +NUM starts at line NUM and +/PATTERN at
+   the first line matching PATTERN. Like util-linux more these affect the
+   terminal display only; other output is a plain copy. */
+static int bm_squeeze;
+static long bm_start_line;
+static const char *bm_start_pat;
 
 static int
 bm_pager (FILE *f, int rows, int hint)
 {
     if (!isatty (STDOUT_FILENO)) return bm_copy_stream (f);
-    int blank_before = 0;
 
     bm_session s = { .tty = -1 };
     begin_unwind_frame ("more session");
     add_unwind_protect (bm_cleanup, &s);
     int interactive = bm_open_terminal (&s);
-    int shown = 0, single_line = 0;
+    int shown = 0, single_line = 0, prev_blank = 0;
     int rc = EXECUTION_SUCCESS;
     ssize_t n;
+    if (bm_start_pat) {
+        regex_t re;
+        if (regcomp (&re, bm_start_pat, REG_NEWLINE | REG_NOSUB) == 0) {
+            long pos;
+            for (;;) {
+                pos = ftell (f);
+                if ((n = bm_read_line (&s, f)) == -1) break;
+                if (regexec (&re, s.line, 0, NULL, 0) == 0) {
+                    if (pos >= 0 && fseek (f, pos, SEEK_SET) == 0) break;
+                    if (fwrite (s.line, 1, (size_t) n, stdout) != (size_t) n) { regfree (&re); goto write_error; }
+                    shown = 1;
+                    break;
+                }
+            }
+            regfree (&re);
+            if (n == -1) {
+                fputs ("Pattern not found\r\n", stderr);
+                goto input_done;
+            }
+        }
+    } else
+        for (long skip = 1; skip < bm_start_line; skip++)
+            if (bm_read_line (&s, f) == -1) break;
     while ((n = bm_read_line (&s, f)) != -1) {
+        if (bm_squeeze) {
+            int blank = n == 1 && s.line[0] == '\n';
+            if (blank && prev_blank) continue;
+            prev_blank = blank;
+        }
         if (bm_resize_seen && interactive) {
             rows = bm_screen_rows ();
             bm_resize_seen = 0;
         }
-        int blank = n == 1 && s.line[0] == '\n';
-        if (bm_squeeze && blank && blank_before) continue;
-        blank_before = blank;
         if (fwrite (s.line, 1, (size_t) n, stdout) != (size_t) n || ferror (stdout))
             goto write_error;
         if (!interactive) continue; /* Complete lines stay visible on pipes. */
@@ -493,11 +522,27 @@ more_builtin (WORD_LIST *list)
 {
     int hint = 0;
     int rows = bm_screen_rows ();
-    bm_squeeze = 0;
 
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
+    bm_squeeze = 0; bm_start_line = 0; bm_start_pat = NULL;
+    while (list && (list->word->word[0] == '-' || list->word->word[0] == '+')
+           && list->word->word[1]) {
         const char *w = list->word->word;
+        if (w[0] == '+') {
+            if (w[1] == '/') bm_start_pat = w + 2;
+            else {
+                char *end;
+                long v = strtol (w + 1, &end, 10);
+                if (*end || v < 0) {
+                    builtin_error ("failed to parse number: '%s'", w + 1);
+                    return EXECUTION_FAILURE;
+                }
+                bm_start_line = v;
+            }
+            list = list->next;
+            continue;
+        }
         if (!strcmp (w, "--")) { list = list->next; break; }
+        if (!strcmp (w, "-s") || !strcmp (w, "--squeeze")) { bm_squeeze = 1; list = list->next; continue; }
         if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
             for (char **p = more_doc; p && *p; p++)
                 puts (*p);
@@ -508,8 +553,6 @@ more_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "-d")) { hint = 1; list = list->next; continue; }
-        /* Like util-linux, output that is not a terminal is copied as is. */
-        if (!strcmp (w, "-s") || !strcmp (w, "--squeeze")) { bm_squeeze = 1; list = list->next; continue; }
         if (!strcmp (w, "-n")) {
             if (!list->next) { builtin_error ("-n needs LINES"); return EXECUTION_FAILURE; }
             list = list->next;
@@ -585,10 +628,12 @@ more_builtin (WORD_LIST *list)
 char *more_doc[] = {
     "Page through input (POSIX more).",
     "",
-    "    more [-ds] [-n LINES] [FILE...]",
+    "    more [-ds] [-n LINES] [+NUM | +/PATTERN] [FILE...]",
     "",
     "    -d         show help hint on the --More-- prompt",
-    "    -s, --squeeze  show a run of blank lines as one (on a terminal)",
+    "    -s, --squeeze  show a run of blank lines as one",
+    "    +NUM       start the display at line NUM",
+    "    +/PATTERN  start the display at the first line matching PATTERN",
     "    -n LINES   override screen-page size (default: TIOCGWINSZ row",
     "               count, fallback 24)",
     "    -h/--help  show this help",
@@ -614,6 +659,6 @@ struct builtin more_struct = {
     more_builtin,
     BUILTIN_ENABLED,
     more_doc,
-    "more [-ds] [-n LINES] [FILE...]",
+    "more [-ds] [-n LINES] [+NUM | +/PATTERN] [FILE...]",
     0
 };
