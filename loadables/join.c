@@ -46,7 +46,7 @@
 typedef struct {
     int   field1;       /* 1-based; 0 = an index beyond INT_MAX (missing) */
     int   field2;
-    int   sep;          /* 0 = whitespace; else byte */
+    int   sep;          /* 0 = whitespace; BJ_SEP_LINE; BJ_SEP_NUL; else byte */
     int   show_unmatched_1;
     int   show_unmatched_2;
     int   only_unmatched;
@@ -126,6 +126,10 @@ bj_add_field (bj_record *r, size_t start, size_t end)
     return 0;
 }
 
+/* -t '': the whole line is one field; -t '\0': a NUL byte (x1-114/115). */
+#define BJ_SEP_LINE (-1)
+#define BJ_SEP_NUL 256
+
 /* Tokenize the getline buffer once, without copying or changing its bytes. */
 static int
 bj_split (bj_record *r, size_t len, int sep)
@@ -141,10 +145,13 @@ bj_split (bj_record *r, size_t len, int sep)
             while (pos < len && r->line[pos] != ' ' && r->line[pos] != '\t') pos++;
             if (bj_add_field (r, start, pos) < 0) return -1;
         }
+    } else if (sep == BJ_SEP_LINE) {
+        if (bj_add_field (r, 0, len) < 0) return -1;
     } else {
         size_t start = 0;
+        int byte = sep == BJ_SEP_NUL ? 0 : sep;
         for (; pos < len; pos++) {
-            if ((unsigned char) r->line[pos] != sep) continue;
+            if ((unsigned char) r->line[pos] != byte) continue;
             if (bj_add_field (r, start, pos) < 0) return -1;
             start = pos + 1;
         }
@@ -190,7 +197,7 @@ bj_emit_value (const bj_opts *o, bj_value v)
 static void
 bj_emit_outsep (int sep, FILE *out)
 {
-    fputc (sep == 0 ? ' ' : (char) sep, out);
+    fputc (sep == 0 || sep == BJ_SEP_LINE ? ' ' : sep == BJ_SEP_NUL ? '\0' : (char) sep, out);
 }
 
 /* Default join layout: KEY <sep> rest-of-FILE1 <sep> rest-of-FILE2. */
@@ -487,15 +494,15 @@ bj_join (WORD_LIST *list, bj_opts *o)
             case 't': {
                 arg = bj_optarg (&list, attached);
                 if (!arg) { bos_shim_missing_arg ("-", 't', "join"); return EXECUTION_FAILURE; }
-                if (arg[0] != '\0' && arg[1] != '\0') {
+                if (arg[0] == '\0')
+                    o->sep = BJ_SEP_LINE;
+                else if (!strcmp (arg, "\\0"))
+                    o->sep = BJ_SEP_NUL;
+                else if (arg[1] != '\0') {
                     bj_bad_value ("multi-character tab", arg);
                     return EXECUTION_FAILURE;
-                }
-                if (arg[0] == '\0') {
-                    builtin_error ("-t: SEP must be a single byte");
-                    return EXECUTION_FAILURE;
-                }
-                o->sep = (unsigned char) arg[0];
+                } else
+                    o->sep = (unsigned char) arg[0];
                 list = list->next;
                 continue;
             }
