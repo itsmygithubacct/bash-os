@@ -137,6 +137,55 @@ locale_keyword (const char *k, int show_cat, int show_key)
     { "LC_NUMERIC", "grouping", "-1", 1 },
     { NULL, NULL, NULL, 0 }
   };
+  /* LC_TIME of the C locale, as glibc's locale -k prints it. */
+  static const struct { const char *key, *val; int numeric; } tkw[] = {
+    { "abday", "Sun;Mon;Tue;Wed;Thu;Fri;Sat", 0 },
+    { "day", "Sunday;Monday;Tuesday;Wednesday;Thursday;Friday;Saturday", 0 },
+    { "abmon", "Jan;Feb;Mar;Apr;May;Jun;Jul;Aug;Sep;Oct;Nov;Dec", 0 },
+    { "mon", "January;February;March;April;May;June;July;August;September;October;November;December", 0 },
+    { "am_pm", "AM;PM", 0 },
+    { "d_t_fmt", "%a %b %e %H:%M:%S %Y", 0 },
+    { "d_fmt", "%m/%d/%y", 0 },
+    { "t_fmt", "%H:%M:%S", 0 },
+    { "t_fmt_ampm", "%I:%M:%S %p", 0 },
+    { "era", "", 2 },
+    { "era_year", "", 0 },
+    { "era_d_fmt", "", 0 },
+    { "alt_digits", "", 2 },
+    { "era_d_t_fmt", "", 0 },
+    { "era_t_fmt", "", 0 },
+    { "time-era-num-entries", "0", 1 },
+    { "time-era-entries", "", 0 },
+    { "week-ndays", "7", 1 },
+    { "week-1stday", "19971130", 1 },
+    { "week-1stweek", "4", 1 },
+    { "first_weekday", "1", 1 },
+    { "first_workday", "2", 1 },
+    { "cal_direction", "1", 1 },
+    { "timezone", "", 0 },
+    { "date_fmt", "%a %b %e %H:%M:%S %Z %Y", 0 },
+    { "time-codeset", NULL, 0 },
+    { "alt_mon", "January;February;March;April;May;June;July;August;September;October;November;December", 0 },
+    { "ab_alt_mon", "Jan;Feb;Mar;Apr;May;Jun;Jul;Aug;Sep;Oct;Nov;Dec", 0 },
+    { NULL, NULL, 0 }
+  };
+  int whole_time = !strcmp (k, "LC_TIME");
+  for (int i = 0; tkw[i].key; i++)
+    {
+      if (!whole_time && strcmp (k, tkw[i].key)) continue;
+      const char *val = tkw[i].val;
+      if (!val) val = locale_charmap ();
+      else if (!strcmp (tkw[i].key, "time-era-entries") && is_utf8_locale (effective_locale ("TIME")))
+        val = "S";   /* glibc's C.UTF-8 quirk */
+      if (show_cat && (!whole_time || i == 0)) puts ("LC_TIME");
+      if (show_key)
+        printf (tkw[i].numeric == 2 ? "%s=\n" : tkw[i].numeric ? "%s=%s\n" : "%s=\"%s\"\n",
+                tkw[i].key, val);
+      else
+        puts (val);
+      if (!whole_time) return 1;
+    }
+  if (whole_time) return 1;
   if (!strcmp (k, "charmap"))
     {
       if (show_cat) puts ("LC_CTYPE");
@@ -239,6 +288,28 @@ locale_posix (WORD_LIST *list)
           break;
         }
     }
+  /* glibc's locale reports categories it cannot load (setlocale ""). */
+  {
+    static const char *const warn_cats[] = { "CTYPE", "MESSAGES", NULL };
+    const char *any_bad = NULL;
+    for (int i = 0; posix_cats[i]; i++)
+      if (!recognized_locale (effective_locale (posix_cats[i])))
+        any_bad = posix_cats[i];
+    if (any_bad)
+      {
+        fflush (stdout);
+        for (int i = 0; warn_cats[i]; i++)
+          if (!recognized_locale (effective_locale (warn_cats[i])))
+            fprintf (stderr, "locale: Cannot set LC_%s to default locale: No such file or directory\n", warn_cats[i]);
+        if (all)
+          {
+            if (!recognized_locale (effective_locale ("COLLATE")))
+              fprintf (stderr, "locale: Cannot set LC_COLLATE to default locale: No such file or directory\n");
+          }
+        else
+          fprintf (stderr, "locale: Cannot set LC_ALL to default locale: No such file or directory\n");
+      }
+  }
   if (all)
     {
       puts ("C");
