@@ -1658,10 +1658,134 @@ bcol_character (const char *s, size_t len, wchar_t *wc, int *valid)
  * col verb.
  * =================================================================== */
 
+/* With -b the last glyph at a screen position wins. Keep offsets into the
+   input line so overwriting a character never splits its encoded bytes. */
+struct col_cell {
+  const char *bytes;
+  size_t len;
+  int width;
+  char escaped;
+};
+
+static int
+col_line (const char *line, size_t len, int overwrite, int spaces, int *last)
+{
+  struct col_cell *cells = NULL;
+  size_t cap = 0, cursor = 0, used = 0;
+  int newline = len && line[len - 1] == '\n';
+  for (size_t pos = 0; pos < len - newline; )
+    {
+      wchar_t wc;
+      int valid;
+      const char *bytes = line + pos;
+      size_t n = bcol_character (bytes, len - newline - pos, &wc, &valid);
+      pos += n;
+      if (valid && wc == 0x1b)
+        {
+          if (pos < len - newline)
+            pos += bcol_character (line + pos, len - newline - pos, &wc, &valid);
+          continue;
+        }
+      if (valid && wc >= 0x80 && wc <= 0x9f) continue;
+      if (valid && (wc == '\t' || wc == '\r' || wc == '\b'))
+        {
+          if (wc == '\t')
+            {
+              size_t gap = 8 - cursor % 8;
+              if (!overwrite && spaces) { for (size_t i = 0; i < gap; i++) putchar (' '); }
+              else if (!overwrite) putchar ('\t');
+              cursor += gap;
+            }
+          else
+            {
+              if (!overwrite) putchar ((int) wc);
+              cursor = wc == '\r' || !cursor ? 0 : cursor - 1;
+            }
+          if (!overwrite) *last = (int)wc;
+          continue;
+        }
+      int width = valid ? wcwidth (wc) : 4;
+      if (!overwrite)
+        {
+          if (valid) fwrite (bytes, 1, n, stdout);
+          else printf ("\\x%02x", (unsigned char)*bytes);
+          if (width > 0) cursor += width;
+          *last = (unsigned char)bytes[n - 1];
+          continue;
+        }
+      if (width == 0 && cursor && cursor <= used)
+        {
+          size_t lead = cursor - 1;
+          while (lead && cells[lead].width < 0) lead--;
+          if (cells[lead].bytes && cells[lead].bytes + cells[lead].len == bytes)
+            cells[lead].len += n;
+          continue;
+        }
+      if (width < 1) width = 1;
+      if (cursor + width > cap)
+        {
+          size_t needed = cursor + width;
+          size_t next = needed > cap * 2 ? needed : cap * 2;
+          struct col_cell *buf = reallocarray (cells, next, sizeof *cells);
+          if (!buf) { free (cells); return -1; }
+          memset (buf + cap, 0, (next - cap) * sizeof *buf);
+          cells = buf; cap = next;
+        }
+      /* Remove any previously drawn wide glyph touched by the new one. */
+      for (size_t i = cursor; i < cursor + width && i < used; i++)
+        {
+          size_t start = i;
+          while (start && cells[start].width < 0) start--;
+          if (cells[start].width > 1)
+            memset (cells + start, 0, cells[start].width * sizeof *cells);
+        }
+      if (!valid)
+        {
+          char escaped[5];
+          snprintf (escaped, sizeof escaped, "\\x%02x", (unsigned char)*bytes);
+          for (int i = 0; i < 4; i++)
+            cells[cursor++] = (struct col_cell){ .escaped = escaped[i], .width = 1 };
+        }
+      else
+        {
+          cells[cursor++] = (struct col_cell){ .bytes = bytes, .len = n, .width = width };
+          for (int i = 1; i < width; i++)
+            cells[cursor++] = (struct col_cell){ .width = -1 };
+        }
+      if (cursor > used) used = cursor;
+    }
+  for (size_t i = 0; i < used; )
+    {
+      struct col_cell *c = &cells[i];
+      if (!c->bytes && !c->escaped && !c->width)
+        {
+          size_t end = i + 1;
+          while (end < used && !cells[end].width) end++;
+          while (i < end)
+            {
+              size_t gap = 8 - i % 8;
+              if (!spaces && gap > 1 && gap <= end - i) { putchar ('\t'); i += gap; }
+              else { putchar (' '); i++; }
+            }
+          *last = ' ';
+        }
+      else
+        {
+          if (c->escaped) { putchar (c->escaped); *last = c->escaped; }
+          else if (c->bytes)
+            { fwrite (c->bytes, 1, c->len, stdout); *last = (unsigned char)c->bytes[c->len - 1]; }
+          i++;
+        }
+    }
+  free (cells);
+  if (newline) { putchar ('\n'); *last = '\n'; }
+  return 0;
+}
+
 int
 col_builtin (WORD_LIST *list)
 {
-  int bflag = 0;
+  int bflag = 0, spaces = 0;
   const char *files[BCOL_MAX_FILES];
   int n_files = 0;
 
@@ -1678,10 +1802,17 @@ col_builtin (WORD_LIST *list)
       if (strcmp (w, "--help") == 0 || strcmp (w, "-H") == 0)
         { builtin_help (); return EXECUTION_SUCCESS; }
       /* util-linux col -h/--tabs: spaces to tabs, which is the default. */
-      if (strcmp (w, "-h") == 0 || strcmp (w, "--tabs") == 0) continue;
+      if (strcmp (w, "--tabs") == 0) { spaces = 0; continue; }
+      if (strcmp (w, "--spaces") == 0) { spaces = 1; continue; }
+      if (w[0] == '-' && w[1] && !w[1 + strspn (w + 1, "bxh")])
+        {
+          for (const char *q = w + 1; *q; q++)
+            if (*q == 'b') bflag = 1; else spaces = *q == 'x';
+          continue;
+        }
       if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0)
         { puts ("col 1.0 (bash-loadable)"); return EXECUTION_SUCCESS; }
-      if (strcmp (w, "-b") == 0) { bflag = 1; continue; }
+      if (strcmp (w, "--no-backspaces") == 0) { bflag = 1; continue; }
       if (w[0] == '-' && w[1] != '\0' && strcmp (w, "-") != 0)
         {
           bos_shim_bad_option (w, w[1], "col");
@@ -1703,72 +1834,13 @@ col_builtin (WORD_LIST *list)
     {
       FILE *fp = bcol_open (n_files ? files[fi] : NULL, &in_stdin);
       if (!fp) { rc = EXECUTION_FAILURE; continue; }
-      /* Hold the last printable character for the simple -b overstrike
-         contract. Decode before filtering so a UTF-8 continuation byte is
-         never mistaken for a raw C1 control. */
-      char pending[MB_LEN_MAX];
-      size_t pending_len = 0;
-      int in_esc = 0;
       char *line = NULL;
       size_t cap = 0;
       ssize_t got;
       while ((got = bcol_getline (fp, &line, &cap)) > 0)
-        for (size_t pos = 0; pos < (size_t) got; )
-          {
-            wchar_t wc;
-            int valid;
-            size_t n = bcol_character (line + pos, (size_t) got - pos,
-                                       &wc, &valid);
-            const char *text = line + pos;
-            pos += n;
-            if (in_esc) { in_esc = 0; continue; }
-            if (valid && wc == 0x1b) { in_esc = 1; continue; }
-            if (valid && wc >= 0x80 && wc <= 0x9f)
-              continue;
-            if (valid && wc == '\b')
-              {
-                if (bflag)
-                  pending_len = 0;
-                else
-                  {
-                    if (pending_len)
-                      fwrite (pending, 1, pending_len, stdout);
-                    pending_len = 0;
-                    putchar ('\b');
-                    last = '\b';
-                  }
-                continue;
-              }
-            if (pending_len)
-              {
-                fwrite (pending, 1, pending_len, stdout);
-                last = (unsigned char) pending[pending_len - 1];
-                pending_len = 0;
-              }
-            if (!valid)
-              {
-                /* Invalid input is displayed as four printable ASCII cells.
-                   Keep the last cell pending so -b can overstrike it. */
-                char escaped[5];
-                snprintf (escaped, sizeof escaped, "\\x%02x",
-                          (unsigned char) *text);
-                fwrite (escaped, 1, 3, stdout);
-                last = (unsigned char) escaped[2];
-                pending[0] = escaped[3];
-                pending_len = 1;
-              }
-            else
-              {
-                memcpy (pending, text, n);
-                pending_len = n;
-              }
-          }
+        if (col_line (line, (size_t)got, bflag, spaces, &last) < 0)
+          { builtin_error ("out of memory"); rc = EXECUTION_FAILURE; break; }
       free (line);
-      if (pending_len)
-        {
-          fwrite (pending, 1, pending_len, stdout);
-          last = (unsigned char) pending[pending_len - 1];
-        }
       if (got < 0)
         { builtin_error ("read: %s", strerror (errno)); rc = EXECUTION_FAILURE; }
       if (fp != in_stdin) fclose (fp);
