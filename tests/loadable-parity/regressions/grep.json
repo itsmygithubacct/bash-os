@@ -157,6 +157,17 @@
       "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\nseq 1 20 > f\ngrep -A1 --group-separator=XX -e '^2$' -e '^8$' f; echo --\ngrep -A1 --no-group-separator -e '^2$' -e '^8$' f\ngrep -C1 --group-separator '' -e '^5$' -e '^15$' f\nprintf 'x\\ny\\n' | grep -H --label=IN x; printf 'x\\n' | grep -c --label=IN -H x; printf 'x\\n' | grep -l --label IN x\ne grep -e\ne grep --label\ne grep --group-separator\ne grep --max-count\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "text-dot-over-nul",
+      "kind": "parity",
+      "purpose": "Match NUL with BRE and ERE dot while preserving the record terminator.",
+      "requires": [
+        "grep"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf 'a\\0b\\na\\nb\\n' | grep -aGo 'a.b'\nprintf 'a\\0b\\n' | grep -aEo 'a.b'"
     }
   ]
 }

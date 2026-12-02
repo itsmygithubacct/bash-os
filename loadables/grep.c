@@ -1744,10 +1744,35 @@ bg_cmp_len_desc (const void *a, const void *b)
     return x > y ? -1 : x < y ? 1 : 0;
 }
 
+/* Use GNU syntax bits so dot can match NUL inside a counted record.
+   On an invalid pattern let regcomp supply its POSIX diagnostic code. */
+static int
+bg_regcomp (regex_t *re, const char *pat, int flags)
+{
+    reg_syntax_t syntax = flags & REG_EXTENDED ? RE_SYNTAX_POSIX_EXTENDED : RE_SYNTAX_POSIX_BASIC;
+    syntax &= ~RE_DOT_NOT_NULL;
+    if (flags & REG_NEWLINE) syntax = (syntax & ~RE_DOT_NEWLINE) | RE_HAT_LISTS_NOT_NEWLINE;
+    if (flags & REG_ICASE) syntax |= RE_ICASE;
+    if (flags & REG_NOSUB) syntax |= RE_NO_SUB;
+    memset (re, 0, sizeof *re);
+    re->fastmap = malloc (256);
+    if (!re->fastmap) return REG_ESPACE;
+    reg_syntax_t saved = re_set_syntax (syntax);
+    const char *error = re_compile_pattern (pat, strlen (pat), re);
+    re_set_syntax (saved);
+    if (error) {
+        regfree (re);
+        return regcomp (re, pat, flags);
+    }
+    re->newline_anchor = !!(flags & REG_NEWLINE);
+    re_compile_fastmap (re);
+    return 0;
+}
+
 static int
 bg_compile_one (bg_opts *o, regex_t *re, const char *pat, int flags)
 {
-    int rrc = regcomp (re, pat, flags);
+    int rrc = bg_regcomp (re, pat, flags);
     if (rrc && (flags & REG_EXTENDED)
         && (rrc == REG_BADBR || rrc == REG_BADRPT
 #ifdef REG_EBRACE
@@ -1760,7 +1785,7 @@ bg_compile_one (bg_opts *o, regex_t *re, const char *pat, int flags)
         if (retry)
         {
             regex_t re2;
-            if (regcomp (&re2, retry, flags) == 0) { *re = re2; rrc = 0; }
+            if (bg_regcomp (&re2, retry, flags) == 0) { *re = re2; rrc = 0; }
             free (retry);
         }
     }
@@ -1781,11 +1806,11 @@ bg_compile_aux (const char *pat, int flags)
 {
     regex_t *re = calloc (1, sizeof *re);
     if (!re) return NULL;
-    int rrc = regcomp (re, pat, flags);
+    int rrc = bg_regcomp (re, pat, flags);
     if (rrc && (flags & REG_EXTENDED))
     {
         char *retry = bg_escape_braces (pat);
-        if (retry) { rrc = regcomp (re, retry, flags); free (retry); }
+        if (retry) { rrc = bg_regcomp (re, retry, flags); free (retry); }
     }
     if (rrc) { free (re); return NULL; }
     return re;
