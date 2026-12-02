@@ -87,14 +87,19 @@ bsc_parse_limit (const char *s)
     errno = 0;
     v = strtold (s, &end);
     if (errno || end == s || !isfinite (v) || v < 0) return -1;
+    /* util-linux sizes: K, M, G, T, P or E alone or with "iB" are powers
+       of 1024; with "B" they are powers of 1000. */
     if (*end) {
-        if (end[1] != '\0') return -1;
-        switch (*end) {
-        case 'k': case 'K': v *= 1024.0L; break;
-        case 'm': case 'M': v *= 1024.0L * 1024.0L; break;
-        case 'g': case 'G': v *= 1024.0L * 1024.0L * 1024.0L; break;
-        default: return -1;
-        }
+        static const char units[] = "KMGTPE";
+        const char *u = strchr (units, toupper ((unsigned char) *end));
+        if (!u) return -1;
+        long double base = 1024.0L;
+        if (!end[1]) ;
+        else if (!strcmp (end + 1, "iB")) ;
+        else if (!strcmp (end + 1, "B")) base = 1000.0L;
+        else return -1;
+        for (const char *k = units; k <= u; k++)
+            v *= base;
     }
     /* LLONG_MAX rounds up in double precision.  Compare against the
        exclusive upper bound before converting, including after scaling. */
@@ -274,7 +279,10 @@ bsc_record_cmd (WORD_LIST *args)
         }
         else if (strcmp (w, "-l") == 0 && p->next) {
             output_limit = bsc_parse_limit (p->next->word->word); p = p->next;
-            if (output_limit < 0) { builtin_error ("record: bad output limit"); return EX_USAGE; }
+            if (output_limit < 0) {
+                builtin_error ("failed to parse output limit size: '%s': %s", p->word->word, strerror (EINVAL));
+                return EXECUTION_FAILURE;
+            }
         }
         else if (strcmp (w, "-E") == 0 && p->next) {
             if (bsc_echo_mode (p->next->word->word, &echo_mode) < 0) {
@@ -346,7 +354,13 @@ bsc_record_cmd (WORD_LIST *args)
         }
     }
     if (tim_path) {
-        ftim = fopen (tim_path, append_mode && !session_log ? "a" : "w");
+        /* script -t with no file writes the timing to stderr. */
+        if (!strcmp (tim_path, "/dev/stderr")) {
+            int fd = dup (STDERR_FILENO);
+            ftim = fd < 0 ? NULL : fdopen (fd, "w");
+            if (!ftim && fd >= 0) close (fd);
+        } else
+            ftim = fopen (tim_path, append_mode && !session_log ? "a" : "w");
         if (!ftim) { builtin_error ("open %s: %s", tim_path, strerror (errno)); if (fin && fin != fout) fclose (fin); if (fout) fclose (fout); close (master); return EXECUTION_FAILURE; }
     }
     if (cast_path) {

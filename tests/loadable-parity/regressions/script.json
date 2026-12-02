@@ -224,7 +224,7 @@
       "id": "record-invalid-size-limits",
       "kind": "contract",
       "purpose": "On fixed code, reject ordinary malformed, negative, nonfinite and excessive size limits with usage status 2 before creating logs or running a child. All inputs are short and output remains bounded.",
-      "script": "for limit in bad -1 12Q nan inf 1e99999 9223372036854775808 9000000000G; do\n rc=0; script record -c 'printf child-ran > marker' -O output.log -l \"$limit\" || rc=$?\n [[ $rc == 2 && ! -e marker && ! -e output.log ]]\ndone\nprintf 'invalid size limits rejected\\n'",
+      "script": "for limit in bad -1 12Q nan inf 1e99999 9223372036854775808 9000000000G; do\n rc=0; script record -c 'printf child-ran > marker' -O output.log -l \"$limit\" || rc=$?\n [[ $rc == 1 && ! -e marker && ! -e output.log ]]\ndone\nprintf 'invalid size limits rejected\\n'",
       "expected_status": 0,
       "stdout": "invalid size limits rejected\n",
       "stderr": "nonempty"
