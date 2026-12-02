@@ -194,8 +194,10 @@ bchrt_set_attr (pid_t pid, const struct bchrt_sched_attr *attr)
 #endif
 }
 
+static int bchrt_verbose;   /* -v: show the policy before and after a change */
+
 static int
-bchrt_print_pid (pid_t pid)
+bchrt_print_pid_as (pid_t pid, const char *which)
 {
   errno = 0;
   int policy = bchrt_sys_getscheduler (pid);
@@ -215,26 +217,32 @@ bchrt_print_pid (pid_t pid)
       return EXECUTION_FAILURE;
     }
 
-  printf ("pid %ld's current scheduling policy: %s\n",
-          (long) pid, bchrt_policy_name (policy));
-  printf ("pid %ld's current scheduling priority: %d\n",
-          (long) pid, sp.sched_priority);
+  printf ("pid %ld's %s scheduling policy: %s\n",
+          (long) pid, which, bchrt_policy_name (policy));
+  printf ("pid %ld's %s scheduling priority: %d\n",
+          (long) pid, which, sp.sched_priority);
 
   struct bchrt_sched_attr attr;
   if (bchrt_get_attr (pid, &attr) == 0)
     {
       if (attr.sched_runtime)
-        printf ("pid %ld's current runtime parameter: %llu\n",
-                (long) pid, (unsigned long long) attr.sched_runtime);
+        printf ("pid %ld's %s runtime parameter: %llu\n",
+                (long) pid, which, (unsigned long long) attr.sched_runtime);
       if ((policy & ~SCHED_RESET_ON_FORK) == SCHED_DEADLINE)
         {
-          printf ("pid %ld's current deadline parameter: %llu\n",
-                  (long) pid, (unsigned long long) attr.sched_deadline);
-          printf ("pid %ld's current period parameter: %llu\n",
-                  (long) pid, (unsigned long long) attr.sched_period);
+          printf ("pid %ld's %s deadline parameter: %llu\n",
+                  (long) pid, which, (unsigned long long) attr.sched_deadline);
+          printf ("pid %ld's %s period parameter: %llu\n",
+                  (long) pid, which, (unsigned long long) attr.sched_period);
         }
     }
   return EXECUTION_SUCCESS;
+}
+
+static int
+bchrt_print_pid (pid_t pid)
+{
+  return bchrt_print_pid_as (pid, "current");
 }
 
 static int
@@ -255,8 +263,8 @@ bchrt_print_max (void)
 }
 
 static int
-bchrt_set_pid (pid_t pid, int policy, int reset_on_fork, int prio,
-               uint64_t runtime, uint64_t deadline, uint64_t period)
+bchrt_set_pid_quiet (pid_t pid, int policy, int reset_on_fork, int prio,
+                     uint64_t runtime, uint64_t deadline, uint64_t period)
 {
   int base = policy & ~SCHED_RESET_ON_FORK;
   if (reset_on_fork) policy |= SCHED_RESET_ON_FORK;
@@ -290,6 +298,21 @@ bchrt_set_pid (pid_t pid, int policy, int reset_on_fork, int prio,
                (long) pid, strerror (errno));
       return EXECUTION_FAILURE;
     }
+  return EXECUTION_SUCCESS;
+}
+
+/* Set PID's policy; with -v show it before and after. */
+static int
+bchrt_set_pid (pid_t pid, int policy, int reset_on_fork, int prio,
+               uint64_t runtime, uint64_t deadline, uint64_t period)
+{
+  if (bchrt_verbose && bchrt_print_pid_as (pid, "current") != EXECUTION_SUCCESS)
+    return EXECUTION_FAILURE;
+  if (bchrt_set_pid_quiet (pid, policy, reset_on_fork, prio,
+                           runtime, deadline, period) != EXECUTION_SUCCESS)
+    return EXECUTION_FAILURE;
+  if (bchrt_verbose)
+    return bchrt_print_pid_as (pid, "new");
   return EXECUTION_SUCCESS;
 }
 
@@ -391,8 +414,8 @@ bchrt_run_command (int policy, int reset_on_fork, int prio,
   if (pid == 0)
     {
       bos_child_wait_child (&child_wait);
-      if (bchrt_set_pid (0, policy, reset_on_fork, prio,
-                         runtime, deadline, period) != EXECUTION_SUCCESS)
+      if (bchrt_set_pid_quiet (0, policy, reset_on_fork, prio,
+                               runtime, deadline, period) != EXECUTION_SUCCESS)
         _exit (1);
       execvp (argv[0], argv);
       int err = errno;
@@ -418,6 +441,7 @@ bchrt_run_command (int policy, int reset_on_fork, int prio,
 int
 chrt_builtin (WORD_LIST *list)
 {
+  bchrt_verbose = 0;
   if (!list)
     {
       bchrt_bad_usage ();
@@ -457,7 +481,7 @@ chrt_builtin (WORD_LIST *list)
       if (strcmp (w, "-a") == 0 || strcmp (w, "--all-tasks") == 0)
         { all_tasks = 1; list = list->next; continue; }
       if (strcmp (w, "-v") == 0 || strcmp (w, "--verbose") == 0)
-        { list = list->next; continue; }
+        { bchrt_verbose = 1; list = list->next; continue; }
       if (strcmp (w, "-T") == 0 || strcmp (w, "--sched-runtime") == 0 ||
           strcmp (w, "-P") == 0 || strcmp (w, "--sched-period") == 0 ||
           strcmp (w, "-D") == 0 || strcmp (w, "--sched-deadline") == 0)
