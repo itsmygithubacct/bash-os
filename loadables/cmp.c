@@ -119,12 +119,12 @@ bcm_byte_text (unsigned char c, char *buf)
 }
 
 static int
-bcm_open (const char *path, int *out_fd)
+bcm_open (const char *path, int *out_fd, int silent)
 {
     if (strcmp (path, "-") == 0) { *out_fd = STDIN_FILENO; return 0; }
     int fd = open (path, O_RDONLY);
     if (fd < 0) {
-        builtin_error ("%s: %s", path, strerror (errno));
+        if (!silent) builtin_error ("%s: %s", path, strerror (errno));
         return -1;
     }
     *out_fd = fd;
@@ -278,8 +278,8 @@ cmp_builtin (WORD_LIST *list)
         return 2;
     }
     if (!owned[0] && !owned[1] && skip[0] == skip[1]) return 0;
-    if (bcm_open (paths[0], &fd[0]) < 0) return 2;
-    if (bcm_open (paths[1], &fd[1]) < 0) {
+    if (bcm_open (paths[0], &fd[0], sflag) < 0) return 2;
+    if (bcm_open (paths[1], &fd[1], sflag) < 0) {
         if (owned[0]) close (fd[0]);
         return 2;
     }
@@ -288,6 +288,7 @@ cmp_builtin (WORD_LIST *list)
     size_t used[2] = { 0, 0 }, available[2] = { 0, 0 };
     uint64_t off = 1, line = 1;
     int rc = 0;
+    int last_newline = 0;
     int offset_width = 1;
     int eof[2] = { 0, 0 };
     if ((skip[0] && bcm_skip (fd[0], skip[0], paths[0]) < 0) ||
@@ -340,10 +341,13 @@ cmp_builtin (WORD_LIST *list)
                 if (!sflag && off == 1)
                     fprintf (stderr, "cmp: EOF on %s which is empty\n",
                              eof[0] ? paths[0] : paths[1]);
-                else if (!sflag)
-                    fprintf (stderr,
-                             "cmp: EOF on %s after byte %" PRIu64 ", in line %" PRIu64 "\n",
-                             eof[0] ? paths[0] : paths[1], off - 1, line);
+                else if (!sflag) {
+                    fprintf (stderr, "cmp: EOF on %s after byte %" PRIu64,
+                             eof[0] ? paths[0] : paths[1], off - 1);
+                    if (!lflag)
+                        fprintf (stderr, ", %sline %" PRIu64, last_newline ? "" : "in ", line - last_newline);
+                    fputc ('\n', stderr);
+                }
                 rc = 1;
             }
             break;
@@ -380,7 +384,8 @@ cmp_builtin (WORD_LIST *list)
                 }
                 rc = 1;
             }
-            if (a == '\n') line++;
+            last_newline = a == '\n';
+            line += last_newline;
         }
         off += (uint64_t) lim;
         used[0] += lim;
