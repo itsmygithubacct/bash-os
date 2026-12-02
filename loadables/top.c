@@ -78,6 +78,7 @@
 /* --- per-process snapshot ----------------------------------------------- */
 typedef struct {
     int   pid;
+    int   tgid;         /* thread group (the PID -p selects) */
     int   ppid;
     uid_t uid;
     char  state;
@@ -113,11 +114,14 @@ typedef enum {
     BTOP_SORT_MEM,
     BTOP_SORT_PID,
     BTOP_SORT_TIME,
-    BTOP_SORT__COUNT
+    BTOP_SORT__COUNT,
+    /* Batch-only fields, not in the interactive cycle. */
+    BTOP_SORT_CMD = BTOP_SORT__COUNT,
+    BTOP_SORT_USER
 } btop_sort;
 
-static const char *btop_sort_name[BTOP_SORT__COUNT] = {
-    "CPU", "MEM", "PID", "TIME"
+static const char *btop_sort_name[BTOP_SORT__COUNT + 2] = {
+    "CPU", "MEM", "PID", "TIME", "COMMAND", "USER"
 };
 
 /* --- prev-snapshot table (pid → prev cpu_total) ------------------------- */
@@ -155,11 +159,22 @@ btop_user (uid_t uid)
 
 /* Read /proc/[pid]/stat into p. Anchor on the LAST ')' to skip past comm
    (which may contain spaces or parentheses). */
+/* -H shows each thread; -c shows command lines (procps top). */
+static int btop_threads = 0;
+static int btop_cmdline = 0;
+static int btop_sort_reverse = 0;   /* set by a leading '-' on -o */
+static int btop_mem_unit = 1;       /* -E: summary memory in KiB * 1024^(unit) */
+
 static int
 btop_read_stat (int pid, btop_proc *p)
 {
-    char path[64];
-    snprintf (path, sizeof path, "/proc/%d/stat", pid);
+    char path[96];
+    char dir[64];
+    if (p->tgid > 0 && p->tgid != pid)
+        snprintf (dir, sizeof dir, "/proc/%d/task/%d", p->tgid, pid);
+    else
+        snprintf (dir, sizeof dir, "/proc/%d", pid);
+    snprintf (path, sizeof path, "%s/stat", dir);
     int fd = open (path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     char buf[BTOP_BUF];
@@ -200,7 +215,7 @@ btop_read_stat (int pid, btop_proc *p)
     p->cpu_total = p->utime + p->stime;
 
     /* uid via /proc/PID/status */
-    snprintf (path, sizeof path, "/proc/%d/status", pid);
+    snprintf (path, sizeof path, "%s/status", dir);
     fd = open (path, O_RDONLY | O_CLOEXEC);
     p->uid = 0;
     if (fd >= 0) {
@@ -219,7 +234,7 @@ btop_read_stat (int pid, btop_proc *p)
     }
 
     /* args via /proc/PID/cmdline */
-    snprintf (path, sizeof path, "/proc/%d/cmdline", pid);
+    snprintf (path, sizeof path, "%s/cmdline", dir);
     fd = open (path, O_RDONLY | O_CLOEXEC);
     p->args[0] = '\0';
     if (fd >= 0) {
@@ -336,6 +351,24 @@ btop_sample (btop_proc *procs, int cap, btop_sys *sys)
         int pid = atoi (de->d_name);
         if (pid <= 0) continue;
         btop_proc p; memset (&p, 0, sizeof p);
+        p.tgid = pid;
+        if (btop_threads) {
+            char tdir[64];
+            snprintf (tdir, sizeof tdir, "/proc/%d/task", pid);
+            DIR *td = opendir (tdir);
+            if (td) {
+                struct dirent *te;
+                while ((te = readdir (td)) && n < cap) {
+                    int tid = atoi (te->d_name);
+                    if (tid <= 0) continue;
+                    memset (&p, 0, sizeof p);
+                    p.tgid = pid;
+                    if (btop_read_stat (tid, &p) == 0) procs[n++] = p;
+                }
+                closedir (td);
+                continue;
+            }
+        }
         if (btop_read_stat (pid, &p) == 0) {
             procs[n++] = p;
         }
@@ -406,7 +439,7 @@ static int
 btop_cmp_pid (const void *a, const void *b)
 {
     const btop_proc *p = a, *q = b;
-    return p->pid - q->pid;
+    return q->pid - p->pid;   /* procps: highest PID first */
 }
 static int
 btop_cmp_time (const void *a, const void *b)
@@ -415,6 +448,23 @@ btop_cmp_time (const void *a, const void *b)
     if (p->cpu_total < q->cpu_total) return 1;
     if (p->cpu_total > q->cpu_total) return -1;
     return q->pid - p->pid;
+}
+
+static int
+btop_cmp_cmd (const void *a, const void *b)
+{
+    const btop_proc *p = a, *q = b;
+    int c = strcasecmp (btop_cmdline ? q->args : q->comm, btop_cmdline ? p->args : p->comm);
+    return c ? c : q->pid - p->pid;
+}
+static int
+btop_cmp_user (const void *a, const void *b)
+{
+    const btop_proc *p = a, *q = b;
+    char pu[64];
+    snprintf (pu, sizeof pu, "%s", btop_user (p->uid));
+    int c = strcasecmp (btop_user (q->uid), pu);
+    return c ? c : q->pid - p->pid;
 }
 
 static void
@@ -426,9 +476,15 @@ btop_sort_procs (btop_proc *procs, int n, btop_sort sort)
         case BTOP_SORT_PID:  cmp = btop_cmp_pid;  break;
         case BTOP_SORT_TIME: cmp = btop_cmp_time; break;
         case BTOP_SORT_CPU:
+        case BTOP_SORT_CMD:  cmp = btop_cmp_cmd;  break;
+        case BTOP_SORT_USER: cmp = btop_cmp_user; break;
         default:             cmp = btop_cmp_cpu;  break;
     }
     qsort (procs, (size_t) n, sizeof procs[0], cmp);
+    if (btop_sort_reverse)
+        for (int i = 0, j = n - 1; i < j; i++, j--) {
+            btop_proc t = procs[i]; procs[i] = procs[j]; procs[j] = t;
+        }
 }
 
 /* --- formatting --------------------------------------------------------- */
@@ -650,12 +706,23 @@ btop_procps_header (const btop_sys *sys, const btop_proc *procs, int n,
 
     long free_kb, cache_kb;
     btop_meminfo_extra (&free_kb, &cache_kb);
-    double mt = sys->mem_total_kb / 1024.0, mf = free_kb / 1024.0;
-    double mu = (sys->mem_total_kb - sys->mem_avail_kb) / 1024.0, mc = cache_kb / 1024.0;
-    printf ("MiB Mem : %8.1f total, %8.1f free, %8.1f used, %8.1f buff/cache     \n", mt, mf, mu, mc);
-    printf ("MiB Swap: %8.1f total, %8.1f free, %8.1f used. %8.1f avail Mem \n",
-            sys->swap_total_kb / 1024.0, sys->swap_free_kb / 1024.0,
-            (sys->swap_total_kb - sys->swap_free_kb) / 1024.0, sys->mem_avail_kb / 1024.0);
+    /* -E picks the unit: KiB prints whole numbers, larger units one decimal. */
+    double div = 1;
+    for (int i = 0; i < btop_mem_unit; i++) div *= 1024.0;
+    const char *ul = &"KMGTPE"[btop_mem_unit];
+    const char *fmt = btop_mem_unit ? "%8.1f" : "%8.0f";
+    double v[8] = { sys->mem_total_kb / div, free_kb / div,
+                    (sys->mem_total_kb - sys->mem_avail_kb) / div, cache_kb / div,
+                    sys->swap_total_kb / div, sys->swap_free_kb / div,
+                    (sys->swap_total_kb - sys->swap_free_kb) / div, sys->mem_avail_kb / div };
+    static const char *const sep[8] = { " total, ", " free, ", " used, ", " buff/cache     \n",
+                                        " total, ", " free, ", " used. ", " avail Mem \n" };
+    for (int i = 0; i < 8; i++) {
+        if (i == 0) printf ("%ciB Mem : ", *ul);
+        if (i == 4) printf ("%ciB Swap: ", *ul);
+        printf (fmt, v[i]);
+        fputs (sep[i], stdout);
+    }
     putchar ('\n');
     printf ("    PID USER      PR  NI    VIRT    RES    SHR S  %%CPU  %%MEM     TIME+ COMMAND\n");
 }
@@ -681,7 +748,7 @@ btop_procps_row (const btop_proc *p, long mem_total_kb, int ncpu, int width)
     double pmem = mem_total_kb > 0 ? (double) p->rss_pages * page_kb * 100.0 / mem_total_kb : 0;
     int k = snprintf (line, sizeof line, "%7d %-8.8s %3s %3ld %7s %6s %6s %c %5.1f %5.1f %9s %s",
                       p->pid, btop_user (p->uid), pr, p->nice, virt, res, shrs, p->state,
-                      p->pcpu * ncpu, pmem, tim, p->comm);
+                      p->pcpu * ncpu, pmem, tim, btop_cmdline ? p->args : p->comm);
     if (k >= (int) sizeof line) k = (int) sizeof line - 1;
     if (width > 1 && k > width - 1) { line[width - 2] = '+'; line[width - 1] = '\0'; }
     puts (line);
@@ -716,7 +783,8 @@ btop_run_batch (btop_sort sort, int frames, int delay_ms, int row_cap, int width
         for (int i = 0; i < n && (row_cap == 0 || shown < row_cap); i++) {
             if (npids) {
                 int hit = 0;
-                for (int j = 0; j < npids; j++) hit |= pids[j] == procs[i].pid;
+                for (int j = 0; j < npids; j++)
+                    hit |= pids[j] == procs[i].pid || pids[j] == procs[i].tgid;
                 if (!hit) continue;
             }
             if (uid_filter >= 0 && procs[i].uid != (uid_t) uid_filter) continue;
@@ -1012,6 +1080,11 @@ static int
 btop_parse_sort (const char *s, btop_sort *out)
 {
     if (!s || !*s) return -1;
+    /* A leading '+' forces high-to-low (the default), '-' low-to-high. */
+    btop_sort_reverse = 0;
+    if (*s == '+' || *s == '-') { btop_sort_reverse = *s == '-'; s++; }
+    if (!strcmp (s, "COMMAND")) { *out = BTOP_SORT_CMD; return 0; }
+    if (!strcmp (s, "USER")) { *out = BTOP_SORT_USER; return 0; }
     /* procps field names: %CPU, %MEM, RES, PID, TIME+ */
     if (!strcmp (s, "%CPU")) s = "cpu";
     else if (!strcmp (s, "%MEM") || !strcmp (s, "RES")) s = "mem";
@@ -1056,6 +1129,8 @@ top_builtin (WORD_LIST *list)
     int       pids[64], npids = 0, uid_filter = -1;
     const char *delay_arg = NULL;
 
+    btop_threads = btop_cmdline = btop_sort_reverse = 0;
+    btop_mem_unit = 1;   /* MiB, as procps top starts */
     while (list) {
         const char *w = list->word->word;
         if (!w || !*w || w[0] != '-') break;
@@ -1069,18 +1144,44 @@ top_builtin (WORD_LIST *list)
             for (char **dp = top_doc; *dp; dp++) puts (*dp);
             return EX_USAGE;
         }
-        if (w[1] == '-') { builtin_error ("unknown option: %s", w); return EX_USAGE; }
+        char synth[256];
+        if (w[1] == '-') {
+            /* procps long spellings map onto the short options below. */
+            static const char *const lmap[] = {
+                "batch-mode", "b", "cmdline-toggle", "c", "delay", "d",
+                "threads-show", "H", "idle-toggle", "i", "iterations", "n",
+                "sort-override", "o", "pid", "p", "accum-time-toggle", "S",
+                "filter-only-euser", "u", "filter-any-user", "U", "width", "w",
+                "scale-summary-mem", "E", "help", "h", NULL };
+            const char *eq = strchr (w + 2, '=');
+            size_t nl = eq ? (size_t) (eq - w - 2) : strlen (w + 2);
+            const char *sc = NULL;
+            for (int k = 0; lmap[k]; k += 2)
+                if (strlen (lmap[k]) == nl && !strncmp (w + 2, lmap[k], nl)) sc = lmap[k + 1];
+            if (!sc || (eq && strchr ("bcHiSh", *sc))) {
+                builtin_error ("unrecognized option '%s'", w);
+                return EXECUTION_FAILURE;
+            }
+            snprintf (synth, sizeof synth, "-%s%s", sc, eq ? eq + 1 : "");
+            if (eq && !eq[1] && *sc != 'w') {
+                builtin_error ("option '--%.*s' requires an argument", (int) nl, w + 2);
+                return EXECUTION_FAILURE;
+            }
+            w = synth;
+        }
         /* Short options cluster (-bn1, -b -n 1, -d0.5) as procps allows. */
         for (int i = 1; w[i]; i++) {
             char c = w[i];
             if (c == 'b') { batch = 1; continue; }
-            if (c == 'c' || c == 'i' || c == 'S' || c == 'H') continue;
+            if (c == 'c') { btop_cmdline = 1; continue; }
+            if (c == 'H') { btop_threads = 1; continue; }
+            if (c == 'i' || c == 'S') continue;
             if (c == 'h') {
                 extern char *top_doc[];
                 for (char **dp = top_doc; *dp; dp++) puts (*dp);
                 return EX_USAGE;
             }
-            if (!strchr ("ndorwpuU", c)) { builtin_error ("unknown option: -%c", c); return EX_USAGE; }
+            if (!strchr ("ndorwpuUE", c)) { builtin_error ("unknown option: -%c", c); return EX_USAGE; }
             const char *v = NULL;
             if (w[i + 1]) v = w + i + 1;
             else if (c == 'w') {
@@ -1091,7 +1192,7 @@ top_builtin (WORD_LIST *list)
             } else if (list->next) { list = list->next; v = list->word->word; }
             else {
                 static const char *const need[] = { "n", "COUNT", "d", "SEC", "o", "COLUMN",
-                    "r", "N", "p", "PID", "u", "USER", "U", "USER", NULL };
+                    "r", "N", "p", "PID", "u", "USER", "U", "USER", "E", "UNIT", NULL };
                 const char *what = "VALUE";
                 for (int k = 0; need[k]; k += 2) if (need[k][0] == c) what = need[k + 1];
                 builtin_error ("-%c requires %s", c, what);
@@ -1107,10 +1208,16 @@ top_builtin (WORD_LIST *list)
                 break;
             case 'o':
                 if (btop_parse_sort (v, &sort) < 0) {
-                    builtin_error ("unknown sort column: %s (cpu|mem|pid|time)", v);
-                    return EX_USAGE;
+                    builtin_error ("unrecognized field name '%s'", v);
+                    return EXECUTION_FAILURE;
                 }
                 break;
+            case 'E': {
+                const char *u = v[0] && !v[1] ? strchr ("kmgtpe", v[0]) : NULL;
+                if (!u) { builtin_error ("bad memory scaling arg '%s'", v); return EXECUTION_FAILURE; }
+                btop_mem_unit = (int) (u - "kmgtpe");
+                break;
+            }
             case 'r':
                 if (btop_parse_int (v, 0, INT_MAX, &row_cap) < 0) { builtin_error ("invalid row cap: %s", v); return EX_USAGE; }
                 break;
@@ -1188,12 +1295,19 @@ char *top_doc[] = {
     "    -n COUNT      interactive redraws, batch frames, --once row cap.",
     "    -d SEC        refresh interval, 1..3599 seconds; -b also takes",
     "                  fractions such as 0.5. Default 2, or 3 with -b.",
-    "    -o COL        initial sort: cpu | mem | pid | time (also %CPU, %MEM,",
-    "                  RES, PID, TIME+). Default cpu.",
+    "    -o [+-]COL    initial sort: cpu | mem | pid | time (also %CPU, %MEM,",
+    "                  RES, PID, TIME+, USER, COMMAND). Default cpu. A '-'",
+    "                  prefix sorts low to high, '+' high to low.",
     "    -r N          cap process rows shown (0: available terminal rows).",
     "    -w [N]        batch line width (default COLUMNS, else 80; -w alone 512).",
     "    -p PID,...    batch: only these processes.   -u/-U USER  batch: one user.",
-    "    -c -i -S -H   accepted for procps compatibility; no effect.",
+    "    -c            show each command line instead of the program name.",
+    "    -H            batch: one row per thread; -p selects whole thread groups.",
+    "    -E UNIT       summary memory unit: k, m (default), g, t, p or e.",
+    "    -i -S         accepted for procps compatibility; no effect.",
+    "Long spellings: --batch-mode, --iterations, --delay, --pid, --width,",
+    "--sort-override, --cmdline-toggle, --threads-show, --scale-summary-mem,",
+    "--filter-only-euser, --filter-any-user, --idle-toggle, --accum-time-toggle.",
     "",
     "Interactive keys:",
     "    q / ESC       exit.",
