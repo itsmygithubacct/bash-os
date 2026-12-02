@@ -113,7 +113,7 @@ ping|ping [-c N] HOST
 pax|POSIX pax ustar archives: list, -w create, -r extract, -rw copy
 
 # compression (libzstd loaded at run time; no link-time dependency)
-zstd|zstd [-1..-19] [-d] [-c] [-f] [-k|--rm] [-o OUT] [FILE...]
+zstd|zstd [-1..-19] [-d|-t|-l] [-c] [-f] [-k|--rm] [-r] [-o OUT] [FILE...]
 zstdcat|zstdcat [FILE...]
 
 # util-linux family (imported 2026-09-06 from the upstream collection)
