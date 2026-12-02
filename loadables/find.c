@@ -39,7 +39,11 @@
 #include <errno.h>
 #include <dirent.h>
 #include <fnmatch.h>
-#include <regex.h>
+#ifdef __GLIBC__
+# include <regex.h>
+#else
+# include "sed-regex.h"
+#endif
 #include <pwd.h>
 #include <grp.h>
 #include <sys/stat.h>
@@ -136,7 +140,7 @@ typedef struct {
     int      postorder;        /* set by -depth or -delete */
     int      exit_status;      /* 1 if any search operation failed */
     const char *start_path;    /* current command-line starting point (depth 0); for -printf %P */
-    int      regex_bre;        /* -regextype posix-basic & co.: BRE, not ERE */
+    reg_syntax_t regex_syntax; /* zero selects Emacs syntax */
     int      daystart;         /* -daystart: ages count from the end of today */
     int      ignore_race;      /* -ignore_readdir_race */
     int      early_exit;       /* -version / -help already answered */
@@ -760,10 +764,13 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         {
             /* No REG_NOSUB: GNU -regex must match the whole path, which
                the evaluator checks from the match offsets. */
-            int flags = ctx->regex_bre ? 0 : REG_EXTENDED;
-            if (k == BF_IREGEX) flags |= REG_ICASE;
-            if (regcomp (&e->re, arg, flags) != 0)
-                { bf_free (e); builtin_error ("bad regex: %s", arg); return NULL; }
+            reg_syntax_t syntax = ctx->regex_syntax;
+            if (k == BF_IREGEX) syntax |= RE_ICASE;
+            reg_syntax_t saved = re_set_syntax (syntax);
+            const char *error = re_compile_pattern (arg, strlen (arg), &e->re);
+            re_set_syntax (saved);
+            if (error) { regfree (&e->re); bf_free (e); builtin_error ("bad regex: %s", arg); return NULL; }
+            e->re.newline_anchor = 0;
             e->re_ok = 1;
         }
         else if (k == BF_PERM)
@@ -797,18 +804,20 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         }
         else if (!strcmp (t, "-regextype"))
         {
-            /* GNU's names. The BRE family compiles as POSIX basic, the
-               rest (and the default, here) as POSIX extended. */
             static const char *const bre[] = {
                 "posix-basic", "posix-minimal-basic", "ed", "grep", "sed", NULL
             };
             static const char *const ere[] = {
-                "findutils-default", "emacs", "posix-extended", "posix-egrep",
+                "posix-extended", "posix-egrep",
                 "egrep", "posix-awk", "awk", "gnu-awk", NULL
             };
-            int found = 0;
-            for (int i = 0; bre[i]; i++) if (!strcmp (arg, bre[i])) { ctx->regex_bre = 1; found = 1; }
-            for (int i = 0; ere[i]; i++) if (!strcmp (arg, ere[i])) { ctx->regex_bre = 0; found = 1; }
+            int found = !strcmp (arg, "emacs") || !strcmp (arg, "findutils-default");
+            if (found) {
+                ctx->regex_syntax = RE_SYNTAX_EMACS;
+                if (!strcmp (arg, "findutils-default")) ctx->regex_syntax |= RE_DOT_NEWLINE;
+            }
+            for (int i = 0; bre[i]; i++) if (!strcmp (arg, bre[i])) { ctx->regex_syntax = RE_SYNTAX_POSIX_BASIC; found = 1; }
+            for (int i = 0; ere[i]; i++) if (!strcmp (arg, ere[i])) { ctx->regex_syntax = RE_SYNTAX_POSIX_EXTENDED; found = 1; }
             if (!found)
                 { bf_free (e); builtin_error ("Unknown regular expression type '%s'; valid types are 'findutils-default', 'ed', 'emacs', 'gnu-awk', 'grep', 'posix-awk', 'awk', 'posix-basic', 'posix-egrep', 'egrep', 'posix-extended', 'posix-minimal-basic', 'sed'.", arg); return NULL; }
         }
@@ -2331,11 +2340,11 @@ char *find_doc[] = {
     "    -user/-group N   owner/group name",
     "    -uid/-gid N      numeric owner/group id",
     "    -nouser/-nogroup owner/group id has no passwd/group entry",
-    "    -regex PAT       regex that must match the whole path (ERE by default)",
+    "    -regex PAT       regex that must match the whole path (Emacs syntax by default)",
     "    -iregex PAT      case-insensitive -regex",
     "    -regextype TYPE  posix-basic, posix-minimal-basic, ed, grep, sed (BRE);",
     "                     posix-extended, posix-egrep, egrep, awk, posix-awk,",
-    "                     gnu-awk, emacs, findutils-default (ERE)",
+    "                     gnu-awk (ERE); emacs, findutils-default (Emacs)",
     "    -maxdepth N      limit recursion",
     "    -mindepth N      skip output until depth >= N",
     "    -depth           evaluate each directory after its contents (always true)",
@@ -2375,7 +2384,7 @@ char *find_doc[] = {
     "    -okdir CMD ... \\; like -execdir ;, asking first as -ok does",
     "Also: -version, --version, -help, --help.",
     "",
-    "Out of scope: birth times (-newerB*), SELinux %Z, emacs regex syntax.",
+    "Out of scope: birth times (-newerB*), SELinux %Z.",
     (char *)NULL
 };
 

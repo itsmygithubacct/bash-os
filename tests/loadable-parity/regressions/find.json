@@ -616,6 +616,17 @@
       "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\nmkdir x; touch x/f\ne find x nosuch -name f\ne find x -bogus\ne find x -name\ne find x -maxdepth z\ne find . -maxdepth -1\ne find . -maxdepth 99999999999\ne find . -mindepth x\ne find --bogus\ne find -@\ne find . -maxdepth 03 -prune\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "emacs-grouping",
+      "kind": "parity",
+      "purpose": "Default and explicit Emacs syntax, literal unescaped parentheses, case folding, and switching dialects.",
+      "requires": [
+        "find"
+      ],
+      "script": ": > ab; : > '(a)b'\nfind ab -regex '\\(a\\)b'\nfind ab -regextype emacs -iregex '\\(A\\)B'\nfind '(a)b' -regex '(a)b'\nfind ab -regextype posix-extended -regex '(a)b' -regextype emacs -regex '\\(a\\)b'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
