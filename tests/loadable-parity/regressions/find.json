@@ -649,6 +649,17 @@
       "script": ": > 'a b'; : > $'a\\nb'\nprintf '%s\\0' 'a b' $'a\\nb' 'a b' | find -files0-from - -printf '%p\\0'\nprintf '%s' 'a b' > names\nfind -files0-from names\nfind -files0-from /dev/null\nprintf '\\0a b\\0' | find -files0-from - || echo rc=$?\nfind . -files0-from names || echo rc=$?\nfind -files0-from - -ok true '{}' \\; </dev/null || echo rc=$?\nfind -files0-from missing || echo rc=$?",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "symlink-targets-zero-mask-and-level",
+      "kind": "parity",
+      "purpose": "Search the stored target with and without dereferencing, and accept both zero-mask and search-level options.",
+      "requires": [
+        "find"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty",
+      "script": ": > target; ln -s target link; ln -s MISSING dangling\nfind -O0 link -lname 'tar*'\nfind -O3 link -ilname 'TAR*'\nfind -L link -lname 'tar*'\nfind -L dangling -ilname 'miss*'\nfind target -perm /000"
     }
   ]
 }

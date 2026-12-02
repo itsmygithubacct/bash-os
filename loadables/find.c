@@ -70,7 +70,7 @@ static int bf_reported;
 /* Predicate kinds. */
 typedef enum {
     BF_AND, BF_OR, BF_NOT, BF_COMMA,
-    BF_NAME, BF_INAME, BF_PATH,
+    BF_NAME, BF_INAME, BF_LNAME, BF_ILNAME, BF_PATH,
     BF_TYPE, BF_SIZE, BF_MTIME, BF_MAXDEPTH, BF_MINDEPTH, BF_XDEV,
     BF_PRUNE, BF_QUIT, BF_EMPTY, BF_NEWER,
     BF_PRINT, BF_PRINT0, BF_PRINTF, BF_EXEC, BF_EXECDIR, BF_DELETE,
@@ -558,6 +558,8 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
     int is_action = 0;
 
     if      (!strcmp (t, "-name"))     { k = BF_NAME;     needs_arg = 1; }
+    else if (!strcmp (t, "-lname"))    { k = BF_LNAME;    needs_arg = 1; }
+    else if (!strcmp (t, "-ilname"))   { k = BF_ILNAME;   needs_arg = 1; }
     else if (!strcmp (t, "-iname"))    { k = BF_INAME;    needs_arg = 1; }
     else if (!strcmp (t, "-path") || !strcmp (t, "-wholename"))
                                        { k = BF_PATH;     needs_arg = 1; }
@@ -804,6 +806,8 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             mode_t mode = 0;
             if (bf_parse_perm_mode (m, &mode) != 0)
                 { bf_free (e); builtin_error ("-perm: bad mode: %s", arg); return NULL; }
+            if (op == 'n' && !mode)
+                builtin_warning ("mode pattern %s is equivalent to /000 and matches all files", arg);
             e->nval = mode;
             e->ncmp = (op == 'a') ? -1 : (op == 'n') ? 1 : 0;
         }
@@ -1770,6 +1774,8 @@ bf_ls_emit (bf_pinfo *p, bf_ctx *ctx, FILE *out)
     putc ('\n', out);
 }
 
+static void bf_path_error (const char *path, int err);
+
 static int
 bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
 {
@@ -1790,6 +1796,19 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             return bf_match_glob (e->sval, p->base, 0);
         case BF_INAME:
             return bf_match_glob (e->sval, p->base, 1);
+        case BF_LNAME:
+        case BF_ILNAME: {
+            if (!S_ISLNK (p->st.st_mode)) return 0;
+            char target[PATH_MAX + 1];
+            ssize_t len = readlink (p->path, target, sizeof target - 1);
+            if (len < 0) {
+                bf_path_error (p->path, errno);
+                ctx->exit_status = 1;
+                return 0;
+            }
+            target[len] = 0;
+            return fnmatch (e->sval, target, e->kind == BF_ILNAME ? FNM_CASEFOLD : 0) == 0;
+        }
         case BF_PATH:
             return fnmatch (e->sval, p->path, 0) == 0;
         case BF_IPATH:
@@ -1931,7 +1950,7 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             {
                 case  0: return m == want;
                 case -1: return (m & want) == want;     /* all bits set */
-                case  1: return (m & want) != 0;        /* any bit set */
+                case  1: return !want || (m & want) != 0;        /* any bit set */
             }
             return 0;
         }
