@@ -39,6 +39,7 @@
 #define BPS_BUF 4096
 #define BPS_MAX_COLS 64
 #define BPS_PATH_MAX 1024
+#define BPS_TEXT     4608   /* one formatted cell */
 
 typedef struct {
     int pid, ppid, pgrp, sid;
@@ -55,7 +56,7 @@ typedef struct {
     long  policy;            /* field 41 */
     char  state;
     char  comm[64];
-    char  args[256];
+    char  args[4096];          /* procps shows long command lines whole */
     long  starttime_ticks;   /* /proc/[pid]/stat field 22 */
     long  utime, stime;
     long  nice;              /* field 19 (for STAT '<' / 'N') */
@@ -812,7 +813,9 @@ typedef enum {
     K_PCPU, K_PMEM, K_C, K_RSS, K_VSZ, K_SZ,
     K_NI, K_PRI, K_OPRI, K_PRIORITY, K_PSR, K_CLS, K_POLICY, K_SCHED, K_RTPRIO, K_F,
     K_TTY, K_WCHAN, K_ADDR, K_EXE, K_TTYBYTES,
-    K_MAJFLT, K_TRS, K_DRS, K_PENDING, K_BLOCKED, K_IGNORED, K_CAUGHT
+    K_MAJFLT, K_TRS, K_DRS, K_PENDING, K_BLOCKED, K_IGNORED, K_CAUGHT,
+    K_CPUTIMES, K_NS_PID, K_NS_MNT, K_NS_NET, K_NS_IPC, K_NS_UTS, K_NS_USER,
+    K_NS_CGROUP, K_NS_TIME
 } bps_col;
 
 #define BPS_NUM   0x1     /* sorts numerically */
@@ -884,6 +887,16 @@ static const bps_key bps_keys[] = {
     { "time",       "TIME",     8, 'R', BPS_NUM, K_TIME },
     { "cputime",    "TIME",     8, 'R', BPS_NUM, K_TIME },
     { "bsdtime",    "TIME",     6, 'R', BPS_NUM, K_BSDTIME },
+    { "cputimes",   "TIME",     8, 'R', BPS_NUM, K_CPUTIMES },
+    { "times",      "TIME",     8, 'R', BPS_NUM, K_CPUTIMES },
+    { "pidns",      "PIDNS",   10, 'R', BPS_NUM, K_NS_PID },
+    { "mntns",      "MNTNS",   10, 'R', BPS_NUM, K_NS_MNT },
+    { "netns",      "NETNS",   10, 'R', BPS_NUM, K_NS_NET },
+    { "ipcns",      "IPCNS",   10, 'R', BPS_NUM, K_NS_IPC },
+    { "utsns",      "UTSNS",   10, 'R', BPS_NUM, K_NS_UTS },
+    { "userns",     "USERNS",  10, 'R', BPS_NUM, K_NS_USER },
+    { "cgroupns",   "CGROUPNS",10, 'R', BPS_NUM, K_NS_CGROUP },
+    { "timens",     "TIMENS",  10, 'R', BPS_NUM, K_NS_TIME },
     { "stime",      "STIME",    5, 'R', BPS_NUM, K_STIME },
     { "start_time", "START",    5, 'R', BPS_NUM, K_STIME },
     { "start",      "STARTED",  8, 'R', BPS_NUM, K_START },
@@ -1103,6 +1116,19 @@ bps_is_rt (const bps_proc *p)
     return p->policy == 1 || p->policy == 2;
 }
 
+/* Inode of /proc/PID/ns/NAME (procps' namespace columns), 0 if unreadable. */
+static unsigned long long
+bps_ns_inode (int pid, bps_col col)
+{
+    static const char *const names[] = { "pid", "mnt", "net", "ipc", "uts", "user", "cgroup", "time" };
+    char rel[32], path[BPS_PATH_MAX];
+    struct stat st;
+    snprintf (rel, sizeof rel, "ns/%s", names[col - K_NS_PID]);
+    if (bps_proc_pid_path (path, sizeof path, pid, rel) < 0 || stat (path, &st) < 0)
+        return 0;
+    return (unsigned long long) st.st_ino;
+}
+
 /* Numeric sort value of a key; text keys compare as formatted. */
 static long long
 bps_num_value (const bps_proc *p, bps_col col)
@@ -1110,6 +1136,13 @@ bps_num_value (const bps_proc *p, bps_col col)
     switch (col) {
         case K_PID: return p->pid;
         case K_PPID: return p->ppid;
+        case K_CPUTIMES: {
+            long hz = sysconf (_SC_CLK_TCK);
+            return (p->utime + p->stime) / (hz > 0 ? hz : 100);
+        }
+        case K_NS_PID: case K_NS_MNT: case K_NS_NET: case K_NS_IPC:
+        case K_NS_UTS: case K_NS_USER: case K_NS_CGROUP: case K_NS_TIME:
+            return (long long) bps_ns_inode (p->pid, col);
         case K_PGRP: return p->pgrp;
         case K_SID: return p->sid;
         case K_TPGID: return p->tpgid;
@@ -1178,6 +1211,14 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
         case K_ARGS:  bps_command (p, 1, buf, n); break;
         case K_TIME:  bps_fmt_cputime (p->utime + p->stime, buf, n); break;
         case K_BSDTIME: bps_fmt_aux_time (p->utime + p->stime, buf, n); break;
+        case K_CPUTIMES: snprintf (buf, n, "%lld", bps_num_value (p, col)); break;
+        case K_NS_PID: case K_NS_MNT: case K_NS_NET: case K_NS_IPC:
+        case K_NS_UTS: case K_NS_USER: case K_NS_CGROUP: case K_NS_TIME: {
+            unsigned long long ino = bps_ns_inode (p->pid, col);
+            if (ino) snprintf (buf, n, "%llu", ino);
+            else snprintf (buf, n, "-");
+            break;
+        }
         case K_STIME: bps_fmt_stime (p->starttime_ticks, buf, n); break;
         case K_START: bps_fmt_start (p->starttime_ticks, 0, buf, n); break;
         case K_BSDSTART: bps_fmt_start (p->starttime_ticks, 1, buf, n); break;
@@ -1229,9 +1270,9 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
 
 /* Lay out one line of TEXTS (values or headers) in COLS. */
 static void
-bps_print_line (const bps_colspec *cols, int n_cols, char texts[][512], int header)
+bps_print_line (const bps_colspec *cols, int n_cols, char texts[][BPS_TEXT], int header)
 {
-    char line[BPS_MAX_COLS * 520];
+    char line[BPS_MAX_COLS * 64 + 2 * BPS_TEXT];
     size_t len = 0;           /* bytes in line, including padding */
     size_t content = 0;       /* end of the last nonblank value */
     size_t pos = 0;           /* nominal end of the previous column */
@@ -1281,7 +1322,7 @@ bps_print_line (const bps_colspec *cols, int n_cols, char texts[][512], int head
 static void
 bps_print_header (const bps_colspec *cols, int n_cols)
 {
-    static char texts[BPS_MAX_COLS][512];
+    static char texts[BPS_MAX_COLS][BPS_TEXT];
     int any = 0;
     for (int i = 0; i < n_cols; i++) {
         snprintf (texts[i], sizeof texts[i], "%s", cols[i].header);
@@ -1295,7 +1336,7 @@ static int bps_forest_depth;   /* --forest level of the row being printed */
 static void
 bps_print_row (const bps_proc *p, const bps_colspec *cols, int n_cols)
 {
-    static char texts[BPS_MAX_COLS][512];
+    static char texts[BPS_MAX_COLS][BPS_TEXT];
     for (int i = 0; i < n_cols; i++) {
         bps_col c = cols[i].key->col;
         if (bps_forest_depth > 0 && (c == K_ARGS || c == K_COMM || c == K_FNAME)) {
@@ -1450,7 +1491,7 @@ ps_builtin (WORD_LIST *list)
     if (list && list->word && strcmp (list->word->word, "--help") == 0
         && bos_gnu_help ("ps"))
         return EXECUTION_SUCCESS;
-    int all = 0, full = 0, Full = 0, longf = 0, jobs = 0, yflag = 0;
+    int all = 0, full = 0, Full = 0, longf = 0, jobs = 0, yflag = 0, quick = 0;
     int bsd = 0, bsd_a = 0, bsd_x = 0, bsd_u = 0, bsd_j = 0, bsd_l = 0, bsd_operand = 0;
     bps_colspec cols[BPS_MAX_COLS];
     int n_cols = 0;
@@ -1537,6 +1578,7 @@ ps_builtin (WORD_LIST *list)
         if (!strcmp (w, "--sid") || !strncmp (w, "--sid=", 6)
             || !strcmp (w, "--quick-pid") || !strncmp (w, "--quick-pid=", 12)) {
             const char *arg = strchr (w, '=');
+            if (w[2] == 'q') quick = 1;
             if (arg) arg++;
             else {
                 list = list->next;
@@ -1655,6 +1697,7 @@ ps_builtin (WORD_LIST *list)
                        the next word is consumed. */
                     char opt = *c;
                     const char *arg = c + 1;
+                    if (opt == 'q') quick = 1;
                     if (*arg == '\0') {
                         list = list->next;
                         if (!list) {
@@ -1843,6 +1886,20 @@ ps_builtin (WORD_LIST *list)
        when nothing matched; qsort must not see it. */
     if (procs.n > 1)
         qsort (procs.v, procs.n, sizeof *procs.v, bps_compare);
+    /* Quick mode (-q, --quick-pid) lists the processes in the given order. */
+    if (quick && procs.n > 1 && !bps_n_sort) {
+        bps_list ordered = { 0 };
+        for (int i = 0; i < n_pids; i++) {
+            int dup = 0;
+            for (int j = 0; j < i && !dup; j++) dup = explicit_pids[j] == explicit_pids[i];
+            for (size_t k = 0; !dup && k < procs.n; k++)
+                if (procs.v[k].pid == explicit_pids[i] && bps_list_add (&ordered, &procs.v[k]) < 0) {
+                    free (ordered.v); free (procs.v); return EXECUTION_FAILURE;
+                }
+        }
+        if (ordered.n == procs.n) { free (procs.v); procs = ordered; }
+        else free (ordered.v);
+    }
 
     if (!no_headers)
         bps_print_header (cols, n_cols);
