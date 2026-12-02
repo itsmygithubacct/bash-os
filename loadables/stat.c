@@ -142,15 +142,65 @@ stat_time_string (char *out, size_t n, time_t sec, long nsec)
   snprintf (out, n, "%s.%09ld %s", date, nsec, zone);
 }
 
-/* %N: coreutils shell-quotes the name in a user-supplied format, and prints
-   it bare in its own default layout. */
+/* %N quoting styles (QUOTING_STYLE, x1-117). */
+enum { SQ_NONE, SQ_LITERAL, SQ_ESCAPE, SQ_SHELL, SQ_SHELL_ALWAYS, SQ_C, SQ_C_MAYBE, SQ_LOCALE };
+
+/* The style a user format uses: QUOTING_STYLE when it names one, else
+   GNU's default shell-escape-always (with a warning for a bad value). */
+static int
+stat_quoting_style (void)
+{
+  static const struct { const char *name; int style; } styles[] = {
+    { "literal", SQ_LITERAL }, { "shell", SQ_SHELL }, { "shell-always", SQ_SHELL_ALWAYS },
+    { "shell-escape", SQ_SHELL }, { "shell-escape-always", SQ_SHELL_ALWAYS },
+    { "c", SQ_C }, { "c-maybe", SQ_C_MAYBE }, { "escape", SQ_ESCAPE },
+    { "locale", SQ_LOCALE }, { "clocale", SQ_C },
+  };
+  const char *v = getenv ("QUOTING_STYLE");
+  size_t i;
+  if (v == 0)
+    return SQ_SHELL_ALWAYS;
+  for (i = 0; i < sizeof styles / sizeof styles[0]; i++)
+    if (strcmp (v, styles[i].name) == 0)
+      return styles[i].style;
+  fprintf (stderr, "stat: ignoring invalid value of environment variable QUOTING_STYLE: '%s'\n", v);
+  return SQ_SHELL_ALWAYS;
+}
+
+/* %N: coreutils quotes the name in a user-supplied format according to
+   QUOTING_STYLE, and prints it bare in its own default layout. */
 static void
 stat_quote_name (char *out, size_t n, const char *name, int quote)
 {
   const char *p; size_t o = 0;
   int delimiter = '\'';
-  if (quote == 0)
+  if (quote == SQ_C_MAYBE)
+    quote = strchr (name, '"') ? SQ_C : SQ_LITERAL;
+  if (quote == SQ_NONE || quote == SQ_LITERAL)
     { snprintf (out, n, "%s", name); return; }
+  if (quote == SQ_ESCAPE || quote == SQ_C || quote == SQ_LOCALE)
+    {
+      int d = quote == SQ_C ? '"' : quote == SQ_LOCALE ? '\'' : 0;
+      if (d && o < n - 1) out[o++] = (char) d;
+      for (p = name; *p && o < n - 6; p++)
+        {
+          if (*p == '\\' || (d && *p == d)) out[o++] = '\\';
+          out[o++] = *p;
+        }
+      if (d && o < n - 1) out[o++] = (char) d;
+      out[o] = 0;
+      return;
+    }
+  if (quote == SQ_SHELL)
+    {
+      int needs = *name == 0;
+      for (p = name; *p && !needs; p++)
+        if (strchr (" \t\n!\"$&'()*;<=>?[\\^`|", *p)
+            || ((*p == '#' || *p == '~') && p == name))
+          needs = 1;
+      if (!needs)
+        { snprintf (out, n, "%s", name); return; }
+    }
   /* GNU shell-escape-always selects double quotes for apostrophes when
      the name contains no characters requiring double-quote escaping. */
   if (strchr (name, '\'') && !strpbrk (name, "\"\\$`")) delimiter = '"';
@@ -369,9 +419,9 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
     {
       if (*p == '%')
         {
-          int left = 0, zero = 0, width = 0, precision = -1, prefix = 0;
+          int left = 0, zero = 0, width = 0, precision = -1, prefix = 0, alt = 0;
           const char *start = p++;
-          while (*p && strchr ("-#0+ '", *p)) { if (*p == '-') left = 1; if (*p == '0') zero = 1; p++; }
+          while (*p && strchr ("-#0+ '", *p)) { if (*p == '-') left = 1; if (*p == '0') zero = 1; if (*p == '#') alt = 1; p++; }
           while (ISDIGIT ((unsigned char) *p))
             {
               int digit = *p++ - '0';
@@ -395,6 +445,18 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
           if ((f->is_fs ? stat_fs_directive (f, *p, val, sizeof val)
                         : stat_directive (f, prefix, *p, val, sizeof val)) != 0)
             failed = 1;
+          /* The '#' flag: octal and hexadecimal fields get a 0 or 0x
+             prefix when nonzero, as printf's alternate form (x1-111). */
+          if (alt && !f->is_fs && strchr ("afDtT", *p) && strcmp (val, "0") != 0)
+            {
+              const char *pre = *p == 'a' ? "0" : "0x";
+              size_t l = strlen (val), pl = strlen (pre);
+              if (l + pl < sizeof val)
+                {
+                  memmove (val + pl, val, l + 1);
+                  memcpy (val, pre, pl);
+                }
+            }
           /* Epoch timestamps: a precision is the number of fraction digits
              (GNU stat; truncated, and "%.Y" alone means 9). */
           if (!f->is_fs && strchr ("WXYZ", *p))
@@ -549,6 +611,9 @@ stat_builtin (WORD_LIST *list)
   if (aname && legal_identifier ((char *) aname) == 0)
     { sh_invalidid ((char *) aname); return EX_USAGE; }
 
+  /* GNU reads QUOTING_STYLE when the format has a plain %N. */
+  int style = fmt && strstr (fmt, "%N") ? stat_quoting_style () : SQ_SHELL_ALWAYS;
+
   for (; l; l = l->next)
     {
       struct stat_file f; int r; const char *use;
@@ -593,7 +658,7 @@ stat_builtin (WORD_LIST *list)
           if (k >= 0) { f.link[k] = 0; f.is_link = 1; }
         }
       stat_birth_time (&f, follow);
-      f.quote_always = fmt != 0;
+      f.quote_always = fmt != 0 ? style : SQ_NONE;
       if (aname)
         {
           if (stat_load_array (aname, &f) < 0) { status = EXECUTION_FAILURE; }
