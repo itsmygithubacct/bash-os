@@ -155,6 +155,17 @@
       "script": "{ sed -@ </dev/null || echo \"rc=$?\"; } 2>err\nhead -n 1 err >&2\n{ sed --bogus </dev/null || echo \"rc=$?\"; } 2>err\nhead -n 1 err >&2\n{ sed -e </dev/null || echo \"rc=$?\"; } 2>err\nhead -n 1 err >&2\n{ sed -f </dev/null || echo \"rc=$?\"; } 2>err\nhead -n 1 err >&2\n{ sed --expression </dev/null || echo \"rc=$?\"; } 2>err\nhead -n 1 err >&2\n{ sed -n -f </dev/null || echo \"rc=$?\"; } 2>err\nhead -n 1 err >&2\nrm err",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "initial-hold-and-zero-read",
+      "kind": "parity",
+      "purpose": "Exercise an initially empty hold space and immediate zero-address reads before queued output.",
+      "requires": [
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf 'one\\ntwo\\n' > data; printf 'header' > intro\nsed -n 'x;l;P' data\nsed -e '1a queued' -e '0r intro' data\nsed -s -e '0r intro' data data"
     }
   ]
 }

@@ -1840,7 +1840,8 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
         /* GNU checks address 0 once it has read the character after the
            addresses: 0 is valid only in 0,/REGEX/ (and as 0~STEP). */
         if (*p && c->addr1.kind == BS_ADDR_LINE && c->addr1.line == 0
-            && (bs_posix || !c->has_a2 || c->addr2.kind != BS_ADDR_REGEX)) {
+            && (bs_posix || !c->has_a2 || c->addr2.kind != BS_ADDR_REGEX)
+            && (bs_posix || c->has_a2 || *p != 'r')) {
             bs_perr (p + 1, "invalid usage of line address 0"); goto err;
         }
 
@@ -3117,7 +3118,7 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                 && cmds[i].addr2.kind == BS_ADDR_REGEX)
                 range_active[i] = 1;
 
-    if (n_cmds && (!range_active || !range_end)) {
+    if (bs_str_set (&hold, "", 0) < 0 || (n_cmds && (!range_active || !range_end))) {
         bs_runtime_error = 1;
         goto done;
     }
@@ -3148,7 +3149,10 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
             int addr_match = 1;
             if (c->has_a1 && !c->has_a2)
             {
-                addr_match = bs_input_addr_match (&c->addr1, lineno, &is_last, &pat, in);
+                if (c->kind == BS_R && c->addr1.kind == BS_ADDR_LINE && c->addr1.line == 0)
+                    addr_match = lineno == 1;
+                else
+                    addr_match = bs_input_addr_match (&c->addr1, lineno, &is_last, &pat, in);
             }
             else if (c->has_a1 && c->has_a2)
             {
@@ -3422,8 +3426,10 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                         bs_str_append (&a_queue, "\n", 1);
                     }
                     break;
-                case BS_R:
-                    append_pending = 1;
+                case BS_R: {
+                    int prepend = c->has_a1 && !c->has_a2 &&
+                        c->addr1.kind == BS_ADDR_LINE && c->addr1.line == 0;
+                    if (!prepend) append_pending = 1;
                     /* r FILE: queue the file's contents (verbatim) after the
                        line. A missing/unreadable file is silently ignored
                        (matches GNU sed). */
@@ -3431,12 +3437,19 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                         FILE *rf = fopen (c->text, "r");
                         if (rf) {
                             char rbuf[4096]; size_t got;
-                            while ((got = fread (rbuf, 1, sizeof rbuf, rf)) > 0)
-                                bs_str_append (&a_queue, rbuf, got);
+                            if (prepend && out->missing_newline) {
+                                fputc (bs_delim, out->fp);
+                                out->missing_newline = 0;
+                            }
+                            while ((got = fread (rbuf, 1, sizeof rbuf, rf)) > 0) {
+                                if (prepend) fwrite (rbuf, 1, got, out->fp);
+                                else bs_str_append (&a_queue, rbuf, got);
+                            }
                             fclose (rf);
                         }
                     }
                     break;
+                }
                 case BS_W: {
                     /* w FILE: preserve the pattern space line ending. */
                     bs_output *wf = bs_get_wstream (c->text);
