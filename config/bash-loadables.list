@@ -270,7 +270,7 @@ top|top
 slabtop|slabtop [-d SEC] [-o] [-s CHAR] [-h|-V]
 ncdu|ncdu [-axpt] [PATH]
 tui|tui
-vmstat|vmstat [-afstnw] [-S UNIT] [-d|-D|-p DEV|-m] [DELAY [COUNT]]
+vmstat|vmstat [-afstnwy] [-S UNIT] [-d|-D|-p DEV|-m] [DELAY [COUNT]]
 toml|toml
 sqlite|sqlite
 vi|vi

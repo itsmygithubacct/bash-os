@@ -270,8 +270,11 @@ bv_compute (const bv_sample *prev, const bv_sample *cur, long delay,
     unsigned long gu = PCT (dgu);
     #undef PCT
 
-    long long si = (cur->pswpin  - (first ? 0 : prev->pswpin))  / div;
-    long long so = (cur->pswpout - (first ? 0 : prev->pswpout)) / div;
+    /* pswpin/pswpout count pages; si/so report the memory unit per second. */
+    long page_kb = sysconf (_SC_PAGESIZE) / 1024;
+    if (page_kb <= 0) page_kb = 4;
+    long long si = (cur->pswpin  - (first ? 0 : prev->pswpin))  * page_kb / div;
+    long long so = (cur->pswpout - (first ? 0 : prev->pswpout)) * page_kb / div;
     long long bi = (cur->pgpgin  - (first ? 0 : prev->pgpgin))  / div;
     long long bo = (cur->pgpgout - (first ? 0 : prev->pgpgout)) / div;
     long long in = (cur->intr - (first ? 0 : prev->intr)) / div;
@@ -285,7 +288,8 @@ bv_compute (const bv_sample *prev, const bv_sample *cur, long delay,
                     : bv_unit_convert ((unsigned long) buffers);
     v[5] = a_option ? bv_unit_convert ((unsigned long) active)
                     : bv_unit_convert ((unsigned long) cached);
-    v[6]  = (unsigned long) si; v[7]  = (unsigned long) so;
+    v[6]  = bv_unit_convert ((unsigned long) si);
+    v[7]  = bv_unit_convert ((unsigned long) so);
     v[8]  = (unsigned long) bi; v[9]  = (unsigned long) bo;
     v[10] = (unsigned long) in; v[11] = (unsigned long) cs;
     v[12] = us; v[13] = sy; v[14] = id; v[15] = wa; v[16] = st; v[17] = gu;
@@ -304,6 +308,8 @@ bv_print_summary (void)
     }
     long mtot = bv_meminfo (buf, "MemTotal:");
     long mfree = bv_meminfo (buf, "MemFree:");
+    /* procps-ng: used = MemTotal - MemAvailable when the kernel has it. */
+    long mavail = strstr (buf, "MemAvailable:") ? bv_meminfo (buf, "MemAvailable:") : mfree;
     long mact = bv_meminfo (buf, "Active:");
     long miac = bv_meminfo (buf, "Inactive:");
     long mbuf = bv_meminfo (buf, "Buffers:");
@@ -313,7 +319,7 @@ bv_print_summary (void)
 
     #define U(k) bv_unit_convert ((unsigned long)(k))
     printf ("%13lu %s total memory\n",    U (mtot), bv_unit_str);
-    printf ("%13lu %s used memory\n",     U (mtot - mfree), bv_unit_str);
+    printf ("%13lu %s used memory\n",     U (mtot - mavail), bv_unit_str);
     printf ("%13lu %s active memory\n",   U (mact), bv_unit_str);
     printf ("%13lu %s inactive memory\n", U (miac), bv_unit_str);
     printf ("%13lu %s free memory\n",     U (mfree), bv_unit_str);
@@ -419,7 +425,7 @@ bv_print_diskstats (int summary, const char *partition)
         return EXECUTION_FAILURE;
     }
 
-    if (!summary)
+    if (!summary && !partition)
         bv_print_disk_header ();
 
     while (fgets (line, sizeof line, fp)) {
@@ -442,13 +448,19 @@ bv_print_diskstats (int summary, const char *partition)
         io_ms += d.io_ms;
         weighted_io_ms += d.weighted_io_ms;
 
-        if (!summary)
+        if (partition) {
+            /* procps partition mode: reads, read sectors, writes, requested writes. */
+            printf ("%-10s %10s %17s %11s %17s\n", d.name,
+                    "reads", "read sectors", "writes", "requested writes");
+            printf ("%21llu %17llu %11llu %17llu\n",
+                    d.reads, d.read_sectors, d.writes, d.write_sectors);
+        } else if (!summary)
             bv_print_disk_row (&d);
     }
     fclose (fp);
 
     if (partition && !found) {
-        builtin_error ("%s: partition not found", partition);
+        builtin_error ("Disk/Partition %s not found", partition);
         return EXECUTION_FAILURE;
     }
 
@@ -501,7 +513,7 @@ int
 vmstat_builtin (WORD_LIST *list)
 {
     int summary = 0, wide = 0, a_option = 0, f_option = 0, t_option = 0,
-        one_header = 0, table_mode = 0;
+        one_header = 0, table_mode = 0, no_first = 0, count_given = 0;
     const char *partition = NULL;
     long delay = 0, count = 1;
 
@@ -518,6 +530,7 @@ vmstat_builtin (WORD_LIST *list)
         if (!strcmp (w, "-a") || !strcmp (w, "--active")) { a_option = 1; list = list->next; continue; }
         if (!strcmp (w, "-f") || !strcmp (w, "--forks")) { f_option = 1; list = list->next; continue; }
         if (!strcmp (w, "-t") || !strcmp (w, "--timestamp")) { t_option = 1; list = list->next; continue; }
+        if (!strcmp (w, "-y") || !strcmp (w, "--no-first")) { no_first = 1; list = list->next; continue; }
         if (!strcmp (w, "-n") || !strcmp (w, "--one-header")) { one_header = 1; list = list->next; continue; }
         if (!strcmp (w, "-S") || !strcmp (w, "--unit")) {
             list = list->next;
@@ -593,23 +606,28 @@ vmstat_builtin (WORD_LIST *list)
         if (bv_parse_nonnegative_long (list->word->word, &count) < 0 || count == 0) {
             builtin_error ("invalid count: %s", list->word->word); builtin_usage (); return EX_USAGE;
         }
+        count_given = 1;
         list = list->next;
     }
     if (list) { builtin_error ("unexpected operand: %s", list->word->word); builtin_usage (); return EX_USAGE; }
-    if (delay > 0 && count == 1) count = (long) 0x7fffffff;  /* DELAY w/o COUNT loops */
+    if (no_first && delay == 0) delay = 1;   /* -y alone: one interval sample */
+    else if (delay > 0 && !count_given) count = (long) 0x7fffffff;  /* DELAY w/o COUNT loops */
 
     bv_sample prev;
     bv_read_sample (&prev);
     bv_print_header (wide, a_option, t_option);
 
     unsigned long v[BV_NFIELDS];
-    bv_compute (&prev, &prev, 1, a_option, v);   /* first row: since boot */
-    bv_print_row (v, wide, t_option);
+    if (!no_first) {
+        bv_compute (&prev, &prev, 1, a_option, v);   /* first row: since boot */
+        bv_print_row (v, wide, t_option);
+    }
 
-    for (long i = 1; i < count; i++) {
+    /* -y skips the since-boot row; COUNT still counts printed reports. */
+    for (long i = no_first ? 0 : 1; i < count; i++) {
         if (delay > 0) sleep ((unsigned) delay);
         bv_sample cur; bv_read_sample (&cur);
-        if (!one_header && (i % 22) == 0) bv_print_header (wide, a_option, t_option);
+        if (!one_header && i && (i % 22) == 0) bv_print_header (wide, a_option, t_option);
         bv_compute (&prev, &cur, delay, a_option, v);
         bv_print_row (v, wide, t_option);
         prev = cur;
@@ -627,6 +645,7 @@ char *vmstat_doc[] = {
     "    -s, --stats       event-counter statistics block",
     "    -t, --timestamp   append a timestamp column",
     "    -n, --one-header  display the header only once",
+    "    -y, --no-first    leave out the since-boot report",
     "    -w, --wide        wide output columns",
     "    -S, --unit UNIT   memory unit: k 1000, K 1024, m 1000000, M 1048576",
     "    -d, --disk        diskstats table",
