@@ -36,6 +36,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "output-columns.h"
 #include "shim-prog-name.h"
 #include "child-wait.h"
 
@@ -336,6 +337,7 @@ bpl_parse_pid (const char *s, pid_t *out)
    separator is a single space. --raw escapes blanks and '\\' as \\xNN
    and does not pad. */
 #define BPL_COLS 5
+static const char *const headers[BPL_COLS] = { "RESOURCE", "DESCRIPTION", "SOFT", "HARD", "UNITS" };
 
 static void
 bpl_fputs_raw (const char *s)
@@ -417,11 +419,8 @@ bpl_print_cell (const char *text, size_t width, int right, int last, int raw)
 
 static void
 bpl_print_table (const bpl_res **rows, char soft[][64], char hard[][64],
-                 int n, int raw, int noheadings)
+                 int n, int raw, int noheadings, const struct bos_columns *cols)
 {
-  static const char *headers[BPL_COLS] = {
-    "RESOURCE", "DESCRIPTION", "SOFT", "HARD", "UNITS"
-  };
   char *cells[BPL_COLS][64];
   size_t width[BPL_COLS];
   int col, i;
@@ -439,24 +438,14 @@ bpl_print_table (const bpl_res **rows, char soft[][64], char hard[][64],
     }
   for (col = 0; col < BPL_COLS; col++)
     width[col] = bpl_column_width (headings, headers[col], cells[col], n);
-  if (headings)
+  for (i = -headings; i < n; i++)
     {
-      for (col = 0; col < BPL_COLS; col++)
-        bpl_print_cell (headers[col], width[col], col == 2 || col == 3,
-                        col == BPL_COLS - 1, raw);
-      putchar ('\n');
-    }
-  for (i = 0; i < n; i++)
-    {
-      const char *vals[BPL_COLS];
-      vals[0] = rows[i]->name;
-      vals[1] = rows[i]->description ? rows[i]->description : "";
-      vals[2] = soft[i];
-      vals[3] = hard[i];
-      vals[4] = rows[i]->units ? rows[i]->units : "";
-      for (col = 0; col < BPL_COLS; col++)
-        bpl_print_cell (vals[col], width[col], col == 2 || col == 3,
-                        col == BPL_COLS - 1, raw);
+      for (int j = 0; j < cols->count; j++)
+        {
+          col = cols->index[j];
+          bpl_print_cell (i < 0 ? headers[col] : cells[col][i], width[col],
+                          col == 2 || col == 3, j + 1 == cols->count, raw);
+        }
       putchar ('\n');
     }
 }
@@ -472,7 +461,7 @@ bpl_print_json_one (pid_t pid, const bpl_res *res, const struct rlimit *lim)
 }
 
 static int
-bpl_show_one (pid_t pid, const bpl_res *res, int json, int raw, int noheadings)
+bpl_show_one (pid_t pid, const bpl_res *res, int json, int raw, int noheadings, const struct bos_columns *cols)
 {
   struct rlimit oldlim;
   const bpl_res *rows[1];
@@ -491,12 +480,12 @@ bpl_show_one (pid_t pid, const bpl_res *res, int json, int raw, int noheadings)
   rows[0] = res;
   bpl_format_limit (soft[0], sizeof soft[0], oldlim.rlim_cur);
   bpl_format_limit (hard[0], sizeof hard[0], oldlim.rlim_max);
-  bpl_print_table (rows, soft, hard, 1, raw, noheadings);
+  bpl_print_table (rows, soft, hard, 1, raw, noheadings, cols);
   return EXECUTION_SUCCESS;
 }
 
 static int
-bpl_show_all (pid_t pid, int json, int raw, int noheadings,
+bpl_show_all (pid_t pid, int json, int raw, int noheadings, const struct bos_columns *cols,
               const unsigned char *selected, int nselected)
 {
   int rc = EXECUTION_SUCCESS;
@@ -538,7 +527,7 @@ bpl_show_all (pid_t pid, int json, int raw, int noheadings,
   if (json)
     puts ("]}");
   else
-    bpl_print_table (rows, soft, hard, n, raw, noheadings);
+    bpl_print_table (rows, soft, hard, n, raw, noheadings, cols);
   return rc;
 }
 
@@ -695,6 +684,7 @@ prlimit_builtin (WORD_LIST *list)
   int json = 0;
   int raw = 0;
   int noheadings = 0;
+  struct bos_columns cols = { 5, { 0, 1, 2, 3, 4 } };
   unsigned char selected[BPL_MAX_SELECTED] = { 0 };
   int nselected = 0;
   const bpl_res *res;
@@ -713,6 +703,16 @@ prlimit_builtin (WORD_LIST *list)
         { json = 1; continue; }
       if (strcmp (w, "--raw") == 0)
         { raw = 1; continue; }
+      if (!strncmp (w, "-o", 2) || !strcmp (w, "--output") || !strncmp (w, "--output=", 9))
+        {
+          const char *arg;
+          if (w[1] == 'o' && w[2]) arg = w + 2;
+          else if (w[1] == '-' && w[8] == '=') arg = w + 9;
+          else if ((p = p->next)) arg = p->word->word;
+          else { bos_shim_missing_arg (w, 'o', "prlimit"); return EXECUTION_FAILURE; }
+          if (bos_select_columns (&cols, arg, headers, BPL_COLS) < 0) return EXECUTION_FAILURE;
+          continue;
+        }
       if (strcmp (w, "--noheadings") == 0)
         { noheadings = 1; continue; }
       if (strcmp (w, "--") == 0)
@@ -807,7 +807,7 @@ prlimit_builtin (WORD_LIST *list)
     {
       if (set_spec)
         { builtin_error ("limit value requires -r RES"); return EX_USAGE; }
-      return bpl_show_all (pid, json, raw, noheadings, NULL, 0);
+      return bpl_show_all (pid, json, raw, noheadings, &cols, NULL, 0);
     }
   if (nselected > 1)
     {
@@ -816,7 +816,7 @@ prlimit_builtin (WORD_LIST *list)
           builtin_error ("only one resource may be set");
           return EX_USAGE;
         }
-      return bpl_show_all (pid, json, raw, noheadings, selected, nselected);
+      return bpl_show_all (pid, json, raw, noheadings, &cols, selected, nselected);
     }
   res = bpl_find_res (res_name);
   if (!res)
@@ -829,7 +829,7 @@ prlimit_builtin (WORD_LIST *list)
     }
   if (set_spec)
     return bpl_set_one (pid, res, set_spec);
-  return bpl_show_one (pid, res, json, raw, noheadings);
+  return bpl_show_one (pid, res, json, raw, noheadings, &cols);
 }
 
 char *prlimit_doc[] = {
