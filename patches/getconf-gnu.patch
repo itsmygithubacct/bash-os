@@ -1,6 +1,14 @@
 --- builtins/getconf.c
 +++ builtins/getconf.c
-@@ -251,11 +251,7 @@
+@@ -19,6 +19,7 @@
+ #include <config.h>
+ 
+ #include <unistd.h>
++#include <sys/resource.h>
+ #include <errno.h>
+ #include <error.h>
+ #include <string.h>
+@@ -251,11 +252,7 @@
  #ifdef _SC_UIO_MAXIOV
      { "UIO_MAXIOV", _SC_UIO_MAXIOV, SYSCONF },
  #endif
@@ -12,7 +20,7 @@
  #ifdef HAVE_LONG_LONG_INT
      { "ULLONG_MAX", VAL_ULLONG_MAX, CONSTANT },
  #endif
-@@ -274,9 +270,11 @@
+@@ -274,9 +271,11 @@
  #endif
  #ifdef _SC_NPROCESSORS_CONF
      { "_NPROCESSORS_CONF", _SC_NPROCESSORS_CONF, SYSCONF },
@@ -24,7 +32,7 @@
  #endif
  #ifdef _SC_PHYS_PAGES
      { "_PHYS_PAGES", _SC_PHYS_PAGES, SYSCONF },
-@@ -935,6 +933,12 @@
+@@ -935,6 +934,12 @@
      { "_POSIX_RAW_SOCKETS", _SC_RAW_SOCKETS, SYSCONF },
  #endif
  
@@ -37,7 +45,7 @@
      { NULL, 0, SYSCONF }
    };
  
-@@ -1032,26 +1036,363 @@
+@@ -1032,26 +1037,363 @@
    return (r);
  }
      
@@ -411,7 +419,7 @@
          r = EXECUTION_FAILURE;
      }
    return (r);
-@@ -1104,53 +1445,59 @@
+@@ -1104,53 +1446,72 @@
    switch (c->call)
      {
      case PATHCONF:
@@ -432,6 +440,19 @@
        errno = 0;
 -      value = sysconf (cn);
 +      value = c->call == PATHCONF ? pathconf (vpath, cn) : sysconf (cn);
++      /* glibc's ARG_MAX follows the stack limit: a quarter of the soft
++         RLIMIT_STACK, at least 131072 and at most 6 MiB (the kernel's cap
++         of three quarters of its 8 MiB stack default). */
++      if (c->call == SYSCONF && cn == _SC_ARG_MAX)
++        {
++          struct rlimit rl;
++          if (getrlimit (RLIMIT_STACK, &rl) == 0)
++            {
++              rlim_t q = rl.rlim_cur == RLIM_INFINITY ? (rlim_t) 6291456 : rl.rlim_cur / 4;
++              if (q > 6291456) q = 6291456;
++              value = q < 131072 ? 131072 : (long) q;
++            }
++        }
        if (value == -1L)
 -	{
 -	  if (errno)
