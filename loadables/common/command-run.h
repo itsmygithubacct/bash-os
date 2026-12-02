@@ -4,6 +4,9 @@
 #ifndef BASHOS_COMMAND_RUN_H
 #define BASHOS_COMMAND_RUN_H
 
+#include <sys/stat.h>
+#include <unistd.h>
+#include <string.h>
 #include "findcmd.h"
 #include "execute_cmd.h"
 #include "jobs.h"
@@ -174,10 +177,49 @@ bos_run_builtin (const char *program, char **argv, char **envp)
 /* bos_run_builtin for a runner's command: only a builtin that stands in
    for a program (bos_program_builtin); otherwise returns, and the caller
    searches PATH. */
+/* Nonzero when a PATH search (ENVP's PATH, or the shell's without ENVP)
+   finds an executable PROGRAM, as execvp's would: an unset PATH means
+   /bin:/usr/bin and an empty element the current directory. */
+static int
+bos_path_finds (const char *program, char **envp)
+{
+    const char *path = NULL;
+    if (envp) {
+        for (char **e = envp; *e; e++)
+            if (!strncmp (*e, "PATH=", 5)) { path = *e + 5; break; }
+    } else
+        path = get_string_value ("PATH");
+    if (!path)
+        path = "/bin:/usr/bin";
+    size_t plen = strlen (program);
+    for (;;) {
+        const char *end = strchr (path, ':');
+        size_t dlen = end ? (size_t) (end - path) : strlen (path);
+        char *full = xmalloc (dlen + plen + 3);
+        if (dlen) {
+            memcpy (full, path, dlen);
+            full[dlen] = '/';
+            strcpy (full + dlen + 1, program);
+        } else
+            strcpy (full, program);
+        struct stat st;
+        int ok = stat (full, &st) == 0 && S_ISREG (st.st_mode) && access (full, X_OK) == 0;
+        free (full);
+        if (ok)
+            return 1;
+        if (!end)
+            return 0;
+        path = end + 1;
+    }
+}
+
+/* A builtin stands in for a program only where the PATH search would find
+   that program, so `env -i PATH=. printf` fails with 127 as GNU env's does
+   (x6-101). */
 static void
 bos_run_program (const char *program, char **argv, char **envp)
 {
-    if (bos_program_builtin (program))
+    if (bos_program_builtin (program) && bos_path_finds (program, envp))
         bos_run_builtin (program, argv, envp);
 }
 
