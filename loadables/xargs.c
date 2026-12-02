@@ -1201,8 +1201,11 @@ bx_launch (char **argv, const sigset_t *mask, bx_spawn_state *state)
         bx_slot_env_free (slot_env);
         return -1;
     }
-    pid = fork ();
+    int error_pipe[2];
+    int have_pipe = pipe2 (error_pipe, O_CLOEXEC) == 0;
+    pid = have_pipe ? fork () : -1;
     if (pid == 0) {
+        close (error_pipe[0]);
         bos_prepare_child ();
         sigprocmask (SIG_SETMASK, mask, NULL);
         if (state->slot_name) {
@@ -1212,11 +1215,32 @@ bx_launch (char **argv, const sigset_t *mask, bx_spawn_state *state)
             if (slot) VSETATTR (slot, att_exported);
             environ = slot_env;
         }
-        bos_run_program (argv[0], argv, NULL);
+        if (bos_program_builtin (argv[0]) && builtin_address_internal (argv[0], 0)) {
+            close (error_pipe[1]);
+            bos_run_program (argv[0], argv, NULL);
+        }
         execvp (argv[0], argv);
         int code = (errno == ENOENT || errno == ENOTDIR) ? 127 : 126;
         fprintf (stderr, "xargs: %s: %s\n", argv[0], strerror (errno));
+        unsigned char tag = (unsigned char) code;
+        ssize_t sent;
+        do sent = write (error_pipe[1], &tag, 1); while (sent < 0 && errno == EINTR);
         _exit (code);
+    }
+    if (have_pipe) {
+        int saved = errno;
+        close (error_pipe[1]);
+        if (pid > 0) {
+            unsigned char tag;
+            ssize_t n;
+            do n = read (error_pipe[0], &tag, 1); while (n < 0 && errno == EINTR);
+            if (n == 1) {
+                while (waitpid (pid, NULL, 0) < 0 && errno == EINTR) { }
+                pid = -tag;
+            }
+        }
+        close (error_pipe[0]);
+        errno = saved;
     }
     bx_stdin_attach (state, detached);
     export_env = shell_env;
@@ -1268,8 +1292,6 @@ bx_run (char **argv, int n, int tflag, bx_spawn_state *state,
         if (WIFEXITED (status)) {
             int s = WEXITSTATUS (status);
             if (s == 0)   return BX_OK;
-            if (s == 127) return BX_NOTFOUND;
-            if (s == 126) return BX_NOEXEC;
             if (s == 255) {
                 if (bx_end_mask_interval (state) < 0) return BX_BAD;
                 builtin_error ("%s: exited with status 255; aborting", argv[0]);
@@ -1280,6 +1302,7 @@ bx_run (char **argv, int n, int tflag, bx_spawn_state *state,
         return BX_ANY_FAIL;
     }
     if (state->mask_error) return BX_BAD;
+    if (pid < -1) return (int) -pid;
     builtin_error ("fork: %s", strerror (errno));
     return BX_BAD;
 }
@@ -1303,7 +1326,7 @@ bx_spawn (char **argv, int n, int tflag, bx_spawn_state *state)
     sigset_t empty;
     sigemptyset (&empty);
     pid_t pid = bx_launch (argv, &empty, state);
-    if (pid < 0 && !state->mask_error)
+    if (pid == -1 && !state->mask_error)
         builtin_error ("fork: %s", strerror (errno));
     (void)n;
     return pid;
@@ -1331,8 +1354,6 @@ bx_status_to_rc (const char *cmd, int status)
     if (WIFEXITED (status)) {
         int s = WEXITSTATUS (status);
         if (s == 0)   return BX_OK;
-        if (s == 127) return BX_NOTFOUND;
-        if (s == 126) return BX_NOEXEC;
         if (s == 255) {
             builtin_error ("%s: exited with status 255; aborting", cmd);
             return BX_FATAL_255;
@@ -1783,7 +1804,7 @@ xargs_builtin (WORD_LIST *list)
                     if (!pool_fatal) {
                         bx_pick_slot (&spawn_state, pool_n);
                         pid_t pid = bx_spawn (argv, tmpl_n, tflag && !pflag, &spawn_state);
-                        if (pid < 0) { r = BX_BAD; rc = bx_fold (rc, r); }
+                        if (pid < 0) { r = pid == -1 ? BX_BAD : (int) -pid; rc = bx_fold (rc, r); }
                         else bx_record_spawn (pid, argv[0], pool_pids, pool_cmds,
                                               &pool_n, &spawn_state);
                     }
@@ -1887,7 +1908,7 @@ xargs_builtin (WORD_LIST *list)
                         if (!pool_fatal) {
                             bx_pick_slot (&spawn_state, pool_n);
                             pid_t pid = bx_spawn (argv, total, tflag && !pflag, &spawn_state);
-                            if (pid < 0) { r = BX_BAD; rc = bx_fold (rc, r); }
+                            if (pid < 0) { r = pid == -1 ? BX_BAD : (int) -pid; rc = bx_fold (rc, r); }
                             else bx_record_spawn (pid, argv[0], pool_pids, pool_cmds,
                                               &pool_n, &spawn_state);
                         }
@@ -1955,7 +1976,7 @@ xargs_builtin (WORD_LIST *list)
                     if (!pool_fatal) {
                         bx_pick_slot (&spawn_state, pool_n);
                         pid_t pid = bx_spawn (argv, total, tflag && !pflag, &spawn_state);
-                        if (pid < 0) { r = BX_BAD; rc = bx_fold (rc, r); }
+                        if (pid < 0) { r = pid == -1 ? BX_BAD : (int) -pid; rc = bx_fold (rc, r); }
                         else bx_record_spawn (pid, argv[0], pool_pids, pool_cmds,
                                               &pool_n, &spawn_state);
                     }

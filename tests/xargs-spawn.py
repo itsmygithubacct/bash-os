@@ -332,7 +332,7 @@ def main():
                          data=b"one\ntwo\n", output=b"plain:<one>\nplain:<two>\n",
                          unordered=True)
             for child_status, status in ((0, 0), (1, 123), (125, 123),
-                                         (126, 126), (127, 127), (255, 124)):
+                                         (126, 123), (127, 123), (255, 124)):
                 checks.check('xargs -n 1 -P "$1" "$2" status "$3"',
                              parallel, helper, child_status, data=b"one\n", status=status)
             checks.check('xargs -P "$1" "$2" signal', parallel, helper,
