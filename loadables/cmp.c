@@ -2,7 +2,7 @@
  *
  * Phase S of bash-os POSIX gap-fillers.
  *
- *   bashcmp [-l|-s] FILE1 FILE2 [SKIP1 [SKIP2]]
+ *   bashcmp [-l|-s] FILE1 [FILE2 [SKIP1 [SKIP2]]]
  *
  *   -l      list every diff: "<offset> <oct1> <oct2>" (1-indexed bytes,
  *           octal byte values without leading zero per POSIX).
@@ -17,7 +17,7 @@
  * the wording of GNU diffutils 3.4 and later. Like GNU cmp, the C/POSIX
  * message locale keeps POSIX's "char" instead of "byte".
  *
- * Either FILE may be "-" to read stdin (but only one — POSIX).
+ * An omitted second file or "-" denotes stdin.
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
@@ -259,8 +259,9 @@ cmp_builtin (WORD_LIST *list)
         }
     }
     bos_getopt_free (&g);
-    if (npath != 2) {
-        builtin_error ("missing operand after '%s'", npath ? paths[0] : bos_shim_prog_name ("cmp"));
+    if (npath == 1) paths[npath++] = "-";
+    if (!npath) {
+        builtin_error ("missing operand after '%s'", bos_shim_prog_name ("cmp"));
         bcm_try ();
         return EX_USAGE;
     }
@@ -269,12 +270,6 @@ cmp_builtin (WORD_LIST *list)
         bcm_try ();
         return EX_USAGE;
     }
-    if (strcmp (paths[0], "-") == 0 && strcmp (paths[1], "-") == 0) {
-        builtin_error ("only one stdin operand is supported");
-        bcm_try ();
-        return EX_USAGE;
-    }
-
     int fd[2];
     int owned[2] = { strcmp (paths[0], "-") != 0, strcmp (paths[1], "-") != 0 };
     /* Check before opening operands: an owned file may reuse descriptor 0. */
@@ -282,6 +277,7 @@ cmp_builtin (WORD_LIST *list)
         builtin_error ("standard input: %s", strerror (errno));
         return 2;
     }
+    if (!owned[0] && !owned[1] && skip[0] == skip[1]) return 0;
     if (bcm_open (paths[0], &fd[0]) < 0) return 2;
     if (bcm_open (paths[1], &fd[1]) < 0) {
         if (owned[0]) close (fd[0]);
@@ -405,7 +401,7 @@ done:
 char *cmp_doc[] = {
     "Byte-compare two files.",
     "",
-    "    bashcmp [-b] [-l|-s] [-i SKIP[:SKIP2]] [-n LIMIT] FILE1 FILE2 [SKIP1 [SKIP2]]",
+    "    bashcmp [-b] [-l|-s] [-i SKIP[:SKIP2]] [-n LIMIT] FILE1 [FILE2 [SKIP1 [SKIP2]]]",
     "        Default: print 'FILE1 FILE2 differ: byte N, line M' on first",
     "        diff ('char' instead of 'byte' in the C/POSIX locale, as GNU).",
     "        Exit 0 (same), 1 (differ), 2 (error).",
@@ -418,7 +414,7 @@ char *cmp_doc[] = {
     "    SKIP — skip leading bytes (default 0). SKIP and LIMIT may end in",
     "    K, M, G, T, P, E (powers of 1024) or kB, MB, ... (powers of 1000).",
     "",
-    "Either file may be '-' to read stdin (but only one).",
+    "An omitted second file or '-' denotes standard input.",
     (char *)NULL
 };
 
@@ -427,6 +423,6 @@ struct builtin bashcmp_struct = {
     cmp_builtin,
     BUILTIN_ENABLED,
     cmp_doc,
-    "bashcmp [-bls] [-i SKIP[:SKIP2]] [-n LIMIT] FILE1 FILE2 [SKIP1 [SKIP2]]",
+    "bashcmp [-bls] [-i SKIP[:SKIP2]] [-n LIMIT] FILE1 [FILE2 [SKIP1 [SKIP2]]]",
     0
 };

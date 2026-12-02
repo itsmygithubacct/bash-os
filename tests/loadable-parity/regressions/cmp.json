@@ -123,10 +123,10 @@
     {
       "id": "builtin-type-help",
       "kind": "contract",
-      "purpose": "Use Bash builtins to confirm cmp is registered as a builtin and its documented byte-comparison and single-stdin contract appears in help.",
-      "script": "kind=$(type -t cmp); doc=$(help cmp); [[ $kind == builtin ]] || exit 1; [[ $doc == *\"Byte-compare two files.\"* ]] || exit 1; [[ $doc == *\"Either file may be '-' to read stdin (but only one).\"* ]] || exit 1; printf 'builtin; byte-compare help; one stdin operand documented\\n'",
+      "purpose": "Use Bash builtins to confirm cmp is registered as a builtin and its documented byte-comparison and standard input contract appears in help.",
+      "script": "kind=$(type -t cmp); doc=$(help cmp); [[ $kind == builtin ]] || exit 1; [[ $doc == *\"Byte-compare two files.\"* ]] || exit 1; [[ $doc == *\"An omitted second file or '-' denotes standard input.\"* ]] || exit 1; printf 'builtin; byte-compare help; standard input documented\\n'",
       "expected_status": 0,
-      "stdout": "builtin; byte-compare help; one stdin operand documented\n",
+      "stdout": "builtin; byte-compare help; standard input documented\n",
       "stderr": "empty"
     },
     {
