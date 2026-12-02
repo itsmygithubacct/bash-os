@@ -2333,6 +2333,16 @@ find_builtin (WORD_LIST *list)
         if      (!strcmp (a, "-H")) follow = BF_FOLLOW_ARGS;
         else if (!strcmp (a, "-L")) follow = BF_FOLLOW_ALL;
         else if (!strcmp (a, "-P")) follow = BF_FOLLOW_NONE;
+        else if (!strncmp (a, "-O", 2)) {
+            const char *digits = a + 2;
+            if (!*digits || digits[strspn (digits, "0123456789")] ||
+                strtoul (digits, NULL, 10) > USHRT_MAX) {
+                builtin_error ("invalid optimization level: %s", digits);
+                free (argv);
+                return EXECUTION_FAILURE;
+            }
+            /* The traversal evaluates expressions in source order at every level. */
+        }
         else break;
         opt_start++;
     }
