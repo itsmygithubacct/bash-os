@@ -193,7 +193,8 @@ typedef struct {
   int         insecure;        /* -k */
   int         connect_time;    /* --connect-timeout SEC */
   int         max_time;        /* --max-time SEC */
-  int         max_redirs;      /* --max-redirs N (0 = use BCURL_MAX_REDIRECTS) */
+  int         max_redirs;      /* --max-redirs N: 0 follows none, -1 any number */
+  int         max_redirs_set;  /* else BCURL_MAX_REDIRECTS */
   int         method_set;      /* -X/--request given: keep it across redirects */
   int         offsite;         /* this hop is not on the first URL's origin */
   int         auth_dropped;    /* a hop left the first origin: -u stays off */
@@ -2359,18 +2360,57 @@ bc_file_url (bc_opts *o, const char *url)
       r.blen += (size_t) k;
     }
   close (fd);
+  size_t full = r.blen;
   if (o->resume_set && o->resume_from > 0)
     {
       size_t skip = (size_t) o->resume_from < r.blen ? (size_t) o->resume_from : r.blen;
       memmove (r.body, r.body + skip, r.blen - skip);
       r.blen -= skip;
     }
+  /* -r A-B, A- or -N: those bytes of the file, as curl reads a range of a
+     local file; a list of ranges takes its first (x6-005). */
+  if (o->range)
+    {
+      unsigned long long a = 0, b = r.blen ? r.blen - 1 : 0;
+      const char *q = o->range;
+      char *end;
+      if (*q == '-')
+        {
+          unsigned long long nlast = strtoull (q + 1, &end, 10);
+          a = nlast >= r.blen ? 0 : r.blen - nlast;
+        }
+      else
+        {
+          a = strtoull (q, &end, 10);
+          if (*end == '-' && isdigit ((unsigned char) end[1]))
+            b = strtoull (end + 1, &end, 10);
+        }
+      if (a >= r.blen || b < a)
+        { free (r.body); bc_curl_error (36, "Offset out of range"); return 36; }
+      if (b >= r.blen) b = r.blen - 1;
+      memmove (r.body, r.body + a, (size_t) (b - a + 1));
+      r.blen = (size_t) (b - a + 1);
+    }
+  /* -I and -i show the file's size and time, as curl's headers for a local
+     file (x6-022). */
+  if (o->head || o->include)
+    {
+      char when[64] = "";
+      struct tm tmv;
+      if (gmtime_r (&st.st_mtime, &tmv))
+        strftime (when, sizeof when, "%a, %d %b %Y %H:%M:%S GMT", &tmv);
+      char hb[256];
+      int hl = snprintf (hb, sizeof hb, "Content-Length: %zu\r\nAccept-ranges: bytes\r\nLast-Modified: %s\r\n",
+                         o->range ? r.blen : full, when);
+      r.headers = malloc ((size_t) hl + 1);
+      if (r.headers) { memcpy (r.headers, hb, (size_t) hl + 1); r.hlen = (size_t) hl; }
+    }
   bc_url u;
   memset (&u, 0, sizeof u);
   snprintf (u.scheme, sizeof u.scheme, "file");
   snprintf (u.path, sizeof u.path, "%s", path);
   int rc = 0;
-  if (!o->head && bc_emit (o, &u, &r) < 0) rc = 23;
+  if ((!o->head || r.headers) && bc_emit (o, &u, &r) < 0) rc = 23;
   else if (bc_emit_write_out (o, &r) < 0) rc = EXECUTION_FAILURE;
   bc_response_free (&r);
   return rc;
@@ -2846,8 +2886,10 @@ bc_set_data_opt (bc_opts *o, const char *arg, int allow_file)
   size_t len, kept = 0;
   if (bc_read_data_file (arg, &buf, &len) != EXECUTION_SUCCESS)
     return EXECUTION_FAILURE;
+  /* curl drops carriage returns, newlines and NUL bytes from -d @FILE
+     (x6-111). */
   for (size_t i = 0; i < len; i++)
-    if (buf[i] != '\r' && buf[i] != '\n')
+    if (buf[i] != '\r' && buf[i] != '\n' && buf[i] != '\0')
       buf[kept++] = buf[i];
   int rc = bc_add_data (o, buf, kept);
   free (buf);
@@ -3669,8 +3711,8 @@ bc_main (WORD_LIST *list)
       else if ((v = bc_long_eq (w, "--connect-timeout"))) { o.connect_time = atoi (v); }
       else if (!strcmp (w, "--max-time"))             { if (bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.max_time = atoi (v); }
       else if ((v = bc_long_eq (w, "--max-time")))     { o.max_time = atoi (v); }
-      else if (!strcmp (w, "--max-redirs"))           { if (bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.max_redirs = atoi (v); }
-      else if ((v = bc_long_eq (w, "--max-redirs")))   { o.max_redirs = atoi (v); }
+      else if (!strcmp (w, "--max-redirs"))           { if (bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.max_redirs = atoi (v); o.max_redirs_set = 1; }
+      else if ((v = bc_long_eq (w, "--max-redirs")))   { o.max_redirs = atoi (v); o.max_redirs_set = 1; }
       else if (!strcmp (w, "--features"))              o.features = 1;
       else if (!strcmp (w, "--head"))                  o.head = 1;
       else if (!strcmp (w, "--verbose"))               o.verbose = 1;
@@ -4085,7 +4127,9 @@ bc_main (WORD_LIST *list)
       if (o.follow && r.status >= 300 && r.status < 400
           && (r.location[0] || r.location_too_long || r.location_bad))
         {
-          int rcap = o.max_redirs > 0 ? o.max_redirs : BCURL_MAX_REDIRECTS;
+          /* --max-redirs 0 follows no redirect, as curl's does (x6-108). */
+          int rcap = !o.max_redirs_set ? BCURL_MAX_REDIRECTS
+                     : o.max_redirs < 0 ? INT_MAX : o.max_redirs;
           if (++redirects > rcap)
             { bc_curl_error (47, "Maximum (%d) redirects followed", rcap);
               bc_response_free (&r); free (o.cookie_alloc); free (o.body_alloc); free (o.content_type_alloc);
