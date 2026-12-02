@@ -609,7 +609,7 @@ bz_codec_zstd (int in_fd, int out_fd, int encode, int level)
    trailing garbage: bzip2 ignores them with a warning.  Returns 0, 1 after a
    diagnostic, or BZ_GARBAGE when garbage followed a complete stream. */
 static int
-bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level)
+bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level, int force_copy, int verbose)
 {
   bz_stream s;
   unsigned char inbuf[BZ_BUFSZ], outbuf[BZ_BUFSZ];
@@ -619,6 +619,43 @@ bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level)
   int started = 0;   /* the current stream has consumed input */
 
   memset (&s, 0, sizeof s);   /* bzalloc/bzfree/opaque NULL → libc malloc */
+
+  if (!encode && force_copy)
+    {
+      /* Keep the probed bytes also when stdin is a pipe. A partial BZh
+         signature goes to the decoder so truncation stays an error. */
+      size_t used = 0;
+      while (used < 4)
+        {
+          n = read (in_fd, inbuf + used, 4 - used);
+          if (n < 0 && errno == EINTR) continue;
+          if (n < 0) { builtin_error ("read: %s", strerror (errno)); return 1; }
+          if (!n) break;
+          used += n;
+        }
+      if (memcmp (inbuf, "BZh", used < 3 ? used : 3) ||
+          (used == 4 && (inbuf[3] < '1' || inbuf[3] > '9')))
+        {
+          for (;;)
+            {
+              size_t pos = 0;
+              while (pos < used)
+                {
+                  ssize_t w = write (out_fd, inbuf + pos, used - pos);
+                  if (w < 0 && errno == EINTR) continue;
+                  if (w <= 0) { builtin_error ("write failed"); return 1; }
+                  pos += w;
+                }
+              do { n = read (in_fd, inbuf, sizeof inbuf); } while (n < 0 && errno == EINTR);
+              if (n < 0) { builtin_error ("read: %s", strerror (errno)); return 1; }
+              if (!n) return 0;
+              used = (size_t)n;
+            }
+        }
+      s.next_in = (char *)inbuf;
+      s.avail_in = (unsigned int)used;
+      n = used;
+    }
 
   if (encode)
     {
@@ -744,6 +781,16 @@ bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level)
         break;
     }
 
+  if (encode && verbose && ret == BZ_STREAM_END)
+    {
+      uint64_t bytes = ((uint64_t)s.total_in_hi32 << 32) | s.total_in_lo32;
+      uint64_t compressed = ((uint64_t)s.total_out_hi32 << 32) | s.total_out_lo32;
+      if (!bytes) fputs ("no data compressed.\n", stderr);
+      else fprintf (stderr, "%.3f:1, %.3f bits/byte, %.2f%% saved, %llu in, %llu out.\n",
+                    (double)bytes / compressed, 8.0 * compressed / bytes,
+                    100.0 * (1.0 - (double)compressed / bytes),
+                    (unsigned long long)bytes, (unsigned long long)compressed);
+    }
   (encode ? BZ2_bzCompressEnd : BZ2_bzDecompressEnd) (&s);
   if (ret != BZ_STREAM_END) { builtin_error ("bzip2: truncated stream (compressed file ends unexpectedly)"); return 1; }
   return 0;
@@ -1330,6 +1377,7 @@ zlib_builtin (WORD_LIST *list)
   int in_fd = -1;
   int close_in = 0;
   int list_mode = 0, list_verbose = 0, list_robot = 0, list_quiet = 0;
+  int force_copy = 0;
   int garbage_status = 0;  /* -g: trailing garbage is exit status 2 */
 
   bz_xz_check = LZMA_CHECK_CRC64;
@@ -1341,7 +1389,7 @@ zlib_builtin (WORD_LIST *list)
   bz_xz_nblist = 0;
   reset_internal_getopt ();
   /* Single-char flags. -1..-9 also valid (level shortcuts). */
-  while ((opt = internal_getopt (list, "edglvqMzRrsC:m:f:B:F:L:0123456789")) != -1)
+  while ((opt = internal_getopt (list, "edgplvqMzRrsC:m:f:B:F:L:0123456789")) != -1)
     {
       switch (opt)
         {
@@ -1405,6 +1453,7 @@ zlib_builtin (WORD_LIST *list)
         case 'v': list_verbose++; break;
         case 'M': list_robot = 1; break;
         case 'q': list_quiet++; break;
+        case 'p': force_copy = 1; break;
         case 'g': garbage_status = 1; break;
         case 'e': encode = 1; break;
         case 'd': encode = 0; break;
@@ -1493,7 +1542,7 @@ zlib_builtin (WORD_LIST *list)
       rc = bz_codec_zstd (in_fd, STDOUT_FILENO, encode, level);
       break;
     case BZ_BZIP2:
-      rc = bz_codec_bzip2 (in_fd, STDOUT_FILENO, encode, level);
+      rc = bz_codec_bzip2 (in_fd, STDOUT_FILENO, encode, level, force_copy, list_verbose);
       break;
     default:
       rc = 1;
