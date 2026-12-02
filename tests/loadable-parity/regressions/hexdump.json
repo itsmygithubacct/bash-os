@@ -265,6 +265,105 @@
       "script": "hexdump --version </dev/null >/dev/null && echo ok1\nhexdump -V </dev/null >/dev/null && echo ok2",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "round66-stacked-formats",
+      "kind": "parity",
+      "purpose": "x4-029: each -e format string applies to the same block, in order.",
+      "script": "printf ab | hexdump --format '2/1 \"%02x\" \"\\n\"' --format '2/1 \"%c\" \"\\n\"'",
+      "expected_status": 0,
+      "requires": [
+        "hexdump"
+      ],
+      "stderr": "empty"
+    },
+    {
+      "id": "round66-format-file",
+      "kind": "parity",
+      "purpose": "x4-030: -f and --format-file read one format string per line, skipping blanks and comments.",
+      "script": "printf '# layout\\n\\n2/1 \"%02x\" \"\\\\n\"\\n' > layout\nprintf ab | hexdump --format-file layout\nprintf ab | hexdump -f layout",
+      "expected_status": 0,
+      "requires": [
+        "hexdump"
+      ],
+      "stderr": "empty"
+    },
+    {
+      "id": "round66-size-suffixes",
+      "kind": "parity",
+      "purpose": "x4-038: -s and -n take K, KiB and KB suffixes.",
+      "script": "head -c 3000 /dev/zero | tr '\\0' a > big\nprintf xyz >> big\nhexdump --skip 1KiB --length 2 --canonical big\nhexdump -n 1K -C big\nhexdump -s 1KB -n 4 -C big\nhexdump -n 1x big 2>&1 | sed 's/^[^:]*: //' || echo status=$?",
+      "expected_status": 0,
+      "requires": [
+        "hexdump"
+      ],
+      "stderr": "empty"
+    },
+    {
+      "id": "round66-one-byte-hex",
+      "kind": "parity",
+      "purpose": "x4-104: -X and --one-byte-hex show single hexadecimal bytes.",
+      "script": "printf 'abcdefghijklmnopq' | hexdump -X\nprintf ab | hexdump --one-byte-hex",
+      "expected_status": 0,
+      "requires": [
+        "hexdump"
+      ],
+      "stderr": "empty"
+    },
+    {
+      "id": "round66-more-conversions",
+      "kind": "parity",
+      "purpose": "x4-105, x4-129: %_u names, %s, %f and %_c's three octal digits.",
+      "script": "printf '\\n\\177\\001A' | hexdump --format '1/1 \"%_u|\"'; echo\nprintf ABCD | hexdump --format '1/4 \"%s\"'; echo\nprintf '\\0\\0\\0\\0' | hexdump --format '1/4 \"%f\"'; echo\nprintf '\\001\\002' | hexdump --format '1/1 \"%_c\\n\"'",
+      "expected_status": 0,
+      "requires": [
+        "hexdump"
+      ],
+      "stderr": "empty"
+    },
+    {
+      "id": "round66-spaced-slash",
+      "kind": "parity",
+      "purpose": "x4-106: blanks around the ITER/BYTES slash are allowed.",
+      "script": "printf A | hexdump --format '1 / 1 \"%02x\"'; echo",
+      "expected_status": 0,
+      "requires": [
+        "hexdump"
+      ],
+      "stderr": "empty"
+    },
+    {
+      "id": "round66-color-never",
+      "kind": "parity",
+      "purpose": "x4-123: --color=never and -Lnever are accepted with an ordinary dump.",
+      "script": "printf ab | hexdump --color=never --canonical\nprintf ab | hexdump -Lnever -C\n{ printf ab | hexdump -Lbogus -C 2>&1 || echo status=$?; } | sed 's/^[^:]*: //'",
+      "expected_status": 0,
+      "requires": [
+        "hexdump"
+      ],
+      "stderr": "empty"
+    },
+    {
+      "id": "round66-custom-squeeze",
+      "kind": "parity",
+      "purpose": "x4-128: repeated blocks of a custom format print one '*' unless -v.",
+      "script": "printf BBBBBBC | hexdump --format '1/1 \"%02x\\n\"'\nprintf BBBBB | hexdump -e '2/1 \"%02x\" \"\\n\"'\nprintf BBB | hexdump -v --format '1/1 \"%02x\\n\"'",
+      "expected_status": 0,
+      "requires": [
+        "hexdump"
+      ],
+      "stderr": "empty"
+    },
+    {
+      "id": "round66-format-errors",
+      "kind": "parity",
+      "purpose": "Format errors use util-linux's diagnostics and status 1.",
+      "script": "for f in x '\"%y\"' '\"%s\"' '1/3 \"%x\"' '2/1 \"%c%c\"'; do hexdump -e \"$f\" /dev/null 2>&1 || echo status=$?; done 2>&1 | sed 's/^[^:]*: //'",
+      "expected_status": 0,
+      "requires": [
+        "hexdump"
+      ],
+      "stderr": "empty"
     }
   ]
 }

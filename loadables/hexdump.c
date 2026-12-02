@@ -1,37 +1,27 @@
 /* SPDX-License-Identifier: MIT */
-/* hexdump.c — hexdump(1) compatible builtin focused on -C canonical.
+/* hexdump.c — hexdump(1) compatible builtin.
  *
- * Cmd surfaces (Round 1778961001 / Doc 56, ML-T2-09):
+ *   hexdump [-bcCdovxX] [-e FORMAT] [-f FILE] [-L[WHEN]] [-n LENGTH]
+ *           [-s OFFSET] [FILE...]
  *
- *   hexdump [-C] [-e FORMAT] [-n LIMIT] [-s OFFSET] [FILE...]
+ * Every display mode is a list of format strings, as in util-linux: the
+ * one-letter presets (-b -c -C -d -o -x -X) add their own strings, -e adds
+ * one, -f adds one per line of a file, and with none of them the default
+ * two-byte hex layout is used (the canonical layout when the command runs
+ * as hd).  The input is read in blocks the size of the largest format
+ * string; each string in turn is applied to the same block.  A block equal
+ * to the one before it prints a single "*" line unless -v is given.  A
+ * "%_A" conversion prints only once, after the input ends.
  *
- *   -C              canonical (hex + ASCII): one 16-byte row with
- *                   8-byte split, trailing `|ASCII|` gutter. Final
- *                   offset line uses 8 hex digits.
- *   -n LIMIT        stop after LIMIT bytes (decimal; 0x.. hex; 0... octal)
- *   -s OFFSET       skip OFFSET bytes before formatting (same numeric form)
+ * A format string is a sequence of units, each [ITER][/BYTES] "TEXT",
+ * where TEXT holds printf-style conversions: d i o u x X (1, 2, 4 or 8
+ * bytes), e f g E G (4 or 8 bytes), c, s (BYTES or a precision gives the
+ * length), %_a/%_A[dox] for the offset, %_c, %_p and %_u for one byte.
+ * Color directives (_L[...]) are accepted and ignored; output is never
+ * colored.
  *
- *   No flags: default = util-linux's bare `hexdump` format — sixteen
- *   bytes per row formatted as eight 16-bit little-endian hex words,
- *   addresses in 7-hex-digit, no ASCII gutter.
- *
- * `-e FORMAT` supports the common hexdump format-unit subset:
- * quoted printf-style strings, optional ITER/BYTES prefixes, integer
- * conversions over little-endian byte groups, `%%`, `%_p`, `%_c`,
- * and `%_a`/`%_A` address pseudo-conversions.  It intentionally does
- * not attempt the full util-linux color/file format language.
- *
- * Reads stdin when no FILE given (or `-` as FILE name). Multiple FILEs
- * concatenate logically — `-s` and `-n` apply across the combined stream
- * (matching util-linux semantics).
- *
- * Counterparts:
- *   research/refs/util-linux/text-utils/hexdump.c — canonical
- *   research/refs/busybox/util-linux/hexdump.c    — tiny variant
- *
- * Output goal: byte-for-byte parity with util-linux hexdump -C on
- * fixture-sized inputs (smoke fixture lives in
- * tests/bash-os/335-hexdump.sh).
+ * Reads stdin when no FILE is given (or `-` as FILE name). Multiple FILEs
+ * form one stream; -s and -n apply across it.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
  */
@@ -52,615 +42,462 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 
-#define HD_LINE 16   /* 16 bytes per output line — fixed for both formats */
+/* Print-unit kinds: one conversion (or plain text) inside a format unit. */
+enum { PR_TEXT, PR_ADDR, PR_CHAR, PR_INT, PR_UINT, PR_DBL, PR_STR,
+       PR_C, PR_P, PR_U, PR_PAD };
 
 typedef struct {
-    int canonical;          /* -C flag */
-    char *format;           /* -e FORMAT; NULL = built-in default/-C modes */
-    long long limit;        /* -1 = unlimited; >=0 = stop after N bytes */
-    long long skip;         /* 0 = none; >0 = skip N bytes before formatting */
-    int verbose;            /* -v: print every row; 0 = fold runs with '*' */
-    int shortcut;           /* set by -b/-c/-d/-o/-x; triggers util-linux's
-                               special final-offset line at EOF. Bare -e
-                               does not, even if it includes %_ax. */
-} hd_opts;
+    char *fmt;          /* printf format: leading text + one conversion */
+    size_t conv;        /* index of the conversion letter in fmt */
+    int kind, bcnt;
+    long nospace;       /* index of a trailing blank dropped on the last
+                           iteration, or -1 */
+} hd_pr;
 
 typedef struct {
-    int iter;
-    int bytes;
-    int consumes;
-    char *fmt;
-} hd_fmt_unit;
+    int reps, bcnt, setrep, endonly;
+    char *text;         /* the unit's quoted text, escapes applied */
+    hd_pr *pr;
+    size_t npr;
+} hd_fu;
 
 typedef struct {
-    hd_fmt_unit *v;
-    size_t n, cap;
-} hd_fmt_prog;
+    hd_fu *fu;
+    size_t nfu;
+    int bcnt;
+} hd_fs;
 
 typedef struct {
-    unsigned char *data;
-    size_t len, cap;
-} hd_buf;
+    hd_fs *fs;
+    size_t nfs;
+    int blocksize;
+    hd_fu *endfu;       /* the last unit holding %_A, printed at the end */
+} hd_prog;
 
-/* Parse a numeric argument the way hexdump does: decimal default,
-   `0x.../0X...` for hex, `0...` for octal. Rejects empty/non-numeric.
-   `*out` is set on success; -1 returned on parse failure. */
-static int
-hd_parse_count (const char *s, long long *out, const char *what)
-{
-    if (!s || !*s) { builtin_error ("%s: numeric value required", what); return -1; }
-    errno = 0;
-    char *end = NULL;
-    long long v = strtoll (s, &end, 0);
-    if (errno != 0 || !end || *end != '\0' || end == s) {
-        builtin_error ("%s: must be a number (got '%s')", what, s);
-        return -1;
-    }
-    if (v < 0) {
-        builtin_error ("%s: must be non-negative (got %lld)", what, v);
-        return -1;
-    }
-    *out = v;
-    return 0;
-}
-
-/* Write a canonical row (-C format):
-   00000000  48 65 6c 6c 6f 20 57 6f  72 6c 64 0a              |Hello World.|
-   The 8/8 byte split is at byte 8 with a single extra space. Trailing
-   short rows are padded with `   ` (three spaces per missing byte) so
-   the gutter aligns. */
-static void
-hd_print_canonical_row (long long off, const unsigned char *buf, size_t n)
-{
-    printf ("%08llx ", off);
-    for (size_t i = 0; i < HD_LINE; i++) {
-        if (i == 8) putchar (' ');           /* extra split-gap */
-        if (i < n) printf (" %02x", buf[i]);
-        else       printf ("   ");
-    }
-    printf ("  |");
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = buf[i];
-        putchar (isprint (c) ? c : '.');
-    }
-    printf ("|\n");
-}
-
-/* Default (no flag) format: 16 bytes per row as 8 little-endian 16-bit
-   words, addresses 7 hex digits, no ASCII gutter. Short rows print only
-   the complete-word part for the bytes that exist (util-linux behavior:
-   trailing odd byte at end of file is rendered as a single 2-digit byte
-   word, e.g. " 00xx" with no padding to the right). */
-static void
-hd_print_default_row (long long off, const unsigned char *buf, size_t n)
-{
-    printf ("%07llx", off);
-    size_t words = 0;
-    for (size_t i = 0; i < n; i += 2) {
-        if (i + 1 < n) {
-            unsigned w = (unsigned) buf[i] | ((unsigned) buf[i + 1] << 8);
-            printf (" %04x", w);
-        } else {
-            /* trailing single byte at EOF — emit as low byte only.
-               util-linux renders this as " %04x" treating the absent
-               high byte as 0. */
-            unsigned w = (unsigned) buf[i];
-            printf (" %04x", w);
-        }
-        words++;
-    }
-    /* Pad partial rows out to the full 8-word width with trailing spaces
-       (util-linux uses 5 chars per word position: space + 4 hex digits). */
-    for (size_t i = words; i < 8; i++)
-        printf ("     ");
-    putchar ('\n');
-}
+static const char hd_flagspec[] = ".#-+ 0123456789";
 
 static void
-hd_buf_free (hd_buf *b)
+hd_prog_free (hd_prog *pg)
 {
-    free (b->data);
-    b->data = NULL;
-    b->len = b->cap = 0;
-}
-
-static int
-hd_buf_append (hd_buf *b, const unsigned char *p, size_t n)
-{
-    if (n == 0) return 0;
-    if (b->len > SIZE_MAX - n) return -1;
-    size_t need = b->len + n;
-    if (need > b->cap) {
-        size_t nc = b->cap ? b->cap : 4096;
-        while (nc < need) {
-            if (nc > SIZE_MAX / 2) { nc = need; break; }
-            nc *= 2;
+    for (size_t i = 0; i < pg->nfs; i++) {
+        hd_fs *fs = &pg->fs[i];
+        for (size_t j = 0; j < fs->nfu; j++) {
+            for (size_t k = 0; k < fs->fu[j].npr; k++)
+                free (fs->fu[j].pr[k].fmt);
+            free (fs->fu[j].pr);
+            free (fs->fu[j].text);
         }
-        unsigned char *nv = realloc (b->data, nc);
-        if (!nv) return -1;
-        b->data = nv;
-        b->cap = nc;
+        free (fs->fu);
     }
-    memcpy (b->data + b->len, p, n);
-    b->len += n;
-    return 0;
+    free (pg->fs);
+    memset (pg, 0, sizeof *pg);
 }
 
+static const char *
+hd_skip_space (const char *p)
+{
+    while (*p && isspace ((unsigned char) *p)) p++;
+    return p;
+}
+
+/* Backslash escapes inside a unit's quotes: \a \b \f \n \r \t \v; any
+   other escaped character stands for itself. */
 static void
-hd_fmt_free (hd_fmt_prog *p)
+hd_unescape (char *s)
 {
-    for (size_t i = 0; i < p->n; i++)
-        free (p->v[i].fmt);
-    free (p->v);
-    p->v = NULL;
-    p->n = p->cap = 0;
-}
-
-static int
-hd_fmt_push (hd_fmt_prog *p, hd_fmt_unit *u)
-{
-    if (p->n == p->cap) {
-        size_t nc = p->cap ? p->cap * 2 : 8;
-        hd_fmt_unit *nv = realloc (p->v, nc * sizeof (*nv));
-        if (!nv) return -1;
-        p->v = nv;
-        p->cap = nc;
-    }
-    p->v[p->n++] = *u;
-    return 0;
-}
-
-static int
-hd_is_conv (int c)
-{
-    return c == 'd' || c == 'i' || c == 'u' || c == 'o' ||
-           c == 'x' || c == 'X' || c == 'c';
-}
-
-static int
-hd_fmt_consumes (const char *s)
-{
-    for (const char *p = s; *p; p++) {
-        if (*p != '%') continue;
-        p++;
-        if (*p == '%') continue;
-        while (*p && strchr ("#0-+ '0123456789.*hljztL", *p))
-            p++;
-        if (*p == '_' && (p[1] == 'a' || p[1] == 'A')) {
-            if (p[2]) p += 2;
-            continue;
-        }
-        if (*p == '_' && (p[1] == 'p' || p[1] == 'c'))
-            return 1;
-        if (hd_is_conv ((unsigned char)*p))
-            return 1;
-    }
-    return 0;
-}
-
-static int
-hd_fmt_default_bytes (const char *s)
-{
-    for (const char *p = s; *p; p++) {
-        if (*p != '%') continue;
-        p++;
-        if (*p == '%') continue;
-        while (*p && strchr ("#0-+ '0123456789.*", *p))
-            p++;
-        if (*p == '_' && (p[1] == 'p' || p[1] == 'c'))
-            return 1;
-        int long_seen = 0, short_seen = 0, char_seen = 0;
-        while (*p && strchr ("hljztL", *p)) {
-            if (*p == 'l' || *p == 'j' || *p == 'z' || *p == 't' || *p == 'L')
-                long_seen++;
-            if (*p == 'h') {
-                if (p[1] == 'h') { char_seen = 1; p++; }
-                else short_seen = 1;
-            }
-            p++;
-        }
-        if (*p == 'c') return 1;
-        if (hd_is_conv ((unsigned char)*p)) {
-            if (char_seen) return 1;
-            if (short_seen) return 2;
-            if (long_seen) return 8;
-            return 2;
+    char *o = s;
+    for (; *s; s++, o++) {
+        if (*s != '\\' || !s[1]) { *o = *s; continue; }
+        switch (*++s) {
+        case 'a': *o = '\a'; break;
+        case 'b': *o = '\b'; break;
+        case 'f': *o = '\f'; break;
+        case 'n': *o = '\n'; break;
+        case 'r': *o = '\r'; break;
+        case 't': *o = '\t'; break;
+        case 'v': *o = '\v'; break;
+        default:  *o = *s; break;
         }
     }
-    return 1;
-}
-
-static char *
-hd_parse_quoted (const char **sp)
-{
-    const char *s = *sp;
-    if (*s != '"') return NULL;
-    s++;
-    size_t cap = strlen (s) + 1, n = 0;
-    char *out = malloc (cap);
-    if (!out) return NULL;
-    while (*s && *s != '"') {
-        unsigned char c = (unsigned char)*s++;
-        if (c == '\\' && *s) {
-            c = (unsigned char)*s++;
-            switch (c) {
-            case 'n': c = '\n'; break;
-            case 'r': c = '\r'; break;
-            case 't': c = '\t'; break;
-            case 'b': c = '\b'; break;
-            case 'f': c = '\f'; break;
-            case 'v': c = '\v'; break;
-            case '\\': c = '\\'; break;
-            case '"': c = '"'; break;
-            case '0':
-                c = 0;
-                for (int oi = 0; oi < 2 && *s >= '0' && *s <= '7'; oi++)
-                    c = (unsigned char)((c * 8) + (*s++ - '0'));
-                break;
-            default: break;
-            }
-        }
-        out[n++] = (char)c;
-    }
-    if (*s != '"') {
-        free (out);
-        return NULL;
-    }
-    out[n] = '\0';
-    *sp = s + 1;
-    return out;
+    *o = '\0';
 }
 
 static int
-hd_parse_format (const char *fmt, hd_fmt_prog *prog)
+hd_bad_format (const char *fmt)
 {
+    builtin_error ("bad format {%s}", fmt);
+    return -1;
+}
+
+/* Split one format string into units and append it to the program. */
+static int
+hd_add_format (hd_prog *pg, const char *fmt)
+{
+    hd_fs *nv = realloc (pg->fs, (pg->nfs + 1) * sizeof *nv);
+    if (!nv) { builtin_error ("out of memory"); return -1; }
+    pg->fs = nv;
+    hd_fs *fs = &pg->fs[pg->nfs++];
+    memset (fs, 0, sizeof *fs);
+
     const char *p = fmt;
-    while (*p) {
-        while (isspace ((unsigned char)*p)) p++;
+    for (;;) {
+        p = hd_skip_space (p);
         if (!*p) break;
-        int iter = 1, bytes = 0;
-        if (isdigit ((unsigned char)*p)) {
-            char *end = NULL;
+        hd_fu u;
+        memset (&u, 0, sizeof u);
+        u.reps = 1;
+        if (isdigit ((unsigned char) *p)) {
+            char *end;
+            errno = 0;
             long n = strtol (p, &end, 10);
-            if (n <= 0 || n > INT_MAX) {
-                builtin_error ("-e FORMAT: bad iteration count");
-                return -1;
-            }
-            p = end;
-            if (*p == '/') {
-                iter = (int)n;
-                p++;
-                if (!isdigit ((unsigned char)*p)) {
-                    builtin_error ("-e FORMAT: byte count required after /");
-                    return -1;
-                }
-                long b = strtol (p, &end, 10);
-                if (b <= 0 || b > 8) {
-                    builtin_error ("-e FORMAT: byte count must be 1..8");
-                    return -1;
-                }
-                bytes = (int)b;
-                p = end;
-            } else {
-                builtin_error ("-e FORMAT: counts must use ITER/BYTES");
-                return -1;
-            }
-            while (isspace ((unsigned char)*p)) p++;
+            if (errno || n > INT_MAX || (!isspace ((unsigned char) *end) && *end != '/'))
+                return hd_bad_format (fmt);
+            u.reps = (int) n;
+            u.setrep = 1;
+            p = hd_skip_space (end + 1);
         }
-        char *q = hd_parse_quoted (&p);
-        if (!q) {
-            builtin_error ("-e FORMAT: expected quoted format unit");
-            return -1;
+        if (*p == '/')
+            p = hd_skip_space (p + 1);
+        if (isdigit ((unsigned char) *p)) {
+            char *end;
+            errno = 0;
+            long n = strtol (p, &end, 10);
+            if (errno || n > INT_MAX || !isspace ((unsigned char) *end))
+                return hd_bad_format (fmt);
+            u.bcnt = (int) n;
+            p = hd_skip_space (end + 1);
         }
-        hd_fmt_unit u;
-        u.iter = iter;
-        u.fmt = q;
-        u.consumes = hd_fmt_consumes (q);
-        u.bytes = bytes ? bytes : (u.consumes ? hd_fmt_default_bytes (q) : 0);
-        if (u.consumes && u.bytes <= 0) u.bytes = 1;
-        if (hd_fmt_push (prog, &u) < 0) {
-            free (q);
-            builtin_error ("-e FORMAT: out of memory");
-            return -1;
-        }
-    }
-    if (prog->n == 0) {
-        builtin_error ("-e FORMAT: empty format");
-        return -1;
+        if (*p != '"')
+            return hd_bad_format (fmt);
+        const char *q = strchr (p + 1, '"');
+        if (!q)
+            return hd_bad_format (fmt);
+        u.text = strndup (p + 1, (size_t) (q - p - 1));
+        if (!u.text) { builtin_error ("out of memory"); return -1; }
+        hd_unescape (u.text);
+        p = q + 1;
+        hd_fu *fv = realloc (fs->fu, (fs->nfu + 1) * sizeof *fv);
+        if (!fv) { free (u.text); builtin_error ("out of memory"); return -1; }
+        fs->fu = fv;
+        fs->fu[fs->nfu++] = u;
     }
     return 0;
 }
 
-static unsigned long long
-hd_get_le (const unsigned char *p, size_t avail, int bytes)
+/* Bytes one pass of a format string consumes, before its units are split. */
+static int
+hd_fs_size (const hd_fs *fs)
 {
-    unsigned long long v = 0;
-    for (int i = 0; i < bytes && (size_t)i < avail; i++)
-        v |= ((unsigned long long)p[i]) << (8 * i);
-    return v;
+    long long size = 0;
+    for (size_t i = 0; i < fs->nfu; i++) {
+        const hd_fu *u = &fs->fu[i];
+        if (u->bcnt) { size += (long long) u->bcnt * u->reps; continue; }
+        int bcnt = 0;
+        for (const char *f = u->text; *f; ) {
+            if (*f++ != '%') continue;
+            int prec = 0;
+            while (*f && strchr (hd_flagspec + 1, *f)) f++;
+            if (*f == '.' && isdigit ((unsigned char) f[1])) {
+                prec = (int) strtol (f + 1, (char **) &f, 10);
+            }
+            if (!*f) break;
+            if (strchr ("diouxX", *f)) bcnt += 4;
+            else if (strchr ("efgEG", *f)) bcnt += 8;
+            else if (*f == 's') bcnt += prec;
+            else if (*f == 'c' || (*f == '_' && f[1] && strchr ("cpu", f[1]))) {
+                bcnt++;
+                if (*f == '_') f++;
+            }
+            f++;
+        }
+        size += (long long) bcnt * u->reps;
+    }
+    return size > INT_MAX ? INT_MAX : (int) size;
+}
+
+static int
+hd_bad_count (const char *conv, size_t len)
+{
+    builtin_error ("bad byte count for conversion character %.*s", (int) len, conv);
+    return -1;
+}
+
+static int
+hd_bad_conv (const char *conv, size_t len)
+{
+    builtin_error ("bad conversion character %%%.*s", (int) len, conv);
+    return -1;
+}
+
+static int
+hd_push_pr (hd_fu *u, hd_pr *pr)
+{
+    hd_pr *nv = realloc (u->pr, (u->npr + 1) * sizeof *nv);
+    if (!nv) { free (pr->fmt); builtin_error ("out of memory"); return -1; }
+    u->pr = nv;
+    u->pr[u->npr++] = *pr;
+    return 0;
+}
+
+/* Break each unit into print units with their byte counts. */
+static int
+hd_rewrite (hd_prog *pg, hd_fs *fs)
+{
+    for (size_t i = 0; i < fs->nfu; i++) {
+        hd_fu *u = &fs->fu[i];
+        int nconv = 0;
+        const char *fp = u->text;
+        while (*fp) {
+            hd_pr pr;
+            memset (&pr, 0, sizeof pr);
+            pr.nospace = -1;
+            const char *p1 = strchr (fp, '%');
+            if (!p1) {
+                pr.kind = PR_TEXT;
+                pr.fmt = strdup (fp);
+                if (!pr.fmt) { builtin_error ("out of memory"); return -1; }
+                if (hd_push_pr (u, &pr) < 0) return -1;
+                break;
+            }
+            int prec = 0, prec_seen = 0;
+            p1++;
+            if (u->bcnt) {
+                while (*p1 && strchr (hd_flagspec, *p1)) p1++;
+            } else {
+                while (*p1 && strchr (hd_flagspec + 1, *p1)) p1++;
+                if (*p1 == '.' && isdigit ((unsigned char) p1[1])) {
+                    prec = (int) strtol (p1 + 1, (char **) &p1, 10);
+                    prec_seen = 1;
+                }
+            }
+            const char *p2 = *p1 ? p1 + 1 : p1;
+            char cs[4] = { *p1, 0, 0, 0 };
+            switch (*p1) {
+            case 'c':
+                pr.kind = PR_CHAR;
+                if (u->bcnt > 1) return hd_bad_count (p1, 1);
+                pr.bcnt = 1;
+                break;
+            case 'd': case 'i':
+            case 'o': case 'u': case 'x': case 'X':
+                pr.kind = strchr ("di", *p1) ? PR_INT : PR_UINT;
+                cs[0] = 'l'; cs[1] = 'l'; cs[2] = *p1;
+                switch (u->bcnt) {
+                case 0: pr.bcnt = 4; break;
+                case 1: case 2: case 4: case 8: pr.bcnt = u->bcnt; break;
+                default: return hd_bad_count (p1, 1);
+                }
+                break;
+            case 'e': case 'f': case 'g': case 'E': case 'G':
+                pr.kind = PR_DBL;
+                switch (u->bcnt) {
+                case 0: pr.bcnt = 8; break;
+                case 4: case 8: pr.bcnt = u->bcnt; break;
+                default: return hd_bad_count (p1, 1);
+                }
+                break;
+            case 's':
+                pr.kind = PR_STR;
+                if (u->bcnt) pr.bcnt = u->bcnt;
+                else if (prec_seen) pr.bcnt = prec;
+                else {
+                    builtin_error ("%%s requires a precision or a byte count");
+                    return -1;
+                }
+                break;
+            case '_':
+                p2 = p1[1] ? p1 + 2 : p1 + 1;
+                switch (p1[1]) {
+                case 'A':
+                case 'a':
+                    if (p1[1] == 'A') { pg->endfu = u; u->endonly = 1; }
+                    pr.kind = PR_ADDR;
+                    if (!p1[2] || !strchr ("dox", p1[2]))
+                        return hd_bad_conv (p1, p1[2] ? 3 : 2);
+                    p2 = p1 + 3;
+                    cs[0] = 'l'; cs[1] = 'l'; cs[2] = p1[2];
+                    break;
+                case 'c': case 'p': case 'u':
+                    pr.kind = p1[1] == 'c' ? PR_C : p1[1] == 'p' ? PR_P : PR_U;
+                    if (p1[1] == 'p') cs[0] = 'c';
+                    if (u->bcnt > 1) return hd_bad_count (p1, 2);
+                    pr.bcnt = 1;
+                    break;
+                default:
+                    return hd_bad_conv (p1, p1[1] ? 2 : 1);
+                }
+                break;
+            default:
+                return hd_bad_conv (p1, *p1 ? 1 : 0);
+            }
+            /* Color directives are accepted and skipped. */
+            if (p2[0] == '_' && p2[1] == 'L') {
+                const char *close = strrchr (p2, ']');
+                if (!close) return hd_bad_conv ("_L", 2);
+                p2 = close + 1;
+            }
+            size_t lead = (size_t) (p1 - fp), cl = strlen (cs);
+            pr.fmt = malloc (lead + cl + 1);
+            if (!pr.fmt) { builtin_error ("out of memory"); return -1; }
+            memcpy (pr.fmt, fp, lead);
+            memcpy (pr.fmt + lead, cs, cl + 1);
+            pr.conv = lead;
+            fp = p2;
+            if (pr.kind != PR_ADDR && u->bcnt && nconv++) {
+                free (pr.fmt);
+                builtin_error ("byte count with multiple conversion characters");
+                return -1;
+            }
+            if (hd_push_pr (u, &pr) < 0) return -1;
+        }
+        if (!u->bcnt)
+            for (size_t k = 0; k < u->npr; k++)
+                u->bcnt += u->pr[k].bcnt;
+    }
+    /* A string shorter than the block repeats its last unit to fill it
+       when that unit has no explicit count; the last iteration of a
+       repeated unit drops one trailing blank. */
+    for (size_t i = 0; i < fs->nfu; i++) {
+        hd_fu *u = &fs->fu[i];
+        if (i == fs->nfu - 1 && fs->bcnt < pg->blocksize && !u->setrep && u->bcnt)
+            u->reps += (pg->blocksize - fs->bcnt) / u->bcnt;
+        if (u->reps > 1 && u->npr) {
+            hd_pr *last = &u->pr[u->npr - 1];
+            size_t len = strlen (last->fmt);
+            if (len && isspace ((unsigned char) last->fmt[len - 1]))
+                last->nospace = (long) len - 1;
+        }
+    }
+    return 0;
+}
+
+static int
+hd_compile (hd_prog *pg)
+{
+    pg->blocksize = 0;
+    for (size_t i = 0; i < pg->nfs; i++) {
+        pg->fs[i].bcnt = hd_fs_size (&pg->fs[i]);
+        if (pg->fs[i].bcnt > pg->blocksize) pg->blocksize = pg->fs[i].bcnt;
+    }
+    for (size_t i = 0; i < pg->nfs; i++)
+        if (hd_rewrite (pg, &pg->fs[i]) < 0) return -1;
+    return 0;
+}
+
+/* Past the end of the input a conversion prints blanks of its width. */
+static void
+hd_pad (hd_pr *pr)
+{
+    char *f = pr->fmt, *o;
+    char *pct = strchr (f, '%');
+    if (!pct) return;
+    o = pct + 1;
+    char *s = o;
+    while (*s && strchr (" -0+#", *s)) s++;
+    size_t conv = pr->conv - (size_t) (s - o);
+    memmove (o, s, strlen (s) + 1);
+    f[conv] = 's';
+    f[conv + 1] = '\0';
+    pr->conv = conv;
+    pr->kind = PR_PAD;
 }
 
 static void
-hd_print_addr (const char **pp, long long addr)
+hd_print (hd_pr *pr, const unsigned char *bp, long long address)
 {
-    const char *p = *pp;
-    int zero = 0, width = 0, prec = -1;
-    if (*p == '0') { zero = 1; p++; }
-    while (isdigit ((unsigned char)*p)) {
-        width = width * 10 + (*p - '0');
-        p++;
+    static const char *const names[] = {
+        "nul", "soh", "stx", "etx", "eot", "enq", "ack", "bel",
+        "bs", "ht", "lf", "vt", "ff", "cr", "so", "si",
+        "dle", "dc1", "dc2", "dc3", "dc4", "nak", "syn", "etb",
+        "can", "em", "sub", "esc", "fs", "gs", "rs", "us",
+    };
+    switch (pr->kind) {
+    case PR_TEXT: fputs (pr->fmt, stdout); break;
+    case PR_ADDR: printf (pr->fmt, address); break;
+    case PR_PAD:  printf (pr->fmt, ""); break;
+    case PR_CHAR: printf (pr->fmt, *bp); break;
+    case PR_P:    printf (pr->fmt, isprint (*bp) ? *bp : '.'); break;
+    case PR_INT: {
+        long long v;
+        switch (pr->bcnt) {
+        case 1: v = (signed char) bp[0]; break;
+        case 2: { int16_t x; memcpy (&x, bp, 2); v = x; break; }
+        case 4: { int32_t x; memcpy (&x, bp, 4); v = x; break; }
+        default: { int64_t x; memcpy (&x, bp, 8); v = x; break; }
+        }
+        printf (pr->fmt, v);
+        break;
     }
-    /* Optional .PRECISION — used by util-linux's `%07.7_ax`/`%08.8_Ax`
-       to pin the minimum hex-digit count. Without consuming it here,
-       the parser drops out at the '.' and the rest ('.7_ax') ends up
-       in the output literally. */
-    if (*p == '.') {
-        p++;
-        prec = 0;
-        while (isdigit ((unsigned char)*p)) { prec = prec * 10 + (*p - '0'); p++; }
+    case PR_UINT: {
+        unsigned long long v;
+        switch (pr->bcnt) {
+        case 1: v = bp[0]; break;
+        case 2: { uint16_t x; memcpy (&x, bp, 2); v = x; break; }
+        case 4: { uint32_t x; memcpy (&x, bp, 4); v = x; break; }
+        default: { uint64_t x; memcpy (&x, bp, 8); v = x; break; }
+        }
+        printf (pr->fmt, v);
+        break;
     }
-    if (*p == '_') p++;
-    if (*p == 'a' || *p == 'A') p++;
-    char base = *p ? *p++ : 'x';
-    char spec[32];
-    char conv = (base == 'o') ? 'o' : (base == 'd' ? 'u' : 'x');
-    if (prec >= 0)
-        snprintf (spec, sizeof spec, "%%%s%d.%dll%c", zero ? "0" : "", width, prec, conv);
-    else
-        snprintf (spec, sizeof spec, "%%%s%dll%c", zero ? "0" : "", width, conv);
-    printf (spec, (unsigned long long)addr);
-    *pp = p;
-}
-
-static void
-hd_print_c_escape (unsigned char c)
-{
-    switch (c) {
-    case '\0': fputs ("\\0", stdout); break;
-    case '\a': fputs ("\\a", stdout); break;
-    case '\b': fputs ("\\b", stdout); break;
-    case '\t': fputs ("\\t", stdout); break;
-    case '\n': fputs ("\\n", stdout); break;
-    case '\v': fputs ("\\v", stdout); break;
-    case '\f': fputs ("\\f", stdout); break;
-    case '\r': fputs ("\\r", stdout); break;
-    default:
-        if (isprint (c)) putchar (c);
-        else printf ("\\%03o", c);
+    case PR_DBL:
+        if (pr->bcnt == 4) { float x; memcpy (&x, bp, 4); printf (pr->fmt, (double) x); }
+        else { double x; memcpy (&x, bp, 8); printf (pr->fmt, x); }
+        break;
+    case PR_STR: {
+        char *s = malloc ((size_t) pr->bcnt + 1);
+        if (!s) break;
+        memcpy (s, bp, (size_t) pr->bcnt);
+        s[pr->bcnt] = '\0';
+        printf (pr->fmt, s);
+        free (s);
+        break;
+    }
+    case PR_C: {
+        const char *str = NULL;
+        char oct[8];
+        switch (*bp) {
+        case '\0': str = "\\0"; break;
+        case '\a': str = "\\a"; break;
+        case '\b': str = "\\b"; break;
+        case '\f': str = "\\f"; break;
+        case '\n': str = "\\n"; break;
+        case '\r': str = "\\r"; break;
+        case '\t': str = "\\t"; break;
+        case '\v': str = "\\v"; break;
+        }
+        if (!str && isprint (*bp)) {
+            pr->fmt[pr->conv] = 'c';
+            printf (pr->fmt, *bp);
+        } else {
+            if (!str) { snprintf (oct, sizeof oct, "%03o", *bp); str = oct; }
+            pr->fmt[pr->conv] = 's';
+            printf (pr->fmt, str);
+        }
+        break;
+    }
+    case PR_U:
+        if (*bp <= 0x1f || *bp == 0x7f) {
+            pr->fmt[pr->conv] = 's';
+            printf (pr->fmt, *bp == 0x7f ? "del" : names[*bp]);
+        } else {
+            pr->fmt[pr->conv] = isprint (*bp) ? 'c' : 'x';
+            printf (pr->fmt, *bp);
+        }
         break;
     }
 }
 
-static void
-hd_render_fmt (const char *fmt, const unsigned char *p, size_t avail,
-               int bytes, long long addr, int final_pad, int strip_trailing_sp)
-{
-    unsigned long long v = hd_get_le (p, avail, bytes);
-    /* util-linux drops ONE trailing space from the format string on
-       the last iteration of an iterated consuming unit (iter > 1).
-       e.g. `8/2 " %05u "` emits "...XXXXX " seven times, then
-       "...XXXXX" (no trailing space) on the 8th. Standalone no-iter
-       spaces and separate " " units are preserved. */
-    const char *end = fmt + strlen (fmt);
-    if (strip_trailing_sp && end > fmt && end[-1] == ' ') end--;
-    for (const char *s = fmt; *s && s < end; ) {
-        if (*s != '%') { putchar ((unsigned char)*s++); continue; }
-        s++;
-        if (*s == '%') { putchar ('%'); s++; continue; }
-        if (*s == '_' && s[1] == 'p') {
-            if (bytes > 0 && avail == 0) {
-                putchar (' ');
-                s += 2;
-                continue;
-            }
-            unsigned char c = avail ? p[0] : 0;
-            putchar (isprint (c) ? c : '.');
-            s += 2;
-            continue;
-        }
-        if (*s == '_' && s[1] == 'c') {
-            if (bytes > 0 && avail == 0) {
-                fputs ("  ", stdout);
-                s += 2;
-                continue;
-            }
-            hd_print_c_escape (avail ? p[0] : 0);
-            s += 2;
-            continue;
-        }
-        const char *start = s;
-        while (*s && strchr ("#0-+ '0123456789.*", *s))
-            s++;
-        if (*s == '_' && (s[1] == 'a' || s[1] == 'A')) {
-            s = start;
-            hd_print_addr (&s, addr);
-            continue;
-        }
-        /* Width-prefixed `%N_c` / `%N_p` — needed by util-linux's
-           -c format (`%3_c`). Render the char/escape to a small
-           buffer, then right-align to the width. */
-        if (*s == '_' && (s[1] == 'c' || s[1] == 'p')) {
-            int width = 0;
-            for (const char *q = start; q < s && isdigit ((unsigned char) *q); q++)
-                width = width * 10 + (*q - '0');
-            char buf[8];
-            int len;
-            if (s[1] == 'p') {
-                unsigned char c = avail ? p[0] : 0;
-                if (bytes > 0 && avail == 0) { buf[0] = ' '; buf[1] = '\0'; len = 1; }
-                else { buf[0] = isprint (c) ? c : '.'; buf[1] = '\0'; len = 1; }
-            } else {
-                unsigned char c = avail ? p[0] : 0;
-                if (bytes > 0 && avail == 0) { buf[0] = '\0'; len = 0; }
-                else switch (c) {
-                case '\0': len = snprintf (buf, sizeof buf, "\\0");  break;
-                case '\a': len = snprintf (buf, sizeof buf, "\\a");  break;
-                case '\b': len = snprintf (buf, sizeof buf, "\\b");  break;
-                case '\t': len = snprintf (buf, sizeof buf, "\\t");  break;
-                case '\n': len = snprintf (buf, sizeof buf, "\\n");  break;
-                case '\v': len = snprintf (buf, sizeof buf, "\\v");  break;
-                case '\f': len = snprintf (buf, sizeof buf, "\\f");  break;
-                case '\r': len = snprintf (buf, sizeof buf, "\\r");  break;
-                default:
-                    if (isprint (c)) { buf[0] = c; buf[1] = '\0'; len = 1; }
-                    else             len = snprintf (buf, sizeof buf, "%03o", c);
-                    break;
-                }
-            }
-            if (width > len)
-                for (int k = 0; k < width - len; k++) putchar (' ');
-            fputs (buf, stdout);
-            s += 2;
-            continue;
-        }
-        const char *mod_start = s;
-        while (*s && strchr ("hljztL", *s))
-            s++;
-        if (!hd_is_conv ((unsigned char)*s)) {
-            putchar ('%');
-            s = start;
-            continue;
-        }
-        char conv = *s++;
-        size_t prefix_len = (size_t)(mod_start - start);
-        size_t flen = prefix_len + 5;
-        char spec[64];
-        if (flen > sizeof spec) flen = sizeof spec;
-        spec[0] = '%';
-        memcpy (spec + 1, start, prefix_len);
-        if (conv == 'c')
-        {
-            spec[prefix_len + 1] = 'c';
-            spec[prefix_len + 2] = '\0';
-            if (bytes > 0 && avail == 0) {
-                char tmp[128];
-                int nn = snprintf (tmp, sizeof tmp, spec, 0);
-                for (int i = 0; i < nn; i++) putchar (' ');
-                if (final_pad && *s == ' ') s++;
-            } else {
-                printf (spec, (int)(v & 0xff));
-            }
-        }
-        else {
-            spec[prefix_len + 1] = 'l';
-            spec[prefix_len + 2] = 'l';
-            spec[prefix_len + 3] = conv;
-            spec[prefix_len + 4] = '\0';
-            if (bytes > 0 && avail == 0) {
-                char tmp[128];
-                int nn = snprintf (tmp, sizeof tmp, spec, v);
-                for (int i = 0; i < nn; i++) putchar (' ');
-                if (final_pad && *s == ' ') s++;
-            } else {
-                printf (spec, v);
-            }
-        }
-    }
-}
-
-static void
-hd_emit_custom (hd_fmt_prog *prog, const unsigned char *data, size_t len,
-                long long base)
-{
-    size_t pos = 0;
-    while (pos < len) {
-        size_t before = pos;
-        for (size_t ui = 0; ui < prog->n; ui++) {
-            hd_fmt_unit *u = &prog->v[ui];
-            if (!u->consumes) {
-                hd_render_fmt (u->fmt, data + pos, pos < len ? len - pos : 0,
-                               0, base + (long long)pos, 0, 0);
-                continue;
-            }
-            for (int i = 0; i < u->iter; i++) {
-                size_t avail = len - pos;
-                int last_iter = (i == u->iter - 1);
-                hd_render_fmt (u->fmt, data + pos, avail, u->bytes,
-                               base + (long long)pos,
-                               avail == 0 && last_iter,
-                               /* strip 1 trailing space on last iter
-                                  of an iter>1 unit (util-linux rule) */
-                               (u->iter > 1 && last_iter));
-                if (avail > 0)
-                    pos += (avail < (size_t)u->bytes) ? avail : (size_t)u->bytes;
-            }
-        }
-        if (pos == before)
-            break;
-    }
-}
-
-/* Drain stdin until @skip bytes have been read or EOF. Returns the
-   number of bytes actually skipped (may be < skip on short input). */
-static long long
-hd_skip_bytes (FILE *f, long long skip)
-{
-    long long n = 0;
-    unsigned char buf[4096];
-    while (n < skip) {
-        size_t chunk = (skip - n) > (long long) sizeof buf ? sizeof buf : (size_t) (skip - n);
-        size_t got = fread (buf, 1, chunk, f);
-        if (!got) break;
-        n += (long long) got;
-    }
-    return n;
-}
-
-/* Stream a single FILE through the row-emitter. State is carried via
-   *off, *rowbuf, *rowfill so multiple input files form one logical
-   stream (matching util-linux's behavior under multiple FILE args).
-   Returns 0 on clean read; -1 on ferror. */
-static int
-hd_emit_stream (FILE *f, hd_opts *o, long long *off,
-                long long *remaining, unsigned char *rowbuf, size_t *rowfill,
-                unsigned char *prev, int *have_prev, int *squeezing)
-{
-    int c;
-    while (*remaining != 0 && (c = fgetc (f)) != EOF) {
-        rowbuf[(*rowfill)++] = (unsigned char) c;
-        if (*remaining > 0) (*remaining)--;
-        if (*rowfill == HD_LINE) {
-            /* util-linux folds a run of identical full rows into a single
-               '*' line (suppressed by -v). The offset still advances so the
-               next distinct row prints at its true address. */
-            if (!o->verbose && *have_prev && memcmp (rowbuf, prev, HD_LINE) == 0) {
-                if (!*squeezing) { fputs ("*\n", stdout); *squeezing = 1; }
-            } else {
-                if (o->canonical) hd_print_canonical_row (*off, rowbuf, HD_LINE);
-                else              hd_print_default_row   (*off, rowbuf, HD_LINE);
-                *squeezing = 0;
-            }
-            memcpy (prev, rowbuf, HD_LINE);
-            *have_prev = 1;
-            *off += HD_LINE;
-            *rowfill = 0;
-            if (*remaining == 0) return 0;
-        }
-    }
-    if (ferror (f)) return -1;
-    return 0;
-}
-
-static int
-hd_collect_stream (FILE *f, long long *remaining, hd_buf *out)
-{
-    unsigned char buf[4096];
-    while (*remaining != 0) {
-        size_t want = sizeof buf;
-        if (*remaining > 0 && *remaining < (long long)want)
-            want = (size_t)*remaining;
-        size_t got = fread (buf, 1, want, f);
-        if (!got) break;
-        if (hd_buf_append (out, buf, got) < 0)
-            return -2;
-        if (*remaining > 0)
-            *remaining -= (long long)got;
-    }
-    if (ferror (f)) return -1;
-    return 0;
-}
-
-extern char *hexdump_doc[];
+/* The input: the operands (or stdin) as one stream, after the skip and
+   up to the length limit. */
+typedef struct {
+    WORD_LIST *files;
+    int use_stdin, done;
+    FILE *cur, *stdin_f;
+    const char *name;
+    long long skip, length;    /* length -1 = unlimited */
+    long long skipped;
+    int rc;
+} hd_in;
 
 /* Own stdin's stdio state for this invocation. Bash's persistent stdin FILE
    keeps EOF across redirections. Repeated '-' operands share this stream.
@@ -678,64 +515,301 @@ hd_open_stdin (void)
     return in;
 }
 
-static FILE *
-hd_open (const char *path, FILE **input)
+/* Drain a stream until @skip bytes have been read or EOF. Returns the
+   number of bytes actually skipped (may be < skip on short input). */
+static long long
+hd_skip_bytes (FILE *f, long long skip)
 {
-    if (path == NULL || (path[0] == '-' && path[1] == '\0')) {
-        if (*input == NULL)
-            *input = hd_open_stdin ();
-        return *input;
+    long long n = 0;
+    unsigned char buf[4096];
+    while (n < skip) {
+        size_t chunk = (skip - n) > (long long) sizeof buf ? sizeof buf : (size_t) (skip - n);
+        size_t got = fread (buf, 1, chunk, f);
+        if (!got) break;
+        n += (long long) got;
     }
-    FILE *f = fopen (path, "rb");
-    if (!f)
-        builtin_error ("%s: %s", path, strerror (errno));
-    return f;
+    return n;
 }
 
-/* One option, short or long: 0 to go on, 1 when --help was printed,
-   -1 on a bad value. */
+/* Open the next operand; 0 when there is none left. */
 static int
-hd_option (hd_opts *o, int c, const char *arg)
+hd_in_next (hd_in *in)
 {
+    for (;;) {
+        if (in->cur && in->cur != in->stdin_f) fclose (in->cur);
+        in->cur = NULL;
+        const char *path;
+        if (in->use_stdin) { in->use_stdin = 0; path = "-"; }
+        else if (in->files) { path = in->files->word->word; in->files = in->files->next; }
+        else return 0;
+        if (path[0] == '-' && path[1] == '\0') {
+            if (!in->stdin_f) in->stdin_f = hd_open_stdin ();
+            in->cur = in->stdin_f;
+            if (!in->cur) { in->rc = EXECUTION_FAILURE; continue; }
+        } else if (!(in->cur = fopen (path, "rb"))) {
+            builtin_error ("%s: %s", path, strerror (errno));
+            in->rc = EXECUTION_FAILURE;
+            continue;
+        }
+        in->name = strcmp (path, "-") ? path : "stdin";
+        if (in->skip > 0) {
+            long long got = hd_skip_bytes (in->cur, in->skip);
+            in->skip -= got;
+            in->skipped += got;
+        }
+        return 1;
+    }
+}
+
+/* Read up to @n bytes; fewer only at the end of all input. */
+static size_t
+hd_in_read (hd_in *in, unsigned char *buf, size_t n)
+{
+    size_t have = 0;
+    while (have < n && !in->done) {
+        if (in->length == 0) { in->done = 1; break; }
+        if (!in->cur && !hd_in_next (in)) { in->done = 1; break; }
+        size_t want = n - have;
+        if (in->length > 0 && (long long) want > in->length) want = (size_t) in->length;
+        size_t got = fread (buf + have, 1, want, in->cur);
+        if (got == 0) {
+            if (ferror (in->cur)) builtin_error ("%s: %s", in->name, strerror (errno));
+            if (in->cur != in->stdin_f) fclose (in->cur);
+            in->cur = NULL;
+            continue;
+        }
+        have += got;
+        if (in->length > 0) in->length -= (long long) got;
+    }
+    return have;
+}
+
+static void
+hd_in_close (hd_in *in)
+{
+    if (in->cur && in->cur != in->stdin_f) fclose (in->cur);
+    in->cur = NULL;
+    if (in->stdin_f) fclose (in->stdin_f);
+    in->stdin_f = NULL;
+}
+
+/* Run the program over the input. */
+static void
+hd_display (hd_prog *pg, hd_in *in, int verbose)
+{
+    enum { SQ_FIRST, SQ_WAIT, SQ_DUP, SQ_ALL } sq = verbose ? SQ_ALL : SQ_FIRST;
+    size_t bs = (size_t) pg->blocksize;
+    if (bs == 0) return;
+    unsigned char *cur = calloc (1, bs), *sav = calloc (1, bs);
+    if (!cur || !sav) { free (cur); free (sav); builtin_error ("out of memory"); return; }
+    long long address = -1, eaddress = -1;
+
+    for (;;) {
+        /* Fetch the next block to show. */
+        if (address < 0) {
+            /* The first block: the skip happens as the input opens. */
+            address = 0;
+        } else {
+            unsigned char *t = cur; cur = sav; sav = t;
+            address += (long long) bs;
+        }
+        size_t got;
+        int show = 0;
+        for (;;) {
+            got = hd_in_read (in, cur, bs);
+            if (address == 0 && in->skipped) address = in->skipped;
+            if (got < bs) break;
+            if (sq == SQ_ALL || sq == SQ_FIRST || memcmp (cur, sav, bs) != 0) {
+                if (sq == SQ_DUP || sq == SQ_FIRST) sq = SQ_WAIT;
+                show = 1;
+                break;
+            }
+            if (sq == SQ_WAIT) fputs ("*\n", stdout);
+            sq = SQ_DUP;
+            address += (long long) bs;
+        }
+        if (!show) {
+            if (got == 0) break;
+            memset (cur + got, 0, bs - got);
+            eaddress = address + (long long) got;
+        }
+
+        for (size_t i = 0; i < pg->nfs; i++) {
+            hd_fs *fs = &pg->fs[i];
+            const unsigned char *bp = cur;
+            long long a = address, rem = (long long) bs;
+            for (size_t j = 0; j < fs->nfu; j++) {
+                hd_fu *u = &fs->fu[j];
+                if (u->endonly) break;
+                for (int cnt = u->reps; cnt && rem >= 0; cnt--) {
+                    for (size_t k = 0; k < u->npr; k++) {
+                        hd_pr *pr = &u->pr[k];
+                        if (eaddress >= 0 && a >= eaddress
+                            && pr->kind != PR_TEXT && pr->kind != PR_PAD)
+                            hd_pad (pr);
+                        if (cnt == 1 && pr->nospace >= 0) {
+                            char save = pr->fmt[pr->nospace];
+                            pr->fmt[pr->nospace] = '\0';
+                            hd_print (pr, bp, a);
+                            pr->fmt[pr->nospace] = save;
+                        } else
+                            hd_print (pr, bp, a);
+                        a += pr->bcnt;
+                        rem -= pr->bcnt;
+                        if (rem < 0) break;
+                        bp += pr->bcnt;
+                    }
+                }
+            }
+        }
+        if (!show) {
+            /* The partial block was the last one. */
+            address = eaddress;
+            break;
+        }
+    }
+
+    if (pg->endfu) {
+        long long end = eaddress >= 0 ? eaddress : (address < 0 ? in->skipped : address);
+        if (end > 0)
+            for (size_t k = 0; k < pg->endfu->npr; k++) {
+                hd_pr *pr = &pg->endfu->pr[k];
+                if (pr->kind == PR_ADDR) printf (pr->fmt, end);
+                else if (pr->kind == PR_TEXT) fputs (pr->fmt, stdout);
+            }
+    }
+    free (cur);
+    free (sav);
+}
+
+/* A size the way util-linux reads one: a number (decimal, 0x hex or 0
+   octal) with an optional K, M, G, T, P or E suffix, which means powers
+   of 1024 alone or with "iB" and powers of 1000 with "B". */
+static int
+hd_parse_size (const char *s, long long *out, const char *what)
+{
+    const char *p = s;
+    while (isspace ((unsigned char) *p)) p++;
+    if (!isdigit ((unsigned char) *p)) goto bad;
+    errno = 0;
+    char *end;
+    unsigned long long v = strtoull (p, &end, 0);
+    if (errno || end == p) goto bad;
+    if (*end) {
+        static const char units[] = "KMGTPE";
+        const char *u = strchr (units, toupper ((unsigned char) *end));
+        if (!u || !*end) goto bad;
+        int power = (int) (u - units) + 1;
+        unsigned long long base = 1024;
+        if (!end[1]) ;
+        else if (!strcmp (end + 1, "iB")) ;
+        else if (!strcmp (end + 1, "B")) base = 1000;
+        else goto bad;
+        for (int i = 0; i < power; i++) {
+            if (v > ULLONG_MAX / base) { errno = ERANGE; goto bad; }
+            v *= base;
+        }
+    }
+    if (v > (unsigned long long) LLONG_MAX) { errno = ERANGE; goto bad; }
+    *out = (long long) v;
+    return 0;
+bad:
+    builtin_error ("failed to parse %s: '%s': %s", what, s,
+                   strerror (errno == ERANGE ? ERANGE : EINVAL));
+    return -1;
+}
+
+/* Add each non-blank, non-comment line of FILE as a format string. */
+static int
+hd_add_format_file (hd_prog *pg, const char *path)
+{
+    FILE *f = fopen (path, "r");
+    if (!f) {
+        builtin_error ("can't read %s: %s", path, strerror (errno));
+        return -1;
+    }
+    char *line = NULL;
+    size_t cap = 0;
+    int rc = 0;
+    while (getline (&line, &cap, f) != -1) {
+        const char *p = hd_skip_space (line);
+        if (!*p || *p == '#') continue;
+        if (hd_add_format (pg, p) < 0) { rc = -1; break; }
+    }
+    free (line);
+    fclose (f);
+    return rc;
+}
+
+static const char hd_fmt_offset7[] = "\"%07.7_Ax\n\"";
+
+static int
+hd_add_canonical (hd_prog *pg)
+{
+    return hd_add_format (pg, "\"%08.8_Ax\n\"") < 0
+        || hd_add_format (pg, "\"%08.8_ax  \" 8/1 \"%02x \" \"  \" 8/1 \"%02x \" ") < 0
+        || hd_add_format (pg, "\"  |\" 16/1 \"%_p\" \"|\\n\"") < 0 ? -1 : 0;
+}
+
+/* One option, short or long: 0 to go on, 1 when --help or --version
+   was printed, -1 on an error. */
+static int
+hd_option (hd_prog *pg, long long *limit, long long *skip, int *verbose,
+           int c, const char *arg)
+{
+    const char *preset = NULL;
     switch (c) {
     case 'h':
         builtin_help ();
         return 1;
     case 'V': puts ("hexdump 1.0 (bash-loadable)"); return 1;
-    case 'C': o->canonical = 1; return 0;
-    case 'v': o->verbose = 1; return 0;   /* disable the '*' folding of duplicate rows */
-    case 'n': return hd_parse_count (arg, &o->limit, "-n LIMIT") < 0 ? -1 : 0;
-    case 's': return hd_parse_count (arg, &o->skip, "-s OFFSET") < 0 ? -1 : 0;
-    case 'e': o->format = (char *) arg; return 0;
-    /* util-linux one-letter format shortcuts. Each sets o->format to the
-       canonical string; the trailing offset line at end-of-builtin
-       already matches the %07.7_Ax format these expect. */
-    case 'b': o->format = "\"%07.7_ax \" 16/1 \"%03o \" \"\\n\"";   o->shortcut = 1; return 0;
-    case 'c': o->format = "\"%07.7_ax \" 16/1 \"%3_c \" \"\\n\"";   o->shortcut = 1; return 0;
-    case 'd': o->format = "\"%07.7_ax \" 8/2 \"  %05u \" \"\\n\"";  o->shortcut = 1; return 0;
-    case 'o': o->format = "\"%07.7_ax \" 8/2 \" %06o \" \"\\n\"";   o->shortcut = 1; return 0;
-    case 'x': o->format = "\"%07.7_ax \" 8/2 \"   %04x \" \"\\n\"";  o->shortcut = 1; return 0;
+    case 'C': return hd_add_canonical (pg);
+    case 'v': *verbose = 1; return 0;
+    case 'n': return hd_parse_size (arg, limit, "length");
+    case 's': return hd_parse_size (arg, skip, "offset");
+    case 'e': return hd_add_format (pg, arg);
+    case 'f': return hd_add_format_file (pg, arg);
+    case 'L':
+        if (arg && strcmp (arg, "auto") && strcmp (arg, "never") && strcmp (arg, "always")) {
+            builtin_error ("unsupported color mode: '%s'", arg);
+            return -1;
+        }
+        return 0;
+    case 'b': preset = "\"%07.7_ax \" 16/1 \"%03o \" \"\\n\""; break;
+    case 'c': preset = "\"%07.7_ax \" 16/1 \"%3_c \" \"\\n\""; break;
+    case 'd': preset = "\"%07.7_ax \" 8/2 \"  %05u \" \"\\n\""; break;
+    case 'o': preset = "\"%07.7_ax \" 8/2 \" %06o \" \"\\n\""; break;
+    case 'x': preset = "\"%07.7_ax \" 8/2 \"   %04x \" \"\\n\""; break;
+    case 'X': preset = "\"%07.7_ax \" 16/1 \" %02x \" \"\\n\""; break;
+    default: return -1;
     }
-    return -1;
+    return hd_add_format (pg, hd_fmt_offset7) < 0 || hd_add_format (pg, preset) < 0 ? -1 : 0;
 }
 
 int
 hexdump_builtin (WORD_LIST *list)
 {
-    hd_opts o = { .canonical = 0, .format = NULL, .limit = -1, .skip = 0, .verbose = 0 };
+    hd_prog pg;
+    memset (&pg, 0, sizeof pg);
+    long long limit = -1, skip = 0;
+    int verbose = 0;
 
     /* Options as getopt takes them: clusters of one-letter flags
        ("-Cv", "-vC"), an option's argument attached ("-n4", "-ve FMT"'s
        "-eFMT") or in the next word, and the long names of the util-linux
        manual, by any unambiguous prefix, with "=VALUE" or the next word.
-       Stop on the first operand or "--". Errors exit 1. */
+       -L and --color take a value only when attached.  Stop on the first
+       operand or "--". Errors exit 1. */
     static const struct { const char *name; char c; int arg; } hd_long[] = {
-        { "one-byte-octal", 'b', 0 }, { "one-byte-char", 'c', 0 },
-        { "canonical", 'C', 0 }, { "two-bytes-decimal", 'd', 0 },
-        { "two-bytes-octal", 'o', 0 }, { "two-bytes-hex", 'x', 0 },
-        { "format", 'e', 1 }, { "length", 'n', 1 }, { "skip", 's', 1 },
+        { "one-byte-octal", 'b', 0 }, { "one-byte-hex", 'X', 0 },
+        { "one-byte-char", 'c', 0 }, { "canonical", 'C', 0 },
+        { "two-bytes-decimal", 'd', 0 }, { "two-bytes-octal", 'o', 0 },
+        { "two-bytes-hex", 'x', 0 }, { "format", 'e', 1 },
+        { "format-file", 'f', 1 }, { "color", 'L', 2 },
+        { "length", 'n', 1 }, { "skip", 's', 1 },
         { "no-squeezing", 'v', 0 }, { "help", 'h', 0 }, { "version", 'V', 0 },
     };
+    int r = 0;
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
@@ -755,215 +829,111 @@ hexdump_builtin (WORD_LIST *list)
                 else
                     builtin_error ("unrecognized option '%s'", w);
                 bos_shim_try_help ("hexdump");
+                hd_prog_free (&pg);
                 return EXECUTION_FAILURE;
             }
             const char *arg = eq ? eq + 1 : NULL;
             if (!hd_long[found].arg && arg) {
                 builtin_error ("option '--%s' doesn't allow an argument", hd_long[found].name);
                 bos_shim_try_help ("hexdump");
+                hd_prog_free (&pg);
                 return EXECUTION_FAILURE;
             }
-            if (hd_long[found].arg && !arg) {
+            if (hd_long[found].arg == 1 && !arg) {
                 if (!list->next) {
                     builtin_error ("option '--%s' requires an argument", hd_long[found].name);
                     bos_shim_try_help ("hexdump");
+                    hd_prog_free (&pg);
                     return EXECUTION_FAILURE;
                 }
                 list = list->next;
                 arg = list->word->word;
             }
-            int r = hd_option (&o, hd_long[found].c, arg);
-            if (r != 0) return r < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+            r = hd_option (&pg, &limit, &skip, &verbose, hd_long[found].c, arg);
+            if (r != 0) break;
             list = list->next;
             continue;
         }
         for (const char *cp = w + 1; *cp; cp++) {
             const char *arg = NULL;
-            if (!strchr ("bcCdoxvhensV", *cp)) {
+            if (!strchr ("bcCdoxXvhefnsLV", *cp)) {
                 bos_shim_bad_option (w, (unsigned char) *cp, "hexdump");
+                hd_prog_free (&pg);
                 return EXECUTION_FAILURE;
             }
-            if (strchr ("ens", *cp)) {
+            if (*cp == 'L') {
+                if (cp[1]) arg = cp + 1;
+            } else if (strchr ("efns", *cp)) {
                 if (cp[1]) arg = cp + 1;
                 else if (list->next) { list = list->next; arg = list->word->word; }
-                else { bos_shim_missing_arg ("-", *cp, "hexdump"); return EXECUTION_FAILURE; }
+                else {
+                    bos_shim_missing_arg ("-", *cp, "hexdump");
+                    hd_prog_free (&pg);
+                    return EXECUTION_FAILURE;
+                }
             }
-            int r = hd_option (&o, *cp, arg);
-            if (r != 0) return r < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-            if (arg) break;
+            r = hd_option (&pg, &limit, &skip, &verbose, *cp, arg);
+            if (r != 0 || arg) break;
         }
+        if (r != 0) break;
         list = list->next;
     }
-
-    if (o.format) {
-        hd_fmt_prog prog = {0};
-        if (hd_parse_format (o.format, &prog) < 0) {
-            hd_fmt_free (&prog);
-            return EXECUTION_FAILURE;
-        }
-
-        if (o.limit == 0) { hd_fmt_free (&prog); return EXECUTION_SUCCESS; }
-
-        long long remaining = o.limit;
-        long long skip_remaining = o.skip;
-        long long base = 0;
-        hd_buf data = {0};
-        int rc = EXECUTION_SUCCESS;
-        FILE *input = NULL;
-
-        if (!list) {
-            FILE *f = hd_open (NULL, &input);
-            if (!f)
-                rc = EXECUTION_FAILURE;
-            else {
-                if (skip_remaining > 0) {
-                    long long skipped = hd_skip_bytes (f, skip_remaining);
-                    base += skipped;
-                    skip_remaining -= skipped;
-                }
-                int cr = hd_collect_stream (f, &remaining, &data);
-                if (cr == -2) { builtin_error ("out of memory"); rc = EXECUTION_FAILURE; }
-                else if (cr < 0) builtin_error ("stdin: %s", strerror (errno));
-            }
-        } else {
-            for (WORD_LIST *p = list; p; p = p->next) {
-                if (remaining == 0) break;
-                FILE *f = hd_open (p->word->word, &input);
-                if (!f) {
-                    rc = EXECUTION_FAILURE;
-                    continue;
-                }
-                if (skip_remaining > 0) {
-                    long long skipped = hd_skip_bytes (f, skip_remaining);
-                    base += skipped;
-                    skip_remaining -= skipped;
-                }
-                if (remaining != 0) {
-                    int cr = hd_collect_stream (f, &remaining, &data);
-                    if (cr == -2) { builtin_error ("out of memory"); rc = EXECUTION_FAILURE; }
-                    else if (cr < 0) {
-                        builtin_error ("%s: %s", p->word->word, strerror (errno));
-                    }
-                }
-                if (f != input) fclose (f);
-            }
-        }
-        if (input) fclose (input);
-
-        /* Open failures affect status, but do not discard later data.  Like
-           util-linux, read errors are diagnostic-only and preserve output. */
-        {
-            hd_emit_custom (&prog, data.data, data.len, base);
-            /* util-linux emits the final 7-hex-digit offset line at
-               end-of-input only for its built-in shortcut formats
-               (-b/-c/-d/-o/-x). A user-supplied `-e` program never
-               gets it — even if the program literally contains %_ax. */
-            if (o.shortcut && (base > 0 || data.len > 0))
-                printf ("%07llx\n", (unsigned long long)(base + (long long)data.len));
-        }
-        hd_buf_free (&data);
-        hd_fmt_free (&prog);
-        return rc;
+    if (r != 0) {
+        hd_prog_free (&pg);
+        return r < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     }
 
-    if (o.limit == 0) return EXECUTION_SUCCESS;
-
-    long long off = 0;
-    long long remaining = o.limit;
-    unsigned char rowbuf[HD_LINE];
-    size_t rowfill = 0;
-    unsigned char prev[HD_LINE];   /* last full row, for '*' run-folding */
-    int have_prev = 0, squeezing = 0;
-    int rc = EXECUTION_SUCCESS;
-
-    /* `-s OFFSET` applies to the concatenation; skip from the first
-       file's start and let any residual be applied to subsequent files.
-       Matches util-linux for the common case of a single FILE; for
-       multiple FILEs the kernel-side conventions differ but our
-       semantic ("skip is byte-count into the logical stream") is the
-       documented intent. */
-    long long skip_remaining = o.skip;
-    FILE *input = NULL;
-
-    if (!list) {
-        FILE *f = hd_open (NULL, &input);
-        if (!f)
-            rc = EXECUTION_FAILURE;
-        else {
-            if (skip_remaining > 0) {
-                long long skipped = hd_skip_bytes (f, skip_remaining);
-                off += skipped;
-                skip_remaining -= skipped;
-            }
-            if (remaining != 0 &&
-                hd_emit_stream (f, &o, &off, &remaining, rowbuf, &rowfill,
-                                prev, &have_prev, &squeezing) < 0)
-                builtin_error ("stdin: %s", strerror (errno));
-        }
-    } else {
-        for (WORD_LIST *p = list; p; p = p->next) {
-            if (remaining == 0) break;
-            FILE *f = hd_open (p->word->word, &input);
-            if (!f) {
-                rc = EXECUTION_FAILURE;
-                continue;
-            }
-            if (skip_remaining > 0) {
-                long long skipped = hd_skip_bytes (f, skip_remaining);
-                off += skipped;
-                skip_remaining -= skipped;
-            }
-            if (remaining != 0) {
-                if (hd_emit_stream (f, &o, &off, &remaining, rowbuf, &rowfill,
-                                    prev, &have_prev, &squeezing) < 0) {
-                    builtin_error ("%s: %s", p->word->word, strerror (errno));
-                }
-            }
-            if (f != input) fclose (f);
-        }
+    if (pg.nfs == 0) {
+        /* Run as hd, the default is the canonical layout. */
+        const char *self = bos_shim_prog_name ("hexdump");
+        if (self && !strcmp (self, "hd"))
+            r = hd_add_canonical (&pg);
+        else
+            r = hd_add_format (&pg, hd_fmt_offset7) < 0
+                || hd_add_format (&pg, "\"%07.7_ax \" 8/2 \"%04x \" \"\\n\"") < 0 ? -1 : 0;
     }
-    if (input) fclose (input);
-
-    /* Flush the partial trailing row (if any) and the final offset line. */
-    if (rowfill > 0) {
-        if (o.canonical) hd_print_canonical_row (off, rowbuf, rowfill);
-        else             hd_print_default_row   (off, rowbuf, rowfill);
-        off += (long long) rowfill;
-        rowfill = 0;
-    }
-    /* Final EOF offset:
-         -C       → 8 hex digits ("%08llx")
-         default  → 7 hex digits ("%07llx") */
-    if (off > 0) {
-        if (o.canonical) printf ("%08llx\n", off);
-        else             printf ("%07llx\n", off);
+    if (r < 0 || hd_compile (&pg) < 0) {
+        hd_prog_free (&pg);
+        return EXECUTION_FAILURE;
     }
 
-    return rc;
+    hd_in in;
+    memset (&in, 0, sizeof in);
+    in.files = list;
+    in.use_stdin = list == NULL;
+    in.skip = skip;
+    in.length = limit;
+    in.rc = EXECUTION_SUCCESS;
+    hd_display (&pg, &in, verbose);
+    hd_in_close (&in);
+    fflush (stdout);
+    hd_prog_free (&pg);
+    return in.rc;
 }
 
 char *hexdump_doc[] = {
-    "Byte-oriented hex dump (hexdump-compatible, focused on -C canonical).",
+    "Show the bytes of files in hexadecimal, decimal, octal or as characters.",
     "",
-    "    hexdump [-C] [-e FORMAT] [-n LIMIT] [-s OFFSET] [FILE...]",
+    "    -b, --one-byte-octal     octal bytes, sixteen to a line",
+    "    -X, --one-byte-hex       hexadecimal bytes, sixteen to a line",
+    "    -c, --one-byte-char      bytes as characters or C escapes",
+    "    -C, --canonical          hexadecimal bytes beside their text",
+    "    -d, --two-bytes-decimal  unsigned decimal two-byte words",
+    "    -o, --two-bytes-octal    octal two-byte words",
+    "    -x, --two-bytes-hex      hexadecimal two-byte words",
+    "    -e, --format FORMAT      show the data with FORMAT",
+    "    -f, --format-file FILE   take formats from FILE, one per line",
+    "    -L, --color[=WHEN]       accepted; output is not colored",
+    "    -n, --length LENGTH      read at most LENGTH bytes",
+    "    -s, --skip OFFSET        start OFFSET bytes into the input",
+    "    -v, --no-squeezing       print repeated lines instead of '*'",
+    "    -h, --help               show this help",
+    "    -V, --version            show the version",
     "",
-    "    -C         canonical 16-byte rows with 8/8 split + |ASCII| gutter",
-    "               (matches util-linux `hexdump -C` byte-for-byte)",
-    "    -e FORMAT  custom hexdump format unit subset (quoted printf strings,",
-    "               optional ITER/BYTES prefixes, %_p/%_c, and %_a/%_A)",
-    "    -n LIMIT   stop after LIMIT bytes (decimal; 0x.. hex; 0... octal)",
-    "    -s OFFSET  skip OFFSET bytes before formatting",
-    "    -V, --version  print the version and exit",
-    "",
-    "Default format (no -C) emits eight 16-bit little-endian hex words per row,",
-    "addresses in 7 hex digits, no ASCII gutter — matches util-linux's bare",
-    "`hexdump FILE` output.",
-    "",
-    "Reads stdin when no FILE is given (or `-` in the FILE list). `-s` and `-n`",
-    "apply to the concatenated logical stream when multiple FILEs are given.",
-    "",
-    "`-e FORMAT` covers common byte/word integer and printable-char formats;",
-    "full util-linux color/file format parsing remains out of scope.",
+    "Several layouts may be given; each is applied to every block of input.",
+    "With none, two-byte hexadecimal words are shown (the canonical layout",
+    "when run as hd).  LENGTH and OFFSET take K, M, G... suffixes (1024)",
+    "or KB, MB, GB... (1000).  Reads stdin when no FILE is given.",
     (char *)NULL
 };
 
@@ -972,6 +942,6 @@ struct builtin hexdump_struct = {
     hexdump_builtin,
     BUILTIN_ENABLED,
     hexdump_doc,
-    "hexdump [-C] [-e FORMAT] [-n LIMIT] [-s OFFSET] [FILE...]",
+    "hexdump [options] [FILE...]",
     0
 };
