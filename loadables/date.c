@@ -578,7 +578,18 @@ date_builtin (WORD_LIST *list)
             puts ("date (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
-        if (!strcmp (w, "-u") || !strcmp (w, "--utc")) {
+        /* coreutils 9.5+ (guest pass 65, G277): --resolution prints the
+           clock's timestamp resolution; --debug is taken, without GNU's
+           parse notes on stderr. */
+        if (!strcmp (w, "--resolution")) {
+            puts ("0.000000001");
+            return EXECUTION_SUCCESS;
+        }
+        if (!strcmp (w, "--debug")) {
+            list = list->next;
+            continue;
+        }
+        if (!strcmp (w, "-u") || !strcmp (w, "--utc") || !strcmp (w, "--universal")) {
             utc = 1;
             list = list->next;
             continue;

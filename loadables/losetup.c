@@ -1339,9 +1339,7 @@ losetup_run (WORD_LIST *list)
             so.set_sizelimit = 1;
             break;
         case 'h': {
-            extern char *losetup_doc[];
-            for (char **lp = losetup_doc; *lp; lp++)
-                puts (*lp);
+            builtin_help ();
             done = 1;
             break;
         }

@@ -236,7 +236,7 @@
       longjmp'ing, we need to unwind. */
 --- builtins/builtin.def
 +++ builtins/builtin.def
-@@ -79,6 +79,15 @@
+@@ -79,6 +79,17 @@
        this_command_name = command;
        this_shell_builtin = function;	/* overwrite "builtin" as this builtin */
        list = list->next;
@@ -245,7 +245,9 @@
 +        extern int bashos_gnu_help (const char *, WORD_LIST *);
 +        extern int bashos_write_checked (const char *);
 +        extern int bashos_write_status (const char *, int);
++        extern void bashos_expand_longopts (const char *, WORD_LIST *);
 +        int wcheck = bashos_write_checked (command);
++        bashos_expand_longopts (command, list);
 +        int r = bashos_gnu_help (command, list);
 +        if (r < 0)
 +          r = (*function) (list);

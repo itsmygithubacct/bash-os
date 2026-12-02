@@ -699,7 +699,7 @@ hd_option (hd_opts *o, int c, const char *arg)
 {
     switch (c) {
     case 'h':
-        for (char **dp = hexdump_doc; *dp; dp++) puts (*dp);
+        builtin_help ();
         return 1;
     case 'V': puts ("hexdump 1.0 (bash-loadable)"); return 1;
     case 'C': o->canonical = 1; return 0;

@@ -12,7 +12,7 @@ for line in open(os.path.join(here, 'config/longopts-extra'), encoding='utf-8'):
     if ':' not in line:
         continue
     name, opts = line.split(':', 1)
-    opts = sorted(set(opts.split()))
+    opts = sorted(set(opts.split()))   # NAME or ALIAS=CANONICAL
     if opts:
         print('  { ' + json.dumps(name.strip()) + ', ' + json.dumps(' '.join(opts) + ' ') + ' },')
 print('  { 0, 0 }\n};')

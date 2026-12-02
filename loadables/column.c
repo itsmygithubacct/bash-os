@@ -764,8 +764,8 @@ column_builtin (WORD_LIST *list)
               files[n_files++] = p->word->word;
           break;
         }
-      if (strcmp (w, "--help") == 0)
-        { builtin_usage (); return EXECUTION_SUCCESS; }
+      if (strcmp (w, "--help") == 0 || strcmp (w, "-h") == 0)
+        { builtin_help (); return EXECUTION_SUCCESS; }
       if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0)
         { puts ("column 1.0 (bash-loadable)"); return EXECUTION_SUCCESS; }
       if (strcmp (w, "--table") == 0)
@@ -1622,7 +1622,9 @@ col_builtin (WORD_LIST *list)
           break;
         }
       if (strcmp (w, "--help") == 0 || strcmp (w, "-H") == 0)
-        { builtin_usage (); return EXECUTION_SUCCESS; }
+        { builtin_help (); return EXECUTION_SUCCESS; }
+      /* util-linux col -h/--tabs: spaces to tabs, which is the default. */
+      if (strcmp (w, "-h") == 0 || strcmp (w, "--tabs") == 0) continue;
       if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0)
         { puts ("col 1.0 (bash-loadable)"); return EXECUTION_SUCCESS; }
       if (strcmp (w, "-b") == 0) { bflag = 1; continue; }
@@ -1737,7 +1739,7 @@ colrm_builtin (WORD_LIST *list)
     {
       const char *w = p->word->word;
       if (strcmp (w, "--help") == 0 || strcmp (w, "-h") == 0)
-        { builtin_usage (); return EXECUTION_SUCCESS; }
+        { builtin_help (); return EXECUTION_SUCCESS; }
       if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0)
         { puts ("colrm 1.0 (bash-loadable)"); return EXECUTION_SUCCESS; }
       if (w[0] == '-' && w[1] != '\0' && strcmp (w, "-") != 0)

@@ -285,10 +285,8 @@ swapoff_all (int verbose)
 static int
 so_help (void)
 {
-    extern char *swapoff_doc[];
-    for (char **lp = swapoff_doc; *lp; lp++)
-        puts (*lp);
-    return fflush (stdout) == 0 && !ferror (stdout) ? 0 : 1;
+    builtin_help ();
+    return EXECUTION_SUCCESS;
 }
 
 int

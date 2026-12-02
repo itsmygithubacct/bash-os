@@ -24,7 +24,8 @@ bashos_expand_longopts (const char *name, WORD_LIST *args)
   static const char *const skip[] = { "echo", "printf", "test", "[", "expr", "true", "false", 0 };
   static const char *const runs[] = { "env", "nice", "nohup", "timeout", "stdbuf", "chroot",
     "setsid", "taskset", "flock", "xargs", "time", "ionice", "chrt", "unshare", "nsenter",
-    "runuser", "su", "sudo", "doas", "watch", "setpriv", "script", "prlimit", "busybox", 0 };
+    "runuser", "su", "sudo", "doas", "watch", "setpriv", "script", "prlimit", "busybox",
+    "strace", "uclampset", 0 };
   const char *opts, *program = name;
   int i, first_only = getenv ("POSIXLY_CORRECT") != 0;
   WORD_LIST *w;
@@ -65,17 +66,28 @@ bashos_expand_longopts (const char *name, WORD_LIST *args)
       eq = strchr (a + 2, '=');
       kl = eq ? (size_t) (eq - (a + 2)) : strlen (a + 2);
       key = a + 2;
+      /* Each entry is NAME or ALIAS=CANONICAL. The prefix stands for one
+         option when every name it starts resolves to the same canonical
+         name (--u for --utc and --universal); it expands to that name. */
       for (p = opts; *p; )
         {
-          const char *e = strchr (p, ' ');
-          size_t l = e - p;
+          const char *e = strchr (p, ' '), *q = memchr (p, '=', e - p);
+          size_t l = (q ? q : e) - p;
+          const char *c = q ? q + 1 : p;
+          size_t cn = q ? (size_t) (e - q - 1) : l;
+
           if (l == kl && strncmp (p, key, kl) == 0)
             exact = 1;
           else if (l > kl && strncmp (p, key, kl) == 0)
             {
-              count++;
-              hit = p;
-              hl = l;
+              if (count == 0)
+                {
+                  hit = c;
+                  hl = cn;
+                  count = 1;
+                }
+              else if (cn != hl || strncmp (c, hit, cn) != 0)
+                count = 2;
             }
           p = e + 1;
         }

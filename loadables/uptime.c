@@ -146,7 +146,7 @@ uptime_builtin (WORD_LIST *list)
         if (w[1] == '-') {
             const char *n = w + 2;
             size_t len = strlen (n);
-            if (len && !strncmp (n, "help", len)) { builtin_usage (); return EXECUTION_SUCCESS; }
+            if (len && !strncmp (n, "help", len)) { builtin_help (); return EXECUTION_SUCCESS; }
             else if (len && !strncmp (n, "version", len)) { puts ("uptime 1.0 (bash-loadable)"); return EXECUTION_SUCCESS; }
             else if (len && !strncmp (n, "pretty", len)) pretty = 1;
             else if (len && !strncmp (n, "since", len)) since = 1;
@@ -154,7 +154,7 @@ uptime_builtin (WORD_LIST *list)
         } else
             for (const char *c = w + 1; *c && !bad; c++)
                 switch (*c) {
-                case 'h': builtin_usage (); return EXECUTION_SUCCESS;
+                case 'h': builtin_help (); return EXECUTION_SUCCESS;
                 case 'V': puts ("uptime 1.0 (bash-loadable)"); return EXECUTION_SUCCESS;
                 case 'p': pretty = 1; break;
                 case 's': since = 1; break;

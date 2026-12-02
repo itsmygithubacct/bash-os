@@ -508,6 +508,7 @@ stat_builtin (WORD_LIST *list)
       if (w[0] != '-' || w[1] == 0) break;
       if (strcmp (w, "--") == 0) { l = l->next; break; }
       if (strcmp (w, "--help") == 0) { builtin_help (); return EXECUTION_SUCCESS; }
+      if (strcmp (w, "--version") == 0) { printf ("stat (bash-os builtin, Bash %s)\n", dist_version); return EXECUTION_SUCCESS; }
       if (strncmp (w, "--format=", 9) == 0) { fmt = w + 9; escapes = 0; continue; }
       if (strncmp (w, "--printf=", 9) == 0) { fmt = w + 9; escapes = 1; continue; }
       /* GNU getopt_long also takes the FORMAT as the next word. */

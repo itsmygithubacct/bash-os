@@ -519,6 +519,10 @@ sysctl_builtin (WORD_LIST *list)
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
 
+        if (!strcmp (w, "-V") || !strcmp (w, "--version")) {
+            puts ("sysctl from procps-ng 4.0.4");
+            return EXECUTION_SUCCESS;
+        }
         if (!strcmp (w, "-h") || !strcmp (w, "--help")) {
             printf ("Usage: sysctl [-beNnq] [-r PATTERN] {-a | -p [FILE]... | "
                     "--system | [-w] KEY[=VAL]...}\n");

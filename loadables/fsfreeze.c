@@ -54,11 +54,9 @@ fsfreeze_builtin (WORD_LIST *list)
             continue;
         }
         if (!strcmp (w, "--")) { options = 0; continue; }
-        if (!strcmp (w, "--help")) {
-            extern char *fsfreeze_doc[];
+        if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
             clearerr (stdout);
-            for (char **lp = fsfreeze_doc; *lp; lp++)
-                if (puts (*lp) == EOF) return EXECUTION_FAILURE;
+            builtin_help ();
             return (fflush (stdout) == EOF || ferror (stdout))
                 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
         }

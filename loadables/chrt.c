@@ -71,39 +71,7 @@ bchrt_bad_usage (void)
 static void
 bchrt_help (void)
 {
-  puts ("Show or change the real-time scheduling attributes of a process.");
-  puts ("");
-  puts ("Set policy:");
-  puts (" chrt [options] <priority> <command> [<arg>...]");
-  puts (" chrt [options] --pid <priority> <pid>");
-  puts ("");
-  puts ("Get policy:");
-  puts (" chrt [options] -p <pid>");
-  puts ("");
-  puts ("Policy options:");
-  puts (" -b, --batch          set policy to SCHED_BATCH");
-  puts (" -d, --deadline       set policy to SCHED_DEADLINE");
-  puts (" -f, --fifo           set policy to SCHED_FIFO");
-  puts (" -i, --idle           set policy to SCHED_IDLE");
-  puts (" -o, --other          set policy to SCHED_OTHER");
-  puts (" -r, --rr             set policy to SCHED_RR (default)");
-  puts ("");
-  puts ("Scheduling options:");
-  puts (" -R, --reset-on-fork       set reset-on-fork flag");
-  puts (" -T, --sched-runtime <ns>  runtime parameter for DEADLINE");
-  puts (" -P, --sched-period <ns>   period parameter for DEADLINE");
-  puts (" -D, --sched-deadline <ns> deadline parameter for DEADLINE");
-  puts ("");
-  puts ("Other options:");
-  puts (" -a, --all-tasks      operate on all the tasks (threads) for a given pid");
-  puts (" -m, --max            show min and max valid priorities");
-  puts (" -p, --pid            operate on existing given pid");
-  puts (" -v, --verbose        display status information");
-  puts ("");
-  puts (" -h, --help           display this help");
-  puts (" -V, --version        display version");
-  puts ("");
-  puts ("For more details see chrt(1).");
+  builtin_help ();
 }
 
 static const char *

@@ -155,7 +155,7 @@ ionice_builtin (WORD_LIST *list)
 
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
-            for (char **lp = ionice_doc; *lp; lp++) puts (*lp);
+            builtin_help ();
             free (pids);
             return EXECUTION_SUCCESS;
         }

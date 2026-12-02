@@ -1483,14 +1483,7 @@ tac_file (int fd, tac_job *job, bl_output *out)
 static void
 tac_help (void)
 {
-    puts ("Concatenate and print files in reverse (last record first).");
-    puts ("");
-    puts ("    tac [OPTION]... [FILE]...");
-    puts ("");
-    puts ("    -b, --before          attach the separator before each record");
-    puts ("    -r, --regex           the separator is a GNU Emacs regex");
-    puts ("    -s, --separator=SEP   record separator (default newline)");
-    puts ("    -h, --help / -V, --version");
+    builtin_help ();
 }
 
 static const struct { const char *name; int arg, id; } tac_longopts[] = {
