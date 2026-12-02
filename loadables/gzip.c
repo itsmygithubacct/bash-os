@@ -199,7 +199,8 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
         if (!dest) { rc = 1; goto done; }
     }
     /* After the suffix check and before the output check, as GNU gzip. */
-    if (bad_header == -2 || bad_header == -3) {
+    int force_copy = o->decode && o->force && filter && !o->test;
+    if (!force_copy && (bad_header == -2 || bad_header == -3)) {
         fputc('\n', stderr);
         builtin_error("%s: %s", file, bad_header == -2 ? "not in gzip format" : "unexpected end of file");
         rc = 1; goto done;
@@ -233,7 +234,7 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     }
     /* GNU names the file before working on it, once the header checks out. */
     if (o->verbose && !from_stdin && (!o->decode || header_len)) { fprintf(stderr, "%s:\t", file); fflush(stderr); }
-    rc = o->decode ? bgz_decode_named(src, dst, &mtime, from_stdin ? "stdin" : file) :
+    rc = o->decode ? bgz_decode_named(src, dst, &mtime, from_stdin ? "stdin" : file, force_copy) :
         bgz_encode_flags(src, dst, o->level, save_name ? base : NULL,
                          save_name ? (unsigned long)st.st_mtime : 0, o->rsyncable);
     /* GNU gzip: data after the last member that is not another member is
