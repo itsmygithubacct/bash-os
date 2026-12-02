@@ -234,7 +234,7 @@ bsc_child_guard_child_end (struct bsc_child_guard *g)
 }
 
 static void
-bsc_session_marker (FILE *fp, int start, int status)
+bsc_session_marker (FILE *fp, int start, int status, const char *cmd)
 {
     time_t now = time (NULL);
     struct tm tm;
@@ -248,8 +248,29 @@ bsc_session_marker (FILE *fp, int start, int status)
             stamp[len - 2] = ':';
         }
     }
-    if (start)
-        fprintf (fp, "Script started on %s\n", stamp);
+    if (start) {
+        /* util-linux follows the date with the command, newlines made
+           spaces, and the terminal, or a note that there was none. */
+        int x = 0;
+        fprintf (fp, "Script started on %s [", stamp);
+        if (cmd) {
+            fputs ("COMMAND=\"", fp);
+            for (const char *c = cmd; *c; c++) putc (*c == '\n' ? ' ' : *c, fp);
+            putc ('"', fp);
+            x = 1;
+        }
+        if (isatty (STDIN_FILENO)) {
+            const char *term = getenv ("TERM");
+            const char *tty = ttyname (STDIN_FILENO);
+            struct winsize ws = { 0 };
+            if (term) { fprintf (fp, "%sTERM=\"%s\"", x ? " " : "", term); x = 1; }
+            if (tty) { fprintf (fp, "%sTTY=\"%s\"", x ? " " : "", tty); x = 1; }
+            ioctl (STDIN_FILENO, TIOCGWINSZ, &ws);
+            fprintf (fp, "%sCOLUMNS=\"%d\" LINES=\"%d\"", x ? " " : "", ws.ws_col, ws.ws_row);
+        } else
+            fprintf (fp, "%s<not executed on terminal>", x ? " " : "");
+        fputs ("]\n", fp);
+    }
     else
         fprintf (fp, "\nScript done on %s [COMMAND_EXIT_CODE=\"%d\"]\n", stamp, status);
 }
@@ -306,6 +327,7 @@ bsc_record_cmd (WORD_LIST *args)
         builtin_error ("record: at least one of -O / -I / -T / -A required");
         return EX_USAGE;
     }
+    const char *given_cmd = user_cmd;   /* for the session header */
     if (!user_cmd) {
         user_cmd = getenv ("SHELL");
         if (!user_cmd) user_cmd = "/bin/bash";
@@ -445,7 +467,7 @@ bsc_record_cmd (WORD_LIST *args)
     }
 
     /* Parent: relay stdin↔master, master→files. */
-    if (session_log && fout) bsc_session_marker (fout, 1, 0);
+    if (session_log && fout) bsc_session_marker (fout, 1, 0, given_cmd);
     bsc_set_raw ();
 
     /* Stage 46.A: install SIGWINCH handler so terminal resizes are
@@ -594,7 +616,7 @@ bsc_record_cmd (WORD_LIST *args)
     bsc_child_guard_parent_end (&guard);
     int code = w == pid && WIFEXITED (status) ? WEXITSTATUS (status) :
                w == pid && WIFSIGNALED (status) ? 128 + WTERMSIG (status) : 1;
-    if (session_log && fout) bsc_session_marker (fout, 0, code);
+    if (session_log && fout) bsc_session_marker (fout, 0, code, NULL);
     if (ftim && timing_advanced) {
         char tmp[64];
         snprintf (tmp, sizeof tmp, "%d", code);
