@@ -171,6 +171,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "first\ntail"
+    },
+    {
+      "id": "round66-squeeze",
+      "kind": "parity",
+      "purpose": "x4-036: -s with a pipe copies input unchanged.",
+      "requires": [
+        "more"
+      ],
+      "script": "printf 'a\\n\\n\\n\\nb\\n' | more -s",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
