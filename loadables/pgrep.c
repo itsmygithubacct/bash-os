@@ -1727,6 +1727,13 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
        their record for the invoking process represents self.  Signal modes
        must continue to exclude the shell that invoked them. */
     int child_walk = mode == BP_MODE_GREP && !bp_using_proc_fixture ();
+    /* Run as the external pgrep (the /bin shim or pgrep.sh names it in
+       BASHOS_SHIM_COMMAND), this shell is the pgrep process: exclude it. */
+    {
+        static const char none[] = "";
+        if (child_walk && bos_shim_prog_name (none) != none)
+            child_walk = 0;
+    }
     pid_t child = -1;
     sigset_t chld_block, chld_oldmask;
     if (child_walk) {
