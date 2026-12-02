@@ -133,6 +133,8 @@ static int bw_diff_mode = 0;
 static int bw_beep_mode = 0;
 static int bw_errexit_mode = 0;
 static int bw_chgexit_mode = 0;
+static unsigned long bw_equexit = 0;    /* -q N: stop after N unchanged cycles */
+static unsigned long bw_same_runs = 0;
 static int bw_cap_fd = -1;
 static char *bw_prev_buf = NULL;
 static size_t bw_prev_len = 0;
@@ -153,12 +155,17 @@ bw_normalize_long_options (WORD_LIST *list)
           w[1] = 't';
           w[2] = '\0';
         }
+      else if (strcmp (w, "--equexit") == 0)
+        {
+          w[1] = 'q';
+          w[2] = '\0';
+        }
       else if (strcmp (w, "--precise") == 0)
         {
           w[1] = 'p';
           w[2] = '\0';
         }
-      if ((strcmp (w, "-n") == 0 || strcmp (w, "-C") == 0) && p->next)
+      if ((strcmp (w, "-n") == 0 || strcmp (w, "-C") == 0 || strcmp (w, "-q") == 0) && p->next)
         p = p->next;
     }
 }
@@ -443,7 +450,7 @@ bw_run_iteration (char **argv, int exec_form)
       return -1;
     }
 
-  int capture_pipe = (bw_tty || bw_diff_mode || bw_chgexit_mode || bw_cap_fd >= 0);
+  int capture_pipe = (bw_tty || bw_diff_mode || bw_chgexit_mode || bw_equexit || bw_cap_fd >= 0);
   int pfd[2] = { -1, -1 };
   if (capture_pipe && pipe (pfd) < 0)
     {
@@ -569,6 +576,13 @@ bw_run_iteration (char **argv, int exec_form)
   if (bw_chgexit_mode && changed)
     return 2;
 
+  if (bw_equexit && capture_pipe && bw_iter > 1)
+    {
+      bw_same_runs = changed ? 0 : bw_same_runs + 1;
+      if (bw_same_runs >= bw_equexit)
+        return 2;
+    }
+
   /* Don't propagate the child's rc by default — watch loops regardless
      of exit status unless -e/--errexit is selected. */
   return 0;
@@ -619,6 +633,8 @@ watch_builtin (WORD_LIST *list)
   bw_beep_mode = 0;
   bw_errexit_mode = 0;
   bw_chgexit_mode = 0;
+  bw_equexit = 0;
+  bw_same_runs = 0;
   if (bw_cap_fd >= 0) { close (bw_cap_fd); bw_cap_fd = -1; }
   free (bw_prev_buf);
   bw_prev_buf = NULL;
@@ -634,7 +650,7 @@ watch_builtin (WORD_LIST *list)
 
   bw_normalize_long_options (list);
   reset_internal_getopt ();
-  while ((opt = internal_getopt (list, "n:xbegdtpC:")) != -1)
+  while ((opt = internal_getopt (list, "n:xbegdtpC:q:")) != -1)
     {
       switch (opt)
         {
@@ -653,6 +669,19 @@ watch_builtin (WORD_LIST *list)
           break;
         case 'g':
           bw_chgexit_mode = 1;
+          break;
+        case 'q':
+          {
+            char *end;
+            errno = 0;
+            unsigned long n = strtoul (list_optarg, &end, 10);
+            if (errno || end == list_optarg || *end || n == 0 || list_optarg[0] == '-')
+              {
+                builtin_error ("failed to parse argument: '%s'", list_optarg);
+                BW_CLEANUP_AND_RETURN (EXECUTION_FAILURE);
+              }
+            bw_equexit = n;
+          }
           break;
         case 'd':
           bw_diff_mode = 1;
@@ -687,7 +716,7 @@ watch_builtin (WORD_LIST *list)
 
   if (!list)
     {
-      builtin_error ("usage: watch [-n SEC] [-x] [-b] [-e] [-g] [-d] [-t|--no-title] [-p|--precise] [-C FILE] CMD [ARGS...]");
+      builtin_error ("usage: watch [-n SEC] [-x] [-b] [-e] [-g] [-q N] [-d] [-t|--no-title] [-p|--precise] [-C FILE] CMD [ARGS...]");
       BW_CLEANUP_AND_RETURN (EXECUTION_FAILURE);
     }
 
