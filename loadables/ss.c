@@ -776,6 +776,7 @@ struct bss_opts
   int show_pid;
   int numeric;       /* surface for compat; always-numeric path. */
   int legacy_columns;
+  int no_header;     /* -H, --no-header */
 };
 
 static int
@@ -872,7 +873,8 @@ bss_run (struct bss_opts *o)
     .legacy_columns = o->legacy_columns, .pidmap = &pm, .rows = 0,
     .out = stdout
   };
-  bss_print_header (&ctx);
+  if (!o->no_header)
+    bss_print_header (&ctx);
   int rc = 0;
   if (o->show_tcp)
     {
@@ -917,6 +919,28 @@ ss_builtin (WORD_LIST *list)
           return fflush (stdout) == 0 && !ferror (stdout)
                  ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
         }
+      /* Long spellings of the flags below; -H/--no-header leaves out the
+         column header (x6-020). */
+      static const struct { const char *name; char flag; } longs[] = {
+        { "--no-header", 'H' }, { "--tcp", 't' }, { "--udp", 'u' },
+        { "--unix", 'x' }, { "--listening", 'l' }, { "--all", 'a' },
+        { "--numeric", 'n' }, { "--processes", 'p' }, { NULL, 0 } };
+      char longbuf[3] = "-?";
+      if (w[0] == '-' && w[1] == '-' && w[2])
+        {
+          int k;
+          for (k = 0; longs[k].name; k++)
+            if (strcmp (w, longs[k].name) == 0)
+              break;
+          if (!longs[k].name)
+            {
+              builtin_error ("unrecognized option '%s'", w);
+              builtin_usage ();
+              return EX_USAGE;
+            }
+          longbuf[1] = longs[k].flag;
+          w = longbuf;
+        }
       if (w[0] != '-' || w[1] == 0)
         {
           builtin_error ("unknown argument: %s", w);
@@ -934,6 +958,7 @@ ss_builtin (WORD_LIST *list)
             case 'a': o.all_states = 1; break;
             case 'n': o.numeric = 1; break;
             case 'p': o.show_pid = 1; break;
+            case 'H': o.no_header = 1; break;
             default:
               builtin_error ("unknown flag: -%c", *c);
               builtin_usage ();
@@ -958,7 +983,7 @@ ss_builtin (WORD_LIST *list)
 char *ss_doc[] = {
   "ss(8) subset over NETLINK_SOCK_DIAG.",
   "",
-  "    bashss [-t] [-u] [-x] [-l] [-a] [-n] [-p]",
+  "    bashss [-t] [-u] [-x] [-l] [-a] [-n] [-p] [-H]",
   "    bashss -h | --help",
   "    bashss --version",
   "",
@@ -970,6 +995,7 @@ char *ss_doc[] = {
   "    -a    all states (default when -l not given)",
   "    -n    force numeric ports (default; surface for compat)",
   "    -p    annotate rows with the holding process",
+  "    -H    leave out the column header (--no-header)",
   "",
   "Falls back to /proc/net/{tcp,tcp6,udp,udp6,unix} when sock_diag",
   "is unavailable. Deferred to v2: -i (info), -e (extended), bytecode",
