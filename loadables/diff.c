@@ -1615,7 +1615,7 @@ static void
 bd_emit_side_by_side (bl_output *out, bd_line *A, int n, bd_line *B, int m,
                       bd_op *ops, int n_ops, long width,
                       int no_newline_a, int no_newline_b, int suppress_common,
-                      int left_column)
+                      int left_column, const bd_change *changes)
 {
     bd_sbs g;
     /* GNU's column layout: tab stops of 1 with -t, else the tab size. */
@@ -1641,6 +1641,10 @@ bd_emit_side_by_side (bl_output *out, bd_line *A, int n, bd_line *B, int m,
             if (ops[j].op == BDOP_DEL) { if (dels[0] < 0) dels[0] = ops[j].la; dels[1] = ops[j].la; nd++; }
             else { if (ins[0] < 0) ins[0] = ops[j].lb; ins[1] = ops[j].lb; ni++; }
             j++;
+        }
+        if ((changes++)->ignore && suppress_common) {
+            i = j;
+            continue;
         }
         /* GNU colours each "<" or ">" line from its start to after its
            newline. */
@@ -1808,7 +1812,7 @@ bd_compare_files (const char *p0, const char *p1, const bd_opts *o, const char *
         if (o->style == BD_SBS)
             bd_emit_side_by_side (&out, f.A, f.n, f.B, f.m, ops, n_ops, o->width,
                                   f.nonl_a, f.nonl_b, o->suppress_common,
-                                  o->left_column);
+                                  o->left_column, ch);
         else if (o->style == BD_NORMAL)
             bd_emit_ed (&out, &f, ch, nch);
         else if (o->style == BD_ED)
