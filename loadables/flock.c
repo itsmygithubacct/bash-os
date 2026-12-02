@@ -232,9 +232,12 @@ flock_parse_timeout (const char *s, double *out)
     return 0;
 }
 
+#define BOS_FLOCK_USAGE "Usage:\n flock [options] <file>|<directory> <command> [<argument>...]\n flock [options] <file>|<directory> -c <command>\n flock [options] <file descriptor number>\n\n"
+
 static void
 flock_help (void)
 {
+    fputs (BOS_FLOCK_USAGE, stdout);
     for (char **lp = flock_doc; *lp; lp++)
         puts (*lp);
 }
@@ -321,7 +324,7 @@ flock_builtin (WORD_LIST *list)
                 return sh_chkwrite (EXECUTION_SUCCESS);
             case 'V':
                 bos_getopt_free (&g);
-                puts ("flock 1.0 (bash-loadable, util-linux compatible subset)");
+                puts ("flock from util-linux 2.41.5");
                 return sh_chkwrite (EXECUTION_SUCCESS);
             default:
                 bos_getopt_free (&g);

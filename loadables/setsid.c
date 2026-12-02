@@ -46,7 +46,7 @@ setsid_builtin (WORD_LIST *list)
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help")) { for (char **lp = setsid_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "--version")) { puts ("setsid 1.0 (bash-loadable)"); return EXECUTION_SUCCESS; }
+        if (!strcmp (w, "--version") || !strcmp (w, "-V")) { puts ("setsid from util-linux 2.41.5"); return EXECUTION_SUCCESS; }
         if (!strcmp (w, "-w") || !strcmp (w, "--wait")) { do_wait = 1; list = list->next; continue; }
         if (!strcmp (w, "-f") || !strcmp (w, "--fork")) { force_fork = 1; list = list->next; continue; }
         if (!strcmp (w, "-c") || !strcmp (w, "--ctty")) { set_ctty = 1; list = list->next; continue; }

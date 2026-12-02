@@ -684,9 +684,9 @@ uuidgen_builtin (WORD_LIST *list)
             printf ("%s\n", uuidgen_doc[i]);
           return EXECUTION_SUCCESS;
         }
-      else if (!strcmp (w, "--version"))
+      else if (!strcmp (w, "--version") || !strcmp (w, "-V"))
         {
-          puts ("uuidgen 0.1 (bash-os loadable)");
+          puts ("uuidgen from util-linux 2.41.5");
           return EXECUTION_SUCCESS;
         }
       else if (!strcmp (w, "--"))

@@ -2028,7 +2028,7 @@ bg_free (bg_opts *o)
 static void
 bg_print_help (void)
 {
-    puts ("grep [OPTION]... PATTERNS [FILE]...");
+    puts ("Usage: grep [OPTION]... PATTERNS [FILE]...");
     puts ("  -E, --extended-regexp       PATTERNS are extended regular expressions");
     puts ("  -F, --fixed-strings         PATTERNS are strings");
     puts ("  -G, --basic-regexp          PATTERNS are basic regular expressions (default)");
@@ -2244,6 +2244,7 @@ grep_builtin (WORD_LIST *list)
                     case 'R': o.rflag = 1; o.Rflag = 1; break;
                     case 'H': o.Hflag = 1; break;
                     case 'h': o.hflag = 1; break;
+                    case 'V': bg_print_version (); BG_FAIL (EXECUTION_SUCCESS);
                     case 'q': o.qflag = 1; break;
                     case 's': o.sflag = 1; break;
                     case 'w': o.wflag = 1; break;

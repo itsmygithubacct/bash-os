@@ -545,6 +545,10 @@ dmesg_builtin (WORD_LIST *list)
             }
             set_console = lvl;
         }
+        else if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
+            puts ("dmesg from util-linux 2.41.5");
+            return EXECUTION_SUCCESS;
+        }
         else if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
             builtin_usage ();
             return EXECUTION_SUCCESS;

@@ -707,8 +707,8 @@ prlimit_builtin (WORD_LIST *list)
       const char *w = p->word->word;
       if (strcmp (w, "--help") == 0 || strcmp (w, "-h") == 0)
         return bpl_help ();
-      if (strcmp (w, "--version") == 0)
-        { puts ("prlimit 0.5"); return EXECUTION_SUCCESS; }
+      if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0)
+        { puts ("prlimit from util-linux 2.41.5"); return EXECUTION_SUCCESS; }
       if (strcmp (w, "--json") == 0)
         { json = 1; continue; }
       if (strcmp (w, "--raw") == 0)

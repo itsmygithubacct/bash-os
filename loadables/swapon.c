@@ -531,6 +531,7 @@ swapon_builtin (WORD_LIST *list)
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
+        if (!strcmp (w, "-V") || !strcmp (w, "--version")) { puts ("swapon from util-linux 2.41.5"); return sh_chkwrite (EXECUTION_SUCCESS); }
         if (!strcmp (w, "--help")) { extern char *swapon_doc[]; for (char **lp = swapon_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS; }
         if (!strcmp (w, "-s") || !strcmp (w, "--summary")) { summary = 1; list = list->next; continue; }
         if (!strcmp (w, "--show")) { show = 1; list = list->next; continue; }

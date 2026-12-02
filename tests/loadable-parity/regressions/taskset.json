@@ -36,7 +36,7 @@
       "purpose": "Check the version string documented by the pinned taskset implementation.",
       "script": "taskset --version",
       "expected_status": 0,
-      "stdout": "taskset 0.1\n",
+      "stdout": "taskset from util-linux 2.41.5\n",
       "stderr": "empty"
     },
     {

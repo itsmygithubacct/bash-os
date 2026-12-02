@@ -588,7 +588,12 @@ opt_builtin (WORD_LIST *list)
           bg_free (&c);
           return BG_TEST_RC;
         case 'h':
-          for (int i = 0; opt_doc[i]; i++)
+          fputs ("Usage:\n"
+                 " getopt <optstring> <parameters>\n"
+                 " getopt [options] [--] <optstring> <parameters>\n"
+                 " getopt [options] -o|--options <optstring> [options] [--] <parameters>\n"
+                 "\n", stdout);
+          for (int i = 6; opt_doc[i]; i++)
             printf ("%s\n", opt_doc[i]);
           free (argv);
           bg_free (&c);

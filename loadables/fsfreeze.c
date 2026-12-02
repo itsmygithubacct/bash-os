@@ -62,6 +62,9 @@ fsfreeze_builtin (WORD_LIST *list)
             return (fflush (stdout) == EOF || ferror (stdout))
                 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
         }
+        if (!strcmp (w, "-V") || !strcmp (w, "--version"))
+            return puts ("fsfreeze from util-linux 2.41.5") == EOF || fflush (stdout) == EOF
+                ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
         if (!strcmp (w, "--freeze")) { freeze = 1; continue; }
         if (!strcmp (w, "--unfreeze")) { unfreeze = 1; continue; }
         if (w[1] == '-') {

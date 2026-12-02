@@ -301,8 +301,8 @@ taskset_builtin (WORD_LIST *list)
   const char *w = list->word->word;
   if (strcmp (w, "--help") == 0 || strcmp (w, "-h") == 0)
     { bts_help (); return EXECUTION_SUCCESS; }
-  if (strcmp (w, "--version") == 0)
-    { puts ("taskset 0.1"); return EXECUTION_SUCCESS; }
+  if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0)
+    { puts ("taskset from util-linux 2.41.5"); return EXECUTION_SUCCESS; }
 
   /* util-linux getopt_long wording for options it does not know (G191). */
   if (w[0] == '-' && w[1] == '-' && w[2])

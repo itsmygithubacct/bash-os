@@ -304,6 +304,9 @@ swapoff_builtin (WORD_LIST *list)
             list = list->next;
             break;
         }
+        if (!strcmp (w, "-V") || !strcmp (w, "--version"))
+            return puts ("swapoff from util-linux 2.41.5") == EOF || fflush (stdout) == EOF
+                ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
         if (w[0] != '-' || !w[1]) {
             if (nops == cap) {
                 cap = cap ? cap * 2 : 8;

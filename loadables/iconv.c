@@ -422,6 +422,7 @@ iconv_builtin (WORD_LIST *list)
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
         if (!end_options && !strcmp (w, "--")) { end_options = 1; continue; }
+        if (!end_options && !strcmp (w, "-V")) { puts ("iconv (bash-os) 0.1.5"); return EXECUTION_SUCCESS; }
         if (!end_options && w[0] == '-' && w[1] == '-') {
             const char **slot = NULL;
             const char *v = NULL;

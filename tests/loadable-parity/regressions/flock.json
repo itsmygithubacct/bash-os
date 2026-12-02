@@ -51,7 +51,7 @@
       "kind": "contract",
       "script": "flock --version",
       "expected_status": 0,
-      "stdout": "flock 1.0 (bash-loadable, util-linux compatible subset)\n",
+      "stdout": "flock from util-linux 2.41.5\n",
       "stderr": "empty"
     },
     {
