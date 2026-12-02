@@ -264,7 +264,7 @@ pcre|pcre
 zlib|zlib
 zcat|zcat
 netids|netids
-more|more [-d] [-n LINES] [FILE...]
+more|more [-ds] [-n LINES] [+NUM | +/PATTERN] [FILE...]
 less|less
 top|top
 slabtop|slabtop [-d SEC] [-o] [-s CHAR] [-h|-V]
