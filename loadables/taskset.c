@@ -21,6 +21,7 @@
 #endif
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <sched.h>
@@ -94,7 +95,7 @@ bts_parse_cpu_list (const char *s, cpu_set_t *set)
       long first = strtol (p, &end, 10);
       if (errno || end == p || first < 0 || first >= CPU_SETSIZE)
         return -1;
-      long last = first;
+      long last = first, stride = 1;
       if (*end == '-')
         {
           p = end + 1;
@@ -102,8 +103,17 @@ bts_parse_cpu_list (const char *s, cpu_set_t *set)
           last = strtol (p, &end, 10);
           if (errno || end == p || last < first || last >= CPU_SETSIZE)
             return -1;
+          /* A range may take a stride: 0-6:2 is 0,2,4,6. */
+          if (*end == ':')
+            {
+              p = end + 1;
+              errno = 0;
+              stride = strtol (p, &end, 10);
+              if (errno || end == p || stride <= 0)
+                return -1;
+            }
         }
-      for (long cpu = first; cpu <= last; cpu++)
+      for (long cpu = first; cpu <= last; cpu += stride)
         CPU_SET ((int) cpu, set);
       if (*end == '\0') break;
       if (*end != ',') return -1;
@@ -279,17 +289,74 @@ bts_run_command (const cpu_set_t *set, WORD_LIST *cmd)
   return EXECUTION_FAILURE;
 }
 
+/* Show PID's affinity and, given WANT, set it and show the result. */
+static int
+bts_pid_affinity (pid_t pid, int cpu_list, const cpu_set_t *want)
+{
+  cpu_set_t oldset;
+  if (bts_get_affinity (pid, &oldset) != EXECUTION_SUCCESS)
+    return EXECUTION_FAILURE;
+  char oldbuf[CPU_SETSIZE * 6 + 2];
+  if (cpu_list)
+    {
+      bts_format_cpu_list (&oldset, oldbuf, sizeof oldbuf);
+      printf ("pid %ld's current affinity list: %s\n", (long) pid, oldbuf);
+    }
+  else
+    {
+      bts_format_mask (&oldset, oldbuf, sizeof oldbuf);
+      printf ("pid %ld's current affinity mask: %s\n", (long) pid, oldbuf);
+    }
+
+  if (want)
+    {
+      cpu_set_t newset = *want;
+      if (bts_set_affinity (pid, &newset) != EXECUTION_SUCCESS)
+        return EXECUTION_FAILURE;
+      /* Linux intersects the request with online and permitted CPUs. */
+      if (bts_get_affinity (pid, &newset) != EXECUTION_SUCCESS)
+        return EXECUTION_FAILURE;
+      char newbuf[CPU_SETSIZE * 6 + 2];
+      if (cpu_list)
+        {
+          bts_format_cpu_list (&newset, newbuf, sizeof newbuf);
+          printf ("pid %ld's new affinity list: %s\n", (long) pid, newbuf);
+        }
+      else
+        {
+          bts_format_mask (&newset, newbuf, sizeof newbuf);
+          printf ("pid %ld's new affinity mask: %s\n", (long) pid, newbuf);
+        }
+    }
+  return EXECUTION_SUCCESS;
+}
+
+static int
+bts_task_entry (const struct dirent *d)
+{
+  return d->d_name[0] >= '0' && d->d_name[0] <= '9';
+}
+
+static int
+bts_task_order (const struct dirent **a, const struct dirent **b)
+{
+  long x = atol ((*a)->d_name), y = atol ((*b)->d_name);
+  return x < y ? -1 : x > y;
+}
+
 static void
 bts_help (void)
 {
   puts ("taskset — taskset(1) subset over sched_getaffinity/sched_setaffinity");
-  puts ("usage: taskset [-c] -p PID");
-  puts ("       taskset [-c] -p MASK|LIST PID");
+  puts ("usage: taskset [-ac] -p PID");
+  puts ("       taskset [-ac] -p MASK|LIST PID");
   puts ("       taskset [-c] MASK|LIST COMMAND [ARG...]");
   puts ("       taskset --help | --version");
   puts ("");
   puts ("MASK is a hexadecimal CPU affinity mask, with optional 0x prefix.");
-  puts ("-c/--cpu-list treats affinity values as CPU lists such as 0,2-3.");
+  puts ("-c/--cpu-list treats affinity values as CPU lists such as 0,2-3 or");
+  puts ("0-7:2 (every second CPU from 0 to 7). -a/--all-tasks with -p acts on");
+  puts ("every thread of the process.");
 }
 
 int
@@ -326,17 +393,19 @@ taskset_builtin (WORD_LIST *list)
       return EXECUTION_FAILURE;
     }
 
-  int cpu_list = 0, pid_mode = 0;
+  int cpu_list = 0, pid_mode = 0, all_tasks = 0;
   while (list)
     {
       w = list->word->word;
       if (!strcmp (w, "--")) { list = list->next; break; }
       if (!strcmp (w, "--pid")) pid_mode = 1;
       else if (!strcmp (w, "--cpu-list")) cpu_list = 1;
-      else if (w[0] == '-' && w[1] && !w[1 + strspn (w + 1, "cp")])
+      else if (!strcmp (w, "--all-tasks")) all_tasks = 1;
+      else if (w[0] == '-' && w[1] && !w[1 + strspn (w + 1, "acp")])
         {
           if (strchr (w, 'c')) cpu_list = 1;
           if (strchr (w, 'p')) pid_mode = 1;
+          if (strchr (w, 'a')) all_tasks = 1;
         }
       else break;
       list = list->next;
@@ -363,44 +432,30 @@ taskset_builtin (WORD_LIST *list)
       if (bts_parse_pid (pid_s, &pid) < 0)
         { builtin_error ("invalid pid: %s", pid_s); return EXECUTION_FAILURE; }
 
-      cpu_set_t oldset;
-      if (bts_get_affinity (pid, &oldset) != EXECUTION_SUCCESS)
-        return EXECUTION_FAILURE;
-      char oldbuf[CPU_SETSIZE * 6 + 2];
-      if (cpu_list)
+      cpu_set_t newset;
+      if (argc == 2
+          && (cpu_list ? bts_parse_cpu_list : bts_parse_mask) (list->word->word, &newset) < 0)
+        { builtin_error ("failed to parse CPU %s: %s", cpu_list ? "list" : "mask", list->word->word); return EXECUTION_FAILURE; }
+      /* With -a, every thread of the process, in /proc order. */
+      if (!all_tasks)
+        return bts_pid_affinity (pid, cpu_list, argc == 2 ? &newset : NULL);
+      char dir[64];
+      snprintf (dir, sizeof dir, "/proc/%ld/task", (long) pid);
+      struct dirent **names = NULL;
+      int n = scandir (dir, &names, bts_task_entry, bts_task_order);
+      if (n < 0)
+        { builtin_error ("cannot obtain the list of tasks: %s", strerror (errno)); return EXECUTION_FAILURE; }
+      int rc = EXECUTION_SUCCESS;
+      for (int i = 0; i < n; i++)
         {
-          bts_format_cpu_list (&oldset, oldbuf, sizeof oldbuf);
-          printf ("pid %ld's current affinity list: %s\n", (long) pid, oldbuf);
+          if (rc == EXECUTION_SUCCESS
+              && bts_pid_affinity ((pid_t) atol (names[i]->d_name), cpu_list,
+                                   argc == 2 ? &newset : NULL) != EXECUTION_SUCCESS)
+            rc = EXECUTION_FAILURE;
+          free (names[i]);
         }
-      else
-        {
-          bts_format_mask (&oldset, oldbuf, sizeof oldbuf);
-          printf ("pid %ld's current affinity mask: %s\n", (long) pid, oldbuf);
-        }
-
-      if (argc == 2)
-        {
-          cpu_set_t newset;
-          if ((cpu_list ? bts_parse_cpu_list : bts_parse_mask) (list->word->word, &newset) < 0)
-            { builtin_error ("invalid %s: %s", cpu_list ? "cpu list" : "mask", list->word->word); return EXECUTION_FAILURE; }
-          if (bts_set_affinity (pid, &newset) != EXECUTION_SUCCESS)
-            return EXECUTION_FAILURE;
-          /* Linux intersects the request with online and permitted CPUs. */
-          if (bts_get_affinity (pid, &newset) != EXECUTION_SUCCESS)
-            return EXECUTION_FAILURE;
-          char newbuf[CPU_SETSIZE * 6 + 2];
-          if (cpu_list)
-            {
-              bts_format_cpu_list (&newset, newbuf, sizeof newbuf);
-              printf ("pid %ld's new affinity list: %s\n", (long) pid, newbuf);
-            }
-          else
-            {
-              bts_format_mask (&newset, newbuf, sizeof newbuf);
-              printf ("pid %ld's new affinity mask: %s\n", (long) pid, newbuf);
-            }
-        }
-      return EXECUTION_SUCCESS;
+      free (names);
+      return rc;
     }
 
   if (!list->next)
@@ -408,19 +463,20 @@ taskset_builtin (WORD_LIST *list)
 
   cpu_set_t set;
   if ((cpu_list ? bts_parse_cpu_list : bts_parse_mask) (w, &set) < 0)
-    { builtin_error ("invalid %s: %s", cpu_list ? "cpu list" : "mask", w); return EXECUTION_FAILURE; }
+    { builtin_error ("failed to parse CPU %s: %s", cpu_list ? "list" : "mask", w); return EXECUTION_FAILURE; }
   return bts_run_command (&set, list->next);
 }
 
 char *taskset_doc[] = {
   "Run or query commands with a CPU affinity mask.",
   "",
-  "    taskset [-c] -p PID",
-  "    taskset [-c] -p MASK|LIST PID",
+  "    taskset [-ac] -p PID",
+  "    taskset [-ac] -p MASK|LIST PID",
   "    taskset [-c] MASK|LIST COMMAND [ARG...]",
   "",
   "MASK is hexadecimal, with optional 0x prefix. With -c/--cpu-list,",
-  "affinity values are CPU lists such as 0,2-3.",
+  "affinity values are CPU lists such as 0,2-3 or 0-7:2. With -a,",
+  "-p shows or sets every thread of the process.",
   (char *) NULL
 };
 

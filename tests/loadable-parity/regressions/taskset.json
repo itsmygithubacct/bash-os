@@ -16,7 +16,7 @@
       "id": "builtin-help-metadata",
       "kind": "contract",
       "purpose": "Verify taskset is registered as a Bash builtin and its Bash help retains the documented synopsis and CPU mask/list contract.",
-      "script": "[[ $(type -t taskset) == builtin ]] || exit 1\ndoc=$(help taskset) || exit 1\ncase $doc in *\"Run or query commands with a CPU affinity mask.\"*) ;; *) exit 1 ;; esac\ncase $doc in *\"taskset [-c] -p PID\"*) ;; *) exit 1 ;; esac\ncase $doc in *\"MASK is hexadecimal, with optional 0x prefix.\"*) ;; *) exit 1 ;; esac\ncase $doc in *\"With -c/--cpu-list,\"*) ;; *) exit 1 ;; esac\ncase $doc in *\"affinity values are CPU lists such as 0,2-3.\"*) ;; *) exit 1 ;; esac\nprintf 'builtin\\nhelp-contract-ok\\n'",
+      "script": "[[ $(type -t taskset) == builtin ]] || exit 1\ndoc=$(help taskset) || exit 1\ncase $doc in *\"Run or query commands with a CPU affinity mask.\"*) ;; *) exit 1 ;; esac\ncase $doc in *\"taskset [-ac] -p PID\"*) ;; *) exit 1 ;; esac\ncase $doc in *\"MASK is hexadecimal, with optional 0x prefix.\"*) ;; *) exit 1 ;; esac\ncase $doc in *\"With -c/--cpu-list,\"*) ;; *) exit 1 ;; esac\ncase $doc in *\"affinity values are CPU lists such as 0,2-3 or 0-7:2.\"*) ;; *) exit 1 ;; esac\nprintf 'builtin\\nhelp-contract-ok\\n'",
       "expected_status": 0,
       "stdout": "builtin\nhelp-contract-ok\n",
       "stderr": "empty"
@@ -27,7 +27,7 @@
       "purpose": "Check the loadable's documented --help text, including supported query, set, wrapper and CPU-list forms.",
       "script": "taskset --help",
       "expected_status": 0,
-      "stdout": "Usage:\n taskset [options] [mask | cpu-list] [pid|cmd [args...]]\nRun or query commands with a CPU affinity mask.\n\n    taskset [-c] -p PID\n    taskset [-c] -p MASK|LIST PID\n    taskset [-c] MASK|LIST COMMAND [ARG...]\n\nMASK is hexadecimal, with optional 0x prefix. With -c/--cpu-list,\naffinity values are CPU lists such as 0,2-3.\n",
+      "stdout": "Usage:\n taskset [options] [mask | cpu-list] [pid|cmd [args...]]\nRun or query commands with a CPU affinity mask.\n\n    taskset [-ac] -p PID\n    taskset [-ac] -p MASK|LIST PID\n    taskset [-c] MASK|LIST COMMAND [ARG...]\n\nMASK is hexadecimal, with optional 0x prefix. With -c/--cpu-list,\naffinity values are CPU lists such as 0,2-3 or 0-7:2. With -a,\n-p shows or sets every thread of the process.\n",
       "stderr": "empty"
     },
     {
@@ -89,6 +89,28 @@
       "kind": "deferred",
       "purpose": "Exercise mask and CPU-list command-wrapper forms with a controlled executable, including argv/stdout and child exit-status propagation.",
       "reason": "Requires a disposable VM or reviewed sched_setaffinity mock with a deterministic permitted CPU set and a controlled executable probe. The future fixture should cover hexadecimal and -c list inputs, successful and rejected affinity requests, preserved arguments/output, and the child's exit status. No affinity-setting wrapper operation is claimed to have passed here."
+    },
+    {
+      "id": "round66-stride-list",
+      "kind": "parity",
+      "purpose": "x4-021: CPU list strides.",
+      "requires": [
+        "taskset"
+      ],
+      "script": "taskset -c 0-3:2 \"$BASH\" -c 'taskset -cp $$' | sed 's/^pid [0-9]*/pid P/'",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "round66-all-tasks",
+      "kind": "parity",
+      "purpose": "x4-107: -a reports each thread.",
+      "requires": [
+        "taskset"
+      ],
+      "script": "sleep 5 & p=$!\ntaskset -a -cp $p | sed \"s/$p/P/\"\nkill $p",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
