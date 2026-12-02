@@ -2155,7 +2155,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                 while (*p == ' ' || *p == '\t') p++;
                 {
                     const char *s = p;
-                    while (*p && *p != ';' && *p != '\n') p++;
+                    while (*p && *p != ';' && *p != '}' && *p != '\n') p++;
                     /* trim trailing space */
                     const char *e = p;
                     while (e > s && (e[-1] == ' ' || e[-1] == '\t')) e--;
