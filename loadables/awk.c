@@ -4243,8 +4243,17 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
         out = nb; ocap = nc; \
     } \
 } while (0)
+                    int previous_nonempty = 0;
                     while (bawk_regexec (&re, src, srclen, off, &m) == 0 && m.rm_so >= 0) {
                         size_t mso = (size_t) m.rm_so, meo = (size_t) m.rm_eo;
+                        if (previous_nonempty && mso == off && meo == off) {
+                            if (off == srclen) break;
+                            GSUB_GROW (olen + 2);
+                            out[olen++] = src[off++];
+                            previous_nonempty = 0;
+                            continue;
+                        }
+                        previous_nonempty = meo > mso;
                         GSUB_GROW (olen + (mso - off) + repllen + 1);
                         memcpy (out + olen, src + off, mso - off);
                         olen += mso - off;
