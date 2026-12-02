@@ -94,10 +94,12 @@ typedef struct {
     int iflag, vflag, cflag, lflag, Lflag, nflag, bflag, oflag, rflag, Rflag;
     int Hflag, hflag, Fflag, Gflag, Eflag, Pflag, qflag, sflag, wflag, xflag;
     int Zflag, zdflag, aflag, Iflag;
-    int mflag, mflag_set;           /* -m N */
+    long mflag;
+    int skip_dirs, devices; /* devices: 0 default, 1 read, -1 skip */
+    int mflag_set;           /* -m N */
     int A, B, ctx;                  /* context lines; ctx: any of -A/-B/-C given */
-    char **incl_globs;  int n_incl;
-    char **excl_globs;  int n_excl;
+    struct bg_rule { char *glob; int include; } *rules;
+    int n_rules;
     char **excl_dir_globs; int n_excl_dir;
     int delim;                      /* record delimiter: '\n', or NUL with -z */
     int mb;                         /* multibyte locale */
@@ -1460,6 +1462,20 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
     int is_stdin = path == NULL || (path[0] == '-' && path[1] == '\0');
     st.name = is_stdin ? (o->label ? o->label : "(standard input)") : path;
     st.prefix = o->Hflag || (!o->hflag && (n_files > 1 || from_recursion));
+    if (!is_stdin) {
+        const char *base = strrchr (path, '/');
+        base = base ? base + 1 : path;
+        int allowed = !o->n_rules || !o->rules[0].include;
+        for (int i = 0; i < o->n_rules; i++)
+            if (fnmatch (o->rules[i].glob, base, 0) == 0) allowed = o->rules[i].include;
+        if (!allowed) return 0;
+        if (o->devices < 0 || o->skip_dirs) {
+            struct stat stbuf;
+            if (stat (path, &stbuf) == 0 &&
+                (S_ISDIR (stbuf.st_mode) ? o->skip_dirs :
+                 o->devices < 0 && !S_ISREG (stbuf.st_mode))) return 0;
+        }
+    }
     int fd = is_stdin ? 0 : open (path, O_RDONLY);
     off_t stdin_start = is_stdin ? lseek (0, 0, SEEK_CUR) : -1;
     if (fd < 0) { bg_file_error (o, path, errno); return -1; }
@@ -1600,14 +1616,10 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
         bg_file_error (o, path, errno);
         return -1;
     }
-    if (S_ISREG (st.st_mode))
-    {
-        const char *bn = strrchr (path, '/');
-        bn = bn ? bn + 1 : path;
-        if (o->n_incl > 0 && !bg_glob_any (o->incl_globs, o->n_incl, bn)) return 0;
-        if (o->n_excl > 0 && bg_glob_any (o->excl_globs, o->n_excl, bn)) return 0;
+    if (S_ISREG (st.st_mode) ||
+        (!S_ISDIR (st.st_mode) && !S_ISLNK (st.st_mode) &&
+         (o->devices > 0 || (!o->devices && (o->Rflag || !from_recursion)))))
         return bg_grep_file (o, path, 1, from_recursion);
-    }
     if (!S_ISDIR (st.st_mode)) return 0;
     if (o->n_excl_dir > 0)
     {
@@ -2042,10 +2054,10 @@ bg_free (bg_opts *o)
     if (o->pcre_ctx) pcre2_match_context_free (o->pcre_ctx);
     free (o->kw_blk); free (o->kw_line);
     free (o->ob);
-    for (int i = 0; i < o->n_incl; i++) free (o->incl_globs[i]);
-    for (int i = 0; i < o->n_excl; i++) free (o->excl_globs[i]);
+    for (int i = 0; i < o->n_rules; i++) free (o->rules[i].glob);
+    free (o->rules);
     for (int i = 0; i < o->n_excl_dir; i++) free (o->excl_dir_globs[i]);
-    free (o->incl_globs); free (o->excl_globs); free (o->excl_dir_globs);
+    free (o->excl_dir_globs);
 }
 
 /* ------------------------------------------------------------- options --- */
@@ -2077,6 +2089,10 @@ bg_print_help (void)
     puts ("      --binary-files=TYPE     TYPE is 'binary', 'text', or 'without-match'");
     puts ("  -a, --text                  equivalent to --binary-files=text");
     puts ("  -I                          equivalent to --binary-files=without-match");
+    puts ("  -d, --directories=ACTION    read, skip or recurse into directories");
+    puts ("  -D, --devices=ACTION        read or skip special files");
+    puts ("  -U, --binary                accept binary I/O mode (native on Linux)");
+    puts ("      --exclude-from=FILE     read filename exclusion globs from FILE");
     puts ("  -r, --recursive             like --directories=recurse");
     puts ("  -R, --dereference-recursive likewise, but follow all symlinks");
     puts ("      --include=GLOB          search only files that match GLOB");
@@ -2119,6 +2135,39 @@ bg_add_glob (char ***list, int *count, const char *glob)
     return 0;
 }
 
+static int
+bg_file_rule (bg_opts *o, const char *glob, int include)
+{
+    struct bg_rule *rules = realloc (o->rules, (o->n_rules + 1u) * sizeof *rules);
+    if (!rules) return -1;
+    o->rules = rules;
+    rules[o->n_rules].glob = strdup (glob);
+    if (!rules[o->n_rules].glob) return -1;
+    rules[o->n_rules++].include = include;
+    return 0;
+}
+
+static int
+bg_exclude_file (bg_opts *o, const char *name)
+{
+    FILE *in = !strcmp (name, "-") ? stdin : fopen (name, "r");
+    if (!in) return -1;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n;
+    int rc = 0;
+    while ((n = getline (&line, &cap, in)) >= 0) {
+        if (n && line[n - 1] == '\n') line[--n] = 0;
+        if (bg_file_rule (o, line, 0) < 0) { rc = -1; break; }
+    }
+    if (ferror (in)) rc = -1;
+    int err = errno;
+    if (in != stdin) fclose (in);
+    free (line);
+    errno = err;
+    return rc;
+}
+
 #define BG_FAIL(code) do { rc = (code); goto out; } while (0)
 
 int
@@ -2138,16 +2187,34 @@ grep_builtin (WORD_LIST *list)
     {
         const char *w = p->word->word;
         if (!end_options && !strcmp (w, "--")) { end_options = 1; p = p->next; continue; }
+        const char *attached = NULL;
+        static const struct { const char *name, *shortopt; } aliases[] = {
+            {"--file", "-f"}, {"--before-context", "-B"}, {"--after-context", "-A"},
+            {"--context", "-C"}, {"--max-count", "-m"}, {"--directories", "-d"},
+            {"--devices", "-D"}, {"--extended-regexp", "-E"}, {"--basic-regexp", "-G"},
+            {"--fixed-strings", "-F"}, {"--perl-regexp", "-P"}, {"--binary", "-U"}
+        };
+        if (!end_options && w[0] == '-' && w[1] == '-') {
+            size_t len = strcspn (w, "=");
+            for (size_t i = 0; i < sizeof aliases / sizeof aliases[0]; i++) {
+                if (strlen (aliases[i].name) != len || strncmp (w, aliases[i].name, len)) continue;
+                if (w[len] && !strchr ("fBACmdD", aliases[i].shortopt[1])) break;
+                if (!w[len] && strchr ("fBACmdD", aliases[i].shortopt[1]) && !p->next) {
+                    builtin_error ("option '%s' requires an argument", w);
+                    bg_usage ();
+                    BG_FAIL (2);
+                }
+                attached = w[len] ? w + len + 1 : NULL;
+                w = aliases[i].shortopt;
+                break;
+            }
+        }
         if (!end_options && w[0] == '-' && w[1] == '-')
         {
             const char *val;
             if (!strcmp (w, "--help")) { bg_print_help (); BG_FAIL (EXECUTION_SUCCESS); }
             if (!strcmp (w, "--version")) { bg_print_version (); BG_FAIL (EXECUTION_SUCCESS); }
-            if (!strcmp (w, "--extended-regexp")) { o.Eflag = 1; o.Fflag = 0; o.Gflag = 0; o.Pflag = 0; }
-            else if (!strcmp (w, "--basic-regexp")) { o.Eflag = 0; o.Fflag = 0; o.Gflag = 1; o.Pflag = 0; }
-            else if (!strcmp (w, "--fixed-strings")) { o.Eflag = 0; o.Fflag = 1; o.Gflag = 0; o.Pflag = 0; }
-            else if (!strcmp (w, "--perl-regexp")) { o.Eflag = 0; o.Pflag = 1; o.Fflag = 0; o.Gflag = 0; }
-            else if (!strcmp (w, "--ignore-case")) o.iflag = 1;
+            if (!strcmp (w, "--ignore-case")) o.iflag = 1;
             else if (!strcmp (w, "--no-ignore-case")) o.iflag = 0;
             else if (!strcmp (w, "--invert-match")) o.vflag = 1;
             else if (!strcmp (w, "--count")) o.cflag = 1;
@@ -2168,8 +2235,8 @@ grep_builtin (WORD_LIST *list)
                 } else { builtin_error ("invalid color mode: %s", when); BG_FAIL (EX_USAGE); }
             }
             else if (!strcmp (w, "--only-matching")) o.oflag = 1;
-            else if (!strcmp (w, "--recursive")) o.rflag = 1;
-            else if (!strcmp (w, "--dereference-recursive")) { o.rflag = 1; o.Rflag = 1; }
+            else if (!strcmp (w, "--recursive")) { o.rflag = 1; o.skip_dirs = 0; o.Rflag = 0; }
+            else if (!strcmp (w, "--dereference-recursive")) { o.rflag = 1; o.skip_dirs = 0; o.Rflag = 1; }
             else if (!strcmp (w, "--quiet") || !strcmp (w, "--silent")) o.qflag = 1;
             else if (!strcmp (w, "--no-messages")) o.sflag = 1;
             else if (!strcmp (w, "--with-filename")) o.Hflag = 1;
@@ -2199,14 +2266,6 @@ grep_builtin (WORD_LIST *list)
                 else if (!strcmp (val, "binary")) { o.aflag = 0; o.Iflag = 0; }
                 else { builtin_error ("unknown binary-files type"); BG_FAIL (EX_USAGE); }
             }
-            else if (!strncmp (w, "--max-count", 11) && (w[11] == '=' || w[11] == '\0'))
-            {
-                if (w[11] == '=') val = w + 12;
-                else { if (!p->next) { builtin_error ("option '--max-count' requires an argument"); bg_usage (); BG_FAIL (EX_USAGE); } p = p->next; val = p->word->word; }
-                int n;
-                if (bg_parse_count (val, &n) < 0) { builtin_error ("invalid max count"); BG_FAIL (EX_USAGE); }
-                o.mflag = n; o.mflag_set = 1;
-            }
             else if (!strcmp (w, "--regexp") || !strncmp (w, "--regexp=", 9))
             {
                 if (w[8]) val = w + 9;
@@ -2218,23 +2277,23 @@ grep_builtin (WORD_LIST *list)
                 if (bg_add_patterns (&o, val, strlen (val)) < 0) BG_FAIL (EXECUTION_FAILURE);
                 have_e = 1;
             }
-            else if (!strncmp (w, "--file=", 7))
+            else if (!strncmp (w, "--include", 9) || !strncmp (w, "--exclude", 9))
             {
-                if (bg_add_pattern_file (&o, w + 7) < 0) { bg_file_error (&o, w + 7, errno); BG_FAIL (2); }
-                have_e = 1;
+                size_t n = strcspn (w, "=");
+                int incl = n == 9 && !strncmp (w, "--include", n);
+                int excl = n == 9 && !strncmp (w, "--exclude", n);
+                int dir = n == 13 && !strncmp (w, "--exclude-dir", n);
+                int file = n == 14 && !strncmp (w, "--exclude-from", n);
+                if (!(incl || excl || dir || file)) { builtin_error ("unrecognized option '%s'", w); BG_FAIL (2); }
+                if (w[n]) val = w + n + 1;
+                else if (p->next) { p = p->next; val = p->word->word; }
+                else { builtin_error ("option '%s' requires an argument", w); BG_FAIL (2); }
+                if (dir) {
+                    if (bg_add_glob (&o.excl_dir_globs, &o.n_excl_dir, val) < 0) BG_FAIL (2);
+                } else if (file) {
+                    if (bg_exclude_file (&o, val) < 0) { builtin_error ("%s: %s", val, strerror (errno)); BG_FAIL (2); }
+                } else if (bg_file_rule (&o, val, incl) < 0) BG_FAIL (2);
             }
-            else if (!strncmp (w, "--after-context=", 16) || !strncmp (w, "--before-context=", 17) || !strncmp (w, "--context=", 10))
-            {
-                val = strchr (w, '=') + 1;
-                int n;
-                if (bg_parse_count (val, &n) < 0) { builtin_error ("%s: invalid context length argument", val); BG_FAIL (EX_USAGE); }
-                if (w[2] != 'b') o.A = n;
-                if (w[2] != 'a') o.B = n;
-                o.ctx = 1;
-            }
-            else if (!strncmp (w, "--include=", 10)) { if (bg_add_glob (&o.incl_globs, &o.n_incl, w + 10) < 0) BG_FAIL (EXECUTION_FAILURE); }
-            else if (!strncmp (w, "--exclude=", 10)) { if (bg_add_glob (&o.excl_globs, &o.n_excl, w + 10) < 0) BG_FAIL (EXECUTION_FAILURE); }
-            else if (!strncmp (w, "--exclude-dir=", 14)) { if (bg_add_glob (&o.excl_dir_globs, &o.n_excl_dir, w + 14) < 0) BG_FAIL (EXECUTION_FAILURE); }
             else
             {
                 builtin_error ("unrecognized option '%s'", w);
@@ -2252,10 +2311,17 @@ grep_builtin (WORD_LIST *list)
             {
                 switch (*c)
                 {
-                    case 'E': o.Eflag = 1; o.Fflag = 0; o.Gflag = 0; o.Pflag = 0; break;
-                    case 'G': o.Eflag = 0; o.Fflag = 0; o.Gflag = 1; o.Pflag = 0; break;
-                    case 'F': o.Eflag = 0; o.Fflag = 1; o.Gflag = 0; o.Pflag = 0; break;
-                    case 'P': o.Eflag = 0; o.Pflag = 1; o.Fflag = 0; o.Gflag = 0; break;
+                    case 'E': case 'G': case 'F': case 'P': {
+                        int *flag = *c == 'E' ? &o.Eflag : *c == 'G' ? &o.Gflag :
+                                    *c == 'F' ? &o.Fflag : &o.Pflag;
+                        if (!*flag && (o.Eflag || o.Gflag || o.Fflag || o.Pflag)) {
+                            builtin_error ("conflicting matchers specified");
+                            BG_FAIL (2);
+                        }
+                        *flag = 1;
+                        break;
+                    }
+                    case 'U': break; /* no text/binary fd distinction on Linux */
                     case 'i': case 'y': o.iflag = 1; break;
                     case 'v': o.vflag = 1; break;
                     case 'c': o.cflag = 1; break;
@@ -2265,8 +2331,8 @@ grep_builtin (WORD_LIST *list)
                     case 'b': o.bflag = 1; break;
                     case 'z': o.zdflag = 1; break;
                     case 'o': o.oflag = 1; break;
-                    case 'r': o.rflag = 1; break;
-                    case 'R': o.rflag = 1; o.Rflag = 1; break;
+                    case 'r': o.rflag = 1; o.skip_dirs = 0; o.Rflag = 0; break;
+                    case 'R': o.rflag = 1; o.skip_dirs = 0; o.Rflag = 1; break;
                     case 'H': o.Hflag = 1; break;
                     case 'h': o.hflag = 1; break;
                     case 'V': bg_print_version (); BG_FAIL (EXECUTION_SUCCESS);
@@ -2277,18 +2343,34 @@ grep_builtin (WORD_LIST *list)
                     case 'Z': o.Zflag = 1; break;
                     case 'a': o.aflag = 1; break;
                     case 'I': o.Iflag = 1; break;
-                    case 'm': case 'e': case 'f': case 'A': case 'B': case 'C':
+                    case 'd': case 'D': case 'm': case 'e': case 'f': case 'A': case 'B': case 'C':
                     {
                         char which = *c;
                         const char *val;
-                        if (c[1] != '\0') val = c + 1;
+                        if (attached) val = attached;
+                        else if (c[1] != '\0') val = c + 1;
                         else
                         {
                             if (!p->next) { builtin_error ("option requires an argument -- '%c'", which); bg_usage (); BG_FAIL (EX_USAGE); }
                             p = p->next;
                             val = p->word->word;
                         }
-                        if (which == 'e')
+                        if (which == 'm') {
+                            char *end;
+                            long limit = strtol (val, &end, 10);
+                            if (end == val || *end) { builtin_error ("invalid max count"); BG_FAIL (2); }
+                            o.mflag = limit < 0 ? -1 : limit;
+                            o.mflag_set = 1;
+                        } else if (which == 'd') {
+                            if (strcmp (val, "read") && strcmp (val, "skip") && strcmp (val, "recurse"))
+                                { builtin_error ("invalid argument for --directories: %s", val); BG_FAIL (2); }
+                            o.rflag = !strcmp (val, "recurse");
+                            o.skip_dirs = !strcmp (val, "skip");
+                        } else if (which == 'D') {
+                            if (!strcmp (val, "skip")) o.devices = -1;
+                            else if (!strcmp (val, "read")) o.devices = 1;
+                            else { builtin_error ("invalid argument for --devices: %s", val); BG_FAIL (2); }
+                        } else if (which == 'e')
                         {
                             if (bg_add_patterns (&o, val, strlen (val)) < 0) BG_FAIL (EXECUTION_FAILURE);
                             have_e = 1;
@@ -2303,17 +2385,12 @@ grep_builtin (WORD_LIST *list)
                             int n;
                             if (bg_parse_count (val, &n) < 0)
                             {
-                                if (which == 'm') builtin_error ("invalid max count");
-                                else builtin_error ("%s: invalid context length argument", val);
+                                builtin_error ("%s: invalid context length argument", val);
                                 BG_FAIL (EX_USAGE);
                             }
-                            if (which == 'm') { o.mflag = n; o.mflag_set = 1; }
-                            else
-                            {
-                                if (which != 'B') o.A = n;
-                                if (which != 'A') o.B = n;
-                                o.ctx = 1;
-                            }
+                            if (which != 'B') o.A = n;
+                            if (which != 'A') o.B = n;
+                            o.ctx = 1;
                         }
                         goto next_word;
                     }
