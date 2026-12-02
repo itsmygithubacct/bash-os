@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -201,6 +202,24 @@ static int gzip_same_input(const struct stat *a, const struct stat *b)
         a->st_mtim.tv_nsec == b->st_mtim.tv_nsec;
 }
 
+/* The suffixes gunzip strips, as GNU gzip: -S's, then .gz .z .taz .tgz -gz
+   -z _z, compared without case; .taz and .tgz become .tar (x3-120). */
+static int gzip_known_suffix(const char *file, const char *user, size_t *cut, int *tar)
+{
+    static const char *known[] = { ".gz", ".z", ".taz", ".tgz", "-gz", "-z", "_z", NULL };
+    size_t len = strlen(file);
+    for (int i = -1; i < 0 || known[i]; i++) {
+        const char *sfx = i < 0 ? user : known[i];
+        size_t sl = strlen(sfx);
+        if (sl && len > sl && !strcasecmp(file + len - sl, sfx)) {
+            *cut = sl;
+            *tar = i >= 0 && (!strcmp(sfx, ".taz") || !strcmp(sfx, ".tgz"));
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int gzip_tree(const char *dir, const struct gzip_options *o, struct gzip_list_state *ls);
 static int gzip_list_one(const char *file, const struct gzip_options *o, struct gzip_list_state *ls, int in_tree);
 
@@ -267,12 +286,9 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
         size_t cut = slen;
         int tgz = 0;
         if (o->decode) {
-            if (len <= cut || strcmp(file + len - cut, o->suffix)) {
-                if (!strcmp(o->suffix, ".gz") && len > 4 && !strcmp(file + len - 4, ".tgz")) { cut = 4; tgz = 1; }
-                else {
-                    if (o->verbose || (!in_tree && !o->quiet)) builtin_error("%s: unknown suffix -- ignored", file);
-                    rc = in_tree ? 0 : 2; goto done;
-                }
+            if (!gzip_known_suffix(file, o->suffix, &cut, &tgz)) {
+                if (o->verbose || (!in_tree && !o->quiet)) builtin_error("%s: unknown suffix -- ignored", file);
+                rc = in_tree ? 0 : 2; goto done;
             }
             /* -N: the stored name, in the input's directory. */
             const char *stored = strrchr(stored_name, '/');
@@ -480,9 +496,9 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
     else if (o->name == 1 && *base) snprintf(name, sizeof name, "%.*s%s", dirlen, shown, base);
     else {
         size_t sl = strlen(shown), cut = 0;
-        if (sl > slen && !strcmp(shown + sl - slen, o->suffix)) cut = slen;
-        else if (tgz) cut = 4;
-        snprintf(name, sizeof name, "%.*s%s", (int)(sl - cut), shown, tgz ? ".tar" : "");
+        int tar = 0;
+        if (!gzip_known_suffix(shown, o->suffix, &cut, &tar)) cut = 0;
+        snprintf(name, sizeof name, "%.*s%s", (int)(sl - cut), shown, tar ? ".tar" : "");
     }
     if (ls->first) {
         ls->first = 0;
