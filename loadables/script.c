@@ -228,12 +228,33 @@ bsc_child_guard_child_end (struct bsc_child_guard *g)
     sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
 }
 
+static void
+bsc_session_marker (FILE *fp, int start, int status)
+{
+    time_t now = time (NULL);
+    struct tm tm;
+    char stamp[64] = "";
+    if (localtime_r (&now, &tm))
+    {
+        /* util-linux writes the zone as +HH:MM. */
+        size_t len = strftime (stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S%z", &tm);
+        if (len >= 5 && len + 1 < sizeof stamp) {
+            memmove (stamp + len - 1, stamp + len - 2, 3);
+            stamp[len - 2] = ':';
+        }
+    }
+    if (start)
+        fprintf (fp, "Script started on %s\n", stamp);
+    else
+        fprintf (fp, "\nScript done on %s [COMMAND_EXIT_CODE=\"%d\"]\n", stamp, status);
+}
+
 static int
 bsc_record_cmd (WORD_LIST *args)
 {
     const char *user_cmd = NULL;
     const char *out_path = NULL, *in_path = NULL, *tim_path = NULL, *cast_path = NULL;
-    int timing_advanced = 0;
+    int timing_advanced = 0, session_log = 0, return_child = 1;
     int echo_mode = -1;
     long long output_limit = -1, output_seen = 0;
     int flush_mode = 0;          /* Stage 46.B: -f / fdatasync after every write. */
@@ -262,6 +283,8 @@ bsc_record_cmd (WORD_LIST *args)
             }
             p = p->next;
         }
+        else if (strcmp (w, "-H") == 0) session_log = 1;
+        else if (strcmp (w, "-q") == 0) return_child = 0;
         else if (strcmp (w, "-f") == 0) { flush_mode = 1; }
         else if (strcmp (w, "-a") == 0 || strcmp (w, "--append") == 0) { append_mode = 1; }
         else if (w[0] == '-' && w[1] != '\0') {
@@ -323,7 +346,7 @@ bsc_record_cmd (WORD_LIST *args)
         }
     }
     if (tim_path) {
-        ftim = fopen (tim_path, append_mode ? "a" : "w");
+        ftim = fopen (tim_path, append_mode && !session_log ? "a" : "w");
         if (!ftim) { builtin_error ("open %s: %s", tim_path, strerror (errno)); if (fin && fin != fout) fclose (fin); if (fout) fclose (fout); close (master); return EXECUTION_FAILURE; }
     }
     if (cast_path) {
@@ -408,6 +431,7 @@ bsc_record_cmd (WORD_LIST *args)
     }
 
     /* Parent: relay stdin↔master, master→files. */
+    if (session_log && fout) bsc_session_marker (fout, 1, 0);
     bsc_set_raw ();
 
     /* Stage 46.A: install SIGWINCH handler so terminal resizes are
@@ -554,19 +578,22 @@ bsc_record_cmd (WORD_LIST *args)
         break;
     }
     bsc_child_guard_parent_end (&guard);
+    int code = w == pid && WIFEXITED (status) ? WEXITSTATUS (status) :
+               w == pid && WIFSIGNALED (status) ? 128 + WTERMSIG (status) : 1;
+    if (session_log && fout) bsc_session_marker (fout, 0, code);
     if (ftim && timing_advanced) {
         char tmp[64];
-        int code = (w == pid && WIFEXITED (status)) ? WEXITSTATUS (status) : 1;
         snprintf (tmp, sizeof tmp, "%d", code);
         bsc_timing_header (ftim, 1, "EXIT_CODE", tmp);
     }
-    if (fin && fin != fout) fclose (fin);
-    if (fout) fclose (fout);
-    if (ftim) fclose (ftim);
-    if (fcast) fclose (fcast);
-    if (limit_hit)
+    int log_error = 0;
+    if (fin && fin != fout && fclose (fin) != 0) log_error = 1;
+    if (fout && fclose (fout) != 0) log_error = 1;
+    if (ftim && fclose (ftim) != 0) log_error = 1;
+    if (fcast && fclose (fcast) != 0) log_error = 1;
+    if (limit_hit || log_error || w != pid)
         return EXECUTION_FAILURE;
-    return w == pid && WIFEXITED (status) ? WEXITSTATUS (status) : 1;
+    return return_child ? code : EXECUTION_SUCCESS;
 }
 
 static const char *
@@ -630,7 +657,7 @@ bsc_replay_cmd (WORD_LIST *args)
     const char *tim = NULL, *out = NULL, *in = NULL, *streams = "O";
     double divisor = 1.0;
     int out_fd = STDOUT_FILENO;
-    int npos = 0;
+    int npos = 0, session_log = 0;
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (strcmp (w, "-d") == 0 && p->next) {
@@ -645,6 +672,7 @@ bsc_replay_cmd (WORD_LIST *args)
             p = p->next;
         }
         else if (strcmp (w, "-I") == 0 && p->next) { in = p->next->word->word; p = p->next; }
+        else if (strcmp (w, "-H") == 0) session_log = 1;
         else if (strcmp (w, "-x") == 0 && p->next) { streams = p->next->word->word; p = p->next; }
         else if (strcmp (w, "-F") == 0 && p->next) {
             char *end;
@@ -675,6 +703,16 @@ bsc_replay_cmd (WORD_LIST *args)
     if (!ft) { builtin_error ("open %s: %s", tim, strerror (errno)); return EXECUTION_FAILURE; }
     FILE *fo = fopen (out, "rb");
     if (!fo) { builtin_error ("open %s: %s", out, strerror (errno)); fclose (ft); return EXECUTION_FAILURE; }
+    if (session_log && ftello (fo) == 0) {
+        char prefix[sizeof "Script started on YYYY-MM-DD "];
+        int year, month, day, used = 0;
+        if (fgets (prefix, sizeof prefix, fo) &&
+            sscanf (prefix, "Script started on %4d-%2d-%2d %n", &year, &month, &day, &used) == 3 &&
+            used == (int)sizeof prefix - 1) {
+            int c;
+            while ((c = getc (fo)) != '\n' && c != EOF) {}
+        } else rewind (fo);
+    }
     FILE *fi = NULL;
     if (in) {
         fi = fopen (in, "rb");
