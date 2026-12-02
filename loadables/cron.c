@@ -442,6 +442,8 @@ bc_run_script_file (const char *path)
         signal (SIGHUP, SIG_DFL);
         signal (SIGTERM, SIG_DFL);
         signal (SIGINT, SIG_DFL);
+        /* at jobs run under /bin/sh, as atd runs them. */
+        execl ("/bin/sh", "sh", path, (char *) NULL);
         execl ("/bin/bash", "bash", path, (char *) NULL);
         execlp ("bash", "bash", path, (char *) NULL);
         _exit (127);
@@ -781,9 +783,9 @@ bc_run_command (const char *user, const char *cmd, const struct bc_file_env *env
         if (pw && pw->pw_dir && *pw->pw_dir)
             setenv ("HOME", pw->pw_dir, 1);
 
-        const char *shell = (env && env->shell[0]) ? env->shell :
-                            (pw && pw->pw_shell && *pw->pw_shell) ? pw->pw_shell :
-                            "/bin/bash";
+        /* SHELL is /bin/sh unless the crontab sets it, as in cron(8);
+           the user's login shell is not used. */
+        const char *shell = (env && env->shell[0]) ? env->shell : "/bin/sh";
         const char *path = (env && env->path[0]) ? env->path : "/usr/bin:/bin";
         const char *home = (pw && pw->pw_dir && *pw->pw_dir) ? pw->pw_dir :
                            getenv ("HOME");
