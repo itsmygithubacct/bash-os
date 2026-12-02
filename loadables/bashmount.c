@@ -248,6 +248,22 @@ bm_list_mounts (void)
         bm_unescape (dst);
         bm_unescape (src);
 
+        /* As libmount: the superblock's own ro/rw is not repeated after
+           the mount options. */
+        if (sopts) {
+            char *w = sopts, *r = sopts;
+            while (*r) {
+                char *end = strchr (r, ',');
+                size_t len = end ? (size_t) (end - r) : strlen (r);
+                if (!((len == 2 && (!strncmp (r, "rw", 2) || !strncmp (r, "ro", 2))))) {
+                    if (w != sopts) *w++ = ',';
+                    memmove (w, r, len);
+                    w += len;
+                }
+                r += len + (end != NULL);
+            }
+            *w = '\0';
+        }
         if (sopts && *sopts && strcmp (sopts, opts) != 0)
             printf ("%s on %s type %s (%s,%s)\n", src, dst, type, opts, sopts);
         else
