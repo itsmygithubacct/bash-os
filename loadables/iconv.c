@@ -5,7 +5,7 @@
  *   iconv [-c] [-s] [-f FROM] [-t TO[//TRANSLIT][//IGNORE]] [-o FILE] [FILE...]
  *   iconv -l
  *
- * Charsets: UTF-8, ASCII, ISO-8859-1, ISO-8859-15, CP1252, UTF-16,
+ * Charsets: UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, SHIFT_JIS, CP1252, UTF-16,
  * UTF-16LE/BE, UCS-2, UCS-2LE/BE, UTF-32, UTF-32LE/BE, UCS-4 and their usual
  * aliases. UTF-16, UCS-2 and UTF-32 input without a byte order mark is
  * read little-endian, the host order glibc assumes on these targets. Names compare without case. FROM and TO default to the locale's
@@ -39,9 +39,11 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
+#include "iconv-sjis.h"
 
 enum { CS_UTF8, CS_ASCII, CS_LATIN1, CS_LATIN9, CS_CP1252, CS_UTF16, CS_UTF16LE,
-       CS_UTF16BE, CS_UCS2, CS_UCS2LE, CS_UCS2BE, CS_UTF32, CS_UTF32LE, CS_UTF32BE };
+       CS_UTF16BE, CS_UCS2, CS_UCS2LE, CS_UCS2BE, CS_UTF32, CS_UTF32LE, CS_UTF32BE,
+       CS_LATIN2, CS_SJIS };
 
 static const struct { const char *name; int cs; } bic_names[] = {
     { "UTF-8", CS_UTF8 }, { "UTF8", CS_UTF8 },
@@ -49,7 +51,14 @@ static const struct { const char *name; int cs; } bic_names[] = {
     { "646", CS_ASCII }, { "US", CS_ASCII }, { "ISO646-US", CS_ASCII }, { "CSASCII", CS_ASCII },
     { "ISO-8859-1", CS_LATIN1 }, { "ISO8859-1", CS_LATIN1 }, { "ISO_8859-1", CS_LATIN1 },
     { "ISO88591", CS_LATIN1 }, { "LATIN1", CS_LATIN1 }, { "L1", CS_LATIN1 },
-    { "CP819", CS_LATIN1 }, { "IBM819", CS_LATIN1 },
+    { "CP819", CS_LATIN1 }, { "IBM819", CS_LATIN1 }, { "ISO_8859-1:1987", CS_LATIN1 },
+    { "ISO-IR-100", CS_LATIN1 }, { "CSISOLATIN1", CS_LATIN1 },
+    { "ISO-8859-2", CS_LATIN2 }, { "ISO8859-2", CS_LATIN2 }, { "ISO_8859-2", CS_LATIN2 },
+    { "ISO88592", CS_LATIN2 }, { "ISO_8859-2:1987", CS_LATIN2 }, { "ISO-IR-101", CS_LATIN2 },
+    { "LATIN2", CS_LATIN2 }, { "L2", CS_LATIN2 }, { "CSISOLATIN2", CS_LATIN2 },
+    { "CP912", CS_LATIN2 }, { "IBM912", CS_LATIN2 },
+    { "SHIFT_JIS", CS_SJIS }, { "SHIFT-JIS", CS_SJIS }, { "SJIS", CS_SJIS },
+    { "MS_KANJI", CS_SJIS }, { "CSSHIFTJIS", CS_SJIS },
     { "ISO-8859-15", CS_LATIN9 }, { "ISO8859-15", CS_LATIN9 }, { "ISO_8859-15", CS_LATIN9 },
     { "ISO885915", CS_LATIN9 }, { "LATIN-9", CS_LATIN9 }, { "LATIN9", CS_LATIN9 },
     { "CP1252", CS_CP1252 }, { "WINDOWS-1252", CS_CP1252 }, { "MS-ANSI", CS_CP1252 },
@@ -73,6 +82,70 @@ static const uint16_t bic_cp1252[32] = {
     0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
     0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178
 };
+
+/* ISO-8859-2 0xA0..0xFF. */
+static const uint16_t bic_latin2[96] = {
+    0x00A0, 0x0104, 0x02D8, 0x0141, 0x00A4, 0x013D, 0x015A, 0x00A7,
+    0x00A8, 0x0160, 0x015E, 0x0164, 0x0179, 0x00AD, 0x017D, 0x017B,
+    0x00B0, 0x0105, 0x02DB, 0x0142, 0x00B4, 0x013E, 0x015B, 0x02C7,
+    0x00B8, 0x0161, 0x015F, 0x0165, 0x017A, 0x02DD, 0x017E, 0x017C,
+    0x0154, 0x00C1, 0x00C2, 0x0102, 0x00C4, 0x0139, 0x0106, 0x00C7,
+    0x010C, 0x00C9, 0x0118, 0x00CB, 0x011A, 0x00CD, 0x00CE, 0x010E,
+    0x0110, 0x0143, 0x0147, 0x00D3, 0x00D4, 0x0150, 0x00D6, 0x00D7,
+    0x0158, 0x016E, 0x00DA, 0x0170, 0x00DC, 0x00DD, 0x0162, 0x00DF,
+    0x0155, 0x00E1, 0x00E2, 0x0103, 0x00E4, 0x013A, 0x0107, 0x00E7,
+    0x010D, 0x00E9, 0x0119, 0x00EB, 0x011B, 0x00ED, 0x00EE, 0x010F,
+    0x0111, 0x0144, 0x0148, 0x00F3, 0x00F4, 0x0151, 0x00F6, 0x00F7,
+    0x0159, 0x016F, 0x00FA, 0x0171, 0x00FC, 0x00FD, 0x0163, 0x02D9
+};
+
+/* Shift_JIS double-byte index: -1 for a byte that is not a lead (or trail). */
+static int
+bic_sjis_lead (unsigned char c)
+{
+    return c >= 0x81 && c <= 0x9F ? c - 0x81 : c >= 0xE0 && c <= 0xFC ? c - 0xE0 + 31 : -1;
+}
+static int
+bic_sjis_trail (unsigned char c)
+{
+    return c >= 0x40 && c <= 0x7E ? c - 0x40 : c >= 0x80 && c <= 0xFC ? c - 0x80 + 63 : -1;
+}
+
+/* Code point -> Shift_JIS bytes (high byte 0 for one byte), built on first use. */
+static uint16_t *bic_sjis_rev;
+
+static int
+bic_sjis_encode (uint32_t cp, unsigned char *b)
+{
+    if (cp < 0x80 && cp != 0x5C && cp != 0x7E) { b[0] = (unsigned char) cp; return 1; }
+    if (cp == 0xA5) { b[0] = 0x5C; return 1; }
+    if (cp == 0x203E) { b[0] = 0x7E; return 1; }
+    if (cp >= 0xFF61 && cp <= 0xFF9F) { b[0] = (unsigned char) (cp - 0xFF61 + 0xA1); return 1; }
+    /* glibc's encoder also takes these, with no decoding counterpart. */
+    static const uint16_t extra[][2] = { { 0x5C, 0x5C }, { 0x7E, 0x7E }, { 0xFFE0, 0x8191 },
+                                         { 0xFFE1, 0x8192 }, { 0xFFE2, 0x81CA } };
+    for (size_t i = 0; i < sizeof extra / sizeof extra[0]; i++)
+        if (extra[i][0] == cp) {
+            if (extra[i][1] < 0x100) { b[0] = (unsigned char) extra[i][1]; return 1; }
+            b[0] = extra[i][1] >> 8; b[1] = extra[i][1] & 0xFF; return 2;
+        }
+    if (cp > 0xFFFF) return 0;
+    if (!bic_sjis_rev) {
+        bic_sjis_rev = calloc (0x10000, sizeof *bic_sjis_rev);
+        if (!bic_sjis_rev) return 0;
+        for (int l = 0; l < 60; l++)
+            for (int t = 0; t < 188; t++) {
+                uint16_t v = bic_sjis_dbl[l * 188 + t];
+                if (v && !bic_sjis_rev[v])
+                    bic_sjis_rev[v] = (uint16_t) (((l < 31 ? 0x81 + l : 0xE0 + l - 31) << 8)
+                                                  | (t < 63 ? 0x40 + t : 0x80 + t - 63));
+            }
+    }
+    uint16_t code = bic_sjis_rev[cp];
+    if (!code) return 0;
+    b[0] = code >> 8; b[1] = code & 0xFF;
+    return 2;
+}
 
 /* ISO-8859-15 differs from Latin-1 at eight positions. */
 static const uint16_t bic_latin9[][2] = {
@@ -182,6 +255,15 @@ bic_encode_one (bic_state *st, uint32_t cp)
         if (cp >= 0x100) return 1;
         b[0] = (unsigned char) cp;
         return bic_put (st, b, 1);
+    case CS_LATIN2:
+        if (cp < 0xA0) { b[0] = (unsigned char) cp; return bic_put (st, b, 1); }
+        for (int i = 0; i < 96; i++)
+            if (bic_latin2[i] == cp) { b[0] = (unsigned char) (0xA0 + i); return bic_put (st, b, 1); }
+        return 1;
+    case CS_SJIS: {
+        int k = bic_sjis_encode (cp, b);
+        return k ? bic_put (st, b, (size_t) k) : 1;
+    }
     case CS_CP1252:
         if (cp < 0x80 || (cp >= 0xA0 && cp < 0x100)) { b[0] = (unsigned char) cp; return bic_put (st, b, 1); }
         for (int i = 0; i < 32; i++)
@@ -283,6 +365,21 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         for (size_t i = 0; i < sizeof bic_latin9 / sizeof bic_latin9[0]; i++)
             if (bic_latin9[i][0] == p[0]) *cp = bic_latin9[i][1];
         return 0;
+    case CS_LATIN2:
+        *cp = p[0] < 0xA0 ? p[0] : bic_latin2[p[0] - 0xA0]; *used = 1;
+        return 0;
+    case CS_SJIS: {
+        unsigned char c = p[0];
+        if (c < 0x80) { *cp = c == 0x5C ? 0xA5 : c == 0x7E ? 0x203E : c; *used = 1; return 0; }
+        if (c >= 0xA1 && c <= 0xDF) { *cp = 0xFF61 + (c - 0xA1); *used = 1; return 0; }
+        int l = bic_sjis_lead (c);
+        if (l < 0) return 1;
+        if (n < 2) return 2;
+        int t = bic_sjis_trail (p[1]);
+        if (t < 0 || !bic_sjis_dbl[l * 188 + t]) return 1;
+        *cp = bic_sjis_dbl[l * 188 + t]; *used = 2;
+        return 0;
+    }
     case CS_CP1252:
         *used = 1;
         if (p[0] >= 0x80 && p[0] < 0xA0) {
@@ -491,29 +588,40 @@ iconv_builtin (WORD_LIST *list)
     st.utf8_locale = codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
 
     int rc = 0, out_fd = -1;
+    if (!nfiles) files[nfiles++] = "-";
+    /* Read every input before opening the output, so -o may name an input
+       file (glibc 2.41 converts in place). */
+    unsigned char **datas = calloc ((size_t) nfiles, sizeof *datas);
+    size_t *lens = calloc ((size_t) nfiles, sizeof *lens);
+    if (!datas || !lens) { free (datas); free (lens); builtin_error ("out of memory"); return 1; }
+    for (int i = 0; i < nfiles; i++) {
+        int fd = strcmp (files[i], "-") ? open (files[i], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
+        if (fd < 0) { builtin_error ("cannot open input file `%s': %s", files[i], strerror (errno)); rc = 1; continue; }
+        int read_rc = bic_slurp (fd, &datas[i], &lens[i]);
+        if (fd != STDIN_FILENO) close (fd);
+        if (read_rc < 0) { builtin_error ("unable to read %s: %s", files[i], strerror (errno)); rc = 1; datas[i] = NULL; }
+    }
     if (output && strcmp (output, "-")) {
         out_fd = open (output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
         if (out_fd < 0 || !(st.out = fdopen (out_fd, "w"))) {
             builtin_error ("cannot open output file: %s", strerror (errno));
             if (out_fd >= 0) close (out_fd);
+            for (int i = 0; i < nfiles; i++) free (datas[i]);
+            free (datas); free (lens);
             return 1;
         }
     } else st.out = stdout;
 
-    if (!nfiles) files[nfiles++] = "-";
-    for (int i = 0; i < nfiles && rc == 0; i++) {
-        int fd = strcmp (files[i], "-") ? open (files[i], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
-        if (fd < 0) { builtin_error ("cannot open input file `%s': %s", files[i], strerror (errno)); rc = 1; break; }
-        unsigned char *data;
-        size_t len;
-        int read_rc = bic_slurp (fd, &data, &len);
-        if (fd != STDIN_FILENO) close (fd);
-        if (read_rc < 0) { builtin_error ("unable to read %s: %s", files[i], strerror (errno)); rc = 1; break; }
-        int c = bic_convert (&st, data, len);
-        free (data);
-        if (c == 2) { builtin_error ("write error: %s", strerror (errno ? errno : EIO)); rc = 1; }
-        else if (c) rc = 1;
+    int stop = 0;
+    for (int i = 0; i < nfiles; i++) {
+        if (datas[i] && !stop) {
+            int c = bic_convert (&st, datas[i], lens[i]);
+            if (c == 2) { builtin_error ("write error: %s", strerror (errno ? errno : EIO)); rc = 1; stop = 1; }
+            else if (c) { rc = 1; stop = 1; }
+        }
+        free (datas[i]);
     }
+    free (datas); free (lens);
     /* glibc reports //IGNORE drops at the end, at the input's end position. */
     if (rc == 0 && st.failed && st.ignore && !omit) {
         fflush (st.out);
@@ -547,7 +655,8 @@ char *iconv_doc[] = {
     "    -s, --silent           accepted; errors are still reported, as in glibc",
     "    -l, --list             list the supported charsets",
     "",
-    "Charsets: UTF-8, ASCII, ISO-8859-1, ISO-8859-15, CP1252, UTF-16[LE|BE],",
+    "Charsets: UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, CP1252, SHIFT_JIS,",
+    "UTF-16[LE|BE],",
     "UCS-2[LE|BE], UTF-32[LE|BE], UCS-4 and common aliases.",
     (char *)NULL
 };
