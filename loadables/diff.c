@@ -82,6 +82,8 @@ typedef struct {
     int nflag, sflag, blank, aflag, minimal;
     int suppress_common;     /* --suppress-common-lines */
     int strip_cr;            /* --strip-trailing-cr */
+    const char *starting_file;
+    int fold_names;
     int no_deref;            /* --no-dereference */
     int left_column;         /* --left-column */
     char *formats[BD_F_N];   /* format options as given; NULL for the default */
@@ -1872,6 +1874,13 @@ bd_name_cmp (const void *a, const void *b)
 }
 
 static int
+bd_folded_name_cmp (const void *a, const void *b)
+{
+    int order = strcasecmp (*(char *const *) a, *(char *const *) b);
+    return order ? order : bd_name_cmp (a, b);
+}
+
+static int
 bd_excluded (const bd_opts *o, const char *name)
 {
     for (size_t i = 0; i < o->nexcludes; i++)
@@ -1908,7 +1917,7 @@ bd_list_dir (const char *dir, size_t *count, const bd_opts *o)
         names = NULL;
     } else if (!names) builtin_error ("out of memory");
     closedir (d);
-    if (names) qsort (names, n, sizeof *names, bd_name_cmp);
+    if (names) qsort (names, n, sizeof *names, o->fold_names ? bd_folded_name_cmp : bd_name_cmp);
     *count = n;
     return names;
 }
@@ -1961,12 +1970,27 @@ bd_compare_links (const char *p0, const struct stat *s0, const char *p1,
     return bd_finish_output (rc);
 }
 
+/* Bring an exact spelling to the front of its case-insensitive run,
+   keeping the remaining names in their original order. */
+static int
+bd_prefer_spelling (char **names, size_t count, const char *name)
+{
+    for (size_t k = 1; k < count && !strcasecmp (names[k], name); k++) {
+        if (strcmp (names[k], name)) continue;
+        char *exact = names[k];
+        memmove (names + 1, names, k * sizeof *names);
+        names[0] = exact;
+        return 1;
+    }
+    return 0;
+}
+
 /* Two directories, as GNU diff does: entries in name order, "Only in"
    for one-sided names (compared with an empty file under -N), recursion
    with -r, else "Common subdirectories". MISSING marks a side that does
    not exist and -N treats as an empty directory. */
 static int
-bd_compare_dirs (const char *d0, const char *d1, const bd_opts *o, int missing)
+bd_compare_dirs (const char *d0, const char *d1, const bd_opts *o, int missing, int top)
 {
     size_t n0 = 0, n1 = 0;
     char **a = (missing & 1) ? calloc (1, sizeof *a) : bd_list_dir (d0, &n0, o);
@@ -1975,8 +1999,16 @@ bd_compare_dirs (const char *d0, const char *d1, const bd_opts *o, int missing)
     if (!b) { for (size_t i = 0; i < n0; i++) free (a[i]); free (a); return 2; }
     int rc = 0;
     size_t i = 0, j = 0;
+    int (*compare) (const char *, const char *) = o->fold_names ? strcasecmp : strcmp;
+    if (top && o->starting_file) {
+        while (i < n0 && compare (a[i], o->starting_file) < 0) i++;
+        while (j < n1 && compare (b[j], o->starting_file) < 0) j++;
+    }
     while (i < n0 || j < n1) {
-        int c = i >= n0 ? 1 : j >= n1 ? -1 : strcmp (a[i], b[j]);
+        int c = i >= n0 ? 1 : j >= n1 ? -1 : compare (a[i], b[j]);
+        if (!c && o->fold_names && strcmp (a[i], b[j])
+            && !bd_prefer_spelling (a + i, n0 - i, b[j]))
+            bd_prefer_spelling (b + j, n1 - j, a[i]);
         int r;
         if (c && !o->nflag) {
             const char *dir = c < 0 ? d0 : d1, *name = c < 0 ? a[i++] : b[j++];
@@ -1985,7 +2017,7 @@ bd_compare_dirs (const char *d0, const char *d1, const bd_opts *o, int missing)
             r = 1;
         } else {
             const char *name = c <= 0 ? a[i] : b[j];
-            char *q0 = bd_join (d0, name), *q1 = q0 ? bd_join (d1, name) : NULL;
+            char *q0 = bd_join (d0, name), *q1 = q0 ? bd_join (d1, c >= 0 ? b[j] : name) : NULL;
             r = q1 ? bd_compare_paths (q0, q1, o, 0) : 2;
             free (q0);
             free (q1);
@@ -2034,7 +2066,7 @@ bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top)
             bd_fatal = 1;
             return 2;
         }
-        if (top == 1 || o->rflag) return bd_compare_dirs (p0, p1, o, missing);
+        if (top == 1 || o->rflag) return bd_compare_dirs (p0, p1, o, missing, top == 1);
         fflush (stdout);
         printf ("Common subdirectories: %s and %s\n", p0, p1);
         return bd_finish_output (0);
@@ -2284,7 +2316,7 @@ bd_ifdef (bd_parse *ps, const char *name)
 }
 
 /* Options that take an argument: the rest of the word or the next one. */
-#define BD_SHORT_ARG "CUxXLWIFD"
+#define BD_SHORT_ARG "CUxXLWIFDS"
 
 /* Apply one short option C with argument ARG (NULL when it takes none). */
 static int
@@ -2327,6 +2359,7 @@ bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
     case 'Z': o->zflag = 1; break;
     case 'y': return bd_style (ps, BD_SBS);
     case 'x': return bd_add_exclude (ps, arg, strlen (arg));
+    case 'S': o->starting_file = arg; break;
     case 'X': return bd_exclude_from (ps, arg);
     case 'L':
         if (*nlabels == 2) { builtin_error ("too many file label options"); return -1; }
@@ -2369,7 +2402,8 @@ static const struct { const char *name; int c, arg; } bd_long[] = {
     { "color", 5, 2 }, { "palette", 6, 1 }, { "tabsize", 7, 1 },
     { "initial-tab", 'T', 0 }, { "ifdef", 'D', 1 }, { "rcs", 'n', 0 },
     { "from-file", 8, 1 }, { "to-file", 9, 1 }, { "no-dereference", 10, 0 },
-    { "left-column", 11, 0 },
+    { "left-column", 11, 0 }, { "starting-file", 'S', 1 },
+    { "ignore-file-name-case", 20, 0 }, { "no-ignore-file-name-case", 21, 0 },
     { "old-line-format", 12, 1 }, { "new-line-format", 13, 1 },
     { "unchanged-line-format", 14, 1 }, { "line-format", 15, 1 },
     { "old-group-format", 16, 1 }, { "new-group-format", 17, 1 },
@@ -2547,6 +2581,7 @@ diff_builtin (WORD_LIST *list)
                 continue;
             }
             if (c == 10) { o.no_deref = 1; continue; }
+            if (c == 20 || c == 21) { o.fold_names = c == 20; continue; }
             if (c == 11) { o.left_column = 1; continue; }
             if (c >= 12 && c <= 19) {
                 if (bd_format_option (&ps, c - 12, arg) < 0) BD_USAGE_FAIL;
