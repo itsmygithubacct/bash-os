@@ -500,8 +500,9 @@ crontab_builtin (WORD_LIST *list)
 char *crontab_doc[] = {
     "Install, list, edit, or remove a user crontab.",
     "",
-    "    crontab [-n] FILE",
-    "    crontab [-n] -    (read the tab from standard input)",
+    "    crontab FILE",
+    "    crontab -         (read the tab from standard input)",
+    "    crontab -n FILE   (check FILE, or -, and install nothing)",
     "    crontab -l",
     "    crontab -e",
     "    crontab -r",
