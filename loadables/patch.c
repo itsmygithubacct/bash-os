@@ -82,7 +82,7 @@ typedef struct {
 
 typedef struct {
     int strip, reverse, forward, force, batch, silent, remove_empty, backup;
-    int backup_mismatch, dry_run, maxfuzz, ed;
+    int backup_mismatch, dry_run, maxfuzz, ed, loose;
     const char *output, *reject, *suffix, *origfile;
     const char *text;              /* the whole patch */
     size_t text_len;
@@ -719,6 +719,7 @@ typedef struct {
     size_t nin;
     long frozen;       /* input lines already copied to the output */
     long in_offset;
+    int loose;
 } bp_target;
 
 static long
@@ -735,13 +736,32 @@ bp_pattern (const bp_hunk *h, const bp_line **pat, long *prefix, long *suffix)
 }
 
 static int
+bp_loose_equal (const bp_fline *file, const bp_line *patch)
+{
+    size_t a = 0, b = 0;
+    size_t flen = file->len, plen = patch->len;
+    while (flen && isblank ((unsigned char) file->text[flen - 1])) flen--;
+    while (plen && isblank ((unsigned char) patch->text[plen - 1])) plen--;
+    while (a < flen && b < plen) {
+        if (isblank ((unsigned char) patch->text[b])) {
+            if (!isblank ((unsigned char) file->text[a])) return 0;
+            do a++; while (a < flen && isblank ((unsigned char) file->text[a]));
+            do b++; while (b < plen && isblank ((unsigned char) patch->text[b]));
+        } else if (file->text[a++] != patch->text[b++]) return 0;
+    }
+    return a == flen && b == plen;
+}
+
+static int
 bp_match (const bp_target *t, const bp_line **pat, long m, long base, long pf, long sf)
 {
     for (long i = pf; i < m - sf; i++) {
         long line = base + i;            /* 1-based */
         if (line < 1 || line > (long) t->nin) return 0;
         const bp_fline *fl = &t->in[line - 1];
-        if (fl->len != pat[i]->len || memcmp (fl->text, pat[i]->text, fl->len)) return 0;
+        if (t->loose) {
+            if (!bp_loose_equal (fl, pat[i])) return 0;
+        } else if (fl->len != pat[i]->len || memcmp (fl->text, pat[i]->text, fl->len)) return 0;
     }
     return 1;
 }
@@ -1134,7 +1154,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         return 1;
     }
 
-    bp_target t = { NULL, 0, 0, 0 };
+    bp_target t = { .loose = o->loose };
     mode_t mode = 0666 & ~0022;
     {
         mode_t mask = umask (0);
@@ -1693,6 +1713,7 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--backup-if-mismatch")) o.backup_mismatch = 1;
             else if (BP_IS ("--no-backup-if-mismatch")) o.backup_mismatch = 0;
             else if (BP_IS ("--dry-run")) o.dry_run = 1;
+            else if (BP_IS ("--ignore-whitespace")) o.loose = 1;
             else if (BP_IS ("--ed")) o.ed = 1;
             else if (BP_IS ("--unified") || BP_IS ("--context") || BP_IS ("--normal") || BP_IS ("--binary") || BP_IS ("--verbose")) ;
             else if (BP_IS ("--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
@@ -1729,7 +1750,8 @@ patch_builtin (WORD_LIST *list)
                 case 'E': o.remove_empty = 1; break;
                 case 'b': o.backup = 1; break;
                 case 'e': o.ed = 1; break;
-                case 'u': case 'c': case 'n': case 'l': break;
+                case 'u': case 'c': case 'n': break;
+                case 'l': o.loose = 1; break;
                 default:
                     builtin_error ("invalid option -- '%c'", c);
                     builtin_error ("Try 'patch --help' for more information.");
