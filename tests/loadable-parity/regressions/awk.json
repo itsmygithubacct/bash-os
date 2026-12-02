@@ -596,6 +596,17 @@
       "stdout": "-f rc=1\n-F rc=1\n-v rc=1\n-e rc=1\nnosuch rc=2\nx rc=1\n1x rc=2\n",
       "stderr": "exact",
       "stderr_text": "awk: option requires an argument -- f\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: option requires an argument -- F\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: option requires an argument -- v\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: option requires an argument -- e\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: fatal: cannot open source file `nosuch' for reading: No such file or directory\nawk: `x' argument to `-v' not in `var=value' form\n\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: fatal: `1x' is not a legal variable name\n"
+    },
+    {
+      "id": "live-input-argv",
+      "kind": "parity",
+      "purpose": "Read operands changed by BEGIN or a record action, including assignments and appended files.",
+      "requires": [
+        "awk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf 'first\\n' > a; printf 'second\\n' > b\nawk 'BEGIN{delete ARGV[1]} {print FILENAME,$0}' a b\nawk 'NR==1 {ARGV[2]=\"v=ok\"; ARGV[ARGC++]=\"b\"} {print FILENAME,v,$0}' a absent\nprintf 'stdin\\n' | awk 'BEGIN{ARGC=1} {print FILENAME,$0}' a"
     }
   ]
 }

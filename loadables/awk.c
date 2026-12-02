@@ -2404,10 +2404,9 @@ typedef struct {
        [VAR]`: the file operands in turn, applying VAR=VALUE operands as
        the walk reaches them, or standard input when no operand names a
        file (POSIX awk OPERANDS). */
-    const char **in_files;
-    int       in_nfiles;
-    int       in_next;            /* next operand to examine */
-    int       in_real;            /* operands that name files */
+    bawk_var *argc_var, *argv_var;
+    long      in_next;            /* next ARGV subscript to examine */
+    int       in_started;         /* saw a filename or used implicit stdin */
     FILE     *in_fp;              /* current input file; NULL between files */
     int       in_is_stdin;
     int       in_done;            /* the operands are used up */
@@ -3097,27 +3096,19 @@ bawk_input_open_fatal (bawk_ctx *c, const char *name, int err)
 static int
 bawk_input_open_next (bawk_ctx *c)
 {
-    if (c->in_real == 0) {
-        /* No file operands: the assignments, then standard input once. */
-        if (c->in_next > c->in_nfiles) return 0;
-        for (; c->in_next < c->in_nfiles; c->in_next++) {
-            bawk_apply_assignment (c, c->in_files[c->in_next]);
-            if (c->exit_flag) return 0;
-        }
-        c->in_next = c->in_nfiles + 1;
-        c->in_fp = stdin;
-        c->in_is_stdin = 1;
-        free (c->FILENAME);
-        c->FILENAME = bawk_strdup ("-");    /* gawk and mawk name it "-" */
-        return 1;   /* FNR carries on from BEGIN (gawk resets it per operand) */
-    }
-    while (c->in_next < c->in_nfiles) {
-        const char *w = c->in_files[c->in_next++];
+    while (c->in_next < bawk_val_to_num (&c->argc_var->val) && c->in_next < LONG_MAX) {
+        char key[32], text[64];
+        snprintf (key, sizeof key, "%ld", c->in_next++);
+        bawk_val *slot = bawk_array_slot (c->argv_var, key, strlen (key), 0);
+        if (!slot) continue;
+        const char *w = bawk_val_to_str (slot, text, sizeof text);
+        if (!*w) continue;
         if (bawk_operand_assignment (w)) {
             bawk_apply_assignment (c, w);
             if (c->exit_flag) return 0;
             continue;
         }
+        c->in_started = 1;
         int is_stdin = !strcmp (w, "-");
         FILE *f = is_stdin ? stdin : fopen (w, "r");
         if (!f) { bawk_input_open_fatal (c, w, errno); return -1; }
@@ -3134,6 +3125,14 @@ bawk_input_open_next (bawk_ctx *c)
         free (c->FILENAME);
         c->FILENAME = bawk_strdup (w);
         bawk_val_set_num (&c->FNR, 0);   /* gawk: FNR resets to 0 at each new input file */
+        return 1;
+    }
+    if (!c->in_started) {
+        c->in_started = 1;
+        c->in_fp = stdin;
+        c->in_is_stdin = 1;
+        free (c->FILENAME);
+        c->FILENAME = bawk_strdup ("-");
         return 1;
     }
     return 0;
@@ -4962,12 +4961,12 @@ bawk_main (WORD_LIST *list)
         free (ctx.FS); ctx.FS = fs_override; ctx.FSlen = fs_override_len; fs_override = NULL;
     }
 
-    /* POSIX-visible argument vector for BEGIN/program use. This prepopulates
-       ARGC/ARGV; mutating ARGV to control the input walk is a larger awk
-       compatibility surface and is intentionally not implemented here. */
+    /* The input walker consults these variables as each operand is needed. */
     {
         bawk_var *argc = bawk_lookup_or_create (&ctx, "ARGC");
         bawk_var *argv = bawk_lookup_or_create (&ctx, "ARGV");
+        ctx.argc_var = argc;
+        ctx.argv_var = argv;
         char key[32];
         bawk_val_set_num (&argc->val, (double) (n_files + 1));
         argv->is_array = 1;
@@ -5020,10 +5019,7 @@ bawk_main (WORD_LIST *list)
     }
 
     /* The main input walk (bawk_input_record). */
-    ctx.in_files = files;
-    ctx.in_nfiles = n_files;
-    for (int i = 0; i < n_files; i++)
-        if (!bawk_operand_assignment (files[i])) ctx.in_real++;
+    ctx.in_next = 1;
 
     /* BEGIN blocks. */
     for (bawk_node *q = prog->A; q && !ctx.exit_flag; q = q->next) {
