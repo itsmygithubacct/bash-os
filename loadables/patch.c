@@ -1110,7 +1110,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         bp_say (o, "The next patch%s would delete the file %s,\nwhich does not exist!  ",
                 o->reverse ? ", when reversed," : "", name ? name : "");
         if (o->force) bp_say (o, "Applying it anyway.\n");
-        else if (o->batch) {
+        else if (o->batch && !o->forward) {
             bp_say (o, "%s -R.\n", o->reverse ? "Ignoring" : "Assuming");
             for (size_t i = 0; i < f->nh; i++) { bp_reverse_hunk (&f->hunks[i]); bp_set_first (&f->hunks[i]); }
         } else {
@@ -1152,7 +1152,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         bp_say (o, "The next patch%s would create the file %s,\nwhich already exists!  ",
                 o->reverse ? ", when reversed," : "", name);
         if (o->force) bp_say (o, "Applying it anyway.\n");
-        else if (o->batch) {
+        else if (o->batch && !o->forward) {
             bp_say (o, "%s -R.\n", o->reverse ? "Ignoring" : "Assuming");
             for (size_t i = 0; i < f->nh; i++) { bp_reverse_hunk (&f->hunks[i]); bp_set_first (&f->hunks[i]); }
             f->new_null = 1;   /* the reversed creation removes the file */
@@ -1199,7 +1199,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                     long rwhere = bp_locate (&t, h, fuzz);
                     if (rwhere) {
                         const char *what = o->reverse ? "Unreversed patch detected!" : "Reversed (or previously applied) patch detected!";
-                        if (o->batch) {
+                        if (o->batch && !o->forward) {
                             bp_say (o, "%s  Assuming -R.\n", what);
                             reversed_now = 1;
                             mismatch = 1;   /* the forward try failed */
