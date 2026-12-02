@@ -1274,9 +1274,52 @@ bd_parse_date_in_zone (const char *zone, const char *rest, const struct timespec
    zone of the rest of the string; \\ and \" are escapes in ZONE), then an
    absolute date, relative items alone, or an absolute date followed by
    relative items, all against base time NOW. */
+static int bd_parse_date_nc (const char *, const struct timespec *, time_t *, long *, int);
+
 static int
 bd_parse_date (const char *s, const struct timespec *now,
                time_t *out, long *nsec, int utc)
+{
+    /* GNU date ignores comments in parentheses, which may nest; an
+       stray ')' makes the date invalid (x1-110). */
+    if (strchr (s, '(') || strchr (s, ')')) {
+        size_t n = strlen (s);
+        char *c = malloc (n + 1);
+        if (!c)
+            return -1;
+        int depth = 0, inq = 0;
+        size_t o = 0;
+        for (size_t i = 0; i < n; i++) {
+            char ch = s[i];
+            if (inq) {
+                if (ch == '\\' && s[i + 1]) { c[o++] = ch; ch = s[++i]; }
+                else if (ch == '"') inq = 0;
+                c[o++] = ch;
+            } else if (ch == '(') {
+                if (!depth) c[o++] = ' ';
+                depth++;
+            } else if (ch == ')') {
+                if (!depth) { free (c); return -1; }
+                depth--;
+            } else if (depth) {
+                continue;
+            } else {
+                if (ch == '"') inq = 1;
+                c[o++] = ch;
+            }
+        }
+        c[o] = '\0';
+        /* GNU ends an unclosed comment at the end of the string. */
+        int rc = bd_parse_date_nc (c, now, out, nsec, utc);
+        free (c);
+        return rc;
+    }
+    return bd_parse_date_nc (s, now, out, nsec, utc);
+}
+
+static int
+bd_parse_date_nc (const char *s, const struct timespec *now,
+                  time_t *out, long *nsec, int utc)
 {
     const char *p = s;
     while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\v' || *p == '\f' || *p == '\r')
