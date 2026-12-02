@@ -257,7 +257,11 @@ bg_set_shell (struct bg_ctl *c, const char *s)
 {
   if (!strcmp (s, "bash") || !strcmp (s, "sh"))   { c->shell_tcsh = 0; return 0; }
   if (!strcmp (s, "tcsh") || !strcmp (s, "csh"))  { c->shell_tcsh = 1; return 0; }
-  builtin_error ("%s: unknown shell after -s argument: %s", c->progname, s);
+  /* util-linux names itself here, not the --name it was given. */
+  (void) s;
+  fflush (stdout);
+  fputs ("getopt: unknown shell after -s or --shell argument\n"
+         "Try 'getopt --help' for more information.\n", stderr);
   return -1;
 }
 
