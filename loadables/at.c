@@ -395,33 +395,24 @@ bat_user (void)
     return u && *u ? u : "unknown";
 }
 
-/* Next job number from the spool's .SEQ, as at(1) numbers its jobs. */
+/* The next job number: one past the highest numbered job (or running
+   job) in the spool, as at(1) numbers its jobs. */
 static long
 bat_next_seq (const char *dir)
 {
-    char seqpath[PATH_MAX];
     long seq = 0;
-    if (snprintf (seqpath, sizeof seqpath, "%s/.SEQ", dir) >= (int) sizeof seqpath)
-        return 1;
-    FILE *f = fopen (seqpath, "r");
-    if (f) {
-        if (fscanf (f, "%lx", &seq) != 1) seq = 0;
-        fclose (f);
+    DIR *d = opendir (dir);
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir (d)) != NULL) {
+            char *end;
+            long v = strtol (de->d_name, &end, 10);
+            if (end != de->d_name && *end == '.' && v > seq && !strncmp (end, ".job", 4))
+                seq = v;
+        }
+        closedir (d);
     }
     return seq + 1;
-}
-
-static void
-bat_save_seq (const char *dir, long seq)
-{
-    char seqpath[PATH_MAX];
-    if (snprintf (seqpath, sizeof seqpath, "%s/.SEQ", dir) >= (int) sizeof seqpath)
-        return;
-    FILE *f = fopen (seqpath, "w");
-    if (f) {
-        fprintf (f, "%lx\n", seq);
-        fclose (f);
-    }
 }
 
 static int
@@ -472,7 +463,6 @@ bat_schedule (time_t run_at, const char *script, size_t script_len, char queue)
         builtin_error ("publish job: %s", strerror (saved));
         return EXECUTION_FAILURE;
     }
-    bat_save_seq (dir, seq);
     if (unlink (tmp) < 0) builtin_warning ("remove job temp: %s", strerror (errno));
     int output_error = printf ("job %ld scheduled for %lld\n", seq, (long long) run_at) < 0;
     return bat_output_status (output_error);
@@ -721,16 +711,20 @@ at_builtin (WORD_LIST *list)
 char *at_doc[] = {
     "Schedule one-shot jobs (small POSIX at subset).",
     "",
-    "    at [-q Q] [-f FILE] TIME   queue commands (from stdin or FILE)",
-    "    at [-q Q] [-f FILE] -t [[CC]YY]MMDDhhmm[.ss]",
-    "    at -l [-q Q]               list queued jobs",
-    "    at -r JOBID...             remove queued jobs",
-    "    at -c JOBID...             print queued job scripts",
+    "    at TIME      read commands from stdin and queue them",
+    "    at -l        list queued job ids",
+    "    at -r JOBID  remove a queued job",
+    "    at -c JOBID  print a queued job script",
     "",
-    "TIME is now, noon, midnight, teatime, HH:MM, @EPOCH, EPOCH or",
-    "+N[s|m|h|d], optionally followed by today or tomorrow and by",
-    "+ N minutes|hours|days|weeks.  The job runs in the current directory",
-    "with the current umask and exported variables.",
+    "TIME accepts now, noon, midnight, teatime, @EPOCH, EPOCH,",
+    "+N[s|m|h|d], or HH:MM.",
+    "",
+    "TIME may take several words: today or tomorrow, then + N minutes,",
+    "hours, days or weeks.  -t [[CC]YY]MMDDhhmm[.ss] gives the time as a",
+    "stamp, -f FILE reads the commands from FILE and -q Q picks the queue",
+    "(a by default).  -l lists job number, time, queue and owner; -r and",
+    "-c take several job ids.  The job runs in the current directory with",
+    "the current umask and exported variables.",
     (char *)NULL
 };
 
