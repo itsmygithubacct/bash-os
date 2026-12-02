@@ -514,6 +514,8 @@ sysctl_builtin (WORD_LIST *list)
     int flags = BSC_F_SHOW_KEYS | BSC_F_SHOW_KEY_ERROR;
     bsc_pattern = NULL;   /* reset -r/--pattern from any prior invocation */
 
+    const char *load_first = NULL;   /* --load=FILE */
+
     /* Phase 1: collect leading flags. */
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
@@ -534,11 +536,19 @@ sysctl_builtin (WORD_LIST *list)
             printf ("  -b, --binary  print values without 'KEY = ' prefix or newline\n");
             printf ("  -N, --names   print key names only (no values)\n");
             printf ("  -r, --pattern EXPR  only keys whose name matches EXPR (regex)\n");
-            printf ("  -e  ignore 'unknown key' errors\n");
-            printf ("  -q  quiet (do not echo on write)\n");
+            printf ("  -e, --ignore  ignore 'unknown key' errors\n");
+            printf ("  -q, --quiet   quiet (do not echo on write)\n");
+            printf ("  -a, --all; -w, --write; -p, --load[=FILE]  long forms\n");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--system")) { flags |= BSC_F_SYSTEM; list = list->next; continue; }
+        /* procps's long spellings of the short options. */
+        if (!strcmp (w, "--all")) w = "-a";
+        else if (!strcmp (w, "--write")) w = "-w";
+        else if (!strcmp (w, "--load")) w = "-p";
+        else if (!strcmp (w, "--ignore")) w = "-e";
+        else if (!strcmp (w, "--quiet")) w = "-q";
+        if (!strncmp (w, "--load=", 7)) { flags |= BSC_F_PRELOAD; load_first = w + 7; list = list->next; continue; }
         if (!strcmp (w, "-a") || !strcmp (w, "-A")) {
             flags |= BSC_F_DUMP_ALL; list = list->next; continue;
         }
@@ -568,7 +578,10 @@ sysctl_builtin (WORD_LIST *list)
     if (flags & BSC_F_PRELOAD) {
         struct bsc_line *head = NULL, **tail = &head;
         int rc = EXECUTION_SUCCESS;
-        if (!list) {
+        if (load_first &&
+            bsc_load_file (load_first, flags, 0, 0, &tail) != EXECUTION_SUCCESS)
+            rc = EXECUTION_FAILURE;
+        if (!list && !load_first) {
             if (bsc_load_file ("/etc/sysctl.conf", flags, 0, 0, &tail) != EXECUTION_SUCCESS)
                 rc = EXECUTION_FAILURE;
         }
