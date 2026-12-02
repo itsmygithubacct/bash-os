@@ -5061,7 +5061,9 @@ bcu_nf_option (bcu_numfmt_t *nf, const char *name, const char *arg,
     }
   else if (!strcmp (name, "help"))
     {
-      printf ("Usage: numfmt [OPTION]... [NUMBER]...\n");
+      printf ("Usage: numfmt [OPTION]... [NUMBER]...\n"
+              "  --from-unit=N  count each input unit as N bytes\n"
+              "  --to-unit=N    express the result in units of N bytes\n");
       return -1;
     }
   return EXECUTION_SUCCESS;
