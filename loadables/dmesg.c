@@ -56,6 +56,7 @@
 #include <fcntl.h>
 #include <ctype.h>
 #include <time.h>
+#include <sys/time.h>
 #include <sys/syscall.h>
 #include <poll.h>
 #include <limits.h>
@@ -188,21 +189,30 @@ bd_parse_seconds_us (const char *spec, unsigned long long *out)
     return 0;
 }
 
-/* Boot wall-clock offset for -T: time(NULL) - CLOCK_BOOTTIME. The
-   record's timestamp is microseconds since boot. Override via
-   $BASHDMESG_BOOT_EPOCH so tests can render deterministic dates. */
+/* Boot wall-clock offset for -T, in microseconds since the epoch. The
+   record's timestamp is microseconds since boot. As util-linux: the boot
+   time is now less CLOCK_BOOTTIME, to the microsecond, and record times
+   also count the time spent suspended (CLOCK_BOOTTIME less
+   CLOCK_MONOTONIC). $BASHDMESG_BOOT_EPOCH (seconds) overrides it so tests
+   can render deterministic dates. */
 static time_t
 bd_boot_epoch (void)
 {
     const char *env = getenv ("BASHDMESG_BOOT_EPOCH");
-    if (env && *env) return (time_t) strtoll (env, NULL, 10);
-    struct timespec mono;
-    if (clock_gettime (CLOCK_BOOTTIME, &mono) == 0)
-        return time (NULL) - (time_t) mono.tv_sec;
-    /* Fall back to MONOTONIC if BOOTTIME is unavailable (very old
-       kernel — unlikely on bash-os but keep the code robust). */
+    if (env && *env) return (time_t) strtoll (env, NULL, 10) * 1000000;
+    struct timespec mono, boot;
+    struct timeval now;
+    if (clock_gettime (CLOCK_BOOTTIME, &boot) == 0 && gettimeofday (&now, NULL) == 0) {
+        long long up_us = (long long) boot.tv_sec * 1000000LL + boot.tv_nsec / 1000;
+        long long epoch = (long long) now.tv_sec * 1000000LL + now.tv_usec - up_us;
+        if (clock_gettime (CLOCK_MONOTONIC, &mono) == 0) {
+            long long suspended = up_us - ((long long) mono.tv_sec * 1000000LL + mono.tv_nsec / 1000);
+            if (suspended > 0) epoch += suspended;
+        }
+        return (time_t) epoch;
+    }
     if (clock_gettime (CLOCK_MONOTONIC, &mono) == 0)
-        return time (NULL) - (time_t) mono.tv_sec;
+        return (time (NULL) - (time_t) mono.tv_sec) * 1000000;
     return 0;
 }
 
@@ -257,7 +267,9 @@ bd_emit (unsigned int pri, unsigned long long us, const char *text,
         if (human_ts) {
             time_t when;
             struct tm tm;
-            if (!__builtin_add_overflow (boot_epoch, (time_t) (us / 1000000ULL), &when) &&
+            if (us <= (unsigned long long) LLONG_MAX
+                && !__builtin_add_overflow (boot_epoch, (time_t) us, &when)
+                && (when /= 1000000, 1) &&
                 localtime_r (&when, &tm))
                 strftime (tbuf, sizeof tbuf, "[%a %b %e %H:%M:%S %Y] ", &tm);
         }
@@ -530,10 +542,11 @@ dmesg_builtin (WORD_LIST *list)
     while (list && list->word->word[0] == '-') {
         const char *w = list->word->word;
         if (!strcmp (w, "-k")) kernel_only = 1;
-        else if (!strcmp (w, "-T")) human_ts = 1;
-        else if (!strcmp (w, "-r")) raw = 1;
+        else if (!strcmp (w, "--kernel")) kernel_only = 1;
+        else if (!strcmp (w, "-T") || !strcmp (w, "--ctime")) human_ts = 1;
+        else if (!strcmp (w, "-r") || !strcmp (w, "--raw")) raw = 1;
         else if (!strcmp (w, "-x") || !strcmp (w, "--decode")) decode = 1;
-        else if (!strcmp (w, "-t")) no_ts = 1;
+        else if (!strcmp (w, "-t") || !strcmp (w, "--notime")) no_ts = 1;
         else if (!strcmp (w, "-w") || !strcmp (w, "--follow")) follow = 1;
         else if (!strcmp (w, "-c") || !strcmp (w, "-C")) do_clear = 1;
         else if (!strcmp (w, "--since")) {
@@ -726,12 +739,12 @@ char *dmesg_doc[] = {
     "    dmesg [-k] [-T] [-r] [-t] [-x] [--since S] [--until S]",
     "               [-f FACILITIES] [-l LEVELS] [-w|--follow] [-n LEVEL] [-c]",
     "",
-    "    -k          kernel-facility messages only",
-    "    -T          human-readable wall-clock timestamps",
-    "    -r          raw output (keeps the leading <priority> column)",
+    "    -k, --kernel  kernel-facility messages only",
+    "    -T, --ctime   human-readable wall-clock timestamps",
+    "    -r, --raw   raw output (keeps the leading <priority> column)",
     "    -x          decode facility and level names (may be combined with -t)",
     "                -r is incompatible with -t, -T and -x",
-    "    -t          suppress the timestamp column",
+    "    -t, --notime  suppress the timestamp column",
     "    -f FACILS   comma list: kern,user,mail,daemon,auth,syslog,...",
     "    -l LEVELS   comma list: emerg,alert,crit,err,warn,notice,info,debug",
     "    --since S   records at/after S seconds since boot",

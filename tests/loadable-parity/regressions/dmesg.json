@@ -50,6 +50,17 @@
       "script": "rc=0\ndmesg x || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "round66-notime",
+      "kind": "parity",
+      "purpose": "gap: --notime drops timestamps.",
+      "requires": [
+        "dmesg"
+      ],
+      "script": "printf '<6>[    1.234567] hello\\n' > k\ndmesg -F k --notime",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
