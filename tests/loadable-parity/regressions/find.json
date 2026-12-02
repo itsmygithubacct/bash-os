@@ -618,6 +618,17 @@
       "stderr": "exact"
     },
     {
+      "id": "default-root-and-operators",
+      "kind": "parity",
+      "purpose": "Bare find, conjunction and disjunction aliases, and comma precedence and side effects.",
+      "requires": [
+        "find"
+      ],
+      "script": "find | sort\n: > ab\nfind ab -false -or -true -and -name ab\nfind ab -true -or -false , -print\nfind ab \\( -print , -false \\) -or -print\nfind ab -false , -true -and -false",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "emacs-grouping",
       "kind": "parity",
       "purpose": "Default and explicit Emacs syntax, literal unescaped parentheses, case folding, and switching dialects.",

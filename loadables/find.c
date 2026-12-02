@@ -69,7 +69,7 @@ static int bf_reported;
 
 /* Predicate kinds. */
 typedef enum {
-    BF_AND, BF_OR, BF_NOT,
+    BF_AND, BF_OR, BF_NOT, BF_COMMA,
     BF_NAME, BF_INAME, BF_PATH,
     BF_TYPE, BF_SIZE, BF_MTIME, BF_MAXDEPTH, BF_MINDEPTH, BF_XDEV,
     BF_PRUNE, BF_QUIT, BF_EMPTY, BF_NEWER,
@@ -343,7 +343,7 @@ bf_parse_perm_mode (const char *s, mode_t *out)
     return 0;
 }
 
-static bf_expr *bf_parse_or (bf_parse *p, bf_ctx *ctx);
+static bf_expr *bf_parse_list (bf_parse *p, bf_ctx *ctx);
 
 /* GNU -printf: the directive letters, and the strftime-style letters
    that may follow %A, %C and %T (plus GNU's @, +, S, T and X with
@@ -516,7 +516,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
 
     if (!strcmp (t, "(")) {
         bf_advance (p);
-        bf_expr *inner = bf_parse_or (p, ctx);
+        bf_expr *inner = bf_parse_list (p, ctx);
         if (!inner && ctx->early_exit) return NULL;
         if (!inner || !bf_peek (p) || strcmp (bf_peek (p), ")") != 0)
             { bf_free (inner); builtin_error ("expected )"); return NULL; }
@@ -914,10 +914,11 @@ bf_parse_and (bf_parse *p, bf_ctx *ctx)
 {
     bf_expr *lhs = bf_parse_primary (p, ctx);
     if (!lhs) return NULL;
-    while (bf_peek (p) && strcmp (bf_peek (p), ")") != 0
-                       && strcmp (bf_peek (p), "-o") != 0)
-    {
-        if (!strcmp (bf_peek (p), "-a")) bf_advance (p);
+    for (;;) {
+        const char *op = bf_peek (p);
+        if (!op || !strcmp (op, ")") || !strcmp (op, ",") ||
+            !strcmp (op, "-o") || !strcmp (op, "-or")) break;
+        if (!strcmp (op, "-a") || !strcmp (op, "-and")) bf_advance (p);
         bf_expr *rhs = bf_parse_primary (p, ctx);
         if (!rhs) { bf_free (lhs); return NULL; }
         bf_expr *and_node = bf_alloc (BF_AND);
@@ -933,7 +934,7 @@ bf_parse_or (bf_parse *p, bf_ctx *ctx)
 {
     bf_expr *lhs = bf_parse_and (p, ctx);
     if (!lhs) return NULL;
-    while (bf_peek (p) && !strcmp (bf_peek (p), "-o"))
+    while (bf_peek (p) && (!strcmp (bf_peek (p), "-o") || !strcmp (bf_peek (p), "-or")))
     {
         bf_advance (p);
         bf_expr *rhs = bf_parse_and (p, ctx);
@@ -942,6 +943,23 @@ bf_parse_or (bf_parse *p, bf_ctx *ctx)
         if (!or_node) { bf_free (lhs); bf_free (rhs); return NULL; }
         or_node->a = lhs; or_node->b = rhs;
         lhs = or_node;
+    }
+    return lhs;
+}
+
+static bf_expr *
+bf_parse_list (bf_parse *p, bf_ctx *ctx)
+{
+    bf_expr *lhs = bf_parse_or (p, ctx);
+    while (lhs && bf_peek (p) && !strcmp (bf_peek (p), ",")) {
+        bf_advance (p);
+        bf_expr *rhs = bf_parse_or (p, ctx);
+        if (!rhs) { bf_free (lhs); return NULL; }
+        bf_expr *node = bf_alloc (BF_COMMA);
+        if (!node) { bf_free (lhs); bf_free (rhs); return NULL; }
+        node->a = lhs;
+        node->b = rhs;
+        lhs = node;
     }
     return lhs;
 }
@@ -1741,6 +1759,9 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             return bf_eval (e->a, p, ctx) && bf_eval (e->b, p, ctx);
         case BF_OR:
             return bf_eval (e->a, p, ctx) || bf_eval (e->b, p, ctx);
+        case BF_COMMA:
+            bf_eval (e->a, p, ctx);
+            return bf_eval (e->b, p, ctx);
         case BF_NOT:
             return !bf_eval (e->a, p, ctx);
         case BF_NAME:
@@ -2218,11 +2239,6 @@ find_builtin (WORD_LIST *list)
         builtin_help ();
         return EXECUTION_SUCCESS;
     }
-	if (argc < 1)
-	{
-	    builtin_usage ();
-	    return EX_USAGE;
-	}
     char **argv = malloc ((argc + 1) * sizeof *argv);
     if (!argv) { builtin_error ("malloc: %s", strerror (errno)); return EXECUTION_FAILURE; }
     int i = 0;
@@ -2273,7 +2289,7 @@ find_builtin (WORD_LIST *list)
     bf_parse pp = { .argc = eff_argc - n_paths, .argv = eff_argv + n_paths, .pos = 0 };
     if (pp.argc > 0)
     {
-        ctx.root = bf_parse_or (&pp, &ctx);
+        ctx.root = bf_parse_list (&pp, &ctx);
         if (ctx.early_exit)
         {
             bf_free (ctx.root);
@@ -2320,6 +2336,8 @@ char *find_doc[] = {
     "    -H  follow symlinks only when named on the command line",
     "    -L  follow symlinks at every depth (cycles broken by dev/ino)",
     "    -P  never follow symlinks (default)",
+    "",
+    "    Operators by precedence: !, -a/-and, -o/-or, then comma",
     "",
     "Predicates:",
     "    -name PAT        glob match against basename",
