@@ -160,6 +160,43 @@ bp_dup (const char *s, size_t n)
     return d;
 }
 
+/* Decode the C quoting used by diff headers, leaving malformed or unsafe
+   names unavailable for target selection. The output fits in the input. */
+static void
+bp_unquote_header (char *name)
+{
+    char *r = name + 1, *w = name;
+    while (*r && *r != '"') {
+        unsigned char c = *r++;
+        if (c == '\\') {
+            c = *r++;
+            if (c >= '0' && c <= '3' && r[0] >= '0' && r[0] <= '7'
+                && r[1] >= '0' && r[1] <= '7') {
+                c = (c - '0') * 64 + (r[0] - '0') * 8 + r[1] - '0';
+                r += 2;
+            } else {
+                const char *letters = "abfnrtv";
+                const char *at = c ? strchr (letters, c) : NULL;
+                if (at) c = "\a\b\f\n\r\t\v"[at - letters];
+                else if (c != '"' && c != '\\') goto invalid;
+            }
+        }
+        if (!c) goto invalid;
+        *w++ = c;
+    }
+    if (*r != '"' || r[1]) goto invalid;
+    *w = 0;
+    for (const char *part = name; *part; ) {
+        size_t n = strcspn (part, "/");
+        if (n == 2 && !strncmp (part, "..", 2)) goto invalid;
+        part += n;
+        if (*part) part++;
+    }
+    return;
+invalid:
+    *name = 0;
+}
+
 /* "--- NAME\tTIME": the name runs to a tab, or to the end of the line. */
 static int
 bp_header_name (const char *line, size_t len, char **name, char **time, int *is_null)
@@ -172,6 +209,7 @@ bp_header_name (const char *line, size_t len, char **name, char **time, int *is_
     *name = bp_dup (p, (size_t) (name_end - p));
     *time = tab ? bp_dup (tab, (size_t) (end - tab)) : NULL;
     if (!*name || (tab && !*time)) return -1;
+    if (**name == '"') bp_unquote_header (*name);
     *is_null = !strcmp (*name, "/dev/null");
     return 0;
 }
