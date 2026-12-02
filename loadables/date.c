@@ -569,6 +569,26 @@ date_builtin (WORD_LIST *list)
 
     while (list) {
         const char *w = list->word->word;
+        /* Clustered short options, as GNU getopt (x1-006): the flags
+           -u and -R may lead a group such as -ur FILE or -ud STRING. */
+        while (w[0] == '-' && (w[1] == 'u' || w[1] == 'R') && w[2] && w[2] != '-') {
+            static char *slot[6];
+            static size_t slotlen[6];
+            static int next_slot;
+            size_t n = strlen (w + 2) + 2;
+            int k = next_slot++ % 6;
+            if (w[1] == 'u')
+                utc = 1;
+            else
+                fmt = "%a, %d %b %Y %H:%M:%S %z";
+            if (slotlen[k] < n) {
+                slot[k] = xrealloc (slot[k], n);
+                slotlen[k] = n;
+            }
+            slot[k][0] = '-';
+            memcpy (slot[k] + 1, w + 2, n - 1);
+            w = slot[k];
+        }
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help")) {
             builtin_help ();
