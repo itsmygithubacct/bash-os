@@ -934,15 +934,11 @@ df_builtin (WORD_LIST *list)
             o.totalflag = 1;
             continue;
         }
-        if (strcmp (w, "--output") == 0) {
-            if (bdf_parse_output (NULL, &o) < 0) {
-                builtin_error ("--output: invalid field list");
-                return EXECUTION_FAILURE;
-            }
-            continue;
-        }
-        if (strncmp (w, "--output=", 9) == 0) {
-            if (bdf_parse_output (w + 9, &o) < 0) {
+        if (strcmp (w, "--portability") == 0)
+            w = "-P";
+        if (strcmp (w, "--output") == 0 || strncmp (w, "--output=", 9) == 0) {
+            if (o.Pflag) goto output_conflict;
+            if (bdf_parse_output (w[8] ? w + 9 : NULL, &o) < 0) {
                 builtin_error ("--output: invalid field list");
                 return EXECUTION_FAILURE;
             }
@@ -1061,7 +1057,10 @@ df_builtin (WORD_LIST *list)
                     }
                     break;
                 case 'l': o.lflag = 1; break;
-                case 'P': o.Pflag = 1; break;
+                case 'P':
+                    if (o.output_count) goto output_conflict;
+                    o.Pflag = 1;
+                    break;
                 case 't':
                     if (w[i + 1]) {
                         o.type_filter[o.ntype++] = w + i + 1;
@@ -1313,6 +1312,12 @@ df_builtin (WORD_LIST *list)
     if (bdf_emit (&table, &o, header_emitted, &total) < 0)
         rc = EXECUTION_FAILURE;
     return rc;
+
+output_conflict:
+    bdf_diag ("options -P and --output are mutually exclusive");
+    bos_shim_try_help ("df");
+    free (positional.v);
+    return EXECUTION_FAILURE;
 }
 
 char *df_doc[] = {

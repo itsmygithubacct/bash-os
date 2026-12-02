@@ -199,6 +199,17 @@
       "script": "s() { local rc=0; eval \"$1\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\ns 'df -Q'\ns 'df --bogus'\ns 'df -t'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "portability-output-conflict",
+      "kind": "parity",
+      "purpose": "Reject POSIX formatting with custom columns in either option order, before examining operands.",
+      "requires": [
+        "df"
+      ],
+      "script": "df -P --output=source . || echo rc=$?\ndf missing --output --portability || echo rc=$?\ndf --output=file -kP . || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
