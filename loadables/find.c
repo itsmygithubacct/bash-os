@@ -141,6 +141,8 @@ typedef struct {
     int      exit_status;      /* 1 if any search operation failed */
     const char *start_path;    /* current command-line starting point (depth 0); for -printf %P */
     reg_syntax_t regex_syntax; /* zero selects Emacs syntax */
+    const char *files0_from;
+    int      has_ok;
     int      daystart;         /* -daystart: ages count from the end of today */
     int      ignore_race;      /* -ignore_readdir_race */
     int      early_exit;       /* -version / -help already answered */
@@ -508,9 +510,27 @@ bf_print_version (void)
     fflush (stdout);
 }
 
+/* This global option contributes no operand to the expression. Consume it
+   only between tokens, never inside a predicate argument or -exec command. */
+static int
+bf_files_options (bf_parse *p, bf_ctx *ctx)
+{
+    while (bf_peek (p) && !strcmp (bf_peek (p), "-files0-from")) {
+        bf_advance (p);
+        ctx->files0_from = bf_peek (p);
+        if (!ctx->files0_from) {
+            builtin_error ("missing argument to `-files0-from'");
+            return 0;
+        }
+        bf_advance (p);
+    }
+    return 1;
+}
+
 static bf_expr *
 bf_parse_primary (bf_parse *p, bf_ctx *ctx)
 {
+    if (!bf_files_options (p, ctx)) return NULL;
     const char *t = bf_peek (p);
     if (!t) return NULL;
 
@@ -653,6 +673,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         e->exec_argv = NULL;
         e->exec_argc = 0;
         e->exec_ok = is_ok;
+        if (is_ok) ctx->has_ok = 1;
         int cap = 0;
         const char *tok;
         while ((tok = bf_peek (p)) != NULL) {
@@ -915,6 +936,7 @@ bf_parse_and (bf_parse *p, bf_ctx *ctx)
     bf_expr *lhs = bf_parse_primary (p, ctx);
     if (!lhs) return NULL;
     for (;;) {
+        if (!bf_files_options (p, ctx)) { bf_free (lhs); return NULL; }
         const char *op = bf_peek (p);
         if (!op || !strcmp (op, ")") || !strcmp (op, ",") ||
             !strcmp (op, "-o") || !strcmp (op, "-or")) break;
@@ -2228,6 +2250,62 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
     ctx->pruned = saved_pruned;
 }
 
+static void
+bf_walk_files (bf_ctx *ctx, bf_seen *seen, const char *operand)
+{
+    const char *name = ctx->files0_from;
+    int from_stdin = !strcmp (name, "-");
+    if (operand) {
+        char *q = bos_quote (operand);
+        builtin_error ("extra operand %s", q ? q : operand);
+        free (q);
+        builtin_error ("file operands cannot be combined with -files0-from");
+        ctx->exit_status = 1;
+        return;
+    }
+    if (from_stdin && ctx->has_ok) {
+        builtin_error ("option -files0-from reading from standard input cannot be combined with -ok, -okdir");
+        ctx->exit_status = 1;
+        return;
+    }
+    int fd = from_stdin ? fcntl (STDIN_FILENO, F_DUPFD_CLOEXEC, 3)
+                        : open (name, O_RDONLY | O_CLOEXEC);
+    FILE *in = fd < 0 ? NULL : fdopen (fd, "r");
+    if (!in) {
+        int err = errno;
+        char *q = bos_quote (name);
+        builtin_error ("cannot open %s for reading: %s", q ? q : name, strerror (err));
+        free (q);
+        if (fd >= 0) close (fd);
+        ctx->exit_status = 1;
+        return;
+    }
+    char *path = NULL;
+    size_t cap = 0, record = 0;
+    while (!ctx->quit) {
+        if (getdelim (&path, &cap, 0, in) < 0) {
+            if (!feof (in)) {
+                builtin_error ("%s: %s", name, strerror (errno));
+                ctx->exit_status = 1;
+            }
+            break;
+        }
+        record++;
+        if (!*path) {
+            const char *source = from_stdin ? "(standard input)" : name;
+            char *q = bos_quote (source);
+            builtin_error ("%s:%zu: invalid zero-length file name", q ? q : source, record);
+            free (q);
+            ctx->exit_status = 1;
+            continue;
+        }
+        ctx->root_dev_valid = 0;
+        bf_walk (path, 0, ctx, seen);
+    }
+    free (path);
+    fclose (in);
+}
+
 int
 find_builtin (WORD_LIST *list)
 {
@@ -2269,15 +2347,6 @@ find_builtin (WORD_LIST *list)
         if (a[0] == '-' || !strcmp (a, "(") || !strcmp (a, "!")) break;
         n_paths++;
     }
-    /* When no path is given, default to ".". Don't mutate eff_argv[0] —
-       it's the first expression token and clobbering it loses the
-       predicate. */
-    const char *default_path = ".";
-    char **paths;
-    int paths_count;
-    if (n_paths == 0) { paths = (char **) &default_path; paths_count = 1; }
-    else               { paths = eff_argv; paths_count = n_paths; }
-
     bf_ctx ctx = {0};
     ctx.maxdepth = -1;
     ctx.mindepth = 0;
@@ -2287,7 +2356,8 @@ find_builtin (WORD_LIST *list)
     memcpy (ctx.ls_w, ls_widths, sizeof ctx.ls_w);
 
     bf_parse pp = { .argc = eff_argc - n_paths, .argv = eff_argv + n_paths, .pos = 0 };
-    if (pp.argc > 0)
+    if (!bf_files_options (&pp, &ctx)) { free (argv); return EXECUTION_FAILURE; }
+    if (pp.pos < pp.argc)
     {
         ctx.root = bf_parse_list (&pp, &ctx);
         if (ctx.early_exit)
@@ -2310,9 +2380,13 @@ find_builtin (WORD_LIST *list)
     }
 
     bf_seen seen = {0};
-    for (int j = 0; j < paths_count && !ctx.quit; j++) {
-        ctx.root_dev_valid = 0;
-        bf_walk (paths[j], 0, &ctx, &seen);
+    if (ctx.files0_from)
+        bf_walk_files (&ctx, &seen, n_paths ? eff_argv[0] : NULL);
+    else {
+        for (int j = 0; j < (n_paths ? n_paths : 1) && !ctx.quit; j++) {
+            ctx.root_dev_valid = 0;
+            bf_walk (n_paths ? eff_argv[j] : ".", 0, &ctx, &seen);
+        }
     }
 
     /* Flush any pending `-exec ... +` batches. */
@@ -2331,12 +2405,13 @@ find_builtin (WORD_LIST *list)
 char *find_doc[] = {
     "POSIX-shape find(1) — recursive directory search.",
     "",
-    "    find [-H|-L|-P] PATH... [EXPR]",
+    "    find [-H|-L|-P] [PATH...] [EXPR]",
     "",
     "    -H  follow symlinks only when named on the command line",
     "    -L  follow symlinks at every depth (cycles broken by dev/ino)",
     "    -P  never follow symlinks (default)",
     "",
+    "    -files0-from FILE  read NUL-separated starting paths (use - for stdin)",
     "    Operators by precedence: !, -a/-and, -o/-or, then comma",
     "",
     "Predicates:",
@@ -2411,6 +2486,6 @@ struct builtin bashfind_struct = {
     find_builtin,
     BUILTIN_ENABLED,
     find_doc,
-    "find [-H|-L|-P] PATH... [EXPR]",
+    "find [-H|-L|-P] [PATH...] [EXPR]",
     0
 };

@@ -638,6 +638,17 @@
       "script": ": > ab; : > '(a)b'\nfind ab -regex '\\(a\\)b'\nfind ab -regextype emacs -iregex '\\(A\\)B'\nfind '(a)b' -regex '(a)b'\nfind ab -regextype posix-extended -regex '(a)b' -regextype emacs -regex '\\(a\\)b'",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "files0-starting-points",
+      "kind": "parity",
+      "purpose": "Stream starting points from stdin and a file. Exercise embedded newlines, repeats, empty input, a final unterminated name and invalid combinations.",
+      "requires": [
+        "find"
+      ],
+      "script": ": > 'a b'; : > $'a\\nb'\nprintf '%s\\0' 'a b' $'a\\nb' 'a b' | find -files0-from - -printf '%p\\0'\nprintf '%s' 'a b' > names\nfind -files0-from names\nfind -files0-from /dev/null\nprintf '\\0a b\\0' | find -files0-from - || echo rc=$?\nfind . -files0-from names || echo rc=$?\nfind -files0-from - -ok true '{}' \\; </dev/null || echo rc=$?\nfind -files0-from missing || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
