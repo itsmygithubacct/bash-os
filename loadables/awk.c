@@ -74,6 +74,7 @@
 
 #include <stdio.h>
 #include <locale.h>
+#include <sys/syscall.h>
 #include <stdio_ext.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -2452,6 +2453,7 @@ typedef struct {
         char *key;        /* filename or command string */
         int   op;         /* 1=trunc, 2=append, 3=pipe-out, 4=pipe-in */
         FILE *fp;
+        int status_fd;
         pid_t pid;        /* child pid for op 3/4; -1 otherwise; -2 for a
                              shared standard stream (/dev/stdout, /dev/stderr)
                              that close() flushes but never fcloses */
@@ -2874,7 +2876,7 @@ bawk_assign_field (bawk_ctx *c, int n, const char *s, size_t len)
    returns NULL with errno set on failure (errno from pipe2/fork/
    sigprocmask/sigaction/fdopen). */
 static FILE *
-bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out)
+bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out, int *status_out)
 {
     int pfd[2];
     if (pipe2 (pfd, O_CLOEXEC) < 0) return NULL;
@@ -2892,14 +2894,44 @@ bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out)
     sigaction (SIGCHLD, &sa_dfl, &sa_save);
 
     maybe_make_export_env ();    /* the child gets the shell's exports, as ENVIRON shows */
-    pid_t pid = fork ();
+    int status_pipe[2];
+    int has_status = pipe2 (status_pipe, O_CLOEXEC) == 0;
+    pid_t pid = has_status ? fork () : -1;
     if (pid < 0) {
+        if (has_status) { close (status_pipe[0]); close (status_pipe[1]); }
         sigaction (SIGCHLD, &sa_save, NULL);
         sigprocmask (SIG_SETMASK, &oldmask, NULL);
         close (pfd[0]); close (pfd[1]);
         return NULL;
     }
     if (pid == 0) {
+        /* Bash may reap the intermediate while awk is processing input.
+           The intermediate owns the command and reports its status by fd. */
+        close (status_pipe[0]);
+        pid_t target = fork ();
+        if (target != 0) {
+            int status, result = -1;
+            /* The waiter must not keep any unrelated pipe endpoints open. */
+            if (dup2 (status_pipe[1], 3) < 0) _exit (1);
+            close (0); close (1); close (2);
+#ifdef SYS_close_range
+            if (syscall (SYS_close_range, 4U, ~0U, 0U) < 0)
+#endif
+            {
+                long maxfd = sysconf (_SC_OPEN_MAX);
+                for (int fd = 4; fd < maxfd; fd++) close (fd);
+            }
+            if (target > 0) {
+                pid_t got;
+                do got = waitpid (target, &status, 0); while (got < 0 && errno == EINTR);
+                if (got == target)
+                    result = WIFEXITED (status) ? WEXITSTATUS (status) : 256 + WTERMSIG (status);
+            }
+            ssize_t n;
+            do n = write (3, &result, sizeof result); while (n < 0 && errno == EINTR);
+            _exit (0);
+        }
+        close (status_pipe[1]);
         /* Child: SIGCHLD already SIG_DFL via sa_dfl inheritance. Wire
            up stdin or stdout to the pipe, clear the other end, restore
            signal mask, and exec /bin/sh -c CMD. */
@@ -2922,6 +2954,7 @@ bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out)
     sigaction (SIGCHLD, &sa_save, NULL);
     sigprocmask (SIG_SETMASK, &oldmask, NULL);
 
+    close (status_pipe[1]);
     int parent_fd;
     if (read_mode) { close (pfd[1]); parent_fd = pfd[0]; }
     else           { close (pfd[0]); parent_fd = pfd[1]; }
@@ -2930,11 +2963,13 @@ bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out)
     if (!fp) {
         int save = errno;
         close (parent_fd);
+        close (status_pipe[0]);
         int wstat;
         while (waitpid (pid, &wstat, 0) < 0 && errno == EINTR) { /* retry */ }
         errno = save;
         return NULL;
     }
+    *status_out = status_pipe[0];
     *pid_out = pid;
     return fp;
 }
@@ -2943,15 +2978,14 @@ bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out)
    reaches the child's stdin/stdout EOF; waitpid() drains the child
    status. Returns 0 on clean reap, -1 on a non-EINTR waitpid failure. */
 static int
-bawk_pclose_guarded (FILE *fp, pid_t pid)
+bawk_pclose_guarded (FILE *fp, pid_t pid, int status_fd)
 {
-    if (fp) fclose (fp);
-    if (pid <= 0) return 0;
-    int wstat;
-    while (waitpid (pid, &wstat, 0) < 0) {
-        if (errno != EINTR) return -1;
-    }
-    return 0;
+    int bad = fclose (fp) != 0, result = -1;
+    ssize_t n;
+    do n = read (status_fd, &result, sizeof result); while (n < 0 && errno == EINTR);
+    close (status_fd);
+    while (waitpid (pid, NULL, 0) < 0 && errno == EINTR) { }
+    return !bad && n == sizeof result ? result : -1;
 }
 
 /* Stage B: open or reuse a stream for redirected I/O. op:
@@ -2984,6 +3018,7 @@ bawk_get_stream (bawk_ctx *c, const char *key, int op)
     }
     FILE *fp = NULL;
     pid_t pid = -1;
+    int status_fd = -1;
     /* Buffered output written so far precedes anything the new stream
        produces; a command additionally sees every redirection flushed. */
     if (op == 3 || op == 4) fflush (NULL);
@@ -2991,14 +3026,15 @@ bawk_get_stream (bawk_ctx *c, const char *key, int op)
     if (shared) { fp = shared; pid = -2; }
     else if (op == 1) fp = fopen (key, "w");
     else if (op == 2) fp = fopen (key, "a");
-    else if (op == 3) fp = bawk_popen_guarded (key, 0, &pid);
-    else if (op == 4) fp = bawk_popen_guarded (key, 1, &pid);
+    else if (op == 3) fp = bawk_popen_guarded (key, 0, &pid, &status_fd);
+    else if (op == 4) fp = bawk_popen_guarded (key, 1, &pid, &status_fd);
     else if (op == 5) fp = fopen (key, "r");
     if (!fp) return NULL;
     c->streams[c->n_streams].key = bawk_strdup (key);
     c->streams[c->n_streams].op = op;
     c->streams[c->n_streams].fp = fp;
     c->streams[c->n_streams].pid = pid;
+    c->streams[c->n_streams].status_fd = status_fd;
     c->n_streams++;
     return fp;
 }
@@ -3012,12 +3048,12 @@ bawk_close_one_stream (struct bawk_stream *s)
     if (s->pid == -2)
         rc = fflush (s->fp);
     else if (s->op == 3 || s->op == 4)
-        rc = bawk_pclose_guarded (s->fp, s->pid);
+        rc = bawk_pclose_guarded (s->fp, s->pid, s->status_fd);
     else
         rc = fclose (s->fp);
     s->fp = NULL;
     s->pid = -1;
-    return rc == 0 ? 0 : -1;
+    return rc;
 }
 
 static int
@@ -3030,8 +3066,8 @@ bawk_close_stream_key (bawk_ctx *c, const char *key)
             continue;
         }
         found = 1;
-        if (bawk_close_one_stream (&c->streams[i]) < 0)
-            rc = -1;
+        int status = bawk_close_one_stream (&c->streams[i]);
+        if (status) rc = status;
         free (c->streams[i].key);
         if (i + 1 < c->n_streams)
             memmove (&c->streams[i], &c->streams[i + 1],
