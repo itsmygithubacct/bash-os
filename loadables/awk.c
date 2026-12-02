@@ -74,6 +74,7 @@
 
 #include <stdio.h>
 #include <stdio_ext.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -2166,6 +2167,24 @@ bawk_memcmp2 (const char *a, size_t al, const char *b, size_t bl)
 }
 
 
+/* Most conversions fit in the caller's scratch space. Preserve the whole
+   conversion when its width or precision needs the growing sprintf buffer. */
+static int
+bawk_format_chunk (char *scratch, size_t size, char **large, const char *spec, ...)
+{
+    va_list args, copy;
+    va_start (args, spec);
+    va_copy (copy, args);
+    int n = vsnprintf (scratch, size, spec, args);
+    va_end (args);
+    if (n >= 0 && (size_t) n >= size) {
+        *large = xmalloc ((size_t) n + 1);
+        vsnprintf (*large, (size_t) n + 1, spec, copy);
+    }
+    va_end (copy);
+    return n;
+}
+
 /* Shared awk-style printf formatter. Walks `fmt`, consuming one entry from
    `args[]` per conversion. Returns malloc'd output (caller frees) or NULL
    on internal error / disallowed conversion. Rejects %n/%N (write-pointer
@@ -2174,9 +2193,9 @@ bawk_memcmp2 (const char *a, size_t al, const char *b, size_t bl)
    FMT is FMTLEN bytes and the result is *OUTLEN bytes: either may hold NUL
    bytes (gawk), and %s copies its argument's NUL bytes. */
 static char *
-bawk_format (const char *fmt, size_t fmtlen, bawk_val *args, int nargs, size_t *outlen)
+bawk_format (const char *fmt, size_t fmtlen, bawk_val *args, int nargs, size_t *outlen, size_t initial_size)
 {
-    size_t cap = 4096; size_t op = 0;
+    size_t cap = initial_size > 4096 ? initial_size : 4096; size_t op = 0;
     char *out = xmalloc (cap);
     if (!out) return NULL;
     int ai = 0;
@@ -2276,9 +2295,9 @@ bawk_format (const char *fmt, size_t fmtlen, bawk_val *args, int nargs, size_t *
             else { memset (big, ' ', pad); memcpy (big + pad, sv, take); }
             cn = (int) (take + pad);
         } else if (strchr ("di", conv)) {
-            snprintf (chunk, sizeof chunk, spec, (long long) bawk_val_to_num (a));
+            cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (long long) bawk_val_to_num (a));
         } else if (strchr ("oxXu", conv)) {
-            snprintf (chunk, sizeof chunk, spec, (unsigned long long) bawk_val_to_num (a));
+            cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (unsigned long long) bawk_val_to_num (a));
         } else if (conv == 'c') {
             /* POSIX: a numeric argument is a character code; a string
                argument contributes its first character. awk stores
@@ -2304,29 +2323,29 @@ bawk_format (const char *fmt, size_t fmtlen, bawk_val *args, int nargs, size_t *
             if (mbl > 1) {
                 const char *q = spec + 1; int left = 0; long width = 0;
                 for (; *q && strchr ("-+ #0", *q); q++) if (*q == '-') left = 1;
-                for (; isdigit ((unsigned char) *q); q++) if (width < 512) width = width * 10 + (*q - '0');
-                /* gawk pads a string's character by characters and a numeric
-                   code point by bytes: "%3c" gives "  é" for "é" but " é" for 233. */
+                for (; isdigit ((unsigned char) *q); q++) {
+                    if (width > (INT_MAX - 10) / 10) { free (out); return NULL; }
+                    width = width * 10 + (*q - '0');
+                }
                 size_t used = a->s != NULL ? 1 : mbl;
                 size_t pad = (size_t) width > used ? (size_t) width - used : 0;
-                if (left) { memcpy (chunk, mbc, mbl); memset (chunk + mbl, ' ', pad); }
-                else { memset (chunk, ' ', pad); memcpy (chunk + pad, mbc, mbl); }
+                char *dst = chunk;
+                if (mbl + pad > sizeof chunk) dst = big = xmalloc (mbl + pad);
+                if (left) { memcpy (dst, mbc, mbl); memset (dst + mbl, ' ', pad); }
+                else { memset (dst, ' ', pad); memcpy (dst + pad, mbc, mbl); }
                 cn = (int) (mbl + pad);
             } else if (a->s != NULL)
-                cn = snprintf (chunk, sizeof chunk, spec, (int) (unsigned char) a->s[0]);
+                cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (int) (unsigned char) a->s[0]);
             else
-                cn = snprintf (chunk, sizeof chunk, spec, (int) bawk_val_to_num (a));
+                cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (int) bawk_val_to_num (a));
         } else {
-            snprintf (chunk, sizeof chunk, spec, bawk_val_to_num (a));
+            cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, bawk_val_to_num (a));
         }
         /* %c of NUL (or of an empty string) writes a NUL byte, as in gawk:
            take the snprintf count, not strlen. */
-        if (conv == 'c') {
-            if (cn < 0) cn = 0;
-            if (cn >= (int) sizeof chunk) cn = (int) sizeof chunk - 1;
-        }
+        if (cn < 0) { free (big); free (out); return NULL; }
         const char *src = big ? big : chunk;
-        size_t cl = big || conv == 'c' ? (size_t) cn : strlen (chunk);
+        size_t cl = (size_t) cn;
         if (op + cl + 1 > cap) {
             size_t nc = cap;
             while (op + cl + 1 > nc) nc *= 2;
@@ -2399,6 +2418,8 @@ typedef struct {
     struct bawk_func *funcs;
     /* Output: usually stdout. */
     FILE     *out;
+    int       interactive;
+    size_t    sprintf_size;
     int       out_tty;            /* stdout is a terminal: flush before tty reads */
     /* Main input, shared by the rules' record loop and plain `getline
        [VAR]`: the file operands in turn, applying VAR=VALUE operands as
@@ -2668,6 +2689,7 @@ bawk_read_record (bawk_ctx *c, FILE *fp, char **line, size_t *cap)
         }
     /* RS of one byte, NUL included (RS = "\0" reads find -print0 output),
        ends records at that byte; RS = "" is paragraph mode. */
+    if (c->interactive && fp == stdin) { rs = "\n"; rslen = 1; }
     c->rs_para = (rslen == 0);
     if (rslen == 1) {
         ssize_t rd = getdelim (line, cap, (unsigned char) rs[0], fp);
@@ -3671,6 +3693,7 @@ bawk_eval_print (bawk_ctx *c, bawk_node *n)
         free (vals);
     }
     fwrite (ors, 1, orslen, out);
+    if (c->interactive && out == stdout) fflush (out);
     return r;
 }
 
@@ -3695,8 +3718,9 @@ bawk_eval_printf (bawk_ctx *c, bawk_node *n)
     int ai = 0;
     for (bawk_node *p = n->A->next; p; p = p->next) aargs[ai++] = bawk_eval (c, p->A);
     size_t rl = 0;
-    char *res = c->fatal_flag ? NULL : bawk_format (fmt, fl, aargs, nargs, &rl);
+    char *res = c->fatal_flag ? NULL : bawk_format (fmt, fl, aargs, nargs, &rl, 0);
     if (res) fwrite (res, 1, rl, out);
+    if (c->interactive && out == stdout) fflush (out);
     free (res);
     for (int j = 0; j < nargs; j++) bawk_val_free (&aargs[j]);
     free (aargs);
@@ -4012,7 +4036,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     if (n_args == 0) { bawk_val_set_str (&r, ""); break; }
                     char b[64]; size_t fl; const char *fmt = bawk_val_to_strl (&args[0], b, sizeof b, &fl);
                     size_t rl = 0;
-                    char *res = bawk_format (fmt, fl, args + 1, n_args - 1, &rl);
+                    char *res = bawk_format (fmt, fl, args + 1, n_args - 1, &rl, c->sprintf_size);
                     bawk_val_set_mem (&r, res ? res : "", res ? rl : 0);
                     free (res);
                     break;
@@ -4819,13 +4843,13 @@ bawk_main (WORD_LIST *list)
     typedef struct { char *name; char *val; } prev_var;
     prev_var *pre_vars = NULL; int n_pre = 0, cap_pre = 0;
 
-    int script_seen = 0;
+    int script_seen = 0, exec_operands = 0;
     WORD_LIST *p = list;
     bawk_nsegs = 0;
     bawk_src = NULL;
     while (p) {
         const char *w = p->word->word;
-        if (w[0] == '-' && w[1] != '\0' && strcmp (w, "--") != 0) {
+        if (!exec_operands && w[0] == '-' && w[1] != '\0' && strcmp (w, "--") != 0) {
 	            if (!strcmp (w, "--help")) {
 	                puts ("awk: POSIX-subset awk");
 	                puts ("Usage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]");
@@ -4851,6 +4875,27 @@ bawk_main (WORD_LIST *list)
 	            }
 	            for (const char *cc = w + 1; *cc; cc++) {
 	                switch (*cc) {
+                    case 'W': {
+                        if (strcmp (bos_shim_prog_name ("awk"), "mawk")) {
+                            bawk_bad_option (w, 'W'); goto err_usage;
+                        }
+                        const char *opt = cc + 1;
+                        if (!*opt) {
+                            if (!p->next) { bawk_missing_arg ('W'); goto err_usage; }
+                            p = p->next;
+                            opt = p->word->word;
+                        }
+                        if (!strcmp (opt, "exec")) { exec_operands = 1; goto program_file; }
+                        if (!strcmp (opt, "interactive")) ctx.interactive = 1;
+                        else if (!strncmp (opt, "sprintf=", 8)) {
+                            char *end;
+                            long size = strtol (opt + 8, &end, 10);
+                            if (end == opt + 8 || *end) { builtin_error ("invalid sprintf size"); goto err_usage; }
+                            /* The formatter grows on demand. Bound eager allocation. */
+                            if (size > 0) ctx.sprintf_size = size > 65536 ? 65536 : (size_t) size;
+                        } else { bawk_bad_option (w, 'W'); goto err_usage; }
+                        goto next_word;
+                    }
                     case 'F': {
                         const char *val;
                         if (cc[1]) { val = cc + 1; cc += strlen (cc) - 1; }
@@ -4897,6 +4942,7 @@ bawk_main (WORD_LIST *list)
                         goto next_word;
                     }
                     case 'f': {
+                    program_file:
                         if (!p->next) { bawk_missing_arg ('f'); goto err_usage; }
                         p = p->next;
                         FILE *f = fopen (p->word->word, "r");
