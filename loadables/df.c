@@ -321,7 +321,7 @@ bdf_parse_output (const char *spec, bdf_opts *o)
 {
     char *copy, *tok, *save;
 
-    o->output_count = 0;
+
     if (spec == NULL) {
         int defaults[] = { BDF_OUT_SOURCE, BDF_OUT_SIZE, BDF_OUT_USED,
                            BDF_OUT_AVAIL, BDF_OUT_PCENT, BDF_OUT_TARGET };
@@ -340,6 +340,13 @@ bdf_parse_output (const char *spec, bdf_opts *o)
         return -1;
     for (tok = strtok_r (copy, ",", &save); tok; tok = strtok_r (NULL, ",", &save)) {
         int id = bdf_field_id (tok);
+        for (int i = 0; i < o->output_count; i++) {
+            if (o->output_fields[i] == id) {
+                bdf_diag ("option --output: field '%s' used more than once", tok);
+                free (copy);
+                return -2;
+            }
+        }
         if (id < 0 || bdf_output_add (o, id) < 0) {
             free (copy);
             return -1;
@@ -934,12 +941,16 @@ df_builtin (WORD_LIST *list)
             o.totalflag = 1;
             continue;
         }
+        if (strcmp (w, "--no-sync") == 0) continue;
         if (strcmp (w, "--portability") == 0)
             w = "-P";
         if (strcmp (w, "--output") == 0 || strncmp (w, "--output=", 9) == 0) {
             if (o.Pflag) goto output_conflict;
-            if (bdf_parse_output (w[8] ? w + 9 : NULL, &o) < 0) {
-                builtin_error ("--output: invalid field list");
+            int result = bdf_parse_output (w[8] ? w + 9 : NULL, &o);
+            if (result < 0) {
+                if (result == -2) bos_shim_try_help ("df");
+                else builtin_error ("--output: invalid field list");
+                free (positional.v);
                 return EXECUTION_FAILURE;
             }
             continue;
