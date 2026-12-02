@@ -659,6 +659,7 @@ typedef struct bawk_node {
     regex_t  re;
     int      re_ok;
     int      parenthesized;
+    int      range_active;
     size_t   src_off;     /* N_BINOP / N_ASSIGN: offset of the operator */
 } bawk_node;
 
@@ -1777,6 +1778,11 @@ bawk_parse_program (bawk_parser *P)
         else if (bawk_peek(P)->kind == T_KW_END) { bawk_advance(P); r->nval = 2; }
         else if (bawk_peek(P)->kind != T_LBRACE) {
             r->A = bawk_parse_expr (P); if (!r->A) return NULL;
+            if (bawk_accept (P, T_COMMA)) {
+                bawk_skip_nl (P);
+                r->C = bawk_parse_expr (P);
+                if (!r->C) return NULL;
+            }
             r->nval = 0;
         }
         bawk_skip_nl (P);
@@ -4689,10 +4695,15 @@ bawk_run_line (bawk_ctx *c, bawk_node *prog, const char *line, size_t len)
         c->cur_off = r->src_off;
         c->cur_off_set = 1;
         int matched = 1;
-        if (r->A) {
+        if (r->A && !r->range_active) {
             bawk_val v = bawk_eval (c, r->A);
             matched = bawk_val_true (&v);
             bawk_val_free (&v);
+        }
+        if (matched && r->C) {
+            bawk_val end = bawk_eval (c, r->C);
+            r->range_active = !bawk_val_true (&end);
+            bawk_val_free (&end);
         }
         if (matched && r->B) {
             bawk_val v = bawk_eval (c, r->B);
