@@ -92,13 +92,19 @@ typedef struct { char *text; size_t len; int nl; } bp_fline;
 
 static void bp_say (const bp_opts *o, const char *fmt, ...) __attribute__ ((format (printf, 2, 3)));
 
+static FILE *
+bp_messages (const bp_opts *o)
+{
+    return o->output && !strcmp (o->output, "-") ? stderr : stdout;
+}
+
 static void
 bp_say (const bp_opts *o, const char *fmt, ...)
 {
     if (o->silent) return;
     va_list ap;
     va_start (ap, fmt);
-    vprintf (fmt, ap);
+    vfprintf (bp_messages (o), fmt, ap);
     va_end (ap);
 }
 
@@ -971,6 +977,16 @@ bp_mkdirs (const char *path)
 }
 
 static int
+bp_write_lines (FILE *fp, const bp_outbuf *o)
+{
+    for (size_t i = 0; i < o->n; i++) {
+        fwrite (o->lines[i].text, 1, o->lines[i].len, fp);
+        if (o->lines[i].nl || i + 1 < o->n) fputc ('\n', fp);
+    }
+    return ferror (fp) ? -1 : 0;
+}
+
+static int
 bp_write_file (const char *name, const bp_outbuf *o, mode_t mode)
 {
     if (bp_mkdirs (name) < 0) return -1;
@@ -984,11 +1000,7 @@ bp_write_file (const char *name, const bp_outbuf *o, mode_t mode)
     if (fd < 0) { free (tmp); return -1; }
     FILE *fp = fdopen (fd, "w");
     if (!fp) { close (fd); unlink (tmp); free (tmp); return -1; }
-    for (size_t i = 0; i < o->n; i++) {
-        fwrite (o->lines[i].text, 1, o->lines[i].len, fp);
-        if (o->lines[i].nl || i + 1 < o->n) fputc ('\n', fp);
-    }
-    int bad = ferror (fp);
+    int bad = bp_write_lines (fp, o) < 0;
     if (fchmod (fileno (fp), mode) < 0) bad = 1;
     if (fclose (fp) == EOF) bad = 1;
     if (bad || rename (tmp, name) < 0) { int e = errno; unlink (tmp); free (tmp); errno = e; return -1; }
@@ -1041,15 +1053,15 @@ bp_backup (const bp_opts *o, const char *name)
 static void
 bp_show_lead (const bp_opts *o, const bp_file *f)
 {
-    printf ("--------------------------\n");
+    fprintf (bp_messages (o), "--------------------------\n");
     const char *p = o->text + f->lead_start, *end = o->text + f->lead_end;
     while (p < end) {
         const char *nl = memchr (p, '\n', (size_t) (end - p));
         size_t l = nl ? (size_t) (nl - p) : (size_t) (end - p);
-        printf ("|%.*s\n", (int) l, p);
+        fprintf (bp_messages (o), "|%.*s\n", (int) l, p);
         p += l + (nl ? 1 : 0);
     }
-    printf ("--------------------------\n");
+    fprintf (bp_messages (o), "--------------------------\n");
 }
 
 static const char *
@@ -1145,7 +1157,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         } else {
             if (o->forward) bp_say (o, "Skipping patch.\n");
             else bp_say (o, "%s -R? [n] \nApply anyway? [n] \nSkipping patch.\n", o->reverse ? "Ignore" : "Assume");
-            printf ("%zu out of %zu %s ignored\n", f->nh, f->nh, bp_hunks_word (f->nh));
+            fprintf (bp_messages (o), "%zu out of %zu %s ignored\n", f->nh, f->nh, bp_hunks_word (f->nh));
             free (old); free (new);
             return 1;
         }
@@ -1153,12 +1165,12 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     }
     if (!name || !*name || (!creating && !bp_exists (name))) {
         long at = f->nh ? f->hunks[0].input_line : 0;
-        printf ("can't find file to patch at input line %ld\n", at);
-        printf ("Perhaps you %s -p or --strip option?\n", o->strip < 0 ? "should have used the" : "used the wrong");
-        printf ("The text leading up to this was:\n");
+        fprintf (bp_messages (o), "can't find file to patch at input line %ld\n", at);
+        fprintf (bp_messages (o), "Perhaps you %s -p or --strip option?\n", o->strip < 0 ? "should have used the" : "used the wrong");
+        fprintf (bp_messages (o), "The text leading up to this was:\n");
         bp_show_lead (o, f);
-        printf ("File to patch: \nSkip this patch? [y] \nSkipping patch.\n");
-        printf ("%zu out of %zu %s ignored\n", f->nh, f->nh, bp_hunks_word (f->nh));
+        fprintf (bp_messages (o), "File to patch: \nSkip this patch? [y] \nSkipping patch.\n");
+        fprintf (bp_messages (o), "%zu out of %zu %s ignored\n", f->nh, f->nh, bp_hunks_word (f->nh));
         free (old); free (new);
         return 1;
     }
@@ -1189,7 +1201,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         } else {
             if (o->forward) bp_say (o, "Skipping patch.\n");
             else bp_say (o, "%s -R? [n] \nApply anyway? [n] \nSkipping patch.\n", o->reverse ? "Ignore" : "Assume");
-            printf ("%zu out of %zu %s ignored\n", f->nh, f->nh, bp_hunks_word (f->nh));
+            fprintf (bp_messages (o), "%zu out of %zu %s ignored\n", f->nh, f->nh, bp_hunks_word (f->nh));
             rc = 1;
             goto out_noreject;
         }
@@ -1287,9 +1299,9 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     }
     if (failed) {
         rc = 1;
-        printf ("%zu out of %zu %s %s", failed, f->nh, bp_hunks_word (f->nh), skip ? "ignored" : "FAILED");
-        if (rej) printf (" -- saving rejects to file %s", rejname);
-        printf ("\n");
+        fprintf (bp_messages (o), "%zu out of %zu %s %s", failed, f->nh, bp_hunks_word (f->nh), skip ? "ignored" : "FAILED");
+        if (rej) fprintf (bp_messages (o), " -- saving rejects to file %s", rejname);
+        fprintf (bp_messages (o), "\n");
     }
     if (!skip && !o->dry_run) {
         if (bp_copy_to (&out, &t, (long) t.nin) < 0) { builtin_error ("out of memory"); rc = 2; goto out; }
@@ -1299,7 +1311,8 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         }
         if (remove) {
             if (existed && unlink (name) < 0) { builtin_error ("**** Can't remove %s : %s", name, strerror (errno)); rc = 2; }
-        } else if (bp_write_file (dest, &out, mode) < 0) {
+        } else if ((o->output && !strcmp (dest, "-") ? bp_write_lines (stdout, &out)
+                                                    : bp_write_file (dest, &out, mode)) < 0) {
             builtin_error ("**** Can't create file %s : %s", dest, strerror (errno));
             rc = 2;
         }
@@ -1558,7 +1571,7 @@ bp_ed_script (const bp_opts *o)
     if (partial) {
         /* GNU reads an unfinished last line more than once on the way. */
         int times = !found ? 1 : (!in_text && last_cmd) ? 3 : 2;
-        while (times--) printf ("patch unexpectedly ends in middle of line\n");
+        while (times--) fprintf (bp_messages (o), "patch unexpectedly ends in middle of line\n");
     }
     free (lines);
     int rc = 0, ofd = -1, backed_up = 0;
@@ -1572,7 +1585,7 @@ bp_ed_script (const bp_opts *o)
     }
     const char *name = o->origfile;
     if (!name) {
-        printf ("can't find file to patch at input line 1\n"
+        fprintf (bp_messages (o), "can't find file to patch at input line 1\n"
                 "File to patch: \nSkip this patch? [y] \nSkipping patch.\n");
         rc = 1;
         goto out;
@@ -1580,13 +1593,13 @@ bp_ed_script (const bp_opts *o)
     struct stat st;
     int exists = lstat (name, &st) == 0;
     if (exists && !S_ISREG (st.st_mode)) {
-        printf ("File %s is not a regular file -- refusing to patch\n", name);
+        fprintf (bp_messages (o), "File %s is not a regular file -- refusing to patch\n", name);
         rc = 1;
         goto out;
     }
     if (o->dry_run) goto out;
     if (!exists && !o->output) {
-        printf ("?\n");
+        fprintf (bp_messages (o), "?\n");
         fflush (stdout);
         builtin_error ("**** ed FAILED");
         rc = 2;
@@ -1596,7 +1609,7 @@ bp_ed_script (const bp_opts *o)
     if (o->output) {
         /* As GNU patch does, OUT gets each hunk applied to the original,
            one after another. */
-        ofd = open (dest, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        ofd = !strcmp (dest, "-") ? dup (STDOUT_FILENO) : open (dest, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         if (ofd < 0) {
             builtin_error ("**** Can't create file %s : %s", dest, strerror (errno));
             rc = 2;
@@ -1611,7 +1624,7 @@ bp_ed_script (const bp_opts *o)
         memcpy (script, buf + starts[k], len);
         memcpy (script + len, "w\nq\n", 4);
         const char *src = !exists ? NULL : (k && !o->output) ? dest : name;
-        if (bp_ed_copy (src, dest, &tmp) < 0) {
+        if (bp_ed_copy (src, o->output && !strcmp (dest, "-") ? "./-" : dest, &tmp) < 0) {
             builtin_error ("**** Can't create temporary file %s.oXXXXXX : %s", dest, strerror (errno));
             rc = 2;
             break;
