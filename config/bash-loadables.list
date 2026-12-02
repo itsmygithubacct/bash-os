@@ -170,7 +170,7 @@ uudecode|Decode traditional uuencode and base64-uuencode streams
 
 # Process and system tools
 who|who [-abdHlmpqrstTu] [--help|--version] [FILE]
-w|w [-h|-H|--no-header] [--file FILE] [USER]
+w|w [-h|-H|--no-header] [-s] [-f] [--file FILE] [USER]
 uptime|uptime
 lsof|lsof
 timeout|timeout [--help|--version] [--preserve-status] [--foreground] [-v|--verbose] [-s SIG] [-k DUR] DURATION CMD [ARG...]

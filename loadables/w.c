@@ -364,7 +364,7 @@ bw_print_header (size_t users)
 int
 w_builtin (WORD_LIST *list)
 {
-  int no_header = 0;
+  int no_header = 0, short_fmt = 0, show_from = 1;
   const char *path = BW_PATH;
   const char *selected_user = NULL;
 
@@ -375,9 +375,11 @@ w_builtin (WORD_LIST *list)
         { list = list->next; break; }
       if (!strcmp (w, "--help"))
         {
-          puts ("Usage: w [-h|-H|--no-header] [--file FILE] [USER]\n"
+          puts ("Usage: w [-h|-H|--no-header] [-s] [-f] [--file FILE] [USER]\n"
                 "List logged-in users with w(1)-shape output.\n\n"
                 "  -h, -H, --no-header  suppress both header lines\n"
+                "  -s, --short          leave out LOGIN@, JCPU and PCPU\n"
+                "  -f, --from           toggle the FROM column (shown by default)\n"
                 "  --file FILE         read an explicit utmp file\n"
                 "  USER                show only this user (never a filename)\n"
                 "  --help              show this help\n"
@@ -400,9 +402,19 @@ w_builtin (WORD_LIST *list)
           list = list->next;
           continue;
         }
-      if (!strcmp (w, "-h") || !strcmp (w, "-H") || !strcmp (w, "--no-header"))
+      if (!strcmp (w, "--no-header"))
+        { no_header = 1; list = list->next; continue; }
+      if (!strcmp (w, "--short"))
+        { short_fmt = 1; list = list->next; continue; }
+      if (!strcmp (w, "--from"))
+        { show_from = !show_from; list = list->next; continue; }
+      if (w[1] != '-' && strspn (w + 1, "hHsf") == strlen (w + 1))
         {
-          no_header = 1;
+          /* -s drops LOGIN@, JCPU and PCPU; -f toggles FROM. */
+          for (const char *c = w + 1; *c; c++)
+            if (*c == 's') short_fmt = 1;
+            else if (*c == 'f') show_from = !show_from;
+            else no_header = 1;
           list = list->next;
           continue;
         }
@@ -458,8 +470,12 @@ w_builtin (WORD_LIST *list)
       /* A process root without uptime or loadavg (a private BASHW_PROC_DIR
          tree, say) still lists sessions: only the summary line is omitted. */
       bw_print_header (users);
-      printf ("%-8s %-8s %-16s %-7s %-5s %-6s %-6s %s\n",
-              "USER", "TTY", "FROM", "LOGIN@", "IDLE", "JCPU", "PCPU", "WHAT");
+      printf ("%-8s %-8s ", "USER", "TTY");
+      if (show_from) printf ("%-16s ", "FROM");
+      if (!short_fmt) printf ("%-7s ", "LOGIN@");
+      printf ("%-5s ", "IDLE");
+      if (!short_fmt) printf ("%-6s %-6s ", "JCPU", "PCPU");
+      printf ("%s\n", "WHAT");
     }
 
   long clk_tck = sysconf (_SC_CLK_TCK);
@@ -511,11 +527,14 @@ w_builtin (WORD_LIST *list)
           strcpy (cmd, "-");
         }
 
-      printf ("%-8.8s %-8.8s %-16.16s %-7s %-5s %llus  %llus  %.60s\n",
-              user, line, host, login_at, idle,
-              (unsigned long long) jcpu_sec,
-              (unsigned long long) pcpu_sec,
-              cmd);
+      printf ("%-8.8s %-8.8s ", user, line);
+      if (show_from) printf ("%-16.16s ", host);
+      if (!short_fmt) printf ("%-7s ", login_at);
+      printf ("%-5s ", idle);
+      if (!short_fmt)
+        printf ("%llus  %llus  ", (unsigned long long) jcpu_sec,
+                (unsigned long long) pcpu_sec);
+      printf ("%.60s\n", cmd);
     }
 
   free (records);
