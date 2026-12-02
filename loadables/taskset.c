@@ -326,47 +326,40 @@ taskset_builtin (WORD_LIST *list)
       return EXECUTION_FAILURE;
     }
 
-  int cpu_list = 0;
-  if (strcmp (w, "-cp") == 0)
+  int cpu_list = 0, pid_mode = 0;
+  while (list)
     {
-      cpu_list = 1;
-      w = "-p";
-    }
-  else if (strcmp (w, "-c") == 0 || strcmp (w, "--cpu-list") == 0)
-    {
-      cpu_list = 1;
-      list = list->next;
-      if (!list)
-        { builtin_error ("missing argument after %s", w); return EXECUTION_FAILURE; }
       w = list->word->word;
+      if (!strcmp (w, "--")) { list = list->next; break; }
+      if (!strcmp (w, "--pid")) pid_mode = 1;
+      else if (!strcmp (w, "--cpu-list")) cpu_list = 1;
+      else if (w[0] == '-' && w[1] && !w[1 + strspn (w + 1, "cp")])
+        {
+          if (strchr (w, 'c')) cpu_list = 1;
+          if (strchr (w, 'p')) pid_mode = 1;
+        }
+      else break;
+      list = list->next;
     }
-  else if (strncmp (w, "--cpu-list=", 11) == 0)
+  if (!list)
+    { builtin_error ("missing affinity or PID"); return EXECUTION_FAILURE; }
+  w = list->word->word;
+  if (!strncmp (w, "--cpu-list=", 11))
     {
       cpu_list = 1;
       w += 11;
       if (!*w)
         { builtin_error ("--cpu-list needs LIST"); return EXECUTION_FAILURE; }
     }
-  else if (strncmp (w, "-c", 2) == 0 && w[2])
-    {
-      /* util-linux getopt string is "+apchV": -c takes no argument.
-         -c1 is an invalid short option '1', not the CPU list "1".
-         -cp is recognized above. */
-      fprintf (stderr, "taskset: invalid option -- '%c'\n", w[2]);
-      fprintf (stderr, "Try 'taskset --help' for more information.\n");
-      return EXECUTION_FAILURE;
-    }
-
-  if (strcmp (w, "-p") == 0)
+  if (pid_mode)
     {
       int argc = 0;
-      for (WORD_LIST *p = list->next; p; p = p->next) argc++;
+      for (WORD_LIST *p = list; p; p = p->next) argc++;
       if (argc != 1 && argc != 2)
         { builtin_error ("usage: taskset -p [MASK] PID"); return EXECUTION_FAILURE; }
 
       pid_t pid;
-      const char *pid_s = argc == 1 ? list->next->word->word
-                                    : list->next->next->word->word;
+      const char *pid_s = argc == 1 ? list->word->word : list->next->word->word;
       if (bts_parse_pid (pid_s, &pid) < 0)
         { builtin_error ("invalid pid: %s", pid_s); return EXECUTION_FAILURE; }
 
@@ -388,8 +381,8 @@ taskset_builtin (WORD_LIST *list)
       if (argc == 2)
         {
           cpu_set_t newset;
-          if ((cpu_list ? bts_parse_cpu_list : bts_parse_mask) (list->next->word->word, &newset) < 0)
-            { builtin_error ("invalid %s: %s", cpu_list ? "cpu list" : "mask", list->next->word->word); return EXECUTION_FAILURE; }
+          if ((cpu_list ? bts_parse_cpu_list : bts_parse_mask) (list->word->word, &newset) < 0)
+            { builtin_error ("invalid %s: %s", cpu_list ? "cpu list" : "mask", list->word->word); return EXECUTION_FAILURE; }
           if (bts_set_affinity (pid, &newset) != EXECUTION_SUCCESS)
             return EXECUTION_FAILURE;
           /* Linux intersects the request with online and permitted CPUs. */
