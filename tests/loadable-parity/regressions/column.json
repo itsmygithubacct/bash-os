@@ -424,6 +424,39 @@
       "script": "rc=0\ncolumn --table-columns || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "round66-columns-alias",
+      "kind": "parity",
+      "purpose": "x4-101: --columns sets the output width.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'a b c d e f g h\\n' | tr ' ' '\\n' | column --columns 20",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "round66-table-maxout",
+      "kind": "parity",
+      "purpose": "x4-102: -m widens table columns to the output width.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'a b\\nccc d\\n' | column -t -m -c 30",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "round66-multibyte-separator",
+      "kind": "parity",
+      "purpose": "x4-103: a multibyte -s separator splits cells.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'a\\u00b7b\\nccc\\u00b7d\\n' | LC_ALL=C.UTF-8 column -t -s $'\\u00b7'",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

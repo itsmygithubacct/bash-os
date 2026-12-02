@@ -213,44 +213,61 @@ bcol_row_push (bcol_row *r, const char *s, size_t len)
   return 0;
 }
 
-/* Split LINE into fields using SEPS. If sflag is 0 (no -s given) runs
- * of any byte in SEPS collapse into one separator and leading runs are
- * skipped. If sflag is 1 each separator byte makes one cut, so
- * consecutive separators yield empty fields. With LIMIT (-l) the
- * LIMIT-th field is the rest of the line, separators and all. */
-static int
-bcol_split (const char *line, size_t len, const char *seps, int sflag,
-            long limit, bcol_row *out)
+static size_t bcol_character (const char *s, size_t len, wchar_t *wc, int *valid);
+
+/* The input separators as characters of the locale (-s). */
+static wchar_t *bcol_wseps;
+
+/* Bytes of the separator character at S, or 0 when S starts some other
+   character; *STEP gets the length of that character. */
+static size_t
+bcol_sep_at (const char *s, size_t len, size_t *step)
 {
-  size_t i = 0;
+  wchar_t wc;
+  int valid;
+  size_t n = bcol_character (s, len, &wc, &valid);
+  *step = n;
+  return valid && wc && bcol_wseps && wcschr (bcol_wseps, wc) ? n : 0;
+}
+
+/* Split LINE into fields at the separator characters. If sflag is 0 (no
+ * -s given) runs of separators collapse into one and leading runs are
+ * skipped. If sflag is 1 each separator makes one cut, so consecutive
+ * separators yield empty fields. With LIMIT (-l) the LIMIT-th field is
+ * the rest of the line, separators and all. */
+static int
+bcol_split (const char *line, size_t len, int sflag, long limit, bcol_row *out)
+{
+  size_t i = 0, step;
   if (!sflag)
     {
-      while (i < len && strchr (seps, line[i]))
-        i++;
+      while (i < len && bcol_sep_at (line + i, len - i, &step))
+        i += step;
       while (i < len)
         {
           if (limit && out->n == limit - 1)
             return bcol_row_push (out, line + i, len - i);
           size_t j = i;
-          while (j < len && !strchr (seps, line[j]))
-            j++;
+          while (j < len && !bcol_sep_at (line + j, len - j, &step))
+            j += step;
           if (bcol_row_push (out, line + i, j - i) != 0)
             return -1;
-          while (j < len && strchr (seps, line[j]))
-            j++;
+          while (j < len && bcol_sep_at (line + j, len - j, &step))
+            j += step;
           i = j;
         }
       return 0;
     }
-  /* sflag: split on every separator byte. */
+  /* sflag: split on every separator. */
   size_t start = 0;
-  for (i = 0; i < len && !(limit && out->n == limit - 1); i++)
+  for (i = 0; i < len && !(limit && out->n == limit - 1); i += step)
     {
-      if (strchr (seps, line[i]))
+      size_t n = bcol_sep_at (line + i, len - i, &step);
+      if (n)
         {
           if (bcol_row_push (out, line + start, i - start) != 0)
             return -1;
-          start = i + 1;
+          start = i + n;
         }
     }
   if (bcol_row_push (out, line + start, len - start) != 0)
@@ -258,7 +275,50 @@ bcol_split (const char *line, size_t len, const char *seps, int sflag,
   return 0;
 }
 
-static size_t bcol_character (const char *s, size_t len, wchar_t *wc, int *valid);
+/* util-linux reads each line as characters of the locale. A line with a
+   byte that is not part of a valid character is rewritten first: such a
+   byte stays if it is printable, else it becomes the text \xNN. Returns
+   the new length, or -1 when out of memory. */
+static ssize_t
+bcol_encode_invalid (char **line, size_t *cap, size_t len)
+{
+  size_t i = 0, bad = 0;
+  while (i < len)
+    {
+      wchar_t wc;
+      int valid;
+      size_t n = bcol_character (*line + i, len - i, &wc, &valid);
+      if (!valid)
+        bad++;
+      i += n;
+    }
+  if (!bad)
+    return (ssize_t) len;
+  char *out = malloc (len + 3 * bad + 1);
+  if (!out)
+    return -1;
+  size_t o = 0;
+  for (i = 0; i < len;)
+    {
+      wchar_t wc;
+      int valid;
+      size_t n = bcol_character (*line + i, len - i, &wc, &valid);
+      unsigned char c = (unsigned char) (*line)[i];
+      if (valid)
+        memcpy (out + o, *line + i, n), o += n;
+      else if (isprint (c))
+        out[o++] = (char) c;
+      else
+        o += (size_t) sprintf (out + o, "\\x%02x", c);
+      i += n;
+    }
+  free (*line);
+  *line = out;
+  *cap = len + 3 * bad + 1;
+  return (ssize_t) o;
+}
+
+
 
 /* Display width of a cell: wcwidth under a multibyte locale, where an
    invalid byte occupies one column and nonprinting characters none; byte
@@ -618,6 +678,55 @@ bcol_fit (size_t *w, const size_t *minw, const size_t *natural, int n, size_t se
     }
 }
 
+/* -m: spread the space left over across the columns one at a time,
+   visiting them from the widest-varying (by mean width plus three
+   standard deviations, the libsmartcols order) to the narrowest. */
+static void
+bcol_maxout (size_t *w, const int *vis, int n, size_t seplen, size_t width,
+             const bcol_row *rows, int n_rows)
+{
+  if (n <= 0)
+    return;
+  size_t total = seplen * (size_t) (n - 1);
+  for (int i = 0; i < n; i++)
+    total += w[i];
+  if (total >= width)
+    return;
+  double score[n];
+  int order[n];
+  for (int i = 0; i < n; i++)
+    {
+      double sum = 0, sq = 0;
+      for (int r = 0; r < n_rows; r++)
+        sum += (double) bcol_width (bcol_field (&rows[r], vis[i]));
+      double avg = n_rows ? sum / n_rows : 0;
+      if (n_rows > 1)
+        {
+          for (int r = 0; r < n_rows; r++)
+            {
+              double d = (double) bcol_width (bcol_field (&rows[r], vis[i])) - avg;
+              sq += d * d;
+            }
+          /* Square root by Newton's method (no libm here). */
+          double v = sq / (n_rows - 1), x = v > 1 ? v : 1;
+          for (int it = 0; it < 64 && v > 0; it++)
+            x = (x + v / x) / 2;
+          sq = v > 0 ? x : 0;
+        }
+      score[i] = avg + 3.0 * sq;
+      order[i] = i;
+    }
+  /* Stable insertion sort, ascending. */
+  for (int i = 1; i < n; i++)
+    for (int j = i; j > 0 && score[order[j - 1]] > score[order[j]]; j--)
+      {
+        int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t;
+      }
+  while (total < width)
+    for (int j = n - 1; j >= 0 && total < width; j--)
+      w[order[j]]++, total++;
+}
+
 /* Print one table row: trunc cells (-T) are cut to the column width, wrap
    cells (-W) continue on following lines, and any other cell wider than
    its column ends the line, the rest of the row continuing below at its
@@ -625,7 +734,7 @@ bcol_fit (size_t *w, const size_t *minw, const size_t *natural, int n, size_t se
 static void
 bcol_print_row (const bcol_row *row, const int *vis, int n_vis, const size_t *w,
                 const char *right, const char *trunc, const char *wrap,
-                const char *outsep)
+                const char *outsep, int fill_last)
 {
   size_t seplen = strlen (outsep);
   size_t off[n_vis ? n_vis : 1];
@@ -668,7 +777,12 @@ bcol_print_row (const bcol_row *row, const int *vis, int n_vis, const size_t *w,
           fwrite (seg, 1, seglen, stdout);
           pos += w[i] + seplen;
           if (last)
-            break;
+            {
+              /* -m pads the last column too. */
+              if (fill_last && !right[k])
+                for (size_t p = 0; p < pad; p++) putchar (' ');
+              break;
+            }
           if (segw > w[i])
             {
               putchar ('\n');
@@ -780,6 +894,7 @@ column_builtin (WORD_LIST *list)
   int noheadings = 0;               /* -d */
   int header_repeat = 0;            /* -e */
   int keep_empty = 0;               /* -L */
+  int maxout = 0;                   /* -m */
 
   for (WORD_LIST *p = list; p; p = p->next)
     {
@@ -805,6 +920,8 @@ column_builtin (WORD_LIST *list)
         { noheadings = 1; continue; }
       if (strcmp (w, "--table-header-repeat") == 0)
         { header_repeat = 1; continue; }
+      if (strcmp (w, "--table-maxout") == 0)
+        { maxout = 1; continue; }
       if (strcmp (w, "--keep-empty-lines") == 0
           || strcmp (w, "--table-empty-lines") == 0)
         { keep_empty = 1; continue; }
@@ -875,7 +992,8 @@ column_builtin (WORD_LIST *list)
             continue;
           }
       }
-      if (strcmp (w, "--output-width") == 0)
+      /* --columns is the old name of --output-width. */
+      if (strcmp (w, "--output-width") == 0 || strcmp (w, "--columns") == 0)
         {
           char *endp = NULL;
           if (!p->next)
@@ -898,18 +1016,19 @@ column_builtin (WORD_LIST *list)
           p = p->next;
           continue;
         }
-      if (strncmp (w, "--output-width=", 15) == 0)
+      if (strncmp (w, "--output-width=", 15) == 0 || strncmp (w, "--columns=", 10) == 0)
         {
           char *endp = NULL;
+          const char *val = strchr (w, '=') + 1;
           errno = 0;
           width_given = 1;
-          if (strcmp (w + 15, "unlimited") == 0)
+          if (strcmp (val, "unlimited") == 0)
             output_width = 0, endp = (char *) "";
           else
-            output_width = strtol (w + 15, &endp, 10);
-          if (errno || endp == w + 15 || !endp || *endp || output_width < 0)
+            output_width = strtol (val, &endp, 10);
+          if (errno || endp == val || !endp || *endp || output_width < 0)
             {
-              builtin_error ("bad output width: %s", w + 15);
+              builtin_error ("bad output width: %s", val);
               bos_shim_try_help ("column");
               return EXECUTION_FAILURE;
             }
@@ -991,6 +1110,8 @@ column_builtin (WORD_LIST *list)
                 { header_repeat = 1; continue; }
               if (*q == 'L')
                 { keep_empty = 1; continue; }
+              if (*q == 'm')
+                { maxout = 1; continue; }
               if (*q == 'c')
                 {
                   char *endp = NULL;
@@ -1105,6 +1226,25 @@ column_builtin (WORD_LIST *list)
         files[n_files++] = w;
     }
 
+  /* The separators are characters of the locale. */
+  {
+    free (bcol_wseps);
+    bcol_wseps = NULL;
+    mbstate_t st = {0};
+    const char *src = seps;
+    size_t n = mbsrtowcs (NULL, &src, 0, &st);
+    if (n == (size_t) -1)
+      {
+        builtin_error ("failed to parse input separator: %s", strerror (EILSEQ));
+        return EXECUTION_FAILURE;
+      }
+    bcol_wseps = calloc (n + 1, sizeof *bcol_wseps);
+    if (!bcol_wseps)
+      { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+    src = seps;
+    memset (&st, 0, sizeof st);
+    mbsrtowcs (bcol_wseps, &src, n + 1, &st);
+  }
   /* util-linux: the --table-* options need table or JSON output, and JSON
      needs the column names. */
   /* -r (--tree) implies table output and needs -i and -p. */
@@ -1157,6 +1297,9 @@ column_builtin (WORD_LIST *list)
           ssize_t got;
           while ((got = bcol_getline (fp, &line, &cap)) > 0)
             {
+              got = bcol_encode_invalid (&line, &cap, (size_t) got);
+              if (got < 0)
+                { rc = EXECUTION_FAILURE; break; }
               if (line[got - 1] == '\n')
                 got--;
               if (bcol_blank (line, (size_t) got))
@@ -1283,6 +1426,9 @@ columnar_cleanup:
           if (!header)
             {
               lineno++;
+              got = bcol_encode_invalid (&line, &cap, (size_t) got);
+              if (got < 0)
+                { rc = EXECUTION_FAILURE; free (line); goto cleanup; }
               if (line[got - 1] == '\n')
                 got--;
               /* -L keeps a whitespace-only line as a row without cells. */
@@ -1309,7 +1455,7 @@ columnar_cleanup:
                   { n_rows++; rc = EXECUTION_FAILURE; free (line); goto cleanup; }
             }
           else if (!blank
-                   && bcol_split (line, (size_t) got, seps, sflag, limit, &rows[n_rows]) != 0)
+                   && bcol_split (line, (size_t) got, sflag, limit, &rows[n_rows]) != 0)
             { n_rows++; rc = EXECUTION_FAILURE; free (line); goto cleanup; }
           /* util-linux numbers the line one past the input line. */
           if (jflag && rows[n_rows].n > names.n)
@@ -1603,14 +1749,18 @@ columnar_cleanup:
     }
   if (output_width > 0)
     bcol_fit (w, minw, natural, n_vis, strlen (outsep), (size_t) output_width, red, noext_vis);
+  /* -m widens the table to the output width. */
+  if (maxout && output_width > 0)
+    bcol_maxout (w, vis, n_vis, strlen (outsep), (size_t) output_width,
+                 rows + hdr, n_rows - hdr);
 
   long page = header_repeat && hdr ? bcol_term_size (1) : 0;
   for (int r = 0; r < n_rows; r++)
     {
       int d = r - hdr;
       if (page && d > 0 && d % page == 0)
-        bcol_print_row (&rows[0], vis, n_vis, w, right, trunc, wrap, outsep);
-      bcol_print_row (&rows[r], vis, n_vis, w, right, trunc, wrap, outsep);
+        bcol_print_row (&rows[0], vis, n_vis, w, right, trunc, wrap, outsep, maxout);
+      bcol_print_row (&rows[r], vis, n_vis, w, right, trunc, wrap, outsep, maxout);
     }
 
 cleanup:
@@ -1985,9 +2135,11 @@ char *column_doc[] = {
   "  -t          table mode",
   "  -x          fill rows before columns in non-table mode",
   "  -c WIDTH    output width (default: the terminal's, else COLUMNS, else",
-  "              80); 0 or 'unlimited' never shrinks a table",
+  "              80); 0 or 'unlimited' never shrinks a table; --columns is",
+  "              an older name for --output-width",
+  "  -m, --table-maxout            widen the table to the output width",
   "  -S NUM      use NUM spaces between non-table columns, no tabs",
-  "  -s SEPSTR   each byte in SEPSTR splits input fields (preserves",
+  "  -s SEPSTR   each character in SEPSTR splits input fields (preserves",
   "              empty fields between consecutive separators)",
   "  -o OUTSTR   column join string (default '  ')",
   "              getopt-style -ts:, -s:, and -o:: forms are accepted",
@@ -2031,7 +2183,7 @@ struct builtin column_struct = {
   column_builtin,
   BUILTIN_ENABLED,
   column_doc,
-  "column [-xL] [-c WIDTH] [-t [-s SEPSTR] [-o OUTSTR] [-N NAMES] [-dLe] [-l NUM] [-R|-H|-O|-T|-W|-E COLS] [-r COL -i COL -p COL]] [-J -N NAMES [-n NAME]] [FILE...]",
+  "column [-xL] [-c WIDTH] [-t [-m] [-s SEPSTR] [-o OUTSTR] [-N NAMES] [-dLe] [-l NUM] [-R|-H|-O|-T|-W|-E COLS] [-r COL -i COL -p COL]] [-J -N NAMES [-n NAME]] [FILE...]",
   0
 };
 

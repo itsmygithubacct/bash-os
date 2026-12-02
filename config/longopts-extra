@@ -17,7 +17,7 @@ cksum: algorithm base64 check debug help ignore-missing length quiet raw status 
 cmp: bytes help ignore-initial print-bytes quiet silent=quiet verbose version
 col: fine help lines no-backspaces pass spaces tabs version
 colrm: help version
-column: fillrows help json keep-empty-lines output-separator output-width separator table table-column table-columns table-columns-limit table-header-repeat table-hide table-maxout table-name table-noextreme table-noheadings table-order table-right table-truncate table-wrap tree tree-id tree-parent use-spaces version
+column: columns fillrows help json keep-empty-lines output-separator output-width separator table table-column table-columns table-columns-limit table-header-repeat table-hide table-maxout table-name table-noextreme table-noheadings table-order table-right table-truncate table-wrap tree tree-id tree-parent use-spaces version
 comm: check-order help nocheck-order output-delimiter total version zero-terminated
 cp: archive attributes-only backup context copy-contents debug dereference force help interactive keep-directory-symlink link no-clobber no-dereference no-preserve no-target-directory one-file-system parents preserve recursive reflink remove-destination sparse strip-trailing-slashes suffix symbolic-link target-directory update verbose version
 csplit: digits elide-empty-files help keep-files prefix quiet silent=quiet suffix-format suppress-matched version
