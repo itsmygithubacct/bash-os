@@ -503,12 +503,32 @@ bashenv_exec_shell_fallback (const char *program, char **argv, int argc, char **
     free (sh_argv);
 }
 
+static void
+bashenv_list_signals (void)
+{
+    sigset_t mask;
+    sigprocmask (SIG_BLOCK, NULL, &mask);
+    for (int sig = 1; sig < NSIG; sig++) {
+        struct sigaction action;
+        if (sigaction (sig, NULL, &action) < 0) continue;
+        int blocked = sigismember (&mask, sig) == 1;
+        int ignored = action.sa_handler == SIG_IGN;
+        if (!blocked && !ignored) continue;
+        const char *name = signal_name (sig);
+        if (strncmp (name, "SIG", 3) == 0) name += 3;
+        fprintf (stderr, "%-10s (%2d): %s%s%s\n", name, sig,
+                 blocked ? "BLOCK" : "", blocked && ignored ? "," : "",
+                 ignored ? "IGNORE" : "");
+    }
+}
+
 int
 env_builtin (WORD_LIST *list)
 {
     int clean = 0;
     int null_delim = 0;
     int debug = 0;
+    int list_signals = 0;
     /* Up to 32 -u removals + 64 NAME=VALUE entries — generous defaults
        sized for typical POSIX scripting. */
     const char *unsetv[32];
@@ -548,6 +568,11 @@ env_builtin (WORD_LIST *list)
         }
         if (!options_done && !operands_started && (!strcmp (w, "-v") || !strcmp (w, "--debug"))) {
             debug = 1;
+            list = list->next;
+            continue;
+        }
+        if (!options_done && !operands_started && !strcmp (w, "--list-signal-handling")) {
+            list_signals = 1;
             list = list->next;
             continue;
         }
@@ -743,6 +768,11 @@ env_builtin (WORD_LIST *list)
             }
             if (!options_done && !operands_started && (!strcmp (w, "-v") || !strcmp (w, "--debug"))) {
                 debug = 1;
+                split_cmd_start++;
+                continue;
+            }
+            if (!options_done && !operands_started && !strcmp (w, "--list-signal-handling")) {
+                list_signals = 1;
                 split_cmd_start++;
                 continue;
             }
@@ -1015,6 +1045,7 @@ env_builtin (WORD_LIST *list)
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
         bashenv_reset_inherited_job_signals ();
         bashenv_apply_child_signal_actions (sig_actions, n_sig_actions);
+        if (list_signals) bashenv_list_signals ();
         if (newdir) {
             if (debug)
                 fprintf (stderr, "chdir:    %s\n", newdir);
