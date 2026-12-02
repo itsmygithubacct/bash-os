@@ -82,6 +82,7 @@ typedef struct ed_line {
     struct ed_line *prev, *next;
     char *text;                 /* NUL-terminated; may also hold NUL bytes */
     size_t len;
+    unsigned char incomplete_binary;
     unsigned char live;         /* linked into the buffer */
     unsigned char active;       /* selected by the running g, v, G or V */
     unsigned char doomed;       /* collected for freeing */
@@ -791,7 +792,8 @@ ed_read_file (ed_state *e, const char *name, long n, int *missing)
     long bytes = (long) data.len, count = 0, cap = 0;
     ed_line **v = NULL;
     size_t at = 0;
-    if (data.len && data.s[data.len - 1] != '\n') {
+    int binary = data.len && memchr (data.s, 0, data.len) != NULL;
+    if (!binary && data.len && data.s[data.len - 1] != '\n') {
         if (!e->silent) puts ("Newline appended");
         bytes++;
     }
@@ -805,6 +807,7 @@ ed_read_file (ed_state *e, const char *name, long n, int *missing)
             v = xrealloc (v, cap * sizeof *v);
         }
         v[count++] = ed_newline (data.s + at, keep);
+        v[count - 1]->incomplete_binary = binary && !nl;
         at += len + 1;
     }
     free (data.s);
@@ -845,8 +848,11 @@ ed_write_file (ed_state *e, const char *name, int append, long a, long b)
         ed_line *l = a > 0 ? ed_node (e, a) : NULL;
         for (long n = a; n > 0 && n <= b; n++, l = l->next) {
             fwrite (l->text, 1, l->len, fp);
-            putc ('\n', fp);
-            bytes += (long) l->len + 1;
+            bytes += (long) l->len;
+            if (!l->incomplete_binary || l->next != &e->head) {
+                putc ('\n', fp);
+                bytes++;
+            }
         }
         if (ferror (fp)) bad = 1;
         if (fclose (fp) == EOF) bad = 1;
