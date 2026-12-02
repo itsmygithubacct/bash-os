@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: MIT */
 /* prlimit.c — prlimit(8) subset over prlimit(2).
  *
- *   prlimit [-r RES]                 (no --pid: the calling process)
+ *   prlimit [--resource RES]                 (no --pid: the calling process)
  *   prlimit --pid PID
- *   prlimit --pid PID -r RES
- *   prlimit --pid PID -r RES SOFT[:HARD]
+ *   prlimit --pid PID --resource RES
+ *   prlimit --pid PID --resource RES SOFT[:HARD]
  *   prlimit --pid PID --nofile[=SOFT[:HARD]]
- *   prlimit --json --pid PID [-r RES]
- *   prlimit --raw --noheadings --pid PID [-r RES]
+ *   prlimit --json --pid PID [--resource RES]
+ *   prlimit --raw --noheadings --pid PID [--resource RES]
  *   prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]
  *   prlimit --help | --version
  *
@@ -119,7 +119,7 @@ static const bpl_alias bpl_aliases[] = {
   { "nofile",     'n', "NOFILE" },
   { "nproc",      'u', "NPROC" },
   { "rss",        'm', "RSS" },
-  { "rtprio",      0, "RTPRIO" }, /* -r is the historic -r RES selector. */
+  { "rtprio",     'r', "RTPRIO" },
   { "rttime",     'y', "RTTIME" },
   { "sigpending", 'i', "SIGPENDING" },
   { "stack",      's', "STACK" },
@@ -538,7 +538,7 @@ bpl_set_one (pid_t pid, const bpl_res *res, const char *spec)
   int found;
   if (bpl_parse_limit_pair (spec, &newlim, &found) < 0)
     {
-      builtin_error ("invalid limit: %s", spec);
+      builtin_error ("failed to parse %s limit", res->name);
       return EXECUTION_FAILURE;
     }
   if (bpl_fill_unspecified (pid, res, &newlim, found) < 0)
@@ -586,7 +586,7 @@ bpl_spawn (const bpl_res *res, const char *spec, WORD_LIST *cmd)
 
   if (bpl_parse_limit_pair (spec, &newlim, &found) < 0)
     {
-      builtin_error ("invalid limit: %s", spec);
+      builtin_error ("failed to parse %s limit", res->name);
       return EXECUTION_FAILURE;
     }
   /* An omitted side is taken from the calling process's current limit,
@@ -655,20 +655,20 @@ static int
 bpl_help (void)
 {
   puts ("prlimit — prlimit(8) subset over prlimit(2)");
-  puts ("usage: prlimit [-r RES]            (no --pid: the calling process)");
+  puts ("usage: prlimit [--resource RES]            (no --pid: the calling process)");
   puts ("       prlimit --pid PID");
-  puts ("       prlimit --pid PID -r RES");
-  puts ("       prlimit --pid PID -r RES SOFT[:HARD]");
+  puts ("       prlimit --pid PID --resource RES");
+  puts ("       prlimit --pid PID --resource RES SOFT[:HARD]");
   puts ("       prlimit --pid PID --nofile[=SOFT[:HARD]]");
-  puts ("       prlimit --json --pid PID [-r RES]");
-  puts ("       prlimit --raw --noheadings --pid PID [-r RES]");
+  puts ("       prlimit --json --pid PID [--resource RES]");
+  puts ("       prlimit --raw --noheadings --pid PID [--resource RES]");
   puts ("       prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]");
   puts ("       prlimit --help | --version");
   puts ("RES names: AS CORE CPU DATA FSIZE LOCKS MEMLOCK MSGQUEUE NICE");
   puts ("           NOFILE NPROC RSS RTPRIO RTTIME SIGPENDING STACK");
   puts ("Aliases: --as --core --cpu --data --fsize --locks --memlock");
   puts ("         --msgqueue --nice --nofile --nproc --rss --rtprio");
-  puts ("         --rttime --sigpending --stack; short aliases except -r");
+  puts ("         --rttime --sigpending --stack; short aliases, -r being --rtprio");
   puts ("Ranges: SOFT, SOFT:HARD, SOFT: (keep hard), :HARD (keep soft), unlimited.");
   puts ("Output: RESOURCE DESCRIPTION SOFT HARD UNITS, --raw escaped fields, or --json.");
   return EXECUTION_SUCCESS;
@@ -742,14 +742,16 @@ prlimit_builtin (WORD_LIST *list)
           if (bpl_parse_pid (w + 6, &pid) < 0)
             { builtin_error ("invalid pid: %s", w + 6); return EXECUTION_FAILURE; }
         }
-      else if ((strcmp (w, "-r") == 0 || strcmp (w, "--resource") == 0) && p->next)
+      /* --resource RES (a bash-os extension) shows RES alone; -r is
+         util-linux's --rtprio. */
+      else if (strcmp (w, "--resource") == 0 && p->next)
         {
           p = p->next;
           if (bpl_select_resource (&res_name, &set_spec, selected, &nselected,
                                    p->word->word, NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
         }
-      else if (strcmp (w, "-r") == 0 || strcmp (w, "--resource") == 0)
+      else if (strcmp (w, "--resource") == 0)
         { bos_shim_missing_arg (w, 'r', "prlimit"); return EXECUTION_FAILURE; }
       else if (strncmp (w, "--resource=", 11) == 0)
         {
@@ -778,7 +780,8 @@ prlimit_builtin (WORD_LIST *list)
             { bos_shim_bad_option (w, (unsigned char) w[1], "prlimit"); return EXECUTION_FAILURE; }
           if (bpl_select_resource (&res_name, &set_spec, selected, &nselected,
                                    a->resource_name,
-                                   w[2] ? w + 2 : NULL) != EXECUTION_SUCCESS)
+                                   /* -n=SOFT:HARD as util-linux takes it */
+                                   w[2] ? w + 2 + (w[2] == '=') : NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
         }
       else if (!set_spec)
@@ -806,7 +809,7 @@ prlimit_builtin (WORD_LIST *list)
   if (!res_name)
     {
       if (set_spec)
-        { builtin_error ("limit value requires -r RES"); return EX_USAGE; }
+        { builtin_error ("limit value requires --resource RES"); return EX_USAGE; }
       return bpl_show_all (pid, json, raw, noheadings, &cols, NULL, 0);
     }
   if (nselected > 1)
@@ -835,13 +838,13 @@ prlimit_builtin (WORD_LIST *list)
 char *prlimit_doc[] = {
   "prlimit(8) subset over prlimit(2).",
   "",
-  "    prlimit [-r RES]            (no --pid: the calling process)",
+  "    prlimit [--resource RES]            (no --pid: the calling process)",
   "    prlimit --pid PID",
-  "    prlimit --pid PID -r RES",
-  "    prlimit --pid PID -r RES SOFT[:HARD]",
+  "    prlimit --pid PID --resource RES",
+  "    prlimit --pid PID --resource RES SOFT[:HARD]",
   "    prlimit --pid PID --nofile[=SOFT[:HARD]]",
-  "    prlimit --json --pid PID [-r RES]",
-  "    prlimit --raw --noheadings --pid PID [-r RES]",
+  "    prlimit --json --pid PID [--resource RES]",
+  "    prlimit --raw --noheadings --pid PID [--resource RES]",
   "    prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]",
   "    prlimit --help | --version",
   "",
@@ -849,7 +852,7 @@ char *prlimit_doc[] = {
   "           NOFILE NPROC RSS RTPRIO RTTIME SIGPENDING STACK",
   "Aliases: --as --core --cpu --data --fsize --locks --memlock",
   "         --msgqueue --nice --nofile --nproc --rss --rtprio",
-  "         --rttime --sigpending --stack; short aliases except -r",
+  "         --rttime --sigpending --stack; short aliases, -r being --rtprio",
   "Ranges: SOFT, SOFT:HARD, SOFT: (keep hard), :HARD (keep soft), unlimited.",
   "Output: RESOURCE DESCRIPTION SOFT HARD UNITS, --raw escaped fields, or --json.",
   (char *)0
@@ -860,6 +863,6 @@ struct builtin prlimit_struct = {
   prlimit_builtin,
   BUILTIN_ENABLED,
   prlimit_doc,
-  "prlimit --pid PID [-r RES [SOFT[:HARD]]] | --nofile=LIMIT COMMAND",
+  "prlimit --pid PID [--resource RES [SOFT[:HARD]]] | --nofile=LIMIT COMMAND",
   0
 };
