@@ -302,6 +302,10 @@ patch -p0 -s < "$HERE/patches/gnu-help.patch" >>"$LOG" 2>&1 \
 # the program it stands in for would.
 patch -p0 -s < "$HERE/patches/script-write-status.patch" >>"$LOG" 2>&1 \
   || die "script-write-status.patch did not apply (see $LOG)"
+# Posix mode with xpg_echo (dash, and /bin/sh in bashy.box) takes echo -n
+# as dash does (round 66 batch 14).
+patch -p0 -s < "$HERE/patches/dash-echo.patch" >>"$LOG" 2>&1 \
+  || die "dash-echo.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

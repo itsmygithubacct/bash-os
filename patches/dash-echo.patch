@@ -1,0 +1,22 @@
+--- builtins/echo.def
++++ builtins/echo.def
+@@ -116,8 +116,18 @@
+   do_v9 = xpg_echo;
+   display_return = 1;
+ 
++  /* bash-os: in posix mode with xpg_echo, as bash-os's dash and /bin/sh
++     run, echo takes a first argument of exactly -n as dash's echo does,
++     and no other option. */
+   if (posixly_correct && xpg_echo)
+-    goto just_echo;
++    {
++      if (list && list->word->word && STREQ (list->word->word, "-n"))
++	{
++	  display_return = 0;
++	  list = list->next;
++	}
++      goto just_echo;
++    }
+ 
+   for (; list && (temp = list->word->word) && *temp == '-'; list = list->next)
+     {
