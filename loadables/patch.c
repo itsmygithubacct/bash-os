@@ -82,7 +82,7 @@ typedef struct {
 
 typedef struct {
     int strip, reverse, forward, force, batch, silent, remove_empty, backup;
-    int backup_mismatch, dry_run, maxfuzz, ed, loose, backup_kind;
+    int backup_mismatch, dry_run, maxfuzz, ed, loose, backup_kind, posix;
     const char *output, *reject, *suffix, *origfile;
     const char *text;              /* the whole patch */
     size_t text_len;
@@ -1124,7 +1124,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     else if (bp_is_epoch (f->old_time) && all_empty_old) { name = new ? new : old; creating = 1; }
     else {
         int oe = bp_exists (old), ne = bp_exists (new);
-        if (oe && ne) name = bp_better (old, new) ? old : new;
+        if (oe && ne) name = (o->posix || bp_better (old, new)) ? old : new;
         else if (oe) name = old;
         else if (ne) name = new;
         else if (all_empty_old) { name = new ? new : old; creating = 1; }
@@ -1293,7 +1293,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     }
     if (!skip && !o->dry_run) {
         if (bp_copy_to (&out, &t, (long) t.nin) < 0) { builtin_error ("out of memory"); rc = 2; goto out; }
-        int remove = !out.n && (o->remove_empty || f->new_null || f->git_delete || bp_is_epoch (f->new_time)) && !o->output;
+        int remove = !out.n && (o->remove_empty || (!o->posix && (f->new_null || f->git_delete || bp_is_epoch (f->new_time)))) && !o->output;
         if ((o->backup || (mismatch && o->backup_mismatch)) && !o->output) {
             if (bp_backup (o, name) < 0) { builtin_error ("**** Can't back up %s : %s", name, strerror (errno)); rc = 2; goto out; }
         }
@@ -1717,6 +1717,7 @@ patch_builtin (WORD_LIST *list)
             }
             else if (BP_IS ("--suffix")) o.suffix = val;
             else if (BP_IS ("--fuzz")) { int r = bp_number (val, &o.maxfuzz); if (r < 0) return bp_number_error ("fuzz factor", val, r); }
+            else if (BP_IS ("--posix")) { o.posix = 1; o.backup_mismatch = 0; }
             else if (BP_IS ("--reverse")) o.reverse = 1;
             else if (BP_IS ("--forward")) o.forward = 1;
             else if (BP_IS ("--force")) o.force = 1;
@@ -1780,6 +1781,7 @@ patch_builtin (WORD_LIST *list)
         }
         if (nops >= 2) { builtin_error ("**** Only one file and one patch can be given"); return 2; }
         operands[nops++] = w;
+        if (o.posix) end_options = 1;
     }
     o.origfile = operands[0];
     if (operands[1]) input = operands[1];
