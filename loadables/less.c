@@ -142,9 +142,92 @@ bl_close_input (void *arg)
     fclose ((FILE *) arg);
 }
 
+/* Run COMMAND with the first %s replaced by NAME (and the second by NAME2),
+   each single-quoted, and collect its standard output. */
+static char *
+bl_lessopen_run (const char *fmt, const char *name, const char *name2, size_t *len)
+{
+    size_t cap = strlen (fmt) + 4 * (strlen (name) + (name2 ? strlen (name2) : 0)) + 16;
+    char *cmd = malloc (cap), *o = cmd;
+    if (!cmd) return NULL;
+    int used = 0;
+    for (const char *p = fmt; *p; p++) {
+        if (p[0] == '%' && p[1] == 's' && used < 2) {
+            const char *v = used++ ? (name2 ? name2 : "") : name;
+            *o++ = '\'';
+            for (; *v; v++) {
+                if (*v == '\'') { memcpy (o, "'\\''", 4); o += 4; }
+                else *o++ = *v;
+            }
+            *o++ = '\'';
+            p++;
+        } else *o++ = *p;
+    }
+    *o = '\0';
+    fflush (stdout);
+    FILE *pf = popen (cmd, "r");
+    free (cmd);
+    if (!pf) return NULL;
+    size_t n = 0, bcap = 4096;
+    char *buf = malloc (bcap);
+    for (;;) {
+        if (!buf) break;
+        if (n == bcap) {
+            char *g = realloc (buf, bcap * 2);
+            if (!g) { free (buf); buf = NULL; break; }
+            buf = g; bcap *= 2;
+        }
+        size_t got = fread (buf + n, 1, bcap - n, pf);
+        if (!got) break;
+        n += got;
+    }
+    pclose (pf);
+    *len = n;
+    return buf;
+}
+
+/* less's input preprocessor: LESSOPEN="|cmd %s" (or "||cmd %s") supplies the
+   input on the command's output, "cmd %s" names a replacement file, cleaned
+   up by LESSCLOSE. Returns 1 when PATH was handled, 0 to read it directly. */
+static int
+bl_lessopen (const char *path, bl_lines *ls, int *rc)
+{
+    const char *lo = getenv ("LESSOPEN");
+    if (!lo || !*lo || getenv ("LESSSECURE") || !strcmp (path, "-")) return 0;
+    int pipe_form = 0;
+    while (*lo == '|') { pipe_form++; lo++; }
+    size_t len = 0;
+    char *out = bl_lessopen_run (lo, path, NULL, &len);
+    if (!out) return 0;
+    if (pipe_form) {
+        if (len == 0 && pipe_form == 1) { free (out); return 0; }
+        FILE *f = len ? fmemopen (out, len, "r") : NULL;
+        *rc = f ? (ls ? bl_read_stream (f, ls) : bl_copy_stream (f)) : 0;
+        if (f) fclose (f);
+        free (out);
+        return 1;
+    }
+    while (len && (out[len - 1] == '\n' || out[len - 1] == '\r')) len--;
+    out[len] = '\0';
+    if (!len) { free (out); return 0; }
+    FILE *f = fopen (out, "r");
+    if (!f) { free (out); return 0; }
+    *rc = ls ? bl_read_stream (f, ls) : bl_copy_stream (f);
+    fclose (f);
+    const char *lc = getenv ("LESSCLOSE");
+    if (lc && *lc) {
+        size_t junk;
+        free (bl_lessopen_run (lc, path, out, &junk));
+    }
+    free (out);
+    return 1;
+}
+
 static int
 bl_read_file_operand (const char *path, bl_lines *ls)
 {
+    int pre_rc = 0;
+    if (bl_lessopen (path, ls, &pre_rc)) return pre_rc;
     FILE *f = !strcmp (path, "-") ? stdin : fopen (path, "r");
     if (!f)
     {
@@ -1018,11 +1101,11 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
             continue;
         }
         const char *p = w[0] == '-' ? w + 1 : w;
-        /* bash-os: a word "-n LINES" or "-nLINES" sets the page size. */
-        if (!in_env && !strcmp (w, "-n"))
+        /* bash-os: a word "-n LINES" or "-nLINES" sets the page size. A -n
+           not followed by a number is less's own -n (no line-number
+           tracking), so "less -n FILE" reads FILE as less does. */
+        if (!in_env && !strcmp (w, "-n") && i + 1 < n && bl_str_is_num (words[i + 1]))
         {
-            if (i + 1 >= n) { builtin_error ("-n needs LINES"); return -1; }
-            if (!bl_str_is_num (words[i + 1])) { builtin_error ("-n: invalid number: %s", words[i + 1]); return -1; }
             o->rows = atoi (words[++i]);
             if (o->rows < 2) o->rows = bl_term_rows ();
             continue;
