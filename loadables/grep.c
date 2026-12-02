@@ -95,7 +95,7 @@ typedef struct {
     int Hflag, hflag, Fflag, Gflag, Eflag, Pflag, qflag, sflag, wflag, xflag;
     int Zflag, zdflag, aflag, Iflag;
     long mflag;
-    int skip_dirs, devices; /* devices: 0 default, 1 read, -1 skip */
+    int skip_dirs, devices, line_buffered; /* devices: 0 default, 1 read, -1 skip */
     int mflag_set;           /* -m N */
     int A, B, ctx;                  /* context lines; ctx: any of -A/-B/-C given */
     struct bg_rule { char *glob; int include; } *rules;
@@ -1196,6 +1196,10 @@ bg_outc (bg_opts *o, int c)
 {
     if (o->on == BG_OUTBUF) bg_out_flush (o);
     o->ob[o->on++] = (char) c;
+    if (o->line_buffered && (c == o->delim || c == '\n' || !c)) {
+        bg_out_flush (o);
+        fflush (stdout);
+    }
 }
 
 static void
@@ -1498,7 +1502,7 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
     st.done_on_match = o->lflag || o->Lflag || o->qflag;
     st.quiet = o->cflag || st.done_on_match;
     st.printmode = !st.quiet;
-    int simple_fixed = o->mode == BG_FIXED && o->n_needles == 1
+    int simple_fixed = !o->line_buffered && o->mode == BG_FIXED && o->n_needles == 1
         && o->needles[0].n > 0 && !o->fold && !o->wrap_l && !o->wrap_r
         && !o->wflag && !o->xflag && !o->vflag && !o->ctx && !o->mflag_set
         && !st.done_on_match && !o->color && !o->oflag && !o->nflag && !o->bflag
@@ -2089,6 +2093,7 @@ bg_print_help (void)
     puts ("      --binary-files=TYPE     TYPE is 'binary', 'text', or 'without-match'");
     puts ("  -a, --text                  equivalent to --binary-files=text");
     puts ("  -I                          equivalent to --binary-files=without-match");
+    puts ("      --line-buffered         flush each output record");
     puts ("  -d, --directories=ACTION    read, skip or recurse into directories");
     puts ("  -D, --devices=ACTION        read or skip special files");
     puts ("  -U, --binary                accept binary I/O mode (native on Linux)");
@@ -2214,7 +2219,8 @@ grep_builtin (WORD_LIST *list)
             const char *val;
             if (!strcmp (w, "--help")) { bg_print_help (); BG_FAIL (EXECUTION_SUCCESS); }
             if (!strcmp (w, "--version")) { bg_print_version (); BG_FAIL (EXECUTION_SUCCESS); }
-            if (!strcmp (w, "--ignore-case")) o.iflag = 1;
+            if (!strcmp (w, "--line-buffered")) o.line_buffered = 1;
+            else if (!strcmp (w, "--ignore-case")) o.iflag = 1;
             else if (!strcmp (w, "--no-ignore-case")) o.iflag = 0;
             else if (!strcmp (w, "--invert-match")) o.vflag = 1;
             else if (!strcmp (w, "--count")) o.cflag = 1;
