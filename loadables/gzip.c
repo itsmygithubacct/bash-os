@@ -30,6 +30,7 @@ static int gzip_header(int fd, long long *len, unsigned long *mtime, char *name,
     unsigned char b[8192];
     ssize_t n = pread(fd, b, sizeof b, 0);
     if (n < 2) return -3;
+    if (n >= 4 && !memcmp(b, "PK\003\004", 4)) return -4;
     if (b[0] != 0x1f || b[1] != 0x8b) return -2;
     if (n < 10 || b[2] != 8) return -1;
     int flags = b[3];
@@ -87,6 +88,104 @@ static int gzip_copy_out(int from, int to)
         if (!n) return 0;
         if (bgz_write(to, b, (size_t)n)) return 1;
     }
+}
+
+static unsigned long zip_u32(const unsigned char *b)
+{
+    return b[0] | (unsigned long)b[1] << 8 | (unsigned long)b[2] << 16 | (unsigned long)b[3] << 24;
+}
+
+/* Read exactly LEN bytes, including any lookahead left by inflate. */
+static int zip_take(int fd, z_stream *z, unsigned char *dst, size_t len)
+{
+    size_t n = z->avail_in < len ? z->avail_in : len;
+    if (n) { memcpy(dst, z->next_in, n); z->next_in += n; z->avail_in -= n; }
+    while (n < len) {
+        ssize_t r = read(fd, dst + n, len - n);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        n += (size_t)r;
+    }
+    return 0;
+}
+
+#define GZIP_ZIP_MORE 4
+/* A single deflated ZIP local member. Names are skipped, never opened.
+   Its CRC and both sizes may follow the data instead of preceding it. */
+static int gzip_unzip(int in, int out, const char *name)
+{
+    unsigned char h[26], buf[32768], plain[32768];
+    z_stream z = {0};
+    if (zip_take(in, &z, h, sizeof h)) goto truncated;
+    unsigned flags = h[2] | h[3] << 8, method = h[4] | h[5] << 8;
+    if (method != 8 || (flags & ~(2u | 4u | 8u | 2048u))) {
+        builtin_error("%s: unsupported ZIP method or flags", name); return 1;
+    }
+    unsigned long expected_crc = zip_u32(h + 10), compressed = zip_u32(h + 14), size = zip_u32(h + 18);
+    size_t skip = (h[22] | h[23] << 8) + (h[24] | h[25] << 8);
+    while (skip) {
+        size_t n = skip < sizeof buf ? skip : sizeof buf;
+        if (zip_take(in, &z, buf, n)) goto truncated;
+        skip -= n;
+    }
+    if (inflateInit2(&z, -MAX_WBITS) != Z_OK) { builtin_error("cannot initialize ZIP decoder"); return 1; }
+    unsigned long crc = crc32(0, NULL, 0);
+    int ret;
+    do {
+        if (!z.avail_in) {
+            ssize_t n;
+            do { n = read(in, buf, sizeof buf); } while (n < 0 && errno == EINTR);
+            if (n <= 0) { inflateEnd(&z); goto truncated; }
+            z.next_in = buf; z.avail_in = (uInt)n;
+        }
+        z.next_out = plain; z.avail_out = sizeof plain;
+        ret = inflate(&z, Z_NO_FLUSH);
+        size_t n = sizeof plain - z.avail_out;
+        crc = crc32(crc, plain, (uInt)n);
+        if (bgz_write(out, plain, n)) { inflateEnd(&z); return 1; }
+    } while (ret == Z_OK);
+    unsigned long used = z.total_in, produced = z.total_out;
+    inflateEnd(&z);
+    if (ret != Z_STREAM_END) { builtin_error("%s: invalid deflated ZIP data", name); return 1; }
+    if (flags & 8) {
+        if (zip_take(in, &z, h, 4)) goto truncated;
+        if (zip_u32(h) == 0x08074b50 && zip_take(in, &z, h, 4)) goto truncated;
+        expected_crc = zip_u32(h);
+        if (zip_take(in, &z, h, 8)) goto truncated;
+        compressed = zip_u32(h); size = zip_u32(h + 4);
+    }
+    if (expected_crc != crc || compressed != used || size != produced) {
+        builtin_error("%s: ZIP checksum or length mismatch", name); return 1;
+    }
+    return !zip_take(in, &z, h, 4) && zip_u32(h) == 0x04034b50 ? GZIP_ZIP_MORE : 0;
+truncated:
+    builtin_error("%s: unexpected end of ZIP member", name);
+    return 1;
+}
+
+static int gzip_decode(int in, int out, unsigned long *mtime, const char *name, int force_copy)
+{
+    unsigned char head[4], buf[32768];
+    size_t used = 0;
+    while (used < sizeof head) {
+        ssize_t n = read(in, head + used, sizeof head - used);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { builtin_error("read: %s", strerror(errno)); return 1; }
+        if (!n) break;
+        used += (size_t)n;
+    }
+    if (used == 4 && zip_u32(head) == 0x04034b50) return gzip_unzip(in, out, name);
+    if (force_copy && (used < 2 || head[0] != 0x1f || head[1] != 0x8b)) {
+        if (bgz_write(out, head, used)) return 1;
+        for (;;) {
+            ssize_t n = read(in, buf, sizeof buf);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) { builtin_error("read: %s", strerror(errno)); return 1; }
+            if (!n) return 0;
+            if (bgz_write(out, buf, (size_t)n)) return 1;
+        }
+    }
+    return bgz_decode_named(in, out, mtime, name, head, used);
 }
 
 static long long gzip_fd_size(int fd)
@@ -234,12 +333,17 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     }
     /* GNU names the file before working on it, once the header checks out. */
     if (o->verbose && !from_stdin && (!o->decode || header_len)) { fprintf(stderr, "%s:\t", file); fflush(stderr); }
-    rc = o->decode ? bgz_decode_named(src, dst, &mtime, from_stdin ? "stdin" : file, force_copy) :
+    rc = o->decode ? gzip_decode(src, dst, &mtime, from_stdin ? "stdin" : file, force_copy) :
         bgz_encode_flags(src, dst, o->level, save_name ? base : NULL,
                          save_name ? (unsigned long)st.st_mtime : 0, o->rsyncable);
     /* GNU gzip: data after the last member that is not another member is
        ignored with a warning (exit status 2) once everything before it
        decoded; zero padding is ignored silently unless -v. */
+    if (rc == GZIP_ZIP_MORE) {
+        if (!o->quiet) builtin_error("%s has more than one entry%s", file, filter ? "--rest ignored" : " -- unchanged");
+        warned = 1;
+        rc = filter ? 0 : 1;
+    }
     if (rc == BGZ_TRAILING_GARBAGE || rc == BGZ_TRAILING_ZEROS) {
         int garbage = rc == BGZ_TRAILING_GARBAGE;
         rc = 0;

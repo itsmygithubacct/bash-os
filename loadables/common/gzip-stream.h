@@ -107,7 +107,8 @@ static long bgz_fill2(int in, z_stream *z, unsigned char *src, size_t size)
 }
 
 /* NAME, when given, prefixes the diagnostics as gzip does ("NAME: ..."). */
-static int bgz_decode_named(int in, int out, unsigned long *mtime, const char *name, int force_copy)
+static int bgz_decode_named(int in, int out, unsigned long *mtime, const char *name,
+                            const unsigned char *prefix, size_t prefix_len)
 {
     const char *sep = name ? ": " : "";
     if (!name) name = "";
@@ -119,18 +120,9 @@ static int bgz_decode_named(int in, int out, unsigned long *mtime, const char *n
     gz_header header = {0};
     inflateGetHeader(&z, &header);
     int rc = 0, ended = 0, first = 1;
-    if (force_copy) {
-        long n = bgz_fill2(in, &z, src, sizeof src);
-        if (n < 0) { inflateEnd(&z); return 1; }
-        if (n < 2 || src[0] != 0x1f || src[1] != 0x8b) {
-            inflateEnd(&z);
-            for (;;) {
-                if (bgz_write(out, src, (size_t)n)) return 1;
-                do { n = read(in, src, sizeof src); } while (n < 0 && errno == EINTR);
-                if (n < 0) { builtin_error("read: %s", strerror(errno)); return 1; }
-                if (!n) return 0;
-            }
-        }
+    if (prefix_len) {
+        memcpy(src, prefix, prefix_len);
+        z.next_in = src; z.avail_in = (uInt)prefix_len;
     }
     for (;;) {
         if (ended) {
@@ -190,6 +182,6 @@ static int bgz_decode_named(int in, int out, unsigned long *mtime, const char *n
 
 static inline int bgz_decode(int in, int out, unsigned long *mtime)
 {
-    return bgz_decode_named(in, out, mtime, NULL, 0);
+    return bgz_decode_named(in, out, mtime, NULL, NULL, 0);
 }
 #endif
