@@ -1262,14 +1262,8 @@ bc_schedule_matches_tm (char *fields[5], const struct tm *tm)
         !bc_field_match (fields[1], tm->tm_hour, 1, -1) ||
         !bc_field_match (fields[3], tm->tm_mon + 1, 3, -1))
         return 0;
-    /* Vixie crontab(5) day rule: when BOTH day-of-month (field 2) and
-       day-of-week (field 4) are restricted (neither is a bare "*"), the
-       entry fires when EITHER matches; otherwise both must match. A bare
-       "*" always matches, so the plain AND form is only wrong in the
-       both-restricted case. "Restricted" keys on a literal bare star, not
-       on the mere presence of a "*", so step fields like "*\/10" count as
-       restricted — matching cronie/Vixie (the cronnext oracle the
-       `cron next` counterpart compares against). */
+    /* Debian cron intersects the day fields when either begins with '*',
+       including stepped wildcards. Two restricted fields form a union. */
     int dom_ok = bc_field_match (fields[2], tm->tm_mday, 2, -1);
     int dow_ok = bc_field_match (fields[4], tm->tm_wday, 4, tm->tm_mday);
     int dom_restricted = fields[2][0] != '*';
