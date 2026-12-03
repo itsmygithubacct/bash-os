@@ -2142,6 +2142,8 @@ bsv_supervise (const char *name)
   char svdir[512], run_script[512], status[512], transition[512], pidfile[512], spidfile[512], down[512], logfile[512];
   char ns_flags[128], run_user[128], caps_drop[256];
   int backoff = 1;
+  unsigned long starts = 0;
+  char restart_file[512];
   struct bsv_log_policy log_policy;
   struct bsv_restart_policy restart_policy;
   time_t restart_window_start = 0;
@@ -2178,6 +2180,8 @@ bsv_supervise (const char *name)
   bsv_path (down, sizeof down, bsv_run_dir, name, "down");
   bsv_path (logfile, sizeof logfile, bsv_log_dir, name, NULL);
   unlink (down);
+  if (bsv_path (restart_file, sizeof restart_file, bsv_run_dir, name, "nrestarts") < 0)
+    _exit (111);
   bsv_writef (spidfile, "%ld\n", (long) getpid ());
 
   int oneshot = bsv_service_is_oneshot (run_script);
@@ -2245,6 +2249,7 @@ bsv_supervise (const char *name)
           if (backoff < 60) backoff *= 2;
           continue;
         }
+      bsv_writef (restart_file, "%lu\n", starts++);
       bsv_writef (pidfile, "%ld\n", (long) pid);
       int st = 0;
       pid_t first = waitpid (pid, &st, WNOHANG);
