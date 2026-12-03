@@ -1,16 +1,34 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4915,6 +4915,26 @@
+@@ -4915,6 +4915,50 @@
  	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
  	    }
          }
 +#if defined (JOB_CONTROL)
 +      /* Let a terminal stop the blocking utilities independently of its
 +         interactive shell. Resolve functions and expand arguments first. */
-+      if (builtin && !already_forked && interactive && job_control &&
-+          subshell_environment == 0 &&
-+          (STREQ (this_command_name, "cat") || STREQ (this_command_name, "sleep") ||
-+           STREQ (this_command_name, "tail") || STREQ (this_command_name, "less")))
++      static const char *const bashos_tty_utilities[] = {
++        "cat", "sleep", "tail", "less", "grep", "egrep", "fgrep", "wc", "sort",
++        "tr", "base64", "base32", "basenc", "md5sum", "sha1sum", "sha224sum",
++        "sha256sum", "sha384sum", "sha512sum", "b2sum", "cksum", "sum", "nl",
++        "fold", "dd", "od", "head", "uniq", "cut", "sed", "awk", "tee", "paste",
++        "expand", "unexpand", "rev", "tac", "fmt", "pr", "xxd", "hexdump",
++        "strings", "comm", "join", "shuf", "column", "iconv", "jq", NULL };
++      const char *bashos_util = NULL;
++      extern int bashos_util_child;
++      if (builtin && interactive_shell && this_command_name)
++        {
++          const char *n = this_command_name;
++          if (STREQN (n, "bash", 4) && n[4]) n += 4;
++          for (int i = 0; bashos_tty_utilities[i]; i++)
++            if (STREQ (n, bashos_tty_utilities[i])) { bashos_util = bashos_tty_utilities[i]; break; }
++        }
++      /* A pipeline's utilities are already in their own processes. */
++      if (bashos_util && already_forked && async == 0 &&
++          (subshell_environment & SUBSHELL_PIPE))
++        bashos_util_child = !STREQ (bashos_util, "less");
++      if (bashos_util && !already_forked && interactive && job_control &&
++          subshell_environment == 0)
 +        {
 +          char *label = savestring (the_printed_command_except_trap ?
 +                                    the_printed_command_except_trap : this_command_name);
@@ -22,8 +40,36 @@
 +#if defined (PROCESS_SUBSTITUTION)
 +          clear_fifo_list ();
 +#endif
++          /* The terminal's interrupt and stop keys act on the utility as
++             on a program; less keeps its own handling of them. */
++          bashos_util_child = !STREQ (bashos_util, "less");
++          set_signal_handler (SIGTSTP, SIG_DFL);
++          set_signal_handler (SIGTTIN, SIG_DFL);
++          set_signal_handler (SIGTTOU, SIG_DFL);
 +        }
 +#endif
        if (already_forked)
  	{
  	  /* The builtin runs in this process. Release the parent before
+@@ -5774,6 +5817,9 @@
+    VAR points at the body of a function to execute.  WORDS is the arguments
+    to the command, REDIRECTS specifies redirections to perform before the
+    command is executed. */
++/* Set in a utility forked for job control: the interrupt key kills it. */
++int bashos_util_child;
++
+ static void
+ execute_subshell_builtin_or_function (WORD_LIST *words, REDIRECT *redirects,
+ 				      sh_builtin_func_t *builtin, SHELL_VAR *var,
+@@ -5825,6 +5871,11 @@
+       if (handler == SIG_IGN && signal_is_async_ignored (SIGINT) &&
+ 	  signal_is_trapped (SIGINT) == 0 && signal_is_hard_ignored (SIGINT) == 0)
+ 	set_signal_handler (SIGINT, SIG_IGN);
++      if (bashos_util_child)
++	{
++	  set_signal_handler (SIGINT, SIG_DFL);
++	  set_signal_handler (SIGQUIT, SIG_DFL);
++	}
+     }
+ 
+   if (fds_to_close)
