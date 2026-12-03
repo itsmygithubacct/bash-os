@@ -459,7 +459,15 @@ static int sparse_scan(int fd, off_t size, struct sparse_map *m){
     return 1;
 }
 
+struct pax_xattr {
+    struct pax_xattr *next;
+    size_t size;
+    char name[256]; /* Linux extended attribute names are at most 255 bytes. */
+    char value[];
+};
+
 struct pax_meta {
+    struct pax_xattr *attrs, *attrs_tail;
     char *path, *linkpath, *uname, *gname;
     unsigned long size, uid, gid;
     time_t mtime;
@@ -478,6 +486,10 @@ struct pax_meta {
 static void pax_meta_free(struct pax_meta *m){
     free(m->path); free(m->linkpath); free(m->uname); free(m->gname);
     free(m->sparse_name); free(m->sparse_map); free(m->acl_access); free(m->acl_default);
+    while(m->attrs){
+        struct pax_xattr *next = m->attrs->next;
+        free(m->attrs); m->attrs = next;
+    }
     free(m->dumpdir);
     memset(m, 0, sizeof *m);
 }
@@ -520,6 +532,7 @@ static void pax_meta_merge(struct pax_meta *eff, struct pax_meta *local){
     MOVE(sparse_name) MOVE(sparse_map) MOVE(acl_access) MOVE(acl_default)
     if(local->dumpdir) eff->dumpdir_len = local->dumpdir_len;
     MOVE(dumpdir)
+    eff->attrs = local->attrs; local->attrs = local->attrs_tail = NULL;
 #undef MOVE
     if(local->has_size){ eff->size = local->size; eff->has_size = 1; }
     if(local->has_mtime){ eff->mtime = local->mtime; eff->has_mtime = 1; }
@@ -558,11 +571,42 @@ static int pax_set_string(char **dst, const char *val, size_t n){
     free(*dst); *dst = p; return 0;
 }
 
-static int pax_parse_records(const char *body, size_t len, struct pax_meta *m){
+static int pax_read_xattr(struct pax_meta *m, const char *key, size_t len, const char *value, size_t size){
+    struct pax_xattr *a = malloc(sizeof *a + size);
+    if(!a) return -1;
+    size_t n = 0;
+    for(size_t i = 0; i < len; i++){
+        char c = key[i];
+        if(c == '%' && i + 2 < len){
+            if(!memcmp(key+i+1, "3D", 2)){ c = '='; i += 2; }
+            else if(!memcmp(key+i+1, "25", 2)){ c = '%'; i += 2; }
+        }
+        if(!c || n == sizeof a->name - 1){ free(a); builtin_error("invalid extended attribute name"); return -1; }
+        a->name[n++] = c;
+    }
+    a->name[n] = 0; a->size = size; a->next = NULL;
+    memcpy(a->value, value, size);
+    if(m->attrs_tail) m->attrs_tail->next = a;
+    else m->attrs = a;
+    m->attrs_tail = a;
+    return 0;
+}
+
+static int pax_restore_xattrs(int fd, const char *name, const struct pax_meta *member){
+    int bad = 0;
+    for(struct pax_xattr *a = member->attrs; a; a = a->next){
+        if(fsetxattr(fd, a->name, a->value, a->size, 0) < 0){
+            builtin_error("%s: cannot set %s: %s", name, a->name, strerror(errno)); bad = 1;
+        }
+    }
+    return bad;
+}
+
+static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, int xattrs){
     size_t pos = 0;
     while(pos < len && body[pos]){
         char *e; errno = 0; unsigned long reclen = strtoul(body + pos, &e, 10);
-        if(errno || e == body + pos || *e != ' ' || reclen == 0 || pos + reclen > len){
+        if(errno || e == body + pos || *e != ' ' || reclen > len - pos || reclen <= (size_t)(e + 1 - (body + pos))){
             builtin_error("malformed pax extended header record");
             return -1;
         }
@@ -619,6 +663,9 @@ static int pax_parse_records(const char *body, size_t len, struct pax_meta *m){
                 int v = vlen ? atoi(val) : 0;
                 if(kv[12] == 'a') m->sparse_major = v; else m->sparse_minor = v;
                 m->has_sparse_major = 1;
+            } else if(xattrs && klen > 18 && !memcmp(kv, "SCHILY.xattr.user.", 18)){
+                if(vlen > 65536){ builtin_error("extended attribute value too large"); return -1; }
+                if(pax_read_xattr(m, kv + 13, klen - 13, val, vlen) < 0) return -1;
             } else if(klen == 17 && !memcmp(kv, "SCHILY.acl.access", 17)){
                 if(pax_set_string(&m->acl_access, val, vlen) < 0) return -1;
             } else if(klen == 18 && !memcmp(kv, "SCHILY.acl.default", 18)){
@@ -1472,7 +1519,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             }
             struct pax_meta *target = typeflag == 'g' ? &global : &local;
             if(typeflag == 'x') pax_meta_free(&local);
-            if(pax_parse_records(body, (size_t)sz, target) < 0) rc = EXECUTION_FAILURE;
+            if(pax_parse_records(body, (size_t)sz, target, typeflag == 'x' && options->extract && options->xattrs) < 0) rc = EXECUTION_FAILURE;
             free(body);
             continue;
         }
@@ -1745,6 +1792,11 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             }
             if(pax_delay_dir(&dirs, name, mtime, mode, h, &eff, options) < 0){
                 builtin_error("out of memory"); rc = EXECUTION_FAILURE;
+            } else if(eff.attrs){
+                const char *dir = dirs.v[dirs.n-1].name;
+                int fd = open(dir, O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+                if(fd < 0){ builtin_error("%s: %s", dir, strerror(errno)); rc = 1; }
+                else { rc |= pax_restore_xattrs(fd, dir, &eff); close(fd); }
             }
             if(options->incremental && eff.dumpdir){
                 char dir[4096];
@@ -1861,6 +1913,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 if(fwrite(buf,1,n,o) != n){ builtin_error("%s: write error", name); rc = 1; }
                 left -= n;
             }
+            if(eff.attrs && !short_body) rc |= pax_restore_xattrs(fileno(o), name, &eff);
             if(fclose(o)){ builtin_error("%s: close error", name); rc = 1; }
             unsigned long pad = (512 - (sz % 512)) % 512;
             /* tar: the member's last block must be whole (GNU tar reads blocks). */
@@ -2043,6 +2096,40 @@ static int append_pax_record(char **buf, size_t *len, size_t *cap, const char *k
     return append_pax_record_n(buf, len, cap, key, val, strlen(val));
 }
 
+/* GNU tar percent-escapes '%' and '=' in the key. The value is raw bytes. */
+static int pax_xattr_records(const char *path, int symlink, char **extra, size_t *len, size_t *cap){
+    ssize_t n = symlink ? llistxattr(path, NULL, 0) : listxattr(path, NULL, 0);
+    if(n == 0 || (n < 0 && errno == ENOTSUP)) return 0;
+    char *names = NULL, *value = NULL;
+    if(n < 0 || !(names = malloc(n))) goto fail;
+    n = symlink ? llistxattr(path, names, n) : listxattr(path, names, n);
+    if(n < 0) goto fail;
+    for(char *attr = names; attr < names + n; attr += strlen(attr) + 1){
+        char key[sizeof "SCHILY.xattr." + 3 * 255] = "SCHILY.xattr.";
+        char *w = key + 13;
+        for(const char *s = attr; *s; s++){
+            if(*s == '%' || *s == '='){ memcpy(w, *s == '%' ? "%25" : "%3D", 3); w += 3; }
+            else *w++ = *s;
+        }
+        *w = 0;
+        ssize_t size = symlink ? lgetxattr(path, attr, NULL, 0) : getxattr(path, attr, NULL, 0);
+        if(size < 0) goto fail;
+        /* Use a nonzero buffer even for an empty value, so a concurrent
+           increase reports ERANGE instead of an unverified new length. */
+        size_t room = size ? (size_t)size : 1;
+        value = malloc(room);
+        if(!value) goto fail;
+        size = symlink ? lgetxattr(path, attr, value, room) : getxattr(path, attr, value, room);
+        if(size < 0 || append_pax_record_n(extra, len, cap, key, value, size) < 0) goto fail;
+        free(value); value = NULL;
+    }
+    free(names);
+    return 0;
+fail:
+    builtin_error("%s: cannot archive extended attributes: %s", path, strerror(errno));
+    free(names); free(value); return -1;
+}
+
 static const char *pax_fallback_name(const char *path){
     const char *b = strrchr(path, '/');
     b = b ? b + 1 : path;
@@ -2060,14 +2147,6 @@ static int ustar_name_ok(const char *path){
    hold: the path when want_path, the link target when given, each numeric
    field flagged in numext, and EXTRA (records already formatted: sparse and
    ACL keys). name is the member's path, used to name the header. */
-static int write_pax_ext_n(FILE *out, const char *name, int want_path, const char *linktarget, const struct stat *st, int numext,
-                           const char *extra, size_t extra_len);
-static int write_pax_ext(FILE *out, const char *name, int want_path, const char *linktarget, const struct stat *st, int numext,
-                         const char *extra){
-    return write_pax_ext_n(out, name, want_path, linktarget, st, numext, extra, extra ? strlen(extra) : 0);
-}
-
-/* write_pax_ext with EXTRA_LEN bytes of EXTRA, which may hold NULs (GNU.dumpdir). */
 static int write_pax_ext_n(FILE *out, const char *name, int want_path, const char *linktarget, const struct stat *st, int numext,
                            const char *extra, size_t extra_len){
     char *body = NULL; size_t len = 0, cap = 0; char num[32];
@@ -2317,8 +2396,8 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
    'x' header anyway, everything in that header. v7: none (the caller has
    rejected what v7 cannot hold). */
 static int emit_ext(FILE *out, int fmt, const char *name, int long_name, const char *link, int long_link,
-                    const struct stat *st, int numext, const char *extra){
-    int has_extra = extra && *extra;
+                    const struct stat *st, int numext, const char *extra, size_t extra_len){
+    int has_extra = extra_len != 0;
     if(fmt == BASHOS_PAX_FMT_V7) return 0;
     if(fmt != BASHOS_PAX_FMT_DEFAULT && !numext && !has_extra){
         if(long_link && write_gnu_long(out, 'K', link) < 0) return -1;
@@ -2326,7 +2405,7 @@ static int emit_ext(FILE *out, int fmt, const char *name, int long_name, const c
         return 0;
     }
     if(!long_name && !long_link && !numext && !has_extra) return 0;
-    return write_pax_ext(out, name, long_name, long_link ? link : NULL, st, numext, extra);
+    return write_pax_ext_n(out, name, long_name, long_link ? link : NULL, st, numext, extra, extra_len);
 }
 
 /* FOLLOW: archive what a symlink points to (pax -L / -H, tar -h). */
@@ -2410,10 +2489,13 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     if(ctx->acls && fmt != BASHOS_PAX_FMT_V7 && !skip_header && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))){
         if(!(extra = acl_records(path, S_ISDIR(st.st_mode)))){ builtin_error("out of memory"); return 1; }
     }
+    size_t el = extra ? strlen(extra) : 0, ec = el ? el + 1 : 0;
+    if(ctx->xattrs && !skip_header && pax_xattr_records(path, S_ISLNK(st.st_mode), &extra, &el, &ec) < 0){
+        free(extra); return 1;
+    }
     int numext = pax_numeric_ext(&st, S_ISREG(st.st_mode));
     if(ctx->posix && fmt == BASHOS_PAX_FMT_DEFAULT && !skip_header){
         /* GNU's posix format: the three times, with their fractions. */
-        size_t el = extra ? strlen(extra) : 0, ec = extra ? el + 1 : 0;
         const struct timespec *ts[3] = { &st.st_mtim, &st.st_atim, &st.st_ctim };
         static const char *const keys[3] = { "mtime", "atime", "ctime" };
         int bad = 0;
@@ -2432,7 +2514,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         if(bad){ free(extra); builtin_error("out of memory"); return 1; }
         if(st.st_mtim.tv_nsec) numext &= ~PAX_EXT_MTIME;
     }
-    int has_extra = extra && *extra;
+    int has_extra = el != 0;
 
     if(numext && fmt == BASHOS_PAX_FMT_V7 && !skip_header){
         builtin_error("%s: value out of range for the v7 format; not dumped", path); free(extra); return 1;
@@ -2446,7 +2528,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
 
     if(S_ISDIR(st.st_mode)){
         if(!skip_header){
-            if(emit_ext(out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra) < 0){ free(extra); return 1; }
+            if(emit_ext(out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra, el) < 0){ free(extra); return 1; }
             hdr_format = fmt;
             if(write_header(out, stored_path, &st, '5', NULL) < 0){ free(extra); return 1; }
         }
@@ -2495,14 +2577,14 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         if(ctx->strict_ustar && !fmt && strlen(t) > 100){
             builtin_error("%s: link name is too long; not dumped", t); free(t); free(extra); return 1;
         }
-        int rc = emit_ext(out, fmt, named, need_path_ext, t, need_link_ext, &st, numext, extra) < 0 ||
+        int rc = emit_ext(out, fmt, named, need_path_ext, t, need_link_ext, &st, numext, extra, el) < 0 ||
                  (hdr_format = fmt, write_header(out, stored_path, &st, '2', need_link_ext && !fmt ? "" : t) < 0);
         rc |= v7_cut;
         free(t); free(extra);
         return rc;
     }
     if(S_ISFIFO(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)){
-        int bad = emit_ext(out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra) < 0;
+        int bad = emit_ext(out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra, el) < 0;
         free(extra);
         if(bad) return 1;
         hdr_format = fmt;
@@ -2527,7 +2609,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         if(ctx->strict_ustar && !fmt && need_link_ext){
             builtin_error("%s: link name is too long; not dumped", target); free(extra); return 1;
         }
-        int rc = emit_ext(out, fmt, named, need_path_ext, target, need_link_ext, &st, numext, extra) < 0 ||
+        int rc = emit_ext(out, fmt, named, need_path_ext, target, need_link_ext, &st, numext, extra, el) < 0 ||
                  (hdr_format = fmt, write_header(out, stored_path, &st, '1', need_link_ext && !fmt ? "" : target) < 0);
         rc |= v7_cut;
         free(extra);
@@ -2561,7 +2643,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
                   append_pax_record(&recs, &rl, &rcap, "GNU.sparse.minor", "0") < 0 ||
                   append_pax_record(&recs, &rl, &rcap, "GNU.sparse.name", arc) < 0 ||
                   append_pax_record(&recs, &rl, &rcap, "GNU.sparse.realsize", num) < 0 ||
-                  (has_extra && append_bytes(&recs, &rl, &rcap, extra, strlen(extra)) < 0);
+                  (has_extra && append_bytes(&recs, &rl, &rcap, extra, el) < 0);
         /* The ustar name: DIR/GNUSparseFile.0/BASE, as GNU tar writes it. */
         char sname[4096];
         const char *slash = strrchr(arc, '/');
@@ -2571,7 +2653,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         sst.st_size = (off_t)(mapblocks + data);
         int snumext = pax_numeric_ext(&sst, 1);
         int sneed = !ustar_name_ok(sname);
-        if(failed || write_pax_ext(out, sname, sneed, NULL, &sst, snumext, recs) < 0 ||
+        if(failed || write_pax_ext_n(out, sname, sneed, NULL, &sst, snumext, recs, rl) < 0 ||
            write_header(out, sneed ? pax_fallback_name(sname) : sname, &sst, '0', NULL) < 0) failed = 1;
         if(!failed){
             fwrite(mapbuf, 1, ml, out);
@@ -2583,7 +2665,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         }
         free(mapbuf); free(recs);
     } else {
-        if(emit_ext(out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra) < 0 ||
+        if(emit_ext(out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra, el) < 0 ||
            (hdr_format = fmt, write_header(out, stored_path, &st, '0', NULL) < 0)) failed = 1;
         if(!failed){
             unsigned char buf[4096]; size_t r;
@@ -2657,14 +2739,15 @@ int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp
     if(fmt == BASHOS_PAX_FMT_GNU || fmt == BASHOS_PAX_FMT_OLDGNU){
         int long_name = strlen(named) > (fmt == BASHOS_PAX_FMT_OLDGNU ? 99U : 100U);
         st.st_size = (off_t)len;
-        bad = emit_ext(out, fmt, named, long_name, NULL, 0, &st, numext, NULL) < 0 ||
+        bad = emit_ext(out, fmt, named, long_name, NULL, 0, &st, numext, NULL, 0) < 0 ||
               (hdr_format = fmt, write_header(out, named, &st, 'D', NULL) < 0) ||
               fwrite(dumpdir, 1, len, out) != len;
         for(size_t i = len; !bad && i % 512; i++) fputc(0, out);
     } else {
         char *recs = NULL; size_t rl = 0, rcap = 0;
         int need_path = !ustar_name_ok(arc);
-        bad = append_pax_record_n(&recs, &rl, &rcap, "GNU.dumpdir", dumpdir, len) < 0 ||
+        bad = (ctx->xattrs && pax_xattr_records(path, 0, &recs, &rl, &rcap) < 0) ||
+              append_pax_record_n(&recs, &rl, &rcap, "GNU.dumpdir", dumpdir, len) < 0 ||
               write_pax_ext_n(out, arc, need_path, NULL, &st, numext, recs, rl) < 0 ||
               (hdr_format = fmt, write_header(out, need_path ? pax_fallback_name(arc) : arc, &st, '5', NULL) < 0);
         free(recs);
@@ -2881,7 +2964,7 @@ static int cpio_tar_member(FILE *t, const char *name, struct stat *st, char type
     hdr_uname = owner_name(st->st_uid); hdr_gname = group_name(st->st_gid);
     if(type != '0') st->st_size = 0; else st->st_size = (off_t)size;
     int numext = pax_numeric_ext(st, type == '0');
-    if(emit_ext(t, BASHOS_PAX_FMT_DEFAULT, name, long_name, link, long_link, st, numext, NULL) < 0) return -1;
+    if(emit_ext(t, BASHOS_PAX_FMT_DEFAULT, name, long_name, link, long_link, st, numext, NULL, 0) < 0) return -1;
     if(write_header(t, long_name ? pax_fallback_name(name) : name, st, type, long_link ? "" : link) < 0) return -1;
     if(type != '0') return 0;
     char buf[8192]; unsigned long long left = size;
@@ -3128,7 +3211,7 @@ int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_
             if(read_padded_body(out, sz, &body) == 0){
                 struct pax_meta m = {0};
                 if(t == 'L'){ trim_gnu_long_body(body, sz); free(pending); pending = strdup(body); }
-                else if(pax_parse_records(body, sz, &m) == 0 && (m.path || m.sparse_name)){
+                else if(pax_parse_records(body, sz, &m, 0) == 0 && (m.path || m.sparse_name)){
                     free(pending); pending = strdup(m.sparse_name ? m.sparse_name : m.path);
                 }
                 pax_meta_free(&m);
@@ -3197,7 +3280,7 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
         if(t == 'x' || t == 'L' || t == 'K'){
             if(t == 'x'){
                 struct pax_meta m = {0};
-                if(pax_parse_records(body, sz, &m) == 0 && (m.path || m.sparse_name)){
+                if(pax_parse_records(body, sz, &m, 0) == 0 && (m.path || m.sparse_name)){
                     free(pending); pending = strdup(m.sparse_name ? m.sparse_name : m.path);
                 }
                 pax_meta_free(&m);
@@ -3466,6 +3549,7 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
     else if(!strncmp(kv, "gid:=", 5)) { bad = pax_number(kv + 5, &writer->gid) < 0; writer->override_gid = 1; }
     else if(!strncmp(kv, "uname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->uname, sizeof writer->uname, "%s", kv + 7); writer->set_uname = 1; }
     else if(!strncmp(kv, "gname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->gname, sizeof writer->gname, "%s", kv + 7); writer->set_gname = 1; }
+    else if(!strcmp(kv, "xattrs")) writer->xattrs = 1;
     else if(!strcmp(kv, "clamp-mtime")) writer->clamp_mtime = 1;
     else if(!strncmp(kv, "exclude:=", 9)) { bad = *nexcl == 64 || !kv[9]; if(!bad) excl[(*nexcl)++] = kv + 9; }
     else if(!strncmp(kv, "exclude-ignore:=", 16)) return bashos_pax_add_rule_file(writer, kv + 16, 0);

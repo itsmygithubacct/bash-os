@@ -571,6 +571,20 @@
       "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\ne tar -cf x.tar nosuch\nprintf 'junk' > bad.tar; e tar -tf bad.tar\ne tar -xf nosuch.tar\ne tar --bogus\ne tar -@\ne tar\ne tar -f\ne tar -c\ne tar -cf o.tar\ne tar -tf nosuch\ne tar -x -t\ne tar --sort=bogus -cf o.tar .\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "binary-user-xattrs-gnu-interchange",
+      "kind": "parity",
+      "purpose": "Exchange PAX archives with GNU tar in both directions, including binary and empty user attributes, escaped keys and directory metadata.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "python3",
+        "rm"
+      ],
+      "script": "set -e\nmkdir tree from_builtin from_gnu\nprintf payload > tree/f\n/usr/bin/python3 - <<'PYTHON'\nimport os\nfor path in ('tree', 'tree/f'):\n    os.setxattr(path, 'user.label%=', b'blue\\x00\\xff\\nred')\n    os.setxattr(path, 'user.empty', b'')\nPYTHON\ntar --xattrs --format=pax -cf ours.tar tree\n/usr/bin/tar --xattrs -xf ours.tar -C from_builtin\n/usr/bin/tar --xattrs --format=pax -cf gnu.tar tree\ntar --xattrs -xf gnu.tar -C from_gnu\n/usr/bin/python3 - <<'PYTHON'\nimport os\nfor dest in ('from_builtin', 'from_gnu'):\n    for path in ('tree', 'tree/f'):\n        for key in ('user.label%=', 'user.empty'):\n            assert os.getxattr(dest + '/' + path, key) == os.getxattr(path, key)\nPYTHON\nrm ours.tar gnu.tar",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

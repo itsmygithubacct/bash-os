@@ -811,6 +811,11 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && !strcmp(w, "--no-wildcards")) { read_options.wildcards = 0; continue; }
         else if (!end_options && !strcmp(w, "--absolute-names")) opts = "P";
         else if (!end_options && !strcmp(w, "--sparse")) opts = "S";
+        else if (!end_options && !strcmp(w, "--xattrs")) {
+            read_options.xattrs = writer.xattrs = 1;
+            tar_set_format(&writer, "pax"); continue;
+        }
+        else if (!end_options && !strcmp(w, "--no-xattrs")) { read_options.xattrs = writer.xattrs = 0; continue; }
         else if (!end_options && !strcmp(w, "--acls")) { read_options.acls = writer.acls = 1; continue; }
         else if (!end_options && !strcmp(w, "--no-acls")) { read_options.acls = writer.acls = 0; continue; }
         else if (!end_options && !strcmp(w, "--delete")) {
@@ -972,6 +977,9 @@ int tar_builtin(WORD_LIST *list)
     }
     if (read_options.top_level && absolute_names) {
         builtin_error("'--one-top-level' cannot be used with '--absolute-names'"); fputs(TAR_TRY, stderr); rc = 2; goto done;
+    }
+    if (mode == 'c' && writer.xattrs && !writer.posix) {
+        builtin_error("--xattrs can be used only on POSIX archives"); fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
     if (writer.clamp_mtime && !writer.override_mtime) {
         builtin_error("--clamp-mtime needs a date specified using --mtime"); fputs(TAR_TRY, stderr); rc = 2; goto done;

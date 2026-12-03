@@ -36,7 +36,7 @@ struct bashos_pax_read_options {
     int absolute_names;
     struct bashos_pax_xform *xforms;
     /* acls (tar --acls): restore SCHILY.acl.access/default records. */
-    int acls;
+    int acls, xattrs;
     /* to_command (tar --to-command): pipe each regular member to this
        /bin/sh command with GNU's TAR_* variables; archive is TAR_ARCHIVE. */
     const char *to_command, *archive;
@@ -116,7 +116,7 @@ struct bashos_pax_write_context {
     /* sparse (tar -S): files with holes become GNU PAX 1.0 sparse members */
     int sparse;
     /* acls (tar --acls): store POSIX ACLs as SCHILY.acl.* records */
-    int acls;
+    int acls, xattrs;
     /* update (pax -u, tar -u): skip files no newer than their archived copy */
     int update;
     /* dereference (pax -L, tar -h): archive what symlinks point to;
