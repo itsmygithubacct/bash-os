@@ -2547,6 +2547,11 @@ bsv_up (const char *name)
           dup2 (fd, STDERR_FILENO);
           if (fd > STDERR_FILENO) close (fd);
         }
+      /* Drop the shell's other descriptors (a saved stdout copy, a command
+         substitution pipe): a long-lived supervisor holding them makes
+         out=$(systemctl start X >/dev/null) wait forever (a1-115). */
+      for (int k = 3; k < 1024; k++)
+        close (k);
       bsv_supervise (name);
     }
   printf ("%s: up\n", name);
