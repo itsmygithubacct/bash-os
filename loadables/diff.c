@@ -2174,6 +2174,23 @@ bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top)
     if (o->no_deref && !missing && !bd_is_stdin (p0) && !bd_is_stdin (p1) &&
         (S_ISLNK (s0.st_mode) || S_ISLNK (s1.st_mode)))
         return bd_compare_links (p0, &s0, p1, &s1, o);
+    /* A directory entry can be a device or FIFO. Opening it for a
+       byte comparison may block even when the opposite entry is absent. */
+    if (!top && ((!(missing & 1) && !S_ISREG (s0.st_mode)) ||
+                 (!(missing & 2) && !S_ISREG (s1.st_mode)))) {
+        if (missing) {
+            const char *path = missing & 1 ? p1 : p0;
+            const char *base = strrchr (path, '/');
+            printf ("Only in %.*s: %s\n", (int) (base - path), path, base + 1);
+        } else if (s0.st_dev == s1.st_dev && s0.st_ino == s1.st_ino) {
+            if (o->sflag) printf ("Files %s and %s are identical\n", p0, p1);
+            return bd_finish_output (0);
+        } else {
+            printf ("File %s is a %s while file %s is a %s\n",
+                    p0, bd_file_type (&s0), p1, bd_file_type (&s1));
+        }
+        return bd_finish_output (1);
+    }
     if (top && !o->paginate) return bd_compare_files (p0, p1, o, NULL, missing);
     /* GNU C-quotes the names on the "diff OPTIONS A B" line. */
     char *q0 = bd_cquote (p0), *q1 = q0 ? bd_cquote (p1) : NULL;
