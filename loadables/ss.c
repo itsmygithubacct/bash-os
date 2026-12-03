@@ -281,8 +281,13 @@ bss_pidmap_load (struct bss_pidmap *m)
 
 static int
 bss_pidmap_lookup (struct bss_pidmap *m, unsigned long inode,
-                   char *out, size_t outsz)
+                   char *out, size_t outsz, int legacy)
 {
+  if (legacy) {
+    for (size_t i = 0; inode && i < m->n; i++)
+      if (m->v[i].inode == inode) return snprintf (out, outsz, " %d/%s", (int)m->v[i].pid, m->v[i].comm);
+    return snprintf (out, outsz, " -");
+  }
   if (inode == 0)
     return 0;
   out[0] = 0;
@@ -474,7 +479,7 @@ bss_print_header (struct bss_render_ctx *c)
     {
       fprintf (c->out, "Proto Recv-Q Send-Q Local Address               "
               "Foreign Address             State%s\n",
-              c->show_pid ? "        PID/Program" : "");
+              c->show_pid ? "        PID/Program name" : "");
     }
   else
     {
@@ -532,13 +537,13 @@ bss_cb_inet (struct nlmsghdr *h, void *vctx)
                    pa, sizeof pa, 1, c->legacy_columns);
   if (c->show_pid)
     bss_pidmap_lookup (c->pidmap, (unsigned long) m->idiag_inode,
-                       proc, sizeof proc);
+                       proc, sizeof proc, c->legacy_columns);
   /* The base message contains queue lengths, including the backlog for
    * listeners. No INET_DIAG_SKMEMINFO attribute is needed for these columns. */
   if (c->legacy_columns)
     {
       fprintf (c->out, "%-5s %-6u %-6u %-26s %-26s %s%s\n",
-              c->netid, m->idiag_rqueue, m->idiag_wqueue, la, pa,
+              c->netid, m->idiag_rqueue, m->idiag_state == BSS_TCP_LISTEN ? 0 : m->idiag_wqueue, la, pa,
               bss_inet_state_name (c->netid, m->idiag_state, 1), proc);
     }
   else
@@ -607,7 +612,7 @@ bss_cb_unix (struct nlmsghdr *h, void *vctx)
   char proc[128] = { 0 };
   if (c->show_pid)
     bss_pidmap_lookup (c->pidmap, (unsigned long) m->udiag_ino,
-                       proc, sizeof proc);
+                       proc, sizeof proc, c->legacy_columns);
   const char *stname = c->legacy_columns
     ? bss_unix_diag_state (m->udiag_state)
     : ss_state_name (m->udiag_state);
@@ -680,17 +685,18 @@ bss_proc_inet (const char *path, const char *netid, int family,
                            &txq, &rxq, &u0, &u1, &u2, &inode);
       if (parsed < 10)
         continue;
-      if (listen_only && st != (strncmp (netid, "udp", 3) == 0 ? 7U : BSS_TCP_LISTEN))
+      int listener = st == (strncmp (netid, "udp", 3) == 0 ? 7U : BSS_TCP_LISTEN);
+      if ((listen_only > 0 && !listener) || (listen_only < 0 && listener))
         continue;
       if (bss_proc_parse_addr (laddr, family, local, sizeof local, c->legacy_columns) < 0
           || bss_proc_parse_addr (raddr, family, remote, sizeof remote, c->legacy_columns) < 0)
         continue;
       char proc[128] = { 0 };
       if (c->show_pid)
-        bss_pidmap_lookup (c->pidmap, inode, proc, sizeof proc);
+        bss_pidmap_lookup (c->pidmap, inode, proc, sizeof proc, c->legacy_columns);
       if (c->legacy_columns)
         fprintf (c->out, "%-5s %-6u %-6u %-26s %-26s %s%s\n",
-                netid, rxq, txq, local, remote,
+                netid, rxq, st == BSS_TCP_LISTEN ? 0 : txq, local, remote,
                 bss_inet_state_name (netid, (unsigned char) st, 1), proc);
       else
         fprintf (c->out, "%-6s %-11s %-7u %-7u  %-22s %s%s\n",
@@ -726,7 +732,7 @@ bss_proc_unix (struct bss_render_ctx *c, int listen_only)
                            "%*s %*x %*x %lx %lx %lx %lu %199[^\n]",
                            &flags, &type, &st, &inode, path);
       if (parsed < 4) continue;
-      if (listen_only && !(flags & 0x10000)) continue;
+      if ((listen_only > 0 && !(flags & 0x10000)) || (listen_only < 0 && (flags & 0x10000))) continue;
       /* Proc St is already an SS_* value. The ss surface remaps it onto
        * TCP abbreviations. netstat legacy columns print the SS_* name. */
       const char *stname;
@@ -744,7 +750,7 @@ bss_proc_unix (struct bss_render_ctx *c, int listen_only)
       const char *p = path[0] ? path : "*";
       char proc[128] = { 0 };
       if (c->show_pid)
-        bss_pidmap_lookup (c->pidmap, inode, proc, sizeof proc);
+        bss_pidmap_lookup (c->pidmap, inode, proc, sizeof proc, c->legacy_columns);
       if (c->legacy_columns)
         fprintf (c->out, "%-5s 0      0      %-26s %-26s %s%s\n",
                 typestr, p, "*", stname, proc);
@@ -784,6 +790,8 @@ bss_do_inet (int fd, int family, int proto, const char *netid,
              struct bss_render_ctx *c, struct bss_opts *o)
 {
   unsigned states = o->listen_only ? (1U << (proto == IPPROTO_UDP ? 7 : BSS_TCP_LISTEN)) : BSS_TCPF_ALL;
+  if (o->legacy_columns && !o->listen_only && !o->all_states)
+    states &= ~(1U << (proto == IPPROTO_UDP ? 7 : BSS_TCP_LISTEN));
   unsigned seq = bss_seq ();
   c->netid = netid;
   if (bss_send_inet_req (fd, family, proto, states, seq) < 0)
@@ -795,6 +803,7 @@ static int
 bss_do_unix (int fd, struct bss_render_ctx *c, struct bss_opts *o)
 {
   unsigned states = o->listen_only ? BSS_TCPF_LISTEN : ~0U;
+  if (o->legacy_columns && !o->listen_only && !o->all_states) states &= ~BSS_TCPF_LISTEN;
   unsigned seq = bss_seq ();
   c->netid = "u_str";
   if (bss_send_unix_req (fd, states, seq) < 0)
@@ -848,8 +857,9 @@ bss_table (int family, int proto, const char *netid, const char *path,
       if (!out) return -1;
       ctx->out = out;
       errno = 0;
-      rc = family == AF_UNIX ? bss_proc_unix (ctx, o->listen_only)
-           : bss_proc_inet (path, netid, family, ctx, o->listen_only);
+      int filter = (o->legacy_columns && !o->all_states && !o->listen_only) ? -1 : o->listen_only;
+      rc = family == AF_UNIX ? bss_proc_unix (ctx, filter)
+           : bss_proc_inet (path, netid, family, ctx, filter);
       int proc_errno = errno;
       if (rc != 0 && o->legacy_columns)
         builtin_error ("%s: %s", family == AF_UNIX ? "/proc/net/unix" : path,
@@ -873,7 +883,10 @@ bss_run (struct bss_opts *o)
     .legacy_columns = o->legacy_columns, .pidmap = &pm, .rows = 0,
     .out = stdout
   };
-  if (!o->no_header)
+  if (o->legacy_columns && (o->show_tcp || o->show_udp))
+    printf ("Active Internet connections (%s)\n", o->listen_only ? "only servers" :
+            o->all_states ? "servers and established" : "w/o servers");
+  if (!o->no_header && (!o->legacy_columns || o->show_tcp || o->show_udp))
     bss_print_header (&ctx);
   int rc = 0;
   if (o->show_tcp)

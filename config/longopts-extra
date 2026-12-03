@@ -128,7 +128,8 @@ fdisk: bytes color compatibility cylinders getsz heads help list list-details lo
 fsck: help version
 fsfreeze: freeze help unfreeze version
 fstrim: all dry-run fstab help length listed-in minimum offset quiet-unsupported types verbose version
-genl: help
+genetstat: all help interfaces listening numeric programs route statistics tcp udp unix version
+nl: help
 halt: force halt help no-wall no-wtmp poweroff reboot wtmp-only
 hwclock: adjfile adjust date delay directisa get hctosys help localtime noadjfile param-get param-index param-set predict rtc set show systohc systz test update-drift utc verbose version vl-clear vl-read
 losetup: all associated detach detach-all direct-io find help json list loop-ref noheadings nooverlap offset output output-all partscan raw read-only sector-size set-capacity show sizelimit verbose version
