@@ -11,7 +11,9 @@
 struct bashos_pax_xform;
 int bashos_pax_xform_add(struct bashos_pax_xform **, const char *expr);
 void bashos_pax_xform_free(struct bashos_pax_xform **);
+struct pax_owner_filter;
 struct bashos_pax_read_options {
+    const struct pax_owner_filter *owners;
     int extract, verbose, tar_mode, to_stdout, preserve;
     /* same_owner: chown each extracted member to the archived owner (GNU
        tar's default for root, --same-owner; pax -p o). numeric_owner: use
@@ -91,6 +93,7 @@ struct bashos_pax_hardlink;
 enum { BASHOS_PAX_FMT_DEFAULT = 0, BASHOS_PAX_FMT_GNU, BASHOS_PAX_FMT_OLDGNU, BASHOS_PAX_FMT_V7 };
 /* Zero-initialize once per output archive and clear on every exit path. */
 struct bashos_pax_write_context {
+    const struct pax_owner_filter *owners;
     struct bashos_pax_hardlink *links;
     int no_recurse, hard_dereference, override_mtime, reset_atime;
     time_t mtime;

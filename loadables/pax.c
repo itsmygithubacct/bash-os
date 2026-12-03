@@ -1329,6 +1329,47 @@ static void pax_list_dumpdir(const char *dd, size_t len){
     putchar('\n');
 }
 
+struct pax_id_list { unsigned long *ids; size_t count; };
+struct pax_owner_filter { struct pax_id_list users, groups; };
+
+static int pax_add_id(struct pax_owner_filter *filter, int user, const char *value){
+    struct pax_id_list *list = user ? &filter->users : &filter->groups;
+    unsigned long id;
+    if(value[0] == '#'){
+        char *end;
+        errno = 0;
+        id = strtoul(value + 1, &end, 0);
+        if(errno || end == value + 1 || *end || id > UINT_MAX) goto invalid;
+    } else {
+        if(value[0] == '\\' && value[1] == '#') value++;
+        if(user){
+            struct passwd *pw = getpwnam(value);
+            if(!pw) goto invalid;
+            id = pw->pw_uid;
+        } else {
+            struct group *gr = getgrnam(value);
+            if(!gr) goto invalid;
+            id = gr->gr_gid;
+        }
+    }
+    unsigned long *ids = realloc(list->ids, (list->count + 1) * sizeof *ids);
+    if(!ids){ builtin_error("out of memory"); return -1; }
+    list->ids = ids; ids[list->count++] = id;
+    return 0;
+invalid:
+    builtin_error("unknown %s: %s", user ? "user" : "group", value);
+    return -1;
+}
+
+static int pax_id_matches(const struct pax_id_list *list, unsigned long id){
+    for(size_t i = 0; i < list->count; i++) if(list->ids[i] == id) return 1;
+    return !list->count;
+}
+
+static int pax_owner_matches(const struct pax_owner_filter *filter, unsigned long uid, unsigned long gid){
+    return !filter || (pax_id_matches(&filter->users, uid) && pax_id_matches(&filter->groups, gid));
+}
+
 static int tar_member_matches(const struct bashos_pax_read_options *o, const char *wanted, const char *name){
     if(o->wildcards){
         int flags = (o->ignore_case ? FNM_CASEFOLD : 0) | (o->no_recurse ? 0 : FNM_LEADING_DIR);
@@ -1501,7 +1542,11 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         }
 
         int selected = !options->end_offset && options->count == 0;
-        if(options->pax_mode){
+        if(options->pax_mode && !pax_owner_matches(options->owners,
+                eff.has_uid ? eff.uid : octal((char *)h + 108, 8),
+                eff.has_gid ? eff.gid : octal((char *)h + 116, 8))){
+            selected = 0;
+        } else if(options->pax_mode){
             int matched = 0;
             for(size_t i = 0; i < options->count && !matched; i++){
                 if(options->first_match && found[i]){
@@ -2230,7 +2275,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
        unless -o uname:=/gname:= (tar --owner/--group/--numeric-owner) set them. */
     hdr_uname = ctx->set_uname ? ctx->uname : owner_name(st.st_uid);
     hdr_gname = ctx->set_gname ? ctx->gname : group_name(st.st_gid);
-    int skip_header = !*arc || (ctx->update && archived_current(ctx, arc, st.st_mtime));
+    int skip_header = !pax_owner_matches(ctx->owners, stp->st_uid, stp->st_gid) || !*arc || (ctx->update && archived_current(ctx, arc, st.st_mtime));
     int fmt = ctx->format;
     hdr_format = fmt;
     /* GNU and v7 store a directory's name with a trailing '/', as GNU tar. */
@@ -2630,7 +2675,7 @@ static int cpio_write_path(struct pax_cpio_out *c, const char *path, struct bash
     char *arc = archive_name(ctx, path, XF_REG);
     if(!arc){ builtin_error("out of memory"); return 1; }
     int rc = 0;
-    if(*arc){
+    if(*arc && pax_owner_matches(ctx->owners, st.st_uid, st.st_gid)){
         if(ctx->verbose_out) fprintf(ctx->verbose_out, "%s\n", arc);
         ctx->written++;
         if(S_ISLNK(st.st_mode)){
@@ -3167,6 +3212,7 @@ static int path_join3(char *out, size_t outsz, const char *a, const char *b){
 /* pax -rw: -u, -k, -l, -v, and the hard links met so far (a name whose
    inode was already copied is linked to that copy). */
 struct pax_copy_opts {
+    const struct pax_owner_filter *owners;
     int update, keep_old, link, verbose;
     struct bashos_pax_hardlink *seen;
 };
@@ -3178,6 +3224,8 @@ static int copy_tree(const char *src, const char *dstroot, struct pax_copy_opts 
 
     struct stat st, cur;
     if(lstat(src, &st) < 0){ builtin_error("Unable to access %s: %s", src, strerror(errno)); return 1; }
+    int selected = pax_owner_matches(o->owners, st.st_uid, st.st_gid);
+    if(!selected && !S_ISDIR(st.st_mode)) return 0;
     int exists = lstat(dst, &cur) == 0;
     if(exists && cur.st_dev == st.st_dev && cur.st_ino == st.st_ino){
         if(o->link && !S_ISDIR(st.st_mode)) return 0;
@@ -3186,10 +3234,10 @@ static int copy_tree(const char *src, const char *dstroot, struct pax_copy_opts 
     }
     if(!S_ISDIR(st.st_mode) && exists && !S_ISDIR(cur.st_mode) &&
        (o->keep_old || (o->update && cur.st_mtime >= st.st_mtime))) return 0;
-    if(o->verbose) fprintf(stderr, "%s\n", dst);
+    if(selected && o->verbose) fprintf(stderr, "%s\n", dst);
     if(S_ISDIR(st.st_mode)){
-        if(mkpath_parents(dst, 0755) < 0){ builtin_error("%s: mkdir parent: %s", dst, strerror(errno)); return 1; }
-        if(mkdir(dst, st.st_mode & 0777) < 0 && errno != EEXIST){ builtin_error("%s: %s", dst, strerror(errno)); return 1; }
+        if(selected && mkpath_parents(dst, 0755) < 0){ builtin_error("%s: mkdir parent: %s", dst, strerror(errno)); return 1; }
+        if(selected && mkdir(dst, st.st_mode & 0777) < 0 && errno != EEXIST){ builtin_error("%s: %s", dst, strerror(errno)); return 1; }
         DIR *d = opendir(src);
         if(!d){ builtin_error("%s: %s", src, strerror(errno)); return 1; }
         int rc = 0; struct dirent *de;
@@ -3200,7 +3248,7 @@ static int copy_tree(const char *src, const char *dstroot, struct pax_copy_opts 
             rc |= copy_tree(child, dstroot, o);
         }
         closedir(d);
-        set_mtime(dst, st.st_mtime, 0);
+        if(selected) set_mtime(dst, st.st_mtime, 0);
         return rc;
     }
     if(mkpath_parents(dst, 0755) < 0){ builtin_error("%s: mkdir parent: %s", dst, strerror(errno)); return 1; }
@@ -3305,14 +3353,14 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
 
 /* POSIX utility-syntax options: letters group (-wvf ARCHIVE, -rf ARCHIVE),
    and an option-argument is the rest of the word or the next word. */
-int pax_builtin(WORD_LIST *list){
+static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
     int read_mode=0, write_mode=0, verbose=0, append=0, same_owner=0;
     int complement=0, first_match=0, keep_old=0, link_copy=0;
     unsigned long record = 10240;
     int cpio_fmt = 0, record_set = 0, gzip = 0;
     struct bashos_pax_xform *subst = NULL;
     const char *archive=NULL; WORD_LIST *files=NULL;
-    struct bashos_pax_write_context writer = {0};
+    struct bashos_pax_write_context writer = { .owners = owners };
     const char *excl[64]; size_t nexcl = 0;
     for(; list; list = list->next){
         const char *w=list->word->word;
@@ -3336,13 +3384,15 @@ int pax_builtin(WORD_LIST *list){
             case 'n': first_match=1; break;
             case 'k': keep_old=1; break;
             case 'l': link_copy=1; break;
-            case 'f': case 'o': case 'x': case 'b': case 'p': case 's': {
+            case 'U': case 'G': case 'f': case 'o': case 'x': case 'b': case 'p': case 's': {
                 char letter = *c;
                 if(!(v = pax_optarg(&list, &c))){
                     builtin_error("option requires an argument -- '%c'", letter);
                     return EX_USAGE;
                 }
-                if(letter == 'f') archive = v;
+                if(letter == 'U' || letter == 'G'){
+                    if(pax_add_id(owners, letter == 'U', v) < 0) return EX_USAGE;
+                } else if(letter == 'f') archive = v;
                 else if(letter == 's'){ if(pax_subst_add(&subst, v) < 0){ bashos_pax_xform_free(&subst); return EX_USAGE; } }
                 else if(letter == 'o'){ if(pax_set_option(v, &writer, excl, &nexcl) < 0) return EX_USAGE; }
                 else if(letter == 'x'){
@@ -3432,7 +3482,7 @@ int pax_builtin(WORD_LIST *list){
     if(writer.override_mtime){ builtin_error("mtime override requires -w"); rc = EX_USAGE; goto done; }
     if(mode==3){
         if(!files){ builtin_error("-rw copy mode needs a destination DIRECTORY"); rc = EX_USAGE; goto done; }
-        struct pax_copy_opts copy = { .update = writer.update, .keep_old = keep_old, .link = link_copy,
+        struct pax_copy_opts copy = { .owners = owners, .update = writer.update, .keep_old = keep_old, .link = link_copy,
                                       .verbose = verbose };
         WORD_LIST *last = files; while(last->next) last = last->next;
         rc = pax_copy(names, from_stdin ? nfiles : nfiles - 1, last->word->word, &copy);
@@ -3440,7 +3490,7 @@ int pax_builtin(WORD_LIST *list){
     }
     {
         struct bashos_pax_read_options options = {
-            .extract = mode == 2, .verbose = verbose, .same_owner = mode == 2 && same_owner,
+            .owners = owners, .extract = mode == 2, .verbose = verbose, .same_owner = mode == 2 && same_owner,
             .pax_mode = 1, .members = (const char **)names, .count = nfiles, .wildcards = 1,
             .complement = complement, .first_match = first_match, .keep_old = keep_old,
             .update = writer.update, .xforms = writer.xforms };
@@ -3450,6 +3500,13 @@ done:
     if(from_stdin) for(size_t i = 0; i < nfiles; i++) free(names[i]);
     free(names);
     bashos_pax_xform_free(&writer.xforms);
+    return rc;
+}
+
+int pax_builtin(WORD_LIST *list){
+    struct pax_owner_filter owners = {0};
+    int rc = pax_main(list, &owners);
+    free(owners.users.ids); free(owners.groups.ids);
     return rc;
 }
 
@@ -3465,6 +3522,7 @@ char *pax_doc[] = {
     "holes as GNU PAX 1.0 sparse members; -o acls stores POSIX ACLs (SCHILY.acl.*).",
     "Members are stored with their owner's user and group names.",
     "Option letters group as POSIX allows (pax -wf ARCHIVE FILE..., pax -rvf ARCHIVE).",
+    "-U USER and -G GROUP select owners by name or #ID.",
     "-z reads or writes a gzip-compressed archive.",
     "-x ustar|pax names the write format (ustar, with pax headers only when needed);",
     "-x gnu|oldgnu|v7 writes GNU tar's formats (GNU magic and ././@LongLink names;",
