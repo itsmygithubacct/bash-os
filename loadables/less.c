@@ -283,7 +283,7 @@ bl_sigwinch (int sig)
 }
 
 static void
-bl_install_sigwinch (struct sigaction *oldsa, int *installed)
+bl_watch_terminal (int signo, struct sigaction *oldsa, int *installed)
 {
     struct sigaction sa;
 
@@ -291,15 +291,15 @@ bl_install_sigwinch (struct sigaction *oldsa, int *installed)
     memset (&sa, 0, sizeof sa);
     sa.sa_handler = bl_sigwinch;
     sigemptyset (&sa.sa_mask);
-    if (sigaction (SIGWINCH, &sa, oldsa) == 0)
+    if (sigaction (signo, &sa, oldsa) == 0)
         *installed = 1;
 }
 
 static void
-bl_restore_sigwinch (const struct sigaction *oldsa, int installed)
+bl_unwatch_terminal (int signo, const struct sigaction *oldsa, int installed)
 {
     if (installed)
-        sigaction (SIGWINCH, oldsa, NULL);
+        sigaction (signo, oldsa, NULL);
 }
 
 /* Return non-zero when every byte of s is an ASCII digit. Mirrors
@@ -869,21 +869,24 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
     }
     int cols = 80;
     struct winsize ws;
-    struct sigaction old_winch;
-    int have_winch = 0;
+    struct sigaction old_winch, old_cont;
+    int have_winch = 0, have_cont = 0;
     int first_prompt = 1;
     int ends_seen = 0;
     if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
         cols = (int) ws.ws_col;
 
     bl_resize_seen = 0;
-    bl_install_sigwinch (&old_winch, &have_winch);
+    bl_watch_terminal (SIGWINCH, &old_winch, &have_winch);
+    bl_watch_terminal (SIGCONT, &old_cont, &have_cont);
     bl_key_reset ();
 
     for (;;)
     {
         if (bl_resize_seen)
         {
+            /* The interactive shell restores cooked mode while the job is stopped. */
+            if (have_termios) tcsetattr (tty, TCSANOW, &raw);
             int new_rows = bl_term_rows ();
             rows = new_rows > 0 ? new_rows : rows;
             if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
@@ -1131,7 +1134,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
     }
 
     if (have_termios) tcsetattr (tty, TCSANOW, &old);
-    bl_restore_sigwinch (&old_winch, have_winch);
+    bl_unwatch_terminal (SIGCONT, &old_cont, have_cont);
+    bl_unwatch_terminal (SIGWINCH, &old_winch, have_winch);
     if (enter && leave) bl_write (tty, leave);
     free (enter); free (leave);
     free (filtered.v); free (filtered.len);

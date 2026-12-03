@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4915,6 +4915,27 @@
+@@ -4915,6 +4915,26 @@
  	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
  	    }
          }
@@ -10,8 +10,7 @@
 +      if (builtin && !already_forked && interactive && job_control &&
 +          subshell_environment == 0 &&
 +          (STREQ (this_command_name, "cat") || STREQ (this_command_name, "sleep") ||
-+           STREQ (this_command_name, "tail") || STREQ (this_command_name, "less") ||
-+           STREQ (this_command_name, "more")))
++           STREQ (this_command_name, "tail") || STREQ (this_command_name, "less")))
 +        {
 +          char *label = savestring (the_printed_command_except_trap ?
 +                                    the_printed_command_except_trap : this_command_name);
