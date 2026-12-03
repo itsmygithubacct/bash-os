@@ -56,6 +56,16 @@
       "stdout": "tail\r\n"
     },
     {
+      "id": "record-pipe-eof",
+      "kind": "contract",
+      "purpose": "A canonical PTY reader must finish after the input pipe closes. Its input log contains only the supplied bytes.",
+      "script": "printf 'one\\ntwo\\n' | script record -E never -c 'wc -l' -I input.log -O output.log\nprintf 'one\\ntwo\\n' > expected.log\n/usr/bin/cmp expected.log input.log\n",
+      "expected_status": 0,
+      "stdout": "2\r\n",
+      "stderr": "empty",
+      "timeout": 5
+    },
+    {
       "id": "record-input-no-echo",
       "kind": "contract",
       "purpose": "Independently verify the documented raw-log contract: preserve exact input bytes, output CRLF bytes and echo-disabled visible reply. Compare the entire raw file with independent fixed bytes, including any NUL or trailing data.",

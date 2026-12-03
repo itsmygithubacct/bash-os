@@ -528,7 +528,20 @@ bsc_record_cmd (WORD_LIST *args)
         if (sel < 0) { if (errno == EINTR) continue; break; }
         if (stdin_open && FD_ISSET (STDIN_FILENO, &rfds)) {
             ssize_t n = read (STDIN_FILENO, buf, sizeof buf);
+            if (n < 0 && errno == EINTR) continue;
             if (n <= 0) {
+                if (n == 0) {
+                    struct termios tio;
+                    if (tcgetattr (master, &tio) == 0 &&
+                        (tio.c_lflag & ICANON) && tio.c_cc[VEOF] != _POSIX_VDISABLE) {
+                        /* A pty has no write-side shutdown. Let the slave's
+                           line discipline interpret its configured EOF byte. */
+                        ssize_t w;
+                        do {
+                            w = write (master, &tio.c_cc[VEOF], 1);
+                        } while (w < 0 && errno == EINTR);
+                    }
+                }
                 stdin_open = 0;
                 continue;
             }

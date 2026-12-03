@@ -89,7 +89,7 @@ bwc_count_fast (FILE *f, bwc_counts *c)
     size_t off = 0, n;
     for (;;) {
         n = fread (buf + off, 1, sizeof buf - 4 - off, f);
-        int eof = (n == 0);
+        int eof = (n == 0 || feof (f));
         size_t have = off + n;
         B += (long long) n;
         /* keep the last two bytes for the next block unless this is the end:
@@ -150,7 +150,7 @@ bwc_count_stream (FILE *f, bwc_counts *c, int lflag, int wflag, int Lflag)
 #define BWC_WORDCHAR() do { if (!in_word) { in_word = 1; W++; } } while (0)
     for (;;) {
         n = fread (buf + off, 1, 65536, f);
-        int eof = (n == 0);
+        int eof = (n == 0 || feof (f));
         B += (long long) n;
         const unsigned char *p = buf, *end = buf + off + n;
         while (p < end) {
@@ -232,7 +232,7 @@ bwc_count_selected (FILE *f, bwc_counts *c, int lflag, int wflag,
         (!mflag || MB_CUR_MAX == 1)) {
         unsigned char buf[65536];
         size_t n;
-        while ((n = fread (buf, 1, sizeof buf, f)) != 0) {
+        while (!feof (f) && (n = fread (buf, 1, sizeof buf, f)) != 0) {
             c->bytes += (long long) n;
             c->chars += (long long) n;
             if (lflag) {
@@ -249,7 +249,7 @@ bwc_count_selected (FILE *f, bwc_counts *c, int lflag, int wflag,
         unsigned char buf[65536];
         long long width = 0;
         size_t n;
-        while ((n = fread (buf, 1, sizeof buf, f)) != 0) {
+        while (!feof (f) && (n = fread (buf, 1, sizeof buf, f)) != 0) {
             c->bytes += (long long) n;
             c->chars += (long long) n;
             const unsigned char *p = buf, *end = buf + n;
