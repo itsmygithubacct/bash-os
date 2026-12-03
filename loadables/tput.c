@@ -736,7 +736,7 @@ tp_expand_compiled (const char *tmpl, WORD_LIST *args, const char *var,
 /* -1: no compiled entry, or this capability stays on the curated path.
    Otherwise a tput status. */
 static int
-emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *var)
+emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *var, int no_scrollback)
 {
   int flag = 0, npc = 0, kind;
   int32_t num = 0;
@@ -790,7 +790,7 @@ emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *v
     }
   rc = tp_expand_compiled (str, args, var, npc, args == NULL, &out);
   free (str);
-  if (rc == 0 && !strcmp (cap, "clear"))
+  if (rc == 0 && !no_scrollback && !strcmp (cap, "clear"))
     {
       char *e3 = NULL;
       if (bt_compiled_lookup (term, "E3", NULL, NULL, &e3, NULL) == 2 && e3)
@@ -1135,7 +1135,7 @@ done:
 extern char *tput_doc[];   /* forward decl */
 
 static int
-emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, int explicit_term)
+emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, int explicit_term, int no_scrollback)
 {
   char buf[128];
   const char *tmpl;
@@ -1152,13 +1152,15 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
     return tp_initialize (term, !strcmp (cap, "reset"), var);
   if (!tp_leave_curated (cap))
     {
-      int crc = emit_compiled (term, cap, args, var);
+      int crc = emit_compiled (term, cap, args, var, no_scrollback);
       if (crc >= 0)
         return crc;
     }
-  if (!known_term (term) && !load_side_term (&st, term))
+  if (!known_term (term) && !load_side_term (&st, term) &&
+      !(tp_leave_curated (cap) && safe_term_name (term) &&
+        bt_compiled_lookup (term, "cols", NULL, NULL, NULL, NULL) >= 0))
     {
-      fprintf (stderr, "tput: unknown terminal: %s\n", term ? term : "");
+      fprintf (stderr, "tput: unknown terminal \"%s\"\n", term ? term : "");
       return 3;
     }
   if (st.found)
@@ -1203,8 +1205,8 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
   if (!strcmp (cap, "clear") || !strcmp (cap, "clear_screen"))
     {
       if (!strncmp (term, "xterm", 5))
-        return bind_or_print (var, "\033[H\033[2J\033[3J", 0);
-      return bind_or_print (var, !strcmp (term, "linux") || !strcmp (term, "tmux-256color")
+        return bind_or_print (var, no_scrollback ? "\033[H\033[2J" : "\033[H\033[2J\033[3J", 0);
+      return bind_or_print (var, !no_scrollback && (!strcmp (term, "linux") || !strcmp (term, "tmux-256color"))
                             ? "\033[H\033[J\033[3J" : "\033[H\033[J", 0);
     }
   if (!strcmp (cap, "home") || !strcmp (cap, "cursor_home"))
@@ -1453,7 +1455,7 @@ extern void dispose_words (WORD_LIST *);
    counts as not interpreted, and the status is then 4 plus that count,
    as ncurses 6.5 exits. Operands on the command line are ignored. */
 static int
-tput_read_stdin (const char *term, int explicit_term)
+tput_read_stdin (const char *term, int explicit_term, int no_scrollback)
 {
   char *line = NULL;
   size_t cap = 0;
@@ -1476,7 +1478,7 @@ tput_read_stdin (const char *term, int explicit_term)
         }
       if (!words)
         continue;
-      r = emit_cap (words->word->word, words->next, NULL, term, explicit_term);
+      r = emit_cap (words->word->word, words->next, NULL, term, explicit_term, no_scrollback);
       dispose_words (words);
       fflush (stdout);
       if (r == 1)
@@ -1500,7 +1502,7 @@ tput_builtin (WORD_LIST *list)
   const char *term = getenv ("TERM");
   const char *var = NULL;
   const char *verb;
-  int i, explicit_term = 0, from_stdin = 0;
+  int i, explicit_term = 0, from_stdin = 0, no_scrollback = 0;
 
   if (!list) { builtin_usage (); return EX_USAGE; }
   if (!strcmp (list->word->word, "--help") || !strcmp (list->word->word, "-h"))
@@ -1514,6 +1516,7 @@ tput_builtin (WORD_LIST *list)
     {
       const char *opt = list->word->word;
       if (!strcmp (opt, "--")) { list = list->next; break; }
+      if (!strcmp (opt, "-x")) { no_scrollback = 1; list = list->next; continue; }
       if (!strcmp (opt, "-S")) { from_stdin = 1; list = list->next; continue; }
       if (!strncmp (opt, "-T", 2))
         {
@@ -1530,7 +1533,7 @@ tput_builtin (WORD_LIST *list)
       list = list->next;
     }
   if (from_stdin)
-    return tput_read_stdin (term, explicit_term);
+    return tput_read_stdin (term, explicit_term, no_scrollback);
   if (!list) { builtin_usage (); return EX_USAGE; }
   verb = list->word->word;
   list = list->next;
@@ -1587,7 +1590,7 @@ tput_builtin (WORD_LIST *list)
             }
           if (!known_term (term))
             {
-              fprintf (stderr, "tput: unknown terminal: %s\n", term);
+              fprintf (stderr, "tput: unknown terminal \"%s\"\n", term);
               return 3;
             }
         }
@@ -1628,7 +1631,7 @@ tput_builtin (WORD_LIST *list)
                   printf ("%s=%s\n", st.caps[i].key, st.caps[i].val);
               return EXECUTION_SUCCESS;
             }
-          fprintf (stderr, "tput: unknown terminal: %s\n", term);
+          fprintf (stderr, "tput: unknown terminal \"%s\"\n", term);
           return 3;
         }
       printf ("name=%s\ncols=80\nlines=24\ncolors=%s\n", term,
@@ -1651,10 +1654,10 @@ tput_builtin (WORD_LIST *list)
           else { builtin_error ("unknown or incomplete query option: %s", w); return EX_USAGE; }
           list = list->next;
         }
-      return emit_cap (cap, list, var, term, explicit_term);
+      return emit_cap (cap, list, var, term, explicit_term, no_scrollback);
     }
 
-  return emit_cap (verb, list, NULL, term, explicit_term);
+  return emit_cap (verb, list, NULL, term, explicit_term, no_scrollback);
 }
 
 char *tput_doc[] = {
