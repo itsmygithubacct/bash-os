@@ -327,6 +327,11 @@ bct_validate (const char *path, const char *label)
     static const char *const what[] = { "minute", "hour", "day-of-month", "month", "day-of-week" };
     static const int lo[] = { 0, 0, 1, 1, 0 }, hi[] = { 59, 23, 31, 12, 7 };
     while (!bad && (len = getline (&line, &cap, in)) >= 0) {
+        if (len && line[len - 1] != '\n') {
+            fputs ("new crontab file is missing newline before EOF, can't install.\n", stderr);
+            bad = 1;
+            break;
+        }
         lineno++;
         char *p = line;
         while (*p == ' ' || *p == '\t') p++;
