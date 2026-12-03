@@ -687,13 +687,29 @@ bsc_timing_dimension (const char **text, unsigned *value)
     return 0;
 }
 
+static void
+bsc_skip_header (FILE *fp)
+{
+    if (ftello (fp) == 0) {
+        char prefix[sizeof "Script started on YYYY-MM-DD "];
+        int year, month, day, used = 0;
+        if (fgets (prefix, sizeof prefix, fp) &&
+            sscanf (prefix, "Script started on %4d-%2d-%2d %n", &year, &month, &day, &used) == 3 &&
+            used == (int)sizeof prefix - 1) {
+            int c;
+            while ((c = getc (fp)) != '\n' && c != EOF) {}
+        } else rewind (fp);
+    }
+}
+
 static int
 bsc_replay_cmd (WORD_LIST *args)
 {
     const char *tim = NULL, *out = NULL, *in = NULL, *streams = "O";
     double divisor = 1.0;
     int out_fd = STDOUT_FILENO;
-    int npos = 0, session_log = 0;
+    int npos = 0, session_log = 0, combined = 0;
+    const char *cr_mode = "never";
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (strcmp (w, "-d") == 0 && p->next) {
@@ -708,6 +724,14 @@ bsc_replay_cmd (WORD_LIST *args)
             p = p->next;
         }
         else if (strcmp (w, "-I") == 0 && p->next) { in = p->next->word->word; p = p->next; }
+        else if (strcmp (w, "-c") == 0 && p->next) {
+            cr_mode = p->next->word->word;
+            if (strcmp (cr_mode, "never") && strcmp (cr_mode, "always") && strcmp (cr_mode, "auto")) {
+                builtin_error ("replay: invalid CR mode: %s", cr_mode); return EX_USAGE;
+            }
+            p = p->next;
+        }
+        else if (strcmp (w, "-B") == 0) combined = 1;
         else if (strcmp (w, "-H") == 0) session_log = 1;
         else if (strcmp (w, "-x") == 0 && p->next) { streams = p->next->word->word; p = p->next; }
         else if (strcmp (w, "-F") == 0 && p->next) {
@@ -739,20 +763,13 @@ bsc_replay_cmd (WORD_LIST *args)
     if (!ft) { builtin_error ("open %s: %s", tim, strerror (errno)); return EXECUTION_FAILURE; }
     FILE *fo = fopen (out, "rb");
     if (!fo) { builtin_error ("open %s: %s", out, strerror (errno)); fclose (ft); return EXECUTION_FAILURE; }
-    if (session_log && ftello (fo) == 0) {
-        char prefix[sizeof "Script started on YYYY-MM-DD "];
-        int year, month, day, used = 0;
-        if (fgets (prefix, sizeof prefix, fo) &&
-            sscanf (prefix, "Script started on %4d-%2d-%2d %n", &year, &month, &day, &used) == 3 &&
-            used == (int)sizeof prefix - 1) {
-            int c;
-            while ((c = getc (fo)) != '\n' && c != EOF) {}
-        } else rewind (fo);
-    }
+    if (session_log) bsc_skip_header (fo);
     FILE *fi = NULL;
-    if (in) {
+    if (combined) fi = fo;
+    else if (in) {
         fi = fopen (in, "rb");
         if (!fi) { builtin_error ("open %s: %s", in, strerror (errno)); fclose (fo); fclose (ft); return EXECUTION_FAILURE; }
+        if (session_log) bsc_skip_header (fi);
     }
 
     int rc = EXECUTION_SUCCESS;
@@ -798,6 +815,7 @@ bsc_replay_cmd (WORD_LIST *args)
         if (bsc_timing_bytes (&fields, &bytes) < 0 || *fields
             || !isfinite (delay / divisor) || delay / divisor > INT_MAX)
             goto timing_error;
+        if (session_log && !emit && !combined) continue;
         if (!src) {
             if (!emit) continue;
             builtin_error ("replay: input stream requires -I IN");
@@ -826,6 +844,9 @@ bsc_replay_cmd (WORD_LIST *args)
                 goto replay_done;
             }
             if (emit) {
+                if (!strcmp (cr_mode, "always") || (tag == 'I' && !strcmp (cr_mode, "auto")))
+                    for (size_t i = 0; i < got; i++)
+                        if (buf[i] == '\r') buf[i] = '\n';
                 size_t offset = 0;
                 while (offset < got) {
                     ssize_t written = write (out_fd, buf + offset, got - offset);
@@ -850,7 +871,7 @@ timing_error:
     builtin_error ("replay: %s: invalid timing record at line %lu", tim, line_number);
     rc = EXECUTION_FAILURE;
 replay_done:
-    if (fi) fclose (fi);
+    if (fi && fi != fo) fclose (fi);
     fclose (ft);
     fclose (fo);
     return rc;
@@ -869,7 +890,7 @@ bsc_print_help (void)
     puts ("        OUT/IN contain raw payload bytes, without util-linux metadata wrappers.");
     puts ("        -a / --append: append to OUT/IN/TIMING/CAST instead of truncating.");
     puts ("        Asciinema v2 header is suppressed when -a is appending to a non-empty CAST.");
-    puts ("    script replay TIMING OUT [-I IN] [-x OI] [-F FD] [-d DIVISOR]");
+    puts ("    script replay TIMING OUT [-I IN|-B] [-c auto|never|always] [-x OI] [-F FD] [-d DIVISOR]");
     puts ("        Re-emit OUT pacing per TIMING. -d 2 = 2x speed, 0.5 = 0.5x.");
     puts ("        Invalid replay data records, short logs and output errors return failure.");
     puts ("        Advanced H/S metadata is skipped without validation.");
@@ -920,7 +941,7 @@ char *script_doc[] = {
     "        OUT/IN contain raw payload bytes, without util-linux metadata wrappers.",
     "        -a / --append mirrors util-linux `script -a`: prior bytes preserved;",
     "        asciinema v2 header suppressed when CAST already non-empty.",
-    "    script replay TIMING OUT [-I IN] [-x OI] [-F FD] [-d DIVISOR]",
+    "    script replay TIMING OUT [-I IN|-B] [-c auto|never|always] [-x OI] [-F FD] [-d DIVISOR]",
     "        Re-emit OUT pacing per TIMING. -d 2 = 2× speed, 0.5 = 0.5×.",
     "        Invalid replay data records, short logs and output errors return failure.",
     "        Advanced H/S metadata is skipped without validation.",

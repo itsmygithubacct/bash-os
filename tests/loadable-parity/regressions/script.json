@@ -238,6 +238,15 @@
       "stdout": "reply:ready\r\nready\r\nreply:ready\r\nreply:ready\r\n",
       "stderr": "empty",
       "timeout": 10
+    },
+    {
+      "id": "replay-cr-mixed-streams",
+      "kind": "contract",
+      "purpose": "Select input and output from one session log, preserving NUL and converting CR for the selected stream.",
+      "script": "printf 'Script started on 2026-01-01 test\\ni\\r\\0o\\r\\n' > io\nprintf 'I 0 3\\nO 0 3\\n' > timing\nfor stream in I O; do\n for mode in auto always never; do\n  script replay -H -B -c \"$mode\" -x \"$stream\" timing io | od -An -tx1 | tr -d ' \\n'\n  printf '\\n'\n done\ndone",
+      "expected_status": 0,
+      "stdout": "690a00\n690a00\n690d00\n6f0d0a\n6f0a0a\n6f0d0a\n",
+      "stderr": "empty"
     }
   ]
 }
