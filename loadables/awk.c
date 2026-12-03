@@ -3042,7 +3042,10 @@ bawk_get_stream (bawk_ctx *c, const char *key, int op)
     else if (op == 2) fp = fopen (key, "a");
     else if (op == 3) fp = bawk_popen_guarded (key, 0, &pid, &status_fd);
     else if (op == 4) fp = bawk_popen_guarded (key, 1, &pid, &status_fd);
-    else if (op == 5) fp = fopen (key, "r");
+    else if (op == 5 && !strcmp (key, "-")) {
+        int fd = fcntl (STDIN_FILENO, F_DUPFD_CLOEXEC, 3);
+        if (fd >= 0 && !(fp = fdopen (fd, "r"))) close (fd);
+    } else if (op == 5) fp = fopen (key, "r");
     if (!fp) return NULL;
     c->streams[c->n_streams].key = bawk_strdup (key);
     c->streams[c->n_streams].op = op;
@@ -3159,7 +3162,9 @@ bawk_input_open_fatal (bawk_ctx *c, const char *name, int err)
 {
     if (c->out) fflush (c->out);
     fflush (stdout);
-    if (c->cur_off_set) {
+    if (c->mawk)
+        builtin_error ("cannot open \"%s\" (%s)", name, strerror (err));
+    else if (c->cur_off_set) {
         char loc[512];
         bawk_srcloc (c->cur_off, loc, sizeof loc);
         builtin_error ("%s: fatal: cannot open file `%s' for reading: %s", loc, name, strerror (err));
