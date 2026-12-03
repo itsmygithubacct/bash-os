@@ -19,6 +19,17 @@
       "script": "iconv --bogus </dev/null || echo \"rc=$?\"\niconv -@ </dev/null || echo \"rc=$?\"\niconv -f </dev/null || echo \"rc=$?\"\niconv --from-code </dev/null || echo \"rc=$?\"\niconv -f NOSUCH -t UTF-8 </dev/null || echo \"rc=$?\"\niconv -f UTF-8 -t NOSUCH </dev/null || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "verbose-input-names",
+      "kind": "parity",
+      "purpose": "Report explicit inputs in order, including standard input, while converting.",
+      "requires": [
+        "iconv"
+      ],
+      "script": "printf 'one\\n' > a; printf 'two\\n' > b\niconv --verbose -f ASCII -t UTF-8 a - b </dev/null && iconv --verbose </dev/null",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

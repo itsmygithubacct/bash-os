@@ -569,7 +569,7 @@ int
 iconv_builtin (WORD_LIST *list)
 {
     const char *from = "", *to = "", *output = NULL;
-    int omit = 0, list_only = 0;
+    int omit = 0, list_only = 0, verbose = 0;
     const char *files[256];
     int nfiles = 0, end_options = 0;
 
@@ -590,6 +590,7 @@ iconv_builtin (WORD_LIST *list)
                 v = p->word->word;
             }
             else if (!strcmp (w, "--list")) { list_only = 1; continue; }
+            else if (!strcmp (w, "--verbose")) { verbose = 1; continue; }
             else if (!strcmp (w, "--silent")) continue;   /* glibc still reports errors */
             else if (!strcmp (w, "--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
             else if (!strcmp (w, "--version")) { puts ("iconv (bash-os) 0.1.5"); return EXECUTION_SUCCESS; }
@@ -644,41 +645,31 @@ iconv_builtin (WORD_LIST *list)
     const char *codeset = nl_langinfo (CODESET);
     st.utf8_locale = codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
 
-    int rc = 0, out_fd = -1;
-    if (!nfiles) files[nfiles++] = "-";
-    /* Read every input before opening the output, so -o may name an input
-       file (glibc 2.41 converts in place). */
-    unsigned char **datas = calloc ((size_t) nfiles, sizeof *datas);
-    size_t *lens = calloc ((size_t) nfiles, sizeof *lens);
-    if (!datas || !lens) { free (datas); free (lens); builtin_error ("out of memory"); return 1; }
+    int rc = 0;
+    if (!nfiles) { files[nfiles++] = "-"; verbose = 0; }
+    /* Defer writing a named destination until all its inputs are read:
+       -o may name any input, even through another link. */
+    int named_output = output && strcmp (output, "-");
+    char *converted = NULL;
+    size_t converted_len = 0;
+    st.out = named_output ? open_memstream (&converted, &converted_len) : stdout;
+    if (!st.out) { builtin_error ("out of memory"); return 1; }
+
     for (int i = 0; i < nfiles; i++) {
+        if (verbose) fprintf (stderr, "%s:\n", files[i]);
         int fd = strcmp (files[i], "-") ? open (files[i], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
         if (fd < 0) { builtin_error ("cannot open input file `%s': %s", files[i], strerror (errno)); rc = 1; continue; }
-        int read_rc = bic_slurp (fd, &datas[i], &lens[i]);
+        unsigned char *data;
+        size_t len;
+        int read_rc = bic_slurp (fd, &data, &len);
+        if (read_rc < 0) { builtin_error ("unable to read %s: %s", files[i], strerror (errno)); rc = 1; }
         if (fd != STDIN_FILENO) close (fd);
-        if (read_rc < 0) { builtin_error ("unable to read %s: %s", files[i], strerror (errno)); rc = 1; datas[i] = NULL; }
+        if (read_rc < 0) continue;
+        int c = bic_convert (&st, data, len);
+        free (data);
+        if (c == 2) builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        if (c) { rc = 1; break; }
     }
-    if (output && strcmp (output, "-")) {
-        out_fd = open (output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-        if (out_fd < 0 || !(st.out = fdopen (out_fd, "w"))) {
-            builtin_error ("cannot open output file: %s", strerror (errno));
-            if (out_fd >= 0) close (out_fd);
-            for (int i = 0; i < nfiles; i++) free (datas[i]);
-            free (datas); free (lens);
-            return 1;
-        }
-    } else st.out = stdout;
-
-    int stop = 0;
-    for (int i = 0; i < nfiles; i++) {
-        if (datas[i] && !stop) {
-            int c = bic_convert (&st, datas[i], lens[i]);
-            if (c == 2) { builtin_error ("write error: %s", strerror (errno ? errno : EIO)); rc = 1; stop = 1; }
-            else if (c) { rc = 1; stop = 1; }
-        }
-        free (datas[i]);
-    }
-    free (datas); free (lens);
     /* glibc reports //IGNORE drops at the end, at the input's end position. */
     if (rc == 0 && st.failed && st.ignore && !omit) {
         fflush (st.out);
@@ -688,8 +679,15 @@ iconv_builtin (WORD_LIST *list)
     if (omit) st.failed = 0;
 #endif
     if (rc == 0 && st.failed) rc = 1;
-    if (st.out != stdout) {
-        if (fclose (st.out) == EOF) { builtin_error ("write error: %s", strerror (errno)); rc = 1; }
+    if (named_output) {
+        if (fclose (st.out) == EOF) { builtin_error ("write error: %s", strerror (errno)); free (converted); return 1; }
+        FILE *dest = fopen (output, "wb");
+        if (!dest) { builtin_error ("cannot open output file: %s", strerror (errno)); rc = 1; }
+        else {
+            int failed = fwrite (converted, 1, converted_len, dest) != converted_len;
+            if (fclose (dest) == EOF || failed) { builtin_error ("write error: %s", strerror (errno ? errno : EIO)); rc = 1; }
+        }
+        free (converted);
     } else if (fflush (stdout) == EOF || ferror (stdout)) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         clearerr (stdout);
@@ -709,6 +707,7 @@ char *iconv_doc[] = {
     "                           //IGNORE drops characters it cannot hold",
     "    -c                     drop characters that cannot be converted",
     "    -o, --output=FILE      write to FILE",
+    "        --verbose          report each named input on standard error",
     "    -s, --silent           accepted; errors are still reported, as in glibc",
     "    -l, --list             list the supported charsets",
     "",
