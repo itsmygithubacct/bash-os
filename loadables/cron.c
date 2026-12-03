@@ -30,6 +30,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <syslog.h>
 #include <time.h>
 
 #include "loadables.h"
@@ -813,6 +814,9 @@ bc_run_command (const char *user, const char *cmd, const struct bc_file_env *env
                 *w++ = *r;
         }
         *w = '\0';
+        openlog ("CRON", LOG_PID, LOG_CRON);
+        syslog (LOG_INFO, "(%s) CMD (%s)", user, own);
+        closelog ();
         FILE *in = tmpfile ();
         if (in) {
             if (input) {
