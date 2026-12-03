@@ -210,18 +210,6 @@ bdf_div_ceil (uint64_t n, uint64_t d)
     return n / d + (n % d != 0);
 }
 
-static const char *
-bdf_block_label (const bdf_opts *o)
-{
-    if (o->block_label[0])
-        return o->block_label;
-    if (o->mflag)
-        return "1M-blocks";
-    if (o->Pflag)
-        return "1024-blocks";
-    return "1K-blocks";
-}
-
 static uint64_t
 bdf_block_size (const bdf_opts *o)
 {
@@ -533,9 +521,9 @@ bdf_blocks_header (const bdf_opts *o, char *out, size_t outsz)
     int div1000, div1024, base1024;
     char num[64];
 
-    /* -P keeps the historical POSIX label ("1024-blocks", or the -B/-m label). */
+    /* -P always names the block size in bytes: "1024-blocks", "2048-blocks". */
     if (o->Pflag && !o->output_count) {
-        snprintf (out, outsz, "%s", bdf_block_label (o));
+        snprintf (out, outsz, "%" PRIu64 "-blocks", bdf_block_size (o));
         return;
     }
     /* A suffixed -B (1K, 2M) already spells GNU's binary unit. */
@@ -605,7 +593,7 @@ bdf_header_text (int field, const bdf_opts *o, char *out, size_t outsz)
             snprintf (out, outsz, "Available");
         break;
     case BDF_OUT_PCENT:
-        snprintf (out, outsz, "%s", (o->Pflag && !o->output_count) ? "Capacity" : "Use%");
+        snprintf (out, outsz, "%s", (o->Pflag && !o->output_count && !o->hflag && !o->Hflag) ? "Capacity" : "Use%");
         break;
     case BDF_OUT_FILE: snprintf (out, outsz, "File"); break;
     case BDF_OUT_TARGET: snprintf (out, outsz, "Mounted on"); break;

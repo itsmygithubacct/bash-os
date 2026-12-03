@@ -210,6 +210,17 @@
       "script": "df -P --output=source . || echo rc=$?\ndf missing --output --portability || echo rc=$?\ndf --output=file -kP . || echo rc=$?",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "portability-header-block-size",
+      "kind": "parity",
+      "purpose": "In POSIX mode the size header names the block size in bytes, and human sizes keep the Use% header.",
+      "requires": [
+        "df"
+      ],
+      "script": "for b in -B2K -BK -B512 -m -B1000 -BM -h -H; do df -P $b . | sed -n 1p | tr -s ' '; done",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
