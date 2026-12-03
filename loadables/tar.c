@@ -740,6 +740,12 @@ int tar_builtin(WORD_LIST *list)
             if (tar_newer_date(&newer, mtime_only ? "--newer-mtime" : "--after-date", value, mtime_only) < 0) { rc = 2; goto done; }
             continue;
         }
+        else if (!end_options && (!strcmp(w, "--owner-map") || !strncmp(w, "--owner-map=", 12))) {
+            if (w[11] == '=') value = w + 12;
+            else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
+            if (bashos_pax_owner_map(&writer, value) < 0) { rc = 2; goto done; }
+            continue;
+        }
         else if (!end_options && (!strcmp(w, "--owner") || !strncmp(w, "--owner=", 8) ||
                                   !strcmp(w, "--group") || !strncmp(w, "--group=", 8))) {
             const char *eq = strchr(w, '=');
@@ -1011,7 +1017,7 @@ int tar_builtin(WORD_LIST *list)
         writer.newer_set = 1; writer.newer_ctime = !newer.mtime_only;
         writer.newer_sec = newer.sec; writer.newer_nsec = newer.nsec;
     }
-    if (numeric_owner && mode == 'c') { writer.set_uname = writer.set_gname = 1; writer.uname[0] = writer.gname[0] = 0; }
+    if (numeric_owner && mode == 'c') { writer.numeric_owner = writer.set_uname = writer.set_gname = 1; writer.uname[0] = writer.gname[0] = 0; }
     if (mode == 'D' && (zip || read_options.to_stdout || read_options.strip)) goto invalid;
     if (mode == 'd' && (read_options.to_stdout || read_options.to_command)) goto invalid;
     if (read_options.to_command && (mode != 'x' || read_options.to_stdout)) goto invalid;
