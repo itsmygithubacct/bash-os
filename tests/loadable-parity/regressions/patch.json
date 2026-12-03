@@ -7,7 +7,8 @@
     "Ordinary fuzz on a context line, and diff -ruN | patch -p1 creating and removing files.",
     "Guest pass 4 G55: context diffs (diff -c, -C N): one and several hunks, omitted sides, -R, -p with diff -rcN creating and removing files, missing newlines, offsets, reversed-patch detection and GNU's context-form rejects (also for normal diffs).",
     "Guest pass 5 G80: -e/--ed applies a diff -e script as GNU patch does through ed: hunks of a/c/d/i/s commands, skipped garbage, ed FAILED, -o (appending each hunk's result), -b, --dry-run and an unfinished last line.",
-    "Round 66 x2-036: --merge, --merge=merge, --merge=diff3 and -m: clean hunks, conflicts in both marker styles, offsets, changed and missing context, several hunks, already-applied changes, -R, file edges, a missing final newline, -U0, -s, --dry-run, --posix and a bad style."
+    "Round 66 x2-036: --merge, --merge=merge, --merge=diff3 and -m: clean hunks, conflicts in both marker styles, offsets, changed and missing context, several hunks, already-applied changes, -R, file edges, a missing final newline, -U0, -s, --dry-run, --posix and a bad style.",
+    "Round 66 batch 18 exercises hunk placement, fuzz, shared context, output line numbers and verbose diagnostics for ordinary and merged patches."
   ],
   "exclusions": [
     "Interactive questions on a terminal are outside this suite."
@@ -440,6 +441,89 @@
         "patch",
         "cat",
         "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "failed-hunk-offsets",
+      "purpose": "A failed insertion adds no output lines. A successful insertion at an offset moves the line number in a later reject.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1 +1,3 @@' '-missing' '+a' '+b' '+c' '@@ -3 +5,2 @@' '-three' '+THREE' '+extra' '@@ -7 +10 @@' '-missing' '+end' > p\nprintf '%s\\n' one two new three four five six seven > f\npatch -f f <p || echo rc=$?\ncat f f.rej",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "outward-search-and-fuzz",
+      "purpose": "Two equally distant matches favor the later line. Carry the offset into a fuzzy match, then search backward from a guess past EOF.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -3 +3 @@' '-v' '+V' '@@ -4,3 +4,3 @@' ' y' '-b' '+B' ' z' '@@ -8 +8 @@' '-q' '+Q' > p\nprintf '%s\\n' x v x v y b q > f\npatch --verbose -f f <p\ncat f",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "shared-context-and-misordered",
+      "purpose": "Hunks can share context. Reject an edit to a line already written and continue with a later edit.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -2,3 +2,3 @@' '-b' '+B' ' c' ' d' '@@ -3,3 +3,3 @@' ' c' '-d' '+D' ' e' '@@ -2 +2 @@' '-b' '+X' '@@ -6 +6 @@' '-f' '+F' > p\nprintf '%s\\n' a b c d e f > f\npatch -f f <p || echo rc=$?\ncat f f.rej",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "asymmetric-context-fuzz",
+      "purpose": "Keep a hunk anchored to the start or end of the file until fuzz releases its shorter side.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1,3 +1,3 @@' '-a' '+A' ' b' ' c' '@@ -5,3 +5,3 @@' ' e' ' f' '-g' '+G' > p\nfor fuzz in 0 1 2; do\n  printf '%s\\n' x a b c d e f g y > f\n  patch --verbose -f -F \"$fuzz\" f <p || echo rc=$?\n  cat f\ndone",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "unterminated-context",
+      "purpose": "A final context line with a different newline can require fuzz. Preserve its actual termination when applying the edit.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1,2 +1,2 @@' '-a' '+A' ' b' > p\nprintf 'a\\nb' > f\npatch -f f <p\ncat f\nprintf 'a\\nb' > f\npatch --merge --verbose f <p || echo rc=$?\ncat f",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "verbose-merge-output",
+      "purpose": "Report the changed ranges in clean merge hunks and send diagnostics to stderr when the patched file goes to stdout.",
+      "script": "printf '%s\\n' a b c d e > f\nprintf '%s\\n' '--- f' '+++ f' '@@ -2,3 +2,4 @@' '-b' '+B1' '+B2' ' c' '-d' '+D' > p\npatch --merge --verbose -o - f <p",
+      "requires": [
+        "patch"
+      ],
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "kind": "parity",
+      "id": "verbose-formats",
+      "purpose": "Describe each file and finish once. Check clean and ignored hunks, option order, and the leading text for context and normal diffs.",
+      "script": "printf '%s\\n' a b > f\nprintf '%s\\n' a b > g\nprintf '%s\\n' '*** f' '--- f' '***************' '*** 1,2 ****' '  a' '! b' '--- 1,2 ----' '  a' '! B' '--- g' '+++ g' '@@ -1 +1 @@' '-a' '+A' > p\npatch -s --verbose <p\nprintf '%s\\n' '1c1' '< x' '---' '> A' > n\npatch --verbose -N g <n || echo rc=$?\npatch --verbose -s -R <p || echo rc=$?\ncat f g",
+      "requires": [
+        "patch",
+        "cat"
       ],
       "expected_status": 0,
       "stderr": "empty"
