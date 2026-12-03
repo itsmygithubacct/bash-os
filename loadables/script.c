@@ -735,7 +735,6 @@ bsc_replay_cmd (WORD_LIST *args)
             p = p->next;
         }
         else if (strcmp (w, "-B") == 0) combined = 1;
-        else if (strcmp (w, "-Q") == 0) quiet = 1;
         else if (strcmp (w, "-H") == 0) session_log = 1;
         else if (strcmp (w, "-x") == 0 && p->next) { streams = p->next->word->word; p = p->next; }
         else if (strcmp (w, "-F") == 0 && p->next) {
