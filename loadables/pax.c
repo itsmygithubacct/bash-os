@@ -2110,7 +2110,63 @@ struct bashos_pax_archived {
     struct bashos_pax_archived *next;
 };
 
+struct pax_exclude_rule {
+    struct pax_exclude_rule *next;
+    int tag;
+    char text[];
+};
+
+static int push_rule(struct pax_exclude_rule **list, const char *text, int tag){
+    struct pax_exclude_rule *r = malloc(sizeof *r + strlen(text) + 1);
+    if(!r){ builtin_error("out of memory"); return -1; }
+    strcpy(r->text, text); r->tag = tag; r->next = *list; *list = r;
+    return 0;
+}
+
+int bashos_pax_add_rule_file(struct bashos_pax_write_context *ctx, const char *file, int tag){
+    if(!*file){ builtin_error("missing exclusion file name"); return -1; }
+    return push_rule(&ctx->rule_files, file, tag);
+}
+
+void bashos_pax_leave_dir(struct bashos_pax_write_context *ctx, struct pax_exclude_rule *previous){
+    while(ctx->local_patterns != previous){
+        struct pax_exclude_rule *r = ctx->local_patterns;
+        ctx->local_patterns = r->next; free(r);
+    }
+}
+
+/* Inherit patterns down this directory's branch. Each pattern applies
+   to a directory entry's basename. Other branches retain their own rules. */
+int bashos_pax_enter_dir(struct bashos_pax_write_context *ctx, int dirfd){
+    for(struct pax_exclude_rule *r = ctx->rule_files; r; r = r->next){
+        if(r->tag) continue;
+        int fd = openat(dirfd, r->text, O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+        if(fd < 0 && errno == ENOENT) continue;
+        struct stat st;
+        if(fd < 0 || fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)){
+            if(fd >= 0) close(fd);
+            builtin_error("%s: cannot read ignore file", r->text); return -1;
+        }
+        FILE *f = fdopen(fd, "r");
+        if(!f){ close(fd); builtin_error("%s: %s", r->text, strerror(errno)); return -1; }
+        char *line = NULL; size_t cap = 0; ssize_t n; int failed = 0;
+        while((n = getline(&line, &cap, f)) >= 0){
+            if(n && line[n-1] == '\n') line[--n] = 0;
+            if(n && push_rule(&ctx->local_patterns, line, 0) < 0){ failed = 1; break; }
+        }
+        if(ferror(f)){ builtin_error("%s: read error", r->text); failed = 1; }
+        free(line); fclose(f);
+        if(failed) return -1;
+    }
+    return 0;
+}
+
 void bashos_pax_write_clear(struct bashos_pax_write_context *ctx){
+    bashos_pax_leave_dir(ctx, NULL);
+    while(ctx->rule_files){
+        struct pax_exclude_rule *r = ctx->rule_files;
+        ctx->rule_files = r->next; free(r);
+    }
     while(ctx->links){
         struct bashos_pax_hardlink *next = ctx->links->next;
         free(ctx->links->path); free(ctx->links); ctx->links = next;
@@ -2133,6 +2189,16 @@ static int remember_hardlink(struct bashos_pax_write_context *ctx, const struct 
 }
 
 static int member_excluded(const struct bashos_pax_write_context *ctx, const char *path){
+    const char *base = strrchr(path, '/');
+    for(struct pax_exclude_rule *r = ctx->local_patterns; r; r = r->next)
+        if(!fnmatch(r->text, base ? base + 1 : path, 0)) return 1;
+    for(struct pax_exclude_rule *r = ctx->rule_files; r; r = r->next){
+        if(!r->tag) continue;
+        struct stat st;
+        if((ctx->dereference ? stat : lstat)(path, &st) < 0 || !S_ISDIR(st.st_mode)) break;
+        char tag[PATH_MAX];
+        if(path_join3(tag, sizeof tag, path, r->text) == 0 && !lstat(tag, &st)) return 1;
+    }
     return name_excluded(ctx->excludes, ctx->nexcludes, path);
 }
 
@@ -2352,9 +2418,11 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         if(ctx->no_recurse) return 0;
         DIR *d = opendir(path);
         if(!d){ builtin_error(ctx->tar_words ? "%s: Cannot open: %s" : "%s: %s", path, strerror(errno)); return 1; }
-        int rc = 0; struct dirent *de;
+        struct pax_exclude_rule *previous = ctx->local_patterns;
+        int rc = bashos_pax_enter_dir(ctx, dirfd(d)) < 0;
+        struct dirent *de;
         char **names = NULL; size_t nn = 0, cap = 0;
-        while((de = readdir(d)) != NULL){
+        while(!rc && (de = readdir(d)) != NULL){
             if(!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
             if(nn == cap){
                 char **g = realloc(names, (cap = cap ? cap * 2 : 64) * sizeof *names);
@@ -2373,6 +2441,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
             free(names[i]);
         }
         free(names);
+        bashos_pax_leave_dir(ctx, previous);
         return rc;
     }
     if(skip_header){ free(extra); return 0; }
@@ -3339,6 +3408,8 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
     else if(!strncmp(kv, "uname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->uname, sizeof writer->uname, "%s", kv + 7); writer->set_uname = 1; }
     else if(!strncmp(kv, "gname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->gname, sizeof writer->gname, "%s", kv + 7); writer->set_gname = 1; }
     else if(!strncmp(kv, "exclude:=", 9)) { bad = *nexcl == 64 || !kv[9]; if(!bad) excl[(*nexcl)++] = kv + 9; }
+    else if(!strncmp(kv, "exclude-ignore:=", 16)) return bashos_pax_add_rule_file(writer, kv + 16, 0);
+    else if(!strncmp(kv, "exclude-tag-all:=", 17)) return bashos_pax_add_rule_file(writer, kv + 17, 1);
     else if(!strcmp(kv, "sort:=name")) writer->sort_names = 1;
     else if(!strcmp(kv, "sort:=none")) writer->sort_names = 0;
     else if(!strncmp(kv, "transform:=", 11)) return bashos_pax_xform_add(&writer->xforms, kv + 11);
@@ -3357,6 +3428,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
     int read_mode=0, write_mode=0, verbose=0, append=0, same_owner=0;
     int complement=0, first_match=0, keep_old=0, link_copy=0;
     unsigned long record = 10240;
+    int rc = EX_USAGE;
     int cpio_fmt = 0, record_set = 0, gzip = 0;
     struct bashos_pax_xform *subst = NULL;
     const char *archive=NULL; WORD_LIST *files=NULL;
@@ -3388,13 +3460,13 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
                 char letter = *c;
                 if(!(v = pax_optarg(&list, &c))){
                     builtin_error("option requires an argument -- '%c'", letter);
-                    return EX_USAGE;
+                    goto cleanup_options;
                 }
                 if(letter == 'U' || letter == 'G'){
-                    if(pax_add_id(owners, letter == 'U', v) < 0) return EX_USAGE;
+                    if(pax_add_id(owners, letter == 'U', v) < 0) goto cleanup_options;
                 } else if(letter == 'f') archive = v;
-                else if(letter == 's'){ if(pax_subst_add(&subst, v) < 0){ bashos_pax_xform_free(&subst); return EX_USAGE; } }
-                else if(letter == 'o'){ if(pax_set_option(v, &writer, excl, &nexcl) < 0) return EX_USAGE; }
+                else if(letter == 's'){ if(pax_subst_add(&subst, v) < 0) goto cleanup_options; }
+                else if(letter == 'o'){ if(pax_set_option(v, &writer, excl, &nexcl) < 0) goto cleanup_options; }
                 else if(letter == 'x'){
                     /* ustar and pax: ustar, with pax extended headers only
                        for values ustar cannot hold; gnu, oldgnu and v7 as
@@ -3403,7 +3475,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
                     cpio_fmt = pax_cpio_format(v);
                     if(f < 0 && !cpio_fmt){
                         builtin_error("%s: unsupported archive format (ustar, pax, gnu, oldgnu, v7, cpio, bcpio, sv4cpio or sv4crc)", v);
-                        return EX_USAGE;
+                        goto cleanup_options;
                     }
                     if(f >= 0) writer.format = f;
                     /* tar.sh: --format=ustar and posix as GNU tar writes them. */
@@ -3413,7 +3485,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
                 else if(letter == 'b'){
                     unsigned long blocksize;
                     if(pax_number(v, &blocksize) < 0 || !blocksize || blocksize % 512){
-                        builtin_error("%s: invalid block size", v); return EX_USAGE;
+                        builtin_error("%s: invalid block size", v); goto cleanup_options;
                     }
                     record = blocksize; record_set = 1;
                 }
@@ -3423,7 +3495,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
                     for(const char *q = v; *q; q++){
                         if(*q == 'e' || *q == 'o') same_owner = 1;
                         else if(*q != 'a' && *q != 'm' && *q != 'p'){
-                            builtin_error("%s: invalid -p string", v); return EX_USAGE;
+                            builtin_error("%s: invalid -p string", v); goto cleanup_options;
                         }
                     }
                 }
@@ -3431,18 +3503,18 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
             }
             default:
                 builtin_error("unknown option -- '%c'", *c);
-                return EX_USAGE;
+                goto cleanup_options;
             }
         }
     }
     int mode = read_mode && write_mode ? 3 : write_mode ? 1 : read_mode ? 2 : 0;
-    if(gzip && append){ builtin_error("cannot compress while appending"); bashos_pax_xform_free(&subst); bashos_pax_xform_free(&writer.xforms); return EXECUTION_FAILURE; }
+    if(gzip && append){ builtin_error("cannot compress while appending"); rc = EXECUTION_FAILURE; goto cleanup_options; }
     writer.excludes = excl; writer.nexcludes = nexcl;
     /* -s rules come after any -o transform:= ones. */
     if(subst){
         struct bashos_pax_xform **tail = &writer.xforms;
         while(*tail) tail = &(*tail)->next;
-        *tail = subst;
+        *tail = subst; subst = NULL;
     }
     /* Operands, or (pax -w, and pax -rw with only the directory) the
        pathnames on stdin. */
@@ -3454,7 +3526,6 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
     if(!from_stdin && nalloc && (names = malloc(nalloc * sizeof *names)))
         for(WORD_LIST *p = files; p; p = p->next) names[nfiles++] = p->word->word;
     if(from_stdin) nfiles = nalloc;
-    int rc;
     if(mode==1){
         if(writer.update && !append){ builtin_error("-u requires -a"); rc = EX_USAGE; goto done; }
         /* bashy-box's tar.sh drives pax for create; BASHOS_PAX_AS=tar makes
@@ -3499,6 +3570,9 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
 done:
     if(from_stdin) for(size_t i = 0; i < nfiles; i++) free(names[i]);
     free(names);
+cleanup_options:
+    bashos_pax_write_clear(&writer);
+    bashos_pax_xform_free(&subst);
     bashos_pax_xform_free(&writer.xforms);
     return rc;
 }

@@ -83,6 +83,7 @@ int bashos_pax_read(FILE *, const struct bashos_pax_read_options *);
    (members/count, wildcards, xforms are not applied). Returns 0, 1 when a
    member was not found (after copying the rest), or 2 on a read error. */
 int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options *);
+struct pax_exclude_rule;
 struct bashos_pax_archived;
 struct bashos_pax_hardlink;
 /* Archive formats a writer can produce (tar --format, pax -x). DEFAULT is
@@ -106,6 +107,7 @@ struct bashos_pax_write_context {
     size_t nexcludes;
     /* -o sort:=name: directory entries in byte order */
     int sort_names, show_transformed_names;
+    struct pax_exclude_rule *rule_files, *local_patterns;
     struct bashos_pax_xform *xforms;
     /* strip_slash (tar without -P): store names without their leading '/' */
     int strip_slash;
@@ -155,6 +157,9 @@ int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_
 int bashos_pax_set_mtime(struct bashos_pax_write_context *, const char *seconds);
 /* tar --format / pax -x NAME: BASHOS_PAX_FMT_*, or -1 for an unknown name. */
 int bashos_pax_format(const char *name);
+int bashos_pax_add_rule_file(struct bashos_pax_write_context *, const char *, int tag);
+int bashos_pax_enter_dir(struct bashos_pax_write_context *, int dirfd);
+void bashos_pax_leave_dir(struct bashos_pax_write_context *, struct pax_exclude_rule *previous);
 void bashos_pax_write_clear(struct bashos_pax_write_context *);
 int bashos_pax_write_member_context(FILE *, const char *, struct bashos_pax_write_context *);
 int bashos_pax_write_member(FILE *, const char *, int no_recurse);

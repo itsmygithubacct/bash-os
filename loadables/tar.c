@@ -343,14 +343,17 @@ static int tar_walk(struct tar_tree *t, const char *path, const struct stat *st,
         if (!(e[n].name = strdup(de->d_name))) { rc = 1; break; }
         e[n++].code = 0;
     }
+    struct pax_exclude_rule *previous = w->local_patterns;
+    if (rc) builtin_error("out of memory");
+    if (!rc && bashos_pax_enter_dir(w, dirfd(d)) < 0) rc = 1;
     closedir(d);
-    if (rc) { builtin_error("out of memory"); for (size_t i = 0; i < n; i++) free(e[i].name); free(e); return 1; }
+    if (rc) { bashos_pax_leave_dir(w, previous); for (size_t i = 0; i < n; i++) free(e[i].name); free(e); return 1; }
     if (n) qsort(e, n, sizeof *e, tar_ent_cmp);
     node->e = e; node->n = n;
     int store_all = node->all;
     for (size_t i = 0; i < n; i++) {
         char *child = tar_join(path, e[i].name);
-        if (!child) { builtin_error("out of memory"); return 1; }
+        if (!child) { builtin_error("out of memory"); rc = 1; break; }
         struct stat cs;
         /* An excluded entry is listed as not dumped, so that extraction
            keeps it. */
@@ -365,6 +368,7 @@ static int tar_walk(struct tar_tree *t, const char *path, const struct stat *st,
         } else e[i].code = store_all || tar_changed(&cs, &in->prev) ? 'Y' : 'N';
         free(child);
     }
+    bashos_pax_leave_dir(w, previous);
     return rc;
 }
 
@@ -668,9 +672,9 @@ int tar_builtin(WORD_LIST *list)
     for (WORD_LIST *p = list; p; p = p->next) count++;
     struct tar_arg *args = calloc(count + 1, sizeof *args);
     const char **members = calloc(count + 1, sizeof *members);
-    const char **excludes = calloc(count + 1, sizeof *excludes);
+    const char **excludes = calloc(count + 3, sizeof *excludes);
     if (!args || !members || !excludes) { free(args); free(members); free(excludes); builtin_error("out of memory"); return 2; }
-    size_t exclude_count = 0;
+    size_t exclude_count = 0; int backups = 0;
     int absolute_names = 0;
     struct bashos_pax_xform *xforms = NULL;
     size_t used = 0, member_count = 0;
@@ -804,6 +808,23 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && !strcmp(w, "--delete")) {
             if (mode && mode != 'D') goto conflict;
             mode = 'D'; continue;
+        }
+        else if (!end_options && !strcmp(w, "--exclude-backups")) {
+            if (!backups) {
+                backups = 1;
+                excludes[exclude_count++] = "*~";
+                excludes[exclude_count++] = ".#*";
+                excludes[exclude_count++] = "#*#";
+            }
+            continue;
+        }
+        else if (!end_options && (!strcmp(w, "--exclude-ignore") || !strncmp(w, "--exclude-ignore=", 17) ||
+                                  !strcmp(w, "--exclude-tag-all") || !strncmp(w, "--exclude-tag-all=", 18))) {
+            const char *eq = strchr(w, '=');
+            if (eq) value = eq + 1;
+            else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
+            if (bashos_pax_add_rule_file(&writer, value, !strncmp(w, "--exclude-tag-all", 17)) < 0) { rc = 2; goto done; }
+            continue;
         }
         else if (!end_options && (!strcmp(w, "--exclude") || !strncmp(w, "--exclude=", 10))) {
             if (w[9] == '=') value = w + 10;
