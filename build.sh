@@ -140,7 +140,8 @@ STRIPTOOL=strip; [[ "$CC" == *-gcc ]] && STRIPTOOL="${CC%-gcc}-strip"
 # Hardened by default; a consumer overrides CFLAGS/LDFLAGS_EXTRA wholesale.
 CFLAGS="${CFLAGS:--O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2}"
 LDFLAGS="-Wl,--build-id=none -Wl,-z,relro -Wl,-z,now ${LDFLAGS_EXTRA:-}"; [[ $STATIC == 1 ]] && LDFLAGS="-static $LDFLAGS"
-CPPFLAGS="${CPPFLAGS:-}"
+# Read login profiles when a noninteractive login is requested through argv[0].
+CPPFLAGS="${CPPFLAGS:-} -DNON_INTERACTIVE_LOGIN_SHELLS"
 [[ $STATIC == 0 ]] || CPPFLAGS="$CPPFLAGS -DBASHOS_STATIC=1"
 COMMAND_DEPS=$DEPS_PREFIX
 if [[ -z $COMMAND_DEPS ]]; then
