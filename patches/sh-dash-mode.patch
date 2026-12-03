@@ -9,7 +9,7 @@
 +   no brace expansion, a bare `local' keeps the outer value, SHLVL is left
 +   alone, and option errors read as dash's.  Bash run as `bash' is
 +   unchanged. */
-+int bashos_sh_mode = 0;
++int bashos_sh_mode = 0, bashos_dash_shift;
 +extern int xpg_echo, localvar_inherit;
 +
 +static void
@@ -75,6 +75,12 @@
  	  switch (arg_character)
  	    {
  	    case 'c':
+@@ -1813,3 +1853,5 @@
+     act_like_sh++;
++  /* dash.sh also starts bash with argv[0] set to dash. */
++  bashos_dash_shift = act_like_sh || STREQ (shell_name, "dash");
+   if (shell_name[0] == 's' && shell_name[1] == 'u' && shell_name[2] == '\0')
+     su_shell++;
 --- variables.c
 +++ variables.c
 @@ -852,6 +852,13 @@
@@ -91,3 +97,26 @@
    old_SHLVL = get_string_value ("SHLVL");
    if (old_SHLVL == 0 || *old_SHLVL == '\0' || valid_number (old_SHLVL, &old_level) == 0)
      old_level = 0;
+--- builtins/shift.def
++++ builtins/shift.def
+@@ -35,2 +35,5 @@
+ #include "../shell.h"
+ #include "common.h"
++#include "../execute_cmd.h"
++
++extern int bashos_dash_shift;
+@@ -77,4 +80,14 @@
+   nargs = number_of_args ();
+   if (times > nargs)
+     {
++      if (bashos_dash_shift)
++        {
++          builtin_error (_("can't shift that many"));
++          if (executing_command_builtin == 0)
++            {
++              last_command_exit_value = EX_BADUSAGE;
++              jump_to_top_level (interactive_shell ? DISCARD : EXITPROG);
++            }
++          return (EX_BADUSAGE);
++        }
+       if (print_shift_error)
