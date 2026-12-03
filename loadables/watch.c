@@ -160,6 +160,11 @@ bw_normalize_long_options (WORD_LIST *list)
           w[1] = 'q';
           w[2] = '\0';
         }
+      else if (strcmp (w, "--version") == 0)
+        {
+          w[1] = 'v';
+          w[2] = '\0';
+        }
       else if (strcmp (w, "--precise") == 0)
         {
           w[1] = 'p';
@@ -650,10 +655,13 @@ watch_builtin (WORD_LIST *list)
 
   bw_normalize_long_options (list);
   reset_internal_getopt ();
-  while ((opt = internal_getopt (list, "n:xbegdtpC:q:")) != -1)
+  while ((opt = internal_getopt (list, "n:xbegdtpvC:q:")) != -1)
     {
       switch (opt)
         {
+        case 'v':
+          puts ("watch from procps-ng 4.0.4");
+          BW_CLEANUP_AND_RETURN (sh_chkwrite (EXECUTION_SUCCESS));
         case 'n':
           if (bw_parse_interval (list_optarg, &interval, "-n") < 0)
             BW_CLEANUP_AND_RETURN (EXECUTION_FAILURE);
@@ -859,6 +867,7 @@ char *watch_doc[] = {
   "                                         --differences)",
   "    watch -t|--no-title CMD [...]    no-title compatibility flag",
   "                                         (suppress terminal header)",
+  "    watch -v|--version               print the procps version",
   "    watch -p|--precise CMD [...]     precise compatibility flag",
   "                                         (no-op; cadence is already",
   "                                         absolute-deadline based)",

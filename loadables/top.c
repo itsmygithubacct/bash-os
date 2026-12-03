@@ -475,9 +475,9 @@ btop_sort_procs (btop_proc *procs, int n, btop_sort sort)
         case BTOP_SORT_MEM:  cmp = btop_cmp_mem;  break;
         case BTOP_SORT_PID:  cmp = btop_cmp_pid;  break;
         case BTOP_SORT_TIME: cmp = btop_cmp_time; break;
-        case BTOP_SORT_CPU:
         case BTOP_SORT_CMD:  cmp = btop_cmp_cmd;  break;
         case BTOP_SORT_USER: cmp = btop_cmp_user; break;
+        case BTOP_SORT_CPU:
         default:             cmp = btop_cmp_cpu;  break;
     }
     qsort (procs, (size_t) n, sizeof procs[0], cmp);
@@ -1076,6 +1076,12 @@ out:
 
 /* --- arg parsing -------------------------------------------------------- */
 
+static const struct { const char *field; btop_sort sort; } btop_fields[] = {
+    { "PID", BTOP_SORT_PID }, { "USER", BTOP_SORT_USER }, { "%CPU", BTOP_SORT_CPU },
+    { "TIME", BTOP_SORT_TIME }, { "TIME+", BTOP_SORT_TIME }, { "%MEM", BTOP_SORT_MEM },
+    { "RES", BTOP_SORT_MEM }, { "COMMAND", BTOP_SORT_CMD }, { NULL, 0 }
+};
+
 static int
 btop_parse_sort (const char *s, btop_sort *out)
 {
@@ -1083,12 +1089,11 @@ btop_parse_sort (const char *s, btop_sort *out)
     /* A leading '+' forces high-to-low (the default), '-' low-to-high. */
     btop_sort_reverse = 0;
     if (*s == '+' || *s == '-') { btop_sort_reverse = *s == '-'; s++; }
-    if (!strcmp (s, "COMMAND")) { *out = BTOP_SORT_CMD; return 0; }
-    if (!strcmp (s, "USER")) { *out = BTOP_SORT_USER; return 0; }
-    /* procps field names: %CPU, %MEM, RES, PID, TIME+ */
-    if (!strcmp (s, "%CPU")) s = "cpu";
-    else if (!strcmp (s, "%MEM") || !strcmp (s, "RES")) s = "mem";
-    else if (!strcmp (s, "TIME+") || !strcmp (s, "TIME")) s = "time";
+    for (int i = 0; btop_fields[i].field; i++)
+        if (!strcmp (s, btop_fields[i].field)) {
+            *out = btop_fields[i].sort;
+            return 0;
+        }
     if (!strcasecmp (s, "cpu"))  { *out = BTOP_SORT_CPU;  return 0; }
     if (!strcasecmp (s, "mem"))  { *out = BTOP_SORT_MEM;  return 0; }
     if (!strcasecmp (s, "pid"))  { *out = BTOP_SORT_PID;  return 0; }
@@ -1152,13 +1157,13 @@ top_builtin (WORD_LIST *list)
                 "threads-show", "H", "idle-toggle", "i", "iterations", "n",
                 "sort-override", "o", "pid", "p", "accum-time-toggle", "S",
                 "filter-only-euser", "u", "filter-any-user", "U", "width", "w",
-                "scale-summary-mem", "E", "help", "h", NULL };
+                "scale-summary-mem", "E", "list-fields", "O", "version", "V", "help", "h", NULL };
             const char *eq = strchr (w + 2, '=');
             size_t nl = eq ? (size_t) (eq - w - 2) : strlen (w + 2);
             const char *sc = NULL;
             for (int k = 0; lmap[k]; k += 2)
                 if (strlen (lmap[k]) == nl && !strncmp (w + 2, lmap[k], nl)) sc = lmap[k + 1];
-            if (!sc || (eq && strchr ("bcHiSh", *sc))) {
+            if (!sc || (eq && strchr ("bcHiShOV", *sc))) {
                 builtin_error ("unrecognized option '%s'", w);
                 return EXECUTION_FAILURE;
             }
@@ -1176,6 +1181,14 @@ top_builtin (WORD_LIST *list)
             if (c == 'c') { btop_cmdline = 1; continue; }
             if (c == 'H') { btop_threads = 1; continue; }
             if (c == 'i' || c == 'S') continue;
+            if (c == 'O') {
+                for (int k = 0; btop_fields[k].field; k++) puts (btop_fields[k].field);
+                return sh_chkwrite (EXECUTION_SUCCESS);
+            }
+            if (c == 'V') {
+                puts ("top from procps-ng 4.0.4");
+                return sh_chkwrite (EXECUTION_SUCCESS);
+            }
             if (c == 'h') {
                 extern char *top_doc[];
                 for (char **dp = top_doc; *dp; dp++) puts (*dp);
@@ -1295,6 +1308,8 @@ char *top_doc[] = {
     "    -n COUNT      interactive redraws, batch frames, --once row cap.",
     "    -d SEC        refresh interval, 1..3599 seconds; -b also takes",
     "                  fractions such as 0.5. Default 2, or 3 with -b.",
+    "    -O, --list-fields  print the available sort fields",
+    "    -V, --version      print the procps version",
     "    -o [+-]COL    initial sort: cpu | mem | pid | time (also %CPU, %MEM,",
     "                  RES, PID, TIME+, USER, COMMAND). Default cpu. A '-'",
     "                  prefix sorts low to high, '+' high to low.",
