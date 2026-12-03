@@ -2428,7 +2428,7 @@ bc_one_request (const bc_opts *o, const char *url_override, bc_response *out_res
   int is_https = (strcasecmp (u.scheme, "https") == 0);
   int is_http  = (strcasecmp (u.scheme, "http")  == 0);
   if (!is_http && !is_https)
-    { bc_error ("unsupported scheme: %s", u.scheme); return -1; }
+    { bc_error ("(1) Protocol \"%s\" not supported", u.scheme); return -1; }
 
   size_t reqlen = 0;
   char *req = bc_build_request (o, &u, &reqlen);
