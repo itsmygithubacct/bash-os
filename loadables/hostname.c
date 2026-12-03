@@ -383,7 +383,7 @@ hostname_run (WORD_LIST *list)
         int rc = getaddrinfo (hostbuf, NULL, &hints, &res);
         if (rc != 0) {
             fflush (stdout);
-            fprintf (stderr, "hostname: %s\n", gai_strerror (rc));
+            fprintf (stderr, "hostname: %s\n", rc == EAI_NONAME ? "Name or service not known" : gai_strerror (rc));
             return EXECUTION_FAILURE;
         }
         int first = 1;
@@ -435,17 +435,30 @@ hostname_run (WORD_LIST *list)
 
     /* Print form. */
     char buf[256];
-    {
-        int frc = read_fixture_line ("hostname", buf, sizeof buf);
-        if (frc < 0)
+    int frc = read_fixture_line ("hostname", buf, sizeof buf);
+    if (frc < 0)
+        return EXECUTION_FAILURE;
+    if (!frc) {
+        if (gethostname (buf, sizeof buf) < 0) {
+            builtin_error ("gethostname: %s", strerror (errno));
             return EXECUTION_FAILURE;
-        if (frc == 0) {
-            if (gethostname (buf, sizeof buf) < 0) {
-                builtin_error ("gethostname: %s", strerror (errno));
-                return EXECUTION_FAILURE;
-            }
-            buf[sizeof buf - 1] = '\0';
         }
+        buf[sizeof buf - 1] = '\0';
+    }
+    if ((domain_form || fqdn_form) && !frc) {
+        struct addrinfo hints = {0}, *res;
+        hints.ai_flags = AI_CANONNAME;
+        hints.ai_socktype = SOCK_STREAM;
+        int rc = getaddrinfo (buf, NULL, &hints, &res);
+        if (rc) {
+            fprintf (stderr, "hostname: %s\n", rc == EAI_NONAME ? "Name or service not known" : gai_strerror (rc));
+            return EXECUTION_FAILURE;
+        }
+        const char *fqdn = res->ai_canonname ? res->ai_canonname : buf;
+        const char *dot = strchr (fqdn, '.');
+        puts (domain_form ? (dot ? dot + 1 : "") : fqdn);
+        freeaddrinfo (res);
+        return EXECUTION_SUCCESS;
     }
     if (short_form) {
         char *dot = strchr (buf, '.');
@@ -468,7 +481,7 @@ char *hostname_doc[] = {
     "    hostname            # print current hostname",
     "    hostname -s         # short form (strip at first dot)",
     "    hostname -d         # domain form (strip up to and including first dot)",
-    "    hostname -f         # fqdn form (full gethostname() result; default)",
+    "    hostname -f         # canonical hostname from the resolver",
     "    hostname -i         # resolved IP address(es) for this host",
     "    hostname -I         # configured non-loopback IP addresses",
     "    hostname -A         # all discoverable FQDNs for this host",
