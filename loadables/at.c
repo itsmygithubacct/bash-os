@@ -94,7 +94,7 @@ bat_calendar (char *text, time_t *out)
     if (t < now - now % 60) {
         if (roll_year) tm.tm_year++;
         else if (!explicit_day) tm.tm_mday++;
-        else return -1;
+        else return -2;   /* a given day already gone: refused, not garbled */
         tm.tm_isdst = -1;
         t = utc ? timegm (&tm) : mktime (&tm);
     }
@@ -192,12 +192,20 @@ bat_parse_base (const char *s, time_t *out)
 /* TIME as at(1) takes it, possibly in several words: a base time
    (now, noon, midnight, teatime, HH:MM, @EPOCH, EPOCH or +N[smhd]),
    then optionally today or tomorrow and "+ N UNIT" with UNIT minutes,
-   hours, days or weeks (x6-018). */
+   hours, days, weeks, months or years, or next UNIT (x6-018, a1-112). */
 static int
-bat_parse_time (const char *spec, time_t *out)
+bat_parse_time (const char *given, time_t *out)
 {
     time_t t;
-    char calendar[512];
+    char calendar[512], spec[512];
+    /* "next PERIOD" is at's other increment, the same as "+ 1 PERIOD". */
+    size_t o = 0;
+    for (const char *g = given; *g && o + 4 < sizeof spec; ) {
+        if (!strncasecmp (g, "next", 4) && (g == given || g[-1] == ' ') && (g[4] == ' ' || !g[4])) {
+            memcpy (spec + o, "+ 1", 3); o += 3; g += 4;
+        } else spec[o++] = *g++;
+    }
+    spec[o] = 0;
     snprintf (calendar, sizeof calendar, "%s", spec);
     char *relative = calendar[0] == '+' ? NULL : strchr (calendar, '+');
     char *r = relative ? (char *) spec + (relative - calendar) : (char *) spec + strlen (spec);
@@ -205,7 +213,9 @@ bat_parse_time (const char *spec, time_t *out)
         while (relative > calendar && relative[-1] == ' ') relative--;
         *relative = 0;
     }
-    if (bat_calendar (calendar, &t) < 0) {
+    int cal = bat_calendar (calendar, &t);
+    if (cal == -2) return -2;
+    if (cal < 0) {
         if (strspn (calendar, "0123456789") == strlen (calendar) &&
             (strlen (calendar) == 4 || strlen (calendar) == 6 || strlen (calendar) == 8)) return -1;
         if (bat_parse_base (calendar, &t) < 0) return -1;
@@ -222,14 +232,24 @@ bat_parse_time (const char *spec, time_t *out)
         static const struct { const char *name; long mult; } units[] = {
             { "minute", 60 }, { "minutes", 60 }, { "min", 60 }, { "hour", 3600 },
             { "hours", 3600 }, { "day", 86400 }, { "days", 86400 },
-            { "week", 604800 }, { "weeks", 604800 }, { NULL, 0 } };
+            { "week", 604800 }, { "weeks", 604800 }, { "month", -1 }, { "months", -1 },
+            { "year", -12 }, { "years", -12 }, { NULL, 0 } };
         long mult = 0;
         size_t ul = strcspn (end, " ");
         for (int k = 0; units[k].name; k++)
             if (strlen (units[k].name) == ul && !strncasecmp (end, units[k].name, ul))
                 mult = units[k].mult;
         if (!mult) return -1;
-        t += (time_t) (count * mult);
+        if (mult < 0) {
+            /* Months and years move the calendar date, not a fixed span. */
+            struct tm tm;
+            localtime_r (&t, &tm);
+            tm.tm_mon += (int) (count * -mult);
+            tm.tm_isdst = -1;
+            t = mktime (&tm);
+            if (t == (time_t) -1) return -1;
+        } else
+            t += (time_t) (count * mult);
         r = end + ul;
         while (*r == ' ') r++;
     }
@@ -521,9 +541,16 @@ at_builtin (WORD_LIST *list)
                 return EX_USAGE;
             }
         }
-        if (bat_parse_time (spec, &run_at) < 0) {
-            builtin_error ("unsupported time: %s", spec);
-            return EX_USAGE;
+        int prc = bat_parse_time (spec, &run_at);
+        if (prc == -2) {
+            fputs ("at: refusing to create job destined in the past\n", stderr);
+            return EXECUTION_FAILURE;
+        }
+        if (prc < 0) {
+            /* at's own wording and status for a time it cannot read (a1-112). */
+            const char *last = strrchr (spec, ' ');
+            fprintf (stderr, "syntax error. Last token seen: %s\nGarbled time\n", last ? last + 1 : spec);
+            return EXECUTION_FAILURE;
         }
         if (spec[0] != '@' && spec[0] != '+' && strspn (spec, "0123456789") != strlen (spec))
             run_at -= run_at % 60;
@@ -568,8 +595,9 @@ char *at_doc[] = {
     "+N[s|m|h|d], or HH:MM.",
     "",
     "TIME may take several words: today or tomorrow, then + N minutes,",
-    "hours, days or weeks.  -t [[CC]YY]MMDDhhmm[.ss] gives the time as a",
-    "stamp, -f FILE reads the commands from FILE and -q Q picks the queue",
+    "hours, days, weeks, months or years; next UNIT is the same as",
+    "+ 1 UNIT.  -t [[CC]YY]MMDDhhmm[.ss] gives the time as a stamp,",
+    "-f FILE reads the commands from FILE and -q Q picks the queue",
     "(a by default).  -l lists job number, time, queue and owner; -r and",
     "-c take several job ids.  The job runs in the current directory with",
     "the current umask and exported variables.",
