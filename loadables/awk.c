@@ -140,19 +140,19 @@ static char *bawk_strndup_mem (const char *s, size_t len)
    search, so a NUL is data and \< or ^ know the byte before OFF. Patterns are
    compiled with GNU awk's dot: `.` and [^x] match NUL (gawk, mawk). Offsets in
    *M are from S. Process-global syntax is restored for other loadables. */
-static int
+static const char *
 bawk_regcomp (regex_t *re, const char *pat, size_t len)
 {
     memset (re, 0, sizeof *re);
     re->fastmap = malloc (256);
-    if (!re->fastmap) return -1;
+    if (!re->fastmap) return "out of memory";
     reg_syntax_t saved = re_set_syntax ((RE_SYNTAX_POSIX_EXTENDED & ~RE_DOT_NOT_NULL));
     const char *error = re_compile_pattern (pat, len, re);
     re_set_syntax (saved);
     re->newline_anchor = 0;
-    if (error) { regfree (re); memset (re, 0, sizeof *re); return -1; }
-    if (re_compile_fastmap (re) != 0) { regfree (re); memset (re, 0, sizeof *re); return -1; }
-    return 0;
+    if (error) { regfree (re); memset (re, 0, sizeof *re); return error; }
+    if (re_compile_fastmap (re) != 0) { regfree (re); memset (re, 0, sizeof *re); return "cannot compile regex fastmap"; }
+    return NULL;
 }
 static int
 bawk_regexec (const regex_t *re, const char *s, size_t len, size_t off, regmatch_t *m)
@@ -726,6 +726,7 @@ typedef struct {
     int         n_all, cap_all;
     int         depth;   /* recursion depth in parse_expr / parse_stmt */
     int         print_arg_stop_depth;
+    int         regex_error;
     int         const_div_errors;  /* x/0, x%0 with a constant zero divisor */
     int         err_set;   /* a syntax error was found at token err_tok */
     int         err_tok;
@@ -907,14 +908,20 @@ bawk_parse_print_arg (bawk_parser *P)
 
 /* Compile a regex literal once for each /re/ node. */
 static int
-bawk_compile_regex (bawk_node *n)
+bawk_compile_regex (bawk_parser *P, bawk_node *n)
 {
     size_t len;
     char *pat = bawk_regex_unescape (n->sval, &len);
     if (!pat) return -1;
-    int rc = bawk_regcomp (&n->re, pat, len);
+    const char *error = bawk_regcomp (&n->re, pat, len);
+    if (error) {
+        char loc[512];
+        bawk_srcloc (n->src_off, loc, sizeof loc);
+        builtin_error ("%s: regular expression compile failed (%s): %s", loc, error, pat);
+        P->regex_error = 1;
+    }
     free (pat);
-    if (rc != 0) return -1;
+    if (error) return -1;
     n->re_ok = 1;
     return 0;
 }
@@ -991,7 +998,7 @@ bawk_parse_field_operand (bawk_parser *P)
         bawk_advance(P);
         bawk_node *n = bawk_new (P, N_REGEX);
         n->sval = bawk_strdup (t->sval);
-        if (bawk_compile_regex (n) < 0) { builtin_error("bad regex"); return NULL; }
+        if (bawk_compile_regex (P, n) < 0) return NULL;
         return n;
     }
     if (t->kind == T_LPAREN) {
@@ -1072,7 +1079,7 @@ bawk_parse_primary (bawk_parser *P)
         bawk_advance(P);
         bawk_node *n = bawk_new (P, N_REGEX);
         n->sval = bawk_strdup (t->sval);
-        if (bawk_compile_regex (n) < 0) { builtin_error("bad regex"); return NULL; }
+        if (bawk_compile_regex (P, n) < 0) return NULL;
         return n;
     }
     if (t->kind == T_DOLLAR) {
@@ -2579,6 +2586,23 @@ bawk_find_separator (const regex_t *re, const char *s, size_t len, size_t off,
     return 0;
 }
 
+/* Every runtime regex consumer stops the program on a compile error. */
+static int
+bawk_runtime_regex (bawk_ctx *c, regex_t *re, const char *pat, size_t len)
+{
+    const char *error = bawk_regcomp (re, pat, len);
+    if (!error) return 0;
+    fflush (stdout);
+    builtin_error ("run time error: regular expression compile failed (%s)\n%.*s",
+                   error, (int) (len > INT_MAX ? INT_MAX : len), pat);
+    if (c->FILENAME)
+        fprintf (stderr, "\tFILENAME=\"%s\" FNR=%.0f NR=%.0f\n", c->FILENAME,
+                 bawk_val_to_num (&c->FNR), bawk_val_to_num (&c->NR));
+    c->exit_code = 2;
+    c->fatal_flag = c->exit_flag = 1;
+    return -1;
+}
+
 /* Split record into fields based on FS. On OOM, leaves c->nf at the count
    of successfully-copied fields (caller will see truncation). The record is
    LEN bytes and may contain NUL bytes, which are ordinary field data. */
@@ -2641,16 +2665,9 @@ bawk_split_record (bawk_ctx *c, const char *line, size_t len)
             fsrelen = fslen + 4;
             fs = fsre;
         }
-        int rc = bawk_regcomp (&re, fs, fsrelen);
+        int rc = bawk_runtime_regex (c, &re, fs, fsrelen);
         free (fsre);
-        if (rc != 0) {
-            /* compile failed: surface and fall back to single-field */
-            builtin_warning ("awk: bad FS regex: %s", c->FS);
-            c->nf = 1;
-            if (bawk_fld_grow (c, 1) < 0) { c->nf = 0; return; }
-            bawk_fld_set (c, 1, line, len);
-            return;
-        }
+        if (rc != 0) return;
         regmatch_t m;
         size_t off = 0;
         while (bawk_find_separator (&re, line, len, off, &m)) {
@@ -2755,10 +2772,7 @@ bawk_read_record (bawk_ctx *c, FILE *fp, char **line, size_t *cap)
     }
     if (b->off >= b->len) return -1;
     regex_t re;
-    if (bawk_regcomp (&re, rs, rslen) != 0) {
-        builtin_error ("awk: bad RS regex: %s", rs);
-        return -1;
-    }
+    if (bawk_runtime_regex (c, &re, rs, rslen) != 0) return -1;
     const char *p = b->buf + b->off;
     size_t rem = b->len - b->off, rlen = rem, adv = rem;
     regmatch_t m;
@@ -3241,7 +3255,7 @@ bawk_input_close (bawk_ctx *c)
 static ssize_t
 bawk_input_record (bawk_ctx *c, char **line, size_t *cap)
 {
-    while (!c->in_done) {
+    while (!c->in_done && !c->fatal_flag) {
         if (!c->in_fp && bawk_input_open_next (c) <= 0) {
             c->in_done = 1;
             break;
@@ -4039,7 +4053,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                 regex_t re;
                 char pb[64]; size_t pl;
                 const char *ps = bawk_val_to_strl (&B, pb, sizeof pb, &pl);
-                if (bawk_regcomp (&re, ps, pl) != 0) ok = 0;
+                if (bawk_runtime_regex (c, &re, ps, pl) != 0) ok = 0;
                 else { ok = (bawk_regexec (&re, s, sl, 0, NULL) == 0); regfree (&re); }
                 bawk_val_free (&B);
             }
@@ -4301,7 +4315,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     } else {
                         char ab[64]; size_t patlen;
                         const char *patstr = bawk_val_to_strl (&args[0], ab, sizeof ab, &patlen);
-                        if (bawk_regcomp (&local_re, patstr, patlen) != 0) {
+                        if (bawk_runtime_regex (c, &local_re, patstr, patlen) != 0) {
                             bawk_val_set_num (&r, 0); free (src); break;
                         }
                         own_re = 1;
@@ -4413,7 +4427,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     } else {
                         char bb[64]; size_t pl;
                         const char *p = bawk_val_to_strl (&args[1], bb, sizeof bb, &pl);
-                        if (bawk_regcomp (&local_re, p, pl) != 0) {
+                        if (bawk_runtime_regex (c, &local_re, p, pl) != 0) {
                             bawk_val_set_num (&r, 0); break;
                         }
                         own_re = 1;
@@ -4516,10 +4530,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                         }
                     } else {
                         /* multi-char delim: regex split, matching POSIX awk. */
-                        if (bawk_regcomp (&sre, delim, dl) != 0) {
-                            builtin_warning ("awk: split: bad regex: %s", delim);
-                            break;
-                        }
+                        if (bawk_runtime_regex (c, &sre, delim, dl) != 0) break;
                         own_re = 1;
                         re_p = &sre;
                     }
@@ -4568,7 +4579,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                set, which silently turned `exit 3` into `exit 0`. */
             if (n->A) {
                 bawk_val v = bawk_eval (c, n->A);
-                c->exit_code = (int) bawk_val_to_num (&v);
+                if (!c->fatal_flag) c->exit_code = (int) bawk_val_to_num (&v);
                 bawk_val_free (&v);
             }
             c->exit_flag = 1;
@@ -5130,6 +5141,11 @@ bawk_main (WORD_LIST *list)
 
     bawk_parser P = { .L = &L };
     bawk_node *prog = bawk_parse_program (&P);
+    if (P.regex_error) {
+        bawk_lex_free (&L); bawk_free_all (&P, NULL);
+        if (ctx.mawk) goto err_fatal;
+        goto err;
+    }
     if (!prog) bawk_syntax_report (&P);
     if (!prog || P.const_div_errors) { bawk_lex_free (&L); bawk_free_all (&P, NULL); goto err; }
     bawk_lower_program (&P, prog);
