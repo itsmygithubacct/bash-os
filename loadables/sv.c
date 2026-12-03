@@ -2184,6 +2184,11 @@ bsv_supervise (const char *name)
     _exit (111);
   bsv_writef (spidfile, "%ld\n", (long) getpid ());
 
+  char restarts[512], exit_file[512];
+  unsigned int launches = 0;
+  bsv_path (restarts, sizeof restarts, bsv_run_dir, name, "restarts");
+  bsv_path (exit_file, sizeof exit_file, bsv_run_dir, name, "last-exit");
+  unlink (exit_file);
   int oneshot = bsv_service_is_oneshot (run_script);
 
   while (!bsv_stop)
@@ -2251,6 +2256,7 @@ bsv_supervise (const char *name)
         }
       bsv_writef (restart_file, "%lu\n", starts++);
       bsv_writef (pidfile, "%ld\n", (long) pid);
+      bsv_writef (restarts, "%u\n", launches++);
       int st = 0;
       pid_t first = waitpid (pid, &st, WNOHANG);
       if (first == pid)
@@ -2264,6 +2270,8 @@ bsv_supervise (const char *name)
             }
           unlink (pidfile);
           bsv_write_exit_status_pair (status, transition, st);
+          bsv_writef (exit_file, "%s %d\n", WIFSIGNALED (st) ? "signal" : (WEXITSTATUS (st) ? "exit-code" : "success"),
+                      WIFSIGNALED (st) ? WTERMSIG (st) : WEXITSTATUS (st));
           bsv_run_finish (name, st, logfile);
           if (log_error)
             {
@@ -2366,6 +2374,8 @@ bsv_supervise (const char *name)
 
       unlink (pidfile);
       bsv_write_exit_status_pair (status, transition, st);
+      bsv_writef (exit_file, "%s %d\n", WIFSIGNALED (st) ? "signal" : (WEXITSTATUS (st) ? "exit-code" : "success"),
+                  WIFSIGNALED (st) ? WTERMSIG (st) : WEXITSTATUS (st));
       bsv_run_finish (name, st, logfile);
       if (log_error)
         {
@@ -2431,6 +2441,9 @@ bsv_signal_from_name (const char *name, int *sig)
   const char *p = name;
   if (!name || !*name)
     return -1;
+  char *end;
+  long num = strtol (p, &end, 10);
+  if (end != p && !*end && num >= 0 && num < NSIG) { *sig = (int) num; return 0; }
   if (strncmp (p, "SIG", 3) == 0)
     p += 3;
   for (size_t i = 0; i < sizeof signals / sizeof signals[0]; i++)
