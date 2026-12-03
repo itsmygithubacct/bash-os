@@ -193,6 +193,9 @@ hostname_run (WORD_LIST *list)
         if (!strcmp (w, "-n") || !strcmp (w, "--dry-run")) {
             dry_run = 1; list = list->next; continue;
         }
+        if (!strncmp (w, "-F", 2) && w[2]) {
+            file_set = 1; file_arg = w + 2; list = list->next; continue;
+        }
         if (!strcmp (w, "-F")) {
             file_set = 1;
             list = list->next;
@@ -303,7 +306,10 @@ hostname_run (WORD_LIST *list)
                 fprintf (stderr, "hostname: name too long\n");
                 return EXECUTION_FAILURE;
             }
-            builtin_error ("sethostname: %s", strerror (errno));
+            if (errno == EPERM || errno == EACCES)
+                fputs ("hostname: you must be root to change the host name\n", stderr);
+            else
+                builtin_error ("sethostname: %s", strerror (errno));
             return EXECUTION_FAILURE;
         }
         return EXECUTION_SUCCESS;
