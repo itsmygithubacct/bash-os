@@ -681,6 +681,8 @@ int tar_builtin(WORD_LIST *list)
     int mode = 0, zip = 0, verbose = 0, end_options = 0, first = 1, no_recurse = 0;
     int saved = -1, rc = 0, zip_warning = 0;
     const char *archive = "-";
+    char *derived_top = NULL;
+    int derive_top = 0;
     FILE *stream = NULL, *temporary = NULL, *counter = NULL;
     struct bashos_pax_write_context writer = {0};
     struct bashos_pax_read_options read_options = { .tar_mode = 1, .quoting = BASHOS_QUOTE_ESCAPE };
@@ -845,6 +847,10 @@ int tar_builtin(WORD_LIST *list)
             if (bashos_pax_xform_add(&xforms, value) < 0) { rc = 2; goto done; }
             continue;
         }
+        else if (!end_options && !strcmp(w, "--one-top-level")) { derive_top = 1; continue; }
+        else if (!end_options && !strncmp(w, "--one-top-level=", 16)) {
+            read_options.top_level = w + 16; derive_top = 0; continue;
+        }
         else if (!end_options && !strcmp(w, "--clamp-mtime")) { writer.clamp_mtime = 1; continue; }
         else if (!end_options && (!strcmp(w, "--mtime") || !strncmp(w, "--mtime=", 8))) {
             if (w[7] == '=') value = w + 8;
@@ -940,6 +946,32 @@ int tar_builtin(WORD_LIST *list)
     if (mode == 'c' && !member_count) {
         builtin_error("Cowardly refusing to create an empty archive");
         fputs(TAR_TRY, stderr); rc = 2; goto done;
+    }
+    if (derive_top) {
+        const char *base = strrchr(archive, '/');
+        base = base ? base + 1 : archive;
+        const char *ext = strrchr(base, '.');
+        static const char *const suffixes[] = {
+            ".tar", ".gz", ".Z", ".bz2", ".xz", ".lzma", ".lz", ".lzo", ".zst",
+            ".tgz", ".taz", ".tbz", ".tbz2", ".txz", ".tlz", ".tzst", NULL
+        };
+        size_t i = 0;
+        while (ext && suffixes[i] && strcmp(ext, suffixes[i])) i++;
+        if (!ext || !suffixes[i] || ext == base) {
+            builtin_error("Cannot deduce top-level directory name; please set it explicitly with --one-top-level=DIR");
+            fputs(TAR_TRY, stderr); rc = 2; goto done;
+        }
+        size_t len = (size_t)(ext - base);
+        /* A separate compression suffix may follow ".tar". The combined
+           suffixes (.tgz, .txz, etc.) already stand for the whole suffix. */
+        if (ext[1] != 't' && len > 4 && !memcmp(base + len - 4, ".tar", 4)) len -= 4;
+        derived_top = strndup(base, len);
+        if (!derived_top) { builtin_error("out of memory"); rc = 2; goto done; }
+        if (!strcmp(derived_top, ".") || !strcmp(derived_top, "..")) goto invalid;
+        read_options.top_level = derived_top;
+    }
+    if (read_options.top_level && absolute_names) {
+        builtin_error("'--one-top-level' cannot be used with '--absolute-names'"); fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
     if (writer.clamp_mtime && !writer.override_mtime) {
         builtin_error("--clamp-mtime needs a date specified using --mtime"); fputs(TAR_TRY, stderr); rc = 2; goto done;
@@ -1133,6 +1165,7 @@ missing_short:
 missing_long:
     builtin_error("option '%.*s' requires an argument", (int)strcspn(bad, "="), bad); fputs(TAR_TRY, stderr); rc = 64;
 done:
+    free(derived_top);
     tar_incr_free(&incr);
     bashos_pax_write_clear(&writer);
     bashos_pax_xform_free(&xforms);

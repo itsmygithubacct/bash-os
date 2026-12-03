@@ -1372,6 +1372,17 @@ static int pax_owner_matches(const struct pax_owner_filter *filter, unsigned lon
     return !filter || (pax_id_matches(&filter->users, uid) && pax_id_matches(&filter->groups, gid));
 }
 
+/* Within --one-top-level, members already bearing the directory prefix
+   keep it exactly once. Member selection uses the original archive name. */
+static const char *within_top_level(const char *name, const char *dir){
+    size_t n = strlen(dir);
+    if(strncmp(name, dir, n)) return name;
+    if(!name[n]) return ".";
+    if(name[n] != '/') return name;
+    while(name[n] == '/') n++;
+    return name[n] ? name + n : ".";
+}
+
 static int tar_member_matches(const struct bashos_pax_read_options *o, const char *wanted, const char *name){
     if(o->wildcards){
         int flags = (o->ignore_case ? FNM_CASEFOLD : 0) | (o->no_recurse ? 0 : FNM_LEADING_DIR);
@@ -1403,7 +1414,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     unsigned char h[512]; int rc=EXECUTION_SUCCESS; int zero_seen=0;
     struct pax_meta global = {0}, local = {0};
     struct pax_delayed_list dirs = {0};
-    int warned_slash = 0, headers = 0;
+    int warned_slash = 0, headers = 0, entered_top = 0;
     pax_tar_words = options->tar_mode; pax_unexpected_eof = 0;
     while(1){
         if(pax_unexpected_eof) break;          /* tar: nothing after a truncation */
@@ -1638,6 +1649,22 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(!*name){
             if(skip_bytes(f, body_padded) < 0) rc = 1;
             free(smap.v); pax_meta_free(&eff); continue;
+        }
+        if(options->top_level && *options->top_level && !options->to_stdout && !options->to_command){
+            if(!entered_top){
+                const char *dir = options->top_level;
+                int fd = -1;
+                if(mkpath_parents(dir, 0755) == 0 && (mkdir(dir, 0777) == 0 || errno == EEXIST))
+                    fd = open(dir, O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+                if(fd < 0 || fchdir(fd) < 0){
+                    builtin_error("%s: Cannot enter top-level directory: %s", dir, strerror(errno));
+                    if(fd >= 0) close(fd);
+                    free(smap.v); pax_meta_free(&eff); rc = 1; break;
+                }
+                close(fd); entered_top = 1;
+            }
+            name = within_top_level(name, options->top_level);
+            if(typeflag == '1') ln = within_top_level(ln, options->top_level);
         }
         if(options->tar_mode && !options->preserve) mode &= ~mask;
         unsigned long map_bytes = 0;

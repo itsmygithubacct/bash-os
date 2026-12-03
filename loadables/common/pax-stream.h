@@ -20,6 +20,7 @@ struct bashos_pax_read_options {
        the archived uid/gid even when the archived user/group names exist. */
     int same_owner, numeric_owner;
     unsigned strip;
+    const char *top_level;
     const char **members;
     size_t count;
     /* When set, counts members that could not be created while the rest of
