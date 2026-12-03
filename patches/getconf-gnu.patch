@@ -8,6 +8,11 @@
  #include <errno.h>
  #include <error.h>
  #include <string.h>
+@@ -52,3 +53,3 @@
+     const long call_name;	/* or value for CONSTANT */
+-    const enum { SYSCONF, CONFSTR, PATHCONF, CONSTANT, UNDEFINED } call;
++    const enum { SYSCONF, CONFSTR, PATHCONF, CONSTANT, UNDEFINED, LFS_FLAGS } call;
+   };
 @@ -251,11 +252,7 @@
  #ifdef _SC_UIO_MAXIOV
      { "UIO_MAXIOV", _SC_UIO_MAXIOV, SYSCONF },
@@ -32,7 +37,47 @@
  #endif
  #ifdef _SC_PHYS_PAGES
      { "_PHYS_PAGES", _SC_PHYS_PAGES, SYSCONF },
-@@ -935,6 +934,12 @@
+@@ -510,2 +509,4 @@
+     { "LFS_CFLAGS", _CS_LFS_CFLAGS, CONFSTR },
++#else
++    { "LFS_CFLAGS", 0, LFS_FLAGS },
+ #endif
+@@ -513,2 +514,4 @@
+     { "LFS_LDFLAGS", _CS_LFS_LDFLAGS, CONFSTR },
++#else
++    { "LFS_LDFLAGS", 0, LFS_FLAGS },
+ #endif
+@@ -516,2 +519,4 @@
+     { "LFS_LIBS", _CS_LFS_LIBS, CONFSTR },
++#else
++    { "LFS_LIBS", 0, LFS_FLAGS },
+ #endif
+@@ -519,2 +524,4 @@
+     { "LFS_LINTFLAGS", _CS_LFS_LINTFLAGS, CONFSTR },
++#else
++    { "LFS_LINTFLAGS", 0, LFS_FLAGS },
+ #endif
+@@ -522,2 +529,4 @@
+     { "LFS64_CFLAGS", _CS_LFS64_CFLAGS, CONFSTR },
++#else
++    { "LFS64_CFLAGS", 1, LFS_FLAGS },
+ #endif
+@@ -525,2 +534,4 @@
+     { "LFS64_LDFLAGS", _CS_LFS64_LDFLAGS, CONFSTR },
++#else
++    { "LFS64_LDFLAGS", 0, LFS_FLAGS },
+ #endif
+@@ -528,2 +539,4 @@
+     { "LFS64_LIBS", _CS_LFS64_LIBS, CONFSTR },
++#else
++    { "LFS64_LIBS", 0, LFS_FLAGS },
+ #endif
+@@ -532,2 +545,4 @@
+     { "LFS64_LINTFLAGS", _CS_LFS64_LINTFLAGS, CONFSTR },
++#else
++    { "LFS64_LINTFLAGS", 1, LFS_FLAGS },
+ #endif
+@@ -935,6 +950,12 @@
      { "_POSIX_RAW_SOCKETS", _SC_RAW_SOCKETS, SYSCONF },
  #endif
  
@@ -45,7 +90,7 @@
      { NULL, 0, SYSCONF }
    };
  
-@@ -1032,26 +1037,363 @@
+@@ -1032,26 +1053,363 @@
    return (r);
  }
      
@@ -419,7 +464,7 @@
          r = EXECUTION_FAILURE;
      }
    return (r);
-@@ -1104,53 +1446,82 @@
+@@ -1104,53 +1462,88 @@
    switch (c->call)
      {
      case PATHCONF:
@@ -497,6 +542,12 @@
 +          printf (all ? "\n" : "undefined\n");
 +        }
 +      else printf ("%ld\n", value);
++      return EXECUTION_SUCCESS;
++
++    case LFS_FLAGS:
++      /* musl uses 64-bit off_t by default; the explicit *64 aliases
++         need the large-file feature macro in C source. */
++      puts (cn ? "-D_LARGEFILE64_SOURCE" : "");
 +      return EXECUTION_SUCCESS;
  
      case CONFSTR:
