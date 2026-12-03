@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4915,6 +4915,50 @@
+@@ -4915,6 +4915,62 @@
  	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
  	    }
          }
@@ -16,15 +16,22 @@
 +        "strings", "comm", "join", "shuf", "column", "iconv", "jq", NULL };
 +      const char *bashos_util = NULL;
 +      extern int bashos_util_child;
-+      if (builtin && interactive_shell && this_command_name)
++      if (builtin && this_command_name &&
++          (interactive_shell || (cmdflags & CMD_NO_FORK)))
 +        {
 +          const char *n = this_command_name;
 +          if (STREQN (n, "bash", 4) && n[4]) n += 4;
 +          for (int i = 0; bashos_tty_utilities[i]; i++)
 +            if (STREQ (n, bashos_tty_utilities[i])) { bashos_util = bashos_tty_utilities[i]; break; }
 +        }
++      /* "bash -c UTILITY": the shell becomes the utility, as an exec would. */
++      if (bashos_util && !interactive_shell && (cmdflags & CMD_NO_FORK))
++        {
++          extern int prctl (int, ...);
++          prctl (15 /* PR_SET_NAME */, this_command_name, 0, 0, 0);
++        }
 +      /* A pipeline's utilities are already in their own processes. */
-+      if (bashos_util && already_forked && async == 0 &&
++      if (bashos_util && interactive_shell && already_forked && async == 0 &&
 +          (subshell_environment & SUBSHELL_PIPE))
 +        bashos_util_child = !STREQ (bashos_util, "less");
 +      if (bashos_util && !already_forked && interactive && job_control &&
@@ -43,6 +50,11 @@
 +          /* The terminal's interrupt and stop keys act on the utility as
 +             on a program; less keeps its own handling of them. */
 +          bashos_util_child = !STREQ (bashos_util, "less");
++          {
++            /* ps and tmux's pane_current_command see the utility's name. */
++            extern int prctl (int, ...);
++            prctl (15 /* PR_SET_NAME */, this_command_name, 0, 0, 0);
++          }
 +          set_signal_handler (SIGTSTP, SIG_DFL);
 +          set_signal_handler (SIGTTIN, SIG_DFL);
 +          set_signal_handler (SIGTTOU, SIG_DFL);
