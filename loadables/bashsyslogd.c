@@ -25,6 +25,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <poll.h>
 #include <netdb.h>
 #include <signal.h>
@@ -184,9 +185,22 @@ bsd_append_line (const char *log_path, const char *msg, ssize_t len)
   int failed;
   char clean[BSD_RECV_BUFSZ];
 
-  fp = fopen (log_path, "a");
+  int fd = open (log_path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0640);
+  struct stat st;
+  if (fd < 0) { builtin_error ("open %s: %s", log_path, strerror (errno)); return -1; }
+  if (fstat (fd, &st) < 0 || !S_ISREG (st.st_mode) ||
+      ((st.st_mode & 0137) && fchmod (fd, st.st_mode & 0640) < 0))
+    { builtin_error ("cannot secure log %s", log_path); close (fd); return -1; }
+  if (geteuid () == 0)
+    {
+      struct group *adm = getgrnam ("adm");
+      if (adm && adm->gr_gid != st.st_gid && fchown (fd, (uid_t) -1, adm->gr_gid) < 0)
+        { builtin_error ("chgrp %s: %s", log_path, strerror (errno)); close (fd); return -1; }
+    }
+  fp = fdopen (fd, "a");
   if (!fp)
     {
+      close (fd);
       builtin_error ("open %s: %s", log_path, strerror (errno));
       return -1;
     }
@@ -343,17 +357,37 @@ bsd_route_local (const char *messages_path, const char *syslog_path,
   const char *stream_path = bsd_stream_path (msg, len, syslog_path,
                                             auth_path, kern_path);
 
-  if (bsd_parse_pri (msg, len) >= 0)
+  int pri = bsd_parse_pri (msg, len);
+  if (pri >= 0)
     {
       const char *body = (const char *) memchr (msg, '>', (size_t) len) + 1;
       len -= body - msg;
       msg = body;
       if (len > 0 && *msg == ' ') { msg++; len--; }
     }
-  int failed = bsd_append_line (messages_path, msg, len) < 0;
-  if (stream_path && strcmp (stream_path, messages_path) != 0
+  int failed = messages_path && bsd_append_line (messages_path, msg, len) < 0;
+  if (stream_path && (!messages_path || strcmp (stream_path, messages_path) != 0)
       && bsd_append_line (stream_path, msg, len) < 0)
     failed = 1;
+  if (pri >= 0 && (pri >> 3) != 4 && (pri >> 3) != 10)
+    {
+      if (strcmp (stream_path, syslog_path) && (!messages_path || strcmp (messages_path, syslog_path)))
+        failed |= bsd_append_line (syslog_path, msg, len) < 0;
+      const char *base = NULL;
+      switch (pri >> 3)
+        {
+        case 1: base = "user.log"; break;
+        case 2: base = "mail.log"; break;
+        case 9: base = "cron.log"; break;
+        }
+      if (base)
+        {
+          char path[512];
+          bsd_derive_stream_path (syslog_path, base, path, sizeof path);
+          if (strcmp (path, syslog_path) && (!messages_path || strcmp (path, messages_path)))
+            failed |= bsd_append_line (path, msg, len) < 0;
+        }
+    }
   return failed ? -1 : 0;
 }
 
@@ -958,7 +992,7 @@ bashsyslogd_builtin (WORD_LIST *list)
 {
   const char *cmd = "run";
   const char *sock_path = "/dev/log";
-  const char *log_path = "/var/log/messages";
+  const char *log_path = NULL;
   const char *syslog_path = NULL;
   const char *auth_path = NULL;
   const char *kern_path = NULL;
@@ -1090,17 +1124,17 @@ bashsyslogd_builtin (WORD_LIST *list)
 
   if (!syslog_path)
     {
-      bsd_derive_stream_path (log_path, "syslog", syslog_buf, sizeof syslog_buf);
+      bsd_derive_stream_path (log_path ? log_path : "/var/log/syslog", "syslog", syslog_buf, sizeof syslog_buf);
       syslog_path = syslog_buf;
     }
   if (!auth_path)
     {
-      bsd_derive_stream_path (log_path, "auth.log", auth_buf, sizeof auth_buf);
+      bsd_derive_stream_path (log_path ? log_path : "/var/log/syslog", "auth.log", auth_buf, sizeof auth_buf);
       auth_path = auth_buf;
     }
   if (!kern_path)
     {
-      bsd_derive_stream_path (log_path, "kern.log", kern_buf, sizeof kern_buf);
+      bsd_derive_stream_path (log_path ? log_path : "/var/log/syslog", "kern.log", kern_buf, sizeof kern_buf);
       kern_path = kern_buf;
     }
 
@@ -1116,7 +1150,7 @@ char *bashsyslogd_doc[] = {
   "    bashsyslogd --help | --version",
   "",
   "Binds an AF_UNIX SOCK_DGRAM socket (default /dev/log), appends",
-  "received datagrams to FILE (default /var/log/messages), and routes",
+  "received datagrams to FILE when -o is given, and routes",
   "numeric PRI facilities auth/authpriv/kern to auth.log/kern.log.",
   "Existing socket paths are replaced; non-socket paths are refused.",
   "--forward sends a best-effort UDP copy with control bytes defanged.",
