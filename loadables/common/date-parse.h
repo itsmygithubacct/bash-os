@@ -119,10 +119,13 @@ bd_convert_tm (struct tm *t, int utc, time_t *out)
     int hour = t->tm_hour;
     int min = t->tm_min;
     int sec = t->tm_sec;
-    errno = 0;
     time_t tt = utc ? timegm (t) : mktime (t);
-    if (tt == (time_t) -1 && errno != 0)
-        return -1;
+    if (tt == (time_t) -1) {
+        /* Bash's fallback mktime can reject a DST gap without setting
+           errno or updating *t. Check the wall time of epoch second -1. */
+        if (!(utc ? gmtime_r (&tt, t) : localtime_r (&tt, t)))
+            return -1;
+    }
     if (t->tm_year != year || t->tm_mon != mon ||
         t->tm_mday != mday || t->tm_hour != hour ||
         t->tm_min != min || t->tm_sec != sec)

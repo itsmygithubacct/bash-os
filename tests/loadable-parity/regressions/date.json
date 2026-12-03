@@ -308,6 +308,17 @@
       "script": "date -u -d @1700000000 '+%#b %#a %#Z %#p'\ndate -u -d @1700000000 '+%#B %#A %#h %^a %Z %#P %^P %^p %^Z %^b'",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "dst-gap-and-minus-one",
+      "kind": "parity",
+      "purpose": "Reject the skipped hour while accepting the local and UTC representations of epoch second -1.",
+      "requires": [
+        "date"
+      ],
+      "script": "export TZ='EST5EDT,M3.2.0/2,M11.1.0/2'\ndate -d '1969-12-31 18:59:59' +%s\ndate -u -d '1969-12-31 23:59:59' +%s\ndate -d '2024-03-10 01:30:00' +%s\ndate -d '2024-03-10 03:30:00' +%s\ndate -d '2024-03-10 02:30:00' +%s",
+      "expected_status": 1,
+      "stderr": "nonempty"
     }
   ]
 }
