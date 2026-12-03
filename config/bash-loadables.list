@@ -164,7 +164,7 @@ tput|tput [-T TERM] CAP [ARGS...] | tput query CAP [-T TERM] [-V VAR] [ARGS...] 
 tinfo|Read compiled terminfo entries
 strings|Print printable character sequences from files or stdin
 ed|ed [-EGlqrsv] [-p PROMPT] [--strip-trailing-cr] [FILE | !COMMAND]
-ar|ar [-D|-U] -t|-x|-r|-q|-s|s ARCHIVE [FILE...]
+ar|ar [-D|-U] [-]{dmpqrstx}[abcDfilMNoOPsSTuUvV] [member-name] [count] archive-file file...
 uuencode|uuencode [-m] [FILE] NAME
 uudecode|Decode traditional uuencode and base64-uuencode streams
 

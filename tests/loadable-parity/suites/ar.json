@@ -37,7 +37,7 @@
       "id": "help_metadata",
       "kind": "contract",
       "purpose": "Bash help exposes the documented operation synopsis and deterministic-write description for ar.",
-      "script": "doc=$(help ar)\n[[ $doc == *\"Create, list, or extract simple ar archives.\"* ]]\n[[ $doc == *\"Writes are deterministic\"* ]]\n[[ $doc == *\"ar [-D|-U] -t|-x|-r|-q|-s|s ARCHIVE [FILE...]\"* ]]\nprintf 'help metadata present\\n'",
+      "script": "doc=$(help ar)\n[[ $doc == *\"Create, change, list or extract ar archives.\"* ]]\n[[ $doc == *\"D is the default\"* ]]\n[[ $doc == *\"ar [-D|-U] [-]{dmpqrstx}[abcDfilMNoOPsSTuUvV] [member-name] [count] archive-file file...\"* ]]\nprintf 'help metadata present\\n'",
       "expected_status": 0,
       "stdout": "help metadata present\n",
       "stderr": "empty"
