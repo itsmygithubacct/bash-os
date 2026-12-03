@@ -319,6 +319,18 @@
       "script": "export TZ='EST5EDT,M3.2.0/2,M11.1.0/2'\ndate -d '1969-12-31 18:59:59' +%s\ndate -u -d '1969-12-31 23:59:59' +%s\ndate -d '2024-03-10 01:30:00' +%s\ndate -d '2024-03-10 03:30:00' +%s\ndate -d '2024-03-10 02:30:00' +%s",
       "expected_status": 1,
       "stderr": "nonempty"
+    },
+    {
+      "id": "unsigned-relative-months",
+      "kind": "parity",
+      "purpose": "Unsigned month counts keep their magnitude and direction alongside genuine weekday ordinals.",
+      "requires": [
+        "date",
+        "touch"
+      ],
+      "script": "export TZ=UTC0\nfor suffix in '0 months' '1 month' '2 months' '2 months ago' '12 MONTHS'; do\n    date -d \"2024-01-15 $suffix\" +%F || exit 1\ndone\ntouch -d 2024-01-15 ref || exit 1\nfor weekday in '2 mon.' '2 Monday'; do\n    touch -r ref -d \"$weekday\" result && date -r result +%F || exit 1\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

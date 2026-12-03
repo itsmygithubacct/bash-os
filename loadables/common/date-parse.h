@@ -1147,12 +1147,12 @@ bd_normalize_day_items (const char *s)
         const char *ne = nw;
         while (*ne && *ne != ' ' && *ne != '\t' && *ne != ',') ne++;
         size_t nl = (size_t) (ne - nw);
-        int next_is_day = nl >= 3 && bd_weekday_index (nw) >= 0;
-        if (next_is_day) {
-            /* The day word must be a day name: letters, maybe a dot. */
-            for (size_t k = 0; k < nl; k++)
-                if (!bd_is_alpha (nw[k]) && !(nw[k] == '.' && k + 1 == nl)) { next_is_day = 0; break; }
-        }
+        /* Match the whole weekday name so "months" is not taken as "Mon". */
+        char day[16];
+        const char *dp = nw;
+        size_t letters = bd_read_word (&dp, day, sizeof day);
+        int next_is_day = letters && dp == ne && bd_weekday_word (day) >= 0 &&
+            (letters == nl || (letters + 1 == nl && nw[nl - 1] == '.'));
         long count = -1;
         if (next_is_day) {
             if (wl <= 3 && strspn (w, "0123456789") == wl) {
