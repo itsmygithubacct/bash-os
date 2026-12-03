@@ -17,7 +17,7 @@
 
 /* name: -1 default (save name/time when compressing, use the file's own
    name and time when decompressing), 0 for -n, 1 for -N. */
-struct gzip_options { int decode, stdout_mode, keep, force, test, name, level, quiet, verbose, list, recursive, rsyncable;
+struct gzip_options { int decode, stdout_mode, keep, force, test, name, level, quiet, verbose, list, recursive, rsyncable, synchronous;
                       const char *suffix; };
 
 /* -l totals across operands. */
@@ -392,6 +392,7 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
         /* GNU decompression keeps the input's own time unless -N. */
         if (o->decode && o->name == 1 && mtime) { times[1].tv_sec = (time_t)mtime; times[1].tv_nsec = 0; }
         if (fchmod(out, st.st_mode & 0777) || futimens(out, times)) rc = 1;
+        if (o->synchronous && fsync(out)) { builtin_error("%s: %s", dest, strerror(errno)); rc = 1; }
         if (close(out)) rc = 1;
         out = -1;
         if (!rc) {
@@ -537,7 +538,7 @@ int gzip_builtin(WORD_LIST *list)
     if (!files) { builtin_error("out of memory"); return 1; }
     size_t used = 0;
     int rc = 0, c;
-    enum { GZ_OPT_RSYNCABLE = BOS_OPT_FIRST };
+    enum { GZ_OPT_RSYNCABLE = BOS_OPT_FIRST, GZ_OPT_SYNCHRONOUS };
     static const struct bos_longopt longopts[] = {
         { "stdout", BOS_NO_ARG, 'c' }, { "to-stdout", BOS_NO_ARG, 'c' },
         { "decompress", BOS_NO_ARG, 'd' }, { "uncompress", BOS_NO_ARG, 'd' },
@@ -546,6 +547,7 @@ int gzip_builtin(WORD_LIST *list)
         { "no-name", BOS_NO_ARG, 'n' }, { "name", BOS_NO_ARG, 'N' },
         { "quiet", BOS_NO_ARG, 'q' }, { "silent", BOS_NO_ARG, 'q' },
         { "recursive", BOS_NO_ARG, 'r' }, { "rsyncable", BOS_NO_ARG, GZ_OPT_RSYNCABLE },
+        { "synchronous", BOS_NO_ARG, GZ_OPT_SYNCHRONOUS },
         { "suffix", BOS_REQ_ARG, 'S' }, { "test", BOS_NO_ARG, 't' },
         { "verbose", BOS_NO_ARG, 'v' }, { "version", BOS_NO_ARG, BOS_OPT_VERSION },
         { "fast", BOS_NO_ARG, '1' }, { "best", BOS_NO_ARG, '9' },
@@ -571,6 +573,7 @@ int gzip_builtin(WORD_LIST *list)
             case 'r': o.recursive = 1; break;
             case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9': o.level = c - '0'; break;
             case 'S': o.suffix = g.optarg; break;
+            case GZ_OPT_SYNCHRONOUS: o.synchronous = 1; break;
             case GZ_OPT_RSYNCABLE: o.rsyncable = 1; break;
             case BOS_OPT_HELP:
                 puts("Usage: gzip [-cdfklnNqrtv1-9] [-S SUFFIX] [--rsyncable] [FILE...]\nCompress files to .gz, or filter stdin. -d decompresses, -c writes stdout,\n-k keeps input, -f overwrites, -t checks integrity, -n omits name/time,\n-N restores the stored name/time, -l lists sizes, -r recurses, -v reports ratios.\n--rsyncable makes rsync-friendly output.");
