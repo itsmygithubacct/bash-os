@@ -30,6 +30,17 @@
       "script": "printf 'one\\n' > a; printf 'two\\n' > b\niconv --verbose -f ASCII -t UTF-8 a - b </dev/null && iconv --verbose </dev/null",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "utf7-shifts",
+      "kind": "parity",
+      "purpose": "Compare direct characters, explicit and implicit shifts, a surrogate pair, and a shifted output run across operands.",
+      "requires": [
+        "iconv"
+      ],
+      "script": "printf '+-+AKM.+2D3eAA-!' | iconv -f UTF7 -t UTF-8\nprintf '\\302\\243' > pound\nprintf '\\360\\237\\230\\200!-' > face\niconv -f UTF-8 -t UTF-7 pound face",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

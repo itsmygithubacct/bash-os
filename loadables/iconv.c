@@ -5,7 +5,7 @@
  *   iconv [-c] [-s] [-f FROM] [-t TO[//TRANSLIT][//IGNORE]] [-o FILE] [FILE...]
  *   iconv -l
  *
- * Charsets: UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, SHIFT_JIS, CP1252, UTF-16,
+ * Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, SHIFT_JIS, CP1252, UTF-16,
  * UTF-16LE/BE, UCS-2, UCS-2LE/BE, UTF-32, UTF-32LE/BE, UCS-4 and their usual
  * aliases. UTF-16, UCS-2 and UTF-32 input without a byte order mark is
  * read little-endian, the host order glibc assumes on these targets. Names compare without case. FROM and TO default to the locale's
@@ -40,12 +40,14 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "iconv-sjis.h"
+#include "base64-codec.h"
 
-enum { CS_UTF8, CS_ASCII, CS_LATIN1, CS_LATIN9, CS_CP1252, CS_UTF16, CS_UTF16LE,
+enum { CS_UTF7, CS_UTF8, CS_ASCII, CS_LATIN1, CS_LATIN9, CS_CP1252, CS_UTF16, CS_UTF16LE,
        CS_UTF16BE, CS_UCS2, CS_UCS2LE, CS_UCS2BE, CS_UTF32, CS_UTF32LE, CS_UTF32BE,
        CS_LATIN2, CS_SJIS, CS_CP437, CS_CP1251 };
 
 static const struct { const char *name; int cs; } bic_names[] = {
+    { "UTF-7", CS_UTF7 }, { "UTF7", CS_UTF7 },
     { "UTF-8", CS_UTF8 }, { "UTF8", CS_UTF8 },
     { "ASCII", CS_ASCII }, { "US-ASCII", CS_ASCII }, { "ANSI_X3.4-1968", CS_ASCII },
     { "646", CS_ASCII }, { "US", CS_ASCII }, { "ISO646-US", CS_ASCII }, { "CSASCII", CS_ASCII },
@@ -226,6 +228,8 @@ static const char bic_base_100[] =
 typedef struct {
     int from, to, translit, ignore, omit, utf8_locale;
     int bom_done, in_order;      /* UTF-16/32 input: 1 big-endian, 2 little */
+    int in_shift, out_shift, in_bits, out_bits;
+    unsigned in_carry, out_carry, high_surrogate;
     FILE *out;
     int failed;                  /* a character was dropped or invalid */
     unsigned long long consumed; /* input bytes handled, across files */
@@ -262,6 +266,52 @@ bic_put (bic_state *st, const void *p, size_t n)
     return fwrite (p, 1, n, st->out) == n ? 0 : -1;
 }
 
+/* UTF-7 packs big-endian UTF-16 units into a continuous base64 run.
+   A following direct character can terminate the run implicitly. */
+static int
+bic_utf7_end (bic_state *st, int dash)
+{
+    if (!st->out_shift) return 0;
+    char buf[2];
+    size_t n = 0;
+    if (st->out_bits) buf[n++] = b64_std[st->out_carry << (6 - st->out_bits)];
+    if (dash) buf[n++] = '-';
+    st->out_shift = st->out_bits = st->out_carry = 0;
+    return bic_put (st, buf, n);
+}
+
+static int
+bic_utf7_encode (bic_state *st, uint32_t cp)
+{
+    char out[8];
+    size_t n = 0;
+    int digit = cp < 128 ? b64_lookup ((unsigned char) cp, 0) : -1;
+    if ((digit >= 0 && cp != '+') || (cp && cp < 128 && strchr (" \t\r\n'(),-.:?", cp))) {
+        if (bic_utf7_end (st, digit >= 0 || cp == '-') < 0) return -1;
+        out[0] = (char) cp;
+        return bic_put (st, out, 1);
+    }
+    if (!st->out_shift && cp == '+') return bic_put (st, "+-", 2);
+    if (!st->out_shift) { out[n++] = '+'; st->out_shift = 1; }
+    unsigned units[2] = { cp, 0 };
+    int count = 1;
+    if (cp >= 0x10000) {
+        units[0] = 0xd800 + ((cp - 0x10000) >> 10);
+        units[1] = 0xdc00 + (cp & 0x3ff);
+        count = 2;
+    }
+    for (int i = 0; i < count; i++) {
+        st->out_carry = (st->out_carry << 16) | units[i];
+        st->out_bits += 16;
+        while (st->out_bits >= 6) {
+            st->out_bits -= 6;
+            out[n++] = b64_std[(st->out_carry >> st->out_bits) & 63];
+        }
+        st->out_carry &= (1U << st->out_bits) - 1;
+    }
+    return bic_put (st, out, n);
+}
+
 /* Encode one code point in TO. Returns 0, 1 if TO cannot hold it, -1 on a
    write error. */
 static int
@@ -269,6 +319,7 @@ bic_encode_one (bic_state *st, uint32_t cp)
 {
     unsigned char b[8];
     switch (st->to) {
+    case CS_UTF7: return bic_utf7_encode (st, cp);
     case CS_UTF8:
         if (cp < 0x80) { b[0] = (unsigned char) cp; return bic_put (st, b, 1); }
         if (cp < 0x800) { b[0] = 0xC0 | (cp >> 6); b[1] = 0x80 | (cp & 0x3F); return bic_put (st, b, 2); }
@@ -380,12 +431,64 @@ bic_encode (bic_state *st, uint32_t cp)
     return bic_encode_one (st, '?');
 }
 
+/* Return 3 when shift bytes have been consumed without a scalar. */
+static int
+bic_utf7_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_t *used)
+{
+    size_t i = 0;
+    if (!st->in_shift && *p == '+') {
+        if (n < 2) return 2;
+        if (p[1] == '-') { *used = 2; *cp = '+'; return 0; }
+        st->in_shift = 1;
+        i++;
+    }
+    if (st->in_shift) {
+        while (i < n) {
+            int digit = b64_lookup (p[i], 0);
+            if (digit < 0) break;
+            i++;
+            st->in_carry = (st->in_carry << 6) | digit;
+            st->in_bits += 6;
+            if (st->in_bits < 16) continue;
+            st->in_bits -= 16;
+            unsigned unit = st->in_carry >> st->in_bits;
+            st->in_carry &= (1U << st->in_bits) - 1;
+            *used = i;
+            if (st->high_surrogate) {
+                if (unit < 0xdc00 || unit > 0xdfff) {
+                    st->high_surrogate = st->in_shift = st->in_bits = st->in_carry = 0;
+                    *used = 1;
+                    return 1;
+                }
+                *cp = 0x10000 + ((st->high_surrogate - 0xd800) << 10) + (unit - 0xdc00);
+                st->high_surrogate = 0;
+            } else if (unit >= 0xd800 && unit <= 0xdbff) {
+                st->high_surrogate = unit;
+                return 3;
+            } else if (unit >= 0xdc00 && unit <= 0xdfff) return 1;
+            else *cp = unit;
+            return 0;
+        }
+        if (i) { *used = i; return 3; }
+        int invalid = st->in_bits > 4 || st->in_carry || st->high_surrogate;
+        st->in_shift = st->in_bits = st->in_carry = st->high_surrogate = 0;
+        if (invalid) return 1;
+        if (*p == '-') { *used = 1; return 3; }
+    }
+    if (!(*p == '\t' || *p == '\n' || *p == '\r' ||
+          (*p >= ' ' && *p < '~' && *p != '\\'))) return 1;
+    *cp = *p;
+    *used = 1;
+    return 0;
+}
+
 /* Decode one character at P (N bytes left). Sets *used. Returns 0, 1 for an
    invalid sequence, 2 for a truncated one at the end of the input. */
 static int
 bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_t *used)
 {
     switch (st->from) {
+    case CS_UTF7: return bic_utf7_decode (st, p, n, cp, used);
     case CS_UTF8: {
         unsigned char c = p[0];
         size_t len;
@@ -520,7 +623,7 @@ bic_convert (bic_state *st, const unsigned char *p, size_t n)
         uint32_t cp;
         size_t used = 0;
         int d = bic_decode (st, p + i, n - i, &cp, &used);
-        if (d == 3) { i += used; continue; }   /* byte order mark */
+        if (d == 3) { i += used; continue; }   /* shift bytes or byte order mark */
         if (d == 2) {
             if (st->omit) { st->failed = 1; break; }
             fflush (st->out);
@@ -528,7 +631,11 @@ bic_convert (bic_state *st, const unsigned char *p, size_t n)
             return 1;
         }
         if (d == 1) {
-            if (st->omit || st->ignore) { st->failed = 1; i++; continue; }
+            if (st->omit || st->ignore) {
+                st->failed = 1;
+                i += st->from == CS_UTF7 && used ? used : 1;
+                continue;
+            }
             fflush (st->out);
             builtin_error ("illegal input sequence at position %llu", st->consumed + i);
             return 1;
@@ -670,6 +777,10 @@ iconv_builtin (WORD_LIST *list)
         if (c == 2) builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         if (c) { rc = 1; break; }
     }
+    if (rc == 0 && st.to == CS_UTF7 && bic_utf7_end (&st, 1) < 0) {
+        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        rc = 1;
+    }
     /* glibc reports //IGNORE drops at the end, at the input's end position. */
     if (rc == 0 && st.failed && st.ignore && !omit) {
         fflush (st.out);
@@ -711,7 +822,7 @@ char *iconv_doc[] = {
     "    -s, --silent           accepted; errors are still reported, as in glibc",
     "    -l, --list             list the supported charsets",
     "",
-    "Charsets: UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, CP437, CP1251, CP1252, SHIFT_JIS,",
+    "Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, CP437, CP1251, CP1252, SHIFT_JIS,",
     "UTF-16[LE|BE],",
     "UCS-2[LE|BE], UTF-32[LE|BE], UCS-4 and common aliases.",
     (char *)NULL
