@@ -93,7 +93,7 @@ enum bg_mode { BG_FIXED, BG_REGEX, BG_PCRE };
 typedef struct {
     int iflag, vflag, cflag, lflag, Lflag, nflag, bflag, oflag, rflag, Rflag;
     int Hflag, hflag, Fflag, Gflag, Eflag, Pflag, qflag, sflag, wflag, xflag;
-    int Zflag, zdflag, aflag, Iflag;
+    int initial_tab, Zflag, zdflag, aflag, Iflag;
     long mflag;
     int skip_dirs, devices, line_buffered; /* devices: 0 default, 1 read, -1 skip */
     int mflag_set;           /* -m N */
@@ -956,6 +956,7 @@ typedef struct {
 typedef struct {
     bg_opts *o;
     const char *name;           /* for prefixes and messages */
+    int num_width;
     int prefix;                 /* print the file name before lines */
     bg_in in;
     size_t pos, lim;            /* the window [pos, lim) of complete lines */
@@ -1203,10 +1204,11 @@ bg_outc (bg_opts *o, int c)
 }
 
 static void
-bg_out_num (bg_opts *o, long long v)
+bg_out_num (bg_opts *o, long long v, int width)
 {
     char d[24]; int k = sizeof d;
     do { d[--k] = (char) ('0' + v % 10); v /= 10; } while (v);
+    while (width-- > (int)sizeof d - k) bg_outc (o, ' ');
     bg_out (o, d + k, sizeof d - (size_t) k);
 }
 
@@ -1269,13 +1271,14 @@ bg_prefix (bg_state *st, size_t ls, off_t boff, int sep)
     bg_opts *o = st->o;
     if (st->prefix) { bg_filename (o, st->name); bg_separator (o, o->Zflag ? '\0' : sep); }
     if (o->nflag) {
-        bg_style (o, BG_LN, 1); bg_out_num (o, bg_lineno (st, ls)); bg_style (o, BG_LN, 0);
+        bg_style (o, BG_LN, 1); bg_out_num (o, bg_lineno (st, ls), st->num_width); bg_style (o, BG_LN, 0);
         bg_separator (o, sep);
     }
     if (o->bflag) {
-        bg_style (o, BG_BN, 1); bg_out_num (o, (long long) boff); bg_style (o, BG_BN, 0);
+        bg_style (o, BG_BN, 1); bg_out_num (o, (long long) boff, st->num_width); bg_style (o, BG_BN, 0);
         bg_separator (o, sep);
     }
+    if (o->initial_tab && (st->prefix || o->nflag || o->bflag)) bg_outc (o, '\t');
 }
 
 /* Print the line [LS, LE) with SEP (':' selected, '-' context). MATCHING
@@ -1484,11 +1487,16 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
     off_t stdin_start = is_stdin ? lseek (0, 0, SEEK_CUR) : -1;
     if (fd < 0) { bg_file_error (o, path, errno); return -1; }
     struct stat sb;
-    if (fstat (fd, &sb) == 0 && S_ISDIR (sb.st_mode))
+    int have_stat = fstat (fd, &sb) == 0;
+    if (have_stat && S_ISDIR (sb.st_mode))
     {
         bg_file_error (o, path, EISDIR);
         if (!is_stdin) close (fd);
         return -1;
+    }
+    if (o->initial_tab && (o->nflag || o->bflag)) {
+        intmax_t bound = have_stat && S_ISREG (sb.st_mode) ? sb.st_size : INTMAX_MAX;
+        for (; bound; bound /= 10) st.num_width++;
     }
     st.in.fd = fd; st.in.cap = BG_BLOCK;
     st.in.base = malloc (st.in.cap + 2);
@@ -1581,7 +1589,7 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
     if (o->cflag && !st.err)
     {
         if (st.prefix) { bg_filename (o, st.name); bg_separator (o, o->Zflag ? '\0' : ':'); }
-        bg_out_num (o, st.count); bg_outc (o, '\n');
+        bg_out_num (o, st.count, 0); bg_outc (o, '\n');
     }
     else if (!st.err && ((o->lflag && st.count > 0) || (o->Lflag && st.count == 0)))
     {
@@ -2083,6 +2091,7 @@ bg_print_help (void)
     puts ("  -s, --no-messages           suppress error messages");
     puts ("  -v, --invert-match          select non-matching lines");
     puts ("  -m, --max-count=NUM         stop after NUM selected lines");
+    puts ("  -T, --initial-tab           align line content after any prefixes");
     puts ("  -b, --byte-offset           print the byte offset with output lines");
     puts ("  -n, --line-number           print line number with output lines");
     puts ("  -H, --with-filename         print file name with output lines");
@@ -2228,6 +2237,9 @@ grep_builtin (WORD_LIST *list)
             else if (!strcmp (w, "--files-with-matches")) o.lflag = 1;
             else if (!strcmp (w, "--files-without-match")) o.Lflag = 1;
             else if (!strcmp (w, "--line-number")) o.nflag = 1;
+            else if (!strcmp (w, "--initial-tab")) o.initial_tab = 1;
+            else if (!strcmp (w, "--unix-byte-offsets"))
+                builtin_error ("warning: --unix-byte-offsets (-u) is obsolete");
             else if (!strcmp (w, "--byte-offset")) o.bflag = 1;
             else if (!strcmp (w, "--null-data")) o.zdflag = 1;
             else if ((!strncmp (w, "--color", 7) && (w[7] == '\0' || w[7] == '='))
@@ -2335,6 +2347,8 @@ grep_builtin (WORD_LIST *list)
                     case 'l': o.lflag = 1; break;
                     case 'L': o.Lflag = 1; break;
                     case 'n': o.nflag = 1; break;
+                    case 'T': o.initial_tab = 1; break;
+                    case 'u': builtin_error ("warning: --unix-byte-offsets (-u) is obsolete"); break;
                     case 'b': o.bflag = 1; break;
                     case 'z': o.zdflag = 1; break;
                     case 'o': o.oflag = 1; break;
