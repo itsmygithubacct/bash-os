@@ -422,6 +422,42 @@
       "script": "rc=0\nout=$(file -Y </dev/null 2>&1) || rc=$?\nprintf '%s\\n' \"$out\" | sed -n '1,1p'\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "supplied-magic-rules",
+      "kind": "parity",
+      "purpose": "Read two custom records at different offsets and use their extension annotations.",
+      "requires": [
+        "file"
+      ],
+      "script": "printf '0 string FIRST first kind\\n!:ext one\\n4 string NEXT second kind\\n!:ext two\\n' > magic\nprintf 'FIRST data\\n' > a\nprintf '....NEXT!' > b\nfile -bm magic a b && file --magic-file=magic --extension -b b",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "preserve-atime",
+      "kind": "parity",
+      "purpose": "Classifying a regular file preserves its backdated access time with -p.",
+      "requires": [
+        "file",
+        "touch",
+        "stat"
+      ],
+      "script": "printf 'test\\n' > note\ntouch -a -t 200101010101 note\nbefore=$(stat -c %X note)\nfile -bp note && [[ $(stat -c %X note) == \"$before\" ]]",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "supplied-magic-gzip",
+      "kind": "parity",
+      "purpose": "Apply custom magic to gzip contents, with and without the outer description.",
+      "requires": [
+        "file",
+        "gzip"
+      ],
+      "script": "printf '0 string R67! round67 record\\n' > magic\nprintf 'R67!test\\n' | gzip -n > record.gz\nfile -bzm magic record.gz && file -bZm magic record.gz",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

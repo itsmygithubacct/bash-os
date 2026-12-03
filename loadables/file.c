@@ -48,6 +48,7 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <zlib.h>
+#include <magic.h>
 
 #include "loadables.h"
 #include "shim-prog-name.h"
@@ -1041,7 +1042,7 @@ typedef struct {
 } bf_result;
 
 /* Output and decompression switches: -0, -F, -N, -z and -Z. */
-static int bf_print0, bf_nopad, bf_uncompress;
+static int bf_print0, bf_nopad, bf_uncompress, bf_preserve;
 static const char *bf_sep = ":";
 
 /* libmagic's JSON check (is_json.c): a full parse, lenient about a trailing
@@ -1553,13 +1554,34 @@ bf_read (int fd, unsigned char *buf, size_t cap)
     return (ssize_t) n;
 }
 
-enum { BF_OUT_DESC, BF_OUT_MIME, BF_OUT_TYPE, BF_OUT_ENC };
+enum { BF_OUT_DESC, BF_OUT_MIME, BF_OUT_TYPE, BF_OUT_ENC, BF_OUT_EXT };
+
+/* Extension annotations for the built-in signatures. Custom databases
+   supply their own !:ext annotations through libmagic. */
+static const char *
+bf_extension (const char *mime)
+{
+    static const struct { const char *mime, *ext; } types[] = {
+        { "image/gif", "gif" }, { "image/png", "png" },
+        { "image/jpeg", "jpeg/jpg/jpe/jfif" }, { "image/tiff", "tif/tiff" },
+        { "image/webp", "webp" }, { "image/bmp", "bmp" },
+        { "image/vnd.microsoft.icon", "ico" }, { "application/pdf", "pdf" },
+        { "application/wasm", "wasm" }, { "application/zip", "zip/cbz" },
+        { "application/x-7z-compressed", "7z/cb7" }, { "application/x-xz", "xz" },
+        { "application/x-bzip2", "bz2" }, { "application/zstd", "zst" },
+        { "text/rtf", "rtf" }
+    };
+    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++)
+        if (!strcmp (mime, types[i].mime)) return types[i].ext;
+    return "???";
+}
 
 static void
 bf_emit (const char *label, int brief, size_t width, int out, const bf_result *r)
 {
     bf_prefix (label, brief, width);
     if (out == BF_OUT_DESC) puts (r->desc);
+    else if (out == BF_OUT_EXT) puts (bf_extension (r->mime));
     else if (out == BF_OUT_TYPE) puts (r->mime);
     else if (out == BF_OUT_ENC) puts (r->charset ? r->charset : "ERROR: (null)");
     else if (!r->charset) puts (r->mime);
@@ -1613,9 +1635,29 @@ bf_gunzip (const unsigned char *buf, size_t n, bf_result *r)
 
 static int
 bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
-         int error_mode, int deref, int special)
+         int error_mode, int deref, int special, magic_t magic)
 {
-    bf_result res;
+    bf_result res = {0};
+    if (magic) {
+        int flags = out == BF_OUT_MIME ? MAGIC_MIME : out == BF_OUT_TYPE ? MAGIC_MIME_TYPE
+                  : out == BF_OUT_ENC ? MAGIC_MIME_ENCODING : out == BF_OUT_EXT ? MAGIC_EXTENSION : 0;
+        if (deref) flags |= MAGIC_SYMLINK;
+        if (error_mode) flags |= MAGIC_ERROR;
+        if (special) flags |= MAGIC_DEVICES;
+        if (bf_preserve) flags |= MAGIC_PRESERVE_ATIME;
+        if (bf_uncompress) flags |= MAGIC_COMPRESS | MAGIC_NO_COMPRESS_FORK;
+        if (bf_uncompress == 2) flags |= MAGIC_COMPRESS_TRANSP;
+        if (magic_setflags (magic, flags) < 0) {
+            builtin_error ("cannot set magic flags");
+            return 1;
+        }
+        int stream = !strcmp (path, "-");
+        const char *result = stream ? magic_descriptor (magic, STDIN_FILENO) : magic_file (magic, path);
+        bf_prefix (stream ? "/dev/stdin" : path, brief, width);
+        if (result) puts (result);
+        else printf ("ERROR: %s\n", magic_error (magic));
+        return result == NULL;
+    }
 
     /* "-" reads standard input; file(1) labels it "/dev/stdin". */
     if (strcmp (path, "-") == 0) {
@@ -1659,7 +1701,10 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
     } else if (!S_ISREG (st.st_mode) && !S_ISBLK (st.st_mode) && !S_ISCHR (st.st_mode))
         bf_inode (&res, "special file", "application/octet-stream");
     else {
-        int fd = open (path, O_RDONLY | O_CLOEXEC);
+        int flags = O_RDONLY | O_CLOEXEC;
+        int fd = open (path, flags | (bf_preserve ? O_NOATIME : 0));
+        if (fd < 0 && bf_preserve && errno == EPERM)
+            fd = open (path, flags);  /* Non-owners may still read the file. */
         if (fd < 0) {
             bf_error (path, brief, width, error_mode, "cannot open", errno);
             return error_mode;
@@ -1688,7 +1733,7 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
    be opened, else the -E failure count. */
 static int
 bf_namefile (const char *namefile, unsigned char *buf, int brief, int out,
-             int error_mode, int deref, int special)
+             int error_mode, int deref, int special, magic_t magic)
 {
     int from_stdin = strcmp (namefile, "-") == 0;
     FILE *f = from_stdin ? fdopen (dup (STDIN_FILENO), "r") : fopen (namefile, "r");
@@ -1717,7 +1762,7 @@ bf_namefile (const char *namefile, unsigned char *buf, int brief, int out,
     fclose (f);
     int failed = 0;
     for (size_t i = 0; i < n; i++) {
-        failed += bf_file (names[i], buf, brief, width, out, error_mode, deref, special);
+        failed += bf_file (names[i], buf, brief, width, out, error_mode, deref, special, magic);
         free (names[i]);
     }
     free (names);
@@ -1728,7 +1773,7 @@ bf_namefile (const char *namefile, unsigned char *buf, int brief, int out,
    getopt loop does. Returns 0, or 1 for -E failures, or -1 to stop. */
 #define BF_NAMEFILE(v) \
     do { \
-        int failed_ = bf_namefile ((v), buf, brief, out, error_mode, deref, special); \
+        int failed_ = bf_namefile ((v), buf, brief, out, error_mode, deref, special, *magic); \
         if (failed_ < 0) { free (buf); free (operands); return EXECUTION_FAILURE; } \
         if (failed_) rc = EXECUTION_FAILURE; \
     } while (0)
@@ -1754,15 +1799,26 @@ bf_usage_line (void)
         return EXECUTION_FAILURE; \
     } while (0)
 
-int
-file_builtin (WORD_LIST *list)
+static int
+bf_load_magic (magic_t *magic, const char *path)
+{
+    if (!*magic) *magic = magic_open (MAGIC_NONE);
+    if (!*magic || magic_load (*magic, path) < 0) {
+        builtin_error ("%s: %s", path, *magic ? magic_error (*magic) : strerror (errno));
+        return -1;
+    }
+    return 0;
+}
+
+static int
+bf_run (WORD_LIST *list, magic_t *magic)
 {
     int brief = 0, error_mode = 0, deref = 0, out = BF_OUT_DESC, special = 0;
     int did_namefile = 0, rc = EXECUTION_SUCCESS;
     int posix = getenv ("POSIXLY_CORRECT") != NULL;
     size_t n_operands = 0;
     const char **operands = malloc ((size_t) (list_length ((GENERIC_LIST *) list) + 1) * sizeof *operands);
-    bf_print0 = bf_nopad = bf_uncompress = 0;
+    bf_print0 = bf_nopad = bf_uncompress = bf_preserve = 0;
     bf_sep = ":";
     unsigned char *buf = malloc (BF_BYTES_MAX);
 
@@ -1804,6 +1860,16 @@ file_builtin (WORD_LIST *list)
             else if (!strcmp (w, "--dereference")) deref = 1;
             else if (!strcmp (w, "--no-dereference")) deref = 0;
             else if (!strcmp (w, "--special-files")) special = 1;
+            else if (!strcmp (w, "--extension")) out = BF_OUT_EXT;
+            else if (!strcmp (w, "--preserve-date")) bf_preserve = 1;
+            else if (!strcmp (w, "--magic-file") || !strncmp (w, "--magic-file=", 13)) {
+                const char *v = w[12] == '=' ? w + 13
+                    : (list->next ? (list = list->next)->word->word : NULL);
+                if (!v) BF_FAIL_USAGE ("option '--magic-file' requires an argument");
+                if (bf_load_magic (magic, v) < 0) {
+                    free (operands); free (buf); return EXECUTION_FAILURE;
+                }
+            }
             else if (!strcmp (w, "--print0")) bf_print0 = 1;
             else if (!strcmp (w, "--no-pad")) bf_nopad = 1;
             else if (!strcmp (w, "--uncompress")) bf_uncompress = 1;
@@ -1828,10 +1894,10 @@ file_builtin (WORD_LIST *list)
             continue;
         }
         const char *option;
-        for (option = w + 1; *option && strchr ("bEiLhsf0NzZF", *option); option++)
-            if (*option == 'f' || *option == 'F')
+        for (option = w + 1; *option && strchr ("bEiLhspmf0NzZF", *option); option++)
+            if (strchr ("fmF", *option))
                 break;              /* the rest of the word is the value */
-        if (*option && *option != 'f' && *option != 'F')
+        if (*option && !strchr ("fmF", *option))
             BF_FAIL_USAGE ("invalid option -- '%c'", *option);
         for (option = w + 1; *option; option++) {
             if (*option == 'b') brief = 1;
@@ -1839,6 +1905,7 @@ file_builtin (WORD_LIST *list)
             else if (*option == 'i') out = BF_OUT_MIME;
             else if (*option == 'L') deref = 1;
             else if (*option == 's') special = 1;
+            else if (*option == 'p') bf_preserve = 1;
             else if (*option == '0') bf_print0 = 1;
             else if (*option == 'N') bf_nopad = 1;
             else if (*option == 'z') bf_uncompress = 1;
@@ -1851,13 +1918,17 @@ file_builtin (WORD_LIST *list)
                 bf_sep = v;
                 break;
             }
-            else if (*option == 'f') {
+            else if (*option == 'f' || *option == 'm') {
                 const char *v = option[1] ? option + 1
                     : (list->next ? (list = list->next)->word->word : NULL);
                 if (!v)
-                    BF_FAIL_USAGE ("option requires an argument -- 'f'");
-                BF_NAMEFILE (v);
-                did_namefile = 1;
+                    BF_FAIL_USAGE ("option requires an argument -- '%c'", *option);
+                if (*option == 'f') {
+                    BF_NAMEFILE (v);
+                    did_namefile = 1;
+                } else if (bf_load_magic (magic, v) < 0) {
+                    free (operands); free (buf); return EXECUTION_FAILURE;
+                }
                 break;
             }
             else deref = 0;
@@ -1879,10 +1950,19 @@ file_builtin (WORD_LIST *list)
         if (len > width) width = len;
     }
     for (size_t i = 0; i < n_operands; i++)
-        if (bf_file (operands[i], buf, brief, width, out, error_mode, deref, special))
+        if (bf_file (operands[i], buf, brief, width, out, error_mode, deref, special, *magic))
             rc = EXECUTION_FAILURE;
     free (buf);
     free (operands);
+    return rc;
+}
+
+int
+file_builtin (WORD_LIST *list)
+{
+    magic_t magic = NULL;
+    int rc = bf_run (list, &magic);
+    if (magic) magic_close (magic);
     return rc;
 }
 
@@ -1895,6 +1975,9 @@ char *file_doc[] = {
     "    file [-0bEhiLNsZz] [-F SEP] [-f NAMEFILE] [--mime-type] [--mime-encoding] [--help|--version] [FILE...]",
     "",
     "    -b, --brief    do not prepend `FILE: ' (print the type only)",
+    "    -m, --magic-file PATH  use the supplied magic database",
+    "    --extension    show known extensions separated by slashes",
+    "    -p, --preserve-date  preserve the access time when permitted",
     "    -E             report filesystem errors with failure status",
     "    -i, --mime     print the MIME type and charset (text/plain; charset=us-ascii)",
     "    --mime-type    print only the MIME type",

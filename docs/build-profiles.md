@@ -121,7 +121,8 @@ for grep. Other selections may also use zlib, liblzma, libzstd and bzip2. The bu
 the selected commands. Static builds require static archives.
 
 Selecting `jq` adds libjq and its bundled Oniguruma regex engine. Selecting
-`blkid` adds libblkid for low-level probing. By default the build downloads
+`blkid` adds libblkid for low-level probing. Selecting `file` adds libmagic
+for user-supplied magic databases. By default the build downloads
 the pinned sources and compiles those archives into a private target-specific
 prefix under `out/builtin-deps`. Both executable types embed the archives.
 

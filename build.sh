@@ -158,7 +158,7 @@ BUILTIN_LIBS=$(python3 config/stage-helpers.py --libs "$HERE" - "${NAMES[@]}")
 LOCAL_LIBS=${LOCAL_LIBS:--lm}
 for flag in $BUILTIN_LIBS; do
   case $flag in
-    -ljq|-lonig|-lblkid)
+    -ljq|-lonig|-lblkid|-lmagic)
       flag="$COMMAND_DEPS/lib/lib${flag#-l}.a"
       [[ -r $flag ]] || die "missing $flag; prepare the prefix with ./build-deps.sh"
       ;;

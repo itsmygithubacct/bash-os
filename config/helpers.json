@@ -52,6 +52,7 @@
     },
     "file": {
       "libs": [
+        "-lmagic",
         "-lz"
       ]
     },

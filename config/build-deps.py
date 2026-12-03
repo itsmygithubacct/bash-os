@@ -47,7 +47,7 @@ def main():
     if not cc:
         parser.error('CC is not an executable compiler')
     target = subprocess.check_output([cc, '-dumpmachine'], text=True).strip()
-    needed = sorted({'jq', 'blkid'}.intersection(args.for_builtins or []))
+    needed = sorted({'jq', 'blkid', 'file'}.intersection(args.for_builtins or []))
     if args.for_builtins is not None and not needed:
         return
     default_prefix = (ROOT/'out/builtin-deps'/target/'-'.join(needed)
@@ -69,7 +69,7 @@ def build(parser, args, cc, target, prefix, needed):
     previous = json.loads(marker.read_text()) if marker.is_file() else {}
     # OpenSSL and libffi serve only bashpython; a prefix that has them keeps them.
     python = args.python or bool(previous.get('python'))
-    names = ['zlib', 'pcre2', 'xz', 'zstd', 'bzip2', 'jq', 'blkid']
+    names = ['zlib', 'pcre2', 'xz', 'zstd', 'bzip2', 'jq', 'blkid', 'file']
     if needed:
         # A selective update must retain other libraries already installed here.
         selected = set(needed).union(previous.get('packages', {}))
@@ -95,9 +95,12 @@ def build(parser, args, cc, target, prefix, needed):
     if 'blkid' in names:
         identity['blkid_patches'] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                      for p in blkid_patches}
+    magic_patch = ROOT/'patches/deps/libmagic-nofork.patch'
+    if 'file' in names:
+        identity['magic_patch'] = hashlib.sha256(magic_patch.read_bytes()).hexdigest()
     archives = {'pcre2': ['libpcre2-8.a'], 'zlib': ['libz.a'], 'xz': ['liblzma.a'],
                 'zstd': ['libzstd.a'], 'bzip2': ['libbz2.a'], 'jq': ['libjq.a', 'libonig.a'],
-                'blkid': ['libblkid.a'], 'libffi': ['libffi.a'], 'openssl': ['libssl.a', 'libcrypto.a']}
+                'file': ['libmagic.a'], 'blkid': ['libblkid.a'], 'libffi': ['libffi.a'], 'openssl': ['libssl.a', 'libcrypto.a']}
     libraries = [lib for name in names for lib in archives[name]]
     if cache_valid(prefix, previous, identity, libraries):
         print(f'dependencies: up to date: {prefix}')
@@ -191,6 +194,29 @@ def build(parser, args, cc, target, prefix, needed):
                     notices.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(source/'libblkid/COPYING', notices/'COPYING-libblkid')
                     shutil.copy2(source/'Documentation/licenses/COPYING.LGPL-2.1-or-later', notices)
+            elif name == 'file':
+                # Upstream 5.46 applies the no-fork guard to the in-process
+                # decompressor instead of to the external-helper fallback.
+                run(['patch', '-p1', '-i', str(magic_patch)])
+                # Only libmagic is needed. Building the upstream CLI and its
+                # system database would require running a target executable.
+                # Bash defines a different file_error in its error.c.
+                # Use the staged zlib when building an entire cross prefix.
+                magic_env = dict(env,
+                    CPPFLAGS=f"{env.get('CPPFLAGS', '')} -I{install}/include -Dfile_error=bashos_magic_file_error",
+                    LDFLAGS=f"{env.get('LDFLAGS', '')} -L{install}/lib")
+                run(['./configure', '--host='+target, '--disable-shared', '--enable-static',
+                     '--with-pic', '--disable-bzlib', '--disable-xzlib',
+                     '--disable-zstdlib', '--disable-lzlib', '--disable-lrziplib',
+                     '--disable-libseccomp'], environment=magic_env)
+                if '#define ZLIBSUPPORT 1' not in (source/'config.h').read_text():
+                    raise RuntimeError('file: zlib headers and library required')
+                run(['make', '-C', 'src', 'magic.h'])
+                run(['make', '-C', 'src', '-j'+str(args.jobs), 'libmagic.la'])
+                (install/'lib').mkdir(exist_ok=True)
+                (install/'include').mkdir(exist_ok=True)
+                shutil.copy2(source/'src/.libs/libmagic.a', install/'lib')
+                shutil.copy2(source/'src/magic.h', install/'include')
             elif name == 'zlib':
                 run(['./configure', '--static', '--prefix='+str(prefix)])
                 run(['make', '-j'+str(args.jobs)])
