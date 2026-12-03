@@ -662,6 +662,29 @@
       "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf '%s\\n' ',,left,,right,' 'uncut' '' | mawk_cmd -F ',*' '{n=split($0,a,/,*/);print NF,n;for(i=1;i<=NF;i++)print \"[\" $i \"]\",\"[\" a[i] \"]\"}'\nprintf ',,left,,right,' | mawk_cmd 'BEGIN{RS=\",*\"}{print \"[\" $0 \"]\"}'\nprintf 'aa,,aa' | mawk_cmd -F '^a*|,*' '{print NF,\"[\" $1 \"]\",\"[\" $2 \"]\",\"[\" $3 \"]\"}'",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "file-output-open-fatal",
+      "kind": "parity",
+      "purpose": "Fail print and printf redirections without emitting the record, continuing the rule or running END.",
+      "requires": [
+        "awk"
+      ],
+      "script": "for stmt in 'print > \"missing/f\"' 'print >> \"missing/f\"' 'printf \"%s\",$0 > \"missing/f\"'; do\n  printf 'record\\n' | awk \"{print \\\"before\\\"; $stmt; print \\\"after\\\"} END {print \\\"end\\\"}\" 2>err || echo \"rc=$?\"\n  [[ -s err ]] || exit 1\ndone\n: > err",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "format-missing-args",
+      "kind": "parity",
+      "purpose": "Handle missing conversion, width and precision arguments, including a failing sprintf in an exit expression.",
+      "requires": [
+        "gawk",
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then builtin awk \"$@\"; else gawk \"$@\"; fi; }\nfor stmt in 'printf' 'print sprintf()' 'printf \"%s%s\",\"a\"' 'print sprintf(\"%*.*f\",3)' 'exit sprintf(\"%d\")'; do\n  awk_cmd \"BEGIN {$stmt; print \\\"after\\\"} END {print \\\"end\\\"}\" 2>err || echo \"rc=$?\"\n  [[ -s err ]] || exit 1\ndone\nawk_cmd 'BEGIN {printf \"%%|%*.*f|%s\\n\",4,1,2,uninitialized}'\nmawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nmawk_cmd 'BEGIN {printf \"kept:%s:%s\", \"first\"} END {print \"end\"}' 2>err || echo \"rc=$?\"\n[[ -s err ]] || exit 1\n: > err",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

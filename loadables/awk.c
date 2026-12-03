@@ -2194,6 +2194,9 @@ bawk_format_chunk (char *scratch, size_t size, char **large, const char *spec, .
     return n;
 }
 
+typedef struct bawk_ctx bawk_ctx;
+static void bawk_missing_format_arg (bawk_ctx *, FILE *, const char *, const char *, size_t);
+
 /* Shared awk-style printf formatter. Walks `fmt`, consuming one entry from
    `args[]` per conversion. Returns malloc'd output (caller frees) or NULL
    on internal error / disallowed conversion. Rejects %n/%N (write-pointer
@@ -2202,13 +2205,13 @@ bawk_format_chunk (char *scratch, size_t size, char **large, const char *spec, .
    FMT is FMTLEN bytes and the result is *OUTLEN bytes: either may hold NUL
    bytes (gawk), and %s copies its argument's NUL bytes. */
 static char *
-bawk_format (const char *fmt, size_t fmtlen, bawk_val *args, int nargs, size_t *outlen, size_t initial_size)
+bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
+             bawk_val *args, int nargs, size_t *outlen, size_t initial_size)
 {
     size_t cap = initial_size > 4096 ? initial_size : 4096; size_t op = 0;
     char *out = xmalloc (cap);
     if (!out) return NULL;
     int ai = 0;
-    bawk_val empty = {0};
     const char *fend = fmt + fmtlen;
     *outlen = 0;
     for (const char *p = fmt; p < fend; p++) {
@@ -2227,7 +2230,8 @@ bawk_format (const char *fmt, size_t fmtlen, bawk_val *args, int nargs, size_t *
         while (*p && strchr ("-+ #0", *p) && sp < (int) sizeof spec - 1)
             spec[sp++] = *p++;
         if (*p == '*') {
-            bawk_val *w = (ai < nargs) ? &args[ai++] : &empty;
+            if (ai == nargs) goto missing_arg;
+            bawk_val *w = &args[ai++];
             int width = (int) bawk_val_to_num (w);
             int n = snprintf (spec + sp, sizeof spec - (size_t) sp, "%d", width);
             if (n < 0 || sp + n >= (int) sizeof spec) { free (out); return NULL; }
@@ -2239,7 +2243,8 @@ bawk_format (const char *fmt, size_t fmtlen, bawk_val *args, int nargs, size_t *
         if (*p == '.') {
             spec[sp++] = *p++;
             if (*p == '*') {
-                bawk_val *pr = (ai < nargs) ? &args[ai++] : &empty;
+                if (ai == nargs) goto missing_arg;
+                bawk_val *pr = &args[ai++];
                 int prec = (int) bawk_val_to_num (pr);
                 if (prec < 0) prec = 0;
                 int n = snprintf (spec + sp, sizeof spec - (size_t) sp, "%d", prec);
@@ -2277,7 +2282,8 @@ bawk_format (const char *fmt, size_t fmtlen, bawk_val *args, int nargs, size_t *
         if (sp + 4 > (int) sizeof spec) { free (out); return NULL; }
         if (strchr ("diouxX", conv)) { spec[sp++] = 'l'; spec[sp++] = 'l'; }
         spec[sp++] = conv; spec[sp] = '\0';
-        bawk_val *a = (ai < nargs) ? &args[ai++] : &empty;
+        if (ai == nargs) goto missing_arg;
+        bawk_val *a = &args[ai++];
         char chunk[1024];
         char *big = NULL;
         int cn = 0;
@@ -2368,6 +2374,11 @@ bawk_format (const char *fmt, size_t fmtlen, bawk_val *args, int nargs, size_t *
     out[op] = '\0';
     *outlen = op;
     return out;
+
+missing_arg:
+    bawk_missing_format_arg (c, stream, fmt, out, op);
+    free (out);
+    return NULL;
 }
 
 /* Variable / array store. Linear search — fine for the sizes typical
@@ -2387,7 +2398,7 @@ typedef struct bawk_var {
     struct bawk_var *next;
 } bawk_var;
 
-typedef struct {
+struct bawk_ctx {
     bawk_var *head;
     /* Keep the rendered bytes of every field (including $0) as well as
        its type: assigning the string "0" differs from reading a zero. */
@@ -2461,7 +2472,25 @@ typedef struct {
                              that close() flushes but never fcloses */
     } *streams;
     size_t n_streams, cap_streams;
-} bawk_ctx;
+};
+
+static void
+bawk_missing_format_arg (bawk_ctx *c, FILE *stream, const char *fmt, const char *prefix, size_t len)
+{
+    if (!fmt)
+        builtin_error ("%s: no arguments", stream ? "printf" : "sprintf");
+    else if (c->mawk) {
+        if (stream) { fwrite (prefix, 1, len, stream); fflush (stream); }
+        builtin_error ("run time error: not enough arguments passed to %s(\"%s\")",
+                       stream ? "printf" : "sprintf", fmt);
+    } else {
+        char loc[512];
+        bawk_srcloc (c->cur_off, loc, sizeof loc);
+        builtin_error ("%s: fatal: not enough arguments to satisfy format string", loc);
+    }
+    c->exit_flag = c->fatal_flag = 1;
+    c->exit_code = 2;
+}
 
 typedef struct bawk_func {
     char *name;
@@ -3749,6 +3778,33 @@ bawk_eval_binop (bawk_ctx *c, bawk_node *n)
     return r;
 }
 
+static FILE *
+bawk_print_stream (bawk_ctx *c, bawk_node *n)
+{
+    if (!n->nval || !n->B) return c->out;
+    bawk_val tv = bawk_eval (c, n->B);
+    FILE *out = NULL;
+    if (!c->fatal_flag) {
+        char buf[256];
+        const char *target = bawk_val_to_str (&tv, buf, sizeof buf);
+        out = bawk_get_stream (c, target, (int) n->nval);
+        if (!out) {
+            int err = errno;
+            if (c->mawk)
+                builtin_error ("cannot open \"%s\" for output (%s)", target, strerror (err));
+            else {
+                char loc[512];
+                bawk_srcloc (c->cur_off, loc, sizeof loc);
+                builtin_error ("%s: fatal: cannot redirect to `%s': %s", loc, target, strerror (err));
+            }
+            c->exit_flag = c->fatal_flag = 1;
+            c->exit_code = 2;
+        }
+    }
+    bawk_val_free (&tv);
+    return out;
+}
+
 static bawk_val
 bawk_eval_print (bawk_ctx *c, bawk_node *n)
 {
@@ -3756,14 +3812,8 @@ bawk_eval_print (bawk_ctx *c, bawk_node *n)
     const char *ofs = c->OFS ? c->OFS : " ";
     const char *ors = c->ORS ? c->ORS : "\n";
     size_t ofslen = c->OFS ? c->OFSlen : 1, orslen = c->ORS ? c->ORSlen : 1;
-    FILE *out = c->out;
-    if (n->nval && n->B) {
-        bawk_val tv = bawk_eval (c, n->B);
-        char tb[256]; const char *target = bawk_val_to_str (&tv, tb, sizeof tb);
-        FILE *redir = bawk_get_stream (c, target, (int) n->nval);
-        if (redir) out = redir;
-        bawk_val_free (&tv);
-    }
+    FILE *out = bawk_print_stream (c, n);
+    if (!out) return r;
     if (!n->A) {
         if (c->fld[0].s) fwrite (c->fld[0].s, 1, c->fld[0].len, out);
     } else {
@@ -3800,15 +3850,12 @@ static bawk_val
 bawk_eval_printf (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
-    if (!n->A) return r;
-    FILE *out = c->out;
-    if (n->nval && n->B) {
-        bawk_val tv = bawk_eval (c, n->B);
-        char tb[256]; const char *target = bawk_val_to_str (&tv, tb, sizeof tb);
-        FILE *redir = bawk_get_stream (c, target, (int) n->nval);
-        if (redir) out = redir;
-        bawk_val_free (&tv);
+    if (!n->A) {
+        bawk_missing_format_arg (c, c->out, NULL, NULL, 0);
+        return r;
     }
+    FILE *out = bawk_print_stream (c, n);
+    if (!out) return r;
     bawk_val fmtv = bawk_eval (c, n->A->A);
     char b[64]; size_t fl; const char *fmt = bawk_val_to_strl (&fmtv, b, sizeof b, &fl);
     int nargs = 0;
@@ -3817,7 +3864,7 @@ bawk_eval_printf (bawk_ctx *c, bawk_node *n)
     int ai = 0;
     for (bawk_node *p = n->A->next; p; p = p->next) aargs[ai++] = bawk_eval (c, p->A);
     size_t rl = 0;
-    char *res = c->fatal_flag ? NULL : bawk_format (fmt, fl, aargs, nargs, &rl, 0);
+    char *res = c->fatal_flag ? NULL : bawk_format (c, out, fmt, fl, aargs, nargs, &rl, 0);
     if (res) fwrite (res, 1, rl, out);
     if (c->interactive && out == stdout) fflush (out);
     free (res);
@@ -4142,10 +4189,13 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     break;
                 }
                 case BFN_SPRINTF: {
-                    if (n_args == 0) { bawk_val_set_str (&r, ""); break; }
+                    if (n_args == 0) {
+                        bawk_missing_format_arg (c, NULL, NULL, NULL, 0);
+                        break;
+                    }
                     char b[64]; size_t fl; const char *fmt = bawk_val_to_strl (&args[0], b, sizeof b, &fl);
                     size_t rl = 0;
-                    char *res = bawk_format (fmt, fl, args + 1, n_args - 1, &rl, c->sprintf_size);
+                    char *res = c->fatal_flag ? NULL : bawk_format (c, NULL, fmt, fl, args + 1, n_args - 1, &rl, c->sprintf_size);
                     bawk_val_set_mem (&r, res ? res : "", res ? rl : 0);
                     free (res);
                     break;
