@@ -699,7 +699,7 @@ static int load_for_change(const char *arch, struct arc *a, const struct opts *o
 
 static int op_change(char op, const char *arch, WORD_LIST *files, const struct opts *o) {
     struct arc a;
-    int lr = load_for_change(arch, &a, o, op == 'r' || op == 'q');
+    int lr = load_for_change(arch, &a, o, op == 'r' || op == 'q' || op == 'd' || op == 'm');
     if (lr == -2) return 9;
     if (lr < 0) return EXECUTION_FAILURE;
     int rc = EXECUTION_SUCCESS;
