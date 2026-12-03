@@ -131,11 +131,112 @@ locale_list (void)
 static int
 locale_keyword (const char *k, int show_cat, int show_key)
 {
-  static const struct { const char *cat, *key, *val; int numeric; } kw[] = {
+  static const struct { const char *cat, *key, *val; int numeric; const char *utf8; } kw[] = {
     { "LC_NUMERIC", "decimal_point", ".", 0 },
     { "LC_NUMERIC", "thousands_sep", "", 0 },
     { "LC_NUMERIC", "grouping", "-1", 1 },
-    { NULL, NULL, NULL, 0 }
+    { "LC_CTYPE", "ctype-class-names", "upper\";\"lower\";\"alpha\";\"digit\";\"xdigit\";\"space\";\"print\";\"graph\";\"blank\";\"cntrl\";\"punct\";\"alnum", 0, "upper\";\"lower\";\"alpha\";\"digit\";\"xdigit\";\"space\";\"print\";\"graph\";\"blank\";\"cntrl\";\"punct\";\"alnum\";\"combining\";\"combining_level3" },
+    { "LC_CTYPE", "ctype-map-names", "toupper\";\"tolower", 0, "toupper\";\"tolower\";\"totitle" },
+    { "LC_CTYPE", "ctype-width", "7", 1, "16" },
+    { "LC_CTYPE", "ctype-mb-cur-max", "1", 1, "6" },
+    { "LC_CTYPE", "charmap", "ANSI_X3.4-1968", 0, "UTF-8" },
+    { "LC_CTYPE", "ctype-class-offset", "72", 1, NULL },
+    { "LC_CTYPE", "ctype-map-offset", "84", 1, "86" },
+    { "LC_CTYPE", "ctype-indigits_mb-len", "1", 1, NULL },
+    { "LC_CTYPE", "ctype-indigits0_mb", "0", 0, NULL },
+    { "LC_CTYPE", "ctype-indigits1_mb", "1", 0, NULL },
+    { "LC_CTYPE", "ctype-indigits2_mb", "2", 0, NULL },
+    { "LC_CTYPE", "ctype-indigits3_mb", "3", 0, NULL },
+    { "LC_CTYPE", "ctype-indigits4_mb", "4", 0, NULL },
+    { "LC_CTYPE", "ctype-indigits5_mb", "5", 0, NULL },
+    { "LC_CTYPE", "ctype-indigits6_mb", "6", 0, NULL },
+    { "LC_CTYPE", "ctype-indigits7_mb", "7", 0, NULL },
+    { "LC_CTYPE", "ctype-indigits8_mb", "8", 0, NULL },
+    { "LC_CTYPE", "ctype-indigits9_mb", "9", 0, NULL },
+    { "LC_CTYPE", "ctype-indigits_wc-len", "1", 1, NULL },
+    { "LC_CTYPE", "ctype-outdigit0_mb", "0", 0, NULL },
+    { "LC_CTYPE", "ctype-outdigit1_mb", "1", 0, NULL },
+    { "LC_CTYPE", "ctype-outdigit2_mb", "2", 0, NULL },
+    { "LC_CTYPE", "ctype-outdigit3_mb", "3", 0, NULL },
+    { "LC_CTYPE", "ctype-outdigit4_mb", "4", 0, NULL },
+    { "LC_CTYPE", "ctype-outdigit5_mb", "5", 0, NULL },
+    { "LC_CTYPE", "ctype-outdigit6_mb", "6", 0, NULL },
+    { "LC_CTYPE", "ctype-outdigit7_mb", "7", 0, NULL },
+    { "LC_CTYPE", "ctype-outdigit8_mb", "8", 0, NULL },
+    { "LC_CTYPE", "ctype-outdigit9_mb", "9", 0, NULL },
+    { "LC_CTYPE", "ctype-outdigit0_wc", "48", 1, NULL },
+    { "LC_CTYPE", "ctype-outdigit1_wc", "49", 1, NULL },
+    { "LC_CTYPE", "ctype-outdigit2_wc", "50", 1, NULL },
+    { "LC_CTYPE", "ctype-outdigit3_wc", "51", 1, NULL },
+    { "LC_CTYPE", "ctype-outdigit4_wc", "52", 1, NULL },
+    { "LC_CTYPE", "ctype-outdigit5_wc", "53", 1, NULL },
+    { "LC_CTYPE", "ctype-outdigit6_wc", "54", 1, NULL },
+    { "LC_CTYPE", "ctype-outdigit7_wc", "55", 1, NULL },
+    { "LC_CTYPE", "ctype-outdigit8_wc", "56", 1, NULL },
+    { "LC_CTYPE", "ctype-outdigit9_wc", "57", 1, NULL },
+    { "LC_CTYPE", "ctype-translit-tab-size", "1659", 1, "6492" },
+    { "LC_CTYPE", "ctype-translit-default-missing-len", "1", 1, NULL },
+    { "LC_CTYPE", "ctype-translit-ignore-len", "0", 1, NULL },
+    { "LC_CTYPE", "ctype-translit-ignore", "", 0, NULL },
+    { "LC_CTYPE", "map-to-nonascii", "0", 1, NULL },
+    { "LC_CTYPE", "nonascii-case", "0", 1, NULL },
+    { "LC_MESSAGES", "yesexpr", "^[yY]", 0, NULL },
+    { "LC_MESSAGES", "noexpr", "^[nN]", 0, NULL },
+    { "LC_MESSAGES", "yesstr", "", 0, NULL },
+    { "LC_MESSAGES", "nostr", "", 0, NULL },
+    { "LC_MESSAGES", "messages-codeset", "ANSI_X3.4-1968", 0, "UTF-8" },
+    { "LC_PAPER", "height", "297", 1, NULL },
+    { "LC_PAPER", "width", "210", 1, NULL },
+    { "LC_PAPER", "paper-codeset", "ANSI_X3.4-1968", 0, "UTF-8" },
+    { "LC_MONETARY", "int_curr_symbol", "", 0, NULL },
+    { "LC_MONETARY", "currency_symbol", "", 0, NULL },
+    { "LC_MONETARY", "mon_decimal_point", "", 0, NULL },
+    { "LC_MONETARY", "mon_thousands_sep", "", 0, NULL },
+    { "LC_MONETARY", "mon_grouping", "-1", 1, NULL },
+    { "LC_MONETARY", "positive_sign", "", 0, NULL },
+    { "LC_MONETARY", "negative_sign", "", 0, NULL },
+    { "LC_MONETARY", "int_frac_digits", "-1", 1, NULL },
+    { "LC_MONETARY", "frac_digits", "-1", 1, NULL },
+    { "LC_MONETARY", "p_cs_precedes", "-1", 1, NULL },
+    { "LC_MONETARY", "p_sep_by_space", "-1", 1, NULL },
+    { "LC_MONETARY", "n_cs_precedes", "-1", 1, NULL },
+    { "LC_MONETARY", "n_sep_by_space", "-1", 1, NULL },
+    { "LC_MONETARY", "p_sign_posn", "-1", 1, NULL },
+    { "LC_MONETARY", "n_sign_posn", "-1", 1, NULL },
+    { "LC_MONETARY", "crncystr", "-", 0, NULL },
+    { "LC_MONETARY", "int_p_cs_precedes", "-1", 1, NULL },
+    { "LC_MONETARY", "int_p_sep_by_space", "-1", 1, NULL },
+    { "LC_MONETARY", "int_n_cs_precedes", "-1", 1, NULL },
+    { "LC_MONETARY", "int_n_sep_by_space", "-1", 1, NULL },
+    { "LC_MONETARY", "int_p_sign_posn", "-1", 1, NULL },
+    { "LC_MONETARY", "int_n_sign_posn", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_int_curr_symbol", "", 0, NULL },
+    { "LC_MONETARY", "duo_currency_symbol", "", 0, NULL },
+    { "LC_MONETARY", "duo_int_frac_digits", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_frac_digits", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_p_cs_precedes", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_p_sep_by_space", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_n_cs_precedes", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_n_sep_by_space", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_int_p_cs_precedes", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_int_p_sep_by_space", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_int_n_cs_precedes", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_int_n_sep_by_space", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_p_sign_posn", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_n_sign_posn", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_int_p_sign_posn", "-1", 1, NULL },
+    { "LC_MONETARY", "duo_int_n_sign_posn", "-1", 1, NULL },
+    { "LC_MONETARY", "uno_valid_from", "10101", 1, NULL },
+    { "LC_MONETARY", "uno_valid_to", "99991231", 1, NULL },
+    { "LC_MONETARY", "duo_valid_from", "10101", 1, NULL },
+    { "LC_MONETARY", "duo_valid_to", "99991231", 1, NULL },
+    { "LC_MONETARY", "conversion_rate", "1;1", 1, NULL },
+    { "LC_MONETARY", "monetary-decimal-point-wc", "0", 1, NULL },
+    { "LC_MONETARY", "monetary-thousands-sep-wc", "0", 1, NULL },
+    { "LC_MONETARY", "monetary-codeset", "ANSI_X3.4-1968", 0, "UTF-8" },
+    { "LC_MEASUREMENT", "measurement", "1", 1, NULL },
+    { "LC_MEASUREMENT", "measurement-codeset", "ANSI_X3.4-1968", 0, "UTF-8" },
+    { NULL, NULL, NULL, 0, NULL }
   };
   /* LC_TIME of the C locale, as glibc's locale -k prints it. */
   static const struct { const char *key, *val; int numeric; } tkw[] = {
@@ -186,38 +287,25 @@ locale_keyword (const char *k, int show_cat, int show_key)
       if (!whole_time) return 1;
     }
   if (whole_time) return 1;
-  if (!strcmp (k, "charmap"))
-    {
-      if (show_cat) puts ("LC_CTYPE");
-      if (show_key) printf ("charmap=\"%s\"\n", locale_charmap ());
-      else puts (locale_charmap ());
-      return 1;
-    }
+  int printed = 0;
   for (int i = 0; kw[i].key; i++)
     {
-      int whole = !strcmp (k, kw[i].cat);
-      if (!whole && strcmp (k, kw[i].key)) continue;
-      if (whole)
-        {
-          /* A category name prints each of its keywords. */
-          if (show_cat) puts (kw[i].cat);
-          for (int j = i; kw[j].key && !strcmp (kw[j].cat, kw[i].cat); j++)
-            {
-              if (show_key)
-                printf (kw[j].numeric ? "%s=%s\n" : "%s=\"%s\"\n", kw[j].key, kw[j].val);
-              else
-                puts (kw[j].val);
-            }
-          return 1;
-        }
-      if (show_cat) puts (kw[i].cat);
+      if (strcmp (k, kw[i].cat) && strcmp (k, kw[i].key)) continue;
+      const char *v = kw[i].val;
+      if (kw[i].utf8 && is_utf8_locale (effective_locale (kw[i].cat + 3)))
+        v = kw[i].utf8;
+      if (show_cat && !printed) puts (kw[i].cat);
       if (show_key)
-        printf (kw[i].numeric ? "%s=%s\n" : "%s=\"%s\"\n", kw[i].key, kw[i].val);
+        printf (kw[i].numeric ? "%s=%s\n" : "%s=\"%s\"\n", kw[i].key, v);
       else
-        puts (kw[i].val);
-      return 1;
+        {
+          /* Quotation marks delimit individual strings only with -k. */
+          for (; *v; v++) if (*v != '"') putchar (*v);
+          putchar ('\n');
+        }
+      printed = 1;
     }
-  return 0;
+  return printed;
 }
 
 /* glibc locale's --help, --usage and --version text (G157). */
