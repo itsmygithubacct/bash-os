@@ -162,9 +162,8 @@ bsd_open_socket (const char *path, mode_t mode)
 }
 
 static void
-bsd_stamp (char *buf, size_t cap)
+bsd_stamp (char *buf, size_t cap, time_t now)
 {
-  time_t now = time (NULL);
   struct tm tmv;
 
   static const char *months[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -177,7 +176,7 @@ bsd_stamp (char *buf, size_t cap)
 }
 
 static int
-bsd_append_line (const char *log_path, const char *msg, ssize_t len, int journal_pri)
+bsd_append_line (const char *log_path, const char *msg, ssize_t len, int journal_pri, time_t received)
 {
   char ts[32];
   char host[128];
@@ -209,7 +208,7 @@ bsd_append_line (const char *log_path, const char *msg, ssize_t len, int journal
       return -1;
     }
 
-  bsd_stamp (ts, sizeof ts);
+  bsd_stamp (ts, sizeof ts, received);
   if (gethostname (host, sizeof host) < 0)
     snprintf (host, sizeof host, "bash-os");
   host[sizeof host - 1] = '\0';
@@ -392,19 +391,20 @@ bsd_route_local (const char *messages_path, const char *syslog_path,
       msg = body;
       if (len > 0 && *msg == ' ') { msg++; len--; }
     }
-  int failed = messages_path && bsd_append_line (messages_path, msg, len, -1) < 0;
+  time_t received = time (NULL);
+  int failed = messages_path && bsd_append_line (messages_path, msg, len, -1, received) < 0;
   /* The service opts into a private journal retaining priority and facility.
      Text destinations keep their traditional format. */
   const char *journal = getenv ("BASHSYSLOGD_JOURNAL");
-  if (journal && *journal && bsd_append_line (journal, msg, len, pri >= 0 ? pri : 13) < 0)
+  if (journal && *journal && bsd_append_line (journal, msg, len, pri >= 0 ? pri : 13, received) < 0)
     failed = 1;
   if (stream_path && (!messages_path || strcmp (stream_path, messages_path) != 0)
-      && bsd_append_line (stream_path, msg, len, -1) < 0)
+      && bsd_append_line (stream_path, msg, len, -1, received) < 0)
     failed = 1;
   if (pri >= 0 && (pri >> 3) != 4 && (pri >> 3) != 10)
     {
       if (strcmp (stream_path, syslog_path) && (!messages_path || strcmp (messages_path, syslog_path)))
-        failed |= bsd_append_line (syslog_path, msg, len, -1) < 0;
+        failed |= bsd_append_line (syslog_path, msg, len, -1, received) < 0;
       const char *base = NULL;
       switch (pri >> 3)
         {
@@ -417,7 +417,7 @@ bsd_route_local (const char *messages_path, const char *syslog_path,
           char path[512];
           bsd_derive_stream_path (syslog_path, base, path, sizeof path);
           if (strcmp (path, syslog_path) && (!messages_path || strcmp (path, messages_path)))
-            failed |= bsd_append_line (path, msg, len, -1) < 0;
+            failed |= bsd_append_line (path, msg, len, -1, received) < 0;
         }
     }
   return failed ? -1 : 0;
