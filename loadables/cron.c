@@ -1179,7 +1179,9 @@ bc_field_match (const char *field, int value, int idx, int mday)
         if (*p != '\0' && *p != ',')
             goto next;
 
-        if (value >= lo && value <= hi && ((value - lo) % step == 0)) {
+        /* Sunday occupies both positions in the 0..7 weekday range. */
+        if ((value >= lo && value <= hi && (value - lo) % step == 0) ||
+            (idx == 4 && value == 0 && lo <= 7 && hi >= 7 && (7 - lo) % step == 0)) {
             if (nth < 0)
                 return 1;
             /* nth occurrence: days 1-7 -> 1st, 8-14 -> 2nd, ... */
@@ -1230,27 +1232,6 @@ bc_field_has_wildcard (const char *field)
     return field && strchr (field, '*') != NULL;
 }
 
-/* True only for a literal bare "*" field (after surrounding whitespace).
-   Unlike bc_field_has_wildcard(), a step field such as "*\/10" is NOT a
-   bare star — it is a restricted set. This matches the Vixie/cronie
-   DOM_STAR/DOW_STAR flag used for the day-field union rule, confirmed
-   against cronie cronnext (e.g. "0 0 *\/10 5 5" unions like a restricted
-   DOM, not a wildcard). */
-static int
-bc_field_is_bare_star (const char *field)
-{
-    if (!field)
-        return 0;
-    while (*field == ' ' || *field == '\t')
-        field++;
-    if (*field != '*')
-        return 0;
-    field++;
-    while (*field == ' ' || *field == '\t')
-        field++;
-    return *field == '\0';
-}
-
 static int
 bc_schedule_is_wildcard (char *fields[6])
 {
@@ -1284,8 +1265,8 @@ bc_schedule_matches_tm (char *fields[5], const struct tm *tm)
        `cron next` counterpart compares against). */
     int dom_ok = bc_field_match (fields[2], tm->tm_mday, 2, -1);
     int dow_ok = bc_field_match (fields[4], tm->tm_wday, 4, tm->tm_mday);
-    int dom_restricted = !bc_field_is_bare_star (fields[2]);
-    int dow_restricted = !bc_field_is_bare_star (fields[4]);
+    int dom_restricted = fields[2][0] != '*';
+    int dow_restricted = fields[4][0] != '*';
     if (dom_restricted && dow_restricted)
         return dom_ok || dow_ok;
     return dom_ok && dow_ok;
