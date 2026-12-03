@@ -621,6 +621,18 @@ static int extract_member(struct arc *a, struct mem *m, const struct opts *o) {
     return rc;
 }
 
+static void print_table_entry(const struct arc *a, const struct mem *m, const struct opts *o) {
+    char *shown = NULL;
+    if (a->thin && m->name[0] != '/' && *a->dir) {
+        shown = malloc(strlen(a->dir) + strlen(m->name) + 1);
+        if (shown) { strcpy(shown, a->dir); strcat(shown, m->name); }
+    }
+    if (o->verbose) print_verbose_entry(m, shown ? shown : m->name, o->offsets);
+    else if (o->offsets) printf("%s 0x%lx\n", shown ? shown : m->name, m->offset);
+    else printf("%s\n", shown ? shown : m->name);
+    free(shown);
+}
+
 /* t, x and p share selection: every member, or the named ones. */
 static int op_read(char op, const char *arch, WORD_LIST *names, const struct opts *o) {
     struct arc a; int missing;
@@ -631,6 +643,18 @@ static int op_read(char op, const char *arch, WORD_LIST *names, const struct opt
         return 9;
     }
     int rc = EXECUTION_SUCCESS;
+    if (op == 't' && names) {
+        char *used = calloc(a.n ? a.n : 1, 1);
+        if (!used) { builtin_error("out of memory"); arc_free(&a); return EXECUTION_FAILURE; }
+        for (WORD_LIST *p = names; p; p = p->next) {
+            size_t i = 0;
+            while (i < a.n && (used[i] || !name_matches(o, &a.v[i], p->word->word))) i++;
+            if (i == a.n) fprintf(stderr, "no entry %s in archive\n", p->word->word);
+            else { used[i] = 1; print_table_entry(&a, &a.v[i], o); }
+        }
+        free(used); arc_free(&a); fflush(stdout);
+        return EXECUTION_SUCCESS;
+    }
     size_t nn = 0;
     for (WORD_LIST *p = names; p; p = p->next) nn++;
     char *found = calloc(nn ? nn : 1, 1);
@@ -645,17 +669,8 @@ static int op_read(char op, const char *arch, WORD_LIST *names, const struct opt
             if (found) found[k] = 1;
         }
         if (!sel) continue;
-        if (op == 't') {
-            char *shown = NULL;
-            if (a.thin && m->name[0] != '/' && *a.dir) {
-                shown = malloc(strlen(a.dir) + strlen(m->name) + 1);
-                if (shown) { strcpy(shown, a.dir); strcat(shown, m->name); }
-            }
-            if (o->verbose) print_verbose_entry(m, shown ? shown : m->name, o->offsets);
-            else if (o->offsets) printf("%s 0x%lx\n", shown ? shown : m->name, m->offset);
-            else printf("%s\n", shown ? shown : m->name);
-            free(shown);
-        } else if (op == 'p') {
+        if (op == 't') print_table_entry(&a, m, o);
+        else if (op == 'p') {
             unsigned char *d = mem_data(&a, m);
             if (!d && m->size) { rc = EXECUTION_FAILURE; continue; }
             if (o->verbose) printf("\n<%s>\n\n", m->name);
