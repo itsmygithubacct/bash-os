@@ -173,13 +173,18 @@ def main():
             finally:
                 t.close()
 
+        def file_prompt(shown):
+            return PROMPT + f'({shown * 100 // len(lines)}%)'.encode()
+
         def page(t):
             t.start('more -n 3 '+source)
-            require(t.until(PROMPT).endswith(b''.join(lines[:3]).replace(b'\n', b'\r\n')+PROMPT))
+            prompt = file_prompt(3)
+            require(t.until(prompt).endswith(b''.join(lines[:3]).replace(b'\n', b'\r\n')+prompt))
             for key, start, count in [(b'\n', 3, 1), (b'j', 4, 1), (b'\x1b[B', 5, 1),
                                       (b' ', 6, 3), (b'\x1b[6~', 9, 3), (b'f', 12, 3)]:
                 t.send(key)
-                require(t.until(PROMPT) == ERASE+b''.join(lines[start:start+count]).replace(b'\n', b'\r\n')+PROMPT)
+                prompt = file_prompt(start + count)
+                require(t.until(prompt) == ERASE+b''.join(lines[start:start+count]).replace(b'\n', b'\r\n')+prompt)
             t.send(b'q')
             t.done()
         check('PTY page/enter/j/down/PgDn/f/quit restoration', lambda: terminal_test(page))
@@ -244,11 +249,11 @@ def main():
 
         def resize(t):
             t.start('more '+source)
-            t.until(PROMPT)
+            t.until(file_prompt(7))
             t.size(5)
             os.kill(t.proc.pid, signal.SIGWINCH)
             t.send(b' ')
-            require(t.until(PROMPT) == ERASE+b''.join(lines[7:11]).replace(b'\n', b'\r\n')+PROMPT)
+            require(t.until(file_prompt(11)) == ERASE+b''.join(lines[7:11]).replace(b'\n', b'\r\n')+file_prompt(11))
             t.send(b'q')
             t.done()
         check('PTY resize changes next page', lambda: terminal_test(resize))
