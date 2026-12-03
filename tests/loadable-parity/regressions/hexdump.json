@@ -364,6 +364,17 @@
         "hexdump"
       ],
       "stderr": "empty"
+    },
+    {
+      "id": "conditional-color",
+      "kind": "parity",
+      "purpose": "Compare forced numeric, string, and inverted color matches and disabled output byte for byte.",
+      "requires": [
+        "hexdump"
+      ],
+      "script": "fmt='1/1 \"%02x_L[red:0x41,green:B,!blue:0x41@2]\"'\nprintf ABC | hexdump --color=always --format \"$fmt\"\nprintf ABC | hexdump --color=never --format \"$fmt\"",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

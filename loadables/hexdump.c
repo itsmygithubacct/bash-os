@@ -17,8 +17,7 @@
  * where TEXT holds printf-style conversions: d i o u x X (1, 2, 4 or 8
  * bytes), e f g E G (4 or 8 bytes), c, s (BYTES or a precision gives the
  * length), %_a/%_A[dox] for the offset, %_c, %_p and %_u for one byte.
- * Color directives (_L[...]) are accepted and ignored; output is never
- * colored.
+ * Color directives (_L[...]) apply to individual conversions.
  *
  * Reads stdin when no FILE is given (or `-` as FILE name). Multiple FILEs
  * form one stream; -s and -n apply across it.
@@ -47,7 +46,16 @@ enum { PR_TEXT, PR_ADDR, PR_CHAR, PR_INT, PR_UINT, PR_DBL, PR_STR,
        PR_C, PR_P, PR_U, PR_PAD };
 
 typedef struct {
+    const char *sgr, *text;
+    unsigned long long value;
+    long long first, last;
+    int numeric, negate, range;
+} hd_color;
+
+typedef struct {
     char *fmt;          /* printf format: leading text + one conversion */
+    hd_color *colors;
+    size_t ncolors;
     size_t conv;        /* index of the conversion letter in fmt */
     int kind, bcnt;
     long nospace;       /* index of a trailing blank dropped on the last
@@ -70,7 +78,7 @@ typedef struct {
 typedef struct {
     hd_fs *fs;
     size_t nfs;
-    int blocksize;
+    int blocksize, color;
     hd_fu *endfu;       /* the last unit holding %_A, printed at the end */
 } hd_prog;
 
@@ -82,8 +90,10 @@ hd_prog_free (hd_prog *pg)
     for (size_t i = 0; i < pg->nfs; i++) {
         hd_fs *fs = &pg->fs[i];
         for (size_t j = 0; j < fs->nfu; j++) {
-            for (size_t k = 0; k < fs->fu[j].npr; k++)
+            for (size_t k = 0; k < fs->fu[j].npr; k++) {
                 free (fs->fu[j].pr[k].fmt);
+                free (fs->fu[j].pr[k].colors);
+            }
             free (fs->fu[j].pr);
             free (fs->fu[j].text);
         }
@@ -239,6 +249,104 @@ hd_push_pr (hd_fu *u, hd_pr *pr)
     return 0;
 }
 
+/* The strings are slices of the format unit, which owns their storage. */
+static int
+hd_colors (hd_pr *pr, char *spec)
+{
+    static const struct { const char *name, *sgr; } colors[] = {
+        { "black", "30" }, { "red", "31" }, { "green", "32" }, { "brown", "33" },
+        { "blue", "34" }, { "magenta", "35" }, { "cyan", "36" }, { "gray", "37" },
+        { "darkgray", "1;30" }, { "lightred", "1;31" }, { "lightgreen", "1;32" },
+        { "yellow", "1;33" }, { "lightblue", "1;34" }, { "lightmagenta", "1;35" },
+        { "lightcyan", "1;36" }, { "white", "1;37" }, { "bold", "1" },
+        { "blink", "5" }, { "reverse", "7" },
+    };
+    size_t count = 1;
+    for (char *p = spec; *p; p++) if (*p == ',') count++;
+    pr->colors = calloc (count, sizeof *pr->colors);
+    if (!pr->colors) { builtin_error ("out of memory"); return -1; }
+    char *rule;
+    while ((rule = strsep (&spec, ","))) {
+        hd_color *c = &pr->colors[pr->ncolors];
+        memset (c, 0, sizeof *c);
+        c->negate = *rule == '!';
+        rule += c->negate;
+        char *offset = strchr (rule, '@'), *end;
+        c->first = -1;
+        if (offset) {
+            *offset++ = 0;
+            c->first = c->last = strtoll (offset, &end, 10);
+            if (end == offset || c->first < 0) continue;
+            if (*end == '-') {
+                char *limit = end + 1;
+                c->range = 1;
+                c->last = strtoll (limit, &end, 10);
+                if (limit == end) continue;
+                if (c->last < c->first) continue;
+            }
+            if (*end) continue;
+        }
+        char *value = strchr (rule, ':');
+        if (value) {
+            *value++ = 0;
+            if (*value == '0') {
+                c->value = strtoull (value, &end, 0);
+                if (*end) continue;
+                c->numeric = 1;
+            } else {
+                size_t bytes = pr->bcnt;
+                if (c->range) {
+                    unsigned long long span = (unsigned long long) (c->last - c->first) + 1;
+                    if (span < bytes) bytes = span;
+                    else if (bytes && span % bytes) return hd_bad_count ("_L", 2);
+                }
+                if (strlen (value) != bytes) return hd_bad_count ("_L", 2);
+                c->text = value;
+            }
+        }
+        for (size_t i = 0; i < sizeof colors / sizeof colors[0]; i++)
+            if (!strcmp (colors[i].name, rule)) { c->sgr = colors[i].sgr; break; }
+        if (c->sgr) pr->ncolors++;
+    }
+    return 0;
+}
+
+static const char *
+hd_match_color (const hd_pr *pr, const unsigned char *bp, long long address)
+{
+    for (size_t i = 0; i < pr->ncolors; i++) {
+        const hd_color *c = &pr->colors[i];
+        int bytes = pr->bcnt, offset = 0;
+        if (c->first >= 0) {
+            if (c->range && bytes > 0) {
+                /* The range is split into conversion-sized pieces, with
+                   a possible shorter last piece. Match a whole piece. */
+                if (address > c->last) continue;
+                long long delta = c->first >= address ? c->first - address
+                                : (bytes - (address - c->first) % bytes) % bytes;
+                if (delta >= bytes || delta > c->last - address) continue;
+                offset = (int) delta;
+                long long left = c->last - address - offset;
+                if (left < bytes) bytes = (int) left + 1;
+                if (bytes > pr->bcnt - offset) continue;
+            } else if (address < c->first || address > c->last) continue;
+        }
+        int match = 1;
+        if (c->numeric) {
+            uint64_t value = 0;
+            if (pr->kind == PR_ADDR) value = address;
+            else {
+                if ((size_t) bytes > sizeof value) continue;
+                for (int j = 0; j < bytes; j++)
+                    value |= (uint64_t) bp[offset + j] << (8 * j);
+            }
+            match = value == c->value;
+        } else if (c->text) match = bp && !memcmp (bp + offset, c->text, bytes);
+        if (!(c->numeric || c->text) || match != c->negate) return c->sgr;
+    }
+    return NULL;
+}
+
 /* Break each unit into print units with their byte counts. */
 static int
 hd_rewrite (hd_prog *pg, hd_fs *fs)
@@ -330,10 +438,11 @@ hd_rewrite (hd_prog *pg, hd_fs *fs)
             default:
                 return hd_bad_conv (p1, *p1 ? 1 : 0);
             }
-            /* Color directives are accepted and skipped. */
-            if (p2[0] == '_' && p2[1] == 'L') {
-                const char *close = strrchr (p2, ']');
-                if (!close) return hd_bad_conv ("_L", 2);
+            char *colors = NULL;
+            if (!strncmp (p2, "_L", 2)) {
+                char *close = strchr (p2, ']');
+                if (!close || p2[2] != '[') return hd_bad_conv ("_L", 2);
+                if (pg->color) { colors = (char *) p2 + 3; *close = 0; }
                 p2 = close + 1;
             }
             size_t lead = (size_t) (p1 - fp), cl = strlen (cs);
@@ -349,6 +458,7 @@ hd_rewrite (hd_prog *pg, hd_fs *fs)
                 return -1;
             }
             if (hd_push_pr (u, &pr) < 0) return -1;
+            if (colors && hd_colors (&u->pr[u->npr - 1], colors) < 0) return -1;
         }
         if (!u->bcnt)
             for (size_t k = 0; k < u->npr; k++)
@@ -411,6 +521,8 @@ hd_print (hd_pr *pr, const unsigned char *bp, long long address)
         "dle", "dc1", "dc2", "dc3", "dc4", "nak", "syn", "etb",
         "can", "em", "sub", "esc", "fs", "gs", "rs", "us",
     };
+    const char *sgr = pr->kind == PR_PAD ? NULL : hd_match_color (pr, bp, address);
+    if (sgr) printf ("\033[%sm", sgr);
     switch (pr->kind) {
     case PR_TEXT: fputs (pr->fmt, stdout); break;
     case PR_ADDR: printf (pr->fmt, address); break;
@@ -485,6 +597,7 @@ hd_print (hd_pr *pr, const unsigned char *bp, long long address)
         }
         break;
     }
+    if (sgr) fputs ("\033[0m", stdout);
 }
 
 /* The input: the operands (or stdin) as one stream, after the skip and
@@ -674,7 +787,7 @@ hd_display (hd_prog *pg, hd_in *in, int verbose)
         if (end > 0)
             for (size_t k = 0; k < pg->endfu->npr; k++) {
                 hd_pr *pr = &pg->endfu->pr[k];
-                if (pr->kind == PR_ADDR) printf (pr->fmt, end);
+                if (pr->kind == PR_ADDR) hd_print (pr, NULL, end);
                 else if (pr->kind == PR_TEXT) fputs (pr->fmt, stdout);
             }
     }
@@ -774,6 +887,8 @@ hd_option (hd_prog *pg, long long *limit, long long *skip, int *verbose,
             builtin_error ("unsupported color mode: '%s'", arg);
             return -1;
         }
+        pg->color = !arg || !strcmp (arg, "auto") ? isatty (STDOUT_FILENO) && !getenv ("NO_COLOR")
+                                                 : !strcmp (arg, "always");
         return 0;
     case 'b': preset = "\"%07.7_ax \" 16/1 \"%03o \" \"\\n\""; break;
     case 'c': preset = "\"%07.7_ax \" 16/1 \"%3_c \" \"\\n\""; break;
@@ -791,6 +906,7 @@ hexdump_builtin (WORD_LIST *list)
 {
     hd_prog pg;
     memset (&pg, 0, sizeof pg);
+    pg.color = isatty (STDOUT_FILENO) && !getenv ("NO_COLOR");
     long long limit = -1, skip = 0;
     int verbose = 0;
 
@@ -923,7 +1039,7 @@ char *hexdump_doc[] = {
     "    -x, --two-bytes-hex      hexadecimal two-byte words",
     "    -e, --format FORMAT      show the data with FORMAT",
     "    -f, --format-file FILE   take formats from FILE, one per line",
-    "    -L, --color[=WHEN]       accepted; output is not colored",
+    "    -L, --color[=WHEN]       apply color rules in format strings",
     "    -n, --length LENGTH      read at most LENGTH bytes",
     "    -s, --skip OFFSET        start OFFSET bytes into the input",
     "    -v, --no-squeezing       print repeated lines instead of '*'",
