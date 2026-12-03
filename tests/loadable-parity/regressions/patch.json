@@ -6,7 +6,8 @@
     "Guest pass 3 G45: fuzz is capped at the hunk's context, so deleted lines must match; zero- and one-line-context hunks fail rather than overwrite.",
     "Ordinary fuzz on a context line, and diff -ruN | patch -p1 creating and removing files.",
     "Guest pass 4 G55: context diffs (diff -c, -C N): one and several hunks, omitted sides, -R, -p with diff -rcN creating and removing files, missing newlines, offsets, reversed-patch detection and GNU's context-form rejects (also for normal diffs).",
-    "Guest pass 5 G80: -e/--ed applies a diff -e script as GNU patch does through ed: hunks of a/c/d/i/s commands, skipped garbage, ed FAILED, -o (appending each hunk's result), -b, --dry-run and an unfinished last line."
+    "Guest pass 5 G80: -e/--ed applies a diff -e script as GNU patch does through ed: hunks of a/c/d/i/s commands, skipped garbage, ed FAILED, -o (appending each hunk's result), -b, --dry-run and an unfinished last line.",
+    "Round 66 x2-036: --merge, --merge=merge, --merge=diff3 and -m: clean hunks, conflicts in both marker styles, offsets, changed and missing context, several hunks, already-applied changes, -R, file edges, a missing final newline, -U0, -s, --dry-run, --posix and a bad style."
   ],
   "exclusions": [
     "Interactive questions on a terminal are outside this suite."
@@ -309,6 +310,139 @@
       "script": "patch -p </dev/null || echo \"rc=$?\"\npatch --strip </dev/null || echo \"rc=$?\"\npatch -i </dev/null || echo \"rc=$?\"\npatch --input </dev/null || echo \"rc=$?\"\npatch -p x </dev/null || echo \"rc=$?\"\npatch --strip=x </dev/null || echo \"rc=$?\"\npatch -F x </dev/null || echo \"rc=$?\"\npatch -p -1 </dev/null || echo \"rc=$?\"\npatch -F -1 </dev/null || echo \"rc=$?\"\npatch -p ' 1' </dev/null || echo \"rc=$?\"\npatch -p '' </dev/null || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-clean",
+      "purpose": "x2-036: --merge applies a clean hunk as usual: no message, status 0, no backup.",
+      "script": "printf 'old\\n' > f\nprintf '%s\\n' '--- a/f' '+++ b/f' '@@ -1 +1 @@' '-old' '+new' > d\npatch --merge -s -p1 <d || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\n",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-conflict-styles",
+      "purpose": "x2-036: a hunk whose changed line differs in the file gets conflict markers (merge style for --merge, --merge=merge and -m; diff3 style adds the old lines after |||||||), \"Hunk #1 NOT MERGED at A-B.\", status 1, the original kept as f.orig and no f.rej.",
+      "script": "printf 'a\\nb\\nc\\nd\\ne\\n' > o\nprintf 'a\\nb\\nC\\nd\\ne\\n' > n\ndiff -u --label f --label f o n > p || :\nfor s in --merge --merge=merge --merge=diff3 -m; do\n  rm -f f*; printf 'a\\nb\\nX\\nd\\ne\\n' > f\n  echo \"### $s\"; patch $s f <p || echo rc=$?\n  for x in f*; do echo \"== $x\"; cat \"$x\"; done\ndone\n",
+      "requires": [
+        "patch",
+        "cat",
+        "diff",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-offset-and-context",
+      "purpose": "--merge: a hunk at an offset applies silently (but f.orig is kept); one whose context changed is merged with \"merged at L\" and no fuzz; a missing context line or an extra file line inside the hunk becomes part of a conflict.",
+      "script": "seq 20 > o\nsed 's/^10$/TEN/;s/^11$/ELEVEN/' o > n\ndiff -u --label f --label f o n > p || :\n(echo x; echo y; cat o) > f\npatch --merge f <p || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\nrm -f f*; sed 's/^8$/EIGHT/' o > f\npatch --merge f <p || echo rc=$?\ncat f\nrm -f f*; sed '/^9$/d;/^12$/d' o > f\npatch --merge f <p || echo rc=$?\ncat f\nrm -f f*; sed 's/^9$/9\\nins/' o > f\npatch --merge=diff3 f <p || echo rc=$?\ncat f\n",
+      "requires": [
+        "patch",
+        "cat",
+        "diff",
+        "rm",
+        "sed",
+        "seq"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-several-hunks",
+      "purpose": "--merge with several hunks: clean ones apply, conflicts are reported per hunk with output line numbers that count the markers, and a change the file already has is \"already applied\".",
+      "script": "seq 40 > o\nsed 's/^5$/FIVE/;s/^20$/TWENTY/;s/^35$/THIRTYFIVE/' o > n\ndiff -u --label f --label f o n > p || :\nsed 's/^20$/twenty/;s/^1$/one\\nextra/' o > f\npatch --merge f <p || echo rc=$?\ncat f\nrm -f f*; sed 's/^5$/five/;s/^20$/TWENTY/;s/^35$/35b/' o > f\npatch --merge=diff3 f <p || echo rc=$?\ncat f\nseq 10 > o\nsed 's/^5$/FIVE/;s/^8$/EIGHT/' o > n\ndiff -U1 --label f --label f o n > p || :\nrm -f f*; sed 's/^5$/FIVE/;s/^7$/seven/' o > f\npatch --merge f <p || echo rc=$?\ncat f\n",
+      "requires": [
+        "patch",
+        "cat",
+        "diff",
+        "rm",
+        "sed",
+        "seq"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-reversed",
+      "purpose": "--merge never guesses a reversed patch: an applied patch is reported \"already applied\" (status 0); with -R it is undone, and a conflict under -R gets markers.",
+      "script": "seq 10 > o\nsed 's/^5$/FIVE/' o > n\ndiff -u --label f --label f o n > p || :\ncp n f\npatch --merge f <p || echo rc=$?\ncat f\nrm -f f*; cp n f\npatch -R --merge f <p || echo rc=$?\ncat f\nrm -f f*; sed 's/^5$/five/' o > f\npatch -R --merge f <p || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\n",
+      "requires": [
+        "patch",
+        "cat",
+        "cp",
+        "diff",
+        "rm",
+        "sed",
+        "seq"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-edges",
+      "purpose": "--merge at the start and end of a file, with no newline at the end, with no context (-U0), and for a pure addition and a pure deletion.",
+      "script": "seq 10 > o\nfor e in 's/^1$/ONE/' 's/^10$/TEN/' 's/^5$/5\\nNEW/' '/^5$/d'; do\n  sed \"$e\" o > n; diff -u --label f --label f o n > p || :\n  rm -f f*; sed 's/^1$/uno/;s/^10$/diez/;s/^5$/five/' o > f\n  patch --merge f <p || echo rc=$?; cat f\ndone\nsed 's/^5$/FIVE/' o > n; diff -U0 --label f --label f o n > p || :\nrm -f f*; sed 's/^5$/five/' o > f\npatch --merge f <p || echo rc=$?; cat f\nprintf 'a\\nb\\nc' > o; printf 'a\\nb\\nC' > n\ndiff -u --label f --label f o n > p || :\nrm -f f*; printf 'a\\nb\\nX' > f\npatch --merge=diff3 f <p || echo rc=$?; od -c f\n",
+      "requires": [
+        "patch",
+        "cat",
+        "diff",
+        "rm",
+        "sed",
+        "seq",
+        "od"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-quiet-dry-posix",
+      "purpose": "--merge with -s still reports NOT MERGED; --dry-run reports it and changes nothing; --posix keeps no f.orig.",
+      "script": "seq 10 > o\nsed 's/^5$/FIVE/' o > n\ndiff -u --label f --label f o n > p || :\nsed 's/^5$/five/' o > f\npatch -s --merge f <p || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\nrm -f f*; sed 's/^5$/five/' o > f\npatch --dry-run --merge f <p || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\nrm -f f*; sed 's/^5$/five/' o > f\npatch --posix --merge f <p || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\n",
+      "requires": [
+        "patch",
+        "cat",
+        "diff",
+        "rm",
+        "sed",
+        "seq"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-bad-style",
+      "purpose": "--merge=STYLE other than merge or diff3 is a usage error: GNU's Try line, status 2.",
+      "script": "printf 'old\\n' > f\nprintf '%s\\n' '--- a/f' '+++ b/f' '@@ -1 +1 @@' '-old' '+new' > d\npatch --merge=xyz -p1 <d || echo rc=$?\ncat f\n",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-misordered",
+      "purpose": "--merge: a hunk merged at the end of the file leaves the next one found before the lines already written: \"misordered hunks! output would be garbled\", that hunk FAILED and saved to f.rej.",
+      "script": "printf '%s\\n' d0 c1 b2 b1 f0 a2 e2 b1 h0 b1 c1 h0 e2 d1 e0 h0 c1 g2 b0 c0 e2 d2 a1 f1 b2 h1 a1 c2 g1 b0 e2 h0 > o\nprintf '%s\\n' d0 c1 b2 b1 f0 a2 e2 b1 h0 b1 c1 h0 e2 d1 e0 f0 h0 c1 g2 b0 a1 c0 e2 d2 g1 f1 b2 h1 a1 c2 g1 b0 e2 h0 > n\ndiff -U1 --label f --label f o n > p || :\nprintf '%s\\n' pre0 d0 c1 b2 b1 f0 a2 e2 b1 h0 b1 c1 h0 e2 d1 e0 h0 c1 g2 g1 e2 d2 a1 f1 b2 h1 a1 c2 g1 b0 e2 h0 > f\npatch --merge f <p || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\n",
+      "requires": [
+        "patch",
+        "cat",
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

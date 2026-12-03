@@ -35,6 +35,12 @@
  * says "ed FAILED" and stops, keeping the hunks before. -b applies and
  * --dry-run runs nothing.
  *
+ * -m (--merge[=merge|diff3]) puts a hunk that does not apply exactly into
+ * the file anyway, as GNU's merge mode does: its old side is lined up with
+ * the nearby file text, agreed changes are made and each disagreement is
+ * left between conflict markers ("Hunk #N NOT MERGED at A-B."), with exit
+ * status 1. No fuzz and no reversed-patch guess are used then.
+ *
  * Exit status: 0 when everything applied, 1 when a hunk failed or was
  * skipped, 2 on a malformed patch or another error.
  *
@@ -83,6 +89,7 @@ typedef struct {
 typedef struct {
     int strip, reverse, forward, force, batch, silent, remove_empty, backup;
     int backup_mismatch, dry_run, maxfuzz, ed, loose, backup_kind, posix;
+    int merge;                     /* --merge: 1 merge style, 2 diff3 style */
     const char *output, *reject, *suffix, *origfile;
     const char *text;              /* the whole patch */
     size_t text_len;
@@ -764,6 +771,7 @@ typedef struct {
     long frozen;       /* input lines already copied to the output */
     long in_offset;
     int loose;
+    int merge;                     /* --merge (bp_locate's starting offset) */
 } bp_target;
 
 static long
@@ -822,7 +830,7 @@ bp_locate (bp_target *t, const bp_hunk *h, long fuzz)
     long pf = fuzz + prefix - context, sf = fuzz + suffix - context;
     long input = (long) t->nin;
     long max_where = input - (m - sf) + 1;
-    long min_where = t->frozen + 1 - (prefix - pf);
+    long min_where = t->frozen + 1 - (t->merge ? 0 : prefix - pf);   /* merge: GNU 2.8 exactly */
     long max_pos = max_where - first_guess, max_neg = first_guess - min_where;
     long max_offset = max_pos < max_neg ? max_neg : max_pos;
     long where = 0;
@@ -847,7 +855,13 @@ bp_locate (bp_target *t, const bp_hunk *h, long fuzz)
         }
         goto done;
     }
-    for (long offset = 0; offset <= max_offset; offset++) {
+    /* In merge mode, GNU 2.8's search starts at the first offset inside
+       the file's bounds; when the guess lies before the last line already
+       written that is a negative one, and the hunk can land before that
+       line and then fail as misordered (bp_merge_copy). */
+    long min_offset = !t->merge ? 0 : max_pos < 0 ? first_guess - max_where
+                    : max_neg < 0 ? first_guess - min_where : 0;
+    for (long offset = min_offset; offset <= max_offset; offset++) {
         if (offset <= max_pos && bp_match (t, pat, m, first_guess + offset, pf, sf)) {
             t->in_offset += offset;
             where = first_guess + offset;
@@ -912,6 +926,385 @@ bp_apply (bp_outbuf *o, bp_target *t, const bp_hunk *h, long where)
             t->frozen++;
     }
     return 0;
+}
+
+/* --merge: a hunk that does not apply exactly is merged into the file with
+   conflict markers, as GNU patch's merge mode does. The hunk's old side
+   (its context and removed lines) is lined up against the file near where
+   the hunk belongs; the changes on which the two agree are applied, and
+   each place where they disagree becomes a conflict:
+       <<<<<<<  the file's lines
+       |||||||  the hunk's old lines (diff3 style only)
+       =======  the hunk's new lines
+       >>>>>>>
+   A change the file already has is reported as already applied. */
+
+/* Does line Y (1-based) of the file equal patch line L? Past the end of the
+   file nothing matches. */
+static int
+bp_same (const bp_target *t, long y, const bp_line *l)
+{
+    if (y < 1 || y > (long) t->nin) return 0;
+    const bp_fline *fl = &t->in[y - 1];
+    if (t->loose) return bp_loose_equal (fl, l);
+    return fl->len == l->len && !memcmp (fl->text, l->text, fl->len);
+}
+
+/* Greedy shortest edit script (Myers 1986) of the old side OLD[0..P) against
+   the file from line Y0 on, where the file may run past the end of the
+   match. Edits are counted as insertions plus deletions, at most MAX. A
+   match must use up the whole old side, reach file line YMIN and keep
+   KEEP lines of agreement in the sense GNU measures it. Returns the edit
+   count (MAX + 1 when none fits) and in *YEND the furthest file line a
+   cheapest match reaches. */
+static long
+bp_edit_match (const bp_target *t, const bp_line **old, long P, long y0, long keep, long max, long *yend)
+{
+    long xlo = 1, xhi = P + 1, ylo = y0, yhi = (long) t->nin + 1;
+    long lo_diag = xlo - yhi, hi_diag = xhi - ylo, mid = xlo - ylo;
+    long need = 0, ymin = 0, best = -1, cost;
+    if (keep) {
+        need = mid + 2 * keep;
+        ymin = ylo + keep;
+        if (ymin > yhi) return max + 1;
+    }
+    /* reach[d] is the furthest x on diagonal d = x - y; one spare slot on
+       each side holds a "nowhere" mark. */
+    long width = 2 * max + 5;
+    long *store = malloc (width * sizeof *store);
+    if (!store) return max + 1;
+    long *reach = store + max + 2 - mid;
+#define BP_OLD(x) old[(x) - 1]
+    long x = xlo, y = ylo;
+    while (x < xhi && y < yhi && bp_same (t, y, BP_OLD (x))) x++, y++;
+    if (x == xhi && y >= ymin && x + y >= need) { best = y; cost = 0; goto out; }
+    reach[mid] = x;
+    long dlo = mid, dhi = mid;
+    for (cost = 1; cost <= max; cost++) {
+        if (dlo > lo_diag) reach[--dlo - 1] = -1; else dlo++;
+        if (dhi < hi_diag) reach[++dhi + 1] = -1; else dhi--;
+        for (long d = dhi; d >= dlo; d -= 2) {
+            long from_above = reach[d + 1], from_left = reach[d - 1] + 1;
+            x = from_left > from_above ? from_left : from_above;
+            for (y = x - d; x < xhi && y < yhi && bp_same (t, y, BP_OLD (x)); x++, y++) ;
+            reach[d] = x;
+            if (x == xhi && y >= ymin && x + y - cost >= need) {
+                if (y > best) best = y;
+                if (y == yhi) goto out;
+            }
+        }
+        if (best != -1) goto out;
+    }
+out:
+#undef BP_OLD
+    free (store);
+    *yend = best;
+    return cost;
+}
+
+/* Where to merge a hunk that did not apply: the place nearest its expected
+   line at which the old side lines up with the most file lines, allowing
+   as many edits as the hunk has context lines (a changed line counts
+   twice). *MATCHED gets the number of file lines it covers. */
+static long
+bp_locate_merge (const bp_target *t, const bp_hunk *h, const bp_line **old, long P, long *matched)
+{
+    long ctx = 0, prefix = 0, suffix = 0;
+    for (long i = 0; i < P; i++) if (old[i]->kind == ' ') ctx++;
+    for (size_t i = 0; i < h->n && h->lines[i].kind == ' '; i++) prefix++;
+    for (size_t i = h->n; i > 0 && h->lines[i - 1].kind == ' '; i--) suffix++;
+    if (prefix == (long) h->n) suffix = 0;
+    long guess = h->first + t->in_offset, input = (long) t->nin;
+    long up = input - P + ctx + 1 - guess, down = guess - (t->frozen + 1);
+    long span = up > down ? up : down;
+    long where = guess, best = 0;
+    *matched = 0;
+    if (ctx) {
+        long max = 2 * ctx, keep = P - ctx;
+        /* A hunk at the start or end of the file, shown by its shorter
+           context there, stays anchored to that end. */
+        if (suffix > prefix && h->first <= 1) up = 0;
+        int to_eof = suffix < prefix;
+        if (guess <= down) down = guess - 1;
+        for (long off = 0; off <= span; off++) {
+            for (int side = 0; side < 2; side++) {
+                long at;
+                if (side == 0) { if (off > up) continue; at = guess + off; }
+                else { if (!off || off > down) continue; at = guess - off; }
+                long end, edits = bp_edit_match (t, old, P, at, to_eof ? input - at + 1 : keep, max, &end);
+                if (edits <= max && best < end - at) {
+                    best = end - at;
+                    where = at;
+                    if (!edits) goto found;
+                    keep = end - at;
+                    max = edits - 1;
+                }
+            }
+        }
+    found:
+        *matched = best;
+    }
+    if (where < t->frozen + 1) where = t->frozen + 1;
+    return where;
+}
+
+/* Line up OLD[0..P) with file lines WHERE..WHERE+M-1 the way GNU diff
+   does (Myers' linear-space algorithm: trim the common ends, split at the
+   middle of a shortest edit script, recurse), so that ties between equally
+   short alignments fall the same way: OM[i] becomes '-' for an old line
+   the file lacks, IM[j] '+' for a file line the old side lacks, ' ' for
+   the rest. */
+typedef struct {
+    const bp_target *t;
+    const bp_line **old;
+    long where;
+    long *fd, *bd;          /* furthest reach per diagonal, forward and back */
+    char *om, *im;
+} bp_lcs;
+
+#define BP_EQ(c, x, y) bp_same ((c)->t, (c)->where + (y), (c)->old[x])
+
+/* The middle of a shortest edit script of [XL,XH) against [YL,YH), whose
+   first and last elements differ. */
+static void
+bp_lcs_middle (bp_lcs *c, long xl, long xh, long yl, long yh, long *xm, long *ym)
+{
+    long *fd = c->fd, *bd = c->bd;
+    long dlo = xl - yh, dhi = xh - yl, fmid = xl - yl, bmid = xh - yh;
+    long flo = fmid, fhi = fmid, blo = bmid, bhi = bmid;
+    int odd = (fmid - bmid) & 1;
+    fd[fmid] = xl;
+    bd[bmid] = xh;
+    for (;;) {
+        if (flo > dlo) fd[--flo - 1] = -1; else flo++;
+        if (fhi < dhi) fd[++fhi + 1] = -1; else fhi--;
+        for (long d = fhi; d >= flo; d -= 2) {
+            long lo = fd[d - 1], hi = fd[d + 1];
+            long x = lo < hi ? hi : lo + 1, y = x - d;
+            while (x < xh && y < yh && BP_EQ (c, x, y)) x++, y++;
+            fd[d] = x;
+            if (odd && blo <= d && d <= bhi && bd[d] <= x) { *xm = x; *ym = y; return; }
+        }
+        if (blo > dlo) bd[--blo - 1] = LONG_MAX; else blo++;
+        if (bhi < dhi) bd[++bhi + 1] = LONG_MAX; else bhi--;
+        for (long d = bhi; d >= blo; d -= 2) {
+            long lo = bd[d - 1], hi = bd[d + 1];
+            long x = lo < hi ? lo : hi - 1, y = x - d;
+            while (xl < x && yl < y && BP_EQ (c, x - 1, y - 1)) x--, y--;
+            bd[d] = x;
+            if (!odd && flo <= d && d <= fhi && x <= fd[d]) { *xm = x; *ym = y; return; }
+        }
+    }
+}
+
+static void
+bp_lcs_run (bp_lcs *c, long xl, long xh, long yl, long yh)
+{
+    for (;;) {
+        while (xl < xh && yl < yh && BP_EQ (c, xl, yl)) xl++, yl++;
+        while (xl < xh && yl < yh && BP_EQ (c, xh - 1, yh - 1)) xh--, yh--;
+        if (xl == xh) { while (yl < yh) c->im[yl++] = '+'; return; }
+        if (yl == yh) { while (xl < xh) c->om[xl++] = '-'; return; }
+        long xm, ym;
+        bp_lcs_middle (c, xl, xh, yl, yh, &xm, &ym);
+        /* Do the smaller half by recursion and loop on the other. */
+        if ((xh + yh) - (xm + ym) < (xm + ym) - (xl + yl)) {
+            bp_lcs_run (c, xm, xh, ym, yh);
+            xh = xm; yh = ym;
+        } else {
+            bp_lcs_run (c, xl, xm, yl, ym);
+            xl = xm; yl = ym;
+        }
+    }
+}
+#undef BP_EQ
+
+static int
+bp_mark_changes (const bp_target *t, const bp_line **old, long P, long where, long M, char *om, char *im)
+{
+    long *store = malloc (2 * (P + M + 3) * sizeof *store);
+    if (!store) return -1;
+    memset (om, ' ', P);
+    memset (im, ' ', M);
+    bp_lcs c = { t, old, where, store + M + 1, store + (P + M + 3) + M + 1, om, im };
+    bp_lcs_run (&c, 0, P, 0, M);
+    free (store);
+    return 0;
+}
+
+/* A conflict marker line, after ending an unfinished last line. */
+static int
+bp_marker (bp_outbuf *o, const char *mark)
+{
+    if (o->n && !o->lines[o->n - 1].nl) o->lines[o->n - 1].nl = 1;
+    return bp_emit (o, mark, 7, 1);
+}
+
+/* GNU's report of a merged hunk: "Hunk #N merged at L, NOT MERGED at
+   A-B." */
+typedef struct { size_t hunk; const char *last; int started; } bp_mergemsg;
+
+static void
+bp_merge_note (bp_mergemsg *m, const char *what, long from, long to)
+{
+    if (!m->started) printf ("Hunk #%zu %s at ", m->hunk, what);
+    else if (m->last == what) putchar (',');
+    else printf (", %s at ", what);
+    if (to <= from) printf ("%ld", from); else printf ("%ld-%ld", from, to);
+    /* GNU joins with a comma only a repeat of the first kind reported. */
+    if (!m->started) m->last = what;
+    m->started = 1;
+}
+
+/* Copy the file up to line UPTO. Returns 1 when the file is already past
+   it, which GNU reports as misordered hunks (the hunk then fails), -1 when
+   out of memory. */
+static int
+bp_merge_copy (const bp_opts *o, bp_outbuf *out, bp_target *t, long upto)
+{
+    if (t->frozen > upto) {
+        bp_say (o, "misordered hunks! output would be garbled\n");
+        return 1;
+    }
+    return bp_copy_to (out, t, upto);
+}
+
+/* Merge hunk H into OUT. WHERE is where it applies exactly, or 0. *MOFF is
+   GNU's running output offset for the messages; *CONFLICT is set when the
+   hunk left conflict markers. Returns 0, 1 when the hunk failed (misordered
+   hunks) or -1 when out of memory. */
+static int
+bp_merge_hunk (const bp_opts *o, bp_outbuf *out, bp_target *t, const bp_hunk *h, size_t hunkno,
+               long where, long *moff, int *conflict)
+{
+    long P = 0, N = 0, matched;
+    int clean = where != 0, rc = -1;
+    const bp_line **ol = malloc ((h->n + 1) * sizeof *ol), **nl = malloc ((h->n + 1) * sizeof *nl);
+    char *ok = malloc (h->n + 2), *nk = malloc (h->n + 2), *om = malloc (h->n + 2), *im = NULL;
+    if (!ol || !nl || !ok || !nk || !om) goto done;
+    for (size_t i = 0; i < h->n; i++) {
+        const bp_line *l = &h->lines[i];
+        if (l->kind != '+') { ol[P] = l; ok[P++] = l->kind; }
+        if (l->kind != '-') { nl[N] = l; nk[N++] = l->kind; }
+    }
+    ok[P] = '=';
+    nk[N] = '^';
+    if (clean) matched = P;
+    else where = bp_locate_merge (t, h, ol, P, &matched);
+    im = malloc (matched + 1);
+    if (!im || bp_mark_changes (t, ol, P, where, matched, om, im) < 0) { rc = -1; goto done; }
+    om[P] = '=';
+    im[matched] = '^';
+
+    bp_mergemsg msg = { hunkno, NULL, 0 };
+    int talk = !o->silent && !clean;
+    long a = 0, b = 0, c = 0;   /* positions in the old side, the new side and the file run */
+    if (bp_copy_to (out, t, where - 1) < 0) { rc = -1; goto done; }
+    for (;;) {
+        long a0 = a, b0 = b, c0 = c;
+        if (ok[a] == '-' || nk[b] == '+') {
+            int clash = 0;
+            for (; ok[a] == '-'; a++) {
+                if (om[a] == '-' || im[c] == '+') { clash = 1; break; }
+                c++;
+            }
+            if (!clash && (om[a] == '-' || im[c] == '+')) clash = 1;
+            if (!clash) {
+                while (nk[b] == '+') b++;
+                if (talk) bp_merge_note (&msg, "merged", where + *moff, where + (b - b0) - 1 + *moff);
+                t->frozen += a - a0;
+                where += a - a0;
+                *moff += b - b0;
+                for (long k = b0; k < b; k++)
+                    if (bp_emit (out, nl[k]->text, nl[k]->len, !nl[k]->nonl) < 0) { rc = -1; goto done; }
+                continue;
+            }
+        } else if (ok[a] == ' ') {
+            int clash = 0;
+            if (om[a] == '-') {
+                /* Context the file no longer has: skip it. */
+                for (; ok[a] == ' ' && om[a] == '-'; a++, b++)
+                    if (nk[b] == '+') { clash = 1; break; }
+                if (!clash && (ok[a] == '-' || nk[b] == '+')) clash = 1;
+            } else if (im[c] == '+') {
+                /* Lines the file has that the hunk lacks: keep them. */
+                while (im[c] == '+') c++;
+                where += c - c0;
+                if ((rc = bp_merge_copy (o, out, t, where - 1)) != 0) goto done;
+            } else {
+                while (ok[a] == ' ' && om[a] == ' ' && nk[b] == ' ' && im[c] == ' ') a++, b++, c++;
+                where += c - c0;
+                if ((rc = bp_merge_copy (o, out, t, where - 1)) != 0) goto done;
+            }
+            if (!clash) continue;
+        } else
+            break;   /* both sides used up */
+
+        /* A conflict: widen it until both sides and the file agree again. */
+        for (;;) {
+            if (ok[a] == '-') {
+                while (im[c] == '+') c++;
+                if (om[a] == ' ') c++;
+                a++;
+            } else if (om[a] == '-') {
+                while (nk[b] == '+') b++;
+                if (ok[a] == ' ') b++;
+                a++;
+            } else if (nk[b] == '+') {
+                while (nk[b] == '+') b++;
+            } else if (im[c] == '+') {
+                while (im[c] == '+') c++;
+            } else
+                break;
+        }
+        /* New lines that the file already has at the start of the run. */
+        long at = where;
+        while (c0 < c && b0 < b && bp_same (t, at, nl[b0])) c0++, b0++, at++;
+        int applied = c0 == c && b0 == b;
+        if (applied) bp_merge_note (&msg, "already applied", where + *moff, at - 1 + *moff);
+        if (o->merge == 2) {
+            long common = at - where;
+            c0 -= common;
+            b0 -= common;
+            at -= common;
+        }
+        if (where != at) {
+            where = at;
+            if ((rc = bp_merge_copy (o, out, t, where - 1)) != 0) goto done;
+        }
+        if (applied) continue;
+        long tail = 0;
+        if (o->merge != 2)
+            for (long end = where + (c - c0); c0 < c && b0 < b && bp_same (t, end - 1, nl[b - 1]); c--, b--, end--, tail++) ;
+        long lines = 3 + (c - c0) + (b - b0);
+        if (o->merge == 2) lines += 1 + (a - a0);
+        bp_merge_note (&msg, "NOT MERGED", where + *moff, where + lines - 1 + *moff);
+        *moff += lines - (c - c0);
+        if (bp_marker (out, "<<<<<<<") < 0) { rc = -1; goto done; }
+        where += c - c0;
+        if ((rc = bp_merge_copy (o, out, t, where - 1)) != 0) goto done;
+        if (o->merge == 2) {
+            if (bp_marker (out, "|||||||") < 0) { rc = -1; goto done; }
+            for (long k = a0; k < a; k++)
+                if (bp_emit (out, ol[k]->text, ol[k]->len, !ol[k]->nonl) < 0) { rc = -1; goto done; }
+        }
+        if (bp_marker (out, "=======") < 0) { rc = -1; goto done; }
+        for (long k = b0; k < b; k++)
+            if (bp_emit (out, nl[k]->text, nl[k]->len, !nl[k]->nonl) < 0) { rc = -1; goto done; }
+        if (bp_marker (out, ">>>>>>>") < 0) { rc = -1; goto done; }
+        if (tail) {
+            where += tail;
+            if ((rc = bp_merge_copy (o, out, t, where - 1)) != 0) goto done;
+            c += tail;
+            b += tail;
+        }
+        *conflict = 1;
+    }
+    if (msg.started) fputs (".\n", stdout);
+    rc = 0;
+done:
+    free (ol); free (nl); free (ok); free (nk); free (om); free (im);
+    return rc;
 }
 
 static void
@@ -1213,7 +1606,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         return 1;
     }
 
-    bp_target t = { .loose = o->loose };
+    bp_target t = { .loose = o->loose, .merge = o->merge != 0 };
     mode_t mode = 0666 & ~0022;
     {
         mode_t mask = umask (0);
@@ -1255,6 +1648,8 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     size_t failed = 0;
     int mismatch = 0;
     long out_offset = 0;
+    long merge_offset = 0;   /* GNU's output offset in merge mode */
+    int conflicts = 0;
     char *rejname = NULL;
     FILE *rej = NULL;
     for (size_t hi = 0; hi < f->nh; hi++) {
@@ -1268,10 +1663,11 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         if (hprefix == (long) h->n) hsuffix = 0;
         if (mymaxfuzz > (hprefix > hsuffix ? hprefix : hsuffix))
             mymaxfuzz = hprefix > hsuffix ? hprefix : hsuffix;
+        if (o->merge) mymaxfuzz = 0;   /* merging never uses fuzz */
         if (!skip) {
             do {
                 where = bp_locate (&t, h, fuzz);
-                if (hi == 0 && !where && !o->force && !reversed_now) {
+                if (hi == 0 && !where && !o->force && !o->merge && !reversed_now) {
                     bp_reverse_hunk (h);
                     bp_set_first (h);
                     long saved = t.in_offset;
@@ -1301,10 +1697,18 @@ bp_patch_file (const bp_opts *o, bp_file *f)
             } while (!where && ++fuzz <= mymaxfuzz);
             if (where == 1 && creating && existed && t.nin && !h->old_count) where = 0;
         }
+        if (o->merge && !skip) {
+            if (!where || t.in_offset) mismatch = 1;
+            int m = bp_merge_hunk (o, &out, &t, h, hi + 1, where, &merge_offset, &conflicts);
+            if (m < 0) { builtin_error ("out of memory"); rc = 2; goto out; }
+            if (!m) continue;
+            where = 0;   /* misordered: the hunk fails */
+            out_offset = merge_offset;
+        }
         if (!where || skip) {
             failed++;
             mismatch = 1;
-            if (!skip) bp_say (o, "Hunk #%zu FAILED at %ld.\n", hi + 1, h->newfirst + t.in_offset);
+            if (!skip) bp_say (o, "Hunk #%zu FAILED at %ld.\n", hi + 1, o->merge ? h->first + merge_offset : h->newfirst + t.in_offset);
             if (!o->dry_run && !rej && !(o->reject && !strcmp (o->reject, "-"))) {
                 if (o->reject) rejname = strdup (o->reject);
                 else {
@@ -1341,6 +1745,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         if (rej) fprintf (bp_messages (o), " -- saving rejects to file %s", rejname);
         fprintf (bp_messages (o), "\n");
     }
+    if (conflicts) rc = 1;
     if (!skip && !o->dry_run) {
         if (bp_copy_to (&out, &t, (long) t.nin) < 0) { builtin_error ("out of memory"); rc = 2; goto out; }
         int remove = !out.n && (o->remove_empty || (!o->posix && (f->new_null || f->git_delete || bp_is_epoch (f->new_time)))) && !o->output;
@@ -1768,6 +2173,11 @@ patch_builtin (WORD_LIST *list)
             }
             else if (BP_IS ("--suffix")) o.suffix = val;
             else if (BP_IS ("--fuzz")) { int r = bp_number (val, &o.maxfuzz); if (r < 0) return bp_number_error ("fuzz factor", val, r); }
+            else if (BP_IS ("--merge")) {
+                if (!val || !strcmp (val, "merge")) o.merge = 1;
+                else if (!strcmp (val, "diff3")) o.merge = 2;
+                else { builtin_error ("Try 'patch --help' for more information."); return 2; }
+            }
             else if (BP_IS ("--posix")) { o.posix = 1; o.backup_mismatch = 0; }
             else if (BP_IS ("--reverse")) o.reverse = 1;
             else if (BP_IS ("--forward")) o.forward = 1;
@@ -1822,6 +2232,7 @@ patch_builtin (WORD_LIST *list)
                 case 'e': o.ed = 1; break;
                 case 'u': case 'c': case 'n': break;
                 case 'l': o.loose = 1; break;
+                case 'm': o.merge = 1; break;
                 default:
                     builtin_error ("invalid option -- '%c'", c);
                     builtin_error ("Try 'patch --help' for more information.");
@@ -1894,7 +2305,7 @@ done:
 char *patch_doc[] = {
     "Apply a unified, context or normal diff to files.",
     "",
-    "    patch [-bEefNRst] [-p N] [-F N] [-i PATCHFILE] [-o OUT] [-r REJ]",
+    "    patch [-bEefmNRst] [-p N] [-F N] [-i PATCHFILE] [-o OUT] [-r REJ]",
     "          [-d DIR] [-z SUFFIX] [--dry-run] [ORIGFILE [PATCHFILE]]",
     "",
     "The patch comes from -i, PATCHFILE or standard input. Hunks are found",
@@ -1907,7 +2318,11 @@ char *patch_doc[] = {
     "GNU patch asks on a terminal get their default answers. The kind of",
     "diff (unified, context or normal) is found from the patch text; -u,",
     "-c and -n are accepted. -e (--ed) applies an ed script (diff -e) to",
-    "ORIGFILE as GNU patch does through ed.",
+    "ORIGFILE as GNU patch does through ed. -m (--merge[=merge|diff3])",
+    "merges each hunk that does not apply exactly instead of rejecting it:",
+    "where file and patch disagree, both versions go into the file between",
+    "<<<<<<< and >>>>>>> lines (diff3 style also shows the hunk's old lines",
+    "after |||||||), and patch exits 1. Merging uses no fuzz.",
     (char *)NULL
 };
 
