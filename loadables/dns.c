@@ -501,6 +501,7 @@ bd_ratelimit_acquire (const char *key)
 static int
 bd_type_from_name (const char *s, uint16_t *out)
 {
+  if (strcasecmp (s, "ANY") == 0) { *out = BD_T_ANY; return 0; }
   if (strcasecmp (s, "A")     == 0) { *out = BD_T_A;     return 0; }
   if (strcasecmp (s, "AAAA")  == 0) { *out = BD_T_AAAA;  return 0; }
   if (strcasecmp (s, "NS")    == 0) { *out = BD_T_NS;    return 0; }
@@ -2148,6 +2149,14 @@ bd_query (const char *qname, uint16_t qtype, const char *server,
   if (bd_make_sockaddr (server, dport, &sa, &sl) < 0)
     { builtin_error ("bad nameserver: %s", server); return -1; }
 
+  if (allow_nxdomain == 2 && bd_truthy (bd_env ("BASHDNS_TCP")))
+    {
+      int n = bd_query_tcp (query, (size_t) qlen, server, timeout_ms, reply, reply_sz);
+      if (n < 0 || bd_reply_question_matches (reply, n, qname, qtype) < 0 ||
+          bd_validate_reply (reply, n, id, allow_nxdomain) < 0 ||
+          bd_0x20_verify (reply, n, verify_qname) < 0) return -1;
+      return n;
+    }
   int s = socket (bd_sock_family (&sa), SOCK_DGRAM | SOCK_CLOEXEC, 0);
   if (s < 0) { builtin_error ("socket: %s", strerror (errno)); return -1; }
   struct timeval tv = { .tv_sec = timeout_ms / 1000,
@@ -2202,7 +2211,7 @@ bd_validate_reply (const unsigned char *reply, size_t rlen, uint16_t id,
   if (!(reply[2] & 0x80) || (reply[2] & 0x78) != 0)
     { builtin_error ("invalid response header"); return -1; }
   int rcode = reply[3] & 0xf;
-  if (rcode != 0 && !(allow_nxdomain && rcode == 3))
+  if (rcode != 0 && allow_nxdomain != 2 && !(allow_nxdomain && rcode == 3))
     {
       static const char *rcodes[] = {
         "NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED"
@@ -3157,9 +3166,20 @@ bd_query_doh (const unsigned char *query, size_t qlen, const char *url,
   return rc;
 }
 
+/* Presentation names are absolute. Escape non-printing label bytes so one
+   resource record always occupies one output line. */
+static void
+bd_report_name (const char *name)
+{
+  for (const unsigned char *p = (const unsigned char *) name; *p; p++)
+    if (*p <= 32 || *p >= 127 || *p == '\\') printf ("\\%03u", *p);
+    else putchar (tolower (*p));
+  if (!*name || name[strlen (name) - 1] != '.') putchar ('.');
+}
+
 /* Walk the answer section, dispatching per qtype. */
 static int
-bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype)
+bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int report)
 {
   uint16_t qd = bd_rd16 (reply + 4);
   uint16_t an = bd_rd16 (reply + 6);
@@ -3174,14 +3194,16 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype)
     }
 
   int emitted = 0;
-  for (int i = 0; i < an; i++)
+  int authority_end = an + (report == 1 ? bd_rd16 (reply + 8) : 0);
+  int total = authority_end + (report == 1 ? bd_rd16 (reply + 10) : 0);
+  for (int i = 0; i < total; i++)
     {
       char name[256];
       if (bd_decode_name (reply, rlen, &off, name, sizeof name, 0) < 0) return -1;
       if (off + 10 > rlen) return -1;
       uint16_t typ = bd_rd16 (reply + off); off += 2;
-      /* uint16_t cls = bd_rd16(reply + off); */ off += 2;
-      /* uint32_t ttl = bd_rd32(reply + off); */ off += 4;
+      uint16_t cls = bd_rd16 (reply + off); off += 2;
+      uint32_t ttl = bd_rd32 (reply + off); off += 4;
       uint16_t rdlen = bd_rd16 (reply + off); off += 2;
       if (off + rdlen > rlen) return -1;
 
@@ -3189,14 +3211,24 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype)
          everywhere (resolver may chain). For CNAME-typed queries
          we want CNAME records; for A-typed we want A records and
          maybe also CNAME chains. Show only the queried type. */
-      if (qtype != BD_T_CNAME && typ == BD_T_CNAME)
+      if (!report && qtype != BD_T_ANY && qtype != BD_T_CNAME && typ == BD_T_CNAME)
         {
           /* Skip CNAME records that the resolver inserted; the
              actual answer follows. */
           off += rdlen;
           continue;
         }
-      if (typ != qtype) { off += rdlen; continue; }
+      if (report != 1 && qtype != BD_T_ANY && typ != qtype) { off += rdlen; continue; }
+      if (report)
+        {
+          const char *section = i < an ? "answer" : i < authority_end ? "authority" : "additional";
+          printf ("%s\t", section);
+          bd_report_name (name);
+          printf ("\t%u\t", ttl);
+          if (cls == 1) printf ("IN"); else printf ("CLASS%u", cls);
+          if (!strcmp (bd_type_name (typ), "TYPE")) printf ("\tTYPE%u\t", typ);
+          else printf ("\t%s\t", bd_type_name (typ));
+        }
 
       switch (typ)
         {
@@ -3221,7 +3253,8 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype)
             char target[256];
             size_t toff = off;
             if (bd_decode_name (reply, rlen, &toff, target, sizeof target, 0) < 0) return -1;
-            puts (target);
+            if (report) { bd_report_name (target); putchar ('\n'); }
+            else puts (target);
             break;
           }
         case BD_T_MX:
@@ -3231,7 +3264,9 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype)
             char target[256];
             size_t toff = off + 2;
             if (bd_decode_name (reply, rlen, &toff, target, sizeof target, 0) < 0) return -1;
-            printf ("%u %s\n", prio, target);
+            printf ("%u ", prio);
+            if (report) { bd_report_name (target); putchar ('\n'); }
+            else puts (target);
             break;
           }
         case BD_T_TXT:
@@ -3245,7 +3280,18 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype)
                 size_t tl = reply[toff++];
                 if (toff + tl > end) return -1;
                 if (!first) putchar (' ');
-                fwrite (reply + toff, 1, tl, stdout);
+                if (report)
+                  {
+                    putchar ('"');
+                    for (size_t k = 0; k < tl; k++)
+                      {
+                        unsigned c = reply[toff + k];
+                        if (c < 32 || c > 126) printf ("\\%03u", c);
+                        else { if (c == '"' || c == '\\') putchar ('\\'); putchar (c); }
+                      }
+                    putchar ('"');
+                  }
+                else fwrite (reply + toff, 1, tl, stdout);
                 toff += tl;
                 first = 0;
               }
@@ -3265,8 +3311,10 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype)
             uint32_t retry   = bd_rd32 (reply + toff); toff += 4;
             uint32_t expire  = bd_rd32 (reply + toff); toff += 4;
             uint32_t minttl  = bd_rd32 (reply + toff);
-            printf ("%s %s %u %u %u %u %u\n",
-                    mname, rname, serial, refresh, retry, expire, minttl);
+            if (report)
+              { bd_report_name (mname); putchar (' '); bd_report_name (rname); }
+            else printf ("%s %s", mname, rname);
+            printf (" %u %u %u %u %u\n", serial, refresh, retry, expire, minttl);
             break;
           }
         case BD_T_DS:
@@ -3480,11 +3528,15 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype)
 static int
 bd_to_ptr_name (const char *ip, char *out, size_t out_sz)
 {
-  unsigned a, b, c, d;
-  if (sscanf (ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4 ||
-      a > 255 || b > 255 || c > 255 || d > 255) return -1;
-  if ((size_t) snprintf (out, out_sz, "%u.%u.%u.%u.in-addr.arpa", d, c, b, a) >= out_sz)
-    return -1;
+  unsigned char a[16];
+  if (inet_pton (AF_INET, ip, a) == 1)
+    return snprintf (out, out_sz, "%u.%u.%u.%u.in-addr.arpa",
+                     a[3], a[2], a[1], a[0]) < (int) out_sz ? 0 : -1;
+  if (inet_pton (AF_INET6, ip, a) != 1 || out_sz < 73) return -1;
+  char *w = out;
+  for (int i = 15; i >= 0; i--)
+    w += sprintf (w, "%x.%x.", a[i] & 15, a[i] >> 4);
+  strcpy (w, "ip6.arpa");
   return 0;
 }
 
@@ -5813,11 +5865,21 @@ bd_chain_validate (const char *qname, uint16_t qtype, const char *server,
   return EXECUTION_SUCCESS;
 }
 
+static void
+bd_report_header (const char *name, const char *server, const unsigned char *reply, size_t rlen)
+{
+  bd_report_name (name);
+  printf ("\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\n",
+          server, bd_rd16 (reply), bd_rd16 (reply + 2),
+          bd_rd16 (reply + 4), bd_rd16 (reply + 6), bd_rd16 (reply + 8),
+          bd_rd16 (reply + 10), (unsigned) rlen);
+}
+
 /* Resolve and authenticate each CNAME RRset before following its target.
    The final answer emitted is the exact packet that was validated. */
 static int
 bd_validate_query_chain (const char *qname, uint16_t qtype, const char *server,
-                         int timeout_ms, int attempts, int skew_sec)
+                         int timeout_ms, int attempts, int skew_sec, int report)
 {
   char name[256], visited[9][256]; int visited_n = 0;
   if (bd_canon_owner (qname, name, sizeof name) < 0) return EXECUTION_FAILURE;
@@ -5849,8 +5911,9 @@ bd_validate_query_chain (const char *qname, uint16_t qtype, const char *server,
                                 verified, sizeof verified, &verified_len, NULL, NULL);
     if (rc != EXECUTION_SUCCESS || verified_len != n) return EXECUTION_FAILURE;
     if (alias) { snprintf (name, sizeof name, "%s", target); continue; }
+    if (report) bd_report_header (name, server, verified, verified_len);
     if ((verified[3] & 15) != 0 || bd_rd16 (verified + 6) == 0) return EXECUTION_SUCCESS;
-    return bd_emit_answers (verified, (size_t) verified_len, qtype) > 0
+    return bd_emit_answers (verified, (size_t) verified_len, qtype, report ? 2 : 0) > 0
            ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
   }
   return bd_validate_fail ("CNAME chain too deep");
@@ -5859,7 +5922,7 @@ bd_validate_query_chain (const char *qname, uint16_t qtype, const char *server,
 /* ---- Bash entry ---------------------------------------------------- */
 
 static int
-bd_query_cmd (WORD_LIST *args, const char *forced_type)
+bd_query_cmd (WORD_LIST *args, const char *forced_type, int report)
 {
   const char *server = NULL;
   int timeout_ms = 2000;
@@ -5875,6 +5938,7 @@ bd_query_cmd (WORD_LIST *args, const char *forced_type)
   const char *doh_url = NULL;
   const char *qname = NULL;
   const char *qtype_str = forced_type;
+  int family = AF_UNSPEC, tries = 0;
 
   for (WORD_LIST *p = args; p; p = p->next)
     {
@@ -5916,6 +5980,16 @@ bd_query_cmd (WORD_LIST *args, const char *forced_type)
       else if (strcmp (w, "--doh-url") == 0)
         { if (!p->next) { builtin_error ("--doh-url needs URL"); return EX_USAGE; }
           p = p->next; doh_url = p->word->word; doh = 1; }
+      else if (report && strcmp (w, "-4") == 0) family = AF_INET;
+      else if (report && strcmp (w, "-6") == 0) family = AF_INET6;
+      else if (report && strcmp (w, "-r") == 0 && p->next)
+        {
+          char *end;
+          long n = strtol (p->next->word->word, &end, 10);
+          if (*end || n < 1 || n > 100) return EX_USAGE;
+          tries = (int) n;
+          p = p->next;
+        }
       else if (!qname) qname = w;
       else if (!qtype_str) qtype_str = w;
       else { builtin_error ("query: extra arg %s", w); return EX_USAGE; }
@@ -5974,6 +6048,7 @@ bd_query_cmd (WORD_LIST *args, const char *forced_type)
 
   bd_search_conf_t resolver_conf;
   bd_load_search_conf (&resolver_conf);
+  if (tries) resolver_conf.attempts = tries;
   if (!timeout_explicit && resolver_conf.timeout_sec > 0)
     timeout_ms = resolver_conf.timeout_sec * 1000;
   if (!server && resolver_conf.rotate && server_count > 1)
@@ -6049,11 +6124,12 @@ bd_query_cmd (WORD_LIST *args, const char *forced_type)
 
   /* PTR: rewrite IP → in-addr.arpa name. */
   char ptr_name[96];
-  if (qtype == BD_T_PTR)
+  if (!report && qtype == BD_T_PTR)
     {
-      if (bd_to_ptr_name (qname, ptr_name, sizeof ptr_name) < 0)
-        { builtin_error ("PTR needs dotted IPv4 address"); return EX_USAGE; }
-      qname = ptr_name;
+      if (bd_to_ptr_name (qname, ptr_name, sizeof ptr_name) == 0)
+        qname = ptr_name;
+      else if (!bd_valid_hostname (qname))
+        { builtin_error ("invalid PTR name"); return EX_USAGE; }
     }
 
   char query_names[BD_SEARCH_MAX + 1][256];
@@ -6074,7 +6150,7 @@ bd_query_cmd (WORD_LIST *args, const char *forced_type)
             {
               const char *eff_server = server_list[si];
               int rc = bd_validate_query_chain (query_names[qi], qtype, eff_server,
-                                                timeout_ms, resolver_conf.attempts, skew_sec);
+                                                timeout_ms, resolver_conf.attempts, skew_sec, report);
               if (rc == EXECUTION_SUCCESS) return rc;
             }
         }
@@ -6086,9 +6162,11 @@ bd_query_cmd (WORD_LIST *args, const char *forced_type)
     {
       for (int si = 0; si < server_count; si++)
         {
+          if (family != AF_UNSPEC && ((strchr (server_list[si], ':') != NULL) != (family == AF_INET6)))
+            continue;
           int rlen = bd_fetch_attempts (query_names[qi], qtype, server_list[si],
                                         dnssec, timeout_ms,
-                                        resolver_conf.attempts, 0,
+                                        resolver_conf.attempts, report ? 2 : 0,
                                         reply, sizeof reply);
           /* NXDOMAIN is final for this name on every server; the next
            * search-list candidate is still tried, as glibc does. */
@@ -6111,9 +6189,16 @@ bd_query_cmd (WORD_LIST *args, const char *forced_type)
               else
                 fprintf (stderr, "dns: dnssec records requested; resolver did not set AD (local full-chain validation requires --validate)\n");
             }
-          int n = bd_emit_answers (reply, (size_t) rlen, qtype);
+          if (report)
+            {
+              if (qi + 1 < query_name_count &&
+                  ((reply[3] & 15) == 3 || ((reply[3] & 15) == 0 && bd_rd16 (reply + 6) == 0)))
+                break;
+              bd_report_header (query_names[qi], server_list[si], reply, rlen);
+            }
+          int n = bd_emit_answers (reply, (size_t) rlen, qtype, report);
           if (n < 0) { builtin_error ("malformed response"); return EXECUTION_FAILURE; }
-          if (n > 0) return EXECUTION_SUCCESS;
+          if (n > 0 || report) return EXECUTION_SUCCESS;
         }
     }
   return EXECUTION_FAILURE;
@@ -18225,8 +18310,16 @@ dns_builtin (WORD_LIST *list)
   /* Type-name shortcut: dns A foo.com == dns query foo.com A */
   uint16_t dummy;
   if (bd_type_from_name (cmd, &dummy) == 0)
-    return bd_query_cmd (args, cmd);
-  if (strcmp (cmd, "query") == 0) return bd_query_cmd (args, NULL);
+    return bd_query_cmd (args, cmd, 0);
+  if (strcmp (cmd, "query") == 0) return bd_query_cmd (args, NULL, 0);
+  if (strcmp (cmd, "report") == 0) return bd_query_cmd (args, NULL, 1);
+  if (strcmp (cmd, "reverse-name") == 0 && args && !args->next)
+    {
+      char name[96];
+      if (bd_to_ptr_name (args->word->word, name, sizeof name) < 0) return EXECUTION_FAILURE;
+      puts (name);
+      return EXECUTION_SUCCESS;
+    }
   if (strcmp (cmd, "trust-anchor") == 0)
     return bd_print_trust_anchor_cmd (args);
   if (strcmp (cmd, "trust-anchor-load") == 0)
@@ -18480,6 +18573,9 @@ char *dns_doc[] = {
   "",
   "Default nameserver: first `nameserver` in /etc/resolv.conf",
   "(BASHDNS_RESOLV_CONF overrides the path for hermetic tests).",
+  "report NAME TYPE [-s SERVER] [-t MS] [-r TRIES] [-4|-6] prints response",
+  "  metadata followed by tab-separated section, owner, TTL, class, type and data.",
+  "reverse-name ADDRESS prints an IPv4 or IPv6 reverse DNS name.",
   "Resolver search order honors `search`, `domain`, and `options ndots:N`.",
   "Resolver options attempts:N, timeout:N, rotate are honored; single-request",
   "and no-tld-query are accepted no-ops.",
