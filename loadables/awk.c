@@ -4235,6 +4235,8 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                         environ = export_env;
                         int st = system (cmd);
                         environ = saved_env;
+                        if (st >= 0)
+                            st = WIFEXITED (st) ? WEXITSTATUS (st) : 256 + WTERMSIG (st);
                         bawk_val_set_num (&r, (double) st);
                     }
                     break;
