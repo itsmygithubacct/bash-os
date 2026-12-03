@@ -365,6 +365,7 @@ int
 w_builtin (WORD_LIST *list)
 {
   int no_header = 0, short_fmt = 0, show_from = 1;
+  int explicit_file = 0;
   const char *path = BW_PATH;
   const char *selected_user = NULL;
 
@@ -398,6 +399,7 @@ w_builtin (WORD_LIST *list)
           list = list->next;
           if (!list || !list->word->word[0])
             { builtin_error ("--file requires a path"); return EXECUTION_FAILURE; }
+          explicit_file = 1;
           path = list->word->word;
           list = list->next;
           continue;
@@ -434,7 +436,7 @@ w_builtin (WORD_LIST *list)
     }
 
   int fd = open (path, O_RDONLY | O_CLOEXEC);
-  if (fd < 0)
+  if (fd < 0 && (explicit_file || errno != ENOENT))
     {
       builtin_error ("%s: %s", path, strerror (errno));
       return EXECUTION_FAILURE;
@@ -442,8 +444,8 @@ w_builtin (WORD_LIST *list)
 
   struct utmp *records = NULL, u;
   size_t count = 0, capacity = 0, users = 0, index = 0;
-  ssize_t n;
-  while ((n = bw_read_record (fd, &u)) == (ssize_t) sizeof u)
+  ssize_t n = 0;
+  while (fd >= 0 && (n = bw_read_record (fd, &u)) == (ssize_t) sizeof u)
     {
       if (count == capacity)
         {
@@ -463,7 +465,7 @@ w_builtin (WORD_LIST *list)
       builtin_error ("%s: %s", path, n < 0 ? strerror (errno) : "incomplete utmp record");
       free (records); close (fd); return EXECUTION_FAILURE;
     }
-  close (fd);
+  if (fd >= 0) close (fd);
 
   if (!no_header)
     {
