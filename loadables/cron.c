@@ -1752,6 +1752,13 @@ cron_builtin (WORD_LIST *list)
         return EXECUTION_FAILURE;
     }
     if (!foreground) {
+        /* Stdio may already be closed when a caller launches the daemon. */
+        if (spool_fd < 3) {
+            int lock_fd = fcntl (spool_fd, F_DUPFD_CLOEXEC, 3);
+            close (spool_fd);
+            if (lock_fd < 0) return EXECUTION_FAILURE;
+            spool_fd = lock_fd;
+        }
         pid_t pid = fork ();
         if (pid < 0) { close (spool_fd); return EXECUTION_FAILURE; }
         if (pid > 0) { close (spool_fd); return EXECUTION_SUCCESS; }
