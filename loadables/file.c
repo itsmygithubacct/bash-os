@@ -1523,22 +1523,20 @@ bf_prefix (const char *label, int brief, size_t width)
     if (brief) return;
     fputs (label, stdout);
     if (bf_print0) putchar ('\0');
+    if (bf_print0 > 1) return;
     fputs (bf_sep, stdout);
     if (!bf_nopad)
         for (size_t i = strlen (label); i < width; i++) putchar (' ');
     putchar (' ');
 }
 
-#define BF_EMIT(label, desc) \
-    do { bf_prefix ((label), brief, width); puts (desc); } while (0)
-
 static void
 bf_error (const char *path, int brief, size_t width, int error_mode,
           const char *operation, int error_number)
 {
     bf_prefix (path, brief, width);
-    printf ("%s%s `%s' (%s)\n", error_mode ? "ERROR: " : "",
-            operation, path, strerror (error_number));
+    printf ("%s%s `%s' (%s)%c", error_mode ? "ERROR: " : "",
+            operation, path, strerror (error_number), bf_print0 > 1 ? '\0' : '\n');
 }
 
 /* Read up to BF_BYTES_MAX bytes, as libmagic does. */
@@ -1582,14 +1580,15 @@ static void
 bf_emit (const char *label, int brief, size_t width, int out, const bf_result *r)
 {
     bf_prefix (label, brief, width);
-    if (out == BF_OUT_DESC) puts (r->desc);
-    else if (out == BF_OUT_EXT) puts (bf_extension (r->mime));
-    else if (out == BF_OUT_TYPE) puts (r->mime);
-    else if (out == BF_OUT_ENC) puts (r->charset ? r->charset : "ERROR: (null)");
-    else if (!r->charset) puts (r->mime);
-    else if (r->zmime) printf ("%s; charset=%s compressed-encoding=%s; charset=binary\n",
+    if (out == BF_OUT_DESC) fputs (r->desc, stdout);
+    else if (out == BF_OUT_EXT) fputs (bf_extension (r->mime), stdout);
+    else if (out == BF_OUT_TYPE) fputs (r->mime, stdout);
+    else if (out == BF_OUT_ENC) fputs (r->charset ? r->charset : "ERROR: (null)", stdout);
+    else if (!r->charset) fputs (r->mime, stdout);
+    else if (r->zmime) printf ("%s; charset=%s compressed-encoding=%s; charset=binary",
                                r->mime, r->charset, r->zmime);
-    else printf ("%s; charset=%s\n", r->mime, r->charset);
+    else printf ("%s; charset=%s", r->mime, r->charset);
+    putchar (bf_print0 > 1 ? '\0' : '\n');
 }
 
 static void
@@ -1688,8 +1687,9 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         int stream = !strcmp (path, "-");
         const char *result = stream ? magic_descriptor (magic, STDIN_FILENO) : magic_file (magic, path);
         bf_prefix (stream ? "/dev/stdin" : path, brief, width);
-        if (result) puts (result);
-        else printf ("ERROR: %s\n", magic_error (magic));
+        if (result) fputs (result, stdout);
+        else printf ("ERROR: %s", magic_error (magic));
+        putchar (bf_print0 > 1 ? '\0' : '\n');
         return result == NULL;
     }
 
@@ -1849,7 +1849,9 @@ bf_run (WORD_LIST *list, magic_t *magic)
 {
     int brief = 0, error_mode = 0, deref = 0, out = BF_OUT_DESC, special = 0;
     int did_namefile = 0, rc = EXECUTION_SUCCESS;
-    int posix = getenv ("POSIXLY_CORRECT") != NULL;
+    SHELL_VAR *v = find_variable ("POSIXLY_CORRECT");
+    int posix = v && exported_p (v) && !invisible_p (v);
+    deref = posix;
     size_t n_operands = 0;
     const char **operands = malloc ((size_t) (list_length ((GENERIC_LIST *) list) + 1) * sizeof *operands);
     bf_print0 = bf_nopad = bf_uncompress = bf_preserve = 0;
@@ -1904,7 +1906,7 @@ bf_run (WORD_LIST *list, magic_t *magic)
                     free (operands); free (buf); return EXECUTION_FAILURE;
                 }
             }
-            else if (!strcmp (w, "--print0")) bf_print0 = 1;
+            else if (!strcmp (w, "--print0")) bf_print0++;
             else if (!strcmp (w, "--no-pad")) bf_nopad = 1;
             else if (!strcmp (w, "--uncompress")) bf_uncompress = 1;
             else if (!strcmp (w, "--uncompress-noreport")) bf_uncompress = 2;
@@ -1940,7 +1942,7 @@ bf_run (WORD_LIST *list, magic_t *magic)
             else if (*option == 'L') deref = 1;
             else if (*option == 's') special = 1;
             else if (*option == 'p') bf_preserve = 1;
-            else if (*option == '0') bf_print0 = 1;
+            else if (*option == '0') bf_print0++;
             else if (*option == 'N') bf_nopad = 1;
             else if (*option == 'z') bf_uncompress = 1;
             else if (*option == 'Z') bf_uncompress = 2;
@@ -2017,13 +2019,13 @@ char *file_doc[] = {
     "    --mime-type    print only the MIME type",
     "    --mime-encoding  print only the charset",
     "    -L, --dereference  follow symbolic links",
-    "    -h, --no-dereference  describe a symbolic link itself (the default)",
+    "    -h, --no-dereference  describe the link itself",
     "    -f NAMEFILE, --files-from=NAMEFILE  also describe each name listed,",
     "                   one per line, in NAMEFILE (`-' = standard input)",
     "    -s, --special-files  read block and character devices as files",
     "    -z, --uncompress  describe the contents of a gzip, bzip2 or xz file too",
     "    -Z, --uncompress-noreport  describe only the contents of a gzip, bzip2 or xz file",
-    "    -0, --print0   write a NUL after each file name",
+    "    -0, --print0   terminate names with NUL; repeat for descriptions too",
     "    -F SEP, --separator=SEP  put SEP after each name instead of `:'",
     "    -N, --no-pad   do not align the descriptions",
     "    --help         show this help",

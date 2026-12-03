@@ -471,6 +471,17 @@
       "script": "printf 'C3TEXT payload\\n' > note\nprintf '0 string C3TEXT custom\\n' > magic\nfor codec in xz bzip2; do\n    \"/usr/bin/$codec\" -c note > data || exit\n    file -bZ --mime-type data && file -bZ --mime-type - < data && file -bZm magic data || exit\ndone",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "nul-pairs-and-posix-links",
+      "kind": "parity",
+      "purpose": "Preserve record boundaries with repeated -0, including brief output and explicit link overrides.",
+      "requires": [
+        "file"
+      ],
+      "script": "printf 'text\\n' > note\nln -s note link\nfile --print0 --print0 note link\nPOSIXLY_CORRECT=1 file -b00 link\nPOSIXLY_CORRECT=1 file -h00 link",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
