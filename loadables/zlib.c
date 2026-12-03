@@ -280,6 +280,8 @@ static const char *bz_xz_filters = NULL;       /* -F CHAIN: xz --filters */
 #define BZ_XZ_BLIST_MAX 64
 static uint64_t bz_xz_blist[BZ_XZ_BLIST_MAX];
 static int bz_xz_nblist = 0;
+static const char *bz_xz_chains[10];
+static unsigned bz_xz_chain_ids[BZ_XZ_BLIST_MAX];
 static lzma_action bz_xz_flush_action = LZMA_FULL_BARRIER;
 static uint64_t bz_xz_memlimit = UINT64_MAX;  /* -m BYTES: memory limit for this operation */
 
@@ -294,6 +296,12 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
   if (level < 0) level = LZMA_PRESET_DEFAULT;
   if (level > 9) level = 9;
 
+  unsigned first_id = bz_xz_nblist ? bz_xz_chain_ids[0] : 0;
+  const char *first_chain = first_id ? bz_xz_chains[first_id] : bz_xz_filters;
+  for (int i = 0; i < bz_xz_nblist; i++)
+    if (bz_xz_chain_ids[i] && !bz_xz_chains[bz_xz_chain_ids[i]])
+      { builtin_error ("undefined filter chain %u", bz_xz_chain_ids[i]); return 1; }
+
   if (fmt == BZ_LZMA)
     {
       if (encode)
@@ -305,8 +313,20 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
               return 1;
             }
           lzma_filter chain[] = { { LZMA_FILTER_LZMA1, &opt_lzma }, { LZMA_VLI_UNKNOWN, NULL } };
-          ret = lzma_raw_encoder_memusage (chain) > bz_xz_memlimit ? LZMA_MEMLIMIT_ERROR
-                : lzma_alone_encoder (&s, &opt_lzma);
+          lzma_filter custom[LZMA_FILTERS_MAX + 1];
+          lzma_filter *selected = chain;
+          if (bz_xz_filters)
+            {
+              int pos;
+              const char *err = lzma_str_to_filters (bz_xz_filters, &pos, custom, LZMA_STR_ALL_FILTERS, NULL);
+              if (err) { builtin_error ("--filters: %s", err); return 1; }
+              selected = custom;
+            }
+          if (selected[0].id != LZMA_FILTER_LZMA1 || selected[1].id != LZMA_VLI_UNKNOWN)
+            ret = LZMA_OPTIONS_ERROR;
+          else ret = lzma_raw_encoder_memusage (selected) > bz_xz_memlimit ? LZMA_MEMLIMIT_ERROR
+                     : lzma_alone_encoder (&s, selected[0].options);
+          if (selected == custom) lzma_filters_free (custom, NULL);
         }
       else
         ret = lzma_alone_decoder (&s, bz_xz_memlimit);
@@ -319,10 +339,10 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
       lzma_filter chain[LZMA_FILTERS_MAX + 1];
       lzma_options_lzma opt_preset;
       int have_chain = 0;
-      if (bz_xz_filters)
+      if (first_chain)
         {
           int pos = 0;
-          const char *err = lzma_str_to_filters (bz_xz_filters, &pos, chain,
+          const char *err = lzma_str_to_filters (first_chain, &pos, chain,
                                                  0, NULL);
           if (err)
             {
@@ -485,7 +505,24 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
         {
           /* That block is done: on to the next size in the list. */
           action = LZMA_RUN;
+          unsigned previous = bz_xz_chain_ids[bl_i];
           if (bl_i + 1 < bz_xz_nblist) bl_i++;
+          unsigned id = bz_xz_chain_ids[bl_i];
+          if (id != previous)
+            {
+              char preset[32];
+              snprintf (preset, sizeof preset, "lzma2:preset=%d", level);
+              const char *spec = id ? bz_xz_chains[id] : bz_xz_filters ? bz_xz_filters : preset;
+              lzma_filter chain[LZMA_FILTERS_MAX + 1];
+              int pos;
+              const char *err = lzma_str_to_filters (spec, &pos, chain, 0, NULL);
+              if (err) { builtin_error ("--filters: %s", err); lzma_end (&s); return 1; }
+              ret = lzma_raw_encoder_memusage (chain) > bz_xz_memlimit ? LZMA_MEMLIMIT_ERROR
+                    : lzma_filters_update (&s, chain);
+              lzma_filters_free (chain, NULL);
+              if (ret != LZMA_OK)
+                { builtin_error ("cannot switch filter chain: %d", (int) ret); lzma_end (&s); return 1; }
+            }
           if (bz_xz_blist[bl_i] == 0) bl_on = 0;
           else bl_end += bz_xz_blist[bl_i];
           continue;
@@ -1414,6 +1451,7 @@ zlib_builtin (WORD_LIST *list)
   bz_xz_memlimit = UINT64_MAX;
   bz_xz_block = 0;
   bz_xz_filters = NULL;
+  memset (bz_xz_chains, 0, sizeof bz_xz_chains);
   bz_xz_nblist = 0;
   reset_internal_getopt ();
   /* Single-char flags. -1..-9 also valid (level shortcuts). */
@@ -1434,7 +1472,11 @@ zlib_builtin (WORD_LIST *list)
             bz_xz_block = (uint64_t) v;
             break;
           }
-        case 'F': bz_xz_filters = list_optarg; break;
+        case 'F':
+          if (list_optarg[0] >= '1' && list_optarg[0] <= '9' && list_optarg[1] == '=')
+            bz_xz_chains[list_optarg[0] - '0'] = list_optarg + 2;
+          else bz_xz_filters = list_optarg;
+          break;
         case 'L':
           {
             const char *p = list_optarg;
@@ -1442,12 +1484,15 @@ zlib_builtin (WORD_LIST *list)
             while (*p)
               {
                 char *e = NULL;
+                unsigned id = 0;
+                if (*p >= '0' && *p <= '9' && p[1] == ':') { id = *p - '0'; p += 2; }
                 unsigned long long v = strtoull (p, &e, 10);
                 if (e == p || (*e && *e != ',') || bz_xz_nblist == BZ_XZ_BLIST_MAX)
                   {
                     builtin_error ("%s: invalid block list", list_optarg);
                     return (EX_USAGE);
                   }
+                bz_xz_chain_ids[bz_xz_nblist] = id;
                 bz_xz_blist[bz_xz_nblist++] = (uint64_t) v;
                 p = *e ? e + 1 : e;
               }
