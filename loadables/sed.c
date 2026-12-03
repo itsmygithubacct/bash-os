@@ -102,6 +102,7 @@
 #include <stdarg.h>
 
 #include "loadables.h"
+#include "text-ctype.h"
 #include "quit.h"
 #include "trap.h"
 
@@ -3849,8 +3850,8 @@ bs_usage (FILE *fp)
         fp);
 }
 
-int
-sed_builtin (WORD_LIST *list)
+static int
+sed_main (WORD_LIST *list)
 {
     int suppress_default = 0, extended = 0, separate = 0;
     int inplace = 0, unbuffered = 0;
@@ -4166,6 +4167,12 @@ sed_builtin (WORD_LIST *list)
     }
     QUIT;
     return rc;
+}
+
+int
+sed_builtin (WORD_LIST *list)
+{
+    return bos_run_text_command (sed_main, list, 0);
 }
 
 char *sed_doc[] = {

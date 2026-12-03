@@ -71,6 +71,7 @@
 #endif
 
 #include "loadables.h"
+#include "text-ctype.h"
 
 /* REG_STARTEND lets regexec see a whole line while matching a part of it,
    so \< and \b know the character before the part and a NUL inside the
@@ -2185,8 +2186,8 @@ bg_exclude_file (bg_opts *o, const char *name)
 
 #define BG_FAIL(code) do { rc = (code); goto out; } while (0)
 
-int
-grep_builtin (WORD_LIST *list)
+static int
+grep_main (WORD_LIST *list)
 {
     bg_opts o;
     memset (&o, 0, sizeof o);
@@ -2516,6 +2517,12 @@ out:
     bg_free (&o);
     free (paths);
     return rc;
+}
+
+int
+grep_builtin (WORD_LIST *list)
+{
+    return bos_run_text_command (grep_main, list, 0);
 }
 
 char *grep_doc[] = {
