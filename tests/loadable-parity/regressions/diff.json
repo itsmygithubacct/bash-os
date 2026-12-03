@@ -631,6 +631,17 @@
       "script": "touch a </dev/null || echo \"rc=$?\"\ndiff nosuch nosuch2 </dev/null || echo \"rc=$?\"\ndiff -q nosuch nosuch2 </dev/null || echo \"rc=$?\"\ndiff -N nosuch nosuch2 </dev/null || echo \"rc=$?\"\ndiff -N a/x nosuch </dev/null || echo \"rc=$?\"\ndiff a/x b/y </dev/null || echo \"rc=$?\"\ndiff a nosuch </dev/null || echo \"rc=$?\"\ndiff nosuch a </dev/null || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "suppress-empty-prefix",
+      "kind": "parity",
+      "purpose": "Compare empty context and changed lines, with and without initial tabs.",
+      "requires": [
+        "diff"
+      ],
+      "script": "printf 'same\\n\\nA\\nX\\n' > a\nprintf 'same\\n\\nB\\n\\n' > b\nfor style in --normal -u -c; do\n  for tab in '' -T; do\n    diff \"$style\" ${tab:+\"$tab\"} --suppress-blank-empty -L a -L b a b || echo \"rc=$?\"\n  done\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

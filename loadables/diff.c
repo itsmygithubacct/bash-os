@@ -107,6 +107,7 @@ typedef struct { const unsigned char *data; size_t len; } bd_line;
 enum { BD_C_RS, BD_C_HD, BD_C_AD, BD_C_DE, BD_C_LN, BD_C_N };
 static struct {
     int expand_tabs;
+    int suppress_blank_empty;
     int initial_tab;         /* -T */
     long tabsize;
     int color;
@@ -386,9 +387,13 @@ bd_format (bl_output *out, const char *format, ...)
    tab, a one-character unified flag gets a tab after it, and the lone
    ' ' of an unchanged unified line is replaced by the tab. */
 static void
-bd_prefix (bl_output *out, const char *prefix)
+bd_prefix (bl_output *out, const char *prefix, int empty)
 {
     size_t len = strlen (prefix);
+    if (empty && bd_out.suppress_blank_empty) {
+        if (len && *prefix != ' ') bl_output_byte (out, *prefix);
+        return;
+    }
     if (!bd_out.initial_tab || !len) {
         bl_output_write (out, prefix, len);
         return;
@@ -420,7 +425,7 @@ bd_write_text (bl_output *out, const bd_line *line, const char *flag)
         }
         if (c == '\r') {
             bl_output_byte (out, c);
-            if (flag && i + 1 < line->len) bd_prefix (out, flag);
+            if (flag && i + 1 < line->len) bd_prefix (out, flag, 0);
             column = 0;
             continue;
         }
@@ -444,7 +449,7 @@ bd_color (bl_output *out, int which)
 static void
 bd_print_line (bl_output *out, const char *prefix, const bd_line *line)
 {
-    bd_prefix (out, prefix);
+    bd_prefix (out, prefix, !line->len);
     bd_write_text (out, line, strlen (prefix) == 2 ? prefix : NULL);
     bl_output_byte (out, '\n');
 }
@@ -454,7 +459,7 @@ static void
 bd_print_line_c (bl_output *out, const char *prefix, const bd_line *line, int which)
 {
     if (which >= 0) bd_color (out, which);
-    bd_prefix (out, prefix);
+    bd_prefix (out, prefix, !line->len);
     bd_write_text (out, line, strlen (prefix) == 2 ? prefix : NULL);
     if (which >= 0) bd_color (out, BD_C_RS);
     bl_output_byte (out, '\n');
@@ -2502,7 +2507,7 @@ static const struct { const char *name; int c, arg; } bd_long[] = {
     { "exclude-from", 'X', 1 }, { "label", 'L', 1 }, { "width", 'W', 1 },
     { "normal", 0, 0 }, { "speed-large-files", 1, 0 },
     { "horizon-lines", 2, 1 }, { "ed", 'e', 0 }, { "expand-tabs", 't', 0 },
-    { "suppress-common-lines", 3, 0 }, { "strip-trailing-cr", 4, 0 },
+    { "suppress-blank-empty", 22, 0 }, { "suppress-common-lines", 3, 0 }, { "strip-trailing-cr", 4, 0 },
     { "color", 5, 2 }, { "palette", 6, 1 }, { "tabsize", 7, 1 },
     { "initial-tab", 'T', 0 }, { "ifdef", 'D', 1 }, { "rcs", 'n', 0 },
     { "from-file", 8, 1 }, { "to-file", 9, 1 }, { "no-dereference", 10, 0 },
@@ -2585,6 +2590,7 @@ diff_builtin (WORD_LIST *list)
     const char *palette = NULL;
     bd_out.expand_tabs = 0;
     bd_out.initial_tab = 0;
+    bd_out.suppress_blank_empty = 0;
     bd_out.tabsize = 8;
     bd_fatal = 0;
     bd_out.color = 0;
@@ -2661,6 +2667,7 @@ diff_builtin (WORD_LIST *list)
                 o.horizon = errno == ERANGE || v > INT_MAX ? INT_MAX : v;
                 continue;
             }
+            if (c == 22) { bd_out.suppress_blank_empty = 1; continue; }
             if (c == 3) { o.suppress_common = 1; continue; }
             if (c == 4) { o.strip_cr = 1; continue; }
             if (c == 5) {
@@ -2815,6 +2822,7 @@ char *diff_doc[] = {
     "    --to-file=FILE    compare each operand to FILE",
     "    --no-dereference  do not follow symbolic links",
     "    -t, --expand-tabs  expand tabs to spaces in output; --tabsize=NUM (default 8)",
+    "    --suppress-blank-empty  omit prefix whitespace on empty lines",
     "    --suppress-common-lines  do not output common lines (with -y)",
     "    --strip-trailing-cr      strip trailing carriage return on input",
     "    --color[=WHEN]  colour the output; WHEN is never, always or auto (the",
