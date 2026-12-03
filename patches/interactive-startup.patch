@@ -49,3 +49,23 @@
  	temp = _("Stopped");
        else
  	{
+--- parse.y
++++ parse.y
+@@ -6280,0 +6281 @@
++  extern int bashos_dash_shift;
+@@ -6294 +6295 @@
+-      if (posixly_correct && c == '!')
++      if (!bashos_dash_shift && posixly_correct && c == '!')
+@@ -6312 +6313 @@
+-      if (c == '\\')
++      if (!bashos_dash_shift && c == '\\')
+--- y.tab.c
++++ y.tab.c
+@@ -8639,0 +8640 @@
++  extern int bashos_dash_shift;
+@@ -8653 +8654 @@
+-      if (posixly_correct && c == '!')
++      if (!bashos_dash_shift && posixly_correct && c == '!')
+@@ -8671 +8672 @@
+-      if (c == '\\')
++      if (!bashos_dash_shift && c == '\\')
