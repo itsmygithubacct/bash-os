@@ -736,7 +736,8 @@ tp_expand_compiled (const char *tmpl, WORD_LIST *args, const char *var,
 /* -1: no compiled entry, or this capability stays on the curated path.
    Otherwise a tput status. */
 static int
-emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *var, int no_scrollback)
+emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *var,
+               int no_scrollback, int clear_command)
 {
   int flag = 0, npc = 0, kind;
   int32_t num = 0;
@@ -749,6 +750,8 @@ emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *v
   kind = bt_compiled_lookup (term, cap, &flag, &num, &str, &npc);
   if (kind < 0)
     return -1;
+  if (clear_command && kind != 2)
+    return 1;
   if (kind == 4)
     {
       if (known_term (term))
@@ -810,6 +813,13 @@ emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *v
     rc = 0;
   free (out.data);
   return rc;
+}
+
+/* Used by clear when both commands are built into the same shell. */
+int
+bt_clear_compiled (const char *term, int no_scrollback)
+{
+  return emit_compiled (term, "clear", NULL, NULL, no_scrollback, 1);
 }
 
 /* ncurses reset replaces a special character only when it is disabled, and
@@ -1152,7 +1162,7 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
     return tp_initialize (term, !strcmp (cap, "reset"), var);
   if (!tp_leave_curated (cap))
     {
-      int crc = emit_compiled (term, cap, args, var, no_scrollback);
+      int crc = emit_compiled (term, cap, args, var, no_scrollback, 0);
       if (crc >= 0)
         return crc;
     }
@@ -1413,17 +1423,15 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
       /* Off a terminal, ncurses tput -T TYPE prints the entry's own value,
          -1 when it has none (linux has neither, dumb no lines); without -T
          it falls back to 80x24. */
-      if (explicit_term)
+      int32_t num;
+      if (bt_compiled_lookup (term, columns ? "cols" : "lines", NULL, &num, NULL, NULL) == 1
+          && (num > 0 || explicit_term))
         {
-          int32_t num = 0;
-          if (bt_compiled_lookup (term, columns ? "cols" : "lines", NULL, &num, NULL, NULL) == 1)
-            snprintf (buf, sizeof buf, "%d", (int) num);
-          else if (!strcmp (term, "linux") || (!columns && !strcmp (term, "dumb")))
-            snprintf (buf, sizeof buf, "-1");
-          else
-            snprintf (buf, sizeof buf, "%s", columns ? "80" : "24");
+          snprintf (buf, sizeof buf, "%d", (int) num);
           return bind_or_print (var, buf, 1);
         }
+      if (explicit_term && (!strcmp (term, "linux") || (!columns && !strcmp (term, "dumb"))))
+        return bind_or_print (var, "-1", 1);
       return bind_or_print (var, columns ? "80" : "24", 1);
     }
   if (!strcmp (cap, "colors"))

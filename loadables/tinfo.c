@@ -981,7 +981,7 @@ bt_load_tput_term (const char *term, unsigned char **out, size_t *out_len)
   return -1;
 }
 
-/* 0 bool (*flag), 1 number (*num), 2 string (*str malloc'd),
+/* 0 bool (*flag), 1 number (*num; -1 when absent), 2 string (*str malloc'd),
    4 entry loaded but the capability is absent, -1 no entry.
    *npc is 1 when the loaded entry sets npc. */
 int
@@ -992,7 +992,7 @@ bt_compiled_lookup (const char *term, const char *cap,
   size_t len = 0;
   bt_entry e;
   int v = 0;
-  int32_t number = 0;
+  int32_t number = -1;
   const char *s;
   const unsigned char *base;
   int tablen;
@@ -1019,7 +1019,7 @@ bt_compiled_lookup (const char *term, const char *cap,
       if (flag) *flag = v;
       return 0;
     }
-  if (bt_get_num (&e, cap, &number) == 0)
+  if (bt_get_num (&e, cap, &number) == 0 || bt_lookup (bt_num_caps, cap) >= 0)
     {
       free (buf);
       if (num) *num = number;
