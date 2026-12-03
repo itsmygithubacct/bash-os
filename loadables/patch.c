@@ -90,12 +90,17 @@ typedef struct {
     size_t patch_end;              /* first byte after the last hunk */
 } bp_file;
 
+enum { BP_SHELL, BP_LITERAL, BP_SHELL_ALWAYS, BP_SHELL_ESCAPE, BP_SHELL_ESCAPE_ALWAYS,
+       BP_C, BP_C_MAYBE, BP_ESCAPE, BP_LOCALE, BP_CLOCALE };
+
 typedef struct {
     enum { BP_NORMAL, BP_QUIET, BP_VERBOSE } verbosity;
     int strip, reverse, forward, force, batch, remove_empty, backup;
     int backup_mismatch, dry_run, maxfuzz, ed, loose, backup_kind, posix;
     const char *prefix, *basename_prefix;
     char *ifdef_line, *ifndef_line;
+    int quote_style;
+    char **quoted;
     int time_mode, follow_symlinks, read_only, reject_context;
     int merge;                     /* --merge: 1 merge style, 2 diff3 style */
     const char *output, *reject, *suffix, *origfile;
@@ -121,6 +126,85 @@ bp_say (const bp_opts *o, const char *fmt, ...)
     va_start (ap, fmt);
     vfprintf (bp_messages (o), fmt, ap);
     va_end (ap);
+}
+
+static int
+bp_quote_style (const char *word)
+{
+    static const char *const names[] = {
+        "shell", "literal", "shell-always", "shell-escape", "shell-escape-always",
+        "c", "c-maybe", "escape", "locale", "clocale"
+    };
+    if (word)
+        for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+            if (!strcmp (word, names[i])) return (int) i;
+    return -1;
+}
+
+/* Keep the display spelling separate from the filesystem operand. Each
+   message has at most two filenames, each with its own scratch buffer. */
+static const char *
+bp_qname (const bp_opts *o, int slot, const char *name)
+{
+    int style = o->quote_style;
+    if (style == BP_LITERAL) return name;
+    int saved = errno;
+    size_t len = strlen (name);
+    char *q = NULL;
+    if (style == BP_SHELL || style == BP_SHELL_ALWAYS ||
+        style == BP_SHELL_ESCAPE || style == BP_SHELL_ESCAPE_ALWAYS) {
+        const char *metas = "!\"$&'()*;<=>?[\\^`|";
+        int needs = !len || strpbrk (name, metas) || strpbrk (name, " \t\n") ||
+                    name[0] == '#' || name[0] == '~' ||
+                    (len == 1 && (name[0] == '{' || name[0] == '}'));
+        int escaped = style == BP_SHELL_ESCAPE || style == BP_SHELL_ESCAPE_ALWAYS;
+        if (escaped && !needs) {
+            mbstate_t state = {0};
+            for (size_t i = 0; i < len && !needs; ) {
+                int printable;
+                i += bos_quote_next (name + i, len - i, &state, &printable);
+                needs = !printable;
+            }
+        }
+        if (!needs && (style == BP_SHELL || style == BP_SHELL_ESCAPE)) {
+            errno = saved;
+            return name;
+        }
+        if (escaped) q = bos_quoteaf (name);
+        else if (strchr (name, '\'') && !strpbrk (name, "!\"$&()*;<=>?[\\^`|"))
+            q = sh_double_quote (name);
+        else q = sh_single_quote (name);
+    } else {
+        q = malloc (4 * len + 3);
+        if (q) {
+            char delim = style == BP_LOCALE ? '\'' : '"';
+            char *w = q + 1;
+            int quoted = style != BP_ESCAPE && style != BP_C_MAYBE;
+            mbstate_t state = {0};
+            for (size_t i = 0; i < len;) {
+                int printable;
+                size_t n = bos_quote_next (name + i, len - i, &state, &printable);
+                unsigned char c = name[i];
+                char letter = bos_quote_letter (c);
+                if (letter) { *w++ = '\\'; *w++ = letter; }
+                else if (!printable) {
+                    for (size_t j = 0; j < n; j++)
+                        w += sprintf (w, "\\%03o", (unsigned char) name[i + j]);
+                } else if (c == '\\' || (c == delim && style != BP_ESCAPE)) {
+                    *w++ = '\\'; *w++ = c;
+                } else { memcpy (w, name + i, n); w += n; i += n; continue; }
+                if (style == BP_C_MAYBE && c != '\\') quoted = 1;
+                i += n;
+            }
+            if (quoted) { *q = delim; *w++ = delim; *w = 0; }
+            else if (style == BP_C_MAYBE) memcpy (q, name, len + 1);
+            else { *w = 0; memmove (q, q + 1, (size_t) (w - q)); }
+        }
+    }
+    free (o->quoted[slot]);
+    o->quoted[slot] = q;
+    errno = saved;
+    return q ? q : name;
 }
 
 static void
@@ -1779,7 +1863,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     int transfer = (f->git_move || f->git_copy) && !o->origfile;
     if (f->git_binary) {
         fprintf (bp_messages (o), "File %s: git binary diffs are not supported.\n",
-                 o->origfile ? o->origfile : new ? new : old ? old : "(unknown)");
+                 bp_qname (o, 0, o->origfile ? o->origfile : new ? new : old ? old : "(unknown)"));
         free (old); free (new);
         return 1;
     }
@@ -1790,7 +1874,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         return 1;
     }
     if (transfer && (!strcmp (old, new) || (!o->output && bp_exists (new)))) {
-        builtin_error ("Git destination %s already exists", new);
+        builtin_error ("Git destination %s already exists", bp_qname (o, 0, new));
         free (old); free (new);
         return 1;
     }
@@ -1818,7 +1902,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         && (f->new_null || f->git_delete || (bp_is_epoch (f->new_time) && all_empty_new));
     if (deleting && !bp_exists (name ? name : (name = old ? old : new))) {
         bp_say (o, "The next patch%s would delete the file %s,\nwhich does not exist!  ",
-                o->reverse ? ", when reversed," : "", name ? name : "");
+                o->reverse ? ", when reversed," : "", bp_qname (o, 0, name ? name : ""));
         if (o->force) bp_say (o, "Applying it anyway.\n");
         else if (o->batch && !o->forward) {
             bp_say (o, "%s -R.\n", o->reverse ? "Ignoring" : "Assuming");
@@ -1858,15 +1942,15 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     if (have_stat && S_ISLNK (original.st_mode) && o->follow_symlinks)
         have_stat = stat (name, &original) == 0;
     if (have_stat && !S_ISREG (original.st_mode)) {
-        fprintf (bp_messages (o), "File %s is not a regular file -- refusing to patch\n", name);
+        fprintf (bp_messages (o), "File %s is not a regular file -- refusing to patch\n", bp_qname (o, 0, name));
         skip = 1;
     } else if (existed && o->read_only != 1 && access (name, W_OK) < 0) {
-        fprintf (bp_messages (o), "File %s is read-only; %s\n", name,
+        fprintf (bp_messages (o), "File %s is read-only; %s\n", bp_qname (o, 0, name),
                  o->read_only == 2 ? "refusing to patch" : "trying to patch anyway");
         skip = o->read_only == 2;
     }
     if (!skip && existed && bp_load (name, &t.in, &t.nin, &mode) < 0) {
-        builtin_error ("**** Can't open file %s : %s", name, strerror (errno));
+        builtin_error ("**** Can't open file %s : %s", bp_qname (o, 0, name), strerror (errno));
         free (old); free (new);
         return 2;
     }
@@ -1874,7 +1958,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     if (f->new_mode) mode = f->new_mode;
     if (creating && existed && t.nin) {
         bp_say (o, "The next patch%s would create the file %s,\nwhich already exists!  ",
-                o->reverse ? ", when reversed," : "", name);
+                o->reverse ? ", when reversed," : "", bp_qname (o, 0, name));
         if (o->force) bp_say (o, "Applying it anyway.\n");
         else if (o->batch && !o->forward) {
             bp_say (o, "%s -R.\n", o->reverse ? "Ignoring" : "Assuming");
@@ -1892,12 +1976,12 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     if (!skip) {
         bp_verbose_format (o, f, 1);
         if (o->output && strcmp (o->output, name))
-            bp_say (o, "%s file %s (read from %s)\n", o->dry_run ? "checking" : "patching", dest, name);
+            bp_say (o, "%s file %s (read from %s)\n", o->dry_run ? "checking" : "patching", bp_qname (o, 0, dest), bp_qname (o, 1, name));
         else if (transfer)
             bp_say (o, "%s file %s (%s from %s)\n", o->dry_run ? "checking" : "patching",
-                    dest, f->git_move ? "renamed" : "copied", name);
+                    bp_qname (o, 0, dest), f->git_move ? "renamed" : "copied", bp_qname (o, 1, name));
         else
-            bp_say (o, "%s file %s\n", o->dry_run ? "checking" : "patching", dest);
+            bp_say (o, "%s file %s\n", o->dry_run ? "checking" : "patching", bp_qname (o, 0, dest));
     }
     int reversed_now = 0;
     int reject_context = o->reject_context ? o->reject_context == 1 : (f->context || f->normal);
@@ -2000,7 +2084,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     if (failed) {
         rc = 1;
         fprintf (bp_messages (o), "%zu out of %zu %s %s", failed, f->nh, bp_hunks_word (f->nh), skip ? "ignored" : "FAILED");
-        if (rej) fprintf (bp_messages (o), " -- saving rejects to file %s", rejname);
+        if (rej) fprintf (bp_messages (o), " -- saving rejects to file %s", bp_qname (o, 0, rejname));
         fprintf (bp_messages (o), "\n");
     }
     if (conflicts) rc = 1;
@@ -2008,19 +2092,19 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         if (bp_copy_to (&out, &t, (long) t.nin) < 0) { builtin_error ("out of memory"); rc = 2; goto out; }
         int remove = !transfer && !out.n && (o->remove_empty || (!o->posix && (f->new_null || f->git_delete || bp_is_epoch (f->new_time)))) && !o->output;
         if ((o->backup || (mismatch && o->backup_mismatch)) && !o->output) {
-            if (bp_backup (o, name) < 0) { builtin_error ("**** Can't back up %s : %s", name, strerror (errno)); rc = 2; goto out; }
+            if (bp_backup (o, name) < 0) { builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, name), strerror (errno)); rc = 2; goto out; }
         }
         if (remove) {
             if (existed) {
-                if (unlink (name) < 0) { builtin_error ("**** Can't remove %s : %s", name, strerror (errno)); rc = 2; }
+                if (unlink (name) < 0) { builtin_error ("**** Can't remove %s : %s", bp_qname (o, 0, name), strerror (errno)); rc = 2; }
                 else bp_prune_after_unlink (name);
             }
         } else if ((o->output && !strcmp (dest, "-") ? bp_write_lines (stdout, &out)
                                                     : bp_write_file (dest, &out, mode, transfer && !o->output)) < 0) {
-            builtin_error ("**** Can't create file %s : %s", dest, strerror (errno));
+            builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, dest), strerror (errno));
             rc = 2;
         } else if (transfer && f->git_move && !o->output && unlink (name) < 0) {
-            builtin_error ("cannot remove %s: %s", name, strerror (errno));
+            builtin_error ("cannot remove %s: %s", bp_qname (o, 0, name), strerror (errno));
             rc = 2;
         } else if (!remove && o->time_mode && f->new_time && !rc && !o->output) {
             struct timespec now, before, times[2] = {{.tv_nsec = UTIME_OMIT}, {0}};
@@ -2032,11 +2116,11 @@ bp_patch_file (const bp_opts *o, bp_file *f)
             if (bd_parse_d (new_time, &now, &times[1].tv_sec, &times[1].tv_nsec, utc) == 0) {
                 if (!o->force && have_stat && old_given && (before.tv_sec != original.st_mtim.tv_sec ||
                                                             before.tv_nsec != original.st_mtim.tv_nsec))
-                    bp_say (o, "Not setting time of file %s (time mismatch)\n", dest);
+                    bp_say (o, "Not setting time of file %s (time mismatch)\n", bp_qname (o, 0, dest));
                 else if (!o->force && mismatch)
-                    bp_say (o, "Not setting time of file %s (contents mismatch)\n", dest);
+                    bp_say (o, "Not setting time of file %s (contents mismatch)\n", bp_qname (o, 0, dest));
                 else if (utimensat (AT_FDCWD, dest, times, 0) < 0) {
-                    builtin_error ("cannot set time of %s: %s", dest, strerror (errno));
+                    builtin_error ("cannot set time of %s: %s", bp_qname (o, 0, dest), strerror (errno));
                     rc = 2;
                 }
             }
@@ -2329,7 +2413,7 @@ bp_ed_script (const bp_opts *o)
     struct stat st;
     int exists = lstat (name, &st) == 0;
     if (exists && !S_ISREG (st.st_mode)) {
-        fprintf (bp_messages (o), "File %s is not a regular file -- refusing to patch\n", name);
+        fprintf (bp_messages (o), "File %s is not a regular file -- refusing to patch\n", bp_qname (o, 0, name));
         rc = 1;
         goto out;
     }
@@ -2347,7 +2431,7 @@ bp_ed_script (const bp_opts *o)
            one after another. */
         ofd = !strcmp (dest, "-") ? dup (STDOUT_FILENO) : open (dest, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         if (ofd < 0) {
-            builtin_error ("**** Can't create file %s : %s", dest, strerror (errno));
+            builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, dest), strerror (errno));
             rc = 2;
             goto out;
         }
@@ -2361,7 +2445,7 @@ bp_ed_script (const bp_opts *o)
         memcpy (script + len, "w\nq\n", 4);
         const char *src = !exists ? NULL : (k && !o->output) ? dest : name;
         if (bp_ed_copy (src, o->output && !strcmp (dest, "-") ? "./-" : dest, &tmp) < 0) {
-            builtin_error ("**** Can't create temporary file %s.oXXXXXX : %s", dest, strerror (errno));
+            builtin_error ("**** Can't create temporary file %s.oXXXXXX : %s", bp_qname (o, 0, dest), strerror (errno));
             rc = 2;
             break;
         }
@@ -2389,7 +2473,7 @@ bp_ed_script (const bp_opts *o)
             free (tmp);
             tmp = NULL;
             if (bad) {
-                builtin_error ("**** Can't write %s : %s", dest, strerror (errno));
+                builtin_error ("**** Can't write %s : %s", bp_qname (o, 0, dest), strerror (errno));
                 rc = 2;
                 break;
             }
@@ -2398,7 +2482,7 @@ bp_ed_script (const bp_opts *o)
         if (chmod (tmp, st.st_mode & 07777) < 0) { rc = 2; break; }
         if (o->backup && !backed_up) {
             if (bp_backup (o, name) < 0) {
-                builtin_error ("**** Can't back up %s : %s", name, strerror (errno));
+                builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, name), strerror (errno));
                 unlink (tmp);
                 rc = 2;
                 break;
@@ -2406,7 +2490,7 @@ bp_ed_script (const bp_opts *o)
             backed_up = 1;
         }
         if (rename (tmp, dest) < 0) {
-            builtin_error ("**** Can't rename %s to %s : %s", tmp, dest, strerror (errno));
+            builtin_error ("**** Can't rename %s to %s : %s", bp_qname (o, 0, tmp), bp_qname (o, 1, dest), strerror (errno));
             unlink (tmp);
             rc = 2;
             break;
@@ -2416,7 +2500,7 @@ bp_ed_script (const bp_opts *o)
     }
 out:
     if (ofd >= 0 && close (ofd) < 0 && !rc) {
-        builtin_error ("**** Can't write %s : %s", dest, strerror (errno));
+        builtin_error ("**** Can't write %s : %s", bp_qname (o, 0, dest), strerror (errno));
         rc = 2;
     }
     free (tmp);
@@ -2432,6 +2516,10 @@ patch_builtin (WORD_LIST *list)
     bp_opts o;
     memset (&o, 0, sizeof o);
     o.backup_kind = BOS_BACKUP_EXISTING;
+    char *quoted[2] = { NULL, NULL };
+    o.quoted = quoted;
+    o.quote_style = bp_quote_style (getenv ("QUOTING_STYLE"));
+    if (o.quote_style < 0) o.quote_style = BP_SHELL;
     o.strip = -1;
     o.backup_mismatch = 1;
     o.maxfuzz = 2;
@@ -2486,7 +2574,8 @@ patch_builtin (WORD_LIST *list)
                 else { builtin_error ("invalid read-only behavior: %s", val); return 2; }
             }
             else if (BP_IS ("--quoting-style")) {
-                if (strcmp (val, "literal")) { builtin_error ("unsupported quoting style: %s", val); return 2; }
+                o.quote_style = bp_quote_style (val);
+                if (o.quote_style < 0) { builtin_error ("unsupported quoting style: %s", val); return 2; }
             }
             else if (BP_IS ("--suffix")) o.suffix = val;
             else if (BP_IS ("--fuzz")) { int r = bp_number (val, &o.maxfuzz); if (r < 0) return bp_number_error ("fuzz factor", val, r); }
@@ -2645,6 +2734,7 @@ patch_builtin (WORD_LIST *list)
     }
     bp_free_files (files, nfiles);
 done:
+    free (quoted[0]); free (quoted[1]);
     free (o.ifdef_line); free (o.ifndef_line);
     free (text);
     if (fflush (stdout) == EOF || ferror (stdout)) { clearerr (stdout); if (!rc) rc = 2; }
@@ -2680,7 +2770,7 @@ char *patch_doc[] = {
     "-T and -Z take file times from the patch in local time or UTC.",
     "--reject-format selects unified or context output in reject files.",
     "--read-only selects warn, ignore or fail for unwritable inputs.",
-    "--follow-symlinks reads linked inputs. --quoting-style=literal prints names verbatim.",
+    "--follow-symlinks reads linked inputs. --quoting-style selects how file names are displayed.",
     "-D NAME, --ifdef=NAME surround edits with conditional preprocessor directives.",
     "--verbose reports where each hunk applied, including clean merges.",
     (char *)NULL
