@@ -39,7 +39,7 @@
       "id": "install-list-roundtrip",
       "purpose": "Install a small valid table in a private relative spool and verify listing preserves comments, spaces, line order, and final newline byte-for-byte.",
       "kind": "contract",
-      "script": "export BASHCRON_SPOOL_DIR=spool USER=fixture\nprintf '%s\\n' '# Private crontab' '15 2 * * 1 echo hello world' '0 0 1 * * echo done' > input.tab\ncrontab input.tab\n[[ -f spool/tabs/fixture ]] || exit 31\ncrontab -l",
+      "script": "export BASHCRON_SPOOL_DIR=spool USER=fixture\nprintf '%s\\n' '# Private crontab' '15 2 * * 1 echo hello world' '0 0 1 * * echo done' > input.tab\ncrontab input.tab\n[[ -f spool/tabs/$(id -un) ]] || exit 31\ncrontab -l",
       "expected_status": 0,
       "stdout": "# Private crontab\n15 2 * * 1 echo hello world\n0 0 1 * * echo done\n",
       "stderr": "empty"
@@ -48,7 +48,7 @@
       "id": "empty-table-roundtrip",
       "purpose": "Verify an empty source can be installed as an existing zero-byte table and listed successfully with no output.",
       "kind": "contract",
-      "script": "export BASHCRON_SPOOL_DIR=spool USER=fixture\n: > empty.tab\ncrontab empty.tab\n[[ -f spool/tabs/fixture && ! -s spool/tabs/fixture ]] || exit 41\ncrontab -l",
+      "script": "export BASHCRON_SPOOL_DIR=spool USER=fixture\n: > empty.tab\ncrontab empty.tab\n[[ -f spool/tabs/$(id -un) && ! -s spool/tabs/$(id -un) ]] || exit 41\ncrontab -l",
       "expected_status": 0,
       "stdout": "",
       "stderr": "empty"
@@ -57,7 +57,7 @@
       "id": "missing-source-rejected",
       "purpose": "A nonexistent relative input must fail and must not publish a table in the private spool.",
       "kind": "contract",
-      "script": "export BASHCRON_SPOOL_DIR=spool USER=fixture\nif crontab absent.tab; then exit 51; fi\n[[ ! -e spool/tabs/fixture ]] || exit 52\nprintf 'missing-source-rejected\\n'",
+      "script": "export BASHCRON_SPOOL_DIR=spool USER=fixture\nif crontab absent.tab; then exit 51; fi\n[[ ! -e spool/tabs/$(id -un) ]] || exit 52\nprintf 'missing-source-rejected\\n'",
       "expected_status": 0,
       "stdout": "missing-source-rejected\n",
       "stderr": "nonempty"
@@ -84,7 +84,7 @@
       "id": "remove-installed-table",
       "purpose": "Remove an installed private table and verify its spool entry is absent afterward.",
       "kind": "contract",
-      "script": "export BASHCRON_SPOOL_DIR=spool USER=fixture\nprintf '%s\\n' '0 12 * * * echo remove' > input.tab\ncrontab input.tab\ncrontab -r\n[[ ! -e spool/tabs/fixture ]] || exit 81\nprintf 'removed\\n'",
+      "script": "export BASHCRON_SPOOL_DIR=spool USER=fixture\nprintf '%s\\n' '0 12 * * * echo remove' > input.tab\ncrontab input.tab\ncrontab -r\n[[ ! -e spool/tabs/$(id -un) ]] || exit 81\nprintf 'removed\\n'",
       "expected_status": 0,
       "stdout": "removed\n",
       "stderr": "empty"
