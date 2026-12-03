@@ -271,6 +271,8 @@ bsc_session_marker (FILE *fp, int start, int status, const char *cmd)
             fprintf (fp, "%s<not executed on terminal>", x ? " " : "");
         fputs ("]\n", fp);
     }
+    else if (status < 0)
+        fprintf (fp, "\nScript done on %s [<max output size exceeded>]\n", stamp);
     else
         fprintf (fp, "\nScript done on %s [COMMAND_EXIT_CODE=\"%d\"]\n", stamp, status);
 }
@@ -281,7 +283,7 @@ bsc_record_cmd (WORD_LIST *args)
     const char *user_cmd = NULL;
     const char *out_path = NULL, *in_path = NULL, *tim_path = NULL, *cast_path = NULL;
     int timing_advanced = 0, session_log = 0, return_child = 1;
-    int echo_mode = -1;
+    int echo_mode = -1, quiet = 0;
     long long output_limit = -1, output_seen = 0;
     int flush_mode = 0;          /* Stage 46.B: -f / fdatasync after every write. */
     int append_mode = 0;         /* W5.D: util-linux script(1) -a parity — append vs truncate. */
@@ -312,6 +314,7 @@ bsc_record_cmd (WORD_LIST *args)
             }
             p = p->next;
         }
+        else if (strcmp (w, "-Q") == 0) quiet = 1;
         else if (strcmp (w, "-H") == 0) session_log = 1;
         else if (strcmp (w, "-q") == 0) return_child = 0;
         else if (strcmp (w, "-f") == 0) { flush_mode = 1; }
@@ -586,7 +589,7 @@ bsc_record_cmd (WORD_LIST *args)
             last_tick = now;
             output_seen += n;
             if (output_limit >= 0 && output_seen > output_limit) {
-                builtin_error ("record: max output size exceeded");
+                if (!quiet) printf ("\nScript terminated, max output files size %lld exceeded.\n", output_limit);
                 limit_hit = 1;
                 kill (pid, SIGTERM);
                 break;
@@ -616,7 +619,7 @@ bsc_record_cmd (WORD_LIST *args)
     bsc_child_guard_parent_end (&guard);
     int code = w == pid && WIFEXITED (status) ? WEXITSTATUS (status) :
                w == pid && WIFSIGNALED (status) ? 128 + WTERMSIG (status) : 1;
-    if (session_log && fout) bsc_session_marker (fout, 0, code, NULL);
+    if (session_log && fout) bsc_session_marker (fout, 0, limit_hit ? -1 : code, NULL);
     if (ftim && timing_advanced) {
         char tmp[64];
         snprintf (tmp, sizeof tmp, "%d", code);
@@ -732,6 +735,7 @@ bsc_replay_cmd (WORD_LIST *args)
             p = p->next;
         }
         else if (strcmp (w, "-B") == 0) combined = 1;
+        else if (strcmp (w, "-Q") == 0) quiet = 1;
         else if (strcmp (w, "-H") == 0) session_log = 1;
         else if (strcmp (w, "-x") == 0 && p->next) { streams = p->next->word->word; p = p->next; }
         else if (strcmp (w, "-F") == 0 && p->next) {
