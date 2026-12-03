@@ -771,6 +771,9 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && !strcmp(w, "--no-same-owner")) { same_owner = 0; continue; }
         else if (!end_options && !strcmp(w, "--numeric-owner")) { read_options.numeric_owner = numeric_owner = 1; continue; }
         else if (!end_options && !strcmp(w, "--no-recursion")) { no_recurse = 1; continue; }
+        else if (!end_options && (!strcmp(w, "--ignore-command-error") || !strcmp(w, "--no-ignore-command-error"))) {
+            read_options.ignore_command_error = !strcmp(w, "--ignore-command-error"); continue;
+        }
         else if (!end_options && (!strcmp(w, "--to-command") || !strncmp(w, "--to-command=", 13))) {
             if (w[12] == '=') value = w + 13;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
@@ -783,6 +786,9 @@ int tar_builtin(WORD_LIST *list)
             writer.show_transformed_names = 1; continue;
         }
         else if (!end_options && !strcmp(w, "--recursion")) { no_recurse = 0; continue; }
+        else if (!end_options && (!strcmp(w, "--wildcards-match-slash") || !strcmp(w, "--no-wildcards-match-slash"))) {
+            read_options.no_match_slash = !strcmp(w, "--no-wildcards-match-slash"); continue;
+        }
         else if (!end_options && !strcmp(w, "--wildcards")) { read_options.wildcards = 1; continue; }
         else if (!end_options && !strcmp(w, "--ignore-zeros")) { read_options.ignore_zeros = 1; continue; }
         else if (!end_options && (!strcmp(w, "--quoting-style") || !strncmp(w, "--quoting-style=", 16))) {

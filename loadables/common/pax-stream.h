@@ -29,7 +29,7 @@ struct bashos_pax_read_options {
        wildcards, member operands are fnmatch patterns (tar --wildcards). */
     const char **excludes;
     size_t nexcludes;
-    int wildcards, no_recurse, ignore_case;
+    int wildcards, no_match_slash, no_recurse, ignore_case;
     /* absolute_names (tar -P): extract absolute names as they are;
        otherwise a leading '/' is removed, with GNU's warning. */
     int absolute_names;
@@ -39,6 +39,7 @@ struct bashos_pax_read_options {
     /* to_command (tar --to-command): pipe each regular member to this
        /bin/sh command with GNU's TAR_* variables; archive is TAR_ARCHIVE. */
     const char *to_command, *archive;
+    int ignore_command_error;
     /* compare (tar -d/--diff): compare each member with the file system
        instead of extracting it, printing GNU tar's "NAME: Mode differs"
        lines on stdout and counting them in *differences (a missing file

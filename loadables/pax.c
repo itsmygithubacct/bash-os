@@ -1112,10 +1112,12 @@ static int pax_to_command(FILE *f, const struct bashos_pax_read_options *options
     } else close(p[1]);
     signal(SIGPIPE, old);
     int status = 0;
-    while(waitpid(pid, &status, 0) < 0 && errno == EINTR) ;
+    pid_t waited;
+    do { waited = waitpid(pid, &status, 0); } while(waited < 0 && errno == EINTR);
     bos_child_wait_end(&child_wait);
     if(bad == 2){ builtin_error("%s: archive truncated in member body", name); return -2; }
-    if(WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
+    if(waited < 0 || bad){ builtin_error("failed to deliver member to child"); return -1; }
+    if(options->ignore_command_error || (WIFEXITED(status) && WEXITSTATUS(status) == 0)) return 0;
     if(WIFEXITED(status)) builtin_error("%ld: Child returned status %d", (long)pid, WEXITSTATUS(status));
     else builtin_error("%ld: Child terminated on signal %d", (long)pid, WTERMSIG(status));
     if(options->member_errors) ++*options->member_errors;
@@ -1373,6 +1375,7 @@ static int pax_owner_matches(const struct pax_owner_filter *filter, unsigned lon
 static int tar_member_matches(const struct bashos_pax_read_options *o, const char *wanted, const char *name){
     if(o->wildcards){
         int flags = (o->ignore_case ? FNM_CASEFOLD : 0) | (o->no_recurse ? 0 : FNM_LEADING_DIR);
+        if(o->no_match_slash) flags |= FNM_PATHNAME;
         if(!fnmatch(wanted, name, flags)) return 1;
         size_t n = strlen(name);
         if(o->no_recurse && n && name[n-1] == '/'){
