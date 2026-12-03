@@ -34,6 +34,8 @@
 
 #include "loadables.h"
 #include "child-wait.h"
+#include "command-run.h"
+#include "shim-prog-name.h"
 
 static int
 bts_parse_pid (const char *s, pid_t *out)
@@ -251,7 +253,9 @@ bts_run_command (const cpu_set_t *set, WORD_LIST *cmd)
   maybe_make_export_env ();
   fflush (stdout);
   fflush (stderr);
-  pid_t pid = fork ();
+  /* The shim exits after this call. A background builtin can also be
+     the sole command in its process. In either case keep the PID. */
+  pid_t pid = bos_shim_standalone () || bos_owns_process () ? 0 : fork ();
   if (pid < 0)
     {
       int e = errno;

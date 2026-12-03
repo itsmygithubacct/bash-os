@@ -111,6 +111,17 @@
       "script": "sleep 5 & p=$!\ntaskset -a -cp $p | sed \"s/$p/P/\"\nkill $p",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "thread-affinity-child-pid",
+      "kind": "parity",
+      "purpose": "An asynchronous taskset command keeps the PID recorded by the invoking shell.",
+      "requires": [
+        "taskset"
+      ],
+      "script": "allowed=$(taskset -pc $$) || exit\ntaskset -c \"${allowed##*: }\" /bin/sh -c 'echo $$' > pid &\njob=$!\nwait \"$job\" && [[ $(cat pid) == \"$job\" ]] && echo 'same pid'\nrc=$?; rm -f pid; exit $rc",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
