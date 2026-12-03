@@ -545,7 +545,7 @@ struct opts {
     int verbose, create_quiet, update, preserve_time, full_path, thin;
     int no_symtab, want_symtab, offsets, deterministic;
     char relpos_mode;      /* 0, 'a' or 'b' */
-    const char *relpos;
+    const char *relpos, *output_dir;
     long count;            /* N: which occurrence, 0 = default */
 };
 
@@ -582,9 +582,8 @@ static void print_verbose_entry(const struct mem *m, const char *shown, int offs
     putchar('\n');
 }
 
-static int extract_member(struct arc *a, struct mem *m, const struct opts *o) {
+static int extract_to(struct arc *a, struct mem *m, const struct opts *o, const char *name) {
     unsigned char *d = mem_data(a, m);
-    const char *name = base_of(m->name);
     if (!d && m->size) return -1;
     if (o->verbose) { printf("x - %s\n", name); fflush(stdout); }
     FILE *f = fopen(name, "wb");
@@ -605,6 +604,17 @@ static int extract_member(struct arc *a, struct mem *m, const struct opts *o) {
         utimensat(AT_FDCWD, name, ts, 0);
     }
     return 0;
+}
+
+static int extract_member(struct arc *a, struct mem *m, const struct opts *o) {
+    const char *name = base_of(m->name);
+    if (!o->output_dir) return extract_to(a, m, o, name);
+    if (!*o->output_dir) { builtin_error("empty output directory"); return -1; }
+    char *path;
+    if (asprintf(&path, "%s/%s", o->output_dir, name) < 0) { builtin_error("out of memory"); return -1; }
+    int rc = extract_to(a, m, o, path);
+    free(path);
+    return rc;
 }
 
 /* t, x and p share selection: every member, or the named ones. */
@@ -912,11 +922,11 @@ static WORD_LIST *expand_response(WORD_LIST *list, int depth) {
     return head;
 }
 
-static int ar_main(WORD_LIST *list, int thin) {
+static int ar_main(WORD_LIST *list, int thin, const char *output_dir) {
     struct opts o = {0};
     int mri = 0;
     o.deterministic = 1;  /* Debian's ar defaults to D. */
-    o.thin = thin;
+    o.thin = thin; o.output_dir = output_dir;
     if (list && (!strcmp(list->word->word, "--help") || !strcmp(list->word->word, "-h"))) {
         builtin_usage();
         return EXECUTION_SUCCESS;
@@ -1003,16 +1013,25 @@ usage:
 int ar_builtin(WORD_LIST *list) {
     WORD_LIST *exp = expand_response(list, 0), **pp = &exp;
     int thin = 0;
-    /* --thin may appear anywhere, as getopt would take it. */
+    const char *output_dir = NULL;
+    WORD_LIST *options = NULL;
     while (*pp) {
-        if (!strcmp((*pp)->word->word, "--thin")) {
-            WORD_LIST *drop = *pp;
-            *pp = drop->next; drop->next = NULL;
-            dispose_words(drop);
-            thin = 1;
-        } else pp = &(*pp)->next;
+        const char *w = (*pp)->word->word;
+        if (!strcmp(w, "--")) break;
+        WORD_LIST *first = *pp, *last = first;
+        if (!strcmp(w, "--thin")) thin = 1;
+        else if (!strncmp(w, "--output=", 9)) output_dir = w + 9;
+        else if (!strcmp(w, "--output")) {
+            if (!first->next) {
+                builtin_error("--output requires a directory");
+                dispose_words(options); dispose_words(exp); return EXECUTION_FAILURE;
+            }
+            last = first->next; output_dir = last->word->word;
+        } else { pp = &first->next; continue; }
+        *pp = last->next; last->next = options; options = first;
     }
-    int rc = ar_main(exp, thin);
+    int rc = ar_main(exp, thin, output_dir);
+    dispose_words(options);
     dispose_words(exp);
     return rc;
 }
