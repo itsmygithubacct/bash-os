@@ -2470,9 +2470,10 @@ bsv_up (const char *name)
   if (bsv_path (down, sizeof down, bsv_sv_dir, name, "masked") < 0 ||
       access (down, F_OK) == 0)
     { builtin_error ("service is masked: %s", name); return EXECUTION_FAILURE; }
-  bsv_path (svdir, sizeof svdir, bsv_run_dir, name, NULL);
-  bsv_mkdir_p (svdir, 0755);
-  bsv_mkdir_p (bsv_log_dir, 0755);
+  if (bsv_path (svdir, sizeof svdir, bsv_run_dir, name, NULL) < 0 ||
+      bsv_mkdir_p (svdir, 0755) < 0 || bsv_mkdir_p (bsv_log_dir, 0755) < 0 ||
+      access (svdir, W_OK | X_OK) < 0 || access (bsv_log_dir, W_OK | X_OK) < 0)
+    { builtin_error ("start %s: cannot write runtime directories", name); return EXECUTION_FAILURE; }
   if (bsv_super_running (name))
     { printf ("%s: already up\n", name); return EXECUTION_SUCCESS; }
   /* s6-rc oneshot semantics: a oneshot that completed successfully is
@@ -2500,19 +2501,21 @@ bsv_up (const char *name)
       if (strcmp (sbuf, "oneshot-ok") == 0 && strcmp (wbuf, "down") != 0)
         { printf ("%s: already up (oneshot-ok)\n", name); return EXECUTION_SUCCESS; }
     }
-  bsv_path (down, sizeof down, bsv_run_dir, name, "down");
-  unlink (down);
-  if (bsv_path (down, sizeof down, bsv_run_dir, name, "want") == 0)
-    bsv_writef (down, "up\n");
+  if (bsv_path (down, sizeof down, bsv_run_dir, name, "down") < 0 ||
+      (unlink (down) < 0 && errno != ENOENT) ||
+      bsv_path (down, sizeof down, bsv_run_dir, name, "want") < 0 ||
+      bsv_writef (down, "up\n") < 0)
+    { builtin_error ("start %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
 
   bsv_stale_pid_cleanup (name);
   /* Publish the new attempt before returning to readiness/oneshot barriers;
      a previous instance's terminal status must not satisfy or fail them. */
   char state[512];
-  bsv_path (state, sizeof state, bsv_run_dir, name, "transition");
-  bsv_writef (state, "starting\n");
-  bsv_path (state, sizeof state, bsv_run_dir, name, "status");
-  bsv_writef (state, "starting\n");
+  if (bsv_path (state, sizeof state, bsv_run_dir, name, "transition") < 0 ||
+      bsv_writef (state, "starting\n") < 0 ||
+      bsv_path (state, sizeof state, bsv_run_dir, name, "status") < 0 ||
+      bsv_writef (state, "starting\n") < 0)
+    { builtin_error ("start %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
 
   pid_t pid = fork ();
   if (pid < 0) { builtin_error ("fork: %s", strerror (errno)); return EXECUTION_FAILURE; }
