@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <netdb.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
@@ -29,12 +30,15 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <syslog.h>
 #include <time.h>
 
 #include "loadables.h"
 
+static int bc_log_level = 1;
+static int bc_mail_fqdn;
 static volatile sig_atomic_t bc_stop;
 static volatile sig_atomic_t bc_reload;
 
@@ -602,6 +606,15 @@ bc_deliver_job_output (const char *user, const char *cmd,
         snprintf (host, sizeof host, "localhost");
     host[sizeof host - 1] = '\0';
 
+    char subject_host[256];
+    snprintf (subject_host, sizeof subject_host, "%s", host);
+    if (bc_mail_fqdn) {
+        struct addrinfo hints = { .ai_flags = AI_CANONNAME }, *info;
+        if (getaddrinfo (host, NULL, &hints, &info) == 0) {
+            if (info->ai_canonname) snprintf (subject_host, sizeof subject_host, "%s", info->ai_canonname);
+            freeaddrinfo (info);
+        }
+    }
     time_t now = time (NULL);
     char datebuf[64];
     struct tm tm;
@@ -620,7 +633,7 @@ bc_deliver_job_output (const char *user, const char *cmd,
                        "Subject: Cron <%s@%s> %s\n"
                        "\n",
                        host, datebuf, host, recipient,
-                       (user && *user) ? user : "unknown", host, subj_cmd);
+                       (user && *user) ? user : "unknown", subject_host, subj_cmd);
     if (hn > 0 && hn < (int) sizeof hdr)
         (void) bc_write_all_fd (mfd, hdr, (size_t) hn);
 
@@ -815,7 +828,10 @@ bc_run_command (const char *user, const char *cmd, const struct bc_file_env *env
         }
         *w = '\0';
         openlog ("CRON", LOG_PID, LOG_CRON);
-        syslog (LOG_INFO, "(%s) CMD (%s)", user, own);
+        if (bc_log_level & 1) {
+            if (bc_log_level & 8) syslog (LOG_INFO, "(%s) CMD ([%ld] %s)", user, (long) getpid (), own);
+            else syslog (LOG_INFO, "(%s) CMD (%s)", user, own);
+        }
         closelog ();
         FILE *in = tmpfile ();
         if (in) {
@@ -842,8 +858,13 @@ bc_run_command (const char *user, const char *cmd, const struct bc_file_env *env
         execlp ("bash", "bash", "-c", run_cmd, (char *) NULL);
         _exit (127);
     }
-    (void) bc_wait_child (pid);
+    int rc = bc_wait_child (pid);
     bc_child_guard_parent_end (&guard);
+    if ((bc_log_level & 2) || ((bc_log_level & 4) && rc)) {
+        openlog ("CRON", LOG_PID, LOG_CRON);
+        syslog (rc ? LOG_WARNING : LOG_INFO, "(%s) END (%s) status=%d", user, cmd, rc);
+        closelog ();
+    }
     bc_deliver_job_output (user, cmd, env, tmpfd, tmppath);
 }
 
@@ -1645,12 +1666,7 @@ cron_builtin (WORD_LIST *list)
             puts (*lp);
         return EXECUTION_SUCCESS;
     }
-    if (!list || !list->word || !list->word->word) {
-        builtin_error ("usage: cron run [--once] [--interval SEC]");
-        return EX_USAGE;
-    }
-
-    if (!strcmp (list->word->word, "next")) {
+    if (list && !strcmp (list->word->word, "next")) {
         time_t from = bc_now ();
         char *fields[5];
         int n_fields = 0;
@@ -1688,14 +1704,23 @@ cron_builtin (WORD_LIST *list)
         return EXECUTION_SUCCESS;
     }
 
-    if (strcmp (list->word->word, "run")) {
-        builtin_error ("usage: cron run [--once] [--interval SEC]");
-        return EX_USAGE;
-    }
-    int once = 0;
-    int interval = 60;
-    for (list = list->next; list; list = list->next) {
+    int native = list && !strcmp (list->word->word, "run");
+    int foreground = native, log_level = 1, fqdn = 0, once = 0, interval = 60;
+    if (native) list = list->next;
+    for (; list; list = list->next) {
         const char *w = list->word->word;
+        if (!native) {
+            if (!strcmp (w, "-f")) foreground = 1;
+            else if (!strcmp (w, "-n")) fqdn = 1;
+            else if (!strncmp (w, "-L", 2)) {
+                const char *v = w + 2;
+                if (!*v && list->next) { list = list->next; v = list->word->word; }
+                if (!*v || strspn (v, "0123456789") != strlen (v) || strlen (v) > 2 || atoi (v) > 15)
+                    return EX_USAGE;
+                log_level = atoi (v);
+            } else { builtin_usage (); return EX_USAGE; }
+            continue;
+        }
         if (!strcmp (w, "--once")) {
             once = 1;
         } else if (!strcmp (w, "--interval")) {
@@ -1721,7 +1746,32 @@ cron_builtin (WORD_LIST *list)
         builtin_error ("spool %s is not private: %s", root, strerror (errno));
         return EXECUTION_FAILURE;
     }
-    close (spool_fd);
+    if (!once && flock (spool_fd, LOCK_EX | LOCK_NB) < 0) {
+        builtin_error ("cannot lock cron spool: %s", strerror (errno));
+        close (spool_fd);
+        return EXECUTION_FAILURE;
+    }
+    if (!foreground) {
+        pid_t pid = fork ();
+        if (pid < 0) { close (spool_fd); return EXECUTION_FAILURE; }
+        if (pid > 0) { close (spool_fd); return EXECUTION_SUCCESS; }
+        if (setsid () < 0) _exit (1);
+        int null = open ("/dev/null", O_RDWR);
+        if (null < 0) _exit (1);
+        for (int fd = 0; fd < 3; fd++) if (dup2 (null, fd) < 0) _exit (1);
+        if (null > 2) close (null);
+        /* Keep only the spool lock in the detached process. */
+        if (spool_fd != 3 && dup2 (spool_fd, 3) < 0) _exit (1);
+        spool_fd = 3;
+        fcntl (spool_fd, F_SETFD, FD_CLOEXEC);
+#ifdef SYS_close_range
+        if (syscall (SYS_close_range, 4u, ~0u, 0u) < 0)
+#endif
+            for (long fd = sysconf (_SC_OPEN_MAX) - 1; fd >= 4; fd--) close ((int) fd);
+        signal (SIGCHLD, SIG_DFL);
+    }
+    bc_log_level = log_level;
+    bc_mail_fqdn = fqdn;
     bc_prepare_output_dir ();
 
     if (once) {
@@ -1738,12 +1788,14 @@ cron_builtin (WORD_LIST *list)
         } else {
             bc_poll_once (1, NULL);
         }
+        close (spool_fd);
         return EXECUTION_SUCCESS;
     }
 
-    signal (SIGTERM, bc_on_signal);
-    signal (SIGINT, bc_on_signal);
-    signal (SIGHUP, bc_on_reload);
+    bc_stop = bc_reload = 0;
+    void (*oldterm)(int) = signal (SIGTERM, bc_on_signal);
+    void (*oldint)(int) = signal (SIGINT, bc_on_signal);
+    void (*oldhup)(int) = signal (SIGHUP, bc_on_reload);
     time_t last_cron_minute = (time_t) -1;
     /* Best-effort: if BASHCRON_STATE_FILE is set and parseable, seed
        last_cron_minute from it so a restart catches up the elapsed
@@ -1760,12 +1812,18 @@ cron_builtin (WORD_LIST *list)
         for (int i = 0; i < interval && !bc_stop && !bc_reload; i++)
             sleep (1);
     }
+    close (spool_fd);
+    if (!foreground) _exit (0);
+    signal (SIGTERM, oldterm);
+    signal (SIGINT, oldint);
+    signal (SIGHUP, oldhup);
     return EXECUTION_SUCCESS;
 }
 
 char *cron_doc[] = {
     "Run the bash-os cron/at polling daemon.",
     "",
+    "    cron [-f] [-n] [-L LEVEL]",
     "    cron run [--once] [--interval SEC]",
     "    cron next [--from EPOCH] {MIN HOUR DOM MONTH DOW|@daily}",
     "",
