@@ -56,7 +56,26 @@ struct bashos_pax_read_options {
     int newer_set;
     time_t newer_sec;
     long newer_nsec;
+    /* pax_mode (the pax command): member operands are fnmatch patterns
+       matched before -s; complement (-c) selects what they do not match;
+       first_match (-n) lets each pattern select one member (and, for a
+       directory, what lies under it); keep_old (-k) keeps existing files;
+       update (-u) keeps existing files at least as new as the member;
+       verbose lists in ls -l form, and on extract names each member on
+       stderr; both end with pax's summary line. */
+    int pax_mode, complement, first_match, keep_old, update;
+    /* For that summary: the format's name (ustar when NULL), the bytes
+       read when the caller knows them, and the archive's size plus one
+       (0 when unknown). */
+    const char *format_name;
+    unsigned long long read_bytes, archive_size;
+    /* tar -i/--ignore-zeros: zero blocks do not end the archive. */
+    int ignore_zeros;
+    /* tar --quoting-style: how listed names are written
+       (BASHOS_QUOTE_*; literal for pax). */
+    int quoting;
 };
+enum { BASHOS_QUOTE_LITERAL = 0, BASHOS_QUOTE_ESCAPE, BASHOS_QUOTE_C, BASHOS_QUOTE_C_MAYBE };
 int bashos_pax_read(FILE *, const struct bashos_pax_read_options *);
 /* tar --delete: copy IN to OUT without the members named in OPTIONS
    (members/count, wildcards, xforms are not applied). Returns 0, 1 when a
@@ -113,6 +132,19 @@ struct bashos_pax_write_context {
     int incremental;
     /* tar_words (tar): GNU tar's diagnostics ("NAME: Cannot stat: ..."). */
     int tar_words;
+    /* pax -v: verbose_out names without tar's '/' after directories;
+       written counts the members archived. */
+    int pax_words;
+    unsigned long written;
+    /* tar --format=ustar: a name or link target ustar cannot hold is an
+       error (GNU's "not dumped") rather than a pax extended record.
+       tar --format=posix: every member gets mtime, atime and ctime records
+       with their fractions, as GNU tar writes them. */
+    int strict_ustar, posix;
+    /* tar: the archive being written, which is never stored in itself. */
+    int self_set;
+    dev_t self_dev;
+    ino_t self_ino;
 };
 /* Position OUT (opened r+) at the end-of-archive marker for appending; with
    ctx->update also remember each member's name and time. Returns 0 or -1. */

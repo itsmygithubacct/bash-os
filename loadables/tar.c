@@ -550,6 +550,9 @@ static int tar_set_format(struct bashos_pax_write_context *writer, const char *n
     }
     writer->format = format;
     tar_format_name = name;
+    /* ustar refuses what it cannot hold; posix stores the times exactly. */
+    writer->strict_ustar = !strcmp(name, "ustar");
+    writer->posix = !strcmp(name, "posix") || !strcmp(name, "pax");
     return 0;
 }
 
@@ -676,7 +679,7 @@ int tar_builtin(WORD_LIST *list)
     const char *archive = "-";
     FILE *stream = NULL, *temporary = NULL, *counter = NULL;
     struct bashos_pax_write_context writer = {0};
-    struct bashos_pax_read_options read_options = { .tar_mode = 1 };
+    struct bashos_pax_read_options read_options = { .tar_mode = 1, .quoting = BASHOS_QUOTE_ESCAPE };
     /* -1: GNU tar's default, on for root and off for other users. */
     int same_owner = -1, same_permissions = -1, numeric_owner = 0;
     struct tar_newer newer = {0};
@@ -704,7 +707,7 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--diff") || !strcmp(w, "--compare"))) opts = "d";
         else if (!end_options && !strcmp(w, "--dereference")) opts = "h";
         else if (!end_options && !strcmp(w, "--hard-dereference")) { writer.hard_dereference = 1; continue; }
-        else if (!end_options && !strcmp(w, "--posix")) { writer.format = BASHOS_PAX_FMT_DEFAULT; tar_format_name = "posix"; continue; }
+        else if (!end_options && !strcmp(w, "--posix")) { writer.format = BASHOS_PAX_FMT_DEFAULT; tar_format_name = "posix"; writer.posix = 1; writer.strict_ustar = 0; continue; }
         else if (!end_options && (!strcmp(w, "--old-archive") || !strcmp(w, "--portability"))) { writer.format = BASHOS_PAX_FMT_V7; tar_format_name = "v7"; continue; }
         else if (!end_options && (!strcmp(w, "--listed-incremental") || !strncmp(w, "--listed-incremental=", 21))) {
             if (w[20] == '=') value = w + 21;
@@ -770,6 +773,22 @@ int tar_builtin(WORD_LIST *list)
             read_options.to_command = value; continue;
         }
         else if (!end_options && !strcmp(w, "--wildcards")) { read_options.wildcards = 1; continue; }
+        else if (!end_options && !strcmp(w, "--ignore-zeros")) { read_options.ignore_zeros = 1; continue; }
+        else if (!end_options && (!strcmp(w, "--quoting-style") || !strncmp(w, "--quoting-style=", 16))) {
+            if (w[15] == '=') value = w + 16;
+            else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
+            /* The shell styles quote only what a shell would need; names
+               are written as they are there, as before. */
+            if (!strcmp(value, "escape")) read_options.quoting = BASHOS_QUOTE_ESCAPE;
+            else if (!strcmp(value, "c") || !strcmp(value, "locale") || !strcmp(value, "clocale")) read_options.quoting = BASHOS_QUOTE_C;
+            else if (!strcmp(value, "c-maybe")) read_options.quoting = BASHOS_QUOTE_C_MAYBE;
+            else if (!strcmp(value, "literal") || !strncmp(value, "shell", 5)) read_options.quoting = BASHOS_QUOTE_LITERAL;
+            else {
+                builtin_error("Unknown quoting style '%s'. Try 'tar --quoting-style=help' to get a list.", value);
+                builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
+            }
+            continue;
+        }
         else if (!end_options && !strcmp(w, "--no-wildcards")) { read_options.wildcards = 0; continue; }
         else if (!end_options && !strcmp(w, "--absolute-names")) opts = "P";
         else if (!end_options && !strcmp(w, "--sparse")) opts = "S";
@@ -829,7 +848,7 @@ int tar_builtin(WORD_LIST *list)
                 "--posix", "--old-archive", "--portability", "--incremental", "--gzip", "--gunzip",
                 "--verbose", "--to-stdout", "--same-permissions", "--preserve-permissions",
                 "--no-same-permissions", "--same-owner", "--no-same-owner", "--numeric-owner",
-                "--no-recursion", "--wildcards", "--no-wildcards", "--absolute-names", "--sparse",
+                "--no-recursion", "--wildcards", "--no-wildcards", "--ignore-zeros", "--absolute-names", "--sparse",
                 "--acls", "--no-acls", "--delete", "--help", "--version", NULL };
             for (int i = 0; eq && plain[i]; i++)
                 if (strlen(plain[i]) == (size_t)(eq - w) && !strncmp(plain[i], w, (size_t)(eq - w))) {
@@ -847,6 +866,7 @@ int tar_builtin(WORD_LIST *list)
                     mode = *opts;
                 } else if (*opts == 'z') zip = 1;
                 else if (*opts == 'v') verbose++;
+                else if (*opts == 'i') read_options.ignore_zeros = 1;
                 else if (*opts == 'G') incr.old = 1;
                 else if (*opts == 'O') read_options.to_stdout = 1;
                 else if (*opts == 'p') same_permissions = 1;
@@ -988,6 +1008,10 @@ int tar_builtin(WORD_LIST *list)
     }
     if (mode == 'c') {
         writer.no_recurse = no_recurse;
+        struct stat self;
+        if (!zip && fstat(fileno(stream), &self) == 0 && S_ISREG(self.st_mode)) {
+            writer.self_set = 1; writer.self_dev = self.st_dev; writer.self_ino = self.st_ino;
+        }
         writer.verbose_out = verbose ? (!strcmp(archive, "-") ? stderr : stdout) : NULL;
         int warned = 0, member_failed = 0;
         if (incremental_create) {

@@ -60,8 +60,8 @@
     {
       "id": "pax-x-format-ustar",
       "kind": "contract",
-      "purpose": "G28: -x ustar (and -x pax, -xustar) names the write format instead of being read as file operands; an unsupported format is a usage error.",
-      "script": "/usr/bin/mkdir s\nprintf hi > s/f\npax -w -x ustar -f u.tar s\n/usr/bin/tar -tf u.tar\npax -w -xpax -b 10240 -f p.tar s && pax -f p.tar\npax -w -x cpio -f c.tar s 2>/tmp/err || echo rc=$?\n[[ -e c.tar ]] || echo no-archive\n/usr/bin/grep -c cpio /tmp/err\n",
+      "purpose": "G28: -x ustar (and -x pax, -xustar) names the write format instead of being read as file operands; an unknown format is a usage error (cpio, bcpio, sv4cpio and sv4crc are written since round 66, x3-051).",
+      "script": "/usr/bin/mkdir s\nprintf hi > s/f\npax -w -x ustar -f u.tar s\n/usr/bin/tar -tf u.tar\npax -w -xpax -b 10240 -f p.tar s && pax -f p.tar\npax -w -x bogus -f c.tar s 2>/tmp/err || echo rc=$?\n[[ -e c.tar ]] || echo no-archive\n/usr/bin/grep -c bogus /tmp/err\n",
       "expected_status": 0,
       "stdout": "s\ns/f\ns\ns/f\nrc=2\nno-archive\n1\n",
       "stderr": "empty"
@@ -91,6 +91,15 @@
       "script": "/usr/bin/mkdir -p s/d; echo a > s/a; n=$(printf \"n%0120d\" 0); : > s/$n\npax -w -x gnu -f /tmp/g.tar s/a s/$n\n/usr/bin/od -An -c -j257 -N8 /tmp/g.tar | /usr/bin/tr -s ' '\n/usr/bin/grep -c -a '[.]/[.]/@LongLink' /tmp/g.tar\n/usr/bin/tar -tf /tmp/g.tar | /usr/bin/wc -l\npax -w -x v7 -f /tmp/v.tar s/a s/d\n/usr/bin/od -An -tx1 -j156 -N1 /tmp/v.tar; /usr/bin/od -An -tx1 -j257 -N6 /tmp/v.tar\n/usr/bin/mkdir o; cd o; pax -r -f /tmp/v.tar; /usr/bin/cat s/a; test -d s/d && echo dir\npax -f /tmp/v.tar\nr=0; pax -w -x bogus -f /tmp/b.tar ../s/a 2>/dev/null || r=$?; echo \"bogus rc=$r\"\n",
       "expected_status": 0,
       "stdout": " u s t a r \\0\n1\n2\n 00\n 00 00 00 00 00 00\na\ndir\ns/a\ns/d/\nbogus rc=2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "pax-select-copy-cpio-round66",
+      "kind": "contract",
+      "purpose": "Round 66 (x3-048..054, 059, 060, 110, 123, 128, 129): patterns, -c, -n, -s, -k, -u, stdin pathnames, copy-mode hard links, cpio-family formats, 10240-byte records.",
+      "script": "umask 022\nprintf abc > f; printf xyz > g; /usr/bin/mkdir d o c k; printf q > d/h; /usr/bin/ln f d/l\npax -wf b.tar f g d\npax -f b.tar d; pax -c -f b.tar d; pax -n -f b.tar '*'; pax -f b.tar zz 2>&1 || echo rc=$?\npax -s ',^f$,R,' -f b.tar | /usr/bin/head -1\nprintf 'f\\ng\\n' | pax -w | pax\nprintf old > k/f; /usr/bin/touch -t 203001010000 k/g; (cd k && pax -r -k -f ../b.tar f && { pax -r -u -f ../b.tar g 2>&1 || echo rc=$?; }); /usr/bin/cat k/f; echo\npax -rw f d c && [[ c/f -ef c/d/l ]] && echo linked\nfor x in cpio bcpio sv4cpio sv4crc; do pax -w -x $x -f a.$x f d; pax -f a.$x | /usr/bin/tr '\\n' ' '; echo; done\npax -w f | /usr/bin/wc -c\n",
+      "expected_status": 0,
+      "stdout": "d\nd/l\nd/h\nf\ng\nf\npax: WARNING! These patterns were not matched:\nzz\nrc=1\nR\nf\ng\npax: WARNING! These patterns were not matched:\ng\nrc=1\nold\nlinked\nf d d/l d/h \nf d d/l d/h \nf d d/l d/h \nf d d/l d/h \n10240\n",
       "stderr": "empty"
     }
   ]
