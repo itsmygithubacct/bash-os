@@ -2198,13 +2198,39 @@ static int path_join3(char *out, size_t outsz, const char *a, const char *b);
 
 /* Parse an explicit archive timestamp without changing any input file. */
 int bashos_pax_set_mtime(struct bashos_pax_write_context *ctx, const char *seconds){
+    if(*seconds == '.' || *seconds == '/'){
+        struct stat st;
+        if(stat(seconds, &st) < 0){ builtin_error("%s: %s", seconds, strerror(errno)); return -1; }
+        ctx->mtime = st.st_mtim.tv_sec;
+        ctx->mtime_nsec = st.st_mtim.tv_nsec;
+        ctx->override_mtime = 1;
+        return 0;
+    }
     const char *digits = seconds + (*seconds == '-' || *seconds == '+');
     char *end;
     if(*digits < '0' || *digits > '9') return -1;
     errno = 0;
     long long value = strtoll(seconds, &end, 10);
-    if(errno || *end || (long long)(time_t)value != value) return -1;
+    if(errno) return -1;
+    long nsec = 0;
+    if(*end == '.'){
+        if(*++end < '0' || *end > '9') return -1;
+        long scale = 100000000;
+        int remainder = 0;
+        while(*end >= '0' && *end <= '9'){
+            nsec += (*end - '0') * scale;
+            if(!scale && *end != '0') remainder = 1;
+            scale /= 10; end++;
+        }
+        if(*seconds == '-' && (nsec || remainder)){
+            if(value == LLONG_MIN) return -1;
+            value--;
+            nsec = 1000000000L - nsec - remainder;
+        }
+    }
+    if(*end || (long long)(time_t)value != value) return -1;
     ctx->mtime = (time_t)value;
+    ctx->mtime_nsec = nsec;
     ctx->override_mtime = 1;
     return 0;
 }
@@ -2428,6 +2454,14 @@ static int write_member(FILE *out, const char *path, struct bashos_pax_write_con
     return write_member_follow(out, path, ctx, ctx->dereference);
 }
 
+static void pax_override_time(struct stat *st, const struct bashos_pax_write_context *ctx){
+    if(ctx->override_mtime && (!ctx->clamp_mtime || st->st_mtime > ctx->mtime ||
+       (st->st_mtime == ctx->mtime && st->st_mtim.tv_nsec > ctx->mtime_nsec))){
+        st->st_mtime = ctx->mtime;
+        st->st_mtim.tv_nsec = ctx->mtime_nsec;
+    }
+}
+
 /* tar -N: whether ST is not older than the date (mtime, or ctime too). */
 static int pax_newer(const struct stat *st, const struct bashos_pax_write_context *ctx){
     if(st->st_mtim.tv_sec > ctx->newer_sec ||
@@ -2447,9 +2481,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         return 0;
     }
     struct stat st = *stp;
-    if(ctx->override_mtime && (!ctx->clamp_mtime || st.st_mtime >= ctx->mtime)){
-        st.st_mtime = ctx->mtime; st.st_mtim.tv_nsec = 0;
-    }
+    pax_override_time(&st, ctx);
     if(ctx->override_uid) st.st_uid = (uid_t)ctx->uid;
     if(ctx->override_gid) st.st_gid = (gid_t)ctx->gid;
     /* ustar's uname/gname: the owner's names, as GNU tar and pax store,
@@ -2505,7 +2537,9 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
             /* A whole-second mtime is the header's own, as GNU leaves it. */
             if(i == 0 && !ts[0]->tv_nsec) continue;
             {
-                snprintf(num, sizeof num, "%lld.%09ld", (long long)ts[i]->tv_sec, ts[i]->tv_nsec);
+                if(ts[i]->tv_sec < 0 && ts[i]->tv_nsec)
+                    snprintf(num, sizeof num, "-%lld.%09ld", -(long long)(ts[i]->tv_sec + 1), 1000000000L - ts[i]->tv_nsec);
+                else snprintf(num, sizeof num, "%lld.%09ld", (long long)ts[i]->tv_sec, ts[i]->tv_nsec);
                 size_t n = strlen(num);
                 while(num[n-1] == '0') num[--n] = 0;
                 if(num[n-1] == '.') num[--n] = 0;
@@ -2716,9 +2750,7 @@ char *bashos_pax_member_name(const struct bashos_pax_write_context *ctx, const c
 int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp,
                              const char *dumpdir, size_t len, struct bashos_pax_write_context *ctx){
     struct stat st = *stp;
-    if(ctx->override_mtime && (!ctx->clamp_mtime || st.st_mtime >= ctx->mtime)){
-        st.st_mtime = ctx->mtime; st.st_mtim.tv_nsec = 0;
-    }
+    pax_override_time(&st, ctx);
     if(ctx->override_uid) st.st_uid = (uid_t)ctx->uid;
     if(ctx->override_gid) st.st_gid = (gid_t)ctx->gid;
     hdr_uname = ctx->set_uname ? ctx->uname : owner_name(st.st_uid);

@@ -860,7 +860,8 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--mtime") || !strncmp(w, "--mtime=", 8))) {
             if (w[7] == '=') value = w + 8;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
-            if (*value != '@' || bashos_pax_set_mtime(&writer, value + 1) < 0) goto invalid;
+            if ((*value != '@' && *value != '/' && *value != '.') ||
+                bashos_pax_set_mtime(&writer, value + (*value == '@')) < 0) goto invalid;
             continue;
         }
         else if (!end_options && !strncmp(w, "--add-file=", 11)) {

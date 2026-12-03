@@ -100,6 +100,7 @@ struct bashos_pax_write_context {
     struct bashos_pax_hardlink *links;
     int omit_dirs, no_recurse, hard_dereference, override_mtime, clamp_mtime, reset_atime;
     time_t mtime;
+    long mtime_nsec;
     /* -o uid:= gid:= uname:= gname:= (tar --owner/--group/--numeric-owner) */
     int override_uid, override_gid, set_uname, set_gname;
     unsigned long uid, gid;
