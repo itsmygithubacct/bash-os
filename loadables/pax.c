@@ -2143,11 +2143,96 @@ static int ustar_name_ok(const char *path){
     return slash && strlen(slash + 1) <= 100 && (size_t)(slash - path) <= 155;
 }
 
+enum pax_keyword_kind { PAX_LOCAL, PAX_GLOBAL, PAX_DELETE };
+struct pax_keyword {
+    struct pax_keyword *next;
+    enum pax_keyword_kind kind;
+    char *value;
+    char key[];
+};
+
+int bashos_pax_keywords(struct bashos_pax_write_context *ctx, const char *spec){
+    const char *p = spec;
+    while(*p){
+        size_t n = strcspn(p, ",");
+        const char *eq = memchr(p, '=', n);
+        if(!eq || eq == p) goto invalid;
+        size_t k = eq - p;
+        enum pax_keyword_kind kind = PAX_GLOBAL;
+        if(p[k-1] == ':'){ k--; kind = PAX_LOCAL; }
+        else if(k == 6 && !memcmp(p, "delete", k)) kind = PAX_DELETE;
+        if(!k || memchr(p, '\n', k)) goto invalid;
+        struct pax_keyword *r = malloc(sizeof *r + n + 2);
+        if(!r){ builtin_error("out of memory"); return -1; }
+        memcpy(r->key, p, k); r->key[k] = 0;
+        r->value = r->key + k + 1;
+        size_t v = n - (eq + 1 - p);
+        memcpy(r->value, eq + 1, v); r->value[v] = 0;
+        /* These keys describe the sparse payload and dumpdir encoding. */
+        const char *reserved[] = {"GNU.sparse.major", "GNU.sparse.minor", "GNU.sparse.name",
+            "GNU.sparse.realsize", "GNU.sparse.size", "GNU.sparse.numblocks", "GNU.sparse.map",
+            "GNU.sparse.offset", "GNU.sparse.numbytes", "GNU.dumpdir", NULL};
+        for(size_t i = 0; reserved[i]; i++)
+            if(kind == PAX_DELETE ? !fnmatch(r->value, reserved[i], 0) : !strcmp(r->key, reserved[i])){
+                free(r); goto invalid;
+            }
+        /* Header filenames are control options, not metadata keywords. */
+        if(!strcmp(r->key, "exthdr.name") || !strcmp(r->key, "globexthdr.name") ||
+           !strcmp(r->key, "globexthdr.mtime") || !strcmp(r->key, "exthdr.mtime")){
+            free(r); goto invalid;
+        }
+        r->kind = kind; r->next = ctx->keywords; ctx->keywords = r;
+        p += n;
+        if(*p) p++;
+    }
+    return 0;
+invalid:
+    builtin_error("invalid or unsupported PAX option: %s", p); return -1;
+}
+
+/* Filter only the record key. Extended-attribute values can contain NULs
+   and newlines, so walk by the generated record lengths. */
+static void filter_pax_records(const struct pax_keyword *rules, char *body, size_t *len){
+    size_t kept = 0;
+    for(size_t pos = 0; pos < *len; ){
+        char *space;
+        size_t n = strtoul(body + pos, &space, 10);
+        char *key = space + 1, *eq = memchr(key, '=', n - (key - (body + pos)));
+        *eq = 0;
+        const struct pax_keyword *r = rules;
+        while(r && !(r->kind == PAX_DELETE && !fnmatch(r->value, key, 0)) &&
+              !(r->kind == PAX_LOCAL && !strcmp(r->key, key))) r = r->next;
+        *eq = '=';
+        if(!r){ memmove(body + kept, body + pos, n); kept += n; }
+        pos += n;
+    }
+    *len = kept;
+}
+
+static int write_keyword_header(FILE *out, const char *name, const struct stat *st, char type,
+                                const char *body, size_t len){
+    if(!len) return 0;
+    struct stat xst = *st;
+    xst.st_mode = 0644;
+    xst.st_size = (off_t)len;
+    xst.st_uid = 0; xst.st_gid = 0;           /* the header record itself must fit ustar */
+    char xname[160];
+    snprintf(xname, sizeof xname, type == 'g' ? "GlobalHead/%.88s" : "PaxHeaders/%.88s", pax_fallback_name(name));
+    const char *saved_u = hdr_uname, *saved_g = hdr_gname;
+    hdr_uname = hdr_gname = NULL;
+    int bad = write_header(out, xname, &xst, type, NULL) < 0;
+    hdr_uname = saved_u; hdr_gname = saved_g;
+    if(bad || fwrite(body, 1, len, out) != len) return -1;
+    long pad = (512 - ((long)len % 512)) % 512;
+    for(long i = 0; i < pad; i++) fputc(0, out);
+    return ferror(out) ? -1 : 0;
+}
+
 /* Emit a PAX extended header ('x') for the records the ustar header cannot
    hold: the path when want_path, the link target when given, each numeric
    field flagged in numext, and EXTRA (records already formatted: sparse and
    ACL keys). name is the member's path, used to name the header. */
-static int write_pax_ext_n(FILE *out, const char *name, int want_path, const char *linktarget, const struct stat *st, int numext,
+static int write_pax_ext_n(struct bashos_pax_write_context *ctx, FILE *out, const char *name, int want_path, const char *linktarget, const struct stat *st, int numext,
                            const char *extra, size_t extra_len){
     char *body = NULL; size_t len = 0, cap = 0; char num[32];
     if(want_path && append_pax_record(&body, &len, &cap, "path", name) < 0){ free(body); return -1; }
@@ -2157,23 +2242,23 @@ static int write_pax_ext_n(FILE *out, const char *name, int want_path, const cha
     if(numext & PAX_EXT_GID){ snprintf(num, sizeof num, "%lu", (unsigned long)st->st_gid); if(append_pax_record(&body, &len, &cap, "gid", num) < 0){ free(body); return -1; } }
     if(numext & PAX_EXT_MTIME){ snprintf(num, sizeof num, "%lld", (long long)st->st_mtime); if(append_pax_record(&body, &len, &cap, "mtime", num) < 0){ free(body); return -1; } }
     if(extra && extra_len && append_bytes(&body, &len, &cap, extra, extra_len) < 0){ free(body); return -1; }
-    if(!body) return 0;
-    struct stat xst = *st;
-    xst.st_mode = 0644;
-    xst.st_size = (off_t)len;
-    xst.st_uid = 0; xst.st_gid = 0;           /* the header record itself must fit ustar */
-    char xname[160];
-    snprintf(xname, sizeof xname, "PaxHeaders/%.88s", pax_fallback_name(name));
-    const char *saved_u = hdr_uname, *saved_g = hdr_gname;
-    hdr_uname = hdr_gname = NULL;
-    int bad = write_header(out, xname, &xst, 'x', NULL) < 0;
-    hdr_uname = saved_u; hdr_gname = saved_g;
-    if(bad){ free(body); return -1; }
-    fwrite(body, 1, len, out);
-    long pad = (512 - ((long)len % 512)) % 512;
-    for(long i = 0; i < pad; i++) fputc(0, out);
+    int bad = 0;
+    if(ctx && ctx->keywords){
+        filter_pax_records(ctx->keywords, body, &len);
+        char *global = NULL; size_t gl = 0, gc = 0;
+        for(const struct pax_keyword *r = ctx->keywords; r && !bad; r = r->next){
+            if(r->kind == PAX_LOCAL)
+                bad = append_pax_record(&body, &len, &cap, r->key, r->value) < 0;
+            else if(r->kind == PAX_GLOBAL && !ctx->global_written)
+                bad = append_pax_record(&global, &gl, &gc, r->key, r->value) < 0;
+        }
+        if(!bad && gl) bad = write_keyword_header(out, name, st, 'g', global, gl) < 0;
+        free(global);
+        ctx->global_written = 1;
+    }
+    if(!bad) bad = write_keyword_header(out, name, st, 'x', body, len) < 0;
     free(body);
-    return 0;
+    return bad ? -1 : 0;
 }
 
 /* GNU format: a ././@LongLink record (type L for a name, K for a link
@@ -2308,6 +2393,10 @@ struct pax_owner_map {
 
 void bashos_pax_write_clear(struct bashos_pax_write_context *ctx){
     bashos_pax_leave_dir(ctx, NULL);
+    while(ctx->keywords){
+        struct pax_keyword *r = ctx->keywords;
+        ctx->keywords = r->next; free(r);
+    }
     while(ctx->owner_map){
         struct pax_owner_map *entry = ctx->owner_map;
         ctx->owner_map = entry->next; free(entry);
@@ -2499,9 +2588,9 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
    link target (K) and name (L), or, when numbers or extra records need an
    'x' header anyway, everything in that header. v7: none (the caller has
    rejected what v7 cannot hold). */
-static int emit_ext(FILE *out, int fmt, const char *name, int long_name, const char *link, int long_link,
+static int emit_ext(struct bashos_pax_write_context *ctx, FILE *out, int fmt, const char *name, int long_name, const char *link, int long_link,
                     const struct stat *st, int numext, const char *extra, size_t extra_len){
-    int has_extra = extra_len != 0;
+    int has_extra = extra_len != 0 || (ctx && ctx->keywords);
     if(fmt == BASHOS_PAX_FMT_V7) return 0;
     if(fmt != BASHOS_PAX_FMT_DEFAULT && !numext && !has_extra){
         if(long_link && write_gnu_long(out, 'K', link) < 0) return -1;
@@ -2509,7 +2598,7 @@ static int emit_ext(FILE *out, int fmt, const char *name, int long_name, const c
         return 0;
     }
     if(!long_name && !long_link && !numext && !has_extra) return 0;
-    return write_pax_ext_n(out, name, long_name, long_link ? link : NULL, st, numext, extra, extra_len);
+    return write_pax_ext_n(ctx, out, name, long_name, long_link ? link : NULL, st, numext, extra, extra_len);
 }
 
 /* FOLLOW: archive what a symlink points to (pax -L / -H, tar -h). */
@@ -2648,7 +2737,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
 
     if(S_ISDIR(st.st_mode)){
         if(!skip_header){
-            if(emit_ext(out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra, el) < 0){ free(extra); return 1; }
+            if(emit_ext(ctx, out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra, el) < 0){ free(extra); return 1; }
             hdr_format = fmt;
             if(write_header(out, stored_path, &st, '5', NULL) < 0){ free(extra); return 1; }
         }
@@ -2697,14 +2786,14 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         if(ctx->strict_ustar && !fmt && strlen(t) > 100){
             builtin_error("%s: link name is too long; not dumped", t); free(t); free(extra); return 1;
         }
-        int rc = emit_ext(out, fmt, named, need_path_ext, t, need_link_ext, &st, numext, extra, el) < 0 ||
+        int rc = emit_ext(ctx, out, fmt, named, need_path_ext, t, need_link_ext, &st, numext, extra, el) < 0 ||
                  (hdr_format = fmt, write_header(out, stored_path, &st, '2', need_link_ext && !fmt ? "" : t) < 0);
         rc |= v7_cut;
         free(t); free(extra);
         return rc;
     }
     if(S_ISFIFO(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)){
-        int bad = emit_ext(out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra, el) < 0;
+        int bad = emit_ext(ctx, out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra, el) < 0;
         free(extra);
         if(bad) return 1;
         hdr_format = fmt;
@@ -2729,7 +2818,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         if(ctx->strict_ustar && !fmt && need_link_ext){
             builtin_error("%s: link name is too long; not dumped", target); free(extra); return 1;
         }
-        int rc = emit_ext(out, fmt, named, need_path_ext, target, need_link_ext, &st, numext, extra, el) < 0 ||
+        int rc = emit_ext(ctx, out, fmt, named, need_path_ext, target, need_link_ext, &st, numext, extra, el) < 0 ||
                  (hdr_format = fmt, write_header(out, stored_path, &st, '1', need_link_ext && !fmt ? "" : target) < 0);
         rc |= v7_cut;
         free(extra);
@@ -2773,7 +2862,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         sst.st_size = (off_t)(mapblocks + data);
         int snumext = pax_numeric_ext(&sst, 1);
         int sneed = !ustar_name_ok(sname);
-        if(failed || write_pax_ext_n(out, sname, sneed, NULL, &sst, snumext, recs, rl) < 0 ||
+        if(failed || write_pax_ext_n(ctx, out, sname, sneed, NULL, &sst, snumext, recs, rl) < 0 ||
            write_header(out, sneed ? pax_fallback_name(sname) : sname, &sst, '0', NULL) < 0) failed = 1;
         if(!failed){
             fwrite(mapbuf, 1, ml, out);
@@ -2785,7 +2874,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         }
         free(mapbuf); free(recs);
     } else {
-        if(emit_ext(out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra, el) < 0 ||
+        if(emit_ext(ctx, out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra, el) < 0 ||
            (hdr_format = fmt, write_header(out, stored_path, &st, '0', NULL) < 0)) failed = 1;
         if(!failed){
             unsigned char buf[4096]; size_t r;
@@ -2854,7 +2943,7 @@ int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp
     if(fmt == BASHOS_PAX_FMT_GNU || fmt == BASHOS_PAX_FMT_OLDGNU){
         int long_name = strlen(named) > (fmt == BASHOS_PAX_FMT_OLDGNU ? 99U : 100U);
         st.st_size = (off_t)len;
-        bad = emit_ext(out, fmt, named, long_name, NULL, 0, &st, numext, NULL, 0) < 0 ||
+        bad = emit_ext(ctx, out, fmt, named, long_name, NULL, 0, &st, numext, NULL, 0) < 0 ||
               (hdr_format = fmt, write_header(out, named, &st, 'D', NULL) < 0) ||
               fwrite(dumpdir, 1, len, out) != len;
         for(size_t i = len; !bad && i % 512; i++) fputc(0, out);
@@ -2863,7 +2952,7 @@ int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp
         int need_path = !ustar_name_ok(arc);
         bad = (ctx->xattrs && pax_xattr_records(path, 0, &recs, &rl, &rcap) < 0) ||
               append_pax_record_n(&recs, &rl, &rcap, "GNU.dumpdir", dumpdir, len) < 0 ||
-              write_pax_ext_n(out, arc, need_path, NULL, &st, numext, recs, rl) < 0 ||
+              write_pax_ext_n(ctx, out, arc, need_path, NULL, &st, numext, recs, rl) < 0 ||
               (hdr_format = fmt, write_header(out, need_path ? pax_fallback_name(arc) : arc, &st, '5', NULL) < 0);
         free(recs);
     }
@@ -3079,7 +3168,7 @@ static int cpio_tar_member(FILE *t, const char *name, struct stat *st, char type
     hdr_uname = owner_name(st->st_uid); hdr_gname = group_name(st->st_gid);
     if(type != '0') st->st_size = 0; else st->st_size = (off_t)size;
     int numext = pax_numeric_ext(st, type == '0');
-    if(emit_ext(t, BASHOS_PAX_FMT_DEFAULT, name, long_name, link, long_link, st, numext, NULL, 0) < 0) return -1;
+    if(emit_ext(NULL, t, BASHOS_PAX_FMT_DEFAULT, name, long_name, link, long_link, st, numext, NULL, 0) < 0) return -1;
     if(write_header(t, long_name ? pax_fallback_name(name) : name, st, type, long_link ? "" : link) < 0) return -1;
     if(type != '0') return 0;
     char buf[8192]; unsigned long long left = size;
@@ -3664,6 +3753,7 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
     else if(!strncmp(kv, "gid:=", 5)) { bad = pax_number(kv + 5, &writer->gid) < 0; writer->override_gid = 1; }
     else if(!strncmp(kv, "uname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->uname, sizeof writer->uname, "%s", kv + 7); writer->set_uname = 1; }
     else if(!strncmp(kv, "gname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->gname, sizeof writer->gname, "%s", kv + 7); writer->set_gname = 1; }
+    else if(!strncmp(kv, "pax-option:=", 12)) return bashos_pax_keywords(writer, kv + 12);
     else if(!strncmp(kv, "owner-map:=", 11)) return bashos_pax_owner_map(writer, kv + 11);
     else if(!strcmp(kv, "numeric-owner")) writer->numeric_owner = 1;
     else if(!strcmp(kv, "write_opt=nodir")) writer->omit_dirs = 1;

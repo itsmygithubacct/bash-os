@@ -740,6 +740,12 @@ int tar_builtin(WORD_LIST *list)
             if (tar_newer_date(&newer, mtime_only ? "--newer-mtime" : "--after-date", value, mtime_only) < 0) { rc = 2; goto done; }
             continue;
         }
+        else if (!end_options && (!strcmp(w, "--pax-option") || !strncmp(w, "--pax-option=", 13))) {
+            if (w[12] == '=') value = w + 13;
+            else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
+            if (bashos_pax_keywords(&writer, value) < 0) { rc = 2; goto done; }
+            continue;
+        }
         else if (!end_options && (!strcmp(w, "--owner-map") || !strncmp(w, "--owner-map=", 12))) {
             if (w[11] == '=') value = w + 12;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
@@ -984,6 +990,10 @@ int tar_builtin(WORD_LIST *list)
     }
     if (read_options.top_level && absolute_names) {
         builtin_error("'--one-top-level' cannot be used with '--absolute-names'"); fputs(TAR_TRY, stderr); rc = 2; goto done;
+    }
+    if (writer.keywords) {
+        if (!tar_format_name) tar_set_format(&writer, "pax");
+        if (!writer.posix) { builtin_error("--pax-option requires POSIX format"); rc = 2; goto done; }
     }
     if (mode == 'c' && writer.xattrs && !writer.posix) {
         builtin_error("--xattrs can be used only on POSIX archives"); fputs(TAR_TRY, stderr); rc = 2; goto done;

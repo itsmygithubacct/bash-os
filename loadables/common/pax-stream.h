@@ -102,6 +102,8 @@ struct bashos_pax_write_context {
     time_t mtime;
     long mtime_nsec;
     /* -o uid:= gid:= uname:= gname:= (tar --owner/--group/--numeric-owner) */
+    struct pax_keyword *keywords;
+    int global_written;
     struct pax_owner_map *owner_map;
     int override_uid, override_gid, set_uname, set_gname, numeric_owner;
     unsigned long uid, gid;
@@ -158,6 +160,7 @@ struct bashos_pax_write_context {
 /* Position OUT (opened r+) at the end-of-archive marker for appending; with
    ctx->update also remember each member's name and time. Returns 0 or -1. */
 int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_context *ctx);
+int bashos_pax_keywords(struct bashos_pax_write_context *, const char *spec);
 int bashos_pax_owner_map(struct bashos_pax_write_context *, const char *path);
 int bashos_pax_set_mtime(struct bashos_pax_write_context *, const char *seconds);
 /* tar --format / pax -x NAME: BASHOS_PAX_FMT_*, or -1 for an unknown name. */
