@@ -140,7 +140,7 @@ bnc_resolve (const char *host, const char *port, int type, int passive,
   if (gai != 0)
     {
       builtin_error ("getaddrinfo %s:%s: %s",
-                     host ? host : "(null)", port, gai_strerror (gai));
+                     host ? host : "(null)", port, gai == EAI_NONAME ? "Name or service not known" : gai_strerror (gai));
       return -1;
     }
   memcpy (out, res->ai_addr, res->ai_addrlen);
@@ -468,12 +468,13 @@ bnc_connect (WORD_LIST *args)
 {
   const char *host = NULL;
   const char *port = NULL;
-  int udp = 0, unix_socket = 0;
+  int udp = 0, unix_socket = 0, verbose = 0;
   int wait_secs = 0;          /* 0 = no TCP timeout; default UDP drain window */
   for (WORD_LIST *p = args; p; p = p->next)
     {
       const char *w = p->word->word;
       if (strcmp (w, "-u") == 0) udp = 1;
+      else if (strcmp (w, "-v") == 0) verbose = 1;
       else if (strcmp (w, "-U") == 0) unix_socket = 1;
       else if (strcmp (w, "-w") == 0)
         { if (!p->next) { builtin_error ("-w needs SECS"); return EX_USAGE; }
@@ -532,6 +533,11 @@ bnc_connect (WORD_LIST *args)
       if (connect (fd, (struct sockaddr *) &ss, sl) < 0)
         { builtin_error ("connect %s:%s: %s", host, port, strerror (errno));
           close (fd); return EXECUTION_FAILURE; }
+      if (verbose) {
+        struct servent *svc = getservbyport (htons (port_number), "tcp");
+        fprintf (stderr, "Connection to %s %s port [tcp/%s] succeeded!\n", host, port,
+                 svc ? svc->s_name : "*");
+      }
       int rc = bnc_tcp_pump (fd, wait_secs);
       close (fd);
       return rc;
@@ -553,12 +559,13 @@ bnc_listen (WORD_LIST *args)
 {
   const char *port = NULL;
   const char *addr = NULL;
-  int udp = 0, unix_socket = 0;
+  int udp = 0, unix_socket = 0, verbose = 0;
   int wait_secs = 0;
   for (WORD_LIST *p = args; p; p = p->next)
     {
       const char *w = p->word->word;
       if (strcmp (w, "-u") == 0) udp = 1;
+      else if (strcmp (w, "-v") == 0) verbose = 1;
       else if (strcmp (w, "-U") == 0) unix_socket = 1;
       else if (strcmp (w, "-s") == 0 || strcmp (w, "-a") == 0)
         { if (!p->next || p->next->word->word[0] == '-')
@@ -627,10 +634,18 @@ bnc_listen (WORD_LIST *args)
       if (listen (fd, 1) < 0)
         { builtin_error ("listen: %s", strerror (errno)); close (fd); return EXECUTION_FAILURE; }
       int cfd;
-      do { cfd = accept4 (fd, NULL, NULL, SOCK_CLOEXEC); }
+      struct sockaddr_storage peer;
+      socklen_t plen = sizeof peer;
+      if (verbose && !unix_socket) fprintf (stderr, "Listening on %s %s\n", addr, port);
+      do { cfd = accept4 (fd, (struct sockaddr *)&peer, &plen, SOCK_CLOEXEC); }
       while (cfd < 0 && errno == EINTR);
       close (fd);                /* listener no longer needed for v1 */
       if (cfd < 0) { builtin_error ("accept: %s", strerror (errno)); return EXECUTION_FAILURE; }
+      if (verbose && !unix_socket) {
+        char h[NI_MAXHOST], service[NI_MAXSERV];
+        if (!getnameinfo ((struct sockaddr *)&peer, plen, h, sizeof h, service, sizeof service, NI_NUMERICSERV))
+          fprintf (stderr, "Connection received on %s %s\n", h, service);
+      }
       int rc = bnc_tcp_pump (cfd, wait_secs);
       close (cfd);
       return rc;
@@ -673,13 +688,14 @@ bnc_probe_port (const char *host, int port, int wait_secs)
   int timeout_ms = (wait_secs > 0 ? wait_secs : 1) * 1000;
   int n = bnc_wait (epfd, ready, 1, timeout_ms);
   close (epfd);
-  if (n <= 0) { close (fd); return 0; }              /* timeout or error */
+  if (n <= 0) { close (fd); if (!n) errno = ETIMEDOUT; return 0; }              /* timeout or error */
 
   int err = 0;
   socklen_t errlen = sizeof err;
   if (getsockopt (fd, SOL_SOCKET, SO_ERROR, &err, &errlen) < 0)
     { close (fd); return -1; }
   close (fd);
+  errno = err;
   return err == 0 ? 1 : 0;
 }
 
@@ -690,13 +706,14 @@ bnc_scan (WORD_LIST *args)
   const char *host = NULL;
   int first = -1, last = -1;
   int wait_secs = 1;
-  int unix_socket = 0;
+  int unix_socket = 0, verbose = 0;
   for (WORD_LIST *p = args; p; p = p->next)
     {
       const char *w = p->word->word;
       if (strcmp (w, "-w") == 0)
         { if (!p->next) { builtin_error ("-w needs SECS"); return EX_USAGE; }
           p = p->next; if (bnc_wait_arg (p->word->word, &wait_secs) < 0) return EX_USAGE; }
+      else if (strcmp (w, "-v") == 0) verbose = 1;
       else if (strcmp (w, "-U") == 0) unix_socket = 1;
       else if (unix_socket && host) { builtin_error ("cannot use port with -U"); return EX_USAGE; }
       else if (!host) host = w;
@@ -731,6 +748,8 @@ bnc_scan (WORD_LIST *args)
       int got = bnc_probe_port (host, p, wait_secs);
       if (got == 1)
         { printf ("%d open\n", p); any_open = 1; }
+      else if (got == 0 && verbose)
+        fprintf (stderr, "nc: connect to %s port %d (tcp) failed: %s\n", host, p, strerror (errno));
     }
   fflush (stdout);
   return any_open ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
