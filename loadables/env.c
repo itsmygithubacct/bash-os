@@ -862,6 +862,18 @@ env_builtin (WORD_LIST *list)
         }
     }
 
+    /* With -i GNU env skips removals because the environment is empty. */
+    for (int j = 0; !clean && j < n_unset; j++) {
+        if (!*unsetv[j] || strchr (unsetv[j], '=')) {
+            char *q = bos_quote (unsetv[j]);
+            fprintf (stderr, "env: cannot unset %s: %s\n",
+                     q ? q : unsetv[j], strerror (EINVAL));
+            free (q);
+            bashenv_free_split (split_argv, split_argc);
+            return BASHENV_USAGE_ERR;
+        }
+    }
+
     /* Sync bash's export table into the C `environ` array before reading it.
        bash keeps exported shell variables in its own internal table and only
        materializes them into `environ` lazily (at execve time, via
