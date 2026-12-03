@@ -310,6 +310,18 @@
       "expected_status": 0,
       "stdout": "overlong imported name refused without changes\n",
       "stderr": "nonempty"
+    },
+    {
+      "id": "mri-directory-listings",
+      "kind": "parity",
+      "purpose": "List the entire archive or selected members, respecting MRI module order, verbose mode and the listing destination.",
+      "requires": [
+        "ar",
+        "cat"
+      ],
+      "script": "printf 'one\\n' > a.o\nprintf 'two\\n' > b.o\nar rc m.a a.o b.o || exit\nprintf '%s\\n' 'directory m.a' 'directory m.a (a.o, b.o, a.o)' 'verbose' 'directory m.a (a.o) listing' 'end' | ar -M || exit\ncat listing\nmkdir sub\nar rcT sub/thin.a a.o b.o || exit\nprintf '%s\\n' 'directory sub/thin.a' 'directory sub/thin.a (sub/../b.o)' 'end' | ar -M",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

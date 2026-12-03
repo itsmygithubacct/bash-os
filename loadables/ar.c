@@ -566,7 +566,12 @@ static long find_member(const struct opts *o, const struct arc *a, const char *w
     return -1;
 }
 
-static void print_verbose_entry(const struct mem *m, const char *shown, int offsets) {
+/* Thin archive listings include the archive's directory on relative names. */
+static const char *member_prefix(const struct arc *a, const struct mem *m) {
+    return a->thin && m->name[0] != '/' ? a->dir : "";
+}
+
+static void print_verbose_entry(FILE *out, const struct mem *m, const char *prefix, int offsets) {
     char perm[10];
     const char *rwx = "rwxrwxrwx";
     for (int i = 0; i < 9; i++) perm[i] = (m->mode & (0400 >> i)) ? rwx[i] : '-';
@@ -578,9 +583,9 @@ static void print_verbose_entry(const struct mem *m, const char *shown, int offs
     char tb[64] = "";
     struct tm *tm = localtime(&t);
     if (tm) strftime(tb, sizeof tb, "%b %e %H:%M %Y", tm);
-    printf("%s %ld/%ld %6ld %s %s", perm, m->uid, m->gid, m->size, tb, shown);
-    if (offsets) printf(" 0x%lx", m->offset);
-    putchar('\n');
+    fprintf(out, "%s %ld/%ld %6ld %s %s%s", perm, m->uid, m->gid, m->size, tb, prefix, m->name);
+    if (offsets) fprintf(out, " 0x%lx", m->offset);
+    fputc('\n', out);
 }
 
 static int extract_to(struct arc *a, struct mem *m, const struct opts *o, const char *name) {
@@ -622,15 +627,10 @@ static int extract_member(struct arc *a, struct mem *m, const struct opts *o) {
 }
 
 static void print_table_entry(const struct arc *a, const struct mem *m, const struct opts *o) {
-    char *shown = NULL;
-    if (a->thin && m->name[0] != '/' && *a->dir) {
-        shown = malloc(strlen(a->dir) + strlen(m->name) + 1);
-        if (shown) { strcpy(shown, a->dir); strcat(shown, m->name); }
-    }
-    if (o->verbose) print_verbose_entry(m, shown ? shown : m->name, o->offsets);
-    else if (o->offsets) printf("%s 0x%lx\n", shown ? shown : m->name, m->offset);
-    else printf("%s\n", shown ? shown : m->name);
-    free(shown);
+    const char *prefix = member_prefix(a, m);
+    if (o->verbose) print_verbose_entry(stdout, m, prefix, o->offsets);
+    else if (o->offsets) printf("%s%s 0x%lx\n", prefix, m->name, m->offset);
+    else printf("%s%s\n", prefix, m->name);
 }
 
 /* t, x and p share selection: every member, or the named ones. */
@@ -820,6 +820,69 @@ static int mri_words(char *s, char **w, int max) {
     return n;
 }
 
+/* DIRECTORY archive [(module, ...)] [output]. Keep the parentheses until
+   the output operand has been separated from the member list. */
+static int mri_directory(char *args, int verbose) {
+    /* Each member needs at least one byte and a separator. */
+    char *members[1 + (strlen(args) + 1) / 2], *operands[3], *output = NULL;
+    int count = 0;
+    char *left = strchr(args, '(');
+    if (left) {
+        *left++ = 0;
+        char *right = strchr(left, ')');
+        if (!right || strchr(left, '(')) return -1;
+        *right++ = 0;
+        if (strpbrk(right, "(),")) return -1;
+        int trailing = mri_words(right, operands, 2);
+        if (trailing > 1) return -1;
+        if (trailing) output = operands[0];
+        for (char *comma = strchr(left, ','); comma; comma = strchr(comma + 1, ',')) {
+            char next = comma[1 + strspn(comma + 1, " \t")];
+            if (!next || next == ',') return -1;
+        }
+        count = mri_words(left, members, sizeof members / sizeof members[0]);
+    }
+    if (strpbrk(args, "(),") != NULL) return -1;
+    int n = mri_words(args, operands, 3);
+    if (n < 1 || n > (left ? 1 : 2)) return -1;
+    if (n == 2) output = operands[1];
+
+    struct arc archive;
+    int missing, rc = 0;
+    if (arc_load(operands[0], &archive, &missing) < 0 || missing) {
+        if (missing) builtin_error("%s: %s", operands[0], strerror(ENOENT));
+        arc_free(&archive);
+        return 9;
+    }
+    FILE *dest = stdout;
+    if (output && !(dest = fopen(output, "w"))) {
+        fprintf(stderr, "Can't open file %s\n", output);
+        dest = stdout;
+    }
+    /* With no filter, use archive order. With filters, GNU MRI visits
+       the requested names last to first and lists every matching entry. */
+    for (int j = count ? count - 1 : 0; j >= 0; j--) {
+        const char *name = count ? members[j] : NULL;
+        int found = 0;
+        for (size_t i = 0; i < archive.n; i++) {
+            const struct mem *m = &archive.v[i];
+            const char *prefix = member_prefix(&archive, m);
+            size_t len = strlen(prefix);
+            if (name && (strncmp(name, prefix, len) || strcmp(name + len, m->name))) continue;
+            found = 1;
+            if (verbose) print_verbose_entry(dest, m, prefix, 0);
+            else fprintf(dest, "%s%s\n", prefix, m->name);
+        }
+        if (name && !found) fprintf(stderr, "No entry %s in archive.\n", name);
+    }
+    if ((dest == stdout ? fflush(dest) : fclose(dest)) != 0) {
+        builtin_error("cannot write listing: %s", strerror(errno));
+        rc = 9;
+    }
+    arc_free(&archive);
+    return rc;
+}
+
 static int run_mri(int deterministic) {
     struct arc cur = {0};
     char *out = NULL;
@@ -833,6 +896,12 @@ static int run_mri(int deterministic) {
         line[strcspn(line, "\r\n")] = 0;
         char *c = line + strspn(line, " \t");
         if (!*c || *c == '*' || *c == ';') continue;
+        if (!strncasecmp(c, "DIRECTORY", 9) && (!c[9] || c[9] == ' ' || c[9] == '\t')) {
+            int result = mri_directory(c + 9, o.verbose);
+            if (result < 0) goto syntax;
+            if (result) { rc = result; goto done; }
+            continue;
+        }
         int n = mri_words(c, w, 256);
         if (!n) continue;
         const char *cmd = w[0];
@@ -908,9 +977,9 @@ static int run_mri(int deterministic) {
                 else extract_member(&cur, &cur.v[k], &o);
             }
         } else if (!strcasecmp(cmd, "LIST") || !strcasecmp(cmd, "VERBOSE")) {
-            if (!strcasecmp(cmd, "VERBOSE")) continue;
+            if (!strcasecmp(cmd, "VERBOSE")) { o.verbose = !o.verbose; continue; }
             if (!open) goto noopen;
-            for (size_t i = 0; i < cur.n; i++) print_verbose_entry(&cur.v[i], cur.v[i].name, 0);
+            for (size_t i = 0; i < cur.n; i++) print_verbose_entry(stdout, &cur.v[i], "", 0);
             fflush(stdout);
         } else if (!strcasecmp(cmd, "SAVE")) {
             if (!open) goto noopen;
