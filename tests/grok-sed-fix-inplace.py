@@ -68,7 +68,7 @@ payload2.write_bytes(b'old\n')
 swapped = sed_i(root2, 's/old/EDIT/', str(payload2.relative_to(root2)), 'swap-entry', parent2)
 check('swap-entry status', swapped.returncode != 0, True)
 check('swap-entry bytes', payload2.read_bytes() if payload2.exists() else None, b'SAFE\n')
-leftover = [p.name for p in parent2.iterdir() if p.name.startswith('.bsed')]
+leftover = [p.name for p in parent2.iterdir() if p.name.startswith('sed')]
 check('swap-entry temp removed', leftover, [])
 if swapped.returncode == 0:
     print('swap-entry unexpectedly succeeded', swapped.stderr[-200:])

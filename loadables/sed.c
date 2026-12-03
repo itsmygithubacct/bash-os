@@ -91,6 +91,7 @@
 #include <sys/types.h>
 #include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/random.h>
 #include <sys/ioctl.h>
 #include <poll.h>
 #include <termios.h>
@@ -3730,14 +3731,25 @@ bs_inplace (bs_cmd *cmds, int n_cmds, const char *path, const char *suffix, int 
 
     int rc = -1, fd = -1;
     FILE *out = NULL;
-    char tmpname[64] = "";
+    char tmpname[] = "sedXXXXXX";
+    uint32_t seed;
+    if (getrandom (&seed, sizeof seed, GRND_NONBLOCK) != sizeof seed)
+        seed = (uint32_t) getpid ();
     for (int n = 0; n < 1000; n++) {
-        snprintf (tmpname, sizeof tmpname, ".bsed%d-%d", (int) getpid (), n);
+        uint32_t value = seed + n;
+        for (size_t i = 3; i < sizeof tmpname - 1; i++) {
+            tmpname[i] = "0123456789abcdefghijklmnopqrstuvwxyz"[value % 36];
+            value /= 36;
+        }
         fd = openat (anc.dirfd, tmpname, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (fd >= 0 || errno != EEXIST) break;
     }
     if (fd < 0) {
-        builtin_error ("%s: %s", display, strerror (errno));
+        int err = errno;
+        const char *slash = strrchr (display, '/');
+        builtin_error ("couldn't open temporary file %.*s%s: %s",
+                       slash ? (int) (slash + 1 - display) : 2,
+                       slash ? display : "./", tmpname, strerror (err));
         bs_io_error = 4; goto done;
     }
     out = fdopen (fd, "w");
