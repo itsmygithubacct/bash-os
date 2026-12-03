@@ -345,6 +345,25 @@
 +            b->flags &= ~BUILTIN_ENABLED;
 +        }
 +    }
+--- builtins/read.def
++++ builtins/read.def
+@@ -308 +308 @@
+-  while ((opt = internal_getopt (list, "Eersa:d:i:n:p:t:u:N:")) != -1)
++  while ((opt = internal_getopt (list, bashos_dash_mode ? "rp:" : "Eersa:d:i:n:p:t:u:N:")) != -1)
+@@ -387,2 +387,11 @@
+-	CASE_HELPOPT;
++	case GETOPT_HELP:
++	  if (bashos_dash_mode)
++	    {
++	      builtin_error (_("Illegal option --"));
++	      return (EX_BADUSAGE);
++	    }
++	  builtin_help ();
++	  return (EX_USAGE);
+-	default:
++	default:
++	  if (bashos_dash_mode)
++	    return (EX_BADUSAGE);
 --- builtins/command.def
 +++ builtins/command.def
 @@ -113,1 +113,3 @@
