@@ -25,6 +25,18 @@
   ],
   "cases": [
     {
+      "id": "full-path-create",
+      "kind": "parity",
+      "purpose": "Compare GNU ar P for a short inline path and two long paths with the same basename, including listing, selection and the inline header bytes.",
+      "requires": [
+        "ar",
+        "mkdir"
+      ],
+      "script": "mkdir short long-directory-left long-directory-right\nprintf s > short/f\nprintf L > long-directory-left/f\nprintf R > long-directory-right/f\nar rcP short.a short/f\nar rcP long.a long-directory-left/f long-directory-right/f\nar tP short.a\nar tP long.a\nar pP long.a long-directory-right/f\nexec 3<short.a\nIFS= read -r -N 8 magic <&3\nIFS= read -r -N 16 header <&3\nprintf '\\n%s\\n' \"$header\"\nexec 3<&-",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "type_builtin",
       "kind": "contract",
       "purpose": "The ar command is registered as a Bash builtin and remains available with the candidate's empty PATH.",
