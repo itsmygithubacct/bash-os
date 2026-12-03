@@ -443,6 +443,7 @@ bm_pager (FILE *f, int rows, int hint)
                 s.line_no = 0;
                 while (s.line_no < skip && bm_read_line (&s, f) >= 0) {}
                 prev_blank = shown = 0; page = rows;
+                fprintf (stderr, "...back %ld page%s\r\n", pages, pages == 1 ? "" : "s");
                 break;
             }
             if (k == 'd' || k == 4) {
@@ -568,8 +569,32 @@ bm_page_input (FILE *f, int rows, int hint)
     return result;
 }
 
+static int more_main (WORD_LIST *list);
+
+/* Options in MORE come first, as if typed before the command line's. */
 int
 more_builtin (WORD_LIST *list)
+{
+    const char *env = getenv ("MORE");
+    if (!env || !*env) return more_main (list);
+    char *copy = strdup (env);
+    if (!copy) return more_main (list);
+    WORD_LIST *head = NULL, **tail = &head;
+    for (char *t = strtok (copy, " \t"); t; t = strtok (NULL, " \t"))
+    {
+        *tail = make_word_list (make_word (t), NULL);
+        tail = &(*tail)->next;
+    }
+    free (copy);
+    *tail = list;
+    int rc = more_main (head);
+    *tail = NULL;
+    dispose_words (head);
+    return rc;
+}
+
+static int
+more_main (WORD_LIST *list)
 {
     int hint = 0;
     int rows = bm_screen_rows ();
