@@ -343,6 +343,13 @@ bsd_route_local (const char *messages_path, const char *syslog_path,
   const char *stream_path = bsd_stream_path (msg, len, syslog_path,
                                             auth_path, kern_path);
 
+  if (bsd_parse_pri (msg, len) >= 0)
+    {
+      const char *body = (const char *) memchr (msg, '>', (size_t) len) + 1;
+      len -= body - msg;
+      msg = body;
+      if (len > 0 && *msg == ' ') { msg++; len--; }
+    }
   int failed = bsd_append_line (messages_path, msg, len) < 0;
   if (stream_path && strcmp (stream_path, messages_path) != 0
       && bsd_append_line (stream_path, msg, len) < 0)
