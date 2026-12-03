@@ -9,7 +9,7 @@
 +   no brace expansion, a bare `local' keeps the outer value, SHLVL is left
 +   alone, and option errors read as dash's.  Bash run as `bash' is
 +   unchanged. */
-+int bashos_sh_mode = 0, bashos_dash_shift;
++int bashos_sh_mode = 0, bashos_dash_mode;
 +extern int xpg_echo, localvar_inherit;
 +
 +static void
@@ -78,7 +78,7 @@
 @@ -1813,3 +1853,5 @@
      act_like_sh++;
 +  /* dash.sh also starts bash with argv[0] set to dash. */
-+  bashos_dash_shift = act_like_sh || STREQ (shell_name, "dash");
++  bashos_dash_mode = act_like_sh || STREQ (shell_name, "dash");
    if (shell_name[0] == 's' && shell_name[1] == 'u' && shell_name[2] == '\0')
      su_shell++;
 --- variables.c
@@ -99,17 +99,15 @@
      old_level = 0;
 --- builtins/shift.def
 +++ builtins/shift.def
-@@ -35,2 +35,5 @@
+@@ -35,2 +35,3 @@
  #include "../shell.h"
  #include "common.h"
 +#include "../execute_cmd.h"
-+
-+extern int bashos_dash_shift;
 @@ -77,4 +80,14 @@
    nargs = number_of_args ();
    if (times > nargs)
      {
-+      if (bashos_dash_shift)
++      if (bashos_dash_mode)
 +        {
 +          builtin_error (_("can't shift that many"));
 +          if (executing_command_builtin == 0)
@@ -120,3 +118,168 @@
 +          return (EX_BADUSAGE);
 +        }
        if (print_shift_error)
+--- shell.h
++++ shell.h
+@@ -116,6 +116,7 @@
+ extern int pretty_print_mode;
+ 
+ extern int posixly_correct;
++extern int bashos_dash_mode;	/* Invoked as either sh or dash. */
+ extern int no_line_editing;
+ 
+ extern char *shell_name;
+--- builtins/echo.def
++++ builtins/echo.def
+@@ -176,7 +176,7 @@
+   while (list)
+     {
+       i = len = 0;
+-      temp = do_v9 ? ansicstr (list->word->word, STRLEN (list->word->word), 1, &i, &len)
++      temp = do_v9 ? ansicstr (list->word->word, STRLEN (list->word->word), bashos_dash_mode ? 9 : 1, &i, &len)
+ 		   : list->word->word;
+       if (temp)
+ 	{
+--- lib/sh/strtrans.c
++++ lib/sh/strtrans.c
+@@ -46,7 +46,7 @@
+    treat a single quote as a character that may be escaped with a backslash.
+    If (FLAGS&2) is non-zero, we're expanding for the parser and want to
+    quote CTLESC and CTLNUL with CTLESC.  If (FLAGS&4) is non-zero, we want
+-   to remove the backslash before any unrecognized escape sequence. */
++   to remove the backslash before any unrecognized escape sequence.  FLAGS&8 selects dash echo escapes. */
+ char *
+ ansicstr (const char *string, size_t len, int flags, int *sawc, size_t *rlen)
+ {
+@@ -97,6 +97,12 @@
+ 	}
+       else
+ 	{
++	  if ((flags & 8) && strchr ("ExuU", *s))
++	    {
++	      *r++ = '\\';
++	      *r++ = *s++;
++	      continue;
++	    }
+ 	  switch (c = *s++)
+ 	    {
+ 	    case 'a': c = '\a'; break;
+@@ -112,7 +118,7 @@
+ 	    case '4': case '5': case '6':
+ 	    case '7':
+ #if 1
+-	      if (flags & 1)
++	      if ((flags & 1) && (flags & 8) == 0)
+ 		{
+ 		  *r++ = '\\';
+ 		  break;
+--- builtins/read.def
++++ builtins/read.def
+@@ -391,6 +391,11 @@
+ 	}
+     }
+   list = loptend;
++  if (bashos_dash_mode && list == 0)
++    {
++      builtin_error (_("arg count"));
++      return (EX_BADUSAGE);
++    }
+ 
+   /* `read -t 0 var' tests whether input is available with select/FIONREAD,
+      and fails if those are unavailable */
+--- test.c
++++ test.c
+@@ -465,6 +465,8 @@
+   char *w;
+ 
+   w = argv[pos + 1];
++  if (bashos_dash_mode && STREQ (w, "=="))
++    test_syntax_error (_("%s: unexpected operator"), argv[pos]);
+   if ((w[0] == '=' && (w[1] == '\0' || (w[1] == '=' && w[2] == '\0'))) || /* =, == */
+       ((w[0] == '>' || w[0] == '<') && w[1] == '\0') ||		/* <, > */
+       (w[0] == '!' && w[1] == '=' && w[2] == '\0'))		/* != */
+--- subst.c
++++ subst.c
+@@ -9893,6 +9893,9 @@
+       local_pflags |= PF_ALLINDS;
+     }
+ 
++  if (bashos_dash_mode && c == ':')
++    goto bad_substitution;
++
+   /* Catch the valid and invalid brace expressions that made it through the
+      tests above. */
+   /* ${#-} is a valid expansion and means to take the length of $-.
+@@ -10282,6 +10285,11 @@
+ #if defined (ARRAY_VARS)
+       flush_eltstate (&es);
+ #endif
++      if (bashos_dash_mode && interactive_shell == 0 && no_longjmp_on_fatal_error == 0)
++	{
++	  set_exit_status (EX_BADUSAGE);
++	  exp_jump_to_top_level (EXITPROG);
++	}
+       if (shell_compatibility_level <= 43)
+ 	return &expand_wdesc_error;
+       else
+--- parse.y
++++ parse.y
+@@ -3752,7 +3752,7 @@
+ 	      return (AND_GREATER);
+ 	    }
+ 	}
+-      else if MBTEST(character == '|' && peek_char == '&')
++      else if MBTEST(character == '|' && peek_char == '&' && bashos_dash_mode == 0)
+ 	return (BAR_AND);
+       else if MBTEST(character == ';' && peek_char == '&')
+ 	{
+--- y.tab.c
++++ y.tab.c
+@@ -6111,7 +6111,7 @@
+ 	      return (AND_GREATER);
+ 	    }
+ 	}
+-      else if MBTEST(character == '|' && peek_char == '&')
++      else if MBTEST(character == '|' && peek_char == '&' && bashos_dash_mode == 0)
+ 	return (BAR_AND);
+       else if MBTEST(character == ';' && peek_char == '&')
+ 	{
+--- builtins/trap.def
++++ builtins/trap.def
+@@ -212,6 +212,11 @@
+ 	{
+ 	  sig = decode_signal (list->word->word, opt);
+ 
++	  if (bashos_dash_mode && sig >= NSIG)
++	    {
++	      builtin_error ("%s: bad trap", list->word->word);
++	      return (EXECUTION_FAILURE);
++	    }
+ 	  if (sig == NO_SIG)
+ 	    {
+ 	      sh_invalidsig (list->word->word);
+--- variables.c
++++ variables.c
+@@ -630,7 +630,8 @@
+   set_shell_var ();
+ 
+   /* Make a variable called BASH_VERSION which contains the version info. */
+-  bind_variable ("BASH_VERSION", shell_version_string (), 0);
++  if (bashos_dash_mode == 0)
++    bind_variable ("BASH_VERSION", shell_version_string (), 0);
+ #if defined (ARRAY_VARS)
+   make_vers_array ();
+ #endif
+--- builtins/printf.def
++++ builtins/printf.def
+@@ -488,6 +488,11 @@
+ 	    }
+ 
+ 	  convch = *fmt;
++	  if (bashos_dash_mode && (convch == 'q' || convch == 'Q'))
++	    {
++	      builtin_error (_("%%%c: invalid directive"), convch);
++	      PRETURN (EX_BADUSAGE);
++	    }
+ 	  thisch = modstart[0];
+ 	  nextch = modstart[1];
+ 	  modstart[0] = convch;
