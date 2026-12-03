@@ -2433,6 +2433,10 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         }
     }
     free(map.v); free(extra);
+    if(ctx->reset_atime){
+        struct timespec times[2] = { stp->st_atim, { .tv_nsec = UTIME_OMIT } };
+        if(futimens(fileno(in), times) < 0){ builtin_error("%s: %s", path, strerror(errno)); failed = 1; }
+    }
     if(ferror(in)) failed = 1;
     if(fclose(in)) failed = 1;
     if(failed || ferror(out)) return 1;
@@ -3273,6 +3277,7 @@ int pax_builtin(WORD_LIST *list){
             case 'r': read_mode=1; break;
             case 'w': write_mode=1; break;
             case 'v': verbose=1; break;
+            case 't': writer.reset_atime=1; break;
             case 'd': writer.no_recurse=1; break;
             case 'a': append=1; break;
             case 'u': writer.update=1; break;
@@ -3296,7 +3301,7 @@ int pax_builtin(WORD_LIST *list){
                     /* ustar and pax: ustar, with pax extended headers only
                        for values ustar cannot hold; gnu, oldgnu and v7 as
                        GNU tar writes them. */
-                    int f = bashos_pax_format(v);
+                    int f = !strcmp(v, "tar") ? BASHOS_PAX_FMT_V7 : bashos_pax_format(v);
                     cpio_fmt = pax_cpio_format(v);
                     if(f < 0 && !cpio_fmt){
                         builtin_error("%s: unsupported archive format (ustar, pax, gnu, oldgnu, v7, cpio, bcpio, sv4cpio or sv4crc)", v);
