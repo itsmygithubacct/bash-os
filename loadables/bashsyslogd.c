@@ -185,11 +185,14 @@ bsd_append_line (const char *log_path, const char *msg, ssize_t len)
   int failed;
   char clean[BSD_RECV_BUFSZ];
 
-  int fd = open (log_path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0640);
+  int flags = O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
+  int fd = open (log_path, flags | O_CREAT | O_EXCL, 0640);
+  int created = fd >= 0;
+  if (!created && errno == EEXIST) fd = open (log_path, flags);
   struct stat st;
   if (fd < 0) { builtin_error ("open %s: %s", log_path, strerror (errno)); return -1; }
   if (fstat (fd, &st) < 0 || !S_ISREG (st.st_mode) ||
-      ((st.st_mode & 0137) && fchmod (fd, st.st_mode & 0640) < 0))
+      ((created || (st.st_mode & 0137)) && fchmod (fd, created ? 0640 : st.st_mode & 0640) < 0))
     { builtin_error ("cannot secure log %s", log_path); close (fd); return -1; }
   if (geteuid () == 0)
     {
