@@ -2821,7 +2821,13 @@ static int cpio_to_tar(FILE *in, const unsigned char *magic, FILE *t, int *fmt_o
 }
 
 /* A stream that first returns bytes already read, then the rest of F. */
-struct pax_pushback { const unsigned char *b; size_t n, at; FILE *f; off64_t total; };
+/* glibc's cookie seek takes off64_t *, musl's takes off_t * (always 64-bit there). */
+#ifdef __GLIBC__
+typedef off64_t pax_cookie_off;
+#else
+typedef off_t pax_cookie_off;
+#endif
+struct pax_pushback { const unsigned char *b; size_t n, at; FILE *f; pax_cookie_off total; };
 static ssize_t pax_pushback_read(void *c, char *buf, size_t size){
     struct pax_pushback *p = c;
     ssize_t k;
@@ -2833,7 +2839,7 @@ static ssize_t pax_pushback_read(void *c, char *buf, size_t size){
     return k;
 }
 /* Only ftello: the position is what has been read. */
-static int pax_pushback_seek(void *c, off64_t *off, int whence){
+static int pax_pushback_seek(void *c, pax_cookie_off *off, int whence){
     struct pax_pushback *p = c;
     if(whence != SEEK_CUR || *off){ errno = ESPIPE; return -1; }
     *off = p->total;
