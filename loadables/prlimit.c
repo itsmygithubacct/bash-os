@@ -166,32 +166,27 @@ bpl_find_short_alias (char opt)
 
 #define BPL_MAX_SELECTED 64
 
+typedef struct {
+  const bpl_res *res;
+  const char *spec;
+} bpl_request;
+
 static int
-bpl_select_resource (const char **res_name, const char **set_spec,
-                     unsigned char *selected, int *nselected,
-                     const char *new_res, const char *new_spec)
+bpl_select_resource (bpl_request *selected, int *nselected,
+                     const char *name, const char *spec)
 {
-  const bpl_res *res = bpl_find_res (new_res);
-  size_t index;
+  const bpl_res *res = bpl_find_res (name);
   if (!res)
     {
-      builtin_error ("unknown resource: %s", new_res);
+      builtin_error ("unknown resource: %s", name);
       return EX_USAGE;
     }
-  index = (size_t) (res - bpl_resources);
-  /* Rows print in command-line order, repeats included, as util-linux does. */
-  if (*nselected < BPL_MAX_SELECTED)
-    selected[(*nselected)++] = (unsigned char) index;
-  *res_name = res->name;
-  if (new_spec)
+  if (*nselected == BPL_MAX_SELECTED)
     {
-      if (*set_spec)
-        {
-          builtin_error ("only one limit value may be specified");
-          return EX_USAGE;
-        }
-      *set_spec = new_spec;
+      builtin_error ("too many resource options");
+      return EX_USAGE;
     }
+  selected[(*nselected)++] = (bpl_request){ res, spec };
   return EXECUTION_SUCCESS;
 }
 
@@ -486,7 +481,7 @@ bpl_show_one (pid_t pid, const bpl_res *res, int json, int raw, int noheadings, 
 
 static int
 bpl_show_all (pid_t pid, int json, int raw, int noheadings, const struct bos_columns *cols,
-              const unsigned char *selected, int nselected)
+              const bpl_request *selected, int nselected)
 {
   int rc = EXECUTION_SUCCESS;
   int first = 1;
@@ -501,7 +496,7 @@ bpl_show_all (pid_t pid, int json, int raw, int noheadings, const struct bos_col
       ;
   for (int k = 0; k < total; k++)
     {
-      const bpl_res *r = &bpl_resources[selected ? selected[k] : k];
+      const bpl_res *r = selected ? selected[k].res : &bpl_resources[k];
       struct rlimit oldlim;
       if (bpl_prlimit (pid, r->resource, NULL, &oldlim) < 0)
         {
@@ -549,7 +544,7 @@ bpl_set_one (pid_t pid, const bpl_res *res, const char *spec)
     {
       builtin_error ("set pid %ld %s: %s", (long) pid, res->name,
                      strerror (errno));
-      return EXECUTION_FAILURE;
+      return 126;
     }
   return EXECUTION_SUCCESS;
 }
@@ -576,25 +571,12 @@ bpl_words_to_argv (WORD_LIST *cmd)
 }
 
 static int
-bpl_spawn (const bpl_res *res, const char *spec, WORD_LIST *cmd)
+bpl_spawn (const bpl_request *selected, int nselected, WORD_LIST *cmd)
 {
-  struct rlimit newlim;
   char **argv;
   pid_t child;
   int status;
-  int found;
 
-  if (bpl_parse_limit_pair (spec, &newlim, &found) < 0)
-    {
-      builtin_error ("failed to parse %s limit", res->name);
-      return EXECUTION_FAILURE;
-    }
-  /* An omitted side is taken from the calling process's current limit,
-   * which the child inherits — matching prlimit(1) COMMAND mode. */
-  if (bpl_fill_unspecified (0, res, &newlim, found) < 0)
-    return EXECUTION_FAILURE;
-  if (bpl_check_soft_le_hard (res, &newlim) < 0)
-    return EXECUTION_FAILURE;
   argv = bpl_words_to_argv (cmd);
   if (argv == NULL)
     {
@@ -623,11 +605,12 @@ bpl_spawn (const bpl_res *res, const char *spec, WORD_LIST *cmd)
   if (child == 0)
     {
       bos_child_wait_child (&child_wait);
-      if (bpl_prlimit (0, res->resource, &newlim, NULL) < 0)
-        {
-          builtin_error ("set %s: %s", res->name, strerror (errno));
-          _exit (126);
-        }
+      for (int i = 0; i < nselected; i++)
+        if (selected[i].spec)
+          {
+            int rc = bpl_set_one (0, selected[i].res, selected[i].spec);
+            if (rc != EXECUTION_SUCCESS) _exit (rc);
+          }
       execvp (argv[0], argv);
       int saved = errno;
       builtin_error ("%s: %s", argv[0], strerror (saved));
@@ -678,16 +661,14 @@ int
 prlimit_builtin (WORD_LIST *list)
 {
   pid_t pid = -1;
-  const char *res_name = NULL;
-  const char *set_spec = NULL;
+  int has_spec = 0;
   WORD_LIST *command = NULL;
   int json = 0;
   int raw = 0;
   int noheadings = 0;
   struct bos_columns cols = { 5, { 0, 1, 2, 3, 4 } };
-  unsigned char selected[BPL_MAX_SELECTED] = { 0 };
+  bpl_request selected[BPL_MAX_SELECTED];
   int nselected = 0;
-  const bpl_res *res;
 
   /* No args is not an error: prlimit(1) prints every limit of the
    * calling process. The pid<0 default below routes there. */
@@ -747,7 +728,7 @@ prlimit_builtin (WORD_LIST *list)
       else if (strcmp (w, "--resource") == 0 && p->next)
         {
           p = p->next;
-          if (bpl_select_resource (&res_name, &set_spec, selected, &nselected,
+          if (bpl_select_resource (selected, &nselected,
                                    p->word->word, NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
         }
@@ -755,7 +736,7 @@ prlimit_builtin (WORD_LIST *list)
         { bos_shim_missing_arg (w, 'r', "prlimit"); return EXECUTION_FAILURE; }
       else if (strncmp (w, "--resource=", 11) == 0)
         {
-          if (bpl_select_resource (&res_name, &set_spec, selected, &nselected,
+          if (bpl_select_resource (selected, &nselected,
                                    w + 11, NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
         }
@@ -766,7 +747,7 @@ prlimit_builtin (WORD_LIST *list)
           const bpl_alias *a = bpl_find_long_alias (name, eq ? (size_t)(eq - name) : strlen (name));
           if (!a)
             { bos_shim_bad_option (w, 0, "prlimit"); return EXECUTION_FAILURE; }
-          if (bpl_select_resource (&res_name, &set_spec, selected, &nselected,
+          if (bpl_select_resource (selected, &nselected,
                                    a->resource_name,
                                    eq ? eq + 1 : NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
@@ -778,21 +759,21 @@ prlimit_builtin (WORD_LIST *list)
           const bpl_alias *a = bpl_find_short_alias (w[1]);
           if (!a)
             { bos_shim_bad_option (w, (unsigned char) w[1], "prlimit"); return EXECUTION_FAILURE; }
-          if (bpl_select_resource (&res_name, &set_spec, selected, &nselected,
+          if (bpl_select_resource (selected, &nselected,
                                    a->resource_name,
                                    /* -n=SOFT:HARD as util-linux takes it */
                                    w[2] ? w + 2 + (w[2] == '=') : NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
         }
-      else if (!set_spec)
-        set_spec = w;
-      else if (!command)
+      else if (nselected && !has_spec)
+        selected[nselected - 1].spec = w;  /* --resource RES SOFT[:HARD] */
+      else
         {
           command = p;
           break;
         }
-      else
-        { builtin_error ("unexpected argument: %s", w); return EX_USAGE; }
+      if (nselected && selected[nselected - 1].spec)
+        has_spec = 1;
     }
 
   if (command && pid > 0)
@@ -806,33 +787,24 @@ prlimit_builtin (WORD_LIST *list)
    * --json's pid field meaningful; prlimit(2) treats them alike. */
   if (!command && pid < 0)
     pid = getpid ();
-  if (!res_name)
-    {
-      if (set_spec)
-        { builtin_error ("limit value requires --resource RES"); return EX_USAGE; }
-      return bpl_show_all (pid, json, raw, noheadings, &cols, NULL, 0);
-    }
-  if (nselected > 1)
-    {
-      if (set_spec || command)
-        {
-          builtin_error ("only one resource may be set");
-          return EX_USAGE;
-        }
-      return bpl_show_all (pid, json, raw, noheadings, &cols, selected, nselected);
-    }
-  res = bpl_find_res (res_name);
-  if (!res)
-    { builtin_error ("unknown resource: %s", res_name); return EX_USAGE; }
   if (command)
     {
-      if (!set_spec)
-        { builtin_error ("command mode requires a limit value"); return EX_USAGE; }
-      return bpl_spawn (res, set_spec, command);
+      if (!nselected)
+        { builtin_error ("command mode requires a resource"); return EX_USAGE; }
+      return bpl_spawn (selected, nselected, command);
     }
-  if (set_spec)
-    return bpl_set_one (pid, res, set_spec);
-  return bpl_show_one (pid, res, json, raw, noheadings, &cols);
+  if (!nselected)
+    return bpl_show_all (pid, json, raw, noheadings, &cols, NULL, 0);
+  if (nselected > 1)
+    {
+      if (has_spec)
+        { builtin_error ("only one resource may be set on a target pid"); return EX_USAGE; }
+      return bpl_show_all (pid, json, raw, noheadings, &cols, selected, nselected);
+    }
+  if (has_spec)
+    return bpl_set_one (pid, selected[0].res, selected[0].spec) == 0
+           ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  return bpl_show_one (pid, selected[0].res, json, raw, noheadings, &cols);
 }
 
 char *prlimit_doc[] = {

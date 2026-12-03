@@ -89,6 +89,17 @@
       "script": "prlimit -r",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "child-multiple-limits",
+      "kind": "parity",
+      "purpose": "Set two limits on the launched shell and propagate its exit status.",
+      "requires": [
+        "prlimit"
+      ],
+      "script": "prlimit --nofile=128:128 --core=0:0 /bin/sh -c 'ulimit -n; ulimit -c; exit 7'",
+      "expected_status": 7,
+      "stderr": "exact"
     }
   ]
 }
