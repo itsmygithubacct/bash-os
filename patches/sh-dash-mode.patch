@@ -283,3 +283,45 @@
  	  thisch = modstart[0];
  	  nextch = modstart[1];
  	  modstart[0] = convch;
+--- variables.c
++++ variables.c
+@@ -510,1 +510,1 @@
+-	  ro = STREQ (name, "SHELLOPTS") || STREQ (name, "BASHOPTS");
++	  ro = bashos_dash_mode == 0 && (STREQ (name, "SHELLOPTS") || STREQ (name, "BASHOPTS"));
+--- builtins/set.def
++++ builtins/set.def
+@@ -539,2 +539,5 @@
++  if (bashos_dash_mode)
++    return;
++
+   for (vsize = i = 0; o_options[i].name; i++)
+     {
+@@ -613,3 +616,3 @@
+-  if (no_shellopts == 0)
++  if (no_shellopts == 0 && bashos_dash_mode == 0)
+     {
+       var = find_variable ("SHELLOPTS");
+--- builtins/shopt.def
++++ builtins/shopt.def
+@@ -830,2 +830,5 @@
++  if (bashos_dash_mode)
++    return;
++
+   for (vsize = i = 0; shopt_vars[i].name; i++)
+     {
+@@ -901,3 +904,3 @@
+-  if (no_bashopts == 0)
++  if (no_bashopts == 0 && bashos_dash_mode == 0)
+     {
+       var = find_variable ("BASHOPTS");
+--- subst.c
++++ subst.c
+@@ -12453,2 +12453,8 @@ exp_jump_to_top_level (int v)
+ {
++  /* dash reports a fatal noninteractive expansion error as status 2. */
++  if (bashos_dash_mode && interactive_shell == 0 && v == FORCE_EOF)
++    {
++      last_command_exit_value = EX_BADUSAGE;
++      v = EXITPROG;
++    }
+   set_pipestatus_from_exit (last_command_exit_value);
