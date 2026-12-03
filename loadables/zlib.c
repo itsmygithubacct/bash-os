@@ -281,7 +281,7 @@ static const char *bz_xz_filters = NULL;       /* -F CHAIN: xz --filters */
 static uint64_t bz_xz_blist[BZ_XZ_BLIST_MAX];
 static int bz_xz_nblist = 0;
 static lzma_action bz_xz_flush_action = LZMA_FULL_BARRIER;
-static uint64_t bz_xz_memlimit = UINT64_MAX;  /* -m BYTES: xz decoder limit */        /* -r: raw LZMA2, no container (xz --format=raw) */
+static uint64_t bz_xz_memlimit = UINT64_MAX;  /* -m BYTES: memory limit for this operation */
 
 static int
 bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
@@ -304,7 +304,9 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
               builtin_error ("lzma preset: %d", level);
               return 1;
             }
-          ret = lzma_alone_encoder (&s, &opt_lzma);
+          lzma_filter chain[] = { { LZMA_FILTER_LZMA1, &opt_lzma }, { LZMA_VLI_UNKNOWN, NULL } };
+          ret = lzma_raw_encoder_memusage (chain) > bz_xz_memlimit ? LZMA_MEMLIMIT_ERROR
+                : lzma_alone_encoder (&s, &opt_lzma);
         }
       else
         ret = lzma_alone_decoder (&s, bz_xz_memlimit);
@@ -339,7 +341,9 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
           chain[0] = (lzma_filter) { .id = LZMA_FILTER_LZMA2, .options = &opt_preset };
           chain[1] = (lzma_filter) { .id = LZMA_VLI_UNKNOWN, .options = NULL };
         }
-      if (bz_xz_raw)
+      if (encode && lzma_raw_encoder_memusage (chain) > bz_xz_memlimit)
+        ret = LZMA_MEMLIMIT_ERROR;
+      else if (bz_xz_raw)
         ret = encode ? lzma_raw_encoder (&s, chain) : lzma_raw_decoder (&s, chain);
       else
         {
@@ -385,7 +389,8 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
           mt.block_size = bsz;
           mt.filters = chain;
           mt.check = bz_xz_check;
-          ret = lzma_stream_encoder_mt (&s, &mt);
+          ret = lzma_stream_encoder_mt_memusage (&mt) > bz_xz_memlimit ? LZMA_MEMLIMIT_ERROR
+                : lzma_stream_encoder_mt (&s, &mt);
         }
     xz_init_done:
       if (have_chain)
@@ -403,15 +408,20 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
         { .id = LZMA_FILTER_LZMA2, .options = &opt_raw },
         { .id = LZMA_VLI_UNKNOWN, .options = NULL },
       };
-      ret = encode ? lzma_raw_encoder (&s, filters) : lzma_raw_decoder (&s, filters);
+      if (encode && lzma_raw_encoder_memusage (filters) > bz_xz_memlimit)
+        ret = LZMA_MEMLIMIT_ERROR;
+      else ret = encode ? lzma_raw_encoder (&s, filters) : lzma_raw_decoder (&s, filters);
     }
+  else if (encode && lzma_easy_encoder_memusage ((uint32_t) level) > bz_xz_memlimit)
+    ret = LZMA_MEMLIMIT_ERROR;
   else
     ret = encode
           ? lzma_easy_encoder (&s, (uint32_t) level, bz_xz_check)
           : lzma_auto_decoder (&s, bz_xz_memlimit, bz_xz_single ? 0 : LZMA_CONCATENATED);
   if (ret != LZMA_OK)
     {
-      builtin_error ("lzma init: code=%d", (int) ret);
+      if (ret == LZMA_MEMLIMIT_ERROR && encode) builtin_error ("Memory usage limit reached");
+      else builtin_error ("lzma init: code=%d", (int) ret);
       return 1;
     }
 
@@ -480,7 +490,24 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
           else bl_end += bz_xz_blist[bl_i];
           continue;
         }
-      if (ret == LZMA_STREAM_END) break;
+      if (ret == LZMA_STREAM_END)
+        {
+          if (!encode && fmt == BZ_LZMA && !bz_xz_single)
+            {
+              if (!s.avail_in && action != LZMA_FINISH)
+                {
+                  do n = read (in_fd, inbuf, 1); while (n < 0 && errno == EINTR);
+                }
+              else n = s.avail_in;
+              if (n != 0)
+                {
+                  builtin_error ("lzma: %s", n < 0 ? strerror (errno) : "trailing data");
+                  lzma_end (&s);
+                  return 1;
+                }
+            }
+          break;
+        }
       if (ret != LZMA_OK)
         {
           builtin_error ("lzma: code=%d", (int) ret);
