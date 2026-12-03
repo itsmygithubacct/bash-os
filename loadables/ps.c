@@ -1688,7 +1688,13 @@ ps_builtin (WORD_LIST *list)
                 case 'j':           jobs = 1; break;
                 case 'y':           yflag = 1; break;
                 case 'w':           break;
-                case 'L':           threads = 1; break;
+                case 'L': case 'T':
+                    if (threads && threads != *c) {
+                        bps_usage_error ("thread flags conflict; can't use both -L and -T");
+                        return EXECUTION_FAILURE;
+                    }
+                    threads = *c;
+                    break;
                 case 'o': case 'p': case 'u': case 'U': case 'C':
                 case 'q': case 's': case 'g': case 't': case 'O': case 'G': {
                     /* Argument-taking options inside a combined token, e.g.
@@ -1808,22 +1814,24 @@ ps_builtin (WORD_LIST *list)
         else if (longf)
             snprintf (fmt, sizeof fmt, "%s state %s pid ppid%s c%s _opri ni %s wchan%s%s tname time %s",
                       yflag ? "" : "f", sysv_full ? "_uidname" : "uid",
-                      threads ? " lwp" : "", threads && sysv_full ? " nlwp" : "",
+                      threads == 'L' ? " lwp" : "", threads == 'L' && sysv_full ? " nlwp" : "",
                       yflag ? "rss sz" : "_addrl _szl",
                       Full ? " rss psr" : "", sysv_full ? " stime" : "",
                       sysv_full ? "cmd" : "ucmd");
         else if (Full)
             snprintf (fmt, sizeof fmt, "_uidname pid ppid%s c%s sz rss psr stime tname time cmd",
-                      threads ? " lwp" : "", threads ? " nlwp" : "");
+                      threads == 'L' ? " lwp" : "", threads == 'L' ? " nlwp" : "");
         else if (full)
             snprintf (fmt, sizeof fmt, "_uidname pid ppid%s%s c%s stime tname time cmd",
-                      jobs ? " pgid sid" : "", threads ? " lwp" : "", threads ? " nlwp" : "");
+                      jobs ? " pgid sid" : "", threads == 'L' ? " lwp" : "", threads == 'L' ? " nlwp" : "");
         else if (jobs)
-            snprintf (fmt, sizeof fmt, "pid%s pgid sid tname time ucmd", threads ? " lwp" : "");
+            snprintf (fmt, sizeof fmt, "pid%s pgid sid tname time ucmd", threads == 'L' ? " lwp" : "");
         else if (bsd || bsd_operand)
-            snprintf (fmt, sizeof fmt, "pid%s tname stat bsdtime args", threads ? " lwp" : "");
+            snprintf (fmt, sizeof fmt, "pid%s tname stat bsdtime args", threads == 'L' ? " lwp" : "");
         else
-            snprintf (fmt, sizeof fmt, "pid%s tname time ucmd", threads ? " lwp" : "");
+            snprintf (fmt, sizeof fmt, "pid%s tname time ucmd", threads == 'L' ? " lwp" : "");
+        if (threads == 'T' && !(bsd_v || bsd_s || bsd_u || bsd_j || bsd_l))
+            bps_format_replace (fmt, sizeof fmt, "pid", "pid spid");
         /* procps switches a SysV format to BSD times and the full command
            for bare PID operands; formats other than -l also show STAT. */
         if (bsd_operand && !bsd && (sysv_full || longf || jobs)) {
@@ -1951,7 +1959,7 @@ char *ps_doc[] = {
     "    -O LIST   like -o pid,LIST,state,tname,time,args",
     "    --forest  show the process tree (BSD f); BSD v and s: memory and signal formats",
     "    KEY:WIDTH in a format list sets that column's width",
-    "    -L        one line per thread (adds the LWP column)",
+    "    -L / -T   one line per thread (LWP / SPID in the default format)",
     "    --sort=[+|-]KEY,...  order by -o key names (- descending)",
     "    --no-headers  omit the header row (also --no-heading)",
     "    -o LIST   custom columns (also --format=LIST); procps keys:",

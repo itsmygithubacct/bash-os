@@ -318,6 +318,17 @@
       "requires": [
         "ps"
       ]
+    },
+    {
+      "id": "sysv-threads",
+      "kind": "parity",
+      "purpose": "Compare the SPID heading and list the selected main thread by its thread ID.",
+      "requires": [
+        "ps"
+      ],
+      "script": "ps -Tp $$ | head -1\nps -T --pid $$ --no-headers --format tid | awk -v pid=$$ '$1 == pid { print \"main thread\" }'\nps -LT -p $$ >/dev/null",
+      "expected_status": 1,
+      "stderr": "exact"
     }
   ]
 }
