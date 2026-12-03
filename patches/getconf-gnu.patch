@@ -8,11 +8,15 @@
  #include <errno.h>
  #include <error.h>
  #include <string.h>
-@@ -52,3 +53,3 @@
+@@ -50,7 +51,7 @@
+   {
+     const char *name;
      const long call_name;	/* or value for CONSTANT */
 -    const enum { SYSCONF, CONFSTR, PATHCONF, CONSTANT, UNDEFINED } call;
-+    const enum { SYSCONF, CONFSTR, PATHCONF, CONSTANT, UNDEFINED, LFS_FLAGS } call;
++    const enum { SYSCONF, CONFSTR, PATHCONF, CONSTANT, UNDEFINED, LFS_FLAGS, CACHE_INFO } call;
    };
+ 
+ static const struct conf vars[] =
 @@ -251,11 +252,7 @@
  #ifdef _SC_UIO_MAXIOV
      { "UIO_MAXIOV", _SC_UIO_MAXIOV, SYSCONF },
@@ -37,47 +41,93 @@
  #endif
  #ifdef _SC_PHYS_PAGES
      { "_PHYS_PAGES", _SC_PHYS_PAGES, SYSCONF },
-@@ -510,2 +509,4 @@
+@@ -508,28 +507,44 @@
+     /* LFS */
+ #ifdef _CS_LFS_CFLAGS
      { "LFS_CFLAGS", _CS_LFS_CFLAGS, CONFSTR },
 +#else
 +    { "LFS_CFLAGS", 0, LFS_FLAGS },
  #endif
-@@ -513,2 +514,4 @@
+ #ifdef _CS_LFS_LDFLAGS
      { "LFS_LDFLAGS", _CS_LFS_LDFLAGS, CONFSTR },
 +#else
 +    { "LFS_LDFLAGS", 0, LFS_FLAGS },
  #endif
-@@ -516,2 +519,4 @@
+ #ifdef _CS_LFS_LIBS
      { "LFS_LIBS", _CS_LFS_LIBS, CONFSTR },
 +#else
 +    { "LFS_LIBS", 0, LFS_FLAGS },
  #endif
-@@ -519,2 +524,4 @@
+ #ifdef _CS_LFS_LINTFLAGS
      { "LFS_LINTFLAGS", _CS_LFS_LINTFLAGS, CONFSTR },
 +#else
 +    { "LFS_LINTFLAGS", 0, LFS_FLAGS },
  #endif
-@@ -522,2 +529,4 @@
+ #ifdef _CS_LFS64_CFLAGS
      { "LFS64_CFLAGS", _CS_LFS64_CFLAGS, CONFSTR },
 +#else
 +    { "LFS64_CFLAGS", 1, LFS_FLAGS },
  #endif
-@@ -525,2 +534,4 @@
+ #ifdef _CS_LFS64_LDFLAGS
      { "LFS64_LDFLAGS", _CS_LFS64_LDFLAGS, CONFSTR },
 +#else
 +    { "LFS64_LDFLAGS", 0, LFS_FLAGS },
  #endif
-@@ -528,2 +539,4 @@
+ #ifdef _CS_LFS64_LIBS
      { "LFS64_LIBS", _CS_LFS64_LIBS, CONFSTR },
 +#else
 +    { "LFS64_LIBS", 0, LFS_FLAGS },
  #endif
-@@ -532,2 +545,4 @@
+ 
+ #ifdef _CS_LFS64_LINTFLAGS
      { "LFS64_LINTFLAGS", _CS_LFS64_LINTFLAGS, CONFSTR },
 +#else
 +    { "LFS64_LINTFLAGS", 1, LFS_FLAGS },
  #endif
-@@ -935,6 +950,12 @@
+ 
+     /* Programming environments.  */
+@@ -909,21 +924,40 @@
+     { "LEVEL1_DCACHE_SIZE", _SC_LEVEL1_DCACHE_SIZE, SYSCONF },
+     { "LEVEL1_DCACHE_ASSOC", _SC_LEVEL1_DCACHE_ASSOC, SYSCONF },
+     { "LEVEL1_DCACHE_LINESIZE", _SC_LEVEL1_DCACHE_LINESIZE, SYSCONF },
++#else
++    { "LEVEL1_ICACHE_SIZE", 1, CACHE_INFO },
++    { "LEVEL1_ICACHE_ASSOC", 1, CACHE_INFO },
++    { "LEVEL1_ICACHE_LINESIZE", 1, CACHE_INFO },
++    { "LEVEL1_DCACHE_SIZE", 1, CACHE_INFO },
++    { "LEVEL1_DCACHE_ASSOC", 1, CACHE_INFO },
++    { "LEVEL1_DCACHE_LINESIZE", 1, CACHE_INFO },
+ #endif
+ #ifdef _SC_LEVEL2_CACHE_SIZE
+     { "LEVEL2_CACHE_SIZE", _SC_LEVEL2_CACHE_SIZE, SYSCONF },
+     { "LEVEL2_CACHE_ASSOC", _SC_LEVEL2_CACHE_ASSOC, SYSCONF },
+     { "LEVEL2_CACHE_LINESIZE", _SC_LEVEL2_CACHE_LINESIZE, SYSCONF },
++#else
++    { "LEVEL2_CACHE_SIZE", 2, CACHE_INFO },
++    { "LEVEL2_CACHE_ASSOC", 2, CACHE_INFO },
++    { "LEVEL2_CACHE_LINESIZE", 2, CACHE_INFO },
+ #endif
+ #ifdef _SC_LEVEL3_CACHE_SIZE
+     { "LEVEL3_CACHE_SIZE", _SC_LEVEL3_CACHE_SIZE, SYSCONF },
+     { "LEVEL3_CACHE_ASSOC", _SC_LEVEL3_CACHE_ASSOC, SYSCONF },
+     { "LEVEL3_CACHE_LINESIZE", _SC_LEVEL3_CACHE_LINESIZE, SYSCONF },
++#else
++    { "LEVEL3_CACHE_SIZE", 3, CACHE_INFO },
++    { "LEVEL3_CACHE_ASSOC", 3, CACHE_INFO },
++    { "LEVEL3_CACHE_LINESIZE", 3, CACHE_INFO },
+ #endif
+ #ifdef _SC_LEVEL4_CACHE_SIZE
+     { "LEVEL4_CACHE_SIZE", _SC_LEVEL4_CACHE_SIZE, SYSCONF },
+     { "LEVEL4_CACHE_ASSOC", _SC_LEVEL4_CACHE_ASSOC, SYSCONF },
+     { "LEVEL4_CACHE_LINESIZE", _SC_LEVEL4_CACHE_LINESIZE, SYSCONF },
++#else
++    { "LEVEL4_CACHE_SIZE", 4, CACHE_INFO },
++    { "LEVEL4_CACHE_ASSOC", 4, CACHE_INFO },
++    { "LEVEL4_CACHE_LINESIZE", 4, CACHE_INFO },
+ #endif
+ 
+ #ifdef _SC_IPV6
+@@ -935,6 +969,12 @@
      { "_POSIX_RAW_SOCKETS", _SC_RAW_SOCKETS, SYSCONF },
  #endif
  
@@ -90,7 +140,7 @@
      { NULL, 0, SYSCONF }
    };
  
-@@ -1032,26 +1053,363 @@
+@@ -1032,26 +1072,363 @@
    return (r);
  }
      
@@ -464,7 +514,52 @@
          r = EXECUTION_FAILURE;
      }
    return (r);
-@@ -1104,53 +1462,88 @@
+@@ -1092,6 +1469,44 @@
+   return (getconf_print (c, vpath, 0));
+ }
+ 
++/* Linux exposes cache geometry in sysfs even on libcs without the
++   corresponding sysconf selectors. Index numbers are CPU-specific. */
++static long
++getconf_cache (const struct conf *c)
++{
++  char path[128], type[32];
++  const char *attr = strstr (c->name, "_LINESIZE") ? "coherency_line_size"
++                   : strstr (c->name, "_ASSOC") ? "ways_of_associativity" : "size";
++  for (int index = 0; ; index++)
++    {
++      char base[96], unit = 0;
++      long level, value;
++      snprintf (base, sizeof base, "/sys/devices/system/cpu/cpu0/cache/index%d", index);
++      snprintf (path, sizeof path, "%s/level", base);
++      FILE *fp = fopen (path, "r");
++      if (!fp) break;
++      int ok = fscanf (fp, "%ld", &level);
++      fclose (fp);
++      if (ok != 1 || level != c->call_name) continue;
++      snprintf (path, sizeof path, "%s/type", base);
++      fp = fopen (path, "r");
++      if (!fp) continue;
++      ok = fscanf (fp, "%31s", type);
++      fclose (fp);
++      if (ok != 1 || (strcmp (type, "Unified") &&
++          strcmp (type, strstr (c->name, "_ICACHE") ? "Instruction" : "Data"))) continue;
++      snprintf (path, sizeof path, "%s/%s", base, attr);
++      fp = fopen (path, "r");
++      if (!fp) continue;
++      ok = fscanf (fp, "%ld%c", &value, &unit);
++      fclose (fp);
++      if (ok < 1 || value < 0) continue;
++      long scale = unit == 'K' ? 1024 : unit == 'M' ? 1024 * 1024 : 1;
++      return value <= LONG_MAX / scale ? value * scale : -1;
++    }
++  return -1;
++}
++
+ static int
+ getconf_print (const struct conf *c, const char *vpath, int all)
+ {
+@@ -1104,53 +1519,94 @@
    switch (c->call)
      {
      case PATHCONF:
@@ -542,6 +637,12 @@
 +          printf (all ? "\n" : "undefined\n");
 +        }
 +      else printf ("%ld\n", value);
++      return EXECUTION_SUCCESS;
++
++    case CACHE_INFO:
++      value = getconf_cache (c);
++      if (value >= 0) printf ("%ld\n", value);
++      else puts (all ? "" : "undefined");
 +      return EXECUTION_SUCCESS;
 +
 +    case LFS_FLAGS:
