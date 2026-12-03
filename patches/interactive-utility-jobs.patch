@@ -1,0 +1,30 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -4915,6 +4915,27 @@
+ 	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
+ 	    }
+         }
++#if defined (JOB_CONTROL)
++      /* Let a terminal stop the blocking utilities independently of its
++         interactive shell. Resolve functions and expand arguments first. */
++      if (builtin && !already_forked && interactive && job_control &&
++          subshell_environment == 0 &&
++          (STREQ (this_command_name, "cat") || STREQ (this_command_name, "sleep") ||
++           STREQ (this_command_name, "tail") || STREQ (this_command_name, "less") ||
++           STREQ (this_command_name, "more")))
++        {
++          char *label = savestring (the_printed_command_except_trap ?
++                                    the_printed_command_except_trap : this_command_name);
++          if (make_child (label, 0) != 0)
++            goto return_result;
++          free (label);
++          already_forked = 1;
++          subshell_environment = SUBSHELL_FORK | SUBSHELL_IGNTRAP;
++#if defined (PROCESS_SUBSTITUTION)
++          clear_fifo_list ();
++#endif
++        }
++#endif
+       if (already_forked)
+ 	{
+ 	  /* The builtin runs in this process. Release the parent before
