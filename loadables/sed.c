@@ -1637,7 +1637,7 @@ bs_get_wstream (const char *path)
     if (bs_n_wstreams >= BS_MAX_WSTREAMS) { bs_io_error = 4; bs_runtime_error = 1; return NULL; }
     FILE *fp = fopen (path, "w");   /* truncate on first use */
     if (!fp) {
-        builtin_error ("%s: %s", path, strerror (errno));
+        builtin_error ("couldn't open file %s: %s", path, strerror (errno));
         bs_io_error = 4; bs_runtime_error = 1;
         return NULL;
     }
@@ -3678,9 +3678,10 @@ bs_inplace (bs_cmd *cmds, int n_cmds, const char *path, const char *suffix, int 
     }
     if (bs_walk (root, path[0] == '/' ? path + 1 : path, bs_follow_symlinks, 0, &anc) < 0) {
         int err = errno;
-        builtin_error ("%s: %s", path, strerror (err));
-        /* Opening a missing operand is status 2; other path errors are 4. */
-        bs_io_error = (err == ENOENT || err == EACCES) ? 2 : 4;
+        int input_error = err == ENOENT || err == EACCES || err == ENOTDIR;
+        builtin_error (input_error ? "can't read %s: %s" : "%s: %s", path, strerror (err));
+        if (!input_error) bs_io_error = 4;
+        else if (bs_io_error < 2) bs_io_error = 2;
         free (logical); return -1;
     }
 
@@ -3713,7 +3714,7 @@ bs_inplace (bs_cmd *cmds, int n_cmds, const char *path, const char *suffix, int 
        will be replaced. */
     int infd = openat (anc.dirfd, anc.name, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (infd < 0) {
-        builtin_error ("%s: %s", display, strerror (errno));
+        builtin_error ("can't read %s: %s", display, strerror (errno));
         if (bs_io_error < 2) bs_io_error = 2;
         goto fail;
     }

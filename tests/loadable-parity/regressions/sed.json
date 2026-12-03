@@ -177,6 +177,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "mkdir -p sub bak/sub\nprintf 'old\\n' > sub/file\nsed -i'bak/*' 's/old/new/' sub/file\ncat bak/sub/file sub/file\nprintf 'a\\n' > x\nsed -i'*.*.bak' 's/a/b/' x\ncat x.x.bak x"
+    },
+    {
+      "id": "inplace-read-and-write-errors",
+      "kind": "parity",
+      "purpose": "Report the input operand or auxiliary output filename for in-place edits and write commands.",
+      "requires": [
+        "sed"
+      ],
+      "script": "sed -i s/x/y/ missing || echo \"rc=$?\"\nsed -i s/x/y/ missing/leaf || echo \"rc=$?\"\nprintf 'x\\n' | sed 'w nodir/out' || echo \"rc=$?\"\nprintf 'x\\n' | sed 's/x/y/w nodir/out' || echo \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
