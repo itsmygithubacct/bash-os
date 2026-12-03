@@ -443,6 +443,7 @@ parameter_code (const char *cap)
 
 extern int bt_compiled_lookup (const char *term, const char *cap,
                                int *flag, int32_t *num, char **str, int *npc);
+extern int bt_standard_cap (const char *cap);
 
 static int
 tp_leave_curated (const char *cap)
@@ -756,6 +757,10 @@ emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *v
     {
       if (known_term (term))
         return -1;
+      /* A real capability the entry lacks is absent (1), not unknown
+         (a4-095). */
+      if (bt_standard_cap (cap))
+        return 1;
       fprintf (stderr, "tput: unknown terminfo capability '%s'\n", cap);
       return 4;
     }
@@ -1181,6 +1186,8 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
     }
   if (!known_cap (cap))
     {
+      if (bt_standard_cap (cap))
+        return 1;
       fprintf (stderr, "tput: unknown terminfo capability '%s'\n", cap);
       return 4;
     }

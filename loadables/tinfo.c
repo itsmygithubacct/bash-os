@@ -981,6 +981,16 @@ bt_load_tput_term (const char *term, unsigned char **out, size_t *out_len)
   return -1;
 }
 
+/* 1 when CAP is a standard terminfo capability name (long or short),
+   whether or not any entry defines it. */
+int
+bt_standard_cap (const char *cap)
+{
+  return cap && (bt_lookup (bt_bool_caps, cap) >= 0
+                 || bt_lookup (bt_num_caps, cap) >= 0
+                 || bt_lookup (bt_str_caps, cap) >= 0);
+}
+
 /* 0 bool (*flag), 1 number (*num; -1 when absent), 2 string (*str malloc'd),
    4 entry loaded but the capability is absent, -1 no entry.
    *npc is 1 when the loaded entry sets npc. */
