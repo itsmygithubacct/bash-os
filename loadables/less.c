@@ -678,7 +678,11 @@ bl_show_prompt (int tty, const bl_lines *ls, size_t top, int rows, const bl_less
     char buf[512];
     if (!o->prompt)
     {
-        bl_write (tty, at_end ? "(END)" : first_prompt && name ? name : ":");
+        if (first_prompt && name) {
+            bl_write (tty, name);
+            if (at_end) bl_write (tty, " (END)");
+        } else
+            bl_write (tty, at_end ? "(END)" : ":");
         return;
     }
     const char *shown = name ? name : "";
