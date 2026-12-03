@@ -120,7 +120,7 @@
       "id": "bash_help_synopsis",
       "kind": "contract",
       "purpose": "Use Bash's help builtin to verify the documented purpose and synopsis without invoking the more operation.",
-      "script": "doc=$(help more); [[ $doc == *'Page through input (POSIX more).'* ]] && [[ $doc == *'more [-ds] [-n LINES] [+NUM | +/PATTERN] [FILE...]'* ]] && printf 'help contract ok\\n'",
+      "script": "doc=$(help more); [[ $doc == *'Page through input (POSIX more).'* ]] && [[ $doc == *'more [-cdeflpsu] [-n LINES] [+NUM | +/PATTERN] [FILE...]'* ]] && printf 'help contract ok\\n'",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "help contract ok\n"

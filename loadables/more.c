@@ -52,7 +52,7 @@
 
 extern char *more_doc[];
 
-enum { BM_QUIT = 3 }; /* internal result; q quits the entire operand list */
+enum { BM_QUIT = 3, BM_NEXT }; /* internal result; q quits the entire operand list */
 
 /* Reject overflow before narrowing page sizes to int. */
 static int
@@ -119,7 +119,9 @@ typedef struct {
     char *line;
     size_t cap;
     regex_t search;
-    int have_search;
+    int have_search, count;
+    off_t bytes, size;
+    long line_no;
 } bm_session;
 
 static void
@@ -195,11 +197,23 @@ bm_get_key (bm_session *s, int hint, const char *next_file)
 {
     if (bm_cbreak (s) < 0) return -1;
     fputs ("--More--", stderr);
+    if (!next_file && s->size > 0)
+        fprintf (stderr, "(%d%%)", (int)(100.L * s->bytes / s->size));
     if (next_file) fprintf (stderr, "(Next file: %s)", next_file);
     if (hint) fputs ("[Press space to continue, 'q' to quit.]", stderr);
     fflush (stderr);
+    s->count = 0;
     for (;;) {
         int c = bl_read_key_checked (s->tty, bm_check_interrupt);
+        if (c >= '0' && c <= '9') {
+            if (s->count <= (INT_MAX - 9) / 10) s->count = s->count * 10 + c - '0';
+            continue;
+        }
+        if (c == ':') {
+            c = bl_read_key_checked (s->tty, bm_check_interrupt);
+            if (c == 'n') return ':';
+            continue;
+        }
         switch (c) {
         case BL_KEY_NONE: return -1;
         case BL_KEY_RET:
@@ -276,6 +290,7 @@ bm_read_line (bm_session *s, FILE *f)
             continue;
         }
         errno = read_errno;
+        if (n >= 0) ++s->line_no;
         return n;
     }
 }
@@ -333,7 +348,7 @@ write_error:
 /* -s squeezes blank-line runs, +NUM starts at line NUM and +/PATTERN at
    the first line matching PATTERN. Like util-linux more these affect the
    terminal display only; other output is a plain copy. */
-static int bm_squeeze;
+static int bm_squeeze, bm_repaint, bm_plain, bm_no_pause, bm_logical;
 static long bm_start_line;
 static const char *bm_start_pat;
 
@@ -346,7 +361,9 @@ bm_pager (FILE *f, int rows, int hint)
     begin_unwind_frame ("more session");
     add_unwind_protect (bm_cleanup, &s);
     int interactive = bm_open_terminal (&s);
-    int shown = 0, single_line = 0, prev_blank = 0;
+    int shown = 0, page = rows, half = rows > 1 ? rows / 2 : 1, prev_blank = 0;
+    struct stat st;
+    if (fstat (fileno (f), &st) == 0 && S_ISREG (st.st_mode)) s.size = st.st_size;
     int rc = EXECUTION_SUCCESS;
     ssize_t n;
     if (bm_start_pat) {
@@ -357,7 +374,7 @@ bm_pager (FILE *f, int rows, int hint)
                 pos = ftell (f);
                 if ((n = bm_read_line (&s, f)) == -1) break;
                 if (regexec (&re, s.line, 0, NULL, 0) == 0) {
-                    if (pos >= 0 && fseek (f, pos, SEEK_SET) == 0) break;
+                    if (pos >= 0 && fseek (f, pos, SEEK_SET) == 0) { --s.line_no; break; }
                     if (fwrite (s.line, 1, (size_t) n, stdout) != (size_t) n) { regfree (&re); goto write_error; }
                     shown = 1;
                     break;
@@ -379,25 +396,59 @@ bm_pager (FILE *f, int rows, int hint)
             prev_blank = blank;
         }
         if (bm_resize_seen && interactive) {
-            rows = bm_screen_rows ();
+            rows = page = bm_screen_rows ();
             bm_resize_seen = 0;
         }
+        if (interactive && bm_repaint && shown == 0)
+            fputs (bm_repaint == 'p' ? "\033[H\033[2J" : "\033[H", stdout);
+        if (interactive && bm_plain) {
+            size_t w = 0;
+            for (ssize_t i = 0; i < n; ++i) {
+                if (i + 2 < n && s.line[i+1] == '\b' &&
+                    (s.line[i] == '_' || s.line[i] == s.line[i+2])) i += 2;
+                s.line[w++] = s.line[i];
+            }
+            n = w;
+        }
+        if (interactive && bm_repaint == 'c') fputs ("\033[K", stdout);
         if (fwrite (s.line, 1, (size_t) n, stdout) != (size_t) n || ferror (stdout))
             goto write_error;
         if (!interactive) continue; /* Complete lines stay visible on pipes. */
         shown++;
-        if (!single_line && shown < rows) continue;
+        if (!bm_logical && n > 1) {
+            struct winsize ws;
+            if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col)
+                shown += (int)((n - 1 - (s.line[n-1] == '\n')) / ws.ws_col);
+        }
+        if (shown < page && (bm_no_pause || !memchr (s.line, '\f', n))) continue;
         for (;;) {
             /* A non-newline final record must be visible before the prompt. */
             if (fflush (stdout) == EOF) goto write_error;
+            if (s.size > 0) s.bytes = ftello (f);
             int k = bm_get_key (&s, hint, NULL);
             tcsetattr (s.tty, TCSANOW, &s.saved);
             bm_erase_prompt ();
             if (bm_resize_seen) {
-                rows = bm_screen_rows ();
+                rows = page = bm_screen_rows ();
                 bm_resize_seen = 0;
             }
             if (k == 'q' || k == 'Q') { rc = BM_QUIT; goto done; }
+            if (k == ':') { rc = BM_NEXT; goto done; }
+            if (k == '=') { fprintf (stderr, "%ld\r\n", s.line_no); continue; }
+            if (k == 'b' || k == 2) {
+                long pages = s.count ? s.count : 1;
+                long back = pages >= LONG_MAX / rows - 1 ? LONG_MAX : (pages + 1) * rows;
+                long skip = s.line_no > back ? s.line_no - back : 0;
+                if (fseeko (f, 0, SEEK_SET) != 0) continue;
+                s.line_no = 0;
+                while (s.line_no < skip && bm_read_line (&s, f) >= 0) {}
+                prev_blank = shown = 0; page = rows;
+                break;
+            }
+            if (k == 'd' || k == 4) {
+                if (s.count) half = s.count;
+                page = half; shown = 0; break;
+            }
             if (k < 0) { interactive = 0; break; }
             if (k == 'h' || k == 'H' || k == '?') {
                 bm_show_key_help ();
@@ -432,13 +483,13 @@ bm_pager (FILE *f, int rows, int hint)
                     fputs ("Pattern not found\r\n", stderr);
                     goto input_done;
                 }
-                single_line = 0;
+                page = rows;
                 shown = 1;
                 break;
             }
             if (k != ' ' && k != 'f' && k != '\n' && k != '\r' && k != 'j')
                 continue;
-            single_line = k == '\n' || k == '\r' || k == 'j';
+            page = s.count ? s.count : k == ' ' || k == 'f' ? rows : 1;
             shown = 0;
             break;
         }
@@ -474,7 +525,7 @@ bm_next_file (const char *name, int hint)
             tcsetattr (s.tty, TCSANOW, &s.saved);
             bm_erase_prompt ();
             if (k == 'q' || k == 'Q') { result = BM_QUIT; break; }
-            if (k < 0 || k == ' ' || k == 'f' || k == '\n' ||
+            if (k < 0 || k == ' ' || k == 'f' || k == ':' || k == '\n' ||
                 k == '\r' || k == 'j') break;
             if (k == 'h' || k == 'H' || k == '?') bm_show_key_help ();
         }
@@ -523,7 +574,7 @@ more_builtin (WORD_LIST *list)
     int hint = 0;
     int rows = bm_screen_rows ();
 
-    bm_squeeze = 0; bm_start_line = 0; bm_start_pat = NULL;
+    bm_repaint = bm_plain = bm_no_pause = bm_logical = bm_squeeze = 0; bm_start_line = 0; bm_start_pat = NULL;
     while (list && (list->word->word[0] == '-' || list->word->word[0] == '+')
            && list->word->word[1]) {
         const char *w = list->word->word;
@@ -552,7 +603,31 @@ more_builtin (WORD_LIST *list)
             puts ("more 1.0 (bash-os POSIX more builtin)");
             return EXECUTION_SUCCESS;
         }
-        if (!strcmp (w, "-d")) { hint = 1; list = list->next; continue; }
+        if (!strcmp (w, "--print-over")) w = "-c";
+        else if (!strcmp (w, "--clean-print")) w = "-p";
+        else if (!strcmp (w, "--exit-on-eof")) w = "-e";
+        else if (!strcmp (w, "--logical")) w = "-f";
+        else if (!strcmp (w, "--no-pause")) w = "-l";
+        else if (!strcmp (w, "--plain")) w = "-u";
+        else if (!strcmp (w, "--silent")) w = "-d";
+        else if (!strcmp (w, "--lines")) w = "-n";
+        if (w[0] == '-' && w[1] && strspn (w + 1, "cdeflpsu") == strlen (w + 1)) {
+            for (const char *opt = w + 1; *opt; ++opt) {
+                switch (*opt) {
+                case 'c': case 'p': bm_repaint = *opt; break;
+                case 'd': hint = 1; break;
+                case 'f': bm_logical = 1; break;
+                case 'l': bm_no_pause = 1; break;
+                case 's': bm_squeeze = 1; break;
+                case 'u': bm_plain = 1; break;
+                }
+            }
+            list = list->next; continue;
+        }
+        if (!strncmp (w, "--lines=", 8)) {
+            if (!bm_parse_rows (w + 8, &rows)) { builtin_error ("invalid line count: %s", w+8); return EXECUTION_FAILURE; }
+            list = list->next; continue;
+        }
         if (!strcmp (w, "-n")) {
             if (!list->next) { builtin_error ("-n needs LINES"); return EXECUTION_FAILURE; }
             list = list->next;
@@ -587,7 +662,7 @@ more_builtin (WORD_LIST *list)
             return EXECUTION_FAILURE;
         }
         int result = bm_page_input (f, rows, hint);
-        return result == BM_QUIT ? EXECUTION_SUCCESS : result;
+        return result == BM_QUIT || result == BM_NEXT ? EXECUTION_SUCCESS : result;
     }
     int rc = EXECUTION_SUCCESS;
     int n_files = 0;
@@ -611,6 +686,7 @@ more_builtin (WORD_LIST *list)
         if (n_files > 1 || (!isatty (STDOUT_FILENO) && strcmp (p->word->word, "-")))
             printf ("::::::::::::::\n%s\n::::::::::::::\n", p->word->word);
         int result = bm_page_input (f, rows, hint);
+        if (result == BM_NEXT) continue;
         if (result != EXECUTION_SUCCESS && result != BM_QUIT)
             rc = EXECUTION_FAILURE;
         if (result == BM_QUIT) break;
@@ -628,10 +704,14 @@ more_builtin (WORD_LIST *list)
 char *more_doc[] = {
     "Page through input (POSIX more).",
     "",
-    "    more [-ds] [-n LINES] [+NUM | +/PATTERN] [FILE...]",
+    "    more [-cdeflpsu] [-n LINES] [+NUM | +/PATTERN] [FILE...]",
     "",
     "    -d         show help hint on the --More-- prompt",
     "    -s, --squeeze  show a run of blank lines as one",
+    "    -c, -p     repaint from the top of the terminal",
+    "    -e         exit after the final file",
+    "    -f, -l     control line counting and form-feed pauses",
+    "    -u         display plain text for overstruck characters",
     "    +NUM       start the display at line NUM",
     "    +/PATTERN  start the display at the first line matching PATTERN",
     "    -n LINES   override screen-page size (default: TIOCGWINSZ row",
@@ -645,6 +725,9 @@ char *more_doc[] = {
     "Unavailable named inputs are diagnosed and skipped with success status.",
     "Pause keys (read from /dev/tty):",
     "    space / f       next page",
+    "    b / ^B          previous page in a seekable file",
+    "    d / ^D          advance by half a screen",
+    "    = / :n          display the line number / advance to the next file",
     "    enter / j       next line",
     "    /PATTERN        search forward",
     "    h / ?           show key help",
@@ -659,6 +742,6 @@ struct builtin more_struct = {
     more_builtin,
     BUILTIN_ENABLED,
     more_doc,
-    "more [-ds] [-n LINES] [+NUM | +/PATTERN] [FILE...]",
+    "more [-cdeflpsu] [-n LINES] [+NUM | +/PATTERN] [FILE...]",
     0
 };
