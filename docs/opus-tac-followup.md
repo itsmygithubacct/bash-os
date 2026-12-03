@@ -105,9 +105,9 @@ plus the unprinted record. It no longer maps the whole file, and its memory
 grows with the pending record, as GNU's does. Its limits are GNU's too. On a
 record of 2,148,532,223 bytes, just over `INT_MAX`, both fail with `error
 in regular expression search` and status 1, after a 2 GiB peak.
-Builds without the GNU regex API run every construct except those, and
-reject the rest with `this regex separator requires the GNU regex API on
-this build`.
+Non-glibc builds use the bundled GNU regex engine for back-references.
+Separators containing collating elements or ambiguous brackets such as
+`[a---]` still require glibc, even when they contain a back-reference.
 
 glibc also decides which patterns are valid and supplies the error message,
 so invalid separators fail exactly as in GNU tac. The portable parser

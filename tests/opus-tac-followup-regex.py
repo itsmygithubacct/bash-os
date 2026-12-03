@@ -174,13 +174,11 @@ def anchor_plus_needs_gnu(text):
 
 
 def needs_glibc_strict(text):
-    """Collating or equivalence elements, "---" in a bracket, or a
-    back-reference: constructs the bounded matcher never implements."""
+    """Collating or equivalence elements, or "---" in a bracket.
+    The portable GNU fallback is reserved for backreferences."""
     i = 0
     while i < len(text):
         if text[i] == '\\':
-            if text[i + 1:i + 2] in list('123456789'):
-                return True
             i += 2
             continue
         if text[i] == '[':
@@ -420,10 +418,11 @@ done
         # Back-references and other glibc-only constructs (fallback path).
         for options in [['-r', '-s', '\\(a\\)\\1'], ['-r', '-s', '\\(ab*\\)c\\1'],
                         ['-b', '-r', '-s', '\\([,:]\\)\\1'], ['-r', '-s', '[[.a.]]'],
-                        ['-r', '-s', '[[=a=]b]'], ['-r', '-s', '[a---]']]:
+                        ['-r', '-s', '[[=a=]b]'], ['-r', '-s', '[a---]'],
+                        ['-r', '-s', r'\([a---]\)\1']]:
             for payload in [b'aab::,,cabbcab', bytes(window), b'a' * 9000 + b',,' + b'b' * 9000]:
                 for mode in ['file', 'pipe']:
-                    compare(options, payload, mode, label='fallback', glibc=True)
+                    compare(options, payload, mode, label='fallback', glibc=needs_glibc(options[-1]))
         # Invalid expressions fail before reading input, as GNU's do.
         for text in ['[', '[a', '\\(', '\\)', 'a\\', '\\1', '\\(a\\)\\2', '[b-a-c]', '[[.ab.]]',
                      '\\(a\\)\\|\\1', '[]', '[^]', '[[=]']:
