@@ -8,7 +8,8 @@
     "Guest pass 4 G55: context diffs (diff -c, -C N): one and several hunks, omitted sides, -R, -p with diff -rcN creating and removing files, missing newlines, offsets, reversed-patch detection and GNU's context-form rejects (also for normal diffs).",
     "Guest pass 5 G80: -e/--ed applies a diff -e script as GNU patch does through ed: hunks of a/c/d/i/s commands, skipped garbage, ed FAILED, -o (appending each hunk's result), -b, --dry-run and an unfinished last line.",
     "Round 66 x2-036: --merge, --merge=merge, --merge=diff3 and -m: clean hunks, conflicts in both marker styles, offsets, changed and missing context, several hunks, already-applied changes, -R, file edges, a missing final newline, -U0, -s, --dry-run, --posix and a bad style.",
-    "Round 66 batch 18 exercises hunk placement, fuzz, shared context, output line numbers and verbose diagnostics for ordinary and merged patches."
+    "Round 66 batch 18 exercises hunk placement, fuzz, shared context, output line numbers and verbose diagnostics for ordinary and merged patches.",
+    "Round 67 exercises Git transfers with content edits, mode changes and mixed binary and text patches."
   ],
   "exclusions": [
     "Interactive questions on a terminal are outside this suite."
@@ -521,6 +522,30 @@
       "id": "verbose-formats",
       "purpose": "Describe each file and finish once. Check clean and ignored hunks, option order, and the leading text for context and normal diffs.",
       "script": "printf '%s\\n' a b > f\nprintf '%s\\n' a b > g\nprintf '%s\\n' '*** f' '--- f' '***************' '*** 1,2 ****' '  a' '! b' '--- 1,2 ----' '  a' '! B' '--- g' '+++ g' '@@ -1 +1 @@' '-a' '+A' > p\npatch -s --verbose <p\nprintf '%s\\n' '1c1' '< x' '---' '> A' > n\npatch --verbose -N g <n || echo rc=$?\npatch --verbose -s -R <p || echo rc=$?\ncat f g",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "git-transfer-and-mode",
+      "purpose": "Run a rename with edits, a copy, and a mode change. Compare the forward and dry-run paths.",
+      "script": "echo old > input\necho original > source\nprintf '%s\\n' 'diff --git a/input b/output' 'rename from input' 'rename to output' '--- a/input' '+++ b/output' '@@ -1 +1 @@' '-old' '+new' 'diff --git a/source b/another' 'copy from source' 'copy to another' > changes\npatch -p1 --dry-run < changes || echo rc=$?\ncat input\npatch -p1 < changes || echo rc=$?\nprintf '%s\\n' 'diff --git a/another b/another' 'old mode 100644' 'new mode 100755' > mode\npatch -p1 < mode\ncat output another\ntest -x another && test ! -e input",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "git-binary-and-text",
+      "purpose": "Report the binary section, retain its bytes, and continue to apply the following text patch.",
+      "script": "printf 'old\\0binary' > b\necho old > f\nprintf '%s\\n' 'diff --git a/b b/b' 'GIT binary patch' 'literal 1' 'A' '' 'diff --git a/f b/f' '--- a/f' '+++ b/f' '@@ -1 +1 @@' '-old' '+new' > changes\npatch -p1 < changes || echo rc=$?\ncat f",
       "requires": [
         "patch",
         "cat"
