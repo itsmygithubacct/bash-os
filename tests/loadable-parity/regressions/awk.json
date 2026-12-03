@@ -607,6 +607,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "printf 'first\\n' > a; printf 'second\\n' > b\nawk 'BEGIN{delete ARGV[1]} {print FILENAME,$0}' a b\nawk 'NR==1 {ARGV[2]=\"v=ok\"; ARGV[ARGC++]=\"b\"} {print FILENAME,v,$0}' a absent\nprintf 'stdin\\n' | awk 'BEGIN{ARGC=1} {print FILENAME,$0}' a"
+    },
+    {
+      "id": "mawk-numeric-field-truth",
+      "kind": "parity",
+      "purpose": "Input zeros are false. Assigning a string or number to a field retains its type.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf '%s\\n' 0 00 -0.00 0e3 0x0 1 text | mawk_cmd '$1 {print}'\nmawk_cmd 'BEGIN{$0=\"0\";print !!$0,!!$1; $1=\"0\";print !!$0,!!$1; $1=0;print !!$0,!!$1}'\nprintf '1e-999!\\v0!0\\r! 0 !' | mawk_cmd 'BEGIN{RS=\"!\";FS=\":\"}{x=$1;print !!x,!!$0}'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

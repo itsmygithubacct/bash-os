@@ -1881,7 +1881,7 @@ typedef struct {
        unset variable, which is both "" and 0. 0: an ordinary string. */
     int    strnum;
 } bawk_val;
-enum { BAWK_STRNUM = 1, BAWK_UNINIT = 2 };
+enum { BAWK_STRNUM = 1, BAWK_UNINIT = 2, BAWK_MAWK_FIELD = 3 };
 
 static void bawk_val_free (bawk_val *v) { free (v->s); v->s = NULL; v->len = 0; v->n = 0; v->have_n = 0; v->strnum = 0; }
 /* A copy of the LEN bytes at S, NUL-terminated. */
@@ -1979,8 +1979,8 @@ static void bawk_val_set_input (bawk_val *v, const char *s) {
 /* Read a stored scalar into a fresh value, keeping its strnum mark; an unset
    scalar reads as the uninitialized value. */
 static void bawk_val_read (bawk_val *r, const bawk_val *v) {
-    if (v->s) { bawk_val_set_mem (r, v->s, v->len); r->strnum = v->strnum; }
-    else if (v->have_n) bawk_val_set_num (r, v->n);
+    if (v->have_n) bawk_val_set_num (r, v->n);
+    else if (v->s) { bawk_val_set_mem (r, v->s, v->len); r->strnum = v->strnum; }
     else { bawk_val_set_str (r, ""); r->strnum = BAWK_UNINIT; }
 }
 
@@ -2156,13 +2156,6 @@ bawk_val_to_strl (bawk_val *v, char *buf, size_t bufsz, size_t *lenp)
     const char *s = bawk_val_to_str (v, buf, bufsz);
     *lenp = strlen (s);
     return s;
-}
-
-/* A value's truth: a nonzero number or a non-empty string ("\0" is not empty). */
-static int
-bawk_val_true (bawk_val *v)
-{
-    return bawk_val_to_num (v) != 0 || (v->s && v->len);
 }
 
 /* Byte comparison of two counted strings (strcmp order for NUL-free ones). */
@@ -2388,10 +2381,10 @@ typedef struct bawk_var {
 
 typedef struct {
     bawk_var *head;
-    /* Fields: $0 stored as fld[0], $1..$NF as fld[1..nf]; fldlen[i] is the
-       byte length of fld[i], which may contain NUL bytes. */
-    char    **fld;
-    size_t   *fldlen;
+    /* Keep the rendered bytes of every field (including $0) as well as
+       its type: assigning the string "0" differs from reading a zero. */
+    bawk_val *fld;
+    int       mawk;
     int       nf;
     int       fld_cap;
     bawk_val  NR;
@@ -2547,25 +2540,27 @@ bawk_fld_grow (bawk_ctx *c, int n)
         if (nc > INT_MAX / 2) return -1;
         nc *= 2;
     }
-    char **nf = xrealloc (c->fld, (size_t) nc * sizeof *nf);
+    bawk_val *nf = xrealloc (c->fld, (size_t) nc * sizeof *nf);
     if (!nf) return -1;
     c->fld = nf;
-    size_t *nl = xrealloc (c->fldlen, (size_t) nc * sizeof *nl);
-    if (!nl) return -1;
-    c->fldlen = nl;
-    /* zero new slots */
-    for (int i = c->fld_cap; i < nc; i++) { nf[i] = NULL; nl[i] = 0; }
+    memset (nf + c->fld_cap, 0, (size_t) (nc - c->fld_cap) * sizeof *nf);
     c->fld_cap = nc;
     return 0;
+}
+
+/* Record input and split pieces use mawk's field conversion rules. */
+static void
+bawk_val_set_field (bawk_ctx *c, bawk_val *v, const char *s, size_t len)
+{
+    bawk_val_set_mem (v, s, len);
+    v->strnum = c->mawk ? BAWK_MAWK_FIELD : BAWK_STRNUM;
 }
 
 /* Store the LEN bytes at S as field N (already allocated by bawk_fld_grow). */
 static void
 bawk_fld_set (bawk_ctx *c, int n, const char *s, size_t len)
 {
-    free (c->fld[n]);
-    c->fld[n] = bawk_memdup (s, len);
-    c->fldlen[n] = len;
+    bawk_val_set_field (c, &c->fld[n], s, len);
 }
 
 /* Split record into fields based on FS. On OOM, leaves c->nf at the count
@@ -2575,7 +2570,7 @@ static void
 bawk_split_record (bawk_ctx *c, const char *line, size_t len)
 {
     /* free old fields */
-    for (int i = 0; i <= c->nf; i++) { free (c->fld[i]); c->fld[i] = NULL; c->fldlen[i] = 0; }
+    for (int i = 0; i <= c->nf; i++) bawk_val_free (&c->fld[i]);
     c->nf = 0;
     if (bawk_fld_grow (c, 16) < 0) { builtin_error ("awk: oom in split"); return; }
     if (!line) { line = ""; len = 0; }
@@ -2778,7 +2773,7 @@ bawk_set_scalar_from_getline (bawk_ctx *c, const char *name, const char *line, s
     }
     bawk_var *v = bawk_lookup_scalar (c, name);
     bawk_val_free (&v->val);
-    bawk_val_set_input_mem (&v->val, line, len);
+    bawk_val_set_field (c, &v->val, line, len);
 }
 
 static int
@@ -2789,7 +2784,7 @@ bawk_rebuild_record (bawk_ctx *c)
 
     for (int i = 1; i <= c->nf; i++) {
         if (i > 1) total += olen;
-        total += c->fld[i] ? c->fldlen[i] : 0;
+        total += c->fld[i].len;
     }
 
     char *buf = xmalloc (total + 1);
@@ -2801,8 +2796,8 @@ bawk_rebuild_record (bawk_ctx *c)
 
     size_t off = 0;
     for (int i = 1; i <= c->nf; i++) {
-        const char *field = c->fld[i] ? c->fld[i] : "";
-        size_t flen = c->fld[i] ? c->fldlen[i] : 0;
+        const char *field = c->fld[i].s ? c->fld[i].s : "";
+        size_t flen = c->fld[i].len;
         if (i > 1 && olen) {
             memcpy (buf + off, ofs, olen);
             off += olen;
@@ -2814,9 +2809,11 @@ bawk_rebuild_record (bawk_ctx *c)
     }
     buf[off] = '\0';
 
-    free (c->fld[0]);
-    c->fld[0] = buf;
-    c->fldlen[0] = off;
+    bawk_val_free (&c->fld[0]);
+    if (c->mawk && c->nf == 1)
+        c->fld[0] = c->fld[1];  /* mawk retains a lone field's type */
+    c->fld[0].s = buf;
+    c->fld[0].len = off;
     return 0;
 }
 
@@ -2832,9 +2829,7 @@ bawk_assign_nf (bawk_ctx *c, int newnf)
         }
     } else if (newnf < c->nf) {
         for (int i = newnf + 1; i <= c->nf; i++) {
-            free (c->fld[i]);
-            c->fld[i] = NULL;
-            c->fldlen[i] = 0;
+            bawk_val_free (&c->fld[i]);
         }
         c->nf = newnf;
     }
@@ -2842,23 +2837,25 @@ bawk_assign_nf (bawk_ctx *c, int newnf)
 }
 
 static void
-bawk_assign_field (bawk_ctx *c, int n, const char *s, size_t len)
+bawk_assign_field (bawk_ctx *c, int n, bawk_val *rhs)
 {
     if (n < 0 || n > 100000) return;
-    if (!s) { s = ""; len = 0; }
+    char buf[64]; size_t len;
+    const char *s = bawk_val_to_strl (rhs, buf, sizeof buf, &len);
     if (n == 0) {
         bawk_set_record (c, s, len);
-        return;
-    }
-    if (n > c->nf) {
+    } else {
         if (bawk_fld_grow (c, n) < 0) return;
         while (c->nf < n) {
             c->nf++;
             bawk_fld_set (c, c->nf, "", 0);
         }
+        bawk_fld_set (c, n, s, len);
     }
-    bawk_fld_set (c, n, s, len);
-    bawk_rebuild_record (c);
+    c->fld[n].strnum = rhs->strnum;
+    c->fld[n].have_n = rhs->have_n;
+    c->fld[n].n = rhs->n;
+    if (n) bawk_rebuild_record (c);
 }
 
 /* V42-11 helper-exec hardening: explicit fork+execv replacement for
@@ -3412,8 +3409,8 @@ bawk_lref_get (bawk_ctx *c, bawk_lref *ref)
     }
     if (ref->kind == BAWK_LREF_FIELD) {
         int i = ref->field;
-        if (i < 0 || i > c->nf || !c->fld[i]) bawk_val_set_input (&r, "");
-        else bawk_val_set_input_mem (&r, c->fld[i], c->fldlen[i]);
+        if (i < 0 || i > c->nf) bawk_val_set_input (&r, "");
+        else bawk_val_read (&r, &c->fld[i]);
     }
     return r;
 }
@@ -3456,10 +3453,7 @@ bawk_lref_set (bawk_ctx *c, bawk_lref *ref, bawk_val rhs)
         return;
     }
     if (ref->kind == BAWK_LREF_FIELD) {
-        int n = ref->field;
-        char buf[64]; size_t sl;
-        const char *s = bawk_val_to_strl (&rhs, buf, sizeof buf, &sl);
-        bawk_assign_field (c, n, s, sl);
+        bawk_assign_field (c, ref->field, &rhs);
         bawk_val_free (&rhs);
     }
 }
@@ -3474,15 +3468,20 @@ bawk_assign_lhs (bawk_ctx *c, bawk_node *lhs, bawk_val rhs)
 
 /* Does the string (ignoring surrounding blanks) parse fully as a number? */
 static int
-bawk_str_looks_numeric (const char *s, size_t len)
+bawk_str_looks_numeric (const bawk_val *v)
 {
-    if (!s) return 0;
-    const char *lim = s + len;
+    const char *s = v->s, *lim = s + v->len;
     while (s < lim && (*s==' '||*s=='\t'||*s=='\n')) s++;
     if (s >= lim) return 0;
+    /* mawk treats out-of-range fields as text. Its field whitespace is
+       limited to the three characters skipped above, unlike strtod's. */
+    if (v->strnum == BAWK_MAWK_FIELD) {
+        if (isspace ((unsigned char) *s)) return 0;
+        errno = 0;
+    }
     const char *end = NULL;
     bawk_strtod (s, &end);
-    if (end == s) return 0;
+    if (end == s || (v->strnum == BAWK_MAWK_FIELD && errno == ERANGE)) return 0;
     while (end < lim && (*end==' '||*end=='\t'||*end=='\n')) end++;
     return end == lim;
 }
@@ -3495,7 +3494,15 @@ static int
 bawk_val_numeric (const bawk_val *v)
 {
     if (v->have_n || !v->s || v->strnum == BAWK_UNINIT) return 1;
-    return v->strnum == BAWK_STRNUM && bawk_str_looks_numeric (v->s, v->len);
+    return v->strnum && bawk_str_looks_numeric (v);
+}
+
+/* Numeric input keeps its numeric truth value. A literal string such as
+   "0" is true because it contains a byte. */
+static int
+bawk_val_true (bawk_val *v)
+{
+    return bawk_val_numeric (v) ? bawk_val_to_num (v) != 0 : v->len != 0;
 }
 
 static int
@@ -3709,7 +3716,7 @@ bawk_eval_print (bawk_ctx *c, bawk_node *n)
         bawk_val_free (&tv);
     }
     if (!n->A) {
-        if (c->fld[0]) fwrite (c->fld[0], 1, c->fldlen[0], out);
+        if (c->fld[0].s) fwrite (c->fld[0].s, 1, c->fld[0].len, out);
     } else {
         /* Every argument is evaluated before anything is written, so a
            fatal error in one (division by zero) prints nothing, as gawk. */
@@ -3952,8 +3959,8 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
             bawk_val idx = bawk_eval (c, n->A);
             int i = (int) bawk_val_to_num (&idx);
             bawk_val_free (&idx);
-            if (i < 0 || i > c->nf || !c->fld[i]) bawk_val_set_input (&r, "");
-            else bawk_val_set_input_mem (&r, c->fld[i], c->fldlen[i]);
+            if (i < 0 || i > c->nf) bawk_val_set_input (&r, "");
+            else bawk_val_read (&r, &c->fld[i]);
             return r;
         }
         case N_ASSIGN:
@@ -3982,8 +3989,8 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
             return bawk_eval_binop (c, n);
         case N_REGEX: {
             /* Bare /re/ as expression: matches against $0. */
-            const char *s = c->fld[0] ? c->fld[0] : "";
-            int ok = (bawk_regexec (&n->re, s, c->fld[0] ? c->fldlen[0] : 0, 0, NULL) == 0);
+            const char *s = c->fld[0].s ? c->fld[0].s : "";
+            int ok = (bawk_regexec (&n->re, s, c->fld[0].len, 0, NULL) == 0);
             bawk_val_set_num (&r, ok);
             return r;
         }
@@ -4027,7 +4034,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
             for (bawk_node *p = n->A; p; p = p->next) args[i++] = bawk_eval (c, p->A);
             switch (n->builtin_id) {
                 case BFN_LENGTH: {
-                    if (n_args == 0) { bawk_val_set_num (&r, (double) (c->fld[0] ? bawk_mb_count (c->fld[0], c->fldlen[0]) : 0)); break; }
+                    if (n_args == 0) { bawk_val_set_num (&r, (double) bawk_mb_count (c->fld[0].s, c->fld[0].len)); break; }
                     /* length(array) returns the element count. Detect an array
                        argument from the AST (the evaluated value can't tell us). */
                     bawk_node *arg0 = n->A ? n->A->A : NULL;
@@ -4239,8 +4246,8 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                         src = bawk_memdup (ts, srclen);
                         bawk_val_free (&tv);
                     } else {
-                        srclen = c->fld[0] ? c->fldlen[0] : 0;
-                        src = bawk_memdup (c->fld[0] ? c->fld[0] : "", srclen);
+                        srclen = c->fld[0].len;
+                        src = bawk_memdup (c->fld[0].s ? c->fld[0].s : "", srclen);
                     }
                     if (!src) {
                         bawk_val_set_num (&r, 0);
@@ -4329,12 +4336,13 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                 gsub_done:
 #undef GSUB_GROW
                     if (out) out[olen] = '\0';
-                    if (have_target) {
+                    if (count && have_target) {
                         bawk_val nv = {0};
                         bawk_val_set_mem (&nv, out ? out : "", out ? olen : 0);
                         bawk_lref_set (c, &target_ref, nv);
-                    } else {
+                    } else if (count) {
                         bawk_split_record (c, out ? out : "", out ? olen : 0);
+                        c->fld[0].strnum = 0;
                     }
                     bawk_val_set_num (&r, (double) count);
                     free (out); free (src);
@@ -4412,7 +4420,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
 #define SPLIT_PUT(piece, plen) do { \
     char keybuf[16]; snprintf (keybuf, sizeof keybuf, "%d", ++cnt); \
     bawk_val *slot = bawk_array_slot (arr, keybuf, strlen (keybuf), 1); \
-    if (slot) bawk_val_set_input_mem (slot, (piece), (plen)); \
+    if (slot) bawk_val_set_field (c, slot, (piece), (plen)); \
 } while (0)
                     /* Detect a regex-literal /.../ as the third arg and
                      * use the AST node's pre-compiled regex directly.
@@ -4677,9 +4685,8 @@ bawk_free_all (bawk_parser *P, bawk_ctx *c)
         free (P->all);
     }
     if (c) {
-        for (int i = 0; i <= c->nf; i++) free (c->fld[i]);
+        for (int i = 0; i <= c->nf; i++) bawk_val_free (&c->fld[i]);
         free (c->fld);
-        free (c->fldlen);
         bawk_var *v = c->head;
         while (v) {
             bawk_var *nx = v->next;
@@ -4857,6 +4864,7 @@ bawk_main (WORD_LIST *list)
     size_t fs_override_len = 0;
 
     bawk_ctx ctx = {0};
+    ctx.mawk = !strcmp (bos_shim_prog_name ("awk"), "mawk");
     bawk_val_set_num (&ctx.NR, 0); bawk_val_set_num (&ctx.FNR, 0);
     ctx.out = stdout;
     ctx.out_tty = isatty (fileno (stdout));
@@ -4871,16 +4879,15 @@ bawk_main (WORD_LIST *list)
     bawk_ofmt    = ctx.OFMT ? ctx.OFMT : "%.6g";
     ctx.fld_cap = 16;
     ctx.fld = bawk_calloc (16, sizeof *ctx.fld);
-    ctx.fldlen = bawk_calloc (16, sizeof *ctx.fldlen);
-    if (!ctx.fld || !ctx.fldlen || !ctx.FS || !ctx.OFS || !ctx.ORS || !ctx.SUBSEP || !ctx.CONVFMT || !ctx.OFMT) {
+    if (!ctx.fld || !ctx.FS || !ctx.OFS || !ctx.ORS || !ctx.SUBSEP || !ctx.CONVFMT || !ctx.OFMT) {
         builtin_error ("awk: out of memory");
-        free (ctx.fld); free (ctx.fldlen); free (ctx.FS); free (ctx.OFS); free (ctx.ORS); free (ctx.SUBSEP);
+        free (ctx.fld); free (ctx.FS); free (ctx.OFS); free (ctx.ORS); free (ctx.SUBSEP);
         free (ctx.CONVFMT); free (ctx.OFMT);
         bawk_convfmt = "%.6g"; bawk_ofmt = "%.6g";
         free ((void *) files);
         return EXECUTION_FAILURE;
     }
-    ctx.fld[0] = bawk_strdup ("");
+    bawk_fld_set (&ctx, 0, "", 0);
 
     const char *max_stack_env = getenv ("BASHAWK_MAX_STACK");
     if (max_stack_env && *max_stack_env) {
@@ -4951,7 +4958,7 @@ bawk_main (WORD_LIST *list)
 	            for (const char *cc = w + 1; *cc; cc++) {
 	                switch (*cc) {
                     case 'W': {
-                        if (strcmp (bos_shim_prog_name ("awk"), "mawk")) {
+                        if (!ctx.mawk) {
                             bawk_bad_option (w, 'W'); goto err_usage;
                         }
                         const char *opt = cc + 1;
