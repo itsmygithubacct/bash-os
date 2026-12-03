@@ -111,7 +111,7 @@
       "id": "nohup-help-contract",
       "kind": "contract",
       "purpose": "The loadable help describes its command and signal behavior.",
-      "script": "metadata=$(nohup --help); [[ $metadata == *'Run CMD with SIGHUP ignored'* && $metadata == *'CMD is a program; one that a builtin stands in for runs as that builtin.'* ]]; printf 'help-ok\\n'",
+      "script": "metadata=$(nohup --help); [[ $metadata == *'Run CMD with SIGHUP ignored'* && $metadata == *'Search PATH for CMD. A standalone builtin can supply a missing program.'* ]]; printf 'help-ok\\n'",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "help-ok\n"

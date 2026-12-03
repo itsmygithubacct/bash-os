@@ -147,24 +147,6 @@ bn_redirect_tty (void)
     return 0;
 }
 
-static void
-bn_exec_shell_fallback (char **argv, int argc)
-{
-    char **sh_argv = calloc ((size_t) argc + 2, sizeof *sh_argv);
-    if (!sh_argv)
-        return;
-
-    sh_argv[0] = "sh";
-    sh_argv[1] = argv[0];
-    for (int i = 1; i < argc; i++)
-        sh_argv[i + 1] = argv[i];
-    sh_argv[argc + 1] = NULL;
-
-    execv ("/bin/sh", sh_argv);
-    execvp ("sh", sh_argv);
-    free (sh_argv);
-}
-
 int
 nohup_builtin (WORD_LIST *list)
 {
@@ -255,13 +237,8 @@ nohup_builtin (WORD_LIST *list)
         }
         if (bn_redirect_tty () < 0)
             _exit (BN_USAGE_FAILURE);
-        bos_run_program (argv[0], argv, NULL);
-        execvp (argv[0], argv);
+        bos_exec_program (argv[0], argv, NULL, 1);
         int err = errno;
-        if (err == ENOEXEC) {
-            bn_exec_shell_fallback (argv, argc);
-            err = errno;
-        }
         fprintf (stderr, "nohup: failed to run command '%s': %s\n",
                  argv[0], strerror (err));
         _exit (err == ENOENT ? 127 : 126);
@@ -283,7 +260,7 @@ nohup_builtin (WORD_LIST *list)
 
 char *nohup_doc[] = {
     "Run CMD with SIGHUP ignored and tty fds redirected.",
-    "CMD is a program; one that a builtin stands in for runs as that builtin.",
+    "Search PATH for CMD. A standalone builtin can supply a missing program.",
     "",
     "    bashnohup CMD [ARGS...]",
     "",

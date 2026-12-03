@@ -174,42 +174,6 @@ bos_run_builtin (const char *program, char **argv, char **envp)
     _exit (status == EX_USAGE ? EX_BADUSAGE : status);
 }
 
-/* Nonzero when a PATH search (ENVP's PATH, or the shell's without ENVP)
-   finds an executable PROGRAM, as execvp's would: an unset PATH means
-   /bin:/usr/bin and an empty element the current directory. */
-static int
-bos_path_finds (const char *program, char **envp)
-{
-    const char *path = NULL;
-    if (envp) {
-        for (char **e = envp; *e; e++)
-            if (!strncmp (*e, "PATH=", 5)) { path = *e + 5; break; }
-    } else
-        path = get_string_value ("PATH");
-    if (!path)
-        path = "/bin:/usr/bin";
-    size_t plen = strlen (program);
-    for (;;) {
-        const char *end = strchr (path, ':');
-        size_t dlen = end ? (size_t) (end - path) : strlen (path);
-        char *full = xmalloc (dlen + plen + 3);
-        if (dlen) {
-            memcpy (full, path, dlen);
-            full[dlen] = '/';
-            strcpy (full + dlen + 1, program);
-        } else
-            strcpy (full, program);
-        struct stat st;
-        int ok = stat (full, &st) == 0 && S_ISREG (st.st_mode) && access (full, X_OK) == 0;
-        free (full);
-        if (ok)
-            return 1;
-        if (!end)
-            return 0;
-        path = end + 1;
-    }
-}
-
 /* bos_run_builtin for a runner's command: only a builtin that stands in
    for a program (bos_program_builtin); otherwise returns, and the caller
    searches PATH. */
@@ -218,6 +182,82 @@ bos_run_program (const char *program, char **argv, char **envp)
 {
     if (bos_program_builtin (program))
         bos_run_builtin (program, argv, envp);
+}
+
+/* execvp on musl returns ENOEXEC to its caller. Pass the actual candidate
+   path to sh so a PATH lookup, env -C, and env --argv0 all survive. */
+static void
+bos_exec_file (const char *file, char **argv, char **envp)
+{
+    execve (file, argv, envp);
+    if (errno != ENOEXEC)
+        return;
+
+    size_t argc = 0;
+    while (argv[argc])
+        argc++;
+    char **sh_argv = calloc (argc + 2, sizeof *sh_argv);
+    if (!sh_argv)
+        return;
+    sh_argv[0] = "sh";
+    sh_argv[1] = (char *) file;
+    memcpy (sh_argv + 2, argv + 1, argc * sizeof *argv);
+    execve ("/bin/sh", sh_argv, envp);
+    int err = errno;
+    free (sh_argv);
+    errno = err;
+}
+
+/* Search the command child's environment, after any requested chdir.
+   A standalone builtin can supply a missing program in a builtin-only
+   rootfs. A file selected by PATH always gets the first chance to run. */
+static void
+bos_exec_program (const char *program, char **argv, char **envp, int allow_builtin)
+{
+    extern char **environ;
+    char **child_env = envp ? envp : environ;
+    if (strchr (program, '/')) {
+        bos_exec_file (program, argv, child_env);
+        return;
+    }
+    if (!*program) {
+        errno = ENOENT;
+        return;
+    }
+    const char *path = "/bin:/usr/bin";
+    for (char **entry = child_env; *entry; entry++)
+        if (!strncmp (*entry, "PATH=", 5)) {
+            path = *entry + 5;
+            break;
+        }
+    int denied = 0;
+    for (;;) {
+        const char *end = strchr (path, ':');
+        size_t n = end ? (size_t) (end - path) : strlen (path);
+        char *file = xmalloc (n + strlen (program) + 2);
+        memcpy (file, path, n);
+        if (n)
+            file[n++] = '/';
+        strcpy (file + n, program);
+        bos_exec_file (file, argv, child_env);
+        int err = errno;
+        /* An executable with a missing interpreter is still a real file. */
+        if (err == ENOENT && allow_builtin && access (file, F_OK) == 0)
+            allow_builtin = 0;
+        free (file);
+        if (err == EACCES)
+            denied = 1;
+        else if (err != ENOENT && err != ENOTDIR) {
+            errno = err;
+            return;
+        }
+        if (!end)
+            break;
+        path = end + 1;
+    }
+    if (allow_builtin && !denied)
+        bos_run_program (program, argv, envp);
+    errno = denied ? EACCES : ENOENT;
 }
 
 #endif

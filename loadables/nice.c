@@ -162,8 +162,7 @@ nice_builtin (WORD_LIST *list)
             fprintf (stderr, "nice: setpriority(%d): %s\n", incr, strerror (errno));
             /* POSIX says: continue anyway with the original priority. */
         }
-        bos_run_program (argv[0], argv, NULL);
-        execvp (argv[0], argv);
+        bos_exec_program (argv[0], argv, NULL, 1);
         int err = errno;
         fprintf (stderr, "nice: '%s': %s\n", argv[0], strerror (err));
         _exit (err == ENOENT ? 127 : 126);
@@ -186,7 +185,7 @@ nice_builtin (WORD_LIST *list)
 
 char *nice_doc[] = {
     "Run CMD with adjusted scheduling niceness (POSIX nice).",
-    "CMD is a program; one that a builtin stands in for runs as that builtin.",
+    "Search PATH for CMD. A standalone builtin can supply a missing program.",
     "",
     "    bashnice [--help|--version] [-n N | --adjustment=N | -N] CMD [ARGS...]",
     "    bashnice                 (print current niceness)",

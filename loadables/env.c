@@ -487,23 +487,6 @@ nomem:
 }
 
 static void
-bashenv_exec_shell_fallback (const char *program, char **argv, int argc, char **envp)
-{
-    char **sh_argv = calloc ((size_t) argc + 2, sizeof *sh_argv);
-    if (!sh_argv)
-        return;
-
-    sh_argv[0] = "sh";
-    sh_argv[1] = (char *) program;
-    for (int i = 1; i < argc; i++)
-        sh_argv[i + 1] = argv[i];
-    sh_argv[argc + 1] = NULL;
-
-    execve ("/bin/sh", sh_argv, envp);
-    free (sh_argv);
-}
-
-static void
 bashenv_list_signals (void)
 {
     sigset_t mask;
@@ -1069,29 +1052,15 @@ env_builtin (WORD_LIST *list)
                 fprintf (stderr, "   arg[%d]= \xe2\x80\x98%s\xe2\x80\x99\n",
                          k, argv[k]);
         }
-        /* With PATH set or unset here, a builtin stands in for a program
-           only where that PATH finds it, so `env -i PATH=. printf` fails
-           with 127 as GNU env's does (x6-101). */
+        /* A caller that explicitly changes PATH requests a filesystem
+           search even on a system with builtin-only commands (x6-101). */
         int path_changed = 0;
         for (int j = 0; j < n_set; j++)
             if (!strncmp (setv[j], "PATH=", 5)) path_changed = 1;
         for (int j = 0; j < n_unset; j++)
             if (!strcmp (unsetv[j], "PATH")) path_changed = 1;
-        if (!path_changed || bos_path_finds (program, envp))
-            bos_run_program (program, argv, envp);
-        /* execvpe gets its search PATH through getenv. Bash's getenv reads
-           its variable tables first, falling back to environ only without
-           shell_variables. Detach those tables only in this exec-only child
-           and keep the original envp strings alive for execvpe. */
-        temporary_env = NULL;
-        shell_variables = NULL;
-        environ = envp;
-        execvpe (program, argv, envp);
+        bos_exec_program (program, argv, envp, !path_changed);
         int err = errno;
-        if (err == ENOEXEC) {
-            bashenv_exec_shell_fallback (program, argv, argc, envp);
-            err = errno;
-        }
         /* GNU quotes the name and, when a missing name holds white space
            (a whole shebang line passed as one word), points at -S. */
         {

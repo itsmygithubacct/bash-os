@@ -60,6 +60,16 @@ class ProcessWrapperState(unittest.TestCase):
                 result = self.shell('export PATH=$PWD; "$@" private-wrapper-command', *wrapper)
                 self.assertEqual((result.returncode, result.stdout), (0, b"found\n"), result.stderr)
 
+    def test_path_program_with_builtin_name_and_no_shebang(self):
+        program = self.root / "printf"
+        program.write_text("printf '<%s>|%s\\n' \"$1\" \"$#\"\n")
+        program.chmod(0o700)
+        for wrapper in (["env"], ["nice"], ["nohup"], ["timeout", "2"]):
+            with self.subTest(wrapper=wrapper[0]):
+                result = self.shell('export PATH=.; "$@" printf "two words" ""', *wrapper)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, b"<two words>|2\n", b""))
+
     def test_background_children_are_reaped_and_chld_traps_survive(self):
         for wrapper in self.wrappers:
             with self.subTest(wrapper=wrapper[0]):

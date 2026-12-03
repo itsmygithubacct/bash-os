@@ -413,8 +413,7 @@ timeout_builtin (WORD_LIST *list)
                 close (pfd);
             }
         }
-        bos_run_program (argv[0], argv, NULL);
-        execvp (argv[0], argv);
+        bos_exec_program (argv[0], argv, NULL, 1);
         /* Preserve execvp's error across diagnostic formatting and flushing. */
         int exec_error = errno;
         fprintf (stderr, "timeout: failed to run command '%s': %s\n",
