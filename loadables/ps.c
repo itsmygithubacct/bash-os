@@ -808,6 +808,7 @@ typedef enum {
     K_PID, K_PPID, K_PGRP, K_SID, K_TPGID, K_LWP, K_NLWP,
     K_EUID, K_RUID, K_SUID, K_FSUID, K_EGID, K_RGID, K_SGID, K_FSGID,
     K_EUSER, K_RUSER, K_SUSER, K_FSUSER, K_EGROUP, K_RGROUP, K_SGROUP, K_FSGROUP,
+    K_SUPGID, K_SUPGRP, K_OOM, K_OOMADJ,
     K_STATE, K_STAT, K_COMM, K_FNAME, K_ARGS,
     K_TIME, K_BSDTIME, K_STIME, K_START, K_BSDSTART, K_LSTART, K_ETIME, K_ETIMES,
     K_PCPU, K_PMEM, K_C, K_RSS, K_VSZ, K_SZ,
@@ -851,6 +852,10 @@ static const bps_key bps_keys[] = {
     { "suid",       "SUID",     5, 'R', BPS_NUM, K_SUID },
     { "svuid",      "SVUID",    5, 'R', BPS_NUM, K_SUID },
     { "fsuid",      "FSUID",    5, 'R', BPS_NUM, K_FSUID },
+    { "supgid",     "SUPGID",  20, 'L', BPS_CUT, K_SUPGID },
+    { "supgrp",     "SUPGRP",  40, 'L', BPS_CUT, K_SUPGRP },
+    { "oom",        "OOM",      4, 'R', BPS_NUM, K_OOM },
+    { "oomadj",     "OOMADJ",   5, 'R', BPS_NUM, K_OOMADJ },
     { "gid",        "GID",      5, 'R', BPS_NUM, K_EGID },
     { "egid",       "EGID",     5, 'R', BPS_NUM, K_EGID },
     { "rgid",       "RGID",     5, 'R', BPS_NUM, K_RGID },
@@ -974,7 +979,9 @@ bps_col_set (bps_colspec *c, const bps_key *k, const char *header)
     c->key = k;
     snprintf (c->header, sizeof c->header, "%s", header ? header : k->header);
     int hl = (int) strlen (c->header);
-    c->width = hl > k->width ? hl : k->width;
+    /* procps uses five columns for oom_score_adj even though its
+       default heading is six characters wide. */
+    c->width = hl > k->width && (header || k->col != K_OOMADJ) ? hl : k->width;
     return 0;
 }
 
@@ -1110,6 +1117,34 @@ bps_read_small (const bps_proc *p, const char *name, int link, char *buf, size_t
     buf[strcspn (buf, "\n")] = '\0';
 }
 
+/* Status can contain thousands of supplementary groups. Only read the
+   full line when a group-list column is actually requested. */
+static void
+bps_supp_groups (const bps_proc *p, int names, char *buf, size_t n)
+{
+    char path[BPS_PATH_MAX], *line = NULL;
+    size_t cap = 0, used = 0;
+    int tid = p->lwp == p->pid ? 0 : p->lwp;
+    snprintf (buf, n, "-");
+    if (bps_proc_task_path (path, sizeof path, p->pid, tid, "status") < 0) return;
+    FILE *fp = fopen (path, "r");
+    if (!fp) return;
+    while (getline (&line, &cap, fp) >= 0) {
+        if (strncmp (line, "Groups:", 7)) continue;
+        char *save, *id = strtok_r (line + 7, " \t\n", &save);
+        while (id && used < n - 1) {
+            const char *value = names ? bps_group ((gid_t) strtoul (id, NULL, 10)) : id;
+            int len = snprintf (buf + used, n - used, "%s%s", used ? "," : "", value);
+            if (len < 0 || (size_t) len >= n - used) break;
+            used += len;
+            id = strtok_r (NULL, " \t\n", &save);
+        }
+        break;
+    }
+    free (line);
+    fclose (fp);
+}
+
 static int
 bps_is_rt (const bps_proc *p)
 {
@@ -1148,6 +1183,11 @@ bps_num_value (const bps_proc *p, bps_col col)
         case K_TPGID: return p->tpgid;
         case K_LWP: return p->lwp;
         case K_NLWP: return p->num_threads;
+        case K_OOM: case K_OOMADJ: {
+            char value[32];
+            bps_read_small (p, col == K_OOM ? "oom_score" : "oom_score_adj", 0, value, sizeof value);
+            return strtol (value, NULL, 10);
+        }
         case K_EUID: return p->uid;
         case K_RUID: return p->ruid;
         case K_SUID: return p->suid;
@@ -1211,6 +1251,8 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
         case K_ARGS:  bps_command (p, 1, buf, n); break;
         case K_TIME:  bps_fmt_cputime (p->utime + p->stime, buf, n); break;
         case K_BSDTIME: bps_fmt_aux_time (p->utime + p->stime, buf, n); break;
+        case K_SUPGID: case K_SUPGRP: bps_supp_groups (p, col == K_SUPGRP, buf, n); break;
+        case K_OOM: case K_OOMADJ:
         case K_CPUTIMES: snprintf (buf, n, "%lld", bps_num_value (p, col)); break;
         case K_NS_PID: case K_NS_MNT: case K_NS_NET: case K_NS_IPC:
         case K_NS_UTS: case K_NS_USER: case K_NS_CGROUP: case K_NS_TIME: {

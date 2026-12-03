@@ -329,6 +329,17 @@
       "script": "ps -Tp $$ | head -1\nps -T --pid $$ --no-headers --format tid | awk -v pid=$$ '$1 == pid { print \"main thread\" }'\nps -LT -p $$ >/dev/null",
       "expected_status": 1,
       "stderr": "exact"
+    },
+    {
+      "id": "own-groups-and-oom",
+      "kind": "parity",
+      "purpose": "Verify group lists and OOM fields against the selected process, independent of the account or OOM score.",
+      "requires": [
+        "ps"
+      ],
+      "script": "ids=$(sed -n 's/^Groups:[[:blank:]]*//p' /proc/$$/status)\nread -ra groups <<< \"$ids\"\nIFS=,\n[[ $(ps -p $$ -o supgid=) == \"${groups[*]:--}\" ]] || exit 1\nfor key in oom oomadj; do\n    path=oom_score\n    [[ $key == oom ]] || path=oom_score_adj\n    read -r want < \"/proc/$$/$path\"\n    got=$(ps -p $$ -o \"$key=\")\n    [[ ${got// /} == \"$want\" ]] || exit 1\ndone\nprintf 'ok\\n'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
