@@ -345,6 +345,11 @@
 +            b->flags &= ~BUILTIN_ENABLED;
 +        }
 +    }
+--- builtins/evalstring.c
++++ builtins/evalstring.c
+@@ -201 +201 @@
+-  return (command->type == cm_simple && !command->redirects &&
++  return (bashos_dash_mode == 0 && command->type == cm_simple && !command->redirects &&
 --- builtins/read.def
 +++ builtins/read.def
 @@ -308 +308 @@
@@ -364,9 +369,89 @@
 +	default:
 +	  if (bashos_dash_mode)
 +	    return (EX_BADUSAGE);
+--- parse.y
++++ parse.y
+@@ -3744 +3744 @@
+-      else if MBTEST(character == '&' && peek_char == '>')
++      else if MBTEST(character == '&' && peek_char == '>' && bashos_dash_mode == 0)
+@@ -3796 +3796 @@
+-      if MBTEST((character != '>' && character != '<') || peek_char != '(') /*)*/
++      if MBTEST(bashos_dash_mode || (character != '>' && character != '<') || peek_char != '(') /*)*/
+@@ -4194 +4194 @@
+-      if MBTEST((ch == '<' || ch == '>') && (tflags & LEX_GTLT) == 0)
++      if MBTEST(bashos_dash_mode == 0 && (ch == '<' || ch == '>') && (tflags & LEX_GTLT) == 0)
+@@ -4591,1 +4591,6 @@
+       /* Non-interactive shells exit on parse error in a command substitution. */
++      if (bashos_dash_mode && interactive_shell == 0)
++        {
++          set_exit_status (EX_BADUSAGE);
++          jump_to_top_level (EXITPROG);
++        }
+@@ -5494 +5499 @@
+-      if MBTEST(shellexp (character))
++      if MBTEST(shellexp (character) && (character == '$' || bashos_dash_mode == 0))
+@@ -5653 +5658 @@
+-      else if MBTEST(character == '=' && token_index > 0 && (assignment_acceptable (last_read_token) || (parser_state & PST_ASSIGNOK)) && token_is_assignment (token, token_index))
++      else if MBTEST(bashos_dash_mode == 0 && character == '=' && token_index > 0 && (assignment_acceptable (last_read_token) || (parser_state & PST_ASSIGNOK)) && token_is_assignment (token, token_index))
+--- y.tab.c
++++ y.tab.c
+@@ -6103 +6103 @@
+-      else if MBTEST(character == '&' && peek_char == '>')
++      else if MBTEST(character == '&' && peek_char == '>' && bashos_dash_mode == 0)
+@@ -6155 +6155 @@
+-      if MBTEST((character != '>' && character != '<') || peek_char != '(') /*)*/
++      if MBTEST(bashos_dash_mode || (character != '>' && character != '<') || peek_char != '(') /*)*/
+@@ -6553 +6553 @@
+-      if MBTEST((ch == '<' || ch == '>') && (tflags & LEX_GTLT) == 0)
++      if MBTEST(bashos_dash_mode == 0 && (ch == '<' || ch == '>') && (tflags & LEX_GTLT) == 0)
+@@ -6950,1 +6950,6 @@
+       /* Non-interactive shells exit on parse error in a command substitution. */
++      if (bashos_dash_mode && interactive_shell == 0)
++        {
++          set_exit_status (EX_BADUSAGE);
++          jump_to_top_level (EXITPROG);
++        }
+@@ -7853 +7858 @@
+-      if MBTEST(shellexp (character))
++      if MBTEST(shellexp (character) && (character == '$' || bashos_dash_mode == 0))
+@@ -8012 +8017 @@
+-      else if MBTEST(character == '=' && token_index > 0 && (assignment_acceptable (last_read_token) || (parser_state & PST_ASSIGNOK)) && token_is_assignment (token, token_index))
++      else if MBTEST(bashos_dash_mode == 0 && character == '=' && token_index > 0 && (assignment_acceptable (last_read_token) || (parser_state & PST_ASSIGNOK)) && token_is_assignment (token, token_index))
+--- subst.c
++++ subst.c
+@@ -11378 +11378 @@
+-	    if (string[++sindex] != LPAREN || (quoted & (Q_HERE_DOCUMENT|Q_DOUBLE_QUOTES)) || (word->flags & W_NOPROCSUB))
++	    if (string[++sindex] != LPAREN || bashos_dash_mode || (quoted & (Q_HERE_DOCUMENT|Q_DOUBLE_QUOTES)) || (word->flags & W_NOPROCSUB))
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -4244,7 +4244,7 @@
+ 	  if (do_redirections (redirects, RX_ACTIVE) == 0)
+ 	    exit (EXECUTION_SUCCESS);
+ 	  else
+-	    exit (EXECUTION_FAILURE);
++	    exit (bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE);
+ 	}
+       else
+ 	{
+@@ -4272,3 +4272,3 @@
+       if (r != 0)
+-	return (EXECUTION_FAILURE);
++	return (bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE);
+       else if (last_command_subst_pid != NO_PID)
 --- builtins/command.def
 +++ builtins/command.def
 @@ -113,1 +113,3 @@
  	  found = describe_command (list->word->word, verbose|use_standard_path);
 +	  if (bashos_dash_mode && verbose == CDESC_REUSABLE)
 +	    return (found ? EXECUTION_SUCCESS : EX_NOTFOUND);
+--- subst.c
++++ subst.c
+@@ -1722 +1722 @@
+-      if ((string[i] == '<' || string[i] == '>') && string[i+1] == LPAREN)
++      if (bashos_dash_mode == 0 && (string[i] == '<' || string[i] == '>') && string[i+1] == LPAREN)
+@@ -1930 +1930 @@
+-      if ((string[i] == '<' || string[i] == '>') && string[i+1] == LPAREN)
++      if (bashos_dash_mode == 0 && (string[i] == '<' || string[i] == '>') && string[i+1] == LPAREN)
+@@ -2214 +2214 @@
+-  noprocsub = (flags & SD_NOPROCSUB);
++  noprocsub = bashos_dash_mode || (flags & SD_NOPROCSUB);
