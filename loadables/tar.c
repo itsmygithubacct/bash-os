@@ -839,6 +839,7 @@ int tar_builtin(WORD_LIST *list)
             if (bashos_pax_xform_add(&xforms, value) < 0) { rc = 2; goto done; }
             continue;
         }
+        else if (!end_options && !strcmp(w, "--clamp-mtime")) { writer.clamp_mtime = 1; continue; }
         else if (!end_options && (!strcmp(w, "--mtime") || !strncmp(w, "--mtime=", 8))) {
             if (w[7] == '=') value = w + 8;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
@@ -930,6 +931,9 @@ int tar_builtin(WORD_LIST *list)
     if (mode == 'c' && !member_count) {
         builtin_error("Cowardly refusing to create an empty archive");
         fputs(TAR_TRY, stderr); rc = 2; goto done;
+    }
+    if (writer.clamp_mtime && !writer.override_mtime) {
+        builtin_error("--clamp-mtime needs a date specified using --mtime"); fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
     if (writer.override_mtime && mode != 'c') goto invalid;
     /* -g, -G and -N as GNU tar checks them. */

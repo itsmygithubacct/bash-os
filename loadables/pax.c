@@ -2338,7 +2338,9 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         return 0;
     }
     struct stat st = *stp;
-    if(ctx->override_mtime) st.st_mtime = ctx->mtime;
+    if(ctx->override_mtime && (!ctx->clamp_mtime || st.st_mtime >= ctx->mtime)){
+        st.st_mtime = ctx->mtime; st.st_mtim.tv_nsec = 0;
+    }
     if(ctx->override_uid) st.st_uid = (uid_t)ctx->uid;
     if(ctx->override_gid) st.st_gid = (gid_t)ctx->gid;
     /* ustar's uname/gname: the owner's names, as GNU tar and pax store,
@@ -2388,7 +2390,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         for(int i = 0; i < 3 && !bad; i++){
             char num[48];
             /* A whole-second mtime is the header's own, as GNU leaves it. */
-            if(i == 0 && (ctx->override_mtime || !ts[0]->tv_nsec)) continue;
+            if(i == 0 && !ts[0]->tv_nsec) continue;
             {
                 snprintf(num, sizeof num, "%lld.%09ld", (long long)ts[i]->tv_sec, ts[i]->tv_nsec);
                 size_t n = strlen(num);
@@ -2398,7 +2400,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
             bad = append_pax_record(&extra, &el, &ec, keys[i], num) < 0;
         }
         if(bad){ free(extra); builtin_error("out of memory"); return 1; }
-        if(st.st_mtim.tv_nsec && !ctx->override_mtime) numext &= ~PAX_EXT_MTIME;
+        if(st.st_mtim.tv_nsec) numext &= ~PAX_EXT_MTIME;
     }
     int has_extra = extra && *extra;
 
@@ -2491,7 +2493,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
             builtin_error("%s: link name is too long; not dumped", target);
             memcpy(cut, target, 100); cut[100] = '\0'; target = cut; need_link_ext = 0;
         }
-        numext = pax_numeric_ext(&st, 0) & (ctx->posix && st.st_mtim.tv_nsec && !ctx->override_mtime ? ~PAX_EXT_MTIME : ~0); /* Hardlinks have no body/size record. */
+        numext = pax_numeric_ext(&st, 0) & (ctx->posix && st.st_mtim.tv_nsec ? ~PAX_EXT_MTIME : ~0); /* Hardlinks have no body/size record. */
         if(ctx->strict_ustar && !fmt && need_link_ext){
             builtin_error("%s: link name is too long; not dumped", target); free(extra); return 1;
         }
@@ -2601,7 +2603,9 @@ char *bashos_pax_member_name(const struct bashos_pax_write_context *ctx, const c
 int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp,
                              const char *dumpdir, size_t len, struct bashos_pax_write_context *ctx){
     struct stat st = *stp;
-    if(ctx->override_mtime) st.st_mtime = ctx->mtime;
+    if(ctx->override_mtime && (!ctx->clamp_mtime || st.st_mtime >= ctx->mtime)){
+        st.st_mtime = ctx->mtime; st.st_mtim.tv_nsec = 0;
+    }
     if(ctx->override_uid) st.st_uid = (uid_t)ctx->uid;
     if(ctx->override_gid) st.st_gid = (gid_t)ctx->gid;
     hdr_uname = ctx->set_uname ? ctx->uname : owner_name(st.st_uid);
@@ -3432,6 +3436,7 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
     else if(!strncmp(kv, "gid:=", 5)) { bad = pax_number(kv + 5, &writer->gid) < 0; writer->override_gid = 1; }
     else if(!strncmp(kv, "uname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->uname, sizeof writer->uname, "%s", kv + 7); writer->set_uname = 1; }
     else if(!strncmp(kv, "gname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->gname, sizeof writer->gname, "%s", kv + 7); writer->set_gname = 1; }
+    else if(!strcmp(kv, "clamp-mtime")) writer->clamp_mtime = 1;
     else if(!strncmp(kv, "exclude:=", 9)) { bad = *nexcl == 64 || !kv[9]; if(!bad) excl[(*nexcl)++] = kv + 9; }
     else if(!strncmp(kv, "exclude-ignore:=", 16)) return bashos_pax_add_rule_file(writer, kv + 16, 0);
     else if(!strncmp(kv, "exclude-tag-all:=", 17)) return bashos_pax_add_rule_file(writer, kv + 17, 1);
