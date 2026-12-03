@@ -345,6 +345,12 @@ typedef struct {
     char *pattern;         /* -p PAT, +/PAT */
     int rawctl;            /* 0, 'R' (colour sequences raw) or 'r' (all raw) */
     int charset;           /* 'u' UTF-8, 'l' latin1, 'a' ASCII */
+    int shift_step;        /* -# N: columns per horizontal scroll, 0 for half */
+    int uspecial;          /* -U: backspace, tab and CR shown as ^H, ^I, ^M */
+    int force;             /* -f: no binary-file question */
+    char *prompt_str;      /* -P: the short prompt, in less's prompt language */
+    char *logfile;         /* -o/-O: copy piped input here */
+    int log_over;          /* -O: replace an existing log file */
 } bl_less_opts;
 
 /* less(1)'s display of a line on a terminal. Without -r or -R, control
@@ -366,12 +372,16 @@ typedef struct {
     int col;               /* columns used on this screen line */
     int room;              /* columns available with -S, else 0 */
     int full;              /* -S: the line is cut here */
+    int skip;              /* columns still hidden by a horizontal scroll */
 } bl_out;
+
+/* Set while a line is measured: nothing is written, columns are counted. */
+static int bl_measuring;
 
 static void
 bl_attr (bl_out *w, int attr)
 {
-    if (w->attr == attr) return;
+    if (w->attr == attr || bl_measuring) return;
     switch (w->attr)
     {
     case BL_ATTR_BOLD: fputs ("\033[0m", stdout); break;
@@ -393,9 +403,10 @@ static void
 bl_emit (bl_out *w, const char *s, size_t n, int width, int attr)
 {
     if (w->full) return;
+    if (w->skip > 0) { w->skip = w->skip > width ? w->skip - width : 0; return; }
     if (w->room > 0 && w->col + width > w->room) { w->full = 1; return; }
     bl_attr (w, attr);
-    fwrite (s, 1, n, stdout);
+    if (!bl_measuring) fwrite (s, 1, n, stdout);
     w->col += width;
 }
 
@@ -463,23 +474,25 @@ bl_byte_printable (unsigned char c, int charset)
     return charset == 'l' && c >= 0xa0;
 }
 
-static void
+static int bl_shift;        /* columns scrolled to the right (-S) */
+
+static int
 bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t lineno, int cols)
 {
     int prefix = 0;
     if (o->numbers)
-        prefix = printf ("%7zu ", lineno + 1);
+        prefix = bl_measuring ? 8 : printf ("%7zu ", lineno + 1);
     int room = cols > prefix ? cols - prefix : cols;
     size_t len = linelen;
     if (len && line[len - 1] == '\n') len--;
-    bl_out w = { BL_ATTR_NONE, 0, o->chop ? room : 0, 0 };
+    bl_out w = { BL_ATTR_NONE, 0, o->chop ? room : 0, 0, o->chop ? bl_shift : 0 };
     int link_seen = 0;
     char buf[16];
     for (size_t i = 0; i < len && !w.full; )
     {
         unsigned char c = (unsigned char) line[i];
         /* Backspace overstrike between two printable ASCII characters. */
-        if (i + 2 < len && line[i + 1] == '\b' && c >= 0x20 && c < 0x7f
+        if (!o->uspecial && i + 2 < len && line[i + 1] == '\b' && c >= 0x20 && c < 0x7f
             && (unsigned char) line[i + 2] >= 0x20 && (unsigned char) line[i + 2] < 0x7f)
         {
             char a = line[i], b = line[i + 2];
@@ -490,7 +503,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
             i += 3;
             continue;
         }
-        if (c == '\t')
+        if (c == '\t' && !o->uspecial)
         {
             int stop = o->tabs > 0 ? o->tabs : 8;
             int next = (w.col / stop + 1) * stop;
@@ -501,7 +514,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
             i++;
             continue;
         }
-        if (c == '\r' && i + 1 == len && linelen > len)
+        if (c == '\r' && i + 1 == len && linelen > len && !o->uspecial)
             break;                  /* CR LF: the carriage return is hidden */
         if (c == 0x1b && o->rawctl == 'R')
         {
@@ -513,7 +526,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
                 {
                     /* Colour and hyperlink sequences take no columns. */
                     bl_attr (&w, BL_ATTR_NONE);
-                    fwrite (line + i, 1, end - i, stdout);
+                    if (!bl_measuring) fwrite (line + i, 1, end - i, stdout);
                     if (kind == 'o') link_seen = 1;
                 }
                 i = end;
@@ -576,6 +589,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
         i++;
     }
     bl_attr (&w, BL_ATTR_NONE);
+    if (bl_measuring) return prefix + w.col;
     if (o->rawctl == 'R')
     {
         /* less 668 resets the attributes, and closes any hyperlink. */
@@ -583,6 +597,51 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
         if (link_seen) fputs ("\033]8;;\033\\", stdout);
     }
     putchar ('\n');
+    return prefix + w.col;
+}
+
+/* Screen rows line I takes: long lines fold onto further rows unless -S. */
+static int
+bl_line_rows (const bl_lines *ls, size_t i, const bl_less_opts *o, int cols)
+{
+    if (o->chop || cols <= 0) return 1;
+    bl_measuring = 1;
+    int width = bl_render_line (ls->v[i], ls->len[i], o, i, cols);
+    bl_measuring = 0;
+    return width <= cols ? 1 : (width + cols - 1) / cols;
+}
+
+/* The top line that shows the end of the input on the last page. */
+static size_t
+bl_end_top (const bl_lines *ls, int rows, const bl_less_opts *o, int cols)
+{
+    size_t top = ls->n;
+    int used = 0;
+    while (top > 0)
+    {
+        int r = bl_line_rows (ls, top - 1, o, cols);
+        if (used + r > rows) break;
+        used += r;
+        top--;
+    }
+    return top < ls->n ? top : (ls->n ? ls->n - 1 : 0);
+}
+
+/* How many lines from TOP fit in ROWS screen rows (at least one). */
+static size_t
+bl_page_lines (const bl_lines *ls, size_t top, int rows, const bl_less_opts *o, int cols)
+{
+    size_t n = 0;
+    int used = 0;
+    while (top + n < ls->n)
+    {
+        int r = bl_line_rows (ls, top + n, o, cols);
+        if (used + r > rows && n) break;
+        used += r;
+        n++;
+        if (used >= rows) break;
+    }
+    return n;
 }
 
 /* The charset less(1) would choose: LESSCHARSET, else the locale's. */
@@ -700,6 +759,115 @@ bl_show_prompt (int tty, const bl_lines *ls, size_t top, int rows, const bl_less
     }
 }
 
+/* What a less prompt string can refer to (less(1) PROMPTS). */
+typedef struct {
+    const char *name;
+    size_t top, bottom, lines;          /* 1-based lines; LINES is the total */
+    size_t btop, bbottom, bytes;
+    int at_end, index, count, first;
+} bl_pctx;
+
+/* The value of the prompt item at P ("lt", "pb", ...), as a number, or -1
+   when it is not known. *LEN is the item's length. */
+static long long
+bl_prompt_value (const char *p, const bl_pctx *c, int *len)
+{
+    *len = 1;
+    char k = p[0], w = p[1];
+    int where = (w == 't' || w == 'b' || w == 'B' || w == 'm' || w == 'j') ? w : 0;
+    if (where && strchr ("blpdP", k)) *len = 2;
+    size_t line = where == 'b' || where == 'B' ? c->bottom : c->top;
+    size_t byte = where == 'b' || where == 'B' ? c->bbottom : c->btop;
+    switch (k)
+    {
+    case 'l': return (long long) line;
+    case 'L': return (long long) c->lines;
+    case 'b': return (long long) byte;
+    case 'B': case 's': return (long long) c->bytes;
+    case 'p': return c->bytes ? (long long) (byte * 100 / c->bytes) : -1;
+    case 'P': return c->lines ? (long long) (line * 100 / c->lines) : -1;
+    case 'd': case 'D': return -1;
+    case 'i': return c->index + 1;
+    case 'm': return c->count;
+    }
+    return -1;
+}
+
+/* Skip from P to the end of the current branch: the ':' (when COLON) or
+   '.' at this nesting level. Returns the position after it. */
+static const char *
+bl_prompt_skip (const char *p, int colon)
+{
+    int depth = 0;
+    for (; *p; p++)
+    {
+        if (*p == '\\' && p[1]) { p++; continue; }
+        if (*p == '%' && p[1]) { p++; if (strchr ("blpdP", *p) && p[1] && strchr ("tbBmj", p[1])) p++; continue; }
+        if (*p == '?') { depth++; continue; }
+        if (*p == '.') { if (!depth) return p + 1; depth--; continue; }
+        if (*p == ':' && !depth && colon) return p + 1;
+    }
+    return p;
+}
+
+/* Expand the less prompt FMT into OUT. */
+static void
+bl_prompt_eval (const char *fmt, const bl_pctx *c, char *out, size_t sz)
+{
+    size_t n = 0;
+    char num[32];
+#define BL_PUT(s) do { for (const char *q_ = (s); *q_ && n + 1 < sz; ) out[n++] = *q_++; } while (0)
+    for (const char *p = fmt; *p; )
+    {
+        if (*p == '\\' && p[1]) { char ch[2] = { p[1], 0 }; BL_PUT (ch); p += 2; continue; }
+        if (*p == '?')
+        {
+            p++;
+            int len = 1, truth;
+            switch (*p)
+            {
+            case 'a': truth = n > 0; break;
+            case 'e': truth = c->at_end; break;
+            case 'f': truth = c->name && *c->name; break;
+            case 'n': truth = c->first; break;
+            case 'x': truth = c->index + 1 < c->count; break;
+            case 'm': truth = c->count > 1; break;
+            default: truth = bl_prompt_value (p, c, &len) > 0; break;
+            }
+            p += *p ? len : 0;
+            if (!truth) p = bl_prompt_skip (p, 1);
+            continue;
+        }
+        if (*p == ':') { p = bl_prompt_skip (p + 1, 0); continue; }
+        if (*p == '.') { p++; continue; }
+        if (*p == '%' && p[1])
+        {
+            p++;
+            int len = 1;
+            switch (*p)
+            {
+            case 'f': BL_PUT (c->name ? c->name : "-"); break;
+            case 'F': { const char *b = c->name ? strrchr (c->name, '/') : NULL;
+                        BL_PUT (b ? b + 1 : c->name ? c->name : "-"); break; }
+            case 'x': case 'E': case 'g': case 'o': break;
+            case 't': while (n && out[n - 1] == ' ') n--; break;
+            default:
+            {
+                long long v = bl_prompt_value (p, c, &len);
+                if (v < 0) BL_PUT ("?");
+                else { snprintf (num, sizeof num, "%lld", v); BL_PUT (num); }
+            }
+            }
+            p += len;
+            continue;
+        }
+        char ch[2] = { *p++, 0 };
+        BL_PUT (ch);
+    }
+#undef BL_PUT
+    out[n] = '\0';
+}
+
 /* This library may be omitted from a minimal shell build. */
 extern int bt_compiled_lookup (const char *, const char *, int *, int32_t *, char **, int *)
     __attribute__ ((weak));
@@ -791,6 +959,86 @@ bl_read_added (FILE *f, bl_lines *ls)
     return 1;
 }
 
+/* less's test: more than five non-text bytes among the first 256. */
+static int
+bl_looks_binary (const bl_lines *ls, const bl_less_opts *o)
+{
+    int bad = 0;
+    size_t seen = 0;
+    for (size_t i = 0; i < ls->n && seen < 256; i++)
+        for (size_t j = 0; j < ls->len[i] && seen < 256; )
+        {
+            const unsigned char *b = (const unsigned char *) ls->v[i] + j;
+            size_t left = ls->len[i] - j;
+            size_t step = 1;
+            unsigned cp;
+            if (*b == 0x1b && o->rawctl) ;
+            else if (*b < 0x20 || *b == 0x7f)
+                bad += !strchr ("\t\n\r\b\f", *b) || !*b;
+            else if (*b >= 0x80)
+            {
+                if (o->charset == 'u' && (step = bl_utf8_seq (b, left, &cp)) > 0) ;
+                else { step = 1; bad += !bl_byte_printable (*b, o->charset); }
+            }
+            j += step; seen += step;
+        }
+    return bad > 5;
+}
+
+/* The '-' (change) and '_' (show) commands for option LETTER: the message
+   less gives for its new or current setting. */
+static const char *
+bl_less_toggle (bl_less_opts *o, int letter, int change)
+{
+    switch (letter)
+    {
+    case 'N':
+        if (change) o->numbers = !o->numbers;
+        return o->numbers ? "Constantly display line numbers"
+                          : change ? "Don't use line numbers" : "Use line numbers";
+    case 'S':
+        if (change) { o->chop = !o->chop; bl_shift = 0; }
+        return o->chop ? "Chop long lines" : "Fold long lines";
+    case 'i':
+        if (change) o->icase = o->icase ? 0 : 1;
+        return o->icase ? "Ignore case in searches" : "Case is significant in searches";
+    case 'I':
+        if (change) o->icase = o->icase == 2 ? 0 : 2;
+        return o->icase == 2 ? "Ignore case in searches and in patterns"
+                             : "Case is significant in searches";
+    case 'U':
+        if (change) o->uspecial = !o->uspecial;
+        return o->uspecial ? "Print backspace as ^H" : "Backspaces cause overstrike";
+    case 'm': case 'M':
+        if (change) o->prompt = o->prompt == letter ? 0 : letter;
+        return o->prompt == 'M' ? "Long prompt" : o->prompt == 'm' ? "Medium prompt" : "Short prompt";
+    case 'e': case 'E':
+        if (change) o->eof_quit = o->eof_quit == (letter == 'E' ? 2 : 1) ? 0 : letter == 'E' ? 2 : 1;
+        return o->eof_quit == 2 ? "Quit immediately at end-of-file"
+             : o->eof_quit == 1 ? "Quit at end-of-file" : "Don't quit at end-of-file";
+    case 'r': case 'R':
+        if (change) o->rawctl = o->rawctl == letter ? 0 : letter;
+        return o->rawctl == 'R' ? "Display ANSI sequences directly, other control characters as ^X"
+             : o->rawctl == 'r' ? "Display control characters directly"
+             : "Display control characters as ^X";
+    case '~':
+        if (change) o->no_tilde = !o->no_tilde;
+        return o->no_tilde ? "Don't display tildes after end of file" : "Display tildes after end of file";
+    case 'F':
+        if (change) o->quit_if_one = !o->quit_if_one;
+        return o->quit_if_one ? "Quit if end of file on first screen" : "Don't quit if end of file on first screen";
+    }
+    return NULL;
+}
+
+/* Write lines [FROM, TO) of LS to FP. */
+static void
+bl_write_lines (FILE *fp, const bl_lines *ls, size_t from, size_t to)
+{
+    for (size_t i = from; i < to && i < ls->n; i++)
+        fwrite (ls->v[i], 1, ls->len[i], fp);
+}
+
 static int
 bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
 {
@@ -847,6 +1095,21 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         raw.c_cc[VTIME] = 0;
         tcsetattr (tty, TCSANOW, &raw);
     }
+    if (name && !o->force && bl_looks_binary (ls, o))
+    {
+        /* less asks before painting a file full of control bytes. */
+        char q[4200];
+        snprintf (q, sizeof q, "\"%s\" may be a binary file.  See it anyway? ", name);
+        bl_write (tty, q);
+        int answer = bl_read_key (tty);
+        bl_write (tty, "\r\n");
+        if (answer != 'y' && answer != 'Y')
+        {
+            if (have_termios) tcsetattr (tty, TCSANOW, &old);
+            close (tty);
+            return 0;
+        }
+    }
 
     size_t top = 0, marks[26];
     for (int m = 0; m < 26; ++m) marks[m] = SIZE_MAX;
@@ -876,7 +1139,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
     struct sigaction old_winch, old_cont;
     int have_winch = 0, have_cont = 0;
     int first_prompt = 1;
-    int ends_seen = 0;
+    int ends_seen = 0, end_known = 0;
     if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
         cols = (int) ws.ws_col;
 
@@ -900,17 +1163,21 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             bl_resize_seen = 0;
         }
         bl_write (STDOUT_FILENO, "\033[H\033[J");
-        for (int r = 0; r < rows && top + (size_t) r < ls->n; r++)
-            bl_render_line (ls->v[top + (size_t) r], ls->len[top + (size_t) r],
-                            o, top + (size_t) r, cols);
+        size_t shown = bl_page_lines (ls, top, rows, o, cols);
+        int used = 0;
+        for (size_t r = 0; r < shown; r++)
+        {
+            int width = bl_render_line (ls->v[top + r], ls->len[top + r], o, top + r, cols);
+            used += o->chop || width <= cols ? 1 : (width + cols - 1) / cols;
+        }
         /* The prompt sits below the page: on the terminal's last row for a
            full-screen page, even when fewer lines remain, and directly under
            a shorter page set with -n. Flush the stdio content before writing
            control sequences through write(2). */
         if (!o->no_tilde)
-            for (size_t r = ls->n - top; r < (size_t)rows; ++r) puts ("~");
+            for (int r = used; r < rows; ++r) puts ("~");
         fflush (stdout);
-        int at_end = ls->n - top <= (size_t) rows;
+        int at_end = top + shown >= ls->n;
         /* -E leaves at the first end of the input, -e at the second. */
         if (at_end && o->eof_quit == 2) break;
         int prompt_row = 24;
@@ -923,16 +1190,27 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         bl_write (tty, position);
         if (follow) bl_write (tty, "Waiting for data... (interrupt to abort)");
         else if (notice) bl_write (tty, notice);
-        else if (manual[0]) {
-            snprintf (info, sizeof info, "Manual page %s line %zu %s", manual, top + 1,
-                      at_end ? "(END)" : "(press h for help or q to quit)");
+        else if (manual[0] || o->prompt_str) {
+            /* man-db's prompt for less, or the one -P gave. */
+            char fmt[256];
+            if (!o->prompt_str)
+                snprintf (fmt, sizeof fmt, "Manual page %s ?ltline %%lt?L/%%L.:byte %%bB?s/%%s..?e (END):"
+                          "?pB %%pB\\%%.. (press h for help or q to quit)", manual);
+            /* man's page comes through a pipe: less learns its length at
+               its end, and never its size. */
+            if (at_end) end_known = 1;
+            bl_pctx pc = { name, top + 1, top + shown, !manual[0] || end_known ? ls->n : 0,
+                           bl_bytes (ls, top), bl_bytes (ls, top + shown - (shown > 0)),
+                           manual[0] ? 0 : bl_bytes (ls, ls->n), at_end,
+                           files->index, files->count, first_prompt };
+            bl_prompt_eval (o->prompt_str ? o->prompt_str : fmt, &pc, info, sizeof info);
             bl_write (tty, info);
         }
         else if (files->count > 1 && first_prompt) {
             snprintf (info, sizeof info, "%s (file %d of %d)%s", name ? name : "-",
                       files->index + 1, files->count, at_end ? " (END)" : "");
             bl_write (tty, info);
-        } else bl_show_prompt (tty, ls, top, rows, o, name, first_prompt);
+        } else bl_show_prompt (tty, ls, top, (int) shown, o, name, first_prompt);
         bl_write (tty, "\033[m");
         first_prompt = 0;
 
@@ -965,7 +1243,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         if (follow && have_termios) tcsetattr (tty, TCSANOW, &raw);
         if (grew < 0) break;
         if (grew) {
-            top = ls->n > (size_t) rows ? ls->n - rows : 0;
+            top = bl_end_top (ls, rows, o, cols);
             continue;
         }
         if (bl_resize_seen)
@@ -1000,22 +1278,38 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         case BL_KEY_END:   c = 'G'; break;
         case BL_KEY_PGUP:  c = 'b'; break;
         case BL_KEY_PGDN:  c = ' '; break;
+        case BL_KEY_ESC:
+            /* ESC-) and ESC-( scroll sideways, ESC-v pages back. */
+            if (!bl_key_pending ()) continue;
+            c = bl_read_key (tty);
+            if (c == ')') c = BL_KEY_RIGHT;
+            else if (c == '(') c = BL_KEY_LEFT;
+            else if (c == 'v') { c = 'b'; break; }
+            else continue;
+            /* FALLTHROUGH */
         case BL_KEY_LEFT:
         case BL_KEY_RIGHT:
+        {
+            int step = numbered && count ? (int) count
+                     : o->shift_step > 0 ? o->shift_step : (cols / 2 > 0 ? cols / 2 : 1);
+            if (c == BL_KEY_RIGHT) bl_shift += step;
+            else bl_shift = bl_shift > step ? bl_shift - step : 0;
+            continue;
+        }
         case BL_KEY_INS:
         case BL_KEY_DEL:
-        case BL_KEY_ESC:
             continue;  /* ignore */
         default: break; /* plain ASCII byte — fall through */
         }
 
         if (c == 'q' || c == 'Q') break;
-        int forward = (c > 0 && c < 128 && strchr (" fjzed", c)) || c == 6 || c == 5 || c == 14 || c == 4;
+        int forward = (c > 0 && c < 128 && strchr (" fjzed", c)) || c == 6 || c == 5 || c == 14 || c == 4 || c == 22;
         if (forward && at_end && o->eof_quit == 1 && ++ends_seen >= 1) break;
         size_t last = ls->n ? ls->n - 1 : 0;
-        if (forward || c == 'b' || c == 2 || c == 'k' || c == 'u' || c == 21 || c == 'y' || c == 25 || c == 16) {
+        if (forward || c == 'b' || c == 'w' || c == 2 || c == 'k' || c == 'u' || c == 21 || c == 'y' || c == 25 || c == 16) {
             size_t step = 1;
-            if (c == ' ' || c == 'f' || c == 6 || c == 'b' || c == 2 || c == 'z') step = rows;
+            if (c == ' ' || c == 'f' || c == 6 || c == 22 || c == 'z') step = shown ? shown : 1;
+            if (c == 'b' || c == 'w' || c == 2) step = rows;
             if (c == 'd' || c == 4 || c == 'u' || c == 21) {
                 if (numbered && count && count <= INT_MAX) half = (int)count;
                 step = half;
@@ -1025,7 +1319,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         }
         else if (c == 'g' || c == '<' || c == 'G' || c == '>') {
             if (numbered) top = count && count <= ls->n ? count - 1 : count ? last : 0;
-            else top = (c == 'G' || c == '>') && ls->n > (size_t)rows ? ls->n - rows : 0;
+            else top = (c == 'G' || c == '>') ? bl_end_top (ls, rows, o, cols) : 0;
         }
         else if (c == '%' || c == 'p') {
             size_t total = bl_bytes (ls, ls->n);
@@ -1059,7 +1353,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         }
         else if (c == 'F' && stream) {
             ls = file;
-            top = ls->n > (size_t)rows ? ls->n - rows : 0;
+            top = bl_end_top (ls, rows, o, cols);
             follow = 1;
         }
         else if (c == ':') {
@@ -1124,6 +1418,66 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             if (bl_find (ls, last_pat, start, rev, &hit, o->icase))
                 top = hit;
             else notice = "Pattern not found  (press RETURN)";
+        }
+        else if (c == '-' || c == '_')
+        {
+            static char msg[160];
+            bl_write (tty, c == '-' ? "-" : "_");
+            int letter = bl_read_key (tty);
+            const char *what = letter > 0 && letter < 128 ? bl_less_toggle (o, letter, c == '-') : NULL;
+            if (what) snprintf (msg, sizeof msg, "%s  (press RETURN)", what);
+            else if (letter > ' ' && letter < 127)
+                snprintf (msg, sizeof msg, "There is no -%c option  (press RETURN)", letter);
+            else msg[0] = '\0';
+            if (msg[0]) notice = msg;
+        }
+        else if (c == 's' && !name && !getenv ("LESSSECURE"))
+        {
+            /* Save piped input. */
+            char path[4096];
+            if (bl_prompt_line (tty, "log file: ", path, sizeof path) == 0 && path[0])
+            {
+                FILE *fp = fopen (path, "w");
+                if (fp) { bl_write_lines (fp, file, 0, file->n); fclose (fp); }
+                else notice = "Cannot write to file  (press RETURN)";
+            }
+        }
+        else if (c == 's')
+            notice = "Input is not a pipe  (press RETURN)";
+        else if (c == '|' && !getenv ("LESSSECURE"))
+        {
+            /* | MARK COMMAND: the text from the screen to the mark goes to
+               COMMAND's input; "." is the screen, "^" and "$" the ends. */
+            bl_write (tty, "|mark: ");
+            int m = bl_read_key (tty);
+            size_t from = top, to = top + shown;
+            if (m == '^') from = 0;
+            else if (m == '$') to = ls->n;
+            else if (m >= 'a' && m <= 'z' && marks[m - 'a'] != SIZE_MAX)
+            {
+                size_t at = marks[m - 'a'];
+                if (at < top) from = at; else to = at + 1;
+            }
+            else if (m != '.' && m != BL_KEY_RET) continue;
+            char cmd[4096];
+            bl_write (tty, "\r\033[K");
+            if (bl_prompt_line (tty, "!", cmd, sizeof cmd) == 0)
+            {
+                if (have_termios) tcsetattr (tty, TCSANOW, &old);
+                fflush (stdout);
+                FILE *fp = popen (cmd, "w");
+                if (fp)
+                {
+                    struct sigaction ign = { 0 }, oldpipe;
+                    ign.sa_handler = SIG_IGN;
+                    sigaction (SIGPIPE, &ign, &oldpipe);
+                    bl_write_lines (fp, ls, from, to);
+                    pclose (fp);
+                    sigaction (SIGPIPE, &oldpipe, NULL);
+                }
+                if (have_termios) tcsetattr (tty, TCSANOW, &raw);
+                notice = "!done  (press RETURN)";
+            }
         }
         else if (c == 'h' || c == 'H')
         {
@@ -1229,6 +1583,21 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
     case 'X': o->no_init = 1; break;
     case '~': o->no_tilde = 1; break;
     case 'R': o->rawctl = 'R'; break;
+    case 'U': o->uspecial = 1; break;
+    case 'f': o->force = 1; break;
+    case '#': o->shift_step = atoi (value) > 0 ? atoi (value) : 0; break;
+    case 'P':
+        /* -Ps sets the short prompt (the one shown here); -Pm, -PM, -P=
+           and -Ph set the others; any other text is the short prompt. */
+        if (strchr ("mM=hw", value[0]) && value[0]) break;
+        free (o->prompt_str);
+        o->prompt_str = strdup (value + (value[0] == 's'));
+        break;
+    case 'o': case 'O':
+        free (o->logfile);
+        o->logfile = strdup (value);
+        o->log_over = letter == 'O';
+        break;
     case '?': return 1;
     case 'V': return 2;
     default: break;
@@ -1465,8 +1834,13 @@ less_builtin (WORD_LIST *list)
     if (r)
     {
         if (r == 1) bl_less_usage ();
-        else if (r == 2) puts ("less 0.1 (bash-os less-shaped pager)");
-        free (words); free (files); free (o.pattern);
+        else if (r == 2)
+        {
+            /* Programs check the release number for the options they use. */
+            puts ("less 668 (POSIX regular expressions)");
+            puts ("bash-os pager with the options and commands of less 668.");
+        }
+        free (words); free (files); free (o.pattern); free (o.prompt_str); free (o.logfile);
         return r < 0 ? EX_USAGE : EXECUTION_SUCCESS;   /* 3: less quits quietly */
     }
 
@@ -1494,6 +1868,17 @@ less_builtin (WORD_LIST *list)
                 rc = EXECUTION_FAILURE;
                 break;
             }
+            if (!pages.count && o.logfile)
+            {
+                /* -o copies piped input to a new file; -O may replace one. */
+                int lfd = open (o.logfile, O_WRONLY | O_CREAT | O_TRUNC | (o.log_over ? 0 : O_EXCL), 0666);
+                if (lfd >= 0)
+                {
+                    for (size_t i = 0; i < ls.n; i++)
+                        if (write (lfd, ls.v[i], ls.len[i]) < 0) break;
+                    close (lfd);
+                }
+            }
             int again = bl_interactive (&ls, &o, &pages, stream);
             if (stream) fclose (stream);
             bl_lines_free (&ls);
@@ -1514,6 +1899,8 @@ less_builtin (WORD_LIST *list)
     free (words);
     free (files);
     free (o.pattern);
+    free (o.prompt_str);
+    free (o.logfile);
     return rc;
 }
 
@@ -1536,6 +1923,11 @@ char *less_doc[] = {
     "    +G, +N, +/PATTERN  start at the end, at line N, at PATTERN",
     "    -R          pass ANSI colour and OSC 8 hyperlink sequences raw",
     "    -r          pass all control characters raw",
+    "    -U          show backspace, tab and carriage return as ^H, ^I, ^M",
+    "    -P PROMPT   the short prompt, in less(1)'s prompt language (%f, ?e...)",
+    "    -o, -O FILE copy piped input to FILE (-O replaces an existing one)",
+    "    -# N        columns per sideways scroll (RIGHT, LEFT, ESC-), ESC-()",
+    "    -f          open a file that looks binary without asking",
     "    -X and the other less(1) options are accepted; options may be",
     "    clustered (-FRX), and LESS is read first, as git sets LESS=FRX.",
     "",
@@ -1544,8 +1936,10 @@ char *less_doc[] = {
     "standout, bytes that are not characters (LESSCHARSET or the locale) as",
     "<XX>; backspace overstrike shows as bold or underline.",
     "",
-    "Interactive keys: space/f next page, b previous page, j/k line",
-    "movement, g/G top/bottom, / and ? search, n/N repeat search, q quit.",
+    "Interactive keys: space/f/^V next page, b/w previous page, j/k line",
+    "movement, g/G top/bottom, / and ? search, n/N repeat search, -X and _X",
+    "change and show an option, s saves piped input, | pipes text to a",
+    "command, q quit. Long lines fold onto the next screen rows unless -S.",
     "When /dev/tty is unavailable, drains input without pausing.",
     "When standard output is not a terminal, input is copied as cat does",
     "whatever the options. Unknown options are reported and ignored, as",
