@@ -306,6 +306,10 @@ patch -p0 -s < "$HERE/patches/script-write-status.patch" >>"$LOG" 2>&1 \
 # as dash does (round 66 batch 14).
 patch -p0 -s < "$HERE/patches/dash-echo.patch" >>"$LOG" 2>&1 \
   || die "dash-echo.patch did not apply (see $LOG)"
+# Bash started as sh or -sh is bashy.box's /bin/sh and acts like dash
+# (round 66 batch 14); run as bash it is unchanged.
+patch -p0 -s < "$HERE/patches/sh-dash-mode.patch" >>"$LOG" 2>&1 \
+  || die "sh-dash-mode.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

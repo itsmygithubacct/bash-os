@@ -1,0 +1,93 @@
+--- shell.c
++++ shell.c
+@@ -208,6 +208,23 @@
+ /* Non-zero means to act more like the Bourne shell on startup. */
+ static int act_like_sh;
+ 
++/* bash-os: set when bash starts as `sh' or `-sh'.  /bin/sh is then the
++   Debian /bin/sh, dash: echo expands escapes and takes only -n, there is
++   no brace expansion, a bare `local' keeps the outer value, SHLVL is left
++   alone, and option errors read as dash's.  Bash run as `bash' is
++   unchanged. */
++int bashos_sh_mode = 0;
++extern int xpg_echo, localvar_inherit;
++
++static void
++bashos_sh_usage_error (const char *fmt, const char *arg)
++{
++  fprintf (stderr, "%s: 0: ", shell_name ? shell_name : "sh");
++  fprintf (stderr, fmt, arg);
++  fputc ('\n', stderr);
++  exit (EX_BADUSAGE);
++}
++
+ /* Non-zero if we have already expanded and sourced $ENV. */
+ static int sourced_env;
+ 
+@@ -465,6 +482,13 @@
+ 
+   shell_environment = env;
+   set_shell_name (argv[0]);
++  if (act_like_sh)
++    {
++      bashos_sh_mode = 1;
++      xpg_echo = 1;
++      localvar_inherit = 1;
++      brace_expansion = 0;
++    }
+ 
+   gettimeofday (&shellstart, 0);
+   shell_start_time = shellstart.tv_sec;
+@@ -521,6 +545,8 @@
+       command_execution_string = argv[arg_index];
+       if (command_execution_string == 0)
+ 	{
++	  if (bashos_sh_mode)
++	    bashos_sh_usage_error ("%s requires an argument", "-c");
+ 	  report_error (_("%s: option requires an argument"), "-c");
+ 	  exit (EX_BADUSAGE);
+ 	}
+@@ -847,6 +873,10 @@
+     {
+       longarg = 0;
+ 
++      /* dash takes no long options; `--' alone ends the options. */
++      if (bashos_sh_mode && arg_string[1] == '-' && arg_string[2])
++	bashos_sh_usage_error ("Illegal option %s", "--");
++
+       /* Make --login equivalent to -login. */
+       if (arg_string[1] == '-' && arg_string[2])
+ 	{
+@@ -914,6 +944,16 @@
+       on_or_off = arg_string[0];
+       while (arg_character = arg_string[i++])
+ 	{
++	  /* dash's option letters only.  dash's -I, -V and -E (ignoreeof,
++	     vi and emacs editing) are accepted and ignored. */
++	  if (bashos_sh_mode)
++	    {
++	      char opt[3] = { '-', arg_character, '\0' };
++	      if (arg_character == 'I' || arg_character == 'V' || arg_character == 'E')
++		continue;
++	      if (strchr ("abCefimnpuvxclso", arg_character) == 0)
++		bashos_sh_usage_error ("Illegal option %s", opt);
++	    }
+ 	  switch (arg_character)
+ 	    {
+ 	    case 'c':
+--- variables.c
++++ variables.c
+@@ -852,6 +852,13 @@
+   intmax_t old_level;
+   SHELL_VAR *temp_var;
+ 
++  /* bash-os: as /bin/sh (dash), leave SHLVL as it was found. */
++  {
++    extern int bashos_sh_mode;
++    if (bashos_sh_mode)
++      return;
++  }
++
+   old_SHLVL = get_string_value ("SHLVL");
+   if (old_SHLVL == 0 || *old_SHLVL == '\0' || valid_number (old_SHLVL, &old_level) == 0)
+     old_level = 0;
