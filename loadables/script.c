@@ -331,10 +331,10 @@ bsc_record_cmd (WORD_LIST *args)
         return EX_USAGE;
     }
     const char *given_cmd = user_cmd;   /* for the session header */
-    if (!user_cmd) {
-        user_cmd = getenv ("SHELL");
-        if (!user_cmd) user_cmd = "/bin/bash";
-    }
+    /* The shell script(1) forks: $SHELL, else the Bourne shell for -c. */
+    const char *rec_shell = getenv ("SHELL");
+    if (!rec_shell || !*rec_shell) rec_shell = given_cmd ? "/bin/sh" : "/bin/bash";
+    if (!user_cmd) user_cmd = rec_shell;
 
     /* Allocate pty. */
     int master = posix_openpt (O_RDWR | O_NOCTTY | O_CLOEXEC);
@@ -419,7 +419,8 @@ bsc_record_cmd (WORD_LIST *args)
         bsc_timing_header (ftim, 1, "COLUMNS", tmp);
         snprintf (tmp, sizeof tmp, "%u", ws.ws_row ? ws.ws_row : 24);
         bsc_timing_header (ftim, 1, "LINES", tmp);
-        bsc_timing_header (ftim, 1, "SHELL", user_cmd);
+        bsc_timing_header (ftim, 1, "SHELL", rec_shell);
+        if (given_cmd) bsc_timing_header (ftim, 1, "COMMAND", given_cmd);
         if (out_path) bsc_timing_header (ftim, 1, "OUTPUT_LOG", out_path);
         if (in_path)  bsc_timing_header (ftim, 1, "INPUT_LOG", in_path);
         if (tim_path) bsc_timing_header (ftim, 1, "TIMING_LOG", tim_path);
@@ -463,6 +464,17 @@ bsc_record_cmd (WORD_LIST *args)
         dup2 (slave, 0); dup2 (slave, 1); dup2 (slave, 2);
         if (slave > 2) close (slave);
         bos_prepare_child ();
+        if (given_cmd) {
+            /* -c runs in its own "$SHELL -c" process, as in util-linux:
+               its $$ and $0 are that shell's, not this one's. */
+            const char *base = strrchr (rec_shell, '/');
+            if (!getenv ("SHELL") || !*getenv ("SHELL"))
+                /* No SHELL: this shell's own program, whose builtins work
+                   where /bin/sh is not installed. */
+                execl ("/proc/self/exe", "bash", "-c", given_cmd, (char *) NULL);
+            execl (rec_shell, base ? base + 1 : rec_shell, "-c", given_cmd, (char *) NULL);
+            _exit (127);
+        }
         char *eval_argv[] = {"eval", (char *) user_cmd, NULL};
         bos_run_builtin ("eval", eval_argv, NULL);
         execl ("/bin/sh", "sh", "-c", user_cmd, (char *) NULL);
