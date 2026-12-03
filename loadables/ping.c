@@ -458,7 +458,10 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
         }
       sent++;
 
-      double deadline = fmin (tsend + timeout_ms, run_end);
+      /* Probes go out every -i seconds whether or not a reply came back;
+         -W bounds the wait only after the last one (a1-118). */
+      double wait_ms = seq < count && interval_ms < timeout_ms ? interval_ms : timeout_ms;
+      double deadline = fmin (tsend + wait_ms, run_end);
       for (;;)
         {
           QUIT;
@@ -466,7 +469,7 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
           double now = bp_now_ms ();
           if (!isfinite (now)) goto clock_error;
           if (now >= deadline)
-            { if (!quiet) printf (o->outstanding ? "no answer yet for icmp_seq=%d\n" : "  seq %d: timeout\n", seq); break; }
+            { if (!quiet && o->outstanding) printf ("no answer yet for icmp_seq=%d\n", seq); break; }
           struct pollfd pfd = { sock, POLLIN, 0 };
           int pr = poll (&pfd, 1, (int) ceil (deadline - now));
           if (pr < 0 && errno == EINTR) { QUIT; continue; }
