@@ -23,8 +23,8 @@
  *      options, so `-ts :`, `-s:`, and `-o::` are accepted.
  *      Non-table mode supports `-S N` / `--use-spaces=N` as the
  *      util-linux no-tabs layout knob.
- *      Cells are padded by display width: wcwidth(3) under a multibyte
- *      locale (an invalid byte counts one column), bytes under C.
+ *      Cells are padded by display width in the active locale. Control
+ *      characters have zero width and invalid input bytes are escaped.
  *      -N NAMES / --table-columns=NAMES (comma-separated) prints a header
  *      row. -J / --json prints the table as util-linux JSON instead: keys
  *      are the -N names in ASCII lower case, the array is -n NAME /
@@ -320,15 +320,11 @@ bcol_encode_invalid (char **line, size_t *cap, size_t len)
 
 
 
-/* Display width of a cell: wcwidth under a multibyte locale, where an
-   invalid byte occupies one column and nonprinting characters none; byte
-   count under a single-byte locale such as C. */
+/* Nonprinting characters occupy no display columns in either locale. */
 static size_t
 bcol_width (const char *s)
 {
   size_t len = strlen (s), width = 0;
-  if (MB_CUR_MAX == 1)
-    return len;
   for (size_t i = 0; i < len;)
     {
       wchar_t wc;
@@ -567,15 +563,11 @@ bcol_cut (const char *s, size_t len, size_t maxw, size_t *width, int atleast)
   size_t i = 0, used = 0;
   while (i < len)
     {
-      size_t n = 1, cw = 1;
-      if (MB_CUR_MAX > 1)
-        {
-          wchar_t wc;
-          int valid;
-          n = bcol_character (s + i, len - i, &wc, &valid);
-          int x = valid ? wcwidth (wc) : 1;
-          cw = x > 0 ? (size_t) x : 0;
-        }
+      wchar_t wc;
+      int valid;
+      size_t n = bcol_character (s + i, len - i, &wc, &valid);
+      int x = valid ? wcwidth (wc) : 1;
+      size_t cw = x > 0 ? (size_t) x : 0;
       if (used + cw > maxw && !(atleast && i == 0))
         break;
       used += cw;
@@ -779,6 +771,11 @@ bcol_print_row (const bcol_row *row, const int *vis, int n_vis, const size_t *w,
           if (last)
             {
               /* -m pads the last column too. */
+              if (fill_last && segw > w[i] && !right[k])
+                {
+                  putchar ('\n');
+                  for (size_t p = 0; p < pos - seplen; p++) putchar (' ');
+                }
               if (fill_last && !right[k])
                 for (size_t p = 0; p < pad; p++) putchar (' ');
               break;
@@ -1322,8 +1319,9 @@ column_builtin (WORD_LIST *list)
               memcpy (copy, line, (size_t) got);
               copy[got] = '\0';
               items[n_items++] = copy;
-              if ((size_t) got > maxw)
-                maxw = (size_t) got;
+              size_t width = bcol_width (copy);
+              if (width > maxw)
+                maxw = width;
             }
           if (got < 0)
             { builtin_error ("read: %s", strerror (errno)); rc = EXECUTION_FAILURE; }
@@ -1365,7 +1363,7 @@ column_builtin (WORD_LIST *list)
                         }
                       if (more)
                         {
-                          size_t pad = colstep - strlen (items[idx]);
+                          size_t pad = colstep - bcol_width (items[idx]);
                           for (size_t sp = 0; sp < pad; sp++)
                             putchar (' ');
                         }
@@ -1747,8 +1745,27 @@ columnar_cleanup:
       noext_vis[i] = any_noext ? noext[k] : i + 1 == n_vis;
       red[i] = trunc[k] || wrap[k] || noext_vis[i];
     }
+  if (maxout && n_vis && output_width > 0)
+    {
+      size_t minimum = (n_vis - 1) * strlen (outsep);
+      for (int i = 0; i < n_vis; i++)
+        minimum += minw[i];
+      for (int i = 0; i < n_vis && minimum > (size_t) output_width; i++)
+        minw[i]--, minimum--;
+    }
   if (output_width > 0)
     bcol_fit (w, minw, natural, n_vis, strlen (outsep), (size_t) output_width, red, noext_vis);
+  if (maxout && output_width > 0)
+    {
+      int visible = 0;
+      for (int i = 0; i < n_vis; i++)
+        if (w[i] || !natural[i])
+          {
+            vis[visible] = vis[i];
+            w[visible++] = w[i];
+          }
+      n_vis = visible;
+    }
   /* -m widens the table to the output width. */
   if (maxout && output_width > 0)
     bcol_maxout (w, vis, n_vis, strlen (outsep), (size_t) output_width,
@@ -2174,7 +2191,7 @@ char *column_doc[] = {
   "",
   "Non-table mode formats each input line as one item.",
   "In table mode without -s, runs of whitespace collapse into one separator.",
-  "Cells are padded by display width (wcwidth) in a UTF-8 locale, bytes in C.",
+  "Cells are padded by display width in the active locale.",
   (char *) NULL
 };
 

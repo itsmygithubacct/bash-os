@@ -337,12 +337,11 @@
       "kind": "parity",
       "id": "header-repeat",
       "purpose": "G96: -e/--table-header-repeat prints the header again at the top of every terminal page, the page height coming from LINES when output is not a terminal; -d turns the header (and the repeat) off.",
-      "script": "seq 1 30 | sed 's/.*/& x/' > T\nLINES=10 column -t -N A,B -e T\nLINES=1 column -t -N A,B --table-header-repeat T | head -6\nLINES=10 column -t -N A,B -e -d T | head -3\nLINES=10 column -t -e T | head -3",
+      "script": "seq 1 30 | sed 's/.*/& x/' > T\nLINES=10 column -t -N A,B -e T\nLINES=1 column -t -N A,B --table-header-repeat T | sed -n '1,6p'\nLINES=10 column -t -N A,B -e -d T | sed -n '1,3p'\nLINES=10 column -t -e T | sed -n '1,3p'",
       "requires": [
         "column",
         "seq",
-        "sed",
-        "head"
+        "sed"
       ],
       "expected_status": 0,
       "stderr": "empty"
@@ -455,6 +454,28 @@
         "column"
       ],
       "script": "printf 'a\\u00b7b\\nccc\\u00b7d\\n' | LC_ALL=C.UTF-8 column -t -s $'\\u00b7'",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "maxout-overflow-padding",
+      "kind": "parity",
+      "purpose": "Compare narrow tables including spaces on continuation lines.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'aaaa bb\\nc xyz\\n' > table\nfor width in 1 2 3 6 8 9; do column -tm -c \"$width\" table; done",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "c-locale-control-width",
+      "kind": "parity",
+      "purpose": "Measure printable cells around controls in both output layouts.",
+      "requires": [
+        "column"
+      ],
+      "script": "export LC_ALL=C\nprintf 'a\\001b:y\\nxxxxx:z\\n' | column -t -s :\nprintf 'ab\\007cd\\nef\\ng\\n' | column -c 30 --use-spaces=2",
       "expected_status": 0,
       "stderr": "exact"
     }
