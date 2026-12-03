@@ -441,6 +441,11 @@
         "_mbedtls"
       ]
     },
+    "pax": {
+      "libs": [
+        "-lz"
+      ]
+    },
     "gzip": {
       "libs": [
         "-lz"

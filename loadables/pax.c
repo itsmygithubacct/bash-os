@@ -37,6 +37,7 @@
 #include <wchar.h>
 #include <wctype.h>
 #include <stdint.h>
+#include <zlib.h>
 #include <sys/xattr.h>
 #include <sys/wait.h>
 #include <signal.h>
@@ -2668,10 +2669,36 @@ static int cpio_write_path(struct pax_cpio_out *c, const char *path, struct bash
     return rc;
 }
 
+/* A gzip stream around the archive descriptor, shared by tar and cpio
+   formats. Closing it finishes the compressed member and checks write errors. */
+static ssize_t pax_gzwrite(void *cookie, const char *buf, size_t len){
+    int n = gzwrite(cookie, buf, len > INT_MAX ? INT_MAX : (unsigned)len);
+    return n ? n : -1;
+}
+static ssize_t pax_gzread(void *cookie, char *buf, size_t len){
+    return gzread(cookie, buf, len > INT_MAX ? INT_MAX : (unsigned)len);
+}
+static int pax_gzclose(void *cookie){
+    if(gzclose(cookie) == Z_OK) return 0;
+    builtin_error("gzip archive I/O error"); return -1;
+}
+static FILE *pax_gzip_open(const char *archive, int writing){
+    int fd = archive ? open(archive, writing ? O_WRONLY|O_CREAT|O_TRUNC : O_RDONLY, 0666)
+                     : dup(writing ? STDOUT_FILENO : STDIN_FILENO);
+    if(fd < 0) return NULL;
+    gzFile gz = gzdopen(fd, writing ? "wb" : "rb");
+    if(!gz){ close(fd); errno = ENOMEM; return NULL; }
+    if(!writing && gzdirect(gz)){ gzclose(gz); errno = EINVAL; return NULL; }
+    cookie_io_functions_t io = { .read = pax_gzread, .write = pax_gzwrite, .close = pax_gzclose };
+    FILE *f = fopencookie(gz, writing ? "w" : "r", io);
+    if(!f) gzclose(gz);
+    return f;
+}
+
 static int pax_cpio_write(const char *archive, char **files, size_t nfiles, struct bashos_pax_write_context *ctx,
-                          int fmt, unsigned long record, int verbose){
-    FILE *out = archive ? fopen(archive, "wb") : stdout;
-    if(!out){ builtin_error("%s: %s", archive, strerror(errno)); return EXECUTION_FAILURE; }
+                          int fmt, unsigned long record, int verbose, int gzip){
+    FILE *out = gzip ? pax_gzip_open(archive, 1) : archive ? fopen(archive, "wb") : stdout;
+    if(!out){ builtin_error("%s: %s", archive ? archive : "stdout", strerror(errno)); return EXECUTION_FAILURE; }
     struct pax_cpio_out c = { out, fmt, 0 };
     int rc = 0;
     for(size_t i = 0; i < nfiles; i++) rc |= cpio_write_path(&c, files[i], ctx, 1);
@@ -2871,8 +2898,9 @@ static int pax_pushback_seek(void *c, pax_cookie_off *off, int whence){
     return 0;
 }
 
-static int pax_list_extract(const char *archive, struct bashos_pax_read_options *options){
-    FILE *f = archive && strcmp(archive, "-") ? fopen(archive,"rb") : stdin;
+static int pax_list_extract(const char *archive, struct bashos_pax_read_options *options, int gzip){
+    if(archive && !strcmp(archive, "-")) archive = NULL;
+    FILE *f = gzip ? pax_gzip_open(archive, 0) : archive ? fopen(archive,"rb") : stdin;
     if(!f){ builtin_error("%s: %s", archive ? archive : "stdin", strerror(errno)); return 1; }
     unsigned char magic[6];
     size_t got = fread(magic, 1, sizeof magic, f);
@@ -3064,22 +3092,23 @@ static ssize_t pax_counted_write(void *c, const char *buf, size_t n){
 /* RECORD: pad the archive to a whole number of these (pax's blocking,
    10240 bytes unless -b), or 0 to end after the two zero blocks. */
 static int pax_write(const char *archive, char **files, size_t nfiles, struct bashos_pax_write_context *ctx,
-                     int append, unsigned long record, int verbose){
+                     int append, unsigned long record, int verbose, int gzip){
     if(append && !archive){ builtin_error("-a needs -f ARCHIVE"); return EX_USAGE; }
-    FILE *out = archive ? fopen(archive, append ? "r+b" : "wb") : stdout;
+    FILE *out = gzip ? pax_gzip_open(archive, 1) : archive ? fopen(archive, append ? "r+b" : "wb") : stdout;
     if(!out && append && errno == ENOENT) out = fopen(archive, "w+b");
-    if(!out){ builtin_error("%s: %s", archive, strerror(errno)); return EXECUTION_FAILURE; }
+    if(!out){ builtin_error("%s: %s", archive ? archive : "stdout", strerror(errno)); return EXECUTION_FAILURE; }
     if(append && bashos_pax_seek_end(out, archive, ctx) < 0){ fclose(out); bashos_pax_write_clear(ctx); return EXECUTION_FAILURE; }
     struct stat self;
     if(ctx->tar_words && fstat(fileno(out), &self) == 0 && S_ISREG(self.st_mode)){
         ctx->self_set = 1; ctx->self_dev = self.st_dev; ctx->self_ino = self.st_ino;
     }
-    struct pax_counted counted = { stdout, 0 };
+    struct pax_counted counted = { out, 0 };
     FILE *real = out;
-    if(out == stdout && record){
+    if((out == stdout || gzip) && record){
         cookie_io_functions_t io = { .write = pax_counted_write };
         FILE *c = fopencookie(&counted, "w", io);
-        if(c) out = c;
+        if(!c){ if(out != stdout) fclose(out); builtin_error("out of memory"); return EXECUTION_FAILURE; }
+        out = c;
     }
     off_t start = out == real && out != stdout ? ftello(out) : 0;
     if(start < 0) start = 0;
@@ -3280,7 +3309,7 @@ int pax_builtin(WORD_LIST *list){
     int read_mode=0, write_mode=0, verbose=0, append=0, same_owner=0;
     int complement=0, first_match=0, keep_old=0, link_copy=0;
     unsigned long record = 10240;
-    int cpio_fmt = 0, record_set = 0;
+    int cpio_fmt = 0, record_set = 0, gzip = 0;
     struct bashos_pax_xform *subst = NULL;
     const char *archive=NULL; WORD_LIST *files=NULL;
     struct bashos_pax_write_context writer = {0};
@@ -3294,6 +3323,7 @@ int pax_builtin(WORD_LIST *list){
             switch(*c){
             case 'r': read_mode=1; break;
             case 'w': write_mode=1; break;
+            case 'z': gzip=1; break;
             case 'v': verbose=1; break;
             case 't': writer.reset_atime=1; break;
             case 'd': writer.no_recurse=1; break;
@@ -3356,6 +3386,7 @@ int pax_builtin(WORD_LIST *list){
         }
     }
     int mode = read_mode && write_mode ? 3 : write_mode ? 1 : read_mode ? 2 : 0;
+    if(gzip && append){ builtin_error("cannot compress while appending"); bashos_pax_xform_free(&subst); bashos_pax_xform_free(&writer.xforms); return EXECUTION_FAILURE; }
     writer.excludes = excl; writer.nexcludes = nexcl;
     /* -s rules come after any -o transform:= ones. */
     if(subst){
@@ -3387,13 +3418,13 @@ int pax_builtin(WORD_LIST *list){
         if(cpio_fmt){
             if(append){ builtin_error("-a is not supported for %s archives", pax_cpio_name(cpio_fmt)); rc = EX_USAGE; }
             else rc = pax_cpio_write(archive && strcmp(archive, "-") ? archive : NULL, names, nfiles, &writer, cpio_fmt,
-                                     record_set ? record : 5120, verbose);
+                                     record_set ? record : 5120, verbose, gzip);
             this_command_name = saved_name;
             goto done;
         }
         if(!as_tar) writer.strict_ustar = writer.posix = 0;
         rc = pax_write(archive && strcmp(archive, "-") ? archive : NULL, names, nfiles, &writer, append,
-                       as_tar && !record_set ? 0 : record, verbose && !as_tar);
+                       as_tar && !record_set ? 0 : record, verbose && !as_tar, gzip);
         this_command_name = saved_name;
         goto done;
     }
@@ -3413,7 +3444,7 @@ int pax_builtin(WORD_LIST *list){
             .pax_mode = 1, .members = (const char **)names, .count = nfiles, .wildcards = 1,
             .complement = complement, .first_match = first_match, .keep_old = keep_old,
             .update = writer.update, .xforms = writer.xforms };
-        rc = pax_list_extract(archive, &options);
+        rc = pax_list_extract(archive, &options, gzip);
     }
 done:
     if(from_stdin) for(size_t i = 0; i < nfiles; i++) free(names[i]);
@@ -3434,6 +3465,7 @@ char *pax_doc[] = {
     "holes as GNU PAX 1.0 sparse members; -o acls stores POSIX ACLs (SCHILY.acl.*).",
     "Members are stored with their owner's user and group names.",
     "Option letters group as POSIX allows (pax -wf ARCHIVE FILE..., pax -rvf ARCHIVE).",
+    "-z reads or writes a gzip-compressed archive.",
     "-x ustar|pax names the write format (ustar, with pax headers only when needed);",
     "-x gnu|oldgnu|v7 writes GNU tar's formats (GNU magic and ././@LongLink names;",
     "v7: no magic, owner names or special files, names up to 99 bytes); v7 archives",
