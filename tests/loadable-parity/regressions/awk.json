@@ -618,6 +618,17 @@
       "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf '%s\\n' 0 00 -0.00 0e3 0x0 1 text | mawk_cmd '$1 {print}'\nmawk_cmd 'BEGIN{$0=\"0\";print !!$0,!!$1; $1=\"0\";print !!$0,!!$1; $1=0;print !!$0,!!$1}'\nprintf '1e-999!\\v0!0\\r! 0 !' | mawk_cmd 'BEGIN{RS=\"!\";FS=\":\"}{x=$1;print !!x,!!$0}'",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "mawk-empty-split",
+      "kind": "parity",
+      "purpose": "Empty input clears the destination array for string, regex and default separators.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nmawk_cmd 'BEGIN{FS=\":\";a[7]=1;print split(\"\",a),length(a);a[7]=1;print split(\"\",a,\":\"),length(a);a[7]=1;print split(\"\",a,/:+/),length(a);print split(\":x:\",a,\":\"),length(a)}'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

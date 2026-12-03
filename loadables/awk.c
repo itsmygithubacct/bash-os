@@ -4475,7 +4475,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                         for (;;) {
                             const char *q = p;
                             while (p < send && *p != d) p++;
-                            SPLIT_PUT (q, (size_t) (p - q));
+                            if (sl) SPLIT_PUT (q, (size_t) (p - q));
                             if (p >= send) break;
                             p++;
                         }
@@ -4496,7 +4496,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                             SPLIT_PUT (s + off, (size_t) m.rm_so - off);
                             off = (size_t) m.rm_eo;
                         }
-                        SPLIT_PUT (s + off, sl - off);
+                        if (sl) SPLIT_PUT (s + off, sl - off);
                         if (own_re) regfree (re_p);
                     }
 #undef SPLIT_PUT
