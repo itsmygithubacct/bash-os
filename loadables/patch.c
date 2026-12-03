@@ -65,6 +65,7 @@
 
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "date-parse.h"
 
 typedef struct { char *text; size_t len; char kind; int nonl; } bp_line;
 
@@ -93,6 +94,8 @@ typedef struct {
     enum { BP_NORMAL, BP_QUIET, BP_VERBOSE } verbosity;
     int strip, reverse, forward, force, batch, remove_empty, backup;
     int backup_mismatch, dry_run, maxfuzz, ed, loose, backup_kind, posix;
+    const char *prefix, *basename_prefix;
+    int time_mode, follow_symlinks, read_only, reject_context;
     int merge;                     /* --merge: 1 merge style, 2 diff3 style */
     const char *output, *reject, *suffix, *origfile;
     const char *text;              /* the whole patch */
@@ -1510,10 +1513,22 @@ bp_backup (const bp_opts *o, const char *name)
 {
     const char *suffix = o->suffix ? o->suffix : ".orig";
     if (o->backup_kind == BOS_BACKUP_NONE) return 0;
-    char *bak = bos_backup_name (name, o->backup_kind, suffix);
-    if (!bak) return -1;
-    int numbered = o->backup_kind == BOS_BACKUP_NUMBERED ||
-        (o->backup_kind == BOS_BACKUP_EXISTING && strcmp (bak + strlen (name), bos_backup_suffix (suffix)));
+    char *bak = NULL;
+    int numbered = 0;
+    if (o->prefix || o->basename_prefix) {
+        const char *base = strrchr (name, '/');
+        base = base ? base + 1 : name;
+        if (asprintf (&bak, "%s%.*s%s%s%s", o->prefix ? o->prefix : "",
+                      (int)(base - name), name, o->basename_prefix ? o->basename_prefix : "",
+                      base, o->suffix ? o->suffix : "") < 0) return -1;
+        if (!strcmp (bak, name)) { free (bak); errno = EINVAL; return -1; }
+        if (bp_mkdirs (bak) < 0) { free (bak); return -1; }
+    } else {
+        bak = bos_backup_name (name, o->backup_kind, suffix);
+        if (!bak) return -1;
+        numbered = o->backup_kind == BOS_BACKUP_NUMBERED ||
+            (o->backup_kind == BOS_BACKUP_EXISTING && strcmp (bak + strlen (name), bos_backup_suffix (suffix)));
+    }
     if (!numbered) unlink (bak);
     if (!bp_exists (name)) {
         /* GNU backs up a file that was not there as an empty one. */
@@ -1737,8 +1752,20 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         umask (mask);
         mode = 0666 & ~mask;
     }
-    int existed = bp_exists (name);
-    if (existed && bp_load (name, &t.in, &t.nin, &mode) < 0) {
+    int existed = bp_exists (name), skip = 0;
+    struct stat original;
+    int have_stat = lstat (name, &original) == 0;
+    if (have_stat && S_ISLNK (original.st_mode) && o->follow_symlinks)
+        have_stat = stat (name, &original) == 0;
+    if (have_stat && !S_ISREG (original.st_mode)) {
+        fprintf (bp_messages (o), "File %s is not a regular file -- refusing to patch\n", name);
+        skip = 1;
+    } else if (existed && o->read_only != 1 && access (name, W_OK) < 0) {
+        fprintf (bp_messages (o), "File %s is read-only; %s\n", name,
+                 o->read_only == 2 ? "refusing to patch" : "trying to patch anyway");
+        skip = o->read_only == 2;
+    }
+    if (!skip && existed && bp_load (name, &t.in, &t.nin, &mode) < 0) {
         builtin_error ("**** Can't open file %s : %s", name, strerror (errno));
         free (old); free (new);
         return 2;
@@ -1762,16 +1789,18 @@ bp_patch_file (const bp_opts *o, bp_file *f)
             goto out_noreject;
         }
     }
-    bp_verbose_format (o, f, 1);
-    if (o->output && strcmp (o->output, name))
-        bp_say (o, "%s file %s (read from %s)\n", o->dry_run ? "checking" : "patching", dest, name);
-    else if (transfer)
-        bp_say (o, "%s file %s (%s from %s)\n", o->dry_run ? "checking" : "patching",
-                dest, f->git_move ? "renamed" : "copied", name);
-    else
-        bp_say (o, "%s file %s\n", o->dry_run ? "checking" : "patching", dest);
-
-    int skip = 0, reversed_now = 0;
+    if (!skip) {
+        bp_verbose_format (o, f, 1);
+        if (o->output && strcmp (o->output, name))
+            bp_say (o, "%s file %s (read from %s)\n", o->dry_run ? "checking" : "patching", dest, name);
+        else if (transfer)
+            bp_say (o, "%s file %s (%s from %s)\n", o->dry_run ? "checking" : "patching",
+                    dest, f->git_move ? "renamed" : "copied", name);
+        else
+            bp_say (o, "%s file %s\n", o->dry_run ? "checking" : "patching", dest);
+    }
+    int reversed_now = 0;
+    int reject_context = o->reject_context ? o->reject_context == 1 : (f->context || f->normal);
 
     bp_outbuf out = { NULL, 0, 0 };
     size_t failed = 0;
@@ -1849,13 +1878,13 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                 rej = rejname ? fopen (rejname, "w") : NULL;
                 if (rej) {
                     char *ro = bp_strip (f->old_name, o->strip), *rn = bp_strip (f->new_name, o->strip);
-                    int ctx = f->context || f->normal;
+                    int ctx = reject_context;
                     fprintf (rej, "%s %s%s\n", ctx ? "***" : "---", f->old_null || !ro ? "/dev/null" : ro, f->old_time ? f->old_time : "");
                     fprintf (rej, "%s %s%s\n", ctx ? "---" : "+++", f->new_null || !rn ? "/dev/null" : rn, f->new_time ? f->new_time : "");
                     free (ro); free (rn);
                 }
             }
-            if (rej && (f->context || f->normal)) bp_reject_hunk_context (rej, h, out_offset, f->normal);
+            if (rej && reject_context) bp_reject_hunk_context (rej, h, out_offset, f->normal);
             else if (rej) bp_reject_hunk (rej, h, out_offset);
             continue;
         }
@@ -1890,6 +1919,24 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         } else if (transfer && f->git_move && !o->output && unlink (name) < 0) {
             builtin_error ("cannot remove %s: %s", name, strerror (errno));
             rc = 2;
+        } else if (!remove && o->time_mode && f->new_time && !rc && !o->output) {
+            struct timespec now, before, times[2] = {{.tv_nsec = UTIME_OMIT}, {0}};
+            clock_gettime (CLOCK_REALTIME, &now);
+            int utc = o->time_mode == 2;
+            const char *new_time = bd_skip_space (f->new_time);
+            int old_given = f->old_time && bd_parse_d (bd_skip_space (f->old_time), &now,
+                &before.tv_sec, &before.tv_nsec, utc) == 0;
+            if (bd_parse_d (new_time, &now, &times[1].tv_sec, &times[1].tv_nsec, utc) == 0) {
+                if (!o->force && have_stat && old_given && (before.tv_sec != original.st_mtim.tv_sec ||
+                                                            before.tv_nsec != original.st_mtim.tv_nsec))
+                    bp_say (o, "Not setting time of file %s (time mismatch)\n", dest);
+                else if (!o->force && mismatch)
+                    bp_say (o, "Not setting time of file %s (contents mismatch)\n", dest);
+                else if (utimensat (AT_FDCWD, dest, times, 0) < 0) {
+                    builtin_error ("cannot set time of %s: %s", dest, strerror (errno));
+                    rc = 2;
+                }
+            }
         }
     }
 out:
@@ -2285,7 +2332,8 @@ patch_builtin (WORD_LIST *list)
             size_t nl = eq ? (size_t) (eq - w) : strlen (w);
             const char *val = eq ? eq + 1 : NULL;
             static const char *const with_arg[] = { "--strip", "--input", "--output", "--reject-file",
-                                                    "--directory", "--version-control", "--fuzz", "--suffix", NULL };
+                                                    "--directory", "--version-control", "--fuzz", "--suffix", "--prefix", "--basename-prefix",
+                                                    "--reject-format", "--read-only", "--quoting-style", "--get", NULL };
             int takes = 0;
             for (int i = 0; with_arg[i]; i++) if (strlen (with_arg[i]) == nl && !strncmp (w, with_arg[i], nl)) takes = 1;
             if (takes && !val) {
@@ -2302,6 +2350,31 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--version-control")) {
                 o.backup_kind = bos_backup_kind ("patch", val);
                 if (o.backup_kind < 0) return 2;
+            }
+            else if (BP_IS ("--prefix")) o.prefix = val;
+            else if (BP_IS ("--basename-prefix")) o.basename_prefix = val;
+            else if (BP_IS ("--set-time") && !val) o.time_mode = 1;
+            else if (BP_IS ("--set-utc") && !val) o.time_mode = 2;
+            else if (BP_IS ("--follow-symlinks") && !val) o.follow_symlinks = 1;
+            else if (BP_IS ("--get")) {
+                char *end;
+                strtol (val, &end, 10);
+                if (!*val || *end) { builtin_error ("invalid --get value: %s", val); return 2; }
+                /* No revision-control checkout backend in the builtin. */
+            }
+            else if (BP_IS ("--reject-format")) {
+                if (!strcmp (val, "context")) o.reject_context = 1;
+                else if (!strcmp (val, "unified")) o.reject_context = 2;
+                else { builtin_error ("invalid reject format: %s", val); return 2; }
+            }
+            else if (BP_IS ("--read-only")) {
+                if (!strcmp (val, "warn")) o.read_only = 0;
+                else if (!strcmp (val, "ignore")) o.read_only = 1;
+                else if (!strcmp (val, "fail")) o.read_only = 2;
+                else { builtin_error ("invalid read-only behavior: %s", val); return 2; }
+            }
+            else if (BP_IS ("--quoting-style")) {
+                if (strcmp (val, "literal")) { builtin_error ("unsupported quoting style: %s", val); return 2; }
             }
             else if (BP_IS ("--suffix")) o.suffix = val;
             else if (BP_IS ("--fuzz")) { int r = bp_number (val, &o.maxfuzz); if (r < 0) return bp_number_error ("fuzz factor", val, r); }
@@ -2334,7 +2407,7 @@ patch_builtin (WORD_LIST *list)
         if (!end_options && w[0] == '-' && w[1]) {
             for (int i = 1; w[i]; i++) {
                 char c = w[i];
-                if (strchr ("pioFrdzV", c)) {
+                if (strchr ("pioFrdzVBYg", c)) {
                     const char *val = w[i + 1] ? &w[i + 1] : NULL;
                     if (!val) {
                         if (!p->next) return bp_missing_arg (NULL, c);
@@ -2348,6 +2421,13 @@ patch_builtin (WORD_LIST *list)
                         o.backup_kind = bos_backup_kind ("patch", val);
                         if (o.backup_kind < 0) return 2;
                     }
+                    else if (c == 'B') o.prefix = val;
+                    else if (c == 'Y') o.basename_prefix = val;
+                    else if (c == 'g') {
+                        char *end;
+                        strtol (val, &end, 10);
+                        if (!*val || *end) { builtin_error ("invalid -g value: %s", val); return 2; }
+                    }
                     else if (c == 'o') o.output = val;
                     else if (c == 'r') o.reject = val;
                     else if (c == 'd') dir = val;
@@ -2355,6 +2435,8 @@ patch_builtin (WORD_LIST *list)
                     break;
                 }
                 switch (c) {
+                case 'T': o.time_mode = 1; break;
+                case 'Z': o.time_mode = 2; break;
                 case 'R': o.reverse = 1; break;
                 case 'N': o.forward = 1; break;
                 case 'f': o.force = 1; break;
@@ -2476,6 +2558,11 @@ char *patch_doc[] = {
     "where file and patch disagree, both versions go into the file between",
     "<<<<<<< and >>>>>>> lines (diff3 style also shows the hunk's old lines",
     "after |||||||), and patch exits 1. Merging uses no fuzz.",
+    "-B PREFIX and -Y PREFIX choose backup directory and basename prefixes.",
+    "-T and -Z take file times from the patch in local time or UTC.",
+    "--reject-format selects unified or context output in reject files.",
+    "--read-only selects warn, ignore or fail for unwritable inputs.",
+    "--follow-symlinks reads linked inputs. --quoting-style=literal prints names verbatim.",
     "--verbose reports where each hunk applied, including clean merges.",
     (char *)NULL
 };

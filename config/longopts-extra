@@ -66,7 +66,7 @@ nice: adjustment help version
 nohup: help version
 paste: delimiters help serial version zero-terminated
 passwd: delete expire help lock status unlock
-patch: backup backup-if-mismatch basename-prefix batch binary context directory dry-run ed force forward fuzz get help ifdef ignore-whitespace input merge no-backup-if-mismatch normal output posix prefix quiet quoting-style read-only reject-file reject-format remove-empty-files reverse set-time set-utc silent strip suffix unified verbose version version-control
+patch: backup backup-if-mismatch basename-prefix batch binary context directory dry-run ed follow-symlinks force forward fuzz get help ifdef ignore-whitespace input merge no-backup-if-mismatch normal output posix prefix quiet quoting-style read-only reject-file reject-format remove-empty-files reverse set-time set-utc silent strip suffix unified verbose version version-control
 pathchk: help portability version
 pgrep: cgroup count delimiter euid exact full group help ignore-ancestors ignore-case inverse lightweight list-full list-name logpidfile newest ns nslist older oldest parent pgroup pidfile runstates session signal terminal uid version
 pkill: cgroup count echo euid exact full group help ignore-ancestors ignore-case logpidfile newest ns nslist older oldest parent pgroup pidfile queue require-handler runstates session signal terminal uid version
