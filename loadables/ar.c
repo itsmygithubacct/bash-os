@@ -715,6 +715,38 @@ static int load_for_change(const char *arch, struct arc *a, const struct opts *o
     return 0;
 }
 
+/* GNU thin archives contribute references to their members, relative to
+   the input library. Stage the whole operand before modifying the target. */
+static int collect_input(struct arc *inputs, const char *path, const struct arc *out,
+                         const struct opts *o) {
+    struct mem m;
+    if (load_input(&m, path, o->deterministic, out->thin, out->dir, o->full_path) < 0)
+        return -1;
+    int rc = 0;
+    if (out->thin && m.size >= AR_MAGIC_LEN && !memcmp(m.data, "!<thin>\n", AR_MAGIC_LEN)) {
+        struct arc nested;
+        int missing;
+        if (arc_load(path, &nested, &missing) < 0 || missing || !nested.thin) rc = -1;
+        for (size_t i = 0; !rc && i < nested.n; i++) {
+            const char *name = nested.v[i].name;
+            char *member;
+            if (asprintf(&member, "%s%s", *name == '/' ? "" : nested.dir, name) < 0) {
+                builtin_error("out of memory");
+                rc = -1;
+                break;
+            }
+            struct mem ref;
+            rc = load_input(&ref, member, o->deterministic, 1, out->dir, o->full_path);
+            free(member);
+            if (!rc) rc = arc_insert(inputs, inputs->n, &ref);
+            mem_free(&ref);
+        }
+        arc_free(&nested);
+    } else rc = arc_insert(inputs, inputs->n, &m);
+    mem_free(&m);
+    return rc;
+}
+
 static int op_change(char op, const char *arch, WORD_LIST *files, const struct opts *o) {
     struct arc a;
     int lr = load_for_change(arch, &a, o, op == 'r' || op == 'q' || op == 'd' || op == 'm');
@@ -722,19 +754,15 @@ static int op_change(char op, const char *arch, WORD_LIST *files, const struct o
     if (lr < 0) return EXECUTION_FAILURE;
     int rc = EXECUTION_SUCCESS;
     if (op == 'r' || op == 'q') {
-        size_t nf = 0;
-        for (WORD_LIST *p = files; p; p = p->next) nf++;
-        struct mem *in = calloc(nf ? nf : 1, sizeof *in);
-        if (!in) { builtin_error("out of memory"); arc_free(&a); return EXECUTION_FAILURE; }
-        size_t k = 0;
-        /* Read every input first: a missing one leaves the archive alone. */
-        for (WORD_LIST *p = files; p; p = p->next, k++)
-            if (load_input(&in[k], p->word->word, o->deterministic, a.thin, a.dir, o->full_path) < 0) rc = EXECUTION_FAILURE;
+        struct arc inputs = {0};
+        for (WORD_LIST *p = files; p; p = p->next)
+            if (collect_input(&inputs, p->word->word, &a, o) < 0) { rc = EXECUTION_FAILURE; break; }
+        struct mem *in = inputs.v;
         if (rc == EXECUTION_SUCCESS) {
             size_t at = insert_pos(o, &a);
             /* As GNU ar: each original member is replaced by the first
                matching input at most once; other inputs are added. */
-            for (k = 0; k < nf; k++) {
+            for (size_t k = 0; k < inputs.n; k++) {
                 long i = -1;
                 for (size_t j = 0; op == 'r' && j < a.n; j++)
                     if (!a.v[j].fresh && name_matches(o, &a.v[j], in[k].name)) { i = (long)j; break; }
@@ -752,8 +780,7 @@ static int op_change(char op, const char *arch, WORD_LIST *files, const struct o
                 }
             }
         }
-        for (k = 0; k < nf; k++) mem_free(&in[k]);
-        free(in);
+        arc_free(&inputs);
     } else if (op == 'd') {
         for (WORD_LIST *p = files; p; p = p->next) {
             long i = find_member(o, &a, p->word->word, o->count);
