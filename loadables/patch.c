@@ -1551,7 +1551,11 @@ bp_backup (const bp_opts *o, const char *name)
         if (asprintf (&bak, "%s%.*s%s%s%s", o->prefix ? o->prefix : "",
                       (int)(base - name), name, o->basename_prefix ? o->basename_prefix : "",
                       base, o->suffix ? o->suffix : "") < 0) return -1;
-        if (!strcmp (bak, name)) { free (bak); errno = EINVAL; return -1; }
+        struct stat src, target;
+        if (!strcmp (bak, name) || (stat (name, &src) == 0 && stat (bak, &target) == 0 &&
+                                    src.st_dev == target.st_dev && src.st_ino == target.st_ino)) {
+            free (bak); errno = EINVAL; return -1;
+        }
         if (bp_mkdirs (bak) < 0) { free (bak); return -1; }
     } else {
         bak = bos_backup_name (name, o->backup_kind, suffix);
@@ -2033,6 +2037,17 @@ bp_number_error (const char *what, const char *val, int r)
 /* glibc getopt's missing-argument line, then GNU patch's Try line (which
    patch, unlike coreutils, prefixes with its name). */
 static int
+bp_get_option (const char *val)
+{
+    char *end;
+    long n = strtol (val, &end, 10);
+    if (!*val || *end) builtin_error ("invalid --get value: %s", val);
+    else if (n) builtin_error ("revision-control checkout is unavailable");
+    else return 0;
+    return 2;
+}
+
+static int
 bp_missing_arg (const char *word, int c)
 {
     if (word)
@@ -2387,10 +2402,7 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--set-utc") && !val) o.time_mode = 2;
             else if (BP_IS ("--follow-symlinks") && !val) o.follow_symlinks = 1;
             else if (BP_IS ("--get")) {
-                char *end;
-                strtol (val, &end, 10);
-                if (!*val || *end) { builtin_error ("invalid --get value: %s", val); return 2; }
-                /* No revision-control checkout backend in the builtin. */
+                if (bp_get_option (val)) return 2;
             }
             else if (BP_IS ("--reject-format")) {
                 if (!strcmp (val, "context")) o.reject_context = 1;
@@ -2454,9 +2466,7 @@ patch_builtin (WORD_LIST *list)
                     else if (c == 'B') o.prefix = val;
                     else if (c == 'Y') o.basename_prefix = val;
                     else if (c == 'g') {
-                        char *end;
-                        strtol (val, &end, 10);
-                        if (!*val || *end) { builtin_error ("invalid -g value: %s", val); return 2; }
+                        if (bp_get_option (val)) return 2;
                     }
                     else if (c == 'o') o.output = val;
                     else if (c == 'r') o.reject = val;
