@@ -480,6 +480,8 @@ out:
 typedef struct {
     int binary, move_from, move_to, copy_from, copy_to;
     mode_t old_mode, new_mode;
+    const char *from, *to;
+    size_t from_len, to_len;
 } bp_git;
 
 static int
@@ -490,10 +492,10 @@ bp_git_headers (bp_reader *r, bp_git *g)
     while (bp_peek (r, 0, &s, &n)) {
 #define BP_PREFIX(str) (n >= sizeof (str)-1 && !memcmp (s, str, sizeof (str)-1))
         if (n == 16 && BP_PREFIX ("GIT binary patch")) g->binary = 1;
-        else if (BP_PREFIX ("rename from ")) g->move_from = 1;
-        else if (BP_PREFIX ("rename to ")) g->move_to = 1;
-        else if (BP_PREFIX ("copy from ")) g->copy_from = 1;
-        else if (BP_PREFIX ("copy to ")) g->copy_to = 1;
+        else if (BP_PREFIX ("rename from ")) { g->move_from = 1; g->from = s+12; g->from_len = n-12; }
+        else if (BP_PREFIX ("rename to ")) { g->move_to = 1; g->to = s+10; g->to_len = n-10; }
+        else if (BP_PREFIX ("copy from ")) { g->copy_from = 1; g->from = s+10; g->from_len = n-10; }
+        else if (BP_PREFIX ("copy to ")) { g->copy_to = 1; g->to = s+8; g->to_len = n-8; }
         else if (BP_PREFIX ("old mode ") || BP_PREFIX ("new mode ")) {
             if (n != 15 || (memcmp (s + 9, "100644", 6) && memcmp (s + 9, "100755", 6))) return -1;
             mode_t mode = s[12] == '7' ? 0755 : 0644;
@@ -508,6 +510,20 @@ bp_git_headers (bp_reader *r, bp_git *g)
     return 0;
 }
 
+/* Extended rename/copy names omit the side prefix. Cross-check them
+   against the selected pair before allowing a file operation. */
+static int
+bp_git_name_matches (const char *path, const char *field, size_t len)
+{
+    char *name = bp_dup (field, len);
+    if (!name) return 0;
+    if (*name == '"') bp_unquote_header (name);
+    size_t n = strlen (name), p = strlen (path);
+    int match = n && p >= n && (p == n || path[p-n-1] == '/') && !strcmp (path+p-n, name);
+    free (name);
+    return match;
+}
+
 /* A Git filename can be C-quoted. An unquoted filename can include a
    space. In that case Git's standard second-side prefix delimits it. */
 static int
@@ -519,7 +535,7 @@ bp_git_names (const char *s, size_t n, bp_file *f)
         while (p < end && *p != '"') {
             if (*p++ == '\\' && p < end) p++;
         }
-        if (p + 1 < end && p[1] == ' ') sep = p + 1;
+        if (end - p > 1 && p[1] == ' ') sep = p + 1;
     } else {
         for (size_t i = 1; i + 1 < n; i++) {
             if (s[i] != ' ') continue;
@@ -553,7 +569,8 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
         if (len >= 11 && !strncmp (line, "diff --git ", 11)) {
             git_new = git_delete = 0;
             bp_reader headers = r;
-            if (bp_git_headers (&headers, &g) < 0 || g.move_from != g.move_to || g.copy_from != g.copy_to) {
+            if (bp_git_headers (&headers, &g) < 0 || g.move_from != g.move_to || g.copy_from != g.copy_to ||
+                (g.move_from && g.copy_from) || (!!g.old_mode != !!g.new_mode)) {
                 builtin_error ("unsupported Git file metadata at line %ld", r.number);
                 bp_free_files (files, n);
                 return 2;
@@ -613,6 +630,12 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             f->lead_end = start;
             r.at = start;   /* reread the command line below */
             r.number--;
+        }
+        if (g.from && (!bp_git_name_matches (f->old_name, g.from, g.from_len) ||
+                       !bp_git_name_matches (f->new_name, g.to, g.to_len))) {
+            builtin_error ("inconsistent Git rename or copy paths");
+            bp_free_files (files, n);
+            return 2;
         }
         size_t hcap = 0;
         for (;;) {
@@ -757,7 +780,10 @@ bp_reverse_hunk (bp_hunk *h)
 static void
 bp_reverse_file (bp_file *f)
 {
-    char *t = f->old_name; f->old_name = f->new_name; f->new_name = t;
+    /* Reversing a copy applies inverse edits to its original file. */
+    char *t;
+    if (f->git_copy) f->git_copy = 0;
+    else { t = f->old_name; f->old_name = f->new_name; f->new_name = t; }
     t = f->old_time; f->old_time = f->new_time; f->new_time = t;
     mode_t mode = f->old_mode; f->old_mode = f->new_mode; f->new_mode = mode;
     int x = f->old_null; f->old_null = f->new_null; f->new_null = x;
@@ -1487,7 +1513,7 @@ bp_write_lines (FILE *fp, const bp_outbuf *o)
 }
 
 static int
-bp_write_file (const char *name, const bp_outbuf *o, mode_t mode)
+bp_write_file (const char *name, const bp_outbuf *o, mode_t mode, int exclusive)
 {
     if (bp_mkdirs (name) < 0) return -1;
     size_t nlen = strlen (name);
@@ -1503,7 +1529,11 @@ bp_write_file (const char *name, const bp_outbuf *o, mode_t mode)
     int bad = bp_write_lines (fp, o) < 0;
     if (fchmod (fileno (fp), mode) < 0) bad = 1;
     if (fclose (fp) == EOF) bad = 1;
-    if (bad || rename (tmp, name) < 0) { int e = errno; unlink (tmp); free (tmp); errno = e; return -1; }
+    if (!bad && exclusive) {
+        if (link (tmp, name) < 0) bad = 1;
+        else unlink (tmp);
+    } else if (!bad && rename (tmp, name) < 0) bad = 1;
+    if (bad) { int e = errno; unlink (tmp); free (tmp); errno = e; return -1; }
     free (tmp);
     return 0;
 }
@@ -1552,7 +1582,7 @@ bp_backup (const bp_opts *o, const char *name)
         mode_t mode;
         if (bp_load (name, &lines, &count, &mode) == 0) {
             bp_outbuf out = { lines, count, count };
-            rc = bp_write_file (bak, &out, mode);
+            rc = bp_write_file (bak, &out, mode, 0);
             for (size_t i = 0; i < count; i++) free (lines[i].text);
             free (lines);
         }
@@ -1699,7 +1729,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     int all_empty_old = 1;
     for (size_t i = 0; i < f->nh; i++) if (f->hunks[i].old_count) all_empty_old = 0;
     if (o->origfile) name = o->origfile;
-    else if (transfer) name = old;
+    else if (transfer || f->old_mode) name = old;
     else if (f->old_null || f->git_new) { name = new ? new : old; creating = 1; }
     else if (f->new_null || f->git_delete) name = old ? old : new;
     else if (bp_is_epoch (f->old_time) && all_empty_old) { name = new ? new : old; creating = 1; }
@@ -1913,7 +1943,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         if (remove) {
             if (existed && unlink (name) < 0) { builtin_error ("**** Can't remove %s : %s", name, strerror (errno)); rc = 2; }
         } else if ((o->output && !strcmp (dest, "-") ? bp_write_lines (stdout, &out)
-                                                    : bp_write_file (dest, &out, mode)) < 0) {
+                                                    : bp_write_file (dest, &out, mode, transfer && !o->output)) < 0) {
             builtin_error ("**** Can't create file %s : %s", dest, strerror (errno));
             rc = 2;
         } else if (transfer && f->git_move && !o->output && unlink (name) < 0) {
