@@ -629,6 +629,17 @@
       "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nmawk_cmd 'BEGIN{FS=\":\";a[7]=1;print split(\"\",a),length(a);a[7]=1;print split(\"\",a,\":\"),length(a);a[7]=1;print split(\"\",a,/:+/),length(a);print split(\":x:\",a,\":\"),length(a)}'",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "mawk-paragraph-fields",
+      "kind": "parity",
+      "purpose": "With paragraph records mawk applies the supplied FS to the entire record, including its embedded newline.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nfor fs in ':' ':+' ' ' ''; do printf 'x:y\\nq:z\\n\\nw:v\\n' | mawk_cmd -F \"$fs\" 'BEGIN{RS=\"\"}{print NF,\"[\" $2 \"]\",length($0)}'; done",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

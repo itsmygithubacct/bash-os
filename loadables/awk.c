@@ -2401,7 +2401,7 @@ typedef struct {
     char     *FILENAME;
     long      RSTART;
     long      RLENGTH;
-    int       rs_para;      /* last record was read with RS="" (paragraphs) */
+    int       para_newline; /* newline is an extra field separator for this record */
     /* control-flow flags set by statements */
     int       brk_flag;
     int       cont_flag;
@@ -2580,7 +2580,14 @@ bawk_split_record (bawk_ctx *c, const char *line, size_t len)
 
     const char *p = line, *end = line + len;
     size_t fslen = c->FS ? c->FSlen : 0;
-    if (!fslen || (fslen == 1 && c->FS[0] == ' ')) {
+    if (!fslen && c->mawk) {
+        /* mawk with FS="" reads one byte per field, including newline. */
+        while (p < end) {
+            int n = ++c->nf;
+            if (bawk_fld_grow (c, n) < 0) { c->nf--; return; }
+            bawk_fld_set (c, n, p++, 1);
+        }
+    } else if (!fslen || (fslen == 1 && c->FS[0] == ' ')) {
         /* default: split on runs of blanks and newlines, trimming (POSIX) */
         while (p < end && (*p == ' ' || *p == '\t' || *p == '\n')) p++;
         while (p < end) {
@@ -2592,9 +2599,9 @@ bawk_split_record (bawk_ctx *c, const char *line, size_t len)
             while (p < end && (*p == ' ' || *p == '\t' || *p == '\n')) p++;
         }
     } else if (fslen == 1) {
-        /* In paragraph mode newline separates fields whatever FS is. A NUL
-           FS splits at NUL bytes. */
-        char delim = c->FS[0], delim2 = c->rs_para ? '\n' : delim;
+        /* The awk entry point adds newline to paragraph field separators.
+           mawk applies FS alone. */
+        char delim = c->FS[0], delim2 = c->para_newline ? '\n' : delim;
         for (;;) {
             const char *s = p;
             while (p < end && *p != delim && *p != delim2) p++;
@@ -2610,7 +2617,7 @@ bawk_split_record (bawk_ctx *c, const char *line, size_t len)
         char *fsre = NULL;
         const char *fs = c->FS;
         size_t fsrelen = fslen;
-        if (c->rs_para) {
+        if (c->para_newline) {
             fsre = xmalloc (fslen + 6);
             fsre[0] = '(';
             memcpy (fsre + 1, c->FS, fslen);
@@ -2694,7 +2701,7 @@ bawk_read_record (bawk_ctx *c, FILE *fp, char **line, size_t *cap)
     /* RS of one byte, NUL included (RS = "\0" reads find -print0 output),
        ends records at that byte; RS = "" is paragraph mode. */
     if (c->interactive && fp == stdin) { rs = "\n"; rslen = 1; }
-    c->rs_para = (rslen == 0);
+    c->para_newline = !rslen && !c->mawk;
     if (rslen == 1) {
         ssize_t rd = getdelim (line, cap, (unsigned char) rs[0], fp);
         if (rd > 0 && (*line)[rd - 1] == rs[0]) (*line)[--rd] = '\0';
