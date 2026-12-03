@@ -140,7 +140,7 @@ static char *bw_prev_buf = NULL;
 static size_t bw_prev_len = 0;
 static unsigned long bw_iter = 0;
 
-static void
+static int
 bw_normalize_long_options (WORD_LIST *list)
 {
   for (WORD_LIST *p = list; p && p->word && p->word->word; p = p->next)
@@ -150,29 +150,29 @@ bw_normalize_long_options (WORD_LIST *list)
         break;
       if (strcmp (w, "--") == 0)
         break;
-      if (strcmp (w, "--no-title") == 0)
+      static const struct { const char *name; char option; } aliases[] = {
+        { "--chgexit", 'g' }, { "--equexit", 'q' }, { "--exec", 'x' },
+        { "--interval", 'n' }, { "--no-title", 't' }, { "--precise", 'p' },
+        { "--version", 'v' }
+      };
+      if (strncmp (w, "--interval=", 11) == 0)
         {
-          w[1] = 't';
-          w[2] = '\0';
+          if (!w[11]) { builtin_error ("--interval: empty interval"); return -1; }
+          w[1] = 'n';
+          memmove (w + 2, w + 11, strlen (w + 11) + 1);
         }
-      else if (strcmp (w, "--equexit") == 0)
-        {
-          w[1] = 'q';
-          w[2] = '\0';
-        }
-      else if (strcmp (w, "--version") == 0)
-        {
-          w[1] = 'v';
-          w[2] = '\0';
-        }
-      else if (strcmp (w, "--precise") == 0)
-        {
-          w[1] = 'p';
-          w[2] = '\0';
-        }
+      else
+        for (size_t i = 0; i < sizeof aliases / sizeof aliases[0]; i++)
+          if (strcmp (w, aliases[i].name) == 0)
+            {
+              w[1] = aliases[i].option;
+              w[2] = '\0';
+              break;
+            }
       if ((strcmp (w, "-n") == 0 || strcmp (w, "-C") == 0 || strcmp (w, "-q") == 0) && p->next)
         p = p->next;
     }
+  return 0;
 }
 
 static void
@@ -653,7 +653,8 @@ watch_builtin (WORD_LIST *list)
     return (_rc);                                                             \
   } while (0)
 
-  bw_normalize_long_options (list);
+  if (bw_normalize_long_options (list) < 0)
+    BW_CLEANUP_AND_RETURN (EXECUTION_FAILURE);
   reset_internal_getopt ();
   while ((opt = internal_getopt (list, "n:xbegdtpvC:q:")) != -1)
     {
