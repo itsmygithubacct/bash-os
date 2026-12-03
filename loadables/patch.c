@@ -2279,6 +2279,19 @@ patch_builtin (WORD_LIST *list)
     rc = bp_parse (&o, &files, &nfiles);
     if (rc) goto done;
     if (!nfiles) {
+        bp_reader scan = { text, text_len, 0, 0 };
+        const char *line;
+        size_t len;
+        while (bp_next (&scan, &line, &len, NULL)) {
+            while (len && (*line == ' ' || *line == '\t')) { line++; len--; }
+            int kind = bp_ed_kind (line, len);
+            if (kind == BP_ED_CMD || kind == BP_ED_TEXT_CMD) {
+                if (o.verbosity == BP_VERBOSE) bp_say (&o, "Hmm...  Looks like an ed script to me...\n");
+                rc = bp_ed_script (&o);
+                if (!rc && o.verbosity == BP_VERBOSE) bp_say (&o, "done\n");
+                goto done;
+            }
+        }
         if (o.verbosity == BP_VERBOSE) bp_say (&o, "Hmm...  I can't seem to find a patch in there anywhere.\n");
         if (!text_len) goto done;
         fflush (stdout);
