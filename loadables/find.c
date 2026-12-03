@@ -99,7 +99,7 @@ typedef struct bf_expr {
     int            exec_argc;
     int            exec_batch;
     int            exec_ok;    /* -ok / -okdir: ask first */
-    /* For BF_EXEC `+` form: per-node pending batch. */
+    /* For BF_EXEC and BF_EXECDIR `+` forms: per-node pending batch. */
     char         **pending_paths;
     size_t         pending_count;
     size_t         pending_cap;
@@ -143,6 +143,8 @@ typedef struct {
     reg_syntax_t regex_syntax; /* zero selects Emacs syntax */
     const char *files0_from;
     int      has_ok;
+    int      dir_fd;           /* borrowed from readdir, or owned for a starting point */
+    int      dir_batch_pending;
     int      daystart;         /* -daystart: ages count from the end of today */
     int      ignore_race;      /* -ignore_readdir_race */
     int      early_exit;       /* -version / -help already answered */
@@ -1210,7 +1212,7 @@ bf_exec_once_in_dir (bf_expr *e, const char *dir, const char *arg_path)
 /* Flush a `+`-form pending batch: build argv from template (with `{}`
    replaced by ALL pending paths), fork+execvp+waitpid. */
 static int
-bf_exec_flush (bf_expr *e)
+bf_exec_flush (bf_expr *e, int dir_fd)
 {
     if (e->pending_count == 0) return 1;
     /* argv = template[0..argc-2]   (everything except the trailing `{}`)
@@ -1218,8 +1220,9 @@ bf_exec_flush (bf_expr *e)
               + NULL */
     int prefix_n = e->exec_argc - 1;   /* drop the `{}` placeholder */
     size_t total = (size_t) prefix_n + e->pending_count + 1;
+    int rc = 0;
     char **argv = malloc (total * sizeof *argv);
-    if (!argv) { builtin_error ("oom"); return 0; }
+    if (!argv) { builtin_error ("oom"); goto reset; }
     int n = 0;
     for (int i = 0; i < prefix_n; i++) argv[n++] = e->exec_argv[i];
     for (size_t i = 0; i < e->pending_count; i++) argv[n++] = e->pending_paths[i];
@@ -1239,10 +1242,13 @@ bf_exec_flush (bf_expr *e)
     fflush (stdout);
     fflush (stderr);
     pid_t pid = fork ();
-    int rc = 1;
     if (pid == 0) {
         bos_prepare_child ();
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+        if (dir_fd >= 0 && fchdir (dir_fd) < 0) {
+            fprintf (stderr, "find: fchdir: %s\n", strerror (errno));
+            _exit (126);
+        }
         bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
         {
@@ -1263,27 +1269,38 @@ bf_exec_flush (bf_expr *e)
     sigprocmask (SIG_SETMASK, &prev_mask, NULL);
     sigaction (SIGCHLD, &chld_save, NULL);
     free (argv);
-    /* Reset batch. */
+reset:
     for (size_t i = 0; i < e->pending_count; i++) free (e->pending_paths[i]);
     e->pending_count = 0;
     e->pending_bytes = 0;
     return rc;
 }
 
-/* Recursively flush all BF_EXEC `+` batches in the AST. */
+/* Directory changes finish local batches. EOF and -quit finish all actions. */
 static void
-bf_flush_all (bf_expr *e, bf_ctx *ctx)
+bf_flush_all (bf_expr *e, bf_ctx *ctx, int dir_only)
 {
     if (!e) return;
-    bf_flush_all (e->a, ctx);
-    bf_flush_all (e->b, ctx);
-    if (e->kind == BF_EXEC && e->exec_batch && !bf_exec_flush (e)) ctx->exit_status = 1;
+    bf_flush_all (e->a, ctx, dir_only);
+    bf_flush_all (e->b, ctx, dir_only);
+    if ((e->kind == BF_EXECDIR || (!dir_only && e->kind == BF_EXEC))
+        && !bf_exec_flush (e, e->kind == BF_EXECDIR ? ctx->dir_fd : -1))
+        ctx->exit_status = 1;
+}
+
+static void
+bf_flush_dir (bf_ctx *ctx)
+{
+    if (ctx->dir_batch_pending) {
+        bf_flush_all (ctx->root, ctx, 1);
+        ctx->dir_batch_pending = 0;
+    }
 }
 
 /* Append a path to a `+`-form node's pending batch. Flush if batch is
    getting large (env limit minus reserved slack). */
 static int
-bf_exec_batch_append (bf_expr *e, const char *path, bf_ctx *ctx)
+bf_exec_batch_append (bf_expr *e, const char *path, bf_ctx *ctx, int dir_fd)
 {
     /* Use a conservative cap — half ARG_MAX or 64 KiB, whichever smaller. */
     long arg_max = sysconf (_SC_ARG_MAX);
@@ -1291,20 +1308,26 @@ bf_exec_batch_append (bf_expr *e, const char *path, bf_ctx *ctx)
     size_t cap_bytes = (size_t) arg_max / 2;
     if (cap_bytes > 65536) cap_bytes = 65536;
     size_t plen = strlen (path) + 1;
-    if (e->pending_count > 0 && e->pending_bytes + plen > cap_bytes && !bf_exec_flush (e))
+    if (e->pending_count > 0 && e->pending_bytes + plen > cap_bytes
+        && !bf_exec_flush (e, dir_fd))
         ctx->exit_status = 1;
     if (e->pending_count >= e->pending_cap) {
         size_t nc = e->pending_cap ? e->pending_cap * 2 : 16;
         char **n = realloc (e->pending_paths, nc * sizeof *n);
-        if (!n) { builtin_error ("oom in -exec batch"); return 0; }
+        if (!n) goto oom;
         e->pending_paths = n;
         e->pending_cap = nc;
     }
     e->pending_paths[e->pending_count] = strdup (path);
-    if (!e->pending_paths[e->pending_count]) return 0;
+    if (!e->pending_paths[e->pending_count]) goto oom;
     e->pending_count++;
     e->pending_bytes += plen;
+    if (dir_fd >= 0) ctx->dir_batch_pending = 1;
     return 1;   /* `+` form is always-true predicate */
+oom:
+    builtin_error ("oom in -exec batch");
+    ctx->exit_status = 1;
+    return 1;
 }
 
 static char
@@ -1994,30 +2017,43 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
         {
             /* Like -exec but run from the matched file's parent directory;
                {} is replaced with ./basename. */
-            const char *base = strrchr (p->path, '/');
-            base = base ? base + 1 : p->path;
             char relbuf[PATH_MAX];
+            if (e->exec_batch && p->depth > 0) {
+                snprintf (relbuf, sizeof relbuf, "./%s", p->base);
+                return bf_exec_batch_append (e, relbuf, ctx, ctx->dir_fd);
+            }
             char dirbuf[PATH_MAX];
-            const char *slash = strrchr (p->path, '/');
-            if (slash) {
-                size_t n = (size_t) (slash - p->path);
-                if (n == 0) n = 1;
+            size_t end = strlen (p->path);
+            int trailing_slash = end && p->path[end - 1] == '/';
+            while (end > 1 && p->path[end - 1] == '/') end--;
+            size_t n = end - strlen (p->base);
+            if (n || p->path[0] == '/') {
+                if (!n) n = 1;
                 if (n >= sizeof dirbuf) return 0;
                 memcpy (dirbuf, p->path, n);
                 dirbuf[n] = '\0';
             } else {
                 snprintf (dirbuf, sizeof dirbuf, ".");
             }
-            if (snprintf (relbuf, sizeof relbuf, "./%s", base) >= (int) sizeof relbuf)
+            if (!strcmp (p->base, "/"))
+                strcpy (relbuf, "/");
+            else if (snprintf (relbuf, sizeof relbuf, "./%s%s", p->base,
+                               trailing_slash ? "/" : "") >= (int) sizeof relbuf)
                 return 0;
             if (e->exec_ok && !bf_ok_prompt (e, p->path, ctx))
                 return 0;
             /* The "+" form is true, and a command that fails or cannot run
                makes find exit 1, as with -exec ... + (G220). */
             if (e->exec_batch) {
-                if (!bf_exec_once_in_dir (e, dirbuf, relbuf))
+                /* Starting points have no parent directory stream. */
+                if (ctx->dir_fd < 0)
+                    ctx->dir_fd = open (dirbuf, O_PATH | O_DIRECTORY | O_CLOEXEC);
+                if (ctx->dir_fd < 0) {
+                    bf_path_error (dirbuf, errno);
                     ctx->exit_status = 1;
-                return 1;
+                    return 1;
+                }
+                return bf_exec_batch_append (e, relbuf, ctx, ctx->dir_fd);
             }
             return bf_exec_once_in_dir (e, dirbuf, relbuf);
         }
@@ -2038,6 +2074,8 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             }
             return 0;
         case BF_QUIT:
+            bf_flush_all (ctx->root, ctx, 0);
+            ctx->dir_batch_pending = 0;
             ctx->quit = 1;
             return 0;
         case BF_PRUNE:
@@ -2056,7 +2094,7 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             return bf_printf_emit (p, e->sval, e->out ? e->out : stdout);
         case BF_EXEC:
             if (e->exec_batch)
-                return bf_exec_batch_append (e, p->path, ctx);
+                return bf_exec_batch_append (e, p->path, ctx, -1);
             if (e->exec_ok && !bf_ok_prompt (e, p->path, ctx))
                 return 0;
             return bf_exec_once (e, p->path);
@@ -2134,8 +2172,14 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
 {
     struct stat st;
     /* Remember the command-line starting point so -printf %P can strip it. */
-    if (depth == 0)
+    if (depth == 0) {
+        if (ctx->dir_fd >= 0) {
+            bf_flush_dir (ctx);
+            close (ctx->dir_fd);
+            ctx->dir_fd = -1;
+        }
         ctx->start_path = path;
+    }
     /* -L: follow symlinks at every depth.
        -H: follow symlinks only when the path was named on the command
             line (depth == 0).
@@ -2242,6 +2286,9 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
         DIR *d = opendir (path);
         if (d)
         {
+            int parent_fd = ctx->dir_fd;
+            bf_flush_dir (ctx);
+            ctx->dir_fd = dirfd (d);
             struct dirent *de;
             while (!ctx->quit && (de = readdir (d)) != NULL)
             {
@@ -2257,6 +2304,8 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
                 bf_walk (child, depth + 1, ctx, seen);
                 free (child);
             }
+            bf_flush_dir (ctx);
+            ctx->dir_fd = parent_fd;
             closedir (d);
         }
         else
@@ -2399,6 +2448,7 @@ find_builtin (WORD_LIST *list)
         n_paths++;
     }
     bf_ctx ctx = {0};
+    ctx.dir_fd = -1;
     ctx.maxdepth = -1;
     ctx.mindepth = 0;
     ctx.follow   = follow;
@@ -2441,7 +2491,8 @@ find_builtin (WORD_LIST *list)
     }
 
     /* Flush any pending `-exec ... +` batches. */
-    bf_flush_all (ctx.root, &ctx);
+    bf_flush_all (ctx.root, &ctx, 0);
+    if (ctx.dir_fd >= 0) close (ctx.dir_fd);
     bf_ok_release (&ctx);
 
     bf_free (ctx.root);
