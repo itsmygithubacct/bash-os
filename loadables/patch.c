@@ -95,6 +95,7 @@ typedef struct {
     int strip, reverse, forward, force, batch, remove_empty, backup;
     int backup_mismatch, dry_run, maxfuzz, ed, loose, backup_kind, posix;
     const char *prefix, *basename_prefix;
+    char *ifdef_line, *ifndef_line;
     int time_mode, follow_symlinks, read_only, reject_context;
     int merge;                     /* --merge: 1 merge style, 2 diff3 style */
     const char *output, *reject, *suffix, *origfile;
@@ -1036,7 +1037,7 @@ bp_copy_for_edit (const bp_opts *o, bp_outbuf *out, bp_target *t, long upto)
 /* Only consume input through an edit. The next hunk can share this
    hunk's trailing context, and fuzz can extend context beyond EOF. */
 static int
-bp_apply (const bp_opts *opts, bp_outbuf *out, bp_target *t, const bp_hunk *h, long where)
+bp_apply (const bp_opts *opts, bp_outbuf *out, bp_target *t, const bp_hunk *h, long where, int context)
 {
     long pos = where - 1;
     for (size_t i = 0; i < h->n; i++) {
@@ -1044,6 +1045,33 @@ bp_apply (const bp_opts *opts, bp_outbuf *out, bp_target *t, const bp_hunk *h, l
         if (l->kind == ' ') { pos++; continue; }
         int rc = bp_copy_for_edit (opts, out, t, pos);
         if (rc) return rc;
+        if (opts->ifdef_line) {
+            size_t end = i;
+            long deleted = 0;
+            while (end < h->n && h->lines[end].kind != ' ') {
+                if (h->lines[end].kind == '-') deleted++;
+                end++;
+            }
+            const char *directive = deleted ? opts->ifndef_line : opts->ifdef_line;
+            if (bp_emit (out, directive, strlen (directive), 1) < 0) return -1;
+            if (bp_copy_to (out, t, pos + deleted) < 0) return -1;
+            pos += deleted;
+            if (deleted && (size_t) deleted < end - i) {
+                int unterminated = !out->lines[out->n - 1].nl;
+                if (bp_emit (out, "#else", 5, 1) < 0) return -1;
+                /* GNU's unified and normal diff handlers also terminate
+                   the last old line before the first replacement line. */
+                if (unterminated && !context && bp_emit (out, "", 0, 1) < 0) return -1;
+            }
+            for (; i < end; i++) {
+                const bp_line *add = &h->lines[i];
+                if (add->kind == '+' && bp_emit (out, add->text, add->len, !add->nonl) < 0)
+                    return -1;
+            }
+            if (bp_emit (out, "#endif", 6, 1) < 0) return -1;
+            i--;
+            continue;
+        }
         if (l->kind == '+') {
             if (bp_emit (out, l->text, l->len, !l->nonl) < 0) return -1;
         } else {
@@ -1932,7 +1960,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
             if (!m) continue;
             where = 0;   /* misordered: the hunk fails */
         } else if (where && !skip) {
-            int applied = bp_apply (o, &out, &t, h, where);
+            int applied = bp_apply (o, &out, &t, h, where, f->context);
             if (applied < 0) { builtin_error ("out of memory"); rc = 2; goto out; }
             if (applied) where = 0;
         }
@@ -2407,7 +2435,7 @@ patch_builtin (WORD_LIST *list)
     o.strip = -1;
     o.backup_mismatch = 1;
     o.maxfuzz = 2;
-    const char *input = NULL, *dir = NULL, *operands[2] = { NULL, NULL };
+    const char *define = NULL, *input = NULL, *dir = NULL, *operands[2] = { NULL, NULL };
     int nops = 0, end_options = 0;
 
     for (WORD_LIST *p = list; p; p = p->next) {
@@ -2419,7 +2447,7 @@ patch_builtin (WORD_LIST *list)
             const char *val = eq ? eq + 1 : NULL;
             static const char *const with_arg[] = { "--strip", "--input", "--output", "--reject-file",
                                                     "--directory", "--version-control", "--fuzz", "--suffix", "--prefix", "--basename-prefix",
-                                                    "--reject-format", "--read-only", "--quoting-style", "--get", NULL };
+                                                    "--reject-format", "--read-only", "--quoting-style", "--get", "--ifdef", NULL };
             int takes = 0;
             for (int i = 0; with_arg[i]; i++) if (strlen (with_arg[i]) == nl && !strncmp (w, with_arg[i], nl)) takes = 1;
             if (takes && !val) {
@@ -2430,6 +2458,7 @@ patch_builtin (WORD_LIST *list)
 #define BP_IS(s) (strlen (s) == nl && !strncmp (w, s, nl))
             if (BP_IS ("--strip")) { int r = bp_number (val, &o.strip); if (r < 0) return bp_number_error ("strip count", val, r); }
             else if (BP_IS ("--input")) input = val;
+            else if (BP_IS ("--ifdef")) define = val;
             else if (BP_IS ("--output")) o.output = val;
             else if (BP_IS ("--reject-file")) o.reject = val;
             else if (BP_IS ("--directory")) dir = val;
@@ -2490,7 +2519,7 @@ patch_builtin (WORD_LIST *list)
         if (!end_options && w[0] == '-' && w[1]) {
             for (int i = 1; w[i]; i++) {
                 char c = w[i];
-                if (strchr ("pioFrdzVBYg", c)) {
+                if (strchr ("pioFrdzVBYgD", c)) {
                     const char *val = w[i + 1] ? &w[i + 1] : NULL;
                     if (!val) {
                         if (!p->next) return bp_missing_arg (NULL, c);
@@ -2500,6 +2529,7 @@ patch_builtin (WORD_LIST *list)
                     if (c == 'p') { int r = bp_number (val, &o.strip); if (r < 0) return bp_number_error ("strip count", val, r); }
                     else if (c == 'F') { int r = bp_number (val, &o.maxfuzz); if (r < 0) return bp_number_error ("fuzz factor", val, r); }
                     else if (c == 'i') input = val;
+                    else if (c == 'D') define = val;
                     else if (c == 'V') {
                         o.backup_kind = bos_backup_kind ("patch", val);
                         if (o.backup_kind < 0) return 2;
@@ -2556,6 +2586,12 @@ patch_builtin (WORD_LIST *list)
     int rc = 0;
     char *text = NULL;
     size_t text_len = 0;
+    if (define && !o.merge) {
+        if (asprintf (&o.ifdef_line, "#ifdef %s", define) < 0 ||
+            asprintf (&o.ifndef_line, "#ifndef %s", define) < 0) {
+            builtin_error ("out of memory"); rc = 2; goto done;
+        }
+    }
     int fd = input && strcmp (input, "-") ? open (input, O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
     if (fd < 0 || bp_slurp_fd (fd, &text, &text_len) < 0) {
         builtin_error ("**** Can't open patch file %s : %s", input ? input : "-", strerror (errno));
@@ -2609,6 +2645,7 @@ patch_builtin (WORD_LIST *list)
     }
     bp_free_files (files, nfiles);
 done:
+    free (o.ifdef_line); free (o.ifndef_line);
     free (text);
     if (fflush (stdout) == EOF || ferror (stdout)) { clearerr (stdout); if (!rc) rc = 2; }
     if (saved_cwd >= 0) {
@@ -2644,6 +2681,7 @@ char *patch_doc[] = {
     "--reject-format selects unified or context output in reject files.",
     "--read-only selects warn, ignore or fail for unwritable inputs.",
     "--follow-symlinks reads linked inputs. --quoting-style=literal prints names verbatim.",
+    "-D NAME, --ifdef=NAME surround edits with conditional preprocessor directives.",
     "--verbose reports where each hunk applied, including clean merges.",
     (char *)NULL
 };
