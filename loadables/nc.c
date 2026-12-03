@@ -661,7 +661,7 @@ bnc_listen (WORD_LIST *args)
 /* Non-blocking TCP probe for one port. Returns 1 if open, 0 if
  * closed/timeout, -1 on hard error. Uses a fresh socket per port. */
 static int
-bnc_probe_port (const char *host, int port, int wait_secs)
+bnc_probe_port (const char *host, int port, int wait_secs, char *addr, size_t addrlen)
 {
   char portstr[8];
   snprintf (portstr, sizeof portstr, "%d", port);
@@ -669,6 +669,9 @@ bnc_probe_port (const char *host, int port, int wait_secs)
   socklen_t sl;
   int fam;
   if (bnc_resolve (host, portstr, SOCK_STREAM, 0, &ss, &sl, &fam) < 0)
+    return -1;
+  if (addr && getnameinfo ((struct sockaddr *) &ss, sl, addr, addrlen,
+                           NULL, 0, NI_NUMERICHOST) != 0)
     return -1;
   int fd = socket (fam, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (fd < 0) return -1;
@@ -745,9 +748,15 @@ bnc_scan (WORD_LIST *args)
   int any_open = 0;
   for (int p = first; p <= last; p++)
     {
-      int got = bnc_probe_port (host, p, wait_secs);
+      char addr[NI_MAXHOST];
+      int got = bnc_probe_port (host, p, wait_secs, verbose ? addr : NULL, sizeof addr);
       if (got == 1)
-        { printf ("%d open\n", p); any_open = 1; }
+        {
+          printf ("%d open", p);
+          if (verbose) printf (" %s", addr);
+          putchar ('\n');
+          any_open = 1;
+        }
       else if (got == 0 && verbose)
         fprintf (stderr, "nc: connect to %s port %d (tcp) failed: %s\n", host, p, strerror (errno));
     }
