@@ -42,7 +42,7 @@
       "id": "argument-and-spool-errors",
       "kind": "contract",
       "purpose": "Reject operands, a regular-file spool parent and closed stdin; verify no partial job directory is created.",
-      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\nif batch unexpected; then rc=0; else rc=$?; fi\nprintf 'argument=%s\\n' \"$rc\"\n[[ ! -e spool ]]\nprintf obstacle > blocked\nexport BASHCRON_SPOOL_DIR=blocked/sub\nif batch <<< input; then rc=0; else rc=$?; fi\nprintf 'spool=%s\\n' \"$rc\"\nexport BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\nif batch <&-; then rc=0; else rc=$?; fi\nprintf 'read=%s\\n' \"$rc\"\n[[ ! -e spool ]]\n",
+      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\nif batch unexpected; then rc=0; else rc=$?; fi\nprintf 'argument=%s\\n' \"$rc\"\n[[ ! -e spool ]]\nprintf obstacle > blocked\nexport BASHCRON_SPOOL_DIR=blocked/sub\nif batch <<< input; then rc=0; else rc=$?; fi\nprintf 'spool=%s\\n' \"$rc\"\nexport BASHCRON_SPOOL_DIR=spool\nif batch <&-; then rc=0; else rc=$?; fi\nprintf 'read=%s\\n' \"$rc\"\n[[ ! -e spool ]]\n",
       "expected_status": 0,
       "stderr": "nonempty",
       "stdout": "argument=2\nspool=1\nread=1\n"
