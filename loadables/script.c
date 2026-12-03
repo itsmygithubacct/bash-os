@@ -589,7 +589,7 @@ bsc_record_cmd (WORD_LIST *args)
             last_tick = now;
             output_seen += n;
             if (output_limit >= 0 && output_seen > output_limit) {
-                if (!quiet) printf ("\nScript terminated, max output files size %lld exceeded.\n", output_limit);
+                if (!quiet) printf ("Script terminated, max output files size %lld exceeded.\n", output_limit);
                 limit_hit = 1;
                 kill (pid, SIGTERM);
                 break;
