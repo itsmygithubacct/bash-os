@@ -955,6 +955,14 @@ bc_strcmp_cb (const void *a, const void *b)
         if (sx != sy) return sx < sy ? -1 : 1;
         if (qx != qy) return qx < qy ? -1 : 1;
     }
+    /* New job files have integer IDs. Legacy batch tuples still sort above. */
+    if (!bx) {
+        char *ex, *ey;
+        unsigned long long ix = strtoull (x, &ex, 10), iy = strtoull (y, &ey, 10);
+        int nx = ex != x && !strcmp (ex, ".job"), ny = ey != y && !strcmp (ey, ".job");
+        if (nx != ny) return nx ? -1 : 1;
+        if (nx && ix != iy) return ix < iy ? -1 : 1;
+    }
     return strcmp (x, y);
 }
 

@@ -1,0 +1,257 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef BASHOS_AT_JOB_H
+#define BASHOS_AT_JOB_H
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <sys/file.h>
+#include <time.h>
+#include <pwd.h>
+
+static const char *
+bat_spool_root (void)
+{
+    const char *s = getenv ("BASHCRON_SPOOL_DIR");
+    return (s && *s) ? s : "/var/spool/cron";
+}
+
+static int
+bat_mkdir_p (const char *path)
+{
+    char tmp[PATH_MAX];
+    size_t len = strlen (path);
+    if (len == 0 || len >= sizeof tmp)
+        return -1;
+    memcpy (tmp, path, len + 1);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir (tmp, 0700) < 0 && errno != EEXIST)
+                return -1;
+            *p = '/';
+        }
+    }
+    if (mkdir (tmp, 0700) < 0 && errno != EEXIST)
+        return -1;
+    return 0;
+}
+
+static int
+bat_at_dir (char *buf, size_t buflen)
+{
+    if (snprintf (buf, buflen, "%s/atjobs", bat_spool_root ()) >= (int) buflen)
+        return -1;
+    return bat_mkdir_p (buf);
+}
+
+static int
+bat_read_stdin (char **out, size_t *outlen)
+{
+    size_t cap = 4096, len = 0;
+    char *buf = malloc (cap);
+    if (!buf)
+        return -1;
+    for (;;) {
+        if (len + 2048 + 1 > cap) {
+            if (cap > SIZE_MAX / 2) { free (buf); errno = EOVERFLOW; return -1; }
+            cap *= 2;
+            char *nb = realloc (buf, cap);
+            if (!nb) {
+                free (buf);
+                return -1;
+            }
+            buf = nb;
+        }
+        ssize_t n = read (STDIN_FILENO, buf + len, 2048);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { free (buf); return -1; }
+        if (n == 0) break;
+        len += (size_t) n;
+    }
+    buf[len] = '\0';
+    *out = buf;
+    *outlen = len;
+    return 0;
+}
+
+static void
+bat_quote (FILE *f, const char *v)
+{
+    fputc ('\'', f);
+    for (; *v; v++) {
+        if (*v == '\'') fputs ("'\\''", f);
+        else fputc (*v, f);
+    }
+    fputc ('\'', f);
+}
+
+static int
+bat_valid_name (const char *s, size_t n)
+{
+    if (!n || !(isalpha ((unsigned char) *s) || *s == '_')) return 0;
+    for (size_t i = 1; i < n; i++)
+        if (!(isalnum ((unsigned char) s[i]) || s[i] == '_')) return 0;
+    return 1;
+}
+
+/* The job runs where it was submitted, with the submitter's umask and
+   exported variables, as at(1) jobs do (x6-107). */
+static void
+bat_write_context (FILE *f)
+{
+    static const char *const skip[] = { "TERM", "DISPLAY", "_", "SHELLOPTS", "BASHOPTS",
+        "BASH_VERSINFO", "EUID", "GROUPS", "PPID", "UID", "SHLVL", NULL };
+    mode_t mask = umask (0);
+    umask (mask);
+    fprintf (f, "umask %03o\n", (unsigned) mask);
+    maybe_make_export_env ();
+    for (char **e = export_env; e && *e; e++) {
+        const char *eq = strchr (*e, '=');
+        if (!eq || !bat_valid_name (*e, (size_t) (eq - *e))) continue;
+        int skipped = 0;
+        for (int k = 0; skip[k]; k++)
+            if (strlen (skip[k]) == (size_t) (eq - *e) && !strncmp (*e, skip[k], eq - *e)) skipped = 1;
+        if (skipped) continue;
+        fprintf (f, "%.*s=", (int) (eq - *e), *e);
+        bat_quote (f, eq + 1);
+        fprintf (f, "; export %.*s\n", (int) (eq - *e), *e);
+    }
+    char cwd[PATH_MAX];
+    if (getcwd (cwd, sizeof cwd)) {
+        fputs ("cd ", f);
+        bat_quote (f, cwd);
+        fputs (" || {\n\t echo 'Execution directory inaccessible' >&2\n\t exit 1\n}\n", f);
+    }
+}
+
+static const char *
+bat_user (void)
+{
+    struct passwd *pw = getpwuid (geteuid ());
+    if (pw && pw->pw_name) return pw->pw_name;
+    const char *u = getenv ("USER");
+    return u && *u ? u : "unknown";
+}
+
+/* Import existing numeric job IDs when initializing an upgraded spool. */
+static long
+bat_highest_job (const char *dir)
+{
+    DIR *d = opendir (dir);
+    if (!d) return -1;
+    long highest = 0;
+    struct dirent *de;
+    while ((de = readdir (d)) != NULL) {
+        char *end;
+        long id = strtol (de->d_name, &end, 10);
+        if (end != de->d_name && !strncmp (end, ".job", 4) && id > highest) highest = id;
+    }
+    closedir (d);
+    return highest;
+}
+
+/* The directory lock survives replacement of the counter. Reserve the
+   ID durably before publishing so removing or executing a job cannot
+   cause a later submission to reuse its number. */
+static long
+bat_reserve_id (int root, const char *dir)
+{
+    int fd = openat (root, ".at-sequence", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    long last;
+    char record[40], *end;
+    if (fd < 0) {
+        if (errno != ENOENT) return -1;
+        last = bat_highest_job (dir);
+        if (last < 0) return -1;
+    } else {
+        ssize_t n = read (fd, record, sizeof record - 1);
+        close (fd);
+        if (n <= 0) { errno = EINVAL; return -1; }
+        record[n] = 0;
+        errno = 0;
+        last = strtol (record, &end, 10);
+        if (errno || last < 1 || end != record + n - 1 || *end != '\n') { errno = EINVAL; return -1; }
+    }
+    if (last == LONG_MAX) { errno = EOVERFLOW; return -1; }
+    if (unlinkat (root, ".at-sequence.tmp", 0) < 0 && errno != ENOENT) return -1;
+    fd = openat (root, ".at-sequence.tmp", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    int len = snprintf (record, sizeof record, "%ld\n", last + 1);
+    int ok = write (fd, record, len) == len && fsync (fd) == 0;
+    if (close (fd) < 0 || !ok ||
+        renameat (root, ".at-sequence.tmp", root, ".at-sequence") < 0 || fsync (root) < 0) return -1;
+    return last + 1;
+}
+
+static int
+bat_schedule (time_t run_at, const char *script, size_t script_len, char queue)
+{
+    char dir[PATH_MAX], path[PATH_MAX], tmp[PATH_MAX];
+    if (bat_at_dir (dir, sizeof dir) < 0) {
+        builtin_error ("mkdir atjobs: %s", strerror (errno));
+        return EXECUTION_FAILURE;
+    }
+    if (snprintf (tmp, sizeof tmp, "%s/.new.%ld.XXXXXX", dir, (long) getpid ()) >= (int) sizeof tmp) {
+        builtin_error ("job path too long");
+        return EXECUTION_FAILURE;
+    }
+    /* Cron scans only *.job. Keep an incomplete script hidden until close. */
+    int fd = mkstemp (tmp);
+    if (fd < 0) { builtin_error ("create job: %s", strerror (errno)); return EXECUTION_FAILURE; }
+    FILE *f = NULL;
+    if (fcntl (fd, F_SETFD, FD_CLOEXEC) >= 0) f = fdopen (fd, "w");
+    if (!f) {
+        close (fd);
+        unlink (tmp);
+        builtin_error ("create job: %s", strerror (errno));
+        return EXECUTION_FAILURE;
+    }
+    int bad = fprintf (f, "# run_at=%lld\n# queue=%c\n# user=%s\n",
+                       (long long) run_at, queue, bat_user ()) < 0;
+    bat_write_context (f);
+    if (script_len && fwrite (script, 1, script_len, f) != script_len) bad = 1;
+    if (script_len == 0 || script[script_len - 1] != '\n')
+        if (fputc ('\n', f) == EOF) bad = 1;
+    if (ferror (f)) bad = 1;
+    if (fclose (f) != 0) bad = 1;
+    if (bad) {
+        unlink (tmp);
+        builtin_error ("write job: %s", strerror (errno));
+        return EXECUTION_FAILURE;
+    }
+    /* link publishes atomically without replacing an existing job. */
+    int root = open (bat_spool_root (), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    long seq = -1;
+    if (root >= 0 && flock (root, LOCK_EX) == 0) seq = bat_reserve_id (root, dir);
+    int linked = -1;
+    if (seq > 0) {
+        if (snprintf (path, sizeof path, "%s/%ld.job", dir, seq) >= (int)sizeof path)
+            errno = ENAMETOOLONG;
+        else
+            linked = link (tmp, path);
+    }
+    int saved = errno;
+    if (root >= 0) close (root);
+    if (linked < 0) {
+        unlink (tmp);
+        builtin_error ("publish job: %s", strerror (saved));
+        return EXECUTION_FAILURE;
+    }
+    if (unlink (tmp) < 0) builtin_warning ("remove job temp: %s", strerror (errno));
+    char when[64];
+    struct tm tm;
+    if (!localtime_r (&run_at, &tm) || !strftime (when, sizeof when, "%a %b %e %H:%M:%S %Y", &tm))
+        return EXECUTION_FAILURE;
+    return fprintf (stderr, "warning: commands will be executed using /bin/sh\njob %ld at %s\n", seq, when) < 0
+           ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
+
+#endif

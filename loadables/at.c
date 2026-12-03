@@ -32,69 +32,72 @@
 
 #include "loadables.h"
 
-static const char *
-bat_spool_root (void)
-{
-    const char *s = getenv ("BASHCRON_SPOOL_DIR");
-    return (s && *s) ? s : "/var/spool/cron";
-}
+#include "at_job.h"
 
+/* Parse civil times in one calendar so rollover follows local DST. */
 static int
-bat_mkdir_p (const char *path)
+bat_calendar (char *text, time_t *out)
 {
-    char tmp[PATH_MAX];
-    size_t len = strlen (path);
-    if (len == 0 || len >= sizeof tmp)
-        return -1;
-    memcpy (tmp, path, len + 1);
-    for (char *p = tmp + 1; *p; p++) {
-        if (*p == '/') {
-            *p = '\0';
-            if (mkdir (tmp, 0700) < 0 && errno != EEXIST)
-                return -1;
-            *p = '/';
-        }
+    time_t now = time (NULL);
+    size_t n = strlen (text);
+    int utc = n > 4 && !strcasecmp (text + n - 4, " UTC");
+    if (utc) text[n - 4] = 0;
+    struct tm today;
+    if (!(utc ? gmtime_r (&now, &today) : localtime_r (&now, &today))) return -1;
+    struct tm tm = today;
+    tm.tm_sec = 0;
+    char *date = text, *end = NULL;
+    int has_clock = 0, explicit_day = 0, roll_year = 0;
+    const char *clocks[] = {"%I:%M %p", "%I %p", "%H:%M", NULL};
+    for (int i = 0; clocks[i]; i++) {
+        struct tm trial = tm;
+        trial.tm_min = 0;
+        end = strptime (text, clocks[i], &trial);
+        if (end && (!*end || *end == ' ')) { tm = trial; has_clock = 1; break; }
     }
-    if (mkdir (tmp, 0700) < 0 && errno != EEXIST)
-        return -1;
-    return 0;
-}
-
-static int
-bat_at_dir (char *buf, size_t buflen)
-{
-    if (snprintf (buf, buflen, "%s/atjobs", bat_spool_root ()) >= (int) buflen)
-        return -1;
-    return bat_mkdir_p (buf);
-}
-
-static int
-bat_read_stdin (char **out, size_t *outlen)
-{
-    size_t cap = 4096, len = 0;
-    char *buf = malloc (cap);
-    if (!buf)
-        return -1;
-    for (;;) {
-        if (len + 2048 + 1 > cap) {
-            if (cap > SIZE_MAX / 2) { free (buf); errno = EOVERFLOW; return -1; }
-            cap *= 2;
-            char *nb = realloc (buf, cap);
-            if (!nb) {
-                free (buf);
-                return -1;
-            }
-            buf = nb;
-        }
-        ssize_t n = read (STDIN_FILENO, buf + len, 2048);
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0) { free (buf); return -1; }
-        if (n == 0) break;
-        len += (size_t) n;
+    if (!has_clock) {
+        size_t k = strcspn (text, " ");
+        if (k == 4 && strspn (text, "0123456789") == 4) {
+            char digits[5]; memcpy (digits, text, 4); digits[4] = 0;
+            tm.tm_min = atoi (digits + 2); digits[2] = 0; tm.tm_hour = atoi (digits);
+            if (tm.tm_min > 59 || tm.tm_hour > 23) return -1;
+        } else if (k == 4 && !strncasecmp (text, "noon", k)) tm.tm_hour = 12, tm.tm_min = 0;
+        else if (k == 8 && !strncasecmp (text, "midnight", k)) tm.tm_hour = tm.tm_min = 0;
+        else if (k == 7 && !strncasecmp (text, "teatime", k)) tm.tm_hour = 16, tm.tm_min = 0;
+        else k = 0;
+        if (k) { end = text + k; has_clock = 1; }
     }
-    buf[len] = '\0';
-    *out = buf;
-    *outlen = len;
+    if (has_clock) date = end + strspn (end, " ");
+    if (!strcasecmp (date, "tomorrow")) { tm.tm_mday++; explicit_day = 1; }
+    else if (!strcasecmp (date, "today")) explicit_day = 1;
+    else if (*date) {
+        const char *formats[] = {"%m%d%y", "%m%d%Y", "%m/%d/%Y", "%m/%d/%y",
+                                "%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d", "%b %d %Y", "%b %d", NULL};
+        int parsed = 0;
+        for (int i = 0; formats[i]; i++) {
+            size_t len = strlen (date);
+            if ((i == 0 && len != 6) || (i == 1 && len != 8)) continue;
+            struct tm trial = tm;
+            end = strptime (date, formats[i], &trial);
+            if (!end || *end) continue;
+            if (trial.tm_year < 0) continue;
+            tm = trial; parsed = 1; roll_year = i == 8; break;
+        }
+        if (!parsed) return -1;
+        explicit_day = 1;
+    } else if (!has_clock) return -1;
+    int day = tm.tm_mday;
+    tm.tm_isdst = -1;
+    time_t t = utc ? timegm (&tm) : mktime (&tm);
+    if (t == (time_t)-1 || (day <= 31 && tm.tm_mday != day && strcasecmp (date, "tomorrow"))) return -1;
+    if (t < now - now % 60) {
+        if (roll_year) tm.tm_year++;
+        else if (!explicit_day) tm.tm_mday++;
+        else return -1;
+        tm.tm_isdst = -1;
+        t = utc ? timegm (&tm) : mktime (&tm);
+    }
+    *out = t;
     return 0;
 }
 
@@ -192,53 +195,20 @@ bat_parse_base (const char *s, time_t *out)
 static int
 bat_parse_time (const char *spec, time_t *out)
 {
-    char buf[512];
-    if (snprintf (buf, sizeof buf, "%s", spec) >= (int) sizeof buf)
-        return -1;
-    char *words[16];
-    int n = 0;
-    for (char *t = strtok (buf, " \t"); t; t = strtok (NULL, " \t")) {
-        if (n == 16) return -1;
-        words[n++] = t;
-    }
-    if (n == 0)
-        return -1;
-    /* "now+1" and "+1day" come apart from their neighbours. */
-    char base[64];
-    char *plus = (words[0][0] != '+') ? strchr (words[0], '+') : NULL;
-    if (plus) {
-        size_t bl = (size_t) (plus - words[0]);
-        if (bl >= sizeof base) return -1;
-        memcpy (base, words[0], bl);
-        base[bl] = '\0';
-    } else if (snprintf (base, sizeof base, "%s", words[0]) >= (int) sizeof base)
-        return -1;
-    for (char *c = base; *c; c++) *c = tolower ((unsigned char) *c);
     time_t t;
-    if (bat_parse_base (base, &t) < 0)
-        return -1;
-    int i = 1;
-    char rest[512] = "";
-    if (plus) snprintf (rest, sizeof rest, "%s", plus);
-    for (; i < n; i++) {
-        size_t rl = strlen (rest);
-        if (snprintf (rest + rl, sizeof rest - rl, "%s%s", rl ? " " : "", words[i]) >= (int) (sizeof rest - rl))
-            return -1;
+    char calendar[512];
+    snprintf (calendar, sizeof calendar, "%s", spec);
+    char *relative = calendar[0] == '+' ? NULL : strchr (calendar, '+');
+    char *r = relative ? (char *) spec + (relative - calendar) : (char *) spec + strlen (spec);
+    if (relative) {
+        while (relative > calendar && relative[-1] == ' ') relative--;
+        *relative = 0;
     }
-    char *r = rest;
-    while (*r == ' ') r++;
-    if (!strncasecmp (r, "today", 5) && (!r[5] || r[5] == ' ')) {
-        r += 5;
-    } else if (!strncasecmp (r, "tomorrow", 8) && (!r[8] || r[8] == ' ')) {
-        r += 8;
-        struct tm a, b;
-        time_t now = time (NULL);
-        localtime_r (&now, &a);
-        localtime_r (&t, &b);
-        if (!strcmp (base, "now") || (a.tm_yday == b.tm_yday && a.tm_year == b.tm_year))
-            t += 86400;
+    if (bat_calendar (calendar, &t) < 0) {
+        if (strspn (calendar, "0123456789") == strlen (calendar) &&
+            (strlen (calendar) == 4 || strlen (calendar) == 6 || strlen (calendar) == 8)) return -1;
+        if (bat_parse_base (calendar, &t) < 0) return -1;
     }
-    while (*r == ' ') r++;
     if (*r == '+') {
         r++;
         while (*r == ' ') r++;
@@ -336,138 +306,6 @@ bat_output_status (int bad)
     return bad ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
-static void
-bat_quote (FILE *f, const char *v)
-{
-    fputc ('\'', f);
-    for (; *v; v++) {
-        if (*v == '\'') fputs ("'\\''", f);
-        else fputc (*v, f);
-    }
-    fputc ('\'', f);
-}
-
-static int
-bat_valid_name (const char *s, size_t n)
-{
-    if (!n || !(isalpha ((unsigned char) *s) || *s == '_')) return 0;
-    for (size_t i = 1; i < n; i++)
-        if (!(isalnum ((unsigned char) s[i]) || s[i] == '_')) return 0;
-    return 1;
-}
-
-/* The job runs where it was submitted, with the submitter's umask and
-   exported variables, as at(1) jobs do (x6-107). */
-static void
-bat_write_context (FILE *f)
-{
-    static const char *const skip[] = { "TERM", "DISPLAY", "_", "SHELLOPTS", "BASHOPTS",
-        "BASH_VERSINFO", "EUID", "GROUPS", "PPID", "UID", "SHLVL", NULL };
-    mode_t mask = umask (0);
-    umask (mask);
-    fprintf (f, "umask %03o\n", (unsigned) mask);
-    maybe_make_export_env ();
-    for (char **e = export_env; e && *e; e++) {
-        const char *eq = strchr (*e, '=');
-        if (!eq || !bat_valid_name (*e, (size_t) (eq - *e))) continue;
-        int skipped = 0;
-        for (int k = 0; skip[k]; k++)
-            if (strlen (skip[k]) == (size_t) (eq - *e) && !strncmp (*e, skip[k], eq - *e)) skipped = 1;
-        if (skipped) continue;
-        fprintf (f, "%.*s=", (int) (eq - *e), *e);
-        bat_quote (f, eq + 1);
-        fprintf (f, "; export %.*s\n", (int) (eq - *e), *e);
-    }
-    char cwd[PATH_MAX];
-    if (getcwd (cwd, sizeof cwd)) {
-        fputs ("cd ", f);
-        bat_quote (f, cwd);
-        fputs (" || {\n\t echo 'Execution directory inaccessible' >&2\n\t exit 1\n}\n", f);
-    }
-}
-
-static const char *
-bat_user (void)
-{
-    struct passwd *pw = getpwuid (geteuid ());
-    if (pw && pw->pw_name) return pw->pw_name;
-    const char *u = getenv ("USER");
-    return u && *u ? u : "unknown";
-}
-
-/* The next job number: one past the highest numbered job (or running
-   job) in the spool, as at(1) numbers its jobs. */
-static long
-bat_next_seq (const char *dir)
-{
-    long seq = 0;
-    DIR *d = opendir (dir);
-    if (d) {
-        struct dirent *de;
-        while ((de = readdir (d)) != NULL) {
-            char *end;
-            long v = strtol (de->d_name, &end, 10);
-            if (end != de->d_name && *end == '.' && v > seq && !strncmp (end, ".job", 4))
-                seq = v;
-        }
-        closedir (d);
-    }
-    return seq + 1;
-}
-
-static int
-bat_schedule (time_t run_at, const char *script, size_t script_len, char queue)
-{
-    char dir[PATH_MAX], path[PATH_MAX], tmp[PATH_MAX];
-    if (bat_at_dir (dir, sizeof dir) < 0) {
-        builtin_error ("mkdir atjobs: %s", strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-    if (snprintf (tmp, sizeof tmp, "%s/.new.%ld.XXXXXX", dir, (long) getpid ()) >= (int) sizeof tmp) {
-        builtin_error ("job path too long");
-        return EXECUTION_FAILURE;
-    }
-    /* Cron scans only *.job. Keep an incomplete script hidden until close. */
-    int fd = mkstemp (tmp);
-    if (fd < 0) { builtin_error ("create job: %s", strerror (errno)); return EXECUTION_FAILURE; }
-    FILE *f = NULL;
-    if (fcntl (fd, F_SETFD, FD_CLOEXEC) >= 0) f = fdopen (fd, "w");
-    if (!f) {
-        close (fd);
-        unlink (tmp);
-        builtin_error ("create job: %s", strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-    int bad = fprintf (f, "# run_at=%lld\n# queue=%c\n# user=%s\n",
-                       (long long) run_at, queue, bat_user ()) < 0;
-    bat_write_context (f);
-    if (script_len && fwrite (script, 1, script_len, f) != script_len) bad = 1;
-    if (script_len == 0 || script[script_len - 1] != '\n')
-        if (fputc ('\n', f) == EOF) bad = 1;
-    if (ferror (f)) bad = 1;
-    if (fclose (f) != 0) bad = 1;
-    if (bad) {
-        unlink (tmp);
-        builtin_error ("write job: %s", strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-    /* link publishes atomically without replacing an existing job. */
-    long seq = bat_next_seq (dir);
-    int linked = -1, saved = 0;
-    for (int tries = 0; tries < 100000; tries++, seq++) {
-        if (snprintf (path, sizeof path, "%s/%ld.job", dir, seq) >= (int) sizeof path) break;
-        if ((linked = link (tmp, path)) == 0 || errno != EEXIST) { saved = errno; break; }
-    }
-    if (linked < 0) {
-        unlink (tmp);
-        builtin_error ("publish job: %s", strerror (saved));
-        return EXECUTION_FAILURE;
-    }
-    if (unlink (tmp) < 0) builtin_warning ("remove job temp: %s", strerror (errno));
-    int output_error = printf ("job %ld scheduled for %lld\n", seq, (long long) run_at) < 0;
-    return bat_output_status (output_error);
-}
-
 static int
 bat_name_cmp (const void *a, const void *b)
 {
@@ -553,7 +391,8 @@ bat_cat (const char *jobid)
     }
     FILE *f = fopen (path, "r");
     if (!f) {
-        builtin_error ("open job: %s", strerror (errno));
+        if (errno == ENOENT) fprintf (stderr, "Cannot find jobid %s\n", jobid);
+        else builtin_error ("open job: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
     char line[4096];
@@ -608,6 +447,7 @@ at_builtin (WORD_LIST *list)
         for (const char *c = w + 1; *c; c++) {
             switch (*c) {
             case 'm': case 'M': case 'v': break;
+            case 'V': fputs ("at version 0.1.5 (bash-os)\n", stderr); return EXECUTION_SUCCESS;
             case 'l': mode = 'l'; break;
             case 'r': case 'd': mode = 'r'; break;
             case 'c': mode = 'c'; break;
@@ -679,6 +519,8 @@ at_builtin (WORD_LIST *list)
             builtin_error ("unsupported time: %s", spec);
             return EX_USAGE;
         }
+        if (spec[0] != '@' && spec[0] != '+' && strspn (spec, "0123456789") != strlen (spec))
+            run_at -= run_at % 60;
     }
     char *script = NULL;
     size_t len = 0;
