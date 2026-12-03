@@ -27,7 +27,7 @@ struct bashos_pax_read_options {
        wildcards, member operands are fnmatch patterns (tar --wildcards). */
     const char **excludes;
     size_t nexcludes;
-    int wildcards;
+    int wildcards, no_recurse, ignore_case;
     /* absolute_names (tar -P): extract absolute names as they are;
        otherwise a leading '/' is removed, with GNU's warning. */
     int absolute_names;
@@ -102,7 +102,7 @@ struct bashos_pax_write_context {
     const char **excludes;
     size_t nexcludes;
     /* -o sort:=name: directory entries in byte order */
-    int sort_names;
+    int sort_names, show_transformed_names;
     struct bashos_pax_xform *xforms;
     /* strip_slash (tar without -P): store names without their leading '/' */
     int strip_slash;

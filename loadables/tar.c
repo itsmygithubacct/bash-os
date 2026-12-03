@@ -772,6 +772,13 @@ int tar_builtin(WORD_LIST *list)
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
             read_options.to_command = value; continue;
         }
+        else if (!end_options && (!strcmp(w, "--ignore-case") || !strcmp(w, "--no-ignore-case"))) {
+            read_options.ignore_case = !strcmp(w, "--ignore-case"); continue;
+        }
+        else if (!end_options && (!strcmp(w, "--show-transformed-names") || !strcmp(w, "--show-stored-names"))) {
+            writer.show_transformed_names = 1; continue;
+        }
+        else if (!end_options && !strcmp(w, "--recursion")) { no_recurse = 0; continue; }
         else if (!end_options && !strcmp(w, "--wildcards")) { read_options.wildcards = 1; continue; }
         else if (!end_options && !strcmp(w, "--ignore-zeros")) { read_options.ignore_zeros = 1; continue; }
         else if (!end_options && (!strcmp(w, "--quoting-style") || !strncmp(w, "--quoting-style=", 16))) {
@@ -933,6 +940,7 @@ int tar_builtin(WORD_LIST *list)
     if (mode == 'D' && (zip || read_options.to_stdout || read_options.strip)) goto invalid;
     if (mode == 'd' && (read_options.to_stdout || read_options.to_command)) goto invalid;
     if (read_options.to_command && (mode != 'x' || read_options.to_stdout)) goto invalid;
+    read_options.no_recurse = no_recurse;
     read_options.archive = archive;
     read_options.excludes = excludes; read_options.nexcludes = exclude_count;
     read_options.absolute_names = absolute_names;

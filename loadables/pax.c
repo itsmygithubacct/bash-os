@@ -1328,6 +1328,25 @@ static void pax_list_dumpdir(const char *dd, size_t len){
     putchar('\n');
 }
 
+static int tar_member_matches(const struct bashos_pax_read_options *o, const char *wanted, const char *name){
+    if(o->wildcards){
+        int flags = (o->ignore_case ? FNM_CASEFOLD : 0) | (o->no_recurse ? 0 : FNM_LEADING_DIR);
+        if(!fnmatch(wanted, name, flags)) return 1;
+        size_t n = strlen(name);
+        if(o->no_recurse && n && name[n-1] == '/'){
+            char *dir = strndup(name, n-1);
+            int match = dir && !fnmatch(wanted, dir, flags);
+            free(dir);
+            return match;
+        }
+        return 0;
+    }
+    size_t n = strlen(wanted);
+    while(n && wanted[n-1] == '/') n--;
+    if(o->ignore_case ? strncasecmp(name, wanted, n) : strncmp(name, wanted, n)) return 0;
+    return !name[n] || (name[n] == '/' && (!o->no_recurse || !name[n+1]));
+}
+
 int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     int ugswidth = 19;
     int extract = options->extract, verbose = options->verbose;
@@ -1503,10 +1522,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         }
         free(match_name);
         for(size_t i = 0; i < options->count && !options->pax_mode; i++){
-            const char *wanted = options->members[i]; size_t len = strlen(wanted);
-            while(len && wanted[len-1] == '/') len--;
-            if(options->wildcards ? fnmatch(wanted, name, FNM_LEADING_DIR) == 0 :
-               !strncmp(name, wanted, len) && (name[len] == 0 || name[len] == '/')){
+            if(tar_member_matches(options, options->members[i], name)){
                 selected = 1; found[i] = 1;
             }
         }
@@ -2275,8 +2291,10 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     }
     hdr_incremental = ctx->incremental;
     if(!skip_header) ctx->written++;
-    if(ctx->verbose_out && !skip_header)
-        fprintf(ctx->verbose_out, "%s%s\n", arc, !ctx->pax_words && S_ISDIR(st.st_mode) && arc[strlen(arc)-1] != '/' ? "/" : "");
+    if(ctx->verbose_out && !skip_header){
+        const char *shown = ctx->tar_words && ctx->xforms && !ctx->show_transformed_names ? path : arc;
+        fprintf(ctx->verbose_out, "%s%s\n", shown, !ctx->pax_words && S_ISDIR(st.st_mode) && shown[strlen(shown)-1] != '/' ? "/" : "");
+    }
 
     if(S_ISDIR(st.st_mode)){
         if(!skip_header){
@@ -2478,7 +2496,10 @@ int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp
     snprintf(named, alen + 2, "%s%s", arc, arc[alen-1] == '/' ? "" : "/");
     int fmt = ctx->format, bad = 0;
     hdr_format = fmt; hdr_incremental = 1;
-    if(ctx->verbose_out) fprintf(ctx->verbose_out, "%s\n", named);
+    if(ctx->verbose_out){
+        const char *shown = ctx->xforms && !ctx->show_transformed_names ? path : named;
+        fprintf(ctx->verbose_out, "%s%s\n", shown, shown[strlen(shown)-1] == '/' ? "" : "/");
+    }
     int numext = pax_numeric_ext(&st, 0);
     if(fmt == BASHOS_PAX_FMT_GNU || fmt == BASHOS_PAX_FMT_OLDGNU){
         int long_name = strlen(named) > (fmt == BASHOS_PAX_FMT_OLDGNU ? 99U : 100U);
@@ -3012,10 +3033,7 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
         const char *name = pending ? pending : hdrname;
         int drop = 0;
         for(size_t i = 0; i < options->count; i++){
-            const char *wanted = options->members[i]; size_t len = strlen(wanted);
-            while(len && wanted[len-1] == '/') len--;
-            if(options->wildcards ? fnmatch(wanted, name, FNM_LEADING_DIR) == 0 :
-               !strncmp(name, wanted, len) && (name[len] == 0 || name[len] == '/')){
+            if(tar_member_matches(options, options->members[i], name)){
                 drop = 1; found[i] = 1;
             }
         }
