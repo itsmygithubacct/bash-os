@@ -173,10 +173,11 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
          of a regular input file in the frame header (x3-038). */
       if (!zs.isError (r))
         r = zs.CCtx_setParameter (cs, ZSTD_c_checksumFlag, check);
-      if (!zs.isError (r) && pledged >= 0 && !no_content_size)
+      if (!zs.isError (r) && pledged >= 0)
         r = zs.CCtx_setPledgedSrcSize (cs, (unsigned long long) pledged);
     }
   if (zs.isError (r)) goto liberr;
+  unsigned long long consumed = 0;
   r = 1;                              /* Empty compressed input is incomplete. */
   for (;;)
     {
@@ -184,6 +185,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
       zs_inbuf ib;
       do n = read (input, in + pending, ZS_CHUNK - pending); while (n < 0 && errno == EINTR);
       if (n < 0) { builtin_error ("%s: read: %s", src, strerror (errno)); goto done; }
+      consumed += (size_t) n;
       eof = n == 0;
       if (eof && pending == 0) break;
       ib.src = in; ib.size = pending + (size_t) n; ib.pos = 0;
@@ -223,6 +225,8 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
             }
         }
     }
+  if (!decompress && pledged >= 0 && consumed != (unsigned long long) pledged)
+    { builtin_error ("%s: input size differs from pledged size", src); goto done; }
   if (decompress)
     {
       if (!raw && r != 0) { builtin_error ("%s: truncated input, the last frame is incomplete", src); goto done; }
@@ -255,7 +259,7 @@ done:
   return rc;
 }
 
-struct zs_opts { int level, decompress, to_stdout, force, remove, quiet, no_content_size, check, test, recursive; const char *outname; };
+struct zs_opts { int level, decompress, to_stdout, force, remove, quiet, no_content_size, check, test, recursive, exclude_compressed; const char *outname, *output_dir; long long stream_size; };
 
 /* Compress or decompress one input to its target. Returns 0 or -1. */
 static int
@@ -268,18 +272,32 @@ zs_one (const char *src, const struct zs_opts *o)
   char target[PATH_MAX + 8], temp[PATH_MAX + 32] = "";
   struct stat st, dst, source_path; int rc = -1, n;
 
+  if (!o->decompress && !o->test && o->exclude_compressed)
+    {
+      const char *ext = strrchr (src, '.');
+      static const char *const suffixes[] = { ".zst", ".tzst", ".gz", ".tgz", ".xz", ".txz",
+        ".bz2", ".tbz2", ".lz4", ".tlz4", ".lzma", ".zip", ".7z", ".rar", NULL };
+      for (int i = 0; ext && suffixes[i]; i++) if (!strcmp (ext, suffixes[i])) return 0;
+    }
   if (!to_stdout)
     {
+      const char *dir = "", *base = src;
+      if (o->output_dir) {
+        const char *slash = strrchr (src, '/');
+        dir = o->output_dir;
+        if (slash) base = slash + 1;
+      }
+      const char *sep = *dir ? "/" : "";
       if (o->outname) n = snprintf (target, sizeof target, "%s", o->outname);
       else if (o->decompress)
         {
-          size_t l = strlen (src);
-          if (l <= 4 || strcmp (src + l - 4, ".zst") != 0)
+          size_t l = strlen (base);
+          if (l <= 4 || strcmp (base + l - 4, ".zst") != 0)
             { builtin_error ("%s: unknown suffix, cannot name the target (use -o or -c)", src); return -1; }
           if (l - 4 >= sizeof target) { builtin_error ("%s: target name too long", src); return -1; }
-          n = snprintf (target, sizeof target, "%.*s", (int) (l - 4), src);
+          n = snprintf (target, sizeof target, "%s%s%.*s", dir, sep, (int) (l - 4), base);
         }
-      else n = snprintf (target, sizeof target, "%s.zst", src);
+      else n = snprintf (target, sizeof target, "%s%s%s.zst", dir, sep, base);
       if (n < 0 || (size_t) n >= sizeof target)
         { builtin_error ("%s: target name too long", src); return -1; }
       if (strcmp (target, src) == 0) { builtin_error ("%s: target is the source", src); return -1; }
@@ -316,7 +334,7 @@ zs_one (const char *src, const struct zs_opts *o)
   if (zs_stream (in_fd, o->test ? sink : to_stdout ? 1 : out_fd, o->decompress || o->test, o->level,
                  !o->test && o->force && (o->to_stdout || (from_stdin && !o->outname)),
                  o->no_content_size, o->check,
-                 !from_stdin && S_ISREG (st.st_mode) ? (long long) st.st_size : -1,
+                 !from_stdin && S_ISREG (st.st_mode) ? (long long) st.st_size : o->stream_size,
                  src, to_stdout ? "stdout" : target) < 0) goto out;
   /* Close input before publication/removal so delayed input errors also keep
      the old destination and source. Never close the shell's stdin. */
@@ -511,7 +529,8 @@ zs_operand (const char *src, const struct zs_opts *o)
 int
 bashos_zstd_run (WORD_LIST *list, int cat_mode)
 {
-  struct zs_opts o = { ZS_DEFAULT_LEVEL, cat_mode, cat_mode, cat_mode, 0, 0, 0, 1, 0, 0, NULL };
+  struct zs_opts o = { .level = ZS_DEFAULT_LEVEL, .decompress = cat_mode, .to_stdout = cat_mode,
+                       .force = cat_mode, .check = 1, .stream_size = -1 };
   WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0;
 
   for (l = list; l; l = l->next)
@@ -532,6 +551,25 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (strcmp (w, "--no-check") == 0) { o.check = 0; continue; }
       if (strcmp (w, "--test") == 0) { o.test = 1; continue; }
       if (strcmp (w, "--list") == 0) { list_mode = 1; continue; }
+      if (!strcmp (w, "--exclude-compressed")) { o.exclude_compressed = 1; continue; }
+      if (!strncmp (w, "--output-dir-flat=", 18)) { o.output_dir = w + 18; continue; }
+      if (!strncmp (w, "--stream-size=", 14))
+        {
+          char *end;
+          errno = 0;
+          long long size = strtoll (w + 14, &end, 10);
+          if (w[14] < '0' || w[14] > '9' || errno || size < 0)
+            { builtin_error ("%s: invalid stream size", w); return EX_USAGE; }
+          int shift = 0;
+          if (*end == 'K' || *end == 'M') {
+            shift = *end++ == 'K' ? 10 : 20;
+            if (!strncmp (end, "iB", 2)) end += 2;
+            else if (*end == 'B') end++;
+          }
+          if (*end || size > (LLONG_MAX >> shift))
+            { builtin_error ("%s: invalid stream size", w); return EX_USAGE; }
+          o.stream_size = size << shift; continue;
+        }
       if (strcmp (w, "--recursive") == 0) { o.recursive = 1; continue; }
       if (strcmp (w, "--ultra") == 0) { ultra = 1; continue; }
       if (strncmp (w, "--fast", 6) == 0 && (w[6] == 0 || w[6] == '='))
