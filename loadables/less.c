@@ -38,6 +38,11 @@
 #include <string.h>
 #include <strings.h>
 #include <termios.h>
+#include <stdint.h>
+#include <limits.h>
+#include <regex.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <wchar.h>
 #include <sys/ioctl.h>
 
@@ -224,7 +229,7 @@ bl_lessopen (const char *path, bl_lines *ls, int *rc)
 }
 
 static int
-bl_read_file_operand (const char *path, bl_lines *ls)
+bl_read_file_operand (const char *path, bl_lines *ls, FILE **follow)
 {
     int pre_rc = 0;
     if (bl_lessopen (path, ls, &pre_rc)) return pre_rc;
@@ -236,7 +241,7 @@ bl_read_file_operand (const char *path, bl_lines *ls)
            An actual failure writing that diagnostic still fails. */
         if (!ls)
             return fprintf (stdout, "%s: %s\n", path, strerror (errno)) < 0 ? -1 : 0;
-        builtin_error ("%s: %s", path, strerror (errno));
+        fprintf (stderr, "%s: %s\n", path, strerror (errno));
         return -1;
     }
     /* QUIT in the copy loop can unwind past this caller. Borrowed stdin
@@ -247,7 +252,13 @@ bl_read_file_operand (const char *path, bl_lines *ls)
     }
     int rc = ls ? bl_read_stream (f, ls) : bl_copy_stream (f);
     int read_errno = errno;
-    if (f != stdin) run_unwind_frame ("less input");
+    if (f != stdin) {
+        struct stat st;
+        if (follow && rc == 0 && fstat (fileno (f), &st) == 0 && S_ISREG (st.st_mode)) {
+            *follow = f;
+            discard_unwind_frame ("less input");
+        } else run_unwind_frame ("less input");
+    }
     if (rc < 0)
         builtin_error ("%s: %s", path, strerror (read_errno));
     return rc;
@@ -328,6 +339,7 @@ typedef struct {
     int squeeze;           /* -s */
     int tabs;              /* -x N; 0 leaves tabs to the terminal */
     int prompt;            /* 0, 'm' or 'M' */
+    int no_init, no_tilde, follow;
     int start_end;         /* +G */
     long start_line;       /* +N, +Ng: 1-based, 0 for none */
     char *pattern;         /* -p PAT, +/PAT */
@@ -658,7 +670,7 @@ bl_prompt_line (int tty, const char *label, char *buf, size_t bufsz)
 /* The prompt: ":" (the file name first), -m adds the percentage, -M the
    line range and line count too, and "(END)" at the end of the input. */
 static void
-bl_show_prompt (const bl_lines *ls, size_t top, int rows, const bl_less_opts *o,
+bl_show_prompt (int tty, const bl_lines *ls, size_t top, int rows, const bl_less_opts *o,
                 const char *name, int first_prompt)
 {
     size_t last = top + (size_t) rows < ls->n ? top + (size_t) rows : ls->n;
@@ -666,7 +678,7 @@ bl_show_prompt (const bl_lines *ls, size_t top, int rows, const bl_less_opts *o,
     char buf[512];
     if (!o->prompt)
     {
-        bl_write (STDERR_FILENO, at_end ? "(END)" : first_prompt && name ? name : ":");
+        bl_write (tty, at_end ? "(END)" : first_prompt && name ? name : ":");
         return;
     }
     const char *shown = name ? name : "";
@@ -676,19 +688,121 @@ bl_show_prompt (const bl_lines *ls, size_t top, int rows, const bl_less_opts *o,
                   top + 1, last, ls->n, at_end ? "(END)" : "");
     else
         snprintf (buf, sizeof buf, "%s%s", shown, *shown ? " " : "");
-    bl_write (STDERR_FILENO, buf);
+    bl_write (tty, buf);
     if (!at_end || o->prompt == 'm')
     {
-        if (at_end) bl_write (STDERR_FILENO, "(END)");
-        else { snprintf (buf, sizeof buf, "%u%%", pct); bl_write (STDERR_FILENO, buf); }
+        if (at_end) bl_write (tty, "(END)");
+        else { snprintf (buf, sizeof buf, "%u%%", pct); bl_write (tty, buf); }
     }
 }
 
+/* This library may be omitted from a minimal shell build. */
+extern int bt_compiled_lookup (const char *, const char *, int *, int32_t *, char **, int *)
+    __attribute__ ((weak));
+
+static char *
+bl_screen_cap (const char *cap)
+{
+    char *value = NULL;
+    if (bt_compiled_lookup)
+        bt_compiled_lookup (getenv ("TERM"), cap, NULL, NULL, &value, NULL);
+    return value;
+}
+
+typedef struct {
+    char **names;
+    int count, index;
+} bl_files;
+
+static void
+bl_run_command (int tty, const struct termios *saved, const struct termios *raw,
+                const char *command, const char *file)
+{
+    /* The file name stays a positional argument to the editor command. */
+    char *script = NULL;
+    if (file && asprintf (&script, "%s \"$1\"", command) < 0) return;
+    if (saved) tcsetattr (tty, TCSANOW, saved);
+    pid_t pid = fork ();
+    if (pid == 0) {
+        dup2 (tty, STDIN_FILENO);
+        execl ("/bin/sh", "sh", "-c", script ? script : command, "less", file, (char *) NULL);
+        _exit (127);
+    }
+    if (pid > 0) {
+        int status;
+        while (waitpid (pid, &status, 0) < 0 && errno == EINTR) {}
+    }
+    free (script);
+    if (saved) tcsetattr (tty, TCSANOW, raw);
+}
+
+/* The filter borrows matching lines from the unfiltered file. */
 static int
-bl_interactive (bl_lines *ls, bl_less_opts *o, const char *name)
+bl_filter (bl_lines *view, const bl_lines *file, const char *pattern, int icase)
+{
+    regex_t re;
+    if (regcomp (&re, pattern, REG_EXTENDED | REG_NOSUB | (icase ? REG_ICASE : 0)))
+        return -1;
+    char **v = calloc (file->n + 1, sizeof *v);
+    size_t *len = calloc (file->n + 1, sizeof *len);
+    if (!v || !len) { free (v); free (len); regfree (&re); return -1; }
+    size_t n = 0;
+    for (size_t i = 0; i < file->n; ++i)
+        if (regexec (&re, file->v[i], 0, NULL, 0) == 0) {
+            v[n] = file->v[i];
+            len[n++] = file->len[i];
+        }
+    regfree (&re);
+    free (view->v); free (view->len);
+    view->v = v; view->len = len; view->n = n;
+    return 0;
+}
+
+static size_t
+bl_bytes (const bl_lines *ls, size_t lines)
+{
+    size_t bytes = 0;
+    for (size_t i = 0; i < lines; ++i) bytes += ls->len[i];
+    return bytes;
+}
+
+/* Read newly appended bytes. A final partial line can grow between polls. */
+static int
+bl_read_added (FILE *f, bl_lines *ls)
+{
+    size_t n = ls->n;
+    if (bl_read_stream (f, ls) < 0) return -1;
+    if (n == ls->n) return 0;
+    if (n && ls->len[n-1] && ls->v[n-1][ls->len[n-1]-1] != '\n') {
+        size_t len = ls->len[n-1] + ls->len[n];
+        char *joined = realloc (ls->v[n-1], len + 1);
+        if (!joined) return -1;
+        memcpy (joined + ls->len[n-1], ls->v[n], ls->len[n] + 1);
+        ls->v[n-1] = joined; ls->len[n-1] = len;
+        free (ls->v[n]);
+        --ls->n;
+        memmove (ls->v+n, ls->v+n+1, (ls->n-n) * sizeof *ls->v);
+        memmove (ls->len+n, ls->len+n+1, (ls->n-n) * sizeof *ls->len);
+    }
+    return 1;
+}
+
+static int
+bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
 {
     int rows = o->rows;
-    if (ls->n == 0) return EXECUTION_SUCCESS;
+    bl_lines *ls = file, filtered = { 0 };
+    const char *name = files->count ? files->names[files->index] : NULL;
+    char manual[128] = "";
+    if (getenv ("BASHOS_MAN_PAGER") && ls->n) {
+        /* mandoc begins the rendered page with its title and section. */
+        const char *header = ls->v[0];
+        size_t len = strspn (header, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.+()");
+        if (len > 1 && len < sizeof manual && header[len-1] == ')')
+            for (size_t i = 0; i < len; ++i) manual[i] = tolower ((unsigned char)header[i]);
+    }
+    int follow = o->follow && stream, change_file = 0;
+    if (name && !strcmp (name, "-")) name = NULL;
     if (o->squeeze)
     {
         /* -s: runs of blank lines show as one. */
@@ -704,7 +818,7 @@ bl_interactive (bl_lines *ls, bl_less_opts *o, const char *name)
         }
         ls->n = w;
     }
-    if (o->quit_if_one && ls->n <= (size_t) rows)
+    if (o->quit_if_one && files->count <= 1 && !follow && ls->n <= (size_t) rows)
     {
         for (size_t i = 0; i < ls->n; i++)
             bl_render_line (ls->v[i], ls->len[i], o, i, 80);
@@ -730,13 +844,20 @@ bl_interactive (bl_lines *ls, bl_less_opts *o, const char *name)
         tcsetattr (tty, TCSANOW, &raw);
     }
 
-    size_t top = 0;
+    size_t top = 0, marks[26];
+    for (int m = 0; m < 26; ++m) marks[m] = SIZE_MAX;
+    const char *notice = NULL;
+    char info[512];
+    int half = (rows + 1) / 2;
+    char *enter = o->no_init ? NULL : bl_screen_cap ("smcup");
+    char *leave = o->no_init ? NULL : bl_screen_cap ("rmcup");
+    if (enter && leave) bl_write (tty, enter);
     char last_pat[128] = "";
     int last_reverse = 0;
     /* The starting position: +G, +N, then -p/+/ PATTERN. */
     if (o->start_end)
         top = ls->n > (size_t) rows ? ls->n - (size_t) rows : 0;
-    else if (o->start_line > 0)
+    else if (ls->n && o->start_line > 0)
         top = (size_t) o->start_line <= ls->n ? (size_t) o->start_line - 1 : ls->n - 1;
     if (o->pattern && o->pattern[0])
     {
@@ -767,7 +888,7 @@ bl_interactive (bl_lines *ls, bl_less_opts *o, const char *name)
             rows = new_rows > 0 ? new_rows : rows;
             if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
                 cols = (int) ws.ws_col;
-            if (top >= ls->n)
+            if (ls->n && top >= ls->n)
                 top = ls->n - 1;
             bl_resize_seen = 0;
         }
@@ -779,6 +900,8 @@ bl_interactive (bl_lines *ls, bl_less_opts *o, const char *name)
            full-screen page, even when fewer lines remain, and directly under
            a shorter page set with -n. Flush the stdio content before writing
            control sequences through write(2). */
+        if (!o->no_tilde)
+            for (size_t r = ls->n - top; r < (size_t)rows; ++r) puts ("~");
         fflush (stdout);
         int at_end = ls->n - top <= (size_t) rows;
         /* -E leaves at the first end of the input, -e at the second. */
@@ -790,9 +913,20 @@ bl_interactive (bl_lines *ls, bl_less_opts *o, const char *name)
             prompt_row = rows + 1;
         char position[32];
         snprintf (position, sizeof position, "\033[%d;1H\033[K\033[7m", prompt_row);
-        bl_write (STDERR_FILENO, position);
-        bl_show_prompt (ls, top, rows, o, name, first_prompt);
-        bl_write (STDERR_FILENO, "\033[m");
+        bl_write (tty, position);
+        if (follow) bl_write (tty, "Waiting for data... (interrupt to abort)");
+        else if (notice) bl_write (tty, notice);
+        else if (manual[0]) {
+            snprintf (info, sizeof info, "Manual page %s line %zu %s", manual, top + 1,
+                      at_end ? "(END)" : "(press h for help or q to quit)");
+            bl_write (tty, info);
+        }
+        else if (files->count > 1 && first_prompt) {
+            snprintf (info, sizeof info, "%s (file %d of %d)%s", name ? name : "-",
+                      files->index + 1, files->count, at_end ? " (END)" : "");
+            bl_write (tty, info);
+        } else bl_show_prompt (tty, ls, top, rows, o, name, first_prompt);
+        bl_write (tty, "\033[m");
         first_prompt = 0;
 
         /* One keystroke. bl_read_key() blocks on the first byte and
@@ -804,25 +938,55 @@ bl_interactive (bl_lines *ls, bl_less_opts *o, const char *name)
         /* The shared decoder retries EINTR internally. Wait here first so a
            WINCH can trigger a redraw without requiring a keypress. A bounded
            timeout closes the race between checking the flag and entering poll. */
-        int input_error = 0;
+        int input_error = 0, grew = 0;
+        if (follow && have_termios) {
+            struct termios waiting = raw;
+            waiting.c_cc[VINTR] = _POSIX_VDISABLE;
+            tcsetattr (tty, TCSANOW, &waiting);
+        }
         while (!bl_resize_seen && !bl_key_pending ())
         {
             struct pollfd pfd = { .fd = tty, .events = POLLIN, .revents = 0 };
             int ready = poll (&pfd, 1, 100);
             if (ready > 0) break;
+            if (follow && ready == 0) {
+                grew = bl_read_added (stream, file);
+                if (grew) break;
+            }
             if (ready < 0 && errno != EINTR) { input_error = 1; break; }
+        }
+        if (follow && have_termios) tcsetattr (tty, TCSANOW, &raw);
+        if (grew < 0) break;
+        if (grew) {
+            top = ls->n > (size_t) rows ? ls->n - rows : 0;
+            continue;
         }
         if (bl_resize_seen)
         {
-            bl_write (STDERR_FILENO, "\r\033[K");
+            bl_write (tty, "\r\033[K");
             continue;
         }
         int c = input_error ? BL_KEY_NONE : bl_read_key (tty);
-        bl_write (STDERR_FILENO, "\r\033[K");
+        bl_write (tty, "\r\033[K");
         if (c == BL_KEY_NONE) break;
+
+        if (follow) {
+            if (c == (have_termios ? raw.c_cc[VINTR] : 3) || c == 'q') follow = 0;
+            continue;
+        }
+        if (notice && c == BL_KEY_RET) { notice = NULL; continue; }
+        notice = NULL;
+        size_t count = 0;
+        int numbered = 0;
+        while (c >= '0' && c <= '9') {
+            numbered = 1;
+            if (count <= (SIZE_MAX - 9) / 10) count = count * 10 + c - '0';
+            c = bl_read_key (tty);
+        }
 
         switch (c)
         {
+        case BL_KEY_RET: c = 'j'; break;
         case BL_KEY_UP:    c = 'k'; break;
         case BL_KEY_DOWN:  c = 'j'; break;
         case BL_KEY_HOME:  c = 'g'; break;
@@ -839,35 +1003,98 @@ bl_interactive (bl_lines *ls, bl_less_opts *o, const char *name)
         }
 
         if (c == 'q' || c == 'Q') break;
-        int forward = c == ' ' || c == 'f' || c == 0x06 || c == 'j' || c == '\n' || c == '\r';
+        int forward = (c > 0 && c < 128 && strchr (" fjzed", c)) || c == 6 || c == 5 || c == 14 || c == 4;
         if (forward && at_end && o->eof_quit == 1 && ++ends_seen >= 1) break;
-        if (c == ' ' || c == 'f' || c == 0x06)
-        {
-            top = top + (size_t) rows < ls->n ? top + (size_t) rows : ls->n - 1;
+        size_t last = ls->n ? ls->n - 1 : 0;
+        if (forward || c == 'b' || c == 2 || c == 'k' || c == 'u' || c == 21 || c == 'y' || c == 25 || c == 16) {
+            size_t step = 1;
+            if (c == ' ' || c == 'f' || c == 6 || c == 'b' || c == 2 || c == 'z') step = rows;
+            if (c == 'd' || c == 4 || c == 'u' || c == 21) {
+                if (numbered && count && count <= INT_MAX) half = (int)count;
+                step = half;
+            }
+            if (numbered) step = count;
+            top = forward ? (step > last - top ? last : top + step) : (step > top ? 0 : top - step);
         }
-        else if (c == 'b' || c == 0x02)
-        {
-            top = top > (size_t) rows ? top - (size_t) rows : 0;
+        else if (c == 'g' || c == '<' || c == 'G' || c == '>') {
+            if (numbered) top = count && count <= ls->n ? count - 1 : count ? last : 0;
+            else top = (c == 'G' || c == '>') && ls->n > (size_t)rows ? ls->n - rows : 0;
         }
-        else if (c == 'j' || c == '\n' || c == '\r')
-        {
-            if (top + 1 < ls->n) top++;
+        else if (c == '%' || c == 'p') {
+            size_t total = bl_bytes (ls, ls->n);
+            size_t target = (size_t)((long double)total * (count > 100 ? 100 : count) / 100);
+            size_t pos = 0;
+            for (top = 0; top < last && pos + ls->len[top] <= target; ++top) pos += ls->len[top];
         }
-        else if (c == 'k')
-        {
-            if (top > 0) top--;
+        else if (c == 'm' || c == '\'') {
+            int mark = bl_read_key (tty) - 'a';
+            if (mark >= 0 && mark < 26) {
+                if (c == 'm') marks[mark] = top;
+                else if (marks[mark] <= last) top = marks[mark];
+            }
         }
-        else if (c == 'g' || c == '<')
-        {
-            top = 0;
+        else if (c == '=') {
+            size_t end = ls->n - top > (size_t)rows ? top + rows : ls->n;
+            size_t bytes = bl_bytes (ls, end), total = bl_bytes (ls, ls->n);
+            snprintf (info, sizeof info, "%s lines %zu-%zu/%zu byte %zu/%zu %u%%  (press RETURN)",
+                      name ? name : "-", top + 1, end, ls->n, bytes, total,
+                      total ? (unsigned)((long double)bytes * 100 / total) : 100U);
+            notice = info;
         }
-        else if (c == 'G' || c == '>')
-        {
-            top = ls->n > (size_t) rows ? ls->n - (size_t) rows : 0;
+        else if (c == '&') {
+            char pattern[256];
+            if (bl_prompt_line (tty, "&", pattern, sizeof pattern) == 0) {
+                if (!*pattern) ls = file;
+                else if (bl_filter (&filtered, file, pattern, o->icase) == 0) ls = &filtered;
+                top = 0;
+                for (int m = 0; m < 26; ++m) marks[m] = SIZE_MAX;
+            }
+        }
+        else if (c == 'F' && stream) {
+            ls = file;
+            top = ls->n > (size_t)rows ? ls->n - rows : 0;
+            follow = 1;
+        }
+        else if (c == ':') {
+            int sub = bl_read_key (tty);
+            int next = files->index;
+            if (sub == 'n' && next + 1 < files->count) ++next;
+            if (sub == 'p' && next > 0) --next;
+            if (sub == 'e' && !getenv ("LESSSECURE")) {
+                char path[4096];
+                if (bl_prompt_line (tty, "Examine: ", path, sizeof path) == 0) {
+                    char *start = path + strspn (path, " ");
+                    if (*start && access (start, R_OK) == 0) {
+                        char *copy = strdup (start);
+                        char **names = copy ? realloc (files->names, (files->count + 1UL) * sizeof *names) : NULL;
+                        if (names) {
+                            files->names = names;
+                            next = files->count++;
+                            names[next] = copy;
+                        } else free (copy);
+                    }
+                }
+            }
+            if (next != files->index || (sub == 'e' && !name && files->count)) {
+                files->index = next;
+                change_file = 1;
+                break;
+            }
+        }
+        else if ((c == '!' || c == 'v') && !getenv ("LESSSECURE")) {
+            char cmd[4096];
+            if (c == '!' && bl_prompt_line (tty, "!", cmd, sizeof cmd) == 0)
+                bl_run_command (tty, have_termios ? &old : NULL, &raw, cmd, NULL);
+            if (c == 'v' && name) {
+                const char *editor = getenv ("VISUAL");
+                if (!editor || !*editor) editor = getenv ("EDITOR");
+                bl_run_command (tty, have_termios ? &old : NULL, &raw,
+                                editor && *editor ? editor : "vi", name);
+            }
+            notice = "(press RETURN)";
         }
         else if (c == '/' || c == '?')
         {
-            if (have_termios) tcsetattr (tty, TCSANOW, &old);
             char pat[128];
             if (bl_prompt_line (tty, c == '/' ? "/" : "?", pat, sizeof pat) == 0 && pat[0])
             {
@@ -878,6 +1105,7 @@ bl_interactive (bl_lines *ls, bl_less_opts *o, const char *name)
                 size_t start = last_reverse ? (top ? top - 1 : 0) : top + 1;
                 if (bl_find (ls, last_pat, start, last_reverse, &hit, o->icase))
                     top = hit;
+                else notice = "Pattern not found  (press RETURN)";
             }
             if (have_termios) tcsetattr (tty, TCSANOW, &raw);
         }
@@ -888,6 +1116,7 @@ bl_interactive (bl_lines *ls, bl_less_opts *o, const char *name)
             size_t start = rev ? (top ? top - 1 : 0) : top + 1;
             if (bl_find (ls, last_pat, start, rev, &hit, o->icase))
                 top = hit;
+            else notice = "Pattern not found  (press RETURN)";
         }
         else if (c == 'h' || c == 'H')
         {
@@ -903,8 +1132,11 @@ bl_interactive (bl_lines *ls, bl_less_opts *o, const char *name)
 
     if (have_termios) tcsetattr (tty, TCSANOW, &old);
     bl_restore_sigwinch (&old_winch, have_winch);
+    if (enter && leave) bl_write (tty, leave);
+    free (enter); free (leave);
+    free (filtered.v); free (filtered.len);
     close (tty);
-    return EXECUTION_SUCCESS;
+    return change_file;
 }
 
 /* less(1)'s options: the letter, its long name, and whether it takes a
@@ -986,6 +1218,8 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
         o->pattern = strdup (value);
         break;
     case 'r': o->rawctl = 'r'; break;
+    case 'X': o->no_init = 1; break;
+    case '~': o->no_tilde = 1; break;
     case 'R': o->rawctl = 'R'; break;
     case '?': return 1;
     case 'V': return 2;
@@ -1026,7 +1260,8 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
             /* +CMD: +G the end, +N or +Ng line N, +/PAT the first match;
                ++CMD applies to every file, as one file is shown here. */
             const char *cmd = w + 1 + (w[1] == '+');
-            if (!strcmp (cmd, "G") || !strcmp (cmd, ">")) o->start_end = 1;
+            if (!strcmp (cmd, "F")) o->follow = o->start_end = 1;
+            else if (!strcmp (cmd, "G") || !strcmp (cmd, ">")) o->start_end = 1;
             else if (isdigit ((unsigned char) cmd[0]))
             {
                 char *end;
@@ -1237,37 +1472,36 @@ less_builtin (WORD_LIST *list)
         fputs ("Missing filename (\"less --help\" for help)\n", drain ? stdout : stderr);
         fflush (drain ? stdout : stderr);
     }
-    else if (!nfiles)
-    {
-        if ((drain ? bl_copy_stream (stdin) : bl_read_stream (stdin, &ls)) < 0)
-            rc = EXECUTION_FAILURE;
-    }
-    else
-    {
-        for (int i = 0; i < nfiles; i++)
-        {
-            /* Like less(1), redirected plain output concatenates payloads
-               without the interactive file-separator display. */
-            if (nfiles > 1 && !drain)
-            {
-                char hdr[512];
-                snprintf (hdr, sizeof hdr, "::::::::::::::\n%s\n::::::::::::::\n", files[i]);
-                size_t len = strlen (hdr);
-                if (bl_lines_push (&ls, hdr, len) < 0)
-                    rc = EXECUTION_FAILURE;
+    else if (!drain) {
+        bl_files pages = { files, nfiles, 0 };
+        int owned_from = nfiles;
+        for (;;) {
+            FILE *stream = NULL;
+            if (pages.count && bl_read_file_operand (pages.names[pages.index], &ls, &stream) < 0) {
+                if (++pages.index >= pages.count) { rc = EXECUTION_FAILURE; break; }
+                bl_lines_free (&ls);
+                continue;
             }
-            if (bl_read_file_operand (files[i], drain ? NULL : &ls) < 0)
+            if (!pages.count && bl_read_stream (stdin, &ls) < 0) {
                 rc = EXECUTION_FAILURE;
+                break;
+            }
+            int again = bl_interactive (&ls, &o, &pages, stream);
+            if (stream) fclose (stream);
+            bl_lines_free (&ls);
+            if (!again) break;
         }
-    }
-
-    if (drain) {
+        files = pages.names;
+        for (int i = owned_from; i < pages.count; ++i) free (files[i]);
+    } else {
+        if (!nfiles && bl_copy_stream (stdin) < 0) rc = EXECUTION_FAILURE;
+        for (int i = 0; i < nfiles; ++i)
+            if (bl_read_file_operand (files[i], NULL, NULL) < 0) rc = EXECUTION_FAILURE;
         if (fflush (stdout) == EOF || ferror (stdout)) {
             builtin_error ("write error: %s", strerror (errno));
             rc = EXECUTION_FAILURE;
         }
-    } else if (rc == EXECUTION_SUCCESS)
-        rc = bl_interactive (&ls, &o, nfiles == 1 && strcmp (files[0], "-") ? files[0] : NULL);
+    }
     bl_lines_free (&ls);
     free (words);
     free (files);
