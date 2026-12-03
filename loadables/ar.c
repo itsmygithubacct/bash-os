@@ -441,7 +441,7 @@ static char *thin_name(const char *dir, const char *path) {
     return r;
 }
 
-static int load_input(struct mem *m, const char *path, int deterministic, int thin, const char *dir) {
+static int load_input(struct mem *m, const char *path, int deterministic, int thin, const char *dir, int full_path) {
     struct stat st;
     memset(m, 0, sizeof *m);
     if (slurp(path, &m->data, &m->size, &st) < 0) {
@@ -449,6 +449,7 @@ static int load_input(struct mem *m, const char *path, int deterministic, int th
         return -1;
     }
     if (thin) m->name = thin_name(dir, path);
+    else if (full_path) m->name = strdup(path);
     else { const char *b = strrchr(path, '/'); m->name = strdup(b ? b + 1 : path); }
     if (!m->name) { builtin_error("out of memory"); mem_free(m); return -1; }
     m->file_mtime = (long)st.st_mtime;
@@ -710,7 +711,7 @@ static int op_change(char op, const char *arch, WORD_LIST *files, const struct o
         size_t k = 0;
         /* Read every input first: a missing one leaves the archive alone. */
         for (WORD_LIST *p = files; p; p = p->next, k++)
-            if (load_input(&in[k], p->word->word, o->deterministic, a.thin, a.dir) < 0) rc = EXECUTION_FAILURE;
+            if (load_input(&in[k], p->word->word, o->deterministic, a.thin, a.dir, o->full_path) < 0) rc = EXECUTION_FAILURE;
         if (rc == EXECUTION_SUCCESS) {
             size_t at = insert_pos(o, &a);
             /* As GNU ar: each original member is replaced by the first
@@ -815,7 +816,7 @@ static int run_mri(int deterministic) {
                 struct mem m;
                 struct stat st;
                 if (stat(w[i], &st) < 0) { builtin_error("can't open file %s", w[i]); rc = 9; goto done; }
-                if (load_input(&m, w[i], deterministic, cur.thin, cur.dir) < 0) { rc = 9; goto done; }
+                if (load_input(&m, w[i], deterministic, cur.thin, cur.dir, 0) < 0) { rc = 9; goto done; }
                 /* Prepend this ADDMOD group in operand order. */
                 if (arc_insert(&cur, i - 1, &m) < 0) { mem_free(&m); rc = 9; goto done; }
             }
@@ -849,7 +850,7 @@ static int run_mri(int deterministic) {
             if (!open) goto noopen;
             for (int i = 1; i < n; i++) {
                 struct mem m;
-                if (load_input(&m, w[i], deterministic, cur.thin, cur.dir) < 0) { rc = 9; goto done; }
+                if (load_input(&m, w[i], deterministic, cur.thin, cur.dir, 0) < 0) { rc = 9; goto done; }
                 long k = find_member(&o, &cur, m.name, 1);
                 if (k < 0) { builtin_error("%s: no such module", w[i]); mem_free(&m); continue; }
                 mem_free(&cur.v[k]); cur.v[k] = m;
@@ -1043,7 +1044,7 @@ char *ar_doc[] = {
     "s rebuild the symbol index, t list, x extract. Modifiers: a/b/i place",
     "next to a named member, c stay quiet when creating, D/U zero or keep",
     "times and owners (D is the default), N pick the Nth same-named member,",
-    "o keep stored times on extraction, O show offsets, P match full paths,",
+    "o keep stored times on extraction, O show offsets, P store and match full paths,",
     "S skip the index, T or --thin record paths instead of contents,",
     "u only replace older members, v report each step. -M reads an MRI",
     "script from standard input; @FILE reads more arguments from FILE.",
