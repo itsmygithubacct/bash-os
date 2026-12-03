@@ -349,9 +349,18 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
                    ? ((struct sockaddr_in *) &local)->sin_port
                    : ((struct sockaddr_in6 *) &local)->sin6_port);
     }
-  if (family == AF_INET6)
+  int one = 1;
+  if (family == AF_INET && !raw_socket)
     {
-      int one = 1;
+      if (setsockopt (sock, IPPROTO_IP, IP_RECVTTL, &one, sizeof one) < 0)
+        {
+          builtin_error ("IP_RECVTTL: %s", strerror (errno));
+          run_unwind_frame ("ping socket");
+          return 1;
+        }
+    }
+  else if (family == AF_INET6)
+    {
       setsockopt (sock, IPPROTO_IPV6, IPV6_RECVHOPLIMIT, &one, sizeof one);
       /* ICMPv6 sockets already have checksum offset 2 by protocol definition. */
     }
@@ -361,7 +370,10 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
     ? (const void *) &((const struct sockaddr_in *) dst)->sin_addr
     : (const void *) &((const struct sockaddr_in6 *) dst)->sin6_addr;
   inet_ntop (family, dstaddr, ip_str, sizeof ip_str);
-  printf ("PING %s (%s) %d data bytes\n", host, ip_str, datalen);
+  if (family == AF_INET)
+    printf ("PING %s (%s) %d(%d) bytes of data.\n", host, ip_str, datalen, datalen + 28);
+  else
+    printf ("PING %s (%s) %d data bytes\n", host, ip_str, datalen);
 
   /* -s: DATALEN payload bytes after the 8-byte ICMP header. The receive
      buffer also holds an IPv4 header on raw sockets. */
@@ -460,7 +472,8 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
           if (!bp_echo_matches (rx + hlen, r - hlen, tx, txlen, family)) continue;
           for (struct cmsghdr *cm = CMSG_FIRSTHDR (&msg); cm;
                cm = CMSG_NXTHDR (&msg, cm))
-            if (cm->cmsg_level == IPPROTO_IPV6 && cm->cmsg_type == IPV6_HOPLIMIT
+            if (((cm->cmsg_level == IPPROTO_IP && cm->cmsg_type == IP_TTL)
+                 || (cm->cmsg_level == IPPROTO_IPV6 && cm->cmsg_type == IPV6_HOPLIMIT))
                 && cm->cmsg_len >= CMSG_LEN (sizeof (int)))
               memcpy (&hoplimit, CMSG_DATA (cm), sizeof hoplimit);
 

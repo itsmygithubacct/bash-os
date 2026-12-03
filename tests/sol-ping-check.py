@@ -59,6 +59,8 @@ if not args.native_only:
         for mode in ['clean', 'mixed', 'dgram', 'eintr', 'eagain']:
             p = summary(run(command, mode), 3, 3, 0)
             assert p.stdout.count('icmp_seq=') == 3
+            if family == 4 and mode == 'dgram':
+                assert p.stdout.count('ttl=47 ') == 3, p.stdout
             expected_rtt = (5.25 if family == 4 else 3.25) if mode == 'mixed' else .25
             assert f'rtt min/avg/max/mdev = {expected_rtt:.3f}/{expected_rtt:.3f}/{expected_rtt:.3f}/0.000' in p.stdout, p.stdout
             expected_reads = 3 * (21 if family == 4 else 13) if mode == 'mixed' else 3

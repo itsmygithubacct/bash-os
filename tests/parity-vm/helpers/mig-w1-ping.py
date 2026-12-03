@@ -262,7 +262,7 @@ def sc_v4_request():
 def sc_v4_accounting():
     L.seed([["link", "set", "lo", "up"]])
     r = run_ping(["-4", "-c", "1", "127.0.0.1"])
-    L.check("v4 accounting: header line names the target and 56 data bytes", r["out"].startswith("PING 127.0.0.1 (127.0.0.1) 56 data bytes\n"), r["out"])
+    L.check("v4 accounting: header line names the target and 56 data bytes", r["out"].startswith("PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.\n"), r["out"])
     L.check("v4 accounting: one reply line with icmp_seq=1, ttl and time", re.search(r"^64 bytes from 127\.0\.0\.1: icmp_seq=1 ttl=\d+ time=\d+\.\d+ ms$", r["out"], re.M) is not None, r["out"])
     L.check("v4 accounting: summary 1 transmitted, 1 received, 0% loss", summary(r["out"]) is not None and summary(r["out"])[:3] == (1, 1, 0), r["out"])
     L.check("v4 accounting: rtt line present and exit status 0", "rtt min/avg/max/mdev" in r["out"] and r["rc"] == 0, str(r["rc"]))
