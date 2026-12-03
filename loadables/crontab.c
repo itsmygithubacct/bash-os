@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "cron-access.h"
 
 static const char *
 bct_spool_root (void)
@@ -31,63 +32,8 @@ bct_spool_root (void)
 static const char *
 bct_user (void)
 {
-    const char *u = getenv ("USER");
-    if (u && *u && getenv ("BASHCRON_SPOOL_DIR"))
-        return u;
     struct passwd *pw = getpwuid (getuid ());
-    return (pw && pw->pw_name) ? pw->pw_name : NULL;
-}
-
-static char *
-bct_policy_trim (char *s)
-{
-    while (isspace ((unsigned char)*s))
-        s++;
-    char *e = s + strlen (s);
-    while (e > s && isspace ((unsigned char)e[-1]))
-        *--e = '\0';
-    return s;
-}
-
-static int
-bct_user_list_contains (const char *path, const char *user)
-{
-    FILE *f = fopen (path, "r");
-    if (!f)
-        return 0;
-    char line[256];
-    int found = 0;
-    while (fgets (line, sizeof line, f)) {
-        char *s = bct_policy_trim (line);
-        if (*s == '\0' || *s == '#')
-            continue;
-        if (!strcmp (s, user)) {
-            found = 1;
-            break;
-        }
-    }
-    fclose (f);
-    return found;
-}
-
-static int
-bct_user_allowed (const char *user)
-{
-    char path[PATH_MAX];
-    if (!user || !*user || strchr (user, '/') || strstr (user, ".."))
-        return 0;
-
-    if (snprintf (path, sizeof path, "%s/cron.allow", bct_spool_root ()) >= (int) sizeof path)
-        return 0;
-    if (access (path, F_OK) == 0)
-        return bct_user_list_contains (path, user);
-
-    if (snprintf (path, sizeof path, "%s/cron.deny", bct_spool_root ()) >= (int) sizeof path)
-        return 0;
-    if (access (path, F_OK) == 0)
-        return !bct_user_list_contains (path, user);
-
-    return 1;
+    return pw ? pw->pw_name : NULL;
 }
 
 static int
@@ -443,7 +389,7 @@ int
 crontab_builtin (WORD_LIST *list)
 {
     char path[PATH_MAX];
-    const char *user = bct_user ();
+    const char *user = NULL;
     if (!list) {
         builtin_error ("usage: crontab FILE | -l | -e | -r");
         return EXECUTION_FAILURE;
@@ -482,16 +428,20 @@ crontab_builtin (WORD_LIST *list)
         builtin_error ("-n requires a file or standard input");
         return EXECUTION_FAILURE;
     }
-    if (!user) {
+    const char *caller = bct_user ();
+    if (!caller) {
         builtin_error ("cannot determine current user");
         return EXECUTION_FAILURE;
     }
-    if (!bct_user_allowed (user)) {
-        builtin_error ("user %s is not allowed to use crontab", user);
+    if (!cron_access ("cron", caller, 1)) {
+        fprintf (stderr, "You (%s) are not allowed to use this program (crontab)\n"
+                         "See crontab(1) for more information\n", caller);
         return EXECUTION_FAILURE;
     }
+    if (!user) user = caller;
     char dir[PATH_MAX];
-    if (snprintf (dir, sizeof dir, "%s/tabs", bct_spool_root ()) >= (int) sizeof dir ||
+    if (strchr (user, '/') || strstr (user, "..") ||
+        snprintf (dir, sizeof dir, "%s/tabs", bct_spool_root ()) >= (int) sizeof dir ||
         snprintf (path, sizeof path, "%s/%s", dir, user) >= (int) sizeof path) {
         builtin_error ("invalid crontab path");
         return EXECUTION_FAILURE;

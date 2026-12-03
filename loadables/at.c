@@ -31,6 +31,7 @@
 #include <pwd.h>
 
 #include "loadables.h"
+#include "cron-access.h"
 
 #include "at_job.h"
 
@@ -433,6 +434,11 @@ bat_queue_ok (const char *q)
 int
 at_builtin (WORD_LIST *list)
 {
+    struct passwd *caller = getpwuid (getuid ());
+    if (!cron_access ("at", caller ? caller->pw_name : NULL, 0)) {
+        fputs ("You do not have permission to use at.\n", stderr);
+        return EXECUTION_FAILURE;
+    }
     char queue = 0, mode = 0;
     const char *file = NULL, *stamp = NULL;
     if (!list) {

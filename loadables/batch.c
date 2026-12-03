@@ -22,12 +22,18 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "cron-access.h"
 
 #include "at_job.h"
 
 int
 batch_builtin (WORD_LIST *list)
 {
+    struct passwd *caller = getpwuid (getuid ());
+    if (!cron_access ("at", caller ? caller->pw_name : NULL, 0)) {
+        fputs ("You do not have permission to use at.\n", stderr);
+        return EXECUTION_FAILURE;
+    }
     char *script;
     size_t len;
     if (list) { builtin_error ("batch takes no arguments"); return EX_USAGE; }
