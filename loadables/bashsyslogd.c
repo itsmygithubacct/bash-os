@@ -177,13 +177,14 @@ bsd_stamp (char *buf, size_t cap)
 }
 
 static int
-bsd_append_line (const char *log_path, const char *msg, ssize_t len)
+bsd_append_line (const char *log_path, const char *msg, ssize_t len, int journal_pri)
 {
   char ts[32];
   char host[128];
   FILE *fp;
   int failed;
-  char clean[BSD_RECV_BUFSZ];
+  char clean[BSD_RECV_BUFSZ * 4];
+  size_t used = 0;
 
   int flags = O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
   int fd = open (log_path, flags | O_CREAT | O_EXCL, 0640);
@@ -213,13 +214,36 @@ bsd_append_line (const char *log_path, const char *msg, ssize_t len)
     snprintf (host, sizeof host, "bash-os");
   host[sizeof host - 1] = '\0';
 
+  /* syslog(3) prepends a fixed-width local timestamp without a hostname. */
+  if (len >= 16 && msg[15] == ' ')
+    {
+      char prefix[16];
+      struct tm tmv = {0};
+      memcpy (prefix, msg, 15);
+      prefix[15] = 0;
+      char *end = strptime (prefix, "%b %e %T", &tmv);
+      if (end == prefix + 15)
+        {
+          memcpy (ts, prefix, sizeof prefix);
+          msg += 16;
+          len -= 16;
+        }
+    }
+  if (len && msg[len - 1] == '\n') len--;
   for (ssize_t i = 0; i < len; i++)
     {
       unsigned char c = (unsigned char) msg[i];
-      clean[i] = (c < 0x20 && c != '\t') || c == 0x7f ? ' ' : (char) c;
+      if (c < 0x20 || c == 0x7f)
+        {
+          clean[used++] = '#';
+          clean[used++] = '0' + (c >> 6);
+          clean[used++] = '0' + ((c >> 3) & 7);
+          clean[used++] = '0' + (c & 7);
+        }
+      else clean[used++] = (char) c;
     }
-  failed = fprintf (fp, "%s %s ", ts, host) < 0;
-  if (fwrite (clean, 1, (size_t) len, fp) != (size_t) len
+  failed = journal_pri >= 0 && fprintf (fp, "<%d>", journal_pri) < 0;
+  if (fprintf (fp, "%s %s ", ts, host) < 0 || fwrite (clean, 1, used, fp) != used
       || fputc ('\n', fp) == EOF)
     failed = 1;
   if (fclose (fp) != 0)
@@ -368,14 +392,19 @@ bsd_route_local (const char *messages_path, const char *syslog_path,
       msg = body;
       if (len > 0 && *msg == ' ') { msg++; len--; }
     }
-  int failed = messages_path && bsd_append_line (messages_path, msg, len) < 0;
+  int failed = messages_path && bsd_append_line (messages_path, msg, len, -1) < 0;
+  /* The service opts into a private journal retaining priority and facility.
+     Text destinations keep their traditional format. */
+  const char *journal = getenv ("BASHSYSLOGD_JOURNAL");
+  if (journal && *journal && bsd_append_line (journal, msg, len, pri >= 0 ? pri : 13) < 0)
+    failed = 1;
   if (stream_path && (!messages_path || strcmp (stream_path, messages_path) != 0)
-      && bsd_append_line (stream_path, msg, len) < 0)
+      && bsd_append_line (stream_path, msg, len, -1) < 0)
     failed = 1;
   if (pri >= 0 && (pri >> 3) != 4 && (pri >> 3) != 10)
     {
       if (strcmp (stream_path, syslog_path) && (!messages_path || strcmp (messages_path, syslog_path)))
-        failed |= bsd_append_line (syslog_path, msg, len) < 0;
+        failed |= bsd_append_line (syslog_path, msg, len, -1) < 0;
       const char *base = NULL;
       switch (pri >> 3)
         {
@@ -388,7 +417,7 @@ bsd_route_local (const char *messages_path, const char *syslog_path,
           char path[512];
           bsd_derive_stream_path (syslog_path, base, path, sizeof path);
           if (strcmp (path, syslog_path) && (!messages_path || strcmp (path, messages_path)))
-            failed |= bsd_append_line (path, msg, len) < 0;
+            failed |= bsd_append_line (path, msg, len, -1) < 0;
         }
     }
   return failed ? -1 : 0;
