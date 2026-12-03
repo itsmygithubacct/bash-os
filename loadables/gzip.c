@@ -543,7 +543,7 @@ int gzip_builtin(WORD_LIST *list)
         { "stdout", BOS_NO_ARG, 'c' }, { "to-stdout", BOS_NO_ARG, 'c' },
         { "decompress", BOS_NO_ARG, 'd' }, { "uncompress", BOS_NO_ARG, 'd' },
         { "force", BOS_NO_ARG, 'f' }, { "help", BOS_NO_ARG, BOS_OPT_HELP },
-        { "keep", BOS_NO_ARG, 'k' }, { "list", BOS_NO_ARG, 'l' },
+        { "keep", BOS_NO_ARG, 'k' }, { "license", BOS_NO_ARG, 'L' }, { "list", BOS_NO_ARG, 'l' },
         { "no-name", BOS_NO_ARG, 'n' }, { "name", BOS_NO_ARG, 'N' },
         { "quiet", BOS_NO_ARG, 'q' }, { "silent", BOS_NO_ARG, 'q' },
         { "recursive", BOS_NO_ARG, 'r' }, { "rsyncable", BOS_NO_ARG, GZ_OPT_RSYNCABLE },
@@ -556,7 +556,7 @@ int gzip_builtin(WORD_LIST *list)
     /* GNU gzip's getopt_long: permuted operands, unambiguous prefixes,
        glibc's diagnostics and gzip's own `gzip --help' hint, status 1. */
     bos_getopt g;
-    bos_getopt_init(&g, "gzip", "cdfklnNqrtvS:123456789", longopts, list);
+    bos_getopt_init(&g, "gzip", "cdfklLnNqrtvS:123456789", longopts, list);
     g.no_hint = 1;
     while ((c = bos_getopt_next(&g)) != -1) {
         switch (c) {
@@ -576,7 +576,10 @@ int gzip_builtin(WORD_LIST *list)
             case GZ_OPT_SYNCHRONOUS: o.synchronous = 1; break;
             case GZ_OPT_RSYNCABLE: o.rsyncable = 1; break;
             case BOS_OPT_HELP:
-                puts("Usage: gzip [-cdfklnNqrtv1-9] [-S SUFFIX] [--rsyncable] [FILE...]\nCompress files to .gz, or filter stdin. -d decompresses, -c writes stdout,\n-k keeps input, -f overwrites, -t checks integrity, -n omits name/time,\n-N restores the stored name/time, -l lists sizes, -r recurses, -v reports ratios.\n--rsyncable makes rsync-friendly output.");
+                puts("Usage: gzip [-cdfklnNqrtv1-9] [-S SUFFIX] [--rsyncable] [FILE...]\nCompress files to .gz, or filter stdin. -d decompresses, -c writes stdout,\n-k keeps input, -f overwrites, -t checks integrity, -n omits name/time,\n-N restores the stored name/time, -l lists sizes, -r recurses, -v reports ratios.\n-L, --license shows license information. --rsyncable makes rsync-friendly output.");
+                bos_getopt_free(&g); goto done;
+            case 'L':
+                puts("gzip (bash-os)\nCopyright (c) 2026 bash_linux contributors\nLicensed under the MIT License.");
                 bos_getopt_free(&g); goto done;
             case BOS_OPT_VERSION:
                 puts("gzip (bash-os) 0.1.1"); bos_getopt_free(&g); goto done;
