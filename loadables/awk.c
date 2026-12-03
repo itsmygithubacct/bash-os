@@ -3851,16 +3851,26 @@ bawk_eval_forin (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
     bawk_var *arr = bawk_lookup_array (c, bawk_n_array_name (n));
-    for (int i = 0; i < arr->n_a; i++) {
+    /* Deleting an element shifts the live array. Iterate its original keys
+       so the body can delete entries or replace the whole array. */
+    int count = arr->n_a;
+    bawk_val *keys = bawk_calloc ((size_t) count, sizeof *keys);
+    for (int i = 0; i < count; i++)
+        bawk_val_set_mem (&keys[i], arr->akey[i], arr->aklen[i]);
+
+    for (int i = 0; i < count; i++) {
         bawk_var *kv = bawk_lookup_scalar (c, n->sval);
         bawk_val_free (&kv->val);
-        bawk_val_set_mem (&kv->val, arr->akey[i], arr->aklen[i]);
+        kv->val = keys[i];
+        keys[i] = (bawk_val){0};
         bawk_val v = bawk_eval (c, n->C);
         bawk_val_free (&v);
         if (c->brk_flag)  { c->brk_flag = 0; break; }
         if (c->cont_flag) { c->cont_flag = 0; }
         if (c->exit_flag || c->next_flag || c->nextfile_flag || c->return_flag) break;
     }
+    for (int i = 0; i < count; i++) bawk_val_free (&keys[i]);
+    free (keys);
     return r;
 }
 
