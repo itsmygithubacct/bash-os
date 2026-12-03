@@ -776,6 +776,9 @@ bc_run_command (const char *user, const char *cmd, const struct bc_file_env *env
         if (bc_drop_to_user (user, &pw) != 0)
             _exit (127);
 
+        /* Only the job defaults and assignments from its own table are exported. */
+        if (clearenv () != 0)
+            _exit (127);
         if (user && *user) {
             setenv ("USER", user, 1);
             setenv ("LOGNAME", user, 1);
