@@ -167,7 +167,12 @@ static inline char *
 bos_quote (const char *text)
 {
     const char *codeset = nl_langinfo (CODESET);
-    int utf8 = codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
+    /* musl's default for setlocale(LC_ALL, "") is UTF-8 even when
+       no locale was requested. Use POSIX quotation marks in that case. */
+    const char *locale = getenv ("LC_ALL");
+    if (!locale || !*locale) locale = getenv ("LC_CTYPE");
+    if (!locale || !*locale) locale = getenv ("LANG");
+    int utf8 = locale && *locale && codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
     const char *left = utf8 ? "\xe2\x80\x98" : "'";
     const char *right = utf8 ? "\xe2\x80\x99" : "'";
     size_t length = strlen (text), mark = strlen (right), at = 0;
