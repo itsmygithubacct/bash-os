@@ -1046,6 +1046,7 @@ typedef struct {
 /* Output and decompression switches: -0, -F, -N, -z and -Z. */
 static int bf_print0, bf_nopad, bf_uncompress, bf_preserve;
 static const char *bf_sep = ":";
+static int bf_excluded;
 
 /* libmagic's JSON check (is_json.c): a full parse, lenient about a trailing
    comma; the top level must be an object or array. Values separated by
@@ -1400,7 +1401,7 @@ bf_detailed (const unsigned char *p, size_t n, const unsigned char *tail, bf_res
         r->charset = NULL;
         return 1;
     }
-    if (n >= 264 && !memcmp (p + 257, "ustar  \0", 8)) {
+    if (!(bf_excluded & MAGIC_NO_CHECK_TAR) && n >= 265 && !memcmp (p + 257, "ustar  \0", 8)) {
         snprintf (r->desc, sizeof r->desc, "POSIX tar archive (GNU)");
         r->mime = "application/x-tar";
         return 1;
@@ -1463,11 +1464,13 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         r->charset = "binary";
         return;
     }
+    /* ELF header signatures are soft tests. The detailed ELF reader
+       controlled by MAGIC_NO_CHECK_ELF is used by the libmagic path. */
     if (bf_detailed (buf, n, tail, r)) {
         if (!r->charset) r->charset = text ? tx.charset : "binary";
         return;
     }
-    if (bf_script (buf, n, &tx, text, r)) return;
+    if (!(bf_excluded & MAGIC_NO_CHECK_TEXT) && bf_script (buf, n, &tx, text, r)) return;
     size_t probe = n < BF_PROBE_LEN ? n : BF_PROBE_LEN;
     const char *desc = bf_classify (buf, probe);
     if (!strcmp (desc, "data") && fd >= 0 && bf_is_iso9660 (fd))
@@ -1491,18 +1494,18 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     }
     if (!strcmp (desc, "ASCII text") || !strcmp (desc, "UTF-8 text") || !strcmp (desc, "ISO-8859 text") ||
         !strcmp (desc, "data") || !strcmp (desc, "Unicode text, UTF-8 (with BOM) text")) {
-        int j = text ? bf_json (buf, n) : 0;
+        int j = text && !(bf_excluded & MAGIC_NO_CHECK_JSON) ? bf_json (buf, n) : 0;
         if (j) {
             snprintf (r->desc, sizeof r->desc, "%s", j == 2 ? "New Line Delimited JSON text data" : "JSON text data");
             r->mime = j == 2 ? "application/x-ndjson" : "application/json";
             return;
         }
-        if (text && bf_csv (buf, n)) {
+        if (text && !(bf_excluded & MAGIC_NO_CHECK_CSV) && bf_csv (buf, n)) {
             snprintf (r->desc, sizeof r->desc, "CSV %s text", tx.name);
             r->mime = "text/csv";
             return;
         }
-        if (text) {
+        if (text && !(bf_excluded & MAGIC_NO_CHECK_TEXT)) {
             snprintf (r->desc, sizeof r->desc, "%s text%s", tx.name, tx.notes);
             r->mime = "text/plain";
         } else {
@@ -1645,7 +1648,7 @@ bf_decode_prefix (const unsigned char *buf, size_t n, unsigned char *inner,
 static void
 bf_describe_compressed (const unsigned char *buf, size_t n, bf_result *r)
 {
-    if (!bf_uncompress || (strcmp (r->mime, "application/x-xz") &&
+    if (!bf_uncompress || (bf_excluded & MAGIC_NO_CHECK_COMPRESS) || (strcmp (r->mime, "application/x-xz") &&
         strcmp (r->mime, "application/x-bzip2") &&
         (n < 18 || strcmp (r->mime, "application/gzip")))) return;
     unsigned char *inner = malloc (BF_BYTES_MAX);
@@ -1680,7 +1683,7 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         if (bf_preserve) flags |= MAGIC_PRESERVE_ATIME;
         if (bf_uncompress) flags |= MAGIC_COMPRESS | MAGIC_NO_COMPRESS_FORK;
         if (bf_uncompress == 2) flags |= MAGIC_COMPRESS_TRANSP;
-        if (magic_setflags (magic, flags) < 0) {
+        if (magic_setflags (magic, flags | bf_excluded) < 0) {
             builtin_error ("cannot set magic flags");
             return 1;
         }
@@ -1699,6 +1702,7 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         if (n < 0) n = 0;
         bf_describe (buf, (size_t) n, n >= 4 ? buf + n - 4 : NULL, -1, &res);
         bf_describe_compressed (buf, (size_t) n, &res);
+        if (bf_excluded & MAGIC_NO_CHECK_ENCODING) res.charset = "binary";
         bf_emit ("/dev/stdin", brief, width, out, &res);
         return 0;
     }
@@ -1756,6 +1760,7 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         else if (st.st_size >= 4 && pread (fd, tail, 4, st.st_size - 4) == 4) tp = tail;
         bf_describe (buf, (size_t) n, tp, fd, &res);
         bf_describe_compressed (buf, (size_t) n, &res);
+        if (bf_excluded & MAGIC_NO_CHECK_ENCODING) res.charset = "binary";
         close (fd);
     }
     bf_emit (path, brief, width, out, &res);
@@ -1845,6 +1850,30 @@ bf_load_magic (magic_t *magic, const char *path)
 }
 
 static int
+bf_exclude (magic_t *magic, const char *name)
+{
+    static const struct { const char *name; int flag; } tests[] = {
+        { "apptype", MAGIC_NO_CHECK_APPTYPE }, { "ascii", MAGIC_NO_CHECK_TEXT },
+        { "cdf", MAGIC_NO_CHECK_CDF }, { "compress", MAGIC_NO_CHECK_COMPRESS },
+        { "csv", MAGIC_NO_CHECK_CSV }, { "elf", MAGIC_NO_CHECK_ELF },
+        { "encoding", MAGIC_NO_CHECK_ENCODING }, { "json", MAGIC_NO_CHECK_JSON },
+        { "simh", MAGIC_NO_CHECK_SIMH }, { "soft", MAGIC_NO_CHECK_SOFT },
+        { "tar", MAGIC_NO_CHECK_TAR }, { "text", MAGIC_NO_CHECK_TEXT },
+        { "tokens", MAGIC_NO_CHECK_TOKENS }
+    };
+    for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++)
+        if (!strcmp (name, tests[i].name)) {
+            bf_excluded |= tests[i].flag;
+            /* Without soft signatures libmagic can run its own tests with
+               an empty rule file, even in an image without magic.mgc. */
+            if (tests[i].flag == MAGIC_NO_CHECK_SOFT && !*magic)
+                return bf_load_magic (magic, "/dev/null");
+            return 0;
+        }
+    return -1;
+}
+
+static int
 bf_run (WORD_LIST *list, magic_t *magic)
 {
     int brief = 0, error_mode = 0, deref = 0, out = BF_OUT_DESC, special = 0;
@@ -1854,7 +1883,7 @@ bf_run (WORD_LIST *list, magic_t *magic)
     deref = posix;
     size_t n_operands = 0;
     const char **operands = malloc ((size_t) (list_length ((GENERIC_LIST *) list) + 1) * sizeof *operands);
-    bf_print0 = bf_nopad = bf_uncompress = bf_preserve = 0;
+    bf_excluded = bf_print0 = bf_nopad = bf_uncompress = bf_preserve = 0;
     bf_sep = ":";
     unsigned char *buf = malloc (BF_BYTES_MAX);
 
@@ -1906,6 +1935,14 @@ bf_run (WORD_LIST *list, magic_t *magic)
                     free (operands); free (buf); return EXECUTION_FAILURE;
                 }
             }
+            else if (!strcmp (w, "--exclude") || !strncmp (w, "--exclude=", 10) ||
+                     !strcmp (w, "--exclude-quiet") || !strncmp (w, "--exclude-quiet=", 16)) {
+                const char *eq = strchr (w, '=');
+                const char *name = eq ? eq + 1 : (list->next ? (list = list->next)->word->word : NULL);
+                if (!name) BF_FAIL_USAGE ("option '%s' requires an argument", w);
+                if (bf_exclude (magic, name) < 0 && strncmp (w, "--exclude-quiet", 15))
+                    BF_FAIL_USAGE ("unknown test '%s'", name);
+            }
             else if (!strcmp (w, "--print0")) bf_print0++;
             else if (!strcmp (w, "--no-pad")) bf_nopad = 1;
             else if (!strcmp (w, "--uncompress")) bf_uncompress = 1;
@@ -1930,10 +1967,10 @@ bf_run (WORD_LIST *list, magic_t *magic)
             continue;
         }
         const char *option;
-        for (option = w + 1; *option && strchr ("bEiLhspmf0NzZF", *option); option++)
-            if (strchr ("fmF", *option))
+        for (option = w + 1; *option && strchr ("beEiLhspmf0NzZF", *option); option++)
+            if (strchr ("efmF", *option))
                 break;              /* the rest of the word is the value */
-        if (*option && !strchr ("fmF", *option))
+        if (*option && !strchr ("efmF", *option))
             BF_FAIL_USAGE ("invalid option -- '%c'", *option);
         for (option = w + 1; *option; option++) {
             if (*option == 'b') brief = 1;
@@ -1954,12 +1991,14 @@ bf_run (WORD_LIST *list, magic_t *magic)
                 bf_sep = v;
                 break;
             }
-            else if (*option == 'f' || *option == 'm') {
+            else if (*option == 'e' || *option == 'f' || *option == 'm') {
                 const char *v = option[1] ? option + 1
                     : (list->next ? (list = list->next)->word->word : NULL);
                 if (!v)
                     BF_FAIL_USAGE ("option requires an argument -- '%c'", *option);
-                if (*option == 'f') {
+                if (*option == 'e') {
+                    if (bf_exclude (magic, v) < 0) BF_FAIL_USAGE ("unknown test '%s'", v);
+                } else if (*option == 'f') {
                     BF_NAMEFILE (v);
                     did_namefile = 1;
                 } else if (bf_load_magic (magic, v) < 0) {
@@ -2018,6 +2057,7 @@ char *file_doc[] = {
     "    -i, --mime     print the MIME type and charset (text/plain; charset=us-ascii)",
     "    --mime-type    print only the MIME type",
     "    --mime-encoding  print only the charset",
+    "    -e, --exclude TEST   skip a named classification test",
     "    -L, --dereference  follow symbolic links",
     "    -h, --no-dereference  describe the link itself",
     "    -f NAMEFILE, --files-from=NAMEFILE  also describe each name listed,",

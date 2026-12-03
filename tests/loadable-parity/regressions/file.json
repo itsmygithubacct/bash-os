@@ -482,6 +482,17 @@
       "script": "printf 'text\\n' > note\nln -s note link\nfile --print0 --print0 note link\nPOSIXLY_CORRECT=1 file -b00 link\nPOSIXLY_CORRECT=1 file -h00 link",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "exclude-classifiers",
+      "kind": "parity",
+      "purpose": "Apply exclusions to plain input, JSON detection, and a custom database.",
+      "requires": [
+        "file"
+      ],
+      "script": "printf 'ordinary text\\n' > note\nprintf '{\"k\":1}\\n' > object\nprintf '0 string ordinary marker\\n' > magic\nfile -beelf note\nfile --brief --exclude=json object\nfile -b -m magic note\nfile -b -m magic -e soft note",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
