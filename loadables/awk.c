@@ -2427,7 +2427,8 @@ typedef struct {
     struct bawk_func *funcs;
     /* Output: usually stdout. */
     FILE     *out;
-    int       interactive;
+    int       interactive, posix_space;
+    unsigned  random_seed;
     size_t    sprintf_size;
     int       out_tty;            /* stdout is a terminal: flush before tty reads */
     /* Main input, shared by the rules' record loop and plain `getline
@@ -2603,6 +2604,17 @@ bawk_runtime_regex (bawk_ctx *c, regex_t *re, const char *pat, size_t len)
     return -1;
 }
 
+/* Under mawk -W posix a newline splits fields only in paragraph mode. */
+static const char *
+bawk_field_blanks (bawk_ctx *c)
+{
+    if (c->posix_space) {
+        bawk_var *rs = bawk_lookup_or_create (c, "RS");
+        if (!rs->val.s || rs->val.len) return " \t";
+    }
+    return " \t\n";
+}
+
 /* Split record into fields based on FS. On OOM, leaves c->nf at the count
    of successfully-copied fields (caller will see truncation). The record is
    LEN bytes and may contain NUL bytes, which are ordinary field data. */
@@ -2628,15 +2640,15 @@ bawk_split_record (bawk_ctx *c, const char *line, size_t len)
             bawk_fld_set (c, n, p++, 1);
         }
     } else if (!fslen || (fslen == 1 && c->FS[0] == ' ')) {
-        /* default: split on runs of blanks and newlines, trimming (POSIX) */
-        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n')) p++;
+        const char *blanks = bawk_field_blanks (c);
+        while (p < end && (*p && strchr (blanks, *p))) p++;
         while (p < end) {
             const char *s = p;
-            while (p < end && *p != ' ' && *p != '\t' && *p != '\n') p++;
+            while (p < end && (!*p || !strchr (blanks, *p))) p++;
             int n = ++c->nf;
             if (bawk_fld_grow (c, n) < 0) { c->nf--; return; }
             bawk_fld_set (c, n, s, (size_t) (p - s));
-            while (p < end && (*p == ' ' || *p == '\t' || *p == '\n')) p++;
+            while (p < end && (*p && strchr (blanks, *p))) p++;
         }
     } else if (fslen == 1) {
         /* The awk entry point adds newline to paragraph field separators.
@@ -4160,13 +4172,12 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                 case BFN_SRAND: {
                     /* Seed the PRNG; return the PREVIOUS seed (POSIX). No arg
                        seeds from the wall clock. */
-                    static unsigned bawk_prev_seed = 0;
-                    unsigned prev = bawk_prev_seed;
+                    unsigned prev = c->random_seed;
                     unsigned seed = (n_args >= 1)
                         ? (unsigned) bawk_val_to_num (&args[0])
                         : (unsigned) time (NULL);
                     srandom (seed);
-                    bawk_prev_seed = seed;
+                    c->random_seed = seed;
                     bawk_val_set_num (&r, (double) prev);
                     break;
                 }
@@ -4510,12 +4521,13 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                             p += k;
                         }
                     } else if (dl == 1 && delim[0] == ' ') {
+                        const char *blanks = bawk_field_blanks (c);
                         const char *p = s;
                         while (p < send) {
-                            while (p < send && (*p == ' ' || *p == '\t' || *p == '\n')) p++;
+                            while (p < send && (*p && strchr (blanks, *p))) p++;
                             if (p >= send) break;
                             const char *q = p;
-                            while (p < send && *p != ' ' && *p != '\t' && *p != '\n') p++;
+                            while (p < send && (!*p || !strchr (blanks, *p))) p++;
                             SPLIT_PUT (q, (size_t) (p - q));
                         }
                     } else if (dl == 1) {
@@ -4962,22 +4974,12 @@ bawk_main (WORD_LIST *list)
 	            if (!strcmp (w, "--help")) {
 	                puts ("awk: POSIX-subset awk");
 	                puts ("Usage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]");
-	                bawk_free_all (NULL, &ctx);
-	                free (script); free ((void *) files); free (fs_override);
-	                for (int i = 0; i < n_pre; i++) { free (pre_vars[i].name); free (pre_vars[i].val); }
-	                free (pre_vars);
-	                return EXECUTION_SUCCESS;
+                    goto option_success;
 	            }
-	            /* --version, -V and -W version (gawk's spellings) exit 0. */
-	            if (!strcmp (w, "--version") || !strcmp (w, "-V") || !strcmp (w, "-Wversion")
-	                || (!strcmp (w, "-W") && p->next && !strcmp (p->next->word->word, "version"))) {
-	                puts ("awk 1.0 (bash-loadable)");
-	                bawk_free_all (NULL, &ctx);
-	                free (script); free ((void *) files); free (fs_override);
-	                for (int i = 0; i < n_pre; i++) { free (pre_vars[i].name); free (pre_vars[i].val); }
-	                free (pre_vars);
-	                return EXECUTION_SUCCESS;
-	            }
+                if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
+                    puts ("awk 1.0 (bash-loadable)");
+                    goto option_success;
+                }
 	            if (w[1] == '-') {
 	                bawk_bad_option (w, 0);
 	                goto err_usage;
@@ -4985,23 +4987,41 @@ bawk_main (WORD_LIST *list)
 	            for (const char *cc = w + 1; *cc; cc++) {
 	                switch (*cc) {
                     case 'W': {
-                        if (!ctx.mawk) {
-                            bawk_bad_option (w, 'W'); goto err_usage;
-                        }
                         const char *opt = cc + 1;
                         if (!*opt) {
                             if (!p->next) { bawk_missing_arg ('W'); goto err_usage; }
                             p = p->next;
                             opt = p->word->word;
                         }
-                        if (!strcmp (opt, "exec")) { exec_operands = 1; goto program_file; }
-                        if (!strcmp (opt, "interactive")) ctx.interactive = 1;
-                        else if (!strncmp (opt, "sprintf=", 8)) {
+                        const char *eq = strchr (opt, '=');
+                        size_t n = eq ? (size_t) (eq - opt) : strlen (opt);
+                        if (!n) { bawk_bad_option (w, 'W'); goto err_usage; }
+                        if (!eq && !strncasecmp ("version", opt, n)) {
+                            puts ("mawk 1.3.4 (bash-os: bashawk backend)");
+                            goto option_success;
+                        }
+                        if (!eq && (!strncasecmp ("help", opt, n) || !strncasecmp ("usage", opt, n))) {
+                            printf ("Usage: %s [Options] [Program] [file ...]\n", bos_shim_prog_name ("awk"));
+                            puts ("-W exec FILE, interactive, posix, random=NUM, sprintf=NUM, version");
+                            goto option_success;
+                        }
+                        if (!eq && !strncasecmp ("exec", opt, n)) { exec_operands = 1; goto program_file; }
+                        if (!eq && !strncasecmp ("interactive", opt, n)) ctx.interactive = 1;
+                        else if (!eq && !strncasecmp ("posix_space", opt, n)) ctx.posix_space = 1;
+                        else if (!strncasecmp ("random", opt, n) || !strncasecmp ("sprintf", opt, n)) {
+                            const char *arg = eq ? eq + 1 : NULL;
+                            if (!arg && p->next) { p = p->next; arg = p->word->word; }
+                            if (!arg) { bawk_missing_arg ('W'); goto err_usage; }
                             char *end;
-                            long size = strtol (opt + 8, &end, 10);
-                            if (end == opt + 8 || *end) { builtin_error ("invalid sprintf size"); goto err_usage; }
-                            /* The formatter grows on demand. Bound eager allocation. */
-                            if (size > 0) ctx.sprintf_size = size > 65536 ? 65536 : (size_t) size;
+                            errno = 0;
+                            long num = strtol (arg, &end, 10);
+                            if (errno || end == arg || *end) {
+                                builtin_error ("invalid numeric option: \"%s\"", arg); goto err_usage;
+                            }
+                            if (!strncasecmp ("random", opt, n)) {
+                                ctx.random_seed = (unsigned) num;
+                                srandom (ctx.random_seed);
+                            } else if (num > 0) ctx.sprintf_size = num > 65536 ? 65536 : (size_t) num;
                         } else { bawk_bad_option (w, 'W'); goto err_usage; }
                         goto next_word;
                     }
@@ -5245,6 +5265,13 @@ bawk_main (WORD_LIST *list)
     for (int i = 0; i < n_pre; i++) { free (pre_vars[i].name); free (pre_vars[i].val); }
     free (pre_vars);
     return rc == 0 ? EXECUTION_SUCCESS : rc;
+
+    option_success:
+        bawk_free_all (NULL, &ctx);
+        free (script); free ((void *) files); free (fs_override);
+        for (int i = 0; i < n_pre; i++) { free (pre_vars[i].name); free (pre_vars[i].val); }
+        free (pre_vars);
+        return EXECUTION_SUCCESS;
 
 	err:
 	    bawk_free_all (NULL, &ctx);
