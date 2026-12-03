@@ -806,7 +806,8 @@ static int run_mri(int deterministic) {
                 struct stat st;
                 if (stat(w[i], &st) < 0) { builtin_error("can't open file %s", w[i]); rc = 9; goto done; }
                 if (load_input(&m, w[i], deterministic, cur.thin, cur.dir) < 0) { rc = 9; goto done; }
-                if (arc_insert(&cur, cur.n, &m) < 0) { mem_free(&m); rc = 9; goto done; }
+                /* Prepend this ADDMOD group in operand order. */
+                if (arc_insert(&cur, i - 1, &m) < 0) { mem_free(&m); rc = 9; goto done; }
             }
         } else if (!strcasecmp(cmd, "ADDLIB")) {
             if (!open) goto noopen;

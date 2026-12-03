@@ -299,6 +299,18 @@
       "stderr": "nonempty"
     },
     {
+      "id": "mri_addmod_groups",
+      "kind": "parity",
+      "purpose": "A later MRI ADDMOD group precedes earlier groups while preserving operand order within each group.",
+      "requires": [
+        "ar"
+      ],
+      "script": ": > a; : > b; : > c; : > d\nprintf 'CREATE lib.a\\nADDMOD a b\\nADDMOD c d\\nSAVE\\nEND\\n' | ar -M && ar t lib.a",
+      "expected_status": 0,
+      "stdout": "c\nd\na\nb\n",
+      "stderr": "empty"
+    },
+    {
       "id": "truncated_archive",
       "kind": "parity",
       "purpose": "A valid ar magic followed by a truncated member header is rejected by both implementations with a nonzero status and diagnostic.",
