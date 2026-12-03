@@ -299,7 +299,7 @@ bnc_tcp_pump (int sock, int wait_secs)
       struct epoll_event ready[2];
       int n = bnc_wait (epfd, ready, 2, wait_secs > 0 ? wait_secs * 1000 : -1);
       if (n < 0) { builtin_error ("epoll_wait: %s", strerror (errno)); close (epfd); return EXECUTION_FAILURE; }
-      if (n == 0) { builtin_error ("idle timeout"); close (epfd); return EXECUTION_FAILURE; }
+      if (n == 0) { close (epfd); return EXECUTION_SUCCESS; }
 
       for (int i = 0; i < n; i++)
         {
