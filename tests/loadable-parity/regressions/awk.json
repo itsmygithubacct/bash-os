@@ -651,6 +651,17 @@
       "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nmawk_cmd 'function clear(a, k) {for(k in a){delete a[k];n++;s+=length(k);continue}} BEGIN{a[1]=a[2]=a[\"x\\0y\"]=1;clear(a);print n,s,length(a);a[1]=a[2]=1;for(k in a){delete a;break};print length(a)}'",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "mawk-nonempty-separators",
+      "kind": "parity",
+      "purpose": "Empty regex matches preserve input between nonempty separators in fields, split arrays and records.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf '%s\\n' ',,left,,right,' 'uncut' '' | mawk_cmd -F ',*' '{n=split($0,a,/,*/);print NF,n;for(i=1;i<=NF;i++)print \"[\" $i \"]\",\"[\" a[i] \"]\"}'\nprintf ',,left,,right,' | mawk_cmd 'BEGIN{RS=\",*\"}{print \"[\" $0 \"]\"}'\nprintf 'aa,,aa' | mawk_cmd -F '^a*|,*' '{print NF,\"[\" $1 \"]\",\"[\" $2 \"]\",\"[\" $3 \"]\"}'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

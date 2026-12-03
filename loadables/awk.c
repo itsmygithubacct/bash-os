@@ -2563,6 +2563,21 @@ bawk_fld_set (bawk_ctx *c, int n, const char *s, size_t len)
     bawk_val_set_field (c, &c->fld[n], s, len);
 }
 
+/* Only a nonempty regex match separates fields or records. Advance the
+   search past an empty match, leaving the caller's field start intact. */
+static int
+bawk_find_separator (const regex_t *re, const char *s, size_t len, size_t off,
+                     regmatch_t *m)
+{
+    while (off < len && bawk_regexec (re, s, len, off, m) == 0) {
+        if (m->rm_eo > m->rm_so) return 1;
+        off = (size_t) m->rm_so;
+        if (off == len) break;
+        off += bawk_mb_clen (s + off, len - off);
+    }
+    return 0;
+}
+
 /* Split record into fields based on FS. On OOM, leaves c->nf at the count
    of successfully-copied fields (caller will see truncation). The record is
    LEN bytes and may contain NUL bytes, which are ordinary field data. */
@@ -2637,18 +2652,14 @@ bawk_split_record (bawk_ctx *c, const char *line, size_t len)
         }
         regmatch_t m;
         size_t off = 0;
-        while (off < len && bawk_regexec (&re, line, len, off, &m) == 0
-               && m.rm_so >= 0) {
+        while (bawk_find_separator (&re, line, len, off, &m)) {
             int n = ++c->nf;
             if (bawk_fld_grow (c, n) < 0) { c->nf--; regfree (&re); return; }
             bawk_fld_set (c, n, line + off, (size_t) m.rm_so - off);
-            int empty_here = (size_t) m.rm_eo == off;
             off = (size_t) m.rm_eo;
-            if (empty_here) off++;     /* zero-width safety */
         }
         int n = ++c->nf;
         if (bawk_fld_grow (c, n) < 0) { c->nf--; regfree (&re); return; }
-        if (off > len) off = len;
         bawk_fld_set (c, n, line + off, len - off);
         regfree (&re);
     }
@@ -2750,8 +2761,7 @@ bawk_read_record (bawk_ctx *c, FILE *fp, char **line, size_t *cap)
     const char *p = b->buf + b->off;
     size_t rem = b->len - b->off, rlen = rem, adv = rem;
     regmatch_t m;
-    if (bawk_regexec (&re, b->buf, b->len, b->off, &m) == 0
-        && m.rm_eo > m.rm_so && (size_t) m.rm_so - b->off < rem) {
+    if (bawk_find_separator (&re, b->buf, b->len, b->off, &m)) {
         rlen = (size_t) m.rm_so - b->off;
         adv = (size_t) m.rm_eo - b->off;
     }
@@ -4510,8 +4520,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     if (re_p) {
                         regmatch_t m;
                         size_t off = 0;
-                        while (off < sl && bawk_regexec (re_p, s, sl, off, &m) == 0
-                               && m.rm_so >= 0 && m.rm_eo > m.rm_so) {
+                        while (bawk_find_separator (re_p, s, sl, off, &m)) {
                             SPLIT_PUT (s + off, (size_t) m.rm_so - off);
                             off = (size_t) m.rm_eo;
                         }
