@@ -43,7 +43,7 @@
 
 enum { CS_UTF8, CS_ASCII, CS_LATIN1, CS_LATIN9, CS_CP1252, CS_UTF16, CS_UTF16LE,
        CS_UTF16BE, CS_UCS2, CS_UCS2LE, CS_UCS2BE, CS_UTF32, CS_UTF32LE, CS_UTF32BE,
-       CS_LATIN2, CS_SJIS };
+       CS_LATIN2, CS_SJIS, CS_CP437, CS_CP1251 };
 
 static const struct { const char *name; int cs; } bic_names[] = {
     { "UTF-8", CS_UTF8 }, { "UTF8", CS_UTF8 },
@@ -61,6 +61,8 @@ static const struct { const char *name; int cs; } bic_names[] = {
     { "MS_KANJI", CS_SJIS }, { "CSSHIFTJIS", CS_SJIS },
     { "ISO-8859-15", CS_LATIN9 }, { "ISO8859-15", CS_LATIN9 }, { "ISO_8859-15", CS_LATIN9 },
     { "ISO885915", CS_LATIN9 }, { "LATIN-9", CS_LATIN9 }, { "LATIN9", CS_LATIN9 },
+    { "CP437", CS_CP437 }, { "IBM437", CS_CP437 }, { "437", CS_CP437 }, { "CSPC8CODEPAGE437", CS_CP437 },
+    { "CP1251", CS_CP1251 }, { "WINDOWS-1251", CS_CP1251 }, { "MS-CYRL", CS_CP1251 },
     { "CP1252", CS_CP1252 }, { "WINDOWS-1252", CS_CP1252 }, { "MS-ANSI", CS_CP1252 },
     { "UTF-16", CS_UTF16 }, { "UTF16", CS_UTF16 },
     { "UTF-16LE", CS_UTF16LE }, { "UTF16LE", CS_UTF16LE },
@@ -73,6 +75,44 @@ static const struct { const char *name; int cs; } bic_names[] = {
     { "UTF-32BE", CS_UTF32BE }, { "UTF32BE", CS_UTF32BE },
     { "UCS-4", CS_UTF32BE }, { "UCS4", CS_UTF32BE }, { "ISO-10646-UCS-4", CS_UTF32BE },
     { "UCS-4LE", CS_UTF32LE }, { "UCS-4BE", CS_UTF32BE },
+};
+
+static const uint16_t bic_cp437[128] = {
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7,
+    0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5,
+    0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9,
+    0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192,
+    0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA,
+    0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
+    0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510,
+    0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F,
+    0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567,
+    0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B,
+    0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
+    0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4,
+    0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229,
+    0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248,
+    0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0,
+};
+
+static const uint16_t bic_cp1251[128] = {
+    0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x20AC, 0x2030, 0x0409, 0x2039, 0x040A, 0x040C, 0x040B, 0x040F,
+    0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x0000, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F,
+    0x00A0, 0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7,
+    0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407,
+    0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7,
+    0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457,
+    0x0410, 0x0411, 0x0412, 0x0413, 0x0414, 0x0415, 0x0416, 0x0417,
+    0x0418, 0x0419, 0x041A, 0x041B, 0x041C, 0x041D, 0x041E, 0x041F,
+    0x0420, 0x0421, 0x0422, 0x0423, 0x0424, 0x0425, 0x0426, 0x0427,
+    0x0428, 0x0429, 0x042A, 0x042B, 0x042C, 0x042D, 0x042E, 0x042F,
+    0x0430, 0x0431, 0x0432, 0x0433, 0x0434, 0x0435, 0x0436, 0x0437,
+    0x0438, 0x0439, 0x043A, 0x043B, 0x043C, 0x043D, 0x043E, 0x043F,
+    0x0440, 0x0441, 0x0442, 0x0443, 0x0444, 0x0445, 0x0446, 0x0447,
+    0x0448, 0x0449, 0x044A, 0x044B, 0x044C, 0x044D, 0x044E, 0x044F,
 };
 
 /* CP1252 0x80..0x9F; 0 marks the five undefined bytes. */
@@ -264,6 +304,17 @@ bic_encode_one (bic_state *st, uint32_t cp)
         int k = bic_sjis_encode (cp, b);
         return k ? bic_put (st, b, (size_t) k) : 1;
     }
+    case CS_CP437: case CS_CP1251: {
+        const uint16_t *table = st->to == CS_CP437 ? bic_cp437 : bic_cp1251;
+        if (cp < 0x80) b[0] = (unsigned char) cp;
+        else {
+            int i = 0;
+            while (i < 128 && table[i] != cp) i++;
+            if (i == 128) return 1;
+            b[0] = (unsigned char) (0x80 + i);
+        }
+        return bic_put (st, b, 1);
+    }
     case CS_CP1252:
         if (cp < 0x80 || (cp >= 0xA0 && cp < 0x100)) { b[0] = (unsigned char) cp; return bic_put (st, b, 1); }
         for (int i = 0; i < 32; i++)
@@ -379,6 +430,12 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         if (t < 0 || !bic_sjis_dbl[l * 188 + t]) return 1;
         *cp = bic_sjis_dbl[l * 188 + t]; *used = 2;
         return 0;
+    }
+    case CS_CP437: case CS_CP1251: {
+        const uint16_t *table = st->from == CS_CP437 ? bic_cp437 : bic_cp1251;
+        *used = 1;
+        *cp = p[0] < 0x80 ? p[0] : table[p[0] - 0x80];
+        return p[0] >= 0x80 && !*cp;
     }
     case CS_CP1252:
         *used = 1;
@@ -655,7 +712,7 @@ char *iconv_doc[] = {
     "    -s, --silent           accepted; errors are still reported, as in glibc",
     "    -l, --list             list the supported charsets",
     "",
-    "Charsets: UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, CP1252, SHIFT_JIS,",
+    "Charsets: UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, CP437, CP1251, CP1252, SHIFT_JIS,",
     "UTF-16[LE|BE],",
     "UCS-2[LE|BE], UTF-32[LE|BE], UCS-4 and common aliases.",
     (char *)NULL
