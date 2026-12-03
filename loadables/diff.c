@@ -57,6 +57,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <ctype.h>
 #include <limits.h>
 #include <stdint.h>
@@ -72,7 +73,7 @@
 #include "bl-output.h"
 #include "bos-gnu-help.h"
 
-enum { BD_NORMAL, BD_UNIFIED, BD_CONTEXT, BD_SBS, BD_ED, BD_IFDEF, BD_RCS };
+enum { BD_NORMAL, BD_UNIFIED, BD_CONTEXT, BD_SBS, BD_ED, BD_FORWARD_ED, BD_IFDEF, BD_RCS };
 /* The formats of the line and group format options, and -D. */
 enum { BD_F_OLD_LINE, BD_F_NEW_LINE, BD_F_UNCHANGED_LINE, BD_F_OLD_GROUP,
        BD_F_NEW_GROUP, BD_F_UNCHANGED_GROUP, BD_F_CHANGED_GROUP, BD_F_N };
@@ -81,6 +82,7 @@ typedef struct {
     int qflag, iflag, rflag, wflag, bflag, zflag;
     int nflag, sflag, blank, aflag, minimal;
     int suppress_common;     /* --suppress-common-lines */
+    int ignore_tabs, unidir, paginate;
     int strip_cr;            /* --strip-trailing-cr */
     const char *starting_file;
     int fold_names;
@@ -274,6 +276,22 @@ bd_space (int c)
     return c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\r';
 }
 
+/* Compare a horizontal blank run by the tab stops it crosses and its
+   final column within a stop. Even a very large --tabsize needs no
+   expanded buffer or per-column loop. */
+static size_t
+bd_tab_run (const unsigned char *p, size_t len, size_t *at, long *column)
+{
+    size_t stops = 0;
+    while (*at < len) {
+        unsigned char c = p[*at];
+        if (c != ' ' && c != '\t') break;
+        (*at)++;
+        if (c == '\t' || ++*column == bd_out.tabsize) { stops++; *column = 0; }
+    }
+    return stops;
+}
+
 static int
 bd_lineq (const bd_line *a, const bd_line *b, const bd_opts *o)
 {
@@ -295,6 +313,23 @@ bd_lineq (const bd_line *a, const bd_line *b, const bd_opts *o)
             if (i == a->len || j == b->len) return i == a->len && j == b->len;
             int x = a->data[i++], y = b->data[j++];
             if ((o->iflag ? tolower (x) != tolower (y) : x != y)) return 0;
+        }
+    }
+    if (o->ignore_tabs && !o->wflag) {
+        size_t la = a->len, lb = b->len, i = 0, j = 0;
+        long col = 0;
+        if (o->zflag) {
+            while (la && bd_space (a->data[la - 1])) la--;
+            while (lb && bd_space (b->data[lb - 1])) lb--;
+        }
+        for (;;) {
+            long cb = col;
+            size_t stops = bd_tab_run (a->data, la, &i, &col);
+            if (bd_tab_run (b->data, lb, &j, &cb) != stops || cb != col) return 0;
+            if (i == la || j == lb) return i == la && j == lb;
+            int x = a->data[i++], y = b->data[j++];
+            if (o->iflag ? tolower (x) != tolower (y) : x != y) return 0;
+            if (++col == bd_out.tabsize) col = 0;
         }
     }
     if (o->zflag && !o->wflag) {
@@ -529,7 +564,17 @@ bd_line_key (const bd_line *l, const bd_opts *o)
     } else {
         if (o->zflag)
             while (len && bd_space (p[len - 1])) len--;
-        for (size_t i = 0; i < len; i++) BD_MIX (p[i]);
+        long col = 0;
+        for (size_t i = 0; i < len; ) {
+            if (o->ignore_tabs) {
+                size_t stops = bd_tab_run (p, len, &i, &col);
+                h = (h * 33u + stops) * 33u + col;
+                if (i == len) break;
+                if (++col == bd_out.tabsize) col = 0;
+            }
+            BD_MIX (p[i]);
+            i++;
+        }
     }
 #undef BD_MIX
     return h;
@@ -1005,12 +1050,21 @@ bd_emit_ed (bl_output *out, const bd_files *f, const bd_change *ch, int nch)
    is just "." would end the insertion, so it is written as "..", the
    insertion is ended and "s/.//" removes the extra dot. */
 static void
-bd_emit_ed_script (bl_output *out, const bd_files *f, const bd_change *ch, int nch)
+bd_emit_ed_script (bl_output *out, const bd_files *f, const bd_change *ch, int nch, int forward)
 {
-    for (int c = nch - 1; c >= 0; c--) {
+    for (int i = 0; i < nch; i++) {
+        int c = forward ? i : nch - i - 1;
         const bd_change *h = &ch[c];
         if (h->ignore) continue;
         int f0 = h->line0 + 1, l0 = h->line0 + h->del;
+        if (forward) {
+            bl_output_byte (out, h->del ? (h->ins ? 'c' : 'd') : 'a');
+            if (l0 > f0) bd_format (out, "%d %d\n", f0, l0);
+            else bd_format (out, "%d\n", l0);
+            for (int k = h->line1; k < h->line1 + h->ins; k++) bd_print_line (out, "", &f->B[k]);
+            if (h->ins) bd_text (out, ".\n");
+            continue;
+        }
         if (l0 > f0) bd_format (out, "%d,%d", f0, l0); else bd_format (out, "%d", l0);
         bl_output_byte (out, h->del && h->ins ? 'c' : h->del ? 'd' : 'a');
         bl_output_byte (out, '\n');
@@ -1676,6 +1730,23 @@ bd_finish_output (int status)
    "diff -r A B" line printed before a textual difference. MISSING has bit
    0 or 1 set for an operand that does not exist and -N treats as empty. */
 static int
+bd_paginate (FILE *page, const char *header)
+{
+    if (fseek (page, 0, SEEK_SET) < 0 || fflush (stdout) == EOF) return -1;
+    pid_t child = fork ();
+    if (child < 0) return -1;
+    if (!child) {
+        if (dup2 (fileno (page), STDIN_FILENO) < 0) _exit (2);
+        execl ("/bin/pr", "pr", "-h", header, (char *) NULL);
+        perror ("diff: /bin/pr");
+        _exit (2);
+    }
+    int status;
+    while (waitpid (child, &status, 0) < 0) if (errno != EINTR) return -1;
+    return WIFEXITED (status) && WEXITSTATUS (status) == 0 ? 0 : -1;
+}
+
+static int
 bd_compare_files (const char *p0, const char *p1, const bd_opts *o, const char *header,
                   int missing)
 {
@@ -1708,7 +1779,7 @@ bd_compare_files (const char *p0, const char *p1, const bd_opts *o, const char *
 
     const char *name0 = o->labels[0] ? o->labels[0] : p0;
     const char *name1 = o->labels[1] ? o->labels[1] : p1;
-    int ignoring = o->iflag || bd_ws_mode (o) || o->blank || o->ignore_re || o->strip_cr;
+    int ignoring = o->ignore_tabs || o->iflag || bd_ws_mode (o) || o->blank || o->ignore_re || o->strip_cr;
     /* Equal bytes imply equal lines for every supported comparison mode.
        Avoid indexing lines and building an edit trace when
        the complete inputs already establish that there is no difference. */
@@ -1772,7 +1843,7 @@ bd_compare_files (const char *p0, const char *p1, const bd_opts *o, const char *
     /* An ed script cannot express a missing newline: GNU compares such a
        last line as complete, says so for each file and exits 2. */
     int incomplete = 0;
-    if (o->style == BD_ED) {
+    if (o->style == BD_ED || o->style == BD_FORWARD_ED) {
         if (f.nonl_a) { builtin_error ("%s: No newline at end of file\n", p0); incomplete = 1; }
         if (f.nonl_b) { builtin_error ("%s: No newline at end of file\n", p1); incomplete = 1; }
         f.nonl_a = f.nonl_b = 0;
@@ -1807,16 +1878,18 @@ bd_compare_files (const char *p0, const char *p1, const bd_opts *o, const char *
         printf ("Files %s and %s differ\n", name0, name1);
     } else if (differ || o->style == BD_SBS || o->style == BD_IFDEF) {
         bl_output out;
-        bl_output_init (&out, stdout);
-        if (header) { bd_text (&out, header); bl_output_byte (&out, '\n'); }
+        FILE *page = o->paginate ? tmpfile () : NULL;
+        if (o->paginate && !page) { builtin_error ("temporary file: %s", strerror (errno)); rc = 2; goto cleanup; }
+        bl_output_init (&out, page ? page : stdout);
+        if (header && !page) { bd_text (&out, header); bl_output_byte (&out, '\n'); }
         if (o->style == BD_SBS)
             bd_emit_side_by_side (&out, f.A, f.n, f.B, f.m, ops, n_ops, o->width,
                                   f.nonl_a, f.nonl_b, o->suppress_common,
                                   o->left_column, ch);
         else if (o->style == BD_NORMAL)
             bd_emit_ed (&out, &f, ch, nch);
-        else if (o->style == BD_ED)
-            bd_emit_ed_script (&out, &f, ch, nch);
+        else if (o->style == BD_ED || o->style == BD_FORWARD_ED)
+            bd_emit_ed_script (&out, &f, ch, nch, o->style == BD_FORWARD_ED);
         else if (o->style == BD_RCS)
             bd_emit_rcs (&out, &f, ch, nch);
         else if (o->style == BD_IFDEF)
@@ -1824,6 +1897,10 @@ bd_compare_files (const char *p0, const char *p1, const bd_opts *o, const char *
         else
             bd_emit_hunks (&out, &f, ch, nch, o, p0, p1, &t0, &t1);
         bl_output_flush (&out);
+        if (page) {
+            if (!out.error && bd_paginate (page, header) < 0) rc = 2;
+            fclose (page);
+        }
         if (out.error) {
             builtin_error ("write error: %s", strerror (out.error));
             clearerr (stdout);
@@ -2014,7 +2091,7 @@ bd_compare_dirs (const char *d0, const char *d1, const bd_opts *o, int missing, 
             && !bd_prefer_spelling (a + i, n0 - i, b[j]))
             bd_prefer_spelling (b + j, n1 - j, a[i]);
         int r;
-        if (c && !o->nflag) {
+        if (c && !o->nflag && !(o->unidir && c > 0)) {
             const char *dir = c < 0 ? d0 : d1, *name = c < 0 ? a[i++] : b[j++];
             fflush (stdout);
             printf ("Only in %s: %s\n", dir, name);
@@ -2053,7 +2130,7 @@ bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top)
     }
     /* -N stands in only for an absent operand whose partner exists. As
        GNU, every operand that cannot be accessed is then reported. */
-    if (o->nflag && e0 == ENOENT && !e1) { missing |= 1; e0 = 0; }
+    if ((o->nflag || o->unidir) && e0 == ENOENT && !e1) { missing |= 1; e0 = 0; }
     else if (o->nflag && e1 == ENOENT && !e0) { missing |= 2; e1 = 0; }
     if (e0 || e1) {
         if (e0) builtin_error ("%s: %s", p0, strerror (e0));
@@ -2097,7 +2174,7 @@ bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top)
     if (o->no_deref && !missing && !bd_is_stdin (p0) && !bd_is_stdin (p1) &&
         (S_ISLNK (s0.st_mode) || S_ISLNK (s1.st_mode)))
         return bd_compare_links (p0, &s0, p1, &s1, o);
-    if (top) return bd_compare_files (p0, p1, o, NULL, missing);
+    if (top && !o->paginate) return bd_compare_files (p0, p1, o, NULL, missing);
     /* GNU C-quotes the names on the "diff OPTIONS A B" line. */
     char *q0 = bd_cquote (p0), *q1 = q0 ? bd_cquote (p1) : NULL;
     size_t len = strlen (o->switches) + (q1 ? strlen (q0) + strlen (q1) : 0) + 8;
@@ -2355,6 +2432,10 @@ bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
     case 'I': return bd_add_pattern (&ps->ignore_pat, arg);
     case 'F': return bd_add_pattern (&ps->function_pat, arg);
     case 'p': return bd_add_pattern (&ps->function_pat, "^[[:alpha:]$_]");
+    case 'E': o->ignore_tabs = 1; break;
+    case 'P': o->unidir = 1; break;
+    case 'l': o->paginate = 1; break;
+    case 'f': return bd_style (ps, BD_FORWARD_ED);
     case 'N': o->nflag = 1; break;
     case 'q': o->qflag = 1; break;
     case 'r': o->rflag = 1; break;
@@ -2390,6 +2471,8 @@ bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
 /* GNU long options: NAME, the short option it stands for, and whether
    its argument is required (1) or optional (2). */
 static const struct { const char *name; int c, arg; } bd_long[] = {
+    { "binary", 1, 0 }, { "paginate", 'l', 0 }, { "forward-ed", 'f', 0 },
+    { "unidirectional-new-file", 'P', 0 }, { "ignore-tab-expansion", 'E', 0 },
     { "text", 'a', 0 }, { "ignore-space-change", 'b', 0 },
     { "ignore-blank-lines", 'B', 0 }, { "context", 'C', 2 },
     { "minimal", 'd', 0 }, { "ignore-case", 'i', 0 },
@@ -2684,6 +2767,11 @@ char *diff_doc[] = {
     "    -q, --brief    only report whether files differ",
     "    -s, --report-identical-files  say so when the files match",
     "    -r, --recursive  compare directories recursively",
+    "    -E, --ignore-tab-expansion  compare tabs at the configured tab stops",
+    "    -P, --unidirectional-new-file  compare a missing first file as empty",
+    "    -l, --paginate  pass each file comparison through pr",
+    "    -f, --forward-ed  list editing commands from the first change onward",
+    "    --binary       use native binary I/O",
     "    -N, --new-file   treat absent files as empty",
     "    -x PAT, --exclude=PAT       skip directory entries that match PAT",
     "    -X FILE, --exclude-from=FILE  skip entries matching a pattern in FILE",
