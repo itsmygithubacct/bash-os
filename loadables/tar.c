@@ -22,7 +22,7 @@
 #include "gzip-stream.h"
 #include "date-parse.h"
 
-struct tar_arg { const char *text; int directory; };
+struct tar_arg { const char *text; int directory; size_t nexcludes; };
 
 #define TAR_TRY "Try 'tar --help' or 'tar --usage' for more information.\n"
 
@@ -846,6 +846,9 @@ int tar_builtin(WORD_LIST *list)
             if (*value != '@' || bashos_pax_set_mtime(&writer, value + 1) < 0) goto invalid;
             continue;
         }
+        else if (!end_options && !strncmp(w, "--add-file=", 11)) {
+            args[used++] = (struct tar_arg){w + 11, 0, exclude_count}; members[member_count++] = w + 11; continue;
+        }
         else if (!end_options && !strcmp(w, "--file")) opts = "f";
         else if (!end_options && !strcmp(w, "--directory")) opts = "C";
         else if (!end_options && !strncmp(w, "--file=", 7)) { value_option = 'f'; value = w + 7; }
@@ -922,7 +925,7 @@ int tar_builtin(WORD_LIST *list)
             }
         } else if (value_option == 'f') archive = value;
         else if (value_option == 'C') args[used++] = (struct tar_arg){value, 1};
-        else { args[used++] = (struct tar_arg){w, 0}; members[member_count++] = w; }
+        else { args[used++] = (struct tar_arg){w, 0, exclude_count}; members[member_count++] = w; }
     }
     if (!mode) {
         builtin_error("You must specify one of the '-Acdtrux', '--delete' or '--test-label' options");
@@ -1061,6 +1064,7 @@ int tar_builtin(WORD_LIST *list)
                     builtin_error("Error is not recoverable: exiting now"); rc = 2; break;
                 }
             } else {
+                writer.nexcludes = args[i].nexcludes;
                 if (args[i].text[0] == '/' && !absolute_names && !xforms && !warned++)
                     builtin_error("Removing leading `/' from member names");
                 if (incremental_create ? tar_incr_operand(payload, args[i].text, &incr, &writer) :
