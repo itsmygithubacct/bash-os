@@ -555,10 +555,36 @@ int gzip_builtin(WORD_LIST *list)
     };
     /* GNU gzip's getopt_long: permuted operands, unambiguous prefixes,
        glibc's diagnostics and gzip's own `gzip --help' hint, status 1. */
+    WORD_LIST *defaults = NULL, **tail = &defaults;
+    SHELL_VAR *env = find_variable("GZIP");
+    if (env && exported_p(env) && value_cell(env)) {
+        char *words = strdup(value_cell(env)), *save;
+        if (!words) { free(files); return 1; }
+        for (char *word = strtok_r(words, " \t\n", &save); word; word = strtok_r(NULL, " \t\n", &save)) {
+            *tail = make_word_list(make_word(word), NULL);
+            tail = &(*tail)->next;
+        }
+        free(words);
+    }
+    int in_env = defaults != NULL;
     bos_getopt g;
-    bos_getopt_init(&g, "gzip", "cdfklLnNqrtvS:123456789", longopts, list);
+    bos_getopt_init(&g, "gzip", "cdfklLnNqrtvS:123456789", longopts, in_env ? defaults : list);
     g.no_hint = 1;
-    while ((c = bos_getopt_next(&g)) != -1) {
+    for (;;) {
+        c = bos_getopt_next(&g);
+        if (in_env && c == -1 && !g.noperands) {
+            if (!o.quiet) fputs("gzip: warning: GZIP environment variable is deprecated; use an alias or script\n", stderr);
+            bos_getopt_free(&g);
+            bos_getopt_init(&g, "gzip", "cdfklLnNqrtvS:123456789", longopts, list);
+            g.no_hint = 1;
+            in_env = 0;
+            continue;
+        }
+        if (in_env && c != GZ_OPT_RSYNCABLE && (c <= 0 || c > 127 || !strchr("123456789nNqv", c))) {
+            builtin_error("%s: option not valid in GZIP environment variable", c == -1 ? g.operands[0] : g.word);
+            bos_getopt_free(&g); rc = 1; goto done;
+        }
+        if (c == -1) break;
         switch (c) {
             case 'c': o.stdout_mode = 1; break;
             case 'd': o.decode = 1; break;
@@ -604,6 +630,7 @@ int gzip_builtin(WORD_LIST *list)
         puts(" (totals)");
     }
 done:
+    dispose_words(defaults);
     free(files);
     if (fflush(stdout) || ferror(stdout)) { clearerr(stdout); rc = 1; }
     return rc;
