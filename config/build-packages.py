@@ -312,7 +312,7 @@ def main():
     commands = sorted({command for closure in closures.values() for command in closure})
     private = [name for name in ('jq', 'blkid', 'file') if name in commands]
     prefixes = [deps] if deps else []
-    needed = {'jq': ('jq', 'onig'), 'blkid': ('blkid',), 'file': ('magic',)}
+    needed = {'jq': ('jq', 'onig'), 'blkid': ('blkid',), 'file': ('magic', 'z', 'lzma', 'bz2')}
     missing = [name for name in private if not deps or
                any(not (deps/'lib'/f'lib{lib}.a').is_file() for lib in needed[name])]
     if missing:

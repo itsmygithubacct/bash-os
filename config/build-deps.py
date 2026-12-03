@@ -73,6 +73,10 @@ def build(parser, args, cc, target, prefix, needed):
     if needed:
         # A selective update must retain other libraries already installed here.
         selected = set(needed).union(previous.get('packages', {}))
+        if 'file' in selected:
+            # file.so also links these decoders; host static archives need
+            # not be position-independent.
+            selected.update(('zlib', 'xz', 'bzip2'))
         names = [name for name in names if name in selected]
     if python:
         names = names + ['libffi', 'openssl']
@@ -206,11 +210,13 @@ def build(parser, args, cc, target, prefix, needed):
                     CPPFLAGS=f"{env.get('CPPFLAGS', '')} -I{install}/include -Dfile_error=bashos_magic_file_error",
                     LDFLAGS=f"{env.get('LDFLAGS', '')} -L{install}/lib")
                 run(['./configure', '--host='+target, '--disable-shared', '--enable-static',
-                     '--with-pic', '--disable-bzlib', '--disable-xzlib',
+                     '--with-pic', '--enable-bzlib', '--enable-xzlib',
                      '--disable-zstdlib', '--disable-lzlib', '--disable-lrziplib',
                      '--disable-libseccomp'], environment=magic_env)
-                if '#define ZLIBSUPPORT 1' not in (source/'config.h').read_text():
-                    raise RuntimeError('file: zlib headers and library required')
+                features = (source/'config.h').read_text()
+                for feature in ('ZLIBSUPPORT', 'BZLIBSUPPORT', 'XZLIBSUPPORT'):
+                    if f'#define {feature} 1' not in features:
+                        raise RuntimeError(f'file: missing {feature} in libmagic')
                 run(['make', '-C', 'src', 'magic.h'])
                 run(['make', '-C', 'src', '-j'+str(args.jobs), 'libmagic.la'])
                 (install/'lib').mkdir(exist_ok=True)

@@ -48,6 +48,8 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <zlib.h>
+#include <bzlib.h>
+#include <lzma.h>
 #include <magic.h>
 
 #include "loadables.h"
@@ -1598,27 +1600,59 @@ bf_inode (bf_result *r, const char *desc, const char *mime)
     r->charset = "binary";
 }
 
-/* Describe one name. -s (SPECIAL) reads block and character devices like
-   regular files. Returns 1 when -E makes a filesystem error a failure. */
-/* -z / -Z: describe a gzip file's payload. -z keeps the container's
-   description in parentheses (without its size note), -Z drops it. */
-static void
-bf_gunzip (const unsigned char *buf, size_t n, bf_result *r)
+/* Decode at most the prefix the classifier can inspect. A large compressed
+   file may supply only the first BF_BYTES_MAX bytes of its input. */
+static ssize_t
+bf_decode_prefix (const unsigned char *buf, size_t n, unsigned char *inner,
+                  const char *mime)
 {
-    if (!bf_uncompress || n < 18 || buf[0] != 0x1f || buf[1] != 0x8b) return;
-    unsigned char *inner = malloc (BF_BYTES_MAX);
-    if (!inner) return;
-    z_stream z;
-    memset (&z, 0, sizeof z);
-    if (inflateInit2 (&z, MAX_WBITS + 16) != Z_OK) { free (inner); return; }
+    if (!strcmp (mime, "application/x-xz")) {
+        lzma_stream xz = LZMA_STREAM_INIT;
+        if (lzma_stream_decoder (&xz, 128ULL << 20, 0) != LZMA_OK) return -1;
+        xz.next_in = buf;
+        xz.avail_in = n;
+        xz.next_out = inner;
+        xz.avail_out = BF_BYTES_MAX;
+        lzma_ret rc = lzma_code (&xz, LZMA_RUN);
+        size_t got = BF_BYTES_MAX - xz.avail_out;
+        lzma_end (&xz);
+        return rc == LZMA_STREAM_END || (rc == LZMA_OK && got) ? (ssize_t) got : -1;
+    }
+    if (!strcmp (mime, "application/x-bzip2")) {
+        bz_stream bz = {0};
+        if (BZ2_bzDecompressInit (&bz, 0, 0) != BZ_OK) return -1;
+        bz.next_in = (char *) buf;
+        bz.avail_in = (unsigned int) n;
+        bz.next_out = (char *) inner;
+        bz.avail_out = BF_BYTES_MAX;
+        int rc = BZ2_bzDecompress (&bz);
+        size_t got = BF_BYTES_MAX - bz.avail_out;
+        BZ2_bzDecompressEnd (&bz);
+        return rc == BZ_STREAM_END || (rc == BZ_OK && got) ? (ssize_t) got : -1;
+    }
+    z_stream z = {0};
+    if (inflateInit2 (&z, MAX_WBITS + 16) != Z_OK) return -1;
     z.next_in = (unsigned char *) buf;
     z.avail_in = (uInt) n;
     z.next_out = inner;
     z.avail_out = BF_BYTES_MAX;
-    int zr = inflate (&z, Z_FINISH);
+    int rc = inflate (&z, Z_FINISH);
     size_t got = BF_BYTES_MAX - z.avail_out;
     inflateEnd (&z);
-    if (zr != Z_STREAM_END && zr != Z_BUF_ERROR && zr != Z_OK) { free (inner); return; }
+    return rc == Z_STREAM_END || rc == Z_BUF_ERROR || rc == Z_OK ? (ssize_t) got : -1;
+}
+
+/* -z keeps the outer description. -Z reports only the contents. */
+static void
+bf_describe_compressed (const unsigned char *buf, size_t n, bf_result *r)
+{
+    if (!bf_uncompress || (strcmp (r->mime, "application/x-xz") &&
+        strcmp (r->mime, "application/x-bzip2") &&
+        (n < 18 || strcmp (r->mime, "application/gzip")))) return;
+    unsigned char *inner = malloc (BF_BYTES_MAX);
+    if (!inner) return;
+    ssize_t got = bf_decode_prefix (buf, n, inner, r->mime);
+    if (got < 0) { free (inner); return; }
     bf_result in;
     bf_describe (inner, got, NULL, -1, &in);
     free (inner);
@@ -1664,7 +1698,7 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         ssize_t n = bf_read (STDIN_FILENO, buf, BF_BYTES_MAX);
         if (n < 0) n = 0;
         bf_describe (buf, (size_t) n, n >= 4 ? buf + n - 4 : NULL, -1, &res);
-        bf_gunzip (buf, (size_t) n, &res);
+        bf_describe_compressed (buf, (size_t) n, &res);
         bf_emit ("/dev/stdin", brief, width, out, &res);
         return 0;
     }
@@ -1721,7 +1755,7 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         if (st.st_size >= 4 && (off_t) n == st.st_size) tp = buf + n - 4;
         else if (st.st_size >= 4 && pread (fd, tail, 4, st.st_size - 4) == 4) tp = tail;
         bf_describe (buf, (size_t) n, tp, fd, &res);
-        bf_gunzip (buf, (size_t) n, &res);
+        bf_describe_compressed (buf, (size_t) n, &res);
         close (fd);
     }
     bf_emit (path, brief, width, out, &res);
@@ -1987,8 +2021,8 @@ char *file_doc[] = {
     "    -f NAMEFILE, --files-from=NAMEFILE  also describe each name listed,",
     "                   one per line, in NAMEFILE (`-' = standard input)",
     "    -s, --special-files  read block and character devices as files",
-    "    -z, --uncompress  describe the contents of a gzip file too",
-    "    -Z, --uncompress-noreport  describe only the contents of a gzip file",
+    "    -z, --uncompress  describe the contents of a gzip, bzip2 or xz file too",
+    "    -Z, --uncompress-noreport  describe only the contents of a gzip, bzip2 or xz file",
     "    -0, --print0   write a NUL after each file name",
     "    -F SEP, --separator=SEP  put SEP after each name instead of `:'",
     "    -N, --no-pad   do not align the descriptions",

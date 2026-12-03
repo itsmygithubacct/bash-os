@@ -53,7 +53,9 @@
     "file": {
       "libs": [
         "-lmagic",
-        "-lz"
+        "-lz",
+        "-lbz2",
+        "-llzma"
       ]
     },
     "more": {

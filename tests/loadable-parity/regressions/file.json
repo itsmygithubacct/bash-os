@@ -458,6 +458,19 @@
       "script": "printf '0 string R67! round67 record\\n' > magic\nprintf 'R67!test\\n' | gzip -n > record.gz\nfile -bzm magic record.gz && file -bZm magic record.gz",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "compressed-xz-bzip2",
+      "kind": "parity",
+      "purpose": "Classify text inside both containers from a pathname or a pipe, including supplied magic.",
+      "requires": [
+        "file",
+        "xz",
+        "bzip2"
+      ],
+      "script": "printf 'C3TEXT payload\\n' > note\nprintf '0 string C3TEXT custom\\n' > magic\nfor codec in xz bzip2; do\n    \"/usr/bin/$codec\" -c note > data || exit\n    file -bZ --mime-type data && file -bZ --mime-type - < data && file -bZm magic data || exit\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
