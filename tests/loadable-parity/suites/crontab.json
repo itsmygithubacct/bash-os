@@ -112,7 +112,7 @@
       "id": "edit-with-controlled-editor",
       "kind": "contract",
       "purpose": "Use a relative controlled editor to publish exact bytes and leave no private edit temporary files.",
-      "script": "export BASHCRON_SPOOL_DIR=spool USER=fixture EDITOR=./editor\nprintf '%s\\n' '#!/bin/bash' 'printf \"# edited\\n0 1 * * * echo fixture\\n\" > \"$1\"' > editor\nchmod 755 editor\ncrontab -e\ncrontab -l\n[[ -f spool/tabs/fixture ]]\nfor file in spool/tabs/*; do [[ $file == spool/tabs/fixture ]]; done",
+      "script": "export BASHCRON_SPOOL_DIR=spool USER=fixture EDITOR=./editor\nprintf '%s\\n' '#!/bin/bash' 'printf \"# edited\\n0 1 * * * echo fixture\\n\" > \"$1\"' > editor\nchmod 755 editor\ncrontab -e 2> notice\n[[ $(cat notice) == *\"installing new crontab\"* ]]\ncrontab -l\n[[ -f spool/tabs/fixture ]]\nfor file in spool/tabs/*; do [[ $file == spool/tabs/fixture ]]; done",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "# edited\n0 1 * * * echo fixture\n"

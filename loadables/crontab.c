@@ -32,10 +32,10 @@ static const char *
 bct_user (void)
 {
     const char *u = getenv ("USER");
-    if (u && *u)
+    if (u && *u && getenv ("BASHCRON_SPOOL_DIR"))
         return u;
     struct passwd *pw = getpwuid (getuid ());
-    return (pw && pw->pw_name) ? pw->pw_name : "root";
+    return (pw && pw->pw_name) ? pw->pw_name : NULL;
 }
 
 static char *
@@ -112,26 +112,6 @@ bct_mkdir_p (const char *path)
 }
 
 static int
-bct_tabs_dir (char *buf, size_t buflen)
-{
-    if (snprintf (buf, buflen, "%s/tabs", bct_spool_root ()) >= (int) buflen)
-        return -1;
-    return bct_mkdir_p (buf);
-}
-
-static int
-bct_user_path (char *buf, size_t buflen)
-{
-    const char *u = bct_user ();
-    if (strchr (u, '/') || strstr (u, ".."))
-        return -1;
-    char dir[PATH_MAX];
-    if (bct_tabs_dir (dir, sizeof dir) < 0)
-        return -1;
-    return snprintf (buf, buflen, "%s/%s", dir, u) < (int) buflen ? 0 : -1;
-}
-
-static int
 bct_copy_stream (FILE *in, FILE *out)
 {
     char buf[4096];
@@ -193,11 +173,12 @@ bct_copy_file (const char *src, const char *dst)
 }
 
 static int
-bct_cat (const char *path)
+bct_cat (const char *path, const char *user)
 {
     FILE *f = fopen (path, "r");
     if (!f) {
-        builtin_error ("no crontab for %s", bct_user ());
+        if (errno == ENOENT) fprintf (stderr, "no crontab for %s\n", user);
+        else builtin_error ("%s: %s", path, strerror (errno));
         return EXECUTION_FAILURE;
     }
     int bad = bct_copy_stream (f, stdout) < 0;
@@ -205,6 +186,28 @@ bct_cat (const char *path)
     if (fflush (stdout) == EOF || ferror (stdout)) bad = 1;
     if (bad) clearerr (stdout);
     return bad ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
+
+static int bct_validate (const char *, const char *);
+
+static int
+bct_unchanged (const char *path, const char *edited)
+{
+    FILE *a = fopen (path, "r");
+    if (!a && errno != ENOENT) return 0;
+    FILE *b = fopen (edited, "r");
+    int same = 0;
+    if (b) {
+        int x, y;
+        do {
+            x = a ? getc (a) : EOF;
+            y = getc (b);
+        } while (x == y && x != EOF);
+        same = x == y && (!a || !ferror (a)) && !ferror (b);
+        fclose (b);
+    }
+    if (a) fclose (a);
+    return same;
 }
 
 static int
@@ -261,7 +264,9 @@ bct_edit (const char *path)
     }
     if (pid == 0) {
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        execlp (ed, ed, tmp, (char *) NULL);
+        char *command = NULL;
+        if (asprintf (&command, "%s \"$1\"", ed) >= 0)
+            execl ("/bin/sh", "sh", "-c", command, "crontab-editor", tmp, (char *) NULL);
         _exit (127);
     }
     int st;
@@ -289,10 +294,16 @@ bct_edit (const char *path)
         builtin_error ("editor did not leave a readable regular crontab");
         return EXECUTION_FAILURE;
     }
-    if (rename (tmp, path) < 0) {
+    if (bct_unchanged (path, tmp)) {
+        unlink (tmp);
+        fputs ("crontab: no changes made to crontab\n", stderr);
+        return EXECUTION_SUCCESS;
+    }
+    if (bct_validate (tmp, tmp) < 0 || rename (tmp, path) < 0) {
         unlink (tmp);
         return EXECUTION_FAILURE;
     }
+    fputs ("crontab: installing new crontab\n", stderr);
     return EXECUTION_SUCCESS;
 }
 
@@ -382,6 +393,7 @@ bct_validate (const char *path, const char *label)
             for (int i = 0; kw[i]; i++)
                 if (strlen (kw[i]) == n && !strncmp (p + 1, kw[i], n)) ok = 1;
             if (!ok) err = "time specifier";
+            p += 1 + n;
         } else if (!isdigit ((unsigned char) *p) && *p != '*' && strchr (p, '=')) {
             continue;
         } else {
@@ -396,6 +408,8 @@ bct_validate (const char *path, const char *label)
                 p += n;
             }
         }
+        p += strspn (p, " \t");
+        if (!err && (!*p || *p == '\n')) err = "command";
         if (err) {
             fprintf (stderr, "\"%s\":%d: bad %s\n", label, lineno - 1, err);
             fputs ("errors in crontab file, can't install.\n", stderr);
@@ -442,36 +456,63 @@ crontab_builtin (WORD_LIST *list)
             puts (*dp);
         return EXECUTION_SUCCESS;
     }
-    int dry_run = 0;
-    if (!strcmp (arg, "-n") && list->next) {
-        dry_run = 1;
-        list = list->next;
-        arg = list->word->word;
+    int dry_run = 0, interactive = 0;
+    arg = NULL;
+    for (; list; list = list->next) {
+        const char *word = list->word->word;
+        if (!strcmp (word, "-u")) {
+            if (!(list = list->next)) { builtin_error ("-u needs a user"); return EXECUTION_FAILURE; }
+            struct passwd *pw = getpwnam (list->word->word);
+            if (!pw || (getuid () && pw->pw_uid != getuid ())) {
+                builtin_error ("must be privileged to use -u for another user");
+                return EXECUTION_FAILURE;
+            }
+            user = list->word->word;
+        } else if (!strcmp (word, "-i")) interactive = 1;
+        else if (!strcmp (word, "-n")) dry_run = 1;
+        else if (!arg) arg = word;
+        else { builtin_error ("unexpected extra argument"); return EXECUTION_FAILURE; }
     }
-    if (list->next) {
-        builtin_error ("unexpected extra argument");
-        return EXECUTION_FAILURE;
-    }
+    if (!arg) { builtin_error ("missing operation or file"); return EXECUTION_FAILURE; }
     if (arg[0] == '-' && arg[1] && strcmp (arg, "-l") && strcmp (arg, "-r") && strcmp (arg, "-e")) {
         builtin_error ("unknown option: %s", arg);
+        return EXECUTION_FAILURE;
+    }
+    if (dry_run && arg[0] == '-' && arg[1]) {
+        builtin_error ("-n requires a file or standard input");
+        return EXECUTION_FAILURE;
+    }
+    if (!user) {
+        builtin_error ("cannot determine current user");
         return EXECUTION_FAILURE;
     }
     if (!bct_user_allowed (user)) {
         builtin_error ("user %s is not allowed to use crontab", user);
         return EXECUTION_FAILURE;
     }
-    if (bct_user_path (path, sizeof path) < 0) {
+    char dir[PATH_MAX];
+    if (snprintf (dir, sizeof dir, "%s/tabs", bct_spool_root ()) >= (int) sizeof dir ||
+        snprintf (path, sizeof path, "%s/%s", dir, user) >= (int) sizeof path) {
         builtin_error ("invalid crontab path");
         return EXECUTION_FAILURE;
     }
     if (!strcmp (arg, "-l"))
-        return bct_cat (path);
+        return bct_cat (path, user);
     if (!strcmp (arg, "-r")) {
-        if (unlink (path) < 0 && errno != ENOENT) {
-            builtin_error ("remove crontab: %s", strerror (errno));
-            return EXECUTION_FAILURE;
+        if (interactive && access (path, F_OK) == 0) {
+            fprintf (stderr, "Remove %s's crontab? (y/N) ", user);
+            char reply[64];
+            if (!fgets (reply, sizeof reply, stdin) || tolower ((unsigned char)reply[0]) != 'y')
+                return EXECUTION_SUCCESS;
         }
-        return EXECUTION_SUCCESS;
+        if (unlink (path) == 0) return EXECUTION_SUCCESS;
+        if (errno == ENOENT) fprintf (stderr, "no crontab for %s\n", user);
+        else builtin_error ("remove crontab: %s", strerror (errno));
+        return EXECUTION_FAILURE;
+    }
+    if (!dry_run && bct_mkdir_p (dir) < 0) {
+        builtin_error ("create crontab directory: %s", strerror (errno));
+        return EXECUTION_FAILURE;
     }
     if (!strcmp (arg, "-e"))
         return bct_edit (path);
