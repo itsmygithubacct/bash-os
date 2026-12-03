@@ -588,9 +588,8 @@ static int extract_to(struct arc *a, struct mem *m, const struct opts *o, const 
     if (!d && m->size) return -1;
     if (o->verbose) { printf("x - %s\n", name); fflush(stdout); }
     char *path = NULL;  /* extract_member already joined --output */
-    int fd = open(name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
-    FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
-    if (!f) { builtin_error("%s: %s", name, strerror(errno)); if (fd >= 0) close(fd); free(path); return -1; }
+    FILE *f = fopen(name, "wb");
+    if (!f) { builtin_error("%s: %s", name, strerror(errno)); free(path); return -1; }
     int fail = 0, saved = 0;
     if (m->size && (fwrite(d, 1, (size_t)m->size, f) != (size_t)m->size || ferror(f))) { fail = 1; saved = errno; }
     if (fclose(f) != 0 && !fail) { fail = 1; saved = errno; }
