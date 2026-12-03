@@ -33,7 +33,7 @@
       "id": "queue-artifact",
       "kind": "contract",
       "purpose": "Queue two inert private spool artifacts; verify bytes, appended LF, 0600 mode and unique documented IDs without starting a consumer.",
-      "script": "export BASHCRON_SPOOL_DIR=spool\nprintf 'printf should-never-run > executed' > input\nfor round in 1 2; do\n batch < input 2> receipt\n readarray -t lines < receipt\n [[ ${lines[0]} == 'warning: commands will be executed using /bin/sh' ]]\n read -r tag id atword stamp <<< \"${lines[1]}\"\n [[ $tag == job && $id == \"$round\" && $atword == at ]]\n epoch=$(/bin/date -d \"$stamp\" +%s)\n job=\"spool/atjobs/$id.job\"\n [[ $(head -n2 \"$job\") == \"$(printf '# run_at=%s\\n# queue=b' \"$epoch\")\" ]]\n (( epoch % 60 == 0 ))\n sed '1,/^}$/d' \"$job\" > payload\n { cat input; echo; } > expected\n cmp payload expected\n [[ $(stat -c %a \"$job\") == 600 ]]\ndone\n[[ ! -e executed ]]\nprintf 'private jobs preserved bytes, mode and unique IDs\\n'\n",
+      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\nprintf 'printf should-never-run > executed' > input\nfor round in 1 2; do\n batch < input 2> receipt\n readarray -t lines < receipt\n [[ ${lines[0]} == 'warning: commands will be executed using /bin/sh' ]]\n read -r tag id atword stamp <<< \"${lines[1]}\"\n [[ $tag == job && $id == \"$round\" && $atword == at ]]\n epoch=$(/bin/date -d \"$stamp\" +%s)\n job=\"spool/atjobs/$id.job\"\n [[ $(head -n2 \"$job\") == \"$(printf '# run_at=%s\\n# queue=b' \"$epoch\")\" ]]\n (( epoch % 60 == 0 ))\n sed '1,/^}$/d' \"$job\" > payload\n { cat input; echo; } > expected\n cmp payload expected\n [[ $(stat -c %a \"$job\") == 600 ]]\ndone\n[[ ! -e executed ]]\nprintf 'private jobs preserved bytes, mode and unique IDs\\n'\n",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "private jobs preserved bytes, mode and unique IDs\n"
@@ -42,7 +42,7 @@
       "id": "argument-and-spool-errors",
       "kind": "contract",
       "purpose": "Reject operands, a regular-file spool parent and closed stdin; verify no partial job directory is created.",
-      "script": "export BASHCRON_SPOOL_DIR=spool\nif batch unexpected; then rc=0; else rc=$?; fi\nprintf 'argument=%s\\n' \"$rc\"\n[[ ! -e spool ]]\nprintf obstacle > blocked\nexport BASHCRON_SPOOL_DIR=blocked/sub\nif batch <<< input; then rc=0; else rc=$?; fi\nprintf 'spool=%s\\n' \"$rc\"\nexport BASHCRON_SPOOL_DIR=spool\nif batch <&-; then rc=0; else rc=$?; fi\nprintf 'read=%s\\n' \"$rc\"\n[[ ! -e spool ]]\n",
+      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\nif batch unexpected; then rc=0; else rc=$?; fi\nprintf 'argument=%s\\n' \"$rc\"\n[[ ! -e spool ]]\nprintf obstacle > blocked\nexport BASHCRON_SPOOL_DIR=blocked/sub\nif batch <<< input; then rc=0; else rc=$?; fi\nprintf 'spool=%s\\n' \"$rc\"\nexport BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\nif batch <&-; then rc=0; else rc=$?; fi\nprintf 'read=%s\\n' \"$rc\"\n[[ ! -e spool ]]\n",
       "expected_status": 0,
       "stderr": "nonempty",
       "stdout": "argument=2\nspool=1\nread=1\n"
@@ -86,7 +86,7 @@
       "id": "empty-and-terminated-job",
       "kind": "contract",
       "purpose": "Empty stdin adds one script newline; terminated input retains exactly one terminator.",
-      "script": "export BASHCRON_SPOOL_DIR=spool\n: > empty\nprintf 'inert\\n' > input\nfor f in empty input; do\n batch < \"$f\" 2> receipt\n read -r word job rest < <(tail -1 receipt)\n sed '1,/^}$/d' \"spool/atjobs/$job.job\" > payload\n if [[ $f == empty ]]; then printf '\\n' > expected; else cp input expected; fi\n cmp payload expected\ndone\nprintf 'newline boundaries verified\\n'\n",
+      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\n: > empty\nprintf 'inert\\n' > input\nfor f in empty input; do\n batch < \"$f\" 2> receipt\n read -r word job rest < <(tail -1 receipt)\n sed '1,/^}$/d' \"spool/atjobs/$job.job\" > payload\n if [[ $f == empty ]]; then printf '\\n' > expected; else cp input expected; fi\n cmp payload expected\ndone\nprintf 'newline boundaries verified\\n'\n",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "newline boundaries verified\n"
