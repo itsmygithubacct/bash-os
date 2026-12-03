@@ -5,7 +5,7 @@
 # not listed here gets no prefix expansion; builtins that match prefixes
 # themselves (their source says so) are left out.
 apropos: and config-file debug exact help locale long manpath regex section=sections sections systems usage verbose version wildcard
-ar: output plugin record-libdeps target thin
+ar: help output plugin record-libdeps target thin version
 base64: decode help ignore-garbage version wrap
 basename: help multiple suffix version zero
 bc: help interactive mathlib quiet standard version warn

@@ -587,14 +587,17 @@ static int extract_to(struct arc *a, struct mem *m, const struct opts *o, const 
     unsigned char *d = mem_data(a, m);
     if (!d && m->size) return -1;
     if (o->verbose) { printf("x - %s\n", name); fflush(stdout); }
-    FILE *f = fopen(name, "wb");
-    if (!f) { builtin_error("%s: %s", name, strerror(errno)); return -1; }
+    char *path = NULL;  /* extract_member already joined --output */
+    int fd = open(name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
+    if (!f) { builtin_error("%s: %s", name, strerror(errno)); if (fd >= 0) close(fd); free(path); return -1; }
     int fail = 0, saved = 0;
     if (m->size && (fwrite(d, 1, (size_t)m->size, f) != (size_t)m->size || ferror(f))) { fail = 1; saved = errno; }
     if (fclose(f) != 0 && !fail) { fail = 1; saved = errno; }
     if (fail) {
         builtin_error("%s: %s", name, saved ? strerror(saved) : "write error");
         unlink(name);
+        free(path);
         return -1;
     }
     chmod(name, m->mode & 07777);
@@ -604,6 +607,7 @@ static int extract_to(struct arc *a, struct mem *m, const struct opts *o, const 
         ts[0].tv_nsec = ts[1].tv_nsec = 0;
         utimensat(AT_FDCWD, name, ts, 0);
     }
+    free(path);
     return 0;
 }
 
@@ -929,7 +933,13 @@ static int ar_main(WORD_LIST *list, int thin, const char *output_dir) {
     o.deterministic = 1;  /* Debian's ar defaults to D. */
     o.thin = thin; o.output_dir = output_dir;
     if (list && (!strcmp(list->word->word, "--help") || !strcmp(list->word->word, "-h"))) {
-        builtin_usage();
+        extern char *ar_doc[];
+        puts("Usage: ar [-]{dmpqrstx}[abcDfilMNoOPsSTuUvV] [member-name] [count] archive-file [file...]");
+        for (char **line = ar_doc; *line; line++) puts(*line);
+        return EXECUTION_SUCCESS;
+    }
+    if (list && (!strcmp(list->word->word, "--version") || !strcmp(list->word->word, "-V"))) {
+        puts("GNU ar compatible (bash-os)");
         return EXECUTION_SUCCESS;
     }
     for (; list; list = list->next) {
@@ -1048,6 +1058,7 @@ char *ar_doc[] = {
     "S skip the index, T or --thin record paths instead of contents,",
     "u only replace older members, v report each step. -M reads an MRI",
     "script from standard input; @FILE reads more arguments from FILE.",
+    "--output DIR extracts members beneath DIR. -V or --version prints the version.",
     (char *)NULL
 };
 struct builtin ar_struct = {"ar", ar_builtin, BUILTIN_ENABLED, ar_doc,
