@@ -325,3 +325,29 @@
 +      v = EXITPROG;
 +    }
    set_pipestatus_from_exit (last_command_exit_value);
+--- builtins/common.c
++++ builtins/common.c
+@@ -982,1 +982,17 @@
+     (QSFUNC *)shell_builtin_compare);
++
++  /* sh resolves the image's utility commands through PATH, including
++     replacements supplied by the script. Leave Bash's own builtins alone. */
++  if (bashos_dash_mode)
++    {
++      extern const char *const bashos_injected_builtins[];
++      const char *const *name;
++      struct builtin *b;
++
++      for (name = bashos_injected_builtins; *name; name++)
++        {
++          b = builtin_address_internal (*name, 1);
++          if (b)
++            b->flags &= ~BUILTIN_ENABLED;
++        }
++    }
+--- builtins/command.def
++++ builtins/command.def
+@@ -113,1 +113,3 @@
+ 	  found = describe_command (list->word->word, verbose|use_standard_path);
++	  if (bashos_dash_mode && verbose == CDESC_REUSABLE)
++	    return (found ? EXECUTION_SUCCESS : EX_NOTFOUND);
