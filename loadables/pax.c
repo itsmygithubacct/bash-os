@@ -689,7 +689,7 @@ static int pax_device_number(const unsigned char *s, size_t len, unsigned long *
 /* Create a device under a directory-fd walk that refuses symlink parents.
    Build a sibling first so EPERM, bad device numbers and timestamp errors
    leave any existing destination untouched. */
-static int pax_device_replace(const char *path, mode_t mode, dev_t dev, time_t mtime){
+static int pax_device_replace(const char *path, mode_t mode, dev_t dev, time_t mtime, int fresh_mtime){
     char *copy = strdup(path), *save = NULL;
     int dfd = -1, rc = -1, saved;
     if(!copy) return -1;
@@ -733,7 +733,7 @@ static int pax_device_replace(const char *path, mode_t mode, dev_t dev, time_t m
     int made_node = mknodat(tfd, "node", mode, dev); saved = errno;
     umask(mask); errno = saved;
     struct timespec ts[2] = {{0, UTIME_OMIT}, {mtime, 0}};
-    if(made_node < 0 || utimensat(tfd, "node", ts, AT_SYMLINK_NOFOLLOW) < 0 ||
+    if(made_node < 0 || (!fresh_mtime && utimensat(tfd, "node", ts, AT_SYMLINK_NOFOLLOW) < 0) ||
        renameat(tfd, "node", dfd, base) < 0){
         saved = errno; if(made_node == 0) unlinkat(tfd, "node", 0);
         close(tfd); unlinkat(dfd, tmp, AT_REMOVEDIR); errno = saved; goto out;
@@ -909,7 +909,7 @@ static int pax_finish_dirs(struct pax_delayed_list *l, const char *name,
             else if(d->mode & 07000) chmod(d->name, d->mode & 07777);
         }
         if(d->acl_access || d->acl_default) pax_set_acls(d->name, d->acl_access, d->acl_default);
-        set_mtime(d->name, d->mtime, 0);
+        if(!options->fresh_mtime) set_mtime(d->name, d->mtime, 0);
         free(d->name); free(d->acl_access); free(d->acl_default);
     }
     return rc;
@@ -1548,15 +1548,19 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             selected = 0;
         } else if(options->pax_mode){
             int matched = 0;
+            if(options->no_recurse && typeflag == '5'){
+                size_t len = strlen(match_name);
+                while(len > 1 && match_name[len-1] == '/') match_name[--len] = 0;
+            }
             for(size_t i = 0; i < options->count && !matched; i++){
                 if(options->first_match && found[i]){
                     size_t ul = under[i] ? strlen(under[i]) : 0;
                     matched = ul && !strncmp(match_name, under[i], ul) && match_name[ul] == '/';
                     continue;
                 }
-                if(fnmatch(options->members[i], match_name, FNM_LEADING_DIR) == 0){
+                if(fnmatch(options->members[i], match_name, options->no_recurse ? 0 : FNM_LEADING_DIR) == 0){
                     matched = 1; found[i] = 1;
-                    if(options->first_match && typeflag == '5'){
+                    if(options->first_match && !options->no_recurse && typeflag == '5'){
                         under[i] = strdup(match_name);
                         size_t ul = under[i] ? strlen(under[i]) : 0;
                         while(ul > 1 && under[i][ul-1] == '/') under[i][--ul] = 0;
@@ -1731,7 +1735,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 builtin_error("%s: symlink: %s", name, strerror(errno)); rc = EXECUTION_FAILURE; break;
             }
             if(options->same_owner && pax_restore_owner(name, h, &eff, options, 1) < 0) rc = EXECUTION_FAILURE;
-            set_mtime(name, mtime, 1);
+            if(!options->fresh_mtime) set_mtime(name, mtime, 1);
             break;
         }
         case '1': {  /* hardlink */
@@ -1761,7 +1765,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 dev_t device = makedev(devmajor, devminor);
                 if(major(device) != devmajor || minor(device) != devminor) errno = EOVERFLOW;
                 else result = pax_device_replace(name,
-                       (typeflag == '3' ? S_IFCHR : S_IFBLK) | (mode & 07777), device, mtime);
+                       (typeflag == '3' ? S_IFCHR : S_IFBLK) | (mode & 07777), device, mtime, options->fresh_mtime);
             }
             if(result < 0){
                 if(options->tar_mode) builtin_error("%s: Cannot mknod: %s", name, strerror(errno));
@@ -1793,7 +1797,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             }
             else {
                 if(options->same_owner && pax_restore_owner(name, h, &eff, options, 0) < 0) rc = 1;
-                if(set_mtime(name, mtime, 0) < 0){ builtin_error("%s: %s", name, strerror(errno)); rc = 1; }
+                if(!options->fresh_mtime && set_mtime(name, mtime, 0) < 0){ builtin_error("%s: %s", name, strerror(errno)); rc = 1; }
             }
             if(skip_bytes(f, body_padded) < 0) rc = 1;
             break;
@@ -1851,7 +1855,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             mode_t keep = (options->tar_mode && options->preserve) || owned ? 07777 : 0777;
             chmod(name, mode & keep);
             if(options->acls) pax_set_acls(name, eff.acl_access, NULL);
-            set_mtime(name, mtime, 0);
+            if(!options->fresh_mtime) set_mtime(name, mtime, 0);
             if(pad && skip_bytes(f, pad) < 0){ builtin_error("archive truncated in padding"); rc = 1; }
             break;
         }
@@ -3252,7 +3256,7 @@ static int pax_write(const char *archive, char **files, size_t nfiles, struct ba
     return rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
-static int copy_file_bytes(const char *src, const char *dst, const struct stat *st){
+static int copy_file_bytes(const char *src, const char *dst, const struct stat *st, int fresh_mtime){
     FILE *in = fopen(src, "rb");
     if(!in){ builtin_error("%s: %s", src, strerror(errno)); return 1; }
     mkpath_parents(dst, 0755);
@@ -3267,7 +3271,7 @@ static int copy_file_bytes(const char *src, const char *dst, const struct stat *
     if(fclose(out) != 0){ builtin_error("%s: close: %s", dst, strerror(errno)); rc = 1; }
     if(!rc){
         chmod(dst, st->st_mode & 0777);
-        set_mtime(dst, st->st_mtime, 0);
+        if(!fresh_mtime) set_mtime(dst, st->st_mtime, 0);
     }
     return rc;
 }
@@ -3282,21 +3286,31 @@ static int path_join3(char *out, size_t outsz, const char *a, const char *b){
    inode was already copied is linked to that copy). */
 struct pax_copy_opts {
     const struct pax_owner_filter *owners;
-    int update, keep_old, link, verbose;
+    int update, keep_old, link, verbose, fresh_mtime, no_recurse;
+    struct bashos_pax_xform *xforms;
     struct bashos_pax_hardlink *seen;
 };
 
 static int copy_tree(const char *src, const char *dstroot, struct pax_copy_opts *o){
     if(unsafe_path(src)){ builtin_error("%s: unsafe copy-mode path", src); return 1; }
     char dst[1024];
-    if(path_join3(dst, sizeof dst, dstroot, src) < 0){ builtin_error("%s: destination path too long", src); return 1; }
+    char *name = xform_apply(o->xforms, src, XF_REG);
+    if(!name){ builtin_error("out of memory"); return 1; }
+    int omit = !*name;
+    if(!omit && unsafe_path(name)){
+        builtin_error("%s: unsafe copy-mode path", name); free(name); return 1;
+    }
+    if(path_join3(dst, sizeof dst, dstroot, name) < 0){
+        builtin_error("%s: destination path too long", name); free(name); return 1;
+    }
+    free(name);
 
     struct stat st, cur;
     if(lstat(src, &st) < 0){ builtin_error("Unable to access %s: %s", src, strerror(errno)); return 1; }
-    int selected = pax_owner_matches(o->owners, st.st_uid, st.st_gid);
+    int selected = !omit && pax_owner_matches(o->owners, st.st_uid, st.st_gid);
     if(!selected && !S_ISDIR(st.st_mode)) return 0;
     int exists = lstat(dst, &cur) == 0;
-    if(exists && cur.st_dev == st.st_dev && cur.st_ino == st.st_ino){
+    if(selected && exists && cur.st_dev == st.st_dev && cur.st_ino == st.st_ino){
         if(o->link && !S_ISDIR(st.st_mode)) return 0;
         builtin_error("Unable to copy %s, file would overwrite itself", dst);
         return 1;
@@ -3307,6 +3321,10 @@ static int copy_tree(const char *src, const char *dstroot, struct pax_copy_opts 
     if(S_ISDIR(st.st_mode)){
         if(selected && mkpath_parents(dst, 0755) < 0){ builtin_error("%s: mkdir parent: %s", dst, strerror(errno)); return 1; }
         if(selected && mkdir(dst, st.st_mode & 0777) < 0 && errno != EEXIST){ builtin_error("%s: %s", dst, strerror(errno)); return 1; }
+        if(o->no_recurse){
+            if(selected && !o->fresh_mtime) set_mtime(dst, st.st_mtime, 0);
+            return 0;
+        }
         DIR *d = opendir(src);
         if(!d){ builtin_error("%s: %s", src, strerror(errno)); return 1; }
         int rc = 0; struct dirent *de;
@@ -3317,7 +3335,7 @@ static int copy_tree(const char *src, const char *dstroot, struct pax_copy_opts 
             rc |= copy_tree(child, dstroot, o);
         }
         closedir(d);
-        if(selected) set_mtime(dst, st.st_mtime, 0);
+        if(selected && !o->fresh_mtime) set_mtime(dst, st.st_mtime, 0);
         return rc;
     }
     if(mkpath_parents(dst, 0755) < 0){ builtin_error("%s: mkdir parent: %s", dst, strerror(errno)); return 1; }
@@ -3343,15 +3361,22 @@ static int copy_tree(const char *src, const char *dstroot, struct pax_copy_opts 
         ssize_t r = readlink(src, tgt, sizeof tgt - 1);
         if(r < 0){ builtin_error("%s: readlink: %s", src, strerror(errno)); return 1; }
         tgt[r] = 0;
-        if(tgt[0] == '/' || unsafe_path(tgt)){ builtin_error("%s: unsafe symlink target '%s'", src, tgt); return 1; }
+        char *target = xform_apply(o->xforms, tgt, XF_SYM);
+        if(!target){ builtin_error("out of memory"); return 1; }
+        if(unsafe_path(target)){
+            builtin_error("%s: unsafe symlink target '%s'", src, target); free(target); return 1;
+        }
         unlink(dst);
-        if(symlink(tgt, dst) < 0){ builtin_error("%s: symlink: %s", dst, strerror(errno)); return 1; }
-        set_mtime(dst, st.st_mtime, 1);
+        if(symlink(target, dst) < 0){
+            builtin_error("%s: symlink: %s", dst, strerror(errno)); free(target); return 1;
+        }
+        free(target);
+        if(!o->fresh_mtime) set_mtime(dst, st.st_mtime, 1);
         return 0;
     }
     if(S_ISREG(st.st_mode)){
         if(exists) unlink(dst);
-        return copy_file_bytes(src, dst, &st);
+        return copy_file_bytes(src, dst, &st, o->fresh_mtime);
     }
     builtin_error("%s: unsupported file type for copy mode", src);
     return 1;
@@ -3426,7 +3451,7 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
    and an option-argument is the rest of the word or the next word. */
 static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
     int read_mode=0, write_mode=0, verbose=0, append=0, same_owner=0;
-    int complement=0, first_match=0, keep_old=0, link_copy=0;
+    int complement=0, first_match=0, keep_old=0, link_copy=0, fresh_mtime=0;
     unsigned long record = 10240;
     int rc = EX_USAGE;
     int cpio_fmt = 0, record_set = 0, gzip = 0;
@@ -3490,11 +3515,12 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
                     record = blocksize; record_set = 1;
                 }
                 else {
-                    /* -p a/m/p are accepted (times and modes are always
-                       restored); e and o also restore the archived owner. */
+                    /* -p e restores all attributes; m leaves the new mtime. */
                     for(const char *q = v; *q; q++){
-                        if(*q == 'e' || *q == 'o') same_owner = 1;
-                        else if(*q != 'a' && *q != 'm' && *q != 'p'){
+                        if(*q == 'e'){ same_owner = 1; fresh_mtime = 0; }
+                        else if(*q == 'm') fresh_mtime = 1;
+                        else if(*q == 'o') same_owner = 1;
+                        else if(*q != 'a' && *q != 'p'){
                             builtin_error("%s: invalid -p string", v); goto cleanup_options;
                         }
                     }
@@ -3554,7 +3580,8 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
     if(mode==3){
         if(!files){ builtin_error("-rw copy mode needs a destination DIRECTORY"); rc = EX_USAGE; goto done; }
         struct pax_copy_opts copy = { .owners = owners, .update = writer.update, .keep_old = keep_old, .link = link_copy,
-                                      .verbose = verbose };
+                                      .verbose = verbose, .fresh_mtime = fresh_mtime, .no_recurse = writer.no_recurse,
+                                      .xforms = writer.xforms };
         WORD_LIST *last = files; while(last->next) last = last->next;
         rc = pax_copy(names, from_stdin ? nfiles : nfiles - 1, last->word->word, &copy);
         goto done;
@@ -3562,7 +3589,8 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
     {
         struct bashos_pax_read_options options = {
             .owners = owners, .extract = mode == 2, .verbose = verbose, .same_owner = mode == 2 && same_owner,
-            .pax_mode = 1, .members = (const char **)names, .count = nfiles, .wildcards = 1,
+            .pax_mode = 1, .fresh_mtime = fresh_mtime, .no_recurse = writer.no_recurse,
+            .members = (const char **)names, .count = nfiles, .wildcards = 1,
             .complement = complement, .first_match = first_match, .keep_old = keep_old,
             .update = writer.update, .xforms = writer.xforms };
         rc = pax_list_extract(archive, &options, gzip);

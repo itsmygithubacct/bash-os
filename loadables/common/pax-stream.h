@@ -65,7 +65,7 @@ struct bashos_pax_read_options {
        update (-u) keeps existing files at least as new as the member;
        verbose lists in ls -l form, and on extract names each member on
        stderr; both end with pax's summary line. */
-    int pax_mode, complement, first_match, keep_old, update;
+    int pax_mode, complement, first_match, keep_old, update, fresh_mtime;
     /* For that summary: the format's name (ustar when NULL), the bytes
        read when the caller knows them, and the archive's size plus one
        (0 when unknown). */
