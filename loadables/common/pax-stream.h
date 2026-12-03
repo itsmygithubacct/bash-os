@@ -98,7 +98,7 @@ enum { BASHOS_PAX_FMT_DEFAULT = 0, BASHOS_PAX_FMT_GNU, BASHOS_PAX_FMT_OLDGNU, BA
 struct bashos_pax_write_context {
     const struct pax_owner_filter *owners;
     struct bashos_pax_hardlink *links;
-    int no_recurse, hard_dereference, override_mtime, clamp_mtime, reset_atime;
+    int omit_dirs, no_recurse, hard_dereference, override_mtime, clamp_mtime, reset_atime;
     time_t mtime;
     /* -o uid:= gid:= uname:= gname:= (tar --owner/--group/--numeric-owner) */
     int override_uid, override_gid, set_uname, set_gname;

@@ -2456,7 +2456,8 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
        unless -o uname:=/gname:= (tar --owner/--group/--numeric-owner) set them. */
     hdr_uname = ctx->set_uname ? ctx->uname : owner_name(st.st_uid);
     hdr_gname = ctx->set_gname ? ctx->gname : group_name(st.st_gid);
-    int skip_header = !pax_owner_matches(ctx->owners, stp->st_uid, stp->st_gid) || !*arc || (ctx->update && archived_current(ctx, arc, st.st_mtime));
+    int skip_header = (ctx->omit_dirs && S_ISDIR(st.st_mode)) ||
+                      !pax_owner_matches(ctx->owners, stp->st_uid, stp->st_gid) || !*arc || (ctx->update && archived_current(ctx, arc, st.st_mtime));
     int fmt = ctx->format;
     hdr_format = fmt;
     /* GNU and v7 store a directory's name with a trailing '/', as GNU tar. */
@@ -3172,11 +3173,11 @@ static int pax_list_extract(const char *archive, struct bashos_pax_read_options 
 
 /* The pathnames pax -w and pax -rw read from stdin, one per line, when no
    file operand is given. */
-static char **pax_stdin_names(size_t *n){
+static char **pax_stdin_names(size_t *n, int delimiter){
     char **v = NULL, *line = NULL; size_t cap = 0, lcap = 0; ssize_t len;
     *n = 0;
-    while((len = getline(&line, &lcap, stdin)) >= 0){
-        if(len && line[len-1] == '\n') line[--len] = 0;
+    while((len = getdelim(&line, &lcap, delimiter, stdin)) >= 0){
+        if(len && line[len-1] == delimiter) line[--len] = 0;
         if(!len) continue;
         if(*n == cap){
             char **g = realloc(v, (cap = cap ? cap * 2 : 16) * sizeof *v);
@@ -3549,6 +3550,8 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
     else if(!strncmp(kv, "gid:=", 5)) { bad = pax_number(kv + 5, &writer->gid) < 0; writer->override_gid = 1; }
     else if(!strncmp(kv, "uname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->uname, sizeof writer->uname, "%s", kv + 7); writer->set_uname = 1; }
     else if(!strncmp(kv, "gname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->gname, sizeof writer->gname, "%s", kv + 7); writer->set_gname = 1; }
+    else if(!strcmp(kv, "write_opt=nodir")) writer->omit_dirs = 1;
+    else if(!strcmp(kv, "write_opt=dir")) writer->omit_dirs = 0;
     else if(!strcmp(kv, "xattrs")) writer->xattrs = 1;
     else if(!strcmp(kv, "clamp-mtime")) writer->clamp_mtime = 1;
     else if(!strncmp(kv, "exclude:=", 9)) { bad = *nexcl == 64 || !kv[9]; if(!bad) excl[(*nexcl)++] = kv + 9; }
@@ -3573,7 +3576,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
     int complement=0, first_match=0, keep_old=0, link_copy=0, fresh_mtime=0;
     unsigned long record = 10240;
     int rc = EX_USAGE;
-    int cpio_fmt = 0, record_set = 0, gzip = 0;
+    int cpio_fmt = 0, record_set = 0, gzip = 0, delimiter = '\n';
     struct bashos_pax_xform *subst = NULL;
     const char *archive=NULL; WORD_LIST *files=NULL;
     struct bashos_pax_write_context writer = { .owners = owners };
@@ -3587,6 +3590,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
             switch(*c){
             case 'r': read_mode=1; break;
             case 'w': write_mode=1; break;
+            case '0': delimiter=0; break;
             case 'z': gzip=1; break;
             case 'v': verbose=1; break;
             case 't': writer.reset_atime=1; break;
@@ -3666,7 +3670,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
     size_t nfiles = 0, nalloc = 0;
     char **names = NULL;
     int from_stdin = (mode == 1 && !files) || (mode == 3 && files && !files->next);
-    if(from_stdin) names = pax_stdin_names(&nalloc);
+    if(from_stdin) names = pax_stdin_names(&nalloc, delimiter);
     else for(WORD_LIST *p = files; p; p = p->next) nalloc++;
     if(!from_stdin && nalloc && (names = malloc(nalloc * sizeof *names)))
         for(WORD_LIST *p = files; p; p = p->next) names[nfiles++] = p->word->word;
