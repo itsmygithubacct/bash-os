@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <pwd.h>
 #include <termios.h>
 #include <time.h>
 #include <sys/ioctl.h>
@@ -2447,6 +2448,47 @@ bpw_add_fd_cmd (WORD_LIST *args)
   return bpw_create_account (&u, phc, create_group) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
+static int
+bpw_status (WORD_LIST *args)
+{
+  if (args && args->next) return EX_USAGE;
+  struct passwd *caller = args ? NULL : getpwuid (getuid ());
+  const char *name = args ? args->word->word : caller ? caller->pw_name : NULL;
+  bpw_user u;
+  if (!name || bpw_lookup_user (name, &u, "/bin/sh") < 0)
+    { builtin_error ("unknown user"); return EXECUTION_FAILURE; }
+  if (getuid () && getuid () != u.uid)
+    { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
+  FILE *f = fopen (bpw_shadow_path (), "r");
+  if (!f) { builtin_error ("%s", strerror (errno)); return EXECUTION_FAILURE; }
+  char *line = NULL; size_t cap = 0;
+  int rc = EXECUTION_FAILURE;
+  while (getline (&line, &cap, f) >= 0)
+    {
+      char *rest = line, *field[7];
+      if (strcmp (strsep (&rest, ":"), u.name)) continue;
+      for (int i = 0; i < 7; i++)
+        field[i] = strsep (&rest, ":\n");
+      if (!field[6]) break;
+      char *hash = field[0], date[32] = "-1";
+      unsigned int days;
+      if (bpw_parse_id (field[1], &days) == 0)
+        {
+          time_t stamp = (time_t)days * 86400LL;
+          struct tm tm;
+          if (gmtime_r (&stamp, &tm)) strftime (date, sizeof date, "%Y-%m-%d", &tm);
+        }
+      printf ("%s %s %s", u.name, !*hash ? "NP" : (*hash == '!' || *hash == '*') ? "L" : "P", date);
+      for (int i = 2; i <= 5; i++) printf (" %s", *field[i] ? field[i] : "-1");
+      putchar ('\n');
+      rc = EXECUTION_SUCCESS;
+      break;
+    }
+  free (line);
+  fclose (f);
+  return rc;
+}
+
 extern char *passwd_doc[];
 
 static int
@@ -2464,6 +2506,19 @@ bpw_dispatch (WORD_LIST *list)
       return EXECUTION_SUCCESS;
   }
   WORD_LIST *args = list->next;
+  if (!strcmp (cmd, "-S") || !strcmp (cmd, "--status")) return bpw_status (args);
+  if (!strcmp (cmd, "-l") || !strcmp (cmd, "--lock") ||
+      !strcmp (cmd, "-u") || !strcmp (cmd, "--unlock") ||
+      !strcmp (cmd, "-e") || !strcmp (cmd, "--expire") ||
+      !strcmp (cmd, "-d") || !strcmp (cmd, "--delete"))
+    {
+      if (!args || args->next) return EX_USAGE;
+      if (getuid ()) { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
+      if (!strcmp (cmd, "-l") || !strcmp (cmd, "--lock")) return bpw_lock_cmd (args);
+      if (!strcmp (cmd, "-u") || !strcmp (cmd, "--unlock")) return bpw_unlock_cmd (args);
+      if (!strcmp (cmd, "-e") || !strcmp (cmd, "--expire")) return bpw_expire_cmd (args);
+      return bpw_shadow_set_transaction (args->word->word, "", 0) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+    }
   if (strcmp (cmd, "add") == 0) return bpw_add_cmd (args);
   if (strcmp (cmd, "add-fd") == 0) return bpw_add_fd_cmd (args);
   if (strcmp (cmd, "change") == 0) return bpw_change_cmd (args);
@@ -2521,6 +2576,10 @@ passwd_builtin (WORD_LIST *list)
 char *passwd_doc[] = {
   "Password and account management for bash-os.",
   "",
+  "    passwd -S|--status [USER]",
+  "        Print the password state and aging fields.",
+  "    passwd -l|--lock|-u|--unlock|-e|--expire|-d|--delete USER",
+  "        As root, lock, unlock, expire or clear the password.",
   "    passwd add USER [-u UID] [-g GID] [-d HOME] [-s SHELL]",
   "    passwd add-fd USER FD [-u UID] [-g GID] [-d HOME] [-s SHELL]",
   "    passwd change [USER]",
