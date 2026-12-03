@@ -626,13 +626,19 @@ bdf_output_value (const bdf_row *row, const bdf_opts *o, int field, char *out, s
     case BDF_OUT_SIZE: bdf_format_space (row->total, o, out, outsz); break;
     case BDF_OUT_USED: bdf_format_space (row->used, o, out, outsz); break;
     case BDF_OUT_AVAIL: bdf_format_space (row->avail, o, out, outsz); break;
-    case BDF_OUT_PCENT: snprintf (out, outsz, "%d%%", row->use_pct); break;
+    case BDF_OUT_PCENT:
+        if (row->used || row->avail) snprintf (out, outsz, "%d%%", row->use_pct);
+        else snprintf (out, outsz, "-");
+        break;
     case BDF_OUT_FILE: snprintf (out, outsz, "%s", row->file); break;
     case BDF_OUT_TARGET: snprintf (out, outsz, "%s", row->path); break;
     case BDF_OUT_ITOTAL: snprintf (out, outsz, "%" PRIu64, row->inodes); break;
     case BDF_OUT_IUSED: snprintf (out, outsz, "%" PRIu64, row->iused); break;
     case BDF_OUT_IAVAIL: snprintf (out, outsz, "%" PRIu64, row->ifree); break;
-    case BDF_OUT_IPCENT: snprintf (out, outsz, "%d%%", row->iuse_pct); break;
+    case BDF_OUT_IPCENT:
+        if (row->iused || row->ifree) snprintf (out, outsz, "%d%%", row->iuse_pct);
+        else snprintf (out, outsz, "-");
+        break;
     default: snprintf (out, outsz, "?"); break;
     }
 }
