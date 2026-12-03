@@ -730,6 +730,13 @@ typedef struct {
     int         const_div_errors;  /* x/0, x%0 with a constant zero divisor */
     int         err_set;   /* a syntax error was found at token err_tok */
     int         err_tok;
+    int         mawk;      /* report errors the way mawk does */
+    int         in_func;   /* parsing a function body */
+    int         rule_kind; /* 1 BEGIN, 2 END, 0 other */
+    int         sem_set;   /* a compile error found by a check (first kept) */
+    int         sem_tok;   /* its token, or -1 for the end of the program */
+    int         sem_caret; /* gawk shows the source line and a caret */
+    char        sem_msg[256];
 } bawk_parser;
 
 /* Where each piece of the program text came from, for gawk-style source
@@ -865,6 +872,56 @@ bawk_syntax_report (bawk_parser *P)
     builtin_error ("%s: %*s^ %s", loc, (int) col, "",
                    at_end ? "unexpected newline or end of string" : "syntax error");
 }
+/* Note a compile error that a parse check found (wrong number of builtin
+   arguments, next in BEGIN or END, return outside a function, an undefined
+   function under mawk). Parsing goes on; the first one is reported by
+   bawk_sem_report and nothing runs. */
+static void
+bawk_sem_error (bawk_parser *P, int tok, int caret, const char *fmt, ...)
+{
+    va_list ap;
+    if (P->sem_set) return;
+    P->sem_set = 1;
+    P->sem_tok = tok;
+    P->sem_caret = caret;
+    va_start (ap, fmt);
+    vsnprintf (P->sem_msg, sizeof P->sem_msg, fmt, ap);
+    va_end (ap);
+}
+
+static void
+bawk_sem_report (bawk_parser *P)
+{
+    bawk_lex *L = P->L;
+    size_t off = P->sem_tok >= 0 && P->sem_tok < L->n ? L->toks[P->sem_tok].off : strlen (bawk_src);
+    fflush (stdout);
+    if (P->mawk) {
+        /* mawk: "line N: MSG", with "FILE: " before it for -f programs;
+           past the end of the program it counts one line beyond it. */
+        const char *name = "cmd. line";
+        size_t start = 0;
+        long line = 1;
+        for (int i = 0; i < bawk_nsegs; i++)
+            if (bawk_segs[i].off <= off) { start = bawk_segs[i].off; name = bawk_segs[i].name; }
+        for (size_t k = start; k < off && bawk_src[k]; k++)
+            if (bawk_src[k] == '\n') line++;
+        if (P->sem_tok < 0) line++;
+        if (strcmp (name, "cmd. line"))
+            builtin_error ("%s: line %ld: %s", name, line, P->sem_msg);
+        else
+            builtin_error ("line %ld: %s", line, P->sem_msg);
+        return;
+    }
+    char loc[512];
+    bawk_srcloc (off, loc, sizeof loc);
+    if (!P->sem_caret) { builtin_error ("%s: %s", loc, P->sem_msg); return; }
+    size_t ls = off, le = off;
+    while (ls > 0 && bawk_src[ls - 1] != '\n') ls--;
+    while (bawk_src[le] && bawk_src[le] != '\n') le++;
+    builtin_error ("%s: %.*s", loc, (int) (le - ls), bawk_src + ls);
+    builtin_error ("%s: %*s^ %s", loc, (int) (off - ls), "", P->sem_msg);
+}
+
 static void bawk_skip_nl (bawk_parser *P) {
     while (bawk_peek(P)->kind == T_NEWLINE || bawk_peek(P)->kind == T_SEMI) bawk_advance(P);
 }
@@ -1135,6 +1192,24 @@ bawk_parse_primary (bawk_parser *P)
             return n;
         }
         if (bawk_expect (P, T_LPAREN, "expected ( after builtin") < 0) return NULL;
+        /* Argument counts: gawk min, max; mawk min, max (-1: no limit);
+           whether mawk's grammar (not a count check) rejects the call. */
+        static const struct { const char *name; signed char gmin, gmax, mmin, mmax, mgram; } ac[] = {
+            [BFN_LENGTH] = {"length", 0, 1, 0, 1, 1},   [BFN_SUBSTR] = {"substr", 2, 3, 2, 3, 0},
+            [BFN_INDEX] = {"index", 2, 2, 2, 2, 0},     [BFN_SPLIT] = {"split", 2, 4, 2, 3, 1},
+            [BFN_SPRINTF] = {"sprintf", 0, -1, 1, -1, 0}, [BFN_GSUB] = {"gsub", 2, 3, 2, 3, 1},
+            [BFN_SUB] = {"sub", 2, 3, 2, 3, 1},         [BFN_MATCH] = {"match", 2, 3, 2, 2, 1},
+            [BFN_INT] = {"int", 1, 1, 1, 1, 0},         [BFN_SQRT] = {"sqrt", 1, 1, 1, 1, 0},
+            [BFN_SIN] = {"sin", 1, 1, 1, 1, 0},         [BFN_COS] = {"cos", 1, 1, 1, 1, 0},
+            [BFN_LOG] = {"log", 1, 1, 1, 1, 0},         [BFN_EXP] = {"exp", 1, 1, 1, 1, 0},
+            [BFN_ATAN2] = {"atan2", 2, 2, 2, 2, 0},     [BFN_RAND] = {"rand", 0, 0, 0, 0, 0},
+            [BFN_SRAND] = {"srand", 0, 1, 0, 1, 0},     [BFN_CLOSE] = {"close", 1, 2, 1, 1, 0},
+            [BFN_FFLUSH] = {"fflush", 0, 1, 0, 1, 0},   [BFN_SYSTEM] = {"system", 1, 1, 1, 1, 0},
+            [BFN_TOLOWER] = {"tolower", 1, 1, 1, 1, 0}, [BFN_TOUPPER] = {"toupper", 1, 1, 1, 1, 0},
+            [BFN_SYSTIME] = {"systime", 0, 0, 0, 0, 0}, [BFN_STRFTIME] = {"strftime", 0, 3, 0, 3, 0},
+            [BFN_MKTIME] = {"mktime", 1, 2, 1, 1, 0},
+        };
+        int nargs = 0, extra_comma = -1;
         bawk_node *head = NULL, *tail = NULL;
         if (bawk_peek(P)->kind != T_RPAREN) {
             for (;;) {
@@ -1145,10 +1220,32 @@ bawk_parse_primary (bawk_parser *P)
                 if (!head) head = cell;
                 if (tail) tail->next = cell;
                 tail = cell;
+                nargs++;
+                if (bawk_peek (P)->kind == T_COMMA && extra_comma < 0
+                    && P->mawk && ac[n->builtin_id].mmax >= 0 && nargs >= ac[n->builtin_id].mmax)
+                    extra_comma = P->L->pos;
                 if (!bawk_accept (P, T_COMMA)) break;
             }
         }
+        int rparen = P->L->pos;
         if (bawk_expect (P, T_RPAREN, "expected ) at builtin args") < 0) return NULL;
+        {
+            int id = n->builtin_id;
+            int mn = P->mawk ? ac[id].mmin : ac[id].gmin, mx = P->mawk ? ac[id].mmax : ac[id].gmax;
+            if (nargs < mn || (mx >= 0 && nargs > mx)) {
+                if (!P->mawk)
+                    bawk_sem_error (P, rparen, 1, "%d is invalid as number of arguments for %s", nargs, ac[id].name);
+                else if (ac[id].mgram)
+                    bawk_sem_error (P, nargs < mn ? rparen : extra_comma, 0, "syntax error at or near %s",
+                                    nargs < mn ? ")" : ",");
+                else if (nargs < mn)
+                    bawk_sem_error (P, rparen, 0, "not enough arguments in call to %s: %d (need %d)",
+                                    ac[id].name, nargs, mn);
+                else
+                    bawk_sem_error (P, rparen, 0, "too many arguments in call to %s: %d (maximum %d)",
+                                    ac[id].name, nargs, mx);
+            }
+        }
         n->A = head;
         return n;
     }
@@ -1633,7 +1730,14 @@ bawk_parse_stmt (bawk_parser *P)
     }
     if (t->kind == T_KW_BREAK)    { bawk_advance(P); return bawk_new (P, N_BREAK); }
     if (t->kind == T_KW_CONTINUE) { bawk_advance(P); return bawk_new (P, N_CONTINUE); }
-    if (t->kind == T_KW_NEXT)     { bawk_advance(P); return bawk_new (P, N_NEXT); }
+    if (t->kind == T_KW_NEXT) {
+        if (P->rule_kind && !P->in_func) {
+            if (P->mawk) bawk_sem_error (P, P->L->pos, 0, "improper use of next");
+            else bawk_sem_error (P, P->L->pos, 0, "error: `next' used in %s action",
+                                 P->rule_kind == 1 ? "BEGIN" : "END");
+        }
+        bawk_advance(P); return bawk_new (P, N_NEXT);
+    }
     if (t->kind == T_KW_NEXTFILE) { bawk_advance(P); return bawk_new (P, N_NEXTFILE); }
     if (t->kind == T_KW_EXIT) {
         bawk_advance(P);
@@ -1644,6 +1748,9 @@ bawk_parse_stmt (bawk_parser *P)
         return n;
     }
     if (t->kind == T_KW_RETURN) {
+        if (!P->in_func)
+            bawk_sem_error (P, P->L->pos, !P->mawk, P->mawk ? "return outside function body"
+                                                          : "`return' used outside function context");
         bawk_advance(P);
         bawk_node *n = bawk_new (P, N_RETURN);
         if (bawk_peek(P)->kind != T_NEWLINE && bawk_peek(P)->kind != T_SEMI
@@ -1772,7 +1879,9 @@ bawk_parse_program (bawk_parser *P)
             if (bawk_expect (P, T_RPAREN, "expected ) after parameters") < 0) return NULL;
             fdef->A = plist;
             bawk_skip_nl (P);
+            P->in_func = 1;
             fdef->B = bawk_parse_block (P);
+            P->in_func = 0;
             if (!fdef->B) return NULL;
             bawk_node *cell = bawk_new (P, N_LIST);
             cell->A = fdef;
@@ -1784,8 +1893,9 @@ bawk_parse_program (bawk_parser *P)
         }
         bawk_node *r = bawk_new (P, N_RULE);
         r->src_off = bawk_peek(P)->off;
-        if (bawk_peek(P)->kind == T_KW_BEGIN) { bawk_advance(P); r->nval = 1; }
-        else if (bawk_peek(P)->kind == T_KW_END) { bawk_advance(P); r->nval = 2; }
+        P->rule_kind = 0;
+        if (bawk_peek(P)->kind == T_KW_BEGIN) { bawk_advance(P); r->nval = 1; P->rule_kind = 1; }
+        else if (bawk_peek(P)->kind == T_KW_END) { bawk_advance(P); r->nval = 2; P->rule_kind = 2; }
         else if (bawk_peek(P)->kind != T_LBRACE) {
             r->A = bawk_parse_expr (P); if (!r->A) return NULL;
             if (bawk_accept (P, T_COMMA)) {
@@ -1811,6 +1921,15 @@ bawk_parse_program (bawk_parser *P)
         bawk_accept (P, T_SEMI);
     }
     prog->A = head;
+    if (P->mawk && !P->sem_set) {
+        /* mawk resolves every call once the whole program is read. */
+        for (int i = 0; i < P->n_all; i++) {
+            bawk_node *c = P->all[i], *q;
+            if (c->kind != N_USERCALL) continue;
+            for (q = head; q && !(q->A->kind == N_FUNCDEF && !strcmp (q->A->sval, c->sval)); q = q->next) ;
+            if (!q) { bawk_sem_error (P, -1, 0, "function %s never defined", c->sval); break; }
+        }
+    }
     return prog;
 }
 
@@ -4683,7 +4802,10 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
             bawk_func *f = c->funcs;
             while (f && strcmp (f->name, n->sval) != 0) f = f->next;
             if (!f) {
-                builtin_error ("awk: undefined function: %s", n->sval);
+                char loc[512];
+                bawk_srcloc (c->cur_off, loc, sizeof loc);
+                fflush (stdout);
+                builtin_error ("%s: fatal: function `%s' not defined", loc, n->sval);
                 c->exit_flag = 1;
                 c->exit_code = 2;
                 c->fatal_flag = 1;
@@ -5014,13 +5136,18 @@ bawk_main (WORD_LIST *list)
     typedef struct { char *name; char *val; } prev_var;
     prev_var *pre_vars = NULL; int n_pre = 0, cap_pre = 0;
 
-    int script_seen = 0, exec_operands = 0;
+    int script_seen = 0, exec_operands = 0, opts_done = 0;
     WORD_LIST *p = list;
     bawk_nsegs = 0;
     bawk_src = NULL;
     while (p) {
         const char *w = p->word->word;
-        if (!exec_operands && w[0] == '-' && w[1] != '\0' && strcmp (w, "--") != 0) {
+        if (!exec_operands && !opts_done && !strcmp (w, "--")) {
+            /* "--" ends the options; the next word is the program text. */
+            opts_done = 1;
+            goto next_word;
+        }
+        if (!exec_operands && !opts_done && w[0] == '-' && w[1] != '\0') {
 	            if (!strcmp (w, "--help")) {
 	                puts ("awk: POSIX-subset awk");
 	                puts ("Usage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]");
@@ -5121,13 +5248,17 @@ bawk_main (WORD_LIST *list)
                         goto next_word;
                     }
                     case 'f': {
+                        const char *pf;
+                        if (cc[1] && *cc == 'f') { pf = cc + 1; goto have_program_file; }
                     program_file:
                         if (!p->next) { bawk_missing_arg ('f'); goto err_usage; }
                         p = p->next;
-                        FILE *f = fopen (p->word->word, "r");
+                        pf = p->word->word;
+                    have_program_file:;
+                        FILE *f = fopen (pf, "r");
                         if (!f) {
                             builtin_error ("fatal: cannot open source file `%s' for reading: %s",
-                                           p->word->word, strerror (errno));
+                                           pf, strerror (errno));
                             goto err_fatal;
                         }
                         if (script_len) {
@@ -5137,7 +5268,7 @@ bawk_main (WORD_LIST *list)
                             }
                             script[script_len++] = '\n'; script[script_len] = 0;
                         }
-                        bawk_seg_add (script_len, p->word->word);
+                        bawk_seg_add (script_len, pf);
                         char buf[4096]; size_t rd;
                         while ((rd = fread (buf, 1, sizeof buf, f)) > 0) {
                             size_t need = script_len + rd + 2;
@@ -5150,7 +5281,7 @@ bawk_main (WORD_LIST *list)
                         if (fclose (f) != 0 && !read_failed) { read_failed = 1; read_errno = errno; }
                         if (read_failed) {
                             builtin_error ("%s:1: error: cannot read source file `%s': %s",
-                                           p->word->word, p->word->word, strerror (read_errno ? read_errno : EIO));
+                                           pf, pf, strerror (read_errno ? read_errno : EIO));
                             goto err;
                         }
                         script_seen = 1;
@@ -5170,9 +5301,11 @@ bawk_main (WORD_LIST *list)
             script[l] = '\0';
             script_len = l;
             script_seen = 1;
+            opts_done = 1;
             bawk_seg_add (0, "cmd. line");
         }
         else {
+            opts_done = 1;
             if (n_files == files_cap) { files_cap *= 2; files = xrealloc (files, (size_t) files_cap * sizeof *files); }
             files[n_files++] = w;
         }
@@ -5209,8 +5342,14 @@ bawk_main (WORD_LIST *list)
     bawk_lex L = {0};
     if (bawk_lex_string (&L, script) < 0) { bawk_lex_free (&L); goto err; }
 
-    bawk_parser P = { .L = &L };
+    bawk_parser P = { .L = &L, .mawk = ctx.mawk };
     bawk_node *prog = bawk_parse_program (&P);
+    if (prog && P.sem_set) {
+        bawk_sem_report (&P);
+        bawk_lex_free (&L); bawk_free_all (&P, NULL);
+        if (ctx.mawk) goto err_fatal;
+        goto err;
+    }
     if (P.regex_error) {
         bawk_lex_free (&L); bawk_free_all (&P, NULL);
         if (ctx.mawk) goto err_fatal;

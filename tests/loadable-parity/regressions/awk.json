@@ -685,6 +685,18 @@
       "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then builtin awk \"$@\"; else gawk \"$@\"; fi; }\nfor stmt in 'printf' 'print sprintf()' 'printf \"%s%s\",\"a\"' 'print sprintf(\"%*.*f\",3)' 'exit sprintf(\"%d\")'; do\n  awk_cmd \"BEGIN {$stmt; print \\\"after\\\"} END {print \\\"end\\\"}\" 2>err || echo \"rc=$?\"\n  [[ -s err ]] || exit 1\ndone\nawk_cmd 'BEGIN {printf \"%%|%*.*f|%s\\n\",4,1,2,uninitialized}'\nmawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nmawk_cmd 'BEGIN {printf \"kept:%s:%s\", \"first\"} END {print \"end\"}' 2>err || echo \"rc=$?\"\n[[ -s err ]] || exit 1\n: > err",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "argument-counts-and-option-end",
+      "kind": "parity",
+      "purpose": "Reject wrong builtin argument counts, next in BEGIN and return outside a function at compile time; accept -- and an attached -fFILE, and stop option parsing at the program text.",
+      "requires": [
+        "gawk",
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then builtin awk \"$@\"; else gawk \"$@\"; fi; }\nmawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nrun() { local out rc=0; out=$(\"$@\" 2>&1) || rc=$?; out=${out//gawk:/awk:}; printf '%s\\nrc=%s\\n' \"${out//mawk:/awk:}\" \"$rc\"; }\necho 'BEGIN{print \"solo\"}' > solo.awk\nfor cmd in awk_cmd mawk_cmd; do\n  for prog in 'BEGIN{x = match(); print \"after\"}' 'BEGIN{print substr(\"abc\",1,2,3)}' 'BEGIN{print index(\"a\")}' \\\n      'BEGIN{print length(1,2)}' 'BEGIN{print srand(1,2)}' 'BEGIN{next}' 'BEGIN{return}' \\\n      'BEGIN{print \"before\"; if (0) g(1)}' 'BEGIN{print substr(\"abc\",2)}'; do\n    run $cmd \"$prog\" </dev/null\n  done\n  echo a:b | run $cmd -F: -- '{print $2}'\n  run $cmd -- 'BEGIN{print ARGV[1], ARGC}' -x -v\n  run $cmd -v x=1 -fsolo.awk\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
