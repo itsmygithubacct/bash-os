@@ -82,7 +82,7 @@ typedef struct {
     char *old_name, *new_name;     /* as written, NULL for /dev/null */
     char *old_time, *new_time;     /* from the tab on, or NULL */
     int old_null, new_null, git_new, git_delete, normal, context;
-    int git_binary, git_move, git_copy;
+    int git_binary, git_move, git_copy, strip_cr;
     mode_t old_mode, new_mode;
     bp_hunk *hunks;
     size_t nh;
@@ -95,7 +95,7 @@ enum { BP_SHELL, BP_LITERAL, BP_SHELL_ALWAYS, BP_SHELL_ESCAPE, BP_SHELL_ESCAPE_A
 
 typedef struct {
     enum { BP_NORMAL, BP_QUIET, BP_VERBOSE } verbosity;
-    int strip, reverse, forward, force, batch, remove_empty, backup;
+    int binary, strip, reverse, forward, force, batch, remove_empty, backup;
     int backup_mismatch, dry_run, maxfuzz, ed, loose, backup_kind, posix;
     const char *prefix, *basename_prefix;
     char *ifdef_line, *ifndef_line;
@@ -224,7 +224,7 @@ bp_free_files (bp_file *files, size_t n)
 }
 
 /* Line iterator over the patch text. */
-typedef struct { const char *s; size_t len, at; long number; } bp_reader;
+typedef struct { const char *s; size_t len, at; long number; int strip_cr; } bp_reader;
 
 static int
 bp_next (bp_reader *r, const char **line, size_t *len, size_t *start)
@@ -236,6 +236,7 @@ bp_next (bp_reader *r, const char **line, size_t *len, size_t *start)
     *len = nl ? (size_t) (nl - p) : r->len - r->at;
     if (start) *start = r->at;
     r->at += *len + (nl ? 1 : 0);
+    if (r->strip_cr && nl && *len && p[*len - 1] == '\r') (*len)--;
     r->number++;
     return 1;
 }
@@ -247,6 +248,14 @@ bp_peek (const bp_reader *r, int skip, const char **line, size_t *len)
     for (int i = 0; i <= skip; i++)
         if (!bp_next (&copy, line, len, NULL)) return 0;
     return 1;
+}
+
+/* In header-scanning mode bp_next leaves a transport CR just beyond
+   the counted line. An unterminated final line has no delimiter. */
+static int
+bp_crlf (const bp_reader *r, const char *line, size_t len)
+{
+    return line + len < r->s + r->len && line[len] == '\r';
 }
 
 static char *
@@ -355,6 +364,7 @@ static int
 bp_normal_cmd (const char *line, size_t len, long *l1, long *l2, char *cmd, long *r1, long *r2)
 {
     char buf[128];
+    if (len && line[len - 1] == '\r') len--;
     if (!len || len >= sizeof buf || !isdigit ((unsigned char) line[0])) return 0;
     memcpy (buf, line, len);
     buf[len] = '\0';
@@ -640,7 +650,7 @@ bp_git_names (const char *s, size_t n, bp_file *f)
 static int
 bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
 {
-    bp_reader r = { o->text, o->text_len, 0, 0 };
+    bp_reader r = { o->text, o->text_len, 0, 0, 1 };
     bp_file *files = NULL;
     size_t n = 0, cap = 0, lead = 0;
     int git_new = 0, git_delete = 0;
@@ -693,6 +703,15 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
         }
         bp_file *f = &files[n++];
         memset (f, 0, sizeof *f);
+        /* GNU detects transport CRs from the +++ header, the first
+           context range, or the normal diff command. A CR in hunk data
+           alone belongs to the file. Decide afresh for each file. */
+        if (!o->binary) {
+            if (unified) f->strip_cr = bp_crlf (&r, next, next_len);
+            else if (context && bp_peek (&r, 2, &next2, &next2_len))
+                f->strip_cr = bp_crlf (&r, next2, next2_len);
+            else if (normal) f->strip_cr = bp_crlf (&r, line, len);
+        }
         f->git_binary = g.binary;
         f->git_move = g.move_to;
         f->git_copy = g.copy_to;
@@ -727,6 +746,7 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             bp_free_files (files, n);
             return 2;
         }
+        r.strip_cr = f->strip_cr;
         size_t hcap = 0;
         for (;;) {
             if (!bp_peek (&r, 0, &line, &len)) break;
@@ -804,7 +824,8 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
                 for (int side = 0; side < 2; side++) {
                     long want = side ? h->new_count : h->old_count;
                     if (side && cmd == 'c') {
-                        if (!bp_next (&r, &line, &len, NULL) || len != 3 || strncmp (line, "---", 3)) {
+                        if (!bp_next (&r, &line, &len, NULL) ||
+                            !(len == 3 || (len == 4 && line[3] == '\r')) || strncmp (line, "---", 3)) {
                             builtin_error ("**** malformed patch at line %ld: %s", r.number, "expected ---");
                             bp_free_files (files, n);
                             return 2;
@@ -831,6 +852,7 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             }
         }
         f->patch_end = lead = r.at;
+        r.strip_cr = 1;
     }
     *out = files;
     *n_out = n;
@@ -1743,12 +1765,22 @@ bp_ignored (const bp_opts *o, const bp_file *f)
 }
 
 static void
+bp_cr_notice (const bp_opts *o)
+{
+    bp_say (o, "(Stripping trailing CRs from patch; use --binary to disable.)\n");
+}
+
+static void
 bp_verbose_format (const bp_opts *o, const bp_file *f, int show_lead)
 {
-    if (o->verbosity != BP_VERBOSE) return;
+    if (o->verbosity != BP_VERBOSE) {
+        if (f->strip_cr) bp_cr_notice (o);
+        return;
+    }
     const char *format = f->normal ? "normal" : f->context ? "new-style context" : "unified";
     bp_say (o, f->lead_start ? "  The next patch looks like a %s diff to me...\n"
                              : "  Looks like a %s diff to me...\n", format);
+    if (f->strip_cr) bp_cr_notice (o);
     if (show_lead && f->lead_start < f->lead_end) {
         bp_say (o, "The text leading up to this was:\n");
         bp_show_lead (o, f);
@@ -2360,12 +2392,19 @@ bp_ed_script (const bp_opts *o)
         span l = lines[i];
         size_t lead = 0;
         while (lead < l.len && (l.s[lead] == ' ' || l.s[lead] == '\t')) lead++;
+        int cr = !found && !o->binary && l.len && l.s[l.len - 1] == '\r';
+        if (cr) l.len--;
         int kind = bp_ed_kind (l.s + lead, l.len - lead);
         if (kind == BP_ED_END) { last_cmd = 0; break; }
         if (kind == BP_ED_OTHER) { open_hunk = last_cmd = 0; continue; }
         if (!found) {
             found = 1;
             indent = lead;
+            if (cr) {
+                bp_cr_notice (o);
+                for (size_t j = i + 1; j < nlines; j++)
+                    if (lines[j].len && lines[j].s[lines[j].len - 1] == '\r') lines[j].len--;
+            }
             if (indent) bp_say (o, "(Patch is indented %zu space%s.)\n", indent, indent == 1 ? "" : "s");
         }
         if (!open_hunk) { starts[nh++] = blen; open_hunk = 1; }
@@ -2598,7 +2637,8 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--dry-run")) o.dry_run = 1;
             else if (BP_IS ("--ignore-whitespace")) o.loose = 1;
             else if (BP_IS ("--ed")) o.ed = 1;
-            else if (BP_IS ("--unified") || BP_IS ("--context") || BP_IS ("--normal") || BP_IS ("--binary")) ;
+            else if (BP_IS ("--unified") || BP_IS ("--context") || BP_IS ("--normal")) ;
+            else if (BP_IS ("--binary")) o.binary = 1;
             else if (BP_IS ("--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
             else if (BP_IS ("--version")) { puts ("patch (bash-os) 0.1.5"); return EXECUTION_SUCCESS; }
             else { builtin_error ("unrecognized option '%s'", w); builtin_error ("Try 'patch --help' for more information."); return 2; }
@@ -2701,7 +2741,7 @@ patch_builtin (WORD_LIST *list)
     rc = bp_parse (&o, &files, &nfiles);
     if (rc) goto done;
     if (!nfiles) {
-        bp_reader scan = { text, text_len, 0, 0 };
+        bp_reader scan = { text, text_len, 0, 0, !o.binary };
         const char *line;
         size_t len;
         while (bp_next (&scan, &line, &len, NULL)) {

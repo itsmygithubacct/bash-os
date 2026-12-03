@@ -552,6 +552,18 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "crlf-per-file",
+      "kind": "parity",
+      "purpose": "Remove transport CRs per file, preserve CRs following LF headers and retain all hunk bytes in binary mode.",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "script": "printf 'x\\n' > a\nprintf 'x\\r\\n' > b\nprintf '%s\\r\\n' '--- a' '+++ a' '@@ -1 +1 @@' '-x' '+y' > change\nprintf '%s\\n' '--- b' '+++ b' '@@ -1 +1 @@' >> change\nprintf '%s\\r\\n' '-x' '+z' >> change\npatch -p0 < change || exit\ncat a b\nprintf 'x\\r\\n' > a\nprintf '%s\\r\\n' '--- a' '+++ a' '@@ -1 +1 @@' '-x' '+y' | patch --binary a || exit\ncat a",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
