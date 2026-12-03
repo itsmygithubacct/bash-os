@@ -478,6 +478,17 @@
       "script": "export LC_ALL=C\nprintf 'a\\001b:y\\nxxxxx:z\\n' | column -t -s :\nprintf 'ab\\007cd\\nef\\ng\\n' | column -c 30 --use-spaces=2",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "typed-json-reordered",
+      "kind": "parity",
+      "purpose": "Keep the numeric type attached to its column when columns change order and a field is empty.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'one:42\\ntwo:-0.5\\nthree:\\n' | column -J -s : -C name=NAME -C name=COUNT,json=number -O COUNT,NAME",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

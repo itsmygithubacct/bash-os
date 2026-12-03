@@ -468,12 +468,19 @@ bcol_columns (const char *spec, const bcol_row *names, int n_cols,
   return 0;
 }
 
+struct bcol_attr {
+  const char *name;
+  size_t len;
+  int right, hide, trunc, wrap, noext;
+  int json_number;
+};
+
 /* One JSON array level: the objects from START along NEXT, at INDENT,
    each followed by a "children" array when FIRST names a child. */
 static void
 bcol_json_level (bcol_row *rows, int start, int indent, const bcol_row *names,
                  const int *vis, int n_vis, int last, const int *first,
-                 const int *next)
+                 const int *next, const struct bcol_attr *attrs)
 {
   for (int r = start, k = 0; r >= 0; r = next[r], k++)
     {
@@ -489,16 +496,18 @@ bcol_json_level (bcol_row *rows, int start, int indent, const bcol_row *names,
           printf ("%*s", indent + 3, "");
           bcol_json_string (names->fields[c], 1);
           fputs (": ", stdout);
-          if (c < rows[r].n && rows[r].fields[c][0])
-            bcol_json_string (rows[r].fields[c], 0);
-          else
+          if (c >= rows[r].n || !rows[r].fields[c][0])
             fputs ("null", stdout);
+          else if (attrs && attrs[c].json_number)
+            fputs (rows[r].fields[c], stdout);
+          else
+            bcol_json_string (rows[r].fields[c], 0);
           fputs (i < last || kids ? ",\n" : "\n", stdout);
         }
       if (kids)
         {
           printf ("%*s\"children\": [\n", indent + 3, "");
-          bcol_json_level (rows, first[r], indent + 6, names, vis, n_vis, last, first, next);
+          bcol_json_level (rows, first[r], indent + 6, names, vis, n_vis, last, first, next, attrs);
           printf ("%*s]\n", indent + 3, "");
         }
     }
@@ -509,7 +518,8 @@ bcol_json_level (bcol_row *rows, int start, int indent, const bcol_row *names,
    row's children (FIRST) nested in a "children" array. */
 static void
 bcol_json (bcol_row *rows, int n_rows, const bcol_row *names, const char *tname,
-           const int *vis, int n_vis, int root, const int *first, const int *next)
+           const int *vis, int n_vis, int root, const int *first, const int *next,
+           const struct bcol_attr *attrs)
 {
   if (n_rows == 0 || root < 0)
     return;
@@ -520,7 +530,7 @@ bcol_json (bcol_row *rows, int n_rows, const bcol_row *names, const char *tname,
   fputs ("{\n   ", stdout);
   bcol_json_string (tname, 1);
   fputs (": [\n", stdout);
-  bcol_json_level (rows, root, 6, names, vis, n_vis, last, first, next);
+  bcol_json_level (rows, root, 6, names, vis, n_vis, last, first, next, attrs);
   fputs ("   ]\n}\n", stdout);
 }
 
@@ -843,12 +853,6 @@ bcol_try_help (void)
   fputs ("Try 'column --help' for more information.\n", stderr);
 }
 
-struct bcol_attr {
-  const char *name;
-  size_t len;
-  int right, hide, trunc, wrap, noext;
-};
-
 static int
 bcol_attribute (const char *spec, struct bcol_attr *a)
 {
@@ -857,6 +861,8 @@ bcol_attribute (const char *spec, struct bcol_attr *a)
     {
       size_t n = strcspn (spec, ",");
       if (n >= 5 && !strncmp (spec, "name=", 5)) { a->name = spec + 5; a->len = n - 5; }
+      else if (n == 11 && !strncmp (spec, "json=number", n)) a->json_number = 1;
+      else if (n == 11 && !strncmp (spec, "json=string", n)) a->json_number = 0;
       else if (n == 5 && !strncmp (spec, "right", n)) a->right = 1;
       else if (n == 4 && !strncmp (spec, "hide", n)) a->hide = 1;
       else if (n == 5 && !strncmp (spec, "trunc", n)) a->trunc = 1;
@@ -1699,7 +1705,7 @@ columnar_cleanup:
     {
       if (rc == EXECUTION_SUCCESS)
         bcol_json (rows, n_rows, &names, tname ? tname : "table", vis, n_vis,
-                   root, table_spec[BCOL_TREE] ? first : NULL, next);
+                   root, table_spec[BCOL_TREE] ? first : NULL, next, nattrs ? attrs : NULL);
       goto cleanup;
     }
   /* -L rows without a single cell: util-linux prints nothing and fails. */
