@@ -1707,6 +1707,39 @@ bp_git_path_ok (char *path)
     }
 }
 
+/* Remove empty parents, bottom up. Keep each parent anchored while
+   descending and never follow a symlink or ascend through "..". */
+static int
+bp_prune_parents (int dir, char *path)
+{
+    char *slash = strchr (path, '/');
+    if (!slash) return 0;
+    *slash = 0;
+    char *next = slash + 1;
+    while (*next == '/') next++;
+    if (!strcmp (path, ".")) return bp_prune_parents (dir, next);
+    if (!*path || !strcmp (path, "..")) return -1;
+    int sub = openat (dir, path, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (sub < 0) return -1;
+    int rc = bp_prune_parents (sub, next);
+    close (sub);
+    return rc == 0 ? unlinkat (dir, path, AT_REMOVEDIR) : -1;
+}
+
+static void
+bp_prune_after_unlink (const char *name)
+{
+    int root = AT_FDCWD;
+    if (*name == '/') {
+        root = open ("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+        if (root < 0) return;
+        while (*name == '/') name++;
+    }
+    char *copy = strdup (name);
+    if (copy) { bp_prune_parents (root, copy); free (copy); }
+    if (root != AT_FDCWD) close (root);
+}
+
 /* Patch one file. Returns 0, 1 (hunks failed or skipped) or 2. */
 static int
 bp_patch_file (const bp_opts *o, bp_file *f)
@@ -1950,7 +1983,10 @@ bp_patch_file (const bp_opts *o, bp_file *f)
             if (bp_backup (o, name) < 0) { builtin_error ("**** Can't back up %s : %s", name, strerror (errno)); rc = 2; goto out; }
         }
         if (remove) {
-            if (existed && unlink (name) < 0) { builtin_error ("**** Can't remove %s : %s", name, strerror (errno)); rc = 2; }
+            if (existed) {
+                if (unlink (name) < 0) { builtin_error ("**** Can't remove %s : %s", name, strerror (errno)); rc = 2; }
+                else bp_prune_after_unlink (name);
+            }
         } else if ((o->output && !strcmp (dest, "-") ? bp_write_lines (stdout, &out)
                                                     : bp_write_file (dest, &out, mode, transfer && !o->output)) < 0) {
             builtin_error ("**** Can't create file %s : %s", dest, strerror (errno));
