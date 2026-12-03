@@ -66,6 +66,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <limits.h>
 #include <time.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -147,7 +148,7 @@ bp_resolve_sockaddr (const char *host, int family, int socktype, int proto,
   hints.ai_protocol = proto;
   int rc = getaddrinfo (name, NULL, &hints, &res);
   if (rc != 0 || !res)
-    return -1;
+    return rc ? rc : EAI_NONAME;
 
   struct addrinfo *chosen = NULL;
   struct addrinfo *first6 = NULL;
@@ -174,7 +175,7 @@ bp_resolve_sockaddr (const char *host, int family, int socktype, int proto,
   if (!chosen)
     {
       freeaddrinfo (res);
-      return -1;
+      return EAI_NONAME;
     }
 
   memset (out, 0, sizeof *out);
@@ -306,11 +307,44 @@ bp_close_echo_socket (void *arg)
   close (*(int *) arg);
 }
 
+struct bp_options {
+  const char *source;
+  int ttl, sndbuf, pmtu, stamp, audible, outstanding, adaptive, verbose, bind_src, rr;
+  unsigned char pattern[16];
+  int pattern_len;
+};
+
+static int
+bp_socket_options (int fd, int family, const struct bp_options *o)
+{
+  int ip = family == AF_INET ? IPPROTO_IP : IPPROTO_IPV6;
+  if (o->source) {
+    struct sockaddr_in a4 = {.sin_family = AF_INET};
+    struct sockaddr_in6 a6 = {.sin6_family = AF_INET6};
+    if (family == AF_INET && inet_pton (family, o->source, &a4.sin_addr) == 1) {
+      if (bind (fd, (struct sockaddr *)&a4, sizeof a4)) return -1;
+    } else if (family == AF_INET6 && inet_pton (family, o->source, &a6.sin6_addr) == 1) {
+      if (bind (fd, (struct sockaddr *)&a6, sizeof a6)) return -1;
+    } else if (setsockopt (fd, SOL_SOCKET, SO_BINDTODEVICE, o->source, strlen (o->source) + 1)) return -1;
+  }
+  if (o->ttl && setsockopt (fd, ip, family == AF_INET ? IP_TTL : IPV6_UNICAST_HOPS,
+                             &o->ttl, sizeof o->ttl)) return -1;
+  if (o->sndbuf && setsockopt (fd, SOL_SOCKET, SO_SNDBUF, &o->sndbuf, sizeof o->sndbuf)) return -1;
+  if (o->pmtu >= 0 && setsockopt (fd, ip, family == AF_INET ? IP_MTU_DISCOVER : IPV6_MTU_DISCOVER,
+                                   &o->pmtu, sizeof o->pmtu)) return -1;
+  if (o->rr) {
+    unsigned char route[40] = {IPOPT_RR, 39, 4};
+    if (family != AF_INET) { errno = EAFNOSUPPORT; return -1; }
+    if (setsockopt (fd, IPPROTO_IP, IP_OPTIONS, route, sizeof route)) return -1;
+  }
+  return 0;
+}
+
 static int
 bp_echo_main (int count, double interval_ms, double timeout_ms,
               double deadline_ms, const char *host,
               const struct sockaddr_storage *dst, socklen_t dstlen, int quiet,
-              int datalen)
+              int datalen, const struct bp_options *o)
 {
   int family = dst->ss_family;
   int proto = family == AF_INET ? IPPROTO_ICMP : IPPROTO_ICMPV6;
@@ -331,6 +365,13 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
   begin_unwind_frame ("ping socket");
   add_unwind_protect (bp_close_echo_socket, &sock);
 
+  if (bp_socket_options (sock, family, o) < 0 ||
+      (raw_socket && o->bind_src && connect (sock, (const struct sockaddr *)dst, dstlen) < 0)) {
+    builtin_error ("socket options: %s", strerror (errno));
+    run_unwind_frame ("ping socket");
+    return 1;
+  }
+  if (o->verbose) fprintf (stderr, "ping: using %s ICMP socket\n", raw_socket ? "raw" : "datagram");
   unsigned short id = (unsigned short) getpid ();
   if (!raw_socket)
     {
@@ -398,6 +439,9 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
       if (!isfinite (tsend)) goto clock_error;
       if (tsend >= run_end) break;
       bp6_build_echo (id, (unsigned short) seq, tsend, tx, txlen);
+      if (o->pattern_len)
+        for (size_t k = 8 + (timed ? 16 : 0); k < txlen; k++)
+          tx[k] = o->pattern[(k - 8) % o->pattern_len];
       if (family == AF_INET)
         {
           tx[0] = ICMP_ECHO;
@@ -422,7 +466,7 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
           double now = bp_now_ms ();
           if (!isfinite (now)) goto clock_error;
           if (now >= deadline)
-            { if (!quiet) printf ("  seq %d: timeout\n", seq); break; }
+            { if (!quiet) printf (o->outstanding ? "no answer yet for icmp_seq=%d\n" : "  seq %d: timeout\n", seq); break; }
           struct pollfd pfd = { sock, POLLIN, 0 };
           int pr = poll (&pfd, 1, (int) ceil (deadline - now));
           if (pr < 0 && errno == EINTR) { QUIT; continue; }
@@ -488,6 +532,12 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
           rtt_sum += rtt;
           rtt_sumsq += rtt * rtt;
           /* Like iputils, no times for a payload too small to carry one. */
+          if (!quiet && o->stamp) {
+            struct timespec wall;
+            clock_gettime (CLOCK_REALTIME, &wall);
+            printf ("[%lld.%06ld] ", (long long) wall.tv_sec, wall.tv_nsec / 1000);
+          }
+          if (!quiet && o->audible) putchar ('\a');
           if (!quiet && timed)
             printf ("%zu bytes from %s: icmp_seq=%u ttl=%d time=%.3f ms\n",
                     txlen, ip_str, (unsigned) seq, hoplimit, rtt);
@@ -500,7 +550,8 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
       /* Interval is measured between sends, including time spent waiting. */
       if (seq < count)
         {
-          double next = fmin (tsend + interval_ms, run_end);
+          double gap = o->adaptive && received ? fmax (2.0, rtt_sum / received) : interval_ms;
+          double next = fmin (tsend + gap, run_end);
           for (;;)
             {
               QUIT;
@@ -544,14 +595,15 @@ interrupted:
 static int
 bashping_main (int count, double interval_ms, double timeout_ms,
                double deadline_ms, const char *host, int family, int quiet,
-               int datalen)
+               int datalen, const struct bp_options *o)
 {
   struct sockaddr_storage ss;
   socklen_t slen = 0;
-  if (bp_resolve_sockaddr (host, family, SOCK_RAW, 0, &ss, &slen) < 0)
-    { builtin_error ("cannot resolve %s", host); return 1; }
+  int rc = bp_resolve_sockaddr (host, family, SOCK_RAW, 0, &ss, &slen);
+  if (rc)
+    { builtin_error ("%s: %s", host, rc == EAI_NONAME ? "Name or service not known" : gai_strerror (rc)); return 2; }
   return bp_echo_main (count, interval_ms, timeout_ms, deadline_ms,
-                       host, &ss, slen, quiet, datalen);
+                       host, &ss, slen, quiet, datalen, o);
 }
 
 /* Forward decl — body comes after bashtraceroute_main. */
@@ -905,10 +957,11 @@ ping_builtin (WORD_LIST *list)
   double timeout_ms = 1000.0;
   double deadline_ms = 0;
   int datalen = 56;
+  struct bp_options options = {.pmtu = -1};
 
   clearerr (stdout);
   reset_internal_getopt ();
-  while ((opt = internal_getopt (list, "46VTc:W:w:i:m:qQ:s:")) != -1)
+  while ((opt = internal_getopt (list, "46VTc:W:w:i:m:qQ:s:I:t:DOap:l:AUvM:S:BR")) != -1)
     {
       long lv; double dv;
       switch (opt)
@@ -920,6 +973,40 @@ ping_builtin (WORD_LIST *list)
           printf ("raw sockets: yes, IDN: no, NLS: no\n");
           return (EXECUTION_SUCCESS);
         case 'T': trace_mode = 1; break;
+        case 'I': options.source = list_optarg; break;
+        case 't':
+          if (bp_parse_int (list_optarg, 1, 255, &lv, "-t TTL") < 0) return EX_USAGE;
+          options.ttl = lv; break;
+        case 'S':
+          if (bp_parse_int (list_optarg, 1, INT_MAX, &lv, "-S SIZE") < 0) return EX_USAGE;
+          options.sndbuf = lv; break;
+        case 'M':
+          if (!strcmp (list_optarg, "do")) options.pmtu = IP_PMTUDISC_DO;
+          else if (!strcmp (list_optarg, "dont")) options.pmtu = IP_PMTUDISC_DONT;
+          else if (!strcmp (list_optarg, "want")) options.pmtu = IP_PMTUDISC_WANT;
+          else if (!strcmp (list_optarg, "probe")) options.pmtu = IP_PMTUDISC_PROBE;
+          else { builtin_error ("unknown PMTU setting: %s", list_optarg); return EX_USAGE; }
+          break;
+        case 'p': {
+          size_t n = strlen (list_optarg);
+          if (!n || n > 32 || strspn (list_optarg, "0123456789abcdefABCDEF") != n) return EX_USAGE;
+          for (size_t k = 0; k < n; k += 2) {
+            char pair[] = {list_optarg[k], list_optarg[k+1], 0};
+            options.pattern[options.pattern_len++] = strtoul (pair, NULL, 16);
+          }
+          break;
+        }
+        case 'l':
+          if (bp_parse_int (list_optarg, 1, 1, &lv, "-l preload (one outstanding probe supported)") < 0) return EX_USAGE;
+          break;
+        case 'D': options.stamp = 1; break;
+        case 'O': options.outstanding = 1; break;
+        case 'a': options.audible = 1; break;
+        case 'A': options.adaptive = 1; break;
+        case 'U': break; /* RTT is already measured in user space. */
+        case 'v': options.verbose = 1; break;
+        case 'B': options.bind_src = 1; break;
+        case 'R': options.rr = 1; break;
         case 'c':
           if (bp_parse_int (list_optarg, 1, 10000, &lv, "-c COUNT") < 0)
             return (EX_USAGE);
@@ -1014,8 +1101,7 @@ ping_builtin (WORD_LIST *list)
   if (interval_ms < 100) interval_ms = 100;
   if (timeout_ms < 100) timeout_ms = 100;
 
-  return bashping_main (count, interval_ms, timeout_ms, deadline_ms, host, family, quiet, datalen) == 0
-         ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  return bashping_main (count, interval_ms, timeout_ms, deadline_ms, host, family, quiet, datalen, &options);
 }
 
 char *ping_doc[] = {
@@ -1262,7 +1348,7 @@ bashtraceroute_main (int max_ttl, int probes_per_hop, double timeout_ms,
 {
   struct sockaddr_storage ss;
   socklen_t slen = 0;
-  if (bp_resolve_sockaddr (host, family, SOCK_DGRAM, IPPROTO_UDP, &ss, &slen) < 0)
+  if (bp_resolve_sockaddr (host, family, SOCK_DGRAM, IPPROTO_UDP, &ss, &slen) != 0)
     {
       builtin_error ("cannot resolve %s", host);
       return 1;
