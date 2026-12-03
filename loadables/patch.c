@@ -474,7 +474,6 @@ out:
     return rc;
 }
 
-/* Parse the patch into files and hunks. Returns 0, or 2 after a message. */
 /* Extended Git records can stand alone or immediately precede a unified
    header. Leave the first non-header line for the normal hunk reader. */
 typedef struct {
@@ -552,6 +551,7 @@ bp_git_names (const char *s, size_t n, bp_file *f)
     return 0;
 }
 
+/* Parse the patch into files and hunks. Returns 0, or 2 after a message. */
 static int
 bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
 {
@@ -591,6 +591,11 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
         int unified = !context && len >= 4 && !strncmp (line, "--- ", 4)
             && bp_peek (&r, 0, &next, &next_len) && next_len >= 4 && !strncmp (next, "+++ ", 4)
             && bp_peek (&r, 1, &next2, &next2_len) && next2_len >= 4 && !strncmp (next2, "@@ -", 4);
+        if (git_names && len >= 4 && !memcmp (line, "--- ", 4) && !unified) {
+            builtin_error ("incomplete Git patch at line %ld", r.number);
+            bp_free_files (files, n);
+            return 2;
+        }
         int normal = !unified && !context && bp_normal_cmd (line, len, &l1, &l2, &cmd, &r1, &r2);
         if (!git_names && !unified && !normal && !context) continue;
 
@@ -2034,8 +2039,6 @@ bp_number_error (const char *what, const char *val, int r)
     return 2;
 }
 
-/* glibc getopt's missing-argument line, then GNU patch's Try line (which
-   patch, unlike coreutils, prefixes with its name). */
 static int
 bp_get_option (const char *val)
 {
@@ -2047,6 +2050,8 @@ bp_get_option (const char *val)
     return 2;
 }
 
+/* glibc getopt's missing-argument line, then GNU patch's Try line (which
+   patch, unlike coreutils, prefixes with its name). */
 static int
 bp_missing_arg (const char *word, int c)
 {
