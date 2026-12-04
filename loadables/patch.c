@@ -2598,6 +2598,8 @@ patch_builtin (WORD_LIST *list)
     o.maxfuzz = 2;
     const char *define = NULL, *input = NULL, *dir = NULL, *operands[2] = { NULL, NULL };
     int nops = 0, end_options = 0;
+    /* POSIXLY_CORRECT selects --posix (options may still turn parts off). */
+    if (getenv ("POSIXLY_CORRECT")) { o.posix = 1; o.backup_mismatch = 0; }
 
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
@@ -2730,7 +2732,11 @@ patch_builtin (WORD_LIST *list)
             }
             continue;
         }
-        if (nops >= 2) { builtin_error ("**** Only one file and one patch can be given"); return 2; }
+        if (nops >= 2) {
+            builtin_error ("%s: extra operand", w);
+            builtin_error ("Try 'patch --help' for more information.");
+            return 2;
+        }
         operands[nops++] = w;
         if (o.posix) end_options = 1;
     }
