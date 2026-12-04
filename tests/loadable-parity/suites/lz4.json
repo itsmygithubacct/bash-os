@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "loadable": "lz4",
+  "reference": "Installed lz4 1.10.0 command (Debian 13). Both sides use the reference liblz4 frame encoder, so compressed bytes are compared directly, and the installed lz4 decodes the candidate's output.",
+  "coverage": [
+    "Compressing standard input writes the same frame bytes as the reference: magic, FLG with block independence and content checksum, a block size chosen for the small input, and the checksum. Levels 1, 9 and 12 cover the fast and high-compression coders.",
+    "With no output operand, FILE becomes FILE.lz4 and the input is kept; FILE.lz4 decodes back to FILE with the source's mode and contents. A second operand names the output.",
+    "Input above 4 MiB takes the streaming path: a header with the 4 MiB block size, several blocks and the end mark, byte for byte as the reference. Also -B4 (64 KiB blocks) and -BD (linked blocks) on the same data, decoded by the installed lz4.",
+    "Frames written by the installed lz4 with a block checksum, content size, linked blocks, high levels and the legacy format all decode; two concatenated frames decode as one stream.",
+    "-m takes every operand as an input: each FILE gets FILE.lz4; then -d -m --rm turns them back and removes the .lz4 files, with -f replacing the kept originals.",
+    "-m -c writes each input's frame to standard output in turn, and -dc -m decodes them back to standard output.",
+    "An existing output is not replaced: with -q there is no question and the status is 1; with the default level the question reads its answer from standard input (empty here), and the output is kept.",
+    "Damaged input ends with the reference program's numbered errors: 44 for an unknown first header, 34 for a wrong content checksum, 26 for a frame cut short. The partial output that was already written is kept.",
+    "-dcf copies input that is not LZ4 unchanged, as lz4cat does; without -f the same input is error 44.",
+    "-t decodes and checks without writing; a damaged frame fails.",
+    "Decompressing a name without .lz4 and no output name cannot choose an output (status 1); a third operand without -m is refused with status 1.",
+    "At the default level a file-to-file run reports the output name and the byte counts on standard error, after one progress line; the exact text is compared."
+  ],
+  "exclusions": [
+    "Benchmark (-b), dictionaries (-D), --list and directory recursion (-r) are not covered; the builtin rejects -b and -D and treats -r as -m.",
+    "Progress lines are printed once per run, not on a timer; only single-block runs, where the reference also prints one line, compare stderr text.",
+    "Sparse output files are not created; the decoded bytes are the same.",
+    "The overwrite question is only checked with an empty answer; terminal input is not exercised."
+  ],
+  "cases": [
+    {
+      "id": "stdin-to-stdout-bytes",
+      "kind": "parity",
+      "purpose": "Compressing standard input writes the same frame bytes as the reference: magic, FLG with block independence and content checksum, a block size chosen for the small input, and the checksum. Levels 1, 9 and 12 cover the fast and high-compression coders.",
+      "requires": [
+        "lz4"
+      ],
+      "script": "printf 'hello hello hello hello lz4\\n' > plain\nfor l in '' -1 -9 -12; do lz4 $l < plain; done\nseq 1 3000 | lz4 -c\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "file-to-file-names",
+      "kind": "parity",
+      "purpose": "With no output operand, FILE becomes FILE.lz4 and the input is kept; FILE.lz4 decodes back to FILE with the source's mode and contents. A second operand names the output.",
+      "requires": [
+        "lz4",
+        "cmp"
+      ],
+      "script": "seq 1 500 > s\nchmod 640 s\nlz4 -q s\nmv s orig\nlz4 -q -d s.lz4\n/usr/bin/cmp s orig\nlz4 -q orig named.lz4\nlz4 -q -d named.lz4 named.out\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "multi-block-stream",
+      "kind": "parity",
+      "purpose": "Input above 4 MiB takes the streaming path: a header with the 4 MiB block size, several blocks and the end mark, byte for byte as the reference. Also -B4 (64 KiB blocks) and -BD (linked blocks) on the same data, decoded by the installed lz4.",
+      "requires": [
+        "lz4",
+        "cmp",
+        "sha256sum"
+      ],
+      "script": "seq 1 650000 > big\nlz4 -c big | /usr/bin/sha256sum\nlz4 -q -c -B4 big | /usr/bin/lz4 -dc | /usr/bin/cmp - big\nlz4 -q -c -BD -B5 big | /usr/bin/lz4 -dc | /usr/bin/cmp - big\nrm big\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "interop-reference-encoded",
+      "kind": "parity",
+      "purpose": "Frames written by the installed lz4 with a block checksum, content size, linked blocks, high levels and the legacy format all decode; two concatenated frames decode as one stream.",
+      "requires": [
+        "lz4",
+        "cmp",
+        "wc"
+      ],
+      "script": "seq 1 4000 > s\n/usr/bin/lz4 -q -c -BX s > a.lz4\n/usr/bin/lz4 -q -c --content-size -BD -9 s > b.lz4\n/usr/bin/lz4 -q -c -l s > c.lz4\nfor f in a b c; do lz4 -dc $f.lz4 | /usr/bin/cmp - s; done\ncat a.lz4 b.lz4 > ab.lz4\nlz4 -dc ab.lz4 | /usr/bin/wc -l\nrm a.lz4 b.lz4 c.lz4 ab.lz4\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "multiple-inputs-and-rm",
+      "kind": "parity",
+      "purpose": "-m takes every operand as an input: each FILE gets FILE.lz4; then -d -m --rm turns them back and removes the .lz4 files, with -f replacing the kept originals.",
+      "requires": [
+        "lz4"
+      ],
+      "script": "printf 'one\\n' > a\nprintf 'two\\n' > b\nlz4 -q -m a b\nlz4 -q -d -m -f --rm a.lz4 b.lz4\ncat a b\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "multiple-to-stdout",
+      "kind": "parity",
+      "purpose": "-m -c writes each input's frame to standard output in turn, and -dc -m decodes them back to standard output.",
+      "requires": [
+        "lz4"
+      ],
+      "script": "printf 'one\\n' > a\nprintf 'two\\n' > b\nlz4 -m -c a b > both.lz4\nlz4 -d -m -c both.lz4\nlz4 -d -m -c both.lz4 both.lz4\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "existing-output-not-overwritten",
+      "kind": "parity",
+      "purpose": "An existing output is not replaced: with -q there is no question and the status is 1; with the default level the question reads its answer from standard input (empty here), and the output is kept.",
+      "requires": [
+        "lz4"
+      ],
+      "script": "printf 'x\\n' > a\nprintf 'keep\\n' > a.lz4\nstatus=0; lz4 -q a || status=$?\necho q=$status\nstatus=0; lz4 a < /dev/null 2>/dev/null || status=$?\necho d=$status\ncat a.lz4\nlz4 -q -f a\nlz4 -dc a.lz4\n",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "decompress-errors",
+      "kind": "parity",
+      "purpose": "Damaged input ends with the reference program's numbered errors: 44 for an unknown first header, 34 for a wrong content checksum, 26 for a frame cut short. The partial output that was already written is kept.",
+      "requires": [
+        "lz4",
+        "od",
+        "dd"
+      ],
+      "script": "printf 'abc' | lz4 > a.lz4\nprintf 'not lz4 data' > bad.lz4\ns=0; lz4 -dc bad.lz4 || s=$?; echo bad=$s\nhead -c 15 a.lz4 > cut.lz4\ns=0; lz4 -dc cut.lz4 || s=$?; echo cut=$s\n/usr/bin/od -An -tx1 a.lz4 > hex\ncp a.lz4 crc.lz4\nprintf 'X' | /usr/bin/dd of=crc.lz4 bs=1 seek=18 conv=notrunc 2>/dev/null\ns=0; lz4 -dc crc.lz4 || s=$?; echo crc=$s\n",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "pass-through-and-lz4cat",
+      "kind": "parity",
+      "purpose": "-dcf copies input that is not LZ4 unchanged, as lz4cat does; without -f the same input is error 44.",
+      "requires": [
+        "lz4"
+      ],
+      "script": "printf 'plain\\n' > p\nlz4 -dcf p\nprintf 'x\\n' | lz4 > x.lz4\nlz4 -dcf x.lz4\ns=0; lz4 -dc p 2>/dev/null || s=$?; echo $s\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "test-mode",
+      "kind": "parity",
+      "purpose": "-t decodes and checks without writing; a damaged frame fails.",
+      "requires": [
+        "lz4"
+      ],
+      "script": "seq 1 100 | lz4 > g.lz4\nlz4 -q -t g.lz4; echo ok=$?\nhead -c 20 g.lz4 > t.lz4\ns=0; lz4 -q -t t.lz4 2>/dev/null || s=$?; echo cut=$s\nls\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "unknown-suffix-and-extra-operand",
+      "kind": "parity",
+      "purpose": "Decompressing a name without .lz4 and no output name cannot choose an output (status 1); a third operand without -m is refused with status 1.",
+      "requires": [
+        "lz4"
+      ],
+      "script": "printf 'x\\n' > a\ns=0; lz4 -d a 2>/dev/null || s=$?; echo suffix=$s\ns=0; lz4 a b c 2>/dev/null || s=$?; echo extra=$s\nls\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verbose-summary",
+      "kind": "parity",
+      "purpose": "At the default level a file-to-file run reports the output name and the byte counts on standard error, after one progress line; the exact text is compared.",
+      "requires": [
+        "lz4",
+        "tr"
+      ],
+      "script": "printf 'abc' > a\nlz4 a 2> err\n/usr/bin/tr '\\r' '|' < err\nlz4 -d -f a.lz4 2> err\n/usr/bin/tr '\\r' '|' < err\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

@@ -24,7 +24,8 @@ for name in sorted(selected):
     directory = root/'loadables'/name
     if not directory.is_dir(): raise SystemExit(f'missing helper directory: {name}')
     sources = sorted(p for p in directory.iterdir() if p.is_file() and p.suffix in ['.c','.h','.data'])
-    headers = {p.name: name+'_'+p.name for p in sources if p.suffix in ['.h','.data']}
+    # .c files too: a vendored source may include another (lz4hc.c includes lz4.c).
+    headers = {p.name: name+'_'+p.name for p in sources}
     for source in sources:
         flat = name+'_'+source.name
         target = stage/'builtins'/flat

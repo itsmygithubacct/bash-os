@@ -10,7 +10,7 @@ manifest=json.loads(Path('config/helpers.json').read_text())['helpers']
 vendored_doc=json.loads(Path('config/vendored-files.json').read_text())
 problems=[]
 allowed={'MIT','ISC','Public domain','Apache-2.0','LGPL-2.1','LGPL-2.1-or-later',
-         'BSD-2-Clause OR CC0-1.0','BSD-3-Clause','MIT AND Unicode-DFS-2016'}
+         'BSD-2-Clause','BSD-2-Clause OR CC0-1.0','BSD-3-Clause','MIT AND Unicode-DFS-2016'}
 for directory in Path('loadables').glob('_*'):
     if directory.is_dir() and directory.name not in manifest:
         problems.append(f'unregistered helper: {directory}')

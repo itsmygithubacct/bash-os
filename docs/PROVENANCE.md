@@ -94,6 +94,7 @@ configuration. See [Perl inside Bash](perl.md).
 | `_mbedtls` | Apache-2.0, selected from the upstream dual licence |
 | `_libssh` | LGPL-2.1, source notices retained |
 | `_monocypher` | BSD-2-Clause OR CC0-1.0 |
+| `_lz4` | BSD-2-Clause, liblz4 1.10.0 library only (not the GPL-2 CLI); `LICENSE.txt` retained |
 | `_sha1dc`, `_bashauth`, `_bashos_authcrypto`, `_stb` | MIT, per-tree notices |
 | `_md4` | Public-domain dedication with BSD fallback notice |
 | `_tree_sitter` | MIT with Unicode/ICU notices for bundled Unicode headers |

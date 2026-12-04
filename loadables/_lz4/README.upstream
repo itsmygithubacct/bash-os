@@ -1,0 +1,22 @@
+lz4 1.10.0 library — vendored from
+https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz
+sha256 537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b
+
+License: BSD-2-Clause (lib/LICENSE, copied verbatim to LICENSE.txt).
+Only the library under lib/ is vendored; the GPL-2 command-line program
+under programs/ is not used. The lz4 builtin (loadables/lz4.c) is our own
+code over this library.
+
+Files used by bash-os (copied unmodified from lib/):
+    lz4.c lz4.h             block format, fast levels
+    lz4hc.c lz4hc.h         high-compression levels (3..12)
+    lz4frame.c lz4frame.h lz4frame_static.h   frame format
+    xxhash.c xxhash.h       XXH32 for header and content checksums
+    LICENSE.txt             lib/LICENSE verbatim
+
+lz4hc.c includes "lz4.c" for its shared definitions; config/stage-helpers.py
+maps that include to the staged copy as it does for headers.
+
+Refresh: download the new tarball, check its sha256, copy the files above
+from lib/, update the version and hash here, and rerun
+tests/loadable-parity/suites/lz4.json.

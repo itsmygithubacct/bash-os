@@ -29,6 +29,21 @@
         "-lzstd"
       ]
     },
+    "lz4": {
+      "helpers": [
+        "_lz4"
+      ]
+    },
+    "lz4cat": {
+      "helpers": [
+        "_lz4"
+      ]
+    },
+    "unlz4": {
+      "helpers": [
+        "_lz4"
+      ]
+    },
     "zstdcat": {
       "libs": [
         "-lzstd"
@@ -517,6 +532,11 @@
       "libs": [
         "-lz"
       ]
+    },
+    "_lz4": {
+      "license": "BSD-2-Clause",
+      "notice": "LICENSE.txt",
+      "requires": []
     },
     "_monocypher": {
       "license": "BSD-2-Clause OR CC0-1.0",
