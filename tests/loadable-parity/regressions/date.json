@@ -331,6 +331,17 @@
       "script": "export TZ=UTC0\nfor suffix in '0 months' '1 month' '2 months' '2 months ago' '12 MONTHS'; do\n    date -d \"2024-01-15 $suffix\" +%F || exit 1\ndone\ntouch -d 2024-01-15 ref || exit 1\nfor weekday in '2 mon.' '2 Monday'; do\n    touch -r ref -d \"$weekday\" result && date -r result +%F || exit 1\ndone",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "exported-tz-reaches-date",
+      "kind": "parity",
+      "purpose": "A TZ exported inside the shell, after an earlier date call, changes the zone the next date call uses, and a one-command TZ prefix does not stick.",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "unset TZ\ndate -d @0 +%Z >/dev/null\nexport TZ=Asia/Tokyo\ndate -d @0 '+%Z %H'\nTZ=UTC date -d @0 '+%Z %H'\ndate -d @0 '+%Z %H'\nTZ=Europe/Paris; export TZ\ndate -d @0 '+%Z %H'"
     }
   ]
 }
