@@ -19,8 +19,8 @@
     {
       "id": "builtin_help_contract",
       "kind": "contract",
-      "purpose": "Check Bash reports col as a builtin and that help exposes the documented col [-b] [FILE...] synopsis; metadata is not operation coverage.",
-      "script": "kind=$(type -t col)\n[[ $kind == builtin ]]\nhelp_text=$(help col)\n[[ $help_text == *\"col [-b] [FILE...]\"* ]]\nprintf '%s\\n' \"$kind\"",
+      "purpose": "Check Bash reports col as a builtin and that help exposes the documented col [-bfhpx] [-l NUM] [FILE...] synopsis; metadata is not operation coverage.",
+      "script": "kind=$(type -t col)\n[[ $kind == builtin ]]\nhelp_text=$(help col)\n[[ $help_text == *\"col [-bfhpx] [-l NUM] [FILE...]\"* ]]\nprintf '%s\\n' \"$kind\"",
       "expected_status": 0,
       "stdout": "builtin\n",
       "stderr": "empty"
@@ -172,6 +172,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "A\nA\n"
+    },
+    {
+      "id": "tabs-carriage-return-overstrike",
+      "kind": "parity",
+      "purpose": "a6-070: blank runs become tabs by default (-x keeps spaces), a carriage return or backspace overstrikes, -b keeps the last character, and -l/-p/-f are accepted.",
+      "requires": [
+        "col"
+      ],
+      "script": "printf 'a        b\\na\\rb\\nab\\b\\b__\\na \\b_\\n' | col | od -An -c\nprintf 'a\\tb\\nfoo\\rbar  baz\\n' | col -bx | od -An -c\nprintf 'x\\n' | col -l 5 -p -f\nprintf 'y\\n' | col --lines=3 --pass --fine",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

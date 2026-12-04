@@ -1831,21 +1831,72 @@ bcol_character (const char *s, size_t len, wchar_t *wc, int *valid)
  * col verb.
  * =================================================================== */
 
-/* With -b the last glyph at a screen position wins. Keep offsets into the
-   input line so overwriting a character never splits its encoded bytes. */
+/* Each line is laid out on a grid of screen cells, as util-linux col does:
+   a carriage return or backspace moves the cursor back, a space only moves
+   it, and runs of blank cells come out as tabs unless -x (a6-070). With -b
+   the last glyph at a position wins; otherwise every glyph drawn there is
+   kept and written as an overstrike (first, backspace, next). Offsets into
+   the input line keep each character's encoded bytes whole. */
+struct col_glyph {
+  const char *bytes;
+  size_t len;
+  char escaped;
+  int width;
+};
+
 struct col_cell {
   const char *bytes;
   size_t len;
   int width;
   char escaped;
+  size_t nunder;
+  struct col_glyph *under;
 };
+
+static void
+col_clear_cell (struct col_cell *c)
+{
+  free (c->under);
+  memset (c, 0, sizeof *c);
+}
+
+/* Write GLYPH at cell C, keeping what was there underneath unless -b. */
+static int
+col_put (struct col_cell *c, int overwrite, struct col_glyph glyph, int width)
+{
+  if (!overwrite && (c->bytes || c->escaped) && c->width > 0)
+    {
+      struct col_glyph *u = reallocarray (c->under, c->nunder + 1, sizeof *u);
+      if (!u) return -1;
+      u[c->nunder++] = (struct col_glyph){ c->bytes, c->len, c->escaped, c->width };
+      c->under = u;
+    }
+  else if (overwrite && c->under)
+    {
+      free (c->under);
+      c->under = NULL;
+      c->nunder = 0;
+    }
+  c->bytes = glyph.bytes;
+  c->len = glyph.len;
+  c->escaped = glyph.escaped;
+  c->width = width;
+  return 0;
+}
+
+static void
+col_write_glyph (const char *bytes, size_t len, char escaped, int *last)
+{
+  if (escaped) { putchar (escaped); *last = (unsigned char) escaped; }
+  else if (bytes) { fwrite (bytes, 1, len, stdout); *last = (unsigned char) bytes[len - 1]; }
+}
 
 static int
 col_line (const char *line, size_t len, int overwrite, int spaces, int *last)
 {
   struct col_cell *cells = NULL;
   size_t cap = 0, cursor = 0, used = 0;
-  int newline = len && line[len - 1] == '\n';
+  int newline = len && line[len - 1] == '\n', rc = 0;
   for (size_t pos = 0; pos < len - newline; )
     {
       wchar_t wc;
@@ -1860,32 +1911,11 @@ col_line (const char *line, size_t len, int overwrite, int spaces, int *last)
           continue;
         }
       if (valid && wc >= 0x80 && wc <= 0x9f) continue;
-      if (valid && (wc == '\t' || wc == '\r' || wc == '\b'))
-        {
-          if (wc == '\t')
-            {
-              size_t gap = 8 - cursor % 8;
-              if (!overwrite && spaces) { for (size_t i = 0; i < gap; i++) putchar (' '); }
-              else if (!overwrite) putchar ('\t');
-              cursor += gap;
-            }
-          else
-            {
-              if (!overwrite) putchar ((int) wc);
-              cursor = wc == '\r' || !cursor ? 0 : cursor - 1;
-            }
-          if (!overwrite) *last = (int)wc;
-          continue;
-        }
+      if (valid && wc == '\t') { cursor += 8 - cursor % 8; continue; }
+      if (valid && wc == '\r') { cursor = 0; continue; }
+      if (valid && wc == '\b') { if (cursor) cursor--; continue; }
+      if (valid && wc == ' ') { cursor++; continue; }
       int width = valid ? wcwidth (wc) : 4;
-      if (!overwrite)
-        {
-          if (valid) fwrite (bytes, 1, n, stdout);
-          else printf ("\\x%02x", (unsigned char)*bytes);
-          if (width > 0) cursor += width;
-          *last = (unsigned char)bytes[n - 1];
-          continue;
-        }
       if (width == 0 && cursor && cursor <= used)
         {
           size_t lead = cursor - 1;
@@ -1900,34 +1930,45 @@ col_line (const char *line, size_t len, int overwrite, int spaces, int *last)
           size_t needed = cursor + width;
           size_t next = needed > cap * 2 ? needed : cap * 2;
           struct col_cell *buf = reallocarray (cells, next, sizeof *cells);
-          if (!buf) { free (cells); return -1; }
+          if (!buf) { rc = -1; break; }
           memset (buf + cap, 0, (next - cap) * sizeof *buf);
           cells = buf; cap = next;
         }
-      /* Remove any previously drawn wide glyph touched by the new one. */
-      for (size_t i = cursor; i < cursor + width && i < used; i++)
+      /* With -b, remove any previously drawn wide glyph touched by the new
+         one; otherwise both are kept as an overstrike. */
+      for (size_t i = cursor; overwrite && i < cursor + width && i < used; i++)
         {
           size_t start = i;
           while (start && cells[start].width < 0) start--;
           if (cells[start].width > 1)
-            memset (cells + start, 0, cells[start].width * sizeof *cells);
+            {
+              int w = cells[start].width;
+              for (int k = 0; k < w; k++)
+                col_clear_cell (cells + start + k);
+            }
         }
       if (!valid)
         {
           char escaped[5];
           snprintf (escaped, sizeof escaped, "\\x%02x", (unsigned char)*bytes);
           for (int i = 0; i < 4; i++)
-            cells[cursor++] = (struct col_cell){ .escaped = escaped[i], .width = 1 };
+            if (col_put (&cells[cursor++], overwrite, (struct col_glyph){ .escaped = escaped[i] }, 1) < 0)
+              rc = -1;
         }
       else
         {
-          cells[cursor++] = (struct col_cell){ .bytes = bytes, .len = n, .width = width };
+          int below = cells[cursor].width;
+          if (col_put (&cells[cursor++], overwrite, (struct col_glyph){ bytes, n, 0, width }, width) < 0)
+            rc = -1;
           for (int i = 1; i < width; i++)
-            cells[cursor++] = (struct col_cell){ .width = -1 };
+            cells[cursor++].width = -1;
+          /* An overstrike keeps the wider glyph's cells. */
+          if (!overwrite && below > width)
+            cells[cursor - width].width = below;
         }
       if (cursor > used) used = cursor;
     }
-  for (size_t i = 0; i < used; )
+  for (size_t i = 0; rc == 0 && i < used; )
     {
       struct col_cell *c = &cells[i];
       if (!c->bytes && !c->escaped && !c->width)
@@ -1944,13 +1985,21 @@ col_line (const char *line, size_t len, int overwrite, int spaces, int *last)
         }
       else
         {
-          if (c->escaped) { putchar (c->escaped); *last = c->escaped; }
-          else if (c->bytes)
-            { fwrite (c->bytes, 1, c->len, stdout); *last = (unsigned char)c->bytes[c->len - 1]; }
+          for (size_t k = 0; k < c->nunder; k++)
+            {
+              col_write_glyph (c->under[k].bytes, c->under[k].len, c->under[k].escaped, last);
+              for (int b = c->under[k].width > 1 ? c->under[k].width : 1; b > 0; b--)
+                putchar ('\b');
+              *last = '\b';
+            }
+          col_write_glyph (c->bytes, c->len, c->escaped, last);
           i++;
         }
     }
+  for (size_t i = 0; i < cap; i++)
+    free (cells[i].under);
   free (cells);
+  if (rc < 0) return -1;
   if (newline) { putchar ('\n'); *last = '\n'; }
   return 0;
 }
@@ -1977,15 +2026,46 @@ col_builtin (WORD_LIST *list)
       /* util-linux col -h/--tabs: spaces to tabs, which is the default. */
       if (strcmp (w, "--tabs") == 0) { spaces = 0; continue; }
       if (strcmp (w, "--spaces") == 0) { spaces = 1; continue; }
-      if (w[0] == '-' && w[1] && !w[1 + strspn (w + 1, "bxh")])
+      if (w[0] == '-' && w[1] && !w[1 + strspn (w + 1, "bxhpf")])
         {
           for (const char *q = w + 1; *q; q++)
-            if (*q == 'b') bflag = 1; else spaces = *q == 'x';
+            if (*q == 'b') bflag = 1;
+            else if (*q == 'x' || *q == 'h') spaces = *q == 'x';
           continue;
         }
       if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0)
         { puts ("col 1.0 (bash-loadable)"); return EXECUTION_SUCCESS; }
       if (strcmp (w, "--no-backspaces") == 0) { bflag = 1; continue; }
+      /* -l/--lines sets util-linux's buffer size and -p/--pass and
+         -f/--fine adjust its control handling; lines here are laid out
+         whole, so they are accepted and need no state (a6-070). */
+      if (strcmp (w, "--pass") == 0 || strcmp (w, "--fine") == 0) continue;
+      if (strcmp (w, "-l") == 0 || strcmp (w, "--lines") == 0
+          || strncmp (w, "-l", 2) == 0 || strncmp (w, "--lines=", 8) == 0)
+        {
+          const char *num = w[1] == 'l' ? (w[2] ? w + 2 : NULL)
+                            : (w[7] == '=' ? w + 8 : NULL);
+          if (!num)
+            {
+              if (!p->next)
+                {
+                  bos_shim_missing_arg (w, 'l', "col");
+                  return EXECUTION_FAILURE;
+                }
+              p = p->next;
+              num = p->word->word;
+            }
+          char *end = NULL;
+          errno = 0;
+          unsigned long v = strtoul (num, &end, 10);
+          if (errno || end == num || *end || v == 0 || num[0] == '-')
+            {
+              fflush (stdout);
+              fprintf (stderr, "%s: invalid number of lines: '%s'\n", bos_shim_prog_name ("col"), num);
+              return EXECUTION_FAILURE;
+            }
+          continue;
+        }
       if (w[0] == '-' && w[1] != '\0' && strcmp (w, "-") != 0)
         {
           bos_shim_bad_option (w, w[1], "col");
@@ -2213,14 +2293,21 @@ struct builtin column_struct = {
 char *col_doc[] = {
   "Filter CTL-H overstrike sequences (util-linux col).",
   "",
-  "    col [-b] [FILE...]",
+  "    col [-bfhpx] [-l NUM] [FILE...]",
   "    col --help | --version",
   "",
-  "  -b   drop backspace and the character it overstrikes (no overprint)",
+  "  -b, --no-backspaces  keep only the last character drawn at each column",
+  "  -x, --spaces         write blank runs as spaces, not tabs",
+  "  -h, --tabs           write blank runs as tabs (the default)",
+  "  -l, --lines NUM      accepted; util-linux's line buffer size",
+  "  -p, --pass           accepted; unknown controls are passed through",
+  "  -f, --fine           accepted; half-line motions",
   "  -H, --help     show usage",
   "  -V, --version  show version",
   "",
-  "Without -b, backspace overstrike bytes are preserved. Escape pairs and decoded C1 controls are dropped.",
+  "Carriage returns and backspaces move back on the line; without -b the",
+  "characters drawn at one column come out as overstrikes. Escape pairs",
+  "and decoded C1 controls are dropped.",
   "Invalid multibyte bytes are displayed as \\xNN.",
   (char *) NULL
 };
@@ -2230,7 +2317,7 @@ struct builtin col_struct = {
   col_builtin,
   BUILTIN_ENABLED,
   col_doc,
-  "col [-b] [FILE...]",
+  "col [-bfhpx] [-l NUM] [FILE...]",
   0
 };
 
