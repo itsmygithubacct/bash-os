@@ -1215,6 +1215,33 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
        !strcmp (cap, "ich") || !strcmp (cap, "dch") ||
        !strcmp (cap, "dl") || !strcmp (cap, "il")))
     return 1;
+  /* String capabilities these entries do not define, so print nothing and
+     exit 1 as ncurses does (a4-134). */
+  {
+    static const char *const absent[][2] = {
+      { "linux", "smcup" }, { "linux", "rmcup" }, { "linux", "sitm" },
+      { "linux", "ritm" }, { "linux", "smkx" }, { "linux", "rmkx" },
+      { "vt100", "smcup" }, { "vt100", "rmcup" }, { "vt100", "civis" },
+      { "vt100", "cnorm" }, { "vt100", "sitm" }, { "vt100", "ritm" },
+      { "vt100", "dim" }, { "vt100", "kf12" },
+      { "screen-256color", "sitm" }, { "screen-256color", "ritm" },
+    };
+    static const char *const longname[][2] = {
+      { "enter_ca_mode", "smcup" }, { "exit_ca_mode", "rmcup" },
+      { "enter_italics_mode", "sitm" }, { "exit_italics_mode", "ritm" },
+      { "keypad_xmit", "smkx" }, { "keypad_local", "rmkx" },
+      { "cursor_invisible", "civis" }, { "cursor_normal", "cnorm" },
+      { "enter_dim_mode", "dim" }, { "key_f12", "kf12" },
+    };
+    const char *sc = cap;
+    size_t k;
+    for (k = 0; k < sizeof longname / sizeof longname[0]; k++)
+      if (!strcmp (cap, longname[k][0]))
+        sc = longname[k][1];
+    for (k = 0; k < sizeof absent / sizeof absent[0]; k++)
+      if (!strcmp (term, absent[k][0]) && !strcmp (sc, absent[k][1]))
+        return 1;
+  }
   tmpl = parameter_template (cap, term);
   if (!args && tmpl)
     return bind_or_print (var, tmpl, 0);
