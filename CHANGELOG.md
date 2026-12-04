@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `file -l` and `file -k` read `/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when the file 5.46 database is installed. Ordinary classification stays on the curated table.
 - `less` on a directory prints `PATH is a directory` on standard output and exits 0. `less -f` on a directory prints `read error` the same way.
 - `less` accepts `--status-line`, `--no-search-header-columns`, `--no-search-header-lines`, and the uppercase `--PROC-BACKSPACE`, `--PROC-RETURN`, and `--PROC-TAB` names (less 668). They need no argument.
 - `shuf --random-source` deals bytes as GNU shuf 9.7 does: one buffered integer, Fisher-Yates, leftover bits kept. A source that runs out fails with `end of file` and prints nothing.
