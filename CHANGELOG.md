@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `less` accepts `--status-line`, `--no-search-header-columns`, `--no-search-header-lines`, and the uppercase `--PROC-BACKSPACE`, `--PROC-RETURN`, and `--PROC-TAB` names (less 668). They need no argument.
 - `shuf --random-source` deals bytes as GNU shuf 9.7 does: one buffered integer, Fisher-Yates, leftover bits kept. A source that runs out fails with `end of file` and prints nothing.
 - `awk`, `nawk`, and `mawk` read a numeric literal as decimal, so `0x10` is 0 next to the name `x10` and `010` is ten. The gawk dialect still reads `0x10` as 16.
 - `grep` reports `input file is also the output` and exits 2 when a regular input is also standard output, as GNU grep 3.11 does. `-q`, `-c`, `-l`, `-L`, and `-m` 0 or 1 still read that file.
