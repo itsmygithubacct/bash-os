@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "awk",
-  "reference": "Parity cases call GNU awk via the gawk executable in reference Bash, except mawk-numeric-literals, which calls mawk (and the gawk dialect on one line). A small Bash function dispatches to the awk builtin only when that builtin exists, which occurs in the candidate. The runner checks the reference exit status, then compares stdout bytes, stderr policy, and relative fixture trees (contents, modes, hardlinks, and symlink targets). The sole contract case uses Bash type/help builtins and the source's awk_doc text; its expected stdout is stated directly.",
+  "reference": "Parity cases call GNU awk via the gawk executable in reference Bash, except mawk-numeric-literals and program-stdin, which call mawk (and the gawk dialect on one line of mawk-numeric-literals). A small Bash function dispatches to the awk builtin only when that builtin exists, which occurs in the candidate. The runner checks the reference exit status, then compares stdout bytes, stderr policy, and relative fixture trees (contents, modes, hardlinks, and symlink targets). The sole contract case uses Bash type/help builtins and the source's awk_doc text; its expected stdout is stated directly.",
   "coverage": [
     "Bash builtin availability and help metadata",
     "Field splitting, -F and -v, record counters, associative aggregation, OFS, and formatted output",
@@ -24,7 +24,8 @@
     "G75: NUL bytes in records, fields, strings, regex matching, printf, gsub/sub, split, array subscripts and regex RS (gawk keeps them).",
     "G87: NUL bytes in program strings and escapes, -v/-F/operand values, RS, FS, split(), gsub(), regex literals and OFS/ORS/SUBSEP; parenthesized print/printf argument lists.",
     "Pass 8 (G120): unknown options print a GNU getopt diagnostic and the usage line naming awk, status 1 (contract).",
-    "mawk numeric literals are decimal (0x10 is 0 beside x10, 010 is ten); the gawk dialect reads 0x10 as 16."
+    "mawk numeric literals are decimal (0x10 is 0 beside x10, 010 is ten); the gawk dialect reads 0x10 as 16.",
+    "-f - and -f- read the awk program from standard input for the awk, mawk, and nawk names. A named program file and a data operand - stay as they are. --file=- stays rejected on the mawk-compatible path."
   ],
   "exclusions": [
     "RT is outside the implementation's documented scope.",
@@ -711,6 +712,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 5
+    },
+    {
+      "id": "program-stdin",
+      "kind": "parity",
+      "purpose": "The program operand -f - (and the attached spelling -f-) is read from standard input for the awk, mawk, and nawk names, including when a file named - is present. A named program file with a data file, and a named program file with data operand -, keep their existing meanings. --file=- stays rejected on this mawk-compatible path.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nnawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=nawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nplain() { if [[ $(type -t awk) == builtin ]]; then builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf '{print toupper($1)}\\n' > upper.awk\nprintf 'page title\\n' > record\nprintf 'Ada 7\\nBea 9\\n' > rows\nprintf '{ total += $2 }\\nEND { print total }\\n' > report.awk\nprintf 'BEGIN { print \"decoy\" }\\n' > ./- \nfor cmd in plain mawk_cmd nawk_cmd; do\n  $cmd -f report.awk rows\n  $cmd -f - rows < report.awk\n  $cmd -f report.awk - < rows\n  $cmd -f - record < upper.awk\n  printf 'BEGIN { print 42 }\\n' | $cmd -f -\n  printf 'BEGIN { print 42 }\\n' | $cmd -f-\n  rc=0\n  $cmd --file=- </dev/null >/dev/null 2>/dev/null || rc=$?\n  if [[ $rc -eq 0 ]]; then printf 'long-accepted\\n'; else printf 'long-rejected\\n'; fi\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

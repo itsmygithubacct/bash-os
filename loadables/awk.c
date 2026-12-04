@@ -5645,7 +5645,11 @@ bawk_main (WORD_LIST *list)
                         p = p->next;
                         pf = p->word->word;
                     have_program_file:;
-                        FILE *f = fopen (pf, "r");
+                        /* "-" is the program on standard input, as gawk and
+                           mawk do. A later operand "-" is still the data
+                           stream, and a file whose name is "-" is not opened. */
+                        int from_stdin = pf[0] == '-' && pf[1] == '\0';
+                        FILE *f = from_stdin ? stdin : fopen (pf, "r");
                         if (!f) {
                             builtin_error ("fatal: cannot open source file `%s' for reading: %s",
                                            pf, strerror (errno));
@@ -5668,7 +5672,9 @@ bawk_main (WORD_LIST *list)
                             script[script_len] = '\0';
                         }
                         int read_failed = ferror (f), read_errno = errno;
-                        if (fclose (f) != 0 && !read_failed) { read_failed = 1; read_errno = errno; }
+                        if (from_stdin)
+                            clearerr (f);
+                        else if (fclose (f) != 0 && !read_failed) { read_failed = 1; read_errno = errno; }
                         if (read_failed) {
                             builtin_error ("%s:1: error: cannot read source file `%s': %s",
                                            pf, pf, strerror (read_errno ? read_errno : EIO));
