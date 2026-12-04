@@ -3986,6 +3986,22 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
             case 'n': first_match=1; break;
             case 'k': keep_old=1; break;
             case 'l': link_copy=1; break;
+            /* -D, -Y and -Z refine -u's time checks (inode change time,
+               after name changes); -u's modification-time test stands in. */
+            case 'D': case 'Y': case 'Z': break;
+            case 'B': case 'E': {
+                /* Volume size and read retries: archives here are one
+                   volume, read without retrying. */
+                char letter = *c; unsigned long n;
+                if(!(v = pax_optarg(&list, &c))){
+                    builtin_error("option requires an argument -- '%c'", letter);
+                    goto cleanup_options;
+                }
+                if(letter == 'B' ? pax_number(v, &n) < 0 : (strspn(v, "0123456789") != strlen(v) || !*v)){
+                    builtin_error("%s: invalid -%c value", v, letter); goto cleanup_options;
+                }
+                break;
+            }
             case 'U': case 'G': case 'f': case 'o': case 'x': case 'b': case 'p': case 's': {
                 char letter = *c;
                 if(!(v = pax_optarg(&list, &c))){
