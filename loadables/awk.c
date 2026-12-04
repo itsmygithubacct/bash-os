@@ -2549,12 +2549,13 @@ bawk_format_chunk (char *scratch, size_t size, char **large, const char *spec, .
 
 typedef struct bawk_ctx bawk_ctx;
 static void bawk_missing_format_arg (bawk_ctx *, FILE *, const char *, const char *, size_t);
+static void bawk_improper_conversion (bawk_ctx *, FILE *, const char *, const char *, size_t, int);
 
 /* Shared awk-style printf formatter. Walks `fmt`, consuming one entry from
    `args[]` per conversion. Returns malloc'd output (caller frees) or NULL
    on internal error / disallowed conversion. Rejects %n/%N (write-pointer
-   primitive). Unknown conversion characters are silently absorbed (matching
-   the prior, less-paranoid behavior); future hardening may reject them.
+   primitive). An unknown conversion character is absorbed, except under
+   mawk, which stops with its "improper conversion" run time error.
    FMT is FMTLEN bytes and the result is *OUTLEN bytes: either may hold NUL
    bytes (gawk), and %s copies its argument's NUL bytes. */
 static char *
@@ -2564,7 +2565,7 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
     size_t cap = initial_size > 4096 ? initial_size : 4096; size_t op = 0;
     char *out = xmalloc (cap);
     if (!out) return NULL;
-    int ai = 0;
+    int ai = 0, nconv = 0;
     const char *fend = fmt + fmtlen;
     *outlen = 0;
     for (const char *p = fmt; p < fend; p++) {
@@ -2577,6 +2578,7 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
         if (*p != '%') { out[op++] = *p; continue; }
         p++;
         if (*p == '%') { out[op++] = '%'; continue; }
+        nconv++;
 
         char spec[64]; int sp = 0;
         spec[sp++] = '%';
@@ -2623,7 +2625,13 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
             free (out); return NULL;
         }
         if (p >= fend) break;
-        if (!*p || !strchr ("dioxXucsfeEgG", *p)) continue;
+        if (!*p || !strchr ("dioxXucsfeEgG", *p)) {
+            if (!bawk_lex_mawk || !*p) continue;
+            if (ai == nargs) goto missing_arg;
+            bawk_improper_conversion (c, stream, fmt, out, op, nconv);
+            free (out);
+            return NULL;
+        }
         char conv = *p;
         /* Integer conversions: widen to long long so large awk numbers (stored
            as doubles) are not truncated by a 32-bit int (e.g. printf "%d" of
@@ -2849,6 +2857,27 @@ struct bawk_ctx {
     size_t n_streams, cap_streams;
 };
 
+/* The second line of every mawk run time error. */
+static void
+bawk_mawk_where (bawk_ctx *c)
+{
+    fprintf (stderr, "\tFILENAME=\"%s\" FNR=%.0f NR=%.0f\n", c->FILENAME ? c->FILENAME : "",
+             bawk_val_to_num (&c->FNR), bawk_val_to_num (&c->NR));
+}
+
+/* mawk stops at a conversion character it does not know (number N). */
+static void
+bawk_improper_conversion (bawk_ctx *c, FILE *stream, const char *fmt, const char *prefix,
+                          size_t len, int n)
+{
+    if (stream) { fwrite (prefix, 1, len, stream); fflush (stream); }
+    builtin_error ("run time error: improper conversion(number %d) in %s(\"%s\")",
+                   n, stream ? "printf" : "sprintf", fmt);
+    bawk_mawk_where (c);
+    c->exit_flag = c->fatal_flag = 1;
+    c->exit_code = 2;
+}
+
 static void
 bawk_missing_format_arg (bawk_ctx *c, FILE *stream, const char *fmt, const char *prefix, size_t len)
 {
@@ -2858,6 +2887,7 @@ bawk_missing_format_arg (bawk_ctx *c, FILE *stream, const char *fmt, const char 
         if (stream) { fwrite (prefix, 1, len, stream); fflush (stream); }
         builtin_error ("run time error: not enough arguments passed to %s(\"%s\")",
                        stream ? "printf" : "sprintf", fmt);
+        bawk_mawk_where (c);
     } else {
         char loc[512];
         bawk_srcloc (c->cur_off, loc, sizeof loc);
