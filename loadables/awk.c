@@ -21,7 +21,7 @@
  *     resets at startup and when a new named input file is opened.
  *   - builtins: length, substr, index, split, sprintf, gsub, sub,
  *     match, int, sqrt, sin, cos, log, exp, close, fflush, system
- *     (refuses unless BASHAWK_ALLOW_SYSTEM is set — see security
+ *     (refuses when BASHAWK_ALLOW_SYSTEM=0 — see security
  *     review §3.4)
  *   - pipe redirections (`print | "cmd"`, `"cmd" | getline`) execute
  *     "/bin/sh -c CMD" via explicit fork+execv with SIGCHLD-disposition
@@ -4692,8 +4692,9 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     break;
                 }
                 case BFN_SYSTEM: {
-                    if (!getenv ("BASHAWK_ALLOW_SYSTEM")) {
-                        builtin_error ("system() refused; export BASHAWK_ALLOW_SYSTEM=1 to enable");
+                    const char *allow = getenv ("BASHAWK_ALLOW_SYSTEM");
+                    if (allow && strcmp (allow, "0") == 0) {
+                        builtin_error ("system() refused: BASHAWK_ALLOW_SYSTEM=0");
                         bawk_val_set_num (&r, 1);
                     } else {
                         char b[64]; const char *cmd = bawk_val_to_str (&args[0], b, sizeof b);
@@ -5805,7 +5806,7 @@ char *awk_doc[] = {
     "length/substr/index/split/sprintf/gsub/sub/match/int/sqrt/sin/cos/",
     "log/exp/tolower/toupper/systime/strftime/mktime, user-defined",
     "functions, getline (var or from file), ENVIRON, RSTART/RLENGTH,",
-    "system (gated by BASHAWK_ALLOW_SYSTEM=1).",
+    "system (BASHAWK_ALLOW_SYSTEM=0 turns it off).",
     "Plain getline and getline VAR read the next record of the main input",
     "(the file operands in turn, or standard input), in BEGIN too; only",
     "they count NR and FNR. ENVIRON holds the shell's exported variables",

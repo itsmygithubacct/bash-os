@@ -136,11 +136,11 @@
     {
       "id": "system-private-file",
       "kind": "parity",
-      "purpose": "Checks the documented BASHAWK_ALLOW_SYSTEM gate with one fixed shell-builtin printf that creates a relative fixture file, then reads that file through Bash.",
+      "purpose": "Checks that system() runs by default, with one fixed shell-builtin printf that creates a relative fixture file, then reads that file through Bash.",
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nBASHAWK_ALLOW_SYSTEM=1 awk_cmd 'BEGIN { print system(\"printf \\\"child\\\\n\\\" > system.out\") }'\nIFS= read -r child < system.out\nprintf 'child=%s\\n' \"$child\"",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { print system(\"printf \\\"child\\\\n\\\" > system.out\") }'\nIFS= read -r child < system.out\nprintf 'child=%s\\n' \"$child\"",
       "expected_status": 0,
       "stderr": "empty"
     },

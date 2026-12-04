@@ -58,9 +58,8 @@ for script in scripts:
         failures += 1
         print('FAIL sanitizer', err[:200])
 
-# Still gated when the variable is unset.
-blocked = dict(env)
-del blocked['BASHSED_ALLOW_EXEC']
+# Blocked when the opt-out is set to 0.
+blocked = dict(env, BASHSED_ALLOW_EXEC='0')
 p = subprocess.run([binary, '--noprofile', '--norc', '-c', 'sed "$1"', '_',
                     'e printf A\\\nprintf B'],
                    input=DATA, capture_output=True, env=blocked, timeout=10)

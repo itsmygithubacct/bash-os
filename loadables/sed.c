@@ -57,8 +57,8 @@
  *   --posix       use the POSIX sed dialect
  *   --debug       print the program and trace each editing cycle
  *
- * Security: e / s///e shell execution is disabled unless
- * BASHSED_ALLOW_EXEC=1 is set.
+ * Security: e / s///e shell execution is allowed unless
+ * BASHSED_ALLOW_EXEC=0 is set (or --sandbox is given).
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
@@ -1604,7 +1604,7 @@ static int
 bs_exec_allowed (void)
 {
     const char *v = getenv ("BASHSED_ALLOW_EXEC");
-    return v && strcmp (v, "1") == 0;
+    return !(v && strcmp (v, "0") == 0);
 }
 
 static int
@@ -1616,7 +1616,7 @@ bs_exec_capture (const char *cmd, bs_string *out, int strip)
 
     bs_str_set (out, "", 0);
     if (!bs_exec_allowed ()) {
-        builtin_error ("e command requires BASHSED_ALLOW_EXEC=1");
+        builtin_error ("e command disabled by BASHSED_ALLOW_EXEC=0");
         bs_runtime_error = 1;
         return -1;
     }
@@ -4246,7 +4246,7 @@ char *sed_doc[] = {
     "",
     "Parse errors name \"-e expression #N, char M\" or \"file F line N\" as",
     "GNU sed does.",
-    "Security: e and s///e shell execution require BASHSED_ALLOW_EXEC=1.",
+    "Security: BASHSED_ALLOW_EXEC=0 turns off e and s///e shell execution.",
     (char *)NULL
 };
 

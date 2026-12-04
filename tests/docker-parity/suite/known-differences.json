@@ -29,10 +29,5 @@
     "category": "version-string",
     "reason": "On a usage error gawk prints its own multi-page option summary and bug-report text; bash-os awk prints a one-line `Usage: awk [-F SEP] ...` and does not claim to be gawk. Statuses match.",
     "differences": ["stderr"]
-  },
-  "awk/awk-system": {
-    "category": "by-design",
-    "reason": "awk system() is gated: without BASHAWK_ALLOW_SYSTEM=1 it prints a notice and returns 1 without running the command (the same deliberate gate as sed's e command; kept by the maintainers, guest finding G24).",
-    "differences": ["stdout", "stderr"]
   }
 }

@@ -208,6 +208,17 @@
       "script": "rc=0; sed --bogus 2>e || rc=$?; echo \"rc=$rc\"; /usr/bin/head -n 3 e\nrc=0; sed 2>e </dev/null || rc=$?; echo \"rc=$rc\"; /usr/bin/head -n 2 e\n/usr/bin/rm e",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "e_command_default",
+      "kind": "parity",
+      "purpose": "The e command and the s///e flag run their commands by default, as GNU sed does.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'x\\n' | sed 's/x/echo hi/e'\nprintf '1\\n' | sed '1e echo X'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

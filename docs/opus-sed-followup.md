@@ -47,8 +47,8 @@ output. The command continues across a backslash-newline: the backslash is
 dropped, the newline is kept, and spaces or tabs on the next line are
 skipped. A semicolon does not end it. A blank command, or one that is only
 `;` or `}`, is the pattern-space form. Bare `e` replaces the pattern space
-with the output of running it. Both forms, and the `s///e` flag, still require
-`BASHSED_ALLOW_EXEC=1`. Output from `e` loses one trailing record separator,
+with the output of running it. Both forms, and the `s///e` flag, run by
+default; `BASHSED_ALLOW_EXEC=0` blocks them. Output from `e` loses one trailing record separator,
 and the result is always a complete record. `s///e` also loses one trailing
 separator. When the replacement is empty and the first match either starts a
 non-global substitution or ends the pattern space, GNU takes a shortcut that

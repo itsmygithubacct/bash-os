@@ -183,7 +183,7 @@ for args in cases:
             check(('symlink error status', args), a.returncode, 4)
 
 # 7. z empties the pattern space; v accepts versions up to 4.9; e COMMAND
-#    output precedes the cycle (execution remains gated).
+#    output precedes the cycle (BASHSED_ALLOW_EXEC=0 blocks execution).
 for script in ('z;s/^$/E/', 'z', '$!z', 'v', 'v 4.2', 'v 4.9;p', 'v4.2.2', 'v 4.10', 'v 5', 'v x',
                'v 4.9.1', '1{v\n}', 'z5'):
     parity([script], b'a\nb\n')
@@ -195,8 +195,8 @@ for script in ('e printf X', 'e echo hi', '1e echo hi; echo there', 'e   ', '1{e
         for data in (b'echo a\necho b\n', b'echo a', b'printf a\n', b'echo;echo\n', b'echo a\0',
                      b'printf "a\\0"\0', b'printf "a\\0"'):
             parity([*opts, script], data, allow)
-a = run(['e echo hi'], b'a\n')
-check('e COMMAND stays gated', (a.returncode, a.stdout), (1, b''))
+a = run(['e echo hi'], b'a\n', extra_env={'BASHSED_ALLOW_EXEC': '0'})
+check('e COMMAND blocked by opt-out', (a.returncode, a.stdout), (1, b''))
 
 # 8. w /dev/stdout keeps its own pending-newline state, as in GNU sed.
 for script in ('p;w /dev/stdout', 'W /dev/stdout', 'w /dev/stdout', '$!d;w /dev/stdout'):
