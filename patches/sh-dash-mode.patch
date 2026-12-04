@@ -2342,3 +2342,38 @@
  
        if (margc < 2)
  	test_exit (SHELL_BOOLEAN (FALSE));
+--- expr.c
++++ expr.c
+@@ -69,6 +69,8 @@
+ #include "config.h"
+ 
+ #include <stdio.h>
++#include <errno.h>
++#include <inttypes.h>
+ #include "bashansi.h"
+ 
+ #if defined (HAVE_UNISTD_H)
+@@ -1231,6 +1233,23 @@
+   value = get_variable_value (v);
+ #endif
+ 
++  /* bash-os: dash takes a variable's value as an integer constant, not
++     as an expression. */
++  if (bashos_dash_mode && value && *value)
++    {
++      char *ep;
++
++      errno = 0;
++      (void) strtoimax (value, &ep, 0);
++      while (ep != value && whitespace (*ep))
++	ep++;
++      if (ep == value || *ep || errno == ERANGE)
++	{
++	  internal_error ("Illegal number: %s", value);
++	  sh_longjmp (evalbuf, 1);
++	}
++    }
++
+   if (expr_depth < initial_depth)
+     {
+       if (no_longjmp_on_fatal_error && interactive_shell)
