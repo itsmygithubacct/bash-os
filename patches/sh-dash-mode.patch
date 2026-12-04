@@ -1289,3 +1289,154 @@
  
    if (cleanenv == 0)
      adjust_shell_level (1);
+--- variables.c
++++ variables.c
+@@ -549,3 +549,9 @@
+      important are missing. */
+-  temp_var = set_if_not ("PATH", DEFAULT_PATH_VALUE);
++  {
++    /* bash-os: sh's default PATH is dash's, without the current directory. */
++    extern int bashos_sh_mode;
++    temp_var = set_if_not ("PATH", bashos_sh_mode
++			   ? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
++			   : DEFAULT_PATH_VALUE);
++  }
+   temp_var = set_if_not ("TERM", "dumb");
+@@ -567,4 +573,5 @@
+ 
+-  /* set up the prompts. */
+-  if (interactive_shell)
++  /* set up the prompts; dash sets them even when not interactive. */
++  extern int bashos_sh_mode;
++  if (interactive_shell || bashos_sh_mode)
+     {
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -6531,8 +6531,12 @@
+ #endif
+       else if (executable_file (command) == 0)
+ 	{
++	  extern int bashos_sh_mode;
+ 	  errno = i;
+-	  file_error (command);
++	  if (bashos_sh_mode && i == ENOENT)
++	    internal_error ("%s: not found", command);	/* dash */
++	  else
++	    file_error (command);
+ 	}
+       /* errors not involving the path argument to execve. */
+       else if (i == E2BIG || i == ENOMEM)
+--- parse.y
++++ parse.y
+@@ -3174,7 +3174,7 @@
+ 	for (i = 0; word_token_alist[i].word != (char *)NULL; i++) \
+ 	  if (STREQ (tok, word_token_alist[i].word)) \
+ 	    { \
+-	      if (bashos_dash_mode && (word_token_alist[i].token == FUNCTION || word_token_alist[i].token == COND_START || word_token_alist[i].token == COND_END)) \
++	      if (bashos_dash_mode && (word_token_alist[i].token == FUNCTION || word_token_alist[i].token == COND_START || word_token_alist[i].token == COND_END || word_token_alist[i].token == TIME || word_token_alist[i].token == COPROC || word_token_alist[i].token == SELECT)) \
+ 		break; \
+ 	      if ((parser_state & PST_CASEPAT) && (word_token_alist[i].token != ESAC)) \
+ 		break; \
+--- y.tab.c
++++ y.tab.c
+@@ -5533,7 +5533,7 @@
+ 	for (i = 0; word_token_alist[i].word != (char *)NULL; i++) \
+ 	  if (STREQ (tok, word_token_alist[i].word)) \
+ 	    { \
+-	      if (bashos_dash_mode && (word_token_alist[i].token == FUNCTION || word_token_alist[i].token == COND_START || word_token_alist[i].token == COND_END)) \
++	      if (bashos_dash_mode && (word_token_alist[i].token == FUNCTION || word_token_alist[i].token == COND_START || word_token_alist[i].token == COND_END || word_token_alist[i].token == TIME || word_token_alist[i].token == COPROC || word_token_alist[i].token == SELECT)) \
+ 		break; \
+ 	      if ((parser_state & PST_CASEPAT) && (word_token_alist[i].token != ESAC)) \
+ 		break; \
+--- builtins/common.c
++++ builtins/common.c
+@@ -1006,7 +1006,7 @@
+         "source", "let", "declare", "typeset", "shopt", "pushd", "popd",
+         "dirs", "mapfile", "readarray", "enable", "help", "caller",
+         "disown", "suspend", "compgen", "complete", "compopt", "bind",
+-        "builtin", "logout", 0
++        "builtin", "logout", "history", 0
+       };
+ 
+       for (name = bashos_injected_builtins; *name; name++)
+--- general.c
++++ general.c
+@@ -484,6 +484,19 @@
+ 
+   c = string[indx = 0];
+ 
++  {
++    /* bash-os: dash has no `+=' and no array subscripts in assignments. */
++    extern int bashos_dash_mode;
++    if (bashos_dash_mode && (flags & 1) == 0)
++      {
++	if (legal_variable_starter (c) == 0)
++	  return (0);
++	for (indx = 0; legal_variable_char (string[indx]); indx++)
++	  ;
++	return (string[indx] == '=' ? indx : 0);
++      }
++  }
++
+ #if defined (ARRAY_VARS)
+   /* If parser_state includes PST_COMPASSIGN, FLAGS will include 1, so we are
+      parsing the contents of a compound assignment. If parser_state includes
+@@ -1123,6 +1136,11 @@
+ 
+   result = (char *)NULL;
+ 
++  {
++    extern int bashos_dash_mode;
++    if (bashos_dash_mode)		/* dash expands only ~ and ~user */
++      return ((char *)NULL);
++  }
+   if (text[0] == '+' && text[1] == '\0')
+     result = get_string_value ("PWD");
+   else if (text[0] == '-' && text[1] == '\0')
+--- builtins/exec.def
++++ builtins/exec.def
+@@ -107,6 +107,10 @@
+   exit_value = EXECUTION_FAILURE;
+ 
+   reset_internal_getopt ();
++  /* bash-os: dash's exec takes no options, only `--'. */
++  if (bashos_dash_mode)
++    loptend = (list && STREQ (list->word->word, "--")) ? list->next : list;
++  else
+   while ((opt = internal_getopt (list, "cla:")) != -1)
+     {
+       switch (opt)
+--- shell.c
++++ shell.c
+@@ -687,4 +687,7 @@
+     {
+-      unbind_variable ("PS1");
+-      unbind_variable ("PS2");
++      if (bashos_sh_mode == 0)	/* dash keeps PS1 and PS2 */
++	{
++	  unbind_variable ("PS1");
++	  unbind_variable ("PS2");
++	}
+       interactive = 0;
+--- builtins/setattr.def
++++ builtins/setattr.def
+@@ -223,2 +223,9 @@
+ 	    {
++	      if (bashos_dash_mode)
++		{
++		  /* dash: "export: NAME: bad variable name", status 2 */
++		  char *eq = strchr (name, '=');
++		  builtin_error ("%.*s: bad variable name", eq ? (int)(eq - name) : (int)strlen (name), name);
++		  return (EX_BADUSAGE);
++		}
+ 	      sh_invalidid (name);
+--- builtins/read.def
++++ builtins/read.def
+@@ -307,2 +307,7 @@
+   reset_internal_getopt ();
++  {
++    extern int bashos_dash_badopt (WORD_LIST *, const char *);
++    if (bashos_dash_mode && bashos_dash_badopt (list, "rp"))
++      return (EX_BADUSAGE);
++  }
+   while ((opt = internal_getopt (list, bashos_dash_mode ? "rp:" : "Eersa:d:i:n:p:t:u:N:")) != -1)
