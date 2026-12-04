@@ -252,6 +252,33 @@ bnc_write_all (int fd, const void *buf, size_t n, int socket_output)
  *   - sock  → stdout (read half)
  * Closing stdin shuts the socket's write half via shutdown(SHUT_WR).
  * EOF or RDHUP on the socket ends the loop. */
+/* -H keeps the socket's write half open at stdin EOF, as netcat-openbsd
+   does without -N; -q SECS then ends the session SECS seconds after that
+   EOF (0 at once), and a negative value waits for the peer (a1-120). */
+static int bnc_hold, bnc_quit = -1;
+
+static int
+bnc_quit_arg (const char *s)
+{
+  char *end;
+  errno = 0;
+  long v = strtol (s, &end, 10);
+  if (!*s || *end || errno || v > INT_MAX || v < INT_MIN) return -1;
+  bnc_quit = v < 0 ? -1 : (int) v;
+  return 0;
+}
+
+/* stdin reached EOF: half-close unless held, then pick the wait that
+   follows. Returns 1 when the session should end now. */
+static int
+bnc_stdin_eof (int sock, int *wait_secs)
+{
+  if (!bnc_hold) shutdown (sock, SHUT_WR);
+  if (bnc_quit == 0) return 1;
+  if (bnc_quit > 0) *wait_secs = bnc_quit;
+  return 0;
+}
+
 static int
 bnc_tcp_pump (int sock, int wait_secs)
 {
@@ -291,7 +318,7 @@ bnc_tcp_pump (int sock, int wait_secs)
           if (bnc_write_all (sock, buf, (size_t) n, 1) < 0)
             { builtin_error ("write sock: %s", strerror (errno)); close (epfd); return EXECUTION_FAILURE; }
         }
-      shutdown (sock, SHUT_WR);
+      if (bnc_stdin_eof (sock, &wait_secs)) { close (epfd); return EXECUTION_SUCCESS; }
     }
 
   while (1)
@@ -319,9 +346,9 @@ bnc_tcp_pump (int sock, int wait_secs)
                 {
                   /* HUP can accompany unread bytes. Only read's EOF ends
                    * this half, after every queued byte reaches the peer. */
-                  shutdown (sock, SHUT_WR);
                   epoll_ctl (epfd, EPOLL_CTL_DEL, STDIN_FILENO, NULL);
                   stdin_open = 0;
+                  if (bnc_stdin_eof (sock, &wait_secs)) { close (epfd); return EXECUTION_SUCCESS; }
                 }
             }
           else if (fd == sock)
@@ -470,12 +497,18 @@ bnc_connect (WORD_LIST *args)
   const char *port = NULL;
   int udp = 0, unix_socket = 0, verbose = 0;
   int wait_secs = 0;          /* 0 = no TCP timeout; default UDP drain window */
+  bnc_hold = 0; bnc_quit = -1;
   for (WORD_LIST *p = args; p; p = p->next)
     {
       const char *w = p->word->word;
       if (strcmp (w, "-u") == 0) udp = 1;
       else if (strcmp (w, "-v") == 0) verbose = 1;
       else if (strcmp (w, "-U") == 0) unix_socket = 1;
+      else if (strcmp (w, "-H") == 0) bnc_hold = 1;
+      else if (strcmp (w, "-q") == 0)
+        { if (!p->next || bnc_quit_arg (p->next->word->word) < 0)
+            { builtin_error ("-q needs SECS"); return EX_USAGE; }
+          p = p->next; }
       else if (strcmp (w, "-w") == 0)
         { if (!p->next) { builtin_error ("-w needs SECS"); return EX_USAGE; }
           p = p->next; if (bnc_wait_arg (p->word->word, &wait_secs) < 0) return EX_USAGE; }
@@ -561,12 +594,18 @@ bnc_listen (WORD_LIST *args)
   const char *addr = NULL;
   int udp = 0, unix_socket = 0, verbose = 0;
   int wait_secs = 0;
+  bnc_hold = 0; bnc_quit = -1;
   for (WORD_LIST *p = args; p; p = p->next)
     {
       const char *w = p->word->word;
       if (strcmp (w, "-u") == 0) udp = 1;
       else if (strcmp (w, "-v") == 0) verbose = 1;
       else if (strcmp (w, "-U") == 0) unix_socket = 1;
+      else if (strcmp (w, "-H") == 0) bnc_hold = 1;
+      else if (strcmp (w, "-q") == 0)
+        { if (!p->next || bnc_quit_arg (p->next->word->word) < 0)
+            { builtin_error ("-q needs SECS"); return EX_USAGE; }
+          p = p->next; }
       else if (strcmp (w, "-s") == 0 || strcmp (w, "-a") == 0)
         { if (!p->next || p->next->word->word[0] == '-')
             { builtin_error ("%s needs ADDR", w); return EX_USAGE; }
@@ -797,6 +836,8 @@ char *nc_doc[] = {
   "    nc --version",
   "-w bounds TCP connect/accept, writes and idle reads (timeout returns 1);",
   "for UDP it sets the reply drain window after stdin EOF. Zero uses defaults.",
+  "At stdin EOF a TCP session half-closes the socket; -H keeps it open.",
+  "-q SECS ends the session SECS seconds after stdin EOF (0: at once).",
   "",
   "Multiplexes stdin and the socket via epoll(7). Listen mode requires",
   "explicit `-s ADDR`; use `-s 127.0.0.1` for loopback or `-s 0.0.0.0`",
