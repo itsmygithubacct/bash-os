@@ -5357,6 +5357,19 @@ bawk_missing_arg (int c)
              bos_shim_prog_name ("awk"));
 }
 
+/* Debian's awk and nawk are mawk, so those names run the mawk dialect.
+   The variable BASHOS_AWK_DIALECT set to gawk or mawk chooses one
+   whatever the name; under any other name the builtin is GNU awk. */
+static int
+bawk_mawk_dialect (void)
+{
+    const char *d = get_string_value ("BASHOS_AWK_DIALECT");
+    if (d && !strcmp (d, "gawk")) return 0;
+    if (d && !strcmp (d, "mawk")) return 1;
+    const char *name = bos_shim_prog_name ("awk");
+    return !strcmp (name, "mawk") || !strcmp (name, "awk") || !strcmp (name, "nawk");
+}
+
 int
 awk_builtin (WORD_LIST *list)
 {
@@ -5367,9 +5380,9 @@ awk_builtin (WORD_LIST *list)
     if (!bawk_stdout_full && !isatty (fileno (stdout)) && __flbf (stdout)
         && setvbuf (stdout, NULL, _IOFBF, 0) == 0)
         bawk_stdout_full = 1;
-    rc = bos_run_text_command (bawk_main, list, !strcmp (bos_shim_prog_name ("awk"), "mawk"));
+    rc = bos_run_text_command (bawk_main, list, bawk_mawk_dialect ());
     /* mawk checks standard output as it closes it, status 2. */
-    if (!strcmp (bos_shim_prog_name ("awk"), "mawk")) {
+    if (bawk_mawk_dialect ()) {
         errno = 0;
         if (fflush (stdout) != 0 || ferror (stdout)) {
             builtin_error ("close failed on file \"/dev/stdout\" (%s)", strerror (errno ? errno : EIO));
@@ -5400,7 +5413,7 @@ bawk_main (WORD_LIST *list)
     size_t fs_override_len = 0;
 
     bawk_ctx ctx = {0};
-    ctx.mawk = !strcmp (bos_shim_prog_name ("awk"), "mawk");
+    ctx.mawk = bawk_mawk_dialect ();
     /* Each run starts a fresh generator: from a fixed seed as gawk does,
        or, for mawk, from the clock (-W random=N overrides it). */
     if (ctx.mawk) {
@@ -5873,6 +5886,9 @@ char *awk_doc[] = {
     "Division or modulo by a constant zero is an error before anything runs",
     "(status 1); a zero divisor found while running is fatal (status 2), as",
     "in gawk.",
+    "Run as awk, nawk or mawk it follows mawk, as Debian's awk does (no",
+    "division error, %.6g for large numbers, mawk's escapes and messages).",
+    "BASHOS_AWK_DIALECT=gawk or =mawk picks the dialect under any name.",
     "Pipe redirections `print|\"cmd\"` and `\"cmd\"|getline` run /bin/sh -c",
     "via explicit fork+execv (V42-11 helper-exec hardening: SIGCHLD",
     "disposition reset + O_CLOEXEC pipe FDs + EINTR-safe wait).",

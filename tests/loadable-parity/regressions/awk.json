@@ -48,7 +48,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'a,2' 'b,3' 'a,4' | awk_cmd -F, -v OFS=: '{ total[$1] += $2; print NR, $1, NF } END { print \"sum\", total[\"a\"], total[\"b\"], NR }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'a,2' 'b,3' 'a,4' | awk_cmd -F, -v OFS=: '{ total[$1] += $2; print NR, $1, NF } END { print \"sum\", total[\"a\"], total[\"b\"], NR }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -59,7 +59,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'function twice(x) { return 2*x } BEGIN { a[\"north\",\"oak\"] = 3; a[\"south\",\"pine\"] = 4; sum = 0; for (k in a) sum += a[k]; printf \"double=%d north=%d member=%d\\n\", twice(sum), a[\"north\",\"oak\"], ((\"north\",\"oak\") in a) }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'function twice(x) { return 2*x } BEGIN { a[\"north\",\"oak\"] = 3; a[\"south\",\"pine\"] = 4; sum = 0; for (k in a) sum += a[k]; printf \"double=%d north=%d member=%d\\n\", twice(sum), a[\"north\",\"oak\"], ((\"north\",\"oak\") in a) }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -70,7 +70,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { s = \"abracadabra\"; n = gsub(/a/, \"A\", s); print n, s; pos = match(s, /cA/); print pos, RSTART, RLENGTH; n = split(\"red::blue:green\", parts, /:+/); print n, parts[1], parts[2], parts[3]; t = \"x9\"; print sub(/[0-9]/, \"!\", t), t }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { s = \"abracadabra\"; n = gsub(/a/, \"A\", s); print n, s; pos = match(s, /cA/); print pos, RSTART, RLENGTH; n = split(\"red::blue:green\", parts, /:+/); print n, parts[1], parts[2], parts[3]; t = \"x9\"; print sub(/[0-9]/, \"!\", t), t }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -81,7 +81,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'a1' 'a2' > first\nprintf '%s\\n' 'b1' 'b2' > second\nawk_cmd 'FNR == 2 { nextfile } { print FILENAME, NR, FNR, $0 } END { print \"end\", NR }' first second",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'a1' 'a2' > first\nprintf '%s\\n' 'b1' 'b2' > second\nawk_cmd 'FNR == 2 { nextfile } { print FILENAME, NR, FNR, $0 } END { print \"end\", NR }' first second",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -92,7 +92,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'red' 'blue' > side\nawk_cmd 'BEGIN { rc = (getline first < \"side\"); print rc, first; rc = (getline second < \"side\"); print rc, second; rc = (getline third < \"side\"); print rc; close(\"side\") }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'red' 'blue' > side\nawk_cmd 'BEGIN { rc = (getline first < \"side\"); print rc, first; rc = (getline second < \"side\"); print rc, second; rc = (getline third < \"side\"); print rc; close(\"side\") }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -103,7 +103,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'alpha' 'beta' > input\nawk_cmd 'BEGIN { print \"header\" > \"report\"; print \"intro\" >> \"report\" } { print NR, $0 >> \"report\"; print $0 } END { print \"count\", NR >> \"report\" }' input",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'alpha' 'beta' > input\nawk_cmd 'BEGIN { print \"header\" > \"report\"; print \"intro\" >> \"report\" } { print NR, $0 >> \"report\"; print $0 } END { print \"count\", NR >> \"report\" }' input",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -114,7 +114,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'BEGIN { OFS = \"|\" }' > setup.awk\nprintf '%s\\n' 'low:3' 'high:8' > values\nawk_cmd -F: -v limit=5 -f setup.awk -e '$2 >= limit { print $1, $2 }' values",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'BEGIN { OFS = \"|\" }' > setup.awk\nprintf '%s\\n' 'low:3' 'high:8' > values\nawk_cmd -F: -v limit=5 -f setup.awk -e '$2 >= limit { print $1, $2 }' values",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -125,7 +125,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { print \"begin\"; exit 7 } END { print \"end\", NR }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { print \"begin\"; exit 7 } END { print \"end\", NR }'",
       "expected_status": 7,
       "stderr": "empty"
     },
@@ -136,7 +136,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'first' 'second' > records\nawk_cmd '{ if (NR == 1) FNR = 40; print NR, FNR }' records",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'first' 'second' > records\nawk_cmd '{ if (NR == 1) FNR = 40; print NR, FNR }' records",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -147,7 +147,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { print system(\"printf \\\"child\\\\n\\\" > system.out\") }'\nIFS= read -r child < system.out\nprintf 'child=%s\\n' \"$child\"",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { print system(\"printf \\\"child\\\\n\\\" > system.out\") }'\nIFS= read -r child < system.out\nprintf 'child=%s\\n' \"$child\"",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -158,7 +158,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd --not-an-option",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd --not-an-option",
       "expected_status": 1,
       "stderr": "nonempty"
     },
@@ -169,7 +169,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { NR=5; FNR=8; print NR,FNR; print NR++,++FNR; NR+=2; FNR-=3; print NR,FNR; FNR=\"0040\"; print \"<\" FNR \">\"; FNR++; NR=2.5; NR+=0.25; print NR,FNR }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { NR=5; FNR=8; print NR,FNR; print NR++,++FNR; NR+=2; FNR-=3; print NR,FNR; FNR=\"0040\"; print \"<\" FNR \">\"; FNR++; NR=2.5; NR+=0.25; print NR,FNR }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -180,7 +180,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' a b > first\nprintf '%s\\n' c d > second\nfor mode in 0 1; do\n BASHAWK_NO_LOWER=$mode awk_cmd '{ if ($0==\"a\") { NR=20; FNR=30 } print FILENAME,NR,FNR } END { print NR,FNR }' first second\ndone",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' a b > first\nprintf '%s\\n' c d > second\nfor mode in 0 1; do\n BASHAWK_NO_LOWER=$mode awk_cmd '{ if ($0==\"a\") { NR=20; FNR=30 } print FILENAME,NR,FNR } END { print NR,FNR }' first second\ndone",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -191,7 +191,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' first second | awk_cmd -v NR=10.5 -v FNR=20 'BEGIN { print NR,FNR } { print NR,FNR; if ($0==\"first\") { NR=\"0030\"; FNR=\"0040\"; print \"<\" NR \">\",\"<\" FNR \">\" } } END { print NR,FNR }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' first second | awk_cmd -v NR=10.5 -v FNR=20 'BEGIN { print NR,FNR } { print NR,FNR; if ($0==\"first\") { NR=\"0030\"; FNR=\"0040\"; print \"<\" NR \">\",\"<\" FNR \">\" } } END { print NR,FNR }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -202,7 +202,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' first second | awk_cmd 'BEGIN { print getline item; print item,NR,FNR; NR=10; FNR=20 } { print $0,NR,FNR } END { print NR,FNR }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' first second | awk_cmd 'BEGIN { print getline item; print item,NR,FNR; NR=10; FNR=20 } { print $0,NR,FNR } END { print NR,FNR }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -213,7 +213,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nfor scenario in short long none; do\n if case $scenario in short) awk_cmd -Z ;; long) awk_cmd --not-an-option ;; none) awk_cmd ;; esac; then exit 91; else rc=$?; fi\n printf '%s:%s\\n' \"$scenario\" \"$rc\"\ndone",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nfor scenario in short long none; do\n if case $scenario in short) awk_cmd -Z ;; long) awk_cmd --not-an-option ;; none) awk_cmd ;; esac; then exit 91; else rc=$?; fi\n printf '%s:%s\\n' \"$scenario\" \"$rc\"\ndone",
       "expected_status": 0,
       "stderr": "nonempty"
     },
@@ -224,7 +224,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { NR=2.5; FNR=3.5; print \"assigned\",NR,FNR; print \"expr\",(NR=4.5),(FNR=5.5); print \"read\",NR,FNR; NR=\"004.5\"; FNR=\"005.5\"; print \"str\",NR,FNR; print \"post\",NR++,FNR++; print \"read\",NR,FNR }'\nprintf '%s\\n' a b | awk_cmd 'BEGIN { NR=10; FNR=20; print \"begin\",NR,FNR } { print \"record\",NR,FNR }'\nprintf '%s\\n' a b | awk_cmd 'BEGIN { FNR=20; print \"getline\",(getline x),NR,FNR } { print \"record\",NR,FNR }'\nprintf '%s\\n' a b > counter-file\nawk_cmd -v FNR=20 'BEGIN { print \"file-preset\",FNR } { print \"file-record\",NR,FNR }' counter-file\nawk_cmd 'BEGIN { FNR=20; print \"file-begin\",FNR } { print \"file-record\",NR,FNR }' counter-file\n",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { NR=2.5; FNR=3.5; print \"assigned\",NR,FNR; print \"expr\",(NR=4.5),(FNR=5.5); print \"read\",NR,FNR; NR=\"004.5\"; FNR=\"005.5\"; print \"str\",NR,FNR; print \"post\",NR++,FNR++; print \"read\",NR,FNR }'\nprintf '%s\\n' a b | awk_cmd 'BEGIN { NR=10; FNR=20; print \"begin\",NR,FNR } { print \"record\",NR,FNR }'\nprintf '%s\\n' a b | awk_cmd 'BEGIN { FNR=20; print \"getline\",(getline x),NR,FNR } { print \"record\",NR,FNR }'\nprintf '%s\\n' a b > counter-file\nawk_cmd -v FNR=20 'BEGIN { print \"file-preset\",FNR } { print \"file-record\",NR,FNR }' counter-file\nawk_cmd 'BEGIN { FNR=20; print \"file-begin\",FNR } { print \"file-record\",NR,FNR }' counter-file\n",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -235,7 +235,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\necho '9 10' | awk_cmd '{ print ($1 < $2) }'\nprintf '5\\n12\\n3\\n' | awk_cmd '$1 > max { max = $1 } END { print max }'\necho '2.0 2 abc' | awk_cmd '{ print ($1 == $2), ($3 < 1), ($1 == \"2\") }'\necho 9 | awk_cmd -v t=10 '{ print ($1 < t) }'\nawk_cmd 'BEGIN { x = \"9\"; y = \"10\"; print (x < y), (\"10\" < 9), (u == 0), (u == \"\"), (u < -1) }'\nprintf '7\\n30\\n' > nums\nawk_cmd 'BEGIN { getline a < \"nums\"; getline b < \"nums\"; print (a < b); n = split(\"8 40\", p); print (p[1] < p[2]); s = $1; print (s == 0) }'\necho ' 10 ' | awk_cmd -F, '{ print ($1 == 10), ($1 \" \" == \"10\") }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\necho '9 10' | awk_cmd '{ print ($1 < $2) }'\nprintf '5\\n12\\n3\\n' | awk_cmd '$1 > max { max = $1 } END { print max }'\necho '2.0 2 abc' | awk_cmd '{ print ($1 == $2), ($3 < 1), ($1 == \"2\") }'\necho 9 | awk_cmd -v t=10 '{ print ($1 < t) }'\nawk_cmd 'BEGIN { x = \"9\"; y = \"10\"; print (x < y), (\"10\" < 9), (u == 0), (u == \"\"), (u < -1) }'\nprintf '7\\n30\\n' > nums\nawk_cmd 'BEGIN { getline a < \"nums\"; getline b < \"nums\"; print (a < b); n = split(\"8 40\", p); print (p[1] < p[2]); s = $1; print (s == 0) }'\necho ' 10 ' | awk_cmd -F, '{ print ($1 == 10), ($1 \" \" == \"10\") }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -246,7 +246,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '\\n\\na x\\nb\\n\\n\\n\\nc\\n' | awk_cmd 'BEGIN { RS = \"\" } { print NR \": \" NF \" [\" $1 \"|\" $NF \"]\" } END { print NR }'\nprintf 'a:b\\nc:d\\n\\ne:f\\n' | awk_cmd -F: 'BEGIN { RS = \"\" } { print NF, $3 }'\nprintf 'a;b;c' | awk_cmd 'BEGIN { RS = \";\" } { printf \"%s|\", $0 } END { print NR }'\nprintf 'a;b,,c' | awk_cmd 'BEGIN { RS = \"[,;]+\" } { printf \"%s|\", $0 } END { print NR }'\nprintf 'one\\n\\ntwo\\nthree\\n' > para\nawk_cmd 'BEGIN { RS = \"\"; while ((getline r < \"para\") > 0) n++; print n, r }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '\\n\\na x\\nb\\n\\n\\n\\nc\\n' | awk_cmd 'BEGIN { RS = \"\" } { print NR \": \" NF \" [\" $1 \"|\" $NF \"]\" } END { print NR }'\nprintf 'a:b\\nc:d\\n\\ne:f\\n' | awk_cmd -F: 'BEGIN { RS = \"\" } { print NF, $3 }'\nprintf 'a;b;c' | awk_cmd 'BEGIN { RS = \";\" } { printf \"%s|\", $0 } END { print NR }'\nprintf 'a;b,,c' | awk_cmd 'BEGIN { RS = \"[,;]+\" } { printf \"%s|\", $0 } END { print NR }'\nprintf 'one\\n\\ntwo\\nthree\\n' > para\nawk_cmd 'BEGIN { RS = \"\"; while ((getline r < \"para\") > 0) n++; print n, r }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -257,7 +257,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\necho a > f\necho b > g\nawk_cmd '{ print v, $0 }' v=1 f v=2 g\necho in | awk_cmd '{ print v \"-\" $0 }' v=only\nawk_cmd -v 'x=a\\tb\\\\n' 'BEGIN { print x }'\nawk_cmd '{ print y }' 'y=c\\td' f\nawk_cmd 'function fill(a, n) { a[\"k\"] = n } function fwd(b) { fill(b, 2) } BEGIN { fill(t, 1); print t[\"k\"]; fwd(u); print u[\"k\"]; arr[\"x\"] = 5; fill(arr, 3); print arr[\"x\"], arr[\"k\"] }'\nawk_cmd 'function g(v,  loc) { loc[1] = v; return loc[1] + length(loc) } BEGIN { print g(4), length(loc); s = 1 }'\nawk_cmd 'function sc(p) { p = 9; return p } BEGIN { print sc(q), \"[\" q \"]\" }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\necho a > f\necho b > g\nawk_cmd '{ print v, $0 }' v=1 f v=2 g\necho in | awk_cmd '{ print v \"-\" $0 }' v=only\nawk_cmd -v 'x=a\\tb\\\\n' 'BEGIN { print x }'\nawk_cmd '{ print y }' 'y=c\\td' f\nawk_cmd 'function fill(a, n) { a[\"k\"] = n } function fwd(b) { fill(b, 2) } BEGIN { fill(t, 1); print t[\"k\"]; fwd(u); print u[\"k\"]; arr[\"x\"] = 5; fill(arr, 3); print arr[\"x\"], arr[\"k\"] }'\nawk_cmd 'function g(v,  loc) { loc[1] = v; return loc[1] + length(loc) } BEGIN { print g(4), length(loc); s = 1 }'\nawk_cmd 'function sc(p) { p = 9; return p } BEGIN { print sc(q), \"[\" q \"]\" }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -268,7 +268,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nexport BASHAWK_ALLOW_SYSTEM=1\nawk_cmd 'BEGIN { print \"a\"; system(\"printf \\\"sys\\\\n\\\"\"); print \"b\" }' > o1\nawk_cmd 'BEGIN { print \"a\"; print \"b\" | \"/bin/cat\"; print \"c\"; close(\"/bin/cat\"); print \"d\" }' > o2\nawk_cmd 'BEGIN { print \"x\" | \"/bin/cat\"; print \"a\"; close(\"/bin/cat\"); print \"c\" }' > o3\nawk_cmd 'BEGIN { print \"a\"; print \"e\" | \"/bin/cat 1>&2\"; print \"b\" }' > o4 2>&1\nawk_cmd 'BEGIN { print \"a\"; print \"f\" > \"/dev/stderr\"; print \"b\" }' > o5 2>&1\nawk_cmd 'BEGIN { print \"a\"; print \"f\" > \"/dev/stdout\"; print \"b\" }' > o6\nawk_cmd 'BEGIN { printf \"a\"; system(\"\"); printf \"b\" > \"/dev/stderr\"; print \"c\" }' > o7 2>&1\nawk_cmd 'BEGIN { print \"a\"; fflush(); print \"f\" > \"/dev/stderr\"; print \"b\" }' > o8 2>&1\nawk_cmd 'BEGIN { print \"a\" > \"/dev/stdout\"; close(\"/dev/stdout\"); print \"f\" > \"/dev/stderr\"; print \"b\" }' > o9 2>&1\nawk_cmd 'BEGIN { print \"a\"; print \"b\" > \"t\"; close(\"t\"); while ((getline l < \"t\") > 0) print \"r\" l }' > o10\nrm -f t\nfor f in o1 o2 o3 o4 o5 o6 o7 o8 o9 o10; do printf '%s: %s\\n' \"$f\" \"$(< \"$f\")\"; done",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nexport BASHAWK_ALLOW_SYSTEM=1\nawk_cmd 'BEGIN { print \"a\"; system(\"printf \\\"sys\\\\n\\\"\"); print \"b\" }' > o1\nawk_cmd 'BEGIN { print \"a\"; print \"b\" | \"/bin/cat\"; print \"c\"; close(\"/bin/cat\"); print \"d\" }' > o2\nawk_cmd 'BEGIN { print \"x\" | \"/bin/cat\"; print \"a\"; close(\"/bin/cat\"); print \"c\" }' > o3\nawk_cmd 'BEGIN { print \"a\"; print \"e\" | \"/bin/cat 1>&2\"; print \"b\" }' > o4 2>&1\nawk_cmd 'BEGIN { print \"a\"; print \"f\" > \"/dev/stderr\"; print \"b\" }' > o5 2>&1\nawk_cmd 'BEGIN { print \"a\"; print \"f\" > \"/dev/stdout\"; print \"b\" }' > o6\nawk_cmd 'BEGIN { printf \"a\"; system(\"\"); printf \"b\" > \"/dev/stderr\"; print \"c\" }' > o7 2>&1\nawk_cmd 'BEGIN { print \"a\"; fflush(); print \"f\" > \"/dev/stderr\"; print \"b\" }' > o8 2>&1\nawk_cmd 'BEGIN { print \"a\" > \"/dev/stdout\"; close(\"/dev/stdout\"); print \"f\" > \"/dev/stderr\"; print \"b\" }' > o9 2>&1\nawk_cmd 'BEGIN { print \"a\"; print \"b\" > \"t\"; close(\"t\"); while ((getline l < \"t\") > 0) print \"r\" l }' > o10\nrm -f t\nfor f in o1 o2 o3 o4 o5 o6 o7 o8 o9 o10; do printf '%s: %s\\n' \"$f\" \"$(< \"$f\")\"; done",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -279,7 +279,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { for (i = 1; i <= 3000; i++) print i }' > big\nawk_cmd '{ s += $1; n++ } END { print n, s }' big\nawk_cmd '{ print }' big | awk_cmd 'NR != $1 { bad = 1 } END { print NR, bad + 0 }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { for (i = 1; i <= 3000; i++) print i }' > big\nawk_cmd '{ s += $1; n++ } END { print n, s }' big\nawk_cmd '{ print }' big | awk_cmd 'NR != $1 { bad = 1 } END { print NR, bad + 0 }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -299,7 +299,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'ab\\0cd e\\n\\0\\0\\n' | awk_cmd '{ print; print length($0), length(), length($1), NF; print $2 }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'ab\\0cd e\\n\\0\\0\\n' | awk_cmd '{ print; print length($0), length(), length($1), NF; print $2 }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -310,7 +310,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'x\\0abc\\na\\0c\\nab\\n' | awk_cmd '/a.c/ { print NR \": dot\" } /x[^y]a/ { print NR \": bracket\" } $0 ~ \"b.?c$\" { print NR \": dynamic\" } { print NR, match($0, /c/), RSTART, RLENGTH }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'x\\0abc\\na\\0c\\nab\\n' | awk_cmd '/a.c/ { print NR \": dot\" } /x[^y]a/ { print NR \": bracket\" } $0 ~ \"b.?c$\" { print NR \": dynamic\" } { print NR, match($0, /c/), RSTART, RLENGTH }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -321,7 +321,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'ab\\0cd\\n' | awk_cmd '{ print substr($0, 2, 3); print index($0, \"c\"), index($0, \"z\"); print toupper($0); s = $0 \"-\" $0; print s, length(s); x = sprintf(\"%s\", $0); print length(x); printf \"%s|%c%c|\\n\", $0, \"\", 0; print ($0 == \"ab\"), ($0 > \"ab\"), ($0 < \"ab\\001\") }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'ab\\0cd\\n' | awk_cmd '{ print substr($0, 2, 3); print index($0, \"c\"), index($0, \"z\"); print toupper($0); s = $0 \"-\" $0; print s, length(s); x = sprintf(\"%s\", $0); print length(x); printf \"%s|%c%c|\\n\", $0, \"\", 0; print ($0 == \"ab\"), ($0 > \"ab\"), ($0 < \"ab\\001\") }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -332,7 +332,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b c\\0d,e\\0f\\n' | awk_cmd '{ x = $0; n = gsub(/[bdf]/, \"<&>\", x); print n, x; n = sub(/c/, \"[&]\"); print n; print; n = split($0, A, \",\"); print n, A[1], A[2]; n = split($0, B, /,|[[:space:]]/); print n, B[3]; $4 = \"z\"; print; print NF; NF = 1; print }'\nprintf 'a\\0b:c\\0d\\n' | awk_cmd -F: '{ print $2; print NF }'\nprintf 'a\\0b::c\\0d\\n' | awk_cmd -F'::?' '{ print $1; print $2 }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b c\\0d,e\\0f\\n' | awk_cmd '{ x = $0; n = gsub(/[bdf]/, \"<&>\", x); print n, x; n = sub(/c/, \"[&]\"); print n; print; n = split($0, A, \",\"); print n, A[1], A[2]; n = split($0, B, /,|[[:space:]]/); print n, B[3]; $4 = \"z\"; print; print NF; NF = 1; print }'\nprintf 'a\\0b:c\\0d\\n' | awk_cmd -F: '{ print $2; print NF }'\nprintf 'a\\0b::c\\0d\\n' | awk_cmd -F'::?' '{ print $1; print $2 }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -343,7 +343,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0x\\na\\0y\\na\\0x\\n' | awk_cmd '!seen[$0]++ { print NR } { c[$0]++ } END { n = 0; t = 0; for (k in c) { n++; t += length(k) } print n, t }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0x\\na\\0y\\na\\0x\\n' | awk_cmd '!seen[$0]++ { print NR } { c[$0]++ } END { n = 0; t = 0; for (k in c) { n++; t += length(k) } print n, t }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -354,7 +354,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b;;c\\0d;e' | awk_cmd 'BEGIN { RS = \";+\" } { print NR, length($0); print }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b;;c\\0d;e' | awk_cmd 'BEGIN { RS = \";+\" } { print NR, length($0); print }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -365,7 +365,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { s = sprintf(\"%2000s\", \"x\"); print length(s); t = sprintf(\"%s\", s s); print length(t) }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { s = sprintf(\"%2000s\", \"x\"); print length(s); t = sprintf(\"%s\", s s); print length(t) }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -376,7 +376,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { print length(\"\\0\"), length(\"a\\0b\"), length(\"\\000\"), length(\"a\\x00b\"), length(\"\\0001\") }'\nawk_cmd 'BEGIN { print \"a\\0b\"; printf \"x\\0y\\n\"; printf \"%s|%5s|\\n\", \"a\\0b\", \"c\\0d\" }'\nawk_cmd 'BEGIN { s = \"a\\0\" \"b\"; print length(s), s; print (\"a\\0b\" == \"a\"), (\"a\\0b\" > \"a\"), (\"\\0\" == \"\") }'\nawk_cmd 'BEGIN { print substr(\"a\\0bc\", 2, 2); print toupper(\"a\\0b\"), tolower(\"A\\0B\"); if (\"\\0\") print \"true\" }'\nawk_cmd 'BEGIN { a[\"x\\0y\"] = 1; a[\"x\"] = 2; n = 0; for (k in a) n++; print n, (\"x\\0y\" in a), (\"x\\0z\" in a) }'\nawk_cmd 'BEGIN { print index(\"a\\0b\", \"b\"), index(\"abc\", \"\\0\"), length(sprintf(\"%s%c%s\", \"a\", 0, \"b\")) }'\nprintf 'ab\\n' | awk_cmd '{ sub(/a/, \"\\0\"); print }'\nawk_cmd -v s='a\\0b' 'BEGIN { print length(s) }'\necho | awk_cmd '{ print length(s) }' s='a\\0b'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { print length(\"\\0\"), length(\"a\\0b\"), length(\"\\000\"), length(\"a\\x00b\"), length(\"\\0001\") }'\nawk_cmd 'BEGIN { print \"a\\0b\"; printf \"x\\0y\\n\"; printf \"%s|%5s|\\n\", \"a\\0b\", \"c\\0d\" }'\nawk_cmd 'BEGIN { s = \"a\\0\" \"b\"; print length(s), s; print (\"a\\0b\" == \"a\"), (\"a\\0b\" > \"a\"), (\"\\0\" == \"\") }'\nawk_cmd 'BEGIN { print substr(\"a\\0bc\", 2, 2); print toupper(\"a\\0b\"), tolower(\"A\\0B\"); if (\"\\0\") print \"true\" }'\nawk_cmd 'BEGIN { a[\"x\\0y\"] = 1; a[\"x\"] = 2; n = 0; for (k in a) n++; print n, (\"x\\0y\" in a), (\"x\\0z\" in a) }'\nawk_cmd 'BEGIN { print index(\"a\\0b\", \"b\"), index(\"abc\", \"\\0\"), length(sprintf(\"%s%c%s\", \"a\", 0, \"b\")) }'\nprintf 'ab\\n' | awk_cmd '{ sub(/a/, \"\\0\"); print }'\nawk_cmd -v s='a\\0b' 'BEGIN { print length(s) }'\necho | awk_cmd '{ print length(s) }' s='a\\0b'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -387,7 +387,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b\\0' | awk_cmd -v RS='\\0' 'END { print NR }'\nprintf './a\\0./b c\\0' | awk_cmd -v RS='\\0' '{ print NR \": \" $0 }'\nprintf 'a\\0b\\0' | awk_cmd 'BEGIN { RS = sprintf(\"%c\", 0) } { print NR \":\" $0 }'\nprintf 'a\\0b\\0c' | awk_cmd 'BEGIN { RS = \"\\0\" } { print NR \":\" $0 }'\nprintf 'a\\0\\0b' | awk_cmd 'BEGIN { RS = \"\\0\\0\" } { print NR \":\" $0 }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b\\0' | awk_cmd -v RS='\\0' 'END { print NR }'\nprintf './a\\0./b c\\0' | awk_cmd -v RS='\\0' '{ print NR \": \" $0 }'\nprintf 'a\\0b\\0' | awk_cmd 'BEGIN { RS = sprintf(\"%c\", 0) } { print NR \":\" $0 }'\nprintf 'a\\0b\\0c' | awk_cmd 'BEGIN { RS = \"\\0\" } { print NR \":\" $0 }'\nprintf 'a\\0\\0b' | awk_cmd 'BEGIN { RS = \"\\0\\0\" } { print NR \":\" $0 }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -398,7 +398,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b\\n' | awk_cmd -F '\\0' '{ print $2, NF }'\nprintf 'a\\0b\\0c\\n' | awk_cmd 'BEGIN { FS = sprintf(\"%c\", 0) } { print $2, NF }'\nprintf 'a\\0b\\0c\\n' | awk_cmd 'BEGIN { FS = \"\\0\" } { print $3, NF; $2 = \"X\"; print }'\nprintf 'p\\0q\\n' | awk_cmd -F '\\0' -v OFS=: '{ $1 = $1 } 1'\nprintf 'x\\0y\\n' | awk_cmd -F '[\\0]' '{ print $2 }'\nprintf 'a\\tb\\n' | awk_cmd -F '\\t' '{ print $2 }'\nprintf 'a\\0b\\n' | awk_cmd '{ print split($0, x, \"\\0\"), x[2]; print split($0, y, /\\0/), y[2] }'\nawk_cmd 'BEGIN { print split(\"a\\0b\\0c\", x, \"\"); FS = \"\\0\"; print split(\"u\\0v\", y), y[2] }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b\\n' | awk_cmd -F '\\0' '{ print $2, NF }'\nprintf 'a\\0b\\0c\\n' | awk_cmd 'BEGIN { FS = sprintf(\"%c\", 0) } { print $2, NF }'\nprintf 'a\\0b\\0c\\n' | awk_cmd 'BEGIN { FS = \"\\0\" } { print $3, NF; $2 = \"X\"; print }'\nprintf 'p\\0q\\n' | awk_cmd -F '\\0' -v OFS=: '{ $1 = $1 } 1'\nprintf 'x\\0y\\n' | awk_cmd -F '[\\0]' '{ print $2 }'\nprintf 'a\\tb\\n' | awk_cmd -F '\\t' '{ print $2 }'\nprintf 'a\\0b\\n' | awk_cmd '{ print split($0, x, \"\\0\"), x[2]; print split($0, y, /\\0/), y[2] }'\nawk_cmd 'BEGIN { print split(\"a\\0b\\0c\", x, \"\"); FS = \"\\0\"; print split(\"u\\0v\", y), y[2] }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -409,7 +409,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b\\n' | awk_cmd '{ gsub(/\\0/, \"-\"); print }'\nprintf 'a\\0b\\n' | awk_cmd '{ gsub(\"\\0\", \"-\"); print }'\nprintf 'xa\\0b\\n' | awk_cmd '{ print match($0, /\\0/), RSTART, RLENGTH }'\nprintf 'a\\0b\\n' | awk_cmd '$0 ~ \"\\0\" { print \"string\" } /a\\0b/ { print \"literal\" }'\nprintf 'a\\tb\\naXb\\n' | awk_cmd '/a\\tb/ { print \"tab\" } /a\\x58b/ { print \"hex\" }'\nawk_cmd 'BEGIN { s = \"a\\0b\"; n = gsub(/[^a-z]/, \"_\", s); print n, s }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b\\n' | awk_cmd '{ gsub(/\\0/, \"-\"); print }'\nprintf 'a\\0b\\n' | awk_cmd '{ gsub(\"\\0\", \"-\"); print }'\nprintf 'xa\\0b\\n' | awk_cmd '{ print match($0, /\\0/), RSTART, RLENGTH }'\nprintf 'a\\0b\\n' | awk_cmd '$0 ~ \"\\0\" { print \"string\" } /a\\0b/ { print \"literal\" }'\nprintf 'a\\tb\\naXb\\n' | awk_cmd '/a\\tb/ { print \"tab\" } /a\\x58b/ { print \"hex\" }'\nawk_cmd 'BEGIN { s = \"a\\0b\"; n = gsub(/[^a-z]/, \"_\", s); print n, s }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -420,7 +420,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { OFS = \"\\0\"; print \"a\", \"b\" }'\nawk_cmd 'BEGIN { ORS = \"\\0\"; print \"a\"; print \"b\" }'\nprintf 'a b\\n' | awk_cmd -v OFS='\\0' '{ $1 = $1; print }'\nprintf 'a\\n' | awk_cmd -v ORS='\\0' '{ print }'\nawk_cmd 'BEGIN { SUBSEP = \"\\0\"; a[1, 2] = 1; for (k in a) print length(k); if ((1, 2) in a) print \"in\" }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { OFS = \"\\0\"; print \"a\", \"b\" }'\nawk_cmd 'BEGIN { ORS = \"\\0\"; print \"a\"; print \"b\" }'\nprintf 'a b\\n' | awk_cmd -v OFS='\\0' '{ $1 = $1; print }'\nprintf 'a\\n' | awk_cmd -v ORS='\\0' '{ print }'\nawk_cmd 'BEGIN { SUBSEP = \"\\0\"; a[1, 2] = 1; for (k in a) print length(k); if ((1, 2) in a) print \"in\" }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -431,7 +431,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { printf(\"%5s|\\n\", \"ab\"); printf (\"%s-%s\\n\", \"a\", \"b\"); print(\"a\", \"b\") }'\nprintf 'a b\\n' | awk_cmd '{ printf(\"%s:%s\\n\", $2, $1) }'\nawk_cmd 'BEGIN { printf(\"%s %s\\n\", \"x\", \"y\") > \"o\"; close(\"o\"); getline l < \"o\"; print l }'\nawk_cmd 'BEGIN { a[1, 2] = 3; print (1, 2) in a; print (1)+2, 3; print (\"a\")(\"b\"); x = 2; print (x > 1 ? \"big\" : \"small\"), \"z\" }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { printf(\"%5s|\\n\", \"ab\"); printf (\"%s-%s\\n\", \"a\", \"b\"); print(\"a\", \"b\") }'\nprintf 'a b\\n' | awk_cmd '{ printf(\"%s:%s\\n\", $2, $1) }'\nawk_cmd 'BEGIN { printf(\"%s %s\\n\", \"x\", \"y\") > \"o\"; close(\"o\"); getline l < \"o\"; print l }'\nawk_cmd 'BEGIN { a[1, 2] = 3; print (1, 2) in a; print (1)+2, 3; print (\"a\")(\"b\"); x = 2; print (x > 1 ? \"big\" : \"small\"), \"z\" }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -442,7 +442,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\na() { local rc=0 out; out=$(awk_cmd \"$@\" 2>&1) || rc=$?; out=${out//gawk: /awk: }; printf '%s\\nrc=%s\\n' \"$out\" \"$rc\"; }\na 'BEGIN{print 1/0}'\na 'BEGIN{print 1%0}'\na 'BEGIN{print 1/-0}'\na 'BEGIN{print 1/!1}'\na 'BEGIN{print 1/0^1}'\na 'BEGIN{print 1/- -0}'\na 'BEGIN{print 1e3%0}'\na 'BEGIN{print 0/0}'\na 'BEGIN{print 2*3/0}'\na 'BEGIN{print (1)/0}'\na 'BEGIN{x=1;print x/0}'\na 'BEGIN{print 1/0 1}'\na 'BEGIN{print \"a\"; print 1/0}'\na 'BEGIN{print 1/0; print 2%0}'\na -e 'BEGIN{x=1}' -e 'BEGIN{print 1/0}'\nprintf 'BEGIN{\\nprint 1\\nprint 2/0\\n}\\n' > d.awk; a -f d.awk\na 'BEGIN{print 1/0.5-0.5}'\na 'BEGIN { x = 6; x /= 3; print x; x %= 4; print x; print 7 % 3, 7 / 2 }'\n",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\na() { local rc=0 out; out=$(awk_cmd \"$@\" 2>&1) || rc=$?; out=${out//gawk: /awk: }; printf '%s\\nrc=%s\\n' \"$out\" \"$rc\"; }\na 'BEGIN{print 1/0}'\na 'BEGIN{print 1%0}'\na 'BEGIN{print 1/-0}'\na 'BEGIN{print 1/!1}'\na 'BEGIN{print 1/0^1}'\na 'BEGIN{print 1/- -0}'\na 'BEGIN{print 1e3%0}'\na 'BEGIN{print 0/0}'\na 'BEGIN{print 2*3/0}'\na 'BEGIN{print (1)/0}'\na 'BEGIN{x=1;print x/0}'\na 'BEGIN{print 1/0 1}'\na 'BEGIN{print \"a\"; print 1/0}'\na 'BEGIN{print 1/0; print 2%0}'\na -e 'BEGIN{x=1}' -e 'BEGIN{print 1/0}'\nprintf 'BEGIN{\\nprint 1\\nprint 2/0\\n}\\n' > d.awk; a -f d.awk\na 'BEGIN{print 1/0.5-0.5}'\na 'BEGIN { x = 6; x /= 3; print x; x %= 4; print x; print 7 % 3, 7 / 2 }'\n",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -453,7 +453,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\na() { local rc=0 out; out=$(awk_cmd \"$@\" 2>&1) || rc=$?; out=${out//gawk: /awk: }; printf '%s\\nrc=%s\\n' \"$out\" \"$rc\"; }\na 'BEGIN{x=1;x/=0;print x}'\na 'BEGIN{x=1;x%=0;print x}'\na 'BEGIN{z=0;print 1/z}'\na 'BEGIN{z=0;print 1%z}'\na 'BEGIN{z=0;x=1;x/=z;print x}'\na 'BEGIN{z=0;x=1;x%=z;print x}'\na 'BEGIN{print 1/(1-1)}'\na 'BEGIN{print 1/\"0\"}'\na 'BEGIN{print 1/(0)}'\na 'BEGIN{print 1/+0}'\na 'BEGIN{print 1/0.0}'\na 'function f(){return 1/z} BEGIN{f()}'\na 'BEGIN { printf \"%d\\n\", 1/z }'\na 'BEGIN { print \"a\", 1/z, \"b\" }'\na -e 'BEGIN{x=1}' -e 'BEGIN{print 1/z}'\n",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\na() { local rc=0 out; out=$(awk_cmd \"$@\" 2>&1) || rc=$?; out=${out//gawk: /awk: }; printf '%s\\nrc=%s\\n' \"$out\" \"$rc\"; }\na 'BEGIN{x=1;x/=0;print x}'\na 'BEGIN{x=1;x%=0;print x}'\na 'BEGIN{z=0;print 1/z}'\na 'BEGIN{z=0;print 1%z}'\na 'BEGIN{z=0;x=1;x/=z;print x}'\na 'BEGIN{z=0;x=1;x%=z;print x}'\na 'BEGIN{print 1/(1-1)}'\na 'BEGIN{print 1/\"0\"}'\na 'BEGIN{print 1/(0)}'\na 'BEGIN{print 1/+0}'\na 'BEGIN{print 1/0.0}'\na 'function f(){return 1/z} BEGIN{f()}'\na 'BEGIN { printf \"%d\\n\", 1/z }'\na 'BEGIN { print \"a\", 1/z, \"b\" }'\na -e 'BEGIN{x=1}' -e 'BEGIN{print 1/z}'\n",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -464,7 +464,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\na() { local rc=0 out; out=$(awk_cmd \"$@\" 2>&1) || rc=$?; out=${out//gawk: /awk: }; printf '%s\\nrc=%s\\n' \"$out\" \"$rc\"; }\nprintf '1\\n2\\n' > in2\necho 0 | a '{print 1/$1}'\necho 0 | a 'BEGIN{print \"a\"} END{print \"end\"} {print 5/$1}'\na 'END{print 1/z}' in2\na '{x=1} END{print 1/z}' in2\na 'NR==2{print 1%z}' in2\na '{print 1/z}' < in2\nprintf '' | a 'END{print 1/z}'\necho a | a 'END{FNR=0; print 1/z}'\necho a | a '{FILENAME=\"q\"; print 1/z}'\necho a | a 'END{NR=5;FNR=7; print 1/z}'\nprintf 'BEGIN{z=0\\nprint 1\\nprint 2/z\\n}\\n' > d2.awk; a -f d2.awk\nprintf 'BEGIN{\\n}\\n' > e1.awk; a -f e1.awk -e 'BEGIN{print 1/z}'\na -f e1.awk -f d2.awk\n",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\na() { local rc=0 out; out=$(awk_cmd \"$@\" 2>&1) || rc=$?; out=${out//gawk: /awk: }; printf '%s\\nrc=%s\\n' \"$out\" \"$rc\"; }\nprintf '1\\n2\\n' > in2\necho 0 | a '{print 1/$1}'\necho 0 | a 'BEGIN{print \"a\"} END{print \"end\"} {print 5/$1}'\na 'END{print 1/z}' in2\na '{x=1} END{print 1/z}' in2\na 'NR==2{print 1%z}' in2\na '{print 1/z}' < in2\nprintf '' | a 'END{print 1/z}'\necho a | a 'END{FNR=0; print 1/z}'\necho a | a '{FILENAME=\"q\"; print 1/z}'\necho a | a 'END{NR=5;FNR=7; print 1/z}'\nprintf 'BEGIN{z=0\\nprint 1\\nprint 2/z\\n}\\n' > d2.awk; a -f d2.awk\nprintf 'BEGIN{\\n}\\n' > e1.awk; a -f e1.awk -e 'BEGIN{print 1/z}'\na -f e1.awk -f d2.awk\n",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -495,7 +495,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nprintf 'l1\\nl2\\nl3\\n' > f; printf 'm1\\nm2\\n' > g\nawk_cmd 'NR==1{getline; print \"after getline:\", $0, NR}' f; awk_cmd 'NR==1{getline v; print v, NR, $0}' f; awk_cmd '{getline; print}' f\necho stdin | awk_cmd 'BEGIN{getline; print \"B\", $0, NR, FNR, FILENAME; getline x; print x}{print \"M\", $0, NR, FNR, FILENAME}' f g\nawk_cmd 'FNR==3{r=getline; print r, $0, NR, FNR, FILENAME}' f g\nawk_cmd '{r=getline; print r, $0, NR, FNR}' f\nawk_cmd 'END{r=getline; print r, $0, NR; r=getline v; print r, v}' f\nawk_cmd 'NR==1{exit} END{r=getline v; print r, v, NR}' f\nawk_cmd 'FNR==3{getline; print $0, x, FILENAME}' f x=5 g\nawk_cmd 'FNR==1{getline; print; nextfile}' f g\nawk_cmd 'BEGIN{while ((getline line) > 0) n++; print n, NR, line}' f g\nprintf 's1\\ns2\\n' | awk_cmd 'BEGIN{getline; print \"B\", $0, NR, FILENAME}{print \"M\", $0, \"[\" FILENAME \"]\"}'\nprintf 'a b c\\n' > h; awk_cmd '{getline v; print NF, v}' h",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nprintf 'l1\\nl2\\nl3\\n' > f; printf 'm1\\nm2\\n' > g\nawk_cmd 'NR==1{getline; print \"after getline:\", $0, NR}' f; awk_cmd 'NR==1{getline v; print v, NR, $0}' f; awk_cmd '{getline; print}' f\necho stdin | awk_cmd 'BEGIN{getline; print \"B\", $0, NR, FNR, FILENAME; getline x; print x}{print \"M\", $0, NR, FNR, FILENAME}' f g\nawk_cmd 'FNR==3{r=getline; print r, $0, NR, FNR, FILENAME}' f g\nawk_cmd '{r=getline; print r, $0, NR, FNR}' f\nawk_cmd 'END{r=getline; print r, $0, NR; r=getline v; print r, v}' f\nawk_cmd 'NR==1{exit} END{r=getline v; print r, v, NR}' f\nawk_cmd 'FNR==3{getline; print $0, x, FILENAME}' f x=5 g\nawk_cmd 'FNR==1{getline; print; nextfile}' f g\nawk_cmd 'BEGIN{while ((getline line) > 0) n++; print n, NR, line}' f g\nprintf 's1\\ns2\\n' | awk_cmd 'BEGIN{getline; print \"B\", $0, NR, FILENAME}{print \"M\", $0, \"[\" FILENAME \"]\"}'\nprintf 'a b c\\n' > h; awk_cmd '{getline v; print NF, v}' h",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -506,7 +506,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nprintf 'l1\\nl2\\nl3\\n' > f; printf 'm1\\nm2\\n' > g\nawk_cmd 'BEGIN{getline < \"f\"; print NR, FNR, NF, $0}' f\nawk_cmd 'BEGIN{getline v < \"f\"; print NR, FNR, v}' f\nawk_cmd 'NR==1{getline < \"g\"; print NR, FNR, $0}' f",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nprintf 'l1\\nl2\\nl3\\n' > f; printf 'm1\\nm2\\n' > g\nawk_cmd 'BEGIN{getline < \"f\"; print NR, FNR, NF, $0}' f\nawk_cmd 'BEGIN{getline v < \"f\"; print NR, FNR, v}' f\nawk_cmd 'NR==1{getline < \"g\"; print NR, FNR, $0}' f",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -517,7 +517,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nprintf 'l1\\nl2\\n' > f\nprintf 'BEGIN{x=1}\\n\\n{print}\\n' > p.awk\nawk_cmd '{print}' nosuch || echo \"rc=$?\"\nawk_cmd '{print}' f nosuch f || echo \"rc=$?\"\nawk_cmd 'END{print NR}' nosuch || echo \"rc=$?\"\nawk_cmd 'BEGIN{x=1}{print}' nosuch || echo \"rc=$?\"\nawk_cmd 'BEGIN{getline; print}' nosuch || echo \"rc=$?\"\nawk_cmd -f p.awk f nosuch || echo \"rc=$?\"\nawk_cmd '{print}' . f || echo \"rc=$?\"",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nprintf 'l1\\nl2\\n' > f\nprintf 'BEGIN{x=1}\\n\\n{print}\\n' > p.awk\nawk_cmd '{print}' nosuch || echo \"rc=$?\"\nawk_cmd '{print}' f nosuch f || echo \"rc=$?\"\nawk_cmd 'END{print NR}' nosuch || echo \"rc=$?\"\nawk_cmd 'BEGIN{x=1}{print}' nosuch || echo \"rc=$?\"\nawk_cmd 'BEGIN{getline; print}' nosuch || echo \"rc=$?\"\nawk_cmd -f p.awk f nosuch || echo \"rc=$?\"\nawk_cmd '{print}' . f || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
     },
@@ -528,7 +528,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nawk_cmd 'BEGIN{print 1' || echo \"rc=$?\"\nawk_cmd 'BEGIN{print (1}' || echo \"rc=$?\"\nawk_cmd 'BEGIN{x = }' || echo \"rc=$?\"\nawk_cmd 'BEGIN{print 1)}' || echo \"rc=$?\"\nawk_cmd '{print' || echo \"rc=$?\"\nawk_cmd 'BEGIN {\n  print 1\n' || echo \"rc=$?\"",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nawk_cmd 'BEGIN{print 1' || echo \"rc=$?\"\nawk_cmd 'BEGIN{print (1}' || echo \"rc=$?\"\nawk_cmd 'BEGIN{x = }' || echo \"rc=$?\"\nawk_cmd 'BEGIN{print 1)}' || echo \"rc=$?\"\nawk_cmd '{print' || echo \"rc=$?\"\nawk_cmd 'BEGIN {\n  print 1\n' || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
     },
@@ -550,7 +550,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\necho '0x10 0x1A' | awk_cmd '{print ($1==16), $1+0, $2+1}'\nfor v in 0x10 0X1A 0x1p3 -0x10 inf nan infinity +infinity +infx '-nan(1)' 1e3 ' 12 ' 010 1e .5 +.5 .; do printf '%s\\n' \"$v\" | awk_cmd '{printf \"[%s] %s %d\\n\", $0, $0+0, ($0<2)}'; done\nawk_cmd 'BEGIN{print \"0x10\"+0, \"inf\"+0, \" 0x5\"+1}'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\necho '0x10 0x1A' | awk_cmd '{print ($1==16), $1+0, $2+1}'\nfor v in 0x10 0X1A 0x1p3 -0x10 inf nan infinity +infinity +infx '-nan(1)' 1e3 ' 12 ' 010 1e .5 +.5 .; do printf '%s\\n' \"$v\" | awk_cmd '{printf \"[%s] %s %d\\n\", $0, $0+0, ($0<2)}'; done\nawk_cmd 'BEGIN{print \"0x10\"+0, \"inf\"+0, \" 0x5\"+1}'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -561,7 +561,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nawk_cmd 'BEGIN{s=\"Hello\"; print substr(s,0,3), substr(s,-1,3), substr(s,0), substr(s,1.5,2)}'\nawk_cmd 'BEGIN{s=\"Hello\"; print substr(s,-1), substr(s,2,-1) \"|\", substr(s,0.5,1), substr(s,1.5), substr(s,2.5,1.5), substr(s,1,1.5), substr(s,1,2.5), substr(s,5,10), substr(s,6) \"|\" substr(s,-1e10,1e10+2)}'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nawk_cmd 'BEGIN{s=\"Hello\"; print substr(s,0,3), substr(s,-1,3), substr(s,0), substr(s,1.5,2)}'\nawk_cmd 'BEGIN{s=\"Hello\"; print substr(s,-1), substr(s,2,-1) \"|\", substr(s,0.5,1), substr(s,1.5), substr(s,2.5,1.5), substr(s,1,1.5), substr(s,1,2.5), substr(s,5,10), substr(s,6) \"|\" substr(s,-1e10,1e10+2)}'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -572,7 +572,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nawk_cmd 'BEGIN{CONVFMT=\"%d\"; y=2.7; z=y \"\"; print z; a[y]=1; for (k in a) print k}'\nawk_cmd 'BEGIN{CONVFMT=\"%d\"; y=-2.7; print y \"\"; CONVFMT=\"%x\"; print 255.5 \"\"; CONVFMT=\"%5.2d|\"; print 3.9 \"\"; OFMT=\"%d\"; print 7.9; OFMT=\"%ld\"; print 8.2; CONVFMT=\"%.2f\"; print 3.14159 \"\"}'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nawk_cmd 'BEGIN{CONVFMT=\"%d\"; y=2.7; z=y \"\"; print z; a[y]=1; for (k in a) print k}'\nawk_cmd 'BEGIN{CONVFMT=\"%d\"; y=-2.7; print y \"\"; CONVFMT=\"%x\"; print 255.5 \"\"; CONVFMT=\"%5.2d|\"; print 3.9 \"\"; OFMT=\"%d\"; print 7.9; OFMT=\"%ld\"; print 8.2; CONVFMT=\"%.2f\"; print 3.14159 \"\"}'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -583,7 +583,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nawk_cmd --version </dev/null >/dev/null && echo ok1\nawk_cmd -V </dev/null >/dev/null && echo ok2\nawk_cmd -W version </dev/null >/dev/null && echo ok3",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nawk_cmd --version </dev/null >/dev/null && echo ok1\nawk_cmd -V </dev/null >/dev/null && echo ok2\nawk_cmd -W version </dev/null >/dev/null && echo ok3",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -682,7 +682,7 @@
         "gawk",
         "mawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then builtin awk \"$@\"; else gawk \"$@\"; fi; }\nfor stmt in 'printf' 'print sprintf()' 'printf \"%s%s\",\"a\"' 'print sprintf(\"%*.*f\",3)' 'exit sprintf(\"%d\")'; do\n  awk_cmd \"BEGIN {$stmt; print \\\"after\\\"} END {print \\\"end\\\"}\" 2>err || echo \"rc=$?\"\n  [[ -s err ]] || exit 1\ndone\nawk_cmd 'BEGIN {printf \"%%|%*.*f|%s\\n\",4,1,2,uninitialized}'\nmawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nmawk_cmd 'BEGIN {printf \"kept:%s:%s\", \"first\"} END {print \"end\"}' 2>err || echo \"rc=$?\"\n[[ -s err ]] || exit 1\n: > err",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nfor stmt in 'printf' 'print sprintf()' 'printf \"%s%s\",\"a\"' 'print sprintf(\"%*.*f\",3)' 'exit sprintf(\"%d\")'; do\n  awk_cmd \"BEGIN {$stmt; print \\\"after\\\"} END {print \\\"end\\\"}\" 2>err || echo \"rc=$?\"\n  [[ -s err ]] || exit 1\ndone\nawk_cmd 'BEGIN {printf \"%%|%*.*f|%s\\n\",4,1,2,uninitialized}'\nmawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nmawk_cmd 'BEGIN {printf \"kept:%s:%s\", \"first\"} END {print \"end\"}' 2>err || echo \"rc=$?\"\n[[ -s err ]] || exit 1\n: > err",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -694,7 +694,7 @@
         "gawk",
         "mawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then builtin awk \"$@\"; else gawk \"$@\"; fi; }\nmawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nrun() { local out rc=0; out=$(\"$@\" 2>&1) || rc=$?; out=${out//gawk:/awk:}; printf '%s\\nrc=%s\\n' \"${out//mawk:/awk:}\" \"$rc\"; }\necho 'BEGIN{print \"solo\"}' > solo.awk\nfor cmd in awk_cmd mawk_cmd; do\n  for prog in 'BEGIN{x = match(); print \"after\"}' 'BEGIN{print substr(\"abc\",1,2,3)}' 'BEGIN{print index(\"a\")}' \\\n      'BEGIN{print length(1,2)}' 'BEGIN{print srand(1,2)}' 'BEGIN{next}' 'BEGIN{return}' \\\n      'BEGIN{print \"before\"; if (0) g(1)}' 'BEGIN{print substr(\"abc\",2)}'; do\n    run $cmd \"$prog\" </dev/null\n  done\n  echo a:b | run $cmd -F: -- '{print $2}'\n  run $cmd -- 'BEGIN{print ARGV[1], ARGC}' -x -v\n  run $cmd -v x=1 -fsolo.awk\ndone",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nmawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nrun() { local out rc=0; out=$(\"$@\" 2>&1) || rc=$?; out=${out//gawk:/awk:}; printf '%s\\nrc=%s\\n' \"${out//mawk:/awk:}\" \"$rc\"; }\necho 'BEGIN{print \"solo\"}' > solo.awk\nfor cmd in awk_cmd mawk_cmd; do\n  for prog in 'BEGIN{x = match(); print \"after\"}' 'BEGIN{print substr(\"abc\",1,2,3)}' 'BEGIN{print index(\"a\")}' \\\n      'BEGIN{print length(1,2)}' 'BEGIN{print srand(1,2)}' 'BEGIN{next}' 'BEGIN{return}' \\\n      'BEGIN{print \"before\"; if (0) g(1)}' 'BEGIN{print substr(\"abc\",2)}'; do\n    run $cmd \"$prog\" </dev/null\n  done\n  echo a:b | run $cmd -F: -- '{print $2}'\n  run $cmd -- 'BEGIN{print ARGV[1], ARGC}' -x -v\n  run $cmd -v x=1 -fsolo.awk\ndone",
       "expected_status": 0,
       "stderr": "empty"
     }
