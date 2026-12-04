@@ -1640,6 +1640,19 @@
  	}
        else
  	filename = savestring (list->word->word);
+@@ -196,5 +197,8 @@
+-  if (list->next)
++  /* bash-os: dash's `.' ignores operands after the filename and keeps the
++     caller's positional parameters, including inside the file.  bash and
++     bash --posix still assign those operands for the duration. */
++  if (list->next && bashos_dash_mode == 0)
+     {
+       push_dollar_vars ();
+       add_unwind_protect (uw_maybe_pop_dollar_vars, NULL);
+       if (debugging_mode || shell_compatibility_level <= 44)
+@@ -220 +224 @@
+-  result = source_file (filename, (list && list->next));
++  result = source_file (filename, (list && list->next && bashos_dash_mode == 0));
 --- parse.y
 +++ parse.y
 @@ -357,6 +357,10 @@
