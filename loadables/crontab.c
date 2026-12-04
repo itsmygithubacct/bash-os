@@ -263,7 +263,12 @@ bct_edit (const char *path)
    line is 0. A token that runs into the newline is reported on the
    line itself, which keeps a lone "bad" on line 1.
    A schedule with no command is valid: "* * * * *" and a bare
-   "@daily", "@weekly", or "@reboot" all check successfully. */
+   "@daily", "@weekly", or "@reboot" all check successfully.
+   Debian reads each element as a number, name, star, or range, and
+   then skips non-blank text glued to that element, including '#',
+   up to the next blank. "* * * * *#x" is five fields and an empty
+   command. "*# * * * * true" is still five fields. "@daily#" stays a
+   bad time specifier, because '#' is part of that keyword. */
 static int
 bct_reported_line (int lineno, int at_eol)
 {
@@ -272,53 +277,113 @@ bct_reported_line (int lineno, int at_eol)
 static const char *const bct_months[] = { "jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec", NULL };
 static const char *const bct_days[] = { "sun","mon","tue","wed","thu","fri","sat", NULL };
 
+/* Read one number or symbolic name the way Debian's get_number does:
+   the whole alphanumeric run is one token. Digits are a number. A token
+   with a letter matches a name only when the whole token is that name,
+   so "monday" is not "mon" and "7mon" is not 7. *pp stops on the first
+   character that is not part of the token. */
 static int
-bct_number (const char **pp, int lo, const char *const *names, int *out)
+bct_number (char **pp, int lo, const char *const *names, int *out)
 {
-    const char *p = *pp;
-    if (isdigit ((unsigned char) *p)) {
-        long v = 0;
-        while (isdigit ((unsigned char) *p)) {
-            v = v * 10 + (*p++ - '0');
-            if (v > 1000) return -1;
+    char *p = *pp;
+    if (!isalnum ((unsigned char) *p))
+        return -1;
+    char *start = p;
+    int digits = 1, over = 0;
+    long v = 0;
+    while (isalnum ((unsigned char) *p)) {
+        if (!isdigit ((unsigned char) *p))
+            digits = 0;
+        else if (!over) {
+            if (v > (LONG_MAX - 9) / 10)
+                over = 1;
+            else
+                v = v * 10 + (*p - '0');
         }
-        *out = (int) v;
-        *pp = p;
-        return 0;
+        p++;
     }
-    if (names) {
-        for (int i = 0; names[i]; i++)
-            if (!strncasecmp (p, names[i], 3)) {
-                *out = i + lo;
-                *pp = p + 3;
-                return 0;
-            }
+    *pp = p;
+    if (!digits) {
+        size_t n = (size_t) (p - start);
+        if (names)
+            for (int i = 0; names[i]; i++)
+                if (strlen (names[i]) == n && !strncasecmp (start, names[i], n)) {
+                    *out = i + lo;
+                    return 0;
+                }
+        return -1;
     }
-    return -1;
+    if (over || v > INT_MAX)
+        return -1;
+    *out = (int) v;
+    return 0;
 }
 
 static int
-bct_field (const char *f, int lo, int hi, const char *const *names)
+bct_fail_at (char **pp, char *p, int *at_eol)
 {
-    const char *p = f;
+    *pp = p;
+    *at_eol = (*p == '\0' || *p == '\n');
+    return -1;
+}
+
+/* One list element: '*', N, or N-M, optionally /step. A slash on a bare
+   number is an error. A step of 0 is an error. Endpoints are checked
+   after the step so a newline after the step counts on that line.
+   *pp is left on the character after the element. */
+static int
+bct_element (char **pp, int lo, int hi, const char *const *names, int *at_eol)
+{
+    char *p = *pp;
+    int num1 = lo, num2 = hi, step = 1;
+    int starred = 0, ranged = 0;
+
+    if (*p == '*') {
+        starred = 1;
+        p++;
+    } else {
+        if (bct_number (&p, lo, names, &num1) < 0)
+            return bct_fail_at (pp, p, at_eol);
+        if (*p == '-') {
+            ranged = 1;
+            p++;
+            if (bct_number (&p, lo, names, &num2) < 0)
+                return bct_fail_at (pp, p, at_eol);
+        } else
+            num2 = num1;
+    }
+    if (*p == '/') {
+        if (!starred && !ranged)
+            return bct_fail_at (pp, p, at_eol);
+        p++;
+        if (bct_number (&p, 0, NULL, &step) < 0 || step <= 0)
+            return bct_fail_at (pp, p, at_eol);
+    }
+    if (num1 < lo || num1 > hi || num2 < lo || num2 > hi)
+        return bct_fail_at (pp, p, at_eol);
+    *pp = p;
+    return 0;
+}
+
+/* A field is a comma-separated list of elements. Non-blank text glued
+   on after the list, including '#', is ignored through the next blank. */
+static int
+bct_field_span (char **pp, int lo, int hi, const char *const *names, int *at_eol)
+{
+    char *p = *pp;
     for (;;) {
-        int a, b;
-        if (*p == '*') {
-            p++;
-        } else {
-            if (bct_number (&p, lo, names, &a) < 0 || a < lo || a > hi) return -1;
-            if (*p == '-') {
-                p++;
-                if (bct_number (&p, lo, names, &b) < 0 || b < lo || b > hi) return -1;
-            }
+        if (bct_element (&p, lo, hi, names, at_eol) < 0) {
+            *pp = p;
+            return -1;
         }
-        if (*p == '/') {
+        if (*p == ',') {
             p++;
-            int st;
-            if (!isdigit ((unsigned char) *p) || bct_number (&p, 0, NULL, &st) < 0 || st == 0) return -1;
+            continue;
         }
-        if (*p == ',') { p++; continue; }
-        return *p ? -1 : 0;
+        while (*p && *p != '\n' && *p != ' ' && *p != '\t')
+            p++;
+        *pp = p;
+        return 0;
     }
 }
 
@@ -366,16 +431,10 @@ bct_validate (const char *path, const char *label)
         } else {
             for (int i = 0; i < 5 && !err; i++) {
                 while (*p == ' ' || *p == '\t') p++;
-                size_t n = strcspn (p, " \t\n");
-                char save = p[n];
-                p[n] = '\0';
-                int field_bad = !n || bct_field (p, lo[i], hi[i], i == 3 ? bct_months : i == 4 ? bct_days : NULL) < 0;
-                p[n] = save;
-                if (field_bad) {
+                if (bct_field_span (&p, lo[i], hi[i],
+                                    i == 3 ? bct_months : i == 4 ? bct_days : NULL,
+                                    &at_eol) < 0)
                     err = what[i];
-                    at_eol = (save == '\0' || save == '\n');
-                }
-                p += n;
             }
         }
         p += strspn (p, " \t");

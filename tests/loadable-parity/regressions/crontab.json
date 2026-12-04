@@ -12,7 +12,8 @@
     "System crontab invalid-option status and filesystem side effects",
     "Debian line numbers for out-of-range crontab fields",
     "A command that starts with '*' is a bad command",
-    "A five-field schedule or a bare @keyword with no command is accepted"
+    "A five-field schedule or a bare @keyword with no command is accepted",
+    "Non-blank text glued to a finished time field, including '#'"
   ],
   "exclusions": [
     "The scheduler daemon and job execution are outside crontab operation coverage.",
@@ -143,6 +144,15 @@
       "script": "export BASHCRON_SPOOL_DIR=spool\nnote() {\n  local name=\"$1\" rc=0 line\n  printf '%s\\n' \"$2\" > tab\n  crontab -n tab >out 2>err || rc=$?\n  printf '%s rc=%s\\n' \"$name\" \"$rc\"\n  while IFS= read -r line || [[ -n $line ]]; do\n    printf '%s\\n' \"${line//\\\"tab\\\"/FILE}\"\n  done <err\n}\nnote ok '* * * * * true'\nnote nocmd '* * * * *'\nnote daily '@daily'\nnote weekly '@weekly'\nnote reboot '@reboot'\nnote six '* * * * * * true'\n[[ ! -e spool ]] || exit 9\nprintf 'no-spool\\n'",
       "expected_status": 0,
       "stdout": "ok rc=0\nThe syntax of the crontab file was successfully checked.\nnocmd rc=0\nThe syntax of the crontab file was successfully checked.\ndaily rc=0\nThe syntax of the crontab file was successfully checked.\nweekly rc=0\nThe syntax of the crontab file was successfully checked.\nreboot rc=0\nThe syntax of the crontab file was successfully checked.\nsix rc=1\nFILE:0: bad command\nerrors in crontab file, can't install.\nno-spool\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "syntax-glued-hash",
+      "kind": "contract",
+      "purpose": "Debian crontab 3.0pl1 skips non-blank text glued to a finished element, so '#' does not make the field invalid and does not hide the rest of the line. '* * * * * # comment' and '* * * * *#x' check successfully. '*# * * * * true' is still five fields and a command. '* * * * *#bad * true' is ':0: bad command' because the star after the blank is the command. '@daily#' is ':1: bad time specifier'. '0 0 * * 8#x' is ':0: bad day-of-week' because 8 fails before the newline. crontab -n must not create the private spool. The sandbox has no /var/spool/cron, so these literals are the contract instead of an in-runner system crontab.",
+      "script": "export BASHCRON_SPOOL_DIR=spool\nnote() {\n  local name=\"$1\" rc=0 line\n  printf '%s\\n' \"$2\" > tab\n  crontab -n tab >out 2>err || rc=$?\n  printf '%s rc=%s\\n' \"$name\" \"$rc\"\n  while IFS= read -r line || [[ -n $line ]]; do\n    printf '%s\\n' \"${line//\\\"tab\\\"/FILE}\"\n  done <err\n}\nnote spaced '* * * * * # comment'\nnote glued '* * * * *#x'\nnote lead '*# * * * * true'\nnote laterstar '* * * * *#bad * true'\nnote atglue '@daily#'\nnote dow '0 0 * * 8#x'\n[[ ! -e spool ]] || exit 9\nprintf 'no-spool\\n'",
+      "expected_status": 0,
+      "stdout": "spaced rc=0\nThe syntax of the crontab file was successfully checked.\nglued rc=0\nThe syntax of the crontab file was successfully checked.\nlead rc=0\nThe syntax of the crontab file was successfully checked.\nlaterstar rc=1\nFILE:0: bad command\nerrors in crontab file, can't install.\natglue rc=1\nFILE:1: bad time specifier\nerrors in crontab file, can't install.\ndow rc=1\nFILE:0: bad day-of-week\nerrors in crontab file, can't install.\nno-spool\n",
       "stderr": "empty"
     }
   ]
