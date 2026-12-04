@@ -886,6 +886,13 @@ bd_build_query (uint16_t id, const char *qname, uint16_t qtype,
   /* Header: id(2) flags(2) qd(2) an(2) ns(2) ar(2) */
   out[0] = id >> 8; out[1] = id & 0xff;
   out[2] = 0x01; out[3] = 0x00;     /* RD = 1, otherwise zero */
+  /* dig's +norecurse, +cd and +adflag (a1-130). */
+  const char *flag = bd_env ("BASHDNS_NORECURSE");
+  if (flag && *flag && strcmp (flag, "0") != 0) out[2] = 0x00;
+  flag = bd_env ("BASHDNS_CD");
+  if (flag && *flag && strcmp (flag, "0") != 0) out[3] |= 0x10;
+  flag = bd_env ("BASHDNS_AD");
+  if (flag && *flag && strcmp (flag, "0") != 0) out[3] |= 0x20;
   out[4] = 0; out[5] = 1;            /* qdcount = 1 */
   out[6] = out[7] = 0;
   out[8] = out[9] = 0;
