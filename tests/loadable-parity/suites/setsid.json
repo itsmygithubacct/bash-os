@@ -164,6 +164,17 @@
       "requires": [
         "setsid"
       ]
+    },
+    {
+      "id": "group-leader-caller-waits",
+      "kind": "parity",
+      "purpose": "a6-072: a shell that leads its process group still waits for setsid's program and gets its status, as it does for the /bin/setsid child.",
+      "requires": [
+        "setsid"
+      ],
+      "script": "mkfifo f\nsetsid -w \"$BASH\" -c 'setsid \"$BASH\" -c \"exit 7\"; echo $?; setsid \"$BASH\" -c \"exec 3<>f; read -t 0.3 -u 3; echo inner\"; echo outer'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

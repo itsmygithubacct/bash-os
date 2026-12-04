@@ -32,6 +32,7 @@
 #include "shim-prog-name.h"
 
 extern char *setsid_doc[];
+extern int job_control;
 
 int
 setsid_builtin (WORD_LIST *list)
@@ -114,7 +115,10 @@ setsid_builtin (WORD_LIST *list)
         free (argv);
         return saved == ENOENT ? 127 : 126;
     }
-    if (!force_fork && getpgrp () != getpid ())
+    /* The /bin setsid a shell runs is its child and leads no process group
+       unless job control gave it one, so it waits even when this shell is
+       itself a group leader (a6-072). */
+    if (!force_fork && !job_control)
         do_wait = 1;
     fflush (stdout);
     fflush (stderr);
