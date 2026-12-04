@@ -753,6 +753,63 @@ static void bsshd_sessenv_add (const char *n, const char *v)
   g_n_sessenv++;
 }
 
+/* OpenSSH puts the accepted TCP tuple in the session environment even when
+   the command has no pty (g1-009). SSH_TTY is set only by the pty path.
+   Filled from getpeername/getsockname on the accepted socket. */
+static char g_ssh_client_env[160];
+static char g_ssh_connection_env[300];
+static int g_ssh_have_conn;
+
+static void
+bsshd_sockaddr_ip_port (const struct sockaddr_storage *ss, char *ip, size_t iplen, int *port)
+{
+  if (ip && iplen)
+    ip[0] = '\0';
+  if (port)
+    *port = 0;
+  if (!ss)
+    return;
+  if (ss->ss_family == AF_INET)
+    {
+      const struct sockaddr_in *a = (const struct sockaddr_in *) ss;
+      if (ip && iplen)
+        inet_ntop (AF_INET, &a->sin_addr, ip, (socklen_t) iplen);
+      if (port)
+        *port = ntohs (a->sin_port);
+    }
+  else if (ss->ss_family == AF_INET6)
+    {
+      const struct sockaddr_in6 *a = (const struct sockaddr_in6 *) ss;
+      if (ip && iplen)
+        inet_ntop (AF_INET6, &a->sin6_addr, ip, (socklen_t) iplen);
+      if (port)
+        *port = ntohs (a->sin6_port);
+    }
+}
+
+static void
+bsshd_record_ssh_connection (int fd)
+{
+  struct sockaddr_storage peer, local;
+  socklen_t pl = sizeof peer, ll = sizeof local;
+  char cip[64], sip[64];
+  int cport = 0, sport = 0;
+  g_ssh_have_conn = 0;
+  cip[0] = sip[0] = '\0';
+  if (getpeername (fd, (struct sockaddr *) &peer, &pl) < 0)
+    return;
+  if (getsockname (fd, (struct sockaddr *) &local, &ll) < 0)
+    return;
+  bsshd_sockaddr_ip_port (&peer, cip, sizeof cip, &cport);
+  bsshd_sockaddr_ip_port (&local, sip, sizeof sip, &sport);
+  if (!cip[0] || !sip[0])
+    return;
+  snprintf (g_ssh_client_env, sizeof g_ssh_client_env, "%s %d %d", cip, cport, sport);
+  snprintf (g_ssh_connection_env, sizeof g_ssh_connection_env,
+            "%s %d %s %d", cip, cport, sip, sport);
+  g_ssh_have_conn = 1;
+}
+
 /* Build the command child's environment as an explicit envp and exec it.
    NB: in this static-musl bash a forked child's setenv() does NOT reach a
    subsequent execl()/execve(environ) — the libssh exec child's USER/LOGNAME and
@@ -767,12 +824,17 @@ static void bsshd_exec_child (const char *shell, const char *cmd,
                               const char *xtra_n, const char *xtra_v)
 {
   /* names we set explicitly (skip the inherited copies to avoid duplicates) */
-  const char *over[5 + BSSHD_MAX_SESSENV];
+  const char *over[8 + BSSHD_MAX_SESSENV];
   int n_over = 0;
   int login = (target && target->enabled);
   if (login) { over[n_over++] = "USER"; over[n_over++] = "LOGNAME";
                over[n_over++] = "HOME"; over[n_over++] = "SHELL"; }
   if (xtra_n) over[n_over++] = xtra_n;
+  if (g_ssh_have_conn)
+    {
+      over[n_over++] = "SSH_CLIENT";
+      over[n_over++] = "SSH_CONNECTION";
+    }
   for (int i = 0; i < g_n_sessenv; i++) over[n_over++] = g_sessenv_name[i];
 
   int base = 0; for (char **e = environ; e && *e; e++) base++;
@@ -800,6 +862,11 @@ static void bsshd_exec_child (const char *shell, const char *cmd,
       BSSHD_ENVP_PUT ("SHELL", target->user.shell[0] ? target->user.shell : "/bin/bash");
     }
   if (xtra_n) BSSHD_ENVP_PUT (xtra_n, xtra_v);
+  if (g_ssh_have_conn)
+    {
+      BSSHD_ENVP_PUT ("SSH_CLIENT", g_ssh_client_env);
+      BSSHD_ENVP_PUT ("SSH_CONNECTION", g_ssh_connection_env);
+    }
   for (int i = 0; i < g_n_sessenv; i++)
     BSSHD_ENVP_PUT (g_sessenv_name[i], g_sessenv_val[i]);
 #undef BSSHD_ENVP_PUT
@@ -864,7 +931,7 @@ bsshd_split_command (char *storage, char **argv, int max)
 static void
 bsshd_exec_direct (char **argv, const bsshd_target_user *target)
 {
-  const char *over[4 + BSSHD_MAX_SESSENV];
+  const char *over[8 + BSSHD_MAX_SESSENV];
   int n_over = 0;
   int login = (target && target->enabled);
   if (login)
@@ -873,6 +940,11 @@ bsshd_exec_direct (char **argv, const bsshd_target_user *target)
       over[n_over++] = "LOGNAME";
       over[n_over++] = "HOME";
       over[n_over++] = "SHELL";
+    }
+  if (g_ssh_have_conn)
+    {
+      over[n_over++] = "SSH_CLIENT";
+      over[n_over++] = "SSH_CONNECTION";
     }
   for (int i = 0; i < g_n_sessenv; i++)
     over[n_over++] = g_sessenv_name[i];
@@ -906,6 +978,11 @@ bsshd_exec_direct (char **argv, const bsshd_target_user *target)
       BSSHD_ENVP_PUT ("LOGNAME", target->user.name);
       BSSHD_ENVP_PUT ("HOME", target->user.home[0] ? target->user.home : "/");
       BSSHD_ENVP_PUT ("SHELL", target->user.shell[0] ? target->user.shell : "/bin/bash");
+    }
+  if (g_ssh_have_conn)
+    {
+      BSSHD_ENVP_PUT ("SSH_CLIENT", g_ssh_client_env);
+      BSSHD_ENVP_PUT ("SSH_CONNECTION", g_ssh_connection_env);
     }
   for (int i = 0; i < g_n_sessenv; i++)
     BSSHD_ENVP_PUT (g_sessenv_name[i], g_sessenv_val[i]);
@@ -1922,8 +1999,11 @@ bsshd_spawn_pty_shell (const bsshd_target_user *target, int rows, int cols,
           shell = target->user.shell[0] ? target->user.shell : "/bin/bash";
         }
       /* Interactive login shell via explicit-envp exec (cmd==NULL): login vars +
-         AcceptEnv session vars. setenv()+execl() doesn't propagate here. */
-      bsshd_exec_child (shell, cmd, target, NULL, NULL);
+         AcceptEnv session vars. setenv()+execl() doesn't propagate here.
+         SSH_TTY is the pty slave. A command without a pty does not get it. */
+      char ttyname[64];
+      snprintf (ttyname, sizeof ttyname, "%s", slave);
+      bsshd_exec_child (shell, cmd, target, "SSH_TTY", ttyname);
       _exit (127);
     }
   bsshd_child_guard_parent_end (&guard);
@@ -3539,6 +3619,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
 	            }
 	          char sid[64], peer_label[64] = "";
           bsshd_peer_to_str (&peer, peer_label, sizeof peer_label);
+          bsshd_record_ssh_connection (cfd);
           bsshd_session_record (sid, sizeof sid, "encrypted", peer_label);
           ssh_session session = ssh_new ();
           if (session && g_ssh_rekey_data > 0)
@@ -4229,6 +4310,7 @@ static int run (WORD_LIST *args)
 	          bsshd_install_default_term_handlers ();
 	          char sid[64], peer_label[64] = "";
           bsshd_peer_to_str (&peer, peer_label, sizeof peer_label);
+          bsshd_record_ssh_connection (cfd);
           bsshd_session_record (sid, sizeof sid, "native", peer_label);
           int hc = handle_client (cfd, target.enabled ? &target : NULL);
           close (cfd);
