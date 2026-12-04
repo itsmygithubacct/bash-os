@@ -268,7 +268,11 @@ bct_edit (const char *path)
    then skips non-blank text glued to that element, including '#',
    up to the next blank. "* * * * *#x" is five fields and an empty
    command. "*# * * * * true" is still five fields. "@daily#" stays a
-   bad time specifier, because '#' is part of that keyword. */
+   bad time specifier, because '#' is part of that keyword.
+   A step larger than (last - first) is still valid. Debian warns
+   "Warning: Step size N higher than possible maximum of M", with M
+   equal to last-first, or 1 when the range runs backwards. A step of
+   0 stays an error and does not warn. */
 static int
 bct_reported_line (int lineno, int at_eol)
 {
@@ -330,7 +334,8 @@ bct_fail_at (char **pp, char *p, int *at_eol)
 /* One list element: '*', N, or N-M, optionally /step. A slash on a bare
    number is an error. A step of 0 is an error. Endpoints are checked
    after the step so a newline after the step counts on that line.
-   *pp is left on the character after the element. */
+   A step above (num2 - num1) warns and is still accepted. *pp is left
+   on the character after the element. */
 static int
 bct_element (char **pp, int lo, int hi, const char *const *names, int *at_eol)
 {
@@ -361,6 +366,15 @@ bct_element (char **pp, int lo, int hi, const char *const *names, int *at_eol)
     }
     if (num1 < lo || num1 > hi || num2 < lo || num2 > hi)
         return bct_fail_at (pp, p, at_eol);
+    if (step > 1) {
+        int span = num2 - num1;
+        if (step > span) {
+            int maximum = span > 0 ? span : 1;
+            fprintf (stderr,
+                     "Warning: Step size %i higher than possible maximum of %i\n",
+                     step, maximum);
+        }
+    }
     *pp = p;
     return 0;
 }

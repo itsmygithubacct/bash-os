@@ -13,7 +13,8 @@
     "Debian line numbers for out-of-range crontab fields",
     "A command that starts with '*' is a bad command",
     "A five-field schedule or a bare @keyword with no command is accepted",
-    "Non-blank text glued to a finished time field, including '#'"
+    "Non-blank text glued to a finished time field, including '#'",
+    "A step larger than its range warns and still checks successfully"
   ],
   "exclusions": [
     "The scheduler daemon and job execution are outside crontab operation coverage.",
@@ -153,6 +154,15 @@
       "script": "export BASHCRON_SPOOL_DIR=spool\nnote() {\n  local name=\"$1\" rc=0 line\n  printf '%s\\n' \"$2\" > tab\n  crontab -n tab >out 2>err || rc=$?\n  printf '%s rc=%s\\n' \"$name\" \"$rc\"\n  while IFS= read -r line || [[ -n $line ]]; do\n    printf '%s\\n' \"${line//\\\"tab\\\"/FILE}\"\n  done <err\n}\nnote spaced '* * * * * # comment'\nnote glued '* * * * *#x'\nnote lead '*# * * * * true'\nnote laterstar '* * * * *#bad * true'\nnote atglue '@daily#'\nnote dow '0 0 * * 8#x'\n[[ ! -e spool ]] || exit 9\nprintf 'no-spool\\n'",
       "expected_status": 0,
       "stdout": "spaced rc=0\nThe syntax of the crontab file was successfully checked.\nglued rc=0\nThe syntax of the crontab file was successfully checked.\nlead rc=0\nThe syntax of the crontab file was successfully checked.\nlaterstar rc=1\nFILE:0: bad command\nerrors in crontab file, can't install.\natglue rc=1\nFILE:1: bad time specifier\nerrors in crontab file, can't install.\ndow rc=1\nFILE:0: bad day-of-week\nerrors in crontab file, can't install.\nno-spool\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "syntax-step-span",
+      "kind": "contract",
+      "purpose": "Debian crontab 3.0pl1 accepts a step larger than (last-first) and warns. '0 */24 * * * true' warns that 24 is above 23 and exits 0. '0-5/24 * * * * true' warns that 24 is above 5, the span rather than the field maximum. '0 */23 * * * true' does not warn. '*/0 * * * * true' is ':0: bad minute' with no warning. A warning is printed before a later 'bad command'. crontab -n must not create the private spool. The sandbox has no /var/spool/cron, so these literals are the contract instead of an in-runner system crontab.",
+      "script": "export BASHCRON_SPOOL_DIR=spool\nnote() {\n  local name=\"$1\" rc=0 line\n  printf '%s\\n' \"$2\" > tab\n  crontab -n tab >out 2>err || rc=$?\n  printf '%s rc=%s\\n' \"$name\" \"$rc\"\n  while IFS= read -r line || [[ -n $line ]]; do\n    printf '%s\\n' \"${line//\\\"tab\\\"/FILE}\"\n  done <err\n}\nnote wide '0 */24 * * * true'\nnote zero '*/0 * * * * true'\nnote fit '0 */23 * * * true'\nnote narrow '0-5/24 * * * * true'\nnote both '0 */24 * * * * true'\n[[ ! -e spool ]] || exit 9\nprintf 'no-spool\\n'",
+      "expected_status": 0,
+      "stdout": "wide rc=0\nWarning: Step size 24 higher than possible maximum of 23\nThe syntax of the crontab file was successfully checked.\nzero rc=1\nFILE:0: bad minute\nerrors in crontab file, can't install.\nfit rc=0\nThe syntax of the crontab file was successfully checked.\nnarrow rc=0\nWarning: Step size 24 higher than possible maximum of 5\nThe syntax of the crontab file was successfully checked.\nboth rc=1\nWarning: Step size 24 higher than possible maximum of 23\nFILE:0: bad command\nerrors in crontab file, can't install.\nno-spool\n",
       "stderr": "empty"
     }
   ]
