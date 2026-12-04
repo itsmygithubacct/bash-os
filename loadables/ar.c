@@ -544,7 +544,8 @@ out:
 
 struct opts {
     int verbose, create_quiet, update, preserve_time, full_path, thin;
-    int no_symtab, want_symtab, offsets, deterministic;
+    int no_symtab, want_symtab, offsets, deterministic, truncate;
+    const char *libdeps;   /* --record-libdeps: stored as __.LIBDEP */
     char relpos_mode;      /* 0, 'a' or 'b' */
     const char *relpos, *output_dir;
     long count;            /* N: which occurrence, 0 = default */
@@ -757,6 +758,16 @@ static int op_change(char op, const char *arch, WORD_LIST *files, const struct o
         struct arc inputs = {0};
         for (WORD_LIST *p = files; p; p = p->next)
             if (collect_input(&inputs, p->word->word, &a, o) < 0) { rc = EXECUTION_FAILURE; break; }
+        /* f: names cut to 15 bytes, as GNU ar's truncation. */
+        for (size_t k = 0; o->truncate && !a.thin && k < inputs.n; k++)
+            if (strlen(inputs.v[k].name) > 15) inputs.v[k].name[15] = 0;
+        if (rc == EXECUTION_SUCCESS && o->libdeps) {
+            struct mem dep = {0};
+            size_t l = strlen(o->libdeps) + 1;
+            dep.name = strdup("__.LIBDEP"); dep.data = malloc(l); dep.size = (long)l; dep.mode = 0644;
+            if (!dep.name || !dep.data) { mem_free(&dep); rc = EXECUTION_FAILURE; }
+            else { memcpy(dep.data, o->libdeps, l); if (arc_insert(&inputs, inputs.n, &dep) < 0) rc = EXECUTION_FAILURE; mem_free(&dep); }
+        }
         struct mem *in = inputs.v;
         if (rc == EXECUTION_SUCCESS) {
             size_t at = insert_pos(o, &a);
@@ -1037,8 +1048,10 @@ static WORD_LIST *expand_response(WORD_LIST *list, int depth) {
     return head;
 }
 
-static int ar_main(WORD_LIST *list, int thin, const char *output_dir) {
+static int ar_main(WORD_LIST *list, int thin, const char *output_dir, const char *libdeps) {
     struct opts o = {0};
+    int explicit_d = 0;
+    o.libdeps = libdeps;
     int mri = 0;
     o.deterministic = 1;  /* Debian's ar defaults to D. */
     o.thin = thin; o.output_dir = output_dir;
@@ -1078,9 +1091,9 @@ static int ar_main(WORD_LIST *list, int thin, const char *output_dir) {
         case 'a': o.relpos_mode = 'a'; need_rel = 1; break;
         case 'b': case 'i': o.relpos_mode = 'b'; need_rel = 1; break;
         case 'c': o.create_quiet = 1; break;
-        case 'D': o.deterministic = 1; break;
+        case 'D': o.deterministic = 1; explicit_d = 1; break;
         case 'U': o.deterministic = 0; break;
-        case 'f': break;
+        case 'f': o.truncate = 1; break;
         case 'l': need_l = 1; break;
         case 'N': need_count = 1; break;
         case 'o': o.preserve_time = 1; break;
@@ -1098,9 +1111,15 @@ static int ar_main(WORD_LIST *list, int thin, const char *output_dir) {
         }
     }
     if (!op) { builtin_error("no operation specified"); return EXECUTION_FAILURE; }
+    if (o.update && o.deterministic && op == 'r') {
+        /* Zeroed times make u meaningless; GNU ar says so and replaces. */
+        if (explicit_d) fprintf(stderr, "ar: `u' is not meaningful with the `D' option - replacement will always happen.\n");
+        else fprintf(stderr, "ar: `u' modifier ignored since `D' is the default (see `U')\n");
+        o.update = 0;
+    }
     if (op == 's' && want_s) want_s = 1;
     o.want_symtab = want_s || op == 's';
-    if (need_l) { if (!list) goto usage; list = list->next; }
+    if (need_l) { if (!list) goto usage; o.libdeps = list->word->word; list = list->next; }
     if (need_rel && (op == 'r' || op == 'm')) { if (!list) goto usage; o.relpos = list->word->word; list = list->next; }
     else o.relpos_mode = 0;
     if (need_count) {
@@ -1134,7 +1153,7 @@ usage:
 int ar_builtin(WORD_LIST *list) {
     WORD_LIST *exp = expand_response(list, 0), **pp = &exp;
     int thin = 0;
-    const char *output_dir = NULL;
+    const char *output_dir = NULL, *libdeps = NULL;
     WORD_LIST *options = NULL;
     while (*pp) {
         const char *w = (*pp)->word->word;
@@ -1142,6 +1161,16 @@ int ar_builtin(WORD_LIST *list) {
         WORD_LIST *first = *pp, *last = first;
         if (!strcmp(w, "--thin")) thin = 1;
         else if (!strncmp(w, "--output=", 9)) output_dir = w + 9;
+        else if (!strncmp(w, "--record-libdeps=", 17)) libdeps = w + 17;
+        else if (!strncmp(w, "--plugin=", 9) || !strncmp(w, "--target=", 9)) ;  /* no plugins; one target */
+        else if (!strcmp(w, "--record-libdeps") || !strcmp(w, "--plugin") || !strcmp(w, "--target")) {
+            if (!first->next) {
+                builtin_error("%s requires an argument", w);
+                dispose_words(options); dispose_words(exp); return EXECUTION_FAILURE;
+            }
+            last = first->next;
+            if (w[2] == 'r') libdeps = last->word->word;
+        }
         else if (!strcmp(w, "--output")) {
             if (!first->next) {
                 builtin_error("--output requires a directory");
@@ -1151,7 +1180,7 @@ int ar_builtin(WORD_LIST *list) {
         } else { pp = &first->next; continue; }
         *pp = last->next; last->next = options; options = first;
     }
-    int rc = ar_main(exp, thin, output_dir);
+    int rc = ar_main(exp, thin, output_dir, libdeps);
     dispose_words(options);
     dispose_words(exp);
     return rc;
