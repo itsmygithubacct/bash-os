@@ -2569,3 +2569,17 @@
    CHECK_XTRACE_FP;
    fprintf (xtrace_fp, "%s", indirection_level_string ());
    fprintf (xtrace_fp, "case %s in\n", case_command->word->word);
+--- shell.c
++++ shell.c
+@@ -488,6 +488,11 @@
+       xpg_echo = 1;
+       localvar_inherit = 1;
+       brace_expansion = 0;
++      /* dash's globbing matches . and .. too */
++      {
++	extern int glob_always_skip_dot_and_dotdot;
++	glob_always_skip_dot_and_dotdot = 0;
++      }
+     }
+ 
+   gettimeofday (&shellstart, 0);
