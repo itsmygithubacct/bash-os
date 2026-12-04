@@ -1463,3 +1463,55 @@
 +	  exit (bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE);	/* dash: 2 */
  	}
  
+--- builtins/set.def
++++ builtins/set.def
+@@ -295,6 +295,49 @@
+   register int	i;
+   int *on_or_off, value;
+ 
++  /* bash-os: as /bin/sh, list dash's options in dash's order and form. */
++  if (bashos_dash_mode && mode == -1)
++    {
++      static const char *const dash_names[] = {
++	"errexit", "noglob", "ignoreeof", "interactive", "monitor", "noexec",
++	"stdin", "xtrace", "verbose", "vi", "emacs", "noclobber", "allexport",
++	"notify", "nounset", "privileged", "nolog", "pipefail", "debug", 0
++      };
++      static const char dash_letters[] = "ef\001\002mn\003xv\004\004CabupE\004\004";
++
++      if (reusable == 0)
++	printf ("Current option settings\n");
++      for (i = 0; dash_names[i]; i++)
++	{
++	  int c = dash_letters[i];
++
++	  if (c == 1)
++	    value = ignoreeof;
++	  else if (c == 2)
++	    value = interactive_shell;
++	  else if (c == 3)
++	    value = read_from_stdin;
++	  else if (c == 'E')
++	    value = 0;		/* debug */
++	  else if (c == 4)
++	    {
++	      value = minus_o_option_value ((char *)dash_names[i]);
++	      if (value < 0)
++		value = 0;
++	    }
++	  else
++	    {
++	      on_or_off = find_flag (c);
++	      value = (on_or_off == FLAG_UNKNOWN) ? 0 : *on_or_off;
++	    }
++	  if (reusable)
++	    printf ("set %co %s\n", value ? '-' : '+', dash_names[i]);
++	  else
++	    printf ("%-16s%s\n", dash_names[i], value ? on : off);
++	}
++      return;
++    }
++
+   for (i = 0; o_options[i].name; i++)
+     {
+       if (o_options[i].letter)
