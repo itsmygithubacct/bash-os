@@ -685,6 +685,16 @@ grep --exclude=latenul.txt -r foo | LC_ALL=C sort
 { grep -l foo; echo ---; cat; } < t.txt
 { grep -c foo; echo ---; cat; } < t.txt
 { grep -m1 -A1 foo; echo ---; cat; } < t.txt
+# invalid -P is the PCRE2 message, with no offset clause
+grep -P '*' t.txt
+grep -P '(?' t.txt
+grep -P '\1' t.txt
+grep -P '[' t.txt
+grep '[' t.txt
+printf 'Foo1\nfoo\nFOO9\n' | grep -P '(?i)^foo\d+$'
+printf 'abc def\n' | grep -P -o '\w+'
+printf 'ab\nac\n' | grep -P -o 'a(?=b)'
+printf '12\nx\n' | grep -P -o '\d+'
 CASES
 
 # --- the C locale: bytes are characters, nothing folds beyond ASCII

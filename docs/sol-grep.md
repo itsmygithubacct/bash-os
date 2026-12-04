@@ -28,8 +28,10 @@ subject bytes as barriers, following GNU grep. PCRE shorthand classes retain
 their ASCII defaults unless the pattern requests Unicode properties.
 
 Statuses are 0 for selected input, 1 for no selection, and 2 for errors.
-Invalid PCRE patterns report a PCRE2 compile error with an offset; diagnostic
-wording need not match GNU. More than one PCRE pattern is rejected, as in
+Invalid PCRE patterns report the PCRE2 compile message with no offset
+(`quantifier does not follow a repeatable item`, `missing closing parenthesis`,
+`reference to non-existent subpattern`). A basic-regex error stays
+`Invalid regular expression`. More than one PCRE pattern is rejected, as in
 GNU grep. PCRE2 match/depth-limit failures are errors, never nonmatches.
 `BASHPCRE_MATCH_LIMIT` and `BASHPCRE_DEPTH_LIMIT` set positive limits, defaulting
 to 1,000,000 and 10,000. Match state is allocated once per call and freed on

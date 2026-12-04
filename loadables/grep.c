@@ -215,9 +215,15 @@ bg_pcre_compile (const char *pattern, size_t length, bg_opts *o)
     if (!code)
     {
         char buf[256];
-        pcre2_get_error_message (errcode, (PCRE2_UCHAR *) buf, sizeof buf);
-        builtin_error ("bad PCRE regex at offset %zu: %s",
-                       (size_t) erroffset, buf);
+        int nmsg;
+        /* The compile message is the PCRE2 text alone. No offset clause. */
+        (void) erroffset;
+        buf[0] = '\0';
+        nmsg = pcre2_get_error_message (errcode, (PCRE2_UCHAR *) buf, sizeof buf);
+        if (nmsg < 0)
+            builtin_error ("internal PCRE2 error %d", errcode);
+        else
+            builtin_error ("%s", buf);
     }
     return code;
 }
