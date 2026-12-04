@@ -1632,3 +1632,331 @@
  	}
        else
  	filename = savestring (list->word->word);
+--- parse.y
++++ parse.y
+@@ -357,6 +357,10 @@
+ #define MAX_COMPOUND_NEST	256
+ static struct tokeninfo compoundcmd_lineno[MAX_COMPOUND_NEST+1];
+ static int compoundcmd_top = -1;
++/* bash-os: the word dash would name as expected at end of file, for
++   each open compound command. */
++static const char *bashos_expect[MAX_COMPOUND_NEST+1];
++static void bashos_dash_syntax_error (int, const char *);
+ 
+ /* If non-zero, it is the token that we want read_token to return
+    regardless of what text is (or isn't) present to be read.  This
+@@ -3912,7 +3916,9 @@
+       if (ch == EOF)
+ 	{
+ 	  free (ret);
+-	  if ((parser_state & PST_NOERROR) == 0)
++	  if ((parser_state & PST_NOERROR) == 0 && bashos_dash_mode)
++	    bashos_dash_syntax_error (close, 0);
++	  else if ((parser_state & PST_NOERROR) == 0)
+ 	    parser_error (start_lineno, _("unexpected EOF while looking for matching `%c'"), close);
+ 	  EOF_Reached = 1;	/* XXX */
+ 	  parser_state |= PST_NOERROR;	/* avoid redundant error message */
+@@ -4815,7 +4821,9 @@
+   if (base[*indp] != closer && (flags & SX_NOLONGJMP) == 0)
+     {
+       /*(*/
+-      if ((flags & SX_NOERROR) == 0)
++      if ((flags & SX_NOERROR) == 0 && bashos_dash_mode)
++	bashos_dash_syntax_error (closer, 0);
++      else if ((flags & SX_NOERROR) == 0)
+ 	parser_error (start_lineno, _("unexpected EOF while looking for matching `%c'"), closer);
+       jump_to_top_level (DISCARD);
+     }
+@@ -5895,6 +5903,25 @@
+ 	compoundcmd_top++;
+       compoundcmd_lineno[compoundcmd_top].lineno = line_number;
+       compoundcmd_lineno[compoundcmd_top].token = t;
++      bashos_expect[compoundcmd_top] = (t == IF) ? "\"then\"" : (t == CASE) ? "\"in\"" :
++				  (t == '{') ? "\"}\"" : (t == '(') ? "\")\"" : "\"do\"";
++      break;
++    case THEN:
++    case ELSE:
++      if (compoundcmd_top >= 0)
++	bashos_expect[compoundcmd_top] = "\"fi\"";
++      break;
++    case ELIF:
++      if (compoundcmd_top >= 0)
++	bashos_expect[compoundcmd_top] = "\"then\"";
++      break;
++    case DO:
++      if (compoundcmd_top >= 0)
++	bashos_expect[compoundcmd_top] = "\"done\"";
++      break;
++    case IN:
++      if (compoundcmd_top >= 0)
++	bashos_expect[compoundcmd_top] = (compoundcmd_lineno[compoundcmd_top].token == CASE) ? "\")\"" : 0;
+       break;
+     default:
+       break;
+@@ -6854,6 +6881,16 @@
+       return;
+     }
+ 
++  if (bashos_dash_mode)
++    {
++      bashos_dash_syntax_error (0, 0);
++      if (interactive && EOF_Reached)
++	EOF_Reached = 0;
++      last_command_exit_value = (executing_builtin && parse_and_execute_level) ? EX_BADSYNTAX : EX_BADUSAGE;
++      set_pipestatus_from_exit (last_command_exit_value);
++      return;
++    }
++
+   /* If the line of input we're reading is not null, try to find the
+      objectionable token.  First, try to figure out what token the
+      parser's complaining about by looking at current_token. */
+@@ -6927,6 +6964,74 @@
+   set_pipestatus_from_exit (last_command_exit_value);
+ }
+ 
++/* bash-os: as /bin/sh, report a syntax error in dash's words:
++   `Syntax error: "fi" unexpected', `Syntax error: end of file unexpected
++   (expecting "then")'.  CLOSE is the character an unfinished quoted or
++   nested construct still needs. */
++static void
++bashos_dash_syntax_error (int close, const char *unused)
++{
++  char *ename, *msg;
++  const char *what;
++  int lineno, at_eof;
++
++  ename = get_name_for_error ();
++  at_eof = close || EOF_Reached || current_token == yacc_EOF || current_token == 0;
++  /* the newline bash adds at the end of a -c string is dash's end of file */
++  if (current_token == '\n' && bash_input.type == st_string &&
++      bash_input.location.string && *bash_input.location.string == '\0')
++    at_eof = 1;
++  lineno = line_number;
++  /* bash ends a -c string with a newline that dash does not count */
++  if (at_eof && bash_input.type == st_string && lineno > 1)
++    lineno--;
++  if (yy_input_name () && STREQ (yy_input_name (), ename) == 0 && bash_input.type != st_string)
++    ename = yy_input_name ();
++  fprintf (stderr, "%s: %d: Syntax error: ", ename, lineno);
++
++  if (close == '"' || close == '\'')
++    fprintf (stderr, "Unterminated quoted string\n");
++  else if (close == '`')
++    fprintf (stderr, "EOF in backquote substitution\n");
++  else if (close == '}')
++    fprintf (stderr, "Missing '}'\n");
++  else if (close)
++    fprintf (stderr, "end of file unexpected (expecting \"%c\")\n", close);
++  else if (at_eof == 0)
++    {
++      switch (current_token)
++	{
++	case WORD: case ASSIGNMENT_WORD: case NUMBER: case REDIR_WORD:
++	  fprintf (stderr, "word unexpected\n");
++	  break;
++	case '\n':
++	  fprintf (stderr, "newline unexpected\n");
++	  break;
++	default:
++	  msg = error_token_from_token (current_token);
++	  fprintf (stderr, "\"%s\" unexpected\n", msg ? msg : "");
++	  FREE (msg);
++	}
++    }
++  else if (shell_eof_token && current_token != shell_eof_token)
++    fprintf (stderr, "end of file unexpected (expecting \"%c\")\n", shell_eof_token);
++  else if (compoundcmd_top >= 0 && (what = bashos_expect[compoundcmd_top]))
++    {
++      if (compoundcmd_lineno[compoundcmd_top].token == CASE)
++	{
++	  if (last_read_token == CASE || (last_read_token == '\n' && token_before_that == CASE))
++	    what = "word";
++	  else if (what[1] == ')' && (parser_state & PST_CASEPAT) == 0)
++	    what = "\";;\"";
++	}
++      fprintf (stderr, "end of file unexpected (expecting %s)\n", what);
++    }
++  else
++    fprintf (stderr, "end of file unexpected\n");
++  if (exit_immediately_on_error)
++    exit_shell (last_command_exit_value = 2);
++}
++
+ /* ??? Needed function. ??? We have to be able to discard the constructs
+    created during parsing.  In the case of error, we want to return
+    allocated objects to the memory pool.  In the case of no error, we want
+@@ -7161,7 +7266,9 @@
+       if (tok != WORD && tok != ASSIGNMENT_WORD)
+ 	{
+ 	  current_token = tok;	/* for error reporting */
+-	  if (tok == yacc_EOF)	/* ( */
++	  if (tok == yacc_EOF && bashos_dash_mode)	/* ( */
++	    bashos_dash_syntax_error (')', 0);
++	  else if (tok == yacc_EOF)	/* ( */
+ 	    parser_error (orig_line_number, _("unexpected EOF while looking for matching `)'"));
+ 	    /* XXX - reset_parser here, even at EOF? */
+ 	  else
+--- y.tab.c
++++ y.tab.c
+@@ -407,6 +407,10 @@
+ #define MAX_COMPOUND_NEST	256
+ static struct tokeninfo compoundcmd_lineno[MAX_COMPOUND_NEST+1];
+ static int compoundcmd_top = -1;
++/* bash-os: the word dash would name as expected at end of file, for
++   each open compound command. */
++static const char *bashos_expect[MAX_COMPOUND_NEST+1];
++static void bashos_dash_syntax_error (int, const char *);
+ 
+ /* If non-zero, it is the token that we want read_token to return
+    regardless of what text is (or isn't) present to be read.  This
+@@ -6271,7 +6275,9 @@
+       if (ch == EOF)
+ 	{
+ 	  free (ret);
+-	  if ((parser_state & PST_NOERROR) == 0)
++	  if ((parser_state & PST_NOERROR) == 0 && bashos_dash_mode)
++	    bashos_dash_syntax_error (close, 0);
++	  else if ((parser_state & PST_NOERROR) == 0)
+ 	    parser_error (start_lineno, _("unexpected EOF while looking for matching `%c'"), close);
+ 	  EOF_Reached = 1;	/* XXX */
+ 	  parser_state |= PST_NOERROR;	/* avoid redundant error message */
+@@ -7174,7 +7180,9 @@
+   if (base[*indp] != closer && (flags & SX_NOLONGJMP) == 0)
+     {
+       /*(*/
+-      if ((flags & SX_NOERROR) == 0)
++      if ((flags & SX_NOERROR) == 0 && bashos_dash_mode)
++	bashos_dash_syntax_error (closer, 0);
++      else if ((flags & SX_NOERROR) == 0)
+ 	parser_error (start_lineno, _("unexpected EOF while looking for matching `%c'"), closer);
+       jump_to_top_level (DISCARD);
+     }
+@@ -8254,6 +8262,25 @@
+ 	compoundcmd_top++;
+       compoundcmd_lineno[compoundcmd_top].lineno = line_number;
+       compoundcmd_lineno[compoundcmd_top].token = t;
++      bashos_expect[compoundcmd_top] = (t == IF) ? "\"then\"" : (t == CASE) ? "\"in\"" :
++				  (t == '{') ? "\"}\"" : (t == '(') ? "\")\"" : "\"do\"";
++      break;
++    case THEN:
++    case ELSE:
++      if (compoundcmd_top >= 0)
++	bashos_expect[compoundcmd_top] = "\"fi\"";
++      break;
++    case ELIF:
++      if (compoundcmd_top >= 0)
++	bashos_expect[compoundcmd_top] = "\"then\"";
++      break;
++    case DO:
++      if (compoundcmd_top >= 0)
++	bashos_expect[compoundcmd_top] = "\"done\"";
++      break;
++    case IN:
++      if (compoundcmd_top >= 0)
++	bashos_expect[compoundcmd_top] = (compoundcmd_lineno[compoundcmd_top].token == CASE) ? "\")\"" : 0;
+       break;
+     default:
+       break;
+@@ -9213,6 +9240,16 @@
+       return;
+     }
+ 
++  if (bashos_dash_mode)
++    {
++      bashos_dash_syntax_error (0, 0);
++      if (interactive && EOF_Reached)
++	EOF_Reached = 0;
++      last_command_exit_value = (executing_builtin && parse_and_execute_level) ? EX_BADSYNTAX : EX_BADUSAGE;
++      set_pipestatus_from_exit (last_command_exit_value);
++      return;
++    }
++
+   /* If the line of input we're reading is not null, try to find the
+      objectionable token.  First, try to figure out what token the
+      parser's complaining about by looking at current_token. */
+@@ -9286,6 +9323,74 @@
+   set_pipestatus_from_exit (last_command_exit_value);
+ }
+ 
++/* bash-os: as /bin/sh, report a syntax error in dash's words:
++   `Syntax error: "fi" unexpected', `Syntax error: end of file unexpected
++   (expecting "then")'.  CLOSE is the character an unfinished quoted or
++   nested construct still needs. */
++static void
++bashos_dash_syntax_error (int close, const char *unused)
++{
++  char *ename, *msg;
++  const char *what;
++  int lineno, at_eof;
++
++  ename = get_name_for_error ();
++  at_eof = close || EOF_Reached || current_token == yacc_EOF || current_token == 0;
++  /* the newline bash adds at the end of a -c string is dash's end of file */
++  if (current_token == '\n' && bash_input.type == st_string &&
++      bash_input.location.string && *bash_input.location.string == '\0')
++    at_eof = 1;
++  lineno = line_number;
++  /* bash ends a -c string with a newline that dash does not count */
++  if (at_eof && bash_input.type == st_string && lineno > 1)
++    lineno--;
++  if (yy_input_name () && STREQ (yy_input_name (), ename) == 0 && bash_input.type != st_string)
++    ename = yy_input_name ();
++  fprintf (stderr, "%s: %d: Syntax error: ", ename, lineno);
++
++  if (close == '"' || close == '\'')
++    fprintf (stderr, "Unterminated quoted string\n");
++  else if (close == '`')
++    fprintf (stderr, "EOF in backquote substitution\n");
++  else if (close == '}')
++    fprintf (stderr, "Missing '}'\n");
++  else if (close)
++    fprintf (stderr, "end of file unexpected (expecting \"%c\")\n", close);
++  else if (at_eof == 0)
++    {
++      switch (current_token)
++	{
++	case WORD: case ASSIGNMENT_WORD: case NUMBER: case REDIR_WORD:
++	  fprintf (stderr, "word unexpected\n");
++	  break;
++	case '\n':
++	  fprintf (stderr, "newline unexpected\n");
++	  break;
++	default:
++	  msg = error_token_from_token (current_token);
++	  fprintf (stderr, "\"%s\" unexpected\n", msg ? msg : "");
++	  FREE (msg);
++	}
++    }
++  else if (shell_eof_token && current_token != shell_eof_token)
++    fprintf (stderr, "end of file unexpected (expecting \"%c\")\n", shell_eof_token);
++  else if (compoundcmd_top >= 0 && (what = bashos_expect[compoundcmd_top]))
++    {
++      if (compoundcmd_lineno[compoundcmd_top].token == CASE)
++	{
++	  if (last_read_token == CASE || (last_read_token == '\n' && token_before_that == CASE))
++	    what = "word";
++	  else if (what[1] == ')' && (parser_state & PST_CASEPAT) == 0)
++	    what = "\";;\"";
++	}
++      fprintf (stderr, "end of file unexpected (expecting %s)\n", what);
++    }
++  else
++    fprintf (stderr, "end of file unexpected\n");
++  if (exit_immediately_on_error)
++    exit_shell (last_command_exit_value = 2);
++}
++
+ /* ??? Needed function. ??? We have to be able to discard the constructs
+    created during parsing.  In the case of error, we want to return
+    allocated objects to the memory pool.  In the case of no error, we want
+@@ -9520,7 +9625,9 @@
+       if (tok != WORD && tok != ASSIGNMENT_WORD)
+ 	{
+ 	  current_token = tok;	/* for error reporting */
+-	  if (tok == yacc_EOF)	/* ( */
++	  if (tok == yacc_EOF && bashos_dash_mode)	/* ( */
++	    bashos_dash_syntax_error (')', 0);
++	  else if (tok == yacc_EOF)	/* ( */
+ 	    parser_error (orig_line_number, _("unexpected EOF while looking for matching `)'"));
+ 	    /* XXX - reset_parser here, even at EOF? */
+ 	  else
