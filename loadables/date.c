@@ -259,6 +259,45 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
             continue;
         }
 
+        /* A field width on a single conversion (%5d, %_5m, %10A, %^10b):
+           musl's strftime drops widths, so pad here as GNU does. Numbers
+           pad with '0' (%e with spaces) unless '_' asks for spaces or '-'
+           for none; names pad with spaces ('0' gives zeros). */
+        if (width_start < k && width > 0 && width < 1024 && spec
+            && strchr ("aAbBCdegGhHIjmMpuUVwWyY", spec)) {
+            char tbuf[256], pbuf[1280];
+            int pad_flag = 0;
+            int numeric = strchr ("CdegGHIjmMuUVwWyY", spec) != NULL;
+            for (size_t f = i + 1; f < width_start; f++)
+                if (fmt[f] == '-' || fmt[f] == '_' || fmt[f] == '0') pad_flag = fmt[f];
+            bd_strftime_one (spec, tm, tbuf, sizeof tbuf);
+            char *v = tbuf;
+            if (numeric) {
+                while (*v == ' ') v++;
+                while (v[0] == '0' && v[1]) v++;
+            }
+            if (casefold) {
+                int mode = casefold == '^' || strchr ("aAbBh", spec) ? 'U'
+                         : spec == 'p' ? 'L' : 0;
+                for (char *q = v; *q; q++) {
+                    if (mode == 'U' && *q >= 'a' && *q <= 'z') *q = (char) (*q - 32);
+                    else if (mode == 'L' && *q >= 'A' && *q <= 'Z') *q = (char) (*q + 32);
+                }
+            }
+            char fill = pad_flag == '_' ? ' ' : pad_flag == '0' ? '0'
+                      : numeric && spec != 'e' ? '0' : ' ';
+            size_t vl = strlen (v), pl = 0;
+            if (pad_flag != '-')
+                while (pl + vl < width) pbuf[pl++] = fill;
+            memcpy (pbuf + pl, v, vl + 1);
+            if (bd_buf_append_literal (&out, &cap, &j, pbuf) < 0) {
+                free (out);
+                return NULL;
+            }
+            i = k;
+            continue;
+        }
+
         /* (a2) Epoch seconds %s: GNU date emits the actual time_t, NOT
            strftime's %s — glibc/musl derive %s from the broken-down tm via
            mktime(), which is wrong for a UTC-filled tm under -u (it adds the
