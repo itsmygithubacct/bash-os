@@ -602,7 +602,10 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
     else if (!strcmp (t, "-mtime"))    { k = BF_MTIME;    needs_arg = 1; }
     else if (!strcmp (t, "-maxdepth")) { k = BF_MAXDEPTH; needs_arg = 1; is_action = 1; }
     else if (!strcmp (t, "-mindepth")) { k = BF_MINDEPTH; needs_arg = 1; is_action = 1; }
-    else if (!strcmp (t, "-depth"))    { k = BF_TRUE;    ctx->postorder = 1; ctx->explicit_depth = 1; }
+    else if (!strcmp (t, "-depth") || !strcmp (t, "-d"))
+                                       { k = BF_TRUE;    ctx->postorder = 1; ctx->explicit_depth = 1; }
+    else if (!strcmp (t, "-follow"))   { k = BF_TRUE;    ctx->follow = BF_FOLLOW_ALL; }
+    else if (!strcmp (t, "-warn") || !strcmp (t, "-nowarn")) { k = BF_TRUE; }
     else if (!strcmp (t, "-xdev") || !strcmp (t, "-mount")) { k = BF_XDEV; ctx->xdev = 1; }
     else if (!strcmp (t, "-quit"))     { k = BF_QUIT; }
     else if (!strcmp (t, "-prune"))    { k = BF_PRUNE; ctx->saw_prune = 1; }
@@ -2457,6 +2460,45 @@ find_builtin (WORD_LIST *list)
         if      (!strcmp (a, "-H")) follow = BF_FOLLOW_ARGS;
         else if (!strcmp (a, "-L")) follow = BF_FOLLOW_ALL;
         else if (!strcmp (a, "-P")) follow = BF_FOLLOW_NONE;
+        else if (!strncmp (a, "-D", 2)) {
+            /* Debug flags: accepted, and only "help" does anything here. */
+            const char *flags = a[2] ? a + 2 : argv[opt_start + 1];
+            if (!flags) {
+                builtin_error ("Missing argument after the -D option.");
+                fputs ("Try 'find --help' for more information.\n", stderr);
+                free (argv);
+                return EXECUTION_FAILURE;
+            }
+            if (!a[2]) opt_start++;
+            static const char *const known[] = { "exec", "opt", "rates", "search", "stat",
+                                                  "time", "tree", "all", "help", "cost", NULL };
+            int want_help = 0;
+            for (const char *f = flags; *f; ) {
+                size_t n = strcspn (f, ",");
+                int ok = 0;
+                for (int k = 0; known[k]; k++)
+                    if (strlen (known[k]) == n && !strncmp (known[k], f, n)) ok = 1;
+                if (n == 4 && !strncmp (f, "help", 4)) want_help = 1;
+                if (n && !ok) builtin_error ("Ignoring unrecognised debug flag '%.*s'", (int) n, f);
+                f += n;
+                if (*f == ',') f++;
+            }
+            if (want_help) {
+                puts ("Valid arguments for -D:\n"
+                      "exec       Report each command run by -exec, -execdir, -ok and -okdir\n"
+                      "opt        Report how the expression was optimised\n"
+                      "rates      Report how often each test succeeded\n"
+                      "search     Report each step of the directory walk\n"
+                      "stat       Report each stat(2) and lstat(2) call\n"
+                      "time       Report time-of-day and timestamp comparisons\n"
+                      "tree       Print the parsed expression\n"
+                      "all        Turn on every flag except help\n"
+                      "help       Print this list");
+                fflush (stdout);
+                free (argv);
+                return EXECUTION_SUCCESS;
+            }
+        }
         else if (!strncmp (a, "-O", 2)) {
             const char *digits = a + 2;
             if (!*digits || digits[strspn (digits, "0123456789")] ||
@@ -2550,11 +2592,12 @@ find_builtin (WORD_LIST *list)
 char *find_doc[] = {
     "POSIX-shape find(1) — recursive directory search.",
     "",
-    "    find [-H|-L|-P] [PATH...] [EXPR]",
+    "    find [-H|-L|-P] [-D FLAGS] [PATH...] [EXPR]",
     "",
     "    -H  follow symlinks only when named on the command line",
     "    -L  follow symlinks at every depth (cycles broken by dev/ino)",
     "    -P  never follow symlinks (default)",
+    "    -D FLAGS  debug flags (comma list); accepted, -D help lists them",
     "",
     "    -files0-from FILE  read NUL-separated starting paths (use - for stdin)",
     "    Operators by precedence: !, -a/-and, -o/-or, then comma",
@@ -2585,7 +2628,9 @@ char *find_doc[] = {
     "                     gnu-awk (ERE); emacs, findutils-default (Emacs)",
     "    -maxdepth N      limit recursion",
     "    -mindepth N      skip output until depth >= N",
-    "    -depth           evaluate each directory after its contents (always true)",
+    "    -depth, -d       evaluate each directory after its contents (always true)",
+    "    -follow          old spelling of -L",
+    "    -warn, -nowarn   accepted (always true)",
     "    -xdev, -mount    do not descend into directories on other filesystems",
     "    -quit            stop immediately after flushing pending -exec ... + batches",
     "    -prune           skip subtree below this point unless -depth or -delete is used",
