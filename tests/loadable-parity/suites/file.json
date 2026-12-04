@@ -255,6 +255,17 @@
       ],
       "expected_status": 1,
       "stderr": "nonempty"
+    },
+    {
+      "id": "more-options",
+      "kind": "parity",
+      "purpose": "a6-076: -k, -r, -n, -S, -P, --apple and -l are accepted; names are escaped unless -r.",
+      "requires": [
+        "file"
+      ],
+      "script": "printf '#!/bin/sh\\necho hi\\n' > s.sh\n: > \"$(printf 'a\\001b')\"\nfile -k s.sh; file --keep-going -b s.sh; file -r s.sh; file -n -S s.sh; file --no-sandbox --no-buffer s.sh\nfile -P bytes=0 s.sh; file --parameter name=50 s.sh; file --apple s.sh\nfile -P nosuch=1 s.sh 2>/dev/null || echo rc=$?\nfile a*b | od -An -c; file -r a*b | od -An -c\nfile -l > list; head -2 list; rm -f list",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

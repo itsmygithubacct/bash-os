@@ -38,6 +38,8 @@
 #  include <unistd.h>
 #endif
 
+#include <wchar.h>
+#include <wctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1054,6 +1056,9 @@ typedef struct {
 
 /* Output and decompression switches: -0, -F, -N, -z and -Z. */
 static int bf_print0, bf_nopad, bf_uncompress, bf_preserve;
+/* -k, -r, -n and -P bytes= (a6-076). */
+static int bf_keep_going, bf_raw, bf_no_buffer;
+static size_t bf_bytes = BF_BYTES_MAX;
 static const char *bf_sep = ":";
 static int bf_excluded;
 
@@ -1818,11 +1823,33 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
 
 /* Width comes from operand spellings (including the literal "-"), not from
    the substituted stdin label. Brief output also suppresses error labels. */
+/* A name as file(1) prints it: unprintable characters as \ooo, unless -r. */
+static void
+bf_put_name (const char *s)
+{
+    if (bf_raw) { fputs (s, stdout); return; }
+    mbstate_t st;
+    memset (&st, 0, sizeof st);
+    size_t len = strlen (s);
+    for (size_t i = 0; i < len; ) {
+        wchar_t wc;
+        size_t n = mbrtowc (&wc, s + i, len - i, &st);
+        if (n == (size_t) -1 || n == (size_t) -2 || n == 0 || !iswprint ((wint_t) wc)) {
+            memset (&st, 0, sizeof st);
+            printf ("\\%03o", (unsigned char) s[i]);
+            i++;
+            continue;
+        }
+        fwrite (s + i, 1, n, stdout);
+        i += n;
+    }
+}
+
 static void
 bf_prefix (const char *label, int brief, size_t width)
 {
     if (brief) return;
-    fputs (label, stdout);
+    bf_put_name (label);
     if (bf_print0) putchar ('\0');
     if (bf_print0 > 1) return;
     fputs (bf_sep, stdout);
@@ -1855,7 +1882,7 @@ bf_read (int fd, unsigned char *buf, size_t cap)
     return (ssize_t) n;
 }
 
-enum { BF_OUT_DESC, BF_OUT_MIME, BF_OUT_TYPE, BF_OUT_ENC, BF_OUT_EXT };
+enum { BF_OUT_DESC, BF_OUT_MIME, BF_OUT_TYPE, BF_OUT_ENC, BF_OUT_EXT, BF_OUT_APPLE };
 
 /* Extension annotations for the built-in signatures. Custom databases
    supply their own !:ext annotations through libmagic. */
@@ -1883,6 +1910,8 @@ bf_emit (const char *label, int brief, size_t width, int out, const bf_result *r
     bf_prefix (label, brief, width);
     if (out == BF_OUT_DESC) fputs (r->desc, stdout);
     else if (out == BF_OUT_EXT) fputs (bf_extension (r->mime), stdout);
+    /* No Apple creator/type codes are known here; file prints UNKNUNKN. */
+    else if (out == BF_OUT_APPLE) fputs ("UNKNUNKN", stdout);
     else if (out == BF_OUT_TYPE) fputs (r->mime, stdout);
     else if (out == BF_OUT_ENC) fputs (r->charset ? r->charset : "ERROR: (null)", stdout);
     else if (!r->charset) fputs (r->mime, stdout);
@@ -1974,7 +2003,10 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
     bf_result res = {0};
     if (magic) {
         int flags = out == BF_OUT_MIME ? MAGIC_MIME : out == BF_OUT_TYPE ? MAGIC_MIME_TYPE
-                  : out == BF_OUT_ENC ? MAGIC_MIME_ENCODING : out == BF_OUT_EXT ? MAGIC_EXTENSION : 0;
+                  : out == BF_OUT_ENC ? MAGIC_MIME_ENCODING : out == BF_OUT_EXT ? MAGIC_EXTENSION
+                  : out == BF_OUT_APPLE ? MAGIC_APPLE : 0;
+        if (bf_keep_going) flags |= MAGIC_CONTINUE;
+        if (bf_raw) flags |= MAGIC_RAW;
         if (deref) flags |= MAGIC_SYMLINK;
         if (error_mode) flags |= MAGIC_ERROR;
         if (special) flags |= MAGIC_DEVICES;
@@ -1996,7 +2028,7 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
 
     /* "-" reads standard input; file(1) labels it "/dev/stdin". */
     if (strcmp (path, "-") == 0) {
-        ssize_t n = bf_read (STDIN_FILENO, buf, BF_BYTES_MAX);
+        ssize_t n = bf_read (STDIN_FILENO, buf, bf_bytes);
         if (n < 0) n = 0;
         bf_describe (buf, (size_t) n, n >= 4 ? buf + n - 4 : NULL, -1, &res);
         bf_describe_compressed (buf, (size_t) n, &res);
@@ -2045,7 +2077,7 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
             bf_error (path, brief, width, error_mode, "cannot open", errno);
             return error_mode;
         }
-        ssize_t n = bf_read (fd, buf, BF_BYTES_MAX);
+        ssize_t n = bf_read (fd, buf, bf_bytes);
         if (n < 0) {
             int saved_errno = errno;
             close (fd);
@@ -2100,6 +2132,7 @@ bf_namefile (const char *namefile, unsigned char *buf, int brief, int out,
     int failed = 0;
     for (size_t i = 0; i < n; i++) {
         failed += bf_file (names[i], buf, brief, width, out, error_mode, deref, special, magic);
+        if (bf_no_buffer) fflush (stdout);
         free (names[i]);
     }
     free (names);
@@ -2171,6 +2204,61 @@ bf_exclude (magic_t *magic, const char *name)
     return -1;
 }
 
+/* -P NAME=VALUE: libmagic's limits. bytes also caps what this builtin
+   reads; the others matter only with a magic file. */
+static int
+bf_param (magic_t *magic, const char *spec)
+{
+    static const struct { const char *name; int param; } params[] = {
+        { "indir", MAGIC_PARAM_INDIR_MAX }, { "name", MAGIC_PARAM_NAME_MAX },
+        { "elf_phnum", MAGIC_PARAM_ELF_PHNUM_MAX }, { "elf_shnum", MAGIC_PARAM_ELF_SHNUM_MAX },
+        { "elf_shsize", MAGIC_PARAM_ELF_SHSIZE_MAX }, { "elf_notes", MAGIC_PARAM_ELF_NOTES_MAX },
+        { "regex", MAGIC_PARAM_REGEX_MAX }, { "bytes", MAGIC_PARAM_BYTES_MAX },
+#ifdef MAGIC_PARAM_ENCODING_MAX
+        { "encoding", MAGIC_PARAM_ENCODING_MAX },
+#endif
+#ifdef MAGIC_PARAM_MAGWARN_MAX
+        { "magwarn", MAGIC_PARAM_MAGWARN_MAX },
+#endif
+    };
+    const char *eq = strchr (spec, '=');
+    for (size_t i = 0; eq && i < sizeof params / sizeof params[0]; i++)
+        if (strlen (params[i].name) == (size_t) (eq - spec) && !strncmp (spec, params[i].name, eq - spec)) {
+            size_t value = (size_t) strtoull (eq + 1, NULL, 0);
+            if (params[i].param == MAGIC_PARAM_BYTES_MAX)
+                bf_bytes = value < BF_BYTES_MAX ? value : BF_BYTES_MAX;
+            if (*magic) magic_setparam (*magic, params[i].param, &value);
+            return 0;
+        }
+    builtin_error ("Unknown param %s", spec);
+    return -1;
+}
+
+/* Load libmagic's default database, or Debian's compiled one. */
+static int
+bf_default_magic (magic_t m)
+{
+    return magic_load (m, "/usr/lib/file/magic.mgc") == 0
+           || magic_load (m, "/usr/share/misc/magic.mgc") == 0 || magic_load (m, NULL) == 0 ? 0 : -1;
+}
+
+/* -l: the strength of each pattern in the magic database. */
+static int
+bf_list (magic_t *magic)
+{
+    static const char *const paths[] = { "/usr/lib/file/magic.mgc", "/usr/share/misc/magic.mgc" };
+    const char *path = NULL;
+    for (size_t i = 0; !path && i < sizeof paths / sizeof paths[0]; i++)
+        if (access (paths[i], R_OK) == 0) path = paths[i];
+    if (!*magic) *magic = magic_open (MAGIC_NONE);
+    fflush (stdout);
+    if (!*magic || magic_list (*magic, path) < 0) {
+        builtin_error ("could not find any valid magic files!");
+        return EXECUTION_FAILURE;
+    }
+    return sh_chkwrite (EXECUTION_SUCCESS);
+}
+
 static int
 bf_run (WORD_LIST *list, magic_t *magic)
 {
@@ -2182,6 +2270,9 @@ bf_run (WORD_LIST *list, magic_t *magic)
     size_t n_operands = 0;
     const char **operands = malloc ((size_t) (list_length ((GENERIC_LIST *) list) + 1) * sizeof *operands);
     bf_excluded = bf_print0 = bf_nopad = bf_uncompress = bf_preserve = 0;
+    bf_keep_going = bf_raw = bf_no_buffer = 0;
+    bf_bytes = BF_BYTES_MAX;
+    int do_list = 0;
     bf_sep = ":";
     unsigned char *buf = malloc (BF_BYTES_MAX);
 
@@ -2243,6 +2334,19 @@ bf_run (WORD_LIST *list, magic_t *magic)
             }
             else if (!strcmp (w, "--print0")) bf_print0++;
             else if (!strcmp (w, "--no-pad")) bf_nopad = 1;
+            else if (!strcmp (w, "--keep-going")) bf_keep_going = 1;
+            else if (!strcmp (w, "--raw")) bf_raw = 1;
+            else if (!strcmp (w, "--no-buffer")) bf_no_buffer = 1;
+            else if (!strcmp (w, "--no-sandbox")) ;
+            else if (!strcmp (w, "--apple")) out = BF_OUT_APPLE;
+            else if (!strcmp (w, "--list")) do_list = 1;
+            else if (!strcmp (w, "--parameter") || !strncmp (w, "--parameter=", 12)) {
+                const char *v = w[11] == '=' ? w + 12
+                    : (list->next ? (list = list->next)->word->word : NULL);
+                if (!v)
+                    BF_FAIL_USAGE ("option '--parameter' requires an argument");
+                if (bf_param (magic, v) < 0) { free (buf); free (operands); return EXECUTION_FAILURE; }
+            }
             else if (!strcmp (w, "--uncompress")) bf_uncompress = 1;
             else if (!strcmp (w, "--uncompress-noreport")) bf_uncompress = 2;
             else if (!strcmp (w, "--separator") || !strncmp (w, "--separator=", 12)) {
@@ -2265,10 +2369,10 @@ bf_run (WORD_LIST *list, magic_t *magic)
             continue;
         }
         const char *option;
-        for (option = w + 1; *option && strchr ("beEiLhspmf0NzZF", *option); option++)
-            if (strchr ("efmF", *option))
+        for (option = w + 1; *option && strchr ("beEiLhspmf0NzZFkrnSlP", *option); option++)
+            if (strchr ("efmFP", *option))
                 break;              /* the rest of the word is the value */
-        if (*option && !strchr ("efmF", *option))
+        if (*option && !strchr ("efmFP", *option))
             BF_FAIL_USAGE ("invalid option -- '%c'", *option);
         for (option = w + 1; *option; option++) {
             if (*option == 'b') brief = 1;
@@ -2281,6 +2385,19 @@ bf_run (WORD_LIST *list, magic_t *magic)
             else if (*option == 'N') bf_nopad = 1;
             else if (*option == 'z') bf_uncompress = 1;
             else if (*option == 'Z') bf_uncompress = 2;
+            else if (*option == 'k') bf_keep_going = 1;
+            else if (*option == 'r') bf_raw = 1;
+            else if (*option == 'n') bf_no_buffer = 1;
+            else if (*option == 'S') ;
+            else if (*option == 'l') do_list = 1;
+            else if (*option == 'P') {
+                const char *v = option[1] ? option + 1
+                    : (list->next ? (list = list->next)->word->word : NULL);
+                if (!v)
+                    BF_FAIL_USAGE ("option requires an argument -- 'P'");
+                if (bf_param (magic, v) < 0) { free (buf); free (operands); return EXECUTION_FAILURE; }
+                break;
+            }
             else if (*option == 'F') {
                 const char *v = option[1] ? option + 1
                     : (list->next ? (list = list->next)->word->word : NULL);
@@ -2310,6 +2427,21 @@ bf_run (WORD_LIST *list, magic_t *magic)
     for (; list; list = list->next)
         operands[n_operands++] = list->word->word;
 
+    if (do_list) {
+        free (buf);
+        free (operands);
+        return bf_list (magic);
+    }
+    /* -k reports every match, which takes libmagic and its database;
+       without one the first match is all there is. */
+    if (bf_keep_going && !*magic) {
+        magic_t m = magic_open (MAGIC_NONE);
+        if (m && bf_default_magic (m) == 0) {
+            *magic = m;
+            if (bf_bytes != BF_BYTES_MAX) magic_setparam (m, MAGIC_PARAM_BYTES_MAX, &bf_bytes);
+        } else if (m)
+            magic_close (m);
+    }
     if (!n_operands && !did_namefile) {
         builtin_error ("usage: file [-0bEhiLNsZz] [-F SEP] [-f NAMEFILE] [--mime-type] [--mime-encoding] FILE [FILE...]");
         free (buf);
@@ -2323,8 +2455,11 @@ bf_run (WORD_LIST *list, magic_t *magic)
         if (len > width) width = len;
     }
     for (size_t i = 0; i < n_operands; i++)
+    {
         if (bf_file (operands[i], buf, brief, width, out, error_mode, deref, special, *magic))
             rc = EXECUTION_FAILURE;
+        if (bf_no_buffer) fflush (stdout);
+    }
     free (buf);
     free (operands);
     return rc;
@@ -2366,6 +2501,13 @@ char *file_doc[] = {
     "    -0, --print0   terminate names with NUL; repeat for descriptions too",
     "    -F SEP, --separator=SEP  put SEP after each name instead of `:'",
     "    -N, --no-pad   do not align the descriptions",
+    "    -k, --keep-going  report every match (needs the magic database)",
+    "    -r, --raw      print unprintable characters in names unescaped",
+    "    -n, --no-buffer  flush the output after each file",
+    "    -S, --no-sandbox  accepted; there is no sandbox to turn off",
+    "    -P, --parameter NAME=VALUE  set a limit (bytes, indir, name, elf_phnum, ...)",
+    "    --apple        print Apple creator/type codes",
+    "    -l, --list     list the strength of each magic pattern",
     "    --help         show this help",
     "    -v, --version  show version",
     "",
