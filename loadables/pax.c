@@ -796,8 +796,50 @@ out:
    memory). escape, GNU's default, writes C escapes (\n, \\, \ooo) for
    what the locale cannot print; c also quotes the name, c-maybe only
    when something was escaped. */
+/* The shell styles: NAME as is when a shell would take it so, else in
+   single quotes ('\'' for a quote; "..." when a quote is the only
+   reason); the -escape styles write control characters as $'\n'. */
+static char *tar_quote_shell(const char *name, int style){
+    int always = style == BASHOS_QUOTE_SHELL_ALWAYS || style == BASHOS_QUOTE_SHELL_ESCAPE_ALWAYS;
+    int esc = style == BASHOS_QUOTE_SHELL_ESCAPE || style == BASHOS_QUOTE_SHELL_ESCAPE_ALWAYS;
+    size_t n = strlen(name);
+    int need = always || !n || name[0] == '#' || name[0] == '~', squote = 0, other = 0, ctl = 0;
+    for(size_t i = 0; i < n; i++){
+        unsigned char c = (unsigned char)name[i];
+        if(c == '\'') squote = 1;
+        else if(strchr(" \t\n!\"$&()*;<=>?[\\^`|", c) || c < 0x20 || c == 0x7f){
+            other = 1;
+            if(c < 0x20 || c == 0x7f) ctl = 1;
+        }
+    }
+    if(squote || other) need = 1;
+    char *out = malloc(n * 7 + 8), *w = out;
+    if(!out) return NULL;
+    if(!need){ memcpy(out, name, n + 1); return out; }
+    if(squote && !other && !strpbrk(name, "$`\\\"")){
+        *w++ = '"'; memcpy(w, name, n); w += n; *w++ = '"'; *w = 0; return out;
+    }
+    *w++ = '\'';
+    for(size_t i = 0; i < n; i++){
+        unsigned char c = (unsigned char)name[i];
+        if(c == '\''){ memcpy(w, "'\\''", 4); w += 4; continue; }
+        if(esc && ctl && (c < 0x20 || c == 0x7f)){
+            static const char letters[] = "\aa\bb\ff\nn\rr\tt\vv";
+            const char *e = NULL;
+            for(const char *l = letters; *l; l += 2) if((unsigned char)*l == c){ e = l + 1; break; }
+            if(e) w += sprintf(w, "'$'\\%c''", *e);
+            else w += sprintf(w, "'$'\\%03o''", c);
+            continue;
+        }
+        *w++ = (char)c;
+    }
+    *w++ = '\''; *w = 0;
+    return out;
+}
+
 static char *tar_quote(const char *name, int style){
     if(style == BASHOS_QUOTE_LITERAL) return strdup(name);
+    if(style >= BASHOS_QUOTE_SHELL) return tar_quote_shell(name, style);
     size_t n = strlen(name);
     char *out = malloc(n * 4 + 3), *w = out;
     if(!out) return NULL;
@@ -832,8 +874,18 @@ static char *tar_quote(const char *name, int style){
 /* One member in GNU tar's verbose listing: mode string, owner/group, size
    or device numbers, modification time, name and link target. The
    owner/group/size field starts 19 columns wide and only grows. */
+static void tar_verbose_line_to(FILE *out, const unsigned char *h, int typeflag, unsigned mode, unsigned long sz,
+                                time_t mtime, const char *name, const char *ln, int *ugswidth);
 static void tar_verbose_line(const unsigned char *h, int typeflag, unsigned mode, unsigned long sz,
                              time_t mtime, const char *name, const char *ln, int *ugswidth){
+    tar_verbose_line_to(stdout, h, typeflag, mode, sz, mtime, name, ln, ugswidth);
+}
+
+/* tar --numeric-owner: the listing shows ids instead of names. */
+static int tar_list_numeric;
+
+static void tar_verbose_line_to(FILE *out, const unsigned char *h, int typeflag, unsigned mode, unsigned long sz,
+                                time_t mtime, const char *name, const char *ln, int *ugswidth){
     char perms[11], owner[80], group[80], size[64], when[32];
     perms[0] = typeflag == '5' ? 'd' : typeflag == '2' ? 'l' : typeflag == '3' ? 'c' :
                typeflag == '4' ? 'b' : typeflag == '6' ? 'p' : typeflag == '1' ? 'h' : '-';
@@ -843,8 +895,8 @@ static void tar_verbose_line(const unsigned char *h, int typeflag, unsigned mode
     if(mode & 02000) perms[6] = (mode & 0010) ? 's' : 'S';
     if(mode & 01000) perms[9] = (mode & 0001) ? 't' : 'T';
     perms[10] = 0;
-    snprintf(owner, sizeof owner, "%.32s", (const char *)h+265);
-    snprintf(group, sizeof group, "%.32s", (const char *)h+297);
+    snprintf(owner, sizeof owner, "%.32s", tar_list_numeric ? "" : (const char *)h+265);
+    snprintf(group, sizeof group, "%.32s", tar_list_numeric ? "" : (const char *)h+297);
     if(!owner[0]) snprintf(owner, sizeof owner, "%lu", octal((char *)h+108, 8));
     if(!group[0]) snprintf(group, sizeof group, "%lu", octal((char *)h+116, 8));
     if(typeflag == '3' || typeflag == '4')
@@ -855,12 +907,12 @@ static void tar_verbose_line(const unsigned char *h, int typeflag, unsigned mode
         snprintf(when, sizeof when, "%lld", (long long)mtime);
     int pad = (int)(strlen(owner) + 1 + strlen(group) + 1 + strlen(size));
     if(pad > *ugswidth) *ugswidth = pad;
-    printf("%s %s/%s %*s %s %s%s", perms, owner, group,
+    fprintf(out, "%s %s/%s %*s %s %s%s", perms, owner, group,
            (int)(*ugswidth - pad + strlen(size)), size, when, name,
-           typeflag == '5' && name[strlen(name)-1] != '/' ? "/" : "");
-    if(typeflag == '2') printf(" -> %s", ln);
-    else if(typeflag == '1') printf(" link to %s", ln);
-    putchar('\n');
+           typeflag == '5' && *name && name[strlen(name)-1] != '/' ? "/" : "");
+    if(typeflag == '2') fprintf(out, " -> %s", ln);
+    else if(typeflag == '1') fprintf(out, " link to %s", ln);
+    putc('\n', out);
 }
 
 /* One member in pax's verbose listing, in ls -l form: mode, link count,
@@ -1464,8 +1516,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     unsigned char h[512]; int rc=EXECUTION_SUCCESS; int zero_seen=0;
     struct pax_meta global = {0}, local = {0};
     struct pax_delayed_list dirs = {0};
+    char *vname = NULL;
     int warned_slash = 0, headers = 0, entered_top = 0;
     pax_tar_words = options->tar_mode; pax_unexpected_eof = 0;
+    tar_list_numeric = options->tar_mode && options->numeric_owner;
     while(1){
         if(pax_unexpected_eof) break;          /* tar: nothing after a truncation */
         size_t got = fread(h,1,512,f);
@@ -1588,6 +1642,14 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(eff.sparse_name) name = eff.sparse_name;
         }
         members++;
+        /* tar -xv names each member as archived (GNU without
+           --show-transformed-names), before -s/--transform and stripping. */
+        if(options->tar_mode && extract && verbose){
+            free(vname);
+            if(!(vname = strdup(name))){
+                free(smap.v); pax_meta_free(&eff); builtin_error("out of memory"); rc = EXECUTION_FAILURE; break;
+            }
+        }
         /* pax matches its patterns against the name as archived. */
         char *match_name = options->pax_mode ? strdup(name) : NULL;
         if(options->pax_mode && !match_name){
@@ -1700,6 +1762,21 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(skip_bytes(f, body_padded) < 0) rc = 1;
             free(smap.v); pax_meta_free(&eff); continue;
         }
+        if(options->tar_mode && verbose && vname){
+            /* GNU tar: on stdout, unless the data goes there (-O); -vv
+               gives the long listing line. */
+            const char *shown = options->show_transformed_names ? name : vname;
+            if(!options->absolute_names) while(*shown == '/' && shown[1]) shown++;
+            char *qn = tar_quote(shown, options->quoting), *ql = tar_quote(ln, options->quoting);
+            if(qn && ql){
+                if(options->to_stdout) fflush(stdout);
+                FILE *vout = options->to_stdout ? stderr : stdout;
+                if(verbose > 1) tar_verbose_line_to(vout, h, typeflag, mode, (unsigned long)realsize, mtime, qn, ql, &ugswidth);
+                else fprintf(vout, "%s%s\n", qn, typeflag == '5' && *shown && shown[strlen(shown)-1] != '/' ? "/" : "");
+                if(!options->to_stdout) fflush(stdout);
+            }
+            free(qn); free(ql);
+        }
         if(options->top_level && *options->top_level && !options->to_stdout && !options->to_command){
             if(!entered_top){
                 const char *dir = options->top_level;
@@ -1755,11 +1832,6 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             }
             if(left || skip_bytes(f, (512 - sz % 512) % 512) < 0) rc = 1;
             free(smap.v); pax_meta_free(&eff); if(rc) break; continue;
-        }
-        if(options->tar_mode && verbose){
-            char *qn = tar_quote(name, options->quoting);
-            fprintf(stderr, "%s\n", qn ? qn : name);
-            free(qn);
         }
         if(options->pax_mode && typeflag != '5' && (options->keep_old || options->update)){
             /* -k keeps any existing file; -u one at least as new as the member. */
@@ -1971,7 +2043,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             fprintf(stderr, "%s: %s vol 1, %lu files, %llu bytes read, 0 bytes written.\n",
                     this_command_name, options->format_name ? options->format_name : "ustar", members, nread);
         }
-        free(found);
+        free(found); free(vname);
         if(ferror(f) || ferror(stdout)) rc = 1;
         return rc;
     }
@@ -1987,7 +2059,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(options->tar_mode && options->member_errors) ++*options->member_errors;
         rc = 1;
     }
-    free(found);
+    free(found); free(vname);
     if(pax_unexpected_eof){ builtin_error("Error is not recoverable: exiting now"); rc = 1; }
     else if(rc && options->tar_mode && options->extract)
         /* A member tar could not extract: GNU's closing line, status 2. */
@@ -2673,6 +2745,44 @@ static void pax_override_time(struct stat *st, const struct bashos_pax_write_con
     }
 }
 
+/* tar -cv: SHOWN in the --quoting-style; -cvv: the long listing line,
+   as tar -tv would show the member. */
+static void tar_create_verbose(struct bashos_pax_write_context *ctx, const char *path, const char *shown,
+                               const struct stat *st){
+    int dir = S_ISDIR(st->st_mode);
+    size_t sl = strlen(shown);
+    char *named = malloc(sl + 2);
+    if(!named){ builtin_error("out of memory"); return; }
+    memcpy(named, shown, sl + 1);
+    if(dir && sl && shown[sl-1] != '/') strcpy(named + sl, "/");   /* quoted with the name */
+    char *qn = tar_quote(named, ctx->quoting);
+    free(named);
+    if(!qn){ builtin_error("out of memory"); return; }
+    if(ctx->verbose_level < 2){
+        fprintf(ctx->verbose_out, "%s\n", qn);
+        free(qn); return;
+    }
+    unsigned char fh[512] = {0};
+    char target[4096] = "";
+    if(S_ISLNK(st->st_mode)){
+        ssize_t r = readlink(path, target, sizeof target - 1);
+        if(r > 0) target[r] = 0;
+    }
+    char *ql = tar_quote(target, ctx->quoting);
+    snprintf((char *)fh + 108, 8, "%07lo", (unsigned long)st->st_uid & 07777777);
+    snprintf((char *)fh + 116, 8, "%07lo", (unsigned long)st->st_gid & 07777777);
+    if(hdr_uname) snprintf((char *)fh + 265, 32, "%s", hdr_uname);
+    if(hdr_gname) snprintf((char *)fh + 297, 32, "%s", hdr_gname);
+    snprintf((char *)fh + 329, 8, "%07lo", (unsigned long)major(st->st_rdev) & 07777777);
+    snprintf((char *)fh + 337, 8, "%07lo", (unsigned long)minor(st->st_rdev) & 07777777);
+    int type = dir ? '5' : S_ISLNK(st->st_mode) ? '2' : S_ISCHR(st->st_mode) ? '3' :
+               S_ISBLK(st->st_mode) ? '4' : S_ISFIFO(st->st_mode) ? '6' : '0';
+    unsigned long size = type == '0' ? (unsigned long)st->st_size : 0;
+    tar_verbose_line_to(ctx->verbose_out, fh, type, (unsigned)st->st_mode & 07777, size, st->st_mtime,
+                        qn, ql ? ql : "", &ctx->ugswidth);
+    free(qn); free(ql);
+}
+
 /* tar -N: whether ST is not older than the date (mtime, or ctime too). */
 static int pax_newer(const struct stat *st, const struct bashos_pax_write_context *ctx){
     if(st->st_mtim.tv_sec > ctx->newer_sec ||
@@ -2764,7 +2874,8 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     if(!skip_header) ctx->written++;
     if(ctx->verbose_out && !skip_header){
         const char *shown = ctx->tar_words && ctx->xforms && !ctx->show_transformed_names ? path : arc;
-        fprintf(ctx->verbose_out, "%s%s\n", shown, !ctx->pax_words && S_ISDIR(st.st_mode) && shown[strlen(shown)-1] != '/' ? "/" : "");
+        if(ctx->tar_words && !ctx->pax_words) tar_create_verbose(ctx, path, shown, &st);
+        else fprintf(ctx->verbose_out, "%s%s\n", shown, !ctx->pax_words && S_ISDIR(st.st_mode) && shown[strlen(shown)-1] != '/' ? "/" : "");
     }
 
     if(S_ISDIR(st.st_mode)){

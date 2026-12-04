@@ -803,7 +803,9 @@ int tar_builtin(WORD_LIST *list)
             read_options.ignore_case = !strcmp(w, "--ignore-case"); continue;
         }
         else if (!end_options && (!strcmp(w, "--show-transformed-names") || !strcmp(w, "--show-stored-names"))) {
-            writer.show_transformed_names = 1; continue;
+            writer.show_transformed_names = 1;
+            read_options.show_transformed_names = w[7] == 't';
+            continue;
         }
         else if (!end_options && !strcmp(w, "--recursion")) { no_recurse = 0; continue; }
         else if (!end_options && (!strcmp(w, "--wildcards-match-slash") || !strcmp(w, "--no-wildcards-match-slash"))) {
@@ -819,7 +821,11 @@ int tar_builtin(WORD_LIST *list)
             if (!strcmp(value, "escape")) read_options.quoting = BASHOS_QUOTE_ESCAPE;
             else if (!strcmp(value, "c") || !strcmp(value, "locale") || !strcmp(value, "clocale")) read_options.quoting = BASHOS_QUOTE_C;
             else if (!strcmp(value, "c-maybe")) read_options.quoting = BASHOS_QUOTE_C_MAYBE;
-            else if (!strcmp(value, "literal") || !strncmp(value, "shell", 5)) read_options.quoting = BASHOS_QUOTE_LITERAL;
+            else if (!strcmp(value, "literal")) read_options.quoting = BASHOS_QUOTE_LITERAL;
+            else if (!strcmp(value, "shell")) read_options.quoting = BASHOS_QUOTE_SHELL;
+            else if (!strcmp(value, "shell-always")) read_options.quoting = BASHOS_QUOTE_SHELL_ALWAYS;
+            else if (!strcmp(value, "shell-escape")) read_options.quoting = BASHOS_QUOTE_SHELL_ESCAPE;
+            else if (!strcmp(value, "shell-escape-always")) read_options.quoting = BASHOS_QUOTE_SHELL_ESCAPE_ALWAYS;
             else {
                 builtin_error("Unknown quoting style '%s'. Try 'tar --quoting-style=help' to get a list.", value);
                 builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
@@ -1118,6 +1124,7 @@ int tar_builtin(WORD_LIST *list)
             writer.self_set = 1; writer.self_dev = self.st_dev; writer.self_ino = self.st_ino;
         }
         writer.verbose_out = verbose ? (!strcmp(archive, "-") ? stderr : stdout) : NULL;
+        writer.verbose_level = verbose; writer.quoting = read_options.quoting; writer.ugswidth = 19;
         int warned = 0, member_failed = 0;
         if (incremental_create) {
             if (incr.listed) tar_dump_start(&incr.start);

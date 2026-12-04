@@ -78,8 +78,11 @@ struct bashos_pax_read_options {
     /* tar --quoting-style: how listed names are written
        (BASHOS_QUOTE_*; literal for pax). */
     int quoting;
+    /* tar --show-transformed-names: -xv shows names after the rewrite. */
+    int show_transformed_names;
 };
-enum { BASHOS_QUOTE_LITERAL = 0, BASHOS_QUOTE_ESCAPE, BASHOS_QUOTE_C, BASHOS_QUOTE_C_MAYBE };
+enum { BASHOS_QUOTE_LITERAL = 0, BASHOS_QUOTE_ESCAPE, BASHOS_QUOTE_C, BASHOS_QUOTE_C_MAYBE,
+       BASHOS_QUOTE_SHELL, BASHOS_QUOTE_SHELL_ALWAYS, BASHOS_QUOTE_SHELL_ESCAPE, BASHOS_QUOTE_SHELL_ESCAPE_ALWAYS };
 int bashos_pax_read(FILE *, const struct bashos_pax_read_options *);
 /* tar --delete: copy IN to OUT without the members named in OPTIONS
    (members/count, wildcards, xforms are not applied). Returns 0, 1 when a
@@ -139,6 +142,9 @@ struct bashos_pax_write_context {
        there; a member -N leaves out is reported "file is unchanged; not
        dumped" on stderr. */
     FILE *verbose_out;
+    /* tar: -v count (2 gives the long line), --quoting-style for the
+       names, and the listing's owner/size column width. */
+    int verbose_level, quoting, ugswidth;
     /* incremental (tar -g/-G): GNU headers also carry atime and ctime. */
     int incremental;
     /* tar_words (tar): GNU tar's diagnostics ("NAME: Cannot stat: ..."). */
