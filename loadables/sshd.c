@@ -1611,10 +1611,18 @@ bsshd_write_placeholder_key (const char *path, const char *type)
 static int
 bsshd_write_real_hostkey (const char *path, const char *type)
 {
+  /* The three host key types Debian's sshd creates at install time. */
   const char *kt_arg = "ed25519";
   const char *bits = NULL;
-  if (type && *type && strcmp (type, "ed25519") && strcmp (type, "ED25519"))
-    { errno = EINVAL; return -1; }
+  if (type && *type && strcasecmp (type, "ed25519"))
+    {
+      if (!strcasecmp (type, "rsa"))
+        kt_arg = "rsa", bits = "3072";
+      else if (!strcasecmp (type, "ecdsa"))
+        kt_arg = "ecdsa", bits = "256";
+      else
+        { errno = EINVAL; return -1; }
+    }
   struct bsshd_child_guard guard;
   bsshd_child_guard_begin (&guard);
   pid_t pid = fork ();
@@ -1653,6 +1661,10 @@ bsshd_write_real_hostkey (const char *path, const char *type)
     { errno = EIO; return -1; }
   enum ssh_keytypes_e kt = SSH_KEYTYPE_ED25519;
   int parameter = 0;
+  if (!strcmp (kt_arg, "rsa"))
+    kt = SSH_KEYTYPE_RSA, parameter = 3072;
+  else if (!strcmp (kt_arg, "ecdsa"))
+    kt = SSH_KEYTYPE_ECDSA_P256, parameter = 256;
 
   ssh_key key = NULL;
   int rc = ssh_pki_generate (kt, parameter, &key);
@@ -3360,13 +3372,12 @@ run_encrypted (const char *addr, const char *port, const char *key,
     }
   /* F06 item 2: additional configured HostKeys (the primary `key` was applied
      above; libssh keeps one per algorithm, so this stages rotation/choice). */
+  /* As OpenSSH's sshd does, a further key that cannot be loaded is
+     reported and skipped; the server still offers the others. */
   for (int hk = 0; hk < g_n_hostkeys; hk++)
     if (ssh_bind_options_set (bind, SSH_BIND_OPTIONS_HOSTKEY, g_hostkeys[hk]) != SSH_OK)
-      {
-        builtin_error ("encrypted: HostKey %s: %s", g_hostkeys[hk], ssh_get_error (bind));
-        ssh_bind_free (bind);
-        return EXECUTION_FAILURE;
-      }
+      builtin_warning ("encrypted: HostKey %s not loaded: %s", g_hostkeys[hk],
+                       ssh_get_error (bind));
   /* F06 item 5: apply the crypto allow-lists. A disallowed/unknown algorithm
      name makes ssh_bind_options_set fail → refuse to start (fail-closed). */
   if ((g_ssh_ciphers[0]
@@ -3942,7 +3953,15 @@ static int run (WORD_LIST *args)
     {
       if ((!strcmp (w, "-a") || !strcmp (w, "--listen")) && args) addr = nw (&args);
       else if (!strcmp (w, "-p") && args) port = nw (&args);
-      else if (!strcmp (w, "-k") && args) { key = nw (&args); key_explicit = 1; }
+      else if (!strcmp (w, "-k") && args)
+        {
+          /* Each -k after the first adds a host key, as repeated HostKey
+             lines do, so one server can offer Ed25519, ECDSA and RSA. */
+          if (key_explicit && key && g_n_hostkeys < BSSHD_MAX_HOSTKEYS)
+            snprintf (g_hostkeys[g_n_hostkeys++], sizeof g_hostkeys[0], "%s", key);
+          key = nw (&args);
+          key_explicit = 1;
+        }
       else if ((!strcmp (w, "-F") || !strcmp (w, "--config")) && args)
         {
           const char *cfg = nw (&args);
@@ -4339,8 +4358,11 @@ char *sshd_doc[] = {
   "    Default host-key path: /etc/bash-os/ssh/host_ed25519, overridable",
   "    via BASHSSHD_HOSTKEY in the environment.  Missing default-path key",
   "    is lazy auto-generated on first start (mode 0600; encrypted uses Ed25519).",
+  "    -k may be repeated to offer several host keys (one per key type).",
   "    Missing explicit -k key still errors out per OpenSSH/Dropbear",
   "    convention; use `sshd keygen -f PATH` to pre-create.",
+  "keygen [--encrypted] [-t ed25519|rsa|ecdsa] -f PATH",
+  "    --encrypted makes a real key: Ed25519, RSA 3072 or ECDSA P-256.",
   NULL
 };
 struct builtin sshd_struct = {
