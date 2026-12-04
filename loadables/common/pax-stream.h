@@ -75,6 +75,13 @@ struct bashos_pax_read_options {
     unsigned long long read_bytes, archive_size;
     /* tar -i/--ignore-zeros: zero blocks do not end the archive. */
     int ignore_zeros;
+    /* tar --keep-directory-symlink: a directory member whose name is an
+       existing symlink follows it rather than replacing it. */
+    int keep_directory_symlink;
+    /* pax -T: only members whose modification time lies in [trange_lo,
+       trange_hi] (each bound only when its _set flag is on). */
+    int trange_lo_set, trange_hi_set;
+    time_t trange_lo, trange_hi;
     /* tar --quoting-style: how listed names are written
        (BASHOS_QUOTE_*; literal for pax). */
     int quoting;
@@ -160,6 +167,14 @@ struct bashos_pax_write_context {
     int strict_ustar, posix;
     /* tar: the archive being written, which is never stored in itself. */
     int self_set;
+    /* tar --ignore-failed-read: an unreadable file is a warning only. */
+    int ignore_failed_read;
+    /* pax -X: do not descend into a directory on another file system
+       than the operand's; pax -T: the time range, on mtime or (trange_ctime)
+       ctime, or both (trange_mtime too). */
+    int one_fs, one_fs_have, trange_lo_set, trange_hi_set, trange_ctime, trange_mtime;
+    dev_t one_fs_dev;
+    time_t trange_lo, trange_hi;
     dev_t self_dev;
     ino_t self_ino;
 };

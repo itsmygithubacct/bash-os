@@ -813,6 +813,8 @@ int tar_builtin(WORD_LIST *list)
         }
         else if (!end_options && !strcmp(w, "--wildcards")) { read_options.wildcards = 1; continue; }
         else if (!end_options && !strcmp(w, "--ignore-zeros")) { read_options.ignore_zeros = 1; continue; }
+        else if (!end_options && !strcmp(w, "--ignore-failed-read")) { writer.ignore_failed_read = 1; continue; }
+        else if (!end_options && !strcmp(w, "--keep-directory-symlink")) { read_options.keep_directory_symlink = 1; continue; }
         else if (!end_options && (!strcmp(w, "--quoting-style") || !strncmp(w, "--quoting-style=", 16))) {
             if (w[15] == '=') value = w + 16;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }

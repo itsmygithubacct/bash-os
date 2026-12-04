@@ -989,7 +989,7 @@ static void pax_set_acls(const char *name, const char *access, const char *dflt)
 
 /* Directory owner and times are set once the members inside it have been
    extracted (as GNU tar does), so later members do not disturb them. */
-struct pax_delayed { char *name, *acl_access, *acl_default; time_t mtime; mode_t mode; uid_t uid; gid_t gid; int owner, perms; };
+struct pax_delayed { char *name, *acl_access, *acl_default; time_t mtime; mode_t mode, made_mode; uid_t uid; gid_t gid; int owner, perms; };
 struct pax_delayed_list { struct pax_delayed *v; size_t n, cap; };
 
 static int pax_inside(const char *dir, const char *name){
@@ -1069,6 +1069,8 @@ static int pax_finish_dirs(struct pax_delayed_list *l, const char *name,
         }
         /* tar -p: the archived mode with no umask, sticky and setgid bits too. */
         if(d->perms) chmod(d->name, d->mode & 07777);
+        /* A directory made writable for its members gets its own mode back. */
+        else if(d->made_mode) chmod(d->name, d->made_mode & 07777);
         if(d->acl_access || d->acl_default) pax_set_acls(d->name, d->acl_access, d->acl_default);
         if(!options->fresh_mtime) set_mtime(d->name, d->mtime, 0);
         free(d->name); free(d->acl_access); free(d->acl_default);
@@ -1945,11 +1947,30 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(mkpath_parents(name, 0755) < 0){
                 builtin_error("%s: mkdir parent: %s", name, strerror(errno)); rc = EXECUTION_FAILURE; break;
             }
-            if(mkdir(name, mode & 0777) < 0 && errno != EEXIST){
+            /* An existing symlink where the archive has a directory is
+               replaced by the directory (GNU tar), unless
+               --keep-directory-symlink. */
+            if(!options->keep_directory_symlink){
+                char bare[4096];
+                size_t bl = strlen(name);
+                while(bl > 1 && name[bl-1] == '/') bl--;
+                struct stat old;
+                if(bl < sizeof bare){
+                    memcpy(bare, name, bl); bare[bl] = 0;
+                    if(lstat(bare, &old) == 0 && S_ISLNK(old.st_mode)) unlink(bare);
+                }
+            }
+            /* Made with owner write and search so its members can go in;
+               the archived mode is set once they are out (a5-088). */
+            int made = mkdir(name, (mode & 0777) | S_IRWXU) == 0;
+            if(!made && errno != EEXIST){
                 builtin_error(options->tar_mode ? "%s: Cannot mkdir: %s" : "%s: %s", name, strerror(errno));
                 rc = EXECUTION_FAILURE; break;
             }
-            if(pax_delay_dir(&dirs, name, mtime, mode, h, &eff, options) < 0){
+            int delayed = pax_delay_dir(&dirs, name, mtime, mode, h, &eff, options) == 0;
+            if(delayed && made && (mode & S_IRWXU) != S_IRWXU)
+                dirs.v[dirs.n-1].made_mode = S_IFDIR | (mode & 0777 & ~mask);
+            if(!delayed){
                 builtin_error("out of memory"); rc = EXECUTION_FAILURE;
             } else if(eff.attrs){
                 const char *dir = dirs.v[dirs.n-1].name;
