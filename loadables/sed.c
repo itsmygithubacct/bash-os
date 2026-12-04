@@ -3747,7 +3747,7 @@ bs_inplace (bs_cmd *cmds, int n_cmds, const char *path, const char *suffix, int 
             if (slash) *slash = '/';
         }
         if (bakfd < 0) {
-            builtin_error ("%s: %s", backup, strerror (errno));
+            builtin_error ("cannot rename %s: %s", display, strerror (errno));
             bs_io_error = 4; goto fail;
         }
     }
@@ -3823,7 +3823,7 @@ bs_inplace (bs_cmd *cmds, int n_cmds, const char *path, const char *suffix, int 
         bs_io_error = 4; goto done;
     }
     if (bakname && renameat (anc.dirfd, anc.name, bakfd, bakname) != 0) {
-        builtin_error ("rename %s -> %s: %s", display, backup, strerror (errno));
+        builtin_error ("cannot rename %s: %s", display, strerror (errno));
         unlinkat (anc.dirfd, tmpname, 0); bs_io_error = 4; goto done;
     }
     if (renameat (anc.dirfd, tmpname, anc.dirfd, anc.name) != 0) {
