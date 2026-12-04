@@ -1151,3 +1151,141 @@
        fprintf (stderr, _("Use \"%s\" to leave the shell.\n"),
  	       login_shell ? "logout" : "exit");
        eof_encountered++;
+--- error.c
++++ error.c
+@@ -390,6 +390,41 @@
+   ename = get_name_for_error ();
+   iname = yy_input_name ();
+ 
++  if (bashos_dash_mode)
++    {
++      /* dash's wording: "NAME: LINE: Syntax error: ...", and the
++         offending line is not repeated. */
++      char buf[1024], out[1100];
++      const char *t;
++      if (STREQ (format, "`%s'"))
++	return;
++      va_start (args, format);
++      vsnprintf (buf, sizeof buf, format, args);
++      va_end (args);
++      if (STREQN (buf, "syntax error near unexpected token `", 36) && (t = strchr (buf + 36, '\'')))
++	snprintf (out, sizeof out, "Syntax error: \"%.*s\" unexpected", (int) (t - buf - 36), buf + 36);
++      else if (STREQN (buf, "unexpected EOF while looking for matching `", 43))
++	{
++	  char c = buf[43];
++	  if (c == '}')
++	    snprintf (out, sizeof out, "Syntax error: Missing '}'");
++	  else if (c == '"' || c == '\'' || c == '`')
++	    snprintf (out, sizeof out, "Syntax error: Unterminated quoted string");
++	  else
++	    snprintf (out, sizeof out, "Syntax error: end of file unexpected (expecting \"%c\")", c);
++	}
++      else if (STREQN (buf, "syntax error: unexpected end of file", 36))
++	snprintf (out, sizeof out, "Syntax error: end of file unexpected");
++      else if (STREQN (buf, "syntax error", 12))
++	snprintf (out, sizeof out, "Syntax error%s", buf + 12);
++      else
++	snprintf (out, sizeof out, "%s", buf);
++      fprintf (stderr, "%s: %d: %s\n", ename, lineno, out);
++      if (exit_immediately_on_error)
++	exit_shell (last_command_exit_value = 2);
++      return;
++    }
++
+   if (interactive)
+     fprintf (stderr, "%s: ", ename);
+   else if (interactive_shell)
+@@ -531,13 +566,13 @@
+ void
+ err_unboundvar (const char *s)
+ {
+-  report_error (_("%s: unbound variable"), s);
++  report_error (bashos_dash_mode ? _("%s: parameter not set") : _("%s: unbound variable"), s);
+ }
+ 
+ void
+ err_readonly (const char *s)
+ {
+-  report_error (_("%s: readonly variable"), s);
++  report_error (bashos_dash_mode ? _("%s: is read only") : _("%s: readonly variable"), s);
+ }
+ 
+ void
+--- redir.c
++++ redir.c
+@@ -220,6 +220,15 @@
+       break;
+ 
+     default:
++      if (bashos_dash_mode && error > 0)
++	{
++	  /* dash: "cannot open FILE" for input, "cannot create FILE" for
++	     output, with its words for a missing file or directory. */
++	  int in = temp->instruction == r_input_direction || temp->instruction == r_inputa_direction;
++	  internal_error ("cannot %s %s: %s", in ? "open" : "create", filename,
++			  error == ENOENT ? (in ? "No such file" : "Directory nonexistent") : strerror (error));
++	  break;
++	}
+       internal_error ("%s: %s", filename, strerror (error));
+       break;
+     }
+--- expr.c
++++ expr.c
+@@ -1529,6 +1529,12 @@
+   name = this_command_name;
+   for (t = expression; t && whitespace (*t); t++)
+     ;
++  if (bashos_dash_mode)
++    {
++      internal_error (_("arithmetic expression: %s: \"%s\""),
++		      STREQ (msg, _("division by 0")) ? "division by zero" : msg, t ? t : "");
++      sh_longjmp (evalbuf, 1);
++    }
+   internal_error (_("%s%s%s: %s (error token is \"%s\")"),
+ 		   name ? name : "", name ? ": " : "",
+ 		   t ? t : "", msg, (lasttp && *lasttp) ? lasttp : "");
+--- test.c
++++ test.c
+@@ -162,7 +162,7 @@
+ static void
+ integer_expected_error (char *pch)
+ {
+-  test_syntax_error (_("%s: integer expected"), pch);
++  test_syntax_error (bashos_dash_mode ? _("Illegal number: %s") : _("%s: integer expected"), pch);
+ }
+ 
+ /* Increment our position in the argument list.  Check that we're not
+--- builtins/common.c
++++ builtins/common.c
+@@ -211,7 +211,7 @@
+ void
+ sh_neednumarg (const char *s)
+ {
+-  builtin_error (_("%s: numeric argument required"), s);
++  builtin_error (bashos_dash_mode ? _("Illegal number: %s") : _("%s: numeric argument required"), s);
+ }
+ 
+ void
+--- builtins/exec.def
++++ builtins/exec.def
+@@ -228,8 +228,18 @@
+   if (default_buffered_input >= 0)
+     sync_buffered_stream (default_buffered_input);
+ 
+-  exit_value = shell_execve (command, args, env);
+-  opt = errno;
++  /* dash: a path that names no file is "exec: PATH: not found". */
++  if (bashos_dash_mode && absolute_program (command) && access (command, F_OK) < 0 && errno == ENOENT)
++    {
++      builtin_error (_("%s: not found"), command);
++      exit_value = EX_NOTFOUND;
++      opt = ENOENT;
++    }
++  else
++    {
++      exit_value = shell_execve (command, args, env);
++      opt = errno;
++    }
+ 
+   if (cleanenv == 0)
+     adjust_shell_level (1);
