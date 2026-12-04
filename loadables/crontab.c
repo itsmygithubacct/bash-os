@@ -261,7 +261,9 @@ bct_edit (const char *path)
    Debian's counter moves when a newline is read. A value that fails
    before that newline is one behind the line just read, so the first
    line is 0. A token that runs into the newline is reported on the
-   line itself, which keeps a lone "bad" on line 1. */
+   line itself, which keeps a lone "bad" on line 1.
+   A schedule with no command is valid: "* * * * *" and a bare
+   "@daily", "@weekly", or "@reboot" all check successfully. */
 static int
 bct_reported_line (int lineno, int at_eol)
 {
@@ -379,13 +381,11 @@ bct_validate (const char *path, const char *label)
         p += strspn (p, " \t");
         /* The sixth field is the command. Debian rejects a command that
            starts with '*', so "* * * * * * true" is a bad command. The
-           star is the error, before the newline is counted. */
+           star is the error, before the newline is counted. A missing
+           command is not an error: the line may end after the schedule. */
         if (!err && *p == '*') {
             err = "command";
             at_eol = 0;
-        } else if (!err && (!*p || *p == '\n')) {
-            err = "command";
-            at_eol = 1;
         }
         if (err) {
             fprintf (stderr, "\"%s\":%d: bad %s\n", label, bct_reported_line (lineno, at_eol), err);
