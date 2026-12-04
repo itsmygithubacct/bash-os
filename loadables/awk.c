@@ -4606,14 +4606,28 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     double dlen = (n_args >= 3) ? bawk_val_to_num (&args[2]) : (double) sl;
                     if (dstart < -1e15) dstart = -1e15;
                     if (dstart > 1e15)  dstart = 1e15;
+                    int neg_len = dlen < 0;
                     if (dlen < 0) dlen = 0;
                     if (dlen > 1e15) dlen = 1e15;
                     long long start = (long long) dstart;
                     long long len = (long long) dlen;
-                    /* gawk (and BWK awk): a start below 1 counts as 1 and
-                       the length is kept, so substr(s, 0, 3) is the first
-                       three characters. Start and length truncate. */
-                    if (start < 1) start = 1;
+                    /* A negative length is empty in both dialects. Zeroing
+                       it before the mawk adjustment would turn
+                       substr(s, -1, -1) into one character. */
+                    if (neg_len) { bawk_val_set_str (&r, ""); break; }
+                    /* mawk (Debian awk/nawk): a start below 1 lengthens the
+                       slice by the distance below 1 and takes that many
+                       characters from the front, so substr("hello", -1, 3)
+                       is "hell" and an omitted length (the string length)
+                       makes substr(s, 0) and substr(s, -1) the whole string.
+                       gawk clamps the start to 1 and keeps the length
+                       ("hel"). Start and length truncate toward zero.
+                       Offsets stay in characters (bawk_mb_off). */
+                    if (c->mawk && start < 1) {
+                        len -= start;
+                        start = 1;
+                    } else if (start < 1)
+                        start = 1;
                     if (len < 0) len = 0;
                     if (start - 1 > sl) { bawk_val_set_str (&r, ""); break; }
                     if (start - 1 + len > sl) len = sl - (start - 1);
