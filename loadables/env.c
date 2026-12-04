@@ -270,7 +270,9 @@ bashenv_apply_child_signal_actions (const struct bashenv_sig_action *actions, in
 static int
 bashenv_has_option_space (const char *s)
 {
-    for (; *s; s++)
+    /* Only option letters count: the value of an attached -u, -C, -a or
+       -S (as in -vS'cmd arg') may hold blanks. */
+    for (; *s && !strchr ("uCaS", *s); s++)
         if (*s == ' ' || *s == '\t' || *s == '\n' ||
             *s == '\v' || *s == '\f' || *s == '\r')
             return 1;
@@ -305,6 +307,20 @@ bashenv_push_split_arg (char ***argv, int *argc, int *cap, const char *buf, size
     arg[len] = '\0';
     (*argv)[(*argc)++] = arg;
     return 0;
+}
+
+/* -v traces how -S split its string, as coreutils env does (a6-056). */
+static void
+bashenv_trace_split (const char *s, char **argv, int argc)
+{
+    char *q = bos_quote (s);
+    fprintf (stderr, "split -S:  %s\n", q ? q : s);
+    free (q);
+    for (int k = 0; k < argc; k++) {
+        q = bos_quote (argv[k]);
+        fprintf (stderr, k ? "     &    %s\n" : " into:    %s\n", q ? q : argv[k]);
+        free (q);
+    }
 }
 
 static int
@@ -630,6 +646,8 @@ env_builtin (WORD_LIST *list)
                     builtin_error ("malloc: %s", strerror (errno));
                 return sr == -2 ? BASHENV_USAGE_ERR : EXECUTION_FAILURE;
             }
+            if (debug)
+                bashenv_trace_split (list->word->word, split_argv, split_argc);
             list = list->next;
             break;
         }
@@ -643,6 +661,8 @@ env_builtin (WORD_LIST *list)
                     builtin_error ("malloc: %s", strerror (errno));
                 return sr == -2 ? BASHENV_USAGE_ERR : EXECUTION_FAILURE;
             }
+            if (debug)
+                bashenv_trace_split (w + 2, split_argv, split_argc);
             list = list->next;
             break;
         }
@@ -653,6 +673,8 @@ env_builtin (WORD_LIST *list)
                     builtin_error ("malloc: %s", strerror (errno));
                 return sr == -2 ? BASHENV_USAGE_ERR : EXECUTION_FAILURE;
             }
+            if (debug)
+                bashenv_trace_split (w + 15, split_argv, split_argc);
             list = list->next;
             break;
         }
@@ -709,6 +731,8 @@ env_builtin (WORD_LIST *list)
                             builtin_error ("malloc: %s", strerror (errno));
                         return sr == -2 ? BASHENV_USAGE_ERR : EXECUTION_FAILURE;
                     }
+                    if (debug)
+                        bashenv_trace_split (arg, split_argv, split_argc);
                     split_now = 1;
                 }
                 break;
