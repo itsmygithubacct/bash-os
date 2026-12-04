@@ -42,6 +42,7 @@
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
+#include "argv-permute.h"
 
 typedef struct {
     int   field1;       /* 1-based; 0 = an index beyond INT_MAX (missing) */
@@ -726,8 +727,22 @@ done:
     return rc;
 }
 
+static int join_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 join_builtin (WORD_LIST *list)
+{
+    static const char *const long_args[] = { NULL };
+    WORD_LIST *args = bos_permute (list, "a:e:ij:o:t:v:z1:2:", long_args);
+    int rc = join_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+join_main (WORD_LIST *list)
 {
     bj_opts o = { .field1 = 1, .field2 = 1, .order = BJ_ORDER_DEFAULT, .out = stdout };
     bj_eol = '\n';

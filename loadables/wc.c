@@ -26,6 +26,7 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
+#include "argv-permute.h"
 
 typedef struct {
     long long lines;
@@ -406,8 +407,22 @@ bwc_total_mode (const char *when)
     return -1;
 }
 
+static int wc_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 wc_builtin (WORD_LIST *list)
+{
+    static const char *const long_args[] = { "files0-from", "total", NULL };
+    WORD_LIST *args = bos_permute (list, "clLmw", long_args);
+    int rc = wc_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+wc_main (WORD_LIST *list)
 {
     /* The shell owns these streams across invocations and redirections. */
     clearerr (stdin);

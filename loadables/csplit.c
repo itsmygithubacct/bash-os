@@ -39,6 +39,7 @@
 #include "loadables.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
+#include "argv-permute.h"
 
 typedef enum { CS_NONE, CS_REGEX, CS_SKIP, CS_LINENO } cs_kind;
 
@@ -205,8 +206,22 @@ cs_bad_pattern (const char *w)
     free (q);
 }
 
+static int csplit_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 csplit_builtin (WORD_LIST *list)
+{
+    static const char *const long_args[] = { "prefix", "suffix-format", "digits", NULL };
+    WORD_LIST *args = bos_permute (list, "f:b:kn:sqz", long_args);
+    int rc = csplit_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+csplit_main (WORD_LIST *list)
 {
     int silent = 0;
     int keep   = 0;

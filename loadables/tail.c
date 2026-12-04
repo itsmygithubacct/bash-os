@@ -36,6 +36,7 @@
 #include "loadables.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
+#include "argv-permute.h"
 
 /* Never read through Bash's long-lived stdin FILE: its EOF flag and
    buffer survive a builtin call, so the second `tail -n 1 < file` in
@@ -621,8 +622,22 @@ bt_process (FILE *f, long long n_bytes, int from_start, long long start_count,
     return bt_tail_lines (f, n_lines, delim);
 }
 
+static int tail_main (WORD_LIST *);
+
+/* Options may follow the files and short options may share a word
+   ("tail log -n5", "tail -fn2 log"), as getopt allows (round 69). */
 int
 tail_builtin (WORD_LIST *list)
+{
+    static const char *const long_args[] = { "lines", "bytes", "pid", "sleep-interval", "max-unchanged-stats", NULL };
+    WORD_LIST *args = bos_permute (list, "c:n:fFqs:vz", long_args);
+    int rc = tail_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+tail_main (WORD_LIST *list)
 {
     int n_lines = 10;
     long long n_bytes = -1;

@@ -28,6 +28,7 @@
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
 #include "bl-output.h"
+#include "argv-permute.h"
 
 /* Keep embedded NULs and batch records without changing the shell's stdio. */
 static void
@@ -234,8 +235,22 @@ bu_eq (const char *a, size_t alen, const char *b, size_t blen, const bu_opts *o,
     return 1;
 }
 
+static int uniq_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 uniq_builtin (WORD_LIST *list)
+{
+    static const char *const long_args[] = { "skip-fields", "skip-chars", "check-chars", NULL };
+    WORD_LIST *args = bos_permute (list, "cdDf:is:uw:z", long_args);
+    int rc = uniq_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+uniq_main (WORD_LIST *list)
 {
     int cflag = 0, dflag = 0, uflag = 0, iflag = 0, all_repeated = 0;
     int sfo_new = 0;   /* skip_fields last set by -f/--skip-fields (new form) */

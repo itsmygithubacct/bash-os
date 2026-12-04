@@ -31,6 +31,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
+#include "argv-permute.h"
 
 struct bc_line {
     char *buf;
@@ -301,8 +302,22 @@ bc_open_stdin (void)
     return in;
 }
 
+static int comm_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 comm_builtin (WORD_LIST *list)
+{
+    static const char *const long_args[] = { "output-delimiter", NULL };
+    WORD_LIST *args = bos_permute (list, "123z", long_args);
+    int rc = comm_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+comm_main (WORD_LIST *list)
 {
     int suppress[3] = {0, 0, 0};
     int total_option = 0;

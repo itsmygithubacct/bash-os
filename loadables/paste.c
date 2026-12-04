@@ -34,6 +34,7 @@
 #include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
+#include "argv-permute.h"
 
 typedef struct {
     char *bytes;
@@ -205,8 +206,22 @@ bp_close_input (FILE *f, int is_stdin)
     return fclose (f);
 }
 
+static int paste_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 paste_builtin (WORD_LIST *list)
+{
+    static const char *const long_args[] = { "delimiters", NULL };
+    WORD_LIST *args = bos_permute (list, "d:sz", long_args);
+    int rc = paste_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+paste_main (WORD_LIST *list)
 {
     /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
        timeout or env. */

@@ -36,6 +36,7 @@
 #include "unwind_prot.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
+#include "argv-permute.h"
 
 typedef struct {
     bos_tabs tabs;          /* -t stops and extensions (tablist.h) */
@@ -377,8 +378,22 @@ bu_help (void)
     puts ("  -V, --version      show version");
 }
 
+static int unexpand_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 unexpand_builtin (WORD_LIST *list)
+{
+    static const char *const long_args[] = { "tabs", NULL };
+    WORD_LIST *args = bos_permute (list, "at:", long_args);
+    int rc = unexpand_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+unexpand_main (WORD_LIST *list)
 {
     /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
        timeout or env. */

@@ -40,6 +40,7 @@
 #include "bashgetopt.h"
 #include "shim-prog-name.h"
 #include "gnu-quote.h"
+#include "argv-permute.h"
 
 /* coreutils 9.x layouts */
 #define STAT_FMT_DEFAULT \
@@ -558,8 +559,22 @@ stat_load_array (const char *aname, const struct stat_file *f)
   return 0;
 }
 
+static int stat_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 stat_builtin (WORD_LIST *list)
+{
+    static const char *const long_args[] = { "format", "printf", "cached", NULL };
+    WORD_LIST *args = bos_permute (list, "c:fLt", long_args);
+    int rc = stat_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+stat_main (WORD_LIST *list)
 {
   WORD_LIST *l; const char *fmt = 0, *aname = 0; int escapes = 0, follow = 0, terse = 0, fsmode = 0;
   int status = EXECUTION_SUCCESS;

@@ -54,6 +54,7 @@
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
+#include "argv-permute.h"
 
 /* POSIX cksum CRC-32 table (non-reflected, polynomial 0x04C11DB7). */
 static uint32_t bck_table[256];
@@ -715,8 +716,22 @@ bck_print_digest (enum bck_alg alg, const char *name,
         printf ("%s (%s) = %s%c", bck_alg_tag (alg), name, hex, delim);
 }
 
+static int cksum_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 cksum_builtin (WORD_LIST *list)
+{
+    static const char *const long_args[] = { "algorithm", "length", NULL };
+    WORD_LIST *args = bos_permute (list, "a:l:bctwz", long_args);
+    int rc = cksum_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+cksum_main (WORD_LIST *list)
 {
     /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
        timeout or env. */
