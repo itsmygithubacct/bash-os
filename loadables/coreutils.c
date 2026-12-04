@@ -6481,7 +6481,7 @@ bcu_install_run (WORD_LIST *list)
         rc = sh_chkwrite (EXECUTION_SUCCESS);
         goto done;
       case BOS_OPT_VERSION:
-        puts ("install (bash-os coreutils)");
+        puts ("install (GNU coreutils) 9.7");
         rc = sh_chkwrite (EXECUTION_SUCCESS);
         goto done;
       default:

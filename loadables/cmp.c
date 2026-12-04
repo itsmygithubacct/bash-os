@@ -233,7 +233,7 @@ cmp_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         case 'v':
             bos_getopt_free (&g);
-            puts ("cmp 1.0 (bash-loadable)");
+            puts ("cmp (GNU diffutils) 3.10");
             return EXECUTION_SUCCESS;
         default:
             bcm_try ();
