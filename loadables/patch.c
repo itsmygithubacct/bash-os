@@ -1884,12 +1884,36 @@ bp_prune_after_unlink (const char *name)
     if (root != AT_FDCWD) close (root);
 }
 
+/* A name from the patch that is absolute or has a ".." component could
+   reach outside the tree: GNU patch ignores it, with a warning. */
+static int
+bp_dangerous (const char *name)
+{
+    if (!name) return 0;
+    if (name[0] == '/') return 1;
+    for (const char *p = name; *p; ) {
+        size_t n = strcspn (p, "/");
+        if (n == 2 && p[0] == '.' && p[1] == '.') return 1;
+        p += n;
+        while (*p == '/') p++;
+    }
+    return 0;
+}
+
 /* Patch one file. Returns 0, 1 (hunks failed or skipped) or 2. */
 static int
 bp_patch_file (const bp_opts *o, bp_file *f)
 {
     char *old = f->old_null ? NULL : bp_strip (f->old_name, o->strip);
     char *new = f->new_null ? NULL : bp_strip (f->new_name, o->strip);
+    if (!o->origfile) {
+        int bo = bp_dangerous (old), bn = bp_dangerous (new);
+        if (bo) fprintf (bp_messages (o), "Ignoring potentially dangerous file name %s\n", bp_qname (o, 0, old));
+        if (bn && !(bo && !strcmp (old, new)))
+            fprintf (bp_messages (o), "Ignoring potentially dangerous file name %s\n", bp_qname (o, 0, new));
+        if (bo) { free (old); old = NULL; }
+        if (bn) { free (new); new = NULL; }
+    }
     const char *name = NULL;
     int creating = 0, rc = 0;
     int transfer = (f->git_move || f->git_copy) && !o->origfile;
@@ -1955,7 +1979,8 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         fprintf (bp_messages (o), "Perhaps you %s -p or --strip option?\n", o->strip < 0 ? "should have used the" : "used the wrong");
         fprintf (bp_messages (o), "The text leading up to this was:\n");
         bp_show_lead (o, f);
-        fprintf (bp_messages (o), "File to patch: \nSkip this patch? [y] \nSkipping patch.\n");
+        if (o->batch || o->force) fprintf (bp_messages (o), "No file to patch.  Skipping patch.\n");
+        else fprintf (bp_messages (o), "File to patch: \nSkip this patch? [y] \nSkipping patch.\n");
         bp_ignored (o, f);
         free (old); free (new);
         return 1;
@@ -2039,15 +2064,24 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                 long keep = context - fuzz;
                 long front = prefix - keep, back = suffix - keep;
                 where = bp_locate (&t, h, prefix, front, back);
-                if (hi == 0 && !where && !o->force && !o->merge && !reversed_now) {
+                if (hi == 0 && !where && !o->merge && !reversed_now) {
                     bp_reverse_hunk (h);
                     bp_set_first (h);
                     long saved = t.in_offset;
                     long rwhere = bp_locate (&t, h, prefix, front, back);
                     if (rwhere) {
                         const char *what = o->reverse ? "Unreversed patch detected!" : "Reversed (or previously applied) patch detected!";
+                        if (o->force) {
+                            /* -f: say so, then apply it as given. */
+                            if (!creating) bp_say (o, "%s  Applying it anyway.\n", what);
+                            t.in_offset = saved;
+                            bp_reverse_hunk (h);
+                            bp_set_first (h);
+                            reversed_now = -1;
+                            continue;
+                        }
                         if (o->batch && !o->forward) {
-                            bp_say (o, "%s  Assuming -R.\n", what);
+                            bp_say (o, "%s  %s -R.\n", what, o->reverse ? "Ignoring" : "Assuming");
                             reversed_now = 1;
                             mismatch = 1;   /* the forward try failed */
                             where = rwhere;
@@ -2640,7 +2674,7 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--unified") || BP_IS ("--context") || BP_IS ("--normal")) ;
             else if (BP_IS ("--binary")) o.binary = 1;
             else if (BP_IS ("--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
-            else if (BP_IS ("--version")) { puts ("patch (bash-os) 0.1.5"); return EXECUTION_SUCCESS; }
+            else if (BP_IS ("--version")) { puts ("GNU patch 2.8"); return EXECUTION_SUCCESS; }
             else { builtin_error ("unrecognized option '%s'", w); builtin_error ("Try 'patch --help' for more information."); return 2; }
 #undef BP_IS
             continue;
