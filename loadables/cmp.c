@@ -327,7 +327,7 @@ cmp_builtin (WORD_LIST *list)
                 do { n = read (fd[j], buf[j], sizeof buf[j]); }
                 while (n < 0 && errno == EINTR);
                 if (n < 0) {
-                    builtin_error ("read %s: %s", paths[j], strerror (errno));
+                    builtin_error ("%s: %s", paths[j], strerror (errno));
                     rc = 2;
                     goto done;
                 }

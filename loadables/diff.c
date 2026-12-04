@@ -2756,7 +2756,14 @@ diff_builtin (WORD_LIST *list)
                 if (bd_short (&ps, w[i], arg, &nlabels) < 0) BD_USAGE_FAIL;
                 if (arg) break;
             }
-        } else paths[npos++] = w;
+        } else {
+            paths[npos++] = w;
+            /* POSIXLY_CORRECT: options end at the first operand, as getopt. */
+            if (getenv ("POSIXLY_CORRECT")) {
+                for (p = p->next; p; p = p->next) paths[npos++] = p->word->word;
+                break;
+            }
+        }
     }
     if (from_file && to_file) {
         builtin_error ("--from-file and --to-file both specified");
@@ -2764,7 +2771,7 @@ diff_builtin (WORD_LIST *list)
     }
     /* --from-file and --to-file take any number of operands. */
     if (!from_file && !to_file && npos > 2) {
-        builtin_error ("extra operand: %s", paths[2]);
+        builtin_error ("extra operand '%s'", paths[2]);
         BD_USAGE_FAIL;
     }
     if (!from_file && !to_file && npos != 2) {
