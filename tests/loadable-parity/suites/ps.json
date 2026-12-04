@@ -257,6 +257,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "for o in -u -U --user --User; do r=0; ps $o nosuch_user_g159 >/dev/null 2>&1 || r=$?; m=$(ps $o nosuch_user_g159 2>&1 | head -1) || :; echo \"$o $r $m\"; done\n"
+    },
+    {
+      "id": "procps-more-format-keys",
+      "kind": "parity",
+      "purpose": "a6-057: tgid, min_flt, size, cgroup, fuid and the other documented keys are accepted, with procps headers; BSD L lists keys.",
+      "requires": [
+        "ps"
+      ],
+      "script": "ps -o tgid,min_flt,minflt,size,cp,cgroup,cgname,pss,uss,rbytes,wbytes,rchars,wchars,rops,wops,fuid,numa,unit,slice,uunit,seat,machine,ouid,lsession,luid -p 1 > cols\nwc -l < cols\nps -o pid=,tgid=,size=,cgroup=,fuid= -p 1\nps L > keys\nhead -2 keys\nrm -f cols keys",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

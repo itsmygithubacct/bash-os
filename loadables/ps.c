@@ -66,6 +66,7 @@ typedef struct {
     long  rss_pages;
     long  vsize_bytes;
     long  maj_flt;           /* field 12 */
+    long  min_flt;           /* field 10 */
     unsigned long long start_code, end_code;   /* fields 26 and 27 */
     unsigned long long sig_pnd, sig_blk, sig_ign, sig_cgt;  /* status masks */
 } bps_proc;
@@ -219,6 +220,7 @@ bps_read_task (int pid, int tid, bps_proc *p)
     p->starttime_ticks = (long) f[22]; p->vsize_bytes = (long) f[23]; p->rss_pages = (long) f[24];
     p->processor = (long) f[39]; p->rt_priority = (long) f[40]; p->policy = (long) f[41];
     p->maj_flt = (long) f[12];
+    p->min_flt = (long) f[10];
     p->start_code = (unsigned long long) f[26]; p->end_code = (unsigned long long) f[27];
     p->vmrss_kb = -1;
 
@@ -850,7 +852,9 @@ typedef enum {
     K_TTY, K_WCHAN, K_ADDR, K_EXE, K_TTYBYTES,
     K_MAJFLT, K_TRS, K_DRS, K_PENDING, K_BLOCKED, K_IGNORED, K_CAUGHT,
     K_CPUTIMES, K_NS_PID, K_NS_MNT, K_NS_NET, K_NS_IPC, K_NS_UTS, K_NS_USER,
-    K_NS_CGROUP, K_NS_TIME, K_LABEL, K_REG, K_DASH
+    K_NS_CGROUP, K_NS_TIME, K_LABEL, K_REG, K_DASH,
+    K_MINFLT, K_SIZE, K_CP, K_CGROUP, K_PSS, K_USS, K_RBYTES, K_WBYTES,
+    K_RCHARS, K_WCHARS, K_ROPS, K_WOPS, K_NUMA, K_LUID
 } bps_col;
 
 #define BPS_NUM   0x1     /* sorts numerically */
@@ -995,6 +999,33 @@ static const bps_key bps_keys[] = {
     { "eip",        "EIP",     16, 'R', 0, K_REG },
     { "tmout",      "TMOUT",    5, 'R', 0, K_DASH },
     { "alarm",      "ALARM",    5, 'R', 0, K_DASH },
+    /* a6-057: more of procps's documented keys. */
+    { "tgid",       "TGID",     7, 'R', BPS_NUM, K_PID },
+    { "min_flt",    "MINFL",    6, 'R', BPS_NUM, K_MINFLT },
+    { "minflt",     "MINFLT",   6, 'R', BPS_NUM, K_MINFLT },
+    { "size",       "SIZE",     5, 'R', BPS_NUM, K_SIZE },
+    { "cp",         "CP",       3, 'R', BPS_NUM, K_CP },
+    { "cgroup",     "CGROUP",  27, 'L', BPS_CUT, K_CGROUP },
+    { "cgname",     "CGNAME",  27, 'L', BPS_CUT, K_CGROUP },
+    { "pss",        "PSS",      5, 'R', BPS_NUM, K_PSS },
+    { "uss",        "USS",      5, 'R', BPS_NUM, K_USS },
+    { "rbytes",     "RBYTES",   5, 'R', BPS_NUM, K_RBYTES },
+    { "wbytes",     "WBYTES",   5, 'R', BPS_NUM, K_WBYTES },
+    { "rchars",     "RCHARS",   5, 'R', BPS_NUM, K_RCHARS },
+    { "wchars",     "WCHARS",   5, 'R', BPS_NUM, K_WCHARS },
+    { "rops",       "ROPS",     5, 'R', BPS_NUM, K_ROPS },
+    { "wops",       "WOPS",     5, 'R', BPS_NUM, K_WOPS },
+    { "fuid",       "FUID",     5, 'R', BPS_NUM, K_FSUID },
+    { "numa",       "NUMA",     4, 'R', BPS_NUM, K_NUMA },
+    { "luid",       "LUID",     5, 'R', BPS_NUM, K_LUID },
+    /* systemd's login and unit data: none without systemd. */
+    { "unit",       "UNIT",    30, 'L', 0, K_DASH },
+    { "slice",      "SLICE",   31, 'L', 0, K_DASH },
+    { "uunit",      "UUNIT",   31, 'L', 0, K_DASH },
+    { "seat",       "SEAT",    11, 'L', 0, K_DASH },
+    { "machine",    "MACHINE", 31, 'L', 0, K_DASH },
+    { "ouid",       "OWNER",    5, 'R', 0, K_DASH },
+    { "lsession",   "SESSION", 11, 'L', 0, K_DASH },
 };
 
 typedef struct {
@@ -1243,6 +1274,76 @@ bps_ns_inode (int pid, bps_col col)
 }
 
 /* Numeric sort value of a key; text keys compare as formatted. */
+/* The number after the line starting KEY in /proc/PID/FILE, or -1 when
+   the file cannot be read or has no such line. */
+static long long
+bps_proc_field (const bps_proc *p, const char *file, const char *key)
+{
+    char path[BPS_PATH_MAX], *line = NULL;
+    size_t cap = 0, klen = strlen (key);
+    long long v = -1;
+    if (bps_proc_pid_path (path, sizeof path, p->pid, file) < 0) return -1;
+    FILE *fp = fopen (path, "r");
+    if (!fp) return -1;
+    while (getline (&line, &cap, fp) >= 0)
+        if (!strncmp (line, key, klen)) {
+            v = strtoll (line + klen, NULL, 10);
+            break;
+        }
+    free (line);
+    fclose (fp);
+    return v;
+}
+
+/* procps's I/O, memory and node figures; -1 when unknown. */
+static long long
+bps_extra_value (const bps_proc *p, bps_col col)
+{
+    switch (col) {
+        case K_RBYTES: return bps_proc_field (p, "io", "read_bytes:");
+        case K_WBYTES: return bps_proc_field (p, "io", "write_bytes:");
+        case K_RCHARS: return bps_proc_field (p, "io", "rchar:");
+        case K_WCHARS: return bps_proc_field (p, "io", "wchar:");
+        case K_ROPS:   return bps_proc_field (p, "io", "syscr:");
+        case K_WOPS:   return bps_proc_field (p, "io", "syscw:");
+        case K_PSS:    return bps_proc_field (p, "smaps_rollup", "Pss:");
+        case K_USS: {
+            long long c = bps_proc_field (p, "smaps_rollup", "Private_Clean:");
+            long long d = bps_proc_field (p, "smaps_rollup", "Private_Dirty:");
+            long long h = bps_proc_field (p, "smaps_rollup", "Private_Hugetlb:");
+            return c < 0 || d < 0 ? -1 : c + d + (h > 0 ? h : 0);
+        }
+        case K_SIZE: {
+            long long d = bps_proc_field (p, "status", "VmData:");
+            long long s = bps_proc_field (p, "status", "VmStk:");
+            return d < 0 || s < 0 ? 0 : d + s;
+        }
+        case K_LUID: {
+            char value[32];
+            bps_read_small (p, "loginuid", 0, value, sizeof value);
+            if (!value[0]) return -1;
+            long long v = strtoll (value, NULL, 10);
+            return v == 4294967295LL ? -1 : v;
+        }
+        case K_NUMA: {
+            /* The NUMA node of the CPU the process last ran on. */
+            char dir[96];
+            snprintf (dir, sizeof dir, "/sys/devices/system/cpu/cpu%ld", p->processor);
+            DIR *d = opendir (dir);
+            long long node = -1;
+            if (!d) return -1;
+            for (struct dirent *e; (e = readdir (d)) != NULL; )
+                if (!strncmp (e->d_name, "node", 4) && isdigit ((unsigned char) e->d_name[4])) {
+                    node = strtoll (e->d_name + 4, NULL, 10);
+                    break;
+                }
+            closedir (d);
+            return node;
+        }
+        default: return -1;
+    }
+}
+
 static long long
 bps_num_value (const bps_proc *p, bps_col col)
 {
@@ -1287,6 +1388,11 @@ bps_num_value (const bps_proc *p, bps_col col)
         case K_RTPRIO: return p->rt_priority;
         case K_F: return (long long) p->flags;
         case K_MAJFLT: return p->maj_flt;
+        case K_MINFLT: return p->min_flt;
+        case K_CP: return (long long) (bps_cpu_percent (p) * 10);
+        case K_RBYTES: case K_WBYTES: case K_RCHARS: case K_WCHARS: case K_ROPS: case K_WOPS:
+        case K_PSS: case K_USS: case K_SIZE: case K_LUID: case K_NUMA:
+            return bps_extra_value (p, col);
         case K_TRS: return (long long) ((p->end_code - p->start_code) >> 10);
         case K_DRS: return (long long) ((p->vsize_bytes - (long long) (p->end_code - p->start_code)) >> 10);
         default: return 0;
@@ -1392,6 +1498,38 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
         /* procps prints zero registers on current kernels. */
         case K_REG:  snprintf (buf, n, "%016x", 0); break;
         case K_DASH: snprintf (buf, n, "-"); break;
+        case K_MINFLT: snprintf (buf, n, "%ld", p->min_flt); break;
+        case K_CP: snprintf (buf, n, "%d", (int) (bps_cpu_percent (p) * 10)); break;
+        case K_RBYTES: case K_WBYTES: case K_RCHARS: case K_WCHARS: case K_ROPS: case K_WOPS:
+        case K_PSS: case K_USS: case K_SIZE: case K_LUID: case K_NUMA: {
+            long long v = bps_extra_value (p, col);
+            if (v < 0) snprintf (buf, n, "-");
+            else snprintf (buf, n, "%lld", v);
+            break;
+        }
+        case K_CGROUP: {
+            /* Every hierarchy line of /proc/PID/cgroup, comma separated. */
+            char path[BPS_PATH_MAX], *line = NULL;
+            size_t cap = 0, at = 0;
+            snprintf (buf, n, "-");
+            if (bps_proc_pid_path (path, sizeof path, p->pid, "cgroup") < 0) break;
+            FILE *fp = fopen (path, "r");
+            if (!fp) break;
+            ssize_t got;
+            while ((got = getline (&line, &cap, fp)) > 0 && at + 1 < n) {
+                if (line[got - 1] == '\n') line[--got] = '\0';
+                /* procps leaves out a hierarchy at its root ("0::/"). */
+                char *path = strchr (line, ':');
+                path = path ? strchr (path + 1, ':') : NULL;
+                if (path && !strcmp (path + 1, "/")) continue;
+                at += snprintf (buf + at, n - at, "%s%s", at ? "," : "", line);
+                if (at >= n) at = n - 1;
+            }
+            free (line);
+            fclose (fp);
+            if (!at) snprintf (buf, n, "-");
+            break;
+        }
     }
 }
 
@@ -1546,12 +1684,31 @@ bps_compare (const void *x, const void *y)
 /* A BSD-syntax option word (no dash): procps' a, u, x, j, l, v, s, f
    (forest), w and o FORMAT. */
 static int
+bps_key_cmp (const void *a, const void *b)
+{
+    return strcmp (((const bps_key *) a)->name, ((const bps_key *) b)->name);
+}
+
+/* BSD L: every format key and its default header, sorted (a6-057). */
+static int
+bps_list_keys (void)
+{
+    enum { N = sizeof bps_keys / sizeof bps_keys[0] };
+    static bps_key sorted[N];
+    memcpy (sorted, bps_keys, sizeof sorted);
+    qsort (sorted, N, sizeof sorted[0], bps_key_cmp);
+    for (size_t i = 0; i < N; i++)
+        printf ("%-12s %-8s\n", sorted[i].name, sorted[i].header);
+    return sh_chkwrite (EXECUTION_SUCCESS);
+}
+
+static int
 bps_bsd_word (const char *s)
 {
     if (!s[0] || !isalpha ((unsigned char) s[0])) return 0;
     for (const char *p = s; *p; p++) {
         if (strchr ("opU", *p)) return 1; /* o FORMAT, p PIDS, U USERS: the rest is the argument */
-        if (!strchr ("auxjlwvsfhncSeHXZ", *p)) return -1;
+        if (!strchr ("auxjlwvsfhncSeHXZL", *p)) return -1;
     }
     return 1;
 }
@@ -1661,6 +1818,7 @@ ps_builtin (WORD_LIST *list)
                 bsd = 1;
                 for (const char *c = w; *c; c++)
                     switch (*c) {
+                        case 'L': return bps_list_keys ();
                         case 'a': bsd_a = 1; break;
                         case 'x': bsd_x = 1; break;
                         case 'u': bsd_u = 1; break;
