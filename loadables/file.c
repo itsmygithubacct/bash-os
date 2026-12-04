@@ -45,6 +45,8 @@
 #include <fcntl.h>
 #include <ctype.h>
 #include <time.h>
+#include <stdint.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <zlib.h>
@@ -102,7 +104,7 @@ static const bf_sig bf_table[] = {
        (compression 1)" from this tag; file emits the stable stem. */
     { 0, 4, M ("RNC\x01"),              "PRO-PACK archive data" },
     { 0, 4, M ("PK\x03\x04"),           "Zip archive (or jar/odt/xlsx)" },
-    { 0, 4, M ("PK\x05\x06"),           "Zip archive (empty)" },
+    { 0, 4, M ("PK\x05\x06"),           "Zip archive data (empty)" },
     { 0, 6, M ("7z\xbc\xaf\x27\x1c"),   "7-zip archive" },
     { 0, 8, M ("Rar!\x1a\x07\x01\x00"), "RAR archive (v5)" },
     { 0, 7, M ("Rar!\x1a\x07\x00"),     "RAR archive (v1.5)" },
@@ -454,6 +456,13 @@ static const bf_sig bf_table[] = {
     { 0, 4, M ("%!PS"),                 "PostScript document" },
     { 0, 5, M ("{\\rtf"),               "Rich Text Format data" },
     { 0, 22, M ("age-encryption.org/v1\n"), "age encrypted file" },
+    /* OpenSSH public keys (file(1)'s ssh magic). */
+    { 0, 11, M ("ssh-ed25519"),         "OpenSSH ED25519 public key" },
+    { 0, 8, M ("ssh-rsa "),             "OpenSSH RSA public key" },
+    { 0, 8, M ("ssh-dss "),             "OpenSSH DSA public key" },
+    { 0, 16, M ("ecdsa-sha2-nistp"),    "OpenSSH ECDSA public key" },
+    { 0, 14, M ("sk-ssh-ed25519"),      "OpenSSH U2F ED25519 public key" },
+    { 0, 13, M ("sk-ecdsa-sha2"),       "OpenSSH U2F ECDSA public key" },
     { 0, 36, M ("-----BEGIN OPENSSH PRIVATE "
                   "KEY-----\n"), "OpenSSH private key" },
     /* PEM certificate — RFC 7468 textual encoding of X.509 certificates.
@@ -572,7 +581,7 @@ static const bf_sig bf_table[] = {
     { 0, 4, M ("\x00\x00\xfe\xff"),     "Unicode text, UTF-32, big-endian" },
     { 0, 2, M ("\xff\xfe"),             "Unicode text, UTF-16, little-endian text" },
     { 0, 2, M ("\xfe\xff"),             "Unicode text, UTF-16, big-endian text" },
-    { 0, 16, M ("SQLite format 3\x00"), "SQLite 3 database" },
+    { 0, 16, M ("SQLite format 3\x00"), "SQLite 3.x database" },
     /* SQLite Write-Ahead Log — the `-wal` sidecar of a SQLite database in WAL
        journal mode. 4-byte big-endian magic 0x377F0682 (or 0x377F0683 for the
        checksum variant; both share the first three bytes). Host file(1) >= 5.40
@@ -1430,7 +1439,8 @@ static const struct { const char *prefix, *mime; } bf_mimes[] = {
     { "Matroska", "video/x-matroska" }, { "WebM", "video/webm" }, { "MP4", "video/mp4" },
     { "ISO 9660", "application/x-iso9660-image" }, { "SQLite 3", "application/vnd.sqlite3" },
     { "JSON", "application/json" }, { "HTML", "text/html" }, { "XML", "text/xml" },
-    { "PEM", "application/x-pem-file" }, { "PGP message", "application/pgp-encrypted" },
+{ "OpenSSH private key", "application/x-pem-file" },
+    { "OpenSSH", "text/x-ssh-public-key" },     { "PEM", "application/x-pem-file" }, { "PGP message", "application/pgp-encrypted" },
     { "PGP signature", "application/pgp-signature" }, { "PGP public key", "application/pgp-keys" },
     { "vCard", "text/vcard" }, { "iCalendar", "text/calendar" }, { "Rich Text", "text/rtf" },
     { "WebAssembly", "application/wasm" }, { "Squashfs", "application/octet-stream" },
@@ -1448,6 +1458,290 @@ bf_set_mime (bf_result *r)
         }
 }
 
+/* ELF objects as file(1)'s elf magic and readelf.c describe them: class,
+   byte order, type, machine, version and OS ABI, then (unless -e elf)
+   linkage, interpreter, build ID, ABI note, debug info and symbols. */
+typedef struct {
+    int fd, msb, is64;
+    const unsigned char *buf;
+    size_t n;
+} bf_elf_src;
+
+static int
+bf_elf_read (const bf_elf_src *s, unsigned long long off, size_t len, unsigned char *dst)
+{
+    if (off + len <= s->n && off + len >= off) {
+        memcpy (dst, s->buf + off, len);
+        return 0;
+    }
+    if (s->fd >= 0 && off < (unsigned long long) INT64_MAX
+        && pread (s->fd, dst, len, (off_t) off) == (ssize_t) len)
+        return 0;
+    return -1;
+}
+
+static unsigned long long
+bf_elf_num (const bf_elf_src *s, const unsigned char *p, int size)
+{
+    unsigned long long v = 0;
+    for (int i = 0; i < size; i++)
+        v |= (unsigned long long) p[s->msb ? i : size - 1 - i] << (8 * (size - 1 - i));
+    return v;
+}
+
+static const char *
+bf_elf_machine (unsigned int m, char *tmp, size_t tn)
+{
+    static const struct { unsigned int id; const char *name; } names[] = {
+        { 0, "no machine" }, { 2, "SPARC" }, { 3, "Intel 80386" }, { 4, "Motorola m68k" },
+        { 8, "MIPS" }, { 20, "PowerPC" }, { 21, "64-bit PowerPC or cisco 7500" },
+        { 22, "IBM S/390" }, { 40, "ARM" }, { 42, "Renesas SH" }, { 43, "SPARC V9" },
+        { 50, "IA-64" }, { 62, "x86-64" }, { 183, "ARM aarch64" }, { 243, "UCB RISC-V" },
+        { 247, "eBPF" }, { 258, "LoongArch" },
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (names[i].id == m) return names[i].name;
+    snprintf (tmp, tn, "*unknown arch 0x%x*", m);
+    return tmp;
+}
+
+/* The GNU notes in LEN bytes at OFF: build ID and ABI tag. */
+static void
+bf_elf_notes (const bf_elf_src *s, unsigned long long off, unsigned long long len, bf_result *r, int *seen)
+{
+    unsigned char hdr[12], data[64];
+    unsigned long long end = off + len;
+    while (off + 12 <= end) {
+        if (bf_elf_read (s, off, 12, hdr) < 0) return;
+        unsigned long long nsz = bf_elf_num (s, hdr, 4), dsz = bf_elf_num (s, hdr + 4, 4);
+        unsigned long type = (unsigned long) bf_elf_num (s, hdr + 8, 4);
+        unsigned long long noff = off + 12, doff = noff + ((nsz + 3) & ~3ULL);
+        off = doff + ((dsz + 3) & ~3ULL);
+        if (nsz != 4 || off > end || dsz > sizeof data) continue;
+        char name[4];
+        if (bf_elf_read (s, noff, 4, (unsigned char *) name) < 0 || memcmp (name, "GNU", 4)) continue;
+        if (bf_elf_read (s, doff, (size_t) dsz, data) < 0) return;
+        if (type == 3 && !(*seen & 1) && (dsz == 20 || dsz == 16 || dsz == 8)) {
+            *seen |= 1;
+            BF_ADD (r, ", BuildID[%s]=", dsz == 20 ? "sha1" : dsz == 16 ? "md5/uuid" : "xxHash");
+            for (unsigned long long i = 0; i < dsz; i++) BF_ADD (r, "%02x", data[i]);
+        } else if (type == 1 && !(*seen & 2) && dsz >= 16) {
+            static const char *const os[] = { "GNU/Linux", "GNU/Hurd", "Solaris", "kFreeBSD", "kNetBSD" };
+            unsigned long o = (unsigned long) bf_elf_num (s, data, 4);
+            *seen |= 2;
+            BF_ADD (r, ", for %s %llu.%llu.%llu", o < 5 ? os[o] : "<unknown>",
+                    bf_elf_num (s, data + 4, 4), bf_elf_num (s, data + 8, 4), bf_elf_num (s, data + 12, 4));
+        }
+    }
+}
+
+static int
+bf_elf_full (const unsigned char *buf, size_t n, int fd, bf_result *r)
+{
+    if (n < 18 || memcmp (buf, "\x7f""ELF", 4) != 0 || (buf[4] != 1 && buf[4] != 2)
+        || (buf[5] != 1 && buf[5] != 2))
+        return 0;
+    bf_elf_src s = { fd, buf[5] == 2, buf[4] == 2, buf, n };
+    unsigned int type = (unsigned int) bf_elf_num (&s, buf + 16, 2);
+    unsigned int mach = n >= 20 ? (unsigned int) bf_elf_num (&s, buf + 18, 2) : 0;
+    unsigned char eh[64];
+    size_t ehsz = s.is64 ? 64 : 52;
+    int have_eh = bf_elf_read (&s, 0, ehsz, eh) == 0;
+    unsigned long long phoff = 0, shoff = 0, flags1 = 0;
+    unsigned int phentsize = 0, phnum = 0, shentsize = 0, shnum = 0, shstrndx = 0;
+    if (have_eh) {
+        int a = s.is64 ? 8 : 4;
+        phoff = bf_elf_num (&s, eh + (s.is64 ? 32 : 28), a);
+        shoff = bf_elf_num (&s, eh + (s.is64 ? 40 : 32), a);
+        const unsigned char *q = eh + (s.is64 ? 54 : 42);
+        phentsize = (unsigned int) bf_elf_num (&s, q, 2);
+        phnum = (unsigned int) bf_elf_num (&s, q + 2, 2);
+        shentsize = (unsigned int) bf_elf_num (&s, q + 4, 2);
+        shnum = (unsigned int) bf_elf_num (&s, q + 6, 2);
+        shstrndx = (unsigned int) bf_elf_num (&s, q + 8, 2);
+    }
+
+    /* Program headers: interpreter, dynamic section, notes. */
+    char interp[256] = "";
+    int dynamic = 0, have_ph = 0;
+    unsigned long long note_off[16], note_len[16];
+    int nnotes = 0;
+    int detail = !(bf_excluded & MAGIC_NO_CHECK_ELF) && have_eh;
+    if (detail && phnum && phentsize >= (s.is64 ? 56u : 32u) && phnum < 4096) {
+        for (unsigned int i = 0; i < phnum; i++) {
+            unsigned char ph[56];
+            if (bf_elf_read (&s, phoff + (unsigned long long) i * phentsize, s.is64 ? 56 : 32, ph) < 0) break;
+            have_ph = 1;
+            unsigned long pt = (unsigned long) bf_elf_num (&s, ph, 4);
+            unsigned long long off = bf_elf_num (&s, ph + (s.is64 ? 8 : 4), s.is64 ? 8 : 4);
+            unsigned long long fsz = bf_elf_num (&s, ph + (s.is64 ? 32 : 16), s.is64 ? 8 : 4);
+            if (pt == 3 && fsz > 0) {          /* PT_INTERP */
+                size_t l = fsz < sizeof interp ? (size_t) fsz : sizeof interp - 1;
+                if (bf_elf_read (&s, off, l, (unsigned char *) interp) == 0) interp[l] = '\0';
+                else interp[0] = '\0';
+            } else if (pt == 2) {               /* PT_DYNAMIC: DT_FLAGS_1 */
+                dynamic = 1;
+                size_t esz = s.is64 ? 16 : 8;
+                for (unsigned long long k = 0; k + esz <= fsz && k < 65536 * esz; k += esz) {
+                    unsigned char d[16];
+                    if (bf_elf_read (&s, off + k, esz, d) < 0) break;
+                    unsigned long long tag = bf_elf_num (&s, d, esz / 2);
+                    if (tag == 0) break;
+                    if (tag == 0x6ffffffbULL) flags1 = bf_elf_num (&s, d + esz / 2, esz / 2);
+                }
+            } else if (pt == 4 && nnotes < 16) { /* PT_NOTE */
+                note_off[nnotes] = off;
+                note_len[nnotes++] = fsz;
+            }
+        }
+    }
+    int pie = type == 3 && (flags1 & 0x08000000ULL);
+    snprintf (r->desc, sizeof r->desc, "ELF %s-bit %s %s", s.is64 ? "64" : "32", s.msb ? "MSB" : "LSB",
+              type == 0 ? "no file type" : type == 1 ? "relocatable" : type == 2 ? "executable"
+              : pie ? "pie executable" : type == 3 ? "shared object" : type == 4 ? "core file"
+              : "processor-specific");
+    char tmp[32];
+    if (n >= 20) BF_ADD (r, ", %s", bf_elf_machine (mach, tmp, sizeof tmp));
+    BF_ADD (r, ",");
+    if (n >= 24) BF_ADD (r, " version %llu", bf_elf_num (&s, buf + 20, 4));
+    static const char *const abi[] = { "SYSV", "HP-UX", "NetBSD", "GNU/Linux", "GNU/Hurd", "86Open",
+                                       "Solaris", "Monterey", "IRIX", "FreeBSD", "Tru64", "Novell Modesto",
+                                       "OpenBSD" };
+    BF_ADD (r, " (%s)", buf[7] < 13 ? abi[buf[7]] : buf[7] == 97 ? "ARM" : buf[7] == 255 ? "embedded" : "unknown");
+    r->mime = type == 1 ? "application/x-object" : type == 4 ? "application/x-coredump"
+              : pie ? "application/x-pie-executable" : type == 3 ? "application/x-sharedlib"
+              : "application/x-executable";
+    if (!detail || type == 4)
+        return 1;
+
+    if (have_ph && (type == 2 || type == 3)) {
+        BF_ADD (r, ", %s linked", dynamic ? (pie && !interp[0] ? "static-pie" : "dynamically") : "statically");
+        if (interp[0]) BF_ADD (r, ", interpreter %s", interp);
+    }
+    int seen = 0;
+    for (int i = 0; i < nnotes; i++)
+        bf_elf_notes (&s, note_off[i], note_len[i], r, &seen);
+
+    /* Section headers: notes of an object file, debug info, symbols. */
+    if (shnum && shentsize >= (s.is64 ? 64u : 40u) && shnum < 65536) {
+        unsigned char sh[64];
+        unsigned long long stroff = 0, strsz = 0;
+        if (shstrndx < shnum && bf_elf_read (&s, shoff + (unsigned long long) shstrndx * shentsize, s.is64 ? 64 : 40, sh) == 0) {
+            stroff = bf_elf_num (&s, sh + (s.is64 ? 24 : 16), s.is64 ? 8 : 4);
+            strsz = bf_elf_num (&s, sh + (s.is64 ? 32 : 20), s.is64 ? 8 : 4);
+        }
+        int symtab = 0, debug = 0, ok = 1;
+        for (unsigned int i = 0; i < shnum; i++) {
+            if (bf_elf_read (&s, shoff + (unsigned long long) i * shentsize, s.is64 ? 64 : 40, sh) < 0) { ok = 0; break; }
+            unsigned long nm = (unsigned long) bf_elf_num (&s, sh, 4);
+            unsigned long st = (unsigned long) bf_elf_num (&s, sh + 4, 4);
+            unsigned long long off = bf_elf_num (&s, sh + (s.is64 ? 24 : 16), s.is64 ? 8 : 4);
+            unsigned long long sz = bf_elf_num (&s, sh + (s.is64 ? 32 : 20), s.is64 ? 8 : 4);
+            if (st == 2) symtab = 1;
+            if (st == 7 && type == 1) bf_elf_notes (&s, off, sz, r, &seen);
+            char sname[12];
+            if (nm + sizeof sname <= strsz && bf_elf_read (&s, stroff + nm, sizeof sname, (unsigned char *) sname) == 0
+                && !memcmp (sname, ".debug_info", 12))
+                debug = 1;
+        }
+        if (ok) {
+            if (debug) BF_ADD (r, ", with debug_info");
+            BF_ADD (r, ", %s", symtab ? "not stripped" : "stripped");
+        }
+    } else if (!shnum && have_eh)
+        BF_ADD (r, ", no section header");
+    return 1;
+}
+
+/* Zip archives and SQLite 3 databases with the details file(1) 5.46 gives. */
+static int
+bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
+{
+    if (n >= 100 && !memcmp (buf, "SQLite format 3", 16) && bf_be16 (buf + 16) != 0) {
+#define SQ(o) ((long) (int) bf_be32 (buf + (o)))
+        snprintf (r->desc, sizeof r->desc, "SQLite 3.x database");
+        if (bf_be32 (buf + 60) == 0x5f4d544eUL) BF_ADD (r, " (Monotone source repository)");
+        if (SQ (60)) BF_ADD (r, ", user version %ld (0x%lx)", SQ (60), (unsigned long) bf_be32 (buf + 60));
+        if (SQ (68)) BF_ADD (r, ", application id %lu", (unsigned long) bf_be32 (buf + 68));
+        BF_ADD (r, ", last written using SQLite version %ld", SQ (96));
+        if (buf[18] != 1) BF_ADD (r, ", writer version %u", buf[18]);
+        if (buf[19] != 1) BF_ADD (r, ", read version %u", buf[19]);
+        if (buf[21] != 64) BF_ADD (r, ", maximum payload %u", buf[21]);
+        if (buf[22] != 32) BF_ADD (r, ", minimum payload %u", buf[22]);
+        if (buf[23] != 32) BF_ADD (r, ", leaf payload %u", buf[23]);
+        BF_ADD (r, ", file counter %ld, database pages %ld", SQ (24), SQ (28));
+        if (SQ (32)) BF_ADD (r, ", 1st free page %ld", SQ (32));
+        if (SQ (36)) BF_ADD (r, ", free pages %ld", SQ (36));
+        BF_ADD (r, ", cookie %#lx, schema %ld", (unsigned long) bf_be32 (buf + 40), SQ (44));
+        if (SQ (48)) BF_ADD (r, ", cache page size %ld", SQ (48));
+        if (SQ (52)) BF_ADD (r, ", largest root page %ld", SQ (52));
+        switch (SQ (56)) {
+        case 1: BF_ADD (r, ", UTF-8"); break;
+        case 2: BF_ADD (r, ", UTF-16 little endian"); break;
+        case 3: BF_ADD (r, ", UTF-16 big endian"); break;
+        default: BF_ADD (r, ", unknown %ld encoding", SQ (56)); break;
+        }
+        if (SQ (64)) BF_ADD (r, ", vacuum mode %ld", SQ (64));
+        BF_ADD (r, ", version-valid-for %ld", SQ (92));
+#undef SQ
+        r->mime = "application/vnd.sqlite3";
+        return 1;
+    }
+    if (n < 4 || memcmp (buf, "PK\x03\x04", 4))
+        return 0;
+    /* The end-of-central-directory record: last in the file, or before a
+       comment of up to 64 KiB. */
+    struct stat st;
+    unsigned long long size = fd >= 0 && fstat (fd, &st) == 0 && S_ISREG (st.st_mode) ? (unsigned long long) st.st_size : n;
+    size_t span = size < 65557 ? (size_t) size : 65557;
+    unsigned char *t = malloc (span ? span : 1);
+    if (!t) return 0;
+    int got = size == n ? (memcpy (t, buf + n - span, span), 1)
+              : pread (fd, t, span, (off_t) (size - span)) == (ssize_t) span;
+    long eocd = -1;
+    for (long i = (long) span - 22; got && i >= 0; i--)
+        if (!memcmp (t + i, "PK\x05\x06", 4)) { eocd = i; break; }
+    if (eocd < 0 && n < 50) { free (t); return 0; }
+    static const char *const methods[] = { "store", "shrink", "reduce-1", "reduce-2", "reduce-3",
+                                           "reduce-4", "implode", "tokenize", "deflate", "deflate64",
+                                           "PKWARE DCL implode", NULL, "bzip2", NULL, "lzma" };
+    unsigned char ce[46];
+    unsigned long long cdoff = eocd >= 0 ? bf_le32 (t + eocd + 16) : 0;
+    int detailed = eocd >= 0 && eocd == (long) span - 22
+                   && (cdoff + 46 <= n ? (memcpy (ce, buf + cdoff, 46), 1)
+                       : fd >= 0 && pread (fd, ce, 46, (off_t) cdoff) == 46)
+                   && !memcmp (ce, "PK\x01\x02", 4);
+    free (t);
+    char mbuf[16];
+    unsigned int m = detailed ? bf_le16 (ce + 10) : bf_le16 (buf + 8);
+    const char *method = m < sizeof methods / sizeof methods[0] && methods[m] ? methods[m]
+                         : m == 93 ? "zstd" : m == 95 ? "xz" : m == 98 ? "ppmd" : NULL;
+    if (!method) { snprintf (mbuf, sizeof mbuf, "%u", m); method = mbuf; }
+    if (!detailed) {
+        unsigned int v = bf_le16 (buf + 4) & 0xff;
+        snprintf (r->desc, sizeof r->desc, "Zip archive data, at least v%u.%u to extract, compression method=%s",
+                  v / 10, v % 10, method);
+    } else {
+        static const char *const os[] = { "", " Amiga", " OpenVMS", " UNIX", " VM/CMS", " Atari ST",
+                                          " OS/2 H.P.F.S.", " Macintosh", " Z-System", " CP/M",
+                                          " Windows NTFS", " MVS", " VSE", " Acorn Risc", " VFAT",
+                                          " alternate MVS", " BeOS", " Tandem", " OS/400", " OS X" };
+        unsigned int made = ce[4], sys = ce[5], need = ce[6];
+        unsigned int tm = bf_le16 (ce + 12), dt = bf_le16 (ce + 14);
+        static const char *const mon[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+        unsigned int mo = (dt >> 5) & 15;
+        snprintf (r->desc, sizeof r->desc,
+                  "Zip archive data, made by v%u.%u%s, extract using at least v%u.%u, "
+                  "last modified %s %02u %u %02u:%02u:%02u, uncompressed size %lu, method=%s",
+                  made / 10, made % 10, sys < 20 ? os[sys] : "", need / 10, need % 10,
+                  mo >= 1 && mo <= 12 ? mon[mo - 1] : "???", dt & 31, (dt >> 9) + 1980,
+                  tm >> 11, (tm >> 5) & 63, (tm & 31) * 2, (unsigned long) bf_le32 (ce + 24), method);
+    }
+    r->mime = "application/zip";
+    return 1;
+}
+
 /* Describe the first N bytes of a regular file or stream. */
 static void
 bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int fd, bf_result *r)
@@ -1461,6 +1755,10 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     if (n == 0) {
         snprintf (r->desc, sizeof r->desc, "empty");
         r->mime = "inode/x-empty";
+        r->charset = "binary";
+        return;
+    }
+    if (bf_elf_full (buf, n, fd, r) || bf_archive_db (buf, n, fd, r)) {
         r->charset = "binary";
         return;
     }
