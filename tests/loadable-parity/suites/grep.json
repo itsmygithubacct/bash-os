@@ -10,10 +10,11 @@
     "pattern files across multiple input files",
     "PCRE lookahead with only-matching output",
     "NUL-delimited records, ordinary no-match status, and invalid-pattern error status",
-    "A regular input that is also standard output, including the -q/-c/-l/-L/-m exceptions"
+    "A regular input that is also standard output, including the -q/-c/-l/-L/-m exceptions",
+    "The 'binary file matches' notice is omitted when standard output is /dev/null, and kept for a file, a pipe, or /dev/zero"
   ],
   "exclusions": [
-    "GNU grep parity is representative rather than exhaustive; other locale encodings, binary-file heuristics, large block boundaries, stdin repositioning, output failures, and PCRE match-limit behavior are not covered.",
+    "GNU grep parity is representative rather than exhaustive; other locale encodings, buffer-sized binary detection, large block boundaries, stdin repositioning, output failures, and PCRE match-limit behavior are not covered.",
     "No operation requires privileged, hardware, network, or terminal access, so no case is deferred."
   ],
   "cases": [
@@ -194,6 +195,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 5
+    },
+    {
+      "id": "binary-null-stdout",
+      "kind": "parity",
+      "purpose": "A binary match stays silent when standard output is /dev/null (status 0). A regular file, a pipe, and /dev/zero still report 'binary file matches'. -q stays silent. No match is status 1 with an empty diagnostic. A text file beside a binary file stays silent on /dev/null. A directory still reports 'Is a directory' and status 2. --binary-files=without-match is status 1 and silent. -a is silent. A UTF-8 encoding error omits the notice on /dev/null and reports it when standard output is a file.",
+      "script": "shopt -s extglob\nnote() {\n  local rc=0 line\n  eval \"$1\" >out 2>err || rc=$?\n  printf 'rc=%s\\n' \"$rc\"\n  while IFS= read -r line || [[ -n $line ]]; do\n    printf 'out %s\\n' \"$line\"\n  done <out\n  while IFS= read -r line || [[ -n $line ]]; do\n    line=${line#bash: line +([0-9]): }\n    line=${line#fixture: line +([0-9]): }\n    printf 'err %s\\n' \"$line\"\n  done <err\n}\nprintf 'foo\\0bar\\n' > b\nprintf 'foo\\n' > a\nprintf 'foo\\xff\\n' > enc\nprintf 'CASE null\\n'\nnote 'grep foo b >/dev/null'\nprintf 'CASE file\\n'\nnote 'grep foo b >kept'\nprintf 'CASE pipe\\n'\nnote 'grep foo b | while IFS= read -r x || [[ -n $x ]]; do printf \"%s\\n\" \"$x\"; done >/dev/null'\nprintf 'CASE quiet\\n'\nnote 'grep -q foo b'\nprintf 'CASE nomatch\\n'\nnote 'grep zz b >/dev/null'\nprintf 'CASE two\\n'\nnote 'grep foo a b >/dev/null'\nprintf 'CASE dir\\n'\nnote 'grep foo . >/dev/null'\nprintf 'CASE without\\n'\nnote 'grep --binary-files=without-match foo b >/dev/null'\nprintf 'CASE textflag\\n'\nnote 'grep -a foo b >/dev/null'\nprintf 'CASE zero\\n'\nnote 'grep foo b >/dev/zero'\nprintf 'CASE stdin-null\\n'\nnote 'grep foo <b >/dev/null'\nprintf 'CASE stdin-file\\n'\nnote 'grep foo <b >stdin-out'\nprintf 'CASE utf8-null\\n'\nnote 'LC_ALL=C.UTF-8 grep foo enc >/dev/null'\nprintf 'CASE utf8-file\\n'\nnote 'LC_ALL=C.UTF-8 grep foo enc >encout'\nprintf 'CASE text-null\\n'\nnote 'grep foo a >/dev/null'\n",
+      "requires": [
+        "grep"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

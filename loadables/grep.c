@@ -20,7 +20,8 @@
  * match at the same place and then the next start; -x is a match spanning
  * the line; -m keeps printing trailing context; a NUL makes a file binary
  * (NULs then separate lines, output goes quiet, "binary file matches" goes
- * to stderr), and a printed line that is not valid in the locale's
+ * to stderr unless standard output is /dev/null), and a printed line that
+ * is not valid in the locale's
  * encoding is withheld while later lines still print, followed by the same
  * message; stdin is left positioned just after the last
  * match for -m, or at its end when grep stopped early. tests/grep-parity.sh
@@ -120,6 +121,7 @@ typedef struct {
     int stdout_reg;                 /* standard output is a regular file */
     dev_t stdout_dev;
     ino_t stdout_ino;
+    int stdout_null;                /* standard output is /dev/null: omit "binary file matches" */
     int fold;                       /* the fixed search folds case bytewise */
     unsigned char lower[256], alt[256];   /* fold table; the other byte folding to the same */
     bg_str must;                    /* BG_REGEX: a literal every match contains (n == 0: none) */
@@ -1664,7 +1666,9 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
         bg_outc (o, o->Zflag ? '\0' : '\n');
     }
     bg_out_flush (o);
-    if (st.printmode && (st.enc_err || (st.binary && st.count_at_null < st.count)))
+    /* A file or a pipe still gets the notice. /dev/null is a silent test. */
+    if (!o->stdout_null && st.printmode
+        && (st.enc_err || (st.binary && st.count_at_null < st.count)))
     {
         fflush (stdout);
         fprintf (stderr, "grep: %s: binary file matches\n", st.name);
@@ -2721,11 +2725,24 @@ grep_main (WORD_LIST *list)
 
     {
         struct stat ost;
-        if (fstat (STDOUT_FILENO, &ost) == 0 && S_ISREG (ost.st_mode))
+        if (fstat (STDOUT_FILENO, &ost) == 0)
         {
-            o.stdout_reg = 1;
-            o.stdout_dev = ost.st_dev;
-            o.stdout_ino = ost.st_ino;
+            if (S_ISREG (ost.st_mode))
+            {
+                o.stdout_reg = 1;
+                o.stdout_dev = ost.st_dev;
+                o.stdout_ino = ost.st_ino;
+            }
+            else if (S_ISCHR (ost.st_mode))
+            {
+                struct stat nullst;
+                /* Same device as /dev/null, including a symlink to it.
+                   /dev/zero and a closed standard output still report. */
+                if (stat ("/dev/null", &nullst) == 0
+                    && ost.st_dev == nullst.st_dev
+                    && ost.st_ino == nullst.st_ino)
+                    o.stdout_null = 1;
+            }
         }
     }
     long total = 0;

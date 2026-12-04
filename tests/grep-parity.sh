@@ -30,6 +30,7 @@ printf 'ab\0cd\n' > nulline
 printf 'ok foo\ncaf\xe9 foo\nok2 foo\nzz\nok3 foo\n' > enc.txt
 printf 'tab\there\r\nplain\nfoo\tbar\nÜber café\nnaïve foo\n' > misc.txt
 mkdir -p dir sub/deep; echo foo > dir/f; echo foo > sub/deep/g
+ln -sfn /dev/null devnull
 python3 - <<'PYX'
 import random
 r = random.Random(7)
@@ -407,6 +408,19 @@ grep -m 3 -A1 -n MARK big.txt
 grep -m 1 -v -n alpha big.txt
 grep -m 2 -n -E 'delta.*delta' big.txt
 # binary files and encoding errors
+# /dev/null omits "binary file matches"; a file, a pipe, and /dev/zero keep it
+grep foo bin.dat >/dev/null
+grep zz bin.dat >/dev/null
+grep foo bin.dat > bin.out
+grep foo bin.dat | while IFS= read -r x || [ -n "$x" ]; do printf '%s\n' "$x"; done >/dev/null
+grep foo bin.dat >/dev/zero
+grep -q foo bin.dat >/dev/null
+grep --binary-files=without-match foo bin.dat >/dev/null
+grep -a foo bin.dat >/dev/null
+grep foo t.txt bin.dat >/dev/null
+grep foo dir >/dev/null
+grep foo < bin.dat >/dev/null
+grep foo bin.dat > devnull
 grep foo bin.dat
 grep -c foo bin.dat
 grep -a foo bin.dat
