@@ -32,6 +32,7 @@ static int gzip_header(int fd, long long *len, unsigned long *mtime, char *name,
     ssize_t n = pread(fd, b, sizeof b, 0);
     if (n < 2) return -3;
     if (n >= 4 && !memcmp(b, "PK\003\004", 4)) return -4;
+    if (n >= 3 && b[0] == 0x1f && b[1] == 0x9d) return -5;   /* compress(1) data */
     if (b[0] != 0x1f || b[1] != 0x8b) return -2;
     if (n < 10 || b[2] != 8) return -1;
     int flags = b[3];
@@ -119,7 +120,8 @@ static int gzip_unzip(int in, int out, const char *name)
     z_stream z = {0};
     if (zip_take(in, &z, h, sizeof h)) goto truncated;
     unsigned flags = h[2] | h[3] << 8, method = h[4] | h[5] << 8;
-    if (method != 8 || (flags & ~(2u | 4u | 8u | 2048u))) {
+    /* Deflated, or stored (method 0) with its sizes in the header. */
+    if ((method != 8 && method != 0) || (flags & ~(2u | 4u | 8u | 2048u)) || (method == 0 && (flags & 8))) {
         builtin_error("%s: unsupported ZIP method or flags", name); return 1;
     }
     unsigned long expected_crc = zip_u32(h + 10), compressed = zip_u32(h + 14), size = zip_u32(h + 18);
@@ -128,6 +130,19 @@ static int gzip_unzip(int in, int out, const char *name)
         size_t n = skip < sizeof buf ? skip : sizeof buf;
         if (zip_take(in, &z, buf, n)) goto truncated;
         skip -= n;
+    }
+    if (method == 0) {
+        unsigned long crc = crc32(0, NULL, 0), left = compressed;
+        if (compressed != size) { builtin_error("%s: invalid stored ZIP data", name); return 1; }
+        while (left) {
+            size_t n = left < sizeof buf ? left : sizeof buf;
+            if (zip_take(in, &z, buf, n)) goto truncated;
+            crc = crc32(crc, buf, (uInt)n);
+            if (bgz_write(out, buf, n)) return 1;
+            left -= n;
+        }
+        if (crc != expected_crc) { builtin_error("%s: ZIP checksum or length mismatch", name); return 1; }
+        return !zip_take(in, &z, h, 4) && zip_u32(h) == 0x04034b50 ? GZIP_ZIP_MORE : 0;
     }
     if (inflateInit2(&z, -MAX_WBITS) != Z_OK) { builtin_error("cannot initialize ZIP decoder"); return 1; }
     unsigned long crc = crc32(0, NULL, 0);
@@ -176,6 +191,7 @@ static int gzip_decode(int in, int out, unsigned long *mtime, const char *name, 
         used += (size_t)n;
     }
     if (used == 4 && zip_u32(head) == 0x04034b50) return gzip_unzip(in, out, name);
+    if (used >= 3 && head[0] == 0x1f && head[1] == 0x9d) return bgz_unlzw(in, out, name, head, used);
     if (force_copy && (used < 2 || head[0] != 0x1f || head[1] != 0x8b)) {
         if (bgz_write(out, head, used)) return 1;
         for (;;) {
@@ -550,7 +566,7 @@ int gzip_builtin(WORD_LIST *list)
         { "synchronous", BOS_NO_ARG, GZ_OPT_SYNCHRONOUS },
         { "suffix", BOS_REQ_ARG, 'S' }, { "test", BOS_NO_ARG, 't' },
         { "verbose", BOS_NO_ARG, 'v' }, { "version", BOS_NO_ARG, BOS_OPT_VERSION },
-        { "fast", BOS_NO_ARG, '1' }, { "best", BOS_NO_ARG, '9' },
+        { "fast", BOS_NO_ARG, '1' }, { "best", BOS_NO_ARG, '9' }, { "ascii", BOS_NO_ARG, 'a' },
         { NULL, 0, 0 }
     };
     /* GNU gzip's getopt_long: permuted operands, unambiguous prefixes,
@@ -568,14 +584,14 @@ int gzip_builtin(WORD_LIST *list)
     }
     int in_env = defaults != NULL;
     bos_getopt g;
-    bos_getopt_init(&g, "gzip", "cdfklLnNqrtvS:123456789", longopts, in_env ? defaults : list);
+    bos_getopt_init(&g, "gzip", "acdfklLnNqrtvVS:123456789", longopts, in_env ? defaults : list);
     g.no_hint = 1;
     for (;;) {
         c = bos_getopt_next(&g);
         if (in_env && c == -1 && !g.noperands) {
             if (!o.quiet) fputs("gzip: warning: GZIP environment variable is deprecated; use an alias or script\n", stderr);
             bos_getopt_free(&g);
-            bos_getopt_init(&g, "gzip", "cdfklLnNqrtvS:123456789", longopts, list);
+            bos_getopt_init(&g, "gzip", "acdfklLnNqrtvVS:123456789", longopts, list);
             g.no_hint = 1;
             in_env = 0;
             continue;
@@ -599,6 +615,7 @@ int gzip_builtin(WORD_LIST *list)
             case 'r': o.recursive = 1; break;
             case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9': o.level = c - '0'; break;
             case 'S': o.suffix = g.optarg; break;
+            case 'a': if (!o.quiet) builtin_error("option --ascii ignored on this system"); break;
             case GZ_OPT_SYNCHRONOUS: o.synchronous = 1; break;
             case GZ_OPT_RSYNCABLE: o.rsyncable = 1; break;
             case BOS_OPT_HELP:
@@ -607,6 +624,7 @@ int gzip_builtin(WORD_LIST *list)
             case 'L':
                 puts("gzip (bash-os)\nCopyright (c) 2026 bash_linux contributors\nLicensed under the MIT License.");
                 bos_getopt_free(&g); goto done;
+            case 'V':
             case BOS_OPT_VERSION:
                 puts("gzip (bash-os) 0.1.1"); bos_getopt_free(&g); goto done;
             default:

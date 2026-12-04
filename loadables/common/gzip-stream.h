@@ -184,4 +184,98 @@ static inline int bgz_decode(int in, int out, unsigned long *mtime)
 {
     return bgz_decode_named(in, out, mtime, NULL, NULL, 0);
 }
+#include <stdlib.h>
+/* compress(1)'s LZW (magic 1f 9d), as gunzip reads it: codes of 9 bits
+   up to the header's maximum, read in groups of that many bytes, with
+   code 256 clearing the table in block mode. HEAD holds the first USED
+   bytes, already read. */
+static inline int bgz_unlzw(int in, int out, const char *name, const unsigned char *head, size_t used)
+{
+    unsigned char *data = NULL; size_t len = used, cap = used + 65536;
+    unsigned short *prefix = NULL; unsigned char *suffix = NULL, *stack = NULL, *obuf = NULL;
+    int rc = 1;
+    if (!(data = malloc(cap))) goto nomem;
+    memcpy(data, head, used);
+    for (;;) {
+        if (len == cap) {
+            unsigned char *nd = realloc(data, cap *= 2);
+            if (!nd) goto nomem;
+            data = nd;
+        }
+        ssize_t n = read(in, data + len, cap - len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { builtin_error("read: %s", strerror(errno)); goto done; }
+        if (!n) break;
+        len += (size_t)n;
+    }
+    if (len < 3) { builtin_error("%s: unexpected end of file", name); goto done; }
+    int maxbits = data[2] & 0x1f, block = data[2] & 0x80;
+    if ((data[2] & 0x60) || maxbits < 9 || maxbits > 16) {
+        builtin_error("%s: compressed with %d bits, can only handle 16 bits", name, maxbits); goto done;
+    }
+    long maxmax = 1L << maxbits;
+    prefix = calloc((size_t)maxmax, sizeof *prefix); suffix = malloc((size_t)maxmax);
+    stack = malloc((size_t)maxmax + 1); obuf = malloc(32768);
+    if (!prefix || !suffix || !stack || !obuf) goto nomem;
+    for (int i = 0; i < 256; i++) suffix[i] = (unsigned char)i;
+    unsigned long long total = (unsigned long long)(len - 3) * 8, pos = 0, base = 0;
+    const unsigned char *bits = data + 3;
+    int n_bits = 9; long maxcode = (1L << n_bits) - 1, free_ent = block ? 257 : 256, oldcode = -1;
+    int finchar = 0; size_t opos = 0;
+    while (pos + (unsigned)n_bits <= total) {
+        if (free_ent > maxcode) {
+            /* A wider code starts at the next group of the old width. */
+            unsigned long long g = (unsigned long long)n_bits * 8;
+            pos = base + (pos - base + g - 1) / g * g; base = pos;
+            n_bits++;
+            maxcode = n_bits == maxbits ? maxmax : (1L << n_bits) - 1;
+            continue;
+        }
+        size_t byte = (size_t)(pos >> 3);
+        unsigned long w = bits[byte] | (unsigned long)(byte + 1 < len - 3 ? bits[byte + 1] : 0) << 8 |
+                          (unsigned long)(byte + 2 < len - 3 ? bits[byte + 2] : 0) << 16;
+        long code = (long)((w >> (pos & 7)) & ((1UL << n_bits) - 1));
+        pos += (unsigned)n_bits;
+        if (oldcode == -1) {
+            if (code >= 256) { builtin_error("%s: corrupt input.", name); goto done; }
+            obuf[opos++] = (unsigned char)(finchar = (int)(oldcode = code));
+            continue;
+        }
+        if (code == 256 && block) {
+            memset(prefix, 0, 256 * sizeof *prefix);
+            free_ent = 256;
+            unsigned long long g = (unsigned long long)n_bits * 8;
+            pos = base + (pos - base + g - 1) / g * g; base = pos;
+            n_bits = 9; maxcode = (1L << n_bits) - 1;
+            continue;
+        }
+        long incode = code; size_t sp = 0;
+        if (code >= free_ent) {
+            if (code > free_ent) { builtin_error("%s: corrupt input.", name); goto done; }
+            stack[sp++] = (unsigned char)finchar; code = oldcode;
+        }
+        while (code >= 256) {
+            if (sp >= (size_t)maxmax) { builtin_error("%s: corrupt input.", name); goto done; }
+            stack[sp++] = suffix[code]; code = prefix[code];
+        }
+        stack[sp++] = (unsigned char)(finchar = suffix[code]);
+        while (sp) {
+            obuf[opos++] = stack[--sp];
+            if (opos == 32768) { if (bgz_write(out, obuf, opos)) goto done; opos = 0; }
+        }
+        if (free_ent < maxmax) {
+            prefix[free_ent] = (unsigned short)oldcode; suffix[free_ent] = (unsigned char)finchar; free_ent++;
+        }
+        oldcode = incode;
+    }
+    if (opos && bgz_write(out, obuf, opos)) goto done;
+    rc = 0;
+    goto done;
+nomem:
+    builtin_error("%s: out of memory", name);
+done:
+    free(data); free(prefix); free(suffix); free(stack); free(obuf);
+    return rc;
+}
+
 #endif

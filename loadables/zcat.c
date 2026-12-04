@@ -27,6 +27,7 @@
 
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "gzip-stream.h"
 
 extern char *this_command_name;
 
@@ -166,6 +167,12 @@ bz_pump (int fd, const char *name, int force, int quiet)
                 if (seen_member && s.avail_in == 0) result = BZ_OK;
                 else bz_error (1, "%s: unexpected end of file", name);
                 break;
+            }
+            if (!seen_member && s.avail_in >= 2 && s.next_in[0] == 0x1f && s.next_in[1] == 0x9d) {
+                /* compress(1) .Z data, which gunzip reads too. */
+                inflateEnd (&s);
+                fflush (stdout);
+                return bgz_unlzw (fd, STDOUT_FILENO, name, s.next_in, s.avail_in) ? BZ_INPUT_ERROR : BZ_OK;
             }
             if (s.next_in[0] != 0x1f || s.next_in[1] != 0x8b) {
                 if (!seen_member) {
