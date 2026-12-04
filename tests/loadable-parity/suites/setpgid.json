@@ -86,6 +86,15 @@
           "id": "migration-setpgid-owned-kernel-and-errors"
         }
       ]
+    },
+    {
+      "id": "util-linux-program-form",
+      "kind": "contract",
+      "purpose": "a6-073: a first operand naming a program runs it in a new process group (util-linux setpgid), in a shell and as the shim's /bin/setpgid command.",
+      "script": "setpgid \"$BASH\" -c 'echo ran; [ \"$(ps -o pgid= -p $$)\" -eq $$ ] && echo own-group'\n(BASHOS_SHIM_COMMAND=setpgid=setpgid; setpgid \"$BASH\" -c 'echo shim')\n(BASHOS_SHIM_COMMAND=setpgid=setpgid; setpgid) 2>/dev/null || echo status=$?",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "ran\nown-group\nshim\nstatus=1\n"
     }
   ]
 }

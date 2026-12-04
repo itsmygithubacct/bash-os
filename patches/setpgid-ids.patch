@@ -1,15 +1,199 @@
 --- a/setpgid.c
 +++ b/setpgid.c
-@@ -54,7 +54,7 @@
+@@ -43,6 +43,168 @@
+ #  define setpgid(pid, pgrp)      setpgrp (pid, pgrp)
+ #endif
+ 
++#include <stdlib.h>
++#include <signal.h>
++#include <fcntl.h>
++#include <sys/wait.h>
++#include "findcmd.h"
++#include "shim-prog-name.h"
++
++extern char **environ;
++
++/* As the /bin command under the bashy-box shim, setpgid follows
++   util-linux: setpgid [-f] program [arguments] runs the program in a new
++   process group (a6-073). Inside a shell it does so only when the first
++   operand names a program; otherwise it stays Bash's syscall wrapper. */
++/* Make GROUP the terminal's foreground process group, if there is one. */
++static int
++setpgid_foreground (pid_t group)
++{
++  int fd = open ("/dev/tty", O_RDONLY | O_CLOEXEC), r = 0;
++  if (fd < 0)
++    return 0;
++  void (*old) (int) = signal (SIGTTOU, SIG_IGN);
++  if (tcsetpgrp (fd, group) < 0)
++    {
++      fprintf (stderr, "setpgid: tcsetpgrp failed: %s\n", strerror (errno));
++      r = -1;
++    }
++  signal (SIGTTOU, old);
++  close (fd);
++  return r;
++}
++
++static int
++setpgid_run (WORD_LIST *list, int standalone)
++{
++  int foreground = 0, n = 0, e;
++  char **argv;
++  const char *w, *c;
++
++  for (; list && list->word->word[0] == '-' && list->word->word[1]; list = list->next)
++    {
++      w = list->word->word;
++      if (strcmp (w, "--") == 0)
++	{
++	  list = list->next;
++	  break;
++	}
++      if (strcmp (w, "--foreground") == 0)
++	{
++	  foreground = 1;
++	  continue;
++	}
++      if (strcmp (w, "--help") == 0)
++	goto help;
++      if (strcmp (w, "--version") == 0)
++	goto version;
++      if (w[1] == '-')
++	{
++	  bos_shim_bad_option (w, 0, "setpgid");
++	  return (EXECUTION_FAILURE);
++	}
++      for (c = w + 1; *c; c++)
++	switch (*c)
++	  {
++	  case 'f': foreground = 1; break;
++	  case 'h': goto help;
++	  case 'V': goto version;
++	  default:
++	    bos_shim_bad_option (w, (unsigned char) *c, "setpgid");
++	    return (EXECUTION_FAILURE);
++	  }
++    }
++  if (list == 0)
++    {
++      fflush (stdout);
++      fprintf (stderr, "setpgid: no command specified\n");
++      bos_shim_try_help ("setpgid");
++      return (EXECUTION_FAILURE);
++    }
++  if (standalone && setpgid (0, 0) < 0)
++    {
++      fprintf (stderr, "setpgid: setpgid failed: %s\n", strerror (errno));
++      return (EXECUTION_FAILURE);
++    }
++  if (standalone && foreground && setpgid_foreground (getpgrp ()) < 0)
++    return (EXECUTION_FAILURE);
++  for (WORD_LIST *l = list; l; l = l->next)
++    n++;
++  argv = (char **) calloc ((size_t) n + 1, sizeof (char *));
++  if (argv == 0)
++    {
++      fprintf (stderr, "setpgid: %s\n", strerror (errno));
++      return (EXECUTION_FAILURE);
++    }
++  n = 0;
++  for (WORD_LIST *l = list; l; l = l->next)
++    argv[n++] = l->word->word;
++  maybe_make_export_env ();
++  fflush (stdout);
++  fflush (stderr);
++  if (!standalone)
++    {
++      /* In a shell the program runs in a child, which the shell waits for
++         as it would for the /bin/setpgid process. */
++      int status;
++      pid_t child = fork ();
++      if (child < 0)
++	{
++	  builtin_error ("fork: %s", strerror (errno));
++	  free (argv);
++	  return (EXECUTION_FAILURE);
++	}
++      if (child == 0)
++	{
++	  if (setpgid (0, 0) < 0)
++	    {
++	      fprintf (stderr, "setpgid: setpgid failed: %s\n", strerror (errno));
++	      _exit (EXECUTION_FAILURE);
++	    }
++	  if (foreground && setpgid_foreground (getpid ()) < 0)
++	    _exit (EXECUTION_FAILURE);
++	  environ = export_env;
++	  execvp (argv[0], argv);
++	  e = errno;
++	  fprintf (stderr, "setpgid: failed to execute %s: %s\n", argv[0], strerror (e));
++	  _exit (e == ENOENT ? 127 : 126);
++	}
++      free (argv);
++      while (waitpid (child, &status, 0) < 0)
++	if (errno != EINTR)
++	  {
++	    builtin_error ("waitpid: %s", strerror (errno));
++	    return (EXECUTION_FAILURE);
++	  }
++      if (foreground)
++	setpgid_foreground (getpgrp ());
++      return (WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status));
++    }
++  environ = export_env;
++  execvp (argv[0], argv);
++  e = errno;
++  fprintf (stderr, "setpgid: failed to execute %s: %s\n", argv[0], strerror (e));
++  free (argv);
++  return (e == ENOENT ? 127 : 126);
++
++help:
++  puts ("");
++  puts ("Usage:");
++  puts (" setpgid [options] <program> [arguments ...]");
++  puts ("");
++  puts ("Start the program in a process group of its own.");
++  puts ("");
++  puts ("Options:");
++  puts (" -f, --foreground   also make that group the terminal's foreground group");
++  puts ("");
++  puts (" -h, --help         show this help");
++  puts (" -V, --version      show the version");
++  return (EXECUTION_SUCCESS);
++version:
++  puts ("setpgid from util-linux 2.41.5");
++  return (EXECUTION_SUCCESS);
++}
++
+ int
+ setpgid_builtin (WORD_LIST *list)
+ {
+@@ -54,7 +216,22 @@
    wl = list;
    pid = pgid = 0;
  
 -  if (wl == 0 || wl->next == 0)
++  if (bos_shim_standalone ())
++    return (setpgid_run (list, 1));
++  /* In a shell, a first operand that names a program on PATH (never a
++     number) selects util-linux's form; anything else keeps Bash's. */
++  if (wl && wl->word->word[0] && wl->word->word[0] != '-'
++      && legal_number (wl->word->word, &pid_arg) == 0)
++    {
++      char *found = strchr (wl->word->word, '/') ? 0 : find_user_command (wl->word->word);
++      if (found || (strchr (wl->word->word, '/') && access (wl->word->word, X_OK) == 0))
++	{
++	  free (found);
++	  return (setpgid_run (list, 0));
++	}
++    }
++
 +  if (wl == 0 || wl->next == 0 || wl->next->next)
      {
        builtin_usage ();
        return (EX_USAGE);
-@@ -79,7 +79,12 @@
+@@ -79,7 +256,12 @@
        builtin_error("%s: negative pid  values not allowed", pidstr);
        return (EXECUTION_FAILURE);
      }
@@ -23,7 +207,7 @@
  
    if (valid_number (pgidstr, &pgid_arg) == 0)
      {
-@@ -91,7 +96,12 @@
+@@ -91,7 +273,12 @@
        builtin_error ("%s: negative pgrp values not allowed", pgidstr);
        return (EXECUTION_FAILURE);
      }
@@ -37,7 +221,7 @@
  
    errno = 0;
    if (setpgid(pid, pgid) < 0)
-@@ -103,11 +113,16 @@
+@@ -103,12 +290,21 @@
  }
  
  const char *setpgid_doc[] = {
@@ -53,5 +237,10 @@
 +	"The target must be in the caller's session and cannot be a session leader.",
 +	"Return success on completion, failure on invalid IDs or system call errors.",
  	"See the setpgid(2) manual page.",
++	"",
++	"Run as the /bin/setpgid command, it follows util-linux instead:",
++	"setpgid [-f|--foreground] program [arguments] runs the program in a",
++	"new process group, with -f also making it the terminal's foreground group.",
  	(const char *)NULL
  };
+ 
