@@ -2047,7 +2047,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             mkpath_parents(name, 0755);
             unlink(name);
             if(link(ln, name) < 0){
-                builtin_error("%s: link to %s: %s", name, ln, strerror(errno)); rc = EXECUTION_FAILURE; break;
+                /* GNU tar: "NAME: Cannot hard link to 'TARGET': REASON" (a5-076). */
+                if(options->tar_mode) builtin_error("%s: Cannot hard link to '%s': %s", name, ln, strerror(errno));
+                else builtin_error("%s: link to %s: %s", name, ln, strerror(errno));
+                rc = EXECUTION_FAILURE; break;
             }
             break;
         }
