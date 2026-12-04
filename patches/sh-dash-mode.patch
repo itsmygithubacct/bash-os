@@ -1546,3 +1546,27 @@
    for (i = 0; limits[i].option > 0; i++)
      {
        if (get_limit (i, &softlim, &hardlim) == 0)
+--- builtins/hash.def
++++ builtins/hash.def
+@@ -238,6 +238,12 @@
+ static int
+ print_hash_info (BUCKET_CONTENTS *item)
+ {
++  /* bash-os: dash lists only the remembered paths. */
++  if (bashos_dash_mode)
++    {
++      printf ("%s\n", pathdata(item)->path);
++      return 0;
++    }
+   printf ("%4d\t%s\n", item->times_found, pathdata(item)->path);
+   return 0;
+ }
+@@ -263,7 +269,7 @@
+   if (hashed_filenames == 0 || HASH_ENTRIES (hashed_filenames) == 0)
+     return (0);
+ 
+-  if (fmt == 0)
++  if (fmt == 0 && bashos_dash_mode == 0)
+     printf (_("hits\tcommand\n"));
+   hash_walk (hashed_filenames, fmt ? print_portable_hash_info : print_hash_info);
+   return (1);
