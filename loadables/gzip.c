@@ -325,10 +325,15 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
                 if (dest) { memcpy(dest, file, len - cut); strcpy(dest + len - cut, tgz ? ".tar" : ""); }
             }
         } else {
-            if (len >= slen && !strcmp(file + len - slen, o->suffix)) {
+            /* GNU gzip 1.13 leaves a name that already ends in a known suffix
+               (the -S suffix, then .gz .z .taz .tgz -gz -z _z, any case) and
+               warns with status 0. -f appends the configured suffix anyway. */
+            size_t known = 0;
+            int known_tar = 0;
+            if (!o->force && gzip_known_suffix(file, o->suffix, &known, &known_tar)) {
                 if (o->verbose || (!in_tree && !o->quiet))
-                    builtin_error("%s: already has suffix %s -- unchanged", file, o->suffix);
-                rc = in_tree ? 0 : 2; goto done;
+                    builtin_error("%s already has %s suffix -- unchanged", file, file + len - known);
+                rc = 0; goto done;
             }
             dest = malloc(len + slen + 1);
             if (dest) { strcpy(dest, file); strcat(dest, o->suffix); }
