@@ -33,6 +33,7 @@
 #include <glob.h>
 #include <time.h>
 #include <poll.h>
+#include <limits.h>
 #include <arpa/inet.h>
 
 #include "loadables.h"
@@ -2499,27 +2500,101 @@ bsshd_authorized_key_match (const char *path, const char *peer, ssh_key offered,
   return matched;
 }
 
+/* True when `path` is `dir` or a file inside it. Both are canonical. */
+static int
+bsshd_path_under (const char *path, const char *dir)
+{
+  size_t n;
+  if (!path || !dir || !dir[0])
+    return 0;
+  n = strlen (dir);
+  if (strncmp (path, dir, n) != 0)
+    return 0;
+  return path[n] == '\0' || path[n] == '/';
+}
+
+/* OpenSSH StrictModes. The key file is a regular file, not group or world
+   writable, owned by the user or (only when it lives under that user's home)
+   by root. Each directory from the file up through the home, or through /
+   when the file is outside the home, is owned by the user or root and is not
+   group or world writable. A sticky directory such as /tmp may be writable
+   by others. */
+static int
+bsshd_strictmodes_ok (const char *path, uid_t uid, const char *home)
+{
+  struct stat st;
+  char canon[PATH_MAX];
+  char home_canon[PATH_MAX];
+  int have_home = 0;
+
+  if (!path || stat (path, &st) < 0 || !S_ISREG (st.st_mode))
+    return 0;
+  if ((st.st_mode & 022) != 0)
+    return 0;
+  if (realpath (path, canon) == NULL)
+    return 0;
+  if (home && home[0] && realpath (home, home_canon) != NULL)
+    have_home = 1;
+  if (st.st_uid != uid &&
+      !(st.st_uid == 0 && have_home && bsshd_path_under (canon, home_canon)))
+    return 0;
+
+  for (;;)
+    {
+      char *slash = strrchr (canon, '/');
+      const char *dir;
+      int writable, sticky;
+      if (!slash)
+        break;
+      if (slash == canon)
+        canon[1] = '\0';
+      else
+        *slash = '\0';
+      dir = canon[0] ? canon : "/";
+      if (stat (dir, &st) < 0 || !S_ISDIR (st.st_mode))
+        return 0;
+      writable = (st.st_mode & 022) != 0;
+      sticky = (st.st_mode & S_ISVTX) != 0;
+      if ((st.st_uid != uid && st.st_uid != 0) || (writable && !sticky))
+        return 0;
+      if (have_home && strcmp (dir, home_canon) == 0)
+        break;
+      if (dir[0] == '/' && dir[1] == '\0')
+        break;
+    }
+  return 1;
+}
+
 static int
 bsshd_auth_pubkey_allowed (const bsshd_target_user *target, const char *user,
                            const char *peer, ssh_key pubkey,
                            bsshd_authz_options *opts)
 {
+  bc_user_info info;
+  const char *authfile;
+  const char *home;
+  char path[PATH_MAX];
+  int have_user = 0;
+
   if (target && target->enabled && strcmp (user ? user : "", target->user.name) != 0)
     return 0;
-  const char *authfile = getenv ("BASHSSHD_AUTHORIZED_KEYS");
-  char path[512];
+  if (target && target->enabled)
+    {
+      info = target->user;
+      have_user = 1;
+    }
+  else if (user && *user && bc_lookup_user (user, &info) == 0)
+    have_user = 1;
+  /* An unknown account has no key file. Falling back to the daemon's HOME
+     would let one user's keys authenticate a different name. */
+  if (!have_user)
+    return 0;
+
+  home = info.home[0] ? info.home : NULL;
+  authfile = getenv ("BASHSSHD_AUTHORIZED_KEYS");
   if (!authfile || !*authfile)
     {
-      const char *home = NULL;
-      if (target && target->enabled)
-        home = target->user.home;
-      else if (user && *user)
-        {
-          bc_user_info info;
-          if (bc_lookup_user (user, &info) == 0 && info.home[0])
-            home = info.home;
-        }
-      if (!home || !*home)
+      if (!home)
         home = getenv ("HOME");
       if (!home || !*home)
         return 0;
@@ -2528,16 +2603,7 @@ bsshd_auth_pubkey_allowed (const bsshd_target_user *target, const char *user,
     }
   else if (authfile[0] != '/')
     {
-      const char *home = NULL;
-      if (target && target->enabled)
-        home = target->user.home;
-      else if (user && *user)
-        {
-          bc_user_info info;
-          if (bc_lookup_user (user, &info) == 0 && info.home[0])
-            home = info.home;
-        }
-      if (!home || !*home)
+      if (!home)
         home = getenv ("HOME");
       if (!home || !*home)
         return 0;
@@ -2547,6 +2613,8 @@ bsshd_auth_pubkey_allowed (const bsshd_target_user *target, const char *user,
         snprintf (path, sizeof path, "%s/%s", home, authfile);
       authfile = path;
     }
+  if (!bsshd_strictmodes_ok (authfile, info.uid, info.home))
+    return 0;
   return bsshd_authorized_key_match (authfile, peer, pubkey, opts);
 }
 
@@ -3501,10 +3569,11 @@ run_encrypted (const char *addr, const char *port, const char *key,
                   session_target = &auth_target;
                 }
               else if ((!target || !target->enabled) && auth_user[0]
-                  && bsshd_fill_target_user (auth_user, &auth_target) == 0
-                  && (geteuid () == 0
-                      || auth_target.user.uid != geteuid ()
-                      || auth_target.user.gid != getegid ()))
+                  && bsshd_fill_target_user (auth_user, &auth_target) == 0)
+                /* Always adopt the authenticated account, including when
+                   this process is already that uid, so HOME, SHELL, and the
+                   login environment come from the account rather than the
+                   daemon. */
                 session_target = &auth_target;
               /* F06 server Match: apply per-connection overrides keyed on the
                  peer address + authed user. This is a forked per-connection
@@ -3942,13 +4011,13 @@ static int run (WORD_LIST *args)
   const char *target_user = NULL;
   const char *config_path = NULL;
   bsshd_target_user target;
+  memset (&target, 0, sizeof target);
   int once = 0, key_explicit = 0, encrypted = 0;
   int allow_forwarding = 0, allow_agent_forwarding = 0;
   int auth_methods = BSSHD_AUTH_PUBLICKEY;
   long max_conn = 0;  /* 0 = unlimited */
   /* Per-IP auth-fail accounting (default 0/0/0 = disabled). */
   long auth_fail_max = 0, auth_fail_window_s = 60, auth_fail_cooldown_s = 300;
-  memset (&target, 0, sizeof target);
   while ((w = nw (&args)))
     {
       if ((!strcmp (w, "-a") || !strcmp (w, "--listen")) && args) addr = nw (&args);
