@@ -1516,7 +1516,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     unsigned char h[512]; int rc=EXECUTION_SUCCESS; int zero_seen=0;
     struct pax_meta global = {0}, local = {0};
     struct pax_delayed_list dirs = {0};
-    char *vname = NULL;
+    char *vname = NULL, *dotdot_prefix = NULL;
     int warned_slash = 0, headers = 0, entered_top = 0;
     pax_tar_words = options->tar_mode; pax_unexpected_eof = 0;
     tar_list_numeric = options->tar_mode && options->numeric_owner;
@@ -1762,7 +1762,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(skip_bytes(f, body_padded) < 0) rc = 1;
             free(smap.v); pax_meta_free(&eff); continue;
         }
-        if(options->tar_mode && verbose && vname){
+        if(options->tar_mode && verbose && vname && (options->absolute_names || !unsafe_path(name))){
             /* GNU tar: on stdout, unless the data goes there (-O); -vv
                gives the long listing line. */
             const char *shown = options->show_transformed_names ? name : vname;
@@ -1850,6 +1850,23 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(pax_finish_dirs(&dirs, name, options) < 0) rc = EXECUTION_FAILURE;
 
         if(!options->absolute_names && unsafe_path(name)){
+            if(options->tar_mode){
+                /* GNU tar's two lines: the prefix through the last '..'
+                   (once per prefix), then the refusal. */
+                size_t cut = 0;
+                for(const char *p = name; *p; ){
+                    while(*p == '/') p++;
+                    const char *q = p;
+                    while(*q && *q != '/') q++;
+                    if(q - p == 2 && p[0] == '.' && p[1] == '.') cut = (size_t)(q - name) + (*q == '/');
+                    p = q;
+                }
+                if(cut && (!dotdot_prefix || strlen(dotdot_prefix) != cut || strncmp(dotdot_prefix, name, cut))){
+                    builtin_error("Removing leading `%.*s' from member names", (int)cut, name);
+                    free(dotdot_prefix); dotdot_prefix = strndup(name, cut);
+                }
+                builtin_error("%s: Member name contains '..'", name);
+            } else
             builtin_error("%s: unsafe archive path", name); rc = EXECUTION_FAILURE;
             if(skip_bytes(f, body_padded) < 0) rc = 1;
             free(smap.v); pax_meta_free(&eff);
@@ -2043,7 +2060,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             fprintf(stderr, "%s: %s vol 1, %lu files, %llu bytes read, 0 bytes written.\n",
                     this_command_name, options->format_name ? options->format_name : "ustar", members, nread);
         }
-        free(found); free(vname);
+        free(found); free(vname); free(dotdot_prefix);
         if(ferror(f) || ferror(stdout)) rc = 1;
         return rc;
     }
@@ -2059,7 +2076,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(options->tar_mode && options->member_errors) ++*options->member_errors;
         rc = 1;
     }
-    free(found); free(vname);
+    free(found); free(vname); free(dotdot_prefix);
     if(pax_unexpected_eof){ builtin_error("Error is not recoverable: exiting now"); rc = 1; }
     else if(rc && options->tar_mode && options->extract)
         /* A member tar could not extract: GNU's closing line, status 2. */
