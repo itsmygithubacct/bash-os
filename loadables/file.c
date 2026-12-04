@@ -15,7 +15,8 @@
  * names one per line ("-" for stdin) when the option is reached, with the
  * options before it; options may follow operands, as getopt permutes; -s /
  * --special-files reads block and character devices like regular files.
- * Output mirrors file(1):
+ * When -m is omitted, the MAGIC environment variable names the database
+ * for every output mode, including descriptions. Output mirrors file(1):
  *   FILE: TYPE-DESCRIPTION
  *
  * Coverage: ELF (32/64, exec/dyn), MS-DOS executable, gzip, zlib, Unix compress,
@@ -2263,14 +2264,65 @@ bf_default_magic (magic_t m)
     return -1;
 }
 
-/* -l: the strength of each pattern in the magic database. */
+/* MAGIC names the database when -m was not given. A prefix assignment is
+   in the shell's temporary environment while this builtin runs; it is not
+   always copied into the process environment that getenv reads. An
+   unexported shell variable is not the environment file(1) would see. */
+static const char *
+bf_magic_env (void)
+{
+    SHELL_VAR *v = find_variable ("MAGIC");
+    if (v) {
+        if (exported_p (v) && !invisible_p (v) && !array_p (v) && !assoc_p (v)) {
+            char *value = value_cell (v);
+            return value ? value : "";
+        }
+        return NULL;
+    }
+    return getenv ("MAGIC");
+}
+
+/* 0: *magic is ready, or descriptions stay on the curated table.
+   -1: MAGIC was set and its database did not load. The diagnostic is printed. */
 static int
-bf_list (magic_t *magic)
+bf_ensure_magic (magic_t *magic, int out)
+{
+    const char *env;
+    if (*magic)
+        return 0;
+    env = bf_magic_env ();
+    if (env == NULL && !bf_keep_going && out != BF_OUT_MIME && out != BF_OUT_TYPE
+        && out != BF_OUT_ENC)
+        return 0;
+    if (env != NULL) {
+        if (bf_load_magic (magic, env) < 0)
+            return -1;
+    } else {
+        magic_t m = magic_open (MAGIC_NONE);
+        if (m && bf_default_magic (m) == 0)
+            *magic = m;
+        else if (m)
+            magic_close (m);
+    }
+    if (*magic && bf_bytes != BF_BYTES_MAX)
+        magic_setparam (*magic, MAGIC_PARAM_BYTES_MAX, &bf_bytes);
+    return 0;
+}
+
+/* -l: the strength of each pattern in the magic database.
+   An explicit -m keeps the installed-database listing. MAGIC, when it is
+   the database in use, is listed instead. */
+static int
+bf_list (magic_t *magic, int explicit)
 {
     static const char *const paths[] = { "/usr/lib/file/magic.mgc", "/usr/share/misc/magic.mgc" };
+    const char *env = explicit ? NULL : bf_magic_env ();
     const char *path = NULL;
-    for (size_t i = 0; !path && i < sizeof paths / sizeof paths[0]; i++)
-        if (access (paths[i], R_OK) == 0) path = paths[i];
+    if (env != NULL)
+        path = env;
+    else
+        for (size_t i = 0; !path && i < sizeof paths / sizeof paths[0]; i++)
+            if (access (paths[i], R_OK) == 0) path = paths[i];
     if (!*magic) *magic = magic_open (MAGIC_NONE);
     fflush (stdout);
     if (!*magic || magic_list (*magic, path) < 0) {
@@ -2293,7 +2345,7 @@ bf_run (WORD_LIST *list, magic_t *magic)
     bf_excluded = bf_print0 = bf_nopad = bf_uncompress = bf_preserve = 0;
     bf_keep_going = bf_raw = bf_no_buffer = 0;
     bf_bytes = BF_BYTES_MAX;
-    int do_list = 0;
+    int do_list = 0, explicit_magic = 0;
     bf_sep = ":";
     unsigned char *buf = malloc (BF_BYTES_MAX);
 
@@ -2344,6 +2396,7 @@ bf_run (WORD_LIST *list, magic_t *magic)
                 if (bf_load_magic (magic, v) < 0) {
                     free (operands); free (buf); return EXECUTION_FAILURE;
                 }
+                explicit_magic = 1;
             }
             else if (!strcmp (w, "--exclude") || !strncmp (w, "--exclude=", 10) ||
                      !strcmp (w, "--exclude-quiet") || !strncmp (w, "--exclude-quiet=", 16)) {
@@ -2439,7 +2492,8 @@ bf_run (WORD_LIST *list, magic_t *magic)
                     did_namefile = 1;
                 } else if (bf_load_magic (magic, v) < 0) {
                     free (operands); free (buf); return EXECUTION_FAILURE;
-                }
+                } else
+                    explicit_magic = 1;
                 break;
             }
             else deref = 0;
@@ -2451,19 +2505,16 @@ bf_run (WORD_LIST *list, magic_t *magic)
     if (do_list) {
         free (buf);
         free (operands);
-        return bf_list (magic);
+        return bf_list (magic, explicit_magic);
     }
     /* -k reports every match, which takes libmagic and its database.
        MIME queries take it too: the curated table calls a C source and a
-       unified diff text/plain. A missing candidate path is not loaded. */
-    if ((bf_keep_going || out == BF_OUT_MIME || out == BF_OUT_TYPE || out == BF_OUT_ENC)
-        && !*magic) {
-        magic_t m = magic_open (MAGIC_NONE);
-        if (m && bf_default_magic (m) == 0) {
-            *magic = m;
-            if (bf_bytes != BF_BYTES_MAX) magic_setparam (m, MAGIC_PARAM_BYTES_MAX, &bf_bytes);
-        } else if (m)
-            magic_close (m);
+       unified diff text/plain. A set MAGIC names the database for every
+       mode, including descriptions. A missing candidate path is not loaded. */
+    if (bf_ensure_magic (magic, out) < 0) {
+        free (buf);
+        free (operands);
+        return EXECUTION_FAILURE;
     }
     if (!n_operands && !did_namefile) {
         builtin_error ("usage: file [-0bEhiLNsZz] [-F SEP] [-f NAMEFILE] [--mime-type] [--mime-encoding] FILE [FILE...]");
@@ -2507,6 +2558,7 @@ char *file_doc[] = {
     "",
     "    -b, --brief    do not prepend `FILE: ' (print the type only)",
     "    -m, --magic-file PATH  use the supplied magic database",
+    "    MAGIC          environment variable naming the database when -m is omitted",
     "    --extension    show known extensions separated by slashes",
     "    -p, --preserve-date  preserve the access time when permitted",
     "    -E             report filesystem errors with failure status",

@@ -127,7 +127,8 @@ not a complete libmagic database. Ordinary descriptions use that table.
 `file --mime`, `--mime-type`, `--mime-encoding`, `-l`, and `-k` read
 `/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when that database
 is installed. A path that is missing is skipped, not treated as a loaded
-database.
+database. When `MAGIC` is set and `-m` is omitted, that name is the database
+for descriptions and MIME queries. An explicit `-m` still selects its own file.
 
 Repeated `ed` substitutions now use the correct match offsets and preserve
 beginning-of-line anchors. `signal` handles Linux standard aliases and upper
