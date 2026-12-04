@@ -96,6 +96,18 @@ expect_out relative "Daylog record"
 run unexported plain "$proj" -b sample
 expect_out unexported "ASCII text"
 
+printf '%s\n' sample > "$work/names"
+run prefix-batch-desc prefix "$proj" -b -f names
+expect_out prefix-batch-desc "Daylog record"
+run prefix-batch-mime prefix "$proj" -b --mime-type -f names
+expect_out prefix-batch-mime "application/x-daylog"
+run prefix-from prefix "$proj" -b --mime-type --files-from=names
+expect_out prefix-from "application/x-daylog"
+run plain-batch unset - -b -f names
+expect_out plain-batch "ASCII text"
+run explicit-batch unset - -b --mime-type -m project.magic -f names
+expect_out explicit-batch "application/x-daylog"
+
 run override prefix "$other" -b -m project.magic sample
 expect_out override "Daylog record"
 run explicit-other prefix "$proj" -b -m other.magic sample

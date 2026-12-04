@@ -13,7 +13,8 @@
  * print MIME types; -L follows symbolic links, which are otherwise shown
  * as "symbolic link to TARGET". -f NAMEFILE / --files-from=NAMEFILE reads
  * names one per line ("-" for stdin) when the option is reached, with the
- * options before it; options may follow operands, as getopt permutes; -s /
+ * options and database a direct path would already be using; options may
+ * follow operands, as getopt permutes; -s /
  * --special-files reads block and character devices like regular files.
  * When -m is omitted, the MAGIC environment variable names the database
  * for every output mode, including descriptions. Output mirrors file(1):
@@ -2141,10 +2142,16 @@ bf_namefile (const char *namefile, unsigned char *buf, int brief, int out,
 }
 
 /* Run one -f NAMEFILE now, with the flags parsed so far, as file(1)'s
-   getopt loop does. Returns 0, or 1 for -E failures, or -1 to stop. */
+   getopt loop does. Load the database a direct path would use, so a MIME
+   query or a set MAGIC does not stay on the curated table. Returns 0, or
+   1 for -E failures, or -1 to stop. */
 #define BF_NAMEFILE(v) \
     do { \
-        int failed_ = bf_namefile ((v), buf, brief, out, error_mode, deref, special, *magic); \
+        int failed_; \
+        if (bf_ensure_magic (magic, out) < 0) { \
+            free (buf); free (operands); return EXECUTION_FAILURE; \
+        } \
+        failed_ = bf_namefile ((v), buf, brief, out, error_mode, deref, special, *magic); \
         if (failed_ < 0) { free (buf); free (operands); return EXECUTION_FAILURE; } \
         if (failed_) rc = EXECUTION_FAILURE; \
     } while (0)

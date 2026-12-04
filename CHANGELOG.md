@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `file -f` and `--files-from` use the same default magic database as a direct path. A MIME query over a name list follows the installed database, and a set `MAGIC` does too. Descriptions stay on the curated table unless `-m` or `MAGIC` names a database.
 - `file` uses the `MAGIC` environment variable as its database when `-m` is omitted, for descriptions as well as MIME queries. An explicit `-m` still selects its own file. `file -l` lists that database and still starts with `Set 0:`.
 - `grep` omits `binary file matches` when standard output is `/dev/null`. A match written to a file or a pipe still reports it, and so does `/dev/zero`. `-q` stays quiet. A directory still reports `Is a directory`.
 - `grep -P` reports a bad pattern as the PCRE2 message alone (`quantifier does not follow a repeatable item`, `missing closing parenthesis`, `reference to non-existent subpattern`), with no offset clause. A basic-regex error stays `Invalid regular expression`.

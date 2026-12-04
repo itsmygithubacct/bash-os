@@ -38,6 +38,29 @@ d=$(file -b --mime-type change.diff); printf "d=%s\n" "$d"
 ec=$(file -b --mime-type -m /usr/share/misc/magic.mgc source.c); printf "ec=%s\n" "$ec"
 ed=$(file -b --mime-type -m /usr/share/misc/magic.mgc change.diff); printf "ed=%s\n" "$ed"
 desc=$(file -b image.pgm); printf "desc=%s\n" "$desc"
+printf "%s\n" source.c change.diff > names
+printf "%s\n" image.pgm > pnames
+file -b --mime-type -f names > batch
+{
+  IFS= read -r b1 || b1=
+  IFS= read -r b2 || b2=
+} < batch
+printf "b1=%s\n" "$b1"
+printf "b2=%s\n" "$b2"
+file -b --mime -f names > mimebatch
+IFS= read -r bm < mimebatch || bm=
+printf "bm=%s\n" "$bm"
+file -b --mime-type --files-from=names > from
+{
+  IFS= read -r f1 || f1=
+  IFS= read -r f2 || f2=
+} < from
+printf "f1=%s\n" "$f1"
+printf "f2=%s\n" "$f2"
+file -b --mime-type -m /usr/share/misc/magic.mgc -f names > embatch
+IFS= read -r em < embatch || em=
+printf "em=%s\n" "$em"
+bdesc=$(file -b -f pnames); printf "bdesc=%s\n" "$bdesc"
 file -l > list
 printf "list_rc=%s\n" "$?"
 IFS= read -r line < list
@@ -80,10 +103,20 @@ expect_mime() {
   c=$(field "$out" c); d=$(field "$out" d)
   ec=$(field "$out" ec); ed=$(field "$out" ed)
   desc=$(field "$out" desc)
+  local b1 b2 bm f1 f2 em bdesc
+  b1=$(field "$out" b1); b2=$(field "$out" b2)
+  bm=$(field "$out" bm)
+  f1=$(field "$out" f1); f2=$(field "$out" f2)
+  em=$(field "$out" em); bdesc=$(field "$out" bdesc)
   [[ $c == text/x-c && $d == text/x-diff ]] && ok "$tag: default MIME" || no "$tag: default MIME c=$c d=$d"
   [[ $ec == text/x-c && $ed == text/x-diff ]] && ok "$tag: explicit -m MIME" || no "$tag: explicit -m ec=$ec ed=$ed"
   [[ $c == "$ec" && $d == "$ed" ]] && ok "$tag: default matches -m" || no "$tag: default differs from -m"
+  [[ $b1 == text/x-c && $b2 == text/x-diff ]] && ok "$tag: batch MIME" || no "$tag: batch MIME b1=$b1 b2=$b2"
+  [[ $bm == text/x-c\;* ]] && ok "$tag: batch --mime" || no "$tag: batch --mime bm=$bm"
+  [[ $f1 == text/x-c && $f2 == text/x-diff ]] && ok "$tag: files-from MIME" || no "$tag: files-from f1=$f1 f2=$f2"
+  [[ $em == text/x-c && $b1 == "$em" ]] && ok "$tag: batch matches -m" || no "$tag: batch differs from -m em=$em"
   [[ $desc == "Netpbm image data" ]] && ok "$tag: description stays curated" || no "$tag: description '$desc'"
+  [[ $bdesc == "Netpbm image data" ]] && ok "$tag: batch description stays curated" || no "$tag: batch description '$bdesc'"
 }
 
 expect_list() {
@@ -118,6 +151,8 @@ plain='PATH=
 set -u
 c=$(file -b --mime-type source.c); printf "c=%s\n" "$c"
 printf "rc=%s\n" "$?"
+printf "%s\n" source.c > names
+bc=$(file -b --mime-type -f names); printf "bc=%s\n" "$bc"
 desc=$(file -b image.pgm); printf "desc=%s\n" "$desc"
 '
 out=$work/out-none err=$work/err-none
@@ -132,6 +167,8 @@ then
   [[ ! -s $err ]] && ok "no database: silent" || no "no database: stderr $(tr '\n' ' ' < "$err")"
   [[ $(field "$out" c) == text/plain && $(field "$out" rc) == 0 ]] \
     && ok "no database: text/plain" || no "no database: c=$(field "$out" c) rc=$(field "$out" rc)"
+  [[ $(field "$out" bc) == text/plain ]] \
+    && ok "no database: batch text/plain" || no "no database: batch $(field "$out" bc)"
   [[ $(field "$out" desc) == "Netpbm image data" ]] \
     && ok "no database: curated description" || no "no database: description $(field "$out" desc)"
 else
