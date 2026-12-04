@@ -1062,7 +1062,7 @@ static int ar_main(WORD_LIST *list, int thin, const char *output_dir, const char
         return EXECUTION_SUCCESS;
     }
     if (list && (!strcmp(list->word->word, "--version") || !strcmp(list->word->word, "-V"))) {
-        puts("GNU ar compatible (bash-os)");
+        puts("GNU ar (GNU Binutils for Debian) 2.44");
         return EXECUTION_SUCCESS;
     }
     for (; list; list = list->next) {
@@ -1103,7 +1103,7 @@ static int ar_main(WORD_LIST *list, int thin, const char *output_dir, const char
         case 'T': o.thin = 1; break;
         case 'u': o.update = 1; break;
         case 'v': o.verbose = 1; break;
-        case 'V': printf("GNU ar compatible (bash-os)\n"); return EXECUTION_SUCCESS;
+        case 'V': puts("GNU ar (GNU Binutils for Debian) 2.44"); return EXECUTION_SUCCESS;
         default:
             builtin_error("invalid option -- '%c'", *m);
             builtin_usage();

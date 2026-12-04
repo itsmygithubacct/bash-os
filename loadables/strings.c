@@ -268,7 +268,7 @@ static int strings_main(WORD_LIST *list, int *minp, int *pfp, int *radixp, int *
             return EXECUTION_SUCCESS;
         }
         if (!strcmp(w, "--version") || !strcmp(w, "-v") || !strcmp(w, "-V")) {
-            puts("strings 1.0 (bash-loadable, binutils-compatible)");
+            puts("GNU strings (GNU Binutils for Debian) 2.44");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp(w, "-a") || !strcmp(w, "--all")) { list = list->next; continue; }
