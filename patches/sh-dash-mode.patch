@@ -81,6 +81,14 @@
 +  bashos_dash_mode = act_like_sh || STREQ (shell_name, "dash");
    if (shell_name[0] == 's' && shell_name[1] == 'u' && shell_name[2] == '\0')
      su_shell++;
+@@ -1818,4 +1860,7 @@
+ 
++  /* A binary named dash is Debian's /bin/dash: the same startup as sh. */
++  if (STREQ (shell_name, "dash"))
++    act_like_sh++;
+   shell_name = argv0 ? argv0 : PROGRAM;
+   FREE (dollar_vars[0]);
+   dollar_vars[0] = savestring (shell_name);
 --- variables.c
 +++ variables.c
 @@ -852,6 +852,13 @@
