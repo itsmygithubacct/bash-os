@@ -195,11 +195,28 @@ bto_verbose_signal (int sig, const char *cmd)
 
 /* Signal only the child in foreground mode; otherwise target its process
    group, falling back to the child if the group does not exist. */
+/* Set when the shell forked timeout as a job of its own (an interactive
+   prompt): CMD then stays in that group, which may own the terminal, and
+   timeout signals the group, as GNU timeout leading its own group does. */
+static int bto_share_group;
+
 static void
 bto_signal_child (pid_t child, int sig, int foreground)
 {
     if (foreground)
         kill (child, sig);
+    else if (bto_share_group) {
+        if (sig == SIGKILL || sig == SIGSTOP) {
+            kill (child, sig);
+            return;
+        }
+        struct sigaction ign = {0}, old;
+        ign.sa_handler = SIG_IGN;
+        sigemptyset (&ign.sa_mask);
+        sigaction (sig, &ign, &old);
+        kill (0, sig);
+        sigaction (sig, &old, NULL);
+    }
     else if (kill (-child, sig) < 0 && errno == ESRCH)
         kill (child, sig);
 }
@@ -377,6 +394,12 @@ timeout_builtin (WORD_LIST *list)
     /* Decide before forking: the command child must not inherit the handler
        or the sole-child mark. */
     int forward = bos_owns_process ();
+    {
+        extern int bashos_util_child;
+        bto_share_group = !foreground && bashos_util_child
+                          && !(subshell_environment & SUBSHELL_PIPE)
+                          && getpgrp () == getpid ();
+    }
 
     maybe_make_export_env ();
     fflush (stdout);
@@ -392,7 +415,7 @@ timeout_builtin (WORD_LIST *list)
         bos_prepare_child ();
         /* Restore signal mask in child so it sees signals normally. */
         sigprocmask (SIG_SETMASK, &prev_set, NULL);
-        if (!foreground)
+        if (!foreground && !bto_share_group)
             setpgid (0, 0);  /* own process group — subprocess coverage on kill */
         /* Optional pgid probe for tests: write the post-setpgid pgid to
            the path named by BASHTIMEOUT_PGID_PROBE. Lets the test observe
@@ -420,7 +443,7 @@ timeout_builtin (WORD_LIST *list)
         fflush (stderr);
         _exit (exec_error == ENOENT ? 127 : 126);
     }
-    if (!foreground)
+    if (!foreground && !bto_share_group)
         setpgid (child, child);  /* close parent/child process-group setup race */
     free (argv);
     if (forward) {

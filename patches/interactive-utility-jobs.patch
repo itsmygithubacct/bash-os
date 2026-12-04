@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4915,6 +4915,62 @@
+@@ -4915,6 +4915,63 @@
  	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
  	    }
          }
@@ -13,7 +13,8 @@
 +        "sha256sum", "sha384sum", "sha512sum", "b2sum", "cksum", "sum", "nl",
 +        "fold", "dd", "od", "head", "uniq", "cut", "sed", "awk", "tee", "paste",
 +        "expand", "unexpand", "rev", "tac", "fmt", "pr", "xxd", "hexdump",
-+        "strings", "comm", "join", "shuf", "column", "iconv", "jq", NULL };
++        "strings", "comm", "join", "shuf", "column", "iconv", "jq", "xargs",
++        "split", "csplit", "seq", "timeout", NULL };
 +      const char *bashos_util = NULL;
 +      extern int bashos_util_child;
 +      if (builtin && this_command_name &&
@@ -63,7 +64,7 @@
        if (already_forked)
  	{
  	  /* The builtin runs in this process. Release the parent before
-@@ -5774,6 +5817,9 @@
+@@ -5774,6 +5818,9 @@
     VAR points at the body of a function to execute.  WORDS is the arguments
     to the command, REDIRECTS specifies redirections to perform before the
     command is executed. */
@@ -73,7 +74,7 @@
  static void
  execute_subshell_builtin_or_function (WORD_LIST *words, REDIRECT *redirects,
  				      sh_builtin_func_t *builtin, SHELL_VAR *var,
-@@ -5825,6 +5871,11 @@
+@@ -5825,6 +5872,11 @@
        if (handler == SIG_IGN && signal_is_async_ignored (SIGINT) &&
  	  signal_is_trapped (SIGINT) == 0 && signal_is_hard_ignored (SIGINT) == 0)
  	set_signal_handler (SIGINT, SIG_IGN);
