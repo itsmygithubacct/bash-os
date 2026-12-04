@@ -1590,3 +1590,45 @@
    print_timeval (stdout, &self.ru_utime);
    putchar (' ');
    print_timeval (stdout, &self.ru_stime);
+--- builtins/evalfile.c
++++ builtins/evalfile.c
+@@ -117,6 +117,17 @@
+       errno = result;
+ 
+ file_error_and_exit:
++      /* bash-os: dash's `.' says "cannot open" and fails with status 2. */
++      if (bashos_dash_mode && (flags & FEVAL_BUILTIN))
++	{
++	  result = errno;
++	  builtin_error ("cannot open %s: %s", filename,
++			 (result == ENOENT || result == ENOTDIR) ? "No such file" : strerror (result));
++	  last_command_exit_value = EX_BADUSAGE;
++	  if (flags & FEVAL_LONGJMP)
++	    jump_to_top_level (EXITPROG);
++	  return (EX_BADUSAGE);
++	}
+       if (((flags & FEVAL_ENOENTOK) == 0) || errno != ENOENT)
+ 	file_error (filename);
+ 
+--- builtins/source.def
++++ builtins/source.def
+@@ -176,15 +176,16 @@
+       if (search_cwd == 0)
+ 	{
+ 	  x = printable_filename (list->word->word, 0);
+-	  builtin_error (_("%s: file not found"), x);
++	  /* bash-os: dash's wording and status 2. */
++	  builtin_error (bashos_dash_mode ? "%s: not found" : _("%s: file not found"), x);
+ 	  if (x != list->word->word)
+ 	    free (x);
+ 	  if (posixly_correct && interactive_shell == 0 && executing_command_builtin == 0)
+ 	    {
+-	      last_command_exit_value = EXECUTION_FAILURE;
++	      last_command_exit_value = bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE;
+ 	      jump_to_top_level (EXITPROG);
+ 	    }
+-	  return (EXECUTION_FAILURE);
++	  return (bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE);
+ 	}
+       else
+ 	filename = savestring (list->word->word);
