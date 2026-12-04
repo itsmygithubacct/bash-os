@@ -1086,7 +1086,7 @@
    if (this_command_name && *this_command_name)
 --- builtins/cd.def
 +++ builtins/cd.def
-@@ -424,7 +424,10 @@
+@@ -424,11 +424,15 @@
  
    e = errno;
    temp = printable_filename (dirname, 0);
@@ -1098,6 +1098,12 @@
    if (temp != dirname)
      free (temp);
    /* posix says to return >1 if eflag && no_symlinks?? */
+-  return (EXECUTION_FAILURE);
++  /* dash fails a cd with status 2. */
++  return (bashos_dash_mode ? 2 : EXECUTION_FAILURE);
+ }
+ 
+ $BUILTIN pwd
 --- builtins/exit.def
 +++ builtins/exit.def
 @@ -56,7 +56,8 @@
