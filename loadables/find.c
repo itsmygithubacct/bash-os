@@ -138,6 +138,7 @@ typedef struct {
     int      root_dev_valid;   /* root_dev is set once per starting path */
     dev_t    root_dev;
     int      postorder;        /* set by -depth or -delete */
+    int      explicit_depth, saw_prune, saw_delete;   /* -prune with -delete check */
     int      exit_status;      /* 1 if any search operation failed */
     const char *start_path;    /* current command-line starting point (depth 0); for -printf %P */
     reg_syntax_t regex_syntax; /* zero selects Emacs syntax */
@@ -601,10 +602,10 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
     else if (!strcmp (t, "-mtime"))    { k = BF_MTIME;    needs_arg = 1; }
     else if (!strcmp (t, "-maxdepth")) { k = BF_MAXDEPTH; needs_arg = 1; is_action = 1; }
     else if (!strcmp (t, "-mindepth")) { k = BF_MINDEPTH; needs_arg = 1; is_action = 1; }
-    else if (!strcmp (t, "-depth"))    { k = BF_TRUE;    ctx->postorder = 1; }
+    else if (!strcmp (t, "-depth"))    { k = BF_TRUE;    ctx->postorder = 1; ctx->explicit_depth = 1; }
     else if (!strcmp (t, "-xdev") || !strcmp (t, "-mount")) { k = BF_XDEV; ctx->xdev = 1; }
     else if (!strcmp (t, "-quit"))     { k = BF_QUIT; }
-    else if (!strcmp (t, "-prune"))    { k = BF_PRUNE; }
+    else if (!strcmp (t, "-prune"))    { k = BF_PRUNE; ctx->saw_prune = 1; }
     else if (!strcmp (t, "-empty"))    { k = BF_EMPTY; }
     else if (!strcmp (t, "-newer") || !strcmp (t, "-anewer") || !strcmp (t, "-cnewer") ||
              (!strncmp (t, "-newer", 6) && strlen (t) == 8))
@@ -626,7 +627,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
     else if (!strcmp (t, "-gid"))      { k = BF_GID;      needs_arg = 1; }
     else if (!strcmp (t, "-nouser"))   { k = BF_NOUSER; }
     else if (!strcmp (t, "-nogroup"))  { k = BF_NOGROUP; }
-    else if (!strcmp (t, "-delete"))   { k = BF_DELETE;   is_action = 1; ctx->had_action = 1; ctx->postorder = 1; }
+    else if (!strcmp (t, "-delete"))   { k = BF_DELETE;   is_action = 1; ctx->had_action = 1; ctx->postorder = 1; ctx->saw_delete = 1; }
     else if (!strcmp (t, "-print"))    { k = BF_PRINT;    is_action = 1; ctx->had_action = 1; }
     else if (!strcmp (t, "-print0"))   { k = BF_PRINT0;   is_action = 1; ctx->had_action = 1; ctx->print0 = 1; }
     else if (!strcmp (t, "-printf"))   { k = BF_PRINTF;   needs_arg = 1; is_action = 1; ctx->had_action = 1; }
@@ -709,6 +710,23 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         is_action = 1;
         ctx->had_action = 1;
         return e;
+    }
+    else if (t[0] != '-')
+    {
+        /* GNU's wording for a starting point after the expression, with a
+           hint when it follows an unquoted pattern the shell expanded. */
+        builtin_error ("paths must precede expression: `%s'", t);
+        if (p->pos >= 2) {
+            const char *pred = p->argv[p->pos - 2], *pat = p->argv[p->pos - 1];
+            static const char *const names[] = { "-name", "-iname", "-path", "-ipath",
+                "-wholename", "-iwholename", "-lname", "-ilname", NULL };
+            for (int i = 0; names[i]; i++)
+                if (!strcmp (pred, names[i]) && !strpbrk (pat, "*?[")) {
+                    builtin_error ("possible unquoted pattern after predicate `%s'?", pred);
+                    break;
+                }
+        }
+        return NULL;
     }
     else
     {
@@ -816,13 +834,21 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         else if (k == BF_USER)
         {
             struct passwd *pw = getpwnam (arg);
-            if (!pw) { bf_free (e); builtin_error ("-user: unknown user: %s", arg); return NULL; }
+            if (!pw) {
+                char *q = bos_quote (arg);
+                builtin_error ("invalid user name or UID argument to -user: %s", q ? q : arg);
+                free (q); bf_free (e); return NULL;
+            }
             e->nval = pw->pw_uid;
         }
         else if (k == BF_GROUP)
         {
             struct group *gr = getgrnam (arg);
-            if (!gr) { bf_free (e); builtin_error ("-group: unknown group: %s", arg); return NULL; }
+            if (!gr) {
+                char *q = bos_quote (arg);
+                builtin_error ("invalid group name or GID argument to -group: %s", q ? q : arg);
+                free (q); bf_free (e); return NULL;
+            }
             e->nval = gr->gr_gid;
         }
         else if (k == BF_UID || k == BF_GID)
@@ -2006,9 +2032,10 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             if (rc < 0 && errno == ENOENT && ctx->ignore_race)
                 return 1;
             if (rc < 0) {
-                builtin_warning ("%s %s: %s",
-                                 S_ISDIR (p->st.st_mode) ? "rmdir" : "unlink",
-                                 p->path, strerror (errno));
+                int err = errno;
+                char *q = bos_quote (p->path);
+                builtin_error ("cannot delete %s: %s", q ? q : p->path, strerror (err));
+                free (q);
                 ctx->exit_status = 1;
             }
             return rc == 0;
@@ -2478,6 +2505,15 @@ find_builtin (WORD_LIST *list)
 	            free (argv);
 	            return EXECUTION_FAILURE;
 	        }
+    }
+
+    /* -delete implies -depth, under which -prune does nothing: GNU refuses
+       rather than delete inside the "pruned" tree, unless -depth is given. */
+    if (ctx.saw_delete && ctx.saw_prune && !ctx.explicit_depth) {
+        builtin_error ("The -delete action automatically turns on -depth, but -prune does nothing when -depth is in effect.  If you want to carry on anyway, just explicitly use the -depth option.");
+        bf_free (ctx.root);
+        free (argv);
+        return EXECUTION_FAILURE;
     }
 
     bf_seen seen = {0};
