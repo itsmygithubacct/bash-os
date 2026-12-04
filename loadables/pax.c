@@ -2389,7 +2389,15 @@ int bashos_pax_keywords(struct bashos_pax_write_context *ctx, const char *spec){
             if(kind == PAX_DELETE ? !fnmatch(r->value, reserved[i], 0) : !strcmp(r->key, reserved[i])){
                 free(r); goto invalid;
             }
-        /* Header filenames are control options, not metadata keywords. */
+        /* Header filenames are control options, not metadata keywords
+           (a5-079): exthdr.name and globexthdr.name name the blocks. */
+        if(kind == PAX_GLOBAL && (!strcmp(r->key, "exthdr.name") || !strcmp(r->key, "globexthdr.name"))){
+            char **slot = r->key[0] == 'e' ? &ctx->exthdr_name : &ctx->globexthdr_name;
+            free(*slot); *slot = strdup(r->value); free(r);
+            if(!*slot){ builtin_error("out of memory"); return -1; }
+            p += n; if(*p) p++;
+            continue;
+        }
         if(!strcmp(r->key, "exthdr.name") || !strcmp(r->key, "globexthdr.name") ||
            !strcmp(r->key, "globexthdr.mtime") || !strcmp(r->key, "exthdr.mtime")){
             free(r); goto invalid;
@@ -2422,15 +2430,40 @@ static void filter_pax_records(const struct pax_keyword *rules, char *body, size
     *len = kept;
 }
 
-static int write_keyword_header(FILE *out, const char *name, const struct stat *st, char type,
-                                const char *body, size_t len){
+/* GNU tar's header name template: %d the member's directory, %f its base
+   name, %p the process id, %n the global header's number, %% a '%'. */
+static void pax_header_name(char *out, size_t size, const char *fmt, const char *name, unsigned long seq){
+    const char *slash = strrchr(name, '/');
+    size_t o = 0;
+    for(const char *p = fmt; *p && o + 1 < size; p++){
+        char buf[32]; const char *add = NULL; size_t alen = 0;
+        if(*p == '%' && p[1]){
+            switch(*++p){
+            case 'd': if(slash){ add = name; alen = (size_t)(slash - name); } else { add = "."; alen = 1; } break;
+            case 'f': add = slash ? slash + 1 : name; alen = strlen(add); break;
+            case 'p': snprintf(buf, sizeof buf, "%ld", (long)getpid()); add = buf; alen = strlen(buf); break;
+            case 'n': snprintf(buf, sizeof buf, "%lu", seq); add = buf; alen = strlen(buf); break;
+            case '%': add = "%"; alen = 1; break;
+            default: buf[0] = '%'; buf[1] = *p; add = buf; alen = 2; break;
+            }
+        } else { add = p; alen = 1; }
+        if(alen > size - 1 - o) alen = size - 1 - o;
+        memcpy(out + o, add, alen); o += alen;
+    }
+    out[o] = 0;
+}
+
+static int write_keyword_header(struct bashos_pax_write_context *ctx, FILE *out, const char *name,
+                                const struct stat *st, char type, const char *body, size_t len){
     if(!len) return 0;
     struct stat xst = *st;
     xst.st_mode = 0644;
     xst.st_size = (off_t)len;
     xst.st_uid = 0; xst.st_gid = 0;           /* the header record itself must fit ustar */
-    char xname[160];
-    snprintf(xname, sizeof xname, type == 'g' ? "GlobalHead/%.88s" : "PaxHeaders/%.88s", pax_fallback_name(name));
+    char xname[256];
+    const char *fmt = !ctx ? NULL : type == 'g' ? ctx->globexthdr_name : ctx->exthdr_name;
+    if(fmt) pax_header_name(xname, sizeof xname, fmt, name, type == 'g' ? ++ctx->global_seq : ctx->global_seq);
+    else snprintf(xname, sizeof xname, type == 'g' ? "GlobalHead/%.88s" : "PaxHeaders/%.88s", pax_fallback_name(name));
     const char *saved_u = hdr_uname, *saved_g = hdr_gname;
     hdr_uname = hdr_gname = NULL;
     int bad = write_header(out, xname, &xst, type, NULL) < 0;
@@ -2465,11 +2498,11 @@ static int write_pax_ext_n(struct bashos_pax_write_context *ctx, FILE *out, cons
             else if(r->kind == PAX_GLOBAL && !ctx->global_written)
                 bad = append_pax_record(&global, &gl, &gc, r->key, r->value) < 0;
         }
-        if(!bad && gl) bad = write_keyword_header(out, name, st, 'g', global, gl) < 0;
+        if(!bad && gl) bad = write_keyword_header(ctx, out, name, st, 'g', global, gl) < 0;
         free(global);
         ctx->global_written = 1;
     }
-    if(!bad) bad = write_keyword_header(out, name, st, 'x', body, len) < 0;
+    if(!bad) bad = write_keyword_header(ctx, out, name, st, 'x', body, len) < 0;
     free(body);
     return bad ? -1 : 0;
 }
@@ -2610,6 +2643,8 @@ void bashos_pax_write_clear(struct bashos_pax_write_context *ctx){
         struct pax_keyword *r = ctx->keywords;
         ctx->keywords = r->next; free(r);
     }
+    free(ctx->exthdr_name); free(ctx->globexthdr_name);
+    ctx->exthdr_name = ctx->globexthdr_name = NULL;
     while(ctx->owner_map){
         struct pax_owner_map *entry = ctx->owner_map;
         ctx->owner_map = entry->next; free(entry);

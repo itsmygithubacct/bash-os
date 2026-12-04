@@ -114,6 +114,10 @@ struct bashos_pax_write_context {
     /* -o uid:= gid:= uname:= gname:= (tar --owner/--group/--numeric-owner) */
     struct pax_keyword *keywords;
     int global_written;
+    /* --pax-option exthdr.name= / globexthdr.name=: the names given to
+       extended header blocks (%d %f %p %n %% expanded); NULL: built in. */
+    char *exthdr_name, *globexthdr_name;
+    unsigned long global_seq;
     struct pax_owner_map *owner_map, *group_map;
     int override_uid, override_gid, set_uname, set_gname, numeric_owner;
     unsigned long uid, gid;
