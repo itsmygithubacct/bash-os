@@ -36,6 +36,7 @@
 #include <errno.h>
 #include <ctype.h>
 #include <limits.h>
+#include <float.h>
 #include <sys/types.h>
 
 #include "loadables.h"
@@ -87,8 +88,8 @@ od_spec_field (char kind, char base, int bytes)
 {
     if (kind == 'c' || kind == 'a')
         return 4;            /* "   A" / " nul" */
-    if (kind == 'f')         /* GNU: f4 => 16 cols, f8 => 25 cols (incl sep) */
-        return (bytes == 4) ? 16 : 25;
+    if (kind == 'f')         /* GNU: f4 => 16 cols, f8 => 25, fL => 30 (incl sep) */
+        return (bytes == 4) ? 16 : (bytes == 16) ? 30 : 25;
     switch (base) {
         case 'x': return (bytes == 1) ? 3 : (bytes == 2) ? 5 : (bytes == 4) ? 9 : 17;
         case 'o': return (bytes == 1) ? 4 : (bytes == 2) ? 7 : (bytes == 4) ? 12 : 23;
@@ -252,6 +253,37 @@ od_emit_int (unsigned long long v, char base, int bytes)
     }
 }
 
+/* x86's 80-bit long double, kept in 16 bytes: od -t fL (or f16). */
+#if defined (__x86_64__) && LDBL_MANT_DIG == 64
+#define OD_LONG_DOUBLE 1
+static void
+od_emit_long_double (const unsigned char *buf, size_t i, size_t n)
+{
+    unsigned char raw[sizeof (long double)] = { 0 };
+    long double val;
+    char text[128];
+    int prec;
+
+    for (int k = 0; k < 16 && k < (int) sizeof raw; k++) {
+        size_t at = i + (size_t) (od_big_endian ? 15 - k : k);
+        raw[k] = at < n ? buf[at] : 0;
+    }
+    memcpy (&val, raw, sizeof val);
+    for (prec = 1; prec < 21; prec++) {
+        snprintf (text, sizeof text, "%.*Lg", prec, val);
+        if (strtold (text, NULL) == val) break;
+    }
+    printf (" %29.*Lg", prec, val);
+}
+#else
+#define OD_LONG_DOUBLE 0
+static void
+od_emit_long_double (const unsigned char *buf, size_t i, size_t n)
+{
+    (void) buf; (void) i; (void) n;
+}
+#endif
+
 /* Render a float (bytes==4) or double (bytes==8) element. GNU emits the
    shortest decimal that round-trips (minimal %.*g precision), right-justified
    in a fixed column: 15 chars for f4, 24 chars for f8 (the leading separator
@@ -337,6 +369,7 @@ od_emit_spec_line (const od_spec *s, const unsigned char *buf, size_t n,
             for (int p = 0; p < pad; p++) putchar (' ');
             if (s->kind == 'c')      od_emit_c (buf[i]);
             else if (s->kind == 'a') od_emit_a (buf[i]);
+            else if (s->kind == 'f' && s->bytes == 16) od_emit_long_double (buf, i, n);
             else if (s->kind == 'f') od_emit_float (od_read_le (buf, i, n, s->bytes), s->bytes);
             else od_emit_int (od_read_le (buf, i, n, s->bytes), s->base, s->bytes);
         }
@@ -685,15 +718,15 @@ od_parse_type (const char *type, od_opts *o)
                 for (; isdigit ((unsigned char) *p); p++)
                     if (n < 100000) n = n * 10 + (*p - '0');
                 bytes = (int) n;
-                if (is_float ? (bytes != 4 && bytes != 8)
+                if (is_float ? (bytes != 4 && bytes != 8 && (bytes != 16 || !OD_LONG_DOUBLE))
                              : (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8)) {
                     builtin_error ("invalid type string '%s';", type);
                     fprintf (stderr, "this system doesn't provide a %ld-byte %s type\n",
                              n, is_float ? "floating point" : "integral");
                     return -1;
                 }
-            } else if (is_float && (*p == 'F' || *p == 'D')) {
-                bytes = (*p == 'F') ? 4 : 8;
+            } else if (is_float && (*p == 'F' || *p == 'D' || (*p == 'L' && OD_LONG_DOUBLE))) {
+                bytes = (*p == 'F') ? 4 : (*p == 'D') ? 8 : 16;
                 p++;
             } else if (!is_float && od_size_letter (*p)) {
                 bytes = od_size_letter (*p);
