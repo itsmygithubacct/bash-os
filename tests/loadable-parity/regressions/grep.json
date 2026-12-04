@@ -13,7 +13,8 @@
     "Pass 9 (docker suite AN): pass9-separators-label-usage",
     "A regular input that is also standard output, including the -q/-c/-l/-L/-m exceptions",
     "The 'binary file matches' notice is omitted when standard output is /dev/null, and kept for a file, a pipe, or /dev/zero",
-    "Invalid -P reports the PCRE2 message with no offset clause, and a basic-regex error stays 'Invalid regular expression'"
+    "Invalid -P reports the PCRE2 message with no offset clause, and a basic-regex error stays 'Invalid regular expression'",
+    "A fixed -f pattern containing NUL, with -z, selects every record the match touches"
   ],
   "exclusions": [
     "GNU grep parity is representative rather than exhaustive; other locale encodings, recursive traversal, buffer-sized binary detection, large block boundaries, stdin repositioning, output failures, and PCRE match-limit behavior are not covered.",
@@ -218,6 +219,18 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "fixed-nul-spans-records",
+      "kind": "parity",
+      "purpose": "With -a -z -F, a pattern file whose bytes are red, NUL, blue, newline matches the contiguous bytes red, NUL, blue. The selected output is every NUL-delimited record that match touches: both records of red, NUL, blue, NUL, and not a following green. The same bytes are written for a file operand, for standard input, and when env runs grep. -c is 1 and -n numbers that span as line 1; a second adjacent span is line 2. Newline-separated patterns, -x, and ordinary line mode stay on single records.",
+      "script": "printf 'red\\0blue\\n' > pat\nprintf 'red\\nblue\\n' > linesep\nprintf 'red\\0blue\\0green\\0' > records\nprintf 'red\\0blue\\0' > short\nprintf 'red\\0blue\\ngreen\\n' > text\nprintf 'red\\0blue\\0red\\0blue\\0' > twice\ngrep -azF -f pat short\ngrep -azF -f pat < short\ngrep -azF -f pat records\nenv grep -azF -f pat records\ngrep -azcF -f pat records\ngrep -aznF -f pat records\ngrep -aznF -f pat twice\ngrep -azxF -f pat records\ngrep -azxF -f linesep records\ngrep -axF -f pat text\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep",
+        "env"
+      ]
     }
   ]
 }

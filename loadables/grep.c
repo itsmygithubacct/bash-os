@@ -1081,6 +1081,8 @@ bg_fill (bg_state *st)
     }
 }
 
+static size_t bg_match_end_delim (const char *buf, size_t lim, size_t at, size_t len, int delim);
+
 /* The next line at or after FROM in the window that matches the pattern:
    1 with its bounds [*LS, *LE) (LE is its delimiter) and the match *M,
    0 for none, -1 on an error. */
@@ -1149,8 +1151,10 @@ bg_find (bg_state *st, size_t from, size_t *ls, size_t *le, regmatch_t *m)
         {
             char *b = at > from ? memrchr (buf + from, d, at - from) : NULL;
             s = b ? (size_t) (b - buf) + 1 : from;
-            char *e = memchr (buf + at, d, lim - at);
-            eidx = (size_t) (e - buf);
+            /* len is the fixed-string length, or 0 when the hit is only a
+               place to start a line search. A needle that holds the
+               delimiter selects through the last record it touches. */
+            eidx = bg_match_end_delim (buf, lim, at, len, d);
         }
         if (o->mode == BG_FIXED && !o->wflag)
         {
@@ -1371,6 +1375,18 @@ bg_emit (bg_state *st, size_t ls, size_t le, int sep, int matching)
         bg_outc (o, o->delim);
     }
     st->last_out = base + (off_t) llen + 1;
+    /* GNU grep 3.11 counts a match that itself contains the record
+       delimiter as one line for -n. The delimiters inside it are not
+       extra line numbers, and a following record continues from there.
+       A non-matching line has no delimiter in [ls, le), so -v still
+       numbers every input record. */
+    if (o->nflag && llen && memchr (line, o->delim, llen) && st->nl_idx <= ls)
+    {
+        if (st->nl_idx < ls)
+            st->nl_count += bg_memcount (st->in.buf + st->nl_idx, ls - st->nl_idx, o->delim);
+        st->nl_count += 1;
+        st->nl_idx = le + 1;
+    }
 }
 
 /* A selected line: count it, print it with its leading context, arm the
@@ -1449,6 +1465,21 @@ bg_range_nomatch (bg_state *st, size_t end)
     st->pos = end;
 }
 
+/* Index of the delimiter that ends the records a match touches. A fixed
+   string may contain the record delimiter (-z, and a NUL inside a pattern
+   from -f or -e). GNU grep 3.11 then selects every record from the one
+   where the match starts through the one where it ends. The window ends
+   on a delimiter, so a match that runs to the end still has one. */
+static size_t
+bg_match_end_delim (const char *buf, size_t lim, size_t at, size_t len, int delim)
+{
+    size_t from = at + len;
+    if (from >= lim)
+        return lim ? lim - 1 : 0;
+    const char *e = memchr (buf + from, delim, lim - from);
+    return e ? (size_t) (e - buf) : lim - 1;
+}
+
 /* The common unadorned single-literal search needs no per-line option,
    prefix, or context bookkeeping. Work over complete windows and coalesce
    adjacent selected lines before copying them to the output buffer. Binary
@@ -1463,8 +1494,7 @@ bg_fixed_window (bg_state *st)
     {
         size_t at = bg_memfind (o, buf, st->lim, pos, &o->needles[0]);
         if (at == BG_NOHIT) break;
-        char *e = memchr (buf + at, o->delim, st->lim - at);
-        size_t next = (size_t) (e - buf) + 1;
+        size_t next = bg_match_end_delim (buf, st->lim, at, o->needles[0].n, o->delim) + 1;
         st->count++;
         if (!o->cflag)
         {

@@ -494,6 +494,27 @@ printf 'a\nb\0c\nd\0' | grep -z -o -E 'a.b' | od -c | sed -n '1,1p'
 printf 'a\nb\0c\nd\0' | grep -z -c '^c'
 printf 'a\nb\0c\nd\0' | grep -z -c 'b$'
 printf 'a\nb\0c\nd\0' | grep -z -c -E 'b[[:space:]]c'
+# a fixed pattern that itself contains the NUL record delimiter (-z -F -f)
+printf 'red\0blue\n' > nulpat.txt
+printf 'red\nblue\n' > nullinesep.txt
+printf 'red\0blue\0green\0' > nulrec.txt
+printf 'red\0blue\0' > nulshort.txt
+printf 'red\0blue\0red\0blue\0' > nultwice.txt
+printf 'red\0blue\0XX\0YY\0red\0blue\0' > nulgap.txt
+printf 'red\0blue\ngreen\n' > nullines.txt
+grep -azF -f nulpat.txt nulshort.txt
+grep -azF -f nulpat.txt < nulshort.txt
+grep -azF -f nulpat.txt nulrec.txt
+grep -azcF -f nulpat.txt nulrec.txt
+grep -aznF -f nulpat.txt nulrec.txt
+grep -aznF -f nulpat.txt nultwice.txt
+grep -az -A1 -n -F -f nulpat.txt nulgap.txt
+grep -az -B1 -n -F -f nulpat.txt nulgap.txt
+grep -azvF -f nulpat.txt nulrec.txt
+grep -azvnF -f nulpat.txt nulrec.txt
+grep -azxF -f nulpat.txt nulrec.txt
+grep -azxF -f nullinesep.txt nulrec.txt
+grep -axF -f nulpat.txt nullines.txt
 # patterns that could match the newline (block search must not be used)
 printf 'ab\ncd\n' | grep -c -E 'b[[:space:]]c'
 printf 'ab\ncd\n' | grep -c -E 'b\sc'
