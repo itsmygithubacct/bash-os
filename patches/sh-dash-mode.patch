@@ -2377,3 +2377,67 @@
    if (expr_depth < initial_depth)
      {
        if (no_longjmp_on_fatal_error && interactive_shell)
+--- locale.c
++++ locale.c
+@@ -106,11 +106,32 @@
+ /* Set default values for LC_CTYPE, LC_COLLATE, LC_MESSAGES, LC_NUMERIC and
+    LC_TIME if they are not specified in the environment, but LC_ALL is.  This
+    should be called from main() after parsing the environment. */
++/* bash-os: dash, Debian's /bin/sh, never sets a locale: strings, patterns
++   and ranges work on bytes in the C locale whatever LANG and LC_* say. */
++static void
++bashos_dash_c_locale (void)
++{
++#if defined (HAVE_SETLOCALE)
++  setlocale (LC_ALL, "C");
++#endif
++  locale_mb_cur_max = MB_CUR_MAX;
++  locale_utf8locale = 0;
++  locale_setblanks ();
++  locale_shiftstates = 0;
++  u32reset ();
++}
++
+ void
+ set_default_locale_vars (void)
+ {
+   char *val;
+ 
++  if (bashos_dash_mode)
++    {
++      bashos_dash_c_locale ();
++      return;
++    }
++
+ #if defined (HAVE_SETLOCALE)
+ 
+ #  if defined (LC_CTYPE)
+@@ -189,6 +210,16 @@
+ 
+   x = "";
+   errno = 0;
++  if (bashos_dash_mode && var[0] == 'L')	/* LC_*: values only */
++    {
++      if (var[3] == 'A')
++	{
++	  FREE (lc_all);
++	  lc_all = savestring (value ? value : "");
++	}
++      bashos_dash_c_locale ();
++      return (1);
++    }
+   if (var[0] == 'T' && var[10] == 0)		/* TEXTDOMAIN */
+     {
+       FREE (default_domain);
+@@ -367,6 +398,11 @@
+ static int
+ reset_locale_vars (void)
+ {
++  if (bashos_dash_mode)
++    {
++      bashos_dash_c_locale ();
++      return 1;
++    }
+   char *t, *x;
+   int retval;
+ 
