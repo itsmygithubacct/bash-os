@@ -2404,6 +2404,10 @@ void bashos_pax_write_clear(struct bashos_pax_write_context *ctx){
         struct pax_owner_map *entry = ctx->owner_map;
         ctx->owner_map = entry->next; free(entry);
     }
+    while(ctx->group_map){
+        struct pax_owner_map *entry = ctx->group_map;
+        ctx->group_map = entry->next; free(entry);
+    }
     while(ctx->rule_files){
         struct pax_exclude_rule *r = ctx->rule_files;
         ctx->rule_files = r->next; free(r);
@@ -2515,10 +2519,31 @@ static int map_uid(const char *s, int numeric, uid_t *id){
     return 0;
 }
 
+static char *group_name(gid_t gid);
+
+/* --group-map: a group name or +GID instead of a user. */
+static int map_gid(const char *s, int numeric, uid_t *id){
+    if(*s == '+' || numeric) return map_uid(s, 1, id);
+    struct group *gr = getgrnam(s);
+    if(!gr) return -1;
+    *id = (uid_t)gr->gr_gid;
+    return 0;
+}
+
+static int pax_id_map(struct bashos_pax_write_context *ctx, const char *path, int group);
+
 int bashos_pax_owner_map(struct bashos_pax_write_context *ctx, const char *path){
+    return pax_id_map(ctx, path, 0);
+}
+
+int bashos_pax_group_map(struct bashos_pax_write_context *ctx, const char *path){
+    return pax_id_map(ctx, path, 1);
+}
+
+static int pax_id_map(struct bashos_pax_write_context *ctx, const char *path, int group){
     FILE *in = fopen(path, "r");
     if(!in){ builtin_error("%s: %s", path, strerror(errno)); return -1; }
-    struct pax_owner_map **tail = &ctx->owner_map;
+    struct pax_owner_map **tail = group ? &ctx->group_map : &ctx->owner_map;
     while(*tail) tail = &(*tail)->next;
     char *line = NULL;
     size_t cap = 0, lineno = 0;
@@ -2532,17 +2557,18 @@ int bashos_pax_owner_map(struct bashos_pax_write_context *ctx, const char *path)
         char *colon = strchr(to, ':');
         if(colon) *colon++ = 0;
         struct pax_owner_map entry = {0};
-        if(map_uid(from, 0, &entry.from) || map_uid(colon ? colon : to, colon != NULL, &entry.to)){
+        int (*map)(const char *, int, uid_t *) = group ? map_gid : map_uid;
+        if(map(from, 0, &entry.from) || map(colon ? colon : to, colon != NULL, &entry.to)){
             bad = 1; break;
         }
-        const char *name = colon || *to != '+' ? to : owner_name(entry.to);
+        const char *name = colon || *to != '+' ? to : group ? group_name((gid_t)entry.to) : owner_name(entry.to);
         snprintf(entry.name, sizeof entry.name, "%s", name);
         if(!(*tail = malloc(sizeof entry))){ bad = 1; break; }
         **tail = entry; tail = &(*tail)->next;
     }
     if(ferror(in)) bad = 1;
     free(line); fclose(in);
-    if(bad) builtin_error("%s:%zu: invalid owner map", path, lineno);
+    if(bad) builtin_error("%s:%zu: invalid %s map", path, lineno, group ? "group" : "owner");
     return bad ? -1 : 0;
 }
 
@@ -2629,11 +2655,14 @@ static void pax_override_owner(struct stat *st, const struct bashos_pax_write_co
     while(mapped && mapped->from != st->st_uid) mapped = mapped->next;
     if(mapped) st->st_uid = mapped->to;
     else if(ctx->override_uid) st->st_uid = (uid_t)ctx->uid;
-    if(ctx->override_gid) st->st_gid = (gid_t)ctx->gid;
+    const struct pax_owner_map *gmapped = ctx->group_map;
+    while(gmapped && (gid_t)gmapped->from != st->st_gid) gmapped = gmapped->next;
+    if(gmapped) st->st_gid = (gid_t)gmapped->to;
+    else if(ctx->override_gid) st->st_gid = (gid_t)ctx->gid;
     /* ustar's uname/gname: the owner's names, as GNU tar and pax store,
        unless -o uname:=/gname:= (tar --owner/--group/--numeric-owner) set them. */
     hdr_uname = ctx->numeric_owner ? "" : mapped ? mapped->name : ctx->set_uname ? ctx->uname : owner_name(st->st_uid);
-    hdr_gname = ctx->set_gname ? ctx->gname : group_name(st->st_gid);
+    hdr_gname = gmapped && !ctx->numeric_owner ? gmapped->name : ctx->set_gname ? ctx->gname : group_name(st->st_gid);
 }
 
 static void pax_override_time(struct stat *st, const struct bashos_pax_write_context *ctx){
@@ -3702,6 +3731,15 @@ static int copy_tree(const char *src, const char *dstroot, struct pax_copy_opts 
         if(exists) unlink(dst);
         return copy_file_bytes(src, dst, &st, o->fresh_mtime);
     }
+    if(S_ISFIFO(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)){
+        /* Special files are made, never opened (a FIFO would block). */
+        if(exists) unlink(dst);
+        if(mknod(dst, st.st_mode & (S_IFMT | 0777), st.st_rdev) < 0){
+            builtin_error("%s: %s", dst, strerror(errno)); return 1;
+        }
+        if(!o->fresh_mtime) set_mtime(dst, st.st_mtime, 0);
+        return 0;
+    }
     builtin_error("%s: unsupported file type for copy mode", src);
     return 1;
 }
@@ -3758,6 +3796,7 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
     else if(!strncmp(kv, "gname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->gname, sizeof writer->gname, "%s", kv + 7); writer->set_gname = 1; }
     else if(!strncmp(kv, "pax-option:=", 12)) return bashos_pax_keywords(writer, kv + 12);
     else if(!strncmp(kv, "owner-map:=", 11)) return bashos_pax_owner_map(writer, kv + 11);
+    else if(!strncmp(kv, "group-map:=", 11)) return bashos_pax_group_map(writer, kv + 11);
     else if(!strcmp(kv, "numeric-owner")) writer->numeric_owner = 1;
     else if(!strcmp(kv, "write_opt=nodir")) writer->omit_dirs = 1;
     else if(!strcmp(kv, "write_opt=dir")) writer->omit_dirs = 0;

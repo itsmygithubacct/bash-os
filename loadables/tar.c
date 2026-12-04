@@ -752,6 +752,12 @@ int tar_builtin(WORD_LIST *list)
             if (bashos_pax_owner_map(&writer, value) < 0) { rc = 2; goto done; }
             continue;
         }
+        else if (!end_options && (!strcmp(w, "--group-map") || !strncmp(w, "--group-map=", 12))) {
+            if (w[11] == '=') value = w + 12;
+            else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
+            if (bashos_pax_group_map(&writer, value) < 0) { rc = 2; goto done; }
+            continue;
+        }
         else if (!end_options && (!strcmp(w, "--owner") || !strncmp(w, "--owner=", 8) ||
                                   !strcmp(w, "--group") || !strncmp(w, "--group=", 8))) {
             const char *eq = strchr(w, '=');
