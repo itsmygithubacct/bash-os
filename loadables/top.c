@@ -164,6 +164,8 @@ static int btop_threads = 0;
 static int btop_cmdline = 0;
 static int btop_sort_reverse = 0;   /* set by a leading '-' on -o */
 static int btop_mem_unit = 1;       /* -E: summary memory in KiB * 1024^(unit) */
+static int btop_task_unit = -1;     /* -e: task memory unit, -1 automatic */
+static int btop_percpu;             /* -1: a summary line per CPU */
 
 static int
 btop_read_stat (int pid, btop_proc *p)
@@ -580,7 +582,7 @@ static int btop_parse_sort (const char *s, btop_sort *out);
    compatibility pass 1: `top -bn1 | grep 'Cpu(s)'`). -n is the number of
    frames, -d the delay between them. --once keeps the bash-os layout. */
 
-typedef struct { unsigned long long f[8]; } btop_cpu;
+typedef struct { unsigned long long f[8], pc[256][8]; int npc; } btop_cpu;
 
 static int
 btop_read_cpu_fields (btop_cpu *c, int *ncpu)
@@ -595,8 +597,17 @@ btop_read_cpu_fields (btop_cpu *c, int *ncpu)
             sscanf (line + 4, "%llu %llu %llu %llu %llu %llu %llu %llu",
                     &c->f[0], &c->f[1], &c->f[2], &c->f[3],
                     &c->f[4], &c->f[5], &c->f[6], &c->f[7]);
-        else if (!strncmp (line, "cpu", 3) && isdigit ((unsigned char) line[3]))
+        else if (!strncmp (line, "cpu", 3) && isdigit ((unsigned char) line[3])) {
+            int k = atoi (line + 3);
+            char *sp = strchr (line, ' ');
+            if (k >= 0 && k < 256 && sp) {
+                unsigned long long *f = c->pc[k];
+                sscanf (sp, "%llu %llu %llu %llu %llu %llu %llu %llu",
+                        &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7]);
+                if (k >= c->npc) c->npc = k + 1;
+            }
             (*ncpu)++;
+        }
     }
     fclose (fp);
     if (*ncpu < 1) *ncpu = 1;
@@ -642,6 +653,12 @@ btop_user_sessions (void)
 static void
 btop_scale_kib (char *out, size_t n, unsigned long long kib, int width)
 {
+    if (btop_task_unit > 0) {
+        double s = (double) kib;
+        for (int i = 0; i < btop_task_unit; i++) s /= 1024.0;
+        snprintf (out, n, "%.1f%c", s, "kmgtpe"[btop_task_unit]);
+        if ((int) strlen (out) <= width) return;
+    }
     snprintf (out, n, "%llu", kib);
     if ((int) strlen (out) <= width) return;
     double v = (double) kib;
@@ -692,17 +709,23 @@ btop_procps_header (const btop_sys *sys, const btop_proc *procs, int n,
        iowait irq softirq steal. */
     static const int order[8] = { 0, 2, 1, 3, 4, 5, 6, 7 };
     static const char *const label[8] = { "us", "sy", "ni", "id", "wa", "hi", "si", "st" };
-    double d[8], tot = 0;
-    for (int i = 0; i < 8; i++) {
-        unsigned long long a = c0->f[i], b = c1->f[i];
-        d[i] = b > a ? (double) (b - a) : 0;
-        tot += d[i];
+    double d[8], tot;
+    /* -1: procps-ng 4.0.4 in batch mode lists every second CPU. */
+    for (int cpu = btop_percpu ? 0 : -1; cpu < (btop_percpu ? c1->npc : 0); cpu += btop_percpu ? 2 : 1) {
+        tot = 0;
+        for (int i = 0; i < 8; i++) {
+            unsigned long long a = cpu < 0 ? c0->f[i] : c0->pc[cpu][i];
+            unsigned long long b = cpu < 0 ? c1->f[i] : c1->pc[cpu][i];
+            d[i] = b > a ? (double) (b - a) : 0;
+            tot += d[i];
+        }
+        if (cpu < 0) printf ("%%Cpu(s):");
+        else printf ("%%Cpu%-3d:", cpu);
+        for (int i = 0; i < 8; i++)
+            printf ("%5.1f %s%s", tot > 0 ? d[order[i]] * 100.0 / tot : (order[i] == 3 ? 100.0 : 0.0),
+                    label[i], i < 7 ? "," : " ");
+        putchar ('\n');
     }
-    printf ("%%Cpu(s):");
-    for (int i = 0; i < 8; i++)
-        printf ("%5.1f %s%s", tot > 0 ? d[order[i]] * 100.0 / tot : (order[i] == 3 ? 100.0 : 0.0),
-                label[i], i < 7 ? "," : " ");
-    putchar ('\n');
 
     long free_kb, cache_kb;
     btop_meminfo_extra (&free_kb, &cache_kb);
@@ -719,6 +742,8 @@ btop_procps_header (const btop_sys *sys, const btop_proc *procs, int n,
                                         " total, ", " free, ", " used. ", " avail Mem \n" };
     for (int i = 0; i < 8; i++) {
         if (i == 0) printf ("%ciB Mem : ", *ul);
+        /* and leaves out the swap line with -1. */
+        if (i == 4 && btop_percpu) break;
         if (i == 4) printf ("%ciB Swap: ", *ul);
         printf (fmt, v[i]);
         fputs (sep[i], stdout);
@@ -1136,6 +1161,8 @@ top_builtin (WORD_LIST *list)
 
     btop_threads = btop_cmdline = btop_sort_reverse = 0;
     btop_mem_unit = 1;   /* MiB, as procps top starts */
+    btop_task_unit = -1;
+    btop_percpu = 0;
     while (list) {
         const char *w = list->word->word;
         if (!w || !*w || w[0] != '-') break;
@@ -1157,13 +1184,13 @@ top_builtin (WORD_LIST *list)
                 "threads-show", "H", "idle-toggle", "i", "iterations", "n",
                 "sort-override", "o", "pid", "p", "accum-time-toggle", "S",
                 "filter-only-euser", "u", "filter-any-user", "U", "width", "w",
-                "scale-summary-mem", "E", "list-fields", "O", "version", "V", "help", "h", NULL };
+                "scale-summary-mem", "E", "scale-task-mem", "e", "single-cpu-toggle", "1", "secure-mode", "s", "list-fields", "O", "version", "V", "help", "h", NULL };
             const char *eq = strchr (w + 2, '=');
             size_t nl = eq ? (size_t) (eq - w - 2) : strlen (w + 2);
             const char *sc = NULL;
             for (int k = 0; lmap[k]; k += 2)
                 if (strlen (lmap[k]) == nl && !strncmp (w + 2, lmap[k], nl)) sc = lmap[k + 1];
-            if (!sc || (eq && strchr ("bcHiShOV", *sc))) {
+            if (!sc || (eq && strchr ("bcHiShOV1s", *sc))) {
                 builtin_error ("unrecognized option '%s'", w);
                 return EXECUTION_FAILURE;
             }
@@ -1180,7 +1207,8 @@ top_builtin (WORD_LIST *list)
             if (c == 'b') { batch = 1; continue; }
             if (c == 'c') { btop_cmdline = 1; continue; }
             if (c == 'H') { btop_threads = 1; continue; }
-            if (c == 'i' || c == 'S') continue;
+            if (c == 'i' || c == 'S' || c == 's') continue;   /* -s: secure mode; batch has no commands */
+            if (c == '1') { btop_percpu = !btop_percpu; continue; }
             if (c == 'O') {
                 for (int k = 0; btop_fields[k].field; k++) puts (btop_fields[k].field);
                 return sh_chkwrite (EXECUTION_SUCCESS);
@@ -1194,7 +1222,7 @@ top_builtin (WORD_LIST *list)
                 for (char **dp = top_doc; *dp; dp++) puts (*dp);
                 return EX_USAGE;
             }
-            if (!strchr ("ndorwpuUE", c)) { builtin_error ("unknown option: -%c", c); return EX_USAGE; }
+            if (!strchr ("ndorwpuUEe", c)) { builtin_error ("unknown option: -%c", c); return EX_USAGE; }
             const char *v = NULL;
             if (w[i + 1]) v = w + i + 1;
             else if (c == 'w') {
@@ -1205,7 +1233,7 @@ top_builtin (WORD_LIST *list)
             } else if (list->next) { list = list->next; v = list->word->word; }
             else {
                 static const char *const need[] = { "n", "COUNT", "d", "SEC", "o", "COLUMN",
-                    "r", "N", "p", "PID", "u", "USER", "U", "USER", "E", "UNIT", NULL };
+                    "r", "N", "p", "PID", "u", "USER", "U", "USER", "E", "UNIT", "e", "UNIT", NULL };
                 const char *what = "VALUE";
                 for (int k = 0; need[k]; k += 2) if (need[k][0] == c) what = need[k + 1];
                 builtin_error ("-%c requires %s", c, what);
@@ -1229,6 +1257,12 @@ top_builtin (WORD_LIST *list)
                 const char *u = v[0] && !v[1] ? strchr ("kmgtpe", v[0]) : NULL;
                 if (!u) { builtin_error ("bad memory scaling arg '%s'", v); return EXECUTION_FAILURE; }
                 btop_mem_unit = (int) (u - "kmgtpe");
+                break;
+            }
+            case 'e': {
+                const char *u = v[0] && !v[1] ? strchr ("kmgtp", v[0]) : NULL;
+                if (!u) { builtin_error ("bad memory scaling arg '%s'", v); return EXECUTION_FAILURE; }
+                btop_task_unit = (int) (u - "kmgtp");
                 break;
             }
             case 'r':
@@ -1319,7 +1353,9 @@ char *top_doc[] = {
     "    -c            show each command line instead of the program name.",
     "    -H            batch: one row per thread; -p selects whole thread groups.",
     "    -E UNIT       summary memory unit: k, m (default), g, t, p or e.",
-    "    -i -S         accepted for procps compatibility; no effect.",
+    "    -e UNIT       task memory unit (VIRT RES SHR): k, m, g, t or p.",
+    "    -1            a CPU line for each processor in place of %Cpu(s).",
+    "    -i -S -s      accepted for procps compatibility; no effect.",
     "Long spellings: --batch-mode, --iterations, --delay, --pid, --width,",
     "--sort-override, --cmdline-toggle, --threads-show, --scale-summary-mem,",
     "--filter-only-euser, --filter-any-user, --idle-toggle, --accum-time-toggle.",
