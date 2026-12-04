@@ -227,6 +227,7 @@
       "lz4",
       "unlz4",
       "lz4cat",
+      "bzip2recover",
       "pcre",
       "obj",
       "index",
@@ -313,6 +314,7 @@
       "lz4",
       "unlz4",
       "lz4cat",
+      "bzip2recover",
       "gpu",
       "ptybroker",
       "bashpoll"

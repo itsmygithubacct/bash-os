@@ -118,6 +118,7 @@ zstdcat|zstdcat [FILE...]
 lz4|lz4 [arg] [input] [output]
 unlz4|unlz4 [arg] [input] [output]
 lz4cat|lz4cat [FILE...]
+bzip2recover|bzip2recover damaged_file_name
 
 # util-linux family (imported 2026-09-06 from the upstream collection)
 flock|flock [-sxun] [-w SECONDS] [-E N] FD | FILE [command [args] | -c CMD]

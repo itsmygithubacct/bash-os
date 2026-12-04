@@ -206,3 +206,4 @@ zstdcat
 lz4
 unlz4
 lz4cat
+bzip2recover
