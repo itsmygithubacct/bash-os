@@ -51,8 +51,10 @@
  	{
 --- parse.y
 +++ parse.y
-@@ -6280,0 +6281 @@
+@@ -6280,2 +6281,3 @@
+ #if defined (PROMPT_STRING_DECODE)
 +  extern int bashos_dash_mode;
+   size_t result_size;
 @@ -6294 +6295 @@
 -      if (posixly_correct && c == '!')
 +      if (!bashos_dash_mode && posixly_correct && c == '!')
@@ -61,8 +63,10 @@
 +      if (!bashos_dash_mode && c == '\\')
 --- y.tab.c
 +++ y.tab.c
-@@ -8639,0 +8640 @@
+@@ -8639,2 +8640,3 @@
+ #if defined (PROMPT_STRING_DECODE)
 +  extern int bashos_dash_mode;
+   size_t result_size;
 @@ -8653 +8654 @@
 -      if (posixly_correct && c == '!')
 +      if (!bashos_dash_mode && posixly_correct && c == '!')
