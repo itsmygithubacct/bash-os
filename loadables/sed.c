@@ -1228,16 +1228,39 @@ static bs_output bs_stdout, bs_stderr;
    pending-newline state. */
 static bs_output bs_wstdout, bs_wstderr;
 
+/* GNU sed's output failures: "couldn't write N items to NAME: ERR" for a
+   write, "couldn't flush NAME: ERR" for a flush; the first one is reported
+   and the status is 4. */
+static int bs_write_failed;
+static const char *bs_output_name (FILE *fp);
+
+static void
+bs_output_failure (FILE *fp, size_t items)
+{
+    int e = errno ? errno : EIO;
+    if (!bs_write_failed) {
+        if (items)
+            builtin_error ("couldn't write %zu item%s to %s: %s", items, items == 1 ? "" : "s",
+                           bs_output_name (fp), strerror (e));
+        else
+            builtin_error ("couldn't flush %s: %s", bs_output_name (fp), strerror (e));
+    }
+    bs_write_failed = 1;
+    bs_runtime_error = 1; bs_io_error = 4;
+}
+
 /* An unterminated pattern stays unterminated until another record is printed
    to the same output during this invocation (for example, p plus auto-print). */
 static void
 bs_emit (bs_output *out, const char *data, size_t len, int newline)
 {
-    if (out->missing_newline) fputc (bs_delim, out->fp);
-    if (len) fwrite (data, 1, len, out->fp);
-    if (newline) fputc (bs_delim, out->fp);
+    errno = 0;
+    /* A line-buffered stream writes at the newline: that is a flush. */
+    if (out->missing_newline && fputc (bs_delim, out->fp) == EOF) bs_output_failure (out->fp, 0);
+    if (len && fwrite (data, 1, len, out->fp) != len) bs_output_failure (out->fp, len);
+    if (newline && fputc (bs_delim, out->fp) == EOF) bs_output_failure (out->fp, 0);
     out->missing_newline = !newline;
-    if (bs_unbuffered) fflush (out->fp);
+    if (bs_unbuffered && fflush (out->fp) == EOF) bs_output_failure (out->fp, 0);
 }
 
 /* Append-file bytes are verbatim, including an unterminated final record.
@@ -1648,6 +1671,16 @@ bs_get_wstream (const char *path)
     return &bs_wstreams[bs_n_wstreams++].out;
 }
 
+static const char *
+bs_output_name (FILE *fp)
+{
+    if (fp == stdout) return "stdout";
+    if (fp == stderr) return "stderr";
+    for (int i = 0; i < bs_n_wstreams; i++)
+        if (bs_wstreams[i].out.fp == fp) return bs_wstreams[i].path;
+    return "<unknown>";
+}
+
 static int
 bs_close_wstreams (void)
 {
@@ -1655,8 +1688,17 @@ bs_close_wstreams (void)
     for (int i = 0; i < bs_n_wstreams; i++) {
         FILE *fp = bs_wstreams[i].out.fp;
         int error = ferror (fp);
-        if (fclose (fp) != 0 || error) {
-            builtin_error ("%s: write error", bs_wstreams[i].path);
+        errno = 0;
+        if (fflush (fp) == EOF || error) {
+            /* GNU sed flushes w files as it exits, when it no longer knows
+               their names. */
+            if (!bs_write_failed)
+                builtin_error ("couldn't flush <unknown>: %s", strerror (errno ? errno : EIO));
+            bs_write_failed = 1;
+            failed = 1;
+        }
+        if (fclose (fp) != 0 && !failed) {
+            builtin_error ("couldn't close %s: %s", bs_wstreams[i].path, strerror (errno));
             failed = 1;
         }
         free (bs_wstreams[i].path);
@@ -3508,10 +3550,9 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
     }
 done:
     if (in->error || bs_interrupted ()) bs_runtime_error = 1;
-    if (fflush (out->fp) == EOF || ferror (out->fp)) {
-        builtin_error ("write error: %s", strerror (errno));
-        bs_runtime_error = 1; bs_io_error = 4;
-    }
+    errno = 0;
+    if (fflush (out->fp) == EOF || ferror (out->fp))
+        bs_output_failure (out->fp, 0);
     if (pat.failed || hold.failed || a_queue.failed) bs_runtime_error = 1;
     bs_str_free (&pat); bs_str_free (&hold); bs_str_free (&a_queue);
     free (range_active);
@@ -3856,7 +3897,7 @@ sed_main (WORD_LIST *list)
 {
     int suppress_default = 0, extended = 0, separate = 0;
     int inplace = 0, unbuffered = 0;
-    bs_list_width = 70; bs_io_error = 0; bs_unbuffered = 0; bs_interrupt_signal = 0;
+    bs_list_width = 70; bs_io_error = 0; bs_write_failed = 0; bs_unbuffered = 0; bs_interrupt_signal = 0;
     bs_debug = bs_posix = 0; bs_delim = '\n'; bs_sandbox = 0; bs_follow_symlinks = 0;
     char inplace_suffix[64] = {0};
     char *script = NULL;
