@@ -1071,6 +1071,13 @@ int ssh_crypto_init(void)
     UNUSED_VAR(size_t i);
     int rc;
 
+    /* Mbed TLS 4 stores an RSA private key in PSA. Generate, import and
+       sign return PSA_ERROR_BAD_STATE until psa_crypto_init() has run.
+       Calling it again is a no-op once the library is up. */
+    if (psa_crypto_init() != PSA_SUCCESS) {
+        return SSH_ERROR;
+    }
+
     if (libmbedcrypto_initialized) {
         return SSH_OK;
     }

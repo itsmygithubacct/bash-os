@@ -614,6 +614,9 @@ ssh_key pki_key_dup(const ssh_key key, int demote)
                 goto fail;
             }
 #if MBEDTLS_VERSION_MAJOR >= 4
+            /* copy_from_psa rejects a context whose pk_info is already set.
+               malloc leaves that pointer uninitialized. */
+            mbedtls_pk_init(new->pk);
             if (!demote && (key->flags & SSH_KEY_FLAG_PRIVATE)) {
                 rc = mbedtls_pk_copy_from_psa(key->pk->priv_id, new->pk);
             } else if (key->pk->pub_raw_len != 0) {
