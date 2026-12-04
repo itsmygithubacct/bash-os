@@ -937,7 +937,7 @@ static void pax_set_acls(const char *name, const char *access, const char *dflt)
 
 /* Directory owner and times are set once the members inside it have been
    extracted (as GNU tar does), so later members do not disturb them. */
-struct pax_delayed { char *name, *acl_access, *acl_default; time_t mtime; mode_t mode; uid_t uid; gid_t gid; int owner; };
+struct pax_delayed { char *name, *acl_access, *acl_default; time_t mtime; mode_t mode; uid_t uid; gid_t gid; int owner, perms; };
 struct pax_delayed_list { struct pax_delayed *v; size_t n, cap; };
 
 static int pax_inside(const char *dir, const char *name){
@@ -955,6 +955,8 @@ static int pax_finish_dirs(struct pax_delayed_list *l, const char *name,
             if(pax_chown(d->name, d->uid, d->gid, options, 0) < 0) rc = -1;
             else if(d->mode & 07000) chmod(d->name, d->mode & 07777);
         }
+        /* tar -p: the archived mode with no umask, sticky and setgid bits too. */
+        if(d->perms) chmod(d->name, d->mode & 07777);
         if(d->acl_access || d->acl_default) pax_set_acls(d->name, d->acl_access, d->acl_default);
         if(!options->fresh_mtime) set_mtime(d->name, d->mtime, 0);
         free(d->name); free(d->acl_access); free(d->acl_default);
@@ -977,6 +979,7 @@ static int pax_delay_dir(struct pax_delayed_list *l, const char *name, time_t mt
     size_t len = strlen(d->name);
     while(len > 1 && d->name[len-1] == '/') d->name[--len] = 0;
     d->mtime = mtime; d->mode = mode; d->owner = options->same_owner;
+    d->perms = options->tar_mode && options->preserve;
     if(options->acls && ((eff->acl_access && !(d->acl_access = strdup(eff->acl_access))) ||
                          (eff->acl_default && !(d->acl_default = strdup(eff->acl_default)))))
         return -1;
