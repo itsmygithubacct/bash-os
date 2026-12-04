@@ -41,6 +41,7 @@
 #include <termios.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include "loadables.h"
 #include "unwind_prot.h"
@@ -192,6 +193,9 @@ bm_wait (int fd, short events)
     }
 }
 
+/* :f, which get_key returns as one key. */
+#define BM_KEY_FILE 0x1f0
+
 static int
 bm_get_key (bm_session *s, int hint, const char *next_file)
 {
@@ -212,6 +216,8 @@ bm_get_key (bm_session *s, int hint, const char *next_file)
         if (c == ':') {
             c = bl_read_key_checked (s->tty, bm_check_interrupt);
             if (c == 'n') return ':';
+            if (c == 'f') return BM_KEY_FILE;
+            if (c == '!') return '!';
             continue;
         }
         switch (c) {
@@ -295,12 +301,87 @@ bm_read_line (bm_session *s, FILE *f)
     }
 }
 
+/* The command list h, H and ? show, in our own words (a4-111). */
 static void
 bm_show_key_help (void)
 {
-    fputs ("\r\nhelp: space/f next page, enter/j next line, /PATTERN search, q quit\r\n",
-           stderr);
+    static const char *lines[] = {
+        "A number k typed before a command changes how far it goes; the default",
+        "is in brackets, and * marks a k that is kept for the next time.",
+        "-------------------------------------------------------------------------------",
+        "<space>                 Show the next k lines [one screen]",
+        "z                       Show the next k lines [one screen]*",
+        "<return>  j             Show the next k lines [1]*",
+        "d  ctrl-D               Scroll k lines [half a screen]*",
+        "q  Q                    Leave more",
+        "s                       Skip k lines, then show a screen [1]",
+        "f                       Skip k screens [1]",
+        "b  ctrl-B               Go back k screens [1]",
+        "=                       Show the current line number",
+        "/<regular expression>   Find the k-th line that matches [1]",
+        "!<cmd>  :!<cmd>         Run <cmd> in a shell",
+        "v                       Edit the file with $VISUAL or $EDITOR at this line",
+        ":n                      Go to the next file",
+        ":f                      Show the file name and the current line",
+        ".                       Do the last command again",
+        "h  H  ?                 Show this list",
+        "-------------------------------------------------------------------------------",
+        NULL
+    };
+    fputs ("\r", stderr);
+    for (int i = 0; lines[i]; i++)
+        fprintf (stderr, "%s\r\n", lines[i]);
     fflush (stderr);
+}
+
+/* The file being shown, for :f and v. */
+static const char *bm_cur_name;
+
+/* Run COMMAND with /bin/sh on the terminal, in cooked mode. */
+static void
+bm_run_shell (bm_session *s, const char *command, const char *arg1, const char *arg2)
+{
+    fflush (stdout);
+    tcsetattr (s->tty, TCSANOW, &s->saved);
+    pid_t pid = fork ();
+    if (pid == 0) {
+        signal (SIGINT, SIG_DFL);
+        signal (SIGQUIT, SIG_DFL);
+        dup2 (s->tty, STDIN_FILENO);
+        execl ("/bin/sh", "sh", "-c", command, "more", arg1, arg2, (char *) NULL);
+        _exit (127);
+    }
+    if (pid > 0) {
+        int status;
+        while (waitpid (pid, &status, 0) < 0 && errno == EINTR) {}
+    }
+}
+
+/* Read a command line after "!" at the prompt. */
+static int
+bm_prompt_line (bm_session *s, const char *label, char *buf, size_t bufsz)
+{
+    if (bm_cbreak (s) < 0) return -1;
+    fputs (label, stderr);
+    fflush (stderr);
+    size_t n = 0;
+    for (;;) {
+        int c = bl_read_key_checked (s->tty, bm_check_interrupt);
+        if (c == BL_KEY_NONE) { tcsetattr (s->tty, TCSANOW, &s->saved); return -1; }
+        if (c == BL_KEY_RET) break;
+        if (c == BL_KEY_BS) {
+            if (n) { n--; fputs ("\b \b", stderr); fflush (stderr); }
+            continue;
+        }
+        if (c >= 0x100 || !isprint (c) || n + 1 >= bufsz) continue;
+        buf[n++] = (char) c;
+        fputc (c, stderr);
+        fflush (stderr);
+    }
+    buf[n] = '\0';
+    fputs ("\r\n", stderr);
+    tcsetattr (s->tty, TCSANOW, &s->saved);
+    return 0;
 }
 
 static int
@@ -362,6 +443,7 @@ bm_pager (FILE *f, int rows, int hint)
     add_unwind_protect (bm_cleanup, &s);
     int interactive = bm_open_terminal (&s);
     int shown = 0, page = rows, half = rows > 1 ? rows / 2 : 1, prev_blank = 0;
+    int last_k = 0, last_count = 0;
     struct stat st;
     if (fstat (fileno (f), &st) == 0 && S_ISREG (st.st_mode)) s.size = st.st_size;
     int rc = EXECUTION_SUCCESS;
@@ -432,9 +514,49 @@ bm_pager (FILE *f, int rows, int hint)
                 rows = page = bm_screen_rows ();
                 bm_resize_seen = 0;
             }
+            /* "." repeats the last command with its count (a4-111). */
+            if (k == '.' && last_k) { k = last_k; s.count = last_count; }
+            else if (k > 0 && k != '.' && k != 'h' && k != 'H' && k != '?' && k != '='
+                     && k != BM_KEY_FILE) { last_k = k; last_count = s.count; }
             if (k == 'q' || k == 'Q') { rc = BM_QUIT; goto done; }
             if (k == ':') { rc = BM_NEXT; goto done; }
             if (k == '=') { fprintf (stderr, "%ld\r\n", s.line_no); continue; }
+            if (k == BM_KEY_FILE) {
+                if (bm_cur_name) fprintf (stderr, "\"%s\" line %ld\r\n", bm_cur_name, s.line_no);
+                else fprintf (stderr, "line %ld\r\n", s.line_no);
+                continue;
+            }
+            if (k == '!') {
+                char cmd[1024];
+                if (bm_prompt_line (&s, "!", cmd, sizeof cmd) == 0 && cmd[0]) {
+                    bm_run_shell (&s, cmd, NULL, NULL);
+                    fputs ("------------------------\r\n", stderr);
+                }
+                continue;
+            }
+            if (k == 'v') {
+                if (bm_cur_name && strcmp (bm_cur_name, "-")) {
+                    const char *ed = getenv ("VISUAL");
+                    if (!ed || !*ed) ed = getenv ("EDITOR");
+                    if (!ed || !*ed) ed = "vi";
+                    char line[32], *cmd = NULL;
+                    long at = s.line_no - rows + 1;
+                    snprintf (line, sizeof line, "+%ld", at > 1 ? at : 1);
+                    if (asprintf (&cmd, "%s \"$1\" \"$2\"", ed) > 0) {
+                        bm_run_shell (&s, cmd, line, bm_cur_name);
+                        free (cmd);
+                    }
+                    fputs ("------------------------\r\n", stderr);
+                }
+                continue;
+            }
+            if (k == 's') {
+                long skip = s.count ? s.count : 1, done_lines = 0;
+                while (done_lines < skip && bm_read_line (&s, f) >= 0) done_lines++;
+                fprintf (stderr, "\r\n...skipping %ld line%s\r\n", skip, skip == 1 ? "" : "s");
+                page = rows; shown = 0;
+                break;
+            }
             if (k == 'b' || k == 2) {
                 long pages = s.count ? s.count : 1;
                 long back = pages >= LONG_MAX / rows - 1 ? LONG_MAX : (pages + 1) * rows;
@@ -565,6 +687,7 @@ bm_page_input (FILE *f, int rows, int hint)
     begin_unwind_frame ("more input");
     add_unwind_protect (bm_close_input, f);
     int result = bm_pager (f, rows, hint);
+    bm_cur_name = NULL;
     run_unwind_frame ("more input");
     return result;
 }
@@ -710,6 +833,7 @@ more_main (WORD_LIST *list)
            operand. The documented '-' extension continues to read stdin. */
         if (n_files > 1 || (!isatty (STDOUT_FILENO) && strcmp (p->word->word, "-")))
             printf ("::::::::::::::\n%s\n::::::::::::::\n", p->word->word);
+        bm_cur_name = p->word->word;
         int result = bm_page_input (f, rows, hint);
         if (result == BM_NEXT) continue;
         if (result != EXECUTION_SUCCESS && result != BM_QUIT)
