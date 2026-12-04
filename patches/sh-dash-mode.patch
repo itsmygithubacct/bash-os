@@ -2601,3 +2601,76 @@
  		  return (EX_BADUSAGE);
  		}
  	      sh_invalidid (name);
+
+--- subst.c
++++ subst.c
+@@ -9893,7 +9893,7 @@
+       local_pflags |= PF_ALLINDS;
+     }
+ 
+-  if (bashos_dash_mode && (c == ':' || want_patsub || want_casemod || c == '@' || (name[0] == '!' && name[1])))
++  if (bashos_dash_mode && (c == ':' || want_patsub || want_casemod || c == '@' || (name[0] == '!' && name[1]) || strchr (name, '[')))
+     goto bad_substitution;
+ 
+   /* Catch the valid and invalid brace expressions that made it through the
+@@ -10278,7 +10278,10 @@
+     case '\0':
+ bad_substitution:
+       set_exit_status (EXECUTION_FAILURE);
+-      report_error (_("%s: bad substitution"), string ? string : "??");
++      if (bashos_dash_mode)
++        report_error (_("Bad substitution"));
++      else
++        report_error (_("%s: bad substitution"), string ? string : "??");
+       FREE (value);
+       FREE (temp);
+       free (name);
+@@ -10310,7 +10313,10 @@
+ 	{
+ 	  free (name);
+ 	  set_exit_status (EXECUTION_FAILURE);
+-	  report_error (_("%s: bad substitution"), string ? string : "??");
++	  if (bashos_dash_mode)
++	    report_error (_("Bad substitution"));
++	  else
++	    report_error (_("%s: bad substitution"), string ? string : "??");
+ 	  return (temp1 == &expand_param_error ? &expand_wdesc_error : &expand_wdesc_fatal);
+ 	}
+ 
+--- redir.c
++++ redir.c
+@@ -202,7 +202,10 @@
+       break;
+ 
+     case NOCLOBBER_REDIRECT:
+-      internal_error ("%s: %s", filename, _("cannot overwrite existing file"));
++      if (bashos_dash_mode)
++        internal_error ("cannot create %s: File exists", filename);
++      else
++        internal_error ("%s: %s", filename, _("cannot overwrite existing file"));
+       break;
+ 
+ #if defined (RESTRICTED_SHELL)
+--- variables.c
++++ variables.c
+@@ -724,7 +724,9 @@
+ 	"RANDOM", "SRANDOM", "SECONDS", "UID", "EUID", "HOSTNAME", "HOSTTYPE",
+ 	"MACHTYPE", "OSTYPE", "BASH", "BASHPID", "BASH_VERSINFO", "BASH_ARGV0",
+ 	"EPOCHSECONDS", "EPOCHREALTIME", "BASH_MONOSECONDS", "GROUPS",
+-	"HISTCMD", "DIRSTACK", 0
++	"HISTCMD", "DIRSTACK", "PIPESTATUS", "BASH_SOURCE", "BASH_LINENO",
++	"BASH_ARGC", "BASH_ARGV", "BASH_ALIASES", "BASH_CMDS",
++	"BASH_EXECUTION_STRING", 0
+       };
+       int i;
+ 
+@@ -6334,6 +6336,9 @@
+   register int i;
+   char *t, tbuf[INT_STRLEN_BOUND(int) + 1];
+ 
++  if (bashos_dash_mode)
++    return;		/* dash has no PIPESTATUS */
++
+   v = find_variable ("PIPESTATUS");
+   if (v == 0)
+     v = make_new_array_variable ("PIPESTATUS");
