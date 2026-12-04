@@ -443,7 +443,8 @@ bawk_lex_string (bawk_lex *L, const char *src)
         if (*p == '"') {
             p++;
             char *buf = NULL; size_t blen = 0, bcap = 0;
-            while (*p && *p != '"') {
+            const char *sstart = p;
+            while (*p && *p != '"' && *p != '\n') {
                 if (*p == '\\' && p[1]) {
                     p++;
                     if (!strchr ("ntrabfv\\\"x01234567", *p)) {
@@ -483,7 +484,27 @@ bawk_lex_string (bawk_lex *L, const char *src)
                 }
                 buf[blen++] = *p++;
             }
-            if (*p != '"') { free(buf); builtin_error("unterminated string"); return -1; }
+            if (*p != '"') {
+                /* A string may not run past the end of its line. */
+                size_t ls = (size_t) (sstart - 1 - src), le = ls;
+                long line = 1;
+                while (ls > 0 && src[ls - 1] != '\n') ls--;
+                while (src[le] && src[le] != '\n') le++;
+                free (buf);
+                fflush (stdout);
+                if (bawk_lex_mawk) {
+                    for (const char *k = src; k < sstart; k++) if (*k == '\n') line++;
+                    size_t n = (size_t) (src + le - sstart);
+                    builtin_error ("line %ld: runaway string constant \"%.*s ...", line,
+                                   (int) (n < 10 ? n : 10), sstart);
+                } else {
+                    char loc[512];
+                    bawk_srcloc ((size_t) (sstart - 1 - src), loc, sizeof loc);
+                    builtin_error ("%s: %.*s", loc, (int) (le - ls), src + ls);
+                    builtin_error ("%s: %*s^ unterminated string", loc, (int) ((size_t) (sstart - 1 - src) - ls), "");
+                }
+                return -1;
+            }
             p++;
             if (!buf) buf = bawk_strdup ("");
             else buf[blen] = '\0';
@@ -1319,6 +1340,7 @@ bawk_parse_primary (bawk_parser *P)
         bawk_advance(P);
         bawk_node *n = bawk_new (P, N_DOLLAR);
         n->A = bawk_parse_field_operand (P);
+        if (!n->A) return NULL;             /* a bare $ is a syntax error */
         if (bawk_peek(P)->kind == T_INC || bawk_peek(P)->kind == T_DEC) {
             bawk_tok op = bawk_advance(P)->kind;
             return bawk_parse_incdec_node (P, n, op, 0);
