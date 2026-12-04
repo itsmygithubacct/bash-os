@@ -201,7 +201,7 @@ bts_get_affinity (pid_t pid, cpu_set_t *set)
 {
   if (sched_getaffinity (pid, sizeof *set, set) < 0)
     {
-      builtin_error ("sched_getaffinity %ld: %s", (long) pid, strerror (errno));
+      builtin_error ("failed to get pid %ld's affinity: %s", (long) pid, strerror (errno));
       return EXECUTION_FAILURE;
     }
   return EXECUTION_SUCCESS;
@@ -212,7 +212,7 @@ bts_set_affinity (pid_t pid, const cpu_set_t *set)
 {
   if (sched_setaffinity (pid, sizeof *set, set) < 0)
     {
-      builtin_error ("sched_setaffinity %ld: %s", (long) pid, strerror (errno));
+      builtin_error ("failed to set pid %ld's affinity: %s", (long) pid, strerror (errno));
       return EXECUTION_FAILURE;
     }
   return EXECUTION_SUCCESS;
@@ -269,7 +269,7 @@ bts_run_command (const cpu_set_t *set, WORD_LIST *cmd)
       bos_child_wait_child (&child_wait);
       if (sched_setaffinity (0, sizeof *set, set) < 0)
         {
-          fprintf (stderr, "taskset: sched_setaffinity: %s\n", strerror (errno));
+          fprintf (stderr, "taskset: failed to set pid %ld's affinity: %s\n", (long) getpid (), strerror (errno));
           _exit (EXECUTION_FAILURE);
         }
       execvp (argv[0], argv);
