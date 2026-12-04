@@ -599,7 +599,9 @@ bsc_record_cmd (WORD_LIST *args)
                 if (flush_mode) { fflush (fout); fdatasync (fileno (fout)); }
             }
             double now = bsc_now_secs ();
-            if (ftim) {
+            /* With only the input logged, the timing file describes only
+               the input, as util-linux's does (a4-094). */
+            if (ftim && (!fin || fout)) {
                 bsc_timing_event (ftim, timing_advanced, 'O', now - last_tick, n);
                 if (flush_mode) { fflush (ftim); fdatasync (fileno (ftim)); }
             }
@@ -611,7 +613,8 @@ bsc_record_cmd (WORD_LIST *args)
                 }
                 if (flush_mode) { fflush (fcast); fdatasync (fileno (fcast)); }
             }
-            last_tick = now;
+            if (!ftim || !fin || fout)
+                last_tick = now;
             output_seen += n;
             if (output_limit >= 0 && output_seen > output_limit) {
                 if (!quiet) printf ("Script terminated, max output files size %lld exceeded.\n", output_limit);
