@@ -97,6 +97,8 @@ with tempfile.TemporaryDirectory(prefix='sol-coreutils-bench-') as directory:
             assert not result.stderr,(label,name,result.stderr)
             data=result.stdout
             if kind=='permutation':
+                # Seeded --random-source matches GNU shuf 9.7 (sol-coreutils-check.py).
+                # This loop only checks that the sample is a permutation.
                 lines=data.splitlines(); assert len(lines)==count*100
                 for i in range(count): assert collections.Counter(lines[i*100:(i+1)*100])==collections.Counter(str(i).encode() for i in range(1,101))
             elif kind=='yes': assert data==b'fixture\n'*(4096*count)

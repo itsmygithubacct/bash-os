@@ -160,7 +160,8 @@ class Checks(unittest.TestCase):
                 self.assertFalse(collections.Counter(lines) - collections.Counter(population))
                 outputs.append(p.stdout)
             self.assertEqual(len(set(outputs)),1)
-        # The order for a given source is fixed, but it is not GNU's order.
+        # The order for a given source is fixed. GNU byte equality is
+        # test_seeded_shuf_matches_gnu, below.
         p = run(['coreutils','shuf',source,'-i','1-10']); self.good(p)
         self.assertEqual(sorted(p.stdout.split()), sorted(str(i).encode() for i in range(1,11)))
         self.assertEqual(run(['coreutils','shuf',source,'-i','1-10']).stdout, p.stdout)
@@ -189,6 +190,78 @@ class Checks(unittest.TestCase):
         p = run(['coreutils','shred','-n','0','-z','-u','-s','8192',target])
         self.assertNotEqual(p.returncode, 0); self.assertTrue(p.stderr)
         self.assertTrue(target.is_symlink())
+
+    def test_seeded_shuf_matches_gnu(self):
+        """--random-source matches GNU shuf 9.7 across input sizes.
+
+        Unseeded draws read the kernel and are not compared. A difference
+        here is a failed deal, not an accepted contract gap: docs/sol-coreutils.md
+        says the buffered integer and Fisher-Yates leftover match GNU shuf 9.7.
+        """
+        words = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+        blobs = {
+            'alpha': b'abcdefghijklmnopqrstuvwxyz0123456789',
+            'ascii0': b'0' * 32,
+            'nul': b'\0' * 64,
+            'ab': b'ab',
+            'seq': bytes(range(1, 256)) * 8,
+            'ff': b'\xff' * 8,
+            'empty': b'',
+            'one': b'\x01',
+        }
+        paths = {}
+        for name, data in blobs.items():
+            path = self.root / name
+            path.write_bytes(data)
+            paths[name] = path
+        space = self.root / 'has space'
+        space.write_bytes(b'')
+        paths['space'] = space
+        lines = self.root / 'lines'
+        lines.write_bytes(''.join(w + '\n' for w in words).encode())
+        zlines = self.root / 'zlines'
+        zlines.write_bytes(b'p\0q\0r\0s\0')
+
+        def both(source, args):
+            src = str(paths[source])
+            gnu_env = {**os.environ, 'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}
+            g = subprocess.run(['/usr/bin/shuf', '--random-source=' + src, *args],
+                               capture_output=True, timeout=20, env=gnu_env)
+            p = run(['coreutils', 'shuf', '--random-source=' + src, *args])
+            detail = (source, args, p.returncode, g.returncode, p.stdout, g.stdout, p.stderr, g.stderr)
+            self.assertEqual(p.returncode, g.returncode, detail)
+            self.assertEqual(p.stdout, g.stdout, detail)
+            self.assertEqual(p.stderr, g.stderr, detail)
+
+        for n in (1, 2, 3, 4, 5, 8):
+            both('ascii0', ['-e', *words[:n]])
+            both('alpha', ['-e', *words[:n]])
+            both('nul', ['-e', *words[:n]])
+        both('ab', ['-e', *words])
+        both('alpha', ['-n', '2', '-e', *words[:5]])
+        both('alpha', ['-n', '3', '-e', *words[:5]])
+        both('alpha', ['-r', '-n', '4', '-e', *words[:5]])
+        both('alpha', ['-r', '-n', '6', '-e', *words[:5]])
+        both('ascii0', ['-i', '1-12'])
+        both('nul', ['-i', '1-12'])
+        both('alpha', ['-i', '1-5'])
+        both('alpha', ['-i', '1-20'])
+        both('seq', ['-i', '1-50'])
+        both('seq', ['-i', '1-200'])
+        both('seq', ['-n', '3', '-i', '1-300'])
+        both('seq', ['-i', '7-7'])
+        both('ascii0', ['-n', '0', '-i', '1-10'])
+        both('alpha', [str(lines)])
+        both('seq', ['-z', str(zlines)])
+        both('alpha', ['-e', *words[:5]])
+        both('empty', ['-e', *words[:5]])
+        both('one', ['-i', '1-30'])
+        both('ff', ['-i', '1-30'])
+        both('space', ['-e', 'a', 'b'])
+        eight = self.root / 'eight'
+        eight.write_bytes(b'\0' * 8)
+        paths['eight'] = eight
+        both('eight', ['-i', '1-30'])
 
 
 if __name__ == '__main__':

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "coreutils",
-  "reference": "Installed GNU coreutils command-line tools selected by each parity case, executed by the harness reference Bash. Seeded shuffle is only compared on a zero-count/single-item boundary because this loadable documents a different random-source algorithm from GNU.",
+  "reference": "Installed GNU coreutils command-line tools selected by each parity case, executed by the harness reference Bash. Seeded shuf --random-source permutations are compared with GNU shuf. Unseeded draws read the kernel and are not compared.",
   "coverage": [
     "Bash type/help metadata contract for the dispatcher",
     "tac with overlapping literal and NUL separators over private binary fixtures",
@@ -9,6 +9,7 @@
     "nproc OpenMP cap and ignore option with fixed environment values",
     "numfmt IEC conversion in both directions",
     "shuf zero-count and singleton range boundaries",
+    "shuf --random-source permutations for several input sizes, a two-byte source, and end of file",
     "install content, exact modes, and parent directory creation in the private tree",
     "mknod FIFO creation and shred zero-fill/unlink on private relative files",
     "Private FIFO default/explicit modes across umasks, existing-entry preservation, and restored masks after errors.",
@@ -20,7 +21,7 @@
     "Pass 8 (G120): the nproc, groups, yes, shred and tac verbs name themselves (not \"coreutils\" or \"VERB: VERB:\") and report option errors in GNU form."
   ],
   "exclusions": [
-    "Shuf permutation distribution and seeded output are not GNU byte-parity claims because the documented implementation uses a different random-source algorithm.",
+    "Unseeded shuf output is not compared: it reads the kernel. Seeded --random-source output is compared with GNU shuf for the sizes in shuf-random-source.",
     "Character and block device creation is deferred because the harness removes capabilities and has no device-node mock; physical shred erasure is not established by regular-file fixtures.",
     "The suite does not exercise yes's unbounded output, groups, or every unsupported GNU option."
   ],
@@ -759,6 +760,18 @@
       "script": "cu() { if [[ $(type -t coreutils) == builtin ]]; then coreutils \"$@\"; else \"$@\"; fi; }\ncu groups nosuch || echo \"rc=$?\"\ncu groups --bogus || echo \"rc=$?\"\ncu groups -x || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "shuf-random-source",
+      "kind": "parity",
+      "purpose": "Seeded --random-source matches GNU shuf across a zero-byte source, an ASCII source, a two-byte source, a head count, repeat mode, a line file and end-of-file. Unseeded draws are not compared.",
+      "script": "cu() { if [[ $(type -t coreutils) == builtin ]]; then coreutils \"$@\"; else \"$@\"; fi; }\nshopt -s extglob\nprintf '%s' '00000000000000000000000000000000' > ascii0\nprintf '%s' 'abcdefghijklmnopqrstuvwxyz0123456789' > alpha\nprintf '%s' 'ab' > ab\nprintf '\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0' > nuls\nprintf 'p\\nq\\nr\\ns\\nt\\nu\\n' > lines\ngo() { printf 'CASE %s\\n' \"$1\"; shift; cu shuf \"$@\"; }\ngo zeros-5 --random-source=ascii0 -e a b c d e\ngo alpha-5 --random-source=alpha -e a b c d e\ngo alpha-5-again --random-source=alpha -e a b c d e\ngo ab-8 --random-source=ab -e a b c d e f g h\ngo head3 --random-source=alpha -n 3 -e a b c d e\ngo n2 --random-source=alpha -n 2 -e a b c d e\ngo repeat --random-source=alpha -r -n 4 -e a b c d e\ngo range-ascii --random-source=ascii0 -i 1-12\ngo range-alpha --random-source=alpha -i 1-20\ngo lines --random-source=alpha lines\ngo nul-echo --random-source=nuls -e a b c d e\ngo one --random-source=ascii0 -e only\nfail() {\n  local rc=0 line\n  printf 'CASE %s\\n' \"$1\"; shift\n  cu shuf \"$@\" >out 2>err || rc=$?\n  printf 'rc=%s\\n' \"$rc\"\n  if [[ -s out ]]; then echo partial; else echo no-partial; fi\n  while IFS= read -r line || [[ -n $line ]]; do\n    line=${line#fixture: line +([0-9]): }\n    line=${line#bash: line +([0-9]): }\n    printf '%s\\n' \"$line\"\n  done <err\n}\n: > empty\nfail empty --random-source=empty -e a b c d e\nprintf 'x' > onebyte\nfail onebyte --random-source=onebyte -i 1-30\nprintf '\\377\\377\\377\\377\\377\\377\\377\\377' > ff\nfail ff --random-source=ff -i 1-30\n: > 'has space'\nfail space --random-source='has space' -e a b\nprintf '\\0%.0s' {1..8} > eight\nfail eight --random-source=eight -i 1-30\n",
+      "requires": [
+        "shuf"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 5
     }
   ]
 }

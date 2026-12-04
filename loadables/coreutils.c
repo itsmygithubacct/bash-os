@@ -778,8 +778,9 @@ bcu_parse_uint (const char *s, uintmax_t *out)
  *   -r, --repeat               draw with replacement (forever without -n)
  *   -z, --zero-terminated      lines end in NUL, not newline
  * Plain `shuf` (or `shuf FILE`) reads lines from stdin/FILE.
- * Written from the coreutils manual and observed coreutils 9.7 behaviour;
- * the permutation itself is this file's own (see the parity exclusion).
+ * Written from the coreutils manual and observed coreutils 9.7 behaviour.
+ * --random-source reproduces GNU shuf 9.7's permutation: one buffered
+ * integer, Fisher-Yates, leftover bits kept for the next draw.
  * =================================================================== */
 
 typedef struct
@@ -789,6 +790,9 @@ typedef struct
   unsigned char buf[512];
   size_t have, pos;
   int failed;
+  /* Uniform integer in 0..randmax inclusive, built from source bytes.
+     Both start at 0, which is the single value 0 and carries no entropy. */
+  uintmax_t randnum, randmax;
 } bcu_rand;
 
 /* Next random byte; 0 with r->failed set after a diagnostic. */
@@ -844,33 +848,90 @@ bcu_rand_byte (bcu_rand *r, unsigned char *b)
   return 1;
 }
 
-/* Uniform value in [0, N): N <= 1 needs no randomness. Big-endian bytes
-   masked to the bit length of N - 1, redrawn when too large, so a source
-   of zero bytes always yields 0. */
+/* Uniform value in [0, N). N <= 1 needs no randomness.
+
+   Source bytes accumulate, big-endian, into randnum, a uniform integer
+   in 0..randmax. A draw in 0..GENMAX (GENMAX = N - 1) appends bytes
+   until that range covers GENMAX. The largest whole number of groups of
+   size N in 0..randmax is unbiased: the value's remainder in its group
+   is the result, and the group number stays buffered for the next draw.
+   A remainder past the last whole group is rejected and becomes the new
+   buffer. Zero bytes therefore yield 0, and a source that runs out fails
+   with "end of file" instead of being padded. This matches GNU shuf 9.7. */
 static uintmax_t
 bcu_rand_below (bcu_rand *r, uintmax_t n)
 {
   if (n <= 1 || r->failed)
     return 0;
-  uintmax_t max = n - 1, mask = max;
-  int bytes = 0;
-  for (uintmax_t m = max; m; m >>= 8)
-    bytes++;
-  for (int s = 1; s < 64; s <<= 1)
-    mask |= mask >> s;
+  uintmax_t genmax = n - 1;
   for (;;)
     {
-      uintmax_t v = 0;
-      for (int i = 0; i < bytes; i++)
+      while (r->randmax < genmax)
         {
           unsigned char b;
           if (!bcu_rand_byte (r, &b))
             return 0;
-          v = (v << 8) | b;
+          if (r->randmax > (UINTMAX_MAX >> 8))
+            {
+              r->randnum = (r->randnum << 8) | b;
+              r->randmax = UINTMAX_MAX;
+            }
+          else
+            {
+              r->randnum = (r->randnum << 8) | b;
+              r->randmax = (r->randmax << 8) | 0xffu;
+            }
         }
-      v &= mask;
-      if (v <= max)
-        return v;
+      if (genmax == UINTMAX_MAX)
+        {
+          uintmax_t result = r->randnum;
+          r->randnum = 0;
+          r->randmax = 0;
+          return result;
+        }
+      uintmax_t choices = genmax + 1;
+      uintmax_t q, rem;
+      if (r->randmax == UINTMAX_MAX)
+        {
+          /* 0..UINTMAX_MAX plus the extra value makes 2^64 possibilities. */
+          uintmax_t a = UINTMAX_MAX / choices;
+          uintmax_t b = UINTMAX_MAX % choices;
+          if (b + 1 == choices)
+            {
+              q = a + 1;
+              rem = 0;
+            }
+          else
+            {
+              q = a;
+              rem = b + 1;
+            }
+        }
+      else
+        {
+          uintmax_t span = r->randmax + 1;
+          q = span / choices;
+          rem = span % choices;
+        }
+      /* rem == 0 means every buffered value is in a complete group.
+         Otherwise the unbiased prefix ends at q * choices. */
+      int accept;
+      if (r->randmax == UINTMAX_MAX)
+        accept = rem == 0 || r->randnum <= UINTMAX_MAX - rem;
+      else
+        accept = r->randnum < q * choices;
+      if (accept)
+        {
+          uintmax_t result = r->randnum % choices;
+          r->randnum /= choices;
+          r->randmax = q - 1;
+          return result;
+        }
+      if (r->randmax == UINTMAX_MAX)
+        r->randnum -= UINTMAX_MAX - rem + 1;
+      else
+        r->randnum -= q * choices;
+      r->randmax = rem - 1;
     }
 }
 

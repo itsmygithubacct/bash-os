@@ -40,13 +40,16 @@ and [gnulib's environment parsing](https://github.com/coreutils/gnulib/blob/mast
 The affinity implementation still uses a fixed `cpu_set_t`, and this scope does
 not add cgroup CPU-quota detection.
 
-`shuf --random-source=FILE` uses up to eight bytes as a big-endian xorshift seed,
-using the available bytes of a short source and a fixed nonzero state for an all-zero or
-empty source. An unreadable source fails. This is a repeatable fixture interface,
-not GNU's random-byte algorithm or a cryptographic generator. Tests assert a
-fixed eight-byte seed's permutation and independently check membership,
-multiplicity, limits and repeatability. Unseeded shuffling and random shred
-passes are checked by invariants. Shred tests mutate only private files; zero
+`shuf --random-source=FILE` reads bytes from FILE and deals them as GNU shuf 9.7
+does (`loadables/coreutils.c`, `bcu_rand_below`): one buffered integer, forward
+Fisher-Yates, leftover bits kept for the next draw. A zero byte is the value
+zero, so an all-zero source leaves a short permutation in its original order.
+A source that runs out before a draw is finished fails with `end of file`,
+prints nothing, and exits 1. The same file twice produces the same permutation.
+An unreadable source fails. This is not a cryptographic generator. Tests compare
+seeded permutations with GNU shuf across input sizes, and independently check
+membership, multiplicity, limits and repeatability. Unseeded shuffling reads
+the kernel and is checked by invariants. Shred tests mutate only private files; zero
 passes have exact byte expectations. Read, write, seek, sync and close failures
 prevent a success status and prevent requested unlinking after an unsuccessful
 overwrite. These checks do not qualify physical secure erasure.
@@ -81,9 +84,12 @@ hashes, reference hashes, tool versions, environment, fixture hashes, work units
 and complete sample distributions. Mutating install/FIFO/shred cases include
 common readback or cleanup subprocesses and therefore measure the stated whole
 work unit. Shred starts each batch with 8192 `x` bytes and overwrites the same file
-every pass. Shuffle permutations differ from GNU and receive invariant-validated
-self timings without a ratio. The bounded `yes` pipeline consumes 4096 records;
-producer overshoot is unspecified, so it also receives self timings only.
+every pass. A seeded `shuf --random-source` permutation matches GNU shuf 9.7.
+The benchmark still times that sample by itself: each pass checks that the
+result is a permutation, and it does not pair those bytes with GNU. Unseeded
+shuffling reads the kernel and is not compared. The bounded `yes` pipeline
+consumes 4096 records; producer overshoot is unspecified, so it also receives
+self timings only.
 
 ## Validated dispatcher measurements
 
@@ -100,9 +106,11 @@ were sequential, so no paired before/after speedup is claimed.
 | 1,000,000-byte dense records | 308.131 | 400.213 | 389.075 |
 
 The final `fmt` batch remains slower than GNU (122.091 versus 107.542 ms).
-There is no uniform dispatcher speedup claim. Shuffle and bounded `yes`
-receive self timings only; their invariants do not establish equivalent
-random streams or producer work for a throughput ratio.
+There is no uniform dispatcher speedup claim. The seeded shuffle sample and
+the bounded `yes` pipeline receive self timings only. The shuffle timing does
+not pair bytes with GNU, unseeded draws come from the kernel, and `yes`
+producer overshoot is unspecified, so none of those samples has a throughput
+ratio.
 
 Owned-process syscall profiles validate 500 repetitions of the 120,000-byte
 tac fixture before and after. Dispatcher writes fall from 223,499 to 1,000,
