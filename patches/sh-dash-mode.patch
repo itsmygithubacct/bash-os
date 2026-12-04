@@ -1960,3 +1960,385 @@
  	    parser_error (orig_line_number, _("unexpected EOF while looking for matching `)'"));
  	    /* XXX - reset_parser here, even at EOF? */
  	  else
+--- builtins/alias.def
++++ builtins/alias.def
+@@ -144,6 +144,9 @@
+ 	    }
+ 	  else
+ 	    {
++	      if (bashos_dash_mode)	/* dash's form, with no prefix */
++		fprintf (stderr, "alias: %s not found\n", name);
++	      else
+ 	      sh_notfound (name);
+ 	      any_failed++;
+ 	    }
+--- builtins/break.def
++++ builtins/break.def
+@@ -47,6 +47,7 @@
+ #include "common.h"
+ 
+ static int check_loop_level (void);
++static int bashos_dash_loopcount (WORD_LIST *);
+ 
+ /* The depth of while's and until's. */
+ int loop_level = 0;
+@@ -66,6 +67,9 @@
+ 
+   CHECK_HELPOPT (list);
+ 
++  if (bashos_dash_mode && bashos_dash_loopcount (list))
++    return (EX_BADUSAGE);
++
+   if (check_loop_level () == 0)
+     return (EXECUTION_SUCCESS);
+ 
+@@ -111,6 +115,9 @@
+ 
+   CHECK_HELPOPT (list);
+ 
++  if (bashos_dash_mode && bashos_dash_loopcount (list))
++    return (EX_BADUSAGE);
++
+   if (check_loop_level () == 0)
+     return (EXECUTION_SUCCESS);
+ 
+@@ -135,6 +142,27 @@
+   return (EXECUTION_SUCCESS);
+ }
+ 
++/* bash-os: dash takes a count of 1 or more, even outside a loop, and
++   any other count is a fatal error of a special builtin.  Returns
++   non-zero after an error. */
++static int
++bashos_dash_loopcount (WORD_LIST *list)
++{
++  intmax_t n;
++
++  if (list == 0 || list->word == 0)
++    return 0;
++  if (valid_number (list->word->word, &n) && n > 0)
++    return 0;
++  builtin_error ("Illegal number: %s", list->word->word);
++  if (interactive_shell == 0 && executing_command_builtin == 0)
++    {
++      last_command_exit_value = EX_BADUSAGE;
++      jump_to_top_level (EXITPROG);
++    }
++  return 1;
++}
++
+ /* Return non-zero if a break or continue command would be okay.
+    Print an error message if break or continue is meaningless here. */
+ static int
+--- builtins/common.c
++++ builtins/common.c
+@@ -141,6 +141,20 @@
+   fprintf (stderr, "\n");
+ }
+ 
++/* bash-os: as /bin/sh, an error in a special builtin ends a
++   noninteractive shell with status 2, as in dash. */
++void
++bashos_dash_fatal (void)
++{
++  last_command_exit_value = EX_BADUSAGE;
++  if (interactive_shell == 0 && executing_command_builtin == 0)
++    jump_to_top_level (EXITPROG);
++}
++
++/* bash-os: set when an sh option error has been reported in dash's
++   words, which come without a usage line. */
++static int bashos_dash_optreported;
++
+ /* Print a usage summary for the currently-executing builtin command. */
+ void
+ builtin_usage (void)
+@@ -148,6 +162,30 @@
+   const char *doc = _(current_builtin->short_doc);
+   size_t len;
+ 
++  if (bashos_dash_mode)
++    {
++      if (bashos_dash_optreported)
++	{
++	  bashos_dash_optreported = 0;
++	  return;
++	}
++      if (this_command_name && STREQ (this_command_name, "getopts"))
++	{
++	  builtin_error ("Usage: getopts optstring var [arg...]");
++	  return;
++	}
++      if (this_command_name && STREQ (this_command_name, "kill"))
++	{
++	  builtin_error ("Usage: kill [-s sigspec | -signum | -sigspec] [pid | job]... or\nkill -l [exitstatus]");
++	  return;
++	}
++      if (this_command_name && STREQ (this_command_name, "printf"))
++	{
++	  builtin_error ("usage: printf format [arg ...]");
++	  return;
++	}
++    }
++
+   if (this_command_name && *this_command_name)
+     fprintf (stderr, _("%s: usage: "), bashos_shim_name (this_command_name));
+   /* bash-os: run by the /bin shim, a synopsis that starts with the
+@@ -211,7 +249,15 @@
+ void
+ sh_neednumarg (const char *s)
+ {
+-  builtin_error (bashos_dash_mode ? _("Illegal number: %s") : _("%s: numeric argument required"), s);
++  if (bashos_dash_mode)
++    {
++      builtin_error ("Illegal number: %s", s);
++      /* exit, return and shift are special builtins: a bad count ends sh */
++      if (this_shell_builtin == exit_builtin || this_shell_builtin == return_builtin || this_shell_builtin == shift_builtin)
++	bashos_dash_fatal ();
++    }
++  else
++    builtin_error (_("%s: numeric argument required"), s);
+ }
+ 
+ void
+@@ -225,6 +271,12 @@
+ void
+ sh_invalidopt (const char *s)
+ {
++  if (bashos_dash_mode)
++    {
++      builtin_error ("Illegal option %s", s);
++      bashos_dash_optreported = 1;
++      return;
++    }
+   builtin_error (_("%s: invalid option"), s);
+ }
+ 
+@@ -237,6 +289,13 @@
+ void
+ sh_invalidid (const char *s)
+ {
++  if (bashos_dash_mode)
++    {
++      /* dash names the variable, not the whole assignment */
++      int n = strcspn (s, "=");
++      builtin_error ("%.*s: bad variable name", n, s);
++      return;
++    }
+   builtin_error (_("`%s': not a valid identifier"), s);
+ }
+ 
+--- builtins/common.h
++++ builtins/common.h
+@@ -85,6 +85,7 @@
+ extern void builtin_error (const char *, ...)  __attribute__((__format__ (printf, 1, 2)));
+ extern void builtin_warning (const char *, ...)  __attribute__((__format__ (printf, 1, 2)));
+ extern void builtin_usage (void);
++extern void bashos_dash_fatal (void);
+ extern void no_args (WORD_LIST *, int);
+ extern int no_options (WORD_LIST *);
+ 
+--- builtins/declare.def
++++ builtins/declare.def
+@@ -136,6 +136,12 @@
+     return (declare_internal (list, 1));
+   else
+     {
++      if (bashos_dash_mode)
++	{
++	  builtin_error ("not in a function");
++	  bashos_dash_fatal ();
++	  return (EX_BADUSAGE);
++	}
+       builtin_error (_("can only be used in a function"));
+       return (EXECUTION_FAILURE);
+     }
+--- builtins/kill.def
++++ builtins/kill.def
+@@ -169,6 +169,11 @@
+     return (display_signal_list (list, 0));
+ 
+   /* OK, we are killing processes. */
++  if (sig == NO_SIG && bashos_dash_mode)
++    {
++      builtin_error ("invalid signal number or name: %s", sigspec);
++      return (EX_BADUSAGE);
++    }
+   if (sig == NO_SIG)
+     {
+       sh_invalidsig (sigspec);
+@@ -209,6 +214,12 @@
+       else if (*list->word->word && *list->word->word != '%')
+ 	{
+ #if 1
++	  /* bash-os: dash wants a number, or fails with status 2 */
++	  if (bashos_dash_mode)
++	    {
++	      builtin_error ("Illegal number: %s", list->word->word);
++	      return (EX_BADUSAGE);
++	    }
+ 	  sh_badpid (list->word->word);
+ #else
+ 	  builtin_error (_("%s: arguments must be process or job IDs"), list->word->word);
+@@ -257,6 +268,11 @@
+ #endif /* !JOB_CONTROL */
+       else
+ 	{
++	  if (bashos_dash_mode)
++	    {
++	      builtin_error ("Illegal number: %s", list->word->word);
++	      return (EX_BADUSAGE);
++	    }
+ 	  sh_badpid (list->word->word);
+ 	  CONTINUE_OR_FAIL;
+ 	}
+@@ -278,5 +294,8 @@
+   x = strerror (e);
+   if (x == 0)
+     x = _("Unknown error");
++  if (bashos_dash_mode)
++    builtin_error ("%s\n", x);	/* dash adds an empty line */
++  else
+   builtin_error ("(%ld) - %s", (long)pid, x);
+ }
+--- builtins/printf.def
++++ builtins/printf.def
+@@ -486,6 +486,14 @@
+ 	      fmt++;
+ 	    }
+ 	    
++	  if (*fmt == 0 && bashos_dash_mode)
++	    {
++	      if (fmt - start == 2 && start[1] == 'z')
++		builtin_error ("%s: invalid directive", start);
++	      else
++		builtin_error ("missing format character");
++	      PRETURN (EX_BADUSAGE);
++	    }
+ 	  if (*fmt == 0)
+ 	    {
+ 	      builtin_error (_("`%s': missing format character"), start);
+@@ -821,6 +829,11 @@
+ 	    /* We don't output unrecognized format characters; we print an
+ 	       error message and return a failure exit status. */
+ 	    default:
++	      if (bashos_dash_mode)
++		{
++		  builtin_error ("%%%c: invalid directive", convch);
++		  PRETURN (EX_BADUSAGE);
++		}
+ 	      builtin_error (_("`%c': invalid format character"), convch);
+ 	      PRETURN (EXECUTION_FAILURE);
+ 	    }
+--- builtins/trap.def
++++ builtins/trap.def
+@@ -217,9 +217,10 @@
+ 	{
+ 	  sig = decode_signal (list->word->word, opt);
+ 
+-	  if (bashos_dash_mode && sig >= NSIG)
++	  if (bashos_dash_mode && (sig >= NSIG || sig == NO_SIG))
+ 	    {
+-	      builtin_error ("%s: bad trap", list->word->word);
++	      /* dash writes this one without the shell name and line */
++	      fprintf (stderr, "trap: %s: bad trap\n", list->word->word);
+ 	      return (EXECUTION_FAILURE);
+ 	    }
+ 	  if (sig == NO_SIG)
+--- builtins/ulimit.def
++++ builtins/ulimit.def
+@@ -441,8 +441,11 @@
+     }
+ 
+   for (c = 0; c < ncmd; c++)
+-    if (ulimit_internal (cmdlist[c].cmd, cmdlist[c].arg, mode, ncmd > 1) == EXECUTION_FAILURE)
+-      return (EXECUTION_FAILURE);
++    {
++      int r = ulimit_internal (cmdlist[c].cmd, cmdlist[c].arg, mode, ncmd > 1);
++      if (r != EXECUTION_SUCCESS)
++	return (r == EX_BADUSAGE ? r : EXECUTION_FAILURE);
++    }
+ 
+   return (sh_chkwrite (EXECUTION_SUCCESS));
+ }
+@@ -486,6 +489,11 @@
+       limit = string_to_rlimtype (cmdarg, &endp);
+       if (*endp != '\0')
+ 	{
++	  if (bashos_dash_mode)
++	    {
++	      builtin_error ("bad number");
++	      return (EX_BADUSAGE);
++	    }
+ 	  sh_invalidnum (cmdarg);
+ 	  return (EXECUTION_FAILURE);
+ 	}
+@@ -501,6 +509,11 @@
+     }
+   else
+     {
++      if (bashos_dash_mode)
++	{
++	  builtin_error ("bad number");
++	  return (EX_BADUSAGE);
++	}
+       sh_invalidnum (cmdarg);
+       return (EXECUTION_FAILURE);
+     }
+--- builtins/umask.def
++++ builtins/umask.def
+@@ -109,6 +109,11 @@
+ 	     by specifying a number out of range.  This is a problem
+ 	     with those shells.  We don't change the umask if the input
+ 	     is lousy. */
++	  if (umask_value == -1 && bashos_dash_mode)
++	    {
++	      builtin_error ("Illegal number: %s", list->word->word);
++	      return (EX_BADUSAGE);
++	    }
+ 	  if (umask_value == -1)
+ 	    {
+ 	      sh_erange (list->word->word, _("octal number"));
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -1005,7 +1005,8 @@
+ 	  ((posixly_correct && interactive == 0 && special_builtin_failed) ||
+ 	   (exit_immediately_on_error && pipe_in == NO_PIPE && pipe_out == NO_PIPE && exec_result != EXECUTION_SUCCESS)))
+ 	{
+-	  last_command_exit_value = exec_result;
++	  /* bash-os: a failed special builtin ends dash with status 2 */
++	  last_command_exit_value = (bashos_dash_mode && posixly_correct && interactive == 0 && special_builtin_failed) ? EX_BADUSAGE : exec_result;
+ 	  run_pending_traps ();
+ 
+ 	  /* Undo redirections before running exit trap on the way out of
+@@ -5024,7 +5025,8 @@
+ 		      /* These errors cause non-interactive posix mode shells to exit */
+ 		      if (posixly_correct && builtin_is_special && interactive_shell == 0)
+ 			{
+-			  last_command_exit_value = EXECUTION_FAILURE;
++			  /* bash-os: dash leaves with status 2 */
++			  last_command_exit_value = bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE;
+ 			  jump_to_top_level (ERREXIT);
+ 			}
+ 		      break;
+--- test.c
++++ test.c
+@@ -833,7 +833,8 @@
+       pos += 2;
+     }
+   else
+-    test_syntax_error (_("%s: binary operator expected"), argv[pos+1]);
++    /* bash-os: dash names the left operand. */
++    test_syntax_error (bashos_dash_mode ? "%s: unexpected operator" : _("%s: binary operator expected"), argv[bashos_dash_mode ? pos : pos+1]);
+ 
+   return (value);
+ }
+@@ -1686,7 +1687,7 @@
+       --margc;
+ 
+       if (margv[margc] && (margv[margc][0] != ']' || margv[margc][1]))
+-	test_syntax_error (_("missing `]'"), (char *)NULL);
++	test_syntax_error (bashos_dash_mode ? "missing ]" : _("missing `]'"), (char *)NULL);
+ 
+       if (margc < 2)
+ 	test_exit (SHELL_BOOLEAN (FALSE));
