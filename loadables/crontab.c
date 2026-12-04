@@ -257,7 +257,16 @@ bct_edit (const char *path)
 /* Syntax check as Debian's crontab makes before it installs a tab: each
    line is blank, a comment, NAME=VALUE, an @keyword entry or five time
    fields then a command (x6-016). Returns 0, or prints Debian's
-   "NAME":N: bad FIELD diagnostic and returns -1. */
+   "NAME":N: bad FIELD diagnostic and returns -1.
+   Debian's counter moves when a newline is read. A value that fails
+   before that newline is one behind the line just read, so the first
+   line is 0. A token that runs into the newline is reported on the
+   line itself, which keeps a lone "bad" on line 1. */
+static int
+bct_reported_line (int lineno, int at_eol)
+{
+    return at_eol ? lineno : lineno - 1;
+}
 static const char *const bct_months[] = { "jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec", NULL };
 static const char *const bct_days[] = { "sun","mon","tue","wed","thu","fri","sat", NULL };
 
@@ -337,13 +346,18 @@ bct_validate (const char *path, const char *label)
         while (*p == ' ' || *p == '\t') p++;
         if (!*p || *p == '\n' || *p == '#') continue;
         const char *err = NULL;
+        int at_eol = 0;
         if (*p == '@') {
             static const char *const kw[] = { "reboot","yearly","annually","monthly","weekly","daily","midnight","hourly", NULL };
             size_t n = strcspn (p + 1, " \t\n");
             int ok = 0;
+            char endc = p[1 + n];
             for (int i = 0; kw[i]; i++)
                 if (strlen (kw[i]) == n && !strncmp (p + 1, kw[i], n)) ok = 1;
-            if (!ok) err = "time specifier";
+            if (!ok) {
+                err = "time specifier";
+                at_eol = (endc == '\0' || endc == '\n');
+            }
             p += 1 + n;
         } else if (!isdigit ((unsigned char) *p) && *p != '*' && strchr (p, '=')) {
             continue;
@@ -353,16 +367,22 @@ bct_validate (const char *path, const char *label)
                 size_t n = strcspn (p, " \t\n");
                 char save = p[n];
                 p[n] = '\0';
-                if (!n || bct_field (p, lo[i], hi[i], i == 3 ? bct_months : i == 4 ? bct_days : NULL) < 0)
-                    err = what[i];
+                int field_bad = !n || bct_field (p, lo[i], hi[i], i == 3 ? bct_months : i == 4 ? bct_days : NULL) < 0;
                 p[n] = save;
+                if (field_bad) {
+                    err = what[i];
+                    at_eol = (save == '\0' || save == '\n');
+                }
                 p += n;
             }
         }
         p += strspn (p, " \t");
-        if (!err && (!*p || *p == '\n')) err = "command";
+        if (!err && (!*p || *p == '\n')) {
+            err = "command";
+            at_eol = 1;
+        }
         if (err) {
-            fprintf (stderr, "\"%s\":%d: bad %s\n", label, lineno, err);
+            fprintf (stderr, "\"%s\":%d: bad %s\n", label, bct_reported_line (lineno, at_eol), err);
             fputs ("errors in crontab file, can't install.\n", stderr);
             bad = 1;
         }

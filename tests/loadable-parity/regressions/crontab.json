@@ -9,7 +9,8 @@
     "Missing input and missing table errors with no published table",
     "Unknown-option rejection while preserving an installed table",
     "Removal of an installed table",
-    "System crontab invalid-option status and filesystem side effects"
+    "System crontab invalid-option status and filesystem side effects",
+    "Debian line numbers for out-of-range crontab fields"
   ],
   "exclusions": [
     "The scheduler daemon and job execution are outside crontab operation coverage.",
@@ -113,6 +114,15 @@
       "script": "export BASHCRON_SPOOL_DIR=spool USER=fixture; crontab --help >/dev/null; [[ ! -e spool ]] || exit 1; printf \"help only\\n\"",
       "expected_status": 0,
       "stdout": "help only\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "syntax-range-line",
+      "kind": "contract",
+      "purpose": "Debian crontab 3.0pl1 counts a line when its newline is read, so an out-of-range number with text after it is one behind: '0 24 * * * true' is ':0: bad hour', '0 0 32 * * true' is ':0: bad day-of-month', '0 0 * * 8 true' is ':0: bad day-of-week', and '60 * * * * true' is ':0: bad minute'. A token that runs into the newline stays on that line: 'bad' and a lone '60' are ':1: bad minute'. '* * * * * true' still checks successfully. crontab -n must not create the private spool. The sandbox has no /var/spool/cron, so these literals are the contract instead of an in-runner system crontab.",
+      "script": "export BASHCRON_SPOOL_DIR=spool\nnote() {\n  local name=\"$1\" body=\"$2\" rc=0 line\n  printf '%s\\n' \"$body\" > tab\n  crontab -n tab >out 2>err || rc=$?\n  printf '%s rc=%s\\n' \"$name\" \"$rc\"\n  while IFS= read -r line || [[ -n $line ]]; do\n    printf '%s\\n' \"${line//\\\"tab\\\"/FILE}\"\n  done <err\n}\nnote bad 'bad'\nnote hour '0 24 * * * true'\nnote dom '0 0 32 * * true'\nnote dow '0 0 * * 8 true'\nnote min '60 * * * * true'\nnote mineol '60'\nnote ok '* * * * * true'\n[[ ! -e spool ]] || exit 9\nprintf 'no-spool\\n'",
+      "expected_status": 0,
+      "stdout": "bad rc=1\nFILE:1: bad minute\nerrors in crontab file, can't install.\nhour rc=1\nFILE:0: bad hour\nerrors in crontab file, can't install.\ndom rc=1\nFILE:0: bad day-of-month\nerrors in crontab file, can't install.\ndow rc=1\nFILE:0: bad day-of-week\nerrors in crontab file, can't install.\nmin rc=1\nFILE:0: bad minute\nerrors in crontab file, can't install.\nmineol rc=1\nFILE:1: bad minute\nerrors in crontab file, can't install.\nok rc=0\nThe syntax of the crontab file was successfully checked.\nno-spool\n",
       "stderr": "empty"
     }
   ]
