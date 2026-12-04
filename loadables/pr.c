@@ -1062,7 +1062,13 @@ pr_options (WORD_LIST *list, pr_opts *o, const char ***files, int *count)
                 if (equals) { if (!kind) goto invalid; arg = equals + 1; }
                 cursor += strlen (cursor);
             } else if (isdigit ((unsigned char) *cursor)) {
-                key = '#'; arg = cursor; cursor += strlen (cursor);
+                /* -COLUMN's digits end at the next letter: "-2t" is -2 -t. */
+                static char digits[32];
+                size_t run = strspn (cursor, "0123456789");
+                size_t keep = run < sizeof digits ? run : sizeof digits - 1;
+                memcpy (digits, cursor, keep);
+                digits[keep] = '\0';
+                key = '#'; arg = digits; cursor += run;
             } else {
                 key = *cursor++;
                 if (strchr ("DhlNowW", key)) kind = 1;
