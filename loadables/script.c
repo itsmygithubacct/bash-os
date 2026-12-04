@@ -368,14 +368,14 @@ bsc_record_cmd (WORD_LIST *args)
     FILE *fout = NULL, *fin = NULL, *ftim = NULL, *fcast = NULL;
     if (out_path) {
         fout = fopen (out_path, append_mode ? "ab" : "wb");
-        if (!fout) { builtin_error ("open %s: %s", out_path, strerror (errno)); close (master); return EXECUTION_FAILURE; }
+        if (!fout) { builtin_error ("cannot open %s: %s", out_path, strerror (errno)); close (master); return EXECUTION_FAILURE; }
     }
     if (in_path) {
         if (out_path && strcmp (in_path, out_path) == 0) {
             fin = fout;
         } else {
             fin = fopen (in_path, append_mode ? "ab" : "wb");
-            if (!fin) { builtin_error ("open %s: %s", in_path, strerror (errno)); if (fout) fclose (fout); close (master); return EXECUTION_FAILURE; }
+            if (!fin) { builtin_error ("cannot open %s: %s", in_path, strerror (errno)); if (fout) fclose (fout); close (master); return EXECUTION_FAILURE; }
         }
     }
     if (tim_path) {
@@ -386,7 +386,7 @@ bsc_record_cmd (WORD_LIST *args)
             if (!ftim && fd >= 0) close (fd);
         } else
             ftim = fopen (tim_path, append_mode && !session_log ? "a" : "w");
-        if (!ftim) { builtin_error ("open %s: %s", tim_path, strerror (errno)); if (fin && fin != fout) fclose (fin); if (fout) fclose (fout); close (master); return EXECUTION_FAILURE; }
+        if (!ftim) { builtin_error ("cannot open %s: %s", tim_path, strerror (errno)); if (fin && fin != fout) fclose (fin); if (fout) fclose (fout); close (master); return EXECUTION_FAILURE; }
     }
     if (cast_path) {
         /* Header suppression check is done BEFORE fopen so a fresh
@@ -400,7 +400,7 @@ bsc_record_cmd (WORD_LIST *args)
                 emit_header = 0;
         }
         fcast = fopen (cast_path, append_mode ? "a" : "w");
-        if (!fcast) { builtin_error ("open %s: %s", cast_path, strerror (errno)); if (fin && fin != fout) fclose (fin); if (fout) fclose (fout); if (ftim) fclose (ftim); close (master); return EXECUTION_FAILURE; }
+        if (!fcast) { builtin_error ("cannot open %s: %s", cast_path, strerror (errno)); if (fin && fin != fout) fclose (fin); if (fout) fclose (fout); if (ftim) fclose (ftim); close (master); return EXECUTION_FAILURE; }
         if (emit_header) {
             /* Asciinema v2 header line. */
             unsigned short cols = ws.ws_col ? ws.ws_col : 80;
@@ -791,15 +791,15 @@ bsc_replay_cmd (WORD_LIST *args)
     if (!tim || !out) { builtin_error ("replay: TIMING OUT required"); return EX_USAGE; }
 
     FILE *ft = fopen (tim, "r");
-    if (!ft) { builtin_error ("open %s: %s", tim, strerror (errno)); return EXECUTION_FAILURE; }
+    if (!ft) { builtin_error ("cannot open %s: %s", tim, strerror (errno)); return EXECUTION_FAILURE; }
     FILE *fo = fopen (out, "rb");
-    if (!fo) { builtin_error ("open %s: %s", out, strerror (errno)); fclose (ft); return EXECUTION_FAILURE; }
+    if (!fo) { builtin_error ("cannot open %s: %s", out, strerror (errno)); fclose (ft); return EXECUTION_FAILURE; }
     if (session_log) bsc_skip_header (fo);
     FILE *fi = NULL;
     if (combined) fi = fo;
     else if (in) {
         fi = fopen (in, "rb");
-        if (!fi) { builtin_error ("open %s: %s", in, strerror (errno)); fclose (fo); fclose (ft); return EXECUTION_FAILURE; }
+        if (!fi) { builtin_error ("cannot open %s: %s", in, strerror (errno)); fclose (fo); fclose (ft); return EXECUTION_FAILURE; }
         if (session_log) bsc_skip_header (fi);
     }
 
