@@ -1613,14 +1613,15 @@ xargs_builtin (WORD_LIST *list)
         eof_str = NULL;
     }
 
-    /* Build template argv. Default if no CMD: /bin/echo. */
+    /* Build template argv. Default if no CMD: echo, found on PATH as GNU
+       xargs runs it, so -t traces and diagnostics name "echo". */
     int tmpl_n = g.noperands;
     char **tmpl;
     int default_echo = 0;
     if (tmpl_n == 0) {
         tmpl = malloc (2 * sizeof *tmpl);
         if (!tmpl) { bos_getopt_free (&g); return EXECUTION_FAILURE; }
-        tmpl[0] = (char *) "/bin/echo";
+        tmpl[0] = (char *) "echo";
         tmpl[1] = NULL;
         tmpl_n = 1;
         default_echo = 1;
