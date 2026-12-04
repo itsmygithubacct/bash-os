@@ -1136,6 +1136,25 @@ df_builtin (WORD_LIST *list)
         }
     }
 
+    /* A type both selected and excluded is an error before any file
+       system is looked at, as GNU df. GNU keeps the -t list newest first,
+       so the messages come in that order (a2-106). */
+    {
+        int clash = 0;
+        for (int i = o.ntype - 1; i >= 0; i--)
+            for (int j = 0; j < o.nexclude; j++)
+                if (strcmp (o.type_filter[i], o.exclude_type[j]) == 0) {
+                    bdf_diag ("file system type '%s' both selected and excluded",
+                              o.type_filter[i]);
+                    clash = 1;
+                    break;
+                }
+        if (clash) {
+            free (positional.v);
+            return EXECUTION_FAILURE;
+        }
+    }
+
     if (do_sync)
         sync ();
 
