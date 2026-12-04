@@ -2234,12 +2234,33 @@ bf_param (magic_t *magic, const char *spec)
     return -1;
 }
 
+/* A readable compiled database. A missing path is not a successful load.
+   magic_load returns 0 for an empty file, which would hide a later one. */
+static int
+bf_load_present (magic_t m, const char *path)
+{
+    struct stat st;
+    if (stat (path, &st) != 0 || !S_ISREG (st.st_mode) || st.st_size < 8)
+        return -1;
+    if (magic_load (m, path) == 0 && magic_error (m) == NULL)
+        return 0;
+    return -1;
+}
+
 /* Load libmagic's default database, or Debian's compiled one. */
 static int
 bf_default_magic (magic_t m)
 {
-    return magic_load (m, "/usr/lib/file/magic.mgc") == 0
-           || magic_load (m, "/usr/share/misc/magic.mgc") == 0 || magic_load (m, NULL) == 0 ? 0 : -1;
+    static const char *const paths[] = {
+        "/usr/lib/file/magic.mgc",
+        "/usr/share/misc/magic.mgc",
+    };
+    for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++)
+        if (bf_load_present (m, paths[i]) == 0)
+            return 0;
+    if (magic_load (m, NULL) == 0 && magic_error (m) == NULL)
+        return 0;
+    return -1;
 }
 
 /* -l: the strength of each pattern in the magic database. */
@@ -2432,9 +2453,11 @@ bf_run (WORD_LIST *list, magic_t *magic)
         free (operands);
         return bf_list (magic);
     }
-    /* -k reports every match, which takes libmagic and its database;
-       without one the first match is all there is. */
-    if (bf_keep_going && !*magic) {
+    /* -k reports every match, which takes libmagic and its database.
+       MIME queries take it too: the curated table calls a C source and a
+       unified diff text/plain. A missing candidate path is not loaded. */
+    if ((bf_keep_going || out == BF_OUT_MIME || out == BF_OUT_TYPE || out == BF_OUT_ENC)
+        && !*magic) {
         magic_t m = magic_open (MAGIC_NONE);
         if (m && bf_default_magic (m) == 0) {
             *magic = m;
@@ -2488,7 +2511,7 @@ char *file_doc[] = {
     "    -p, --preserve-date  preserve the access time when permitted",
     "    -E             report filesystem errors with failure status",
     "    -i, --mime     print the MIME type and charset (text/plain; charset=us-ascii)",
-    "    --mime-type    print only the MIME type",
+    "    --mime-type    print only the MIME type (installed magic database when present)",
     "    --mime-encoding  print only the charset",
     "    -e, --exclude TEST   skip a named classification test",
     "    -L, --dereference  follow symbolic links",

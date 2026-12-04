@@ -7,7 +7,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - `grep` omits `binary file matches` when standard output is `/dev/null`. A match written to a file or a pipe still reports it, and so does `/dev/zero`. `-q` stays quiet. A directory still reports `Is a directory`.
 - `grep -P` reports a bad pattern as the PCRE2 message alone (`quantifier does not follow a repeatable item`, `missing closing parenthesis`, `reference to non-existent subpattern`), with no offset clause. A basic-regex error stays `Invalid regular expression`.
-- `file -l` and `file -k` read `/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when the file 5.46 database is installed. Ordinary classification stays on the curated table.
+- `file --mime`, `--mime-type`, `--mime-encoding`, `-l`, and `-k` read `/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when that database is installed. A missing path is not a successful load, so a database that exists only at `/usr/share/misc/magic.mgc` still reports `text/x-c` and `text/x-diff`. Ordinary descriptions stay on the curated table.
 - `less` on a directory prints `PATH is a directory` on standard output and exits 0. `less -f` on a directory prints `read error` the same way.
 - `less` accepts `--status-line`, `--no-search-header-columns`, `--no-search-header-lines`, and the uppercase `--PROC-BACKSPACE`, `--PROC-RETURN`, and `--PROC-TAB` names (less 668). They need no argument.
 - `shuf --random-source` deals bytes as GNU shuf 9.7 does: one buffered integer, Fisher-Yates, leftover bits kept. A source that runs out fails with `end of file` and prints nothing.
