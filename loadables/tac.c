@@ -466,6 +466,32 @@ tac_tree_class (tac_parser *ps, const unsigned char *member, int invert)
     return n;
 }
 
+/* Any one UTF-8 character: the ASCII bytes set in 'ascii', or a well-formed
+   lead byte with its continuation bytes. Used for '.' and '[^...]'. */
+static int
+tac_tree_utf8_any (tac_parser *ps, const uint64_t *ascii)
+{
+    static const unsigned char lead[3][2] = { {0xc2, 0xdf}, {0xe0, 0xef}, {0xf0, 0xf4} };
+    int tree = tac_tree_new (ps, TT_SET, -1, -1);
+    if (tree < 0) return -1;
+    ps->set[tree][0] = ascii[0];
+    ps->set[tree][1] = ascii[1];
+    for (int k = 0; k < 3; k++) {
+        int seq = tac_tree_new (ps, TT_SET, -1, -1);
+        if (seq < 0) return -1;
+        for (int c = lead[k][0]; c <= lead[k][1]; c++)
+            ps->set[seq][c >> 6] |= (uint64_t) 1 << (c & 63);
+        for (int i = 0; i <= k; i++) {
+            int cont = tac_tree_new (ps, TT_SET, -1, -1);
+            if (cont < 0) return -1;
+            ps->set[cont][2] = ~(uint64_t) 0;      /* 0x80-0xbf */
+            seq = tac_tree_new (ps, TT_CAT, seq, cont);
+        }
+        tree = tac_tree_new (ps, TT_ALT, tree, seq);
+    }
+    return tree;
+}
+
 /* glibc peek_token for syntax 0, with RE_CARET_ANCHORS_HERE as 'caret'. */
 static void
 tac_peek (tac_parser *ps, tac_token *t, int caret)
@@ -614,13 +640,16 @@ tac_parse_bracket (tac_parser *ps)
                 if (ps->err) return -1;
             }
         }
-        if (range && (!ps->c_collate || ps->utf8)) { ps->err = TE_UNSUPPORTED; return -1; }
+        if (range && (!ps->c_collate || (ps->utf8 && high >= 0x80))) { ps->err = TE_UNSUPPORTED; return -1; }
         for (int x = low; x <= high; x++) set[x >> 6] |= (uint64_t) 1 << (x & 63);
         if (type == TBK_END) { ps->err = TE_EBRACK; return -1; }
         if (type == TBK_CLOSE) break;
     }
     ps->pos += len;
-    if (invert && ps->utf8) { ps->err = TE_UNSUPPORTED; return -1; }
+    if (invert && ps->utf8) {
+        uint64_t ascii[2] = { ~set[0], ~set[1] };
+        return tac_tree_utf8_any (ps, ascii);
+    }
     int n = tac_tree_new (ps, TT_SET, -1, -1);
     if (n >= 0)
         for (int i = 0; i < 4; i++) ps->set[n][i] = invert ? ~set[i] : set[i];
@@ -690,7 +719,11 @@ tac_parse_expression (tac_parser *ps, tac_token *t, int nest)
         tac_fetch (ps, t, 0);
         return tree;
     case TK_PERIOD:
-        if (ps->utf8) { ps->err = TE_UNSUPPORTED; return -1; }
+        if (ps->utf8) {
+            uint64_t ascii[2] = { ~((uint64_t) 1 << '\n'), ~(uint64_t) 0 };
+            tree = tac_tree_utf8_any (ps, ascii);
+            break;
+        }
         tree = tac_tree_new (ps, TT_SET, -1, -1);
         if (tree >= 0) {
             memset (ps->set[tree], 0xff, sizeof ps->set[tree]);
@@ -1120,7 +1153,9 @@ tac_engine_compile (tac_engine *e, const char *pattern)
     ps.len = strlen (pattern);
     const char *ctype = setlocale (LC_CTYPE, NULL), *collate = setlocale (LC_COLLATE, NULL);
     int c_ctype = ctype && (!strcmp (ctype, "C") || !strcmp (ctype, "POSIX"));
-    ps.c_collate = collate && (!strcmp (collate, "C") || !strcmp (collate, "POSIX"));
+    /* C.UTF-8 collates by code point, so ASCII ranges keep byte order. */
+    ps.c_collate = collate && (!strcmp (collate, "C") || !strcmp (collate, "POSIX")
+                               || !strcmp (collate, "C.UTF-8") || !strcmp (collate, "C.utf8"));
     if (MB_CUR_MAX > 1) {
         const char *codeset = nl_langinfo (CODESET);
         if (!codeset || strcmp (codeset, "UTF-8")) return TE_UNSUPPORTED;
