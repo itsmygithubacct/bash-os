@@ -3530,8 +3530,11 @@ static int cpio_write_path(struct pax_cpio_out *c, const char *path, struct bash
 /* A gzip stream around the archive descriptor, shared by tar and cpio
    formats. Closing it finishes the compressed member and checks write errors. */
 static ssize_t pax_gzwrite(void *cookie, const char *buf, size_t len){
+    /* A zero-length cookie write is success. gzwrite(0) returns 0, and
+       treating that as an error made fclose fail after a valid member. */
+    if(len == 0) return 0;
     int n = gzwrite(cookie, buf, len > INT_MAX ? INT_MAX : (unsigned)len);
-    return n ? n : -1;
+    return n > 0 ? n : -1;
 }
 static ssize_t pax_gzread(void *cookie, char *buf, size_t len){
     return gzread(cookie, buf, len > INT_MAX ? INT_MAX : (unsigned)len);
