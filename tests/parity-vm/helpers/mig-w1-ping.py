@@ -448,7 +448,8 @@ def sc_no_socket():
     L.check("baseline: the shell and a non-network ping option (-V) run to completion under the socket-killing filter", rc == 0, "rc=%s err=%r" % (rc, err))
     rc, err = run(["-c", "1", "127.0.0.1"])
     L.check("control: a valid ping under the socket-killing filter is terminated by SIGSYS (so the filter observes socket creation)", rc < 0 or rc == 128 + 31, "rc=%s err=%r" % (rc, err))
-    for args in (["-c", "0"], ["-c", "abc"], ["-c", "10001"], ["-W", "0"], ["-W", "61"], ["-w", "0"], ["-w", "86401"], ["-i", "0.01"], ["-i", "x"], ["-c", ""]):
+    # iputils takes any count and long waits (a1-141), so only malformed and negative values are rejected here.
+    for args in (["-c", "0"], ["-c", "abc"], ["-W", "-1"], ["-w", "-1"], ["-i", "-1"], ["-i", "x"], ["-c", ""]):
         rc, err = run(args + ["nonexistent.invalid"])
         L.check("rejected %s: usage status 2 without any socket() call (not killed, no resolution failure)" % " ".join(args), rc == 2 and "cannot resolve" not in err, "rc=%s err=%r" % (rc, err))
 

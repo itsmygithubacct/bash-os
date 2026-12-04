@@ -77,6 +77,9 @@
 #include <netinet/udp.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#ifndef NI_MAXHOST
+#  define NI_MAXHOST 1025  /* musl hides it without _GNU_SOURCE */
+#endif
 #include <poll.h>
 
 #include "loadables.h"
@@ -310,6 +313,7 @@ bp_close_echo_socket (void *arg)
 struct bp_options {
   const char *source;
   int ttl, sndbuf, pmtu, stamp, audible, outstanding, adaptive, verbose, bind_src, rr;
+  int numeric, names, flood;
   unsigned char pattern[16];
   int pattern_len;
 };
@@ -415,6 +419,27 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
     printf ("PING %s (%s) %d(%d) bytes of data.\n", host, ip_str, datalen, datalen + 28);
   else
     printf ("PING %s (%s) %d data bytes\n", host, ip_str, datalen);
+  /* Below 2 ms between probes is flooding, which iputils keeps for root
+     (a1-141). */
+  if (interval_ms < 2.0 && geteuid () != 0)
+    {
+      fflush (stdout);
+      builtin_error ("cannot flood, minimal interval for user must be >= 2 ms, use -i 0.002 (or higher)");
+      run_unwind_frame ("ping socket");
+      return 2;
+    }
+  /* Replies name their source when the destination was given as a name,
+     or with -H, as iputils does; -n keeps the bare address (a1-122). */
+  char shown[NI_MAXHOST + INET6_ADDRSTRLEN + 4];
+  snprintf (shown, sizeof shown, "%s", ip_str);
+  {
+    unsigned char probe[sizeof (struct in6_addr)];
+    int literal = inet_pton (AF_INET, host, probe) == 1 || inet_pton (AF_INET6, host, probe) == 1;
+    char name[NI_MAXHOST];
+    if (!o->numeric && (o->names || !literal)
+        && getnameinfo ((const struct sockaddr *) dst, dstlen, name, sizeof name, NULL, 0, NI_NAMEREQD) == 0)
+      snprintf (shown, sizeof shown, "%s (%s)", name, ip_str);
+  }
 
   /* -s: DATALEN payload bytes after the 8-byte ICMP header. The receive
      buffer also holds an IPv4 header on raw sockets. */
@@ -457,10 +482,13 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
           break;
         }
       sent++;
+      if (!quiet && o->flood) { putchar ('.'); fflush (stdout); }
 
       /* Probes go out every -i seconds whether or not a reply came back;
          -W bounds the wait only after the last one (a1-118). */
       double wait_ms = seq < count && interval_ms < timeout_ms ? interval_ms : timeout_ms;
+      /* A flood waits up to 10 ms for each reply, then sends the next. */
+      if (o->flood && seq < count && wait_ms < 10.0) wait_ms = fmin (10.0, timeout_ms);
       double deadline = fmin (tsend + wait_ms, run_end);
       for (;;)
         {
@@ -541,12 +569,14 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
             printf ("[%lld.%06ld] ", (long long) wall.tv_sec, wall.tv_nsec / 1000);
           }
           if (!quiet && o->audible) putchar ('\a');
-          if (!quiet && timed)
+          if (!quiet && o->flood)
+            { fputs ("\b \b", stdout); fflush (stdout); }
+          else if (!quiet && timed)
             printf ("%zu bytes from %s: icmp_seq=%u ttl=%d time=%.3f ms\n",
-                    txlen, ip_str, (unsigned) seq, hoplimit, rtt);
+                    txlen, shown, (unsigned) seq, hoplimit, rtt);
           else if (!quiet)
             printf ("%zu bytes from %s: icmp_seq=%u ttl=%d\n",
-                    txlen, ip_str, (unsigned) seq, hoplimit);
+                    txlen, shown, (unsigned) seq, hoplimit);
           break;
         }
       if (failed) break;
@@ -957,6 +987,7 @@ ping_builtin (WORD_LIST *list)
   int quiet = 0;
   int family = AF_UNSPEC;
   double interval_ms = 1000.0;
+  int interval_set = 0;
   double timeout_ms = 1000.0;
   double deadline_ms = 0;
   int datalen = 56;
@@ -964,7 +995,7 @@ ping_builtin (WORD_LIST *list)
 
   clearerr (stdout);
   reset_internal_getopt ();
-  while ((opt = internal_getopt (list, "46VTc:W:w:i:m:qQ:s:I:t:DOap:l:AUvM:S:BR")) != -1)
+  while ((opt = internal_getopt (list, "46VTc:W:w:i:m:qQ:s:I:t:DOap:l:AUvM:S:BRnHf")) != -1)
     {
       long lv; double dv;
       switch (opt)
@@ -1010,22 +1041,27 @@ ping_builtin (WORD_LIST *list)
         case 'v': options.verbose = 1; break;
         case 'B': options.bind_src = 1; break;
         case 'R': options.rr = 1; break;
+        case 'n': options.numeric = 1; options.names = 0; break;
+        case 'H': options.names = 1; options.numeric = 0; break;
+        case 'f': options.flood = 1; break;
+        /* No caps of our own beyond iputils': any positive count, and
+           waits up to INT_MAX milliseconds (a1-141). */
         case 'c':
-          if (bp_parse_int (list_optarg, 1, 10000, &lv, "-c COUNT") < 0)
+          if (bp_parse_int (list_optarg, 1, LONG_MAX, &lv, "-c COUNT") < 0)
             return (EX_USAGE);
-          count = (int) lv; break;
+          count = lv > INT_MAX ? INT_MAX : (int) lv; break;
         case 'W':
-          if (bp_parse_double (list_optarg, 0.1, 60.0, &dv, "-W TIMEOUT") < 0)
+          if (bp_parse_double (list_optarg, 0, INT_MAX / 1000, &dv, "-W TIMEOUT") < 0)
             return (EX_USAGE);
           timeout_ms = dv * 1000.0; break;
         case 'w':
-          if (bp_parse_double (list_optarg, 0.001, 86400.0, &dv, "-w DEADLINE") < 0)
+          if (bp_parse_double (list_optarg, 0, INT_MAX / 1000, &dv, "-w DEADLINE") < 0)
             return (EX_USAGE);
           deadline_ms = dv * 1000.0; break;
         case 'i':
-          if (bp_parse_double (list_optarg, 0.1, 60.0, &dv, "-i INTERVAL") < 0)
+          if (bp_parse_double (list_optarg, 0, INT_MAX / 1000, &dv, "-i INTERVAL") < 0)
             return (EX_USAGE);
-          interval_ms = dv * 1000.0; break;
+          interval_ms = dv * 1000.0; interval_set = 1; break;
         case 'm':
           if (bp_parse_int (list_optarg, 1, 64, &lv, "-m MAX_TTL") < 0)
             return (EX_USAGE);
@@ -1100,9 +1136,9 @@ ping_builtin (WORD_LIST *list)
     }
 
   if (count <= 0) count = 1;
-  if (count > 10000) count = 10000;
-  if (interval_ms < 100) interval_ms = 100;
-  if (timeout_ms < 100) timeout_ms = 100;
+  /* -f sends as fast as replies come back, unless -i says otherwise. */
+  if (options.flood && !interval_set) interval_ms = 0;
+  if (timeout_ms < 1) timeout_ms = 1;
 
   return bashping_main (count, interval_ms, timeout_ms, deadline_ms, host, family, quiet, datalen, &options);
 }
@@ -1127,8 +1163,12 @@ char *ping_doc[] = {
   "    -V           print version and exit",
   "    -c COUNT     ping: number of probes (default 5)",
   "    -W TIMEOUT   per-probe timeout in seconds (default 1)",
-  "    -w DEADLINE  ping: overall deadline in seconds (0.001..86400)",
-  "    -i INTERVAL  ping: inter-probe interval in seconds (default 1)",
+  "    -w DEADLINE  ping: overall deadline in seconds (0 for none)",
+  "    -i INTERVAL  ping: inter-probe interval in seconds (default 1;",
+  "                 under 0.002 only for root)",
+  "    -f           ping: flood, a dot per probe sent (root only)",
+  "    -n           ping: show reply sources as bare addresses",
+  "    -H           ping: look up a name for numeric destinations too",
   "    -q           ping: quiet output (summary only)",
   "    -s SIZE      ping: payload bytes per request (default 56)",
   "    -T           traceroute mode (UDP probes, incremental TTL)",
