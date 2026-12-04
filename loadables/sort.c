@@ -1970,6 +1970,10 @@ typedef struct {
     int live;
 } bs_ext_cursor;
 
+/* The input names when the merge reads the inputs themselves (sort -m),
+   for read errors; NULL for temporary runs. */
+static const char **bs_ext_names;
+
 static int
 bs_ext_next (bs_ext_cursor *c, const bs_opts *o, int delim, size_t run)
 {
@@ -1978,6 +1982,10 @@ bs_ext_next (bs_ext_cursor *c, const bs_opts *o, int delim, size_t run)
         c->live = 0;
         return ferror (c->f) ? -1 : 0;
     }
+    /* A last input record without its delimiter gets one (getdelim leaves
+       room for the terminating NUL). */
+    if (c->buf[got - 1] != (char) delim)
+        c->buf[got++] = (char) delim;
     c->ln.buf = c->buf;
     c->ln.len = (size_t) got;
     c->ln.index = run;      /* runs are in input order: earliest wins ties */
@@ -2000,7 +2008,18 @@ bs_ext_next (bs_ext_cursor *c, const bs_opts *o, int delim, size_t run)
     return 1;
 }
 
-/* Merge the sorted runs into OUT; -u keeps the first of each equal run. */
+static void
+bs_ext_read_error (size_t run)
+{
+    if (bs_ext_names)
+        bs_file_error ("read failed", bs_ext_names[run], errno);
+    else
+        builtin_error ("read error on temporary file: %s", strerror (errno));
+}
+
+/* Merge the sorted runs into OUT; -u keeps the first of each equal run.
+   It stops when OUT fails while records remain (a closed pipe with SIGPIPE
+   ignored) and returns -2 then. */
 static int
 bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim)
 {
@@ -2018,10 +2037,12 @@ bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim)
     }
     ob.f = out;
     ob.n = 0;
-    for (size_t r = 0; r < nruns; r++) {
+    for (size_t r = 0; r < nruns && rc == 0; r++) {
         cur[r].f = runs[r];
-        if (bs_ext_next (&cur[r], o, delim, r) < 0)
+        if (bs_ext_next (&cur[r], o, delim, r) < 0) {
+            bs_ext_read_error (r);
             rc = -1;
+        }
     }
     while (rc == 0) {
         size_t best = (size_t) -1;
@@ -2033,6 +2054,10 @@ bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim)
         }
         if (best == (size_t) -1)
             break;
+        if (ferror (out)) {
+            rc = -2;
+            break;
+        }
         bs_line *ln = &cur[best].ln;
         if (!(o->uflag && have_last && bs_compare_keys (&lastln, ln, o) == 0)) {
             bs_out_write (&ob, ln->buf, ln->len);
@@ -2064,7 +2089,7 @@ bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim)
             }
         }
         if (bs_ext_next (&cur[best], o, delim, best) < 0) {
-            builtin_error ("read error on temporary file: %s", strerror (errno));
+            bs_ext_read_error (best);
             rc = -1;
         }
     }
@@ -2091,6 +2116,7 @@ bs_ext_reduce (bs_runs *r, const bs_opts *o, const bs_ext *x)
 
 /* The whole external path: 0/1 as the builtin's status, after writing. */
 static void bs_write_error (FILE *);
+static int bs_stream_merge (const char **, size_t, const bs_opts *);
 
 static int
 bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long workers,
@@ -2573,6 +2599,14 @@ bs_sort (WORD_LIST *list, const char **files)
         }
     }
 
+    /* -m only merges: one record per input is held and output is written
+       as it goes, so endless or live inputs stream, as in GNU sort. With
+       -o the output may be one of the inputs, so that keeps the path
+       below, which reads every input first. */
+    if (o.mergeflag && !o.cflag && !o.Rflag && !bs_debug
+        && (!output_file || !strcmp (output_file, "-")))
+        return bs_stream_merge (files, n_files, &o);
+
     /* Read every input whole; a record is a span of that buffer. */
     bs_input in = {0};
     bs_run *runs = calloc ((size_t) (n_files > 0 ? n_files : 1), sizeof *runs);
@@ -2737,6 +2771,56 @@ out:
     free (keyblk);
     free (elems);
     bs_free_input (&in);
+    return rc;
+}
+
+/* sort -m without -o: merge the inputs as streams. */
+static int
+bs_stream_merge (const char **files, size_t n_files, const bs_opts *o)
+{
+    static const char *const dash[] = { "-" };
+    const char **names = n_files ? files : (const char **) dash;
+    size_t n = n_files ? n_files : 1;
+    FILE **f = calloc (n, sizeof *f);
+    int rc = EXECUTION_SUCCESS;
+
+    if (!f) {
+        builtin_error ("memory exhausted");
+        return BS_TROUBLE;
+    }
+    clearerr (stdin);
+    for (size_t i = 0; i < n; i++) {
+        f[i] = strcmp (names[i], "-") ? fopen (names[i], "r") : stdin;
+        if (!f[i]) {
+            bs_file_error ("cannot read", names[i], errno);
+            rc = BS_TROUBLE;
+            break;
+        }
+    }
+    if (rc == EXECUTION_SUCCESS) {
+        bs_init_tables ();
+        bs_cmp_opts = o;
+        bs_pre_reverse = o->keys[0].reverse;
+        bs_ext_names = names;
+        clearerr (stdout);
+        int merged = bs_ext_merge (f, n, stdout, o, o->zflag ? '\0' : '\n');
+        if (merged < 0)
+            rc = BS_TROUBLE;
+        bs_ext_names = NULL;
+        if (merged == -2) {
+            /* A write failed while merging: GNU's "write failed". */
+            builtin_error ("write failed: 'standard output': %s", strerror (errno ? errno : EIO));
+            builtin_error ("write error");
+            rc = BS_TROUBLE;
+        } else if (fflush (stdout) == EOF || ferror (stdout)) {
+            bs_write_error (stdout);
+            rc = BS_TROUBLE;
+        }
+    }
+    for (size_t i = 0; i < n; i++)
+        if (f[i] && f[i] != stdin)
+            fclose (f[i]);
+    free (f);
     return rc;
 }
 
