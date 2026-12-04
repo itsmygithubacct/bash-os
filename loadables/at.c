@@ -337,11 +337,48 @@ bat_name_cmp (const void *a, const void *b)
     return strcmp (x, y);
 }
 
+static int
+bat_print_entry (const char *id, int idlen, long long run_at, char q, const char *user)
+{
+    time_t t = (time_t) run_at;
+    struct tm tm;
+    char when[64] = "";
+    if (localtime_r (&t, &tm))
+        strftime (when, sizeof when, "%a %b %e %H:%M:%S %Y", &tm);
+    return printf ("%.*s\t%s %c %s\n", idlen, id, when, q, user) < 0;
+}
+
+/* Through the helper: one "ID RUN_AT QUEUE USER" line per job the caller
+   owns, already in job order. */
+static int
+bat_list_helper (const char *helper, char queue)
+{
+    char q[2] = { queue, 0 }, *out = NULL;
+    char *argv[] = { (char *) "at-spool", (char *) "list", queue ? q : NULL, NULL };
+    int rc = bat_run_helper (helper, argv, NULL, 0, &out);
+    int bad = rc != 0 || !out;
+    for (char *line = out, *nl; line && *line; line = nl ? nl + 1 : line + strlen (line)) {
+        nl = strchr (line, '\n');
+        if (nl) *nl = 0;
+        char id[64], user[256], qq;
+        long long run_at;
+        if (sscanf (line, "%63s %lld %c %255s", id, &run_at, &qq, user) == 4)
+            bad |= bat_print_entry (id, (int) strlen (id), run_at, qq, user);
+        if (!nl) break;
+    }
+    free (out);
+    return bat_output_status (bad);
+}
+
 /* atq's listing: job number, scheduled time, queue and owner, for the
-   jobs in QUEUE (every queue when 0) (x6-019, x6-041). */
+   jobs in QUEUE (every queue when 0) (x6-019, x6-041). The owner is the
+   job file's owner, which is who the job runs as. */
 static int
 bat_list (char queue)
 {
+    const char *helper = bat_helper ();
+    if (helper)
+        return bat_list_helper (helper, queue);
     char dir[PATH_MAX];
     if (bat_at_dir (dir, sizeof dir) < 0)
         return EXECUTION_FAILURE;
@@ -377,26 +414,23 @@ bat_list (char queue)
         /* batch(1) names its jobs SECONDS.PID.SEQ: queue b. */
         if (strchr (names[i], '.') != names[i] + len - 4) q = 'b';
         if (snprintf (path, sizeof path, "%s/%s", dir, names[i]) < (int) sizeof path) {
+            struct stat st;
+            struct passwd *pw;
+            if (stat (path, &st) == 0 && st.st_uid != geteuid ()
+                && (pw = getpwuid (st.st_uid)) && pw->pw_name)
+                snprintf (user, sizeof user, "%s", pw->pw_name);
             FILE *f = fopen (path, "r");
             if (f) {
                 for (int k = 0; k < 3 && fgets (line, sizeof line, f); k++) {
                     (void) sscanf (line, "# run_at=%lld", &run_at);
                     (void) sscanf (line, "# queue=%c", &q);
-                    (void) sscanf (line, "# user=%255s", user);
+                    if (!*user) (void) sscanf (line, "# user=%255s", user);
                 }
                 fclose (f);
             }
         }
-        if (!queue || q == queue) {
-            time_t t = (time_t) run_at;
-            struct tm tm;
-            char when[64] = "";
-            if (localtime_r (&t, &tm))
-                strftime (when, sizeof when, "%a %b %e %H:%M:%S %Y", &tm);
-            if (printf ("%.*s\t%s %c %s\n", (int) (len - 4), names[i], when, q,
-                        *user ? user : bat_user ()) < 0)
-                bad = 1;
-        }
+        if (!queue || q == queue)
+            bad |= bat_print_entry (names[i], (int) (len - 4), run_at, q, *user ? user : bat_user ());
         free (names[i]);
     }
     free (names);
@@ -405,6 +439,11 @@ bat_list (char queue)
 static int
 bat_cat (const char *jobid)
 {
+    const char *helper = bat_helper ();
+    if (helper) {
+        char *argv[] = { (char *) "at-spool", (char *) "cat", (char *) jobid, NULL };
+        return bat_run_helper (helper, argv, NULL, 0, NULL) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+    }
     char path[PATH_MAX];
     if (bat_job_path (jobid, path, sizeof path) < 0) {
         builtin_error ("bad job id");
@@ -434,6 +473,20 @@ static int
 bat_remove (WORD_LIST *ids)
 {
     int rc = EXECUTION_SUCCESS;
+    const char *helper = bat_helper ();
+    if (helper) {
+        int n = 0;
+        for (WORD_LIST *l = ids; l; l = l->next) n++;
+        char **argv = calloc ((size_t) n + 3, sizeof *argv);
+        if (!argv) return EXECUTION_FAILURE;
+        argv[0] = (char *) "at-spool";
+        argv[1] = (char *) "remove";
+        n = 2;
+        for (WORD_LIST *l = ids; l; l = l->next) argv[n++] = l->word->word;
+        rc = bat_run_helper (helper, argv, NULL, 0, NULL) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+        free (argv);
+        return rc;
+    }
     for (; ids; ids = ids->next) {
         char path[PATH_MAX];
         const char *id = ids->word->word;

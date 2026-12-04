@@ -356,6 +356,27 @@ bc_open_private_dir (const char *path, int create)
     return dfd;
 }
 
+/* atjobs may also be the shared spool at(1) uses: group-writable for
+   the setgid at-spool helper, and then sticky, so each user can rename
+   or remove only their own jobs. Never writable by others. */
+static int
+bc_open_atjobs_dir (const char *path)
+{
+    if (mkdir (path, 0700) < 0 && errno != EEXIST)
+        return -1;
+    int dfd = open (path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0)
+        return -1;
+    struct stat st;
+    if (fstat (dfd, &st) < 0 || st.st_uid != geteuid () || (st.st_mode & S_IWOTH)
+        || ((st.st_mode & S_IWGRP) && !(st.st_mode & S_ISVTX))) {
+        close (dfd);
+        errno = EPERM;
+        return -1;
+    }
+    return dfd;
+}
+
 static int
 bc_mkdir_p (const char *path)
 {
@@ -432,14 +453,35 @@ bc_child_guard_child_end (struct bc_child_guard *g)
     sigprocmask (SIG_SETMASK, &g->old_mask, NULL);
 }
 
+/* An at job runs as the owner of its file, as atd runs it, with the
+   file as the shell's standard input: the owner may not be able to
+   reach the spool. Root runs any job; another daemon user only its own. */
 static void
 bc_run_script_file (const char *path)
 {
+    int fd = open (path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    if (fd < 0)
+        return;
+    if (fstat (fd, &st) < 0 || !S_ISREG (st.st_mode) || st.st_nlink != 1
+        || (geteuid () != 0 && st.st_uid != geteuid ())) {
+        close (fd);
+        return;
+    }
+    struct passwd *pw = NULL;
+    if (geteuid () == 0 && st.st_uid != 0) {
+        pw = getpwuid (st.st_uid);
+        if (!pw) {
+            close (fd);
+            return;
+        }
+    }
     struct bc_child_guard guard;
     bc_child_guard_begin (&guard);
     pid_t pid = fork ();
     if (pid < 0) {
         bc_child_guard_parent_end (&guard);
+        close (fd);
         return;
     }
     if (pid == 0) {
@@ -447,12 +489,18 @@ bc_run_script_file (const char *path)
         signal (SIGHUP, SIG_DFL);
         signal (SIGTERM, SIG_DFL);
         signal (SIGINT, SIG_DFL);
+        if (pw && (setgid (pw->pw_gid) != 0 || initgroups (pw->pw_name, pw->pw_gid) != 0
+                   || setuid (pw->pw_uid) != 0 || setuid (0) == 0))
+            _exit (127);
+        if (dup2 (fd, STDIN_FILENO) < 0)
+            _exit (127);
         /* at jobs run under /bin/sh, as atd runs them. */
-        execl ("/bin/sh", "sh", path, (char *) NULL);
-        execl ("/bin/bash", "bash", path, (char *) NULL);
-        execlp ("bash", "bash", path, (char *) NULL);
+        execl ("/bin/sh", "sh", (char *) NULL);
+        execl ("/bin/bash", "bash", (char *) NULL);
+        execlp ("bash", "bash", (char *) NULL);
         _exit (127);
     }
+    close (fd);
     (void) bc_wait_child (pid);
     bc_child_guard_parent_end (&guard);
 }
@@ -1000,7 +1048,7 @@ bc_poll_atjobs (time_t now)
     char dir[PATH_MAX];
     if (snprintf (dir, sizeof dir, "%s/atjobs", bc_spool_root ()) >= (int) sizeof dir)
         return;
-    int dfd = bc_open_private_dir (dir, 1);
+    int dfd = bc_open_atjobs_dir (dir);
     if (dfd < 0)
         return;
     DIR *d = fdopendir (dfd);

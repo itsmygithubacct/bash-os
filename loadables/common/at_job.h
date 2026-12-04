@@ -15,6 +15,8 @@
 #include <sys/file.h>
 #include <time.h>
 #include <pwd.h>
+#include <signal.h>
+#include <sys/wait.h>
 
 static const char *
 bat_spool_root (void)
@@ -158,43 +160,206 @@ bat_highest_job (const char *dir)
     return highest;
 }
 
-/* The directory lock survives replacement of the counter. Reserve the
+static int
+bat_parse_seq (const char *record, ssize_t n, long *last)
+{
+    char *end;
+    errno = 0;
+    *last = strtol (record, &end, 10);
+    if (errno || *last < 1 || end != record + n - 1 || *end != '\n') { errno = EINVAL; return -1; }
+    return 0;
+}
+
+/* The counter is atjobs/.SEQ, as at(1) keeps it, updated in place under
+   flock so the setgid at-spool helper, which may not replace a file in
+   the sticky spool, shares it with root. An older spool kept the counter
+   in the spool root as .at-sequence; its value carries over. Reserve the
    ID durably before publishing so removing or executing a job cannot
    cause a later submission to reuse its number. */
 static long
-bat_reserve_id (int root, const char *dir)
+bat_reserve_id (int dirfd, const char *dir)
 {
-    int fd = openat (root, ".at-sequence", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    long last;
-    char record[40], *end;
-    if (fd < 0) {
-        if (errno != ENOENT) return -1;
-        last = bat_highest_job (dir);
-        if (last < 0) return -1;
-    } else {
-        ssize_t n = read (fd, record, sizeof record - 1);
-        close (fd);
-        if (n <= 0) { errno = EINVAL; return -1; }
-        record[n] = 0;
-        errno = 0;
-        last = strtol (record, &end, 10);
-        if (errno || last < 1 || end != record + n - 1 || *end != '\n') { errno = EINVAL; return -1; }
+    int fd = -1;
+    for (int tries = 0; fd < 0 && tries < 4; tries++) {
+        fd = openat (dirfd, ".SEQ", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+        if (fd >= 0 || errno != ENOENT) break;
+        fd = openat (dirfd, ".SEQ", O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0660);
+        if (fd < 0 && errno != EEXIST) break;
+        /* Shared with the daemon group whatever the creator's umask. */
+        if (fd >= 0) (void) fchmod (fd, 0660);
     }
-    if (last == LONG_MAX) { errno = EOVERFLOW; return -1; }
-    if (unlinkat (root, ".at-sequence.tmp", 0) < 0 && errno != ENOENT) return -1;
-    fd = openat (root, ".at-sequence.tmp", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) return -1;
+    struct stat st;
+    char record[40];
+    long last = 0;
+    if (flock (fd, LOCK_EX) < 0 || fstat (fd, &st) < 0 || !S_ISREG (st.st_mode)) goto fail;
+    ssize_t n = pread (fd, record, sizeof record - 1, 0);
+    if (n < 0) goto fail;
+    if (n > 0) {
+        record[n] = 0;
+        if (bat_parse_seq (record, n, &last) < 0) goto fail;
+    } else {
+        char legacy[PATH_MAX];
+        int lfd = -1;
+        if (snprintf (legacy, sizeof legacy, "%s/.at-sequence", bat_spool_root ()) < (int) sizeof legacy)
+            lfd = open (legacy, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (lfd >= 0) {
+            ssize_t ln = read (lfd, record, sizeof record - 1);
+            close (lfd);
+            if (ln > 0) { record[ln] = 0; if (bat_parse_seq (record, ln, &last) < 0) last = 0; }
+        }
+        long highest = bat_highest_job (dir);
+        if (highest > last) last = highest;
+    }
+    if (last == LONG_MAX) { errno = EOVERFLOW; goto fail; }
     int len = snprintf (record, sizeof record, "%ld\n", last + 1);
-    int ok = write (fd, record, len) == len && fsync (fd) == 0;
-    if (close (fd) < 0 || !ok ||
-        renameat (root, ".at-sequence.tmp", root, ".at-sequence") < 0 || fsync (root) < 0) return -1;
+    if (pwrite (fd, record, len, 0) != len || ftruncate (fd, len) < 0 || fsync (fd) < 0) goto fail;
+    if (close (fd) < 0) return -1;
     return last + 1;
+fail:
+    {
+        int saved = errno;
+        close (fd);
+        errno = saved ? saved : EIO;
+    }
+    return -1;
+}
+
+#define BAT_HELPER_DEFAULT "/bash-os/lib/at-spool"
+
+/* A user other than root reaches the system spool through the setgid
+   at-spool helper, as at(1) is setgid daemon on Debian. A private spool
+   named by BASHCRON_SPOOL_DIR is written directly. */
+static const char *
+bat_helper (void)
+{
+    if (geteuid () == 0) return NULL;
+    const char *s = getenv ("BASHCRON_SPOOL_DIR");
+    if (s && *s) return NULL;
+    const char *h = getenv ("BASHAT_HELPER");
+    if (!h || !*h) h = BAT_HELPER_DEFAULT;
+    return access (h, X_OK) == 0 ? h : NULL;
+}
+
+/* Run the helper with ARGV, feeding IN to its standard input. With OUT,
+   its standard output is collected there (NUL-terminated); otherwise it
+   is shared. Returns the helper's exit status, or -1. */
+static int
+bat_run_helper (const char *helper, char *const argv[], const char *in, size_t inlen,
+                char **out)
+{
+    int ip[2] = { -1, -1 }, op[2] = { -1, -1 };
+    if (pipe (ip) < 0) return -1;
+    if (out && pipe (op) < 0) { close (ip[0]); close (ip[1]); return -1; }
+    sigset_t chld, old;
+    sigemptyset (&chld);
+    sigaddset (&chld, SIGCHLD);
+    sigprocmask (SIG_BLOCK, &chld, &old);
+    fflush (stdout);
+    fflush (stderr);
+    pid_t pid = fork ();
+    if (pid == 0) {
+        sigprocmask (SIG_SETMASK, &old, NULL);
+        signal (SIGPIPE, SIG_DFL);
+        dup2 (ip[0], STDIN_FILENO);
+        if (out) dup2 (op[1], STDOUT_FILENO);
+        close (ip[1]);
+        if (ip[0] != STDIN_FILENO) close (ip[0]);
+        if (out) { close (op[0]); if (op[1] != STDOUT_FILENO) close (op[1]); }
+        execv (helper, argv);
+        _exit (127);
+    }
+    close (ip[0]);
+    if (out) close (op[1]);
+    int rc = -1;
+    if (pid > 0) {
+        void (*oldpipe) (int) = signal (SIGPIPE, SIG_IGN);
+        for (size_t off = 0; off < inlen; ) {
+            ssize_t w = write (ip[1], in + off, inlen - off);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) break;
+            off += (size_t) w;
+        }
+        signal (SIGPIPE, oldpipe);
+    }
+    close (ip[1]);
+    if (out) {
+        size_t len = 0, cap = 256;
+        char *buf = malloc (cap);
+        for (;;) {
+            if (!buf) break;
+            if (len + 128 > cap) {
+                char *g = realloc (buf, cap *= 2);
+                if (!g) { free (buf); buf = NULL; break; }
+                buf = g;
+            }
+            ssize_t r = read (op[0], buf + len, cap - len - 1);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) break;
+            len += (size_t) r;
+        }
+        if (buf) buf[len] = 0;
+        *out = buf;
+        close (op[0]);
+    }
+    if (pid > 0) {
+        int st;
+        while (waitpid (pid, &st, 0) < 0 && errno == EINTR)
+            ;
+        rc = WIFEXITED (st) ? WEXITSTATUS (st) : 128 + (WIFSIGNALED (st) ? WTERMSIG (st) : 0);
+    }
+    sigprocmask (SIG_SETMASK, &old, NULL);
+    if (out && rc < 0) { free (*out); *out = NULL; }
+    return rc;
+}
+
+static int
+bat_announce (long seq, time_t run_at)
+{
+    char when[64];
+    struct tm tm;
+    if (!localtime_r (&run_at, &tm) || !strftime (when, sizeof when, "%a %b %e %H:%M:%S %Y", &tm))
+        return EXECUTION_FAILURE;
+    return fprintf (stderr, "warning: commands will be executed using /bin/sh\njob %ld at %s\n", seq, when) < 0
+           ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
+
+/* The helper writes the header from the caller's real user ID and owns
+   the job number; the builtin supplies the context and the script. */
+static int
+bat_schedule_helper (const char *helper, time_t run_at, const char *script,
+                     size_t script_len, char queue)
+{
+    char *body = NULL;
+    size_t body_len = 0;
+    FILE *f = open_memstream (&body, &body_len);
+    if (!f) { builtin_error ("create job: %s", strerror (errno)); return EXECUTION_FAILURE; }
+    bat_write_context (f);
+    if (script_len) fwrite (script, 1, script_len, f);
+    if (script_len == 0 || script[script_len - 1] != '\n') fputc ('\n', f);
+    int bad = ferror (f);
+    if (fclose (f) != 0) bad = 1;
+    if (bad || !body) { free (body); builtin_error ("create job: %s", strerror (errno)); return EXECUTION_FAILURE; }
+    char when[32], q[2] = { queue, 0 }, *out = NULL;
+    snprintf (when, sizeof when, "%lld", (long long) run_at);
+    char *argv[] = { (char *) "at-spool", (char *) "submit", when, q, NULL };
+    int rc = bat_run_helper (helper, argv, body, body_len, &out);
+    free (body);
+    char *end = NULL;
+    long seq = out ? strtol (out, &end, 10) : 0;
+    int ok = rc == 0 && out && end != out && seq > 0;
+    free (out);
+    if (!ok) return EXECUTION_FAILURE;   /* the helper said why */
+    return bat_announce (seq, run_at);
 }
 
 static int
 bat_schedule (time_t run_at, const char *script, size_t script_len, char queue)
 {
     char dir[PATH_MAX], path[PATH_MAX], tmp[PATH_MAX];
+    const char *helper = bat_helper ();
+    if (helper)
+        return bat_schedule_helper (helper, run_at, script, script_len, queue);
     if (bat_at_dir (dir, sizeof dir) < 0) {
         builtin_error ("mkdir atjobs: %s", strerror (errno));
         return EXECUTION_FAILURE;
@@ -228,9 +393,9 @@ bat_schedule (time_t run_at, const char *script, size_t script_len, char queue)
         return EXECUTION_FAILURE;
     }
     /* link publishes atomically without replacing an existing job. */
-    int root = open (bat_spool_root (), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    int root = open (dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     long seq = -1;
-    if (root >= 0 && flock (root, LOCK_EX) == 0) seq = bat_reserve_id (root, dir);
+    if (root >= 0) seq = bat_reserve_id (root, dir);
     int linked = -1;
     if (seq > 0) {
         if (snprintf (path, sizeof path, "%s/%ld.job", dir, seq) >= (int)sizeof path)
@@ -246,12 +411,7 @@ bat_schedule (time_t run_at, const char *script, size_t script_len, char queue)
         return EXECUTION_FAILURE;
     }
     if (unlink (tmp) < 0) builtin_warning ("remove job temp: %s", strerror (errno));
-    char when[64];
-    struct tm tm;
-    if (!localtime_r (&run_at, &tm) || !strftime (when, sizeof when, "%a %b %e %H:%M:%S %Y", &tm))
-        return EXECUTION_FAILURE;
-    return fprintf (stderr, "warning: commands will be executed using /bin/sh\njob %ld at %s\n", seq, when) < 0
-           ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+    return bat_announce (seq, run_at);
 }
 
 #endif
