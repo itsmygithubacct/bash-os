@@ -10,7 +10,8 @@
     "pattern files across multiple input files",
     "PCRE lookahead with only-matching output",
     "NUL-delimited records, ordinary no-match status, and invalid-pattern error status",
-    "Pass 9 (docker suite AN): pass9-separators-label-usage"
+    "Pass 9 (docker suite AN): pass9-separators-label-usage",
+    "A regular input that is also standard output, including the -q/-c/-l/-L/-m exceptions"
   ],
   "exclusions": [
     "GNU grep parity is representative rather than exhaustive; other locale encodings, recursive traversal, binary-file heuristics, large block boundaries, stdin repositioning, output failures, and PCRE match-limit behavior are not covered.",
@@ -179,6 +180,20 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "printf 'a\\0b\\na\\nb\\n' | grep -aGo 'a.b'\nprintf 'a\\0b\\n' | grep -aEo 'a.b'"
+    },
+    {
+      "id": "output-is-input",
+      "kind": "parity",
+      "purpose": "A regular file that is also standard output is an error (status 2, 'input file is also the output'), after earlier files are written and without reading the colliding file. -q, -c, -l, -L and -m 0 or 1 still read it. The fixture is 32 lines and the case limit is 5 seconds.",
+      "script": "shopt -s extglob\nnote() {\n  local rc=0 line\n  eval \"$1\" 2>err || rc=$?\n  printf 'rc=%s\\n' \"$rc\"\n  while IFS= read -r line || [[ -n $line ]]; do\n    line=${line#bash: line +([0-9]): }\n    line=${line#fixture: line +([0-9]): }\n    printf 'err %s\\n' \"$line\"\n  done <err\n}\nshow() {\n  local line\n  printf 'file %s\\n' \"$1\"\n  while IFS= read -r line || [[ -n $line ]]; do\n    printf '%s\\n' \"$line\"\n  done < \"$1\"\n}\nprintf 'foo\\n%.0s' {1..32} > f1\nprintf 'foo\\n' > f2\nprintf 'CASE two\\n'\nnote 'grep foo f1 f2 > f2'\nshow f2\nprintf 'foo\\n' > one\nprintf 'CASE one\\n'\nnote 'grep foo one > one'\nshow one\nprintf 'bar\\n' > nom\nprintf 'CASE nomatch\\n'\nnote 'grep foo nom > nom'\nshow nom\nprintf 'foo\\n' > qf\nprintf 'CASE quiet\\n'\nnote 'grep -q foo f1 qf > qf'\nshow qf\nprintf 'foo\\n' > sf\nprintf 'CASE silent\\n'\nnote 'grep -s foo sf > sf'\nshow sf\nprintf 'foo\\n' > m1\nprintf 'CASE m1\\n'\nnote 'grep -m1 foo m1 >> m1'\nshow m1\nprintf 'foo\\n' > m2\nprintf 'CASE m2\\n'\nnote 'grep -m2 foo m2 >> m2'\nshow m2\nprintf 'foo\\n' > m0\nprintf 'CASE m0\\n'\nnote 'grep -m0 foo m0 > m0'\nshow m0\nprintf 'foo\\n' > mc\nprintf 'CASE max1\\n'\nnote 'grep --max-count=1 foo mc >> mc'\nshow mc\nprintf 'foo\\nfoo\\nbar\\n' > cnt\nprintf 'CASE count-append\\n'\nnote 'grep -c foo cnt >> cnt'\nshow cnt\nprintf 'foo\\n' > cnt0\nprintf 'CASE count-trunc\\n'\nnote 'grep -c foo cnt0 > cnt0'\nshow cnt0\nprintf 'foo\\n' > lone\nprintf 'CASE list\\n'\nnote 'grep -l foo lone >> lone'\nshow lone\nprintf 'foo\\n' > miss\nprintf 'CASE list-invert\\n'\nnote 'grep -L bar miss >> miss'\nshow miss\nprintf 'foo\\nfoo\\n' > cm\nprintf 'CASE count-m1\\n'\nnote 'grep -c -m1 foo cm >> cm'\nshow cm\nprintf 'foo\\n' > 'a b'\nprintf 'CASE space\\n'\nnote \"grep foo 'a b' > 'a b'\"\nshow 'a b'\ntab=$'a\\tb'\nprintf 'foo\\n' > \"$tab\"\nprintf 'CASE tab\\n'\nnote \"grep foo ${tab@Q} > ${tab@Q}\"\nshow \"$tab\"\nprintf 'foo\\n' > in\nprintf 'CASE stdin\\n'\nnote 'grep foo <in >in'\nprintf 'CASE label\\n'\nnote 'grep --label=IN foo <in >in'\nprintf 'foo\\n%.0s' {1..4} > src\nprintf 'CASE other\\n'\nnote 'grep foo src > other'\nshow other\nprintf 'foo\\n' > out\nprintf 'foo\\n' > later\nprintf 'CASE first-collides\\n'\nnote 'grep foo out later > out'\nshow out\nprintf 'CASE devnull\\n'\nnote 'grep foo src >/dev/null'\nmkdir dir\nprintf 'CASE directory\\n'\nnote 'grep foo dir'\nmkdir -p rec\nprintf 'foo\\n' > rec/a\nprintf 'keep\\n' > rec/b\nprintf 'CASE recursive\\n'\nnote 'grep -r foo rec > rec/b'\nshow rec/b\nprintf 'foo\\n' > hard\nln hard hard2\nprintf 'CASE hardlink\\n'\nnote 'grep foo hard2 > hard'\nshow hard\nprintf 'foo\\n' > link\nln -s link link2\nprintf 'CASE symlink\\n'\nnote 'grep foo link2 > link'\nshow link\nprintf 'foo\\n' > target\nln -s target sl\nprintf 'CASE symlink-out\\n'\nnote 'grep foo target > sl'\nshow target\nprintf 'foo\\n' > ex\nprintf 'CASE exclude\\n'\nnote 'grep --exclude=ex foo ex > ex'\nshow ex\nprintf 'bar\\n' > nm\nprintf 'CASE m1-miss\\n'\nnote 'grep -m1 foo nm >> nm'\nshow nm\n",
+      "requires": [
+        "grep",
+        "mkdir",
+        "ln"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 5
     }
   ]
 }

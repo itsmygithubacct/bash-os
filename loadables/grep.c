@@ -117,6 +117,9 @@ typedef struct {
     int wrap_l, wrap_r;             /* the wrapped needles carry a delimiter on that side */
     int implicit_dot;               /* -r with no operand: the working directory */
     int n_operands;                 /* file operands; several name each file */
+    int stdout_reg;                 /* standard output is a regular file */
+    dev_t stdout_dev;
+    ino_t stdout_ino;
     int fold;                       /* the fixed search folds case bytewise */
     unsigned char lower[256], alt[256];   /* fold table; the other byte folding to the same */
     bg_str must;                    /* BG_REGEX: a literal every match contains (n == 0: none) */
@@ -1480,6 +1483,27 @@ bg_file_error (const bg_opts *o, const char *name, int err)
     if (!o->sflag) builtin_error ("%s: %s", name, strerror (err));
 }
 
+/* GNU grep 3.11 reads a regular file that is also standard output only
+   when the output cannot grow without a bound: -q, -c, -l, -L, and
+   -m 0 or -m 1. A larger -m, or the default, would otherwise write a
+   match and then read that match back. -s still fails and stays quiet. */
+static int
+bg_guards_stdout (const bg_opts *o)
+{
+    if (o->qflag || o->cflag || o->lflag || o->Lflag)
+        return 0;
+    if (o->mflag_set && o->mflag >= 0 && o->mflag <= 1)
+        return 0;
+    return 1;
+}
+
+static int
+bg_is_stdout (const bg_opts *o, const struct stat *st)
+{
+    return o->stdout_reg && S_ISREG (st->st_mode)
+        && st->st_dev == o->stdout_dev && st->st_ino == o->stdout_ino;
+}
+
 /* grep one file (PATH, or stdin when NULL or "-"). Returns the number of
    selected lines, or -1 on an error. */
 static long
@@ -1513,6 +1537,17 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
             if (stat (path, &stbuf) == 0 &&
                 (S_ISDIR (stbuf.st_mode) ? o->skip_dirs :
                  o->devices < 0 && !S_ISREG (stbuf.st_mode))) return 0;
+        }
+    }
+    if (bg_guards_stdout (o))
+    {
+        struct stat same;
+        int have = is_stdin ? fstat (0, &same) == 0 : stat (path, &same) == 0;
+        if (have && bg_is_stdout (o, &same))
+        {
+            if (!o->sflag)
+                builtin_error ("%s: input file is also the output", st.name);
+            return -1;
         }
     }
     int fd = is_stdin ? 0 : open (path, O_RDONLY);
@@ -2678,6 +2713,15 @@ grep_main (WORD_LIST *list)
 
     if (bg_setup (&o) < 0) BG_FAIL (2);
 
+    {
+        struct stat ost;
+        if (fstat (STDOUT_FILENO, &ost) == 0 && S_ISREG (ost.st_mode))
+        {
+            o.stdout_reg = 1;
+            o.stdout_dev = ost.st_dev;
+            o.stdout_ino = ost.st_ino;
+        }
+    }
     long total = 0;
     int err = 0;
     if (n_files == 0)
