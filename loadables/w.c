@@ -28,8 +28,10 @@
 #include <dirent.h>
 #include <ctype.h>
 #include <sys/stat.h>
+#include <arpa/inet.h>
 
 #include "loadables.h"
+#include "shim-prog-name.h"
 
 #define BW_PATH "/var/run/utmp"
 #define BW_DEV_DIR_DEFAULT "/dev"
@@ -361,10 +363,39 @@ bw_print_header (size_t users)
   return 0;
 }
 
+/* procps's usage block for an option error, in our own words (a6-074). */
+static void
+bw_bad_usage (void)
+{
+  fputs ("\nUsage:\n"
+         " w [options] [user]\n"
+         "\nOptions:\n"
+         " -h, --no-header     leave out the header\n"
+         " -u, --no-current    accepted; ignores the caller's user name\n"
+         " -s, --short         leave out LOGIN@, JCPU and PCPU\n"
+         " -f, --from          toggle the FROM column\n"
+         " -o, --old-style     blank zero times, as old w did\n"
+         " -i, --ip-addr       show the IP address in FROM\n"
+         " -p, --pids          show the session and process IDs in WHAT\n"
+         "\n     --help     show help\n"
+         " -V, --version  show the version\n", stderr);
+}
+
+/* A CPU time in seconds; old style leaves zero blank. */
+static void
+bw_print_cpu (unsigned long long s, int old_style)
+{
+  if (old_style && s == 0)
+    printf ("%-6s ", "");
+  else
+    printf ("%llus  ", s);
+}
+
 int
 w_builtin (WORD_LIST *list)
 {
   int no_header = 0, short_fmt = 0, show_from = 1;
+  int old_style = 0, ip_addr = 0, show_pids = 0;
   int explicit_file = 0;
   const char *path = BW_PATH;
   const char *selected_user = NULL;
@@ -381,15 +412,19 @@ w_builtin (WORD_LIST *list)
                 "  -h, -H, --no-header  suppress both header lines\n"
                 "  -s, --short          leave out LOGIN@, JCPU and PCPU\n"
                 "  -f, --from           toggle the FROM column (shown by default)\n"
+                "  -o, --old-style      leave zero JCPU and PCPU blank\n"
+                "  -u, --no-current     accepted for procps compatibility\n"
+                "  -i, --ip-addr        show the recorded IP address in FROM\n"
+                "  -p, --pids           prefix WHAT with SESSION-PID/PROCESS-PID\n"
                 "  --file FILE         read an explicit utmp file\n"
                 "  USER                show only this user (never a filename)\n"
                 "  --help              show this help\n"
-                "  --version           show the bash-loadable version\n\n"
+                "  -V, --version       show the bash-loadable version\n\n"
                 "BASHW_PROC_DIR and BASHW_DEV_DIR select process and tty roots.\n"
                 "Defaults: /var/run/utmp, /proc, /dev.");
           return sh_chkwrite (EXECUTION_SUCCESS);
         }
-      if (!strcmp (w, "--version"))
+      if (!strcmp (w, "--version") || !strcmp (w, "-V"))
         {
           puts ("w 1.0 (bash-loadable)");
           return sh_chkwrite (EXECUTION_SUCCESS);
@@ -410,18 +445,35 @@ w_builtin (WORD_LIST *list)
         { short_fmt = 1; list = list->next; continue; }
       if (!strcmp (w, "--from"))
         { show_from = !show_from; list = list->next; continue; }
-      if (w[1] != '-' && strspn (w + 1, "hHsf") == strlen (w + 1))
+      if (!strcmp (w, "--old-style"))
+        { old_style = 1; list = list->next; continue; }
+      if (!strcmp (w, "--no-current"))
+        { list = list->next; continue; }
+      if (!strcmp (w, "--ip-addr"))
+        { ip_addr = 1; list = list->next; continue; }
+      if (!strcmp (w, "--pids"))
+        { show_pids = 1; list = list->next; continue; }
+      if (w[1] != '-' && strspn (w + 1, "hHsfouip") == strlen (w + 1))
         {
           /* -s drops LOGIN@, JCPU and PCPU; -f toggles FROM. */
           for (const char *c = w + 1; *c; c++)
             if (*c == 's') short_fmt = 1;
             else if (*c == 'f') show_from = !show_from;
+            else if (*c == 'o') old_style = 1;
+            else if (*c == 'i') ip_addr = 1;
+            else if (*c == 'p') show_pids = 1;
+            else if (*c == 'u') ;
             else no_header = 1;
           list = list->next;
           continue;
         }
-      builtin_error ("unknown flag: %s", w);
-      builtin_usage ();
+      fflush (stdout);
+      if (w[1] == '-')
+        fprintf (stderr, "%s: unrecognized option '%s'\n", bos_shim_prog_name ("w"), w);
+      else
+        fprintf (stderr, "%s: invalid option -- '%c'\n", bos_shim_prog_name ("w"),
+                 w[1 + strspn (w + 1, "hHsfouip")]);
+      bw_bad_usage ();
       return EXECUTION_FAILURE;
     }
 
@@ -508,6 +560,14 @@ w_builtin (WORD_LIST *list)
         continue;
       bw_copy_field (line, sizeof line, u.ut_line, UT_LINESIZE);
       bw_copy_field (host, sizeof host, u.ut_host, UT_HOSTSIZE);
+      if (ip_addr && (u.ut_addr_v6[0] || u.ut_addr_v6[1] || u.ut_addr_v6[2] || u.ut_addr_v6[3]))
+        {
+          /* -i shows the recorded address instead of the host name. */
+          if (u.ut_addr_v6[1] || u.ut_addr_v6[2] || u.ut_addr_v6[3])
+            inet_ntop (AF_INET6, u.ut_addr_v6, host, sizeof host);
+          else
+            inet_ntop (AF_INET, u.ut_addr_v6, host, sizeof host);
+        }
       if (host[0] == '\0')
         strcpy (host, "(none)");
       bw_idle_for_line (line, idle, sizeof idle);
@@ -534,8 +594,12 @@ w_builtin (WORD_LIST *list)
       if (!short_fmt) printf ("%-7s ", login_at);
       printf ("%-5s ", idle);
       if (!short_fmt)
-        printf ("%llus  %llus  ", (unsigned long long) jcpu_sec,
-                (unsigned long long) pcpu_sec);
+        {
+          bw_print_cpu (jcpu_sec, old_style);
+          bw_print_cpu (pcpu_sec, old_style);
+        }
+      if (show_pids && fg_pid >= 0)
+        printf ("%d/%d ", (int) u.ut_pid, fg_pid);
       printf ("%.60s\n", cmd);
     }
 

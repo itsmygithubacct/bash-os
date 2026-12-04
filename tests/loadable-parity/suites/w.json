@@ -137,6 +137,15 @@
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "builtin\n"
+    },
+    {
+      "id": "procps-option-set",
+      "kind": "contract",
+      "purpose": "a6-074: -o, -u, -i, -p and -V are accepted; an unknown option gives getopt's wording and status 1.",
+      "script": ": > empty.utmp\nw -h -o -u -i -p --file empty.utmp; echo rc=$?\nw --old-style --no-current --ip-addr --pids -h --file empty.utmp; echo rc=$?\nw -V\nw -x 2>err || echo rc=$?\nhead -1 err",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "rc=0\nrc=0\nw 1.0 (bash-loadable)\nrc=1\nw: invalid option -- 'x'\n"
     }
   ]
 }
