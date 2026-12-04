@@ -2583,3 +2583,13 @@
      }
  
    gettimeofday (&shellstart, 0);
+--- builtins/setattr.def
++++ builtins/setattr.def
+@@ -226,6 +226,7 @@
+ 		  /* dash: "export: NAME: bad variable name", status 2 */
+ 		  char *eq = strchr (name, '=');
+ 		  builtin_error ("%.*s: bad variable name", eq ? (int)(eq - name) : (int)strlen (name), name);
++		  bashos_dash_fatal ();	/* a special builtin: sh exits */
+ 		  return (EX_BADUSAGE);
+ 		}
+ 	      sh_invalidid (name);
