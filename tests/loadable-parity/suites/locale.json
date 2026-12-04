@@ -161,6 +161,15 @@
       "stderr": "empty",
       "script": "locale --help | head -1; locale --usage | head -1; locale -? >/dev/null && echo ok\n",
       "stdout": "Usage: locale [OPTION...] NAME\nUsage: locale [-ckv?V] [--category-name] [--keyword-name] [--verbose] [--help]\nok\n"
+    },
+    {
+      "id": "all-locales-verbose",
+      "kind": "contract",
+      "purpose": "a6-064: -a -v describes the compiled C.utf8 locale from its identification data and leaves out C and POSIX, as glibc does on a system without other locales.",
+      "script": "locale -a -v 2>/dev/null",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "locale: C.utf8          directory: /usr/lib/locale/C.utf8\n-------------------------------------------------------------------------------\n    title | C locale\n    email | bug-glibc-locales@gnu.org\n revision | 2.1\n     date | 2022-01-30\n  codeset | UTF-8\n"
     }
   ]
 }

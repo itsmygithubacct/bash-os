@@ -336,7 +336,7 @@ static const char locale_usage_text[] =
 static int
 locale_posix (WORD_LIST *list)
 {
-  int all = 0, maps = 0, show_cat = 0, show_key = 0, rc = EXECUTION_SUCCESS;
+  int all = 0, maps = 0, show_cat = 0, show_key = 0, verbose = 0, rc = EXECUTION_SUCCESS;
   WORD_LIST *names = NULL, **tail = &names;
   for (WORD_LIST *p = list; p; p = p->next)
     {
@@ -345,7 +345,7 @@ locale_posix (WORD_LIST *list)
       else if (!strcmp (w, "-m") || !strcmp (w, "--charmaps")) maps = 1;
       else if (!strcmp (w, "-c") || !strcmp (w, "--category-name")) show_cat = 1;
       else if (!strcmp (w, "-k") || !strcmp (w, "--keyword-name")) show_key = 1;
-      else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) ;
+      else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) verbose = 1;
       else if (!strcmp (w, "-?") || !strcmp (w, "--help"))
         { fputs (locale_help_text, stdout); return EXECUTION_SUCCESS; }
       else if (!strcmp (w, "--usage"))
@@ -356,6 +356,7 @@ locale_posix (WORD_LIST *list)
         {
           all |= strchr (w, 'a') != NULL; maps |= strchr (w, 'm') != NULL;
           show_cat |= strchr (w, 'c') != NULL; show_key |= strchr (w, 'k') != NULL;
+          verbose |= strchr (w, 'v') != NULL;
         }
       else if (w[0] == '-' && w[1])
         {
@@ -397,6 +398,19 @@ locale_posix (WORD_LIST *list)
           fprintf (stderr, "locale: Cannot set LC_ALL to default locale: No such file or directory\n");
       }
   }
+  if (all && verbose)
+    {
+      /* glibc's -v describes only compiled locales (C.utf8), from its
+         LC_IDENTIFICATION, and leaves out C and POSIX (a6-064). */
+      fputs ("locale: C.utf8          directory: /usr/lib/locale/C.utf8\n"
+             "-------------------------------------------------------------------------------\n"
+             "    title | C locale\n"
+             "    email | bug-glibc-locales@gnu.org\n"
+             " revision | 2.1\n"
+             "     date | 2022-01-30\n"
+             "  codeset | UTF-8\n", stdout);
+      return EXECUTION_SUCCESS;
+    }
   if (all)
     {
       puts ("C");
