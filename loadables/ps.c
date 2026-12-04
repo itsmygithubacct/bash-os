@@ -340,11 +340,13 @@ bps_lookup_user (const char *name, uid_t uid)
 #endif
 }
 
+static int bps_bsd_n, bps_bsd_c, bps_bsd_e, bps_m_row;
+
 static const char *
 bps_user (uid_t uid)
 {
     static char buf[32];
-    struct passwd *pw = bps_lookup_user (NULL, uid);
+    struct passwd *pw = bps_bsd_n ? NULL : bps_lookup_user (NULL, uid);
     if (pw) return pw->pw_name;
     snprintf (buf, sizeof buf, "%u", (unsigned) uid);
     return buf;
@@ -388,6 +390,7 @@ bps_add_pid_operand (const char *s, int *explicit_pids, int *n_pids, int max_pid
     return 0;
 }
 
+static void bps_usage_error (const char *msg);
 static int
 bps_add_pid_list (const char *s, int *explicit_pids, int *n_pids, int max_pids)
 {
@@ -399,22 +402,35 @@ bps_add_pid_list (const char *s, int *explicit_pids, int *n_pids, int max_pids)
         return -1;
     }
     while (*p) {
-        const char *comma = strchr (p, ',');
-        size_t len = comma ? (size_t) (comma - p) : strlen (p);
-        char buf[64];
+        size_t len = strcspn (p, ", \t");
+        char buf[64], *end;
+        long v;
 
-        if (len == 0 || len >= sizeof buf) {
-            builtin_error ("invalid PID operand: %s", s);
-            builtin_usage ();
+        if (len == 0 && *p == ',') {
+            bps_usage_error ("improper list");
             return -1;
         }
+        if (len == 0) { p++; continue; }
+        if (len >= sizeof buf) len = sizeof buf - 1;
         memcpy (buf, p, len);
         buf[len] = '\0';
-        if (bps_add_pid_operand (buf, explicit_pids, n_pids, max_pids) < 0)
+        errno = 0;
+        v = strtol (buf, &end, 10);
+        if (errno || *end || v < 0 || v > INT_MAX) {
+            bps_usage_error ("process ID list syntax error");
             return -1;
-        if (!comma)
-            break;
-        p = comma + 1;
+        }
+        if (*n_pids >= max_pids) {
+            builtin_error ("too many PIDs");
+            return -1;
+        }
+        explicit_pids[(*n_pids)++] = (int) v;
+        p += len;
+        if (*p == ',' && (p[1] == '\0' || p[1] == ',')) {
+            bps_usage_error ("improper list");
+            return -1;
+        }
+        if (*p) p++;
     }
     return 0;
 }
@@ -638,13 +654,31 @@ bps_mem_percent (const bps_proc *p)
 static void
 bps_command (const bps_proc *p, int arguments, char *buf, size_t size)
 {
+    if (arguments && bps_bsd_c)
+        arguments = 0;
     if (arguments && p->state == 'Z')
         snprintf (buf, size, "[%s] <defunct>", p->comm);
     else
         snprintf (buf, size, "%s", arguments ? (p->args[0] ? p->args : p->comm) : p->comm);
+    /* BSD e: the environment follows the command. */
+    if (bps_bsd_e && (arguments || bps_bsd_c)) {
+        char path[64];
+        snprintf (path, sizeof path, "/proc/%d/environ", p->pid);
+        FILE *f = fopen (path, "re");
+        if (f) {
+            size_t at = strlen (buf);
+            int c, sep = 1;
+            while (at + 1 < size && (c = getc (f)) != EOF) {
+                if (sep) { buf[at++] = ' '; sep = 0; if (at + 1 >= size) break; }
+                if (c == '\0') sep = 1;
+                else buf[at++] = (char) c;
+            }
+            buf[at] = '\0';
+            fclose (f);
+        }
+    }
 }
 
-static void bps_usage_error (const char *msg);
 /* -u/-U USERLIST: comma or blank separated names or numeric IDs. */
 static int
 bps_add_user_list (const char *s, uid_t *uids, int *n, int max)
@@ -816,7 +850,7 @@ typedef enum {
     K_TTY, K_WCHAN, K_ADDR, K_EXE, K_TTYBYTES,
     K_MAJFLT, K_TRS, K_DRS, K_PENDING, K_BLOCKED, K_IGNORED, K_CAUGHT,
     K_CPUTIMES, K_NS_PID, K_NS_MNT, K_NS_NET, K_NS_IPC, K_NS_UTS, K_NS_USER,
-    K_NS_CGROUP, K_NS_TIME
+    K_NS_CGROUP, K_NS_TIME, K_LABEL, K_REG, K_DASH
 } bps_col;
 
 #define BPS_NUM   0x1     /* sorts numerically */
@@ -955,6 +989,12 @@ static const bps_key bps_keys[] = {
     { "sigignore",  "IGNORED", 16, 'R', 0, K_IGNORED },
     { "caught",     "CAUGHT",  16, 'R', 0, K_CAUGHT },
     { "sigcatch",   "CAUGHT",  16, 'R', 0, K_CAUGHT },
+    { "label",      "LABEL",   31, 'L', BPS_CUT, K_LABEL },
+    { "stackp",     "STACKP",  16, 'R', 0, K_REG },
+    { "esp",        "ESP",     16, 'R', 0, K_REG },
+    { "eip",        "EIP",     16, 'R', 0, K_REG },
+    { "tmout",      "TMOUT",    5, 'R', 0, K_DASH },
+    { "alarm",      "ALARM",    5, 'R', 0, K_DASH },
 };
 
 typedef struct {
@@ -1008,6 +1048,44 @@ bps_add_o_list (const char *list, bps_colspec *cols, int *n_cols)
         return -1;
     }
     memcpy (buf, list, n + 1);
+    /* procps reads a list as AIX descriptors only when it is not a list
+       of ordinary keys such as %cpu. */
+    int aix_form = 0;
+    if (strchr (buf, '%')) {
+        char tmp[512], *sv = NULL;
+        memcpy (tmp, buf, n + 1);
+        for (char *t = strtok_r (tmp, ", \t", &sv); t; t = strtok_r (NULL, ", \t", &sv)) {
+            t[strcspn (t, "=:")] = '\0';
+            if (!*t || !bps_key_find (t, 0)) { aix_form = 1; break; }
+        }
+    }
+    if (aix_form) {
+        static const char *const aix[][3] = {
+            { "p", "pid", "PID" }, { "P", "ppid", "PPID" }, { "c", "comm", "COMMAND" },
+            { "a", "args", "COMMAND" }, { "u", "ruser", "RUSER" }, { "U", "user", "USER" },
+            { "t", "etime", "ELAPSED" }, { "x", "time", "TIME" }, { "y", "tty", "TTY" },
+            { "z", "vsz", "VSZ" }, { "C", "pcpu", "%CPU" }, { "n", "nice", "NI" },
+            { "r", "pgid", "PGID" }, { "g", "rgroup", "RGROUP" }, { "G", "group", "GROUP" },
+        };
+        for (const char *a = buf; *a; a++) {
+            size_t i = 0;
+            if (*a == ' ' || *a == '\t') continue;
+            if (*a == '%' && a[1])
+                for (; i < sizeof aix / sizeof aix[0] && aix[i][0][0] != a[1]; i++)
+                    ;
+            if (*a != '%' || !a[1] || i == sizeof aix / sizeof aix[0]) {
+                bps_usage_error ("improper AIX field descriptor");
+                return -1;
+            }
+            if (*n_cols >= BPS_MAX_COLS) {
+                bps_usage_error ("too many output columns");
+                return -1;
+            }
+            bps_col_set (&cols[(*n_cols)++], bps_key_find (aix[i][1], 0), aix[i][2]);
+            a++;
+        }
+        return 0;
+    }
     char *save = NULL;
     for (char *tok = strtok_r (buf, ", \t", &save); tok; tok = strtok_r (NULL, ", \t", &save)) {
         const char *ovr = NULL;
@@ -1307,6 +1385,13 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
         case K_BLOCKED: snprintf (buf, n, "%016llx", p->sig_blk); break;
         case K_IGNORED: snprintf (buf, n, "%016llx", p->sig_ign); break;
         case K_CAUGHT:  snprintf (buf, n, "%016llx", p->sig_cgt); break;
+        case K_LABEL:
+            bps_read_small (p, "attr/current", 0, buf, n);
+            if (!buf[0]) snprintf (buf, n, "-");
+            break;
+        /* procps prints zero registers on current kernels. */
+        case K_REG:  snprintf (buf, n, "%016x", 0); break;
+        case K_DASH: snprintf (buf, n, "-"); break;
     }
 }
 
@@ -1381,6 +1466,11 @@ bps_print_row (const bps_proc *p, const bps_colspec *cols, int n_cols)
     static char texts[BPS_MAX_COLS][BPS_TEXT];
     for (int i = 0; i < n_cols; i++) {
         bps_col c = cols[i].key->col;
+        if ((bps_m_row == 1 && c == K_LWP) || (bps_m_row == 2 && (c == K_PID || c == K_TTY
+            || c == K_ARGS || c == K_COMM || c == K_FNAME))) {
+            snprintf (texts[i], sizeof texts[i], "-");
+            continue;
+        }
         if (bps_forest_depth > 0 && (c == K_ARGS || c == K_COMM || c == K_FNAME)) {
             int pre = (bps_forest_depth - 1) * 4;
             snprintf (texts[i], sizeof texts[i], "%*s \\_ ", pre, "");
@@ -1460,8 +1550,8 @@ bps_bsd_word (const char *s)
 {
     if (!s[0] || !isalpha ((unsigned char) s[0])) return 0;
     for (const char *p = s; *p; p++) {
-        if (*p == 'o') return 1;          /* o FORMAT: the rest is its argument */
-        if (!strchr ("auxjlwvsf", *p)) return -1;
+        if (strchr ("opU", *p)) return 1; /* o FORMAT, p PIDS, U USERS: the rest is the argument */
+        if (!strchr ("auxjlwvsfhncSeHXZ", *p)) return -1;
     }
     return 1;
 }
@@ -1546,6 +1636,8 @@ ps_builtin (WORD_LIST *list)
     int ppids[256];
     int n_ppids = 0;
     int no_headers = 0, threads = 0, end_options = 0, forest = 0, bsd_v = 0, bsd_s = 0;
+    int bsd_X = 0, label = 0, m_threads = 0;
+    bps_bsd_n = bps_bsd_c = bps_bsd_e = bps_m_row = 0;
     int sids[256], n_sids = 0;
     gid_t gids[64], rgids[64];
     int n_rgids = 0;
@@ -1577,17 +1669,34 @@ ps_builtin (WORD_LIST *list)
                         case 'v': bsd_v = 1; break;
                         case 's': bsd_s = 1; break;
                         case 'f': forest = 1; break;
-                        case 'o': {
+                        case 'h': no_headers = 1; break;
+                        case 'n': bps_bsd_n = 1; break;
+                        case 'c': bps_bsd_c = 1; break;
+                        case 'e': bps_bsd_e = 1; break;
+                        case 'S': break;
+                        case 'H': threads = 'H'; break;
+                        case 'X': bsd_X = 1; break;
+                        case 'Z': label = 1; break;
+                        case 'o': case 'p': case 'U': {
                             const char *arg = c + 1;
                             if (!*arg) {
                                 list = list->next;
                                 if (!list) {
-                                    bps_usage_error ("format specification must follow o");
+                                    bps_usage_error (*c == 'o' ? "format specification must follow o"
+                                                     : *c == 'p' ? "list of process IDs must follow p"
+                                                     : "list of users must follow U");
                                     return EXECUTION_FAILURE;
                                 }
                                 arg = list->word->word;
                             }
-                            if (bps_add_o_list (arg, cols, &n_cols) < 0)
+                            if (*c == 'p') {
+                                if (bps_add_pid_list (arg, explicit_pids, &n_pids,
+                                                      (int) (sizeof explicit_pids / sizeof explicit_pids[0])) < 0)
+                                    return EXECUTION_FAILURE;
+                            } else if (*c == 'U') {
+                                if (bps_add_user_list (arg, euids, &n_euids, 64) < 0)
+                                    return EXECUTION_FAILURE;
+                            } else if (bps_add_o_list (arg, cols, &n_cols) < 0)
                                 return EXECUTION_FAILURE;
                             goto bsd_done;
                         }
@@ -1612,6 +1721,21 @@ ps_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--forest")) { forest = 1; continue; }
+        /* The output width: lines are not cut here, so only checked. */
+        if (!strcmp (w, "--cols") || !strcmp (w, "--columns") || !strcmp (w, "--width")
+            || !strncmp (w, "--cols=", 7) || !strncmp (w, "--columns=", 10) || !strncmp (w, "--width=", 8)) {
+            const char *arg = strchr (w, '=');
+            char *end;
+            if (arg) arg++;
+            else if (list->next) { list = list->next; arg = list->word->word; }
+            if (!arg || strtol (arg, &end, 10) <= 0 || *end) {
+                bps_usage_error ("width must be a number");
+                return EXECUTION_FAILURE;
+            }
+            continue;
+        }
+        /* One header suffices: the listing is not paged. */
+        if (!strcmp (w, "--headers")) { no_headers = 0; continue; }
         if (!strcmp (w, "--no-headers") || !strcmp (w, "--no-heading") ||
             !strcmp (w, "--noheaders") || !strcmp (w, "--noheading")) {
             no_headers = 1;
@@ -1730,6 +1854,8 @@ ps_builtin (WORD_LIST *list)
                 case 'j':           jobs = 1; break;
                 case 'y':           yflag = 1; break;
                 case 'w':           break;
+                case 'M':           label = 1; break;
+                case 'm':           m_threads = 1; break;
                 case 'L': case 'T':
                     if (threads && threads != *c) {
                         bps_usage_error ("thread flags conflict; can't use both -L and -T");
@@ -1880,7 +2006,15 @@ ps_builtin (WORD_LIST *list)
             bps_format_replace (fmt, sizeof fmt, "time", longf ? "bsdtime" : "stat bsdtime");
             bps_format_replace (fmt, sizeof fmt, "ucmd", longf ? "cmd" : "args");
         }
+        if (bsd_X)
+            snprintf (fmt, sizeof fmt, "pid stackp esp eip tmout alarm stat tname bsdtime args");
         bps_add_format (fmt, cols, &n_cols);
+    }
+    /* Z and -M put the security label first. */
+    if (label && n_cols < BPS_MAX_COLS) {
+        memmove (cols + 1, cols, n_cols * sizeof cols[0]);
+        bps_col_set (&cols[0], bps_key_find ("label", 0), NULL);
+        n_cols++;
     }
 
     /* procps selections add up: a process is listed when it matches any of
@@ -1967,6 +2101,19 @@ ps_builtin (WORD_LIST *list)
         }
         bps_forest_depth = 0;
         free (order); free (depths);
+    } else if (m_threads) {
+        /* -m: each process, then a line per thread. */
+        for (size_t i = 0; i < procs.n; i++) {
+            bps_list t = { 0 };
+            bps_m_row = 1;
+            bps_print_row (&procs.v[i], cols, n_cols);
+            bps_m_row = 2;
+            if (bps_list_add_tasks (&t, &procs.v[i], 'L') == 0)
+                for (size_t j = 0; j < t.n; j++)
+                    bps_print_row (&t.v[j], cols, n_cols);
+            free (t.v);
+        }
+        bps_m_row = 0;
     } else
         for (size_t i = 0; i < procs.n; i++)
             bps_print_row (&procs.v[i], cols, n_cols);
