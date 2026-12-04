@@ -1515,3 +1515,34 @@
    for (i = 0; o_options[i].name; i++)
      {
        if (o_options[i].letter)
+--- builtins/ulimit.def
++++ builtins/ulimit.def
+@@ -739,6 +739,28 @@
+   if (mode == 0)
+     mode |= LIMIT_SOFT;
+ 
++  /* bash-os: as /bin/sh, dash's names, order and layout. */
++  if (bashos_dash_mode)
++    {
++      static const char dash_opts[] = "tfdscmlunvxr";
++      static const char *const dash_names[] = {
++	"time(seconds)", "file(blocks)", "data(kbytes)", "stack(kbytes)",
++	"coredump(blocks)", "memory(kbytes)", "locked memory(kbytes)",
++	"process", "nofiles", "vmemory(kbytes)", "locks", "rtprio"
++      };
++      int k;
++
++      for (k = 0; dash_opts[k]; k++)
++	{
++	  i = _findlim (dash_opts[k]);
++	  if (i < 0 || get_limit (i, &softlim, &hardlim) != 0)
++	    continue;
++	  printf ("%-20s ", dash_names[k]);
++	  printone (i, (mode & LIMIT_SOFT) ? softlim : hardlim, 0);
++	}
++      return;
++    }
++
+   for (i = 0; limits[i].option > 0; i++)
+     {
+       if (get_limit (i, &softlim, &hardlim) == 0)
