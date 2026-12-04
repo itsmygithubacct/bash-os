@@ -116,6 +116,7 @@ typedef struct {
     bg_str *xneedles;               /* the same wrapped in the delimiter (-x, ^lit, lit$) */
     int wrap_l, wrap_r;             /* the wrapped needles carry a delimiter on that side */
     int implicit_dot;               /* -r with no operand: the working directory */
+    int n_operands;                 /* file operands; several name each file */
     int fold;                       /* the fixed search folds case bytewise */
     unsigned char lower[256], alt[256];   /* fold table; the other byte folding to the same */
     bg_str must;                    /* BG_REGEX: a literal every match contains (n == 0: none) */
@@ -1668,7 +1669,7 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
     if (S_ISREG (st.st_mode) ||
         (!S_ISDIR (st.st_mode) && !S_ISLNK (st.st_mode) &&
          (o->devices > 0 || (!o->devices && (o->Rflag || !from_recursion)))))
-        return bg_grep_file (o, path, 1, from_recursion);
+        return bg_grep_file (o, path, from_recursion ? 1 : o->n_operands, from_recursion);
     if (!S_ISDIR (st.st_mode)) return 0;
     if (!from_recursion) bg_ancestors = NULL;
     for (bg_anc *a = bg_ancestors; a; a = a->up)
@@ -2687,6 +2688,7 @@ grep_main (WORD_LIST *list)
             if (c < 0) err = 1; else total += c;
         }
     }
+    o.n_operands = n_files;
     for (int i = 0; i < n_files; i++)
     {
         if (o.qflag && total > 0) break;
