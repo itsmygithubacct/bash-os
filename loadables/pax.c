@@ -997,6 +997,66 @@ static int pax_inside(const char *dir, const char *name){
     return !strncmp(name, dir, len) && name[len] == '/';
 }
 
+/* A symlink whose target is absolute or climbs with "..": GNU tar first puts
+   an empty placeholder file there and makes the link once the rest of the
+   archive is out, so no later member can be written through it. */
+struct pax_dlink { char *name, *target; dev_t dev; ino_t ino; time_t mtime; uid_t uid; gid_t gid; int owner; };
+struct pax_dlink_list { struct pax_dlink *v; size_t n, cap; };
+
+static int pax_delay_link(struct pax_dlink_list *l, const char *name, const char *target, time_t mtime){
+    if(l->n == l->cap){
+        size_t cap = l->cap ? l->cap * 2 : 16;
+        struct pax_dlink *v = realloc(l->v, cap * sizeof *v);
+        if(!v) return -1;
+        l->v = v; l->cap = cap;
+    }
+    struct pax_dlink *d = &l->v[l->n];
+    memset(d, 0, sizeof *d);
+    int fd = open(name, O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0);
+    if(fd < 0) return -1;
+    struct stat st;
+    if(fstat(fd, &st) < 0){ int e = errno; close(fd); unlink(name); errno = e; return -1; }
+    close(fd);
+    if(!(d->name = strdup(name)) || !(d->target = strdup(target))){
+        free(d->name); unlink(name); errno = ENOMEM; return -1;
+    }
+    d->dev = st.st_dev; d->ino = st.st_ino; d->mtime = mtime;
+    l->n++;
+    return 0;
+}
+
+/* Replace each placeholder that is still ours with its symlink, keeping
+   the times of the directory it sits in. */
+static int pax_finish_links(struct pax_dlink_list *l, const struct bashos_pax_read_options *options){
+    int rc = 0;
+    for(size_t i = 0; i < l->n; i++){
+        struct pax_dlink *d = &l->v[i];
+        struct stat st, parent;
+        char *slash = strrchr(d->name, '/'), *dir = NULL;
+        if(slash) dir = strndup(d->name, slash == d->name ? 1 : (size_t)(slash - d->name));
+        int have_parent = stat(dir ? dir : ".", &parent) == 0;
+        if(lstat(d->name, &st) == 0 && S_ISREG(st.st_mode) && st.st_dev == d->dev &&
+           st.st_ino == d->ino && st.st_size == 0 && unlink(d->name) == 0){
+            if(symlink(d->target, d->name) < 0){
+                builtin_error(options->tar_mode ? "%s: Cannot create symlink to '%s': %s" : "%s: %s",
+                              d->name, d->target, strerror(errno));
+                if(options->member_errors) ++*options->member_errors;
+                rc = -1;
+            } else {
+                if(d->owner) pax_chown(d->name, d->uid, d->gid, options, 1);
+                if(!options->fresh_mtime) set_mtime(d->name, d->mtime, 1);
+            }
+            if(have_parent){
+                struct timespec ts[2] = { parent.st_atim, parent.st_mtim };
+                utimensat(AT_FDCWD, dir ? dir : ".", ts, 0);
+            }
+        }
+        free(dir); free(d->name); free(d->target);
+    }
+    free(l->v); l->v = NULL; l->n = l->cap = 0;
+    return rc;
+}
+
 /* Finish the pending directories that do not contain NAME (all when NULL). */
 static int pax_finish_dirs(struct pax_delayed_list *l, const char *name,
                            const struct bashos_pax_read_options *options){
@@ -1520,6 +1580,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     unsigned char h[512]; int rc=EXECUTION_SUCCESS; int zero_seen=0;
     struct pax_meta global = {0}, local = {0};
     struct pax_delayed_list dirs = {0};
+    struct pax_dlink_list dlinks = {0};
     char *vname = NULL, *dotdot_prefix = NULL;
     int warned_slash = 0, headers = 0, entered_top = 0;
     pax_tar_words = options->tar_mode; pax_unexpected_eof = 0;
@@ -1906,11 +1967,25 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             break;
         }
         case '2': {  /* symlink */
-            if(ln[0]==0 || (!options->absolute_names && (ln[0]=='/' || unsafe_path(ln)))){
+            if(ln[0]==0){
                 builtin_error("%s: unsafe or empty symlink target '%s'", name, ln); rc = EXECUTION_FAILURE; break;
             }
             mkpath_parents(name, 0755);
             unlink(name);
+            if(!options->absolute_names && (ln[0]=='/' || unsafe_path(ln))){
+                /* Made last, after a placeholder (a5-075). */
+                if(pax_delay_link(&dlinks, name, ln, mtime) < 0){
+                    builtin_error(options->tar_mode ? "%s: Cannot open: %s" : "%s: %s", name, strerror(errno));
+                    if(options->member_errors) ++*options->member_errors;
+                    rc = EXECUTION_FAILURE; break;
+                }
+                if(options->same_owner){
+                    struct pax_dlink *dl = &dlinks.v[dlinks.n-1];
+                    dl->owner = 1;
+                    pax_member_owner(h, &eff, options->numeric_owner, &dl->uid, &dl->gid);
+                }
+                break;
+            }
             if(symlink(ln, name) < 0){
                 builtin_error("%s: symlink: %s", name, strerror(errno)); rc = EXECUTION_FAILURE; break;
             }
@@ -2044,6 +2119,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         free(smap.v);
         pax_meta_free(&eff);
     }
+    if(pax_finish_links(&dlinks, options) < 0) rc = EXECUTION_FAILURE;
     if(pax_finish_dirs(&dirs, NULL, options) < 0) rc = EXECUTION_FAILURE;
     free(dirs.v);
     pax_meta_free(&global); pax_meta_free(&local);
