@@ -130,6 +130,11 @@ static size_t bw_older_len;
    captured stdout for byte-positional comparison; bw_cap_fd is the
    append-mode descriptor to the capture file (or -1 when unset). */
 static int bw_diff_mode = 0;
+/* --differences=permanent: highlight against the first output; -w cuts
+   lines at the terminal width. */
+static int bw_diff_perm, bw_no_wrap;
+static char *bw_first_buf;
+static size_t bw_first_len;
 static int bw_beep_mode = 0;
 static int bw_errexit_mode = 0;
 static int bw_chgexit_mode = 0;
@@ -152,10 +157,18 @@ bw_normalize_long_options (WORD_LIST *list)
         break;
       static const struct { const char *name; char option; } aliases[] = {
         { "--chgexit", 'g' }, { "--equexit", 'q' }, { "--exec", 'x' },
+        { "--beep", 'b' }, { "--errexit", 'e' }, { "--differences", 'd' },
+        { "--color", 'c' }, { "--no-wrap", 'w' },
         { "--interval", 'n' }, { "--no-title", 't' }, { "--precise", 'p' },
         { "--version", 'v' }
       };
-      if (strncmp (w, "--interval=", 11) == 0)
+      if (strcmp (w, "--differences=permanent") == 0)
+        {
+          bw_diff_perm = 1;
+          w[1] = 'd';
+          w[2] = '\0';
+        }
+      else if (strncmp (w, "--interval=", 11) == 0)
         {
           if (!w[11]) { builtin_error ("--interval: empty interval"); return -1; }
           w[1] = 'n';
@@ -352,6 +365,19 @@ bw_write_diff (int fd, const char *src, size_t srclen)
 {
   static const char on[]  = "\033[7m";
   static const char off[] = "\033[27m";
+  if (bw_diff_perm && bw_first_buf && bw_prev_buf)
+    {
+      char *saved = bw_prev_buf;
+      size_t saved_len = bw_prev_len;
+      bw_prev_buf = bw_first_buf;
+      bw_prev_len = bw_first_len;
+      bw_diff_perm = 0;
+      int r = bw_write_diff (fd, src, srclen);
+      bw_diff_perm = 1;
+      bw_prev_buf = saved;
+      bw_prev_len = saved_len;
+      return r;
+    }
   int in_run = 0;
   size_t i = 0;
   while (i < srclen)
@@ -523,8 +549,27 @@ bw_run_iteration (char **argv, int exec_form)
       bw_capture_iteration (cur_buf, cur_len);
       /* Mirror to real stdout so the live tty still sees the frame.
          Diff escapes only emitted when -d is on. */
+      if (bw_diff_perm && bw_first_buf == NULL && cur_len && (bw_first_buf = malloc (cur_len)))
+        {
+          memcpy (bw_first_buf, cur_buf, cur_len);
+          bw_first_len = cur_len;
+        }
       if (bw_diff_mode)
         (void) bw_write_diff (STDOUT_FILENO, cur_buf, cur_len);
+      else if (cur_len && bw_no_wrap && bw_tty)
+        {
+          struct winsize ws;
+          size_t width = (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col) ? ws.ws_col : 80;
+          for (size_t at = 0; at < cur_len; )
+            {
+              size_t end = at;
+              while (end < cur_len && cur_buf[end] != '\n') end++;
+              size_t n = end - at > width ? width : end - at;
+              if (write (STDOUT_FILENO, cur_buf + at, n) < 0) break;
+              if (end < cur_len && write (STDOUT_FILENO, "\n", 1) < 0) break;
+              at = end + 1;
+            }
+        }
       else if (cur_len)
         {
           size_t off = 0;
@@ -633,6 +678,8 @@ watch_builtin (WORD_LIST *list)
 
   bw_tty = isatty (STDOUT_FILENO);
   bw_no_title = 0;
+  bw_diff_perm = bw_no_wrap = 0;
+  free (bw_first_buf); bw_first_buf = NULL; bw_first_len = 0;
   free (bw_older_buf); bw_older_buf = NULL; bw_older_len = 0;
   bw_diff_mode = 0;
   bw_beep_mode = 0;
@@ -656,7 +703,7 @@ watch_builtin (WORD_LIST *list)
   if (bw_normalize_long_options (list) < 0)
     BW_CLEANUP_AND_RETURN (EXECUTION_FAILURE);
   reset_internal_getopt ();
-  while ((opt = internal_getopt (list, "n:xbegdtpvC:q:")) != -1)
+  while ((opt = internal_getopt (list, "n:xbegdtpvC:q:cw")) != -1)
     {
       switch (opt)
         {
@@ -669,6 +716,12 @@ watch_builtin (WORD_LIST *list)
           break;
         case 'x':
           exec_form = 1;
+          break;
+        case 'c':
+          /* Colour sequences already reach the terminal unchanged. */
+          break;
+        case 'w':
+          bw_no_wrap = 1;
           break;
         case 'b':
           bw_beep_mode = 1;
@@ -860,6 +913,10 @@ char *watch_doc[] = {
   "    watch -x CMD [ARGS...]           execvp CMD directly (no sh -c)",
   "    watch -b CMD [ARGS...]           beep when CMD exits non-zero",
   "    watch -e CMD [ARGS...]           exit when CMD exits non-zero",
+  "    watch -c CMD [ARGS...]           pass colour sequences through (--color)",
+  "    watch -w CMD [ARGS...]           cut long lines at the terminal width",
+  "                                         (--no-wrap); --differences=permanent",
+  "                                         highlights against the first output",
   "    watch -g CMD [ARGS...]           exit when output changes",
   "    watch -d CMD [ARGS...]           highlight differences from the",
   "                                         previous iteration (SGR reverse",
