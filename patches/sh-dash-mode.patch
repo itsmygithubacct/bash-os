@@ -2441,3 +2441,131 @@
    char *t, *x;
    int retval;
  
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -4704,6 +4704,11 @@
+       /* Pass the ignore return flag down to command substitutions */
+       if (cmdflags & CMD_IGNORE_RETURN)	/* XXX */
+ 	comsub_ignore_return++;
++      if (bashos_dash_mode)
++	{
++	  extern void bashos_xtrace_begin (void);
++	  bashos_xtrace_begin ();
++	}
+       words = expand_words (simple_command->words);
+       if (cmdflags & CMD_IGNORE_RETURN)
+ 	comsub_ignore_return--;
+@@ -4718,6 +4723,11 @@
+   if (words == 0)
+     {
+       this_command_name = 0;
++      if (bashos_dash_mode)
++	{
++	  extern void bashos_xtrace_flush (void);
++	  bashos_xtrace_flush ();
++	}
+       if (already_forked)
+ 	bashos_release_async_exec ();
+       result = execute_null_command (simple_command->redirects,
+--- print_cmd.c
++++ print_cmd.c
+@@ -487,6 +487,9 @@
+ 
+   /* Dynamically resize indirection_string so we have room for everything
+      and we don't have to truncate ps4 */
++  /* bash-os: dash prints $PS4 once, however deep the nesting. */
++  if (bashos_dash_mode && indirection_level > 1)
++    indirection_level = 1;
+   ineed = (ps4_firstc_len * indirection_level) + strlen (ps4);
+   if (ineed + 1 > indirection_stringsiz)
+     {
+@@ -510,6 +513,28 @@
+   return (indirection_string);
+ }
+ 
++/* bash-os: as /bin/sh, dash traces a simple command's assignments and
++   words together on one line, without quoting. */
++static int bashos_xtrace_pending, bashos_xtrace_done;
++
++/* A simple command is about to expand its words. */
++void
++bashos_xtrace_begin (void)
++{
++  bashos_xtrace_done = 0;
++}
++
++void
++bashos_xtrace_flush (void)
++{
++  if (bashos_xtrace_pending && xtrace_fp)
++    {
++      fputc ('\n', xtrace_fp);
++      fflush (xtrace_fp);
++    }
++  bashos_xtrace_pending = 0;
++}
++
+ void
+ xtrace_print_assignment (char *name, char *value, int assign_list, int xflags)
+ {
+@@ -517,6 +542,20 @@
+ 
+   CHECK_XTRACE_FP;
+ 
++  if (bashos_dash_mode)
++    {
++      /* assignments made by export and readonly are not traced again */
++      if (bashos_xtrace_done)
++	return;
++      if (bashos_xtrace_pending)
++	fputc (' ', xtrace_fp);
++      else if (xflags)
++	fprintf (xtrace_fp, "%s", indirection_level_string ());
++      fprintf (xtrace_fp, "%s=%s", name, value);
++      bashos_xtrace_pending = 1;
++      return;
++    }
++
+   if (xflags)
+     fprintf (xtrace_fp, "%s", indirection_level_string ());
+ 
+@@ -553,6 +592,21 @@
+ 
+   CHECK_XTRACE_FP;
+ 
++  if (bashos_dash_mode)
++    {
++      if (bashos_xtrace_pending)
++	fputc (' ', xtrace_fp);
++      else if (xtflags&1)
++	fprintf (xtrace_fp, "%s", indirection_level_string ());
++      bashos_xtrace_pending = 0;
++      bashos_xtrace_done = 1;
++      for (w = list; w; w = w->next)
++	fprintf (xtrace_fp, "%s%s", w->word->word ? w->word->word : "", w->next ? " " : "");
++      fprintf (xtrace_fp, "\n");
++      fflush (xtrace_fp);
++      return;
++    }
++
+   if (xtflags&1)
+     fprintf (xtrace_fp, "%s", indirection_level_string ());
+ 
+@@ -608,6 +662,8 @@
+ void
+ xtrace_print_for_command_head (FOR_COM *for_command)
+ {
++  if (bashos_dash_mode)		/* dash traces only simple commands */
++    return;
+   CHECK_XTRACE_FP;
+   fprintf (xtrace_fp, "%s", indirection_level_string ());
+   fprintf (xtrace_fp, "for %s in ", for_command->name->word);
+@@ -741,6 +797,8 @@
+ void
+ xtrace_print_case_command_head (CASE_COM *case_command)
+ {
++  if (bashos_dash_mode)		/* dash traces only simple commands */
++    return;
+   CHECK_XTRACE_FP;
+   fprintf (xtrace_fp, "%s", indirection_level_string ());
+   fprintf (xtrace_fp, "case %s in\n", case_command->word->word);
