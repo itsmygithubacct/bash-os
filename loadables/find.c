@@ -834,22 +834,29 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         else if (k == BF_USER)
         {
             struct passwd *pw = getpwnam (arg);
-            if (!pw) {
+            /* No such name: a decimal number is taken as the UID. */
+            if (!pw && *arg && arg[strspn (arg, "0123456789")] == '\0')
+                e->nval = strtoull (arg, NULL, 10);
+            else if (!pw) {
                 char *q = bos_quote (arg);
                 builtin_error ("invalid user name or UID argument to -user: %s", q ? q : arg);
                 free (q); bf_free (e); return NULL;
             }
-            e->nval = pw->pw_uid;
+            else
+                e->nval = pw->pw_uid;
         }
         else if (k == BF_GROUP)
         {
             struct group *gr = getgrnam (arg);
-            if (!gr) {
+            if (!gr && *arg && arg[strspn (arg, "0123456789")] == '\0')
+                e->nval = strtoull (arg, NULL, 10);
+            else if (!gr) {
                 char *q = bos_quote (arg);
                 builtin_error ("invalid group name or GID argument to -group: %s", q ? q : arg);
                 free (q); bf_free (e); return NULL;
             }
-            e->nval = gr->gr_gid;
+            else
+                e->nval = gr->gr_gid;
         }
         else if (k == BF_UID || k == BF_GID)
         {

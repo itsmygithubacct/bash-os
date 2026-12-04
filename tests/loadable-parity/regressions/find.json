@@ -660,6 +660,17 @@
       "expected_status": 0,
       "stderr": "nonempty",
       "script": ": > target; ln -s target link; ln -s MISSING dangling\nfind -O0 link -lname 'tar*'\nfind -O3 link -ilname 'TAR*'\nfind -L link -lname 'tar*'\nfind -L dangling -ilname 'miss*'\nfind target -perm /000"
+    },
+    {
+      "id": "numeric-user-and-group-ids",
+      "kind": "parity",
+      "purpose": "Take an all-digit -user or -group argument that names no account as the numeric ID, and still reject a non-numeric unknown name.",
+      "requires": [
+        "find"
+      ],
+      "expected_status": 1,
+      "stderr": "nonempty",
+      "script": ": > f\nfind f -user \"$(id -u)\" -group \"$(id -g)\"\nfind f -user 4294967001 -o -group 4294967001\nfind f -user 1x"
     }
   ]
 }
