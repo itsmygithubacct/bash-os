@@ -693,7 +693,7 @@
        return (getconf_internal (c, all));
 --- builtins/getconf.c
 +++ builtins/getconf.c
-@@ -975,6 +975,12 @@
+@@ -975,6 +975,27 @@
  #ifdef _CS_GNU_LIBPTHREAD_VERSION
      { "GNU_LIBPTHREAD_VERSION", _CS_GNU_LIBPTHREAD_VERSION, CONFSTR },
  #endif
@@ -703,10 +703,25 @@
 +#ifndef _SC_NL_ARGMAX
 +    { "NL_ARGMAX", 4096, CONSTANT },
 +#endif
++#ifndef _SC_NL_LANGMAX
++    { "NL_LANGMAX", 0, CONSTANT },
++#endif
++#ifndef _SC_NL_MSGMAX
++    { "NL_MSGMAX", 0, CONSTANT },
++#endif
++#ifndef _SC_NL_NMAX
++    { "NL_NMAX", 0, CONSTANT },
++#endif
++#ifndef _SC_NL_SETMAX
++    { "NL_SETMAX", 0, CONSTANT },
++#endif
++#ifndef _SC_NL_TEXTMAX
++    { "NL_TEXTMAX", 0, CONSTANT },
++#endif
      { NULL, 0, SYSCONF }
    };
  
-@@ -1516,6 +1522,26 @@
+@@ -1516,6 +1537,36 @@
    int cn;
  
    cn = c->call_name;
@@ -721,7 +736,17 @@
 +        { "RE_DUP_MAX", 32767 }, { "POSIX2_RE_DUP_MAX", 32767 },
 +        { "CHARCLASS_NAME_MAX", 2048 }, { "NL_ARGMAX", 4096 },
 +        { "POSIX2_C_DEV", 200809 }, { "POSIX2_SW_DEV", 200809 },
-+        { "POSIX2_LOCALEDEF", 200809 }, { NULL, 0 }
++        { "POSIX2_LOCALEDEF", 200809 },
++        /* glibc's Linux limits.h and sysconf values (a6-062). */
++        { "HOST_NAME_MAX", 64 }, { "RTSIG_MAX", 32 }, { "STREAM_MAX", 16 },
++        { "_POSIX_STREAM_MAX", 16 }, { "ATEXIT_MAX", 2147483647 },
++#if defined (__aarch64__)
++        { "PTHREAD_STACK_MIN", 131072 },
++#else
++        { "PTHREAD_STACK_MIN", 16384 },
++#endif
++        { "NL_LANGMAX", 2048 }, { "NL_MSGMAX", 2147483647 }, { "NL_NMAX", 2147483647 },
++        { "NL_SETMAX", 2147483647 }, { "NL_TEXTMAX", 2147483647 }, { NULL, 0 }
 +      };
 +      for (int i = 0; glibc_lim[i].name; i++)
 +        if (strcmp (c->name, glibc_lim[i].name) == 0)
