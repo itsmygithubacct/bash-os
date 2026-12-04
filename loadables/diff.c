@@ -1408,6 +1408,32 @@ bd_header_name (bl_output *out, const char *name)
     bl_output_byte (out, '"');
 }
 
+/* A command prefix (LC_ALL=C.UTF-8 diff) is in the environment the
+   builtin sees. setlocale(LC_TIME, NULL) stays "C" until something calls
+   setlocale, so the header follows the variables GNU diff would. An
+   unknown name (en_US.UTF-8 on a C/C.utf8-only libc) is not a hard
+   locale. POSIXLY_CORRECT does not change the choice. */
+static int
+bd_context_ctime (void)
+{
+    const char *all = getenv ("LC_ALL");
+    const char *time_loc = getenv ("LC_TIME");
+    const char *lang = getenv ("LANG");
+    const char *want = (all && *all) ? all : ((time_loc && *time_loc) ? time_loc : lang);
+    char *cur, *saved, *got;
+    int hard;
+
+    if (!want || !*want || !strcmp (want, "C") || !strcmp (want, "POSIX"))
+        return 1;
+    cur = setlocale (LC_TIME, NULL);
+    saved = cur ? strdup (cur) : NULL;
+    got = setlocale (LC_TIME, want);
+    hard = got && strcmp (got, "C") != 0 && strcmp (got, "POSIX") != 0;
+    setlocale (LC_TIME, saved ? saved : "C");
+    free (saved);
+    return !hard;
+}
+
 /* Context headers keep the traditional ctime layout in the C and POSIX
    locales, as GNU does when LC_TIME is not a "hard" locale; unified
    headers, and context headers elsewhere, use the ISO form. */
@@ -1422,8 +1448,7 @@ bd_header (bl_output *out, const char *mark, const char *label, const char *name
         bd_header_name (out, name);
         char date[64], zone[32];
         struct tm tm;
-        const char *lc = setlocale (LC_TIME, NULL);
-        int traditional = context && (!lc || !strcmp (lc, "C") || !strcmp (lc, "POSIX"));
+        int traditional = context && bd_context_ctime ();
         tzset ();
         if (!localtime_r (&mtime->tv_sec, &tm)) ;
         else if (traditional) {
