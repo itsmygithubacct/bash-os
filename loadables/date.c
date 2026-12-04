@@ -593,8 +593,8 @@ bd_batch (const char *path, const char *fmt, int utc)
     return rc;
 }
 
-int
-date_builtin (WORD_LIST *list)
+static int
+date_main (WORD_LIST *list)
 {
     int utc = 0;
     int set_clock = 0, set_failed = 0;
@@ -889,6 +889,51 @@ date_builtin (WORD_LIST *list)
     if (bd_print (t, nsec, use_fmt, utc) < 0)
         return EXECUTION_FAILURE;
     return set_failed ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
+
+/* TZ=Area/Name is looked up under $TZDIR when that variable is set, as
+   glibc's tzset does (tzset(3)). musl ignores TZDIR, so the relative name
+   is turned into an absolute path for the run of this builtin and put
+   back afterwards (a2-086). Nothing changes when TZDIR is unset or has no
+   such file. */
+int
+date_builtin (WORD_LIST *list)
+{
+    SHELL_VAR *v = find_variable ("TZ");
+    char *dir = get_string_value ("TZDIR");
+    const char *name = v && !invisible_p (v) && !array_p (v) && !assoc_p (v)
+                       && !readonly_p (v) ? value_cell (v) : NULL;
+    if (name && *name == ':')
+        name++;
+    if (!name || !*name || *name == '/' || !dir || !*dir || strstr (name, ".."))
+        return date_main (list);
+    size_t n = strlen (dir) + strlen (name) + 2;
+    char *path = xmalloc (n);
+    struct stat st;
+    snprintf (path, n, "%s/%s", dir, name);
+    if (stat (path, &st) != 0 || !S_ISREG (st.st_mode)) {
+        free (path);
+        return date_main (list);
+    }
+    char *saved = value_cell (v);
+    int attributes = v->attributes;
+    var_setvalue (v, path);
+    VSETATTR (v, att_exported);
+    INVALIDATE_EXPORTSTR (v);
+    array_needs_making = 1;
+    sv_tz ("TZ");
+    int rc = date_main (list);
+    v = find_variable ("TZ");
+    if (v && value_cell (v) == path) {
+        free (path);
+        var_setvalue (v, saved);
+        v->attributes = attributes;
+        INVALIDATE_EXPORTSTR (v);
+    } else
+        free (saved);
+    array_needs_making = 1;
+    sv_tz ("TZ");
+    return rc;
 }
 
 char *date_doc[] = {
