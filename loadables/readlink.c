@@ -36,6 +36,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
+#include "gnu-quote.h"
 
 enum { MODE_PLAIN, MODE_F, MODE_E, MODE_M };
 
@@ -278,6 +279,8 @@ brl_resolve_m (const char *path, char *out, size_t outsz)
 static int
 brl_resolve_one (int mode, const char *path, char *out, size_t outsz)
 {
+    /* An empty name fails in every mode, as gnulib's canonicalize does. */
+    if (!*path) { errno = ENOENT; return -1; }
     if (mode == MODE_PLAIN) {
         ssize_t n = readlink (path, out, outsz - 1);
         if (n < 0) return -1;
@@ -374,8 +377,12 @@ readlink_builtin (WORD_LIST *list)
     char out[PATH_MAX];
     for (int i = 0; i < nop; i++) {
         if (brl_resolve_one (mode, operands[i], out, sizeof out) < 0) {
-            if (verbose && !quiet)
-                builtin_error ("%s: %s", operands[i], strerror (errno));
+            if (verbose && !quiet) {
+                int err = errno;
+                char *q = bos_quotef (operands[i]);
+                builtin_error ("%s: %s", q ? q : operands[i], strerror (err));
+                free (q);
+            }
             rc = EXECUTION_FAILURE;
             continue;
         }
