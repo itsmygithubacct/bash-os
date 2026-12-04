@@ -1219,6 +1219,16 @@ bg_setup_colors (bg_opts *o)
     const char *names[] = { "ms", "mc", "sl", "cx", "fn", "ln", "bn", "se" };
     const char *defaults[] = { "01;31", "01;31", "", "", "35", "32", "32", "36" };
     memcpy (o->sgr, defaults, sizeof defaults);
+    /* The old GREP_COLOR still sets the match colour, with a warning;
+       GREP_COLORS, read next, overrides it. */
+    static char old[128];   /* bash's getenv reuses one buffer: copy */
+    const char *ev = getenv ("GREP_COLOR");
+    snprintf (old, sizeof old, "%s", ev && strlen (ev) < sizeof old ? ev : "");
+    if (*old && !old[strspn (old, "0123456789;")]) {
+        fflush (stdout);
+        fprintf (stderr, "grep: warning: GREP_COLOR='%s' is deprecated; use GREP_COLORS='mt=%s'\n", old, old);
+        o->sgr[BG_MS] = o->sgr[BG_MC] = old;
+    }
     const char *env = getenv ("GREP_COLORS");
     if (!env || !*env) return 0;
     o->color_env = strdup (env);
@@ -1474,8 +1484,18 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
         const char *base = strrchr (path, '/');
         base = base ? base + 1 : path;
         int allowed = !o->n_rules || !o->rules[0].include;
-        for (int i = 0; i < o->n_rules; i++)
-            if (fnmatch (o->rules[i].glob, base, 0) == 0) allowed = o->rules[i].include;
+        for (int i = 0; i < o->n_rules; i++) {
+            /* A command-line file matches when any name suffix does: the
+               whole name or a part starting right after a slash. */
+            int hit = fnmatch (o->rules[i].glob, base, 0) == 0;
+            for (const char *sfx = path; !hit && !from_recursion && sfx; ) {
+                hit = fnmatch (o->rules[i].glob, sfx, 0) == 0;
+                sfx = strchr (sfx, '/');
+                while (sfx && *sfx == '/') sfx++;
+                if (sfx && !*sfx) sfx = NULL;
+            }
+            if (hit) allowed = o->rules[i].include;
+        }
         if (!allowed) return 0;
         if (o->devices < 0 || o->skip_dirs) {
             struct stat stbuf;
@@ -1617,6 +1637,12 @@ bg_glob_any (char **globs, int n, const char *name)
     return 0;
 }
 
+/* The directories being walked, innermost first: a directory that is one
+   of them (a symlink back up the tree under -R) is skipped silently, as
+   GNU grep's fts walk does. */
+typedef struct bg_anc { dev_t dev; ino_t ino; struct bg_anc *up; } bg_anc;
+static bg_anc *bg_ancestors;
+
 /* Walk PATH for -r/-R. Symlinks are followed on the command line and with
    -R; -r skips those met inside a directory, as GNU. */
 static long
@@ -1634,6 +1660,9 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
          (o->devices > 0 || (!o->devices && (o->Rflag || !from_recursion)))))
         return bg_grep_file (o, path, 1, from_recursion);
     if (!S_ISDIR (st.st_mode)) return 0;
+    if (!from_recursion) bg_ancestors = NULL;
+    for (bg_anc *a = bg_ancestors; a; a = a->up)
+        if (a->dev == st.st_dev && a->ino == st.st_ino) return 0;
     if (o->n_excl_dir > 0)
     {
         const char *bn = strrchr (path, '/');
@@ -1648,6 +1677,8 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
     }
     long total = 0; int err = 0;
     struct dirent *de;
+    bg_anc self = { st.st_dev, st.st_ino, bg_ancestors };
+    bg_ancestors = &self;
     while ((de = readdir (d)) != NULL)
     {
         if (!strcmp (de->d_name, ".") || !strcmp (de->d_name, "..")) continue;
@@ -1668,6 +1699,7 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
         if (r < 0) err = 1; else total += r;
         if (o->qflag && total > 0) break;
     }
+    bg_ancestors = self.up;
     closedir (d);
     if (err && !(o->qflag && total > 0)) return -1;
     return total;
@@ -2129,7 +2161,7 @@ bg_print_help (void)
 static void
 bg_print_version (void)
 {
-    puts ("grep (bash-os) 3.11-compatible");
+    puts ("grep (GNU grep) 3.11");
 }
 
 static void
