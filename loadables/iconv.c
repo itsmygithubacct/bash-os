@@ -654,13 +654,48 @@ bic_convert (bic_state *st, const unsigned char *p, size_t n)
     return 0;
 }
 
+static int
+bic_name_cmp (const void *a, const void *b)
+{
+    return strverscmp (*(const char *const *) a, *(const char *const *) b);
+}
+
+/* Sorted as glibc's iconv -l sorts: one NAME// per line into a pipe or
+   file, and a wrapped comma-separated list under a heading on a terminal
+   (a6-063). */
 static void
 bic_list (void)
 {
+    enum { N = sizeof bic_names / sizeof bic_names[0] };
+    const char *names[N];
+    for (size_t i = 0; i < N; i++)
+        names[i] = bic_names[i].name;
+    qsort (names, N, sizeof names[0], bic_name_cmp);
+    if (!isatty (fileno (stdout))) {
+        for (size_t i = 0; i < N; i++)
+            printf ("%s//\n", names[i]);
+        return;
+    }
     puts ("The following list contains the supported coded character sets.");
+    puts ("Each name below can be given to -f and -t.");
     puts ("");
-    for (size_t i = 0; i < sizeof bic_names / sizeof bic_names[0]; i++)
-        printf ("%s//\n", bic_names[i].name);
+    size_t col = 2;
+    fputs ("  ", stdout);
+    for (size_t i = 0; i < N; i++) {
+        size_t len = strlen (names[i]);
+        if (i) {
+            if (col + len + 2 > 80) {
+                fputs (",\n  ", stdout);
+                col = 2;
+            } else {
+                fputs (", ", stdout);
+                col += 2;
+            }
+        }
+        fputs (names[i], stdout);
+        col += len;
+    }
+    putchar ('\n');
 }
 
 /* glibc iconv's (argp's) usage-error tail, naming the command as invoked. */
