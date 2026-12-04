@@ -228,6 +228,22 @@ bl_lessopen (const char *path, bl_lines *ls, int *rc)
     return 1;
 }
 
+/* A directory is not an error on stderr. less 668 prints "PATH is a
+   directory" on stdout and succeeds; -f prints "read error" the same way.
+   Returns 1 when the operand was a directory and has been reported. */
+static int
+bl_less_skip_directory (const char *path, int force)
+{
+    struct stat st;
+    if (!path || !strcmp (path, "-")) return 0;
+    if (stat (path, &st) != 0 || !S_ISDIR (st.st_mode)) return 0;
+    if (force)
+        fputs ("read error\n", stdout);
+    else
+        fprintf (stdout, "%s is a directory\n", path);
+    return 1;
+}
+
 static int
 bl_read_file_operand (const char *path, bl_lines *ls, FILE **follow)
 {
@@ -2733,6 +2749,11 @@ less_builtin (WORD_LIST *list)
         int owned_from = nfiles;
         for (;;) {
             FILE *stream = NULL;
+            if (pages.count && bl_less_skip_directory (pages.names[pages.index], o.force)) {
+                if (++pages.index >= pages.count) break;
+                bl_lines_free (&ls);
+                continue;
+            }
             if (pages.count && bl_read_file_operand (pages.names[pages.index], &ls, &stream) < 0) {
                 if (++pages.index >= pages.count) { rc = EXECUTION_FAILURE; break; }
                 bl_lines_free (&ls);
@@ -2762,8 +2783,10 @@ less_builtin (WORD_LIST *list)
         for (int i = owned_from; i < pages.count; ++i) free (files[i]);
     } else {
         if (!nfiles && bl_copy_stream (stdin) < 0) rc = EXECUTION_FAILURE;
-        for (int i = 0; i < nfiles; ++i)
+        for (int i = 0; i < nfiles; ++i) {
+            if (bl_less_skip_directory (files[i], o.force)) continue;
             if (bl_read_file_operand (files[i], NULL, NULL) < 0) rc = EXECUTION_FAILURE;
+        }
         if (fflush (stdout) == EOF || ferror (stdout)) {
             builtin_error ("write error: %s", strerror (errno));
             rc = EXECUTION_FAILURE;
