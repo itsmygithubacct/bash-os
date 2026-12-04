@@ -87,7 +87,7 @@ binhex_encode (int in_fd, int out_fd)
       n = read (in_fd, inbuf, BUFSZ);
       if (n < 0)
         {
-          if (errno == EINTR) continue;
+          if (errno == EINTR) { QUIT; continue; }
           builtin_error ("read: %s", strerror (errno));
           return 1;
         }
@@ -106,7 +106,7 @@ binhex_encode (int in_fd, int out_fd)
           ssize_t w = write (out_fd, p, left);
           if (w < 0)
             {
-              if (errno == EINTR) continue;
+              if (errno == EINTR) { QUIT; continue; }
               builtin_error ("write: %s", strerror (errno));
               return 1;
             }
@@ -191,7 +191,7 @@ binhex_decode (int in_fd, int out_fd)
       n = read (in_fd, inbuf, BUFSZ);
       if (n < 0)
         {
-          if (errno == EINTR) continue;
+          if (errno == EINTR) { QUIT; continue; }
           builtin_error ("read: %s", strerror (errno));
           return 1;
         }
@@ -243,7 +243,7 @@ binhex_decode (int in_fd, int out_fd)
               ssize_t w = write (out_fd, p, left);
               if (w < 0)
                 {
-                  if (errno == EINTR) continue;
+                  if (errno == EINTR) { QUIT; continue; }
                   builtin_error ("write: %s", strerror (errno));
                   return 1;
                 }
