@@ -1143,6 +1143,7 @@ static int sparse_write(FILE *f, FILE *o, const struct sparse_map *m, unsigned l
 
 /* tar --to-command: run COMMAND with the member on its stdin. Returns 0, or
    -1 after GNU's "Child returned status N" (counted as a member error). */
+static int pax_read_saw_ext;   /* a pax extended header was read */
 static int pax_to_command(FILE *f, const struct bashos_pax_read_options *options, const char *name,
                           const unsigned char *h, const struct pax_meta *eff, unsigned mode,
                           unsigned long long realsize, time_t mtime, const struct sparse_map *map,
@@ -1166,7 +1167,7 @@ static int pax_to_command(FILE *f, const struct bashos_pax_read_options *options
         dup2(p[0], 0); close(p[0]); close(p[1]);
         size_t n = 0;
         while(export_env && export_env[n]) n++;
-        char **envp = calloc(n + 16, sizeof *envp);
+        char **envp = calloc(n + 20, sizeof *envp);
         if(!envp) _exit(127);
         size_t k = 0;
         for(size_t i = 0; i < n; i++) if(strncmp(export_env[i], "TAR_", 4)) envp[k++] = export_env[i];
@@ -1185,7 +1186,10 @@ static int pax_to_command(FILE *f, const struct bashos_pax_read_options *options
         PUT("TAR_SIZE=%llu", realsize);
         PUT("TAR_MTIME=%lld", (long long)mtime);
         PUT("TAR_ARCHIVE=%s", options->archive ? options->archive : "-");
-        PUT("TAR_FORMAT=pax");
+        /* The archive's format, as GNU tar names it. (Debian's tar 1.35
+           leaves TAR_SUBCOMMAND unset for --to-command.) */
+        PUT("TAR_FORMAT=%s", !memcmp(h + 257, "ustar  ", 8) ? "gnu" : pax_read_saw_ext ? "posix" :
+                             !memcmp(h + 257, "ustar", 6) ? "ustar" : "v7");
         PUT("TAR_VOLUME=1");
         PUT("TAR_BLOCKING_FACTOR=20");
         PUT("TAR_VERSION=1.35");
@@ -1520,6 +1524,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     int warned_slash = 0, headers = 0, entered_top = 0;
     pax_tar_words = options->tar_mode; pax_unexpected_eof = 0;
     tar_list_numeric = options->tar_mode && options->numeric_owner;
+    pax_read_saw_ext = 0;
     while(1){
         if(pax_unexpected_eof) break;          /* tar: nothing after a truncation */
         size_t got = fread(h,1,512,f);
@@ -1569,6 +1574,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         int has_body = (typeflag=='0' || typeflag=='\0' || typeflag=='7');
 
         if(typeflag == 'x' || typeflag == 'g'){
+            pax_read_saw_ext = 1;
             char *body = NULL;
             if(read_padded_body(f, sz, &body) < 0){
                 builtin_error("%s: archive truncated in pax extended header", hdrname);
