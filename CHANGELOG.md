@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `awk`, `nawk`, and `mawk` read a numeric literal as decimal, so `0x10` is 0 next to the name `x10` and `010` is ten. The gawk dialect still reads `0x10` as 16.
 - `grep` reports `input file is also the output` and exits 2 when a regular input is also standard output, as GNU grep 3.11 does. `-q`, `-c`, `-l`, `-L`, and `-m` 0 or 1 still read that file.
 - `pgrep --help` and `pkill --help` start with procps's `Usage:` block and name the commands, not `bashpgrep`/`bashpkill`; `login --help` prints help instead of an unknown-subcommand error.
 - `tr` rejects the sets GNU tr rejects: classes other than `upper`/`lower` and `[=c=]` in string2 when translating, a multi-character `[=ab=]`, misaligned case classes, a string2 ending in a class when string1 is longer, and with `-c` and a class, a string2 that does not map everything to one character.

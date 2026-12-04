@@ -568,7 +568,19 @@ bawk_lex_string (bawk_lex *L, const char *src)
         }
         if ((*p >= '0' && *p <= '9') || (*p == '.' && p[1] >= '0' && p[1] <= '9')) {
             char *end;
-            t.nval = strtod (p, &end);
+            /* mawk numeric literals are decimal. A token that starts with
+               0x or 0X is the number 0 beside a name (0x10 is 0 and x10),
+               and 010 is ten. strtod on this C library accepts C99 hex
+               floats, so the mawk dialect stops after that leading 0.
+               The gawk dialect keeps strtod, so 0x10 is sixteen. */
+            if (bawk_lex_mawk && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+                t.nval = 0;
+                end = (char *) p + 1;
+            } else {
+                t.nval = strtod (p, &end);
+                if (end == p)
+                    end = (char *) p + 1;
+            }
             t.kind = T_NUMBER;
             p = end;
             if (bawk_addtok (L, t) < 0) return -1;
@@ -5877,6 +5889,8 @@ char *awk_doc[] = {
     "they count NR and FNR. ENVIRON holds the shell's exported variables",
     "and VAR=VALUE prefixes, which commands run by awk also get. Input",
     "and string data convert to numbers as decimal only (\"0x1A\" is 0).",
+    "In the mawk dialect a numeric literal is decimal too: 0x10 is 0 next",
+    "to the name x10, and 010 is ten. The gawk dialect reads 0x10 as 16.",
     "--version, -V and -W version print the version.",
     "NUL bytes are data (gawk): in input, in strings and escapes (\"\\0\"),",
     "in -v/-F values, in regex literals (/\\0/), and as RS, FS, OFS or ORS.",
