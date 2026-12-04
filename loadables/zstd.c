@@ -359,7 +359,7 @@ nomem:
 liberr:
   /* zstd's wording for input that is not a frame. */
   if (strcmp (zs.getErrorName (r), "Unknown frame descriptor") == 0)
-    builtin_error ("%s: unknown header", src);
+    builtin_error ("%s: unsupported format", strcmp (src, "-") ? src : "/*stdin*\\");
   else
     builtin_error ("%s: %s", src, zs.getErrorName (r));
 done:
@@ -854,7 +854,7 @@ zstd_builtin (WORD_LIST *list)
     /* --version as Debian's zstd has it (guest pass 38, G230). */
     if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-V")))
       {
-        puts ("zstd (bash-os) 0.1.5");
+        puts ("*** Zstandard CLI (64-bit) v1.5.7, by Yann Collet ***");
         return EXECUTION_SUCCESS;
       }
   return bashos_zstd_run (list, 0);
