@@ -362,7 +362,7 @@ bct_validate (const char *path, const char *label)
         p += strspn (p, " \t");
         if (!err && (!*p || *p == '\n')) err = "command";
         if (err) {
-            fprintf (stderr, "\"%s\":%d: bad %s\n", label, lineno - 1, err);
+            fprintf (stderr, "\"%s\":%d: bad %s\n", label, lineno, err);
             fputs ("errors in crontab file, can't install.\n", stderr);
             bad = 1;
         }
