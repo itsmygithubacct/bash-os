@@ -115,6 +115,8 @@ typedef enum { BS_ADDR_NONE, BS_ADDR_LINE, BS_ADDR_LAST, BS_ADDR_REGEX,
 
 typedef struct bs_prog bs_prog;
 static int bs_debug, bs_posix;
+static int bs_posixly_correct;      /* POSIXLY_CORRECT set: GNU's POSIX-mode N */
+static int bs_inplace_fatal;        /* -i met a file it can't edit: stop there */
 
 /* Parse-error locations as GNU sed 4.9 prints them: "-e expression #N,
    char M: MESSAGE" for the program operand and each -e (N counts them, M
@@ -3427,7 +3429,7 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                     if (bs_input_last (in)) {
                         if (in->error >= 4 || bs_interrupted ()) goto done;
                         if (bs_debug) puts ("END-OF-CYCLE:");
-                        if (!bs_posix && !suppress_default) bs_emit (out, pat.str, pat.len, pat_nl);
+                        if (!bs_posix && !bs_posixly_correct && !suppress_default) bs_emit (out, pat.str, pat.len, pat_nl);
                         if (append_pending) bs_flush_queue (out, &a_queue, &append_pending);
                         goto done;
                     }
@@ -3761,8 +3763,8 @@ bs_inplace (bs_cmd *cmds, int n_cmds, const char *path, const char *suffix, int 
     }
     struct stat src_st;
     if (fstat (infd, &src_st) != 0 || !S_ISREG (src_st.st_mode)) {
-        builtin_error ("-i: not a regular file: %s", display);
-        close (infd); bs_io_error = 4; goto fail;
+        builtin_error ("couldn't edit %s: not a regular file", display);
+        close (infd); bs_io_error = 4; bs_inplace_fatal = 1; goto fail;
     }
     int infl = fcntl (infd, F_GETFL);
     FILE *in = infl < 0 || fcntl (infd, F_SETFL, infl & ~O_NONBLOCK) < 0
@@ -3933,10 +3935,12 @@ sed_main (WORD_LIST *list)
     bs_script_base = NULL;
     /* GNU permutes options: when -e or -f appears anywhere before "--",
        every operand is an input file, even one that comes first. */
+    bs_posixly_correct = getenv ("POSIXLY_CORRECT") != NULL;
+    bs_inplace_fatal = 0;
     for (WORD_LIST *q = list; q && !script_seen; q = q->next) {
         const char *w = q->word->word;
         if (!strcmp (w, "--")) break;
-        if (w[0] != '-' || !w[1]) continue;
+        if (w[0] != '-' || !w[1]) { if (bs_posixly_correct) break; continue; }
         if (w[1] == '-') {
             if (!strncmp (w, "--expression", 12) || !strncmp (w, "--file", 6)) script_seen = 1;
             else if (!strcmp (w, "--line-length") && q->next) q = q->next;
@@ -3957,8 +3961,8 @@ sed_main (WORD_LIST *list)
         {
             if (!strcmp (w, "--help") || !strcmp (w, "--version")) {
                 if (w[2] == 'v')
-                    puts ("sed (bash-os loadable) 1.0\n"
-                          "GNU sed 4.9 command subset; see sed --help.");
+                    puts ("sed (GNU sed) 4.9\n"
+                          "This is the bash-os built-in sed; see sed --help.");
                 else
                     bs_usage (stdout);
                 free (files); free (script);
@@ -4081,6 +4085,8 @@ sed_main (WORD_LIST *list)
         }
         else
         {
+            /* POSIXLY_CORRECT: options end at the first operand, as getopt. */
+            if (bs_posixly_correct) options = 0;
             if (!script_seen)
             {
                 APP_SCRIPT (w, strlen (w), 1);
@@ -4161,6 +4167,7 @@ sed_main (WORD_LIST *list)
         for (int i = 0; i < n_files; i++) {
             if (bs_inplace (cmds, n_cmds, files[i], inplace_suffix, suppress_default) < 0)
                 rc = EXECUTION_FAILURE;
+            if (bs_inplace_fatal) break;
             if (bs_quit_signaled) {
                 if (rc == EXECUTION_SUCCESS) rc = bs_quit_code;
                 break;
