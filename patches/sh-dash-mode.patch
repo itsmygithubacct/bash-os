@@ -1570,3 +1570,23 @@
      printf (_("hits\tcommand\n"));
    hash_walk (hashed_filenames, fmt ? print_portable_hash_info : print_hash_info);
    return (1);
+--- builtins/times.def
++++ builtins/times.def
+@@ -75,6 +75,17 @@
+   getrusage (RUSAGE_SELF, &self);
+   getrusage (RUSAGE_CHILDREN, &kids);	/* terminated child processes */
+ 
++  /* bash-os: dash prints the seconds with C's %f. */
++  if (bashos_dash_mode)
++    {
++#define BASHOS_TV(t) (int)((t).tv_sec / 60), (double)((t).tv_sec % 60) + (t).tv_usec / 1e6
++      printf ("%dm%fs %dm%fs\n%dm%fs %dm%fs\n",
++	      BASHOS_TV (self.ru_utime), BASHOS_TV (self.ru_stime),
++	      BASHOS_TV (kids.ru_utime), BASHOS_TV (kids.ru_stime));
++#undef BASHOS_TV
++      return (sh_chkwrite (EXECUTION_SUCCESS));
++    }
++
+   print_timeval (stdout, &self.ru_utime);
+   putchar (' ');
+   print_timeval (stdout, &self.ru_stime);
