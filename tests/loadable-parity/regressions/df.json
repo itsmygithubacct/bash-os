@@ -221,6 +221,17 @@
       "script": "for b in -B2K -BK -B512 -m -B1000 -BM -h -H; do df -P $b . | sed -n 1p | tr -s ' '; done",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "df-type-selected-and-excluded",
+      "kind": "parity",
+      "purpose": "A type given to both -t and -x is reported before any file system is read, as GNU df does (a2-106).",
+      "requires": [
+        "df"
+      ],
+      "script": "df -t tmpfs -x tmpfs .; echo rc=$?; df -t aa -t bb -x bb -x aa",
+      "expected_status": 1,
+      "stderr": "exact"
     }
   ]
 }
