@@ -596,6 +596,7 @@ split_builtin (WORD_LIST *list)
         { "separator",          LON_REQUIRED, "-t" },
         { "verbose",            LON_NONE,     NULL },
         { "help",               LON_NONE,     NULL },
+        { "version",            LON_NONE,     NULL },
         { NULL, 0, NULL }
     };
     WORD_LIST *args;
@@ -636,6 +637,7 @@ bs_split (WORD_LIST *list)
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
+        if (!strcmp (w, "--version")) { puts ("split (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS); }
         if (!strcmp (w, "--verbose")) { bs_verbose = 1; list = list->next; continue; }
         if (!strcmp (w, "--numeric-suffixes")) {
             numeric = 10;

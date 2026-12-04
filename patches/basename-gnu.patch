@@ -1,6 +1,6 @@
 --- builtins/basename.c
 +++ builtins/basename.c
-@@ -33,79 +33,120 @@
+@@ -33,79 +33,121 @@
  #include "bashgetopt.h"
  
 +extern char *this_command_name;
@@ -23,7 +23,7 @@
 +}
 +
 +/* GNU basename's long options, matched by any unambiguous prefix. */
-+static const char *const basename_longopts[] = { "multiple", "suffix", "zero", "help", 0 };
++static const char *const basename_longopts[] = { "multiple", "suffix", "zero", "help", "version", 0 };
 +
 +static void
 +basename_try_help (void)
@@ -87,6 +87,7 @@
 +      if (found == 0) multiple = 1;
 +      else if (found == 2) eol = '\0';
 +      else if (found == 3) { builtin_help (); return EXECUTION_SUCCESS; }
++      else if (found == 4) { puts ("basename (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS); }
 +      else {
 +        if (eq) suffix = eq + 1;
 +        else if (list->next) { list = list->next; suffix = list->word->word; }
@@ -187,7 +188,7 @@
 +  return sh_chkwrite (EXECUTION_SUCCESS);
  }
  
-@@ -116,4 +157,8 @@
+@@ -116,4 +158,8 @@
  	"pathname component in STRING.  If the suffix string SUFFIX is",
  	"supplied, it is removed.",
 +	"With -a or --multiple, print the basename of every operand.",
@@ -196,7 +197,7 @@
 +	"Long options take any unambiguous prefix.",
  	(char *)NULL
  };
-@@ -126,5 +171,5 @@
+@@ -126,5 +172,5 @@
  	BUILTIN_ENABLED,	/* initial flags for builtin */
  	basename_doc,		/* array of long documentation strings. */
 -	"basename string [suffix]",	/* usage synopsis */

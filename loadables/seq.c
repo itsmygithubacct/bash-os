@@ -450,6 +450,7 @@ seq_builtin (WORD_LIST *list)
               wflag = 1; continue;
             }
           if (n && strncmp ("help", name, n) == 0) { builtin_help (); return EXECUTION_SUCCESS; }
+          if (n && strncmp ("version", name, n) == 0) { puts ("seq (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS); }
           if (n && (strncmp ("format", name, n) == 0 || strncmp ("separator", name, n) == 0))
             {
               if (eq) val = eq + 1;

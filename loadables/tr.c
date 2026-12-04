@@ -468,6 +468,7 @@ static const struct lon_option tr_longopts[] = {
     { "squeeze-repeats", LON_NONE, "-s" },
     { "truncate-set1",   LON_NONE, "-t" },
     { "help",            LON_NONE, NULL },
+    { "version",         LON_NONE, NULL },
     { NULL, 0, NULL }
 };
 
@@ -491,6 +492,7 @@ tr_run (WORD_LIST *list)
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
+        if (!strcmp (w, "--version")) { puts ("tr (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS); }
         for (const char *p = w + 1; *p; p++) {
             switch (*p) {
                 case 'd': dflag = 1; break;

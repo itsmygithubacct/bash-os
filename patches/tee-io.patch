@@ -10,7 +10,7 @@
  
  #if !defined (errno)
  extern int errno;
-@@ -57,49 +60,224 @@
+@@ -57,49 +60,230 @@
  #define TEE_BUFSIZE	8192
  
  extern int interrupt_immediately;
@@ -33,7 +33,7 @@
 +/* GNU tee --output-error modes; TEE_SIGPIPE is the default without one. */
 +enum { TEE_SIGPIPE, TEE_WARN, TEE_WARN_NOPIPE, TEE_EXIT, TEE_EXIT_NOPIPE };
 +
-+static const char *const tee_longopts[] = { "append", "ignore-interrupts", "output-error", "help", 0 };
++static const char *const tee_longopts[] = { "append", "ignore-interrupts", "output-error", "help", "version", 0 };
 +static const char *const tee_modes[] = { "warn", "warn-nopipe", "exit", "exit-nopipe", 0 };
 +
 +static void
@@ -166,6 +166,12 @@
 +	      builtin_help ();
 +	      return (EXECUTION_SUCCESS);
 +	    }
++	  else if (i == 4)
++	    {
++	      dispose_words (files);
++	      puts ("tee (bash-os) 1.0");
++	      return (sh_chkwrite (EXECUTION_SUCCESS));
++	    }
 +	  else if (!eq)
 +	    mode = TEE_WARN_NOPIPE;
 +	  else
@@ -252,7 +258,7 @@
    tee_flist->next = (FLIST *)NULL;
  
    /* Add file arguments to list of output files. */
-@@ -109,7 +287,7 @@
+@@ -109,7 +293,7 @@
        fd = open (list->word->word, fflags, 0666);
        if (fd < 0)
          {
@@ -261,7 +267,7 @@
            rval = EXECUTION_FAILURE;
          }
        else
-@@ -123,42 +301,81 @@
+@@ -123,42 +307,81 @@
        QUIT;
      }
  
@@ -365,7 +371,7 @@
    return (rval);
  }
  
-@@ -169,6 +386,13 @@
+@@ -169,6 +392,13 @@
  	"filename argument.  If the `-a' option is given, the specified",
  	"files are appended to, otherwise they are overwritten.  If the",
  	"`-i' option is supplied, tee ignores interrupts.",
@@ -379,7 +385,7 @@
  	(char *)NULL
  };
  
-@@ -177,6 +401,6 @@
+@@ -177,6 +407,6 @@
  	tee_builtin,		/* function implementing the builtin */
  	BUILTIN_ENABLED,	/* initial flags for builtin */
  	tee_doc,		/* array of long documentation strings. */
