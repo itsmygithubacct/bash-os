@@ -504,6 +504,8 @@ bat_queue_ok (const char *q)
     return q && isalpha ((unsigned char) q[0]) && !q[1];
 }
 
+static int at_run (char mode, char queue, int batch, const char *file, const char *stamp, WORD_LIST *list);
+
 int
 at_builtin (WORD_LIST *list)
 {
@@ -513,32 +515,44 @@ at_builtin (WORD_LIST *list)
         return EXECUTION_FAILURE;
     }
     char queue = 0, mode = 0;
+    int batch = 0;
     const char *file = NULL, *stamp = NULL;
     if (!list) {
         builtin_error ("usage: at [-q QUEUE] [-f FILE] [-t TIME | TIME] | at -l | at -r JOBID... | at -c JOBID...");
         return EX_USAGE;
     }
     /* Options: -q QUEUE, -f FILE, -t STAMP (x6-037, x6-040), -m, -M, -v;
-       -l lists, -r and -d remove, -c prints. */
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
+       -l lists, -r and -d remove, -c prints, -b is batch (a1-135).
+       Options may follow the time words, as with glibc getopt; only --
+       ends them (a1-125). */
+    WORD_LIST *ops = NULL, **tail = &ops;
+    int rc = -1;
+    for (; list; list = list->next) {
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
+        if (w[0] != '-' || !w[1]) {
+            WORD_LIST *n = (WORD_LIST *) xmalloc (sizeof *n);
+            n->word = list->word; n->next = NULL;
+            *tail = n; tail = &n->next;
+            continue;
+        }
         for (const char *c = w + 1; *c; c++) {
             switch (*c) {
             case 'm': case 'M': case 'v': break;
-            case 'V': fputs ("at version 0.1.5 (bash-os)\n", stderr); return EXECUTION_SUCCESS;
+            case 'V': fputs ("at version 0.1.5 (bash-os)\n", stderr); rc = EXECUTION_SUCCESS; goto out;
             case 'l': mode = 'l'; break;
             case 'r': case 'd': mode = 'r'; break;
             case 'c': mode = 'c'; break;
+            case 'b': batch = 1; break;
             case 'q': case 'f': case 't': {
                 const char *val = c[1] ? c + 1 : (list->next ? list->next->word->word : NULL);
                 if (!val) {
                     builtin_error ("option requires an argument -- '%c'", *c);
-                    return EX_USAGE;
+                    rc = EX_USAGE; goto out;
                 }
                 if (!c[1]) list = list->next;
                 if (*c == 'q') {
-                    if (!bat_queue_ok (val)) { builtin_error ("bad queue specification"); return EX_USAGE; }
+                    if (!bat_queue_ok (val)) { builtin_error ("bad queue specification"); rc = EX_USAGE; goto out; }
                     queue = val[0];
                 } else if (*c == 'f') file = val;
                 else stamp = val;
@@ -546,12 +560,26 @@ at_builtin (WORD_LIST *list)
             }
             default:
                 builtin_error ("invalid option -- '%c'", *c);
-                return EX_USAGE;
+                rc = EX_USAGE; goto out;
             }
         }
     next_word:
-        list = list->next;
+        if (!list) break;
     }
+    for (; list; list = list->next) {
+        WORD_LIST *n = (WORD_LIST *) xmalloc (sizeof *n);
+        n->word = list->word; n->next = NULL;
+        *tail = n; tail = &n->next;
+    }
+    rc = at_run (mode, queue, batch, file, stamp, ops);
+out:
+    while (ops) { WORD_LIST *n = ops->next; free (ops); ops = n; }
+    return rc;
+}
+
+static int
+at_run (char mode, char queue, int batch, const char *file, const char *stamp, WORD_LIST *list)
+{
     if (mode == 'l') {
         if (list) {
             builtin_error ("-l takes no arguments (got '%s')", list->word->word);
@@ -581,6 +609,9 @@ at_builtin (WORD_LIST *list)
             fputs ("Garbled time\n", stderr);
             return EXECUTION_FAILURE;
         }
+    } else if (batch && !list) {
+        run_at = time (NULL);
+        run_at -= run_at % 60;
     } else {
         if (!list) {
             fputs ("Garbled time\n", stderr);
@@ -631,7 +662,7 @@ at_builtin (WORD_LIST *list)
         builtin_error ("read stdin: %s", strerror (rerr));
         return EXECUTION_FAILURE;
     }
-    int rc = bat_schedule (run_at, script, len, queue ? queue : 'a');
+    int rc = bat_schedule (run_at, script, len, queue ? queue : batch ? 'b' : 'a');
     free (script);
     return rc;
 }
@@ -652,7 +683,8 @@ char *at_doc[] = {
     "+ 1 UNIT.  -t [[CC]YY]MMDDhhmm[.ss] gives the time as a stamp,",
     "-f FILE reads the commands from FILE and -q Q picks the queue",
     "(a by default).  -l lists job number, time, queue and owner; -r and",
-    "-c take several job ids.  The job runs in the current directory with",
+    "-c take several job ids.  -b queues the job like batch.  Options",
+    "may also follow the time.  The job runs in the current directory with",
     "the current umask and exported variables.",
     (char *)NULL
 };
@@ -662,6 +694,6 @@ struct builtin at_struct = {
     at_builtin,
     BUILTIN_ENABLED,
     at_doc,
-    "at [-q Q] [-f FILE] [-t STAMP | TIME] | at -l | at -r JOBID... | at -c JOBID...",
+    "at [-b] [-q Q] [-f FILE] [-t STAMP | TIME] | at -l | at -r JOBID... | at -c JOBID...",
     0
 };
