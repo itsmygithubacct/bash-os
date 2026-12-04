@@ -277,9 +277,15 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     if (in < 0) { builtin_error("%s: %s", file, strerror(errno)); return 1; }
     struct stat st;
     if (fstat(in, &st)) { if (in) close(in); return 1; }
-    if (!filter && (!S_ISREG(st.st_mode) || (!o->force && st.st_nlink > 1))) {
-        if (in_tree && !S_ISREG(st.st_mode)) { close(in); return 0; }
-        if (!o->quiet) builtin_error("%s: not a regular file with a single link -- unchanged", file);
+    /* GNU gzip's wording for each refusal, a warning (status 2), also for
+       a special file met under -r (a5-073, a5-085). */
+    if (!filter && !S_ISREG(st.st_mode)) {
+        if (!o->quiet) builtin_error("%s is not a directory or a regular file - ignored", file);
+        close(in); return 2;
+    }
+    if (!filter && !o->force && st.st_nlink > 1) {
+        unsigned long others = (unsigned long)st.st_nlink - 1;
+        if (!o->quiet) builtin_error("%s has %lu other link%s -- file ignored", file, others, others > 1 ? "s" : "");
         close(in); return 2;
     }
     struct stat lst;
@@ -333,12 +339,12 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     int force_copy = o->decode && o->force && filter && !o->test;
     if (!force_copy && (bad_header == -2 || bad_header == -3)) {
         fputc('\n', stderr);
-        builtin_error("%s: %s", file, bad_header == -2 ? "not in gzip format" : "unexpected end of file");
+        builtin_error("%s: %s", from_stdin ? "stdin" : file, bad_header == -2 ? "not in gzip format" : "unexpected end of file");
         rc = 1; goto done;
     }
     if (!filter) {
         if (!o->force && lstat(dest, &lst) == 0) {
-            if (!o->quiet) builtin_error("%s already exists -- unchanged", dest);
+            if (!o->quiet) builtin_error("%s already exists;\tnot overwritten", dest);
             rc = 2; goto done;
         }
         temp = malloc(strlen(dest) + 16);
@@ -626,7 +632,7 @@ int gzip_builtin(WORD_LIST *list)
                 bos_getopt_free(&g); goto done;
             case 'V':
             case BOS_OPT_VERSION:
-                puts("gzip (bash-os) 0.1.1"); bos_getopt_free(&g); goto done;
+                puts("gzip 1.13"); bos_getopt_free(&g); goto done;
             default:
                 fflush(stdout);
                 fputs("Try `gzip --help' for more information.\n", stderr);
