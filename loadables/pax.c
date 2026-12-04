@@ -737,6 +737,49 @@ static int set_mtime(const char *path, time_t mtime, int is_symlink){
     return utimensat(AT_FDCWD, path, ts, is_symlink ? AT_SYMLINK_NOFOLLOW : 0);
 }
 
+/* GNU tar 1.35, on extract only: "NAME: time stamp YYYY-MM-DD HH:MM:SS is
+   N[.frac] s in the future". builtin_error supplies the "tar: " prefix
+   (standalone wording: the command name, no script or line number). The
+   status stays 0. The clock is the start of this read, and -m/--touch
+   does not restore the archived time, so it does not warn. */
+static struct timespec tar_extract_started;
+static int tar_extract_started_ok;
+
+static void tar_extract_clock(int on){
+    tar_extract_started_ok = 0;
+    if(on && clock_gettime(CLOCK_REALTIME, &tar_extract_started) == 0)
+        tar_extract_started_ok = 1;
+}
+
+static void warn_future_timestamp(const char *name, time_t mtime){
+    struct timespec now;
+    struct tm tm;
+    time_t sec, ds;
+    long dn;
+    char stamp[64], delta[80], frac[16];
+    int n;
+    if(!tar_extract_started_ok || !name || !*name) return;
+    now = tar_extract_started;
+    /* The archived mtime has no nanoseconds. It is after the start of
+       this extract only when its second is strictly later. */
+    if(mtime <= now.tv_sec) return;
+    sec = mtime;
+    if(!localtime_r(&sec, &tm) || !strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", &tm))
+        snprintf(stamp, sizeof stamp, "%lld", (long long)mtime);
+    ds = mtime - now.tv_sec;
+    dn = -now.tv_nsec;
+    if(dn < 0){ dn += 1000000000L; ds--; }
+    if(ds < 0) return;
+    if(dn == 0)
+        snprintf(delta, sizeof delta, "%lld", (long long)ds);
+    else {
+        n = snprintf(frac, sizeof frac, "%09ld", dn);
+        if(n < 0) return;
+        while(n > 1 && frac[n - 1] == '0') frac[--n] = '\0';
+        snprintf(delta, sizeof delta, "%lld.%s", (long long)ds, frac);
+    }
+    builtin_error("%s: time stamp %s is %s s in the future", name, stamp, delta);
+}
 
 /* Ustar device numbers are octal ASCII, optionally padded with spaces or
    NUL. Reject malformed fields before a privileged filesystem operation. */
@@ -1064,7 +1107,10 @@ static int pax_finish_links(struct pax_dlink_list *l, const struct bashos_pax_re
                 rc = -1;
             } else {
                 if(d->owner) pax_chown(d->name, d->uid, d->gid, options, 1);
-                if(!options->fresh_mtime) set_mtime(d->name, d->mtime, 1);
+                if(!options->fresh_mtime){
+                    if(options->tar_mode) warn_future_timestamp(d->name, d->mtime);
+                    set_mtime(d->name, d->mtime, 1);
+                }
             }
             if(have_parent){
                 struct timespec ts[2] = { parent.st_atim, parent.st_mtim };
@@ -1092,7 +1138,10 @@ static int pax_finish_dirs(struct pax_delayed_list *l, const char *name,
         /* A directory made writable for its members gets its own mode back. */
         else if(d->made_mode) chmod(d->name, d->made_mode & 07777);
         if(d->acl_access || d->acl_default) pax_set_acls(d->name, d->acl_access, d->acl_default);
-        if(!options->fresh_mtime) set_mtime(d->name, d->mtime, 0);
+        if(!options->fresh_mtime){
+            if(options->tar_mode) warn_future_timestamp(d->name, d->mtime);
+            set_mtime(d->name, d->mtime, 0);
+        }
         free(d->name); free(d->acl_access); free(d->acl_default);
     }
     return rc;
@@ -1606,6 +1655,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     char *vname = NULL, *dotdot_prefix = NULL;
     int warned_slash = 0, headers = 0, entered_top = 0;
     pax_tar_words = options->tar_mode; pax_unexpected_eof = 0;
+    tar_extract_clock(extract && options->tar_mode && !options->fresh_mtime);
     tar_list_numeric = options->tar_mode && options->numeric_owner;
     pax_read_saw_ext = 0;
     while(1){
@@ -2034,7 +2084,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 builtin_error("%s: symlink: %s", name, strerror(errno)); rc = EXECUTION_FAILURE; break;
             }
             if(options->same_owner && pax_restore_owner(name, h, &eff, options, 1) < 0) rc = EXECUTION_FAILURE;
-            if(!options->fresh_mtime) set_mtime(name, mtime, 1);
+            if(!options->fresh_mtime){
+                if(options->tar_mode) warn_future_timestamp(name, mtime);
+                set_mtime(name, mtime, 1);
+            }
             break;
         }
         case '1': {  /* hardlink */
@@ -2075,7 +2128,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 if(options->member_errors) ++*options->member_errors;
                 rc = 1;
             }
-            else if(options->same_owner && pax_restore_owner(name, h, &eff, options, 1) < 0) rc = 1;
+            else {
+                if(options->tar_mode && !options->fresh_mtime) warn_future_timestamp(name, mtime);
+                if(options->same_owner && pax_restore_owner(name, h, &eff, options, 1) < 0) rc = 1;
+            }
             if(skip_bytes(f, body_padded) < 0) rc = 1;
             break;
         }
@@ -2099,7 +2155,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             }
             else {
                 if(options->same_owner && pax_restore_owner(name, h, &eff, options, 0) < 0) rc = 1;
-                if(!options->fresh_mtime && set_mtime(name, mtime, 0) < 0){ builtin_error("%s: %s", name, strerror(errno)); rc = 1; }
+                if(!options->fresh_mtime){
+                    if(options->tar_mode) warn_future_timestamp(name, mtime);
+                    if(set_mtime(name, mtime, 0) < 0){ builtin_error("%s: %s", name, strerror(errno)); rc = 1; }
+                }
             }
             if(skip_bytes(f, body_padded) < 0) rc = 1;
             break;
@@ -2158,7 +2217,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             mode_t keep = (options->tar_mode && options->preserve) || owned ? 07777 : 0777;
             chmod(name, mode & keep);
             if(options->acls) pax_set_acls(name, eff.acl_access, NULL);
-            if(!options->fresh_mtime) set_mtime(name, mtime, 0);
+            if(!options->fresh_mtime){
+                if(options->tar_mode) warn_future_timestamp(name, mtime);
+                set_mtime(name, mtime, 0);
+            }
             if(pad && skip_bytes(f, pad) < 0){ builtin_error("archive truncated in padding"); rc = 1; }
             break;
         }

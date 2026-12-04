@@ -784,6 +784,7 @@ int tar_builtin(WORD_LIST *list)
         }
         else if (!end_options && (!strcmp(w, "--gzip") || !strcmp(w, "--gunzip"))) opts = "z";
         else if (!end_options && !strcmp(w, "--verbose")) opts = "v";
+        else if (!end_options && !strcmp(w, "--touch")) { read_options.fresh_mtime = 1; continue; }
         else if (!end_options && !strcmp(w, "--to-stdout")) opts = "O";
         else if (!end_options && (!strcmp(w, "--same-permissions") || !strcmp(w, "--preserve-permissions"))) opts = "p";
         else if (!end_options && !strcmp(w, "--no-same-permissions")) { same_permissions = 0; continue; }
@@ -922,7 +923,7 @@ int tar_builtin(WORD_LIST *list)
             static const char *const plain[] = {
                 "--create", "--catenate", "--concatenate", "--extract", "--get", "--list", "--diff", "--compare", "--dereference", "--hard-dereference",
                 "--posix", "--old-archive", "--portability", "--incremental", "--gzip", "--gunzip",
-                "--verbose", "--to-stdout", "--same-permissions", "--preserve-permissions",
+                "--verbose", "--touch", "--to-stdout", "--same-permissions", "--preserve-permissions",
                 "--no-same-permissions", "--same-owner", "--no-same-owner", "--numeric-owner",
                 "--no-recursion", "--wildcards", "--no-wildcards", "--ignore-zeros", "--absolute-names", "--sparse",
                 "--acls", "--no-acls", "--delete", "--help", "--version", NULL };
@@ -949,6 +950,7 @@ int tar_builtin(WORD_LIST *list)
                 else if (*opts == 'P') absolute_names = 1;
                 else if (*opts == 'S') writer.sparse = 1;
                 else if (*opts == 'h') writer.dereference = read_options.dereference = 1;
+                else if (*opts == 'm') read_options.fresh_mtime = 1;
                 else if (*opts == 'f' || *opts == 'C' || *opts == 'H' || *opts == 'g' || *opts == 'N' || *opts == 'b') {
                     char option = *opts;
                     if (!old_style && opts[1]) { value = opts + 1; opts += strlen(opts) - 1; }
