@@ -455,3 +455,609 @@
 @@ -2214 +2214 @@
 -  noprocsub = (flags & SD_NOPROCSUB);
 +  noprocsub = bashos_dash_mode || (flags & SD_NOPROCSUB);
+--- builtins/common.c
++++ builtins/common.c
+@@ -106,7 +106,7 @@
+   fprintf (stderr, "%s: ", name);
+ 
+   if (interactive_shell == 0)
+-    fprintf (stderr, _("line %d: "), executing_line_number ());
++    fprintf (stderr, bashos_dash_mode ? "%d: " : _("line %d: "), executing_line_number ());
+ 
+   if (this_command_name && *this_command_name)
+     fprintf (stderr, "%s: ", this_command_name);
+@@ -804,6 +804,19 @@
+   intmax_t lsignum;
+ 
+   result = EXECUTION_SUCCESS;
++  if (!list && bashos_dash_mode && !forcecols)
++    {
++      printf ("0\n");
++      for (i = 1; i < NSIG; i++)
++	{
++	  name = signal_name (i);
++	  if (STREQN (name, "SIGJUNK", 7) || STREQN (name, "Unknown", 7) || STREQ (name, "SIGSTKFLT"))
++	    printf ("%d\n", i);
++	  else
++	    printf ("%s\n", STREQN (name, "SIG", 3) ? name + 3 : name);
++	}
++      return result;
++    }
+   if (!list)
+     {
+       for (i = 1, column = 0; i < NSIG; i++)
+@@ -989,13 +1002,47 @@
+       const char *const *name;
+       struct builtin *b;
+ 
++      static const char *const bash_only[] = {
++        "source", "let", "declare", "typeset", "shopt", "pushd", "popd",
++        "dirs", "mapfile", "readarray", "enable", "help", "caller",
++        "disown", "suspend", "compgen", "complete", "compopt", "bind",
++        "builtin", "logout", 0
++      };
++
+       for (name = bashos_injected_builtins; *name; name++)
+         {
+           b = builtin_address_internal (*name, 1);
+           if (b)
+             b->flags &= ~BUILTIN_ENABLED;
+         }
++      for (name = bash_only; *name; name++)
++        {
++          b = builtin_address_internal ((char *)*name, 1);
++          if (b)
++            b->flags &= ~BUILTIN_ENABLED;
++        }
++    }
++}
++
++/* bash-os: as dash, check LIST's leading options against ALLOWED and
++   report the first other letter.  Returns non-zero after an error. */
++int
++bashos_dash_badopt (WORD_LIST *list, const char *allowed)
++{
++  char *a;
++
++  for (; list && (a = list->word->word)[0] == '-' && a[1]; list = list->next)
++    {
++      if (a[1] == '-' && a[2] == 0)
++	break;
++      for (a++; *a; a++)
++	if (strchr (allowed, *a) == 0)
++	  {
++	    builtin_error ("Illegal option -%c", *a);
++	    return 1;
++	  }
+     }
++  return 0;
+ }
+ 
+ #if !defined (HELP_BUILTIN)
+--- builtins/getopt.c
++++ builtins/getopt.c
+@@ -107,8 +107,8 @@
+    ARGV-element, is returned in `sh_optarg'. */
+ 
+ /* 1003.2 specifies the format of this message.  */
+-#define BADOPT(x)  fprintf (stderr, _("%s: illegal option -- %c\n"), argv[0], x)
+-#define NEEDARG(x) fprintf (stderr, _("%s: option requires an argument -- %c\n"), argv[0], x)
++#define BADOPT(x)  (bashos_dash_mode ? fprintf (stderr, "Illegal option -%c\n", x) : fprintf (stderr, _("%s: illegal option -- %c\n"), argv[0], x))
++#define NEEDARG(x) (bashos_dash_mode ? fprintf (stderr, "No arg for -%c option\n", x) : fprintf (stderr, _("%s: option requires an argument -- %c\n"), argv[0], x))
+ 
+ int
+ sh_getopt (int argc, char *const *argv, const char *optstring)
+--- builtins/printf.def
++++ builtins/printf.def
+@@ -297,6 +297,11 @@
+   vflag = 0;
+ 
+   reset_internal_getopt ();
++  if (bashos_dash_mode && list && list->word->word[0] == '-' && list->word->word[1] && STREQ (list->word->word, "--") == 0)
++    {
++      builtin_error (_("Illegal option -%c"), list->word->word[1]);
++      return (EX_BADUSAGE);
++    }
+   while ((ch = internal_getopt (list, "v:")) != -1)
+     {
+       switch (ch)
+@@ -1081,7 +1086,10 @@
+   if (lenp)
+     *lenp = 1;
+ 
+-  switch (c = *p++)
++  c = *p++;
++  if (bashos_dash_mode && c && strchr ("ExuU", c))
++    c = 'X';	/* passed through, as dash does */
++  switch (c)
+     {
+       case 'a': *cp = '\a'; break;
+ 
+--- builtins/setattr.def
++++ builtins/setattr.def
+@@ -75,6 +75,9 @@
+ int
+ export_builtin (WORD_LIST *list)
+ {
++  extern int bashos_dash_badopt (WORD_LIST *, const char *);
++  if (bashos_dash_mode && bashos_dash_badopt (list, "p"))
++    return (EX_USAGE);
+   return (set_or_show_attributes (list, att_exported, 0));
+ }
+ 
+@@ -105,6 +108,9 @@
+ int
+ readonly_builtin (WORD_LIST *list)
+ {
++  extern int bashos_dash_badopt (WORD_LIST *, const char *);
++  if (bashos_dash_mode && bashos_dash_badopt (list, "p"))
++    return (EX_USAGE);
+   return (set_or_show_attributes (list, att_readonly, 0));
+ }
+ 
+@@ -525,7 +531,32 @@
+     printf ("%s\n", var->name);
+   else
+     {
+-      if (ansic_shouldquote (value_cell (var)))
++      if (bashos_dash_mode)
++	{
++	  /* 'a'"'"'b', as dash's single_quote () writes it */
++	  char *s = value_cell (var), *q;
++	  size_t len;
++
++	  q = x = xmalloc (3 * strlen (s) + 3);
++	  do
++	    {
++	      len = strcspn (s, "'");
++	      *q++ = '\'';
++	      memcpy (q, s, len);
++	      q += len;
++	      *q++ = '\'';
++	      s += len;
++	      if (*s != '\'')
++		break;
++	      *q++ = '"';
++	      while (*s == '\'')
++		*q++ = *s++;
++	      *q++ = '"';
++	    }
++	  while (*s);
++	  *q = '\0';
++	}
++      else if (ansic_shouldquote (value_cell (var)))
+ 	x = ansic_quote (value_cell (var), 0, (int *)0);
+       else
+ 	x = sh_double_quote (value_cell (var));
+--- builtins/set.def
++++ builtins/set.def
+@@ -670,6 +670,45 @@
+       return (sh_chkwrite (EXECUTION_SUCCESS));
+     }
+ 
++  /* dash's set takes only its own letters and -o names. */
++  if (bashos_dash_mode)
++    {
++      WORD_LIST *l;
++      char *a;
++      int k;
++      static const char *const dash_o[] = {
++	"errexit", "noglob", "ignoreeof", "interactive", "monitor", "noexec",
++	"stdin", "xtrace", "verbose", "vi", "emacs", "noclobber", "allexport",
++	"notify", "nounset", "privileged", "nolog", "pipefail", "debug", 0
++      };
++
++      for (l = list; l && ((a = l->word->word)[0] == '-' || a[0] == '+') && a[1]; l = l->next)
++	{
++	  if (a[0] == '-' && a[1] == '-' && a[2] == 0)
++	    break;
++	  for (k = 1; a[k]; k++)
++	    if (a[k] == 'o')
++	      {
++		if (l->next == 0 || l->next->word->word[0] == '-' || l->next->word->word[0] == '+')
++		  continue;
++		l = l->next;
++		for (k = 0; dash_o[k] && STREQ (dash_o[k], l->word->word) == 0; k++)
++		  ;
++		if (dash_o[k] == 0)
++		  {
++		    builtin_error ("Illegal option -o %s", l->word->word);
++		    return (EX_USAGE);
++		  }
++		break;
++	      }
++	    else if (strchr ("abCefIimnpuvxEV", a[k]) == 0)
++	      {
++		builtin_error ("Illegal option %c%c", a[0], a[k]);
++		return (EX_USAGE);
++	      }
++	}
++    }
++
+   /* Check validity of flag arguments. */
+   rv = EXECUTION_SUCCESS;
+   reset_internal_getopt ();
+@@ -838,6 +877,11 @@
+   posix_utility_error = any_failed = 0;
+   global_unset_func = global_unset_var = 0;
+ 
++  {
++    extern int bashos_dash_badopt (WORD_LIST *, const char *);
++    if (bashos_dash_mode && bashos_dash_badopt (list, "fv"))
++      return (EX_USAGE);
++  }
+   reset_internal_getopt ();
+   while ((opt = internal_getopt (list, "fnv")) != -1)
+     {
+--- builtins/trap.def
++++ builtins/trap.def
+@@ -117,6 +117,11 @@
+   list_signal_names = dflags = 0;
+   result = EXECUTION_SUCCESS;
+ 
++  {
++    extern int bashos_dash_badopt (WORD_LIST *, const char *);
++    if (bashos_dash_mode && bashos_dash_badopt (list, ""))
++      return (EX_USAGE);
++  }
+   reset_internal_getopt ();
+   while ((opt = internal_getopt (list, "lpP")) != -1)
+     {
+--- builtins/type.def
++++ builtins/type.def
+@@ -179,14 +179,16 @@
+ 
+       found = describe_command (list->word->word, dflags);
+ 
+-      if (!found && (dflags & (CDESC_PATH_ONLY|CDESC_TYPE)) == 0)
++      if (!found && bashos_dash_mode)
++	printf ("%s: not found\n", list->word->word);
++      else if (!found && (dflags & (CDESC_PATH_ONLY|CDESC_TYPE)) == 0)
+ 	sh_notfound (list->word->word);
+ 
+       any_failed += found == 0;
+       list = list->next;
+     }
+ 
+-  opt = (any_failed == 0) ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
++  opt = (any_failed == 0) ? EXECUTION_SUCCESS : bashos_dash_mode ? EX_NOTFOUND : EXECUTION_FAILURE;
+   return (sh_chkwrite (opt));
+ }
+ 
+@@ -228,7 +230,7 @@
+       if (dflags & CDESC_TYPE)
+ 	puts ("alias");
+       else if (dflags & CDESC_SHORTDESC)
+-	printf (_("%s is aliased to `%s'\n"), command, alias->value);
++	printf (bashos_dash_mode ? "%s is an alias for %s\n" : _("%s is aliased to `%s'\n"), command, alias->value);
+       else if (dflags & CDESC_REUSABLE)
+ 	{
+ 	  x = sh_single_quote (alias->value);
+@@ -286,12 +288,17 @@
+ 	{
+ 	  char *result;
+ 
++	  if (bashos_dash_mode)
++	    printf ("%s is a shell function\n", command);
++	  else
++	    {
+ 	  printf (_("%s is a function\n"), command);
+ 
+ 	  /* We're blowing away THE_PRINTED_COMMAND here... */
+ 
+ 	  result = named_function_string (command, function_cell (func), FUNC_MULTILINE|FUNC_EXTERNAL);
+ 	  printf ("%s\n", result);
++	    }
+ 	}
+       else if (dflags & CDESC_REUSABLE)
+ 	printf ("%s\n", command);
+@@ -355,7 +362,7 @@
+ 	  if (dflags & CDESC_TYPE)
+ 	    puts ("file");
+ 	  else if (dflags & CDESC_SHORTDESC)
+-	    printf (_("%s is hashed (%s)\n"), command, full_path);
++	    printf (bashos_dash_mode ? "%s is a tracked alias for %s\n" : _("%s is hashed (%s)\n"), command, full_path);
+ 	  else if (dflags & (CDESC_REUSABLE|CDESC_PATH_ONLY))
+ 	    printf ("%s\n", full_path);
+ 
+--- error.c
++++ error.c
+@@ -164,7 +164,7 @@
+   line = (print_lineno && interactive_shell == 0) ? executing_line_number () : -1;
+ 
+   if (line > 0)
+-    fprintf (stderr, "%s:%s%d: ", ename, gnu_error_format ? "" : _(" line "), line);
++    fprintf (stderr, "%s:%s%d: ", ename, bashos_dash_mode ? " " : gnu_error_format ? "" : _(" line "), line);
+   else
+     fprintf (stderr, "%s: ", ename);
+ }
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -6096,7 +6096,7 @@
+ init_notfound_str (void)
+ {
+   if (notfound_str == 0)
+-    notfound_str = _("command not found");
++    notfound_str = bashos_dash_mode ? "not found" : _("command not found");
+ }
+ 
+ /* Name of a shell function to call when a command name is not found. */
+--- expr.c
++++ expr.c
+@@ -498,7 +498,7 @@
+   register intmax_t value;
+ 
+   value = expassign ();
+-  while (curtok == COMMA)
++  while (curtok == COMMA && bashos_dash_mode == 0)
+     {
+       readtok ();
+       value = expassign ();
+@@ -1405,7 +1405,7 @@
+     }
+   else if (DIGIT(c))
+     {
+-      while (ISALNUM (c) || c == '#' || c == '@' || c == '_')
++      while (ISALNUM (c) || (c == '#' && bashos_dash_mode == 0) || c == '@' || c == '_')
+ 	c = *cp++;
+ 
+       c = *--cp;
+@@ -1453,9 +1453,9 @@
+ 	c = LAND;
+       else if ((c == BOR) && (c1 == BOR))
+ 	c = LOR;
+-      else if ((c == '*') && (c1 == '*'))
++      else if ((c == '*') && (c1 == '*') && bashos_dash_mode == 0)
+ 	c = POWER;
+-      else if ((c == '-' || c == '+') && c1 == c && curtok == STR)
++      else if ((c == '-' || c == '+') && c1 == c && curtok == STR && bashos_dash_mode == 0)
+ 	c = (c == '-') ? POSTDEC : POSTINC;
+ #if STRICT_ARITH_PARSING
+       else if ((c == '-' || c == '+') && c1 == c && curtok == NUM)
+@@ -1476,7 +1476,7 @@
+ 	  xp = cp;
+ 	  while (xp && *xp && cr_whitespace (*xp))
+ 	    xp++;
+-	  if (legal_variable_starter ((unsigned char)*xp))
++	  if (legal_variable_starter ((unsigned char)*xp) && bashos_dash_mode == 0)
+ 	    c = (c == '-') ? PREDEC : PREINC;
+ 	  else
+ 	    /* Could force parsing as preinc or predec and throw an error */
+--- parser.h
++++ parser.h
+@@ -80,9 +80,9 @@
+ /* characters that can appear following ${ to introduce a nofork command
+    substitution. */
+ #if 0
+-#define FUNSUB_CHAR(n) ((n) == ' ' || (n) == '\t' || (n) == '\n' || (n) == '|' || (n) == '(')	/* ) */
++#define FUNSUB_CHAR(n) (bashos_dash_mode == 0 && ((n) == ' ' || (n) == '\t' || (n) == '\n' || (n) == '|' || (n) == '('))	/* ) */
+ #else
+-#define FUNSUB_CHAR(n) ((n) == ' ' || (n) == '\t' || (n) == '\n' || (n) == '|')
++#define FUNSUB_CHAR(n) (bashos_dash_mode == 0 && ((n) == ' ' || (n) == '\t' || (n) == '\n' || (n) == '|'))
+ #endif
+ 
+ /* variable declarations from parse.y */
+--- parse.y
++++ parse.y
+@@ -3174,6 +3174,8 @@
+ 	for (i = 0; word_token_alist[i].word != (char *)NULL; i++) \
+ 	  if (STREQ (tok, word_token_alist[i].word)) \
+ 	    { \
++	      if (bashos_dash_mode && (word_token_alist[i].token == FUNCTION || word_token_alist[i].token == COND_START || word_token_alist[i].token == COND_END)) \
++		break; \
+ 	      if ((parser_state & PST_CASEPAT) && (word_token_alist[i].token != ESAC)) \
+ 		break; \
+ 	      if (word_token_alist[i].token == TIME && time_command_acceptable () == 0) \
+@@ -3695,7 +3697,7 @@
+ 	      peek_char = shell_getc (1);
+ 	      if MBTEST(peek_char == '-')
+ 		return (LESS_LESS_MINUS);
+-	      else if MBTEST(peek_char == '<')
++	      else if MBTEST(peek_char == '<' && bashos_dash_mode == 0)
+ 		return (LESS_LESS_LESS);
+ 	      else
+ 		{
+@@ -3709,7 +3711,7 @@
+ 	    case ';':
+ 	      parser_state |= PST_CASEPAT;
+ 	      peek_char = shell_getc (1);
+-	      if MBTEST(peek_char == '&')
++	      if MBTEST(peek_char == '&' && bashos_dash_mode == 0)
+ 		return (SEMI_SEMI_AND);
+ 	      else
+ 		{
+@@ -3725,6 +3727,8 @@
+ 
+ #if defined (DPAREN_ARITHMETIC) || defined (ARITH_FOR_COMMAND)
+ 	    case '(':		/* ) */
++	      if (bashos_dash_mode)
++		break;
+ 	      result = parse_dparen (character);
+ 	      if (result == -2)
+ 	        break;
+@@ -3754,7 +3758,7 @@
+ 	}
+       else if MBTEST(character == '|' && peek_char == '&' && bashos_dash_mode == 0)
+ 	return (BAR_AND);
+-      else if MBTEST(character == ';' && peek_char == '&')
++      else if MBTEST(character == ';' && peek_char == '&' && bashos_dash_mode == 0)
+ 	{
+ 	  parser_state |= PST_CASEPAT;
+ 	  return (SEMI_AND);
+@@ -5501,7 +5505,7 @@
+ 	  peek_char = shell_getc (1);
+ 	  /* $(...), <(...), >(...), $((...)), ${...}, and $[...] constructs */
+ 	  if MBTEST(peek_char == '(' ||
+-		((peek_char == '{' || peek_char == '[') && character == '$'))	/* ) ] } */
++		((peek_char == '{' || (peek_char == '[' && bashos_dash_mode == 0)) && character == '$'))	/* ) ] } */
+ 	    {
+ 	      if (peek_char == '{')		/* } */
+ 		{
+@@ -5550,7 +5554,7 @@
+ 	    }
+ 	  /* This handles $'...' and $"..." new-style quoted strings. */
+ #if defined (TRANSLATABLE_STRINGS)
+-	  else if MBTEST(character == '$' && (peek_char == '\'' || peek_char == '"'))
++	  else if MBTEST(character == '$' && (peek_char == '\'' || peek_char == '"') && bashos_dash_mode == 0)
+ #else
+ 	  else if MBTEST(character == '$' && peek_char == '\'')
+ #endif
+@@ -5825,7 +5829,7 @@
+   yylval.word = the_word;
+ 
+   /* should we check that quoted == 0 as well? */
+-  if MBTEST(token[0] == '{' && token[token_index-1] == '}' &&
++  if MBTEST(bashos_dash_mode == 0 && token[0] == '{' && token[token_index-1] == '}' &&
+       (character == '<' || character == '>'))
+     {
+       /* can use token; already copied to the_word */
+--- subst.c
++++ subst.c
+@@ -9893,7 +9893,7 @@
+       local_pflags |= PF_ALLINDS;
+     }
+ 
+-  if (bashos_dash_mode && c == ':')
++  if (bashos_dash_mode && (c == ':' || want_patsub || want_casemod || c == '@' || (name[0] == '!' && name[1])))
+     goto bad_substitution;
+ 
+   /* Catch the valid and invalid brace expressions that made it through the
+@@ -10492,6 +10492,8 @@
+   tflag = 0;
+ 
+   /* Do simple cases first. Switch on what follows '$'. */
++  if (bashos_dash_mode && c == '[')
++    c = '%';	/* not an expansion: a literal `$' */
+   switch (c)
+     {
+     /* $0 .. $9? */
+--- test.c
++++ test.c
+@@ -765,6 +765,8 @@
+   if (op[0] != '-' || (op[1] && op[2] != 0))
+     return (0);
+ 
++  if (bashos_dash_mode && (op[1] == 'v' || op[1] == 'R'))
++    return (0);
+   switch (op[1])
+     {
+     case 'a': case 'b': case 'c': case 'd': case 'e':
+@@ -792,10 +794,10 @@
+       if (test_unop (argv[pos]))
+ 	return (unary_operator ());
+       else
+-	test_syntax_error (_("%s: unary operator expected"), argv[pos]);
++	test_syntax_error (bashos_dash_mode ? _("%s: unexpected operator") : _("%s: unary operator expected"), argv[pos]);
+     }
+   else
+-    test_syntax_error (_("%s: unary operator expected"), argv[pos]);
++    test_syntax_error (bashos_dash_mode ? _("%s: unexpected operator") : _("%s: unary operator expected"), argv[pos]);
+ 
+   return (0);
+ }
+--- variables.c
++++ variables.c
+@@ -709,6 +709,29 @@
+ 
+   /* Initialize the dynamic variables, and seed their values. */
+   initialize_dynamic_variables ();
++
++  /* bash-os: as /bin/sh (dash), Bash's own variables are not set unless
++     the environment supplied them. */
++  if (bashos_dash_mode)
++    {
++      static const char *const bash_vars[] = {
++	"RANDOM", "SRANDOM", "SECONDS", "UID", "EUID", "HOSTNAME", "HOSTTYPE",
++	"MACHTYPE", "OSTYPE", "BASH", "BASHPID", "BASH_VERSINFO", "BASH_ARGV0",
++	"EPOCHSECONDS", "EPOCHREALTIME", "BASH_MONOSECONDS", "GROUPS",
++	"HISTCMD", "DIRSTACK", 0
++      };
++      int i;
++
++      for (i = 0; bash_vars[i]; i++)
++	{
++	  temp_var = find_variable (bash_vars[i]);
++	  if (temp_var && imported_p (temp_var) == 0)
++	    {
++	      VUNSETATTR (temp_var, att_readonly);
++	      unbind_variable_noref (bash_vars[i]);
++	    }
++	}
++    }
+ }
+ 
+ /* **************************************************************** */
+--- y.tab.c
++++ y.tab.c
+@@ -5533,6 +5533,8 @@
+ 	for (i = 0; word_token_alist[i].word != (char *)NULL; i++) \
+ 	  if (STREQ (tok, word_token_alist[i].word)) \
+ 	    { \
++	      if (bashos_dash_mode && (word_token_alist[i].token == FUNCTION || word_token_alist[i].token == COND_START || word_token_alist[i].token == COND_END)) \
++		break; \
+ 	      if ((parser_state & PST_CASEPAT) && (word_token_alist[i].token != ESAC)) \
+ 		break; \
+ 	      if (word_token_alist[i].token == TIME && time_command_acceptable () == 0) \
+@@ -6054,7 +6056,7 @@
+ 	      peek_char = shell_getc (1);
+ 	      if MBTEST(peek_char == '-')
+ 		return (LESS_LESS_MINUS);
+-	      else if MBTEST(peek_char == '<')
++	      else if MBTEST(peek_char == '<' && bashos_dash_mode == 0)
+ 		return (LESS_LESS_LESS);
+ 	      else
+ 		{
+@@ -6068,7 +6070,7 @@
+ 	    case ';':
+ 	      parser_state |= PST_CASEPAT;
+ 	      peek_char = shell_getc (1);
+-	      if MBTEST(peek_char == '&')
++	      if MBTEST(peek_char == '&' && bashos_dash_mode == 0)
+ 		return (SEMI_SEMI_AND);
+ 	      else
+ 		{
+@@ -6084,6 +6086,8 @@
+ 
+ #if defined (DPAREN_ARITHMETIC) || defined (ARITH_FOR_COMMAND)
+ 	    case '(':		/* ) */
++	      if (bashos_dash_mode)
++		break;
+ 	      result = parse_dparen (character);
+ 	      if (result == -2)
+ 	        break;
+@@ -6113,7 +6117,7 @@
+ 	}
+       else if MBTEST(character == '|' && peek_char == '&' && bashos_dash_mode == 0)
+ 	return (BAR_AND);
+-      else if MBTEST(character == ';' && peek_char == '&')
++      else if MBTEST(character == ';' && peek_char == '&' && bashos_dash_mode == 0)
+ 	{
+ 	  parser_state |= PST_CASEPAT;
+ 	  return (SEMI_AND);
+@@ -7860,7 +7864,7 @@
+ 	  peek_char = shell_getc (1);
+ 	  /* $(...), <(...), >(...), $((...)), ${...}, and $[...] constructs */
+ 	  if MBTEST(peek_char == '(' ||
+-		((peek_char == '{' || peek_char == '[') && character == '$'))	/* ) ] } */
++		((peek_char == '{' || (peek_char == '[' && bashos_dash_mode == 0)) && character == '$'))	/* ) ] } */
+ 	    {
+ 	      if (peek_char == '{')		/* } */
+ 		{
+@@ -7909,7 +7913,7 @@
+ 	    }
+ 	  /* This handles $'...' and $"..." new-style quoted strings. */
+ #if defined (TRANSLATABLE_STRINGS)
+-	  else if MBTEST(character == '$' && (peek_char == '\'' || peek_char == '"'))
++	  else if MBTEST(character == '$' && (peek_char == '\'' || peek_char == '"') && bashos_dash_mode == 0)
+ #else
+ 	  else if MBTEST(character == '$' && peek_char == '\'')
+ #endif
+@@ -8184,7 +8188,7 @@
+   yylval.word = the_word;
+ 
+   /* should we check that quoted == 0 as well? */
+-  if MBTEST(token[0] == '{' && token[token_index-1] == '}' &&
++  if MBTEST(bashos_dash_mode == 0 && token[0] == '{' && token[token_index-1] == '}' &&
+       (character == '<' || character == '>'))
+     {
+       /* can use token; already copied to the_word */
