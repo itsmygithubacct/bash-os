@@ -669,7 +669,7 @@ tr_run (WORD_LIST *list)
             last_emit = c;
             if (op == sizeof outbuf) {
                 if (write (STDOUT_FILENO, outbuf, op) < 0) {
-                    builtin_error ("write: %s", strerror (errno));
+                    builtin_error ("write error: %s", strerror (errno));
                     return EXECUTION_FAILURE;
                 }
                 op = 0;
@@ -677,7 +677,7 @@ tr_run (WORD_LIST *list)
         }
         if (op > 0) {
             if (write (STDOUT_FILENO, outbuf, op) < 0) {
-                builtin_error ("write: %s", strerror (errno));
+                builtin_error ("write error: %s", strerror (errno));
                 return EXECUTION_FAILURE;
             }
         }

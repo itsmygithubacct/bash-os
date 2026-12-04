@@ -60,7 +60,7 @@
 +     output could not be written exits non-zero, as the program would,
 +     and says so if nothing has yet (guest pass 45, G238). */
 +  {
-+    extern int bashos_script_write_failed;
++    extern int bashos_script_write_failed, bashos_write_failure_status (const char *);
 +    const char *shim = bashos_shim_display ();
 +
 +    if (shim)
@@ -72,7 +72,7 @@
 +            bashos_script_write_failed = 1;
 +          }
 +        if (bashos_script_write_failed && s == 0)
-+          s = EXECUTION_FAILURE;
++          s = bashos_write_failure_status (shim);
 +      }
 +  }
    fflush (stdout);		/* XXX */

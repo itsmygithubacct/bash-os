@@ -144,7 +144,9 @@ done:
     if (write_errno || flush_failed || ferror(stdout)) {
         if (!write_errno) write_errno = errno ? errno : EIO;
         /* GNU's line, without the shell's source prefix. */
-        fprintf(stderr, "cat: write error: %s\n", strerror(write_errno));
+        /* Inside a command script, the failed write is the script's. */
+        const char *shown = bashos_shim_display();
+        fprintf(stderr, "%s: write error: %s\n", shown ? shown : "cat", strerror(write_errno));
         clearerr(stdout); rc = 1;
     }
     return rc;

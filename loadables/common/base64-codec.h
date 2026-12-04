@@ -34,7 +34,7 @@ b64_write_all (int fd, const char *buf, size_t n)
         if (w <= 0) {
             if (w == 0) errno = EIO;
             if (errno == EINTR) continue;
-            builtin_error ("write: %s", strerror (errno));
+            builtin_error ("write error: %s", strerror (errno));
             return -1;
         }
         off += (size_t) w;

@@ -2090,6 +2090,8 @@ bs_ext_reduce (bs_runs *r, const bs_opts *o, const bs_ext *x)
 }
 
 /* The whole external path: 0/1 as the builtin's status, after writing. */
+static void bs_write_error (FILE *);
+
 static int
 bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long workers,
              const bs_ext *x, const char *output_file)
@@ -2164,7 +2166,7 @@ bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long
         } else if (bs_ext_merge (runs.f, runs.n, outf, o, delim) < 0)
             fatal = 1;
         if (fflush (outf) == EOF || ferror (outf)) {
-            builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+            bs_write_error (outf);
             rc = BS_TROUBLE;
         }
         if (outf != stdout && fclose (outf) != 0) {
@@ -2721,7 +2723,7 @@ bs_sort (WORD_LIST *list, const char **files)
             bs_emit_lines (&ob, elems, n, &o);
         bs_out_flush (&ob);
         if (fflush (outf) == EOF || ferror (outf)) {
-            builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+            bs_write_error (outf);
             rc = BS_TROUBLE;
         }
     }
@@ -2736,6 +2738,19 @@ out:
     free (elems);
     bs_free_input (&in);
     return rc;
+}
+
+/* GNU sort names standard output when its final flush fails, then says
+   "write error"; other outputs keep the single line. */
+static void
+bs_write_error (FILE *outf)
+{
+    int e = errno ? errno : EIO;
+    if (outf == stdout) {
+        builtin_error ("fflush failed: 'standard output': %s", strerror (e));
+        builtin_error ("write error");
+    } else
+        builtin_error ("write error: %s", strerror (e));
 }
 
 int

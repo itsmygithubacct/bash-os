@@ -2517,6 +2517,11 @@ bcu_yes_run (WORD_LIST *list)
     }
   while (fwrite (line, 1, llen, stdout) == llen)
     ;
+  /* GNU's yes names standard output, once. */
+  int e = errno ? errno : EIO;
+  fflush (stdout);
+  clearerr (stdout);
+  builtin_error ("standard output: %s", strerror (e));
   free (line);
   return EXECUTION_FAILURE;
 }
@@ -6890,7 +6895,7 @@ coreutils_builtin (WORD_LIST *list)
   int rc = bcu_dispatch (list);
   if (fflush (stdout) == EOF || ferror (stdout))
     {
-      builtin_error ("write: %s", strerror (errno ? errno : EIO));
+      builtin_error ("write error: %s", strerror (errno ? errno : EIO));
       clearerr (stdout);
       rc = EXECUTION_FAILURE;
     }

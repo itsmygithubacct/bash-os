@@ -727,6 +727,12 @@ cksum_builtin (WORD_LIST *list)
     WORD_LIST *args = bos_permute (list, "a:l:bctwz", long_args);
     int rc = cksum_main (args);
     dispose_words (args);
+    /* GNU cksum says only "write error". */
+    if (fflush (stdout) != 0 || ferror (stdout)) {
+        builtin_error ("write error");
+        clearerr (stdout);
+        rc = EXECUTION_FAILURE;
+    }
     return rc;
 }
 

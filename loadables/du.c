@@ -1044,8 +1044,13 @@ du_builtin (WORD_LIST *list)
     }
     if (o.cflag)
         bdu_print (grand_total, "total", &o, &newest);
-    if (ferror (stdout))
+    /* GNU du says only "write error". */
+    errno = 0;
+    if (fflush (stdout) != 0 || ferror (stdout)) {
+        builtin_error ("write error");
+        clearerr (stdout);
         err = 1;
+    }
     /* Free seen set. */
     free (bdu_seen);
     bdu_seen = NULL;

@@ -2584,6 +2584,19 @@ find_builtin (WORD_LIST *list)
     free (seen.dev);
     free (seen.ino);
     free (argv);
+    /* GNU find names standard output, then says "write error". The
+       reason is the failed flush's, or what an earlier failed write left. */
+    int last_errno = errno;
+    errno = 0;
+    if (fflush (stdout) != 0 || ferror (stdout)) {
+        int e = errno ? errno : last_errno ? last_errno : EIO;
+        char *q = bos_quote ("standard output");
+        builtin_error ("%s: %s", q ? q : "standard output", strerror (e));
+        builtin_error ("write error");
+        free (q);
+        clearerr (stdout);
+        ctx.exit_status = 1;
+    }
     /* Match GNU/BSD find: 0 on full success, 1 if any path could not be
        descended (permission denied, broken non-ENOENT lstat). */
     return ctx.exit_status ? EXECUTION_FAILURE : EXECUTION_SUCCESS;

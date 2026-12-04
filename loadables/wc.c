@@ -606,7 +606,7 @@ wc_main (WORD_LIST *list)
         free (names);
         free (blob);
         if (fflush (stdout) == EOF || ferror (stdout)) {
-            builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+            builtin_error ("write error");
             return EXECUTION_FAILURE;
         }
         return rc;
@@ -679,7 +679,7 @@ wc_main (WORD_LIST *list)
             bwc_print (&total, lflag, wflag, cflag, mflag, Lflag, width, "total");
     }
     if (fflush (stdout) == EOF || ferror (stdout)) {
-        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        builtin_error ("write error");
         return EXECUTION_FAILURE;
     }
     return rc;

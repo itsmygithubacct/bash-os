@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -5079,6 +5079,216 @@
+@@ -5079,6 +5079,253 @@
    return (r);
  }
  
@@ -173,14 +173,42 @@
 +  return 1;
 +}
 +
++/* The status GNU gives a failed write: the program's failure status where
++   it has its own (2 for ls, grep, diff, sort and printenv; 125 for env, nice,
++   nohup, timeout, stdbuf and chroot, their own errors), else 1. */
++int
++bashos_write_failure_status (const char *name)
++{
++  static const char *const two[] = { "ls", "dir", "vdir", "grep", "egrep", "fgrep",
++                                     "diff", "diff3", "sdiff", "cmp", "printenv", "sort", 0 };
++  static const char *const canceled[] = { "env", "nice", "nohup", "timeout", "stdbuf",
++                                          "chroot", 0 };
++  int i;
++
++  if (strncmp (name, "bash", 4) == 0 && bashos_standalone_command (name + 4))
++    name += 4;
++  for (i = 0; two[i]; i++)
++    if (strcmp (name, two[i]) == 0)
++      return 2;
++  for (i = 0; canceled[i]; i++)
++    if (strcmp (name, canceled[i]) == 0)
++      return 125;
++  return EXECUTION_FAILURE;
++}
++
 +int
 +bashos_write_status (const char *name, int result)
 +{
++  extern int bashos_script_write_failed;
 +  const char *shown;
-+  int e;
++  int e, had_error, flushed, flush_errno;
 +
 +  e = errno;
-+  if (fflush (stdout) == 0 && ferror (stdout) == 0)
++  had_error = ferror (stdout);
++  errno = 0;
++  flushed = fflush (stdout) == 0;
++  flush_errno = errno;
++  if (flushed && had_error == 0)
 +    {
 +      /* A builtin that writes with write(2) reports its own failure; in a
 +         command script, a write-type failure still fails the script. */
@@ -190,16 +218,28 @@
 +              || e == EDQUOT
 +#endif
 +             ))
-+        {
-+          extern int bashos_script_write_failed;
-+          bashos_script_write_failed = 1;
-+        }
++        bashos_script_write_failed = 1;
 +      return result;
 +    }
-+  errno = 0;
-+  fflush (stdout);
-+  e = errno ? errno : EIO;
 +  clearerr (stdout);
++  /* A builtin that saw its own write fail and failed has said so: one
++     diagnostic, as GNU's close_stdout gives. */
++  if (had_error && result != EXECUTION_SUCCESS)
++    {
++      if (bashos_shim_display ())
++        bashos_script_write_failed = 1;
++      return (result == EXECUTION_FAILURE) ? bashos_write_failure_status (name) : result;
++    }
++  /* The reason is the failed flush's, or, when stdio failed earlier, the
++     error the builtin's last write left in errno. */
++  if (flushed == 0 && flush_errno)
++    e = flush_errno;
++  else if (!(e == ENOSPC || e == EIO || e == EPIPE || e == EFBIG || e == EBADF
++#ifdef EDQUOT
++             || e == EDQUOT
++#endif
++            ))
++    e = EIO;
 +  shown = bashos_shim_display ();
 +  if (shown == 0)
 +    shown = (strncmp (name, "bash", 4) == 0 && bashos_standalone_command (name + 4)) ? name + 4 : name;
@@ -207,17 +247,14 @@
 +  fflush (stderr);
 +  /* In a command script, the script fails too (see exit_shell). */
 +  if (bashos_shim_display ())
-+    {
-+      extern int bashos_script_write_failed;
-+      bashos_script_write_failed = 1;
-+    }
-+  return (result == EXECUTION_SUCCESS) ? EXECUTION_FAILURE : result;
++    bashos_script_write_failed = 1;
++  return (result == EXECUTION_SUCCESS) ? bashos_write_failure_status (name) : result;
 +}
 +
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -5193,7 +5403,15 @@
+@@ -5193,7 +5440,17 @@
  
    executing_builtin++;
    executing_command_builtin |= builtin == command_builtin;
@@ -228,6 +265,8 @@
 +    result = bashos_gnu_help (words->word->word, words->next);
 +    if (result < 0)
 +      result = ((*builtin) (words->next));
++    else if (wcheck)
++      result = EXECUTION_SUCCESS;	/* a failed --help write: reported below */
 +    if (wcheck)
 +      result = bashos_write_status (words->word->word, result);
 +  }
@@ -236,7 +275,7 @@
       longjmp'ing, we need to unwind. */
 --- builtins/builtin.def
 +++ builtins/builtin.def
-@@ -79,6 +79,17 @@
+@@ -79,6 +79,19 @@
        this_command_name = command;
        this_shell_builtin = function;	/* overwrite "builtin" as this builtin */
        list = list->next;
@@ -251,6 +290,8 @@
 +        int r = bashos_gnu_help (command, list);
 +        if (r < 0)
 +          r = (*function) (list);
++        else if (wcheck)
++          r = EXECUTION_SUCCESS;	/* a failed --help write: reported below */
 +        return wcheck ? bashos_write_status (command, r) : r;
 +      }
      }
