@@ -421,6 +421,16 @@ bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
                      int *last_emitted, char *buf, size_t bufsz)
 {
     if (f->fd < 0) return 0;
+    /* A regular file shorter than the offset read so far was truncated
+       (copytruncate rotation): say so and read again from the start. */
+    struct stat st;
+    off_t at = lseek (f->fd, 0, SEEK_CUR);
+    if (at > 0 && fstat (f->fd, &st) == 0 && S_ISREG (st.st_mode) && st.st_size < at) {
+        char *q = bos_quotef (f->path);
+        fprintf (stderr, "tail: %s: file truncated\n", q ? q : f->path);
+        free (q);
+        lseek (f->fd, 0, SEEK_SET);
+    }
     if (n_paths > 1 && *last_emitted != idx) {
         if (printf ("\n==> %s <==\n", f->path) < 0 || ferror (stdout)) {
             builtin_error ("write error: %s", strerror (errno ? errno : EIO));
