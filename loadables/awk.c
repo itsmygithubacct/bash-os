@@ -373,6 +373,11 @@ bawk_operand_assignment (const char *w)
     return *p == '=';
 }
 
+/* String constants follow mawk's escape rules (set per run). */
+static int bawk_lex_mawk;
+static unsigned char bawk_esc_warned[32];
+static void bawk_srcloc (size_t off, char *buf, size_t size);
+
 /* Lex a script string into the L->toks array. Returns 0 on success. */
 static int
 bawk_lex_string (bawk_lex *L, const char *src)
@@ -401,6 +406,25 @@ bawk_lex_string (bawk_lex *L, const char *src)
             while (*p && *p != '"') {
                 if (*p == '\\' && p[1]) {
                     p++;
+                    if (!strchr ("ntrabfv\\\"x01234567", *p)) {
+                        /* Not an escape: mawk keeps the backslash, gawk
+                           drops it with a warning (once per character). */
+                        unsigned char ch = (unsigned char) *p;
+                        if (bawk_lex_mawk) {
+                            if (blen+2 >= bcap) {
+                                size_t nc = bcap?bcap*2:16;
+                                char *nb = xrealloc (buf, nc);
+                                if (!nb) { free(buf); builtin_error("oom in string literal"); return -1; }
+                                buf = nb; bcap = nc;
+                            }
+                            buf[blen++] = '\\';
+                        } else if (!(bawk_esc_warned[ch / 8] & (1u << (ch % 8)))) {
+                            char loc[512];
+                            bawk_esc_warned[ch / 8] |= (unsigned char) (1u << (ch % 8));
+                            bawk_srcloc ((size_t) (p - src), loc, sizeof loc);
+                            builtin_error ("%s: warning: escape sequence `\\%c' treated as plain `%c'", loc, ch, ch);
+                        }
+                    }
                     char esc = bawk_decode_escape (&p);
                     if (blen+1 >= bcap) {
                         size_t nc = bcap?bcap*2:16;
@@ -450,13 +474,31 @@ bawk_lex_string (bawk_lex *L, const char *src)
                         if (*q == '\\' && q[1] && q[1] != '\n') q++;
                         q++;
                     }
-                    /* An unclosed '[' is an ordinary character here; let
-                       the regex compiler report it. */
-                    p = *q == ']' ? q + 1 : p + 1;
+                    /* An unclosed '[' runs to the end of the line, so
+                       the regex is unterminated (gawk, mawk). */
+                    if (*q != ']') { p = q; break; }
+                    p = q + 1;
                 }
                 else p++;
             }
-            if (*p != '/') { builtin_error("unterminated regex"); return -1; }
+            if (*p != '/') {
+                size_t ls = (size_t) (s - src), le = ls;
+                long line = 1;
+                while (ls > 0 && src[ls - 1] != '\n') ls--;
+                while (src[le] && src[le] != '\n') le++;
+                fflush (stdout);
+                if (bawk_lex_mawk) {
+                    for (const char *k = src; k < s; k++) if (*k == '\n') line++;
+                    builtin_error ("line %ld: runaway regular expression /%.*s ...", line,
+                                   (int) ((size_t) (src + le - s) < 10 ? (size_t) (src + le - s) : 10), s);
+                } else {
+                    char loc[512];
+                    bawk_srcloc ((size_t) (s - src), loc, sizeof loc);
+                    builtin_error ("%s: %.*s", loc, (int) (le - ls), src + ls);
+                    builtin_error ("%s: %*s^ unterminated regexp", loc, (int) ((size_t) (s - src) - ls), "");
+                }
+                return -1;
+            }
             t.kind = T_REGEX; t.sval = bawk_strndup (s, (size_t)(p-s));
             p++;
             if (bawk_addtok (L, t) < 0) { free(t.sval); return -1; }
@@ -2200,6 +2242,11 @@ bawk_num_to_str (double n, const char *fmt, char *buf, size_t bufsz)
         snprintf (buf, bufsz, "%lld", (long long) n);
         return buf;
     }
+    /* Larger integral values keep every digit: always in gawk, up to 2^64
+       in mawk. */
+    if (isfinite (n) && n == trunc (n) && (!bawk_lex_mawk || fabs (n) <= 0x1p64)) {
+        if ((size_t) snprintf (buf, bufsz, "%.0f", n) < bufsz) return buf;
+    }
     if (!fmt) fmt = "%.6g";
     /* An integer conversion (CONVFMT = "%d", OFMT = "%x", ...) takes the
        value truncated toward zero, as in gawk: rebuild the format with a
@@ -2429,7 +2476,23 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
             else { memset (big, ' ', pad); memcpy (big + pad, sv, take); }
             cn = (int) (take + pad);
         } else if (strchr ("di", conv)) {
-            cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (long long) bawk_val_to_num (a));
+            double dv = trunc (bawk_val_to_num (a));
+            if (!isfinite (dv)) {
+                /* gawk and mawk print the special value, unpadded. */
+                cn = snprintf (chunk, sizeof chunk, "%s%s", signbit (dv) ? "-" : "+", isnan (dv) ? "nan" : "inf");
+            } else if (dv < -0x1p63 || dv >= 0x1p63) {
+                /* Beyond a C long: gawk keeps every digit (flags and width
+                   apply); mawk prints the digits up to 2^64 and %.6g past it. */
+                char wspec[64]; int k = 0;
+                for (const char *q = spec; *q && *q != '.' && *q != 'l' && k < 50; q++) wspec[k++] = *q;
+                if (bawk_lex_mawk) cn = fabs (dv) <= 0x1p64 ? snprintf (chunk, sizeof chunk, "%.0f", dv)
+                                                      : snprintf (chunk, sizeof chunk, "%.6g", dv);
+                else {
+                    memcpy (wspec + k, ".0f", 4);
+                    cn = bawk_format_chunk (chunk, sizeof chunk, &big, wspec, dv);
+                }
+            } else
+                cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (long long) dv);
         } else if (strchr ("oxXu", conv)) {
             cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (unsigned long long) bawk_val_to_num (a));
         } else if (conv == 'c') {
@@ -2787,7 +2850,16 @@ bawk_split_record (bawk_ctx *c, const char *line, size_t len)
             if (bawk_fld_grow (c, n) < 0) { c->nf--; return; }
             bawk_fld_set (c, n, p++, 1);
         }
-    } else if (!fslen || (fslen == 1 && c->FS[0] == ' ')) {
+    } else if (!fslen) {
+        /* gawk with FS="": one field per character. */
+        while (p < end) {
+            size_t k = bawk_mb_clen (p, (size_t) (end - p));
+            int n = ++c->nf;
+            if (bawk_fld_grow (c, n) < 0) { c->nf--; return; }
+            bawk_fld_set (c, n, p, k);
+            p += k;
+        }
+    } else if (fslen == 1 && c->FS[0] == ' ') {
         const char *blanks = bawk_field_blanks (c);
         while (p < end && (*p && strchr (blanks, *p))) p++;
         while (p < end) {
@@ -4320,7 +4392,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     break;
                 }
                 case BFN_INT: {
-                    bawk_val_set_num (&r, (double) (long long) bawk_val_to_num (&args[0]));
+                    bawk_val_set_num (&r, trunc (bawk_val_to_num (&args[0])));
                     break;
                 }
                 case BFN_SQRT: bawk_val_set_num (&r, sqrt (bawk_val_to_num (&args[0]))); break;
@@ -5076,6 +5148,15 @@ bawk_main (WORD_LIST *list)
 
     bawk_ctx ctx = {0};
     ctx.mawk = !strcmp (bos_shim_prog_name ("awk"), "mawk");
+    /* Each run starts a fresh generator: from a fixed seed as gawk does,
+       or, for mawk, from the clock (-W random=N overrides it). */
+    if (ctx.mawk) {
+        struct timespec ts;
+        clock_gettime (CLOCK_REALTIME, &ts);
+        ctx.random_seed = (unsigned) ts.tv_sec ^ (unsigned) ts.tv_nsec ^ ((unsigned) getpid () << 16);
+        srandom (ctx.random_seed);
+    } else
+        srandom (1);
     bawk_val_set_num (&ctx.NR, 0); bawk_val_set_num (&ctx.FNR, 0);
     ctx.out = stdout;
     ctx.out_tty = isatty (fileno (stdout));
@@ -5340,7 +5421,9 @@ bawk_main (WORD_LIST *list)
     /* Lex + parse. */
     bawk_src = script;
     bawk_lex L = {0};
-    if (bawk_lex_string (&L, script) < 0) { bawk_lex_free (&L); goto err; }
+    bawk_lex_mawk = ctx.mawk;
+    memset (bawk_esc_warned, 0, sizeof bawk_esc_warned);
+    if (bawk_lex_string (&L, script) < 0) { bawk_lex_free (&L); if (ctx.mawk) goto err_fatal; goto err; }
 
     bawk_parser P = { .L = &L, .mawk = ctx.mawk };
     bawk_node *prog = bawk_parse_program (&P);
