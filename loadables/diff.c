@@ -2119,6 +2119,10 @@ bd_compare_dirs (const char *d0, const char *d1, const bd_opts *o, int missing, 
     return rc;
 }
 
+/* The directory pairs being compared, innermost first. */
+typedef struct bd_anc { dev_t dev[2]; ino_t ino[2]; struct bd_anc *up; } bd_anc;
+static bd_anc *bd_ancestors;
+
 static int
 bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top)
 {
@@ -2152,7 +2156,29 @@ bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top)
             bd_fatal = 1;
             return 2;
         }
-        if (top == 1 || o->rflag) return bd_compare_dirs (p0, p1, o, missing, top == 1);
+        /* The same directory on both sides is identical, as in GNU. */
+        if (!missing && s0.st_dev == s1.st_dev && s0.st_ino == s1.st_ino)
+            return bd_finish_output (0);
+        if (top == 1 || o->rflag) {
+            /* GNU stops where both sides re-enter a directory that is
+               already being compared on that side (symlinks to . or ..). */
+            int loop[2] = { 0, 0 };
+            for (bd_anc *a = bd_ancestors; a; a = a->up) {
+                if (!(missing & 1) && a->dev[0] == s0.st_dev && a->ino[0] == s0.st_ino) loop[0] = 1;
+                if (!(missing & 2) && a->dev[1] == s1.st_dev && a->ino[1] == s1.st_ino) loop[1] = 1;
+            }
+            if (loop[0] && loop[1]) {
+                fflush (stdout);
+                builtin_error ("%s: recursive directory loop", p0);
+                return 2;
+            }
+            bd_anc self = { { missing & 1 ? 0 : s0.st_dev, missing & 2 ? 0 : s1.st_dev },
+                            { missing & 1 ? 0 : s0.st_ino, missing & 2 ? 0 : s1.st_ino }, bd_ancestors };
+            bd_ancestors = &self;
+            int rc = bd_compare_dirs (p0, p1, o, missing, top == 1);
+            bd_ancestors = self.up;
+            return rc;
+        }
         fflush (stdout);
         printf ("Common subdirectories: %s and %s\n", p0, p1);
         return bd_finish_output (0);
@@ -2615,7 +2641,7 @@ diff_builtin (WORD_LIST *list)
         const char *w = p->word->word;
         if (strcmp (w, "--help") == 0) { builtin_usage (); rc = EXECUTION_SUCCESS; goto done; }
         if (strcmp (w, "--version") == 0 || strcmp (w, "-v") == 0) {
-            puts ("diff 1.0 (bash-loadable)");
+            puts ("diff (GNU diffutils) 3.10");
             rc = EXECUTION_SUCCESS;
             goto done;
         }
