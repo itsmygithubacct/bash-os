@@ -377,7 +377,13 @@ bct_validate (const char *path, const char *label)
             }
         }
         p += strspn (p, " \t");
-        if (!err && (!*p || *p == '\n')) {
+        /* The sixth field is the command. Debian rejects a command that
+           starts with '*', so "* * * * * * true" is a bad command. The
+           star is the error, before the newline is counted. */
+        if (!err && *p == '*') {
+            err = "command";
+            at_eol = 0;
+        } else if (!err && (!*p || *p == '\n')) {
             err = "command";
             at_eol = 1;
         }

@@ -10,7 +10,8 @@
     "Unknown-option rejection while preserving an installed table",
     "Removal of an installed table",
     "System crontab invalid-option status and filesystem side effects",
-    "Debian line numbers for out-of-range crontab fields"
+    "Debian line numbers for out-of-range crontab fields",
+    "A command that starts with '*' is a bad command"
   ],
   "exclusions": [
     "The scheduler daemon and job execution are outside crontab operation coverage.",
@@ -123,6 +124,15 @@
       "script": "export BASHCRON_SPOOL_DIR=spool\nnote() {\n  local name=\"$1\" body=\"$2\" rc=0 line\n  printf '%s\\n' \"$body\" > tab\n  crontab -n tab >out 2>err || rc=$?\n  printf '%s rc=%s\\n' \"$name\" \"$rc\"\n  while IFS= read -r line || [[ -n $line ]]; do\n    printf '%s\\n' \"${line//\\\"tab\\\"/FILE}\"\n  done <err\n}\nnote bad 'bad'\nnote hour '0 24 * * * true'\nnote dom '0 0 32 * * true'\nnote dow '0 0 * * 8 true'\nnote min '60 * * * * true'\nnote mineol '60'\nnote ok '* * * * * true'\n[[ ! -e spool ]] || exit 9\nprintf 'no-spool\\n'",
       "expected_status": 0,
       "stdout": "bad rc=1\nFILE:1: bad minute\nerrors in crontab file, can't install.\nhour rc=1\nFILE:0: bad hour\nerrors in crontab file, can't install.\ndom rc=1\nFILE:0: bad day-of-month\nerrors in crontab file, can't install.\ndow rc=1\nFILE:0: bad day-of-week\nerrors in crontab file, can't install.\nmin rc=1\nFILE:0: bad minute\nerrors in crontab file, can't install.\nmineol rc=1\nFILE:1: bad minute\nerrors in crontab file, can't install.\nok rc=0\nThe syntax of the crontab file was successfully checked.\nno-spool\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "syntax-star-command",
+      "kind": "contract",
+      "purpose": "Debian crontab 3.0pl1 treats the sixth field as the command and rejects a command that starts with '*': '* * * * * * true', a lone sixth '*', '*.txt', and '@reboot * true' are ':0: bad command' on the first line, and the same six-field line on line 2 is ':1: bad command'. '* * * * * true', '* * * * * nosuch-cmd', and '* * * * * /bin/true' still check successfully. An unknown command name is not rejected. crontab -n must not create the private spool. The sandbox has no /var/spool/cron, so these literals are the contract instead of an in-runner system crontab.",
+      "script": "export BASHCRON_SPOOL_DIR=spool\nnote() {\n  local name=\"$1\" rc=0 line\n  printf '%s\\n' \"$2\" > tab\n  crontab -n tab >out 2>err || rc=$?\n  printf '%s rc=%s\\n' \"$name\" \"$rc\"\n  while IFS= read -r line || [[ -n $line ]]; do\n    printf '%s\\n' \"${line//\\\"tab\\\"/FILE}\"\n  done <err\n}\nnote ok '* * * * * true'\nnote six '* * * * * * true'\nnote nosuch '* * * * * nosuch-cmd'\nnote slash '* * * * * /bin/true'\nnote glob '* * * * * *.txt'\nnote stareol '* * * * * *'\nprintf '%s\\n' '* * * * * true' '* * * * * * true' > tab\nrc=0\ncrontab -n tab >out 2>err || rc=$?\nprintf 'six2 rc=%s\\n' \"$rc\"\nwhile IFS= read -r line || [[ -n $line ]]; do\n  printf '%s\\n' \"${line//\\\"tab\\\"/FILE}\"\ndone <err\nnote atstar '@reboot * true'\n[[ ! -e spool ]] || exit 9\nprintf 'no-spool\\n'",
+      "expected_status": 0,
+      "stdout": "ok rc=0\nThe syntax of the crontab file was successfully checked.\nsix rc=1\nFILE:0: bad command\nerrors in crontab file, can't install.\nnosuch rc=0\nThe syntax of the crontab file was successfully checked.\nslash rc=0\nThe syntax of the crontab file was successfully checked.\nglob rc=1\nFILE:0: bad command\nerrors in crontab file, can't install.\nstareol rc=1\nFILE:0: bad command\nerrors in crontab file, can't install.\nsix2 rc=1\nFILE:1: bad command\nerrors in crontab file, can't install.\natstar rc=1\nFILE:0: bad command\nerrors in crontab file, can't install.\nno-spool\n",
       "stderr": "empty"
     }
   ]
