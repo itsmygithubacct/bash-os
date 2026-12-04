@@ -1683,9 +1683,10 @@ bg_glob_any (char **globs, int n, const char *name)
     return 0;
 }
 
-/* The directories being walked, innermost first: a directory that is one
-   of them (a symlink back up the tree under -R) is skipped silently, as
-   GNU grep's fts walk does. */
+/* The directories being walked, innermost first. Meeting one again
+   (a symlink back up the tree under -R) is GNU grep's
+   "recursive directory loop" warning. -s suppresses it. The walk
+   still does not descend, so a cycle cannot explode. */
 typedef struct bg_anc { dev_t dev; ino_t ino; struct bg_anc *up; } bg_anc;
 static bg_anc *bg_ancestors;
 
@@ -1708,7 +1709,12 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
     if (!S_ISDIR (st.st_mode)) return 0;
     if (!from_recursion) bg_ancestors = NULL;
     for (bg_anc *a = bg_ancestors; a; a = a->up)
-        if (a->dev == st.st_dev && a->ino == st.st_ino) return 0;
+        if (a->dev == st.st_dev && a->ino == st.st_ino)
+        {
+            if (!o->sflag)
+                builtin_error ("%s: warning: recursive directory loop", path);
+            return 0;
+        }
     /* GNU never excludes the implicit '.' of grep -r with no operand. */
     if (o->n_excl_dir > 0 && (from_recursion || !o->implicit_dot))
     {
