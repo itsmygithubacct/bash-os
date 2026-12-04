@@ -213,7 +213,9 @@ bs_random_seed (const char *random_source)
             bs_file_error ("open failed", random_source, errno);
             return -1;
         }
-        while ((ch = fgetc (f)) != EOF) {
+        /* Only the first bytes seed the order, so an endless source such as
+           /dev/urandom or <(yes) works, as with GNU sort. */
+        while (nread < 64 && (ch = fgetc (f)) != EOF) {
             seed ^= (unsigned char) ch;
             seed *= 1099511628211ULL;
             nread++;
@@ -2789,6 +2791,14 @@ sort_builtin (WORD_LIST *list)
             if (bad) {
                 builtin_error ("%s:%lu: invalid zero-length file name", from, bad);
                 dispose_words (opts); dispose_words (names);
+                return 2;
+            }
+            /* An empty list is an error, never a fallback to stdin. */
+            if (!names) {
+                char *q = bos_quoteaf (from);
+                builtin_error ("no input from %s", q ? q : from);
+                free (q);
+                dispose_words (opts);
                 return 2;
             }
             opts = make_word_list (make_word ("--"), opts);
