@@ -1680,7 +1680,14 @@ bp_write_file (const char *name, const bp_outbuf *o, mode_t mode, int exclusive)
 static int
 bp_backup (const bp_opts *o, const char *name)
 {
-    const char *suffix = o->suffix ? o->suffix : ".orig";
+    /* GNU patch: -z/-S, else a non-empty SIMPLE_BACKUP_SUFFIX, else .orig.
+       An empty SIMPLE_BACKUP_SUFFIX does not become coreutils' "~". */
+    const char *suffix = (o->suffix && *o->suffix) ? o->suffix : NULL;
+    if (!suffix)
+    {
+        const char *env = getenv ("SIMPLE_BACKUP_SUFFIX");
+        suffix = (env && *env) ? env : ".orig";
+    }
     if (o->backup_kind == BOS_BACKUP_NONE) return 0;
     char *bak = NULL;
     int numbered = 0;
@@ -2597,7 +2604,7 @@ patch_builtin (WORD_LIST *list)
     o.backup_mismatch = 1;
     o.maxfuzz = 2;
     const char *define = NULL, *input = NULL, *dir = NULL, *operands[2] = { NULL, NULL };
-    int nops = 0, end_options = 0;
+    int nops = 0, end_options = 0, backup_from_cli = 0;
     /* POSIXLY_CORRECT selects --posix (options may still turn parts off). */
     if (getenv ("POSIXLY_CORRECT")) { o.posix = 1; o.backup_mismatch = 0; }
 
@@ -2626,7 +2633,11 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--reject-file")) o.reject = val;
             else if (BP_IS ("--directory")) dir = val;
             else if (BP_IS ("--version-control")) {
-                o.backup_kind = bos_backup_kind ("patch", val);
+                /* GNU's context string, not the coreutils "backup type" one.
+                   -V wins over PATCH_VERSION_CONTROL and VERSION_CONTROL. */
+                o.backup_kind = bos_argmatch (NULL, "--version-control or -V option", val,
+                                              bos_backup_names, bos_backup_vals);
+                backup_from_cli = 1;
                 if (o.backup_kind < 0) return 2;
             }
             else if (BP_IS ("--prefix")) o.prefix = val;
@@ -2696,7 +2707,9 @@ patch_builtin (WORD_LIST *list)
                     else if (c == 'i') input = val;
                     else if (c == 'D') define = val;
                     else if (c == 'V') {
-                        o.backup_kind = bos_backup_kind ("patch", val);
+                        o.backup_kind = bos_argmatch (NULL, "--version-control or -V option", val,
+                                                      bos_backup_names, bos_backup_vals);
+                        backup_from_cli = 1;
                         if (o.backup_kind < 0) return 2;
                     }
                     else if (c == 'B') o.prefix = val;
@@ -2742,6 +2755,21 @@ patch_builtin (WORD_LIST *list)
     }
     o.origfile = operands[0];
     if (operands[1]) input = operands[1];
+
+    /* -V/--version-control already set the kind. Otherwise PATCH_VERSION_CONTROL
+       wins even when it is empty (it does not fall through), then VERSION_CONTROL.
+       Unset or empty leaves the default "existing". */
+    if (!backup_from_cli) {
+        const char *pvc = getenv ("PATCH_VERSION_CONTROL");
+        const char *vc = getenv ("VERSION_CONTROL");
+        const char *control = NULL, *ctx = NULL;
+        if (pvc != NULL) { control = pvc; ctx = "$PATCH_VERSION_CONTROL"; }
+        else if (vc != NULL) { control = vc; ctx = "$VERSION_CONTROL"; }
+        if (control && *control) {
+            o.backup_kind = bos_argmatch (NULL, ctx, control, bos_backup_names, bos_backup_vals);
+            if (o.backup_kind < 0) return 2;
+        }
+    }
 
     int saved_cwd = -1;
     if (dir) {
