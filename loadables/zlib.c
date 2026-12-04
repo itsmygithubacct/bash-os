@@ -478,7 +478,9 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
 
       ret = lzma_code (&s, action);
 
-      if (s.avail_out == 0 || ret == LZMA_STREAM_END)
+      /* On an error too: what was decoded before a cut or damaged spot
+         still reaches the reader, as xz's does (a5-060). */
+      if (s.avail_out == 0 || ret != LZMA_OK)
         {
           size_t produced = sizeof outbuf - s.avail_out;
           unsigned char *p = outbuf;
