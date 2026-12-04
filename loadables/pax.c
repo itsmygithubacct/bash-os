@@ -176,6 +176,24 @@ static const char *xform_field(const char *p, char delim, char **out){
 
 int bashos_pax_xform_add(struct bashos_pax_xform **list, const char *expr){
     const char *p = expr;
+    /* GNU tar: each expression starts from the default scope, which a
+       leading flags=FLAGS; sets (from none); r, s and h then add to it and
+       R, S and H take away (a5-064). */
+    int dflt = XF_REG | XF_SYM | XF_HARD;
+    if(!strncmp(p, "flags=", 6)){
+        dflt = 0;
+        for(p += 6; *p && *p != ';'; p++){
+            switch(*p){
+            case 'r': dflt |= XF_REG; break;
+            case 'R': dflt &= ~XF_REG; break;
+            case 's': dflt |= XF_SYM; break;
+            case 'S': dflt &= ~XF_SYM; break;
+            case 'h': dflt |= XF_HARD; break;
+            case 'H': dflt &= ~XF_HARD; break;
+            default: builtin_error("Unknown transform flag: %c", *p); return -1;
+            }
+        }
+    }
     while(*p){
         while(*p == ';') p++;
         if(!*p) break;
@@ -185,18 +203,18 @@ int bashos_pax_xform_add(struct bashos_pax_xform **list, const char *expr){
         p = xform_field(p + 2, delim, &regex);
         if(p) p = xform_field(p, delim, &repl);
         if(!p){ free(regex); builtin_error("Invalid transform expression"); return -1; }
-        int cflags = 0, global = 0, nth = 0, scope = 0, unscope = 0;
+        int cflags = 0, global = 0, nth = 0, scope = dflt;
         for(; *p && *p != ';'; p++){
             switch(*p){
             case 'g': global = 1; break;
             case 'i': cflags |= REG_ICASE; break;
             case 'x': cflags |= REG_EXTENDED; break;
             case 'r': scope |= XF_REG; break;
-            case 'R': unscope |= XF_REG; break;
+            case 'R': scope &= ~XF_REG; break;
             case 's': scope |= XF_SYM; break;
-            case 'S': unscope |= XF_SYM; break;
+            case 'S': scope &= ~XF_SYM; break;
             case 'h': scope |= XF_HARD; break;
-            case 'H': unscope |= XF_HARD; break;
+            case 'H': scope &= ~XF_HARD; break;
             default:
                 if(*p >= '0' && *p <= '9'){ nth = nth * 10 + (*p - '0'); break; }
                 builtin_error("Unknown flag in transform expression: %c", *p);
@@ -213,7 +231,7 @@ int bashos_pax_xform_add(struct bashos_pax_xform **list, const char *expr){
             free(repl); free(x); return -1;
         }
         x->repl = repl; x->global = global; x->nth = nth;
-        x->scope = (scope ? scope : XF_REG | XF_SYM | XF_HARD) & ~unscope;
+        x->scope = scope;
         struct bashos_pax_xform **tail = list;
         while(*tail) tail = &(*tail)->next;
         *tail = x;
