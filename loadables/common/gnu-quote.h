@@ -163,6 +163,19 @@ bos_quotef (const char *name)
 
 /* A word between the locale's quotation marks: U+2018 and U+2019 under a
    UTF-8 character set, apostrophes otherwise. */
+/* Whether bos_quote uses the curly quotation marks: a UTF-8 locale that
+   a locale variable selects (musl's default with none set is UTF-8,
+   coreutils' is the POSIX locale). */
+static inline int
+bos_quote_utf8 (void)
+{
+    const char *codeset = nl_langinfo (CODESET);
+    const char *locale = getenv ("LC_ALL");
+    if (!locale || !*locale) locale = getenv ("LC_CTYPE");
+    if (!locale || !*locale) locale = getenv ("LANG");
+    return locale && *locale && codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
+}
+
 static inline char *
 bos_quote (const char *text)
 {

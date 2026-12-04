@@ -181,9 +181,7 @@ static void
 bto_verbose_signal (int sig, const char *cmd)
 {
     const char *nm = bto_signal_name (sig);
-    const char *codeset = nl_langinfo (CODESET);
-    int utf8 = codeset && (strcasecmp (codeset, "UTF-8") == 0
-                           || strcasecmp (codeset, "UTF8") == 0);
+    int utf8 = bos_quote_utf8 ();
     const char *open_quote = utf8 ? "\342\200\230" : "'";
     const char *close_quote = utf8 ? "\342\200\231" : "'";
     if (nm)
@@ -416,8 +414,9 @@ timeout_builtin (WORD_LIST *list)
         bos_exec_program (argv[0], argv, NULL, 1);
         /* Preserve execvp's error across diagnostic formatting and flushing. */
         int exec_error = errno;
-        fprintf (stderr, "timeout: failed to run command '%s': %s\n",
-                 argv[0], strerror (exec_error));
+        char *q = bos_quote (argv[0]);
+        fprintf (stderr, "timeout: failed to run command %s: %s\n",
+                 q ? q : argv[0], strerror (exec_error));
         fflush (stderr);
         _exit (exec_error == ENOENT ? 127 : 126);
     }

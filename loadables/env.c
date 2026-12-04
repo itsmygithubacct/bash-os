@@ -1061,8 +1061,8 @@ env_builtin (WORD_LIST *list)
                environ / setenv: / executing:) are unquoted. Match the quoting
                byte-for-byte (\xe2\x80\x98 ... \xe2\x80\x99). */
             for (int k = 0; k < argc; k++)
-                fprintf (stderr, "   arg[%d]= \xe2\x80\x98%s\xe2\x80\x99\n",
-                         k, argv[k]);
+                fprintf (stderr, bos_quote_utf8 () ? "   arg[%d]= \xe2\x80\x98%s\xe2\x80\x99\n"
+                                                   : "   arg[%d]= '%s'\n", k, argv[k]);
         }
         /* A caller that explicitly changes PATH requests a filesystem
            search even on a system with builtin-only commands (x6-101). */

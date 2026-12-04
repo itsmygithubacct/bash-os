@@ -32,6 +32,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "gnu-quote.h"
 #include "child-wait.h"
 #include "command-run.h"
 #include "shim-prog-name.h"
@@ -239,8 +240,9 @@ nohup_builtin (WORD_LIST *list)
             _exit (BN_USAGE_FAILURE);
         bos_exec_program (argv[0], argv, NULL, 1);
         int err = errno;
-        fprintf (stderr, "nohup: failed to run command '%s': %s\n",
-                 argv[0], strerror (err));
+        char *q = bos_quote (argv[0]);
+        fprintf (stderr, "nohup: failed to run command %s: %s\n",
+                 q ? q : argv[0], strerror (err));
         _exit (err == ENOENT ? 127 : 126);
     }
     free (argv);

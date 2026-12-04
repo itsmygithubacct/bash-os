@@ -27,6 +27,7 @@
 #include "child-wait.h"
 #include "command-run.h"
 #include "bos-gnu-help.h"
+#include "gnu-quote.h"
 
 extern char *nice_doc[];
 
@@ -74,21 +75,21 @@ nice_builtin (WORD_LIST *list)
 	        if (!list->next) { bos_shim_missing_arg (w, 'n', "nice"); return BNICE_CANCELED; }
 	        list = list->next;
 	        if (bnice_parse_adj (list->word->word, &incr) < 0)
-	            { builtin_error ("invalid adjustment '%s'", list->word->word); return BNICE_CANCELED; }
+	            { char *q_ = bos_quote (list->word->word); builtin_error ("invalid adjustment %s", q_ ? q_ : list->word->word); free (q_); return BNICE_CANCELED; }
 	        adjustment_given = 1;
             list = list->next;
             continue;
         }
 	    if (!strncmp (w, "--adjustment=", 13)) {
 	        if (bnice_parse_adj (w + 13, &incr) < 0)
-	            { builtin_error ("invalid adjustment '%s'", w + 13); return BNICE_CANCELED; }
+	            { char *q_ = bos_quote (w + 13); builtin_error ("invalid adjustment %s", q_ ? q_ : w + 13); free (q_); return BNICE_CANCELED; }
 	        adjustment_given = 1;
 	        list = list->next;
 	        continue;
 	    }
 	    if (!strncmp (w, "-n", 2) && w[2]) {
 	        if (bnice_parse_adj (w + 2, &incr) < 0)
-	            { builtin_error ("invalid adjustment '%s'", w + 2); return BNICE_CANCELED; }
+	            { char *q_ = bos_quote (w + 2); builtin_error ("invalid adjustment %s", q_ ? q_ : w + 2); free (q_); return BNICE_CANCELED; }
 	        adjustment_given = 1;
 	        list = list->next;
 	        continue;
@@ -100,7 +101,7 @@ nice_builtin (WORD_LIST *list)
 	    /* POSIX/obsolete shorthand: -N (e.g. nice -10 CMD). */
 	    if (w[1] >= '0' && w[1] <= '9') {
 	        if (bnice_parse_adj (w + 1, &incr) < 0)
-	            { builtin_error ("invalid adjustment '%s'", w + 1); return BNICE_CANCELED; }
+	            { char *q_ = bos_quote (w + 1); builtin_error ("invalid adjustment %s", q_ ? q_ : w + 1); free (q_); return BNICE_CANCELED; }
 	        adjustment_given = 1;
 	        list = list->next;
             continue;
@@ -159,12 +160,13 @@ nice_builtin (WORD_LIST *list)
         bos_child_wait_child (&child_wait);
         errno = 0;
         if (setpriority (PRIO_PROCESS, 0, getpriority (PRIO_PROCESS, 0) + incr) < 0) {
-            fprintf (stderr, "nice: setpriority(%d): %s\n", incr, strerror (errno));
+            fprintf (stderr, "nice: cannot set niceness: %s\n", strerror (errno));
             /* POSIX says: continue anyway with the original priority. */
         }
         bos_exec_program (argv[0], argv, NULL, 1);
         int err = errno;
-        fprintf (stderr, "nice: '%s': %s\n", argv[0], strerror (err));
+        char *q = bos_quote (argv[0]);
+        fprintf (stderr, "nice: %s: %s\n", q ? q : argv[0], strerror (err));
         _exit (err == ENOENT ? 127 : 126);
     }
     free (argv);
