@@ -20,8 +20,8 @@
     {
       "id": "builtin_help_contract",
       "kind": "contract",
-      "purpose": "Check Bash reports col as a builtin and that help exposes the documented col [-b] [FILE...] synopsis; metadata is not operation coverage.",
-      "script": "kind=$(type -t col)\n[[ $kind == builtin ]]\nhelp_text=$(help col)\n[[ $help_text == *\"col [-b] [FILE...]\"* ]]\nprintf '%s\\n' \"$kind\"",
+      "purpose": "Check Bash reports col as a builtin and that help exposes the documented col [-bfhpx] [-l NUM] [FILE...] synopsis; metadata is not operation coverage.",
+      "script": "kind=$(type -t col)\n[[ $kind == builtin ]]\nhelp_text=$(help col)\n[[ $help_text == *\"col [-bfhpx] [-l NUM] [FILE...]\"* ]]\nprintf '%s\\n' \"$kind\"",
       "expected_status": 0,
       "stdout": "builtin\n",
       "stderr": "empty"
