@@ -139,6 +139,14 @@ if not args.sanitize:
             'after=(/proc/$$/fd/*); [[ ${#before[@]} == ${#after[@]} ]] || exit 9; '
             'IFS= read -r children </proc/$$/task/$$/children || :; [[ -z $children ]]', load=False)
         print(f'PASS IPv{family} real loopback and native repeated-call FD cleanup')
+    p = summary(run('ping -4 -c 1 -W 1 -p 2a 127.0.0.1', load=False), 1, 1, 0)
+    lines = p.stdout.splitlines()
+    assert lines[0] == 'PATTERN: 0x2a', p.stdout
+    assert lines[1].startswith('PING 127.0.0.1 (127.0.0.1) '), p.stdout
+    assert 'bytes from' in p.stdout
+    p = summary(run('ping -4 -q -c 1 -W 1 -p 2a 127.0.0.1', load=False), 1, 1, 0)
+    assert 'PATTERN' not in p.stdout and 'icmp_seq=' not in p.stdout, p.stdout
+    print('PASS -p 2a prints PATTERN: 0x2a before the loopback reply; -q omits it')
 if not args.sanitize:
     # Interrupt only this owned shell. Its trap verifies that Bash's unwind
     # cleanup closed the raw/datagram socket before returning to the caller.

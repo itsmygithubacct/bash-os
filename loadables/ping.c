@@ -415,6 +415,14 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
     ? (const void *) &((const struct sockaddr_in *) dst)->sin_addr
     : (const void *) &((const struct sockaddr_in6 *) dst)->sin6_addr;
   inet_ntop (family, dstaddr, ip_str, sizeof ip_str);
+  /* iputils prints the fill pattern before the header; -q suppresses it. */
+  if (o->pattern_len && !quiet)
+    {
+      printf ("PATTERN: 0x");
+      for (int i = 0; i < o->pattern_len; i++)
+        printf ("%02x", o->pattern[i]);
+      printf ("\n");
+    }
   if (family == AF_INET)
     printf ("PING %s (%s) %d(%d) bytes of data.\n", host, ip_str, datalen, datalen + 28);
   else
