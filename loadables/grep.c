@@ -1674,7 +1674,8 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
     if (!from_recursion) bg_ancestors = NULL;
     for (bg_anc *a = bg_ancestors; a; a = a->up)
         if (a->dev == st.st_dev && a->ino == st.st_ino) return 0;
-    if (o->n_excl_dir > 0)
+    /* GNU never excludes the implicit '.' of grep -r with no operand. */
+    if (o->n_excl_dir > 0 && (from_recursion || !o->implicit_dot))
     {
         const char *bn = strrchr (path, '/');
         bn = bn ? bn + 1 : path;
