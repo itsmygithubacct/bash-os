@@ -943,6 +943,12 @@ bpw_temp_open (const char *path, char *tmp, size_t tmpsz, mode_t mode)
       errno = saved;
       return -1;
     }
+  /* The replacement keeps the file's group: Debian's /etc/shadow and
+     /etc/gshadow are root:shadow 0640 (a2-103). Best effort, as only
+     root can give a file away. */
+  struct stat cur;
+  if (stat (path, &cur) == 0 && cur.st_gid != getegid ())
+    (void) fchown (fd, (uid_t) -1, cur.st_gid);
   return fd;
 }
 
