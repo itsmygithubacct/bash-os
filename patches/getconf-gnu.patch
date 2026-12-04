@@ -691,3 +691,45 @@
  
      case CONSTANT:
        return (getconf_internal (c, all));
+--- builtins/getconf.c
++++ builtins/getconf.c
+@@ -975,6 +975,12 @@
+ #ifdef _CS_GNU_LIBPTHREAD_VERSION
+     { "GNU_LIBPTHREAD_VERSION", _CS_GNU_LIBPTHREAD_VERSION, CONFSTR },
+ #endif
++#ifndef _SC_CHARCLASS_NAME_MAX
++    { "CHARCLASS_NAME_MAX", 2048, CONSTANT },
++#endif
++#ifndef _SC_NL_ARGMAX
++    { "NL_ARGMAX", 4096, CONSTANT },
++#endif
+     { NULL, 0, SYSCONF }
+   };
+ 
+@@ -1516,6 +1522,26 @@
+   int cn;
+ 
+   cn = c->call_name;
++  /* glibc's utility limits (bits/posix2_lim.h, RE_DUP_MAX 0x7fff), which
++     another libc reports as undefined or smaller. */
++  if (c->call == SYSCONF || c->call == CONSTANT)
++    {
++      static const struct { const char *name; long value; } glibc_lim[] = {
++        { "LINE_MAX", 2048 }, { "POSIX2_LINE_MAX", 2048 }, { "_POSIX2_LINE_MAX", 2048 },
++        { "EXPR_NEST_MAX", 32 }, { "POSIX2_EXPR_NEST_MAX", 32 },
++        { "COLL_WEIGHTS_MAX", 255 }, { "POSIX2_COLL_WEIGHTS_MAX", 255 },
++        { "RE_DUP_MAX", 32767 }, { "POSIX2_RE_DUP_MAX", 32767 },
++        { "CHARCLASS_NAME_MAX", 2048 }, { "NL_ARGMAX", 4096 },
++        { "POSIX2_C_DEV", 200809 }, { "POSIX2_SW_DEV", 200809 },
++        { "POSIX2_LOCALEDEF", 200809 }, { NULL, 0 }
++      };
++      for (int i = 0; glibc_lim[i].name; i++)
++        if (strcmp (c->name, glibc_lim[i].name) == 0)
++          {
++            printf ("%ld\n", glibc_lim[i].value);
++            return EXECUTION_SUCCESS;
++          }
++    }
+   switch (c->call)
+     {
+     case PATHCONF:
