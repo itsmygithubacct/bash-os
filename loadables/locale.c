@@ -102,10 +102,9 @@ is_utf8_locale (const char *v)
 static const char *
 locale_charmap (void)
 {
-  const char *v = var_value ("LC_ALL");
-  if (!v) v = var_value ("LC_CTYPE");
-  if (!v) v = var_value ("LANG");
-  return is_utf8_locale (v) ? "UTF-8" : "ANSI_X3.4-1968";
+  /* A locale that cannot be loaded leaves LC_CTYPE in the C locale. */
+  const char *v = effective_locale ("CTYPE");
+  return recognized_locale (v) && is_utf8_locale (v) ? "UTF-8" : "ANSI_X3.4-1968";
 }
 
 static void
@@ -292,7 +291,7 @@ locale_keyword (const char *k, int show_cat, int show_key)
     {
       if (strcmp (k, kw[i].cat) && strcmp (k, kw[i].key)) continue;
       const char *v = kw[i].val;
-      if (kw[i].utf8 && is_utf8_locale (effective_locale (kw[i].cat + 3)))
+      if (kw[i].utf8 && recognized_locale (effective_locale (kw[i].cat + 3)) && is_utf8_locale (effective_locale (kw[i].cat + 3)))
         v = kw[i].utf8;
       if (show_cat && !printed) puts (kw[i].cat);
       if (show_key)
