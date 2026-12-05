@@ -215,7 +215,9 @@ bp_read_cmdline (int pid, char **out, size_t *cap, int normalize_newlines)
         n += got;
     }
     close (fd);
-    if (n && (*out)[n - 1] == '\0') n--;
+    /* All trailing NULs go, as in procps: a process that shortened its
+       own command line leaves its argument area padded with them. */
+    while (n && (*out)[n - 1] == '\0') n--;
     for (size_t i = 0; i < n; i++)
         if ((*out)[i] == '\0' || (normalize_newlines && (*out)[i] == '\n')) (*out)[i] = ' ';
     (*out)[n] = '\0';

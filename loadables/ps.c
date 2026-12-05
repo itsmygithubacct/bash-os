@@ -294,10 +294,14 @@ bps_read_task (int pid, int tid, bps_proc *p)
         ssize_t an = read (fd, p->args, sizeof p->args - 1);
         close (fd);
         if (an > 0) {
-            /* Like procps, separators and newlines read as spaces. */
-            for (ssize_t i = 0; i < an - 1; i++)
+            /* Like procps, trailing NULs (padding left by a process that
+               shortened its own command line) are dropped, and the
+               separators and newlines before them read as spaces. */
+            ssize_t len = an;
+            while (len > 0 && p->args[len - 1] == '\0') len--;
+            for (ssize_t i = 0; i < len; i++)
                 if (p->args[i] == '\0' || p->args[i] == '\n') p->args[i] = ' ';
-            p->args[an] = '\0';
+            p->args[len] = '\0';
             bps_escape (p->args);
         } else {
             /* Kernel threads have empty cmdline — fall back to [comm]. */

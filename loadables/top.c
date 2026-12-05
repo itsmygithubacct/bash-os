@@ -243,9 +243,13 @@ btop_read_stat (int pid, btop_proc *p)
         ssize_t an = read (fd, p->args, sizeof p->args - 1);
         close (fd);
         if (an > 0) {
-            for (ssize_t i = 0; i < an - 1; i++)
+            /* Drop all trailing NULs, as procps does, so padding left by a
+               process that shortened its command line adds no spaces. */
+            ssize_t len = an;
+            while (len > 0 && p->args[len - 1] == '\0') len--;
+            for (ssize_t i = 0; i < len; i++)
                 if (p->args[i] == '\0') p->args[i] = ' ';
-            p->args[an] = '\0';
+            p->args[len] = '\0';
         }
     }
     if (!p->args[0])

@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `ps -o args`, `pgrep -f`, `pkill -f` and `top -c` drop every trailing NUL of `/proc/PID/cmdline`, as procps does, so a process that shortened its own command line shows no trailing spaces and still matches a pattern anchored with `$`.
 - `file -f` and `--files-from` use the same default magic database as a direct path. A MIME query over a name list follows the installed database, and a set `MAGIC` does too. Descriptions stay on the curated table unless `-m` or `MAGIC` names a database.
 - `file` uses the `MAGIC` environment variable as its database when `-m` is omitted, for descriptions as well as MIME queries. An explicit `-m` still selects its own file. `file -l` lists that database and still starts with `Set 0:`.
 - `grep` omits `binary file matches` when standard output is `/dev/null`. A match written to a file or a pipe still reports it, and so does `/dev/zero`. `-q` stays quiet. A directory still reports `Is a directory`.
