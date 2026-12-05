@@ -31,6 +31,33 @@
       "stderr": "empty"
     },
     {
+      "id": "query-and-long",
+      "kind": "contract",
+      "purpose": "r77-a2-006: man-db apropos -a/--and on a private whatis index. A keyword is 'nothing appropriate.' only when it matches no record by itself; the status is 16 only when no keyword matched any record.",
+      "script": "export MANPATH=. BASHMAN_STALE_QUIET=1\nprintf '%s\\n' 'alpha, aleph (1) - first apple' 'alpha-x (1) - longer name' 'beta (1) - second berry' 'both (1) - alpha and beta' > whatis\napropos --and -- ALPHA Beta",
+      "expected_status": 0,
+      "stdout": "both (1) - alpha and beta\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "query-and-one-miss",
+      "kind": "contract",
+      "purpose": "r77-a2-006: man-db apropos -a/--and on a private whatis index. A keyword is 'nothing appropriate.' only when it matches no record by itself; the status is 16 only when no keyword matched any record.",
+      "script": "export MANPATH=. BASHMAN_STALE_QUIET=1\nprintf '%s\\n' 'alpha, aleph (1) - first apple' 'alpha-x (1) - longer name' 'beta (1) - second berry' 'both (1) - alpha and beta' > whatis\napropos -a -- alpha nofixturehit 2>&1",
+      "expected_status": 0,
+      "stdout": "nofixturehit: nothing appropriate.\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "query-and-all-miss",
+      "kind": "contract",
+      "purpose": "r77-a2-006: man-db apropos -a/--and on a private whatis index. A keyword is 'nothing appropriate.' only when it matches no record by itself; the status is 16 only when no keyword matched any record.",
+      "script": "export MANPATH=. BASHMAN_STALE_QUIET=1\nprintf '%s\\n' 'alpha, aleph (1) - first apple' 'alpha-x (1) - longer name' 'beta (1) - second berry' 'both (1) - alpha and beta' > whatis\napropos -a -- nofixturea nofixtureb 2>&1",
+      "expected_status": 16,
+      "stdout": "nofixturea: nothing appropriate.\nnofixtureb: nothing appropriate.\n",
+      "stderr": "empty"
+    },
+    {
       "id": "query-word-glob-alias",
       "kind": "contract",
       "purpose": "Exercise apropos query semantics on a private whatis index.",
