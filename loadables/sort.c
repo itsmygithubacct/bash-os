@@ -584,6 +584,37 @@ bs_resolve_keys (bs_opts *o)
     }
 }
 
+/* GNU sort allows at most one of -g -h -M -n and one of -d -i -R -V per key
+   (counted as one more ordering), and names the conflicting key's letters in
+   its own order, leaving out -b and -r; -d wins over -i. -R reaches only the
+   keys that inherit the global options. */
+static int
+bs_check_ordering (const bs_opts *o)
+{
+    for (int i = 0; i < o->nkeys; i++) {
+        const bs_keydef *k = &o->keys[i];
+        int random = !k->has_ordering && o->Rflag;
+        int ignore = k->dictionary_order || k->ignore_nonprinting;
+        if (k->numeric + k->general_numeric + k->human_numeric + k->month
+            + (k->version | random | ignore) <= 1)
+            continue;
+        char opts[16], *p = opts;
+        if (k->dictionary_order) *p++ = 'd';
+        if (k->ignore_case) *p++ = 'f';
+        if (k->general_numeric) *p++ = 'g';
+        if (k->human_numeric) *p++ = 'h';
+        if (k->ignore_nonprinting && !k->dictionary_order) *p++ = 'i';
+        if (k->month) *p++ = 'M';
+        if (k->numeric) *p++ = 'n';
+        if (random) *p++ = 'R';
+        if (k->version) *p++ = 'V';
+        *p = '\0';
+        builtin_error ("options '-%s' are incompatible", opts);
+        return -1;
+    }
+    return 0;
+}
+
 /* --- input -------------------------------------------------------------
    Each file is read whole into one buffer and split into records in place.
    A record is a span of its buffer ending in the record delimiter; a final
@@ -2564,6 +2595,8 @@ bs_sort (WORD_LIST *list, const char **files)
 
     int user_keys = o.nkeys;
     bs_resolve_keys (&o);
+    if (bs_check_ordering (&o) < 0)
+        return BS_TROUBLE;
 
     if (bs_debug) {
         /* GNU: annotations go to standard output only. */

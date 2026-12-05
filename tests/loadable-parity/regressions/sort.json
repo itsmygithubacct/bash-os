@@ -309,6 +309,17 @@
       "script": "rc=0\nsort --bogus || rc=$?\necho \"rc=$rc\"\nrc=0\nsort -nY || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r77-incompatible-orderings",
+      "kind": "parity",
+      "purpose": "r77-a3-010: -g -h -M -n -R -V (and -d/-i with a numeric order), globally or within one -k key, are refused with GNU's letters and status 2; compatible pairs and per-key orderings still sort.",
+      "requires": [
+        "sort"
+      ],
+      "script": "for o in '-n -M' '-n -g' '-h -n' '-V -n' '-R -n' '-k1nM' '-dn' '-in' '-fnM' '-gnhMRV' '-k1b,1rnM' '-c -nM'; do\n  rc=0\n  printf '10\\n9\\n' | sort $o || rc=$?\n  echo \"$o rc=$rc\"\ndone\nfor o in '-n -r' '-dV' '-di' '-k1,1d -n' '-n -k1M' '-k1n -k2M' '-R -k1n'; do\n  rc=0\n  printf '10\\n9\\n' | sort $o >/dev/null || rc=$?\n  echo \"$o rc=$rc\"\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
