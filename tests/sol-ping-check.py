@@ -100,12 +100,12 @@ if not args.native_only:
     assert 'elapsed=60000.250' in p.stderr
     p = summary(run('ping -q -c 1 -W 60 127.0.0.1', 'timeout', rc=1), 1, 0, 100)
     assert 'elapsed=60000.000' in p.stderr
-    for option, values in [('-c', ['', '0', '-1', '10001', '1.5', 'x', '1x', '999999999999999999999']),
-                           ('-W', ['', '0', '.09', '60.1', '-1', 'nan', 'inf', '1x']),
-                           ('-i', ['', '0', '.09', '60.1', '-1', 'nan', 'inf', '1x']),
-                           ('-w', ['', '0', '.0009', '86401', '-1', 'nan', 'inf', '1x'])]:
+    for option, values, status in [('-c', ['', '0', '-1', '1.5', 'x', '1x', '999999999999999999999'], 1),
+                                   ('-W', ['', '0', '.09', '60.1', '-1', 'nan', 'inf', '1x'], 2),
+                                   ('-i', ['', '0', '.09', '60.1', '-1', 'nan', 'inf', '1x'], 2),
+                                   ('-w', ['', '-1', 'nan', 'inf', '1x', '2147483648'], 1)]:
         for value in values:
-            p = run(f'ping {option} {shlex.quote(value)} 127.0.0.1', 'clean', rc=2)
+            p = run(f'ping {option} {shlex.quote(value)} 127.0.0.1', 'clean', rc=status)
             assert 'FIXTURE' not in p.stderr
     for command in ['ping', 'ping -c', 'ping -w', 'ping -Z 127.0.0.1',
                     'ping 127.0.0.1 extra', 'ping selftest-checksum extra', 'ping -T -w 1 127.0.0.1']:
@@ -163,6 +163,22 @@ if not args.sanitize:
     p = run('ping -T -Q 11 127.0.0.1', load=False, rc=2)
     assert 'PROBES' in p.stderr, p.stderr
     print('PASS -Q sets TOS/traffic class on loopback, refuses 256 and garbage; -T -Q stays probes')
+    # r77-a1-012: iputils' "invalid argument" wording and status 1.
+    big = '9223372036854775807'
+    for opts, err in [('-c abc', "'abc'"), ('-c 0', f"'0': out of range: 1 <= value <= {big}"),
+                      ('-c 1.5', "'1.5'"), ('-c 1 -w abc', "'abc'"),
+                      ('-c 1 -w -1', "'-1': out of range: 0 <= value <= 2147483647"),
+                      ('-c 1 -l abc', "'abc'"), ('-c 1 -l 0', "'0': out of range: 1 <= value <= 65536"),
+                      ('-c 1 -t abc', "'abc'"), ('-c 1 -t 256', "'256': out of range: 0 <= value <= 255"),
+                      ('-c 1 -S 0', "'0': out of range: 1 <= value <= 2147483647"),
+                      ('-c 1 -s -1', "'-1': out of range: 0 <= value <= 2147483647")]:
+        p = run(f'ping {opts} 127.0.0.1', load=False, rc=1)
+        assert p.stdout == '' and p.stderr == f'ping: invalid argument: {err}\n', (opts, p.stdout, p.stderr)
+    p = run('ping -c 1 -t 0 127.0.0.1', load=False, rc=2)
+    assert p.stderr == 'ping: cannot set unicast time-to-live: Invalid argument\n', p.stderr
+    for opts in ['-w 0', '-w 1', '-w .5', '-l 1', '-t 64', '-S 4096']:
+        summary(run(f'ping -q -c 1 -W 1 {opts} 127.0.0.1', load=False), 1, 1, 0)
+    print('PASS -c/-w/-l/-t/-S/-s refuse bad values with iputils wording and status 1')
 if not args.sanitize:
     # Interrupt only this owned shell. Its trap verifies that Bash's unwind
     # cleanup closed the raw/datagram socket before returning to the caller.

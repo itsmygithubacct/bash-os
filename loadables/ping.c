@@ -209,6 +209,33 @@ bp_parse_int (const char *s, long lo, long hi, long *out, const char *what)
   return 0;
 }
 
+/* iputils' check for its integer options: "invalid argument: 'X'" for
+   text that is not a whole decimal number (with the errno text on overflow)
+   and the accepted range when it is out of bounds. The caller returns 1. */
+static int
+bp_parse_arg (const char *s, long lo, long hi, long *out)
+{
+  char *end = NULL;
+  errno = 0;
+  long v = *s ? strtol (s, &end, 10) : 0;
+  if (!*s || errno || end == s || *end)
+    {
+      int e = *s ? errno : 0;
+      if (e)
+        builtin_error ("invalid argument: '%s': %s", s, strerror (e));
+      else
+        builtin_error ("invalid argument: '%s'", s);
+      return -1;
+    }
+  if (v < lo || v > hi)
+    {
+      builtin_error ("invalid argument: '%s': out of range: %ld <= value <= %ld", s, lo, hi);
+      return -1;
+    }
+  *out = v;
+  return 0;
+}
+
 /* -Q TOS as iputils reads it: decimal, or hex after 0x; trailing text is
    an error and values above 255 are refused, both with status 2. */
 static int
@@ -328,7 +355,7 @@ bp_close_echo_socket (void *arg)
 
 struct bp_options {
   const char *source;
-  int ttl, sndbuf, pmtu, stamp, audible, outstanding, adaptive, verbose, bind_src, rr;
+  int ttl, ttl_set, sndbuf, pmtu, stamp, audible, outstanding, adaptive, verbose, bind_src, rr;
   int numeric, names, flood;
   int tos, tos_set;
   unsigned char pattern[16];
@@ -348,8 +375,8 @@ bp_socket_options (int fd, int family, const struct bp_options *o)
       if (bind (fd, (struct sockaddr *)&a6, sizeof a6)) return -1;
     } else if (setsockopt (fd, SOL_SOCKET, SO_BINDTODEVICE, o->source, strlen (o->source) + 1)) return -1;
   }
-  if (o->ttl && setsockopt (fd, ip, family == AF_INET ? IP_TTL : IPV6_UNICAST_HOPS,
-                             &o->ttl, sizeof o->ttl)) return -1;
+  if (o->ttl_set && setsockopt (fd, ip, family == AF_INET ? IP_TTL : IPV6_UNICAST_HOPS,
+                                 &o->ttl, sizeof o->ttl)) return -2;
   /* -Q: the IPv4 TOS byte or the IPv6 traffic class, as iputils sets them. */
   if (o->tos_set && o->tos
       && setsockopt (fd, ip, family == AF_INET ? IP_TOS : IPV6_TCLASS,
@@ -390,7 +417,14 @@ bp_echo_main (int count, double interval_ms, double timeout_ms,
   begin_unwind_frame ("ping socket");
   add_unwind_protect (bp_close_echo_socket, &sock);
 
-  if (bp_socket_options (sock, family, o) < 0 ||
+  int sorc = bp_socket_options (sock, family, o);
+  if (sorc == -2) {
+    /* iputils' wording and status, e.g. for -t 0. */
+    builtin_error ("cannot set unicast time-to-live: %s", strerror (errno));
+    run_unwind_frame ("ping socket");
+    return 2;
+  }
+  if (sorc < 0 ||
       (raw_socket && o->bind_src && connect (sock, (const struct sockaddr *)dst, dstlen) < 0)) {
     builtin_error ("socket options: %s", strerror (errno));
     run_unwind_frame ("ping socket");
@@ -1038,11 +1072,13 @@ ping_builtin (WORD_LIST *list)
           return (EXECUTION_SUCCESS);
         case 'T': trace_mode = 1; break;
         case 'I': options.source = list_optarg; break;
+        /* -c, -t, -S, -l, -w and -s fail as iputils' do: "invalid argument"
+           and status 1 (r77-a1-012). */
         case 't':
-          if (bp_parse_int (list_optarg, 1, 255, &lv, "-t TTL") < 0) return EX_USAGE;
-          options.ttl = lv; break;
+          if (bp_parse_arg (list_optarg, 0, 255, &lv) < 0) return 1;
+          options.ttl = lv; options.ttl_set = 1; break;
         case 'S':
-          if (bp_parse_int (list_optarg, 1, INT_MAX, &lv, "-S SIZE") < 0) return EX_USAGE;
+          if (bp_parse_arg (list_optarg, 1, INT_MAX, &lv) < 0) return 1;
           options.sndbuf = lv; break;
         case 'M':
           if (!strcmp (list_optarg, "do")) options.pmtu = IP_PMTUDISC_DO;
@@ -1065,7 +1101,11 @@ ping_builtin (WORD_LIST *list)
           break;
         }
         case 'l':
-          if (bp_parse_int (list_optarg, 1, 1, &lv, "-l preload (one outstanding probe supported)") < 0) return EX_USAGE;
+          if (bp_parse_arg (list_optarg, 1, 65536, &lv) < 0) return 1;
+          if (lv > 3 && geteuid () != 0)
+            { builtin_error ("cannot set preload to value greater than 3: %ld", lv); return EX_USAGE; }
+          if (lv > 1)
+            { builtin_error ("cannot set preload to %ld: one outstanding probe is supported", lv); return EX_USAGE; }
           break;
         case 'D': options.stamp = 1; break;
         case 'O': options.outstanding = 1; break;
@@ -1081,17 +1121,32 @@ ping_builtin (WORD_LIST *list)
         /* No caps of our own beyond iputils': any positive count, and
            waits up to INT_MAX milliseconds (a1-141). */
         case 'c':
-          if (bp_parse_int (list_optarg, 1, LONG_MAX, &lv, "-c COUNT") < 0)
-            return (EX_USAGE);
+          if (bp_parse_arg (list_optarg, 1, LONG_MAX, &lv) < 0)
+            return 1;
           count = lv > INT_MAX ? INT_MAX : (int) lv; break;
         case 'W':
           if (bp_parse_double (list_optarg, 0, INT_MAX / 1000, &dv, "-W TIMEOUT") < 0)
             return (EX_USAGE);
           timeout_ms = dv * 1000.0; break;
         case 'w':
-          if (bp_parse_double (list_optarg, 0, INT_MAX / 1000, &dv, "-w DEADLINE") < 0)
-            return (EX_USAGE);
-          deadline_ms = dv * 1000.0; break;
+          {
+            /* Whole seconds as iputils takes them; a plain decimal fraction
+               such as .25 is also accepted. */
+            const char *w = list_optarg;
+            size_t digits = strspn (w, "0123456789");
+            if (w[digits] == '.' && w[digits + 1 + strspn (w + digits + 1, "0123456789")] == '\0'
+                && (digits || w[digits + 1]))
+              {
+                dv = strtod (w, NULL);
+                if (dv > INT_MAX)
+                  { builtin_error ("invalid argument: '%s': out of range: 0 <= value <= %d", w, INT_MAX); return 1; }
+              }
+            else if (bp_parse_arg (w, 0, INT_MAX, &lv) < 0)
+              return 1;
+            else
+              dv = lv;
+            deadline_ms = dv * 1000.0; break;
+          }
         case 'i':
           if (bp_parse_double (list_optarg, 0, INT_MAX / 1000, &dv, "-i INTERVAL") < 0)
             return (EX_USAGE);
@@ -1104,12 +1159,9 @@ ping_builtin (WORD_LIST *list)
         case 's':
           {
             /* iputils' wording and status for a bad size. */
-            char *end;
-            errno = 0;
-            lv = strtol (list_optarg, &end, 10);
-            if (end == list_optarg || *end || errno == ERANGE)
-              { builtin_error ("invalid argument: '%s'", list_optarg); return 1; }
-            if (lv < 0 || lv > 65507)
+            if (bp_parse_arg (list_optarg, 0, INT_MAX, &lv) < 0)
+              return 1;
+            if (lv > 65507)
               {
                 builtin_error ("invalid -s value: '%s': out of range: 0 <= value <= 65507", list_optarg);
                 return 1;
