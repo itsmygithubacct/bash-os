@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- As `sh` or `dash`, a non-interactive shell no longer ignores SIGQUIT itself, as dash does not: `sh -c 'kill -QUIT $$'` dies with status 131, and `trap - QUIT` restores the default. A builtin that a `/bin` shim runs in place of a program no longer inherits the shell's own SIGQUIT ignore, so `timeout -s QUIT` stops it. A SIGQUIT ignored on entry stays ignored. Bash itself and interactive shells still ignore SIGQUIT.
 - New builtin `bashproctitle [--] NAME [ARG]...` rewrites the shell's own command line, so `/proc/PID/cmdline`, `ps -o args`, `pgrep -f` and `pkill -f` read `NAME ARG...` instead of `/bin/bash /bin/NAME ARG...`. Later libc and shell diagnostics still name the command. It is in the device and full profiles. It prints nothing, changes nothing and returns 1 when `/proc` cannot be read or the line does not fit.
 - `ps -o args`, `pgrep -f`, `pkill -f` and `top -c` drop every trailing NUL of `/proc/PID/cmdline`, as procps does, so a process that shortened its own command line shows no trailing spaces and still matches a pattern anchored with `$`.
 - `file -f` and `--files-from` use the same default magic database as a direct path. A MIME query over a name list follows the installed database, and a set `MAGIC` does too. Descriptions stay on the curated table unless `-m` or `MAGIC` names a database.

@@ -322,6 +322,12 @@ patch -p0 -s < "$HERE/patches/export-tz.patch" >>"$LOG" 2>&1 \
 # back before printing or passing it on.
 patch -p0 -s < "$HERE/patches/initial-env-order.patch" >>"$LOG" 2>&1 \
   || die "initial-env-order.patch did not apply (see $LOG)"
+# SIGQUIT as an exec would leave it (r76-a3-006): a non-interactive sh or
+# dash does not ignore it itself, as dash does not, and the builtin the /bin
+# shim runs in place of a program drops the shell's own ignore. Signals
+# ignored on entry stay ignored; interactive shells are unchanged.
+patch -p0 -s < "$HERE/patches/exec-signals.patch" >>"$LOG" 2>&1 \
+  || die "exec-signals.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

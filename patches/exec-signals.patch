@@ -1,0 +1,77 @@
+--- sig.c
++++ sig.c
+@@ -329,8 +329,11 @@
+ #  endif
+ #endif /* JOB_CONTROL || HAVE_POSIX_SIGNALS */
+
+-  /* And, some signals that are specifically ignored by the shell. */
+-  set_signal_handler (SIGQUIT, SIG_IGN);
++  /* And, some signals that are specifically ignored by the shell.
++     bash-os: as sh or dash, a non-interactive shell leaves SIGQUIT as it
++     found it, as dash does. */
++  if (interactive || bashos_dash_mode == 0)
++    set_signal_handler (SIGQUIT, SIG_IGN);
+
+   if (interactive)
+     {
+@@ -341,6 +344,29 @@
+     }
+ }
+
++/* bash-os: a builtin that runs in this process in place of an exec of the
++   program it stands in for (the /bin shim's `builtin NAME') gets the SIGQUIT
++   disposition the exec would give: default, unless SIGQUIT was ignored on
++   entry, is trapped, or is ignored for an asynchronous list.  Only the
++   shell's own ignore is dropped, and only in a non-interactive shell.
++   Returns the handler to give back to bashos_exec_quit_end, or SIG_ERR when
++   nothing changed. */
++SigHandler *
++bashos_exec_quit_begin (void)
++{
++  if (interactive_shell || signal_is_trapped (SIGQUIT) ||
++      signal_is_hard_ignored (SIGQUIT) || signal_is_async_ignored (SIGQUIT))
++    return ((SigHandler *)SIG_ERR);
++  return (set_signal_handler (SIGQUIT, SIG_DFL));
++}
++
++void
++bashos_exec_quit_end (SigHandler *saved)
++{
++  if (saved != (SigHandler *)SIG_ERR)
++    set_signal_handler (SIGQUIT, saved);
++}
++
+ void
+ reset_terminating_signals (void)
+ {
+--- builtins/trap.def
++++ builtins/trap.def
+@@ -269,0 +270,6 @@
++			/* bash-os: a non-interactive sh or dash does not
++			   ignore SIGQUIT itself; it goes back to the
++			   default, as in dash. */
++			else if (bashos_dash_mode && interactive == 0 &&
++				 signal_is_hard_ignored (SIGQUIT) == 0)
++			  set_signal_handler (SIGQUIT, SIG_DFL);
+--- builtins/builtin.def
++++ builtins/builtin.def
+@@ -88,7 +88,18 @@
+         bashos_expand_longopts (command, list);
+         int r = bashos_gnu_help (command, list);
+         if (r < 0)
+-          r = (*function) (list);
++          {
++            /* The shim's builtin runs as the program would after an exec:
++               without the shell's own SIGQUIT ignore. */
++            extern int bashos_shim_runs (const char *);
++            extern SigHandler *bashos_exec_quit_begin (void);
++            extern void bashos_exec_quit_end (SigHandler *);
++            SigHandler *quit = bashos_shim_runs (command)
++                                 ? bashos_exec_quit_begin ()
++                                 : (SigHandler *)SIG_ERR;
++            r = (*function) (list);
++            bashos_exec_quit_end (quit);
++          }
+         else if (wcheck)
+           r = EXECUTION_SUCCESS;	/* a failed --help write: reported below */
+         return wcheck ? bashos_write_status (command, r) : r;
