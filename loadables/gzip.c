@@ -474,6 +474,52 @@ static int gzip_tree(const char *dir, const struct gzip_options *o, struct gzip_
     return rc;
 }
 
+/* 1 when a second gzip member follows the first. Inflate stops at the
+   member boundary, so a 1f 8b inside compressed bytes is not a member.
+   On any decode failure, report a single member and keep that ratio. */
+static int gzip_second_member(int fd, long long size)
+{
+    z_stream z;
+    unsigned char in[8192], out[8192];
+    long long pos = 0;
+    int st = Z_OK, second = 0;
+    memset(&z, 0, sizeof z);
+    if (inflateInit2(&z, 15 + 16) != Z_OK) return 0;
+    while (st != Z_STREAM_END) {
+        if (!z.avail_in) {
+            size_t want;
+            ssize_t n;
+            if (pos >= size) break;
+            want = sizeof in;
+            if ((long long)want > size - pos) want = (size_t)(size - pos);
+            n = pread(fd, in, want, pos);
+            if (n <= 0) break;
+            z.next_in = in;
+            z.avail_in = (uInt)n;
+            pos += n;
+        }
+        z.next_out = out;
+        z.avail_out = sizeof out;
+        {
+            uInt before = z.avail_in;
+            st = inflate(&z, Z_NO_FLUSH);
+            if (st == Z_STREAM_END) break;
+            if (st != Z_OK && st != Z_BUF_ERROR) break;
+            if (st == Z_BUF_ERROR && z.avail_in == before && z.avail_out == sizeof out) break;
+        }
+    }
+    if (st == Z_STREAM_END) {
+        long long at = pos - (long long)z.avail_in;
+        unsigned char mag[2];
+        if (z.avail_in >= 2)
+            second = z.next_in[0] == 0x1f && z.next_in[1] == 0x8b;
+        else if (at + 2 <= size && pread(fd, mag, 2, at) == 2)
+            second = mag[0] == 0x1f && mag[1] == 0x8b;
+    }
+    inflateEnd(&z);
+    return second;
+}
+
 /* -l: GNU gzip's listing of the stored sizes, from the header and the
    trailer's CRC and length. */
 static int gzip_list_one(const char *file, const struct gzip_options *o, struct gzip_list_state *ls, int in_tree)
@@ -545,7 +591,10 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
     }
     printf("%19lld %19lld ", size, out_size);
     ls->total_in += size; ls->total_out += out_size;
-    ls->header_bytes = header_len + 8;
+    /* A later member drops the header allowance: the ratio is
+       100 * (last length - whole file) / last length. One member keeps
+       the header and the 8-byte trailer in the allowance. */
+    ls->header_bytes = gzip_second_member(src, size) ? 0 : header_len + 8;
     gzip_ratio(stdout, out_size - (size - ls->header_bytes), out_size);
     printf(" %s\n", name);
 out:

@@ -319,6 +319,17 @@
       "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\ntouch a\ne gzip --bogus\ne gzip -@\ne gzip -S\ne gzip -S '' a\ne gzip nosuch\ne gzip -d nosuch.gz\ne gzip -d nosuch\nprintf 'H4sIAAAAAAAAA8tIzcnJBwCGphA2BQAAAA==' | base64 -d > h.gz; cp h.gz k.gz; printf 'garbage' >> h.gz\ne gzip -t h.gz\ne gzip -dc k\ne gzip -d k; cat k; echo\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "list-multimember-ratio",
+      "kind": "parity",
+      "requires": [
+        "gzip"
+      ],
+      "purpose": "r76-g2-002: gzip -l of a multi-member stream uses 100 * (last length - whole file) / last length. A single member keeps its header-and-trailer ratio. Both streams are written by the reference compressor.",
+      "script": "printf 'one\\n' > one.txt\nprintf 'two-two\\n' > two.txt\nprintf 'three three three\\n' > three.txt\n/usr/bin/gzip -n -c one.txt > m.gz\n/usr/bin/gzip -n -c two.txt >> m.gz\n/usr/bin/gzip -n -c three.txt >> m.gz\n/usr/bin/gzip -n -c three.txt > three.txt.gz\ngzip -l m.gz three.txt.gz\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
