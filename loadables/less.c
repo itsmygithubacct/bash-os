@@ -1177,6 +1177,20 @@ bl_prompt_line (int tty, const char *label, char *buf, size_t bufsz)
     return r > 0 ? -1 : r;
 }
 
+static size_t bl_bytes (const bl_lines *ls, size_t lines);
+static int bl_less_apply (bl_less_opts *o, char letter, const char *value);
+
+/* NUM as a percentage of DEN, rounded to the nearest whole number with
+   ties to even, as less 668 computes every percentage it shows. */
+static unsigned
+bl_percent (size_t num, size_t den)
+{
+    if (den == 0) return 100;
+    size_t q = num / den, r = num % den;
+    size_t quot = q * 100 + r * 100 / den, rem = r * 100 % den;
+    return (unsigned) (quot + (den / 2 < rem + (quot & ~den & 1)));
+}
+
 /* The prompt: ":" (the file name first), -m adds the percentage, -M the
    line range and line count too, and "(END)" at the end of the input. */
 static void
@@ -1195,8 +1209,10 @@ bl_show_prompt (int tty, const bl_lines *ls, size_t top, int rows, const bl_less
             bl_write (tty, at_end ? "(END)" : ":");
         return;
     }
-    const char *shown = name ? name : "";
-    unsigned pct = ls->n ? (unsigned) (last * 100 / ls->n) : 100;
+    /* -M always names the file; -m only on a file's first prompt. */
+    const char *shown = name && (o->prompt == 'M' || first_prompt) ? name : "";
+    /* %pB: the byte just past the bottom line, in the input's size. */
+    unsigned pct = bl_percent (bl_bytes (ls, last), bl_bytes (ls, ls->n));
     if (o->prompt == 'M')
         snprintf (buf, sizeof buf, "%s%slines %zu-%zu/%zu %s", shown, *shown ? " " : "",
                   top + 1, last, ls->n, at_end ? "(END)" : "");
@@ -1216,6 +1232,8 @@ typedef struct {
     size_t top, bottom, lines;          /* 1-based lines; LINES is the total */
     size_t btop, bbottom, bytes;
     int at_end, index, count, first;
+    size_t bnext;                       /* the byte just past the bottom line */
+    size_t plines;                      /* less's line count for %P */
 } bl_pctx;
 
 /* The value of the prompt item at P ("lt", "pb", ...), as a number, or -1
@@ -1227,16 +1245,18 @@ bl_prompt_value (const char *p, const bl_pctx *c, int *len)
     char k = p[0], w = p[1];
     int where = (w == 't' || w == 'b' || w == 'B' || w == 'm' || w == 'j') ? w : 0;
     if (where && strchr ("blpdP", k)) *len = 2;
-    size_t line = where == 'b' || where == 'B' ? c->bottom : c->top;
-    size_t byte = where == 'b' || where == 'B' ? c->bbottom : c->btop;
+    /* "B" is the line after the bottom one (the last line at the end). */
+    size_t line = where == 'b' ? c->bottom : where == 'B'
+                ? (c->lines && c->bottom >= c->lines ? c->lines : c->bottom + 1) : c->top;
+    size_t byte = where == 'b' ? c->bbottom : where == 'B' ? c->bnext : c->btop;
     switch (k)
     {
     case 'l': return (long long) line;
     case 'L': return (long long) c->lines;
     case 'b': return (long long) byte;
     case 'B': case 's': return (long long) c->bytes;
-    case 'p': return c->bytes ? (long long) (byte * 100 / c->bytes) : -1;
-    case 'P': return c->lines ? (long long) (line * 100 / c->lines) : -1;
+    case 'p': return c->bytes ? (long long) bl_percent (byte, c->bytes) : -1;
+    case 'P': return c->plines ? (long long) bl_percent (line, c->plines) : -1;
     case 'd': case 'D': return -1;
     case 'i': return c->index + 1;
     case 'm': return c->count;
@@ -1475,6 +1495,22 @@ bl_less_toggle (bl_less_opts *o, int letter, int change)
     case '~':
         if (change) o->no_tilde = !o->no_tilde;
         return o->no_tilde ? "Don't display tildes after end of file" : "Display tildes after end of file";
+    case 'j':
+    {
+        /* Only reported here; '-' reads the new value at a prompt. */
+        static char where[64];
+        if (o->jump_frac > 0) {
+            char frac[32];
+            snprintf (frac, sizeof frac, "%.6f", o->jump_frac);
+            size_t len = strlen (frac);
+            while (len > 3 && frac[len - 1] == '0') frac[--len] = '\0';
+            snprintf (where, sizeof where, "Position target at screen position %s",
+                      frac + (frac[0] == '0'));
+        } else
+            snprintf (where, sizeof where, "Position target at screen line %d",
+                      o->jump ? o->jump : 1);
+        return where;
+    }
     case 'a': case 'A':
         /* A three-way option, toggled as less 668 does: -a skips the
            screen, or starts after the target when it already skipped it;
@@ -1980,7 +2016,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         char position[32];
         snprintf (position, sizeof position, "\033[%d;1H\033[K\033[7m", prompt_row);
         bl_write (tty, position);
-        if (follow) bl_write (tty, "Waiting for data... (interrupt to abort)");
+        if (follow) bl_write (tty, "Waiting for data... (^X or interrupt to abort)");
         else if (notice) bl_write (tty, notice);
         else if (manual[0] || o->prompt_str) {
             /* man-db's prompt for less, or the one -P gave. */
@@ -2009,7 +2045,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             bl_pctx pc = { name, top + 1, top + shown, !manual[0] || end_known ? ls->n : 0,
                            bl_bytes (ls, top), bl_bytes (ls, top + shown - (shown > 0)),
                            manual[0] ? 0 : bl_bytes (ls, ls->n), at_end,
-                           files->index, files->count, first_prompt };
+                           files->index, files->count, first_prompt,
+                           bl_bytes (ls, top + shown), 0 };
+            /* less numbers the end of the input as a line of its own when
+               the last line ends with a newline. */
+            if (pc.lines)
+                pc.plines = pc.lines + (ls->len[ls->n - 1] && ls->v[ls->n - 1][ls->len[ls->n - 1] - 1] == '\n');
             bl_prompt_eval (o->prompt_str ? o->prompt_str : fmt, &pc, info, sizeof info);
             bl_write (tty, info);
         }
@@ -2019,7 +2060,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             bl_write (tty, info);
         } else bl_show_prompt (tty, ls, top, (int) shown, o, name, first_prompt);
         bl_write (tty, "\033[m");
-        first_prompt = 0;
+        /* The first ordinary prompt names the file, also after +F. */
+        if (!follow) first_prompt = 0;
 
         /* One keystroke. bl_read_key() blocks on the first byte and
          * (when it sees ESC) assembles the CSI/SS3 follow-up burst
@@ -2068,7 +2110,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         }
 
         if (follow) {
-            if (c == (have_termios ? raw.c_cc[VINTR] : 3) || c == 'q') follow = 0;
+            if (c == (have_termios ? raw.c_cc[VINTR] : 3) || c == 0x18 || c == 'q') follow = 0;
             continue;
         }
         if (notice && c == BL_KEY_RET) { notice = NULL; continue; }
@@ -2163,9 +2205,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         else if (c == '=') {
             size_t end = ls->n - top > (size_t)rows ? top + rows : ls->n;
             size_t bytes = bl_bytes (ls, end), total = bl_bytes (ls, ls->n);
-            snprintf (info, sizeof info, "%s lines %zu-%zu/%zu byte %zu/%zu %u%%  (press RETURN)",
-                      name ? name : "-", top + 1, end, ls->n, bytes, total,
-                      total ? (unsigned)((long double)bytes * 100 / total) : 100U);
+            char pct[16] = "(END)";
+            if (end < ls->n) snprintf (pct, sizeof pct, "%u%%", bl_percent (bytes, total));
+            snprintf (info, sizeof info, "%s lines %zu-%zu/%zu byte %zu/%zu %s  (press RETURN)",
+                      name ? name : "-", top + 1, end, ls->n, bytes, total, pct);
             notice = info;
         }
         else if (c == '&') {
@@ -2194,9 +2237,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
                 c = '=';
                 size_t end = ls->n - top > (size_t)rows ? top + rows : ls->n;
                 size_t bytes = bl_bytes (ls, end), total = bl_bytes (ls, ls->n);
-                snprintf (info, sizeof info, "%s lines %zu-%zu/%zu byte %zu/%zu %u%%  (press RETURN)",
-                          name ? name : "-", top + 1, end, ls->n, bytes, total,
-                          total ? (unsigned)((long double)bytes * 100 / total) : 100U);
+                char pct[16] = "(END)";
+                if (end < ls->n) snprintf (pct, sizeof pct, "%u%%", bl_percent (bytes, total));
+                snprintf (info, sizeof info, "%s lines %zu-%zu/%zu byte %zu/%zu %s  (press RETURN)",
+                          name ? name : "-", top + 1, end, ls->n, bytes, total, pct);
                 notice = info;
                 continue;
             }
@@ -2273,6 +2317,27 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             static char msg[160];
             bl_write (tty, c == '-' ? "-" : "_");
             int letter = bl_read_key (tty);
+            if (letter == 'j' && c == '-') {
+                /* -j takes its value at a "Target line: " prompt, as the
+                   startup form does from the command line (r76-a2-005). */
+                char value[64];
+                bl_write (tty, "\r\033[K");
+                int pr = bl_prompt_line (tty, "Target line: ", value, sizeof value);
+                if (have_termios) tcsetattr (tty, TCSANOW, &raw);
+                if (pr != 0) continue;
+                const char *v = value + strspn (value, " ");
+                if (!*v) { /* Nothing typed: report the setting, as _j does. */ }
+                else if (*v == '.') {
+                    if (!isdigit ((unsigned char) v[1])) { notice = "Invalid fraction  (press RETURN)"; continue; }
+                    bl_less_apply (o, 'j', v);
+                    continue;
+                } else {
+                    const char *d = v + (*v == '-' || *v == '+');
+                    if (!isdigit ((unsigned char) *d)) { notice = "Invalid number  (press RETURN)"; continue; }
+                    bl_less_apply (o, 'j', v);
+                    continue;
+                }
+            }
             const char *what = letter > 0 && letter < 128 ? bl_less_toggle (o, letter, c == '-') : NULL;
             if (what) snprintf (msg, sizeof msg, "%s  (press RETURN)", what);
             else if (letter > ' ' && letter < 127)

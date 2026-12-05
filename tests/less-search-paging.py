@@ -95,12 +95,13 @@ class LessSearchPaging(unittest.TestCase):
         self.root = Path(directory.name)
         lines = [f"line {i}" + (" needle" if i == 30 else "") for i in range(1, 61)]
         (self.root / "f60").write_text("\n".join(lines) + "\n")
+        (self.root / "f2").write_text("two-a\ntwo-b\n")
 
-    def check(self, cases, row=0):
+    def check(self, cases, row=0, files=("f60",)):
         """Each case: the line on screen row ROW (0 is the top) and the prompt."""
         for name, args, keys, line, prompt in cases:
             with self.subTest(name=name):
-                lines, got = last_screen(run_less(args, keys, self.root))
+                lines, got = last_screen(run_less(args, keys, self.root, files))
                 self.assertEqual((lines[row], got), (line, prompt))
 
     def test_search_start_and_count(self):
@@ -146,6 +147,29 @@ class LessSearchPaging(unittest.TestCase):
             ("header-G", "--header 2", ["G"], "line 40", "(END)"),
             ("c-header-space-x2", "-c --header 2", [" ", " "], "line 40", "(END)"),
         ], row=2)
+
+    def test_runtime_options_follow_and_percent(self):
+        """r76-a2-005: -j typed at run time takes effect; ^X leaves F; the
+        =, -M and -m percentages round the byte past the bottom line."""
+        self.check([
+            ("runtime-j", "", ["-", "j", "5\r", "/needle\r"], "line 26", ":"),
+            ("startup-j", "-j5", ["/needle\r"], "line 26", ":"),
+            ("runtime-j-invalid", "", ["-", "j", "x\r"], "line 1",
+             "Invalid number  (press RETURN)"),
+            ("show-j", "-j5", ["_", "j"], "line 1",
+             "Position target at screen line 5  (press RETURN)"),
+            ("equals-first-page", "", ["="], "line 1",
+             "f60 lines 1-23/60 byte 175/478 37%  (press RETURN)"),
+            ("equals-at-end", "", ["G", "="], "line 38",
+             "f60 lines 38-60/60 byte 478/478 (END)  (press RETURN)"),
+            ("M-first-page", "-M", [], "line 1", "f60 lines 1-23/60 37%"),
+            ("m-first-page", "-m", [], "line 1", "f60 37%"),
+            ("m-later", "-m", ["30g"], "line 30 needle", "87%"),
+            ("follow-ctrl-x-back", "+F", ["\x18", "b"], "line 15", ":"),
+        ])
+        self.check([("follow-ctrl-x", "+F", ["\x18"], "two-a", "f2 (END)")], files=("f2",))
+        raw = run_less("+F", [], self.root, ("f2",))
+        self.assertIn(b"Waiting for data... (^X or interrupt to abort)", raw)
 
 
 if __name__ == "__main__":
