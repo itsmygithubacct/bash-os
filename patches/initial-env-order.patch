@@ -1,20 +1,11 @@
 --- variables.h
 +++ variables.h
-@@ -270,6 +270,8 @@
- 
- extern void initialize_shell_variables (char **, int);
- 
+@@ -272,0 +273,2 @@
 +extern void bashos_restore_initial_env_order (char **);
 +
- extern int validate_inherited_value (SHELL_VAR *, int);
- 
- extern SHELL_VAR *set_if_not (const char *, const char *);
 --- variables.c
 +++ variables.c
-@@ -361,6 +361,88 @@
- #endif
- }
- 
+@@ -363,0 +364,82 @@
 +
 +/* Names from the environment this process was started with, in that
 +   order. The export table is rebuilt by hash bucket, so a later env or
@@ -97,14 +88,5 @@
 +  free (used);
 +}
 +
- /* Initialize the shell variables from the current environment.
-    If PRIVMODE is nonzero, don't import functions from ENV or
-    parse $SHELLOPTS. */
-@@ -372,6 +454,7 @@
-   SHELL_VAR *temp_var;
- 
-   create_variable_tables ();
+@@ -374,0 +457 @@
 +  bashos_note_initial_env (env);
- 
-   for (string_index = 0; env && (string = env[string_index++]); )
-     {
