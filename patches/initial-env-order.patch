@@ -1,0 +1,110 @@
+--- variables.h
++++ variables.h
+@@ -270,6 +270,8 @@
+ 
+ extern void initialize_shell_variables (char **, int);
+ 
++extern void bashos_restore_initial_env_order (char **);
++
+ extern int validate_inherited_value (SHELL_VAR *, int);
+ 
+ extern SHELL_VAR *set_if_not (const char *, const char *);
+--- variables.c
++++ variables.c
+@@ -361,6 +361,88 @@
+ #endif
+ }
+ 
++
++/* Names from the environment this process was started with, in that
++   order. The export table is rebuilt by hash bucket, so a later env or
++   printenv would otherwise reverse an order such as A, B, C. */
++static char **bashos_initial_env_names;
++static int bashos_initial_env_count;
++
++static void
++bashos_note_initial_env (char **env)
++{
++  int i, n;
++  char *eq;
++  size_t len;
++
++  if (bashos_initial_env_names)
++    return;
++  n = 0;
++  if (env)
++    for (i = 0; env[i]; i++)
++      n++;
++  bashos_initial_env_names = (char **)xmalloc ((n + 1) * sizeof (char *));
++  bashos_initial_env_count = 0;
++  if (env)
++    for (i = 0; env[i]; i++)
++      {
++	eq = strchr (env[i], '=');
++	if (eq == 0 || eq == env[i])
++	  continue;
++	len = (size_t)(eq - env[i]);
++	bashos_initial_env_names[bashos_initial_env_count] = (char *)xmalloc (len + 1);
++	memcpy (bashos_initial_env_names[bashos_initial_env_count], env[i], len);
++	bashos_initial_env_names[bashos_initial_env_count][len] = '\0';
++	bashos_initial_env_count++;
++      }
++  bashos_initial_env_names[bashos_initial_env_count] = 0;
++}
++
++void
++bashos_restore_initial_env_order (char **array)
++{
++  int n, i, o, found;
++  char **ordered, *used;
++  const char *eq;
++  size_t len;
++
++  if (array == 0 || bashos_initial_env_names == 0)
++    return;
++  for (n = 0; array[n]; n++)
++    ;
++  if (n < 2)
++    return;
++  ordered = (char **)xmalloc ((n + 1) * sizeof (char *));
++  used = (char *)xmalloc ((size_t)n);
++  memset (used, 0, (size_t)n);
++  o = 0;
++  for (i = 0; i < bashos_initial_env_count; i++)
++    {
++      len = strlen (bashos_initial_env_names[i]);
++      for (found = 0; found < n; found++)
++	{
++	  if (used[found])
++	    continue;
++	  eq = strchr (array[found], '=');
++	  if (eq && (size_t)(eq - array[found]) == len
++	      && strncmp (array[found], bashos_initial_env_names[i], len) == 0)
++	    {
++	      ordered[o++] = array[found];
++	      used[found] = 1;
++	      break;
++	    }
++	}
++    }
++  for (i = 0; i < n; i++)
++    if (!used[i])
++      ordered[o++] = array[i];
++  for (i = 0; i < n; i++)
++    array[i] = ordered[i];
++  array[n] = 0;
++  free (ordered);
++  free (used);
++}
++
+ /* Initialize the shell variables from the current environment.
+    If PRIVMODE is nonzero, don't import functions from ENV or
+    parse $SHELLOPTS. */
+@@ -372,6 +454,7 @@
+   SHELL_VAR *temp_var;
+ 
+   create_variable_tables ();
++  bashos_note_initial_env (env);
+ 
+   for (string_index = 0; env && (string = env[string_index++]); )
+     {

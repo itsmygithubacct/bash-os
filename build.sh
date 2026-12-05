@@ -317,6 +317,11 @@ patch -p0 -s < "$HERE/patches/interactive-startup.patch" >>"$LOG" 2>&1 \
   || die "interactive-startup.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/export-tz.patch" >>"$LOG" 2>&1 \
   || die "export-tz.patch did not apply (see $LOG)"
+# Remember the order of the environment this process was started with.
+# env and printenv, when run as the standalone command, put that order
+# back before printing or passing it on.
+patch -p0 -s < "$HERE/patches/initial-env-order.patch" >>"$LOG" 2>&1 \
+  || die "initial-env-order.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

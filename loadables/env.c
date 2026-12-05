@@ -906,6 +906,11 @@ env_builtin (WORD_LIST *list)
        walk, even though a forked /usr/bin/env would see it — the same fix
        printenv.c uses. Harmless when there is nothing new to export. */
     maybe_make_export_env ();
+    /* Standalone env was given this process's environment in order. The
+       shell's export table is hashed, so put the inherited entries back
+       before -u and NAME=VALUE are applied. -i does not use them. */
+    if (!clean && environ && bashos_shim_runs ("env"))
+        bashos_restore_initial_env_order (environ);
 
     /* Build the new envp. */
     int oldn = 0;
