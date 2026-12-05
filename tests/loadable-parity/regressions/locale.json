@@ -63,6 +63,15 @@
       "expected_status": 0,
       "stdout": "valid\nLC_CTYPE=C.UTF-8\n",
       "stderr": "empty"
+    },
+    {
+      "id": "r77-name-address-telephone-identification",
+      "kind": "contract",
+      "purpose": "r77-a1-001: locale -k knows LC_NAME, LC_ADDRESS, LC_TELEPHONE and LC_IDENTIFICATION and their keywords, with glibc 2.41's C and C.UTF-8 values (C.UTF-8 has its own identification).",
+      "script": "unset LC_ALL LANG LANGUAGE LC_CTYPE LC_NUMERIC LC_TIME LC_COLLATE LC_MONETARY LC_MESSAGES LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE LC_MEASUREMENT LC_IDENTIFICATION\nLC_ALL=C.UTF-8 locale -k LC_NAME LC_TELEPHONE\nLC_ALL=C.UTF-8 locale -k postal_fmt country_num title email date\nLC_ALL=C locale -k title territory category identification-codeset\nLC_ALL=C locale -c tel_int_fmt\nLC_ALL=C.UTF-8 locale name_fmt",
+      "expected_status": 0,
+      "stdout": "name_fmt=\"%p%t%g%t%m%t%f\"\nname_gen=\"\"\nname_mr=\"\"\nname_mrs=\"\"\nname_miss=\"\"\nname_ms=\"\"\nname-codeset=\"UTF-8\"\ntel_int_fmt=\"+%c %a %l\"\ntel_dom_fmt=\"\"\nint_select=\"\"\nint_prefix=\"\"\ntelephone-codeset=\"UTF-8\"\npostal_fmt=\"%a%N%f%N%d%N%b%N%s %h %e %r%N%C-%z %T%N%c%N\"\ncountry_num=0\ntitle=\"C locale\"\nemail=\"bug-glibc-locales@gnu.org\"\ndate=\"2022-01-30\"\ntitle=\"ISO/IEC 14652 i18n FDCC-set\"\nterritory=\"ISO\"\ncategory=\"i18n:1999;ANSI_X3.4-1968;;;;;;;;;;;\"\nidentification-codeset=\"ANSI_X3.4-1968\"\nLC_TELEPHONE\n+%c %a %l\n%p%t%g%t%m%t%f\n",
+      "stderr": "empty"
     }
   ]
 }
