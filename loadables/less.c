@@ -389,6 +389,10 @@ typedef struct {
     int uspecial;          /* -U: backspace, tab and CR shown as ^H, ^I, ^M */
     int force;             /* -f: no binary-file question */
     char *prompt_str;      /* -P: the short prompt, in less's prompt language */
+    char *prompt_m;        /* -Pm: the medium prompt (-m) */
+    char *prompt_M;        /* -PM: the long prompt (-M) */
+    char *prompt_eq;       /* -P=: the = message */
+    char *prompt_w;        /* -Pw: the F message */
     char *logfile;         /* -o/-O: copy piped input here */
     int log_over;          /* -O: replace an existing log file */
     int clear_screen;      /* -c/-C: repaint from the top, also the first page */
@@ -2016,13 +2020,33 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         char position[32];
         snprintf (position, sizeof position, "\033[%d;1H\033[K\033[7m", prompt_row);
         bl_write (tty, position);
-        if (follow) bl_write (tty, "Waiting for data... (^X or interrupt to abort)");
+        /* man's page comes through a pipe: less learns its length at
+           its end, and never its size. */
+        if (at_end) end_known = 1;
+        bl_pctx pc = { name, top + 1, top + shown, !manual[0] || end_known ? ls->n : 0,
+                       bl_bytes (ls, top), bl_bytes (ls, top + shown - (shown > 0)),
+                       manual[0] ? 0 : bl_bytes (ls, ls->n), at_end,
+                       files->index, files->count, first_prompt,
+                       bl_bytes (ls, top + shown), 0 };
+        /* less numbers the end of the input as a line of its own when
+           the last line ends with a newline. */
+        if (pc.lines)
+            pc.plines = pc.lines + (ls->len[ls->n - 1] && ls->v[ls->n - 1][ls->len[ls->n - 1] - 1] == '\n');
+        /* The prompt -P gave for the current -m/-M setting (r77-a2-003). */
+        const char *custom = o->prompt == 'M' ? o->prompt_M : o->prompt == 'm' ? o->prompt_m
+                           : o->prompt_str;
+        if (follow && o->prompt_w) {
+            bl_prompt_eval (o->prompt_w, &pc, info, sizeof info);
+            bl_write (tty, info);
+            bl_write (tty, "... (^X or interrupt to abort)");
+        }
+        else if (follow) bl_write (tty, "Waiting for data... (^X or interrupt to abort)");
         else if (notice) bl_write (tty, notice);
-        else if (manual[0] || o->prompt_str) {
+        else if (manual[0] || custom) {
             /* man-db's prompt for less, or the one -P gave. */
             char fmt[256];
             const char *mp = getenv ("BASHOS_MAN_PROMPT");
-            if (!o->prompt_str && mp && *mp && manual[0])
+            if (!custom && mp && *mp && manual[0])
             {
                 /* man -r PROMPT or MANLESS, with $MAN_PN as the page's
                    name and section (a4-125). */
@@ -2036,22 +2060,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
                     else fmt[k++] = *q++;
                 fmt[k] = '\0';
             }
-            else if (!o->prompt_str)
+            else if (!custom)
                 snprintf (fmt, sizeof fmt, "Manual page %s ?ltline %%lt?L/%%L.:byte %%bB?s/%%s..?e (END):"
                           "?pB %%pB\\%%.. (press h for help or q to quit)", manual);
-            /* man's page comes through a pipe: less learns its length at
-               its end, and never its size. */
-            if (at_end) end_known = 1;
-            bl_pctx pc = { name, top + 1, top + shown, !manual[0] || end_known ? ls->n : 0,
-                           bl_bytes (ls, top), bl_bytes (ls, top + shown - (shown > 0)),
-                           manual[0] ? 0 : bl_bytes (ls, ls->n), at_end,
-                           files->index, files->count, first_prompt,
-                           bl_bytes (ls, top + shown), 0 };
-            /* less numbers the end of the input as a line of its own when
-               the last line ends with a newline. */
-            if (pc.lines)
-                pc.plines = pc.lines + (ls->len[ls->n - 1] && ls->v[ls->n - 1][ls->len[ls->n - 1] - 1] == '\n');
-            bl_prompt_eval (o->prompt_str ? o->prompt_str : fmt, &pc, info, sizeof info);
+            bl_prompt_eval (custom ? custom : fmt, &pc, info, sizeof info);
             bl_write (tty, info);
         }
         else if (files->count > 1 && first_prompt) {
@@ -2201,6 +2213,13 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
                 if (c == 'm') marks[mark] = top;
                 else if (marks[mark] <= last) top = marks[mark];
             }
+        }
+        else if (c == '=' && o->prompt_eq) {
+            /* -P= gave the message (r77-a2-003). */
+            char eq[sizeof info - 20];
+            bl_prompt_eval (o->prompt_eq, &pc, eq, sizeof eq);
+            snprintf (info, sizeof info, "%s  (press RETURN)", eq);
+            notice = info;
         }
         else if (c == '=') {
             size_t end = ls->n - top > (size_t)rows ? top + rows : ls->n;
@@ -2524,12 +2543,18 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
     case 'f': o->force = 1; break;
     case '#': o->shift_step = atoi (value) > 0 ? atoi (value) : 0; break;
     case 'P':
-        /* -Ps sets the short prompt (the one shown here); -Pm, -PM, -P=
-           and -Ph set the others; any other text is the short prompt. */
-        if (strchr ("mM=hw", value[0]) && value[0]) break;
-        free (o->prompt_str);
-        o->prompt_str = strdup (value + (value[0] == 's'));
+    {
+        /* -Ps (or text that names no prompt) the short prompt, -Pm the
+           medium one, -PM the long one, -P= the = message and -Pw the F
+           message (r77-a2-003); -Ph, the help prompt, is not used here. */
+        char **slot = value[0] == 'm' ? &o->prompt_m : value[0] == 'M' ? &o->prompt_M
+                    : value[0] == '=' ? &o->prompt_eq : value[0] == 'w' ? &o->prompt_w
+                    : value[0] == 'h' ? NULL : &o->prompt_str;
+        if (!slot) break;
+        free (*slot);
+        *slot = strdup (value + (value[0] && strchr ("smM=w", value[0])));
         break;
+    }
     case 'o': case 'O':
         free (o->logfile);
         o->logfile = strdup (value);
@@ -2569,7 +2594,11 @@ bl_less_reset (bl_less_opts *o, char letter)
     case 'g': case 'G': o->hilite = 0; break;
     case 'j': o->jump = 0; o->jump_frac = 0; break;
     case 'p': free (o->pattern); o->pattern = NULL; break;
-    case 'P': free (o->prompt_str); o->prompt_str = NULL; break;
+    case 'P':
+        free (o->prompt_str); free (o->prompt_m); free (o->prompt_M);
+        free (o->prompt_eq); free (o->prompt_w);
+        o->prompt_str = o->prompt_m = o->prompt_M = o->prompt_eq = o->prompt_w = NULL;
+        break;
     default: break;
     }
 }
@@ -2963,7 +2992,8 @@ less_builtin (WORD_LIST *list)
             puts ("less 668 (POSIX regular expressions)");
             puts ("bash-os pager with the options and commands of less 668.");
         }
-        free (words); free (files); free (o.pattern); free (o.prompt_str); free (o.logfile); free (o.lesskey);
+        free (words); free (files); free (o.pattern); free (o.logfile); free (o.lesskey);
+        bl_less_reset (&o, 'P');
         return r < 0 ? EX_USAGE : EXECUTION_SUCCESS;   /* 3: less quits quietly */
     }
 
@@ -3029,7 +3059,7 @@ less_builtin (WORD_LIST *list)
     free (words);
     free (files);
     free (o.pattern);
-    free (o.prompt_str);
+    bl_less_reset (&o, 'P');
     free (o.logfile);
     free (o.lesskey);
     return rc;
@@ -3055,7 +3085,8 @@ char *less_doc[] = {
     "    -R          pass ANSI colour and OSC 8 hyperlink sequences raw",
     "    -r          pass all control characters raw",
     "    -U          show backspace, tab and carriage return as ^H, ^I, ^M",
-    "    -P PROMPT   the short prompt, in less(1)'s prompt language (%f, ?e...)",
+    "    -P PROMPT   the short prompt, in less(1)'s prompt language (%f, ?e...);",
+    "                -Pm, -PM, -P= and -Pw set the -m, -M, = and F prompts",
     "    -o, -O FILE copy piped input to FILE (-O replaces an existing one)",
     "    -# N        columns per sideways scroll (RIGHT, LEFT, ESC-), ESC-()",
     "    -f          open a file that looks binary without asking",

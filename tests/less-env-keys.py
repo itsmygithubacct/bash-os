@@ -122,6 +122,27 @@ class LessEnvPrompts(LessCase):
                 self.assertNotIn("less [-", text(raw))
                 self.assertEqual(prompts(raw)[0], expect)
 
+    def test_less_custom_prompts(self):
+        """r77-a2-003: -Pm with -m, -PM with -M, -P= for = and -Pw for F
+        replace those prompts; -Ps alone leaves -m's prompt as it is."""
+        pydoc = ("-RmPmhello ?ltline %lt?L/%L.:byte %bB?s/%s..?e (END):?pB %pB\\%.. "
+                 "(press h for help or q to quit)$PMhello$")
+        raw, _ = run("less f50", ["q"], self.root, {"LESS": pydoc})
+        self.assertEqual(prompts(raw)[0], "hello line 1/50 43% (press h for help or q to quit)")
+        for command, keys, expect in [
+                ("less -m '-Pmline %lt of %L' f50", [], "line 1 of 50"),
+                ("less -M '-PMLONG %lt-%lb/%L' f50", [], "LONG 1-23/50"),
+                ("less -m -PsX f50", [], "f50 43%"),
+                ("less -M -PmX f50", [], "f50 lines 1-23/50 43%"),
+                ("less '-PsSHORT %lt' f50", [], "SHORT 1")]:
+            with self.subTest(command=command):
+                raw, status = run(command, keys + ["q"], self.root)
+                self.assertEqual((prompts(raw)[0], status), (expect, 0))
+        raw, _ = run("less '-P=EQ %lt' f50", ["=", "q"], self.root)
+        self.assertIn("EQ 1  (press RETURN)", text(raw))
+        raw, _ = run("less '-PwWAIT' f50", ["F", "\x18", "q"], self.root)
+        self.assertIn("WAIT... (^X or interrupt to abort)", text(raw))
+
 
 if __name__ == "__main__":
     unittest.main()
