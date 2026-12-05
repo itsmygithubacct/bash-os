@@ -151,6 +151,18 @@ if not args.sanitize:
     assert p.stdout == '', p.stdout
     assert p.stderr == 'ping: patterns must be specified as hex digits: zz\n', p.stderr
     print('PASS -p zz names the non-hex pattern and exits 2 before any probe')
+    # r77-a1-011: -Q is the TOS byte / IPv6 traffic class, decimal or 0x hex.
+    for family, host in [(4, '127.0.0.1'), (6, '::1')]:
+        for tos in ['16', '0x10', '0', '-1', '0xff']:
+            summary(run(f'ping -{family} -q -c 1 -W 1 -Q {tos} {host}', load=False), 1, 1, 0)
+    for tos, err in [('256', 'the decimal value of TOS bits must be in range 0-255: 256'),
+                     ('0x100', 'the decimal value of TOS bits must be in range 0-255: 256'),
+                     ('abc', 'bad TOS value: abc'), ('1x', 'bad TOS value: 1x')]:
+        p = run(f'ping -c 1 -W 1 -Q {tos} 127.0.0.1', load=False, rc=2)
+        assert p.stdout == '' and p.stderr == f'ping: {err}\n', (tos, p.stdout, p.stderr)
+    p = run('ping -T -Q 11 127.0.0.1', load=False, rc=2)
+    assert 'PROBES' in p.stderr, p.stderr
+    print('PASS -Q sets TOS/traffic class on loopback, refuses 256 and garbage; -T -Q stays probes')
 if not args.sanitize:
     # Interrupt only this owned shell. Its trap verifies that Bash's unwind
     # cleanup closed the raw/datagram socket before returning to the caller.

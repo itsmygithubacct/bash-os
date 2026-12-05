@@ -32,7 +32,6 @@
  *
  * Limitations / non-goals at v1:
  *   - No SOCK_RAW IP_HDRINCL — kernel writes the IP header
- *   - No DSCP / ToS flags
  *   - No record-route / source-route options
  *   - traceroute uses UDP probes by default (BSD-classic style)
  *
@@ -210,6 +209,23 @@ bp_parse_int (const char *s, long lo, long hi, long *out, const char *what)
   return 0;
 }
 
+/* -Q TOS as iputils reads it: decimal, or hex after 0x; trailing text is
+   an error and values above 255 are refused, both with status 2. */
+static int
+bp_parse_tos (const char *s, int *out)
+{
+  char *end;
+  long v = s[0] == '0' && (s[1] == 'x' || s[1] == 'X')
+    ? strtol (s + 2, &end, 16) : strtol (s, &end, 10);
+  if (*end)
+    { builtin_error ("bad TOS value: %s", s); return -1; }
+  if ((int) v > 255)
+    { builtin_error ("the decimal value of TOS bits must be in range 0-255: %d", (int) v);
+      return -1; }
+  *out = (int) v;
+  return 0;
+}
+
 /* Strict double parser for -W/-i flags (seconds, with subsecond precision).
    NaN-safe range check uses !(v >= lo && v <= hi). */
 static int
@@ -314,6 +330,7 @@ struct bp_options {
   const char *source;
   int ttl, sndbuf, pmtu, stamp, audible, outstanding, adaptive, verbose, bind_src, rr;
   int numeric, names, flood;
+  int tos, tos_set;
   unsigned char pattern[16];
   int pattern_len;
 };
@@ -333,6 +350,10 @@ bp_socket_options (int fd, int family, const struct bp_options *o)
   }
   if (o->ttl && setsockopt (fd, ip, family == AF_INET ? IP_TTL : IPV6_UNICAST_HOPS,
                              &o->ttl, sizeof o->ttl)) return -1;
+  /* -Q: the IPv4 TOS byte or the IPv6 traffic class, as iputils sets them. */
+  if (o->tos_set && o->tos
+      && setsockopt (fd, ip, family == AF_INET ? IP_TOS : IPV6_TCLASS,
+                     &o->tos, sizeof o->tos)) return -1;
   if (o->sndbuf && setsockopt (fd, SOL_SOCKET, SO_SNDBUF, &o->sndbuf, sizeof o->sndbuf)) return -1;
   if (o->pmtu >= 0 && setsockopt (fd, ip, family == AF_INET ? IP_MTU_DISCOVER : IPV6_MTU_DISCOVER,
                                    &o->pmtu, sizeof o->pmtu)) return -1;
@@ -998,6 +1019,7 @@ ping_builtin (WORD_LIST *list)
   int interval_set = 0;
   double timeout_ms = 1000.0;
   double deadline_ms = 0;
+  const char *q_arg = NULL;
   int datalen = 56;
   struct bp_options options = {.pmtu = -1};
 
@@ -1094,10 +1116,9 @@ ping_builtin (WORD_LIST *list)
               }
             datalen = (int) lv; break;
           }
-        case 'Q':
-          if (bp_parse_int (list_optarg, 1, 10, &lv, "-Q PROBES") < 0)
-            return (EX_USAGE);
-          probes_per_hop = (int) lv; break;
+        /* -Q is the TOS byte for echo probes and probes per hop for -T,
+           which may come later on the line, so it is read after the loop. */
+        case 'Q': q_arg = list_optarg; break;
         CASE_HELPOPT;
         default:
           builtin_usage ();
@@ -1105,6 +1126,20 @@ ping_builtin (WORD_LIST *list)
         }
     }
   list = loptend;
+
+  if (q_arg && trace_mode)
+    {
+      long lv;
+      if (bp_parse_int (q_arg, 1, 10, &lv, "-Q PROBES") < 0)
+        return (EX_USAGE);
+      probes_per_hop = (int) lv;
+    }
+  else if (q_arg)
+    {
+      if (bp_parse_tos (q_arg, &options.tos) < 0)
+        return (EX_USAGE);
+      options.tos_set = 1;
+    }
 
   if (list == 0)
     {
@@ -1183,9 +1218,11 @@ char *ping_doc[] = {
   "    -H           ping: look up a name for numeric destinations too",
   "    -q           ping: quiet output (summary only)",
   "    -s SIZE      ping: payload bytes per request (default 56)",
+  "    -Q TOS       ping: IPv4 TOS byte or IPv6 traffic class, decimal",
+  "                 or 0x hex, 0-255",
   "    -T           traceroute mode (UDP probes, incremental TTL)",
   "    -m MAX_TTL   trace: maximum TTL (default 30)",
-  "    -Q PROBES    trace: probes per hop (default 3)",
+  "    -Q PROBES    with -T: probes per hop (default 3)",
   "",
   "Exit status: 0 on success (any reply / target reached), 1 otherwise.",
   (char *) NULL
@@ -1196,7 +1233,7 @@ struct builtin bashping_struct = {
   ping_builtin,
   BUILTIN_ENABLED,
   ping_doc,
-  "bashping [-4|-6] [-T] [-q] [-c N] [-W T] [-w D] [-i I] [-m MAX_TTL] [-Q PROBES] HOST",
+  "bashping [-4|-6] [-T] [-q] [-c N] [-W T] [-w D] [-i I] [-Q TOS] [-m MAX_TTL] HOST",
   0
 };
 
