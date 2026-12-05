@@ -2171,7 +2171,18 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         case '0': case '\0': case '7':
         default: {
             mkpath_parents(name, 0755);
-            if(unlink(name) < 0 && errno != ENOENT && errno != EISDIR){
+            int un = unlink(name);
+            /* GNU tar replaces an empty directory in the way of a file and
+               refuses a non-empty one with its O_EXCL open's EEXIST. */
+            if(un < 0 && options->tar_mode && (errno == EISDIR || errno == EPERM)){
+                struct stat dst; int e = errno;
+                if(lstat(name, &dst) == 0 && S_ISDIR(dst.st_mode)){
+                    if(rmdir(name) == 0) un = 0;
+                    else if(errno == ENOTEMPTY) errno = EEXIST;
+                }
+                else errno = e;
+            }
+            if(un < 0 && errno != ENOENT && errno != EISDIR){
                 builtin_error(options->tar_mode ? "%s: Cannot open: %s" : "%s: %s", name, strerror(errno));
                 rc = EXECUTION_FAILURE;
                 skip_bytes(f, body_padded); break;

@@ -585,6 +585,20 @@
       "script": "set -e\nmkdir tree from_builtin from_gnu\nprintf payload > tree/f\n/usr/bin/python3 - <<'PYTHON'\nimport os\nfor path in ('tree', 'tree/f'):\n    os.setxattr(path, 'user.label%=', b'blue\\x00\\xff\\nred')\n    os.setxattr(path, 'user.empty', b'')\nPYTHON\ntar --xattrs --format=pax -cf ours.tar tree\n/usr/bin/tar --xattrs -xf ours.tar -C from_builtin\n/usr/bin/tar --xattrs --format=pax -cf gnu.tar tree\ntar --xattrs -xf gnu.tar -C from_gnu\n/usr/bin/python3 - <<'PYTHON'\nimport os\nfor dest in ('from_builtin', 'from_gnu'):\n    for path in ('tree', 'tree/f'):\n        for key in ('user.label%=', 'user.empty'):\n            assert os.getxattr(dest + '/' + path, key) == os.getxattr(path, key)\nPYTHON\nrm ours.tar gnu.tar",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r77-empty-dir-replaced-by-file",
+      "kind": "parity",
+      "purpose": "r77-a3-002: extracting a regular file over an existing empty directory replaces the directory (GNU's default); a non-empty directory is kept and the member fails with status 2.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "stat",
+        "rm"
+      ],
+      "script": "echo hi > a.txt\n/usr/bin/tar -cf t.tar a.txt\nrm a.txt\nmkdir -p out/a.txt full/a.txt/keep\ntar -xf t.tar -C out\n/usr/bin/stat -c %F out/a.txt\ncat out/a.txt\nrc=0\ntar -xf t.tar -C full 2>/dev/null || rc=$?\necho \"rc=$rc\"\n/usr/bin/stat -c %F full/a.txt\nrm t.tar",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
