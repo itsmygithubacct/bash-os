@@ -400,6 +400,9 @@ typedef struct {
     double jump_frac;      /* -j .N: the target as a fraction of the screen */
     char *lesskey;         /* --lesskey-src FILE */
     long start_pct;        /* +N% / +Np, -1 for none */
+    int search_how;        /* 0: a new search covers the whole screen;
+                              1 (-a): it skips the screen; 2 (-A): every
+                              search starts after the target line */
 } bl_less_opts;
 
 /* Search highlighting while a page is drawn (a4-120): the pattern, and
@@ -948,6 +951,33 @@ bl_find (const bl_lines *ls, const char *pat, size_t from, int reverse, size_t *
     return 0;
 }
 
+/* Find the COUNT-th match of PAT for a search typed (REPEAT 0) or repeated
+   with n, N or an empty pattern (REPEAT 1), as less 668 starts them: a new
+   search starts at the screen's top line going forward and its bottom line
+   going back; a repeated one just after or before the target line AT; with
+   -a both skip the lines on the screen. */
+static int
+bl_search (const bl_lines *ls, const bl_less_opts *o, const char *pat, int reverse,
+           int repeat, size_t top, size_t shown, size_t at, size_t count, size_t *hit)
+{
+    size_t from;
+    if (o->search_how == 1) {
+        if (reverse && top == 0) return 0;
+        from = reverse ? top - 1 : top + shown;
+    } else if (o->search_how == 0 && !repeat)
+        from = reverse ? top + (shown ? shown - 1 : 0) : top;
+    else {
+        if (reverse && at == 0) return 0;
+        from = reverse ? at - 1 : at + 1;
+    }
+    for (size_t k = count ? count : 1; ; ) {
+        if (!bl_find (ls, pat, from, reverse, hit, o->icase)) return 0;
+        if (--k == 0) return 1;
+        if (reverse && *hit == 0) return 0;
+        from = reverse ? *hit - 1 : *hit + 1;
+    }
+}
+
 /* Search history, as less keeps it in its history file (a4-113). */
 #define BL_HIST_MAX 100
 static char *bl_hist[BL_HIST_MAX];
@@ -1445,6 +1475,18 @@ bl_less_toggle (bl_less_opts *o, int letter, int change)
     case '~':
         if (change) o->no_tilde = !o->no_tilde;
         return o->no_tilde ? "Don't display tildes after end of file" : "Display tildes after end of file";
+    case 'a': case 'A':
+        /* A three-way option, toggled as less 668 does: -a skips the
+           screen, or starts after the target when it already skipped it;
+           -A starts after the target, or covers the whole screen again
+           unless that was already the mode. */
+        if (change) {
+            if (letter == 'a') o->search_how = o->search_how == 1 ? 2 : 1;
+            else o->search_how = o->search_how == 0 ? 2 : 0;
+        }
+        return o->search_how == 1 ? "Search skips displayed screen"
+             : o->search_how == 2 ? "Search includes displayed screen"
+             : "Search includes all of displayed screen";
     case 'F':
         if (change) o->quit_if_one = !o->quit_if_one;
         return o->quit_if_one ? "Quit if end of file on first screen" : "Don't quit if end of file on first screen";
@@ -2184,8 +2226,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         {
             char pat[128];
             int pr = bl_prompt_edit (tty, c == '/' ? "/" : "?", pat, sizeof pat, 1);
-            /* An empty pattern repeats the last one (a4-113). */
-            if (pr == 0 && !pat[0] && last_pat[0])
+            /* An empty pattern repeats the last one (a4-113), starting
+               after the target line as n does. */
+            int repeat = pr == 0 && !pat[0] && last_pat[0];
+            if (repeat)
                 snprintf (pat, sizeof pat, "%s", last_pat);
             if (pr == 0 && pat[0])
             {
@@ -2193,9 +2237,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
                 strncpy (last_pat, pat, sizeof last_pat - 1);
                 last_pat[sizeof last_pat - 1] = '\0';
                 last_reverse = (c == '?');
-                size_t hit = top, tl = bl_jump_off (o, rows), at = top + tl;
-                size_t start = last_reverse ? (at ? at - 1 : 0) : at + 1;
-                if (bl_find (ls, last_pat, start, last_reverse, &hit, o->icase))
+                size_t hit = top, tl = bl_jump_off (o, rows);
+                if (bl_search (ls, o, last_pat, last_reverse, repeat, top, shown,
+                               top + tl, numbered ? count : 1, &hit))
                     top = hit > tl ? hit - tl : 0, found = hit, hl_off = 0;
                 else notice = "Pattern not found  (press RETURN)";
             }
@@ -2206,8 +2250,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             int rev = (c == 'N') ? !last_reverse : last_reverse;
             size_t hit = top, tl = bl_jump_off (o, rows);
             size_t at = found != SIZE_MAX && found >= top && found <= top + tl ? found : top + tl;
-            size_t start = rev ? (at ? at - 1 : 0) : at + 1;
-            if (bl_find (ls, last_pat, start, rev, &hit, o->icase))
+            if (bl_search (ls, o, last_pat, rev, 1, top, shown, at,
+                           numbered ? count : 1, &hit))
                 top = hit > tl ? hit - tl : 0, found = hit, hl_off = 0;
             else notice = "Pattern not found  (press RETURN)";
         }
@@ -2362,6 +2406,8 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
 {
     switch (letter)
     {
+    case 'a': o->search_how = 1; break;
+    case 'A': o->search_how = 2; break;
     case 'e': o->eof_quit = o->eof_quit == 2 ? 2 : 1; break;
     case 'E': o->eof_quit = 2; break;
     case 'F': o->quit_if_one = 1; break;
@@ -2424,6 +2470,7 @@ bl_less_reset (bl_less_opts *o, char letter)
 {
     switch (letter)
     {
+    case 'a': case 'A': o->search_how = 0; break;
     case 'e': case 'E': o->eof_quit = 0; break;
     case 'F': o->quit_if_one = 0; break;
     case 'i': case 'I': o->icase = 0; break;

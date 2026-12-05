@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""less on a terminal: where searches start, paging at the end of the
+file, runtime options and prompt percentages, as in less 668.
+
+Each case runs `less ARGS FILE` from the bash-os binary on an 80x24
+pseudo-terminal (TERM=xterm, C.UTF-8), types the keys one at a time, and
+checks the last screen less painted: its first line and its prompt. The
+expected values were taken from Debian's less 668 on the same terminal.
+FILE is "line 1" .. "line 60", with " needle" after line 30.
+
+Usage: python3 tests/less-search-paging.py [BASH]"""
+
+import fcntl
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+
+BINARY = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash").resolve())
+ROWS, COLS = 24, 80
+
+
+def read_quiet(master, out, idle=0.3, limit=5.0):
+    """Collect output until the terminal has been quiet for IDLE seconds."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if not select.select([master], [], [], idle)[0]:
+            return
+        try:
+            data = os.read(master, 65536)
+        except OSError:
+            return
+        if not data:
+            return
+        out.extend(data)
+
+
+def run_less(args, keys, root, files=("f60",)):
+    """The bytes less writes while KEYS are typed, then q."""
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+    env = {"PATH": "", "TERM": "xterm", "LC_ALL": "C.UTF-8", "HOME": str(root),
+           "LESSHISTFILE": "-"}
+
+    def attach():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    process = subprocess.Popen([BINARY, "--noprofile", "--norc", "-c",
+                                f"less {args} {' '.join(files)}"], cwd=root, env=env,
+                               stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach)
+    os.close(slave)
+    out = bytearray()
+    try:
+        read_quiet(master, out)
+        for key in keys:
+            os.write(master, key.encode() if isinstance(key, str) else key)
+            read_quiet(master, out)
+        os.write(master, b"q")
+        read_quiet(master, out)
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=5)
+        os.close(master)
+    return bytes(out)
+
+
+SGR = re.compile(rb"\033\[[0-9;]*m")
+
+
+def last_screen(raw):
+    """(first line, prompt) of the last page painted before q."""
+    start = raw.rfind(b"\033[H\033[J")
+    page, _, rest = raw[start + 6:].partition(b"\033[%d;1H\033[K" % ROWS)
+    first = SGR.sub(b"", page.split(b"\n", 1)[0]).rstrip(b"\r").decode()
+    prompt = rest.split(b"\033[m", 1)[0]
+    prompt = SGR.sub(b"", prompt).decode()
+    return first, prompt
+
+
+class LessSearchPaging(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="bash-os-less-paging-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        lines = [f"line {i}" + (" needle" if i == 30 else "") for i in range(1, 61)]
+        (self.root / "f60").write_text("\n".join(lines) + "\n")
+
+    def check(self, cases):
+        for name, args, keys, top, prompt in cases:
+            with self.subTest(name=name):
+                got = last_screen(run_less(args, keys, self.root))
+                self.assertEqual(got, (top, prompt))
+
+    def test_search_start_and_count(self):
+        """r76-a2-003: a new forward search starts at the top line, a
+        backward one at the bottom line; -a skips the screen; n starts after
+        the target; a count picks the Nth match."""
+        self.check([
+            ("forward-includes-top", "", ["/line 1\r"], "line 1", ":"),
+            ("n-after-target", "", ["/line 1\r", "n"], "line 10", ":"),
+            ("a-skips-screen", "-a", ["/line 1\r"], "line 1",
+             "Pattern not found  (press RETURN)"),
+            ("a-finds-below", "-a", ["/line 3\r"], "line 30 needle", ":"),
+            ("backward-includes-bottom", "", ["G", "?line 5\r"], "line 59", "(END)"),
+            ("count-forward", "", ["2", "/line 2\r"], "line 20", ":"),
+            ("count-backward", "", ["G", "2", "?line 4\r"], "line 48", "(END)"),
+            ("count-n", "", ["/line 2\r", "3", "n"], "line 22", ":"),
+            ("toggle-a", "", ["-", "a"], "line 1",
+             "Search skips displayed screen  (press RETURN)"),
+            ("toggle-a-search", "", ["-", "a", "\r", "/line 1\r"], "line 1",
+             "Pattern not found  (press RETURN)"),
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()
