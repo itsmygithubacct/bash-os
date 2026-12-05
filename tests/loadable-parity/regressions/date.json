@@ -342,6 +342,15 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "unset TZ\ndate -d @0 +%Z >/dev/null\nexport TZ=Asia/Tokyo\ndate -d @0 '+%Z %H'\nTZ=UTC date -d @0 '+%Z %H'\ndate -d @0 '+%Z %H'\nTZ=Europe/Paris; export TZ\ndate -d @0 '+%Z %H'"
+    },
+    {
+      "id": "r76-a3-010-unknown-and-wide-nsec",
+      "kind": "parity",
+      "purpose": "An unknown or trailing percent conversion is copied literally and the rest of the format is still applied. A nanosecond width above nine digits is padded on the right. Real conversions, including E and O modifiers, stay formatted.",
+      "requires": ["date"],
+      "script": "export TZ=UTC0\ndate -d @86400 '+%Q'\ndate -d @86400 '+a%Qb'\ndate -d @86400 '+%Y-%m-%d %Q'\ndate -d @86400 '+100%'\ndate -d @86400 '+%!'\ndate -d @86400 '+[%J]'\ndate -d @86400 '+%E'\ndate -d @86400 '+%+'\ndate -d @86400 '+%10N'\ndate -d @86400 '+%Y-%m-%d'\ndate -d @86400 '+%%'\ndate -d @86400 '+%-5d|%05e'\ndate -d @86400 '+%9N'\ndate -d @86400 '+%EY'\ndate -d @86400 '+%EC'\ndate -d @86400 '+%Od'\ndate -d @86400 '+%OY'\ndate -d @86400 '+%10Q'\ndate -d @86400 '+%5Q'\ndate -d @86400 '+%_10Q'\ndate -d @86400 '+%010Q'\ndate -d @86400 '+%-10Q'\ndate -d @86400 '+%-10N'\ndate -d @86400 '+%_10N'\ndate -d @86400 '+%010N'\ndate -d @86400.123456789 '+%10N'\ndate -d @86400.123456789 '+%3N'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

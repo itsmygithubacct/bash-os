@@ -219,19 +219,49 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
         char spec = (k < len) ? fmt[k] : '\0';
         int have_flags = (k > i + 1);   /* anything between '%' and spec */
 
-        /* Sub-second precision: %N (9 digits) or a requested prefix. */
+        /* Sub-second precision. The field is a prefix of the 9-digit
+           nanosecond value, or the whole field when the width is absent
+           or greater than 9. A wider field pads on the right with zeros.
+           The last of '-' and '_' drops trailing zeros (a bare zero stays
+           "0"): '-' does not pad, '_' pads with spaces on the right. */
         if (spec == 'N') {
-            /* width digits present and > 0 => that many; otherwise bare %N
-               which GNU treats as 9-digit nanoseconds. */
-            size_t digits = (width_start < k && width > 0) ? width : 9;
-            if (digits > 9) digits = 9;
-            char nbuf[10];
-            snprintf (nbuf, sizeof nbuf, "%09ld", nsec);
-            nbuf[digits] = '\0';
-            if (bd_buf_append (&out, &cap, &j, nbuf, digits) < 0) {
+            int pad_kind = 0;
+            for (size_t f = i + 1; f < width_start; f++)
+                if (fmt[f] == '-' || fmt[f] == '_' || fmt[f] == '0')
+                    pad_kind = fmt[f];
+            char prefix[16];
+            snprintf (prefix, sizeof prefix, "%09ld", nsec < 0 ? 0 : nsec);
+            size_t keep = 9;
+            if (width_start < k && width > 0 && width < 9)
+                keep = width;
+            prefix[keep] = '\0';
+            if ((pad_kind == '-' || pad_kind == '_') && width > 0) {
+                while (keep > 1 && prefix[keep - 1] == '0')
+                    prefix[--keep] = '\0';
+            }
+            size_t pad = 0;
+            char fill = '0';
+            if (pad_kind != '-' && width > keep) {
+                pad = width - keep;
+                if (pad > 4096)
+                    pad = 4096;
+                if (pad_kind == '_')
+                    fill = ' ';
+            }
+            char *nbuf = malloc (keep + pad + 1);
+            if (!nbuf) {
                 free (out);
                 return NULL;
             }
+            memcpy (nbuf, prefix, keep);
+            memset (nbuf + keep, fill, pad);
+            nbuf[keep + pad] = '\0';
+            if (bd_buf_append_literal (&out, &cap, &j, nbuf) < 0) {
+                free (nbuf);
+                free (out);
+                return NULL;
+            }
+            free (nbuf);
             i = k;
             continue;
         }
@@ -401,17 +431,73 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
             continue;
         }
 
-        /* Fallback: copy the whole "%[flags][width]spec" verbatim so the
-           later strftime pass handles already-working specs (%-d, %_d, %0d,
-           %0e, plain %B, etc.) exactly as before. */
-        (void) have_flags;
-        {
-            size_t runlen = (spec ? (k - i + 1) : (k - i));
+        /* %E and %O are modifiers only when the next character is a
+           conversion they apply to (%EY, %Od). Copy that through, flags
+           and width included, for strftime. A bare %E or %OY is literal. */
+        if ((spec == 'E' || spec == 'O') && k + 1 < len) {
+            char next = fmt[k + 1];
+            const char *ok = (spec == 'E') ? "cCxXyY" : "deHIjmMSuUVwWy";
+            if (strchr (ok, next)) {
+                size_t runlen = (k + 1) - i + 1;
+                if (bd_buf_append (&out, &cap, &j, fmt + i, runlen) < 0) {
+                    free (out);
+                    return NULL;
+                }
+                i = k + 1;
+                continue;
+            }
+        }
+
+        /* A conversion strftime implements, copied verbatim so flags such
+           as %-d still reach it. */
+        if (spec && strchr ("aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%", spec)) {
+            size_t runlen = k - i + 1;
             if (bd_buf_append (&out, &cap, &j, fmt + i, runlen) < 0) {
                 free (out);
                 return NULL;
             }
-            i += runlen - 1;
+            i = k;
+            continue;
+        }
+
+        /* Unknown conversion, or a trailing '%': copy the conversion text
+           and pad on the left to an explicit width. The last of '-', '_'
+           and '0' wins (no pad, spaces, zeros); with none of them, spaces.
+           Each '%' is doubled so strftime prints it and cannot reject the
+           rest of the format. */
+        (void) have_flags;
+        {
+            int pad_kind = 0;
+            size_t text_end = spec ? k + 1 : k;
+            size_t text_len = text_end - i;
+            size_t pad = 0;
+            char fill = ' ';
+            char *lit;
+            for (size_t f = i + 1; f < width_start; f++)
+                if (fmt[f] == '-' || fmt[f] == '_' || fmt[f] == '0')
+                    pad_kind = fmt[f];
+            if (pad_kind == '0')
+                fill = '0';
+            if (pad_kind != '-' && width > text_len) {
+                pad = width - text_len;
+                if (pad > 4096)
+                    pad = 4096;
+            }
+            lit = malloc (pad + text_len + 1);
+            if (!lit) {
+                free (out);
+                return NULL;
+            }
+            memset (lit, fill, pad);
+            memcpy (lit + pad, fmt + i, text_len);
+            lit[pad + text_len] = '\0';
+            if (bd_buf_append_literal (&out, &cap, &j, lit) < 0) {
+                free (lit);
+                free (out);
+                return NULL;
+            }
+            free (lit);
+            i = spec ? k : (k ? k - 1 : 0);
         }
     }
     out[j] = '\0';
@@ -974,7 +1060,7 @@ char *date_doc[] = {
     "                 print GNU ISO-8601 form; FMT is date, hours, minutes, seconds, ns",
     "    --rfc-3339=FMT",
     "                 print GNU RFC 3339 form; FMT is date, seconds, ns",
-    "    +FORMAT      strftime(3) format plus GNU %N / %[1-9]N, %q, %:z/%::z/%:::z,",
+    "    +FORMAT      strftime(3) format plus GNU %N with an optional width, %q, %:z/%::z/%:::z,",
     "                 case-fold %^X/%#X, and zero-padded %0k/%0l forms",
     "                 Default: %a %b %e %T %Z %Y",
     (char *)NULL
