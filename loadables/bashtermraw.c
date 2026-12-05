@@ -1612,18 +1612,26 @@ btr_stty (WORD_LIST *args)
 
   if (req_is >= 0 || req_os >= 0)
     {
-      speed_t is = req_is >= 0 ? (speed_t) req_is : cfgetispeed (&t);
-      speed_t os = req_os >= 0 ? (speed_t) req_os : cfgetospeed (&t);
-      if (is != 0 && is != os)
+      /* One requested speed applies to both directions. Two different
+         speeds are still refused, including an input speed of 0 paired
+         with another output speed, which follows the same rule as before. */
+      speed_t sp;
+      if (req_is >= 0 && req_os >= 0)
         {
-          fflush (stdout);
-          fprintf (stderr, "stty: asymmetric input (%lu), output (%lu) speeds not supported\n",
-                   bst_speed_baud (is), bst_speed_baud (os));
-          rc = 1;
-          goto done;
+          if (req_is != 0 && req_is != req_os)
+            {
+              fflush (stdout);
+              fprintf (stderr, "stty: asymmetric input (%lu), output (%lu) speeds not supported\n",
+                       bst_speed_baud ((speed_t) req_is), bst_speed_baud ((speed_t) req_os));
+              rc = 1;
+              goto done;
+            }
+          sp = (speed_t) req_os;
         }
-      cfsetospeed (&want, os);
-      cfsetispeed (&want, os);
+      else
+        sp = req_os >= 0 ? (speed_t) req_os : (speed_t) req_is;
+      cfsetospeed (&want, sp);
+      cfsetispeed (&want, sp);
     }
   if (set_termios)
     {
