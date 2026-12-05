@@ -406,6 +406,18 @@ bsshd_session_child_signals (void)
     }
 }
 
+/* Every session child: a session and process group of its own, as a
+   login gives on other systems, so sid/pgid selections (pgrep -s 0,
+   kill 0) cover only this session and not /init or the listener. A pty
+   child has already called setsid before opening its terminal. */
+static void
+bsshd_session_child_enter (const bsshd_target_user *target)
+{
+  (void) target;
+  if (getsid (0) != getpid ())
+    setsid ();
+}
+
 static const char *bsshd_runtime_dir (void)
 {
   const char *env = getenv ("BASHSSHD_RUN_DIR");
@@ -1028,6 +1040,7 @@ static int run_local (const char *cmd, const char *infile,
   if (pid == 0)
     {
       bsshd_child_guard_child_end (&guard);
+      bsshd_session_child_enter (target);
       close (op[0]); close (ep[0]);
       if (infile)
         {
@@ -1124,6 +1137,7 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
   if (pid == 0)
     {
       bsshd_child_guard_child_end (&guard);
+      bsshd_session_child_enter (target);
       close (ip[1]); close (op[0]); close (ep[0]);
       if (dup2 (ip[0], STDIN_FILENO) < 0 || dup2 (op[1], STDOUT_FILENO) < 0
           || dup2 (ep[1], STDERR_FILENO) < 0)
@@ -1919,6 +1933,7 @@ bsshd_spawn_local (const char *cmd, const char *infile,
   if (pid == 0)
     {
       bsshd_child_guard_child_end (&guard);
+      bsshd_session_child_enter (target);
       close (op[0]); close (ep[0]);
       if (infile)
         {
@@ -1988,6 +2003,7 @@ bsshd_spawn_pty_shell (const bsshd_target_user *target, int rows, int cols,
       bsshd_install_default_term_handlers ();
       if (setsid () < 0)
         _exit (126);
+      bsshd_session_child_enter (target);
       int sfd = open (slave, O_RDWR);
       if (sfd < 0)
         _exit (126);
