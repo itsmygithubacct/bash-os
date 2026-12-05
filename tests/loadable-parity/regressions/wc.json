@@ -280,6 +280,15 @@
       "script": "printf 'one two\\nthree\\n' > a\nwc --total=bogus a || echo \"rc=$?\"\nwc --total=a a || echo \"rc=$?\"\nwc --total= a || echo \"rc=$?\"\nwc --total </dev/null || echo \"rc=$?\"\nwc --total=only nosuch a || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r76-a3-003-directory",
+      "kind": "parity",
+      "purpose": "A directory operand is diagnosed once as a directory and still contributes a zero count line. A regular file is unchanged.",
+      "requires": ["wc"],
+      "script": "printf 'a\\n' > f\nwc . || echo rc=$?\nwc -l . || echo rc=$?\nwc -w . || echo rc=$?\nwc -c . || echo rc=$?\nwc -m . || echo rc=$?\nwc . f || echo rc=$?\nwc -l f",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

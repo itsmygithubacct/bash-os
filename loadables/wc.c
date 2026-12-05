@@ -573,18 +573,22 @@ wc_main (WORD_LIST *list)
                 rc = EXECUTION_FAILURE;
                 continue;
             }
+            int is_dir = 0;
             if (!from_stdin) {
                 struct stat dst;
                 if (fstat (fileno (f), &dst) == 0 && S_ISDIR (dst.st_mode)) {
-                    /* GNU wc: diagnose + exit 1, but still emit a 0/0/0
-                       count line (reading the dir fd yields 0 bytes). */
+                    /* GNU wc: one diagnostic, status 1, and a zero count
+                       line. Do not read the directory: that adds a second
+                       "read error" line. */
                     builtin_error ("%s: Is a directory", names[k]);
                     rc = EXECUTION_FAILURE;
+                    is_dir = 1;
                 }
             }
             bwc_counts c = {0};
-            bwc_count_selected (f, &c, lflag, wflag, cflag, mflag, Lflag);
-            if (ferror (f)) {
+            if (!is_dir)
+                bwc_count_selected (f, &c, lflag, wflag, cflag, mflag, Lflag);
+            if (!is_dir && ferror (f)) {
                 builtin_error ("read error: %s", strerror (errno ? errno : EIO));
                 rc = EXECUTION_FAILURE;
             }
@@ -647,18 +651,22 @@ wc_main (WORD_LIST *list)
                 rc = EXECUTION_FAILURE;
                 continue;
             }
+            int is_dir = 0;
             if (!from_stdin) {
                 struct stat dst;
                 if (fstat (fileno (f), &dst) == 0 && S_ISDIR (dst.st_mode)) {
-                    /* GNU wc: diagnose + exit 1, but still emit a 0/0/0
-                       count line (reading the dir fd yields 0 bytes). */
+                    /* GNU wc: one diagnostic, status 1, and a zero count
+                       line. Do not read the directory: that adds a second
+                       "read error" line. */
                     builtin_error ("%s: Is a directory", p->word->word);
                     rc = EXECUTION_FAILURE;
+                    is_dir = 1;
                 }
             }
             bwc_counts c = {0};
-            bwc_count_selected (f, &c, lflag, wflag, cflag, mflag, Lflag);
-            if (ferror (f)) {
+            if (!is_dir)
+                bwc_count_selected (f, &c, lflag, wflag, cflag, mflag, Lflag);
+            if (!is_dir && ferror (f)) {
                 builtin_error ("read error: %s", strerror (errno ? errno : EIO));
                 rc = EXECUTION_FAILURE;
             }
