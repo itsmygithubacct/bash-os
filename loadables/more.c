@@ -123,6 +123,14 @@ typedef struct {
     int have_search, count;
     off_t bytes, size;
     long line_no;
+    /* Lines a search read ahead (context and the match), replayed by
+       bm_read_line so they go through the normal display path. */
+    char *back[5];
+    size_t back_len[5];
+    int back_n, back_i;
+    /* The last lines a search read, kept here so an interrupt frees them. */
+    char *keep[3];
+    size_t keep_len[3];
 } bm_session;
 
 static void
@@ -133,6 +141,8 @@ bm_cleanup (void *arg)
     if (s->tty >= 0) close (s->tty);
     bm_restore_sigwinch (&s->old_winch, s->have_winch);
     if (s->have_search) regfree (&s->search);
+    for (int i = 0; i < 5; i++) free (s->back[i]);
+    for (int i = 0; i < 3; i++) free (s->keep[i]);
     free (s->line);
 }
 
@@ -286,6 +296,20 @@ bm_prompt_search (bm_session *s, char *buf, size_t bufsz)
 static ssize_t
 bm_read_line (bm_session *s, FILE *f)
 {
+    if (s->back_i < s->back_n) {
+        size_t len = s->back_len[s->back_i];
+        if (len + 1 > s->cap) {
+            char *grown = realloc (s->line, len + 1);
+            if (!grown) { errno = ENOMEM; return -1; }
+            s->line = grown;
+            s->cap = len + 1;
+        }
+        memcpy (s->line, s->back[s->back_i], len + 1);
+        free (s->back[s->back_i]);
+        s->back[s->back_i++] = NULL;
+        ++s->line_no;
+        return (ssize_t) len;
+    }
     for (;;) {
         QUIT;
         ssize_t n = getline (&s->line, &s->cap, f);
@@ -426,6 +450,69 @@ write_error:
     return EXECUTION_FAILURE;
 }
 
+/* Read forward to the COUNT-th line matching RE, as util-linux more's
+   search does: the screen then starts two lines above the match. When the
+   match is within three lines, it starts at the first line read instead;
+   otherwise "...skipping" marks the gap. Returns 1 when found (with the
+   lines queued for bm_read_line), 0 at end of input, -1 on error. */
+static int
+bm_search (bm_session *s, FILE *f, regex_t *re, long count)
+{
+    char **keep = s->keep;
+    size_t *keep_len = s->keep_len;
+    long read_lines = 0;
+    ssize_t n;
+    int found = 0;
+    if (count < 1) count = 1;
+    while ((n = bm_read_line (s, f)) != -1) {
+        read_lines++;
+        free (keep[0]);
+        keep[0] = keep[1]; keep_len[0] = keep_len[1];
+        keep[1] = keep[2]; keep_len[1] = keep_len[2];
+        keep[2] = malloc ((size_t) n + 1);
+        if (!keep[2]) { found = -1; break; }
+        memcpy (keep[2], s->line, (size_t) n + 1);
+        keep_len[2] = (size_t) n;
+        /* REG_STARTEND also searches past embedded NUL bytes. */
+        regmatch_t bounds = { .rm_so = 0, .rm_eo = (regoff_t) n };
+        if (n <= INT_MAX && regexec (re, s->line, 1, &bounds, REG_STARTEND) == 0
+            && --count == 0) {
+            found = 1;
+            break;
+        }
+    }
+    if (found == 1) {
+        int queued = read_lines < 3 ? (int) read_lines : 3;
+        if (read_lines > 3) fputs ("\n...skipping\n", stdout);
+        /* Queued lines the search did not reach still follow the match. */
+        char *rest[5];
+        size_t rest_len[5];
+        int nrest = 0;
+        for (int i = s->back_i; i < s->back_n; i++) {
+            rest[nrest] = s->back[i];
+            rest_len[nrest++] = s->back_len[i];
+            s->back[i] = NULL;
+        }
+        s->back_i = 0;
+        s->back_n = queued + nrest;
+        for (int i = 0; i < queued; i++) {
+            s->back[i] = keep[3 - queued + i];
+            s->back_len[i] = keep_len[3 - queued + i];
+            keep[3 - queued + i] = NULL;
+        }
+        for (int i = 0; i < nrest; i++) {
+            s->back[queued + i] = rest[i];
+            s->back_len[queued + i] = rest_len[i];
+        }
+        s->line_no -= queued + nrest;
+    }
+    for (int i = 0; i < 3; i++) {
+        free (keep[i]);
+        keep[i] = NULL;
+    }
+    return found;
+}
+
 /* -s squeezes blank-line runs, +NUM starts at line NUM and +/PATTERN at
    the first line matching PATTERN. Like util-linux more these affect the
    terminal display only; other output is a plain copy. */
@@ -450,20 +537,11 @@ bm_pager (FILE *f, int rows, int hint)
     ssize_t n;
     if (bm_start_pat) {
         regex_t re;
-        if (regcomp (&re, bm_start_pat, REG_NEWLINE | REG_NOSUB) == 0) {
-            long pos;
-            for (;;) {
-                pos = ftell (f);
-                if ((n = bm_read_line (&s, f)) == -1) break;
-                if (regexec (&re, s.line, 0, NULL, 0) == 0) {
-                    if (pos >= 0 && fseek (f, pos, SEEK_SET) == 0) { --s.line_no; break; }
-                    if (fwrite (s.line, 1, (size_t) n, stdout) != (size_t) n) { regfree (&re); goto write_error; }
-                    shown = 1;
-                    break;
-                }
-            }
+        if (regcomp (&re, bm_start_pat, REG_NEWLINE) == 0) {
+            int found = bm_search (&s, f, &re, 1);
             regfree (&re);
-            if (n == -1) {
+            if (found < 0) goto input_done;
+            if (found == 0) {
                 fputs ("Pattern not found\r\n", stderr);
                 goto input_done;
             }
@@ -562,6 +640,10 @@ bm_pager (FILE *f, int rows, int hint)
                 long back = pages >= LONG_MAX / rows - 1 ? LONG_MAX : (pages + 1) * rows;
                 long skip = s.line_no > back ? s.line_no - back : 0;
                 if (fseeko (f, 0, SEEK_SET) != 0) continue;
+                while (s.back_i < s.back_n) {
+                    free (s.back[s.back_i]);
+                    s.back[s.back_i++] = NULL;
+                }
                 s.line_no = 0;
                 while (s.line_no < skip && bm_read_line (&s, f) >= 0) {}
                 prev_blank = shown = 0; page = rows;
@@ -588,26 +670,16 @@ bm_pager (FILE *f, int rows, int hint)
                     continue;
                 }
                 s.have_search = 1;
-                int found = 0;
-                while ((n = bm_read_line (&s, f)) != -1) {
-                    /* REG_STARTEND also searches past embedded NUL bytes. */
-                    regmatch_t bounds = { .rm_so = 0, .rm_eo = (regoff_t) n };
-                    if (n <= INT_MAX && regexec (&s.search, s.line, 1, &bounds,
-                                                 REG_STARTEND) == 0) {
-                        if (fwrite (s.line, 1, (size_t) n, stdout) != (size_t) n)
-                            goto write_error;
-                        found = 1;
-                        break;
-                    }
-                }
+                int found = bm_search (&s, f, &s.search, s.count);
                 regfree (&s.search);
                 s.have_search = 0;
-                if (!found) {
-                    fputs ("Pattern not found\r\n", stderr);
+                if (found <= 0) {
+                    if (found == 0) fputs ("Pattern not found\r\n", stderr);
                     goto input_done;
                 }
-                page = rows;
-                shown = 1;
+                /* util-linux shows one line less than a screen here. */
+                page = rows > 1 ? rows - 1 : 1;
+                shown = 0;
                 break;
             }
             if (k != ' ' && k != 'f' && k != '\n' && k != '\r' && k != 'j')

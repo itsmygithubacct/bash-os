@@ -226,15 +226,56 @@ def main():
             t.until(PROMPT)
             t.send(b'h')
             out = t.until(PROMPT)
-            require(b'help:' in out and b'line-0004' not in out)
+            require(b'Show this list' in out and b'line-0004' not in out)
             t.send(b'/')
             t.until(b'/')
             t.send(b'line-002X\x7f0\n')
             out = t.until(PROMPT)
-            require(b'line-0020\r\n' in out and b'line-0019\r\n' not in out)
+            # util-linux more shows two lines above the match and a page one
+            # line shorter than a screen, so with -n 3 the match comes next.
+            require(b'...skipping\r\nline-0018\r\nline-0019\r\n--More--' in out
+                    and b'line-0017' not in out and b'line-0020' not in out)
             t.send(b'q')
             t.done()
         check('PTY help does not advance; search and backspace', lambda: terminal_test(help_search))
+
+        # r76-a2-006: +/PATTERN and /PATTERN keep two lines of context above
+        # the match after a "...skipping" line, as util-linux 2.41 more does.
+        def search_context(t):
+            t.start('more +/line-0030 '+source)
+            out = t.until(PROMPT)
+            require(b'\r\n...skipping\r\n' + b''.join(lines[27:34]).replace(b'\n', b'\r\n') + PROMPT
+                    in out and b'line-0027' not in out)
+            t.send(b'q')
+            t.done()
+
+        def search_context_typed(t):
+            t.start('more '+source)
+            t.until(PROMPT)
+            t.send(b'/')
+            t.until(b'/')
+            t.send(b'line-0030\n')
+            out = t.until(PROMPT)
+            require(out.endswith(b'\r\n...skipping\r\n' + b''.join(lines[27:33]).replace(b'\n', b'\r\n') + PROMPT))
+            t.send(b'q')
+            t.done()
+
+        # Within three lines of the screen, it starts at the first new line.
+        def search_context_near(t):
+            t.start('more '+source)
+            t.until(PROMPT)
+            t.send(b'/')
+            t.until(b'/')
+            t.send(b'line-0009\n')
+            out = t.until(PROMPT)
+            require(b'skipping' not in out and out.endswith(
+                ERASE + b''.join(lines[7:13]).replace(b'\n', b'\r\n') + PROMPT))
+            t.send(b'q')
+            t.done()
+        check('PTY +/ keeps two lines of context (r76-a2-006)', lambda: terminal_test(search_context))
+        check('PTY / keeps two lines of context (r76-a2-006)', lambda: terminal_test(search_context_typed))
+        check('PTY / near the screen starts at the next line (r76-a2-006)',
+              lambda: terminal_test(search_context_near))
 
         def nul_search(t):
             (root/'nul-search').write_bytes(b'one\ntwo\nthree\nskip\nprefix\x00needle\nlast\n')
@@ -243,8 +284,12 @@ def main():
             t.send(b'/')
             t.until(b'/')
             t.send(b'needle\n')
+            # The line before a near match stays on screen as context.
+            out = t.until(PROMPT)
+            require(b'skip\r\nprefix\x00needle\r\n' in out and b'three' not in out)
+            t.send(b' ')
             out = t.done()
-            require(b'prefix\x00needle\r\nlast\r\n' in out and b'skip\r\n' not in out)
+            require(b'last\r\n' in out)
         check('PTY literal search after embedded NUL', lambda: terminal_test(nul_search))
 
         def resize(t):
