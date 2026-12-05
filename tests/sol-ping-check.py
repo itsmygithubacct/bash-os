@@ -147,6 +147,10 @@ if not args.sanitize:
     p = summary(run('ping -4 -q -c 1 -W 1 -p 2a 127.0.0.1', load=False), 1, 1, 0)
     assert 'PATTERN' not in p.stdout and 'icmp_seq=' not in p.stdout, p.stdout
     print('PASS -p 2a prints PATTERN: 0x2a before the loopback reply; -q omits it')
+    p = run('ping -4 -c 1 -W 1 -p zz 127.0.0.1', load=False, rc=2)
+    assert p.stdout == '', p.stdout
+    assert p.stderr == 'ping: patterns must be specified as hex digits: zz\n', p.stderr
+    print('PASS -p zz names the non-hex pattern and exits 2 before any probe')
 if not args.sanitize:
     # Interrupt only this owned shell. Its trap verifies that Bash's unwind
     # cleanup closed the raw/datagram socket before returning to the caller.

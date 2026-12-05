@@ -1031,7 +1031,11 @@ ping_builtin (WORD_LIST *list)
           break;
         case 'p': {
           size_t n = strlen (list_optarg);
-          if (!n || n > 32 || strspn (list_optarg, "0123456789abcdefABCDEF") != n) return EX_USAGE;
+          if (strspn (list_optarg, "0123456789abcdefABCDEF") != n) {
+            builtin_error ("patterns must be specified as hex digits: %s", list_optarg);
+            return EX_USAGE;
+          }
+          if (!n || n > 32) return EX_USAGE;
           for (size_t k = 0; k < n; k += 2) {
             char pair[] = {list_optarg[k], list_optarg[k+1], 0};
             options.pattern[options.pattern_len++] = strtoul (pair, NULL, 16);
