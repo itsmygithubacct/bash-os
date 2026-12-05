@@ -564,6 +564,16 @@ crontab_builtin (WORD_LIST *list)
         else builtin_error ("remove crontab: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
+    /* A directory, device, or fifo is not a table. Say so with no program
+       prefix, and do not open a fifo (that would block). A missing path
+       still falls through to open. */
+    if (strcmp (arg, "-") && strcmp (arg, "-e")) {
+        struct stat stbuf;
+        if (stat (arg, &stbuf) == 0 && !S_ISREG (stbuf.st_mode)) {
+            fprintf (stderr, "%s: Not a regular file.\n", arg);
+            return EXECUTION_FAILURE;
+        }
+    }
     if (!dry_run && bct_mkdir_p (dir) < 0) {
         builtin_error ("create crontab directory: %s", strerror (errno));
         return EXECUTION_FAILURE;

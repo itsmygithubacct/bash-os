@@ -164,6 +164,15 @@
       "expected_status": 0,
       "stdout": "wide rc=0\nWarning: Step size 24 higher than possible maximum of 23\nThe syntax of the crontab file was successfully checked.\nzero rc=1\nFILE:0: bad minute\nerrors in crontab file, can't install.\nfit rc=0\nThe syntax of the crontab file was successfully checked.\nnarrow rc=0\nWarning: Step size 24 higher than possible maximum of 5\nThe syntax of the crontab file was successfully checked.\nboth rc=1\nWarning: Step size 24 higher than possible maximum of 23\nFILE:0: bad command\nerrors in crontab file, can't install.\nno-spool\n",
       "stderr": "empty"
+    },
+    {
+      "id": "syntax-not-regular",
+      "kind": "contract",
+      "purpose": "r76-a1-012: crontab -n accepts a regular table and rejects a directory and /dev/null with PATH: Not a regular file. and status 1. Nothing is installed and the private spool is not created.",
+      "script": "export BASHCRON_SPOOL_DIR=spool\nshow() { local line; while IFS= read -r line || [[ -n $line ]]; do printf '%s\\n' \"$line\"; done; }\nprintf '* * * * * true\\n' > tab\nrc=0\ncrontab -n tab >out 2>err || rc=$?\nprintf 'file rc=%s\\n' \"$rc\"\nshow <err\n/usr/bin/mkdir d\nrc=0\ncrontab -n d >out 2>err || rc=$?\nprintf 'dir rc=%s\\n' \"$rc\"\nshow <err\nrc=0\ncrontab -n /dev/null >out 2>err || rc=$?\nprintf 'null rc=%s\\n' \"$rc\"\nshow <err\n[[ ! -e spool ]] || exit 9\nprintf 'no-spool\\n'",
+      "expected_status": 0,
+      "stdout": "file rc=0\nThe syntax of the crontab file was successfully checked.\ndir rc=1\nd: Not a regular file.\nnull rc=1\n/dev/null: Not a regular file.\nno-spool\n",
+      "stderr": "empty"
     }
   ]
 }
