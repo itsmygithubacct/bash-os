@@ -406,16 +406,135 @@ bsshd_session_child_signals (void)
     }
 }
 
+/* Login records for logname. The guest kernel has no audit login UID, so
+   a root sshd leaves one record per session in a root-owned directory:
+   the file is named by the session ID and holds the login UID and the
+   start time of the session leader, which logname checks against /proc so
+   a stale record never matches a later process that reuses the ID. An
+   ordinary user cannot create or change one; logname also ignores any
+   record that is not root-owned. The directory is fixed (logname has the
+   same path), not taken from the environment. */
+#define BSSHD_LOGIN_DIR "/var/run/bash-os-login"
+
+/* Field 22 of /proc/PID/stat, or 0 when it cannot be read. */
+static unsigned long long
+bsshd_proc_start_time (pid_t pid)
+{
+  char path[64], buf[1024];
+  snprintf (path, sizeof path, "/proc/%ld/stat", (long) pid);
+  int fd = open (path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    return 0;
+  ssize_t n = read (fd, buf, sizeof buf - 1);
+  close (fd);
+  if (n <= 0)
+    return 0;
+  buf[n] = '\0';
+  char *p = strrchr (buf, ')');
+  if (!p)
+    return 0;
+  p++;
+  /* p is at field 3; skip fields 3..21 */
+  for (int field = 3; field < 22; field++)
+    {
+      while (*p == ' ')
+        p++;
+      while (*p && *p != ' ')
+        p++;
+    }
+  while (*p == ' ')
+    p++;
+  return strtoull (p, NULL, 10);
+}
+
+/* Records outlive a session whose leader has exited; logname ignores
+   them (the start time no longer matches), and each new session removes
+   them here. Runs as root in a root-owned directory. */
+static void
+bsshd_login_record_prune (void)
+{
+  DIR *dir = opendir (BSSHD_LOGIN_DIR);
+  if (!dir)
+    return;
+  struct dirent *de;
+  while ((de = readdir (dir)))
+    {
+      char *end;
+      errno = 0;
+      long pid = strtol (de->d_name, &end, 10);
+      if (de->d_name[0] < '1' || de->d_name[0] > '9' || errno || pid <= 0 ||
+          (*end && strcmp (end, ".tmp")))
+        continue;
+      unsigned long long live = bsshd_proc_start_time ((pid_t) pid), start = 0;
+      if (live && !*end)
+        {
+          char path[128], buf[96];
+          snprintf (path, sizeof path, "%s/%s", BSSHD_LOGIN_DIR, de->d_name);
+          int fd = open (path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+          if (fd >= 0)
+            {
+              ssize_t n = read (fd, buf, sizeof buf - 1);
+              close (fd);
+              unsigned long uid;
+              if (n > 0)
+                {
+                  buf[n] = '\0';
+                  if (sscanf (buf, "uid=%lu start=%llu", &uid, &start) != 2)
+                    start = 0;
+                }
+            }
+        }
+      if (!live || (!*end && start != live))
+        unlinkat (dirfd (dir), de->d_name, 0);
+    }
+  closedir (dir);
+}
+
+static void
+bsshd_login_record_write (const bsshd_target_user *target)
+{
+  struct stat st;
+  char path[128], tmp[160], line[96];
+  if (!target || !target->enabled || geteuid () != 0 || getsid (0) != getpid ())
+    return;
+  unsigned long long start = bsshd_proc_start_time (getpid ());
+  if (!start)
+    return;
+  /* Readable by every user, whatever umask the daemon runs with. */
+  if (mkdir (BSSHD_LOGIN_DIR, 0755) == 0)
+    chmod (BSSHD_LOGIN_DIR, 0755);
+  else if (errno != EEXIST)
+    return;
+  if (lstat (BSSHD_LOGIN_DIR, &st) < 0 || !S_ISDIR (st.st_mode) ||
+      st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)))
+    return;
+  bsshd_login_record_prune ();
+  snprintf (path, sizeof path, "%s/%ld", BSSHD_LOGIN_DIR, (long) getpid ());
+  snprintf (tmp, sizeof tmp, "%s.tmp", path);
+  int len = snprintf (line, sizeof line, "uid=%lu start=%llu\n",
+                      (unsigned long) target->user.uid, start);
+  unlink (tmp);
+  int fd = open (tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+  if (fd < 0)
+    return;
+  int ok = fchmod (fd, 0644) == 0 && write (fd, line, (size_t) len) == (ssize_t) len;
+  if (close (fd) < 0)
+    ok = 0;
+  if (!ok || rename (tmp, path) < 0)
+    unlink (tmp);
+}
+
 /* Every session child: a session and process group of its own, as a
    login gives on other systems, so sid/pgid selections (pgrep -s 0,
-   kill 0) cover only this session and not /init or the listener. A pty
+   kill 0) cover only this session and not /init or the listener. Then
+   the login record, written while the child may still be root. A pty
    child has already called setsid before opening its terminal. */
 static void
 bsshd_session_child_enter (const bsshd_target_user *target)
 {
-  (void) target;
   if (getsid (0) != getpid ())
     setsid ();
+  bsshd_login_record_write (target);
 }
 
 static const char *bsshd_runtime_dir (void)

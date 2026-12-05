@@ -1,6 +1,6 @@
 --- a/logname.c
 +++ b/logname.c
-@@ -25,32 +25,146 @@
+@@ -25,32 +25,243 @@
  #endif
  
  #include <stdio.h>
@@ -10,6 +10,8 @@
 +#include <fcntl.h>
 +#include <pwd.h>
 +#include <utmp.h>
++#include <unistd.h>
++#include <sys/stat.h>
  
  #include "../builtins.h"
  #include "../shell.h"
@@ -21,8 +23,99 @@
  extern int errno;
  #endif
  
-+/* The login name, as GNU logname reports it: the user of the audit login
-+   UID (/proc/self/loginuid, set by the login session and inherited from
++/* bash-os sshd's per-session login records (loadables/sshd.c writes
++   them with the same fixed path; the environment cannot move it). */
++#define LOGNAME_SESSION_DIR "/var/run/bash-os-login"
++
++/* Field 22 of /proc/PID/stat (start time), or 0 when unreadable. */
++static unsigned long long
++logname_start_time (pid_t pid)
++{
++  char path[64], buf[1024], *p;
++  ssize_t n;
++  int fd, field;
++
++  snprintf (path, sizeof path, "/proc/%ld/stat", (long)pid);
++  fd = open (path, O_RDONLY | O_CLOEXEC);
++  if (fd < 0)
++    return 0;
++  n = read (fd, buf, sizeof buf - 1);
++  close (fd);
++  if (n <= 0)
++    return 0;
++  buf[n] = 0;
++  p = strrchr (buf, ')');
++  if (p == 0)
++    return 0;
++  p++;
++  for (field = 3; field < 22; field++)
++    {
++      while (*p == ' ')
++        p++;
++      while (*p && *p != ' ')
++        p++;
++    }
++  return strtoull (p, 0, 10);
++}
++
++/* The login UID that sshd recorded for this session: the file named by
++   the session ID in a root-owned directory, itself root-owned and
++   writable by root only, whose start time is that of the live session
++   leader. Its uid survives su, as a login UID does. */
++static const char *
++logname_session_record (void)
++{
++  struct stat st;
++  struct passwd *pw;
++  char name[32], buf[96];
++  unsigned long long uid, start, live;
++  pid_t sid;
++  ssize_t n;
++  int dfd, fd;
++
++  sid = getsid (0);
++  if (sid <= 0)
++    return 0;
++  dfd = open (LOGNAME_SESSION_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++  if (dfd < 0)
++    return 0;
++  if (fstat (dfd, &st) < 0 || st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)))
++    {
++      close (dfd);
++      return 0;
++    }
++  snprintf (name, sizeof name, "%ld", (long)sid);
++  fd = openat (dfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
++  close (dfd);
++  if (fd < 0)
++    return 0;
++  if (fstat (fd, &st) < 0 || !S_ISREG (st.st_mode) || st.st_uid != 0 ||
++      (st.st_mode & (S_IWGRP | S_IWOTH)))
++    {
++      close (fd);
++      return 0;
++    }
++  n = read (fd, buf, sizeof buf - 1);
++  close (fd);
++  if (n <= 0)
++    return 0;
++  buf[n] = 0;
++  if (sscanf (buf, "uid=%llu start=%llu", &uid, &start) != 2)
++    return 0;
++  live = logname_start_time (sid);
++  if (live == 0 || live != start)
++    return 0;
++  if (uid != (unsigned long long)(uid_t)uid || (uid_t)uid == (uid_t)-1)
++    return 0;
++  pw = getpwuid ((uid_t)uid);
++  return (pw && pw->pw_name && *pw->pw_name) ? pw->pw_name : 0;
++}
++
++/* The login name, as GNU logname reports it: the user of the login
++   session. That is the uid bash-os sshd recorded for this session (the
++   guest kernel has no audit login UID, and an sshd started from a login
++   shell would pass that shell's login UID on), else the audit login UID
++   (/proc/self/loginuid, set by the login session and inherited from
 +   there), else the user of the utmp login record for the terminal on
 +   standard input. Never LOGNAME or USER, which a C library's getlogin()
 +   may consult (musl does). Returns NULL when there is no login name. */
@@ -39,8 +132,12 @@
 +  unsigned long long uid;
 +  ssize_t n;
 +  size_t used;
++  const char *np;
 +  int fd;
 +
++  np = logname_session_record ();
++  if (np)
++    return np;
 +  fd = open ("/proc/self/loginuid", O_RDONLY | O_CLOEXEC);
 +  if (fd >= 0)
 +    {
@@ -104,14 +201,13 @@
  logname_builtin (WORD_LIST *list)
  {
 -  char *np;
--
--  if (no_options (list))
--    return (EX_USAGE);
 +  bos_getopt g;
 +  const char *prog, *np;
 +  char *q;
 +  int opt;
-+
+
+-  if (no_options (list))
+-    return (EX_USAGE);
 +  prog = bos_shim_prog_name ("logname");
 +  bos_getopt_init (&g, prog, "", logname_longopts, list);
 +  while ((opt = bos_getopt_next (&g)) != -1)
@@ -154,19 +250,20 @@
  }
  
  char *logname_doc[] = {
-@@ -58,7 +172,10 @@
+@@ -58,7 +269,11 @@
  	"",
  	"Write the current user's login name to the standard output",
  	"and exit.  logname ignores the LOGNAME and USER variables.",
 -	"logname ignores any non-option arguments.",
-+	"The name is that of the session's login user ID, or of the utmp",
-+	"login record for the terminal on standard input.",
++	"The name is that of the session's login user ID (as recorded by",
++	"bash-os sshd for its sessions), or of the utmp login record for",
++	"the terminal on standard input.",
 +	"logname rejects operands.",
 +	"--help displays help; --version displays the Bash builtin version.",
  	(char *)NULL
  };
  	
-@@ -67,7 +184,7 @@
+@@ -67,7 +282,7 @@
  	logname_builtin,
  	BUILTIN_ENABLED,
  	logname_doc,
