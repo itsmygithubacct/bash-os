@@ -171,6 +171,20 @@ class LessInterrupts(LessCase):
         raw, status = run("less f60; kill -INT $$; echo not-reached", ["q"], self.root)
         self.assertNotIn("not-reached", text(raw))
 
+    def test_quit_on_intr(self):
+        """r77-a2-010: with -K (--quit-on-intr) ^C quits with status 2, also
+        from a search prompt and while F waits."""
+        for command, keys in [
+                ("less -K f60", ["\x03"]),
+                ("less --quit-on-intr f60", ["\x03"]),
+                ("less -K f60", ["/abc", "\x03"]),
+                ("less -K +F f60", ["\x03"])]:
+            with self.subTest(command=command, keys=keys):
+                raw, status = run(command + self.STTY, keys, self.root)
+                out = text(raw)
+                self.assertIn("after=2", out)
+                self.assertIn("\nicanon", out)
+
 
 if __name__ == "__main__":
     unittest.main()

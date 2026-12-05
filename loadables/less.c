@@ -57,7 +57,7 @@
 #include "_bl_key_bl_key.h"
 
 /* An interrupt (Ctrl-C) while less pages aborts the current command, as
-   in less 668 (r77-a2-009).
+   in less 668, or with -K quits less with status 2 (r77-a2-009, 010).
    less runs inside the calling shell, so while it pages it holds SIGINT
    itself: a non-interactive shell would otherwise die of it and leave the
    terminal raw. The handler only sets a flag; bl_less_key() returns
@@ -447,6 +447,8 @@ typedef struct {
     double jump_frac;      /* -j .N: the target as a fraction of the screen */
     char *lesskey;         /* --lesskey-src FILE */
     long start_pct;        /* +N% / +Np, -1 for none */
+    int quit_on_intr;      /* -K: an interrupt quits */
+    int intr_quit;         /* set when -K made less quit */
     int search_how;        /* 0: a new search covers the whole screen;
                               1 (-a): it skips the screen; 2 (-A): every
                               search starts after the target line */
@@ -1910,6 +1912,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         {
             if (have_termios) tcsetattr (tty, TCSANOW, &old);
             if (have_int) sigaction (SIGINT, &old_int, NULL);
+            if (answer == BL_KEY_INTR && o->quit_on_intr) o->intr_quit = 1;
             close (tty);
             return 0;
         }
@@ -1988,7 +1991,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
 
     for (;;)
     {
-        bl_intr_hits = 0;   /* an interrupt only ended the last command */
+        if (bl_intr_hits)
+        {
+            /* An interrupt ended the last command; -K ends less. */
+            bl_intr_hits = 0;
+            if (o->quit_on_intr) { o->intr_quit = 1; break; }
+        }
         if (bl_resize_seen)
         {
             /* The interactive shell restores cooked mode while the job is stopped. */
@@ -2576,6 +2584,7 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
     case 'e': o->eof_quit = o->eof_quit == 2 ? 2 : 1; break;
     case 'E': o->eof_quit = 2; break;
     case 'F': o->quit_if_one = 1; break;
+    case 'K': o->quit_on_intr = 1; break;
     case 'i': o->icase = o->icase == 2 ? 2 : 1; break;
     case 'I': o->icase = 2; break;
     case 'm': if (o->prompt != 'M') o->prompt = 'm'; break;
@@ -2644,6 +2653,7 @@ bl_less_reset (bl_less_opts *o, char letter)
     case 'a': case 'A': o->search_how = 0; break;
     case 'e': case 'E': o->eof_quit = 0; break;
     case 'F': o->quit_if_one = 0; break;
+    case 'K': o->quit_on_intr = 0; break;
     case 'i': case 'I': o->icase = 0; break;
     case 'm': case 'M': o->prompt = 0; break;
     case 'n': case 'N': o->numbers = 0; break;
@@ -3108,6 +3118,7 @@ less_builtin (WORD_LIST *list)
             int again = bl_interactive (&ls, &o, &pages, stream);
             if (stream) fclose (stream);
             bl_lines_free (&ls);
+            if (o.intr_quit) { rc = 2; break; }   /* -K */
             if (!again) break;
         }
         files = pages.names;
@@ -3158,7 +3169,8 @@ char *less_doc[] = {
     "    -o, -O FILE copy piped input to FILE (-O replaces an existing one)",
     "    -# N        columns per sideways scroll (RIGHT, LEFT, ESC-), ESC-()",
     "    -f          open a file that looks binary without asking",
-    "    ^C (an interrupt) cancels the current command; less goes on",
+    "    -K          an interrupt (^C) quits with status 2; without -K it",
+    "                cancels the current command and less goes on",
     "    -X and the other less(1) options are accepted; options may be",
     "    clustered (-FRX), and LESS is read first, as git sets LESS=FRX.",
     "",
