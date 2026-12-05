@@ -181,6 +181,25 @@
       "script": "sleep </dev/null || echo \"rc=$?\"\nsleep --bogus </dev/null || echo \"rc=$?\"\nsleep -@ </dev/null || echo \"rc=$?\"\nsleep -1 </dev/null || echo \"rc=$?\"\nsleep 0 --bogus </dev/null || echo \"rc=$?\"\nsleep x </dev/null || echo \"rc=$?\"\nsleep x y </dev/null || echo \"rc=$?\"\nsleep '' </dev/null || echo \"rc=$?\"\nsleep - </dev/null || echo \"rc=$?\"\nsleep -- -1 </dev/null || echo \"rc=$?\"\nsleep -- -- </dev/null || echo \"rc=$?\"\nsleep 1x </dev/null || echo \"rc=$?\"\nsleep --vers=1 </dev/null || echo \"rc=$?\"\nsleep 0 -- 0 </dev/null || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r76-a3-001-strtod-intervals",
+      "kind": "parity",
+      "purpose": "GNU sleep accepts strtod operands: a decimal power, a hexadecimal fraction, a binary exponent, and a suffixed power of ten.",
+      "script": "sleep 1e-1\nsleep 0x0.2\nsleep 0x1p-1\nsleep 1e-3\nsleep 10e-1",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": ["sleep"]
+    },
+    {
+      "id": "r76-a3-001-suffixed-power",
+      "kind": "parity",
+      "purpose": "A power of ten with an hour suffix is a real interval of a few seconds, not an invalid operand.",
+      "script": "sleep 1e-3h",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10,
+      "requires": ["sleep"]
     }
   ]
 }
