@@ -97,6 +97,7 @@
       "getconf",
       "setpgid",
       "bashio",
+      "bashproctitle",
       "bashpoll",
       "bashinotify",
       "bashclock",

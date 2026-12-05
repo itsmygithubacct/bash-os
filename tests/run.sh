@@ -61,6 +61,7 @@ check 'release version in build manifests' python3 tests/build-version.py out/ba
 check 'host-smoke (default list)' bash tests/host-smoke.sh out/bash config/bash-loadables.list
 check 'file default magic database' bash tests/file-default-magic.sh out/bash
 check 'file MAGIC database' bash tests/file-magic-env.sh out/bash
+check 'bashproctitle shim command line (r76-a3-008)' bash tests/proctitle-check.sh out/bash
 check 'builtin regressions' python3 tests/regressions.py out/bash
 check 'dash dot operands (r74-c2-002)' bash tests/dash-dot-args.sh out/bash
 check 'dash special built-in redirection exit (r76-a3-007)' bash tests/dash-special-redir.sh out/bash

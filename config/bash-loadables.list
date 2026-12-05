@@ -43,6 +43,7 @@ fltexpr|fltexpr [-p] expression
 getconf|getconf
 setpgid|setpgid pid pgrpid
 bashio|bashio
+bashproctitle|bashproctitle [--] NAME [ARG]...
 bashpoll|bashpoll
 bashinotify|bashinotify
 bashclock|bashclock
