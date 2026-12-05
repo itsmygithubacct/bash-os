@@ -308,6 +308,19 @@
       "script": "printf 'named payload\\n' > source\nzstd -q --no-content-size -o named.zst source\nprintf '' | zstd -q --no-content-size -c - > empty.zst\n/usr/bin/python3 - <<'PYCODE'\nfrom pathlib import Path\nfor name in ('named.zst', 'empty.zst'):\n    data = Path(name).read_bytes()\n    assert data[:4] == bytes.fromhex('28b52ffd')\n    assert data[4] & 0xe0 == 0, 'frame descriptor contains a content-size field'\n    print('frame content size absent')\nPYCODE\n/usr/bin/zstd -q -d -c named.zst > decoded\n/usr/bin/zstd -q -d -c empty.zst > decoded-empty\nrm named.zst empty.zst",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r77-tzst-decompresses-to-tar",
+      "kind": "parity",
+      "purpose": "r77-a3-008: zstd -d NAME.tzst writes NAME.tar, by name and through -r.",
+      "requires": [
+        "zstd",
+        "mkdir",
+        "ls"
+      ],
+      "script": "printf 'payload\\n' > base\n/usr/bin/zstd -q -c base > pkg.tzst\nzstd -dq pkg.tzst\ncat pkg.tar\nmkdir r\n/usr/bin/zstd -q -c base > r/inner.tzst\nzstd -dqr r\ncat r/inner.tar\n/usr/bin/ls r",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

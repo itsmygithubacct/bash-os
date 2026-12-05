@@ -402,10 +402,13 @@ zs_one (const char *src, const struct zs_opts *o)
       else if (o->decompress)
         {
           size_t l = strlen (base);
-          if (l <= 4 || strcmp (base + l - 4, ".zst") != 0)
+          /* zstd 1.5.7 maps NAME.tzst to NAME.tar. */
+          int tzst = l > 5 && strcmp (base + l - 5, ".tzst") == 0;
+          if (!tzst && (l <= 4 || strcmp (base + l - 4, ".zst") != 0))
             { builtin_error ("%s: unknown suffix, cannot name the target (use -o or -c)", src); return -1; }
-          if (l - 4 >= sizeof target) { builtin_error ("%s: target name too long", src); return -1; }
-          n = snprintf (target, sizeof target, "%s%s%.*s", dir, sep, (int) (l - 4), base);
+          size_t keep = l - (tzst ? 5 : 4);
+          if (keep + 4 >= sizeof target) { builtin_error ("%s: target name too long", src); return -1; }
+          n = snprintf (target, sizeof target, "%s%s%.*s%s", dir, sep, (int) keep, base, tzst ? ".tar" : "");
         }
       else n = snprintf (target, sizeof target, "%s%s%s.zst", dir, sep, base);
       if (n < 0 || (size_t) n >= sizeof target)
@@ -667,7 +670,9 @@ zs_walk (const char *dir, const struct zs_opts *o)
       if (S_ISDIR (st.st_mode)) { if (zs_walk (path, o) < 0) rc = -1; continue; }
       if (!S_ISREG (st.st_mode)) continue;
       l = strlen (path);
-      if ((l > 4 && !strcmp (path + l - 4, ".zst")) != (o->decompress || o->test)) continue;
+      int packed = (l > 4 && !strcmp (path + l - 4, ".zst"))
+                   || ((o->decompress || o->test) && l > 5 && !strcmp (path + l - 5, ".tzst"));
+      if (packed != (o->decompress || o->test)) continue;
       if (zs_one (path, o) < 0) rc = -1;
     }
   closedir (d);
