@@ -79,13 +79,13 @@ SGR = re.compile(rb"\033\[[0-9;]*m")
 
 
 def last_screen(raw):
-    """(first line, prompt) of the last page painted before q."""
+    """(screen lines, prompt) of the last page painted before q."""
     start = raw.rfind(b"\033[H\033[J")
     page, _, rest = raw[start + 6:].partition(b"\033[%d;1H\033[K" % ROWS)
-    first = SGR.sub(b"", page.split(b"\n", 1)[0]).rstrip(b"\r").decode()
+    lines = [SGR.sub(b"", line).rstrip(b"\r").decode() for line in page.split(b"\n")]
     prompt = rest.split(b"\033[m", 1)[0]
     prompt = SGR.sub(b"", prompt).decode()
-    return first, prompt
+    return lines, prompt
 
 
 class LessSearchPaging(unittest.TestCase):
@@ -96,11 +96,12 @@ class LessSearchPaging(unittest.TestCase):
         lines = [f"line {i}" + (" needle" if i == 30 else "") for i in range(1, 61)]
         (self.root / "f60").write_text("\n".join(lines) + "\n")
 
-    def check(self, cases):
-        for name, args, keys, top, prompt in cases:
+    def check(self, cases, row=0):
+        """Each case: the line on screen row ROW (0 is the top) and the prompt."""
+        for name, args, keys, line, prompt in cases:
             with self.subTest(name=name):
-                got = last_screen(run_less(args, keys, self.root))
-                self.assertEqual(got, (top, prompt))
+                lines, got = last_screen(run_less(args, keys, self.root))
+                self.assertEqual((lines[row], got), (line, prompt))
 
     def test_search_start_and_count(self):
         """r76-a2-003: a new forward search starts at the top line, a
@@ -121,6 +122,30 @@ class LessSearchPaging(unittest.TestCase):
             ("toggle-a-search", "", ["-", "a", "\r", "/line 1\r"], "line 1",
              "Pattern not found  (press RETURN)"),
         ])
+
+    def test_forward_stops_at_end(self):
+        """r76-a2-004: forward commands keep the last full page (top line 38
+        of 60 in 23 rows) instead of scrolling past the end; ESC-SPACE may
+        still go past it, and -c pages a whole window."""
+        self.check([
+            ("G-space", "", ["G", " "], "line 38", "(END)"),
+            ("space-x3", "", [" ", " ", " "], "line 38", "(END)"),
+            ("G-f", "", ["G", "f"], "line 38", "(END)"),
+            ("G-ctrl-f", "", ["G", "\x06"], "line 38", "(END)"),
+            ("G-j", "", ["G", "j"], "line 38", "(END)"),
+            ("near-end-d", "", ["30g", "d"], "line 38", "(END)"),
+            ("count-space", "", ["G", "100 "], "line 38", "(END)"),
+            ("esc-space", "", ["G", "\033 "], "line 60", "(END)"),
+            ("c-space-x3", "-c", [" ", " ", " "], "line 47", "(END)"),
+            ("c-G-space", "-c", ["G", " "], "line 38", "(END)"),
+            ("page-back-unchanged", "", [" ", " ", "b"], "line 15", ":"),
+        ])
+        # --header 2: the body below the two header lines clamps the same way.
+        self.check([
+            ("header-space-x2", "--header 2", [" ", " "], "line 40", "(END)"),
+            ("header-G", "--header 2", ["G"], "line 40", "(END)"),
+            ("c-header-space-x2", "-c --header 2", [" ", " "], "line 40", "(END)"),
+        ], row=2)
 
 
 if __name__ == "__main__":

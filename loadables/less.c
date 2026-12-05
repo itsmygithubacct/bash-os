@@ -2074,7 +2074,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         if (notice && c == BL_KEY_RET) { notice = NULL; continue; }
         notice = NULL;
         size_t count = 0;
-        int numbered = 0;
+        int numbered = 0, force = 0;
         while (c >= '0' && c <= '9') {
             numbered = 1;
             if (count <= (SIZE_MAX - 9) / 10) count = count * 10 + c - '0';
@@ -2097,6 +2097,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             if (c == ')') c = BL_KEY_RIGHT;
             else if (c == '(') c = BL_KEY_LEFT;
             else if (c == 'v') { c = 'b'; break; }
+            /* ESC-SPACE is a forward window that may go past the end. */
+            else if (c == ' ') { force = 1; break; }
             else if (c == 'u' || c == 'U') { hl_off = !hl_off; continue; }
             else continue;
             /* FALLTHROUGH */
@@ -2128,11 +2130,22 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
                 step = half;
             }
             if (numbered) step = count;
-            top = forward ? (step > last - top ? last : top + step) : (step > top ? 0 : top - step);
+            if (!forward) top = step > top ? 0 : top - step;
+            else if (force)
+                top = step > last - top ? last : top + step;
+            else if (!at_end) {
+                /* As in less 668, moving forward stops at the last full
+                   page and does nothing once the end is on the screen;
+                   only -c repaints a whole window past it (r76-a2-004). */
+                size_t end_top = bl_end_top (ls, rows - (int) hdr, o, cols);
+                top = step > last - top ? last : top + step;
+                if ((!o->clear_screen || step < (size_t) rows) && top > end_top)
+                    top = end_top > top - step ? end_top : top - step;
+            }
         }
         else if (c == 'g' || c == '<' || c == 'G' || c == '>') {
             if (numbered) top = count && count <= ls->n ? count - 1 : count ? last : 0;
-            else top = (c == 'G' || c == '>') ? bl_end_top (ls, rows, o, cols) : 0;
+            else top = (c == 'G' || c == '>') ? bl_end_top (ls, rows - (int) hdr, o, cols) : 0;
         }
         else if (c == '%' || c == 'p') {
             size_t total = bl_bytes (ls, ls->n);
