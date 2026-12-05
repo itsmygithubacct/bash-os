@@ -943,6 +943,15 @@ cksum_main (WORD_LIST *list)
                 rc = EXECUTION_FAILURE;
                 continue;
             }
+            {
+                struct stat st;
+                if (fstat (fd, &st) == 0 && S_ISDIR (st.st_mode)) {
+                    builtin_error ("%s: %s", path, strerror (EISDIR));
+                    close (fd);
+                    rc = EXECUTION_FAILURE;
+                    continue;
+                }
+            }
         }
         if (!bck_legacy (selected_alg)) {
             unsigned char digest[64];

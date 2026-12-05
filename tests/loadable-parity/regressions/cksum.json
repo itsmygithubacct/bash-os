@@ -356,6 +356,15 @@
       "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\nprintf 'The quick brown fox\\n' > f; printf abc > c1; head -c 100000 /dev/zero > z\ncksum -a sysv f; cksum -a bsd f; printf '' | cksum -a sysv; cksum -a crc32b c1 f\ncksum -a sysv --raw c1 | od -An -tx1; cksum -a crc32b --raw c1 | od -An -tx1\ncksum -a sm3 c1 z; cksum -a sm3 --untagged c1; cksum -a sm3 --base64 c1; cksum -a sm3 c1 > l; cksum -c l\ne cksum --bogus\ne cksum -@\ne cksum -a\ne cksum -a bad\ne cksum -l 7 -a blake2b\ne cksum -a sm3 -l 128 c1\ne cksum nosuch\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r76-a3-005-directory",
+      "kind": "parity",
+      "purpose": "A directory is reported as a directory, not as a read of that directory. A missing file keeps the open error.",
+      "requires": ["cksum"],
+      "script": "cksum . || echo rc=$?\ncksum nosuch || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -65,6 +65,15 @@
       "script": "rc=0\necho junk > 'l b' || rc=$?\necho \"rc=$rc\"\nrc=0\nsha256sum -c 'l b' || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r76-a3-005-directory",
+      "kind": "parity",
+      "purpose": "A directory is reported as a directory. A missing file keeps the open error.",
+      "requires": ["sha256sum"],
+      "script": "sha256sum . || echo rc=$?\nsha256sum nosuch || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

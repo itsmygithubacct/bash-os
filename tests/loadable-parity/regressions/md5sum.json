@@ -32,6 +32,15 @@
       "script": "rc=0\necho junk | md5sum -c - || rc=$?\necho \"rc=$rc\"\nrc=0\necho a > a || rc=$?\necho \"rc=$rc\"\nrc=0\nmd5sum a | md5sum -c -w --strict - || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r76-a3-005-directory",
+      "kind": "parity",
+      "purpose": "A directory is reported as a directory. A missing file keeps the open error.",
+      "requires": ["md5sum"],
+      "script": "md5sum . || echo rc=$?\nmd5sum nosuch || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

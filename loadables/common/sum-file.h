@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ctype.h>
+#include <sys/stat.h>
 
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
@@ -49,6 +50,14 @@ static int sum_digest(const char *name, char hex[SUM_MAX_HEX + 1], int quiet_mis
     if (fd < 0) {
         if (!(quiet_missing && *missing)) builtin_error("%s: %s", sum_file_label(name), strerror(errno));
         return 1;
+    }
+    if (strcmp(name, "-") != 0) {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+            builtin_error("%s: %s", sum_file_label(name), strerror(EISDIR));
+            close(fd);
+            return 1;
+        }
     }
     unsigned char data[32768], hash[SUM_MAX_HEX / 2];
     SUM_CTX ctx;
