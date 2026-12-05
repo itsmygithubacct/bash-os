@@ -2289,6 +2289,48 @@ bf_magic_env (void)
     return getenv ("MAGIC");
 }
 
+/* -C / --compile is present before "--". An argument of -m, -f, -e, -F
+   or -P is not itself an option, so `file -m -C` does not compile. */
+static int
+bf_wants_compile (WORD_LIST *list)
+{
+    for (; list; list = list->next) {
+        const char *w = list->word->word;
+        size_t n;
+        const char *eq;
+        if (w[0] != '-' || !w[1])
+            continue;
+        if (strcmp (w, "--") == 0)
+            break;
+        if (strcmp (w, "--compile") == 0)
+            return 1;
+        if (w[1] == '-') {
+            eq = strchr (w, '=');
+            n = eq ? (size_t) (eq - w) : strlen (w);
+            if ((n == 12 && !strncmp (w, "--magic-file", 12)) ||
+                (n == 9 && !strncmp (w, "--exclude", 9)) ||
+                (n == 15 && !strncmp (w, "--exclude-quiet", 15)) ||
+                (n == 11 && !strncmp (w, "--parameter", 11)) ||
+                (n == 11 && !strncmp (w, "--separator", 11)) ||
+                (n == 12 && !strncmp (w, "--files-from", 12))) {
+                if (!eq && list->next)
+                    list = list->next;
+            }
+            continue;
+        }
+        for (const char *p = w + 1; *p; p++) {
+            if (*p == 'C')
+                return 1;
+            if (strchr ("efmFP", *p)) {
+                if (!p[1] && list->next)
+                    list = list->next;
+                break;
+            }
+        }
+    }
+    return 0;
+}
+
 /* 0: *magic is ready, or descriptions stay on the curated table.
    -1: MAGIC was set and its database did not load. The diagnostic is printed. */
 static int
@@ -2352,7 +2394,8 @@ bf_run (WORD_LIST *list, magic_t *magic)
     bf_excluded = bf_print0 = bf_nopad = bf_uncompress = bf_preserve = 0;
     bf_keep_going = bf_raw = bf_no_buffer = 0;
     bf_bytes = BF_BYTES_MAX;
-    int do_list = 0, explicit_magic = 0;
+    int do_list = 0, explicit_magic = 0, do_compile = 0, have_compile_path = 0;
+    const char *compile_path = NULL;
     bf_sep = ":";
     unsigned char *buf = malloc (BF_BYTES_MAX);
 
@@ -2364,7 +2407,9 @@ bf_run (WORD_LIST *list, magic_t *magic)
     }
 
     /* Options anywhere, as getopt permutes them (not under
-       POSIXLY_CORRECT); "--" ends them. */
+       POSIXLY_CORRECT); "--" ends them. -C is known first so -m that
+       only names a source to compile is not loaded as a database. */
+    do_compile = bf_wants_compile (list);
     for (; list; list = list->next) {
         const char *w = list->word->word;
         if (w[0] != '-' || !w[1]) {
@@ -2396,14 +2441,19 @@ bf_run (WORD_LIST *list, magic_t *magic)
             else if (!strcmp (w, "--special-files")) special = 1;
             else if (!strcmp (w, "--extension")) out = BF_OUT_EXT;
             else if (!strcmp (w, "--preserve-date")) bf_preserve = 1;
+            else if (!strcmp (w, "--compile"))
+                ;
             else if (!strcmp (w, "--magic-file") || !strncmp (w, "--magic-file=", 13)) {
                 const char *v = w[12] == '=' ? w + 13
                     : (list->next ? (list = list->next)->word->word : NULL);
                 if (!v) BF_FAIL_USAGE ("option '--magic-file' requires an argument");
-                if (bf_load_magic (magic, v) < 0) {
+                if (do_compile) {
+                    compile_path = v;
+                    have_compile_path = 1;
+                } else if (bf_load_magic (magic, v) < 0) {
                     free (operands); free (buf); return EXECUTION_FAILURE;
-                }
-                explicit_magic = 1;
+                } else
+                    explicit_magic = 1;
             }
             else if (!strcmp (w, "--exclude") || !strncmp (w, "--exclude=", 10) ||
                      !strcmp (w, "--exclude-quiet") || !strncmp (w, "--exclude-quiet=", 16)) {
@@ -2450,7 +2500,7 @@ bf_run (WORD_LIST *list, magic_t *magic)
             continue;
         }
         const char *option;
-        for (option = w + 1; *option && strchr ("beEiLhspmf0NzZFkrnSlP", *option); option++)
+        for (option = w + 1; *option && strchr ("beEiLhspmf0NzZFkrnSlPC", *option); option++)
             if (strchr ("efmFP", *option))
                 break;              /* the rest of the word is the value */
         if (*option && !strchr ("efmFP", *option))
@@ -2471,6 +2521,7 @@ bf_run (WORD_LIST *list, magic_t *magic)
             else if (*option == 'n') bf_no_buffer = 1;
             else if (*option == 'S') ;
             else if (*option == 'l') do_list = 1;
+            else if (*option == 'C') ;
             else if (*option == 'P') {
                 const char *v = option[1] ? option + 1
                     : (list->next ? (list = list->next)->word->word : NULL);
@@ -2495,8 +2546,13 @@ bf_run (WORD_LIST *list, magic_t *magic)
                 if (*option == 'e') {
                     if (bf_exclude (magic, v) < 0) BF_FAIL_USAGE ("unknown test '%s'", v);
                 } else if (*option == 'f') {
-                    BF_NAMEFILE (v);
-                    did_namefile = 1;
+                    if (!do_compile) {
+                        BF_NAMEFILE (v);
+                        did_namefile = 1;
+                    }
+                } else if (do_compile) {
+                    compile_path = v;
+                    have_compile_path = 1;
                 } else if (bf_load_magic (magic, v) < 0) {
                     free (operands); free (buf); return EXECUTION_FAILURE;
                 } else
@@ -2509,6 +2565,23 @@ bf_run (WORD_LIST *list, magic_t *magic)
     for (; list; list = list->next)
         operands[n_operands++] = list->word->word;
 
+    if (do_compile) {
+        magic_t compiled = magic_open (MAGIC_CHECK);
+        const char *src = have_compile_path ? compile_path : NULL;
+        const char *err;
+        if (!compiled || magic_compile (compiled, src) != 0) {
+            err = compiled ? magic_error (compiled) : strerror (errno);
+            builtin_error ("%s", (err && *err) ? err : "could not find any valid magic files!");
+            if (compiled) magic_close (compiled);
+            free (buf);
+            free (operands);
+            return EXECUTION_FAILURE;
+        }
+        magic_close (compiled);
+        free (buf);
+        free (operands);
+        return EXECUTION_SUCCESS;
+    }
     if (do_list) {
         free (buf);
         free (operands);
@@ -2565,6 +2638,7 @@ char *file_doc[] = {
     "",
     "    -b, --brief    do not prepend `FILE: ' (print the type only)",
     "    -m, --magic-file PATH  use the supplied magic database",
+    "    -C, --compile  compile -m, or the default database, to a .mgc file",
     "    MAGIC          environment variable naming the database when -m is omitted",
     "    --extension    show known extensions separated by slashes",
     "    -p, --preserve-date  preserve the access time when permitted",

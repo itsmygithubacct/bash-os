@@ -493,6 +493,17 @@
       "script": "printf 'ordinary text\\n' > note\nprintf '{\"k\":1}\\n' > object\nprintf '0 string ordinary marker\\n' > magic\nfile -beelf note\nfile --brief --exclude=json object\nfile -b -m magic note\nfile -b -m magic -e soft note",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "compile-supplied-magic",
+      "kind": "parity",
+      "purpose": "r76-c1-001: file -C -m SOURCE compiles source rules to SOURCE.mgc, and that database classifies the same bytes as the reference compiler. The .mgc is removed before the tree compare.",
+      "requires": [
+        "file"
+      ],
+      "script": "printf '%s\\n' '0 string R76TAPE Round76 tape' '!:mime application/x-r76-tape' '0 string R76LEDGER Round76 ledger' '!:mime application/x-r76-ledger' > project.magic\nprintf 'R76TAPE session\\n' > tape.bin\nprintf 'R76LEDGER row\\n' > ledger.bin\nfile -C -m project.magic\ntest -s project.magic.mgc\nfile -b --mime-type -m ./project.magic.mgc tape.bin ledger.bin\n/bin/rm -f project.magic.mgc",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
