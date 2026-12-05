@@ -1450,6 +1450,16 @@
    while ((opt = internal_getopt (list, bashos_dash_mode ? "rp:" : "Eersa:d:i:n:p:t:u:N:")) != -1)
 --- execute_cmd.c
 +++ execute_cmd.c
+@@ -5085,6 +5085,9 @@
+       r = EX_BADUSAGE;
+       break;
+     case EX_REDIRFAIL:
++      /* bash-os: dash gives 2 for a failed redirection */
++      r = bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE;
++      break;
+     case EX_BADASSIGN:
+     case EX_EXPFAIL:
+     case EX_UTILERROR:
 @@ -5903,5 +5903,5 @@
  
    if (do_redirections (redirects, RX_ACTIVE) != 0)
@@ -1457,13 +1467,6 @@
 +    exit (bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE);	/* dash: 2 */
  
    if (builtin)
-@@ -5993,5 +5993,5 @@
-       free (ofifo_list);
- #endif
--      return (EX_REDIRFAIL);	/* was EXECUTION_FAILURE */
-+      return (bashos_dash_mode ? EX_BADUSAGE : EX_REDIRFAIL);	/* was EXECUTION_FAILURE */
-     }
- 
 @@ -6271,5 +6271,5 @@
  	  unlink_all_fifos ();
  #endif /* PROCESS_SUBSTITUTION */
