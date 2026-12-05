@@ -8,7 +8,8 @@
     "GNU-compatible one-time accounting for hard links and non-dereferencing of directory symlinks.",
     "Single-file operands, spaces, a leading-dash path after --, and missing-path error behavior.",
     "Bash type/help metadata and the documented version contract.",
-    "Missing intermediate paths and total-mode errors emit no synthetic totals; subsequent calls reset status and output mode."
+    "Missing intermediate paths and total-mode errors emit no synthetic totals; subsequent calls reset status and output mode.",
+    "ncdu 1.x JSON export (-o FILE, -o -) and import (-f FILE, -f -), including re-export, hard-link accounting and malformed-input rejection."
   ],
   "exclusions": [
     "Interactive browser navigation, sorting, and screen refresh need a controlled PTY/key driver; this runner provides no terminal fixture.",
@@ -99,7 +100,7 @@
       "purpose": "Checks Bash's documented type and short-help metadata for the ncdu builtin without starting the scanner.",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "builtin\nncdu: ncdu [-axpt] [PATH]\n",
+      "stdout": "builtin\nncdu: ncdu [-aeptx] [-o FILE] [-f FILE | PATH]\n",
       "script": "type -t ncdu\nhelp -s ncdu"
     },
     {
@@ -142,6 +143,24 @@
       "stderr": "nonempty",
       "stdout": "total-error=1\n5\nlisting-error=1\n5\tpresent\n",
       "script": "printf 'hello' > present\nrc=0; ncdu -at missing || rc=$?\n[[ $rc == 1 ]]\nprintf 'total-error=%s\\n' \"$rc\"\nncdu -at present\nprintf 'parent' > parent\nrc=0; ncdu -ap parent/child || rc=$?\n[[ $rc == 1 ]]\nprintf 'listing-error=%s\\n' \"$rc\"\nncdu -ap present"
+    },
+    {
+      "id": "json-export-import-roundtrip",
+      "kind": "contract",
+      "purpose": "r77-a2-015: -o FILE and -o - write ncdu's 1.x JSON export (major 1, minor 2, ncdu metadata, root named by absolute path, own sizes per item, hard links marked hlnkc with nlink); -f FILE and -f - read it back, and the imported tree gives the same apparent totals and -p listing as a fresh scan. Allocated sizes, directory sizes, devices and inode numbers vary by filesystem and are removed before comparison; sibling order is sorted.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "[1,2,\"ncdu\",\"number\",[{\"name\":\"ROOT\"},[{\"name\":\"sub\"},{\"name\":\"b\",\"asize\":3},{\"name\":\"hl\",\"asize\":5,\"hlnkc\":true,\"nlink\":2}],{\"name\":\"a\",\"asize\":5,\"hlnkc\":true,\"nlink\":2}]]\n[1,2,\"ncdu\",\"number\",[{\"name\":\"ROOT\"},[{\"name\":\"sub\"},{\"name\":\"b\",\"asize\":3},{\"name\":\"hl\",\"asize\":5,\"hlnkc\":true,\"nlink\":2}],{\"name\":\"a\",\"asize\":5,\"hlnkc\":true,\"nlink\":2}]]\n8\n8\n8\n3\tnd/sub\n8\tnd\n",
+      "script": "mkdir -p nd/sub\nprintf 'hello' > nd/a\nprintf 'xyz' > nd/sub/b\nln nd/a nd/sub/hl\nncdu -o scan.json nd\nncdu -o - nd > stdout.json\nnorm='def n: if type == \"array\" then [(.[0] | del(.asize, .dsize, .dev))] + (.[1:] | map(n) | sort_by(tojson)) else del(.dsize, .ino, .dev) end;'\nfor f in scan.json stdout.json; do\n  jq -c --arg r \"$(pwd -P)/nd\" \"$norm\"' [.[0], .[1], .[2].progname, (.[2].timestamp | type), (.[3] | n | .[0].name |= (if . == $r then \"ROOT\" else . end))]' \"$f\"\ndone\nncdu -at nd\nncdu -f scan.json -at\nncdu -f - -at < scan.json\nncdu -f scan.json -o - | ncdu -f - -ap > listing\nwhile IFS=$'\\t' read -r size path; do printf '%s\\t%s\\n' \"$size\" \"${path#\"$(pwd -P)/\"}\"; done < listing"
+    },
+    {
+      "id": "json-import-reexport-and-errors",
+      "kind": "contract",
+      "purpose": "r77-a2-015: importing a saved scan with string escapes, unknown keys, hard links, read_error, notreg and an excluded mount re-exports the same items byte for byte as Debian ncdu 1.22 does (only the header line differs), totals count each hard link once, and malformed files, an unsupported major version, -f with a PATH and a non-directory export root are rejected without output.",
+      "expected_status": 0,
+      "stderr": "nonempty",
+      "stdout": "[{\"name\":\"/saved/root\",\"dsize\":4096,\"dev\":7},\n{\"name\":\"té\\nx\\\"\\\\\",\"asize\":3,\"dsize\":4096},\n[{\"name\":\"sub\",\"dsize\":4096},\n{\"name\":\"h\",\"asize\":7,\"dsize\":4096,\"ino\":5,\"hlnkc\":true,\"nlink\":2},\n{\"name\":\"bad\",\"read_error\":true}],\n{\"name\":\"h2\",\"asize\":7,\"dsize\":4096,\"ino\":5,\"hlnkc\":true,\"nlink\":2},\n{\"name\":\"link\",\"asize\":4,\"notreg\":true},\n[{\"name\":\"mnt\",\"dev\":8,\"excluded\":\"otherfs\"}]]]\n8192\t/saved/root/sub\n0\t/saved/root/mnt\n16384\t/saved/root\n14\nrejected=1\nrejected=1\nrejected=1\nrejected=1\nrejected=1\npath-with-f=2\nexport-file-root=1\n",
+      "script": "printf '%s' '[1,0,{\"progname\":\"other\",\"x\":[1.5,{\"y\":null}]},[{\"name\":\"/saved/root\",\"dsize\":4096,\"dev\":7,\"later\":{\"z\":[true,false]}},{\"name\":\"té\\nx\\\"\\\\\",\"asize\":3,\"dsize\":4096},[{\"name\":\"sub\",\"dsize\":4096},{\"name\":\"h\",\"asize\":7,\"dsize\":4096,\"ino\":5,\"hlnkc\":true,\"nlink\":2},{\"name\":\"bad\",\"read_error\":true}],{\"name\":\"h2\",\"asize\":7,\"dsize\":4096,\"ino\":5,\"hlnkc\":true,\"nlink\":2},{\"name\":\"link\",\"asize\":4,\"notreg\":true},[{\"name\":\"mnt\",\"dev\":8,\"excluded\":\"otherfs\"}]]]' > in.json\nncdu -f in.json -o - > out.json\n{ IFS= read -r header; [[ $header =~ ^\\[1,2,\\{\\\"progname\\\":\\\"ncdu\\\",\\\"progver\\\":\\\"[^\\\"]+\\\",\\\"timestamp\\\":[0-9]+\\},$ ]]; cat; } < out.json\nprintf '\\n'\nncdu -f in.json -p\nncdu -f in.json -at\nfor bad in '[2,0,{},[{\"name\":\"/r\"}]]' '[1,0,{},[{\"name\":\"/r\"}' '[1,0,{},{\"name\":\"/r\"}]' '[1,0,{},[{\"asize\":1}]]' '[1,0,{},[{\"name\":\"/r\",\"asize\":-1}]]'; do\n  rc=0; printf '%s' \"$bad\" | ncdu -f - -o - > partial || rc=$?\n  [[ ! -s partial ]]\n  printf 'rejected=%s\\n' \"$rc\"\ndone\nrc=0; ncdu -f in.json \"$PWD\" || rc=$?\nprintf 'path-with-f=%s\\n' \"$rc\"\nprintf 'x' > plain\nrc=0; ncdu -o - plain > partial || rc=$?\n[[ ! -s partial ]]\nprintf 'export-file-root=%s\\n' \"$rc\""
     }
   ]
 }
