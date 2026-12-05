@@ -383,6 +383,29 @@ static void bsshd_install_default_term_handlers (void)
   sigaction (SIGHUP, &sa, NULL);
 }
 
+/* SIG_IGN and a nonempty mask survive exec. This builtin can be started
+   with SIGHUP and SIGQUIT already ignored, so the session child resets
+   every disposition and the mask before the user's shell or command. */
+static void
+bsshd_session_child_signals (void)
+{
+  sigset_t empty;
+  struct sigaction sa;
+  int sig;
+
+  sigemptyset (&empty);
+  sigprocmask (SIG_SETMASK, &empty, NULL);
+  memset (&sa, 0, sizeof sa);
+  sa.sa_handler = SIG_DFL;
+  sigemptyset (&sa.sa_mask);
+  for (sig = 1; sig < NSIG; sig++)
+    {
+      if (sig == SIGKILL || sig == SIGSTOP)
+        continue;
+      sigaction (sig, &sa, NULL);
+    }
+}
+
 static const char *bsshd_runtime_dir (void)
 {
   const char *env = getenv ("BASHSSHD_RUN_DIR");
@@ -823,6 +846,7 @@ static void bsshd_exec_child (const char *shell, const char *cmd,
                               const bsshd_target_user *target,
                               const char *xtra_n, const char *xtra_v)
 {
+  bsshd_session_child_signals ();
   /* names we set explicitly (skip the inherited copies to avoid duplicates) */
   const char *over[8 + BSSHD_MAX_SESSENV];
   int n_over = 0;
@@ -931,6 +955,7 @@ bsshd_split_command (char *storage, char **argv, int max)
 static void
 bsshd_exec_direct (char **argv, const bsshd_target_user *target)
 {
+  bsshd_session_child_signals ();
   const char *over[8 + BSSHD_MAX_SESSENV];
   int n_over = 0;
   int login = (target && target->enabled);
