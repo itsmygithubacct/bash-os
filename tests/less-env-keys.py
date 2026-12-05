@@ -144,5 +144,33 @@ class LessEnvPrompts(LessCase):
         self.assertIn("WAIT... (^X or interrupt to abort)", text(raw))
 
 
+class LessInterrupts(LessCase):
+    STTY = "; echo after=$?; stty -a | grep -o -- '-\\?icanon' | head -n 1"
+
+    def test_interrupt_aborts_command(self):
+        """r77-a2-009: ^C at the prompt, in a search or after a count
+        cancels the command; less goes on, the shell that ran it (bash -c,
+        a script) survives and the terminal is back in canonical mode."""
+        (self.root / "s.sh").write_text('less f60\necho "script continued, less rc=$?"\n')
+        for command, keys in [
+                ("less f60", ["\x03", "q"]),
+                ("less f60", ["/abc", "\x03", "q"]),
+                ("less f60", ["/nomatch\r", "\x03", "q"]),
+                ("less f60", ["5", "\x03", "j", "q"]),
+                ("less +F f60", ["\x03", "q"]),
+                ("bash s.sh", ["\x03", "q"])]:
+            with self.subTest(command=command, keys=keys):
+                raw, status = run(command + self.STTY, keys, self.root)
+                out = text(raw)
+                self.assertIn("after=0", out)
+                self.assertIn("\nicanon", out)
+                self.assertEqual(status, 0)
+        raw, status = run("(read -t 0.5 <> <(:); kill -INT $$) & less f60" + self.STTY,
+                          ["", "q"], self.root)
+        self.assertIn("after=0", text(raw))
+        raw, status = run("less f60; kill -INT $$; echo not-reached", ["q"], self.root)
+        self.assertNotIn("not-reached", text(raw))
+
+
 if __name__ == "__main__":
     unittest.main()

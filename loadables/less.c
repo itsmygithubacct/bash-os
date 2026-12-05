@@ -41,6 +41,7 @@
 #include <stdint.h>
 #include <limits.h>
 #include <regex.h>
+#include <setjmp.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <wchar.h>
@@ -54,6 +55,48 @@
  * 2026-05-18 by a single bl_read_key() call so less/more/vi/nano/top
  * share one decoder. See scripts/loadables/_bl_key/bl_key.h. */
 #include "_bl_key_bl_key.h"
+
+/* An interrupt (Ctrl-C) while less pages aborts the current command, as
+   in less 668 (r77-a2-009).
+   less runs inside the calling shell, so while it pages it holds SIGINT
+   itself: a non-interactive shell would otherwise die of it and leave the
+   terminal raw. The handler only sets a flag; bl_less_key() returns
+   BL_KEY_INTR once a read is interrupted or the flag is seen. */
+#define BL_KEY_INTR 0x1fe
+static volatile sig_atomic_t bl_intr;
+static int bl_intr_hits;
+static sigjmp_buf *bl_intr_jmp;
+
+static void
+bl_sigint (int sig)
+{
+    (void) sig;
+    bl_intr = 1;
+}
+
+static void
+bl_intr_check (void)
+{
+    if (bl_intr && bl_intr_jmp) siglongjmp (*bl_intr_jmp, 1);
+}
+
+static int
+bl_less_key (int tty)
+{
+    sigjmp_buf here;
+    sigjmp_buf *outer = bl_intr_jmp;
+    if (sigsetjmp (here, 1))
+    {
+        bl_intr_jmp = outer;
+        bl_intr = 0;
+        bl_intr_hits++;
+        return BL_KEY_INTR;
+    }
+    bl_intr_jmp = &here;
+    int c = bl_read_key_checked (tty, bl_intr_check);
+    bl_intr_jmp = outer;
+    return c;
+}
 
 typedef struct {
     char **v;
@@ -1116,12 +1159,13 @@ bl_prompt_edit (int tty, const char *label, char *buf, size_t bufsz, int hist)
             snprintf (tail, sizeof tail, "\033[%zuD", n - cur);
             bl_write (tty, tail);
         }
-        int c = bl_read_key (tty);
+        int c = bl_less_key (tty);
         if (c == BL_KEY_NONE) return -1;
+        if (c == BL_KEY_INTR) { bl_write (tty, "\r\033[K"); return -1; }
         if (c == BL_KEY_RET || c == '\n' || c == '\r') break;
         if (c == BL_KEY_ESC && bl_key_pending ())
         {
-            int k = bl_read_key (tty);
+            int k = bl_less_key (tty);
             c = k == 'h' ? BL_KEY_LEFT : k == 'l' ? BL_KEY_RIGHT : k == '0' ? BL_KEY_HOME
               : k == '$' ? BL_KEY_END : k == 'x' ? BL_KEY_DEL : BL_KEY_NONE;
             if (c == BL_KEY_NONE) continue;
@@ -1379,6 +1423,8 @@ bl_run_command (int tty, const struct termios *saved, const struct termios *raw,
         int status;
         while (waitpid (pid, &status, 0) < 0 && errno == EINTR) {}
     }
+    /* An interrupt meant for the command is not one for less. */
+    bl_intr = 0;
     free (script);
     if (saved) tcsetattr (tty, TCSANOW, raw);
 }
@@ -1838,17 +1884,32 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         raw.c_cc[VTIME] = 0;
         tcsetattr (tty, TCSANOW, &raw);
     }
+    /* Hold SIGINT while paging, unless the shell ignores it (a
+       background job); the old action comes back on every exit. */
+    struct sigaction old_int;
+    int have_int = 0;
+    if (sigaction (SIGINT, NULL, &old_int) == 0 && old_int.sa_handler != SIG_IGN)
+    {
+        struct sigaction sa;
+        memset (&sa, 0, sizeof sa);
+        sa.sa_handler = bl_sigint;
+        sigemptyset (&sa.sa_mask);
+        have_int = sigaction (SIGINT, &sa, NULL) == 0;
+    }
+    bl_intr = 0;
+    bl_intr_hits = 0;
     if (name && !o->force && bl_looks_binary (ls, o))
     {
         /* less asks before painting a file full of control bytes. */
         char q[4200];
         snprintf (q, sizeof q, "\"%s\" may be a binary file.  See it anyway? ", name);
         bl_write (tty, q);
-        int answer = bl_read_key (tty);
+        int answer = bl_less_key (tty);
         bl_write (tty, "\r\n");
         if (answer != 'y' && answer != 'Y')
         {
             if (have_termios) tcsetattr (tty, TCSANOW, &old);
+            if (have_int) sigaction (SIGINT, &old_int, NULL);
             close (tty);
             return 0;
         }
@@ -1907,7 +1968,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
     {
         /* less's warning for a terminal without the capabilities it needs. */
         bl_write (tty, "WARNING: terminal is not fully functional\n- (press RETURN)");
-        bl_read_key (tty);
+        bl_less_key (tty);
         bl_write (tty, "\n");
     }
     int cols = 80;
@@ -1927,6 +1988,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
 
     for (;;)
     {
+        bl_intr_hits = 0;   /* an interrupt only ended the last command */
         if (bl_resize_seen)
         {
             /* The interactive shell restores cooked mode while the job is stopped. */
@@ -2090,7 +2152,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             waiting.c_cc[VINTR] = _POSIX_VDISABLE;
             tcsetattr (tty, TCSANOW, &waiting);
         }
-        while (!bl_resize_seen && !bl_key_pending ())
+        while (!bl_resize_seen && !bl_intr && !bl_key_pending ())
         {
             struct pollfd pfd = { .fd = tty, .events = POLLIN, .revents = 0 };
             int ready = poll (&pfd, 1, 100);
@@ -2112,7 +2174,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             bl_write (tty, "\r\033[K");
             continue;
         }
-        int c = input_error ? BL_KEY_NONE : bl_read_key (tty);
+        int c = input_error ? BL_KEY_NONE : bl_less_key (tty);
         bl_write (tty, "\r\033[K");
         if (c == BL_KEY_NONE) break;
         if (c > 0 && c < 128 && bl_keymap[c])
@@ -2121,7 +2183,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             c = bl_keymap[c];
         }
 
+        if (c == BL_KEY_INTR) { follow = 0; notice = NULL; continue; }
         if (follow) {
+            /* The interrupt key arrives as a byte while F waits. */
+            if (c == (have_termios ? raw.c_cc[VINTR] : 3)) bl_intr_hits++;
             if (c == (have_termios ? raw.c_cc[VINTR] : 3) || c == 0x18 || c == 'q') follow = 0;
             continue;
         }
@@ -2132,7 +2197,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         while (c >= '0' && c <= '9') {
             numbered = 1;
             if (count <= (SIZE_MAX - 9) / 10) count = count * 10 + c - '0';
-            c = bl_read_key (tty);
+            c = bl_less_key (tty);
         }
 
         switch (c)
@@ -2147,7 +2212,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         case BL_KEY_ESC:
             /* ESC-) and ESC-( scroll sideways, ESC-v pages back. */
             if (!bl_key_pending ()) continue;
-            c = bl_read_key (tty);
+            c = bl_less_key (tty);
             if (c == ')') c = BL_KEY_RIGHT;
             else if (c == '(') c = BL_KEY_LEFT;
             else if (c == 'v') { c = 'b'; break; }
@@ -2208,7 +2273,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             for (top = 0; top < last && pos + ls->len[top] <= target; ++top) pos += ls->len[top];
         }
         else if (c == 'm' || c == '\'') {
-            int mark = bl_read_key (tty) - 'a';
+            int mark = bl_less_key (tty) - 'a';
             if (mark >= 0 && mark < 26) {
                 if (c == 'm') marks[mark] = top;
                 else if (marks[mark] <= last) top = marks[mark];
@@ -2246,10 +2311,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         }
         else if (c == 'Z') {
             /* ZZ leaves, as in vi (a4-102). */
-            if (bl_read_key (tty) == 'Z') break;
+            if (bl_less_key (tty) == 'Z') break;
         }
         else if (c == ':') {
-            int sub = bl_read_key (tty);
+            int sub = bl_less_key (tty);
             int next = files->index;
             if (sub == 'q' || sub == 'Q') break;
             if (sub == 'f') {
@@ -2335,7 +2400,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         {
             static char msg[160];
             bl_write (tty, c == '-' ? "-" : "_");
-            int letter = bl_read_key (tty);
+            int letter = bl_less_key (tty);
             if (letter == 'j' && c == '-') {
                 /* -j takes its value at a "Target line: " prompt, as the
                    startup form does from the command line (r76-a2-005). */
@@ -2382,7 +2447,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             /* | MARK COMMAND: the text from the screen to the mark goes to
                COMMAND's input; "." is the screen, "^" and "$" the ends. */
             bl_write (tty, "|mark: ");
-            int m = bl_read_key (tty);
+            int m = bl_less_key (tty);
             size_t from = top, to = top + shown;
             if (m == '^') from = 0;
             else if (m == '$') to = ls->n;
@@ -2407,6 +2472,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
                     bl_write_lines (fp, ls, from, to);
                     pclose (fp);
                     sigaction (SIGPIPE, &oldpipe, NULL);
+                    bl_intr = 0;
                 }
                 if (have_termios) tcsetattr (tty, TCSANOW, &raw);
                 notice = "!done  (press RETURN)";
@@ -2428,6 +2494,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
     }
 
     if (have_termios) tcsetattr (tty, TCSANOW, &old);
+    if (have_int) sigaction (SIGINT, &old_int, NULL);
+    bl_intr = 0;
     if (have_tstp) sigaction (SIGTSTP, &old_tstp, NULL);
     bl_sus_tty = saved_sus_tty;
     bl_hist_save ();
@@ -3090,6 +3158,7 @@ char *less_doc[] = {
     "    -o, -O FILE copy piped input to FILE (-O replaces an existing one)",
     "    -# N        columns per sideways scroll (RIGHT, LEFT, ESC-), ESC-()",
     "    -f          open a file that looks binary without asking",
+    "    ^C (an interrupt) cancels the current command; less goes on",
     "    -X and the other less(1) options are accepted; options may be",
     "    clustered (-FRX), and LESS is read first, as git sets LESS=FRX.",
     "",
