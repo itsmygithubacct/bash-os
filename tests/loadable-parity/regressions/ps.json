@@ -11,7 +11,8 @@
     "Exact synthetic PID selection and empty headers for -p and --pid; invalid attached, combined and repeated column options, missing column list, invalid PID list and unknown option.",
     "G31: --no-headers, --sort, -C, --ppid, -L and the etimes/etime/%mem/ni/lwp/nlwp columns over a synthetic BASHOS_PROC_ROOT; invalid --sort/-C/--ppid arguments against procps.",
     "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status.",
-    "Pass 9 G135: procps output keys, standard formats (-f -F -l -j -L -y), BSD j/u/l and bare-PID layouts, column widths/alignment/truncation, exit 1 when nothing is listed, conflicting-format and unknown-key errors."
+    "Pass 9 G135: procps output keys, standard formats (-f -F -l -j -L -y), BSD j/u/l and bare-PID layouts, column widths/alignment/truncation, exit 1 when nothing is listed, conflicting-format and unknown-key errors.",
+    "Round 77 (r77-a3-004): SysV -H process hierarchy, a synthetic contract plus live parity over the test shell's own subshells."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -338,6 +339,27 @@
         "ps"
       ],
       "script": "ids=$(sed -n 's/^Groups:[[:blank:]]*//p' /proc/$$/status)\nread -ra groups <<< \"$ids\"\nIFS=,\n[[ $(ps -p $$ -o supgid=) == \"${groups[*]:--}\" ]] || exit 1\nfor key in oom oomadj; do\n    path=oom_score\n    [[ $key == oom ]] || path=oom_score_adj\n    read -r want < \"/proc/$$/$path\"\n    got=$(ps -p $$ -o \"$key=\")\n    [[ ${got// /} == \"$want\" ]] || exit 1\ndone\nprintf 'ok\\n'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r77-sysv-hierarchy-synthetic",
+      "kind": "contract",
+      "purpose": "r77-a3-004: -H (also -eH) lists the process tree with each child indented two spaces under its parent, pid 1's children included, while --forest keeps pid 1's children at the top level; whichever of -H and --forest comes last decides. Roots are listed last pid first, as procps 4.0.4 does on the host.",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S $3 $1 $1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s\\0' \"$2\" > \"procfix/$1/cmdline\"; }\nst 1 init 0; st 5 alpha 1; st 6 beta 5; st 7 kthr 0; st 8 kwork 7\nps -eH -o pid,ppid,comm\nps -e --forest -o pid,comm\nps -e -H --forest -o comm=\nps -e --forest -H -o comm=\nps -eH -o pid=,args=\n",
+      "expected_status": 0,
+      "stdout": "    PID    PPID COMMAND\n      7       0 kthr\n      8       7   kwork\n      1       0 init\n      5       1   alpha\n      6       5     beta\n    PID COMMAND\n      7 kthr\n      8  \\_ kwork\n      1 init\n      5 alpha\n      6  \\_ beta\nkthr\n \\_ kwork\ninit\nalpha\n \\_ beta\nkthr\n  kwork\ninit\n  alpha\n    beta\n      7 kthr\n      8   kwork\n      1 init\n      5   alpha\n      6     beta\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r77-sysv-hierarchy-live",
+      "kind": "parity",
+      "purpose": "r77-a3-004: ps -H indents a child and a grandchild of the shell as procps does, and the -ejH heading matches. Both levels are subshells of the test shell, released through a FIFO and waited for before the case ends.",
+      "requires": [
+        "ps",
+        "sed"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( ( read -t 20 <&3 ) & read -t 20 <&3; wait ) & c=$!\nfor i in {1..200}; do g=$(ps --ppid \"$c\" -o pid= | sed 's/ //g'); [[ -n $g ]] && break; read -t 0.05 -u 3 x || :; done\n{ ps -H -o comm,ppid -p $$,\"$c\",\"$g\" | sed -E \"s/ +[0-9]+$//\"; ps -ejH -p $$ | sed -n 1p; ps -H -p $$,\"$c\",\"$g\" -o comm=; } | sed -E 's/bash(-os)?(-static)?/SH/g'\nprintf 'x\\nx\\n' >&3; wait \"$c\"\n",
       "expected_status": 0,
       "stderr": "empty"
     }

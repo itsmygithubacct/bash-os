@@ -1601,6 +1601,7 @@ bps_print_header (const bps_colspec *cols, int n_cols)
 }
 
 static int bps_forest_depth;   /* --forest level of the row being printed */
+static int bps_forest_unix;    /* -H: two spaces per level, no \\_ */
 
 static void
 bps_print_row (const bps_proc *p, const bps_colspec *cols, int n_cols)
@@ -1613,7 +1614,12 @@ bps_print_row (const bps_proc *p, const bps_colspec *cols, int n_cols)
             snprintf (texts[i], sizeof texts[i], "-");
             continue;
         }
-        if (bps_forest_depth > 0 && (c == K_ARGS || c == K_COMM || c == K_FNAME)) {
+        if (bps_forest_depth > 0 && bps_forest_unix && (c == K_ARGS || c == K_COMM || c == K_FNAME)) {
+            int pre = bps_forest_depth * 2;
+            snprintf (texts[i], sizeof texts[i], "%*s", pre < BPS_TEXT / 2 ? pre : BPS_TEXT / 2, "");
+            size_t at = strlen (texts[i]);
+            bps_value (p, c, texts[i] + at, sizeof texts[i] - at);
+        } else if (bps_forest_depth > 0 && (c == K_ARGS || c == K_COMM || c == K_FNAME)) {
             int pre = (bps_forest_depth - 1) * 4;
             snprintf (texts[i], sizeof texts[i], "%*s \\_ ", pre, "");
             size_t at = strlen (texts[i]);
@@ -1740,24 +1746,26 @@ bps_format_replace (char *s, size_t size, const char *from, const char *to)
 /* --forest (BSD f): procps' process tree. Roots are the listed processes
    whose parent is not listed, last pid first; children follow their parent
    in pid order, one level deeper, except that pid 1's children stay at the
-   top level. The command column is prefixed with " \\_ " per level. */
+   top level. The command column is prefixed with " \\_ " per level.
+   SysV -H (UNIX) is the same tree with every child one level deeper,
+   pid 1's too, and two spaces of indent per level. */
 
 static void
 bps_forest_emit (const bps_list *l, size_t i, int depth, size_t *order, int *depths,
-                 size_t *n, unsigned char *done)
+                 size_t *n, unsigned char *done, int unixy)
 {
     if (done[i]) return;
     done[i] = 1;
     order[*n] = i;
     depths[(*n)++] = depth;
-    int child_depth = l->v[i].pid == 1 ? 0 : depth + 1;
+    int child_depth = l->v[i].pid == 1 && !unixy ? 0 : depth + 1;
     for (size_t j = 0; j < l->n; j++)
         if (!done[j] && j != i && l->v[j].ppid == l->v[i].pid && l->v[j].lwp == l->v[j].pid)
-            bps_forest_emit (l, j, child_depth, order, depths, n, done);
+            bps_forest_emit (l, j, child_depth, order, depths, n, done, unixy);
 }
 
 static int
-bps_forest_order (const bps_list *l, size_t *order, int *depths)
+bps_forest_order (const bps_list *l, size_t *order, int *depths, int unixy)
 {
     unsigned char *done = calloc (l->n ? l->n : 1, 1);
     size_t n = 0;
@@ -1767,7 +1775,7 @@ bps_forest_order (const bps_list *l, size_t *order, int *depths)
         for (size_t j = 0; j < l->n && !listed; j++)
             listed = j != k && l->v[j].pid == l->v[k].ppid;
         if (!listed && l->v[k].lwp == l->v[k].pid)
-            bps_forest_emit (l, k, 0, order, depths, &n, done);
+            bps_forest_emit (l, k, 0, order, depths, &n, done, unixy);
     }
     /* Anything left (threads, a cycle) keeps its place at the top level. */
     for (size_t k = 0; k < l->n; k++)
@@ -1830,7 +1838,7 @@ ps_builtin (WORD_LIST *list)
                         case 'l': bsd_l = 1; break;
                         case 'v': bsd_v = 1; break;
                         case 's': bsd_s = 1; break;
-                        case 'f': forest = 1; break;
+                        case 'f': forest = 'g'; break;
                         case 'h': no_headers = 1; break;
                         case 'n': bps_bsd_n = 1; break;
                         case 'c': bps_bsd_c = 1; break;
@@ -1882,7 +1890,7 @@ ps_builtin (WORD_LIST *list)
             puts ("ps (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
-        if (!strcmp (w, "--forest")) { forest = 1; continue; }
+        if (!strcmp (w, "--forest")) { forest = 'g'; continue; }
         /* The output width: lines are not cut here, so only checked. */
         if (!strcmp (w, "--cols") || !strcmp (w, "--columns") || !strcmp (w, "--width")
             || !strncmp (w, "--cols=", 7) || !strncmp (w, "--columns=", 10) || !strncmp (w, "--width=", 8)) {
@@ -2018,6 +2026,7 @@ ps_builtin (WORD_LIST *list)
                 case 'w':           break;
                 case 'M':           label = 1; break;
                 case 'm':           m_threads = 1; break;
+                case 'H':           forest = 'u'; break;
                 case 'L': case 'T':
                     if (threads && threads != *c) {
                         bps_usage_error ("thread flags conflict; can't use both -L and -T");
@@ -2252,16 +2261,17 @@ ps_builtin (WORD_LIST *list)
     if (forest && procs.n > 0) {
         size_t *order = malloc (procs.n * sizeof *order);
         int *depths = malloc (procs.n * sizeof *depths);
-        if (!order || !depths || bps_forest_order (&procs, order, depths) < 0) {
+        if (!order || !depths || bps_forest_order (&procs, order, depths, forest == 'u') < 0) {
             free (order); free (depths); free (procs.v);
             builtin_error ("out of memory");
             return EXECUTION_FAILURE;
         }
+        bps_forest_unix = forest == 'u';
         for (size_t i = 0; i < procs.n; i++) {
             bps_forest_depth = depths[i];
             bps_print_row (&procs.v[order[i]], cols, n_cols);
         }
-        bps_forest_depth = 0;
+        bps_forest_depth = bps_forest_unix = 0;
         free (order); free (depths);
     } else if (m_threads) {
         /* -m: each process, then a line per thread. */
@@ -2286,7 +2296,7 @@ ps_builtin (WORD_LIST *list)
 char *ps_doc[] = {
     "List processes via /proc (POSIX-shape ps).",
     "",
-    "    bashps [-efFjlLy] [-o KEY[=HEADER],...] [-p PIDLIST] [-u|-U USERLIST] [-C CMDLIST]",
+    "    bashps [-efFHjlLy] [-o KEY[=HEADER],...] [-p PIDLIST] [-u|-U USERLIST] [-C CMDLIST]",
     "           [--ppid PIDLIST] [--sort=[+|-]KEY,...] [--no-headers] [PID...]",
     "    bashps [aux] [j|l|u] [PID...]",
     "",
@@ -2309,6 +2319,7 @@ char *ps_doc[] = {
     "    -t LIST   select by terminal (also --tty; - is no terminal)",
     "    -O LIST   like -o pid,LIST,state,tname,time,args",
     "    --forest  show the process tree (BSD f); BSD v and s: memory and signal formats",
+    "    -H        show the process tree with children indented (ps -ejH, ps -eH)",
     "    KEY:WIDTH in a format list sets that column's width",
     "    -L / -T   one line per thread (LWP / SPID in the default format)",
     "    --sort=[+|-]KEY,...  order by -o key names (- descending)",
@@ -2340,6 +2351,6 @@ struct builtin bashps_struct = {
     ps_builtin,
     BUILTIN_ENABLED,
     ps_doc,
-    "bashps [-efFjlLy] [-o KEYS] [-p PIDLIST] [-u|-U USERLIST] [-C CMDLIST] [--ppid PIDLIST] [--sort=KEYS] [--no-headers] [PID...] | bashps [aux] [j|l|u] [PID...]",
+    "bashps [-efFHjlLy] [-o KEYS] [-p PIDLIST] [-u|-U USERLIST] [-C CMDLIST] [--ppid PIDLIST] [--sort=KEYS] [--no-headers] [PID...] | bashps [aux] [j|l|u] [PID...]",
     0
 };
