@@ -1805,7 +1805,7 @@ ps_builtin (WORD_LIST *list)
     int ppids[256];
     int n_ppids = 0;
     int no_headers = 0, threads = 0, end_options = 0, forest = 0, bsd_v = 0, bsd_s = 0;
-    int bsd_X = 0, label = 0, m_threads = 0;
+    int bsd_X = 0, label = 0, m_threads = 0, negate = 0;
     bps_bsd_n = bps_bsd_c = bps_bsd_e = bps_m_row = 0;
     int sids[256], n_sids = 0;
     gid_t gids[64], rgids[64];
@@ -1891,6 +1891,8 @@ ps_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--forest")) { forest = 'g'; continue; }
+        /* -N, --deselect: every process the selection does not pick. */
+        if (!strcmp (w, "--deselect")) { negate = 1; continue; }
         /* The output width: lines are not cut here, so only checked. */
         if (!strcmp (w, "--cols") || !strcmp (w, "--columns") || !strcmp (w, "--width")
             || !strncmp (w, "--cols=", 7) || !strncmp (w, "--columns=", 10) || !strncmp (w, "--width=", 8)) {
@@ -2027,6 +2029,7 @@ ps_builtin (WORD_LIST *list)
                 case 'M':           label = 1; break;
                 case 'm':           m_threads = 1; break;
                 case 'H':           forest = 'u'; break;
+                case 'N':           negate = 1; break;
                 case 'L': case 'T':
                     if (threads && threads != *c) {
                         bps_usage_error ("thread flags conflict; can't use both -L and -T");
@@ -2193,8 +2196,16 @@ ps_builtin (WORD_LIST *list)
        every process with -e or ax, or when nothing selects. */
     int by_select = n_pids > 0 || n_euids > 0 || n_ruids > 0 || n_cmds > 0 || n_ppids > 0
                     || n_sids > 0 || n_gids > 0 || n_rgids > 0 || n_ttys > 0 || bsd_a || bsd_x;
+    /* -N alone negates procps' default selection: processes with this
+       effective user and this terminal. */
+    int negate_default = negate && !by_select && !all;
     if ((bsd_a && bsd_x) || !by_select) all = 1;
     uid_t self = geteuid ();
+    int self_tty = 0;
+    if (negate_default) {
+        bps_proc me = { 0 };
+        if (bps_read_stat (getpid (), &me) == 0) self_tty = me.tty_nr;
+    }
 
     DIR *d = opendir (bps_proc_root ());
     if (!d) { builtin_error ("opendir %s: %s", bps_proc_root (), strerror (errno)); return EXECUTION_FAILURE; }
@@ -2205,7 +2216,11 @@ ps_builtin (WORD_LIST *list)
         if (pid <= 0) continue;
         bps_proc p = { 0 };
         if (bps_read_stat (pid, &p) != 0) continue;
-        if (!all) {
+        if (negate_default) {
+            if (p.uid == self && p.tty_nr == self_tty) continue;
+        } else if (all) {
+            if (negate) continue;
+        } else {
             int keep = bps_uid_in (p.uid, euids, n_euids) ||
                        bps_uid_in (p.ruid, ruids, n_ruids) ||
                        (bsd_x && p.uid == self) || (bsd_a && p.tty_nr != 0);
@@ -2230,7 +2245,7 @@ ps_builtin (WORD_LIST *list)
             }
             for (int i = 0; !keep && i < n_cmds; i++)
                 keep = strncmp (cmds[i], p.comm, 15) == 0 && strlen (p.comm) == (strlen (cmds[i]) < 15 ? strlen (cmds[i]) : 15);
-            if (!keep) continue;
+            if (!keep == !negate) continue;
         }
         if (bps_list_add_tasks (&procs, &p, threads) < 0) { closedir (d); free (procs.v); return EXECUTION_FAILURE; }
     }
@@ -2296,7 +2311,7 @@ ps_builtin (WORD_LIST *list)
 char *ps_doc[] = {
     "List processes via /proc (POSIX-shape ps).",
     "",
-    "    bashps [-efFHjlLy] [-o KEY[=HEADER],...] [-p PIDLIST] [-u|-U USERLIST] [-C CMDLIST]",
+    "    bashps [-efFHjlLNy] [-o KEY[=HEADER],...] [-p PIDLIST] [-u|-U USERLIST] [-C CMDLIST]",
     "           [--ppid PIDLIST] [--sort=[+|-]KEY,...] [--no-headers] [PID...]",
     "    bashps [aux] [j|l|u] [PID...]",
     "",
@@ -2320,6 +2335,7 @@ char *ps_doc[] = {
     "    -O LIST   like -o pid,LIST,state,tname,time,args",
     "    --forest  show the process tree (BSD f); BSD v and s: memory and signal formats",
     "    -H        show the process tree with children indented (ps -ejH, ps -eH)",
+    "    -N        negate the selection (also --deselect): list every other process",
     "    KEY:WIDTH in a format list sets that column's width",
     "    -L / -T   one line per thread (LWP / SPID in the default format)",
     "    --sort=[+|-]KEY,...  order by -o key names (- descending)",
@@ -2351,6 +2367,6 @@ struct builtin bashps_struct = {
     ps_builtin,
     BUILTIN_ENABLED,
     ps_doc,
-    "bashps [-efFHjlLy] [-o KEYS] [-p PIDLIST] [-u|-U USERLIST] [-C CMDLIST] [--ppid PIDLIST] [--sort=KEYS] [--no-headers] [PID...] | bashps [aux] [j|l|u] [PID...]",
+    "bashps [-efFHjlLNy] [-o KEYS] [-p PIDLIST] [-u|-U USERLIST] [-C CMDLIST] [--ppid PIDLIST] [--sort=KEYS] [--no-headers] [PID...] | bashps [aux] [j|l|u] [PID...]",
     0
 };
