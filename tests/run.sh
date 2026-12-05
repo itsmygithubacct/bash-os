@@ -64,6 +64,7 @@ check 'file MAGIC database' bash tests/file-magic-env.sh out/bash
 check 'builtin regressions' python3 tests/regressions.py out/bash
 check 'dash dot operands (r74-c2-002)' bash tests/dash-dot-args.sh out/bash
 check 'dash special built-in redirection exit (r76-a3-007)' bash tests/dash-special-redir.sh out/bash
+check 'dash signal report (r76-a3-002)' bash tests/dash-signal-report.sh out/bash
 check 'blkid low-level probe on image files' python3 tests/blkid-probe.py out/bash
 check 'GNU command compatibility and archive interoperability' python3 tests/gnu-command-compat.py out/bash
 check 'tar incremental dumps round-trip with GNU tar' python3 tests/tar-incremental-gnu.py out/bash

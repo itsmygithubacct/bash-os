@@ -2690,3 +2690,57 @@
    v = find_variable ("PIPESTATUS");
    if (v == 0)
      v = make_new_array_variable ("PIPESTATUS");
+--- jobs.c
++++ jobs.c
+@@ -1969,6 +1969,24 @@
+   return x;
+ }
+
++/* bash-os: as dash does, a non-interactive sh or dash reports a waited-for
++   process that a signal other than SIGINT or SIGPIPE killed with the
++   signal's description alone. */
++static void
++bashos_dash_signal_report (PROCESS *p)
++{
++  int termsig;
++
++  if (p == 0 || p->running != PS_DONE || WIFSIGNALED (p->status) == 0)
++    return;
++  termsig = WTERMSIG (p->status);
++  if (termsig == SIGINT || termsig == SIGPIPE)
++    return;
++  fprintf (stderr, "%s%s\n", j_strsignal (termsig),
++	   WIFCORED (p->status) ? _(" (core dumped)") : "");
++  fflush (stderr);
++}
++
+ static char *
+ printable_job_status (int j, PROCESS *p, int format)
+ {
+@@ -3385,2 +3403,20 @@
+
++      /* bash-os: dash reports each process of a finished foreground job
++	 that a signal killed; marking the job notified keeps bash's own
++	 longer report from following. */
++      if (bashos_dash_mode && interactive_shell == 0 && DEADJOB (job) &&
++	  IS_FOREGROUND (job) && IS_NOTIFIED (job) == 0)
++	{
++	  PROCESS *p;
++
++	  p = jobs[job]->pipe;
++	  do
++	    {
++	      bashos_dash_signal_report (p);
++	      p = p->next;
++	    }
++	  while (p != jobs[job]->pipe);
++	  jobs[job]->flags |= J_NOTIFIED;
++	}
++
+       /* Moved here from set_job_status_and_cleanup, which is in the SIGCHLD
+@@ -3398,3 +3434,5 @@
+     }
++  else if (bashos_dash_mode && interactive_shell == 0 && pid != ANY_PID)
++    bashos_dash_signal_report (child);	/* command substitution */
+
+ wait_for_return:
