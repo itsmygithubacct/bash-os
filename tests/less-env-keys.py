@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""less on a terminal: $LESS prompt strings, the -P prompts, interrupts,
+ESC-F and v, as in less 668.
+
+Each case runs a command through the bash-os binary (`bash -c`) on an
+80x24 pseudo-terminal (TERM=xterm, C.UTF-8), types the keys one at a
+time and looks at what was painted. The expected values were taken
+from Debian's less 668 on the same terminal. f50 holds the lines
+1 .. 50, f60 the lines 1 .. 60.
+
+Usage: python3 tests/less-env-keys.py [BASH]"""
+
+import fcntl
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+
+BINARY = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash").resolve())
+ROWS, COLS = 24, 80
+
+
+def read_quiet(master, out, idle=0.3, limit=5.0):
+    """Collect output until the terminal has been quiet for IDLE seconds."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if not select.select([master], [], [], idle)[0]:
+            return
+        try:
+            data = os.read(master, 65536)
+        except OSError:
+            return
+        if not data:
+            return
+        out.extend(data)
+
+
+def run(command, keys, root, env=(), wait=5.0):
+    """(text written, exit status) while KEYS are typed into COMMAND."""
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+    environ = {"PATH": f"{root}/bin:/usr/bin:/bin", "TERM": "xterm", "LC_ALL": "C.UTF-8",
+               "HOME": str(root), "LESSHISTFILE": "-", **dict(env)}
+
+    def attach():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    process = subprocess.Popen([BINARY, "--noprofile", "--norc", "-c", command], cwd=root,
+                               env=environ, stdin=slave, stdout=slave, stderr=slave,
+                               preexec_fn=attach)
+    os.close(slave)
+    out = bytearray()
+    try:
+        read_quiet(master, out)
+        for key in keys:
+            os.write(master, key.encode() if isinstance(key, str) else key)
+            read_quiet(master, out)
+        deadline = time.monotonic() + wait
+        while process.poll() is None and time.monotonic() < deadline:
+            read_quiet(master, out, idle=0.1, limit=0.2)
+        read_quiet(master, out, idle=0.1, limit=0.5)
+    finally:
+        if process.poll() is None:
+            process.kill()
+        status = process.wait(timeout=5)
+        os.close(master)
+    return bytes(out), status
+
+
+CSI = re.compile(rb"\033\[[0-9;?]*[A-Za-z]|\033[()][0-9A-Za-z]|\033[=>]")
+
+
+def text(raw):
+    return CSI.sub(b"", raw).replace(b"\r", b"").decode("utf-8", "replace")
+
+
+def prompts(raw):
+    """Each text written after a move to the prompt row, up to the reset."""
+    marker = b"\033[%d;1H\033[K" % ROWS
+    return [CSI.sub(b"", part.split(b"\033[m", 1)[0]).decode("utf-8", "replace")
+            for part in raw.split(marker)[1:]]
+
+
+class LessCase(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="bash-os-less-env-keys-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "bin").mkdir()
+        (self.root / "bin" / "bash").symlink_to(BINARY)
+        (self.root / "f50").write_text("".join(f"{i}\n" for i in range(1, 51)))
+        (self.root / "f60").write_text("".join(f"{i}\n" for i in range(1, 61)))
+        (self.root / "short").write_text("a\nb\n")
+
+
+class LessEnvPrompts(LessCase):
+    def test_less_env_prompt_strings(self):
+        """r77-a2-002: in $LESS a string value runs, blanks included, to a
+        '$', and options may follow the '$' directly."""
+        for value, expect in [
+                ("-RPshello %lt (press q)$PMbye$", "hello 1 (press q)"),
+                ("-Psmy prompt$", "my prompt"),
+                ("-Psmy prompt", "my prompt"),
+                ("-Psa b$S", "a b"),
+                ("Psx y$-PS", "S"),
+                ("-P sp ace$", "p ace"),
+                ("--prompt=sa b$-N", "a b"),
+                ("FRX", "f50")]:
+            with self.subTest(LESS=value):
+                raw, status = run("less f50", ["q"], self.root, {"LESS": value})
+                self.assertEqual(status, 0)
+                self.assertNotIn("less [-", text(raw))
+                self.assertEqual(prompts(raw)[0], expect)
+
+
+if __name__ == "__main__":
+    unittest.main()

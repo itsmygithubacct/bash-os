@@ -2788,6 +2788,108 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
     return 0;
 }
 
+/* The argument type ('s', 'n' or 0) of option LETTER, or of the long
+   option NAME (LEN bytes, possibly abbreviated) when LETTER is 0. */
+static char
+bl_less_arg_type (char letter, const char *name, size_t len)
+{
+    for (size_t k = 0; k < BL_LESS_NOPTS; k++)
+    {
+        if (letter && bl_less_options[k].letter == letter) return bl_less_options[k].arg;
+        if (!letter && len && !strncmp (bl_less_options[k].name, name, len))
+            return bl_less_options[k].arg;
+    }
+    return 0;
+}
+
+/* Split LESS into words for bl_less_parse, as less reads it (r77-a2-002):
+   a string option's value skips leading blanks and runs, blanks included,
+   to a '$' or the end, and option letters may follow the '$' directly
+   (LESS='-RmPm<prompt>$PM<prompt>$', as pydoc and man-db set it). A
+   number value ends at the first character that cannot be part of it.
+   BUF must hold 2 * strlen (ENV) + 2 bytes. Returns the number of words. */
+static int
+bl_less_env_words (const char *env, char *buf, char **words, int max)
+{
+    int n = 0;
+    const char *p = env;
+    char *o = buf;
+#define BL_BLANK(ch) ((ch) == ' ' || (ch) == '\t')
+    while (n < max)
+    {
+        while (BL_BLANK (*p)) p++;
+        if (!*p) break;
+        words[n++] = o;
+        if (p[0] == '-' && p[1] == '-' && p[2])
+        {
+            /* --name=VALUE: a string value runs to '$', as above. */
+            const char *q = p + 2;
+            while (*q && !BL_BLANK (*q) && *q != '=') q++;
+            int string = *q == '=' && bl_less_arg_type (0, p + 2, (size_t) (q - p - 2)) == 's';
+            if (string)
+            {
+                while (p <= q) *o++ = *p++;
+                while (*p && *p != '$') *o++ = *p++;
+                if (*p == '$') p++;
+            }
+            else
+                while (*p && !BL_BLANK (*p)) *o++ = *p++;
+            *o++ = '\0';
+            continue;
+        }
+        if (*p == '+')
+        {
+            while (*p && !BL_BLANK (*p)) *o++ = *p++;
+            *o++ = '\0';
+            continue;
+        }
+        while (*p == '-') *o++ = *p++;
+        while (*p && !BL_BLANK (*p))
+        {
+            char c = *p++;
+            *o++ = c;
+            if (c == '+')
+            {
+                /* -+X resets X; X takes no value here. */
+                if (*p && !BL_BLANK (*p)) *o++ = *p++;
+                continue;
+            }
+            char arg = c > 2 ? bl_less_arg_type (c, NULL, 0) : 0;
+            if (arg == 's')
+            {
+                if (!*p || BL_BLANK (*p))
+                {
+                    /* The value follows the blanks after the letter. */
+                    while (BL_BLANK (*p)) p++;
+                    if (!*p || n >= max) break;
+                    *o++ = '\0';
+                    words[n++] = o;
+                }
+                while (*p && *p != '$') *o++ = *p++;
+                if (*p == '$') p++;
+                break;
+            }
+            if (arg == 'n' && *p && !BL_BLANK (*p))
+            {
+                /* -x4S: the number, then the options after it. */
+                const char *digits = p + (*p == '-' || *p == '+');
+                if (!*digits || !strchr ("0123456789.", *digits)) continue;
+                while (p < digits) *o++ = *p++;
+                while (*p && strchr ("0123456789.,", *p)) *o++ = *p++;
+                if (*p == '$') p++;
+                if (*p && !BL_BLANK (*p) && n < max)
+                {
+                    *o++ = '\0';
+                    words[n++] = o;
+                }
+            }
+        }
+        *o++ = '\0';
+    }
+#undef BL_BLANK
+    return n;
+}
+
 static void
 bl_less_usage (void)
 {
@@ -2834,10 +2936,16 @@ less_builtin (WORD_LIST *list)
     if (env)
     {
         char *ewords[64];
-        int ne = 0;
-        for (char *t = strtok (env, " \t"); t && ne < 64; t = strtok (NULL, " \t"))
-            ewords[ne++] = t;
+        char *ebuf = malloc (2 * strlen (env) + 2);
+        if (!ebuf)
+        {
+            free (words); free (files); free (env);
+            builtin_error ("out of memory");
+            return EXECUTION_FAILURE;
+        }
+        int ne = bl_less_env_words (env, ebuf, ewords, 64);
         r = bl_less_parse (&o, ewords, ne, 1, NULL, NULL);
+        free (ebuf);
     }
     if (!r)
     {

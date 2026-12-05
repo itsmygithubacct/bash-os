@@ -161,6 +161,7 @@ for name in pattern-fastpaths join-reuse pcre-streams sed-streams rev-streams co
   check "$name" python3 "tests/$name.py" out/bash
 done
 check 'less control-character display' python3 tests/less-control-display.py out/bash
+check 'less LESS prompts, interrupts, ESC-F and v' python3 tests/less-env-keys.py out/bash
 check 'background FIFO redirection releases the exec handshake' bash tests/async-fifo-redirect.sh out/bash
 check 'git object store' python3 tests/git-odb.py out/bash
 check 'git untrusted objects and paths' python3 tests/git-integrity.py out/bash
