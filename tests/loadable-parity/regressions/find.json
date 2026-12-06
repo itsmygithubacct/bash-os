@@ -671,6 +671,17 @@
       "expected_status": 1,
       "stderr": "nonempty",
       "script": ": > f\nfind f -user \"$(id -u)\" -group \"$(id -g)\"\nfind f -user 4294967001 -o -group 4294967001\nfind f -user 1x"
+    },
+    {
+      "id": "non-numeric-age-and-id-arguments",
+      "kind": "parity",
+      "purpose": "Reject an empty, bare-sign or non-numeric argument to -mtime, -mmin, -atime, -cmin, -uid, -gid, -links and -inum with status 1 instead of matching every file or none (r80-a3-009), while ordinary numeric arguments still select.",
+      "requires": [
+        "find"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty",
+      "script": ": > f\nfor a in '-mtime x' '-mmin abc' '-mtime 1x' '-atime +z' '-cmin -' '-mtime +-1' '-uid u' '-gid g' '-uid +0x' '-links y' '-inum q'; do\n  if find f $a; then echo \"accepted $a\"; else echo \"rejected $a: $?\"; fi\ndone\nif find f -mtime ''; then echo \"accepted empty\"; else echo \"rejected empty: $?\"; fi\nfind f -mtime 0 -mmin -60 -cmin -60 -atime -1\nfind f -uid \"$(id -u)\" -gid \"$(id -g)\" -links 1"
     }
   ]
 }

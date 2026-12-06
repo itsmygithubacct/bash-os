@@ -264,6 +264,44 @@ bf_parse_when (const char *s, time_t *out)
     return -1;
 }
 
+/* A count operand (-links, -inum, -uid, -gid) after its optional sign:
+   decimal digits only, and within range. */
+static int
+bf_valid_count (const char *digits)
+{
+    char *end;
+    if (*digits < '0' || *digits > '9') return 0;
+    errno = 0;
+    (void) strtoull (digits, &end, 10);
+    return !*end && !errno;
+}
+
+/* An age operand (-mtime, -mmin and the rest) after its comparison sign:
+   GNU reads it with strtod, so a fraction, an exponent or a further sign
+   (`-mtime +-1') is a number, while an empty, trailing-junk or
+   non-finite operand is an error. The whole part is stored in *out. */
+static int
+bf_valid_age (const char *digits, long long *out)
+{
+    char *end;
+    errno = 0;
+    double v = strtod (digits, &end);
+    if (end == digits || *end || errno || v != v
+        || v >= 9.2e18 || v <= -9.2e18)
+        return 0;
+    *out = (long long) v;
+    return 1;
+}
+
+/* GNU's wording for a bad count operand. */
+static void
+bf_non_numeric (const char *pred, const char *arg)
+{
+    char *q = bos_quote (arg);
+    builtin_error ("non-numeric argument to %s: %s", pred, q ? q : arg);
+    free (q);
+}
+
 /* Parse N / +N / -N for size and mtime style predicates.
    Returns the absolute number; sets *cmp_out to -1/0/+1. */
 static long long
@@ -792,19 +830,30 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             k == BF_MMIN || k == BF_AMIN || k == BF_CMIN ||
             k == BF_ATIME || k == BF_CTIME)
         {
+            /* GNU: an optional comparison sign, then a number; an empty
+               operand, a bare sign or letters are an error rather than a
+               silent 0 that matches everything or nothing. */
+            const char *digits = arg + (arg[0] == '+' || arg[0] == '-');
+            long long age = 0;
+            int ok;
+            if (k == BF_INUM || k == BF_LINKS)
+                ok = bf_valid_count (digits);
+            else
+                ok = bf_valid_age (digits, &age);
+            if (!ok) {
+                if (k == BF_INUM || k == BF_LINKS)
+                    bf_non_numeric (t, arg);
+                else
+                    builtin_error ("invalid argument `%s' to `%s'", arg, t);
+                bf_free (e);
+                return NULL;
+            }
             e->nval = bf_parse_signed (arg, &e->ncmp);
+            if (k != BF_INUM && k != BF_LINKS)
+                e->nval = age;
             /* Time predicates keep nval in user units here; evaluation
                applies the minute/day bucket once so +N/-N match find-style
                truncated age semantics. */
-            if (k == BF_INUM || k == BF_LINKS)
-            {
-                char *end;
-                const char *digits = arg + (arg[0] == '+' || arg[0] == '-');
-                errno = 0;
-                (void) strtoull (digits, &end, 10);
-                if (!*digits || *end || errno)
-                    { bf_free (e); builtin_error ("invalid argument `%s' to `%s'", arg, t); return NULL; }
-            }
         }
         else if (k == BF_REGEX || k == BF_IREGEX)
         {
@@ -863,6 +912,8 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         }
         else if (k == BF_UID || k == BF_GID)
         {
+            if (!bf_valid_count (arg + (arg[0] == '+' || arg[0] == '-')))
+                { bf_non_numeric (t, arg); bf_free (e); return NULL; }
             e->nval = atoll (arg);
         }
         else if (!strcmp (t, "-regextype"))
