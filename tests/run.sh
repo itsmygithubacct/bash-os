@@ -161,9 +161,9 @@ check 'dmesg split fixture' python3 tests/dmesg-fixture.py out/bash
 for name in pattern-fastpaths join-reuse pcre-streams sed-streams rev-streams core-fastpaths coreutils-fastpaths pack-cache index-cache xargs-spawn pager-interrupts install-truncate; do
   check "$name" python3 "tests/$name.py" out/bash
 done
-check 'less control-character display' python3 tests/less-control-display.py out/bash
+check 'less control-character display and tab stops' python3 tests/less-control-display.py out/bash
 check 'less LESS prompts, interrupts, ESC-F and v' python3 tests/less-env-keys.py out/bash
-check 'less search start, paging, -z window and ESC keys' python3 tests/less-search-paging.py out/bash
+check 'less search start, paging, -z window, ESC keys and scrolled tabs' python3 tests/less-search-paging.py out/bash
 check 'background FIFO redirection releases the exec handshake' bash tests/async-fifo-redirect.sh out/bash
 check 'git object store' python3 tests/git-odb.py out/bash
 check 'git untrusted objects and paths' python3 tests/git-integrity.py out/bash

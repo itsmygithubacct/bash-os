@@ -57,6 +57,12 @@ CASES = [
     ("R-osc8-hyperlink", b"\033]8;;http://x\033\\L\033]8;;\033\\|\n", "-FR",
      b"\033]8;;http://x\033\\L\033]8;;\033\\|\033[m\033]8;;\033\\\r\n"),
     ("plain-R", b"hello\n", "-FR", b"hello\033[m\r\n"),
+    # r78-a2-015: -x N,M,... lists the stops; the last gap repeats, and a
+    # stop that is not past the one before is ignored.
+    ("tab-list", b"a\tb\tc\td\n", "-F -x2,6", b"a b   c   d\r\n"),
+    ("tab-list-3", b"a\tb\tc\td\te\n", "-F -x3,5,9", b"a  b c   d   e\r\n"),
+    ("tab-list-past", b"abcdefg\tb\n", "-F --tabs=2,6", b"abcdefg   b\r\n"),
+    ("tab-list-decreasing", b"a\tb\tc\n", "-F -x6,2", b"a     b     c\r\n"),
     ("LESS-R", b"\033[32mg\033[m\n", "-F",
      b"\033[32mg\033[m\033[m\r\n"),
 ]

@@ -210,6 +210,16 @@ class LessSearchPaging(unittest.TestCase):
             ("meta-lbrace", "-S", ["\033)", "\033{"], start, "(END)"),
         ], files=("wide",))
 
+    def test_tabs_scrolled(self):
+        """r78-a2-015: tab stops count from the start of the line, also
+        when -S has scrolled it sideways."""
+        (self.root / "tabbed").write_text("a\tb\t" + "z" * 100 + "Q\n")
+        self.check([
+            ("x4-right", "-S -x4", ["\033)"], "z" * 68 + "Q", "(END)"),
+            ("x2-6-rbrace", "-S -x2,6", ["\033}"], "z" * 79 + "Q", "(END)"),
+            ("default-shift-5", "-S -#5", ["\033)"], "   b       " + "z" * 68 + ">", "(END)"),
+        ], files=("tabbed",))
+
 
 if __name__ == "__main__":
     unittest.main()

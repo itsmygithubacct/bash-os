@@ -420,7 +420,9 @@ typedef struct {
     int eof_quit;          /* 1 for -e (second end of file), 2 for -E (first) */
     int icase;             /* 1 for -i (unless the pattern has capitals), 2 for -I */
     int squeeze;           /* -s */
-    int tabs;              /* -x N; 0 leaves tabs to the terminal */
+    int tabs;              /* set by -x; 0 leaves tabs to the terminal */
+    int tabstop[32];       /* -x N,M,...: the stops, increasing */
+    int ntabstops;
     int window;            /* -z N: lines per SPACE and b; 0 for a screen,
                               below 0 that many fewer than the terminal */
     int prompt;            /* 0, 'm' or 'M' */
@@ -484,6 +486,7 @@ typedef struct {
     int room;              /* columns available with -S, else 0 */
     int full;              /* -S: the line is cut here */
     int skip;              /* columns still hidden by a horizontal scroll */
+    int pos;               /* columns of the line so far, hidden ones too */
 } bl_out;
 
 /* Set while a line is measured: nothing is written, columns are counted. */
@@ -572,12 +575,27 @@ static void
 bl_emit (bl_out *w, const char *s, size_t n, int width, int attr)
 {
     if (w->full) return;
-    if (w->skip > 0) { w->skip = w->skip > width ? w->skip - width : 0; return; }
+    if (w->skip > 0) { w->skip = w->skip > width ? w->skip - width : 0; w->pos += width; return; }
     if (w->room > 0 && w->col + width > w->room) { w->full = 1; return; }
     if (bl_hl_now && attr == BL_ATTR_NONE) attr = BL_ATTR_STANDOUT;
     bl_attr (w, attr);
     if (!bl_measuring) fwrite (s, 1, n, stdout);
     w->col += width;
+    w->pos += width;
+}
+
+/* The column of the tab stop after COL. -x N,M,... lists the stops; past
+   the last one they repeat at the last interval (every N for one value),
+   every 8 without -x, as less(1) describes (r78-a2-015). */
+static int
+bl_next_tab (const bl_less_opts *o, int col)
+{
+    int n = o->ntabstops;
+    int last = n ? o->tabstop[n - 1] : 0;
+    int every = n ? last - (n > 1 ? o->tabstop[n - 2] : 0) : 8;
+    for (int i = 0; i < n; i++)
+        if (o->tabstop[i] > col) return o->tabstop[i];
+    return last + ((col - last) / every + 1) * every;
 }
 
 /* Length of the valid UTF-8 sequence at S (at most N bytes), or 0. *CP is
@@ -756,12 +774,14 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
         }
         if (c == '\t' && !o->uspecial)
         {
-            int stop = o->tabs > 0 ? o->tabs : 8;
-            int next = (w.col / stop + 1) * stop;
-            if (o->tabs > 0)
-                while (!w.full && w.col < next) bl_emit (&w, " ", 1, 1, BL_ATTR_NONE);
+            /* Stops count from the start of the line, so a line scrolled
+               sideways (-S) gets spaces: the terminal's own stops would
+               fall elsewhere. */
+            int next = bl_next_tab (o, w.pos);
+            if (o->tabs > 0 || w.skip > 0 || w.pos != w.col)
+                while (!w.full && w.pos < next) bl_emit (&w, " ", 1, 1, BL_ATTR_NONE);
             else
-                bl_emit (&w, "\t", 1, next - w.col, BL_ATTR_NONE);
+                bl_emit (&w, "\t", 1, next - w.pos, BL_ATTR_NONE);
             i++;
             continue;
         }
@@ -2694,7 +2714,26 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
     case 'N': o->numbers = 1; break;
     case 's': o->squeeze = 1; break;
     case 'S': o->chop = 1; break;
-    case 'x': o->tabs = atoi (value) > 0 ? atoi (value) : 8; break;
+    case 'x':
+    {
+        /* N or N,M,...: each stop must be past the one before; the others
+           are ignored, and 0 alone leaves stops every 8, as in less 668. */
+        const char *p = value;
+        o->tabs = 1;
+        o->ntabstops = 0;
+        while (isdigit ((unsigned char) *p))
+        {
+            int n = 0;
+            for (; isdigit ((unsigned char) *p); p++)
+                if (n < 100000) n = n * 10 + (*p - '0');
+            if (n > (o->ntabstops ? o->tabstop[o->ntabstops - 1] : 0)
+                && o->ntabstops < (int) (sizeof o->tabstop / sizeof o->tabstop[0]))
+                o->tabstop[o->ntabstops++] = n;
+            if (*p != ',') break;
+            p++;
+        }
+        break;
+    }
     case 'z':
         /* The scrolling window: how far SPACE, f and b move. The page
            keeps the whole screen, as in less 668 (r78-a2-013). */
@@ -2761,7 +2800,7 @@ bl_less_reset (bl_less_opts *o, char letter)
     case 'n': case 'N': o->numbers = 0; break;
     case 's': o->squeeze = 0; break;
     case 'S': o->chop = 0; break;
-    case 'x': o->tabs = 0; break;
+    case 'x': o->tabs = 0; o->ntabstops = 0; break;
     case 'z': o->window = 0; break;
     case 'r': case 'R': o->rawctl = 0; break;
     case 'X': o->no_init = 0; break;
@@ -2784,7 +2823,7 @@ bl_less_reset (bl_less_opts *o, char letter)
 }
 
 /* Is VALUE a less number (an optional sign and digits; -x takes a list
-   such as "4,8", of which the first stop is used)? */
+   such as "4,8")? */
 static int
 bl_less_number (const char *value)
 {
@@ -3260,7 +3299,8 @@ char *less_doc[] = {
     "    -i, -I      searches ignore case (-i only for lower-case patterns)",
     "    -m, -M      longer prompts: percentage, then line range",
     "    -s          show runs of blank lines as one",
-    "    -x N        tab stops every N columns; -z N  SPACE and b move N lines",
+    "    -x N[,M...] tab stops every N columns, or at N, M, ... (the last gap repeats)",
+    "    -z N        SPACE and b move N lines (N < 0: the screen less N)",
     "    -p PATTERN  start at the first line matching PATTERN",
     "    +G, +N, +/PATTERN  start at the end, at line N, at PATTERN",
     "    -R          pass ANSI colour and OSC 8 hyperlink sequences raw",
