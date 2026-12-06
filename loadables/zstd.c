@@ -773,8 +773,10 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (w[1] >= '0' && w[1] <= '9')
         {
           char *end; long lv = strtol (w + 1, &end, 10);
-          if (*end || lv < 1 || lv > 22) { builtin_error ("%s: compression level must be 1..19, or up to 22 with --ultra", w); return EX_USAGE; }
-          o.level = (int) lv; continue;
+          /* A level above the maximum is lowered to it below, with a
+             warning, as zstd does (r80-a3-005). */
+          if (*end || lv < 1) { builtin_error ("%s: compression level must be 1..19, or up to 22 with --ultra", w); return EX_USAGE; }
+          o.level = lv > 23 ? 23 : (int) lv; continue;
         }
       for (p = w + 1; *p && !done; p++)
         switch (*p)
@@ -835,11 +837,13 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       l = zs_operands;
     }
   for (WORD_LIST *m = l; m; m = m->next) nfiles++;
-  /* As zstd: above 19 without --ultra is lowered to 19 with a warning. */
-  if (o.level > 19 && !ultra)
+  /* As zstd: above 19 without --ultra, or above 22 with it, is lowered
+     to that maximum with a warning. */
+  if (o.level > (ultra ? 22 : 19))
     {
-      if (!o.quiet || env_level) fprintf (stderr, "Warning : compression level higher than max, reduced to 19 \n");
-      o.level = 19;
+      int max = ultra ? 22 : 19;
+      if (!o.quiet || env_level) fprintf (stderr, "Warning : compression level higher than max, reduced to %d \n", max);
+      o.level = max;
     }
   if (zs_load () < 0) return EXECUTION_FAILURE;
   if (train) return zs_train (l, o.outname ? o.outname : "dictionary", maxdict, o.quiet);

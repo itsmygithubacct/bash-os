@@ -40,7 +40,7 @@ printf 'not zstd\n' > bad.zst; B zstd -d -c bad.zst >/dev/null 2>err; [[ $? == 1
 B zstd -d -c nonexistent.zst 2>err; [[ $? == 1 ]] && grep -q 'No such file' err && ok "missing input named" || no "missing input"
 B zstd -q -d text 2>err; [[ $? == 1 ]] && grep -q 'unknown suffix' err && ok "-d on a file without .zst: named error" || no "suffix"
 BASHOS_ZSTD_LIB=/nonexistent/libzstd.so.1 "$BX" -c 'PATH=; zstd -c k' >/dev/null 2>err; [[ $? == 1 ]] && grep -q 'not available' err && ok "library absent: named error, exit 1, shell unaffected" || no "library absent: $(cat err)"
-B zstd -25 k 2>/dev/null; [[ $? == 2 ]] && ok "-25 rejected (levels 1..19)" || no "level range"
+B zstd -25 -c k 2>err | zstd -q -d -c | cmp -s - k && grep -q 'reduced to 19' err && ok "-25 lowered to 19 with a warning (r80-a3-005)" || no "level range: $(cat err)"
 echo "== symbolic-link operands, as zstd 1.5 (r79-a3-010) =="
 printf 'link target\n' > lt; ln -s lt ll; ln -s nowhere dangling
 B zstd ll 2>err; [[ $? == 1 && ! -e ll.zst && "$(cat err)" == 'Warning : ll is a symbolic link, ignoring ' ]] && ok "a symlink operand is skipped with a warning, exit 1" || no "symlink skipped: $(cat err)"
