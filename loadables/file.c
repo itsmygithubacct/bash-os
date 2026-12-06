@@ -777,8 +777,17 @@ bf_git_pack_desc (const unsigned char *p, size_t n)
     return NULL;
 }
 
+/* Two-byte signatures that libmagic only tries on binary input (string/b
+   or numeric tests that lose to its text check): a file that reads as text
+   and merely starts with "MZ", "BM" or a valid zlib header is text. */
+static int
+bf_weak_sig (const unsigned char *magic, int len)
+{
+    return len == 2 && (!memcmp (magic, "MZ", 2) || !memcmp (magic, "BM", 2));
+}
+
 static const char *
-bf_classify (const unsigned char *probe, size_t n)
+bf_classify (const unsigned char *probe, size_t n, int looks_text)
 {
     static char tar_buf[64];
     const char *elf = bf_elf_desc (probe, n);
@@ -845,7 +854,7 @@ bf_classify (const unsigned char *probe, size_t n)
     if (netpbm)
         return netpbm;
 
-    const char *zlib = bf_zlib_desc (probe, n);
+    const char *zlib = looks_text ? NULL : bf_zlib_desc (probe, n);
     if (zlib)
         return zlib;
 
@@ -908,6 +917,7 @@ bf_classify (const unsigned char *probe, size_t n)
     for (size_t i = 0; i < BF_NSIGS; i++) {
         const bf_sig *s = &bf_table[i];
         if ((size_t) (s->offset + s->len) > n) continue;
+        if (looks_text && bf_weak_sig (s->magic, s->len)) continue;
         if (memcmp (probe + s->offset, s->magic, (size_t) s->len) == 0)
             return s->desc;
     }
@@ -1865,7 +1875,7 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     }
     if (!(bf_excluded & MAGIC_NO_CHECK_TEXT) && bf_script (buf, n, &tx, text, r)) return;
     size_t probe = n < BF_PROBE_LEN ? n : BF_PROBE_LEN;
-    const char *desc = bf_classify (buf, probe);
+    const char *desc = bf_classify (buf, probe, text);
     if (!strcmp (desc, "data") && fd >= 0 && bf_is_iso9660 (fd))
         desc = "ISO 9660 CD-ROM filesystem data";
     r->charset = text ? tx.charset : "binary";
