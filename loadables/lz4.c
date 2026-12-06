@@ -54,6 +54,12 @@ struct lzopt {
 static int lz_display;          /* the reference program's display level */
 static int lz_fatal;            /* nonzero: an "Error N" ended the run */
 static int lz_updated;          /* one progress line per run */
+/* -D DICT (r81-a3-007): the last 64 KiB of DICT, as lz4 1.10 keeps it, and
+   the digested form compression uses. NULL without -D. */
+static char *lz_dict;
+static size_t lz_dict_size;
+static LZ4F_CDict *lz_cdict;
+#define LZ_DICT_MAX (64u << 10)
 
 static void
 lz_say (int level, const char *fmt, ...)
@@ -149,6 +155,46 @@ open_src (const char *name)
   fd = open (name, O_RDONLY);
   if (fd < 0) lz_say (1, "%s: %s \n", name, strerror (errno));
   return fd;
+}
+
+/* Load the dictionary NAME: its last 64 KiB, as lz4 1.10 reads it. 0, or
+   -1 after lz4's "Error 27" for a dictionary it cannot read. */
+static int
+lz_load_dict (const char *name)
+{
+  char *buf = malloc (2 * LZ_DICT_MAX);
+  size_t have = 0;
+  ssize_t n;
+  int fd;
+  if (!buf) return lz_die (31, "Allocation error : can't allocate buffers");
+  if ((fd = open_src (name)) < 0)
+    { free (buf); return lz_die (27, "Dictionary error : could not open dictionary file"); }
+  while ((n = read_full (fd, buf + have, 2 * LZ_DICT_MAX - have)) > 0)
+    {
+      have += (size_t) n;
+      if (have > LZ_DICT_MAX)
+        {
+          memmove (buf, buf + have - LZ_DICT_MAX, LZ_DICT_MAX);
+          have = LZ_DICT_MAX;
+        }
+      QUIT;
+    }
+  if (fd) close (fd);
+  if (n < 0)
+    { free (buf); return lz_die (27, "Dictionary error : error reading dictionary file"); }
+  lz_dict = buf; lz_dict_size = have;
+  if (have && !(lz_cdict = LZ4F_createCDict (buf, have)))
+    return lz_die (30, "Allocation error : can't create LZ4F context");
+  return 0;
+}
+
+/* LZ4F_decompress, with the -D dictionary when there is one. */
+static size_t
+lz_decompress (LZ4F_dctx *dc, void *dst, size_t *dsz, const void *src, size_t *ssz)
+{
+  if (lz_dict_size)
+    return LZ4F_decompress_usingDict (dc, dst, dsz, src, ssz, lz_dict, lz_dict_size, NULL);
+  return LZ4F_decompress (dc, dst, dsz, src, ssz, NULL);
 }
 
 /* The output: stdout, or a file, asking before replacing one. */
@@ -274,7 +320,7 @@ compress_one (const char *src, const char *dst, const struct lzopt *o)
       if ((size_t) n < LZ_CHUNK)
         {
           /* One pass: the frame takes the smallest block size that fits. */
-          size_t c = LZ4F_compressFrame_usingCDict (ctx, obuf, ocap, ibuf, (size_t) n, NULL, &prefs);
+          size_t c = LZ4F_compressFrame_usingCDict (ctx, obuf, ocap, ibuf, (size_t) n, lz_cdict, &prefs);
           if (LZ4F_isError (c)) { rc = lz_die (41, "Compression failed : %s", LZ4F_getErrorName (c)); goto done; }
           outsize = c;
           lz_progress ("\rRead : %u MiB   ==> %.2f%%   ", (unsigned) (insize >> 20), (double) outsize / (double) (insize + !insize) * 100);
@@ -282,7 +328,7 @@ compress_one (const char *src, const char *dst, const struct lzopt *o)
         }
       else
         {
-          size_t c = LZ4F_compressBegin (ctx, obuf, ocap, &prefs);
+          size_t c = LZ4F_compressBegin_usingCDict (ctx, obuf, ocap, lz_cdict, &prefs);
           if (LZ4F_isError (c)) { rc = lz_die (44, "File header generation failed : %s", LZ4F_getErrorName (c)); goto done; }
           if (write_all (out, obuf, c) < 0) { rc = lz_die (45, "Write error : cannot write header"); goto done; }
           outsize = c;
@@ -410,7 +456,7 @@ decode_stream (int in, int out, const struct lzopt *o, unsigned long long *total
           if (!ib || !ob) { free (ib); free (ob); LZ4F_freeDecompressionContext (dc); return lz_die (61, "Allocation error : not enough memory"); }
           {
             size_t isz = 4, osz = 0;
-            hint = LZ4F_decompress (dc, ob, &osz, magic, &isz, NULL);
+            hint = lz_decompress (dc, ob, &osz, magic, &isz);
           }
           while (!LZ4F_isError (hint))
             {
@@ -421,7 +467,7 @@ decode_stream (int in, int out, const struct lzopt *o, unsigned long long *total
               while (pos < (size_t) r)
                 {
                   size_t isz = (size_t) r - pos, osz = ocap;
-                  hint = LZ4F_decompress (dc, ob, &osz, ib + pos, &isz, NULL);
+                  hint = lz_decompress (dc, ob, &osz, ib + pos, &isz);
                   if (LZ4F_isError (hint)) break;
                   pos += isz;
                   if (osz)
@@ -435,7 +481,7 @@ decode_stream (int in, int out, const struct lzopt *o, unsigned long long *total
               while (hint != 0 && !LZ4F_isError (hint))
                 {
                   size_t isz = 0, osz = ocap, h;
-                  h = LZ4F_decompress (dc, ob, &osz, NULL, &isz, NULL);
+                  h = lz_decompress (dc, ob, &osz, NULL, &isz);
                   if (LZ4F_isError (h)) { hint = h; break; }
                   if (!osz) break;
                   hint = h;
@@ -802,6 +848,8 @@ lz_help (const char *prog)
           " --content-size   record the size of a regular input file\n"
           " --favor-decSpeed favour decoding speed at levels 10..12\n"
           " -l         write the old legacy format\n"
+          " -D DICT    compress and decompress with the last 64 KiB of DICT\n"
+          "            as a dictionary\n"
           " -T#        thread count; accepted, work is done in one thread\n"
           " -h, -H     this help;  -V, --version  the version\n\n"
           "LZ4_CLEVEL in the environment sets the default level.\n");
@@ -829,7 +877,7 @@ bashos_lz4_run (WORD_LIST *list, const char *prog, int personality)
   struct lzopt o;
   int mode = OM_AUTO, force_stdout = 0, force_flag = 0, multiple = 0, all_files = 0;
   int nin = 0, i, status = 0;
-  const char *input = NULL, *output = NULL;
+  const char *input = NULL, *output = NULL, *dict_name = NULL;
   char *dyn = NULL, *ev;
   const char **inputs;
   WORD_LIST *l;
@@ -837,6 +885,7 @@ bashos_lz4_run (WORD_LIST *list, const char *prog, int personality)
   memset (&o, 0, sizeof o);
   o.level = 1; o.block_id = 7; o.stream_ck = 1;
   lz_display = 2; lz_fatal = 0; lz_updated = 0;
+  lz_dict = NULL; lz_dict_size = 0; lz_cdict = NULL;
   if ((ev = get_string_value ("LZ4_CLEVEL")) && *ev)
     {
       if (*ev >= '0' && *ev <= '9') { const char *p = ev; o.level = (int) read_uint (&p); }
@@ -946,7 +995,14 @@ bashos_lz4_run (WORD_LIST *list, const char *prog, int personality)
                     }
                   break;
                 case 'r': case 'm': multiple = 1; break;
-                case 'D': case 'b': case 'S': case 'i':
+                case 'D':
+                  /* -D DICT or -DDICT: the rest of the word, or the next. */
+                  if (p[1]) dict_name = p + 1;
+                  else if (l->next) { l = l->next; dict_name = l->word->word; }
+                  else { status = lz_badusage (prog); goto out; }
+                  p += strlen (p) - 1;
+                  break;
+                case 'b': case 'S': case 'i':
                   builtin_error ("-%c: not supported by this lz4", *p);
                   status = 1; goto out;
                 case 'p': break;
@@ -1016,6 +1072,8 @@ bashos_lz4_run (WORD_LIST *list, const char *prog, int personality)
   if (multiple && lz_display == 2) lz_display = 1;
   if (mode == OM_AUTO) mode = ends_lz4 (input) ? OM_DECOMPRESS : OM_COMPRESS;
   if (nin == 0) multiple = 0;
+  /* The dictionary is read before any input or output is opened. */
+  if (dict_name && lz_load_dict (dict_name) < 0) { status = lz_fatal; goto out; }
 
   if (mode == OM_DECOMPRESS)
     {
@@ -1082,6 +1140,9 @@ bashos_lz4_run (WORD_LIST *list, const char *prog, int personality)
 
 out:
   if (fflush (stdout) == EOF && !status) status = 1;
+  if (lz_cdict) LZ4F_freeCDict (lz_cdict);
+  free (lz_dict);
+  lz_dict = NULL; lz_dict_size = 0; lz_cdict = NULL;
   free (dyn);
   free (inputs);
   return status;
