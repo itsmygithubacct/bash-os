@@ -655,6 +655,22 @@
       "script": "echo v1 > f1\n/usr/bin/tar -cf od.tar f1\necho v2 > f1\n/usr/bin/tar -rf od.tar f1\necho v3 > f1\n/usr/bin/tar -rf od.tar f1\nrm f1\nfor o in --occurrence=1 --occurrence --occurrence=3 --occurrence=0; do\n  cp od.tar t.tar\n  tar --delete $o -f t.tar f1\n  echo \"$o: $(tar -xOf t.tar | tr '\\n' ' ')\"\ndone\ncp od.tar t.tar\nrc=0; tar --delete --occurrence=4 -f t.tar f1 2>/dev/null || rc=$?\necho \"4: rc=$rc $(tar -xOf t.tar | tr '\\n' ' ')\"\nrc=0; tar --delete --occurrence -f t.tar 2>/dev/null || rc=$?\necho \"no list: rc=$rc\"\ntar -xO --occurrence=2 -f od.tar f1\nrm od.tar t.tar",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r81-gnu-135-option-spellings",
+      "kind": "parity",
+      "purpose": "r81-a3-006: --gunzip and --ungzip read as -z, --add-file[=]FILE adds FILE as a member even when it starts with '-', and --exclude-ignore-recursive=FILE excludes FILE's patterns in that directory and below, as --exclude-ignore does in GNU tar 1.35.",
+      "requires": [
+        "tar",
+        "gzip",
+        "mkdir",
+        "touch",
+        "sort",
+        "rm"
+      ],
+      "script": "echo hi > f\ntar -czf f.tgz f\ntar --gunzip -tf f.tgz\ntar --ungzip -tf f.tgz\necho z > ./-dash\ntar -cf a.tar --add-file=f --add-file -dash\ntar -tf a.tar\nmkdir -p ei/sub/deep\necho 'x*' > ei/.ig\necho 'y*' > ei/sub/.ig\ntouch ei/x1 ei/y1 ei/sub/x2 ei/sub/y2 ei/sub/deep/x3\ntar --exclude-ignore-recursive=.ig -cf e.tar ei\ntar -tf e.tar | sort\nrm -r ei f f.tgz ./-dash a.tar e.tar",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

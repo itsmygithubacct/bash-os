@@ -791,7 +791,7 @@ int tar_builtin(WORD_LIST *list)
             if (tar_set_format(&writer, value) < 0) { rc = 2; goto done; }
             continue;
         }
-        else if (!end_options && (!strcmp(w, "--gzip") || !strcmp(w, "--gunzip"))) opts = "z";
+        else if (!end_options && (!strcmp(w, "--gzip") || !strcmp(w, "--gunzip") || !strcmp(w, "--ungzip"))) opts = "z";
         else if (!end_options && !strcmp(w, "--verbose")) opts = "v";
         else if (!end_options && !strcmp(w, "--touch")) { read_options.fresh_mtime = 1; continue; }
         else if (!end_options && !strcmp(w, "--to-stdout")) opts = "O";
@@ -867,7 +867,10 @@ int tar_builtin(WORD_LIST *list)
             }
             continue;
         }
+        /* --exclude-ignore-recursive: in GNU tar 1.35 the same as
+           --exclude-ignore, whose patterns also apply in subdirectories. */
         else if (!end_options && (!strcmp(w, "--exclude-ignore") || !strncmp(w, "--exclude-ignore=", 17) ||
+                                  !strcmp(w, "--exclude-ignore-recursive") || !strncmp(w, "--exclude-ignore-recursive=", 27) ||
                                   !strcmp(w, "--exclude-tag-all") || !strncmp(w, "--exclude-tag-all=", 18))) {
             const char *eq = strchr(w, '=');
             if (eq) value = eq + 1;
@@ -915,8 +918,10 @@ int tar_builtin(WORD_LIST *list)
             }
             continue;
         }
-        else if (!end_options && !strncmp(w, "--add-file=", 11)) {
-            args[used++] = (struct tar_arg){w + 11, 0, exclude_count}; members[member_count++] = w + 11; continue;
+        else if (!end_options && (!strcmp(w, "--add-file") || !strncmp(w, "--add-file=", 11))) {
+            if (w[10] == '=') value = w + 11;
+            else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
+            args[used++] = (struct tar_arg){value, 0, exclude_count}; members[member_count++] = value; continue;
         }
         else if (!end_options && !strcmp(w, "--file")) opts = "f";
         else if (!end_options && !strcmp(w, "--directory")) opts = "C";
@@ -946,7 +951,7 @@ int tar_builtin(WORD_LIST *list)
             const char *eq = strchr(w, '=');
             static const char *const plain[] = {
                 "--create", "--catenate", "--concatenate", "--extract", "--get", "--list", "--diff", "--compare", "--dereference", "--hard-dereference",
-                "--posix", "--old-archive", "--portability", "--incremental", "--gzip", "--gunzip",
+                "--posix", "--old-archive", "--portability", "--incremental", "--gzip", "--gunzip", "--ungzip",
                 "--verbose", "--touch", "--to-stdout", "--same-permissions", "--preserve-permissions",
                 "--no-same-permissions", "--same-owner", "--no-same-owner", "--numeric-owner",
                 "--no-recursion", "--wildcards", "--no-wildcards", "--ignore-zeros", "--absolute-names", "--sparse",
