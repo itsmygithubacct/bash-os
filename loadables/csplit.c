@@ -397,6 +397,31 @@ csplit_main (WORD_LIST *list)
             nlines++;
         }
         free (raw);
+        /* A read error (a directory operand gives EISDIR) is fatal before
+           any piece is created, in GNU's words (round 79, a3-002). */
+        if (ferror (fin)) {
+            int error = errno ? errno : EIO;
+            for (long i = 0; i < nlines; i++) free (lines[i].buf);
+            free (lines);
+            fclose (fin);
+            for (int j = 0; j <= n_pat; j++)
+                if (pats[j].re_compiled) regfree (&pats[j].re);
+            free (pats);
+            builtin_error ("read error: %s", strerror (error));
+            /* GNU has the first piece open already: it reports its size
+               (0) and removes it unless -k; -z drops it either way. */
+            if (!elide) {
+                char *nm = cs_chunk_name (prefix, 0, digits, sfmt);
+                FILE *cf = nm ? fopen (nm, "w") : NULL;
+                if (cf) {
+                    cs_print_size (cf, silent);
+                    fclose (cf);
+                    if (!keep) unlink (nm);
+                }
+                free (nm);
+            }
+            return EXECUTION_FAILURE;
+        }
     }
     fclose (fin);
 

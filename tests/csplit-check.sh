@@ -52,5 +52,23 @@ done
 [[ $(cat "$d/bos/pieces/3-00") == alpha && $(cat "$d/bos/pieces/3-01") == $'beta\ngamma' ]] \
   && ok "third invocation files are not empty" || no "third invocation missing content"
 
+# r79-a3-002: a directory as input is a read error. As GNU: "read error: Is a
+# directory", status 1, the first piece reported as 0 and removed (kept with
+# -k; neither with -z).
+mkdir -p "$d/dirop" "$d/dirout" "$d/dirkeep" "$d/direlide"
+(cd "$d/dirout" && B csplit ../dirop 1 >../dir.out 2>../dir.err); rc=$?
+[[ $rc == 1 && $(cat "$d/dir.out") == 0 && -z $(ls -A "$d/dirout") ]] \
+  && grep -qx 'csplit: read error: Is a directory' "$d/dir.err" \
+  && ok "directory input fails and leaves no pieces" \
+  || no "dir rc=$rc out=$(cat "$d/dir.out") pieces=$(ls -A "$d/dirout") err=$(cat "$d/dir.err")"
+(cd "$d/dirkeep" && B csplit -k ../dirop 1 >/dev/null 2>&1); rc=$?
+[[ $rc == 1 && $(ls -A "$d/dirkeep") == xx00 && ! -s $d/dirkeep/xx00 ]] \
+  && ok "directory input with -k keeps an empty xx00" \
+  || no "dir -k rc=$rc pieces=$(ls -A "$d/dirkeep")"
+(cd "$d/direlide" && B csplit -kz ../dirop 1 >../dir.out 2>/dev/null); rc=$?
+[[ $rc == 1 && ! -s $d/dir.out && -z $(ls -A "$d/direlide") ]] \
+  && ok "directory input with -kz prints and keeps nothing" \
+  || no "dir -kz rc=$rc out=$(cat "$d/dir.out") pieces=$(ls -A "$d/direlide")"
+
 echo "csplit-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))
