@@ -22,7 +22,9 @@
 #include "gzip-stream.h"
 #include "date-parse.h"
 
-struct tar_arg { const char *text; int directory; size_t nexcludes; };
+/* A name or -C operand; on create each name takes the --exclude options and
+   the --recursion/--no-recursion setting given before it (GNU positional). */
+struct tar_arg { const char *text; int directory; size_t nexcludes; int no_recurse; };
 
 /* NAME has a ".." component. */
 static int tar_has_dotdot(const char *name)
@@ -923,7 +925,7 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--add-file") || !strncmp(w, "--add-file=", 11))) {
             if (w[10] == '=') value = w + 11;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
-            args[used++] = (struct tar_arg){value, 0, exclude_count}; members[member_count++] = value; continue;
+            args[used++] = (struct tar_arg){value, 0, exclude_count, no_recurse}; members[member_count++] = value; continue;
         }
         else if (!end_options && !strcmp(w, "--file")) opts = "f";
         else if (!end_options && !strcmp(w, "--directory")) opts = "C";
@@ -1002,7 +1004,7 @@ int tar_builtin(WORD_LIST *list)
             }
         } else if (value_option == 'f') archive = value;
         else if (value_option == 'C') args[used++] = (struct tar_arg){value, 1};
-        else { args[used++] = (struct tar_arg){w, 0, exclude_count}; members[member_count++] = w; }
+        else { args[used++] = (struct tar_arg){w, 0, exclude_count, no_recurse}; members[member_count++] = w; }
     }
     if (!mode) {
         builtin_error("You must specify one of the '-Acdtrux', '--delete' or '--test-label' options");
@@ -1180,6 +1182,7 @@ int tar_builtin(WORD_LIST *list)
                 }
             } else {
                 writer.nexcludes = args[i].nexcludes;
+                writer.no_recurse = args[i].no_recurse;
                 /* A name with a ".." component: the archive engine reports
                    the whole prefix instead (GNU's one line). */
                 if (args[i].text[0] == '/' && !absolute_names && !xforms && !tar_has_dotdot(args[i].text) && !warned++)

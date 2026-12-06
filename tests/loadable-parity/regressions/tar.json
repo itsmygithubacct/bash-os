@@ -699,6 +699,19 @@
       "script": "echo x > f\nme=\"$(id -u)/$(id -g)\"\ntar --owner=nosuchuser83 --group=nosuchgroup83 -cvf o.tar f\ntar -tvf o.tar | awk '{print $2}'\nn=$(tar --numeric-owner -tvf o.tar | awk '{print $2}')\n[ \"$n\" = \"$me\" ] && echo ids-kept\ntar --owner=nosuchuser83:1234 --group=nosuchgroup83 -cf p.tar f\ntar -tvf p.tar | awk '{print $2}'\nn=$(tar --numeric-owner -tvf p.tar | awk '{print $2}')\n[ \"$n\" = \"1234/$(id -g)\" ] && echo id-from-option\ntar --owner=nosuchuser83: -cf q.tar f 2>/dev/null || echo rc=$?\nrm -f f o.tar p.tar q.tar",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r84-positional-recursion",
+      "kind": "parity",
+      "purpose": "r84-a3-003: on create, --recursion and --no-recursion between names apply to the names after them, as GNU tar 1.35 does: '--no-recursion d --recursion d/s' stores d, d/s and d/s's files, and 'd/s --no-recursion d' stores d/s's tree then d alone.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "rm"
+      ],
+      "script": "mkdir -p d/s\n: > d/top\n: > d/s/f\ntar -cf r.tar --no-recursion d --recursion d/s\ntar -tf r.tar\ntar -cf b.tar d/s --no-recursion d\ntar -tf b.tar\ntar -cvf v.tar --no-recursion d --recursion d/s\nrm -rf d r.tar b.tar v.tar",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
