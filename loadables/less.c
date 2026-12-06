@@ -2267,12 +2267,39 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         case BL_KEY_PGUP:  c = 'b'; break;
         case BL_KEY_PGDN:  c = ' '; break;
         case BL_KEY_ESC:
-            /* ESC-) and ESC-( scroll sideways, ESC-v pages back. */
-            if (!bl_key_pending ()) continue;
+            /* ESC-) and ESC-( scroll sideways, ESC-v pages back. ESC is a
+               prefix: typed alone it waits for the next key, and a second
+               ESC cancels it, as in less 668. */
             c = bl_less_key (tty);
+            if (c == BL_KEY_NONE) { c = 'q'; break; }
             if (c == ')') c = BL_KEY_RIGHT;
             else if (c == '(') c = BL_KEY_LEFT;
             else if (c == 'v') { c = 'b'; break; }
+            /* ESC-< and ESC-> are g and G; they also arrive in one read
+               from an Alt/Meta key (r78-a2-014). */
+            else if (c == '<') { c = 'g'; break; }
+            else if (c == '>') { c = 'G'; break; }
+            /* ESC-{ goes back to the first column; ESC-} scrolls so the
+               end of the longest line on the screen is at the right edge. */
+            else if (c == '{') { bl_shift = 0; continue; }
+            else if (c == '}')
+            {
+                if (!o->chop) continue;
+                int body = cols > (o->status_col ? 3 : 1) ? cols - (o->status_col ? 2 : 0) : cols;
+                int room = body - (o->numbers ? 8 : 0), widest = 0;
+                bl_less_opts whole = *o;
+                whole.chop = 0;
+                whole.numbers = 0;
+                bl_measuring = 1;
+                for (size_t i = 0; i < shown && top + i < ls->n; i++)
+                {
+                    int width = bl_render_line (ls->v[top + i], ls->len[top + i], &whole, top + i, body);
+                    if (width > widest) widest = width;
+                }
+                bl_measuring = 0;
+                bl_shift = room > 0 && widest > room ? widest - room : 0;
+                continue;
+            }
             /* ESC-F follows like F until a line matches the last search. */
             else if (c == 'F') { follow_match = 1; c = 'F'; break; }
             /* ESC-SPACE is a forward window that may go past the end. */

@@ -188,6 +188,28 @@ class LessSearchPaging(unittest.TestCase):
         # The page under -z5 still fills the 23 text rows.
         self.check([("z5-full-page", "-z5", [" "], "line 28", ":")], row=22)
 
+    def test_meta_keys(self):
+        """r78-a2-014: ESC-<, ESC->, ESC-{ and ESC-} work when ESC and the
+        key arrive in one read (an Alt/Meta key) as well as one at a time;
+        a lone ESC waits for its key and a second ESC cancels it."""
+        wide = "".join("row%d " % i + "".join("%02d-" % j for j in range(40)) + "\n"
+                       for i in range(1, 4))
+        (self.root / "wide").write_text(wide)
+        end = "3-14-15-16-17-18-19-20-21-22-23-24-25-26-27-28-29-30-31-32-33-34-35-36-37-38-39-"
+        start = "row1 " + "".join("%02d-" % j for j in range(25))[:-1] + ">"
+        self.check([
+            ("meta-gt", "", ["\033>"], "line 38", "(END)"),
+            ("meta-lt", "", ["G", "\033<"], "line 1", ":"),
+            ("split-gt", "", ["\033", ">"], "line 38", "(END)"),
+            ("esc-unbound", "", ["\033", "j"], "line 1", ":"),
+            ("esc-esc-cancels", "", ["\033", "\033", "j"], "line 2", ":"),
+        ])
+        self.check([
+            ("meta-rbrace", "-S", ["\033}"], end, "(END)"),
+            ("split-rbrace", "-S", ["\033", "}"], end, "(END)"),
+            ("meta-lbrace", "-S", ["\033)", "\033{"], start, "(END)"),
+        ], files=("wide",))
+
 
 if __name__ == "__main__":
     unittest.main()
