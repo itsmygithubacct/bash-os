@@ -50,15 +50,26 @@ def birth(rec):
 
 
 def candidate_rows(rec):
+    """Descriptor rows of the lsof 4.99 table; cwd, rtd, txt, mem, DEL and NOFD
+    rows (and the unknown rows of unreadable processes) are skipped."""
     lines = data(rec).decode('utf-8', 'strict').splitlines()
-    if not lines or lines[0].split() != ['COMMAND', 'PID', 'USER', 'FD', 'TYPE', 'PATH']:
+    if not lines:
+        return []
+    if lines[0].split() != ['COMMAND', 'PID', 'USER', 'FD', 'TYPE', 'DEVICE', 'SIZE/OFF', 'NODE', 'NAME']:
         raise ValueError('unexpected candidate header')
     rows = []
     for line in lines[1:]:
-        f = line.split(None, 5)
-        if len(f) != 6 or not f[1].isdigit() or not f[3].isdigit():
+        f = line.split(None, 8)
+        if len(f) < 5 or not f[1].isdigit():
             raise ValueError('unparseable candidate row')
-        rows.append({'pid': int(f[1]), 'fd': int(f[3]), 'path': f[5], 'user': f[2]})
+        fd = re.match(r'^(\d+)[rwu ]?[rRwWuU ]?$', f[3])
+        if not fd:
+            continue
+        if len(f) == 8:
+            f = f[:5] + [''] + f[5:]
+        if len(f) != 9:
+            raise ValueError('unparseable candidate row')
+        rows.append({'pid': int(f[1]), 'fd': int(fd.group(1)), 'path': f[8], 'user': f[2]})
     return rows
 
 

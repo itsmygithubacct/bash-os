@@ -8,18 +8,19 @@
     "missing -p and -u arguments and rejection of a nonnumeric operand",
     "GNU lsof comparison of missing -p argument status",
     "deferred controlled PID, user-filter, and process-table queries",
-    "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status."
+    "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status.",
+    "Round 77 (r77-a3-005): FILE operands, -t, -a with -d lists, -c (prefix and /regex/), -u, +d/+D, -F fields, -w/-l/-n/-P, lsof 4.99 columns, and pipe/UNIX/TCP socket rows, compared with GNU lsof over the fixture's own child processes."
   ],
   "exclusions": [
-    "No lsof case enumerates or reads /proc during validation.",
-    "PID descriptor listing, user filtering, and whole-table enumeration require a disposable VM or an independently reviewed procfs mock with controlled processes."
+    "PID descriptor listing, user filtering, and whole-table enumeration require a disposable VM or an independently reviewed procfs mock with controlled processes.",
+    "The round 77 cases read /proc only inside the runner's private PID and network namespaces, where every process is the fixture's own; whole-system enumeration stays in the parity VM suites."
   ],
   "cases": [
     {
       "id": "builtin-metadata",
       "kind": "contract",
       "purpose": "Check that Bash reports lsof as a builtin and that help exposes the documented description and synopsis.",
-      "script": "kind=$(type -t lsof)\n[[ $kind == builtin ]]\nhelp lsof >metadata.help\nhave_description=0\nhave_synopsis=0\nwhile IFS= read -r line; do\n  case $line in\n    *'List open file descriptors via /proc/PID/fd.'*) have_description=1 ;;\n    *'lsof [-a] [-p PID]... [-u USER] [PID...]'*) have_synopsis=1 ;;\n  esac\ndone <metadata.help\n[[ $have_description == 1 && $have_synopsis == 1 ]]\nprintf 'builtin-metadata-ok\\n'",
+      "script": "kind=$(type -t lsof)\n[[ $kind == builtin ]]\nhelp lsof >metadata.help\nhave_description=0\nhave_synopsis=0\nwhile IFS= read -r line; do\n  case $line in\n    *\"List open files via /proc, in lsof's columns.\"*) have_description=1 ;;\n    *'lsof [-alnPRtw] [-p PIDS] [-u USERS] [-c CMD] [-d FDS]'*) have_synopsis=1 ;;\n  esac\ndone <metadata.help\n[[ $have_description == 1 && $have_synopsis == 1 ]]\nprintf 'builtin-metadata-ok\\n'",
       "expected_status": 0,
       "stdout": "builtin-metadata-ok\n",
       "stderr": "empty"
@@ -74,8 +75,8 @@
     {
       "id": "nonnumeric-operand-contract",
       "kind": "contract",
-      "purpose": "Check that a nonnumeric bare operand is rejected with EX_USAGE before lsof reaches its process-table query path. Argument errors now return GNU-compatible status 1.",
-      "script": "rc=0\nlsof fixture-name >parse.out 2>parse.err || rc=$?\n[[ $rc == 1 ]]\nfound=0\nwhile IFS= read -r line; do\n  case $line in *'unknown arg: fixture-name'*) found=1 ;; esac\ndone <parse.err\n[[ $found == 1 ]]\nprintf 'nonnumeric-operand-rejected\\n'",
+      "purpose": "Check that a FILE operand that does not exist is reported as lsof reports it (status error on NAME) with status 1 and that nothing is listed (r77-a3-005: operands are files, as in lsof).",
+      "script": "rc=0\nlsof fixture-name >parse.out 2>parse.err || rc=$?\n[[ $rc == 1 ]]\nfound=0\nwhile IFS= read -r line; do\n  case $line in *'status error on fixture-name: No such file or directory'*) found=1 ;; esac\ndone <parse.err\n[[ $found == 1 && ! -s parse.out ]]\nprintf 'nonnumeric-operand-rejected\\n'",
       "expected_status": 0,
       "stdout": "nonnumeric-operand-rejected\n",
       "stderr": "empty"
@@ -107,6 +108,58 @@
         "sed"
       ],
       "script": "rc=0\nout=$(lsof -Y 2>&1) || rc=$?\nprintf '%s\\n' \"$out\" | sed -n '1,1p'\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r77-file-operands-and-terse",
+      "kind": "parity",
+      "purpose": "r77-a3-005: lsof FILE lists the processes holding FILE (the NAME is the operand as given), lsof -t FILE prints only their PIDs, a FILE nobody has open or that does not exist makes the status 1, and a bare missing name lists nothing. The holder is a subshell that opens the files itself, so the reference lsof process does not inherit them.",
+      "requires": [
+        "lsof",
+        "sed"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n: > held.txt; mkdir -p d/e; printf x > d/e/x\n( exec 7>held.txt 8<d/e/x 9<d; read -t 20 <&3 ) & c=$!\nfor i in {1..200}; do [[ -e /proc/$c/fd/9 ]] && break; read -t 0.05 -u 3 x || :; done\nnorm() { sed -e \"s/^p$c\\$/pCHILD/\" -e \"s/^$c\\$/CHILD/\" -e 's/^cbash.*/cSH/'; }\nlsof -F pfn held.txt | norm; echo \"rc=${PIPESTATUS[0]}\"\nlsof -t held.txt | norm\nlsof -t held.txt d/e/x | norm\n: > unopened; rc=0; lsof unopened || rc=$?; echo \"unopened rc=$rc\"\nrc=0; lsof nosuch 2>/dev/null || rc=$?; echo \"missing rc=$rc\"\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r77-and-fd-list-columns",
+      "kind": "parity",
+      "purpose": "r77-a3-005: -a ANDs -p with -d (numbers, ranges, ^ exclusions, cwd), and the table has lsof 4.99's heading and FD/TYPE/NAME columns with access modes. PIDs, users and device numbers are cut away; the columns compared do not depend on them.",
+      "requires": [
+        "lsof",
+        "sed",
+        "awk"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n: > held.txt; mkdir -p d/e; printf x > d/e/x\n( exec 7>held.txt 8<d/e/x 9<d; read -t 20 <&3 ) & c=$!\nfor i in {1..200}; do [[ -e /proc/$c/fd/9 ]] && break; read -t 0.05 -u 3 x || :; done\nnorm() { sed -e \"s/^p$c\\$/pCHILD/\" -e \"s/^$c\\$/CHILD/\" -e 's/^cbash.*/cSH/'; }\nlsof -a -p $c -d 7 | awk '{print $4, $5, $NF}'\nlsof -a -p $c -d 7-9 | awk 'NR == 1 {print; next} {print $4, $5, $NF}' | sed \"s|$PWD/||\"\nlsof -a -p $c -d cwd,8 -F fatn | norm | sed \"s|$PWD|CWD|\"\nlsof -a -p $c -d ^0-6 -d ^cwd,^rtd,^txt,^mem -F fn | norm | sed \"s|$PWD/||\"\nlsof -w -l -n -P -a -p $c -d 9 -F pfn | norm | sed \"s|$PWD/||\"\nrc=0; lsof -a -p $c -d 99 || rc=$?; echo \"no-fd rc=$rc\"\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r77-command-user-dir-select",
+      "kind": "parity",
+      "purpose": "r77-a3-005: -c selects by command-name prefix or /regex/, -u by user, +D DIR every open file under DIR (status 1 when an entry under DIR is not open), +d DIR one level; -F prints the requested process and file fields.",
+      "requires": [
+        "lsof",
+        "sed",
+        "id"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n: > held.txt; mkdir -p d/e; printf x > d/e/x\n( exec 7>held.txt 8<d/e/x 9<d; read -t 20 <&3 ) & c=$!\nfor i in {1..200}; do [[ -e /proc/$c/fd/9 ]] && break; read -t 0.05 -u 3 x || :; done\nnorm() { sed -e \"s/^p$c\\$/pCHILD/\" -e \"s/^$c\\$/CHILD/\" -e 's/^cbash.*/cSH/'; }\nlsof -c /^bash/ -a -p $c -d 7 -F pcfn | norm | sed \"s|$PWD/||\"\nlsof -c ba -a -p $c -d 8 -t | norm\nlsof -u \"$(id -u)\" -a -p $c -d 9 -F fn | norm | sed \"s|$PWD/||\"\n{ lsof +D d -F pfn || echo \"tree rc=$?\"; } | norm\n{ lsof +d d -F pfn || echo \"level rc=$?\"; } | norm\nrc=0; lsof -c nosuchcmd || rc=$?; echo \"no-cmd rc=$rc\"\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r77-socket-and-pipe-rows",
+      "kind": "parity",
+      "purpose": "r77-a3-005: a pipe, a UNIX socket pair and a loopback TCP listener held by a sacrificial Python child are typed and named as lsof 4.99 names them (FIFO pipe, unix type=STREAM, IPv4 TCP 127.0.0.1:PORT (LISTEN)), and -i selects only the Internet socket. Inode numbers and PIDs are blanked. Only loopback is used, inside the runner's private network namespace.",
+      "requires": [
+        "lsof",
+        "python3",
+        "sed",
+        "awk"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n/usr/bin/python3 -c 'import os, socket, sys\np = os.pipe(); s = socket.socketpair(); l = socket.socket(); l.bind((\"127.0.0.1\", 0)); l.listen()\nprint(os.getpid(), p[0], s[0].fileno(), l.fileno(), l.getsockname()[1], flush=True); sys.stdin.readline()' <&3 > ids &\nc=$!\nfor i in {1..200}; do [[ -s ids ]] && break; read -t 0.05 -u 3 x || :; done\nread -r pid pfd sfd lfd port < ids\nlsof -nP -a -p $pid -d $pfd,$sfd,$lfd | awk 'NR > 1 {$1 = $2 = $3 = $6 = \"\"; if ($5 != \"IPv4\") $8 = \"\"; print}' | sed -e \"s/:$port /:PORT /\" -e 's/^ *//'\nlsof -nP -a -p $pid -i -F ftPn | sed -e \"s/:$port\\$/:PORT/\" -e \"s/^p$pid\\$/pCHILD/\"\nlsof -nP -a -p $pid -i TCP:$port -t | sed \"s/^$pid\\$/CHILD/\"\nprintf 'x\\n' >&3; wait \"$c\"; rm -f ids\n",
       "expected_status": 0,
       "stderr": "empty"
     }

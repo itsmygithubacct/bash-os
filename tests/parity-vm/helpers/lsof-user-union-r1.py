@@ -44,7 +44,8 @@ try:
         selected = f.selected_children(rows, children)
         result['calls'][label] = {'native': native, 'native_selected': sorted(native_selected),
                                   'candidate': call, 'selected': sorted(selected)}
-        if call['status'] != 0 or call['shell_status'] != 0 or selected != want:
+        # lsof exits 1 when a selection finds nothing (an empty -a intersection).
+        if call['status'] != native['status'] or call['shell_status'] != 0 or selected != want:
             result['errors'].append(label)
         if label.startswith('and-') and any(r['pid'] != p1 for r in rows):
             result['errors'].append(label + ': unrelated PID')

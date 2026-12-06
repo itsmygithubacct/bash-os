@@ -1,25 +1,23 @@
 /* SPDX-License-Identifier: MIT */
-/* lsof.c — list open file descriptors via /proc/PID/fd.
+/* lsof.c — list open files via /proc, in lsof 4.99's columns.
  *
- *   lsof [-a] [-p PID] [-u USER] [PID...]
+ *   lsof [-alnPRtw] [-p PIDS] [-u USERS] [-c CMD] [-d FDS] [-i [SPEC]]
+ *        [-s PROTO:STATES] [-F [FIELDS]] [+c W] [+d DIR] [+D DIR] [--] [FILE...]
  *
- *   -a        intersect selections (default is union)
- *   -p PID    select one PID (repeatable)
- *   -u USER   restrict to processes owned by USER (name or uid)
- *   PID...    bare PIDs are equivalent to -p PID PID...
+ * Output: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME, with the
+ * widths computed over the listed rows as lsof does. Each process gives
+ * its cwd, rtd and txt rows, its mapped files (mem, DEL) and then its
+ * descriptors with the access mode (r, w, u). Sockets are named from
+ * /proc/net/{tcp,tcp6,udp,udp6,unix,netlink}.
  *
- * Output (POSIX-ish columns):
- *   COMMAND   PID    USER  FD  TYPE  PATH
+ * Only the /proc entries the caller may read are used: a process whose
+ * links cannot be read gives lsof's "unknown" and NOFD rows, which -w
+ * (and -t) leave out. Nothing is opened through /proc/PID/fd.
  *
- * TYPE column heuristics:
- *   REG       regular file
- *   DIR       directory
- *   CHR/BLK   char / block device
- *   FIFO      named pipe
- *   SOCK      socket (stat shows sockfs)
- *   sock      anonymous (`socket:[N]`)
- *   pipe      anonymous pipe
- *   IPv4/IPv6 inferred from `socket:[N]` + /proc/net/{tcp,udp} match (skipped at v1)
+ * Selections (-p -u -c, FILE, +d/+D, -d, -i) add up; -a requires all of
+ * them. ^ before a -p, -u, -c or -d item excludes it. A bare number that
+ * is not an existing file selects that PID. The status is 1 when any
+ * PID, user, command or file asked for was not found.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
  */
@@ -29,116 +27,1026 @@
 #  include <unistd.h>
 #endif
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <ctype.h>
 #include <fcntl.h>
 #include <dirent.h>
 #include <pwd.h>
+#include <regex.h>
+#include <ftw.h>
+#include <netdb.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/xattr.h>
 
 #include "loadables.h"
 
-/* Read the real UID, independently of its display name.  A failed read must
-   never match a user selection. */
+#define BL_MAX_ITEMS 256
+
+/* ---- options and selection items ---------------------------------- */
+
+typedef struct { long lo, hi; char name[8]; int excl; } bl_fdspec;
+typedef struct { char *text; regex_t re; int is_re; int excl; int found; } bl_cmdspec;
+typedef struct {
+    int fam;                 /* 0, 4 or 6 */
+    int proto;               /* 0, IPPROTO_TCP or IPPROTO_UDP */
+    int has_host; int host_v6; unsigned char host[16];
+    int nports; unsigned lo[16], hi[16];
+    int found;
+} bl_ispec;
+typedef struct { dev_t dev; ino_t ino; int fswide; char *name; char *sockpath; int found; } bl_item;
+
+typedef struct {
+    int and_sel, terse, warn, numeric_uid, numeric_host, numeric_port, ppid_col;
+    int field_mode; char fields[64]; int nul_term;
+    int cmd_width;
+    int pids[BL_MAX_ITEMS], pid_excl[BL_MAX_ITEMS], pid_found[BL_MAX_ITEMS];
+    int n_pids, n_pid_excl;
+    uid_t uids[BL_MAX_ITEMS], uid_excl[BL_MAX_ITEMS]; int uid_found[BL_MAX_ITEMS];
+    int n_uids, n_uid_excl;
+    bl_cmdspec cmds[64]; int n_cmds, n_cmd_incl;
+    bl_fdspec fds[BL_MAX_ITEMS]; int n_fds, n_fd_incl;
+    bl_ispec inet[32]; int n_inet;
+    char tcp_states[16][16]; int tcp_state_excl[16]; int n_tcp_states;
+    bl_item *items; size_t n_items, cap_items;
+    int n_name_args;         /* FILE operands and +d/+D, found or not */
+} bl_opts;
+
+/* ---- socket tables -------------------------------------------------- */
+
+enum { BS_TCP = 1, BS_UDP, BS_UNIX, BS_NETLINK, BS_RAW };
+
+typedef struct {
+    unsigned long long ino;
+    int kind, v6;
+    unsigned char laddr[16], raddr[16];
+    unsigned lport, rport;
+    int state;
+    unsigned long txq, rxq;
+    char unum[24];
+    int utype; unsigned long uflags;
+    int nlproto;
+    char *path;
+} bl_sock;
+
+static bl_sock *bl_socks;
+static size_t bl_n_socks, bl_cap_socks;
+static int bl_socks_loaded;
+
 static int
-bl_uid_for_pid (int pid, uid_t *uid)
+bl_sock_cmp (const void *a, const void *b)
 {
-    char path[64], line[256];
-    snprintf (path, sizeof path, "/proc/%d/status", pid);
-    FILE *f = fopen (path, "r");
-    if (!f) return 0;
-    int found = 0;
+    unsigned long long x = ((const bl_sock *) a)->ino, y = ((const bl_sock *) b)->ino;
+    return x < y ? -1 : x > y;
+}
+
+static bl_sock *
+bl_sock_add (void)
+{
+    if (bl_n_socks == bl_cap_socks) {
+        size_t cap = bl_cap_socks ? bl_cap_socks * 2 : 256;
+        bl_sock *v = realloc (bl_socks, cap * sizeof *v);
+        if (!v) return NULL;
+        bl_socks = v; bl_cap_socks = cap;
+    }
+    bl_sock *s = &bl_socks[bl_n_socks++];
+    memset (s, 0, sizeof *s);
+    return s;
+}
+
+static void
+bl_hex_addr (const char *hex, int v6, unsigned char *out)
+{
+    int words = v6 ? 4 : 1;
+    for (int w = 0; w < words; w++) {
+        char part[9];
+        memcpy (part, hex + w * 8, 8); part[8] = '\0';
+        uint32_t v = (uint32_t) strtoul (part, NULL, 16);
+        memcpy (out + w * 4, &v, 4);
+    }
+}
+
+static void
+bl_load_inet (const char *file, int kind, int v6)
+{
+    FILE *f = fopen (file, "r");
+    if (!f) return;
+    char line[512];
+    if (!fgets (line, sizeof line, f)) { fclose (f); return; }
     while (fgets (line, sizeof line, f)) {
-        uintmax_t n;
-        if (strncmp (line, "Uid:", 4) == 0 &&
-            sscanf (line + 4, "%ju", &n) == 1 && (uintmax_t) (uid_t) n == n) {
-            *uid = (uid_t) n;
-            found = 1;
-            break;
-        }
+        char local[64], remote[64];
+        unsigned st; unsigned long txq, rxq, uid; unsigned long long ino;
+        if (sscanf (line, " %*u: %63[0-9A-Fa-f:] %63[0-9A-Fa-f:] %x %lx:%lx %*x:%*x %*x %lu %*u %llu",
+                    local, remote, &st, &txq, &rxq, &uid, &ino) != 7)
+            continue;
+        char *lc = strchr (local, ':'), *rc = strchr (remote, ':');
+        size_t want = v6 ? 32 : 8;
+        if (!lc || !rc || (size_t) (lc - local) != want || (size_t) (rc - remote) != want) continue;
+        bl_sock *s = bl_sock_add ();
+        if (!s) break;
+        s->ino = ino; s->kind = kind; s->v6 = v6; s->state = st;
+        s->txq = txq; s->rxq = rxq;
+        bl_hex_addr (local, v6, s->laddr);
+        bl_hex_addr (remote, v6, s->raddr);
+        s->lport = (unsigned) strtoul (lc + 1, NULL, 16);
+        s->rport = (unsigned) strtoul (rc + 1, NULL, 16);
     }
     fclose (f);
-    return found;
+}
+
+static void
+bl_load_unix (void)
+{
+    FILE *f = fopen ("/proc/net/unix", "r");
+    if (!f) return;
+    char line[4352];
+    if (!fgets (line, sizeof line, f)) { fclose (f); return; }
+    while (fgets (line, sizeof line, f)) {
+        char num[24]; unsigned long flags; unsigned type, st; unsigned long long ino; int off = 0;
+        if (sscanf (line, "%23[0-9A-Fa-f]: %*x %*x %lx %x %x %llu%n",
+                    num, &flags, &type, &st, &ino, &off) != 5)
+            continue;
+        bl_sock *s = bl_sock_add ();
+        if (!s) break;
+        s->ino = ino; s->kind = BS_UNIX; s->utype = type; s->uflags = flags; s->state = st;
+        snprintf (s->unum, sizeof s->unum, "%s", num);
+        char *p = line + off;
+        while (*p == ' ') p++;
+        size_t n = strcspn (p, "\n");
+        if (n) s->path = strndup (p, n);
+    }
+    fclose (f);
+}
+
+static void
+bl_load_netlink (void)
+{
+    FILE *f = fopen ("/proc/net/netlink", "r");
+    if (!f) return;
+    char line[512];
+    if (!fgets (line, sizeof line, f)) { fclose (f); return; }
+    while (fgets (line, sizeof line, f)) {
+        int proto; unsigned long long ino;
+        if (sscanf (line, "%*x %d %*u %*x %*u %*u %*u %*u %*u %llu", &proto, &ino) != 2) continue;
+        bl_sock *s = bl_sock_add ();
+        if (!s) break;
+        s->ino = ino; s->kind = BS_NETLINK; s->nlproto = proto;
+    }
+    fclose (f);
+}
+
+static void
+bl_load_socks (void)
+{
+    if (bl_socks_loaded) return;
+    bl_socks_loaded = 1;
+    bl_load_inet ("/proc/net/tcp", BS_TCP, 0);
+    bl_load_inet ("/proc/net/tcp6", BS_TCP, 1);
+    bl_load_inet ("/proc/net/udp", BS_UDP, 0);
+    bl_load_inet ("/proc/net/udp6", BS_UDP, 1);
+    bl_load_unix ();
+    bl_load_netlink ();
+    if (bl_n_socks > 1) qsort (bl_socks, bl_n_socks, sizeof *bl_socks, bl_sock_cmp);
+}
+
+static const bl_sock *
+bl_sock_find (unsigned long long ino)
+{
+    bl_load_socks ();
+    bl_sock key; key.ino = ino;
+    return bl_n_socks ? bsearch (&key, bl_socks, bl_n_socks, sizeof *bl_socks, bl_sock_cmp) : NULL;
+}
+
+static void
+bl_free_socks (void)
+{
+    for (size_t i = 0; i < bl_n_socks; i++) free (bl_socks[i].path);
+    free (bl_socks);
+    bl_socks = NULL; bl_n_socks = bl_cap_socks = 0; bl_socks_loaded = 0;
 }
 
 static const char *
-bl_user_for_uid (uid_t uid, int known)
+bl_tcp_state (int st)
 {
-    static char buf[64];
-    if (!known) return "?";
-    struct passwd *pw = getpwuid (uid);
-    if (pw) snprintf (buf, sizeof buf, "%s", pw->pw_name);
-    else snprintf (buf, sizeof buf, "%ju", (uintmax_t) uid);
+    static const char *names[] = { "", "ESTABLISHED", "SYN_SENT", "SYN_RECV", "FIN_WAIT1",
+        "FIN_WAIT2", "TIME_WAIT", "CLOSE", "CLOSE_WAIT", "LAST_ACK", "LISTEN", "CLOSING",
+        "NEW_SYN_RECV" };
+    return st > 0 && st < (int) (sizeof names / sizeof names[0]) ? names[st] : "UNKNOWN";
+}
+
+static const char *
+bl_netlink_name (int proto)
+{
+    static const char *names[] = { "ROUTE", "UNUSED", "USERSOCK", "FIREWALL", "SOCK_DIAG",
+        "NFLOG", "XFRM", "SELINUX", "ISCSI", "AUDIT", "FIB_LOOKUP", "CONNECTOR", "NETFILTER",
+        "IP6_FW", "DNRTMSG", "KOBJECT_UEVENT", "GENERIC", "17", "SCSITRANSPORT", "ECRYPTFS",
+        "RDMA", "CRYPTO", "SMC" };
+    static char buf[16];
+    if (proto >= 0 && proto < (int) (sizeof names / sizeof names[0])) return names[proto];
+    snprintf (buf, sizeof buf, "%d", proto);
     return buf;
 }
 
-static const char *
-bl_comm_for_pid (int pid)
+/* ---- rows ----------------------------------------------------------- */
+
+typedef struct {
+    int pid;
+    char fd[16]; char acc, lock;
+    char type[16], dev[40], szoff[32], node[32];
+    char *name;              /* NAME column */
+    char *fname;             /* -F n, when it differs (no state) */
+    char proto[8], state[24];
+    unsigned long long devnum; int have_devnum;
+    long long size; int have_size;
+    long long off; int have_off;
+    unsigned long long ino; int have_ino;
+    unsigned long txq, rxq; int have_q;
+    unsigned long flags; int have_flags;
+    unsigned long nlink; int have_nlink;
+    int devchar;             /* DEVICE is a socket address or number (-F d) */
+    const char *utype;       /* UNIX socket type name */
+    /* matching */
+    dev_t mdev; ino_t mino; int have_m;
+    const bl_sock *sock;
+} bl_row;
+
+typedef struct {
+    int pid, ppid, pgid;
+    uid_t uid; int uid_known;
+    char comm[64];
+} bl_proc;
+
+typedef struct {
+    bl_row *v; size_t n, cap;
+    bl_proc *procs; size_t n_procs, cap_procs;
+} bl_table;
+
+static void
+bl_free_row (bl_row *r)
 {
-    static char comm[64];
-    char path[64];
-    snprintf (path, sizeof path, "/proc/%d/comm", pid);
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return "?";
-    ssize_t n = read (fd, comm, sizeof comm - 1);
-    close (fd);
-    if (n <= 0) return "?";
-    comm[n] = '\0';
-    if (n > 0 && comm[n - 1] == '\n') comm[n - 1] = '\0';
-    return comm;
+    free (r->name); free (r->fname);
+    r->name = r->fname = NULL;
+}
+
+/* lsof's printable form: control characters as ^X. */
+static char *
+bl_safe (const char *s)
+{
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *) s; *p; p++)
+        n += (*p < 0x20 || *p == 0x7f) ? 2 : 1;
+    char *out = malloc (n + 1), *q = out;
+    if (!out) return NULL;
+    for (const unsigned char *p = (const unsigned char *) s; *p; p++) {
+        if (*p < 0x20) { *q++ = '^'; *q++ = (char) (*p + '@'); }
+        else if (*p == 0x7f) { *q++ = '^'; *q++ = '?'; }
+        else *q++ = (char) *p;
+    }
+    *q = '\0';
+    return out;
+}
+
+static void
+bl_set_name (bl_row *r, const char *name)
+{
+    free (r->name);
+    r->name = bl_safe (name);
+}
+
+static void
+bl_devstr (char *buf, size_t n, dev_t d)
+{
+    snprintf (buf, n, "%u,%u", major (d), minor (d));
 }
 
 static const char *
-bl_classify (const char *target, const struct stat *st)
+bl_stat_type (mode_t m)
 {
-    if (target[0] != '/') {
-        /* Anonymous: socket:[N], pipe:[N], anon_inode:[N], ... */
-        if (!strncmp (target, "socket:", 7)) return "sock";
-        if (!strncmp (target, "pipe:",   5)) return "pipe";
-        if (!strncmp (target, "anon_inode:", 11)) return "anon";
-        return "OTHER";
+    if (S_ISREG (m))  return "REG";
+    if (S_ISDIR (m))  return "DIR";
+    if (S_ISCHR (m))  return "CHR";
+    if (S_ISBLK (m))  return "BLK";
+    if (S_ISFIFO (m)) return "FIFO";
+    if (S_ISSOCK (m)) return "sock";
+    if (S_ISLNK (m))  return "LINK";
+    return "unknown";
+}
+
+static void
+bl_set_offset (bl_row *r, long long off)
+{
+    r->off = off; r->have_off = 1;
+    if (off < 100000000LL) snprintf (r->szoff, sizeof r->szoff, "0t%lld", off);
+    else snprintf (r->szoff, sizeof r->szoff, "0x%llx", (unsigned long long) off);
+}
+
+static void
+bl_set_size (bl_row *r, long long size)
+{
+    r->size = size; r->have_size = 1;
+    snprintf (r->szoff, sizeof r->szoff, "%lld", size);
+}
+
+static void
+bl_set_inode (bl_row *r, unsigned long long ino)
+{
+    r->ino = ino; r->have_ino = 1;
+    snprintf (r->node, sizeof r->node, "%llu", ino);
+}
+
+/* Describe a path that stat() answered: cwd, rtd, txt, mem or a descriptor. */
+static void
+bl_fill_stat (bl_row *r, const struct stat *st, int offset_known, long long off)
+{
+    snprintf (r->type, sizeof r->type, "%s", bl_stat_type (st->st_mode));
+    dev_t shown = (S_ISCHR (st->st_mode) || S_ISBLK (st->st_mode)) ? st->st_rdev : st->st_dev;
+    bl_devstr (r->dev, sizeof r->dev, shown);
+    r->devnum = st->st_dev; r->have_devnum = 1;
+    r->nlink = (unsigned long) st->st_nlink; r->have_nlink = 1;
+    if (S_ISREG (st->st_mode) || S_ISDIR (st->st_mode) || !offset_known)
+        bl_set_size (r, (long long) st->st_size);
+    else
+        bl_set_offset (r, off);
+    if (offset_known && (S_ISREG (st->st_mode) || S_ISDIR (st->st_mode))) {
+        r->off = off; r->have_off = 1;
     }
-    if (S_ISREG (st->st_mode))  return "REG";
-    if (S_ISDIR (st->st_mode))  return "DIR";
-    if (S_ISCHR (st->st_mode))  return "CHR";
-    if (S_ISBLK (st->st_mode))  return "BLK";
-    if (S_ISFIFO (st->st_mode)) return "FIFO";
-    if (S_ISSOCK (st->st_mode)) return "SOCK";
-    if (S_ISLNK (st->st_mode))  return "LNK";
-    return "OTHER";
+    bl_set_inode (r, (unsigned long long) st->st_ino);
+    r->mdev = st->st_dev; r->mino = st->st_ino; r->have_m = 1;
 }
 
 static int
-bl_dump_pid (int pid, uid_t uid, int uid_known)
+bl_table_add (bl_table *t, const bl_row *r)
 {
-    const char *user = bl_user_for_uid (uid, uid_known);
-    const char *comm = bl_comm_for_pid (pid);
-
-    char fdpath[64];
-    snprintf (fdpath, sizeof fdpath, "/proc/%d/fd", pid);
-    DIR *d = opendir (fdpath);
-    if (!d) return 0;   /* Permission denied is normal for other-user PIDs. */
-    struct dirent *de;
-    while ((de = readdir (d))) {
-        if (de->d_name[0] == '.') continue;
-        char linkbuf[1024];
-        char fullpath[128];
-        snprintf (fullpath, sizeof fullpath, "/proc/%d/fd/%s", pid, de->d_name);
-        ssize_t n = readlink (fullpath, linkbuf, sizeof linkbuf - 1);
-        if (n < 0) continue;
-        linkbuf[n] = '\0';
-        struct stat st;
-        if (stat (fullpath, &st) < 0) memset (&st, 0, sizeof st);
-        const char *type = bl_classify (linkbuf, &st);
-        printf ("%-12s %5d %-8s %3s %-5s %s\n",
-                comm, pid, user, de->d_name, type, linkbuf);
+    if (t->n == t->cap) {
+        size_t cap = t->cap ? t->cap * 2 : 128;
+        bl_row *v = realloc (t->v, cap * sizeof *v);
+        if (!v) return -1;
+        t->v = v; t->cap = cap;
     }
-    closedir (d);
+    t->v[t->n++] = *r;
     return 0;
+}
+
+/* ---- per-process collection --------------------------------------- */
+
+static int
+bl_read_proc (int pid, bl_proc *p)
+{
+    char path[64], buf[1024];
+    memset (p, 0, sizeof *p);
+    p->pid = pid;
+    snprintf (path, sizeof path, "/proc/%d/stat", pid);
+    int fd = open (path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t n = read (fd, buf, sizeof buf - 1);
+    close (fd);
+    if (n <= 0) return -1;
+    buf[n] = '\0';
+    char *open_paren = strchr (buf, '('), *close_paren = strrchr (buf, ')');
+    if (!open_paren || !close_paren || close_paren < open_paren) return -1;
+    size_t cl = (size_t) (close_paren - open_paren - 1);
+    if (cl >= sizeof p->comm) cl = sizeof p->comm - 1;
+    memcpy (p->comm, open_paren + 1, cl); p->comm[cl] = '\0';
+    char state;
+    if (sscanf (close_paren + 1, " %c %d %d", &state, &p->ppid, &p->pgid) != 3) return -1;
+    /* lsof lists nothing for a zombie: it has no files left. */
+    if (state == 'Z') return -1;
+    snprintf (path, sizeof path, "/proc/%d/status", pid);
+    FILE *f = fopen (path, "r");
+    if (f) {
+        char line[256];
+        while (fgets (line, sizeof line, f)) {
+            uintmax_t u;
+            if (!strncmp (line, "Uid:", 4) && sscanf (line + 4, "%ju", &u) == 1
+                && (uintmax_t) (uid_t) u == u) {
+                p->uid = (uid_t) u; p->uid_known = 1;
+                break;
+            }
+        }
+        fclose (f);
+    }
+    return 0;
+}
+
+/* cwd, rtd, txt: lsof's "unknown" row when the link cannot be read. */
+static void
+bl_link_row (bl_row *r, int pid, const char *link, const char *fdname)
+{
+    char path[64], target[4096];
+    memset (r, 0, sizeof *r);
+    r->pid = pid; r->acc = ' '; r->lock = ' ';
+    snprintf (r->fd, sizeof r->fd, "%s", fdname);
+    snprintf (path, sizeof path, "/proc/%d/%s", pid, link);
+    ssize_t n = readlink (path, target, sizeof target - 1);
+    if (n < 0) {
+        int e = errno;
+        char dir[32];
+        struct stat dst;
+        snprintf (dir, sizeof dir, "/proc/%d", pid);
+        if (e == ENOENT && stat (dir, &dst) != 0) {
+            r->fd[0] = '\0';     /* the process has gone: no row */
+            return;
+        }
+        snprintf (r->type, sizeof r->type, "unknown");
+        char msg[4200];
+        if (e == ENOENT && !strcmp (link, "exe"))
+            snprintf (msg, sizeof msg, "%s", path);
+        else
+            snprintf (msg, sizeof msg, "%s (readlink: %s)", path, strerror (e));
+        bl_set_name (r, msg);
+        return;
+    }
+    target[n] = '\0';
+    struct stat st;
+    if (stat (path, &st) == 0)
+        bl_fill_stat (r, &st, 0, 0);
+    else
+        snprintf (r->type, sizeof r->type, "unknown");
+    bl_set_name (r, target);
+}
+
+static int
+bl_ll_cmp (const void *a, const void *b)
+{
+    long long x = *(const long long *) a, y = *(const long long *) b;
+    return x < y ? -1 : x > y;
+}
+
+/* Access mode, offset and flags; eventfd, pidfd and eventpoll details as
+   lsof appends them to the name. */
+static void
+bl_read_fdinfo (int pid, const char *fd, bl_row *r, long long *pos, int *have_pos,
+                char *extra, size_t extra_n, const char *anon)
+{
+    char path[80], line[512];
+    long long tfds[64];
+    int n_tfd = 0;
+    r->acc = ' '; *have_pos = 0;
+    if (extra_n) extra[0] = '\0';
+    snprintf (path, sizeof path, "/proc/%d/fdinfo/%s", pid, fd);
+    FILE *f = fopen (path, "r");
+    if (!f) return;
+    while (fgets (line, sizeof line, f)) {
+        long long v; unsigned long fl;
+        if (sscanf (line, "pos: %lld", &v) == 1) { *pos = v; *have_pos = 1; }
+        else if (sscanf (line, "flags: %lo", &fl) == 1) {
+            int mode = (int) (fl & O_ACCMODE);
+            r->acc = mode == O_RDONLY ? 'r' : mode == O_WRONLY ? 'w' : 'u';
+            r->flags = fl; r->have_flags = 1;
+        } else if (anon && !strcmp (anon, "eventfd") && sscanf (line, "eventfd-id: %lld", &v) == 1)
+            snprintf (extra, extra_n, ":%lld", v);
+        else if (anon && !strcmp (anon, "pidfd") && sscanf (line, "Pid: %lld", &v) == 1)
+            snprintf (extra, extra_n, ":%lld", v);
+        else if (anon && !strcmp (anon, "eventpoll") && sscanf (line, "tfd: %lld", &v) == 1
+                 && n_tfd < (int) (sizeof tfds / sizeof tfds[0]))
+            tfds[n_tfd++] = v;
+    }
+    fclose (f);
+    if (n_tfd) {
+        qsort (tfds, (size_t) n_tfd, sizeof tfds[0], bl_ll_cmp);
+        size_t used = 0;
+        for (int i = 0; i < n_tfd && used + 1 < extra_n; i++) {
+            if (i && tfds[i] == tfds[i - 1]) continue;
+            used += (size_t) snprintf (extra + used, extra_n - used, "%c%lld", used ? ',' : ':', tfds[i]);
+        }
+    }
+}
+
+/* Each address is looked up once per run, a failed lookup too. */
+typedef struct { int v6; unsigned char a[16]; char *name; } bl_hostname;
+static bl_hostname *bl_hosts;
+static size_t bl_n_hosts, bl_cap_hosts;
+
+static const char *
+bl_host_cached (int v6, const unsigned char *a, int *known)
+{
+    for (size_t i = 0; i < bl_n_hosts; i++)
+        if (bl_hosts[i].v6 == v6 && !memcmp (bl_hosts[i].a, a, v6 ? 16 : 4)) {
+            *known = 1;
+            return bl_hosts[i].name;
+        }
+    *known = 0;
+    return NULL;
+}
+
+static void
+bl_host_remember (int v6, const unsigned char *a, const char *name)
+{
+    if (bl_n_hosts == bl_cap_hosts) {
+        size_t cap = bl_cap_hosts ? bl_cap_hosts * 2 : 16;
+        bl_hostname *v = realloc (bl_hosts, cap * sizeof *v);
+        if (!v) return;
+        bl_hosts = v; bl_cap_hosts = cap;
+    }
+    bl_hostname *h = &bl_hosts[bl_n_hosts];
+    memset (h, 0, sizeof *h);
+    h->v6 = v6;
+    memcpy (h->a, a, v6 ? 16 : 4);
+    h->name = name ? strdup (name) : NULL;
+    if (name && !h->name) return;
+    bl_n_hosts++;
+}
+
+static void
+bl_free_hosts (void)
+{
+    for (size_t i = 0; i < bl_n_hosts; i++) free (bl_hosts[i].name);
+    free (bl_hosts);
+    bl_hosts = NULL; bl_n_hosts = bl_cap_hosts = 0;
+}
+
+static void
+bl_format_inet_addr (const bl_opts *o, char *out, size_t n, int v6, const unsigned char *a,
+                     unsigned port, int proto)
+{
+    char host[NI_MAXHOST] = "", serv[NI_MAXSERV] = "";
+    int zero = 1;
+    for (int i = 0; i < (v6 ? 16 : 4); i++) if (a[i]) zero = 0;
+    if (zero)
+        snprintf (host, sizeof host, "*");
+    else {
+        int done = 0, known = 0;
+        const char *cached = o->numeric_host ? NULL : bl_host_cached (v6, a, &known);
+        if (cached) { snprintf (host, sizeof host, "%s", cached); done = 1; }
+        if (!o->numeric_host && !known) {
+            struct sockaddr_storage ss; socklen_t len;
+            memset (&ss, 0, sizeof ss);
+            if (v6) {
+                struct sockaddr_in6 *s6 = (struct sockaddr_in6 *) &ss;
+                s6->sin6_family = AF_INET6; memcpy (&s6->sin6_addr, a, 16); len = sizeof *s6;
+            } else {
+                struct sockaddr_in *s4 = (struct sockaddr_in *) &ss;
+                s4->sin_family = AF_INET; memcpy (&s4->sin_addr, a, 4); len = sizeof *s4;
+            }
+            done = getnameinfo ((struct sockaddr *) &ss, len, host, sizeof host, NULL, 0, NI_NAMEREQD) == 0;
+            bl_host_remember (v6, a, done ? host : NULL);
+        }
+        if (!done) {
+            char num[INET6_ADDRSTRLEN];
+            inet_ntop (v6 ? AF_INET6 : AF_INET, a, num, sizeof num);
+            if (v6) snprintf (host, sizeof host, "[%s]", num);
+            else snprintf (host, sizeof host, "%s", num);
+        }
+    }
+    if (port == 0)
+        snprintf (serv, sizeof serv, "*");
+    else {
+        struct servent *se = o->numeric_port ? NULL
+            : getservbyport (htons ((uint16_t) port), proto == BS_TCP ? "tcp" : "udp");
+        if (se) snprintf (serv, sizeof serv, "%s", se->s_name);
+        else snprintf (serv, sizeof serv, "%u", port);
+    }
+    snprintf (out, n, "%s:%s", host, serv);
+}
+
+static void
+bl_socket_row (const bl_opts *o, bl_row *r, const char *fdpath, unsigned long long ino,
+               const struct stat *st, long long pos)
+{
+    const bl_sock *s = bl_sock_find (ino);
+    bl_set_offset (r, pos);
+    bl_set_inode (r, ino);
+    r->sock = s;
+    if (s && (s->kind == BS_TCP || s->kind == BS_UDP)) {
+        char l[NI_MAXHOST + NI_MAXSERV + 4], rem[NI_MAXHOST + NI_MAXSERV + 4], name[2 * (NI_MAXHOST + NI_MAXSERV + 4) + 4];
+        snprintf (r->type, sizeof r->type, "IPv%c", s->v6 ? '6' : '4');
+        snprintf (r->dev, sizeof r->dev, "%llu", ino);
+        r->devchar = 1;
+        snprintf (r->proto, sizeof r->proto, "%s", s->kind == BS_TCP ? "TCP" : "UDP");
+        snprintf (r->node, sizeof r->node, "%s", r->proto);
+        r->have_ino = 0;
+        r->txq = s->txq; r->rxq = s->rxq; r->have_q = 1;
+        bl_format_inet_addr (o, l, sizeof l, s->v6, s->laddr, s->lport, s->kind);
+        int zero = s->rport == 0;
+        for (int i = 0; i < (s->v6 ? 16 : 4); i++) if (s->raddr[i]) zero = 0;
+        if (!zero) {
+            bl_format_inet_addr (o, rem, sizeof rem, s->v6, s->raddr, s->rport, s->kind);
+            snprintf (name, sizeof name, "%s->%s", l, rem);
+        } else
+            snprintf (name, sizeof name, "%s", l);
+        r->fname = bl_safe (name);
+        if (s->kind == BS_TCP) {
+            snprintf (r->state, sizeof r->state, "%s", bl_tcp_state (s->state));
+            char full[sizeof name + 32];
+            snprintf (full, sizeof full, "%s (%s)", name, r->state);
+            bl_set_name (r, full);
+        } else {
+            char full[sizeof name + 32];
+            snprintf (full, sizeof full, "%s ", name);
+            bl_set_name (r, full);
+        }
+        return;
+    }
+    if (s && s->kind == BS_UNIX) {
+        static const char *types[] = { "?", "STREAM", "DGRAM", "RAW", "RDM", "SEQPACKET" };
+        static const char *states[] = { "?", "UNCONNECTED", "CONNECTING", "CONNECTED", "DISCONNECTING" };
+        snprintf (r->type, sizeof r->type, "unix");
+        snprintf (r->dev, sizeof r->dev, "0x%s", s->unum);
+        r->devchar = 1;
+        const char *ty = s->utype < 6 ? types[s->utype] : "?";
+        const char *stn = (s->uflags & 0x10000) ? "LISTEN" : s->state < 5 ? states[s->state] : "?";
+        snprintf (r->state, sizeof r->state, "%s", stn);
+        char base[4400], full[4500];
+        if (s->path) snprintf (base, sizeof base, "%s type=%s", s->path, ty);
+        else snprintf (base, sizeof base, "type=%s", ty);
+        snprintf (full, sizeof full, "%s (%s)", base, stn);
+        r->fname = bl_safe (base);
+        bl_set_name (r, full);
+        r->utype = ty;
+        return;
+    }
+    if (s && s->kind == BS_NETLINK) {
+        snprintf (r->type, sizeof r->type, "netlink");
+        bl_set_name (r, bl_netlink_name (s->nlproto));
+        return;
+    }
+    /* Not in this namespace's tables: name the protocol as lsof does. */
+    char proto[64];
+    snprintf (r->type, sizeof r->type, "sock");
+    bl_devstr (r->dev, sizeof r->dev, st->st_dev);
+    r->devnum = st->st_dev; r->have_devnum = 1;
+    ssize_t n = getxattr (fdpath, "system.sockprotoname", proto, sizeof proto - 1);
+    if (n > 0) {
+        proto[n] = '\0';
+        char msg[96];
+        snprintf (msg, sizeof msg, "protocol: %s", proto);
+        bl_set_name (r, msg);
+    } else
+        bl_set_name (r, "can't identify protocol");
+}
+
+/* /proc/locks: lsof's lock column (R/W whole file, r/w part of it). */
+typedef struct { int pid; unsigned maj, min; unsigned long long ino; char c; } bl_lock;
+static bl_lock *bl_locks;
+static size_t bl_n_locks;
+static int bl_locks_loaded;
+
+static void
+bl_load_locks (void)
+{
+    if (bl_locks_loaded) return;
+    bl_locks_loaded = 1;
+    FILE *f = fopen ("/proc/locks", "r");
+    if (!f) return;
+    char line[512];
+    size_t cap = 0;
+    while (fgets (line, sizeof line, f)) {
+        char kind[16], rw[16], end[32];
+        int pid; unsigned maj, min; unsigned long long ino, start;
+        if (strstr (line, "->")) continue;    /* a waiter, not a holder */
+        if (sscanf (line, "%*d: %15s %*s %15s %d %x:%x:%llu %llu %31s",
+                    kind, rw, &pid, &maj, &min, &ino, &start, end) != 8 || pid <= 0)
+            continue;
+        if (bl_n_locks == cap) {
+            size_t nc = cap ? cap * 2 : 32;
+            bl_lock *v = realloc (bl_locks, nc * sizeof *v);
+            if (!v) break;
+            bl_locks = v; cap = nc;
+        }
+        int whole = start == 0 && !strcmp (end, "EOF");
+        int wr = !strcmp (rw, "WRITE");
+        bl_lock *l = &bl_locks[bl_n_locks++];
+        l->pid = pid; l->maj = maj; l->min = min; l->ino = ino;
+        l->c = wr ? (whole ? 'W' : 'w') : (whole ? 'R' : 'r');
+    }
+    fclose (f);
+}
+
+static char
+bl_lock_char (int pid, dev_t dev, ino_t ino)
+{
+    bl_load_locks ();
+    for (size_t i = 0; i < bl_n_locks; i++)
+        if (bl_locks[i].pid == pid && bl_locks[i].ino == (unsigned long long) ino
+            && bl_locks[i].maj == major (dev) && bl_locks[i].min == minor (dev))
+            return bl_locks[i].c;
+    return ' ';
+}
+
+static void
+bl_free_locks (void)
+{
+    free (bl_locks);
+    bl_locks = NULL; bl_n_locks = 0; bl_locks_loaded = 0;
+}
+
+static void
+bl_fd_row (const bl_opts *o, bl_row *r, int pid, const char *fdname)
+{
+    char path[80], target[4096];
+    memset (r, 0, sizeof *r);
+    r->pid = pid; r->lock = ' ';
+    snprintf (r->fd, sizeof r->fd, "%s", fdname);
+    snprintf (path, sizeof path, "/proc/%d/fd/%s", pid, fdname);
+    ssize_t n = readlink (path, target, sizeof target - 1);
+    if (n < 0) { r->acc = ' '; snprintf (r->type, sizeof r->type, "unknown"); bl_set_name (r, path); return; }
+    target[n] = '\0';
+    const char *anon = NULL;
+    char anon_kind[64] = "";
+    int bracketed = 0;
+    if (!strncmp (target, "anon_inode:", 11)) {
+        const char *k = target + 11;
+        size_t kl = strlen (k);
+        if (*k == '[' && kl > 1 && k[kl - 1] == ']') { k++; kl -= 2; bracketed = 1; }
+        if (kl >= sizeof anon_kind) kl = sizeof anon_kind - 1;
+        memcpy (anon_kind, k, kl); anon_kind[kl] = '\0';
+        anon = anon_kind;
+    }
+    long long pos = 0; int have_pos = 0;
+    char extra[256];
+    bl_read_fdinfo (pid, fdname, r, &pos, &have_pos, extra, sizeof extra, anon);
+    struct stat st;
+    if (stat (path, &st) != 0) {
+        snprintf (r->type, sizeof r->type, "unknown");
+        bl_set_name (r, target);
+        return;
+    }
+    if (S_ISSOCK (st.st_mode) || !strncmp (target, "socket:", 7)) {
+        r->mdev = st.st_dev; r->mino = st.st_ino; r->have_m = 1;
+        bl_socket_row (o, r, path, (unsigned long long) st.st_ino, &st, pos);
+        return;
+    }
+    bl_fill_stat (r, &st, have_pos, pos);
+    if (S_ISREG (st.st_mode)) r->lock = bl_lock_char (pid, st.st_dev, st.st_ino);
+    if (anon) {
+        char name[400];
+        snprintf (r->type, sizeof r->type, "a_inode");
+        bl_set_size (r, (long long) st.st_size);
+        if (bracketed) snprintf (name, sizeof name, "[%s%s]", anon_kind, extra);
+        else snprintf (name, sizeof name, "%s%s", anon_kind, extra);
+        bl_set_name (r, name);
+        return;
+    }
+    if (!strncmp (target, "pipe:", 5)) {
+        bl_set_name (r, "pipe");
+        return;
+    }
+    bl_set_name (r, target);
+}
+
+static int
+bl_fd_name_cmp (const void *a, const void *b)
+{
+    const char *x = *(char *const *) a, *y = *(char *const *) b;
+    long lx = strtol (x, NULL, 10), ly = strtol (y, NULL, 10);
+    return lx < ly ? -1 : lx > ly;
+}
+
+/* ---- matching -------------------------------------------------------- */
+
+static int
+bl_fd_matches (const bl_fdspec *f, const char *fd)
+{
+    if (f->name[0]) return !strcasecmp (f->name, fd);
+    char *end;
+    if (!isdigit ((unsigned char) fd[0])) return 0;
+    long v = strtol (fd, &end, 10);
+    return v >= f->lo && v <= f->hi;
+}
+
+static int
+bl_cmd_matches (const bl_cmdspec *c, const char *comm)
+{
+    if (c->is_re) return regexec (&c->re, comm, 0, NULL, 0) == 0;
+    return !strncmp (comm, c->text, strlen (c->text));
+}
+
+static int
+bl_inet_matches (const bl_opts *o, const bl_row *r)
+{
+    const bl_sock *s = r->sock;
+    if (!s || (s->kind != BS_TCP && s->kind != BS_UDP)) return 0;
+    if (o->n_tcp_states && s->kind == BS_TCP) {
+        const char *name = bl_tcp_state (s->state);
+        int incl = 0, any_incl = 0;
+        for (int i = 0; i < o->n_tcp_states; i++) {
+            int m = !strcasecmp (o->tcp_states[i], name);
+            if (o->tcp_state_excl[i]) { if (m) return 0; }
+            else { any_incl = 1; if (m) incl = 1; }
+        }
+        if (any_incl && !incl) return 0;
+    }
+    if (o->n_inet == 0) return 1;
+    for (int i = 0; i < o->n_inet; i++) {
+        const bl_ispec *q = &o->inet[i];
+        if (q->fam && q->fam != (s->v6 ? 6 : 4)) continue;
+        if (q->proto && q->proto != (s->kind == BS_TCP ? IPPROTO_TCP : IPPROTO_UDP)) continue;
+        if (q->has_host) {
+            int hit = 0;
+            if (q->host_v6 == s->v6)
+                hit = !memcmp (q->host, s->laddr, s->v6 ? 16 : 4) || !memcmp (q->host, s->raddr, s->v6 ? 16 : 4);
+            if (!hit) continue;
+        }
+        if (q->nports) {
+            int hit = 0;
+            for (int k = 0; k < q->nports && !hit; k++)
+                hit = (s->lport >= q->lo[k] && s->lport <= q->hi[k])
+                      || (s->rport && s->rport >= q->lo[k] && s->rport <= q->hi[k]);
+            if (!hit) continue;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static int
+bl_item_matches (const bl_opts *o, const bl_row *r, int mark, const char **name)
+{
+    int hit = 0;
+    if (!r->have_m) return 0;
+    for (size_t i = 0; i < o->n_items; i++) {
+        bl_item *it = &o->items[i];
+        /* A socket file names the UNIX socket bound at that path. */
+        int bound = it->sockpath && r->sock && r->sock->kind == BS_UNIX && r->sock->path
+                    && (!strcmp (r->sock->path, it->sockpath) || !strcmp (r->sock->path, it->name));
+        if (bound || (it->fswide ? r->mdev == it->dev : (r->mdev == it->dev && r->mino == it->ino))) {
+            if (!hit && name && !it->fswide) *name = it->name;
+            hit = 1;
+            if (mark) it->found = 1;
+            else return 1;
+        }
+    }
+    return hit;
+}
+
+/* A row matched through a FILE operand is named by the operand. */
+static void
+bl_rename (bl_row *r, const char *operand)
+{
+    if (r->utype) {
+        char base[4400], full[4500];
+        snprintf (base, sizeof base, "%s type=%s", operand, r->utype);
+        snprintf (full, sizeof full, "%s (%s)", base, r->state);
+        free (r->fname);
+        r->fname = bl_safe (base);
+        bl_set_name (r, full);
+    } else
+        bl_set_name (r, operand);
+}
+
+/* ---- output ------------------------------------------------------------ */
+
+static const char *
+bl_user (const bl_opts *o, const bl_proc *p)
+{
+    static char buf[64];
+    static uid_t last_uid; static int have_last;
+    if (!p->uid_known) return "?";
+    if (o->numeric_uid) { snprintf (buf, sizeof buf, "%ju", (uintmax_t) p->uid); have_last = 0; return buf; }
+    if (have_last && last_uid == p->uid) return buf;
+    struct passwd *pw = getpwuid (p->uid);
+    if (pw) snprintf (buf, sizeof buf, "%s", pw->pw_name);
+    else snprintf (buf, sizeof buf, "%ju", (uintmax_t) p->uid);
+    last_uid = p->uid; have_last = 1;
+    return buf;
+}
+
+/* COMMAND as lsof prints it: a space as \x20, control characters as ^X,
+   then cut to the +c width (9 by default). */
+static void
+bl_cmd_text (const bl_opts *o, const char *comm, char *out, size_t n)
+{
+    char esc[256];
+    size_t k = 0;
+    for (const unsigned char *p = (const unsigned char *) comm; *p && k + 5 < sizeof esc; p++) {
+        if (*p == ' ') k += (size_t) snprintf (esc + k, sizeof esc - k, "\\x20");
+        else if (*p < 0x20) { esc[k++] = '^'; esc[k++] = (char) (*p + '@'); }
+        else if (*p == 0x7f) { esc[k++] = '^'; esc[k++] = '?'; }
+        else esc[k++] = (char) *p;
+    }
+    esc[k] = '\0';
+    size_t w = o->cmd_width > 0 ? (size_t) o->cmd_width : sizeof esc;
+    if (w >= n) w = n - 1;
+    snprintf (out, n, "%.*s", (int) w, esc);
+}
+
+static int
+bl_wants (const bl_opts *o, char c)
+{
+    return o->fields[0] == '\0' || strchr (o->fields, c) != NULL;
+}
+
+static void
+bl_field (const bl_opts *o, char id, const char *fmt, ...)
+{
+    va_list ap;
+    putchar (id);
+    va_start (ap, fmt);
+    vprintf (fmt, ap);
+    va_end (ap);
+    putchar (o->nul_term ? '\0' : '\n');
+}
+
+static void
+bl_emit_field_proc (const bl_opts *o, const bl_proc *p)
+{
+    bl_field (o, 'p', "%d", p->pid);
+    if (bl_wants (o, 'g')) bl_field (o, 'g', "%d", p->pgid);
+    if (bl_wants (o, 'R')) bl_field (o, 'R', "%d", p->ppid);
+    if (bl_wants (o, 'c')) bl_field (o, 'c', "%s", p->comm);
+    if (bl_wants (o, 'u') && p->uid_known) bl_field (o, 'u', "%ju", (uintmax_t) p->uid);
+    if (bl_wants (o, 'L') && p->uid_known) {
+        struct passwd *pw = getpwuid (p->uid);
+        if (pw) bl_field (o, 'L', "%s", pw->pw_name);
+    }
+    if (o->nul_term) putchar ('\n');
+}
+
+static void
+bl_emit_field_row (const bl_opts *o, const bl_row *r)
+{
+    int any = 0;
+    if (bl_wants (o, 'f')) { bl_field (o, 'f', "%s", r->fd); any = 1; }
+    if (bl_wants (o, 'a')) { bl_field (o, 'a', "%c", r->acc); any = 1; }
+    if (bl_wants (o, 'l')) { bl_field (o, 'l', "%c", r->lock); any = 1; }
+    if (bl_wants (o, 't') && r->type[0]) { bl_field (o, 't', "%s", r->type); any = 1; }
+    if (bl_wants (o, 'G') && r->have_flags) { bl_field (o, 'G', "0x%lx;0x0", r->flags); any = 1; }
+    if (bl_wants (o, 'd') && r->devchar) { bl_field (o, 'd', "%s", r->dev); any = 1; }
+    if (bl_wants (o, 'D') && r->have_devnum) { bl_field (o, 'D', "0x%llx", r->devnum); any = 1; }
+    if (bl_wants (o, 's') && r->have_size) { bl_field (o, 's', "%lld", r->size); any = 1; }
+    if (bl_wants (o, 'o') && r->have_off) { bl_field (o, 'o', "0t%lld", r->off); any = 1; }
+    if (bl_wants (o, 'i') && r->have_ino) { bl_field (o, 'i', "%llu", r->ino); any = 1; }
+    if (bl_wants (o, 'k') && r->have_nlink) { bl_field (o, 'k', "%lu", r->nlink); any = 1; }
+    if (bl_wants (o, 'P') && r->proto[0]) { bl_field (o, 'P', "%s", r->proto); any = 1; }
+    if (bl_wants (o, 'n') && (r->fname || r->name)) { bl_field (o, 'n', "%s", r->fname ? r->fname : r->name); any = 1; }
+    if (bl_wants (o, 'T') && r->state[0]) { bl_field (o, 'T', "ST=%s", r->state); any = 1; }
+    if (bl_wants (o, 'T') && r->have_q) {
+        bl_field (o, 'T', "QR=%lu", r->rxq); bl_field (o, 'T', "QS=%lu", r->txq); any = 1;
+    }
+    if (o->nul_term && any) putchar ('\n');
+}
+
+static const bl_proc *
+bl_table_proc (const bl_table *t, int pid)
+{
+    size_t lo = 0, hi = t->n_procs;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (t->procs[mid].pid < pid) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < t->n_procs && t->procs[lo].pid == pid ? &t->procs[lo] : NULL;
+}
+
+static void
+bl_print_table (const bl_opts *o, const bl_table *t)
+{
+    size_t cw = 7, pw = 3, rw = 4, uw = 4, fw = 0, tw = 4, dw = 6, sw = 8, nw = 4;
+    char cmd[64], num[32];
+    if (o->numeric_uid) uw = 8;
+    for (size_t i = 0; i < t->n; i++) {
+        const bl_row *r = &t->v[i];
+        const bl_proc *p = bl_table_proc (t, r->pid);
+        if (!p) continue;
+        bl_cmd_text (o, p->comm, cmd, sizeof cmd);
+        size_t l;
+        if ((l = strlen (cmd)) > cw) cw = l;
+        if ((l = (size_t) snprintf (num, sizeof num, "%d", p->pid)) > pw) pw = l;
+        if ((l = (size_t) snprintf (num, sizeof num, "%d", p->ppid)) > rw) rw = l;
+        if ((l = strlen (bl_user (o, p))) > uw) uw = l;
+        if ((l = strlen (r->fd)) > fw) fw = l;
+        if ((l = strlen (r->type)) > tw) tw = l;
+        if ((l = strlen (r->dev)) > dw) dw = l;
+        if ((l = strlen (r->szoff)) > sw) sw = l;
+        if ((l = strlen (r->node)) > nw) nw = l;
+    }
+    printf ("%-*s %*s", (int) cw, "COMMAND", (int) pw, "PID");
+    if (o->ppid_col) printf (" %*s", (int) rw, "PPID");
+    /* The title is right-justified; names under it are left-justified. */
+    printf (" %*s", (int) uw, "USER");
+    printf (" %*s   %*s %*s %*s %*s NAME\n", (int) fw, "FD", (int) tw, "TYPE", (int) dw, "DEVICE",
+            (int) sw, "SIZE/OFF", (int) nw, "NODE");
+    for (size_t i = 0; i < t->n; i++) {
+        const bl_row *r = &t->v[i];
+        const bl_proc *p = bl_table_proc (t, r->pid);
+        if (!p) continue;
+        bl_cmd_text (o, p->comm, cmd, sizeof cmd);
+        printf ("%-*s %*d", (int) cw, cmd, (int) pw, p->pid);
+        if (o->ppid_col) printf (" %*d", (int) rw, p->ppid);
+        if (o->numeric_uid) printf (" %*s", (int) uw, bl_user (o, p));
+        else printf (" %-*s", (int) uw, bl_user (o, p));
+        printf (" %*s%c%c %*s %*s %*s %*s %s\n", (int) fw, r->fd, r->acc, r->lock,
+                (int) tw, r->type, (int) dw, r->dev, (int) sw, r->szoff, (int) nw, r->node,
+                r->name ? r->name : "");
+    }
+}
+
+/* ---- option parsing -------------------------------------------------- */
+
+static int
+bl_usage_error (void)
+{
+    builtin_usage ();
+    return EXECUTION_FAILURE;
 }
 
 static int
@@ -161,138 +1069,770 @@ bl_resolve_user (const char *s, uid_t *uid)
     return 1;
 }
 
-static void
-bl_select_pid (int pid, const int *pids, int n_pids, int have_user,
-               uid_t wanted_uid, int and_selection)
+static int
+bl_parse_pids (bl_opts *o, const char *arg)
 {
-    uid_t uid = 0;
-    int known = bl_uid_for_pid (pid, &uid);
-    int pid_match = 0;
-    for (int i = 0; i < n_pids; i++)
-        if (pids[i] == pid) { pid_match = 1; break; }
-    int user_match = known && uid == wanted_uid;
-    int selected = !n_pids && !have_user;
-    if (n_pids && have_user)
-        selected = and_selection ? pid_match && user_match : pid_match || user_match;
-    else if (n_pids) selected = pid_match;
-    else if (have_user) selected = user_match;
-    if (selected) bl_dump_pid (pid, uid, known);
+    char buf[1024];
+    snprintf (buf, sizeof buf, "%s", arg);
+    for (char *sv = NULL, *t = strtok_r (buf, ",", &sv); t; t = strtok_r (NULL, ",", &sv)) {
+        int excl = *t == '^';
+        const char *d = t + excl;
+        char *end;
+        errno = 0;
+        long v = strtol (d, &end, 10);
+        if (!*d || *end || errno || v < 0 || v > INT32_MAX) {
+            builtin_error ("illegal process ID: %s", t);
+            return -1;
+        }
+        int *list = excl ? o->pid_excl : o->pids;
+        int *n = excl ? &o->n_pid_excl : &o->n_pids;
+        if (*n >= BL_MAX_ITEMS) { builtin_error ("too many -p PIDs"); return -1; }
+        list[(*n)++] = (int) v;
+    }
+    return 0;
+}
+
+static int
+bl_parse_users (bl_opts *o, const char *arg)
+{
+    char buf[1024];
+    snprintf (buf, sizeof buf, "%s", arg);
+    for (char *sv = NULL, *t = strtok_r (buf, ",", &sv); t; t = strtok_r (NULL, ",", &sv)) {
+        int excl = *t == '^';
+        uid_t u;
+        if (!bl_resolve_user (t + excl, &u)) {
+            builtin_error ("can't get UID for %s", t + excl);
+            return -1;
+        }
+        uid_t *list = excl ? o->uid_excl : o->uids;
+        int *n = excl ? &o->n_uid_excl : &o->n_uids;
+        if (*n >= BL_MAX_ITEMS) { builtin_error ("too many -u users"); return -1; }
+        list[(*n)++] = u;
+    }
+    return 0;
+}
+
+static int
+bl_parse_cmd (bl_opts *o, const char *arg)
+{
+    if (o->n_cmds >= (int) (sizeof o->cmds / sizeof o->cmds[0])) { builtin_error ("too many -c commands"); return -1; }
+    bl_cmdspec *c = &o->cmds[o->n_cmds];
+    memset (c, 0, sizeof *c);
+    c->excl = *arg == '^';
+    const char *s = arg + c->excl;
+    size_t l = strlen (s);
+    if (l >= 2 && s[0] == '/') {
+        const char *end = strrchr (s, '/');
+        if (end > s) {
+            int flags = REG_EXTENDED | REG_NOSUB;
+            for (const char *f = end + 1; *f; f++) {
+                if (*f == 'i') flags |= REG_ICASE;
+                else if (*f != 'b' && *f != 'x') { builtin_error ("invalid regular expression modifier: %c", *f); return -1; }
+            }
+            char *pat = strndup (s + 1, (size_t) (end - s - 1));
+            if (!pat) return -1;
+            int rc = regcomp (&c->re, pat, flags);
+            free (pat);
+            if (rc) { builtin_error ("invalid regular expression: %s", s); return -1; }
+            c->is_re = 1;
+        }
+    }
+    if (!c->is_re) {
+        if (!*s) { builtin_error ("no command specified"); return -1; }
+        c->text = strdup (s);
+        if (!c->text) return -1;
+    }
+    if (!c->excl) o->n_cmd_incl++;
+    o->n_cmds++;
+    return 0;
+}
+
+static int
+bl_parse_fds (bl_opts *o, const char *arg)
+{
+    char buf[1024];
+    snprintf (buf, sizeof buf, "%s", arg);
+    for (char *sv = NULL, *t = strtok_r (buf, ",", &sv); t; t = strtok_r (NULL, ",", &sv)) {
+        if (o->n_fds >= BL_MAX_ITEMS) { builtin_error ("too many -d descriptors"); return -1; }
+        bl_fdspec *f = &o->fds[o->n_fds];
+        memset (f, 0, sizeof *f);
+        f->excl = *t == '^';
+        const char *s = t + f->excl;
+        if (isdigit ((unsigned char) *s)) {
+            char *end;
+            f->lo = f->hi = strtol (s, &end, 10);
+            if (*end == '-') f->hi = strtol (end + 1, &end, 10);
+            if (*end || f->hi < f->lo) { builtin_error ("invalid file descriptor: %s", t); return -1; }
+        } else if (*s && strlen (s) < sizeof f->name)
+            snprintf (f->name, sizeof f->name, "%s", s);
+        else { builtin_error ("invalid file descriptor: %s", t); return -1; }
+        if (!f->excl) o->n_fd_incl++;
+        o->n_fds++;
+    }
+    return 0;
+}
+
+static int
+bl_parse_inet (bl_opts *o, const char *arg)
+{
+    if (o->n_inet >= (int) (sizeof o->inet / sizeof o->inet[0])) { builtin_error ("too many -i addresses"); return -1; }
+    bl_ispec *q = &o->inet[o->n_inet];
+    memset (q, 0, sizeof *q);
+    const char *s = arg ? arg : "";
+    if (*s == '4' || *s == '6') { q->fam = *s - '0'; s++; }
+    if (!strncasecmp (s, "tcp", 3)) { q->proto = IPPROTO_TCP; s += 3; }
+    else if (!strncasecmp (s, "udp", 3)) { q->proto = IPPROTO_UDP; s += 3; }
+    if (*s == '@') {
+        s++;
+        char host[256];
+        size_t hl;
+        if (*s == '[') {
+            const char *e = strchr (s, ']');
+            if (!e) { builtin_error ("unterminated [ in -i %s", arg); return -1; }
+            hl = (size_t) (e - s - 1);
+            if (hl >= sizeof host) hl = sizeof host - 1;
+            memcpy (host, s + 1, hl); host[hl] = '\0';
+            s = e + 1;
+        } else {
+            hl = strcspn (s, ":");
+            if (hl >= sizeof host) hl = sizeof host - 1;
+            memcpy (host, s, hl); host[hl] = '\0';
+            s += strcspn (s, ":");
+        }
+        struct addrinfo hints, *res = NULL;
+        memset (&hints, 0, sizeof hints);
+        hints.ai_family = q->fam == 6 ? AF_INET6 : q->fam == 4 ? AF_INET : AF_UNSPEC;
+        if (getaddrinfo (host, NULL, &hints, &res) != 0 || !res) {
+            builtin_error ("unknown host name (%s) in: -i %s", host, arg);
+            return -1;
+        }
+        q->has_host = 1;
+        if (res->ai_family == AF_INET6) {
+            q->host_v6 = 1; memcpy (q->host, &((struct sockaddr_in6 *) res->ai_addr)->sin6_addr, 16);
+        } else
+            memcpy (q->host, &((struct sockaddr_in *) res->ai_addr)->sin_addr, 4);
+        freeaddrinfo (res);
+    }
+    if (*s == ':') {
+        char buf[256];
+        snprintf (buf, sizeof buf, "%s", s + 1);
+        for (char *sv = NULL, *t = strtok_r (buf, ",", &sv); t; t = strtok_r (NULL, ",", &sv)) {
+            if (q->nports >= 16) break;
+            char *dash = strchr (t, '-');
+            unsigned lo, hi;
+            if (isdigit ((unsigned char) *t)) {
+                lo = (unsigned) strtoul (t, NULL, 10);
+                hi = dash ? (unsigned) strtoul (dash + 1, NULL, 10) : lo;
+            } else {
+                struct servent *se = getservbyname (t, q->proto == IPPROTO_UDP ? "udp" : "tcp");
+                if (!se) { builtin_error ("unknown service %s in: -i %s", t, arg); return -1; }
+                lo = hi = ntohs ((uint16_t) se->s_port);
+            }
+            q->lo[q->nports] = lo; q->hi[q->nports] = hi; q->nports++;
+        }
+        s += strlen (s);
+    }
+    if (*s) { builtin_error ("unknown protocol name (%s) in: -i %s", s, arg); return -1; }
+    o->n_inet++;
+    return 0;
+}
+
+static int
+bl_parse_states (bl_opts *o, const char *arg)
+{
+    const char *colon = strchr (arg, ':');
+    if (!colon || strncasecmp (arg, "TCP", (size_t) (colon - arg)) || colon - arg != 3) {
+        builtin_error ("unsupported -s protocol: %s", arg);
+        return -1;
+    }
+    char buf[512];
+    snprintf (buf, sizeof buf, "%s", colon + 1);
+    for (char *sv = NULL, *t = strtok_r (buf, ",", &sv); t; t = strtok_r (NULL, ",", &sv)) {
+        if (o->n_tcp_states >= 16) break;
+        int excl = *t == '^';
+        snprintf (o->tcp_states[o->n_tcp_states], sizeof o->tcp_states[0], "%s", t + excl);
+        o->tcp_state_excl[o->n_tcp_states++] = excl;
+    }
+    return 0;
+}
+
+static int
+bl_add_item (bl_opts *o, dev_t dev, ino_t ino, int fswide, const char *name)
+{
+    if (o->n_items == o->cap_items) {
+        size_t cap = o->cap_items ? o->cap_items * 2 : 32;
+        bl_item *v = realloc (o->items, cap * sizeof *v);
+        if (!v) return -1;
+        o->items = v; o->cap_items = cap;
+    }
+    bl_item *it = &o->items[o->n_items];
+    it->dev = dev; it->ino = ino; it->fswide = fswide; it->found = 0; it->sockpath = NULL;
+    it->name = strdup (name);
+    if (!it->name) return -1;
+    o->n_items++;
+    return 0;
+}
+
+static bl_opts *bl_walk_opts;
+static int bl_walk_depth_one, bl_walk_failed;
+
+static int
+bl_walk_cb (const char *path, const struct stat *st, int flag, struct FTW *ftw)
+{
+    if (bl_walk_depth_one && ftw->level > 1) return FTW_SKIP_SUBTREE;
+    if (flag == FTW_NS) return FTW_CONTINUE;
+    if (bl_add_item (bl_walk_opts, st->st_dev, st->st_ino, 0, path) < 0) { bl_walk_failed = 1; return FTW_STOP; }
+    if (bl_walk_depth_one && ftw->level == 1 && flag == FTW_D) return FTW_SKIP_SUBTREE;
+    return FTW_CONTINUE;
+}
+
+static int
+bl_add_dir (bl_opts *o, const char *dir, int recursive)
+{
+    struct stat st;
+    if (stat (dir, &st) != 0) {
+        builtin_error ("WARNING: can't stat(%s): %s", dir, strerror (errno));
+        o->n_name_args++;
+        return 1;
+    }
+    o->n_name_args++;
+    bl_walk_opts = o; bl_walk_depth_one = !recursive; bl_walk_failed = 0;
+    nftw (dir, bl_walk_cb, 16, FTW_PHYS | FTW_ACTIONRETVAL);
+    return bl_walk_failed ? -1 : 0;
+}
+
+static int
+bl_add_name (bl_opts *o, const char *name, int *rc)
+{
+    struct stat st;
+    if (stat (name, &st) != 0) {
+        int e = errno;
+        /* bash-os: a bare number that names no file selects that PID. */
+        const char *p = name;
+        while (isdigit ((unsigned char) *p)) p++;
+        if (p != name && !*p) return bl_parse_pids (o, name);
+        o->n_name_args++;
+        builtin_error ("status error on %s: %s", name, strerror (e));
+        *rc = EXECUTION_FAILURE;
+        return 0;
+    }
+    o->n_name_args++;
+    if (S_ISBLK (st.st_mode))
+        return bl_add_item (o, st.st_rdev, 0, 1, name);
+    if (S_ISDIR (st.st_mode)) {
+        char parent[4200];
+        struct stat pst;
+        snprintf (parent, sizeof parent, "%s/..", name);
+        if (stat (parent, &pst) == 0 && (pst.st_dev != st.st_dev || pst.st_ino == st.st_ino))
+            return bl_add_item (o, st.st_dev, st.st_ino, 1, name);
+    }
+    if (bl_add_item (o, st.st_dev, st.st_ino, 0, name) < 0) return -1;
+    if (S_ISSOCK (st.st_mode))
+        o->items[o->n_items - 1].sockpath = realpath (name, NULL);
+    return 0;
+}
+
+static int
+bl_int_cmp (const void *a, const void *b)
+{
+    int x = *(const int *) a, y = *(const int *) b;
+    return x < y ? -1 : x > y;
+}
+
+/* Options that take a value: the rest of the word, else the next word. */
+static const char *
+bl_opt_value (const char *rest, WORD_LIST **list)
+{
+    if (*rest) return rest;
+    if (!(*list)->next) return NULL;
+    *list = (*list)->next;
+    return (*list)->word->word;
+}
+
+static int
+bl_field_chars_ok (const char *s)
+{
+    if (!*s) return 0;
+    for (; *s; s++)
+        if (!strchr ("0pgRcuLfaltDsoinPTGkKMrS", *s)) return 0;
+    return 1;
+}
+
+/* lsof -i :PORT, -i TCP:22, -i 4: the address may be the next word. */
+static int
+bl_inet_like (const char *s)
+{
+    if (*s == '4' || *s == '6') return s[1] == '\0' || strchr ("@:tTuU", s[1]) != NULL;
+    if (*s == ':' || *s == '@') return 1;
+    if (!strncasecmp (s, "tcp", 3) || !strncasecmp (s, "udp", 3))
+        return s[3] == '\0' || s[3] == ':' || s[3] == '@';
+    return 0;
+}
+
+static void
+bl_free_opts (bl_opts *o)
+{
+    for (int i = 0; i < o->n_cmds; i++) {
+        if (o->cmds[i].is_re) regfree (&o->cmds[i].re);
+        free (o->cmds[i].text);
+    }
+    for (size_t i = 0; i < o->n_items; i++) { free (o->items[i].name); free (o->items[i].sockpath); }
+    free (o->items);
+}
+
+/* ---- the builtin ----------------------------------------------------- */
+
+typedef struct {
+    bl_opts *o;
+    bl_table *t;
+    int terse_last;
+    int any_listed;
+} bl_run;
+
+static int
+bl_emit (bl_run *run, const bl_proc *p, bl_row *r, int *proc_emitted)
+{
+    bl_opts *o = run->o;
+    run->any_listed = 1;
+    if (o->terse) {
+        if (!*proc_emitted) printf ("%d\n", p->pid);
+        *proc_emitted = 1;
+        bl_free_row (r);
+        return 0;
+    }
+    if (o->field_mode) {
+        if (!*proc_emitted) bl_emit_field_proc (o, p);
+        *proc_emitted = 1;
+        bl_emit_field_row (o, r);
+        bl_free_row (r);
+        return 0;
+    }
+    if (!*proc_emitted) {
+        bl_table *t = run->t;
+        if (t->n_procs == t->cap_procs) {
+            size_t cap = t->cap_procs ? t->cap_procs * 2 : 64;
+            bl_proc *v = realloc (t->procs, cap * sizeof *v);
+            if (!v) { bl_free_row (r); return -1; }
+            t->procs = v; t->cap_procs = cap;
+        }
+        t->procs[t->n_procs++] = *p;
+    }
+    *proc_emitted = 1;
+    if (bl_table_add (run->t, r) < 0) { bl_free_row (r); return -1; }
+    return 0;
+}
+
+static int
+bl_process (bl_run *run, int pid)
+{
+    bl_opts *o = run->o;
+    bl_proc p;
+    if (bl_read_proc (pid, &p) < 0) return 0;
+
+    for (int i = 0; i < o->n_pid_excl; i++) if (o->pid_excl[i] == pid) return 0;
+    for (int i = 0; i < o->n_uid_excl; i++) if (p.uid_known && o->uid_excl[i] == p.uid) return 0;
+    for (int i = 0; i < o->n_cmds; i++)
+        if (o->cmds[i].excl && bl_cmd_matches (&o->cmds[i], p.comm)) return 0;
+
+    int by_pid = 0, by_uid = 0, by_cmd = 0;
+    for (int i = 0; i < o->n_pids; i++) if (o->pids[i] == pid) by_pid = 1;
+    for (int i = 0; i < o->n_uids; i++) if (p.uid_known && o->uids[i] == p.uid) by_uid = 1;
+    for (int i = 0; i < o->n_cmds; i++)
+        if (!o->cmds[i].excl && bl_cmd_matches (&o->cmds[i], p.comm)) by_cmd = 1;
+
+    int file_crit = o->n_items > 0 || o->n_name_args > 0 || o->n_fd_incl > 0 || o->n_inet > 0 || o->n_tcp_states > 0;
+    int proc_crit = o->n_pids > 0 || o->n_uids > 0 || o->n_cmd_incl > 0;
+    int proc_ok;
+    if (o->and_sel)
+        proc_ok = (!o->n_pids || by_pid) && (!o->n_uids || by_uid) && (!o->n_cmd_incl || by_cmd);
+    else
+        proc_ok = by_pid || by_uid || by_cmd || (!proc_crit && !file_crit);
+    if (!proc_ok && (o->and_sel || !file_crit)) return 0;
+    if (proc_ok) {
+        for (int i = 0; i < o->n_pids; i++) if (o->pids[i] == pid) o->pid_found[i] = 1;
+        for (int i = 0; i < o->n_uids; i++) if (p.uid_known && o->uids[i] == p.uid) o->uid_found[i] = 1;
+        for (int i = 0; i < o->n_cmds; i++)
+            if (!o->cmds[i].excl && bl_cmd_matches (&o->cmds[i], p.comm)) o->cmds[i].found = 1;
+    }
+    int emitted = 0, failed = 0;
+    bl_row r;
+
+    /* Each candidate row: decide, then list or drop. */
+#define BL_CONSIDER()                                                           \
+    do {                                                                        \
+        int drop = !r.fd[0];                                                    \
+        int unknown = !strcmp (r.type, "unknown") || !strcmp (r.fd, "NOFD");    \
+        if (unknown && !o->warn) drop = 1;                                      \
+        for (int i = 0; !drop && i < o->n_fds; i++)                             \
+            if (o->fds[i].excl && bl_fd_matches (&o->fds[i], r.fd)) drop = 1;   \
+        if (!drop) {                                                            \
+            int fd_hit = 0;                                                     \
+            for (int i = 0; i < o->n_fds; i++)                                  \
+                if (!o->fds[i].excl && bl_fd_matches (&o->fds[i], r.fd)) fd_hit = 1; \
+            const char *iname = NULL;                                           \
+            int item_hit = o->n_items ? bl_item_matches (o, &r, 0, &iname) : 0; \
+            int inet_hit = (o->n_inet || o->n_tcp_states) ? bl_inet_matches (o, &r) : 0; \
+            int keep;                                                           \
+            if (o->and_sel)                                                     \
+                keep = proc_ok && (!o->n_name_args || item_hit) && (!o->n_fd_incl || fd_hit) \
+                       && ((!o->n_inet && !o->n_tcp_states) || inet_hit);       \
+            else                                                                \
+                keep = proc_ok || item_hit || fd_hit || inet_hit;               \
+            if (keep) {                                                         \
+                if (item_hit) {                                                 \
+                    bl_item_matches (o, &r, 1, NULL);                           \
+                    if (iname) bl_rename (&r, iname);                           \
+                }                                                               \
+                if (inet_hit)                                                   \
+                    for (int i = 0; i < o->n_inet; i++) o->inet[i].found = 1;   \
+                if (bl_emit (run, &p, &r, &emitted) < 0) failed = 1;            \
+            } else bl_free_row (&r);                                            \
+        } else bl_free_row (&r);                                                \
+    } while (0)
+
+    static const char *links[][2] = { { "cwd", "cwd" }, { "root", "rtd" }, { "exe", "txt" } };
+    dev_t exe_dev = 0; ino_t exe_ino = 0; int have_exe = 0;
+    for (int k = 0; k < 3; k++) {
+        bl_link_row (&r, pid, links[k][0], links[k][1]);
+        if (k == 2 && r.have_m) { exe_dev = r.mdev; exe_ino = r.mino; have_exe = 1; }
+        BL_CONSIDER ();
+    }
+
+    /* Mapped files, once each, in /proc/PID/maps order. */
+    char path[64];
+    snprintf (path, sizeof path, "/proc/%d/maps", pid);
+    FILE *mf = fopen (path, "r");
+    if (mf) {
+        struct { unsigned maj, min; unsigned long long ino; } *seen = NULL;
+        size_t n_seen = 0, cap_seen = 0;
+        char line[4352];
+        while (!failed && fgets (line, sizeof line, mf)) {
+            unsigned maj, min; unsigned long long ino; int off = 0;
+            if (sscanf (line, "%*s %*s %*s %x:%x %llu%n", &maj, &min, &ino, &off) != 3 || ino == 0)
+                continue;
+            char *name = line + off;
+            while (*name == ' ') name++;
+            name[strcspn (name, "\n")] = '\0';
+            if (*name != '/') continue;
+            int dup = 0;
+            for (size_t i = 0; i < n_seen && !dup; i++)
+                dup = seen[i].maj == maj && seen[i].min == min && seen[i].ino == ino;
+            if (dup) continue;
+            if (n_seen == cap_seen) {
+                size_t cap = cap_seen ? cap_seen * 2 : 32;
+                void *v = realloc (seen, cap * sizeof *seen);
+                if (!v) break;
+                seen = v; cap_seen = cap;
+            }
+            seen[n_seen].maj = maj; seen[n_seen].min = min; seen[n_seen].ino = ino; n_seen++;
+            dev_t d = makedev (maj, min);
+            if (have_exe && d == exe_dev && (ino_t) ino == exe_ino) continue;
+            size_t nl = strlen (name);
+            int deleted = nl > 10 && !strcmp (name + nl - 10, " (deleted)");
+            if (deleted) name[nl - 10] = '\0';
+            memset (&r, 0, sizeof r);
+            r.pid = pid; r.acc = ' '; r.lock = ' ';
+            struct stat st;
+            if (!deleted && stat (name, &st) == 0 && st.st_ino == (ino_t) ino && st.st_dev == d) {
+                snprintf (r.fd, sizeof r.fd, "mem");
+                bl_fill_stat (&r, &st, 0, 0);
+            } else {
+                snprintf (r.fd, sizeof r.fd, "DEL");
+                snprintf (r.type, sizeof r.type, "REG");
+                bl_devstr (r.dev, sizeof r.dev, d);
+                r.devnum = d; r.have_devnum = 1;
+                bl_set_inode (&r, ino);
+                r.mdev = d; r.mino = (ino_t) ino; r.have_m = 1;
+            }
+            bl_set_name (&r, name);
+            BL_CONSIDER ();
+        }
+        free (seen);
+        fclose (mf);
+    }
+
+    snprintf (path, sizeof path, "/proc/%d/fd", pid);
+    DIR *d = opendir (path);
+    if (!d && errno == ENOENT) return failed ? -1 : 0;   /* gone */
+    if (!d) {
+        char msg[128];
+        memset (&r, 0, sizeof r);
+        r.pid = pid; r.acc = ' '; r.lock = ' ';
+        snprintf (r.fd, sizeof r.fd, "NOFD");
+        snprintf (r.type, sizeof r.type, "0000");
+        snprintf (msg, sizeof msg, "%s (opendir: %s)", path, strerror (errno));
+        bl_set_name (&r, msg);
+        BL_CONSIDER ();
+        return failed ? -1 : 0;
+    }
+    char **names = NULL;
+    size_t n_names = 0, cap_names = 0;
+    struct dirent *de;
+    while ((de = readdir (d))) {
+        if (!isdigit ((unsigned char) de->d_name[0])) continue;
+        if (n_names == cap_names) {
+            size_t cap = cap_names ? cap_names * 2 : 64;
+            char **v = realloc (names, cap * sizeof *v);
+            if (!v) break;
+            names = v; cap_names = cap;
+        }
+        if (!(names[n_names] = strdup (de->d_name))) break;
+        n_names++;
+    }
+    closedir (d);
+    if (n_names > 1) qsort (names, n_names, sizeof *names, bl_fd_name_cmp);
+    for (size_t i = 0; i < n_names; i++) {
+        if (!failed) {
+            /* Skip the work for descriptors no selection can list. */
+            int skip = 0;
+            if (!proc_ok && !o->n_items && !o->n_inet && !o->n_tcp_states) {
+                skip = 1;
+                for (int k = 0; k < o->n_fds; k++)
+                    if (!o->fds[k].excl && bl_fd_matches (&o->fds[k], names[i])) skip = 0;
+            }
+            if (!skip) {
+                bl_fd_row (o, &r, pid, names[i]);
+                do { BL_CONSIDER (); } while (0);
+            }
+        }
+        free (names[i]);
+    }
+    free (names);
+#undef BL_CONSIDER
+    return failed ? -1 : 0;
 }
 
 int
 lsof_builtin (WORD_LIST *list)
 {
-    int explicit_pids[256];
-    int n_pids = 0;
-    uid_t want_uid = 0;
-    int have_user = 0, and_selection = 0;
+    bl_opts *o = calloc (1, sizeof *o);
+    if (!o) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+    o->warn = 1; o->cmd_width = 9;
+    int rc = EXECUTION_SUCCESS;
+    const char **names = NULL;
+    size_t n_names = 0;
+    int end_opts = 0;
+    {
+        size_t words = 0;
+        for (WORD_LIST *l = list; l; l = l->next) words++;
+        names = malloc ((words ? words : 1) * sizeof *names);
+        if (!names) { free (o); builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+    }
 
-    while (list) {
+#define BL_FAIL() do { bl_free_opts (o); free (o); free (names); return EXECUTION_FAILURE; } while (0)
+
+    for (; list; list = list->next) {
         const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) {
-            builtin_usage ();
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--version") || !strcmp (w, "-v")) {
-            puts ("lsof 1.0 (bash-loadable)");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "-a")) {
-            and_selection = 1;
-            list = list->next;
+        if (end_opts || (w[0] != '-' && w[0] != '+') || !w[1]) {
+            names[n_names++] = w;
             continue;
         }
-        if (!strcmp (w, "-p")) {
-            if (!list->next) {
-                builtin_error ("-p needs PID");
-                builtin_usage ();
-                return EXECUTION_FAILURE;
+        if (!strcmp (w, "--")) { end_opts = 1; continue; }
+        if (!strcmp (w, "--help")) { builtin_usage (); bl_free_opts (o); free (o); free (names); return EXECUTION_SUCCESS; }
+        if (!strcmp (w, "--version")) { puts ("lsof 1.0 (bash-loadable)"); bl_free_opts (o); free (o); free (names); return EXECUTION_SUCCESS; }
+        if (w[0] == '+') {
+            const char *v;
+            switch (w[1]) {
+                case 'D': case 'd':
+                    if (!(v = bl_opt_value (w + 2, &list))) { builtin_error ("+%c needs DIR", w[1]); bl_usage_error (); BL_FAIL (); }
+                    {
+                        int r2 = bl_add_dir (o, v, w[1] == 'D');
+                        if (r2 < 0) BL_FAIL ();
+                        if (r2 > 0) rc = EXECUTION_FAILURE;
+                    }
+                    continue;
+                case 'c':
+                    if (!(v = bl_opt_value (w + 2, &list)) || !isdigit ((unsigned char) *v)) {
+                        builtin_error ("+c not followed by width number"); bl_usage_error (); BL_FAIL ();
+                    }
+                    /* Never narrower than the COMMAND title, as lsof does. */
+                    o->cmd_width = atoi (v);
+                    if (o->cmd_width > 0 && o->cmd_width < 7) o->cmd_width = 7;
+                    continue;
+                case 'w':
+                    if (!w[2]) { o->warn = 1; continue; }
+                    break;
             }
-            list = list->next;
-            if (n_pids >= (int) (sizeof explicit_pids / sizeof explicit_pids[0])) {
-                builtin_error ("too many -p PIDs");
-                builtin_usage ();
-                return EXECUTION_FAILURE;
-            }
-            explicit_pids[n_pids++] = atoi (list->word->word);
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-u")) {
-            if (!list->next) {
-                builtin_error ("-u needs USER");
-                builtin_usage ();
-                return EXECUTION_FAILURE;
-            }
-            list = list->next;
-            if (!bl_resolve_user (list->word->word, &want_uid)) {
-                builtin_error ("unknown user: %s", list->word->word);
-                return EXECUTION_FAILURE;
-            }
-            have_user = 1;
-            list = list->next;
-            continue;
-        }
-        if (w[0] >= '0' && w[0] <= '9') {
-            if (n_pids >= (int) (sizeof explicit_pids / sizeof explicit_pids[0])) {
-                builtin_error ("too many PIDs");
-                builtin_usage ();
-                return EXECUTION_FAILURE;
-            }
-            explicit_pids[n_pids++] = atoi (w);
-            list = list->next;
-            continue;
-        }
-        /* lsof's own wording: the first option character it rejects. */
-        if (w[0] == '-' && w[1])
             builtin_error ("illegal option character: %c", w[1]);
-        else
-            builtin_error ("unknown arg: %s", w);
-        builtin_usage ();
-        return EXECUTION_FAILURE;
-    }
-
-    printf ("%-12s %5s %-8s %3s %-5s %s\n",
-            "COMMAND", "PID", "USER", "FD", "TYPE", "PATH");
-
-    if (n_pids > 0 && (!have_user || and_selection)) {
-        for (int i = 0; i < n_pids; i++) {
-            bl_select_pid (explicit_pids[i], explicit_pids, n_pids, have_user,
-                           want_uid, and_selection);
+            bl_usage_error ();
+            BL_FAIL ();
         }
-        return EXECUTION_SUCCESS;
+        for (const char *c = w + 1; *c; c++) {
+            const char *v;
+            switch (*c) {
+                case 'a': o->and_sel = 1; break;
+                case 't': o->terse = 1; o->warn = 0; break;
+                case 'w': o->warn = 0; break;
+                case 'l': o->numeric_uid = 1; break;
+                case 'n': o->numeric_host = 1; break;
+                case 'P': o->numeric_port = 1; break;
+                case 'R': o->ppid_col = 1; break;
+                case 'b': case 'N': case 'U': case 'X': case 'H': break;
+                case 'v':
+                    puts ("lsof 1.0 (bash-loadable)");
+                    bl_free_opts (o); free (o); free (names);
+                    return EXECUTION_SUCCESS;
+                case 'h': case '?':
+                    builtin_usage ();
+                    bl_free_opts (o); free (o); free (names);
+                    return EXECUTION_SUCCESS;
+                case 's':
+                    /* -s alone (show sizes) changes nothing here; -s TCP:STATES filters. */
+                    if (c[1]) v = c + 1;
+                    else if (list->next && strchr (list->next->word->word, ':')
+                             && list->next->word->word[0] != '-') {
+                        list = list->next;
+                        v = list->word->word;
+                    } else
+                        break;
+                    if (bl_parse_states (o, v) < 0) { bl_usage_error (); BL_FAIL (); }
+                    c += strlen (c) - 1;
+                    break;
+                case 'p': case 'u': case 'c': case 'd':
+                    if (!(v = bl_opt_value (c + 1, &list))) {
+                        if (*c == 'p') builtin_error ("-p needs PID");
+                        else if (*c == 'u') builtin_error ("-u needs USER");
+                        else if (*c == 'c') builtin_error ("-c needs COMMAND");
+                        else builtin_error ("-d needs FD list");
+                        bl_usage_error ();
+                        BL_FAIL ();
+                    }
+                    if ((*c == 'p' && bl_parse_pids (o, v) < 0)
+                        || (*c == 'u' && bl_parse_users (o, v) < 0)
+                        || (*c == 'c' && bl_parse_cmd (o, v) < 0)
+                        || (*c == 'd' && bl_parse_fds (o, v) < 0)) {
+                        bl_usage_error ();
+                        BL_FAIL ();
+                    }
+                    c += strlen (c) - 1;
+                    break;
+                case 'i':
+                    v = c[1] ? c + 1 : NULL;
+                    if (!v && list->next && bl_inet_like (list->next->word->word)) {
+                        list = list->next;
+                        v = list->word->word;
+                    }
+                    if (bl_parse_inet (o, v) < 0) { bl_usage_error (); BL_FAIL (); }
+                    c += strlen (c) - 1;
+                    break;
+                case 'F': {
+                    const char *f = c + 1;
+                    if (!*f && list->next && bl_field_chars_ok (list->next->word->word)) {
+                        list = list->next;
+                        f = list->word->word;
+                    }
+                    o->field_mode = 1;
+                    snprintf (o->fields, sizeof o->fields, "%s", f);
+                    o->nul_term = strchr (o->fields, '0') != NULL;
+                    if (o->fields[0] && !strcmp (o->fields, "0")) o->fields[0] = '\0';
+                    c += strlen (c) - 1;
+                    break;
+                }
+                default:
+                    /* lsof's own wording: the first option character it rejects. */
+                    builtin_error ("illegal option character: %c", *c);
+                    bl_usage_error ();
+                    BL_FAIL ();
+            }
+        }
     }
-    DIR *d = opendir ("/proc");
-    if (!d) { builtin_error ("opendir /proc: %s", strerror (errno)); return EXECUTION_FAILURE; }
-    struct dirent *de;
-    while ((de = readdir (d))) {
-        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
-        int pid = atoi (de->d_name);
-        if (pid <= 0) continue;
-        bl_select_pid (pid, explicit_pids, n_pids, have_user,
-                       want_uid, and_selection);
+
+    for (size_t i = 0; i < n_names; i++)
+        if (bl_add_name (o, names[i], &rc) < 0) { bl_usage_error (); BL_FAIL (); }
+    free (names);
+    names = NULL;
+
+    bl_table t = { 0 };
+    bl_run run = { o, &t, 0, 0 };
+
+    /* Only the named PIDs can match: look at those alone. */
+    int only_pids = o->n_pids > 0 && (o->and_sel
+        || (!o->n_uids && !o->n_cmd_incl && !o->n_name_args && !o->n_fd_incl && !o->n_inet && !o->n_tcp_states));
+    int *pids = NULL;
+    size_t n_pids = 0, cap = 0;
+    if (only_pids) {
+        pids = malloc ((size_t) o->n_pids * sizeof *pids);
+        if (!pids) BL_FAIL ();
+        memcpy (pids, o->pids, (size_t) o->n_pids * sizeof *pids);
+        n_pids = (size_t) o->n_pids;
+    } else {
+        DIR *d = opendir ("/proc");
+        if (!d) { builtin_error ("opendir /proc: %s", strerror (errno)); BL_FAIL (); }
+        struct dirent *de;
+        while ((de = readdir (d))) {
+            if (!isdigit ((unsigned char) de->d_name[0])) continue;
+            if (n_pids == cap) {
+                size_t nc = cap ? cap * 2 : 512;
+                int *v = realloc (pids, nc * sizeof *v);
+                if (!v) { closedir (d); free (pids); BL_FAIL (); }
+                pids = v; cap = nc;
+            }
+            pids[n_pids++] = atoi (de->d_name);
+        }
+        closedir (d);
     }
-    closedir (d);
-    return EXECUTION_SUCCESS;
+    if (n_pids > 1) qsort (pids, n_pids, sizeof *pids, bl_int_cmp);
+    int failed = 0;
+    for (size_t i = 0; i < n_pids && !failed; i++) {
+        if (i && pids[i] == pids[i - 1]) continue;
+        QUIT;
+        if (bl_process (&run, pids[i]) < 0) failed = 1;
+    }
+    free (pids);
+
+    if (!o->terse && !o->field_mode && t.n) bl_print_table (o, &t);
+    for (size_t i = 0; i < t.n; i++) bl_free_row (&t.v[i]);
+    free (t.v); free (t.procs);
+    bl_free_socks ();
+    bl_free_locks ();
+    bl_free_hosts ();
+    fflush (stdout);
+
+    if (failed) { builtin_error ("out of memory"); rc = EXECUTION_FAILURE; }
+    for (int i = 0; i < o->n_pids; i++) if (!o->pid_found[i]) rc = EXECUTION_FAILURE;
+    for (int i = 0; i < o->n_uids; i++) if (!o->uid_found[i]) rc = EXECUTION_FAILURE;
+    /* lsof 4.99 reports an excluded command (-c ^CMD) as not found. */
+    for (int i = 0; i < o->n_cmds; i++) if (o->cmds[i].excl || !o->cmds[i].found) rc = EXECUTION_FAILURE;
+    for (size_t i = 0; i < o->n_items; i++) if (!o->items[i].found) rc = EXECUTION_FAILURE;
+    for (int i = 0; i < o->n_inet; i++) if (!o->inet[i].found) rc = EXECUTION_FAILURE;
+    bl_free_opts (o);
+    free (o);
+#undef BL_FAIL
+    return rc;
 }
 
 char *lsof_doc[] = {
-    "List open file descriptors via /proc/PID/fd.",
+    "List open files via /proc, in lsof's columns.",
     "",
-    "    lsof [-a] [-p PID]... [-u USER] [PID...]",
+    "    lsof [-alnPRtw] [-p PIDS] [-u USERS] [-c CMD] [-d FDS] [-i [SPEC]]",
+    "         [-s TCP:STATES] [-F [FIELDS]] [+c W] [+d DIR] [+D DIR] [--] [FILE...]",
     "",
-    "    -a        intersect selections (default is union)",
-    "    -p PID    select one PID (repeatable)",
-    "    -u USER   restrict to one user (name or uid)",
-    "    PID...    bare numeric PIDs equivalent to -p PID PID...",
+    "    FILE...   list the processes that have FILE open (a mount point: any file",
+    "              on that file system); a bare number naming no file is a PID",
+    "    -p PIDS   select comma-separated process IDs (^PID excludes)",
+    "    -u USERS  select by user name or UID (^USER excludes)",
+    "    -c CMD    select commands whose name starts with CMD; /RE/ is a regular",
+    "              expression (/RE/i ignores case); ^CMD excludes",
+    "    -d FDS    select descriptors: numbers, ranges (0-2), cwd, rtd, txt, mem,",
+    "              DEL, NOFD; ^FD excludes",
+    "    +d DIR    select DIR and the files directly in it; +D DIR the whole tree",
+    "    -i [SPEC] select Internet sockets: [4|6][TCP|UDP][@HOST][:PORT[,PORT|-PORT]]",
+    "    -s TCP:STATES  with -i, only TCP sockets in (or with ^, not in) STATES",
+    "    -a        list only files that match every selection (default: any)",
+    "    -t        print only the PIDs, one per line (implies -w)",
+    "    -F FIELDS print fields one per line: p g R c u L (process), f a l t D s o",
+    "              i n P T (file); 0 ends fields with NUL",
+    "    -w        leave out the rows of processes whose /proc links cannot be read",
+    "    -l        show user IDs; -n numeric hosts; -P numeric ports; -R PPID column",
+    "    +c W      show W characters of the command name (0: all)",
     "    --help    print usage information and exit",
     "    -v, --version",
     "              print version information and exit",
     "",
-    "Output columns: COMMAND PID USER FD TYPE PATH.",
-    "TYPE: REG / DIR / CHR / BLK / FIFO / SOCK / LNK for fs entries;",
-    "sock / pipe / anon for kernel anonymous fds.",
+    "Output columns: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME.",
+    "Each process lists cwd, rtd, txt, mapped files (mem, DEL) and its",
+    "descriptors with their access mode (r, w, u). Exit status 1 when a",
+    "requested PID, user, command or file was not found.",
     (char *)NULL
 };
 
@@ -301,6 +1841,6 @@ struct builtin lsof_struct = {
     lsof_builtin,
     BUILTIN_ENABLED,
     lsof_doc,
-    "lsof [-a] [-p PID]... [-u USER] [PID...]",
+    "lsof [-alnPRtw] [-p PIDS] [-u USERS] [-c CMD] [-d FDS] [-i [SPEC]] [-F [FIELDS]] [+d DIR] [+D DIR] [FILE...]",
     0
 };
