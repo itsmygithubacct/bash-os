@@ -21,6 +21,14 @@
  *                                          prints new position
  *     bashio fstat FD                    "size mtime mode" one line
  *     bashio truncate FD LEN             set file size to LEN
+ *     bashio fallocate [-c|-i|-p|-z|-x] [-n] PATH OFF LEN
+ *                                        fallocate(2) on PATH (util-linux
+ *                                          fallocate's modes; -p always
+ *                                          adds KEEP_SIZE, -x uses
+ *                                          posix_fallocate(3))
+ *     bashio dig-holes PATH OFF LEN      punch holes over the zero blocks
+ *                                          of OFF..OFF+LEN (LEN 0: to the
+ *                                          end); prints the bytes freed
  *     bashio sync FD                     fdatasync
  *     bashio close FD
  *
@@ -48,9 +56,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <linux/falloc.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <netinet/in.h>
@@ -329,6 +339,231 @@ bio_truncate (WORD_LIST *args)
   if (ftruncate (fd, (off_t) len) < 0)
     { builtin_error ("ftruncate: %s", strerror (errno)); return EXECUTION_FAILURE; }
   return EXECUTION_SUCCESS;
+}
+
+/* A decimal byte count for fallocate/dig-holes; -1 when TEXT is not one. */
+static long long
+bio_bytes (const char *text)
+{
+  char *end;
+  long long v;
+
+  if (*text < '0' || *text > '9')
+    return -1;
+  errno = 0;
+  v = strtoll (text, &end, 10);
+  if (errno || *end)
+    return -1;
+  return v;
+}
+
+/* fallocate(2), retried on EINTR. Returns 0 or -1 with errno set. */
+static int
+bio_fallocate_call (int fd, int mode, long long off, long long len)
+{
+  int r;
+
+  do r = fallocate (fd, mode, (off_t) off, (off_t) len);
+  while (r < 0 && errno == EINTR);
+  return r;
+}
+
+/* util-linux fallocate's diagnostic for a failed fallocate(2). */
+static int
+bio_fallocate_failed (int mode)
+{
+  if ((mode & FALLOC_FL_KEEP_SIZE) && errno == EOPNOTSUPP)
+    builtin_error ("fallocate failed: keep size mode is unsupported");
+  else
+    builtin_error ("fallocate failed: %s", strerror (errno));
+  return EXECUTION_FAILURE;
+}
+
+/* fallocate [-c|-i|-p|-z|-x] [-n] PATH OFF LEN
+ *
+ * Opens PATH read-write (creating it, mode 0666 less the umask, only when
+ * no mode bit is given) and applies one fallocate(2) call over OFF..OFF+LEN.
+ * -p (punch hole) always carries FALLOC_FL_KEEP_SIZE, which the kernel
+ * requires; -n adds KEEP_SIZE to the other modes. -x uses
+ * posix_fallocate(3) instead. Diagnostics are util-linux fallocate's.
+ */
+static int
+bio_fallocate (WORD_LIST *args)
+{
+  int mode = 0, posix = 0, pos = 0, fd, r;
+  const char *path = NULL;
+  long long off = -1, len = -1;
+
+  for (WORD_LIST *p = args; p; p = p->next)
+    {
+      const char *w = p->word->word;
+      if (strcmp (w, "-c") == 0)      mode |= FALLOC_FL_COLLAPSE_RANGE;
+      else if (strcmp (w, "-i") == 0) mode |= FALLOC_FL_INSERT_RANGE;
+      else if (strcmp (w, "-p") == 0) mode |= FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE;
+      else if (strcmp (w, "-z") == 0) mode |= FALLOC_FL_ZERO_RANGE;
+      else if (strcmp (w, "-n") == 0) mode |= FALLOC_FL_KEEP_SIZE;
+      else if (strcmp (w, "-x") == 0) posix = 1;
+      else switch (pos++)
+        {
+        case 0: path = w; break;
+        case 1: off = bio_bytes (w); break;
+        case 2: len = bio_bytes (w); break;
+        default: builtin_error ("fallocate: extra arg %s", w); return EX_USAGE;
+        }
+    }
+  if (!path || off < 0 || len <= 0)
+    { builtin_error ("fallocate needs [-c|-i|-p|-z|-x] [-n] PATH OFF LEN"); return EX_USAGE; }
+
+  /* As util-linux: only a call with no mode bits creates PATH, and -x
+     ignores the mode bits (-n) otherwise. */
+  fd = open (path, O_RDWR | O_CLOEXEC | O_NOCTTY | (mode ? 0 : O_CREAT), 0666);
+  if (fd < 0)
+    { builtin_error ("cannot open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+
+  if (posix)
+    {
+      do r = posix_fallocate (fd, (off_t) off, (off_t) len);
+      while (r == EINTR);
+      if (r)
+        {
+          builtin_error ("fallocate failed: %s", strerror (r));
+          close (fd);
+          return EXECUTION_FAILURE;
+        }
+    }
+  else if (bio_fallocate_call (fd, mode, off, len) < 0)
+    {
+      int e = errno;
+      close (fd);
+      errno = e;
+      return bio_fallocate_failed (mode);
+    }
+  if (close (fd) < 0)
+    { builtin_error ("write failed: %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+  return EXECUTION_SUCCESS;
+}
+
+/* Whether the N bytes at BUF are all zero. */
+static int
+bio_all_zero (const unsigned char *buf, size_t n)
+{
+  return n == 0 || (buf[0] == 0 && memcmp (buf, buf + 1, n - 1) == 0);
+}
+
+/* Punch a hole (always with KEEP_SIZE) over OFF..OFF+LEN of FD. */
+static int
+bio_punch (int fd, long long off, long long len)
+{
+  if (bio_fallocate_call (fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, off, len) < 0)
+    return bio_fallocate_failed (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE);
+  return EXECUTION_SUCCESS;
+}
+
+/* dig-holes PATH OFF LEN
+ *
+ * util-linux fallocate --dig-holes: walk the data extents of PATH from
+ * OFF (to OFF+LEN, or to the end when LEN is 0) a block (st_blksize) at a
+ * time and punch a hole, with KEEP_SIZE, over each run of all-zero
+ * blocks. The file's size and contents read back unchanged. Prints the
+ * number of bytes turned into holes.
+ */
+static int
+bio_dig_holes (WORD_LIST *args)
+{
+  const char *path = NULL;
+  long long off0 = -1, len = -1, stop, done = 0, run_start = 0, run_len = 0;
+  int pos = 0, fd, rc = EXECUTION_SUCCESS;
+  struct stat st;
+  unsigned char *buf;
+  size_t bs;
+
+  for (WORD_LIST *p = args; p; p = p->next)
+    switch (pos++)
+      {
+      case 0: path = p->word->word; break;
+      case 1: off0 = bio_bytes (p->word->word); break;
+      case 2: len = bio_bytes (p->word->word); break;
+      default: builtin_error ("dig-holes: extra arg %s", p->word->word); return EX_USAGE;
+      }
+  if (!path || off0 < 0 || len < 0 || off0 > LLONG_MAX - len)
+    { builtin_error ("dig-holes needs PATH OFF LEN"); return EX_USAGE; }
+
+  fd = open (path, O_RDWR | O_CLOEXEC | O_NOCTTY);
+  if (fd < 0)
+    { builtin_error ("cannot open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+  if (fstat (fd, &st) < 0)
+    { builtin_error ("stat of %s failed: %s", path, strerror (errno)); close (fd); return EXECUTION_FAILURE; }
+  bs = st.st_blksize > 0 && st.st_blksize <= (1 << 24) ? (size_t) st.st_blksize : 4096;
+  stop = len ? off0 + len : 0;
+  buf = malloc (bs);
+  if (!buf) { builtin_error ("dig-holes: out of memory"); close (fd); return EXECUTION_FAILURE; }
+
+  long long cur = off0;
+  while (rc == EXECUTION_SUCCESS && (stop == 0 || cur < stop))
+    {
+      off_t data = lseek (fd, (off_t) cur, SEEK_DATA), hole;
+      if (data < 0 && errno == ENXIO)
+        break;                          /* no data from CUR on */
+      if (data < 0)
+        { builtin_error ("seek on %s failed: %s", path, strerror (errno)); rc = EXECUTION_FAILURE; break; }
+      if (stop && data >= stop)
+        break;
+      hole = lseek (fd, data, SEEK_HOLE);
+      if (hole < 0)
+        { builtin_error ("seek on %s failed: %s", path, strerror (errno)); rc = EXECUTION_FAILURE; break; }
+      if (stop && hole > stop)
+        hole = stop;
+
+      long long at = data;
+      run_len = 0;
+      while (at < hole)
+        {
+          size_t want = (size_t) (hole - at < (long long) bs ? hole - at : (long long) bs);
+          ssize_t n;
+          do n = pread (fd, buf, want, (off_t) at);
+          while (n < 0 && errno == EINTR);
+          if (n < 0)
+            { builtin_error ("%s: read failed: %s", path, strerror (errno)); rc = EXECUTION_FAILURE; break; }
+          if (n == 0)
+            break;
+          if (bio_all_zero (buf, (size_t) n))
+            {
+              if (!run_len)
+                run_start = at;
+              run_len += n;
+            }
+          else if (run_len)
+            {
+              if ((rc = bio_punch (fd, run_start, run_len)) != EXECUTION_SUCCESS)
+                break;
+              done += run_len;
+              run_len = 0;
+            }
+          at += n;
+        }
+      if (rc == EXECUTION_SUCCESS && run_len)
+        {
+          /* A run reaching the end of the extent also covers the rest of
+             its last block, so a partial block at end of file is freed.
+             Not at the end of a LEN range: util-linux 2.41 extends there
+             too and so punches out data in the block after the range. */
+          long long span = run_len;
+          if (at >= hole && !(stop && hole >= stop))
+            span += (long long) bs;
+          if ((rc = bio_punch (fd, run_start, span)) == EXECUTION_SUCCESS)
+            done += run_len;
+          run_len = 0;
+        }
+      if (at <= cur)
+        break;                          /* no progress (file shrank) */
+      cur = at;
+    }
+  free (buf);
+  if (close (fd) < 0 && rc == EXECUTION_SUCCESS)
+    { builtin_error ("write failed: %s: %s", path, strerror (errno)); rc = EXECUTION_FAILURE; }
+  if (rc == EXECUTION_SUCCESS)
+    printf ("%lld\n", done);
+  return rc;
 }
 
 /* `bashio touch PATH...` — bump atime+mtime on PATH(s) to NOW. Creates
@@ -630,6 +865,8 @@ bashio_builtin (WORD_LIST *list)
   if (strcmp (cmd, "lseek")    == 0) return bio_lseek (args);
   if (strcmp (cmd, "fstat")    == 0) return bio_fstat (args);
   if (strcmp (cmd, "truncate") == 0) return bio_truncate (args);
+  if (strcmp (cmd, "fallocate")== 0) return bio_fallocate (args);
+  if (strcmp (cmd, "dig-holes")== 0) return bio_dig_holes (args);
   if (strcmp (cmd, "touch")    == 0) return bio_touch (args);
   if (strcmp (cmd, "sync")     == 0) return bio_sync (args);
   if (strcmp (cmd, "chown")    == 0) return bio_chown (args);
@@ -649,6 +886,9 @@ char *bashio_doc[] = {
   "    bashio lseek FD OFF WHENCE         WHENCE: set/cur/end",
   "    bashio fstat FD                    print: size mtime mode",
   "    bashio truncate FD LEN",
+  "    bashio fallocate [-c|-i|-p|-z|-x] [-n] PATH OFF LEN",
+  "                                       fallocate(2); -p implies -n",
+  "    bashio dig-holes PATH OFF LEN      punch holes over zero blocks",
   "    bashio sync FD",
   "    bashio close FD",
   "    bashio touch PATH                  utimensat(2) — update atime+mtime",
@@ -666,6 +906,6 @@ struct builtin bashio_struct = {
   bashio_builtin,
   BUILTIN_ENABLED,
   bashio_doc,
-  "bashio open|close|pread|pwrite|lseek|fstat|truncate|sync|chown|set-addr|set-route ARGS...",
+  "bashio open|close|pread|pwrite|lseek|fstat|truncate|fallocate|dig-holes|sync|chown|set-addr|set-route ARGS...",
   0
 };
