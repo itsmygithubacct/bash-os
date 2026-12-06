@@ -5,7 +5,8 @@
   "coverage": [
     "Bash registration and help metadata (not operation coverage).",
     "Five independent Procps-ng parser rejection comparisons.",
-    "Bounded single failed child with -e/-x, two deterministic frames with -g, and two-frame custom -d/-C capture in private relative files."
+    "Bounded single failed child with -e/-x, two deterministic frames with -g, and two-frame custom -d/-C capture in private relative files.",
+    "r80-a3-007: -e exits with status 8 when the command fails, compared with procps watch with stdout and stdin not terminals."
   ],
   "exclusions": [
     "No unbounded monitor, host process signals, host system mutations, or network activity.",
@@ -97,10 +98,10 @@
     {
       "id": "watch-bounded-exec-failure",
       "kind": "contract",
-      "purpose": "Documented custom -e exits with failure after exactly one harmless failing builtin child; -x selects direct argv execution.",
+      "purpose": "-e exits with status 8, as procps watch(1) documents, after exactly one harmless failing builtin child; -x selects direct argv execution.",
       "script": "watch -n 0.01 -e -x false",
       "stdout": "",
-      "expected_status": 1,
+      "expected_status": 8,
       "stderr": "empty"
     },
     {
@@ -138,6 +139,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "first\nsecond\n"
+    },
+    {
+      "id": "r80-errexit-status-8",
+      "kind": "parity",
+      "purpose": "r80-a3-007: watch -e (and --errexit, with and without -x) exits with status 8 once the command fails, as procps watch does; the screen output is discarded because procps draws it with curses.",
+      "requires": [
+        "watch"
+      ],
+      "script": "export TERM=dumb\nrc=0; watch -e -n 0.01 false </dev/null >/dev/null 2>&1 || rc=$?; echo \"-e false rc=$rc\"\nrc=0; watch --errexit -n 0.01 -x false </dev/null >/dev/null 2>&1 || rc=$?; echo \"--errexit -x false rc=$rc\"\nrc=0; watch -e -n 0.01 'exit 3' </dev/null >/dev/null 2>&1 || rc=$?; echo \"-e exit 3 rc=$rc\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

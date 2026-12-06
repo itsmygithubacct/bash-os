@@ -97,10 +97,10 @@
     {
       "id": "watch-bounded-exec-failure",
       "kind": "contract",
-      "purpose": "Documented custom -e exits with failure after exactly one harmless failing builtin child; -x selects direct argv execution.",
+      "purpose": "-e exits with status 8, as procps watch(1) documents, after exactly one harmless failing builtin child; -x selects direct argv execution.",
       "script": "watch -n 0.01 -e -x false",
       "stdout": "",
-      "expected_status": 1,
+      "expected_status": 8,
       "stderr": "empty"
     },
     {
@@ -173,7 +173,7 @@
       "kind": "contract",
       "purpose": "A bounded relative helper prints one argument and exits nonzero. Direct -x execution must preserve spaces and a semicolon literally, and -e must stop after that first child.",
       "script": "printf '%s\\n' '#!/bin/sh' 'printf \"<%s>\\n\" \"$1\"' 'exit 7' > helper\nchmod 700 helper\nwatch -n 0.01 -e -x ./helper 'arg;two words'",
-      "expected_status": 1,
+      "expected_status": 8,
       "stdout": "<arg;two words>\n",
       "stderr": "empty"
     }

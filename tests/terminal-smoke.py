@@ -54,8 +54,8 @@ expect expect "$fd" reply:hello -t 2
 expect eof "$fd" -t 2
 expect close "$fd" "$pid"
 ''')
-    run("watch", "-e", "-x", "false", rc=1)
-    run("watch", "-e", "false", rc=1)
+    run("watch", "-e", "-x", "false", rc=8)
+    run("watch", "-e", "false", rc=8)
     run("script", "record", "-c", "printf recorded", "-O", d / "record", "-T", d / "timing", "-A", d / "cast", data=b"")
     assert b"recorded" in (d / "record").read_bytes()
     cast = [json.loads(line) for line in (d / "cast").read_text().splitlines()]

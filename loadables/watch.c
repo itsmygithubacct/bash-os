@@ -12,7 +12,7 @@
  *     watch -n SEC CMD [ARGS...]       run every SEC seconds
  *     watch -x CMD [ARGS...]           execvp CMD directly (no sh -c)
  *     watch -b CMD [ARGS...]           write BEL when CMD exits non-zero
- *     watch -e CMD [ARGS...]           exit when CMD exits non-zero
+ *     watch -e CMD [ARGS...]           exit with status 8 when CMD exits non-zero
  *     watch -g CMD [ARGS...]           exit when CMD output changes
  *     watch -d CMD [ARGS...]           highlight cells that differ
  *                                          from the previous iteration
@@ -239,14 +239,15 @@ bw_header (void)
     }
 }
 
-/* The prompt is interactive only. Preserve the existing non-terminal
-   failure behavior used by scripts and capture consumers. */
+/* -e after a failing command: status 8, as procps watch(1) documents.
+   The key prompt is interactive only; without a terminal watch exits 8
+   at once. */
 static int
 bw_error_prompt (void)
 {
-  if (!bw_tty || !isatty (STDIN_FILENO)) return EXECUTION_FAILURE;
+  if (!bw_tty || !isatty (STDIN_FILENO)) return 8;
   struct termios saved, raw;
-  if (tcgetattr (STDIN_FILENO, &saved) < 0) return EXECUTION_FAILURE;
+  if (tcgetattr (STDIN_FILENO, &saved) < 0) return 8;
   raw = saved;
   raw.c_lflag &= ~(ICANON | ECHO);
   raw.c_cc[VMIN] = 1;
@@ -912,7 +913,8 @@ char *watch_doc[] = {
   "    watch -n SEC CMD [ARGS...]       run every SEC seconds",
   "    watch -x CMD [ARGS...]           execvp CMD directly (no sh -c)",
   "    watch -b CMD [ARGS...]           beep when CMD exits non-zero",
-  "    watch -e CMD [ARGS...]           exit when CMD exits non-zero",
+  "    watch -e CMD [ARGS...]           exit with status 8 when CMD exits",
+  "                                         non-zero",
   "    watch -c CMD [ARGS...]           pass colour sequences through (--color)",
   "    watch -w CMD [ARGS...]           cut long lines at the terminal width",
   "                                         (--no-wrap); --differences=permanent",

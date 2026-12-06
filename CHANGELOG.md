@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `watch -e` (`--errexit`) exits with status 8 when the command fails, as procps documents, also when there is no terminal; status 1 is left for watch's own errors.
 - `ps --cols N` (also `--columns`, `--width`) and an exported `COLUMNS=N` limit the line width when the output is not a terminal, as procps does: the last column is cut to fit, keeping at least three characters, while earlier columns, numbers and headings are not cut. `--cols` overrides `COLUMNS`; one `w` widens the limit to at least 132 and `ww` lifts it.
 - BSD `k SPEC` sorts as `--sort` does (`ps aux k -pcpu`, `ps axk pid`). BSD `O` is procps's preloaded format, `PID LIST S TTY TIME COMMAND` with the command name (`ps O stat -p PID`); later `o` lists add columns. As in procps, `O` given only one-letter sort keys, each once with an optional `+` or `-` (`ps ax O-p`), sorts instead. `O` after another format fails with `option O is neither first format nor sort order`, and a list that is neither fails with `bad sorting code`.
 - `ps -d` lists every process except session leaders, as POSIX and procps specify; `ps -a -d` leaves out only session leaders without a terminal.
