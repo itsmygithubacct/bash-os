@@ -42,8 +42,8 @@
  * environment area that directly follows the arguments, as setproctitle(3)
  * does: the environment strings it covers are first moved to private
  * copies (environ and the shell's startup array point at them), so only
- * that child's /proc/PID/environ shows the change. The builtin never does
- * this.
+ * that child's /proc/PID/environ shows the change. The builtin does this
+ * only for the ARGV0 of `exec -a' below.
  *
  * The shell now calls bashos_proctitle_exec there, which also shows the
  * environment an exec would have passed (prefix assignments, later
@@ -53,6 +53,16 @@
  * lays them out. Elsewhere the line is set as above and the environment
  * strings are written over the environment area, which keeps its size:
  * new and changed strings first, then the rest, while they fit.
+ *
+ * A script started by another bash-os shell's `exec -a ARGV0 FILE' (FILE
+ * a "#!" bash script, such as the image's /bin shim) learns ARGV0 from that
+ * shell; the kernel drops it. When NAME is FILE's base name, as the shim
+ * passes it, the line starts with ARGV0 instead, as an exec'd program's
+ * would ("exec -a worker sleep 9" shows "worker 9"). The handoff string,
+ * BASHOS_EXEC_ARGV0, leaves /proc/PID/environ then: with PR_SET_MM_MAP the
+ * line and environment go in a new block as below; otherwise the string is
+ * cut out of the environment area and the line, if ARGV0 makes it longer
+ * than the area, may continue into that area as for a forked child.
  *
  * The builtin prints nothing on failure. It returns 1 and changes nothing
  * when /proc/self/stat or /proc/self/maps cannot be read, the bounds are
@@ -78,8 +88,15 @@
 extern char *program_invocation_name;
 extern char **environ;
 extern char *program_invocation_short_name;
+/* shell.c (patches/exec-argv0-title.patch): the NAME of the `exec -a NAME
+   FILE' that started this script, and FILE's base name; absent or 0
+   otherwise. */
+extern char *bashos_exec_argv0 __attribute__ ((weak));
+extern char *bashos_exec_argv0_base __attribute__ ((weak));
 
 #define BPT_COMM_MAX 15
+
+static int bpt_exec_argv0 (WORD_LIST *, WORD_LIST *);
 
 /* Read a small /proc file whole. Returns the length or -1. */
 static ssize_t
@@ -404,6 +421,21 @@ bashproctitle_builtin (WORD_LIST *list)
       builtin_usage ();
       return EX_USAGE;
     }
+  /* A script started by `exec -a ARGV0 FILE' that names itself by FILE's
+     base name (the /bin shim) shows ARGV0, as the program would. */
+  if (&bashos_exec_argv0 && &bashos_exec_argv0_base && bashos_exec_argv0
+      && bashos_exec_argv0[0] && bashos_exec_argv0_base
+      && strcmp (list->word->word, bashos_exec_argv0_base) == 0)
+    {
+      WORD_DESC wd;
+      WORD_LIST first;
+
+      wd.word = bashos_exec_argv0;
+      wd.flags = 0;
+      first.word = &wd;
+      first.next = list->next;
+      return bpt_exec_argv0 (&first, list);
+    }
   return bpt_set (list, 0);
 }
 
@@ -655,6 +687,87 @@ bashos_proctitle_exec (WORD_LIST *list, char **env)
                                                 : EXECUTION_FAILURE;
 }
 
+#define BPT_ARGV0_VAR "BASHOS_EXEC_ARGV0="
+
+/* Take the string that starts with PREFIX out of the environment area the
+   kernel shows in /proc/self/environ: the strings after it move up and NULs
+   fill the end. The shell's arrays point at private copies first, as in
+   bpt_set. 0 when it is gone or was never there. */
+static int
+bpt_env_drop (const char *prefix)
+{
+  uintptr_t as, ae, es, ee;
+  size_t plen = strlen (prefix), n, len = 0;
+  char *p, *end, *hit = 0;
+
+  if (bpt_bounds (&as, &ae, &es, &ee) < 0 || ee <= es || (es < ae && as < ee))
+    return -1;
+  end = (char *) ee;
+  for (p = (char *) es; p < end; p += n + 1)
+    {
+      n = strnlen (p, (size_t) (end - p));
+      if (n >= plen && memcmp (p, prefix, plen) == 0)
+        {
+          hit = p;
+          len = n + (p + n < end);
+          break;
+        }
+    }
+  if (hit == 0)
+    return 0;
+  if (!bpt_writable (es, ee) || bpt_move_env (es, ee) < 0)
+    return -1;
+  memmove (hit, hit + len, (size_t) (end - hit) - len);
+  memset (end - len, 0, len);
+  return 0;
+}
+
+/* The builtin in a script started by `exec -a ARGV0 FILE': show FIRST
+   (ARGV0 ARG...) as exec lays out a program's line, in a new block with
+   the environment the kernel passed minus the handoff string, where
+   PR_SET_MM_MAP is allowed. Otherwise drop that string from the area and
+   set the line in place, continuing into the environment area if ARGV0
+   makes it longer than the shell's own line. Failing that, LIST (the
+   script's base name and ARGs) as before. */
+static int
+bpt_exec_argv0 (WORD_LIST *first, WORD_LIST *list)
+{
+  uintptr_t as, ae, es, ee;
+  char **env = 0, *p, *end;
+  size_t count = 0, k = 0, n;
+  int done = -1;
+
+  if (bpt_bounds (&as, &ae, &es, &ee) == 0 && es < ee && !(es < ae && as < ee))
+    {
+      end = (char *) ee;
+      for (p = (char *) es; p < end; p += n + 1)
+        {
+          n = strnlen (p, (size_t) (end - p));
+          if (n && p + n < end)
+            count++;
+        }
+      env = calloc (count + 1, sizeof (char *));
+      if (env)
+        {
+          for (p = (char *) es; p < end; p += n + 1)
+            {
+              n = strnlen (p, (size_t) (end - p));
+              if (n && p + n < end
+                  && strncmp (p, BPT_ARGV0_VAR, sizeof BPT_ARGV0_VAR - 1) != 0)
+                env[k++] = p;
+            }
+          done = bpt_map_exec (first, env);
+          free (env);
+        }
+    }
+  if (done == 0)
+    return EXECUTION_SUCCESS;
+  bpt_env_drop (BPT_ARGV0_VAR);
+  if (bpt_set (first, 1) == EXECUTION_SUCCESS)
+    return EXECUTION_SUCCESS;
+  return bpt_set (list, 0);
+}
+
 char *bashproctitle_doc[] = {
   "Show this shell to ps and pgrep as NAME with arguments ARG.",
   "",
@@ -666,6 +779,9 @@ char *bashproctitle_doc[] = {
   "",
   "A short line is stored as one string; a line longer than a page, or a",
   "NAME longer than 15 bytes with arguments, keeps NUL separators.",
+  "",
+  "In a script started by `exec -a ARGV0 FILE', a NAME equal to FILE's",
+  "base name stands for ARGV0, which exec -a asked for.",
   "",
   "Exit status: 0 when the line was replaced; 1, with no output and",
   "nothing changed, when /proc cannot be read or the line does not fit;",

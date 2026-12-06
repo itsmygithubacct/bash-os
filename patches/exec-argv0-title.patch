@@ -1,0 +1,175 @@
+--- builtins/exec.def
++++ builtins/exec.def
+@@ -53,6 +53,7 @@
+ #endif
+
+ #include <stdio.h>
++#include <fcntl.h>
+
+ #include "../bashansi.h"
+ #include "../bashintl.h"
+@@ -80,6 +81,8 @@
+ extern REDIRECT *redirection_undo_list;
+ extern char *exec_argv0;
+
++static char **bashos_argv0_env (const char *, const char *, char **, char **);
++
+ int no_exit_on_failed_exec;
+
+ /* If the user wants this to look like a login shell, then
+@@ -95,15 +98,69 @@
+   return ret;
+ }
+
++/* bash-os: `exec -a NAME FILE' where FILE is a "#!" bash script, such as
++   the image's /bin shim that runs a builtin in place of a program. The
++   kernel starts the interpreter as "INTERP FILE ARG..." and NAME is lost,
++   so ps, pgrep -f and /proc/PID/cmdline could never show it (r80-a3-008).
++   ENV plus BASHOS_EXEC_ARGV0=LEN:FILENAME, which the script's shell takes
++   out of its environment at startup (shell.c) and bashproctitle uses for
++   argv[0]. *STR gets the new string. 0, and nothing allocated, when FILE
++   is not such a script. */
++static char **
++bashos_argv0_env (const char *file, const char *name, char **env, char **str)
++{
++  static const char var[] = "BASHOS_EXEC_ARGV0=";
++  char head[256], *interp, *end, *base, **nenv;
++  size_t flen, nlen, vlen, count, k;
++  ssize_t got;
++  int fd;
++
++  *str = (char *)NULL;
++  fd = open (file, O_RDONLY);
++  if (fd < 0)
++    return ((char **)NULL);
++  got = read (fd, head, sizeof (head) - 1);
++  close (fd);
++  if (got < 3 || head[0] != '#' || head[1] != '!')
++    return ((char **)NULL);
++  head[got] = '\0';
++  for (interp = head + 2; *interp == ' ' || *interp == '\t'; interp++)
++    ;
++  end = interp + strcspn (interp, " \t\r\n");
++  *end = '\0';
++  base = strrchr (interp, '/');
++  base = base ? base + 1 : interp;
++  if (STREQN (base, "bash", 4) == 0 && STREQ (base, "sh") == 0)
++    return ((char **)NULL);
++
++  flen = strlen (file);
++  nlen = strlen (name);
++  vlen = sizeof (var) + 24 + flen + nlen;
++  *str = (char *)xmalloc (vlen);
++  snprintf (*str, vlen, "%s%lu:%s%s", var, (unsigned long)flen, file, name);
++  for (count = 0; env && env[count]; count++)
++    ;
++  nenv = strvec_create (count + 2);
++  for (count = k = 0; env && env[count]; count++)
++    if (STREQN (env[count], var, sizeof (var) - 1) == 0)
++      nenv[k++] = env[count];
++  nenv[k++] = *str;
++  nenv[k] = (char *)NULL;
++  return nenv;
++}
++
+ int
+ exec_builtin (WORD_LIST *list)
+ {
+   int exit_value;
+   int cleanenv, login, opt, orig_job_control;
+   char *argv0, *command, **args, **env, *newname, *com2;
++  char **argv0_env, *argv0_str;
+
+   cleanenv = login = orig_job_control = 0;
+   exec_argv0 = argv0 = (char *)NULL;
++  argv0_env = (char **)NULL;
++  argv0_str = (char *)NULL;
+   exit_value = EXECUTION_FAILURE;
+
+   reset_internal_getopt ();
+@@ -241,8 +298,15 @@
+     }
+   else
+     {
+-      exit_value = shell_execve (command, args, env);
++      if (argv0)
++	argv0_env = bashos_argv0_env (command, args[0], env, &argv0_str);
++      exit_value = shell_execve (command, args, argv0_env ? argv0_env : env);
+       opt = errno;
++      if (argv0_env)
++	{
++	  free (argv0_env);
++	  free (argv0_str);
++	}
+     }
+
+   if (cleanenv == 0)
+--- shell.c
++++ shell.c
+@@ -345,6 +345,12 @@
+ static void execute_bashrc_file (void);
+ static void run_startup_files (void);
+ static int open_shell_script (char *);
++static void bashos_take_exec_argv0 (const char *);
++
++/* bash-os: the NAME of the `exec -a NAME FILE' that started this script,
++   and FILE's base name (builtins/exec.def), for bashproctitle. */
++char *bashos_exec_argv0;
++char *bashos_exec_argv0_base;
+ static void set_bash_input (void);
+ static int run_one_command (char *);
+ #if defined (WORDEXP_OPTION)
+@@ -1635,6 +1641,45 @@
+ #endif
+ }
+
++/* bash-os: BASHOS_EXEC_ARGV0=LEN:FILENAME, put in the environment by
++   another shell's `exec -a NAME FILE' (builtins/exec.def). When FILE is
++   the script this shell was started with, keep NAME for bashproctitle.
++   Either way the variable leaves this shell's environment, so nothing it
++   runs sees it. */
++static void
++bashos_take_exec_argv0 (const char *script)
++{
++  SHELL_VAR *v;
++  char *val, *end;
++  const char *base;
++  unsigned long n;
++  size_t slen;
++
++  v = find_variable ("BASHOS_EXEC_ARGV0");
++  if (v == 0)
++    return;
++  val = (array_p (v) || assoc_p (v) || value_cell (v) == 0)
++	  ? (char *)NULL : savestring (value_cell (v));
++  unbind_variable ("BASHOS_EXEC_ARGV0");
++  if (val == 0)
++    return;
++  slen = strlen (script);
++  if (DIGIT (val[0]))
++    {
++      errno = 0;
++      n = strtoul (val, &end, 10);
++      if (errno == 0 && *end == ':' && n == slen && strlen (end + 1) > slen
++	  && strncmp (end + 1, script, slen) == 0)
++	{
++	  base = strrchr (script, '/');
++	  base = base ? base + 1 : script;
++	  bashos_exec_argv0 = savestring (end + 1 + slen);
++	  bashos_exec_argv0_base = savestring (base);
++	}
++    }
++  free (val);
++}
++
+ static int
+ open_shell_script (char *script_name)
+ {
+@@ -1684,6 +1729,7 @@
+       free (exec_argv0);
+       exec_argv0 = NULL;
+     }
++  bashos_take_exec_argv0 (script_name);
+
+   if (file_isdir (filename))
+     {

@@ -344,6 +344,11 @@ patch -p0 -s < "$HERE/patches/utility-path-lookup.patch" >>"$LOG" 2>&1 \
 # bashproctitle when it is compiled in (r77-a3-003, r78-a3-004, r79-a3-005).
 patch -p0 -s < "$HERE/patches/async-utility-proctitle.patch" >>"$LOG" 2>&1 \
   || die "async-utility-proctitle.patch did not apply (see $LOG)"
+# exec -a NAME on a "#!" bash script (the image's /bin shim for a builtin)
+# hands NAME to that script's shell, whose bashproctitle then shows NAME as
+# argv[0], as for an exec'd program; the kernel itself drops it (r80-a3-008).
+patch -p0 -s < "$HERE/patches/exec-argv0-title.patch" >>"$LOG" 2>&1 \
+  || die "exec-argv0-title.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]
