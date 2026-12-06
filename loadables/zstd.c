@@ -540,6 +540,9 @@ zs_one (const char *src, const struct zs_opts *o)
   int in_fd = -1, out_fd = -1, from_stdin = strcmp (src, "-") == 0;
   int to_stdout = o->test || o->to_stdout || (from_stdin && !o->outname)
                   || (o->outname && strcmp (o->outname, "-") == 0);
+  /* -o /dev/null: written in place, never an existing file to protect
+     or a temporary to publish, as zstd treats it (r83-a3-011). */
+  int null_out = !to_stdout && o->outname && strcmp (o->outname, "/dev/null") == 0;
   int sink = -1;
   char target[PATH_MAX + 8], temp[PATH_MAX + 32] = "";
   struct stat st, dst, source_path; int rc = -1, n;
@@ -589,7 +592,9 @@ zs_one (const char *src, const struct zs_opts *o)
   if (!from_stdin && lstat (src, &source_path) < 0)
     { builtin_error ("%s: %s", src, strerror (errno)); goto out; }
   if (!from_stdin && S_ISDIR (st.st_mode)) { builtin_error ("%s: is a directory", src); goto out; }
-  if (!to_stdout)
+  if (null_out && (out_fd = open ("/dev/null", O_WRONLY)) < 0)
+    { builtin_error ("/dev/null: %s", strerror (errno)); goto out; }
+  if (!to_stdout && !null_out)
     {
       if (stat (target, &dst) == 0 && dst.st_dev == st.st_dev && dst.st_ino == st.st_ino)
         { builtin_error ("%s: target is the source", target); goto out; }
@@ -618,7 +623,12 @@ zs_one (const char *src, const struct zs_opts *o)
       int fd = in_fd; in_fd = -1;
       if (close (fd) < 0) { builtin_error ("%s: close: %s", src, strerror (errno)); goto out; }
     }
-  if (!to_stdout)
+  if (null_out)
+    {
+      int fd = out_fd; out_fd = -1;
+      if (close (fd) < 0) { builtin_error ("%s: close: %s", target, strerror (errno)); goto out; }
+    }
+  else if (!to_stdout)
     {
       struct timespec ts[2];
       mode_t mode;
@@ -643,12 +653,14 @@ zs_one (const char *src, const struct zs_opts *o)
       if (!o->force && unlink (temp) < 0)
         { builtin_error ("%s: temporary file cleanup: %s", target, strerror (errno)); goto out; }
       temp[0] = 0;
-      if (o->remove && !from_stdin)
-        {
-          if (lstat (src, &dst) < 0 || dst.st_dev != source_path.st_dev || dst.st_ino != source_path.st_ino)
-            { builtin_error ("%s: source changed; not removed", src); goto out; }
-          if (unlink (src) < 0) { builtin_error ("%s: not removed: %s", src, strerror (errno)); goto out; }
-        }
+    }
+  /* --rm: zstd removes the source once its output, /dev/null included,
+     is complete. */
+  if (!to_stdout && o->remove && !from_stdin)
+    {
+      if (lstat (src, &dst) < 0 || dst.st_dev != source_path.st_dev || dst.st_ino != source_path.st_ino)
+        { builtin_error ("%s: source changed; not removed", src); goto out; }
+      if (unlink (src) < 0) { builtin_error ("%s: not removed: %s", src, strerror (errno)); goto out; }
     }
   rc = 0;
 out:

@@ -60,5 +60,9 @@ B zstd -o stdin-named.zst - < text && zstd -q -dc stdin-named.zst | cmp -s - tex
 B zstd --rm -c text > /dev/full 2>err
 [[ $? == 1 && -f text ]] && ok "stdout write error preserves --rm source" || no "stdout write error"
 "$BX" -c 'PATH=; for ((i=0;i<10;i++)); do zstd -f -o repeated.zst text || exit; zstd -df -o repeated repeated.zst || exit; done' && cmp -s text repeated && ok "repeat invocations in one empty-PATH shell" || no "repeat invocations"
+echo "== -o /dev/null, with or without -f (r83-a3-011) =="
+seq 2000 > dn; zstd -q -c dn > dn.zst
+B zstd -q -o /dev/null dn 2>err && B zstd -q -f -o /dev/null dn 2>>err && B zstd -q -d -o /dev/null dn.zst 2>>err && [[ ! -s err && -c /dev/null ]] && ok "-o /dev/null compresses and decompresses, -f or not" || no "-o /dev/null: $(cat err)"
+cp dn dn2; B zstd -q --rm -o /dev/null dn2 && [[ ! -e dn2 && -c /dev/null ]] && ok "--rm -o /dev/null removes the source, as zstd" || no "--rm -o /dev/null"
 [[ -z $(find . -name '*.tmp.*' -print) ]] && ok "no temporary files after successes and errors" || no "temporary cleanup"
 echo; echo "zstd-check: $pass passed, $fail failed"; exit $(( fail>0 ? 1 : 0 ))
