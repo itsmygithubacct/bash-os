@@ -1502,23 +1502,21 @@ bl_run_command (int tty, const struct termios *saved, const struct termios *raw,
     if (saved) tcsetattr (tty, TCSANOW, raw);
 }
 
-/* The filter borrows matching lines from the unfiltered file. */
+/* The filter borrows matching lines from the unfiltered file. PATTERN
+   takes the search modifiers: with ! or ^N only the lines that do not
+   match are kept, ^R matches it literally (r80-a2-013). */
 static int
 bl_filter (bl_lines *view, const bl_lines *file, const char *pattern, int icase)
 {
-    regex_t re;
-    if (regcomp (&re, pattern, REG_EXTENDED | REG_NOSUB | (icase ? REG_ICASE : 0)))
-        return -1;
     char **v = calloc (file->n + 1, sizeof *v);
     size_t *len = calloc (file->n + 1, sizeof *len);
-    if (!v || !len) { free (v); free (len); regfree (&re); return -1; }
+    if (!v || !len) { free (v); free (len); return -1; }
     size_t n = 0;
     for (size_t i = 0; i < file->n; ++i)
-        if (regexec (&re, file->v[i], 0, NULL, 0) == 0) {
+        if (bl_search_match (file->v[i], pattern, icase)) {
             v[n] = file->v[i];
             len[n++] = file->len[i];
         }
-    regfree (&re);
     free (view->v); free (view->len);
     view->v = v; view->len = len; view->n = n;
     return 0;

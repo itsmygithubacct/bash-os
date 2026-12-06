@@ -261,6 +261,16 @@ class LessSearchPaging(unittest.TestCase):
             ("right-toggle-S", "", ["\033)", "-", "S", "\r"], line[40:119] + ">", "(END)"),
         ], files=("wide",))
 
+    def test_filter_modifiers(self):
+        """r80-a2-013: & keeps the matching lines; with ! or ^N only the
+        lines that do not match, and ^R takes the pattern literally."""
+        for keys, first in [("&needle\r", "line 30 needle"), ("&!1\r", "line 2"),
+                            ("&\x0e1\r", "line 2"), ("&!\x12e 3\r", "line 1"),
+                            ("&\x12.\r", "~")]:
+            with self.subTest(keys=keys):
+                lines, prompt = last_screen(run_less("", [keys], self.root))
+                self.assertEqual(lines[0], first)
+
 
 if __name__ == "__main__":
     unittest.main()
