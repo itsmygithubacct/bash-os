@@ -155,8 +155,12 @@ static int strings_stream(FILE *f, int min, const char *fname,
         if (graphic) {
             if (r.chars == 0) r.start = (long) i;
             if (strings_run_add (&r, out, olen) < 0) { rc = 1; break; }
-        } else
+        } else {
             strings_run_end (&r, min, fname, print_fname, radix);
+            /* Like binutils, resynchronise one byte past the start of a
+               non-graphic unit, so wide strings at any offset are found. */
+            step = 1;
+        }
         i += step;
     }
     strings_run_end (&r, min, fname, print_fname, radix);
