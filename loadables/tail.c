@@ -657,6 +657,7 @@ tail_main (WORD_LIST *list)
     int follow_retry = 0;
     int retry_opt = 0;
     int name_only = 0;
+    int by_name = 0;
     bt_watch_pid = 0;
     int quiet = 0;
     int verbose = 0;
@@ -793,6 +794,7 @@ tail_main (WORD_LIST *list)
         if (!strcmp (w, "-F") || !strcmp (w, "--follow=name")) {
             follow = 1;
             follow_retry = 1;
+            by_name = 1;
             /* --follow=name alone does not retry a name it cannot open at
                the start; -F is --follow=name --retry (G177). */
             if (w[1] == '-') name_only = 1; else { name_only = 0; retry_opt = 1; }
@@ -901,15 +903,23 @@ operands:;
         fprintf (stderr, "tail: warning: PID ignored; --pid=PID is useful only when following\n");
         bt_watch_pid = 0;
     }
-    int n_files = 0;
-    for (WORD_LIST *p = list; p; p = p->next) n_files++;
+    int n_files = 0, stdin_operand = 0;
+    for (WORD_LIST *p = list; p; p = p->next) {
+        n_files++;
+        stdin_operand |= strcmp (p->word->word, "-") == 0;
+    }
+    /* Standard input has no name to reopen: GNU refuses -F on it before
+       printing anything. */
+    if (follow && by_name && (n_files == 0 || stdin_operand)) {
+        builtin_error ("cannot follow '-' by name");
+        return EXECUTION_FAILURE;
+    }
     int rc = EXECUTION_SUCCESS;
     FILE *stdin_f = NULL;
     if (n_files == 0) {
-        if (follow) {
-            builtin_error ("-f requires at least one FILE (cannot follow stdin)");
-            return EXECUTION_FAILURE;
-        }
+        /* No FILE reads standard input. -f is not applied to it, as with
+           an explicit "-": POSIX ignores -f on a pipe or FIFO, and GNU tail
+           prints the tail and exits at end of input. */
         stdin_f = bt_open_stdin ();
         if (!stdin_f) return EXECUTION_FAILURE;
         if (bt_process (stdin_f, n_bytes, from_start, start_count,
