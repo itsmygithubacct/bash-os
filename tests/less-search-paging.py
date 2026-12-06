@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """less on a terminal: where searches start, paging at the end of the
-file, runtime options and prompt percentages, as in less 668.
+file, runtime options, sideways scrolling and prompt percentages, as in
+less 668.
 
 Each case runs `less ARGS FILE` from the bash-os binary on an 80x24
 pseudo-terminal (TERM=xterm, C.UTF-8), types the keys one at a time, and
@@ -241,6 +242,24 @@ class LessSearchPaging(unittest.TestCase):
         ], files=("tabs",))
         raw = run_less("", ["-", "x"], self.root, ("tabs",))
         self.assertIn(b"Tab stops: ", raw)
+
+    def test_shift_without_chop(self):
+        """r79-a2-009: ESC-), ESC-( and ESC-} scroll sideways without -S
+        too; shifted lines are chopped until the view is back at the first
+        column, and toggling -S keeps the shift."""
+        line = "row1 " + "".join("%02d-" % j for j in range(40))
+        (self.root / "wide").write_text("".join(
+            "row%d " % i + "".join("%02d-" % j for j in range(40)) + "\n" for i in range(1, 4)))
+        end = "3-14-15-16-17-18-19-20-21-22-23-24-25-26-27-28-29-30-31-32-33-34-35-36-37-38-39-"
+        self.check([
+            ("right", "", ["\033)"], line[40:119] + ">", "(END)"),
+            # Back at the first column the line folds again: it is written
+            # whole, and the terminal wraps it.
+            ("right-left", "", ["\033)", "\033("], line, "(END)"),
+            ("rbrace", "", ["\033}"], end, "(END)"),
+            ("right-lbrace", "", ["\033)", "\033{"], line, "(END)"),
+            ("right-toggle-S", "", ["\033)", "-", "S", "\r"], line[40:119] + ">", "(END)"),
+        ], files=("wide",))
 
 
 if __name__ == "__main__":

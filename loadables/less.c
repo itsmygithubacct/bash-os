@@ -662,7 +662,17 @@ bl_byte_printable (unsigned char c, int charset)
     return charset == 'l' && c >= 0xa0;
 }
 
-static int bl_shift;        /* columns scrolled to the right (-S) */
+static int bl_shift;        /* columns scrolled to the right */
+
+/* Are lines cut at the screen edge? With -S, and also while the view is
+   scrolled sideways: as in less 668, ESC-) and RIGHT shift folded lines
+   too, and they are chopped until the view is back at the first column
+   (r79-a2-009). */
+static int
+bl_chopping (const bl_less_opts *o)
+{
+    return o->chop || bl_shift > 0;
+}
 static const char *bl_search_literal (const char *, const char *, int);
 
 /* The byte ranges of LINE[0..LEN) that PAT matches, at most MAX of them,
@@ -732,12 +742,14 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
     int room = cols > prefix ? cols - prefix : cols;
     size_t len = linelen;
     if (len && line[len - 1] == '\n') len--;
-    bl_out w = { BL_ATTR_NONE, 0, o->chop ? room : bl_measuring ? 0 : bl_row_room, 0, o->chop ? bl_shift : 0 };
+    /* Measuring a line keeps -S's room only when -S is set. */
+    int chop = bl_measuring ? o->chop : bl_chopping (o);
+    bl_out w = { BL_ATTR_NONE, 0, chop ? room : bl_measuring ? 0 : bl_row_room, 0, chop ? bl_shift : 0 };
     int link_seen = 0, marker = 0;
     char buf[16];
     /* A chopped line that goes on past the screen ends with the rscroll
        character in standout (a4-119). */
-    if (o->chop && !bl_measuring && o->rscroll != '-' && room > 1)
+    if (chop && !bl_measuring && o->rscroll != '-' && room > 1)
     {
         bl_less_opts whole = *o;
         whole.chop = 0;
@@ -883,7 +895,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
 static int
 bl_line_rows (const bl_lines *ls, size_t i, const bl_less_opts *o, int cols)
 {
-    if (o->chop || cols <= 0) return 1;
+    if (bl_chopping (o) || cols <= 0) return 1;
     bl_measuring = 1;
     int width = bl_render_line (ls->v[i], ls->len[i], o, i, cols);
     bl_measuring = 0;
@@ -1568,7 +1580,9 @@ bl_less_toggle (bl_less_opts *o, int letter, int change)
         return o->numbers ? "Constantly display line numbers"
                           : change ? "Don't use line numbers" : "Use line numbers";
     case 'S':
-        if (change) { o->chop = !o->chop; bl_shift = 0; }
+        /* The sideways shift stays, as in less 668: lines stay chopped
+           while it is set (r79-a2-009). */
+        if (change) o->chop = !o->chop;
         return o->chop ? "Chop long lines" : "Fold long lines";
     case 'i':
         if (change) o->icase = o->icase ? 0 : 1;
@@ -2122,13 +2136,13 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
                     printf ("%c ", ch);
                 }
                 int width = bl_render_line (ls->v[i], ls->len[i], o, i, body_cols);
-                used += o->chop || width <= body_cols ? 1 : (width + body_cols - 1) / body_cols;
+                used += bl_chopping (o) || width <= body_cols ? 1 : (width + body_cols - 1) / body_cols;
             }
             if (pass) shown = cnt;
         }
         /* A folded line that does not fit shows its first part on the
            rows left, as less does; "~" is only past the end (a4-131). */
-        if (!o->chop && used < rows && top + shown < ls->n)
+        if (!bl_chopping (o) && used < rows && top + shown < ls->n)
         {
             int room = (rows - used) * body_cols - (o->numbers ? 8 : 0);
             if (room > 0 && !scol)
@@ -2321,7 +2335,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             else if (c == '{') { bl_shift = 0; continue; }
             else if (c == '}')
             {
-                if (!o->chop) continue;
+                /* Without -S too: the shifted lines are then chopped. */
                 int body = cols > (o->status_col ? 3 : 1) ? cols - (o->status_col ? 2 : 0) : cols;
                 int room = body - (o->numbers ? 8 : 0), widest = 0;
                 bl_less_opts whole = *o;
