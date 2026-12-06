@@ -199,7 +199,9 @@ bp_parse_int (const char *s, long lo, long hi, long *out, const char *what)
   errno = 0;
   char *end = NULL;
   long v = strtol (s, &end, 10);
-  if (errno != 0 || !end || *end != '\0' || end == s)
+  /* Only ERANGE counts from errno; musl's EINVAL for no digits is
+     already covered by end == s. */
+  if (errno == ERANGE || !end || *end != '\0' || end == s)
     { builtin_error ("%s: must be a decimal integer (got '%s')", what, s);
       return -1; }
   if (v < lo || v > hi)
@@ -210,21 +212,27 @@ bp_parse_int (const char *s, long lo, long hi, long *out, const char *what)
 }
 
 /* iputils' check for its integer options: "invalid argument: 'X'" for
-   text that is not a whole decimal number (with the errno text on overflow)
-   and the accepted range when it is out of bounds. The caller returns 1. */
+   text that is not a whole decimal number, the ERANGE text on overflow,
+   and the accepted range when it is out of bounds. The caller returns 1.
+   Decided from what strtol converted, not from errno alone: musl sets
+   errno to EINVAL when no digits are converted, glibc leaves it 0, and
+   iputils (built on glibc) adds no errno text in that case. The ERANGE
+   text is spelled out so it does not depend on the libc's strerror. */
 static int
 bp_parse_arg (const char *s, long lo, long hi, long *out)
 {
-  char *end = NULL;
+  char *end = (char *) s;
   errno = 0;
-  long v = *s ? strtol (s, &end, 10) : 0;
-  if (!*s || errno || end == s || *end)
+  long v = strtol (s, &end, 10);
+  int overflow = (errno == ERANGE && end != s);
+  if (overflow)
     {
-      int e = *s ? errno : 0;
-      if (e)
-        builtin_error ("invalid argument: '%s': %s", s, strerror (e));
-      else
-        builtin_error ("invalid argument: '%s'", s);
+      builtin_error ("invalid argument: '%s': Numerical result out of range", s);
+      return -1;
+    }
+  if (end == s || *end)
+    {
+      builtin_error ("invalid argument: '%s'", s);
       return -1;
     }
   if (v < lo || v > hi)
@@ -264,7 +272,7 @@ bp_parse_double (const char *s, double lo, double hi, double *out,
   errno = 0;
   char *end = NULL;
   double v = strtod (s, &end);
-  if (errno != 0 || !end || *end != '\0' || end == s)
+  if (errno == ERANGE || !end || *end != '\0' || end == s)
     { builtin_error ("%s: must be a number (got '%s')", what, s); return -1; }
   if (!(v >= lo && v <= hi))
     { builtin_error ("%s: out of range [%g..%g] (got %g)", what, lo, hi, v);

@@ -167,6 +167,12 @@ if not args.sanitize:
     big = '9223372036854775807'
     for opts, err in [('-c abc', "'abc'"), ('-c 0', f"'0': out of range: 1 <= value <= {big}"),
                       ('-c 1.5', "'1.5'"), ('-c 1 -w abc', "'abc'"),
+                      # Overflow keeps glibc's ERANGE text (also on musl);
+                      # no-digit text gets none (musl sets EINVAL there).
+                      ("-c ''", "''"), ('-c 1x', "'1x'"),
+                      ('-c 99999999999999999999', "'99999999999999999999': Numerical result out of range"),
+                      ('-c 99999999999999999999x', "'99999999999999999999x': Numerical result out of range"),
+                      ('-c 1 -s 99999999999999999999', "'99999999999999999999': Numerical result out of range"),
                       ('-c 1 -w -1', "'-1': out of range: 0 <= value <= 2147483647"),
                       ('-c 1 -l abc', "'abc'"), ('-c 1 -l 0', "'0': out of range: 1 <= value <= 65536"),
                       ('-c 1 -t abc', "'abc'"), ('-c 1 -t 256', "'256': out of range: 0 <= value <= 255"),
