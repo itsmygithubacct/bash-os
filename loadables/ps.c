@@ -1824,8 +1824,9 @@ bps_bsd_word (const char *s)
 {
     if (!s[0] || !isalpha ((unsigned char) s[0])) return 0;
     for (const char *p = s; *p; p++) {
-        /* o FORMAT, p PIDS, U USERS, k SORT, O FORMAT-OR-SORT: the rest is the argument */
-        if (strchr ("opUkO", *p)) return 1;
+        /* o FORMAT, p PIDS, q PIDS, t TTYS, U USERS, k SORT, O FORMAT-OR-SORT:
+           the rest is the argument */
+        if (strchr ("opqtUkO", *p)) return 1;
         if (!strchr ("auxjlwvsfhncSeHXZLTmr", *p)) return -1;
     }
     return 1;
@@ -1977,13 +1978,20 @@ bps_run (WORD_LIST *list)
                         case 'm': m_threads = 1; break;
                         /* r restricts any selection to running processes. */
                         case 'r': running_only = 1; break;
-                        case 'o': case 'p': case 'U': case 'k': case 'O': {
+                        case 'o': case 'p': case 'q': case 't': case 'U': case 'k': case 'O': {
                             const char *arg = c + 1;
+                            /* A t that ends the command line selects the
+                               terminal of ps itself (r85-a3-012). */
+                            if (*c == 't' && !*arg && !list->next) {
+                                bsd_T = 1;
+                                goto bsd_done;
+                            }
                             if (!*arg) {
                                 list = list->next;
                                 if (!list) {
                                     bps_usage_error (*c == 'o' ? "format specification must follow o"
                                                      : *c == 'p' ? "list of process IDs must follow p"
+                                                     : *c == 'q' ? "list of process IDs must follow q"
                                                      : *c == 'k' ? "long sort specification must follow 'k'"
                                                      : *c == 'O' ? "format or sort specification must follow O"
                                                      : "list of users must follow U");
@@ -2014,7 +2022,12 @@ bps_run (WORD_LIST *list)
                                     return EXECUTION_FAILURE;
                                 }
                                 bps_add_format ("state tname time comm", cols, &n_cols);
-                            } else if (*c == 'p') {
+                            } else if (*c == 't') {
+                                if (bps_add_name_list (arg, ttys, &n_ttys, 64) < 0)
+                                    return EXECUTION_FAILURE;
+                            } else if (*c == 'p' || *c == 'q') {
+                                /* q is p in quick mode: the given order. */
+                                if (*c == 'q') quick = 1;
                                 if (bps_add_pid_list (arg, explicit_pids, &n_pids,
                                                       (int) (sizeof explicit_pids / sizeof explicit_pids[0])) < 0)
                                     return EXECUTION_FAILURE;
@@ -2574,6 +2587,7 @@ char *ps_doc[] = {
     "    -s LIST   select by session ID (also --sid); -g LIST by session or group name",
     "    -G LIST   select by real group (also --Group); --group LIST by effective group",
     "    -t LIST   select by terminal (also --tty; - is no terminal)",
+    "    q LIST, t LIST  BSD forms of -q and -t; a t that ends the line: this terminal",
     "    -O LIST   like -o pid,LIST,state,tname,time,args",
     "    --forest  show the process tree (BSD f); BSD v and s: memory and signal formats",
     "    -H        show the process tree with children indented (ps -ejH, ps -eH)",
