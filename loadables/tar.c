@@ -532,7 +532,7 @@ static int tar_incr_operand(FILE *out, const char *operand, struct tar_incr *in,
    each member keeps its own id. */
 static int tar_set_owner(struct bashos_pax_write_context *w, const char *v, int group)
 {
-    char name[64] = ""; const char *id = NULL; int have_id = 1;
+    char name[256] = ""; const char *id = NULL; int have_id = 1;
     const char *colon = strchr(v, ':');
     if (colon) { snprintf(name, sizeof name, "%.*s", (int)(colon - v), v); id = colon + 1; }
     else if (*v && strspn(v + (*v == '+'), "0123456789") == strlen(v + (*v == '+')) && v[*v == '+']) id = v + (*v == '+');

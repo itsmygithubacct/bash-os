@@ -49,6 +49,15 @@
 extern char *this_command_name;
 
 static unsigned long octal(const char *s, size_t n){
+    /* GNU's base-256 form for a value too big for the octal digits: the
+       first byte's high bit set, then the number big-endian. (A negative
+       value, 0xff first, is read as 0.) */
+    if((unsigned char)s[0] & 0x80){
+        if((unsigned char)s[0] & 0x40) return 0;
+        unsigned long v = (unsigned char)s[0] & 0x3f;
+        for(size_t i = 1; i < n; i++) v = (v << 8) | (unsigned char)s[i];
+        return v;
+    }
     char b[32]; size_t j=0;
     for(size_t i=0;i<n&&j<sizeof(b)-1;i++) if(s[i]>='0'&&s[i]<='7') b[j++]=s[i];
     b[j]=0; return j?strtoul(b,NULL,8):0;
@@ -65,6 +74,13 @@ static void put_octal(char *dst, size_t n, unsigned long v){
 #define PAX_EXT_UID  2
 #define PAX_EXT_GID  4
 #define PAX_EXT_MTIME 8
+#define PAX_EXT_UNAME 16   /* names longer than the 32-byte fields */
+#define PAX_EXT_GNAME 32
+/* GNU format: a number too big for the octal digits in base-256. */
+static void put_base256(unsigned char *dst, size_t n, unsigned long v){
+    for(size_t i = n; i-- > 1; v >>= 8) dst[i] = (unsigned char)(v & 0xff);
+    dst[0] = 0x80;
+}
 /* Which numeric fields of st overflow their ustar octal field. */
 static int pax_numeric_ext(const struct stat *st, int regular){
     int f = 0;
@@ -947,19 +963,20 @@ static char *tar_quote(const char *name, int style){
 /* One member in GNU tar's verbose listing: mode string, owner/group, size
    or device numbers, modification time, name and link target. The
    owner/group/size field starts 19 columns wide and only grows. */
-static void tar_verbose_line_to(FILE *out, const unsigned char *h, int typeflag, unsigned mode, unsigned long sz,
-                                time_t mtime, const char *name, const char *ln, int *ugswidth);
-static void tar_verbose_line(const unsigned char *h, int typeflag, unsigned mode, unsigned long sz,
+struct pax_meta;
+static void tar_verbose_line_to(FILE *out, const unsigned char *h, const struct pax_meta *eff, int typeflag, unsigned mode,
+                                unsigned long sz, time_t mtime, const char *name, const char *ln, int *ugswidth);
+static void tar_verbose_line(const unsigned char *h, const struct pax_meta *eff, int typeflag, unsigned mode, unsigned long sz,
                              time_t mtime, const char *name, const char *ln, int *ugswidth){
-    tar_verbose_line_to(stdout, h, typeflag, mode, sz, mtime, name, ln, ugswidth);
+    tar_verbose_line_to(stdout, h, eff, typeflag, mode, sz, mtime, name, ln, ugswidth);
 }
 
 /* tar --numeric-owner: the listing shows ids instead of names. */
 static int tar_list_numeric;
 
-static void tar_verbose_line_to(FILE *out, const unsigned char *h, int typeflag, unsigned mode, unsigned long sz,
-                                time_t mtime, const char *name, const char *ln, int *ugswidth){
-    char perms[11], owner[80], group[80], size[64], when[32];
+static void tar_verbose_line_to(FILE *out, const unsigned char *h, const struct pax_meta *eff, int typeflag, unsigned mode,
+                                unsigned long sz, time_t mtime, const char *name, const char *ln, int *ugswidth){
+    char perms[11], owner[288], group[288], size[64], when[32];
     perms[0] = typeflag == '5' ? 'd' : typeflag == '2' ? 'l' : typeflag == '3' ? 'c' :
                typeflag == '4' ? 'b' : typeflag == '6' ? 'p' : typeflag == '1' ? 'h' : '-';
     static const char rwx[] = "rwxrwxrwx";
@@ -968,10 +985,17 @@ static void tar_verbose_line_to(FILE *out, const unsigned char *h, int typeflag,
     if(mode & 02000) perms[6] = (mode & 0010) ? 's' : 'S';
     if(mode & 01000) perms[9] = (mode & 0001) ? 't' : 'T';
     perms[10] = 0;
-    snprintf(owner, sizeof owner, "%.32s", tar_list_numeric ? "" : (const char *)h+265);
-    snprintf(group, sizeof group, "%.32s", tar_list_numeric ? "" : (const char *)h+297);
-    if(!owner[0]) snprintf(owner, sizeof owner, "%lu", octal((char *)h+108, 8));
-    if(!group[0]) snprintf(group, sizeof group, "%lu", octal((char *)h+116, 8));
+    /* A pax member's uname=/gname=/uid=/gid= records override the header's
+       fields, as GNU tar lists them (r85-a3-005). */
+    if(tar_list_numeric) owner[0] = group[0] = 0;
+    else {
+        if(eff && eff->uname) snprintf(owner, sizeof owner, "%s", eff->uname);
+        else snprintf(owner, sizeof owner, "%.32s", (const char *)h+265);
+        if(eff && eff->gname) snprintf(group, sizeof group, "%s", eff->gname);
+        else snprintf(group, sizeof group, "%.32s", (const char *)h+297);
+    }
+    if(!owner[0]) snprintf(owner, sizeof owner, "%lu", eff && eff->has_uid ? eff->uid : octal((char *)h+108, 8));
+    if(!group[0]) snprintf(group, sizeof group, "%lu", eff && eff->has_gid ? eff->gid : octal((char *)h+116, 8));
     if(typeflag == '3' || typeflag == '4')
         snprintf(size, sizeof size, "%lu,%lu", octal((char *)h+329, 8), octal((char *)h+337, 8));
     else snprintf(size, sizeof size, "%lu", sz);
@@ -1901,7 +1925,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(options->tar_mode){
                 char *qn = tar_quote(name, options->quoting), *ql = tar_quote(ln, options->quoting);
                 if(!qn || !ql){ free(qn); free(ql); free(smap.v); pax_meta_free(&eff); builtin_error("out of memory"); rc = 1; break; }
-                if(verbose) tar_verbose_line(h, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, ql, &ugswidth);
+                if(verbose) tar_verbose_line(h, &eff, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, ql, &ugswidth);
                 else printf("%s%s\n", qn, typeflag == '5' && name[strlen(name)-1] != '/' ? "/" : "");
                 free(qn); free(ql);
             }
@@ -1945,7 +1969,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(qn && ql){
                 if(options->to_stdout) fflush(stdout);
                 FILE *vout = options->to_stdout ? stderr : stdout;
-                if(verbose > 1) tar_verbose_line_to(vout, h, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, ql, &ugswidth);
+                if(verbose > 1) tar_verbose_line_to(vout, h, &eff, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, ql, &ugswidth);
                 else fprintf(vout, "%s%s\n", qn, typeflag == '5' && *shown && shown[strlen(shown)-1] != '/' ? "/" : "");
                 if(!options->to_stdout) fflush(stdout);
             }
@@ -2373,8 +2397,12 @@ static int write_header(FILE *out, const char *path, const struct stat *st, char
 
     unsigned long body_size = (typeflag=='0' || typeflag=='x' || typeflag=='g' || typeflag=='L' || typeflag=='K' || typeflag=='D') ? (unsigned long)st->st_size : 0UL;
     put_octal((char*)h+100, 8, (unsigned long)(st->st_mode & 07777));
-    put_octal((char*)h+108, 8, (unsigned long)st->st_uid);
-    put_octal((char*)h+116, 8, (unsigned long)st->st_gid);
+    /* GNU format stores an id over 7 octal digits in base-256, as GNU tar
+       does; the others clamp it after a pax uid=/gid= record. */
+    if(gnu && (unsigned long)st->st_uid > 07777777UL) put_base256(h+108, 8, (unsigned long)st->st_uid);
+    else put_octal((char*)h+108, 8, (unsigned long)st->st_uid);
+    if(gnu && (unsigned long)st->st_gid > 07777777UL) put_base256(h+116, 8, (unsigned long)st->st_gid);
+    else put_octal((char*)h+116, 8, (unsigned long)st->st_gid);
     put_octal((char*)h+124, 12, body_size);
     put_octal((char*)h+136, 12, (unsigned long)st->st_mtime);
     memset(h+148, ' ', 8);
@@ -2619,6 +2647,8 @@ static int write_pax_ext_n(struct bashos_pax_write_context *ctx, FILE *out, cons
     if(numext & PAX_EXT_UID){ snprintf(num, sizeof num, "%lu", (unsigned long)st->st_uid); if(append_pax_record(&body, &len, &cap, "uid", num) < 0){ free(body); return -1; } }
     if(numext & PAX_EXT_GID){ snprintf(num, sizeof num, "%lu", (unsigned long)st->st_gid); if(append_pax_record(&body, &len, &cap, "gid", num) < 0){ free(body); return -1; } }
     if(numext & PAX_EXT_MTIME){ snprintf(num, sizeof num, "%lld", (long long)st->st_mtime); if(append_pax_record(&body, &len, &cap, "mtime", num) < 0){ free(body); return -1; } }
+    if((numext & PAX_EXT_UNAME) && append_pax_record(&body, &len, &cap, "uname", hdr_uname) < 0){ free(body); return -1; }
+    if((numext & PAX_EXT_GNAME) && append_pax_record(&body, &len, &cap, "gname", hdr_gname) < 0){ free(body); return -1; }
     if(extra && extra_len && append_bytes(&body, &len, &cap, extra, extra_len) < 0){ free(body); return -1; }
     int bad = 0;
     if(ctx && ctx->keywords){
@@ -3036,6 +3066,14 @@ static int emit_ext(struct bashos_pax_write_context *ctx, FILE *out, int fmt, co
                     const struct stat *st, int numext, const char *extra, size_t extra_len){
     int has_extra = extra_len != 0 || (ctx && ctx->keywords);
     if(fmt == BASHOS_PAX_FMT_V7) return 0;
+    /* GNU: ids go in base-256 in the header itself. */
+    if(fmt != BASHOS_PAX_FMT_DEFAULT) numext &= ~(PAX_EXT_UID | PAX_EXT_GID);
+    /* pax (not --format=ustar, which truncates them as GNU does): an
+       owner or group name longer than its 32-byte field. */
+    else if(ctx && !ctx->strict_ustar){
+        if(hdr_uname && strlen(hdr_uname) > 32) numext |= PAX_EXT_UNAME;
+        if(hdr_gname && strlen(hdr_gname) > 32) numext |= PAX_EXT_GNAME;
+    }
     if(fmt != BASHOS_PAX_FMT_DEFAULT && !numext && !has_extra){
         if(long_link && write_gnu_long(out, 'K', link) < 0) return -1;
         if(long_name && write_gnu_long(out, 'L', name) < 0) return -1;
@@ -3121,7 +3159,12 @@ static void tar_create_verbose(struct bashos_pax_write_context *ctx, const char 
     int type = dir ? '5' : S_ISLNK(st->st_mode) ? '2' : S_ISCHR(st->st_mode) ? '3' :
                S_ISBLK(st->st_mode) ? '4' : S_ISFIFO(st->st_mode) ? '6' : '0';
     unsigned long size = type == '0' ? (unsigned long)st->st_size : 0;
-    tar_verbose_line_to(ctx->verbose_out, fh, type, (unsigned)st->st_mode & 07777, size, st->st_mtime,
+    /* The ids and names in full, as the archive's records keep them. */
+    struct pax_meta m = {0};
+    m.uid = (unsigned long)st->st_uid; m.gid = (unsigned long)st->st_gid; m.has_uid = m.has_gid = 1;
+    if(hdr_uname && *hdr_uname) m.uname = (char *)hdr_uname;
+    if(hdr_gname && *hdr_gname) m.gname = (char *)hdr_gname;
+    tar_verbose_line_to(ctx->verbose_out, fh, &m, type, (unsigned)st->st_mode & 07777, size, st->st_mtime,
                         qn, ql ? ql : "", &ctx->ugswidth);
     free(qn); free(ql);
 }
@@ -3223,6 +3266,12 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     }
     int has_extra = el != 0;
 
+    /* --format=ustar has no room for a bigger id: GNU's error, not dumped. */
+    if(ctx->strict_ustar && fmt == BASHOS_PAX_FMT_DEFAULT && !skip_header && (numext & (PAX_EXT_UID | PAX_EXT_GID))){
+        if(numext & PAX_EXT_UID) builtin_error("value %lu out of uid_t range 0..%lu", (unsigned long)st.st_uid, 07777777UL);
+        else builtin_error("value %lu out of gid_t range 0..%lu", (unsigned long)st.st_gid, 07777777UL);
+        free(extra); return 1;
+    }
     if(numext && fmt == BASHOS_PAX_FMT_V7 && !skip_header){
         builtin_error("%s: value out of range for the v7 format; not dumped", path); free(extra); return 1;
     }
@@ -4414,14 +4463,27 @@ static const char *pax_optarg(WORD_LIST **list, const char **c){
     return (*list)->word->word;
 }
 
+/* A uid or gid: decimal, at most 32 bits (uid_t). */
+static int pax_id_number(const char *s, unsigned long *out){
+    char *end;
+    if(*s < '0' || *s > '9') return -1;
+    errno = 0;
+    unsigned long long v = strtoull(s, &end, 10);
+    if(errno || *end || v > 0xffffffffULL) return -1;
+    *out = (unsigned long)v;
+    return 0;
+}
+
 static int pax_set_option(const char *kv, struct bashos_pax_write_context *writer,
                           const char **excl, size_t *nexcl){
     int bad = 0;
     if(!strncmp(kv, "mtime:=", 7)) bad = bashos_pax_set_mtime(writer, kv + 7) < 0;
-    else if(!strncmp(kv, "uid:=", 5)) { bad = pax_number(kv + 5, &writer->uid) < 0; writer->override_uid = 1; }
-    else if(!strncmp(kv, "gid:=", 5)) { bad = pax_number(kv + 5, &writer->gid) < 0; writer->override_gid = 1; }
-    else if(!strncmp(kv, "uname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->uname, sizeof writer->uname, "%s", kv + 7); writer->set_uname = 1; }
-    else if(!strncmp(kv, "gname:=", 7)) { bad = strlen(kv + 7) > 31; snprintf(writer->gname, sizeof writer->gname, "%s", kv + 7); writer->set_gname = 1; }
+    /* Ids and names beyond the ustar fields are written as each format
+       allows (base-256, pax records); --format=ustar refuses the ids. */
+    else if(!strncmp(kv, "uid:=", 5)) { bad = pax_id_number(kv + 5, &writer->uid) < 0; writer->override_uid = 1; }
+    else if(!strncmp(kv, "gid:=", 5)) { bad = pax_id_number(kv + 5, &writer->gid) < 0; writer->override_gid = 1; }
+    else if(!strncmp(kv, "uname:=", 7)) { bad = strlen(kv + 7) >= sizeof writer->uname; snprintf(writer->uname, sizeof writer->uname, "%s", kv + 7); writer->set_uname = 1; }
+    else if(!strncmp(kv, "gname:=", 7)) { bad = strlen(kv + 7) >= sizeof writer->gname; snprintf(writer->gname, sizeof writer->gname, "%s", kv + 7); writer->set_gname = 1; }
     else if(!strncmp(kv, "pax-option:=", 12)) return bashos_pax_keywords(writer, kv + 12);
     else if(!strncmp(kv, "owner-map:=", 11)) return bashos_pax_owner_map(writer, kv + 11);
     else if(!strncmp(kv, "group-map:=", 11)) return bashos_pax_group_map(writer, kv + 11);

@@ -124,7 +124,7 @@ struct bashos_pax_write_context {
     struct pax_owner_map *owner_map, *group_map;
     int override_uid, override_gid, set_uname, set_gname, numeric_owner;
     unsigned long uid, gid;
-    char uname[33], gname[33];
+    char uname[256], gname[256];
     /* -o exclude:=PATTERN (tar --exclude): unanchored fnmatch on member names */
     const char **excludes;
     size_t nexcludes;

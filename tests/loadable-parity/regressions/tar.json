@@ -728,6 +728,18 @@
       "script": "export TZ=UTC0\nmkdir -p s/d\necho a > s/a\nln -s a s/l\ntouch -h -d '2020-01-01 00:00:00.75' s/l\ntouch -d '2020-01-01 00:00:00.5' s/a\ntouch -d '2020-01-02 00:00:00.125' s/d\ntouch -d '2021-01-01 00:00:00.123456789' s\ntar --format=pax -cf p.tar s\ntar --format=gnu -cf g.tar s/a\nrm -rf s\ntar -xf p.tar\nstat -c '%n %y' s s/a s/d\nstat -c '%n %y' s/l\ntar -df p.tar s/a\ntouch -d '2020-01-01 00:00:00.6' s/a\nst=0; tar -df p.tar s/a || st=$?\necho \"diff status $st\"\nrm -rf s\ntar -xf g.tar\nstat -c '%n %y' s/a\nrm -rf s p.tar g.tar",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r85-large-owner",
+      "kind": "parity",
+      "purpose": "r85-a3-005: --owner/--group with ids above 2097151 are kept in gnu format (base-256) and pax format (uid=/gid= records), names over 32 bytes as pax uname=/gname= records, and --format=ustar refuses the id with status 2 and no member, as GNU tar 1.35 does.",
+      "requires": [
+        "tar",
+        "rm"
+      ],
+      "script": "export TZ=UTC0\necho x > f\ntar --mtime=@0 --owner=bigu:3000000 --group=staff:50 -cf g.tar f\ntar -tvf g.tar --numeric-owner\ntar -tvf g.tar\ntar --mtime=@0 -H pax --owner=directory.user.account.name.example:1668600001 --group=uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu:4000000 -cf p.tar f\ntar -tvf p.tar --numeric-owner\ntar -tvf p.tar\nst=0; tar --mtime=@0 -H ustar --owner=x:3000000 -cf u.tar f 2>/dev/null || st=$?\necho \"ustar status $st\"\ntar -tf u.tar\nrm -f f g.tar p.tar u.tar",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
