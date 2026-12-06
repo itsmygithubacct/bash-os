@@ -279,9 +279,10 @@ bf_valid_count (const char *digits)
 /* An age operand (-mtime, -mmin and the rest) after its comparison sign:
    GNU reads it with strtod, so a fraction, an exponent or a further sign
    (`-mtime +-1') is a number, while an empty, trailing-junk or
-   non-finite operand is an error. The whole part is stored in *out. */
+   non-finite operand is an error. The whole part is stored in *out and
+   the exact value in *exact. */
 static int
-bf_valid_age (const char *digits, long long *out)
+bf_valid_age (const char *digits, long long *out, double *exact)
 {
     char *end;
     errno = 0;
@@ -290,6 +291,7 @@ bf_valid_age (const char *digits, long long *out)
         || v >= 9.2e18 || v <= -9.2e18)
         return 0;
     *out = (long long) v;
+    *exact = v;
     return 1;
 }
 
@@ -786,8 +788,14 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         /* Ages count from the start of the search, or under -daystart
            from the end of today (GNU: "from the beginning of today rather
            than from 24 hours ago"). */
-        time_t now = time (NULL);
+        struct timespec start;
+        if (clock_gettime (CLOCK_REALTIME, &start) != 0) {
+            start.tv_sec = time (NULL);
+            start.tv_nsec = 0;
+        }
+        time_t now = start.tv_sec;
         e->tval = now;
+        e->tnsec = start.tv_nsec;   /* -mtime/-atime/-ctime compare exactly */
         if (ctx->daystart) {
             struct tm tm;
             if (localtime_r (&now, &tm)) {
@@ -795,7 +803,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
                 tm.tm_mday += 1;
                 tm.tm_isdst = -1;
                 time_t end = mktime (&tm);
-                if (end != (time_t) -1) e->tval = end;
+                if (end != (time_t) -1) { e->tval = end; e->tnsec = 0; }
             }
         }
     }
@@ -835,11 +843,12 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
                silent 0 that matches everything or nothing. */
             const char *digits = arg + (arg[0] == '+' || arg[0] == '-');
             long long age = 0;
+            double days = 0;
             int ok;
             if (k == BF_INUM || k == BF_LINKS)
                 ok = bf_valid_count (digits);
             else
-                ok = bf_valid_age (digits, &age);
+                ok = bf_valid_age (digits, &age, &days);
             if (!ok) {
                 if (k == BF_INUM || k == BF_LINKS)
                     bf_non_numeric (t, arg);
@@ -851,6 +860,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             e->nval = bf_parse_signed (arg, &e->ncmp);
             if (k != BF_INUM && k != BF_LINKS)
                 e->nval = age;
+            e->dval = days;
             /* Time predicates keep nval in user units here; evaluation
                applies the minute/day bucket once so +N/-N match find-style
                truncated age semantics. */
@@ -1894,6 +1904,45 @@ bf_ls_emit (bf_pinfo *p, bf_ctx *ctx, FILE *out)
 
 static void bf_path_error (const char *path, int err);
 
+/* -mtime/-atime/-ctime N, as GNU find compares them: N is a day count
+   that may have a fraction, and the file time is compared exactly with
+   START - N days, START being the time the predicate was parsed (the end
+   of today under -daystart). N matches an age of at least N days and
+   below N+1 days; +N an age above N+1 days; -N an age below N days plus
+   one second (GNU widens the newer-than bound by that second). */
+static int
+bf_day_age_match (const bf_expr *e, const struct timespec *ts)
+{
+    double off = e->dval * 86400.0;
+    if (off > 1e15) off = 1e15;          /* far beyond any file time */
+    else if (off < -1e15) off = -1e15;
+    double whole = (double) (long long) off;
+    double frac = off - whole;
+    long long ref_s = (long long) e->tval - (long long) whole;
+    long long ref_ns = (long long) e->tnsec - (long long) (frac * 1e9);
+    if (e->ncmp > 0)
+        ref_s -= 86400;                  /* +N: older than N+1 days */
+    else if (e->ncmp < 0)
+        ref_s -= 1;                      /* -N: newer than N days + 1 s */
+    else
+        ref_s -= 86400;                  /* N: window (ref, ref + 1 day] */
+    while (ref_ns < 0) { ref_ns += 1000000000LL; ref_s--; }
+    while (ref_ns >= 1000000000LL) { ref_ns -= 1000000000LL; ref_s++; }
+
+    long long fs = (long long) ts->tv_sec, fns = (long long) ts->tv_nsec;
+    int cmp = fs < ref_s ? -1 : fs > ref_s ? 1
+            : fns < ref_ns ? -1 : fns > ref_ns ? 1 : 0;
+    if (e->ncmp > 0)
+        return cmp < 0;
+    if (e->ncmp < 0)
+        return cmp > 0;
+    if (cmp <= 0)
+        return 0;
+    /* At or before ref + 1 day. */
+    long long hs = ref_s + 86400;
+    return fs < hs || (fs == hs && fns <= ref_ns);
+}
+
 static int
 bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
 {
@@ -1986,24 +2035,7 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             bf_ls_emit (p, ctx, e->out ? e->out : stdout);
             return 1;
         case BF_MTIME:
-        {
-            /* GNU find: `-mtime N` divides age by 86400 and compares
-               the truncated count, so the operand is in DAYS, not
-               seconds. Multiply nval by the bucket size before the
-               comparison; case 1 (+N "older than N days") uses
-               age >= (N+1)*bucket because truncation makes
-               int(age/bucket) > N equivalent to age >= (N+1)*bucket. */
-            time_t age = e->tval - p->st.st_mtime;
-            long long threshold = (long long) e->nval * 86400;
-            switch (e->ncmp)
-            {
-                case  0: return (long long) age >= threshold &&
-                                (long long) age <  threshold + 86400;
-                case  1: return (long long) age >= threshold + 86400;
-                case -1: return (long long) age <  threshold;
-            }
-            return 0;
-        }
+            return bf_day_age_match (e, &p->st.st_mtim);
         case BF_NEWER:
         {
             /* GNU find compares full-precision times: a file is newer iff
@@ -2025,23 +2057,22 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             unsigned long long n = (unsigned long long) e->nval;
             return e->ncmp > 0 ? v > n : e->ncmp < 0 ? v < n : v == n;
         }
+        case BF_ATIME:
+            return bf_day_age_match (e, &p->st.st_atim);
+        case BF_CTIME:
+            return bf_day_age_match (e, &p->st.st_ctim);
         case BF_MMIN:
         case BF_AMIN:
         case BF_CMIN:
-        case BF_ATIME:
-        case BF_CTIME:
         {
-            /* GNU find: operand is in MINUTES for -*min and DAYS for
-               -*time. Same truncation rule as BF_MTIME above. */
+            /* GNU find: the operand is in minutes, compared against the
+               age in whole seconds. */
             time_t now = e->tval;
-            time_t when = (e->kind == BF_AMIN || e->kind == BF_ATIME)
-                              ? p->st.st_atime
-                          : (e->kind == BF_CMIN || e->kind == BF_CTIME)
-                              ? p->st.st_ctime
-                              : p->st.st_mtime;
+            time_t when = e->kind == BF_AMIN ? p->st.st_atime
+                        : e->kind == BF_CMIN ? p->st.st_ctime
+                        : p->st.st_mtime;
             time_t age = now - when;
-            int bucket = (e->kind == BF_MMIN || e->kind == BF_AMIN || e->kind == BF_CMIN)
-                              ? 60 : 86400;
+            int bucket = 60;
             long long threshold = (long long) e->nval * bucket;
             switch (e->ncmp)
             {
