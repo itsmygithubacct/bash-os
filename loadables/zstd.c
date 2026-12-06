@@ -73,6 +73,8 @@ static struct {
   size_t (*trainFromBuffer) (void *, size_t, const void *, const size_t *, unsigned);
   unsigned (*zdictIsError) (size_t);
   const char *(*zdictErrorName) (size_t);
+  /* --show-default-cparams; optional in an override. */
+  ZSTD_compressionParameters (*getCParams) (int, unsigned long long, size_t);
 } zs;
 
 /* -D FILE or --patch-from=FILE: the dictionary (or reference) every
@@ -149,6 +151,7 @@ zs_load (void)
       zs.trainFromBuffer = ZDICT_trainFromBuffer;
       zs.zdictIsError = ZDICT_isError;
       zs.zdictErrorName = ZDICT_getErrorName;
+      zs.getCParams = ZSTD_getCParams;
       zs.loaded = 1;
       return 0;
     }
@@ -186,6 +189,7 @@ zs_load (void)
   *(void **) &zs.trainFromBuffer = dlsym (h, "ZDICT_trainFromBuffer");
   *(void **) &zs.zdictIsError = dlsym (h, "ZDICT_isError");
   *(void **) &zs.zdictErrorName = dlsym (h, "ZDICT_getErrorName");
+  *(void **) &zs.getCParams = dlsym (h, "ZSTD_getCParams");
   zs.handle = h;
   zs.loaded = 1;
   return 0;
@@ -895,13 +899,40 @@ big:
   return 1;
 }
 
+/* --show-default-cparams (r83-a3-007): the parameters libzstd picks for
+   LEVEL, NAME's size and the dictionary's, on stderr as zstd prints them. */
+static void
+zs_show_cparams (const char *name, int level, size_t dict_size)
+{
+  static const char *const strategies[] = { "", "ZSTD_fast", "ZSTD_dfast", "ZSTD_greedy",
+    "ZSTD_lazy", "ZSTD_lazy2", "ZSTD_btlazy2", "ZSTD_btopt", "ZSTD_btultra", "ZSTD_btultra2" };
+  unsigned long long size = ZSTD_CONTENTSIZE_UNKNOWN;
+  struct stat st;
+  int from_stdin = strcmp (name, "-") == 0;
+  if (!from_stdin && stat (name, &st) == 0 && S_ISREG (st.st_mode)) size = (unsigned long long) st.st_size;
+  if (!zs.getCParams) return;
+  ZSTD_compressionParameters cp = zs.getCParams (level, size, dict_size);
+  if (from_stdin) name = "/*stdin*\\";
+  if (size != ZSTD_CONTENTSIZE_UNKNOWN) fprintf (stderr, "%s (%llu bytes)\n", name, size);
+  else fprintf (stderr, "%s (src size unknown)\n", name);
+  fprintf (stderr, " - windowLog     : %u\n", cp.windowLog);
+  fprintf (stderr, " - chainLog      : %u\n", cp.chainLog);
+  fprintf (stderr, " - hashLog       : %u\n", cp.hashLog);
+  fprintf (stderr, " - searchLog     : %u\n", cp.searchLog);
+  fprintf (stderr, " - minMatch      : %u\n", cp.minMatch);
+  fprintf (stderr, " - targetLength  : %u\n", cp.targetLength);
+  fprintf (stderr, " - strategy      : %s (%u)\n",
+           (unsigned) cp.strategy < sizeof strategies / sizeof *strategies ? strategies[cp.strategy] : "?",
+           (unsigned) cp.strategy);
+}
+
 /* The work, shared with zstdcat. */
 int
 bashos_zstd_run (WORD_LIST *list, int cat_mode)
 {
   struct zs_opts o = { .level = ZS_DEFAULT_LEVEL, .decompress = cat_mode, .to_stdout = cat_mode,
                        .force = cat_mode, .check = 1, .stream_size = -1, .pass_through = -1 };
-  WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0;
+  WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0, show_cparams = 0;
   const char *dict_file = NULL; size_t maxdict = 112640; unsigned long_log = 0;
   zs_dict = NULL; zs_dict_size = 0; zs_prefix = 0; zs_memlimit = 0;
   zs_ldm = 0; zs_ldm_log = 0; zs_ncpar = 0; zs_cwlog = 0; zs_no_dictid = 0;
@@ -959,6 +990,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (!strcmp (w, "--pass-through")) { o.pass_through = 1; continue; }
       if (!strcmp (w, "--no-pass-through")) { o.pass_through = 0; continue; }
       if (!strcmp (w, "--no-dictID")) { zs_no_dictid = 1; continue; }
+      if (!strcmp (w, "--show-default-cparams")) { show_cparams = 1; continue; }
       /* Block, literal and scheduling tuning: libzstd's defaults stand, but
          a malformed size is zstd's error. */
       if (!strcmp (w, "--compress-literals") || !strcmp (w, "--no-compress-literals")
@@ -1116,6 +1148,18 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
   if (zs_load () < 0) return EXECUTION_FAILURE;
   if (train) return zs_train (l, o.outname ? o.outname : "dictionary", maxdict, o.quiet);
   if (list_mode) return zs_list (l, verbose);
+  if (show_cparams && o.decompress && !o.test)
+    {
+      fprintf (stderr, "error : can't use --show-default-cparams in decompression mode \n");
+      return EXECUTION_FAILURE;
+    }
+  if (show_cparams && !o.decompress && !o.test)
+    {
+      struct stat ds;
+      size_t dict_size = dict_file && stat (dict_file, &ds) == 0 ? (size_t) ds.st_size : 0;
+      if (!l) zs_show_cparams ("-", o.level, dict_size);
+      for (WORD_LIST *m = l; m; m = m->next) zs_show_cparams (m->word->word, o.level, dict_size);
+    }
   if (!o.decompress && !o.test && (zs_ldm || zs_ncpar))
     {
       /* Settings libzstd refuses fail before any output, as in zstd. */
@@ -1221,6 +1265,7 @@ char *zstd_doc[] = {
   "  --[no-]pass-through  copy input that is not zstd as it is (the default",
   "               only with -dcf)",
   "  --no-dictID  leave the dictionary ID out of each frame (with -D)",
+  "  --show-default-cparams  print the parameters each FILE is compressed with",
   "",
   "Streams use bounded memory; decoder windows are limited to 128 MiB",
   "unless -M or --long raises the limit.",

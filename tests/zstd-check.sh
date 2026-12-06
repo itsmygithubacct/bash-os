@@ -72,5 +72,9 @@ B zstd -q -D dict -c dn > did.zst && B zstd -q -D dict --no-dictID -c dn > nodid
   && [[ $(( $(od -An -tu1 -j4 -N1 did.zst) & 3 )) != 0 && $(( $(od -An -tu1 -j4 -N1 nodid.zst) & 3 )) == 0 ]] && ok "--no-dictID: no dictionary ID in the header, still decodes" || no "--no-dictID"
 B zstd -q --block-size=4096 --target-compressed-block-size=1K --compress-literals --no-compress-literals --priority=rt -c dn | zstd -q -dc | cmp -s - dn && ok "block, literal and priority options accepted" || no "tuning options"
 B zstd -q --block-size=abc -c dn 2>err >/dev/null; [[ $? == 1 && $(cat err) == 'error: only numeric values with optional suffixes K, KB, KiB, M, MB, MiB are allowed ' ]] && ok "--block-size=abc: zstd's error" || no "--block-size=abc: $(cat err)"
+echo "== --show-default-cparams (r83-a3-007) =="
+B zstd --show-default-cparams -19 -c dn k 2>ours >/dev/null && zstd --show-default-cparams -19 -c dn k 2>theirs >/dev/null && cmp -s ours theirs && grep -q 'strategy      : ZSTD_btultra2 (9)' ours && ok "--show-default-cparams prints zstd's parameter report per file" || no "--show-default-cparams: $(head -3 ours)"
+B zstd --show-default-cparams -c < dn 2>ours >/dev/null && zstd --show-default-cparams -c < dn 2>theirs >/dev/null && cmp -s ours theirs && ok "--show-default-cparams on standard input" || no "--show-default-cparams stdin: $(head -1 ours)"
+B zstd --show-default-cparams -dc dn.zst 2>ours >/dev/null; [[ $? == 1 && $(cat ours) == "error : can't use --show-default-cparams in decompression mode " ]] && ok "--show-default-cparams -d: zstd's error" || no "--show-default-cparams -d: $(cat ours)"
 [[ -z $(find . -name '*.tmp.*' -print) ]] && ok "no temporary files after successes and errors" || no "temporary cleanup"
 echo; echo "zstd-check: $pass passed, $fail failed"; exit $(( fail>0 ? 1 : 0 ))
