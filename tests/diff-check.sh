@@ -69,6 +69,27 @@ else
   no "diff - f differ rc=$rc (want 1) err=$(tr '\n' ' ' < "$d/err")"
 fi
 
+# -p/--show-c-function alone selects context format; an explicit style wins.
+printf 'int f()\n{\n1\n2\n3\n4\n5\n}\n' > "$d/c1.c"
+printf 'int f()\n{\n1\n2\n3\nX\n5\n}\n' > "$d/c2.c"
+for o in -p --show-c-function; do
+  rc=0; out=$(B diff "$o" --label a --label b "$d/c1.c" "$d/c2.c" 2>&1) || rc=$?
+  want=$'*** a\n--- b\n*************** int f()\n*** 3,8 ****'
+  if [[ $rc == 1 && $(head -4 <<<"$out") == "$want" ]]; then
+    ok "diff $o alone writes a context diff with the function heading"
+  else
+    no "diff $o rc=$rc out=$(head -4 <<<"$out" | tr '\n' '|')"
+  fi
+done
+for o in --normal -e; do
+  rc=0; out=$(B diff -p "$o" "$d/c1.c" "$d/c2.c" 2>&1) || rc=$?
+  [[ $rc == 1 && $(head -1 <<<"$out") == 6c* ]] && ok "diff -p $o keeps the explicit style" \
+    || no "diff -p $o rc=$rc out=$(head -2 <<<"$out" | tr '\n' '|')"
+done
+rc=0; out=$(B diff -p -U1 "$d/c1.c" "$d/c2.c" 2>&1) || rc=$?
+[[ $rc == 1 && $(sed -n 3p <<<"$out") == '@@ -5,3 +5,3 @@ int f()' ]] && ok "diff -p -U1 stays unified" \
+  || no "diff -p -U1 rc=$rc out=$(sed -n 3p <<<"$out")"
+
 echo "diff-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))
 

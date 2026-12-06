@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `diff -p` (`--show-c-function`) without `-u`, `-c` or another output style writes a context diff, with the function heading after each `***************` line, as GNU diff does; `diff -p old.c new.c > fix.patch` gave a plain `6c6` diff before. An explicit style given with `-p` (`-u`, `--normal`, `-e`, `-y`) is kept.
 - `watch -e` (`--errexit`) exits with status 8 when the command fails, as procps documents, also when there is no terminal; status 1 is left for watch's own errors.
 - `ps --cols N` (also `--columns`, `--width`) and an exported `COLUMNS=N` limit the line width when the output is not a terminal, as procps does: the last column is cut to fit, keeping at least three characters, while earlier columns, numbers and headings are not cut. `--cols` overrides `COLUMNS`; one `w` widens the limit to at least 132 and `ww` lifts it.
 - `exec -a NAME` of a utility the image runs through its `/bin` shim (`(exec -a worker sleep 30) &`) shows `NAME` as argv[0], `worker 30`, to `/proc/PID/cmdline`, `ps -o args`, `pgrep -f` and `pkill -f`, as for an exec'd program; `comm` stays `sleep`. The kernel drops argv[0] when it starts a `#!` script, so `exec -a` hands the name to the script's shell in `BASHOS_EXEC_ARGV0`, which that shell takes out of its environment at startup; `bashproctitle` uses it when called with the script's own name, as the shim does. Only `#!` bash or sh scripts receive it.

@@ -2311,6 +2311,7 @@ bd_context_arg (const char *arg, long *out)
 typedef struct {
     bd_opts *o;
     int style_set;
+    int show_c_function;     /* -p seen: an unset style defaults to context */
     char *ignore_pat, *function_pat;
     size_t ecap;
 } bd_parse;
@@ -2504,7 +2505,9 @@ bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
     case 'i': o->iflag = 1; break;
     case 'I': return bd_add_pattern (&ps->ignore_pat, arg);
     case 'F': return bd_add_pattern (&ps->function_pat, arg);
-    case 'p': return bd_add_pattern (&ps->function_pat, "^[[:alpha:]$_]");
+    case 'p':
+        ps->show_c_function = 1;
+        return bd_add_pattern (&ps->function_pat, "^[[:alpha:]$_]");
     case 'E': o->ignore_tabs = 1; break;
     case 'P': o->unidir = 1; break;
     case 'l': o->paginate = 1; break;
@@ -2628,7 +2631,7 @@ diff_builtin (WORD_LIST *list)
         && bos_gnu_help ("diff"))
         return EXECUTION_SUCCESS;
     bd_opts o = {0};
-    bd_parse ps = { &o, 0, NULL, NULL, 0 };
+    bd_parse ps = { &o, 0, 0, NULL, NULL, 0 };
     const char **paths = NULL;
     const char *from_file = NULL, *to_file = NULL;
     int npos = 0;
@@ -2803,6 +2806,8 @@ diff_builtin (WORD_LIST *list)
         builtin_error ("missing operand after '%s'", npos ? paths[npos - 1] : bos_shim_prog_name ("diff"));
         BD_USAGE_FAIL;
     }
+    /* GNU: -p without an explicit output style selects context format. */
+    if (ps.show_c_function && !ps.style_set) o.style = BD_CONTEXT;
     if (ps.ignore_pat && !(o.ignore_re = bd_compile (ps.ignore_pat))) { rc = 2; goto done; }
     if (ps.function_pat && !(o.function_re = bd_compile (ps.function_pat))) { rc = 2; goto done; }
 #undef BD_USAGE_FAIL

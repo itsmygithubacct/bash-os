@@ -120,6 +120,18 @@
     },
     {
       "kind": "parity",
+      "id": "show-c-function-default-context",
+      "purpose": "r85-a3-001: -p or --show-c-function without an output style writes a context diff; --normal or -e given with -p keeps that style.",
+      "script": "printf 'int f()\\n{\\n1\\n2\\n3\\n4\\n5\\n}\\n' > l\nsed s/4/X/ l > r\ndiff -p --label l --label r l r || echo rc=$?\ndiff --show-c-function --label l --label r l r || echo rc=$?\ndiff -p --normal l r || echo rc=$?\ndiff -e -p l r || echo rc=$?",
+      "requires": [
+        "diff",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
       "id": "ignore-matching",
       "purpose": "G46: -I RE hides a change whose lines all match RE; a hunk with any other change still shows the matching lines.",
       "script": "printf 'id: 1\\nbody\\n' > l\nprintf 'id: 2\\nbody\\n' > r\nprintf 'id: 2\\nBODY\\n' > s\ndiff -I '^id:' l r || echo rc=$?\ndiff -u -I '^id:' --label l --label s l s || echo rc=$?",
