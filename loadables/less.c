@@ -1623,6 +1623,23 @@ bl_less_toggle (bl_less_opts *o, int letter, int change)
         return o->search_how == 1 ? "Search skips displayed screen"
              : o->search_how == 2 ? "Search includes displayed screen"
              : "Search includes all of displayed screen";
+    case 'x':
+    {
+        /* Only reported here; '-' reads the new stops at a prompt. The
+           wording is less 668's (r79-a2-008). */
+        static char stops[32 * 12 + 64];
+        int n = o->tabs ? o->ntabstops : 0;
+        int every = n ? o->tabstop[n - 1] - (n > 1 ? o->tabstop[n - 2] : 0) : 8;
+        size_t len = snprintf (stops, sizeof stops, "Tab stops ");
+        if (n > 1)
+        {
+            for (int i = 0; i < n && len < sizeof stops - 24; i++)
+                len += snprintf (stops + len, sizeof stops - len, "%s%d", i ? "," : "", o->tabstop[i]);
+            len += snprintf (stops + len, sizeof stops - len, " and then ");
+        }
+        snprintf (stops + len, sizeof stops - len, "every %d spaces", every);
+        return stops;
+    }
     case 'F':
         if (change) o->quit_if_one = !o->quit_if_one;
         return o->quit_if_one ? "Quit if end of file on first screen" : "Don't quit if end of file on first screen";
@@ -2548,6 +2565,23 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
                     const char *d = v + (*v == '-' || *v == '+');
                     if (!isdigit ((unsigned char) *d)) { notice = "Invalid number  (press RETURN)"; continue; }
                     bl_less_apply (o, 'j', v);
+                    continue;
+                }
+            }
+            if (letter == 'x' && c == '-') {
+                /* -x reads the new stops (N or N,M,...) at a "Tab stops: "
+                   prompt; a value with no usable stop leaves them as they
+                   were, and nothing typed reports them as _x does, as in
+                   less 668 (r79-a2-008). */
+                char value[128];
+                bl_write (tty, "\r\033[K");
+                int pr = bl_prompt_line (tty, "Tab stops: ", value, sizeof value);
+                if (have_termios) tcsetattr (tty, TCSANOW, &raw);
+                if (pr != 0) continue;
+                if (value[0]) {
+                    bl_less_opts next = *o;
+                    bl_less_apply (&next, 'x', value + strspn (value, " "));
+                    if (next.ntabstops > 0) *o = next;
                     continue;
                 }
             }

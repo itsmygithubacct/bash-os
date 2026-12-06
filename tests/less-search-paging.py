@@ -221,5 +221,27 @@ class LessSearchPaging(unittest.TestCase):
         ], files=("tabbed",))
 
 
+    def test_runtime_tab_stops(self):
+        """r79-a2-008: -x typed while paging reads new stops at a "Tab
+        stops: " prompt (a value with no stop keeps the old ones), and _x or
+        an empty value reports them in less 668's words."""
+        (self.root / "tabs").write_text("a\tb\tc\td\n")
+        self.check([
+            ("runtime-x4", "", ["-", "x", "4\r"], "a   b   c   d", "(END)"),
+            ("runtime-x-list", "", ["-", "x", "3,5\r"], "a  b c d", "(END)"),
+            ("runtime-x-empty", "-x4", ["-", "x", "\r"], "a   b   c   d",
+             "Tab stops every 4 spaces  (press RETURN)"),
+            ("runtime-x0", "-x4", ["-", "x", "0\r"], "a   b   c   d", "(END)"),
+            ("show-x", "-x4", ["_", "x"], "a   b   c   d",
+             "Tab stops every 4 spaces  (press RETURN)"),
+            ("show-x-list", "-x2,6", ["_", "x"], "a b   c   d",
+             "Tab stops 2,6 and then every 4 spaces  (press RETURN)"),
+            ("show-x-default", "", ["_", "x"], "a\tb\tc\td",
+             "Tab stops every 8 spaces  (press RETURN)"),
+        ], files=("tabs",))
+        raw = run_less("", ["-", "x"], self.root, ("tabs",))
+        self.assertIn(b"Tab stops: ", raw)
+
+
 if __name__ == "__main__":
     unittest.main()
