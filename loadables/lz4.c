@@ -44,7 +44,7 @@
 #define LZ_STDOUT "stdout"
 #define LZ_NULL "/dev/null"
 
-enum { OM_AUTO, OM_COMPRESS, OM_DECOMPRESS, OM_TEST };
+enum { OM_AUTO, OM_COMPRESS, OM_DECOMPRESS, OM_TEST, OM_LIST };
 
 struct lzopt {
   int level, overwrite, pass_through, remove, test, legacy;
@@ -511,6 +511,247 @@ decompress_one (const char *src, const char *dst, const struct lzopt *o)
   return rc;
 }
 
+/* --list: what lz4 1.10 prints for each file on stdout: a summary row per
+   file, or with -v a table of its frames. */
+enum { LF_LZ4, LF_LEGACY, LF_SKIP };
+static const char *const lf_names[] = { "LZ4Frame", "LegacyFrame", "SkippableFrame" };
+
+static void
+lf_verbose (const char *fmt, ...)
+{
+  va_list ap;
+  if (lz_display < 3) return;
+  va_start (ap, fmt);
+  vprintf (fmt, ap);
+  va_end (ap);
+}
+
+static uint32_t
+le32 (const unsigned char *b)
+{
+  return (uint32_t) b[0] | (uint32_t) b[1] << 8 | (uint32_t) b[2] << 16 | (uint32_t) b[3] << 24;
+}
+
+static const char *
+lf_human (double v, char *buf, size_t n)
+{
+  static const char units[] = "KMGTPEZY";
+  int i = -1;
+  while (v >= 1024 && i < 7) { v /= 1024; i++; }
+  if (i < 0) snprintf (buf, n, "%.2f", v);
+  else snprintf (buf, n, "%.2f%c", v, units[i]);
+  return buf;
+}
+
+static const char *
+lf_block (const LZ4F_frameInfo_t *fi, char *buf)
+{
+  buf[0] = 'B';
+  buf[1] = (char) ('0' + (int) fi->blockSizeID);
+  buf[2] = fi->blockMode == LZ4F_blockLinked ? 'D' : 'I';
+  buf[3] = 0;
+  return buf;
+}
+
+/* Size of the blocks after a frame header, end mark and checksum included;
+   reading stops at end of input, as the reference program's does. */
+static unsigned long long
+lf_skip_blocks (int fd, int block_ck, int content_ck)
+{
+  unsigned long long total = 0;
+  unsigned char h[4];
+  for (;;)
+    {
+      uint32_t sz;
+      if (read_full (fd, h, 4) != 4) return total;
+      total += 4;
+      sz = le32 (h) & 0x7FFFFFFFu;
+      if (sz == 0)
+        {
+          if (content_ck)
+            {
+              if (lseek (fd, 4, SEEK_CUR) == (off_t) -1) return 0;
+              total += 4;
+            }
+          return total;
+        }
+      total += sz + (block_ck ? 4u : 0u);
+      if (lseek (fd, (off_t) sz + (block_ck ? 4 : 0), SEEK_CUR) == (off_t) -1) return 0;
+    }
+}
+
+#define LF_UNDECODABLE ((unsigned long long) -1)
+
+static unsigned long long
+lf_skip_legacy (int fd)
+{
+  unsigned long long total = 0;
+  unsigned char h[4];
+  for (;;)
+    {
+      ssize_t r = read_full (fd, h, 4);
+      uint32_t sz;
+      if (r == 0) return total;
+      if (r != 4) return LF_UNDECODABLE;
+      sz = le32 (h);
+      if (sz == LZ_LEGACY_MAGIC || sz == LZ_MAGIC || (sz & 0xFFFFFFF0u) == 0x184D2A50u)
+        return lseek (fd, -4, SEEK_CUR) == (off_t) -1 ? LF_UNDECODABLE : total;
+      total += 4 + (unsigned long long) sz;
+      if (lseek (fd, (off_t) sz, SEEK_CUR) == (off_t) -1) return LF_UNDECODABLE;
+    }
+}
+
+/* List one file. 0 when every frame was recognized, 1 otherwise, -1 fatal. */
+static int
+list_one (const char *path, int idx, int count)
+{
+  const char *base = strrchr (path, '/');
+  struct stat st;
+  int fd, ok = 0, eq_type = 1, eq_block = 1, all_size = 1, last_type = LF_LZ4;
+  unsigned long long frames = 0, content = 0;
+  LZ4F_frameInfo_t last;
+  char b0[8], b1[32], b2[32];
+
+  base = base ? base + 1 : path;
+  memset (&last, 0, sizeof last);
+  if (stat (path, &st) != 0 || !S_ISREG (st.st_mode) || (fd = open (path, O_RDONLY)) < 0)
+    {
+      lz_say (1, "lz4: %s is not a regular file \n", path);
+      return 1;
+    }
+  lf_verbose ("%s(%llu/%llu)\n", base, (unsigned long long) idx + 1, (unsigned long long) count);
+  lf_verbose ("    %6s %14s %5s %8s %20s %20s %9s\n",
+          "Frame", "Type", "Block", "Checksum", "Compressed", "Uncompressed", "Ratio");
+  for (;;)
+    {
+      unsigned char hb[LZ4F_HEADER_SIZE_MAX];
+      LZ4F_frameInfo_t fi;
+      int type = LF_LZ4;
+      unsigned long long fsize = 0;
+      ssize_t r = read_full (fd, hb, 4);
+      uint32_t m;
+      if (r == 0) break;
+      ok = 0;
+      if (r != 4) { close (fd); return lz_die (40, "Unrecognized header : Magic Number unreadable"); }
+      memset (&fi, 0, sizeof fi);
+      m = le32 (hb);
+      if ((m & 0xFFFFFFF0u) == 0x184D2A50u)
+        {
+          unsigned char s[4];
+          uint32_t sz;
+          type = LF_SKIP;
+          if (last_type != LF_SKIP && frames) eq_type = 0;
+          eq_block = 0; all_size = 0;
+          if (read_full (fd, s, 4) != 4) { close (fd); return lz_die (42, "Stream error : skippable size unreadable"); }
+          sz = le32 (s);
+          if (lseek (fd, (off_t) sz, SEEK_CUR) == (off_t) -1) { close (fd); return lz_die (43, "Stream error : cannot skip skippable area"); }
+          lf_verbose ("    %6llu %14s %5s %8s %20llu %20s %9s\n", frames + 1, lf_names[type], "-", "-",
+                  (unsigned long long) sz + 8, "-", "-");
+          ok = 1;
+        }
+      else if (m == LZ_LEGACY_MAGIC)
+        {
+          type = LF_LEGACY;
+          if (last_type != LF_LEGACY && frames) eq_type = 0;
+          eq_block = 0; all_size = 0;
+          fsize = lf_skip_legacy (fd);
+          if (fsize == LF_UNDECODABLE) lz_say (1, "Corrupted legacy frame \n");
+          else if (fsize)
+            {
+              lf_verbose ("    %6llu %14s %5s %8s %20llu %20s %9s\n", frames + 1, lf_names[type], "-", "-",
+                      fsize + 4, "-", "-");
+              ok = 1;
+            }
+        }
+      else if (m == LZ_MAGIC)
+        {
+          size_t hsize;
+          LZ4F_dctx *dc;
+          if (last_type != LF_LZ4) eq_type = 0;
+          r = read_full (fd, hb + 4, LZ4F_HEADER_SIZE_MIN - 4);
+          if (r <= 0) { close (fd); return lz_die (71, "Error reading %s", path); }
+          hsize = LZ4F_headerSize (hb, LZ4F_HEADER_SIZE_MIN);
+          if (!LZ4F_isError (hsize) && hsize > LZ4F_HEADER_SIZE_MIN
+              && read_full (fd, hb + LZ4F_HEADER_SIZE_MIN, hsize - LZ4F_HEADER_SIZE_MIN) != (ssize_t) (hsize - LZ4F_HEADER_SIZE_MIN))
+            { close (fd); return lz_die (72, "Error reading %s", path); }
+          if (!LZ4F_isError (hsize) && !LZ4F_isError (LZ4F_createDecompressionContext (&dc, LZ4F_VERSION)))
+            {
+              size_t err = LZ4F_getFrameInfo (dc, &fi, hb, &hsize);
+              LZ4F_freeDecompressionContext (dc);
+              if (!LZ4F_isError (err))
+                {
+                  if (frames && (last.blockSizeID != fi.blockSizeID || last.blockMode != fi.blockMode))
+                    eq_block = 0;
+                  fsize = lf_skip_blocks (fd, fi.blockChecksumFlag == LZ4F_blockChecksumEnabled,
+                                          fi.contentChecksumFlag == LZ4F_contentChecksumEnabled);
+                  if (fsize)
+                    {
+                      lf_verbose ("    %6llu %14s %5s %8s", frames + 1, lf_names[type], lf_block (&fi, b0),
+                              fi.contentChecksumFlag ? "XXH32" : "-");
+                      if (fi.contentSize)
+                        {
+                          lf_verbose (" %20llu %20llu %9.2f%%\n", fsize + hsize, (unsigned long long) fi.contentSize,
+                                  (double) (fsize + hsize) / (double) fi.contentSize * 100);
+                          content += fi.contentSize;
+                        }
+                      else
+                        {
+                          lf_verbose (" %20llu %20s %9s \n", fsize + hsize, "-", "-");
+                          all_size = 0;
+                        }
+                      ok = 1;
+                    }
+                }
+            }
+        }
+      else
+        {
+          off_t pos = lseek (fd, 0, SEEK_CUR);
+          fflush (stdout);
+          lz_say (3, "Stream followed by undecodable data ");
+          if (pos != (off_t) -1) lz_say (3, "at position %i ", (int) pos);
+          lz_say (3, "\n");
+        }
+      if (!ok) break;
+      last = fi;
+      last_type = type;
+      frames++;
+    }
+  close (fd);
+  if (!ok)
+    {
+      lz_say (1, "lz4: %s: File format not recognized \n", path);
+      return 1;
+    }
+  lf_verbose ("\n");
+  if (lz_display < 3)
+    {
+      printf ("%10llu %14s %5s %11s %13s ", frames,
+              eq_type ? lf_names[last_type] : "-",
+              eq_block ? lf_block (&last, b0) : "-",
+              lf_human ((double) st.st_size, b1, sizeof b1),
+              all_size ? lf_human ((double) content, b2, sizeof b2) : "-");
+      if (all_size)
+        printf ("%8.2f%%  %s \n", (double) st.st_size / (double) content * 100, base);
+      else
+        printf ("%8s   %s\n", "-", base);
+    }
+  return 0;
+}
+
+static int
+list_files (const char *const *names, int n)
+{
+  int i, r;
+  if (lz_display < 3)
+    printf ("%10s %14s %5s %11s %13s %8s   %s\n",
+            "Frames", "Type", "Block", "Compressed", "Uncompressed", "Ratio", "Filename");
+  for (i = 0; i < n; i++)
+    if ((r = list_one (names[i], i, n)) != 0)
+      return r;
+  return 0;
+}
+
 static int
 ends_lz4 (const char *s)
 {
@@ -547,6 +788,8 @@ lz_help (const char *prog)
           " -c         write to standard output (also --stdout); with -d -f,\n"
           "            input that is not LZ4 is copied through\n"
           " -t         decode and check, writing nothing (also --test)\n"
+          " --list     show the frames, sizes and ratio of each FILE; with -v,\n"
+          "            one line per frame\n"
           " -f         replace an existing output without asking (also --force)\n"
           " -k         keep the input (the default; also --keep)\n"
           " --rm       remove the input once it has been processed\n"
@@ -629,6 +872,7 @@ bashos_lz4_run (WORD_LIST *list, const char *prog, int personality)
               if (!strcmp (a, "--decompress") || !strcmp (a, "--uncompress")) { mode = OM_DECOMPRESS; continue; }
               if (!strcmp (a, "--multiple")) { multiple = 1; continue; }
               if (!strcmp (a, "--test")) { mode = OM_TEST; continue; }
+              if (!strcmp (a, "--list")) { mode = OM_LIST; multiple = 1; continue; }
               if (!strcmp (a, "--force")) { o.overwrite = 1; continue; }
               if (!strcmp (a, "--no-force")) { o.overwrite = 0; continue; }
               if (!strcmp (a, "--stdout") || !strcmp (a, "--to-stdout")) { force_stdout = 1; output = LZ_STDOUT; continue; }
@@ -729,6 +973,14 @@ bashos_lz4_run (WORD_LIST *list, const char *prog, int personality)
     {
       if (lz_display >= 1) fprintf (stderr, "refusing to read from a console\n");
       status = 1; goto out;
+    }
+  if (mode == OM_LIST)
+    {
+      /* Standard input is not listed: with no FILE only the heading. */
+      if (multiple && lz_display == 2) lz_display = 1;
+      status = list_files (inputs, nin);
+      if (status < 0) status = lz_fatal;
+      goto out;
     }
   if (is_stdin (input) && !output) output = LZ_STDOUT;
   if (!output && !multiple)
