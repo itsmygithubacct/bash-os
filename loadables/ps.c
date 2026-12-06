@@ -67,6 +67,7 @@ typedef struct {
     char  args[4096];          /* procps shows long command lines whole */
     long  starttime_ticks;   /* /proc/[pid]/stat field 22 */
     long  utime, stime;
+    long  cutime, cstime;    /* fields 16 and 17: waited-for children */
     long  nice;              /* field 19 (for STAT '<' / 'N') */
     long  num_threads;       /* field 20 (for STAT 'l') */
     long  vmlck_kb;          /* /proc/[pid]/status VmLck  (for STAT 'L') */
@@ -224,6 +225,7 @@ bps_read_task (int pid, int tid, bps_proc *p)
     p->tty_nr = (int) f[7]; p->tpgid = (int) f[8];
     p->flags = (unsigned long) f[9];
     p->utime = (long) f[14]; p->stime = (long) f[15];
+    p->cutime = (long) f[16]; p->cstime = (long) f[17];
     p->priority = (long) f[18]; p->nice = (long) f[19]; p->num_threads = (long) f[20];
     p->starttime_ticks = (long) f[22]; p->vsize_bytes = (long) f[23]; p->rss_pages = (long) f[24];
     p->processor = (long) f[39]; p->rt_priority = (long) f[40]; p->policy = (long) f[41];
@@ -355,6 +357,11 @@ bps_lookup_user (const char *name, uid_t uid)
 }
 
 static int bps_bsd_n, bps_bsd_c, bps_bsd_e, bps_m_row;
+/* --cumulative (BSD S): bsdtime, %cpu, c and cp add the CPU time of
+   waited-for children. --signames: signal masks as names. -D: the lstart
+   strftime format (r85-a3-013). */
+static int bps_cumulative, bps_signames;
+static char bps_lstart_fmt[256];
 
 static const char *
 bps_user (uid_t uid)
@@ -495,7 +502,8 @@ bps_fmt_lstart (long ticks_since_boot, char *buf, size_t bufsz)
     struct tm tm_start;
     tzset ();
     if (!bps_start_localtime (ticks_since_boot, &tm_start) ||
-        strftime (buf, bufsz, "%a %b %e %H:%M:%S %Y", &tm_start) == 0)
+        strftime (buf, bufsz, bps_lstart_fmt[0] ? bps_lstart_fmt : "%a %b %e %H:%M:%S %Y",
+                  &tm_start) == 0)
         snprintf (buf, bufsz, "?");
 }
 
@@ -627,7 +635,9 @@ bps_cpu_percent (const bps_proc *p)
     }
     double elapsed = uptime - (double) p->starttime_ticks / hz;
     if (elapsed <= 0.0) return 0.0;
-    double tenths = ((double) p->utime + p->stime) * 1000.0 / hz / elapsed;
+    double ticks = (double) p->utime + p->stime;
+    if (bps_cumulative) ticks += (double) p->cutime + p->cstime;
+    double tenths = ticks * 1000.0 / hz / elapsed;
     if (tenths > 999999.0) tenths = 999999.0;
     return (long) tenths / 10.0;
 }
@@ -1427,7 +1437,8 @@ bps_num_value (const bps_proc *p, bps_col col)
         case K_RGID: return p->rgid;
         case K_SGID: return p->sgid;
         case K_FSGID: return p->fsgid;
-        case K_TIME: case K_BSDTIME: return p->utime + p->stime;
+        case K_TIME: return p->utime + p->stime;
+        case K_BSDTIME: return p->utime + p->stime + (bps_cumulative ? p->cutime + p->cstime : 0);
         case K_STIME: case K_START: case K_BSDSTART: case K_LSTART: return p->starttime_ticks;
         case K_ETIME: case K_ETIMES: return -p->starttime_ticks;
         case K_PCPU: case K_C: return (long long) (bps_cpu_percent (p) * 10);
@@ -1450,6 +1461,36 @@ bps_num_value (const bps_proc *p, bps_col col)
         case K_DRS: return (long long) ((p->vsize_bytes - (long long) (p->end_code - p->start_code)) >> 10);
         default: return 0;
     }
+}
+
+/* --signames: the signals of mask M by name, without SIG, in signal
+   number order and comma separated; "-" for none. Numbers are the
+   kernel's; 32 and 33 are the C library's and 34 on are RTMIN+N, as procps
+   names them on glibc systems. */
+static void
+bps_signal_names (unsigned long long m, char *buf, size_t n)
+{
+    static const char *const names[32] = {
+        NULL, "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL",
+        "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT",
+        "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF",
+        "WINCH", "POLL", "PWR", "SYS"
+    };
+    size_t at = 0;
+    if (n) buf[0] = '\0';
+    for (int sig = 1; sig <= 64 && at + 1 < n; sig++) {
+        if (!(m >> (sig - 1) & 1)) continue;
+        char one[16];
+        if (sig < 32) snprintf (one, sizeof one, "%s", names[sig]);
+        else if (sig < 34) snprintf (one, sizeof one, "LIBC+%02d", sig - 32);
+        else if (sig == 34) snprintf (one, sizeof one, "RTMIN");
+        else if (sig == 64) snprintf (one, sizeof one, "RTMAX");
+        else snprintf (one, sizeof one, "RTMIN+%02d", sig - 34);
+        int w = snprintf (buf + at, n - at, "%s%s", at ? "," : "", one);
+        if (w < 0) break;
+        at += (size_t) w < n - at ? (size_t) w : n - at - 1;
+    }
+    if (!at) snprintf (buf, n, "-");
 }
 
 static void
@@ -1487,7 +1528,7 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
         case K_FNAME: snprintf (buf, n, "%.8s", p->comm); break;
         case K_ARGS:  bps_command (p, 1, buf, n); break;
         case K_TIME:  bps_fmt_cputime (p->utime + p->stime, buf, n); break;
-        case K_BSDTIME: bps_fmt_aux_time (p->utime + p->stime, buf, n); break;
+        case K_BSDTIME: bps_fmt_aux_time (bps_num_value (p, col), buf, n); break;
         case K_SUPGID: case K_SUPGRP: bps_supp_groups (p, col == K_SUPGRP, buf, n); break;
         case K_OOM: case K_OOMADJ:
         case K_CPUTIMES: snprintf (buf, n, "%lld", bps_num_value (p, col)); break;
@@ -1546,10 +1587,13 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
         case K_TTYBYTES: snprintf (buf, n, "?"); break;
         case K_MAJFLT: snprintf (buf, n, "%ld", p->maj_flt); break;
         case K_TRS: case K_DRS: snprintf (buf, n, "%lld", bps_num_value (p, col)); break;
-        case K_PENDING: snprintf (buf, n, "%016llx", p->sig_pnd); break;
-        case K_BLOCKED: snprintf (buf, n, "%016llx", p->sig_blk); break;
-        case K_IGNORED: snprintf (buf, n, "%016llx", p->sig_ign); break;
-        case K_CAUGHT:  snprintf (buf, n, "%016llx", p->sig_cgt); break;
+        case K_PENDING: case K_BLOCKED: case K_IGNORED: case K_CAUGHT: {
+            unsigned long long m = col == K_PENDING ? p->sig_pnd : col == K_BLOCKED ? p->sig_blk
+                                 : col == K_IGNORED ? p->sig_ign : p->sig_cgt;
+            if (bps_signames) bps_signal_names (m, buf, n);
+            else snprintf (buf, n, "%016llx", m);
+            break;
+        }
         case K_LABEL:
             bps_read_small (p, "attr/current", 0, buf, n);
             if (!buf[0]) snprintf (buf, n, "-");
@@ -1674,10 +1718,28 @@ bps_print_header (const bps_colspec *cols, int n_cols)
 static int bps_forest_depth;   /* --forest level of the row being printed */
 static int bps_forest_unix;    /* -H: two spaces per level, no \\_ */
 
+/* --headers: rows until the header repeats (0: never). */
+static int bps_hdr_every, bps_hdr_left, bps_hdr_n;
+static const bps_colspec *bps_hdr_cols;
+
+/* The header even when every heading is blank, as --headers prints it. */
+static void
+bps_print_header_always (const bps_colspec *cols, int n_cols)
+{
+    static char texts[BPS_MAX_COLS][BPS_TEXT];
+    for (int i = 0; i < n_cols; i++)
+        snprintf (texts[i], sizeof texts[i], "%s", cols[i].header);
+    bps_print_line (cols, n_cols, texts, 1);
+}
+
 static void
 bps_print_row (const bps_proc *p, const bps_colspec *cols, int n_cols)
 {
     static char texts[BPS_MAX_COLS][BPS_TEXT];
+    if (bps_hdr_every > 0 && bps_hdr_left-- == 0) {
+        bps_print_header_always (bps_hdr_cols, bps_hdr_n);
+        bps_hdr_left = bps_hdr_every - 1;
+    }
     for (int i = 0; i < n_cols; i++) {
         bps_col c = cols[i].key->col;
         if ((bps_m_row == 1 && c == K_LWP) || (bps_m_row == 2 && (c == K_PID || c == K_TTY
@@ -1913,7 +1975,10 @@ bps_run (WORD_LIST *list)
     int bsd_X = 0, label = 0, m_threads = 0, negate = 0;
     int sysv_a = 0, sysv_d = 0, bsd_T = 0, running_only = 0;
     int out_cols = 0, wide = 0;
+    int fmt_psr = 0, multi_headers = 0, screen_rows = 0;
     bps_bsd_n = bps_bsd_c = bps_bsd_e = bps_m_row = 0;
+    bps_cumulative = bps_signames = 0;
+    bps_lstart_fmt[0] = '\0';
     int sids[256], n_sids = 0;
     gid_t gids[64], rgids[64];
     int n_rgids = 0;
@@ -1969,7 +2034,8 @@ bps_run (WORD_LIST *list)
                         case 'n': bps_bsd_n = 1; break;
                         case 'c': bps_bsd_c = 1; break;
                         case 'e': bps_bsd_e = 1; break;
-                        case 'S': break;
+                        /* S: add the CPU time of dead children, as --cumulative. */
+                        case 'S': bps_cumulative = 1; break;
                         case 'w': wide++; break;
                         case 'H': threads = 'H'; break;
                         case 'X': bsd_X = 1; break;
@@ -2077,13 +2143,32 @@ bps_run (WORD_LIST *list)
             out_cols = n > 1000000 ? 1000000 : (int) n;
             continue;
         }
-        /* One header suffices: the listing is not paged. */
-        if (!strcmp (w, "--headers")) { no_headers = 0; continue; }
+        /* --headers repeats the header once per screen of --rows lines. */
+        if (!strcmp (w, "--headers")) { no_headers = 0; multi_headers = 1; continue; }
         if (!strcmp (w, "--no-headers") || !strcmp (w, "--no-heading") ||
             !strcmp (w, "--noheaders") || !strcmp (w, "--noheading")) {
             no_headers = 1;
+            multi_headers = 0;
             continue;
         }
+        /* --lines/--rows N: the screen height (r85-a3-013). */
+        if (!strcmp (w, "--lines") || !strcmp (w, "--rows")
+            || !strncmp (w, "--lines=", 8) || !strncmp (w, "--rows=", 7)) {
+            const char *arg = strchr (w, '=');
+            char *end;
+            long n = 0;
+            if (arg) arg++;
+            else if (list->next) { list = list->next; arg = list->word->word; }
+            if (!arg || !*arg || (n = strtol (arg, &end, 10)) <= 0 || *end) {
+                bps_usage_error ("number of rows must follow --rows or --lines");
+                return EXECUTION_FAILURE;
+            }
+            screen_rows = n > 1000000 ? 1000000 : (int) n;
+            continue;
+        }
+        /* --signames: signal masks by name; --cumulative: as BSD S. */
+        if (!strcmp (w, "--signames") || !strncmp (w, "--signames=", 11)) { bps_signames = 1; continue; }
+        if (!strcmp (w, "--cumulative")) { bps_cumulative = 1; continue; }
         if (!strcmp (w, "--sid") || !strncmp (w, "--sid=", 6)
             || !strcmp (w, "--quick-pid") || !strncmp (w, "--quick-pid=", 12)) {
             const char *arg = strchr (w, '=');
@@ -2205,6 +2290,18 @@ bps_run (WORD_LIST *list)
                 case 'm':           m_threads = 1; break;
                 case 'H':           forest = 'u'; break;
                 case 'N':           negate = 1; break;
+                /* -P: a PSR column in the standard formats (r85-a3-013). */
+                case 'P':           fmt_psr = 1; break;
+                /* -D FORMAT: the strftime format of lstart, as the next word. */
+                case 'D':
+                    if (c[1] || !list->next || !list->next->word->word[0]) {
+                        bps_usage_error (c[1] ? "unsupported SysV option"
+                                              : "date format must follow -D");
+                        return EXECUTION_FAILURE;
+                    }
+                    list = list->next;
+                    snprintf (bps_lstart_fmt, sizeof bps_lstart_fmt, "%s", list->word->word);
+                    goto next_word;
                 case 'L': case 'T':
                     if (threads && threads != *c) {
                         bps_usage_error ("thread flags conflict; can't use both -L and -T");
@@ -2323,9 +2420,13 @@ bps_run (WORD_LIST *list)
         bps_usage_error ("conflicting format options");
         return EXECUTION_FAILURE;
     }
+    if (fmt_psr && n_cols > 0) {
+        bps_usage_error ("can not use output modifiers with user-defined output");
+        return EXECUTION_FAILURE;
+    }
     /* Without any format option, an exported PS_FORMAT is the -o list;
        one procps cannot parse is ignored with a warning (r84-a3-006). */
-    if (n_cols == 0 && !O_list[0] && !(full || Full || longf || jobs || yflag || label
+    if (n_cols == 0 && !O_list[0] && !(full || Full || longf || jobs || yflag || label || fmt_psr
                                        || bsd_u || bsd_j || bsd_l || bsd_v || bsd_s || bsd_X)) {
         SHELL_VAR *fv = find_variable ("PS_FORMAT");
         const char *fs = fv && exported_p (fv) && !invisible_p (fv) && !array_p (fv)
@@ -2382,6 +2483,13 @@ bps_run (WORD_LIST *list)
             bps_format_replace (fmt, sizeof fmt, "time", longf ? "bsdtime" : "stat bsdtime");
             bps_format_replace (fmt, sizeof fmt, "ucmd", longf ? "cmd" : "args");
         }
+        /* -P moves or adds psr before c, else before the terminal; the
+           BSD u, j, l, v, s and X formats keep their columns. */
+        if (fmt_psr && !(bsd_v || bsd_s || bsd_u || bsd_j || bsd_l)) {
+            bps_format_replace (fmt, sizeof fmt, "psr", "");
+            if (strstr (fmt, " c ")) bps_format_replace (fmt, sizeof fmt, "c", "psr c");
+            else bps_format_replace (fmt, sizeof fmt, "tname", "psr tname");
+        }
         if (bsd_X)
             snprintf (fmt, sizeof fmt, "pid stackp esp eip tmout alarm stat tname bsdtime args");
         bps_add_format (fmt, cols, &n_cols);
@@ -2391,6 +2499,24 @@ bps_run (WORD_LIST *list)
         memmove (cols + 1, cols, n_cols * sizeof cols[0]);
         bps_col_set (&cols[0], bps_key_find ("label", 0), NULL);
         n_cols++;
+    }
+    /* --signames: the signal mask columns hold names, left aligned in
+       27 columns, as procps sets them whatever KEY:WIDTH said. */
+    if (bps_signames) {
+        static const bps_key named[] = {
+            { "pending", "PENDING", 27, 'L', 0, K_PENDING },
+            { "blocked", "BLOCKED", 27, 'L', 0, K_BLOCKED },
+            { "ignored", "IGNORED", 27, 'L', 0, K_IGNORED },
+            { "caught",  "CAUGHT",  27, 'L', 0, K_CAUGHT },
+        };
+        for (int i = 0; i < n_cols; i++)
+            for (size_t j = 0; j < sizeof named / sizeof named[0]; j++)
+                if (cols[i].key->col == named[j].col) {
+                    char header[64];
+                    snprintf (header, sizeof header, "%s", cols[i].header);
+                    bps_col_set (&cols[i], &named[j], header);
+                    break;
+                }
     }
 
     /* procps selections add up: a process is listed when it matches any of
@@ -2499,7 +2625,23 @@ bps_run (WORD_LIST *list)
         if (n > 0 && !*end) out_cols = n > 1000000 ? 1000000 : (int) n;
     }
     bps_out_cols = wide > 1 ? 0 : wide && out_cols && out_cols < 132 ? 132 : out_cols;
-    if (!no_headers)
+    /* --headers: the header again after every screen of rows: --rows,
+       else an exported LINES, else 24 lines (r85-a3-013). */
+    bps_hdr_every = bps_hdr_left = 0;
+    if (multi_headers && !no_headers) {
+        if (!screen_rows) {
+            SHELL_VAR *lv = find_variable ("LINES");
+            const char *ls = lv && exported_p (lv) && !invisible_p (lv) && !array_p (lv)
+                             && !assoc_p (lv) ? value_cell (lv) : NULL;
+            char *end;
+            long n = ls && *ls ? strtol (ls, &end, 10) : 0;
+            screen_rows = n > 0 && !*end ? (n > 1000000 ? 1000000 : (int) n) : 24;
+        }
+        bps_hdr_every = bps_hdr_left = screen_rows - 1;
+        bps_hdr_cols = cols;
+        bps_hdr_n = n_cols;
+        bps_print_header_always (cols, n_cols);
+    } else if (!no_headers)
         bps_print_header (cols, n_cols);
     if (forest && procs.n > 0) {
         size_t *order = malloc (procs.n * sizeof *order);
@@ -2534,6 +2676,7 @@ bps_run (WORD_LIST *list)
             bps_print_row (&procs.v[i], cols, n_cols);
     free (procs.v);
     bps_out_cols = 0;
+    bps_hdr_every = 0;
     return rc;
 }
 
@@ -2598,6 +2741,12 @@ char *ps_doc[] = {
     "    --sort=[+|-]KEY,...  order by -o key names (- descending); also BSD k",
     "    O LIST    BSD: like -O with the command name; one-letter keys (O-p) sort",
     "    --no-headers  omit the header row (also --no-heading)",
+    "    --headers repeat the header each screen: --rows N or --lines N, else",
+    "              an exported LINES, else 24 lines",
+    "    -P        add a PSR column (processor) to the standard formats",
+    "    -D FORMAT strftime FORMAT for lstart",
+    "    --signames  signal masks as names (pending blocked ignored caught)",
+    "    --cumulative  bsdtime, %cpu, c and cp include dead children (also BSD S)",
     "    --cols N  cut the last column so lines fit N characters (also --columns,",
     "              --width; else an exported COLUMNS); -w: at least 132, -ww: no limit",
     "    -o LIST   custom columns (also --format=LIST); procps keys:",

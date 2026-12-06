@@ -22,7 +22,8 @@
     "Round 81 (r81-a3-011): BSD m lists threads after each process, like -m.",
     "r83-a3-008: -o accepts procps's documented flag, nwchan, sgi_p, wcbytes and lxc specifiers.",
     "r84-a3-005: BSD r restricts the selection to running processes (R or D); r84-a3-006: an exported PS_FORMAT is the -o list when no format option is given, and an unparsable one is ignored with procps's warning.",
-    "r85-a3-012: BSD q PIDLIST and t TTYLIST select like -q and -t; a t that ends the command line selects the terminal of ps."
+    "r85-a3-012: BSD q PIDLIST and t TTYLIST select like -q and -t; a t that ends the command line selects the terminal of ps.",
+    "r85-a3-013: -P adds PSR to the standard formats, -D FORMAT sets the lstart format, --signames shows signal masks by name, --cumulative (BSD S) adds dead children's CPU time, and --lines/--rows N set the screen height after which --headers repeats the header."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -555,6 +556,20 @@
       "script": "export LC_ALL=C\nsleep 5 & c=$!\nname() { sed -e \"s/^ *$c\\$/child/\" -e \"s/^ *$$\\$/self/\"; }\nps q $$ -o pid= | name\nps q $c,$$ -o pid= | name\nps q$$,$c -o pid= | name\nps -o pid= q $c | name\nps t - -o pid= | grep -cw \"$$\"\nps -o pid= t | grep -cw \"$$\"\nps -o pid= t- | grep -cw \"$$\"\nif ps t -o pid= >/dev/null 2>&1; then echo \"t-o rc=0\"; else echo \"t-o rc=$?\"; fi\nif ps -o pid= q >/dev/null 2>&1; then echo \"q rc=0\"; else echo \"q rc=$?\"; fi\nkill $c\nwait $c && echo w0 || echo \"w=$?\"\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r85-output-modifiers",
+      "kind": "parity",
+      "purpose": "r85-a3-013: -P puts PSR before C or the terminal in the standard formats (not the BSD u format, and an error with -o or -O); -D takes the next word as the lstart strftime format; --lines/--rows need a positive number and make --headers repeat the header every screen (also an exported LINES); --signames names the signals of a mask (masks below 10, which procps 4.0.4 also decodes correctly) in left-aligned 27-column fields; --cumulative and BSD S add a reaped child's CPU time to %CPU (bsdtime and c too).",
+      "requires": [
+        "ps",
+        "sleep",
+        "sed"
+      ],
+      "script": "export LC_ALL=C TZ=UTC\nsleep 8 & c=$!\nnm() { sed -e \"s/^ *$c\\$/child/\" -e \"s/^ *$$\\$/self/\"; }\nhdr() { local out; out=$(\"$@\"); echo \"[${out%%$'\\n'*}]\"; }\nfor o in -P -fP -FP -lP -jP -lFP -PL -PT \"-P x\" \"-P u\" \"-P -P\"; do hdr ps $o -p $$; done\nPS_FORMAT=pid,comm hdr ps -P -p $$\nfor o in \"-P -o pid\" \"-PO ni\" \"-P O ni\" \"-D%Y -o pid\" \"--rows 0\" \"--rows=-3\" \"--lines 3x\" \"--lines=\" \"--cumulative=1\"; do\n  if ps $o -p $$ >/dev/null 2>&1; then echo \"$o rc=0\"; else echo \"$o rc=$?\"; fi\ndone\nif ps -o pid -p $$ -D >/dev/null 2>&1; then echo \"D-last rc=0\"; else echo \"D-last rc=$?\"; fi\nps -D %Y -o lstart= -p $$ | sed 's/[0-9]/9/g'\nps -D 'at %Y-%m' -o lstart,pid= -p $$ | sed -e 's/[0-9]/9/g'\nps --rows 3 -o pid -p $$,$c | nm\nps --headers --rows 3 -o pid= -p $$,$c | nm\nps --headers --rows=2 -o pid -p $$,$c | nm\nps --headers --lines 1 -o pid -p $$,$c | nm\nLINES=2 ps --headers -o pid -p $$,$c | nm\n(trap '' HUP ILL; ps --signames -o ignored,pending -p $BASHPID; :)\n(trap '' INT; ps --signames -o ignored=,ignored:5,pid= -p $BASHPID; :) | sed \"s/ [0-9]*\\$/ P/\"\n(trap '' INT; ps --signames s -p $BASHPID; :) | sed -n 1p\n( end=$((SECONDS + 2)); while (( SECONDS < end )); do :; done )\nfor o in \"\" --cumulative S; do t=$(ps $o -o pcpu= -p $$); t=${t%%.*}; (( t < 20 )) && echo \"${o:-plain} none\" || echo \"${o:-plain} children\"; done\nkill $c\nwait $c && echo w0 || echo \"w=$?\"\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
