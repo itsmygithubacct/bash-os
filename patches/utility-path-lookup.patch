@@ -1,0 +1,258 @@
+--- builtins/hash.def
++++ builtins/hash.def
+@@ -217,7 +217,11 @@
+   char *full_path;
+
+   rv = 0;
+-  if (find_function (w) == 0 && find_shell_builtin (w) == 0)
++  /* bash-os: a builtin standing in for a program is hashed, or reported
++     not found, as that program would be when PATH does not lead to the
++     builtin (findcmd.c). */
++  if (find_function (w) == 0 && (find_shell_builtin (w) == 0 ||
++      bashos_utility_lookup (w, 0, (char **)NULL) != BASHOS_UTIL_BUILTIN))
+     {
+       phash_remove (w);
+       full_path = find_user_command (w);
+--- builtins/type.def
++++ builtins/type.def
+@@ -309,6 +309,12 @@
+	return (1);
+     }
+
++  /* bash-os: a builtin that stands in for a program is reported only when
++     running NAME would run it; otherwise PATH decides, below (findcmd.c). */
++  if (skipbuiltin == 0 && ((dflags & CDESC_FORCE_PATH) == 0) &&
++      bashos_utility_lookup (command, (dflags & CDESC_STDPATH) ? CMDSRCH_STDPATH : 0, (char **)NULL) != BASHOS_UTIL_BUILTIN)
++    skipbuiltin = 1;
++
+   /* Command is a builtin? */
+   /* find_shell_builtin sets current_builtin as a side effect */
+   if (skipbuiltin == 0 && ((dflags & CDESC_FORCE_PATH) == 0) && find_shell_builtin (command))
+--- error.c
++++ error.c
+@@ -133,17 +133,52 @@
+    "SCRIPT: line N: NAME: " form. */
+ extern const char *const bashos_standalone_builtins[] __attribute__ ((weak));
+
++/* bash-os: the number of names in that table, and the position of CMD in
++   it or -1. The table is sorted (build.sh), so this is a binary search:
++   the shell asks for every builtin it runs (findcmd.c). */
+ int
+-bashos_standalone_command (const char *cmd)
++bashos_standalone_count (void)
+ {
++  static int count = -1;
+   const char *const *p;
+
++  if (count < 0)
++    {
++      count = 0;
++      if (bashos_standalone_builtins)
++	for (p = bashos_standalone_builtins; *p; p++)
++	  count++;
++    }
++  return count;
++}
++
++int
++bashos_standalone_index (const char *cmd)
++{
++  int lo, hi, mid, c;
++
+   if (cmd == 0 || *cmd == '\0' || bashos_standalone_builtins == 0)
+-    return 0;
+-  for (p = bashos_standalone_builtins; *p; p++)
+-    if (STREQ (*p, cmd))
+-      return 1;
+-  return 0;
++    return -1;
++  lo = 0;
++  hi = bashos_standalone_count () - 1;
++  while (lo <= hi)
++    {
++      mid = lo + (hi - lo) / 2;
++      c = strcmp (cmd, bashos_standalone_builtins[mid]);
++      if (c == 0)
++	return mid;
++      if (c < 0)
++	hi = mid - 1;
++      else
++	lo = mid + 1;
++    }
++  return -1;
++}
++
++int
++bashos_standalone_command (const char *cmd)
++{
++  return (bashos_standalone_index (cmd) >= 0);
+ }
+
+ static void
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -4911,6 +4911,16 @@
+   if (func == 0 && builtin == 0)
+     builtin = find_shell_builtin (this_command_name);
+
++  /* bash-os: a builtin that stands in for a program (head, sort, cat, ...)
++     gives way to what PATH finds for that name: a wrapper or stub earlier
++     in PATH runs as a program, and where the image installs the command a
++     PATH without it is "command not found" (findcmd.c). */
++  if (builtin && func == 0 &&
++      bashos_utility_lookup (this_command_name,
++			     CMDSRCH_HASH | ((cmdflags & CMD_STDPATH) ? CMDSRCH_STDPATH : 0),
++			     (char **)NULL) != BASHOS_UTIL_BUILTIN)
++    builtin = 0;
++
+   last_shell_builtin = this_shell_builtin;
+   this_shell_builtin = builtin;
+
+--- findcmd.c
++++ findcmd.c
+@@ -344,6 +344,127 @@
+    If (FLAGS&CMDSRCH_STDPATH) is non-zero, we are running in a `command -p'
+    environment and should use the Posix standard path.
+    Returns a newly-allocated string. */
++/* bash-os: a builtin that stands in for an external command (head, sort,
++   cat, ls, ...; config/standalone-commands.list) is subject to PATH as the
++   program would be, so a wrapper or test stub earlier in PATH runs instead.
++   The builtin runs in this process when PATH finds the system's own entry
++   for NAME (/bin/NAME, /usr/bin/NAME, /sbin/NAME or /usr/sbin/NAME: the
++   image's shim for the same builtin), and also when PATH finds nothing and
++   the system has no image shim for NAME, so a bash-os shell with an empty
++   PATH and no utilities installed keeps its commands. On a system whose
++   standard directories link NAME to the image shim (/bin/_bash_shim), a
++   PATH without NAME means "command not found", as with the program.
++   Bash's own builtins, functions, `builtin NAME' and sh/dash mode (where
++   these builtins are disabled) are not affected.
++
++   FLAGS are search_for_command's (CMDSRCH_HASH remembers what was found).
++   Returns BASHOS_UTIL_BUILTIN, BASHOS_UTIL_FILE (with the path in *PATHP
++   when PATHP is non-null, for the caller to free) or BASHOS_UTIL_NONE. */
++static const char *const bashos_system_dirs[] = {
++  "/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/", (const char *)NULL
++};
++
++static int
++bashos_system_entry (const char *path, const char *name)
++{
++  const char *const *d;
++  size_t len;
++
++  for (d = bashos_system_dirs; *d; d++)
++    {
++      len = strlen (*d);
++      if (strncmp (path, *d, len) == 0 && STREQ (path + len, name))
++	return 1;
++    }
++  return 0;
++}
++
++/* Whether a standard directory links NAME, entry INDEX of the standalone
++   table, to the image shim. The image does not change while a shell runs,
++   so each name is looked at once. */
++static int
++bashos_image_shim_installed (const char *name, int index)
++{
++  static char *known;		/* per name: 0 not yet, 1 no, 2 yes */
++  const char *const *d;
++  char path[PATH_MAX], target[PATH_MAX];
++  const char *base;
++  ssize_t n;
++  int found;
++
++  if (known == 0 && bashos_standalone_count () > 0)
++    known = (char *)calloc (bashos_standalone_count (), 1);
++  if (known && index >= 0 && known[index])
++    return (known[index] == 2);
++
++  found = 0;
++  for (d = bashos_system_dirs; found == 0 && *d; d++)
++    {
++      if (strlen (*d) + strlen (name) >= sizeof (path))
++	continue;
++      strcpy (path, *d);
++      strcat (path, name);
++      n = readlink (path, target, sizeof (target) - 1);
++      if (n <= 0)
++	continue;
++      target[n] = '\0';
++      base = strrchr (target, '/');
++      base = base ? base + 1 : target;
++      if (STREQ (base, "_bash_shim"))
++	found = 1;
++    }
++  if (known && index >= 0)
++    known[index] = found ? 2 : 1;
++  return (found);
++}
++
++int
++bashos_utility_lookup (const char *name, int flags, char **pathp)
++{
++  BUCKET_CONTENTS *item;
++  char *path;
++  int hits, index;
++
++  if (pathp)
++    *pathp = (char *)NULL;
++  if (bashos_dash_mode || name == 0 || *name == '\0' || absolute_program (name) ||
++      (index = bashos_standalone_index (name)) < 0)
++    return (BASHOS_UTIL_BUILTIN);
++
++  /* With CMDSRCH_HASH the caller runs what is found, and that lookup
++     counts the hash table hit; note the count to undo this search's. */
++  hits = -1;
++  if ((flags & CMDSRCH_HASH) && hashing_enabled && hashed_filenames &&
++      (item = hash_search (name, hashed_filenames, 0)))
++    hits = --item->times_found;
++
++  path = search_for_command (name, flags);
++  if (path && bashos_system_entry (path, name))
++    {
++      free (path);
++      return (BASHOS_UTIL_BUILTIN);
++    }
++  /* With PATH unset, search_for_command hands back NAME itself. A file
++     that is found but cannot be run counts only where the image installs
++     NAME: running it then fails as it would for the program. */
++  if (path && (file_status (path) & FS_EXECABLE) == 0 &&
++      (STREQ (path, name) || bashos_image_shim_installed (name, index) == 0))
++    {
++      free (path);
++      path = (char *)NULL;
++    }
++  if (path == 0)
++    return (bashos_image_shim_installed (name, index) ? BASHOS_UTIL_NONE : BASHOS_UTIL_BUILTIN);
++  if ((flags & CMDSRCH_HASH) && hashing_enabled && hashed_filenames &&
++      (item = hash_search (name, hashed_filenames, 0)))
++    item->times_found = hits > 0 ? hits : 0;
++  if (pathp)
++    *pathp = path;
++  else
++    free (path);
++  return (BASHOS_UTIL_FILE);
++}
++
+ char *
+ search_for_command (const char *pathname, int flags)
+ {
+--- findcmd.h
++++ findcmd.h
+@@ -42,6 +42,16 @@
+
+ extern int dot_found_in_search;
+
++/* bash-os: how a builtin that stands in for an external command (head,
++   sort, cat, ...) is found by name. See findcmd.c. */
++#define BASHOS_UTIL_BUILTIN	0	/* run the builtin */
++#define BASHOS_UTIL_FILE	1	/* run the file PATH finds instead */
++#define BASHOS_UTIL_NONE	2	/* command not found */
++extern int bashos_utility_lookup (const char *, int, char **);
++/* error.c: position in the sorted table of those names, or -1. */
++extern int bashos_standalone_index (const char *);
++extern int bashos_standalone_count (void);
++
+ /* variables managed via shopt */
+ extern int check_hashed_filenames;

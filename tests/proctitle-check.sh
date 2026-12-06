@@ -38,14 +38,15 @@ pause(){ read -r -t "$1" <> <(:) || true; }
 # The image's tools, as builtins with an empty PATH.
 img(){ "$BX" --noprofile --norc -c 'PATH=; "$@"' bash "$@"; }
 
-# The shim: name from $0, title, then the builtin of that name (sleep for
-# the long name, which has none).
+# The shim: name from $0, title, then the builtin of that name run with
+# `builtin`, as the image's _bash_shim does (by name, PATH would find this
+# shim again); sleep for the long name, which has none.
 cat > "$work/bin/_shim" <<EOF
 #!$BX
 cmd=\${0##*/}
 builtin bashproctitle -- "\$cmd" "\$@" 2>/dev/null
 echo "\$?" > "$work/title-rc.\$\$"
-case \$cmd in sleepwithalongname) sleep "\$1" ;; *) "\$cmd" "\$@" ;; esac
+case \$cmd in sleepwithalongname) builtin sleep "\$1" ;; *) builtin "\$cmd" "\$@" ;; esac
 EOF
 chmod 755 "$work/bin/_shim"
 ln -s _shim "$work/bin/sleep"

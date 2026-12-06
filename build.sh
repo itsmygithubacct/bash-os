@@ -328,6 +328,15 @@ patch -p0 -s < "$HERE/patches/initial-env-order.patch" >>"$LOG" 2>&1 \
 # ignored on entry stay ignored; interactive shells are unchanged.
 patch -p0 -s < "$HERE/patches/exec-signals.patch" >>"$LOG" 2>&1 \
   || die "exec-signals.patch did not apply (see $LOG)"
+# A builtin that stands in for a program (head, sort, cat, ...) follows
+# PATH in bash as in sh (r77-a3-007): a wrapper or stub earlier in PATH
+# runs instead, and where the image links NAME to its shim a PATH without
+# it is "command not found". PATH leading to /bin, /usr/bin, /sbin or
+# /usr/sbin NAME runs the builtin in-process; so does a PATH that finds
+# nothing on a system with no image shim for NAME. type, command -v and
+# hash report the same choice.
+patch -p0 -s < "$HERE/patches/utility-path-lookup.patch" >>"$LOG" 2>&1 \
+  || die "utility-path-lookup.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]
