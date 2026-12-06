@@ -62,6 +62,7 @@
 #include <pwd.h>
 #include <grp.h>
 #include <time.h>
+#include <locale.h>
 #include <stdarg.h>
 #include <fnmatch.h>
 #include <wchar.h>
@@ -4061,6 +4062,26 @@ static const int bl_quoting_vals[] =
   BL_Q_SHELL_ESCAPE_ALWAYS, BL_Q_C, BL_Q_C_MAYBE, BL_Q_ESCAPE,
   BL_Q_LOCALE, BL_Q_CLOCALE };
 
+/* gnulib hard_locale (LC_TIME): true unless LC_TIME is C or POSIX.  musl
+   reports LC_TIME of C.UTF-8 as "C" (only its LC_CTYPE differs), where
+   glibc reports "C.UTF-8"; so a C.* name in the governing variable
+   (LC_ALL, else LC_TIME, else LANG) also counts, as it does with GNU ls.  */
+static int
+bl_hard_time_locale (void)
+{
+    const char *lc = setlocale (LC_TIME, NULL);
+    if (lc && strcmp (lc, "C") != 0 && strcmp (lc, "POSIX") != 0)
+        return 1;
+    static const char *const vars[] = { "LC_ALL", "LC_TIME", "LANG" };
+    for (size_t i = 0; i < sizeof vars / sizeof vars[0]; i++)
+    {
+        const char *v = getenv (vars[i]);
+        if (v && *v)
+            return strncmp (v, "C.", 2) == 0 && lc && strcmp (lc, "C") == 0;
+    }
+    return 0;
+}
+
 /* gnulib-argmatch-shaped lookup: exact match, else unambiguous prefix
    (prefixes hitting several distinct values are ambiguous).  Returns
    the matched value, or prints the GNU diagnostic and returns -1.  */
@@ -4813,11 +4834,16 @@ ls_builtin (WORD_LIST *list)
             style = "locale";
 
         int use_defaults = 0;
-        if (strncmp (style, "posix-", 6) == 0)
+        /* posix-STYLE means STYLE, except that the POSIX format is kept
+           when LC_TIME is the C/POSIX locale (gnulib hard_locale).  */
+        while (strncmp (style, "posix-", 6) == 0)
         {
-            /* posix- styles take effect only outside the C locale;
-               bash-os runs in the C locale, so keep the defaults.  */
-            use_defaults = 1;
+            if (!bl_hard_time_locale ())
+            {
+                use_defaults = 1;
+                break;
+            }
+            style += 6;
         }
         if (!use_defaults)
         {
