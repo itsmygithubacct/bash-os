@@ -277,6 +277,14 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     if (in < 0) { builtin_error("%s: %s", file, strerror(errno)); return 1; }
     struct stat st;
     if (fstat(in, &st)) { if (in) close(in); return 1; }
+    /* O_NONBLOCK only keeps the open of a FIFO without a writer from
+       waiting. The data is read blocking, as GNU gzip does after EAGAIN:
+       a pipe given by path (/dev/stdin, <(...)) may not have it yet
+       (r80-a3-011). */
+    if (!from_stdin) {
+        int fl = fcntl(in, F_GETFL);
+        if (fl >= 0 && (fl & O_NONBLOCK)) fcntl(in, F_SETFL, fl & ~O_NONBLOCK);
+    }
     /* GNU gzip's wording for each refusal, a warning (status 2), also for
        a special file met under -r (a5-073, a5-085). */
     if (!filter && !S_ISREG(st.st_mode)) {
