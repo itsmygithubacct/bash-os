@@ -49,10 +49,22 @@ bc_print_help (void)
         puts (*p);
 }
 
+/* Operand names for read-error diagnostics, index 0 = FILE1. */
+static const char *bc_names[2];
+
+/* Read one record. A read error (a directory operand gives EISDIR) is not
+   end of file: as GNU comm does, report it against the operand and fail
+   (round 79, a3-001). Returns -1 at EOF, -2 on a read error. */
 static ssize_t
-bc_read_record (struct bc_line *line, FILE *f, int delim)
+bc_read_record (struct bc_line *line, FILE *f, int delim, int file_no)
 {
+    errno = 0;
     line->len = getdelim (&line->buf, &line->cap, delim, f);
+    if (line->len == -1 && ferror (f)) {
+        int error = errno ? errno : EIO;
+        builtin_error ("%s: %s", bc_names[file_no - 1], strerror (error));
+        return -2;
+    }
     return line->len;
 }
 
@@ -185,7 +197,9 @@ bc_advance (FILE *f, struct bc_line *line, struct bc_line *prev,
     bc_swap_line (prev2, prev);
     bc_swap_line (prev, line);
 
-    ssize_t n = bc_read_record (line, f, delim);
+    ssize_t n = bc_read_record (line, f, delim, file_no);
+    if (n == -2)
+        return EXECUTION_FAILURE;
     if (n == -1) {
         /* As GNU comm does: at end of file re-check the last two lines,
            since an unpairable line may have turned up after they were
@@ -206,14 +220,16 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
     struct bc_line la = {0}, lb = {0}, prev_a = {0}, prev_b = {0};
     struct bc_line prev2_a = {0}, prev2_b = {0};
     prev_a.len = prev_b.len = prev2_a.len = prev2_b.len = -1;
-    ssize_t na = bc_read_record (&la, fa, delim);
-    ssize_t nb = bc_read_record (&lb, fb, delim);
+    ssize_t na = bc_read_record (&la, fa, delim, 1);
+    ssize_t nb = na == -2 ? -2 : bc_read_record (&lb, fb, delim, 2);
     unsigned long total[3] = {0, 0, 0};
     int issued[2] = {0, 0};
     int disorder = 0;
     int seen_unpairable = 0;
     int out_err = 0;
     struct bc_obuf ob = { .n = 0, .err = &out_err };
+    if (na == -2 || nb == -2)
+        goto fail;
     /* POSIX column prefixes: col 1 = no tab, col 2 = 1 tab, col 3 = 2 tabs. */
     while (!out_err && (na != -1 || nb != -1)) {
         int cmp;
@@ -413,6 +429,8 @@ comm_main (WORD_LIST *list)
     }
     const char *p1 = list->word->word;
     const char *p2 = list->next->word->word;
+    bc_names[0] = p1;
+    bc_names[1] = p2;
     if (!strcmp (p1, "-") && !strcmp (p2, "-")) {
         builtin_error ("standard input is listed more than once");
         return EXECUTION_FAILURE;

@@ -80,5 +80,15 @@ LC_ALL=C B comm u3 c3 >/dev/null 2>"$d/u.err"; rc=$?
 [[ $rc == 0 && ! -s $d/u.err ]] && ok "disorder paired in both files is not reported (as GNU)" \
   || no "paired rc=$rc err=$(cat "$d/u.err")"
 
+# r79-a3-001: a directory operand is a read error, not an empty file: GNU
+# reports "NAME: Is a directory" before any output and fails.
+mkdir -p dirop
+for args in "left dirop" "dirop left"; do
+  LC_ALL=C B comm $args >"$d/dir.out" 2>"$d/dir.err"; rc=$?
+  [[ $rc == 1 && ! -s $d/dir.out ]] && grep -qx 'comm: dirop: Is a directory' "$d/dir.err" \
+    && ok "comm $args fails with Is a directory" \
+    || no "comm $args rc=$rc out=$(tr '\n' ' ' <"$d/dir.out") err=$(cat "$d/dir.err")"
+done
+
 echo "comm-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))
