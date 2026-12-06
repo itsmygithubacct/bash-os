@@ -774,8 +774,9 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
         {
           char *end; long lv = strtol (w + 1, &end, 10);
           /* A level above the maximum is lowered to it below, with a
-             warning, as zstd does (r80-a3-005). */
-          if (*end || lv < 1) { builtin_error ("%s: compression level must be 1..19, or up to 22 with --ultra", w); return EX_USAGE; }
+             warning, as zstd does (r80-a3-005). Level 0 is libzstd's
+             default level, 3, as with zstd -0 (r81-a3-001). */
+          if (*end) { builtin_error ("%s: compression level must be 1..19, or up to 22 with --ultra", w); return EX_USAGE; }
           o.level = lv > 23 ? 23 : (int) lv; continue;
         }
       for (p = w + 1; *p && !done; p++)
@@ -912,7 +913,7 @@ char *zstd_doc[] = {
   "mode and modification time. \"-\" reads stdin and writes stdout.",
   "With no FILE, read standard input. -dcf passes unrecognized input through.",
   "",
-  "  -1 .. -19    compression level (default 3)",
+  "  -1 .. -19    compression level (default 3; -0 is the default too)",
   "  -d           decompress",
   "  -c           write to standard output, keep the source",
   "  -o OUT       name the target; with several inputs and -f, all go into OUT",
