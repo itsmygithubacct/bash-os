@@ -145,6 +145,8 @@ static char *bw_prev_buf = NULL;
 static size_t bw_prev_len = 0;
 static unsigned long bw_iter = 0;
 
+#define BW_OPT_NO_COLOR '\001'
+
 static int
 bw_normalize_long_options (WORD_LIST *list)
 {
@@ -160,7 +162,10 @@ bw_normalize_long_options (WORD_LIST *list)
         { "--beep", 'b' }, { "--errexit", 'e' }, { "--differences", 'd' },
         { "--color", 'c' }, { "--no-wrap", 'w' },
         { "--interval", 'n' }, { "--no-title", 't' }, { "--precise", 'p' },
-        { "--version", 'v' }
+        { "--version", 'v' }, { "--no-rerun", 'r' },
+        /* procps -C is --no-color, but -C FILE is taken here (capture), so
+           the long form maps to an internal letter no user types. */
+        { "--no-color", BW_OPT_NO_COLOR }
       };
       if (strcmp (w, "--differences=permanent") == 0)
         {
@@ -704,7 +709,7 @@ watch_builtin (WORD_LIST *list)
   if (bw_normalize_long_options (list) < 0)
     BW_CLEANUP_AND_RETURN (EXECUTION_FAILURE);
   reset_internal_getopt ();
-  while ((opt = internal_getopt (list, "n:xbegdtpvC:q:cw")) != -1)
+  while ((opt = internal_getopt (list, "n:xbegdtpvC:q:cwr\001")) != -1)
     {
       switch (opt)
         {
@@ -719,7 +724,13 @@ watch_builtin (WORD_LIST *list)
           exec_form = 1;
           break;
         case 'c':
-          /* Colour sequences already reach the terminal unchanged. */
+        case BW_OPT_NO_COLOR:
+          /* Colour sequences already reach the terminal unchanged; there is
+             no interpreting layer for --color or --no-color to switch. */
+          break;
+        case 'r':
+          /* --no-rerun: a resize already redraws the last output without
+             running the command again. */
           break;
         case 'w':
           bw_no_wrap = 1;
@@ -916,6 +927,10 @@ char *watch_doc[] = {
   "    watch -e CMD [ARGS...]           exit with status 8 when CMD exits",
   "                                         non-zero",
   "    watch -c CMD [ARGS...]           pass colour sequences through (--color)",
+  "    watch --no-color CMD [ARGS...]   accepted; colour sequences are",
+  "                                         passed through either way",
+  "    watch -r|--no-rerun CMD [...]    do not rerun CMD on a terminal",
+  "                                         resize (resizes only redraw)",
   "    watch -w CMD [ARGS...]           cut long lines at the terminal width",
   "                                         (--no-wrap); --differences=permanent",
   "                                         highlights against the first output",

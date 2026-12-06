@@ -6,7 +6,8 @@
     "Bash registration and help metadata (not operation coverage).",
     "Five independent Procps-ng parser rejection comparisons.",
     "Bounded single failed child with -e/-x, two deterministic frames with -g, and two-frame custom -d/-C capture in private relative files.",
-    "r80-a3-007: -e exits with status 8 when the command fails, compared with procps watch with stdout and stdin not terminals."
+    "r80-a3-007: -e exits with status 8 when the command fails, compared with procps watch with stdout and stdin not terminals.",
+    "r85-a3-010: --no-color, -r and --no-rerun are accepted."
   ],
   "exclusions": [
     "No unbounded monitor, host process signals, host system mutations, or network activity.",
@@ -148,6 +149,17 @@
         "watch"
       ],
       "script": "export TERM=dumb\nrc=0; watch -e -n 0.01 false </dev/null >/dev/null 2>&1 || rc=$?; echo \"-e false rc=$rc\"\nrc=0; watch --errexit -n 0.01 -x false </dev/null >/dev/null 2>&1 || rc=$?; echo \"--errexit -x false rc=$rc\"\nrc=0; watch -e -n 0.01 'exit 3' </dev/null >/dev/null 2>&1 || rc=$?; echo \"-e exit 3 rc=$rc\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r85-no-color-no-rerun",
+      "kind": "parity",
+      "purpose": "r85-a3-010: --no-color, -r and --no-rerun are accepted as procps-ng 4.0.4 accepts them (with -c and --color as controls); -g ends each run after the second, changed frame. The screen output is discarded because procps draws it with curses.",
+      "requires": [
+        "watch"
+      ],
+      "script": "export TERM=dumb\nfor o in -c --color --no-color -r --no-rerun; do rc=0; watch $o -t -g -n 0.05 'if test -f s; then echo 2; else : > s; echo 1; fi' </dev/null >/dev/null 2>&1 || rc=$?; rm -f s; echo \"$o rc=$rc\"; done\n",
       "expected_status": 0,
       "stderr": "empty"
     }
