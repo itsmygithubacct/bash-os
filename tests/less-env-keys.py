@@ -276,6 +276,22 @@ class LessKeys(LessCase):
                 self.assertEqual(page[0], "EDITED 5" if name == "in-place" else "new 4")
                 self.assertEqual(prompts(raw)[-1], "f (END)" if name == "in-place" else "f")
 
+    def test_use_color(self):
+        """r80-a2-015: --use-color draws the prompt, messages and search
+        matches in their colours, by default or as -D sets."""
+        raw, status = run("less --use-color f60", ["/5\r", "/nomatch\r", "q"], self.root)
+        self.assertIn(b"\033[30m\033[106mf60", raw)
+        self.assertIn(b"\033[30m\033[102m5\033[m\033[27m", raw)
+        self.assertIn(b"\033[30m\033[103mPattern not found", raw)
+        raw, status = run("less --use-color -DPg -DSr -DE-y f60", ["/5\r", "/nomatch\r", "q"],
+                          self.root)
+        self.assertIn(b"\033[32mf60", raw)
+        self.assertIn(b"\033[31m5\033[m\033[27m", raw)
+        self.assertIn(b"\033[43mPattern not found", raw)
+        raw, status = run("less -DSr f60", ["/5\r", "q"], self.root)
+        self.assertIn(b"\033[7m5\033[27m", raw)
+        self.assertIn(b"\033[7mf60", raw)
+
 
 if __name__ == "__main__":
     unittest.main()

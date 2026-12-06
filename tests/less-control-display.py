@@ -65,6 +65,23 @@ CASES = [
     ("tab-list-decreasing", b"a\tb\tc\n", "-F -x6,2", b"a     b     c\r\n"),
     ("LESS-R", b"\033[32mg\033[m\n", "-F",
      b"\033[32mg\033[m\033[m\r\n"),
+    # r80-a2-015: line numbers are bold; --use-color colours them and the
+    # control characters, by default or as -D sets.
+    ("numbers", b"x\ny\n", "-F -N",
+     b"      \033[1m1\033[0m x\r\n      \033[1m2\033[0m y\r\n"),
+    ("color-numbers", b"x\n", "-F --use-color -N",
+     b"      \033[1m\033[36m1\033[m\033[0m x\r\n"),
+    ("color-numbers-D", b"x\n", "-F --use-color -DNr -N",
+     b"      \033[1m\033[31m1\033[m\033[0m x\r\n"),
+    ("color-numbers-bg-bold", b"x\n", "-F --use-color -DN-Rd -N",
+     b"      \033[1m\033[101m\033[1m1\033[m\033[0m x\r\n"),
+    ("color-numbers-256", b"x\n", "-F --use-color -DN31.44 -N",
+     b"      \033[1m\033[38;5;31m\033[48;5;44m1\033[m\033[0m x\r\n"),
+    ("color-control", b"a\001b\033c\200d\n", "-F --use-color",
+     b"a\033[30m\033[101m^A\033[m\033[27mb\033[30m\033[101mESC\033[m\033[27m"
+     b"c\033[30m\033[101m<80>\033[m\033[27md\r\n"),
+    ("color-control-D", b"a\001b\n", "-F --use-color -DCg",
+     b"a\033[32m^A\033[m\033[27mb\r\n"),
 ]
 
 

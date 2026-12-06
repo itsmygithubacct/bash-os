@@ -488,7 +488,9 @@ static int bl_row_room;
    raw too; overstrike and <XX> stay, as in less 668. The attribute
    sequences are xterm/ECMA-48 ones (less uses the terminal's so/se,
    md/me and us/ue). */
-enum { BL_ATTR_NONE, BL_ATTR_BOLD, BL_ATTR_UNDERLINE, BL_ATTR_STANDOUT };
+enum { BL_ATTR_NONE, BL_ATTR_BOLD, BL_ATTR_UNDERLINE, BL_ATTR_STANDOUT,
+       /* Shown in standout, or in their --use-color colour. */
+       BL_ATTR_CTRL, BL_ATTR_SEARCH, BL_ATTR_RSCROLL, BL_NATTR };
 
 typedef struct {
     int attr;              /* attribute currently switched on */
@@ -505,8 +507,20 @@ static int bl_measuring;
 /* The strings that start and end bold, underline and standout: the
    terminal's md/me, us/ue and so/se, which LESS_TERMCAP_xx overrides, and
    a -Dd/-Du/-Ds colour (a4-115). Index by BL_ATTR_*. */
-static char bl_attr_on[4][64] = { "", "\033[1m", "\033[4m", "\033[7m" };
-static char bl_attr_off[4][64] = { "", "\033[0m", "\033[24m", "\033[27m" };
+static char bl_attr_on[BL_NATTR][64] = { "", "\033[1m", "\033[4m", "\033[7m" };
+static char bl_attr_off[BL_NATTR][64] = { "", "\033[0m", "\033[24m", "\033[27m" };
+
+/* --use-color: the parts of the screen less 668 colours, their -D
+   letters and default colours: line numbers, the prompt, errors and
+   messages, control characters, search matches and the rscroll mark
+   (r80-a2-015). */
+enum { BL_COL_N, BL_COL_P, BL_COL_E, BL_COL_C, BL_COL_S, BL_COL_R, BL_NCOL };
+static const char bl_col_letters[] = "NPECSR";
+static const char *const bl_col_default[BL_NCOL] = { "c", "kC", "kY", "kR", "kG", "kc" };
+static int bl_use_color;
+static char bl_col_spec[BL_NCOL][32];   /* from -D; empty for the default */
+static char bl_col_sgr[BL_NCOL][64];
+static char bl_bold_end[64];            /* md's end, before any -Dd */
 
 /* The SGR colour for less's colour letters (k r g y b m c w; capitals are
    the bright ones), or -1. */
@@ -518,11 +532,85 @@ bl_color_code (int ch)
     return (int) (p - l) + (isupper (ch) ? 90 : 30);
 }
 
+/* The SGR sequences for a less 668 colour SPEC into OUT: 4-bit
+   [+]FG[BG] with the colour letters ("-" for none; capitals are the
+   bright ones) and then attributes d or * (bold), u or _ (underline),
+   s or ~ (standout), l or & (blink); or 8-bit [N][.M]. -1 when SPEC
+   is not a colour. */
+static int
+bl_color_sgr (const char *spec, char *out, size_t sz)
+{
+    size_t n = 0;
+    out[0] = '\0';
+    if (isdigit ((unsigned char) *spec) || (*spec == '.' && isdigit ((unsigned char) spec[1])))
+    {
+        char *end;
+        if (*spec != '.')
+        {
+            long fg = strtol (spec, &end, 10);
+            if (fg > 255) return -1;
+            n += (size_t) snprintf (out + n, sz - n, "\033[38;5;%ldm", fg);
+            spec = end;
+        }
+        if (*spec == '.')
+        {
+            if (!isdigit ((unsigned char) spec[1])) return -1;
+            long bg = strtol (spec + 1, &end, 10);
+            if (bg > 255) return -1;
+            if (n < sz) n += (size_t) snprintf (out + n, sz - n, "\033[48;5;%ldm", bg);
+            spec = end;
+        }
+        return *spec ? -1 : 0;
+    }
+    if (*spec == '+') spec++;
+    for (int k = 0; k < 2 && *spec; k++, spec++)
+    {
+        int code = bl_color_code (*spec);
+        if (*spec == '-') continue;
+        if (code < 0) break;
+        if (n < sz) n += (size_t) snprintf (out + n, sz - n, "\033[%dm", code + (k ? 10 : 0));
+    }
+    for (; *spec; spec++)
+    {
+        const char *a = strchr ("d*u_s~l&", *spec);
+        if (!a) return -1;
+        static const int sgr[] = { 1, 1, 4, 4, 7, 7, 5, 5 };
+        if (n < sz) n += (size_t) snprintf (out + n, sz - n, "\033[%dm", sgr[a - "d*u_s~l&"]);
+    }
+    return 0;
+}
+
+/* --use-color's sequences, after the options are read. Without it the
+   control characters, matches and the rscroll mark stay in standout. */
+static void
+bl_color_finish (void)
+{
+    if (!bl_use_color || bl_dumb) { bl_use_color = 0; return; }
+    for (int i = 0; i < BL_NCOL; i++)
+        if (!bl_col_spec[i][0] || bl_color_sgr (bl_col_spec[i], bl_col_sgr[i], sizeof bl_col_sgr[i]) < 0)
+            bl_color_sgr (bl_col_default[i], bl_col_sgr[i], sizeof bl_col_sgr[i]);
+    static const int parts[] = { BL_COL_C, BL_COL_S, BL_COL_R };
+    for (int i = 0; i < 3; i++)
+    {
+        strcpy (bl_attr_on[BL_ATTR_CTRL + i], bl_col_sgr[parts[i]]);
+        snprintf (bl_attr_off[BL_ATTR_CTRL + i], sizeof bl_attr_off[0], "\033[m%s",
+                  bl_attr_off[BL_ATTR_STANDOUT]);
+    }
+}
+
 /* -D x COLOR: x is d (bold), u (underline) or s (standout); COLOR is
-   [+]FG[.BG]. With + the colour is added to the attribute. */
+   [+]FG[.BG]. With + the colour is added to the attribute. The letters
+   of --use-color's parts keep their colour for bl_color_finish; less's
+   other colour letters are accepted. */
 static void
 bl_set_color (const char *spec)
 {
+    const char *part = spec[0] ? strchr (bl_col_letters, spec[0]) : NULL;
+    if (part)
+    {
+        snprintf (bl_col_spec[part - bl_col_letters], sizeof bl_col_spec[0], "%s", spec + 1);
+        return;
+    }
     int idx = spec[0] == 'd' ? BL_ATTR_BOLD : spec[0] == 'u' ? BL_ATTR_UNDERLINE
             : spec[0] == 's' ? BL_ATTR_STANDOUT : 0;
     if (!idx || !spec[1] || bl_dumb) return;
@@ -568,14 +656,35 @@ bl_attr_setup (void)
     if (bl_dumb)
         for (int i = 1; i < 4; i++)
             bl_attr_on[i][0] = bl_attr_off[i][0] = '\0';
+    strcpy (bl_bold_end, bl_attr_off[BL_ATTR_BOLD]);
+    bl_use_color = 0;
+    memset (bl_col_spec, 0, sizeof bl_col_spec);
+    memset (bl_col_sgr, 0, sizeof bl_col_sgr);
+}
+
+/* A line number for -N, right-aligned in 7 columns and a space, in bold
+   as less 668 draws it, and in its colour with --use-color. Returns the
+   columns used. */
+static int
+bl_print_number (size_t number)
+{
+    char digits[32];
+    int len = snprintf (digits, sizeof digits, "%zu", number);
+    printf ("%*s", len < 7 ? 7 - len : 0, "");
+    if (bl_use_color)
+        printf ("%s%s%s\033[m%s ", bl_attr_on[BL_ATTR_BOLD], bl_col_sgr[BL_COL_N], digits, bl_bold_end);
+    else
+        printf ("%s%s%s ", bl_attr_on[BL_ATTR_BOLD], digits, bl_attr_off[BL_ATTR_BOLD]);
+    return (len < 7 ? 7 : len) + 1;
 }
 
 static void
 bl_attr (bl_out *w, int attr)
 {
+    if (!bl_use_color && attr > BL_ATTR_STANDOUT) attr = BL_ATTR_STANDOUT;
     if (w->attr == attr || bl_measuring) return;
-    if (w->attr > 0 && w->attr < 4) fputs (bl_attr_off[w->attr], stdout);
-    if (attr > 0 && attr < 4) fputs (bl_attr_on[attr], stdout);
+    if (w->attr > 0 && w->attr < BL_NATTR) fputs (bl_attr_off[w->attr], stdout);
+    if (attr > 0 && attr < BL_NATTR) fputs (bl_attr_on[attr], stdout);
     w->attr = attr;
 }
 
@@ -587,7 +696,7 @@ bl_emit (bl_out *w, const char *s, size_t n, int width, int attr)
     if (w->full) return;
     if (w->skip > 0) { w->skip = w->skip > width ? w->skip - width : 0; w->pos += width; return; }
     if (w->room > 0 && w->col + width > w->room) { w->full = 1; return; }
-    if (bl_hl_now && attr == BL_ATTR_NONE) attr = BL_ATTR_STANDOUT;
+    if (bl_hl_now && attr == BL_ATTR_NONE) attr = BL_ATTR_SEARCH;
     bl_attr (w, attr);
     if (!bl_measuring) fwrite (s, 1, n, stdout);
     w->col += width;
@@ -748,7 +857,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
 {
     int prefix = 0;
     if (o->numbers)
-        prefix = bl_measuring ? 8 : printf ("%7zu ", lineno + 1);
+        prefix = bl_measuring ? 8 : bl_print_number (lineno + 1);
     int room = cols > prefix ? cols - prefix : cols;
     size_t len = linelen;
     if (len && line[len - 1] == '\n') len--;
@@ -835,7 +944,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
         }
         if (c == 0x1b)
         {
-            bl_emit (&w, "ESC", 3, 3, BL_ATTR_STANDOUT);
+            bl_emit (&w, "ESC", 3, 3, BL_ATTR_CTRL);
             i++;
             continue;
         }
@@ -843,7 +952,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
         {
             buf[0] = '^';
             buf[1] = (char) (c == 0x7f ? '?' : c + 0x40);
-            bl_emit (&w, buf, 2, 2, BL_ATTR_STANDOUT);
+            bl_emit (&w, buf, 2, 2, BL_ATTR_CTRL);
             i++;
             continue;
         }
@@ -865,7 +974,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
                 else
                 {
                     int bn = snprintf (buf, sizeof buf, "<U+%04X>", cp);
-                    bl_emit (&w, buf, (size_t) bn, bn, BL_ATTR_STANDOUT);
+                    bl_emit (&w, buf, (size_t) bn, bn, BL_ATTR_CTRL);
                 }
                 i += n;
                 continue;
@@ -878,14 +987,14 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
             continue;
         }
         snprintf (buf, sizeof buf, "<%02X>", c);
-        bl_emit (&w, buf, 4, 4, BL_ATTR_STANDOUT);
+        bl_emit (&w, buf, 4, 4, BL_ATTR_CTRL);
         i++;
     }
     bl_hl_now = 0;
     if (marker)
     {
         char m = (char) marker;
-        bl_attr (&w, BL_ATTR_STANDOUT);
+        bl_attr (&w, BL_ATTR_RSCROLL);
         fwrite (&m, 1, 1, stdout);
         w.col++;
     }
@@ -2211,8 +2320,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (rows + 1 < prompt_row)
             prompt_row = rows + 1;
         char position[32];
-        snprintf (position, sizeof position, "\033[%d;1H\033[K\033[7m", prompt_row);
+        snprintf (position, sizeof position, "\033[%d;1H\033[K", prompt_row);
         bl_write (tty, position);
+        /* The prompt in standout, or with --use-color in the prompt's
+           colour, and a message in the error colour, as less 668. */
+        bl_write (tty, !bl_use_color ? "\033[7m"
+                       : notice && !follow ? bl_col_sgr[BL_COL_E] : bl_col_sgr[BL_COL_P]);
         /* man's page comes through a pipe: less learns its length at
            its end, and never its size. */
         if (at_end) end_known = 1;
@@ -3072,6 +3185,8 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
                 if (eq) return 3;
                 continue;
             }
+            if (letter == 1 && !strcmp (bl_less_options[found].name, "use-color"))
+                bl_use_color = 1;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "header"))
                 o->header = atoi (value) > 0 ? atoi (value) : 0;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "rscroll"))
@@ -3284,6 +3399,10 @@ bl_less_usage (void)
 {
     puts ("less [-F] [-N] [-S] [-n LINES] [FILE...]");
     puts ("less [-eEFiIMmNsSRrX] [-p PATTERN] [-x N] [-z N] [+CMD] [FILE...]");
+    puts ("  --use-color     colour line numbers, the prompt, messages, control");
+    puts ("                  characters, search matches and the rscroll mark");
+    puts ("  -Dxcolor        the colour of part x: N, P, E, C, S, R with --use-color;");
+    puts ("                  d, u, s for bold, underline and standout text");
 }
 
 int
@@ -3343,6 +3462,7 @@ less_builtin (WORD_LIST *list)
         r = bl_less_parse (&o, words, nwords, 0, files, &nfiles);
     }
     free (env);
+    bl_color_finish ();
     if (r)
     {
         if (r == 1) bl_less_usage ();
@@ -3444,6 +3564,10 @@ char *less_doc[] = {
     "    -p PATTERN  start at the first line matching PATTERN",
     "    +G, +N, +/PATTERN  start at the end, at line N, at PATTERN",
     "    -R          pass ANSI colour and OSC 8 hyperlink sequences raw",
+    "    --use-color, -Dxcolor  colour line numbers (N), the prompt (P),",
+    "                messages (E), control characters (C), search matches (S)",
+    "                and the rscroll mark (R); -Dd, -Du, -Ds colour bold,",
+    "                underline and standout text",
     "    -r          pass all control characters raw",
     "    -U          show backspace, tab and carriage return as ^H, ^I, ^M",
     "    -P PROMPT   the short prompt, in less(1)'s prompt language (%f, ?e...);",
