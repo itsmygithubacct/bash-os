@@ -41,6 +41,12 @@ B zstd -d -c nonexistent.zst 2>err; [[ $? == 1 ]] && grep -q 'No such file' err 
 B zstd -q -d text 2>err; [[ $? == 1 ]] && grep -q 'unknown suffix' err && ok "-d on a file without .zst: named error" || no "suffix"
 BASHOS_ZSTD_LIB=/nonexistent/libzstd.so.1 "$BX" -c 'PATH=; zstd -c k' >/dev/null 2>err; [[ $? == 1 ]] && grep -q 'not available' err && ok "library absent: named error, exit 1, shell unaffected" || no "library absent: $(cat err)"
 B zstd -25 k 2>/dev/null; [[ $? == 2 ]] && ok "-25 rejected (levels 1..19)" || no "level range"
+echo "== symbolic-link operands, as zstd 1.5 (r79-a3-010) =="
+printf 'link target\n' > lt; ln -s lt ll; ln -s nowhere dangling
+B zstd ll 2>err; [[ $? == 1 && ! -e ll.zst && "$(cat err)" == 'Warning : ll is a symbolic link, ignoring ' ]] && ok "a symlink operand is skipped with a warning, exit 1" || no "symlink skipped: $(cat err)"
+B zstd -q ll lt dangling 2>err; [[ $? == 0 && ! -s err && ! -e ll.zst && ! -e dangling.zst && -f lt.zst ]] && ok "-q is silent and the other operands still run" || no "symlink among others: $(cat err)"
+B zstd -q -f ll && [[ -f ll.zst ]] && ok "-f follows a symlink operand" || no "symlink with -f"
+ln -s lt.zst llz.zst; B zstd -d -c llz.zst 2>/dev/null; [[ $? == 1 ]] && [[ $(B zstdcat llz.zst) == 'link target' ]] && ok "-d skips a symlink; zstdcat follows it" || no "symlink decode"
 echo "== streaming frames and atomic destinations =="
 zstd -q --no-content-size -c text > unknown.zst
 cat empty.zst unknown.zst unknown.zst > concat.zst

@@ -369,6 +369,9 @@ done:
   return rc;
 }
 
+/* The operands left once symbolic links are skipped (bashos_zstd_run). */
+static WORD_LIST *zs_operands;
+
 struct zs_opts { int level, decompress, to_stdout, force, remove, quiet, no_content_size, check, test, recursive, exclude_compressed; const char *outname, *output_dir; long long stream_size; };
 
 /* Compress or decompress one input to its target. Returns 0 or -1. */
@@ -800,6 +803,36 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
             done = 1; break;
           default: builtin_error ("-%c: invalid option", *p); builtin_usage (); return EX_USAGE;
           }
+    }
+  /* zstd 1.5 skips a symbolic-link operand unless -f says to follow it
+     (zstdcat implies -f): a warning each, and status 1 when no operand is
+     left (r79-a3-010). A link to a FIFO is still read, as zstd reads it.
+     The kept operands go in a list of our own: the caller's is not ours
+     to relink. */
+  if (!o.force && l)
+    {
+      size_t n = 0, k = 0;
+      for (WORD_LIST *m = l; m; m = m->next) n++;
+      free (zs_operands);
+      zs_operands = malloc (n * sizeof *zs_operands);
+      if (!zs_operands) { builtin_error ("%s", strerror (ENOMEM)); return EXECUTION_FAILURE; }
+      for (WORD_LIST *m = l; m; m = m->next)
+        {
+          struct stat ls, fs; const char *w = m->word->word;
+          if (strcmp (w, "-") && lstat (w, &ls) == 0 && S_ISLNK (ls.st_mode)
+              && !(stat (w, &fs) == 0 && S_ISFIFO (fs.st_mode)))
+            {
+              if (!o.quiet || verbose)
+                fprintf (stderr, "Warning : %s is a symbolic link, ignoring \n", w);
+              continue;
+            }
+          zs_operands[k].word = m->word;
+          zs_operands[k].next = NULL;
+          if (k) zs_operands[k - 1].next = &zs_operands[k];
+          k++;
+        }
+      if (!k) return EXECUTION_FAILURE;
+      l = zs_operands;
     }
   for (WORD_LIST *m = l; m; m = m->next) nfiles++;
   /* As zstd: above 19 without --ultra is lowered to 19 with a warning. */
