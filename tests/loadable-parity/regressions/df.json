@@ -7,7 +7,8 @@
     "GNU parity for stable filesystem type, target mount point, and input file fields on a relative fixture operand.",
     "Filesystem type inclusion and exclusion filters on the fixture filesystem.",
     "Diagnostics and status for invalid output fields and a zero block size.",
-    "Nested relative operands, symlink resolution, invalid comma lists, zero-size spellings and filtered missing operands."
+    "Nested relative operands, symlink resolution, invalid comma lists, zero-size spellings and filtered missing operands.",
+    "r85-a3-008: --inodes selects inode columns as -i does."
   ],
   "exclusions": [
     "No operand enumerates the sandbox mount table, whose contents depend on the controller environment.",
@@ -32,7 +33,7 @@
       "script": "help df",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "df: df [FILE]\n    Report filesystem disk space usage.\n    \n        bashdf [-ahHiklmPT] [-B SIZE] [-t TYPE] [-x TYPE] [FILE...]\n    \n        -a   show all filesystems\n        -h   human-readable sizes (powers of 1024)\n        -H   SI human-readable sizes (powers of 1000)\n        -B SIZE  scale block output by SIZE (for example 1, K, M, G)\n        -i   list inode usage\n        -k   1024-byte blocks (POSIX default)\n        -m   1M-byte blocks\n        -l   limit listing to local filesystems\n        -P   POSIX output format\n        -t TYPE  limit listing to filesystem type\n        -T   print filesystem type\n        -x TYPE  exclude filesystem type\n        --help     show usage and exit\n        --version  show version and exit\n        --all         show all filesystems\n        --human-readable  human-readable sizes (powers of 1024)\n        --si            SI human-readable sizes (powers of 1000)\n        --block-size=SIZE  scale block output by SIZE\n        --output[=LIST] select output columns (source,size,used,avail,pcent,target,...)\n        --total       show a grand-total row\n        --sync        flush file system buffers before reading usage\n        --no-sync     read usage without flushing first (the default)\n        --local       limit listing to local filesystems\n        --type=TYPE   limit listing to filesystem type\n        --exclude-type=TYPE  exclude filesystem type\n        --print-type  print filesystem type\n    \n    No FILE: enumerate /proc/mounts. Pseudo-filesystems\n    (proc/sysfs/cgroup/etc.) are filtered out.\n"
+      "stdout": "df: df [FILE]\n    Report filesystem disk space usage.\n    \n        bashdf [-ahHiklmPT] [-B SIZE] [-t TYPE] [-x TYPE] [FILE...]\n    \n        -a   show all filesystems\n        -h   human-readable sizes (powers of 1024)\n        -H   SI human-readable sizes (powers of 1000)\n        -B SIZE  scale block output by SIZE (for example 1, K, M, G)\n        -i   list inode usage\n        -k   1024-byte blocks (POSIX default)\n        -m   1M-byte blocks\n        -l   limit listing to local filesystems\n        -P   POSIX output format\n        -t TYPE  limit listing to filesystem type\n        -T   print filesystem type\n        -x TYPE  exclude filesystem type\n        --help     show usage and exit\n        --version  show version and exit\n        --all         show all filesystems\n        --human-readable  human-readable sizes (powers of 1024)\n        --si            SI human-readable sizes (powers of 1000)\n        --block-size=SIZE  scale block output by SIZE\n        --output[=LIST] select output columns (source,size,used,avail,pcent,target,...)\n        --total       show a grand-total row\n        --sync        flush file system buffers before reading usage\n        --no-sync     read usage without flushing first (the default)\n        --local       limit listing to local filesystems\n        --type=TYPE   limit listing to filesystem type\n        --exclude-type=TYPE  exclude filesystem type\n        --print-type  print filesystem type\n        --inodes      list inode usage (same as -i)\n    \n    No FILE: enumerate /proc/mounts. Pseudo-filesystems\n    (proc/sysfs/cgroup/etc.) are filtered out.\n"
     },
     {
       "id": "df-output-filesystem-type",
@@ -231,6 +232,17 @@
       ],
       "script": "df -t tmpfs -x tmpfs .; echo rc=$?; df -t aa -t bb -x bb -x aa",
       "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "r85-inodes-long-option",
+      "kind": "parity",
+      "purpose": "r85-a3-008: --inodes is the long form of -i, alone and with --total or -h; only the header and the total row's label and field count are compared, because inode counters change between runs.",
+      "requires": [
+        "df"
+      ],
+      "script": "df -i . | sed -n 1p | tr -s ' '\ndf --inodes . | sed -n 1p | tr -s ' '\ndf -h --inodes . | sed -n 1p | tr -s ' '\nset -- $(df --inodes --total . | sed -n '$p'); echo \"$1 fields=$#\"\n",
+      "expected_status": 0,
       "stderr": "exact"
     }
   ]

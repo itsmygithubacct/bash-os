@@ -951,6 +951,10 @@ df_builtin (WORD_LIST *list)
             o.totalflag = 1;
             continue;
         }
+        if (strcmp (w, "--inodes") == 0) {
+            o.iflag = 1;
+            continue;
+        }
         if (strcmp (w, "--no-sync") == 0) { do_sync = 0; continue; }
         if (strcmp (w, "--sync") == 0) { do_sync = 1; continue; }
         if (strcmp (w, "--portability") == 0)
@@ -1426,6 +1430,7 @@ char *df_doc[] = {
     "    --type=TYPE   limit listing to filesystem type",
     "    --exclude-type=TYPE  exclude filesystem type",
     "    --print-type  print filesystem type",
+    "    --inodes      list inode usage (same as -i)",
     "",
     "No FILE: enumerate /proc/mounts. Pseudo-filesystems",
     "(proc/sysfs/cgroup/etc.) are filtered out.",
