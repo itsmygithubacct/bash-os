@@ -3,7 +3,8 @@
   "loadable": "iconv",
   "reference": "glibc iconv (Debian), run by system Bash on the reference side; stdout, status and stderr compared byte for byte.",
   "coverage": [
-    "Docker parity suite errors/iconv: the usage-error Try line."
+    "Docker parity suite errors/iconv: the usage-error Try line.",
+    "r78-a1-012: Cyrillic and CJK legacy charsets through the C library iconv."
   ],
   "exclusions": [
     "Only diagnostics are covered here; the reviewed suite in suites/ covers ordinary operation."
@@ -39,6 +40,18 @@
         "iconv"
       ],
       "script": "printf '+-+AKM.+2D3eAA-!' | iconv -f UTF7 -t UTF-8\nprintf '\\302\\243' > pound\nprintf '\\360\\237\\230\\200!-' > face\niconv -f UTF-8 -t UTF-7 pound face",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r78-legacy-cyrillic-cjk",
+      "kind": "parity",
+      "purpose": "r78-a1-012: KOI8-R, ISO-8859-5, CP866, EUC-JP, GB18030, BIG5 and EUC-KR decode to UTF-8, and Cyrillic and CJK text encodes to KOI8-R, CP866, EUC-JP, ISO-2022-JP, GB18030, BIG5 and EUC-KR and back (musl writes GB18030, BIG5 and EUC-KR from a table inverted from its decoder).",
+      "requires": [
+        "iconv",
+        "od"
+      ],
+      "script": "printf '\\326' | iconv -f KOI8-R -t UTF-8\nprintf '\\326' | iconv -f ISO-8859-5 -t UTF-8\nprintf '\\246' | iconv -f CP866 -t UTF-8\nprintf '\\306\\374' | iconv -f EUC-JP -t UTF-8\nprintf '\\310\\325' | iconv -f GB18030 -t UTF-8\nprintf '\\244\\351' | iconv -f BIG5 -t UTF-8\nprintf '\\260\\241' | iconv -f EUC-KR -t UTF-8\necho\nprintf '\\320\\266\\320\\270\\320\\267\\320\\275\\321\\214\\n' > ru\nprintf '\\346\\227\\245\\346\\234\\254 \\344\\270\\255\\346\\226\\207\\n' > zh\nprintf '\\352\\260\\200\\353\\202\\230\\n' > ko\nfor cs in KOI8-R CP866 ISO-8859-5; do iconv -f UTF-8 -t $cs ru | od -An -tx1; iconv -f UTF-8 -t $cs ru | iconv -f $cs -t UTF-8; done\nfor cs in EUC-JP GB18030 BIG5; do iconv -f UTF-8 -t $cs zh | od -An -tx1; iconv -f UTF-8 -t $cs zh | iconv -f $cs -t UTF-8; done\niconv -f UTF-8 -t ISO-2022-JP zh | iconv -f ISO-2022-JP -t UTF-8\niconv -f UTF-8 -t EUC-KR ko | od -An -tx1\nprintf '\\360\\237\\230\\200' | iconv -f UTF-8 -t GB18030 | od -An -tx1\niconv -f UTF-8 -t KOI8-R zh 2>/dev/null || echo \"unrepresentable rc=$?\"",
       "expected_status": 0,
       "stderr": "empty"
     }
