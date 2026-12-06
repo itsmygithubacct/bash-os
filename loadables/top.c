@@ -482,7 +482,7 @@ btop_cmp_user (const void *a, const void *b)
 
 /* Rows the -p / -u / -i selection lets through. */
 static int
-btop_selected (const btop_proc *p, const int *pids, int npids, int uid_filter)
+btop_selected (const btop_proc *p, const int *pids, int npids, int uid_filter, int hide_idle)
 {
     if (npids) {
         int hit = 0;
@@ -491,7 +491,7 @@ btop_selected (const btop_proc *p, const int *pids, int npids, int uid_filter)
         if (!hit) return 0;
     }
     if (uid_filter >= 0 && p->uid != (uid_t) uid_filter) return 0;
-    if (btop_hide_idle && p->cpu_delta <= 0) return 0;
+    if (hide_idle && p->cpu_delta <= 0) return 0;
     return 1;
 }
 
@@ -592,9 +592,18 @@ btop_draw_row (bls_win *w, int row, const btop_proc *p)
     long rss_kb = p->rss_pages * btop_page_size () / 1024;
     const char *cmd = p->args[0] ? p->args : p->comm;
     bls_setfg (w, BLS_DEFAULT); bls_setbg (w, BLS_DEFAULT); bls_attrset (w, BLS_A_NORMAL);
+    /* Cut the row at the screen edge: a long command line must not wrap
+       onto the next row, which -p or -u may leave empty. */
+    char line[1024];
+    int cols = bls_cols ();
+    snprintf (line, sizeof line, "%5d %-8.8s %5.1f %6ld %c %s",
+              p->pid, btop_user (p->uid), p->pcpu, rss_kb, p->state, cmd);
+    if (cols > 0 && cols < (int) sizeof line) {
+        while (cols > 0 && ((unsigned char) line[cols] & 0xC0) == 0x80) cols--;   /* whole UTF-8 characters */
+        line[cols] = '\0';
+    }
     bls_move (w, row, 0);
-    bls_printw (w, "%5d %-8.8s %5.1f %6ld %c %s",
-                p->pid, btop_user (p->uid), p->pcpu, rss_kb, p->state, cmd);
+    bls_addstr (w, line);
     bls_clrtoeol (w);
 }
 
@@ -832,7 +841,7 @@ btop_run_batch (btop_sort sort, int frames, int delay_ms, int row_cap, int width
         btop_procps_header (&sys, procs, n, &c0, &c1);
         int shown = 0;
         for (int i = 0; i < n && (row_cap == 0 || shown < row_cap); i++) {
-            if (!btop_selected (&procs[i], pids, npids, uid_filter)) continue;
+            if (!btop_selected (&procs[i], pids, npids, uid_filter, btop_hide_idle)) continue;
             btop_procps_row (&procs[i], sys.mem_total_kb, ncpu, width);
             shown++;
         }
@@ -908,17 +917,19 @@ btop_parse_int (const char *s, int min, int max, int *value)
 
 /* --- interactive mode -------------------------------------------------- */
 static int
-btop_run_interactive (int delay_sec, btop_sort sort, int max_iters, int row_cap)
+btop_run_interactive (int delay_sec, btop_sort sort, int max_iters, int row_cap,
+                      const int *pids, int npids, int uid_filter)
 {
     btop_proc *procs = (btop_proc *) calloc (BTOP_MAX_PROCS, sizeof (btop_proc));
-    if (!procs) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+    int *vis = (int *) calloc (BTOP_MAX_PROCS, sizeof (int));   /* indexes of shown rows */
+    if (!procs || !vis) { free (procs); free (vis); builtin_error ("out of memory"); return EXECUTION_FAILURE; }
     btop_sys sys; memset (&sys, 0, sizeof sys);
 
     struct sigaction old_winch, old_term, old_hup;
     sigaction (SIGWINCH, NULL, &old_winch);
     sigaction (SIGTERM, NULL, &old_term);
     sigaction (SIGHUP, NULL, &old_hup);
-    if (bls_init () != 0) { free (procs); builtin_error ("not a terminal"); return EXECUTION_FAILURE; }
+    if (bls_init () != 0) { free (procs); free (vis); builtin_error ("not a terminal"); return EXECUTION_FAILURE; }
     bls_win *win = bls_stdscr ();
     bls_timeout (delay_sec * 1000);
 
@@ -945,11 +956,20 @@ btop_run_interactive (int delay_sec, btop_sort sort, int max_iters, int row_cap)
             btop_compute_pcpu (procs, n, sys.cpu_jiffies_total);
             btop_sort_procs (procs, n, sort);
 
+            /* -p, -u and -i choose the rows, as in batch mode; with -p the
+               header counts only the chosen tasks, as procps' Tasks line does. */
+            int nvis = 0, npicked = 0;
+            for (int i = 0; i < n; i++) {
+                if (btop_selected (&procs[i], pids, npids, uid_filter, btop_hide_idle)) vis[nvis++] = i;
+                if (npids) npicked += btop_selected (&procs[i], pids, npids, uid_filter, 0);
+            }
+            if (npids) sys.nproc = npicked;
+
             /* Clamp scroll offset against the post-sample list. */
             if (scroll < 0) scroll = 0;
-            if (n == 0) scroll = 0;
-            else if (scroll > n - 1) scroll = n - 1;
-            last_n = n;
+            if (nvis == 0) scroll = 0;
+            else if (scroll > nvis - 1) scroll = nvis - 1;
+            last_n = nvis;
 
             /* Let the helper apply a pending resize before calculating rows. */
             bls_refresh (win);
@@ -959,11 +979,11 @@ btop_run_interactive (int delay_sec, btop_sort sort, int max_iters, int row_cap)
             if (row_cap > 0 && row_cap < limit) limit = row_cap;
             if (limit < 1) limit = 1;
             last_window = limit;
-            int avail = n - scroll;
+            int avail = nvis - scroll;
             int rowmax = limit > avail ? avail : limit;
             if (rowmax < 0) rowmax = 0;
             for (int i = 0; i < rowmax; i++)
-                btop_draw_row (win, hr + i, &procs[scroll + i]);
+                btop_draw_row (win, hr + i, &procs[vis[scroll + i]]);
             bls_move (win, bls_lines () - 1, 0);
             bls_refresh (win);
 
@@ -994,6 +1014,11 @@ btop_run_interactive (int delay_sec, btop_sort sort, int max_iters, int row_cap)
             case 'q': case 'Q':
                 goto out;
             case ' ':
+                redraw = 1;
+                break;
+            case 'i':
+                btop_hide_idle = !btop_hide_idle;
+                snprintf (extra, sizeof extra, "idle tasks %s", btop_hide_idle ? "hidden" : "shown");
                 redraw = 1;
                 break;
             case BL_KEY_UP:
@@ -1116,6 +1141,7 @@ out:
     sigaction (SIGTERM, &old_term, NULL);
     sigaction (SIGHUP, &old_hup, NULL);
     free (procs);
+    free (vis);
     return rc;
 }
 
@@ -1343,7 +1369,8 @@ top_builtin (WORD_LIST *list)
         rc = btop_run_batch (sort, iters, delay_ms > 0 ? delay_ms : 3000, row_cap, width,
                              pids, npids, uid_filter);
     } else {
-        rc = btop_run_interactive (delay_ms > 0 ? delay_ms / 1000 : 2, sort, iters, row_cap);
+        rc = btop_run_interactive (delay_ms > 0 ? delay_ms / 1000 : 2, sort, iters, row_cap,
+                                   pids, npids, uid_filter);
     }
     free (btop_prev_tbl); btop_prev_tbl = NULL;
     btop_prev_n = 0; btop_prev_total = 0;
@@ -1371,13 +1398,13 @@ char *top_doc[] = {
     "                  prefix sorts low to high, '+' high to low.",
     "    -r N          cap process rows shown (0: available terminal rows).",
     "    -w [N]        batch line width (default COLUMNS, else 80; -w alone 512).",
-    "    -p PID,...    batch: only these processes.   -u/-U USER  batch: one user.",
+    "    -p PID,...    only these processes.   -u/-U USER  only one user's.",
     "    -c            show each command line instead of the program name.",
     "    -H            batch: one row per thread; -p selects whole thread groups.",
     "    -E UNIT       summary memory unit: k, m (default), g, t, p or e.",
     "    -e UNIT       task memory unit (VIRT RES SHR): k, m, g, t or p.",
     "    -1            a CPU line for each processor in place of %Cpu(s).",
-    "    -i            batch: hide tasks that used no CPU since the last frame.",
+    "    -i            hide tasks that used no CPU since the last update.",
     "    -S -s         accepted for procps compatibility; no effect.",
     "Long spellings: --batch-mode, --iterations, --delay, --pid, --width,",
     "--sort-override, --cmdline-toggle, --threads-show, --scale-summary-mem,",
@@ -1386,6 +1413,7 @@ char *top_doc[] = {
     "Interactive keys:",
     "    q / ESC       exit.",
     "    space         redraw immediately.",
+    "    i             hide or show tasks that used no CPU.",
     "    Up / Down     scroll the process list one row.",
     "    PgUp / PgDn   scroll the process list one page.",
     "    Home / End    jump to first / last process.",
