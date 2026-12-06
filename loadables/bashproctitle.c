@@ -34,6 +34,16 @@
  * a shell_name inside the area at a private copy of itself. The copies
  * are never freed: other code may have kept the pointers.
  *
+ * The shell itself calls bashos_proctitle_command in the child it forks
+ * to run a utility builtin in the background ("sleep 5 &" in a script),
+ * whose argument area holds the script shell's line ("bash -s"), often
+ * shorter than the command. There the line may continue into the
+ * environment area that directly follows the arguments, as setproctitle(3)
+ * does: the environment strings it covers are first moved to private
+ * copies (environ and the shell's startup array point at them), so only
+ * that child's /proc/PID/environ shows the change. The builtin never does
+ * this.
+ *
  * The builtin prints nothing on failure. It returns 1 and changes nothing
  * when /proc/self/stat or /proc/self/maps cannot be read, the bounds are
  * not in one writable mapping or overlap the environment, or "NAME\0ARG\0
@@ -53,6 +63,7 @@
 #include "loadables.h"
 
 extern char *program_invocation_name;
+extern char **environ;
 extern char *program_invocation_short_name;
 
 #define BPT_COMM_MAX 15
@@ -162,32 +173,79 @@ bpt_base (const char *s)
   return slash && slash[1] ? slash + 1 : s;
 }
 
-int
-bashproctitle_builtin (WORD_LIST *list)
+/* Point every environment string that lies in [lo, hi) at a private copy,
+   in environ and in the array bash was started with, so that libc and the
+   shell read the same values after the area is reused. Nothing changes
+   unless every copy can be made. */
+static int
+bpt_move_env (uintptr_t lo, uintptr_t hi)
+{
+  char **lists[2], **copies, **e;
+  size_t count = 0, i, k;
+  int l;
+
+  lists[0] = environ;
+  lists[1] = shell_environment != environ ? shell_environment : 0;
+  for (l = 0; l < 2; l++)
+    for (e = lists[l]; e && *e; e++)
+      if ((uintptr_t) *e >= lo && (uintptr_t) *e < hi)
+        count++;
+  if (count == 0)
+    return 0;
+  copies = calloc (count, sizeof (char *));
+  if (copies == 0)
+    return -1;
+  k = 0;
+  for (l = 0; l < 2; l++)
+    for (e = lists[l]; e && *e; e++)
+      if ((uintptr_t) *e >= lo && (uintptr_t) *e < hi)
+        {
+          size_t len = strnlen (*e, hi - (uintptr_t) *e);
+          char *c = malloc (len + 1);
+          if (c == 0)
+            {
+              for (i = 0; i < k; i++)
+                free (copies[i]);
+              free (copies);
+              return -1;
+            }
+          memcpy (c, *e, len);
+          c[len] = '\0';
+          copies[k++] = c;
+        }
+  k = 0;
+  for (l = 0; l < 2; l++)
+    for (e = lists[l]; e && *e; e++)
+      if ((uintptr_t) *e >= lo && (uintptr_t) *e < hi)
+        *e = copies[k++];
+  /* The copies stay for good: other code may have kept the pointers. */
+  free (copies);
+  return 0;
+}
+
+/* The shell's areas, read once by bashos_proctitle_prepare in the shell
+   before it forks a background command, so each such child need not read
+   /proc again: a fork keeps the same addresses and mappings. 0 = not read,
+   1 = read, -1 = unusable. */
+static int bpt_cache;
+static uintptr_t bpt_c_as, bpt_c_ae, bpt_c_es, bpt_c_ee;
+static int bpt_c_args_rw, bpt_c_all_rw;
+
+/* Store "NAME ARG..." as this process's command line. With MAY_USE_ENV, a
+   line longer than the argument area may continue into the environment
+   area that directly follows it (the kernel reads such a line as one
+   string, as setproctitle(3) writes it), after the environment strings
+   there are moved to private copies. The environment area then holds the
+   end of the line and NULs up to the next intact string. */
+static int
+bpt_set (WORD_LIST *list, int may_use_env)
 {
   WORD_LIST *w;
   uintptr_t as, ae, es, ee;
-  size_t size, joined = 0, page, n;
+  size_t size, joined = 0, page, n, room, clear = 0;
   long ps;
-  int nargs = 0, single;
+  int nargs = 0, single, spill = 0;
   char *area, *buf, *name, *copy;
-
-  reset_internal_getopt ();
-  switch (internal_getopt (list, ""))
-    {
-    case -1:
-      break;
-    CASE_HELPOPT;
-    default:
-      builtin_usage ();
-      return EX_USAGE;
-    }
-  list = loptend;
-  if (list == 0 || list->word->word[0] == '\0')
-    {
-      builtin_usage ();
-      return EX_USAGE;
-    }
 
   /* "NAME\0ARG\0...\0" needs one byte per character plus one per word;
      the single string needs the same with spaces for all but the last. */
@@ -201,24 +259,52 @@ bashproctitle_builtin (WORD_LIST *list)
         nargs++;
     }
 
-  if (bpt_bounds (&as, &ae, &es, &ee) < 0)
+  if (may_use_env && bpt_cache)
+    {
+      if (bpt_cache < 0)
+        return EXECUTION_FAILURE;
+      as = bpt_c_as; ae = bpt_c_ae; es = bpt_c_es; ee = bpt_c_ee;
+    }
+  else if (bpt_bounds (&as, &ae, &es, &ee) < 0)
     return EXECUTION_FAILURE;
   size = ae - as;
-  /* Never touch the environment, wherever the kernel put it. */
+  /* Never touch the environment, wherever the kernel put it, unless the
+     caller allows a long line to continue into it. */
   if (es < ee && es < ae && as < ee)
-    return EXECUTION_FAILURE;
-  if (joined > size || !bpt_writable (as, ae))
     return EXECUTION_FAILURE;
 
   ps = sysconf (_SC_PAGESIZE);
   page = ps > 0 ? (size_t) ps : 4096;
   name = list->word->word;
+
+  if (joined > size)
+    {
+      /* One string only (the kernel follows it past arg_end when the
+         byte before arg_end is not a NUL, which a line this long ensures),
+         at most a page, in one writable mapping with the environment. */
+      if (!may_use_env || es != ae || ee <= es || joined > ee - as
+          || joined > page
+          || (nargs && strlen (bpt_base (name)) > BPT_COMM_MAX)
+          || !(bpt_cache > 0 ? bpt_c_all_rw : bpt_writable (as, ee)))
+        return EXECUTION_FAILURE;
+      /* Clear the rest of the last environment string the line reaches. */
+      area = (char *) as;
+      for (clear = joined; clear < ee - as && area[clear - 1] != '\0'; clear++)
+        ;
+      if (bpt_move_env (es, as + clear) < 0)
+        return EXECUTION_FAILURE;
+      spill = 1;
+    }
+  else if (!(may_use_env && bpt_cache > 0 ? bpt_c_args_rw : bpt_writable (as, ae)))
+    return EXECUTION_FAILURE;
+
   /* joined counts the line's NUL; one more byte must stay for the
      non-zero end marker. */
-  single = joined < size && joined <= page
-           && (nargs == 0 || strlen (bpt_base (name)) <= BPT_COMM_MAX);
+  single = spill || (joined < size && joined <= page
+           && (nargs == 0 || strlen (bpt_base (name)) <= BPT_COMM_MAX));
+  room = spill ? clear : size;
 
-  buf = malloc (size);
+  buf = malloc (room);
   copy = strdup (name);
   if (buf == 0 || copy == 0)
     {
@@ -226,7 +312,7 @@ bashproctitle_builtin (WORD_LIST *list)
       free (copy);
       return EXECUTION_FAILURE;
     }
-  memset (buf, 0, size);
+  memset (buf, 0, room);
   n = 0;
   for (w = list; w; w = w->next)
     {
@@ -235,7 +321,7 @@ bashproctitle_builtin (WORD_LIST *list)
       n += len;
       buf[n++] = (single && w->next) ? ' ' : '\0';
     }
-  if (single)
+  if (single && !spill)
     buf[size - 1] = ' ';
 
   area = (char *) as;
@@ -254,9 +340,61 @@ bashproctitle_builtin (WORD_LIST *list)
   program_invocation_name = copy;
   program_invocation_short_name = (char *) bpt_base (copy);
 
-  memcpy (area, buf, size);
+  memcpy (area, buf, room);
   free (buf);
   return EXECUTION_SUCCESS;
+}
+
+int
+bashproctitle_builtin (WORD_LIST *list)
+{
+  reset_internal_getopt ();
+  switch (internal_getopt (list, ""))
+    {
+    case -1:
+      break;
+    CASE_HELPOPT;
+    default:
+      builtin_usage ();
+      return EX_USAGE;
+    }
+  list = loptend;
+  if (list == 0 || list->word->word[0] == '\0')
+    {
+      builtin_usage ();
+      return EX_USAGE;
+    }
+  return bpt_set (list, 0);
+}
+
+/* For the shell, before it forks a background command: note the areas
+   once, for bashos_proctitle_command in the children. */
+void
+bashos_proctitle_prepare (void)
+{
+  if (bpt_cache)
+    return;
+  if (bpt_bounds (&bpt_c_as, &bpt_c_ae, &bpt_c_es, &bpt_c_ee) < 0)
+    {
+      bpt_cache = -1;
+      return;
+    }
+  bpt_c_args_rw = bpt_writable (bpt_c_as, bpt_c_ae);
+  bpt_c_all_rw = bpt_c_es == bpt_c_ae && bpt_c_ee > bpt_c_es
+                 && bpt_writable (bpt_c_as, bpt_c_ee);
+  bpt_cache = 1;
+}
+
+/* For the shell: a forked child that runs a utility builtin by itself
+   ("sleep 5 &" in a script) shows that command, LIST, as an exec'd program
+   would. The line may continue into the environment area, which only this
+   child's /proc/PID/environ shows. Prints nothing; 0 on success. */
+int
+bashos_proctitle_command (WORD_LIST *list)
+{
+  if (list == 0 || list->word == 0 || list->word->word[0] == '\0')
+    return EXECUTION_FAILURE;
+  return bpt_set (list, 1);
 }
 
 char *bashproctitle_doc[] = {
