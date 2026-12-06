@@ -1284,6 +1284,8 @@ typedef struct {
     int at_end, index, count, first;
     size_t bnext;                       /* the byte just past the bottom line */
     size_t plines;                      /* less's line count for %P */
+    size_t middle;                      /* the middle line, for %lm; 0 unknown */
+    const char *editor;                 /* %E */
 } bl_pctx;
 
 /* The value of the prompt item at P ("lt", "pb", ...), as a number, or -1
@@ -1297,7 +1299,8 @@ bl_prompt_value (const char *p, const bl_pctx *c, int *len)
     if (where && strchr ("blpdP", k)) *len = 2;
     /* "B" is the line after the bottom one (the last line at the end). */
     size_t line = where == 'b' ? c->bottom : where == 'B'
-                ? (c->lines && c->bottom >= c->lines ? c->lines : c->bottom + 1) : c->top;
+                ? (c->lines && c->bottom >= c->lines ? c->lines : c->bottom + 1)
+                : where == 'm' && c->middle ? c->middle : c->top;
     size_t byte = where == 'b' ? c->bbottom : where == 'B' ? c->bnext : c->btop;
     switch (k)
     {
@@ -1370,7 +1373,30 @@ bl_prompt_eval (const char *fmt, const bl_pctx *c, char *out, size_t sz)
             case 'f': BL_PUT (c->name ? c->name : "-"); break;
             case 'F': { const char *b = c->name ? strrchr (c->name, '/') : NULL;
                         BL_PUT (b ? b + 1 : c->name ? c->name : "-"); break; }
-            case 'x': case 'E': case 'g': case 'o': break;
+            case 'E': BL_PUT (c->editor ? c->editor : ""); break;
+            case 'g':
+            {
+                /* The file name quoted for the shell, as less does: a
+                   backslash before each metacharacter (quotes around a
+                   name with a newline, which a backslash cannot carry). */
+                const char *nm = c->name ? c->name : "-";
+                if (strchr (nm, '\n'))
+                {
+                    BL_PUT ("'");
+                    for (const char *q = nm; *q; q++)
+                        if (*q == '\'') BL_PUT ("'\\''");
+                        else { char one[2] = { *q, 0 }; BL_PUT (one); }
+                    BL_PUT ("'");
+                    break;
+                }
+                for (const char *q = nm; *q; q++)
+                {
+                    char one[3] = { '\\', *q, 0 };
+                    BL_PUT (strchr (" ;*?\t'\"()<>[]|&^`#\\$%=~{},!", *q) ? one : one + 1);
+                }
+                break;
+            }
+            case 'x': case 'o': break;
             case 't': while (n && out[n - 1] == ' ') n--; break;
             default:
             {
@@ -1680,7 +1706,7 @@ static const char bl_help_text[] =
 "  -<flag>              Change one of the options (see OPTIONS).\n"
 "  _<flag>              Show the setting of an option.\n"
 "  =  ^G  :f            Show the file name, the lines and the position.\n"
-"  v                    Edit the file with $VISUAL or $EDITOR.\n"
+"  v                    Edit the file with $VISUAL or $EDITOR ($LESSEDIT).\n"
 "  !command             Run a shell command.\n"
 "  |Xcommand            Send the text up to mark X to a command.\n"
 "  s file               Save piped input to a file.\n"
@@ -2104,6 +2130,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
            the last line ends with a newline. */
         if (pc.lines)
             pc.plines = pc.lines + (ls->len[ls->n - 1] && ls->v[ls->n - 1][ls->len[ls->n - 1] - 1] == '\n');
+        /* %lm: the line in the middle of the screen (r77-a2-012). */
+        size_t mid = top + (size_t) (rows - 1) / 2;
+        pc.middle = ls->n ? (mid < ls->n ? mid : ls->n - 1) + 1 : 0;
         /* The prompt -P gave for the current -m/-M setting (r77-a2-003). */
         const char *custom = o->prompt == 'M' ? o->prompt_M : o->prompt == 'm' ? o->prompt_m
                            : o->prompt_str;
@@ -2383,10 +2412,23 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             if (c == '!' && bl_prompt_line (tty, "!", cmd, sizeof cmd) == 0)
                 bl_run_command (tty, have_termios ? &old : NULL, &raw, cmd, NULL);
             if (c == 'v' && name) {
-                const char *editor = getenv ("VISUAL");
-                if (!editor || !*editor) editor = getenv ("EDITOR");
-                bl_run_command (tty, have_termios ? &old : NULL, &raw,
-                                editor && *editor ? editor : "vi", name);
+                /* LESSEDIT, by default "%E ?lm+%lm. %g": the editor, the
+                   middle line of the screen and the file (r77-a2-012). */
+                /* Copies: the shell's getenv may reuse one buffer for
+                   variables assigned before the command. */
+                const char *v = getenv ("VISUAL");
+                if (!v || !*v) v = getenv ("EDITOR");
+                char *editor = strdup (v && *v ? v : "vi");
+                v = getenv ("LESSEDIT");
+                char *proto = strdup (v && *v ? v : "%E ?lm+%lm. %g");
+                if (editor && proto)
+                {
+                    pc.editor = editor;
+                    bl_prompt_eval (proto, &pc, cmd, sizeof cmd);
+                    bl_run_command (tty, have_termios ? &old : NULL, &raw, cmd, NULL);
+                }
+                free (editor);
+                free (proto);
             }
             notice = "(press RETURN)";
         }

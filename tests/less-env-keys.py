@@ -208,6 +208,25 @@ class LessKeys(LessCase):
         lines = [line for line in text(tail).split("\n") if line]
         self.assertEqual(lines[-2:], ["needle32", ":after=0"])
 
+    def test_v_lessedit(self):
+        """r77-a2-012: v runs LESSEDIT, by default "%E ?lm+%lm. %g": the
+        editor gets the middle line of the screen and the quoted name."""
+        rec = self.root / "rec.sh"
+        rec.write_text('#!/bin/sh\nfor a; do printf "[%s]" "$a"; done >> args\necho >> args\n')
+        rec.chmod(0o755)
+        (self.root / "a b'c").write_text((self.root / "f60").read_text())
+        for command, keys, expect in [
+                ("VISUAL=./rec.sh less f60", ["v"], "[+12][f60]"),
+                ("VISUAL=./rec.sh less f60", ["30g", "v"], "[+41][f60]"),
+                ("EDITOR=./rec.sh less f60", ["30g", "v"], "[+41][f60]"),
+                ("VISUAL=./rec.sh less short", ["v"], "[+2][short]"),
+                ("VISUAL=./rec.sh less \"a b'c\"", ["G", "v"], "[+49][a b'c]"),
+                ("LESSEDIT='%E -L%lm %f' VISUAL=./rec.sh less f60", ["30g", "v"], "[-L41][f60]")]:
+            with self.subTest(command=command, keys=keys):
+                (self.root / "args").unlink(missing_ok=True)
+                run(command, keys + ["q"], self.root)
+                self.assertEqual((self.root / "args").read_text().strip(), expect)
+
 
 if __name__ == "__main__":
     unittest.main()
