@@ -56,6 +56,16 @@
       "stdout": "tail\r\n"
     },
     {
+      "id": "record-multiple-logs",
+      "kind": "contract",
+      "purpose": "Every -O and -I log is written, as util-linux script writes each -O, -I and -B file; a name given to both kinds receives input and output in order, and a repeated name is one file (r78-a2-010).",
+      "script": "printf 'abc\\n' | script record -E never -c 'read -r l; printf \"%s.\\\\n\" \"$l\"' -O o1 -I i1 -O both -I both -O o1 > /dev/null\nfor f in o1 i1 both; do\n  actual=; IFS= read -r -d '' actual < \"$f\" || :\n  printf '%s=%q\\n' \"$f\" \"$actual\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10,
+      "stdout": "o1=$'abc.\\r\\n'\ni1=$'abc\\n'\nboth=$'abc\\nabc.\\r\\n'\n"
+    },
+    {
       "id": "record-pipe-eof",
       "kind": "contract",
       "purpose": "A canonical PTY reader must finish after the input pipe closes. Its input log contains only the supplied bytes.",

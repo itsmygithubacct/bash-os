@@ -11,6 +11,8 @@
  *
  *       -c CMD       command to spawn (default: $SHELL or /bin/bash)
  *       -O OUT       typescript file (raw output bytes)
+ *       -I IN        input log (raw input bytes); -O and -I may repeat,
+ *                    and a name given to both logs both directions
  *       -T TIMING    util-linux timing file ("<delay> <bytes>" lines)
  *       -A CAST      asciinema v2 cast file (JSON-lines)
  *
@@ -277,9 +279,56 @@ bsc_session_marker (FILE *fp, int start, int status, const char *cmd)
         fprintf (fp, "\nScript done on %s [COMMAND_EXIT_CODE=\"%d\"]\n", stamp, status);
 }
 
+/* util-linux script keeps every -I, -O and -B log: one file per name,
+   given the input, the output or both. */
+#define BSC_MAX_LOGS 16
+struct bsc_log { const char *path; FILE *fp; int in, out; };
+
+static int
+bsc_add_log (struct bsc_log *logs, int *n, const char *path, int in, int out)
+{
+    for (int i = 0; i < *n; i++)
+        if (strcmp (logs[i].path, path) == 0) {
+            logs[i].in |= in;
+            logs[i].out |= out;
+            return 0;
+        }
+    if (*n >= BSC_MAX_LOGS) return -1;
+    logs[*n].path = path;
+    logs[*n].fp = NULL;
+    logs[*n].in = in;
+    logs[*n].out = out;
+    (*n)++;
+    return 0;
+}
+
+static int
+bsc_close_logs (struct bsc_log *logs, int n)
+{
+    int err = 0;
+    for (int i = 0; i < n; i++) {
+        if (logs[i].fp && fclose (logs[i].fp) != 0) err = 1;
+        logs[i].fp = NULL;
+    }
+    return err;
+}
+
+static void
+bsc_log_write (struct bsc_log *logs, int n, int input, const char *buf,
+               size_t len, int flush_mode)
+{
+    for (int i = 0; i < n; i++) {
+        if (!logs[i].fp || !(input ? logs[i].in : logs[i].out)) continue;
+        fwrite (buf, 1, len, logs[i].fp);
+        if (flush_mode) { fflush (logs[i].fp); fdatasync (fileno (logs[i].fp)); }
+    }
+}
+
 static int
 bsc_record_cmd (WORD_LIST *args)
 {
+    struct bsc_log logs[BSC_MAX_LOGS];
+    int nlogs = 0;
     const char *user_cmd = NULL;
     const char *out_path = NULL, *in_path = NULL, *tim_path = NULL, *cast_path = NULL;
     int timing_advanced = 0, session_log = 0, return_child = 1;
@@ -290,8 +339,16 @@ bsc_record_cmd (WORD_LIST *args)
     for (WORD_LIST *p = args; p; p = p->next) {
         const char *w = p->word->word;
         if (strcmp (w, "-c") == 0 && p->next) { user_cmd = p->next->word->word; p = p->next; }
-        else if (strcmp (w, "-I") == 0 && p->next) { in_path = p->next->word->word; p = p->next; }
-        else if (strcmp (w, "-O") == 0 && p->next) { out_path = p->next->word->word; p = p->next; }
+        else if ((strcmp (w, "-I") == 0 || strcmp (w, "-O") == 0) && p->next) {
+            /* The timing header names the last log of each kind. */
+            int in = w[1] == 'I';
+            if (in) in_path = p->next->word->word; else out_path = p->next->word->word;
+            if (bsc_add_log (logs, &nlogs, p->next->word->word, in, !in) < 0) {
+                builtin_error ("record: too many log files");
+                return EX_USAGE;
+            }
+            p = p->next;
+        }
         else if (strcmp (w, "-T") == 0 && p->next) { tim_path = p->next->word->word; p = p->next; }
         else if (strcmp (w, "-A") == 0 && p->next) { cast_path = p->next->word->word; p = p->next; }
         else if (strcmp (w, "-m") == 0 && p->next) {
@@ -365,17 +422,13 @@ bsc_record_cmd (WORD_LIST *args)
      * emitted when the file is newly created or empty — appending to an
      * existing cast continues the event stream so scriptreplay / asciicast
      * players see one coherent recording instead of two stacked headers. */
-    FILE *fout = NULL, *fin = NULL, *ftim = NULL, *fcast = NULL;
-    if (out_path) {
-        fout = fopen (out_path, append_mode ? "ab" : "wb");
-        if (!fout) { builtin_error ("cannot open %s: %s", out_path, strerror (errno)); close (master); return EXECUTION_FAILURE; }
-    }
-    if (in_path) {
-        if (out_path && strcmp (in_path, out_path) == 0) {
-            fin = fout;
-        } else {
-            fin = fopen (in_path, append_mode ? "ab" : "wb");
-            if (!fin) { builtin_error ("cannot open %s: %s", in_path, strerror (errno)); if (fout) fclose (fout); close (master); return EXECUTION_FAILURE; }
+    FILE *ftim = NULL, *fcast = NULL;
+    int have_out = out_path != NULL, have_in = in_path != NULL;
+    for (int i = 0; i < nlogs; i++) {
+        logs[i].fp = fopen (logs[i].path, append_mode ? "ab" : "wb");
+        if (!logs[i].fp) {
+            builtin_error ("cannot open %s: %s", logs[i].path, strerror (errno));
+            bsc_close_logs (logs, nlogs); close (master); return EXECUTION_FAILURE;
         }
     }
     if (tim_path) {
@@ -386,7 +439,7 @@ bsc_record_cmd (WORD_LIST *args)
             if (!ftim && fd >= 0) close (fd);
         } else
             ftim = fopen (tim_path, append_mode && !session_log ? "a" : "w");
-        if (!ftim) { builtin_error ("cannot open %s: %s", tim_path, strerror (errno)); if (fin && fin != fout) fclose (fin); if (fout) fclose (fout); close (master); return EXECUTION_FAILURE; }
+        if (!ftim) { builtin_error ("cannot open %s: %s", tim_path, strerror (errno)); bsc_close_logs (logs, nlogs); close (master); return EXECUTION_FAILURE; }
     }
     if (cast_path) {
         /* Header suppression check is done BEFORE fopen so a fresh
@@ -400,7 +453,7 @@ bsc_record_cmd (WORD_LIST *args)
                 emit_header = 0;
         }
         fcast = fopen (cast_path, append_mode ? "a" : "w");
-        if (!fcast) { builtin_error ("cannot open %s: %s", cast_path, strerror (errno)); if (fin && fin != fout) fclose (fin); if (fout) fclose (fout); if (ftim) fclose (ftim); close (master); return EXECUTION_FAILURE; }
+        if (!fcast) { builtin_error ("cannot open %s: %s", cast_path, strerror (errno)); bsc_close_logs (logs, nlogs); if (ftim) fclose (ftim); close (master); return EXECUTION_FAILURE; }
         if (emit_header) {
             /* Asciinema v2 header line. */
             unsigned short cols = ws.ws_col ? ws.ws_col : 80;
@@ -435,8 +488,7 @@ bsc_record_cmd (WORD_LIST *args)
     struct bsc_child_guard guard;
     if (bsc_child_guard_begin (&guard) < 0) {
         builtin_error ("SIGCHLD guard: %s", strerror (errno));
-        if (fin && fin != fout) fclose (fin);
-        if (fout) fclose (fout);
+        bsc_close_logs (logs, nlogs);
         if (ftim) fclose (ftim);
         if (fcast) fclose (fcast);
         close (master);
@@ -446,8 +498,7 @@ bsc_record_cmd (WORD_LIST *args)
     if (pid < 0) {
         bsc_child_guard_parent_end (&guard);
         builtin_error ("fork: %s", strerror (errno));
-        if (fin && fin != fout) fclose (fin);
-        if (fout) fclose (fout);
+        bsc_close_logs (logs, nlogs);
         if (ftim) fclose (ftim);
         if (fcast) fclose (fcast);
         close (master);
@@ -482,7 +533,9 @@ bsc_record_cmd (WORD_LIST *args)
     }
 
     /* Parent: relay stdin↔master, master→files. */
-    if (session_log && fout) bsc_session_marker (fout, 1, 0, given_cmd);
+    if (session_log)
+        for (int i = 0; i < nlogs; i++)
+            bsc_session_marker (logs[i].fp, 1, 0, given_cmd);
     bsc_set_raw ();
 
     /* Stage 46.A: install SIGWINCH handler so terminal resizes are
@@ -558,10 +611,7 @@ bsc_record_cmd (WORD_LIST *args)
                 continue;
             }
             double now = bsc_now_secs ();
-            if (fin) {
-                fwrite (buf, 1, (size_t) n, fin);
-                if (flush_mode) { fflush (fin); fdatasync (fileno (fin)); }
-            }
+            bsc_log_write (logs, nlogs, 1, buf, (size_t) n, flush_mode);
             if (ftim && timing_advanced) {
                 bsc_timing_event (ftim, timing_advanced, 'I', now - last_tick, n);
                 if (flush_mode) { fflush (ftim); fdatasync (fileno (ftim)); }
@@ -594,14 +644,11 @@ bsc_record_cmd (WORD_LIST *args)
                 off += w;
             }
             /* Log to files. */
-            if (fout) {
-                fwrite (buf, 1, (size_t) n, fout);
-                if (flush_mode) { fflush (fout); fdatasync (fileno (fout)); }
-            }
+            bsc_log_write (logs, nlogs, 0, buf, (size_t) n, flush_mode);
             double now = bsc_now_secs ();
             /* With only the input logged, the timing file describes only
                the input, as util-linux's does (a4-094). */
-            if (ftim && (!fin || fout)) {
+            if (ftim && (!have_in || have_out)) {
                 bsc_timing_event (ftim, timing_advanced, 'O', now - last_tick, n);
                 if (flush_mode) { fflush (ftim); fdatasync (fileno (ftim)); }
             }
@@ -613,7 +660,7 @@ bsc_record_cmd (WORD_LIST *args)
                 }
                 if (flush_mode) { fflush (fcast); fdatasync (fileno (fcast)); }
             }
-            if (!ftim || !fin || fout)
+            if (!ftim || !have_in || have_out)
                 last_tick = now;
             output_seen += n;
             if (output_limit >= 0 && output_seen > output_limit) {
@@ -647,15 +694,16 @@ bsc_record_cmd (WORD_LIST *args)
     bsc_child_guard_parent_end (&guard);
     int code = w == pid && WIFEXITED (status) ? WEXITSTATUS (status) :
                w == pid && WIFSIGNALED (status) ? 128 + WTERMSIG (status) : 1;
-    if (session_log && fout) bsc_session_marker (fout, 0, limit_hit ? -1 : code, NULL);
+    if (session_log)
+        for (int i = 0; i < nlogs; i++)
+            bsc_session_marker (logs[i].fp, 0, limit_hit ? -1 : code, NULL);
     if (ftim && timing_advanced) {
         char tmp[64];
         snprintf (tmp, sizeof tmp, "%d", code);
         bsc_timing_header (ftim, 1, "EXIT_CODE", tmp);
     }
     int log_error = 0;
-    if (fin && fin != fout && fclose (fin) != 0) log_error = 1;
-    if (fout && fclose (fout) != 0) log_error = 1;
+    if (bsc_close_logs (logs, nlogs)) log_error = 1;
     if (ftim && fclose (ftim) != 0) log_error = 1;
     if (fcast && fclose (fcast) != 0) log_error = 1;
     if (limit_hit || log_error || w != pid)
