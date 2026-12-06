@@ -832,9 +832,12 @@ bps_add_name_list (const char *s, char names[][64], int *n, int max)
 
 /* procps ps's usage error: "error: WHY" with no command prefix, then its
    usage block, all on stderr; the caller returns 1. */
+static char bps_last_why[320];
+
 static void
 bps_usage_error (const char *why)
 {
+    snprintf (bps_last_why, sizeof bps_last_why, "%s", why);
     if (bps_quiet) return;
     const char *name = bos_shim_prog_name ("ps");
     fflush (stdout);
@@ -2307,6 +2310,25 @@ bps_run (WORD_LIST *list)
         bps_usage_error ("conflicting format options");
         return EXECUTION_FAILURE;
     }
+    /* Without any format option, an exported PS_FORMAT is the -o list;
+       one procps cannot parse is ignored with a warning (r84-a3-006). */
+    if (n_cols == 0 && !O_list[0] && !(full || Full || longf || jobs || yflag || label
+                                       || bsd_u || bsd_j || bsd_l || bsd_v || bsd_s || bsd_X)) {
+        SHELL_VAR *fv = find_variable ("PS_FORMAT");
+        const char *fs = fv && exported_p (fv) && !invisible_p (fv) && !array_p (fv)
+                         && !assoc_p (fv) ? value_cell (fv) : NULL;
+        if (fs && *fs) {
+            bps_last_why[0] = '\0';
+            bps_quiet = 1;
+            int bad = bps_add_o_list (fs, cols, &n_cols) < 0;
+            bps_quiet = 0;
+            if (bad) {
+                n_cols = 0;
+                fflush (stdout);
+                fprintf (stderr, "warning: $PS_FORMAT ignored. (%s)\n", bps_last_why);
+            }
+        }
+    }
     if (n_cols == 0) {
         char fmt[512];
         int sysv_full = full || Full;
@@ -2575,6 +2597,7 @@ char *ps_doc[] = {
     "              tty tt tname wchan addr ttybytes",
     "              repeat -o to append columns; use key= to leave a heading blank",
     "              if all headings are blank, omit the header row",
+    "    PS_FORMAT an exported -o LIST used when no format option is given",
     "    --help    print usage information and exit",
     "    -V, --version",
     "              print version information and exit",

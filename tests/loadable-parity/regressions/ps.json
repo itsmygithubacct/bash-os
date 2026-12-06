@@ -21,7 +21,7 @@
     "r80-a3-006: --cols/--columns/--width and an exported COLUMNS limit the output width with stdout a pipe; -w widens it to at least 132, -ww lifts it.",
     "Round 81 (r81-a3-011): BSD m lists threads after each process, like -m.",
     "r83-a3-008: -o accepts procps's documented flag, nwchan, sgi_p, wcbytes and lxc specifiers.",
-    "r84-a3-005: BSD r restricts the selection to running processes (R or D)."
+    "r84-a3-005: BSD r restricts the selection to running processes (R or D); r84-a3-006: an exported PS_FORMAT is the -o list when no format option is given, and an unparsable one is ignored with procps's warning."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -527,6 +527,17 @@
         "sort"
       ],
       "script": "export LC_ALL=C\nps rx -o stat= | cut -c1 | sort -u\nps -e r -o stat= | cut -c1 | sort -u\nps -o stat= r -A | cut -c1 | sort -u\nfor f in r -r; do if out=$(ps $f -o stat= -p $$); then echo \"$f rc=0 [$out]\"; else echo \"$f rc=$? [$out]\"; fi; done\nif out=$(ps -o stat= -p $$); then echo \"no-r rc=0 ${out:+listed}\"; else echo \"no-r rc=$?\"; fi\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r84-ps-format-environment",
+      "kind": "parity",
+      "purpose": "r84-a3-006: an exported PS_FORMAT replaces the default columns (also with -L, which then adds no LWP column); -o, -f and BSD u override it; a shell variable that is not exported is ignored; an unknown key is ignored with procps's warning and the default columns.",
+      "requires": [
+        "ps"
+      ],
+      "script": "export LC_ALL=C\nhdr() { local out; out=$(\"$@\"); echo \"[${out%%$'\\n'*}]\"; }\nPS_FORMAT=pid,stat hdr ps -p $$\nPS_FORMAT='pid=PROCESS comm' hdr ps -p $$\nout=$(PS_FORMAT=pid,comm ps --no-headers -p $$); set -- $out; echo \"fields=$#\"\nPS_FORMAT=pid,stat hdr ps -L -p $$\nPS_FORMAT=pid,stat hdr ps -o pid -p $$\nPS_FORMAT=pid,stat hdr ps -f -p $$\nPS_FORMAT=pid,stat hdr ps u -p $$\nPS_FORMAT= hdr ps -p $$\nPS_FORMAT=pid,stat; hdr ps -p $$; unset PS_FORMAT\nerr=$(PS_FORMAT=pid,bogus ps -p $$ 2>&1 >/dev/null); echo \"$err\"\nPS_FORMAT=pid,bogus hdr ps -p $$ 2>/dev/null\n",
       "expected_status": 0,
       "stderr": "empty"
     }
