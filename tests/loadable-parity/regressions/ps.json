@@ -23,7 +23,8 @@
     "r83-a3-008: -o accepts procps's documented flag, nwchan, sgi_p, wcbytes and lxc specifiers.",
     "r84-a3-005: BSD r restricts the selection to running processes (R or D); r84-a3-006: an exported PS_FORMAT is the -o list when no format option is given, and an unparsable one is ignored with procps's warning.",
     "r85-a3-012: BSD q PIDLIST and t TTYLIST select like -q and -t; a t that ends the command line selects the terminal of ps.",
-    "r85-a3-013: -P adds PSR to the standard formats, -D FORMAT sets the lstart format, --signames shows signal masks by name, --cumulative (BSD S) adds dead children's CPU time, and --lines/--rows N set the screen height after which --headers repeats the header."
+    "r85-a3-013: -P adds PSR to the standard formats, -D FORMAT sets the lstart format, --signames shows signal masks by name, --cumulative (BSD S) adds dead children's CPU time, and --lines/--rows N set the screen height after which --headers repeats the header.",
+    "r85-a3-014: -o accepts ag_id and ag_nice (the autogroup of /proc/PID/autogroup) and cuc and cuu (lifetime CPU to 0.001%, cuc with waited-for children)."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -567,6 +568,20 @@
         "sed"
       ],
       "script": "export LC_ALL=C TZ=UTC\nsleep 8 & c=$!\nnm() { sed -e \"s/^ *$c\\$/child/\" -e \"s/^ *$$\\$/self/\"; }\nhdr() { local out; out=$(\"$@\"); echo \"[${out%%$'\\n'*}]\"; }\nfor o in -P -fP -FP -lP -jP -lFP -PL -PT \"-P x\" \"-P u\" \"-P -P\"; do hdr ps $o -p $$; done\nPS_FORMAT=pid,comm hdr ps -P -p $$\nfor o in \"-P -o pid\" \"-PO ni\" \"-P O ni\" \"-D%Y -o pid\" \"--rows 0\" \"--rows=-3\" \"--lines 3x\" \"--lines=\" \"--cumulative=1\"; do\n  if ps $o -p $$ >/dev/null 2>&1; then echo \"$o rc=0\"; else echo \"$o rc=$?\"; fi\ndone\nif ps -o pid -p $$ -D >/dev/null 2>&1; then echo \"D-last rc=0\"; else echo \"D-last rc=$?\"; fi\nps -D %Y -o lstart= -p $$ | sed 's/[0-9]/9/g'\nps -D 'at %Y-%m' -o lstart,pid= -p $$ | sed -e 's/[0-9]/9/g'\nps --rows 3 -o pid -p $$,$c | nm\nps --headers --rows 3 -o pid= -p $$,$c | nm\nps --headers --rows=2 -o pid -p $$,$c | nm\nps --headers --lines 1 -o pid -p $$,$c | nm\nLINES=2 ps --headers -o pid -p $$,$c | nm\n(trap '' HUP ILL; ps --signames -o ignored,pending -p $BASHPID; :)\n(trap '' INT; ps --signames -o ignored=,ignored:5,pid= -p $BASHPID; :) | sed \"s/ [0-9]*\\$/ P/\"\n(trap '' INT; ps --signames s -p $BASHPID; :) | sed -n 1p\n( end=$((SECONDS + 2)); while (( SECONDS < end )); do :; done )\nfor o in \"\" --cumulative S; do t=$(ps $o -o pcpu= -p $$); t=${t%%.*}; (( t < 20 )) && echo \"${o:-plain} none\" || echo \"${o:-plain} children\"; done\nkill $c\nwait $c && echo w0 || echo \"w=$?\"\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "r85-autogroup-cpu-keys",
+      "kind": "parity",
+      "purpose": "r85-a3-014: ag_id, ag_nice, cuc and cuu are format and sort keys with procps's headings (AGID AGNI %CUC %CUU) and are listed by BSD L; ag_id/ag_nice read /proc/PID/autogroup; cuc and cuu print ##.### unpadded, and after a reaped child burns CPU, cuc includes it while cuu does not.",
+      "requires": [
+        "ps",
+        "sed",
+        "grep"
+      ],
+      "script": "export LC_ALL=C\nps -o pid,ag_id,ag_nice,cuc,cuu -p $$ | sed -n 1p\nps L | grep -E '^(ag_id|ag_nice|cuc|cuu) '\nread -r ag < /proc/$$/autogroup\nwant=\"${ag#/autogroup-}\"; want=\"${want/ nice / }\"\ngot=$(ps -o ag_id=,ag_nice= -p $$); set -- $got\n[[ \"$1 $2\" == \"$want\" ]] && echo \"autogroup matches\" || echo \"autogroup [$1 $2] want [$want]\"\n( end=$((SECONDS + 2)); while (( SECONDS < end )); do :; done )\nfor k in cuc cuu cuc:1 cuu:1; do\n  v=$(ps -o $k= -p $$)\n  [[ $v =~ ^\\ *[0-9]{1,2}\\.[0-9]{3}$ ]] && f=ok || f=\"bad [$v]\"\n  v=${v# }; v=${v# }; (( ${v%%.*} >= 20 )) && echo \"$k $f children\" || echo \"$k $f own\"\ndone\nif ps -o pid= --sort=-cuc,ag_id -p $$ >/dev/null; then echo \"sort rc=0\"; else echo \"sort rc=$?\"; fi\n",
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15

@@ -881,7 +881,7 @@ typedef enum {
     K_NS_CGROUP, K_NS_TIME, K_LABEL, K_REG, K_DASH,
     K_MINFLT, K_SIZE, K_CP, K_CGROUP, K_PSS, K_USS, K_RBYTES, K_WBYTES,
     K_RCHARS, K_WCHARS, K_ROPS, K_WOPS, K_NUMA, K_LUID,
-    K_SGI_P, K_WCBYTES, K_LXC
+    K_SGI_P, K_WCBYTES, K_LXC, K_AGID, K_AGNICE, K_CUC, K_CUU
 } bps_col;
 
 #define BPS_NUM   0x1     /* sorts numerically */
@@ -1060,6 +1060,11 @@ static const bps_key bps_keys[] = {
     { "sgi_p",      "P",        1, 'R', 0, K_SGI_P },
     { "wcbytes",    "WCBYTES",  5, 'R', BPS_NUM, K_WCBYTES },
     { "lxc",        "LXC",      8, 'L', BPS_CUT, K_LXC },
+    /* r85-a3-014: autogroup and extended-precision CPU keys. */
+    { "ag_id",      "AGID",     5, 'R', BPS_NUM, K_AGID },
+    { "ag_nice",    "AGNI",     4, 'R', BPS_NUM, K_AGNICE },
+    { "cuc",        "%CUC",     7, 'R', BPS_NUM, K_CUC },
+    { "cuu",        "%CUU",     6, 'R', BPS_NUM, K_CUU },
 };
 
 typedef struct {
@@ -1406,6 +1411,33 @@ bps_extra_value (const bps_proc *p, bps_col col)
     }
 }
 
+/* /proc/PID/autogroup: "/autogroup-ID nice NICE"; procps shows -1 and 0
+   when there is none (kernel threads, kernels without autogroup). */
+static void
+bps_autogroup (const bps_proc *p, int *id, int *nice)
+{
+    char buf[128];
+    *id = -1;
+    *nice = 0;
+    bps_read_small (p, "autogroup", 0, buf, sizeof buf);
+    if (sscanf (buf, "/autogroup-%d nice %d", id, nice) < 1) *id = -1;
+}
+
+/* cuc/cuu: lifetime CPU use in thousandths of a percent, with (cuc) or
+   without (cuu) waited-for children, at most 99.999 as procps shows it. */
+static long long
+bps_cpu_milli (const bps_proc *p, int children)
+{
+    long hz = sysconf (_SC_CLK_TCK);
+    if (hz <= 0) hz = 100;
+    double elapsed = bps_uptime () - (double) p->starttime_ticks / hz;
+    if (elapsed <= 0.0) return 0;
+    double ticks = (double) p->utime + p->stime;
+    if (children) ticks += (double) p->cutime + p->cstime;
+    double m = ticks * 100000.0 / hz / elapsed;
+    return m > 99999.0 ? 99999 : (long long) m;
+}
+
 static long long
 bps_num_value (const bps_proc *p, bps_col col)
 {
@@ -1453,6 +1485,12 @@ bps_num_value (const bps_proc *p, bps_col col)
         case K_MAJFLT: return p->maj_flt;
         case K_MINFLT: return p->min_flt;
         case K_CP: return (long long) (bps_cpu_percent (p) * 10);
+        case K_AGID: case K_AGNICE: {
+            int id, nice;
+            bps_autogroup (p, &id, &nice);
+            return col == K_AGID ? id : nice;
+        }
+        case K_CUC: case K_CUU: return bps_cpu_milli (p, col == K_CUC);
         case K_RBYTES: case K_WBYTES: case K_RCHARS: case K_WCHARS: case K_ROPS: case K_WOPS:
         case K_WCBYTES:
         case K_PSS: case K_USS: case K_SIZE: case K_LUID: case K_NUMA:
@@ -1603,6 +1641,12 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
         case K_DASH: snprintf (buf, n, "-"); break;
         case K_MINFLT: snprintf (buf, n, "%ld", p->min_flt); break;
         case K_CP: snprintf (buf, n, "%d", (int) (bps_cpu_percent (p) * 10)); break;
+        case K_AGID: case K_AGNICE: snprintf (buf, n, "%lld", bps_num_value (p, col)); break;
+        case K_CUC: case K_CUU: {
+            long long m = bps_num_value (p, col);
+            snprintf (buf, n, "%lld.%03lld", m / 1000, m % 1000);
+            break;
+        }
         case K_RBYTES: case K_WBYTES: case K_RCHARS: case K_WCHARS: case K_ROPS: case K_WOPS:
         case K_WCBYTES:
         case K_PSS: case K_USS: case K_SIZE: case K_LUID: case K_NUMA: {
@@ -2758,6 +2802,7 @@ char *ps_doc[] = {
     "              etime etimes %cpu pcpu %mem pmem c rss rsz vsz sz",
     "              ni pri priority psr cls class policy sched rtprio f flags",
     "              tty tt tname wchan addr ttybytes",
+    "              ag_id ag_nice (autogroup) cuc cuu (%cpu to 0.001, cuc with children)",
     "              repeat -o to append columns; use key= to leave a heading blank",
     "              if all headings are blank, omit the header row",
     "    PS_FORMAT an exported -o LIST used when no format option is given",
