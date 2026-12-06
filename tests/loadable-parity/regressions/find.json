@@ -18,7 +18,8 @@
     "-newermt/-newerXY/-anewer/-cnewer, -samefile, -inum and -links (guest compatibility pass 1).",
     "Guest pass 4 G57: find -newermt shares date's parser, with TZ=\"ZONE\" prefixes and zone-plus-offset items.",
     "Guest pass 7 G110/G105: -size unit rounding, -ls/-fls, -xtype and type lists, -ok/-okdir, -used, -fstype, -noleaf, -[no]ignore_readdir_race, -version, and GNU's missing-start-point message.",
-    "Pass 9 (docker suite AN): pass9-errors"
+    "Pass 9 (docker suite AN): pass9-errors",
+    "r84-a1-005: -iname folds the case of non-ASCII letters in a UTF-8 locale, as -ipath does."
   ],
   "exclusions": [
     "No host or system paths, mount operations, network activity, devices, credentials, or process-control operations are used.",
@@ -708,6 +709,18 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "now=$(date +%s); mkdir t\nfor h in 1 11 13 30 40 60; do : > t/h$h; touch -d \"@$((now - h * 3600))\" t/h$h; touch -a -d \"@$((now - h * 3600 - 43200))\" t/h$h; done\nfor n in -0.5 0.5 +0.5 -1.5 1.5 +1.5 0.25 -2.25 1e0 -1 1 +1 0; do\n  printf 'mtime %s:' \"$n\"; find t -type f -mtime \"$n\" | sort | tr '\\n' ' '; echo\n  printf 'atime %s:' \"$n\"; find t -type f -atime \"$n\" | sort | tr '\\n' ' '; echo\ndone\nprintf 'ctime -0.5:'; find t -type f -ctime -0.5 | sort | tr '\\n' ' '; echo\nprintf 'ctime +0.5:'; find t -type f -ctime +0.5 | sort | tr '\\n' ' '; echo"
+    },
+    {
+      "id": "r84-iname-utf8",
+      "kind": "parity",
+      "purpose": "r84-a1-005: in C.UTF-8, -iname matches accented names whatever the case of pattern and name (àb finds ÀB, été and ÉTÉ find Été, a [à] bracket finds À), while ASCII folding and -name stay as before.",
+      "requires": [
+        "find",
+        "sort"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "export LC_ALL=C.UTF-8\nmkdir d\n: > d/ÀB; : > d/Été; : > d/abc\nfor p in aBC àb été ÉTÉ '[à]b' '*É*' '*é*'; do printf '%s:' \"$p\"; find d -iname \"$p\" | sort | tr '\\n' ' '; echo; done\nprintf 'name:'; find d -name 'àb' | tr '\\n' ' '; echo\n"
     }
   ]
 }

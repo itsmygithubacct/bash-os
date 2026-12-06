@@ -1092,33 +1092,13 @@ bf_parse_list (bf_parse *p, bf_ctx *ctx)
 
 /* ---- evaluator ---- */
 
-/* lowercase a string into a buf (for -iname). */
-static void
-bf_strlower (const char *src, char *dst, size_t dstsz)
-{
-    size_t i;
-    for (i = 0; i < dstsz - 1 && src[i]; i++)
-        dst[i] = (char) tolower ((unsigned char) src[i]);
-    dst[i] = '\0';
-}
-
+/* -iname folds case as -ipath does: fnmatch's FNM_CASEFOLD compares
+   characters of the locale (À matches à in a UTF-8 locale), where
+   lowering single bytes would fold ASCII letters only. */
 static int
 bf_match_glob (const char *pat, const char *s, int icase)
 {
-    if (!icase) return fnmatch (pat, s, 0) == 0;
-    /* Heap-alloc sized to inputs so paths >4095 bytes don't truncate. */
-    size_t dlen = strlen (s) + 1, plen = strlen (pat) + 1;
-    char *dst = malloc (dlen);
-    char *dpat = malloc (plen);
-    int rc = 0;
-    if (dst && dpat)
-    {
-        bf_strlower (s, dst, dlen);
-        bf_strlower (pat, dpat, plen);
-        rc = fnmatch (dpat, dst, 0) == 0;
-    }
-    free (dst); free (dpat);
-    return rc;
+    return fnmatch (pat, s, icase ? FNM_CASEFOLD : 0) == 0;
 }
 
 static int bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx);
