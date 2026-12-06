@@ -682,6 +682,17 @@
       "expected_status": 0,
       "stderr": "nonempty",
       "script": ": > f\nfor a in '-mtime x' '-mmin abc' '-mtime 1x' '-atime +z' '-cmin -' '-mtime +-1' '-uid u' '-gid g' '-uid +0x' '-links y' '-inum q'; do\n  if find f $a; then echo \"accepted $a\"; else echo \"rejected $a: $?\"; fi\ndone\nif find f -mtime ''; then echo \"accepted empty\"; else echo \"rejected empty: $?\"; fi\nfind f -mtime 0 -mmin -60 -cmin -60 -atime -1\nfind f -uid \"$(id -u)\" -gid \"$(id -g)\" -links 1"
+    },
+    {
+      "id": "signed-uid-and-gid-comparisons",
+      "kind": "parity",
+      "purpose": "-uid and -gid take +N for an ID above N and -N for an ID below N, like -links, instead of ignoring the sign and comparing for equality.",
+      "requires": [
+        "find"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": ": > f\nu=$(id -u); g=$(id -g)\nfind f -uid \"-$((u + 1))\" -gid \"-$((g + 1))\"\nfind f -uid \"+$((u + 1))\" -o -gid \"+$((g + 1))\"\nfind f -uid \"+$u\" -o -gid \"-$g\"\nfind f -uid \"$u\" -gid \"$g\"\nif [ \"$u\" -gt 0 ]; then find f -uid +0 -gid \"-$((g + 1))\"; else find f -uid -1; fi"
     }
   ]
 }

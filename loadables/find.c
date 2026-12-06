@@ -914,7 +914,8 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         {
             if (!bf_valid_count (arg + (arg[0] == '+' || arg[0] == '-')))
                 { bf_non_numeric (t, arg); bf_free (e); return NULL; }
-            e->nval = atoll (arg);
+            /* +N / -N compare like -links: above or below N. */
+            e->nval = bf_parse_signed (arg, &e->ncmp);
         }
         else if (!strcmp (t, "-regextype"))
         {
@@ -2073,10 +2074,15 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
         }
         case BF_USER:
         case BF_UID:
-            return p->st.st_uid == (uid_t) e->nval;
         case BF_GROUP:
         case BF_GID:
-            return p->st.st_gid == (gid_t) e->nval;
+        {
+            /* -user/-group always compare exactly (ncmp 0). */
+            unsigned long long v = e->kind == BF_USER || e->kind == BF_UID
+                ? (unsigned long long) p->st.st_uid : (unsigned long long) p->st.st_gid;
+            unsigned long long n = (unsigned long long) e->nval;
+            return e->ncmp > 0 ? v > n : e->ncmp < 0 ? v < n : v == n;
+        }
         case BF_NOUSER:
             return getpwuid (p->st.st_uid) == NULL;
         case BF_NOGROUP:
