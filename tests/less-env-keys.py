@@ -320,5 +320,21 @@ class LessKeys(LessCase):
                 raw, status = run(command + "; echo rc=$?", [], self.root)
                 self.assertIn(message + "\nrc=1", text(raw))
 
+    def test_save_marks(self):
+        """r81-a2-013: with --save-marks a mark goes to the history file as
+        less 668 writes it, and a later less finds it there; without the
+        option no mark is written."""
+        history = self.root / "hist"
+        env = {"LESSHISTFILE": str(history)}
+        real = os.path.realpath(self.root / "f60")
+        run("less --save-marks f60", ["25g", "mb", "q"], self.root, env)
+        self.assertEqual(history.read_text().split(".mark\n")[1], f"m b 1 63 {real}\n")
+        raw, status = run("less f60", ["'b", "q"], self.root, env)
+        self.assertEqual(self.page(raw), "25")
+        history.unlink()
+        run("less f60", ["25g", "mb", "q"], self.root, env)
+        self.assertFalse(history.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

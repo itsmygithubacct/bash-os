@@ -469,6 +469,7 @@ typedef struct {
     int wordwrap;          /* --wordwrap: fold long lines at a space */
     int numwidth;          /* --line-num-width: -N's columns (7) */
     int incsearch;         /* --incsearch: search while the pattern is typed */
+    int save_marks;        /* --save-marks: marks go to the history file */
     char *tagfile;         /* -T: the tags file, "tags" when unset */
     char *tag;             /* -t, :t: a tag to find before the next page */
     char *tag_pat;         /* the tag's line: its text from the start, */
@@ -1283,6 +1284,14 @@ bl_hist_path (void)
     return path;
 }
 
+/* Marks as the history file keeps them, one per letter: the file (its
+   real path) and the byte offset of the line the mark is on. Marks are
+   read back whenever the file has them, and written with --save-marks,
+   in less 668's ".mark" section: "m LETTER ROW OFFSET FILE"
+   (r81-a2-013). */
+static struct { char *file; size_t pos; } bl_pmark[26];
+static int bl_marks_dirty;
+
 static void
 bl_hist_load (void)
 {
@@ -1292,13 +1301,37 @@ bl_hist_load (void)
     FILE *fp = path ? fopen (path, "r") : NULL;
     free (path);
     if (!fp) return;
-    char line[1024];
-    int search = 0;
+    char line[4200];
+    int search = 0, mark = 0;
     while (fgets (line, sizeof line, fp))
     {
         line[strcspn (line, "\n")] = '\0';
-        if (line[0] == '.') search = !strcmp (line, ".search");
+        if (line[0] == '.')
+        {
+            search = !strcmp (line, ".search");
+            mark = !strcmp (line, ".mark");
+        }
         else if (search && line[0] == '"') bl_hist_add (line + 1);
+        else if (mark && line[0] == 'm')
+        {
+            char *p = line + 1, *end;
+            p += strspn (p, " ");
+            int letter = *p;
+            if (letter < 'a' || letter > 'z') continue;
+            p++;
+            p += strspn (p, " ");
+            if (strtol (p, &end, 10) < 0 || end == p) continue;
+            p = end + strspn (end, " ");
+            if (!isdigit ((unsigned char) *p)) continue;
+            unsigned long long pos = strtoull (p, &end, 10);
+            p = end + strspn (end, " ");
+            if (!*p) continue;
+            char *file = strdup (p);
+            if (!file) continue;
+            free (bl_pmark[letter - 'a'].file);
+            bl_pmark[letter - 'a'].file = file;
+            bl_pmark[letter - 'a'].pos = (size_t) pos;
+        }
     }
     fclose (fp);
     bl_hist_dirty = 0;
@@ -1309,7 +1342,7 @@ bl_hist_load (void)
 static void
 bl_hist_save (void)
 {
-    if (!bl_hist_dirty) return;
+    if (!bl_hist_dirty && !bl_marks_dirty) return;
     char *path = bl_hist_path ();
     if (!path) return;
     char *rest = NULL;
@@ -1323,7 +1356,8 @@ bl_hist_save (void)
         while (fgets (line, sizeof line, old))
         {
             if (line[0] == '.')
-                skip = !strcmp (line, ".search\n") || !strcmp (line, ".less-history-file:\n");
+                skip = !strcmp (line, ".search\n") || !strcmp (line, ".less-history-file:\n")
+                       || (bl_marks_dirty && !strcmp (line, ".mark\n"));
             if (!skip) fputs (line, keep);
         }
     }
@@ -1338,10 +1372,18 @@ bl_hist_save (void)
         for (int i = 0; i < bl_hist_n; i++)
             fprintf (fp, "\"%s\n", bl_hist[i]);
         if (rest) fwrite (rest, 1, restlen, fp);
+        if (bl_marks_dirty)
+        {
+            fputs (".mark\n", fp);
+            for (int m = 0; m < 26; m++)
+                if (bl_pmark[m].file)
+                    fprintf (fp, "m %c 1 %zu %s\n", 'a' + m, bl_pmark[m].pos, bl_pmark[m].file);
+        }
         fclose (fp);
     }
     free (rest);
     bl_hist_dirty = 0;
+    bl_marks_dirty = 0;
 }
 
 /* Read a line at LABEL with less's line editing: LEFT/RIGHT (ESC-h,
@@ -2398,6 +2440,15 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     }
     int first_paint = 1;
     bl_hist_load ();
+    /* Marks the history file has for this file (r81-a2-013). */
+    char *real = name ? realpath (name, NULL) : NULL;
+    for (int m = 0; real && m < 26; m++)
+    {
+        if (!bl_pmark[m].file || strcmp (bl_pmark[m].file, real)) continue;
+        size_t at = 0;
+        for (size_t i = 0; i < ls->n; at += ls->len[i++])
+            if (at + ls->len[i] > bl_pmark[m].pos) { marks[m] = i; break; }
+    }
     char last_pat[128] = "";
     int last_reverse = 0;
     /* The starting position: +G, +N, then -p/+/ PATTERN. */
@@ -2812,6 +2863,15 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (mark >= 0 && mark < 26) {
                 if (c == 'm') marks[mark] = top;
                 else if (marks[mark] <= last) top = marks[mark];
+                /* The file and offset, kept for the history file. */
+                char *copy = c == 'm' && real && ls == file ? strdup (real) : NULL;
+                if (copy)
+                {
+                    free (bl_pmark[mark].file);
+                    bl_pmark[mark].file = copy;
+                    bl_pmark[mark].pos = bl_bytes (ls, top);
+                    if (o->save_marks) bl_marks_dirty = 1;
+                }
             }
         }
         else if (c == '=' && o->prompt_eq) {
@@ -3166,6 +3226,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     if (have_tstp) sigaction (SIGTSTP, &old_tstp, NULL);
     bl_sus_tty = saved_sus_tty;
     bl_hist_save ();
+    free (real);
     bl_unwatch_terminal (SIGCONT, &old_cont, have_cont);
     bl_unwatch_terminal (SIGWINCH, &old_winch, have_winch);
     if (enter && leave) bl_write (tty, leave);
@@ -3491,6 +3552,8 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
                 o->wordwrap = 1;
             if (letter == 1 && !strcmp (bl_less_options[found].name, "incsearch"))
                 o->incsearch = 1;
+            if (letter == 1 && !strcmp (bl_less_options[found].name, "save-marks"))
+                o->save_marks = 1;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "header"))
                 o->header = atoi (value) > 0 ? atoi (value) : 0;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "rscroll"))
