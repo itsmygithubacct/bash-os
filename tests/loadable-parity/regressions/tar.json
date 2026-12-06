@@ -601,6 +601,20 @@
       "stderr": "empty"
     },
     {
+      "id": "r80-dir-member-replaces-file",
+      "kind": "parity",
+      "purpose": "r80-a3-001: a regular file in the place of a directory member is replaced by the directory (GNU's default), so the directory's members extract.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "stat",
+        "rm"
+      ],
+      "script": "mkdir -p src/sub\necho b > src/sub/b.txt\n/usr/bin/tar -cf t.tar -C src sub\nrm -r src\nmkdir out\necho plain > out/sub\ntar -xf t.tar -C out\necho \"rc=$? $(/usr/bin/stat -c %F out/sub)\"\ncat out/sub/b.txt\nrm t.tar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "r80-wildcard-dir-contents-only",
       "kind": "parity",
       "purpose": "r80-a3-003: --wildcards 'dir/*' selects what dir holds but not the member dir/ itself (trailing slashes are dropped before matching), on -t and --delete; 'dir/' still selects the directory and its contents.",

@@ -2024,20 +2024,31 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             /* An existing symlink where the archive has a directory is
                replaced by the directory (GNU tar), unless
                --keep-directory-symlink. */
-            if(!options->keep_directory_symlink){
-                char bare[4096];
-                size_t bl = strlen(name);
-                while(bl > 1 && name[bl-1] == '/') bl--;
+            char bare[4096];
+            size_t bl = strlen(name);
+            while(bl > 1 && name[bl-1] == '/') bl--;
+            int have_bare = bl < sizeof bare;
+            if(have_bare){ memcpy(bare, name, bl); bare[bl] = 0; }
+            if(!options->keep_directory_symlink && have_bare){
                 struct stat old;
-                if(bl < sizeof bare){
-                    memcpy(bare, name, bl); bare[bl] = 0;
-                    if(lstat(bare, &old) == 0 && S_ISLNK(old.st_mode)) unlink(bare);
-                }
+                if(lstat(bare, &old) == 0 && S_ISLNK(old.st_mode)) unlink(bare);
             }
             /* Made with owner write and search so its members can go in;
                the archived mode is set once they are out (a5-088). */
             int made = mkdir(name, (mode & 0777) | S_IRWXU) == 0;
-            if(!made && errno != EEXIST){
+            int mkerr = made ? 0 : errno;
+            /* A non-directory in the way of a directory member is replaced
+               (GNU tar's default and --overwrite; -k keeps it) (r80-a3-001). */
+            struct stat in_way;
+            if(mkerr == EEXIST && options->tar_mode && !options->keep_old && have_bare &&
+               stat(bare, &in_way) == 0 && !S_ISDIR(in_way.st_mode)){
+                if(unlink(bare) == 0){
+                    made = mkdir(name, (mode & 0777) | S_IRWXU) == 0;
+                    mkerr = made ? 0 : errno;
+                }
+            }
+            if(!made && mkerr != EEXIST){
+                errno = mkerr;
                 builtin_error(options->tar_mode ? "%s: Cannot mkdir: %s" : "%s: %s", name, strerror(errno));
                 rc = EXECUTION_FAILURE; break;
             }
