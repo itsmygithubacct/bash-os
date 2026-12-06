@@ -293,5 +293,21 @@ class LessSearchPaging(unittest.TestCase):
             ("too-wide", "-N --line-num-width=20", [], "      1 line 1", "f60"),
         ])
 
+    def test_incsearch(self):
+        """r81-a2-011: with --incsearch the page moves to the first match
+        while the pattern is typed, and stays there when the text is
+        erased, as in less 668; without it nothing moves before RETURN."""
+        for name, args, keys, top in [
+                ("incsearch", "--incsearch", ["/", "n", "e", "e", "d"], "line 30 needle"),
+                ("erased", "--incsearch", ["/", "n", "e", "e", "d", "\x7f", "\x7f"],
+                 "line 30 needle"),
+                ("no-match", "--incsearch", ["/", "z", "z"], "line 1"),
+                ("plain", "", ["/", "n", "e", "e", "d"], "line 1")]:
+            with self.subTest(name=name):
+                raw = run_less(args, keys, self.root)
+                page = raw[raw.rfind(b"\033[H\033[J") + 6:].split(b"\033[%d;1H" % ROWS)[0]
+                self.assertEqual(SGR.sub(b"", page.split(b"\n")[0]).decode().rstrip("\r"), top)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -468,6 +468,7 @@ typedef struct {
                               search starts after the target line */
     int wordwrap;          /* --wordwrap: fold long lines at a space */
     int numwidth;          /* --line-num-width: -N's columns (7) */
+    int incsearch;         /* --incsearch: search while the pattern is typed */
 } bl_less_opts;
 
 /* Search highlighting while a page is drawn (a4-120): the pattern, and
@@ -1342,6 +1343,11 @@ bl_hist_save (void)
    ESC-l), HOME/END (ESC-0, ESC-$), BACKSPACE, DELETE, ^U erases the
    line, ^W the word before the cursor, and with HIST UP/DOWN walk the
    search history. */
+/* Called with the text whenever it changes while a line is edited:
+   --incsearch searches as the pattern is typed (r81-a2-011). */
+static void (*bl_edit_hook) (const char *text, void *arg);
+static void *bl_edit_hook_arg;
+
 static int
 bl_prompt_edit (int tty, const char *label, char *buf, size_t bufsz, int hist)
 {
@@ -1349,10 +1355,20 @@ bl_prompt_edit (int tty, const char *label, char *buf, size_t bufsz, int hist)
     size_t n = 0, cur = 0;
     int hi = bl_hist_n;
     buf[0] = '\0';
+    char *hooked = bl_edit_hook ? calloc (1, bufsz) : NULL;
     for (;;)
     {
         /* Redraw the prompt line with the cursor in place. */
         char tail[32];
+        if (hooked)
+        {
+            buf[n] = '\0';
+            if (strcmp (buf, hooked))
+            {
+                memcpy (hooked, buf, n + 1);
+                bl_edit_hook (buf, bl_edit_hook_arg);
+            }
+        }
         bl_write (tty, "\r\033[K");
         bl_write (tty, label);
         if (n) write (tty, buf, n);
@@ -1362,8 +1378,8 @@ bl_prompt_edit (int tty, const char *label, char *buf, size_t bufsz, int hist)
             bl_write (tty, tail);
         }
         int c = bl_less_key (tty);
-        if (c == BL_KEY_NONE) return -1;
-        if (c == BL_KEY_INTR) { bl_write (tty, "\r\033[K"); return -1; }
+        if (c == BL_KEY_NONE) { free (hooked); return -1; }
+        if (c == BL_KEY_INTR) { free (hooked); bl_write (tty, "\r\033[K"); return -1; }
         if (c == BL_KEY_RET || c == '\n' || c == '\r') break;
         if (c == BL_KEY_ESC && bl_key_pending ())
         {
@@ -1380,7 +1396,7 @@ bl_prompt_edit (int tty, const char *label, char *buf, size_t bufsz, int hist)
         case BL_KEY_HOME: cur = 0; continue;
         case BL_KEY_END: cur = n; continue;
         case BL_KEY_BS: case 0x7f: case 0x08:
-            if (!cur) { if (!n) { buf[0] = '\0'; bl_write (tty, "\r\033[K"); return 1; } continue; }
+            if (!cur) { if (!n) { free (hooked); buf[0] = '\0'; bl_write (tty, "\r\033[K"); return 1; } continue; }
             memmove (buf + cur - 1, buf + cur, n - cur);
             n--; cur--;
             continue;
@@ -1415,6 +1431,7 @@ bl_prompt_edit (int tty, const char *label, char *buf, size_t bufsz, int hist)
         buf[cur++] = (char) c;
         n++;
     }
+    free (hooked);
     buf[n] = '\0';
     bl_write (tty, "\r\n");
     return 0;
@@ -2117,6 +2134,60 @@ bl_reload (const char *name, bl_lines *file, FILE **streamp, int squeeze)
     return 0;
 }
 
+/* --incsearch: while / or ? is typed, the page moves to the first match
+   of the text so far, with the matches highlighted. As in less 668 each
+   step searches from the page the last one showed, and text that matches
+   nothing, or no text, leaves the page where it is; RETURN then searches
+   from there as usual (r81-a2-011). */
+typedef struct {
+    const bl_lines *ls;
+    const bl_less_opts *o;
+    size_t top, shown, hdr, count;
+    int rows, cols, reverse, prompt_row;
+} bl_inc_ctx;
+
+static void
+bl_incsearch (const char *pat, void *arg)
+{
+    bl_inc_ctx *c = arg;
+    const bl_less_opts *o = c->o;
+    size_t top = c->top, hit = SIZE_MAX;
+    int scol = o->status_col ? 2 : 0;
+    int body_cols = c->cols > scol + 1 ? c->cols - scol : c->cols;
+    if (*pat)
+    {
+        size_t h, tl = bl_jump_off (o, c->rows);
+        if (bl_search (c->ls, o, pat, c->reverse, 0, c->top, c->shown, c->top + tl, c->count, &h))
+            top = h > tl ? h - tl : 0, hit = h;
+    }
+    if (top < c->hdr) top = c->hdr;
+    c->top = top;
+    c->shown = bl_page_lines (c->ls, top, c->rows - (int) c->hdr, o, body_cols);
+    int used = 0;
+    bl_write (STDOUT_FILENO, "\033[H\033[J");
+    bl_hl_pat = hit != SIZE_MAX && o->hilite != 'G' ? pat : NULL;
+    bl_hl_icase = o->icase;
+    bl_hl_line = o->hilite == 'g' ? hit : SIZE_MAX;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        size_t from = pass ? top : 0;
+        size_t cnt = pass ? bl_page_lines (c->ls, top, c->rows - (int) c->hdr, o, body_cols) : c->hdr;
+        for (size_t r = 0; r < cnt && from + r < c->ls->n; r++)
+        {
+            if (scol) fputs ("  ", stdout);
+            int width = bl_render_line (c->ls->v[from + r], c->ls->len[from + r], o, from + r, body_cols);
+            used += bl_chopping (o) || width <= body_cols ? 1 : (width + body_cols - 1) / body_cols;
+        }
+    }
+    bl_hl_pat = NULL;
+    if (!o->no_tilde)
+        for (int r = used; r < c->rows; ++r) puts ("~");
+    fflush (stdout);
+    char position[32];
+    snprintf (position, sizeof position, "\033[%d;1H", c->prompt_row);
+    bl_write (STDOUT_FILENO, position);
+}
+
 static int
 bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp)
 {
@@ -2778,7 +2849,18 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         else if (c == '/' || c == '?')
         {
             char pat[128];
+            bl_inc_ctx inc = { ls, o, top, shown, hdr, numbered ? count : 1,
+                               rows, cols, c == '?', prompt_row };
+            if (o->incsearch)
+            {
+                bl_edit_hook = bl_incsearch;
+                bl_edit_hook_arg = &inc;
+            }
             int pr = bl_prompt_edit (tty, c == '/' ? "/" : "?", pat, sizeof pat, 1);
+            bl_edit_hook = NULL;
+            bl_edit_hook_arg = NULL;
+            if (o->incsearch && inc.top != top)
+                top = inc.top, shown = inc.shown;
             /* An empty pattern repeats the last one (a4-113), starting
                after the target line as n does. */
             int repeat = pr == 0 && !pat[0] && last_pat[0];
@@ -3244,6 +3326,8 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
             }
             if (letter == 1 && !strcmp (bl_less_options[found].name, "wordwrap"))
                 o->wordwrap = 1;
+            if (letter == 1 && !strcmp (bl_less_options[found].name, "incsearch"))
+                o->incsearch = 1;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "header"))
                 o->header = atoi (value) > 0 ? atoi (value) : 0;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "rscroll"))
