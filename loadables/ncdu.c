@@ -31,6 +31,8 @@
  *   -p, --print           batch du-compatible listing (see above)
  *   -t, --total           batch grand-total only
  *   -e, --extended        exports include uid, gid, mode and mtime
+ *   --exclude PATTERN     skip items matching PATTERN (repeatable)
+ *   -X, --exclude-from FILE  skip items matching any pattern in FILE
  *   -0 -1 -2 -q           accepted for compatibility; no effect
  *   -h, --help            help; -V, --version
  *
@@ -63,6 +65,7 @@
 #include <sys/stat.h>
 #include <stdint.h>
 #include <time.h>
+#include <fnmatch.h>
 
 #include "_bl_screen_screen.h"   /* ncurses-subset cell/diff TUI engine */
 #include "_bl_key_bl_key.h"      /* BL_KEY_* codes returned by bls_getch */
@@ -73,6 +76,8 @@ typedef struct {
     int apparent;     /* report st_size instead of st_blocks*512 */
     int one_fs;       /* -x: stay on the starting device */
     int extended;     /* -e: record uid/gid/mode/mtime in exports */
+    char **excl;      /* --exclude / -X patterns */
+    int nexcl, excap;
 } ndu_opt;
 
 /* "excluded" reasons of the ncdu 1.x export format (index 0 = none). */
@@ -198,12 +203,63 @@ ndu_join (const char *dir, const char *name)
     return p;
 }
 
+/* --- exclude patterns -------------------------------------------------- */
+static int
+ndu_excl_add (ndu_opt *o, const char *pat)
+{
+    if (o->nexcl == o->excap) {
+        int nc = o->excap ? o->excap * 2 : 8;
+        char **t = (char **) realloc (o->excl, (size_t) nc * sizeof *t);
+        if (!t) return -1;
+        o->excl = t; o->excap = nc;
+    }
+    if (!(o->excl[o->nexcl] = strdup (pat))) return -1;
+    o->nexcl++;
+    return 0;
+}
+
+/* One pattern per line; trailing CR/LF dropped, empty lines skipped, as
+   ncdu reads its exclude files.  Returns 0 or an errno value. */
+static int
+ndu_excl_file (ndu_opt *o, const char *file)
+{
+    FILE *f = strcmp (file, "-") ? fopen (file, "r") : stdin;
+    if (!f) return errno;
+    char *line = NULL; size_t cap = 0; ssize_t len; int e = 0;
+    while ((len = getline (&line, &cap, f)) >= 0) {
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+            line[--len] = '\0';
+        if (len == 0) continue;
+        if (ndu_excl_add (o, line) != 0) { e = ENOMEM; break; }
+    }
+    if (!e && ferror (f)) e = errno ? errno : EIO;
+    free (line);
+    if (f != stdin) fclose (f);
+    return e;
+}
+
+/* ncdu's rule: a pattern excludes an item when it matches the item's
+   absolute path, or the part of it after any '/'.  So ".git" skips every
+   .git, and "*.o" skips every object file. */
+static int
+ndu_excluded (const ndu_opt *o, const char *apath)
+{
+    for (int i = 0; i < o->nexcl; i++) {
+        if (!fnmatch (o->excl[i], apath, 0)) return 1;
+        for (const char *c = apath; *c; c++)
+            if (*c == '/' && c[1] && c[1] != '/' && !fnmatch (o->excl[i], c + 1, 0))
+                return 1;
+    }
+    return 0;
+}
+
 /* --- recursive scan ----------------------------------------------------- */
 /* Scans `path` (whose basename to record is `name`), returns a node or NULL
-   on OOM. dev_root is the starting device (for -x). */
+   on OOM. dev_root is the starting device (for -x).  apath is the item's
+   absolute path for exclude matching (NULL when there are no patterns). */
 static ndu_node *
 ndu_scan (const char *path, const char *name, const ndu_opt *o,
-          hlset *seen, dev_t dev_root)
+          hlset *seen, dev_t dev_root, const char *apath)
 {
     struct stat st;
     if (lstat (path, &st) != 0) {
@@ -283,11 +339,22 @@ ndu_scan (const char *path, const char *name, const ndu_opt *o,
     for (int i = 0; i < nn; i++) {
         char *cp = ndu_join (path, names[i]);
         if (!cp) { n->err = ENOMEM; free (names[i]); continue; }
-        ndu_node *c = ndu_scan (cp, names[i], o, seen, dev_root);
+        char *ap = apath ? ndu_join (apath, names[i]) : NULL;
+        if (apath && !ap) { n->err = ENOMEM; free (cp); free (names[i]); continue; }
+        ndu_node *c;
+        if (ap && ndu_excluded (o, ap)) {
+            /* Excluded items are listed but not examined, as in ncdu. */
+            c = ndu_new (names[i]);
+            if (c) c->excl = NDU_EXCL_PATTERN;
+        } else
+            c = ndu_scan (cp, names[i], o, seen, dev_root, ap);
+        free (ap);
         free (cp);
         free (names[i]);
         if (!c) { n->err = ENOMEM; continue; }
-        if (c->err && !c->dev) c->dev = n->dev;   /* failed lstat: no device */
+        /* failed lstat: no device.  A pattern-excluded item keeps dev 0,
+           which ncdu 1.22 also exports for the items it never examines. */
+        if (c->err && !c->dev) c->dev = n->dev;
         if (ndu_add_child (n, c) != 0) { ndu_free (c); n->err = ENOMEM; continue; }
         n->disk  += c->disk;
         n->asize += c->asize;
@@ -1084,16 +1151,17 @@ ndu_help (void)
     puts ("    -o FILE               save the scan to FILE ('-' = stdout) as ncdu JSON");
     puts ("    -f FILE               load a saved scan from FILE ('-' = stdin)");
     puts ("    -e, --extended        include owner, mode and mtime in saved scans");
+    puts ("    --exclude PATTERN     leave out items whose path matches PATTERN");
+    puts ("    -X, --exclude-from FILE  leave out items matching a pattern in FILE");
     puts ("    -h, --help            show this help");
     puts ("    -V, --version         show version");
     puts ("");
     puts ("Keys: up/dn move, right/enter descend, left/backspace up, s/n sort, a apparent, q quit.");
 }
 
-int
-ncdu_builtin (WORD_LIST *list)
+static int
+ndu_main (WORD_LIST *list, ndu_opt *o)
 {
-    ndu_opt o; memset (&o, 0, sizeof o);
     int do_print = 0, do_total = 0, end_opts = 0;
     const char *path = NULL, *out_file = NULL, *in_file = NULL;
 
@@ -1104,23 +1172,46 @@ ncdu_builtin (WORD_LIST *list)
         if (!end_opts && (!strcmp (w, "-V") || !strcmp (w, "--version"))) {
             puts ("ncdu 1.0 (bash-loadable, ncurses-free)"); return EXECUTION_SUCCESS;
         }
-        if (!end_opts && !strcmp (w, "--apparent-size")) { o.apparent = 1; continue; }
-        if (!end_opts && !strcmp (w, "--one-file-system")) { o.one_fs = 1; continue; }
+        if (!end_opts && !strcmp (w, "--apparent-size")) { o->apparent = 1; continue; }
+        if (!end_opts && !strcmp (w, "--one-file-system")) { o->one_fs = 1; continue; }
         if (!end_opts && !strcmp (w, "--print")) { do_print = 1; continue; }
         if (!end_opts && !strcmp (w, "--total")) { do_total = 1; continue; }
-        if (!end_opts && !strcmp (w, "--extended")) { o.extended = 1; continue; }
-        if (!end_opts && !strcmp (w, "--no-extended")) { o.extended = 0; continue; }
+        if (!end_opts && !strcmp (w, "--extended")) { o->extended = 1; continue; }
+        if (!end_opts && !strcmp (w, "--no-extended")) { o->extended = 0; continue; }
+        /* --exclude PATTERN and --exclude-from FILE, the value attached
+           with '=' or as the next word. */
+        if (!end_opts && ((!strncmp (w, "--exclude", 9) && (!w[9] || w[9] == '='))
+                          || (!strncmp (w, "--exclude-from", 14) && (!w[14] || w[14] == '=')))) {
+            int from = w[9] == '-';
+            const char *eq = strchr (w, '=');
+            const char *arg = eq ? eq + 1 : NULL;
+            if (!arg) {
+                if (!p->next) {
+                    builtin_error ("%s: option requires an argument", w);
+                    builtin_usage (); return EX_USAGE;
+                }
+                p = p->next;
+                arg = p->word->word;
+            }
+            if (from) {
+                int e = ndu_excl_file (o, arg);
+                if (e) { builtin_error ("cannot open %s: %s", arg, strerror (e)); return EXECUTION_FAILURE; }
+            } else if (ndu_excl_add (o, arg) != 0) {
+                builtin_error ("out of memory"); return EXECUTION_FAILURE;
+            }
+            continue;
+        }
         /* short flags, combinable (-ax); -o FILE and -f FILE take an
            argument, attached (-ofile) or as the next word. */
         if (!end_opts && w[0] == '-' && w[1] && w[1] != '-') {
             for (const char *c = w + 1; *c; c++) {
-                if (*c == 'a') o.apparent = 1;
-                else if (*c == 'x') o.one_fs = 1;
+                if (*c == 'a') o->apparent = 1;
+                else if (*c == 'x') o->one_fs = 1;
                 else if (*c == 'p') do_print = 1;
                 else if (*c == 't') do_total = 1;
-                else if (*c == 'e') o.extended = 1;
+                else if (*c == 'e') o->extended = 1;
                 else if (*c == '0' || *c == '1' || *c == '2' || *c == 'q') ;  /* UI-only */
-                else if (*c == 'o' || *c == 'f') {
+                else if (*c == 'o' || *c == 'f' || *c == 'X') {
                     const char *arg = c[1] ? c + 1 : NULL;
                     if (!arg) {
                         if (!p->next) {
@@ -1130,7 +1221,12 @@ ncdu_builtin (WORD_LIST *list)
                         p = p->next;
                         arg = p->word->word;
                     }
-                    if (*c == 'o') out_file = arg; else in_file = arg;
+                    if (*c == 'o') out_file = arg;
+                    else if (*c == 'f') in_file = arg;
+                    else {
+                        int e = ndu_excl_file (o, arg);
+                        if (e) { builtin_error ("cannot open %s: %s", arg, strerror (e)); return EXECUTION_FAILURE; }
+                    }
                     break;
                 }
                 else {
@@ -1186,7 +1282,12 @@ ncdu_builtin (WORD_LIST *list)
                 return EXECUTION_FAILURE;
             }
         }
-        root = ndu_scan (path, full ? full : path, &o, &seen, rst.st_dev);
+        /* Patterns are matched against absolute paths, as ncdu does. */
+        char *apath = NULL;
+        if (o->nexcl && !(apath = full ? strdup (full) : realpath (path, NULL)))
+            apath = strdup (path);
+        root = ndu_scan (path, full ? full : path, o, &seen, rst.st_dev, apath);
+        free (apath);
         free (full);
         free (seen.s);
         if (!root) { builtin_error ("out of memory scanning %s", path); return EXECUTION_FAILURE; }
@@ -1200,28 +1301,38 @@ ncdu_builtin (WORD_LIST *list)
     }
 
     if (out_file) {
-        int e = ndu_export (root, out_file, o.extended);
+        int e = ndu_export (root, out_file, o->extended);
         if (e) {
             builtin_error ("%s: %s", strcmp (out_file, "-") ? out_file : "write error", strerror (e));
             rc = EXECUTION_FAILURE;
         }
     } else if (do_total) {
-        printf ("%lld\n", (long long) ndu_val (root, &o));
+        printf ("%lld\n", (long long) ndu_val (root, o));
     } else if (do_print || !isatty (STDOUT_FILENO)) {
         if (root->is_dir)
-            ndu_print_dirs (stdout, root, path, &o);
+            ndu_print_dirs (stdout, root, path, o);
         else
-            printf ("%lld\t%s\n", (long long) ndu_val (root, &o), path);
+            printf ("%lld\t%s\n", (long long) ndu_val (root, o), path);
     } else {
         if (!root->is_dir) {
-            printf ("%lld\t%s\n", (long long) ndu_val (root, &o), path);
+            printf ("%lld\t%s\n", (long long) ndu_val (root, o), path);
         } else {
-            if (ndu_browse (root, &o) != EXECUTION_SUCCESS)
+            if (ndu_browse (root, o) != EXECUTION_SUCCESS)
                 rc = EXECUTION_FAILURE;
         }
     }
 
     ndu_free (root);
+    return rc;
+}
+
+int
+ncdu_builtin (WORD_LIST *list)
+{
+    ndu_opt o; memset (&o, 0, sizeof o);
+    int rc = ndu_main (list, &o);
+    for (int i = 0; i < o.nexcl; i++) free (o.excl[i]);
+    free (o.excl);
     return rc;
 }
 
@@ -1246,6 +1357,8 @@ char *ncdu_doc[] = {
     "    -o FILE               save the scan to FILE ('-' = stdout) as ncdu JSON",
     "    -f FILE               load a saved scan from FILE ('-' = stdin)",
     "    -e, --extended        include owner, mode and mtime in saved scans",
+    "    --exclude PATTERN     leave out items whose path matches PATTERN",
+    "    -X, --exclude-from FILE  leave out items matching a pattern in FILE",
     "    -h, --help            show this help",
     "    -V, --version         show version",
     "",
@@ -1258,6 +1371,6 @@ struct builtin ncdu_struct = {
     ncdu_builtin,
     BUILTIN_ENABLED,
     ncdu_doc,
-    "ncdu [-aeptx] [-o FILE] [-f FILE | PATH]",
+    "ncdu [-aeptx] [--exclude PAT] [-X FILE] [-o FILE] [-f FILE | PATH]",
     0
 };
