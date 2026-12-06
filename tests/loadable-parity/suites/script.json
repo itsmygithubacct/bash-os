@@ -263,6 +263,16 @@
       "stdout": "reply:ready\r\nready\r\nreply:ready\r\nreply:ready\r\n",
       "stderr": "empty",
       "timeout": 10
+    },
+    {
+      "id": "record-advanced-start-time-format",
+      "kind": "contract",
+      "purpose": "r82-a2-001: the advanced timing log's START_TIME header holds the local start time as util-linux writes it (YYYY-MM-DD hh:mm:ss+HH:MM, documented in script(1) as the session start time), not a Unix epoch; with TZ=UTC0 the zone reads +00:00. The clock value itself varies and is checked by shape only.",
+      "script": "export TZ=UTC0\nscript record -m advanced -c 'printf adv' -O out -T tim > /dev/null\nstart=\nwhile read -r tag _ key val; do\n  if [[ $tag == H && $key == START_TIME ]]; then start=$val; fi\ndone < tim\nif [[ $start =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\\ [0-9]{2}:[0-9]{2}:[0-9]{2}\\+00:00$ ]]; then\n  printf 'START_TIME is a date\\n'\nelse\n  printf 'START_TIME is [%s]\\n' \"$start\"\nfi\nout_text=; IFS= read -r -d '' out_text < out || :\nprintf '%s\\n' \"$out_text\"",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10,
+      "stdout": "START_TIME is a date\nadv\n"
     }
   ]
 }

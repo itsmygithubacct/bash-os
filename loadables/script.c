@@ -235,21 +235,29 @@ bsc_child_guard_child_end (struct bsc_child_guard *g)
     sigprocmask (SIG_SETMASK, &g->oldmask, NULL);
 }
 
+/* The local time as util-linux writes it in typescript markers and the
+   advanced log's START_TIME: "YYYY-MM-DD hh:mm:ss+HH:MM". */
 static void
-bsc_session_marker (FILE *fp, int start, int status, const char *cmd)
+bsc_time_stamp (char *stamp, size_t size)
 {
     time_t now = time (NULL);
     struct tm tm;
-    char stamp[64] = "";
+    stamp[0] = '\0';
     if (localtime_r (&now, &tm))
     {
-        /* util-linux writes the zone as +HH:MM. */
-        size_t len = strftime (stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S%z", &tm);
-        if (len >= 5 && len + 1 < sizeof stamp) {
+        size_t len = strftime (stamp, size, "%Y-%m-%d %H:%M:%S%z", &tm);
+        if (len >= 5 && len + 1 < size) {
             memmove (stamp + len - 1, stamp + len - 2, 3);
             stamp[len - 2] = ':';
         }
     }
+}
+
+static void
+bsc_session_marker (FILE *fp, int start, int status, const char *cmd)
+{
+    char stamp[64];
+    bsc_time_stamp (stamp, sizeof stamp);
     if (start) {
         /* util-linux follows the date with the command, newlines made
            spaces, and the terminal, or a note that there was none. */
@@ -465,7 +473,7 @@ bsc_record_cmd (WORD_LIST *args)
     }
     if (ftim && timing_advanced) {
         char tmp[256];
-        snprintf (tmp, sizeof tmp, "%lld", (long long) time (NULL));
+        bsc_time_stamp (tmp, sizeof tmp);
         bsc_timing_header (ftim, 1, "START_TIME", tmp);
         bsc_timing_header (ftim, 1, "TERM", getenv ("TERM") ? getenv ("TERM") : "unknown");
         snprintf (tmp, sizeof tmp, "%u", ws.ws_col ? ws.ws_col : 80);
