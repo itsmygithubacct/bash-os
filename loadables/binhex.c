@@ -107,7 +107,9 @@ binhex_encode (int in_fd, int out_fd)
           if (w < 0)
             {
               if (errno == EINTR) { QUIT; continue; }
-              builtin_error ("write: %s", strerror (errno));
+              /* "write error: REASON"; in a command script (xxd) this
+                 also fails the script with that command's status. */
+              sh_wrerror ();
               return 1;
             }
           p += w;
@@ -244,7 +246,7 @@ binhex_decode (int in_fd, int out_fd)
               if (w < 0)
                 {
                   if (errno == EINTR) { QUIT; continue; }
-                  builtin_error ("write: %s", strerror (errno));
+                  sh_wrerror ();
                   return 1;
                 }
               p += w;

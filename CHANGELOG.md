@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- The `xxd` command script exits with status 3, xxd's status for problems with the output file, when its output cannot be written (a full device, a closed descriptor), instead of 1. `binhex` reports a failed write as `write error: REASON`, and in a command script such as `xxd` under that command's name, failing the script as a failed `printf` does.
 - `diff -p` (`--show-c-function`) without `-u`, `-c` or another output style writes a context diff, with the function heading after each `***************` line, as GNU diff does; `diff -p old.c new.c > fix.patch` gave a plain `6c6` diff before. An explicit style given with `-p` (`-u`, `--normal`, `-e`, `-y`) is kept.
 - `watch -e` (`--errexit`) exits with status 8 when the command fails, as procps documents, also when there is no terminal; status 1 is left for watch's own errors.
 - `ps --cols N` (also `--columns`, `--width`) and an exported `COLUMNS=N` limit the line width when the output is not a terminal, as procps does: the last column is cut to fit, keeping at least three characters, while earlier columns, numbers and headings are not cut. `--cols` overrides `COLUMNS`; one `w` widens the limit to at least 132 and `ww` lifts it.

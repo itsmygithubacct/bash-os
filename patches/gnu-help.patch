@@ -1,6 +1,6 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -5079,6 +5079,253 @@
+@@ -5079,6 +5079,256 @@
    return (r);
  }
  
@@ -174,8 +174,9 @@
 +}
 +
 +/* The status GNU gives a failed write: the program's failure status where
-+   it has its own (2 for ls, grep, diff, sort and printenv; 125 for env, nice,
-+   nohup, timeout, stdbuf and chroot, their own errors), else 1. */
++   it has its own (2 for ls, grep, diff, sort and printenv; 3 for xxd, its
++   output-file status; 125 for env, nice, nohup, timeout, stdbuf and chroot,
++   their own errors), else 1. */
 +int
 +bashos_write_failure_status (const char *name)
 +{
@@ -193,6 +194,8 @@
 +  for (i = 0; canceled[i]; i++)
 +    if (strcmp (name, canceled[i]) == 0)
 +      return 125;
++  if (strcmp (name, "xxd") == 0)
++    return 3;
 +  return EXECUTION_FAILURE;
 +}
 +
@@ -254,7 +257,7 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -5193,7 +5440,17 @@
+@@ -5193,7 +5443,17 @@
  
    executing_builtin++;
    executing_command_builtin |= builtin == command_builtin;

@@ -580,6 +580,36 @@ class ShimCommandTests(BuiltinTest):
         self.assertEqual(self.shell('lsof -Y').stderr,
                          "lsof: illegal option character: Y\nlsof: usage: lsof\n")
 
+    def test_xxd_script_output_failure_exits_3(self):
+        # r85-a3-006: xxd(1) exits 3 for problems with the output file. The
+        # xxd command script runs as BASHOS_SHIM_COMMAND=xxd=xxd; a failed
+        # write fails it with 3 (other command scripts keep 1), whether the
+        # write was printf's or binhex's.
+        if not os.access("/dev/full", os.W_OK):
+            self.skipTest("no /dev/full")
+        full = "No space left on device"
+        cases = [
+            ("exec >/dev/full; BASHOS_SHIM_COMMAND=xxd=xxd; printf 'x\\n'; exit 0",
+             3, f"xxd: write error: {full}\n"),
+            ("exec >&-; BASHOS_SHIM_COMMAND=xxd=xxd; printf 'x\\n'; exit 0",
+             3, "xxd: write error: Bad file descriptor\n"),
+            ("exec >/dev/full; BASHOS_SHIM_COMMAND=xxd=xxd; binhex -d <<<616263; exit 0",
+             3, f"xxd: write error: {full}\n"),
+            ("exec >/dev/full; BASHOS_SHIM_COMMAND=xxd=xxd; "
+             "printf 616263 | binhex -d || exit 3; exit 0",
+             3, f"xxd: write error: {full}\n"),
+            ("exec >/dev/full; BASHOS_SHIM_COMMAND=cat=kat; printf 'x\\n'; exit 0",
+             1, f"kat: write error: {full}\n"),
+        ]
+        for script, status, stderr in cases:
+            with self.subTest(script=script):
+                result = self.shell(script)
+                self.assertEqual((result.returncode, result.stderr), (status, stderr))
+        # Outside a command script binhex reports the write error and fails.
+        result = self.shell("binhex -d <<<61 >/dev/full; echo status=$? >&2")
+        self.assertEqual(result.stderr,
+                         f"regression: line 1: binhex: write error: {full}\nstatus=1\n")
+
     def test_ordinary_scripts_keep_bash_messages(self):
         # cat stands in for /usr/bin/cat, so it says "cat:" (G88); the shim
         # name kat is never used without the unexported variable.
