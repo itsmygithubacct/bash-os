@@ -1624,15 +1624,16 @@ static int tar_member_matches(const struct bashos_pax_read_options *o, const cha
     if(o->wildcards){
         int flags = (o->ignore_case ? FNM_CASEFOLD : 0) | (o->no_recurse ? 0 : FNM_LEADING_DIR);
         if(o->no_match_slash) flags |= FNM_PATHNAME;
-        if(!fnmatch(wanted, name, flags)) return 1;
-        size_t n = strlen(name);
-        if(o->no_recurse && n && name[n-1] == '/'){
-            char *dir = strndup(name, n-1);
-            int match = dir && !fnmatch(wanted, dir, flags);
-            free(dir);
-            return match;
-        }
-        return 0;
+        // GNU tar drops trailing slashes from the pattern and the member
+        // name: 'dir/*' selects what dir holds but not the member 'dir/',
+        // and 'dir/' selects like 'dir' (r80-a3-003).
+        size_t wn = strlen(wanted), n = strlen(name);
+        while(wn > 1 && wanted[wn-1] == '/') wn--;
+        while(n > 1 && name[n-1] == '/') n--;
+        char *pat = strndup(wanted, wn), *nm = strndup(name, n);
+        int match = pat && nm && !fnmatch(pat, nm, flags);
+        free(pat); free(nm);
+        return match;
     }
     size_t n = strlen(wanted);
     while(n && wanted[n-1] == '/') n--;

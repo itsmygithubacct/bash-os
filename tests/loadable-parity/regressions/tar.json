@@ -599,6 +599,20 @@
       "script": "echo hi > a.txt\n/usr/bin/tar -cf t.tar a.txt\nrm a.txt\nmkdir -p out/a.txt full/a.txt/keep\ntar -xf t.tar -C out\n/usr/bin/stat -c %F out/a.txt\ncat out/a.txt\nrc=0\ntar -xf t.tar -C full 2>/dev/null || rc=$?\necho \"rc=$rc\"\n/usr/bin/stat -c %F full/a.txt\nrm t.tar",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r80-wildcard-dir-contents-only",
+      "kind": "parity",
+      "purpose": "r80-a3-003: --wildcards 'dir/*' selects what dir holds but not the member dir/ itself (trailing slashes are dropped before matching), on -t and --delete; 'dir/' still selects the directory and its contents.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "cp",
+        "rm"
+      ],
+      "script": "mkdir -p w/dir\necho 1 > w/dir/f\n/usr/bin/tar -cf w.tar -C w dir\nrm -r w\ntar -tf w.tar --wildcards 'dir/*'\ntar -tf w.tar --wildcards --no-wildcards-match-slash 'dir/*'\ntar -tf w.tar --wildcards 'dir/'\ntar -tf w.tar --wildcards --no-recursion 'di?/'\ncp w.tar d.tar\ntar --delete --wildcards -f d.tar 'dir/*'\ntar -tf d.tar\nrm w.tar d.tar",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
