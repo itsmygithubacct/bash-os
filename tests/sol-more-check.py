@@ -330,6 +330,23 @@ def main():
             t.done()
         check('PTY n without a search (r82-a2-008)', lambda: terminal_test(no_previous_search))
 
+        # r82-a2-010: ' goes back to the line where the last search started.
+        def back_to_search_start(t):
+            t.start('more '+source)
+            t.until(PROMPT)
+            t.send(b' ')
+            t.until(PROMPT)
+            t.send(b'/')
+            t.until(b'/')
+            t.send(b'line-0030\n')
+            require(t.until(PROMPT).endswith(b'...skipping\r\n' + crlf(lines[27:33]) + PROMPT))
+            t.send(b"'")
+            require(t.until(PROMPT).endswith(ERASE + b'\r\n***Back***\r\n\r\n' + crlf(lines[14:21]) + PROMPT))
+            t.send(b'q')
+            t.done()
+        check("PTY ' returns to where the search started (r82-a2-010)",
+              lambda: terminal_test(back_to_search_start))
+
         def nul_search(t):
             (root/'nul-search').write_bytes(b'one\ntwo\nthree\nskip\nprefix\x00needle\nlast\n')
             t.start('more -n 3 '+shlex.quote(str(root/'nul-search')))

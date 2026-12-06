@@ -9,6 +9,7 @@
  *   enter / j      next line
  *   /pattern       search forward to the next matching line
  *   n              repeat the last search
+ *   '              go back to where the last search started
  *   q              quit
  *   anything else  remain at the prompt
  *
@@ -362,6 +363,7 @@ bm_show_key_help (void)
         "=                       Show the current line number",
         "/<regular expression>   Find the k-th line that matches [1]",
         "n                       Find the k-th next line that matches the last one [1]",
+        "'                       Go back to where the last search started",
         "!<cmd>  :!<cmd>         Run <cmd> in a shell",
         "v                       Edit the file with $VISUAL or $EDITOR at this line",
         ":n                      Go to the next file",
@@ -557,7 +559,7 @@ bm_seek (bm_session *s, FILE *f, off_t off, long line)
 }
 
 /* Search for the COUNT-th line from here that matches PAT, keeping PAT for
-   n and the place the search started. Returns as bm_search does, or
+   n and the place the search started for '. Returns as bm_search does, or
    -2 when PAT is not a valid expression (reported here). */
 static int
 bm_find (bm_session *s, FILE *f, const char *pat, long count)
@@ -601,6 +603,9 @@ bm_pager (FILE *f, int rows, int hint)
     if (fstat (fileno (f), &st) == 0 && S_ISREG (st.st_mode)) s.size = st.st_size;
     int rc = EXECUTION_SUCCESS;
     ssize_t n;
+    /* Before any search, ' goes back to the start, as in util-linux more. */
+    s.mark_off = bm_tell (&s, f);
+    s.mark_line = 0;
     if (bm_start_pat) {
         int found = bm_find (&s, f, bm_start_pat, 1);
         if (found == -1) goto input_done;
@@ -660,6 +665,13 @@ bm_pager (FILE *f, int rows, int hint)
                      && k != BM_KEY_FILE) { last_k = k; last_count = s.count; }
             if (k == 'q' || k == 'Q') { rc = BM_QUIT; goto done; }
             if (k == ':') { rc = BM_NEXT; goto done; }
+            /* ' goes back to where the last search started (r82-a2-010). */
+            if (k == '\'') {
+                if (bm_seek (&s, f, s.mark_off, s.mark_line) < 0) continue;
+                fputs ("\n***Back***\n\n", stdout);
+                prev_blank = shown = 0; page = rows;
+                break;
+            }
             if (k == '=') { fprintf (stderr, "%ld\r\n", s.line_no); continue; }
             if (k == BM_KEY_FILE) {
                 if (bm_cur_name) fprintf (stderr, "\"%s\" line %ld\r\n", bm_cur_name, s.line_no);
@@ -1018,6 +1030,7 @@ char *more_doc[] = {
     "    = / :n          display the line number / advance to the next file",
     "    enter / j       next line",
     "    /PATTERN / n    search forward / repeat the last search",
+    "    '               go back to where the last search started",
     "    h / ?           show key help",
     "    q / Q           quit",
     "When /dev/tty is not available (non-interactive), drains all input",
