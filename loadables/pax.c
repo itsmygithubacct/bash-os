@@ -2063,6 +2063,13 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             int delayed = pax_delay_dir(&dirs, name, mtime, mode, h, &eff, options) == 0;
             if(delayed && made && (mode & S_IRWXU) != S_IRWXU)
                 dirs.v[dirs.n-1].made_mode = S_IFDIR | (mode & 0777 & ~mask);
+            /* A directory that is already there takes the archived mode too,
+               as GNU tar's default (--overwrite-dir) gives it; a symlink kept
+               by --keep-directory-symlink is left alone (r82-a3-002). */
+            struct stat old_dir;
+            if(delayed && !made && options->tar_mode && !options->keep_old && have_bare &&
+               lstat(bare, &old_dir) == 0 && S_ISDIR(old_dir.st_mode))
+                dirs.v[dirs.n-1].made_mode = S_IFDIR | (mode & 0777 & ~mask);
             if(!delayed){
                 builtin_error("out of memory"); rc = EXECUTION_FAILURE;
             } else if(eff.attrs){

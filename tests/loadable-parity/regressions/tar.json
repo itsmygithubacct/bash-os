@@ -671,6 +671,20 @@
       "script": "echo hi > f\ntar -czf f.tgz f\ntar --gunzip -tf f.tgz\ntar --ungzip -tf f.tgz\necho z > ./-dash\ntar -cf a.tar --add-file=f --add-file -dash\ntar -tf a.tar\nmkdir -p ei/sub/deep\necho 'x*' > ei/.ig\necho 'y*' > ei/sub/.ig\ntouch ei/x1 ei/y1 ei/sub/x2 ei/sub/y2 ei/sub/deep/x3\ntar --exclude-ignore-recursive=.ig -cf e.tar ei\ntar -tf e.tar | sort\nrm -r ei f f.tgz ./-dash a.tar e.tar",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r82-existing-dir-mode",
+      "kind": "parity",
+      "purpose": "r82-a3-002: extracting a directory member over a directory that already exists gives it the archived mode (less the umask), as GNU tar's default --overwrite-dir does, including the '.' member; -p does the same without the umask.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "chmod",
+        "stat"
+      ],
+      "script": "umask 022\nmkdir -p ow/x/y\nchmod 755 ow/x\nchmod 750 ow/x/y\ntar -cf ow.tar -C ow x\nchmod 700 ow/x ow/x/y\ntar -xf ow.tar -C ow\nstat -c '%n %a' ow/x ow/x/y\nchmod 700 ow/x ow/x/y\ntar -xpf ow.tar -C ow\nstat -c '%n %a' ow/x ow/x/y\nmkdir dot\n(cd ow/x && tar -cf ../../dot.tar .)\nchmod 700 dot\ntar -xf dot.tar -C dot\nstat -c '%n %a' dot\nrm -r ow dot ow.tar dot.tar",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
