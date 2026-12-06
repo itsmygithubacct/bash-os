@@ -342,8 +342,10 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
       if (first_chain)
         {
           int pos = 0;
+          /* A raw stream may hold lzma1, which the .xz format cannot. */
           const char *err = lzma_str_to_filters (first_chain, &pos, chain,
-                                                 0, NULL);
+                                                 bz_xz_raw ? LZMA_STR_ALL_FILTERS : 0,
+                                                 NULL);
           if (err)
             {
               builtin_error ("--filters: %s", err);
