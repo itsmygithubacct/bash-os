@@ -1641,12 +1641,20 @@ static int tar_member_matches(const struct bashos_pax_read_options *o, const cha
     return !name[n] || (name[n] == '/' && (!o->no_recurse || !name[n+1]));
 }
 
+/* --occurrence=N: count member I's matches; only the Nth one selects. */
+static int occurrence_hit(const struct bashos_pax_read_options *options, unsigned long *seen, size_t i){
+    ++seen[i];
+    return !options->occurrence || seen[i] == options->occurrence;
+}
+
 int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     int ugswidth = 19;
     int extract = options->extract, verbose = options->verbose;
     mode_t mask = umask(0); umask(mask);
     unsigned char *found = calloc(options->count ? options->count : 1, 1);
     char **under = options->first_match ? calloc(options->count ? options->count : 1, sizeof *under) : NULL;
+    unsigned long *seen = calloc(options->count ? options->count : 1, sizeof *seen);
+    if(!seen){ free(found); free(under); builtin_error("out of memory"); return 1; }
     if(!found || (options->first_match && !under)){ free(found); free(under); builtin_error("out of memory"); return 1; }
     unsigned long members = 0;
     unsigned char h[512]; int rc=EXECUTION_SUCCESS; int zero_seen=0;
@@ -1838,7 +1846,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         }
         free(match_name);
         for(size_t i = 0; i < options->count && !options->pax_mode; i++){
-            if(tar_member_matches(options, options->members[i], name)){
+            if(tar_member_matches(options, options->members[i], name) && occurrence_hit(options, seen, i)){
                 selected = 1; found[i] = 1;
             }
         }
@@ -2274,7 +2282,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             fprintf(stderr, "%s: %s vol 1, %lu files, %llu bytes read, 0 bytes written.\n",
                     this_command_name, options->format_name ? options->format_name : "ustar", members, nread);
         }
-        free(found); free(vname); free(dotdot_prefix);
+        free(found); free(seen); free(vname); free(dotdot_prefix);
         if(ferror(f) || ferror(stdout)) rc = 1;
         return rc;
     }
@@ -2286,11 +2294,12 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             builtin_error("Use --wildcards to enable pattern matching, or --no-wildcards to suppress this warning");
             warned_pattern = 1;
         }
-        builtin_error("%s: %s", options->members[i], options->tar_mode ? "Not found in archive" : "not found in archive");
+        builtin_error("%s: %s", options->members[i], seen[i] ? "Required occurrence not found in archive" :
+                      options->tar_mode ? "Not found in archive" : "not found in archive");
         if(options->tar_mode && options->member_errors) ++*options->member_errors;
         rc = 1;
     }
-    free(found); free(vname); free(dotdot_prefix);
+    free(found); free(seen); free(vname); free(dotdot_prefix);
     if(pax_unexpected_eof){ builtin_error("Error is not recoverable: exiting now"); rc = 1; }
     else if(rc && options->tar_mode && options->extract)
         /* A member tar could not extract: GNU's closing line, status 2. */
@@ -4062,10 +4071,11 @@ int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_
 int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options *options){
     unsigned char h[512];
     unsigned char *found = calloc(options->count ? options->count : 1, 1);
+    unsigned long *seen = calloc(options->count ? options->count : 1, sizeof *seen);
     char *prefix = NULL; size_t plen = 0, pcap = 0;   /* buffered extension headers */
     char *pending = NULL;
     int rc = 0;
-    if(!found){ builtin_error("out of memory"); return 2; }
+    if(!found || !seen){ free(found); free(seen); builtin_error("out of memory"); return 2; }
     for(;;){
         size_t got = fread(h, 1, sizeof h, in);
         if(got == 0 || zero_block(h)) break;
@@ -4116,7 +4126,7 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
         const char *name = pending ? pending : hdrname;
         int drop = 0;
         for(size_t i = 0; i < options->count; i++){
-            if(tar_member_matches(options, options->members[i], name)){
+            if(tar_member_matches(options, options->members[i], name) && occurrence_hit(options, seen, i)){
                 drop = 1; found[i] = 1;
             }
         }
@@ -4129,9 +4139,10 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
     if(rc != 2 && fwrite(zero, 1, sizeof zero, out) != sizeof zero) rc = 2;
     free(prefix); free(pending);
     for(size_t i = 0; i < options->count; i++) if(!found[i]){
-        builtin_error("%s: Not found in archive", options->members[i]); if(!rc) rc = 1;
+        builtin_error("%s: %s", options->members[i], seen[i] ? "Required occurrence not found in archive" : "Not found in archive");
+        if(!rc) rc = 1;
     }
-    free(found);
+    free(found); free(seen);
     return rc;
 }
 

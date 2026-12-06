@@ -684,6 +684,7 @@ int tar_builtin(WORD_LIST *list)
     if (!args || !members || !excludes) { free(args); free(members); free(excludes); builtin_error("out of memory"); return 2; }
     size_t exclude_count = 0; int backups = 0;
     int absolute_names = 0;
+    int occurrence_set = 0;
     struct bashos_pax_xform *xforms = NULL;
     size_t used = 0, member_count = 0;
     int mode = 0, zip = 0, verbose = 0, end_options = 0, first = 1, no_recurse = 0;
@@ -899,6 +900,21 @@ int tar_builtin(WORD_LIST *list)
                 bashos_pax_set_mtime(&writer, value + (*value == '@')) < 0) goto invalid;
             continue;
         }
+        else if (!end_options && (!strcmp(w, "--occurrence") || !strncmp(w, "--occurrence=", 13))) {
+            /* --occurrence[=N]: each member operand selects only its Nth
+               match in the archive (no N: the first; 0: every one). */
+            occurrence_set = 1; read_options.occurrence = 1;
+            if (w[12] == '=') {
+                char *end; errno = 0;
+                unsigned long long n = strtoull(w + 13, &end, 10);
+                if (!w[13] || *end || errno || w[13] == '-' || n > ULONG_MAX) {
+                    builtin_error("%s: Invalid number", w + 13);
+                    builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
+                }
+                read_options.occurrence = (unsigned long) n;
+            }
+            continue;
+        }
         else if (!end_options && !strncmp(w, "--add-file=", 11)) {
             args[used++] = (struct tar_arg){w + 11, 0, exclude_count}; members[member_count++] = w + 11; continue;
         }
@@ -987,6 +1003,10 @@ int tar_builtin(WORD_LIST *list)
     }
     if (mode == 'c' && !member_count) {
         builtin_error("Cowardly refusing to create an empty archive");
+        fputs(TAR_TRY, stderr); rc = 2; goto done;
+    }
+    if (occurrence_set && (mode == 't' || mode == 'x' || mode == 'd' || mode == 'D') && !member_count) {
+        builtin_error("--occurrence is meaningless without a file list");
         fputs(TAR_TRY, stderr); rc = 2; goto done;
     }
     if (derive_top) {

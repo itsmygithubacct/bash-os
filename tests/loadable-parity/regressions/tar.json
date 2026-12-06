@@ -642,6 +642,19 @@
       "script": "mkdir -p dd/in m/a m/b x\necho x > dd/out\necho y > m/b/y\nln m/b/y m/b/hl\ntar -cf dd.tar -C dd/in ../out 2>err\ngrep -c \"Removing leading \\`../' from member names\" err\ntar -tf dd.tar\ntar -cf mid.tar m/a/../b 2>err\ngrep -c \"Removing leading \\`m/a/../' from member names\" err\ngrep -c \"Removing leading \\`m/a/../' from hard link targets\" err\ntar -tvf mid.tar | while read -r mode own size day time name rest; do echo \"$mode $name $rest\"; done\ntar -cPf p.tar m/a/../b/y 2>/dev/null\ntar -tPf p.tar\ntar -xf dd.tar -C x\ncat x/out\nrm -r dd m dd.tar mid.tar p.tar err",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r81-delete-occurrence",
+      "kind": "parity",
+      "purpose": "r81-a3-004: --delete --occurrence[=N] removes only the Nth copy of a member operand; a missing occurrence is 'Required occurrence not found' (status 2); --occurrence with no member list is a usage error.",
+      "requires": [
+        "tar",
+        "cp",
+        "rm"
+      ],
+      "script": "echo v1 > f1\n/usr/bin/tar -cf od.tar f1\necho v2 > f1\n/usr/bin/tar -rf od.tar f1\necho v3 > f1\n/usr/bin/tar -rf od.tar f1\nrm f1\nfor o in --occurrence=1 --occurrence --occurrence=3 --occurrence=0; do\n  cp od.tar t.tar\n  tar --delete $o -f t.tar f1\n  echo \"$o: $(tar -xOf t.tar | tr '\\n' ' ')\"\ndone\ncp od.tar t.tar\nrc=0; tar --delete --occurrence=4 -f t.tar f1 2>/dev/null || rc=$?\necho \"4: rc=$rc $(tar -xOf t.tar | tr '\\n' ' ')\"\nrc=0; tar --delete --occurrence -f t.tar 2>/dev/null || rc=$?\necho \"no list: rc=$rc\"\ntar -xO --occurrence=2 -f od.tar f1\nrm od.tar t.tar",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

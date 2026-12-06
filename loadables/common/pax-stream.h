@@ -68,6 +68,9 @@ struct bashos_pax_read_options {
        verbose lists in ls -l form, and on extract names each member on
        stderr; both end with pax's summary line. */
     int pax_mode, complement, first_match, keep_old, update, fresh_mtime;
+    /* occurrence (tar --occurrence=N): a member operand selects only the
+       Nth member it matches; 0 selects them all. */
+    unsigned long occurrence;
     /* For that summary: the format's name (ustar when NULL), the bytes
        read when the caller knows them, and the archive's size plus one
        (0 when unknown). */
