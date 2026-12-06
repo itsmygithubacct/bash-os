@@ -1475,6 +1475,7 @@ bl_screen_cap (const char *cap)
 typedef struct {
     char **names;
     int count, index;
+    int owned;      /* names from here on were allocated (by :e) */
 } bl_files;
 
 static void
@@ -1763,6 +1764,8 @@ static const char bl_help_text[] =
 "  :e [file]            Open another file.\n"
 "  :n                *  The next file on the command line.\n"
 "  :p                *  The previous file on the command line.\n"
+"  :x                *  The first file on the command line (or file N).\n"
+"  :d                   Take the current file off the list.\n"
 "\n"
 "                        MISCELLANEOUS\n"
 "\n"
@@ -2487,6 +2490,28 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             }
             if (sub == 'n' && next + 1 < files->count) ++next;
             if (sub == 'p' && next > 0) --next;
+            if (sub == 'x' && files->count) {
+                /* :x examines the first file, or with N the N-th one. */
+                size_t want = numbered && count ? count : 1;
+                if (want > (size_t) files->count) { notice = "No such file  (press RETURN)"; continue; }
+                next = (int) want - 1;
+            }
+            if (sub == 'd') {
+                /* :d takes the file off the list and shows the one before
+                   it, or the next one for the first file, as in less 668
+                   (r80-a2-012); the only file stays. */
+                if (files->count < 2) { bl_write (tty, "\a"); continue; }
+                int at = files->index;
+                if (at >= files->owned) free (files->names[at]);
+                else files->owned--;
+                memmove (files->names + at, files->names + at + 1,
+                         (size_t) (files->count - at - 1) * sizeof *files->names);
+                files->count--;
+                files->index = at > 0 ? at - 1 : 0;
+                name = NULL;
+                change_file = 1;
+                break;
+            }
             if (sub == 'e' && !getenv ("LESSSECURE")) {
                 char path[4096];
                 if (bl_prompt_line (tty, "Examine: ", path, sizeof path) == 0) {
@@ -3300,8 +3325,7 @@ less_builtin (WORD_LIST *list)
         fflush (drain ? stdout : stderr);
     }
     else if (!drain) {
-        bl_files pages = { files, nfiles, 0 };
-        int owned_from = nfiles;
+        bl_files pages = { files, nfiles, 0, nfiles };
         for (;;) {
             FILE *stream = NULL;
             if (pages.count && bl_less_skip_directory (pages.names[pages.index], o.force)) {
@@ -3336,7 +3360,7 @@ less_builtin (WORD_LIST *list)
             if (!again) break;
         }
         files = pages.names;
-        for (int i = owned_from; i < pages.count; ++i) free (files[i]);
+        for (int i = pages.owned; i < pages.count; ++i) free (files[i]);
     } else {
         if (!nfiles && bl_copy_stream (stdin) < 0) rc = EXECUTION_FAILURE;
         for (int i = 0; i < nfiles; ++i) {
