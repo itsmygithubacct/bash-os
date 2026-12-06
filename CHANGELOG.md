@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- `ps -d` lists every process except session leaders, as POSIX and procps specify; `ps -a -d` leaves out only session leaders without a terminal.
 - `ps -aux`, `ps -ax` and `ps -x` work as procps reads them: a command line that fails as SysV options is read again with each dash-prefixed word taken as BSD options, so `ps -aux` is `ps aux`; when that fails too, the first error is reported (`ps -x u` gives `must set personality to get -x option`). `ps -a` lists the processes that have a terminal, other than session leaders. Mixing `-a` with BSD `a` or `x` fails with `process selection options conflict`, and BSD `L` lists the format keys only when given alone.
 - `ps T` lists the processes on the terminal ps runs on, before or after other options (`ps T -o pid=`, `ps -o pid= T`), as procps does. Without a terminal it lists the processes that have none.
 - `ncdu -o FILE` (or `-o -`) saves a scan in ncdu's JSON export format (major 1, minor 2), and `ncdu -f FILE` (or `-f -`) loads one to browse, print with `-p`/`-t`, or save again with `-o`. Files work both ways with Debian ncdu 1.22. `-e` adds owner, mode and mtime. Unreadable entries are marked `read_error` in the export instead of being reported. A malformed file, another major version, or `-f` with a PATH fails with status 1 or 2 and prints nothing. `-0`, `-1`, `-2` and `-q` are accepted and do nothing.

@@ -1811,7 +1811,7 @@ bps_run (WORD_LIST *list)
     int n_ppids = 0;
     int no_headers = 0, threads = 0, end_options = 0, forest = 0, bsd_v = 0, bsd_s = 0;
     int bsd_X = 0, label = 0, m_threads = 0, negate = 0;
-    int sysv_a = 0, bsd_T = 0;
+    int sysv_a = 0, sysv_d = 0, bsd_T = 0;
     bps_bsd_n = bps_bsd_c = bps_bsd_e = bps_m_row = 0;
     int sids[256], n_sids = 0;
     gid_t gids[64], rgids[64];
@@ -2047,8 +2047,9 @@ bps_run (WORD_LIST *list)
             switch (*c) {
                 case 'e': case 'A': all = 1; break;
                 /* POSIX -a: processes with a terminal, other than session
-                   leaders. */
+                   leaders; -d: every process but session leaders. */
                 case 'a':           sysv_a = 1; break;
+                case 'd':           sysv_d = 1; break;
                 case 'f':           full = 1; break;
                 case 'F':           Full = 1; break;
                 case 'l':           longf = 1; break;
@@ -2157,8 +2158,8 @@ bps_run (WORD_LIST *list)
     next_word:
         ;
     }
-    /* procps' selection table: SysV -a and BSD a/x do not mix. */
-    if (sysv_a && (bsd_a || bsd_x)) {
+    /* procps' selection table: SysV -a/-d and BSD a/x do not mix. */
+    if ((sysv_a || sysv_d) && (bsd_a || bsd_x)) {
         bps_usage_error ("process selection options conflict");
         return EXECUTION_FAILURE;
     }
@@ -2233,10 +2234,11 @@ bps_run (WORD_LIST *list)
        every process with -e or ax, or when nothing selects. */
     int by_select = n_pids > 0 || n_euids > 0 || n_ruids > 0 || n_cmds > 0 || n_ppids > 0
                     || n_sids > 0 || n_gids > 0 || n_rgids > 0 || n_ttys > 0 || bsd_a || bsd_x
-                    || sysv_a || bsd_T;
+                    || sysv_a || sysv_d || bsd_T;
     /* procps' table: bit i of the mask accepts a process whose index is
        (our euid) | (session leader) << 1 | (no terminal) << 2 | (our terminal) << 3. */
-    unsigned sel_bits = sysv_a ? 0x0303 : bsd_a ? 0x0f0f : bsd_x ? 0xaaaa : 0;
+    unsigned sel_bits = sysv_a && sysv_d ? 0x3f3f : sysv_a ? 0x0303 : sysv_d ? 0x3333
+                      : bsd_a ? 0x0f0f : bsd_x ? 0xaaaa : 0;
     /* -N alone negates procps' default selection: processes with this
        effective user and this terminal. */
     int negate_default = negate && !by_select && !all;
@@ -2389,6 +2391,7 @@ char *ps_doc[] = {
     "              (-y with -l: RSS and SZ in place of F and ADDR)",
     "    -j        jobs format: PID PGID SID TTY TIME CMD",
     "    -a        processes with a terminal, other than session leaders",
+    "    -d        every process but session leaders",
     "    a x       BSD selection: processes with a terminal, your own processes",
     "    T         BSD selection: processes on this terminal",
     "    -aux -ax -x  read as BSD aux, ax, x when they fail as SysV options",

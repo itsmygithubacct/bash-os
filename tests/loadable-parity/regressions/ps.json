@@ -15,7 +15,8 @@
     "Round 77 (r77-a3-004): SysV -H process hierarchy, a synthetic contract plus live parity over the test shell's own subshells.",
     "Round 77 (r77-a3-011): -N and --deselect negate the selection, a synthetic contract plus live membership parity.",
     "Round 79 (r79-a3-006): BSD T selects the processes on ps's own terminal (none: the processes without one), a synthetic contract plus live membership parity.",
-    "Round 79 (r79-a3-007): POSIX -a, and -aux/-ax/-x read as BSD options when they fail as SysV syntax, with procps's selection table and errors; a synthetic contract plus live membership parity."
+    "Round 79 (r79-a3-007): POSIX -a, and -aux/-ax/-x read as BSD options when they fail as SysV syntax, with procps's selection table and errors; a synthetic contract plus live membership parity.",
+    "Round 79 (r79-a3-008): POSIX -d (every process but session leaders) and -a -d, a synthetic contract plus live membership parity."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -425,6 +426,26 @@
         "sed"
       ],
       "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nm() { local out rc self=0 child=0; out=$(ps \"$@\") && rc=0 || rc=$?\n  while read -r p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"ps $* rc=$rc self=$self child=$child\"; }\nfor o in -ax -xa \"-a -x\" -x -a; do m $o -o pid=; done\nout=$(ps -aux); self=0 child=0\nwhile read -r _ p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\necho \"ps -aux self=$self child=$child\"\nsed -n 1p <<<\"$out\"\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-sysv-d-synthetic",
+      "kind": "contract",
+      "purpose": "r79-a3-008: -d leaves out session leaders; -a -d (and -ad) leaves out only session leaders without a terminal; -N negates it; -dx keeps the -x error.",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S $3 $4 $4 $5 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s --flag\\0' \"$2\" > \"procfix/$1/cmdline\"; }\nst 1 init 0 1 0; st 5 alpha 1 5 34816; st 6 beta 5 5 34816; st 7 kthr 0 0 0; st 8 gamma 1 1 0\nps -d -o pid=,comm=\nps -a -d -o pid=\nps -ad -N -o pid=,comm=\n{ ps -dx 2>&1 || echo rc=$?; } | sed -n '1p;$p'\n",
+      "expected_status": 0,
+      "stdout": "      6 beta\n      7 kthr\n      8 gamma\n      5\n      6\n      7\n      8\n      1 init\nerror: must set personality to get -x option\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-sysv-d-live",
+      "kind": "parity",
+      "purpose": "r79-a3-008: ps -d and ps -a -d are accepted; the shell's child (not a session leader) is listed, and the shell exactly when procps lists it. Membership and status are compared because the reference ps is itself a process.",
+      "requires": [
+        "ps"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nm() { local out rc self=0 child=0; out=$(ps \"$@\") && rc=0 || rc=$?\n  while read -r p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"ps $* rc=$rc self=$self child=$child\"; }\nm -d -o pid=\nm -d\nm -a -d -o pid=\nprintf 'x\\n' >&3; wait \"$c\"\n",
       "expected_status": 0,
       "stderr": "empty"
     }
