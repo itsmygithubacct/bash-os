@@ -3,10 +3,10 @@
   "loadable": "top",
   "reference": "procps-ng top(1) batch output layout (procps-ng 4.0.4 on Debian), recorded as contracts: the process table and counters differ between any two runs, so in-script assertions check the layout.",
   "coverage": [
-    "procps batch layout (top/Tasks/%Cpu(s)/MiB Mem/MiB Swap/header/row), frames, -bn1 clustering, -d fractions, -p."
+    "procps batch layout (top/Tasks/%Cpu(s)/MiB Mem/MiB Swap/header/row), frames, -bn1 clustering, -d fractions, -p, -i (idle tasks hidden)."
   ],
   "exclusions": [
-    "Exact counters and process rows; interactive mode; -c, -i, -S, -H are accepted without effect."
+    "Exact counters and process rows; interactive mode (tests/top-interactive.py); -S is accepted without effect."
   ],
   "cases": [
     {
@@ -34,6 +34,15 @@
       "script": "top --once -r 1 | sed -n '1s/ load .*//p'",
       "expected_status": 0,
       "stdout": "top -\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "batch_idle_toggle",
+      "kind": "contract",
+      "purpose": "-i hides tasks that used no CPU since the last update: of an idle sleep and a busy loop selected with -p, only the busy loop is listed (r82-a3-004, r82-a2-006).",
+      "script": "sleep 300 & S=$!\nwhile :; do :; done & B=$!\nsleep 1\nall=$(top -b -n 1 -p $S,$B | sed -n '8,$p' | awk '{print $1}' | sort | tr '\\n' ' ')\nidle=$(top -b -n 1 -i -p $S,$B | sed -n '8,$p' | awk '{print $1}' | tr '\\n' ' ')\nkill $S $B; wait 2>/dev/null\n[[ $all == *\"$S \"* && $all == *\"$B \"* ]] && echo control-both\n[[ $idle == \"$B \" ]] && echo idle-hidden",
+      "expected_status": 0,
+      "stdout": "control-both\nidle-hidden\n",
       "stderr": "empty"
     }
   ]

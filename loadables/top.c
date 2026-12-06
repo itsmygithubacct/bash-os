@@ -166,6 +166,7 @@ static int btop_sort_reverse = 0;   /* set by a leading '-' on -o */
 static int btop_mem_unit = 1;       /* -E: summary memory in KiB * 1024^(unit) */
 static int btop_task_unit = -1;     /* -e: task memory unit, -1 automatic */
 static int btop_percpu;             /* -1: a summary line per CPU */
+static int btop_hide_idle;          /* -i: hide tasks that used no CPU since the last update */
 
 static int
 btop_read_stat (int pid, btop_proc *p)
@@ -416,7 +417,13 @@ btop_compute_pcpu (btop_proc *procs, int n, long cpu_total)
     long delta_total = cpu_total - btop_prev_total;
     for (int i = 0; i < n; i++) {
         long prev = btop_prev_lookup (procs[i].pid, procs[i].starttime);
-        if (prev < 0 || delta_total <= 0) { procs[i].cpu_delta = 0; procs[i].pcpu = 0.0; continue; }
+        if (prev < 0 || delta_total <= 0) {
+            /* A task first seen now counts its whole run time as used
+               (procps does the same), so -i does not hide new busy tasks. */
+            procs[i].cpu_delta = prev < 0 ? procs[i].cpu_total : 0;
+            procs[i].pcpu = 0.0;
+            continue;
+        }
         long d = procs[i].cpu_total - prev;
         if (d < 0) d = 0;
         procs[i].cpu_delta = d;
@@ -471,6 +478,21 @@ btop_cmp_user (const void *a, const void *b)
     snprintf (pu, sizeof pu, "%s", btop_user (p->uid));
     int c = strcasecmp (btop_user (q->uid), pu);
     return c ? c : q->pid - p->pid;
+}
+
+/* Rows the -p / -u / -i selection lets through. */
+static int
+btop_selected (const btop_proc *p, const int *pids, int npids, int uid_filter)
+{
+    if (npids) {
+        int hit = 0;
+        for (int j = 0; j < npids; j++)
+            hit |= pids[j] == p->pid || pids[j] == p->tgid;
+        if (!hit) return 0;
+    }
+    if (uid_filter >= 0 && p->uid != (uid_t) uid_filter) return 0;
+    if (btop_hide_idle && p->cpu_delta <= 0) return 0;
+    return 1;
 }
 
 static void
@@ -810,13 +832,7 @@ btop_run_batch (btop_sort sort, int frames, int delay_ms, int row_cap, int width
         btop_procps_header (&sys, procs, n, &c0, &c1);
         int shown = 0;
         for (int i = 0; i < n && (row_cap == 0 || shown < row_cap); i++) {
-            if (npids) {
-                int hit = 0;
-                for (int j = 0; j < npids; j++)
-                    hit |= pids[j] == procs[i].pid || pids[j] == procs[i].tgid;
-                if (!hit) continue;
-            }
-            if (uid_filter >= 0 && procs[i].uid != (uid_t) uid_filter) continue;
+            if (!btop_selected (&procs[i], pids, npids, uid_filter)) continue;
             btop_procps_row (&procs[i], sys.mem_total_kb, ncpu, width);
             shown++;
         }
@@ -1167,6 +1183,7 @@ top_builtin (WORD_LIST *list)
     btop_mem_unit = 1;   /* MiB, as procps top starts */
     btop_task_unit = -1;
     btop_percpu = 0;
+    btop_hide_idle = 0;
     while (list) {
         const char *w = list->word->word;
         if (!w || !*w || w[0] != '-') break;
@@ -1211,7 +1228,8 @@ top_builtin (WORD_LIST *list)
             if (c == 'b') { batch = 1; continue; }
             if (c == 'c') { btop_cmdline = 1; continue; }
             if (c == 'H') { btop_threads = 1; continue; }
-            if (c == 'i' || c == 'S' || c == 's') continue;   /* -s: secure mode; batch has no commands */
+            if (c == 'i') { btop_hide_idle = !btop_hide_idle; continue; }
+            if (c == 'S' || c == 's') continue;   /* -s: secure mode; batch has no commands */
             if (c == '1') { btop_percpu = !btop_percpu; continue; }
             if (c == 'O') {
                 for (int k = 0; btop_fields[k].field; k++) puts (btop_fields[k].field);
@@ -1359,7 +1377,8 @@ char *top_doc[] = {
     "    -E UNIT       summary memory unit: k, m (default), g, t, p or e.",
     "    -e UNIT       task memory unit (VIRT RES SHR): k, m, g, t or p.",
     "    -1            a CPU line for each processor in place of %Cpu(s).",
-    "    -i -S -s      accepted for procps compatibility; no effect.",
+    "    -i            batch: hide tasks that used no CPU since the last frame.",
+    "    -S -s         accepted for procps compatibility; no effect.",
     "Long spellings: --batch-mode, --iterations, --delay, --pid, --width,",
     "--sort-override, --cmdline-toggle, --threads-show, --scale-summary-mem,",
     "--filter-only-euser, --filter-any-user, --idle-toggle, --accum-time-toggle.",
