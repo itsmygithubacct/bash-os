@@ -1789,7 +1789,7 @@ static const char bl_help_text[] =
 "  ^U                   Delete the whole line.\n"
 "  UPARROW  DOWNARROW   Earlier and later search patterns.\n";
 
-static int bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream);
+static int bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp);
 
 /* The screen line (0-based) a search or jump puts its target on: -j. */
 static size_t
@@ -1920,11 +1920,54 @@ bl_show_help (const bl_less_opts *from)
     bl_lines_free (&help);
 }
 
-static int
-bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
+/* -s: runs of blank lines show as one. */
+static void
+bl_squeeze (bl_lines *ls)
 {
+    size_t w = 0;
+    for (size_t i = 0; i < ls->n; i++)
+    {
+        int blank = ls->len[i] == 0 || (ls->len[i] == 1 && ls->v[i][0] == '\n');
+        int prev_blank = w && (ls->len[w - 1] == 0 || (ls->len[w - 1] == 1 && ls->v[w - 1][0] == '\n'));
+        if (blank && prev_blank) { free (ls->v[i]); continue; }
+        ls->v[w] = ls->v[i];
+        ls->len[w] = ls->len[i];
+        w++;
+    }
+    ls->n = w;
+}
+
+/* Read the file NAME again into FILE after a command run from less may
+   have changed it, as less 668 re-opens it; a stream kept for F is
+   replaced too. On failure FILE is left as it was. */
+static int
+bl_reload (const char *name, bl_lines *file, FILE **streamp, int squeeze)
+{
+    bl_lines fresh = { 0 };
+    FILE *f = NULL;
+    if (bl_read_file_operand (name, &fresh, streamp ? &f : NULL) < 0)
+    {
+        bl_lines_free (&fresh);
+        return -1;
+    }
+    if (squeeze) bl_squeeze (&fresh);
+    bl_lines_free (file);
+    *file = fresh;
+    if (streamp)
+    {
+        if (*streamp) fclose (*streamp);
+        *streamp = f;
+    }
+    return 0;
+}
+
+static int
+bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp)
+{
+    FILE *stream = streamp ? *streamp : NULL;
     int rows = o->rows;
     bl_lines *ls = file, filtered = { 0 };
+    char filter_pat[256] = "";
     const char *name = files->count ? files->names[files->index] : NULL;
     char manual[128] = "";
     if (getenv ("BASHOS_MAN_PAGER") && ls->n) {
@@ -1938,20 +1981,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
     int follow_match = 0;   /* ESC-F: stop at a line matching the search */
     if (name && !strcmp (name, "-")) name = NULL;
     if (o->squeeze)
-    {
-        /* -s: runs of blank lines show as one. */
-        size_t w = 0;
-        for (size_t i = 0; i < ls->n; i++)
-        {
-            int blank = ls->len[i] == 0 || (ls->len[i] == 1 && ls->v[i][0] == '\n');
-            int prev_blank = w && (ls->len[w - 1] == 0 || (ls->len[w - 1] == 1 && ls->v[w - 1][0] == '\n'));
-            if (blank && prev_blank) { free (ls->v[i]); continue; }
-            ls->v[w] = ls->v[i];
-            ls->len[w] = ls->len[i];
-            w++;
-        }
-        ls->n = w;
-    }
+        bl_squeeze (ls);
     if (o->quit_if_one && files->count <= 1 && !follow && ls->n <= (size_t) rows)
     {
         for (size_t i = 0; i < ls->n; i++)
@@ -2454,10 +2484,13 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             notice = info;
         }
         else if (c == '&') {
-            char pattern[256];
+            char pattern[sizeof filter_pat];
             if (bl_prompt_line (tty, "&", pattern, sizeof pattern) == 0) {
                 if (!*pattern) ls = file;
-                else if (bl_filter (&filtered, file, pattern, o->icase) == 0) ls = &filtered;
+                else if (bl_filter (&filtered, file, pattern, o->icase) == 0) {
+                    ls = &filtered;
+                    memcpy (filter_pat, pattern, sizeof filter_pat);
+                }
                 top = 0;
                 for (int m = 0; m < 26; ++m) marks[m] = SIZE_MAX;
             }
@@ -2532,7 +2565,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             }
         }
         else if ((c == '!' || c == 'v') && !getenv ("LESSSECURE")) {
-            char cmd[4096];
+            char cmd[4096] = "";
             if (c == '!' && bl_prompt_line (tty, "!", cmd, sizeof cmd) == 0)
             {
                 /* As in less 668: the command's output is left on the
@@ -2567,7 +2600,19 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
                 }
                 free (editor);
                 free (proto);
-                notice = "(press RETURN)";
+            }
+            /* less 668 opens the file again after the command, so what
+               an editor changed is shown at the same place; the prompt
+               names the file again (r80-a2-014). */
+            if (name && ((c == '!' && cmd[0]) || c == 'v')
+                && bl_reload (name, file, streamp, o->squeeze) == 0)
+            {
+                stream = streamp ? *streamp : NULL;
+                if (ls == &filtered && bl_filter (&filtered, file, filter_pat, o->icase) != 0)
+                    ls = file;
+                if (top >= ls->n) top = bl_end_top (ls, rows, o, cols);
+                if (found != SIZE_MAX && found >= ls->n) found = SIZE_MAX;
+                first_prompt = 1;
             }
         }
         else if (c == '/' || c == '?')
@@ -3351,7 +3396,7 @@ less_builtin (WORD_LIST *list)
                     close (lfd);
                 }
             }
-            int again = bl_interactive (&ls, &o, &pages, stream);
+            int again = bl_interactive (&ls, &o, &pages, &stream);
             if (stream) fclose (stream);
             bl_lines_free (&ls);
             if (o.intr_quit) { rc = 2; break; }   /* -K */

@@ -236,6 +236,9 @@ class LessKeys(LessCase):
         self.assertIn(b"!done  (press RETURN)", after)
         self.assertLess(after.index(b"!done  (press RETURN)"), after.index(b"\033[H\033[J"))
         self.assertIn("(END)", prompts(raw)[-1])
+        # r80-a2-014: the file is opened again, so the prompt names it.
+        raw, status = run("less f60", ["!echo shell-$((6*7))\r", "\r", "q"], self.root)
+        self.assertEqual(prompts(raw)[-1], "f60")
 
     def test_first_and_delete_file(self):
         """r80-a2-012: :x goes back to the first file (N:x to the N-th);
@@ -255,6 +258,23 @@ class LessKeys(LessCase):
             with self.subTest(keys=keys):
                 raw, status = run("less a.txt b.txt c.txt", list(keys) + ["q"], self.root)
                 self.assertEqual(prompts(raw)[-1], expect)
+
+    def test_v_rereads_file(self):
+        """r80-a2-014: after v the file is read again: what the editor
+        wrote is shown at the same line, also when it replaced the file,
+        and the prompt names the file again."""
+        for name, script in [
+                ("in-place", 'for a; do f=$a; done; printf "EDITED %s\\n" 1 2 3 4 5 6 > "$f"\n'),
+                ("replaced", 'for a; do f=$a; done; seq 0 70 | sed "s/^/new /" > "$f.tmp"; mv "$f.tmp" "$f"\n')]:
+            with self.subTest(name=name):
+                editor = self.root / "edit.sh"
+                editor.write_text("#!/bin/sh\n" + script)
+                editor.chmod(0o755)
+                (self.root / "f").write_text((self.root / "f60").read_text())
+                raw, status = run("VISUAL=./edit.sh less f", ["5g", "v", "q"], self.root)
+                page = text(raw[raw.rfind(b"\033[H\033[J"):]).split("\n")
+                self.assertEqual(page[0], "EDITED 5" if name == "in-place" else "new 4")
+                self.assertEqual(prompts(raw)[-1], "f (END)" if name == "in-place" else "f")
 
 
 if __name__ == "__main__":
