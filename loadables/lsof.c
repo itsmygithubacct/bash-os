@@ -39,7 +39,6 @@
 #include <dirent.h>
 #include <pwd.h>
 #include <regex.h>
-#include <ftw.h>
 #include <netdb.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -1273,17 +1272,59 @@ bl_add_item (bl_opts *o, dev_t dev, ino_t ino, int fswide, const char *name)
     return 0;
 }
 
-static bl_opts *bl_walk_opts;
-static int bl_walk_depth_one, bl_walk_failed;
-
+/* Portable replacement for glibc's nftw (dir, cb, n, FTW_PHYS|FTW_ACTIONRETVAL):
+   the root has trailing slashes stripped and is lstat'd, nothing is followed,
+   each entry is recorded before its directory is read (pre-order, readdir
+   order), entries that fail lstat with ENOENT or EACCES are skipped
+   (FTW_NS) and other lstat errors end the walk, unreadable directories
+   are still recorded (FTW_DNR), and any other opendir failure ends the walk as
+   nftw does.  DEPTH_ONE stops after the root's own entries (+d).
+   Returns 0, 1 when the walk was cut short, or -1 on allocation failure. */
 static int
-bl_walk_cb (const char *path, const struct stat *st, int flag, struct FTW *ftw)
+bl_walk (bl_opts *o, const char *path, int level, int depth_one)
 {
-    if (bl_walk_depth_one && ftw->level > 1) return FTW_SKIP_SUBTREE;
-    if (flag == FTW_NS) return FTW_CONTINUE;
-    if (bl_add_item (bl_walk_opts, st->st_dev, st->st_ino, 0, path) < 0) { bl_walk_failed = 1; return FTW_STOP; }
-    if (bl_walk_depth_one && ftw->level == 1 && flag == FTW_D) return FTW_SKIP_SUBTREE;
-    return FTW_CONTINUE;
+    struct stat st;
+    if (lstat (path, &st) != 0)
+        return level == 0 || (errno != ENOENT && errno != EACCES) ? 1 : 0;
+    if (!S_ISDIR (st.st_mode))
+        return bl_add_item (o, st.st_dev, st.st_ino, 0, path) < 0 ? -1 : 0;
+    DIR *d = opendir (path);
+    if (!d && errno != EACCES)
+        return 1;
+    if (bl_add_item (o, st.st_dev, st.st_ino, 0, path) < 0) { if (d) closedir (d); return -1; }
+    if (!d)
+        return 0;
+    if (depth_one && level >= 1) { closedir (d); return 0; }
+    /* Read the whole directory first so deep trees do not use one fd per level. */
+    char **names = NULL;
+    size_t n = 0, cap = 0;
+    int rc = 0;
+    struct dirent *de;
+    while ((de = readdir (d)) != NULL) {
+        if (!strcmp (de->d_name, ".") || !strcmp (de->d_name, "..")) continue;
+        if (n == cap) {
+            size_t nc = cap ? cap * 2 : 32;
+            char **v = realloc (names, nc * sizeof *v);
+            if (!v) { rc = -1; break; }
+            names = v; cap = nc;
+        }
+        if (!(names[n] = strdup (de->d_name))) { rc = -1; break; }
+        n++;
+    }
+    closedir (d);
+    size_t plen = strlen (path);
+    int slash = plen && path[plen - 1] == '/';
+    for (size_t i = 0; i < n && rc == 0; i++) {
+        size_t len = plen + !slash + strlen (names[i]) + 1;
+        char *child = malloc (len);
+        if (!child) { rc = -1; break; }
+        snprintf (child, len, "%s%s%s", path, slash ? "" : "/", names[i]);
+        rc = bl_walk (o, child, level + 1, depth_one);
+        free (child);
+    }
+    for (size_t i = 0; i < n; i++) free (names[i]);
+    free (names);
+    return rc;
 }
 
 static int
@@ -1296,9 +1337,13 @@ bl_add_dir (bl_opts *o, const char *dir, int recursive)
         return 1;
     }
     o->n_name_args++;
-    bl_walk_opts = o; bl_walk_depth_one = !recursive; bl_walk_failed = 0;
-    nftw (dir, bl_walk_cb, 16, FTW_PHYS | FTW_ACTIONRETVAL);
-    return bl_walk_failed ? -1 : 0;
+    char *root = strdup (dir);
+    if (!root) return -1;
+    size_t len = strlen (root);
+    while (len > 1 && root[len - 1] == '/') root[--len] = '\0';
+    int rc = bl_walk (o, root, 0, !recursive);
+    free (root);
+    return rc < 0 ? -1 : 0;
 }
 
 static int
