@@ -18,7 +18,8 @@
     "Round 79 (r79-a3-007): POSIX -a, and -aux/-ax/-x read as BSD options when they fail as SysV syntax, with procps's selection table and errors; a synthetic contract plus live membership parity.",
     "Round 79 (r79-a3-008): POSIX -d (every process but session leaders) and -a -d, a synthetic contract plus live membership parity.",
     "Round 79 (r79-a3-009): BSD k (sort) and BSD O (preloaded format with the command name, or one-letter sort keys), a synthetic contract plus live parity.",
-    "r80-a3-006: --cols/--columns/--width and an exported COLUMNS limit the output width with stdout a pipe; -w widens it to at least 132, -ww lifts it."
+    "r80-a3-006: --cols/--columns/--width and an exported COLUMNS limit the output width with stdout a pipe; -w widens it to at least 132, -ww lifts it.",
+    "Round 81 (r81-a3-011): BSD m lists threads after each process, like -m."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -489,6 +490,17 @@
         "ps"
       ],
       "script": "unset COLUMNS\nc25() { COLUMNS=25 ps \"$@\"; }\nfull=$(ps -ww -o args= -p $$); n=${#full}\nchk() { local want=$1 got; shift; got=$(\"$@\" -p $$ | { read -r _; IFS= read -r l; echo ${#l}; })\n  (( want > n )) && want=$n; echo \"$* -> $(( got == want ))\"; }\nchk 20 ps --cols 20 -o args\nchk 25 c25 -o args\nchk 132 ps --cols 20 -w -o args\nchk 99999 ps --cols 20 -ww -o args\npfull=$(ps -ww -o pid,args -p $$ | { read -r _; IFS= read -r l; echo ${#l}; })\ngot=$(ps --width 30 -o pid,args -p $$ | { read -r _; IFS= read -r l; echo ${#l}; })\necho \"width30 -> $(( got == (pfull < 30 ? pfull : 30) ))\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r81-bsd-m-threads-live",
+      "kind": "parity",
+      "purpose": "r81-a3-011: the BSD letter m (threads after processes) is accepted alone, with o and after -o, and lists the shell's own process then its one thread (PID then -, - then TID), as ps -m does. The shell's PID is replaced by SELF.",
+      "requires": [
+        "ps"
+      ],
+      "script": "export LC_ALL=C\nself() { local a b c; while read -r a b c; do if [[ $a == $$ ]]; then a=SELF; fi; if [[ $b == $$ ]]; then b=SELF; fi; echo \"$a $b${c:+ $c}\"; done; }\nps m -o pid=,tid= -p $$ | self; echo \"rc=${PIPESTATUS[0]}\"\nps mo pid=,tid= -p $$ | self\nps -o pid=,tid= m -p $$ | self\nps m -o pid,lwp -p $$ | self\n",
       "expected_status": 0,
       "stderr": "empty"
     }

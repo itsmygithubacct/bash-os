@@ -1779,7 +1779,7 @@ bps_bsd_word (const char *s)
     for (const char *p = s; *p; p++) {
         /* o FORMAT, p PIDS, U USERS, k SORT, O FORMAT-OR-SORT: the rest is the argument */
         if (strchr ("opUkO", *p)) return 1;
-        if (!strchr ("auxjlwvsfhncSeHXZLT", *p)) return -1;
+        if (!strchr ("auxjlwvsfhncSeHXZLTm", *p)) return -1;
     }
     return 1;
 }
@@ -1927,6 +1927,7 @@ bps_run (WORD_LIST *list)
                         case 'X': bsd_X = 1; break;
                         case 'Z': label = 1; break;
                         case 'T': bsd_T = 1; break;
+                        case 'm': m_threads = 1; break;
                         case 'o': case 'p': case 'U': case 'k': case 'O': {
                             const char *arg = c + 1;
                             if (!*arg) {
@@ -2506,6 +2507,7 @@ char *ps_doc[] = {
     "    -N        negate the selection (also --deselect): list every other process",
     "    KEY:WIDTH in a format list sets that column's width",
     "    -L / -T   one line per thread (LWP / SPID in the default format)",
+    "    -m / m    each process, then a line for each of its threads",
     "    --sort=[+|-]KEY,...  order by -o key names (- descending); also BSD k",
     "    O LIST    BSD: like -O with the command name; one-letter keys (O-p) sort",
     "    --no-headers  omit the header row (also --no-heading)",
