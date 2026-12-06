@@ -2593,9 +2593,15 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
         nconv++;
 
         char spec[64]; int sp = 0;
+        int grouped = 0;
         spec[sp++] = '%';
-        while (*p && strchr ("-+ #0", *p) && sp < (int) sizeof spec - 1)
+        /* The ' (thousands grouping) flag is kept out of spec and put back
+           below for the numeric conversions only: gawk and mawk hand it to
+           the C library, which groups by the locale (C has no separator). */
+        while (*p && strchr ("-+ #0'", *p) && sp < (int) sizeof spec - 1) {
+            if (*p == '\'') { grouped = 1; p++; continue; }
             spec[sp++] = *p++;
+        }
         if (*p == '*') {
             if (ai == nargs) goto missing_arg;
             bawk_val *w = &args[ai++];
@@ -2655,6 +2661,11 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
         if (sp + 4 > (int) sizeof spec) { free (out); return NULL; }
         if (strchr ("diouxX", conv)) { spec[sp++] = 'l'; spec[sp++] = 'l'; }
         spec[sp++] = conv; spec[sp] = '\0';
+        if (grouped && strchr ("diufgG", conv) && sp + 2 <= (int) sizeof spec) {
+            memmove (spec + 2, spec + 1, (size_t) sp);
+            spec[1] = '\'';
+            sp++;
+        }
         if (ai == nargs) goto missing_arg;
         bawk_val *a = &args[ai++];
         char chunk[1024];

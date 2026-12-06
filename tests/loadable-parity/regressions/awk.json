@@ -25,7 +25,8 @@
     "G87: NUL bytes in program strings and escapes, -v/-F/operand values, RS, FS, split(), gsub(), regex literals and OFS/ORS/SUBSEP; parenthesized print/printf argument lists.",
     "Pass 8 (G120): unknown options print a GNU getopt diagnostic and the usage line naming awk, status 1 (contract).",
     "mawk numeric literals are decimal (0x10 is 0 beside x10, 010 is ten); the gawk dialect reads 0x10 as 16.",
-    "-f - and -f- read the awk program from standard input for the awk, mawk, and nawk names. A named program file and a data operand - stay as they are. --file=- stays rejected on the mawk-compatible path."
+    "-f - and -f- read the awk program from standard input for the awk, mawk, and nawk names. A named program file and a data operand - stay as they are. --file=- stays rejected on the mawk-compatible path.",
+    "r83-a1-003: printf and sprintf accept the ' (thousands grouping) flag in the gawk and mawk dialects and pass it to the C library for d, i, u, f, g and G; the C locale has no separator, so the digits print ungrouped."
   ],
   "exclusions": [
     "RT is outside the implementation's documented scope.",
@@ -723,6 +724,19 @@
       "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nnawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=nawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nplain() { if [[ $(type -t awk) == builtin ]]; then builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf '{print toupper($1)}\\n' > upper.awk\nprintf 'page title\\n' > record\nprintf 'Ada 7\\nBea 9\\n' > rows\nprintf '{ total += $2 }\\nEND { print total }\\n' > report.awk\nprintf 'BEGIN { print \"decoy\" }\\n' > ./- \nfor cmd in plain mawk_cmd nawk_cmd; do\n  $cmd -f report.awk rows\n  $cmd -f - rows < report.awk\n  $cmd -f report.awk - < rows\n  $cmd -f - record < upper.awk\n  printf 'BEGIN { print 42 }\\n' | $cmd -f -\n  printf 'BEGIN { print 42 }\\n' | $cmd -f-\n  rc=0\n  $cmd --file=- </dev/null >/dev/null 2>/dev/null || rc=$?\n  if [[ $rc -eq 0 ]]; then printf 'long-accepted\\n'; else printf 'long-rejected\\n'; fi\ndone\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r83-printf-grouping-flag",
+      "kind": "parity",
+      "purpose": "r83-a1-003: %'d, %'.2f, %'10d, %-'8d, %'u, %'g and %'x format the number (C locale: no separator) instead of stopping with mawk's improper conversion error, in both dialects; sprintf too.",
+      "requires": [
+        "mawk",
+        "gawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\ngawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nprog='BEGIN { printf \"%'\\''d|%'\\''.2f|%'\\''10d|%-'\\''8d|%'\\''u|%'\\''g|%'\\''x|\\n\", 1234567, 1234567, 1234567, -42, 7, 1234567, 255; s = sprintf(\"%'\\''d\", -9876543); print s }'\nfor cmd in mawk_cmd gawk_cmd; do\n  $cmd \"$prog\"; echo \"rc=$?\"\n  $cmd -v f=\"%'d\" 'BEGIN { printf f \"\\n\", 1234567 }'\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 5
     }
   ]
 }
