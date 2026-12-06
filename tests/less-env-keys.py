@@ -45,7 +45,8 @@ def read_quiet(master, out, idle=0.3, limit=5.0):
 
 
 def run(command, keys, root, env=(), wait=5.0):
-    """(text written, exit status) while KEYS are typed into COMMAND."""
+    """(text written, exit status) while KEYS are typed into COMMAND;
+    a key None waits a second."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     environ = {"PATH": f"{root}/bin:/usr/bin:/bin", "TERM": "xterm", "LC_ALL": "C.UTF-8",
@@ -63,6 +64,9 @@ def run(command, keys, root, env=(), wait=5.0):
     try:
         read_quiet(master, out)
         for key in keys:
+            if key is None:   # a pause of a second
+                read_quiet(master, out, idle=1.0, limit=1.0)
+                continue
             os.write(master, key.encode() if isinstance(key, str) else key)
             read_quiet(master, out)
         deadline = time.monotonic() + wait
@@ -184,6 +188,25 @@ class LessInterrupts(LessCase):
                 out = text(raw)
                 self.assertIn("after=2", out)
                 self.assertIn("\nicanon", out)
+
+
+class LessKeys(LessCase):
+    def test_esc_f(self):
+        """r77-a2-011: ESC-F follows like F; q does not quit while it waits;
+        a new line matching the last search ends it with a bell, that line
+        at the bottom of the screen."""
+        raw, status = run("less f50; echo after=$?", ["\x1bF", "q"], self.root, wait=1.0)
+        self.assertIn("Waiting for data... (^X or interrupt to abort)", text(raw))
+        self.assertNotIn("after=", text(raw))
+        (self.root / "g").write_text("".join(f"x{i}\n" for i in range(1, 31)))
+        grow = ("(read -t 2.5 <> <(:); echo x31 >> g; read -t 0.6 <> <(:); "
+                "echo needle32 >> g; echo x33 >> g) & less g; echo after=$?")
+        raw, status = run(grow, ["/needle\r", "\r", "\x1bF", None, None, None, None, "q"],
+                          self.root)
+        tail = raw[raw.rfind(b"Waiting for data"):]
+        self.assertIn(b"\a", tail)
+        lines = [line for line in text(tail).split("\n") if line]
+        self.assertEqual(lines[-2:], ["needle32", ":after=0"])
 
 
 if __name__ == "__main__":

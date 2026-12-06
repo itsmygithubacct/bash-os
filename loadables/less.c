@@ -1845,6 +1845,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             for (size_t i = 0; i < len; ++i) manual[i] = tolower ((unsigned char)header[i]);
     }
     int follow = o->follow && stream, change_file = 0;
+    int follow_match = 0;   /* ESC-F: stop at a line matching the search */
     if (name && !strcmp (name, "-")) name = NULL;
     if (o->squeeze)
     {
@@ -1991,6 +1992,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
 
     for (;;)
     {
+        if (!follow) follow_match = 0;
         if (bl_intr_hits)
         {
             /* An interrupt ended the last command; -K ends less. */
@@ -2155,6 +2157,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
            WINCH can trigger a redraw without requiring a keypress. A bounded
            timeout closes the race between checking the flag and entering poll. */
         int input_error = 0, grew = 0;
+        size_t had = file->n;
         if (follow && have_termios) {
             struct termios waiting = raw;
             waiting.c_cc[VINTR] = _POSIX_VDISABLE;
@@ -2175,6 +2178,20 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         if (grew < 0) break;
         if (grew) {
             top = bl_end_top (ls, rows, o, cols);
+            if (follow_match && last_pat[0])
+                /* ESC-F: the first new line that matches the last search
+                   ends F with a bell, at the bottom of the screen
+                   (r77-a2-011). The line that was completed counts. */
+                for (size_t i = had ? had - 1 : 0; i < file->n; i++)
+                    if (bl_search_match (file->v[i], last_pat, o->icase))
+                    {
+                        top = i + 1 > (size_t) rows ? i + 1 - (size_t) rows : 0;
+                        if (top > bl_end_top (ls, rows, o, cols)) top = bl_end_top (ls, rows, o, cols);
+                        follow = follow_match = 0;
+                        found = i;
+                        bl_write (tty, "\a");
+                        break;
+                    }
             continue;
         }
         if (bl_resize_seen)
@@ -2224,6 +2241,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             if (c == ')') c = BL_KEY_RIGHT;
             else if (c == '(') c = BL_KEY_LEFT;
             else if (c == 'v') { c = 'b'; break; }
+            /* ESC-F follows like F until a line matches the last search. */
+            else if (c == 'F') { follow_match = 1; c = 'F'; break; }
             /* ESC-SPACE is a forward window that may go past the end. */
             else if (c == ' ') { force = 1; break; }
             else if (c == 'u' || c == 'U') { hl_off = !hl_off; continue; }
