@@ -469,6 +469,11 @@ typedef struct {
     int wordwrap;          /* --wordwrap: fold long lines at a space */
     int numwidth;          /* --line-num-width: -N's columns (7) */
     int incsearch;         /* --incsearch: search while the pattern is typed */
+    char *tagfile;         /* -T: the tags file, "tags" when unset */
+    char *tag;             /* -t, :t: a tag to find before the next page */
+    char *tag_pat;         /* the tag's line: its text from the start, */
+    int tag_eol;           /* to the end of the line when set, */
+    long tag_line;         /* or its number */
 } bl_less_opts;
 
 /* Search highlighting while a page is drawn (a4-120): the pattern, and
@@ -2134,6 +2139,107 @@ bl_reload (const char *name, bl_lines *file, FILE **streamp, int squeeze)
     return 0;
 }
 
+/* Tags (r81-a2-012): -t TAG, :t TAG and -T FILE, as in less 668. The
+   first line of the tags file (-T, else "tags") that starts with TAG and
+   a blank names the file and either a line number or a pattern between
+   two delimiters. The pattern is plain text matched at the start of a
+   line, "^" is dropped, a final "$" makes it match the whole line, and a
+   backslash quotes the next character. Returns NULL, with the location in
+   O and the file in *FILE, or less's message. */
+static const char *
+bl_tag_find (bl_less_opts *o, const char *tag, char **file)
+{
+    FILE *fp = fopen (o->tagfile && *o->tagfile ? o->tagfile : "tags", "r");
+    if (!fp) return "No tags file";
+    size_t taglen = strlen (tag);
+    char line[4096];
+    const char *err = "No such tag in tags file";
+    while (fgets (line, sizeof line, fp))
+    {
+        line[strcspn (line, "\n")] = '\0';
+        if (line[0] == '!' || !taglen || strncmp (line, tag, taglen)
+            || (line[taglen] != ' ' && line[taglen] != '\t'))
+            continue;
+        char *p = line + taglen;
+        p += strspn (p, " \t");
+        char *name = p;
+        p += strcspn (p, " \t");
+        if (!*p || p == name) continue;
+        *p++ = '\0';
+        p += strspn (p, " \t");
+        if (!*p) continue;
+        free (o->tag_pat);
+        o->tag_pat = NULL;
+        o->tag_eol = 0;
+        o->tag_line = 0;
+        if (isdigit ((unsigned char) *p))
+        {
+            o->tag_line = strtol (p, NULL, 10);
+            if (o->tag_line < 1) o->tag_line = 1;
+        }
+        else
+        {
+            char delim = *p++, *q;
+            if (*p == '^') p++;
+            q = o->tag_pat = malloc (strlen (p) + 1);
+            if (!q) break;
+            while (*p && *p != delim)
+            {
+                if (*p == '\\' && p[1]) p++;
+                *q++ = *p++;
+            }
+            if (q > o->tag_pat && q[-1] == '$') { q--; o->tag_eol = 1; }
+            *q = '\0';
+        }
+        *file = strdup (name);
+        err = *file ? NULL : "out of memory";
+        break;
+    }
+    fclose (fp);
+    return err;
+}
+
+/* The line of LS the tag found by bl_tag_find() names, or SIZE_MAX. */
+static size_t
+bl_tag_line (const bl_lines *ls, const bl_less_opts *o)
+{
+    if (!o->tag_pat)
+        return o->tag_line > 0 && (size_t) o->tag_line <= ls->n ? (size_t) o->tag_line - 1 : SIZE_MAX;
+    size_t len = strlen (o->tag_pat);
+    for (size_t i = 0; i < ls->n; i++)
+        if (ls->len[i] >= len && !memcmp (ls->v[i], o->tag_pat, len)
+            && (!o->tag_eol || ls->len[i] == len || ls->v[i][len] == '\n' || ls->v[i][len] == '\r'))
+            return i;
+    return SIZE_MAX;
+}
+
+/* Find TAG and check that its file has the line, as less 668 does before
+   it shows the file. Returns NULL with the file in *FILE, or a message. */
+static const char *
+bl_tag_locate (bl_less_opts *o, const char *tag, char **file)
+{
+    *file = NULL;
+    const char *err = bl_tag_find (o, tag, file);
+    if (err) return err;
+    static char msg[512];
+    FILE *probe = fopen (*file, "r");
+    if (!probe)
+    {
+        snprintf (msg, sizeof msg, "%s: %s", *file, strerror (errno));
+        free (*file);
+        *file = NULL;
+        return msg;
+    }
+    fclose (probe);
+    bl_lines check = { 0 };
+    int bad = bl_read_file_operand (*file, &check, NULL) < 0 || bl_tag_line (&check, o) == SIZE_MAX;
+    bl_lines_free (&check);
+    if (!bad) return NULL;
+    free (*file);
+    *file = NULL;
+    return "Tag not found";
+}
+
 /* --incsearch: while / or ? is typed, the page moves to the first match
    of the text so far, with the matches highlighted. As in less 668 each
    step searches from the page the last one showed, and text that matches
@@ -2315,6 +2421,16 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         size_t hit, tl = bl_jump_off (o, rows);
         if (bl_find (ls, last_pat, top, 0, &hit, o->icase))
             top = hit > tl ? hit - tl : 0, found = hit;
+    }
+    if (o->tag_pat || o->tag_line > 0)
+    {
+        /* The line a tag names, on the jump target line (-j). */
+        size_t hit = bl_tag_line (ls, o), tl = bl_jump_off (o, rows);
+        if (hit != SIZE_MAX) top = hit > tl ? hit - tl : 0;
+        free (o->tag_pat);
+        o->tag_pat = NULL;
+        o->tag_line = 0;
+        o->tag_eol = 0;
     }
     if (bl_dumb)
     {
@@ -2750,6 +2866,45 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 notice = info;
                 continue;
             }
+            if (sub == 't') {
+                /* :t TAG: the file and line the tags file gives for TAG. */
+                char tag[256];
+                if (bl_prompt_line (tty, "tag: ", tag, sizeof tag) != 0) continue;
+                if (have_termios) tcsetattr (tty, TCSANOW, &raw);
+                char *tfile = NULL;
+                const char *t = tag + strspn (tag, " ");
+                if (!*t) continue;
+                const char *err = bl_tag_locate (o, t, &tfile);
+                if (err)
+                {
+                    snprintf (info, sizeof info, "%s  (press RETURN)", err);
+                    notice = info;
+                    continue;
+                }
+                struct stat a, b;
+                if (name && stat (name, &a) == 0 && stat (tfile, &b) == 0
+                    && a.st_dev == b.st_dev && a.st_ino == b.st_ino)
+                {
+                    size_t hit = bl_tag_line (ls, o), tl = bl_jump_off (o, rows);
+                    if (hit != SIZE_MAX) top = hit > tl ? hit - tl : 0, found = SIZE_MAX, first_prompt = 1;
+                    else notice = "Tag not found  (press RETURN)";
+                    free (o->tag_pat);
+                    o->tag_pat = NULL;
+                    o->tag_line = 0;
+                    free (tfile);
+                    continue;
+                }
+                /* Another file joins the list at its end, as :e adds one,
+                   and the tag's line is found when it shows. */
+                char **names = realloc (files->names, (files->count + 1UL) * sizeof *names);
+                if (!names) { free (tfile); continue; }
+                files->names = names;
+                next = files->count++;
+                names[next] = tfile;
+                files->index = next;
+                change_file = 1;
+                break;
+            }
             if (sub == 'n' && next + 1 < files->count) ++next;
             if (sub == 'p' && next > 0) --next;
             if (sub == 'x' && files->count) {
@@ -3156,6 +3311,14 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
         *slot = strdup (value + (value[0] && strchr ("smM=w", value[0])));
         break;
     }
+    case 't':
+        free (o->tag);
+        o->tag = strdup (value);
+        break;
+    case 'T':
+        free (o->tagfile);
+        o->tagfile = strdup (value);
+        break;
     case 'o': case 'O':
         free (o->logfile);
         o->logfile = strdup (value);
@@ -3615,14 +3778,35 @@ less_builtin (WORD_LIST *list)
             puts ("bash-os pager with the options and commands of less 668.");
         }
         free (words); free (files); free (o.pattern); free (o.logfile); free (o.lesskey);
+        free (o.tag); free (o.tagfile);
         bl_less_reset (&o, 'P');
         return r < 0 ? EX_USAGE : EXECUTION_SUCCESS;   /* 3: less quits quietly */
+    }
+
+    /* -t TAG: the file the tags file names, at the tag's line; no file
+       may be named too (r81-a2-012). Output that is not a terminal does
+       not use tags, as in less 668. */
+    int owned = nfiles;
+    const char *tag_err = NULL;
+    if (o.tag && nfiles && isatty (STDOUT_FILENO))
+        tag_err = "No filenames allowed with -t option";
+    else if (o.tag && isatty (STDOUT_FILENO))
+    {
+        char *tfile = NULL;
+        tag_err = bl_tag_locate (&o, o.tag, &tfile);
+        if (!tag_err) { files[0] = tfile; nfiles = 1; owned = 0; }
     }
 
     /* Output that is not a terminal is copied as cat would, whatever the
        options say, as less does. */
     int drain = !isatty (STDOUT_FILENO);
-    if (!nfiles && isatty (STDIN_FILENO))
+    if (tag_err)
+    {
+        fprintf (stderr, "%s\n", tag_err);
+        fflush (stderr);
+        rc = EXECUTION_FAILURE;
+    }
+    else if (!nfiles && isatty (STDIN_FILENO))
     {
         /* less(1) does not page a terminal: it names the problem, on the
            output when that is not a terminal, and succeeds. */
@@ -3630,7 +3814,7 @@ less_builtin (WORD_LIST *list)
         fflush (drain ? stdout : stderr);
     }
     else if (!drain) {
-        bl_files pages = { files, nfiles, 0, nfiles };
+        bl_files pages = { files, nfiles, 0, owned };
         for (;;) {
             FILE *stream = NULL;
             if (pages.count && bl_less_skip_directory (pages.names[pages.index], o.force)) {
@@ -3672,6 +3856,7 @@ less_builtin (WORD_LIST *list)
             if (bl_less_skip_directory (files[i], o.force)) continue;
             if (bl_read_file_operand (files[i], NULL, NULL) < 0) rc = EXECUTION_FAILURE;
         }
+        if (!owned && nfiles) free (files[0]);
         if (fflush (stdout) == EOF || ferror (stdout)) {
             builtin_error ("write error: %s", strerror (errno));
             rc = EXECUTION_FAILURE;
@@ -3684,6 +3869,9 @@ less_builtin (WORD_LIST *list)
     bl_less_reset (&o, 'P');
     free (o.logfile);
     free (o.lesskey);
+    free (o.tag);
+    free (o.tagfile);
+    free (o.tag_pat);
     return rc;
 }
 

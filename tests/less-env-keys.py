@@ -292,6 +292,33 @@ class LessKeys(LessCase):
         self.assertIn(b"\033[7m5\033[27m", raw)
         self.assertIn(b"\033[7mf60", raw)
 
+    def page(self, raw):
+        return text(raw[raw.rfind(b"\033[H\033[J"):]).split("\n")[0]
+
+    def test_tags(self):
+        """r81-a2-012: less -t TAG and :t TAG show the file and line the
+        tags file names (a pattern or a line number), with less 668's
+        messages when there is no tag, no tags file or a file too."""
+        (self.root / "tags").write_text("t30\tf60\t/^30$/\nt12\tf60\t12\n"
+                                        "tb\tshort\t/^b/\ntnone\tf60\t/^none/\n")
+        for command, keys, top, prompt in [
+                ("less -t t30", [], "30", "f60"),
+                ("less -T tags -t t12", [], "12", "f60"),
+                ("less f60", [":t", "t30\r"], "30", "f60"),
+                ("less f60", [":t", "tb\r"], "b", "short (file 2 of 2) (END)"),
+                ("less f60", [":t", "nope\r"], "1", "No such tag in tags file  (press RETURN)"),
+                ("less f60", [":t", "tnone\r"], "1", "Tag not found  (press RETURN)")]:
+            with self.subTest(command=command, keys=keys):
+                raw, status = run(command, keys + ["q"], self.root)
+                self.assertEqual((self.page(raw), prompts(raw)[-1]), (top, prompt))
+        for command, message in [
+                ("less -t nope", "No such tag in tags file"),
+                ("less -t tnone", "Tag not found"),
+                ("less -t t30 f60", "No filenames allowed with -t option"),
+                ("less -T missing -t t30", "No tags file")]:
+            with self.subTest(command=command):
+                raw, status = run(command + "; echo rc=$?", [], self.root)
+                self.assertIn(message + "\nrc=1", text(raw))
 
 if __name__ == "__main__":
     unittest.main()
