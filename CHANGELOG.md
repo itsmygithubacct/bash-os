@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.5 — Unreleased
 
+- BSD `k SPEC` sorts as `--sort` does (`ps aux k -pcpu`, `ps axk pid`). BSD `O` is procps's preloaded format, `PID LIST S TTY TIME COMMAND` with the command name (`ps O stat -p PID`); later `o` lists add columns. As in procps, `O` given only one-letter sort keys, each once with an optional `+` or `-` (`ps ax O-p`), sorts instead. `O` after another format fails with `option O is neither first format nor sort order`, and a list that is neither fails with `bad sorting code`.
 - `ps -d` lists every process except session leaders, as POSIX and procps specify; `ps -a -d` leaves out only session leaders without a terminal.
 - `ps -aux`, `ps -ax` and `ps -x` work as procps reads them: a command line that fails as SysV options is read again with each dash-prefixed word taken as BSD options, so `ps -aux` is `ps aux`; when that fails too, the first error is reported (`ps -x u` gives `must set personality to get -x option`). `ps -a` lists the processes that have a terminal, other than session leaders. Mixing `-a` with BSD `a` or `x` fails with `process selection options conflict`, and BSD `L` lists the format keys only when given alone.
 - `ps T` lists the processes on the terminal ps runs on, before or after other options (`ps T -o pid=`, `ps -o pid= T`), as procps does. Without a terminal it lists the processes that have none.

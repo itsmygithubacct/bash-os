@@ -16,7 +16,8 @@
     "Round 77 (r77-a3-011): -N and --deselect negate the selection, a synthetic contract plus live membership parity.",
     "Round 79 (r79-a3-006): BSD T selects the processes on ps's own terminal (none: the processes without one), a synthetic contract plus live membership parity.",
     "Round 79 (r79-a3-007): POSIX -a, and -aux/-ax/-x read as BSD options when they fail as SysV syntax, with procps's selection table and errors; a synthetic contract plus live membership parity.",
-    "Round 79 (r79-a3-008): POSIX -d (every process but session leaders) and -a -d, a synthetic contract plus live membership parity."
+    "Round 79 (r79-a3-008): POSIX -d (every process but session leaders) and -a -d, a synthetic contract plus live membership parity.",
+    "Round 79 (r79-a3-009): BSD k (sort) and BSD O (preloaded format with the command name, or one-letter sort keys), a synthetic contract plus live parity."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -446,6 +447,27 @@
         "ps"
       ],
       "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nm() { local out rc self=0 child=0; out=$(ps \"$@\") && rc=0 || rc=$?\n  while read -r p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"ps $* rc=$rc self=$self child=$child\"; }\nm -d -o pid=\nm -d\nm -a -d -o pid=\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-bsd-k-O-synthetic",
+      "kind": "contract",
+      "purpose": "r79-a3-009: BSD k sorts by -o keys (attached or separate); O LIST is pid,LIST,state,tname,time,comm and later o lists append; one-letter O keys sort; O after a format, unknown O lists and missing k/O arguments are procps's errors.",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S $3 $1 $1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s --flag\\0' \"$2\" > \"procfix/$1/cmdline\"; }\nst 1 init 0; st 5 beta 1; st 6 alpha 5; st 7 alpha 1\nps ax k -pid -o pid=\nps axk comm,-pid -o pid=,comm=\nps O stat -p 6\nps Ostat,ni -p 7\nps ax O -P -o pid=,ppid=\nps ax O c-p -o pid= | tr -d ' \\n'; echo\nps O stat o pid -p 5\nfor a in \"-o pid O stat\" \"O nosuch\" \"O p,P\" \"O stat u\" \"ax k\" \"ax O\"; do { ps $a 2>&1 || echo rc=$?; } | sed -n '1p;$p'; done\n",
+      "expected_status": 0,
+      "stdout": "      7\n      6\n      5\n      1\n      7 alpha\n      6 alpha\n      5 beta\n      1 init\n    PID STAT S TTY          TIME COMMAND\n      6 Ss   S ?        00:00:00 alpha\n    PID STAT  NI S TTY          TIME COMMAND\n      7 Ss     0 S ?        00:00:00 alpha\n      6       5\n      5       1\n      7       1\n      1       0\n7651\n    PID STAT S TTY          TIME COMMAND             PID\n      5 Ss   S ?        00:00:00 beta                  5\nerror: option O is neither first format nor sort order\nrc=1\nerror: bad sorting code\nrc=1\nerror: bad sorting code\nrc=1\nerror: conflicting format options\nrc=1\nerror: long sort specification must follow 'k'\nrc=1\nerror: format or sort specification must follow O\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-bsd-k-O-live",
+      "kind": "parity",
+      "purpose": "r79-a3-009: ps aux k -pcpu and ps axk pid are accepted; k -pid and O -p order the shell and its child the same way as procps; O stat prints procps's heading and the child's row with its command name.",
+      "requires": [
+        "ps",
+        "sed"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nm() { local out rc self=0 child=0; out=$(ps \"$@\") && rc=0 || rc=$?\n  while read -r p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"ps $* rc=$rc self=$self child=$child\"; }\nm aux k -pcpu\nm axk pid\nps k -pid -p $$,\"$c\" -o pid= | sed -e \"s/^ *$c\\$/child/\" -e \"s/^ *$$\\$/shell/\"\nps O-p -p $$,\"$c\" -o pid= | sed -e \"s/^ *$c\\$/child/\" -e \"s/^ *$$\\$/shell/\"\nps O stat -p \"$c\" | sed -E -e \"s/^ *$c /C /\" -e \"s/bash(-os)?(-static)?$/SH/\"\nprintf 'x\\n' >&3; wait \"$c\"\n",
       "expected_status": 0,
       "stderr": "empty"
     }

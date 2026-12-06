@@ -1668,6 +1668,42 @@ bad:
     return -1;
 }
 
+/* BSD O as a sort order: one-letter keys from procps' OBSOLETE SORT KEYS,
+   each once, with an optional + or - and no commas. Keys bash-os has no
+   exact column for sort by the nearest one (j J k: cpu time; n N: the
+   process's own faults; R S: rss). */
+static int
+bps_add_short_sort (const char *s)
+{
+    static const struct { char code; const char *key; } map[] = {
+        { 'c', "comm" }, { 'C', "pcpu" }, { 'f', "flags" }, { 'g', "pgrp" },
+        { 'G', "tpgid" }, { 'j', "time" }, { 'J', "time" }, { 'k', "time" },
+        { 'm', "min_flt" }, { 'M', "maj_flt" }, { 'n', "min_flt" }, { 'N', "maj_flt" },
+        { 'o', "sid" }, { 'p', "pid" }, { 'P', "ppid" }, { 'r', "rss" },
+        { 'R', "rss" }, { 's', "size" }, { 'S', "rss" }, { 't', "tty" },
+        { 'T', "start_time" }, { 'U', "uid" }, { 'u', "user" }, { 'v', "vsz" },
+        { 'y', "priority" },
+    };
+    bps_sortkey keys[BPS_MAX_SORT];
+    char seen[256] = { 0 };
+    int n = 0;
+    while (*s) {
+        int desc = 0;
+        if (*s == '+' || *s == '-') desc = *s++ == '-';
+        const char *key = NULL;
+        for (size_t i = 0; i < sizeof map / sizeof map[0] && !key; i++)
+            if (map[i].code == *s) key = map[i].key;
+        if (!key || seen[(unsigned char) *s] || n >= BPS_MAX_SORT) return -1;
+        seen[(unsigned char) *s++] = 1;
+        keys[n].key = bps_key_find (key, 0);
+        keys[n++].desc = desc;
+    }
+    if (n == 0 || bps_n_sort + n > BPS_MAX_SORT) return -1;
+    memcpy (bps_sort_keys + bps_n_sort, keys, n * sizeof keys[0]);
+    bps_n_sort += n;
+    return 0;
+}
+
 static int
 bps_compare_key (const bps_proc *a, const bps_proc *b, const bps_key *k)
 {
@@ -1726,7 +1762,8 @@ bps_bsd_word (const char *s)
 {
     if (!s[0] || !isalpha ((unsigned char) s[0])) return 0;
     for (const char *p = s; *p; p++) {
-        if (strchr ("opU", *p)) return 1; /* o FORMAT, p PIDS, U USERS: the rest is the argument */
+        /* o FORMAT, p PIDS, U USERS, k SORT, O FORMAT-OR-SORT: the rest is the argument */
+        if (strchr ("opUkO", *p)) return 1;
         if (!strchr ("auxjlwvsfhncSeHXZLT", *p)) return -1;
     }
     return 1;
@@ -1872,19 +1909,44 @@ bps_run (WORD_LIST *list)
                         case 'X': bsd_X = 1; break;
                         case 'Z': label = 1; break;
                         case 'T': bsd_T = 1; break;
-                        case 'o': case 'p': case 'U': {
+                        case 'o': case 'p': case 'U': case 'k': case 'O': {
                             const char *arg = c + 1;
                             if (!*arg) {
                                 list = list->next;
                                 if (!list) {
                                     bps_usage_error (*c == 'o' ? "format specification must follow o"
                                                      : *c == 'p' ? "list of process IDs must follow p"
+                                                     : *c == 'k' ? "long sort specification must follow 'k'"
+                                                     : *c == 'O' ? "format or sort specification must follow O"
                                                      : "list of users must follow U");
                                     return EXECUTION_FAILURE;
                                 }
                                 arg = list->word->word;
                             }
-                            if (*c == 'p') {
+                            if (*c == 'k') {
+                                if (bps_add_sort (arg) < 0)
+                                    return EXECUTION_FAILURE;
+                            } else if (*c == 'O') {
+                                /* procps' heuristic: one-letter sort keys first,
+                                   else -O's preloaded format with the command
+                                   name, which must be the first format. */
+                                if (bps_add_short_sort (arg) == 0)
+                                    goto bsd_done;
+                                if (n_cols > 0) {
+                                    bps_usage_error ("option O is neither first format nor sort order");
+                                    return EXECUTION_FAILURE;
+                                }
+                                int was_quiet = bps_quiet;
+                                bps_quiet = 1;
+                                bps_add_format ("pid", cols, &n_cols);
+                                int bad = bps_add_o_list (arg, cols, &n_cols) < 0;
+                                bps_quiet = was_quiet;
+                                if (bad) {
+                                    bps_usage_error ("bad sorting code");
+                                    return EXECUTION_FAILURE;
+                                }
+                                bps_add_format ("state tname time comm", cols, &n_cols);
+                            } else if (*c == 'p') {
                                 if (bps_add_pid_list (arg, explicit_pids, &n_pids,
                                                       (int) (sizeof explicit_pids / sizeof explicit_pids[0])) < 0)
                                     return EXECUTION_FAILURE;
@@ -2411,7 +2473,8 @@ char *ps_doc[] = {
     "    -N        negate the selection (also --deselect): list every other process",
     "    KEY:WIDTH in a format list sets that column's width",
     "    -L / -T   one line per thread (LWP / SPID in the default format)",
-    "    --sort=[+|-]KEY,...  order by -o key names (- descending)",
+    "    --sort=[+|-]KEY,...  order by -o key names (- descending); also BSD k",
+    "    O LIST    BSD: like -O with the command name; one-letter keys (O-p) sort",
     "    --no-headers  omit the header row (also --no-heading)",
     "    -o LIST   custom columns (also --format=LIST); procps keys:",
     "              pid ppid pgrp pgid sid sess tpgid lwp tid spid nlwp thcount",
