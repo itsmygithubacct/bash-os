@@ -293,6 +293,43 @@ def main():
         check('PTY / near the screen starts at the next line (r76-a2-006)',
               lambda: terminal_test(search_context_near))
 
+        def crlf(chunk):
+            return b''.join(chunk).replace(b'\n', b'\r\n')
+
+        # r82-a2-008: n searches again from the line after the screen, so
+        # each n reaches a later match; past the last one a file goes on
+        # from where that search started.
+        def repeat_search(t):
+            t.start('more '+source)
+            t.until(PROMPT)
+            t.send(b'/')
+            t.until(b'/')
+            t.send(b'5$\n')
+            require(t.until(PROMPT).endswith(b'...skipping\r\n' + crlf(lines[12:18]) + PROMPT))
+            t.send(b'n')
+            require(t.until(PROMPT).endswith(b'...skipping\r\n' + crlf(lines[22:28]) + PROMPT))
+            t.send(b'2n')
+            require(t.until(PROMPT).endswith(b'...skipping\r\n' + crlf(lines[42:48]) + PROMPT))
+            t.send(b'/')
+            t.until(b'/')
+            t.send(b'absent\n')
+            out = t.until(PROMPT)
+            # Messages are written with CR LF, which the terminal's onlcr turns to CR CR LF.
+            require(b'Pattern not found\r\r\n' + crlf(lines[48:54]) + PROMPT in out)
+            t.send(b'q')
+            t.done()
+        check('PTY n repeats the search to a later match (r82-a2-008)', lambda: terminal_test(repeat_search))
+
+        def no_previous_search(t):
+            t.start('more '+source)
+            t.until(PROMPT)
+            t.send(b'n')
+            out = t.until(PROMPT)
+            require(b'No previous regular expression\r\r\n' in out and b'line-0008' not in out)
+            t.send(b'q')
+            t.done()
+        check('PTY n without a search (r82-a2-008)', lambda: terminal_test(no_previous_search))
+
         def nul_search(t):
             (root/'nul-search').write_bytes(b'one\ntwo\nthree\nskip\nprefix\x00needle\nlast\n')
             t.start('more -n 3 '+shlex.quote(str(root/'nul-search')))

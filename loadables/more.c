@@ -8,6 +8,7 @@
  *   space / f      next screen
  *   enter / j      next line
  *   /pattern       search forward to the next matching line
+ *   n              repeat the last search
  *   q              quit
  *   anything else  remain at the prompt
  *
@@ -54,6 +55,8 @@
 extern char *more_doc[];
 
 enum { BM_QUIT = 3, BM_NEXT }; /* internal result; q quits the entire operand list */
+/* The last search pattern, which n repeats. */
+static char bm_last_pat[128];
 
 /* Reject overflow before narrowing page sizes to int. */
 static int
@@ -131,6 +134,9 @@ typedef struct {
     /* The last lines a search read, kept here so an interrupt frees them. */
     char *keep[3];
     size_t keep_len[3];
+    /* Where the last search started (-1: not seekable). */
+    off_t mark_off;
+    long mark_line;
 } bm_session;
 
 static void
@@ -355,6 +361,7 @@ bm_show_key_help (void)
         "b  ctrl-B               Go back k screens [1]",
         "=                       Show the current line number",
         "/<regular expression>   Find the k-th line that matches [1]",
+        "n                       Find the k-th next line that matches the last one [1]",
         "!<cmd>  :!<cmd>         Run <cmd> in a shell",
         "v                       Edit the file with $VISUAL or $EDITOR at this line",
         ":n                      Go to the next file",
@@ -525,6 +532,53 @@ bm_search (bm_session *s, FILE *f, regex_t *re, long count)
     return found;
 }
 
+/* The offset of the next line bm_read_line returns, or -1 on a pipe. */
+static off_t
+bm_tell (bm_session *s, FILE *f)
+{
+    off_t pos = ftello (f);
+    if (pos < 0) return -1;
+    for (int i = s->back_i; i < s->back_n; i++) pos -= (off_t) s->back_len[i];
+    return pos;
+}
+
+/* Go on reading at OFF, which is line LINE, dropping any read-ahead. */
+static int
+bm_seek (bm_session *s, FILE *f, off_t off, long line)
+{
+    if (off < 0 || fseeko (f, off, SEEK_SET) != 0) return -1;
+    while (s->back_i < s->back_n) {
+        free (s->back[s->back_i]);
+        s->back[s->back_i++] = NULL;
+    }
+    s->back_i = s->back_n = 0;
+    s->line_no = line;
+    return 0;
+}
+
+/* Search for the COUNT-th line from here that matches PAT, keeping PAT for
+   n and the place the search started. Returns as bm_search does, or
+   -2 when PAT is not a valid expression (reported here). */
+static int
+bm_find (bm_session *s, FILE *f, const char *pat, long count)
+{
+    int regex_error = regcomp (&s->search, pat, REG_NEWLINE);
+    if (regex_error) {
+        char message[256];
+        regerror (regex_error, &s->search, message, sizeof message);
+        fprintf (stderr, "%s\r\n", message);
+        return -2;
+    }
+    s->have_search = 1;
+    if (pat != bm_last_pat) snprintf (bm_last_pat, sizeof bm_last_pat, "%s", pat);
+    s->mark_off = bm_tell (s, f);
+    s->mark_line = s->line_no;
+    int found = bm_search (s, f, &s->search, count);
+    regfree (&s->search);
+    s->have_search = 0;
+    return found;
+}
+
 /* -s squeezes blank-line runs, +NUM starts at line NUM and +/PATTERN at
    the first line matching PATTERN. Like util-linux more these affect the
    terminal display only; other output is a plain copy. */
@@ -548,15 +602,11 @@ bm_pager (FILE *f, int rows, int hint)
     int rc = EXECUTION_SUCCESS;
     ssize_t n;
     if (bm_start_pat) {
-        regex_t re;
-        if (regcomp (&re, bm_start_pat, REG_NEWLINE) == 0) {
-            int found = bm_search (&s, f, &re, 1);
-            regfree (&re);
-            if (found < 0) goto input_done;
-            if (found == 0) {
-                fputs ("Pattern not found\r\n", stderr);
-                goto input_done;
-            }
+        int found = bm_find (&s, f, bm_start_pat, 1);
+        if (found == -1) goto input_done;
+        if (found == 0) {
+            fputs ("Pattern not found\r\n", stderr);
+            goto input_done;
         }
     } else
         for (long skip = 1; skip < bm_start_line; skip++)
@@ -671,23 +721,27 @@ bm_pager (FILE *f, int rows, int hint)
                 bm_show_key_help ();
                 continue; /* Help never consumes another input record. */
             }
-            if (k == '/') {
-                char pat[128];
-                if (bm_prompt_search (&s, pat, sizeof pat) < 0) continue;
-                int regex_error = regcomp (&s.search, pat, REG_NEWLINE);
-                if (regex_error) {
-                    char message[256];
-                    regerror (regex_error, &s.search, message, sizeof message);
-                    fprintf (stderr, "%s\r\n", message);
+            /* n repeats the last search from the line after the screen,
+               so each n finds a later match (r82-a2-008). */
+            if (k == '/' || k == 'n') {
+                char pat[sizeof bm_last_pat];
+                if (k == 'n') {
+                    if (!bm_last_pat[0]) {
+                        fputs ("No previous regular expression\r\n", stderr);
+                        continue;
+                    }
+                    memcpy (pat, bm_last_pat, sizeof pat);
+                } else if (bm_prompt_search (&s, pat, sizeof pat) < 0)
                     continue;
-                }
-                s.have_search = 1;
-                int found = bm_search (&s, f, &s.search, s.count);
-                regfree (&s.search);
-                s.have_search = 0;
-                if (found <= 0) {
-                    if (found == 0) fputs ("Pattern not found\r\n", stderr);
-                    goto input_done;
+                int found = bm_find (&s, f, pat, s.count);
+                if (found == -2) continue;
+                if (found < 0) goto input_done;
+                if (found == 0) {
+                    fputs ("Pattern not found\r\n", stderr);
+                    /* A file goes on from where the search started, as in
+                       util-linux more; a pipe has nothing left to show. */
+                    if (ferror (f) || bm_seek (&s, f, s.mark_off, s.mark_line) < 0)
+                        goto input_done;
                 }
                 /* util-linux shows one line less than a screen here. */
                 page = rows > 1 ? rows - 1 : 1;
@@ -807,6 +861,7 @@ more_main (WORD_LIST *list)
     int rows = bm_screen_rows ();
 
     bm_repaint = bm_plain = bm_no_pause = bm_logical = bm_squeeze = 0; bm_start_line = 0; bm_start_pat = NULL;
+    bm_last_pat[0] = '\0';
     while (list && (list->word->word[0] == '-' || list->word->word[0] == '+')
            && list->word->word[1]) {
         const char *w = list->word->word;
@@ -962,7 +1017,7 @@ char *more_doc[] = {
     "    d / ^D          advance by half a screen",
     "    = / :n          display the line number / advance to the next file",
     "    enter / j       next line",
-    "    /PATTERN        search forward",
+    "    /PATTERN / n    search forward / repeat the last search",
     "    h / ?           show key help",
     "    q / Q           quit",
     "When /dev/tty is not available (non-interactive), drains all input",
