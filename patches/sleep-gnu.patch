@@ -1,6 +1,6 @@
 --- builtins/sleep.c
 +++ builtins/sleep.c
-@@ -44,9 +44,63 @@
+@@ -44,9 +44,89 @@
  #endif
  
  #include <stdio.h>
@@ -61,10 +61,36 @@
 +  *seconds = value;
 +  return 1;
 +}
++
++/* The multi-unit extension (2m30s, 1h0.5m): every part is a decimal
++   NUMBER and one s/m/h/d suffix, with nothing after the last suffix, so
++   a typo such as 1d2, 0.1ss or 0.1s5 is rejected as GNU sleep does. */
++static int
++sleep_multi_unit_ok (const char *arg)
++{
++  const char *s = arg;
++  int digits;
++
++  if (*s == '\0')
++    return 0;
++  while (*s)
++    {
++      digits = 0;
++      while (ISDIGIT ((unsigned char) *s))
++        s++, digits++;
++      if (*s == '.')
++        for (s++; ISDIGIT ((unsigned char) *s); s++)
++          digits++;
++      if (digits == 0 || *s == '\0' || strchr ("smhd", *s) == 0)
++        return 0;
++      s++;
++    }
++  return 1;
++}
  
  #define S_SEC	1
  #define S_MIN	(60*S_SEC)
-@@ -121,50 +175,156 @@
+@@ -121,50 +201,156 @@
  int
  sleep_builtin (WORD_LIST *list)
  {
@@ -166,8 +192,8 @@
 +        if (!sleep_strtod_seconds (arg, &part))
 +          {
 +            sec = usec = 0;
-+            r = *arg && *arg != '-' ? uconvert (arg, &sec, &usec, &ep) : 0;
-+            if (*arg && *arg != '-' && r == 0 && (strchr ("dhms", *ep) || strpbrk (arg, "dhms")))
++            r = sleep_multi_unit_ok (arg) ? uconvert (arg, &sec, &usec, &ep) : 0;
++            if (r == 0 && sleep_multi_unit_ok (arg))
 +              r = parse_gnutimefmt (arg, &sec, &usec);
 +            if (r == 0 || sec < 0 || usec < 0)
 +              { sleep_invalid (arg); bad = 1; continue; }
@@ -260,7 +286,7 @@
  	"As an extension, sleep accepts GNU-style time intervals (e.g., 2m30s).",
  	(char *)NULL
  };
-@@ -174,6 +334,6 @@
+@@ -174,6 +360,6 @@
  	sleep_builtin,
  	BUILTIN_ENABLED,
  	sleep_doc,
