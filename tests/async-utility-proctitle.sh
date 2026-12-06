@@ -8,8 +8,10 @@
 # after exec; comm stays "sleep". The environment strings the line covers
 # move to private copies first: later children and libc still read them.
 # A line too long for the argument and environment areas leaves the
-# shell's line. Each run starts and stops only its own sleeps, with a
-# value unique to the run. Nothing outside a private directory changes.
+# shell's line, unless the kernel lets the child show a new block laid
+# out as exec lays it out (r79-a3-005), which holds any line. Each run
+# starts and stops only its own sleeps, with a value unique to the run.
+# Nothing outside a private directory changes.
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 BX=$(readlink -f "${1:-$HERE/out/bash}")
@@ -59,7 +61,11 @@ bar
 Asia/Tokyo
 JST
 long=b|-s|"
-if [[ $got == "$want" ]]; then
+# With PR_SET_MM_MAP (r79-a3-005) the child gets a new block laid out as
+# exec lays it out: separate strings, and room for the long line too.
+mapped=${want/"cmdline=sleep $t|"/"cmdline=sleep|$t|"}
+mapped=${mapped/"long=b|-s|"/"long=sleep|77.$(printf '%0400d' 3)|"}
+if [[ $got == "$want" || $got == "$mapped" ]]; then
   echo "async-utility-proctitle: 1 passed, 0 failed"
 else
   printf 'FAIL\nwant: %q\ngot:  %q\n' "$want" "$got"

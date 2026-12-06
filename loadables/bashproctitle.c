@@ -45,6 +45,15 @@
  * that child's /proc/PID/environ shows the change. The builtin never does
  * this.
  *
+ * The shell now calls bashos_proctitle_exec there, which also shows the
+ * environment an exec would have passed (prefix assignments, later
+ * exports, _) in /proc/PID/environ, for ps e and other readers. Where the
+ * kernel allows PR_SET_MM_MAP (CONFIG_CHECKPOINT_RESTORE; no privilege
+ * needed) the line and the environment go in a new block laid out as exec
+ * lays them out. Elsewhere the line is set as above and the environment
+ * strings are written over the environment area, which keeps its size:
+ * new and changed strings first, then the rest, while they fit.
+ *
  * The builtin prints nothing on failure. It returns 1 and changes nothing
  * when /proc/self/stat or /proc/self/maps cannot be read, the bounds are
  * not in one writable mapping or overlap the environment, or "NAME\0ARG\0
@@ -61,6 +70,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdint.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 #include "loadables.h"
 
 extern char *program_invocation_name;
@@ -92,23 +104,25 @@ bpt_read (const char *path, char *buf, size_t cap)
   return n ? (ssize_t) n : -1;
 }
 
-/* Fields 48-51 of /proc/self/stat: arg_start, arg_end, env_start,
-   env_end. They are counted from the ")" that ends comm, which may itself
-   hold spaces and parentheses. */
+/* Fields 26-28 (start_code, end_code, start_stack) and 45-51
+   (start_data, end_data, start_brk, arg_start, arg_end, env_start,
+   env_end) of /proc/self/stat, in that order, into V. They are counted
+   from the ")" that ends comm, which may itself hold spaces and
+   parentheses. */
+#define BPT_NSTAT 10
 static int
-bpt_bounds (uintptr_t *as, uintptr_t *ae, uintptr_t *es, uintptr_t *ee)
+bpt_stat (unsigned long long *v)
 {
   char buf[4096], *p, *end;
-  unsigned long long v[4];
-  int field;
+  int field, k = 0;
 
   if (bpt_read ("/proc/self/stat", buf, sizeof buf) < 0)
     return -1;
   p = strrchr (buf, ')');
   if (p == 0)
     return -1;
-  /* Step over fields 3 (the state letter) to 47, some of which may be
-     negative, then read 48 to 51 as unsigned numbers. */
+  /* Step over the fields not wanted, some of which may be negative, and
+     read the wanted ones as unsigned numbers. */
   p++;
   for (field = 3; field <= 51; field++)
     {
@@ -116,7 +130,7 @@ bpt_bounds (uintptr_t *as, uintptr_t *ae, uintptr_t *es, uintptr_t *ee)
         p++;
       if (*p == '\0' || *p == '\n')
         return -1;
-      if (field < 48)
+      if (!((field >= 26 && field <= 28) || field >= 45))
         {
           p += strcspn (p, " \n");
           continue;
@@ -124,11 +138,21 @@ bpt_bounds (uintptr_t *as, uintptr_t *ae, uintptr_t *es, uintptr_t *ee)
       if (*p < '0' || *p > '9')
         return -1;
       errno = 0;
-      v[field - 48] = strtoull (p, &end, 10);
+      v[k++] = strtoull (p, &end, 10);
       if (errno || (*end != ' ' && *end != '\n' && *end != '\0'))
         return -1;
       p = end;
     }
+  return 0;
+}
+
+/* The argument and environment bounds out of bpt_stat's fields. */
+static int
+bpt_bounds_of (const unsigned long long *f, uintptr_t *as, uintptr_t *ae,
+               uintptr_t *es, uintptr_t *ee)
+{
+  const unsigned long long *v = f + 6;
+
   if (v[0] == 0 || v[1] <= v[0] || v[0] > UINTPTR_MAX || v[1] > UINTPTR_MAX
       || v[2] > UINTPTR_MAX || v[3] > UINTPTR_MAX)
     return -1;
@@ -137,6 +161,16 @@ bpt_bounds (uintptr_t *as, uintptr_t *ae, uintptr_t *es, uintptr_t *ee)
   *es = (uintptr_t) v[2];
   *ee = (uintptr_t) v[3];
   return 0;
+}
+
+static int
+bpt_bounds (uintptr_t *as, uintptr_t *ae, uintptr_t *es, uintptr_t *ee)
+{
+  unsigned long long v[BPT_NSTAT];
+
+  if (bpt_stat (v) < 0)
+    return -1;
+  return bpt_bounds_of (v, as, ae, es, ee);
 }
 
 /* Whether [lo, hi) lies inside one readable and writable private mapping. */
@@ -231,6 +265,10 @@ bpt_move_env (uintptr_t lo, uintptr_t hi)
 static int bpt_cache;
 static uintptr_t bpt_c_as, bpt_c_ae, bpt_c_es, bpt_c_ee;
 static int bpt_c_args_rw, bpt_c_all_rw;
+static unsigned long long bpt_c_stat[BPT_NSTAT];
+/* Where a line bpt_set continued into the environment area ends (just past
+   its NUL), or 0. */
+static uintptr_t bpt_line_end;
 
 /* Store "NAME ARG..." as this process's command line. With MAY_USE_ENV, a
    line longer than the argument area may continue into the environment
@@ -343,6 +381,7 @@ bpt_set (WORD_LIST *list, int may_use_env)
 
   memcpy (area, buf, room);
   free (buf);
+  bpt_line_end = spill ? as + joined : 0;
   return EXECUTION_SUCCESS;
 }
 
@@ -376,7 +415,8 @@ bashos_proctitle_prepare (void)
 {
   if (bpt_cache)
     return;
-  if (bpt_bounds (&bpt_c_as, &bpt_c_ae, &bpt_c_es, &bpt_c_ee) < 0)
+  if (bpt_stat (bpt_c_stat) < 0
+      || bpt_bounds_of (bpt_c_stat, &bpt_c_as, &bpt_c_ae, &bpt_c_es, &bpt_c_ee) < 0)
     {
       bpt_cache = -1;
       return;
@@ -397,6 +437,222 @@ bashos_proctitle_command (WORD_LIST *list)
   if (list == 0 || list->word == 0 || list->word->word[0] == '\0')
     return EXECUTION_FAILURE;
   return bpt_set (list, 1);
+}
+
+/* struct prctl_mm_map of <linux/prctl.h>, spelled out: glibc's
+   <sys/prctl.h> does not define it and musl's clashes with the kernel's. */
+struct bpt_mm_map
+{
+  uint64_t start_code, end_code, start_data, end_data, start_brk, brk,
+           start_stack, arg_start, arg_end, env_start, env_end, auxv;
+  uint32_t auxv_size, exe_fd;
+};
+typedef char bpt_mm_map_size_check[sizeof (struct bpt_mm_map) == 104 ? 1 : -1];
+#define BPT_PR_SET_MM 35
+#define BPT_PR_SET_MM_MAP 14
+
+/* Lay out "NAME\0ARG\0...\0" and then ENV's strings in a new anonymous
+   block, as exec lays out a program's arguments and environment, and point
+   the kernel's bounds for /proc/self/cmdline and /proc/self/environ at it.
+   PR_SET_MM_MAP needs a kernel with CONFIG_CHECKPOINT_RESTORE; it needs no
+   privilege when the executable stays the same. Every other field is
+   passed back as it is. The shell's own areas are not touched. */
+static int
+bpt_map_exec (WORD_LIST *list, char **env)
+{
+  unsigned long long f[BPT_NSTAT];
+  struct bpt_mm_map m;
+  WORD_LIST *w;
+  char **e, *block;
+  size_t size = 0, at = 0, n;
+  long brk;
+
+  for (w = list; w; w = w->next)
+    {
+      n = strlen (w->word->word) + 1;
+      if (size > SIZE_MAX / 2 - n)
+        return -1;
+      size += n;
+    }
+  for (e = env; e && *e; e++)
+    {
+      n = strlen (*e) + 1;
+      if (size > SIZE_MAX / 2 - n)
+        return -1;
+      size += n;
+    }
+  if (bpt_cache > 0)
+    memcpy (f, bpt_c_stat, sizeof f);
+  else if (bpt_cache < 0 || bpt_stat (f) < 0)
+    return -1;
+
+  /* Anonymous memory: the kernel reads these areas only from mappings
+     that are not backed by a file. */
+  block = mmap (0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+                -1, 0);
+  if (block == MAP_FAILED)
+    return -1;
+  for (w = list; w; w = w->next)
+    {
+      n = strlen (w->word->word) + 1;
+      memcpy (block + at, w->word->word, n);
+      at += n;
+    }
+  memset (&m, 0, sizeof m);
+  m.arg_start = (uintptr_t) block;
+  m.arg_end = m.env_start = (uintptr_t) block + at;
+  for (e = env; e && *e; e++)
+    {
+      n = strlen (*e) + 1;
+      memcpy (block + at, *e, n);
+      at += n;
+    }
+  m.env_end = (uintptr_t) block + at;
+  m.start_code = f[0];
+  m.end_code = f[1];
+  m.start_stack = f[2];
+  m.start_data = f[3];
+  m.end_data = f[4];
+  m.start_brk = f[5];
+  m.exe_fd = (uint32_t) -1;
+  /* The current break, read last: nothing allocates after this. */
+  brk = syscall (SYS_brk, 0);
+  if (brk <= 0)
+    {
+      munmap (block, size);
+      return -1;
+    }
+  m.brk = (uint64_t) brk;
+  if (prctl (BPT_PR_SET_MM, BPT_PR_SET_MM_MAP, (unsigned long) &m,
+             (unsigned long) sizeof m, 0UL) != 0)
+    {
+      munmap (block, size);
+      return -1;
+    }
+  /* The block stays for good: the kernel reads it from now on. */
+  return 0;
+}
+
+/* Whether the NUL-separated strings in [AREA, AREA + LEN) include S, whose
+   length with its NUL is SLEN. */
+static int
+bpt_area_has (const char *area, size_t len, const char *s, size_t slen)
+{
+  const char *p = area, *end = area + len;
+
+  while (p < end)
+    {
+      size_t n = strnlen (p, (size_t) (end - p));
+      if (n + 1 == slen && memcmp (p, s, slen) == 0)
+        return 1;
+      p += n + 1;
+    }
+  return 0;
+}
+
+/* The order bpt_env_in_place keeps S in when not all of ENV fits: 0 for a
+   string the shell was not started with, 1 for one it was, 2 for a new
+   value of a variable the shell sets for every command (PWD, OLDPWD,
+   SHLVL, _), which yields to the shell's own strings. */
+static int
+bpt_env_rank (const char *area, size_t len, const char *s, size_t slen)
+{
+  static const char *const own[] = { "PWD=", "OLDPWD=", "SHLVL=", "_=", 0 };
+  int i;
+
+  if (bpt_area_has (area, len, s, slen))
+    return 1;
+  for (i = 0; own[i]; i++)
+    if (strncmp (s, own[i], strlen (own[i])) == 0)
+      return 2;
+  return 0;
+}
+
+/* Without PR_SET_MM_MAP: write ENV's strings over the environment area,
+   which keeps the size the kernel gave it at exec. When everything fits it
+   holds exactly ENV, in order, and NULs after it. Otherwise the strings the
+   shell was not started with (prefix assignments, later exports, a changed
+   value) go first, then the unchanged ones, then new values of PWD,
+   OLDPWD, SHLVL and _, each while it fits. A line bpt_set continued into
+   the area keeps its bytes and the strings follow it. The strings the shell's arrays point at are first moved to private
+   copies, as in bpt_set. Returns 0 when all of ENV is there, 1 when some
+   strings were left out, -1 when nothing changed. */
+static int
+bpt_env_in_place (char **env)
+{
+  uintptr_t as, ae, es, ee, lo;
+  size_t room, at = 0, n, total = 0;
+  char **e, *buf;
+  int pass, last, dropped = 0, rw;
+
+  if (bpt_cache > 0)
+    {
+      as = bpt_c_as; ae = bpt_c_ae; es = bpt_c_es; ee = bpt_c_ee;
+    }
+  else if (bpt_cache < 0 || bpt_bounds (&as, &ae, &es, &ee) < 0)
+    return -1;
+  lo = bpt_line_end > es ? bpt_line_end : es;
+  if (ee <= lo || (es < ae && as < ee))
+    return -1;
+  rw = bpt_cache > 0 && es == ae && bpt_c_all_rw ? 1 : bpt_writable (es, ee);
+  if (!rw)
+    return -1;
+  room = ee - lo;
+  buf = calloc (1, room);
+  if (buf == 0)
+    return -1;
+  for (e = env; e && *e; e++)
+    total += strlen (*e) + 1;
+  last = total <= room ? 3 : 2;
+  for (pass = last == 3 ? 3 : 0; pass <= last; pass++)
+    for (e = env; e && *e; e++)
+      {
+        n = strlen (*e) + 1;
+        /* When all fit, pass 3 takes every string in order. Otherwise
+           pass 0 takes the new strings, pass 1 the unchanged ones and
+           pass 2 the new ones the shell sets by itself. */
+        if (pass < 3 && bpt_env_rank ((char *) lo, room, *e, n) != pass)
+          continue;
+        if (n > room - at)
+          {
+            dropped++;
+            continue;
+          }
+        memcpy (buf + at, *e, n);
+        at += n;
+      }
+  if (bpt_move_env (es, ee) < 0)
+    {
+      free (buf);
+      return -1;
+    }
+  memcpy ((char *) lo, buf, room);
+  free (buf);
+  return dropped ? 1 : 0;
+}
+
+/* For the shell: the child it forked to run a utility builtin by itself
+   ("sleep 5 &", "V=1 sleep 5 | tail -n1") shows that command, LIST, and
+   the environment ENV an exec would have passed it (prefix assignments,
+   exports since the shell started, _), as the program would to ps,
+   pgrep -f, pidof and /proc/PID/environ readers. The child's own
+   variables, environ and the parent shell are unchanged. With
+   PR_SET_MM_MAP both are exact; without it the command line is set as
+   bashos_proctitle_command does and ENV is written over the environment
+   area, as much as fits. Prints nothing; 0 when both are exact. */
+int
+bashos_proctitle_exec (WORD_LIST *list, char **env)
+{
+  int line, vars;
+
+  if (list == 0 || list->word == 0 || list->word->word[0] == '\0')
+    return EXECUTION_FAILURE;
+  if (bpt_map_exec (list, env) == 0)
+    return EXECUTION_SUCCESS;
+  line = bpt_set (list, 1);
+  vars = env ? bpt_env_in_place (env) : -1;
+  return line == EXECUTION_SUCCESS && vars == 0 ? EXECUTION_SUCCESS
+                                                : EXECUTION_FAILURE;
 }
 
 char *bashproctitle_doc[] = {

@@ -63,6 +63,7 @@ check 'file default magic database' bash tests/file-default-magic.sh out/bash
 check 'file MAGIC database' bash tests/file-magic-env.sh out/bash
 check 'bashproctitle shim command line (r76-a3-008)' bash tests/proctitle-check.sh out/bash
 check 'pipeline utility builtin command line (r78-a3-004)' bash tests/pipeline-utility-proctitle.sh out/bash
+check 'utility builtin environment in /proc (r79-a3-005)' bash tests/utility-environ.sh out/bash
 check 'builtin regressions' python3 tests/regressions.py out/bash
 check 'dash dot operands (r74-c2-002)' bash tests/dash-dot-args.sh out/bash
 check 'dash special built-in redirection exit (r76-a3-007)' bash tests/dash-special-redir.sh out/bash

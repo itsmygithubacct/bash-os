@@ -1,17 +1,18 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -4481,6 +4481,10 @@
+@@ -4481,6 +4481,11 @@
  sh_builtin_func_t *bashos_sole_builtin = 0;
  int bashos_sole_depth = 0;
 
 +/* bashproctitle.c, when that builtin is compiled in. */
 +extern int bashos_proctitle_command (WORD_LIST *) __attribute__ ((weak));
++extern int bashos_proctitle_exec (WORD_LIST *, char **) __attribute__ ((weak));
 +extern void bashos_proctitle_prepare (void) __attribute__ ((weak));
 +
  static void
  bashos_release_async_exec (void)
  {
-@@ -4604,6 +4608,11 @@
+@@ -4604,6 +4609,11 @@
        /* Do this now, because execute_disk_command will do it anyway in the
 	 vast majority of cases. */
        maybe_make_export_env ();
@@ -23,7 +24,7 @@
 
        /* Don't let a DEBUG trap overwrite the command string to be saved with
 	 the process/job associated with this child. */
-@@ -5003,6 +5012,14 @@
+@@ -5003,6 +5013,28 @@
 	      bashos_sole_builtin = builtin;
 	      bashos_sole_depth = executing_builtin + 1;
 	    }
@@ -31,10 +32,24 @@
 +	     ("sleep 5 &") or as a pipeline element ("sleep 5 | tail -n1",
 +	     also inside "( ... ) &"), shows its own command line to ps,
 +	     pgrep -f, pkill -f and pidof, as the program would after exec,
-+	     not the shell's (r77-a3-003, r78-a3-004). */
-+	  if (builtin && bashos_proctitle_command &&
-+	      bashos_standalone_command (this_command_name))
-+	    bashos_proctitle_command (words);
++	     not the shell's (r77-a3-003, r78-a3-004), and in
++	     /proc/PID/environ the environment exec would have passed it:
++	     prefix assignments, later exports and _ (r79-a3-005). */
++	  if (builtin && bashos_standalone_command (this_command_name))
++	    {
++	      if (bashos_proctitle_exec)
++		{
++		  char *path = strchr (this_command_name, '/')
++				 ? 0 : find_user_command (this_command_name);
++
++		  maybe_make_export_env ();
++		  put_command_name_into_env (path ? path : this_command_name);
++		  FREE (path);
++		  bashos_proctitle_exec (words, export_env);
++		}
++	      else if (bashos_proctitle_command)
++		bashos_proctitle_command (words);
++	    }
 	  reset_terminating_signals ();	/* XXX */
 	  /* Reset the signal handlers in the child, but don't free the
 	     trap strings.  Set a flag noting that we have to free the
