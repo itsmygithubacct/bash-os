@@ -283,5 +283,15 @@ class LessSearchPaging(unittest.TestCase):
             ("no-wordwrap", "", [], line, "wrap (END)"),
         ], files=("wrap",))
 
+    def test_line_num_width(self):
+        """r81-a2-010: --line-num-width sets the columns of -N's numbers
+        (7 by default); more than 16 is refused and leaves 7."""
+        self.check([
+            ("width-3", "-N --line-num-width=3", [], "  1 line 1", "f60"),
+            ("width-0", "-N --line-num-width=0", [], "1 line 1", "f60"),
+            ("default", "-N", [], "      1 line 1", "f60"),
+            ("too-wide", "-N --line-num-width=20", [], "      1 line 1", "f60"),
+        ])
+
 if __name__ == "__main__":
     unittest.main()

@@ -467,6 +467,7 @@ typedef struct {
                               1 (-a): it skips the screen; 2 (-A): every
                               search starts after the target line */
     int wordwrap;          /* --wordwrap: fold long lines at a space */
+    int numwidth;          /* --line-num-width: -N's columns (7) */
 } bl_less_opts;
 
 /* Search highlighting while a page is drawn (a4-120): the pattern, and
@@ -663,20 +664,29 @@ bl_attr_setup (void)
     memset (bl_col_sgr, 0, sizeof bl_col_sgr);
 }
 
-/* A line number for -N, right-aligned in 7 columns and a space, in bold
-   as less 668 draws it, and in its colour with --use-color. Returns the
-   columns used. */
+/* A line number for -N, right-aligned in WIDTH columns (7 unless
+   --line-num-width set it) and a space, in bold as less 668 draws it, and
+   in its colour with --use-color. Returns the columns used; with MEASURE
+   nothing is written. */
 static int
-bl_print_number (size_t number)
+bl_print_number (size_t number, int width, int measure)
 {
     char digits[32];
     int len = snprintf (digits, sizeof digits, "%zu", number);
-    printf ("%*s", len < 7 ? 7 - len : 0, "");
+    if (measure) return (len < width ? width : len) + 1;
+    printf ("%*s", len < width ? width - len : 0, "");
     if (bl_use_color)
         printf ("%s%s%s\033[m%s ", bl_attr_on[BL_ATTR_BOLD], bl_col_sgr[BL_COL_N], digits, bl_bold_end);
     else
         printf ("%s%s%s ", bl_attr_on[BL_ATTR_BOLD], digits, bl_attr_off[BL_ATTR_BOLD]);
-    return (len < 7 ? 7 : len) + 1;
+    return (len < width ? width : len) + 1;
+}
+
+/* The columns -N's numbers take before a line, with their space. */
+static int
+bl_number_cols (const bl_less_opts *o)
+{
+    return o->numbers ? o->numwidth + 1 : 0;
 }
 
 static void
@@ -858,7 +868,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
 {
     int prefix = 0;
     if (o->numbers)
-        prefix = bl_measuring ? 8 : bl_print_number (lineno + 1);
+        prefix = bl_print_number (lineno + 1, o->numwidth, bl_measuring);
     int room = cols > prefix ? cols - prefix : cols;
     size_t len = linelen;
     if (len && line[len - 1] == '\n') len--;
@@ -2331,7 +2341,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            rows left, as less does; "~" is only past the end (a4-131). */
         if (!bl_chopping (o) && used < rows && top + shown < ls->n)
         {
-            int room = (rows - used) * body_cols - (o->numbers ? 8 : 0);
+            int room = (rows - used) * body_cols - bl_number_cols (o);
             if (room > 0 && !scol)
             {
                 bl_row_room = room;
@@ -2528,7 +2538,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             {
                 /* Without -S too: the shifted lines are then chopped. */
                 int body = cols > (o->status_col ? 3 : 1) ? cols - (o->status_col ? 2 : 0) : cols;
-                int room = body - (o->numbers ? 8 : 0), widest = 0;
+                int room = body - bl_number_cols (o), widest = 0;
                 bl_less_opts whole = *o;
                 whole.chop = 0;
                 whole.numbers = 0;
@@ -3224,6 +3234,14 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
             }
             if (letter == 1 && !strcmp (bl_less_options[found].name, "use-color"))
                 bl_use_color = 1;
+            if (letter == 2 && !strcmp (bl_less_options[found].name, "line-num-width"))
+            {
+                /* As in less 668: at most 16, else the default. */
+                long v = strtol (value, NULL, 10);
+                if (v > 16)
+                    fprintf (stderr, "Line number width must not be larger than 16\n");
+                o->numwidth = v > 16 ? 7 : v < 0 ? 0 : (int) v;
+            }
             if (letter == 1 && !strcmp (bl_less_options[found].name, "wordwrap"))
                 o->wordwrap = 1;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "header"))
@@ -3450,6 +3468,7 @@ less_builtin (WORD_LIST *list)
     bl_less_opts o;
     memset (&o, 0, sizeof o);
     o.rows = bl_term_rows ();
+    o.numwidth = 7;
     o.charset = bl_less_charset ();
     bl_attr_setup ();
     bl_lines ls = { 0 };
