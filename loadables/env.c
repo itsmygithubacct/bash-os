@@ -173,8 +173,19 @@ bashenv_record_signal_action (struct bashenv_sig_action *actions, int *n_actions
        entries (including the all-empty list `--ignore-signal=`) are a
        documented no-op. We stop at the first invalid token, matching
        coreutils' behavior. */
-    if (!operand)
-        operand = "";
+    if (!operand) {
+        /* No =SIG: every signal (coreutils' --default-signal etc. with the
+           optional argument left out). Signal number 0 stands for "all" and
+           is expanded, in command-line order, when the actions are applied. */
+        if (*n_actions >= 32) {
+            builtin_error ("too many signal options");
+            return BASHENV_USAGE_ERR;
+        }
+        actions[*n_actions].signo = 0;
+        actions[*n_actions].action = action;
+        (*n_actions)++;
+        return EXECUTION_SUCCESS;
+    }
 
     const char *p = operand;
     for (;;) {
@@ -252,6 +263,31 @@ bashenv_apply_child_signal_actions (const struct bashenv_sig_action *actions, in
     for (int i = 0; i < n_actions; i++) {
         sigset_t set;
         sigemptyset (&set);
+        if (actions[i].signo == 0) {
+            /* Every signal. SIGKILL and SIGSTOP cannot be changed, and the C
+               library keeps a few for itself; those are skipped silently, as
+               coreutils ignores the errors for this form. */
+            for (int sig = 1; sig < NSIG; sig++) {
+                if (sig == SIGKILL || sig == SIGSTOP)
+                    continue;
+                if (actions[i].action == BASHENV_SIG_BLOCK) {
+                    sigaddset (&set, sig);
+                    continue;
+                }
+                struct sigaction sa;
+                memset (&sa, 0, sizeof sa);
+                sa.sa_handler = actions[i].action == BASHENV_SIG_IGNORE ? SIG_IGN : SIG_DFL;
+                sigemptyset (&sa.sa_mask);
+                sigaction (sig, &sa, NULL);
+            }
+            if (actions[i].action == BASHENV_SIG_BLOCK)
+                sigprocmask (SIG_BLOCK, &set, NULL);
+            else if (actions[i].action == BASHENV_SIG_DEFAULT) {
+                sigfillset (&set);
+                sigprocmask (SIG_UNBLOCK, &set, NULL);
+            }
+            continue;
+        }
         sigaddset (&set, actions[i].signo);
         if (actions[i].action == BASHENV_SIG_BLOCK) {
             sigprocmask (SIG_BLOCK, &set, NULL);
@@ -575,20 +611,20 @@ env_builtin (WORD_LIST *list)
             list = list->next;
             continue;
         }
-        if (!options_done && !operands_started && !strncmp (w, "--default-signal=", 17)) {
-            int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_DEFAULT, w + 17);
+        if (!options_done && !operands_started && (!strncmp (w, "--default-signal=", 17) || !strcmp (w, "--default-signal"))) {
+            int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_DEFAULT, w[17 - 1] == '=' ? w + 17 : NULL);
             if (r != EXECUTION_SUCCESS) return r;
             list = list->next;
             continue;
         }
-        if (!options_done && !operands_started && !strncmp (w, "--ignore-signal=", 16)) {
-            int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_IGNORE, w + 16);
+        if (!options_done && !operands_started && (!strncmp (w, "--ignore-signal=", 16) || !strcmp (w, "--ignore-signal"))) {
+            int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_IGNORE, w[16 - 1] == '=' ? w + 16 : NULL);
             if (r != EXECUTION_SUCCESS) return r;
             list = list->next;
             continue;
         }
-        if (!options_done && !operands_started && !strncmp (w, "--block-signal=", 15)) {
-            int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_BLOCK, w + 15);
+        if (!options_done && !operands_started && (!strncmp (w, "--block-signal=", 15) || !strcmp (w, "--block-signal"))) {
+            int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_BLOCK, w[15 - 1] == '=' ? w + 15 : NULL);
             if (r != EXECUTION_SUCCESS) return r;
             list = list->next;
             continue;
@@ -783,8 +819,8 @@ env_builtin (WORD_LIST *list)
                 split_cmd_start++;
                 continue;
             }
-            if (!options_done && !operands_started && !strncmp (w, "--default-signal=", 17)) {
-                int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_DEFAULT, w + 17);
+            if (!options_done && !operands_started && (!strncmp (w, "--default-signal=", 17) || !strcmp (w, "--default-signal"))) {
+                int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_DEFAULT, w[17 - 1] == '=' ? w + 17 : NULL);
                 if (r != EXECUTION_SUCCESS) {
                     bashenv_free_split (split_argv, split_argc);
                     return r;
@@ -792,8 +828,8 @@ env_builtin (WORD_LIST *list)
                 split_cmd_start++;
                 continue;
             }
-            if (!options_done && !operands_started && !strncmp (w, "--ignore-signal=", 16)) {
-                int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_IGNORE, w + 16);
+            if (!options_done && !operands_started && (!strncmp (w, "--ignore-signal=", 16) || !strcmp (w, "--ignore-signal"))) {
+                int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_IGNORE, w[16 - 1] == '=' ? w + 16 : NULL);
                 if (r != EXECUTION_SUCCESS) {
                     bashenv_free_split (split_argv, split_argc);
                     return r;
@@ -801,8 +837,8 @@ env_builtin (WORD_LIST *list)
                 split_cmd_start++;
                 continue;
             }
-            if (!options_done && !operands_started && !strncmp (w, "--block-signal=", 15)) {
-                int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_BLOCK, w + 15);
+            if (!options_done && !operands_started && (!strncmp (w, "--block-signal=", 15) || !strcmp (w, "--block-signal"))) {
+                int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_BLOCK, w[15 - 1] == '=' ? w + 15 : NULL);
                 if (r != EXECUTION_SUCCESS) {
                     bashenv_free_split (split_argv, split_argc);
                     return r;
@@ -1146,9 +1182,9 @@ char *env_doc[] = {
     "    -v, --debug  print verbose processing diagnostics",
     "    -0, --null  end each output line with NUL (script-friendly)",
     "    -S, --split-string STRING  split STRING into options/command argv",
-    "    --default-signal=SIG  reset SIG to its default disposition for CMD",
-    "    --ignore-signal=SIG  ignore SIG for CMD",
-    "    --block-signal=SIG  block SIG for CMD",
+    "    --default-signal[=SIG]  reset SIG (default: every signal) to its default disposition for CMD",
+    "    --ignore-signal[=SIG]  ignore SIG (default: every signal) for CMD",
+    "    --block-signal[=SIG]  block SIG (default: every signal) for CMD",
     "    NAME=VAL  set/replace NAME (any number, processed in order)",
     "",
     "Without CMD, prints the resulting environment one entry per line.",
@@ -1164,6 +1200,6 @@ struct builtin bashenv_struct = {
     env_builtin,
     BUILTIN_ENABLED,
     env_doc,
-    "bashenv [--help|--version] [-i] [-v] [-0] [-C DIR] [-a ARG] [-S STRING] [--default-signal=SIG] [--ignore-signal=SIG] [--block-signal=SIG] [-u NAME]... [NAME=VALUE]... [CMD [ARGS...]]",
+    "bashenv [--help|--version] [-i] [-v] [-0] [-C DIR] [-a ARG] [-S STRING] [--default-signal[=SIG]] [--ignore-signal[=SIG]] [--block-signal[=SIG]] [-u NAME]... [NAME=VALUE]... [CMD [ARGS...]]",
     0
 };
