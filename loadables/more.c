@@ -10,6 +10,7 @@
  *   /pattern       search forward to the next matching line
  *   n              repeat the last search
  *   '              go back to where the last search started
+ *   :n / :p        go to the next / previous file
  *   q              quit
  *   anything else  remain at the prompt
  *
@@ -55,7 +56,12 @@
 
 extern char *more_doc[];
 
-enum { BM_QUIT = 3, BM_NEXT }; /* internal result; q quits the entire operand list */
+/* Internal results; q quits the entire operand list, :n and :p move
+   bm_skip files forward or back. */
+enum { BM_QUIT = 3, BM_NEXT, BM_PREV };
+static long bm_skip;
+/* Whether a list of named files is being shown, so :p has somewhere to go. */
+static int bm_have_files;
 /* The last search pattern, which n repeats. */
 static char bm_last_pat[128];
 
@@ -221,8 +227,9 @@ bm_wait (int fd, short events)
     }
 }
 
-/* :f, which get_key returns as one key. */
+/* :f and :p, which get_key returns as one key. */
 #define BM_KEY_FILE 0x1f0
+#define BM_KEY_PREV 0x1f1
 
 static int
 bm_get_key (bm_session *s, int hint, const char *next_file)
@@ -246,6 +253,7 @@ bm_get_key (bm_session *s, int hint, const char *next_file)
             c = bl_read_key_checked (s->tty, bm_check_interrupt);
             if (c == 'n') return ':';
             if (c == 'f') return BM_KEY_FILE;
+            if (c == 'p') return BM_KEY_PREV;
             if (c == '!') return '!';
             continue;
         }
@@ -367,6 +375,7 @@ bm_show_key_help (void)
         "!<cmd>  :!<cmd>         Run <cmd> in a shell",
         "v                       Edit the file with $VISUAL or $EDITOR at this line",
         ":n                      Go to the next file",
+        ":p                      Go back k files [1]",
         ":f                      Show the file name and the current line",
         ".                       Do the last command again",
         "h  H  ?                 Show this list",
@@ -664,7 +673,19 @@ bm_pager (FILE *f, int rows, int hint)
             else if (k > 0 && k != '.' && k != 'h' && k != 'H' && k != '?' && k != '='
                      && k != BM_KEY_FILE) { last_k = k; last_count = s.count; }
             if (k == 'q' || k == 'Q') { rc = BM_QUIT; goto done; }
-            if (k == ':') { rc = BM_NEXT; goto done; }
+            if (k == ':') {
+                bm_skip = s.count ? s.count : 1;
+                rc = BM_NEXT;
+                goto done;
+            }
+            /* :p goes back k files; from inside a file the first step is
+               to its own start, as in util-linux more (r82-a2-009). */
+            if (k == BM_KEY_PREV) {
+                if (!bm_have_files) continue;
+                bm_skip = s.count ? s.count : 1;
+                rc = BM_PREV;
+                goto done;
+            }
             /* ' goes back to where the last search started (r82-a2-010). */
             if (k == '\'') {
                 if (bm_seek (&s, f, s.mark_off, s.mark_line) < 0) continue;
@@ -798,6 +819,11 @@ bm_next_file (const char *name, int hint)
             tcsetattr (s.tty, TCSANOW, &s.saved);
             bm_erase_prompt ();
             if (k == 'q' || k == 'Q') { result = BM_QUIT; break; }
+            if (k == BM_KEY_PREV) {
+                bm_skip = s.count ? s.count : 1;
+                result = BM_PREV;
+                break;
+            }
             if (k < 0 || k == ' ' || k == 'f' || k == ':' || k == '\n' ||
                 k == '\r' || k == 'j') break;
             if (k == 'h' || k == 'H' || k == '?') bm_show_key_help ();
@@ -873,7 +899,7 @@ more_main (WORD_LIST *list)
     int rows = bm_screen_rows ();
 
     bm_repaint = bm_plain = bm_no_pause = bm_logical = bm_squeeze = 0; bm_start_line = 0; bm_start_pat = NULL;
-    bm_last_pat[0] = '\0';
+    bm_have_files = 0; bm_last_pat[0] = '\0';
     while (list && (list->word->word[0] == '-' || list->word->word[0] == '+')
            && list->word->word[1]) {
         const char *w = list->word->word;
@@ -964,20 +990,26 @@ more_main (WORD_LIST *list)
         return result == BM_QUIT || result == BM_NEXT ? EXECUTION_SUCCESS : result;
     }
     int rc = EXECUTION_SUCCESS;
-    int n_files = 0;
+    long n_files = 0;
     for (WORD_LIST *p = list; p; p = p->next) n_files++;
-    for (WORD_LIST *p = list; p; p = p->next) {
+    bm_have_files = isatty (STDOUT_FILENO);
+    WORD_LIST *p = list;
+    long idx = 0;
+    while (p) {
+        int result;
         FILE *f = bm_open_input (p->word->word);
         if (!f) {
             builtin_error ("%s: %s", p->word->word, strerror (errno));
             /* util-linux more reports unavailable named inputs but keeps
                processing the operand list with success status. */
+            p = p->next; idx++;
             continue;
         }
         struct stat st;
         if (fstat (fileno (f), &st) == 0 && S_ISDIR (st.st_mode)) {
             printf ("\n*** %s: directory ***\n\n", p->word->word);
             fclose (f);
+            p = p->next; idx++;
             continue;
         }
         /* Nonterminal output labels every named file, including a single
@@ -985,18 +1017,44 @@ more_main (WORD_LIST *list)
         if (n_files > 1 || (!isatty (STDOUT_FILENO) && strcmp (p->word->word, "-")))
             printf ("::::::::::::::\n%s\n::::::::::::::\n", p->word->word);
         bm_cur_name = p->word->word;
-        int result = bm_page_input (f, rows, hint);
-        if (result == BM_NEXT) continue;
-        if (result != EXECUTION_SUCCESS && result != BM_QUIT)
-            rc = EXECUTION_FAILURE;
-        if (result == BM_QUIT) break;
-        /* Output already failed: later files could only repeat the error. */
-        if (ferror (stdout)) break;
-        if (p->next && isatty (STDOUT_FILENO)) {
+        result = bm_page_input (f, rows, hint);
+        /* Whether :n or :p moves from inside this file or from its end. */
+        int inside = result == BM_NEXT || result == BM_PREV;
+        if (!inside) {
+            if (result != EXECUTION_SUCCESS && result != BM_QUIT)
+                rc = EXECUTION_FAILURE;
+            if (result == BM_QUIT) break;
+            /* Output already failed: later files could only repeat the error. */
+            if (ferror (stdout)) break;
+            if (!p->next || !isatty (STDOUT_FILENO)) { p = p->next; idx++; continue; }
             result = bm_next_file (p->next->word->word, hint);
             if (result == BM_QUIT) break;
-            if (result != EXECUTION_SUCCESS) { rc = EXECUTION_FAILURE; break; }
+            if (result != EXECUTION_SUCCESS && result != BM_PREV) { rc = EXECUTION_FAILURE; break; }
+            if (result == EXECUTION_SUCCESS) { p = p->next; idx++; continue; }
         }
+        /* :n and :p announce the file they go to and wait at its prompt,
+           as util-linux more does; :p inside a file counts the file itself
+           as the first step back (r82-a2-009). */
+        for (;;) {
+            long target;
+            if (result == BM_NEXT) {
+                target = bm_skip >= n_files - idx ? n_files : idx + bm_skip;
+                if (target >= n_files) { p = NULL; break; }
+            } else {
+                long back = inside ? bm_skip - 1 : bm_skip;
+                target = back >= idx ? 0 : idx - back;
+            }
+            for (p = list, idx = 0; idx < target; idx++) p = p->next;
+            printf ("\n...Skipping \n...Skipping %sto file %s\n\n",
+                    result == BM_PREV ? "back " : "", p->word->word);
+            result = bm_next_file (p->word->word, hint);
+            if (result != BM_PREV) break;
+            /* At the prompt before a file, the one ahead of it is done. */
+            inside = 0;
+            idx--;
+        }
+        if (result == BM_QUIT) break;
+        if (p && result != EXECUTION_SUCCESS) { rc = EXECUTION_FAILURE; break; }
     }
     return rc;
 }
@@ -1028,6 +1086,7 @@ char *more_doc[] = {
     "    b / ^B          previous page in a seekable file",
     "    d / ^D          advance by half a screen",
     "    = / :n          display the line number / advance to the next file",
+    "    :p              go back to the start of this file or an earlier one",
     "    enter / j       next line",
     "    /PATTERN / n    search forward / repeat the last search",
     "    '               go back to where the last search started",

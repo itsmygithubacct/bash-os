@@ -330,6 +330,28 @@ def main():
             t.done()
         check('PTY n without a search (r82-a2-008)', lambda: terminal_test(no_previous_search))
 
+        # r82-a2-009: :n and :p announce the file they go to and wait at its
+        # prompt, as util-linux more does; :p goes back to the earlier file.
+        def previous_file(t):
+            (root/'second').write_text('other 1\nother 2\n')
+            second = shlex.quote(str(root/'second'))
+            t.start('more '+source+' '+second)
+            t.until(PROMPT)
+            t.send(b':n')
+            out = t.until(b'(Next file: ' + os.fsencode(root/'second') + b')')
+            require(b'...Skipping to file ' + os.fsencode(root/'second') + b'\r\n' in out
+                    and b'other 1' not in out)
+            t.send(b':p')
+            out = t.until(b'(Next file: ' + os.fsencode(root/'pages') + b')')
+            require(b'...Skipping back to file ' + os.fsencode(root/'pages') + b'\r\n' in out
+                    and b'other 1' not in out)
+            t.send(b' ')
+            require(t.until(PROMPT).endswith(file_header(root/'pages').replace(b'\n', b'\r\n')
+                                             + crlf(lines[:7]) + PROMPT))
+            t.send(b'q')
+            t.done()
+        check('PTY :p goes back to the previous file (r82-a2-009)', lambda: terminal_test(previous_file))
+
         # r82-a2-010: ' goes back to the line where the last search started.
         def back_to_search_start(t):
             t.start('more '+source)
