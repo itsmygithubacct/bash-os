@@ -13,7 +13,8 @@
     "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status.",
     "Pass 9 G135: procps output keys, standard formats (-f -F -l -j -L -y), BSD j/u/l and bare-PID layouts, column widths/alignment/truncation, exit 1 when nothing is listed, conflicting-format and unknown-key errors.",
     "Round 77 (r77-a3-004): SysV -H process hierarchy, a synthetic contract plus live parity over the test shell's own subshells.",
-    "Round 77 (r77-a3-011): -N and --deselect negate the selection, a synthetic contract plus live membership parity."
+    "Round 77 (r77-a3-011): -N and --deselect negate the selection, a synthetic contract plus live membership parity.",
+    "Round 79 (r79-a3-006): BSD T selects the processes on ps's own terminal (none: the processes without one), a synthetic contract plus live membership parity."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -382,6 +383,26 @@
         "sed"
       ],
       "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nfor opt in -N --deselect; do\n  out=$(ps \"$opt\" -p $$ -o pid=) && rc=0 || rc=$?\n  self=0 child=0\n  while read -r p; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"$opt rc=$rc self=$self child=$child\"\ndone\nps -e -N -o pid= && echo rc=0 || echo rc=$?\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-bsd-T-synthetic",
+      "kind": "contract",
+      "purpose": "r79-a3-006: BSD T selects processes whose controlling terminal is ps's own; with no terminal (the synthetic root has no record for the shell) that is every process without one. T adds to other selections.",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S $3 $4 $4 $5 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s --flag\\0' \"$2\" > \"procfix/$1/cmdline\"; }\nst 1 init 0 1 0; st 5 alpha 1 5 34816; st 6 beta 5 5 34816; st 7 kthr 0 0 0; st 8 gamma 1 1 0\nps T -o pid=,tty=\nps -o pid= T -p 6\nps Tx -o pid= || echo rc=$?\n",
+      "expected_status": 0,
+      "stdout": "      1 ?\n      7 ?\n      8 ?\n      1\n      6\n      7\n      8\n      1\n      7\n      8\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-bsd-T-live",
+      "kind": "parity",
+      "purpose": "r79-a3-006: ps T and ps -o pid= T are accepted and list the shell and its child, which share the test's (absent) terminal, as procps does. Membership is compared, not the whole table, because the reference ps is itself a process.",
+      "requires": [
+        "ps"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nm() { local out rc self=0 child=0; out=$(ps \"$@\") && rc=0 || rc=$?\n  while read -r p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"ps $* rc=$rc self=$self child=$child\"; }\nm T -o pid=\nm -o pid= T\nm T\nprintf 'x\\n' >&3; wait \"$c\"\n",
       "expected_status": 0,
       "stderr": "empty"
     }

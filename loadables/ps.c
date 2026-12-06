@@ -1718,7 +1718,7 @@ bps_bsd_word (const char *s)
     if (!s[0] || !isalpha ((unsigned char) s[0])) return 0;
     for (const char *p = s; *p; p++) {
         if (strchr ("opU", *p)) return 1; /* o FORMAT, p PIDS, U USERS: the rest is the argument */
-        if (!strchr ("auxjlwvsfhncSeHXZL", *p)) return -1;
+        if (!strchr ("auxjlwvsfhncSeHXZLT", *p)) return -1;
     }
     return 1;
 }
@@ -1806,6 +1806,7 @@ ps_builtin (WORD_LIST *list)
     int n_ppids = 0;
     int no_headers = 0, threads = 0, end_options = 0, forest = 0, bsd_v = 0, bsd_s = 0;
     int bsd_X = 0, label = 0, m_threads = 0, negate = 0;
+    int bsd_T = 0;
     bps_bsd_n = bps_bsd_c = bps_bsd_e = bps_m_row = 0;
     int sids[256], n_sids = 0;
     gid_t gids[64], rgids[64];
@@ -1847,6 +1848,7 @@ ps_builtin (WORD_LIST *list)
                         case 'H': threads = 'H'; break;
                         case 'X': bsd_X = 1; break;
                         case 'Z': label = 1; break;
+                        case 'T': bsd_T = 1; break;
                         case 'o': case 'p': case 'U': {
                             const char *arg = c + 1;
                             if (!*arg) {
@@ -2195,14 +2197,15 @@ ps_builtin (WORD_LIST *list)
        -p, -u, -U, -C, --ppid, or BSD a (has a terminal) / x (own process);
        every process with -e or ax, or when nothing selects. */
     int by_select = n_pids > 0 || n_euids > 0 || n_ruids > 0 || n_cmds > 0 || n_ppids > 0
-                    || n_sids > 0 || n_gids > 0 || n_rgids > 0 || n_ttys > 0 || bsd_a || bsd_x;
+                    || n_sids > 0 || n_gids > 0 || n_rgids > 0 || n_ttys > 0 || bsd_a || bsd_x
+                    || bsd_T;
     /* -N alone negates procps' default selection: processes with this
        effective user and this terminal. */
     int negate_default = negate && !by_select && !all;
     if ((bsd_a && bsd_x) || !by_select) all = 1;
     uid_t self = geteuid ();
     int self_tty = 0;
-    if (negate_default) {
+    if (negate_default || bsd_T) {
         bps_proc me = { 0 };
         if (bps_read_stat (getpid (), &me) == 0) self_tty = me.tty_nr;
     }
@@ -2223,7 +2226,8 @@ ps_builtin (WORD_LIST *list)
         } else {
             int keep = bps_uid_in (p.uid, euids, n_euids) ||
                        bps_uid_in (p.ruid, ruids, n_ruids) ||
-                       (bsd_x && p.uid == self) || (bsd_a && p.tty_nr != 0);
+                       (bsd_x && p.uid == self) || (bsd_a && p.tty_nr != 0) ||
+                       (bsd_T && p.tty_nr == self_tty);
             for (int i = 0; !keep && i < n_pids; i++)
                 keep = explicit_pids[i] == pid;
             for (int i = 0; !keep && i < n_ppids; i++)
@@ -2322,6 +2326,7 @@ char *ps_doc[] = {
     "              (-y with -l: RSS and SZ in place of F and ADDR)",
     "    -j        jobs format: PID PGID SID TTY TIME CMD",
     "    a x       BSD selection: processes with a terminal, your own processes",
+    "    T         BSD selection: processes on this terminal",
     "    u j l     BSD user, job and long formats (aux: everything, user format)",
     "    -p LIST   select comma-separated process IDs (also --pid=LIST)",
     "    -u LIST   select by effective user name or ID (also --user=LIST)",
