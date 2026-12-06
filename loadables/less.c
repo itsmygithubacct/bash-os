@@ -421,6 +421,8 @@ typedef struct {
     int icase;             /* 1 for -i (unless the pattern has capitals), 2 for -I */
     int squeeze;           /* -s */
     int tabs;              /* -x N; 0 leaves tabs to the terminal */
+    int window;            /* -z N: lines per SPACE and b; 0 for a screen,
+                              below 0 that many fewer than the terminal */
     int prompt;            /* 0, 'm' or 'M' */
     int no_init, no_tilde, follow;
     int start_end;         /* +G */
@@ -1950,6 +1952,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
     const char *notice = NULL;
     char info[512];
     int half = (rows + 1) / 2;
+    long window = o->window;    /* -z N, or the last N given to z or w */
     char *enter = o->no_init ? NULL : bl_screen_cap ("smcup");
     char *leave = o->no_init ? NULL : bl_screen_cap ("rmcup");
     if (enter && leave) bl_write (tty, enter);
@@ -2298,8 +2301,18 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         size_t last = ls->n ? ls->n - 1 : 0;
         if (forward || c == 'b' || c == 'w' || c == 2 || c == 'k' || c == 'u' || c == 21 || c == 'y' || c == 25 || c == 16) {
             size_t step = 1;
+            /* The scrolling window (-z N): N lines, or the terminal height
+               less N (header lines not counted) when N is negative; a
+               screenful when unset. N z and N w set it from then on. */
+            long wsize = window > 0 ? window
+                       : window < 0 ? (long) rows + 1 + window - (long) hdr : 0;
+            if (numbered && count && count <= INT_MAX && (c == 'z' || c == 'w')) window = wsize = (long) count;
+            int windowed = c == ' ' || c == 'f' || c == 6 || c == 22 || c == 'z'
+                        || c == 'b' || c == 'w' || c == 2;
             if (c == ' ' || c == 'f' || c == 6 || c == 22 || c == 'z') step = shown ? shown : 1;
             if (c == 'b' || c == 'w' || c == 2) step = rows;
+            /* A negative N larger than the screen moves nothing, as in 668. */
+            if (windowed && window) step = wsize > 0 ? (size_t) wsize : 0;
             if (c == 'd' || c == 4 || c == 'u' || c == 21) {
                 if (numbered && count && count <= INT_MAX) half = (int)count;
                 step = half;
@@ -2656,8 +2669,9 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
     case 'S': o->chop = 1; break;
     case 'x': o->tabs = atoi (value) > 0 ? atoi (value) : 8; break;
     case 'z':
-        if (atoi (value) > 0) o->rows = atoi (value);
-        else if (atoi (value) < 0 && bl_term_rows () + atoi (value) > 1) o->rows = bl_term_rows () + atoi (value);
+        /* The scrolling window: how far SPACE, f and b move. The page
+           keeps the whole screen, as in less 668 (r78-a2-013). */
+        o->window = atoi (value);
         break;
     case 'p':
         free (o->pattern);
@@ -2721,7 +2735,7 @@ bl_less_reset (bl_less_opts *o, char letter)
     case 's': o->squeeze = 0; break;
     case 'S': o->chop = 0; break;
     case 'x': o->tabs = 0; break;
-    case 'z': o->rows = bl_term_rows (); break;
+    case 'z': o->window = 0; break;
     case 'r': case 'R': o->rawctl = 0; break;
     case 'X': o->no_init = 0; break;
     case 'c': case 'C': o->clear_screen = 0; break;
@@ -3219,7 +3233,7 @@ char *less_doc[] = {
     "    -i, -I      searches ignore case (-i only for lower-case patterns)",
     "    -m, -M      longer prompts: percentage, then line range",
     "    -s          show runs of blank lines as one",
-    "    -x N        tab stops every N columns; -z N  N lines per page",
+    "    -x N        tab stops every N columns; -z N  SPACE and b move N lines",
     "    -p PATTERN  start at the first line matching PATTERN",
     "    +G, +N, +/PATTERN  start at the end, at line N, at PATTERN",
     "    -R          pass ANSI colour and OSC 8 hyperlink sequences raw",

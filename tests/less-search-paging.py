@@ -171,6 +171,23 @@ class LessSearchPaging(unittest.TestCase):
         raw = run_less("+F", [], self.root, ("f2",))
         self.assertIn(b"Waiting for data... (^X or interrupt to abort)", raw)
 
+    def test_scroll_window(self):
+        """r78-a2-013: -z N sets how far SPACE, f, b and ESC-SPACE move and
+        leaves the page a full screen; a negative N is the terminal height
+        less N; N z and N w set the window from then on."""
+        self.check([
+            ("z5-space", "-z5", [" "], "line 6", ":"),
+            ("z-4-space", "-z-4", [" "], "line 21", ":"),
+            ("z5-f-b", "-z5", ["f", "f", "b"], "line 6", ":"),
+            ("z5-G-b", "-z5", ["G", "b"], "line 33", ":"),
+            ("z5-esc-space", "-z5", ["\033 "], "line 6", ":"),
+            ("window-long", "--window=4", [" "], "line 5", ":"),
+            ("count-z-sticks", "", ["3z", " "], "line 7", ":"),
+            ("too-negative", "-z-30", [" "], "line 1", ":"),
+        ])
+        # The page under -z5 still fills the 23 text rows.
+        self.check([("z5-full-page", "-z5", [" "], "line 28", ":")], row=22)
+
 
 if __name__ == "__main__":
     unittest.main()
