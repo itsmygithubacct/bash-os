@@ -5,7 +5,8 @@
   "coverage": [
     "Waited child argv/environment/output/status; forced-fork session identity; relative missing and nonexecutable children.",
     "Bash type/help metadata, separate from operations.",
-    "Default asynchronous lifecycle and controlling-terminal behavior remain deferred."
+    "Default asynchronous lifecycle and controlling-terminal behavior remain deferred.",
+    "r84-a3-007: `setsid PROG &` from a non-interactive shell (the job leads no process group) runs PROG in place, so $! is PROG and the new session's leader."
   ],
   "exclusions": [
     "Default asynchronous return timing and -c controlling-terminal setup require a disposable VM/private PTY fixture. No signals are sent."
@@ -121,6 +122,20 @@
       "script": "rc=0\nsetsid -wf \"$BASH\" -c 'exit 23' || rc=$?\necho rc=$rc",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r84-background-exec-in-place",
+      "kind": "parity",
+      "purpose": "r84-a3-007: a background setsid in a non-interactive shell is not a process-group leader, so util-linux execs the program without forking: the fixture child reports that it leads its own session and group and that its PID is the shell's $!. Only comparisons are printed, never process IDs.",
+      "requires": [
+        "setsid",
+        "chmod",
+        "python3",
+        "rm"
+      ],
+      "script": "printf '%s\\n' '#!/usr/bin/python3' 'import os' 'print(os.getpid()==os.getsid(0)==os.getpgrp())' 'print(os.getpid())' > child\nchmod 755 child\nsetsid ./child > out & p=$!\nwait $p\n{ read -r leader; read -r pid; } < out\necho \"leader=$leader\"\n[[ $pid == \"$p\" ]] && echo 'pid is $!' || echo 'pid differs from $!'\nsetsid -w ./child > out & p=$!\nwait $p\n{ read -r leader; read -r pid; } < out\necho \"wait leader=$leader\"\n[[ $pid == \"$p\" ]] && echo 'pid is $!' || echo 'pid differs from $!'\nrm -f out child\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

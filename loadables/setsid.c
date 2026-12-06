@@ -30,6 +30,7 @@
 #include "loadables.h"
 #include "child-wait.h"
 #include "shim-prog-name.h"
+#include "command-run.h"
 
 extern char *setsid_doc[];
 extern int job_control;
@@ -93,27 +94,40 @@ setsid_builtin (WORD_LIST *list)
     }
 
     maybe_make_export_env ();
-    /* As the /bin command, util-linux's setsid becomes the program unless
-       it must fork (-f, or it leads its process group). */
-    if (!force_fork && getpgrp () != getpid () && bos_shim_standalone ()) {
-        fflush (stdout);
-        fflush (stderr);
-        bos_child_wait_end (&child_wait);
-        if (setsid () < 0) {
-            builtin_error ("setsid failed: %s", strerror (errno));
+    /* util-linux's setsid becomes the program unless it must fork (-f, or
+       it leads its process group): as the /bin command under the shim, and
+       in a child bash forked just for this builtin (`setsid PROG &`, a
+       pipeline element), so that $! is the program and the new session's
+       leader (r84-a3-007). */
+    if (!force_fork && getpgrp () != getpid ()) {
+        int owned = !bos_shim_standalone () && bos_owns_process ();
+        if (owned || bos_shim_standalone ()) {
+            fflush (stdout);
+            fflush (stderr);
+            if (owned) {
+                bos_prepare_child ();
+                bos_child_wait_child (&child_wait);
+            } else
+                bos_child_wait_end (&child_wait);
+            if (setsid () < 0) {
+                builtin_error ("setsid failed: %s", strerror (errno));
+                if (owned) _exit (EXECUTION_FAILURE);
+                free (argv);
+                return EXECUTION_FAILURE;
+            }
+            if (set_ctty && ioctl (STDIN_FILENO, TIOCSCTTY, 1) < 0) {
+                builtin_error ("failed to set the controlling terminal: %s", strerror (errno));
+                if (owned) _exit (EXECUTION_FAILURE);
+                free (argv);
+                return EXECUTION_FAILURE;
+            }
+            execvp (argv[0], argv);
+            int saved = errno;
+            fprintf (stderr, "setsid: failed to execute %s: %s\n", argv[0], strerror (saved));
+            if (owned) _exit (saved == ENOENT ? 127 : 126);
             free (argv);
-            return EXECUTION_FAILURE;
+            return saved == ENOENT ? 127 : 126;
         }
-        if (set_ctty && ioctl (STDIN_FILENO, TIOCSCTTY, 1) < 0) {
-            builtin_error ("failed to set the controlling terminal: %s", strerror (errno));
-            free (argv);
-            return EXECUTION_FAILURE;
-        }
-        execvp (argv[0], argv);
-        int saved = errno;
-        fprintf (stderr, "setsid: failed to execute %s: %s\n", argv[0], strerror (saved));
-        free (argv);
-        return saved == ENOENT ? 127 : 126;
     }
     /* The /bin setsid a shell runs is its child and leads no process group
        unless job control gave it one, so it waits even when this shell is
@@ -137,8 +151,7 @@ setsid_builtin (WORD_LIST *list)
         }
         if (set_ctty) {
             if (ioctl (STDIN_FILENO, TIOCSCTTY, 0) < 0) {
-                fprintf (stderr, "setsid: failed to set the controlling terminal: %s\n",
-                         strerror (errno));
+                builtin_error ("failed to set the controlling terminal: %s", strerror (errno));
                 _exit (EXECUTION_FAILURE);
             }
         }
