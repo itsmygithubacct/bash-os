@@ -83,6 +83,23 @@ join -i u1 s1
 CASES
 fi
 
+# -t takes one character of the locale's encoding: a multibyte separator in
+# C.UTF-8 splits and joins like a byte one; in C it stays a two-byte string
+# and is rejected as GNU join rejects it (r84-a1-006).
+printf 'a\xc2\xb71\nb\xc2\xb72\nc\xc2\xb73\n' > mb1; printf 'a\xc2\xb7x\nb\xc2\xb7y\n' > mb2
+got=$("$BX" -c 'PATH=; LC_ALL=C.UTF-8; join -t "$1" mb1 mb2' _ $'\xc2\xb7')
+want=$'a\xc2\xb71\xc2\xb7x\nb\xc2\xb72\xc2\xb7y'
+[[ $got == "$want" ]] && ok "join -t with a UTF-8 separator" || no "join -t UTF-8 '$got'"
+got=$("$BX" -c 'PATH=; LC_ALL=C.UTF-8; join -t "$1" -a1 -e - -o 0,2.2,1.2 mb1 mb2' _ $'\xc2\xb7')
+want=$'a\xc2\xb7x\xc2\xb71\nb\xc2\xb7y\xc2\xb72\nc\xc2\xb7-\xc2\xb73'
+[[ $got == "$want" ]] && ok "join -t UTF-8 with -a1 -e -o" || no "join -t UTF-8 -o '$got'"
+"$BX" -c 'PATH=; LC_ALL=C.UTF-8; join -t "$1" mb1 mb2' _ $'\xc2\xb7,' >/dev/null 2>"$d/mbt"; rc=$?
+[[ $rc == 1 ]] && grep -q 'multi-character tab' "$d/mbt" \
+  && ok "two characters still rejected in C.UTF-8" || no "C.UTF-8 two chars rc=$rc $(cat "$d/mbt")"
+B join -t $'\xc2\xb7' mb1 mb2 >/dev/null 2>"$d/mbc"; rc=$?
+[[ $rc == 1 ]] && grep -q 'multi-character tab' "$d/mbc" \
+  && ok "multibyte -t rejected in the C locale" || no "C locale mb -t rc=$rc $(cat "$d/mbc")"
+
 B join - - </dev/null >/dev/null 2>"$d/both"; rc=$?
 [[ $rc != 0 ]] && grep -q 'standard input' "$d/both" \
   && ok "both files as stdin fail" || no "both-stdin rc=$rc err=$(cat "$d/both")"

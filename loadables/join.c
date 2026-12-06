@@ -11,7 +11,7 @@
  *   -i           ignore case when comparing join fields
  *   -1 N         join field for FILE1 (1-based; default 1)
  *   -2 N         join field for FILE2 (1-based; default 1)
- *   -t SEP       single-char field separator (default: any whitespace run)
+ *   -t SEP       one-character field separator (may be multibyte) (default: any whitespace run)
  *   -a 1 / -a 2  also print unmatched lines from FILE1 / FILE2
  *   -v 1 / -v 2  only print unmatched lines from FILE1 / FILE2
  *   -e STR       replace missing or empty output fields with STR
@@ -33,6 +33,7 @@
 #include <errno.h>
 #include <ctype.h>
 #include <limits.h>
+#include <wchar.h>
 #include <stdint.h>
 #include <inttypes.h>
 #include <fcntl.h>
@@ -47,7 +48,9 @@
 typedef struct {
     int   field1;       /* 1-based; 0 = an index beyond INT_MAX (missing) */
     int   field2;
-    int   sep;          /* 0 = whitespace; BJ_SEP_LINE; BJ_SEP_NUL; else byte */
+    int   sep;          /* 0 = whitespace; BJ_SEP_LINE; BJ_SEP_NUL; BJ_SEP_MB; else byte */
+    char  sepmb[MB_LEN_MAX]; /* BJ_SEP_MB: one multibyte character */
+    size_t sepmb_len;
     int   show_unmatched_1;
     int   show_unmatched_2;
     int   only_unmatched;
@@ -130,10 +133,12 @@ bj_add_field (bj_record *r, size_t start, size_t end)
 /* -t '': the whole line is one field; -t '\0': a NUL byte (x1-114/115). */
 #define BJ_SEP_LINE (-1)
 #define BJ_SEP_NUL 256
+/* -t with one multibyte character of the current locale (r84-a1-006). */
+#define BJ_SEP_MB 257
 
 /* Tokenize the getline buffer once, without copying or changing its bytes. */
 static int
-bj_split (bj_record *r, size_t len, int sep)
+bj_split (bj_record *r, size_t len, int sep, const char *mb, size_t mblen)
 {
     if (len && r->line[len - 1] == bj_eol) len--;
     r->nf = 0;
@@ -148,6 +153,15 @@ bj_split (bj_record *r, size_t len, int sep)
         }
     } else if (sep == BJ_SEP_LINE) {
         if (bj_add_field (r, 0, len) < 0) return -1;
+    } else if (sep == BJ_SEP_MB) {
+        size_t start = 0;
+        while (pos + mblen <= len) {
+            if (memcmp (r->line + pos, mb, mblen) != 0) { pos++; continue; }
+            if (bj_add_field (r, start, pos) < 0) return -1;
+            pos += mblen;
+            start = pos;
+        }
+        if (bj_add_field (r, start, len) < 0) return -1;
     } else {
         size_t start = 0;
         int byte = sep == BJ_SEP_NUL ? 0 : sep;
@@ -196,8 +210,11 @@ bj_emit_value (const bj_opts *o, bj_value v)
 }
 
 static void
-bj_emit_outsep (int sep, FILE *out)
+bj_emit_outsep (const bj_opts *o)
 {
+    int sep = o->sep;
+    FILE *out = o->out;
+    if (sep == BJ_SEP_MB) { fwrite (o->sepmb, 1, o->sepmb_len, out); return; }
     fputc (sep == 0 || sep == BJ_SEP_LINE ? ' ' : sep == BJ_SEP_NUL ? '\0' : (char) sep, out);
 }
 
@@ -211,14 +228,14 @@ bj_emit_default (const bj_opts *o, const bj_record *r1, const bj_record *r2)
     if (r1 || o->auto_fmt) {
         for (int i = 1; i <= (o->auto_fmt ? o->auto_n1 : r1->nf); i++) {
             if (i == o->field1) continue;
-            bj_emit_outsep (o->sep, o->out);
+            bj_emit_outsep (o);
             bj_emit_value (o, bj_field (r1, i));
         }
     }
     if (r2 || o->auto_fmt) {
         for (int i = 1; i <= (o->auto_fmt ? o->auto_n2 : r2->nf); i++) {
             if (i == o->field2) continue;
-            bj_emit_outsep (o->sep, o->out);
+            bj_emit_outsep (o);
             bj_emit_value (o, bj_field (r2, i));
         }
     }
@@ -229,7 +246,7 @@ static void
 bj_emit_format (const bj_opts *o, const bj_record *r1, const bj_record *r2)
 {
     for (int i = 0; i < o->n_ofmt; i++) {
-        if (i) bj_emit_outsep (o->sep, o->out);
+        if (i) bj_emit_outsep (o);
         int filenum = o->ofmt[i][0];
         int fnum    = o->ofmt[i][1];
         bj_value v;
@@ -345,7 +362,7 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
         return 0;
     }
     ord->lineno[which]++;
-    if (bj_split (r, (size_t) *n, o->sep) < 0) {
+    if (bj_split (r, (size_t) *n, o->sep, o->sepmb, o->sepmb_len) < 0) {
         builtin_error ("out of memory");
         return -1;
     }
@@ -500,8 +517,19 @@ bj_join (WORD_LIST *list, bj_opts *o)
                 else if (!strcmp (arg, "\\0"))
                     o->sep = BJ_SEP_NUL;
                 else if (arg[1] != '\0') {
-                    bj_bad_value ("multi-character tab", arg);
-                    return EXECUTION_FAILURE;
+                    /* One character of the locale's multibyte encoding
+                       (C.UTF-8: '\xc2\xb7', '\xe2\x86\x92') is accepted. */
+                    size_t al = strlen (arg);
+                    mbstate_t st;
+                    memset (&st, 0, sizeof st);
+                    size_t cl = MB_CUR_MAX > 1 ? mbrlen (arg, al, &st) : 1;
+                    if (cl != al || al > sizeof o->sepmb) {
+                        bj_bad_value ("multi-character tab", arg);
+                        return EXECUTION_FAILURE;
+                    }
+                    memcpy (o->sepmb, arg, al);
+                    o->sepmb_len = al;
+                    o->sep = BJ_SEP_MB;
                 } else
                     o->sep = (unsigned char) arg[0];
                 list = list->next;
@@ -762,7 +790,7 @@ char *join_doc[] = {
     "    -1 N        join field for FILE1 (1-based, default 1)",
     "    -2 N        join field for FILE2 (1-based, default 1)",
     "    -j N        equivalent to -1 N -2 N",
-    "    -t SEP      single-byte field separator (default: whitespace)",
+    "    -t SEP      one-character field separator (default: whitespace)",
     "    -a 1|2      also print unmatched lines from FILE1 / FILE2",
     "    -v 1|2      only print unmatched lines from FILE1 / FILE2",
     "    -e EMPTY    fill missing or empty output fields with EMPTY",
