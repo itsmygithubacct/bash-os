@@ -196,7 +196,6 @@ static const bf_sig bf_table[] = {
     { 0, 8, M ("\x00""asm\x01\x00\x00\x00"), "WebAssembly binary module" },
     { 0, 4, M ("\xde\x12\x04\x95"),     "GNU message catalog (little endian)" },
     { 0, 4, M ("\x95\x04\x12\xde"),     "GNU message catalog (big endian)" },
-    { 0, 4, M ("\xf3\x0d\x0d\x0a"),     "Byte-compiled Python module" },
     { 0, 7, M ("BLENDER"),              "Blender3D data" },
     { 0, 4, M ("NES\x1a"),               "NES ROM image" },
     /* Game Boy / Game Boy Color cartridge — boot ROM verifies the 48-byte
@@ -1749,6 +1748,95 @@ bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
     return 1;
 }
 
+/* CPython and PyPy byte-compiled modules (.pyc), worded as file(1) 5.46
+   words them. The first two bytes are a little-endian magic number that
+   changes with each bytecode format, followed by "\r\n". */
+static int
+bf_pyc (const unsigned char *buf, size_t n, bf_result *r)
+{
+    /* Interpreters before PEP 552 (3.7): a fixed list of known magic
+       numbers, each followed by "\r\n". */
+    static const struct { const char *name; unsigned short magic[16]; } old[] = {
+        { "python 1.3", { 11913 } },
+        { "python 1.4", { 5892 } },
+        { "python 1.5", { 20121 } },
+        { "python 1.6", { 50428, 50429 } },
+        { "python 2.0", { 50823, 50824 } },
+        { "python 2.1", { 60202, 60203 } },
+        { "python 2.2", { 60717, 60718 } },
+        { "python 2.3", { 62011, 62012, 62021 } },
+        { "python 2.4", { 62041, 62051, 62061, 62062 } },
+        { "python 2.5", { 62071, 62081, 62091, 62092, 62101, 62111, 62121, 62131, 62132 } },
+        { "python 2.6", { 62151, 62161, 62162 } },
+        { "python 2.7", { 62171, 62181, 62191, 62201, 62211, 62212 } },
+        { "PyPy2.7", { 62218 } },
+        { "python 3.0", { 3000, 3010, 3020, 3030, 3040, 3050, 3060, 3061, 3071, 3081, 3091,
+                          3101, 3103, 3111, 3131 } },
+        { "python 3.1", { 3141, 3151 } },
+        { "python 3.2", { 3160, 3170, 3180 } },
+        { "python 3.3", { 3190, 3200, 3210, 3220, 3230 } },
+        { "python 3.4", { 3250, 3260, 3270, 3280, 3290, 3300, 3310 } },
+        { "python 3.5.1-", { 3320, 3330, 3340, 3350 } },
+        { "python 3.5.2+", { 3351 } },
+        { "python 3.6", { 3360, 3361, 3370, 3371, 3372, 3373, 3375, 3376, 3377, 3378, 3379 } },
+        { "python 3.7", { 3390, 3391 } },
+    };
+    const char *name = NULL;
+    if (n < 4)
+        return 0;
+    if (!memcmp (buf, "\x02\x09\x99\x00", 4)) name = "python 1.0";
+    else if (!memcmp (buf, "\x03\x09\x99\x00", 4)) name = "python 1.1/1.2";
+    else if (buf[2] == '\r' && buf[3] == '\n') {
+        unsigned int m = bf_le16 (buf);
+        for (size_t i = 0; !name && i < sizeof old / sizeof old[0]; i++)
+            for (size_t j = 0; !name && j < 16 && old[i].magic[j]; j++)
+                if (old[i].magic[j] == m) name = old[i].name;
+    }
+    if (name) {
+        snprintf (r->desc, sizeof r->desc, "%s byte-compiled", name);
+        r->mime = "application/x-bytecode.python";
+        return 1;
+    }
+
+    /* PEP 552 layout: magic, "\r\n", a 32-bit flags word of which only two
+       bits are used, then either the source mtime and size or a hash. */
+    if (n < 8 || buf[2] != '\r' || buf[3] != '\n' || bf_le32 (buf + 4) >= 4)
+        return 0;
+    unsigned int m = bf_le16 (buf);
+    const char *ver;
+    if (buf[1] == 0x0d)
+        ver = m < 3400 ? "CPython 3.7" : m < 3420 ? "CPython 3.8" : m < 3430 ? "CPython 3.9"
+            : m < 3450 ? "CPython 3.10" : m < 3500 ? "CPython 3.11" : m < 3550 ? "CPython 3.12"
+            : "CPython 3.13";
+    /* file 5.46 requires the high magic byte to be 0x0d, so it calls the
+       3.14 format (magic 3600 and up) "data". The guest's own Python is
+       3.14; name its modules with the label 5.46 reserves for them. */
+    else if (m >= 3600 && m < 4000) ver = "CPython 3.14 or newer";
+    else if (m == 240) ver = "PyPy3.7";
+    else if (m == 256) ver = "PyPy3.8";
+    else if (m == 336) ver = "PyPy3.9";
+    else return 0;
+    snprintf (r->desc, sizeof r->desc, "Byte-compiled Python module for %s (magic: %04u),", ver, m);
+    unsigned long flags = bf_le32 (buf + 4);
+    if (!(flags & 1)) {
+        BF_ADD (r, " timestamp-based,");
+        if (n >= 12) {
+            BF_ADD (r, " .py timestamp: ");
+            bf_utc_date (r, (time_t) bf_le32 (buf + 8));
+            BF_ADD (r, " UTC,");
+        }
+        if (n >= 16) BF_ADD (r, " .py size: %ld bytes", (long) (int) bf_le32 (buf + 12));
+    } else {
+        /* A short hash reads as zero-filled, as libmagic reads it. */
+        unsigned long long h = 0;
+        for (size_t i = 0; i < 8 && 8 + i < n; i++)
+            h |= (unsigned long long) buf[8 + i] << (8 * i);
+        BF_ADD (r, " hash-based, check-source flag %s, hash: 0x%llx", flags & 2 ? "set" : "unset", h);
+    }
+    r->mime = "application/x-bytecode.python";
+    return 1;
+}
+
 /* Describe the first N bytes of a regular file or stream. */
 static void
 bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int fd, bf_result *r)
@@ -1765,7 +1853,7 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         r->charset = "binary";
         return;
     }
-    if (bf_elf_full (buf, n, fd, r) || bf_archive_db (buf, n, fd, r)) {
+    if (bf_elf_full (buf, n, fd, r) || bf_archive_db (buf, n, fd, r) || bf_pyc (buf, n, r)) {
         r->charset = "binary";
         return;
     }
