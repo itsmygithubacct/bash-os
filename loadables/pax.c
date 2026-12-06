@@ -491,6 +491,7 @@ struct pax_meta {
     char *path, *linkpath, *uname, *gname;
     unsigned long size, uid, gid;
     time_t mtime;
+    long mtime_nsec;   /* the mtime record's fraction, 0..999999999 */
     int has_size, has_mtime, has_uid, has_gid;
     int typeflag;
     /* GNU.sparse.* (PAX sparse formats 0.1 and 1.0) and SCHILY.acl.* */
@@ -526,7 +527,7 @@ static int pax_meta_copy(struct pax_meta *dst, const struct pax_meta *src){
     if(src->linkpath){ dst->linkpath = strdup(src->linkpath); if(!dst->linkpath) return -1; }
     if(src->uname){ dst->uname = strdup(src->uname); if(!dst->uname) return -1; }
     if(src->gname){ dst->gname = strdup(src->gname); if(!dst->gname) return -1; }
-    dst->size = src->size; dst->mtime = src->mtime;
+    dst->size = src->size; dst->mtime = src->mtime; dst->mtime_nsec = src->mtime_nsec;
     dst->uid = src->uid; dst->gid = src->gid;
     dst->has_size = src->has_size; dst->has_mtime = src->has_mtime;
     dst->has_uid = src->has_uid; dst->has_gid = src->has_gid;
@@ -555,7 +556,7 @@ static void pax_meta_merge(struct pax_meta *eff, struct pax_meta *local){
     eff->attrs = local->attrs; local->attrs = local->attrs_tail = NULL;
 #undef MOVE
     if(local->has_size){ eff->size = local->size; eff->has_size = 1; }
-    if(local->has_mtime){ eff->mtime = local->mtime; eff->has_mtime = 1; }
+    if(local->has_mtime){ eff->mtime = local->mtime; eff->mtime_nsec = local->mtime_nsec; eff->has_mtime = 1; }
     if(local->has_uid){ eff->uid = local->uid; eff->has_uid = 1; }
     if(local->has_gid){ eff->gid = local->gid; eff->has_gid = 1; }
     if(local->typeflag) eff->typeflag = local->typeflag;
@@ -569,18 +570,27 @@ static int pax_parse_decimal_ulong(const char *s, unsigned long *out){
     *out = v; return 0;
 }
 
-static int pax_parse_time(const char *s, time_t *out){
+/* A pax time record, "[-]SECONDS[.FRACTION]": the time as whole seconds
+   and nanoseconds (0..999999999), so -0.5 is -1 s + 500000000 ns. */
+static int pax_parse_time(const char *s, time_t *out, long *nsec){
     char *e;
     errno = 0;
     long long v = strtoll(s, &e, 10);
+    long ns = 0;
     if(errno || e == s || (long long)(time_t)v != v) return -1;
     if(*e == '.'){
         const char *fraction = ++e;
-        while(*e >= '0' && *e <= '9') e++;
+        long scale = 100000000L;
+        for(; *e >= '0' && *e <= '9'; e++, scale /= 10) ns += (*e - '0') * scale;
         if(e == fraction) return -1;
     }
     if(*e && *e != '\n') return -1;
+    if(ns && *s == '-'){
+        if(v == LLONG_MIN || (long long)(time_t)(v - 1) != v - 1) return -1;
+        v -= 1; ns = 1000000000L - ns;
+    }
     *out = (time_t)v;
+    *nsec = ns;
     return 0;
 }
 
@@ -653,7 +663,7 @@ static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, i
             } else if(klen == 5 && !memcmp(kv, "mtime", 5)){
                 char tmp[64]; if(vlen >= sizeof tmp) return -1;
                 memcpy(tmp, val, vlen); tmp[vlen] = 0;
-                if(pax_parse_time(tmp, &m->mtime) < 0) return -1;
+                if(pax_parse_time(tmp, &m->mtime, &m->mtime_nsec) < 0) return -1;
                 m->has_mtime = 1;
             } else if(klen == 3 && (!memcmp(kv, "uid", 3) || !memcmp(kv, "gid", 3))){
                 char tmp[64]; if(vlen >= sizeof tmp) return -1;
@@ -730,10 +740,10 @@ static int mkpath_parents(const char *path, mode_t dir_mode){
     return 0;
 }
 
-static int set_mtime(const char *path, time_t mtime, int is_symlink){
+static int set_mtime(const char *path, time_t mtime, long nsec, int is_symlink){
     struct timespec ts[2];
     ts[0].tv_sec = 0; ts[0].tv_nsec = UTIME_OMIT;
-    ts[1].tv_sec = mtime; ts[1].tv_nsec = 0;
+    ts[1].tv_sec = mtime; ts[1].tv_nsec = nsec;
     return utimensat(AT_FDCWD, path, ts, is_symlink ? AT_SYMLINK_NOFOLLOW : 0);
 }
 
@@ -799,7 +809,7 @@ static int pax_device_number(const unsigned char *s, size_t len, unsigned long *
 /* Create a device under a directory-fd walk that refuses symlink parents.
    Build a sibling first so EPERM, bad device numbers and timestamp errors
    leave any existing destination untouched. */
-static int pax_device_replace(const char *path, mode_t mode, dev_t dev, time_t mtime, int fresh_mtime){
+static int pax_device_replace(const char *path, mode_t mode, dev_t dev, time_t mtime, long mtime_nsec, int fresh_mtime){
     char *copy = strdup(path), *save = NULL;
     int dfd = -1, rc = -1, saved;
     if(!copy) return -1;
@@ -842,7 +852,7 @@ static int pax_device_replace(const char *path, mode_t mode, dev_t dev, time_t m
     mode_t mask = umask(0);
     int made_node = mknodat(tfd, "node", mode, dev); saved = errno;
     umask(mask); errno = saved;
-    struct timespec ts[2] = {{0, UTIME_OMIT}, {mtime, 0}};
+    struct timespec ts[2] = {{0, UTIME_OMIT}, {mtime, mtime_nsec}};
     if(made_node < 0 || (!fresh_mtime && utimensat(tfd, "node", ts, AT_SYMLINK_NOFOLLOW) < 0) ||
        renameat(tfd, "node", dfd, base) < 0){
         saved = errno; if(made_node == 0) unlinkat(tfd, "node", 0);
@@ -1052,7 +1062,7 @@ static void pax_set_acls(const char *name, const char *access, const char *dflt)
 
 /* Directory owner and times are set once the members inside it have been
    extracted (as GNU tar does), so later members do not disturb them. */
-struct pax_delayed { char *name, *acl_access, *acl_default; time_t mtime; mode_t mode, made_mode; uid_t uid; gid_t gid; int owner, perms; };
+struct pax_delayed { char *name, *acl_access, *acl_default; time_t mtime; long mtime_nsec; mode_t mode, made_mode; uid_t uid; gid_t gid; int owner, perms; };
 struct pax_delayed_list { struct pax_delayed *v; size_t n, cap; };
 
 static int pax_inside(const char *dir, const char *name){
@@ -1063,10 +1073,10 @@ static int pax_inside(const char *dir, const char *name){
 /* A symlink whose target is absolute or climbs with "..": GNU tar first puts
    an empty placeholder file there and makes the link once the rest of the
    archive is out, so no later member can be written through it. */
-struct pax_dlink { char *name, *target; dev_t dev; ino_t ino; time_t mtime; uid_t uid; gid_t gid; int owner; };
+struct pax_dlink { char *name, *target; dev_t dev; ino_t ino; time_t mtime; long mtime_nsec; uid_t uid; gid_t gid; int owner; };
 struct pax_dlink_list { struct pax_dlink *v; size_t n, cap; };
 
-static int pax_delay_link(struct pax_dlink_list *l, const char *name, const char *target, time_t mtime){
+static int pax_delay_link(struct pax_dlink_list *l, const char *name, const char *target, time_t mtime, long mtime_nsec){
     if(l->n == l->cap){
         size_t cap = l->cap ? l->cap * 2 : 16;
         struct pax_dlink *v = realloc(l->v, cap * sizeof *v);
@@ -1083,7 +1093,7 @@ static int pax_delay_link(struct pax_dlink_list *l, const char *name, const char
     if(!(d->name = strdup(name)) || !(d->target = strdup(target))){
         free(d->name); unlink(name); errno = ENOMEM; return -1;
     }
-    d->dev = st.st_dev; d->ino = st.st_ino; d->mtime = mtime;
+    d->dev = st.st_dev; d->ino = st.st_ino; d->mtime = mtime; d->mtime_nsec = mtime_nsec;
     l->n++;
     return 0;
 }
@@ -1109,7 +1119,7 @@ static int pax_finish_links(struct pax_dlink_list *l, const struct bashos_pax_re
                 if(d->owner) pax_chown(d->name, d->uid, d->gid, options, 1);
                 if(!options->fresh_mtime){
                     if(options->tar_mode) warn_future_timestamp(d->name, d->mtime);
-                    set_mtime(d->name, d->mtime, 1);
+                    set_mtime(d->name, d->mtime, d->mtime_nsec, 1);
                 }
             }
             if(have_parent){
@@ -1140,7 +1150,7 @@ static int pax_finish_dirs(struct pax_delayed_list *l, const char *name,
         if(d->acl_access || d->acl_default) pax_set_acls(d->name, d->acl_access, d->acl_default);
         if(!options->fresh_mtime){
             if(options->tar_mode) warn_future_timestamp(d->name, d->mtime);
-            set_mtime(d->name, d->mtime, 0);
+            set_mtime(d->name, d->mtime, d->mtime_nsec, 0);
         }
         free(d->name); free(d->acl_access); free(d->acl_default);
     }
@@ -1161,7 +1171,8 @@ static int pax_delay_dir(struct pax_delayed_list *l, const char *name, time_t mt
     if(!(d->name = strdup(name))) return -1;
     size_t len = strlen(d->name);
     while(len > 1 && d->name[len-1] == '/') d->name[--len] = 0;
-    d->mtime = mtime; d->mode = mode; d->owner = options->same_owner;
+    d->mtime = mtime; d->mtime_nsec = eff->has_mtime ? eff->mtime_nsec : 0;
+    d->mode = mode; d->owner = options->same_owner;
     d->perms = options->tar_mode && options->preserve;
     if(options->acls && ((eff->acl_access && !(d->acl_access = strdup(eff->acl_access))) ||
                          (eff->acl_default && !(d->acl_default = strdup(eff->acl_default)))))
@@ -1315,7 +1326,14 @@ static int pax_to_command(FILE *f, const struct bashos_pax_read_options *options
         PUT("TAR_UID=%lu", eff->has_uid ? eff->uid : octal((const char *)h + 108, 8));
         PUT("TAR_GID=%lu", eff->has_gid ? eff->gid : octal((const char *)h + 116, 8));
         PUT("TAR_SIZE=%llu", realsize);
-        PUT("TAR_MTIME=%lld", (long long)mtime);
+        if(eff->has_mtime && eff->mtime_nsec){
+            /* GNU appends the nanoseconds, trailing zeros dropped. */
+            char frac[16]; long long sec = (long long)mtime; long ns = eff->mtime_nsec;
+            if(sec < 0){ sec++; ns = 1000000000L - ns; }
+            snprintf(frac, sizeof frac, ".%09ld", ns);
+            for(size_t n = strlen(frac); frac[n-1] == '0'; ) frac[--n] = 0;
+            PUT("TAR_MTIME=%s%lld%s", mtime < 0 && sec == 0 ? "-" : "", sec, frac);
+        } else PUT("TAR_MTIME=%lld", (long long)mtime);
         PUT("TAR_ARCHIVE=%s", options->archive ? options->archive : "-");
         /* The archive's format, as GNU tar names it. (Debian's tar 1.35
            leaves TAR_SUBCOMMAND unset for --to-command.) */
@@ -1426,7 +1444,8 @@ static int pax_compare_member(FILE *f, const struct bashos_pax_read_options *opt
         pax_member_owner(h, eff, options->numeric_owner, &uid, &gid);
         if(st.st_uid != uid) PAX_DIFF("Uid differs");
         if(st.st_gid != gid) PAX_DIFF("Gid differs");
-        if(st.st_mtime != mtime) PAX_DIFF("Mod time differs");
+        /* A pax mtime record carries nanoseconds, as GNU compares them. */
+        if(st.st_mtime != mtime || (eff->has_mtime && st.st_mtim.tv_nsec != eff->mtime_nsec)) PAX_DIFF("Mod time differs");
         if((unsigned long long)st.st_size != realsize){ what = "Size differs"; break; }
         if(sparse) break;        /* holes: sizes and times only */
         FILE *in = fopen(shown, "rb");
@@ -1755,7 +1774,11 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         const char *unstripped_link = ln;
         if(eff.has_size){ if(eff.size > (unsigned long)LONG_MAX - 1024UL){ builtin_error("%s: member size out of range", name); rc = EXECUTION_FAILURE; pax_meta_free(&eff); break; }
             sz = eff.size; body_padded = ((long)sz+511L)/512L*512L; has_body = (typeflag=='0' || typeflag=='\0' || typeflag=='7'); }
-        if(eff.has_mtime) mtime = eff.mtime;
+        long mtime_ns = 0;
+        if(eff.has_mtime){ mtime = eff.mtime; mtime_ns = eff.mtime_nsec; }
+        /* -tv shows a negative time with a fraction rounded toward zero
+           (mtime=-0.5 as 1970-01-01 00:00), as GNU tar's listing does. */
+        time_t shown_mtime = mtime + (mtime < 0 && mtime_ns);
         if(eff.typeflag){ typeflag = eff.typeflag; has_body = (typeflag=='0' || typeflag=='\0' || typeflag=='7'); }
         /* GNU incremental archives: a 'D' member is a directory whose body is
            its dumpdir; a directory with a GNU.dumpdir record is the same. */
@@ -1878,7 +1901,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(options->tar_mode){
                 char *qn = tar_quote(name, options->quoting), *ql = tar_quote(ln, options->quoting);
                 if(!qn || !ql){ free(qn); free(ql); free(smap.v); pax_meta_free(&eff); builtin_error("out of memory"); rc = 1; break; }
-                if(verbose) tar_verbose_line(h, typeflag, mode, (unsigned long)realsize, mtime, qn, ql, &ugswidth);
+                if(verbose) tar_verbose_line(h, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, ql, &ugswidth);
                 else printf("%s%s\n", qn, typeflag == '5' && name[strlen(name)-1] != '/' ? "/" : "");
                 free(qn); free(ql);
             }
@@ -1922,7 +1945,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(qn && ql){
                 if(options->to_stdout) fflush(stdout);
                 FILE *vout = options->to_stdout ? stderr : stdout;
-                if(verbose > 1) tar_verbose_line_to(vout, h, typeflag, mode, (unsigned long)realsize, mtime, qn, ql, &ugswidth);
+                if(verbose > 1) tar_verbose_line_to(vout, h, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, ql, &ugswidth);
                 else fprintf(vout, "%s%s\n", qn, typeflag == '5' && *shown && shown[strlen(shown)-1] != '/' ? "/" : "");
                 if(!options->to_stdout) fflush(stdout);
             }
@@ -2095,7 +2118,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             unlink(name);
             if(!options->absolute_names && (ln[0]=='/' || unsafe_path(ln))){
                 /* Made last, after a placeholder (a5-075). */
-                if(pax_delay_link(&dlinks, name, ln, mtime) < 0){
+                if(pax_delay_link(&dlinks, name, ln, mtime, mtime_ns) < 0){
                     builtin_error(options->tar_mode ? "%s: Cannot open: %s" : "%s: %s", name, strerror(errno));
                     if(options->member_errors) ++*options->member_errors;
                     rc = EXECUTION_FAILURE; break;
@@ -2113,7 +2136,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(options->same_owner && pax_restore_owner(name, h, &eff, options, 1) < 0) rc = EXECUTION_FAILURE;
             if(!options->fresh_mtime){
                 if(options->tar_mode) warn_future_timestamp(name, mtime);
-                set_mtime(name, mtime, 1);
+                set_mtime(name, mtime, mtime_ns, 1);
             }
             break;
         }
@@ -2147,7 +2170,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 dev_t device = makedev(devmajor, devminor);
                 if(major(device) != devmajor || minor(device) != devminor) errno = EOVERFLOW;
                 else result = pax_device_replace(name,
-                       (typeflag == '3' ? S_IFCHR : S_IFBLK) | (mode & 07777), device, mtime, options->fresh_mtime);
+                       (typeflag == '3' ? S_IFCHR : S_IFBLK) | (mode & 07777), device, mtime, mtime_ns, options->fresh_mtime);
             }
             if(result < 0){
                 if(options->tar_mode) builtin_error("%s: Cannot mknod: %s", name, strerror(errno));
@@ -2184,7 +2207,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 if(options->same_owner && pax_restore_owner(name, h, &eff, options, 0) < 0) rc = 1;
                 if(!options->fresh_mtime){
                     if(options->tar_mode) warn_future_timestamp(name, mtime);
-                    if(set_mtime(name, mtime, 0) < 0){ builtin_error("%s: %s", name, strerror(errno)); rc = 1; }
+                    if(set_mtime(name, mtime, mtime_ns, 0) < 0){ builtin_error("%s: %s", name, strerror(errno)); rc = 1; }
                 }
             }
             if(skip_bytes(f, body_padded) < 0) rc = 1;
@@ -2257,7 +2280,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(options->acls) pax_set_acls(name, eff.acl_access, NULL);
             if(!options->fresh_mtime){
                 if(options->tar_mode) warn_future_timestamp(name, mtime);
-                set_mtime(name, mtime, 0);
+                set_mtime(name, mtime, mtime_ns, 0);
             }
             if(pad && skip_bytes(f, pad) < 0){ builtin_error("archive truncated in padding"); rc = 1; }
             break;
@@ -4229,7 +4252,7 @@ static int copy_file_bytes(const char *src, const char *dst, const struct stat *
     if(fclose(out) != 0){ builtin_error("%s: close: %s", dst, strerror(errno)); rc = 1; }
     if(!rc){
         chmod(dst, st->st_mode & 0777);
-        if(!fresh_mtime) set_mtime(dst, st->st_mtime, 0);
+        if(!fresh_mtime) set_mtime(dst, st->st_mtime, 0, 0);
     }
     return rc;
 }
@@ -4280,7 +4303,7 @@ static int copy_tree(const char *src, const char *dstroot, struct pax_copy_opts 
         if(selected && mkpath_parents(dst, 0755) < 0){ builtin_error("%s: mkdir parent: %s", dst, strerror(errno)); return 1; }
         if(selected && mkdir(dst, st.st_mode & 0777) < 0 && errno != EEXIST){ builtin_error("%s: %s", dst, strerror(errno)); return 1; }
         if(o->no_recurse){
-            if(selected && !o->fresh_mtime) set_mtime(dst, st.st_mtime, 0);
+            if(selected && !o->fresh_mtime) set_mtime(dst, st.st_mtime, 0, 0);
             return 0;
         }
         DIR *d = opendir(src);
@@ -4293,7 +4316,7 @@ static int copy_tree(const char *src, const char *dstroot, struct pax_copy_opts 
             rc |= copy_tree(child, dstroot, o);
         }
         closedir(d);
-        if(selected && !o->fresh_mtime) set_mtime(dst, st.st_mtime, 0);
+        if(selected && !o->fresh_mtime) set_mtime(dst, st.st_mtime, 0, 0);
         return rc;
     }
     if(mkpath_parents(dst, 0755) < 0){ builtin_error("%s: mkdir parent: %s", dst, strerror(errno)); return 1; }
@@ -4329,7 +4352,7 @@ static int copy_tree(const char *src, const char *dstroot, struct pax_copy_opts 
             builtin_error("%s: symlink: %s", dst, strerror(errno)); free(target); return 1;
         }
         free(target);
-        if(!o->fresh_mtime) set_mtime(dst, st.st_mtime, 1);
+        if(!o->fresh_mtime) set_mtime(dst, st.st_mtime, 0, 1);
         return 0;
     }
     if(S_ISREG(st.st_mode)){
@@ -4342,7 +4365,7 @@ static int copy_tree(const char *src, const char *dstroot, struct pax_copy_opts 
         if(mknod(dst, st.st_mode & (S_IFMT | 0777), st.st_rdev) < 0){
             builtin_error("%s: %s", dst, strerror(errno)); return 1;
         }
-        if(!o->fresh_mtime) set_mtime(dst, st.st_mtime, 0);
+        if(!o->fresh_mtime) set_mtime(dst, st.st_mtime, 0, 0);
         return 0;
     }
     builtin_error("%s: unsupported file type for copy mode", src);

@@ -712,6 +712,22 @@
       "script": "mkdir -p d/s\n: > d/top\n: > d/s/f\ntar -cf r.tar --no-recursion d --recursion d/s\ntar -tf r.tar\ntar -cf b.tar d/s --no-recursion d\ntar -tf b.tar\ntar -cvf v.tar --no-recursion d --recursion d/s\nrm -rf d r.tar b.tar v.tar",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r85-pax-subsecond-mtime",
+      "kind": "parity",
+      "purpose": "r85-a3-004: a pax archive's mtime records keep their fractions on extraction (files, directories and symlinks), and -d compares the nanoseconds, as GNU tar 1.35 does; a gnu-format archive still restores whole seconds.",
+      "requires": [
+        "tar",
+        "touch",
+        "stat",
+        "mkdir",
+        "rm",
+        "ln"
+      ],
+      "script": "export TZ=UTC0\nmkdir -p s/d\necho a > s/a\nln -s a s/l\ntouch -h -d '2020-01-01 00:00:00.75' s/l\ntouch -d '2020-01-01 00:00:00.5' s/a\ntouch -d '2020-01-02 00:00:00.125' s/d\ntouch -d '2021-01-01 00:00:00.123456789' s\ntar --format=pax -cf p.tar s\ntar --format=gnu -cf g.tar s/a\nrm -rf s\ntar -xf p.tar\nstat -c '%n %y' s s/a s/d\nstat -c '%n %y' s/l\ntar -df p.tar s/a\ntouch -d '2020-01-01 00:00:00.6' s/a\nst=0; tar -df p.tar s/a || st=$?\necho \"diff status $st\"\nrm -rf s\ntar -xf g.tar\nstat -c '%n %y' s/a\nrm -rf s p.tar g.tar",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
