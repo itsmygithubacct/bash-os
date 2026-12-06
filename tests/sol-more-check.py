@@ -198,6 +198,22 @@ def main():
             t.done()
         check('PTY -d hint and Q restoration', lambda: terminal_test(hint))
 
+        # r77-a2-013: the -d prompt is erased whole when more quits: CR and
+        # ESC[K as util-linux writes them, or spaces as wide as the prompt
+        # on a dumb terminal.
+        def hint_erased(t):
+            long_prompt = b"--More--(3%)[Press space to continue, 'q' to quit.]"
+            t.start('TERM=xterm more -d -n 3 '+source)
+            t.until(long_prompt)
+            t.send(b'q')
+            require(t.done().startswith(b'\r\x1b[K'))
+            t.send(b'\n')   # the reply start() reads
+            t.start('more -d -n 3 '+source)
+            t.until(long_prompt)
+            t.send(b'q')
+            require(t.done().startswith(b'\r' + b' ' * len(long_prompt) + b'\r'))
+        check('PTY -d prompt erased on quit (r77-a2-013)', lambda: terminal_test(hint_erased))
+
         def ignored(t):
             t.start('more -n 3 '+source)
             t.until(PROMPT)

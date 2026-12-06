@@ -146,10 +146,21 @@ bm_cleanup (void *arg)
     free (s->line);
 }
 
+/* The columns of the prompt bm_get_key printed last. */
+static int bm_prompt_cols;
+
+/* util-linux more erases its prompt with CR and clear-to-end-of-line;
+   fifty spaces left the end of the 52-column -d prompt on the screen
+   (r77-a2-013). A dumb terminal, which has no ESC[K, gets spaces: fifty,
+   or as many as the prompt took. */
 static void
 bm_erase_prompt (void)
 {
-    fputs ("\r                                                  \r", stderr);
+    const char *term = getenv ("TERM");
+    if (term && *term && strcmp (term, "dumb"))
+        fputs ("\r\033[K", stderr);
+    else
+        fprintf (stderr, "\r%*s\r", bm_prompt_cols > 50 ? bm_prompt_cols : 50, "");
     fflush (stderr);
 }
 
@@ -210,11 +221,12 @@ static int
 bm_get_key (bm_session *s, int hint, const char *next_file)
 {
     if (bm_cbreak (s) < 0) return -1;
-    fputs ("--More--", stderr);
+    int cols = fprintf (stderr, "--More--");
     if (!next_file && s->size > 0)
-        fprintf (stderr, "(%d%%)", (int)(100.L * s->bytes / s->size));
-    if (next_file) fprintf (stderr, "(Next file: %s)", next_file);
-    if (hint) fputs ("[Press space to continue, 'q' to quit.]", stderr);
+        cols += fprintf (stderr, "(%d%%)", (int)(100.L * s->bytes / s->size));
+    if (next_file) cols += fprintf (stderr, "(Next file: %s)", next_file);
+    if (hint) cols += fprintf (stderr, "[Press space to continue, 'q' to quit.]");
+    bm_prompt_cols = cols > 0 ? cols : 0;
     fflush (stderr);
     s->count = 0;
     for (;;) {
