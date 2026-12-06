@@ -4,7 +4,8 @@
  * The linked library also works in a fully static executable. An explicit
  * BASHOS_ZSTD_LIB override loads a compatible library with dlopen/dlsym;
  * an unavailable override fails without affecting the shell. Files
- * stream through fixed-size buffers. Decoder windows are limited to 128 MiB;
+ * stream through fixed-size buffers. Decoder windows are limited to 128 MiB
+ * unless -M/--memory or --long names another limit;
  * named output is published atomically only after the entire stream succeeds.
  *
  *   zstd [-1..-19] [-d|-t|-l] [-c] [-f] [-k] [--rm] [-r] [-q] [-o OUT] FILE...
@@ -27,6 +28,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dlfcn.h>
+#define ZSTD_STATIC_LINKING_ONLY       /* ZSTD_DCtx_setMaxWindowSize */
 #include <zstd.h>
 #include <zdict.h>
 #include <limits.h>
@@ -58,6 +60,7 @@ static struct {
   size_t (*decompressStream) (zs_dstream *, zs_outbuf *, zs_inbuf *);
   size_t (*freeDStream) (zs_dstream *);
   size_t (*DCtx_setParameter) (ZSTD_DCtx *, ZSTD_dParameter, int);
+  size_t (*DCtx_setMaxWindowSize) (ZSTD_DCtx *, size_t);   /* optional in an override */
   size_t (*CCtx_setParameter) (ZSTD_CCtx *, ZSTD_cParameter, int);
   size_t (*CCtx_setPledgedSrcSize) (ZSTD_CCtx *, unsigned long long);
   size_t (*findFrameCompressedSize) (const void *, size_t);
@@ -77,6 +80,32 @@ static struct {
 static unsigned char *zs_dict;
 static size_t zs_dict_size;
 static int zs_prefix;
+
+/* -M/--memory=LIMIT: the largest window the decoder takes, in bytes; 0 for
+   the default, which --long=N sets to 2^N as zstd does (r81-a3-008). */
+static unsigned zs_memlimit;
+#define ZS_MEMLIMIT() (zs_memlimit ? zs_memlimit : 1u << ZS_WINDOW_LOG_MAX)
+
+/* The window size a zstd frame header declares, as ZSTD_getFrameHeader
+   reports it; 0 when H (N bytes) is not a whole zstd frame header. */
+static unsigned long long
+zs_header_window (const unsigned char *h, size_t n)
+{
+  static const unsigned char did[4] = { 0, 1, 2, 4 }, fcs[4] = { 0, 2, 4, 8 };
+  unsigned fhd, single; size_t pos, fsize; unsigned long long v = 0;
+  if (n < 6 || h[0] != 0x28 || h[1] != 0xb5 || h[2] != 0x2f || h[3] != 0xfd) return 0;
+  fhd = h[4]; single = (fhd >> 5) & 1;
+  if (!single)
+    {
+      unsigned long long base = 1ull << (10 + (h[5] >> 3));
+      return base + (base >> 3) * (h[5] & 7);
+    }
+  pos = 5 + did[fhd & 3];
+  fsize = (fhd >> 6) ? fcs[fhd >> 6] : 1;
+  if (pos + fsize > n) return 0;
+  for (size_t i = fsize; i-- > 0;) v = v << 8 | h[pos + i];
+  return fsize == 2 ? v + 256 : v;
+}
 
 static int
 zs_load (void)
@@ -98,6 +127,7 @@ zs_load (void)
       zs.decompressStream = ZSTD_decompressStream;
       zs.freeDStream = ZSTD_freeDStream;
       zs.DCtx_setParameter = ZSTD_DCtx_setParameter;
+      zs.DCtx_setMaxWindowSize = ZSTD_DCtx_setMaxWindowSize;
       zs.CCtx_setParameter = ZSTD_CCtx_setParameter;
       zs.CCtx_setPledgedSrcSize = ZSTD_CCtx_setPledgedSrcSize;
       zs.findFrameCompressedSize = ZSTD_findFrameCompressedSize;
@@ -138,6 +168,7 @@ zs_load (void)
   ZS_SYM (findFrameCompressedSize, "ZSTD_findFrameCompressedSize");
   ZS_SYM (getFrameContentSize, "ZSTD_getFrameContentSize");
 #undef ZS_SYM
+  *(void **) &zs.DCtx_setMaxWindowSize = dlsym (h, "ZSTD_DCtx_setMaxWindowSize");
   *(void **) &zs.CCtx_loadDictionary = dlsym (h, "ZSTD_CCtx_loadDictionary");
   *(void **) &zs.DCtx_loadDictionary = dlsym (h, "ZSTD_DCtx_loadDictionary");
   *(void **) &zs.CCtx_refPrefix = dlsym (h, "ZSTD_CCtx_refPrefix");
@@ -249,6 +280,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
   ZSTD_CStream *cs = NULL; zs_dstream *ds = NULL;
   size_t r = 1, pending = 0;
   int rc = -1, eof = 0, frame_start = 1, raw = 0;
+  unsigned char hdr[18]; size_t hdr_len = 0; int hdr_want = decompress;
   in = malloc (ZS_CHUNK); out = malloc (ZS_CHUNK);
   if (!in || !out) goto nomem;
   if (decompress)
@@ -257,7 +289,19 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
       if (!ds) goto nomem;
       r = zs.initDStream (ds);
       if (zs.isError (r)) goto liberr;
-      r = zs.DCtx_setParameter (ds, ZSTD_d_windowLogMax, zs_prefix ? zs_window_log (zs_dict_size) : ZS_WINDOW_LOG_MAX);
+      /* The decoder refuses a frame whose window is above the limit; a
+         --patch-from reference raises it to cover the reference. */
+      size_t limit = ZS_MEMLIMIT ();
+      if (zs_prefix && ((size_t) 1 << zs_window_log (zs_dict_size)) > limit)
+        limit = (size_t) 1 << zs_window_log (zs_dict_size);
+      if (zs.DCtx_setMaxWindowSize)
+        r = zs.DCtx_setMaxWindowSize (ds, limit);
+      else
+        {
+          int log = 10;
+          while (log < 31 && ((size_t) 2 << log) <= limit) log++;
+          r = zs.DCtx_setParameter (ds, ZSTD_d_windowLogMax, log);
+        }
       if (!zs.isError (r) && zs_dict)
         r = zs_prefix ? zs.DCtx_refPrefix (ds, zs_dict, zs_dict_size)
                       : zs.DCtx_loadDictionary (ds, zs_dict, zs_dict_size);
@@ -323,10 +367,18 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
               if (zs_write_all (output, in + ib.pos, ib.size - ib.pos, target) < 0) goto done;
               break;
             }
+          if (hdr_want)
+            {
+              /* Keep the start of each frame for the window message. */
+              size_t take = ib.size - ib.pos < sizeof hdr - hdr_len ? ib.size - ib.pos : sizeof hdr - hdr_len;
+              memcpy (hdr + hdr_len, in + ib.pos, take);
+              hdr_len += take;
+              if (hdr_len == sizeof hdr) hdr_want = 0;
+            }
           r = decompress ? zs.decompressStream (ds, &ob, &ib) : zs.compressStream (cs, &ob, &ib);
           if (zs.isError (r)) goto liberr;
           if (zs_write_all (output, out, ob.pos, target) < 0) goto done;
-          if (decompress && r == 0) frame_start = 1;
+          if (decompress && r == 0) { frame_start = 1; hdr_want = 1; hdr_len = 0; }
           if (ib.pos == ib.size && (!decompress || ob.pos < ob.size || r == 0)) break;
           if (ib.pos == before && ob.pos == 0)
             {
@@ -358,7 +410,25 @@ nomem:
   goto done;
 liberr:
   /* zstd's wording for input that is not a frame. */
-  if (strcmp (zs.getErrorName (r), "Unknown frame descriptor") == 0)
+  if (decompress && strcmp (zs.getErrorName (r), "Frame requires too much memory for decoding") == 0)
+    {
+      /* As zstd: the window, the limit, and the options that allow it. */
+      const char *name = strcmp (src, "-") ? src : "/*stdin*\\";
+      unsigned long long ws = zs_header_window (hdr, hdr_len);
+      fprintf (stderr, "%s : Decoding error (36) : %s \n", name, zs.getErrorName (r));
+      if (ws)
+        {
+          unsigned wlog = 0;
+          while (wlog < 63 && (1ull << wlog) < ws) wlog++;
+          fprintf (stderr, "%s : Window size larger than maximum : %llu > %u \n", name, ws, ZS_MEMLIMIT ());
+          if (wlog <= 31)
+            fprintf (stderr, "%s : Use --long=%u or --memory=%lluMB \n", name, wlog,
+                     (ws >> 20) + ((ws & ((1u << 20) - 1)) != 0));
+          else
+            fprintf (stderr, "%s : Window log larger than ZSTD_WINDOWLOG_MAX=31; not supported \n", name);
+        }
+    }
+  else if (strcmp (zs.getErrorName (r), "Unknown frame descriptor") == 0)
     builtin_error ("%s: unsupported format", strcmp (src, "-") ? src : "/*stdin*\\");
   else
     builtin_error ("%s: %s", src, zs.getErrorName (r));
@@ -691,6 +761,33 @@ zs_operand (const char *src, const struct zs_opts *o)
   return zs_one (src, o);
 }
 
+/* zstd's unsigned option value: digits, then K or M with an optional i
+   and B. Returns 0, or 1 after zstd's message. An empty value is 0. */
+static int
+zs_u32 (const char *p, unsigned *out)
+{
+  unsigned long long v = 0; int shift = 0;
+  for (; *p >= '0' && *p <= '9'; p++)
+    if ((v = v * 10 + (unsigned) (*p - '0')) > UINT_MAX) goto big;
+  if (*p == 'K' || *p == 'M')
+    {
+      shift = *p++ == 'K' ? 10 : 20;
+      if ((v << shift) > UINT_MAX) goto big;
+      if (*p == 'i') p++;
+      if (*p == 'B') p++;
+    }
+  if (*p)
+    {
+      fprintf (stderr, "error: only numeric values with optional suffixes K, KB, KiB, M, MB, MiB are allowed \n");
+      return 1;
+    }
+  *out = (unsigned) (v << shift);
+  return 0;
+big:
+  fprintf (stderr, "error: numeric value overflows 32-bit unsigned int \n");
+  return 1;
+}
+
 /* The work, shared with zstdcat. */
 int
 bashos_zstd_run (WORD_LIST *list, int cat_mode)
@@ -698,8 +795,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
   struct zs_opts o = { .level = ZS_DEFAULT_LEVEL, .decompress = cat_mode, .to_stdout = cat_mode,
                        .force = cat_mode, .check = 1, .stream_size = -1 };
   WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0;
-  const char *dict_file = NULL; size_t maxdict = 112640;
-  zs_dict = NULL; zs_dict_size = 0; zs_prefix = 0;
+  const char *dict_file = NULL; size_t maxdict = 112640; unsigned long_log = 0;
+  zs_dict = NULL; zs_dict_size = 0; zs_prefix = 0; zs_memlimit = 0;
   /* ZSTD_CLEVEL: the default level, below the command line's. */
   const char *env_level = cat_mode ? NULL : getenv ("ZSTD_CLEVEL");
   if (env_level && *env_level)
@@ -749,6 +846,26 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
         }
       if (strcmp (w, "--recursive") == 0) { o.recursive = 1; continue; }
       if (strcmp (w, "--ultra") == 0) { ultra = 1; continue; }
+      /* The decoder's memory limit (r81-a3-008): --memory=N, --memlimit=N
+         (or the value as the next word), and -MN below. As zstd reads
+         them, other text after the name is a malformed value. */
+      if (!strncmp (w, "--memory", 8) || !strncmp (w, "--memlimit", 10))
+        {
+          const char *v = w + (w[5] == 'o' ? 8 : 10);
+          if (*v == '=') v++;
+          else if (!*v && l->next) { l = l->next; v = l->word->word; }
+          if (zs_u32 (v, &zs_memlimit)) return EXECUTION_FAILURE;
+          continue;
+        }
+      /* --long[=N]: compression keeps its own window; a decoder without a
+         memory limit takes windows up to 2^N (27 by default), as zstd. */
+      if (!strncmp (w, "--long", 6) && (w[6] == 0 || w[6] == '='))
+        {
+          unsigned n = 27;
+          if (w[6] && zs_u32 (w + 7, &n)) return EXECUTION_FAILURE;
+          long_log = n ? n : 27;
+          continue;
+        }
       if (strcmp (w, "--verbose") == 0) { verbose++; continue; }
       if (strcmp (w, "--train") == 0) { train = 1; continue; }
       if (strncmp (w, "--maxdict=", 10) == 0)
@@ -798,6 +915,9 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           case 'l': list_mode = 1; break;
           case 'r': o.recursive = 1; break;
           case 'C': o.check = 1; break;
+          case 'M':
+            if (zs_u32 (p + 1, &zs_memlimit)) return EXECUTION_FAILURE;
+            done = 1; break;
           case 'o':
             if (p[1]) o.outname = p + 1;
             else if (l->next) { l = l->next; o.outname = l->word->word; }
@@ -845,6 +965,13 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       int max = ultra ? 22 : 19;
       if (!o.quiet || env_level) fprintf (stderr, "Warning : compression level higher than max, reduced to %d \n", max);
       o.level = max;
+    }
+  if (!zs_memlimit && long_log) zs_memlimit = 1u << (long_log & 31);
+  if (zs_memlimit && zs_memlimit < 1024 && (o.decompress || o.test) && !list_mode && !train)
+    {
+      /* Below libzstd's smallest window: zstd's own error and status. */
+      fprintf (stderr, "zstd: error 11 : Parameter is out of bound \n");
+      return 11;
     }
   if (zs_load () < 0) return EXECUTION_FAILURE;
   if (train) return zs_train (l, o.outname ? o.outname : "dictionary", maxdict, o.quiet);
@@ -931,9 +1058,12 @@ char *zstd_doc[] = {
   "  -l, --list   print a table of the frames in each FILE",
   "  -r           compress (or with -d decompress) the files below a directory",
   "  -C, --[no-]check  record a content checksum (the default)",
+  "  -MLIMIT, --memory=LIMIT  decode no window larger than LIMIT bytes",
+  "               (K and M suffixes; 128M by default, 2^N with --long=N)",
   "  --[no-]content-size  record the size of a regular input file (the default)",
   "",
-  "Streams use bounded memory; decoder windows are limited to 128 MiB.",
+  "Streams use bounded memory; decoder windows are limited to 128 MiB",
+  "unless -M or --long raises the limit.",
   "Named output is published atomically after successful completion.",
   "Exit status: 0, or 1 if any file failed.",
   (char *)NULL
