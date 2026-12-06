@@ -758,3 +758,17 @@
    switch (c->call)
      {
      case PATHCONF:
+--- builtins/getconf.c
++++ builtins/getconf.c
+@@ -1473,7 +1473,9 @@
+   if (c->name == NULL)
+     {
+-      builtin_error ("%s: unknown variable", vname);
+-      return (EXECUTION_FAILURE);
++      /* glibc getconf's wording and usage status, for sysconf, pathconf
++         and confstr names alike (r78-a1-014). */
++      builtin_error ("Unrecognized variable `%s'", vname);
++      return (EX_BADUSAGE);
+     }
+
+   if (c->call == PATHCONF && list->next == 0)
