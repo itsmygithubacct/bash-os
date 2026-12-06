@@ -867,7 +867,8 @@ typedef enum {
     K_CPUTIMES, K_NS_PID, K_NS_MNT, K_NS_NET, K_NS_IPC, K_NS_UTS, K_NS_USER,
     K_NS_CGROUP, K_NS_TIME, K_LABEL, K_REG, K_DASH,
     K_MINFLT, K_SIZE, K_CP, K_CGROUP, K_PSS, K_USS, K_RBYTES, K_WBYTES,
-    K_RCHARS, K_WCHARS, K_ROPS, K_WOPS, K_NUMA, K_LUID
+    K_RCHARS, K_WCHARS, K_ROPS, K_WOPS, K_NUMA, K_LUID,
+    K_SGI_P, K_WCBYTES, K_LXC
 } bps_col;
 
 #define BPS_NUM   0x1     /* sorts numerically */
@@ -1039,6 +1040,13 @@ static const bps_key bps_keys[] = {
     { "machine",    "MACHINE", 31, 'L', 0, K_DASH },
     { "ouid",       "OWNER",    5, 'R', 0, K_DASH },
     { "lsession",   "SESSION", 11, 'L', 0, K_DASH },
+    /* r83-a3-008: the rest of procps's documented keys. Current kernels
+       keep the wait-channel address hidden, so nwchan is always "-". */
+    { "flag",       "F",        1, 'R', BPS_NUM, K_F },
+    { "nwchan",     "WCHAN",    6, 'R', 0, K_DASH },
+    { "sgi_p",      "P",        1, 'R', 0, K_SGI_P },
+    { "wcbytes",    "WCBYTES",  5, 'R', BPS_NUM, K_WCBYTES },
+    { "lxc",        "LXC",      8, 'L', BPS_CUT, K_LXC },
 };
 
 typedef struct {
@@ -1239,6 +1247,33 @@ bps_read_small (const bps_proc *p, const char *name, int link, char *buf, size_t
     buf[strcspn (buf, "\n")] = '\0';
 }
 
+/* procps's lxc column: the container name from the first cgroup path
+   holding an lxc delimiter, "-" outside a container. */
+static void
+bps_lxc_name (const bps_proc *p, char *buf, size_t n)
+{
+    static const char *const delims[] = { "/lxc.payload.", "/lxc.payload/", "/lxc/" };
+    char path[BPS_PATH_MAX], *line = NULL;
+    size_t cap = 0;
+    snprintf (buf, n, "-");
+    if (bps_proc_pid_path (path, sizeof path, p->pid, "cgroup") < 0) return;
+    FILE *fp = fopen (path, "r");
+    if (!fp) return;
+    int found = 0;
+    while (!found && getline (&line, &cap, fp) > 0)
+        for (size_t i = 0; i < sizeof delims / sizeof delims[0] && !found; i++) {
+            char *at = strstr (line, delims[i]);
+            if (!at) continue;
+            at += strlen (delims[i]);
+            size_t len = strcspn (at, "/\n");
+            if (!len) continue;
+            snprintf (buf, n, "%.*s", (int) len, at);
+            found = 1;
+        }
+    free (line);
+    fclose (fp);
+}
+
 /* Status can contain thousands of supplementary groups. Only read the
    full line when a group-list column is actually requested. */
 static void
@@ -1319,6 +1354,7 @@ bps_extra_value (const bps_proc *p, bps_col col)
         case K_WCHARS: return bps_proc_field (p, "io", "wchar:");
         case K_ROPS:   return bps_proc_field (p, "io", "syscr:");
         case K_WOPS:   return bps_proc_field (p, "io", "syscw:");
+        case K_WCBYTES: return bps_proc_field (p, "io", "cancelled_write_bytes:");
         case K_PSS:    return bps_proc_field (p, "smaps_rollup", "Pss:");
         case K_USS: {
             long long c = bps_proc_field (p, "smaps_rollup", "Private_Clean:");
@@ -1404,6 +1440,7 @@ bps_num_value (const bps_proc *p, bps_col col)
         case K_MINFLT: return p->min_flt;
         case K_CP: return (long long) (bps_cpu_percent (p) * 10);
         case K_RBYTES: case K_WBYTES: case K_RCHARS: case K_WCHARS: case K_ROPS: case K_WOPS:
+        case K_WCBYTES:
         case K_PSS: case K_USS: case K_SIZE: case K_LUID: case K_NUMA:
             return bps_extra_value (p, col);
         case K_TRS: return (long long) ((p->end_code - p->start_code) >> 10);
@@ -1478,6 +1515,12 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
         case K_OPRI:  snprintf (buf, n, "%ld", 60 + p->priority); break;
         case K_PRIORITY: snprintf (buf, n, "%ld", p->priority); break;
         case K_PSR:   snprintf (buf, n, "%ld", p->processor); break;
+        /* procps: the processor of a running task, "*" otherwise. */
+        case K_SGI_P:
+            if (p->state == 'R') snprintf (buf, n, "%ld", p->processor);
+            else snprintf (buf, n, "*");
+            break;
+        case K_LXC: bps_lxc_name (p, buf, n); break;
         case K_CLS:
         case K_POLICY: snprintf (buf, n, "%s", bps_policy_name (p->policy)); break;
         case K_SCHED: snprintf (buf, n, "%ld", p->policy); break;
@@ -1514,6 +1557,7 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
         case K_MINFLT: snprintf (buf, n, "%ld", p->min_flt); break;
         case K_CP: snprintf (buf, n, "%d", (int) (bps_cpu_percent (p) * 10)); break;
         case K_RBYTES: case K_WBYTES: case K_RCHARS: case K_WCHARS: case K_ROPS: case K_WOPS:
+        case K_WCBYTES:
         case K_PSS: case K_USS: case K_SIZE: case K_LUID: case K_NUMA: {
             long long v = bps_extra_value (p, col);
             if (v < 0) snprintf (buf, n, "-");

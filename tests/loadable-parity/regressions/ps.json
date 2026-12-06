@@ -19,7 +19,8 @@
     "Round 79 (r79-a3-008): POSIX -d (every process but session leaders) and -a -d, a synthetic contract plus live membership parity.",
     "Round 79 (r79-a3-009): BSD k (sort) and BSD O (preloaded format with the command name, or one-letter sort keys), a synthetic contract plus live parity.",
     "r80-a3-006: --cols/--columns/--width and an exported COLUMNS limit the output width with stdout a pipe; -w widens it to at least 132, -ww lifts it.",
-    "Round 81 (r81-a3-011): BSD m lists threads after each process, like -m."
+    "Round 81 (r81-a3-011): BSD m lists threads after each process, like -m.",
+    "r83-a3-008: -o accepts procps's documented flag, nwchan, sgi_p, wcbytes and lxc specifiers."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -501,6 +502,17 @@
         "ps"
       ],
       "script": "export LC_ALL=C\nself() { local a b c; while read -r a b c; do if [[ $a == $$ ]]; then a=SELF; fi; if [[ $b == $$ ]]; then b=SELF; fi; echo \"$a $b${c:+ $c}\"; done; }\nps m -o pid=,tid= -p $$ | self; echo \"rc=${PIPESTATUS[0]}\"\nps mo pid=,tid= -p $$ | self\nps -o pid=,tid= m -p $$ | self\nps m -o pid,lwp -p $$ | self\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r83-more-format-keys-live",
+      "kind": "parity",
+      "purpose": "r83-a3-008: ps -o flag, nwchan, sgi_p, wcbytes and lxc succeed for the shell's own process with procps's headings F, WCHAN, P, WCBYTES and LXC; nwchan and lxc print - (no visible wait address, no lxc container), sgi_p a processor number or *, wcbytes a count.",
+      "requires": [
+        "ps"
+      ],
+      "script": "export LC_ALL=C\nfor k in flag nwchan sgi_p wcbytes lxc; do out=$(ps -o \"$k\" -p $$); echo \"$k rc=$? [${out%%$'\\n'*}]\"; done\nps -o nwchan=,lxc= -p $$\nv=$(ps -o sgi_p= -p $$); [[ $v =~ ^\\ *([0-9]+|\\*)$ ]] && echo sgi_p-ok || echo \"sgi_p [$v]\"\nv=$(ps -o wcbytes= -p $$); [[ $v =~ ^\\ *([0-9]+|-)$ ]] && echo wcbytes-ok || echo \"wcbytes [$v]\"\n",
       "expected_status": 0,
       "stderr": "empty"
     }
