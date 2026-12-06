@@ -3,7 +3,8 @@
   "loadable": "top",
   "reference": "procps-ng top(1) batch output layout (procps-ng 4.0.4 on Debian), recorded as contracts: the process table and counters differ between any two runs, so in-script assertions check the layout.",
   "coverage": [
-    "procps batch layout (top/Tasks/%Cpu(s)/MiB Mem/MiB Swap/header/row), frames, -bn1 clustering, -d fractions, -p, -i (idle tasks hidden)."
+    "procps batch layout (top/Tasks/%Cpu(s)/MiB Mem/MiB Swap/header/row), frames, -bn1 clustering, -d fractions, -p, -i (idle tasks hidden).",
+    "r85-a3-015: -o accepts every field procps top lists with -O (78, in its order), sorting high to low (text in reverse order) with ties by descending PID, and a '-' prefix reverses the order but not the ties."
   ],
   "exclusions": [
     "Exact counters and process rows; interactive mode (tests/top-interactive.py); -S is accepted without effect."
@@ -44,6 +45,16 @@
       "expected_status": 0,
       "stdout": "control-both\nidle-hidden\n",
       "stderr": "empty"
+    },
+    {
+      "id": "r85_sort_fields",
+      "kind": "contract",
+      "purpose": "r85-a3-015: top -O lists procps's 78 field names and -o accepts each (here a sample, including VIRT SHR NI PR S from the default display); S puts a stopped task (T) before sleeping ones, PPID and STARTED (the newest first) sort high to low, a '-' prefix (also --sort-override=) reverses the order but keeps ties in descending PID, and VIRT orders the VIRT column; a lower-case name is still rejected. Expected values are procps-ng 4.0.4's for the same commands.",
+      "script": "top -O | wc -l | tr -d ' '\ntop -O | sed -n '1p;12p;15p;23p;28p;32p;$p'\nfor f in VIRT SHR NI PR S PPID UID TTY nTH SWAP CODE DATA nMaj Flags OOMs AGID STARTED %CUC nsPID USED; do\n  out=$(top -b -n 1 -o \"$f\" 2>&1) || echo \"rc $f\"\n  [[ $out == *'    PID USER'* && $out != *unrecognized* ]] || echo \"rejected $f\"\ndone\necho fields-done\nif top -b -n 1 -o virt >/dev/null 2>&1; then echo lower-accepted; else echo \"lower rc=$?\"; fi\nsleep 30 & S1=$!\nsleep 30 & S2=$!\nkill -STOP $S2\nnm() { local pid rest; while read -r pid rest; do case $pid in $$) echo -n \"self \";; $S1) echo -n \"s1 \";; $S2) echo -n \"s2 \";; *) echo -n \"other \";; esac; done; echo; }\ntop -b -n 1 -o S -p $S1,$S2,$$ | sed -n '8,$p' | nm\ntop -b -n 1 -o -S -p $S1,$S2,$$ | sed -n '8,$p' | nm\ntop -b -n 1 -o PPID -p $S1,$$ | sed -n '8,$p' | nm\ntop -b -n 1 --sort-override=-PPID -p $S1,$$ | sed -n '8,$p' | nm\ntop -b -n 1 -o STARTED -p $S1,$$ | sed -n '8,$p' | nm\nprev=; ok=sorted\nwhile read -r pid user pr ni virt rest; do\n  [[ -n $prev ]] && (( virt > prev )) && ok=\"unsorted $prev<$virt\"\n  prev=$virt\ndone < <(top -b -n 1 -e k -o VIRT -p $S1,$S2,$$ | sed -n '8,$p')\necho \"VIRT $ok\"\nkill -CONT $S2\nkill $S1 $S2\nwait 2>/dev/null\necho done\n",
+      "expected_status": 0,
+      "stdout": "78\nPID\nTTY\nPR\nVIRT\nSHR\nS\nnsTIME\nfields-done\nlower rc=1\ns2 s1 self \ns1 self s2 \ns1 self \nself s1 \ns1 self \nVIRT sorted\ndone\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

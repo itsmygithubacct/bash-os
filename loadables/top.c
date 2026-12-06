@@ -6,7 +6,7 @@
  *   --once / -b   one snapshot, write to stdout, exit (smoke / batch).
  *   -n COUNT      run COUNT redraws, then exit (default: forever).
  *   -d SEC        refresh interval, integer seconds (default 2).
- *   -o COL        initial sort column: cpu, mem, pid, time (default cpu).
+ *   -o COL        initial sort column: cpu, mem, pid, time or a procps field (default cpu).
  *   -r N          row cap (max process rows, default = tty rows - 7).
  *
  * Interactive keys (TUI mode):
@@ -53,6 +53,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <pwd.h>
+#include <grp.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
@@ -95,6 +96,9 @@ typedef struct {
     long  cpu_total;    /* utime + stime, current snapshot */
     long  cpu_delta;    /* (utime+stime) - prev (utime+stime) */
     double pcpu;        /* % of total cpu time in interval */
+    /* The -o key of a field beyond the built-in sorts (r85-a3-015). */
+    long long skey;
+    char  sstr[128];
 } btop_proc;
 
 /* --- system-wide snapshot ------------------------------------------------ */
@@ -117,12 +121,15 @@ typedef enum {
     BTOP_SORT__COUNT,
     /* Batch-only fields, not in the interactive cycle. */
     BTOP_SORT_CMD = BTOP_SORT__COUNT,
-    BTOP_SORT_USER
+    BTOP_SORT_USER,
+    BTOP_SORT_FIELD     /* any other procps field: btop_sort_field */
 } btop_sort;
 
-static const char *btop_sort_name[BTOP_SORT__COUNT + 2] = {
-    "CPU", "MEM", "PID", "TIME", "COMMAND", "USER"
+static const char *btop_sort_name[BTOP_SORT__COUNT + 3] = {
+    "CPU", "MEM", "PID", "TIME", "COMMAND", "USER", "FIELD"
 };
+
+static const char *btop_sort_label (int sort);
 
 /* --- prev-snapshot table (pid → prev cpu_total) ------------------------- */
 typedef struct {
@@ -495,11 +502,17 @@ btop_selected (const btop_proc *p, const int *pids, int npids, int uid_filter, i
     return 1;
 }
 
+static void btop_field_key (btop_proc *p);
+static int btop_cmp_field (const void *a, const void *b);
+
 static void
 btop_sort_procs (btop_proc *procs, int n, btop_sort sort)
 {
     int (*cmp) (const void *, const void *);
+    if (sort == BTOP_SORT_FIELD)
+        for (int i = 0; i < n; i++) btop_field_key (&procs[i]);
     switch (sort) {
+        case BTOP_SORT_FIELD: cmp = btop_cmp_field; break;
         case BTOP_SORT_MEM:  cmp = btop_cmp_mem;  break;
         case BTOP_SORT_PID:  cmp = btop_cmp_pid;  break;
         case BTOP_SORT_TIME: cmp = btop_cmp_time; break;
@@ -509,7 +522,7 @@ btop_sort_procs (btop_proc *procs, int n, btop_sort sort)
         default:             cmp = btop_cmp_cpu;  break;
     }
     qsort (procs, (size_t) n, sizeof procs[0], cmp);
-    if (btop_sort_reverse)
+    if (btop_sort_reverse && sort != BTOP_SORT_FIELD)
         for (int i = 0, j = n - 1; i < j; i++, j--) {
             btop_proc t = procs[i]; procs[i] = procs[j]; procs[j] = t;
         }
@@ -525,7 +538,7 @@ btop_print_header (FILE *fp, const btop_sys *sys, int delay_sec, btop_sort sort,
     long swap_used = sys->swap_total_kb - sys->swap_free_kb;
     fprintf (fp, "top - load %s  procs %d  sort %s  every %ds\n",
              sys->loadavg[0] ? sys->loadavg : "?", sys->nproc,
-             btop_sort_name[sort], delay_sec);
+             btop_sort_label (sort), delay_sec);
     fprintf (fp, "Mem: %ld kB total, %ld kB used, %ld kB avail\n",
              sys->mem_total_kb, mem_used, sys->mem_avail_kb);
     fprintf (fp, "Swap: %ld kB total, %ld kB used, %ld kB free\n",
@@ -561,7 +574,7 @@ btop_draw_header (bls_win *w, const btop_sys *sys, int delay_sec,
     bls_setfg (w, BLS_RGB (16, 16, 24)); bls_setbg (w, BLS_RGB (120, 200, 140));
     snprintf (bar, sizeof bar, " top  load %s  procs %d  sort %s  every %ds",
               sys->loadavg[0] ? sys->loadavg : "?", sys->nproc,
-              btop_sort_name[sort], delay_sec);
+              btop_sort_label (sort), delay_sec);
     bls_mvaddstr (w, row, 0, bar); bls_clrtoeol (w); row++;
 
     bls_attrset (w, BLS_A_NORMAL); bls_setfg (w, BLS_DEFAULT); bls_setbg (w, BLS_DEFAULT);
@@ -1061,10 +1074,10 @@ btop_run_interactive (int delay_sec, btop_sort sort, int max_iters, int row_cap,
                 btop_sort want;
                 if (got == 0) {
                     sort = (btop_sort) ((sort + 1) % BTOP_SORT__COUNT);
-                    snprintf (extra, sizeof extra, "sort → %s", btop_sort_name[sort]);
+                    snprintf (extra, sizeof extra, "sort → %s", btop_sort_label (sort));
                 } else if (got > 0 && btop_parse_sort (buf, &want) == 0) {
                     sort = want;
-                    snprintf (extra, sizeof extra, "sort → %s", btop_sort_name[sort]);
+                    snprintf (extra, sizeof extra, "sort → %s", btop_sort_label (sort));
                 } else if (got > 0)
                     snprintf (extra, sizeof extra, "invalid sort column (cpu|mem|pid|time)");
                 redraw = 1;
@@ -1147,11 +1160,367 @@ out:
 
 /* --- arg parsing -------------------------------------------------------- */
 
-static const struct { const char *field; btop_sort sort; } btop_fields[] = {
-    { "PID", BTOP_SORT_PID }, { "USER", BTOP_SORT_USER }, { "%CPU", BTOP_SORT_CPU },
-    { "TIME", BTOP_SORT_TIME }, { "TIME+", BTOP_SORT_TIME }, { "%MEM", BTOP_SORT_MEM },
-    { "RES", BTOP_SORT_MEM }, { "COMMAND", BTOP_SORT_CMD }, { NULL, 0 }
+/* procps top's fields, in its -O order (r85-a3-015). PID, USER, %CPU,
+   TIME, TIME+, %MEM, RES and COMMAND keep the built-in sorts; any other
+   field sorts on a key read from /proc for that field only: numbers
+   high to low, text in reverse order, ties by descending PID. vMj and vMn
+   use the fault totals, not the faults since the last frame. */
+enum {
+    F_PID, F_PPID, F_UID, F_USER, F_RUID, F_RUSER, F_SUID, F_SUSER, F_GID, F_GROUP,
+    F_PGRP, F_TTY, F_TPGID, F_SID, F_PR, F_NI, F_NTH, F_P, F_PCPU, F_TIME, F_TIMEP,
+    F_PMEM, F_VIRT, F_SWAP, F_RES, F_CODE, F_DATA, F_SHR, F_NMAJ, F_NMIN, F_NDRT,
+    F_S, F_COMMAND, F_WCHAN, F_FLAGS, F_CGROUPS, F_SUPGIDS, F_SUPGRPS, F_TGID,
+    F_OOMA, F_OOMS, F_ENVIRON, F_VMJ, F_VMN, F_USED, F_NSIPC, F_NSMNT, F_NSNET,
+    F_NSPID, F_NSUSER, F_NSUTS, F_LXC, F_RSAN, F_RSFD, F_RSLK, F_RSSH, F_CGNAME,
+    F_NU, F_LOGID, F_EXE, F_RSS, F_PSS, F_PSAN, F_PSFD, F_PSSH, F_USS, F_IOR,
+    F_IOROP, F_IOW, F_IOWOP, F_AGID, F_AGNI, F_STARTED, F_ELAPSED, F_CUU, F_CUC,
+    F_NSCGROUP, F_NSTIME
 };
+
+#define BTOP_F_TEXT 1   /* the key is text (sstr), else a number (skey) */
+static const struct { const char *field; btop_sort sort; int flags; } btop_fields[] = {
+    { "PID", BTOP_SORT_PID, 0 },       { "PPID", BTOP_SORT_FIELD, 0 },
+    { "UID", BTOP_SORT_FIELD, 0 },     { "USER", BTOP_SORT_USER, 0 },
+    { "RUID", BTOP_SORT_FIELD, 0 },    { "RUSER", BTOP_SORT_FIELD, BTOP_F_TEXT },
+    { "SUID", BTOP_SORT_FIELD, 0 },    { "SUSER", BTOP_SORT_FIELD, BTOP_F_TEXT },
+    { "GID", BTOP_SORT_FIELD, 0 },     { "GROUP", BTOP_SORT_FIELD, BTOP_F_TEXT },
+    { "PGRP", BTOP_SORT_FIELD, 0 },    { "TTY", BTOP_SORT_FIELD, 0 },
+    { "TPGID", BTOP_SORT_FIELD, 0 },   { "SID", BTOP_SORT_FIELD, 0 },
+    { "PR", BTOP_SORT_FIELD, 0 },      { "NI", BTOP_SORT_FIELD, 0 },
+    { "nTH", BTOP_SORT_FIELD, 0 },     { "P", BTOP_SORT_FIELD, 0 },
+    { "%CPU", BTOP_SORT_CPU, 0 },      { "TIME", BTOP_SORT_TIME, 0 },
+    { "TIME+", BTOP_SORT_TIME, 0 },    { "%MEM", BTOP_SORT_MEM, 0 },
+    { "VIRT", BTOP_SORT_FIELD, 0 },    { "SWAP", BTOP_SORT_FIELD, 0 },
+    { "RES", BTOP_SORT_MEM, 0 },       { "CODE", BTOP_SORT_FIELD, 0 },
+    { "DATA", BTOP_SORT_FIELD, 0 },    { "SHR", BTOP_SORT_FIELD, 0 },
+    { "nMaj", BTOP_SORT_FIELD, 0 },    { "nMin", BTOP_SORT_FIELD, 0 },
+    { "nDRT", BTOP_SORT_FIELD, 0 },    { "S", BTOP_SORT_FIELD, 0 },
+    { "COMMAND", BTOP_SORT_CMD, 0 },   { "WCHAN", BTOP_SORT_FIELD, BTOP_F_TEXT },
+    { "Flags", BTOP_SORT_FIELD, 0 },   { "CGROUPS", BTOP_SORT_FIELD, BTOP_F_TEXT },
+    { "SUPGIDS", BTOP_SORT_FIELD, BTOP_F_TEXT }, { "SUPGRPS", BTOP_SORT_FIELD, BTOP_F_TEXT },
+    { "TGID", BTOP_SORT_FIELD, 0 },    { "OOMa", BTOP_SORT_FIELD, 0 },
+    { "OOMs", BTOP_SORT_FIELD, 0 },    { "ENVIRON", BTOP_SORT_FIELD, BTOP_F_TEXT },
+    { "vMj", BTOP_SORT_FIELD, 0 },     { "vMn", BTOP_SORT_FIELD, 0 },
+    { "USED", BTOP_SORT_FIELD, 0 },    { "nsIPC", BTOP_SORT_FIELD, 0 },
+    { "nsMNT", BTOP_SORT_FIELD, 0 },   { "nsNET", BTOP_SORT_FIELD, 0 },
+    { "nsPID", BTOP_SORT_FIELD, 0 },   { "nsUSER", BTOP_SORT_FIELD, 0 },
+    { "nsUTS", BTOP_SORT_FIELD, 0 },   { "LXC", BTOP_SORT_FIELD, BTOP_F_TEXT },
+    { "RSan", BTOP_SORT_FIELD, 0 },    { "RSfd", BTOP_SORT_FIELD, 0 },
+    { "RSlk", BTOP_SORT_FIELD, 0 },    { "RSsh", BTOP_SORT_FIELD, 0 },
+    { "CGNAME", BTOP_SORT_FIELD, BTOP_F_TEXT }, { "NU", BTOP_SORT_FIELD, 0 },
+    { "LOGID", BTOP_SORT_FIELD, 0 },   { "EXE", BTOP_SORT_FIELD, BTOP_F_TEXT },
+    { "RSS", BTOP_SORT_FIELD, 0 },     { "PSS", BTOP_SORT_FIELD, 0 },
+    { "PSan", BTOP_SORT_FIELD, 0 },    { "PSfd", BTOP_SORT_FIELD, 0 },
+    { "PSsh", BTOP_SORT_FIELD, 0 },    { "USS", BTOP_SORT_FIELD, 0 },
+    { "ioR", BTOP_SORT_FIELD, 0 },     { "ioRop", BTOP_SORT_FIELD, 0 },
+    { "ioW", BTOP_SORT_FIELD, 0 },     { "ioWop", BTOP_SORT_FIELD, 0 },
+    { "AGID", BTOP_SORT_FIELD, 0 },    { "AGNI", BTOP_SORT_FIELD, 0 },
+    { "STARTED", BTOP_SORT_FIELD, 0 }, { "ELAPSED", BTOP_SORT_FIELD, 0 },
+    { "%CUU", BTOP_SORT_FIELD, 0 },    { "%CUC", BTOP_SORT_FIELD, 0 },
+    { "nsCGROUP", BTOP_SORT_FIELD, 0 }, { "nsTIME", BTOP_SORT_FIELD, 0 },
+    { NULL, 0, 0 }
+};
+static int btop_sort_field;   /* btop_fields index of a BTOP_SORT_FIELD sort */
+
+static const char *
+btop_sort_label (int sort)
+{
+    return sort == BTOP_SORT_FIELD ? btop_fields[btop_sort_field].field : btop_sort_name[sort];
+}
+
+/* /proc/PID/NAME (a thread's under -H) into BUF; its length, or -1. */
+static ssize_t
+btop_proc_read (const btop_proc *p, const char *name, char *buf, size_t size)
+{
+    char path[128];
+    if (p->tgid > 0 && p->tgid != p->pid)
+        snprintf (path, sizeof path, "/proc/%d/task/%d/%s", p->tgid, p->pid, name);
+    else
+        snprintf (path, sizeof path, "/proc/%d/%s", p->pid, name);
+    buf[0] = '\0';
+    int fd = open (path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t n = read (fd, buf, size - 1);
+    close (fd);
+    if (n < 0) n = 0;
+    buf[n] = '\0';
+    return n;
+}
+
+/* The NTH number (from 0) after "KEY:" on its line of BUF; 0 if absent. */
+static long long
+btop_kv (const char *buf, const char *key, int nth)
+{
+    size_t kl = strlen (key);
+    for (const char *l = buf; *l; ) {
+        if (!strncmp (l, key, kl) && l[kl] == ':') {
+            const char *q = l + kl + 1;
+            long long v = 0;
+            for (int i = 0; i <= nth; i++) {
+                char *e;
+                v = strtoll (q, &e, 10);
+                if (e == q) return 0;
+                q = e;
+            }
+            return v;
+        }
+        const char *nl = strchr (l, '\n');
+        if (!nl) break;
+        l = nl + 1;
+    }
+    return 0;
+}
+
+/* The text after "KEY:" on its line, blanks trimmed, into OUT. */
+static void
+btop_kv_text (const char *buf, const char *key, char *out, size_t n)
+{
+    size_t kl = strlen (key);
+    out[0] = '\0';
+    for (const char *l = buf; *l; ) {
+        if (!strncmp (l, key, kl) && l[kl] == ':') {
+            const char *q = l + kl + 1;
+            while (*q == ' ' || *q == '\t') q++;
+            size_t len = strcspn (q, "\n");
+            while (len && (q[len - 1] == ' ' || q[len - 1] == '\t')) len--;
+            snprintf (out, n, "%.*s", (int) len, q);
+            return;
+        }
+        const char *nl = strchr (l, '\n');
+        if (!nl) break;
+        l = nl + 1;
+    }
+}
+
+static long long
+btop_ns_inode (const btop_proc *p, const char *ns)
+{
+    char path[128];
+    struct stat st;
+    if (p->tgid > 0 && p->tgid != p->pid)
+        snprintf (path, sizeof path, "/proc/%d/task/%d/ns/%s", p->tgid, p->pid, ns);
+    else
+        snprintf (path, sizeof path, "/proc/%d/ns/%s", p->pid, ns);
+    return stat (path, &st) == 0 ? (long long) st.st_ino : 0;
+}
+
+/* The NUMA node of CPU, or -1. */
+static long long
+btop_cpu_node (long cpu)
+{
+    char path[96];
+    snprintf (path, sizeof path, "/sys/devices/system/cpu/cpu%ld", cpu);
+    DIR *d = opendir (path);
+    if (!d) return -1;
+    long long node = -1;
+    struct dirent *de;
+    while ((de = readdir (d)))
+        if (!strncmp (de->d_name, "node", 4) && isdigit ((unsigned char) de->d_name[4])) {
+            node = atoll (de->d_name + 4);
+            break;
+        }
+    closedir (d);
+    return node;
+}
+
+/* Lifetime CPU share in thousandths of a percent (%CUU, %CUC). */
+static long long
+btop_life_cpu (const long long *f)
+{
+    long hz = sysconf (_SC_CLK_TCK);
+    if (hz <= 0) hz = 100;
+    double up = 0;
+    FILE *fp = fopen ("/proc/uptime", "re");
+    if (fp) { if (fscanf (fp, "%lf", &up) != 1) up = 0; fclose (fp); }
+    double elapsed = up - (double) f[22] / hz;
+    if (elapsed <= 0) return 0;
+    double m = (double) (f[14] + f[15] + f[16] + f[17]) * 100000.0 / hz / elapsed;
+    return m > 99999.0 ? 99999 : (long long) m;
+}
+
+static void
+btop_field_key (btop_proc *p)
+{
+    int id = btop_sort_field;
+    char buf[BTOP_BUF];
+    long long f[53];
+    long page_kb = btop_page_size () / 1024;
+    p->skey = 0;
+    p->sstr[0] = '\0';
+
+    /* The whole stat line, numbered as proc(5) from (4) ppid on. */
+    memset (f, 0, sizeof f);
+    if (btop_proc_read (p, "stat", buf, sizeof buf) > 0) {
+        char *q = strrchr (buf, ')');
+        if (q && q[1] == ' ' && q[2]) {
+            q += 3;
+            for (int i = 4; i < 53; i++) {
+                while (*q == ' ') q++;
+                if (!*q || *q == '\n') break;
+                char *e;
+                f[i] = strtoll (q, &e, 10);
+                if (e == q) break;
+                q = e;
+            }
+        }
+    }
+    switch (id) {
+    case F_PPID:  p->skey = p->ppid; return;
+    case F_PGRP:  p->skey = f[5]; return;
+    case F_SID:   p->skey = f[6]; return;
+    case F_TTY:   p->skey = f[7]; return;
+    case F_TPGID: p->skey = f[8]; return;
+    case F_FLAGS: p->skey = f[9]; return;
+    case F_NMIN: case F_VMN: p->skey = f[10]; return;
+    case F_NMAJ: case F_VMJ: p->skey = f[12]; return;
+    case F_PR:    p->skey = p->prio; return;
+    case F_NI:    p->skey = p->nice; return;
+    case F_NTH:   p->skey = f[20]; return;
+    case F_P:     p->skey = f[39]; return;
+    case F_NU:    p->skey = btop_cpu_node ((long) f[39]); return;
+    case F_STARTED: p->skey = (long long) p->starttime; return;
+    case F_ELAPSED: p->skey = -(long long) p->starttime; return;
+    case F_CUC:   p->skey = btop_life_cpu (f); return;
+    case F_CUU:   f[16] = f[17] = 0; p->skey = btop_life_cpu (f); return;
+    case F_VIRT:  p->skey = p->vsize_bytes / 1024; return;
+    case F_S:     p->skey = (unsigned char) p->state; return;
+    case F_TGID:  p->skey = p->tgid > 0 ? p->tgid : p->pid; return;
+    case F_LXC:   snprintf (p->sstr, sizeof p->sstr, "-"); return;
+    case F_NSIPC:  p->skey = btop_ns_inode (p, "ipc"); return;
+    case F_NSMNT:  p->skey = btop_ns_inode (p, "mnt"); return;
+    case F_NSNET:  p->skey = btop_ns_inode (p, "net"); return;
+    case F_NSPID:  p->skey = btop_ns_inode (p, "pid"); return;
+    case F_NSUSER: p->skey = btop_ns_inode (p, "user"); return;
+    case F_NSUTS:  p->skey = btop_ns_inode (p, "uts"); return;
+    case F_NSCGROUP: p->skey = btop_ns_inode (p, "cgroup"); return;
+    case F_NSTIME: p->skey = btop_ns_inode (p, "time"); return;
+    case F_CODE: case F_DATA: case F_SHR: case F_NDRT: {
+        long long m[7] = { 0 };
+        if (btop_proc_read (p, "statm", buf, sizeof buf) > 0)
+            sscanf (buf, "%lld %lld %lld %lld %lld %lld %lld",
+                    &m[0], &m[1], &m[2], &m[3], &m[4], &m[5], &m[6]);
+        p->skey = id == F_SHR ? m[2] * page_kb : id == F_CODE ? m[3] * page_kb
+                : id == F_DATA ? m[5] * page_kb : m[6];
+        return;
+    }
+    case F_OOMA: case F_OOMS: case F_AGID: case F_AGNI: case F_LOGID: {
+        btop_proc_read (p, id == F_OOMA ? "oom_score_adj" : id == F_OOMS ? "oom_score"
+                        : id == F_LOGID ? "loginuid" : "autogroup", buf, sizeof buf);
+        if (id == F_AGID || id == F_AGNI) {
+            int ag = -1, ni = 0;
+            if (sscanf (buf, "/autogroup-%d nice %d", &ag, &ni) < 1) ag = -1;
+            p->skey = id == F_AGID ? ag : ni;
+        } else if (id == F_LOGID)
+            p->skey = buf[0] ? (long long) (int) strtoul (buf, NULL, 10) : -1;
+        else
+            p->skey = strtoll (buf, NULL, 10);
+        return;
+    }
+    case F_UID: case F_RUID: case F_SUID: case F_GID: case F_SWAP: case F_USED:
+    case F_RSAN: case F_RSFD: case F_RSLK: case F_RSSH: case F_RSS:
+    case F_RUSER: case F_SUSER: case F_GROUP: case F_SUPGIDS: case F_SUPGRPS:
+        btop_proc_read (p, "status", buf, sizeof buf);
+        switch (id) {
+        case F_UID:  p->skey = btop_kv (buf, "Uid", 1); return;
+        case F_RUID: p->skey = btop_kv (buf, "Uid", 0); return;
+        case F_SUID: p->skey = btop_kv (buf, "Uid", 2); return;
+        case F_GID:  p->skey = btop_kv (buf, "Gid", 1); return;
+        case F_SWAP: p->skey = btop_kv (buf, "VmSwap", 0); return;
+        case F_USED: p->skey = btop_kv (buf, "VmRSS", 0) + btop_kv (buf, "VmSwap", 0); return;
+        case F_RSAN: p->skey = btop_kv (buf, "RssAnon", 0); return;
+        case F_RSFD: p->skey = btop_kv (buf, "RssFile", 0); return;
+        case F_RSLK: p->skey = btop_kv (buf, "VmLck", 0); return;
+        case F_RSSH: p->skey = btop_kv (buf, "RssShmem", 0); return;
+        case F_RSS:  p->skey = btop_kv (buf, "VmRSS", 0); return;
+        case F_RUSER: case F_SUSER:
+            snprintf (p->sstr, sizeof p->sstr, "%s",
+                      btop_user ((uid_t) btop_kv (buf, "Uid", id == F_RUSER ? 0 : 2)));
+            return;
+        case F_GROUP: {
+            gid_t g = (gid_t) btop_kv (buf, "Gid", 1);
+            struct group *gr = getgrgid (g);
+            if (gr) snprintf (p->sstr, sizeof p->sstr, "%s", gr->gr_name);
+            else snprintf (p->sstr, sizeof p->sstr, "%u", (unsigned) g);
+            return;
+        }
+        case F_SUPGIDS: case F_SUPGRPS: {
+            char ids[512];
+            btop_kv_text (buf, "Groups", ids, sizeof ids);
+            if (id == F_SUPGIDS) { snprintf (p->sstr, sizeof p->sstr, "%s", ids); return; }
+            size_t at = 0;
+            for (char *sv = NULL, *t = strtok_r (ids, " ", &sv); t && at + 1 < sizeof p->sstr;
+                 t = strtok_r (NULL, " ", &sv)) {
+                struct group *gr = getgrgid ((gid_t) strtoul (t, NULL, 10));
+                int w = snprintf (p->sstr + at, sizeof p->sstr - at, "%s%s", at ? "," : "",
+                                  gr ? gr->gr_name : t);
+                if (w < 0) break;
+                at += (size_t) w < sizeof p->sstr - at ? (size_t) w : sizeof p->sstr - at - 1;
+            }
+            return;
+        }
+        }
+        return;
+    case F_PSS: case F_PSAN: case F_PSFD: case F_PSSH: case F_USS:
+        btop_proc_read (p, "smaps_rollup", buf, sizeof buf);
+        p->skey = id == F_PSS ? btop_kv (buf, "Pss", 0) : id == F_PSAN ? btop_kv (buf, "Pss_Anon", 0)
+                : id == F_PSFD ? btop_kv (buf, "Pss_File", 0) : id == F_PSSH ? btop_kv (buf, "Pss_Shmem", 0)
+                : btop_kv (buf, "Private_Clean", 0) + btop_kv (buf, "Private_Dirty", 0);
+        return;
+    case F_IOR: case F_IOROP: case F_IOW: case F_IOWOP:
+        btop_proc_read (p, "io", buf, sizeof buf);
+        p->skey = btop_kv (buf, id == F_IOR ? "read_bytes" : id == F_IOW ? "write_bytes"
+                           : id == F_IOROP ? "syscr" : "syscw", 0);
+        return;
+    case F_WCHAN:
+        btop_proc_read (p, "wchan", buf, sizeof buf);
+        snprintf (p->sstr, sizeof p->sstr, "%s", strcmp (buf, "0") ? buf : "");
+        return;
+    case F_CGROUPS: case F_CGNAME: {
+        ssize_t n = btop_proc_read (p, "cgroup", buf, sizeof buf);
+        if (n <= 0) return;
+        if (id == F_CGNAME) {
+            buf[strcspn (buf, "\n")] = '\0';
+            char *slash = strrchr (buf, '/');
+            snprintf (p->sstr, sizeof p->sstr, "%s", slash ? slash + 1 : "");
+            return;
+        }
+        while (n > 0 && buf[n - 1] == '\n') buf[--n] = '\0';
+        for (ssize_t i = 0; i < n; i++) if (buf[i] == '\n') buf[i] = ',';
+        snprintf (p->sstr, sizeof p->sstr, "%s", buf);
+        return;
+    }
+    case F_ENVIRON: {
+        ssize_t n = btop_proc_read (p, "environ", buf, sizeof p->sstr);
+        for (ssize_t i = 0; i < n; i++) if (!buf[i]) buf[i] = ' ';
+        snprintf (p->sstr, sizeof p->sstr, "%s", n > 0 ? buf : "");
+        return;
+    }
+    case F_EXE: {
+        char path[96];
+        if (p->tgid > 0 && p->tgid != p->pid)
+            snprintf (path, sizeof path, "/proc/%d/task/%d/exe", p->tgid, p->pid);
+        else
+            snprintf (path, sizeof path, "/proc/%d/exe", p->pid);
+        ssize_t n = readlink (path, p->sstr, sizeof p->sstr - 1);
+        p->sstr[n > 0 ? n : 0] = '\0';
+        return;
+    }
+    }
+}
+
+static int
+btop_cmp_field (const void *a, const void *b)
+{
+    const btop_proc *p = a, *q = b;
+    int c;
+    if (btop_fields[btop_sort_field].flags & BTOP_F_TEXT)
+        c = strcmp (q->sstr, p->sstr);
+    else
+        c = p->skey < q->skey ? 1 : p->skey > q->skey ? -1 : 0;
+    /* '-' turns the order around but, as in procps, not the ties. */
+    if (c) return btop_sort_reverse ? -c : c;
+    return q->pid - p->pid;
+}
 
 static int
 btop_parse_sort (const char *s, btop_sort *out)
@@ -1163,6 +1532,7 @@ btop_parse_sort (const char *s, btop_sort *out)
     for (int i = 0; btop_fields[i].field; i++)
         if (!strcmp (s, btop_fields[i].field)) {
             *out = btop_fields[i].sort;
+            btop_sort_field = i;
             return 0;
         }
     if (!strcasecmp (s, "cpu"))  { *out = BTOP_SORT_CPU;  return 0; }
@@ -1391,11 +1761,12 @@ char *top_doc[] = {
     "    -n COUNT      interactive redraws, batch frames, --once row cap.",
     "    -d SEC        refresh interval, 1..3599 seconds; -b also takes",
     "                  fractions such as 0.5. Default 2, or 3 with -b.",
-    "    -O, --list-fields  print the available sort fields",
+    "    -O, --list-fields  print the field names -o accepts",
     "    -V, --version      print the procps version",
-    "    -o [+-]COL    initial sort: cpu | mem | pid | time (also %CPU, %MEM,",
-    "                  RES, PID, TIME+, USER, COMMAND). Default cpu. A '-'",
-    "                  prefix sorts low to high, '+' high to low.",
+    "    -o [+-]COL    initial sort: cpu | mem | pid | time, or a field name",
+    "                  from -O (%CPU, %MEM, VIRT, SHR, PR, NI, S, PPID ...).",
+    "                  Default cpu. A '-' prefix sorts low to high, '+' high",
+    "                  to low.",
     "    -r N          cap process rows shown (0: available terminal rows).",
     "    -w [N]        batch line width (default COLUMNS, else 80; -w alone 512).",
     "    -p PID,...    only these processes.   -u/-U USER  only one user's.",
