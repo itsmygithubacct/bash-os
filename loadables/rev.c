@@ -105,12 +105,20 @@ br_process (FILE *f)
             break;
         }
     }
+    int read_errno = (!out_failed && ferror (f)) ? (errno ? errno : EIO) : 0;
     free (line);
     free (rev);
     if (!out_failed && used && fwrite (output, 1, used, stdout) != used)
         out_failed = 1;
     if (out_failed || ferror (stdout) || fflush (stdout) == EOF) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        return EXECUTION_FAILURE;
+    }
+    /* A read error (a directory operand gives EISDIR) is fatal, in
+       util-linux rev's words; later operands are not read (round 79,
+       a3-003). Output already reversed is flushed first. */
+    if (read_errno) {
+        builtin_error ("fgetwc() failed: %s", strerror (read_errno));
         return EXECUTION_FAILURE;
     }
     return EXECUTION_SUCCESS;
