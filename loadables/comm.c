@@ -175,17 +175,26 @@ bc_swap_line (struct bc_line *a, struct bc_line *b)
 }
 
 static int
-bc_advance (FILE *f, struct bc_line *line, struct bc_line *prev, int file_no,
+bc_advance (FILE *f, struct bc_line *line, struct bc_line *prev,
+            struct bc_line *prev2, int file_no,
             int delim, enum bc_order_mode mode, int seen_unpairable,
             int issued[2], int *disorder)
 {
-    /* Keep the previous record by swapping reusable getdelim buffers.
+    /* Keep the last two records by rotating reusable getdelim buffers.
        Copying every line allocated ~15k blocks on the published fixture. */
+    bc_swap_line (prev2, prev);
     bc_swap_line (prev, line);
 
     ssize_t n = bc_read_record (line, f, delim);
-    if (n == -1)
+    if (n == -1) {
+        /* As GNU comm does: at end of file re-check the last two lines,
+           since an unpairable line may have turned up after they were
+           first compared (disorder right after a common line). */
+        if (prev2->len >= 0 && prev->len >= 0)
+            return bc_check_order (prev2, prev, file_no, delim, mode,
+                                   seen_unpairable, issued, disorder);
         return EXECUTION_SUCCESS;
+    }
     return bc_check_order (prev, line, file_no, delim, mode, seen_unpairable,
                            issued, disorder);
 }
@@ -195,7 +204,8 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
         const char *sep, int delim, enum bc_order_mode order_mode)
 {
     struct bc_line la = {0}, lb = {0}, prev_a = {0}, prev_b = {0};
-    prev_a.len = prev_b.len = -1;
+    struct bc_line prev2_a = {0}, prev2_b = {0};
+    prev_a.len = prev_b.len = prev2_a.len = prev2_b.len = -1;
     ssize_t na = bc_read_record (&la, fa, delim);
     ssize_t nb = bc_read_record (&lb, fb, delim);
     unsigned long total[3] = {0, 0, 0};
@@ -217,7 +227,7 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
                 bc_write_record (&ob, la.buf, (size_t)la.len, delim);
             if (out_err)
                 break;
-            if (bc_advance (fa, &la, &prev_a, 1, delim, order_mode,
+            if (bc_advance (fa, &la, &prev_a, &prev2_a, 1, delim, order_mode,
                             seen_unpairable, issued, &disorder) != EXECUTION_SUCCESS)
                 goto fail;
             na = la.len;
@@ -230,7 +240,7 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
             }
             if (out_err)
                 break;
-            if (bc_advance (fb, &lb, &prev_b, 2, delim, order_mode,
+            if (bc_advance (fb, &lb, &prev_b, &prev2_b, 2, delim, order_mode,
                             seen_unpairable, issued, &disorder) != EXECUTION_SUCCESS)
                 goto fail;
             nb = lb.len;
@@ -242,11 +252,11 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
             }
             if (out_err)
                 break;
-            if (bc_advance (fa, &la, &prev_a, 1, delim, order_mode,
+            if (bc_advance (fa, &la, &prev_a, &prev2_a, 1, delim, order_mode,
                             seen_unpairable, issued, &disorder) != EXECUTION_SUCCESS)
                 goto fail;
             na = la.len;
-            if (bc_advance (fb, &lb, &prev_b, 2, delim, order_mode,
+            if (bc_advance (fb, &lb, &prev_b, &prev2_b, 2, delim, order_mode,
                             seen_unpairable, issued, &disorder) != EXECUTION_SUCCESS)
                 goto fail;
             nb = lb.len;
@@ -279,11 +289,13 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
     else if (disorder)
         builtin_error ("input is not in sorted order");
     free (la.buf); free (lb.buf); free (prev_a.buf); free (prev_b.buf);
+    free (prev2_a.buf); free (prev2_b.buf);
     return (out_err || disorder) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 
 fail:
     bc_ob_flush (&ob);
     free (la.buf); free (lb.buf); free (prev_a.buf); free (prev_b.buf);
+    free (prev2_a.buf); free (prev2_b.buf);
     return EXECUTION_FAILURE;
 }
 

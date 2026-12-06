@@ -63,5 +63,22 @@ else
   no "held rc=$rc err=$(tr '\n' ' ' <"$d/h.err")"
 fi
 
+# r78-a3-002: disorder right after a common line is found when the next
+# unpairable line turns up (GNU re-checks the last two lines at EOF).
+printf 'b\na\n' > u1; printf 'b\nc\nd\n' > c2
+LC_ALL=C B comm u1 c2 >"$d/u.out" 2>"$d/u.err"; rc=$?
+[[ $rc == 1 ]] && grep -q 'file 1 is not in sorted order' "$d/u.err" \
+  && grep -q 'input is not in sorted order' "$d/u.err" \
+  && [[ $(cat "$d/u.out") == "$(printf '\t\tb\na\n\tc\n\td')" ]] \
+  && ok "unsorted after a common line fails" \
+  || no "after-common rc=$rc err=$(tr '\n' ' ' <"$d/u.err")"
+LC_ALL=C B comm --nocheck-order u1 c2 >/dev/null 2>"$d/u.err"; rc=$?
+[[ $rc == 0 && ! -s $d/u.err ]] && ok "--nocheck-order stays quiet after a common line" \
+  || no "nocheck rc=$rc err=$(cat "$d/u.err")"
+printf 'b\na\n' > u3; printf 'b\na\nz\n' > c3
+LC_ALL=C B comm u3 c3 >/dev/null 2>"$d/u.err"; rc=$?
+[[ $rc == 0 && ! -s $d/u.err ]] && ok "disorder paired in both files is not reported (as GNU)" \
+  || no "paired rc=$rc err=$(cat "$d/u.err")"
+
 echo "comm-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))
