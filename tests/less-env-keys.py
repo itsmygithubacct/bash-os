@@ -227,6 +227,16 @@ class LessKeys(LessCase):
                 run(command, keys + ["q"], self.root)
                 self.assertEqual((self.root / "args").read_text().strip(), expect)
 
+    def test_shell_command_output(self):
+        """r80-a2-011: the output of !command stays on the screen with
+        "!done  (press RETURN)" under it; the page comes back after a key,
+        and a key other than RETURN is the next command."""
+        raw, status = run("less f60", ["!echo shell-$((6*7))\r", "G", "q"], self.root)
+        after = raw[raw.index(b"shell-42"):]
+        self.assertIn(b"!done  (press RETURN)", after)
+        self.assertLess(after.index(b"!done  (press RETURN)"), after.index(b"\033[H\033[J"))
+        self.assertIn("(END)", prompts(raw)[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

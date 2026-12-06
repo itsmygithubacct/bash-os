@@ -80,9 +80,19 @@ bl_intr_check (void)
     if (bl_intr && bl_intr_jmp) siglongjmp (*bl_intr_jmp, 1);
 }
 
+/* A key read at "(press RETURN)" that is not RETURN: less 668 runs it as
+   the next command. */
+static int bl_unget_key = -1;
+
 static int
 bl_less_key (int tty)
 {
+    if (bl_unget_key >= 0)
+    {
+        int k = bl_unget_key;
+        bl_unget_key = -1;
+        return k;
+    }
     sigjmp_buf here;
     sigjmp_buf *outer = bl_intr_jmp;
     if (sigsetjmp (here, 1))
@@ -2246,7 +2256,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
             waiting.c_cc[VINTR] = _POSIX_VDISABLE;
             tcsetattr (tty, TCSANOW, &waiting);
         }
-        while (!bl_resize_seen && !bl_intr && !bl_key_pending ())
+        while (!bl_resize_seen && !bl_intr && bl_unget_key < 0 && !bl_key_pending ())
         {
             struct pollfd pfd = { .fd = tty, .events = POLLIN, .revents = 0 };
             int ready = poll (&pfd, 1, 100);
@@ -2501,7 +2511,21 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
         else if ((c == '!' || c == 'v') && !getenv ("LESSSECURE")) {
             char cmd[4096];
             if (c == '!' && bl_prompt_line (tty, "!", cmd, sizeof cmd) == 0)
+            {
+                /* As in less 668: the command's output is left on the
+                   terminal's own screen, under the "!command" line, and
+                   "!done (press RETURN)" waits before the page comes
+                   back; any other key is the next command (r80-a2-011). */
+                if (enter && leave) bl_write (tty, leave);
                 bl_run_command (tty, have_termios ? &old : NULL, &raw, cmd, NULL);
+                fflush (stdout);
+                bl_write (tty, "!done  (press RETURN)");
+                int k = bl_less_key (tty);
+                if (k != BL_KEY_RET && k != ' ' && k != BL_KEY_INTR && k != BL_KEY_NONE)
+                    bl_unget_key = k;
+                bl_write (tty, "\r\n");
+                if (enter && leave) bl_write (tty, enter);
+            }
             if (c == 'v' && name) {
                 /* LESSEDIT, by default "%E ?lm+%lm. %g": the editor, the
                    middle line of the screen and the file (r77-a2-012). */
@@ -2520,8 +2544,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
                 }
                 free (editor);
                 free (proto);
+                notice = "(press RETURN)";
             }
-            notice = "(press RETURN)";
         }
         else if (c == '/' || c == '?')
         {
@@ -2673,6 +2697,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE *stream)
     if (have_termios) tcsetattr (tty, TCSANOW, &old);
     if (have_int) sigaction (SIGINT, &old_int, NULL);
     bl_intr = 0;
+    bl_unget_key = -1;
     if (have_tstp) sigaction (SIGTSTP, &old_tstp, NULL);
     bl_sus_tty = saved_sus_tty;
     bl_hist_save ();
