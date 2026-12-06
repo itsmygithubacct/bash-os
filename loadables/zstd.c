@@ -94,6 +94,7 @@ static unsigned zs_ldm_log;
 static struct { ZSTD_cParameter p; int v; } zs_cpar[16];
 static int zs_ncpar;
 static unsigned zs_cwlog;           /* the window log asked for, or 0 */
+static int zs_no_dictid;            /* --no-dictID: frames omit the dictionary ID */
 
 /* The window size a zstd frame header declares, as ZSTD_getFrameHeader
    reports it; 0 when H (N bytes) is not a whole zstd frame header. */
@@ -402,6 +403,8 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
          of a regular input file in the frame header (x3-038). */
       if (!zs.isError (r))
         r = zs.CCtx_setParameter (cs, ZSTD_c_checksumFlag, check);
+      if (!zs.isError (r) && zs_no_dictid)
+        r = zs.CCtx_setParameter (cs, ZSTD_c_dictIDFlag, 0);
       if (!zs.isError (r) && pledged >= 0)
         r = zs.CCtx_setPledgedSrcSize (cs, (unsigned long long) pledged);
       if (!zs.isError (r))
@@ -531,7 +534,9 @@ done:
 /* The operands left once symbolic links are skipped (bashos_zstd_run). */
 static WORD_LIST *zs_operands;
 
-struct zs_opts { int level, decompress, to_stdout, force, remove, quiet, no_content_size, check, test, recursive, exclude_compressed; const char *outname, *output_dir; long long stream_size; };
+/* pass_through: 1 or 0 for --[no-]pass-through, -1 for zstd's default
+   (on for -dcf to standard output). */
+struct zs_opts { int level, decompress, to_stdout, force, remove, quiet, no_content_size, check, test, recursive, exclude_compressed, pass_through; const char *outname, *output_dir; long long stream_size; };
 
 /* Compress or decompress one input to its target. Returns 0 or -1. */
 static int
@@ -612,7 +617,8 @@ zs_one (const char *src, const struct zs_opts *o)
   if (o->test && (sink = open ("/dev/null", O_WRONLY)) < 0)
     { builtin_error ("/dev/null: %s", strerror (errno)); goto out; }
   if (zs_stream (in_fd, o->test ? sink : to_stdout ? 1 : out_fd, o->decompress || o->test, o->level,
-                 !o->test && o->force && (o->to_stdout || (from_stdin && !o->outname)),
+                 !o->test && (o->pass_through >= 0 ? o->pass_through
+                              : o->force && (o->to_stdout || (from_stdin && !o->outname))),
                  o->no_content_size, o->check,
                  !from_stdin && S_ISREG (st.st_mode) ? (long long) st.st_size : o->stream_size,
                  src, to_stdout ? "stdout" : target) < 0) goto out;
@@ -894,11 +900,11 @@ int
 bashos_zstd_run (WORD_LIST *list, int cat_mode)
 {
   struct zs_opts o = { .level = ZS_DEFAULT_LEVEL, .decompress = cat_mode, .to_stdout = cat_mode,
-                       .force = cat_mode, .check = 1, .stream_size = -1 };
+                       .force = cat_mode, .check = 1, .stream_size = -1, .pass_through = -1 };
   WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0;
   const char *dict_file = NULL; size_t maxdict = 112640; unsigned long_log = 0;
   zs_dict = NULL; zs_dict_size = 0; zs_prefix = 0; zs_memlimit = 0;
-  zs_ldm = 0; zs_ldm_log = 0; zs_ncpar = 0; zs_cwlog = 0;
+  zs_ldm = 0; zs_ldm_log = 0; zs_ncpar = 0; zs_cwlog = 0; zs_no_dictid = 0;
   /* ZSTD_CLEVEL: the default level, below the command line's. */
   const char *env_level = cat_mode ? NULL : getenv ("ZSTD_CLEVEL");
   if (env_level && *env_level)
@@ -947,6 +953,23 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           o.stream_size = size << shift; continue;
         }
       if (strcmp (w, "--recursive") == 0) { o.recursive = 1; continue; }
+      /* r83-a3-010: --[no-]pass-through copies input that is not zstd
+         unchanged (or not), whatever -c and -f say; --no-dictID leaves
+         the dictionary ID out of the frame header. */
+      if (!strcmp (w, "--pass-through")) { o.pass_through = 1; continue; }
+      if (!strcmp (w, "--no-pass-through")) { o.pass_through = 0; continue; }
+      if (!strcmp (w, "--no-dictID")) { zs_no_dictid = 1; continue; }
+      /* Block, literal and scheduling tuning: libzstd's defaults stand, but
+         a malformed size is zstd's error. */
+      if (!strcmp (w, "--compress-literals") || !strcmp (w, "--no-compress-literals")
+          || !strcmp (w, "--priority=rt"))
+        continue;
+      if (!strncmp (w, "--block-size=", 13) || !strncmp (w, "--target-compressed-block-size=", 31))
+        {
+          unsigned v;
+          if (zs_u32 (strchr (w, '=') + 1, &v)) return EXECUTION_FAILURE;
+          continue;
+        }
       if (strcmp (w, "--ultra") == 0) { ultra = 1; continue; }
       /* The decoder's memory limit (r81-a3-008): --memory=N, --memlimit=N
          (or the value as the next word), and -MN below. As zstd reads
@@ -1131,7 +1154,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           if (in < 0) { builtin_error ("can't stat %s : %s -- ignored", src, strerror (errno)); status = EXECUTION_FAILURE; continue; }
           if (fstat (in, &st) < 0 || S_ISDIR (st.st_mode))
             { builtin_error ("%s: is a directory", src); status = EXECUTION_FAILURE; if (!stdin_src) close (in); continue; }
-          if (zs_stream (in, out, o.decompress, o.level, 0, o.no_content_size, o.check,
+          if (zs_stream (in, out, o.decompress, o.level, o.decompress && o.pass_through > 0, o.no_content_size, o.check,
                          !stdin_src && S_ISREG (st.st_mode) && !o.decompress ? (long long) st.st_size : -1, src, o.outname) < 0)
             status = EXECUTION_FAILURE;
           if (!stdin_src) close (in);
@@ -1195,6 +1218,9 @@ char *zstd_doc[] = {
   "               (27 by default); a window above 2^27 needs --long=N to decode",
   "  --zstd=wlog=N[,clog=N,...]  set advanced compression parameters",
   "  --[no-]content-size  record the size of a regular input file (the default)",
+  "  --[no-]pass-through  copy input that is not zstd as it is (the default",
+  "               only with -dcf)",
+  "  --no-dictID  leave the dictionary ID out of each frame (with -D)",
   "",
   "Streams use bounded memory; decoder windows are limited to 128 MiB",
   "unless -M or --long raises the limit.",

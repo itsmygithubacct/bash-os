@@ -64,5 +64,13 @@ echo "== -o /dev/null, with or without -f (r83-a3-011) =="
 seq 2000 > dn; zstd -q -c dn > dn.zst
 B zstd -q -o /dev/null dn 2>err && B zstd -q -f -o /dev/null dn 2>>err && B zstd -q -d -o /dev/null dn.zst 2>>err && [[ ! -s err && -c /dev/null ]] && ok "-o /dev/null compresses and decompresses, -f or not" || no "-o /dev/null: $(cat err)"
 cp dn dn2; B zstd -q --rm -o /dev/null dn2 && [[ ! -e dn2 && -c /dev/null ]] && ok "--rm -o /dev/null removes the source, as zstd" || no "--rm -o /dev/null"
+echo "== --[no-]pass-through, --no-dictID, tuning options (r83-a3-010) =="
+B zstd -q -dc --pass-through dn | cmp -s - dn && ok "-dc --pass-through copies a plain file without -f" || no "--pass-through"
+B zstd -q -dcf --no-pass-through dn >/dev/null 2>&1; [[ $? == 1 ]] && B zstd -q -dc --no-pass-through dn.zst | cmp -s - dn && ok "--no-pass-through refuses plain input even with -f" || no "--no-pass-through"
+for i in $(seq 40); do seq $i $((i+300)) > ds$i; done; zstd -q --train ds* -o dict 2>/dev/null
+B zstd -q -D dict -c dn > did.zst && B zstd -q -D dict --no-dictID -c dn > nodid.zst && zstd -q -D dict -dc nodid.zst | cmp -s - dn \
+  && [[ $(( $(od -An -tu1 -j4 -N1 did.zst) & 3 )) != 0 && $(( $(od -An -tu1 -j4 -N1 nodid.zst) & 3 )) == 0 ]] && ok "--no-dictID: no dictionary ID in the header, still decodes" || no "--no-dictID"
+B zstd -q --block-size=4096 --target-compressed-block-size=1K --compress-literals --no-compress-literals --priority=rt -c dn | zstd -q -dc | cmp -s - dn && ok "block, literal and priority options accepted" || no "tuning options"
+B zstd -q --block-size=abc -c dn 2>err >/dev/null; [[ $? == 1 && $(cat err) == 'error: only numeric values with optional suffixes K, KB, KiB, M, MB, MiB are allowed ' ]] && ok "--block-size=abc: zstd's error" || no "--block-size=abc: $(cat err)"
 [[ -z $(find . -name '*.tmp.*' -print) ]] && ok "no temporary files after successes and errors" || no "temporary cleanup"
 echo; echo "zstd-check: $pass passed, $fail failed"; exit $(( fail>0 ? 1 : 0 ))
