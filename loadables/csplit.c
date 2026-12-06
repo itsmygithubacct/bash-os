@@ -13,10 +13,10 @@
  *   -b FORMAT     printf-style suffix format (e.g. %03d.txt); overrides -n
  *
  * PATTERNs (read in order):
- *   /REGEX/[+OFF|-OFF] split before the line containing REGEX, offset by
+ *   /REGEX/[[+|-]OFF] split before the line containing REGEX, offset by
  *                    OFF lines (negative offsets split before an earlier
  *                    line — the whole input is buffered to allow this)
- *   %REGEX%[+OFF|-OFF] skip pattern: discard input until REGEX matches,
+ *   %REGEX%[[+|-]OFF] skip pattern: discard input until REGEX matches,
  *                    don't create an output file
  *   N                split before line number N (1-based, absolute)
  *   {N}              repeat the previous pattern N more times
@@ -346,9 +346,24 @@ csplit_main (WORD_LIST *list)
             }
             cp->re_compiled = 1;
             cp->kind = (w[0] == '/') ? CS_REGEX : CS_SKIP;
-            /* Trailing [+OFF] or [-OFF] after the closing delimiter. */
-            if (end[1] == '+')      cp->offset =  atol (end + 2);
-            else if (end[1] == '-') cp->offset = -atol (end + 2);
+            /* Trailing [+OFF], [-OFF] or unsigned [OFF] after the closing
+               delimiter; anything else there is an error, as in GNU. */
+            if (end[1]) {
+                const char *d = end + 1;
+                if (*d == '+' || *d == '-') d++;
+                char *stop = NULL;
+                errno = 0;
+                long off = (*d >= '0' && *d <= '9') ? strtol (d, &stop, 10) : 0;
+                if (!stop || *stop || errno == ERANGE) {
+                    char *q = bos_quote (w);
+                    builtin_error ("%s: integer expected after delimiter", q ? q : w);
+                    free (q);
+                    regfree (&cp->re);
+                    free (pats);
+                    return EXECUTION_FAILURE;
+                }
+                cp->offset = end[1] == '-' ? -off : off;
+            }
             i++;
             continue;
         }
@@ -589,8 +604,9 @@ char *csplit_doc[] = {
     "    --version              show version",
     "",
     "Patterns (in order):",
-    "    /REGEX/[+OFF|-OFF]  split before line matching REGEX, offset OFF lines",
-    "    %REGEX%[+OFF|-OFF]  skip pattern: discard until REGEX, no output file",
+    "    /REGEX/[OFF]    split before line matching REGEX, offset by OFF lines",
+    "    %REGEX%[OFF]    skip pattern: discard until REGEX, no output file",
+    "                    (OFF is +N, -N or N)",
     "    N               split before line number N (absolute)",
     "    {N}             repeat previous pattern N times",
     "    {*}             repeat previous pattern as long as it matches",
