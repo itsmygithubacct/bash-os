@@ -14,7 +14,8 @@
     "Pass 9 G135: procps output keys, standard formats (-f -F -l -j -L -y), BSD j/u/l and bare-PID layouts, column widths/alignment/truncation, exit 1 when nothing is listed, conflicting-format and unknown-key errors.",
     "Round 77 (r77-a3-004): SysV -H process hierarchy, a synthetic contract plus live parity over the test shell's own subshells.",
     "Round 77 (r77-a3-011): -N and --deselect negate the selection, a synthetic contract plus live membership parity.",
-    "Round 79 (r79-a3-006): BSD T selects the processes on ps's own terminal (none: the processes without one), a synthetic contract plus live membership parity."
+    "Round 79 (r79-a3-006): BSD T selects the processes on ps's own terminal (none: the processes without one), a synthetic contract plus live membership parity.",
+    "Round 79 (r79-a3-007): POSIX -a, and -aux/-ax/-x read as BSD options when they fail as SysV syntax, with procps's selection table and errors; a synthetic contract plus live membership parity."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -403,6 +404,27 @@
         "ps"
       ],
       "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nm() { local out rc self=0 child=0; out=$(ps \"$@\") && rc=0 || rc=$?\n  while read -r p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"ps $* rc=$rc self=$self child=$child\"; }\nm T -o pid=\nm -o pid= T\nm T\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-sysv-a-bsd-retry-synthetic",
+      "kind": "contract",
+      "purpose": "r79-a3-007: -a picks processes with a terminal that are not session leaders; -ax, -aux and -x are BSD ax, aux and x; -x with SysV-only options or genuine BSD words keeps the SysV error; -a with BSD x conflicts; L must be alone.",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S $3 $4 $4 $5 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s --flag\\0' \"$2\" > \"procfix/$1/cmdline\"; }\nst 1 init 0 1 0; st 5 alpha 1 5 34816; st 6 beta 5 5 34816; st 7 kthr 0 0 0; st 8 gamma 1 1 0\nps -a -o pid=,comm=\nps -ax -o pid=\nps -x -o pid= || echo rc=$?\nps -x -p 6 -o pid=,comm=\nps -aux | sed -n 1p\n{ ps -a x 2>&1 || echo rc=$?; } | sed -n '1p;$p'\n{ ps -x -C beta 2>&1 || echo rc=$?; } | sed -n '1p;$p'\n{ ps -x u 2>&1 || echo rc=$?; } | sed -n '1p;$p'\n{ ps L x 2>&1 || echo rc=$?; } | sed -n '1p;$p'\n",
+      "expected_status": 0,
+      "stdout": "      6 beta\n      1\n      5\n      6\n      7\n      8\nrc=1\n      6 beta\nUSER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\nerror: process selection options conflict\nrc=1\nerror: must set personality to get -x option\nrc=1\nerror: must set personality to get -x option\nrc=1\nerror: the option is exclusive: L\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-sysv-a-bsd-retry-live",
+      "kind": "parity",
+      "purpose": "r79-a3-007: ps -aux, -ax, -xa, -a -x and -x list the shell and its child as procps does; -a leaves both out (no terminal here). Membership and status are compared, plus the -aux heading, because the reference ps is itself a process.",
+      "requires": [
+        "ps",
+        "sed"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nm() { local out rc self=0 child=0; out=$(ps \"$@\") && rc=0 || rc=$?\n  while read -r p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"ps $* rc=$rc self=$self child=$child\"; }\nfor o in -ax -xa \"-a -x\" -x -a; do m $o -o pid=; done\nout=$(ps -aux); self=0 child=0\nwhile read -r _ p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\necho \"ps -aux self=$self child=$child\"\nsed -n 1p <<<\"$out\"\nprintf 'x\\n' >&3; wait \"$c\"\n",
       "expected_status": 0,
       "stderr": "empty"
     }

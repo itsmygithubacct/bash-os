@@ -36,6 +36,14 @@
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
+/* procps parses the options twice: a command line that fails as SysV
+   syntax is read again with every dash-prefixed word taken as BSD
+   options (`ps -aux` as `ps aux`), and only when that fails too is the
+   first error reported. The first two passes are quiet. */
+static int bps_quiet, bps_force_bsd, bps_parsing;
+#define builtin_error(...) (bps_quiet ? (void) 0 : builtin_error (__VA_ARGS__))
+#define builtin_usage() (bps_quiet ? (void) 0 : builtin_usage ())
+
 #define BPS_BUF 4096
 #define BPS_MAX_COLS 64
 #define BPS_PATH_MAX 1024
@@ -827,6 +835,7 @@ bps_add_name_list (const char *s, char names[][64], int *n, int max)
 static void
 bps_usage_error (const char *why)
 {
+    if (bps_quiet) return;
     const char *name = bos_shim_prog_name ("ps");
     fflush (stdout);
     fprintf (stderr, "error: %s\n\nUsage:\n %s [options]\n\n"
@@ -1784,14 +1793,10 @@ bps_forest_order (const bps_list *l, size_t *order, int *depths, int unixy)
     return 0;
 }
 
-int
-ps_builtin (WORD_LIST *list)
+static int
+bps_run (WORD_LIST *list)
 {
-    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
-       timeout or env. */
-    if (list && list->word && strcmp (list->word->word, "--help") == 0
-        && bos_gnu_help ("ps"))
-        return EXECUTION_SUCCESS;
+    WORD_LIST *words = list;
     int all = 0, full = 0, Full = 0, longf = 0, jobs = 0, yflag = 0, quick = 0;
     int bsd = 0, bsd_a = 0, bsd_x = 0, bsd_u = 0, bsd_j = 0, bsd_l = 0, bsd_operand = 0;
     bps_colspec cols[BPS_MAX_COLS];
@@ -1806,7 +1811,7 @@ ps_builtin (WORD_LIST *list)
     int n_ppids = 0;
     int no_headers = 0, threads = 0, end_options = 0, forest = 0, bsd_v = 0, bsd_s = 0;
     int bsd_X = 0, label = 0, m_threads = 0, negate = 0;
-    int bsd_T = 0;
+    int sysv_a = 0, bsd_T = 0;
     bps_bsd_n = bps_bsd_c = bps_bsd_e = bps_m_row = 0;
     int sids[256], n_sids = 0;
     gid_t gids[64], rgids[64];
@@ -1819,9 +1824,20 @@ ps_builtin (WORD_LIST *list)
     int rc = EXECUTION_SUCCESS;
 
     bps_n_sort = 0;
+    bps_parsing = 1;
     for (; list; list = list->next) {
         const char *w = list->word->word;
-        if (end_options || w[0] != '-' || !w[1]) {
+        int bsd_word = end_options || w[0] != '-' || !w[1];
+        if (bps_force_bsd) {
+            /* The BSD retry: a word that was BSD syntax already fails it,
+               as procps does; a single-dash word is read without its dash. */
+            if (bsd_word) {
+                bps_usage_error ("unsupported option (BSD syntax)");
+                return EXECUTION_FAILURE;
+            }
+            if (w[1] != '-') { w++; bsd_word = 1; }
+        }
+        if (bsd_word) {
             int b = bps_bsd_word (w);
             if (b < 0) {
                 bps_usage_error ("unsupported option (BSD syntax)");
@@ -1831,7 +1847,14 @@ ps_builtin (WORD_LIST *list)
                 bsd = 1;
                 for (const char *c = w; *c; c++)
                     switch (*c) {
-                        case 'L': return bps_list_keys ();
+                        case 'L':
+                            /* procps lists the keys only for a lone L; the
+                               BSD retry of `ps -LT` must still fail. */
+                            if (list != words || list->next || strcmp (w, "L")) {
+                                bps_usage_error ("the option is exclusive: L");
+                                return EXECUTION_FAILURE;
+                            }
+                            return bps_list_keys ();
                         case 'a': bsd_a = 1; break;
                         case 'x': bsd_x = 1; break;
                         case 'u': bsd_u = 1; break;
@@ -1885,6 +1908,7 @@ ps_builtin (WORD_LIST *list)
         }
         if (!strcmp (w, "--")) { end_options = 1; continue; }
         if (!strcmp (w, "--help")) {
+            bps_quiet = 0;
             builtin_usage ();
             return EXECUTION_SUCCESS;
         }
@@ -2022,6 +2046,9 @@ ps_builtin (WORD_LIST *list)
         for (const char *c = w + 1; *c; c++) {
             switch (*c) {
                 case 'e': case 'A': all = 1; break;
+                /* POSIX -a: processes with a terminal, other than session
+                   leaders. */
+                case 'a':           sysv_a = 1; break;
                 case 'f':           full = 1; break;
                 case 'F':           Full = 1; break;
                 case 'l':           longf = 1; break;
@@ -2121,13 +2148,21 @@ ps_builtin (WORD_LIST *list)
                     puts ("ps 1.0 (bash-loadable, procps-compatible)");
                     return EXECUTION_SUCCESS;
                 default:
-                    bps_usage_error ("unsupported SysV option");
+                    /* -x is BSD x only through the BSD retry. */
+                    bps_usage_error (*c == 'x' ? "must set personality to get -x option"
+                                               : "unsupported SysV option");
                     return EXECUTION_FAILURE;
             }
         }
     next_word:
         ;
     }
+    /* procps' selection table: SysV -a and BSD a/x do not mix. */
+    if (sysv_a && (bsd_a || bsd_x)) {
+        bps_usage_error ("process selection options conflict");
+        return EXECUTION_FAILURE;
+    }
+    bps_parsing = bps_quiet = 0;
 
     if (O_list[0]) {
         if (n_cols > 0) {
@@ -2198,14 +2233,17 @@ ps_builtin (WORD_LIST *list)
        every process with -e or ax, or when nothing selects. */
     int by_select = n_pids > 0 || n_euids > 0 || n_ruids > 0 || n_cmds > 0 || n_ppids > 0
                     || n_sids > 0 || n_gids > 0 || n_rgids > 0 || n_ttys > 0 || bsd_a || bsd_x
-                    || bsd_T;
+                    || sysv_a || bsd_T;
+    /* procps' table: bit i of the mask accepts a process whose index is
+       (our euid) | (session leader) << 1 | (no terminal) << 2 | (our terminal) << 3. */
+    unsigned sel_bits = sysv_a ? 0x0303 : bsd_a ? 0x0f0f : bsd_x ? 0xaaaa : 0;
     /* -N alone negates procps' default selection: processes with this
        effective user and this terminal. */
     int negate_default = negate && !by_select && !all;
     if ((bsd_a && bsd_x) || !by_select) all = 1;
     uid_t self = geteuid ();
     int self_tty = 0;
-    if (negate_default || bsd_T) {
+    if (negate_default || bsd_T || sel_bits) {
         bps_proc me = { 0 };
         if (bps_read_stat (getpid (), &me) == 0) self_tty = me.tty_nr;
     }
@@ -2226,8 +2264,12 @@ ps_builtin (WORD_LIST *list)
         } else {
             int keep = bps_uid_in (p.uid, euids, n_euids) ||
                        bps_uid_in (p.ruid, ruids, n_ruids) ||
-                       (bsd_x && p.uid == self) || (bsd_a && p.tty_nr != 0) ||
                        (bsd_T && p.tty_nr == self_tty);
+            if (!keep && sel_bits) {
+                unsigned idx = (p.uid == self) | (p.sid == p.pid) << 1
+                               | (p.tty_nr == 0) << 2 | (p.tty_nr == self_tty) << 3;
+                keep = sel_bits >> idx & 1;
+            }
             for (int i = 0; !keep && i < n_pids; i++)
                 keep = explicit_pids[i] == pid;
             for (int i = 0; !keep && i < n_ppids; i++)
@@ -2312,6 +2354,27 @@ ps_builtin (WORD_LIST *list)
     return rc;
 }
 
+int
+ps_builtin (WORD_LIST *list)
+{
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("ps"))
+        return EXECUTION_SUCCESS;
+    /* SysV (mixed with BSD) first, then the BSD retry, both quiet; when
+       both fail, the first pass runs again to report its error. */
+    for (int pass = 0; pass < 3; pass++) {
+        bps_quiet = pass < 2;
+        bps_force_bsd = pass == 1;
+        int rc = bps_run (list);
+        int failed = bps_parsing && rc != EXECUTION_SUCCESS;
+        bps_parsing = bps_quiet = bps_force_bsd = 0;
+        if (!failed || pass == 2) return rc;
+    }
+    return EXECUTION_FAILURE;
+}
+
 char *ps_doc[] = {
     "List processes via /proc (POSIX-shape ps).",
     "",
@@ -2325,8 +2388,10 @@ char *ps_doc[] = {
     "    -l        long format: F S UID PID PPID C PRI NI ADDR SZ WCHAN TTY TIME CMD",
     "              (-y with -l: RSS and SZ in place of F and ADDR)",
     "    -j        jobs format: PID PGID SID TTY TIME CMD",
+    "    -a        processes with a terminal, other than session leaders",
     "    a x       BSD selection: processes with a terminal, your own processes",
     "    T         BSD selection: processes on this terminal",
+    "    -aux -ax -x  read as BSD aux, ax, x when they fail as SysV options",
     "    u j l     BSD user, job and long formats (aux: everything, user format)",
     "    -p LIST   select comma-separated process IDs (also --pid=LIST)",
     "    -u LIST   select by effective user name or ID (also --user=LIST)",
