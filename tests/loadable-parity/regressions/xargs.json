@@ -18,7 +18,8 @@
     "Ordinary child error folding and parallel fatal-child cleanup",
     "G65: -a/--arg-file, -E/-e/--eof, -o/--open-tty and --process-slot-var.",
     "Guest pass 7 G112/G113: --show-limits and exit status 1 for usage errors.",
-    "Pass 9 (docker suite AN): pass9-options-and-sizes"
+    "Pass 9 (docker suite AN): pass9-options-and-sizes",
+    "r84-a3-008: the command (also a built-in utility name, with or without -I) is the one PATH finds first."
   ],
   "exclusions": [
     "Interactive -p prompting is deferred because the runner does not provide a controlling PTY.",
@@ -832,6 +833,19 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "for opt in '' '-I{}' '-0'; do\n printf 'a\\0b\\nc\\0d\\n' | xargs $opt /usr/bin/printf '<%s>\\n' ${opt:+'{}'} 2>log\n wc -l <log\n rm log\ndone"
+    },
+    {
+      "id": "r84-path-override",
+      "kind": "parity",
+      "purpose": "r84-a3-008: echo f | xargs cat, xargs -I{} cat {} and xargs -n1 cat run a cat placed earlier in PATH than the system's, as GNU xargs execvp's it; wc, found only in the system directories or nowhere, still runs.",
+      "requires": [
+        "xargs",
+        "cat",
+        "wc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "mkdir pb\nprintf '#!/bin/sh\\necho \"override-${0##*/} $*\"\\n' > pb/cat\nchmod +x pb/cat\nprintf 'l1\\n' > f\nPATH=$PWD/pb:$PATH\necho f | xargs cat\necho f | xargs -I{} cat {}\necho f f | xargs -n1 cat\necho f | xargs wc -l\n"
     }
   ]
 }

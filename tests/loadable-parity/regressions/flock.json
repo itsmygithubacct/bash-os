@@ -11,7 +11,8 @@
     "Explicit usage64, bad-descriptor65, open66 and negative-wait71 statuses, with parser/open/timer precedence.",
     "Command arity, numeric filename versus lone descriptor selection, and no unintended creation or child effects after argument errors.",
     "Same-shell recovery after negative waits and invalid command modes.",
-    "Guest pass 9 (G131): -F keeps the calling shell, the command holds the lock, --verbose, --fcntl, long-option forms and util-linux wording/statuses."
+    "Guest pass 9 (G131): -F keeps the calling shell, the command holds the lock, --verbose, --fcntl, long-option forms and util-linux wording/statuses.",
+    "r84-a3-008: flock FILE COMMAND runs the COMMAND PATH finds first, also for names of built-in utilities."
   ],
   "exclusions": [
     "Only ordinary private regular files, private inherited descriptors, bounded conflicts and short /bin/sh children are qualified. No cross-host locking, host lock files, filesystem stress, process signaling or nonlocal filesystem behavior.",
@@ -354,6 +355,19 @@
       "requires": [
         "flock"
       ]
+    },
+    {
+      "id": "r84-path-override",
+      "kind": "parity",
+      "purpose": "r84-a3-008: flock lk cat f runs a cat placed earlier in PATH than the system's, as util-linux flock execvp's it; wc, found only in the system directories or nowhere, still runs.",
+      "requires": [
+        "flock",
+        "cat",
+        "wc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "mkdir pb\nprintf '#!/bin/sh\\necho \"override-${0##*/} $*\"\\n' > pb/cat\nchmod +x pb/cat\nprintf 'l1\\n' > f\n: > lk\nPATH=$PWD/pb:$PATH\nflock lk cat f\nflock -n lk wc -l f\n"
     }
   ]
 }

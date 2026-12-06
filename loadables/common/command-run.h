@@ -119,6 +119,28 @@ bos_program_builtin (const char *program)
     return 0;
 }
 
+/* bos_program_builtin, and PATH also leads to the builtin: a file named
+   PROGRAM earlier in PATH than the system's own entry (a wrapper, a test
+   double, a newer tool) runs instead, as GNU xargs, find -exec and flock
+   execvp it. The shell decides the same way for its own commands
+   (bashos_utility_lookup, findcmd.c); a PATH with no PROGRAM at all on an
+   image that installs it is "not found", as for the program. */
+#ifdef BASHOS_UTIL_BUILTIN
+#pragma weak bashos_utility_lookup
+#endif
+static int
+bos_path_builtin (const char *program)
+{
+    if (!bos_program_builtin (program))
+        return 0;
+#ifdef BASHOS_UTIL_BUILTIN
+    if (&bashos_utility_lookup &&
+        bashos_utility_lookup (program, 0, (char **) NULL) != BASHOS_UTIL_BUILTIN)
+        return 0;
+#endif
+    return 1;
+}
+
 /* Returns only when PROGRAM is not an enabled builtin (an enabled printf
    runs as `coreutils printf` when that bundle is present). The caller then uses
    its existing exec path, including its own 126/127 error handling. A slash
@@ -175,12 +197,12 @@ bos_run_builtin (const char *program, char **argv, char **envp)
 }
 
 /* bos_run_builtin for a runner's command: only a builtin that stands in
-   for a program (bos_program_builtin); otherwise returns, and the caller
-   searches PATH. */
+   for a program and that PATH leads to (bos_path_builtin); otherwise
+   returns, and the caller searches PATH. */
 static void
 bos_run_program (const char *program, char **argv, char **envp)
 {
-    if (bos_program_builtin (program))
+    if (bos_path_builtin (program))
         bos_run_builtin (program, argv, envp);
 }
 
@@ -255,8 +277,9 @@ bos_exec_program (const char *program, char **argv, char **envp, int allow_built
             break;
         path = end + 1;
     }
-    if (allow_builtin && !denied)
-        bos_run_program (program, argv, envp);
+    /* PATH has no PROGRAM: a standalone builtin supplies it. */
+    if (allow_builtin && !denied && bos_program_builtin (program))
+        bos_run_builtin (program, argv, envp);
     errno = denied ? EACCES : ENOENT;
 }
 

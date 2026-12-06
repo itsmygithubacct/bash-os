@@ -19,7 +19,8 @@
     "Guest pass 4 G57: find -newermt shares date's parser, with TZ=\"ZONE\" prefixes and zone-plus-offset items.",
     "Guest pass 7 G110/G105: -size unit rounding, -ls/-fls, -xtype and type lists, -ok/-okdir, -used, -fstype, -noleaf, -[no]ignore_readdir_race, -version, and GNU's missing-start-point message.",
     "Pass 9 (docker suite AN): pass9-errors",
-    "r84-a1-005: -iname folds the case of non-ASCII letters in a UTF-8 locale, as -ipath does."
+    "r84-a1-005: -iname folds the case of non-ASCII letters in a UTF-8 locale, as -ipath does.",
+    "r84-a3-008: -exec, -exec + and -execdir run the command PATH finds first, also for names of built-in utilities."
   ],
   "exclusions": [
     "No host or system paths, mount operations, network activity, devices, credentials, or process-control operations are used.",
@@ -721,6 +722,19 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "export LC_ALL=C.UTF-8\nmkdir d\n: > d/ÀB; : > d/Été; : > d/abc\nfor p in aBC àb été ÉTÉ '[à]b' '*É*' '*é*'; do printf '%s:' \"$p\"; find d -iname \"$p\" | sort | tr '\\n' ' '; echo; done\nprintf 'name:'; find d -name 'àb' | tr '\\n' ' '; echo\n"
+    },
+    {
+      "id": "r84-exec-path-override",
+      "kind": "parity",
+      "purpose": "r84-a3-008: a cat earlier in PATH than the system's runs for -exec, -exec + and -execdir, as GNU find execvp's it; a name PATH leads to only through the system directories (or not at all) still runs normally.",
+      "requires": [
+        "find",
+        "cat",
+        "wc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "mkdir pb\nprintf '#!/bin/sh\\necho \"override-${0##*/} $*\"\\n' > pb/cat\nchmod +x pb/cat\nprintf 'l1\\n' > f\nPATH=$PWD/pb:$PATH\nfind f -exec cat {} \\;\nfind f -exec cat {} +\nfind f -execdir cat {} \\;\nfind f -exec wc -l {} \\;\n"
     }
   ]
 }
