@@ -89,7 +89,50 @@ struct stat_x {
 };
 #define STAT_X_BTIME 0x800U
 #define STAT_X_NOFOLLOW 0x100
+#define STAT_X_FORCE_SYNC 0x2000
 #endif
+
+/* --cached=never: ask the file system to revalidate its cached attributes
+   (statx AT_STATX_FORCE_SYNC) before the stat that reports them. Local file
+   systems answer the same for every mode. */
+static void
+stat_force_sync (const char *name, int follow)
+{
+#ifdef SYS_statx
+  struct stat_x x;
+  syscall (SYS_statx, AT_FDCWD, name, (follow ? 0 : STAT_X_NOFOLLOW) | STAT_X_FORCE_SYNC, 0U, &x);
+#else
+  (void) name; (void) follow;
+#endif
+}
+
+/* GNU argmatch for --cached: an exact or unique abbreviated MODE.
+   Returns 0 default, 1 never, 2 always; -1 after the diagnostic. */
+static int
+stat_cached_mode (const char *arg)
+{
+  static const char *const modes[] = { "default", "never", "always" };
+  size_t len = strlen (arg); int hit = -1, hits = 0;
+  for (int i = 0; i < 3; i++)
+    {
+      if (strcmp (arg, modes[i]) == 0) return i;
+      if (strncmp (arg, modes[i], len) == 0) { hit = i; hits++; }
+    }
+  if (hits == 1) return hit;
+  /* The locale's quotation marks, as GNU's quote () gives them. */
+  char *q = bos_quote (arg), *o = bos_quote ("--cached");
+  builtin_error ("%s argument %s for %s", hits ? "ambiguous" : "invalid", q ? q : arg, o ? o : "'--cached'");
+  free (q); free (o);
+  fputs ("Valid arguments are:\n", stderr);
+  for (int i = 0; i < 3; i++)
+    {
+      char *m = bos_quote (modes[i]);
+      fprintf (stderr, "  - %s\n", m ? m : modes[i]);
+      free (m);
+    }
+  bos_shim_try_help ("stat");
+  return -1;
+}
 
 static void
 stat_birth_time (struct stat_file *f, int follow)
@@ -567,6 +610,18 @@ int
 stat_builtin (WORD_LIST *list)
 {
     static const char *const long_args[] = { "format", "printf", "cached", NULL };
+    /* A last word that needs an argument has none: after the permutation an
+       operand would follow it and be taken as its argument. */
+    WORD_LIST *w;
+    for (w = list; w && strcmp (w->word->word, "--") != 0; w = w->next)
+      if (w->next == 0)
+        for (int i = 0; long_args[i]; i++)
+          if (strncmp (w->word->word, "--", 2) == 0 && strcmp (w->word->word + 2, long_args[i]) == 0)
+            {
+              builtin_error ("option '%s' requires an argument", w->word->word);
+              bos_shim_try_help ("stat");
+              return EXECUTION_FAILURE;
+            }
     WORD_LIST *args = bos_permute (list, "c:fLt", long_args);
     int rc = stat_main (args);
     dispose_words (args);
@@ -577,6 +632,7 @@ static int
 stat_main (WORD_LIST *list)
 {
   WORD_LIST *l; const char *fmt = 0, *aname = 0; int escapes = 0, follow = 0, terse = 0, fsmode = 0;
+  int cached = 0;
   int status = EXECUTION_SUCCESS;
 
   for (l = list; l; l = l->next)
@@ -595,6 +651,15 @@ stat_main (WORD_LIST *list)
             { builtin_error ("option '%s' requires an argument", w); bos_shim_try_help ("stat"); return EXECUTION_FAILURE; }
           escapes = w[2] == 'p';
           l = l->next; fmt = l->word->word;
+          continue;
+        }
+      if (strncmp (w, "--cached=", 9) == 0 || strcmp (w, "--cached") == 0)
+        {
+          const char *arg = w[8] == '=' ? w + 9 : 0;
+          if (!arg && l->next == 0)
+            { builtin_error ("option '%s' requires an argument", w); bos_shim_try_help ("stat"); return EXECUTION_FAILURE; }
+          if (!arg) { l = l->next; arg = l->word->word; }
+          if ((cached = stat_cached_mode (arg)) < 0) return EXECUTION_FAILURE;
           continue;
         }
       if (strcmp (w, "--dereference") == 0) { follow = 1; continue; }
@@ -656,6 +721,7 @@ stat_main (WORD_LIST *list)
           if (fmt && escapes == 0) putchar ('\n');
           continue;
         }
+      if (cached == 1) stat_force_sync (f.name, follow);
       r = follow ? stat (f.name, &f.st) : lstat (f.name, &f.st);
       if (r < 0)
         {
@@ -700,6 +766,8 @@ char *stat_doc[] = {
   "                              like -c, but interpret \\n \\t \\\\ \\NNN \\xHH",
   "                              escapes and print no trailing newline",
   "  -L, --dereference           follow symbolic links",
+  "  --cached=MODE               default, never or always: never asks the file",
+  "                              system to refresh cached attributes first",
   "  -f, --file-system           display file system status instead of file",
   "                              status (%a %b %c %d %f %i %l %n %s %S %t %T)",
   "  -t, --terse                 terse form: %n %s %b %f %u %g %D %i %h %t %T %X %Y %Z %W %o",
