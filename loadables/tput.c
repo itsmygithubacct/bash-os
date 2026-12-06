@@ -444,6 +444,7 @@ parameter_code (const char *cap)
 extern int bt_compiled_lookup (const char *term, const char *cap,
                                int *flag, int32_t *num, char **str, int *npc);
 extern int bt_standard_cap (const char *cap);
+extern int bt_compiled_longname (const char *term, char **out);
 
 static int
 tp_leave_curated (const char *cap)
@@ -1165,6 +1166,26 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
     }
   if (!strcmp (cap, "init") || !strcmp (cap, "reset"))
     return tp_initialize (term, !strcmp (cap, "reset"), var);
+  /* longname is not a capability: ncurses prints the long name from the
+     entry's names section, so every compiled entry has one.  A generic
+     entry (gn) is refused as an unknown terminal, as setupterm does. */
+  if (!strcmp (cap, "longname") && safe_term_name (term))
+    {
+      char *ln = NULL;
+      int gn = 0;
+      if (bt_compiled_longname (term, &ln) == 0)
+        {
+          if (bt_compiled_lookup (term, "gn", &gn, NULL, NULL, NULL) == 0 && gn)
+            {
+              free (ln);
+              fprintf (stderr, "tput: unknown terminal \"%s\"\n", term);
+              return 3;
+            }
+          r = bind_or_print (var, ln, 0);
+          free (ln);
+          return r;
+        }
+    }
   if (!tp_leave_curated (cap))
     {
       int crc = emit_compiled (term, cap, args, var, no_scrollback, 0);

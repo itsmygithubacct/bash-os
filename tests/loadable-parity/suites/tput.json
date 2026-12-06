@@ -50,6 +50,17 @@
       "stderr": "empty"
     },
     {
+      "id": "compiled-longname",
+      "kind": "parity",
+      "purpose": "longname is the entry's own long name, the text after the last '|' in the names section of the compiled entry, without a trailing newline, for terminal types outside the curated set (r78-a2-008).",
+      "requires": [
+        "tput"
+      ],
+      "script": "for term in screen vt220 vt102 ansi tmux rxvt-unicode; do\n rc=0; tput -T\"$term\" longname > \"$term.longname\" || rc=$?\n printf '%s %s\\n' \"$term\" \"$rc\"\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "clear-profiles",
       "kind": "parity",
       "purpose": "Compare terminal-specific clear bytes including scrollback clearing; dumb lacks clear and is checked in the error case. Output stays in isolated private files.",
