@@ -1546,6 +1546,11 @@ bps_value (const bps_proc *p, bps_col col, char *buf, size_t n)
     }
 }
 
+/* The output width from --cols/--width/--columns or an exported COLUMNS;
+   0 is unlimited (no width given, or w twice). Only a left-aligned last value
+   is cut to it, keeping at least three characters; headers are not cut. */
+static int bps_out_cols;
+
 /* Lay out one line of TEXTS (values or headers) in COLS. */
 static void
 bps_print_line (const bps_colspec *cols, int n_cols, char texts[][BPS_TEXT], int header)
@@ -1583,6 +1588,16 @@ bps_print_line (const bps_colspec *cols, int n_cols, char texts[][BPS_TEXT], int
             /* An overflowing text does not move the column end; the next
                value keeps one blank after it through MIN. */
             pos = at + w;
+        }
+        if (!header && last && k->align != 'R' && bps_out_cols > 0) {
+            size_t room = (size_t) bps_out_cols > at ? (size_t) bps_out_cols - at : 0;
+            if (room < 3) room = 3;
+            if (l > room) {
+                /* Do not split a UTF-8 sequence. */
+                while (room > 0 && ((unsigned char) t[room] & 0xC0) == 0x80) room--;
+                t[room] = '\0';
+                l = room;
+            }
         }
         while (len < at && len < sizeof line - 1) line[len++] = ' ';
         if (len > at) len = at;
@@ -1849,6 +1864,7 @@ bps_run (WORD_LIST *list)
     int no_headers = 0, threads = 0, end_options = 0, forest = 0, bsd_v = 0, bsd_s = 0;
     int bsd_X = 0, label = 0, m_threads = 0, negate = 0;
     int sysv_a = 0, sysv_d = 0, bsd_T = 0;
+    int out_cols = 0, wide = 0;
     bps_bsd_n = bps_bsd_c = bps_bsd_e = bps_m_row = 0;
     int sids[256], n_sids = 0;
     gid_t gids[64], rgids[64];
@@ -1861,6 +1877,7 @@ bps_run (WORD_LIST *list)
     int rc = EXECUTION_SUCCESS;
 
     bps_n_sort = 0;
+    bps_out_cols = 0;
     bps_parsing = 1;
     for (; list; list = list->next) {
         const char *w = list->word->word;
@@ -1905,6 +1922,7 @@ bps_run (WORD_LIST *list)
                         case 'c': bps_bsd_c = 1; break;
                         case 'e': bps_bsd_e = 1; break;
                         case 'S': break;
+                        case 'w': wide++; break;
                         case 'H': threads = 'H'; break;
                         case 'X': bsd_X = 1; break;
                         case 'Z': label = 1; break;
@@ -1981,17 +1999,19 @@ bps_run (WORD_LIST *list)
         if (!strcmp (w, "--forest")) { forest = 'g'; continue; }
         /* -N, --deselect: every process the selection does not pick. */
         if (!strcmp (w, "--deselect")) { negate = 1; continue; }
-        /* The output width: lines are not cut here, so only checked. */
+        /* The output width: the last value is cut to it (see bps_print_line). */
         if (!strcmp (w, "--cols") || !strcmp (w, "--columns") || !strcmp (w, "--width")
             || !strncmp (w, "--cols=", 7) || !strncmp (w, "--columns=", 10) || !strncmp (w, "--width=", 8)) {
             const char *arg = strchr (w, '=');
             char *end;
+            long n = 0;
             if (arg) arg++;
             else if (list->next) { list = list->next; arg = list->word->word; }
-            if (!arg || strtol (arg, &end, 10) <= 0 || *end) {
+            if (!arg || (n = strtol (arg, &end, 10)) <= 0 || *end) {
                 bps_usage_error ("width must be a number");
                 return EXECUTION_FAILURE;
             }
+            out_cols = n > 1000000 ? 1000000 : (int) n;
             continue;
         }
         /* One header suffices: the listing is not paged. */
@@ -2117,7 +2137,7 @@ bps_run (WORD_LIST *list)
                 case 'l':           longf = 1; break;
                 case 'j':           jobs = 1; break;
                 case 'y':           yflag = 1; break;
-                case 'w':           break;
+                case 'w':           wide++; break;
                 case 'M':           label = 1; break;
                 case 'm':           m_threads = 1; break;
                 case 'H':           forest = 'u'; break;
@@ -2381,6 +2401,18 @@ bps_run (WORD_LIST *list)
         else free (ordered.v);
     }
 
+    /* Without --cols, an exported COLUMNS that is a positive number sets
+       the width; one w widens it to at least 132 and two lift it. A
+       terminal's own width is not applied. */
+    if (!out_cols) {
+        SHELL_VAR *cv = find_variable ("COLUMNS");
+        const char *cs = cv && exported_p (cv) && !invisible_p (cv) && !array_p (cv)
+                         && !assoc_p (cv) ? value_cell (cv) : NULL;
+        char *end;
+        long n = cs && *cs ? strtol (cs, &end, 10) : 0;
+        if (n > 0 && !*end) out_cols = n > 1000000 ? 1000000 : (int) n;
+    }
+    bps_out_cols = wide > 1 ? 0 : wide && out_cols && out_cols < 132 ? 132 : out_cols;
     if (!no_headers)
         bps_print_header (cols, n_cols);
     if (forest && procs.n > 0) {
@@ -2415,6 +2447,7 @@ bps_run (WORD_LIST *list)
         for (size_t i = 0; i < procs.n; i++)
             bps_print_row (&procs.v[i], cols, n_cols);
     free (procs.v);
+    bps_out_cols = 0;
     return rc;
 }
 
@@ -2476,6 +2509,8 @@ char *ps_doc[] = {
     "    --sort=[+|-]KEY,...  order by -o key names (- descending); also BSD k",
     "    O LIST    BSD: like -O with the command name; one-letter keys (O-p) sort",
     "    --no-headers  omit the header row (also --no-heading)",
+    "    --cols N  cut the last column so lines fit N characters (also --columns,",
+    "              --width; else an exported COLUMNS); -w: at least 132, -ww: no limit",
     "    -o LIST   custom columns (also --format=LIST); procps keys:",
     "              pid ppid pgrp pgid sid sess tpgid lwp tid spid nlwp thcount",
     "              uid euid ruid suid fsuid gid egid rgid sgid fsgid",

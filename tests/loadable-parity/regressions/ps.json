@@ -17,7 +17,8 @@
     "Round 79 (r79-a3-006): BSD T selects the processes on ps's own terminal (none: the processes without one), a synthetic contract plus live membership parity.",
     "Round 79 (r79-a3-007): POSIX -a, and -aux/-ax/-x read as BSD options when they fail as SysV syntax, with procps's selection table and errors; a synthetic contract plus live membership parity.",
     "Round 79 (r79-a3-008): POSIX -d (every process but session leaders) and -a -d, a synthetic contract plus live membership parity.",
-    "Round 79 (r79-a3-009): BSD k (sort) and BSD O (preloaded format with the command name, or one-letter sort keys), a synthetic contract plus live parity."
+    "Round 79 (r79-a3-009): BSD k (sort) and BSD O (preloaded format with the command name, or one-letter sort keys), a synthetic contract plus live parity.",
+    "r80-a3-006: --cols/--columns/--width and an exported COLUMNS limit the output width with stdout a pipe; -w widens it to at least 132, -ww lifts it."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -468,6 +469,26 @@
         "sed"
       ],
       "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nm() { local out rc self=0 child=0; out=$(ps \"$@\") && rc=0 || rc=$?\n  while read -r p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"ps $* rc=$rc self=$self child=$child\"; }\nm aux k -pcpu\nm axk pid\nps k -pid -p $$,\"$c\" -o pid= | sed -e \"s/^ *$c\\$/child/\" -e \"s/^ *$$\\$/shell/\"\nps O-p -p $$,\"$c\" -o pid= | sed -e \"s/^ *$c\\$/child/\" -e \"s/^ *$$\\$/shell/\"\nps O stat -p \"$c\" | sed -E -e \"s/^ *$c /C /\" -e \"s/bash(-os)?(-static)?$/SH/\"\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r80-cols-width-synthetic",
+      "kind": "contract",
+      "purpose": "r80-a3-006: --cols, --columns, --width and an exported COLUMNS cut the last left-aligned value to the width when stdout is a pipe; earlier columns, numbers and headings are not cut; the last value keeps at least three characters; --cols overrides COLUMNS; an unexported or non-numeric COLUMNS is ignored; one -w widens it to at least 132 (more than this line) and -ww or BSD ww lift it.",
+      "script": "unset COLUMNS\nexport BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S 1 $1 $1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s\\0' \"$2\" \"$3\" > \"procfix/$1/cmdline\"; }\nst 5 longjob abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ\nl() { local line; while IFS= read -r line; do printf '%s|' \"${#line}\"; done; echo \"$*\"; }\nps -o args -p 5 | l plain\nps --cols 20 -o args -p 5 | l cols20\nps --columns=25 -o args -p 5 | l columns=25\nps --width 30 -o pid,args -p 5 | l width30\nps --cols 20 -o args,pid -p 5 | l args-not-last\nps --cols 2 -o pid,args -p 5 | l min3\nps --cols 3 -o pid -p 5 | l number-last\nCOLUMNS=25 ps -o args -p 5 | l env25\nCOLUMNS=25; ps -o args -p 5 | l unexported\nCOLUMNS=x ps -o args -p 5 | l env-bad\nCOLUMNS=25 ps --cols 40 -o args -p 5 | l cols-over-env\nps --cols 20 -w -o args -p 5 | l w\nps --cols 20 -ww -o args -p 5 | l ww\nps --cols 20 ww -o args -p 5 | l bsd-ww\nps --cols 20 -o args -p 5\n",
+      "expected_status": 0,
+      "stdout": "7|54|plain\n7|20|cols20\n7|25|columns=25\n15|30|width30\n35|35|args-not-last\n15|11|min3\n7|7|number-last\n7|25|env25\n7|54|unexported\n7|54|env-bad\n7|40|cols-over-env\n7|54|w\n7|54|ww\n7|54|bsd-ww\nCOMMAND\nlongjob abcdefghijkl\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r80-cols-width-live",
+      "kind": "parity",
+      "purpose": "r80-a3-006: on the shell's own process, ps --cols 20 -o args, --width 30 -o pid,args and COLUMNS=25 ps -o args give data lines of the requested width when the full line is longer (else unchanged), one -w widens --cols 20 to 132 and -ww lifts it, as procps does with stdout a pipe. Lengths are compared as rules because the reference and candidate command lines differ.",
+      "requires": [
+        "ps"
+      ],
+      "script": "unset COLUMNS\nc25() { COLUMNS=25 ps \"$@\"; }\nfull=$(ps -ww -o args= -p $$); n=${#full}\nchk() { local want=$1 got; shift; got=$(\"$@\" -p $$ | { read -r _; IFS= read -r l; echo ${#l}; })\n  (( want > n )) && want=$n; echo \"$* -> $(( got == want ))\"; }\nchk 20 ps --cols 20 -o args\nchk 25 c25 -o args\nchk 132 ps --cols 20 -w -o args\nchk 99999 ps --cols 20 -ww -o args\npfull=$(ps -ww -o pid,args -p $$ | { read -r _; IFS= read -r l; echo ${#l}; })\ngot=$(ps --width 30 -o pid,args -p $$ | { read -r _; IFS= read -r l; echo ${#l}; })\necho \"width30 -> $(( got == (pfull < 30 ? pfull : 30) ))\"\n",
       "expected_status": 0,
       "stderr": "empty"
     }
