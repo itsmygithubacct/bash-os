@@ -193,7 +193,11 @@ export PYTHON_CONFIG
 CROSS_CACHE=(bash_cv_getcwd_malloc=yes bash_cv_job_control_missing=present
   bash_cv_sys_named_pipes=present bash_cv_func_sigsetjmp=present bash_cv_printf_a_format=yes
   bash_cv_ulimit_maxblocks=yes bash_cv_unusable_rtsigs=no bash_cv_wcwidth_broken=no
-  bash_cv_dev_fd=standard bash_cv_dev_stdin=present)
+  bash_cv_dev_fd=standard bash_cv_dev_stdin=present
+  ac_cv_func_strcoll_works=yes)
+# Without HAVE_STRCOLL bash sorts glob results with a signed-char compare, so
+# names with bytes >= 0x80 sorted before ASCII on musl targets (r84-a3-009);
+# glibc and musl strcoll both work.
 CFGX=(); if [[ $CROSS == 1 ]]; then CFGX=("${CROSS_CACHE[@]}"); [[ "${CONFIGURE_EXTRA:-}" == *--host=* ]] || CFGX+=("--host=$TARGET"); fi
 
 # Stamp: a hash of every input, so an unchanged rebuild is a no-op.
