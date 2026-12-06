@@ -294,8 +294,8 @@ timeout_builtin (WORD_LIST *list)
         { "kill-after", BOS_REQ_ARG, 'k' },
         { "signal", BOS_REQ_ARG, 's' },
         { "verbose", BOS_NO_ARG, 'v' },
-        { "foreground", BOS_NO_ARG, BOS_OPT_FIRST },
-        { "preserve-status", BOS_NO_ARG, BOS_OPT_FIRST + 1 },
+        { "foreground", BOS_NO_ARG, 'f' },
+        { "preserve-status", BOS_NO_ARG, 'p' },
         { "help", BOS_NO_ARG, BOS_OPT_HELP },
         { "version", BOS_NO_ARG, BOS_OPT_VERSION },
         { NULL, 0, 0 }
@@ -305,7 +305,7 @@ timeout_builtin (WORD_LIST *list)
     int c, nwords = 0;
     char *quoted;
 
-    bos_getopt_init (&g, prog, "k:s:v", timeout_longopts, list);
+    bos_getopt_init (&g, prog, "fk:ps:v", timeout_longopts, list);
     g.posix = 1;
     while ((c = bos_getopt_next (&g)) != -1) {
         switch (c) {
@@ -331,8 +331,8 @@ timeout_builtin (WORD_LIST *list)
             }
             break;
         case 'v': verbose = 1; break;
-        case BOS_OPT_FIRST: foreground = 1; break;
-        case BOS_OPT_FIRST + 1: preserve_status = 1; break;
+        case 'f': foreground = 1; break;
+        case 'p': preserve_status = 1; break;
         case BOS_OPT_HELP: {
             char **d;
             bos_getopt_free (&g);
@@ -574,7 +574,8 @@ char *timeout_doc[] = {
     "    --version           show version",
     "    -s SIG              initial signal (name, RTMIN[+N], RTMAX[-N], or number; default TERM)",
     "    -k DUR              send SIGKILL if still alive DUR after the initial signal",
-    "    --preserve-status   return CMD's actual exit status even on timeout",
+    "    -p, --preserve-status  return CMD's actual exit status even on timeout",
+    "    -f, --foreground    leave CMD in the caller's process group",
     "    -v, --verbose       diagnose to stderr any signal sent upon timeout",
     "                        (format: \"timeout: sending signal NAME to command 'CMD'\")",
     "    DURATION            <number>[s|m|h|d]  (default seconds; 0 disables the timeout)",
