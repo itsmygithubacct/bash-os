@@ -525,10 +525,12 @@ static int tar_incr_operand(FILE *out, const char *operand, struct tar_incr *in,
     return rc;
 }
 
-/* --owner=NAME[:UID] / --group=NAME[:GID] on create: the archived owner. */
+/* --owner=NAME[:UID] / --group=NAME[:GID] on create: the archived owner.
+   As in GNU tar, a bare NAME with no local account is stored as given and
+   each member keeps its own id. */
 static int tar_set_owner(struct bashos_pax_write_context *w, const char *v, int group)
 {
-    char name[64] = ""; const char *id = NULL;
+    char name[64] = ""; const char *id = NULL; int have_id = 1;
     const char *colon = strchr(v, ':');
     if (colon) { snprintf(name, sizeof name, "%.*s", (int)(colon - v), v); id = colon + 1; }
     else if (*v && strspn(v + (*v == '+'), "0123456789") == strlen(v + (*v == '+')) && v[*v == '+']) id = v + (*v == '+');
@@ -540,10 +542,10 @@ static int tar_set_owner(struct bashos_pax_write_context *w, const char *v, int 
             if (group) { struct group *gr = getgrgid((gid_t)n); if (gr) snprintf(name, sizeof name, "%s", gr->gr_name); }
             else { struct passwd *pw = getpwuid((uid_t)n); if (pw) snprintf(name, sizeof name, "%s", pw->pw_name); }
         }
-    } else if (group) { struct group *gr = getgrnam(name); if (!gr) goto bad; n = gr->gr_gid; }
-    else { struct passwd *pw = getpwnam(name); if (!pw) goto bad; n = pw->pw_uid; }
-    if (group) { w->override_gid = 1; w->gid = (unsigned long)n; w->set_gname = 1; snprintf(w->gname, sizeof w->gname, "%s", name); }
-    else { w->override_uid = 1; w->uid = (unsigned long)n; w->set_uname = 1; snprintf(w->uname, sizeof w->uname, "%s", name); }
+    } else if (group) { struct group *gr = getgrnam(name); if (gr) n = gr->gr_gid; else have_id = 0; }
+    else { struct passwd *pw = getpwnam(name); if (pw) n = pw->pw_uid; else have_id = 0; }
+    if (group) { w->override_gid = have_id; if (have_id) w->gid = (unsigned long)n; w->set_gname = 1; snprintf(w->gname, sizeof w->gname, "%s", name); }
+    else { w->override_uid = have_id; if (have_id) w->uid = (unsigned long)n; w->set_uname = 1; snprintf(w->uname, sizeof w->uname, "%s", name); }
     return 0;
 bad:
     builtin_error("%s: Invalid %s", v, group ? "group" : "owner");

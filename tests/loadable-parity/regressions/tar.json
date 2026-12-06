@@ -685,6 +685,20 @@
       "script": "umask 022\nmkdir -p ow/x/y\nchmod 755 ow/x\nchmod 750 ow/x/y\ntar -cf ow.tar -C ow x\nchmod 700 ow/x ow/x/y\ntar -xf ow.tar -C ow\nstat -c '%n %a' ow/x ow/x/y\nchmod 700 ow/x ow/x/y\ntar -xpf ow.tar -C ow\nstat -c '%n %a' ow/x ow/x/y\nmkdir dot\n(cd ow/x && tar -cf ../../dot.tar .)\nchmod 700 dot\ntar -xf dot.tar -C dot\nstat -c '%n %a' dot\nrm -r ow dot ow.tar dot.tar",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r83-owner-name-without-account",
+      "kind": "parity",
+      "purpose": "r83-a1-006: --owner=NAME and --group=NAME with a name that has no local account store that name, and each member keeps its own uid and gid, as GNU tar 1.35 does; NAME:ID stores both; NAME: with an empty id is still an error.",
+      "requires": [
+        "tar",
+        "awk",
+        "id",
+        "rm"
+      ],
+      "script": "echo x > f\nme=\"$(id -u)/$(id -g)\"\ntar --owner=nosuchuser83 --group=nosuchgroup83 -cvf o.tar f\ntar -tvf o.tar | awk '{print $2}'\nn=$(tar --numeric-owner -tvf o.tar | awk '{print $2}')\n[ \"$n\" = \"$me\" ] && echo ids-kept\ntar --owner=nosuchuser83:1234 --group=nosuchgroup83 -cf p.tar f\ntar -tvf p.tar | awk '{print $2}'\nn=$(tar --numeric-owner -tvf p.tar | awk '{print $2}')\n[ \"$n\" = \"1234/$(id -g)\" ] && echo id-from-option\ntar --owner=nosuchuser83: -cf q.tar f 2>/dev/null || echo rc=$?\nrm -f f o.tar p.tar q.tar",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
