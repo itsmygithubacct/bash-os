@@ -338,8 +338,9 @@ patch -p0 -s < "$HERE/patches/exec-signals.patch" >>"$LOG" 2>&1 \
 patch -p0 -s < "$HERE/patches/utility-path-lookup.patch" >>"$LOG" 2>&1 \
   || die "utility-path-lookup.patch did not apply (see $LOG)"
 # The child forked to run a utility builtin in the background ("sleep 5 &"
-# in a script) shows the command's own line to ps, pgrep -f, pkill -f and
-# pidof, through bashproctitle when it is compiled in (r77-a3-003).
+# in a script) or as a pipeline element ("sleep 5 | tail -n1") shows the
+# command's own line to ps, pgrep -f, pkill -f and pidof, through
+# bashproctitle when it is compiled in (r77-a3-003, r78-a3-004).
 patch -p0 -s < "$HERE/patches/async-utility-proctitle.patch" >>"$LOG" 2>&1 \
   || die "async-utility-proctitle.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"

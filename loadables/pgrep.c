@@ -62,6 +62,15 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 
+/* Set by the shell (patches/builtin-sole-child.patch) in the child it forks
+   for one simple command: a pipeline element or `CMD &'. Weak, so a build
+   without that patch still links. */
+extern sh_builtin_func_t *bashos_sole_builtin;
+extern int bashos_sole_depth;
+extern int executing_builtin;
+#pragma weak bashos_sole_builtin
+#pragma weak bashos_sole_depth
+
 /* Backend dispatch flag — bashpkill.c / bashkillall.c set this via bp_dispatch. */
 #define BP_MODE_GREP    0
 #define BP_MODE_KILL    1
@@ -1736,6 +1745,15 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
         if (child_walk && bos_shim_prog_name (none) != none)
             child_walk = 0;
     }
+    /* Likewise when the shell forked this process for pgrep alone (a
+       pipeline element such as "pgrep -f x | wc -l", or "pgrep ... &"):
+       the process is pgrep, and the shell shows it as "pgrep -f x"
+       (r78-a3-004), which a walker child would match. The shell that
+       forked it is the parent and stays visible. Read, not consumed. */
+    if (child_walk && &bashos_sole_builtin && &bashos_sole_depth &&
+        bashos_sole_builtin && bashos_sole_builtin == this_shell_builtin &&
+        executing_builtin == bashos_sole_depth)
+        child_walk = 0;
     pid_t child = -1;
     sigset_t chld_block, chld_oldmask;
     if (child_walk) {

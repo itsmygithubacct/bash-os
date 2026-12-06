@@ -11,25 +11,28 @@
  static void
  bashos_release_async_exec (void)
  {
-@@ -4604,6 +4608,10 @@
+@@ -4604,6 +4608,11 @@
        /* Do this now, because execute_disk_command will do it anyway in the
 	 vast majority of cases. */
        maybe_make_export_env ();
-+      /* Read this shell's command line bounds once, for a background
-+	 utility's child to show its own command (r77-a3-003). */
-+      if (async && bashos_proctitle_prepare)
++      /* Read this shell's command line bounds once, for the child of a
++	 background utility or a pipeline element to show its own command
++	 (r77-a3-003, r78-a3-004). */
++      if (bashos_proctitle_prepare)
 +	bashos_proctitle_prepare ();
 
        /* Don't let a DEBUG trap overwrite the command string to be saved with
 	 the process/job associated with this child. */
-@@ -5003,6 +5011,12 @@
+@@ -5003,6 +5012,14 @@
 	      bashos_sole_builtin = builtin;
 	      bashos_sole_depth = executing_builtin + 1;
 	    }
-+	  /* A utility run in the background ("sleep 5 &") shows its own
-+	     command line to ps, pgrep -f, pkill -f and pidof, as the program
-+	     would after exec, not the shell's (r77-a3-003). */
-+	  if (builtin && async && bashos_proctitle_command &&
++	  /* A utility run in a child of its own, in the background
++	     ("sleep 5 &") or as a pipeline element ("sleep 5 | tail -n1",
++	     also inside "( ... ) &"), shows its own command line to ps,
++	     pgrep -f, pkill -f and pidof, as the program would after exec,
++	     not the shell's (r77-a3-003, r78-a3-004). */
++	  if (builtin && bashos_proctitle_command &&
 +	      bashos_standalone_command (this_command_name))
 +	    bashos_proctitle_command (words);
 	  reset_terminating_signals ();	/* XXX */

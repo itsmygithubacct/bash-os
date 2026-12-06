@@ -20,6 +20,11 @@ pid_t dollar_dollar_pid;
    diagnostics use the command's own name, as outside the /bin shim. */
 typedef struct variable { char *value; int attributes; } SHELL_VAR;
 char *this_command_name;
+/* The running builtin and its depth, which pgrep compares with the
+   shell's forked-child record (weak there, so absent in the harness). */
+typedef int sh_builtin_func_t (WORD_LIST *);
+sh_builtin_func_t *this_shell_builtin;
+int executing_builtin;
 static SHELL_VAR *find_variable(const char *name) { (void) name; return 0; }
 #define exported_p(var) ((var)->attributes & 1)
 #define array_p(var) ((var)->attributes & 4)

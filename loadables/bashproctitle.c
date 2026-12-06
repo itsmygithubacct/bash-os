@@ -35,7 +35,8 @@
  * are never freed: other code may have kept the pointers.
  *
  * The shell itself calls bashos_proctitle_command in the child it forks
- * to run a utility builtin in the background ("sleep 5 &" in a script),
+ * to run a utility builtin in the background ("sleep 5 &" in a script)
+ * or as a pipeline element ("sleep 5 | tail -n1"),
  * whose argument area holds the script shell's line ("bash -s"), often
  * shorter than the command. There the line may continue into the
  * environment area that directly follows the arguments, as setproctitle(3)
@@ -367,8 +368,9 @@ bashproctitle_builtin (WORD_LIST *list)
   return bpt_set (list, 0);
 }
 
-/* For the shell, before it forks a background command: note the areas
-   once, for bashos_proctitle_command in the children. */
+/* For the shell, before it forks a background command or a pipeline
+   element: note the areas once, for bashos_proctitle_command in the
+   children. */
 void
 bashos_proctitle_prepare (void)
 {
@@ -386,7 +388,7 @@ bashos_proctitle_prepare (void)
 }
 
 /* For the shell: a forked child that runs a utility builtin by itself
-   ("sleep 5 &" in a script) shows that command, LIST, as an exec'd program
+   ("sleep 5 &" or "sleep 5 | tail -n1" in a script) shows that command, LIST, as an exec'd program
    would. The line may continue into the environment area, which only this
    child's /proc/PID/environ shows. Prints nothing; 0 on success. */
 int
