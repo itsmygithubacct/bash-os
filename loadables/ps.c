@@ -1823,7 +1823,7 @@ bps_bsd_word (const char *s)
     for (const char *p = s; *p; p++) {
         /* o FORMAT, p PIDS, U USERS, k SORT, O FORMAT-OR-SORT: the rest is the argument */
         if (strchr ("opUkO", *p)) return 1;
-        if (!strchr ("auxjlwvsfhncSeHXZLTm", *p)) return -1;
+        if (!strchr ("auxjlwvsfhncSeHXZLTmr", *p)) return -1;
     }
     return 1;
 }
@@ -1907,7 +1907,7 @@ bps_run (WORD_LIST *list)
     int n_ppids = 0;
     int no_headers = 0, threads = 0, end_options = 0, forest = 0, bsd_v = 0, bsd_s = 0;
     int bsd_X = 0, label = 0, m_threads = 0, negate = 0;
-    int sysv_a = 0, sysv_d = 0, bsd_T = 0;
+    int sysv_a = 0, sysv_d = 0, bsd_T = 0, running_only = 0;
     int out_cols = 0, wide = 0;
     bps_bsd_n = bps_bsd_c = bps_bsd_e = bps_m_row = 0;
     int sids[256], n_sids = 0;
@@ -1972,6 +1972,8 @@ bps_run (WORD_LIST *list)
                         case 'Z': label = 1; break;
                         case 'T': bsd_T = 1; break;
                         case 'm': m_threads = 1; break;
+                        /* r restricts any selection to running processes. */
+                        case 'r': running_only = 1; break;
                         case 'o': case 'p': case 'U': case 'k': case 'O': {
                             const char *arg = c + 1;
                             if (!*arg) {
@@ -2386,10 +2388,13 @@ bps_run (WORD_LIST *list)
         if (pid <= 0) continue;
         bps_proc p = { 0 };
         if (bps_read_stat (pid, &p) != 0) continue;
+        /* procps' r: a process not running (R) or in uninterruptible
+           sleep (D) is not selected; -N then negates that (r84-a3-005). */
+        int running = p.state == 'R' || p.state == 'D';
         if (negate_default) {
-            if (p.uid == self && p.tty_nr == self_tty) continue;
+            if (p.uid == self && p.tty_nr == self_tty && (running || !running_only)) continue;
         } else if (all) {
-            if (negate) continue;
+            if (!(running || !running_only) == !negate) continue;
         } else {
             int keep = bps_uid_in (p.uid, euids, n_euids) ||
                        bps_uid_in (p.ruid, ruids, n_ruids) ||
@@ -2420,6 +2425,7 @@ bps_run (WORD_LIST *list)
             }
             for (int i = 0; !keep && i < n_cmds; i++)
                 keep = strncmp (cmds[i], p.comm, 15) == 0 && strlen (p.comm) == (strlen (cmds[i]) < 15 ? strlen (cmds[i]) : 15);
+            if (running_only && !running) keep = 0;
             if (!keep == !negate) continue;
         }
         if (bps_list_add_tasks (&procs, &p, threads) < 0) { closedir (d); free (procs.v); return EXECUTION_FAILURE; }
@@ -2534,6 +2540,7 @@ char *ps_doc[] = {
     "    -d        every process but session leaders",
     "    a x       BSD selection: processes with a terminal, your own processes",
     "    T         BSD selection: processes on this terminal",
+    "    r         only running processes (state R or D) of the selection",
     "    -aux -ax -x  read as BSD aux, ax, x when they fail as SysV options",
     "    u j l     BSD user, job and long formats (aux: everything, user format)",
     "    -p LIST   select comma-separated process IDs (also --pid=LIST)",

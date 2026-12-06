@@ -20,7 +20,8 @@
     "Round 79 (r79-a3-009): BSD k (sort) and BSD O (preloaded format with the command name, or one-letter sort keys), a synthetic contract plus live parity.",
     "r80-a3-006: --cols/--columns/--width and an exported COLUMNS limit the output width with stdout a pipe; -w widens it to at least 132, -ww lifts it.",
     "Round 81 (r81-a3-011): BSD m lists threads after each process, like -m.",
-    "r83-a3-008: -o accepts procps's documented flag, nwchan, sgi_p, wcbytes and lxc specifiers."
+    "r83-a3-008: -o accepts procps's documented flag, nwchan, sgi_p, wcbytes and lxc specifiers.",
+    "r84-a3-005: BSD r restricts the selection to running processes (R or D)."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -513,6 +514,19 @@
         "ps"
       ],
       "script": "export LC_ALL=C\nfor k in flag nwchan sgi_p wcbytes lxc; do out=$(ps -o \"$k\" -p $$); echo \"$k rc=$? [${out%%$'\\n'*}]\"; done\nps -o nwchan=,lxc= -p $$\nv=$(ps -o sgi_p= -p $$); [[ $v =~ ^\\ *([0-9]+|\\*)$ ]] && echo sgi_p-ok || echo \"sgi_p [$v]\"\nv=$(ps -o wcbytes= -p $$); [[ $v =~ ^\\ *([0-9]+|-)$ ]] && echo wcbytes-ok || echo \"wcbytes [$v]\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r84-bsd-r-running-only",
+      "kind": "parity",
+      "purpose": "r84-a3-005: ps accepts BSD r (and -r through the BSD retry) and lists only running processes: the listing process itself is R, while the shell waiting in a command substitution is not running, so -p $$ with r selects nothing (status 1). Only the first STAT letter is printed, so concurrent pipeline processes cannot change the output.",
+      "requires": [
+        "ps",
+        "cut",
+        "sort"
+      ],
+      "script": "export LC_ALL=C\nps rx -o stat= | cut -c1 | sort -u\nps -e r -o stat= | cut -c1 | sort -u\nps -o stat= r -A | cut -c1 | sort -u\nfor f in r -r; do if out=$(ps $f -o stat= -p $$); then echo \"$f rc=0 [$out]\"; else echo \"$f rc=$? [$out]\"; fi; done\nif out=$(ps -o stat= -p $$); then echo \"no-r rc=0 ${out:+listed}\"; else echo \"no-r rc=$?\"; fi\n",
       "expected_status": 0,
       "stderr": "empty"
     }
