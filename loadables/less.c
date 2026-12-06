@@ -466,6 +466,7 @@ typedef struct {
     int search_how;        /* 0: a new search covers the whole screen;
                               1 (-a): it skips the screen; 2 (-A): every
                               search starts after the target line */
+    int wordwrap;          /* --wordwrap: fold long lines at a space */
 } bl_less_opts;
 
 /* Search highlighting while a page is drawn (a4-120): the pattern, and
@@ -886,9 +887,45 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
     int hl_n = 0, hl_k = 0;
     if (bl_hl_pat && !bl_measuring && (bl_hl_line == SIZE_MAX || bl_hl_line == lineno))
         hl_n = bl_match_ranges (line, len, bl_hl_pat, bl_hl_icase, hl_from, hl_to, 64);
+    /* --wordwrap: a word that would run past the screen's edge starts on
+       the next row, and the spaces that do not fit at the end of a row
+       are dropped; leading spaces stay, and a word wider than the screen
+       is folded where it reaches the edge, as in less 668 (r81-a2-009).
+       The rest of the row is filled with spaces, so the terminal's own
+       wrap still moves to the next row and the columns count the rows. */
+    int wrap = o->wordwrap && !chop && cols > 0, seen_word = 0;
     for (size_t i = 0; i < len && !w.full; )
     {
         unsigned char c = (unsigned char) line[i];
+        if (wrap)
+        {
+            int at = (prefix + w.col) % cols;
+            if (c == ' ' || c == '\t')
+            {
+                if (seen_word && at == 0 && w.col > 0) { i++; continue; }
+            }
+            else
+            {
+                if (seen_word && at > 0 && (line[i - 1] == ' ' || line[i - 1] == '\t'))
+                {
+                    size_t e = i;
+                    while (e < len && line[e] != ' ' && line[e] != '\t') e++;
+                    if (at + 8 * (e - i) > (size_t) cols)
+                    {
+                        bl_less_opts word = *o;
+                        word.chop = word.numbers = word.wordwrap = 0;
+                        int was = bl_measuring;
+                        bl_measuring = 1;
+                        int width = bl_render_line (line + i, e - i, &word, lineno, cols);
+                        bl_measuring = was;
+                        bl_hl_now = 0;
+                        for (int k = at; width > 0 && k < cols && at + width > cols && !w.full; k++)
+                            bl_emit (&w, " ", 1, 1, BL_ATTR_NONE);
+                    }
+                }
+                seen_word = 1;
+            }
+        }
         while (hl_k < hl_n && i >= hl_to[hl_k]) hl_k++;
         bl_hl_now = hl_k < hl_n && i >= hl_from[hl_k];
         /* Backspace overstrike between two printable ASCII characters. */
@@ -3187,6 +3224,8 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
             }
             if (letter == 1 && !strcmp (bl_less_options[found].name, "use-color"))
                 bl_use_color = 1;
+            if (letter == 1 && !strcmp (bl_less_options[found].name, "wordwrap"))
+                o->wordwrap = 1;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "header"))
                 o->header = atoi (value) > 0 ? atoi (value) : 0;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "rscroll"))

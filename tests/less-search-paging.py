@@ -271,6 +271,17 @@ class LessSearchPaging(unittest.TestCase):
                 lines, prompt = last_screen(run_less("", [keys], self.root))
                 self.assertEqual(lines[0], first)
 
+    def test_wordwrap(self):
+        """r81-a2-009: --wordwrap folds a long line before the word that
+        would cross the screen's edge (the rest of the row is spaces, so
+        the terminal's wrap starts the next row with the word); without it
+        the line is written whole and folds anywhere."""
+        line = " ".join("word%02d" % i for i in range(1, 15))
+        (self.root / "wrap").write_text(line + "\n")
+        self.check([
+            ("wordwrap", "--wordwrap", [], line[:77].ljust(COLS) + line[77:], "wrap (END)"),
+            ("no-wordwrap", "", [], line, "wrap (END)"),
+        ], files=("wrap",))
 
 if __name__ == "__main__":
     unittest.main()
