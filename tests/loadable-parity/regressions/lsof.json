@@ -9,7 +9,8 @@
     "GNU lsof comparison of missing -p argument status",
     "deferred controlled PID, user-filter, and process-table queries",
     "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status.",
-    "Round 77 (r77-a3-005): FILE operands, -t, -a with -d lists, -c (prefix and /regex/), -u, +d/+D, -F fields, -w/-l/-n/-P, lsof 4.99 columns, and pipe/UNIX/TCP socket rows, compared with GNU lsof over the fixture's own child processes."
+    "Round 77 (r77-a3-005): FILE operands, -t, -a with -d lists, -c (prefix and /regex/), -u, +d/+D, -F fields, -w/-l/-n/-P, lsof 4.99 columns, and pipe/UNIX/TCP socket rows, compared with GNU lsof over the fixture's own child processes.",
+    "Round 81 (r81-a3-012): -o and -oN file offsets in lsof 4.99's 0t/0x forms."
   ],
   "exclusions": [
     "PID descriptor listing, user filtering, and whole-table enumeration require a disposable VM or an independently reviewed procfs mock with controlled processes.",
@@ -160,6 +161,17 @@
         "awk"
       ],
       "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n/usr/bin/python3 -c 'import os, socket, sys\np = os.pipe(); s = socket.socketpair(); l = socket.socket(); l.bind((\"127.0.0.1\", 0)); l.listen()\nprint(os.getpid(), p[0], s[0].fileno(), l.fileno(), l.getsockname()[1], flush=True); sys.stdin.readline()' <&3 > ids &\nc=$!\nfor i in {1..200}; do [[ -s ids ]] && break; read -t 0.05 -u 3 x || :; done\nread -r pid pfd sfd lfd port < ids\nlsof -nP -a -p $pid -d $pfd,$sfd,$lfd | awk 'NR > 1 {$1 = $2 = $3 = $6 = \"\"; if ($5 != \"IPv4\") $8 = \"\"; print}' | sed -e \"s/:$port /:PORT /\" -e 's/^ *//'\nlsof -nP -a -p $pid -i -F ftPn | sed -e \"s/:$port\\$/:PORT/\" -e \"s/^p$pid\\$/pCHILD/\"\nlsof -nP -a -p $pid -i TCP:$port -t | sed \"s/^$pid\\$/CHILD/\"\nprintf 'x\\n' >&3; wait \"$c\"; rm -f ids\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r81-offset-option",
+      "kind": "parity",
+      "purpose": "r81-a3-012: with 12 bytes read from a 20-byte file on fd 5, -o shows the OFFSET column (0t12), -oN with fewer digits than the offset gives 0x (attached, separate and clustered as -oo1), -o0 always 0t, -oN alone only sets the digits and keeps SIZE/OFF, -F o gives the offset field, and -o with -s is a usage error. PID, user, device and node are not printed.",
+      "requires": [
+        "lsof"
+      ],
+      "script": "export LC_ALL=C\nprintf 'abcdefghijklmnopqrst' > f; exec 5<f; read -r -n 12 x <&5\nshow() { lsof -a -p $$ -d 5 \"$@\" | while read -r cmd pid user fd type dev szoff node name; do echo \"$fd $type $szoff ${name##*/}\"; done; echo \"$* rc=${PIPESTATUS[0]}\"; }\nshow -o; show -o1 -o; show -o 1 -o; show -oo1; show -o0 -o; show -o2; show\nlsof -a -p $$ -d 5 -o -F fo | while read -r l; do if [[ $l == p$$ ]]; then l=pSELF; fi; echo \"$l\"; done\nrc=0; lsof -o -s -p $$ >/dev/null 2>&1 || rc=$?; echo \"o+s rc=$rc\"\nexec 5<&-\n",
       "expected_status": 0,
       "stderr": "empty"
     }

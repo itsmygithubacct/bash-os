@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* lsof.c — list open files via /proc, in lsof 4.99's columns.
  *
- *   lsof [-alnPRtw] [-p PIDS] [-u USERS] [-c CMD] [-d FDS] [-i [SPEC]]
+ *   lsof [-alnPRtw] [-p PIDS] [-u USERS] [-c CMD] [-d FDS] [-o[N]] [-i [SPEC]]
  *        [-s PROTO:STATES] [-F [FIELDS]] [+c W] [+d DIR] [+D DIR] [--] [FILE...]
  *
  * Output: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME, with the
@@ -34,6 +34,7 @@
 #include <strings.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <ctype.h>
 #include <fcntl.h>
 #include <dirent.h>
@@ -340,12 +341,28 @@ bl_stat_type (mode_t m)
     return "unknown";
 }
 
+/* -o shows offsets in place of sizes; -oN sets how many decimal digits
+   the 0t form may have before 0x is used (0: always 0t). */
+static int bl_show_offset, bl_off_digits = 8;
+
+static void
+bl_fmt_offset (char *buf, size_t n, long long off)
+{
+    long long lim = 1;
+    int big = 0;
+    for (int i = 0; i < bl_off_digits && !big; i++) {
+        if (lim > LLONG_MAX / 10) big = 1;
+        else lim *= 10;
+    }
+    if (bl_off_digits == 0 || big || off < lim) snprintf (buf, n, "0t%lld", off);
+    else snprintf (buf, n, "0x%llx", (unsigned long long) off);
+}
+
 static void
 bl_set_offset (bl_row *r, long long off)
 {
     r->off = off; r->have_off = 1;
-    if (off < 100000000LL) snprintf (r->szoff, sizeof r->szoff, "0t%lld", off);
-    else snprintf (r->szoff, sizeof r->szoff, "0x%llx", (unsigned long long) off);
+    bl_fmt_offset (r->szoff, sizeof r->szoff, off);
 }
 
 static void
@@ -996,11 +1013,23 @@ bl_table_proc (const bl_table *t, int pid)
     return lo < t->n_procs && t->procs[lo].pid == pid ? &t->procs[lo] : NULL;
 }
 
+/* The SIZE/OFF cell, or with -o the offset (blank when it is not known). */
+static const char *
+bl_szoff_text (const bl_row *r, char *buf, size_t n)
+{
+    if (!bl_show_offset) return r->szoff;
+    if (!r->have_off) return "";
+    bl_fmt_offset (buf, n, r->off);
+    return buf;
+}
+
 static void
 bl_print_table (const bl_opts *o, const bl_table *t)
 {
     size_t cw = 7, pw = 3, rw = 4, uw = 4, fw = 0, tw = 4, dw = 6, sw = 8, nw = 4;
-    char cmd[64], num[32];
+    char cmd[64], num[32], szoff[32];
+    const char *sztitle = bl_show_offset ? "OFFSET" : "SIZE/OFF";
+    sw = strlen (sztitle);
     if (o->numeric_uid) uw = 8;
     for (size_t i = 0; i < t->n; i++) {
         const bl_row *r = &t->v[i];
@@ -1015,7 +1044,7 @@ bl_print_table (const bl_opts *o, const bl_table *t)
         if ((l = strlen (r->fd)) > fw) fw = l;
         if ((l = strlen (r->type)) > tw) tw = l;
         if ((l = strlen (r->dev)) > dw) dw = l;
-        if ((l = strlen (r->szoff)) > sw) sw = l;
+        if ((l = strlen (bl_szoff_text (r, szoff, sizeof szoff))) > sw) sw = l;
         if ((l = strlen (r->node)) > nw) nw = l;
     }
     printf ("%-*s %*s", (int) cw, "COMMAND", (int) pw, "PID");
@@ -1023,7 +1052,7 @@ bl_print_table (const bl_opts *o, const bl_table *t)
     /* The title is right-justified; names under it are left-justified. */
     printf (" %*s", (int) uw, "USER");
     printf (" %*s   %*s %*s %*s %*s NAME\n", (int) fw, "FD", (int) tw, "TYPE", (int) dw, "DEVICE",
-            (int) sw, "SIZE/OFF", (int) nw, "NODE");
+            (int) sw, sztitle, (int) nw, "NODE");
     for (size_t i = 0; i < t->n; i++) {
         const bl_row *r = &t->v[i];
         const bl_proc *p = bl_table_proc (t, r->pid);
@@ -1034,7 +1063,8 @@ bl_print_table (const bl_opts *o, const bl_table *t)
         if (o->numeric_uid) printf (" %*s", (int) uw, bl_user (o, p));
         else printf (" %-*s", (int) uw, bl_user (o, p));
         printf (" %*s%c%c %*s %*s %*s %*s %s\n", (int) fw, r->fd, r->acc, r->lock,
-                (int) tw, r->type, (int) dw, r->dev, (int) sw, r->szoff, (int) nw, r->node,
+                (int) tw, r->type, (int) dw, r->dev, (int) sw, bl_szoff_text (r, szoff, sizeof szoff),
+                (int) nw, r->node,
                 r->name ? r->name : "");
     }
 }
@@ -1395,6 +1425,15 @@ bl_opt_value (const char *rest, WORD_LIST **list)
 }
 
 static int
+bl_all_digits (const char *s)
+{
+    if (!*s) return 0;
+    for (; *s; s++)
+        if (!isdigit ((unsigned char) *s)) return 0;
+    return 1;
+}
+
+static int
 bl_field_chars_ok (const char *s)
 {
     if (!*s) return 0;
@@ -1653,7 +1692,8 @@ lsof_builtin (WORD_LIST *list)
     bl_opts *o = calloc (1, sizeof *o);
     if (!o) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
     o->warn = 1; o->cmd_width = 9;
-    int rc = EXECUTION_SUCCESS;
+    bl_show_offset = 0; bl_off_digits = 8;
+    int rc = EXECUTION_SUCCESS, show_size = 0;
     const char **names = NULL;
     size_t n_names = 0;
     int end_opts = 0;
@@ -1728,11 +1768,36 @@ lsof_builtin (WORD_LIST *list)
                              && list->next->word->word[0] != '-') {
                         list = list->next;
                         v = list->word->word;
-                    } else
+                    } else {
+                        show_size = 1;
                         break;
+                    }
                     if (bl_parse_states (o, v) < 0) { bl_usage_error (); BL_FAIL (); }
                     c += strlen (c) - 1;
                     break;
+                case 'o': {
+                    /* -oN (or -o N) sets the digits of the 0t form, as
+                       lsof 4.99 reads them: the leading digits, any letters
+                       after them in the same word being further options;
+                       -o alone shows offsets. */
+                    const char *d = NULL;
+                    if (isdigit ((unsigned char) c[1]))
+                        d = c + 1;
+                    else if (!c[1] && list->next && bl_all_digits (list->next->word->word)) {
+                        list = list->next;
+                        d = list->word->word;
+                        c = d + strlen (d) - 1;
+                    } else {
+                        bl_show_offset = 1;
+                        break;
+                    }
+                    int n = 0;
+                    for (; isdigit ((unsigned char) *d); d++)
+                        if (n < 100) n = n * 10 + (*d - '0');
+                    bl_off_digits = n;
+                    if (d - 1 > c) c = d - 1;
+                    break;
+                }
                 case 'p': case 'u': case 'c': case 'd':
                     if (!(v = bl_opt_value (c + 1, &list))) {
                         if (*c == 'p') builtin_error ("-p needs PID");
@@ -1780,6 +1845,12 @@ lsof_builtin (WORD_LIST *list)
                     BL_FAIL ();
             }
         }
+    }
+
+    if (show_size && bl_show_offset) {
+        builtin_error ("-o and -s are mutually exclusive");
+        bl_usage_error ();
+        BL_FAIL ();
     }
 
     for (size_t i = 0; i < n_names; i++)
@@ -1849,7 +1920,7 @@ lsof_builtin (WORD_LIST *list)
 char *lsof_doc[] = {
     "List open files via /proc, in lsof's columns.",
     "",
-    "    lsof [-alnPRtw] [-p PIDS] [-u USERS] [-c CMD] [-d FDS] [-i [SPEC]]",
+    "    lsof [-alnPRtw] [-p PIDS] [-u USERS] [-c CMD] [-d FDS] [-o[N]] [-i [SPEC]]",
     "         [-s TCP:STATES] [-F [FIELDS]] [+c W] [+d DIR] [+D DIR] [--] [FILE...]",
     "",
     "    FILE...   list the processes that have FILE open (a mount point: any file",
@@ -1869,6 +1940,9 @@ char *lsof_doc[] = {
     "              i n P T (file); 0 ends fields with NUL",
     "    -w        leave out the rows of processes whose /proc links cannot be read",
     "    -l        show user IDs; -n numeric hosts; -P numeric ports; -R PPID column",
+    "    -o        show file offsets (OFFSET column) in place of sizes",
+    "    -oN       write offsets of up to N digits as 0t, longer ones as 0x (default 8;",
+    "              0: always 0t)",
     "    +c W      show W characters of the command name (0: all)",
     "    --help    print usage information and exit",
     "    -v, --version",
@@ -1886,6 +1960,6 @@ struct builtin lsof_struct = {
     lsof_builtin,
     BUILTIN_ENABLED,
     lsof_doc,
-    "lsof [-alnPRtw] [-p PIDS] [-u USERS] [-c CMD] [-d FDS] [-i [SPEC]] [-F [FIELDS]] [+d DIR] [+D DIR] [FILE...]",
+    "lsof [-alnPRtw] [-p PIDS] [-u USERS] [-c CMD] [-d FDS] [-o[N]] [-i [SPEC]] [-F [FIELDS]] [+d DIR] [+D DIR] [FILE...]",
     0
 };
