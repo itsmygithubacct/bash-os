@@ -627,6 +627,21 @@
       "script": "mkdir -p w/dir\necho 1 > w/dir/f\n/usr/bin/tar -cf w.tar -C w dir\nrm -r w\ntar -tf w.tar --wildcards 'dir/*'\ntar -tf w.tar --wildcards --no-wildcards-match-slash 'dir/*'\ntar -tf w.tar --wildcards 'dir/'\ntar -tf w.tar --wildcards --no-recursion 'di?/'\ncp w.tar d.tar\ntar --delete --wildcards -f d.tar 'dir/*'\ntar -tf d.tar\nrm w.tar d.tar",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r81-create-strips-dotdot-prefix",
+      "kind": "parity",
+      "purpose": "r81-a3-003: without -P, -c stores a name without everything through its last '..' component ('../out' as 'out', 'm/a/../b/y' as 'b/y'), reports each prefix once, also for hard link targets, and the archive extracts. -P keeps the name.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "ln",
+        "grep",
+        "rm"
+      ],
+      "script": "mkdir -p dd/in m/a m/b x\necho x > dd/out\necho y > m/b/y\nln m/b/y m/b/hl\ntar -cf dd.tar -C dd/in ../out 2>err\ngrep -c \"Removing leading \\`../' from member names\" err\ntar -tf dd.tar\ntar -cf mid.tar m/a/../b 2>err\ngrep -c \"Removing leading \\`m/a/../' from member names\" err\ngrep -c \"Removing leading \\`m/a/../' from hard link targets\" err\ntar -tvf mid.tar | while read -r mode own size day time name rest; do echo \"$mode $name $rest\"; done\ntar -cPf p.tar m/a/../b/y 2>/dev/null\ntar -tPf p.tar\ntar -xf dd.tar -C x\ncat x/out\nrm -r dd m dd.tar mid.tar p.tar err",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

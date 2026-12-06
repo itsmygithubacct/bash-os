@@ -24,6 +24,14 @@
 
 struct tar_arg { const char *text; int directory; size_t nexcludes; };
 
+/* NAME has a ".." component. */
+static int tar_has_dotdot(const char *name)
+{
+    for (const char *p = name; (p = strstr(p, "..")); p += 2)
+        if ((p == name || p[-1] == '/') && (p[2] == '/' || !p[2])) return 1;
+    return 0;
+}
+
 #define TAR_TRY "Try 'tar --help' or 'tar --usage' for more information.\n"
 
 /* ---- -N/--newer/--after-date DATE and --newer-mtime DATE ------------------ */
@@ -1145,7 +1153,9 @@ int tar_builtin(WORD_LIST *list)
                 }
             } else {
                 writer.nexcludes = args[i].nexcludes;
-                if (args[i].text[0] == '/' && !absolute_names && !xforms && !warned++)
+                /* A name with a ".." component: the archive engine reports
+                   the whole prefix instead (GNU's one line). */
+                if (args[i].text[0] == '/' && !absolute_names && !xforms && !tar_has_dotdot(args[i].text) && !warned++)
                     builtin_error("Removing leading `/' from member names");
                 if (incremental_create ? tar_incr_operand(payload, args[i].text, &incr, &writer) :
                     bashos_pax_write_member_context(payload, args[i].text, &writer)) rc = member_failed = 2;

@@ -173,6 +173,10 @@ struct bashos_pax_write_context {
     int self_set;
     /* tar --ignore-failed-read: an unreadable file is a warning only. */
     int ignore_failed_read;
+    /* strip_slash: the ".." prefixes already reported, as "M" or "H"
+       (member names, hard link targets) then the prefix, NUL-separated. */
+    char *dotdot_seen;
+    size_t dotdot_len;
     /* pax -X: do not descend into a directory on another file system
        than the operand's; pax -T: the time range, on mtime or (trange_ctime)
        ctime, or both (trange_mtime too). */

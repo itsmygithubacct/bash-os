@@ -2758,6 +2758,7 @@ void bashos_pax_write_clear(struct bashos_pax_write_context *ctx){
         struct bashos_pax_archived *next = ctx->archived->next;
         free(ctx->archived->name); free(ctx->archived); ctx->archived = next;
     }
+    free(ctx->dotdot_seen); ctx->dotdot_seen = NULL; ctx->dotdot_len = 0;
 }
 
 static int remember_hardlink(struct bashos_pax_write_context *ctx, const struct stat *st, const char *path){
@@ -2798,14 +2799,51 @@ static int cmp_names(const void *a, const void *b){
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
+/* GNU tar's unsafe prefix of NAME: everything through its last ".."
+   component, then the slashes after it. Sets *DOTDOT when there is a "..". */
+static size_t unsafe_prefix_len(const char *name, int *dotdot){
+    size_t cut = 0;
+    *dotdot = 0;
+    for(const char *p = name; *p; ){
+        if(p[0] == '.' && p[1] == '.' && (p[2] == '/' || !p[2])){ cut = (size_t)(p + 2 - name); *dotdot = 1; }
+        do { if(*p++ == '/') break; } while(*p);
+    }
+    while(name[cut] == '/') cut++;
+    return cut;
+}
+
+/* GNU's "Removing leading `PREFIX' from member names" (or hard link
+   targets), once per prefix and kind in an archive. */
+static void warn_dotdot_prefix(struct bashos_pax_write_context *ctx, const char *name, size_t cut, int hard){
+    char kind = hard ? 'H' : 'M';
+    for(size_t off = 0; off < ctx->dotdot_len; off += strlen(ctx->dotdot_seen + off) + 1)
+        if(ctx->dotdot_seen[off] == kind && strlen(ctx->dotdot_seen + off + 1) == cut &&
+           !memcmp(ctx->dotdot_seen + off + 1, name, cut)) return;
+    char *grown = realloc(ctx->dotdot_seen, ctx->dotdot_len + cut + 2);
+    if(grown){
+        ctx->dotdot_seen = grown;
+        grown[ctx->dotdot_len] = kind;
+        memcpy(grown + ctx->dotdot_len + 1, name, cut);
+        grown[ctx->dotdot_len + 1 + cut] = 0;
+        ctx->dotdot_len += cut + 2;
+    }
+    builtin_error("Removing leading `%.*s' from %s", (int)cut, name, hard ? "hard link targets" : "member names");
+}
+
 /* The name PATH is stored under: --transform rules, then (tar without -P)
-   without its leading '/'. A bare "/" is stored as "./", as GNU tar does. */
-static char *archive_name(const struct bashos_pax_write_context *ctx, const char *path, int scope){
+   without its leading '/' or anything through a ".." component, as GNU tar
+   does ("../out" is "out", "m/a/../b/y" is "b/y"). A ".." prefix is
+   reported here; callers report a plain leading '/'. A name with nothing
+   left ("/", "m/..") is stored as "./". */
+static char *archive_name(const struct bashos_pax_write_context *cctx, const char *path, int scope){
+    struct bashos_pax_write_context *ctx = (struct bashos_pax_write_context *)cctx;
     char *t = ctx->xforms ? xform_apply(ctx->xforms, path, scope) : strdup(path);
-    if(!t || !ctx->strip_slash || t[0] != '/') return t;
-    const char *p = t;
-    while(*p == '/') p++;
-    char *r = strdup(*p ? p : (scope == XF_REG ? "./" : ""));
+    if(!t || !ctx->strip_slash) return t;
+    int dotdot;
+    size_t cut = unsafe_prefix_len(t, &dotdot);
+    if(!cut) return t;
+    if(dotdot) warn_dotdot_prefix(ctx, t, cut, scope == XF_HARD);
+    char *r = strdup(t[cut] ? t + cut : (scope == XF_REG ? "./" : ""));
     free(t);
     return r;
 }
@@ -3335,6 +3373,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     if(ferror(in)) failed = 1;
     if(fclose(in)) failed = 1;
     if(failed || ferror(out)) return 1;
+    if(ctx->hard_dereference || st.st_nlink < 2) return 0;
     char *hard = archive_name(ctx, path, XF_HARD);
     if(!hard){ builtin_error("out of memory"); return 1; }
     int rc = remember_hardlink(ctx, &st, hard);
