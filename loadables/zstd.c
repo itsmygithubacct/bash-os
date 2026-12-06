@@ -86,6 +86,15 @@ static int zs_prefix;
 static unsigned zs_memlimit;
 #define ZS_MEMLIMIT() (zs_memlimit ? zs_memlimit : 1u << ZS_WINDOW_LOG_MAX)
 
+/* Compression tuning (r82-a3-001): --long[=N] turns on long-distance
+   matching with a 2^N window, and --zstd=wlog=N,... sets libzstd's
+   advanced parameters, which win over --long's window as in zstd. */
+static int zs_ldm;
+static unsigned zs_ldm_log;
+static struct { ZSTD_cParameter p; int v; } zs_cpar[16];
+static int zs_ncpar;
+static unsigned zs_cwlog;           /* the window log asked for, or 0 */
+
 /* The window size a zstd frame header declares, as ZSTD_getFrameHeader
    reports it; 0 when H (N bytes) is not a whole zstd frame header. */
 static unsigned long long
@@ -272,6 +281,82 @@ done:
   return rc;
 }
 
+/* --long and --zstd= settings on a compression context. */
+static size_t
+zs_set_cparams (ZSTD_CCtx *cs)
+{
+  size_t r = 0;
+  if (zs_ldm)
+    {
+      r = zs.CCtx_setParameter (cs, ZSTD_c_enableLongDistanceMatching, 1);
+      if (!zs.isError (r)) r = zs.CCtx_setParameter (cs, ZSTD_c_windowLog, (int) zs_ldm_log);
+    }
+  for (int i = 0; i < zs_ncpar && !zs.isError (r); i++)
+    r = zs.CCtx_setParameter (cs, zs_cpar[i].p, zs_cpar[i].v);
+  return r;
+}
+
+/* --zstd=NAME=N[,NAME=N...]: as zstd, a 0 leaves that parameter at the
+   level's default. Returns 0, or -1 after zstd's message. */
+static int
+zs_parse_cparams (const char *arg)
+{
+  static const struct { const char *name, *abbr; ZSTD_cParameter p; } keys[] = {
+    { "windowLog", "wlog", ZSTD_c_windowLog }, { "chainLog", "clog", ZSTD_c_chainLog },
+    { "hashLog", "hlog", ZSTD_c_hashLog }, { "searchLog", "slog", ZSTD_c_searchLog },
+    { "minMatch", "mml", ZSTD_c_minMatch }, { "targetLength", "tlen", ZSTD_c_targetLength },
+    { "strategy", "strat", ZSTD_c_strategy }, { "overlapLog", "ovlog", ZSTD_c_overlapLog },
+    { "ldmHashLog", "lhlog", ZSTD_c_ldmHashLog }, { "ldmMinMatch", "lmml", ZSTD_c_ldmMinMatch },
+    { "ldmBucketSizeLog", "lblog", ZSTD_c_ldmBucketSizeLog },
+    { "ldmHashRateLog", "lhrlog", ZSTD_c_ldmHashRateLog },
+  };
+  const char *s = arg + 7;            /* past "--zstd=" */
+  for (;;)
+    {
+      size_t k, n = 0; unsigned long long v = 0;
+      for (k = 0; k < sizeof keys / sizeof *keys; k++)
+        {
+          n = strlen (keys[k].name);
+          if (!strncmp (s, keys[k].name, n) && s[n] == '=') break;
+          n = strlen (keys[k].abbr);
+          if (!strncmp (s, keys[k].abbr, n) && s[n] == '=') break;
+        }
+      if (k == sizeof keys / sizeof *keys) goto bad;
+      for (s += n + 1; *s >= '0' && *s <= '9'; s++)
+        if ((v = v * 10 + (unsigned) (*s - '0')) > UINT_MAX) goto big;
+      if (*s == 'K' || *s == 'M')
+        {
+          v <<= *s++ == 'K' ? 10 : 20;
+          if (v > UINT_MAX) goto big;
+          if (*s == 'i') s++;
+          if (*s == 'B') s++;
+        }
+      if (v > INT_MAX)
+        {
+          fprintf (stderr, "zstd: error 11 : Parameter is out of bound \n");
+          return -11;
+        }
+      if (v)
+        {
+          int i;
+          for (i = 0; i < zs_ncpar && zs_cpar[i].p != keys[k].p; i++)
+            ;
+          if (i == zs_ncpar) zs_ncpar++;
+          zs_cpar[i].p = keys[k].p; zs_cpar[i].v = (int) v;
+          if (keys[k].p == ZSTD_c_windowLog) zs_cwlog = (unsigned) v;
+        }
+      if (*s == ',') { s++; continue; }
+      if (*s) goto bad;
+      return 0;
+    }
+bad:
+  fprintf (stderr, "Incorrect parameter: %s \n", arg);
+  return -1;
+big:
+  fprintf (stderr, "error: numeric value overflows 32-bit unsigned int \n");
+  return -1;
+}
+
 static int
 zs_stream (int input, int output, int decompress, int level, int pass_through, int no_content_size,
            int check, long long pledged, const char *src, const char *target)
@@ -319,11 +404,15 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
         r = zs.CCtx_setParameter (cs, ZSTD_c_checksumFlag, check);
       if (!zs.isError (r) && pledged >= 0)
         r = zs.CCtx_setPledgedSrcSize (cs, (unsigned long long) pledged);
+      if (!zs.isError (r))
+        r = zs_set_cparams (cs);
       if (!zs.isError (r) && zs_dict && zs_prefix)
         {
-          /* --patch-from: a window that reaches back over the reference. */
+          /* --patch-from: a window that reaches back over the reference,
+             or the larger one --long or --zstd=wlog asked for. */
           size_t span = zs_dict_size > (size_t) (pledged > 0 ? pledged : 0) ? zs_dict_size : (size_t) pledged;
-          r = zs.CCtx_setParameter (cs, ZSTD_c_windowLog, zs_window_log (span));
+          int wlog = zs_window_log (span);
+          r = zs.CCtx_setParameter (cs, ZSTD_c_windowLog, wlog > (int) zs_cwlog ? wlog : (int) zs_cwlog);
           if (!zs.isError (r)) r = zs.CCtx_setParameter (cs, ZSTD_c_enableLongDistanceMatching, 1);
           if (!zs.isError (r)) r = zs.CCtx_refPrefix (cs, zs_dict, zs_dict_size);
         }
@@ -797,6 +886,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
   WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0;
   const char *dict_file = NULL; size_t maxdict = 112640; unsigned long_log = 0;
   zs_dict = NULL; zs_dict_size = 0; zs_prefix = 0; zs_memlimit = 0;
+  zs_ldm = 0; zs_ldm_log = 0; zs_ncpar = 0; zs_cwlog = 0;
   /* ZSTD_CLEVEL: the default level, below the command line's. */
   const char *env_level = cat_mode ? NULL : getenv ("ZSTD_CLEVEL");
   if (env_level && *env_level)
@@ -857,13 +947,21 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           if (zs_u32 (v, &zs_memlimit)) return EXECUTION_FAILURE;
           continue;
         }
-      /* --long[=N]: compression keeps its own window; a decoder without a
-         memory limit takes windows up to 2^N (27 by default), as zstd. */
+      /* --long[=N]: compression matches over a 2^N window (r82-a3-001),
+         and allows the --ultra levels; a decoder without a memory limit
+         takes windows up to 2^N (27 by default), as zstd. */
       if (!strncmp (w, "--long", 6) && (w[6] == 0 || w[6] == '='))
         {
           unsigned n = 27;
           if (w[6] && zs_u32 (w + 7, &n)) return EXECUTION_FAILURE;
           long_log = n ? n : 27;
+          zs_ldm = 1; ultra = 1;
+          continue;
+        }
+      if (!strncmp (w, "--zstd=", 7))
+        {
+          int e = zs_parse_cparams (w);
+          if (e) return e == -11 ? 11 : EXECUTION_FAILURE;
           continue;
         }
       if (strcmp (w, "--verbose") == 0) { verbose++; continue; }
@@ -966,6 +1064,13 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (!o.quiet || env_level) fprintf (stderr, "Warning : compression level higher than max, reduced to %d \n", max);
       o.level = max;
     }
+  zs_ldm_log = long_log;
+  if (!zs_cwlog && zs_ldm) zs_cwlog = long_log;
+  if (long_log > 31 && (o.decompress || o.test) && !list_mode && !train)
+    {
+      fprintf (stderr, "zstd: error 11 : Parameter is out of bound \n");
+      return 11;
+    }
   if (!zs_memlimit && long_log) zs_memlimit = 1u << (long_log & 31);
   if (zs_memlimit && zs_memlimit < 1024 && (o.decompress || o.test) && !list_mode && !train)
     {
@@ -976,6 +1081,20 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
   if (zs_load () < 0) return EXECUTION_FAILURE;
   if (train) return zs_train (l, o.outname ? o.outname : "dictionary", maxdict, o.quiet);
   if (list_mode) return zs_list (l, verbose);
+  if (!o.decompress && !o.test && (zs_ldm || zs_ncpar))
+    {
+      /* Settings libzstd refuses fail before any output, as in zstd. */
+      ZSTD_CStream *cs = zs.createCStream ();
+      if (!cs) { builtin_error ("%s", strerror (ENOMEM)); return EXECUTION_FAILURE; }
+      size_t r = zs.initCStream (cs, o.level);
+      if (!zs.isError (r)) r = zs_set_cparams (cs);
+      zs.freeCStream (cs);
+      if (zs.isError (r))
+        {
+          fprintf (stderr, "zstd: error 11 : Parameter is out of bound \n");
+          return 11;
+        }
+    }
   if (dict_file)
     {
       if (!(zs_prefix ? zs.CCtx_refPrefix && zs.DCtx_refPrefix : zs.CCtx_loadDictionary && zs.DCtx_loadDictionary))
@@ -1060,6 +1179,9 @@ char *zstd_doc[] = {
   "  -C, --[no-]check  record a content checksum (the default)",
   "  -MLIMIT, --memory=LIMIT  decode no window larger than LIMIT bytes",
   "               (K and M suffixes; 128M by default, 2^N with --long=N)",
+  "  --long[=N]  compress with long-distance matching over a 2^N window",
+  "               (27 by default); a window above 2^27 needs --long=N to decode",
+  "  --zstd=wlog=N[,clog=N,...]  set advanced compression parameters",
   "  --[no-]content-size  record the size of a regular input file (the default)",
   "",
   "Streams use bounded memory; decoder windows are limited to 128 MiB",
