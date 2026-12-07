@@ -718,5 +718,54 @@ class LessSessionCommands(unittest.TestCase):
                                   {"LESSKEY_CONTENT": "#command\nZ goto-line"}),
                          "big.txt lines 54-60/60")
 
+    # r93-a2-014: ^O^N, ^O^P, ^O^L and ^O^O for OSC 8 hyperlinks.
+    def osc(self):
+        def link(uri, text):
+            return f"\x1b]8;;{uri}\x1b\\{text}\x1b]8;;\x1b\\"
+        lines = []
+        for i in range(1, 31):
+            if i == 3:
+                lines.append(f"a {link('http://x.test/a', 'A')} b {link('http://x.test/b', 'B')}")
+            elif i == 12:
+                lines.append(f"c {link('#target', 'C')}")
+            elif i == 25:
+                lines.append(f"d \x1b]8;id=target;http://x.test/d\x1b\\D\x1b]8;;\x1b\\")
+            else:
+                lines.append(f"plain {i}")
+        (self.root / "osc.txt").write_text("\n".join(lines) + "\n")
+        return "less -R osc.txt"
+
+    def test_osc8_next_link(self):
+        command = self.osc()
+        self.assertEqual(self.pos(["\x0f\x0e"], command), "osc.txt lines 3-9/30")
+        self.assertEqual(self.pos(["\x0f\x0e", "\x0fn"], command), "osc.txt lines 3-9/30")
+        self.assertEqual(self.pos(["\x0f\x0e", "\x0f\x0e", "\x0f\x0e"], command),
+                         "osc.txt lines 12-18/30")
+        self.assertEqual(self.pos(["4\x0f\x0e"], command), "osc.txt lines 25-30/30")
+
+    def test_osc8_previous_link(self):
+        command = self.osc()
+        self.assertEqual(self.pos(["G", "\x0f\x10"], command), "osc.txt lines 25-30/30")
+        self.assertEqual(self.pos(["G", "\x0f\x10", "\x0fp"], command), "osc.txt lines 12-18/30")
+
+    def test_osc8_messages(self):
+        command = self.osc()
+        self.assertIn("Link: http://x.test/a", run_less(command, ["\x0f\x0e"], self.root))
+        self.assertIn("OSC 8 link not found", run_less(command, ["9\x0f\x0e"], self.root))
+        self.assertIn("No OSC8 link selected", run_less(command, ["\x0f\x0f"], self.root))
+        self.assertIn('No handler for "http" link type',
+                      run_less(command, ["\x0f\x0e", "\x0f\x0f"], self.root))
+
+    def test_osc8_jump_to_selected(self):
+        self.assertEqual(self.pos(["\x0f\x0e", "G", "\x0f\x0c"], self.osc()), "osc.txt lines 3-9/30")
+
+    def test_osc8_open_runs_handler(self):
+        run_less(self.osc(), ["\x0f\x0e", "\x0f\x0f", "\r"], self.root,
+                 {"LESS_OSC8_http": 'echo "echo %o > out"'})
+        self.assertEqual((self.root / "out").read_text(), "http://x.test/a\n")
+
+    def test_osc8_open_id_link(self):
+        self.assertEqual(self.pos(["3\x0f\x0e", "\x0f\x0f"], self.osc()), "osc.txt lines 25-30/30")
+
 if __name__ == "__main__":
     unittest.main()

@@ -591,6 +591,10 @@ typedef struct {
    with -g the one line it applies to. */
 static const char *bl_hl_pat;
 static int bl_hl_icase, bl_hl_now;
+/* The selected OSC 8 link, shown in standout: its line and number in
+   the line, and whether the text being drawn is in it (r93-a2-014). */
+static size_t bl_osc8_sel_line = SIZE_MAX;
+static int bl_osc8_sel_ord, bl_osc8_now;
 static size_t bl_hl_line = SIZE_MAX;
 /* Columns a folded line may use on the page's last rows (a4-131). */
 static int bl_row_room;
@@ -827,6 +831,7 @@ bl_emit (bl_out *w, const char *s, size_t n, int width, int attr)
     if (w->skip > 0 && w->pos >= w->keep) { w->skip = w->skip > width ? w->skip - width : 0; w->pos += width; return; }
     if (w->room > 0 && w->col + width > w->room) { w->full = 1; return; }
     if (bl_hl_now && attr == BL_ATTR_NONE) attr = BL_ATTR_SEARCH;
+    if (bl_osc8_now && attr == BL_ATTR_NONE) attr = BL_ATTR_STANDOUT;
     bl_attr (w, attr);
     if (!bl_measuring) fwrite (s, 1, n, stdout);
     w->col += width;
@@ -901,6 +906,66 @@ bl_ansi_seq (const char *line, size_t len, size_t i, size_t *end)
         }
     }
     return 0;
+}
+
+/* OSC 8 hyperlinks (r93-a2-014). Link WANT (from 0) of the links that
+   open in LINE, an "ESC ] 8 ; PARAMS ; URI" sequence with a URI, ended
+   by BEL or ESC \\: its URI and params go to *URI and *PARAMS with their
+   lengths, when those are set. Returns 1 when it is there; with WANT
+   negative, returns the number of links in the line. */
+static int
+bl_osc8_link (const char *line, size_t len, int want, const char **uri, size_t *ulen,
+              const char **params, size_t *plen)
+{
+    int count = 0;
+    for (size_t i = 0; i + 4 < len; i++)
+    {
+        if (memcmp (line + i, "\033]8;", 4)) continue;
+        size_t p = i + 4, q = p;
+        while (q < len && line[q] != ';' && line[q] != '\a' && line[q] != '\033') q++;
+        if (q >= len || line[q] != ';') continue;
+        size_t u = q + 1, e = u;
+        while (e < len && line[e] != '\a' && line[e] != '\033') e++;
+        if (e >= len) break;
+        i = e;
+        if (e == u) continue;   /* the end of a link */
+        if (count++ == want)
+        {
+            if (uri) { *uri = line + u; *ulen = e - u; }
+            if (params) { *params = line + p; *plen = q - p; }
+            return 1;
+        }
+    }
+    return want < 0 ? count : 0;
+}
+
+/* The COUNT-th OSC 8 link after (or with REVERSE before) link ORD of
+   line LINE in LS, ORD -1 meaning before the line's first and INT_MAX
+   after its last. Its line and number go to *AT and *AT_ORD. Returns 1
+   when there is one. */
+static int
+bl_osc8_find (const bl_lines *ls, size_t line, int ord, int reverse, size_t count,
+              size_t *at, int *at_ord)
+{
+    if (!ls->n || !count) return 0;
+    if (line >= ls->n) { line = ls->n - 1; ord = INT_MAX; }
+    for (;;)
+    {
+        int n = bl_osc8_link (ls->v[line], ls->len[line], -1, NULL, NULL, NULL, NULL);
+        if (!reverse)
+            for (int k = ord + 1; k < n; k++)
+            {
+                if (--count == 0) { *at = line; *at_ord = k; return 1; }
+            }
+        else
+            for (int k = (ord >= n ? n : ord) - 1; k >= 0; k--)
+            {
+                if (--count == 0) { *at = line; *at_ord = k; return 1; }
+            }
+        if (reverse ? line == 0 : line + 1 >= ls->n) return 0;
+        line = reverse ? line - 1 : line + 1;
+        ord = reverse ? INT_MAX : -1;
+    }
 }
 
 /* Is the byte C printable as itself outside UTF-8 mode? */
@@ -1012,7 +1077,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
     int chop = bl_measuring ? o->chop : bl_chopping (o);
     bl_out w = { BL_ATTR_NONE, 0, chop ? room : bl_measuring ? 0 : bl_row_room, 0, chop ? bl_shift : 0,
                  0, chop && bl_shift > 0 ? o->header_cols : 0 };
-    int link_seen = 0, marker = 0;
+    int link_seen = 0, link_no = 0, marker = 0;
     char buf[16];
     /* A chopped line that goes on past the screen ends with the rscroll
        character in standout (a4-119). */
@@ -1061,11 +1126,12 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
                     {
                         bl_less_opts word = *o;
                         word.chop = word.numbers = word.wordwrap = 0;
-                        int was = bl_measuring;
+                        int was = bl_measuring, in_link = bl_osc8_now;
                         bl_measuring = 1;
                         int width = bl_render_line (line + i, e - i, &word, lineno, fileno, cols);
                         bl_measuring = was;
                         bl_hl_now = 0;
+                        bl_osc8_now = in_link;
                         for (int k = at; width > 0 && k < cols && at + width > cols && !w.full; k++)
                             bl_emit (&w, " ", 1, 1, BL_ATTR_NONE);
                     }
@@ -1113,7 +1179,15 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
                     /* Colour and hyperlink sequences take no columns. */
                     bl_attr (&w, BL_ATTR_NONE);
                     if (!bl_measuring) fwrite (line + i, 1, end - i, stdout);
-                    if (kind == 'o') link_seen = 1;
+                    if (kind == 'o')
+                    {
+                        /* The selected link's text is in standout. */
+                        int opens = bl_osc8_link (line + i, end - i, -1, NULL, NULL, NULL, NULL);
+                        bl_osc8_now = opens && lineno == bl_osc8_sel_line
+                                      && link_no == bl_osc8_sel_ord;
+                        link_no += opens;
+                        link_seen = 1;
+                    }
                 }
                 i = end;
                 continue;
@@ -1175,6 +1249,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
         i++;
     }
     bl_hl_now = 0;
+    bl_osc8_now = 0;
     if (marker)
     {
         char m = (char) marker;
@@ -1831,6 +1906,7 @@ typedef struct {
     size_t plines;                      /* less's line count for %P */
     size_t middle;                      /* the middle line, for %lm; 0 unknown */
     const char *editor;                 /* %E */
+    const char *osc8;                   /* %o: the selected OSC 8 link's URI */
 } bl_pctx;
 
 /* The value of the prompt item at P ("lt", "pb", ...), as a number, or -1
@@ -1941,7 +2017,8 @@ bl_prompt_eval (const char *fmt, const bl_pctx *c, char *out, size_t sz)
                 }
                 break;
             }
-            case 'x': case 'o': break;
+            case 'o': BL_PUT (c->osc8 ? c->osc8 : "?"); break;
+            case 'x': break;
             case 't': while (n && out[n - 1] == ' ') n--; break;
             default:
             {
@@ -3345,6 +3422,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     size_t prev_top = 0;
     const char *notice = NULL;
     char info[512];
+    /* The OSC 8 link ^O^N or ^O^P selected: its line, and which of the
+       line's links (r93-a2-014). */
+    size_t osc_line = SIZE_MAX;
+    int osc_ord = 0;
     int half = (rows + 1) / 2;
     long window = o->window;    /* -z N, or the last N given to z or w */
     char *enter = o->no_init ? NULL : bl_screen_cap ("smcup");
@@ -3450,6 +3531,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
 
     for (;;)
     {
+        bl_osc8_sel_line = osc_line;
+        bl_osc8_sel_ord = osc_ord;
         if (!follow) follow_match = 0;
         if (bl_intr_hits)
         {
@@ -3964,6 +4047,207 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         }
         else if (c == '=')
             notice = bl_file_info (info, sizeof info, ls, top, rows, name, files, o);
+        else if (c == 0x0f) {
+            /* OSC 8 hyperlinks, as in less 668 (r93-a2-014): ^O^N (^On)
+               and ^O^P (^Op) select the N-th next and previous link, from
+               the selected one or else from the screen's first or last
+               line, and show its line where -j puts a found line; ^O^L
+               (^Ol) shows the selected link's line again; ^O^O opens it. */
+            int k = bl_less_key (tty);
+            size_t tl = bl_jump_off (o, rows);
+            if (k == 0x0e || k == 'n' || k == 0x10 || k == 'p')
+            {
+                int back = k == 0x10 || k == 'p';
+                size_t from = osc_line < ls->n ? osc_line : back ? top + (shown ? shown - 1 : 0) : top;
+                int ord = osc_line < ls->n ? osc_ord : back ? INT_MAX : -1;
+                size_t at;
+                int at_ord;
+                if (!bl_osc8_find (ls, from, ord, back, numbered && count ? count : 1, &at, &at_ord))
+                {
+                    notice = "OSC 8 link not found  (press RETURN)";
+                    continue;
+                }
+                osc_line = at;
+                osc_ord = at_ord;
+                prev_top = top;
+                top = at > tl ? at - tl : 0;
+                const char *uri;
+                size_t ulen;
+                bl_osc8_link (ls->v[at], ls->len[at], at_ord, &uri, &ulen, NULL, NULL);
+                snprintf (info, sizeof info, "Link: %.*s  (press RETURN)",
+                          (int) (ulen < 400 ? ulen : 400), uri);
+                notice = info;
+                continue;
+            }
+            if (k != 0x0c && k != 'l' && k != 0x0f) continue;
+            if (osc_line >= ls->n)
+            {
+                notice = "No OSC8 link selected  (press RETURN)";
+                continue;
+            }
+            if (k != 0x0f)
+            {
+                top = osc_line > tl ? osc_line - tl : 0;
+                continue;
+            }
+            const char *u;
+            size_t ulen;
+            char uri[1024];
+            bl_osc8_link (ls->v[osc_line], ls->len[osc_line], osc_ord, &u, &ulen, NULL, NULL);
+            snprintf (uri, sizeof uri, "%.*s", (int) (ulen < sizeof uri ? ulen : sizeof uri - 1), u);
+            if (uri[0] == '#')
+            {
+                /* "#ID" is the link with that id in this file. */
+                size_t idlen = strlen (uri + 1);
+                int done = 0;
+                for (size_t i = 0; i < ls->n && !done; i++)
+                {
+                    int n = bl_osc8_link (ls->v[i], ls->len[i], -1, NULL, NULL, NULL, NULL);
+                    for (int j = 0; j < n && !done; j++)
+                    {
+                        const char *pa, *x;
+                        size_t plen, xlen;
+                        bl_osc8_link (ls->v[i], ls->len[i], j, &x, &xlen, &pa, &plen);
+                        for (size_t q = 0; q + 3 + idlen <= plen; q++)
+                            if ((q == 0 || pa[q - 1] == ':') && !memcmp (pa + q, "id=", 3)
+                                && !memcmp (pa + q + 3, uri + 1, idlen)
+                                && (q + 3 + idlen == plen || pa[q + 3 + idlen] == ':'))
+                            {
+                                osc_line = i;
+                                osc_ord = j;
+                                prev_top = top;
+                                top = i > tl ? i - tl : 0;
+                                done = 1;
+                                break;
+                            }
+                    }
+                }
+                if (!done) notice = "OSC 8 link not found  (press RETURN)";
+                continue;
+            }
+            if (getenv ("LESSSECURE")) continue;
+            if (strpbrk (uri, "'\""))
+            {
+                notice = "Cannot open link containing dangerous characters  (press RETURN)";
+                continue;
+            }
+            /* The handler: LESS_OSC8_scheme, else LESS_OSC8_ANY, else
+               less's own for file: and man: links ("-" for none). */
+            char scheme[64], var[80], opener[4096] = "";
+            size_t sl = strcspn (uri, ":");
+            snprintf (scheme, sizeof scheme, "%.*s", uri[sl] ? (int) (sl < 63 ? sl : 63) : 0, uri);
+            snprintf (var, sizeof var, "LESS_OSC8_%s", scheme);
+            const char *hv = getenv (var);
+            char *handler = hv && *hv ? strdup (hv) : NULL;
+            int own = !hv;
+            if (handler && !strcmp (handler, "-")) { free (handler); handler = NULL; own = 0; }
+            if (!handler)
+            {
+                hv = getenv ("LESS_OSC8_ANY");
+                handler = hv && *hv ? strdup (hv) : NULL;
+            }
+            if (!handler && own && !strcmp (scheme, "file"))
+            {
+                /* file://HOST/PATH on this host is shown here. */
+                const char *path = uri + 5;
+                if (!strncmp (path, "//", 2))
+                {
+                    const char *host = path + 2, *slash = strchr (host, '/');
+                    size_t hl = slash ? (size_t) (slash - host) : strlen (host);
+                    char here[256] = "";
+                    gethostname (here, sizeof here - 1);
+                    if (hl && !(hl == 9 && !strncmp (host, "localhost", 9))
+                        && !(strlen (here) == hl && !strncmp (host, here, hl)))
+                    {
+                        snprintf (info, sizeof info, "Cannot open remote file on %.*s  (press RETURN)",
+                                  (int) (hl < 200 ? hl : 200), host);
+                        notice = info;
+                        continue;
+                    }
+                    path = slash ? slash : "/";
+                }
+                size_t o2 = 0;
+                o2 += (size_t) snprintf (opener, sizeof opener, ":e ");
+                for (; *path && o2 + 1 < sizeof opener; path++)
+                {
+                    unsigned hex;
+                    if (path[0] == '%' && isxdigit ((unsigned char) path[1])
+                        && isxdigit ((unsigned char) path[2]) && sscanf (path + 1, "%2x", &hex) == 1)
+                    {
+                        opener[o2++] = (char) hex;
+                        path += 2;
+                    }
+                    else opener[o2++] = *path;
+                }
+                opener[o2] = '\0';
+            }
+            else if (!handler && own && !strcmp (scheme, "man"))
+            {
+                /* man:NAME or man:NAME(SECTION) is shown by man. */
+                const char *page = uri + 4, *paren = strchr (page, '(');
+                size_t pl = paren ? (size_t) (paren - page) : strlen (page);
+                if (paren && paren[1] && paren[strlen (paren) - 1] == ')')
+                    snprintf (opener, sizeof opener, "man '%.*s' '%.*s'",
+                              (int) (strlen (paren) - 2), paren + 1, (int) pl, page);
+                else
+                    snprintf (opener, sizeof opener, "man '%s'", page);
+            }
+            else if (!handler)
+            {
+                snprintf (info, sizeof info, "No handler for \"%s\" link type  (press RETURN)", scheme);
+                notice = info;
+                continue;
+            }
+            else
+            {
+                /* The handler, expanded as a prompt (%o is the URI),
+                   writes the command that opens the link. */
+                char cmd[4096];
+                pc.osc8 = uri;
+                bl_prompt_eval (handler, &pc, cmd, sizeof cmd);
+                pc.osc8 = NULL;
+                if (have_termios) tcsetattr (tty, TCSANOW, &old);
+                fflush (stdout);
+                FILE *hp = popen (cmd, "r");
+                size_t got = hp ? fread (opener, 1, sizeof opener - 1, hp) : 0;
+                if (hp) pclose (hp);
+                bl_intr = 0;
+                if (have_termios) tcsetattr (tty, TCSANOW, &raw);
+                opener[got] = '\0';
+                opener[strcspn (opener, "\n")] = '\0';
+            }
+            free (handler);
+            if (!opener[0]) continue;
+            if (opener[0] == ':' && opener[1] == 'e' && (opener[2] == ' ' || opener[2] == '\t'))
+            {
+                /* ":e FILE" is shown here, as :e shows it. */
+                const char *path = opener + 3 + strspn (opener + 3, " \t");
+                int at = bl_files_find (files, path);
+                if (at < 0)
+                {
+                    if (bl_examine_error (path, info, sizeof info)) { notice = info; continue; }
+                    at = bl_files_insert (files, files->count ? files->index + 1 : 0, path);
+                    if (at < 0) continue;
+                }
+                o->tag_count = 0;
+                files->index = at;
+                change_file = 1;
+                break;
+            }
+            /* Run like !: the command line, its output, then a message. */
+            bl_write (tty, "!");
+            bl_write (tty, opener);
+            bl_write (tty, "\r\n");
+            if (enter && leave) bl_write (tty, leave);
+            bl_run_command (tty, have_termios ? &old : NULL, &raw, opener, NULL);
+            fflush (stdout);
+            bl_write (tty, "link done  (press RETURN)");
+            int key = bl_less_key (tty);
+            if (key != BL_KEY_RET && key != ' ' && key != BL_KEY_INTR && key != BL_KEY_NONE)
+                bl_unget_key = key;
+            bl_write (tty, "\r\n");
+            if (enter && leave) bl_write (tty, enter);
+        }
         else if (c == '&') {
             char pattern[sizeof filter_pat];
             if (bl_prompt_line (tty, "&", pattern, sizeof pattern) == 0) {
@@ -3973,6 +4257,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     memcpy (filter_pat, pattern, sizeof filter_pat);
                 }
                 top = prev_top = 0;
+                osc_line = SIZE_MAX;
                 for (int m = 0; m < 26; ++m) marks[m] = SIZE_MAX;
             }
         }
