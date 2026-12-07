@@ -509,10 +509,11 @@ bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
         free (q);
         lseek (f->fd, 0, SEEK_SET);
     }
-    /* Header only when a new file actually contributes bytes, and never
-       under -q. The leading newline separates it from the previous file. */
+    /* Header only when the bytes come from a file other than the one
+       printed last (GNU tail), and never under -q. The leading newline
+       separates it from the previous file's output. */
     while ((r = read (f->fd, buf, bufsz)) > 0) {
-        if (show_headers && n_paths > 1 && *last_emitted != idx) {
+        if (show_headers && *last_emitted != idx) {
             if (printf ("\n==> %s <==\n", f->path) < 0 || ferror (stdout)) {
                 builtin_error ("write error: %s", strerror (errno ? errno : EIO));
                 return -1;
@@ -601,10 +602,10 @@ bt_recheck_name (struct bt_follow_file *f, int idx, int n_paths,
 
 static int
 bt_follow_poll (struct bt_follow_file *files, int n_paths, int retry,
-                int show_headers)
+                int show_headers, int last_printed)
 {
     char buf[8192];
-    int last_emitted = -1;
+    int last_emitted = last_printed;
     int follow_rc = 0;
 
     for (; follow_rc == 0;) {
@@ -687,7 +688,7 @@ bt_follow_poll (struct bt_follow_file *files, int n_paths, int retry,
 
 static int
 bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
-           int stdin_fd, int show_headers)
+           int stdin_fd, int show_headers, int last_printed)
 {
     /* A regular file on stdin is polled: inotify needs a path, and GNU
        tail does not watch stdin that way. Named files use inotify when
@@ -697,7 +698,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
     int poll_mode = extra;
     int infd = -1;
     struct bt_follow_file *files;
-    int last_emitted = -1;
+    int last_emitted = last_printed;
     int follow_rc = 0;
     char buf[8192];
     char evbuf[4096] __attribute__((aligned (8)));
@@ -744,7 +745,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
         files[n_paths].is_stdin = 1;
     }
     if (poll_mode) {
-        follow_rc = bt_follow_poll (files, n, retry, show_headers);
+        follow_rc = bt_follow_poll (files, n, retry, show_headers, last_emitted);
         for (int i = 0; i < n; i++)
             if (files[i].fd >= 0 && !files[i].is_stdin)
                 close (files[i].fd);
@@ -1290,7 +1291,7 @@ operands:;
         if (follow && rc == EXECUTION_SUCCESS && bt_stdin_regular (stdin_f)) {
             int sfd = bt_position_stdin_follow (stdin_f, initial_zero);
             if (sfd < 0 ||
-                bt_follow (NULL, NULL, 0, 0, sfd, show_follow) < 0)
+                bt_follow (NULL, NULL, 0, 0, sfd, show_follow, 0) < 0)
                 rc = EXECUTION_FAILURE;
             bt_sync_stdio_to_fd (stdin_f);
         }
@@ -1307,12 +1308,20 @@ operands:;
         int first = 1;
         int named_files = 0;
         int follow_stdin = 0;
-        int show_headers = !initial_zero && !quiet && (verbose || n_files > 1);
+        /* -n 0 prints nothing, but under -f each file still gets its
+           (empty) header first, as with GNU tail. */
+        int show_headers = (!initial_zero || follow) && !quiet &&
+                           (verbose || n_files > 1);
+        /* Follow output from the last operand continues without a new
+           header when that operand is followed (GNU starts from the last
+           file): 1 = a named file (last in PATHS), 2 = standard input. */
+        int last_followed = 0;
         for (WORD_LIST *p = list; p; p = p->next) {
             /* GNU treats "-" as standard input (header "standard input"). */
             int is_stdin = (strcmp (p->word->word, "-") == 0);
             FILE *f;
             named_files += !is_stdin;
+            last_followed = 0;
             if (is_stdin) {
                 if (!stdin_f) stdin_f = bt_open_stdin ();
                 f = stdin_f;
@@ -1329,6 +1338,7 @@ operands:;
                 if (paths && follow_retry && !name_only) {
                     initial_errors[p_idx] = open_error;
                     paths[p_idx++] = p->word->word;
+                    last_followed = 1;
                 }
                 continue;
             }
@@ -1356,10 +1366,15 @@ operands:;
                     rc = EXECUTION_FAILURE;
             }
             /* A pipe or FIFO on "-" is not followed. A regular file is. */
-            if (is_stdin && follow && bt_stdin_regular (f))
+            if (is_stdin && follow && bt_stdin_regular (f)) {
                 follow_stdin = 1;
+                last_followed = 2;
+            }
             if (!is_stdin) fclose (f);
-            if (paths && !is_stdin) paths[p_idx++] = p->word->word;
+            if (paths && !is_stdin) {
+                paths[p_idx++] = p->word->word;
+                last_followed = 1;
+            }
         }
         if (fflush (stdout) == EOF) {
             builtin_error ("write error: %s", strerror (errno ? errno : EIO));
@@ -1382,7 +1397,9 @@ operands:;
             }
             if ((p_idx > 0 || sfd >= 0) &&
                 bt_follow (paths, initial_errors, p_idx, follow_retry,
-                           sfd, show_follow) < 0)
+                           sfd, show_follow,
+                           last_followed == 1 ? p_idx - 1
+                           : last_followed == 2 ? p_idx : -1) < 0)
                 rc = EXECUTION_FAILURE;
             if (follow_stdin)
                 bt_sync_stdio_to_fd (stdin_f);
