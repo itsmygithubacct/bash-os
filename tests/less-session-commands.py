@@ -7,7 +7,8 @@ searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005), /* and
 N:n and N:p (r92-a2-002), :e # (r92-a2-003), :e with several names
 (r92-a2-004), t and T between the matches of a tag (r92-a2-005), :e of
 a missing file (r92-a2-009), a -S match shifted into view
-(r92-a2-006), --no-number-headers (r92-a2-007).
+(r92-a2-006), --no-number-headers (r92-a2-007), -o on an existing file
+(r92-a2-008).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -353,6 +354,39 @@ class LessSessionCommands(unittest.TestCase):
 
     def test_header_lines_numbered(self):
         self.assertRegex(run_less("less -N --header=2 big.txt", [], self.root), r" 1 +line 1")
+
+    # r92-a2-008: -o asks before it writes to a file that exists; -O
+    # replaces it without asking.
+    def log_after(self, option, keys):
+        log = self.root / "o.log"
+        log.write_text("old\n")
+        text = run_less(f"seq 3 | less {option} o.log", keys, self.root)
+        return text, log.read_text()
+
+    def test_log_file_overwrite(self):
+        text, log = self.log_after("-o", ["O"])
+        self.assertIn('Warning: "o.log" exists; Overwrite, Append, Don\'t log, or Quit?', text)
+        self.assertEqual(log, "1\n2\n3\n")
+
+    def test_log_file_append(self):
+        self.assertEqual(self.log_after("-o", ["a"])[1], "old\n1\n2\n3\n")
+
+    def test_log_file_dont_log(self):
+        self.assertEqual(self.log_after("-o", ["D"])[1], "old\n")
+
+    def test_log_file_asks_again(self):
+        text, log = self.log_after("-o", ["x", "O"])
+        self.assertIn('(Type "O", "A", "D" or "Q")', text)
+        self.assertEqual(log, "1\n2\n3\n")
+
+    def test_log_file_replace_without_asking(self):
+        text, log = self.log_after("-O", [])
+        self.assertNotIn("Overwrite", text)
+        self.assertEqual(log, "1\n2\n3\n")
+
+    def test_log_file_new(self):
+        run_less("seq 3 | less -o new.log", [], self.root)
+        self.assertEqual((self.root / "new.log").read_text(), "1\n2\n3\n")
 
 if __name__ == "__main__":
     unittest.main()

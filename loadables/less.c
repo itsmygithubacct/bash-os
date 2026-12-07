@@ -436,6 +436,43 @@ bl_write (int fd, const char *s)
     }
 }
 
+/* Ask QUESTION on the terminal before less pages, as less 668 asks about
+   an existing log file or a binary file, and return the key typed:
+   BL_KEY_INTR for an interrupt, -1 when there is no terminal. */
+static int
+bl_ask (const char *question)
+{
+    int tty = open ("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (tty < 0) return -1;
+    struct termios old, raw;
+    int have_termios = tcgetattr (tty, &old) == 0;
+    if (have_termios)
+    {
+        raw = old;
+        raw.c_lflag &= ~(ICANON | ECHO);
+        raw.c_cc[VMIN] = 1;
+        raw.c_cc[VTIME] = 0;
+        tcsetattr (tty, TCSANOW, &raw);
+    }
+    struct sigaction sa, old_int;
+    int have_int = 0;
+    memset (&sa, 0, sizeof sa);
+    sa.sa_handler = bl_sigint;
+    sigemptyset (&sa.sa_mask);
+    if (sigaction (SIGINT, NULL, &old_int) == 0 && old_int.sa_handler != SIG_IGN)
+        have_int = sigaction (SIGINT, &sa, NULL) == 0;
+    bl_intr = 0;
+    bl_write (tty, question);
+    int key = bl_less_key (tty);
+    bl_write (tty, "\n");    /* the terminal adds the carriage return */
+    if (have_termios) tcsetattr (tty, TCSANOW, &old);
+    if (have_int) sigaction (SIGINT, &old_int, NULL);
+    bl_intr = 0;
+    bl_intr_hits = 0;
+    close (tty);
+    return key;
+}
+
 /* Options, from LESS and then the command line, as less(1) reads them. */
 typedef struct {
     int rows, chop, numbers, quit_if_one;
@@ -4389,13 +4426,42 @@ less_builtin (WORD_LIST *list)
             }
             if (!pages.count && o.logfile)
             {
-                /* -o copies piped input to a new file; -O may replace one. */
-                int lfd = open (o.logfile, O_WRONLY | O_CREAT | O_TRUNC | (o.log_over ? 0 : O_EXCL), 0666);
+                /* -o copies piped input to a file; when it exists less 668
+                   asks first, and -O replaces it without asking
+                   (r92-a2-008). Without a terminal to ask, nothing is
+                   logged. */
+                struct stat lst;
+                int answer = 'O', lfd = -1;
+                if (!o.log_over && stat (o.logfile, &lst) == 0)
+                {
+                    char q[4200];
+                    snprintf (q, sizeof q, "Warning: \"%s\" exists; Overwrite, Append, Don't log, or Quit? ",
+                              o.logfile);
+                    answer = bl_ask (q);
+                    while (!(answer > 0 && answer < 0x100 && strchr ("OoAaDdQ", answer)))
+                    {
+                        if (answer < 0) { answer = 'D'; break; }
+                        if (answer == BL_KEY_INTR) { answer = 'Q'; break; }
+                        answer = bl_ask ("Overwrite, Append, Don't log, or Quit? "
+                                         "(Type \"O\", \"A\", \"D\" or \"Q\") ");
+                    }
+                }
+                if (answer == 'Q') break;
+                if (answer == 'O' || answer == 'o')
+                    lfd = open (o.logfile, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                else if (answer == 'A' || answer == 'a')
+                    lfd = open (o.logfile, O_WRONLY | O_APPEND);
                 if (lfd >= 0)
                 {
                     for (size_t i = 0; i < ls.n; i++)
                         if (write (lfd, ls.v[i], ls.len[i]) < 0) break;
                     close (lfd);
+                }
+                else if (answer != 'D' && answer != 'd')
+                {
+                    char m[4200];
+                    snprintf (m, sizeof m, "Cannot write to \"%s\"\nPress RETURN to continue ", o.logfile);
+                    bl_ask (m);
                 }
             }
             /* The file shown before the next one is :e #'s file. */
