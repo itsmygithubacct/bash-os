@@ -652,5 +652,22 @@ class LessSessionCommands(unittest.TestCase):
         (self.root / "a b$c.txt").write_text("x\n")
         self.assertEqual(self.shell_output(["!echo % > out\r"], "less 'a b$c.txt'"), "a b$c.txt\n")
 
+    # r93-a2-004: --show-preproc-errors reports a failed LESSOPEN "|" command.
+    def preproc(self, options):
+        script = self.root / "pre.sh"
+        script.write_text('#!/bin/sh\necho "pre $1"\nexit 3\n')
+        script.chmod(0o755)
+        return run_less("less " + options + " s1.txt", [], self.root, {"LESSOPEN": "|./pre.sh %s"})
+
+    def test_preproc_error_shown(self):
+        text = self.preproc("--show-preproc-errors")
+        self.assertIn("pre s1.txt", text)
+        self.assertIn("Input preprocessor failed (status 3)", text)
+
+    def test_preproc_error_needs_option(self):
+        text = self.preproc("")
+        self.assertIn("pre s1.txt", text)
+        self.assertNotIn("Input preprocessor failed", text)
+
 if __name__ == "__main__":
     unittest.main()

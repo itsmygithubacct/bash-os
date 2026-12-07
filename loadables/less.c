@@ -209,9 +209,10 @@ bl_close_input (void *arg)
 }
 
 /* Run COMMAND with the first %s replaced by NAME (and the second by NAME2),
-   each single-quoted, and collect its standard output. */
+   each single-quoted, and collect its standard output. Its wait status
+   goes to *STATUS when that is set. */
 static char *
-bl_lessopen_run (const char *fmt, const char *name, const char *name2, size_t *len)
+bl_lessopen_run (const char *fmt, const char *name, const char *name2, size_t *len, int *status)
 {
     size_t cap = strlen (fmt) + 4 * (strlen (name) + (name2 ? strlen (name2) : 0)) + 16;
     char *cmd = malloc (cap), *o = cmd;
@@ -231,9 +232,16 @@ bl_lessopen_run (const char *fmt, const char *name, const char *name2, size_t *l
     }
     *o = '\0';
     fflush (stdout);
+    /* SIGCHLD at its default for now: the shell's handler would reap
+       the command before pclose() can learn its status (r93-a2-004). */
+    struct sigaction chld_dfl, chld_save;
+    memset (&chld_dfl, 0, sizeof chld_dfl);
+    chld_dfl.sa_handler = SIG_DFL;
+    sigemptyset (&chld_dfl.sa_mask);
+    sigaction (SIGCHLD, &chld_dfl, &chld_save);
     FILE *pf = popen (cmd, "r");
     free (cmd);
-    if (!pf) return NULL;
+    if (!pf) { sigaction (SIGCHLD, &chld_save, NULL); return NULL; }
     size_t n = 0, bcap = 4096;
     char *buf = malloc (bcap);
     for (;;) {
@@ -247,10 +255,16 @@ bl_lessopen_run (const char *fmt, const char *name, const char *name2, size_t *l
         if (!got) break;
         n += got;
     }
-    pclose (pf);
+    int st = pclose (pf);
+    sigaction (SIGCHLD, &chld_save, NULL);
+    if (status) *status = st;
     *len = n;
     return buf;
 }
+
+/* The wait status of the last LESSOPEN "|" preprocessor, for
+   --show-preproc-errors (r93-a2-004). */
+static int bl_preproc_status;
 
 /* -L / --no-lessopen: LESSOPEN is ignored for the files opened while it
    is set (r90-a2-004). Reset by each less invocation. */
@@ -267,9 +281,11 @@ bl_lessopen (const char *path, bl_lines *ls, int *rc)
     int pipe_form = 0;
     while (*lo == '|') { pipe_form++; lo++; }
     size_t len = 0;
-    char *out = bl_lessopen_run (lo, path, NULL, &len);
+    int status = 0;
+    char *out = bl_lessopen_run (lo, path, NULL, &len, &status);
     if (!out) return 0;
     if (pipe_form) {
+        bl_preproc_status = status > 0 ? status : 0;
         if (len == 0 && pipe_form == 1) { free (out); return 0; }
         FILE *f = len ? fmemopen (out, len, "r") : NULL;
         *rc = f ? (ls ? bl_read_stream (f, ls) : bl_copy_stream (f)) : 0;
@@ -287,7 +303,7 @@ bl_lessopen (const char *path, bl_lines *ls, int *rc)
     const char *lc = getenv ("LESSCLOSE");
     if (lc && *lc) {
         size_t junk;
-        free (bl_lessopen_run (lc, path, out, &junk));
+        free (bl_lessopen_run (lc, path, out, &junk, NULL));
     }
     free (out);
     return 1;
@@ -313,6 +329,7 @@ static int
 bl_read_file_operand (const char *path, bl_lines *ls, FILE **follow)
 {
     int pre_rc = 0;
+    bl_preproc_status = 0;
     if (bl_lessopen (path, ls, &pre_rc)) return pre_rc;
     FILE *f = !strcmp (path, "-") ? stdin : fopen (path, "r");
     if (!f)
@@ -539,6 +556,7 @@ typedef struct {
     int jump;              /* -j N: the target line (from the bottom if < 0) */
     double jump_frac;      /* -j .N: the target as a fraction of the screen */
     char *lesskey;         /* --lesskey-src FILE */
+    int preproc_errors;    /* --show-preproc-errors */
     long start_pct;        /* +N% / +Np, -1 for none */
     int quit_on_intr;      /* -K: an interrupt quits */
     int intr_quit;         /* set when -K made less quit */
@@ -2781,7 +2799,9 @@ bl_tag_locate (bl_less_opts *o, const char *tag, int nth, char **file)
     }
     fclose (probe);
     bl_lines check = { 0 };
+    int keep_status = bl_preproc_status;
     int bad = bl_read_file_operand (*file, &check, NULL) < 0 || bl_tag_line (&check, o) == SIZE_MAX;
+    bl_preproc_status = keep_status;
     bl_lines_free (&check);
     if (!bad) return NULL;
     free (*file);
@@ -2935,8 +2955,10 @@ bl_search_files (const bl_files *files, const bl_less_opts *o, const char *pat, 
         struct stat st;
         if (!strcmp (path, "-") || stat (path, &st) != 0 || S_ISDIR (st.st_mode)) continue;
         bl_lines other = { 0 };
-        int hit = 0;
-        if (bl_read_file_operand (path, &other, NULL) >= 0 && other.n)
+        int hit = 0, keep_status = bl_preproc_status;
+        int got = bl_read_file_operand (path, &other, NULL);
+        bl_preproc_status = keep_status;
+        if (got >= 0 && other.n)
         {
             if (o->squeeze) bl_squeeze (&other);
             hit = bl_find (&other, pat, reverse ? other.n - 1 : 0, reverse, line, o->icase);
@@ -4266,6 +4288,27 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         }
     }
 
+    /* --show-preproc-errors: a "|" preprocessor that gave the file and
+       failed is reported as less 668 does, when the file is left, and
+       waits for a key (r93-a2-004). */
+    if (o->preproc_errors && bl_preproc_status)
+    {
+        char msg[160] = "";
+        int st = bl_preproc_status;
+        if (WIFEXITED (st) && WEXITSTATUS (st))
+            snprintf (msg, sizeof msg, "Input preprocessor failed (status %d)", WEXITSTATUS (st));
+        else if (WIFSIGNALED (st) && WTERMSIG (st) != SIGPIPE)
+            snprintf (msg, sizeof msg, "Input preprocessor terminated: %s", strsignal (WTERMSIG (st)));
+        bl_preproc_status = 0;
+        if (msg[0])
+        {
+            bl_write (tty, "\r\033[K");
+            bl_write (tty, msg);
+            bl_write (tty, "  (press RETURN)");
+            bl_less_key (tty);
+            bl_write (tty, "\r\033[K");
+        }
+    }
     if (have_termios) tcsetattr (tty, TCSANOW, &old);
     if (have_int) sigaction (SIGINT, &old_int, NULL);
     bl_intr = 0;
@@ -4689,6 +4732,8 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
                     fprintf (stderr, "Status column width must not be larger than 4\n");
                 o->status_col_width = v > 4 ? 2 : v < 1 ? 1 : (int) v;
             }
+            if (letter == 1 && !strcmp (bl_less_options[found].name, "show-preproc-errors"))
+                o->preproc_errors = 1;
             if (letter == 1 && !strcasecmp (bl_less_options[found].name, "mouse"))
                 o->mouse = bl_less_options[found].name[0] == 'M' ? 2 : 1;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "wheel-lines"))
