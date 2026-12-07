@@ -185,6 +185,7 @@ check 'git over http' python3 tests/git-http.py out/bash
 check 'git over ssh' python3 tests/git-ssh.py out/bash
 check 'sshd session leads its own session and group (r77-a3-006)' bash tests/r77-a3-006.sh out/bash
 check 'logname from the sshd session record (r77-a3-012)' bash tests/r77-a3-012.sh out/bash
+check 'sshd session streams and pty belong to the user (r93-a3-002)' bash tests/r93-a3-002.sh out/bash
 check 'xz raw stream with an lzma1 chain (r78-a3-007)' bash tests/r78-a3-007.sh out/bash
 check 'lz4 --list frame table (r78-a3-008)' bash tests/r78-a3-008.sh out/bash
 check 'sort obsolete +POS1 -POS2 keys (r87-a3-001)' bash tests/r87-a3-001.sh out/bash
