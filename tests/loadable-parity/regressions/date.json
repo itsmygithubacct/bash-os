@@ -351,6 +351,15 @@
       "script": "export TZ=UTC0\ndate -d @86400 '+%Q'\ndate -d @86400 '+a%Qb'\ndate -d @86400 '+%Y-%m-%d %Q'\ndate -d @86400 '+100%'\ndate -d @86400 '+%!'\ndate -d @86400 '+[%J]'\ndate -d @86400 '+%E'\ndate -d @86400 '+%+'\ndate -d @86400 '+%10N'\ndate -d @86400 '+%Y-%m-%d'\ndate -d @86400 '+%%'\ndate -d @86400 '+%-5d|%05e'\ndate -d @86400 '+%9N'\ndate -d @86400 '+%EY'\ndate -d @86400 '+%EC'\ndate -d @86400 '+%Od'\ndate -d @86400 '+%OY'\ndate -d @86400 '+%10Q'\ndate -d @86400 '+%5Q'\ndate -d @86400 '+%_10Q'\ndate -d @86400 '+%010Q'\ndate -d @86400 '+%-10Q'\ndate -d @86400 '+%-10N'\ndate -d @86400 '+%_10N'\ndate -d @86400 '+%010N'\ndate -d @86400.123456789 '+%10N'\ndate -d @86400.123456789 '+%3N'",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r87-a1-009-dst-gap-relative",
+      "kind": "parity",
+      "purpose": "A relative day that lands in a spring-forward gap moves forward by the skipped time. A noon control and the fall-back hour stay put.",
+      "requires": ["date"],
+      "script": "export LC_ALL=C TZ=America/New_York\ndate -d '2026-03-07 12:00 tomorrow' '+%F %T %Z %s'\ndate -d '2026-03-07 02:30 tomorrow' '+%F %T %Z %s'\ndate -d '2026-03-07 02:30 1 day' '+%F %T %Z %s'\ndate -d '2026-03-07 02:30 next day' '+%F %T %Z %s'\nTZ=Europe/Berlin date -d '2026-03-28 02:30 1 day' '+%F %T %Z'\nTZ=America/New_York date -d '2026-10-31 01:30 1 day' '+%F %T %Z %s'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
