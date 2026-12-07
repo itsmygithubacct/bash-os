@@ -3575,6 +3575,14 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (c == 'T') tag_step = -tag_step;
             c = ':';
         }
+        /* E and ^X^V are :e (r93-a2-018). */
+        int examine = 0;
+        if (c == 'E' || c == 0x18)
+        {
+            if (c == 0x18 && bl_less_key (tty) != 0x16) continue;
+            examine = 1;
+            c = ':';
+        }
         /* J is j that goes on past the end of the input; K and Y are k
            (r92-a2-001). */
         if (c == 'J') force = 1;
@@ -3725,7 +3733,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (bl_less_key (tty) == 'Z') break;
         }
         else if (c == ':') {
-            int sub = tag_step ? 't' : bl_less_key (tty);
+            int sub = tag_step ? 't' : examine ? 'e' : bl_less_key (tty);
             int next = files->index;
             if (sub == 'q' || sub == 'Q') break;
             if (sub == 'f') {

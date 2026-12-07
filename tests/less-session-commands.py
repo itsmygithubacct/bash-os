@@ -57,12 +57,12 @@ def read_quiet(master, out, idle=0.3, limit=5.0):
         out.extend(data)
 
 
-def run_less(command, keys, root):
+def run_less(command, keys, root, extra_env=None):
     """The text painted after the keys and =, without escapes."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     env = {"PATH": "/usr/bin:/bin", "TERM": "xterm", "LC_ALL": "C.UTF-8",
-           "HOME": str(root), "LESSHISTFILE": "-"}
+           "HOME": str(root), "LESSHISTFILE": "-", **(extra_env or {})}
 
     def attach():
         os.setsid()
@@ -88,8 +88,8 @@ def run_less(command, keys, root):
     return CSI.sub(b" ", bytes(out)).decode("utf-8", "replace")
 
 
-def status(command, keys, root):
-    found = STATUS.findall(run_less(command, keys, root))
+def status(command, keys, root, extra_env=None):
+    found = STATUS.findall(run_less(command, keys, root, extra_env))
     return found[-1] if found else "NO-STATUS"
 
 
@@ -103,8 +103,8 @@ class LessSessionCommands(unittest.TestCase):
         (self.root / "s2.txt").write_text("delta\nbeta two\n")
         (self.root / "s3.txt").write_text("epsilon\ndelta again\n")
 
-    def pos(self, keys, command="less big.txt"):
-        return status(command, keys, self.root)
+    def pos(self, keys, command="less big.txt", env=None):
+        return status(command, keys, self.root, env)
 
     # r91-a2-002: '' returns to where the last large movement started.
     def test_quote_quote_after_goto(self):
@@ -620,6 +620,17 @@ class LessSessionCommands(unittest.TestCase):
     def test_plus_typed_replaces_plus_plus(self):
         self.assertEqual(self.pos(["+g\r", ":n"], "less ++G s1.txt big.txt"),
                          "big.txt (file 2 of 2) lines 1-7/60")
+
+    # r93-a2-018: E and ^X^V are :e.
+    def test_examine_E(self):
+        self.assertEqual(self.pos(["Es3.txt\r"], "less s1.txt"), "s3.txt (file 2 of 2) lines 1-2/2")
+
+    def test_examine_ctrl_x_ctrl_v(self):
+        self.assertEqual(self.pos(["\x18\x16s3.txt\r"], "less s1.txt"),
+                         "s3.txt (file 2 of 2) lines 1-2/2")
+
+    def test_ctrl_x_other_key_does_nothing(self):
+        self.assertEqual(self.pos(["\x18j"], "less big.txt"), "big.txt lines 1-7/60")
 
 if __name__ == "__main__":
     unittest.main()
