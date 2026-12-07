@@ -2915,6 +2915,49 @@ bl_search_files (const bl_files *files, const bl_less_opts *o, const char *pat, 
     return -1;
 }
 
+/* Bracket matching, as in less 668 (r93-a2-012): going FORWARD, the
+   COUNT-th OBRAC in LINE (the top line) and the CBRAC that matches it;
+   going back, the COUNT-th OBRAC (a closing bracket) in LINE (the bottom
+   line) and the CBRAC before it that matches it. Returns the line of the
+   match, or SIZE_MAX with *ERR set to less's message. */
+static size_t
+bl_match_bracket (const bl_lines *ls, size_t line, int obrac, int cbrac, int forward,
+                  size_t count, const char **err)
+{
+    size_t i = line, j = 0, k = count ? count : 1;
+    long nest = 0;
+    for (; j < ls->len[i] && ls->v[i][j] != '\n'; j++)
+        if ((unsigned char) ls->v[i][j] == obrac && --k == 0) break;
+    if (j >= ls->len[i] || ls->v[i][j] == '\n')
+    {
+        *err = forward ? "No bracket in top line" : "No bracket in bottom line";
+        return SIZE_MAX;
+    }
+    for (;;)
+    {
+        if (forward)
+        {
+            for (j++; j >= ls->len[i]; j = 0)
+                if (++i >= ls->n) goto none;
+        }
+        else
+        {
+            while (j == 0)
+            {
+                if (i == 0) goto none;
+                j = ls->len[--i];
+            }
+            j--;
+        }
+        int ch = (unsigned char) ls->v[i][j];
+        if (ch == obrac) nest++;
+        else if (ch == cbrac && --nest < 0) return i;
+    }
+none:
+    *err = "No matching bracket";
+    return SIZE_MAX;
+}
+
 /* Open file INDEX next at the match on LINE (0-based) of PAT. */
 static void
 bl_carry_search (bl_less_opts *o, bl_files *files, int index, size_t line,
@@ -3396,6 +3439,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         notice = NULL;
         size_t count = 0;
         int numbered = 0, force = 0, cross = 0;
+        int brac_open = 0, brac_close = 0, brac_fwd = 0;   /* ESC-^F, ESC-^B */
         while (c >= '0' && c <= '9') {
             numbered = 1;
             if (count <= (SIZE_MAX - 9) / 10) count = count * 10 + c - '0';
@@ -3472,6 +3516,19 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             /* ESC-n and ESC-N are n and N that go on into the next or
                previous files, as if the search had * (r93-a2-007). */
             else if (c == 'n' || c == 'N') { cross = 1; break; }
+            /* ESC-^F A B finds B matching an A in the top line, like {;
+               ESC-^B A B finds A matching a B in the bottom line, like }
+               (r93-a2-012). */
+            else if (c == 6 || c == 2)
+            {
+                int a = bl_less_key (tty), b = a > 0 && a < 0x100 ? bl_less_key (tty) : -1;
+                if (a <= 0 || a >= 0x100 || b <= 0 || b >= 0x100) continue;
+                brac_fwd = c == 6;
+                brac_open = brac_fwd ? a : b;
+                brac_close = brac_fwd ? b : a;
+                c = brac_fwd ? '{' : '}';
+                break;
+            }
             /* ESC-m LETTER clears that mark, also in the history file. */
             else if (c == 'm')
             {
@@ -3592,6 +3649,31 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     if (o->save_marks) bl_marks_dirty = 1;
                 }
             }
+        }
+        else if (c > 0 && c < 128 && strchr ("{}()[]", c)) {
+            /* { ( [ go to the bracket that matches one in the top line and
+               put it on the bottom line; } ) ] the other way (r93-a2-012). */
+            static const char pairs[] = "{}()[]";
+            if (!brac_open)
+            {
+                int k = (int) (strchr (pairs, c) - pairs);
+                brac_fwd = k % 2 == 0;
+                brac_open = pairs[k];
+                brac_close = pairs[k ^ 1];
+            }
+            const char *err = NULL;
+            size_t body = rows > (int) hdr ? (size_t) rows - hdr : 1, hit = SIZE_MAX;
+            if (!shown || top >= ls->n)
+                err = brac_fwd ? "Nothing in top line" : "Nothing in bottom line";
+            else
+                hit = bl_match_bracket (ls, brac_fwd ? top : top + shown - 1, brac_open, brac_close,
+                                        brac_fwd, numbered ? count : 1, &err);
+            if (hit == SIZE_MAX)
+            {
+                snprintf (info, sizeof info, "%s  (press RETURN)", err);
+                notice = info;
+            }
+            else top = !brac_fwd ? hit : hit + 1 > body ? hit + 1 - body : 0;
         }
         else if (c == '=' && o->prompt_eq) {
             /* -P= gave the message (r77-a2-003). */

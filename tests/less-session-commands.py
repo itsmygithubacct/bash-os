@@ -11,7 +11,8 @@ a missing file (r92-a2-009), a -S match shifted into view
 (r92-a2-008), -F on a binary file (r92-a2-013), LESS_LINES
 and LESS_COLUMNS (r92-a2-015), binary lesskey files (r92-a2-016);
 ^W and --search-options=W (r93-a2-005), ^F (r93-a2-006),
-ESC-n and ESC-N (r93-a2-007), -j with g and % (r93-a2-008).
+ESC-n and ESC-N (r93-a2-007), -j with g and % (r93-a2-008), bracket
+matching (r93-a2-012).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -530,6 +531,44 @@ class LessSessionCommands(unittest.TestCase):
 
     def test_jump_target_end_unchanged(self):
         self.assertEqual(self.pos(["G"], "less -j4 big.txt"), "big.txt lines 54-60/60")
+
+    # r93-a2-012: { ( [ and ESC-^F go to the matching bracket of one in
+    # the top line, onto the bottom line; } ) ] and ESC-^B go back.
+    def write_brackets(self, name, edits):
+        lines = [f"r {i}" for i in range(1, 61)]
+        for number, text in edits.items():
+            lines[number - 1] = text
+        (self.root / name).write_text("".join(line + "\n" for line in lines))
+
+    def test_bracket_forward(self):
+        self.write_brackets("b.txt", {10: "r 10 { {", 20: "r 20 }", 30: "r 30 {", 35: "r 35 }", 40: "r 40 }"})
+        self.assertEqual(self.pos(["10g", "{"], "less b.txt"), "b.txt lines 34-40/60")
+        self.assertEqual(self.pos(["10g", "2{"], "less b.txt"), "b.txt lines 14-20/60")
+
+    def test_bracket_backward(self):
+        self.write_brackets("b.txt", {10: "r 10 { {", 20: "r 20 }", 30: "r 30 {", 35: "r 35 }", 40: "r 40 }"})
+        self.assertEqual(self.pos(["34g", "}"], "less b.txt"), "b.txt lines 10-16/60")
+        self.assertEqual(self.pos(["14g", "}"], "less b.txt"), "b.txt lines 10-16/60")
+
+    def test_bracket_parentheses_and_square(self):
+        self.write_brackets("p.txt", {10: "r 10 (a) (", 12: "r 12 )"})
+        self.assertEqual(self.pos(["10g", "("], "less p.txt"), "p.txt lines 4-10/60")
+        self.write_brackets("q.txt", {10: "[ x", 44: "]"})
+        self.assertEqual(self.pos(["10g", "["], "less q.txt"), "q.txt lines 38-44/60")
+        self.assertEqual(self.pos(["38g", "]"], "less q.txt"), "q.txt lines 10-16/60")
+
+    def test_bracket_chosen_characters(self):
+        self.write_brackets("a.txt", {10: "r 10 <", 40: "r 40 >"})
+        self.assertEqual(self.pos(["10g", "\x1b\x06<>"], "less a.txt"), "a.txt lines 34-40/60")
+        self.assertEqual(self.pos(["34g", "\x1b\x02<>"], "less a.txt"), "a.txt lines 10-16/60")
+
+    def test_bracket_messages(self):
+        self.write_brackets("n.txt", {10: "r 10 {"})
+        text = run_less("less n.txt", ["10g", "{"], self.root)
+        self.assertIn("No matching bracket", text)
+        self.assertEqual(STATUS.findall(text)[-1], "n.txt lines 10-16/60")
+        self.assertIn("No bracket in top line", run_less("less n.txt", ["11g", "{"], self.root))
+        self.assertIn("No bracket in bottom line", run_less("less n.txt", ["11g", "}"], self.root))
 
 if __name__ == "__main__":
     unittest.main()
