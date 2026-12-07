@@ -3,7 +3,7 @@
 """less session commands compared with less 668: '' (r91-a2-002), ^K
 searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005), /* and
 /^E multi-file searches (r91-a2-006), --name typed in the session
-(r91-a2-007), = with several files (r91-a2-008).
+(r91-a2-007), = with several files (r91-a2-008); J, K and Y (r92-a2-001).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -186,6 +186,21 @@ class LessSessionCommands(unittest.TestCase):
     def test_ambiguous_long_option(self):
         text = run_less("less big.txt", ["--LINE-NUM\r"], self.root)
         self.assertIn("There is no --LINE-NUM option", text)
+
+    # r92-a2-001: K and Y are k; J is j that goes on past the end.
+    def test_K_scrolls_back(self):
+        self.assertEqual(self.pos(["G", "K"]), "big.txt lines 53-59/60")
+
+    def test_Y_scrolls_back(self):
+        self.assertEqual(self.pos(["G", "Y"]), "big.txt lines 53-59/60")
+
+    def test_J_scrolls_forward(self):
+        self.assertEqual(self.pos(["10g", "J"]), "big.txt lines 11-17/60")
+
+    def test_J_past_the_end(self):
+        text = run_less("less big.txt", ["G", "J", "J"], self.root)
+        self.assertIn("~", text)
+        self.assertEqual(STATUS.findall(text)[-1], "big.txt lines 56-60/60")
 
 
 if __name__ == "__main__":

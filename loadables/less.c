@@ -2955,7 +2955,11 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         }
 
         if (c == 'q' || c == 'Q') break;
-        int forward = (c > 0 && c < 128 && strchr (" fjzed", c)) || c == 6 || c == 5 || c == 14 || c == 4 || c == 22;
+        /* J is j that goes on past the end of the input; K and Y are k
+           (r92-a2-001). */
+        if (c == 'J') force = 1;
+        if (c == 'K' || c == 'Y') c = 'k';
+        int forward = (c > 0 && c < 128 && strchr (" fjzedJ", c)) || c == 6 || c == 5 || c == 14 || c == 4 || c == 22;
         if (forward && at_end && o->eof_quit == 1 && ++ends_seen >= 1) break;
         size_t last = ls->n ? ls->n - 1 : 0;
         if (forward || c == 'b' || c == 'w' || c == 2 || c == 'k' || c == 'u' || c == 21 || c == 'y' || c == 25 || c == 16) {
