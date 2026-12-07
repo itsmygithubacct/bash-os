@@ -1652,6 +1652,24 @@ static int pax_owner_matches(const struct pax_owner_filter *filter, unsigned lon
     return !filter || (pax_id_matches(&filter->users, uid) && pax_id_matches(&filter->groups, gid));
 }
 
+/* tar -t --show-transformed-names lists a member as -x would name it, after
+   --strip-components as GNU tar does: leading and repeated slashes do not
+   count as components, and a name with too few components lists as empty
+   ("/" for a directory) (r89-a3-001). */
+static const char *tar_list_stripped(const char *name, unsigned strip){
+    const char *p = name;
+    if(!strip) return name;
+    while(*p == '/') p++;
+    while(*p){
+        int slash = *p++ == '/';
+        if(slash){
+            if(--strip == 0) return p;
+            while(*p == '/') p++;
+        }
+    }
+    return p;
+}
+
 /* Within --one-top-level, members already bearing the directory prefix
    keep it exactly once. Member selection uses the original archive name. */
 static const char *within_top_level(const char *name, const char *dir){
@@ -1982,6 +2000,11 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         }
         if(!extract){
             if(options->tar_mode){
+                if(options->show_transformed_names && options->strip){
+                    name = tar_list_stripped(name, options->strip);
+                    if(!*name && typeflag == '5') name = "/";
+                    if(typeflag == '1') ln = tar_list_stripped(ln, options->strip);
+                }
                 char *qn = tar_quote(name, options->quoting), *ql = tar_quote(ln, options->quoting);
                 if(!qn || !ql){ free(qn); free(ql); free(smap.v); pax_meta_free(&eff); builtin_error("out of memory"); rc = 1; break; }
                 if(verbose) tar_verbose_line(h, &eff, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, ql, &ugswidth);
