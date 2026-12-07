@@ -3558,6 +3558,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             prev_top = top;
             if (numbered) top = count && count <= ls->n ? count - 1 : count ? last : 0;
             else top = (c == 'G' || c == '>') ? bl_end_top (ls, rows - (int) hdr, o, cols) : 0;
+            /* Line N goes on the target line (-j), as in less 668 (r93-a2-008). */
+            size_t tl = numbered ? bl_jump_off (o, rows) : 0;
+            top = top > tl ? top - tl : 0;
         }
         else if (c == '%' || c == 'p') {
             size_t total = bl_bytes (ls, ls->n);
@@ -3565,6 +3568,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             size_t pos = 0;
             prev_top = top;
             for (top = 0; top < last && pos + ls->len[top] <= target; ++top) pos += ls->len[top];
+            size_t tl = bl_jump_off (o, rows);   /* on the target line (r93-a2-008) */
+            top = top > tl ? top - tl : 0;
         }
         else if (c == 'm' || c == '\'') {
             int key = bl_less_key (tty), mark = key - 'a';

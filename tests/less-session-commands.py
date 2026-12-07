@@ -11,7 +11,7 @@ a missing file (r92-a2-009), a -S match shifted into view
 (r92-a2-008), -F on a binary file (r92-a2-013), LESS_LINES
 and LESS_COLUMNS (r92-a2-015), binary lesskey files (r92-a2-016);
 ^W and --search-options=W (r93-a2-005), ^F (r93-a2-006),
-ESC-n and ESC-N (r93-a2-007).
+ESC-n and ESC-N (r93-a2-007), -j with g and % (r93-a2-008).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -516,6 +516,20 @@ class LessSessionCommands(unittest.TestCase):
         text = run_less("less s1.txt s2.txt", ["/nothing\r", "\r", "\x1bn"], self.root)
         self.assertIn("Pattern not found", text)
         self.assertEqual(STATUS.findall(text)[-1], "s1.txt (file 1 of 2) lines 1-3/3")
+
+    # r93-a2-008: -j puts the line of a g or % jump on the target line.
+    def test_jump_target_goto_line(self):
+        self.assertEqual(self.pos(["30g"], "less -j4 big.txt"), "big.txt lines 27-33/60")
+        self.assertEqual(self.pos(["30G"], "less -j4 big.txt"), "big.txt lines 27-33/60")
+
+    def test_jump_target_goto_line_fraction(self):
+        self.assertEqual(self.pos(["30g"], "less -j.5 big.txt"), "big.txt lines 27-33/60")
+
+    def test_jump_target_percent(self):
+        self.assertEqual(self.pos(["50%"], "less -j4 big.txt"), "big.txt lines 28-34/60")
+
+    def test_jump_target_end_unchanged(self):
+        self.assertEqual(self.pos(["G"], "less -j4 big.txt"), "big.txt lines 54-60/60")
 
 if __name__ == "__main__":
     unittest.main()
