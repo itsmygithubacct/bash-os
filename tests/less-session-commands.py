@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """less session commands compared with less 668: '' (r91-a2-002), ^K
-searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005),
-/* and /^E
-multi-file searches (r91-a2-006), = with several files (r91-a2-008).
+searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005), /* and
+/^E multi-file searches (r91-a2-006), --name typed in the session
+(r91-a2-007), = with several files (r91-a2-008).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -166,6 +166,26 @@ class LessSessionCommands(unittest.TestCase):
     def test_star_search_backward(self):
         self.assertEqual(self.pos([":n", "?*gamma\r"], "less s1.txt s2.txt"),
                          "s1.txt (file 1 of 2) lines 3-3/3")
+
+    # r91-a2-007: --NAME RETURN changes an option, __NAME shows it.
+    def test_long_option_toggle(self):
+        self.assertEqual(self.pos(["--chop-long-lines\r"]), "big.txt lines 1-7/60")
+
+    def test_long_option_changes_setting(self):
+        text = run_less("less big.txt", ["--LINE-NUMBERS\r", "\r", "__LINE-NUMBERS\r"], self.root)
+        self.assertIn("Constantly display line numbers", text)
+
+    def test_long_option_abbreviation(self):
+        text = run_less("less big.txt", ["--chop-lo\r"], self.root)
+        self.assertIn("Chop long lines", text)
+
+    def test_unknown_long_option(self):
+        text = run_less("less big.txt", ["--no-such-thing\r"], self.root)
+        self.assertIn("There is no --no-such-thing option", text)
+
+    def test_ambiguous_long_option(self):
+        text = run_less("less big.txt", ["--LINE-NUM\r"], self.root)
+        self.assertIn("There is no --LINE-NUM option", text)
 
 
 if __name__ == "__main__":

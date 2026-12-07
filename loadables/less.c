@@ -2057,6 +2057,7 @@ static const char bl_help_text[] =
 "  UPARROW  DOWNARROW   Earlier and later search patterns.\n";
 
 static int bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp);
+static int bl_less_find_long (const char *name);
 
 /* The screen line (0-based) a search or jump puts its target on: -j. */
 static size_t
@@ -3269,6 +3270,23 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             static char msg[160];
             bl_write (tty, c == '-' ? "-" : "_");
             int letter = bl_less_key (tty);
+            if (letter == c) {
+                /* -- and __ read a long option name, or enough of it to
+                   tell it from the others, ended by RETURN (r91-a2-007). */
+                char lname[64];
+                bl_write (tty, "\r\033[K");
+                int pr = bl_prompt_line (tty, c == '-' ? "--" : "__", lname, sizeof lname);
+                if (have_termios) tcsetattr (tty, TCSANOW, &raw);
+                if (pr != 0 || !lname[0]) continue;
+                letter = bl_less_find_long (lname);
+                if (letter <= 0) {
+                    snprintf (msg, sizeof msg, "There is no --%s option  (press RETURN)", lname);
+                    notice = msg;
+                    continue;
+                }
+                /* Long-only options have nothing to change here. */
+                if (letter < ' ') continue;
+            }
             if (letter == 'j' && c == '-') {
                 /* -j takes its value at a "Target line: " prompt, as the
                    startup form does from the command line (r76-a2-005). */
@@ -3449,6 +3467,26 @@ bl_less_long_name (char letter)
     for (size_t i = 0; i < BL_LESS_NOPTS; i++)
         if (bl_less_options[i].letter == letter) return bl_less_options[i].name;
     return "";
+}
+
+/* The letter of the long option NAME, or of the only one NAME begins,
+   ignoring case as less 668 does when it compares (so "LINE-NUM" is
+   not enough); 1 or 2 for long-only options, 0 when there is none. */
+static int
+bl_less_find_long (const char *name)
+{
+    size_t len = strlen (name);
+    int letter = 0, matches = 0;
+    for (size_t i = 0; i < BL_LESS_NOPTS; i++)
+    {
+        if (!strcmp (bl_less_options[i].name, name)) return bl_less_options[i].letter;
+        if (!strncasecmp (bl_less_options[i].name, name, len))
+        {
+            matches++;
+            if (!strncmp (bl_less_options[i].name, name, len)) letter = bl_less_options[i].letter;
+        }
+    }
+    return matches == 1 ? letter : 0;
 }
 
 /* Apply option LETTER with VALUE (NULL for a flag). Returns 1 for --help,
