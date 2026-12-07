@@ -1718,13 +1718,14 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     struct pax_meta global = {0}, local = {0};
     struct pax_delayed_list dirs = {0};
     struct pax_dlink_list dlinks = {0};
-    char *vname = NULL, *dotdot_prefix = NULL;
+    char *vname = NULL, *dotdot_prefix = NULL, *archived_heap = NULL;
     int warned_slash = 0, headers = 0, entered_top = 0;
     pax_tar_words = options->tar_mode; pax_unexpected_eof = 0;
     tar_extract_clock(extract && options->tar_mode && !options->fresh_mtime);
     tar_list_numeric = options->tar_mode && options->numeric_owner;
     pax_read_saw_ext = 0;
     while(1){
+        free(archived_heap); archived_heap = NULL;
         if(pax_unexpected_eof) break;          /* tar: nothing after a truncation */
         size_t got = fread(h,1,512,f);
         if(options->tar_mode && !headers && got < 512){
@@ -1864,13 +1865,55 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(options->pax_mode && !match_name){
             free(smap.v); pax_meta_free(&eff); builtin_error("out of memory"); rc = EXECUTION_FAILURE; break;
         }
+        if(options->tar_mode && options->xforms){
+            /* Operands and --exclude name the member as stored. The
+               transformed name is what is listed and created (r88-a3-004). */
+            if(!(archived_heap = strdup(name))){
+                free(smap.v); pax_meta_free(&eff); free(match_name);
+                builtin_error("out of memory"); rc = EXECUTION_FAILURE; break;
+            }
+        }
         if(options->xforms){
-            char *t = xform_apply(options->xforms, name, XF_REG);
+            /* GNU tar transforms a directory without the trailing slash
+               ustar stores, then puts that slash back, on list and extract
+               as on create. An end-anchored expression then matches the
+               directory, and a slash the expression itself added is kept
+               (r88-a3-004). */
+            const char *subject = name;
+            char *bare = NULL;
+            int restore_slash = 0;
+            if(options->tar_mode && typeflag == '5' && *name){
+                size_t n = strlen(name), full = n;
+                while(n > 1 && name[n - 1] == '/') n--;
+                if(n < full){
+                    restore_slash = 1;
+                    if(!(bare = strndup(name, n))){
+                        free(smap.v); pax_meta_free(&eff); free(match_name);
+                        builtin_error("out of memory"); rc = EXECUTION_FAILURE; break;
+                    }
+                    subject = bare;
+                }
+            }
+            char *t = xform_apply(options->xforms, subject, XF_REG);
             char *tl = (typeflag == '1' || typeflag == '2') ?
                        xform_apply(options->xforms, ln, typeflag == '1' ? XF_HARD : XF_SYM) : NULL;
+            free(bare);
             if(!t || ((typeflag == '1' || typeflag == '2') && !tl)){
                 free(t); free(tl); free(smap.v); pax_meta_free(&eff); free(match_name);
                 builtin_error("out of memory"); rc = EXECUTION_FAILURE; break;
+            }
+            if(restore_slash && *t){
+                size_t len = strlen(t);
+                char *with = malloc(len + 2);
+                if(!with){
+                    free(t); free(tl); free(smap.v); pax_meta_free(&eff); free(match_name);
+                    builtin_error("out of memory"); rc = EXECUTION_FAILURE; break;
+                }
+                memcpy(with, t, len);
+                with[len] = '/';
+                with[len + 1] = 0;
+                free(t);
+                t = with;
             }
             free(eff.path); eff.path = t; name = t;
             if(tl){ free(eff.linkpath); eff.linkpath = tl; ln = unstripped_link = tl; }
@@ -1906,13 +1949,14 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(!*name) selected = 0;   /* -s replaced the name with nothing */
         }
         free(match_name);
+        const char *as_stored = archived_heap ? archived_heap : name;
         for(size_t i = 0; i < options->count && !options->pax_mode; i++){
             int una = options->member_unanchored && options->member_unanchored[i];
-            if(tar_member_matches(options, options->members[i], name, una) && occurrence_hit(options, seen, i)){
+            if(tar_member_matches(options, options->members[i], as_stored, una) && occurrence_hit(options, seen, i)){
                 selected = 1; found[i] = 1;
             }
         }
-        if(selected && name_excluded(options->excludes, options->nexcludes, name)) selected = 0;
+        if(selected && name_excluded(options->excludes, options->nexcludes, as_stored)) selected = 0;
         /* -N/--newer-mtime: members older than the date are passed over. */
         if(selected && options->newer_set &&
            (mtime < options->newer_sec || (mtime == options->newer_sec && options->newer_nsec > 0))) selected = 0;
@@ -2343,6 +2387,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         free(smap.v);
         pax_meta_free(&eff);
     }
+    free(archived_heap);
     if(pax_finish_links(&dlinks, options) < 0) rc = EXECUTION_FAILURE;
     if(pax_finish_dirs(&dirs, NULL, options) < 0) rc = EXECUTION_FAILURE;
     free(dirs.v);
