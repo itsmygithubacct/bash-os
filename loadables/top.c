@@ -4,7 +4,8 @@
  *   top [--once|-b] [-n COUNT] [-d SEC] [-o COL] [-r N]
  *
  *   --once / -b   one snapshot, write to stdout, exit (smoke / batch).
- *   -n COUNT      run COUNT redraws, then exit (default: forever).
+ *   -n COUNT      run COUNT redraws, then exit (COUNT >= 1).
+ *                 Omitting -n runs until killed.
  *   -d SEC        refresh interval, integer seconds (default 2).
  *   -o COL        initial sort column: cpu, mem, pid, time or a procps field (default cpu).
  *   -r N          row cap (max process rows, default = tty rows - 7).
@@ -628,7 +629,8 @@ static int btop_parse_sort (const char *s, btop_sort *out);
 /* --- procps-style batch mode (-b / --batch) ------------------------------
    `top -b` writes procps-ng's batch layout, which scripts parse (guest
    compatibility pass 1: `top -bn1 | grep 'Cpu(s)'`). -n is the number of
-   frames, -d the delay between them. --once keeps the bash-os layout. */
+   frames and must be at least 1 (0 is rejected, not "until killed").
+   -d is the delay between them. --once keeps the bash-os layout. */
 
 typedef struct { unsigned long long f[8], pc[256][8]; int npc; } btop_cpu;
 
@@ -841,6 +843,7 @@ btop_run_batch (btop_sort sort, int frames, int delay_ms, int row_cap, int width
     if (n < 0) { free (procs); return EXECUTION_FAILURE; }
     btop_read_cpu_fields (&c0, &ncpu);
     btop_prev_store (procs, n, sys.cpu_jiffies_total);
+    /* frames == 0 only when -n was omitted: run until killed. */
     for (int frame = 0; frames == 0 || frame < frames; frame++) {
         int ms = frame == 0 ? 200 : delay_ms;
         struct timespec ts = { ms / 1000, (long) (ms % 1000) * 1000000L };
@@ -1659,7 +1662,10 @@ top_builtin (WORD_LIST *list)
             }
             switch (c) {
             case 'n':
-                if (btop_parse_int (v, 0, INT_MAX, &iters) < 0) { builtin_error ("invalid count: %s", v); return EX_USAGE; }
+                /* A supplied count is at least 1. 0 used to mean "until
+                   killed", so `top -b -n 0` never returned. Omitting -n
+                   still leaves iters at 0, which means until killed. */
+                if (btop_parse_int (v, 1, INT_MAX, &iters) < 0) { builtin_error ("invalid count: %s", v); return EX_USAGE; }
                 break;
             case 'd':
                 delay_arg = v;   /* validated once -b is known */
@@ -1758,7 +1764,7 @@ char *top_doc[] = {
     "                  3), -n frames (default: until killed). Options cluster:",
     "                  top -bn1.",
     "    --once        one bash-os snapshot (the layout below), then exit.",
-    "    -n COUNT      interactive redraws, batch frames, --once row cap.",
+    "    -n COUNT      interactive redraws, batch frames, --once row cap (at least 1).",
     "    -d SEC        refresh interval, 1..3599 seconds; -b also takes",
     "                  fractions such as 0.5. Default 2, or 3 with -b.",
     "    -O, --list-fields  print the field names -o accepts",

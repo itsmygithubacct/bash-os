@@ -4,7 +4,8 @@
   "reference": "procps-ng top(1) batch output layout (procps-ng 4.0.4 on Debian), recorded as contracts: the process table and counters differ between any two runs, so in-script assertions check the layout.",
   "coverage": [
     "procps batch layout (top/Tasks/%Cpu(s)/MiB Mem/MiB Swap/header/row), frames, -bn1 clustering, -d fractions, -p, -i (idle tasks hidden).",
-    "r85-a3-015: -o accepts every field procps top lists with -O (78, in its order), sorting high to low (text in reverse order) with ties by descending PID, and a '-' prefix reverses the order but not the ties."
+    "r85-a3-015: -o accepts every field procps top lists with -O (78, in its order), sorting high to low (text in reverse order) with ties by descending PID, and a '-' prefix reverses the order but not the ties.",
+    "r87-a3-004: batch -n 0, -n 00, -bn0 and --iterations=0 are rejected with no frame. Omitting -n still runs until killed."
   ],
   "exclusions": [
     "Exact counters and process rows; interactive mode (tests/top-interactive.py); -S is accepted without effect."
@@ -53,6 +54,16 @@
       "script": "top -O | wc -l | tr -d ' '\ntop -O | sed -n '1p;12p;15p;23p;28p;32p;$p'\nfor f in VIRT SHR NI PR S PPID UID TTY nTH SWAP CODE DATA nMaj Flags OOMs AGID STARTED %CUC nsPID USED; do\n  out=$(top -b -n 1 -o \"$f\" 2>&1) || echo \"rc $f\"\n  [[ $out == *'    PID USER'* && $out != *unrecognized* ]] || echo \"rejected $f\"\ndone\necho fields-done\nif top -b -n 1 -o virt >/dev/null 2>&1; then echo lower-accepted; else echo \"lower rc=$?\"; fi\nsleep 30 & S1=$!\nsleep 30 & S2=$!\nkill -STOP $S2\nnm() { local pid rest; while read -r pid rest; do case $pid in $$) echo -n \"self \";; $S1) echo -n \"s1 \";; $S2) echo -n \"s2 \";; *) echo -n \"other \";; esac; done; echo; }\ntop -b -n 1 -o S -p $S1,$S2,$$ | sed -n '8,$p' | nm\ntop -b -n 1 -o -S -p $S1,$S2,$$ | sed -n '8,$p' | nm\ntop -b -n 1 -o PPID -p $S1,$$ | sed -n '8,$p' | nm\ntop -b -n 1 --sort-override=-PPID -p $S1,$$ | sed -n '8,$p' | nm\ntop -b -n 1 -o STARTED -p $S1,$$ | sed -n '8,$p' | nm\nprev=; ok=sorted\nwhile read -r pid user pr ni virt rest; do\n  [[ -n $prev ]] && (( virt > prev )) && ok=\"unsorted $prev<$virt\"\n  prev=$virt\ndone < <(top -b -n 1 -e k -o VIRT -p $S1,$S2,$$ | sed -n '8,$p')\necho \"VIRT $ok\"\nkill -CONT $S2\nkill $S1 $S2\nwait 2>/dev/null\necho done\n",
       "expected_status": 0,
       "stdout": "78\nPID\nTTY\nPR\nVIRT\nSHR\nS\nnsTIME\nfields-done\nlower rc=1\ns2 s1 self \ns1 self s2 \ns1 self \nself s1 \ns1 self \nVIRT sorted\ndone\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "r87_zero_iterations",
+      "kind": "contract",
+      "purpose": "r87-a3-004: a supplied iteration count of 0 is not 'until killed'. Batch mode rejects 0, 00, -bn0 and --iterations=0 before writing a frame. A positive count still prints that many frames.",
+      "script": "check() {\n  local label=$1 want=$2; shift 2\n  local rc=0 out frames\n  out=$(builtin top \"$@\" 2>&1) || rc=$?\n  frames=$(printf '%s\\n' \"$out\" | grep -c '^top -' || true)\n  [[ $rc == 2 && $frames == 0 && $out == \"top: invalid count: $want\" ]] && printf '%s\\n' \"$label\"\n}\ncheck zero 0 -b -n 0 -d 0.5\ncheck double 00 -b -n 00 -d 0.5\ncheck cluster 0 -bn0\ncheck long 0 -b --iterations=0\n[[ $(builtin top -b -n 1 -d 0.1 | grep -c '^top -') == 1 ]] && echo one\nbuiltin top -b -d 0.5 >frames &\ntp=$!\nsleep 0.8\nkill \"$tp\" 2>/dev/null || true\nwait \"$tp\" 2>/dev/null || true\nframes=$(grep -c '^top -' frames || true)\n[[ $frames -ge 1 ]] && echo until-killed\nrm -f frames\n",
+      "expected_status": 0,
+      "stdout": "zero\ndouble\ncluster\nlong\none\nuntil-killed\n",
       "stderr": "empty",
       "timeout": 15
     }
