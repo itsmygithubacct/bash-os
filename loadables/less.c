@@ -487,6 +487,8 @@ typedef struct {
     char *tag_pat;         /* the tag's line: its text from the start, */
     int tag_eol;           /* to the end of the line when set, */
     long tag_line;         /* or its number */
+    int tag_count;         /* the tag's matches in the tags file, */
+    int tag_index;         /* and the one shown (t and T move it) */
     size_t carry_line;     /* a ^E search found CARRY_PAT on this line
                               (1-based) of the file opened next */
     int carry_rev;         /* it searched backward */
@@ -1866,13 +1868,16 @@ bl_examine_error (const char *path, char *buf, size_t sz)
    bytes read. Written to BUF, which is returned. */
 static const char *
 bl_file_info (char *buf, size_t sz, const bl_lines *ls, size_t top, int rows,
-              const char *name, const bl_files *files)
+              const char *name, const bl_files *files, const bl_less_opts *o)
 {
     size_t end = ls->n - top > (size_t) rows ? top + rows : ls->n;
     size_t bytes = bl_bytes (ls, end), total = bl_bytes (ls, ls->n);
     char pct[16] = "(END)", which[48] = "";
     if (end < ls->n) snprintf (pct, sizeof pct, "%u%%", bl_percent (bytes, total));
-    if (files->count > 1)
+    /* A tag with several matches: "(tag N of M)" (r92-a2-005). */
+    if (o->tag_count > 1)
+        snprintf (which, sizeof which, " (tag %d of %d)", o->tag_index + 1, o->tag_count);
+    else if (files->count > 1)
         snprintf (which, sizeof which, " (file %d of %d)", files->index + 1, files->count);
     snprintf (buf, sz, "%s%s lines %zu-%zu/%zu byte %zu/%zu %s  (press RETURN)",
               name ? name : "-", which, top + 1, end, ls->n, bytes, total, pct);
@@ -2371,15 +2376,17 @@ bl_reload (const char *name, bl_lines *file, FILE **streamp, int squeeze)
    two delimiters. The pattern is plain text matched at the start of a
    line, "^" is dropped, a final "$" makes it match the whole line, and a
    backslash quotes the next character. Returns NULL, with the location in
-   O and the file in *FILE, or less's message. */
+   O and the file in *FILE, or less's message. NTH picks one of several
+   lines for TAG (0 the first); their number goes to O->tag_count. */
 static const char *
-bl_tag_find (bl_less_opts *o, const char *tag, char **file)
+bl_tag_find (bl_less_opts *o, const char *tag, int nth, char **file)
 {
     FILE *fp = fopen (o->tagfile && *o->tagfile ? o->tagfile : "tags", "r");
     if (!fp) return "No tags file";
     size_t taglen = strlen (tag);
     char line[4096];
     const char *err = "No such tag in tags file";
+    int count = 0;
     while (fgets (line, sizeof line, fp))
     {
         line[strcspn (line, "\n")] = '\0';
@@ -2393,7 +2400,7 @@ bl_tag_find (bl_less_opts *o, const char *tag, char **file)
         if (!*p || p == name) continue;
         *p++ = '\0';
         p += strspn (p, " \t");
-        if (!*p) continue;
+        if (!*p || count++ != nth) continue;
         free (o->tag_pat);
         o->tag_pat = NULL;
         o->tag_eol = 0;
@@ -2419,9 +2426,9 @@ bl_tag_find (bl_less_opts *o, const char *tag, char **file)
         }
         *file = strdup (name);
         err = *file ? NULL : "out of memory";
-        break;
     }
     fclose (fp);
+    o->tag_count = count;
     return err;
 }
 
@@ -2442,10 +2449,10 @@ bl_tag_line (const bl_lines *ls, const bl_less_opts *o)
 /* Find TAG and check that its file has the line, as less 668 does before
    it shows the file. Returns NULL with the file in *FILE, or a message. */
 static const char *
-bl_tag_locate (bl_less_opts *o, const char *tag, char **file)
+bl_tag_locate (bl_less_opts *o, const char *tag, int nth, char **file)
 {
     *file = NULL;
-    const char *err = bl_tag_find (o, tag, file);
+    const char *err = bl_tag_find (o, tag, nth, file);
     if (err) return err;
     static char msg[512];
     FILE *probe = fopen (*file, "r");
@@ -2919,6 +2926,11 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             bl_prompt_eval (custom ? custom : fmt, &pc, info, sizeof info);
             bl_write (tty, info);
         }
+        else if (o->tag_count > 1 && first_prompt) {
+            snprintf (info, sizeof info, "%s (tag %d of %d)%s", name ? name : "-",
+                      o->tag_index + 1, o->tag_count, at_end ? " (END)" : "");
+            bl_write (tty, info);
+        }
         else if (files->count > 1 && first_prompt) {
             snprintf (info, sizeof info, "%s (file %d of %d)%s", name ? name : "-",
                       files->index + 1, files->count, at_end ? " (END)" : "");
@@ -3100,6 +3112,15 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         }
 
         if (c == 'q' || c == 'Q') break;
+        /* t and T go to the next and previous match of the tag; they
+           share :t's way to its file (r92-a2-005). */
+        int tag_step = 0;
+        if (c == 't' || c == 'T')
+        {
+            tag_step = numbered && count ? (count < INT_MAX / 2 ? (int) count : INT_MAX / 2) : 1;
+            if (c == 'T') tag_step = -tag_step;
+            c = ':';
+        }
         /* J is j that goes on past the end of the input; K and Y are k
            (r92-a2-001). */
         if (c == 'J') force = 1;
@@ -3181,7 +3202,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             notice = info;
         }
         else if (c == '=')
-            notice = bl_file_info (info, sizeof info, ls, top, rows, name, files);
+            notice = bl_file_info (info, sizeof info, ls, top, rows, name, files, o);
         else if (c == '&') {
             char pattern[sizeof filter_pat];
             if (bl_prompt_line (tty, "&", pattern, sizeof pattern) == 0) {
@@ -3204,27 +3225,50 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (bl_less_key (tty) == 'Z') break;
         }
         else if (c == ':') {
-            int sub = bl_less_key (tty);
+            int sub = tag_step ? 't' : bl_less_key (tty);
             int next = files->index;
             if (sub == 'q' || sub == 'Q') break;
             if (sub == 'f') {
-                notice = bl_file_info (info, sizeof info, ls, top, rows, name, files);
+                notice = bl_file_info (info, sizeof info, ls, top, rows, name, files, o);
                 continue;
             }
             if (sub == 't') {
                 /* :t TAG: the file and line the tags file gives for TAG. */
                 char tag[256];
-                if (bl_prompt_line (tty, "tag: ", tag, sizeof tag) != 0) continue;
-                if (have_termios) tcsetattr (tty, TCSANOW, &raw);
                 char *tfile = NULL;
-                const char *t = tag + strspn (tag, " ");
-                if (!*t) continue;
-                const char *err = bl_tag_locate (o, t, &tfile);
+                const char *t = tag;
+                int want = 0;
+                if (tag_step)
+                {
+                    long to = (long) o->tag_index + tag_step;
+                    if (!o->tag || to < 0 || to >= o->tag_count)
+                    {
+                        notice = tag_step > 0 ? "No next tag  (press RETURN)"
+                                              : "No previous tag  (press RETURN)";
+                        continue;
+                    }
+                    want = (int) to;
+                    snprintf (tag, sizeof tag, "%s", o->tag);
+                }
+                else
+                {
+                    if (bl_prompt_line (tty, "tag: ", tag, sizeof tag) != 0) continue;
+                    if (have_termios) tcsetattr (tty, TCSANOW, &raw);
+                    t = tag + strspn (tag, " ");
+                    if (!*t) continue;
+                }
+                const char *err = bl_tag_locate (o, t, want, &tfile);
                 if (err)
                 {
                     snprintf (info, sizeof info, "%s  (press RETURN)", err);
                     notice = info;
                     continue;
+                }
+                o->tag_index = want;
+                if (!tag_step)
+                {
+                    char *keep = strdup (t);
+                    if (keep) { free (o->tag); o->tag = keep; }
                 }
                 struct stat a, b;
                 if (name && stat (name, &a) == 0 && stat (tfile, &b) == 0
@@ -3240,8 +3284,16 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     free (tfile);
                     continue;
                 }
-                /* Another file joins the list at its end, as :e adds one,
-                   and the tag's line is found when it shows. */
+                /* Another file joins the list at its end, unless it is
+                   there already, and the tag's line is found when it shows. */
+                int have = bl_files_find (files, tfile);
+                if (have >= 0)
+                {
+                    free (tfile);
+                    files->index = have;
+                    change_file = 1;
+                    break;
+                }
                 char **names = realloc (files->names, (files->count + 1UL) * sizeof *names);
                 if (!names) { free (tfile); continue; }
                 files->names = names;
@@ -3289,6 +3341,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (sub == 'e' && !getenv ("LESSSECURE")) {
                 char typed[4096], path[4096];
                 if (bl_prompt_line (tty, "Examine: ", typed, sizeof typed) == 0) {
+                    o->tag_count = 0;   /* the prompt names the file again */
                     /* A file the list has is shown where it is; a new one
                        goes in after the current file (r92-a2-003). */
                     bl_examine_expand (typed + strspn (typed, " "),
@@ -4240,7 +4293,7 @@ less_builtin (WORD_LIST *list)
     else if (o.tag && isatty (STDOUT_FILENO))
     {
         char *tfile = NULL;
-        tag_err = bl_tag_locate (&o, o.tag, &tfile);
+        tag_err = bl_tag_locate (&o, o.tag, 0, &tfile);
         if (!tag_err) { files[0] = tfile; nfiles = 1; owned = 0; }
     }
 

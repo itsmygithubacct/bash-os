@@ -5,7 +5,8 @@ searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005), /* and
 /^E multi-file searches (r91-a2-006), --name typed in the session
 (r91-a2-007), = with several files (r91-a2-008); J, K and Y (r92-a2-001),
 N:n and N:p (r92-a2-002), :e # (r92-a2-003), :e with several names
-(r92-a2-004), :e of a missing file (r92-a2-009).
+(r92-a2-004), t and T between the matches of a tag (r92-a2-005), :e of
+a missing file (r92-a2-009).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -30,7 +31,7 @@ import unittest
 BINARY = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash").resolve())
 ROWS, COLS = 8, 60
 CSI = re.compile(rb"\033\[[0-9;?]*[A-Za-z]|\033[=>]")
-STATUS = re.compile(r"((?:\S+ )?(?:\(file \d+ of \d+\) )?lines \d+-\d+(?:/\d+)?)")
+STATUS = re.compile(r"((?:\S+ )?(?:\((?:file|tag) \d+ of \d+\) )?lines \d+-\d+(?:/\d+)?)")
 
 
 def read_quiet(master, out, idle=0.3, limit=5.0):
@@ -276,6 +277,44 @@ class LessSessionCommands(unittest.TestCase):
         text = run_less("less s1.txt", [":enosuch s2.txt\r", "\r"], self.root)
         self.assertIn("nosuch: No such file or directory  (press RETURN)", text)
         self.assertEqual(STATUS.findall(text)[-1], "s2.txt (file 2 of 2) lines 1-2/2")
+
+    # r92-a2-005: t and T move between the matches of a tag, and = says
+    # which one is shown.
+    def write_tags(self):
+        (self.root / "tags").write_text("f1\tbig.txt\t/^line 10$/\nf1\tbig.txt\t/^line 40$/\n"
+                                        "f2\tbig.txt\t/^line 25$/\n"
+                                        "f3\ts1.txt\t/^beta$/\nf3\tbig.txt\t/^line 5$/\n")
+
+    def test_tag_first_match(self):
+        self.write_tags()
+        self.assertEqual(self.pos([], "less -t f1"), "big.txt (tag 1 of 2) lines 10-16/60")
+
+    def test_tag_single_match(self):
+        self.write_tags()
+        self.assertEqual(self.pos([], "less -t f2"), "big.txt lines 25-31/60")
+
+    def test_tag_next(self):
+        self.write_tags()
+        self.assertEqual(self.pos(["t"], "less -t f1"), "big.txt (tag 2 of 2) lines 40-46/60")
+
+    def test_tag_next_then_previous(self):
+        self.write_tags()
+        self.assertEqual(self.pos(["t", "T"], "less -t f1"), "big.txt (tag 1 of 2) lines 10-16/60")
+
+    def test_tag_no_next_or_previous(self):
+        self.write_tags()
+        self.assertIn("No next tag  (press RETURN)", run_less("less -t f1", ["t", "t"], self.root))
+        self.assertIn("No previous tag  (press RETURN)", run_less("less -t f1", ["T"], self.root))
+
+    def test_tag_matches_in_two_files(self):
+        self.write_tags()
+        self.assertEqual(self.pos(["t"], "less -t f3"), "big.txt (tag 2 of 2) lines 5-11/60")
+        self.assertEqual(self.pos(["t", "T"], "less -t f3"), "s1.txt (tag 1 of 2) lines 2-3/3")
+
+    def test_colon_t_then_next(self):
+        self.write_tags()
+        self.assertEqual(self.pos([":tf1\r", "t"], "less s1.txt"),
+                         "big.txt (tag 2 of 2) lines 40-46/60")
 
 
 if __name__ == "__main__":
