@@ -1410,9 +1410,12 @@ bd_header_name (bl_output *out, const char *name)
 
 /* A command prefix (LC_ALL=C.UTF-8 diff) is in the environment the
    builtin sees. setlocale(LC_TIME, NULL) stays "C" until something calls
-   setlocale, so the header follows the variables GNU diff would. An
-   unknown name (en_US.UTF-8 on a C/C.utf8-only libc) is not a hard
-   locale. POSIXLY_CORRECT does not change the choice. */
+   setlocale, so the header follows the variables GNU diff would. Any
+   name other than C or POSIX that the C library accepts is a hard
+   locale, as on GNU systems, including C.UTF-8: musl reports that one
+   as "C" for LC_TIME, so the returned name is not compared. A name the
+   library rejects is not a hard locale. POSIXLY_CORRECT does not change
+   the choice. */
 static int
 bd_context_ctime (void)
 {
@@ -1428,7 +1431,7 @@ bd_context_ctime (void)
     cur = setlocale (LC_TIME, NULL);
     saved = cur ? strdup (cur) : NULL;
     got = setlocale (LC_TIME, want);
-    hard = got && strcmp (got, "C") != 0 && strcmp (got, "POSIX") != 0;
+    hard = got != NULL;
     setlocale (LC_TIME, saved ? saved : "C");
     free (saved);
     return !hard;

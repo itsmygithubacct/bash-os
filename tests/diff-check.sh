@@ -90,6 +90,21 @@ rc=0; out=$(B diff -p -U1 "$d/c1.c" "$d/c2.c" 2>&1) || rc=$?
 [[ $rc == 1 && $(sed -n 3p <<<"$out") == '@@ -5,3 +5,3 @@ int f()' ]] && ok "diff -p -U1 stays unified" \
   || no "diff -p -U1 rc=$rc out=$(sed -n 3p <<<"$out")"
 
+# Context headers keep the ctime layout only in the C and POSIX locales.
+# C.UTF-8 is a separate locale on GNU systems, and musl reports it as "C"
+# for LC_TIME, so it must still get the ISO form (r90-a2-001).
+printf 'a\n' > "$d/tx"; printf 'b\n' > "$d/ty"
+touch -d '@1767225600' "$d/tx" "$d/ty"
+iso=$'*** tx\t2026-01-01 00:00:00.000000000 +0000'
+trad=$'*** tx\tThu Jan  1 00:00:00 2026'
+for e in LC_ALL=C LC_ALL=POSIX LANG=C LC_ALL=C.UTF-8 LANG=C.UTF-8 LC_TIME=C.UTF-8 \
+         LC_ALL=C.utf8 'LC_ALL=C LANG=C.UTF-8'; do
+  want=$iso; case $e in LC_ALL=C|LC_ALL=POSIX|LANG=C|'LC_ALL=C LANG=C.UTF-8') want=$trad ;; esac
+  # shellcheck disable=SC2086 # $e holds one or two NAME=VALUE words
+  out=$(cd "$d" && env -i TZ=UTC $e "$BX" -c 'PATH=; diff -c tx ty' 2>&1 | head -1)
+  [[ $out == "$want" ]] && ok "diff -c header with $e" || no "diff -c header with $e: '$out'"
+done
+
 echo "diff-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))
 
