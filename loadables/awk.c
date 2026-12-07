@@ -5109,7 +5109,10 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                         memcpy (out + olen, src + off, mso - off);
                         olen += mso - off;
                         for (const char *rp = replstr; rp < replend; rp++) {
-                            if (*rp == '\\' && rp + 1 < replend) { rp++; GSUB_GROW (olen + 1); out[olen++] = *rp; continue; }
+                            /* POSIX: \& is a literal &, \\ one backslash;
+                               a backslash before any other character is
+                               itself literal (gsub("/", "\\/") gives \/). */
+                            if (*rp == '\\' && rp + 1 < replend && (rp[1] == '&' || rp[1] == '\\')) { rp++; GSUB_GROW (olen + 1); out[olen++] = *rp; continue; }
                             if (*rp == '&') {
                                 size_t mlen = meo - mso;
                                 GSUB_GROW (olen + mlen + 1);
