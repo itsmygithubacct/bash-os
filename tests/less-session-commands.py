@@ -13,7 +13,10 @@ and LESS_COLUMNS (r92-a2-015), binary lesskey files (r92-a2-016);
 ^W and --search-options=W (r93-a2-005), ^F (r93-a2-006),
 ESC-n and ESC-N (r93-a2-007), -j with g and % (r93-a2-008), bracket
 matching (r93-a2-012), M (r93-a2-013), +CMD and ++CMD
-(r93-a2-019).
+(r93-a2-019); --show-preproc-errors (r93-a2-004), % and # in !
+commands (r93-a2-010), lesskey #line-edit (r93-a2-011), OSC 8 link
+commands (r93-a2-014), --lesskey-content and LESSKEY_CONTENT
+(r93-a2-015), E and ^X^V (r93-a2-018).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
