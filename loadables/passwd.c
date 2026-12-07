@@ -27,6 +27,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/xattr.h>
+#include <dirent.h>
 
 #include "_monocypher_monocypher-ed25519.h"
 #include "_bashauth_pwverify.h"
@@ -40,6 +42,12 @@
 #define BPW_AUTH_IOC_MAGIC 0xBA
 #define BPW_AUTH_DEV "/dev/bashos-auth"
 #define BPW_AUTH_FEAT_SECRETS (1ull << 0)
+/* Own-account status records (a2-006, a2-007); see bpw_publish_status. */
+#define BPW_STATUS_DIR "/run/bash-os/account-status"
+#define BPW_STATUS_MAGIC "bashos-account-status 1"
+#define BPW_STATUS_MAX 1024
+#define BPW_STATUS_SOURCE_MAX (8u << 20)
+#define BPW_STATUS_ACL_LEN 44
 
 /* QUIT exits on a terminating signal without running the general unwind list,
    and runs an interrupt trap before unwinding.  Release this invocation's
@@ -161,6 +169,7 @@ static int bpw_verify_user_buf (const char *user, const unsigned char *pw, size_
 static int bpw_temp_open (const char *path, char *tmp, size_t tmpsz, mode_t mode);
 static int bpw_fsync_parent (const char *path);
 static int bpw_id_in_file (const char *path, unsigned int id, int is_group);
+static void bpw_republish (void);
 
 static void
 bpw_wipe (void *p, size_t n)
@@ -392,7 +401,8 @@ bpw_valid_user (const char *u)
    later environment lookup cannot invalidate a path retained by a mutation.
    A stack of snapshots also preserves an outer invocation across a trap. */
 typedef struct bpw_environment {
-  char *passwd_path, *shadow_path, *group_path, *lock_dir, *user;
+  char *passwd_path, *shadow_path, *group_path, *lock_dir, *user, *status_dir;
+  int status_dir_explicit;
   struct bpw_environment *previous;
 } bpw_environment;
 
@@ -402,6 +412,7 @@ static const char *bpw_passwd_path (void) { return bpw_current_environment->pass
 static const char *bpw_shadow_path (void) { return bpw_current_environment->shadow_path; }
 static const char *bpw_group_path (void) { return bpw_current_environment->group_path; }
 static const char *bpw_lock_dir (void) { return bpw_current_environment->lock_dir; }
+static const char *bpw_status_dir (void) { return bpw_current_environment->status_dir; }
 
 static const char *
 bpw_configured_shadow_path (void)
@@ -1405,6 +1416,7 @@ bpw_shadow_set_transaction_checked (const char *user, const char *phc,
   cleanup.active = 0;
 done:
   run_unwind_frame ("passwd mutation lock");
+  if (rc == 0) bpw_republish ();
   return rc;
 }
 
@@ -1451,6 +1463,7 @@ rollback:
   cleanup.active = 0;
 done:
   run_unwind_frame ("passwd mutation lock");
+  if (rc == 0) bpw_republish ();
   return rc;
 }
 
@@ -1903,6 +1916,7 @@ bpw_lock_transaction (const char *user, int unlock)
   cleanup.active = 0;
 done:
   run_unwind_frame ("passwd mutation lock");
+  if (rc == EXECUTION_SUCCESS) bpw_republish ();
   return rc;
 }
 
@@ -2032,6 +2046,7 @@ rollback:
   cleanup.active = 0;
 done:
   run_unwind_frame ("passwd mutation lock");
+  if (rc == EXECUTION_SUCCESS) bpw_republish ();
   return rc;
 }
 
@@ -2189,6 +2204,7 @@ bpw_expire_cmd (WORD_LIST *args)
   cleanup.active = 0;
 done:
   run_unwind_frame ("passwd mutation lock");
+  if (rc == EXECUTION_SUCCESS) bpw_republish ();
   return rc;
 }
 
@@ -2454,6 +2470,545 @@ bpw_add_fd_cmd (WORD_LIST *args)
   return bpw_create_account (&u, phc, create_group) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
+/* Own-account status records (a2-006, a2-007).
+
+   /etc/shadow stays root-only, so an ordinary user's `passwd -S' and
+   `chage -l' cannot read their own row.  Root publishes one record per
+   non-root account under BPW_STATUS_DIR (BASHOS_ACCOUNT_STATUS_DIR in
+   fixtures).  A record holds the account name and uid, the state P, L or
+   NP, and the six aging day fields as integers.  It never holds a password
+   field.  Each record is a root-owned regular file, mode 0440, with an
+   access ACL that names only that account's uid: owner r, user:UID r,
+   group none, mask r, other none.  The primary gid is not used, so
+   accounts that share a primary group cannot read each other's records.
+
+   A record also carries the device, inode, size, mtime and ctime of the
+   shadow file it was read from.  The reader compares them with a fresh
+   stat(2) of the shadow file, which needs no read access.  Any rewrite of
+   /etc/shadow, by a tool that republishes or by one that does not, makes
+   every record stale, and stale records are refused rather than shown.
+   The reader also checks the record's owner, mode, link count and exact
+   ACL, the directory's owner and mode, and the name and uid against
+   /etc/passwd.  If any check fails the command fails; nothing from the
+   file is printed.
+
+   Publication takes the cooperative account-directory lock used by the
+   writers here and by the shell tools, reads the shadow file until two
+   fstat(2)s and a stat(2) agree, and replaces each record with rename(2)
+   from a temp file whose ACL is set and verified before the rename.  A
+   failure for one account removes that account's record.  If the
+   filesystem has no POSIX ACL support, all records are removed and
+   publication fails: there is no fallback to group or world read. */
+
+static void
+bpw_status_stamp (const struct stat *st, char *out, size_t outsz)
+{
+  snprintf (out, outsz, "%ju:%ju:%jd:%jd.%09ld:%jd.%09ld",
+            (uintmax_t) st->st_dev, (uintmax_t) st->st_ino,
+            (intmax_t) st->st_size,
+            (intmax_t) st->st_mtim.tv_sec, (long) st->st_mtim.tv_nsec,
+            (intmax_t) st->st_ctim.tv_sec, (long) st->st_ctim.tv_nsec);
+}
+
+/* The on-disk system.posix_acl_access value (little-endian version 2
+   header, then tag/perm/id entries sorted by tag). */
+static void
+bpw_status_acl (unsigned int uid, unsigned char out[BPW_STATUS_ACL_LEN])
+{
+  static const struct { unsigned short tag, perm; int named; } ent[5] = {
+    { 0x01, 4, 0 },   /* ACL_USER_OBJ  r-- */
+    { 0x02, 4, 1 },   /* ACL_USER uid  r-- */
+    { 0x04, 0, 0 },   /* ACL_GROUP_OBJ --- */
+    { 0x10, 4, 0 },   /* ACL_MASK      r-- */
+    { 0x20, 0, 0 },   /* ACL_OTHER     --- */
+  };
+  unsigned char *p = out;
+  p[0] = 2; p[1] = p[2] = p[3] = 0; p += 4;
+  for (int i = 0; i < 5; i++, p += 8)
+    {
+      unsigned int id = ent[i].named ? uid : 0xFFFFFFFFu;
+      p[0] = ent[i].tag & 0xff; p[1] = ent[i].tag >> 8;
+      p[2] = ent[i].perm & 0xff; p[3] = ent[i].perm >> 8;
+      p[4] = id & 0xff; p[5] = (id >> 8) & 0xff;
+      p[6] = (id >> 16) & 0xff; p[7] = (id >> 24) & 0xff;
+    }
+}
+
+/* A record day value: -1 (empty shadow field) or 1 to 9 decimal digits. */
+static int
+bpw_status_day_ok (const char *s)
+{
+  if (!strcmp (s, "-1")) return 1;
+  size_t n = strlen (s);
+  if (n == 0 || n > 9) return 0;
+  for (size_t i = 0; i < n; i++)
+    if (s[i] < '0' || s[i] > '9') return 0;
+  return 1;
+}
+
+/* The record directory: absolute, not a symlink, a root-owned directory
+   that group and other cannot write.  Readers only search it (mode 0711),
+   so they open it with O_PATH; the publisher also lists it. */
+static int
+bpw_status_dir_open (const char *dir, int search_only)
+{
+  if (!dir || dir[0] != '/') { errno = EINVAL; return -1; }
+  int dfd = open (dir, (search_only ? O_PATH : O_RDONLY) | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (dfd < 0) return -1;
+  struct stat st;
+  if (fstat (dfd, &st) < 0 || !S_ISDIR (st.st_mode) || st.st_uid != 0 ||
+      (st.st_mode & (S_IWGRP | S_IWOTH)))
+    { close (dfd); errno = EPERM; return -1; }
+  return dfd;
+}
+
+typedef struct {
+  char state[3];
+  char day[6][16];   /* last min max warn inactive expire */
+} bpw_status_fields;
+
+/* Parse a record for U.  Every line is required, in order, once. */
+static int
+bpw_status_parse (char *text, const bpw_user *u, bpw_status_fields *out,
+                  char *stamp, size_t stampsz)
+{
+  static const char *const keys[] = {
+    "user", "uid", "state", "last", "min", "max", "warn", "inactive",
+    "expire", "shadow"
+  };
+  char *p = text, *line = strsep (&p, "\n");
+  if (!line || strcmp (line, BPW_STATUS_MAGIC)) return -1;
+  for (size_t k = 0; k < sizeof keys / sizeof keys[0]; k++)
+    {
+      line = strsep (&p, "\n");
+      size_t kl = strlen (keys[k]);
+      if (!line || !p || strncmp (line, keys[k], kl) || line[kl] != ' ')
+        return -1;
+      const char *v = line + kl + 1;
+      unsigned int id;
+      switch (k)
+        {
+        case 0: if (strcmp (v, u->name)) return -1; break;
+        case 1: if (bpw_parse_id (v, &id) < 0 || id != u->uid) return -1; break;
+        case 2:
+          if (strcmp (v, "P") && strcmp (v, "L") && strcmp (v, "NP")) return -1;
+          snprintf (out->state, sizeof out->state, "%s", v);
+          break;
+        case 9:
+          if (strlen (v) >= stampsz) return -1;
+          snprintf (stamp, stampsz, "%s", v);
+          break;
+        default:
+          if (!bpw_status_day_ok (v)) return -1;
+          snprintf (out->day[k - 3], sizeof out->day[k - 3], "%s", v);
+        }
+    }
+  return *p ? -1 : 0;
+}
+
+/* Read U's published record.  0: verified; 1: no record (or no record
+   directory); -1: a record exists but is stale, malformed or not protected
+   as published.  Nothing is returned for -1. */
+static int
+bpw_status_record (const bpw_user *u, bpw_status_fields *out)
+{
+  int dfd = bpw_status_dir_open (bpw_status_dir (), 1);
+  if (dfd < 0) return errno == ENOENT ? 1 : -1;
+  int fd = openat (dfd, u->name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  int saved = errno;
+  close (dfd);
+  if (fd < 0) return saved == ENOENT ? 1 : -1;
+
+  int rc = -1;
+  struct stat st;
+  unsigned char acl[BPW_STATUS_ACL_LEN], want[BPW_STATUS_ACL_LEN + 1];
+  char text[BPW_STATUS_MAX + 1];
+  ssize_t n;
+  if (fstat (fd, &st) < 0 || !S_ISREG (st.st_mode) || st.st_uid != 0 ||
+      st.st_nlink != 1 || (st.st_mode & 07777) != 0440 ||
+      st.st_size <= 0 || st.st_size > BPW_STATUS_MAX)
+    goto out;
+  bpw_status_acl (u->uid, acl);
+  if (fgetxattr (fd, "system.posix_acl_access", want, sizeof want) != BPW_STATUS_ACL_LEN ||
+      memcmp (want, acl, BPW_STATUS_ACL_LEN))
+    goto out;
+  n = read (fd, text, sizeof text);
+  if (n != st.st_size || memchr (text, '\0', (size_t) n)) goto out;
+  text[n] = '\0';
+
+  char stamp[128], now[128];
+  struct stat shadow_st;
+  if (bpw_status_parse (text, u, out, stamp, sizeof stamp) < 0 ||
+      stat (bpw_shadow_path (), &shadow_st) < 0)
+    goto out;
+  bpw_status_stamp (&shadow_st, now, sizeof now);
+  if (strcmp (stamp, now)) goto out;
+  rc = 0;
+out:
+  close (fd);
+  return rc;
+}
+
+/* Read a whole account file into a NUL-terminated buffer.  STAMP, when
+   given, receives the file identity; the read is repeated until fstat
+   before and after the read and stat of the path agree. */
+static int
+bpw_status_slurp (const char *path, char **buf, size_t *len, char *stamp, size_t stampsz)
+{
+  for (int attempt = 0; attempt < 20; attempt++)
+    {
+      bpw_check_signals ();
+      int fd = open (path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+      if (fd < 0) return -1;
+      struct stat a, b, c;
+      if (fstat (fd, &a) < 0 || !S_ISREG (a.st_mode) ||
+          a.st_size < 0 || a.st_size > (off_t) BPW_STATUS_SOURCE_MAX)
+        { close (fd); errno = EINVAL; return -1; }
+      size_t cap = (size_t) a.st_size + 1, n = 0;
+      char *data = malloc (cap + 1);
+      if (!data) { close (fd); return -1; }
+      for (;;)
+        {
+          if (n == cap) { n = cap + 1; break; }   /* grew while read */
+          ssize_t r = read (fd, data + n, cap - n);
+          if (r < 0 && errno == EINTR) continue;
+          if (r < 0) { int e = errno; bpw_wipe (data, cap + 1); free (data); close (fd); errno = e; return -1; }
+          if (r == 0) break;
+          n += (size_t) r;
+        }
+      char sa[128], sb[128], sc[128];
+      int stable = n <= (size_t) a.st_size && fstat (fd, &b) == 0 &&
+                   stat (path, &c) == 0;
+      close (fd);
+      if (stable)
+        {
+          bpw_status_stamp (&a, sa, sizeof sa);
+          bpw_status_stamp (&b, sb, sizeof sb);
+          bpw_status_stamp (&c, sc, sizeof sc);
+          stable = n == (size_t) a.st_size && !strcmp (sa, sb) && !strcmp (sa, sc);
+        }
+      if (stable)
+        {
+          if (memchr (data, '\0', n))
+            { bpw_wipe (data, cap + 1); free (data); errno = EINVAL; return -1; }
+          data[n] = '\0';
+          if (stamp) snprintf (stamp, stampsz, "%s", sa);
+          *buf = data; *len = n;
+          return 0;
+        }
+      bpw_wipe (data, cap + 1);
+      free (data);
+      struct timespec delay = { .tv_sec = 0, .tv_nsec = 10000000 };
+      (void) nanosleep (&delay, NULL);
+    }
+  errno = EAGAIN;
+  return -1;
+}
+
+/* The shadow row for NAME, split into 9 fields (8 accepted: no reserved).
+   Returns 0 found, 1 absent, -1 malformed. */
+static int
+bpw_status_shadow_row (const char *shadow, const char *name, char *row, size_t rowsz,
+                       char *field[9])
+{
+  size_t nl = strlen (name);
+  for (const char *p = shadow; *p; )
+    {
+      const char *e = strchr (p, '\n');
+      size_t len = e ? (size_t) (e - p) : strlen (p);
+      if (len > nl && p[nl] == ':' && !memcmp (p, name, nl))
+        {
+          if (len >= rowsz) return -1;
+          memcpy (row, p, len); row[len] = '\0';
+          char *rest = row;
+          int count = 0;
+          while (rest && count < 9) field[count++] = strsep (&rest, ":");
+          if (rest || count < 8) return -1;
+          if (count == 8) field[8] = (char *) "";
+          return 0;
+        }
+      p += len + (e ? 1 : 0);
+    }
+  return 1;
+}
+
+/* Build NAME's record into BODY.  0 ok, -1 shadow row unusable, 1 no row. */
+static int
+bpw_status_body (const char *shadow, const char *name, unsigned int uid,
+                 const char *stamp, char *body, size_t bodysz)
+{
+  char row[2048], *f[9];
+  int r = bpw_status_shadow_row (shadow, name, row, sizeof row, f);
+  if (r != 0) { bpw_wipe (row, sizeof row); return r; }
+  const char *state = !*f[1] ? "NP" : (f[1][0] == '!' || f[1][0] == '*') ? "L" : "P";
+  const char *day[6];
+  for (int i = 0; i < 6; i++)
+    {
+      day[i] = *f[2 + i] ? f[2 + i] : "-1";
+      if (!bpw_status_day_ok (day[i]) || !strcmp (f[2 + i], "-1"))
+        { bpw_wipe (row, sizeof row); return -1; }
+    }
+  int n = snprintf (body, bodysz,
+                    BPW_STATUS_MAGIC "\nuser %s\nuid %u\nstate %s\nlast %s\nmin %s\n"
+                    "max %s\nwarn %s\ninactive %s\nexpire %s\nshadow %s\n",
+                    name, uid, state, day[0], day[1], day[2], day[3], day[4], day[5], stamp);
+  bpw_wipe (row, sizeof row);
+  return n > 0 && (size_t) n < bodysz ? 0 : -1;
+}
+
+/* Replace DIR/NAME.  0 ok, -1 error, -2 the filesystem has no POSIX ACLs. */
+static int
+bpw_status_write (int dfd, const char *dir, const char *name, unsigned int uid,
+                  const char *body)
+{
+  char tmp[600];
+  int n = snprintf (tmp, sizeof tmp, "%s/.%s.XXXXXX", dir, name);
+  if (n <= 0 || (size_t) n >= sizeof tmp) { errno = ENAMETOOLONG; return -1; }
+  int fd = mkstemp (tmp);
+  if (fd < 0) return -1;
+  const char *base = strrchr (tmp, '/') + 1;
+  unsigned char acl[BPW_STATUS_ACL_LEN], back[BPW_STATUS_ACL_LEN + 1];
+  bpw_status_acl (uid, acl);
+  size_t len = strlen (body), off = 0;
+  struct stat st, at;
+  int rc = -1;
+  if (fcntl (fd, F_SETFD, FD_CLOEXEC) < 0 || fchown (fd, 0, 0) < 0 ||
+      fchmod (fd, 0400) < 0)
+    goto fail;
+  while (off < len)
+    {
+      ssize_t w = write (fd, body + off, len - off);
+      if (w < 0 && errno == EINTR) continue;
+      if (w <= 0) goto fail;
+      off += (size_t) w;
+    }
+  if (fsetxattr (fd, "system.posix_acl_access", acl, sizeof acl, 0) < 0)
+    {
+      if (errno == ENOTSUP || errno == EOPNOTSUPP) rc = -2;
+      goto fail;
+    }
+  if (fgetxattr (fd, "system.posix_acl_access", back, sizeof back) != BPW_STATUS_ACL_LEN ||
+      memcmp (back, acl, sizeof acl) || fstat (fd, &st) < 0 ||
+      st.st_uid != 0 || st.st_gid != 0 || (st.st_mode & 07777) != 0440 ||
+      fsync (fd) < 0 ||
+      fstatat (dfd, base, &at, AT_SYMLINK_NOFOLLOW) < 0 ||
+      at.st_dev != st.st_dev || at.st_ino != st.st_ino)
+    { errno = EPERM; goto fail; }
+  if (close (fd) < 0) { fd = -1; goto fail; }
+  fd = -1;
+  if (renameat (dfd, base, dfd, name) < 0) goto fail;
+  return 0;
+fail:
+  {
+    int saved = errno;
+    if (fd >= 0) close (fd);
+    (void) unlinkat (dfd, base, 0);
+    errno = saved;
+  }
+  return rc;
+}
+
+typedef struct { char name[64]; } bpw_status_name;
+
+/* Remove every entry of the record directory not named in KEEP. */
+static int
+bpw_status_prune (int dfd, const bpw_status_name *keep, size_t nkeep)
+{
+  int dup_fd = dup (dfd);
+  if (dup_fd < 0) return -1;
+  DIR *d = fdopendir (dup_fd);
+  if (!d) { close (dup_fd); return -1; }
+  int bad = 0;
+  struct dirent *de;
+  while ((de = readdir (d)))
+    {
+      if (!strcmp (de->d_name, ".") || !strcmp (de->d_name, "..")) continue;
+      int kept = 0;
+      for (size_t i = 0; i < nkeep && !kept; i++)
+        kept = !strcmp (keep[i].name, de->d_name);
+      if (!kept && unlinkat (dfd, de->d_name, 0) < 0 && errno != ENOENT) bad = 1;
+    }
+  closedir (d);
+  return bad ? -1 : 0;
+}
+
+/* 0 published; 1 some accounts not published (their records removed);
+   2 nothing published (all records removed); 3 no POSIX ACL support (all
+   records removed).  Caller is root. */
+static int
+bpw_publish_status_locked (int dfd)
+{
+  const char *dir = bpw_status_dir ();
+  char *shadow = NULL, *passwd = NULL;
+  size_t shadow_len = 0, passwd_len = 0;
+  char stamp[128];
+  bpw_status_name *kept = NULL;
+  size_t nkept = 0, cap = 0;
+  int rc = 0;
+
+  if (bpw_status_slurp (bpw_shadow_path (), &shadow, &shadow_len, stamp, sizeof stamp) < 0)
+    {
+      int saved = errno;
+      /* No shadow file (pwunconv): no account has a status to show. */
+      rc = saved == ENOENT ? 0 : 2;
+      if (rc)
+        builtin_error ("account status: read %s: %s", bpw_shadow_path (), strerror (saved));
+      goto prune;
+    }
+  if (bpw_status_slurp (bpw_passwd_path (), &passwd, &passwd_len, NULL, 0) < 0)
+    {
+      builtin_error ("account status: read %s: %s", bpw_passwd_path (), strerror (errno));
+      rc = 2;
+      goto prune;
+    }
+
+  for (char *p = passwd, *line; (line = strsep (&p, "\n")); )
+    {
+      char *fields[7];
+      unsigned int uid;
+      if (!*line || bpw_passwd_fields (line, fields) < 0 ||
+          !bpw_valid_user (fields[0]) || bpw_parse_id (fields[2], &uid) < 0 || uid == 0)
+        continue;
+      int seen = 0;
+      for (size_t i = 0; i < nkept && !seen; i++) seen = !strcmp (kept[i].name, fields[0]);
+      if (seen) continue;   /* the first row wins, as bpw_lookup_user */
+      char body[BPW_STATUS_MAX];
+      int b = bpw_status_body (shadow, fields[0], uid, stamp, body, sizeof body);
+      if (b == 1) continue;
+      if (b < 0)
+        {
+          builtin_error ("account status: %s: shadow entry is not in the expected form; not published", fields[0]);
+          rc = 1;
+          continue;
+        }
+      int w = bpw_status_write (dfd, dir, fields[0], uid, body);
+      if (w == -2)
+        {
+          builtin_error ("account status: %s has no POSIX ACL support; own-account status is not published", dir);
+          rc = 3;
+          nkept = 0;
+          goto prune;
+        }
+      if (w < 0)
+        {
+          builtin_error ("account status: %s: %s; not published", fields[0], strerror (errno));
+          rc = 1;
+          continue;
+        }
+      if (nkept == cap)
+        {
+          size_t ncap = cap ? cap * 2 : 32;
+          bpw_status_name *nk = realloc (kept, ncap * sizeof *nk);
+          if (!nk) { rc = 2; nkept = 0; goto prune; }
+          kept = nk; cap = ncap;
+        }
+      snprintf (kept[nkept++].name, sizeof kept[0].name, "%s", fields[0]);
+    }
+prune:
+  if (bpw_status_prune (dfd, kept, nkept) < 0)
+    {
+      builtin_error ("account status: cannot remove old records in %s: %s", dir, strerror (errno));
+      if (rc == 0) rc = 1;
+    }
+  if (fsync (dfd) < 0 && rc == 0) rc = 1;
+  if (shadow) { bpw_wipe (shadow, shadow_len); free (shadow); }
+  free (passwd);
+  free (kept);
+  return rc;
+}
+
+/* The account files and the record directory must be the system's,
+   unless the caller named the record directory explicitly. */
+static int
+bpw_status_paths_ok (void)
+{
+  return bpw_current_environment->status_dir_explicit ||
+         (!strcmp (bpw_shadow_path (), "/etc/shadow") &&
+          !strcmp (bpw_passwd_path (), "/etc/passwd"));
+}
+
+/* Returns the bpw_publish_status_locked code, or -1 when the directory is
+   missing (MISSING_OK) and -2 for lock/directory errors. */
+static int
+bpw_publish_status_run (int missing_ok)
+{
+  const char *paths[] = { bpw_shadow_path (), bpw_passwd_path () };
+  bpw_dir_locks locks = { 0 };
+  int rc = -2, dfd = -1;
+  begin_unwind_frame ("passwd status lock");
+  add_unwind_protect (bpw_unlock_dirs, &locks);
+  if (bpw_lock_dirs (&locks, paths, 2) < 0)
+    { builtin_error ("account status: cannot lock account directory: %s", strerror (errno)); goto done; }
+  dfd = bpw_status_dir_open (bpw_status_dir (), 0);
+  if (dfd < 0)
+    {
+      if (errno == ENOENT && missing_ok) rc = -1;
+      else builtin_error ("account status: %s: %s", bpw_status_dir (),
+                          errno == EPERM ? "not a root-owned directory closed to group and other writes" : strerror (errno));
+      goto done;
+    }
+  rc = bpw_publish_status_locked (dfd);
+  close (dfd);
+done:
+  run_unwind_frame ("passwd status lock");
+  return rc;
+}
+
+/* passwd publish-status: root only, no arguments. */
+static int
+bpw_publish_status_cmd (WORD_LIST *args)
+{
+  if (args) { builtin_error ("publish-status takes no arguments"); return EX_USAGE; }
+  if (getuid () || geteuid ())
+    { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
+  if (!bpw_status_paths_ok ())
+    {
+      builtin_error ("account status: set BASHOS_ACCOUNT_STATUS_DIR to publish account files other than /etc/passwd and /etc/shadow");
+      return EX_USAGE;
+    }
+  int rc = bpw_publish_status_run (0);
+  return rc == 0 ? EXECUTION_SUCCESS : rc == 3 ? 3 : EXECUTION_FAILURE;
+}
+
+/* After a committed change made as root.  The record directory exists only
+   on a system that publishes (bash-os /init creates it); elsewhere this
+   does nothing.  A failure is reported; the committed change stands and
+   readers refuse the stale records. */
+static void
+bpw_republish (void)
+{
+  if (geteuid () != 0 || !bpw_status_paths_ok ()) return;
+  int rc = bpw_publish_status_run (1);
+  if (rc > 0 || rc == -2)
+    builtin_error ("warning: account status was not republished; "
+                   "users' own passwd -S and chage -l fail until `passwd publish-status' succeeds");
+}
+
+/* passwd published-status [USER]: the verified record fields for the
+   caller's own account, as NAME STATE LAST MIN MAX WARN INACTIVE EXPIRE.
+   chage -l uses it when /etc/shadow is unreadable.  Exit 1 when the
+   account is not the caller's or there is no record, 3 when a record is
+   stale or invalid. */
+static int
+bpw_published_status_cmd (WORD_LIST *args)
+{
+  if (args && args->next) return EX_USAGE;
+  struct passwd *caller = args ? NULL : getpwuid (getuid ());
+  const char *name = args ? args->word->word : caller ? caller->pw_name : NULL;
+  bpw_user u;
+  if (!name || !bpw_valid_user (name) || bpw_lookup_user (name, &u, "/bin/sh") < 0)
+    { builtin_error ("unknown user"); return EXECUTION_FAILURE; }
+  if (getuid () && getuid () != u.uid)
+    { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
+  bpw_status_fields sf;
+  int r = bpw_status_record (&u, &sf);
+  if (r > 0) { builtin_error ("no published account status for %s", u.name); return EXECUTION_FAILURE; }
+  if (r < 0) { builtin_error ("account status for %s is out of date or invalid", u.name); return 3; }
+  printf ("%s %s %s %s %s %s %s %s\n", u.name, sf.state, sf.day[0], sf.day[1],
+          sf.day[2], sf.day[3], sf.day[4], sf.day[5]);
+  return EXECUTION_SUCCESS;
+}
+
 static int
 bpw_status (WORD_LIST *args)
 {
@@ -2466,7 +3021,38 @@ bpw_status (WORD_LIST *args)
   if (getuid () && getuid () != u.uid)
     { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
   FILE *f = fopen (bpw_shadow_path (), "r");
-  if (!f) { builtin_error ("%s", strerror (errno)); return EXECUTION_FAILURE; }
+  if (!f)
+    {
+      int saved = errno;
+      /* An ordinary user cannot open the shadow file; show the record root
+         published for this account, or keep today's refusal. */
+      if (getuid () && (saved == EACCES || saved == EPERM))
+        {
+          bpw_status_fields sf;
+          int r = bpw_status_record (&u, &sf);
+          if (r == 0)
+            {
+              char date[32] = "-1";
+              unsigned int days;
+              if (bpw_parse_id (sf.day[0], &days) == 0)
+                {
+                  time_t stamp = (time_t)days * 86400LL;
+                  struct tm tm;
+                  if (gmtime_r (&stamp, &tm)) strftime (date, sizeof date, "%Y-%m-%d", &tm);
+                }
+              printf ("%s %s %s %s %s %s %s\n", u.name, sf.state, date,
+                      sf.day[1], sf.day[2], sf.day[3], sf.day[4]);
+              return EXECUTION_SUCCESS;
+            }
+          if (r < 0)
+            {
+              builtin_error ("account status for %s is out of date or invalid", u.name);
+              return EXECUTION_FAILURE;
+            }
+        }
+      builtin_error ("%s", strerror (saved));
+      return EXECUTION_FAILURE;
+    }
   char *line = NULL; size_t cap = 0;
   int rc = EXECUTION_FAILURE;
   while (getline (&line, &cap, f) >= 0)
@@ -2536,6 +3122,8 @@ bpw_dispatch (WORD_LIST *list)
   if (strcmp (cmd, "list") == 0) return bpw_list_cmd (args);
   if (strcmp (cmd, "expire") == 0) return bpw_expire_cmd (args);
   if (strcmp (cmd, "info") == 0) return bpw_info_cmd (args);
+  if (strcmp (cmd, "publish-status") == 0) return bpw_publish_status_cmd (args);
+  if (strcmp (cmd, "published-status") == 0) return bpw_published_status_cmd (args);
   if (strcmp (cmd, "verify") == 0) return bpw_verify_cmd (args);
   if (strcmp (cmd, "verify-fd") == 0) return bpw_verify_fd_cmd (args);
   builtin_error ("unknown subcommand: %s", cmd);
@@ -2552,6 +3140,7 @@ bpw_environment_cleanup (void *arg)
   free (environment->group_path);
   free (environment->lock_dir);
   free (environment->user);
+  free (environment->status_dir);
 }
 
 int
@@ -2567,8 +3156,12 @@ passwd_builtin (WORD_LIST *list)
   environment.lock_dir = strdup (bpw_configured_lock_dir ());
   const char *user = getenv ("USER");
   environment.user = strdup (user && *user ? user : "root");
+  const char *status_dir = getenv ("BASHOS_ACCOUNT_STATUS_DIR");
+  environment.status_dir_explicit = status_dir && *status_dir;
+  environment.status_dir = strdup (environment.status_dir_explicit ? status_dir : BPW_STATUS_DIR);
   if (!environment.passwd_path || !environment.shadow_path ||
-      !environment.group_path || !environment.lock_dir || !environment.user)
+      !environment.group_path || !environment.lock_dir || !environment.user ||
+      !environment.status_dir)
     builtin_error ("cannot copy account environment: out of memory");
   else
     {
@@ -2597,6 +3190,11 @@ char *passwd_doc[] = {
   "    passwd list [-l]",
   "    passwd expire USER [DAYS]",
   "    passwd info USER",
+  "    passwd publish-status",
+  "        As root, publish each account's status and aging fields for",
+  "        that account's own passwd -S and chage -l.",
+  "    passwd published-status [USER]",
+  "        Print the caller's own published status fields.",
   "    passwd verify USER",
   "        Prompt on /dev/tty and verify USER's password.",
   "",

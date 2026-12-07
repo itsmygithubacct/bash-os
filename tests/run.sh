@@ -165,6 +165,11 @@ for name in head-sed fold expand bc nl pr; do
   check "$name parity" python3 "tests/$name-parity.py" out/bash
 done
 check 'passwd fields' python3 tests/passwd-fields.py out/bash
+# Own-account status records (a2-006, a2-007): fixture accounts in a private
+# user and mount namespace, so it needs a subordinate id range.
+if grep -q "^$(id -un):" /etc/subuid 2>/dev/null && command -v unshare >/dev/null && command -v setpriv >/dev/null; then
+  check 'own-account status records' python3 tests/account-status-publisher.py --shell out/bash
+fi
 check 'mktemp -u' bash tests/mktemp-u-check.sh out/bash
 check 'dmesg split fixture' python3 tests/dmesg-fixture.py out/bash
 for name in pattern-fastpaths join-reuse pcre-streams sed-streams rev-streams core-fastpaths coreutils-fastpaths pack-cache index-cache xargs-spawn pager-interrupts install-truncate; do
