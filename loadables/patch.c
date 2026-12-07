@@ -950,6 +950,45 @@ bp_better (const char *a, const char *b)
     return strlen (a) <= strlen (b);
 }
 
+/* Directories that creating NAME would need: its leading components
+   minus those that already exist as directories (GNU's prefix_components
+   with and without checkdirs). */
+static int
+bp_newdirs (const char *name)
+{
+    int all = 0, have = 0, missing = 0;
+    struct stat st;
+    for (const char *p = name; *p; p++) {
+        if (p == name || *p != '/' || p[-1] == '/') continue;
+        all++;
+        if (missing) continue;
+        char *dir = strndup (name, (size_t) (p - name));
+        if (dir && stat (dir, &st) == 0 && S_ISDIR (st.st_mode)) have++;
+        else missing = 1;
+        free (dir);
+    }
+    return all - have;
+}
+
+/* The name for a file the patch creates: an existing candidate first (the
+   creation then meets the file it would create), else, as GNU patch does,
+   the best of the names that need the fewest new directories.  So "diff -ruN OLD NEW" applied with -p0 next to OLD adds
+   the new files to OLD rather than starting a NEW tree.  FIRST is the
+   patch's own old name (the new one under -R, once the names are swapped),
+   which wins a full tie.  --posix keeps the new name. */
+static const char *
+bp_create_name (const bp_opts *o, const char *old, const char *new)
+{
+    if (!old || !new || o->posix) return new ? new : old;
+    const char *first = o->reverse ? new : old, *second = o->reverse ? old : new;
+    int e1 = bp_exists (first), e2 = bp_exists (second);
+    if (e1 != e2) return e1 ? first : second;
+    if (e1) return bp_better (first, second) ? first : second;
+    int d1 = bp_newdirs (first), d2 = bp_newdirs (second);
+    if (d1 != d2) return d1 < d2 ? first : second;
+    return bp_better (first, second) ? first : second;
+}
+
 /* Read a file into lines. */
 static int
 bp_load (const char *name, bp_fline **out, size_t *n_out, mode_t *mode)
@@ -1949,13 +1988,18 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     else if (transfer || f->old_mode) name = old;
     else if (f->old_null || f->git_new) { name = new ? new : old; creating = 1; }
     else if (f->new_null || f->git_delete) name = old ? old : new;
-    else if (bp_is_epoch (f->old_time) && all_empty_old) { name = new ? new : old; creating = 1; }
-    else {
+    else if (bp_is_epoch (f->old_time) && all_empty_old) {
+        name = bp_create_name (o, old, new);
+        creating = 1;
+    } else {
         int oe = bp_exists (old), ne = bp_exists (new);
         if (oe && ne) name = (o->posix || bp_better (old, new)) ? old : new;
         else if (oe) name = old;
         else if (ne) name = new;
-        else if (all_empty_old) { name = new ? new : old; creating = 1; }
+        else if (all_empty_old) {
+            name = bp_create_name (o, old, new);
+            creating = 1;
+        }
     }
     /* A deletion (/dev/null or an Epoch-dated new side, as diff -N writes)
        of a file that is not there: GNU's question and its default answer. */
