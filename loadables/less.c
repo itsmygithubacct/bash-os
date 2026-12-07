@@ -2819,6 +2819,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                from an Alt/Meta key (r78-a2-014). */
             else if (c == '<') { c = 'g'; break; }
             else if (c == '>') { c = 'G'; break; }
+            /* ESC-G: G at the last line read so far; the whole input is
+               read before the first page, so that is the end. */
+            else if (c == 'G') break;
             /* ESC-{ goes back to the first column; ESC-} scrolls so the
                end of the longest line on the screen is at the right edge. */
             else if (c == '{') { bl_shift = 0; continue; }

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """less session commands compared with less 668: '' (r91-a2-002), ^K
-searches (r91-a2-003), ESC-m
-(r91-a2-004).
+searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -119,6 +118,14 @@ class LessSessionCommands(unittest.TestCase):
     def test_clear_mark_keeps_others(self):
         self.assertEqual(self.pos(["20g", "ma", "30g", "mb", "1g", "\x1bma", "'b"]),
                          "big.txt lines 30-36/60")
+
+    # r91-a2-005: ESC-G goes to the last line read, like G.
+    def test_esc_G_on_a_pipe(self):
+        # less 668 may not know the total yet; only the lines are compared.
+        self.assertIn("lines 24-30", self.pos(["\x1bG"], "seq 30 | sed 's/^/line /' | less"))
+
+    def test_esc_G_with_a_number(self):
+        self.assertEqual(self.pos(["5\x1bG"]), "big.txt lines 5-11/60")
 
 
 if __name__ == "__main__":
