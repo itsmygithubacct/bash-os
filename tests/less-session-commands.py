@@ -9,7 +9,8 @@ N:n and N:p (r92-a2-002), :e # (r92-a2-003), :e with several names
 a missing file (r92-a2-009), a -S match shifted into view
 (r92-a2-006), --no-number-headers (r92-a2-007), -o on an existing file
 (r92-a2-008), -F on a binary file (r92-a2-013), LESS_LINES
-and LESS_COLUMNS (r92-a2-015), binary lesskey files (r92-a2-016).
+and LESS_COLUMNS (r92-a2-015), binary lesskey files (r92-a2-016);
+^W and --search-options=W (r93-a2-005), ^F (r93-a2-006).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -456,6 +457,46 @@ class LessSessionCommands(unittest.TestCase):
         (self.root / "junk.bin").write_text("Z goto-end\n")
         text = run_less("less -k junk.bin big.txt", ["\r"], self.root)
         self.assertIn('Cannot use lesskey file "junk.bin"', text)
+
+    # r93-a2-005: ^W and --search-options=W wrap around the file.
+    def test_wrap_search(self):
+        text = run_less("less big.txt", ["40g", "/\x17line 3$\r"], self.root)
+        self.assertIn("Search hit bottom; continuing at top", text)
+        self.assertEqual(STATUS.findall(text)[-1], "big.txt lines 3-9/60")
+
+    def test_wrap_search_backward(self):
+        text = run_less("less big.txt", ["40g", "?\x17line 50$\r"], self.root)
+        self.assertIn("Search hit top; continuing at bottom", text)
+        self.assertEqual(STATUS.findall(text)[-1], "big.txt lines 50-56/60")
+
+    def test_wrap_search_option(self):
+        self.assertEqual(self.pos(["40g", "/line 3$\r"], "less --search-options=W big.txt"),
+                         "big.txt lines 3-9/60")
+
+    def test_wrap_search_repeat(self):
+        self.assertEqual(self.pos(["/\x17line 5$\r", "40g", "n"]), "big.txt lines 5-11/60")
+
+    def test_no_wrap_without_modifier(self):
+        text = run_less("less big.txt", ["40g", "/line 3$\r"], self.root)
+        self.assertIn("Pattern not found", text)
+
+    # r93-a2-006: ^F (or @) begins at the first line of the first file.
+    def test_first_line_search(self):
+        self.assertEqual(self.pos(["G", "/\x06line 5$\r"]), "big.txt lines 5-11/60")
+        self.assertEqual(self.pos(["30g", "/@line 5$\r"]), "big.txt lines 5-11/60")
+
+    def test_first_file_search(self):
+        self.assertEqual(self.pos([":n", ":n", "/\x06beta\r"], "less s1.txt s2.txt s3.txt"),
+                         "s1.txt (file 1 of 3) lines 2-3/3")
+
+    def test_first_file_search_goes_on(self):
+        self.assertEqual(self.pos([":n", ":n", "/\x06\x05delta\r"], "less s1.txt s2.txt s3.txt"),
+                         "s2.txt (file 2 of 3) lines 1-2/2")
+
+    def test_first_file_search_not_found_stays(self):
+        text = run_less("less s1.txt s2.txt s3.txt", [":n", ":n", "/\x06delta\r"], self.root)
+        self.assertIn("Pattern not found", text)
+        self.assertEqual(STATUS.findall(text)[-1], "s3.txt (file 3 of 3) lines 1-2/2")
 
 if __name__ == "__main__":
     unittest.main()

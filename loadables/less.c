@@ -564,6 +564,7 @@ typedef struct {
                               (1-based) of the file opened next */
     int carry_rev;         /* it searched backward */
     char carry_pat[128];
+    char search_opts[16];  /* --search-options: modifiers for every search */
 } bl_less_opts;
 
 /* Search highlighting while a page is drawn (a4-120): the pattern, and
@@ -1374,6 +1375,36 @@ bl_search (const bl_lines *ls, const bl_less_opts *o, const char *pat, int rever
     }
 }
 
+/* The COUNT-th match of PAT from line FROM on (back from it with
+   REVERSE), FROM included. */
+static int
+bl_find_count (const bl_lines *ls, const bl_less_opts *o, const char *pat, size_t from,
+               int reverse, size_t count, size_t *hit)
+{
+    for (size_t k = count ? count : 1; ; ) {
+        if (!bl_find (ls, pat, from, reverse, hit, o->icase)) return 0;
+        if (--k == 0) return 1;
+        if (reverse ? *hit == 0 : *hit + 1 >= ls->n) return 0;
+        from = reverse ? *hit - 1 : *hit + 1;
+    }
+}
+
+/* bl_search, and with WRAP (the ^W modifier) a search that finds
+   nothing goes on from the other end of the file, as in less 668
+   (r93-a2-005). *WRAPPED tells that it did. */
+static int
+bl_search_wrap (const bl_lines *ls, const bl_less_opts *o, const char *pat, int reverse,
+                int repeat, size_t top, size_t shown, size_t at, size_t count, size_t *hit,
+                int wrap, int *wrapped)
+{
+    *wrapped = 0;
+    if (bl_search (ls, o, pat, reverse, repeat, top, shown, at, count, hit)) return 1;
+    if (!wrap || !ls->n || !bl_find_count (ls, o, pat, reverse ? ls->n - 1 : 0, reverse, count, hit))
+        return 0;
+    *wrapped = 1;
+    return 1;
+}
+
 /* Search history, as less keeps it in its history file (a4-113). */
 #define BL_HIST_MAX 100
 static char *bl_hist[BL_HIST_MAX];
@@ -1585,7 +1616,12 @@ bl_prompt_edit (int tty, const char *label, char *buf, size_t bufsz, int hist)
             if (c == BL_KEY_NONE) continue;
         }
         if (c == BL_KEY_ESC) { n = cur = 0; break; }
-        switch (c)
+        /* At the start of a search pattern ^W (wrap) and ^F (first file)
+           are modifiers, not editing keys (r93-a2-005, r93-a2-006). */
+        int at_mods = hist && (c == 0x17 || c == 0x06);
+        for (size_t i = 0; at_mods && i < cur; i++)
+            if (!strchr ("\016!\022\005*\013\027\006@", buf[i])) at_mods = 0;
+        switch (at_mods ? 0 : c)
         {
         case BL_KEY_LEFT: if (cur) cur--; continue;
         case BL_KEY_RIGHT: if (cur < n) cur++; continue;
@@ -1623,7 +1659,7 @@ bl_prompt_edit (int tty, const char *label, char *buf, size_t bufsz, int hist)
         /* ^N, ^R, ^E and ^K are search modifiers; other control keys are
            ignored. */
         if (c >= 0x100 || c == 0x7f
-            || (c < 0x20 && c != 0x0e && c != 0x12 && c != 0x05 && c != 0x0b)) continue;
+            || (c < 0x20 && c != 0x0e && c != 0x12 && c != 0x05 && c != 0x0b && !at_mods)) continue;
         if (n + 1 >= bufsz) continue;
         memmove (buf + cur + 1, buf + cur, n - cur);
         buf[cur++] = (char) c;
@@ -2728,16 +2764,22 @@ bl_tag_locate (bl_less_opts *o, const char *tag, int nth, char **file)
    from there as usual (r81-a2-011). */
 /* The modifiers a search pattern may start with, as less 668 reads
    them: ^K keeps the position and only highlights, ^E or * goes on into
-   the next files. They are taken off; ^N, ! and ^R stay for
-   bl_search_match. Returns OUT. */
+   the next files, ^W wraps around the file (BL_SRCH_WRAP), ^F or @
+   begins at the first line of the first file (BL_SRCH_FIRST), as *MORE
+   tells (r93-a2-005, r93-a2-006). They are taken off; ^N, ! and ^R stay
+   for bl_search_match. Returns OUT. */
+#define BL_SRCH_WRAP 1
+#define BL_SRCH_FIRST 2
 static char *
-bl_search_mods (const char *in, char *out, size_t outsz, int *keep, int *multi)
+bl_search_mods (const char *in, char *out, size_t outsz, int *keep, int *multi, int *more)
 {
     size_t k = 0;
-    *keep = *multi = 0;
-    for (; *in && strchr ("\016!\022\005*\013", *in); in++)
+    *keep = *multi = *more = 0;
+    for (; *in && strchr ("\016!\022\005*\013\027\006@", *in); in++)
         if (*in == 0x0b) *keep = 1;
         else if (*in == 0x05 || *in == '*') *multi = 1;
+        else if (*in == 0x17) *more |= BL_SRCH_WRAP;
+        else if (*in == 0x06 || *in == '@') *more |= BL_SRCH_FIRST;
         else if (k + 1 < outsz) out[k++] = *in;
     snprintf (out + k, outsz - k, "%s", in);
     return out;
@@ -2807,9 +2849,9 @@ bl_incsearch (const char *pat, void *arg)
     size_t top = c->top, hit = SIZE_MAX;
     int scol = o->status_col ? o->status_col_width : 0;
     int body_cols = c->cols > scol + 1 ? c->cols - scol : c->cols;
-    int keep, multi;
+    int keep, multi, more;
     char bare[128];
-    pat = bl_search_mods (pat, bare, sizeof bare, &keep, &multi);
+    pat = bl_search_mods (pat, bare, sizeof bare, &keep, &multi, &more);
     if (*pat && !keep)
     {
         size_t h, tl = bl_jump_off (o, c->rows);
@@ -2849,13 +2891,13 @@ bl_incsearch (const char *pat, void *arg)
    the files after it (before it, searching back), each from its first
    (last) line, as less 668 does. Returns the index of the first file with
    a match and its line in *LINE, or -1. Standard input cannot be read
-   again and is skipped. */
+   again and is skipped. At most LIMIT files are looked at. */
 static int
 bl_search_files (const bl_files *files, const bl_less_opts *o, const char *pat, int reverse,
-                 size_t *line)
+                 size_t *line, int limit)
 {
     int step = reverse ? -1 : 1;
-    for (int i = files->index + step; i >= 0 && i < files->count; i += step)
+    for (int i = files->index + step; i >= 0 && i < files->count && limit-- > 0; i += step)
     {
         const char *path = files->names[i];
         struct stat st;
@@ -3028,7 +3070,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (at + ls->len[i] > bl_pmark[m].pos) { marks[m] = i; break; }
     }
     char last_pat[128] = "";
-    int last_reverse = 0, last_multi = 0;
+    int last_reverse = 0, last_multi = 0, last_wrap = 0;
     /* The starting position: +G, +N, then -p/+/ PATTERN. */
     size_t found = SIZE_MAX;
     int hl_off = 0, seek_match = 0;   /* a search found FOUND: -S shifts to it */
@@ -3802,10 +3844,16 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 top = inc.top, shown = inc.shown;
             /* An empty pattern repeats the last one (a4-113), starting
                after the target line as n does. */
-            int keep = 0, multi = 0;
+            int keep = 0, multi = 0, more = 0;
             char bare[sizeof pat];
             if (pr == 0 && pat[0]) bl_hist_add (pat);
-            bl_search_mods (pr == 0 ? pat : "", bare, sizeof bare, &keep, &multi);
+            bl_search_mods (pr == 0 ? pat : "", bare, sizeof bare, &keep, &multi, &more);
+            /* --search-options: as if its letters were typed first. */
+            for (const char *so = o->search_opts; *so; so++)
+                if (*so == 'K' || *so == 'k') keep = 1;
+                else if (*so == 'E' || *so == 'e') multi = 1;
+                else if (*so == 'W' || *so == 'w') more |= BL_SRCH_WRAP;
+                else if (*so == 'F' || *so == 'f') more |= BL_SRCH_FIRST;
             int repeat = pr == 0 && !bare[0] && last_pat[0];
             if (repeat)
                 snprintf (bare, sizeof bare, "%s", last_pat);
@@ -3814,17 +3862,41 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 strncpy (last_pat, bare, sizeof last_pat - 1);
                 last_pat[sizeof last_pat - 1] = '\0';
                 last_reverse = (c == '?');
-                if (!repeat) last_multi = multi;
+                if (!repeat) last_multi = multi, last_wrap = (more & BL_SRCH_WRAP) != 0;
                 size_t hit = top, tl = bl_jump_off (o, rows);
-                int other;
+                int other, wrapped = 0, start_file = last_reverse ? files->count - 1 : 0;
                 /* ^K: the matches are highlighted where the page is. */
                 if (keep)
                     found = SIZE_MAX, hl_off = 0, top = before;
-                else if (bl_search (ls, o, last_pat, last_reverse, repeat, top, shown,
-                               top + tl, numbered ? count : 1, &hit))
+                else if ((more & BL_SRCH_FIRST) && files->count > 1 && files->index != start_file)
+                {
+                    /* ^F in a later file: the search begins at the first
+                       line of the first file (the last line of the last
+                       one, searching back), going on with ^E (r93-a2-006). */
+                    bl_files scan = *files;
+                    scan.index = last_reverse ? files->count : -1;
+                    other = bl_search_files (&scan, o, last_pat, last_reverse, &hit, multi ? INT_MAX : 1);
+                    if (other < 0) notice = "Pattern not found  (press RETURN)";
+                    else
+                    {
+                        bl_carry_search (o, files, other, hit, last_pat, last_reverse);
+                        change_file = 1;
+                        break;
+                    }
+                }
+                else if ((more & BL_SRCH_FIRST)
+                         ? bl_find_count (ls, o, last_pat, last_reverse && ls->n ? ls->n - 1 : 0,
+                                          last_reverse, numbered ? count : 1, &hit)
+                         : bl_search_wrap (ls, o, last_pat, last_reverse, repeat, top, shown, top + tl,
+                                           numbered ? count : 1, &hit, last_wrap, &wrapped))
+                {
                     top = hit > tl ? hit - tl : 0, found = hit, seek_match = 1, hl_off = 0, prev_top = before;
+                    if (wrapped)
+                        notice = last_reverse ? "Search hit top; continuing at bottom  (press RETURN)"
+                                              : "Search hit bottom; continuing at top  (press RETURN)";
+                }
                 else if ((multi || (repeat && last_multi))
-                         && (other = bl_search_files (files, o, last_pat, last_reverse, &hit)) >= 0)
+                         && (other = bl_search_files (files, o, last_pat, last_reverse, &hit, INT_MAX)) >= 0)
                 {
                     bl_carry_search (o, files, other, hit, last_pat, last_reverse);
                     change_file = 1;
@@ -3839,11 +3911,16 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int rev = (c == 'N') ? !last_reverse : last_reverse;
             size_t hit = top, tl = bl_jump_off (o, rows);
             size_t at = found != SIZE_MAX && found >= top && found <= top + tl ? found : top + tl;
-            int other;
-            if (bl_search (ls, o, last_pat, rev, 1, top, shown, at,
-                           numbered ? count : 1, &hit))
+            int other, wrapped = 0;
+            if (bl_search_wrap (ls, o, last_pat, rev, 1, top, shown, at,
+                                numbered ? count : 1, &hit, last_wrap, &wrapped))
+            {
                 prev_top = top, top = hit > tl ? hit - tl : 0, found = hit, seek_match = 1, hl_off = 0;
-            else if (last_multi && (other = bl_search_files (files, o, last_pat, rev, &hit)) >= 0)
+                if (wrapped)
+                    notice = rev ? "Search hit top; continuing at bottom  (press RETURN)"
+                                 : "Search hit bottom; continuing at top  (press RETURN)";
+            }
+            else if (last_multi && (other = bl_search_files (files, o, last_pat, rev, &hit, INT_MAX)) >= 0)
             {
                 bl_carry_search (o, files, other, hit, last_pat, last_reverse);
                 change_file = 1;
@@ -4474,6 +4551,8 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
             }
             if (letter == 2 && !strcmp (bl_less_options[found].name, "rscroll"))
                 o->rscroll = value[0] ? (unsigned char) value[0] : 0;
+            if (letter == 2 && !strcmp (bl_less_options[found].name, "search-options"))
+                snprintf (o->search_opts, sizeof o->search_opts, "%s", value);
             if (letter == 2 && !strcmp (bl_less_options[found].name, "lesskey-src"))
             {
                 free (o->lesskey);
