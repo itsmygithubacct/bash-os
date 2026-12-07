@@ -1075,6 +1075,22 @@ static void bawk_skip_nl (bawk_parser *P) {
     while (bawk_peek(P)->kind == T_NEWLINE || bawk_peek(P)->kind == T_SEMI) bawk_advance(P);
 }
 
+static bawk_node *bawk_parse_stmt (bawk_parser *P);
+
+/* The body of if, else, while, do and for. Newlines may come before it; a
+   lone ';' there is an empty statement (POSIX simple_statement may be
+   empty), so `while (c) ; print` runs print once, after the loop. */
+static bawk_node *
+bawk_parse_body (bawk_parser *P)
+{
+    while (bawk_peek(P)->kind == T_NEWLINE) bawk_advance(P);
+    if (bawk_peek(P)->kind == T_SEMI) {
+        bawk_advance(P);
+        return bawk_new (P, N_BLOCK);
+    }
+    return bawk_parse_stmt (P);
+}
+
 /* mawk rejects some programs at compile time that would otherwise run:
    report "line N: MESSAGE" once per error; the run then exits 2. */
 static void
@@ -1147,7 +1163,6 @@ bawk_tok_starts_primary (bawk_tok t)
         || t == T_KW_GETLINE || t == T_INC || t == T_DEC
         || t == T_MINUS || t == T_PLUS || t == T_NOT;
 }
-static bawk_node *bawk_parse_stmt (bawk_parser *P);
 static bawk_node *bawk_parse_block (bawk_parser *P);
 static bawk_node *bawk_parse_field_operand (bawk_parser *P);
 
@@ -1889,13 +1904,11 @@ bawk_parse_stmt (bawk_parser *P)
         if (bawk_expect (P, T_LPAREN, "expected ( after if") < 0) return NULL;
         bawk_node *cond = bawk_parse_expr (P); if (!cond) return NULL;
         if (bawk_expect (P, T_RPAREN, "expected )") < 0) return NULL;
-        bawk_skip_nl (P);
-        bawk_node *th = bawk_parse_stmt (P); if (!th) return NULL;
+        bawk_node *th = bawk_parse_body (P); if (!th) return NULL;
         bawk_skip_nl (P);
         bawk_node *el = NULL;
         if (bawk_accept (P, T_KW_ELSE)) {
-            bawk_skip_nl (P);
-            el = bawk_parse_stmt (P);
+            el = bawk_parse_body (P);
         }
         bawk_node *n = bawk_new (P, N_IF);
         n->A = cond; n->B = th; n->C = el;
@@ -1906,8 +1919,7 @@ bawk_parse_stmt (bawk_parser *P)
         if (bawk_expect (P, T_LPAREN, "expected ( after while") < 0) return NULL;
         bawk_node *cond = bawk_parse_expr (P); if (!cond) return NULL;
         if (bawk_expect (P, T_RPAREN, "expected )") < 0) return NULL;
-        bawk_skip_nl (P);
-        bawk_node *body = bawk_parse_stmt (P); if (!body) return NULL;
+        bawk_node *body = bawk_parse_body (P); if (!body) return NULL;
         bawk_node *n = bawk_new (P, N_WHILE);
         n->A = cond; n->B = body;
         return n;
@@ -1925,8 +1937,7 @@ bawk_parse_stmt (bawk_parser *P)
                 if (arr->kind != T_IDENT) { builtin_error("for-in needs array name"); return NULL; }
                 bawk_advance(P);
                 if (bawk_expect (P, T_RPAREN, "expected )") < 0) return NULL;
-                bawk_skip_nl (P);
-                bawk_node *body = bawk_parse_stmt (P); if (!body) return NULL;
+                bawk_node *body = bawk_parse_body (P); if (!body) return NULL;
                 bawk_node *n = bawk_new (P, N_FORIN);
                 n->sval = bawk_strdup (id->sval);
                 n->array_name = bawk_strdup (arr->sval);
@@ -1944,8 +1955,7 @@ bawk_parse_stmt (bawk_parser *P)
         if (bawk_expect (P, T_SEMI, "expected ;") < 0) return NULL;
         if (bawk_peek(P)->kind != T_RPAREN) step = bawk_parse_expr (P);
         if (bawk_expect (P, T_RPAREN, "expected )") < 0) return NULL;
-        bawk_skip_nl (P);
-        bawk_node *body = bawk_parse_stmt (P); if (!body) return NULL;
+        bawk_node *body = bawk_parse_body (P); if (!body) return NULL;
         bawk_node *n = bawk_new (P, N_FOR);
         n->A = init; n->B = cond; n->C = step; n->body = body;
         return n;
@@ -1991,8 +2001,7 @@ bawk_parse_stmt (bawk_parser *P)
         /* do { body } while (cond) — represented as N_WHILE with a flag.
            Use sval = "do" to distinguish from regular while. */
         bawk_advance(P);
-        bawk_skip_nl (P);
-        bawk_node *body = bawk_parse_stmt (P); if (!body) return NULL;
+        bawk_node *body = bawk_parse_body (P); if (!body) return NULL;
         bawk_skip_nl (P);
         if (bawk_expect (P, T_KW_WHILE, "expected while after do-body") < 0) return NULL;
         if (bawk_expect (P, T_LPAREN, "expected ( after while") < 0) return NULL;
