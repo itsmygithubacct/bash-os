@@ -466,6 +466,7 @@ typedef struct {
     int log_over;          /* -O: replace an existing log file */
     int clear_screen;      /* -c/-C: repaint from the top, also the first page */
     int header;            /* --header=N: lines kept at the top of the screen */
+    int no_number_headers; /* --no-number-headers: -N skips the header lines */
     int status_col;        /* -J: a two-column status column */
     int rscroll;           /* --rscroll: marks a chopped line; 0 is '>', '-' none */
     int hilite;            /* 0 every match, 'g' the found one, 'G' none */
@@ -897,8 +898,16 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
                 size_t fileno, int cols)
 {
     int prefix = 0;
-    if (o->numbers)
-        prefix = bl_print_number (fileno + 1, o->numwidth, bl_measuring);
+    /* --no-number-headers: the header lines have no number, and the
+       first line after them is line 1, as in less 668 (r92-a2-007). */
+    size_t headers = o->no_number_headers && o->header > 0 ? (size_t) o->header : 0;
+    if (o->numbers && fileno < headers)
+    {
+        prefix = bl_number_cols (o);
+        if (!bl_measuring) printf ("%*s", prefix, "");
+    }
+    else if (o->numbers)
+        prefix = bl_print_number (fileno + 1 - headers, o->numwidth, bl_measuring);
     int room = cols > prefix ? cols - prefix : cols;
     size_t len = linelen;
     if (len && line[len - 1] == '\n') len--;
@@ -4026,6 +4035,8 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
                 o->wordwrap = 1;
             if (letter == 1 && !strcmp (bl_less_options[found].name, "incsearch"))
                 o->incsearch = 1;
+            if (letter == 1 && !strcmp (bl_less_options[found].name, "no-number-headers"))
+                o->no_number_headers = 1;
             if (letter == 1 && !strcmp (bl_less_options[found].name, "save-marks"))
                 o->save_marks = 1;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "header"))

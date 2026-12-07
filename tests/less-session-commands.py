@@ -7,7 +7,7 @@ searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005), /* and
 N:n and N:p (r92-a2-002), :e # (r92-a2-003), :e with several names
 (r92-a2-004), t and T between the matches of a tag (r92-a2-005), :e of
 a missing file (r92-a2-009), a -S match shifted into view
-(r92-a2-006).
+(r92-a2-006), --no-number-headers (r92-a2-007).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -342,6 +342,17 @@ class LessSessionCommands(unittest.TestCase):
         self.write_wide()
         text = run_less("less -S ms.txt", ["/short\r"], self.root)
         self.assertNotRegex(text, r"0needle")
+
+    # r92-a2-007: --no-number-headers leaves the header lines unnumbered
+    # and numbers the line after them 1.
+    def test_no_number_headers(self):
+        text = run_less("less -N --header=2 --no-number-headers big.txt", [], self.root)
+        self.assertIn("        line 1", text)
+        self.assertRegex(text, r" 1 +line 3")
+        self.assertNotRegex(text, r" 1 +line 1")
+
+    def test_header_lines_numbered(self):
+        self.assertRegex(run_less("less -N --header=2 big.txt", [], self.root), r" 1 +line 1")
 
 if __name__ == "__main__":
     unittest.main()
