@@ -106,9 +106,13 @@ int prctl (int op, ...)
 EOF
   if cc -shared -fPIC -o "$d/noprctl.so" "$d/noprctl.c" 2>/dev/null; then
     got=$(run "$d/noprctl.so")
-    # In place the short line is one string; it must not be the new block.
-    if [[ $got == "$want" ]]; then pass=$((pass + 1))
-    else fail=$((fail + 1)); printf 'FAIL in-place\nwant: %q\ngot:  %q\n' "$want" "$got"; fi
+    # In place, ARGV0 keeps a string of its own (r89-a3-002: as one string
+    # "my80name T", pidof matched it by comm only), followed by the NULs
+    # that pad the shell's old line, so it is not the new block.
+    pad=${got%%$'\n'*}
+    if [[ $pad == "cmdline=my80name|$t||"* && ${pad#"cmdline=my80name|$t|"} != *[!\|]* \
+          && ${got#*$'\n'} == "${mapped#*$'\n'}" ]]; then pass=$((pass + 1))
+    else fail=$((fail + 1)); printf 'FAIL in-place\nwant: %q\ngot:  %q\n' "$mapped (padded)" "$got"; fi
   else
     echo "exec-argv0-title: in-place arm skipped (no shared object)"
   fi

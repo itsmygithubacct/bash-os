@@ -22,8 +22,10 @@
  *     there are no ARGs or the base of NAME fits in comm's 15 bytes.
  *   - separate strings: "NAME\0ARG\0...\0" and zero padding. The kernel
  *     returns the whole area, so readers see trailing NULs, which procps
- *     and these loadables drop. Used for longer lines, and for a NAME
- *     longer than comm with ARGs, which pidof can only match as argv[0].
+ *     and these loadables drop. Used for longer lines, for a NAME
+ *     longer than comm with ARGs, and for the ARGV0 of `exec -a' below
+ *     when it is not the script's name: pidof can match those only as
+ *     argv[0], since comm does not name them.
  *
  * libc's program name (program_invocation_name and
  * program_invocation_short_name; musl's __progname_full and __progname)
@@ -292,9 +294,10 @@ static uintptr_t bpt_line_end;
    area that directly follows it (the kernel reads such a line as one
    string, as setproctitle(3) writes it), after the environment strings
    there are moved to private copies. The environment area then holds the
-   end of the line and NULs up to the next intact string. */
+   end of the line and NULs up to the next intact string. With SEPARATE,
+   only the "NAME\0ARG\0...\0" layout is used, within the argument area. */
 static int
-bpt_set (WORD_LIST *list, int may_use_env)
+bpt_set (WORD_LIST *list, int may_use_env, int separate)
 {
   WORD_LIST *w;
   uintptr_t as, ae, es, ee;
@@ -333,6 +336,8 @@ bpt_set (WORD_LIST *list, int may_use_env)
   page = ps > 0 ? (size_t) ps : 4096;
   name = list->word->word;
 
+  if (joined > size && separate)
+    return EXECUTION_FAILURE;
   if (joined > size)
     {
       /* One string only (the kernel follows it past arg_end when the
@@ -356,7 +361,7 @@ bpt_set (WORD_LIST *list, int may_use_env)
 
   /* joined counts the line's NUL; one more byte must stay for the
      non-zero end marker. */
-  single = spill || (joined < size && joined <= page
+  single = spill || (!separate && joined < size && joined <= page
            && (nargs == 0 || strlen (bpt_base (name)) <= BPT_COMM_MAX));
   room = spill ? clear : size;
 
@@ -436,7 +441,7 @@ bashproctitle_builtin (WORD_LIST *list)
       first.next = list->next;
       return bpt_exec_argv0 (&first, list);
     }
-  return bpt_set (list, 0);
+  return bpt_set (list, 0, 0);
 }
 
 /* For the shell, before it forks a background command or a pipeline
@@ -468,7 +473,7 @@ bashos_proctitle_command (WORD_LIST *list)
 {
   if (list == 0 || list->word == 0 || list->word->word[0] == '\0')
     return EXECUTION_FAILURE;
-  return bpt_set (list, 1);
+  return bpt_set (list, 1, 0);
 }
 
 /* struct prctl_mm_map of <linux/prctl.h>, spelled out: glibc's
@@ -681,7 +686,7 @@ bashos_proctitle_exec (WORD_LIST *list, char **env)
     return EXECUTION_FAILURE;
   if (bpt_map_exec (list, env) == 0)
     return EXECUTION_SUCCESS;
-  line = bpt_set (list, 1);
+  line = bpt_set (list, 1, 0);
   vars = env ? bpt_env_in_place (env) : -1;
   return line == EXECUTION_SUCCESS && vars == 0 ? EXECUTION_SUCCESS
                                                 : EXECUTION_FAILURE;
@@ -726,8 +731,9 @@ bpt_env_drop (const char *prefix)
    (ARGV0 ARG...) as exec lays out a program's line, in a new block with
    the environment the kernel passed minus the handoff string, where
    PR_SET_MM_MAP is allowed. Otherwise drop that string from the area and
-   set the line in place, continuing into the environment area if ARGV0
-   makes it longer than the shell's own line. Failing that, LIST (the
+   set the line in place: separate strings when ARGV0 is not FILE's name,
+   else (or when those do not fit) one string, continuing into the
+   environment area if ARGV0 makes it longer than the shell's own line. Failing that, LIST (the
    script's base name and ARGs) as before. */
 static int
 bpt_exec_argv0 (WORD_LIST *first, WORD_LIST *list)
@@ -763,9 +769,17 @@ bpt_exec_argv0 (WORD_LIST *first, WORD_LIST *list)
   if (done == 0)
     return EXECUTION_SUCCESS;
   bpt_env_drop (BPT_ARGV0_VAR);
-  if (bpt_set (first, 1) == EXECUTION_SUCCESS)
+  /* comm keeps FILE's base name. A single string "ARGV0 ARG..." reads as
+     a setproctitle line, which pidof matches by comm (r89-a3-002): pidof
+     ARGV0 found nothing and pidof FILE found the process. ARGV0 therefore
+     goes in a string of its own, as exec lays it out, when it differs
+     from FILE's name and the line fits the argument area. */
+  if (strcmp (first->word->word, list->word->word) != 0
+      && bpt_set (first, 0, 1) == EXECUTION_SUCCESS)
     return EXECUTION_SUCCESS;
-  return bpt_set (list, 0);
+  if (bpt_set (first, 1, 0) == EXECUTION_SUCCESS)
+    return EXECUTION_SUCCESS;
+  return bpt_set (list, 0, 0);
 }
 
 char *bashproctitle_doc[] = {
@@ -777,8 +791,9 @@ char *bashproctitle_doc[] = {
   "the environment and the process name in comm stay as they were. Later",
   "libc and shell diagnostics name NAME, never a piece of the old line.",
   "",
-  "A short line is stored as one string; a line longer than a page, or a",
-  "NAME longer than 15 bytes with arguments, keeps NUL separators.",
+  "A short line is stored as one string; a line longer than a page, a",
+  "NAME longer than 15 bytes with arguments, or an exec -a ARGV0 other",
+  "than the script's name keeps NUL separators.",
   "",
   "In a script started by `exec -a ARGV0 FILE', a NAME equal to FILE's",
   "base name stands for ARGV0, which exec -a asked for.",
