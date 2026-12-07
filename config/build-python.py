@@ -46,6 +46,22 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+# Target CPUs that read unaligned words natively, as configure's own test
+# program finds when it can run.
+UNALIGNED_OK = ('x86_64', 'i386', 'i486', 'i586', 'i686', 'aarch64')
+
+
+def cross_answers(target):
+    """Cache answers configure cannot find by running test programs."""
+    answers = ['ac_cv_file__dev_ptmx=yes', 'ac_cv_file__dev_ptc=no',
+               'ac_cv_buggy_getaddrinfo=no']
+    # A cross build otherwise assumes aligned access is required, and that
+    # alone switches str and bytes hashing from SipHash-1-3 to FNV.
+    if target.split('-', 1)[0] in UNALIGNED_OK:
+        answers.append('ac_cv_aligned_required=no')
+    return answers
+
+
 def host_archive(cc, name):
     found = subprocess.check_output([cc, f'-print-file-name={name}'], text=True).strip()
     return Path(found) if os.path.isabs(found) and os.path.isfile(found) else None
@@ -205,9 +221,7 @@ def main():
                 configure.append('--with-openssl='+str(deps))
             if cross:
                 configure += ['--host='+target, '--build='+native, '--with-build-python='+str(args.build_python),
-                              # Answers configure cannot find by running test programs.
-                              'ac_cv_file__dev_ptmx=yes', 'ac_cv_file__dev_ptc=no',
-                              'ac_cv_buggy_getaddrinfo=no']
+                              *cross_answers(target)]
             print(f'python: configuring {spec["version"]} for {target}; log: {log}', flush=True)
             run(configure, environment={**env, **variables})
             print('python: compiling interpreter and standard modules', flush=True)
@@ -222,6 +236,7 @@ def main():
                      'print(json.dumps(dict(version=sys.version, abi=sys.abiflags, '
                      'modules=sorted(sys.builtin_module_names), '
                      'ldversion=sysconfig.get_config_var("LDVERSION"), '
+                     'hash=sys.hash_info.algorithm, '
                      'libs=sysconfig.get_config_var("LIBS"), '
                      'modlibs=sysconfig.get_config_var("MODLIBS"), '
                      'syslibs=sysconfig.get_config_var("SYSLIBS"))))')
@@ -234,6 +249,8 @@ def main():
                 required.append('_ctypes')
             if 'PY_UNSUPPORTED_OPENSSL_BUILD' in variables:
                 required += ['_ssl', '_hashlib']
+            if config['hash'] != 'siphash13' and target.split('-', 1)[0] in UNALIGNED_OK:
+                raise RuntimeError(f"str hashing is {config['hash']}, not siphash13")
             missing = [name for name in required if name not in config['modules']]
             if missing:
                 raise RuntimeError('modules were not compiled in: ' + ', '.join(missing))

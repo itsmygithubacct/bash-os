@@ -43,6 +43,7 @@ check 'complete build cache entries' python3 tests/build-cache.py
 check 'configured build tree relocation' python3 tests/build-tree.py
 check 'dependency cache integrity' python3 tests/dependency-cache.py
 check 'optional interpreter cache integrity' python3 tests/interpreter-cache.py
+check 'python cross configure keeps SipHash (r91-a2-001)' python3 tests/python-build-config.py
 check 'package producer input boundaries' python3 tests/package-inputs.py
 check 'uv data publication' python3 tests/fetch-uv.py
 if [[ $phase == all ]]; then
