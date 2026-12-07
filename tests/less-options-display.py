@@ -4,11 +4,12 @@
 --header=L,C,N (r93-a2-001); --proc-tab, --proc-return,
 --proc-backspace and the --PROC-* forms (r93-a2-002); --modelines=N
 takes the tab stops of a vim modeline (r93-a2-003); --status-col-width
-(r93-a2-009); --mouse, --MOUSE and --wheel-lines (r93-a2-016).
+(r93-a2-009); --mouse, --MOUSE and --wheel-lines (r93-a2-016); the
+option commands -+X, -!X and -^PX (r93-a2-017).
 
 Each case runs less from the bash-os binary (with an empty PATH, so the
-builtin is used) on a 40x8 pseudo-terminal with -X, types the keys and q,
-and rebuilds the final screen with a small terminal model.
+builtin is used) on a 40x8 pseudo-terminal with -X, types the keys,
+rebuilds the screen with a small terminal model, then quits.
 
 Usage: python3 tests/less-options-display.py [BASH]"""
 
@@ -118,7 +119,7 @@ def screen(data):
 
 
 def run_less(command, keys, root):
-    """The screen after running COMMAND and typing KEYS, then q."""
+    """The screen after running COMMAND and typing KEYS (before q)."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     env = {"PATH": "", "TERM": "xterm", "LC_ALL": "C.UTF-8",
@@ -138,14 +139,15 @@ def run_less(command, keys, root):
         for key in keys:
             os.write(master, key.encode("latin1"))
             read_quiet(master, out)
-        os.write(master, b"q")
+        shown = bytes(out)
+        os.write(master, b"\rq")
         read_quiet(master, out)
     finally:
         if process.poll() is None:
             process.kill()
         process.wait(timeout=5)
         os.close(master)
-    return screen(bytes(out))
+    return screen(shown)
 
 STATUS = re.compile(r"lines \d+-\d+/\d+")
 
@@ -164,6 +166,7 @@ class LessOptionsDisplay(unittest.TestCase):
         (self.root / "big.txt").write_text("".join(f"line {i}\n" for i in range(1, 61)))
         (self.root / "wide.txt").write_text(
             "".join(f"ID{i:02d}|{'x' * 60}|end{i:02d}\n" for i in range(1, 21)))
+        (self.root / "s1.txt").write_text("alpha\nbeta\ngamma\n")
         (self.root / "ml.txt").write_text("# vim: set ts=4 :\na\tb\tc\n")
         (self.root / "ml2.txt").write_text("/* vi:ts=2 */\na\tb\n")
         (self.root / "ml3.txt").write_text("x\n# vim: ts=4:sw=2 tabstop=6\na\tb\tc\n")
@@ -260,6 +263,34 @@ class LessOptionsDisplay(unittest.TestCase):
     def test_mouse_click_and_modified_wheel_ignored(self):
         keys = ["10g", "\033[<0;5;3M", "\033[<0;5;3m", "\033[<69;5;3M"]
         self.assertEqual(position("less -X --mouse big.txt", keys, self.root), "lines 10-16/60")
+
+    # r93-a2-017: -+X resets X, -!X sets the opposite of its default, and
+    # -^P changes an option with no message.
+    def numbered(self, command, keys):
+        screen = run_less(command, keys, self.root)
+        # A message wider than the screen wraps (and scrolls it up a row).
+        return [row for row in screen if re.match(r" *[0-9] [a-z]", row)], "".join(screen)
+
+    def test_option_reset(self):
+        rows, screen = self.numbered("less -X -N s1.txt", ["-+N"])
+        self.assertEqual(rows, [])
+        self.assertIn("Use line numbers", screen)
+
+    def test_option_opposite_of_default(self):
+        rows, screen = self.numbered("less -X s1.txt", ["-!N"])
+        self.assertGreaterEqual(len(rows), 2)
+        self.assertIn("Constantly display line numbers", screen)
+
+    def test_option_without_message(self):
+        rows, screen = self.numbered("less -X s1.txt", ["-\x10N"])
+        self.assertEqual(len(rows), 3)
+        self.assertNotIn("RETURN", screen)
+
+    def test_option_commands_refuse_values(self):
+        screen = "".join(run_less("less -X s1.txt", ["-+x"], self.root))
+        self.assertIn('Cannot use "-+" or "--" for a string opt', screen)
+        screen = "".join(run_less("less -X s1.txt", ["-!z"], self.root))
+        self.assertIn('Can\'t use "-!" for a numeric option', screen)
 
 
 if __name__ == "__main__":

@@ -2338,6 +2338,8 @@ static const char bl_help_text[] =
 
 static int bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp);
 static int bl_less_find_long (const char *name);
+static int bl_less_option_arg (int letter);
+static void bl_less_reset (bl_less_opts *o, char letter);
 
 /* The screen line (0-based) a search or jump puts its target on: -j. */
 static size_t
@@ -3854,6 +3856,48 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             static char msg[160];
             bl_write (tty, c == '-' ? "-" : "_");
             int letter = bl_less_key (tty);
+            /* -^PX changes X with no message; -+X puts X back to its
+               default and -!X sets the opposite of the default, as in
+               less 668 (r93-a2-017). */
+            int quiet = 0, how = 0;
+            if (c == '-' && letter == 0x10) { quiet = 1; letter = bl_less_key (tty); }
+            if (c == '-' && (letter == '+' || letter == '!'))
+            {
+                how = letter;
+                bl_write (tty, how == '+' ? "+" : "!");
+                letter = bl_less_key (tty);
+            }
+            if (how)
+            {
+                int arg = bl_less_option_arg (letter);
+                const char *what = NULL;
+                if (arg < 0)
+                {
+                    if (letter > ' ' && letter < 127)
+                    {
+                        snprintf (msg, sizeof msg, "There is no -%c option  (press RETURN)", letter);
+                        notice = msg;
+                    }
+                    continue;
+                }
+                /* less 668 takes -x, -j and -# as strings. */
+                if (arg == 's' || strchr ("xj#", letter))
+                    what = "Cannot use \"-+\" or \"--\" for a string option";
+                else if (arg && how == '!')
+                    what = "Can't use \"-!\" for a numeric option";
+                else
+                {
+                    bl_less_reset (o, (char) letter);
+                    if (how == '!') bl_less_apply (o, (char) letter, NULL);
+                    what = bl_less_toggle (o, letter, 0);
+                }
+                if (what && !quiet)
+                {
+                    snprintf (msg, sizeof msg, "%s  (press RETURN)", what);
+                    notice = msg;
+                }
+                continue;
+            }
             if (letter == c) {
                 /* -- and __ read a long option name, or enough of it to
                    tell it from the others, ended by RETURN (r91-a2-007). */
@@ -3923,7 +3967,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 }
             }
             const char *what = letter > 0 && letter < 128 ? bl_less_toggle (o, letter, c == '-') : NULL;
-            if (what) snprintf (msg, sizeof msg, "%s  (press RETURN)", what);
+            if (quiet && what) msg[0] = '\0';
+            else if (what) snprintf (msg, sizeof msg, "%s  (press RETURN)", what);
             else if (letter > ' ' && letter < 127)
                 snprintf (msg, sizeof msg, "There is no -%c option  (press RETURN)", letter);
             else msg[0] = '\0';
@@ -4070,6 +4115,16 @@ bl_less_long_name (char letter)
     for (size_t i = 0; i < BL_LESS_NOPTS; i++)
         if (bl_less_options[i].letter == letter) return bl_less_options[i].name;
     return "";
+}
+
+/* The argument type ('s', 'n' or 0) of option letter LETTER, or -1 when
+   there is no such option. */
+static int
+bl_less_option_arg (int letter)
+{
+    for (size_t i = 0; letter > ' ' && letter < 127 && i < BL_LESS_NOPTS; i++)
+        if (bl_less_options[i].letter == letter) return bl_less_options[i].arg;
+    return -1;
 }
 
 /* The letter of the long option NAME, or of the only one NAME begins,
