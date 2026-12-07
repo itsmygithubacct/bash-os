@@ -4,7 +4,7 @@
 searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005), /* and
 /^E multi-file searches (r91-a2-006), --name typed in the session
 (r91-a2-007), = with several files (r91-a2-008); J, K and Y (r92-a2-001),
-N:n and N:p (r92-a2-002).
+N:n and N:p (r92-a2-002), :e of a missing file (r92-a2-009).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -216,6 +216,17 @@ class LessSessionCommands(unittest.TestCase):
         text = run_less("less s1.txt s2.txt s3.txt", ["3:n"], self.root)
         self.assertIn("No (N-th) next file", text)
         self.assertEqual(STATUS.findall(text)[-1], "s1.txt (file 1 of 3) lines 1-3/3")
+
+    # r92-a2-009: :e of a file that cannot be read says why.
+    def test_examine_missing_file(self):
+        text = run_less("less s1.txt", [":enosuch92\r"], self.root)
+        self.assertIn("nosuch92: No such file or directory  (press RETURN)", text)
+        self.assertEqual(STATUS.findall(text)[-1], "s1.txt lines 1-3/3")
+
+    def test_examine_directory(self):
+        (self.root / "adir").mkdir()
+        text = run_less("less s1.txt", [":eadir\r"], self.root)
+        self.assertIn("adir is a directory  (press RETURN)", text)
 
 
 if __name__ == "__main__":

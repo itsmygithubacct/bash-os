@@ -1725,6 +1725,25 @@ typedef struct {
     int owned;      /* names from here on were allocated (by :e) */
 } bl_files;
 
+/* Why :e cannot show PATH, as less 668 says it (r92-a2-009): written to
+   BUF and returned, or NULL when it can be read. */
+static const char *
+bl_examine_error (const char *path, char *buf, size_t sz)
+{
+    struct stat st;
+    int fd = -1;
+    if (stat (path, &st) == 0 && S_ISDIR (st.st_mode))
+        snprintf (buf, sz, "%s is a directory  (press RETURN)", path);
+    else if ((fd = open (path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)) < 0)
+        snprintf (buf, sz, "%s: %s  (press RETURN)", path, strerror (errno));
+    else
+    {
+        close (fd);
+        return NULL;
+    }
+    return buf;
+}
+
 /* The = and :f message: the file, its place in the list when there are
    several (less 668's "(file N of M)"), the lines on the screen and the
    bytes read. Written to BUF, which is returned. */
@@ -3145,7 +3164,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 char path[4096];
                 if (bl_prompt_line (tty, "Examine: ", path, sizeof path) == 0) {
                     char *start = path + strspn (path, " ");
-                    if (*start && access (start, R_OK) == 0) {
+                    const char *why = *start ? bl_examine_error (start, info, sizeof info) : NULL;
+                    if (why) {
+                        notice = why;
+                        continue;
+                    }
+                    if (*start) {
                         char *copy = strdup (start);
                         char **names = copy ? realloc (files->names, (files->count + 1UL) * sizeof *names) : NULL;
                         if (names) {
