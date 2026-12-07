@@ -1663,7 +1663,8 @@ static const char *within_top_level(const char *name, const char *dir){
     return name[n] ? name + n : ".";
 }
 
-static int tar_member_matches(const struct bashos_pax_read_options *o, const char *wanted, const char *name){
+/* Match WANTED against NAME anchored at the start of NAME. */
+static int tar_member_matches_at(const struct bashos_pax_read_options *o, const char *wanted, const char *name){
     if(o->wildcards){
         int flags = (o->ignore_case ? FNM_CASEFOLD : 0) | (o->no_recurse ? 0 : FNM_LEADING_DIR);
         if(o->no_match_slash) flags |= FNM_PATHNAME;
@@ -1682,6 +1683,19 @@ static int tar_member_matches(const struct bashos_pax_read_options *o, const cha
     while(n && wanted[n-1] == '/') n--;
     if(o->ignore_case ? strncasecmp(name, wanted, n) : strncmp(name, wanted, n)) return 0;
     return !name[n] || (name[n] == '/' && (!o->no_recurse || !name[n+1]));
+}
+
+/* UNANCHORED (--no-anchored): the operand also matches any suffix that
+   follows a '/'. Excludes stay unanchored on their own in name_excluded(). */
+static int tar_member_matches(const struct bashos_pax_read_options *o, const char *wanted, const char *name, int unanchored){
+    if(!unanchored) return tar_member_matches_at(o, wanted, name);
+    for(const char *p = name; p && *p; ){
+        if(tar_member_matches_at(o, wanted, p)) return 1;
+        const char *slash = strchr(p, '/');
+        if(!slash || !slash[1]) break;
+        p = slash + 1;
+    }
+    return 0;
 }
 
 /* --occurrence=N: count member I's matches; only the Nth one selects. */
@@ -1893,7 +1907,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         }
         free(match_name);
         for(size_t i = 0; i < options->count && !options->pax_mode; i++){
-            if(tar_member_matches(options, options->members[i], name) && occurrence_hit(options, seen, i)){
+            int una = options->member_unanchored && options->member_unanchored[i];
+            if(tar_member_matches(options, options->members[i], name, una) && occurrence_hit(options, seen, i)){
                 selected = 1; found[i] = 1;
             }
         }
@@ -4205,7 +4220,8 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
         const char *name = pending ? pending : hdrname;
         int drop = 0;
         for(size_t i = 0; i < options->count; i++){
-            if(tar_member_matches(options, options->members[i], name) && occurrence_hit(options, seen, i)){
+            int una = options->member_unanchored && options->member_unanchored[i];
+            if(tar_member_matches(options, options->members[i], name, una) && occurrence_hit(options, seen, i)){
                 drop = 1; found[i] = 1;
             }
         }

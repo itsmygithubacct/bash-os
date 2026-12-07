@@ -23,6 +23,9 @@ struct bashos_pax_read_options {
     const char *top_level;
     const char **members;
     size_t count;
+    /* Parallel to members. 1 when that name followed --no-anchored.
+       NULL means every name is anchored. */
+    const unsigned char *member_unanchored;
     /* When set, counts members that could not be created while the rest of
        the archive was still extracted. */
     int *member_errors;

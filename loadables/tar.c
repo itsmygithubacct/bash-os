@@ -684,14 +684,20 @@ int tar_builtin(WORD_LIST *list)
     for (WORD_LIST *p = list; p; p = p->next) count++;
     struct tar_arg *args = calloc(count + 1, sizeof *args);
     const char **members = calloc(count + 1, sizeof *members);
+    unsigned char *member_unanchored = calloc(count + 1, 1);
     const char **excludes = calloc(count + 3, sizeof *excludes);
-    if (!args || !members || !excludes) { free(args); free(members); free(excludes); builtin_error("out of memory"); return 2; }
+    if (!args || !members || !excludes || !member_unanchored) {
+        free(args); free(members); free(excludes); free(member_unanchored);
+        builtin_error("out of memory"); return 2;
+    }
     size_t exclude_count = 0; int backups = 0;
     int absolute_names = 0;
     int occurrence_set = 0;
     struct bashos_pax_xform *xforms = NULL;
     size_t used = 0, member_count = 0;
     int mode = 0, zip = 0, verbose = 0, end_options = 0, first = 1, no_recurse = 0;
+    /* Member names stay anchored until --no-anchored; the flag is per name. */
+    int names_unanchored = 0;
     int saved = -1, rc = 0, zip_warning = 0;
     const char *archive = "-";
     char *derived_top = NULL;
@@ -715,7 +721,7 @@ int tar_builtin(WORD_LIST *list)
         first = 0;
         if (!end_options && !strcmp(w, "--")) { end_options = 1; continue; }
         if (!end_options && !strcmp(w, "--help")) {
-            puts("Usage: tar -c|-t|-x|-d|--delete [-zvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) ustar/PAX archives. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n--delete removes the named members from ARCHIVE; --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
+            puts("Usage: tar -c|-t|-x|-d|--delete [-zvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]\nCreate, list, extract or compare (-d, --diff) ustar/PAX archives. '-' means stdin/stdout.\n-h follows symbolic links; --format=FORMAT (-H) writes gnu, oldgnu, v7, ustar, posix.\n-O extracts to stdout; --strip-components=N removes leading path components.\n-p preserves permissions; --no-recursion archives only directory entries.\n--same-owner/--no-same-owner restore the archived owner (default for root);\n--numeric-owner uses archived ids rather than names.\n--exclude=PATTERN skips members; --wildcards makes member operands patterns.\n--no-anchored matches a member name after any '/'; --anchored restores that.\n--transform=s/RE/REPL/FLAGS rewrites member names; -P keeps a leading '/'.\n-S stores files with holes as sparse members; --acls stores and restores ACLs.\n--delete removes the named members from ARCHIVE; --to-command=CMD pipes each\nregular member to CMD with GNU's TAR_* variables.\n-g, --listed-incremental=SNAPSHOT makes a level-0 dump when SNAPSHOT does not exist,\nthen dumps what changed since (GNU snapshot format 2); --level=0 forces a full dump.\n-G, --incremental makes a dump with directory contents; -G or -g on -x deletes what\nthe dumped directories no longer held, and -tvv -G lists their contents.\n-N, --newer, --after-date=DATE stores files changed (mtime or ctime) since DATE;\n--newer-mtime=DATE looks at mtime only; a DATE starting with / or . names a file.\n--owner=NAME[:UID], --group=NAME[:GID], --sort=name apply on create.\n-b N, --blocking-factor=N, --record-size=BYTES set the record size (default\n20 blocks of 512 bytes); a created archive fills its last record with zeros."); goto done;
         }
         if (!end_options && !strcmp(w, "--version")) { puts("tar (bash-os) 0.1.1"); goto done; }
         if (!end_options && !strcmp(w, "--create")) opts = "c";
@@ -826,6 +832,8 @@ int tar_builtin(WORD_LIST *list)
             read_options.no_match_slash = !strcmp(w, "--no-wildcards-match-slash"); continue;
         }
         else if (!end_options && !strcmp(w, "--wildcards")) { read_options.wildcards = 1; continue; }
+        else if (!end_options && !strcmp(w, "--no-anchored")) { names_unanchored = 1; continue; }
+        else if (!end_options && !strcmp(w, "--anchored")) { names_unanchored = 0; continue; }
         else if (!end_options && !strcmp(w, "--ignore-zeros")) { read_options.ignore_zeros = 1; continue; }
         else if (!end_options && !strcmp(w, "--ignore-failed-read")) { writer.ignore_failed_read = 1; continue; }
         else if (!end_options && !strcmp(w, "--keep-directory-symlink")) { read_options.keep_directory_symlink = 1; continue; }
@@ -925,7 +933,9 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--add-file") || !strncmp(w, "--add-file=", 11))) {
             if (w[10] == '=') value = w + 11;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
-            args[used++] = (struct tar_arg){value, 0, exclude_count, no_recurse}; members[member_count++] = value; continue;
+            args[used++] = (struct tar_arg){value, 0, exclude_count, no_recurse};
+            member_unanchored[member_count] = (unsigned char)names_unanchored;
+            members[member_count++] = value; continue;
         }
         else if (!end_options && !strcmp(w, "--file")) opts = "f";
         else if (!end_options && !strcmp(w, "--directory")) opts = "C";
@@ -958,7 +968,7 @@ int tar_builtin(WORD_LIST *list)
                 "--posix", "--old-archive", "--portability", "--incremental", "--gzip", "--gunzip", "--ungzip",
                 "--verbose", "--touch", "--to-stdout", "--same-permissions", "--preserve-permissions",
                 "--no-same-permissions", "--same-owner", "--no-same-owner", "--numeric-owner",
-                "--no-recursion", "--wildcards", "--no-wildcards", "--ignore-zeros", "--absolute-names", "--sparse",
+                "--no-recursion", "--wildcards", "--no-wildcards", "--anchored", "--no-anchored", "--ignore-zeros", "--absolute-names", "--sparse",
                 "--acls", "--no-acls", "--delete", "--help", "--version", NULL };
             for (int i = 0; eq && plain[i]; i++)
                 if (strlen(plain[i]) == (size_t)(eq - w) && !strncmp(plain[i], w, (size_t)(eq - w))) {
@@ -1004,7 +1014,11 @@ int tar_builtin(WORD_LIST *list)
             }
         } else if (value_option == 'f') archive = value;
         else if (value_option == 'C') args[used++] = (struct tar_arg){value, 1};
-        else { args[used++] = (struct tar_arg){w, 0, exclude_count, no_recurse}; members[member_count++] = w; }
+        else {
+            args[used++] = (struct tar_arg){w, 0, exclude_count, no_recurse};
+            member_unanchored[member_count] = (unsigned char)names_unanchored;
+            members[member_count++] = w;
+        }
     }
     if (!mode) {
         builtin_error("You must specify one of the '-Acdtrux', '--delete' or '--test-label' options");
@@ -1131,6 +1145,7 @@ int tar_builtin(WORD_LIST *list)
         FILE *copy = tmpfile();
         if (!copy) { builtin_error("temporary archive: %s", strerror(errno)); rc = 2; goto done; }
         read_options.members = members; read_options.count = member_count;
+        read_options.member_unanchored = member_unanchored;
         int drc = bashos_pax_delete(stream, copy, &read_options);
         if (drc != 2 && strcmp(archive, "-")) {
             char buf[16384]; size_t n;
@@ -1218,6 +1233,7 @@ int tar_builtin(WORD_LIST *list)
         }
         read_options.extract = mode == 'x'; read_options.verbose = verbose;
         read_options.members = members; read_options.count = member_count;
+        read_options.member_unanchored = member_unanchored;
         int member_errors = 0, differences = 0;
         read_options.member_errors = &member_errors;
         /* -d: GNU tar exits 1 when files differ, 2 on trouble. */
@@ -1259,7 +1275,7 @@ done:
         if (fchdir(saved)) { builtin_error("restore working directory: %s", strerror(errno)); rc = 2; }
         close(saved);
     }
-    free(args); free(members);
+    free(args); free(members); free(member_unanchored);
     if (fflush(stdout) || ferror(stdout)) { clearerr(stdout); rc = 2; }
     if (zip_warning && !rc) { builtin_error("Child returned status 2"); rc = 2; }
     return rc;
@@ -1276,7 +1292,7 @@ char *tar_doc[] = {
     "Extraction restores the archived owner and modes when run as root, as GNU tar does;",
     "--same-owner/--no-same-owner, -p/--no-same-permissions and --numeric-owner override.",
     "Creation accepts --mtime=@EPOCH_SECONDS to normalize all archived timestamps.",
-    "--exclude=PATTERN, --wildcards, --transform=s/RE/REPL/FLAGS, -P/--absolute-names,",
+    "--exclude=PATTERN, --wildcards, --no-anchored, --transform=s/RE/REPL/FLAGS, -P/--absolute-names,",
     "-S/--sparse (GNU PAX 1.0 sparse members) and --acls (SCHILY.acl.* records) as in GNU tar;",
     "a leading '/' is removed from member names unless -P. --delete removes members;",
     "--to-command=CMD pipes each regular member to CMD (TAR_FILENAME, TAR_SIZE, ...).",
