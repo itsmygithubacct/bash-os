@@ -4,7 +4,8 @@
 searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005), /* and
 /^E multi-file searches (r91-a2-006), --name typed in the session
 (r91-a2-007), = with several files (r91-a2-008); J, K and Y (r92-a2-001),
-N:n and N:p (r92-a2-002), :e of a missing file (r92-a2-009).
+N:n and N:p (r92-a2-002), :e # (r92-a2-003), :e of a missing file
+(r92-a2-009).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -227,6 +228,28 @@ class LessSessionCommands(unittest.TestCase):
         (self.root / "adir").mkdir()
         text = run_less("less s1.txt", [":eadir\r"], self.root)
         self.assertIn("adir is a directory  (press RETURN)", text)
+
+    # r92-a2-003: :e # shows the file shown before; a new file goes in
+    # after the current one.
+    def test_examine_previous_file(self):
+        self.assertEqual(self.pos([":n", ":e#\r"], "less s1.txt s2.txt"),
+                         "s1.txt (file 1 of 2) lines 1-3/3")
+
+    def test_examine_inserts_after_current(self):
+        self.assertEqual(self.pos([":es2.txt\r"], "less s1.txt s3.txt"),
+                         "s2.txt (file 2 of 3) lines 1-2/2")
+
+    def test_examine_previous_after_new_file(self):
+        self.assertEqual(self.pos([":e s2.txt\r", ":e #\r"], "less s1.txt s3.txt"),
+                         "s1.txt (file 1 of 3) lines 1-3/3")
+
+    def test_examine_previous_toggles(self):
+        self.assertEqual(self.pos([":n", ":e#\r", ":e#\r"], "less s1.txt s2.txt s3.txt"),
+                         "s2.txt (file 2 of 3) lines 1-2/2")
+
+    def test_examine_previous_without_one(self):
+        text = run_less("less s1.txt", [":e#\r"], self.root)
+        self.assertIn("#: No such file or directory  (press RETURN)", text)
 
 
 if __name__ == "__main__":

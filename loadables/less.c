@@ -1723,7 +1723,69 @@ typedef struct {
     char **names;
     int count, index;
     int owned;      /* names from here on were allocated (by :e) */
+    char *prev;     /* the file shown before this one, for :e # */
 } bl_files;
+
+/* The index of PATH in the list (the same name, or the same real path),
+   or -1, as less 668 finds a file it already has. */
+static int
+bl_files_find (const bl_files *f, const char *path)
+{
+    char *real = realpath (path, NULL);
+    int at = -1;
+    for (int i = 0; i < f->count && at < 0; i++)
+    {
+        if (!strcmp (f->names[i], path)) at = i;
+        else if (real)
+        {
+            char *other = realpath (f->names[i], NULL);
+            if (other && !strcmp (other, real)) at = i;
+            free (other);
+        }
+    }
+    free (real);
+    return at;
+}
+
+/* Put a copy of PATH into the list at AT, as less 668 puts a file :e
+   names after the current one. The names before OWNED are copied first,
+   so that every name from AT on can be freed. Returns AT, or -1. */
+static int
+bl_files_insert (bl_files *f, int at, const char *path)
+{
+    while (f->owned > 0)
+    {
+        char *own = strdup (f->names[f->owned - 1]);
+        if (!own) return -1;
+        f->names[--f->owned] = own;
+    }
+    char *copy = strdup (path);
+    char **names = copy ? realloc (f->names, (f->count + 1UL) * sizeof *names) : NULL;
+    if (!names) { free (copy); return -1; }
+    f->names = names;
+    memmove (names + at + 1, names + at, (size_t) (f->count - at) * sizeof *names);
+    names[at] = copy;
+    f->count++;
+    return at;
+}
+
+/* :e's file name with "%" made the current file and "#" the one shown
+   before it ("%%" and "##" are the characters), as less 668 expands it;
+   without such a file the character stays. */
+static void
+bl_examine_expand (const char *in, const char *cur, const char *prev, char *out, size_t sz)
+{
+    size_t k = 0;
+    for (; *in && k + 1 < sz; in++)
+    {
+        const char *with = *in == '%' ? cur : *in == '#' ? prev : NULL;
+        if ((*in == '%' || *in == '#') && in[1] == *in) out[k++] = *in++;
+        else if (with)
+            for (; *with && k + 1 < sz; with++) out[k++] = *with;
+        else out[k++] = *in;
+    }
+    out[k] = '\0';
+}
 
 /* Why :e cannot show PATH, as less 668 says it (r92-a2-009): written to
    BUF and returned, or NULL when it can be read. */
@@ -3161,22 +3223,24 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 break;
             }
             if (sub == 'e' && !getenv ("LESSSECURE")) {
-                char path[4096];
-                if (bl_prompt_line (tty, "Examine: ", path, sizeof path) == 0) {
-                    char *start = path + strspn (path, " ");
-                    const char *why = *start ? bl_examine_error (start, info, sizeof info) : NULL;
-                    if (why) {
-                        notice = why;
-                        continue;
-                    }
-                    if (*start) {
-                        char *copy = strdup (start);
-                        char **names = copy ? realloc (files->names, (files->count + 1UL) * sizeof *names) : NULL;
-                        if (names) {
-                            files->names = names;
-                            next = files->count++;
-                            names[next] = copy;
-                        } else free (copy);
+                char typed[4096], path[4096];
+                if (bl_prompt_line (tty, "Examine: ", typed, sizeof typed) == 0) {
+                    /* A file the list has is shown where it is; a new one
+                       goes in after the current file (r92-a2-003). */
+                    bl_examine_expand (typed + strspn (typed, " "),
+                                       files->count ? files->names[files->index] : NULL,
+                                       files->prev, path, sizeof path);
+                    if (*path) {
+                        int at = bl_files_find (files, path);
+                        if (at < 0) {
+                            const char *why = bl_examine_error (path, info, sizeof info);
+                            if (why) {
+                                notice = why;
+                                continue;
+                            }
+                            at = bl_files_insert (files, files->count ? files->index + 1 : 0, path);
+                        }
+                        if (at >= 0) next = at;
                     }
                 }
             }
@@ -4144,7 +4208,16 @@ less_builtin (WORD_LIST *list)
                     close (lfd);
                 }
             }
+            /* The file shown before the next one is :e #'s file. */
+            char *viewed = pages.count ? strdup (pages.names[pages.index]) : NULL;
             int again = bl_interactive (&ls, &o, &pages, &stream);
+            if (again && viewed && pages.count
+                && (pages.index >= pages.count || strcmp (pages.names[pages.index], viewed)))
+            {
+                free (pages.prev);
+                pages.prev = viewed;
+            }
+            else free (viewed);
             if (stream) fclose (stream);
             bl_lines_free (&ls);
             if (o.intr_quit) { rc = 2; break; }   /* -K */
@@ -4152,6 +4225,7 @@ less_builtin (WORD_LIST *list)
         }
         files = pages.names;
         for (int i = pages.owned; i < pages.count; ++i) free (files[i]);
+        free (pages.prev);
     } else {
         if (!nfiles && bl_copy_stream (stdin) < 0) rc = EXECUTION_FAILURE;
         for (int i = 0; i < nfiles; ++i) {
