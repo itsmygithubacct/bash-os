@@ -9,7 +9,8 @@
     "Exit status 2 for trouble and 1 for -c disorder",
     "G68: --debug annotations and key warnings (C locale).",
     "Guest pass 6: G93 sort -R in O(n log n) with grouping, last-resort ties and a reproducible --random-source; G90 GNU 9.7 file diagnostics (cannot read, open failed, read failed, quoting).",
-    "Pass 8 (G120, G121): -t diagnostics (multi-character, empty, incompatible), option errors in GNU form with status 2."
+    "Pass 8 (G120, G121): -t diagnostics (multi-character, empty, incompatible), option errors in GNU form with status 2.",
+    "r87-a3-001: obsolete origin-zero +POS1 -POS2 keys, including with -r and -n."
   ],
   "exclusions": [
     "Address-space limits (ulimit -v) are not set inside the runner; the default budget derived from RLIMIT_AS is checked in the guest qualification instead."
@@ -309,6 +310,17 @@
       "script": "rc=0\nsort --bogus || rc=$?\necho \"rc=$rc\"\nrc=0\nsort -nY || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r87-a3-001-obsolete-key",
+      "kind": "parity",
+      "purpose": "r87-a3-001: +POS1 -POS2 is the origin-zero key (end exclusive). sort +1 -2 matches -k2,2; -r and -n apply to that key when it has no letters of its own.",
+      "requires": [
+        "sort"
+      ],
+      "script": "printf 'b 1 z\\na 2 y\\nc 0 x\\n' > k\nsort -k2,2 k\nsort +1 -2 k\nsort -r +2 -3 k\nsort -n +1.0 -2 k\n",
+      "expected_status": 0,
+      "stderr": "empty"
     },
     {
       "id": "r77-incompatible-orderings",

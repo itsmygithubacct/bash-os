@@ -28,6 +28,11 @@
  *   -k KEYDEF which field to compare: FIELD[.CHAR][OPTS][,FIELD[.CHAR][OPTS]],
  *            read as GNU sort reads it (a key with letters of its own takes
  *            no global ordering option; one without takes them all)
+ *   +POS1 [-POS2]  obsolete origin-zero key, as GNU sort accepts it.
+ *            POS is F[.C][OPTS]: skip F fields and C characters; -POS2 is
+ *            exclusive. On by default. With _POSIX2_VERSION in 200112..200808
+ *            it is on only when -POS2 follows and POSIXLY_CORRECT is unset.
+ *            An operand that is not a valid +POS1 stays a file name.
  *   -o FILE  write result to FILE
  *   -z, --zero-terminated  use NUL as the record delimiter
  *   --debug  annotate each output line with its keys and print GNU sort's
@@ -82,6 +87,11 @@ typedef struct {
     int ignore_case;
     int ignore_nonprinting;
     int has_ordering;     /* a letter was given on the key itself */
+    int traditional;      /* +POS1 [-POS2]; --debug names that obsolete form */
+    int trad_a;           /* number printed after '+' */
+    int trad_b;           /* number printed after '-', or -1 when there is no -POS2 */
+    int trad_k1;          /* first number of the suggested -k */
+    int trad_k2;          /* second number, or -1 when the suggestion has no comma */
 } bs_keydef;
 
 typedef struct {
@@ -553,6 +563,180 @@ bs_add_keydef (bs_opts *o, const char *s)
     }
     o->nkeys++;
     return 0;
+}
+
+static int
+bs_push_key (bs_opts *o, const bs_keydef *key)
+{
+    if (o->nkeys >= (int) (sizeof o->keys / sizeof o->keys[0])) {
+        builtin_error ("too many -k keys");
+        return -1;
+    }
+    o->keys[o->nkeys++] = *key;
+    return 0;
+}
+
+/* GNU coreutils posix2_version(): the system _POSIX2_VERSION, unless the
+   environment sets a complete integer. 200112..200808 is the POSIX
+   1003.1-2001 range in which +POS1 [-POS2] starts disabled. */
+static int
+bs_posix2_version (void)
+{
+    long v =
+#ifdef _POSIX2_VERSION
+        _POSIX2_VERSION
+#else
+        200809L
+#endif
+        ;
+    const char *s = getenv ("_POSIX2_VERSION");
+
+    if (s && *s) {
+        char *e = NULL;
+        long i = strtol (s, &e, 10);
+        if (e != s && *e == '\0')
+            v = i;
+    }
+    if (v < INT_MIN)
+        return INT_MIN;
+    if (v > INT_MAX)
+        return INT_MAX;
+    return (int) v;
+}
+
+/* A traditional field count: leading blanks and '+' are accepted, '-' is
+   not. A count that does not fit is "beyond every field". -1: no number. */
+static int
+bs_trad_count (const char **sp, unsigned long *out)
+{
+    const char *s = *sp;
+    char *end = NULL;
+    unsigned long v;
+
+    while (isspace ((unsigned char) *s))
+        s++;
+    if (*s == '-')
+        return -1;
+    errno = 0;
+    v = strtoul (s, &end, 10);
+    if (end == s)
+        return -1;
+    if (errno == ERANGE)
+        v = ULONG_MAX;
+    *out = v;
+    *sp = end;
+    return 0;
+}
+
+static int
+bs_trad_int (unsigned long n)
+{
+    return n > 2147483647UL ? 2147483647 : (int) n;
+}
+
+static int
+bs_trad_int_plus (unsigned long n)
+{
+    if (n >= 2147483647UL)
+        return 2147483647;
+    return (int) n + 1;
+}
+
+/* +A.x [-B.y] stored as the -k fields GNU sort compares.
+   y == 0 (omitted or written .0): end field is B, or field 1 when B is 0.
+   y > 0: the exclusive end is B+1.y. Character offsets are 0-origin skips. */
+static void
+bs_trad_place (bs_keydef *key, unsigned long A, int have_dot, unsigned long x,
+               int have_end, unsigned long B, int have_ydot, unsigned long y)
+{
+    unsigned long eword = B;
+    unsigned long echar = have_ydot ? y : 0;
+
+    key->field = bs_trad_int_plus (A);
+    key->start_char = have_dot ? bs_trad_int_plus (x) : 0;
+    key->traditional = 1;
+    key->trad_a = bs_trad_int (A);
+    key->trad_k1 = bs_trad_int_plus (A);
+    key->trad_b = -1;
+    key->trad_k2 = -1;
+    if (!have_end) {
+        key->end_field = 0;
+        key->end_char = 0;
+        return;
+    }
+    if (echar == 0 && eword != 0)
+        eword--;
+    key->end_field = bs_trad_int_plus (eword);
+    key->end_char = bs_trad_int (echar);
+    if (echar == 0)
+        key->trad_b = key->trad_k2 = (B == 0) ? 1 : bs_trad_int (B);
+    else
+        key->trad_b = key->trad_k2 = bs_trad_int_plus (B);
+}
+
+static int
+bs_trad_count_error (const char *why, const char *at)
+{
+    char *q = bos_quote (at ? at : "");
+    const char *shown = q ? q : (at ? at : "");
+
+    builtin_error ("%s: invalid count at start of %s", why, shown);
+    free (q);
+    return -1;
+}
+
+static int
+bs_trad_stray (const char *spec)
+{
+    char *q = bos_quote (spec ? spec : "");
+    const char *shown = q ? q : (spec ? spec : "");
+
+    builtin_error ("stray character in field spec: invalid field specification %s", shown);
+    free (q);
+    return -1;
+}
+
+/* Parse +POS1, and -POS2 when MINUS is non-NULL. 1: key stored. 0: PLUS is
+   not a valid +POS1 (the caller keeps it as a file name, and does not
+   consume MINUS). -1: +POS1 was valid and -POS2 was not; a diagnostic was
+   printed. Letters are the same set -k accepts. */
+static int
+bs_parse_obsolete_key (bs_keydef *key, const char *plus, const char *minus)
+{
+    const char *s, *rest;
+    unsigned long A = 0, x = 0, B = 0, y = 0;
+    int have_dot = 0, have_ydot = 0;
+
+    memset (key, 0, sizeof *key);
+    s = plus + 1;
+    if (bs_trad_count (&s, &A) < 0)
+        return 0;
+    if (*s == '.') {
+        s++;
+        if (bs_trad_count (&s, &x) < 0)
+            return 0;
+        have_dot = 1;
+    }
+    if (bs_parse_letters (&s, key, 0) < 0 || *s)
+        return 0;
+    if (!minus) {
+        bs_trad_place (key, A, have_dot, x, 0, 0, 0, 0);
+        return 1;
+    }
+    s = minus + 1;
+    rest = s;
+    if (bs_trad_count (&s, &B) < 0)
+        return bs_trad_count_error ("invalid number after '-'", rest);
+    if (*s == '.') {
+        rest = ++s;
+        if (bs_trad_count (&s, &y) < 0)
+            return bs_trad_count_error ("invalid number after '.'", rest);
+        have_ydot = 1;
+    }
+    if (bs_parse_letters (&s, key, 1) < 0 || *s)
+        return bs_trad_stray (minus);
+    bs_trad_place (key, A, have_dot, x, 1, B, have_ydot, y);
+    return 1;
 }
 
 /* GNU sort's inheritance, applied once the options are all read: a key with
@@ -1553,8 +1737,8 @@ bs_debug_say (const char *fmt, ...)
     va_end (ap);
 }
 
-/* GNU's key_warnings, for the keys bash-os supports (no +POS keys, no
-   thousands separator, as in the C locale). USER_KEYS is the -k count. */
+/* GNU's key_warnings, for the keys bash-os supports (no thousands
+   separator, as in the C locale). USER_KEYS is the key count. */
 static void
 bs_debug_warnings (const bs_opts *o, int user_keys)
 {
@@ -1586,6 +1770,19 @@ bs_debug_warnings (const bs_opts *o, int user_keys)
         if (numeric) {
             if (k->general_numeric) general = 1;
             else basic = 1;
+        }
+        if (k->traditional) {
+            char obuf[48], nbuf[48];
+            if (k->trad_b >= 0)
+                snprintf (obuf, sizeof obuf, "+%d -%d", k->trad_a, k->trad_b);
+            else
+                snprintf (obuf, sizeof obuf, "+%d", k->trad_a);
+            if (k->trad_k2 >= 0)
+                snprintf (nbuf, sizeof nbuf, "-k %d,%d", k->trad_k1, k->trad_k2);
+            else
+                snprintf (nbuf, sizeof nbuf, "-k %d", k->trad_k1);
+            bs_debug_say ("obsolescent key %s%s%s used; consider %s%s%s instead",
+                          lq, obuf, rq, lq, nbuf, rq);
         }
         int zero_width = sword >= 0 && eword >= 0 && eword < sword;
         if (zero_width)
@@ -2307,10 +2504,40 @@ bs_sort (WORD_LIST *list, const char **files)
     size_t n_files = 0;
     int operands_only = 0;
     int posix = getenv ("POSIXLY_CORRECT") != NULL;
+    int posix_ver = bs_posix2_version ();
+    /* GNU sort: outside POSIX 1003.1-2001 the obsolete key is always
+       available. Inside that range, +POS1 -POS2 turns it on for the
+       rest of the command unless POSIXLY_CORRECT is set. */
+    int traditional = !(200112 <= posix_ver && posix_ver < 200809);
     bs_debug = 0;
     while (list) {
         const char *w = list->word->word;
         if (operands_only || w[0] != '-' || !w[1]) {
+            if (!operands_only && w[0] == '+' && w[1]) {
+                const char *endarg = NULL;
+                int minus_pos = 0;
+                if (list->next) {
+                    endarg = list->next->word->word;
+                    if (endarg[0] == '-' && endarg[1] >= '0' && endarg[1] <= '9')
+                        minus_pos = 1;
+                }
+                if (minus_pos && !posix)
+                    traditional = 1;
+                if (traditional) {
+                    bs_keydef key;
+                    int parsed = bs_parse_obsolete_key (&key, w, minus_pos ? endarg : NULL);
+                    if (parsed > 0) {
+                        if (bs_push_key (&o, &key) < 0)
+                            return EX_USAGE;
+                        list = list->next;
+                        if (minus_pos)
+                            list = list->next;
+                        continue;
+                    }
+                    if (parsed < 0)
+                        return EX_USAGE;
+                }
+            }
             files[n_files++] = w;
             if (posix) operands_only = 1;
             list = list->next;
