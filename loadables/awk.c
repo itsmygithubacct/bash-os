@@ -148,6 +148,75 @@ static const char *bawk_regcomp_raw (regex_t *, const char *, size_t);
    character itself. */
 static int bawk_lex_mawk;
 
+/* A '{' that cannot begin an interval is an ordinary character in awk
+   regexes (mawk, gawk, BWK awk): /{/, /{$/, /a{b}/, "a{". The ERE compiler
+   rejects those, so return a copy of PAT with such a brace escaped, or NULL
+   when nothing changes. An interval is a '{' after an atom, then DIGITS,
+   DIGITS",", DIGITS","DIGITS or ","DIGITS, then '}'. "{}" and "{,}" keep
+   that shape and are left for the compiler to judge. A '{' at the start, or
+   after '(', '|' or '^', has no atom before it. Bracket expressions and
+   escaped characters are copied as they are. */
+static char *
+bawk_regex_literal_braces (const char *pat, size_t len, size_t *olen)
+{
+    if (!memchr (pat, '{', len)) return NULL;
+    char *out = xmalloc (2 * len + 1);
+    size_t o = 0;
+    int atom = 0, changed = 0;
+    for (size_t i = 0; i < len; i++) {
+        char ch = pat[i];
+        if (ch == '\\' && i + 1 < len) {
+            out[o++] = pat[i++];
+            out[o++] = pat[i];
+            atom = 1;
+            continue;
+        }
+        if (ch == '[') {
+            size_t j = i + 1;
+            if (j < len && pat[j] == '^') j++;
+            if (j < len && pat[j] == ']') j++;
+            while (j < len && pat[j] != ']') {
+                if (pat[j] == '[' && j + 1 < len && strchr (":.=", pat[j + 1])) {
+                    char cl = pat[j + 1];
+                    size_t k = j + 2;
+                    while (k + 1 < len && !(pat[k] == cl && pat[k + 1] == ']')) k++;
+                    j = k + 1 < len ? k + 2 : len;
+                } else j++;
+            }
+            if (j >= len) j = len - 1;   /* unterminated: the compiler says so */
+            memcpy (out + o, pat + i, j - i + 1);
+            o += j - i + 1;
+            i = j;
+            atom = 1;
+            continue;
+        }
+        if (ch == '{') {
+            size_t j = i + 1;
+            while (j < len && isdigit ((unsigned char) pat[j])) j++;
+            if (j < len && pat[j] == ',')
+                for (j++; j < len && isdigit ((unsigned char) pat[j]); j++)
+                    ;
+            if (atom && j < len && pat[j] == '}') {
+                memcpy (out + o, pat + i, j - i + 1);
+                o += j - i + 1;
+                i = j;
+                continue;
+            }
+            out[o++] = '\\';
+            out[o++] = '{';
+            atom = 1;
+            changed = 1;
+            continue;
+        }
+        out[o++] = ch;
+        atom = !(ch == '(' || ch == '|' || ch == '^');
+    }
+    if (!changed) { free (out); return NULL; }
+    out[o] = 0;
+    *olen = o;
+    return out;
+}
+
 static const char *
 bawk_regcomp (regex_t *re, const char *pat, size_t len)
 {
@@ -176,7 +245,11 @@ bawk_regcomp (regex_t *re, const char *pat, size_t len)
         pat = plain;
         len = o;
     }
+    size_t blen = 0;
+    char *braces = bawk_regex_literal_braces (pat, len, &blen);
+    if (braces) { pat = braces; len = blen; }
     const char *error = bawk_regcomp_raw (re, pat, len);
+    free (braces);
     free (plain);
     return error;
 }
