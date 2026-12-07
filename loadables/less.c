@@ -479,6 +479,10 @@ typedef struct {
                               1 (-a): it skips the screen; 2 (-A): every
                               search starts after the target line */
     int wordwrap;          /* --wordwrap: fold long lines at a space */
+    int match_shift;       /* --match-shift N: a match shifted into view
+                              starts N columns from the left; -1 for half
+                              the screen */
+    double match_shift_frac;   /* --match-shift .N: a fraction of the screen */
     int numwidth;          /* --line-num-width: -N's columns (7) */
     int incsearch;         /* --incsearch: search while the pattern is typed */
     int save_marks;        /* --save-marks: marks go to the history file */
@@ -1125,6 +1129,37 @@ bl_page_lines (const bl_lines *ls, size_t top, int rows, const bl_less_opts *o, 
         if (used >= rows) break;
     }
     return n;
+}
+
+/* With -S, the sideways shift that shows the first match of PAT on LINE
+   (r92-a2-006), as less 668 does: none when the match ends within the
+   first screen, the current one when it is already in view, the end of
+   the line when the match is on its last screen, else a shift that puts
+   the match --match-shift columns (half the screen) from the left edge.
+   A match that ends the line counts as not on its last screen, as in
+   less 668. BODY is the columns lines are drawn in, COLS the screen's. */
+static int
+bl_match_shift (const char *line, size_t linelen, const char *pat, const bl_less_opts *o,
+                int body, int cols)
+{
+    size_t from, to, len = linelen;
+    if (len && line[len - 1] == '\n') len--;
+    if (bl_match_ranges (line, len, pat, o->icase, &from, &to, 1) != 1) return bl_shift;
+    bl_less_opts plain = *o;
+    plain.chop = plain.numbers = plain.wordwrap = 0;
+    bl_measuring = 1;
+    int start = bl_render_line (line, from, &plain, 0, 0, cols);
+    int end = bl_render_line (line, to, &plain, 0, 0, cols);
+    int whole = bl_render_line (line, len, &plain, 0, 0, cols);
+    bl_measuring = 0;
+    int swidth = body - bl_number_cols (o) - (o->rscroll != '-' ? 1 : 0);
+    if (swidth < 1) swidth = 1;
+    if (end < swidth) return 0;
+    if (start > bl_shift && end < bl_shift + swidth) return bl_shift;
+    if (to < len && start >= whole - swidth) return whole - swidth;
+    int ms = o->match_shift_frac > 0 ? (int) (cols * o->match_shift_frac)
+           : o->match_shift >= 0 ? o->match_shift : cols / 2;
+    return start < ms ? 0 : start - ms;
 }
 
 /* The charset less(1) would choose: LESSCHARSET, else the locale's. */
@@ -2708,7 +2743,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     int last_reverse = 0, last_multi = 0;
     /* The starting position: +G, +N, then -p/+/ PATTERN. */
     size_t found = SIZE_MAX;
-    int hl_off = 0;
+    int hl_off = 0, seek_match = 0;   /* a search found FOUND: -S shifts to it */
     if (o->start_end)
         top = ls->n > (size_t) rows ? ls->n - (size_t) rows : 0;
     else if (ls->n && o->start_line > 0)
@@ -2726,7 +2761,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         last_pat[sizeof last_pat - 1] = '\0';
         size_t hit, tl = bl_jump_off (o, rows);
         if (bl_find (ls, last_pat, top, 0, &hit, o->icase))
-            top = hit > tl ? hit - tl : 0, found = hit;
+            top = hit > tl ? hit - tl : 0, found = hit, seek_match = 1;
     }
     if (o->tag_pat || o->tag_line > 0)
     {
@@ -2745,7 +2780,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         last_reverse = o->carry_rev;
         last_multi = 1;
         size_t hit = o->carry_line - 1, tl = bl_jump_off (o, rows);
-        if (hit < ls->n) top = hit > tl ? hit - tl : 0, found = hit;
+        if (hit < ls->n) top = hit > tl ? hit - tl : 0, found = hit, seek_match = 1;
         o->carry_line = 0;
     }
     if (bl_dumb)
@@ -2814,6 +2849,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         int scol = o->status_col ? 2 : 0;
         int body_cols = cols > scol + 1 ? cols - scol : cols;
         int used = 0;
+        if (seek_match && found < ls->n && last_pat[0] && bl_chopping (o))
+            bl_shift = bl_match_shift (ls->v[found], ls->len[found], last_pat, o, body_cols, cols);
+        seek_match = 0;
         bl_hl_pat = last_pat[0] && !hl_off && o->hilite != 'G' ? last_pat : NULL;
         bl_hl_icase = o->icase;
         bl_hl_line = o->hilite == 'g' ? found : SIZE_MAX;
@@ -3473,7 +3511,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     found = SIZE_MAX, hl_off = 0, top = before;
                 else if (bl_search (ls, o, last_pat, last_reverse, repeat, top, shown,
                                top + tl, numbered ? count : 1, &hit))
-                    top = hit > tl ? hit - tl : 0, found = hit, hl_off = 0, prev_top = before;
+                    top = hit > tl ? hit - tl : 0, found = hit, seek_match = 1, hl_off = 0, prev_top = before;
                 else if ((multi || (repeat && last_multi))
                          && (other = bl_search_files (files, o, last_pat, last_reverse, &hit)) >= 0)
                 {
@@ -3493,7 +3531,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int other;
             if (bl_search (ls, o, last_pat, rev, 1, top, shown, at,
                            numbered ? count : 1, &hit))
-                prev_top = top, top = hit > tl ? hit - tl : 0, found = hit, hl_off = 0;
+                prev_top = top, top = hit > tl ? hit - tl : 0, found = hit, seek_match = 1, hl_off = 0;
             else if (last_multi && (other = bl_search_files (files, o, last_pat, rev, &hit)) >= 0)
             {
                 bl_carry_search (o, files, other, hit, last_pat, last_reverse);
@@ -3992,6 +4030,12 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
                 o->save_marks = 1;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "header"))
                 o->header = atoi (value) > 0 ? atoi (value) : 0;
+            if (letter == 2 && !strcmp (bl_less_options[found].name, "match-shift"))
+            {
+                int frac = strchr (value, '.') != NULL;
+                o->match_shift_frac = frac ? strtod (value, NULL) : 0;
+                o->match_shift = frac ? -1 : atoi (value) > 0 ? atoi (value) : 0;
+            }
             if (letter == 2 && !strcmp (bl_less_options[found].name, "rscroll"))
                 o->rscroll = value[0] ? (unsigned char) value[0] : 0;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "lesskey-src"))
@@ -4216,6 +4260,7 @@ less_builtin (WORD_LIST *list)
     bl_no_lessopen = 0;
     o.rows = bl_term_rows ();
     o.numwidth = 7;
+    o.match_shift = -1;
     o.charset = bl_less_charset ();
     bl_attr_setup ();
     bl_lines ls = { 0 };

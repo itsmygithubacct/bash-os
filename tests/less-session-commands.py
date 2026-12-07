@@ -6,7 +6,8 @@ searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005), /* and
 (r91-a2-007), = with several files (r91-a2-008); J, K and Y (r92-a2-001),
 N:n and N:p (r92-a2-002), :e # (r92-a2-003), :e with several names
 (r92-a2-004), t and T between the matches of a tag (r92-a2-005), :e of
-a missing file (r92-a2-009).
+a missing file (r92-a2-009), a -S match shifted into view
+(r92-a2-006).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -316,6 +317,31 @@ class LessSessionCommands(unittest.TestCase):
         self.assertEqual(self.pos([":tf1\r", "t"], "less s1.txt"),
                          "big.txt (tag 2 of 2) lines 40-46/60")
 
+
+    # r92-a2-006: with -S a search shifts a match past the right edge
+    # into view, --match-shift columns from the left (half the screen).
+    def write_wide(self):
+        (self.root / "ms.txt").write_text("0" * 80 + "needle\n" + "needle short\n")
+
+    def test_match_shift_default(self):
+        self.write_wide()
+        text = run_less("less -S ms.txt", ["/needle\r"], self.root)
+        self.assertRegex(text, r"(?<!0)0{30} *needle")
+
+    def test_match_shift_columns(self):
+        self.write_wide()
+        text = run_less("less -S --match-shift=5 ms.txt", ["/needle\r"], self.root)
+        self.assertRegex(text, r"(?<!0)0{5} *needle")
+
+    def test_match_shift_to_line_end(self):
+        (self.root / "ms.txt").write_text("0" * 80 + "needle tail\n")
+        text = run_less("less -S ms.txt", ["/needle\r"], self.root)
+        self.assertRegex(text, r"(?<!0)0{48} *needle +tail")
+
+    def test_match_in_view_no_shift(self):
+        self.write_wide()
+        text = run_less("less -S ms.txt", ["/short\r"], self.root)
+        self.assertNotRegex(text, r"0needle")
 
 if __name__ == "__main__":
     unittest.main()
