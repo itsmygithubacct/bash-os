@@ -879,7 +879,7 @@ bl_fd_name_cmp (const void *a, const void *b)
 static int
 bl_fd_matches (const bl_fdspec *f, const char *fd)
 {
-    if (f->name[0]) return !strcasecmp (f->name, fd);
+    if (f->name[0]) return !strcmp (f->name, fd);
     char *end;
     if (!isdigit ((unsigned char) fd[0])) return 0;
     long v = strtol (fd, &end, 10);
@@ -1354,29 +1354,62 @@ bl_parse_cmd (bl_opts *o, const char *arg)
     return 0;
 }
 
+/* The FD names lsof 4.99 accepts in -d on Linux, spelt as it shows them. */
+static const char *const bl_fd_names[] = {
+    "cwd", "ctty", "DEL", "err", "ltx", "m86", "mem", "mmap", "NOFD", "pd",
+    "rtd", "twd", "txt", "unk", "v86", NULL
+};
+
+/* An -d set: comma-separated FD numbers, LO-HI ranges and FD names, each
+   optionally behind ^ to exclude it. Anything else is a usage error, as in
+   lsof (r89-a3-003): an unknown name or a range without digits used to
+   select nothing, and an empty set every descriptor, with status 0. Empty
+   items between commas are skipped, as lsof does. */
 static int
 bl_parse_fds (bl_opts *o, const char *arg)
 {
-    char buf[1024];
-    snprintf (buf, sizeof buf, "%s", arg);
+    if (!*arg) { builtin_error ("no file descriptor specified"); return -1; }
+    char *buf = strdup (arg);
+    if (!buf) { builtin_error ("out of memory"); return -1; }
+    int rc = -1;
     for (char *sv = NULL, *t = strtok_r (buf, ",", &sv); t; t = strtok_r (NULL, ",", &sv)) {
-        if (o->n_fds >= BL_MAX_ITEMS) { builtin_error ("too many -d descriptors"); return -1; }
+        int excl = *t == '^';
+        const char *s = t + excl;
+        if (!*s) continue;
+        if (o->n_fds >= BL_MAX_ITEMS) { builtin_error ("too many -d descriptors"); goto out; }
         bl_fdspec *f = &o->fds[o->n_fds];
         memset (f, 0, sizeof *f);
-        f->excl = *t == '^';
-        const char *s = t + f->excl;
-        if (isdigit ((unsigned char) *s)) {
+        f->excl = excl;
+        const char *dash = strchr (s, '-');
+        if (dash) {
+            if (dash == s) { builtin_error ("illegal FD range for -d: %s", s); goto out; }
+            const char *d = s;
+            while (isdigit ((unsigned char) *d)) d++;
+            int bad = d != dash;
+            for (d = dash + 1; *d; d++)
+                if (!isdigit ((unsigned char) *d)) bad = 1;
+            if (bad) { builtin_error ("non-digit in -d FD range: %s", s); goto out; }
+            f->lo = strtol (s, NULL, 10);
+            f->hi = dash[1] ? strtol (dash + 1, NULL, 10) : 0;
+            if (f->lo >= f->hi) { builtin_error ("-d FD range's low >= its high: %s", s); goto out; }
+        } else if (isdigit ((unsigned char) *s)) {
             char *end;
             f->lo = f->hi = strtol (s, &end, 10);
-            if (*end == '-') f->hi = strtol (end + 1, &end, 10);
-            if (*end || f->hi < f->lo) { builtin_error ("invalid file descriptor: %s", t); return -1; }
-        } else if (*s && strlen (s) < sizeof f->name)
+            if (*end) { builtin_error ("invalid fd type given in -d option"); goto out; }
+        } else {
+            int known = 0;
+            for (int k = 0; bl_fd_names[k]; k++)
+                if (!strcmp (s, bl_fd_names[k])) known = 1;
+            if (!known) { builtin_error ("invalid fd type given in -d option"); goto out; }
             snprintf (f->name, sizeof f->name, "%s", s);
-        else { builtin_error ("invalid file descriptor: %s", t); return -1; }
+        }
         if (!f->excl) o->n_fd_incl++;
         o->n_fds++;
     }
-    return 0;
+    rc = 0;
+out:
+    free (buf);
+    return rc;
 }
 
 static int
