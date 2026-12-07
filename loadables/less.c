@@ -530,7 +530,8 @@ typedef struct {
     int header_cols;       /* --header=L,C: columns kept when -S scrolls sideways */
     int modelines;         /* --modelines=N: lines searched for a vim modeline */
     size_t header_start;   /* --header=L,C,N: the first header line (0-based) */
-    int status_col;        /* -J: a two-column status column */
+    int status_col;        /* -J: a status column */
+    int status_col_width;  /* --status-col-width: its columns (2) */
     int rscroll;           /* --rscroll: marks a chopped line; 0 is '>', '-' none */
     int hilite;            /* 0 every match, 'g' the found one, 'G' none */
     int jump;              /* -j N: the target line (from the bottom if < 0) */
@@ -2783,7 +2784,7 @@ bl_incsearch (const char *pat, void *arg)
     bl_inc_ctx *c = arg;
     const bl_less_opts *o = c->o;
     size_t top = c->top, hit = SIZE_MAX;
-    int scol = o->status_col ? 2 : 0;
+    int scol = o->status_col ? o->status_col_width : 0;
     int body_cols = c->cols > scol + 1 ? c->cols - scol : c->cols;
     int keep, multi;
     char bare[128];
@@ -2808,7 +2809,7 @@ bl_incsearch (const char *pat, void *arg)
         size_t cnt = pass ? bl_page_lines (c->ls, top, c->rows - (int) c->hdr, o, body_cols) : c->hdr;
         for (size_t r = 0; r < cnt && from + r < c->ls->n; r++)
         {
-            if (scol) fputs ("  ", stdout);
+            if (scol) printf ("%*s", scol, "");
             int width = bl_render_line (c->ls->v[from + r], c->ls->len[from + r], o, from + r,
                                          BL_FILE_LINE (c->ls, from + r), body_cols);
             used += bl_chopping (o) || width <= body_cols ? 1 : (width + body_cols - 1) / body_cols;
@@ -3113,7 +3114,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         else
             bl_write (STDOUT_FILENO, "\033[H\033[J");
         first_paint = 0;
-        int scol = o->status_col ? 2 : 0;
+        int scol = o->status_col ? o->status_col_width : 0;
         int body_cols = cols > scol + 1 ? cols - scol : cols;
         int used = 0;
         if (seek_match && found < ls->n && last_pat[0] && bl_chopping (o))
@@ -3138,7 +3139,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     else
                         for (int m = 0; m < 26; m++)
                             if (marks[m] == i) { ch = 'a' + m; break; }
-                    printf ("%c ", ch);
+                    printf ("%c%*s", ch, scol - 1, "");
                 }
                 int width = bl_render_line (ls->v[i], ls->len[i], o, i, BL_FILE_LINE (ls, i), body_cols);
                 used += bl_chopping (o) || width <= body_cols ? 1 : (width + body_cols - 1) / body_cols;
@@ -3362,7 +3363,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             else if (c == '}')
             {
                 /* Without -S too: the shifted lines are then chopped. */
-                int body = cols > (o->status_col ? 3 : 1) ? cols - (o->status_col ? 2 : 0) : cols;
+                int body = cols > (o->status_col ? o->status_col_width + 1 : 1)
+                           ? cols - (o->status_col ? o->status_col_width : 0) : cols;
                 int room = body - bl_number_cols (o), widest = 0;
                 bl_less_opts whole = *o;
                 whole.chop = 0;
@@ -4348,6 +4350,15 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
             }
             if (letter == 2 && !strcmp (bl_less_options[found].name, "header"))
                 bl_less_header (o, value, 0);
+            if (letter == 2 && !strcmp (bl_less_options[found].name, "status-col-width"))
+            {
+                /* As in less 668: 1 to 4 columns, else the default
+                   (r93-a2-009). */
+                long v = strtol (value, NULL, 10);
+                if (v > 4)
+                    fprintf (stderr, "Status column width must not be larger than 4\n");
+                o->status_col_width = v > 4 ? 2 : v < 1 ? 1 : (int) v;
+            }
             if (letter == 2 && !strcmp (bl_less_options[found].name, "modelines"))
                 o->modelines = atoi (value) > 0 ? atoi (value) : 0;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "match-shift"))
@@ -4580,6 +4591,7 @@ less_builtin (WORD_LIST *list)
     bl_no_lessopen = 0;
     o.rows = bl_term_rows ();
     o.numwidth = 7;
+    o.status_col_width = 2;
     o.match_shift = -1;
     o.charset = bl_less_charset ();
     bl_attr_setup ();

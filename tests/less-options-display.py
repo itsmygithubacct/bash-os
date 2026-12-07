@@ -3,7 +3,8 @@
 """less options that change the display, compared with less 668:
 --header=L,C,N (r93-a2-001); --proc-tab, --proc-return,
 --proc-backspace and the --PROC-* forms (r93-a2-002); --modelines=N
-takes the tab stops of a vim modeline (r93-a2-003).
+takes the tab stops of a vim modeline (r93-a2-003); --status-col-width
+(r93-a2-009).
 
 Each case runs less from the bash-os binary (with an empty PATH, so the
 builtin is used) on a 40x8 pseudo-terminal with -X, types the keys and q,
@@ -212,6 +213,20 @@ class LessOptionsDisplay(unittest.TestCase):
 
     def test_modeline_needs_the_option(self):
         self.assertEqual(self.rows("less -X ml.txt", [], 2)[1], "a       b       c")
+
+    # r93-a2-009: --status-col-width sets -J's column, 1 to 4 wide.
+    def test_status_column_default(self):
+        self.assertEqual(self.rows("less -X -J big.txt", ["ma"], 2), ["a line 1", "  line 2"])
+
+    def test_status_column_width(self):
+        self.assertEqual(self.rows("less -X -J --status-col-width=4 big.txt", ["ma"], 2),
+                         ["a   line 1", "    line 2"])
+
+    def test_status_column_width_limits(self):
+        self.assertEqual(self.rows("less -X -J --status-col-width=0 big.txt", ["ma"], 2),
+                         ["aline 1", " line 2"])
+        self.assertEqual(self.rows("less -X -J --status-col-width=9 big.txt", ["ma"], 2),
+                         ["a line 1", "  line 2"])
 
 
 if __name__ == "__main__":
