@@ -8,7 +8,7 @@ N:n and N:p (r92-a2-002), :e # (r92-a2-003), :e with several names
 (r92-a2-004), t and T between the matches of a tag (r92-a2-005), :e of
 a missing file (r92-a2-009), a -S match shifted into view
 (r92-a2-006), --no-number-headers (r92-a2-007), -o on an existing file
-(r92-a2-008).
+(r92-a2-008), -F on a binary file (r92-a2-013).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -17,6 +17,7 @@ big.txt is "line 1" .. "line 60".
 Usage: python3 tests/less-session-commands.py [BASH]"""
 
 import fcntl
+import gzip
 import os
 from pathlib import Path
 import pty
@@ -387,6 +388,26 @@ class LessSessionCommands(unittest.TestCase):
     def test_log_file_new(self):
         run_less("seq 3 | less -o new.log", [], self.root)
         self.assertEqual((self.root / "new.log").read_text(), "1\n2\n3\n")
+
+    # r92-a2-013: -F still asks before it shows a binary file.
+    def write_binary(self):
+        (self.root / "bin.dat").write_bytes(gzip.compress(b"hello gz\n", mtime=0))
+
+    def test_quit_if_one_screen_binary_asks(self):
+        self.write_binary()
+        text = run_less("less -F bin.dat", ["n"], self.root)
+        self.assertIn('"bin.dat" may be a binary file.  See it anyway?', text)
+        self.assertNotIn("<8B>", text)
+
+    def test_quit_if_one_screen_binary_shown(self):
+        self.write_binary()
+        self.assertIn("<8B>", run_less("less -FX bin.dat", ["y"], self.root))
+
+    def test_quit_if_one_screen_binary_forced(self):
+        self.write_binary()
+        text = run_less("less -Ff bin.dat", [], self.root)
+        self.assertNotIn("may be a binary file", text)
+        self.assertIn("<8B>", text)
 
 if __name__ == "__main__":
     unittest.main()

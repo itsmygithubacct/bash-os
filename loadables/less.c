@@ -2692,6 +2692,19 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         bl_squeeze (ls);
     if (o->quit_if_one && files->count <= 1 && !follow && ls->n <= (size_t) rows)
     {
+        /* -F only changes when less quits: a binary file is asked about
+           first, as in less 668 (r92-a2-013). */
+        if (name && !o->force && bl_looks_binary (ls, o))
+        {
+            char q[4200];
+            snprintf (q, sizeof q, "\"%s\" may be a binary file.  See it anyway? ", name);
+            int answer = bl_ask (q);
+            if (answer != 'y' && answer != 'Y' && answer >= 0)
+            {
+                if (answer == BL_KEY_INTR && o->quit_on_intr) o->intr_quit = 1;
+                return 0;
+            }
+        }
         for (size_t i = 0; i < ls->n; i++)
             bl_render_line (ls->v[i], ls->len[i], o, i, BL_FILE_LINE (ls, i), 80);
         return EXECUTION_SUCCESS;
