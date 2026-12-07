@@ -8,7 +8,8 @@ N:n and N:p (r92-a2-002), :e # (r92-a2-003), :e with several names
 (r92-a2-004), t and T between the matches of a tag (r92-a2-005), :e of
 a missing file (r92-a2-009), a -S match shifted into view
 (r92-a2-006), --no-number-headers (r92-a2-007), -o on an existing file
-(r92-a2-008), -F on a binary file (r92-a2-013).
+(r92-a2-008), -F on a binary file (r92-a2-013), LESS_LINES
+and LESS_COLUMNS (r92-a2-015).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -408,6 +409,20 @@ class LessSessionCommands(unittest.TestCase):
         text = run_less("less -Ff bin.dat", [], self.root)
         self.assertNotIn("may be a binary file", text)
         self.assertIn("<8B>", text)
+
+    # r92-a2-015: LESS_LINES and LESS_COLUMNS set the screen size; a
+    # negative value is taken off the terminal's.
+    def test_less_lines(self):
+        self.assertEqual(self.pos(["f"], "LESS_LINES=4 less big.txt"), "big.txt lines 4-6/60")
+
+    def test_less_lines_negative(self):
+        self.assertEqual(self.pos(["f"], "LESS_LINES=-3 less big.txt"), "big.txt lines 5-8/60")
+
+    def test_less_columns(self):
+        (self.root / "wide.txt").write_text("0" * 100 + "7\n")
+        text = run_less("LESS_COLUMNS=30 less -S wide.txt", [], self.root)
+        self.assertRegex(text, r"(?<!0)0{29} *>")
+        self.assertNotRegex(text, r"0{30}")
 
 if __name__ == "__main__":
     unittest.main()

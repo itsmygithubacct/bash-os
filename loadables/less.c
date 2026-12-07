@@ -345,13 +345,33 @@ bl_read_file_operand (const char *path, bl_lines *ls, FILE **follow)
     return rc;
 }
 
+/* LESS_LINES and LESS_COLUMNS set the screen's size in place of the
+   terminal's ACTUAL one; a negative value is taken off it (r92-a2-015). */
+static int
+bl_env_size (const char *var, int actual)
+{
+    const char *s = getenv (var);
+    if (!s || !*s) return actual;
+    long v = strtol (s, NULL, 10);
+    if (v < 0) v += actual;
+    return v > 0 && v < 100000 ? (int) v : actual;
+}
+
 static int
 bl_term_rows (void)
 {
     struct winsize ws;
-    if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 2)
-        return (int) ws.ws_row - 1;
-    return 23;
+    int total = ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 2 ? (int) ws.ws_row : 24;
+    total = bl_env_size ("LESS_LINES", total);
+    return total > 1 ? total - 1 : 1;
+}
+
+static int
+bl_term_cols (void)
+{
+    struct winsize ws;
+    int cols = ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 ? (int) ws.ws_col : 80;
+    return bl_env_size ("LESS_COLUMNS", cols);
 }
 
 static volatile sig_atomic_t bl_resize_seen = 0;
@@ -2856,8 +2876,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     int first_prompt = 1;
     int ends_seen = 0, end_known = 0;
     size_t shown = 0;
-    if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
-        cols = (int) ws.ws_col;
+    cols = bl_term_cols ();
 
     bl_resize_seen = 0;
     bl_watch_terminal (SIGWINCH, &old_winch, &have_winch);
@@ -2879,8 +2898,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (have_termios) tcsetattr (tty, TCSANOW, &raw);
             int new_rows = bl_term_rows ();
             rows = new_rows > 0 ? new_rows : rows;
-            if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
-                cols = (int) ws.ws_col;
+            cols = bl_term_cols ();
             if (ls->n && top >= ls->n)
                 top = ls->n - 1;
             bl_resize_seen = 0;
