@@ -42,11 +42,27 @@ bl_pushback (unsigned char b)
 
 int bl_key_pending (void) { return bl_pushback_valid; }
 
+/* Mouse reports: decoded only for a caller that turned them on. */
+static int bl_mouse_on;
+static int bl_mouse_button, bl_mouse_x, bl_mouse_y, bl_mouse_release;
+
+void bl_key_mouse (int on) { bl_mouse_on = on; }
+
+void
+bl_key_mouse_event (int *button, int *x, int *y, int *release)
+{
+    if (button) *button = bl_mouse_button;
+    if (x) *x = bl_mouse_x;
+    if (y) *y = bl_mouse_y;
+    if (release) *release = bl_mouse_release;
+}
+
 void
 bl_key_reset (void)
 {
     bl_pushback_valid = 0;
     bl_pushback_byte = 0;
+    bl_mouse_on = 0;
 }
 
 /* Read one byte from fd with a millisecond timeout. Returns 1 on
@@ -155,6 +171,29 @@ bl_read_key_checked (int fd, void (*check) (void))
                     break;
             }
             param[plen] = '\0';
+            if (bl_mouse_on && b2 == '[' && (fb == 'M' || fb == 'm')
+                && plen > 0 && param[0] == '<') {
+                /* SGR report: ESC [ < button ; column ; row M (m on release). */
+                char *p = param + 1;
+                bl_mouse_button = (int) strtol (p, &p, 10);
+                bl_mouse_x = *p == ';' ? (int) strtol (p + 1, &p, 10) : 0;
+                bl_mouse_y = *p == ';' ? (int) strtol (p + 1, &p, 10) : 0;
+                bl_mouse_release = fb == 'm';
+                return BL_KEY_MOUSE;
+            }
+            if (bl_mouse_on && b2 == '[' && fb == 'M' && plen == 0) {
+                /* X10 report: ESC [ M and three bytes, each value + 32. */
+                unsigned char v[3];
+                int k;
+                for (k = 0; k < 3; k++)
+                    if (bl_read_byte_to (fd, 200, &v[k], check) <= 0) break;
+                if (k < 3) return BL_KEY_ESC;
+                bl_mouse_button = v[0] - 32;
+                bl_mouse_x = v[1] - 32;
+                bl_mouse_y = v[2] - 32;
+                bl_mouse_release = (bl_mouse_button & 3) == 3 && bl_mouse_button < 64;
+                return BL_KEY_MOUSE;
+            }
             switch (fb) {
             case 'A': return BL_KEY_UP;
             case 'B': return BL_KEY_DOWN;

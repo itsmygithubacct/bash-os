@@ -532,6 +532,8 @@ typedef struct {
     size_t header_start;   /* --header=L,C,N: the first header line (0-based) */
     int status_col;        /* -J: a status column */
     int status_col_width;  /* --status-col-width: its columns (2) */
+    int mouse;             /* --mouse 1, --MOUSE 2 (the wheel reversed) */
+    int wheel_lines;       /* --wheel-lines: lines per wheel step, 0 for 1 */
     int rscroll;           /* --rscroll: marks a chopped line; 0 is '>', '-' none */
     int hilite;            /* 0 every match, 'g' the found one, 'G' none */
     int jump;              /* -j N: the target line (from the bottom if < 0) */
@@ -2004,6 +2006,19 @@ bl_file_info (char *buf, size_t sz, const bl_lines *ls, size_t top, int rows,
     return buf;
 }
 
+/* --mouse: xterm's mouse reports, in SGR form, as less 668 asks for
+   them; switched off while a command or the shell has the terminal. */
+static int bl_mouse_tty = -1;
+static const char bl_mouse_start[] = "\033[?1000h\033[?1006h";
+static const char bl_mouse_stop[] = "\033[?1006l\033[?1000l";
+
+static void
+bl_mouse_report (int on)
+{
+    if (bl_mouse_tty >= 0)
+        bl_write (bl_mouse_tty, on ? bl_mouse_start : bl_mouse_stop);
+}
+
 static void
 bl_run_command (int tty, const struct termios *saved, const struct termios *raw,
                 const char *command, const char *file)
@@ -2012,6 +2027,7 @@ bl_run_command (int tty, const struct termios *saved, const struct termios *raw,
     char *script = NULL;
     if (file && asprintf (&script, "%s \"$1\"", command) < 0) return;
     if (saved) tcsetattr (tty, TCSANOW, saved);
+    bl_mouse_report (0);
     pid_t pid = fork ();
     if (pid == 0) {
         dup2 (tty, STDIN_FILENO);
@@ -2025,6 +2041,7 @@ bl_run_command (int tty, const struct termios *saved, const struct termios *raw,
     /* An interrupt meant for the command is not one for less. */
     bl_intr = 0;
     free (script);
+    bl_mouse_report (1);
     if (saved) tcsetattr (tty, TCSANOW, raw);
 }
 
@@ -2221,6 +2238,7 @@ bl_sigtstp (int sig)
     if (bl_sus_tty >= 0)
     {
         if (bl_sus_leave) write (bl_sus_tty, bl_sus_leave, strlen (bl_sus_leave));
+        if (bl_mouse_tty >= 0) write (bl_mouse_tty, bl_mouse_stop, sizeof bl_mouse_stop - 1);
         if (bl_sus_have_termios) tcsetattr (bl_sus_tty, TCSADRAIN, &bl_sus_old);
     }
     signal (sig, SIG_DFL);
@@ -2234,6 +2252,7 @@ bl_sigtstp (int sig)
     {
         if (bl_sus_have_termios) tcsetattr (bl_sus_tty, TCSADRAIN, &bl_sus_raw);
         if (bl_sus_enter) write (bl_sus_tty, bl_sus_enter, strlen (bl_sus_enter));
+        if (bl_mouse_tty >= 0) write (bl_mouse_tty, bl_mouse_start, sizeof bl_mouse_start - 1);
     }
     bl_resize_seen = 1;
     errno = saved;
@@ -3070,6 +3089,13 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     bl_watch_terminal (SIGWINCH, &old_winch, &have_winch);
     bl_watch_terminal (SIGCONT, &old_cont, &have_cont);
     bl_key_reset ();
+    int saved_mouse_tty = bl_mouse_tty;
+    if (o->mouse)
+    {
+        bl_key_mouse (1);
+        bl_mouse_tty = tty;
+        bl_mouse_report (1);
+    }
 
     for (;;)
     {
@@ -3341,6 +3367,20 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         case BL_KEY_END:   c = 'G'; break;
         case BL_KEY_PGUP:  c = 'b'; break;
         case BL_KEY_PGDN:  c = ' '; break;
+        case BL_KEY_MOUSE:
+        {
+            /* --mouse: the wheel scrolls --wheel-lines lines (one by
+               default), down forward and up back, the other way with
+               --MOUSE; clicks, and the wheel with shift, meta or control,
+               do nothing here, as in less 668 (r93-a2-016). */
+            int button, release;
+            bl_key_mouse_event (&button, NULL, NULL, &release);
+            if (release || (button != 64 && button != 65)) continue;
+            c = (button == 65) == (o->mouse == 1) ? 'j' : 'k';
+            count = o->wheel_lines > 0 ? (size_t) o->wheel_lines : 1;
+            numbered = 1;
+            break;
+        }
         case BL_KEY_ESC:
             /* ESC-) and ESC-( scroll sideways, ESC-v pages back. ESC is a
                prefix: typed alone it waits for the next key, and a second
@@ -3963,6 +4003,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     free (real);
     bl_unwatch_terminal (SIGCONT, &old_cont, have_cont);
     bl_unwatch_terminal (SIGWINCH, &old_winch, have_winch);
+    if (o->mouse)
+    {
+        bl_mouse_report (0);
+        bl_key_mouse (0);
+    }
+    bl_mouse_tty = saved_mouse_tty;
     if (enter && leave) bl_write (tty, leave);
     free (enter); free (leave);
     free (filtered.v); free (filtered.len); free (filtered.num);
@@ -4001,7 +4047,7 @@ static const struct { char letter; const char *name; char arg; } bl_less_options
     { '"', "quotes", 's' }, { '~', "tilde", 0 }, { '#', "shift", 'n' },
     { '?', "help", 0 },
     /* Long-only options; letter 1 means "accepted, no effect", 2 takes a value. */
-    { 1, "no-keypad", 0 }, { 1, "mouse", 0 }, { 1, "use-color", 0 },
+    { 1, "no-keypad", 0 }, { 1, "mouse", 0 }, { 1, "MOUSE", 0 }, { 1, "use-color", 0 },
     { 1, "incsearch", 0 }, { 1, "redraw-on-quit", 0 }, { 1, "save-marks", 0 },
     { 1, "no-histdups", 0 }, { 1, "no-vbell", 0 }, { 1, "follow-name", 0 },
     { 1, "file-size", 0 }, { 1, "exit-follow-on-close", 0 }, { 1, "wordwrap", 0 },
@@ -4359,6 +4405,10 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
                     fprintf (stderr, "Status column width must not be larger than 4\n");
                 o->status_col_width = v > 4 ? 2 : v < 1 ? 1 : (int) v;
             }
+            if (letter == 1 && !strcasecmp (bl_less_options[found].name, "mouse"))
+                o->mouse = bl_less_options[found].name[0] == 'M' ? 2 : 1;
+            if (letter == 2 && !strcmp (bl_less_options[found].name, "wheel-lines"))
+                o->wheel_lines = atoi (value) > 0 ? atoi (value) : 0;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "modelines"))
                 o->modelines = atoi (value) > 0 ? atoi (value) : 0;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "match-shift"))

@@ -4,7 +4,7 @@
 --header=L,C,N (r93-a2-001); --proc-tab, --proc-return,
 --proc-backspace and the --PROC-* forms (r93-a2-002); --modelines=N
 takes the tab stops of a vim modeline (r93-a2-003); --status-col-width
-(r93-a2-009).
+(r93-a2-009); --mouse, --MOUSE and --wheel-lines (r93-a2-016).
 
 Each case runs less from the bash-os binary (with an empty PATH, so the
 builtin is used) on a 40x8 pseudo-terminal with -X, types the keys and q,
@@ -147,6 +147,14 @@ def run_less(command, keys, root):
         os.close(master)
     return screen(bytes(out))
 
+STATUS = re.compile(r"lines \d+-\d+/\d+")
+
+
+def position(command, keys, root):
+    """The last "lines A-B/N" that = shows after KEYS."""
+    found = STATUS.findall("\n".join(run_less(command, keys + ["="], root)))
+    return found[-1] if found else "NO-STATUS"
+
 
 class LessOptionsDisplay(unittest.TestCase):
     def setUp(self):
@@ -227,6 +235,31 @@ class LessOptionsDisplay(unittest.TestCase):
                          ["aline 1", " line 2"])
         self.assertEqual(self.rows("less -X -J --status-col-width=9 big.txt", ["ma"], 2),
                          ["a line 1", "  line 2"])
+
+    # r93-a2-016: --mouse scrolls with the wheel (SGR and X10 reports).
+    def test_mouse_wheel_down(self):
+        down = "\033[<65;5;3M"
+        self.assertEqual(position("less -X --mouse big.txt", [down, down], self.root), "lines 3-9/60")
+
+    def test_mouse_wheel_lines(self):
+        self.assertEqual(position("less -X --mouse --wheel-lines=3 big.txt", ["\033[<65;5;3M"],
+                                  self.root), "lines 4-10/60")
+
+    def test_mouse_wheel_up(self):
+        self.assertEqual(position("less -X --mouse big.txt", ["20g", "\033[<64;5;3M"], self.root),
+                         "lines 19-25/60")
+
+    def test_mouse_x10_report(self):
+        self.assertEqual(position("less -X --mouse big.txt", ["\033[Ma%#", "\033[Ma%#"], self.root),
+                         "lines 3-9/60")
+
+    def test_mouse_reversed(self):
+        self.assertEqual(position("less -X --MOUSE big.txt", ["20g", "\033[<65;5;3M"], self.root),
+                         "lines 19-25/60")
+
+    def test_mouse_click_and_modified_wheel_ignored(self):
+        keys = ["10g", "\033[<0;5;3M", "\033[<0;5;3m", "\033[<69;5;3M"]
+        self.assertEqual(position("less -X --mouse big.txt", keys, self.root), "lines 10-16/60")
 
 
 if __name__ == "__main__":
