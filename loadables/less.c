@@ -486,6 +486,10 @@ typedef struct {
     char *tag_pat;         /* the tag's line: its text from the start, */
     int tag_eol;           /* to the end of the line when set, */
     long tag_line;         /* or its number */
+    size_t carry_line;     /* a ^E search found CARRY_PAT on this line
+                              (1-based) of the file opened next */
+    int carry_rev;         /* it searched backward */
+    char carry_pat[128];
 } bl_less_opts;
 
 /* Search highlighting while a page is drawn (a4-120): the pattern, and
@@ -2400,6 +2404,45 @@ bl_incsearch (const char *pat, void *arg)
     bl_write (STDOUT_FILENO, position);
 }
 
+/* A ^E or * search that found nothing in the current file goes on in
+   the files after it (before it, searching back), each from its first
+   (last) line, as less 668 does. Returns the index of the first file with
+   a match and its line in *LINE, or -1. Standard input cannot be read
+   again and is skipped. */
+static int
+bl_search_files (const bl_files *files, const bl_less_opts *o, const char *pat, int reverse,
+                 size_t *line)
+{
+    int step = reverse ? -1 : 1;
+    for (int i = files->index + step; i >= 0 && i < files->count; i += step)
+    {
+        const char *path = files->names[i];
+        struct stat st;
+        if (!strcmp (path, "-") || stat (path, &st) != 0 || S_ISDIR (st.st_mode)) continue;
+        bl_lines other = { 0 };
+        int hit = 0;
+        if (bl_read_file_operand (path, &other, NULL) >= 0 && other.n)
+        {
+            if (o->squeeze) bl_squeeze (&other);
+            hit = bl_find (&other, pat, reverse ? other.n - 1 : 0, reverse, line, o->icase);
+        }
+        bl_lines_free (&other);
+        if (hit) return i;
+    }
+    return -1;
+}
+
+/* Open file INDEX next at the match on LINE (0-based) of PAT. */
+static void
+bl_carry_search (bl_less_opts *o, bl_files *files, int index, size_t line,
+                 const char *pat, int reverse)
+{
+    snprintf (o->carry_pat, sizeof o->carry_pat, "%s", pat);
+    o->carry_rev = reverse;
+    o->carry_line = line + 1;
+    files->index = index;
+}
+
 static int
 bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp)
 {
@@ -2517,7 +2560,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (at + ls->len[i] > bl_pmark[m].pos) { marks[m] = i; break; }
     }
     char last_pat[128] = "";
-    int last_reverse = 0;
+    int last_reverse = 0, last_multi = 0;
     /* The starting position: +G, +N, then -p/+/ PATTERN. */
     size_t found = SIZE_MAX;
     int hl_off = 0;
@@ -2549,6 +2592,16 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         o->tag_pat = NULL;
         o->tag_line = 0;
         o->tag_eol = 0;
+    }
+    if (o->carry_line)
+    {
+        /* The match a ^E search found when it opened this file. */
+        snprintf (last_pat, sizeof last_pat, "%s", o->carry_pat);
+        last_reverse = o->carry_rev;
+        last_multi = 1;
+        size_t hit = o->carry_line - 1, tl = bl_jump_off (o, rows);
+        if (hit < ls->n) top = hit > tl ? hit - tl : 0, found = hit;
+        o->carry_line = 0;
     }
     if (bl_dumb)
     {
@@ -3174,13 +3227,22 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 strncpy (last_pat, bare, sizeof last_pat - 1);
                 last_pat[sizeof last_pat - 1] = '\0';
                 last_reverse = (c == '?');
+                if (!repeat) last_multi = multi;
                 size_t hit = top, tl = bl_jump_off (o, rows);
+                int other;
                 /* ^K: the matches are highlighted where the page is. */
                 if (keep)
                     found = SIZE_MAX, hl_off = 0, top = before;
                 else if (bl_search (ls, o, last_pat, last_reverse, repeat, top, shown,
                                top + tl, numbered ? count : 1, &hit))
                     top = hit > tl ? hit - tl : 0, found = hit, hl_off = 0, prev_top = before;
+                else if ((multi || (repeat && last_multi))
+                         && (other = bl_search_files (files, o, last_pat, last_reverse, &hit)) >= 0)
+                {
+                    bl_carry_search (o, files, other, hit, last_pat, last_reverse);
+                    change_file = 1;
+                    break;
+                }
                 else notice = "Pattern not found  (press RETURN)";
             }
             if (have_termios) tcsetattr (tty, TCSANOW, &raw);
@@ -3190,9 +3252,16 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int rev = (c == 'N') ? !last_reverse : last_reverse;
             size_t hit = top, tl = bl_jump_off (o, rows);
             size_t at = found != SIZE_MAX && found >= top && found <= top + tl ? found : top + tl;
+            int other;
             if (bl_search (ls, o, last_pat, rev, 1, top, shown, at,
                            numbered ? count : 1, &hit))
                 prev_top = top, top = hit > tl ? hit - tl : 0, found = hit, hl_off = 0;
+            else if (last_multi && (other = bl_search_files (files, o, last_pat, rev, &hit)) >= 0)
+            {
+                bl_carry_search (o, files, other, hit, last_pat, last_reverse);
+                change_file = 1;
+                break;
+            }
             else notice = "Pattern not found  (press RETURN)";
         }
         else if (c == '-' || c == '_')

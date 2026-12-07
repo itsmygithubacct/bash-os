@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """less session commands compared with less 668: '' (r91-a2-002), ^K
 searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005),
-= with several files (r91-a2-008).
+/* and /^E
+multi-file searches (r91-a2-006), = with several files (r91-a2-008).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -89,6 +90,7 @@ class LessSessionCommands(unittest.TestCase):
         (self.root / "big.txt").write_text("".join(f"line {i}\n" for i in range(1, 61)))
         (self.root / "s1.txt").write_text("alpha\nbeta\ngamma\n")
         (self.root / "s2.txt").write_text("delta\nbeta two\n")
+        (self.root / "s3.txt").write_text("epsilon\ndelta again\n")
 
     def pos(self, keys, command="less big.txt"):
         return status(command, keys, self.root)
@@ -139,6 +141,31 @@ class LessSessionCommands(unittest.TestCase):
 
     def test_equals_after_next_file(self):
         self.assertEqual(self.pos([":n"], "less s1.txt s2.txt"), "s2.txt (file 2 of 2) lines 1-2/2")
+
+    # r91-a2-006: /* and /^E go on into the next files.
+    def test_star_search_next_file(self):
+        self.assertEqual(self.pos(["/*delta\r"], "less s1.txt s2.txt"),
+                         "s2.txt (file 2 of 2) lines 1-2/2")
+
+    def test_ctrl_e_search_next_file(self):
+        self.assertEqual(self.pos(["/\x05delta\r"], "less s1.txt s2.txt"),
+                         "s2.txt (file 2 of 2) lines 1-2/2")
+
+    def test_plain_search_stays(self):
+        self.assertEqual(self.pos(["/delta\r", "\r"], "less s1.txt s2.txt"),
+                         "s1.txt (file 1 of 2) lines 1-3/3")
+
+    def test_star_search_not_found_stays(self):
+        self.assertEqual(self.pos(["/*nothing\r", "\r"], "less s1.txt s2.txt"),
+                         "s1.txt (file 1 of 2) lines 1-3/3")
+
+    def test_star_search_n_goes_on(self):
+        self.assertEqual(self.pos(["/*delta\r", "n"], "less s1.txt s2.txt s3.txt"),
+                         "s3.txt (file 3 of 3) lines 2-2/2")
+
+    def test_star_search_backward(self):
+        self.assertEqual(self.pos([":n", "?*gamma\r"], "less s1.txt s2.txt"),
+                         "s1.txt (file 1 of 2) lines 3-3/3")
 
 
 if __name__ == "__main__":
