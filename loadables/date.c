@@ -149,6 +149,75 @@ bd_strftime_one (char spec, const struct tm *tm, char *dst, size_t dstsz)
         dst[0] = '\0';
 }
 
+/* GNU '+' on a year field: zero-pad, and when the width is wider than the
+   field's default (4 for %Y/%G, 2 for %C/%y/%g) put '+' in front of a
+   positive value. A negative year keeps '-'. The sign uses one column. */
+static int
+bd_emit_plus_number (char *dst, size_t dstsz, long long mag, int neg, int req_w, int defw)
+{
+    char num[32];
+    int digits, width, body, sign;
+    size_t i;
+
+    if (mag < 0)
+        mag = -mag;
+    snprintf (num, sizeof num, "%lld", mag);
+    digits = (int) strlen (num);
+    width = req_w > 0 ? req_w : defw;
+    if (width < digits)
+        width = digits;
+    sign = neg ? '-' : (width >= defw + 1 ? '+' : 0);
+    body = width - (sign ? 1 : 0);
+    if (body < digits)
+        body = digits;
+    if ((size_t) body + (sign ? 1 : 0) + 1 > dstsz)
+        return -1;
+    i = 0;
+    if (sign)
+        dst[i++] = (char) sign;
+    while (body > digits) {
+        dst[i++] = '0';
+        body--;
+    }
+    memcpy (dst + i, num, (size_t) digits + 1);
+    return 0;
+}
+
+static int
+bd_format_plus_year (char spec, const struct tm *tm, int req_w, char *dst, size_t dstsz)
+{
+    long long year = (long long) tm->tm_year + 1900;
+    long long mag;
+    int neg = 0, defw;
+
+    if (spec == 'G' || spec == 'g') {
+        char b[32];
+        char *end = NULL;
+        bd_strftime_one ('G', tm, b, sizeof b);
+        if (!b[0])
+            return -1;
+        errno = 0;
+        year = strtoll (b, &end, 10);
+        if (end == b || errno == ERANGE)
+            return -1;
+    }
+    if (spec == 'y' || spec == 'g') {
+        mag = year < 0 ? -year : year;
+        mag %= 100;
+        defw = 2;
+    } else if (spec == 'C') {
+        long long century = year / 100;
+        neg = year < 0;
+        mag = century < 0 ? -century : century;
+        defw = 2;
+    } else {
+        neg = year < 0;
+        mag = neg ? -year : year;
+        defw = 4;
+    }
+    return bd_emit_plus_number (dst, dstsz, mag, neg, req_w, defw);
+}
+
 static char *
 bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long nsec, int utc)
 {
@@ -192,22 +261,28 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
         }
 
         /* General GNU shape: %[flags][width]<spec>. Scan the optional flag
-           run ('-' '_' '0' '^' '#') and the optional decimal width. We
-           remember the first case-fold flag seen and whether a '0' flag was
-           present, then dispatch on the final spec char. */
+           run ('-' '_' '0' '+' '^' '#') and the optional decimal width. We
+           remember the first case-fold flag seen, whether a '0' or '-' flag
+           was present, and the last padding flag. '+' zero-pads and, on a
+           year field, signs values that need more than the default width. */
         size_t k = i + 1;
         int casefold = 0;       /* 0 none, '^' upper, '#' swapcase */
         int zero_flag = 0;
         int minus_flag = 0;     /* '-' => suppress padding */
+        int last_pad = 0;       /* last of '-', '_', '0', '+' */
         while (k < len &&
                (fmt[k] == '-' || fmt[k] == '_' || fmt[k] == '0' ||
-                fmt[k] == '^' || fmt[k] == '#')) {
+                fmt[k] == '+' || fmt[k] == '^' || fmt[k] == '#')) {
             if (fmt[k] == '^' || fmt[k] == '#') {
                 if (!casefold) casefold = fmt[k];
             } else if (fmt[k] == '0') {
                 zero_flag = 1;
+                last_pad = '0';
             } else if (fmt[k] == '-') {
                 minus_flag = 1;
+                last_pad = '-';
+            } else if (fmt[k] == '_' || fmt[k] == '+') {
+                last_pad = fmt[k];
             }
             k++;
         }
@@ -219,6 +294,22 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
         char spec = (k < len) ? fmt[k] : '\0';
         int have_flags = (k > i + 1);   /* anything between '%' and spec */
 
+        /* '%+6Y' and '%+C': the sign rule is not libc strftime's (glibc
+           prints the directive literally). Do it here when '+' is the
+           padding flag that wins. */
+        if (last_pad == '+' && spec && strchr ("CGgyY", spec)) {
+            char pbuf[1280];
+            int req = (width_start < k && width > 0 && width < 1024) ? (int) width : 0;
+            if (bd_format_plus_year (spec, tm, req, pbuf, sizeof pbuf) == 0) {
+                if (bd_buf_append_literal (&out, &cap, &j, pbuf) < 0) {
+                    free (out);
+                    return NULL;
+                }
+                i = k;
+                continue;
+            }
+        }
+
         /* Sub-second precision. The field is a prefix of the 9-digit
            nanosecond value, or the whole field when the width is absent
            or greater than 9. A wider field pads on the right with zeros.
@@ -227,7 +318,7 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
         if (spec == 'N') {
             int pad_kind = 0;
             for (size_t f = i + 1; f < width_start; f++)
-                if (fmt[f] == '-' || fmt[f] == '_' || fmt[f] == '0')
+                if (fmt[f] == '-' || fmt[f] == '_' || fmt[f] == '0' || fmt[f] == '+')
                     pad_kind = fmt[f];
             char prefix[16];
             snprintf (prefix, sizeof prefix, "%09ld", nsec < 0 ? 0 : nsec);
@@ -292,14 +383,23 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
         /* A field width on a single conversion (%5d, %_5m, %10A, %^10b):
            musl's strftime drops widths, so pad here as GNU does. Numbers
            pad with '0' (%e with spaces) unless '_' asks for spaces or '-'
-           for none; names pad with spaces ('0' gives zeros). */
-        if (width_start < k && width > 0 && width < 1024 && spec
+           for none; names pad with spaces ('0' gives zeros). %+e has no
+           width but still zero-pads, unlike %e. */
+        int plus_bare_e = (spec == 'e' && last_pad == '+' &&
+                           !(width_start < k && width > 0));
+        if (plus_bare_e)
+            width = 2;
+        if (((width_start < k && width > 0) || plus_bare_e) && width < 1024 && spec
             && strchr ("aAbBCdegGhHIjmMpuUVwWyY", spec)) {
             char tbuf[256], pbuf[1280];
             int pad_flag = 0;
             int numeric = strchr ("CdegGHIjmMuUVwWyY", spec) != NULL;
             for (size_t f = i + 1; f < width_start; f++)
-                if (fmt[f] == '-' || fmt[f] == '_' || fmt[f] == '0') pad_flag = fmt[f];
+                if (fmt[f] == '-' || fmt[f] == '_' || fmt[f] == '0' || fmt[f] == '+')
+                    pad_flag = fmt[f];
+            /* '+' on a non-year field is zero-padding, the same as '0'. */
+            if (pad_flag == '+')
+                pad_flag = '0';
             bd_strftime_one (spec, tm, tbuf, sizeof tbuf);
             char *v = tbuf;
             if (numeric) {
@@ -335,9 +435,16 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
         if (spec == 's') {
             char sbuf[32];
             int w = (width_start < k && width > 0) ? (int) width : 0;
-            if (minus_flag || w == 0)
+            int zpad = zero_flag;
+            int nopad = minus_flag;
+            /* '+' is zero-padding when it is the last padding flag. */
+            if (last_pad == '+') {
+                zpad = 1;
+                nopad = 0;
+            }
+            if (nopad || w == 0)
                 snprintf (sbuf, sizeof sbuf, "%lld", (long long) t);
-            else if (zero_flag)
+            else if (zpad)
                 snprintf (sbuf, sizeof sbuf, "%0*lld", w, (long long) t);
             else
                 snprintf (sbuf, sizeof sbuf, "%*lld", w, (long long) t);
@@ -414,12 +521,19 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
            and an explicit width overrides the default 2. */
         if (spec == 'k' || spec == 'l') {
             int h = tm->tm_hour;
+            int zpad = zero_flag;
+            int nopad = minus_flag;
             if (spec == 'l') { h %= 12; if (h == 0) h = 12; }
             int w = (width_start < k && width > 0) ? (int) width : 2;
             char hbuf[32];
-            if (minus_flag)
+            /* '+' is zero-padding when it is the last padding flag. */
+            if (last_pad == '+') {
+                zpad = 1;
+                nopad = 0;
+            }
+            if (nopad)
                 snprintf (hbuf, sizeof hbuf, "%d", h);
-            else if (zero_flag)
+            else if (zpad)
                 snprintf (hbuf, sizeof hbuf, "%0*d", w, h);
             else
                 snprintf (hbuf, sizeof hbuf, "%*d", w, h);
@@ -448,14 +562,30 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
             }
         }
 
-        /* A conversion strftime implements, copied verbatim so flags such
-           as %-d still reach it. */
+        /* A conversion strftime implements, copied so flags such as %-d
+           still reach it. '+' is not a libc flag (glibc prints it
+           literally); drop it, since a year field was already rendered
+           and any other field has already been zero-padded. */
         if (spec && strchr ("aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%", spec)) {
             size_t runlen = k - i + 1;
-            if (bd_buf_append (&out, &cap, &j, fmt + i, runlen) < 0) {
+            char *run = malloc (runlen + 1);
+            size_t n = 0;
+            if (!run) {
                 free (out);
                 return NULL;
             }
+            for (size_t p = i; p <= k; p++) {
+                if (fmt[p] == '+')
+                    continue;
+                run[n++] = fmt[p];
+            }
+            run[n] = '\0';
+            if (bd_buf_append (&out, &cap, &j, run, n) < 0) {
+                free (run);
+                free (out);
+                return NULL;
+            }
+            free (run);
             i = k;
             continue;
         }
@@ -1061,7 +1191,7 @@ char *date_doc[] = {
     "    --rfc-3339=FMT",
     "                 print GNU RFC 3339 form; FMT is date, seconds, ns",
     "    +FORMAT      strftime(3) format plus GNU %N with an optional width, %q, %:z/%::z/%:::z,",
-    "                 case-fold %^X/%#X, and zero-padded %0k/%0l forms",
+    "                 case-fold %^X/%#X, the + year flag (%+4Y, %+6Y), and zero-padded %0k/%0l forms",
     "                 Default: %a %b %e %T %Z %Y",
     (char *)NULL
 };

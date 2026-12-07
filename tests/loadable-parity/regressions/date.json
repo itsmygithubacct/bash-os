@@ -360,6 +360,15 @@
       "script": "export LC_ALL=C TZ=America/New_York\ndate -d '2026-03-07 12:00 tomorrow' '+%F %T %Z %s'\ndate -d '2026-03-07 02:30 tomorrow' '+%F %T %Z %s'\ndate -d '2026-03-07 02:30 1 day' '+%F %T %Z %s'\ndate -d '2026-03-07 02:30 next day' '+%F %T %Z %s'\nTZ=Europe/Berlin date -d '2026-03-28 02:30 1 day' '+%F %T %Z'\nTZ=America/New_York date -d '2026-10-31 01:30 1 day' '+%F %T %Z %s'",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r87-a1-010-plus-flag",
+      "kind": "parity",
+      "purpose": "The + flag zero-pads and signs a year wider than its default. Zero and space flags, and a bare %+, stay as they were.",
+      "requires": ["date"],
+      "script": "export LC_ALL=C TZ=UTC\ndate -d 2026-01-04 '+%04Y|%_6Y'\ndate -d 2026-01-04 '+%+4Y'\ndate -d 2026-01-04 '+%+6Y'\ndate -d 2026-01-04 '+%+C'\ndate -d 2026-01-04 '+%+Y'\ndate -d 2026-01-04 '+%+'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
