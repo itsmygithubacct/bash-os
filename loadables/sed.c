@@ -103,6 +103,7 @@
 
 #include "loadables.h"
 #include "text-ctype.h"
+#include "bracket-class.h"
 #include "quit.h"
 #include "trap.h"
 
@@ -130,6 +131,7 @@ static int bs_nsegs, bs_cap_segs;
 static const char *bs_script_base;
 static size_t bs_script_len;
 static const char *bs_re_error;     /* last regex compiler message */
+static int bs_re_panic;              /* a refusal that makes sed exit 4 */
 
 static int
 bs_seg_add (size_t off, const char *file, int expr)
@@ -930,6 +932,12 @@ bs_compile_re (regex_t *re, const char *pat, size_t len, int flags, bs_prog **pr
     bs_prog *prog = NULL;
     *prog_out = NULL;
     bs_re_error = NULL;
+    /* GNU sed rejects "[:space:]" written for "[[:space:]]" (exit 4). */
+    if (bracket_class_confusing (pat, len)) {
+        builtin_error ("%s", BRACKET_CLASS_MSG);
+        bs_re_panic = 1;
+        return -2;
+    }
     int guard = bs_regex_guard (pat, len, flags, &prog);
     if (guard < 0) {
         free (prog);
@@ -1840,6 +1848,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
     int depth = 0;
     bs_prog_made = 0;
     bs_unsafe_n = 0;
+    bs_re_panic = 0;
     bs_cmd *cmds = calloc ((size_t) cap + 1, sizeof *cmds);
     if (!cmds) return -1;
     const char *p = script;
@@ -2429,6 +2438,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
     *out_cmds = cmds; *out_n = n;
     return 0;
 err:
+    if (bs_re_panic) status = -4;
     for (int i = 0; i <= n; i++) bs_cmd_free (&cmds[i]);
     free (cmds);
     return status;

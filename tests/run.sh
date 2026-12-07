@@ -191,6 +191,7 @@ check 'awk empty statement as a loop or if body (r90-a3-001)' bash tests/r90-a3-
 check 'awk newline after a comma (r90-a3-002)' bash tests/r90-a3-002.sh out/bash
 check 'awk comparison after cmd | getline (r90-a3-003)' bash tests/r90-a3-003.sh out/bash
 check 'awk literal { outside an interval (r90-a3-004)' bash tests/r90-a3-004.sh out/bash
+check 'grep/sed bare [:class:] diagnosed (r91-a3-001)' bash tests/r91-a3-001.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"

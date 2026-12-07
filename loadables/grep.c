@@ -73,6 +73,7 @@
 
 #include "loadables.h"
 #include "text-ctype.h"
+#include "bracket-class.h"
 
 /* REG_STARTEND lets regexec see a whole line while matching a part of it,
    so \< and \b know the character before the part and a NUL inside the
@@ -2146,6 +2147,15 @@ bg_setup (bg_opts *o)
         { builtin_error ("PCRE2 match allocation failed"); return -1; }
         return 0;
     }
+
+    /* GNU grep rejects "[:space:]" written for "[[:space:]]". */
+    if (!o->Fflag)
+        for (int i = 0; i < o->n_arms; i++)
+            if (bracket_class_confusing (o->arms[i].s, o->arms[i].n))
+            {
+                builtin_error ("%s", BRACKET_CLASS_MSG);
+                return -1;
+            }
 
     /* Every arm a literal (as given with -F, or with no operator, or an
        alternation of literals): the fixed-string search. */
