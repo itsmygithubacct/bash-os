@@ -565,6 +565,8 @@ typedef struct {
     int carry_rev;         /* it searched backward */
     char carry_pat[128];
     char search_opts[16];  /* --search-options: modifiers for every search */
+    char every_cmd[128];   /* ++CMD, or +CMD typed in the session: run for
+                              every file examined after the first */
 } bl_less_opts;
 
 /* Search highlighting while a page is drawn (a4-120): the pattern, and
@@ -3710,6 +3712,14 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             top = bl_end_top (ls, rows, o, cols);
             follow = 1;
         }
+        else if (c == '+') {
+            /* +CMD is run each time a file is examined from now on, as in
+               less 668 (r93-a2-019). */
+            char cmd[sizeof o->every_cmd - 1];
+            if (bl_prompt_line (tty, "+", cmd, sizeof cmd) == 0)
+                snprintf (o->every_cmd, sizeof o->every_cmd, "+%s", cmd);
+            if (have_termios) tcsetattr (tty, TCSANOW, &raw);
+        }
         else if (c == 'Z') {
             /* ZZ leaves, as in vi (a4-102). */
             if (bl_less_key (tty) == 'Z') break;
@@ -4519,9 +4529,10 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
         if (!end_options && !strcmp (w, "--") && !in_env) { end_options = 1; continue; }
         if (!end_options && w[0] == '+')
         {
-            /* +CMD: +G the end, +N or +Ng line N, +/PAT the first match;
-               ++CMD applies to every file, as one file is shown here. */
+            /* +CMD: +G the end, +N or +Ng line N, +/PAT the first match,
+               in the first file; ++CMD in every file (r93-a2-019). */
             const char *cmd = w + 1 + (w[1] == '+');
+            if (w[1] == '+') snprintf (o->every_cmd, sizeof o->every_cmd, "+%s", cmd);
             if (!strcmp (cmd, "F")) o->follow = o->start_end = 1;
             else if (!strcmp (cmd, "G") || !strcmp (cmd, ">")) o->start_end = 1;
             else if (isdigit ((unsigned char) cmd[0]))
@@ -4867,6 +4878,23 @@ bl_less_usage (void)
     puts ("                  d, u, s for bold, underline and standout text");
 }
 
+/* The files examined after the first one start where ++CMD, or a +CMD
+   typed in the session, says, not where +CMD, -p or +/PAT said for the
+   first (r93-a2-019). */
+static void
+bl_less_every (bl_less_opts *o)
+{
+    char cmd[sizeof o->every_cmd], *word = cmd;
+    int none = 0;
+    o->start_end = o->follow = 0;
+    o->start_line = o->start_pct = 0;
+    free (o->pattern);
+    o->pattern = NULL;
+    if (!o->every_cmd[0]) return;
+    snprintf (cmd, sizeof cmd, "%s", o->every_cmd);
+    bl_less_parse (o, &word, 1, 1, NULL, &none);
+}
+
 int
 less_builtin (WORD_LIST *list)
 {
@@ -4976,6 +5004,7 @@ less_builtin (WORD_LIST *list)
     }
     else if (!drain) {
         bl_files pages = { files, nfiles, 0, owned };
+        int examined = 0;
         for (;;) {
             FILE *stream = NULL;
             if (pages.count && bl_less_skip_directory (pages.names[pages.index], o.force)) {
@@ -5034,6 +5063,7 @@ less_builtin (WORD_LIST *list)
             }
             /* The file shown before the next one is :e #'s file. */
             char *viewed = pages.count ? strdup (pages.names[pages.index]) : NULL;
+            if (examined++) bl_less_every (&o);
             int again = bl_interactive (&ls, &o, &pages, &stream);
             if (again && viewed && pages.count
                 && (pages.index >= pages.count || strcmp (pages.names[pages.index], viewed)))

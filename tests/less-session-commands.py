@@ -12,7 +12,8 @@ a missing file (r92-a2-009), a -S match shifted into view
 and LESS_COLUMNS (r92-a2-015), binary lesskey files (r92-a2-016);
 ^W and --search-options=W (r93-a2-005), ^F (r93-a2-006),
 ESC-n and ESC-N (r93-a2-007), -j with g and % (r93-a2-008), bracket
-matching (r93-a2-012), M (r93-a2-013).
+matching (r93-a2-012), M (r93-a2-013), +CMD and ++CMD
+(r93-a2-019).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -583,6 +584,42 @@ class LessSessionCommands(unittest.TestCase):
 
     def test_mark_bottom_status_column(self):
         self.assertRegex(run_less("less -J big.txt", ["5g", "Mb"], self.root), r"b +line 11")
+
+    # r93-a2-019: +CMD (and -p) is for the first file, ++CMD for every
+    # file; +CMD typed in the session is for every file examined later.
+    def test_plus_command_first_file_only(self):
+        self.assertEqual(self.pos([":n"], "less +G s1.txt big.txt"),
+                         "big.txt (file 2 of 2) lines 1-7/60")
+        self.assertEqual(self.pos([], "less +30 big.txt s1.txt"),
+                         "big.txt (file 1 of 2) lines 30-36/60")
+
+    def test_plus_plus_command_every_file(self):
+        self.assertEqual(self.pos([":n"], "less ++G s1.txt big.txt"),
+                         "big.txt (file 2 of 2) lines 54-60/60")
+        self.assertEqual(self.pos([":n"], "less ++/beta s1.txt s2.txt"),
+                         "s2.txt (file 2 of 2) lines 2-2/2")
+
+    def test_pattern_first_file_only(self):
+        self.assertEqual(self.pos([":n"], "less -p beta s1.txt s2.txt"),
+                         "s2.txt (file 2 of 2) lines 1-2/2")
+
+    def test_plus_typed_in_session(self):
+        self.assertEqual(self.pos(["+G\r", ":n"], "less s1.txt big.txt"),
+                         "big.txt (file 2 of 2) lines 54-60/60")
+        self.assertEqual(self.pos(["+30\r", ":n"], "less s1.txt big.txt"),
+                         "big.txt (file 2 of 2) lines 30-36/60")
+
+    def test_plus_typed_keeps_current_file(self):
+        self.assertEqual(self.pos(["+G\r"], "less s1.txt big.txt"),
+                         "s1.txt (file 1 of 2) lines 1-3/3")
+
+    def test_plus_typed_on_going_back(self):
+        self.assertEqual(self.pos(["+G\r", ":n", ":p"], "less big.txt s1.txt"),
+                         "big.txt (file 1 of 2) lines 54-60/60")
+
+    def test_plus_typed_replaces_plus_plus(self):
+        self.assertEqual(self.pos(["+g\r", ":n"], "less ++G s1.txt big.txt"),
+                         "big.txt (file 2 of 2) lines 1-7/60")
 
 if __name__ == "__main__":
     unittest.main()
