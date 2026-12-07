@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /* lsof.c — list open files via /proc, in lsof 4.99's columns.
  *
- *   lsof [-alnPRtw] [-p PIDS] [-u USERS] [-c CMD] [-d FDS] [-o[N]] [-i [SPEC]]
- *        [-s PROTO:STATES] [-F [FIELDS]] [+c W] [+d DIR] [+D DIR] [--] [FILE...]
+ *   lsof [-aEglnNOPQRtUVwx] [-p PIDS] [-u USERS] [-c CMD] [-d FDS] [-g [PGIDS]]
+ *        [-o[N]] [-i [SPEC]] [-s TCP:STATES] [-S [SEC]] [-T [KEYS]] [-F [FIELDS]]
+ *        [+|-E] [+|-L [N]] [+|-r [T[cN][mFMT]]] [+f[gG]] [+c W] [+d DIR] [+D DIR]
+ *        [-x [fl]] [--] [FILE...]
  *
  * Output: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME, with the
  * widths computed over the listed rows as lsof does. Each process gives
@@ -47,6 +49,7 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/xattr.h>
+#include <time.h>
 
 #include "loadables.h"
 
@@ -55,13 +58,14 @@
 /* ---- options and selection items ---------------------------------- */
 
 typedef struct { long lo, hi; char name[8]; int excl; } bl_fdspec;
-typedef struct { char *text; regex_t re; int is_re; int excl; int found; } bl_cmdspec;
+typedef struct { char *text; char *shown; regex_t re; int is_re; int excl; int found; } bl_cmdspec;
 typedef struct {
     int fam;                 /* 0, 4 or 6 */
     int proto;               /* 0, IPPROTO_TCP or IPPROTO_UDP */
     int has_host; int host_v6; unsigned char host[16];
     int nports; unsigned lo[16], hi[16];
     int found;
+    char *arg;               /* -V, the address as given; NULL is bare -i */
 } bl_ispec;
 typedef struct { dev_t dev; ino_t ino; int fswide; char *name; char *sockpath; int found; } bl_item;
 
@@ -72,7 +76,34 @@ typedef struct {
     int pids[BL_MAX_ITEMS], pid_excl[BL_MAX_ITEMS], pid_found[BL_MAX_ITEMS];
     int n_pids, n_pid_excl;
     uid_t uids[BL_MAX_ITEMS], uid_excl[BL_MAX_ITEMS]; int uid_found[BL_MAX_ITEMS];
+    char *uid_name[BL_MAX_ITEMS];
     int n_uids, n_uid_excl;
+    int pgid_col;
+    int pgids[BL_MAX_ITEMS], pgid_excl[BL_MAX_ITEMS], pgid_found[BL_MAX_ITEMS];
+    int n_pgids, n_pgid_excl;
+    int link_col;            /* +L shows NLINK; -L clears it (last one wins) */
+    int have_link_sel;       /* +L followed by a number: nlink less than link_limit */
+    unsigned long link_limit;
+    int sel_unix;            /* -U */
+    int sel_nfs;             /* -N */
+    int nfs_found;
+    int repeat_mode;         /* 0 off, 1 endless -r, 2 +r until nothing is listed */
+    int repeat_secs;         /* delay; 0 does not repeat */
+    int repeat_count;        /* c<N>, 0 means no limit */
+    char *repeat_fmt;        /* m<fmt> for the marker; NULL is ======= */
+    int saw_tcp;             /* -T was given; otherwise state is shown */
+    int tcp_info;            /* bits: 1 state, 2 queues, 4 flags, 8 windows */
+    int endpoint;            /* 0, 1 -E, 2 +E */
+    int portmap;             /* +M */
+    int direct_stat;         /* -O: stat directly, which this loadable already does */
+    int stat_secs;           /* -S, clamped to at least 2 when given */
+    int quiet_search;        /* -Q: a missed search is not a failure */
+    int verbose_search;      /* -V */
+    int file_flags;          /* +fg / +fG column */
+    int file_flag_hex;       /* last of g/G was G */
+    int path_mode;           /* 0 default, 1 -f simple files, 2 +f file systems */
+    int xover;               /* 1 cross mounts, 2 follow symlinks */
+    int saw_x, saw_dirwalk;
     bl_cmdspec cmds[64]; int n_cmds, n_cmd_incl;
     bl_fdspec fds[BL_MAX_ITEMS]; int n_fds, n_fd_incl;
     bl_ispec inet[32]; int n_inet;
@@ -80,6 +111,8 @@ typedef struct {
     bl_item *items; size_t n_items, cap_items;
     int n_name_args;         /* FILE operands and +d/+D, found or not */
 } bl_opts;
+
+enum { BL_TCP_STATE = 1, BL_TCP_QUEUE = 2, BL_TCP_FLAGS = 4, BL_TCP_WIN = 8 };
 
 /* ---- socket tables -------------------------------------------------- */
 
@@ -515,7 +548,8 @@ bl_read_fdinfo (int pid, const char *fd, bl_row *r, long long *pos, int *have_po
         long long v; unsigned long fl;
         if (sscanf (line, "pos: %lld", &v) == 1) { *pos = v; *have_pos = 1; }
         else if (sscanf (line, "flags: %lo", &fl) == 1) {
-            int mode = (int) (fl & O_ACCMODE);
+            /* Low two bits only. musl's O_ACCMODE also includes O_PATH. */
+            int mode = (int) (fl & 3);
             r->acc = mode == O_RDONLY ? 'r' : mode == O_WRONLY ? 'w' : 'u';
             r->flags = fl; r->have_flags = 1;
         } else if (anon && !strcmp (anon, "eventfd") && sscanf (line, "eventfd-id: %lld", &v) == 1)
@@ -624,6 +658,15 @@ bl_format_inet_addr (const bl_opts *o, char *out, size_t n, int v6, const unsign
     snprintf (out, n, "%s:%s", host, serv);
 }
 
+/* Default (no -T) is lsof's -Ts: the TCP or UNIX state. -T alone clears
+   that. -T with keys starts from nothing and adds the keys that were named. */
+static int
+bl_tcp_on (const bl_opts *o, int bit)
+{
+    if (!o->saw_tcp) return bit == BL_TCP_STATE;
+    return (o->tcp_info & bit) != 0;
+}
+
 static void
 bl_socket_row (const bl_opts *o, bl_row *r, const char *fdpath, unsigned long long ino,
                const struct stat *st, long long pos)
@@ -650,12 +693,23 @@ bl_socket_row (const bl_opts *o, bl_row *r, const char *fdpath, unsigned long lo
         } else
             snprintf (name, sizeof name, "%s", l);
         r->fname = bl_safe (name);
-        if (s->kind == BS_TCP) {
+        if (s->kind == BS_TCP)
             snprintf (r->state, sizeof r->state, "%s", bl_tcp_state (s->state));
-            char full[sizeof name + 32];
-            snprintf (full, sizeof full, "%s (%s)", name, r->state);
+        char extra[96];
+        size_t eu = 0;
+        extra[0] = '\0';
+        if (s->kind == BS_TCP && bl_tcp_on (o, BL_TCP_STATE) && r->state[0])
+            eu += (size_t) snprintf (extra + eu, sizeof extra - eu, "%s", r->state);
+        if (s->kind == BS_TCP && bl_tcp_on (o, BL_TCP_QUEUE) && r->have_q)
+            eu += (size_t) snprintf (extra + eu, sizeof extra - eu, "%sQR=%lu QS=%lu",
+                                    eu ? " " : "", r->rxq, r->txq);
+        if (eu) {
+            char full[sizeof name + 96];
+            snprintf (full, sizeof full, "%s (%s)", name, extra);
             bl_set_name (r, full);
-        } else {
+        } else if (s->kind == BS_TCP)
+            bl_set_name (r, name);
+        else {
             char full[sizeof name + 32];
             snprintf (full, sizeof full, "%s ", name);
             bl_set_name (r, full);
@@ -674,7 +728,10 @@ bl_socket_row (const bl_opts *o, bl_row *r, const char *fdpath, unsigned long lo
         char base[4400], full[4500];
         if (s->path) snprintf (base, sizeof base, "%s type=%s", s->path, ty);
         else snprintf (base, sizeof base, "type=%s", ty);
-        snprintf (full, sizeof full, "%s (%s)", base, stn);
+        if (bl_tcp_on (o, BL_TCP_STATE))
+            snprintf (full, sizeof full, "%s (%s)", base, stn);
+        else
+            snprintf (full, sizeof full, "%s", base);
         r->fname = bl_safe (base);
         bl_set_name (r, full);
         r->utype = ty;
@@ -834,6 +891,61 @@ bl_cmd_matches (const bl_cmdspec *c, const char *comm)
 {
     if (c->is_re) return regexec (&c->re, comm, 0, NULL, 0) == 0;
     return !strncmp (comm, c->text, strlen (c->text));
+}
+
+/* NFS mounts, refreshed with the socket tables so -N follows a remount. */
+static dev_t *bl_nfs_devs;
+static size_t bl_n_nfs, bl_cap_nfs;
+static int bl_nfs_loaded;
+
+static void
+bl_load_nfs (void)
+{
+    if (bl_nfs_loaded) return;
+    bl_nfs_loaded = 1;
+    FILE *f = fopen ("/proc/self/mountinfo", "r");
+    if (!f) return;
+    char line[1024];
+    while (fgets (line, sizeof line, f)) {
+        unsigned maj, min;
+        if (sscanf (line, "%*d %*d %u:%u", &maj, &min) != 2) continue;
+        char *sep = strstr (line, " - ");
+        if (!sep) continue;
+        char fstype[64];
+        if (sscanf (sep + 3, "%63s", fstype) != 1) continue;
+        if (strcmp (fstype, "nfs") && strcmp (fstype, "nfs4")) continue;
+        if (bl_n_nfs == bl_cap_nfs) {
+            size_t cap = bl_cap_nfs ? bl_cap_nfs * 2 : 8;
+            dev_t *v = realloc (bl_nfs_devs, cap * sizeof *v);
+            if (!v) break;
+            bl_nfs_devs = v; bl_cap_nfs = cap;
+        }
+        bl_nfs_devs[bl_n_nfs++] = makedev (maj, min);
+    }
+    fclose (f);
+}
+
+static void
+bl_free_nfs (void)
+{
+    free (bl_nfs_devs);
+    bl_nfs_devs = NULL; bl_n_nfs = bl_cap_nfs = 0; bl_nfs_loaded = 0;
+}
+
+static int
+bl_is_nfs (const bl_row *r)
+{
+    if (!r->have_devnum) return 0;
+    bl_load_nfs ();
+    for (size_t i = 0; i < bl_n_nfs; i++)
+        if (r->devnum == (unsigned long long) bl_nfs_devs[i]) return 1;
+    return 0;
+}
+
+static int
+bl_is_unix (const bl_row *r)
+{
+    return r->sock && r->sock->kind == BS_UNIX;
 }
 
 static int
@@ -1023,11 +1135,55 @@ bl_szoff_text (const bl_row *r, char *buf, size_t n)
     return buf;
 }
 
+/* +fg abbreviations, in the order lsof 4.99 prints them. +fG is the hex form
+   and the last of g and G decides which. The bits are the kernel's, which
+   fdinfo prints: a 64-bit libc defines O_LARGEFILE as 0. */
+static void
+bl_flag_text (const bl_opts *o, const bl_row *r, char *buf, size_t n)
+{
+    enum {
+        B_CREAT = 00000100, B_EXCL = 00000200, B_NOCTTY = 00000400, B_TRUNC = 00001000,
+        B_APPEND = 00002000, B_NONBLOCK = 00004000, B_DSYNC = 00010000, B_ASYNC = 00020000,
+        B_DIRECT = 00040000, B_LARGEFILE = 00100000, B_DIRECTORY = 00200000,
+        B_NOFOLLOW = 00400000, B_NOATIME = 01000000, B_CLOEXEC = 02000000,
+        B_SYNC = 04010000, B_TMPFILE = 020200000
+    };
+    buf[0] = '\0';
+    if (!o->file_flags || !r->have_flags || n < 2) return;
+    if (o->file_flag_hex) {
+        snprintf (buf, n, "0x%lx;0x0", r->flags);
+        return;
+    }
+    unsigned long fl = r->flags;
+    struct { unsigned long bit; const char *name; int kind; } tab[] = {
+        { 0, "W", 1 }, { 0, "RW", 2 },
+        { B_CREAT, "CR", 0 }, { B_EXCL, "EXCL", 0 }, { B_NOCTTY, "NTTY", 0 },
+        { B_TRUNC, "TR", 0 }, { B_APPEND, "AP", 0 }, { B_NONBLOCK, "ND", 0 },
+        { B_SYNC, "SYN", 0 }, { B_ASYNC, "ASYN", 0 }, { B_DIRECT, "DIR", 0 },
+        { B_DIRECTORY, "DTY", 0 }, { B_NOFOLLOW, "NFLK", 0 }, { B_NOATIME, "NATM", 0 },
+        { B_DSYNC, "DSYN", 0 }, { B_LARGEFILE, "LG", 0 }, { B_CLOEXEC, "CX", 0 },
+        { B_TMPFILE, "TMPF", 0 },
+    };
+    int acc = (int) (fl & 3);
+    size_t u = 0;
+    for (size_t i = 0; i < sizeof tab / sizeof tab[0] && u + 1 < n; i++) {
+        int on = 0;
+        if (tab[i].kind == 1) on = acc == O_WRONLY;
+        else if (tab[i].kind == 2) on = acc == O_RDWR;
+        else if (tab[i].bit == B_SYNC) on = (fl & B_SYNC) == B_SYNC;
+        else if (tab[i].bit == B_DSYNC) on = (fl & B_DSYNC) != 0 && (fl & B_SYNC) != B_SYNC;
+        else if (tab[i].bit == B_TMPFILE) on = (fl & B_TMPFILE) == B_TMPFILE;
+        else on = (fl & tab[i].bit) != 0;
+        if (!on) continue;
+        u += (size_t) snprintf (buf + u, n - u, "%s%s", u ? "," : "", tab[i].name);
+    }
+}
+
 static void
 bl_print_table (const bl_opts *o, const bl_table *t)
 {
-    size_t cw = 7, pw = 3, rw = 4, uw = 4, fw = 0, tw = 4, dw = 6, sw = 8, nw = 4;
-    char cmd[64], num[32], szoff[32];
+    size_t cw = 7, pw = 3, rw = 4, gw = 4, uw = 4, fw = 0, tw = 4, flagw = 9, dw = 6, sw = 8, lkw = 5, nw = 4;
+    char cmd[64], num[32], szoff[32], flags[128];
     const char *sztitle = bl_show_offset ? "OFFSET" : "SIZE/OFF";
     sw = strlen (sztitle);
     if (o->numeric_uid) uw = 8;
@@ -1036,36 +1192,50 @@ bl_print_table (const bl_opts *o, const bl_table *t)
         const bl_proc *p = bl_table_proc (t, r->pid);
         if (!p) continue;
         bl_cmd_text (o, p->comm, cmd, sizeof cmd);
+        bl_flag_text (o, r, flags, sizeof flags);
         size_t l;
         if ((l = strlen (cmd)) > cw) cw = l;
         if ((l = (size_t) snprintf (num, sizeof num, "%d", p->pid)) > pw) pw = l;
         if ((l = (size_t) snprintf (num, sizeof num, "%d", p->ppid)) > rw) rw = l;
+        if ((l = (size_t) snprintf (num, sizeof num, "%d", p->pgid)) > gw) gw = l;
         if ((l = strlen (bl_user (o, p))) > uw) uw = l;
         if ((l = strlen (r->fd)) > fw) fw = l;
         if ((l = strlen (r->type)) > tw) tw = l;
+        if ((l = strlen (flags)) > flagw) flagw = l;
         if ((l = strlen (r->dev)) > dw) dw = l;
         if ((l = strlen (bl_szoff_text (r, szoff, sizeof szoff))) > sw) sw = l;
+        if (r->have_nlink && (l = (size_t) snprintf (num, sizeof num, "%lu", r->nlink)) > lkw) lkw = l;
         if ((l = strlen (r->node)) > nw) nw = l;
     }
     printf ("%-*s %*s", (int) cw, "COMMAND", (int) pw, "PID");
     if (o->ppid_col) printf (" %*s", (int) rw, "PPID");
+    if (o->pgid_col) printf (" %*s", (int) gw, "PGID");
     /* The title is right-justified; names under it are left-justified. */
     printf (" %*s", (int) uw, "USER");
-    printf (" %*s   %*s %*s %*s %*s NAME\n", (int) fw, "FD", (int) tw, "TYPE", (int) dw, "DEVICE",
-            (int) sw, sztitle, (int) nw, "NODE");
+    printf (" %*s   %*s", (int) fw, "FD", (int) tw, "TYPE");
+    if (o->file_flags) printf (" %*s", (int) flagw, "FILE-FLAG");
+    printf (" %*s %*s", (int) dw, "DEVICE", (int) sw, sztitle);
+    if (o->link_col) printf (" %*s", (int) lkw, "NLINK");
+    printf (" %*s NAME\n", (int) nw, "NODE");
     for (size_t i = 0; i < t->n; i++) {
         const bl_row *r = &t->v[i];
         const bl_proc *p = bl_table_proc (t, r->pid);
         if (!p) continue;
         bl_cmd_text (o, p->comm, cmd, sizeof cmd);
+        bl_flag_text (o, r, flags, sizeof flags);
         printf ("%-*s %*d", (int) cw, cmd, (int) pw, p->pid);
         if (o->ppid_col) printf (" %*d", (int) rw, p->ppid);
+        if (o->pgid_col) printf (" %*d", (int) gw, p->pgid);
         if (o->numeric_uid) printf (" %*s", (int) uw, bl_user (o, p));
         else printf (" %-*s", (int) uw, bl_user (o, p));
-        printf (" %*s%c%c %*s %*s %*s %*s %s\n", (int) fw, r->fd, r->acc, r->lock,
-                (int) tw, r->type, (int) dw, r->dev, (int) sw, bl_szoff_text (r, szoff, sizeof szoff),
-                (int) nw, r->node,
-                r->name ? r->name : "");
+        printf (" %*s%c%c %*s", (int) fw, r->fd, r->acc, r->lock, (int) tw, r->type);
+        if (o->file_flags) printf (" %*s", (int) flagw, flags);
+        printf (" %*s %*s", (int) dw, r->dev, (int) sw, bl_szoff_text (r, szoff, sizeof szoff));
+        if (o->link_col) {
+            if (r->have_nlink) printf (" %*lu", (int) lkw, r->nlink);
+            else printf (" %*s", (int) lkw, "");
+        }
+        printf (" %*s %s\n", (int) nw, r->node, r->name ? r->name : "");
     }
 }
 
@@ -1136,7 +1306,14 @@ bl_parse_users (bl_opts *o, const char *arg)
         uid_t *list = excl ? o->uid_excl : o->uids;
         int *n = excl ? &o->n_uid_excl : &o->n_uids;
         if (*n >= BL_MAX_ITEMS) { builtin_error ("too many -u users"); return -1; }
-        list[(*n)++] = u;
+        list[*n] = u;
+        if (!excl) {
+            int digits = 1;
+            for (const char *p = t + excl; *p; p++)
+                if (!isdigit ((unsigned char) *p)) digits = 0;
+            if (!digits && !(o->uid_name[*n] = strdup (t + excl))) return -1;
+        }
+        (*n)++;
     }
     return 0;
 }
@@ -1149,6 +1326,7 @@ bl_parse_cmd (bl_opts *o, const char *arg)
     memset (c, 0, sizeof *c);
     c->excl = *arg == '^';
     const char *s = arg + c->excl;
+    if (!(c->shown = strdup (s))) return -1;
     size_t l = strlen (s);
     if (l >= 2 && s[0] == '/') {
         const char *end = strrchr (s, '/');
@@ -1262,6 +1440,7 @@ bl_parse_inet (bl_opts *o, const char *arg)
         s += strlen (s);
     }
     if (*s) { builtin_error ("unknown protocol name (%s) in: -i %s", s, arg); return -1; }
+    if (arg && *arg && !(q->arg = strdup (arg))) return -1;
     o->n_inet++;
     return 0;
 }
@@ -1310,12 +1489,43 @@ bl_add_item (bl_opts *o, dev_t dev, ino_t ino, int fswide, const char *name)
    are still recorded (FTW_DNR), and any other opendir failure ends the walk as
    nftw does.  DEPTH_ONE stops after the root's own entries (+d).
    Returns 0, 1 when the walk was cut short, or -1 on allocation failure. */
+/* dev/ino pairs already descended, so -x l cannot loop on a symlink cycle. */
+static struct { dev_t dev; ino_t ino; } *bl_seen;
+static size_t bl_n_seen, bl_cap_seen;
+
 static int
-bl_walk (bl_opts *o, const char *path, int level, int depth_one)
+bl_seen_dir (dev_t dev, ino_t ino)
+{
+    for (size_t i = 0; i < bl_n_seen; i++)
+        if (bl_seen[i].dev == dev && bl_seen[i].ino == ino) return 1;
+    if (bl_n_seen == bl_cap_seen) {
+        size_t cap = bl_cap_seen ? bl_cap_seen * 2 : 32;
+        void *v = realloc (bl_seen, cap * sizeof *bl_seen);
+        if (!v) return 1;
+        bl_seen = v; bl_cap_seen = cap;
+    }
+    bl_seen[bl_n_seen].dev = dev; bl_seen[bl_n_seen].ino = ino; bl_n_seen++;
+    return 0;
+}
+
+static void
+bl_free_seen (void)
+{
+    free (bl_seen);
+    bl_seen = NULL; bl_n_seen = bl_cap_seen = 0;
+}
+
+static int
+bl_walk (bl_opts *o, const char *path, int level, int depth_one, dev_t rootdev, int have_root)
 {
     struct stat st;
-    if (lstat (path, &st) != 0)
+    int follow = (o->xover & 2) != 0;
+    if ((follow ? stat : lstat) (path, &st) != 0)
         return level == 0 || (errno != ENOENT && errno != EACCES) ? 1 : 0;
+    /* +d/+D stay on the starting file system unless -x or -xf. A mount point's
+       stat is the other file system, so it is not recorded and not descended. */
+    if (have_root && !(o->xover & 1) && st.st_dev != rootdev)
+        return 0;
     if (!S_ISDIR (st.st_mode))
         return bl_add_item (o, st.st_dev, st.st_ino, 0, path) < 0 ? -1 : 0;
     DIR *d = opendir (path);
@@ -1324,7 +1534,7 @@ bl_walk (bl_opts *o, const char *path, int level, int depth_one)
     if (bl_add_item (o, st.st_dev, st.st_ino, 0, path) < 0) { if (d) closedir (d); return -1; }
     if (!d)
         return 0;
-    if (depth_one && level >= 1) { closedir (d); return 0; }
+    if (bl_seen_dir (st.st_dev, st.st_ino) || (depth_one && level >= 1)) { closedir (d); return 0; }
     /* Read the whole directory first so deep trees do not use one fd per level. */
     char **names = NULL;
     size_t n = 0, cap = 0;
@@ -1349,7 +1559,7 @@ bl_walk (bl_opts *o, const char *path, int level, int depth_one)
         char *child = malloc (len);
         if (!child) { rc = -1; break; }
         snprintf (child, len, "%s%s%s", path, slash ? "" : "/", names[i]);
-        rc = bl_walk (o, child, level + 1, depth_one);
+        rc = bl_walk (o, child, level + 1, depth_one, have_root ? rootdev : st.st_dev, 1);
         free (child);
     }
     for (size_t i = 0; i < n; i++) free (names[i]);
@@ -1361,19 +1571,40 @@ static int
 bl_add_dir (bl_opts *o, const char *dir, int recursive)
 {
     struct stat st;
+    o->saw_dirwalk = 1;
     if (stat (dir, &st) != 0) {
-        builtin_error ("WARNING: can't stat(%s): %s", dir, strerror (errno));
         o->n_name_args++;
-        return 1;
+        if (!o->quiet_search)
+            builtin_error ("WARNING: can't stat(%s): %s", dir, strerror (errno));
+        return o->quiet_search ? 0 : 1;
     }
     o->n_name_args++;
     char *root = strdup (dir);
     if (!root) return -1;
     size_t len = strlen (root);
     while (len > 1 && root[len - 1] == '/') root[--len] = '\0';
-    int rc = bl_walk (o, root, 0, !recursive);
+    bl_free_seen ();
+    int rc = bl_walk (o, root, 0, !recursive, 0, 0);
     free (root);
     return rc < 0 ? -1 : 0;
+}
+
+/* True when NAME is a mount point or the block device of one. */
+static int
+bl_is_filesystem (const char *name, const struct stat *st)
+{
+    FILE *f = fopen ("/proc/self/mountinfo", "r");
+    if (!f) return 0;
+    char line[1024], mnt[1024];
+    int hit = 0;
+    while (!hit && fgets (line, sizeof line, f)) {
+        unsigned maj, min;
+        if (sscanf (line, "%*d %*d %u:%u %*s %1023s", &maj, &min, mnt) != 3) continue;
+        if (!strcmp (mnt, name)) hit = 1;
+        else if (S_ISBLK (st->st_mode) && makedev (maj, min) == st->st_rdev) hit = 1;
+    }
+    fclose (f);
+    return hit;
 }
 
 static int
@@ -1387,21 +1618,37 @@ bl_add_name (bl_opts *o, const char *name, int *rc)
         while (isdigit ((unsigned char) *p)) p++;
         if (p != name && !*p) return bl_parse_pids (o, name);
         o->n_name_args++;
-        builtin_error ("status error on %s: %s", name, strerror (e));
-        *rc = EXECUTION_FAILURE;
+        if (!o->quiet_search) {
+            builtin_error ("status error on %s: %s", name, strerror (e));
+            *rc = EXECUTION_FAILURE;
+        }
         return 0;
     }
     o->n_name_args++;
-    if (S_ISBLK (st.st_mode))
-        return bl_add_item (o, st.st_rdev, 0, 1, name);
-    if (S_ISDIR (st.st_mode)) {
-        char parent[4200];
-        struct stat pst;
-        snprintf (parent, sizeof parent, "%s/..", name);
-        if (stat (parent, &pst) == 0 && (pst.st_dev != st.st_dev || pst.st_ino == st.st_ino))
-            return bl_add_item (o, st.st_dev, st.st_ino, 1, name);
+    int fswide = 0;
+    if (o->path_mode == 2) {
+        if (!bl_is_filesystem (name, &st)) {
+            if (!o->quiet_search) {
+                builtin_error ("not a file system: %s", name);
+                *rc = EXECUTION_FAILURE;
+            }
+            return 0;
+        }
+        fswide = 1;
+    } else if (o->path_mode != 1) {
+        if (S_ISBLK (st.st_mode))
+            return bl_add_item (o, st.st_rdev, 0, 1, name);
+        if (S_ISDIR (st.st_mode)) {
+            char parent[4200];
+            struct stat pst;
+            snprintf (parent, sizeof parent, "%s/..", name);
+            if (stat (parent, &pst) == 0 && (pst.st_dev != st.st_dev || pst.st_ino == st.st_ino))
+                fswide = 1;
+        }
     }
-    if (bl_add_item (o, st.st_dev, st.st_ino, 0, name) < 0) return -1;
+    dev_t dev = fswide && S_ISBLK (st.st_mode) ? st.st_rdev : st.st_dev;
+    ino_t ino = fswide && S_ISBLK (st.st_mode) ? 0 : st.st_ino;
+    if (bl_add_item (o, dev, ino, fswide, name) < 0) return -1;
     if (S_ISSOCK (st.st_mode))
         o->items[o->n_items - 1].sockpath = realpath (name, NULL);
     return 0;
@@ -1459,9 +1706,194 @@ bl_free_opts (bl_opts *o)
     for (int i = 0; i < o->n_cmds; i++) {
         if (o->cmds[i].is_re) regfree (&o->cmds[i].re);
         free (o->cmds[i].text);
+        free (o->cmds[i].shown);
     }
+    for (int i = 0; i < o->n_uids; i++) free (o->uid_name[i]);
+    for (int i = 0; i < o->n_inet; i++) free (o->inet[i].arg);
     for (size_t i = 0; i < o->n_items; i++) { free (o->items[i].name); free (o->items[i].sockpath); }
     free (o->items);
+    free (o->repeat_fmt);
+    bl_free_seen ();
+    bl_free_nfs ();
+}
+
+static int
+bl_parse_pgids (bl_opts *o, const char *arg)
+{
+    char buf[1024];
+    snprintf (buf, sizeof buf, "%s", arg);
+    for (char *sv = NULL, *t = strtok_r (buf, ",", &sv); t; t = strtok_r (NULL, ",", &sv)) {
+        int excl = *t == '^';
+        const char *d = t + excl;
+        char *end;
+        errno = 0;
+        long v = strtol (d, &end, 10);
+        if (!*d || *end || errno || v < 0 || v > INT32_MAX) {
+            builtin_error ("illegal process group ID: %s", t);
+            return -1;
+        }
+        int *list = excl ? o->pgid_excl : o->pgids;
+        int *n = excl ? &o->n_pgid_excl : &o->n_pgids;
+        if (*n >= BL_MAX_ITEMS) { builtin_error ("too many -g process groups"); return -1; }
+        list[(*n)++] = (int) v;
+    }
+    return 0;
+}
+
+/* t[c<N>][m<fmt>]. When the spec is attached and it is not closed by m<fmt>,
+   *push is the tail lsof 4.99 reads again as options (so -r1c2 is also -c 2). */
+static int
+bl_parse_repeat (bl_opts *o, const char *spec, int plus, const char **push)
+{
+    if (push) *push = NULL;
+    o->repeat_mode = plus ? 2 : 1;
+    o->repeat_secs = 15;
+    o->repeat_count = 0;
+    free (o->repeat_fmt);
+    o->repeat_fmt = NULL;
+    if (!spec || !*spec) return 0;
+    const char *p = spec;
+    int ndig = 0;
+    if (isdigit ((unsigned char) *p)) {
+        int t = 0;
+        while (isdigit ((unsigned char) *p)) {
+            if (t <= 1000000) t = t * 10 + (*p - '0');
+            p++; ndig++;
+        }
+        o->repeat_secs = t;
+    }
+    if (*p == 'c' && isdigit ((unsigned char) p[1])) {
+        int n = 0;
+        for (p++; isdigit ((unsigned char) *p); p++)
+            if (n <= 1000000) n = n * 10 + (*p - '0');
+        o->repeat_count = n;
+    }
+    if (*p == 'm') {
+        const char *fmt = p + 1;
+        char trial[256];
+        time_t now = time (NULL);
+        struct tm tm;
+        if (!*fmt || !localtime_r (&now, &tm) || strftime (trial, sizeof trial, fmt, &tm) == 0) {
+            builtin_error ("illegal <fmt>: \"%s\"", fmt);
+            return -1;
+        }
+        if (!(o->repeat_fmt = strdup (fmt))) return -1;
+        return 0;
+    }
+    if (push && spec[ndig]) *push = spec + ndig;
+    return 0;
+}
+
+/* -x / +x. No value crosses both mount points and symlinks. */
+static int
+bl_apply_xover (bl_opts *o, const char *spec)
+{
+    o->saw_x = 1;
+    if (!spec || !*spec) { o->xover = 3; return 0; }
+    o->xover = 0;
+    for (const char *p = spec; *p; p++) {
+        if (*p == 'f') o->xover |= 1;
+        else if (*p == 'l') o->xover |= 2;
+        else {
+            builtin_error ("unknown cross-over option: %c", *p);
+            return -1;
+        }
+    }
+    if (!o->xover) o->xover = 3;
+    return 0;
+}
+
+static void
+bl_repeat_sleep (int secs)
+{
+    struct timespec ts;
+    ts.tv_sec = secs;
+    ts.tv_nsec = 0;
+    while (nanosleep (&ts, &ts) != 0) {
+        if (errno != EINTR) break;
+        QUIT;
+    }
+    QUIT;
+}
+
+static void
+bl_repeat_marker (const bl_opts *o)
+{
+    char buf[256];
+    const char *text = "=======";
+    if (o->repeat_fmt) {
+        time_t now = time (NULL);
+        struct tm tm;
+        if (localtime_r (&now, &tm) && strftime (buf, sizeof buf, o->repeat_fmt, &tm) > 0)
+            text = buf;
+    }
+    if (o->field_mode) {
+        putchar ('m');
+        if (o->repeat_fmt) fputs (text, stdout);
+        putchar (o->nul_term ? '\0' : '\n');
+        if (o->nul_term) putchar ('\n');
+    } else
+        puts (text);
+    fflush (stdout);
+}
+
+/* -V names what a search did not find. The lines go to stdout, as lsof's do.
+   -Q turns the failure into success but does not hide the lines. */
+static void
+bl_report_misses (bl_opts *o, int *rc)
+{
+    int bad = 0;
+    for (int i = 0; i < o->n_pids; i++) if (!o->pid_found[i]) {
+        bad = 1;
+        if (o->verbose_search) printf ("lsof: process ID not located: %d\n", o->pids[i]);
+    }
+    for (int i = 0; i < o->n_pgids; i++) if (!o->pgid_found[i]) {
+        bad = 1;
+        if (o->verbose_search) printf ("lsof: process group ID not located: %d\n", o->pgids[i]);
+    }
+    for (int i = 0; i < o->n_uids; i++) if (!o->uid_found[i]) {
+        bad = 1;
+        if (o->verbose_search) {
+            if (o->uid_name[i])
+                printf ("lsof: login name (UID %lu) not located: %s\n",
+                        (unsigned long) o->uids[i], o->uid_name[i]);
+            else
+                printf ("lsof: user ID not located: %lu\n", (unsigned long) o->uids[i]);
+        }
+    }
+    for (int i = 0; i < o->n_cmds; i++) {
+        if (o->cmds[i].excl || o->cmds[i].found) continue;
+        bad = 1;
+        if (o->verbose_search) {
+            if (o->cmds[i].is_re)
+                printf ("lsof: no command found for regex: %s\n", o->cmds[i].shown ? o->cmds[i].shown : "");
+            else
+                printf ("lsof: command not located: %s\n", o->cmds[i].shown ? o->cmds[i].shown : "");
+        }
+    }
+    /* An excluded command is reported as not found, without a -V line. */
+    for (int i = 0; i < o->n_cmds; i++)
+        if (o->cmds[i].excl) bad = 1;
+    for (size_t i = 0; i < o->n_items; i++) if (!o->items[i].found) {
+        bad = 1;
+        if (o->verbose_search)
+            printf ("lsof: no file%s use located: %s\n", o->items[i].fswide ? " system" : "",
+                    o->items[i].name ? o->items[i].name : "");
+    }
+    for (int i = 0; i < o->n_inet; i++) if (!o->inet[i].found) {
+        bad = 1;
+        if (o->verbose_search) {
+            if (o->inet[i].arg && o->inet[i].arg[0])
+                printf ("lsof: Internet address not located: %s\n", o->inet[i].arg);
+            else
+                printf ("lsof: no Internet files located\n");
+        }
+    }
+    if (o->sel_nfs && !o->nfs_found) {
+        bad = 1;
+        if (o->verbose_search) printf ("lsof: no NFS files located\n");
+    }
+    if (bad && !o->quiet_search) *rc = EXECUTION_FAILURE;
 }
 
 /* ---- the builtin ----------------------------------------------------- */
@@ -1515,26 +1947,31 @@ bl_process (bl_run *run, int pid)
 
     for (int i = 0; i < o->n_pid_excl; i++) if (o->pid_excl[i] == pid) return 0;
     for (int i = 0; i < o->n_uid_excl; i++) if (p.uid_known && o->uid_excl[i] == p.uid) return 0;
+    for (int i = 0; i < o->n_pgid_excl; i++) if (o->pgid_excl[i] == p.pgid) return 0;
     for (int i = 0; i < o->n_cmds; i++)
         if (o->cmds[i].excl && bl_cmd_matches (&o->cmds[i], p.comm)) return 0;
 
-    int by_pid = 0, by_uid = 0, by_cmd = 0;
+    int by_pid = 0, by_uid = 0, by_cmd = 0, by_pgid = 0;
     for (int i = 0; i < o->n_pids; i++) if (o->pids[i] == pid) by_pid = 1;
     for (int i = 0; i < o->n_uids; i++) if (p.uid_known && o->uids[i] == p.uid) by_uid = 1;
+    for (int i = 0; i < o->n_pgids; i++) if (o->pgids[i] == p.pgid) by_pgid = 1;
     for (int i = 0; i < o->n_cmds; i++)
         if (!o->cmds[i].excl && bl_cmd_matches (&o->cmds[i], p.comm)) by_cmd = 1;
 
-    int file_crit = o->n_items > 0 || o->n_name_args > 0 || o->n_fd_incl > 0 || o->n_inet > 0 || o->n_tcp_states > 0;
-    int proc_crit = o->n_pids > 0 || o->n_uids > 0 || o->n_cmd_incl > 0;
+    int file_crit = o->n_items > 0 || o->n_name_args > 0 || o->n_fd_incl > 0 || o->n_inet > 0
+        || o->n_tcp_states > 0 || o->sel_unix || o->sel_nfs || o->have_link_sel;
+    int proc_crit = o->n_pids > 0 || o->n_uids > 0 || o->n_cmd_incl > 0 || o->n_pgids > 0;
     int proc_ok;
     if (o->and_sel)
-        proc_ok = (!o->n_pids || by_pid) && (!o->n_uids || by_uid) && (!o->n_cmd_incl || by_cmd);
+        proc_ok = (!o->n_pids || by_pid) && (!o->n_uids || by_uid) && (!o->n_cmd_incl || by_cmd)
+            && (!o->n_pgids || by_pgid);
     else
-        proc_ok = by_pid || by_uid || by_cmd || (!proc_crit && !file_crit);
+        proc_ok = by_pid || by_uid || by_cmd || by_pgid || (!proc_crit && !file_crit);
     if (!proc_ok && (o->and_sel || !file_crit)) return 0;
     if (proc_ok) {
         for (int i = 0; i < o->n_pids; i++) if (o->pids[i] == pid) o->pid_found[i] = 1;
         for (int i = 0; i < o->n_uids; i++) if (p.uid_known && o->uids[i] == p.uid) o->uid_found[i] = 1;
+        for (int i = 0; i < o->n_pgids; i++) if (o->pgids[i] == p.pgid) o->pgid_found[i] = 1;
         for (int i = 0; i < o->n_cmds; i++)
             if (!o->cmds[i].excl && bl_cmd_matches (&o->cmds[i], p.comm)) o->cmds[i].found = 1;
     }
@@ -1556,12 +1993,19 @@ bl_process (bl_run *run, int pid)
             const char *iname = NULL;                                           \
             int item_hit = o->n_items ? bl_item_matches (o, &r, 0, &iname) : 0; \
             int inet_hit = (o->n_inet || o->n_tcp_states) ? bl_inet_matches (o, &r) : 0; \
+            int unix_hit = bl_is_unix (&r);                                     \
+            int nfs_hit = bl_is_nfs (&r);                                       \
+            int link_hit = r.have_nlink && r.nlink < o->link_limit;             \
             int keep;                                                           \
             if (o->and_sel)                                                     \
                 keep = proc_ok && (!o->n_name_args || item_hit) && (!o->n_fd_incl || fd_hit) \
-                       && ((!o->n_inet && !o->n_tcp_states) || inet_hit);       \
+                       && ((!o->n_inet && !o->n_tcp_states) || inet_hit)        \
+                       && (!o->sel_unix || unix_hit) && (!o->sel_nfs || nfs_hit) \
+                       && (!o->have_link_sel || link_hit);                      \
             else                                                                \
-                keep = proc_ok || item_hit || fd_hit || inet_hit;               \
+                keep = proc_ok || item_hit || fd_hit || inet_hit                \
+                       || (o->sel_unix && unix_hit) || (o->sel_nfs && nfs_hit)  \
+                       || (o->have_link_sel && link_hit);                       \
             if (keep) {                                                         \
                 if (item_hit) {                                                 \
                     bl_item_matches (o, &r, 1, NULL);                           \
@@ -1569,6 +2013,7 @@ bl_process (bl_run *run, int pid)
                 }                                                               \
                 if (inet_hit)                                                   \
                     for (int i = 0; i < o->n_inet; i++) o->inet[i].found = 1;   \
+                if (nfs_hit) o->nfs_found = 1;                                  \
                 if (bl_emit (run, &p, &r, &emitted) < 0) failed = 1;            \
             } else bl_free_row (&r);                                            \
         } else bl_free_row (&r);                                                \
@@ -1620,15 +2065,22 @@ bl_process (bl_run *run, int pid)
             if (!deleted && stat (name, &st) == 0 && st.st_ino == (ino_t) ino && st.st_dev == d) {
                 snprintf (r.fd, sizeof r.fd, "mem");
                 bl_fill_stat (&r, &st, 0, 0);
+                bl_set_name (&r, name);
             } else {
                 snprintf (r.fd, sizeof r.fd, "DEL");
                 snprintf (r.type, sizeof r.type, "REG");
                 bl_devstr (r.dev, sizeof r.dev, d);
                 r.devnum = d; r.have_devnum = 1;
+                r.nlink = 0; r.have_nlink = 1;
                 bl_set_inode (&r, ino);
                 r.mdev = d; r.mino = (ino_t) ino; r.have_m = 1;
+                if (deleted) {
+                    char shown[4352];
+                    snprintf (shown, sizeof shown, "%s (deleted)", name);
+                    bl_set_name (&r, shown);
+                } else
+                    bl_set_name (&r, name);
             }
-            bl_set_name (&r, name);
             BL_CONSIDER ();
         }
         free (seen);
@@ -1669,7 +2121,8 @@ bl_process (bl_run *run, int pid)
         if (!failed) {
             /* Skip the work for descriptors no selection can list. */
             int skip = 0;
-            if (!proc_ok && !o->n_items && !o->n_inet && !o->n_tcp_states) {
+            if (!proc_ok && !o->n_items && !o->n_inet && !o->n_tcp_states
+                && !o->sel_unix && !o->sel_nfs && !o->have_link_sel) {
                 skip = 1;
                 for (int k = 0; k < o->n_fds; k++)
                     if (!o->fds[k].excl && bl_fd_matches (&o->fds[k], names[i])) skip = 0;
@@ -1716,31 +2169,146 @@ lsof_builtin (WORD_LIST *list)
         if (!strcmp (w, "--help")) { builtin_usage (); bl_free_opts (o); free (o); free (names); return EXECUTION_SUCCESS; }
         if (!strcmp (w, "--version")) { puts ("lsof 1.0 (bash-loadable)"); bl_free_opts (o); free (o); free (names); return EXECUTION_SUCCESS; }
         if (w[0] == '+') {
-            const char *v;
-            switch (w[1]) {
+            for (const char *c = w + 1; *c; c++) {
+                const char *v;
+                switch (*c) {
                 case 'D': case 'd':
-                    if (!(v = bl_opt_value (w + 2, &list))) { builtin_error ("+%c needs DIR", w[1]); bl_usage_error (); BL_FAIL (); }
-                    {
-                        int r2 = bl_add_dir (o, v, w[1] == 'D');
-                        if (r2 < 0) BL_FAIL ();
-                        if (r2 > 0) rc = EXECUTION_FAILURE;
+                    if (!(v = bl_opt_value (c + 1, &list))) {
+                        builtin_error ("+%c needs DIR", *c); bl_usage_error (); BL_FAIL ();
                     }
-                    continue;
+                    {
+                        int r2 = bl_add_dir (o, v, *c == 'D');
+                        if (r2 < 0) BL_FAIL ();
+                        if (r2 > 0 && !o->quiet_search) rc = EXECUTION_FAILURE;
+                    }
+                    c += strlen (c) - 1;
+                    break;
                 case 'c':
-                    if (!(v = bl_opt_value (w + 2, &list)) || !isdigit ((unsigned char) *v)) {
+                    if (!(v = bl_opt_value (c + 1, &list)) || !isdigit ((unsigned char) *v)) {
                         builtin_error ("+c not followed by width number"); bl_usage_error (); BL_FAIL ();
                     }
                     /* Never narrower than the COMMAND title, as lsof does. */
                     o->cmd_width = atoi (v);
                     if (o->cmd_width > 0 && o->cmd_width < 7) o->cmd_width = 7;
-                    continue;
-                case 'w':
-                    if (!w[2]) { o->warn = 1; continue; }
+                    c += strlen (c) - 1;
                     break;
+                case 'w':
+                    if (c[1]) {
+                        builtin_error ("illegal option character: w"); bl_usage_error (); BL_FAIL ();
+                    }
+                    o->warn = 1;
+                    break;
+                case 'a':
+                    o->and_sel = 1;
+                    break;
+                case 'E':
+                    o->endpoint = 2;
+                    break;
+                case 'M':
+                    o->portmap = 1;
+                    break;
+                case 'L': {
+                    /* +L shows NLINK. Digits (in the word, or the next word)
+                       keep files whose link count is less than that number.
+                       Anything else in the word is the next option (+Lx is +x). */
+                    o->link_col = 1;
+                    o->have_link_sel = 0;
+                    const char *p = c + 1;
+                    int ate = 0;
+                    if (!*p && list->next && isdigit ((unsigned char) list->next->word->word[0])) {
+                        list = list->next;
+                        p = list->word->word;
+                        ate = 1;
+                    }
+                    if (*p && isdigit ((unsigned char) *p)) {
+                        unsigned long n = 0;
+                        while (isdigit ((unsigned char) *p)) {
+                            if (n > (ULONG_MAX - 9) / 10) {
+                                builtin_error ("illegal link count: %s", p);
+                                bl_usage_error ();
+                                BL_FAIL ();
+                            }
+                            n = n * 10 + (unsigned long) (*p - '0');
+                            p++;
+                        }
+                        o->have_link_sel = 1;
+                        o->link_limit = n;
+                    }
+                    if (ate) {
+                        if (*p) {
+                            builtin_error ("illegal link count");
+                            bl_usage_error ();
+                            BL_FAIL ();
+                        }
+                    } else if (*p)
+                        c = p - 1;
+                    else
+                        c += strlen (c) - 1;
+                    break;
+                }
+                case 'r': {
+                    int attached = c[1] != '\0';
+                    const char *spec = NULL;
+                    if (attached) spec = c + 1;
+                    else if (list->next && list->next->word->word[0] != '-'
+                             && list->next->word->word[0] != '+') {
+                        list = list->next;
+                        spec = list->word->word;
+                    }
+                    const char *push = NULL;
+                    if (bl_parse_repeat (o, spec, 1, attached ? &push : NULL) < 0) {
+                        bl_usage_error (); BL_FAIL ();
+                    }
+                    if (push) c = push - 1;
+                    else c += strlen (c) - 1;
+                    break;
+                }
+                case 'f': {
+                    const char *spec = NULL;
+                    int ate = 0;
+                    if (c[1]) spec = c + 1;
+                    else if (list->next && list->next->word->word[0] != '-'
+                             && list->next->word->word[0] != '+') {
+                        list = list->next;
+                        spec = list->word->word;
+                        ate = 1;
+                    }
+                    if (!spec) { o->path_mode = 2; break; }
+                    int hex = 0;
+                    for (const char *p = spec; *p; p++) {
+                        if (*p != 'g' && *p != 'G') {
+                            builtin_error ("unknown file struct option: %c", *p);
+                            bl_usage_error ();
+                            BL_FAIL ();
+                        }
+                        hex = *p == 'G';
+                    }
+                    o->file_flags = 1;
+                    o->file_flag_hex = hex;
+                    if (!ate) c += strlen (c) - 1;
+                    break;
+                }
+                case 'x': {
+                    const char *spec = NULL;
+                    int ate = 0;
+                    if (c[1]) spec = c + 1;
+                    else if (list->next && list->next->word->word[0] != '-'
+                             && list->next->word->word[0] != '+') {
+                        list = list->next;
+                        spec = list->word->word;
+                        ate = 1;
+                    }
+                    if (bl_apply_xover (o, spec) < 0) { bl_usage_error (); BL_FAIL (); }
+                    if (spec && !ate) c += strlen (c) - 1;
+                    break;
+                }
+                default:
+                    builtin_error ("illegal option character: %c", *c);
+                    bl_usage_error ();
+                    BL_FAIL ();
+                }
             }
-            builtin_error ("illegal option character: %c", w[1]);
-            bl_usage_error ();
-            BL_FAIL ();
+            continue;
         }
         for (const char *c = w + 1; *c; c++) {
             const char *v;
@@ -1752,7 +2320,150 @@ lsof_builtin (WORD_LIST *list)
                 case 'n': o->numeric_host = 1; break;
                 case 'P': o->numeric_port = 1; break;
                 case 'R': o->ppid_col = 1; break;
-                case 'b': case 'N': case 'U': case 'X': case 'H': break;
+                case 'b': case 'X': case 'H': break;
+                case 'N': o->sel_nfs = 1; break;
+                case 'U': o->sel_unix = 1; break;
+                case 'E': o->endpoint = 1; break;
+                case 'M': o->portmap = 0; break;
+                case 'O': o->direct_stat = 1; break;
+                case 'Q': o->quiet_search = 1; break;
+                case 'V': o->verbose_search = 1; break;
+                case 'L':
+                    /* -L drops the NLINK column. A number is not allowed. */
+                    o->link_col = 0;
+                    o->have_link_sel = 0;
+                    if (isdigit ((unsigned char) c[1])
+                        || (!c[1] && list->next && bl_all_digits (list->next->word->word))) {
+                        builtin_error ("no number may follow -L");
+                        bl_usage_error ();
+                        BL_FAIL ();
+                    }
+                    break;
+                case 'g': {
+                    o->pgid_col = 1;
+                    const char *gv = NULL;
+                    int ate = 0;
+                    if (c[1]) gv = c + 1;
+                    else if (list->next && list->next->word->word[0] != '-'
+                             && list->next->word->word[0] != '+') {
+                        list = list->next;
+                        gv = list->word->word;
+                        ate = 1;
+                    }
+                    if (gv) {
+                        if (bl_parse_pgids (o, gv) < 0) { bl_usage_error (); BL_FAIL (); }
+                        if (!ate) c += strlen (c) - 1;
+                    }
+                    break;
+                }
+                case 'r': {
+                    int attached = c[1] != '\0';
+                    const char *spec = NULL;
+                    if (attached) spec = c + 1;
+                    else if (list->next && list->next->word->word[0] != '-'
+                             && list->next->word->word[0] != '+') {
+                        list = list->next;
+                        spec = list->word->word;
+                    }
+                    const char *push = NULL;
+                    if (bl_parse_repeat (o, spec, 0, attached ? &push : NULL) < 0) {
+                        bl_usage_error (); BL_FAIL ();
+                    }
+                    if (push) c = push - 1;
+                    else c += strlen (c) - 1;
+                    break;
+                }
+                case 'S': {
+                    const char *sv = NULL;
+                    int ate = 0;
+                    if (c[1] && isdigit ((unsigned char) c[1])) sv = c + 1;
+                    else if (!c[1] && list->next && isdigit ((unsigned char) list->next->word->word[0])) {
+                        list = list->next;
+                        sv = list->word->word;
+                        ate = 1;
+                    }
+                    int t = 15;
+                    if (sv) {
+                        char *end = NULL;
+                        long n = strtol (sv, &end, 10);
+                        if (n < 0) n = 0;
+                        if (n > 1000000) n = 1000000;
+                        t = (int) n;
+                        if (!ate && end && *end) c = end - 1;
+                        else if (!ate) c += strlen (c) - 1;
+                    }
+                    if (t < 2) {
+                        builtin_error ("WARNING: -S time (%d) changed to 2", t);
+                        t = 2;
+                    }
+                    o->stat_secs = t;
+                    break;
+                }
+                case 'T': {
+                    const char *tv = NULL;
+                    int ate = 0;
+                    if (c[1]) tv = c + 1;
+                    else if (list->next && list->next->word->word[0] != '-'
+                             && list->next->word->word[0] != '+') {
+                        list = list->next;
+                        tv = list->word->word;
+                        ate = 1;
+                    }
+                    o->saw_tcp = 1;
+                    o->tcp_info = 0;
+                    if (tv) {
+                        for (const char *p = tv; *p; p++) {
+                            if (*p == 'f') o->tcp_info |= BL_TCP_FLAGS;
+                            else if (*p == 'q') o->tcp_info |= BL_TCP_QUEUE;
+                            else if (*p == 's') o->tcp_info |= BL_TCP_STATE;
+                            else if (*p == 'w') o->tcp_info |= BL_TCP_WIN;
+                            else {
+                                builtin_error ("unsupported TCP/TPI info selection: %c", *p);
+                                bl_usage_error ();
+                                BL_FAIL ();
+                            }
+                        }
+                        if (!ate) c += strlen (c) - 1;
+                    }
+                    break;
+                }
+                case 'f': {
+                    const char *spec = NULL;
+                    int ate = 0;
+                    if (c[1]) spec = c + 1;
+                    else if (list->next && list->next->word->word[0] != '-'
+                             && list->next->word->word[0] != '+') {
+                        list = list->next;
+                        spec = list->word->word;
+                        ate = 1;
+                    }
+                    if (!spec) { o->path_mode = 1; break; }
+                    for (const char *p = spec; *p; p++) {
+                        if (*p != 'g' && *p != 'G') {
+                            builtin_error ("unknown file struct option: %c", *p);
+                            bl_usage_error ();
+                            BL_FAIL ();
+                        }
+                    }
+                    o->file_flags = 0;
+                    o->file_flag_hex = 0;
+                    if (!ate) c += strlen (c) - 1;
+                    break;
+                }
+                case 'x': {
+                    const char *spec = NULL;
+                    int ate = 0;
+                    if (c[1]) spec = c + 1;
+                    else if (list->next && list->next->word->word[0] != '-'
+                             && list->next->word->word[0] != '+') {
+                        list = list->next;
+                        spec = list->word->word;
+                        ate = 1;
+                    }
+                    if (bl_apply_xover (o, spec) < 0) { bl_usage_error (); BL_FAIL (); }
+                    if (spec && !ate) c += strlen (c) - 1;
+                    break;
+                }
                 case 'v':
                     puts ("lsof 1.0 (bash-loadable)");
                     bl_free_opts (o); free (o); free (names);
@@ -1852,18 +2563,33 @@ lsof_builtin (WORD_LIST *list)
         bl_usage_error ();
         BL_FAIL ();
     }
+    if (o->saw_x && !o->saw_dirwalk) {
+        builtin_error ("-x must accompany +d or +D");
+        bl_usage_error ();
+        BL_FAIL ();
+    }
+    if (o->field_mode && o->repeat_fmt) {
+        for (const char *s = o->repeat_fmt; *s; s++) {
+            if (s[0] == '%' && s[1] == 'n') {
+                builtin_error ("%%n illegal in -r m<fmt> when -F has been specified: \"%s\"",
+                               o->repeat_fmt);
+                bl_usage_error ();
+                BL_FAIL ();
+            }
+        }
+    }
 
     for (size_t i = 0; i < n_names; i++)
         if (bl_add_name (o, names[i], &rc) < 0) { bl_usage_error (); BL_FAIL (); }
     free (names);
     names = NULL;
 
-    bl_table t = { 0 };
-    bl_run run = { o, &t, 0, 0 };
-
-    /* Only the named PIDs can match: look at those alone. */
+    /* With -a the named PIDs are the only ones that can match. Without it,
+       any other inclusion (including -U, -N and +Ln) needs the full scan. */
     int only_pids = o->n_pids > 0 && (o->and_sel
-        || (!o->n_uids && !o->n_cmd_incl && !o->n_name_args && !o->n_fd_incl && !o->n_inet && !o->n_tcp_states));
+        || (!o->n_uids && !o->n_cmd_incl && !o->n_name_args && !o->n_fd_incl
+            && !o->n_inet && !o->n_tcp_states && !o->n_pgids
+            && !o->sel_unix && !o->sel_nfs && !o->have_link_sel));
     int *pids = NULL;
     size_t n_pids = 0, cap = 0;
     if (only_pids) {
@@ -1871,46 +2597,65 @@ lsof_builtin (WORD_LIST *list)
         if (!pids) BL_FAIL ();
         memcpy (pids, o->pids, (size_t) o->n_pids * sizeof *pids);
         n_pids = (size_t) o->n_pids;
-    } else {
-        DIR *d = opendir ("/proc");
-        if (!d) { builtin_error ("opendir /proc: %s", strerror (errno)); BL_FAIL (); }
-        struct dirent *de;
-        while ((de = readdir (d))) {
-            if (!isdigit ((unsigned char) de->d_name[0])) continue;
-            if (n_pids == cap) {
-                size_t nc = cap ? cap * 2 : 512;
-                int *v = realloc (pids, nc * sizeof *v);
-                if (!v) { closedir (d); free (pids); BL_FAIL (); }
-                pids = v; cap = nc;
-            }
-            pids[n_pids++] = atoi (de->d_name);
-        }
-        closedir (d);
+        if (n_pids > 1) qsort (pids, n_pids, sizeof *pids, bl_int_cmp);
     }
-    if (n_pids > 1) qsort (pids, n_pids, sizeof *pids, bl_int_cmp);
-    int failed = 0;
-    for (size_t i = 0; i < n_pids && !failed; i++) {
-        if (i && pids[i] == pids[i - 1]) continue;
-        QUIT;
-        if (bl_process (&run, pids[i]) < 0) failed = 1;
-    }
-    free (pids);
 
-    if (!o->terse && !o->field_mode && t.n) bl_print_table (o, &t);
-    for (size_t i = 0; i < t.n; i++) bl_free_row (&t.v[i]);
-    free (t.v); free (t.procs);
+    int failed = 0, ever = 0, cycles = 0;
+    do {
+        bl_free_socks ();
+        bl_free_locks ();
+        bl_free_hosts ();
+        bl_free_nfs ();
+        if (!only_pids) {
+            n_pids = 0;
+            DIR *d = opendir ("/proc");
+            if (!d) { builtin_error ("opendir /proc: %s", strerror (errno)); free (pids); BL_FAIL (); }
+            struct dirent *de;
+            while ((de = readdir (d))) {
+                if (!isdigit ((unsigned char) de->d_name[0])) continue;
+                if (n_pids == cap) {
+                    size_t nc = cap ? cap * 2 : 512;
+                    int *v = realloc (pids, nc * sizeof *v);
+                    if (!v) { closedir (d); free (pids); BL_FAIL (); }
+                    pids = v; cap = nc;
+                }
+                pids[n_pids++] = atoi (de->d_name);
+            }
+            closedir (d);
+            if (n_pids > 1) qsort (pids, n_pids, sizeof *pids, bl_int_cmp);
+        }
+        bl_table t = { 0 };
+        bl_run run = { o, &t, 0, 0 };
+        for (size_t i = 0; i < n_pids && !failed; i++) {
+            if (i && pids[i] == pids[i - 1]) continue;
+            QUIT;
+            if (bl_process (&run, pids[i]) < 0) failed = 1;
+        }
+        if (run.any_listed) ever = 1;
+        if (!o->terse && !o->field_mode && t.n) bl_print_table (o, &t);
+        for (size_t i = 0; i < t.n; i++) bl_free_row (&t.v[i]);
+        free (t.v); free (t.procs);
+        if (failed) break;
+        /* -r repeats until a signal. +r stops on the first cycle that lists
+           nothing, and that empty cycle has no marker. -r0 / +r0 is one pass. */
+        if (!o->repeat_mode || o->repeat_secs == 0) break;
+        if (o->repeat_mode == 2 && !run.any_listed) break;
+        bl_repeat_marker (o);
+        bl_repeat_sleep (o->repeat_secs);
+        if (o->repeat_count && ++cycles >= o->repeat_count) break;
+    } while (1);
+    free (pids);
     bl_free_socks ();
     bl_free_locks ();
     bl_free_hosts ();
+    bl_free_nfs ();
     fflush (stdout);
 
     if (failed) { builtin_error ("out of memory"); rc = EXECUTION_FAILURE; }
-    for (int i = 0; i < o->n_pids; i++) if (!o->pid_found[i]) rc = EXECUTION_FAILURE;
-    for (int i = 0; i < o->n_uids; i++) if (!o->uid_found[i]) rc = EXECUTION_FAILURE;
-    /* lsof 4.99 reports an excluded command (-c ^CMD) as not found. */
-    for (int i = 0; i < o->n_cmds; i++) if (o->cmds[i].excl || !o->cmds[i].found) rc = EXECUTION_FAILURE;
-    for (size_t i = 0; i < o->n_items; i++) if (!o->items[i].found) rc = EXECUTION_FAILURE;
-    for (int i = 0; i < o->n_inet; i++) if (!o->inet[i].found) rc = EXECUTION_FAILURE;
+    bl_report_misses (o, &rc);
+    /* +r is an error when every cycle was empty, unless a search already failed. */
+    if (o->repeat_mode == 2 && rc == EXECUTION_SUCCESS && !ever)
+        rc = EXECUTION_FAILURE;
     bl_free_opts (o);
     free (o);
 #undef BL_FAIL
@@ -1944,6 +2689,22 @@ char *lsof_doc[] = {
     "    -oN       write offsets of up to N digits as 0t, longer ones as 0x (default 8;",
     "              0: always 0t)",
     "    +c W      show W characters of the command name (0: all)",
+    "    +L [N]    NLINK column; +LN lists files with fewer than N links",
+    "    -L        omit the NLINK column (no number; last of +L and -L wins)",
+    "    -U        select UNIX-domain sockets; -N select NFS files",
+    "    -g [PGIDS] PGID column, and select those process groups (^PGID excludes)",
+    "    -r [T[cN][mFMT]]  repeat every T seconds (default 15); a line of = separates cycles",
+    "    +r [T]    like -r, but stop when a cycle lists nothing",
+    "    -T [sfqw] TCP and UNIX info (default: state; -T alone omits it)",
+    "    -S [SEC]  stat timeout in seconds (at least 2)",
+    "    -E, +E    endpoint display (accepted)",
+    "    -M, +M    portmapper (accepted; names come from /proc)",
+    "    -O        stat files directly",
+    "    -Q        a missed search is not an error",
+    "    -V        report searches that found nothing",
+    "    +f[gG]    +fg file-flag names, +fG hex flags; +f treats names as file systems",
+    "    -f[gG]    -f treats names as simple files",
+    "    -x [fl]   with +d or +D: f crosses mounts, l follows symlinks",
     "    --help    print usage information and exit",
     "    -v, --version",
     "              print version information and exit",

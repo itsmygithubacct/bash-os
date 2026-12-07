@@ -10,7 +10,11 @@
     "deferred controlled PID, user-filter, and process-table queries",
     "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status.",
     "Round 77 (r77-a3-005): FILE operands, -t, -a with -d lists, -c (prefix and /regex/), -u, +d/+D, -F fields, -w/-l/-n/-P, lsof 4.99 columns, and pipe/UNIX/TCP socket rows, compared with GNU lsof over the fixture's own child processes.",
-    "Round 81 (r81-a3-012): -o and -oN file offsets in lsof 4.99's 0t/0x forms."
+    "Round 81 (r81-a3-012): -o and -oN file offsets in lsof 4.99's 0t/0x forms.",
+    "Round 86 (r86-a3-003): +L/+L1 NLINK column and unlinked files; -L rejects a number.",
+    "Round 86 (r86-a3-004): -U selects UNIX sockets only, including with -a -p; -N misses NFS with status 1 and -V names that.",
+    "Round 86 (r86-a3-005): -r/+r repeat with a cycle marker; +r stops when a cycle lists nothing.",
+    "Round 86 (r86-a3-006): -g PGID column, -T/-S/-E/+E/-M/-O/-Q/-V/+fg accepted, -x with +d."
   ],
   "exclusions": [
     "PID descriptor listing, user filtering, and whole-table enumeration require a disposable VM or an independently reviewed procfs mock with controlled processes.",
@@ -172,6 +176,44 @@
         "lsof"
       ],
       "script": "export LC_ALL=C\nprintf 'abcdefghijklmnopqrst' > f; exec 5<f; read -r -n 12 x <&5\nshow() { lsof -a -p $$ -d 5 \"$@\" | while read -r cmd pid user fd type dev szoff node name; do echo \"$fd $type $szoff ${name##*/}\"; done; echo \"$* rc=${PIPESTATUS[0]}\"; }\nshow -o; show -o1 -o; show -o 1 -o; show -oo1; show -o0 -o; show -o2; show\nlsof -a -p $$ -d 5 -o -F fo | while read -r l; do if [[ $l == p$$ ]]; then l=pSELF; fi; echo \"$l\"; done\nrc=0; lsof -o -s -p $$ >/dev/null 2>&1 || rc=$?; echo \"o+s rc=$rc\"\nexec 5<&-\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r86-a3-003-link-count",
+      "kind": "parity",
+      "purpose": "r86-a3-003: +L adds an NLINK column, +L1 lists an open file whose link count is 0 and whose name ends in (deleted), +L0 lists nothing, and -L with a number is an error.",
+      "requires": ["lsof", "awk"],
+      "script": ": > gone\nexec 7<gone\nrm -f gone\no=$(lsof -w +L1 -a -p $$ -d 7 2>err)\ns=$?\necho \"$o\" | awk 'NR==1 && /NLINK/{print \"l1_hdr\"}'\necho \"$o\" | awk 'NR==1{for(i=1;i<=NF;i++) if($i==\"NLINK\") c=i} NR>1 && /gone/{print \"l1\", $4, $5, $c}'\necho \"l1_s=$s\"\nexec 7<&-\no=$(lsof -w +L -a -p $$ -d 0 2>>err)\ns=$?\necho \"$o\" | awk 'NR==1 && $1==\"COMMAND\" && /NLINK/{print \"l_hdr\"}'\necho \"l_s=$s\"\no=$(lsof -w +L0 -a -p $$ -d 0 2>>err)\ns=$?\necho \"l0_s=$s l0_n=${#o}\"\nrc=0\nlsof -w -L1 -a -p $$ -d 0 >/dev/null 2>err || rc=$?\necho \"neg_s=$rc\"\nawk 'BEGIN{s=1} /no number may follow -L/{s=0} END{exit s}' err && echo neg_msg\nrm -f err gone\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r86-a3-004-unix-nfs",
+      "kind": "parity",
+      "purpose": "r86-a3-004: -U lists only UNIX-domain sockets for a process, with and without -a, and -N with -V reports that no NFS file was found.",
+      "requires": ["lsof", "awk", "python3"],
+      "timeout": 15,
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 8<>\"$f\"; rm -f \"$f\"\n/usr/bin/python3 -c 'import socket,sys\ns=socket.socket(socket.AF_UNIX); s.bind(\"sk\"); s.listen()\nopen(\"plain\",\"w\")\nprint(\"ready\", flush=True); sys.stdin.readline()' <&8 > rd &\nc=$!\nfor i in {1..200}; do [[ -s rd ]] && break; read -t 0.05 -u 8 x || :; done\nrows=$(lsof -w -U -a -p \"$c\" 2>err | awk 'NR>1{print $4, $5}')\necho \"and:$rows\"\nrows=$(lsof -w -U 2>>err | awk -v q=\"$c\" '$2==q{print $4, $5}')\necho \"all:$rows\"\nrc=0\no=$(lsof -w -V -N -a -p $$ -d 0 2>>err) || rc=$?\necho \"nfs_s=$rc\"\ncase $o in *'no NFS files located'*) echo nfs_msg ;; esac\nprintf 'x\\n' >&8\nwait \"$c\" || true\nrm -f err rd sk plain\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r86-a3-005-repeat",
+      "kind": "parity",
+      "purpose": "r86-a3-005: -r repeats and prints a cycle marker, +r with a count does the same when a file is listed, and +r prints no marker and fails when the first cycle lists nothing.",
+      "requires": ["lsof", "awk"],
+      "timeout": 15,
+      "script": "o=$(lsof -w -r1c2m- -a -p $$ -d 0 2>err)\ns=$?\necho \"$o\" | awk '$1==\"COMMAND\"{h++} $0==\"-\"{m++} NR>1 && $4 ~ /^0/{r++} END{print \"hdrs\", h+0; print \"marks\", m+0; print \"rows\", r+0}'\necho \"r_s=$s\"\no=$(lsof -w +r1c1m- -a -p $$ -d 0 2>>err)\ns=$?\necho \"$o\" | awk '$0==\"-\"{m++} END{print \"pr_marks\", m+0}'\necho \"pr_s=$s\"\nrc=0\no=$(lsof -w +r1 -a -p 2147483646 -d 0 2>>err) || rc=$?\necho \"empty_s=$rc empty_n=${#o}\"\nrm -f err\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r86-a3-006-options",
+      "kind": "parity",
+      "purpose": "r86-a3-006: -g shows PGID after PID (and after PPID with -R); -T, -Ts, -S, -E, +E, -M, -O, -Q and -V are accepted; +fg shows FILE-FLAG; -x with +d on an empty directory is a miss, not an illegal option.",
+      "requires": ["lsof", "awk", "mkdir", "rmdir"],
+      "script": "opt() { local rc=0; lsof -w \"$@\" -a -p $$ -d 0 >/dev/null 2>>err || rc=$?; echo \"$1 s=$rc\"; }\nopt -g\nopt -T\nopt -Ts\nopt -S 5\nlsof -w -S5 -a -p $$ -d 0 >/dev/null 2>>err; echo \"S5 s=$?\"\nopt -E\nopt +E\nopt -M\nopt -O\nopt -Q\nopt -V\nopt +fg\nlsof -w -g -a -p $$ -d 0 2>>err | awk 'NR==1 && $1==\"COMMAND\" && $2==\"PID\" && $3==\"PGID\"{print \"pgid_col\"}'\nlsof -w -R -g -a -p $$ -d 0 2>>err | awk 'NR==1 && $1==\"COMMAND\" && $2==\"PID\" && $3==\"PPID\" && $4==\"PGID\"{print \"pgid_ppid\"}'\nlsof -w +fg -a -p $$ -d 0 2>>err | awk 'NR==1{for(i=1;i<=NF;i++) if($i==\"FILE-FLAG\") c=i} NR==2{print \"flag\", $c}'\nlsof -w +fG -a -p $$ -d 0 2>>err | awk 'NR==1{for(i=1;i<=NF;i++) if($i==\"FILE-FLAG\") c=i} NR==2{print \"hex\", $c}'\nrc=0\nlsof -w -S1 -a -p $$ -d 0 >/dev/null 2>>err || rc=$?\necho \"slow_s=$rc\"\nawk 'BEGIN{s=1} /WARNING: -S time \\(1\\) changed to 2/{s=0} END{exit s}' err && echo s_warn\nmkdir dd\nrc=0\nlsof -w -x +d dd >/dev/null 2>>err || rc=$?\necho \"x_s=$rc\"\nawk 'BEGIN{s=0} /illegal option/{s=1} END{exit s}' err && echo x_ok\nrc=0\nlsof -w -x >/dev/null 2>>err || rc=$?\necho \"xonly_s=$rc\"\nawk 'BEGIN{s=1} /-x must accompany \\+d or \\+D/{s=0} END{exit s}' err && echo xonly_msg\nrmdir dd\nrm -f err\n",
       "expected_status": 0,
       "stderr": "empty"
     }
