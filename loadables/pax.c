@@ -2192,11 +2192,26 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                existing.st_dev == target.st_dev && existing.st_ino == target.st_ino)
                 break;
             mkpath_parents(name, 0755);
+            if(options->tar_mode){
+                /* Link before removing NAME. link() returns ENOENT when the
+                   target is not on disk even if NAME exists, and that file
+                   must stay. Replace NAME only when the name is taken
+                   (EEXIST) and the target is present. A failed unlink keeps
+                   EEXIST, so the message stays "File exists". --unlink-first
+                   has already removed NAME. */
+                if(link(ln, name) == 0) break;
+                int err = errno;
+                if(err == EEXIST && unlink(name) == 0){
+                    if(link(ln, name) == 0) break;
+                    err = errno;
+                }
+                /* GNU tar: "NAME: Cannot hard link to 'TARGET': REASON" (a5-076). */
+                builtin_error("%s: Cannot hard link to '%s': %s", name, ln, strerror(err));
+                rc = EXECUTION_FAILURE; break;
+            }
             unlink(name);
             if(link(ln, name) < 0){
-                /* GNU tar: "NAME: Cannot hard link to 'TARGET': REASON" (a5-076). */
-                if(options->tar_mode) builtin_error("%s: Cannot hard link to '%s': %s", name, ln, strerror(errno));
-                else builtin_error("%s: link to %s: %s", name, ln, strerror(errno));
+                builtin_error("%s: link to %s: %s", name, ln, strerror(errno));
                 rc = EXECUTION_FAILURE; break;
             }
             break;
