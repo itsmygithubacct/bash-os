@@ -3,6 +3,8 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## 0.1.6 — Unreleased
+
 ## 0.1.5 — 2026-12-06
 
 This release was qualified in a Debian 13 comparison guest booted from the
