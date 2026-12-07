@@ -10,7 +10,8 @@ a missing file (r92-a2-009), a -S match shifted into view
 (r92-a2-006), --no-number-headers (r92-a2-007), -o on an existing file
 (r92-a2-008), -F on a binary file (r92-a2-013), LESS_LINES
 and LESS_COLUMNS (r92-a2-015), binary lesskey files (r92-a2-016);
-^W and --search-options=W (r93-a2-005), ^F (r93-a2-006).
+^W and --search-options=W (r93-a2-005), ^F (r93-a2-006),
+ESC-n and ESC-N (r93-a2-007).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -497,6 +498,24 @@ class LessSessionCommands(unittest.TestCase):
         text = run_less("less s1.txt s2.txt s3.txt", [":n", ":n", "/\x06delta\r"], self.root)
         self.assertIn("Pattern not found", text)
         self.assertEqual(STATUS.findall(text)[-1], "s3.txt (file 3 of 3) lines 1-2/2")
+
+    # r93-a2-007: ESC-n and ESC-N go on into the next and previous files.
+    def test_esc_n_next_file(self):
+        self.assertEqual(self.pos(["/beta\r", "\x1bn"], "less s1.txt s2.txt"),
+                         "s2.txt (file 2 of 2) lines 2-2/2")
+
+    def test_esc_N_previous_file(self):
+        self.assertEqual(self.pos([":n", "/beta\r", "\x1bN"], "less s1.txt s2.txt"),
+                         "s1.txt (file 1 of 2) lines 2-3/3")
+
+    def test_esc_n_twice(self):
+        self.assertEqual(self.pos(["/delta\r", "\x1bn", "\x1bn"], "less s1.txt s2.txt s3.txt"),
+                         "s3.txt (file 3 of 3) lines 2-2/2")
+
+    def test_esc_n_not_found_stays(self):
+        text = run_less("less s1.txt s2.txt", ["/nothing\r", "\r", "\x1bn"], self.root)
+        self.assertIn("Pattern not found", text)
+        self.assertEqual(STATUS.findall(text)[-1], "s1.txt (file 1 of 2) lines 1-3/3")
 
 if __name__ == "__main__":
     unittest.main()

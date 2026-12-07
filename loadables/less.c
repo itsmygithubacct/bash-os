@@ -3395,7 +3395,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (notice && c == BL_KEY_RET) { notice = NULL; continue; }
         notice = NULL;
         size_t count = 0;
-        int numbered = 0, force = 0;
+        int numbered = 0, force = 0, cross = 0;
         while (c >= '0' && c <= '9') {
             numbered = 1;
             if (count <= (SIZE_MAX - 9) / 10) count = count * 10 + c - '0';
@@ -3469,6 +3469,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             /* ESC-SPACE is a forward window that may go past the end. */
             else if (c == ' ') { force = 1; break; }
             else if (c == 'u' || c == 'U') { hl_off = !hl_off; continue; }
+            /* ESC-n and ESC-N are n and N that go on into the next or
+               previous files, as if the search had * (r93-a2-007). */
+            else if (c == 'n' || c == 'N') { cross = 1; break; }
             /* ESC-m LETTER clears that mark, also in the history file. */
             else if (c == 'm')
             {
@@ -3920,7 +3923,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     notice = rev ? "Search hit top; continuing at bottom  (press RETURN)"
                                  : "Search hit bottom; continuing at top  (press RETURN)";
             }
-            else if (last_multi && (other = bl_search_files (files, o, last_pat, rev, &hit, INT_MAX)) >= 0)
+            else if ((last_multi || cross)
+                     && (other = bl_search_files (files, o, last_pat, rev, &hit, INT_MAX)) >= 0)
             {
                 bl_carry_search (o, files, other, hit, last_pat, last_reverse);
                 change_file = 1;
