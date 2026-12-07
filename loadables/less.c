@@ -2431,6 +2431,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
 
     size_t top = 0, marks[26];
     for (int m = 0; m < 26; ++m) marks[m] = SIZE_MAX;
+    /* '' goes back to where the last large movement (g, G, %, a mark,
+       a search, a tag) started; the start of the file before any. */
+    size_t prev_top = 0;
     const char *notice = NULL;
     char info[512];
     int half = (rows + 1) / 2;
@@ -2866,6 +2869,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             }
         }
         else if (c == 'g' || c == '<' || c == 'G' || c == '>') {
+            prev_top = top;
             if (numbered) top = count && count <= ls->n ? count - 1 : count ? last : 0;
             else top = (c == 'G' || c == '>') ? bl_end_top (ls, rows - (int) hdr, o, cols) : 0;
         }
@@ -2873,13 +2877,20 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             size_t total = bl_bytes (ls, ls->n);
             size_t target = (size_t)((long double)total * (count > 100 ? 100 : count) / 100);
             size_t pos = 0;
+            prev_top = top;
             for (top = 0; top < last && pos + ls->len[top] <= target; ++top) pos += ls->len[top];
         }
         else if (c == 'm' || c == '\'') {
-            int mark = bl_less_key (tty) - 'a';
-            if (mark >= 0 && mark < 26) {
+            int key = bl_less_key (tty), mark = key - 'a';
+            if (c == '\'' && key == '\'') {
+                /* '' swaps with the last position, so it toggles. */
+                size_t back = prev_top < ls->n ? prev_top : last;
+                prev_top = top;
+                top = back;
+            }
+            else if (mark >= 0 && mark < 26) {
                 if (c == 'm') marks[mark] = top;
-                else if (marks[mark] <= last) top = marks[mark];
+                else if (marks[mark] <= last) prev_top = top, top = marks[mark];
                 /* The file and offset, kept for the history file. */
                 char *copy = c == 'm' && real && ls == file ? strdup (real) : NULL;
                 if (copy)
@@ -2915,7 +2926,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     ls = &filtered;
                     memcpy (filter_pat, pattern, sizeof filter_pat);
                 }
-                top = 0;
+                top = prev_top = 0;
                 for (int m = 0; m < 26; ++m) marks[m] = SIZE_MAX;
             }
         }
@@ -2963,7 +2974,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     && a.st_dev == b.st_dev && a.st_ino == b.st_ino)
                 {
                     size_t hit = bl_tag_line (ls, o), tl = bl_jump_off (o, rows);
-                    if (hit != SIZE_MAX) top = hit > tl ? hit - tl : 0, found = SIZE_MAX, first_prompt = 1;
+                    if (hit != SIZE_MAX)
+                        prev_top = top, top = hit > tl ? hit - tl : 0, found = SIZE_MAX, first_prompt = 1;
                     else notice = "Tag not found  (press RETURN)";
                     free (o->tag_pat);
                     o->tag_pat = NULL;
@@ -3081,6 +3093,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         else if (c == '/' || c == '?')
         {
             char pat[128];
+            size_t before = top;
             bl_inc_ctx inc = { ls, o, top, shown, hdr, numbered ? count : 1,
                                rows, cols, c == '?', prompt_row };
             if (o->incsearch)
@@ -3107,7 +3120,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 size_t hit = top, tl = bl_jump_off (o, rows);
                 if (bl_search (ls, o, last_pat, last_reverse, repeat, top, shown,
                                top + tl, numbered ? count : 1, &hit))
-                    top = hit > tl ? hit - tl : 0, found = hit, hl_off = 0;
+                    top = hit > tl ? hit - tl : 0, found = hit, hl_off = 0, prev_top = before;
                 else notice = "Pattern not found  (press RETURN)";
             }
             if (have_termios) tcsetattr (tty, TCSANOW, &raw);
@@ -3119,7 +3132,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             size_t at = found != SIZE_MAX && found >= top && found <= top + tl ? found : top + tl;
             if (bl_search (ls, o, last_pat, rev, 1, top, shown, at,
                            numbered ? count : 1, &hit))
-                top = hit > tl ? hit - tl : 0, found = hit, hl_off = 0;
+                prev_top = top, top = hit > tl ? hit - tl : 0, found = hit, hl_off = 0;
             else notice = "Pattern not found  (press RETURN)";
         }
         else if (c == '-' || c == '_')

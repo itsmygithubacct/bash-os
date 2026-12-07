@@ -173,6 +173,7 @@ check 'less control-character display and tab stops' python3 tests/less-control-
 check 'less LESS prompts, interrupts, ESC-F and v' python3 tests/less-env-keys.py out/bash
 check 'less search start, paging, -z window, ESC keys, tab stops and sideways scrolling' python3 tests/less-search-paging.py out/bash
 check 'less -N file line numbers under an &pattern filter (r90-a2-003)' python3 tests/less-filter-numbers.py out/bash
+check 'less session commands: quote-quote, ^K and multi-file search, ESC-m, ESC-G, --name, = (r91-a2)' python3 tests/less-session-commands.py out/bash
 check 'background FIFO redirection releases the exec handshake' bash tests/async-fifo-redirect.sh out/bash
 check 'git object store' python3 tests/git-odb.py out/bash
 check 'git untrusted objects and paths' python3 tests/git-integrity.py out/bash

@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""less session commands compared with less 668: '' (r91-a2-002).
+
+Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
+types the keys, then = and q, and checks the last "lines X-Y" report.
+big.txt is "line 1" .. "line 60".
+
+Usage: python3 tests/less-session-commands.py [BASH]"""
+
+import fcntl
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+
+BINARY = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash").resolve())
+ROWS, COLS = 8, 60
+CSI = re.compile(rb"\033\[[0-9;?]*[A-Za-z]|\033[=>]")
+STATUS = re.compile(r"((?:\S+ )?(?:\(file \d+ of \d+\) )?lines \d+-\d+(?:/\d+)?)")
+
+
+def read_quiet(master, out, idle=0.3, limit=5.0):
+    """Collect output until the terminal has been quiet for IDLE seconds."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if not select.select([master], [], [], idle)[0]:
+            return
+        try:
+            data = os.read(master, 65536)
+        except OSError:
+            return
+        if not data:
+            return
+        out.extend(data)
+
+
+def run_less(command, keys, root):
+    """The text painted after the keys and =, without escapes."""
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+    env = {"PATH": "/usr/bin:/bin", "TERM": "xterm", "LC_ALL": "C.UTF-8",
+           "HOME": str(root), "LESSHISTFILE": "-"}
+
+    def attach():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    process = subprocess.Popen([BINARY, "--noprofile", "--norc", "-c", command],
+                               cwd=root, env=env, stdin=slave, stdout=slave,
+                               stderr=slave, preexec_fn=attach)
+    os.close(slave)
+    out = bytearray()
+    try:
+        read_quiet(master, out)
+        for key in keys + ["="]:
+            os.write(master, key.encode("latin1"))
+            read_quiet(master, out)
+        os.write(master, b"\rq")
+        read_quiet(master, out)
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=5)
+        os.close(master)
+    return CSI.sub(b" ", bytes(out)).decode("utf-8", "replace")
+
+
+def status(command, keys, root):
+    found = STATUS.findall(run_less(command, keys, root))
+    return found[-1] if found else "NO-STATUS"
+
+
+class LessSessionCommands(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="bash-os-less-session-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "big.txt").write_text("".join(f"line {i}\n" for i in range(1, 61)))
+
+    def pos(self, keys, command="less big.txt"):
+        return status(command, keys, self.root)
+
+    # r91-a2-002: '' returns to where the last large movement started.
+    def test_quote_quote_after_goto(self):
+        self.assertEqual(self.pos(["40g", "'", "'"]), "big.txt lines 1-7/60")
+
+    def test_quote_quote_after_search(self):
+        self.assertEqual(self.pos(["/line 30\r", "'", "'"]), "big.txt lines 1-7/60")
+
+    def test_quote_quote_toggles(self):
+        self.assertEqual(self.pos(["40g", "'", "'", "'", "'"]), "big.txt lines 40-46/60")
+
+    def test_quote_quote_after_mark(self):
+        self.assertEqual(self.pos(["20g", "ma", "40g", "'a", "'", "'"]),
+                         "big.txt lines 40-46/60")
+
+
+if __name__ == "__main__":
+    unittest.main()
