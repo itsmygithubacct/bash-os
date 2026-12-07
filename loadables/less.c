@@ -524,6 +524,8 @@ typedef struct {
     int clear_screen;      /* -c/-C: repaint from the top, also the first page */
     int header;            /* --header=N: lines kept at the top of the screen */
     int no_number_headers; /* --no-number-headers: -N skips the header lines */
+    int header_cols;       /* --header=L,C: columns kept when -S scrolls sideways */
+    size_t header_start;   /* --header=L,C,N: the first header line (0-based) */
     int status_col;        /* -J: a two-column status column */
     int rscroll;           /* --rscroll: marks a chopped line; 0 is '>', '-' none */
     int hilite;            /* 0 every match, 'g' the found one, 'G' none */
@@ -588,6 +590,8 @@ typedef struct {
     int full;              /* -S: the line is cut here */
     int skip;              /* columns still hidden by a horizontal scroll */
     int pos;               /* columns of the line so far, hidden ones too */
+    int keep;              /* --header=L,C: the first C columns are not
+                              scrolled away */
 } bl_out;
 
 /* Set while a line is measured: nothing is written, columns are counted. */
@@ -792,7 +796,7 @@ static void
 bl_emit (bl_out *w, const char *s, size_t n, int width, int attr)
 {
     if (w->full) return;
-    if (w->skip > 0) { w->skip = w->skip > width ? w->skip - width : 0; w->pos += width; return; }
+    if (w->skip > 0 && w->pos >= w->keep) { w->skip = w->skip > width ? w->skip - width : 0; w->pos += width; return; }
     if (w->room > 0 && w->col + width > w->room) { w->full = 1; return; }
     if (bl_hl_now && attr == BL_ATTR_NONE) attr = BL_ATTR_SEARCH;
     bl_attr (w, attr);
@@ -970,7 +974,8 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
     if (len && line[len - 1] == '\n') len--;
     /* Measuring a line keeps -S's room only when -S is set. */
     int chop = bl_measuring ? o->chop : bl_chopping (o);
-    bl_out w = { BL_ATTR_NONE, 0, chop ? room : bl_measuring ? 0 : bl_row_room, 0, chop ? bl_shift : 0 };
+    bl_out w = { BL_ATTR_NONE, 0, chop ? room : bl_measuring ? 0 : bl_row_room, 0, chop ? bl_shift : 0,
+                 0, chop && bl_shift > 0 ? o->header_cols : 0 };
     int link_seen = 0, marker = 0;
     char buf[16];
     /* A chopped line that goes on past the screen ends with the rscroll
@@ -1624,6 +1629,7 @@ bl_prompt_line (int tty, const char *label, char *buf, size_t bufsz)
 
 static size_t bl_bytes (const bl_lines *ls, size_t lines);
 static int bl_less_apply (bl_less_opts *o, char letter, const char *value);
+static void bl_less_header (bl_less_opts *o, const char *value, size_t current);
 
 /* NUM as a percentage of DEN, rounded to the nearest whole number with
    ties to even, as less 668 computes every percentage it shows. */
@@ -2727,7 +2733,7 @@ bl_incsearch (const char *pat, void *arg)
         if (bl_search (c->ls, o, pat, c->reverse, 0, c->top, c->shown, c->top + tl, c->count, &h))
             top = h > tl ? h - tl : 0, hit = h;
     }
-    if (top < c->hdr) top = c->hdr;
+    if (c->hdr && top < o->header_start + c->hdr) top = o->header_start + c->hdr;
     c->top = top;
     c->shown = bl_page_lines (c->ls, top, c->rows - (int) c->hdr, o, body_cols);
     int used = 0;
@@ -2737,7 +2743,7 @@ bl_incsearch (const char *pat, void *arg)
     bl_hl_line = o->hilite == 'g' ? hit : SIZE_MAX;
     for (int pass = 0; pass < 2; pass++)
     {
-        size_t from = pass ? top : 0;
+        size_t from = pass ? top : o->header_start;
         size_t cnt = pass ? bl_page_lines (c->ls, top, c->rows - (int) c->hdr, o, body_cols) : c->hdr;
         for (size_t r = 0; r < cnt && from + r < c->ls->n; r++)
         {
@@ -3012,9 +3018,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         }
         /* --header=N keeps the first lines at the top; the page below
            them starts at TOP (a4-103). */
-        size_t hdr = o->header > 0 ? ((size_t) o->header < ls->n ? (size_t) o->header : ls->n) : 0;
+        size_t hstart = o->header_start < ls->n ? o->header_start : ls->n;
+        size_t hdr = o->header > 0 ? ((size_t) o->header < ls->n - hstart ? (size_t) o->header : ls->n - hstart) : 0;
         if (hdr >= (size_t) rows) hdr = rows > 1 ? (size_t) rows - 1 : 0;
-        if (top < hdr) top = hdr;
+        /* --header=L,C,N: the header is lines N..N+L-1, and the page
+           below it starts after them (r93-a2-001). */
+        if (hdr && top < hstart + hdr) top = hstart + hdr;
         /* Without -c the first page scrolls up from the bottom, so with -X
            what was on the terminal stays in its scrollback (a4-091). */
         if (first_paint && !o->clear_screen && o->no_init)
@@ -3041,7 +3050,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         bl_hl_line = o->hilite == 'g' ? found : SIZE_MAX;
         for (int pass = 0; pass < 2; pass++)
         {
-            size_t from = pass ? top : 0;
+            size_t from = pass ? top : hstart;
             size_t cnt = pass ? bl_page_lines (ls, top, rows - (int) hdr, o, body_cols) : hdr;
             for (size_t r = 0; r < cnt; r++)
             {
@@ -3743,6 +3752,19 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     notice = msg;
                     continue;
                 }
+                if (letter == 2 && c == '-' && !strncasecmp (lname, "header", strlen (lname)))
+                {
+                    /* --header reads L,C,N at a "Header lines: " prompt;
+                       N defaults to the first line on the screen
+                       (r93-a2-001). */
+                    char value[64];
+                    bl_write (tty, "\r\033[K");
+                    int hr = bl_prompt_line (tty, "Header lines: ", value, sizeof value);
+                    if (have_termios) tcsetattr (tty, TCSANOW, &raw);
+                    if (hr == 0 && value[0])
+                        bl_less_header (o, value + strspn (value, " "), o->header > 0 ? o->header_start : top);
+                    continue;
+                }
                 /* Long-only options have nothing to change here. */
                 if (letter < ' ') continue;
             }
@@ -4092,6 +4114,27 @@ bl_less_reset (bl_less_opts *o, char letter)
     }
 }
 
+/* --header=L,C,N: L header lines, C header columns, and the first
+   header line N; an empty or missing N is line CURRENT + 1 (the first
+   line on the screen when typed in less, line 1 on the command line),
+   as in less 668 (r93-a2-001). */
+static void
+bl_less_header (bl_less_opts *o, const char *value, size_t current)
+{
+    char *end;
+    long v = strtol (value, &end, 10);
+    o->header = v > 0 && v < INT_MAX ? (int) v : 0;
+    o->header_cols = 0;
+    o->header_start = current;
+    if (*end != ',') return;
+    v = strtol (end + 1, &end, 10);
+    o->header_cols = v > 0 && v < INT_MAX ? (int) v : 0;
+    if (*end != ',') return;
+    const char *n = end + 1;
+    v = strtol (n, &end, 10);
+    if (end != n && v > 0) o->header_start = (size_t) v - 1;
+}
+
 /* Is VALUE a less number (an optional sign and digits; -x takes a list
    such as "4,8")? */
 static int
@@ -4220,7 +4263,7 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
             if (letter == 1 && !strcmp (bl_less_options[found].name, "save-marks"))
                 o->save_marks = 1;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "header"))
-                o->header = atoi (value) > 0 ? atoi (value) : 0;
+                bl_less_header (o, value, 0);
             if (letter == 2 && !strcmp (bl_less_options[found].name, "match-shift"))
             {
                 int frac = strchr (value, '.') != NULL;

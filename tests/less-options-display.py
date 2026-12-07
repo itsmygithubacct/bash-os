@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""less options that change the display, compared with less 668:
+--header=L,C,N (r93-a2-001).
+
+Each case runs less from the bash-os binary (with an empty PATH, so the
+builtin is used) on a 40x8 pseudo-terminal with -X, types the keys and q,
+and rebuilds the final screen with a small terminal model.
+
+Usage: python3 tests/less-options-display.py [BASH]"""
+
+import fcntl
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+
+BINARY = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash").resolve())
+ROWS, COLS = 8, 40
+SEQUENCE = re.compile(r"\033\[([?<>=]?)([0-9;]*)([ -/]*)([@-~])|\033\][^\007\033]*(?:\007|\033\\)"
+                      r"|\033[()][0-9A-Za-z]|\033[78=>DEMc]")
+
+
+def read_quiet(master, out, idle=0.3, limit=5.0):
+    """Collect output until the terminal has been quiet for IDLE seconds."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if not select.select([master], [], [], idle)[0]:
+            return
+        try:
+            data = os.read(master, 65536)
+        except OSError:
+            return
+        if not data:
+            return
+        out.extend(data)
+
+
+def screen(data):
+    """The rows a terminal shows after DATA (enough of xterm for less)."""
+    grid = [[" "] * COLS for _ in range(ROWS)]
+    y = x = 0
+    pending = False
+    text = data.decode("utf-8", "replace")
+    i = 0
+    while i < len(text):
+        m = SEQUENCE.match(text, i) if text[i] == "\033" else None
+        if m:
+            i = m.end()
+            if not m.group(4) or m.group(1) or m.group(3):
+                continue
+            params = [int(v) if v else 0 for v in m.group(2).split(";")] if m.group(2) else []
+            first = params[0] if params else 0
+            final = m.group(4)
+            pending = False
+            if final in "Hf":
+                y = min(ROWS - 1, max(1, first) - 1)
+                x = min(COLS - 1, max(1, params[1] if len(params) > 1 else 1) - 1)
+            elif final == "J":
+                if first == 0:
+                    grid[y][x:] = [" "] * (COLS - x)
+                    for r in range(y + 1, ROWS):
+                        grid[r] = [" "] * COLS
+                else:
+                    grid = [[" "] * COLS for _ in range(ROWS)]
+            elif final == "K":
+                grid[y][x:] = [" "] * (COLS - x)
+            elif final == "A":
+                y = max(0, y - max(1, first))
+            elif final == "B":
+                y = min(ROWS - 1, y + max(1, first))
+            elif final == "C":
+                x = min(COLS - 1, x + max(1, first))
+            elif final == "D":
+                x = max(0, x - max(1, first))
+            continue
+        ch = text[i]
+        i += 1
+        if ch == "\r":
+            x = 0
+            pending = False
+        elif ch == "\n":
+            pending = False
+            if y == ROWS - 1:
+                grid = grid[1:] + [[" "] * COLS]
+            else:
+                y += 1
+        elif ch == "\b":
+            x = max(0, x - 1)
+            pending = False
+        elif ch == "\t":
+            x = min(COLS - 1, (x // 8 + 1) * 8)
+        elif ch >= " " and ch != "\x7f":
+            if pending:
+                x = 0
+                pending = False
+                if y == ROWS - 1:
+                    grid = grid[1:] + [[" "] * COLS]
+                else:
+                    y += 1
+            grid[y][x] = ch
+            if x == COLS - 1:
+                pending = True
+            else:
+                x += 1
+    return ["".join(row).rstrip() for row in grid]
+
+
+def run_less(command, keys, root):
+    """The screen after running COMMAND and typing KEYS, then q."""
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+    env = {"PATH": "", "TERM": "xterm", "LC_ALL": "C.UTF-8",
+           "HOME": str(root), "LESSHISTFILE": "-"}
+
+    def attach():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    process = subprocess.Popen([BINARY, "--noprofile", "--norc", "-c", command],
+                               cwd=root, env=env, stdin=slave, stdout=slave,
+                               stderr=slave, preexec_fn=attach)
+    os.close(slave)
+    out = bytearray()
+    try:
+        read_quiet(master, out)
+        for key in keys:
+            os.write(master, key.encode("latin1"))
+            read_quiet(master, out)
+        os.write(master, b"q")
+        read_quiet(master, out)
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=5)
+        os.close(master)
+    return screen(bytes(out))
+
+
+class LessOptionsDisplay(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="bash-os-less-options-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "big.txt").write_text("".join(f"line {i}\n" for i in range(1, 61)))
+        (self.root / "wide.txt").write_text(
+            "".join(f"ID{i:02d}|{'x' * 60}|end{i:02d}\n" for i in range(1, 21)))
+
+    def rows(self, command, keys, count):
+        return run_less(command, keys, self.root)[:count]
+
+    # r93-a2-001: --header=L,C,N.
+    def test_header_lines(self):
+        self.assertEqual(self.rows("less -X --header=2 big.txt", ["10g"], 3),
+                         ["line 1", "line 2", "line 10"])
+
+    def test_header_columns_stay_when_scrolled(self):
+        first = self.rows("less -X -S --header=0,5 wide.txt", ["\033)"], 1)[0]
+        self.assertTrue(first.startswith("ID01|x"), first)
+
+    def test_header_first_line(self):
+        self.assertEqual(self.rows("less -X --header=2,,5 big.txt", [], 3),
+                         ["line 5", "line 6", "line 7"])
+
+    def test_header_typed_in_less_starts_at_top_line(self):
+        self.assertEqual(self.rows("less -X big.txt", ["10g", "--header\r", "2\r"], 3),
+                         ["line 10", "line 11", "line 12"])
+
+
+if __name__ == "__main__":
+    unittest.main()
