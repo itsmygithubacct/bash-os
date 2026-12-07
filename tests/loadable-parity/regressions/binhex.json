@@ -7,7 +7,8 @@
     "Encode empty input, mixed binary stdin containing NUL and high-bit bytes, a relative file argument, and 4097 deterministic bytes across the implementation's 4096-byte read boundary.",
     "Decode compact hex, whitespace-separated hex, and a relative hex-file argument, preserving arbitrary output bytes.",
     "Documented leading 0x/0X decoder prefix behavior.",
-    "Compatibility with xxd plain reverse mode: a trailing nibble is ignored, and two adjacent non-hex characters discard the rest of the line."
+    "Compatibility with xxd plain reverse mode: a trailing nibble is ignored, and two adjacent non-hex characters discard the rest of the line.",
+    "Encode ranges (r92-a3-003): -s absolute, +relative and -from-end offsets, -n byte counts, -v start offset, pipes read through to the offset, and status 3 when the input cannot be positioned. Offsets beyond 4 GiB in a sparse file are covered by tests/regressions.py BinhexRangeTests, because this runner limits file size."
   ],
   "exclusions": [
     "Deterministically injecting EINTR and short read/write results requires syscall fault injection and is listed as deferred.",
@@ -142,6 +143,15 @@
       "expected_status": 1,
       "stderr": "nonempty",
       "stdout": ""
+    },
+    {
+      "id": "encode-range-options",
+      "kind": "contract",
+      "purpose": "-s/-n/-v select part of the input without reading what comes before; a pipe is read through, and an input that cannot be positioned gives status 3.",
+      "script": "printf 'ABCDEFGH' > s.bin\nbinhex -s 2 -n 3 s.bin; echo\nbinhex -s -3 s.bin; echo\nbinhex -v st -s -2 -n 0 s.bin; echo \"st=$st\"\n{ binhex -s 1 -n 0; binhex -s +2 -n 1; } < s.bin; echo\nbinhex -s 100 s.bin; echo \"past-end=$?\"\nprintf ABCDEF | binhex -s 4; echo\nprintf AB | binhex -s 5 2>/dev/null || echo \"pipe-short=$?\"\nprintf AB | binhex -s -1 2>/dev/null || echo \"pipe-negative=$?\"\nbinhex -s -9 s.bin 2>/dev/null || echo \"before-start=$?\"",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "434445\n464748\nst=6\n44\npast-end=0\n4546\npipe-short=3\npipe-negative=3\nbefore-start=3\n"
     }
   ]
 }

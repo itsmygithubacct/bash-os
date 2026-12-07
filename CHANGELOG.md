@@ -5,6 +5,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.6 — Unreleased
 
+- `binhex -s [+|-]OFF -n COUNT -v VAR [FILE]` encodes part of the input without reading what comes before it, with 64-bit offsets: `-s OFF` seeks there (`+OFF` from the current position, `-OFF` before the end), `-n COUNT` stops after COUNT bytes, and `-v VAR` sets VAR to the start offset. A pipe is read through to the offset, and status 3 means the input cannot be positioned there. The `xxd` command script needs this to dump files of 2 GiB and more in chunks; it used to read the whole file into one string first, which gave wrong offsets and data at 2 GiB and failed beyond (r92-a3-003).
 - `crypto crypt -p PW -s SETTING [-o VAR]` prints the C library's crypt(3) hash of PW for a `$6$[rounds=N$]SALT`, `$5$`, `$1$`, `$2b$CC$` or two-character DES setting, for account tools such as `chpasswd -c SHA512` that must write a hash another system's libcrypt verifies. A setting the library does not support fails with status 1 instead of falling back to DES as musl does. On glibc hosts a build with `crypto` links `-lcrypt`; musl provides `crypt_r` in libc, so its link is unchanged.
 
 ## 0.1.5 — 2026-12-06

@@ -14,6 +14,15 @@
  *     binhex -d < hex > bin
  *     printf '%s' "$hexvar" | binhex -d > bin
  *
+ * Part of a file (encode only), without reading what comes before:
+ *     binhex -s 3221225472 -n 16 disk.img   # 16 bytes at 3 GiB
+ *     binhex -s -4 disk.img                 # the last 4 bytes
+ *     binhex -v start -s -4 -n 0 disk.img   # start=offset of those bytes
+ * Offsets and counts are 64-bit. A seekable input is positioned with
+ * lseek(2); a pipe is read through. Status 3: the input cannot be
+ * positioned there (a pipe that ends first, -s -N on a pipe or before
+ * the start of the file).
+ *
  * Format: lowercase hex, 2 chars per byte, no separators, no
  * line wrapping. Space, tab, CR, and LF, plus one leading
  * "0x"/"0X", are tolerated on decode. One non-hex character is
@@ -69,22 +78,38 @@
 
 #include "loadables.h"
 
+#include <sys/types.h>
+
+/* Largest value of the (64-bit) off_t, without relying on a typemax
+   header that loadables do not see. */
+#define BINHEX_OFF_MAX \
+  ((off_t) ((((uintmax_t) 1) << (sizeof (off_t) * 8 - 1)) - 1))
+
+/* Status for an input that cannot be positioned at the asked offset. */
+#define BINHEX_CANNOT_SEEK 3
+
 #define BUFSZ 4096
 static const char hexdigits[16] = "0123456789abcdef";
 
-/* Encode bytes from `in_fd` to `out_fd` as 2-char-per-byte lowercase hex.
-   Returns 0 on success, 1 on read/write error. */
+/* Encode bytes from `in_fd` to `out_fd` as 2-char-per-byte lowercase hex;
+   with `limit` >= 0 stop after that many bytes. Data is streamed BUFSZ
+   bytes at a time. Returns 0 on success, 1 on read/write error. */
 static int
-binhex_encode (int in_fd, int out_fd)
+binhex_encode (int in_fd, int out_fd, off_t limit)
 {
   unsigned char inbuf[BUFSZ];
   char outbuf[2 * BUFSZ];
   ssize_t n;
-  size_t i, o;
+  size_t i, o, want;
 
   for (;;)
     {
-      n = read (in_fd, inbuf, BUFSZ);
+      if (limit == 0)
+        return 0;
+      want = BUFSZ;
+      if (limit > 0 && limit < (off_t) BUFSZ)
+        want = (size_t) limit;
+      n = read (in_fd, inbuf, want);
       if (n < 0)
         {
           if (errno == EINTR) { QUIT; continue; }
@@ -93,6 +118,8 @@ binhex_encode (int in_fd, int out_fd)
         }
       if (n == 0)
         return 0;
+      if (limit > 0)
+        limit -= n;
       for (i = 0, o = 0; i < (size_t)n; i++)
         {
           outbuf[o++] = hexdigits[(inbuf[i] >> 4) & 0xf];
@@ -265,6 +292,81 @@ binhex_decode (int in_fd, int out_fd)
   return 0;
 }
 
+/* Parse "[+|-]DIGITS" into a sign character ('+', '-' or 0) and a
+   non-negative 64-bit value. Returns 0 on success. */
+static int
+binhex_parse_off (const char *s, int *sign, off_t *val)
+{
+  intmax_t v;
+
+  *sign = 0;
+  if (*s == '+' || *s == '-')
+    *sign = *s++;
+  if (*s < '0' || *s > '9' || legal_number (s, &v) == 0
+      || v < 0 || (uintmax_t) v > (uintmax_t) BINHEX_OFF_MAX)
+    return 1;
+  *val = (off_t) v;
+  return 0;
+}
+
+/* Read and drop `count` bytes. Returns 0, 1 on a read error, or
+   BINHEX_CANNOT_SEEK when the input ends first. */
+static int
+binhex_skip (int fd, off_t count)
+{
+  unsigned char buf[BUFSZ];
+  ssize_t n;
+
+  while (count > 0)
+    {
+      n = read (fd, buf, count < (off_t) BUFSZ ? (size_t) count : BUFSZ);
+      if (n < 0)
+        {
+          if (errno == EINTR) { QUIT; continue; }
+          builtin_error ("read: %s", strerror (errno));
+          return 1;
+        }
+      if (n == 0)
+        return BINHEX_CANNOT_SEEK;
+      count -= n;
+    }
+  return 0;
+}
+
+/* Position `fd` for -s: sign 0 = absolute, '+' = from the current
+   position, '-' = before the end. A pipe is read through (absolute and
+   relative offsets both count from where it is). `*start` receives the
+   resulting file offset, or the number of bytes read through. */
+static int
+binhex_position (int fd, int sign, off_t off, off_t *start)
+{
+  off_t r;
+  int rc;
+
+  *start = 0;
+  if (sign == '-')
+    r = lseek (fd, -off, SEEK_END);
+  else
+    r = lseek (fd, off, sign == '+' ? SEEK_CUR : SEEK_SET);
+  if (r >= 0)
+    {
+      *start = r;
+      return 0;
+    }
+  if (errno != ESPIPE || sign == '-')
+    {
+      builtin_error ("cannot seek: %s", strerror (errno));
+      return BINHEX_CANNOT_SEEK;
+    }
+  rc = binhex_skip (fd, off);
+  if (rc == BINHEX_CANNOT_SEEK)
+    builtin_error ("cannot seek: end of input before offset %jd",
+                   (intmax_t) off);
+  else if (rc == 0)
+    *start = off;
+  return rc;
+}
+
 int
 binhex_builtin (WORD_LIST *list)
 {
@@ -273,14 +375,45 @@ binhex_builtin (WORD_LIST *list)
   int in_fd = -1;
   int close_in = 0;
   const char *path = NULL;
+  int ranged = 0, seek_given = 0, seek_sign = 0;
+  off_t seek_off = 0, limit = -1, start = 0;
+  const char *startvar = NULL;
 
   reset_internal_getopt ();
-  while ((opt = internal_getopt (list, "d")) != -1)
+  while ((opt = internal_getopt (list, "ds:n:v:")) != -1)
     {
       switch (opt)
         {
         case 'd':
           decode = 1;
+          break;
+        case 's':
+          if (binhex_parse_off (list_optarg, &seek_sign, &seek_off))
+            {
+              builtin_error ("%s: invalid offset", list_optarg);
+              return (EX_USAGE);
+            }
+          seek_given = ranged = 1;
+          break;
+        case 'n':
+          {
+            int sign;
+            if (binhex_parse_off (list_optarg, &sign, &limit) || sign)
+              {
+                builtin_error ("%s: invalid byte count", list_optarg);
+                return (EX_USAGE);
+              }
+            ranged = 1;
+          }
+          break;
+        case 'v':
+          if (legal_identifier (list_optarg) == 0)
+            {
+              sh_invalidid (list_optarg);
+              return (EX_USAGE);
+            }
+          startvar = list_optarg;
+          ranged = 1;
           break;
         CASE_HELPOPT;
         default:
@@ -289,6 +422,13 @@ binhex_builtin (WORD_LIST *list)
         }
     }
   list = loptend;
+
+  if (decode && ranged)
+    {
+      builtin_error ("-s, -n and -v apply only to encoding");
+      builtin_usage ();
+      return (EX_USAGE);
+    }
 
   if (list != 0)
     {
@@ -314,13 +454,33 @@ binhex_builtin (WORD_LIST *list)
       close_in = 1;
     }
 
-  int rc = decode
-    ? binhex_decode (in_fd, STDOUT_FILENO)
-    : binhex_encode (in_fd, STDOUT_FILENO);
+  int rc = 0;
+  if (seek_given)
+    rc = binhex_position (in_fd, seek_sign, seek_off, &start);
+  else if (startvar)
+    {
+      /* No -s: report where the input is (0 for a pipe). */
+      start = lseek (in_fd, 0, SEEK_CUR);
+      if (start < 0)
+        start = 0;
+    }
+  if (rc == 0 && startvar)
+    {
+      char buf[32];
+      snprintf (buf, sizeof buf, "%jd", (intmax_t) start);
+      if (builtin_bind_variable ((char *) startvar, buf, 0) == 0)
+        rc = 1;
+    }
+  if (rc == 0)
+    rc = decode
+      ? binhex_decode (in_fd, STDOUT_FILENO)
+      : binhex_encode (in_fd, STDOUT_FILENO, limit);
 
   if (close_in)
     close (in_fd);
   fflush (stdout);
+  if (rc == BINHEX_CANNOT_SEEK)
+    return rc;
   return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
@@ -337,10 +497,21 @@ char *binhex_doc[] = {
   "             ignored after a byte. Input that never forms a byte",
   "             fails. NULs are kept.",
   "",
+  "Encoding options (64-bit offsets; the input is streamed):",
+  "  -s OFF    start at byte OFF; +OFF: OFF bytes past the current",
+  "            position; -OFF: OFF bytes before the end. A pipe is",
+  "            read through to OFF.",
+  "  -n COUNT  encode at most COUNT bytes.",
+  "  -v VAR    set VAR to the start offset (bytes read through, for",
+  "            a pipe).",
+  "Exit status 3: the input cannot be positioned at OFF (a pipe ends",
+  "first, -OFF on a pipe or before the start of the file).",
+  "",
   "Examples:",
   "    h=$(binhex /etc/hostname)        # capture binary as hex var",
   "    printf %s \"$h\" | binhex -d > /tmp/copy",
   "    binhex < bin.dat | sha256sum     # hash arbitrary binary",
+  "    binhex -s -16 disk.img           # the last 16 bytes",
   "",
   "See /docs/bash/NUL-LIMIT.txt for the full picture.",
   (char *)NULL
@@ -351,6 +522,6 @@ struct builtin binhex_struct = {
   binhex_builtin,
   BUILTIN_ENABLED,
   binhex_doc,
-  "binhex [-d] [FILE]",
+  "binhex [-d] [-s [+|-]OFF] [-n COUNT] [-v VAR] [FILE]",
   0
 };
