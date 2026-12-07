@@ -251,6 +251,10 @@ bl_lessopen_run (const char *fmt, const char *name, const char *name2, size_t *l
     return buf;
 }
 
+/* -L / --no-lessopen: LESSOPEN is ignored for the files opened while it
+   is set (r90-a2-004). Reset by each less invocation. */
+static int bl_no_lessopen;
+
 /* less's input preprocessor: LESSOPEN="|cmd %s" (or "||cmd %s") supplies the
    input on the command's output, "cmd %s" names a replacement file, cleaned
    up by LESSCLOSE. Returns 1 when PATH was handled, 0 to read it directly. */
@@ -258,7 +262,7 @@ static int
 bl_lessopen (const char *path, bl_lines *ls, int *rc)
 {
     const char *lo = getenv ("LESSOPEN");
-    if (!lo || !*lo || getenv ("LESSSECURE") || !strcmp (path, "-")) return 0;
+    if (bl_no_lessopen || !lo || !*lo || getenv ("LESSSECURE") || !strcmp (path, "-")) return 0;
     int pipe_form = 0;
     while (*lo == '|') { pipe_form++; lo++; }
     size_t len = 0;
@@ -3318,6 +3322,7 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
     case 'E': o->eof_quit = 2; break;
     case 'F': o->quit_if_one = 1; break;
     case 'K': o->quit_on_intr = 1; break;
+    case 'L': bl_no_lessopen = 1; break;
     case 'i': o->icase = o->icase == 2 ? 2 : 1; break;
     case 'I': o->icase = 2; break;
     case 'm': if (o->prompt != 'M') o->prompt = 'm'; break;
@@ -3415,6 +3420,7 @@ bl_less_reset (bl_less_opts *o, char letter)
     case 'e': case 'E': o->eof_quit = 0; break;
     case 'F': o->quit_if_one = 0; break;
     case 'K': o->quit_on_intr = 0; break;
+    case 'L': bl_no_lessopen = 0; break;
     case 'i': case 'I': o->icase = 0; break;
     case 'm': case 'M': o->prompt = 0; break;
     case 'n': case 'N': o->numbers = 0; break;
@@ -3790,6 +3796,7 @@ less_builtin (WORD_LIST *list)
 {
     bl_less_opts o;
     memset (&o, 0, sizeof o);
+    bl_no_lessopen = 0;
     o.rows = bl_term_rows ();
     o.numwidth = 7;
     o.charset = bl_less_charset ();
