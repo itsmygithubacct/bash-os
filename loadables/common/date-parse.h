@@ -322,13 +322,31 @@ bd_parse_rfc_lenient (const char *s, time_t *out)
 static int bd_parse_d (const char *s, const struct timespec *now,
                        time_t *out, long *nsec, int utc);
 
+/* GNU's ordinal multipliers for a relative item: "last" -1, "this" 0,
+   "next" and "first" 1, "third" 3 ... "twelfth" 12. "second" is not
+   one: it is the time unit. Sets *N and returns 1 for such a word in
+   lower case, else returns 0. */
+static int
+bd_ordinal_word (const char *w, long *n)
+{
+    static const char *const names[] = {
+        "last", "this", "next", "first", "third", "fourth", "fifth", "sixth",
+        "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth", NULL
+    };
+    static const long values[] = { -1, 0, 1, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    for (int i = 0; names[i]; i++)
+        if (!strcmp (w, names[i])) { *n = values[i]; return 1; }
+    return 0;
+}
+
 /* GNU relative items: "yesterday", "tomorrow", "today", "now",
-   "[+-]N UNIT[s] [ago]", "next|last|this UNIT", and a day of the week
-   with an optional next/last/this.  They apply, in GNU's order, to the
-   current time or to an absolute date written before them: day of week
-   first, then years, months and days on the calendar, then hours,
-   minutes and seconds as elapsed time.  A day of week without a date
-   resets the time of day to midnight, as GNU does.  Returns 0 and sets
+   "[+-]N UNIT[s] [ago]", "ORDINAL UNIT" (next, last, this, first,
+   third ... twelfth), and a day of the week with an optional ordinal.
+   They apply, in GNU's order, to the current time or to an absolute
+   date written before them: day of week first, then years, months and
+   days on the calendar, then hours, minutes and seconds as elapsed
+   time.  A day of week without a date resets the time of day to
+   midnight, as GNU does.  Returns 0 and sets
    *out/*nsec, or -1 when any word is not a relative item. */
 static int
 bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
@@ -388,8 +406,9 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
                 last_field = -1;
                 continue;
             }
-            if (!strcmp (word, "next") || !strcmp (word, "last") || !strcmp (word, "this")) {
-                amount = word[0] == 'n' ? 1 : word[0] == 'l' ? -1 : 0;
+            long ord;
+            if (bd_ordinal_word (word, &ord)) {
+                amount = ord;
                 have_amount = 2;
                 p = bd_skip_space (p);
                 n = 0;
@@ -1201,9 +1220,10 @@ bd_parse_reordered (const char *s, const struct timespec *now,
         lw[k] = '\0';
         if (k && lw[k - 1] == ',') lw[--k] = '\0';
         int take = 0;
+        long ord;
         if (bd_rel_word (lw))
             take = 1;
-        else if ((!strcmp (lw, "next") || !strcmp (lw, "last") || !strcmp (lw, "this")) && i + 1 < nt)
+        else if (bd_ordinal_word (lw, &ord) && i + 1 < nt)
             take = 2;
         else if ((lw[0] == '+' || lw[0] == '-') && i > 0 && strchr (tok[i - 1], ':') &&
                  lw[1] >= '0' && lw[1] <= '9')

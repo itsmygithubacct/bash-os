@@ -369,6 +369,15 @@
       "script": "export LC_ALL=C TZ=UTC\ndate -d 2026-01-04 '+%04Y|%_6Y'\ndate -d 2026-01-04 '+%+4Y'\ndate -d 2026-01-04 '+%+6Y'\ndate -d 2026-01-04 '+%+C'\ndate -d 2026-01-04 '+%+Y'\ndate -d 2026-01-04 '+%+'",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r91-a3-002-ordinal-multipliers",
+      "kind": "parity",
+      "purpose": "The ordinal words first, third ... twelfth multiply a relative item, before or after the absolute date; second stays a time unit.",
+      "requires": ["date"],
+      "script": "export LC_ALL=C TZ=UTC\nfor i in 'first day' 'third day' 'third week' 'fifth month' 'eleventh minute' 'twelfth hour' 'third day ago' 'second day'; do date -d \"2024-01-10 12:00:00 $i\" '+%F %T'; done\ndate -d 'third day 2024-01-10 12:00:00' '+%F %T'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
