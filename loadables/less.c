@@ -1581,6 +1581,18 @@ bl_hist_save (void)
    ESC-l), HOME/END (ESC-0, ESC-$), BACKSPACE, DELETE, ^U erases the
    line, ^W the word before the cursor, and with HIST UP/DOWN walk the
    search history. */
+/* lesskey #line-edit bindings (r93-a2-011): the action, by the number
+   lesskey(1) of less 668 writes for it, of a key, of ESC and a key, and
+   of a special key (BL_KEY_UP .. BL_KEY_TAB less 0x100); 0 for none. */
+enum {
+    BL_EA_BACKSPACE = 1, BL_EA_KILL_LINE = 2, BL_EA_RIGHT = 3, BL_EA_LEFT = 4,
+    BL_EA_WORD_LEFT = 5, BL_EA_WORD_RIGHT = 6, BL_EA_INSERT = 7, BL_EA_DELETE = 8,
+    BL_EA_HOME = 9, BL_EA_END = 10, BL_EA_WORD_BACKSPACE = 11, BL_EA_WORD_DELETE = 12,
+    BL_EA_UP = 13, BL_EA_DOWN = 14, BL_EA_EXPAND = 15, BL_EA_FORW_COMPLETE = 17,
+    BL_EA_BACK_COMPLETE = 18, BL_EA_LITERAL = 19, BL_EA_ABORT = 20, BL_EA_INVALID = 102,
+};
+static unsigned char bl_editmap[128], bl_editmap_esc[128], bl_editmap_special[16];
+
 /* Called with the text whenever it changes while a line is edited:
    --incsearch searches as the pattern is typed (r81-a2-011). */
 static void (*bl_edit_hook) (const char *text, void *arg);
@@ -1628,12 +1640,73 @@ bl_prompt_edit (int tty, const char *label, char *buf, size_t bufsz, int hist)
         if (c == BL_KEY_NONE) { free (hooked); return -1; }
         if (c == BL_KEY_INTR) { free (hooked); bl_write (tty, "\r\033[K"); return -1; }
         if (c == BL_KEY_RET || c == '\n' || c == '\r') break;
-        if (c == BL_KEY_ESC && bl_key_pending ())
+        /* A key the lesskey #line-edit section binds does its action. */
+        int ea = c > 0 && c < 128 ? bl_editmap[c]
+               : c == BL_KEY_BS ? (bl_editmap[0x7f] ? bl_editmap[0x7f] : bl_editmap[0x08])
+               : c == BL_KEY_TAB ? bl_editmap['\t']
+               : c > 0x100 && c < 0x110 ? bl_editmap_special[c - 0x100] : 0;
+        if (!ea && c == BL_KEY_ESC && bl_key_pending ())
         {
             int k = bl_less_key (tty);
-            c = k == 'h' ? BL_KEY_LEFT : k == 'l' ? BL_KEY_RIGHT : k == '0' ? BL_KEY_HOME
-              : k == '$' ? BL_KEY_END : k == 'x' ? BL_KEY_DEL : BL_KEY_NONE;
-            if (c == BL_KEY_NONE) continue;
+            ea = k > 0 && k < 128 ? bl_editmap_esc[k] : 0;
+            if (!ea)
+            {
+                c = k == 'h' ? BL_KEY_LEFT : k == 'l' ? BL_KEY_RIGHT : k == '0' ? BL_KEY_HOME
+                  : k == '$' ? BL_KEY_END : k == 'x' ? BL_KEY_DEL : BL_KEY_NONE;
+                if (c == BL_KEY_NONE) continue;
+            }
+        }
+        if (ea)
+        {
+            size_t b = cur;
+            switch (ea)
+            {
+            case BL_EA_BACKSPACE: c = BL_KEY_BS; break;
+            case BL_EA_KILL_LINE: c = 0x15; break;
+            case BL_EA_RIGHT: c = BL_KEY_RIGHT; break;
+            case BL_EA_LEFT: c = BL_KEY_LEFT; break;
+            case BL_EA_HOME: c = BL_KEY_HOME; break;
+            case BL_EA_END: c = BL_KEY_END; break;
+            case BL_EA_DELETE: c = BL_KEY_DEL; break;
+            case BL_EA_UP: c = BL_KEY_UP; break;
+            case BL_EA_DOWN: c = BL_KEY_DOWN; break;
+            case BL_EA_WORD_LEFT:
+                while (cur && buf[cur - 1] == ' ') cur--;
+                while (cur && buf[cur - 1] != ' ') cur--;
+                continue;
+            case BL_EA_WORD_RIGHT:
+                while (cur < n && buf[cur] != ' ') cur++;
+                while (cur < n && buf[cur] == ' ') cur++;
+                continue;
+            case BL_EA_WORD_BACKSPACE:
+                while (b && buf[b - 1] == ' ') b--;
+                while (b && buf[b - 1] != ' ') b--;
+                memmove (buf + b, buf + cur, n - cur);
+                n -= cur - b; cur = b;
+                continue;
+            case BL_EA_WORD_DELETE:
+                while (b < n && buf[b] == ' ') b++;
+                while (b < n && buf[b] != ' ') b++;
+                memmove (buf + cur, buf + b, n - b);
+                n -= b - cur;
+                continue;
+            case BL_EA_LITERAL:
+                /* The next key goes in as it is, a control key too. */
+                c = bl_less_key (tty);
+                if (c <= 0 || c >= 0x100 || n + 1 >= bufsz) continue;
+                memmove (buf + cur + 1, buf + cur, n - cur);
+                buf[cur++] = (char) c;
+                n++;
+                continue;
+            case BL_EA_ABORT:
+                free (hooked);
+                bl_write (tty, "\r\033[K");
+                return -1;
+            default:
+                /* invalid, and the completion actions, which have no
+                   file names to complete here, do nothing. */
+                continue;
+            }
         }
         if (c == BL_KEY_ESC) { n = cur = 0; break; }
         /* At the start of a search pattern ^W (wrap) and ^F (first file)
@@ -2490,8 +2563,11 @@ bl_lesskey_binary (const char *path, char **less_env)
     if (big || n < 8 || memcmp (buf, "\0M+G", 4) || memcmp (buf + n - 3, "End", 3))
         return -1;
     int keymap[128];
+    unsigned char editmap[128], editmap_esc[128];
     char *env = NULL;
     memcpy (keymap, bl_keymap, sizeof keymap);
+    memcpy (editmap, bl_editmap, sizeof editmap);
+    memcpy (editmap_esc, bl_editmap_esc, sizeof editmap_esc);
     size_t p = 4;
     for (;;)
     {
@@ -2501,7 +2577,7 @@ bl_lesskey_binary (const char *path, char **less_env)
         if (p + 2 > n) goto bad;
         size_t size = buf[p] + (size_t) buf[p + 1] * 64, at = p + 2, end = at + size;
         if (end > n - 3) goto bad;
-        while ((section == 'c' || section == 'v') && at < end)
+        while ((section == 'c' || section == 'e' || section == 'v') && at < end)
         {
             const unsigned char *key = buf + at;
             size_t klen = strnlen ((const char *) key, end - at);
@@ -2525,6 +2601,13 @@ bl_lesskey_binary (const char *path, char **less_env)
                 }
                 continue;
             }
+            if (section == 'e')
+            {
+                /* #line-edit: a key, or ESC and a key (r93-a2-011). */
+                if (klen == 1 && key[0] < 128) editmap[key[0]] = action & 0x7f;
+                else if (klen == 2 && key[0] == 0x1b && key[1] < 128) editmap_esc[key[1]] = action & 0x7f;
+                continue;
+            }
             if (klen != 1 || key[0] >= 128) continue;
             for (size_t i = 0; i < sizeof bl_lesskey_acts / sizeof bl_lesskey_acts[0]; i++)
                 if (bl_lesskey_acts[i].code && bl_lesskey_acts[i].code == (action & 0x7f))
@@ -2536,6 +2619,8 @@ bl_lesskey_binary (const char *path, char **less_env)
         p = end;
     }
     memcpy (bl_keymap, keymap, sizeof keymap);
+    memcpy (bl_editmap, editmap, sizeof editmap);
+    memcpy (bl_editmap_esc, editmap_esc, sizeof editmap_esc);
     if (less_env) *less_env = env;
     return 0;
 bad:
@@ -2543,55 +2628,73 @@ bad:
     return -1;
 }
 
-/* Read a lesskey source file: --lesskey-src, else LESSKEYIN, else the
-   first of $XDG_CONFIG_HOME/lesskey, ~/.config/lesskey and ~/.lesskey.
-   Its #command lines rebind single keys; its #env section may give LESS,
-   used when the environment has none. Returns that LESS value or NULL. */
-static char *
-bl_lesskey_load (const char *src)
+/* The #line-edit actions of a lesskey source file, with the number
+   lesskey(1) of less 668 writes for each (r93-a2-011). */
+static const struct { const char *name; unsigned char code; } bl_lesskey_edit_acts[] = {
+    { "backspace", BL_EA_BACKSPACE }, { "kill-line", BL_EA_KILL_LINE },
+    { "right", BL_EA_RIGHT }, { "left", BL_EA_LEFT }, { "word-left", BL_EA_WORD_LEFT },
+    { "word-right", BL_EA_WORD_RIGHT }, { "insert", BL_EA_INSERT },
+    { "delete", BL_EA_DELETE }, { "home", BL_EA_HOME }, { "end", BL_EA_END },
+    { "word-backspace", BL_EA_WORD_BACKSPACE }, { "word-delete", BL_EA_WORD_DELETE },
+    { "up", BL_EA_UP }, { "down", BL_EA_DOWN }, { "expand", BL_EA_EXPAND },
+    { "forw-complete", BL_EA_FORW_COMPLETE }, { "back-complete", BL_EA_BACK_COMPLETE },
+    { "literal", BL_EA_LITERAL }, { "abort", BL_EA_ABORT }, { "invalid", BL_EA_INVALID },
+};
+
+/* The keys a lesskey source file names at *PP, up to a blank: a
+   character, ^X, \e \b \n \r \t, \ and one to three octal digits, \kX
+   for a special key (BL_KEY_*), or \ and any other character for that
+   character. Up to MAX go to KEYS; returns their number and leaves *PP
+   after them. */
+static int
+bl_lesskey_keys (char **pp, int *keys, int max)
 {
-    char path[4096];
-    const char *home = getenv ("HOME"), *xdg = getenv ("XDG_CONFIG_HOME");
-    FILE *f = NULL;
-    memset (bl_keymap, 0, sizeof bl_keymap);
-    if (src && *src) f = fopen (src, "r");
-    else if (getenv ("LESSKEYIN") && *getenv ("LESSKEYIN")) f = fopen (getenv ("LESSKEYIN"), "r");
-    else
+    char *p = *pp;
+    int n = 0;
+    while (*p && *p != ' ' && *p != '\t')
     {
-        if (!f && xdg && *xdg) { snprintf (path, sizeof path, "%s/lesskey", xdg); f = fopen (path, "r"); }
-        if (!f && home) { snprintf (path, sizeof path, "%s/.config/lesskey", home); f = fopen (path, "r"); }
-        if (!f && home) { snprintf (path, sizeof path, "%s/.lesskey", home); f = fopen (path, "r"); }
-    }
-    if (!f)
-    {
-        /* No source file: the binary one lesskey(1) writes, LESSKEY or
-           the first of $XDG_CONFIG_HOME/less, ~/.config/less and ~/.less
-           (r92-a2-016). */
-        char *less_env = NULL;
-        const char *bin = getenv ("LESSKEY");
-        if (bin && *bin) bl_lesskey_binary (bin, &less_env);
-        else
+        int k;
+        if (p[0] == '^' && p[1]) { k = p[1] == '?' ? 0x7f : p[1] & 0x1f; p += 2; }
+        else if (p[0] == '\\' && p[1])
         {
-            int done = -1;
-            if (xdg && *xdg)
+            p++;
+            if (*p >= '0' && *p <= '7')
             {
-                snprintf (path, sizeof path, "%s/less", xdg);
-                done = bl_lesskey_binary (path, &less_env);
+                k = 0;
+                for (int d = 0; d < 3 && *p >= '0' && *p <= '7'; d++) k = k * 8 + *p++ - '0';
             }
-            if (done < 0 && home)
+            else if (*p == 'k' && p[1])
             {
-                snprintf (path, sizeof path, "%s/.config/less", home);
-                done = bl_lesskey_binary (path, &less_env);
+                const char *sp = strchr ("udrlUDhexi", p[1]);
+                static const int special[] = { BL_KEY_UP, BL_KEY_DOWN, BL_KEY_RIGHT, BL_KEY_LEFT,
+                                               BL_KEY_PGUP, BL_KEY_PGDN, BL_KEY_HOME, BL_KEY_END,
+                                               BL_KEY_DEL, BL_KEY_INS };
+                k = sp ? special[sp - "udrlUDhexi"] : -1;
+                p += 2;
             }
-            if (done < 0 && home)
+            else
             {
-                snprintf (path, sizeof path, "%s/.less", home);
-                bl_lesskey_binary (path, &less_env);
+                k = *p == 'e' ? 0x1b : *p == 'b' ? '\b' : *p == 'n' ? '\n' : *p == 'r' ? '\r'
+                  : *p == 't' ? '\t' : (unsigned char) *p;
+                p++;
             }
         }
-        return less_env;
+        else k = (unsigned char) *p++;
+        if (n < max) keys[n] = k;
+        n++;
     }
-    char line[1024], *less_env = NULL;
+    *pp = p;
+    return n;
+}
+
+/* Read the lines of a lesskey source file from F: #command lines
+   rebind single keys, #line-edit lines the keys that edit a command
+   line, and the #env section may give LESS, returned (in place of
+   LESS_ENV, which is freed) when it does. */
+static char *
+bl_lesskey_parse (FILE *f, char *less_env)
+{
+    char line[1024];
     int section = 'c';
     while (fgets (line, sizeof line, f))
     {
@@ -2616,6 +2719,20 @@ bl_lesskey_load (const char *src)
             }
             continue;
         }
+        if (section == 'l')
+        {
+            int keys[2], nk = bl_lesskey_keys (&p, keys, 2);
+            p += strspn (p, " \t");
+            p[strcspn (p, " \t")] = '\0';
+            unsigned char act = 0;
+            for (size_t i = 0; i < sizeof bl_lesskey_edit_acts / sizeof bl_lesskey_edit_acts[0]; i++)
+                if (!strcmp (p, bl_lesskey_edit_acts[i].name)) act = bl_lesskey_edit_acts[i].code;
+            if (!act) continue;
+            if (nk == 1 && keys[0] >= 0 && keys[0] < 128) bl_editmap[keys[0]] = act;
+            else if (nk == 1 && keys[0] > 0x100 && keys[0] < 0x110) bl_editmap_special[keys[0] - 0x100] = act;
+            else if (nk == 2 && keys[0] == 0x1b && keys[1] >= 0 && keys[1] < 128) bl_editmap_esc[keys[1]] = act;
+            continue;
+        }
         if (section != 'c') continue;
         /* KEY ACTION: one character, ^X, or a backslash escape. */
         int key;
@@ -2633,7 +2750,99 @@ bl_lesskey_load (const char *src)
         int act = bl_lesskey_action (p);
         if (act && key > 0 && key < 128) bl_keymap[key] = act;
     }
-    fclose (f);
+    return less_env;
+}
+
+/* --lesskey-content and LESSKEY_CONTENT: TEXT read as a lesskey source
+   file, its lines ended by newlines or by ";" (r93-a2-015). Its
+   bindings go over those already made; returns LESS_ENV, or the LESS
+   its #env section gives in place of it. */
+static char *
+bl_lesskey_content (const char *text, char *less_env)
+{
+    size_t len = strlen (text);
+    char *copy = malloc (len + 2);
+    if (!copy) return less_env;
+    size_t k = 0;
+    for (const char *t = text; *t; t++)
+    {
+        if (*t == '\\' && t[1] == ';') { copy[k++] = *++t; continue; }
+        copy[k++] = *t == ';' ? '\n' : *t;
+    }
+    copy[k++] = '\n';
+    FILE *f = fmemopen (copy, k, "r");
+    if (f)
+    {
+        less_env = bl_lesskey_parse (f, less_env);
+        fclose (f);
+    }
+    free (copy);
+    return less_env;
+}
+
+/* Read a lesskey source file: --lesskey-src, else LESSKEYIN, else the
+   first of $XDG_CONFIG_HOME/lesskey, ~/.config/lesskey and ~/.lesskey;
+   without one, the binary file lesskey(1) writes. LESSKEY_CONTENT is
+   read after either. Returns the LESS a #env section gives, or NULL. */
+static char *
+bl_lesskey_load (const char *src)
+{
+    char path[4096];
+    const char *home = getenv ("HOME"), *xdg = getenv ("XDG_CONFIG_HOME");
+    FILE *f = NULL;
+    char *less_env = NULL;
+    memset (bl_keymap, 0, sizeof bl_keymap);
+    memset (bl_editmap, 0, sizeof bl_editmap);
+    memset (bl_editmap_esc, 0, sizeof bl_editmap_esc);
+    memset (bl_editmap_special, 0, sizeof bl_editmap_special);
+    if (src && *src) f = fopen (src, "r");
+    else if (getenv ("LESSKEYIN") && *getenv ("LESSKEYIN")) f = fopen (getenv ("LESSKEYIN"), "r");
+    else
+    {
+        if (!f && xdg && *xdg) { snprintf (path, sizeof path, "%s/lesskey", xdg); f = fopen (path, "r"); }
+        if (!f && home) { snprintf (path, sizeof path, "%s/.config/lesskey", home); f = fopen (path, "r"); }
+        if (!f && home) { snprintf (path, sizeof path, "%s/.lesskey", home); f = fopen (path, "r"); }
+    }
+    if (f)
+    {
+        less_env = bl_lesskey_parse (f, NULL);
+        fclose (f);
+    }
+    else
+    {
+        /* No source file: the binary one lesskey(1) writes, LESSKEY or
+           the first of $XDG_CONFIG_HOME/less, ~/.config/less and ~/.less
+           (r92-a2-016). */
+        const char *bin = getenv ("LESSKEY");
+        if (bin && *bin) bl_lesskey_binary (bin, &less_env);
+        else
+        {
+            int done = -1;
+            if (xdg && *xdg)
+            {
+                snprintf (path, sizeof path, "%s/less", xdg);
+                done = bl_lesskey_binary (path, &less_env);
+            }
+            if (done < 0 && home)
+            {
+                snprintf (path, sizeof path, "%s/.config/less", home);
+                done = bl_lesskey_binary (path, &less_env);
+            }
+            if (done < 0 && home)
+            {
+                snprintf (path, sizeof path, "%s/.less", home);
+                bl_lesskey_binary (path, &less_env);
+            }
+        }
+    }
+    /* A copy: the shell's getenv may reuse one buffer. */
+    const char *content = getenv ("LESSKEY_CONTENT");
+    char *text = content && *content ? strdup (content) : NULL;
+    if (text)
+    {
+        less_env = bl_lesskey_content (text, less_env);
+        free (text);
+    }
     return less_env;
 }
 
@@ -4375,7 +4584,7 @@ static const struct { char letter; const char *name; char arg; } bl_less_options
     { 2, "rscroll", 's' }, { 2, "wheel-lines", 'n' }, { 2, "line-num-width", 'n' },
     { 2, "status-col-width", 'n' }, { 2, "header", 's' }, { 2, "intr", 's' },
     { 2, "modelines", 'n' }, { 2, "search-options", 's' },
-    { 2, "lesskey-src", 's' }, { 2, "match-shift", 'n' },
+    { 2, "lesskey-src", 's' }, { 2, "lesskey-content", 's' }, { 2, "match-shift", 'n' },
     { 1, "proc-backspace", 0 }, { 1, "proc-tab", 0 }, { 1, "proc-return", 0 },
 };
 #define BL_LESS_NOPTS (sizeof bl_less_options / sizeof bl_less_options[0])
@@ -4755,6 +4964,10 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
                 free (o->lesskey);
                 o->lesskey = strdup (value);
             }
+            /* --lesskey-content=TEXT: bindings over those of the lesskey
+               files and LESSKEY_CONTENT (r93-a2-015). */
+            if (letter == 2 && !strcmp (bl_less_options[found].name, "lesskey-content"))
+                free (bl_lesskey_content (value, NULL));
             if (letter > 2)
             {
                 int r = bl_less_apply (o, letter, arg ? value : NULL);

@@ -669,5 +669,54 @@ class LessSessionCommands(unittest.TestCase):
         self.assertIn("pre s1.txt", text)
         self.assertNotIn("Input preprocessor failed", text)
 
+    # r93-a2-011: lesskey #line-edit bindings edit the command line.
+    def test_line_edit_home(self):
+        (self.root / "le.txt").write_text("#line-edit\n^A home\n")
+        self.assertEqual(self.pos(["/ine 7$\x01l\r"], "less --lesskey-src=le.txt big.txt"),
+                         "big.txt lines 7-13/60")
+
+    def test_line_edit_escape_key(self):
+        (self.root / "le.txt").write_text("#line-edit\n\\eb word-left\n^B left\n^D delete\n")
+        self.assertEqual(self.pos(["/7$\x1bbline \r"], "less --lesskey-src=le.txt big.txt"),
+                         "big.txt lines 7-13/60")
+        self.assertEqual(self.pos(["/line 9X\x02\x04\r"], "less --lesskey-src=le.txt big.txt"),
+                         "big.txt lines 9-15/60")
+
+    def test_line_edit_abort(self):
+        (self.root / "le.txt").write_text("#line-edit\n^G abort\n")
+        self.assertEqual(self.pos(["5j", "/line 30\x07"], "less --lesskey-src=le.txt big.txt"),
+                         "big.txt lines 6-12/60")
+
+    def test_line_edit_binary_file(self):
+        # lesskey(1) of less 668 writes ^A home as section 'e' entry 1 0 9.
+        (self.root / "keys.bin").write_bytes(b"\0M+Gc\0\0e\3\0\1\0\x09v\0\0xEnd")
+        self.assertEqual(self.pos(["/ine 7$\x01l\r"], "less big.txt",
+                                  {"LESSKEY": str(self.root / "keys.bin")}),
+                         "big.txt lines 7-13/60")
+
+    # r93-a2-015: --lesskey-content and LESSKEY_CONTENT.
+    def test_lesskey_content_option(self):
+        self.assertEqual(self.pos(["Z"], "less --lesskey-content='#command\nZ goto-end' big.txt"),
+                         "big.txt lines 54-60/60")
+
+    def test_lesskey_content_semicolons(self):
+        self.assertEqual(self.pos(["Z"], "less --lesskey-content='#command;Z goto-end' big.txt"),
+                         "big.txt lines 54-60/60")
+
+    def test_lesskey_content_variable(self):
+        self.assertEqual(self.pos(["Z"], "less big.txt", {"LESSKEY_CONTENT": "#command\nZ goto-end"}),
+                         "big.txt lines 54-60/60")
+
+    def test_lesskey_content_over_source_file(self):
+        (self.root / "lk.txt").write_text("#command\nZ goto-end\n")
+        self.assertEqual(self.pos(["30g", "Z"],
+                                  "less --lesskey-src=lk.txt --lesskey-content='#command;Z goto-line' big.txt"),
+                         "big.txt lines 1-7/60")
+
+    def test_lesskey_content_option_over_variable(self):
+        self.assertEqual(self.pos(["Z"], "less --lesskey-content='#command;Z goto-end' big.txt",
+                                  {"LESSKEY_CONTENT": "#command\nZ goto-line"}),
+                         "big.txt lines 54-60/60")
+
 if __name__ == "__main__":
     unittest.main()
