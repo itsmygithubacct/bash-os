@@ -4,6 +4,8 @@
  *
  *   iconv [-c] [-s] [-f FROM] [-t TO[//TRANSLIT][//IGNORE]] [-o FILE] [FILE...]
  *   iconv -l
+ *   iconv -?, --help
+ *   iconv --usage
  *
  * Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, SHIFT_JIS, CP1252, UTF-16,
  * UTF-16LE/BE, UCS-2, UCS-2LE/BE, UTF-32, UTF-32LE/BE, UCS-4 and their usual
@@ -886,6 +888,12 @@ bic_list (void)
     putchar ('\n');
 }
 
+/* glibc argp's short synopsis (iconv --usage). -? is --help. */
+static const char iconv_usage_text[] =
+    "Usage: iconv [-lcs?V] [-f NAME] [-t NAME] [-o FILE] [--from-code=NAME]\n"
+    "            [--to-code=NAME] [--list] [--output=FILE] [--silent] [--verbose]\n"
+    "            [--help] [--usage] [--version] [FILE...]\n";
+
 /* glibc iconv's (argp's) usage-error tail, naming the command as invoked. */
 static void
 iconv_try_help (void)
@@ -922,7 +930,8 @@ iconv_builtin (WORD_LIST *list)
             else if (!strcmp (w, "--list")) { list_only = 1; continue; }
             else if (!strcmp (w, "--verbose")) { verbose = 1; continue; }
             else if (!strcmp (w, "--silent")) continue;   /* glibc still reports errors */
-            else if (!strcmp (w, "--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
+            else if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
+            else if (!strcmp (w, "--usage")) { fputs (iconv_usage_text, stdout); return EXECUTION_SUCCESS; }
             else if (!strcmp (w, "--version")) { puts ("iconv (bash-os) 0.1.5"); return EXECUTION_SUCCESS; }
             else { builtin_error ("unrecognized option '%s'", w); iconv_try_help (); return 64; }
             *slot = v;
@@ -934,6 +943,7 @@ iconv_builtin (WORD_LIST *list)
                 if (c == 'c') omit = 1;
                 else if (c == 's') continue;
                 else if (c == 'l') list_only = 1;
+                else if (c == '?') { builtin_help (); return EXECUTION_SUCCESS; }
                 else if (c == 'f' || c == 't' || c == 'o') {
                     const char *v = w[i + 1] ? &w[i + 1] : NULL;
                     if (!v) {
@@ -1069,6 +1079,8 @@ char *iconv_doc[] = {
     "        --verbose          report each named input on standard error",
     "    -s, --silent           accepted; errors are still reported, as in glibc",
     "    -l, --list             list the supported charsets",
+    "    -?, --help             print this help and exit",
+    "        --usage            print a short usage message and exit",
     "",
     "Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, CP437, CP1251, CP1252, SHIFT_JIS,",
     "UTF-16[LE|BE],",

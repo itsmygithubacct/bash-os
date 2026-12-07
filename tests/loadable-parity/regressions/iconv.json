@@ -4,12 +4,24 @@
   "reference": "glibc iconv (Debian), run by system Bash on the reference side; stdout, status and stderr compared byte for byte.",
   "coverage": [
     "Docker parity suite errors/iconv: the usage-error Try line.",
+    "r86-a3-007: --usage is the short synopsis and -? is --help, both status 0.",
     "r78-a1-012: Cyrillic and CJK legacy charsets through the C library iconv."
   ],
   "exclusions": [
     "Only diagnostics are covered here; the reviewed suite in suites/ covers ordinary operation."
   ],
   "cases": [
+    {
+      "id": "r86-a3-007-usage",
+      "kind": "parity",
+      "purpose": "r86-a3-007: iconv --usage prints glibc's short synopsis and exits 0, including when a later argument would be an error, and iconv -? prints the same help as --help and exits 0.",
+      "requires": [
+        "iconv"
+      ],
+      "script": "usage=$(iconv --usage) || exit $?\nusage2=$(iconv --usage --bogus) || exit $?\n[[ \"$usage\" == \"$usage2\" ]]\nhelp=$(iconv --help) || exit $?\nq=$(iconv '-?') || exit $?\n[[ \"$help\" == \"$q\" ]]\ncq=$(iconv '-c?') || exit $?\n[[ \"$cq\" == \"$help\" ]]\nprintf '%s\\n' \"$usage\"\nprintf 'same-as-help\\n'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
     {
       "id": "pass9-try-lines",
       "kind": "parity",
