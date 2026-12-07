@@ -11,7 +11,8 @@
  * appended bytes and writes them to stdout. Loops until SIGINT/SIGTERM.
  * Multi-file follow watches all files concurrently in one inotify
  * instance and prefixes each output chunk with `==> FILE <==` on
- * source switch.
+ * source switch. -q suppresses those headers. If inotify cannot be
+ * created, follow polls the descriptors instead.
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
@@ -30,6 +31,7 @@
 #include <limits.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <time.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
 
@@ -356,6 +358,9 @@ bt_parse_count (const char *s, const char *what, int allow_sign,
    (the parent shell's signal disposition propagates here). */
 /* --pid=PID: follow ends once PID has gone. Set per call. */
 static pid_t bt_watch_pid;
+/* -s SECONDS: pause between polling iterations. Inotify follow does
+   not sleep this long; it wakes on events. Reset per call. */
+static int bt_sleep_ms = 1000;
 
 /* PID exists and has not exited: a zombie (a child of the shell running
    this builtin, which cannot reap it meanwhile) has exited. */
@@ -382,6 +387,7 @@ struct bt_follow_file {
     int read_from_start;
     int missing_errno;
     int renamed;            /* -F: the name moved away, the file is still followed */
+    int is_stdin;           /* descriptor follow of a regular file on stdin */
 };
 
 static void
@@ -393,22 +399,19 @@ bt_follow_close_one (struct bt_follow_file *f)
 }
 
 static int
-bt_follow_open_one (int infd, struct bt_follow_file *f, int retry)
+bt_follow_open_fd (struct bt_follow_file *f, int retry)
 {
     int fd = open (f->path, O_RDONLY | O_CLOEXEC);
+    struct stat st;
+
     if (fd < 0)
         return -1;
-
-    int wd = inotify_add_watch (infd, f->path,
-                                IN_MODIFY | IN_MOVE_SELF | IN_DELETE_SELF |
-                                IN_ATTRIB);
-    if (wd < 0) {
-        close (fd);
-        return -1;
-    }
-
     f->fd = fd;
-    f->wd = wd;
+    if (fstat (fd, &st) == 0 && !S_ISREG (st.st_mode)) {
+        int fl = fcntl (fd, F_GETFL);
+        if (fl >= 0)
+            fcntl (fd, F_SETFL, fl | O_NONBLOCK);
+    }
     if (retry && f->read_from_start)
         lseek (f->fd, 0, SEEK_SET);
     else
@@ -417,9 +420,31 @@ bt_follow_open_one (int infd, struct bt_follow_file *f, int retry)
 }
 
 static int
-bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
-                     int *last_emitted, char *buf, size_t bufsz)
+bt_follow_open_one (int infd, struct bt_follow_file *f, int retry)
 {
+    int wd;
+
+    if (bt_follow_open_fd (f, retry) < 0)
+        return -1;
+    wd = inotify_add_watch (infd, f->path,
+                            IN_MODIFY | IN_MOVE_SELF | IN_DELETE_SELF |
+                            IN_ATTRIB);
+    if (wd < 0) {
+        close (f->fd);
+        f->fd = -1;
+        return -1;
+    }
+    f->wd = wd;
+    return 0;
+}
+
+static int
+bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
+                     int *last_emitted, char *buf, size_t bufsz,
+                     int show_headers)
+{
+    ssize_t r;
+
     if (f->fd < 0) return 0;
     /* A regular file shorter than the offset read so far was truncated
        (copytruncate rotation): say so and read again from the start. */
@@ -431,16 +456,22 @@ bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
         free (q);
         lseek (f->fd, 0, SEEK_SET);
     }
-    if (n_paths > 1 && *last_emitted != idx) {
-        if (printf ("\n==> %s <==\n", f->path) < 0 || ferror (stdout)) {
-            builtin_error ("write error: %s", strerror (errno ? errno : EIO));
-            return -1;
+    /* Header only when a new file actually contributes bytes, and never
+       under -q. The leading newline separates it from the previous file. */
+    while ((r = read (f->fd, buf, bufsz)) > 0) {
+        if (show_headers && n_paths > 1 && *last_emitted != idx) {
+            if (printf ("\n==> %s <==\n", f->path) < 0 || ferror (stdout)) {
+                builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+                return -1;
+            }
+            *last_emitted = idx;
         }
-        *last_emitted = idx;
-    }
-    ssize_t r;
-    while ((r = read (f->fd, buf, bufsz)) > 0)
         if (bt_write (buf, (size_t) r) < 0) return -1;
+    }
+    if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        builtin_error ("%s: %s", f->path, strerror (errno));
+        return -1;
+    }
     if (fflush (stdout) == EOF) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         return -1;
@@ -448,25 +479,125 @@ bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
     return 0;
 }
 
-static int
-bt_follow (char **paths, int *initial_errors, int n_paths, int retry)
+static void
+bt_follow_sleep (void)
 {
-    /* Open one inotify fd; one watch per path; track per-path the file
-       descriptor + last read offset. */
-    int infd = inotify_init1 (IN_CLOEXEC);
-    if (infd < 0) {
-        builtin_error ("inotify_init1: %s", strerror (errno));
+    struct timespec ts, rem;
+
+    if (bt_sleep_ms <= 0)
+        return;
+    ts.tv_sec = bt_sleep_ms / 1000;
+    ts.tv_nsec = (long) (bt_sleep_ms % 1000) * 1000000L;
+    while (nanosleep (&ts, &rem) < 0 && errno == EINTR)
+        ts = rem;
+}
+
+static int
+bt_follow_poll (struct bt_follow_file *files, int n_paths, int retry,
+                int show_headers)
+{
+    char buf[8192];
+    int last_emitted = -1;
+    int follow_rc = 0;
+
+    for (; follow_rc == 0;) {
+        if (bt_watch_pid && !bt_pid_running (bt_watch_pid))
+            break;
+        for (int i = 0; i < n_paths && follow_rc == 0; i++) {
+            struct bt_follow_file *f = &files[i];
+            struct stat st;
+            off_t at;
+
+            if (!f->is_stdin && f->fd >= 0 && f->renamed) {
+                struct stat old_st, new_st;
+                if (stat (f->path, &new_st) < 0)
+                    continue;
+                f->renamed = 0;
+                if (fstat (f->fd, &old_st) == 0 &&
+                    old_st.st_dev == new_st.st_dev && old_st.st_ino == new_st.st_ino)
+                    continue;
+                fprintf (stderr, "tail: '%s' has been replaced;  following new file\n", f->path);
+                close (f->fd);
+                f->fd = -1;
+                f->read_from_start = 1;
+                f->missing_errno = 0;
+                if (bt_follow_open_fd (f, 1) < 0) {
+                    f->missing_errno = errno;
+                    continue;
+                }
+                if (bt_follow_drain_one (f, i, n_paths, &last_emitted,
+                                         buf, sizeof buf, show_headers) < 0)
+                    follow_rc = -1;
+                continue;
+            }
+            if (f->fd < 0) {
+                if (!retry || f->is_stdin)
+                    continue;
+                if (bt_follow_open_fd (f, 1) != 0)
+                    continue;
+                fprintf (stderr, f->missing_errno == ENOENT
+                         ? "tail: '%s' has appeared;  following new file\n"
+                         : "tail: '%s' has become accessible\n", f->path);
+                f->missing_errno = 0;
+                if (bt_follow_drain_one (f, i, n_paths, &last_emitted,
+                                         buf, sizeof buf, show_headers) < 0)
+                    follow_rc = -1;
+                continue;
+            }
+            at = lseek (f->fd, 0, SEEK_CUR);
+            if (at < 0 || fstat (f->fd, &st) != 0 || !S_ISREG (st.st_mode) ||
+                st.st_size != at) {
+                if (bt_follow_drain_one (f, i, n_paths, &last_emitted,
+                                         buf, sizeof buf, show_headers) < 0)
+                    follow_rc = -1;
+                continue;
+            }
+        }
+        if (follow_rc < 0)
+            break;
+        bt_follow_sleep ();
+    }
+    return follow_rc;
+}
+
+static int
+bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
+           int stdin_fd, int show_headers)
+{
+    /* A regular file on stdin is polled: inotify needs a path, and GNU
+       tail does not watch stdin that way. Named files use inotify when
+       it can be created, and the same polling loop otherwise. */
+    int extra = stdin_fd >= 0;
+    int n = n_paths + extra;
+    int poll_mode = extra;
+    int infd = -1;
+    struct bt_follow_file *files;
+    int last_emitted = -1;
+    int follow_rc = 0;
+    char buf[8192];
+    char evbuf[4096] __attribute__((aligned (8)));
+
+    if (n <= 0)
+        return 0;
+    if (!poll_mode) {
+        infd = inotify_init1 (IN_CLOEXEC);
+        if (infd < 0)
+            poll_mode = 1;
+    }
+    files = calloc ((size_t) n, sizeof *files);
+    if (!files) {
+        if (infd >= 0)
+            close (infd);
         return -1;
     }
-    struct bt_follow_file *files = calloc ((size_t) n_paths, sizeof *files);
-    if (!files) { close (infd); return -1; }
     for (int i = 0; i < n_paths; i++) {
         files[i].path = paths[i];
         files[i].wd = -1;
         files[i].fd = -1;
-        files[i].missing_errno = initial_errors[i];
-        files[i].read_from_start = initial_errors[i] != 0;
-        if (bt_follow_open_one (infd, &files[i], retry) < 0) {
+        files[i].missing_errno = initial_errors ? initial_errors[i] : 0;
+        files[i].read_from_start = files[i].missing_errno != 0;
+        if ((poll_mode ? bt_follow_open_fd (&files[i], retry)
+                       : bt_follow_open_one (infd, &files[i], retry)) < 0) {
             if (!retry)
                 builtin_error ("inotify_add_watch %s: %s", paths[i], strerror (errno));
             if (retry && !files[i].missing_errno) {
@@ -481,16 +612,25 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry)
                      : "tail: '%s' has become accessible\n", files[i].path);
         }
     }
-
-    int last_emitted = -1;
-    int follow_rc = 0;
-    char buf[8192];
-    char evbuf[4096] __attribute__((aligned (8)));
+    if (extra) {
+        files[n_paths].path = (char *) "standard input";
+        files[n_paths].fd = stdin_fd;
+        files[n_paths].wd = -1;
+        files[n_paths].is_stdin = 1;
+    }
+    if (poll_mode) {
+        follow_rc = bt_follow_poll (files, n, retry, show_headers);
+        for (int i = 0; i < n; i++)
+            if (files[i].fd >= 0 && !files[i].is_stdin)
+                close (files[i].fd);
+        free (files);
+        return follow_rc;
+    }
     /* A previously missing file can appear during follow setup. */
     for (int i = 0; i < n_paths; i++)
         if (files[i].fd >= 0 && files[i].missing_errno &&
             bt_follow_drain_one (&files[i], i, n_paths, &last_emitted,
-                                 buf, sizeof buf) < 0)
+                                 buf, sizeof buf, show_headers) < 0)
             follow_rc = -1;
     for (; follow_rc == 0;) {
         if (retry) {
@@ -513,7 +653,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry)
                         continue;
                     }
                     if (bt_follow_drain_one (&files[i], i, n_paths, &last_emitted,
-                                             buf, sizeof buf) < 0) {
+                                             buf, sizeof buf, show_headers) < 0) {
                         follow_rc = -1;
                         break;
                     }
@@ -526,7 +666,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry)
                              : "tail: '%s' has become accessible\n", files[i].path);
                     files[i].missing_errno = 0;
                     if (bt_follow_drain_one (&files[i], i, n_paths, &last_emitted,
-                                             buf, sizeof buf) < 0) {
+                                             buf, sizeof buf, show_headers) < 0) {
                         follow_rc = -1;
                         break;
                     }
@@ -596,7 +736,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry)
                         if (bt_follow_open_one (infd, &files[idx], retry) < 0)
                             files[idx].missing_errno = errno;
                         else if (bt_follow_drain_one (&files[idx], idx, n_paths,
-                                                      &last_emitted, buf, sizeof buf) < 0) {
+                                                      &last_emitted, buf, sizeof buf, show_headers) < 0) {
                             follow_rc = -1;
                             break;
                         }
@@ -607,7 +747,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry)
             if (!(e->mask & IN_MODIFY)) continue;
 
             if (bt_follow_drain_one (&files[idx], idx, n_paths, &last_emitted,
-                                     buf, sizeof buf) < 0) {
+                                     buf, sizeof buf, show_headers) < 0) {
                 follow_rc = -1;
                 break;
             }
@@ -659,6 +799,7 @@ tail_main (WORD_LIST *list)
     int name_only = 0;
     int by_name = 0;
     bt_watch_pid = 0;
+    bt_sleep_ms = 1000;
     int quiet = 0;
     int verbose = 0;
     char delim = '\n';     /* -z/--zero-terminated switches this to NUL */
@@ -807,8 +948,8 @@ tail_main (WORD_LIST *list)
             list = list->next;
             continue;
         }
-        /* -s N / --sleep-interval=N: GNU's polling interval. Follow here
-           waits on inotify, so it is checked and otherwise unused. */
+        /* -s N / --sleep-interval=N: pause between polling iterations.
+           Inotify follow wakes on events and does not use this interval. */
         if (!strcmp (w, "-s") || !strncmp (w, "-s", 2) ||
             !strcmp (w, "--sleep-interval") || !strncmp (w, "--sleep-interval=", 17)) {
             const char *v;
@@ -828,6 +969,15 @@ tail_main (WORD_LIST *list)
             if (e == v || *e || d < 0) {
                 builtin_error ("invalid number of seconds: '%s'", v);
                 return EXECUTION_FAILURE;
+            }
+            if (d >= 2147483.0)
+                bt_sleep_ms = 2147483000;
+            else {
+                double ms = d * 1000.0;
+                int ms_i = (int) ms;
+                if ((double) ms_i < ms)
+                    ms_i++;
+                bt_sleep_ms = ms_i;
             }
             list = list->next;
             continue;
@@ -904,10 +1054,14 @@ operands:;
         bt_watch_pid = 0;
     }
     int n_files = 0, stdin_operand = 0;
+    int initial_zero = !from_start &&
+        ((n_bytes >= 0 && n_bytes == 0) || (n_bytes < 0 && n_lines == 0));
+    int show_follow = 0;
     for (WORD_LIST *p = list; p; p = p->next) {
         n_files++;
         stdin_operand |= strcmp (p->word->word, "-") == 0;
     }
+    show_follow = !quiet && (verbose || n_files > 1);
     /* Standard input has no name to reopen: GNU refuses -F on it before
        printing anything. */
     if (follow && by_name && (n_files == 0 || stdin_operand)) {
@@ -917,12 +1071,13 @@ operands:;
     int rc = EXECUTION_SUCCESS;
     FILE *stdin_f = NULL;
     if (n_files == 0) {
-        /* No FILE reads standard input. -f is not applied to it, as with
-           an explicit "-": POSIX ignores -f on a pipe or FIFO, and GNU tail
-           prints the tail and exits at end of input. */
+        /* No FILE reads standard input. -f is not applied to it here:
+           a pipe or FIFO ignores -f, and following a regular file is a
+           separate step. */
         stdin_f = bt_open_stdin ();
         if (!stdin_f) return EXECUTION_FAILURE;
-        if (bt_process (stdin_f, n_bytes, from_start, start_count,
+        if (!initial_zero &&
+            bt_process (stdin_f, n_bytes, from_start, start_count,
                         n_lines, delim) < 0)
             rc = EXECUTION_FAILURE;
         if (fflush (stdout) == EOF) {
@@ -941,8 +1096,6 @@ operands:;
         int p_idx = 0;
         int first = 1;
         int named_files = 0;
-        int initial_zero = !from_start &&
-            ((n_bytes >= 0 && n_bytes == 0) || (n_bytes < 0 && n_lines == 0));
         int show_headers = !initial_zero && !quiet && (verbose || n_files > 1);
         for (WORD_LIST *p = list; p; p = p->next) {
             /* GNU treats "-" as standard input (header "standard input"). */
@@ -991,9 +1144,8 @@ operands:;
                                 n_lines, delim) < 0)
                     rc = EXECUTION_FAILURE;
             }
+            /* "-" is not followed in this step. */
             if (!is_stdin) fclose (f);
-            /* Don't add "-" (stdin) to the inotify follow set — it can't be
-               watched by pathname; GNU likewise won't follow a stdin pipe. */
             if (paths && !is_stdin) paths[p_idx++] = p->word->word;
         }
         if (fflush (stdout) == EOF) {
@@ -1002,15 +1154,16 @@ operands:;
         }
         /* -f with nothing left that can be followed ends, as GNU tail
            does; -F keeps trying the names. */
-        if (follow && (!follow_retry || name_only) && p_idx == 0 && named_files) {
+        if (follow && (!follow_retry || name_only) && p_idx == 0 &&
+            named_files) {
             fflush (stdout);
             fprintf (stderr, "tail: no files remaining\n");
             rc = EXECUTION_FAILURE;
         }
-        if (follow && p_idx > 0) {
-            if (bt_follow (paths, initial_errors, p_idx, follow_retry) < 0)
-                rc = EXECUTION_FAILURE;
-        }
+        if (follow && p_idx > 0 &&
+            bt_follow (paths, initial_errors, p_idx, follow_retry,
+                       -1, show_follow) < 0)
+            rc = EXECUTION_FAILURE;
         free (paths);
         free (initial_errors);
     }
@@ -1034,10 +1187,11 @@ char *tail_doc[] = {
     "               starts at line N (b: 512-byte blocks, c: bytes), -N[bcl][f]",
     "               keeps the last N; N defaults to 10",
     "    -f         follow: after the initial tail, watch each FILE via",
-    "               inotify(7) and emit appended bytes until interrupted",
+    "               inotify(7) and emit appended bytes until interrupted.",
+    "               If inotify cannot be created, poll the files instead",
     "    -F         follow by name: retry missing files and reopen after",
     "               rotation, emitting data from the replacement file",
-    "    -q         never print multi-file headers",
+    "    -q         never print file-name headers, including while following",
     "    -v         always print file headers",
     "    -z         line delimiter is NUL, not newline (--zero-terminated)",
     "    -c N also accepts a GNU multiplier suffix (b=512, K=1024, kB=1000,",
@@ -1045,8 +1199,8 @@ char *tail_doc[] = {
     "    --help | --version",
     "               show usage or version",
     "",
-    "Multi-file: prints `==> FILE <==` headers by default; in -f mode,",
-    "also on source switch.",
+    "Multi-file: prints `==> FILE <==` headers by default, including",
+    "when -f switches files. -q prints none of them.",
     (char *)NULL
 };
 
