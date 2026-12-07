@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""less session commands compared with less 668: '' (r91-a2-002).
+"""less session commands compared with less 668: '' (r91-a2-002), ^K
+searches (r91-a2-003).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -102,6 +103,13 @@ class LessSessionCommands(unittest.TestCase):
     def test_quote_quote_after_mark(self):
         self.assertEqual(self.pos(["20g", "ma", "40g", "'a", "'", "'"]),
                          "big.txt lines 40-46/60")
+
+    # r91-a2-003: a ^K search highlights but keeps the position.
+    def test_keep_position_search(self):
+        self.assertEqual(self.pos(["/\x0bline 50\r"]), "big.txt lines 1-7/60")
+
+    def test_keep_position_search_then_n(self):
+        self.assertEqual(self.pos(["/\x0bline 50\r", "n"]), "big.txt lines 50-56/60")
 
 
 if __name__ == "__main__":

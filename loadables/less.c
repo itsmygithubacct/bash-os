@@ -1430,10 +1430,19 @@ bl_prompt_edit (int tty, const char *label, char *buf, size_t bufsz, int hist)
         }
         bl_write (tty, "\r\033[K");
         bl_write (tty, label);
-        if (n) write (tty, buf, n);
-        if (cur < n)
+        /* Control keys (search modifiers) show as ^X. */
+        size_t back = 0;
+        for (size_t i = 0; i < n; i++)
         {
-            snprintf (tail, sizeof tail, "\033[%zuD", n - cur);
+            char ch[2] = { buf[i], 0 };
+            int ctl = (unsigned char) buf[i] < 0x20;
+            if (ctl) { ch[0] = '^'; ch[1] = buf[i] + '@'; }
+            write (tty, ch, ctl ? 2 : 1);
+            if (i >= cur) back += ctl ? 2 : 1;
+        }
+        if (back)
+        {
+            snprintf (tail, sizeof tail, "\033[%zuD", back);
             bl_write (tty, tail);
         }
         int c = bl_less_key (tty);
@@ -1483,8 +1492,10 @@ bl_prompt_edit (int tty, const char *label, char *buf, size_t bufsz, int hist)
             continue;
         default: break;
         }
-        /* ^N and ^R are search modifiers; other control keys are ignored. */
-        if (c >= 0x100 || (c < 0x20 && c != 0x0e && c != 0x12) || c == 0x7f) continue;
+        /* ^N, ^R, ^E and ^K are search modifiers; other control keys are
+           ignored. */
+        if (c >= 0x100 || c == 0x7f
+            || (c < 0x20 && c != 0x0e && c != 0x12 && c != 0x05 && c != 0x0b)) continue;
         if (n + 1 >= bufsz) continue;
         memmove (buf + cur + 1, buf + cur, n - cur);
         buf[cur++] = (char) c;
@@ -2301,6 +2312,23 @@ bl_tag_locate (bl_less_opts *o, const char *tag, char **file)
    step searches from the page the last one showed, and text that matches
    nothing, or no text, leaves the page where it is; RETURN then searches
    from there as usual (r81-a2-011). */
+/* The modifiers a search pattern may start with, as less 668 reads
+   them: ^K keeps the position and only highlights, ^E or * goes on into
+   the next files. They are taken off; ^N, ! and ^R stay for
+   bl_search_match. Returns OUT. */
+static char *
+bl_search_mods (const char *in, char *out, size_t outsz, int *keep, int *multi)
+{
+    size_t k = 0;
+    *keep = *multi = 0;
+    for (; *in && strchr ("\016!\022\005*\013", *in); in++)
+        if (*in == 0x0b) *keep = 1;
+        else if (*in == 0x05 || *in == '*') *multi = 1;
+        else if (k + 1 < outsz) out[k++] = *in;
+    snprintf (out + k, outsz - k, "%s", in);
+    return out;
+}
+
 typedef struct {
     const bl_lines *ls;
     const bl_less_opts *o;
@@ -2316,7 +2344,10 @@ bl_incsearch (const char *pat, void *arg)
     size_t top = c->top, hit = SIZE_MAX;
     int scol = o->status_col ? 2 : 0;
     int body_cols = c->cols > scol + 1 ? c->cols - scol : c->cols;
-    if (*pat)
+    int keep, multi;
+    char bare[128];
+    pat = bl_search_mods (pat, bare, sizeof bare, &keep, &multi);
+    if (*pat && !keep)
     {
         size_t h, tl = bl_jump_off (o, c->rows);
         if (bl_search (c->ls, o, pat, c->reverse, 0, c->top, c->shown, c->top + tl, c->count, &h))
@@ -3108,17 +3139,23 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 top = inc.top, shown = inc.shown;
             /* An empty pattern repeats the last one (a4-113), starting
                after the target line as n does. */
-            int repeat = pr == 0 && !pat[0] && last_pat[0];
+            int keep = 0, multi = 0;
+            char bare[sizeof pat];
+            if (pr == 0 && pat[0]) bl_hist_add (pat);
+            bl_search_mods (pr == 0 ? pat : "", bare, sizeof bare, &keep, &multi);
+            int repeat = pr == 0 && !bare[0] && last_pat[0];
             if (repeat)
-                snprintf (pat, sizeof pat, "%s", last_pat);
-            if (pr == 0 && pat[0])
+                snprintf (bare, sizeof bare, "%s", last_pat);
+            if (pr == 0 && bare[0])
             {
-                bl_hist_add (pat);
-                strncpy (last_pat, pat, sizeof last_pat - 1);
+                strncpy (last_pat, bare, sizeof last_pat - 1);
                 last_pat[sizeof last_pat - 1] = '\0';
                 last_reverse = (c == '?');
                 size_t hit = top, tl = bl_jump_off (o, rows);
-                if (bl_search (ls, o, last_pat, last_reverse, repeat, top, shown,
+                /* ^K: the matches are highlighted where the page is. */
+                if (keep)
+                    found = SIZE_MAX, hl_off = 0, top = before;
+                else if (bl_search (ls, o, last_pat, last_reverse, repeat, top, shown,
                                top + tl, numbered ? count : 1, &hit))
                     top = hit > tl ? hit - tl : 0, found = hit, hl_off = 0, prev_top = before;
                 else notice = "Pattern not found  (press RETURN)";
