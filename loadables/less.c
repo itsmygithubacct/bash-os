@@ -2316,26 +2316,105 @@ bl_jump_off (const bl_less_opts *o, int rows)
    -1 for one that does nothing (a4-136). */
 static int bl_keymap[128];
 
+/* The lesskey actions less acts on, the key that does each here (-1 for
+   one that does nothing), and the number lesskey(1) of less 668 writes
+   for it in a binary file (0 for none). */
+static const struct { const char *name; int key; unsigned char code; } bl_lesskey_acts[] = {
+    { "back-line", 'k', 2 }, { "back-screen", 'b', 3 }, { "back-screen-force", 'b', 0 },
+    { "back-scroll", 'u', 4 }, { "back-search", '?', 5 }, { "back-window", 'w', 34 },
+    { "forw-line", 'j', 12 }, { "forw-line-force", 'j', 29 }, { "forw-screen", ' ', 13 },
+    { "forw-screen-force", ' ', 40 }, { "forw-scroll", 'd', 14 }, { "forw-search", '/', 15 },
+    { "forw-window", 'z', 33 }, { "forw-forever", 'F', 50 }, { "goto-end", 'G', 16 },
+    { "goto-end-buffered", 'G', 57 }, { "goto-line", 'g', 17 }, { "goto-mark", '\'', 18 },
+    { "set-mark", 'm', 26 }, { "help", 'h', 19 }, { "percent", 'p', 21 }, { "quit", 'q', 24 },
+    { "repeat-search", 'n', 43 }, { "repeat-search-all", 'n', 44 },
+    { "reverse-search", 'N', 45 }, { "reverse-search-all", 'N', 46 },
+    { "toggle-option", '-', 47 }, { "display-option", '_', 7 }, { "status", '=', 28 },
+    { "filter", '&', 55 }, { "pipe", '|', 37 }, { "shell", '!', 27 }, { "visual", 'v', 32 },
+    { "repaint", 'r', 25 }, { "flush-repaint", 'r', 11 }, { "invalid", -1, 102 },
+    { "noaction", -1, 101 },
+};
+
 static int
 bl_lesskey_action (const char *a)
 {
-    static const struct { const char *name; int key; } acts[] = {
-        { "back-line", 'k' }, { "back-screen", 'b' }, { "back-screen-force", 'b' },
-        { "back-scroll", 'u' }, { "back-search", '?' }, { "back-window", 'w' },
-        { "forw-line", 'j' }, { "forw-line-force", 'j' }, { "forw-screen", ' ' },
-        { "forw-screen-force", ' ' }, { "forw-scroll", 'd' }, { "forw-search", '/' },
-        { "forw-window", 'z' }, { "forw-forever", 'F' }, { "goto-end", 'G' },
-        { "goto-end-buffered", 'G' }, { "goto-line", 'g' }, { "goto-mark", '\'' },
-        { "set-mark", 'm' }, { "help", 'h' }, { "percent", 'p' }, { "quit", 'q' },
-        { "repeat-search", 'n' }, { "repeat-search-all", 'n' },
-        { "reverse-search", 'N' }, { "reverse-search-all", 'N' },
-        { "toggle-option", '-' }, { "display-option", '_' }, { "status", '=' },
-        { "filter", '&' }, { "pipe", '|' }, { "shell", '!' }, { "visual", 'v' },
-        { "repaint", 'r' }, { "flush-repaint", 'r' }, { "invalid", -1 }, { "noaction", -1 },
-    };
-    for (size_t i = 0; i < sizeof acts / sizeof acts[0]; i++)
-        if (!strcmp (a, acts[i].name)) return acts[i].key;
+    for (size_t i = 0; i < sizeof bl_lesskey_acts / sizeof bl_lesskey_acts[0]; i++)
+        if (!strcmp (a, bl_lesskey_acts[i].name)) return bl_lesskey_acts[i].key;
     return 0;
+}
+
+/* Read the binary file lesskey(1) of less 668 writes (r92-a2-016): the
+   bytes 0 'M' '+' 'G', then sections, each a letter ('c' commands, 'e'
+   line editing, 'v' variables), a size in two bytes (low first, base 64)
+   and its entries, and at the end 'x' 'E' 'n' 'd'. A command entry is the
+   key's bytes, a 0, the action's number and, when that has bit 0x80, a
+   string ended by 0; a variable entry is the name, a 0, a number and the
+   value ended by 0. Single-key commands are bound as from a source file;
+   LESS from the variables goes to *LESS_ENV when that is set. Returns 0,
+   or -1 for a file that cannot be read or is not in this form. */
+static int
+bl_lesskey_binary (const char *path, char **less_env)
+{
+    unsigned char buf[65536];
+    FILE *f = fopen (path, "rb");
+    if (!f) return -1;
+    size_t n = fread (buf, 1, sizeof buf, f);
+    int big = !feof (f);
+    fclose (f);
+    if (big || n < 8 || memcmp (buf, "\0M+G", 4) || memcmp (buf + n - 3, "End", 3))
+        return -1;
+    int keymap[128];
+    char *env = NULL;
+    memcpy (keymap, bl_keymap, sizeof keymap);
+    size_t p = 4;
+    for (;;)
+    {
+        if (p >= n) goto bad;
+        int section = buf[p++];
+        if (section == 'x') break;
+        if (p + 2 > n) goto bad;
+        size_t size = buf[p] + (size_t) buf[p + 1] * 64, at = p + 2, end = at + size;
+        if (end > n - 3) goto bad;
+        while ((section == 'c' || section == 'v') && at < end)
+        {
+            const unsigned char *key = buf + at;
+            size_t klen = strnlen ((const char *) key, end - at);
+            if (at + klen + 2 > end) goto bad;
+            int action = buf[at + klen + 1];
+            at += klen + 2;
+            const char *extra = NULL;
+            if (action & 0x80)
+            {
+                extra = (const char *) buf + at;
+                size_t elen = strnlen (extra, end - at);
+                if (at + elen >= end) goto bad;
+                at += elen + 1;
+            }
+            if (section == 'v')
+            {
+                if (klen == 4 && !memcmp (key, "LESS", 4) && extra && less_env)
+                {
+                    free (env);
+                    env = strdup (extra);
+                }
+                continue;
+            }
+            if (klen != 1 || key[0] >= 128) continue;
+            for (size_t i = 0; i < sizeof bl_lesskey_acts / sizeof bl_lesskey_acts[0]; i++)
+                if (bl_lesskey_acts[i].code && bl_lesskey_acts[i].code == (action & 0x7f))
+                {
+                    keymap[key[0]] = bl_lesskey_acts[i].key;
+                    break;
+                }
+        }
+        p = end;
+    }
+    memcpy (bl_keymap, keymap, sizeof keymap);
+    if (less_env) *less_env = env;
+    return 0;
+bad:
+    free (env);
+    return -1;
 }
 
 /* Read a lesskey source file: --lesskey-src, else LESSKEYIN, else the
@@ -2357,7 +2436,35 @@ bl_lesskey_load (const char *src)
         if (!f && home) { snprintf (path, sizeof path, "%s/.config/lesskey", home); f = fopen (path, "r"); }
         if (!f && home) { snprintf (path, sizeof path, "%s/.lesskey", home); f = fopen (path, "r"); }
     }
-    if (!f) return NULL;
+    if (!f)
+    {
+        /* No source file: the binary one lesskey(1) writes, LESSKEY or
+           the first of $XDG_CONFIG_HOME/less, ~/.config/less and ~/.less
+           (r92-a2-016). */
+        char *less_env = NULL;
+        const char *bin = getenv ("LESSKEY");
+        if (bin && *bin) bl_lesskey_binary (bin, &less_env);
+        else
+        {
+            int done = -1;
+            if (xdg && *xdg)
+            {
+                snprintf (path, sizeof path, "%s/less", xdg);
+                done = bl_lesskey_binary (path, &less_env);
+            }
+            if (done < 0 && home)
+            {
+                snprintf (path, sizeof path, "%s/.config/less", home);
+                done = bl_lesskey_binary (path, &less_env);
+            }
+            if (done < 0 && home)
+            {
+                snprintf (path, sizeof path, "%s/.less", home);
+                bl_lesskey_binary (path, &less_env);
+            }
+        }
+        return less_env;
+    }
     char line[1024], *less_env = NULL;
     int section = 'c';
     while (fgets (line, sizeof line, f))
@@ -3929,6 +4036,11 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
     case 'T':
         free (o->tagfile);
         o->tagfile = strdup (value);
+        break;
+    case 'k':
+        /* -k FILE, --lesskey-file: a binary lesskey file (r92-a2-016). */
+        if (bl_lesskey_binary (value, NULL) < 0)
+            fprintf (stderr, "Cannot use lesskey file \"%s\"\n", value);
         break;
     case 'o': case 'O':
         free (o->logfile);

@@ -9,7 +9,7 @@ N:n and N:p (r92-a2-002), :e # (r92-a2-003), :e with several names
 a missing file (r92-a2-009), a -S match shifted into view
 (r92-a2-006), --no-number-headers (r92-a2-007), -o on an existing file
 (r92-a2-008), -F on a binary file (r92-a2-013), LESS_LINES
-and LESS_COLUMNS (r92-a2-015).
+and LESS_COLUMNS (r92-a2-015), binary lesskey files (r92-a2-016).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -423,6 +423,39 @@ class LessSessionCommands(unittest.TestCase):
         text = run_less("LESS_COLUMNS=30 less -S wide.txt", [], self.root)
         self.assertRegex(text, r"(?<!0)0{29} *>")
         self.assertNotRegex(text, r"0{30}")
+
+    # r92-a2-016: binary lesskey files as lesskey(1) of less 668 writes
+    # them, from -k, --lesskey-file, LESSKEY and ~/.less. This one binds
+    # Z to goto-end (action 16); VARS is a variables section.
+    @staticmethod
+    def lesskey_binary(vars=b""):
+        commands = b"Z\0\x10"
+        return (b"\0M+G" + b"c" + bytes([len(commands), 0]) + commands + b"e\0\0"
+                + b"v" + bytes([len(vars), 0]) + vars + b"xEnd")
+
+    def test_lesskey_file_option(self):
+        (self.root / "lk.bin").write_bytes(self.lesskey_binary())
+        self.assertEqual(self.pos(["Z"], "less -k lk.bin big.txt"), "big.txt lines 54-60/60")
+
+    def test_lesskey_file_long_option(self):
+        (self.root / "lk.bin").write_bytes(self.lesskey_binary())
+        self.assertEqual(self.pos(["Z"], "less --lesskey-file=lk.bin big.txt"),
+                         "big.txt lines 54-60/60")
+
+    def test_lesskey_environment(self):
+        (self.root / "lk.bin").write_bytes(self.lesskey_binary())
+        self.assertEqual(self.pos(["Z"], "LESSKEY=lk.bin less big.txt"), "big.txt lines 54-60/60")
+
+    def test_lesskey_home_file_with_less_variable(self):
+        (self.root / ".less").write_bytes(self.lesskey_binary(b"LESS\0\x81-N\0"))
+        text = run_less("less big.txt", ["Z"], self.root)
+        self.assertEqual(STATUS.findall(text)[-1], "big.txt lines 54-60/60")
+        self.assertRegex(text, r" 60 +line 60")
+
+    def test_lesskey_file_not_binary(self):
+        (self.root / "junk.bin").write_text("Z goto-end\n")
+        text = run_less("less -k junk.bin big.txt", ["\r"], self.root)
+        self.assertIn('Cannot use lesskey file "junk.bin"', text)
 
 if __name__ == "__main__":
     unittest.main()
