@@ -757,8 +757,8 @@ typedef enum {
     N_TERNARY,    /* ?: : A=cond, B=then, C=else */
     N_REGEX_MATCH,/* lhs ~ /re/ : A=lhs, B=regex node, nval=0 ~, 1 !~ */
     N_CALL,       /* builtin: builtin_id, A=arg_list */
-    N_GETLINE,    /* simple getline (next record) */
-    N_GETLINE_PIPE, /* cmd | getline [var]: A=cmd_expr, sval=var (or NULL) */
+    N_GETLINE,    /* getline [lvalue] [< file]: A=file expr, sval=var or B=a[i]/$n */
+    N_GETLINE_PIPE, /* cmd | getline [lvalue]: A=cmd_expr, sval=var or B=a[i]/$n */
     N_LIST,       /* arg list / statement list. A=head, B=tail (linked) */
     N_PRINT,      /* print: A=arg list (or NULL = $0) */
     N_PRINTF,     /* printf: A=arg list */
@@ -836,7 +836,8 @@ typedef enum {
 
 typedef enum {
     BAWK_GETLINE_TARGET_RECORD = 0,
-    BAWK_GETLINE_TARGET_SCALAR
+    BAWK_GETLINE_TARGET_SCALAR,
+    BAWK_GETLINE_TARGET_LVALUE      /* getline a[i] / getline $n: B=lvalue */
 } bawk_getline_target;
 
 typedef struct bawk_node {
@@ -1302,6 +1303,38 @@ bawk_parse_getline_after_keyword (bawk_parser *P, bawk_getline_source source,
         bawk_token *id = bawk_advance(P);
         n->sval = bawk_strdup (id->sval);
         n->getline_target = BAWK_GETLINE_TARGET_SCALAR;
+        /* POSIX lvalue: NAME '[' expr_list ']' as well as NAME. */
+        if (bawk_peek(P)->kind == T_LBRACK) {
+            bawk_advance(P);
+            bawk_node *idx_head = bawk_parse_expr_allow_gt (P);
+            if (!idx_head) return NULL;
+            bawk_node *tail = idx_head;
+            while (bawk_accept (P, T_COMMA)) {
+                bawk_node *next_idx = bawk_parse_expr_allow_gt (P);
+                if (!next_idx) return NULL;
+                tail->next = next_idx;
+                tail = next_idx;
+            }
+            if (bawk_expect (P, T_RBRACK, "expected ]") < 0) return NULL;
+            bawk_node *lv = bawk_new (P, N_INDEX);
+            if (!lv) return NULL;
+            lv->sval = n->sval;
+            n->sval = NULL;
+            lv->A = idx_head;
+            bawk_mawk_name_use (P, lv->sval, 1, id->off);
+            n->B = lv;
+            n->getline_target = BAWK_GETLINE_TARGET_LVALUE;
+        }
+    } else if (bawk_peek(P)->kind == T_DOLLAR) {
+        /* ... and '$' expr: the line is stored in that field ($0 is
+           rebuilt, NF grows), not in $0. */
+        bawk_advance(P);
+        bawk_node *lv = bawk_new (P, N_DOLLAR);
+        if (!lv) return NULL;
+        lv->A = bawk_parse_field_operand (P);
+        if (!lv->A) return NULL;
+        n->B = lv;
+        n->getline_target = BAWK_GETLINE_TARGET_LVALUE;
     }
 
     /* POSIX awk file forms: `getline < FILE` and `getline VAR < FILE`.
@@ -2324,8 +2357,9 @@ bawk_lower_node (bawk_node *n)
             bawk_n_getline_source (n) = BAWK_GETLINE_PIPE;
         else if (n->A && bawk_n_getline_source (n) == BAWK_GETLINE_MAIN)
             bawk_n_getline_source (n) = BAWK_GETLINE_FILE;
-        bawk_n_getline_target (n) = n->sval ? BAWK_GETLINE_TARGET_SCALAR
-                                            : BAWK_GETLINE_TARGET_RECORD;
+        bawk_n_getline_target (n) = n->B ? BAWK_GETLINE_TARGET_LVALUE
+                                    : n->sval ? BAWK_GETLINE_TARGET_SCALAR
+                                    : BAWK_GETLINE_TARGET_RECORD;
     }
 
     if ((n->kind == N_INDEX || n->kind == N_DELETE || n->kind == N_INARRAY)
@@ -3936,66 +3970,6 @@ bawk_input_record (bawk_ctx *c, char **line, size_t *cap)
     return -1;
 }
 
-static bawk_val
-bawk_eval_getline (bawk_ctx *c, bawk_node *n)
-{
-    bawk_val r = {0};
-    bawk_getline_source source = bawk_n_getline_source (n);
-    bawk_getline_target target = bawk_n_getline_target (n);
-    FILE *src = stdin;
-    bawk_val sv = {0};
-
-    if (n->kind == N_GETLINE_PIPE) source = BAWK_GETLINE_PIPE;
-    else if (n->A && source == BAWK_GETLINE_MAIN) source = BAWK_GETLINE_FILE;
-    if (n->sval) target = BAWK_GETLINE_TARGET_SCALAR;
-
-    if (source == BAWK_GETLINE_FILE || source == BAWK_GETLINE_PIPE) {
-        sv = bawk_eval (c, n->A);
-        char sbuf[256];
-        const char *key = bawk_val_to_str (&sv, sbuf, sizeof sbuf);
-        src = bawk_get_stream (c, key, source == BAWK_GETLINE_PIPE ? 4 : 5);
-        bawk_val_free (&sv);
-        if (!src) {
-            bawk_val_set_num (&r, -1);
-            return r;
-        }
-    }
-
-    char *line = NULL;
-    size_t cap = 0;
-    /* Plain `getline [VAR]` reads the main input: the next record of the
-       current operand, moving on to the next operands (and in BEGIN
-       opening the first) as the rules' record loop does. Only this form
-       counts NR and FNR; `getline < FILE` and `CMD | getline` leave both
-       alone (gawk, mawk). */
-    ssize_t rd = source == BAWK_GETLINE_MAIN ? bawk_input_record (c, &line, &cap)
-                                             : bawk_read_record (c, src, &line, &cap);
-    if (rd < 0) {
-        free (line);
-        /* POSIX: 1 on a record, 0 at end of file, -1 on an error. A failed
-           read of the main input drops that file so the next read opens
-           the next operand; it does not abort the program. */
-        if (c->read_errno) {
-            c->read_errno = 0;
-            if (source == BAWK_GETLINE_MAIN)
-                bawk_input_close (c);
-            bawk_val_set_num (&r, -1);
-            return r;
-        }
-        bawk_val_set_num (&r, c->fatal_flag ? -1 : 0);
-        return r;
-    }
-
-    if (target == BAWK_GETLINE_TARGET_SCALAR)
-        bawk_set_scalar_from_getline (c, n->sval, line, (size_t) rd);
-    else
-        bawk_set_record (c, line, (size_t) rd);
-
-    free (line);
-    bawk_val_set_num (&r, 1);
-    return r;
-}
-
 typedef enum {
     BAWK_LREF_BAD,
     BAWK_LREF_SLOT,
@@ -4177,6 +4151,78 @@ bawk_assign_lhs (bawk_ctx *c, bawk_node *lhs, bawk_val rhs)
 {
     bawk_lref ref = bawk_lref_resolve (c, lhs);
     bawk_lref_set (c, &ref, rhs);
+}
+
+static bawk_val
+bawk_eval_getline (bawk_ctx *c, bawk_node *n)
+{
+    bawk_val r = {0};
+    bawk_getline_source source = bawk_n_getline_source (n);
+    bawk_getline_target target = bawk_n_getline_target (n);
+    FILE *src = stdin;
+    bawk_val sv = {0};
+
+    if (n->kind == N_GETLINE_PIPE) source = BAWK_GETLINE_PIPE;
+    else if (n->A && source == BAWK_GETLINE_MAIN) source = BAWK_GETLINE_FILE;
+    if (n->B) target = BAWK_GETLINE_TARGET_LVALUE;
+    else if (n->sval) target = BAWK_GETLINE_TARGET_SCALAR;
+
+    /* An a[i] or $n target is resolved before the read, as mawk and gawk
+       do: `getline a[NR]` stores under the old NR, and the element exists
+       afterwards even when nothing could be read. */
+    bawk_lref lv = {0};
+    if (target == BAWK_GETLINE_TARGET_LVALUE)
+        lv = bawk_lref_resolve (c, n->B);
+
+    if (source == BAWK_GETLINE_FILE || source == BAWK_GETLINE_PIPE) {
+        sv = bawk_eval (c, n->A);
+        char sbuf[256];
+        const char *key = bawk_val_to_str (&sv, sbuf, sizeof sbuf);
+        src = bawk_get_stream (c, key, source == BAWK_GETLINE_PIPE ? 4 : 5);
+        bawk_val_free (&sv);
+        if (!src) {
+            bawk_val_set_num (&r, -1);
+            return r;
+        }
+    }
+
+    char *line = NULL;
+    size_t cap = 0;
+    /* Plain `getline [VAR]` reads the main input: the next record of the
+       current operand, moving on to the next operands (and in BEGIN
+       opening the first) as the rules' record loop does. Only this form
+       counts NR and FNR; `getline < FILE` and `CMD | getline` leave both
+       alone (gawk, mawk). */
+    ssize_t rd = source == BAWK_GETLINE_MAIN ? bawk_input_record (c, &line, &cap)
+                                             : bawk_read_record (c, src, &line, &cap);
+    if (rd < 0) {
+        free (line);
+        /* POSIX: 1 on a record, 0 at end of file, -1 on an error. A failed
+           read of the main input drops that file so the next read opens
+           the next operand; it does not abort the program. */
+        if (c->read_errno) {
+            c->read_errno = 0;
+            if (source == BAWK_GETLINE_MAIN)
+                bawk_input_close (c);
+            bawk_val_set_num (&r, -1);
+            return r;
+        }
+        bawk_val_set_num (&r, c->fatal_flag ? -1 : 0);
+        return r;
+    }
+
+    if (target == BAWK_GETLINE_TARGET_LVALUE) {
+        bawk_val v = {0};
+        bawk_val_set_field (c, &v, line, (size_t) rd);
+        bawk_lref_set (c, &lv, v);
+    } else if (target == BAWK_GETLINE_TARGET_SCALAR)
+        bawk_set_scalar_from_getline (c, n->sval, line, (size_t) rd);
+    else
+        bawk_set_record (c, line, (size_t) rd);
+
+    free (line);
+    bawk_val_set_num (&r, 1);
+    return r;
 }
 
 /* Does the string (ignoring surrounding blanks) parse fully as a number? */
