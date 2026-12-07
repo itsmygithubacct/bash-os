@@ -1,0 +1,87 @@
+--- shell.c
++++ shell.c
+@@ -317,4 +317,7 @@
+ /* The following two variables are not static so they can show up in $-. */
+ int read_from_stdin;		/* -s flag supplied */
++
++/* bash-os: the script file a non-interactive shell runs, or NULL. */
++const char *bashos_startup_script = (const char *)NULL;
+ int want_pending_command;	/* -c flag supplied */
+
+@@ -613,4 +616,10 @@
+     run_shopt_alist ();
+
++  /* bash-os: the script a non-interactive shell was started to run, for
++     set_pwd's start-up check (variables.c). */
++  if (interactive_shell == 0 && command_execution_string == 0 &&
++      read_from_stdin == 0 && arg_index < argc)
++    bashos_startup_script = argv[arg_index];
++
+   /* From here on in, the shell must be a normal functioning shell.
+      Variables from the environment are expected to be set, etc. */
+--- variables.c
++++ variables.c
+@@ -1022,2 +1022,58 @@
+
++/* bash-os: the script file a non-interactive shell was started to run
++   (shell.c), or NULL. */
++extern const char *bashos_startup_script;
++
++/* bash-os: non-zero when the script this shell runs is one of the image's
++   command implementations: the /bin/<cmd> shim (any file named _bash_shim,
++   reached through its symlinks) or a wrapper directly in /bash-os or /bash.
++   Such a script runs a utility in place of a program, and a program exec'd
++   from a removed directory prints nothing about it (r91-a3-003). */
++static int
++bashos_command_script (const char *script)
++{
++  char *real, *slash;
++  int r;
++
++  if (script == 0 || *script == '\0')
++    return 0;
++  real = realpath (script, (char *)NULL);
++  if (real == 0)
++    return 0;
++  slash = strrchr (real, '/');
++  r = slash && STREQ (slash + 1, "_bash_shim");
++  if (r == 0 && slash && slash != real)
++    {
++      *slash = '\0';
++      r = STREQ (real, "/bash-os") || STREQ (real, "/bash");
++    }
++  free (real);
++  return r;
++}
++
++/* bash-os: the working directory at start-up. When getcwd fails because
++   the directory was removed, bash reports "shell-init: error retrieving
++   current directory". A command implementation does not report it, as the
++   program it stands in for would not; PWD stays unset as before, and pwd,
++   cd and the other users of the directory still report their own errors. */
++static char *
++bashos_shell_init_cwd (void)
++{
++  char *d;
++
++#if defined (GETCWD_BROKEN)
++  d = getcwd (0, PATH_MAX);
++#else
++  d = getcwd (0, 0);
++#endif
++  if (d)
++    {
++      set_working_directory (d);
++      return d;
++    }
++  if (bashos_command_script (bashos_startup_script))
++    return ((char *)NULL);
++  return (get_working_directory ("shell-init"));
++}
++
+ /* If we got PWD from the environment, update our idea of the current
+@@ -1066,3 +1122,3 @@
+     {
+-      temp_string = get_working_directory ("shell-init");
++      temp_string = bashos_shell_init_cwd ();
+       if (temp_string)

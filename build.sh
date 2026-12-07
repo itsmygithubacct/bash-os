@@ -359,6 +359,12 @@ patch -p0 -s < "$HERE/patches/async-utility-proctitle.patch" >>"$LOG" 2>&1 \
 # argv[0], as for an exec'd program; the kernel itself drops it (r80-a3-008).
 patch -p0 -s < "$HERE/patches/exec-argv0-title.patch" >>"$LOG" 2>&1 \
   || die "exec-argv0-title.patch did not apply (see $LOG)"
+# A shell started to run the image's /bin shim or a /bash-os or /bash
+# wrapper does not print "shell-init: error retrieving current directory"
+# when its directory was removed, as the program it stands in for would not
+# (r91-a3-003); pwd and cd still report the error.
+patch -p0 -s < "$HERE/patches/shell-init-cwd.patch" >>"$LOG" 2>&1 \
+  || die "shell-init-cwd.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]
