@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """less options that change the display, compared with less 668:
---header=L,C,N (r93-a2-001).
+--header=L,C,N (r93-a2-001); --proc-tab, --proc-return,
+--proc-backspace and the --PROC-* forms (r93-a2-002).
 
 Each case runs less from the bash-os binary (with an empty PATH, so the
 builtin is used) on a 40x8 pseudo-terminal with -X, types the keys and q,
@@ -153,6 +154,7 @@ class LessOptionsDisplay(unittest.TestCase):
         (self.root / "big.txt").write_text("".join(f"line {i}\n" for i in range(1, 61)))
         (self.root / "wide.txt").write_text(
             "".join(f"ID{i:02d}|{'x' * 60}|end{i:02d}\n" for i in range(1, 21)))
+        (self.root / "ctl.txt").write_bytes(b"a\tb\tc\nX\rY\r\nbo\bold u\b_n\n")
 
     def rows(self, command, keys, count):
         return run_less(command, keys, self.root)[:count]
@@ -173,6 +175,23 @@ class LessOptionsDisplay(unittest.TestCase):
     def test_header_typed_in_less_starts_at_top_line(self):
         self.assertEqual(self.rows("less -X big.txt", ["10g", "--header\r", "2\r"], 3),
                          ["line 10", "line 11", "line 12"])
+
+    # r93-a2-002: --proc-X handles X as without -U; --PROC-X shows it as ^X.
+    def test_control_characters_with_U(self):
+        self.assertEqual(self.rows("less -X -U ctl.txt", [], 3),
+                         ["a^Ib^Ic", "X^MY^M", "bo^Hold u^H_n"])
+
+    def test_proc_options_override_U(self):
+        self.assertEqual(self.rows("less -X -U --proc-tab ctl.txt", [], 1), ["a       b       c"])
+        self.assertEqual(self.rows("less -X -U --proc-return ctl.txt", [], 2)[1], "X^MY")
+        self.assertEqual(self.rows("less -X -U --proc-backspace ctl.txt", [], 3)[2], "bold un")
+
+    def test_upper_case_proc_options_show_controls(self):
+        self.assertEqual(self.rows("less -X --PROC-TAB ctl.txt", [], 3),
+                         ["a^Ib^Ic", "X^MY", "bold un"])
+        self.assertEqual(self.rows("less -X --PROC-RETURN ctl.txt", [], 2)[1], "X^MY^M")
+        self.assertEqual(self.rows("less -X --PROC-BACKSPACE ctl.txt", [], 3),
+                         ["a       b       c", "X^MY", "bo^Hold u^H_n"])
 
 
 if __name__ == "__main__":

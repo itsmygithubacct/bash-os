@@ -513,6 +513,9 @@ typedef struct {
     int charset;           /* 'u' UTF-8, 'l' latin1, 'a' ASCII */
     int shift_step;        /* -# N: columns per horizontal scroll, 0 for half */
     int uspecial;          /* -U: backspace, tab and CR shown as ^H, ^I, ^M */
+    int proc_bs, proc_tab, proc_ret;   /* --proc-X 1 handles the character as
+                              without -U, --PROC-X 2 shows it as with -U;
+                              0 follows -U */
     int force;             /* -f: no binary-file question */
     char *prompt_str;      /* -P: the short prompt, in less's prompt language */
     char *prompt_m;        /* -Pm: the medium prompt (-m) */
@@ -954,6 +957,14 @@ bl_match_ranges (const char *line, size_t len, const char *pat, int icase,
     return n;
 }
 
+/* Is backspace, tab or carriage return (PROC, one of o->proc_*)
+   processed rather than shown in caret notation? (r93-a2-002) */
+static int
+bl_processed (const bl_less_opts *o, int proc)
+{
+    return proc ? proc == 1 : !o->uspecial;
+}
+
 static int
 bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t lineno,
                 size_t fileno, int cols)
@@ -1040,7 +1051,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
         while (hl_k < hl_n && i >= hl_to[hl_k]) hl_k++;
         bl_hl_now = hl_k < hl_n && i >= hl_from[hl_k];
         /* Backspace overstrike between two printable ASCII characters. */
-        if (!o->uspecial && i + 2 < len && line[i + 1] == '\b' && c >= 0x20 && c < 0x7f
+        if (bl_processed (o, o->proc_bs) && i + 2 < len && line[i + 1] == '\b' && c >= 0x20 && c < 0x7f
             && (unsigned char) line[i + 2] >= 0x20 && (unsigned char) line[i + 2] < 0x7f)
         {
             char a = line[i], b = line[i + 2];
@@ -1051,7 +1062,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
             i += 3;
             continue;
         }
-        if (c == '\t' && !o->uspecial)
+        if (c == '\t' && bl_processed (o, o->proc_tab))
         {
             /* Stops count from the start of the line, so a line scrolled
                sideways (-S) gets spaces: the terminal's own stops would
@@ -1064,7 +1075,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
             i++;
             continue;
         }
-        if (c == '\r' && i + 1 == len && linelen > len && !o->uspecial)
+        if (c == '\r' && i + 1 == len && linelen > len && bl_processed (o, o->proc_ret))
             break;                  /* CR LF: the carriage return is hidden */
         if (c == 0x1b && o->rawctl == 'R')
         {
@@ -4262,6 +4273,16 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
                 o->no_number_headers = 1;
             if (letter == 1 && !strcmp (bl_less_options[found].name, "save-marks"))
                 o->save_marks = 1;
+            if (letter == 1 && !strncasecmp (bl_less_options[found].name, "proc-", 5))
+            {
+                /* --proc-X handles X as without -U, --PROC-X shows it as
+                   a control character (r93-a2-002). */
+                const char *what = bl_less_options[found].name + 5;
+                int how = bl_less_options[found].name[0] == 'P' ? 2 : 1;
+                if (!strcasecmp (what, "backspace")) o->proc_bs = how;
+                else if (!strcasecmp (what, "tab")) o->proc_tab = how;
+                else o->proc_ret = how;
+            }
             if (letter == 2 && !strcmp (bl_less_options[found].name, "header"))
                 bl_less_header (o, value, 0);
             if (letter == 2 && !strcmp (bl_less_options[found].name, "match-shift"))
