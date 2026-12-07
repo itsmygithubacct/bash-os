@@ -3,7 +3,8 @@
 """less session commands compared with less 668: '' (r91-a2-002), ^K
 searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005), /* and
 /^E multi-file searches (r91-a2-006), --name typed in the session
-(r91-a2-007), = with several files (r91-a2-008); J, K and Y (r92-a2-001).
+(r91-a2-007), = with several files (r91-a2-008); J, K and Y (r92-a2-001),
+N:n and N:p (r92-a2-002).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -201,6 +202,20 @@ class LessSessionCommands(unittest.TestCase):
         text = run_less("less big.txt", ["G", "J", "J"], self.root)
         self.assertIn("~", text)
         self.assertEqual(STATUS.findall(text)[-1], "big.txt lines 56-60/60")
+
+    # r92-a2-002: a count before :n and :p moves that many files.
+    def test_count_next_file(self):
+        self.assertEqual(self.pos(["2:n"], "less s1.txt s2.txt s3.txt"),
+                         "s3.txt (file 3 of 3) lines 1-2/2")
+
+    def test_count_previous_file(self):
+        self.assertEqual(self.pos([":n", ":n", "2:p"], "less s1.txt s2.txt s3.txt"),
+                         "s1.txt (file 1 of 3) lines 1-3/3")
+
+    def test_count_past_the_last_file(self):
+        text = run_less("less s1.txt s2.txt s3.txt", ["3:n"], self.root)
+        self.assertIn("No (N-th) next file", text)
+        self.assertEqual(STATUS.findall(text)[-1], "s1.txt (file 1 of 3) lines 1-3/3")
 
 
 if __name__ == "__main__":

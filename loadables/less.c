@@ -3106,8 +3106,19 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 change_file = 1;
                 break;
             }
-            if (sub == 'n' && next + 1 < files->count) ++next;
-            if (sub == 'p' && next > 0) --next;
+            if (sub == 'n' || sub == 'p') {
+                /* N:n and N:p go N files on or back, as in less 668
+                   (r92-a2-002); past the ends nothing changes. */
+                size_t step = numbered && count ? count : 1;
+                size_t room = sub == 'n' ? (size_t) (files->count - 1 - next) : (size_t) next;
+                if (!files->count || step > room) {
+                    snprintf (info, sizeof info, "No %s%s file  (press RETURN)",
+                              step > 1 ? "(N-th) " : "", sub == 'n' ? "next" : "previous");
+                    notice = info;
+                    continue;
+                }
+                next = sub == 'n' ? next + (int) step : next - (int) step;
+            }
             if (sub == 'x' && files->count) {
                 /* :x examines the first file, or with N the N-th one. */
                 size_t want = numbered && count ? count : 1;
