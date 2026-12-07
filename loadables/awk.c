@@ -2141,13 +2141,22 @@ bawk_parse_program (bawk_parser *P)
             }
             r->nval = 0;
         }
-        bawk_skip_nl (P);
-        if (bawk_peek(P)->kind == T_LBRACE) {
-            r->B = bawk_parse_block (P); if (!r->B) return NULL;
-        } else if (r->A) {
-            /* pattern without action: default action is print $0 */
-            bawk_node *pr = bawk_new (P, N_PRINT);
-            r->B = pr;
+        if (r->A) {
+            /* POSIX: ';' and newline terminate an item. A pattern with no
+               action prints the record, and a '{' after that terminator is
+               the next item. A '{' with nothing between it and the pattern
+               is this item's action (`NR==1 {print}` and `NR==1{print}`). */
+            if (bawk_peek(P)->kind == T_LBRACE) {
+                r->B = bawk_parse_block (P); if (!r->B) return NULL;
+            } else {
+                bawk_node *pr = bawk_new (P, N_PRINT);
+                r->B = pr;
+            }
+        } else {
+            bawk_skip_nl (P);
+            if (bawk_peek(P)->kind == T_LBRACE) {
+                r->B = bawk_parse_block (P); if (!r->B) return NULL;
+            }
         }
         bawk_node *cell = bawk_new (P, N_LIST);
         cell->A = r;

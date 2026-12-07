@@ -181,6 +181,7 @@ check 'logname from the sshd session record (r77-a3-012)' bash tests/r77-a3-012.
 check 'xz raw stream with an lzma1 chain (r78-a3-007)' bash tests/r78-a3-007.sh out/bash
 check 'lz4 --list frame table (r78-a3-008)' bash tests/r78-a3-008.sh out/bash
 check 'sort obsolete +POS1 -POS2 keys (r87-a3-001)' bash tests/r87-a3-001.sh out/bash
+check 'awk pattern-only item terminator (r88-a3-001)' bash tests/r88-a3-001.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"
