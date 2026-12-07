@@ -3076,6 +3076,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
 
     size_t top = 0, marks[26];
     for (int m = 0; m < 26; ++m) marks[m] = SIZE_MAX;
+    unsigned char mark_bottom[26] = { 0 };   /* set with M: shown at the bottom */
     /* '' goes back to where the last large movement (g, G, %, a mark,
        a search, a tag) started; the start of the file before any. */
     size_t prev_top = 0;
@@ -3628,7 +3629,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             size_t tl = bl_jump_off (o, rows);   /* on the target line (r93-a2-008) */
             top = top > tl ? top - tl : 0;
         }
-        else if (c == 'm' || c == '\'') {
+        else if (c == 'm' || c == 'M' || c == '\'') {
             int key = bl_less_key (tty), mark = key - 'a';
             if (c == '\'' && key == '\'') {
                 /* '' swaps with the last position, so it toggles. */
@@ -3637,15 +3638,23 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 top = back;
             }
             else if (mark >= 0 && mark < 26) {
-                if (c == 'm') marks[mark] = top;
-                else if (marks[mark] <= last) prev_top = top, top = marks[mark];
+                /* M marks the bottom line, and going to its mark puts that
+                   line at the bottom again, as in less 668 (r93-a2-013). */
+                size_t body = rows > (int) hdr ? (size_t) rows - hdr : 1;
+                if (c == 'M') marks[mark] = shown ? top + shown - 1 : top, mark_bottom[mark] = 1;
+                else if (c == 'm') marks[mark] = top, mark_bottom[mark] = 0;
+                else if (marks[mark] <= last)
+                {
+                    prev_top = top, top = marks[mark];
+                    if (mark_bottom[mark]) top = top + 1 > body ? top + 1 - body : 0;
+                }
                 /* The file and offset, kept for the history file. */
-                char *copy = c == 'm' && real && ls == file ? strdup (real) : NULL;
+                char *copy = c != '\'' && real && ls == file ? strdup (real) : NULL;
                 if (copy)
                 {
                     free (bl_pmark[mark].file);
                     bl_pmark[mark].file = copy;
-                    bl_pmark[mark].pos = bl_bytes (ls, top);
+                    bl_pmark[mark].pos = bl_bytes (ls, marks[mark]);
                     if (o->save_marks) bl_marks_dirty = 1;
                 }
             }

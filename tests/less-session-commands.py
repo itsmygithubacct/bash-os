@@ -12,7 +12,7 @@ a missing file (r92-a2-009), a -S match shifted into view
 and LESS_COLUMNS (r92-a2-015), binary lesskey files (r92-a2-016);
 ^W and --search-options=W (r93-a2-005), ^F (r93-a2-006),
 ESC-n and ESC-N (r93-a2-007), -j with g and % (r93-a2-008), bracket
-matching (r93-a2-012).
+matching (r93-a2-012), M (r93-a2-013).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -569,6 +569,20 @@ class LessSessionCommands(unittest.TestCase):
         self.assertEqual(STATUS.findall(text)[-1], "n.txt lines 10-16/60")
         self.assertIn("No bracket in top line", run_less("less n.txt", ["11g", "{"], self.root))
         self.assertIn("No bracket in bottom line", run_less("less n.txt", ["11g", "}"], self.root))
+
+    # r93-a2-013: M marks the bottom line, which the mark puts back at
+    # the bottom.
+    def test_mark_bottom_line(self):
+        self.assertEqual(self.pos(["5g", "Ma", "G", "'a"]), "big.txt lines 5-11/60")
+
+    def test_mark_bottom_line_at_end(self):
+        self.assertEqual(self.pos(["G", "Ma", "1g", "'a"]), "big.txt lines 54-60/60")
+
+    def test_mark_bottom_then_top(self):
+        self.assertEqual(self.pos(["5g", "Ma", "20g", "ma", "1g", "'a"]), "big.txt lines 20-26/60")
+
+    def test_mark_bottom_status_column(self):
+        self.assertRegex(run_less("less -J big.txt", ["5g", "Mb"], self.root), r"b +line 11")
 
 if __name__ == "__main__":
     unittest.main()
