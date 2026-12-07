@@ -632,5 +632,25 @@ class LessSessionCommands(unittest.TestCase):
     def test_ctrl_x_other_key_does_nothing(self):
         self.assertEqual(self.pos(["\x18j"], "less big.txt"), "big.txt lines 1-7/60")
 
+    # r93-a2-010: % and # in a ! command are the current and previous file.
+    def shell_output(self, keys, command="less s1.txt"):
+        run_less(command, keys + ["\r"], self.root)
+        target = self.root / "out"
+        return target.read_text() if target.exists() else None
+
+    def test_shell_percent_is_current_file(self):
+        self.assertEqual(self.shell_output(["!echo % > out\r"]), "s1.txt\n")
+
+    def test_shell_hash_is_previous_file(self):
+        self.assertEqual(self.shell_output([":n", "!echo # > out\r"], "less s1.txt s2.txt"),
+                         "s1.txt\n")
+
+    def test_shell_doubled_percent_is_one(self):
+        self.assertEqual(self.shell_output(["!echo 50%% > out\r"]), "50%\n")
+
+    def test_shell_percent_quotes_name(self):
+        (self.root / "a b$c.txt").write_text("x\n")
+        self.assertEqual(self.shell_output(["!echo % > out\r"], "less 'a b$c.txt'"), "a b$c.txt\n")
+
 if __name__ == "__main__":
     unittest.main()

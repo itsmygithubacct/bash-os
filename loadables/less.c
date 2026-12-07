@@ -1960,6 +1960,36 @@ bl_examine_expand (const char *in, const char *cur, const char *prev, char *out,
     out[k] = '\0';
 }
 
+/* A ! command with "%" made the current file and "#" the one shown
+   before it, as less 668 expands it ("%%" and "##" are the characters;
+   without such a file the character stays). A name with characters the
+   shell would act on goes in single quotes (r93-a2-010). */
+static void
+bl_shell_expand (const char *in, const char *cur, const char *prev, char *out, size_t sz)
+{
+    size_t k = 0;
+    for (; *in && k + 1 < sz; in++)
+    {
+        const char *with = *in == '%' ? cur : *in == '#' ? prev : NULL;
+        if ((*in == '%' || *in == '#') && in[1] == *in) out[k++] = *in++;
+        else if (with)
+        {
+            int quote = !*with || with[strspn (with, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                                     "abcdefghijklmnopqrstuvwxyz"
+                                                     "0123456789_./,+:@-")] != '\0';
+            if (quote && k + 1 < sz) out[k++] = '\'';
+            for (; *with && k + 5 < sz; with++)
+            {
+                if (quote && *with == '\'') { memcpy (out + k, "'\\''", 4); k += 4; }
+                else out[k++] = *with;
+            }
+            if (quote && k + 1 < sz) out[k++] = '\'';
+        }
+        else out[k++] = *in;
+    }
+    out[k] = '\0';
+}
+
 /* The names :e's TEXT gives, as less 668 has them (r92-a2-004): blanks
    separate them, double quotes and a backslash quote characters, and a
    word with *, ? or [ and no quoting stands for the files it matches,
@@ -3900,8 +3930,11 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                    terminal's own screen, under the "!command" line, and
                    "!done (press RETURN)" waits before the page comes
                    back; any other key is the next command (r80-a2-011). */
+                char run[sizeof cmd];
+                bl_shell_expand (cmd, files->count ? files->names[files->index] : name,
+                                 files->prev, run, sizeof run);
                 if (enter && leave) bl_write (tty, leave);
-                bl_run_command (tty, have_termios ? &old : NULL, &raw, cmd, NULL);
+                bl_run_command (tty, have_termios ? &old : NULL, &raw, run, NULL);
                 fflush (stdout);
                 bl_write (tty, "!done  (press RETURN)");
                 int k = bl_less_key (tty);
