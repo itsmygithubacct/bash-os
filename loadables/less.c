@@ -115,7 +115,13 @@ typedef struct {
                        byte-exact instead of being truncated by strlen(). */
     size_t n;
     size_t cap;
+    size_t *num;    /* an &pattern view: each line's index in the file, so
+                       -N shows file line numbers (r90-a2-003); NULL for
+                       the file itself */
 } bl_lines;
+
+/* The number -N shows for line I of LS, counted from 0. */
+#define BL_FILE_LINE(ls, i) ((ls)->num ? (ls)->num[i] : (i))
 
 static void
 bl_lines_free (bl_lines *ls)
@@ -125,6 +131,7 @@ bl_lines_free (bl_lines *ls)
         free (ls->v[i]);
     free (ls->v);
     free (ls->len);
+    free (ls->num);
     memset (ls, 0, sizeof *ls);
 }
 
@@ -871,11 +878,12 @@ bl_match_ranges (const char *line, size_t len, const char *pat, int icase,
 }
 
 static int
-bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t lineno, int cols)
+bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t lineno,
+                size_t fileno, int cols)
 {
     int prefix = 0;
     if (o->numbers)
-        prefix = bl_print_number (lineno + 1, o->numwidth, bl_measuring);
+        prefix = bl_print_number (fileno + 1, o->numwidth, bl_measuring);
     int room = cols > prefix ? cols - prefix : cols;
     size_t len = linelen;
     if (len && line[len - 1] == '\n') len--;
@@ -892,7 +900,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
         whole.chop = 0;
         whole.numbers = 0;
         bl_measuring = 1;
-        int width = bl_render_line (line, linelen, &whole, lineno, cols);
+        int width = bl_render_line (line, linelen, &whole, lineno, fileno, cols);
         bl_measuring = 0;
         if (width - bl_shift > room)
         {
@@ -933,7 +941,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
                         word.chop = word.numbers = word.wordwrap = 0;
                         int was = bl_measuring;
                         bl_measuring = 1;
-                        int width = bl_render_line (line + i, e - i, &word, lineno, cols);
+                        int width = bl_render_line (line + i, e - i, &word, lineno, fileno, cols);
                         bl_measuring = was;
                         bl_hl_now = 0;
                         for (int k = at; width > 0 && k < cols && at + width > cols && !w.full; k++)
@@ -1070,7 +1078,7 @@ bl_line_rows (const bl_lines *ls, size_t i, const bl_less_opts *o, int cols)
 {
     if (bl_chopping (o) || cols <= 0) return 1;
     bl_measuring = 1;
-    int width = bl_render_line (ls->v[i], ls->len[i], o, i, cols);
+    int width = bl_render_line (ls->v[i], ls->len[i], o, i, BL_FILE_LINE (ls, i), cols);
     bl_measuring = 0;
     return width <= cols ? 1 : (width + cols - 1) / cols;
 }
@@ -1730,15 +1738,17 @@ bl_filter (bl_lines *view, const bl_lines *file, const char *pattern, int icase)
 {
     char **v = calloc (file->n + 1, sizeof *v);
     size_t *len = calloc (file->n + 1, sizeof *len);
-    if (!v || !len) { free (v); free (len); return -1; }
+    size_t *num = calloc (file->n + 1, sizeof *num);
+    if (!v || !len || !num) { free (v); free (len); free (num); return -1; }
     size_t n = 0;
     for (size_t i = 0; i < file->n; ++i)
         if (bl_search_match (file->v[i], pattern, icase)) {
             v[n] = file->v[i];
+            num[n] = BL_FILE_LINE (file, i);
             len[n++] = file->len[i];
         }
-    free (view->v); free (view->len);
-    view->v = v; view->len = len; view->n = n;
+    free (view->v); free (view->len); free (view->num);
+    view->v = v; view->len = len; view->num = num; view->n = n;
     return 0;
 }
 
@@ -2323,7 +2333,8 @@ bl_incsearch (const char *pat, void *arg)
         for (size_t r = 0; r < cnt && from + r < c->ls->n; r++)
         {
             if (scol) fputs ("  ", stdout);
-            int width = bl_render_line (c->ls->v[from + r], c->ls->len[from + r], o, from + r, body_cols);
+            int width = bl_render_line (c->ls->v[from + r], c->ls->len[from + r], o, from + r,
+                                         BL_FILE_LINE (c->ls, from + r), body_cols);
             used += bl_chopping (o) || width <= body_cols ? 1 : (width + body_cols - 1) / body_cols;
         }
     }
@@ -2360,7 +2371,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     if (o->quit_if_one && files->count <= 1 && !follow && ls->n <= (size_t) rows)
     {
         for (size_t i = 0; i < ls->n; i++)
-            bl_render_line (ls->v[i], ls->len[i], o, i, 80);
+            bl_render_line (ls->v[i], ls->len[i], o, i, BL_FILE_LINE (ls, i), 80);
         return EXECUTION_SUCCESS;
     }
 
@@ -2570,7 +2581,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                             if (marks[m] == i) { ch = 'a' + m; break; }
                     printf ("%c ", ch);
                 }
-                int width = bl_render_line (ls->v[i], ls->len[i], o, i, body_cols);
+                int width = bl_render_line (ls->v[i], ls->len[i], o, i, BL_FILE_LINE (ls, i), body_cols);
                 used += bl_chopping (o) || width <= body_cols ? 1 : (width + body_cols - 1) / body_cols;
             }
             if (pass) shown = cnt;
@@ -2583,7 +2594,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (room > 0 && !scol)
             {
                 bl_row_room = room;
-                bl_render_line (ls->v[top + shown], ls->len[top + shown], o, top + shown, body_cols);
+                bl_render_line (ls->v[top + shown], ls->len[top + shown], o, top + shown,
+                               BL_FILE_LINE (ls, top + shown), body_cols);
                 bl_row_room = 0;
                 used = rows;
             }
@@ -2783,7 +2795,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 bl_measuring = 1;
                 for (size_t i = 0; i < shown && top + i < ls->n; i++)
                 {
-                    int width = bl_render_line (ls->v[top + i], ls->len[top + i], &whole, top + i, body);
+                    int width = bl_render_line (ls->v[top + i], ls->len[top + i], &whole, top + i,
+                                                     BL_FILE_LINE (ls, top + i), body);
                     if (width > widest) widest = width;
                 }
                 bl_measuring = 0;
@@ -3231,7 +3244,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     bl_unwatch_terminal (SIGWINCH, &old_winch, have_winch);
     if (enter && leave) bl_write (tty, leave);
     free (enter); free (leave);
-    free (filtered.v); free (filtered.len);
+    free (filtered.v); free (filtered.len); free (filtered.num);
     close (tty);
     return change_file;
 }

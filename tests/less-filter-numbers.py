@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""less -N under an &pattern filter shows each line's number in the file,
+as less 668 does, not the position of the line in the filtered view
+(r90-a2-003).
+
+Each case runs `less -X -N f30` from the bash-os binary on an 80x24
+pseudo-terminal, types the keys, then q, and checks the numbered lines
+painted. f30 is "line 1" .. "line 30".
+
+Usage: python3 tests/less-filter-numbers.py [BASH]"""
+
+import fcntl
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+
+BINARY = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash").resolve())
+ROWS, COLS = 24, 80
+CSI = re.compile(rb"\033\[[0-9;?]*[A-Za-z]|\033[=>]")
+
+
+def read_quiet(master, out, idle=0.3, limit=5.0):
+    """Collect output until the terminal has been quiet for IDLE seconds."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if not select.select([master], [], [], idle)[0]:
+            return
+        try:
+            data = os.read(master, 65536)
+        except OSError:
+            return
+        if not data:
+            return
+        out.extend(data)
+
+
+def run_less(args, keys, root):
+    """The text less paints after the last key, before q, without escapes."""
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+    env = {"PATH": "", "TERM": "xterm", "LC_ALL": "C.UTF-8", "HOME": str(root),
+           "LESSHISTFILE": "-"}
+
+    def attach():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    process = subprocess.Popen([BINARY, "--noprofile", "--norc", "-c", f"less {args}"],
+                               cwd=root, env=env, stdin=slave, stdout=slave,
+                               stderr=slave, preexec_fn=attach)
+    os.close(slave)
+    out = bytearray()
+    try:
+        read_quiet(master, out)
+        mark = 0
+        for key in keys:
+            mark = len(out)
+            os.write(master, key.encode())
+            read_quiet(master, out)
+        page = bytes(out[mark:])
+        os.write(master, b"q")
+        read_quiet(master, out)
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=5)
+        os.close(master)
+    return CSI.sub(b"", page).replace(b"\r", b"").decode()
+
+
+def numbered(text):
+    """(number, text) for each -N line in TEXT."""
+    return [(int(m.group(1)), m.group(2))
+            for m in re.finditer(r"^ *(\d+) (line \d+)$", text, re.M)]
+
+
+class LessFilterNumbers(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="bash-os-less-filter-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "f30").write_text("".join(f"line {i}\n" for i in range(1, 31)))
+
+    def test_filter_keeps_file_numbers(self):
+        got = numbered(run_less("-X -N f30", ["&7", "\r"], self.root))
+        self.assertEqual(got, [(7, "line 7"), (17, "line 17"), (27, "line 27")])
+
+    def test_negated_filter_keeps_file_numbers(self):
+        got = numbered(run_less("-X -N f30", ["&!1", "\r"], self.root))
+        self.assertEqual(got[:3], [(2, "line 2"), (3, "line 3"), (4, "line 4")])
+        self.assertIn((20, "line 20"), got)
+        self.assertNotIn((19, "line 20"), got)
+
+    def test_cleared_filter_numbers_every_line(self):
+        got = numbered(run_less("-X -N f30", ["&7", "\r", "&", "\r"], self.root))
+        self.assertEqual(got[:3], [(1, "line 1"), (2, "line 2"), (3, "line 3")])
+
+
+if __name__ == "__main__":
+    unittest.main()
