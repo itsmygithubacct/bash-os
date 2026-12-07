@@ -4,8 +4,8 @@
 searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005), /* and
 /^E multi-file searches (r91-a2-006), --name typed in the session
 (r91-a2-007), = with several files (r91-a2-008); J, K and Y (r92-a2-001),
-N:n and N:p (r92-a2-002), :e # (r92-a2-003), :e of a missing file
-(r92-a2-009).
+N:n and N:p (r92-a2-002), :e # (r92-a2-003), :e with several names
+(r92-a2-004), :e of a missing file (r92-a2-009).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -250,6 +250,32 @@ class LessSessionCommands(unittest.TestCase):
     def test_examine_previous_without_one(self):
         text = run_less("less s1.txt", [":e#\r"], self.root)
         self.assertIn("#: No such file or directory  (press RETURN)", text)
+
+    # r92-a2-004: :e with several names or a pattern adds every file.
+    def test_examine_several_names(self):
+        self.assertEqual(self.pos([":es2.txt s3.txt\r"], "less s1.txt"),
+                         "s2.txt (file 2 of 3) lines 1-2/2")
+
+    def test_examine_pattern(self):
+        self.assertEqual(self.pos([":es[23].txt\r", ":n"], "less s1.txt"),
+                         "s3.txt (file 3 of 3) lines 1-2/2")
+
+    def test_examine_quoted_name(self):
+        self.assertEqual(self.pos([':e"s3.txt"\r'], "less s1.txt s2.txt"),
+                         "s3.txt (file 2 of 3) lines 1-2/2")
+
+    def test_examine_pattern_without_match(self):
+        text = run_less("less s1.txt", [":e*.none\r"], self.root)
+        self.assertIn("*.none: No such file or directory  (press RETURN)", text)
+
+    def test_examine_skips_missing_name(self):
+        self.assertEqual(self.pos([":es3.txt nosuch s2.txt\r"], "less s1.txt"),
+                         "s3.txt (file 2 of 3) lines 1-2/2")
+
+    def test_examine_missing_first_name(self):
+        text = run_less("less s1.txt", [":enosuch s2.txt\r", "\r"], self.root)
+        self.assertIn("nosuch: No such file or directory  (press RETURN)", text)
+        self.assertEqual(STATUS.findall(text)[-1], "s2.txt (file 2 of 2) lines 1-2/2")
 
 
 if __name__ == "__main__":

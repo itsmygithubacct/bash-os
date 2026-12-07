@@ -31,6 +31,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -1771,7 +1772,8 @@ bl_files_insert (bl_files *f, int at, const char *path)
 
 /* :e's file name with "%" made the current file and "#" the one shown
    before it ("%%" and "##" are the characters), as less 668 expands it;
-   without such a file the character stays. */
+   without such a file the character stays. A name with a blank, a quote
+   or a backslash is put in double quotes for bl_examine_words(). */
 static void
 bl_examine_expand (const char *in, const char *cur, const char *prev, char *out, size_t sz)
 {
@@ -1781,10 +1783,63 @@ bl_examine_expand (const char *in, const char *cur, const char *prev, char *out,
         const char *with = *in == '%' ? cur : *in == '#' ? prev : NULL;
         if ((*in == '%' || *in == '#') && in[1] == *in) out[k++] = *in++;
         else if (with)
-            for (; *with && k + 1 < sz; with++) out[k++] = *with;
+        {
+            int quote = with[strcspn (with, " \t\"\\")] != '\0';
+            if (quote && k + 1 < sz) out[k++] = '"';
+            for (; *with && k + 2 < sz; with++)
+            {
+                if (quote && (*with == '"' || *with == '\\')) out[k++] = '\\';
+                out[k++] = *with;
+            }
+            if (quote && k + 1 < sz) out[k++] = '"';
+        }
         else out[k++] = *in;
     }
     out[k] = '\0';
+}
+
+/* The names :e's TEXT gives, as less 668 has them (r92-a2-004): blanks
+   separate them, double quotes and a backslash quote characters, and a
+   word with *, ? or [ and no quoting stands for the files it matches,
+   or for itself when it matches none. Returns a NULL-ended list of
+   copies with their number in *N, or NULL. */
+static char **
+bl_examine_words (const char *text, int *n)
+{
+    char **v = NULL, *word = malloc (strlen (text) + 1);
+    int cnt = 0;
+    *n = 0;
+    if (!word) return NULL;
+    for (const char *p = text;;)
+    {
+        p += strspn (p, " \t");
+        if (!*p) break;
+        size_t k = 0;
+        int quoted = 0, inq = 0;
+        for (; *p && (inq || (*p != ' ' && *p != '\t')); p++)
+        {
+            if (*p == '"') { inq = !inq; quoted = 1; continue; }
+            if (*p == '\\' && p[1] && (!inq || p[1] == '"' || p[1] == '\\')) { p++; quoted = 1; }
+            word[k++] = *p;
+        }
+        word[k] = '\0';
+        glob_t g;
+        int globbed = !quoted && strpbrk (word, "*?[") && glob (word, 0, NULL, &g) == 0;
+        size_t add = globbed ? g.gl_pathc : 1;
+        char **nv = realloc (v, (cnt + add + 1) * sizeof *v);
+        if (nv) v = nv;
+        for (size_t i = 0; nv && i < add; i++)
+        {
+            char *copy = strdup (globbed ? g.gl_pathv[i] : word);
+            if (copy) v[cnt++] = copy;
+        }
+        if (globbed) globfree (&g);
+        if (!nv) break;
+    }
+    free (word);
+    if (v) v[cnt] = NULL;
+    *n = cnt;
+    return v;
 }
 
 /* Why :e cannot show PATH, as less 668 says it (r92-a2-009): written to
@@ -2542,6 +2597,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             for (size_t i = 0; i < len; ++i) manual[i] = tolower ((unsigned char)header[i]);
     }
     int follow = o->follow && stream, change_file = 0;
+    int pending_file = -1, carry_key = -1;   /* a file :e shows next */
     int follow_match = 0;   /* ESC-F: stop at a line matching the search */
     if (name && !strcmp (name, "-")) name = NULL;
     if (o->squeeze)
@@ -2927,6 +2983,14 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         int c = input_error ? BL_KEY_NONE : bl_less_key (tty);
         bl_write (tty, "\r\033[K");
         if (c == BL_KEY_NONE) break;
+        if (pending_file >= 0)
+        {
+            /* The key that took away :e's message is the next file's. */
+            if (c != BL_KEY_RET && c != BL_KEY_INTR) carry_key = c;
+            files->index = pending_file;
+            change_file = 1;
+            break;
+        }
         if (c > 0 && c < 128 && bl_keymap[c])
         {
             if (bl_keymap[c] < 0) continue;
@@ -3230,18 +3294,35 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     bl_examine_expand (typed + strspn (typed, " "),
                                        files->count ? files->names[files->index] : NULL,
                                        files->prev, path, sizeof path);
-                    if (*path) {
-                        int at = bl_files_find (files, path);
+                    /* Several names, or a pattern, put each file in after
+                       the one before and show the first; one that cannot
+                       be read is left out (r92-a2-004). */
+                    int nwords = 0, first = -1, pos = files->count ? files->index + 1 : 0;
+                    char **words = bl_examine_words (path, &nwords), why[sizeof info], other[sizeof info];
+                    why[0] = '\0';
+                    for (int w = 0; w < nwords; w++) {
+                        int at = bl_files_find (files, words[w]);
                         if (at < 0) {
-                            const char *why = bl_examine_error (path, info, sizeof info);
-                            if (why) {
-                                notice = why;
+                            if (bl_examine_error (words[w], w ? other : why, sizeof why))
                                 continue;
-                            }
-                            at = bl_files_insert (files, files->count ? files->index + 1 : 0, path);
+                            at = bl_files_insert (files, pos, words[w]);
+                            if (at < 0) continue;
+                            pos++;
+                            if (first >= at) first++;
                         }
-                        if (at >= 0) next = at;
+                        if (first < 0) first = at;
                     }
+                    for (int w = 0; w < nwords; w++) free (words[w]);
+                    free (words);
+                    /* The first name's problem is shown; the next file
+                       it gave comes after the next key, as in less 668. */
+                    if (why[0]) {
+                        snprintf (info, sizeof info, "%s", why);
+                        notice = info;
+                        if (first >= 0 && first != files->index) pending_file = first;
+                        continue;
+                    }
+                    if (first >= 0) next = first;
                 }
             }
             if (next != files->index || (sub == 'e' && !name && files->count)) {
@@ -3502,7 +3583,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     if (have_termios) tcsetattr (tty, TCSANOW, &old);
     if (have_int) sigaction (SIGINT, &old_int, NULL);
     bl_intr = 0;
-    bl_unget_key = -1;
+    bl_unget_key = carry_key;
     if (have_tstp) sigaction (SIGTSTP, &old_tstp, NULL);
     bl_sus_tty = saved_sus_tty;
     bl_hist_save ();
