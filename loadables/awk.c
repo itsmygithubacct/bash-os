@@ -433,6 +433,13 @@ bawk_lex_string (bawk_lex *L, const char *src)
         }
         if (*p == '#') { while (*p && *p != '\n') p++; continue; }
         t.off = (size_t) (p - src);
+        /* POSIX: a newline may follow a comma (print and printf lists,
+           call arguments, parameter lists, subscripts, ranges). It does
+           not end anything there, so it is not a token. */
+        if (*p == '\n' && L->n > 0 && L->toks[L->n - 1].kind == T_COMMA) {
+            p++;
+            continue;
+        }
         if (*p == '\n' || *p == ';') {
             t.kind = (*p == ';') ? T_SEMI : T_NEWLINE;
             p++;

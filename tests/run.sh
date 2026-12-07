@@ -186,6 +186,7 @@ check 'sort obsolete +POS1 -POS2 keys (r87-a3-001)' bash tests/r87-a3-001.sh out
 check 'awk pattern-only item terminator (r88-a3-001)' bash tests/r88-a3-001.sh out/bash
 check 'awk input read errors (r88-a3-003)' bash tests/r88-a3-003.sh out/bash
 check 'awk empty statement as a loop or if body (r90-a3-001)' bash tests/r90-a3-001.sh out/bash
+check 'awk newline after a comma (r90-a3-002)' bash tests/r90-a3-002.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"
