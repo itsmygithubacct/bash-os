@@ -772,6 +772,46 @@ bt_process (FILE *f, long long n_bytes, int from_start, long long start_count,
     return bt_tail_lines (f, n_lines, delim);
 }
 
+static int
+bt_stdin_regular (FILE *f)
+{
+    struct stat st;
+    if (!f || fstat (fileno (f), &st) != 0)
+        return 0;
+    return S_ISREG (st.st_mode);
+}
+
+/* -n 0 did not read, so follow starts at the end. Otherwise keep the
+   offset the initial tail left, which is where new bytes begin. */
+static int
+bt_position_stdin_follow (FILE *f, int initial_zero)
+{
+    int fd = fileno (f);
+    if (initial_zero) {
+        if (lseek (fd, 0, SEEK_END) < 0)
+            return -1;
+        return fd;
+    }
+    if (fseeko (f, 0, SEEK_CUR) != 0) {
+        clearerr (f);
+        return -1;
+    }
+    return fd;
+}
+
+/* Follow reads the shared descriptor directly. Point stdio at that
+   offset so closing it does not seek back over the bytes just read. */
+static void
+bt_sync_stdio_to_fd (FILE *f)
+{
+    off_t now;
+    if (!f)
+        return;
+    now = lseek (fileno (f), 0, SEEK_CUR);
+    if (now >= 0 && fseeko (f, now, SEEK_SET) != 0)
+        clearerr (f);
+}
+
 static int tail_main (WORD_LIST *);
 
 /* Options may follow the files and short options may share a word
@@ -1071,9 +1111,8 @@ operands:;
     int rc = EXECUTION_SUCCESS;
     FILE *stdin_f = NULL;
     if (n_files == 0) {
-        /* No FILE reads standard input. -f is not applied to it here:
-           a pipe or FIFO ignores -f, and following a regular file is a
-           separate step. */
+        /* No FILE reads standard input. -f is ignored for a pipe or FIFO.
+           A regular file is followed, as GNU tail does. */
         stdin_f = bt_open_stdin ();
         if (!stdin_f) return EXECUTION_FAILURE;
         if (!initial_zero &&
@@ -1083,6 +1122,15 @@ operands:;
         if (fflush (stdout) == EOF) {
             builtin_error ("write error: %s", strerror (errno ? errno : EIO));
             rc = EXECUTION_FAILURE;
+        }
+        /* No operand: -f follows a regular file on stdin. A pipe or FIFO
+           is not followed (POSIX). -F was already refused above. */
+        if (follow && rc == EXECUTION_SUCCESS && bt_stdin_regular (stdin_f)) {
+            int sfd = bt_position_stdin_follow (stdin_f, initial_zero);
+            if (sfd < 0 ||
+                bt_follow (NULL, NULL, 0, 0, sfd, show_follow) < 0)
+                rc = EXECUTION_FAILURE;
+            bt_sync_stdio_to_fd (stdin_f);
         }
     } else {
         /* Initial tails. */
@@ -1096,6 +1144,7 @@ operands:;
         int p_idx = 0;
         int first = 1;
         int named_files = 0;
+        int follow_stdin = 0;
         int show_headers = !initial_zero && !quiet && (verbose || n_files > 1);
         for (WORD_LIST *p = list; p; p = p->next) {
             /* GNU treats "-" as standard input (header "standard input"). */
@@ -1144,7 +1193,9 @@ operands:;
                                 n_lines, delim) < 0)
                     rc = EXECUTION_FAILURE;
             }
-            /* "-" is not followed in this step. */
+            /* A pipe or FIFO on "-" is not followed. A regular file is. */
+            if (is_stdin && follow && bt_stdin_regular (f))
+                follow_stdin = 1;
             if (!is_stdin) fclose (f);
             if (paths && !is_stdin) paths[p_idx++] = p->word->word;
         }
@@ -1155,15 +1206,25 @@ operands:;
         /* -f with nothing left that can be followed ends, as GNU tail
            does; -F keeps trying the names. */
         if (follow && (!follow_retry || name_only) && p_idx == 0 &&
-            named_files) {
+            named_files && !follow_stdin) {
             fflush (stdout);
             fprintf (stderr, "tail: no files remaining\n");
             rc = EXECUTION_FAILURE;
         }
-        if (follow && p_idx > 0 &&
-            bt_follow (paths, initial_errors, p_idx, follow_retry,
-                       -1, show_follow) < 0)
-            rc = EXECUTION_FAILURE;
+        if (follow && (p_idx > 0 || follow_stdin)) {
+            int sfd = -1;
+            if (follow_stdin) {
+                sfd = bt_position_stdin_follow (stdin_f, initial_zero);
+                if (sfd < 0)
+                    rc = EXECUTION_FAILURE;
+            }
+            if ((p_idx > 0 || sfd >= 0) &&
+                bt_follow (paths, initial_errors, p_idx, follow_retry,
+                           sfd, show_follow) < 0)
+                rc = EXECUTION_FAILURE;
+            if (follow_stdin)
+                bt_sync_stdio_to_fd (stdin_f);
+        }
         free (paths);
         free (initial_errors);
     }
@@ -1188,7 +1249,9 @@ char *tail_doc[] = {
     "               keeps the last N; N defaults to 10",
     "    -f         follow: after the initial tail, watch each FILE via",
     "               inotify(7) and emit appended bytes until interrupted.",
-    "               If inotify cannot be created, poll the files instead",
+    "               If inotify cannot be created, poll the files instead.",
+    "               A regular file on standard input (no operand, or -)",
+    "               is followed too; a pipe or FIFO on stdin is not",
     "    -F         follow by name: retry missing files and reopen after",
     "               rotation, emitting data from the replacement file",
     "    -q         never print file-name headers, including while following",
