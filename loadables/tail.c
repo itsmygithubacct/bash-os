@@ -361,6 +361,9 @@ static pid_t bt_watch_pid;
 /* -s SECONDS: pause between polling iterations. Inotify follow does
    not sleep this long; it wakes on events. Reset per call. */
 static int bt_sleep_ms = 1000;
+/* --max-unchanged-stats=N (default 5). With follow-by-name polling,
+   reopen a quiet file after N unchanged iterations. Reset per call. */
+static unsigned long long bt_max_unchanged = 5;
 
 /* PID exists and has not exited: a zombie (a child of the shell running
    this builtin, which cannot reap it meanwhile) has exited. */
@@ -388,6 +391,7 @@ struct bt_follow_file {
     int missing_errno;
     int renamed;            /* -F: the name moved away, the file is still followed */
     int is_stdin;           /* descriptor follow of a regular file on stdin */
+    unsigned long long unchanged_ms;
 };
 
 static void
@@ -444,6 +448,7 @@ bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
                      int show_headers)
 {
     ssize_t r;
+    int wrote = 0;
 
     if (f->fd < 0) return 0;
     /* A regular file shorter than the offset read so far was truncated
@@ -467,11 +472,14 @@ bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
             *last_emitted = idx;
         }
         if (bt_write (buf, (size_t) r) < 0) return -1;
+        wrote = 1;
     }
     if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
         builtin_error ("%s: %s", f->path, strerror (errno));
         return -1;
     }
+    if (wrote)
+        f->unchanged_ms = 0;
     if (fflush (stdout) == EOF) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         return -1;
@@ -490,6 +498,57 @@ bt_follow_sleep (void)
     ts.tv_nsec = (long) (bt_sleep_ms % 1000) * 1000000L;
     while (nanosleep (&ts, &rem) < 0 && errno == EINTR)
         ts = rem;
+}
+
+/* Follow-by-name polling: the pathname may now be a different inode
+   (log rotation) or gone. Same inode keeps the descriptor we have. */
+static int
+bt_recheck_name (struct bt_follow_file *f, int idx, int n_paths,
+                 int *last_emitted, char *buf, size_t bufsz, int show_headers)
+{
+    struct stat cur, neu;
+    int nfd, err;
+
+    if (f->is_stdin || f->fd < 0 || f->renamed || !f->path)
+        return 0;
+    nfd = open (f->path, O_RDONLY | O_CLOEXEC);
+    if (nfd < 0) {
+        err = errno;
+        if (err == ENOENT && fstat (f->fd, &cur) == 0 && cur.st_nlink > 0) {
+            f->renamed = 1;
+            return 0;
+        }
+        fprintf (stderr, "tail: '%s' has become inaccessible: %s\n",
+                 f->path, strerror (err));
+        close (f->fd);
+        f->fd = -1;
+        f->wd = -1;
+        f->read_from_start = 1;
+        f->missing_errno = err;
+        return 0;
+    }
+    if (fstat (nfd, &neu) != 0) {
+        close (nfd);
+        return 0;
+    }
+    if (fstat (f->fd, &cur) == 0 &&
+        cur.st_dev == neu.st_dev && cur.st_ino == neu.st_ino) {
+        close (nfd);
+        return 0;
+    }
+    close (nfd);
+    fprintf (stderr, "tail: '%s' has been replaced;  following new file\n", f->path);
+    close (f->fd);
+    f->fd = -1;
+    f->read_from_start = 1;
+    f->missing_errno = 0;
+    f->renamed = 0;
+    if (bt_follow_open_fd (f, 1) < 0) {
+        f->missing_errno = errno;
+        return 0;
+    }
+    return bt_follow_drain_one (f, idx, n_paths, last_emitted,
+                                buf, bufsz, show_headers);
 }
 
 static int
@@ -551,6 +610,24 @@ bt_follow_poll (struct bt_follow_file *files, int n_paths, int retry,
                                          buf, sizeof buf, show_headers) < 0)
                     follow_rc = -1;
                 continue;
+            }
+            /* Quiet regular file. Follow-by-name reopens after N iterations
+               so a replacement inotify did not report is still noticed.
+               Descriptor follow, including a regular file on stdin, keeps
+               this fd. */
+            if (!retry || f->is_stdin)
+                continue;
+            {
+                unsigned long long step = bt_sleep_ms > 0
+                    ? (unsigned long long) bt_sleep_ms : 1;
+                f->unchanged_ms += step;
+                if (bt_max_unchanged == 0 ||
+                    f->unchanged_ms / step >= bt_max_unchanged) {
+                    f->unchanged_ms = 0;
+                    if (bt_recheck_name (f, i, n_paths, &last_emitted,
+                                         buf, sizeof buf, show_headers) < 0)
+                        follow_rc = -1;
+                }
             }
         }
         if (follow_rc < 0)
@@ -840,6 +917,7 @@ tail_main (WORD_LIST *list)
     int by_name = 0;
     bt_watch_pid = 0;
     bt_sleep_ms = 1000;
+    bt_max_unchanged = 5;
     int quiet = 0;
     int verbose = 0;
     char delim = '\n';     /* -z/--zero-terminated switches this to NUL */
@@ -1062,6 +1140,42 @@ tail_main (WORD_LIST *list)
             list = list->next;
             continue;
         }
+        /* GNU: with --follow=name, reopen after N quiet iterations
+           (default 5) to notice a rename or replacement. */
+        if (!strcmp (w, "--max-unchanged-stats") ||
+            !strncmp (w, "--max-unchanged-stats=", 22)) {
+            const char *v, *p;
+            char *end = NULL;
+            unsigned long long mv;
+            if (w[21] == '\0') {
+                if (!list->next) {
+                    builtin_error ("option '--max-unchanged-stats' requires an argument");
+                    bos_shim_try_help ("tail");
+                    return EXECUTION_FAILURE;
+                }
+                list = list->next;
+                v = list->word->word;
+            } else
+                v = w + 22;
+            p = v;
+            while (isspace ((unsigned char) *p))
+                p++;
+            if (*p == '-' || *p == '\0') {
+                builtin_error ("invalid maximum number of unchanged stats between opens: '%s'", v);
+                return EXECUTION_FAILURE;
+            }
+            errno = 0;
+            mv = strtoull (p, &end, 10);
+            if (end == p || *end || (errno && errno != ERANGE)) {
+                builtin_error ("invalid maximum number of unchanged stats between opens: '%s'", v);
+                return EXECUTION_FAILURE;
+            }
+            if (errno == ERANGE)
+                mv = ULLONG_MAX;
+            bt_max_unchanged = mv;
+            list = list->next;
+            continue;
+        }
         /* POSIX shorthand: -N (digits only). */
         if (w[1] >= '0' && w[1] <= '9') {
             long long n;
@@ -1254,6 +1368,9 @@ char *tail_doc[] = {
     "               is followed too; a pipe or FIFO on stdin is not",
     "    -F         follow by name: retry missing files and reopen after",
     "               rotation, emitting data from the replacement file",
+    "    --max-unchanged-stats=N",
+    "               with --follow=name, reopen a file whose size is",
+    "               unchanged for N iterations (default 5)",
     "    -q         never print file-name headers, including while following",
     "    -v         always print file headers",
     "    -z         line delimiter is NUL, not newline (--zero-terminated)",
