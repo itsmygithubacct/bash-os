@@ -2846,6 +2846,22 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             /* ESC-SPACE is a forward window that may go past the end. */
             else if (c == ' ') { force = 1; break; }
             else if (c == 'u' || c == 'U') { hl_off = !hl_off; continue; }
+            /* ESC-m LETTER clears that mark, also in the history file. */
+            else if (c == 'm')
+            {
+                int mark = bl_less_key (tty) - 'a';
+                if (mark >= 0 && mark < 26)
+                {
+                    marks[mark] = SIZE_MAX;
+                    if (real && bl_pmark[mark].file && !strcmp (bl_pmark[mark].file, real))
+                    {
+                        free (bl_pmark[mark].file);
+                        bl_pmark[mark].file = NULL;
+                        if (o->save_marks) bl_marks_dirty = 1;
+                    }
+                }
+                continue;
+            }
             else continue;
             /* FALLTHROUGH */
         case BL_KEY_LEFT:
