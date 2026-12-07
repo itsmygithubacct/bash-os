@@ -1755,6 +1755,31 @@ bawk_parse_or (bawk_parser *P)
             bawk_advance (P);   /* eat getline */
             lhs = bawk_parse_getline_after_keyword (P, BAWK_GETLINE_PIPE, lhs);
             if (!lhs) return NULL;
+            /* `cmd | getline [VAR]` is an operand in its own right: a
+               comparison may follow (`while (cmd | getline line > 0)` is
+               `(cmd | getline line) > 0`), then && and ||. In a print
+               list a '>' stays the output redirection. */
+            bawk_tok t = bawk_peek (P)->kind;
+            if ((t == T_LT || t == T_LE || t == T_GT || t == T_GE
+                 || t == T_EQ || t == T_NEQ)
+                && !(t == T_GT && P->print_arg_stop_depth == P->depth)) {
+                bawk_advance (P);
+                bawk_node *rhs = bawk_parse_concat (P); if (!rhs) return NULL;
+                bawk_node *n = bawk_new (P, N_BINOP);
+                bawk_n_op (n) = bawk_binop_from_token (t);
+                bawk_n_lhs (n) = lhs; bawk_n_rhs (n) = rhs;
+                lhs = n;
+            }
+            while ((t = bawk_peek (P)->kind) == T_AND || t == T_OR) {
+                bawk_advance (P);
+                while (bawk_peek (P)->kind == T_NEWLINE) bawk_advance (P);
+                bawk_node *rhs = t == T_AND ? bawk_parse_in (P) : bawk_parse_and (P);
+                if (!rhs) return NULL;
+                bawk_node *n = bawk_new (P, N_BINOP);
+                bawk_n_op (n) = t == T_AND ? BAWK_BINOP_AND : BAWK_BINOP_OR;
+                bawk_n_lhs (n) = lhs; bawk_n_rhs (n) = rhs;
+                lhs = n;
+            }
         }
     }
     return lhs;
