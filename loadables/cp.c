@@ -783,19 +783,19 @@ cp_data (const cp_ctx *c, int sfd, int dfd, const char *src, const char *dst,
         written = n;
         end = n;
     }
-    /* The file ends in a hole (or a skipped zero block): set its size. */
+    /* The file ends in a hole (or a skipped zero block): set its size.
+       Skipped blocks only move the offset, so compare the offset with the
+       size the file really has. */
     if (dst_regular && !c->attr_only) {
-        off_t at = lseek (dfd, 0, SEEK_CUR);
         if (extents && written < end && never_holes) {
             if (cp_zero_fill (dfd, end - written, dst) < 0)
                 return -1;
-        } else if ((extents && written < end) || (at >= 0 && at > written) || (zeros && at > written)) {
-            if (ftruncate (dfd, extents ? end : at) < 0) {
-                cp_err (errno, "cannot extend %s", cp_q (dst));
-                return -1;
-            }
-        } else if (!extents && at > written) {
-            if (ftruncate (dfd, at) < 0) {
+        } else {
+            off_t at = lseek (dfd, 0, SEEK_CUR);
+            off_t want = extents ? end : at;
+            struct stat dst_now;
+            if (want > 0 && fstat (dfd, &dst_now) == 0 && dst_now.st_size < want
+                && ftruncate (dfd, want) < 0) {
                 cp_err (errno, "cannot extend %s", cp_q (dst));
                 return -1;
             }
