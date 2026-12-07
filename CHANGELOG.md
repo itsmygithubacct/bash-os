@@ -5,6 +5,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ## 0.1.6 — Unreleased
 
+- `crypto crypt -p PW -s SETTING [-o VAR]` prints the C library's crypt(3) hash of PW for a `$6$[rounds=N$]SALT`, `$5$`, `$1$`, `$2b$CC$` or two-character DES setting, for account tools such as `chpasswd -c SHA512` that must write a hash another system's libcrypt verifies. A setting the library does not support fails with status 1 instead of falling back to DES as musl does. On glibc hosts a build with `crypto` links `-lcrypt`; musl provides `crypt_r` in libc, so its link is unchanged.
+
 ## 0.1.5 — 2026-12-06
 
 This release was qualified in a Debian 13 comparison guest booted from the

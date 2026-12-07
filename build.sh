@@ -162,6 +162,12 @@ for flag in $BUILTIN_LIBS; do
       flag="$COMMAND_DEPS/lib/lib${flag#-l}.a"
       [[ -r $flag ]] || die "missing $flag; prepare the prefix with ./build-deps.sh"
       ;;
+    -lcrypt)
+      # crypto's crypt_r: musl has it in libc (its libcrypt.a is empty), so a
+      # musl link stays as it was; glibc hosts need libxcrypt's -lcrypt.
+      printf '#include <crypt.h>\nint main (void) { static struct crypt_data d; return !crypt_r ("a", "ab", &d); }\n' |
+        $CC $CPPFLAGS $LDFLAGS -x c - -o /dev/null >/dev/null 2>&1 && continue
+      ;;
   esac
   LOCAL_LIBS+=" $flag"
 done

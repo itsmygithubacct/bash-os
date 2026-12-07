@@ -40,6 +40,9 @@
  *   hkdf   -a HASH -s SALT_HEX -k IKM_HEX -L LEN [-x]
  *   pbkdf2 -a HASH -s SALT_HEX -p PASSWORD -i ITER -L LEN [-x]
  *
+ *   crypt -p PW -s SETTING [-o VARNAME]
+ *       crypt(3) hash of PW for SETTING ($6$, $5$, $1$, $2b$, DES).
+ *
  *   random N [-x]
  *       N bytes from /dev/urandom (kernel CSPRNG). Default raw,
  *       -x for hex.
@@ -82,6 +85,7 @@
 #include <stdint.h>
 #include <limits.h>
 #include <termios.h>
+#include <crypt.h>         /* crypt_r for the crypt subcommand */
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -3955,6 +3959,81 @@ bc_argon2id_cmd (WORD_LIST *args)
   return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
+/* ---- crypt(3) password hashes (crypt) ------------------------------ */
+/*
+ * crypt -p PW -s SETTING [-o VARNAME]
+ *
+ * Hashes PW with the C library's crypt_r() using SETTING ("$6$[rounds=N$]SALT",
+ * "$5$...", "$1$SALT", "$2b$CC$SALT22" or a two-character DES salt) and
+ * prints the full crypt string (or binds it to VARNAME). chpasswd -c uses
+ * it when the admin asks for a crypt(3) format that another system's
+ * libcrypt must verify. A setting the library rejects (NULL or a "*"
+ * failure token) is an error, never a hash. On glibc hosts crypt_r comes
+ * from libcrypt; musl has it in libc.
+ *
+ * musl hashes any setting it does not recognise as DES with the first two
+ * characters as salt ("$y$..." gives "$y..." and success), so the result
+ * must carry the setting's "$id$" prefix, and a DES salt must be two
+ * characters of the crypt alphabet.
+ */
+static int
+bc_crypt_des_char (char c)
+{
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+         || c == '.' || c == '/';
+}
+
+static int
+bc_crypt_matches (const char *setting, const char *h)
+{
+  if (!h || !h[0] || h[0] == '*') return 0;
+  if (setting[0] == '$')
+    {
+      const char *end = strchr (setting + 1, '$');
+      if (!end || end == setting + 1) return 0;
+      return strncmp (setting, h, (size_t) (end - setting) + 1) == 0;
+    }
+  if (setting[0] == '_') return h[0] == '_';
+  return bc_crypt_des_char (setting[0]) && bc_crypt_des_char (setting[1])
+         && h[0] == setting[0] && h[1] == setting[1];
+}
+static int
+bc_crypt_cmd (WORD_LIST *args)
+{
+  const char *pw = NULL, *setting = NULL, *var_out = NULL;
+  for (WORD_LIST *p = args; p; p = p->next)
+    {
+      const char *w = p->word->word;
+      if ((strcmp (w, "-p") == 0 || strcmp (w, "-s") == 0 || strcmp (w, "-o") == 0) && !p->next)
+        { builtin_error ("crypt: %s needs an argument", w); return EX_USAGE; }
+      if      (strcmp (w, "-p") == 0) { p = p->next; pw = p->word->word; }
+      else if (strcmp (w, "-s") == 0) { p = p->next; setting = p->word->word; }
+      else if (strcmp (w, "-o") == 0) { p = p->next; var_out = p->word->word; }
+      else { builtin_error ("crypt: unexpected arg: %s", w); return EX_USAGE; }
+    }
+  if (!pw || !setting) { builtin_error ("crypt needs -p PW -s SETTING"); return EX_USAGE; }
+  if (var_out && !bc_text_variable_ok (var_out)) return EX_USAGE;
+
+  struct crypt_data *cd = calloc (1, sizeof *cd);
+  if (!cd) { builtin_error ("crypt: %s", strerror (ENOMEM)); return EXECUTION_FAILURE; }
+  const char *h = crypt_r (pw, setting, cd);
+  int rc = EXECUTION_FAILURE;
+  if (!bc_crypt_matches (setting, h))
+    builtin_error ("crypt: %s: unsupported setting, or password too long", setting);
+  else if (var_out)
+    rc = bc_bind_text (var_out, h) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  else
+    {
+      fputs (h, stdout);
+      fputc ('\n', stdout);
+      rc = (fflush (stdout) == 0 && !ferror (stdout)) ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+      if (rc != EXECUTION_SUCCESS) { builtin_error ("crypt: write error"); clearerr (stdout); }
+    }
+  crypto_wipe (cd, sizeof *cd);
+  free (cd);
+  return rc;
+}
+
 /* ---- Constant-time compare (verify-ct) ----------------------------- */
 /* Bash's `[[ a == b ]]` short-circuits on the first mismatching byte;
  * comparing a derived hash to a stored hash that way leaks the prefix
@@ -5789,6 +5868,7 @@ crypto_builtin (WORD_LIST *list)
   if (strcmp (cmd, "secret-hkdf")        == 0) return bc_secret_hkdf_cmd (args);
   if (strcmp (cmd, "argon2id")           == 0) return bc_argon2id_cmd (args);
   if (strcmp (cmd, "verify-ct")          == 0) return bc_verify_ct_cmd (args);
+  if (strcmp (cmd, "crypt")              == 0) return bc_crypt_cmd (args);
   if (strcmp (cmd, "random")             == 0) return bc_random_cmd (args);
 
   if (strcmp (cmd, "pem-decode")         == 0) return bc_pem_decode_cmd (args);
@@ -5862,6 +5942,7 @@ char *crypto_doc[] = {
   "    secret-read / secret-scrub / secret-len / secret-verify",
   "    secret-pwhash / secret-pwverify / secret-hkdf",
   "    verify-ct HEX_A HEX_B",
+  "    crypt  -p PW -s SETTING [-o VARNAME]   # crypt(3): $6$/$5$/$1$/$2b$/DES",
   "    random N [-x]",
   "    pem-decode [-t TYPE]",
   "    pem-encode -t TYPE",
