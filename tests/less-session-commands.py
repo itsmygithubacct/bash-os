@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """less session commands compared with less 668: '' (r91-a2-002), ^K
-searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005).
+searches (r91-a2-003), ESC-m (r91-a2-004), ESC-G (r91-a2-005),
+= with several files (r91-a2-008).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -86,6 +87,8 @@ class LessSessionCommands(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         (self.root / "big.txt").write_text("".join(f"line {i}\n" for i in range(1, 61)))
+        (self.root / "s1.txt").write_text("alpha\nbeta\ngamma\n")
+        (self.root / "s2.txt").write_text("delta\nbeta two\n")
 
     def pos(self, keys, command="less big.txt"):
         return status(command, keys, self.root)
@@ -126,6 +129,16 @@ class LessSessionCommands(unittest.TestCase):
 
     def test_esc_G_with_a_number(self):
         self.assertEqual(self.pos(["5\x1bG"]), "big.txt lines 5-11/60")
+
+    # r91-a2-008: with several files = names the file's place in the list.
+    def test_equals_single_file(self):
+        self.assertEqual(self.pos([]), "big.txt lines 1-7/60")
+
+    def test_equals_file_of_m(self):
+        self.assertEqual(self.pos([], "less s1.txt s2.txt"), "s1.txt (file 1 of 2) lines 1-3/3")
+
+    def test_equals_after_next_file(self):
+        self.assertEqual(self.pos([":n"], "less s1.txt s2.txt"), "s2.txt (file 2 of 2) lines 1-2/2")
 
 
 if __name__ == "__main__":

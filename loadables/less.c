@@ -1721,6 +1721,24 @@ typedef struct {
     int owned;      /* names from here on were allocated (by :e) */
 } bl_files;
 
+/* The = and :f message: the file, its place in the list when there are
+   several (less 668's "(file N of M)"), the lines on the screen and the
+   bytes read. Written to BUF, which is returned. */
+static const char *
+bl_file_info (char *buf, size_t sz, const bl_lines *ls, size_t top, int rows,
+              const char *name, const bl_files *files)
+{
+    size_t end = ls->n - top > (size_t) rows ? top + rows : ls->n;
+    size_t bytes = bl_bytes (ls, end), total = bl_bytes (ls, ls->n);
+    char pct[16] = "(END)", which[48] = "";
+    if (end < ls->n) snprintf (pct, sizeof pct, "%u%%", bl_percent (bytes, total));
+    if (files->count > 1)
+        snprintf (which, sizeof which, " (file %d of %d)", files->index + 1, files->count);
+    snprintf (buf, sz, "%s%s lines %zu-%zu/%zu byte %zu/%zu %s  (press RETURN)",
+              name ? name : "-", which, top + 1, end, ls->n, bytes, total, pct);
+    return buf;
+}
+
 static void
 bl_run_command (int tty, const struct termios *saved, const struct termios *raw,
                 const char *command, const char *file)
@@ -2959,15 +2977,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             snprintf (info, sizeof info, "%s  (press RETURN)", eq);
             notice = info;
         }
-        else if (c == '=') {
-            size_t end = ls->n - top > (size_t)rows ? top + rows : ls->n;
-            size_t bytes = bl_bytes (ls, end), total = bl_bytes (ls, ls->n);
-            char pct[16] = "(END)";
-            if (end < ls->n) snprintf (pct, sizeof pct, "%u%%", bl_percent (bytes, total));
-            snprintf (info, sizeof info, "%s lines %zu-%zu/%zu byte %zu/%zu %s  (press RETURN)",
-                      name ? name : "-", top + 1, end, ls->n, bytes, total, pct);
-            notice = info;
-        }
+        else if (c == '=')
+            notice = bl_file_info (info, sizeof info, ls, top, rows, name, files);
         else if (c == '&') {
             char pattern[sizeof filter_pat];
             if (bl_prompt_line (tty, "&", pattern, sizeof pattern) == 0) {
@@ -2994,14 +3005,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int next = files->index;
             if (sub == 'q' || sub == 'Q') break;
             if (sub == 'f') {
-                c = '=';
-                size_t end = ls->n - top > (size_t)rows ? top + rows : ls->n;
-                size_t bytes = bl_bytes (ls, end), total = bl_bytes (ls, ls->n);
-                char pct[16] = "(END)";
-                if (end < ls->n) snprintf (pct, sizeof pct, "%u%%", bl_percent (bytes, total));
-                snprintf (info, sizeof info, "%s lines %zu-%zu/%zu byte %zu/%zu %s  (press RETURN)",
-                          name ? name : "-", top + 1, end, ls->n, bytes, total, pct);
-                notice = info;
+                notice = bl_file_info (info, sizeof info, ls, top, rows, name, files);
                 continue;
             }
             if (sub == 't') {
