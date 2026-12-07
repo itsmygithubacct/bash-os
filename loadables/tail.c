@@ -29,6 +29,7 @@
 #include <errno.h>
 #include <ctype.h>
 #include <limits.h>
+#include <stdint.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <time.h>
@@ -92,7 +93,7 @@ bt_write (const void *p, size_t n)
    same file, which seeks, took 0.55 ms. Returns 1 if it did the job, 0 if
    the stream is not seekable (a pipe, a tty) and the ring must run. */
 static int
-bt_tail_lines_seek (FILE *f, int n, char delim)
+bt_tail_lines_seek (FILE *f, long long n, char delim)
 {
     /* the stream may not be at its start (`{ read x; tail -n 5; } < file`):
        GNU tail reads from the current offset, so never look before it */
@@ -139,32 +140,49 @@ bt_tail_lines_seek (FILE *f, int n, char delim)
    size N, capturing recent lines. After EOF, emit the buffer in order.
    A seekable file takes the path above instead. */
 static int
-bt_tail_lines (FILE *f, int n, char delim)
+bt_tail_lines (FILE *f, long long n, char delim)
 {
     if (n <= 0) return 0;
     int sk = bt_tail_lines_seek (f, n, delim);
     if (sk < 0) return -1;
     if (sk > 0) return 0;
-    char **ring = calloc ((size_t) n, sizeof *ring);
-    int *rcap = calloc ((size_t) n, sizeof *rcap);
-    if (!ring || !rcap) {
-        free (ring); free (rcap);
-        builtin_error ("memory exhausted");
-        return -1;
-    }
-    int head = 0, count = 0, oom = 0;
-    char *line = NULL; size_t cap = 0; ssize_t rd;
+    /* The ring grows as lines arrive, up to N slots: a count of 2^31 or
+       more ("keep everything") must not allocate N slots up front. It
+       only wraps once it holds N lines, so before that slot 0 is the
+       oldest line. */
+    size_t cap = 0;
+    char **ring = NULL;
+    size_t *rlen = NULL;
+    size_t head = 0, count = 0;
+    int oom = 0;
+    char *line = NULL; size_t lcap = 0; ssize_t rd;
     errno = 0;
-    while ((rd = getdelim (&line, &cap, delim, f)) != -1) {
+    while ((rd = getdelim (&line, &lcap, delim, f)) != -1) {
+        if (count == cap && (unsigned long long) cap < (unsigned long long) n) {
+            size_t ncap = cap ? cap * 2 : 64;
+            if (ncap < cap || (unsigned long long) ncap > (unsigned long long) n)
+                ncap = (unsigned long long) n > SIZE_MAX / sizeof *ring
+                       ? SIZE_MAX / sizeof *ring : (size_t) n;
+            if (ncap <= cap) { oom = 1; break; }
+            char **nr = realloc (ring, ncap * sizeof *ring);
+            if (!nr) { oom = 1; break; }
+            ring = nr;
+            size_t *nl = realloc (rlen, ncap * sizeof *rlen);
+            if (!nl) { oom = 1; break; }
+            rlen = nl;
+            for (size_t i = cap; i < ncap; i++) { ring[i] = NULL; rlen[i] = 0; }
+            head = count;
+            cap = ncap;
+        }
         /* Grow the occupied slot in place. Freeing first, then failing
            malloc, left a dangling pointer for the emit/cleanup loops. */
         char *p = realloc (ring[head], (size_t) rd + 1);
         if (!p) { oom = 1; break; }
         memcpy (p, line, (size_t) rd);
         ring[head] = p;
-        rcap[head] = (int) rd;
-        head = (head + 1) % n;
-        if (count < n) count++;
+        rlen[head] = (size_t) rd;
+        head = (head + 1) % cap;
+        if (count < cap) count++;
     }
     if (!oom && ferror (f) && errno == ENOMEM)
         oom = 1;
@@ -174,17 +192,17 @@ bt_tail_lines (FILE *f, int n, char delim)
         builtin_error ("memory exhausted");
         status = -1;
     } else {
-        int start = (count == n) ? head : 0;
-        for (int i = 0; i < count; i++) {
-            int idx = (start + i) % n;
-            if (ring[idx] && bt_write (ring[idx], (size_t) rcap[idx]) < 0) {
+        size_t start = (count == cap) ? head : 0;
+        for (size_t i = 0; i < count; i++) {
+            size_t idx = (start + i) % cap;
+            if (ring[idx] && bt_write (ring[idx], rlen[idx]) < 0) {
                 status = -1;
                 break;
             }
         }
     }
-    for (int i = 0; i < n; i++) free (ring[i]);
-    free (ring); free (rcap);
+    for (size_t i = 0; i < cap; i++) free (ring[i]);
+    free (ring); free (rlen);
     return status;
 }
 
@@ -231,23 +249,31 @@ bt_tail_bytes (FILE *f, long long c)
     } else {
         clearerr (f);
     }
-    /* Stream fallback: buffer up to last C bytes. Must read to EOF
-       before any output, matching GNU. */
-    char *buf = malloc ((size_t) c);
-    if (!buf) {
-        builtin_error ("memory exhausted");
-        return -1;
-    }
-    size_t total = 0;
-    int rd;
-    while ((rd = fgetc (f)) != EOF) {
-        if (total < (size_t) c) buf[total++] = (char) rd;
-        else {
-            memmove (buf, buf + 1, (size_t) c - 1);
-            buf[c - 1] = (char) rd;
+    /* Stream fallback: keep the last C bytes. Must read to EOF before
+       any output, matching GNU. The buffer grows with the input, so a
+       count of 2^31 or more keeps all of it without allocating C bytes;
+       once it holds twice C, the older half is dropped. */
+    size_t keep = (unsigned long long) c > SIZE_MAX / 2 ? SIZE_MAX / 2 : (size_t) c;
+    char *buf = NULL;
+    size_t total = 0, bcap = 0;
+    for (;;) {
+        if (bcap - total < 8192) {
+            size_t ncap = bcap ? bcap * 2 : 65536;
+            if (ncap < bcap) { free (buf); builtin_error ("memory exhausted"); return -1; }
+            char *nb = realloc (buf, ncap);
+            if (!nb) { free (buf); builtin_error ("memory exhausted"); return -1; }
+            buf = nb; bcap = ncap;
+        }
+        size_t r = fread (buf + total, 1, bcap - total, f);
+        if (r == 0) break;
+        total += r;
+        if (total - keep >= keep && total > keep) {
+            memmove (buf, buf + (total - keep), keep);
+            total = keep;
         }
     }
-    int status = bt_write (buf, total);
+    size_t off = total > keep ? total - keep : 0;
+    int status = bt_write (buf + off, total - off);
     free (buf);
     return status;
 }
@@ -255,40 +281,59 @@ bt_tail_bytes (FILE *f, long long c)
 static int
 bt_tail_bytes_from (FILE *f, long long start)
 {
-    if (start < 1) start = 1;
-    off_t off = (off_t) (start - 1);
-    if (fseeko (f, off, SEEK_SET) != 0) {
-        long long skipped = 0;
-        while (skipped < start - 1) {
-            if (fgetc (f) == EOF) return 0;
-            skipped++;
-        }
-    }
     char buf[8192];
     size_t r;
+    if (start < 1) start = 1;
+    off_t off = (off_t) (start - 1);
+    /* Relative to the current offset, as GNU tail is. A start beyond the
+       end of a regular file prints nothing without reading it. */
+    struct stat st;
+    off_t cur = ftello (f);
+    if (off > 0 && cur >= 0 && fstat (fileno (f), &st) == 0 &&
+        S_ISREG (st.st_mode) && st.st_size > 0 &&   /* /proc files say 0 */
+        (st.st_size <= cur || off >= st.st_size - cur))
+        return 0;
+    if (off > 0 && fseeko (f, off, SEEK_CUR) != 0) {
+        /* Not seekable (or no such offset): read and drop START-1 bytes. */
+        clearerr (f);
+        unsigned long long left = (unsigned long long) (start - 1);
+        while (left > 0) {
+            size_t want = left > sizeof buf ? sizeof buf : (size_t) left;
+            r = fread (buf, 1, want, f);
+            if (r == 0) return 0;
+            left -= r;
+        }
+    }
     while ((r = fread (buf, 1, sizeof buf, f)) > 0)
         if (bt_write (buf, r) < 0) return -1;
     return 0;
 }
 
-/* GNU tail NUM multiplier suffixes (matching `tail --help`):
-   b=512, kB=1000, K/KiB=1024, MB=1000^2, M/MiB=1024^2, GB=1000^3,
-   G/GiB=1024^3. Returns the multiplier, or 0 if SUF is unrecognized. */
-static long long
-bt_suffix_mult (const char *suf)
+/* GNU tail NUM multiplier suffixes (matching `tail --help`): b=512;
+   K, M, G, T, P, E, Z, Y, R, Q are powers of 1024 (also KiB, MiB, ...;
+   k and m are accepted for K and M); KB, MB, ... are powers of 1000.
+   Returns 1 and the factor in *MULT (saturated at ULLONG_MAX), or 0 if
+   SUF is not a suffix. */
+static int
+bt_suffix_mult (const char *suf, unsigned long long *mult)
 {
-    static const struct { const char *s; long long m; } tab[] = {
-        { "b",   512LL },
-        { "kB",  1000LL },            { "KB",  1000LL },
-        { "k",   1024LL },            { "K",   1024LL },  { "KiB", 1024LL },
-        { "MB",  1000000LL },         { "M",   1048576LL }, { "MiB", 1048576LL },
-        { "GB",  1000000000LL },      { "G",   1073741824LL }, { "GiB", 1073741824LL },
-        { NULL, 0 }
-    };
-    for (int i = 0; tab[i].s; i++)
-        if (!strcmp (suf, tab[i].s))
-            return tab[i].m;
-    return 0;
+    static const char powers[] = "KMGTPEZYRQ";
+    int power, base = 1024;
+    const char *q;
+    unsigned long long m = 1;
+
+    if (!strcmp (suf, "b")) { *mult = 512; return 1; }
+    if (*suf == 'k') q = powers;
+    else if (*suf == 'm') q = powers + 1;
+    else if (!*suf || !(q = strchr (powers, *suf))) return 0;
+    power = (int) (q - powers) + 1;
+    suf++;
+    if (!strcmp (suf, "B")) base = 1000;
+    else if (*suf && strcmp (suf, "iB")) return 0;
+    while (power-- > 0)
+        m = m > ULLONG_MAX / (unsigned) base ? ULLONG_MAX : m * (unsigned) base;
+    *mult = m;
+    return 1;
 }
 
 /* GNU's diagnostic for a bad -n/-c value: "invalid number of lines: 'V'"
@@ -308,7 +353,7 @@ bt_parse_count (const char *s, const char *what, int allow_sign,
                 int *from_start, long long *out)
 {
     char *end = NULL;
-    long long n;
+    unsigned long long n;
     int local_from_start = 0;
     const char *shown;
 
@@ -326,28 +371,31 @@ bt_parse_count (const char *s, const char *what, int allow_sign,
         bt_bad_count (what, shown);
         return -1;
     }
+    /* Counts of 2^31 and more are valid (files over 2 GiB). As in GNU
+       tail, a value too large to represent means "everything" (or, with
+       +N, "nothing"): it saturates instead of being refused. */
     errno = 0;
-    n = strtoll (s, &end, 10);
-    if (errno || end == s || n < 0) {
+    n = strtoull (s, &end, 10);
+    if (end == s) {
         bt_bad_count (what, shown);
         return -1;
     }
-    /* Optional GNU multiplier suffix (e.g. 1K, 512b, 4M). */
+    if (errno == ERANGE)
+        n = ULLONG_MAX;
+    /* Optional GNU multiplier suffix (e.g. 1K, 512b, 4M, 2GB). */
     if (*end) {
-        long long mult = bt_suffix_mult (end);
-        if (mult == 0 || (mult > 1 && n > INT_MAX / mult)) {
+        unsigned long long mult;
+        if (!bt_suffix_mult (end, &mult)) {
             bt_bad_count (what, shown);
             return -1;
         }
-        n *= mult;
+        n = (mult && n > ULLONG_MAX / mult) ? ULLONG_MAX : n * mult;
     }
-    if (n > INT_MAX) {
-        bt_bad_count (what, shown);
-        return -1;
-    }
+    if (n > (unsigned long long) LLONG_MAX)
+        n = (unsigned long long) LLONG_MAX;
     if (from_start)
         *from_start = local_from_start;
-    *out = n;
+    *out = (long long) n;
     return 0;
 }
 
@@ -839,7 +887,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
 
 static int
 bt_process (FILE *f, long long n_bytes, int from_start, long long start_count,
-            int n_lines, char delim)
+            long long n_lines, char delim)
 {
     if (n_bytes >= 0) {
         if (from_start) return bt_tail_bytes_from (f, start_count);
@@ -906,7 +954,7 @@ tail_builtin (WORD_LIST *list)
 static int
 tail_main (WORD_LIST *list)
 {
-    int n_lines = 10;
+    long long n_lines = 10;
     long long n_bytes = -1;
     int from_start = 0;
     long long start_count = 1;
@@ -946,7 +994,7 @@ tail_main (WORD_LIST *list)
                 start_count = n;
                 n_bytes = unit == 'l' ? -1 : 0;
             } else if (unit == 'l') {
-                n_lines = n > INT_MAX ? INT_MAX : (int) n;
+                n_lines = n;
                 n_bytes = -1;
             } else
                 n_bytes = n;
@@ -973,7 +1021,7 @@ tail_main (WORD_LIST *list)
             list = list->next;
             if (bt_parse_count (list->word->word, "-n", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
             if (from_start) start_count = n;
-            else            n_lines = (int) n;
+            else            n_lines = n;
             n_bytes = -1;
             list = list->next;
             continue;
@@ -984,7 +1032,7 @@ tail_main (WORD_LIST *list)
             list = list->next;
             if (bt_parse_count (list->word->word, "--lines", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
             if (from_start) start_count = n;
-            else            n_lines = (int) n;
+            else            n_lines = n;
             n_bytes = -1;
             list = list->next;
             continue;
@@ -994,7 +1042,7 @@ tail_main (WORD_LIST *list)
             const char *v = w + 8;
             if (bt_parse_count (v, "--lines", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
             if (from_start) start_count = n;
-            else            n_lines = (int) n;
+            else            n_lines = n;
             n_bytes = -1;
             list = list->next;
             continue;
@@ -1003,7 +1051,7 @@ tail_main (WORD_LIST *list)
             long long n;
             if (bt_parse_count (w + 2, "-n", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
             if (from_start) start_count = n;
-            else            n_lines = (int) n;
+            else            n_lines = n;
             n_bytes = -1;
             list = list->next;
             continue;
@@ -1182,7 +1230,7 @@ tail_main (WORD_LIST *list)
             from_start = 0;
             n_bytes = -1;
             if (bt_parse_count (w + 1, "-n", 0, NULL, &n) != 0) return EXECUTION_FAILURE;
-            n_lines = (int) n;
+            n_lines = n;
             list = list->next;
             continue;
         }
