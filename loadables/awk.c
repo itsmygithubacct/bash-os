@@ -2867,6 +2867,7 @@ struct bawk_ctx {
     FILE     *in_fp;              /* current input file; NULL between files */
     int       in_is_stdin;
     int       in_done;            /* the operands are used up */
+    int       read_errno;         /* last record read failed with this errno; 0 is EOF */
     /* Source offset of the statement running, for gawk's "LOC: fatal:"
        prefix; cur_off_set once any rule or statement has run. */
     size_t    cur_off;
@@ -3189,7 +3190,8 @@ bawk_split_record (bawk_ctx *c, const char *line, size_t len)
    that byte. RS="": paragraph mode, records end at one or more blank lines
    and leading newlines are skipped (POSIX). A longer RS is an extended
    regular expression, as in gawk and mawk; that form reads the rest of the
-   stream first. Returns the record length, or -1 at end of input. */
+   stream first. Returns the record length, or -1 at end of input.
+   A read error is also -1, with c->read_errno set (0 means end of file). */
 typedef struct { FILE *fp; char *buf; size_t len, off; } bawk_rsbuf;
 static bawk_rsbuf bawk_rsbufs[16];
 
@@ -3233,14 +3235,26 @@ bawk_read_record (bawk_ctx *c, FILE *fp, char **line, size_t *cap)
        ends records at that byte; RS = "" is paragraph mode. */
     if (c->interactive && fp == stdin) { rs = "\n"; rslen = 1; }
     c->para_newline = !rslen && !c->mawk;
+    c->read_errno = 0;
     if (rslen == 1) {
+        errno = 0;
         ssize_t rd = getdelim (line, cap, (unsigned char) rs[0], fp);
+        if (rd < 0) {
+            if (ferror (fp)) c->read_errno = errno ? errno : EIO;
+            return rd;
+        }
         if (rd > 0 && (*line)[rd - 1] == rs[0]) (*line)[--rd] = '\0';
         return rd;
     }
     if (!rslen) {
         char *l = NULL; size_t lc = 0, len = 0; ssize_t rd; int got = 0;
-        while ((rd = getline (&l, &lc, fp)) != -1) {
+        while (1) {
+            errno = 0;
+            rd = getline (&l, &lc, fp);
+            if (rd == -1) {
+                if (ferror (fp)) c->read_errno = errno ? errno : EIO;
+                break;
+            }
             if (rd > 0 && l[rd - 1] == '\n') l[--rd] = '\0';
             if (rd == 0) { if (got) break; continue; }
             if (bawk_line_room (line, cap, len + (size_t) rd + 2) < 0) break;
@@ -3250,6 +3264,7 @@ bawk_read_record (bawk_ctx *c, FILE *fp, char **line, size_t *cap)
             got = 1;
         }
         free (l);
+        if (c->read_errno) return -1;
         if (!got) return -1;
         (*line)[len] = '\0';
         return (ssize_t) len;
@@ -3264,10 +3279,19 @@ bawk_read_record (bawk_ctx *c, FILE *fp, char **line, size_t *cap)
         b->fp = fp;
         size_t bc = 0;
         char chunk[8192]; size_t rd;
-        while ((rd = fread (chunk, 1, sizeof chunk, fp)) > 0) {
-            if (bawk_line_room (&b->buf, &bc, b->len + rd + 1) < 0) break;
-            memcpy (b->buf + b->len, chunk, rd);
-            b->len += rd;
+        do {
+            errno = 0;
+            rd = fread (chunk, 1, sizeof chunk, fp);
+            if (rd > 0) {
+                if (bawk_line_room (&b->buf, &bc, b->len + rd + 1) < 0) break;
+                memcpy (b->buf + b->len, chunk, rd);
+                b->len += rd;
+            }
+        } while (rd == sizeof chunk);
+        if (ferror (fp)) {
+            c->read_errno = errno ? errno : EIO;
+            bawk_rs_forget (fp);
+            return -1;
         }
         if (bawk_line_room (&b->buf, &bc, b->len + 1) < 0) { bawk_rs_forget (fp); return -1; }
         b->buf[b->len] = '\0';
@@ -3691,6 +3715,28 @@ bawk_input_open_fatal (bawk_ctx *c, const char *name, int err)
     c->fatal_flag = c->exit_flag = 1;
 }
 
+/* A failed read of the main input is fatal: gawk names the file, mawk
+   reports "read error (ERR)". Status 2; END rules are skipped. getline
+   does not use this — it returns -1 and the script keeps running. */
+static void
+bawk_input_read_fatal (bawk_ctx *c, int err)
+{
+    const char *name = c->FILENAME && c->FILENAME[0] ? c->FILENAME : "-";
+    if (!err) err = EIO;
+    if (c->out) fflush (c->out);
+    fflush (stdout);
+    if (c->mawk)
+        builtin_error ("read error (%s)", strerror (err));
+    else if (c->cur_off_set) {
+        char loc[512];
+        bawk_srcloc (c->cur_off, loc, sizeof loc);
+        builtin_error ("%s: fatal: error reading input file `%s': %s", loc, name, strerror (err));
+    } else
+        builtin_error ("fatal: error reading input file `%s': %s", name, strerror (err));
+    c->exit_code = 2;
+    c->fatal_flag = c->exit_flag = 1;
+}
+
 /* Open the next main input. Returns 1 with c->in_fp set, 0 when the
    operands are used up (or a VAR=VALUE operand ran into exit), -1 after a
    fatal open error. A directory operand is skipped with gawk's warning. */
@@ -3752,8 +3798,9 @@ bawk_input_close (bawk_ctx *c)
 }
 
 /* The next main-input record, moving on through the operands; NR and FNR
-   count it. Returns its length, or -1 at the end of the input or after a
-   fatal open error. */
+   count it. Returns its length, or -1 at the end of the input, after a
+   fatal open error, or when the read itself fails (c->read_errno set, the
+   current file left open so the caller can name it). */
 static ssize_t
 bawk_input_record (bawk_ctx *c, char **line, size_t *cap)
 {
@@ -3768,6 +3815,8 @@ bawk_input_record (bawk_ctx *c, char **line, size_t *cap)
             bawk_counter_advance (&c->FNR);
             return rd;
         }
+        /* A read error is not end of file. Leave the file in place. */
+        if (c->read_errno) return -1;
         bawk_input_close (c);
     }
     return -1;
@@ -3809,6 +3858,16 @@ bawk_eval_getline (bawk_ctx *c, bawk_node *n)
                                              : bawk_read_record (c, src, &line, &cap);
     if (rd < 0) {
         free (line);
+        /* POSIX: 1 on a record, 0 at end of file, -1 on an error. A failed
+           read of the main input drops that file so the next read opens
+           the next operand; it does not abort the program. */
+        if (c->read_errno) {
+            c->read_errno = 0;
+            if (source == BAWK_GETLINE_MAIN)
+                bawk_input_close (c);
+            bawk_val_set_num (&r, -1);
+            return r;
+        }
         bawk_val_set_num (&r, c->fatal_flag ? -1 : 0);
         return r;
     }
@@ -5853,6 +5912,10 @@ bawk_main (WORD_LIST *list)
                per-statement eval) stop the rules for this record first. */
             if (ctx.nextfile_flag) { ctx.nextfile_flag = 0; bawk_input_close (&ctx); }
         }
+        /* The automatic record loop treats a read error as fatal. A
+           getline that already reported -1 has cleared read_errno. */
+        if (ctx.read_errno && !ctx.fatal_flag)
+            bawk_input_read_fatal (&ctx, ctx.read_errno);
         free (line);
     }
 
