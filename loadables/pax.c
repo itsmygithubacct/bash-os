@@ -300,6 +300,38 @@ static int xform_put(char **buf, size_t *len, size_t *cap, const char *s, size_t
     return 0;
 }
 
+/* tar --transform case conversion (GNU tar's transform.c): \U and \L turn
+   what follows to upper or lower case until \E (or another of them), and
+   \u and \l change only the first character of the next non-empty piece
+   (a literal run, & or a group), after which the earlier \U/\L state comes
+   back. pax -s keeps these escapes as plain characters. */
+enum { XC_STOP = 0, XC_UP, XC_LOW, XC_UP_NEXT, XC_LOW_NEXT };
+struct xform_case { int ctl, saved; };
+
+static int xform_put_case(char **buf, size_t *len, size_t *cap, struct xform_case *c,
+                          const char *s, size_t n){
+    if(!n) return 0;
+    if(c->ctl == XC_STOP) return xform_put(buf, len, cap, s, n);
+    size_t start = *len;
+    if(xform_put(buf, len, cap, s, n) < 0) return -1;
+    char *p = *buf + start;
+    switch(c->ctl){
+    case XC_UP_NEXT:  p[0] = (char)toupper((unsigned char)p[0]); break;
+    case XC_LOW_NEXT: p[0] = (char)tolower((unsigned char)p[0]); break;
+    case XC_UP:  for(size_t i = 0; i < n; i++) p[i] = (char)toupper((unsigned char)p[i]); break;
+    case XC_LOW: for(size_t i = 0; i < n; i++) p[i] = (char)tolower((unsigned char)p[i]); break;
+    }
+    if(c->ctl == XC_UP_NEXT || c->ctl == XC_LOW_NEXT){ c->ctl = c->saved; c->saved = XC_STOP; }
+    return 0;
+}
+
+static void xform_case_set(struct xform_case *c, int ctl){
+    if((ctl == XC_UP_NEXT || ctl == XC_LOW_NEXT) && c->saved == XC_STOP &&
+       c->ctl != XC_UP_NEXT && c->ctl != XC_LOW_NEXT)
+        c->saved = c->ctl;
+    c->ctl = ctl;
+}
+
 /* NAME rewritten by every rule whose scope includes SCOPE (malloc'd), or
    NULL when out of memory. */
 static char *xform_apply(const struct bashos_pax_xform *x, const char *name, int scope){
@@ -317,17 +349,42 @@ static char *xform_apply(const struct bashos_pax_xform *x, const char *name, int
             failed |= xform_put(&out, &len, &cap, cur + pos, so - pos);
             if(x->nth && count < x->nth) failed |= xform_put(&out, &len, &cap, cur + so, eo - so);
             else {
+                struct xform_case c = { XC_STOP, XC_STOP };
+                const char *lit = x->repl;   /* the pending literal run */
+                char ch;
+#define XF_FLUSH(end) (failed |= xform_put_case(&out, &len, &cap, &c, lit, (size_t)((end) - lit)))
                 for(const char *r = x->repl; *r; r++){
-                    if(*r == '&') failed |= xform_put(&out, &len, &cap, cur + so, eo - so);
-                    else if(*r == '\\' && r[1] >= '0' && r[1] <= '9'){
+                    if(*r == '&'){
+                        XF_FLUSH(r); lit = r + 1;
+                        failed |= xform_put_case(&out, &len, &cap, &c, cur + so, eo - so);
+                    } else if(*r == '\\' && r[1] >= '0' && r[1] <= '9'){
+                        XF_FLUSH(r);
                         int g = *++r - '0';
+                        lit = r + 1;
                         if(m[g].rm_so >= 0)
-                            failed |= xform_put(&out, &len, &cap, cur + pos + m[g].rm_so,
-                                                (size_t)(m[g].rm_eo - m[g].rm_so));
-                    } else if(*r == '\\' && r[1] == 'n'){ r++; failed |= xform_put(&out, &len, &cap, "\n", 1); }
-                    else if(*r == '\\' && r[1]){ r++; failed |= xform_put(&out, &len, &cap, r, 1); }
-                    else failed |= xform_put(&out, &len, &cap, r, 1);
+                            failed |= xform_put_case(&out, &len, &cap, &c, cur + pos + m[g].rm_so,
+                                                     (size_t)(m[g].rm_eo - m[g].rm_so));
+                    } else if(*r == '\\' && !x->first && r[1] &&
+                              strchr("ULulE", r[1])){
+                        XF_FLUSH(r);
+                        r++;
+                        lit = r + 1;
+                        xform_case_set(&c, *r == 'U' ? XC_UP : *r == 'L' ? XC_LOW :
+                                           *r == 'u' ? XC_UP_NEXT : *r == 'l' ? XC_LOW_NEXT : XC_STOP);
+                    } else if(*r == '\\' && r[1]){
+                        /* \n is a newline; any other escaped character
+                           stands for itself. */
+                        XF_FLUSH(r);
+                        r++;
+                        ch = *r == 'n' ? '\n' : *r;
+                        lit = r + 1;
+                        /* GNU makes it a piece of its own, so a pending
+                           \u or \l applies to it. */
+                        failed |= xform_put_case(&out, &len, &cap, &c, &ch, 1);
+                    }
                 }
+                XF_FLUSH(x->repl + strlen(x->repl));
+#undef XF_FLUSH
             }
             if(eo == so){   /* an empty match: keep the next character and move on */
                 if(so < n) failed |= xform_put(&out, &len, &cap, cur + so, 1);
