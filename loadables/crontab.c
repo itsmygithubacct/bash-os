@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* crontab.c - crontab(1)-shaped user crontab manager for bash-os. */
+/* crontab.c - crontab(1)-shaped user crontab manager for bash-os.
+ *
+ * The system tabs directory is root-only. A caller who is not root reaches
+ * only their own table through /bash-os/lib/crontab-spool, the same split
+ * at(1) uses for its spool helper. A private BASHCRON_SPOOL_DIR is read
+ * and written here and is never that system directory. */
 
 #include <config.h>
 #if defined (HAVE_UNISTD_H)
@@ -489,6 +494,12 @@ bct_stdin_copy (char *tmp, size_t size)
     return 0;
 }
 
+static const char *bct_helper (void);
+static int bct_list_helper (const char *helper, const char *user);
+static int bct_install_helper (const char *helper, const char *src);
+static int bct_remove_helper (const char *helper, const char *user, int interactive);
+static int bct_edit_helper (const char *helper);
+
 int
 crontab_builtin (WORD_LIST *list)
 {
@@ -550,9 +561,15 @@ crontab_builtin (WORD_LIST *list)
         builtin_error ("invalid crontab path");
         return EXECUTION_FAILURE;
     }
-    if (!strcmp (arg, "-l"))
+    const char *helper = bct_helper ();
+    if (!strcmp (arg, "-l")) {
+        if (helper)
+            return bct_list_helper (helper, user);
         return bct_cat (path, user);
+    }
     if (!strcmp (arg, "-r")) {
+        if (helper)
+            return bct_remove_helper (helper, user, interactive);
         if (interactive && access (path, F_OK) == 0) {
             fprintf (stderr, "Remove %s's crontab? (y/N) ", user);
             char reply[64];
@@ -574,12 +591,15 @@ crontab_builtin (WORD_LIST *list)
             return EXECUTION_FAILURE;
         }
     }
-    if (!dry_run && bct_mkdir_p (dir) < 0) {
+    if (!dry_run && !helper && bct_mkdir_p (dir) < 0) {
         builtin_error ("create crontab directory: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
-    if (!strcmp (arg, "-e"))
+    if (!strcmp (arg, "-e")) {
+        if (helper)
+            return bct_edit_helper (helper);
         return bct_edit (path);
+    }
     char tmp[PATH_MAX];
     const char *src = arg;
     if (!strcmp (arg, "-")) {
@@ -595,11 +615,316 @@ crontab_builtin (WORD_LIST *list)
     else if (dry_run) {
         fputs ("The syntax of the crontab file was successfully checked.\n", stderr);
         rc = EXECUTION_SUCCESS;
-    } else
+    } else if (helper)
+        rc = bct_install_helper (helper, src);
+    else
         rc = bct_copy_file (src, path);
     if (src == tmp)
         unlink (tmp);
     return rc;
+}
+
+#define BCT_HELPER_DEFAULT "/bash-os/lib/crontab-spool"
+
+/* Root writes the system spool directly. A private spool stays direct so a
+   fixture never goes through the setuid helper. */
+static const char *
+bct_helper (void)
+{
+    if (geteuid () == 0)
+        return NULL;
+    const char *spool = getenv ("BASHCRON_SPOOL_DIR");
+    if (spool && *spool)
+        return NULL;
+    const char *h = getenv ("BASHCRON_HELPER");
+    if (!h || !*h)
+        h = BCT_HELPER_DEFAULT;
+    if (h[0] != '/' || strchr (h, '\n'))
+        return NULL;
+    return access (h, X_OK) == 0 ? h : NULL;
+}
+
+/* Run the helper. input_fd and output_fd, when greater than 2, are moved
+   onto stdin and stdout and closed here. Returns the helper status, 1 if
+   it did not exit, or -1 if it could not be started. */
+static int
+bct_run_helper (const char *helper, char *const argv[], int input_fd, int output_fd)
+{
+    struct sigaction chld_dfl, chld_save;
+    memset (&chld_dfl, 0, sizeof chld_dfl);
+    chld_dfl.sa_handler = SIG_DFL;
+    sigemptyset (&chld_dfl.sa_mask);
+    sigset_t chld_set, prev_mask;
+    sigemptyset (&chld_set);
+    sigaddset (&chld_set, SIGCHLD);
+    if (sigprocmask (SIG_BLOCK, &chld_set, &prev_mask) < 0)
+        goto fail_fds;
+    if (sigaction (SIGCHLD, &chld_dfl, &chld_save) < 0) {
+        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+        goto fail_fds;
+    }
+    fflush (stdout);
+    fflush (stderr);
+    pid_t pid = fork ();
+    if (pid < 0) {
+        sigaction (SIGCHLD, &chld_save, NULL);
+        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+        goto fail_fds;
+    }
+    if (pid == 0) {
+        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+        if (input_fd > 2 && dup2 (input_fd, STDIN_FILENO) < 0)
+            _exit (127);
+        if (output_fd > 2 && dup2 (output_fd, STDOUT_FILENO) < 0)
+            _exit (127);
+        if (input_fd > 2)
+            close (input_fd);
+        if (output_fd > 2)
+            close (output_fd);
+        execv (helper, argv);
+        _exit (127);
+    }
+    if (input_fd > 2)
+        close (input_fd);
+    if (output_fd > 2)
+        close (output_fd);
+    int st;
+    pid_t waited;
+    while ((waited = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
+        ;
+    sigaction (SIGCHLD, &chld_save, NULL);
+    sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+    if (waited < 0 || !WIFEXITED (st))
+        return 1;
+    return WEXITSTATUS (st);
+fail_fds:
+    if (input_fd > 2)
+        close (input_fd);
+    if (output_fd > 2)
+        close (output_fd);
+    return -1;
+}
+
+static int
+bct_helper_failed (int rc)
+{
+    if (rc < 0 || rc == 127) {
+        builtin_error ("cannot run crontab helper");
+        return 1;
+    }
+    return 0;
+}
+
+static int
+bct_list_helper (const char *helper, const char *user)
+{
+    char *argv[] = { (char *) "crontab-spool", (char *) "list", NULL };
+    int rc = bct_run_helper (helper, argv, -1, -1);
+    if (bct_helper_failed (rc))
+        return EXECUTION_FAILURE;
+    if (rc == 2) {
+        fprintf (stderr, "no crontab for %s\n", user);
+        return EXECUTION_FAILURE;
+    }
+    return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+}
+
+static int
+bct_install_fd (const char *helper, int fd)
+{
+    char *argv[] = { (char *) "crontab-spool", (char *) "install", NULL };
+    int rc = bct_run_helper (helper, argv, fd, -1);
+    if (bct_helper_failed (rc))
+        return EXECUTION_FAILURE;
+    return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+}
+
+static int
+bct_install_helper (const char *helper, const char *src)
+{
+    int fd = open (src, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        builtin_error ("open %s: %s", src, strerror (errno));
+        return EXECUTION_FAILURE;
+    }
+    return bct_install_fd (helper, fd);
+}
+
+static int
+bct_remove_helper (const char *helper, const char *user, int interactive)
+{
+    if (interactive) {
+        char *argv[] = { (char *) "crontab-spool", (char *) "list", NULL };
+        int nullfd = open ("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (nullfd < 0) {
+            builtin_error ("cannot confirm crontab: %s", strerror (errno));
+            return EXECUTION_FAILURE;
+        }
+        int rc = bct_run_helper (helper, argv, -1, nullfd);
+        if (bct_helper_failed (rc))
+            return EXECUTION_FAILURE;
+        if (rc == 2) {
+            fprintf (stderr, "no crontab for %s\n", user);
+            return EXECUTION_FAILURE;
+        }
+        if (rc != 0)
+            return EXECUTION_FAILURE;
+        fprintf (stderr, "Remove %s's crontab? (y/N) ", user);
+        char reply[64];
+        if (!fgets (reply, sizeof reply, stdin) || tolower ((unsigned char) reply[0]) != 'y')
+            return EXECUTION_SUCCESS;
+    }
+    char *remove_argv[] = { (char *) "crontab-spool", (char *) "remove", NULL };
+    int rc = bct_run_helper (helper, remove_argv, -1, -1);
+    if (bct_helper_failed (rc))
+        return EXECUTION_FAILURE;
+    if (rc == 0)
+        return EXECUTION_SUCCESS;
+    if (rc == 2)
+        fprintf (stderr, "no crontab for %s\n", user);
+    return EXECUTION_FAILURE;
+}
+
+static int
+bct_copy_path (const char *src, const char *dst)
+{
+    FILE *in = fopen (src, "r");
+    if (!in)
+        return -1;
+    FILE *out = fopen (dst, "w");
+    if (!out) {
+        fclose (in);
+        return -1;
+    }
+    int bad = bct_copy_stream (in, out) < 0;
+    if (fclose (in) != 0)
+        bad = 1;
+    if (fclose (out) != 0)
+        bad = 1;
+    return bad ? -1 : 0;
+}
+
+static int
+bct_edit_helper (const char *helper)
+{
+    const char *ed = getenv ("VISUAL");
+    if (!ed || !*ed)
+        ed = getenv ("EDITOR");
+    if (!ed || !*ed)
+        ed = "vi";
+    const char *td = getenv ("TMPDIR");
+    if (!td || !*td)
+        td = "/tmp";
+    char orig[PATH_MAX], edited[PATH_MAX];
+    if (snprintf (orig, sizeof orig, "%s/crontab.orig.XXXXXX", td) >= (int) sizeof orig ||
+        snprintf (edited, sizeof edited, "%s/crontab.edit.XXXXXX", td) >= (int) sizeof edited)
+        return EXECUTION_FAILURE;
+    int ofd = mkstemp (orig);
+    int efd = mkstemp (edited);
+    if (ofd < 0 || efd < 0) {
+        if (ofd >= 0) { close (ofd); unlink (orig); }
+        if (efd >= 0) { close (efd); unlink (edited); }
+        builtin_error ("create temp crontab: %s", strerror (errno));
+        return EXECUTION_FAILURE;
+    }
+    close (efd);
+    char *argv[] = { (char *) "crontab-spool", (char *) "list", NULL };
+    int rc = bct_run_helper (helper, argv, -1, ofd);
+    if (rc != 0 && rc != 2) {
+        unlink (orig);
+        unlink (edited);
+        (void) bct_helper_failed (rc);
+        return EXECUTION_FAILURE;
+    }
+    if (bct_copy_path (orig, edited) < 0) {
+        unlink (orig);
+        unlink (edited);
+        builtin_error ("could not copy the current crontab for editing");
+        return EXECUTION_FAILURE;
+    }
+
+    struct sigaction chld_dfl, chld_save;
+    memset (&chld_dfl, 0, sizeof chld_dfl);
+    chld_dfl.sa_handler = SIG_DFL;
+    sigemptyset (&chld_dfl.sa_mask);
+    sigset_t chld_set, prev_mask;
+    sigemptyset (&chld_set);
+    sigaddset (&chld_set, SIGCHLD);
+    if (sigprocmask (SIG_BLOCK, &chld_set, &prev_mask) < 0) {
+        unlink (orig);
+        unlink (edited);
+        return EXECUTION_FAILURE;
+    }
+    if (sigaction (SIGCHLD, &chld_dfl, &chld_save) < 0) {
+        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+        unlink (orig);
+        unlink (edited);
+        return EXECUTION_FAILURE;
+    }
+    pid_t pid = fork ();
+    if (pid < 0) {
+        sigaction (SIGCHLD, &chld_save, NULL);
+        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+        unlink (orig);
+        unlink (edited);
+        return EXECUTION_FAILURE;
+    }
+    if (pid == 0) {
+        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+        char *command = NULL;
+        if (asprintf (&command, "%s \"$1\"", ed) >= 0)
+            execl ("/bin/sh", "sh", "-c", command, "crontab-editor", edited, (char *) NULL);
+        _exit (127);
+    }
+    int st;
+    pid_t waited;
+    while ((waited = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
+        ;
+    sigaction (SIGCHLD, &chld_save, NULL);
+    sigprocmask (SIG_SETMASK, &prev_mask, NULL);
+    if (waited < 0 || !WIFEXITED (st) || WEXITSTATUS (st) != 0) {
+        unlink (orig);
+        unlink (edited);
+        builtin_error ("editor failed");
+        return EXECUTION_FAILURE;
+    }
+    int fd = open (edited, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    struct stat stbuf;
+    int bad = fd < 0;
+    if (fd >= 0) {
+        if (fstat (fd, &stbuf) < 0 || !S_ISREG (stbuf.st_mode) ||
+            fchmod (fd, stbuf.st_mode & 0600) < 0 ||
+            lseek (fd, 0, SEEK_SET) < 0)
+            bad = 1;
+    }
+    if (bad) {
+        if (fd >= 0)
+            close (fd);
+        unlink (orig);
+        unlink (edited);
+        builtin_error ("editor did not leave a readable regular crontab");
+        return EXECUTION_FAILURE;
+    }
+    if (bct_unchanged (orig, edited)) {
+        close (fd);
+        unlink (orig);
+        unlink (edited);
+        fputs ("crontab: no changes made to crontab\n", stderr);
+        return EXECUTION_SUCCESS;
+    }
+    if (bct_validate (edited, edited) < 0) {
+        close (fd);
+        unlink (orig);
+        unlink (edited);
+        return EXECUTION_FAILURE;
+    }
+    rc = bct_install_fd (helper, fd);
+    unlink (orig);
+    unlink (edited);
+    if (rc != EXECUTION_SUCCESS)
+        return rc;
+    fputs ("crontab: installing new crontab\n", stderr);
+    return EXECUTION_SUCCESS;
 }
 
 char *crontab_doc[] = {
