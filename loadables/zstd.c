@@ -926,6 +926,23 @@ zs_show_cparams (const char *name, int level, size_t dict_size)
            (unsigned) cp.strategy);
 }
 
+/* -V/--version, as zstd 1.5. Display level starts at 2: below that (-q)
+   only the number is printed; -v (3 or more) adds the formats line.
+   The caller exits as soon as -V is seen, so a later -q is not applied. */
+static int
+zs_show_version (int display)
+{
+  if (display < 2)
+    {
+      puts ("1.5.7");
+      return EXECUTION_SUCCESS;
+    }
+  puts ("*** Zstandard CLI (64-bit) v1.5.7, by Yann Collet ***");
+  if (display >= 3)
+    puts ("*** supports: zstd, zstd legacy v0.5+, gzip, lz4, lzma, xz ");
+  return EXECUTION_SUCCESS;
+}
+
 /* The work, shared with zstdcat. */
 int
 bashos_zstd_run (WORD_LIST *list, int cat_mode)
@@ -933,6 +950,9 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
   struct zs_opts o = { .level = ZS_DEFAULT_LEVEL, .decompress = cat_mode, .to_stdout = cat_mode,
                        .force = cat_mode, .check = 1, .stream_size = -1, .pass_through = -1 };
   WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0, show_cparams = 0;
+  /* zstd's default display level. -q lowers it, -v raises it; -V reads it
+     and returns (r86-a3-001). */
+  int display = 2;
   const char *dict_file = NULL; size_t maxdict = 112640; unsigned long_log = 0;
   zs_dict = NULL; zs_dict_size = 0; zs_prefix = 0; zs_memlimit = 0;
   zs_ldm = 0; zs_ldm_log = 0; zs_ncpar = 0; zs_cwlog = 0; zs_no_dictid = 0;
@@ -957,7 +977,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (strcmp (w, "--stdout") == 0) { o.to_stdout = 1; continue; }
       if (strcmp (w, "--decompress") == 0 || strcmp (w, "--uncompress") == 0) { o.decompress = 1; continue; }
       if (strcmp (w, "--compress") == 0) { o.decompress = 0; continue; }
-      if (strcmp (w, "--quiet") == 0) { o.quiet = 1; continue; }
+      if (strcmp (w, "--quiet") == 0) { o.quiet = 1; display--; continue; }
       if (strcmp (w, "--no-content-size") == 0) { o.no_content_size = 1; continue; }
       if (strcmp (w, "--content-size") == 0) { o.no_content_size = 0; continue; }
       if (strcmp (w, "--check") == 0) { o.check = 1; continue; }
@@ -1031,7 +1051,10 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           if (e) return e == -11 ? 11 : EXECUTION_FAILURE;
           continue;
         }
-      if (strcmp (w, "--verbose") == 0) { verbose++; continue; }
+      if (strcmp (w, "--verbose") == 0) { verbose++; display++; continue; }
+      /* -V/--version with other options, then exit (r86-a3-001). zstdcat
+         is not the version command. --version=anything is not this option. */
+      if (!cat_mode && strcmp (w, "--version") == 0) return zs_show_version (display);
       if (strcmp (w, "--train") == 0) { train = 1; continue; }
       if (strncmp (w, "--maxdict=", 10) == 0)
         {
@@ -1069,8 +1092,11 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           case 'c': o.to_stdout = 1; break;
           case 'f': o.force = 1; break;
           case 'k': o.remove = 0; break;
-          case 'q': o.quiet = 1; break;
-          case 'v': verbose++; break;
+          case 'q': o.quiet = 1; display--; break;
+          case 'v': verbose++; display++; break;
+          case 'V':
+            if (cat_mode) { builtin_error ("-%c: invalid option", *p); builtin_usage (); return EX_USAGE; }
+            return zs_show_version (display);
           case 'D':
             if (p[1]) dict_file = p + 1;
             else if (l->next) { l = l->next; dict_file = l->word->word; }
@@ -1219,12 +1245,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
 int
 zstd_builtin (WORD_LIST *list)
 {
-    /* --version as Debian's zstd has it (guest pass 38, G230). */
-    if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-V")))
-      {
-        puts ("*** Zstandard CLI (64-bit) v1.5.7, by Yann Collet ***");
-        return EXECUTION_SUCCESS;
-      }
+  /* -V/--version, including with other options, is handled in the
+     option loop (r86-a3-001). A lone -V is that same path. */
   return bashos_zstd_run (list, 0);
 }
 
@@ -1248,7 +1270,9 @@ char *zstd_doc[] = {
   "  -lv          per-file details: frames, window, sizes, checksum",
   "  -f           overwrite an existing target",
   "  -k, --rm     keep (the default) or remove the source after success",
-  "  -q, -v       accepted; nothing is printed but errors",
+  "  -q, -v       quieter or more verbose; nothing is printed but errors",
+  "  -V, --version  print the version and exit. -qV prints 1.5.7;",
+  "               -vV also lists supported formats. Later arguments are ignored.",
   "  --fast[=N]   a faster, negative level (-N); --ultra allows -20..-22,",
   "               which are otherwise lowered to 19 with a warning",
   "ZSTD_CLEVEL in the environment sets the default level.",
