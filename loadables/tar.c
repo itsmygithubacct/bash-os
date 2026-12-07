@@ -827,6 +827,7 @@ int tar_builtin(WORD_LIST *list)
             read_options.show_transformed_names = w[7] == 't';
             continue;
         }
+        else if (!end_options && !strcmp(w, "--show-omitted-dirs")) { read_options.show_omitted_dirs = 1; continue; }
         else if (!end_options && !strcmp(w, "--recursion")) { no_recurse = 0; continue; }
         else if (!end_options && (!strcmp(w, "--wildcards-match-slash") || !strcmp(w, "--no-wildcards-match-slash"))) {
             read_options.no_match_slash = !strcmp(w, "--no-wildcards-match-slash"); continue;
@@ -1307,6 +1308,7 @@ char *tar_doc[] = {
     "-N/--newer/--after-date=DATE (mtime or ctime), --newer-mtime=DATE: only files changed",
     "since DATE (a DATE starting with '/' or '.' is a file whose mtime is used); on -t/-x,",
     "only members not older than DATE. --owner, --group, --sort=name apply on create.",
+    "--show-omitted-dirs reports each directory member -t, -x or -d passes over.",
     "-b N, --blocking-factor=N or --record-size=BYTES sets the record size (default 20",
     "blocks, 10240 bytes); as in GNU tar a created archive fills its last record with zeros.",
     "Option errors use GNU tar's wording; getopt errors exit 64, others 2.", NULL

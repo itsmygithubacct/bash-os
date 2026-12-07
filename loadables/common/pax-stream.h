@@ -93,6 +93,9 @@ struct bashos_pax_read_options {
     int quoting;
     /* tar --show-transformed-names: -xv shows names after the rewrite. */
     int show_transformed_names;
+    /* tar --show-omitted-dirs: "NAME: Omitting" on stderr for each
+       directory member that is not selected. */
+    int show_omitted_dirs;
 };
 enum { BASHOS_QUOTE_LITERAL = 0, BASHOS_QUOTE_ESCAPE, BASHOS_QUOTE_C, BASHOS_QUOTE_C_MAYBE,
        BASHOS_QUOTE_SHELL, BASHOS_QUOTE_SHELL_ALWAYS, BASHOS_QUOTE_SHELL_ESCAPE, BASHOS_QUOTE_SHELL_ESCAPE_ALWAYS };

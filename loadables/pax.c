@@ -1017,6 +1017,26 @@ static char *tar_quote(const char *name, int style){
     return out;
 }
 
+/* NAME quoted as GNU's quotearg_colon does for "NAME: message"
+   diagnostics: the escape and C styles put a backslash before ':', the
+   shell styles quote a name that has one. */
+static char *tar_quote_colon(const char *name, int style){
+    if(strchr(name, ':')){
+        if(style == BASHOS_QUOTE_SHELL) return tar_quote(name, BASHOS_QUOTE_SHELL_ALWAYS);
+        if(style == BASHOS_QUOTE_SHELL_ESCAPE) return tar_quote(name, BASHOS_QUOTE_SHELL_ESCAPE_ALWAYS);
+    }
+    char *q = tar_quote(name, style);
+    if(!q || style == BASHOS_QUOTE_LITERAL || style >= BASHOS_QUOTE_SHELL || !strchr(q, ':')) return q;
+    size_t n = strlen(q), colons = 0;
+    for(const char *p = q; *p; p++) colons += *p == ':';
+    char *out = malloc(n + colons + 1), *w = out;
+    if(!out){ free(q); return NULL; }
+    for(const char *p = q; *p; p++){ if(*p == ':') *w++ = '\\'; *w++ = *p; }
+    *w = 0;
+    free(q);
+    return out;
+}
+
 /* One member in GNU tar's verbose listing: mode string, owner/group, size
    or device numbers, modification time, name and link target. The
    owner/group/size field starts 19 columns wide and only grows. */
@@ -2039,6 +2059,17 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(selected && ((options->trange_lo_set && mtime < options->trange_lo) ||
                         (options->trange_hi_set && mtime > options->trange_hi))) selected = 0;
         if(!selected){
+            /* tar --show-omitted-dirs: GNU reports each directory member
+               the operands, excludes or -N pass over, by its stored name
+               (r92-a3-006). */
+            if(options->tar_mode && options->show_omitted_dirs && typeflag == '5'){
+                size_t ol = strlen(as_stored);
+                char *bare = strdup(as_stored), *q;
+                if(bare){ while(ol > 1 && bare[ol-1] == '/') bare[--ol] = 0; }
+                q = bare ? tar_quote_colon(bare, options->quoting) : NULL;
+                if(q) builtin_error("%s: Omitting", q);
+                free(q); free(bare);
+            }
             if(skip_bytes(f, body_padded) < 0) rc = 1;
             free(smap.v); pax_meta_free(&eff); continue;
         }
