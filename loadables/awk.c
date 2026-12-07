@@ -1891,16 +1891,24 @@ bawk_parse_or (bawk_parser *P)
     return lhs;
 }
 
-/* ternary ?: */
+/* ternary ?: — POSIX: non_unary_expr '?' expr ':' expr, so either
+   branch may be an unparenthesised assignment (x = c ? y = 2 : 3,
+   c ? a = 5 : b = 6). */
 static bawk_node *
 bawk_parse_tern (bawk_parser *P)
 {
     bawk_node *cond = bawk_parse_or (P); if (!cond) return NULL;
     if (bawk_peek(P)->kind == T_QMARK) {
         bawk_advance(P);
-        bawk_node *th = bawk_parse_tern (P); if (!th) return NULL;
+        bawk_node *th = bawk_parse_expr (P); if (!th) return NULL;
         if (bawk_expect (P, T_COLON, "expected : after ?") < 0) return NULL;
-        bawk_node *el = bawk_parse_tern (P); if (!el) return NULL;
+        /* The last operand ends a print argument as before: in
+           `print c ? a : b > "f"` the > is still a redirection. */
+        int save = P->print_arg_stop_depth;
+        if (save && save == P->depth) P->print_arg_stop_depth = P->depth + 1;
+        bawk_node *el = bawk_parse_expr (P);
+        P->print_arg_stop_depth = save;
+        if (!el) return NULL;
         bawk_node *n = bawk_new (P, N_TERNARY);
         n->A = cond; n->B = th; n->C = el;
         return n;
