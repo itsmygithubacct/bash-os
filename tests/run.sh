@@ -200,6 +200,7 @@ check 'awk backslash before an ordinary char in sub/gsub (r91-a3-004)' bash test
 check 'awk assignment as a ?: operand (r91-a3-006)' bash tests/r91-a3-006.sh out/bash
 check 'ar tv/p match binutils for lesspipe (r92-a2-011)' bash tests/r92-a2-011.sh out/bash
 check 'ls --quoting-style=locale/clocale use UTF-8 quotation marks (r93-a1-003)' bash tests/r93-a1-003.sh out/bash
+check 'stat %N quotes names in the shell-escape-always style (r93-a1-004)' bash tests/r93-a1-004.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"

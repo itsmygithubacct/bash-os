@@ -40,6 +40,7 @@
 #include "bashgetopt.h"
 #include "shim-prog-name.h"
 #include "gnu-quote.h"
+#include "gnu-quotearg.h"
 #include "argv-permute.h"
 
 /* coreutils 9.x layouts */
@@ -72,7 +73,7 @@ struct stat_file {
   int is_fs;
   char link[PATH_MAX + 1];      /* target if NAME is a symlink we did not follow */
   int is_link;
-  int quote_always;             /* %N: coreutils always quotes in a user format */
+  int quote_always;             /* %N style: BL_Q_* in a user format, else STAT_Q_NONE */
   int has_btime;                /* birth time, when the kernel and filesystem report one */
   int64_t bsec; long bnsec;
 };
@@ -186,8 +187,9 @@ stat_time_string (char *out, size_t n, time_t sec, long nsec)
   snprintf (out, n, "%s.%09ld %s", date, nsec, zone);
 }
 
-/* %N quoting styles (QUOTING_STYLE, x1-117). */
-enum { SQ_NONE, SQ_LITERAL, SQ_ESCAPE, SQ_SHELL, SQ_SHELL_ALWAYS, SQ_C, SQ_C_MAYBE, SQ_LOCALE };
+/* %N quoting (QUOTING_STYLE, x1-117): the BL_Q_* styles of ls's quoting
+   engine, or STAT_Q_NONE for the bare name of the default layout. */
+#define STAT_Q_NONE (-1)
 
 /* The style a user format uses: QUOTING_STYLE when it names one, else
    GNU's default shell-escape-always (with a warning for a bad value). */
@@ -195,67 +197,32 @@ static int
 stat_quoting_style (void)
 {
   static const struct { const char *name; int style; } styles[] = {
-    { "literal", SQ_LITERAL }, { "shell", SQ_SHELL }, { "shell-always", SQ_SHELL_ALWAYS },
-    { "shell-escape", SQ_SHELL }, { "shell-escape-always", SQ_SHELL_ALWAYS },
-    { "c", SQ_C }, { "c-maybe", SQ_C_MAYBE }, { "escape", SQ_ESCAPE },
-    { "locale", SQ_LOCALE }, { "clocale", SQ_C },
+    { "literal", BL_Q_LITERAL }, { "shell", BL_Q_SHELL }, { "shell-always", BL_Q_SHELL_ALWAYS },
+    { "shell-escape", BL_Q_SHELL_ESCAPE }, { "shell-escape-always", BL_Q_SHELL_ESCAPE_ALWAYS },
+    { "c", BL_Q_C }, { "c-maybe", BL_Q_C_MAYBE }, { "escape", BL_Q_ESCAPE },
+    { "locale", BL_Q_LOCALE }, { "clocale", BL_Q_CLOCALE },
   };
   const char *v = getenv ("QUOTING_STYLE");
   size_t i;
   if (v == 0)
-    return SQ_SHELL_ALWAYS;
+    return BL_Q_SHELL_ESCAPE_ALWAYS;
   for (i = 0; i < sizeof styles / sizeof styles[0]; i++)
     if (strcmp (v, styles[i].name) == 0)
       return styles[i].style;
   fprintf (stderr, "stat: ignoring invalid value of environment variable QUOTING_STYLE: '%s'\n", v);
-  return SQ_SHELL_ALWAYS;
+  return BL_Q_SHELL_ESCAPE_ALWAYS;
 }
 
 /* %N: coreutils quotes the name in a user-supplied format according to
-   QUOTING_STYLE, and prints it bare in its own default layout. */
+   QUOTING_STYLE, as ls --quoting-style does, and prints it bare in its
+   own default layout.  Appends to B. */
 static void
-stat_quote_name (char *out, size_t n, const char *name, int quote)
+stat_quote_name (bl_buf *b, const char *name, int quote)
 {
-  const char *p; size_t o = 0;
-  int delimiter = '\'';
-  if (quote == SQ_C_MAYBE)
-    quote = strchr (name, '"') ? SQ_C : SQ_LITERAL;
-  if (quote == SQ_NONE || quote == SQ_LITERAL)
-    { snprintf (out, n, "%s", name); return; }
-  if (quote == SQ_ESCAPE || quote == SQ_C || quote == SQ_LOCALE)
-    {
-      int d = quote == SQ_C ? '"' : quote == SQ_LOCALE ? '\'' : 0;
-      if (d && o < n - 1) out[o++] = (char) d;
-      for (p = name; *p && o < n - 6; p++)
-        {
-          if (*p == '\\' || (d && *p == d)) out[o++] = '\\';
-          out[o++] = *p;
-        }
-      if (d && o < n - 1) out[o++] = (char) d;
-      out[o] = 0;
-      return;
-    }
-  if (quote == SQ_SHELL)
-    {
-      int needs = *name == 0;
-      for (p = name; *p && !needs; p++)
-        if (strchr (" \t\n!\"$&'()*;<=>?[\\^`|", *p)
-            || ((*p == '#' || *p == '~') && p == name))
-          needs = 1;
-      if (!needs)
-        { snprintf (out, n, "%s", name); return; }
-    }
-  /* GNU shell-escape-always selects double quotes for apostrophes when
-     the name contains no characters requiring double-quote escaping. */
-  if (strchr (name, '\'') && !strpbrk (name, "\"\\$`")) delimiter = '"';
-  if (o < n - 1) out[o++] = (char)delimiter;
-  for (p = name; *p && o < n - 6; p++)
-    {
-      if (*p == '\'' && delimiter == '\'') { memcpy (out + o, "'\\''", 4); o += 4; }
-      else out[o++] = *p;
-    }
-  if (o < n - 1) out[o++] = (char)delimiter;
-  out[o] = 0;
+  if (quote == STAT_Q_NONE)
+    bl_buf_str (b, name);
+  else
+    bl_quotearg_append (b, name, quote, NULL);
 }
 
 /* The mount point of PATH: walk up until the parent is on another device. */
@@ -309,10 +276,15 @@ stat_directive (const struct stat_file *f, int prefix, int c, char *val, size_t 
     case 'n': snprintf (val, n, "%s", f->name); break;
     case 'N':
       {
-        char q[PATH_MAX + 8], t[PATH_MAX + 8];
-        stat_quote_name (q, sizeof q, f->name, f->quote_always);
-        if (f->is_link) { stat_quote_name (t, sizeof t, f->link, f->quote_always); snprintf (val, n, "%s -> %s", q, t); }
-        else snprintf (val, n, "%s", q);
+        bl_buf q = {0};
+        stat_quote_name (&q, f->name, f->quote_always);
+        if (f->is_link)
+          {
+            bl_buf_str (&q, " -> ");
+            stat_quote_name (&q, f->link, f->quote_always);
+          }
+        snprintf (val, n, "%s", q.p ? q.p : "");
+        free (q.p);
       }
       break;
     case 'o': snprintf (val, n, "%" PRIuMAX, (uintmax_t) st->st_blksize); break;
@@ -457,7 +429,7 @@ stat_put_padded (const char *val, int left, int zero, int width, int precision, 
 static int
 stat_print (const struct stat_file *f, const char *fmt, int escapes)
 {
-  const char *p = fmt; char val[PATH_MAX * 2 + 32];
+  const char *p = fmt; char val[PATH_MAX * 10 + 64];
   int failed = 0;
   while (*p)
     {
@@ -692,7 +664,7 @@ stat_main (WORD_LIST *list)
     { sh_invalidid ((char *) aname); return EX_USAGE; }
 
   /* GNU reads QUOTING_STYLE when the format has a plain %N. */
-  int style = fmt && strstr (fmt, "%N") ? stat_quoting_style () : SQ_SHELL_ALWAYS;
+  int style = fmt && strstr (fmt, "%N") ? stat_quoting_style () : BL_Q_SHELL_ESCAPE_ALWAYS;
 
   for (; l; l = l->next)
     {
@@ -739,7 +711,7 @@ stat_main (WORD_LIST *list)
           if (k >= 0) { f.link[k] = 0; f.is_link = 1; }
         }
       stat_birth_time (&f, follow);
-      f.quote_always = fmt != 0 ? style : SQ_NONE;
+      f.quote_always = fmt != 0 ? style : STAT_Q_NONE;
       if (aname)
         {
           if (stat_load_array (aname, &f) < 0) { status = EXECUTION_FAILURE; }
