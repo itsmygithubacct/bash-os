@@ -3,7 +3,14 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
-## 0.1.5 — Unreleased
+## 0.1.5 — 2026-12-06
+
+This release was qualified in a Debian 13 comparison guest booted from the
+bashy.box image built from this exact source. In the final round, all 30
+compatibility fixes passed in the guest. The earlier rounds' fixed issues
+stayed fixed, apart from four reviewed differences that remain open. The
+local suite passed 42/42, and the parity suite passed 1124 checks with no
+failures.
 
 - The `xxd` command script exits with status 3, xxd's status for problems with the output file, when its output cannot be written (a full device, a closed descriptor), instead of 1. `binhex` reports a failed write as `write error: REASON`, and in a command script such as `xxd` under that command's name, failing the script as a failed `printf` does.
 - `diff -p` (`--show-c-function`) without `-u`, `-c` or another output style writes a context diff, with the function heading after each `***************` line, as GNU diff does; `diff -p old.c new.c > fix.patch` gave a plain `6c6` diff before. An explicit style given with `-p` (`-u`, `--normal`, `-e`, `-y`) is kept.
