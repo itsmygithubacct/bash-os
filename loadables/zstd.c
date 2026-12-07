@@ -926,6 +926,22 @@ zs_show_cparams (const char *name, int level, size_t dict_size)
            (unsigned) cp.strategy);
 }
 
+/* -T/-B take an optional count in the same word: digits, then K or M, then
+   an optional i and B. The next word is never the count, so -9T2c is a
+   count of 2 followed by -c, and -Tc is -c with the default count. */
+static char *
+zs_skip_count (char *p)
+{
+  while (*p >= '0' && *p <= '9') p++;
+  if (*p == 'K' || *p == 'M')
+    {
+      p++;
+      if (*p == 'i') p++;
+      if (*p == 'B') p++;
+    }
+  return p;
+}
+
 /* -V/--version, as zstd 1.5. Display level starts at 2: below that (-q)
    only the number is printed; -v (3 or more) adds the formats line.
    The caller exits as soon as -V is seen, so a later -q is not applied. */
@@ -1075,15 +1091,11 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
         }
       if (strncmp (w, "--output=", 9) == 0) { o.outname = w + 9; o.to_stdout = 0; continue; }
       if (w[1] == '-') { builtin_error ("%s: invalid option", w); builtin_usage (); return EX_USAGE; }
-      if (w[1] >= '0' && w[1] <= '9')
-        {
-          char *end; long lv = strtol (w + 1, &end, 10);
-          /* A level above the maximum is lowered to it below, with a
-             warning, as zstd does (r80-a3-005). Level 0 is libzstd's
-             default level, 3, as with zstd -0 (r81-a3-001). */
-          if (*end) { builtin_error ("%s: compression level must be 1..19, or up to 22 with --ultra", w); return EX_USAGE; }
-          o.level = lv > 23 ? 23 : (int) lv; continue;
-        }
+      /* A leading number is a compression level, and the letters after it
+         are more short options: -19c is -19 -c, as gzip and zstd 1.5 do
+         (r86-a3-002). The same parse handles a level later in the word
+         (-c19). A level above the maximum is lowered below, with a warning
+         (r80-a3-005). Level 0 is libzstd's default, 3 (r81-a3-001). */
       for (p = w + 1; *p && !done; p++)
         switch (*p)
           {
@@ -1097,6 +1109,21 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           case 'V':
             if (cat_mode) { builtin_error ("-%c: invalid option", *p); builtin_usage (); return EX_USAGE; }
             return zs_show_version (display);
+          case '0': case '1': case '2': case '3': case '4':
+          case '5': case '6': case '7': case '8': case '9':
+            {
+              char *end; long lv = strtol (p, &end, 10);
+              if (end == p) { builtin_error ("-%c: invalid option", *p); builtin_usage (); return EX_USAGE; }
+              o.level = lv > 23 ? 23 : (int) lv;
+              p = end - 1;
+              break;
+            }
+          case 'T':
+          case 'B':
+            /* This build compresses on one thread. The count is accepted
+               so -9T2c and -19T0 parse (r86-a3-002). */
+            p = zs_skip_count (p + 1) - 1;
+            break;
           case 'D':
             if (p[1]) dict_file = p + 1;
             else if (l->next) { l = l->next; dict_file = l->word->word; }
@@ -1260,7 +1287,8 @@ char *zstd_doc[] = {
   "mode and modification time. \"-\" reads stdin and writes stdout.",
   "With no FILE, read standard input. -dcf passes unrecognized input through.",
   "",
-  "  -1 .. -19    compression level (default 3; -0 is the default too)",
+  "  -1 .. -19    compression level (default 3; -0 is the default too).",
+  "               Other short options may follow in the same word (-19c).",
   "  -d           decompress",
   "  -c           write to standard output, keep the source",
   "  -o OUT       name the target; with several inputs and -f, all go into OUT",
