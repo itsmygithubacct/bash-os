@@ -528,6 +528,7 @@ typedef struct {
     int header;            /* --header=N: lines kept at the top of the screen */
     int no_number_headers; /* --no-number-headers: -N skips the header lines */
     int header_cols;       /* --header=L,C: columns kept when -S scrolls sideways */
+    int modelines;         /* --modelines=N: lines searched for a vim modeline */
     size_t header_start;   /* --header=L,C,N: the first header line (0-based) */
     int status_col;        /* -J: a two-column status column */
     int rscroll;           /* --rscroll: marks a chopped line; 0 is '>', '-' none */
@@ -2720,6 +2721,55 @@ bl_search_mods (const char *in, char *out, size_t outsz, int *keep, int *multi)
     return out;
 }
 
+/* The tab stop a vim or vi modeline in LINE (LEN bytes) sets with ts=N
+   or tabstop=N, else 0. A modeline is "vi:", "vim:", "Vim:" or "ex:" at
+   the start of the line or after white space, then options separated by
+   white space or colons, perhaps after "set"; as in less 668, the last
+   setting on the line counts, even past the colon that ends a "set"
+   form (r93-a2-003). */
+static int
+bl_modeline_tabs (const char *line, size_t len)
+{
+    static const char *const marks[] = { "vi:", "vim:", "Vim:", "ex:" };
+    for (size_t i = 0; i < len; i++)
+    {
+        if (i > 0 && line[i - 1] != ' ' && line[i - 1] != '\t') continue;
+        size_t at = 0;
+        for (size_t m = 0; m < sizeof marks / sizeof marks[0] && !at; m++)
+        {
+            size_t ml = strlen (marks[m]);
+            if (len - i >= ml && !memcmp (line + i, marks[m], ml)) at = i + ml;
+        }
+        if (!at) continue;
+        while (at < len && (line[at] == ' ' || line[at] == '\t')) at++;
+        int ts = 0;
+        while (at < len)
+        {
+            if (line[at] == ' ' || line[at] == '\t' || line[at] == ':' || line[at] == '\n')
+            {
+                at++;
+                continue;
+            }
+            size_t e = at;
+            while (e < len && line[e] != ' ' && line[e] != '\t' && line[e] != ':' && line[e] != '\n') e++;
+            size_t nl = 0;
+            if (e - at > 3 && !memcmp (line + at, "ts=", 3)) nl = 3;
+            else if (e - at > 8 && !memcmp (line + at, "tabstop=", 8)) nl = 8;
+            if (nl)
+            {
+                int v = 0;
+                size_t k = at + nl;
+                for (; k < e && isdigit ((unsigned char) line[k]) && v < 100000; k++)
+                    v = v * 10 + (line[k] - '0');
+                if (k == e && v > 0) ts = v;
+            }
+            at = e;
+        }
+        if (ts) return ts;
+    }
+    return 0;
+}
+
 typedef struct {
     const bl_lines *ls;
     const bl_less_opts *o;
@@ -2832,6 +2882,19 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     int pending_file = -1, carry_key = -1;   /* a file :e shows next */
     int follow_match = 0;   /* ESC-F: stop at a line matching the search */
     if (name && !strcmp (name, "-")) name = NULL;
+    /* --modelines=N: a vim modeline in the first N lines sets the tab
+       stops, as --tabs would (r93-a2-003). */
+    for (size_t i = 0; o->modelines > 0 && i < ls->n && i < (size_t) o->modelines; i++)
+    {
+        int ts = bl_modeline_tabs (ls->v[i], ls->len[i]);
+        if (ts)
+        {
+            o->tabs = 1;
+            o->ntabstops = 1;
+            o->tabstop[0] = ts;
+            break;
+        }
+    }
     if (o->squeeze)
         bl_squeeze (ls);
     if (o->quit_if_one && files->count <= 1 && !follow && ls->n <= (size_t) rows)
@@ -4285,6 +4348,8 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
             }
             if (letter == 2 && !strcmp (bl_less_options[found].name, "header"))
                 bl_less_header (o, value, 0);
+            if (letter == 2 && !strcmp (bl_less_options[found].name, "modelines"))
+                o->modelines = atoi (value) > 0 ? atoi (value) : 0;
             if (letter == 2 && !strcmp (bl_less_options[found].name, "match-shift"))
             {
                 int frac = strchr (value, '.') != NULL;

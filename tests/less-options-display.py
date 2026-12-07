@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """less options that change the display, compared with less 668:
 --header=L,C,N (r93-a2-001); --proc-tab, --proc-return,
---proc-backspace and the --PROC-* forms (r93-a2-002).
+--proc-backspace and the --PROC-* forms (r93-a2-002); --modelines=N
+takes the tab stops of a vim modeline (r93-a2-003).
 
 Each case runs less from the bash-os binary (with an empty PATH, so the
 builtin is used) on a 40x8 pseudo-terminal with -X, types the keys and q,
@@ -154,6 +155,9 @@ class LessOptionsDisplay(unittest.TestCase):
         (self.root / "big.txt").write_text("".join(f"line {i}\n" for i in range(1, 61)))
         (self.root / "wide.txt").write_text(
             "".join(f"ID{i:02d}|{'x' * 60}|end{i:02d}\n" for i in range(1, 21)))
+        (self.root / "ml.txt").write_text("# vim: set ts=4 :\na\tb\tc\n")
+        (self.root / "ml2.txt").write_text("/* vi:ts=2 */\na\tb\n")
+        (self.root / "ml3.txt").write_text("x\n# vim: ts=4:sw=2 tabstop=6\na\tb\tc\n")
         (self.root / "ctl.txt").write_bytes(b"a\tb\tc\nX\rY\r\nbo\bold u\b_n\n")
 
     def rows(self, command, keys, count):
@@ -192,6 +196,22 @@ class LessOptionsDisplay(unittest.TestCase):
         self.assertEqual(self.rows("less -X --PROC-RETURN ctl.txt", [], 2)[1], "X^MY^M")
         self.assertEqual(self.rows("less -X --PROC-BACKSPACE ctl.txt", [], 3),
                          ["a       b       c", "X^MY", "bo^Hold u^H_n"])
+
+    # r93-a2-003: --modelines=N reads ts= and tabstop= from a modeline.
+    def test_modeline_set_form(self):
+        self.assertEqual(self.rows("less -X --modelines=5 ml.txt", [], 2)[1], "a   b   c")
+
+    def test_modeline_vi_form(self):
+        self.assertEqual(self.rows("less -X --modelines=5 ml2.txt", [], 2)[1], "a b")
+
+    def test_modeline_last_setting_counts(self):
+        self.assertEqual(self.rows("less -X --modelines=2 ml3.txt", [], 3)[2], "a     b     c")
+
+    def test_modeline_past_the_lines_read(self):
+        self.assertEqual(self.rows("less -X --modelines=1 ml3.txt", [], 3)[2], "a       b       c")
+
+    def test_modeline_needs_the_option(self):
+        self.assertEqual(self.rows("less -X ml.txt", [], 2)[1], "a       b       c")
 
 
 if __name__ == "__main__":
