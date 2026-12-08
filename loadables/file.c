@@ -21,7 +21,7 @@
  *   FILE: TYPE-DESCRIPTION
  *
  * Coverage: ELF (32/64, exec/dyn), MS-DOS executable, gzip, zlib, Unix compress,
- * xz, zstd, lzop, lrzip, Snappy framed, LZFSE, ZPAQ, bzip2, zip, jar,
+ * xz, LZMA-alone, zstd, lzop, lrzip, Snappy framed, LZFSE, ZPAQ, bzip2, zip, jar,
  * 7z, tar (POSIX ustar), Debian package, Cabinet, WIM (Windows imaging), ZIM (offline-wiki container), CROMFS, Android bootimg, Android sparse image, U-Boot uImage, Chrome extension (CRX), XAR, Squashfs, cpio, cpio crc, ar archive, shell
  * script (#!/...), Python script, Perl script, JPEG, PNG, GIF, BMP,
  * TIFF, BigTIFF, PSD, PCX, XCF, JP2, JPEG XL, BPG, FLIF, Netpbm/PAM, WebP, Khronos KTX/KTX2 texture, PowerVR 3.0 texture, X11 PCF font, Sun rasterfile, DirectDraw Surface (DDS), Windows shortcut (.lnk), Windows registry hive, Zstandard dictionary, SQLite WAL, Git pack index, Group Policy registry policy, TZif timezone data, PEF executable, ALZip archive, KGB archive, VHDX disk image, NumPy array, MATLAB v5 mat-file, Vim swap file, AppleScript compiled, Java KeyStore (JKS/JCEKS), Redis RDB, ESRI Shapefile, OpenPGP public key, PDF, RIFF, AIFF/AIFF-C, AU, OGG/Opus/Vorbis, MP3, FLAC, WavPack, FLV, SWF (Shockwave Flash), MPEG, WebM, Matroska, MP4, AVIF, ISO9660,
@@ -957,6 +957,22 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
         if (looks_text && bf_weak_sig (s->magic, s->len)) continue;
         if (memcmp (probe + s->offset, s->magic, (size_t) s->len) == 0)
             return s->desc;
+    }
+
+    /* LZMA-alone (.lzma, xz --format=lzma), Magdir/compress: properties
+       0x5d and a dictionary size whose low bytes are 0, then the 64-bit
+       uncompressed size (all ones when streamed), and at offset 12 its top
+       byte and the first byte of the range coder, which is always 0. */
+    if (n >= 14 && probe[0] == 0x5d && probe[1] == 0 && probe[2] == 0) {
+        unsigned int w = bf_le16 (probe + 12);
+        if (w == 0xff || w == 0) {
+            static char lzma_buf[80];
+            unsigned long long size = 0;
+            for (int i = 7; i >= 0; i--) size = size << 8 | probe[5 + i];
+            if (size == ~0ULL) return "LZMA compressed data, streamed";
+            snprintf (lzma_buf, sizeof lzma_buf, "LZMA compressed data, non-streamed, size %lld", (long long) size);
+            return lzma_buf;
+        }
     }
 
     size_t rem = 0;
@@ -1900,7 +1916,7 @@ static const struct { const char *prefix, *mime; } bf_mimes[] = {
     { "ELF relocatable", "application/x-object" }, { "ELF shared object", "application/x-sharedlib" },
     { "ELF core", "application/x-coredump" }, { "ELF", "application/x-executable" },
     { "MS-DOS executable", "application/x-dosexec" }, { "gzip", "application/gzip" },
-    { "XZ", "application/x-xz" }, { "Zstandard", "application/zstd" },
+    { "XZ", "application/x-xz" }, { "LZMA", "application/x-lzma" }, { "Zstandard", "application/zstd" },
     { "bzip2", "application/x-bzip2" }, { "lzip", "application/x-lzip" },
     { "LZ4", "application/x-lz4" }, { "lzop", "application/x-lzop" },
     { "compress'd", "application/x-compress" }, { "Zip archive", "application/zip" },
@@ -2500,6 +2516,7 @@ bf_extension (const char *mime)
         { "image/vnd.microsoft.icon", "ico" }, { "application/pdf", "pdf" },
         { "application/wasm", "wasm" }, { "application/zip", "zip/cbz" },
         { "application/x-7z-compressed", "7z/cb7" }, { "application/x-xz", "xz" },
+        { "application/x-lzma", "lzma" },
         { "application/x-bzip2", "bz2" }, { "application/zstd", "zst" },
         { "text/rtf", "rtf" }
     };
@@ -2539,9 +2556,11 @@ static ssize_t
 bf_decode_prefix (const unsigned char *buf, size_t n, unsigned char *inner,
                   const char *mime)
 {
-    if (!strcmp (mime, "application/x-xz")) {
+    if (!strcmp (mime, "application/x-xz") || !strcmp (mime, "application/x-lzma")) {
         lzma_stream xz = LZMA_STREAM_INIT;
-        if (lzma_stream_decoder (&xz, 128ULL << 20, 0) != LZMA_OK) return -1;
+        lzma_ret init = !strcmp (mime, "application/x-xz") ? lzma_stream_decoder (&xz, 128ULL << 20, 0)
+                                                           : lzma_alone_decoder (&xz, 128ULL << 20);
+        if (init != LZMA_OK) return -1;
         xz.next_in = buf;
         xz.avail_in = n;
         xz.next_out = inner;
@@ -2580,6 +2599,7 @@ static void
 bf_describe_compressed (const unsigned char *buf, size_t n, bf_result *r)
 {
     if (!bf_uncompress || (bf_excluded & MAGIC_NO_CHECK_COMPRESS) || (strcmp (r->mime, "application/x-xz") &&
+        strcmp (r->mime, "application/x-lzma") &&
         strcmp (r->mime, "application/x-bzip2") &&
         (n < 18 || strcmp (r->mime, "application/gzip")))) return;
     unsigned char *inner = malloc (BF_BYTES_MAX);
