@@ -171,15 +171,16 @@ def parser_checks(checks, helper, root):
     checks.check('xargs "$1" batch', helper, data=b"first second 'unfinished",
                  output=batches([b"first", b"second"], 2), status=1)
 
-    # A fatal child stops after the already-read lookahead argument. A second
+    # A fatal child stops reading at once: -n 1 runs each command as soon as
+    # its argument is read, so nothing past "first" is consumed. A second
     # invocation must see the remaining FILE input, without reopening it.
-    tail = [b"third", b"fourth", b"fifth"]
+    tail = [b"second", b"third", b"fourth", b"fifth"]
     for separator, flag in ((b" ", ""), (b"\0", "-0")):
         fixture = root / "fatal-input"
-        fixture.write_bytes(separator.join([b"first", b"second", *tail]))
+        fixture.write_bytes(separator.join([b"first", *tail]))
         checks.check('exec < "$2"; xargs ' + flag + ' -n 1 "$1" status 255; '
                      'printf "status:%s\\n" "$?"; xargs ' + flag + ' "$1" batch',
-                     helper, fixture, output=b"status:124\n" + batches(tail, 3))
+                     helper, fixture, output=b"status:124\n" + batches(tail, len(tail)))
 
 
 def argv_size_checks(checks, helper):

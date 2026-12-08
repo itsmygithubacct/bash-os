@@ -455,6 +455,14 @@ bx_batch_buffers_cleanup (void *arg)
     free (buffers->argv);
 }
 
+static void
+bx_batch_argv (bx_batch_buffers *buffers, int tmpl_n, size_t batch_n)
+{
+    for (size_t i = 0; i < batch_n; i++)
+        buffers->argv[tmpl_n + i] = buffers->args[i].data;
+    buffers->argv[tmpl_n + batch_n] = NULL;
+}
+
 static int
 bx_batch_reserve (bx_batch_buffers *buffers, size_t capacity, int tmpl_n)
 {
@@ -1413,6 +1421,34 @@ bx_pick_slot (bx_spawn_state *state, int running)
     }
 }
 
+/* Launch one assembled batch: prompt for -p, then run it, or start it in
+   the -P pool after waiting for a free slot. Returns the status to test
+   with bx_is_fatal; *rc collects the folded exit status. */
+static int
+bx_launch_batch (char **argv, int total, int pflag, int tflag, int *prompt_error,
+                 int max_p, pid_t *pool_pids, char **pool_cmds, int *pool_n,
+                 int *pool_fatal, bx_spawn_state *state, sigset_t *prev_mask,
+                 int *rc)
+{
+    int r = BX_OK;
+    if (pflag && !bx_prompt_yes (argv, total, prompt_error)) return r;
+    if (max_p > 1) {
+        while (*pool_n >= max_p) {
+            r = bx_wait_one (pool_pids, pool_cmds, pool_n, pool_fatal, state);
+            *rc = bx_fold (*rc, r);
+            if (*pool_fatal) return r;
+        }
+        bx_pick_slot (state, *pool_n);
+        pid_t pid = bx_spawn (argv, total, tflag && !pflag, state);
+        if (pid < 0) { r = pid == -1 ? BX_BAD : (int) -pid; *rc = bx_fold (*rc, r); }
+        else bx_record_spawn (pid, argv[0], pool_pids, pool_cmds, pool_n, state);
+    } else {
+        r = bx_run (argv, total, tflag && !pflag, state, prev_mask);
+        *rc = bx_fold (*rc, r);
+    }
+    return r;
+}
+
 /* Set when an -E end string stopped the reading. */
 static int bx_eof_seen;
 
@@ -1857,6 +1893,12 @@ xargs_builtin (WORD_LIST *list)
 
         size_t batch_n = 0;
         size_t batch_bytes = 0;
+        /* Build argv = template + batch, then launch it. */
+#define BX_LAUNCH_BATCH() \
+        (bx_batch_argv (&buffers, tmpl_n, batch_n), \
+         bx_launch_batch (buffers.argv, tmpl_n + (int) batch_n, pflag, tflag, \
+                          &prompt_error, max_p, pool_pids, pool_cmds, &pool_n, \
+                          &pool_fatal, &spawn_state, &prev_mask, &rc))
         size_t batch_line = 0, arg_line = 0;
         bx_input_state input = { 0 };
         if (bx_batch_reserve (&buffers, 64, tmpl_n) < 0) {
@@ -1867,10 +1909,11 @@ xargs_builtin (WORD_LIST *list)
         char *arg;
         int read_error = 0;
         int aborted_fatal = 0;
-        /* Keep the existing one-argument lookahead: read before deciding
-           whether the preceding batch must run, including fatal stops.
-           Swapping its storage with each slot reuses argument capacities
-           without copying bytes or overwriting the batch being launched. */
+        /* Each argument is read into the lookahead slot; one that does not
+           fit -s runs the preceding batch first. A batch completed by -n or
+           -L runs as soon as its last argument is read. Swapping the slot's
+           storage with each batch slot reuses argument capacities without
+           copying bytes or overwriting the batch being launched. */
         while ((arg = bx_read_arg_into (in, delimiter, 0, &read_error,
                                        &buffers.lookahead,
                                        bx_plain_span_allowed (&spawn_state),
@@ -1898,31 +1941,9 @@ xargs_builtin (WORD_LIST *list)
             }
             if (batch_n > 0 && batch_bytes + alen > cap_bytes) flush = 1;
             if (flush) {
-                /* Build argv = template + batch. */
-                int total = tmpl_n + (int) batch_n;
-                char **argv = buffers.argv;
-                for (size_t i = 0; i < batch_n; i++) argv[tmpl_n + i] = buffers.args[i].data;
-                argv[total] = NULL;
-                int r = BX_OK;
-                if (!pflag || bx_prompt_yes (argv, total, &prompt_error)) {
-                    if (parallel) {
-                        while (pool_n >= max_p) {
-                            r = bx_wait_one (pool_pids, pool_cmds, &pool_n, &pool_fatal, &spawn_state);
-                            rc = bx_fold (rc, r);
-                            if (pool_fatal) break;
-                        }
-                        if (!pool_fatal) {
-                            bx_pick_slot (&spawn_state, pool_n);
-                            pid_t pid = bx_spawn (argv, total, tflag && !pflag, &spawn_state);
-                            if (pid < 0) { r = pid == -1 ? BX_BAD : (int) -pid; rc = bx_fold (rc, r); }
-                            else bx_record_spawn (pid, argv[0], pool_pids, pool_cmds,
-                                              &pool_n, &spawn_state);
-                        }
-                    } else {
-                        r = bx_run (argv, total, tflag && !pflag, &spawn_state, &prev_mask);
-                        rc = bx_fold (rc, r);
-                    }
-                }
+                /* -s: the batch is full only now that this argument does
+                   not fit; -n and -L batches already ran below. */
+                int r = BX_LAUNCH_BATCH ();
                 batch_n = 0; batch_bytes = 0;
                 if (prompt_error) { rc = BX_BAD; goto cleanup; }
                 if (spawn_state.mask_error) { rc = BX_BAD; goto cleanup; }
@@ -1952,6 +1973,17 @@ xargs_builtin (WORD_LIST *list)
             }
             buffers.lookahead = spare;
             batch_bytes += alen;
+            /* A batch that -n or -L has completed runs before the next
+               read, as GNU xargs does: a command must not wait for input
+               that a slow writer has not sent yet. */
+            if ((max_n > 0 && (int) batch_n >= max_n) ||
+                (max_l > 0 && input.line - batch_line >= (size_t) max_l)) {
+                int r = BX_LAUNCH_BATCH ();
+                batch_n = 0; batch_bytes = 0;
+                if (prompt_error) { rc = BX_BAD; goto cleanup; }
+                if (spawn_state.mask_error) { rc = BX_BAD; goto cleanup; }
+                if (bx_is_fatal (r) || pool_fatal) { aborted_fatal = 1; break; }
+            }
         }
         if (read_error) {
             if (bx_report_read_error (&spawn_state, read_error) < 0) {
@@ -1966,32 +1998,9 @@ xargs_builtin (WORD_LIST *list)
             input.line - batch_line < (size_t) max_l)
             batch_n = 0;
         /* Final flush — only if we didn't abort on a fatal child. */
-        if (!aborted_fatal && batch_n > 0) {
-            int total = tmpl_n + (int) batch_n;
-            char **argv = buffers.argv;
-            for (size_t i = 0; i < batch_n; i++) argv[tmpl_n + i] = buffers.args[i].data;
-            argv[total] = NULL;
-            int r = BX_OK;
-            if (!pflag || bx_prompt_yes (argv, total, &prompt_error)) {
-                if (parallel) {
-                    while (pool_n >= max_p) {
-                        r = bx_wait_one (pool_pids, pool_cmds, &pool_n, &pool_fatal, &spawn_state);
-                        rc = bx_fold (rc, r);
-                        if (pool_fatal) break;
-                    }
-                    if (!pool_fatal) {
-                        bx_pick_slot (&spawn_state, pool_n);
-                        pid_t pid = bx_spawn (argv, total, tflag && !pflag, &spawn_state);
-                        if (pid < 0) { r = pid == -1 ? BX_BAD : (int) -pid; rc = bx_fold (rc, r); }
-                        else bx_record_spawn (pid, argv[0], pool_pids, pool_cmds,
-                                              &pool_n, &spawn_state);
-                    }
-                } else {
-                    r = bx_run (argv, total, tflag && !pflag, &spawn_state, &prev_mask);
-                    rc = bx_fold (rc, r);
-                }
-            }
-        }
+        if (!aborted_fatal && batch_n > 0)
+            (void) BX_LAUNCH_BATCH ();
+#undef BX_LAUNCH_BATCH
     }
 
     if (prompt_error) { rc = BX_BAD; goto cleanup; }
