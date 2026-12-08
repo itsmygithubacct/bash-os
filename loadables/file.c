@@ -30,7 +30,7 @@
  * Dalvik DEX, Lua bytecode, Blender3D, QOI, MIDI, iNES ROM, Game Boy ROM, Apple binary plist, QEMU QCOW/VMware VMDK image, KeePass KDBX, OpenEXR, pcap/pcapng
  * including nanosecond-resolution pcap, WebAssembly, PostScript, HTML,
  * OpenDocument, EPUB and Office Open XML documents in Zip archives,
- * JSON (heuristic), XML, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
+ * JSON (heuristic), XML, XHTML, XML sitemap, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
  * rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
  * TeX and LaTeX, SVG, gettext catalogues, mail and news, Python, PHP,
  * DOS batch files, M3U playlists and m4 macro files,
@@ -1379,16 +1379,13 @@ bf_tm_at_ci (const unsigned char *b, size_t n, const char *s)
     return 1;
 }
 
-/* "string/cW S" at OFF, as file_strncmp compares it: a lowercase letter in
-   S matches either case, and a blank in S one or more white-space
-   characters. The string is read as libmagic copies it: 128 bytes, zeros
-   past the end of the file. */
+/* file_strncmp with a lowercase letter in S matching either case and a
+   blank in S matching one or more white-space characters (/cW): S against
+   P, which has AVAIL bytes. */
 static int
-bf_tm_at_cw (const unsigned char *b, size_t n, size_t off, const char *s)
+bf_tm_cmp_cw (const unsigned char *p, size_t avail, const char *s)
 {
-    unsigned char t[128] = { 0 };
-    if (off < n) memcpy (t, b + off, n - off < sizeof t ? n - off : sizeof t);
-    const unsigned char *a = (const unsigned char *) s, *p = t, *e = t + sizeof t;
+    const unsigned char *a = (const unsigned char *) s, *e = p + avail;
 #define BF_SP(c) ((c) == ' ' || ((c) >= '\t' && (c) <= '\r'))
     for (size_t len = strlen (s); len > 0; len--) {
         if (p >= e) return 0;
@@ -1405,6 +1402,82 @@ bf_tm_at_cw (const unsigned char *b, size_t n, size_t off, const char *s)
     }
 #undef BF_SP
     return 1;
+}
+
+/* "string/cW S" at OFF. libmagic compares a copy of at most 128 bytes. */
+static int
+bf_tm_at_cw (const unsigned char *b, size_t n, size_t off, const char *s)
+{
+    if (off >= n) return 0;
+    return bf_tm_cmp_cw (b + off, n - off < 128 ? n - off : 128, s);
+}
+
+/* "search/RANGE/cW S" from OFF: the offset of the match, or (size_t) -1.
+   A search with flags starts a match before OFF + RANGE. */
+static size_t
+bf_tm_search_cw (const unsigned char *b, size_t n, size_t off, size_t range, const char *s)
+{
+    size_t sl = strlen (s);
+    for (size_t i = 0; off <= n && i < range && sl + i <= n - off; i++)
+        if (bf_tm_cmp_cw (b + off + i, n - off - i, s))
+            return off + i;
+    return (size_t) -1;
+}
+
+/* sgml: after an XML declaration, a sitemap, PEF or OpenStreetMap root
+   element, or an XHTML doctype or html element with a namespace, each
+   named in turn. This rule (strength 211) comes after the SVG one (221)
+   and before the generic XML one (210). */
+static const char *
+bf_tm_xml_doc (const unsigned char *b, size_t n, char *out, size_t cap, const char **mime)
+{
+    static const struct { const char *s, *desc, *mime; } roots[] = {
+        { "<urlset", "XML Sitemap document text", "application/xml-sitemap" },
+        { "<pef", "Portable Embosser Format", "application/x-pef+xml" },
+        { "<osm", "OpenStreetMap XML data", NULL },
+    };
+    static const char *const xhtml[] = { "<!doctype html", "<html xmlns=" };
+    size_t used = 0;
+    if (!bf_tm_at (b, n, "<?xml version=")) return NULL;
+    out[0] = '\0';
+    *mime = NULL;
+#define BF_XD(...) (used += (size_t) snprintf (out + used, used < cap ? cap - used : 0, __VA_ARGS__), \
+                    used = used < cap ? used : cap)
+    if (bf_tm_regex (b, n, 14, 0, 28, "['\" \t]*[0-9.]+['\" \t]*", NULL))
+        for (size_t k = 0; k < sizeof roots / sizeof roots[0]; k++)
+            if (bf_tm_search (b, n, 19, 4096, roots[k].s) != (size_t) -1) {
+                BF_XD ("%s%s", used ? " " : "", roots[k].desc);
+                if (!*mime) *mime = roots[k].mime;
+            }
+    for (size_t k = 0; k < sizeof xhtml / sizeof xhtml[0]; k++)
+        if (bf_tm_search_cw (b, n, 19, 4096, xhtml[k]) != (size_t) -1) {
+            BF_XD ("%sXHTML document text", used ? " " : "");
+            if (n > 15 && b[15]) {
+                char v[512];
+                bf_tm_line (b, n, 15, v, sizeof v);
+                BF_XD (" (version %.3s)", v);
+            }
+            if (!*mime) *mime = "application/xhtml+xml";
+        }
+#undef BF_XD
+    if (!used) return NULL;
+    if (!*mime) *mime = "text/plain";
+    return out;
+}
+
+/* sgml's rules for an XML declaration that outrank the generic XML rule:
+   a version, then an <svg element within 4096 bytes (strength 221), then
+   bf_tm_xml_doc's (211). */
+static const char *
+bf_tm_xml_decl (const unsigned char *b, size_t n, char *out, size_t cap, const char **mime)
+{
+    if (bf_tm_at (b, n, "<?xml version=") &&
+        bf_tm_regex (b, n, 14, 0, 28, "['\" \t]*[0-9.]+['\" \t]*", NULL) &&
+        bf_tm_search (b, n, 19, 4096, "<svg") != (size_t) -1) {
+        *mime = "image/svg+xml";
+        return snprintf (out, cap, "SVG Scalable Vector Graphics image"), out;
+    }
+    return bf_tm_xml_doc (b, n, out, cap, mime);
 }
 
 /* mail.news: the string/t rules at offset 0, strongest first, with the
@@ -1468,6 +1541,10 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         { "public", "^[[:space:]]*public:" },
     };
 
+    /* sgml's XML declaration rules, strengths 221 and 211: text with a
+       UTF-8 BOM gets here. */
+    if ((d = bf_tm_xml_decl (b, n, out, cap, mime)))
+        return d;
     if ((d = bf_tm_mail_rule (b, n, 140, 1000, mime)))
         return snprintf (out, cap, "%s", d), out;
     /* gnu: "\nmsgid", then "\nmsgstr" within 1024 bytes of it. */
@@ -1719,20 +1796,23 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
     return NULL;
 }
 
-/* Runs bf_text_magic on the text as libmagic's ascmagic hands it over:
-   without a UTF-8 BOM, ISO-8859 and extended-ASCII bytes as UTF-8, and
-   nothing for text of one byte. Only the first 16 KiB can matter. */
+/* Runs the text rules FN (bf_text_magic) on the text as libmagic's
+   ascmagic hands it over: without a UTF-8 BOM, ISO-8859 and extended-ASCII
+   bytes as UTF-8, and nothing for text of one byte. Only the first 16 KiB
+   can matter. */
+typedef const char *bf_text_rules (const unsigned char *, size_t, char *, size_t, const char **);
 static const char *
-bf_text_soft (const unsigned char *p, size_t n, const bf_text *tx, char *out, size_t cap, const char **mime)
+bf_text_soft (const unsigned char *p, size_t n, const bf_text *tx, char *out, size_t cap, const char **mime,
+              bf_text_rules *fn)
 {
     enum { BF_TM_MAX = 16384 };
     if (n <= 1) return NULL;
     if (!strcmp (tx->charset, "utf-8")) {
         if (n >= 3 && !memcmp (p, "\xef\xbb\xbf", 3)) { p += 3; n -= 3; }
-        return bf_text_magic (p, n < BF_TM_MAX ? n : BF_TM_MAX, out, cap, mime);
+        return fn (p, n < BF_TM_MAX ? n : BF_TM_MAX, out, cap, mime);
     }
     if (!strcmp (tx->charset, "us-ascii"))
-        return bf_text_magic (p, n < BF_TM_MAX ? n : BF_TM_MAX, out, cap, mime);
+        return fn (p, n < BF_TM_MAX ? n : BF_TM_MAX, out, cap, mime);
     unsigned char *u = malloc (BF_TM_MAX);
     if (!u) return NULL;
     size_t o = 0;
@@ -1740,7 +1820,7 @@ bf_text_soft (const unsigned char *p, size_t n, const bf_text *tx, char *out, si
         if (p[i] < 0x80) u[o++] = p[i];
         else { u[o++] = (unsigned char) (0xc0 | (p[i] >> 6)); u[o++] = (unsigned char) (0x80 | (p[i] & 0x3f)); }
     }
-    const char *d = bf_text_magic (u, o, out, cap, mime);
+    const char *d = fn (u, o, out, cap, mime);
     free (u);
     return d;
 }
@@ -2551,6 +2631,20 @@ bf_pyc (const unsigned char *buf, size_t n, bf_result *r)
     return 1;
 }
 
+/* A text soft-magic description SOFT with the encoding, as ascmagic joins
+   them: a trailing " text" becomes ", ", a trailing " text executable" too
+   with " executable" after the encoding's "text", else ", " is added. */
+static void
+bf_soft_desc (bf_result *r, const char *soft, const bf_text *tx)
+{
+    size_t sl = strlen (soft);
+    int x = 0;
+    if (sl >= 5 && !strcmp (soft + sl - 5, " text")) sl -= 5;
+    else if (sl >= 16 && !strcmp (soft + sl - 16, " text executable")) sl -= 16, x = 1;
+    snprintf (r->desc, sizeof r->desc, "%.*s, %s text%s%s", (int) sl, soft, tx->name,
+              x ? " executable" : "", tx->notes);
+}
+
 /* Describe the first N bytes of a regular file or stream. */
 static void
 bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int fd, bf_result *r)
@@ -2592,14 +2686,16 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     r->charset = text ? tx.charset : "binary";
     if (text && (!strcmp (desc, "HTML document") || !strcmp (desc, "XML document"))) {
         /* sgml: an XML declaration whose version is followed by an <svg
-           element within 4096 bytes outranks the generic XML rules. */
-        if (desc[0] == 'X' && !(bf_excluded & (MAGIC_NO_CHECK_SOFT | MAGIC_NO_CHECK_TEXT)) &&
-            bf_tm_at (buf, n, "<?xml version=") &&
-            bf_tm_regex (buf, n, 14, 0, 28, "['\" \t]*[0-9.]+['\" \t]*", NULL) &&
-            bf_tm_search (buf, n, 19, 4096, "<svg") != (size_t) -1) {
-            snprintf (r->desc, sizeof r->desc, "SVG Scalable Vector Graphics image, %s text%s", tx.name, tx.notes);
-            r->mime = "image/svg+xml";
-            return;
+           element within 4096 bytes, then a sitemap, XHTML and the like,
+           outrank the generic XML rules. */
+        if (desc[0] == 'X' && !(bf_excluded & (MAGIC_NO_CHECK_SOFT | MAGIC_NO_CHECK_TEXT))) {
+            const char *mime = NULL;
+            char sd[sizeof r->desc];
+            if (bf_text_soft (buf, n, &tx, sd, sizeof sd, &mime, bf_tm_xml_decl)) {
+                bf_soft_desc (r, sd, &tx);
+                r->mime = mime;
+                return;
+            }
         }
         if (desc[0] == 'X' && n > 15 && !memcmp (buf, "<?xml version=\"", 15)) {
             size_t e = 15;
@@ -2642,17 +2738,9 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
             const char *mime = NULL, *soft = NULL;
             char sd[sizeof r->desc];
             if (!(bf_excluded & MAGIC_NO_CHECK_SOFT))
-                soft = bf_text_soft (buf, n, &tx, sd, sizeof sd, &mime);
+                soft = bf_text_soft (buf, n, &tx, sd, sizeof sd, &mime, bf_text_magic);
             if (soft) {
-                /* ascmagic: a trailing " text" becomes ", ", a trailing
-                   " text executable" too with " executable" after the
-                   encoding's "text", else ", " is added. */
-                size_t sl = strlen (soft);
-                int x = 0;
-                if (sl >= 5 && !strcmp (soft + sl - 5, " text")) sl -= 5;
-                else if (sl >= 16 && !strcmp (soft + sl - 16, " text executable")) sl -= 16, x = 1;
-                snprintf (r->desc, sizeof r->desc, "%.*s, %s text%s%s", (int) sl, soft, tx.name,
-                          x ? " executable" : "", tx.notes);
+                bf_soft_desc (r, soft, &tx);
                 r->mime = mime;
                 return;
             }
