@@ -3790,7 +3790,17 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
 }
 
 int bashos_pax_write_member_context(FILE *out, const char *path, struct bashos_pax_write_context *ctx){
+    /* tar: an operand's trailing slashes go, as GNU tar drops them ("z//"
+       is z, "//" is /), before it is looked up or named. */
+    char *trimmed = NULL;
+    size_t n = strlen(path);
+    if(ctx->tar_words && n > 1 && path[n-1] == '/'){
+        while(n > 1 && path[n-1] == '/') n--;
+        if(!(trimmed = strndup(path, n))){ builtin_error("out of memory"); return 1; }
+        path = trimmed;
+    }
     int rc = write_member_follow(out, path, ctx, ctx->dereference || ctx->dereference_operands) || ferror(out);
+    free(trimmed);
     hdr_format = BASHOS_PAX_FMT_DEFAULT; hdr_incremental = 0; hdr_orig = NULL;
     return rc;
 }
