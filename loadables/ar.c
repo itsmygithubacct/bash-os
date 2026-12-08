@@ -546,6 +546,73 @@ out:
 
 /* ---- Operations ---- */
 
+/* GNU ar 2.44's texts for V and for a command line it cannot use. */
+static const char ar_gnu_version[] =
+    "GNU ar (GNU Binutils for Debian) 2.44\n"
+    "Copyright (C) 2025 Free Software Foundation, Inc.\n"
+    "This program is free software; you may redistribute it under the terms of\n"
+    "the GNU General Public License version 3 or (at your option) any later version.\n"
+    "This program has absolutely no warranty.\n";
+static const char ar_gnu_usage[] =
+    "Usage: ar [emulation options] [-]{dmpqrstx}[abcDfilMNoOPsSTuvV] [--plugin <name>] [member-name] [count] archive-file file...\n"
+    "       ar -M [<mri-script]\n"
+    " commands:\n"
+    "  d            - delete file(s) from the archive\n"
+    "  m[ab]        - move file(s) in the archive\n"
+    "  p            - print file(s) found in the archive\n"
+    "  q[f]         - quick append file(s) to the archive\n"
+    "  r[ab][f][u]  - replace existing or insert new file(s) into the archive\n"
+    "  s            - act as ranlib\n"
+    "  t[O][v]      - display contents of the archive\n"
+    "  x[o]         - extract file(s) from the archive\n"
+    " command specific modifiers:\n"
+    "  [a]          - put file(s) after [member-name]\n"
+    "  [b]          - put file(s) before [member-name] (same as [i])\n"
+    "  [D]          - use zero for timestamps and uids/gids (default)\n"
+    "  [U]          - use actual timestamps and uids/gids\n"
+    "  [N]          - use instance [count] of name\n"
+    "  [f]          - truncate inserted file names\n"
+    "  [P]          - use full path names when matching\n"
+    "  [o]          - preserve original dates\n"
+    "  [O]          - display offsets of files in the archive\n"
+    "  [u]          - only replace files that are newer than current archive contents\n"
+    " generic modifiers:\n"
+    "  [c]          - do not warn if the library had to be created\n"
+    "  [s]          - create an archive index (cf. ranlib)\n"
+    "  [l <text> ]  - specify the dependencies of this library\n"
+    "  [S]          - do not build a symbol table\n"
+    "  [T]          - deprecated, use --thin instead\n"
+    "  [v]          - be verbose\n"
+    "  [V]          - display the version number\n"
+    "  @<file>      - read options from <file>\n"
+    "  --target=BFDNAME - specify the target object format as BFDNAME\n"
+    "  --output=DIRNAME - specify the output directory for extraction operations\n"
+    "  --record-libdeps=<text> - specify the dependencies of this library\n"
+    "  --thin       - make a thin archive\n"
+    " optional:\n"
+    "  --plugin <p> - load the specified plugin\n"
+    " emulation options: \n"
+    "  No emulation specific options\n"
+    "ar: supported targets: elf64-x86-64 elf32-i386 elf32-iamcu elf32-x86-64 pei-i386 pe-x86-64 pei-x86-64 elf64-little elf64-big elf32-little elf32-big pe-bigobj-x86-64 pe-i386 pdb srec symbolsrec verilog tekhex binary ihex plugin\n";
+
+static int ar_usage_error(void) {
+    fflush(stdout);
+    fputs(ar_gnu_usage, stderr);
+    return EXECUTION_FAILURE;
+}
+
+static int ar_fatal(const char *fmt, ...) {
+    va_list ap;
+    fflush(stdout);
+    fputs("ar: ", stderr);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    return EXECUTION_FAILURE;
+}
+
+
 struct opts {
     int verbose, create_quiet, update, preserve_time, full_path, thin;
     int want_symtab, offsets, deterministic, truncate;
@@ -701,25 +768,6 @@ static size_t insert_pos(const struct opts *o, const struct arc *a) {
     return o->relpos_mode == 'a' ? (size_t)i + 1 : (size_t)i;
 }
 
-static int load_for_change(const char *arch, struct arc *a, const struct opts *o, int creating_ok) {
-    int missing;
-    if (arc_load(arch, a, &missing) < 0) return -1;
-    if (missing) {
-        if (!creating_ok) {
-            builtin_error("%s: %s", arch, strerror(ENOENT));
-            arc_free(a);
-            return -2;
-        }
-        if (!o->create_quiet) fprintf(stderr, "ar: creating %s\n", arch);
-        a->thin = o->thin;
-    } else if (o->thin && !a->thin && a->n) {
-        builtin_error("Cannot convert existing library %s to thin format", arch);
-        arc_free(a);
-        return -1;
-    } else if (o->thin) a->thin = 1;
-    return 0;
-}
-
 /* GNU thin archives contribute references to their members, relative to
    the input library. Stage the whole operand before modifying the target. */
 static int collect_input(struct arc *inputs, const char *path, const struct arc *out,
@@ -755,93 +803,149 @@ static int collect_input(struct arc *inputs, const char *path, const struct arc 
     return rc;
 }
 
-static int op_change(char op, const char *arch, const char **files, size_t nf, const struct opts *o) {
-    struct arc a;
-    int lr = load_for_change(arch, &a, o, op == 'r' || op == 'q' || op == 'd' || op == 'm');
-    if (lr == -2) return 9;
-    if (lr < 0) return EXECUTION_FAILURE;
-    int rc = EXECUTION_SUCCESS;
-    if (op == 'r' || op == 'q') {
-        struct arc inputs = {0};
-        for (size_t k = 0; k < nf; k++) {
-            /* The l record takes the place of a file named __.LIBDEP. */
-            if (o->libdeps && !strcmp(o->full_path ? files[k] : base_of(files[k]), AR_LIBDEP)) {
-                struct mem dep = {0};
-                size_t l = strlen(o->libdeps) + 1;
-                dep.name = strdup(AR_LIBDEP); dep.data = malloc(l); dep.size = (long)l; dep.mode = 0644;
-                if (!dep.name || !dep.data) { builtin_error("out of memory"); mem_free(&dep); rc = EXECUTION_FAILURE; break; }
-                memcpy(dep.data, o->libdeps, l);
-                if (arc_insert(&inputs, inputs.n, &dep) < 0) { mem_free(&dep); rc = EXECUTION_FAILURE; break; }
-                continue;
-            }
-            if (collect_input(&inputs, files[k], &a, o) < 0) { rc = EXECUTION_FAILURE; break; }
-        }
-        /* f: names cut to 15 bytes, as GNU ar's truncation. */
-        for (size_t k = 0; o->truncate && !a.thin && k < inputs.n; k++)
-            if (strlen(inputs.v[k].name) > 15) inputs.v[k].name[15] = 0;
-        struct mem *in = inputs.v;
-        if (rc == EXECUTION_SUCCESS) {
-            /* As GNU ar: each input replaces the first original member
-               of that name still in the archive; other inputs are added.
-               A member kept by u stays original, so a later input of the
-               same name is checked against it again. With a/b/i each
-               input, replaced or added, is spliced in next to the
-               position member as it stands at that point. */
-            for (size_t k = 0; k < inputs.n; k++) {
-                long i = -1;
-                const char *shown = in[k].given ? in[k].given : in[k].name;
-                for (size_t j = 0; op == 'r' && j < a.n; j++)
-                    if (!a.v[j].fresh && name_matches(o, &a.v[j], in[k].name)) { i = (long)j; break; }
-                if (i >= 0) {
-                    if (o->update && in[k].file_mtime <= a.v[i].mtime) continue;
-                    if (o->verbose) printf("r - %s\n", shown);
-                    /* Without a/b/i GNU ar puts the replacement after the
-                       first member whose name equals the old member's,
-                       counting members added by this run under the name
-                       they were given; with unique names that is in place. */
-                    size_t at = (size_t)i + 1;
-                    if (o->relpos_mode) at = insert_pos(o, &a);
-                    else
-                        for (size_t j = 0; j < (size_t)i; j++) {
-                            const char *nj = a.v[j].given ? a.v[j].given : a.v[j].name;
-                            if (!strcmp(nj, a.v[i].name)) { at = j + 1; break; }
-                        }
-                    /* GNU ar links the new member into the slot just before
-                       the old one and then unlinks that slot, so the old
-                       member stays where it is, unreplaced. */
-                    if (at == (size_t)i) continue;
-                    in[k].fresh = 1;
-                    if (arc_insert(&a, at, &in[k]) < 0) { rc = EXECUTION_FAILURE; break; }
-                    arc_remove(&a, at < (size_t)i ? (size_t)i + 1 : (size_t)i, NULL);
-                } else {
-                    if (o->verbose) printf("a - %s\n", shown);
-                    in[k].fresh = 1;
-                    if (arc_insert(&a, insert_pos(o, &a), &in[k]) < 0) { rc = EXECUTION_FAILURE; break; }
+/* The l record, which takes the place of a file named __.LIBDEP. */
+static int libdep_input(struct arc *inputs, const struct opts *o) {
+    struct mem dep = {0};
+    size_t l = strlen(o->libdeps) + 1;
+    dep.name = strdup(AR_LIBDEP); dep.data = malloc(l); dep.size = (long)l; dep.mode = 0644;
+    if (!dep.name || !dep.data) { builtin_error("out of memory"); mem_free(&dep); return -1; }
+    memcpy(dep.data, o->libdeps, l);
+    if (arc_insert(inputs, inputs->n, &dep) < 0) { mem_free(&dep); return -1; }
+    return 0;
+}
+
+/* Put one operand's inputs into the archive. Sets *changed when the
+   archive is to be written. */
+static int replace_inputs(char op, struct arc *a, struct arc *inputs, const struct opts *o, int *changed) {
+    struct mem *in = inputs->v;
+    /* As GNU ar: each input replaces the first original member of that
+       name still in the archive; other inputs are added. A member kept by
+       u stays original, so a later input of the same name is checked
+       against it again. With a/b/i each input, replaced or added, is
+       spliced in next to the position member as it stands at that point. */
+    for (size_t k = 0; k < inputs->n; k++) {
+        long i = -1;
+        const char *shown = in[k].given ? in[k].given : in[k].name;
+        for (size_t j = 0; op == 'r' && j < a->n; j++)
+            if (!a->v[j].fresh && name_matches(o, &a->v[j], in[k].name)) { i = (long)j; break; }
+        if (i >= 0) {
+            if (o->update && in[k].file_mtime <= a->v[i].mtime) continue;
+            if (o->verbose) printf("r - %s\n", shown);
+            *changed = 1;
+            /* Without a/b/i GNU ar puts the replacement after the first
+               member whose name equals the old member's, counting members
+               added by this run under the name they were given; with
+               unique names that is in place. */
+            size_t at = (size_t)i + 1;
+            if (o->relpos_mode) at = insert_pos(o, a);
+            else
+                for (size_t j = 0; j < (size_t)i; j++) {
+                    const char *nj = a->v[j].given ? a->v[j].given : a->v[j].name;
+                    if (!strcmp(nj, a->v[i].name)) { at = j + 1; break; }
                 }
-            }
+            /* GNU ar links the new member into the slot just before the
+               old one and then unlinks that slot, so the old member stays
+               where it is, unreplaced. */
+            if (at == (size_t)i) continue;
+            in[k].fresh = 1;
+            if (arc_insert(a, at, &in[k]) < 0) return -1;
+            arc_remove(a, at < (size_t)i ? (size_t)i + 1 : (size_t)i, NULL);
+        } else {
+            if (o->verbose) printf("a - %s\n", shown);
+            *changed = 1;
+            in[k].fresh = 1;
+            if (arc_insert(a, insert_pos(o, a), &in[k]) < 0) return -1;
         }
-        arc_free(&inputs);
+    }
+    return 0;
+}
+
+/* A missing file that u would compare with a member is passed over, as
+   GNU ar does before it opens the file. */
+static int update_skips(const struct arc *a, const char *file, const struct opts *o) {
+    struct stat st;
+    if (!o->update) return 0;
+    for (size_t j = 0; j < a->n; j++)
+        if (!a->v[j].fresh && name_matches(o, &a->v[j], file))
+            return stat(file, &st) < 0 && errno == ENOENT;
+    return 0;
+}
+
+/* GNU ar keeps the empty archive it created when it then has nothing to
+   change. */
+static int write_empty(const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (!f) { builtin_error("%s: %s", path, strerror(errno)); return -1; }
+    int bad = fputs(AR_MAGIC, f) == EOF;
+    if (fclose(f) != 0) bad = 1;
+    if (bad) { builtin_error("%s: write error", path); return -1; }
+    return 0;
+}
+
+/* d, m, q and r, as GNU ar's open_inarch, delete_members, move_members and
+   replace_members. A missing archive is created empty; the archive is
+   written only when the operation changed it (m always), and a fatal error
+   leaves no new archive behind. AS_MOVE is m with c, which GNU ar runs as
+   r without r's checks on thin archives. */
+static int op_change(char op, const char *arch, const char **files, size_t nf, struct opts *o, int as_move) {
+    struct arc a;
+    int missing;
+    if (arc_load(arch, &a, &missing) < 0) return EXECUTION_FAILURE;
+    if (missing) {
+        if (!o->create_quiet) fprintf(stderr, "ar: creating %s\n", arch);
+        a.thin = o->thin;
+    } else if ((op == 'r' || op == 'q') && !as_move && a.n && o->thin != a.thin) {
+        if (o->thin) ar_fatal("Cannot convert existing library %s to thin format", arch);
+        else ar_fatal("Cannot convert existing thin library %s to normal format", arch);
+        arc_free(&a);
+        return EXECUTION_FAILURE;
+    } else if (o->thin && !a.thin && a.n) {
+        builtin_error("Cannot convert existing library %s to thin format", arch);
+        arc_free(&a);
+        return EXECUTION_FAILURE;
+    } else if (o->thin) a.thin = 1;
+    int rc = EXECUTION_SUCCESS, changed = 0;
+    if (op == 'r' || op == 'q') {
+        for (size_t k = 0; rc == EXECUTION_SUCCESS && k < nf; k++) {
+            struct arc inputs = {0};
+            if (op == 'r' && update_skips(&a, files[k], o)) continue;
+            if (o->libdeps && !strcmp(o->full_path ? files[k] : base_of(files[k]), AR_LIBDEP)) {
+                if (libdep_input(&inputs, o) < 0) rc = EXECUTION_FAILURE;
+            } else if (collect_input(&inputs, files[k], &a, o) < 0) rc = EXECUTION_FAILURE;
+            /* f: names cut to 15 bytes, as GNU ar's truncation. */
+            for (size_t j = 0; o->truncate && !a.thin && j < inputs.n; j++)
+                if (strlen(inputs.v[j].name) > 15) inputs.v[j].name[15] = 0;
+            if (rc == EXECUTION_SUCCESS && replace_inputs(op, &a, &inputs, o, &changed) < 0)
+                rc = EXECUTION_FAILURE;
+            arc_free(&inputs);
+        }
     } else if (op == 'd') {
         for (size_t k = 0; k < nf; k++) {
+            /* GNU ar takes this as a request to drop the index. */
+            if (!strcmp(files[k], "__.SYMDEF")) { o->want_symtab = 0; continue; }
             long i = find_member(o, &a, files[k], o->count);
             if (i < 0) { if (o->verbose) printf("No member named `%s'\n", files[k]); continue; }
-            if (o->verbose) printf("d - %s\n", a.v[i].name);
+            if (o->verbose) printf("d - %s\n", files[k]);
             arc_remove(&a, (size_t)i, NULL);
+            changed = 1;
         }
     } else if (op == 'm') {
+        changed = nf > 0;
         for (size_t k = 0; k < nf; k++) {
             long i = find_member(o, &a, files[k], 1);
-            if (i < 0) { printf("No member named `%s'\n", files[k]); continue; }
+            if (i < 0) { rc = ar_fatal("no entry %s in archive %s!", files[k], arch); break; }
             struct mem m;
-            if (o->verbose) printf("m - %s\n", a.v[i].name);
             arc_remove(&a, (size_t)i, &m);
             if (arc_insert(&a, insert_pos(o, &a), &m) < 0) { mem_free(&m); rc = EXECUTION_FAILURE; break; }
+            if (o->verbose) printf("m - %s\n", files[k]);
         }
     }
     fflush(stdout);
-    if (rc == EXECUTION_SUCCESS &&
-        arc_save(arch, &a, o->want_symtab, o->deterministic) < 0)
-        rc = EXECUTION_FAILURE;
+    if (rc == EXECUTION_SUCCESS) {
+        if (changed) {
+            if (arc_save(arch, &a, o->want_symtab, o->deterministic) < 0) rc = EXECUTION_FAILURE;
+        } else if (missing && write_empty(arch) < 0) rc = EXECUTION_FAILURE;
+    }
     arc_free(&a);
     return rc;
 }
@@ -1077,71 +1181,6 @@ static WORD_LIST *expand_response(WORD_LIST *list, int depth) {
     return head;
 }
 
-/* GNU ar 2.44's texts for V and for a command line it cannot use. */
-static const char ar_gnu_version[] =
-    "GNU ar (GNU Binutils for Debian) 2.44\n"
-    "Copyright (C) 2025 Free Software Foundation, Inc.\n"
-    "This program is free software; you may redistribute it under the terms of\n"
-    "the GNU General Public License version 3 or (at your option) any later version.\n"
-    "This program has absolutely no warranty.\n";
-static const char ar_gnu_usage[] =
-    "Usage: ar [emulation options] [-]{dmpqrstx}[abcDfilMNoOPsSTuvV] [--plugin <name>] [member-name] [count] archive-file file...\n"
-    "       ar -M [<mri-script]\n"
-    " commands:\n"
-    "  d            - delete file(s) from the archive\n"
-    "  m[ab]        - move file(s) in the archive\n"
-    "  p            - print file(s) found in the archive\n"
-    "  q[f]         - quick append file(s) to the archive\n"
-    "  r[ab][f][u]  - replace existing or insert new file(s) into the archive\n"
-    "  s            - act as ranlib\n"
-    "  t[O][v]      - display contents of the archive\n"
-    "  x[o]         - extract file(s) from the archive\n"
-    " command specific modifiers:\n"
-    "  [a]          - put file(s) after [member-name]\n"
-    "  [b]          - put file(s) before [member-name] (same as [i])\n"
-    "  [D]          - use zero for timestamps and uids/gids (default)\n"
-    "  [U]          - use actual timestamps and uids/gids\n"
-    "  [N]          - use instance [count] of name\n"
-    "  [f]          - truncate inserted file names\n"
-    "  [P]          - use full path names when matching\n"
-    "  [o]          - preserve original dates\n"
-    "  [O]          - display offsets of files in the archive\n"
-    "  [u]          - only replace files that are newer than current archive contents\n"
-    " generic modifiers:\n"
-    "  [c]          - do not warn if the library had to be created\n"
-    "  [s]          - create an archive index (cf. ranlib)\n"
-    "  [l <text> ]  - specify the dependencies of this library\n"
-    "  [S]          - do not build a symbol table\n"
-    "  [T]          - deprecated, use --thin instead\n"
-    "  [v]          - be verbose\n"
-    "  [V]          - display the version number\n"
-    "  @<file>      - read options from <file>\n"
-    "  --target=BFDNAME - specify the target object format as BFDNAME\n"
-    "  --output=DIRNAME - specify the output directory for extraction operations\n"
-    "  --record-libdeps=<text> - specify the dependencies of this library\n"
-    "  --thin       - make a thin archive\n"
-    " optional:\n"
-    "  --plugin <p> - load the specified plugin\n"
-    " emulation options: \n"
-    "  No emulation specific options\n"
-    "ar: supported targets: elf64-x86-64 elf32-i386 elf32-iamcu elf32-x86-64 pei-i386 pe-x86-64 pei-x86-64 elf64-little elf64-big elf32-little elf32-big pe-bigobj-x86-64 pe-i386 pdb srec symbolsrec verilog tekhex binary ihex plugin\n";
-
-static int ar_usage_error(void) {
-    fflush(stdout);
-    fputs(ar_gnu_usage, stderr);
-    return EXECUTION_FAILURE;
-}
-
-static int ar_fatal(const char *fmt, ...) {
-    va_list ap;
-    fflush(stdout);
-    fputs("ar: ", stderr);
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-    fputc('\n', stderr);
-    return EXECUTION_FAILURE;
-}
 
 /* s, and t with s: GNU ar's ranlib_only on the first operand alone. */
 static int op_ranlib(const char *arch, const struct opts *o) {
@@ -1347,7 +1386,9 @@ static int ar_run(struct ar_pool *pool, WORD_LIST *list, int thin, const char *o
     }
     switch (c.op) {
     case 't': case 'x': case 'p': return op_read(c.op, arch, files, nf, &o);
-    default: return op_change(c.op, arch, files, nf, &o);
+    /* m with c: GNU ar creates the archive and runs r. */
+    case 'm': if (o.create_quiet) return op_change('r', arch, files, nf, &o, 1); /* fall through */
+    default: return op_change(c.op, arch, files, nf, &o, 0);
     }
 }
 

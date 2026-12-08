@@ -465,6 +465,32 @@ gx_check "d - a.o No member named \`__.LIBDEP' |  | 0 | !<arch> 138 | a.o b.o c.
 gx_check " |  | 0 | !<arch> 266 | a.o b.o c.o d.o l.a" U rSs l.a d.o
 gx_check "ccccc aaa |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U p l.a c.o a.o
 gx_check " | no entry a.o in archive | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U x l.a c.o a.o a.o
+# d, m, q and r as GNU ar: a missing archive is created empty first and
+# kept when nothing changes; the archive is written only when changed; m
+# with a member it cannot find is fatal and writes nothing; m with c runs
+# as r; v names files as given; a missing input stops r after the inputs
+# before it; r and q refuse to change thin to normal or back.
+gx_check " | ar: creating l.a ar: no entry b.o in archive l.a! | 1 | - | a.o b.o c.o d.o" none m l.a b.o
+gx_check " | ar: creating l.a ar: no entry b.o in archive l.a! | 1 | - | a.o b.o c.o d.o" none mT l.a b.o
+gx_check " | ar: no entry zz.o in archive l.a! | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U m l.a zz.o
+gx_check "m - a.o | ar: no entry zz.o in archive l.a! | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U mv l.a a.o zz.o
+gx_check "m - ./a.o |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U mv l.a ./a.o
+gx_check " | ar: creating l.a | 0 | !<arch> 8 | a.o b.o c.o d.o l.a" none m l.a
+gx_check " |  | 0 | !<arch> 204 | a.o b.o c.o d.o l.a" U mc l.a b.o
+gx_check "r - b.o |  | 0 | !<arch> 204 | a.o b.o c.o d.o l.a" D mcv l.a b.o
+gx_check " |  | 0 | !<arch> 74 | a.o b.o c.o d.o l.a" none mc l.a b.o
+gx_check " |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U mca a.o l.a c.o
+gx_check " | ar: zz.o: No such file or directory | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U mc l.a zz.o
+gx_check "d - ./b.o |  | 0 | !<arch> 138 | a.o b.o c.o d.o l.a" U dv l.a ./b.o
+gx_check " | ar: creating l.a | 0 | !<arch> 8 | a.o b.o c.o d.o l.a" none d l.a b.o
+gx_check " | ar: creating l.a | 0 | !<arch> 8 | a.o b.o c.o d.o l.a" none dT l.a b.o
+gx_check " |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U d l.a __.SYMDEF
+gx_check " | ar: creating l.a | 0 | !<arch> 8 | a.o b.o c.o d.o l.a" none r l.a
+gx_check "r - b.o | ar: zz.o: No such file or directory | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U rv l.a b.o zz.o
+gx_check "a - d.o | ar: creating l.a ar: zz.o: No such file or directory | 1 | - | a.o b.o c.o d.o" none rv l.a d.o zz.o
+gx_check " | ar: Cannot convert existing thin library l.a to normal format | 1 | !<thin> 264 | a.o b.o c.o d.o l.a" T r l.a d.o
+gx_check " | ar: Cannot convert existing library l.a to thin format | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U rT l.a d.o
+gx_check " |  | 0 | !<thin> 328 | a.o b.o c.o d.o l.a" T rT l.a d.o
 # @GXCASES@
 
 echo "ar-check: $pass passed, $fail failed"
