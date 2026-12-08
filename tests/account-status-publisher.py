@@ -146,6 +146,43 @@ os.chmod('/run/bash-os/account-status', 0o711)
 SD = Path('/run/bash-os/account-status')
 sh('mount', '--bind', str(E), '/etc')
 
+# Fixture (non-system) account files: copies of the current /etc pair under
+# /run/fx, with their own record directory.  Only these honour
+# BASHOS_ACCOUNT_STATUS_DIR.
+FX = Path('/run/fx')
+FX.mkdir(mode=0o755)
+FXD = Path('/run/fxrec')
+FXD.mkdir(mode=0o711)
+FXENV = {'PHCLIB_SHADOW': str(FX / 'shadow'), 'PHCLIB_PASSWD': str(FX / 'passwd'),
+         'BASHOS_ACCOUNT_STATUS_DIR': str(FXD)}
+
+
+def fxcopy():
+    for n, m in (('passwd', 0o644), ('shadow', 0o600)):
+        shutil.copy(E / n, FX / n)
+        os.chmod(FX / n, m)
+
+
+# Ordinary failure injection for the shell writers: /run/failbin/{mv,chmod,chown}
+# fail once, when armed, for an argument list containing $FAIL_MATCH, and
+# otherwise run the real tool.
+FB = Path('/run/failbin')
+FB.mkdir(mode=0o755)
+for tname in ('mv', 'chmod', 'chown'):
+    real = shutil.which(tname)
+    (FB / tname).write_text(f"""#!/bin/sh
+case " $* " in
+  *"$FAIL_MATCH"*) if [ -e /run/failbin/.armed ]; then rm -f /run/failbin/.armed; echo "injected: {tname} $*" >&2; exit 1; fi ;;
+esac
+exec {real} "$@"
+""")
+    os.chmod(FB / tname, 0o755)
+
+
+def failing(match):
+    (FB / '.armed').write_text('')
+    return {'PATH': f'{FB}:/usr/bin:/bin:/usr/sbin:/sbin', 'FAIL_MATCH': match}
+
 UIDS = {'root': (0, 0), 'selfa': (4101, 100), 'peerb': (4102, 100), 'lockd': (4103, 4103),
         'nopw': (4104, 4104), 'starl': (4105, 4105), 'badrow': (4106, 4106)}
 results = []
@@ -370,8 +407,13 @@ os.unlink(SD / '.extra-link')
 os.rename(SD / 'selfa', SD / 'selfa.real')
 os.symlink('selfa.real', SD / 'selfa')
 is_(run('passwd -S', user='selfa').returncode, 1, 'record symlink: refused')
+r = publish()
+ok(r.returncode == 1 and 'selfa is not a status record; left in place' in r.stderr and (SD / 'selfa').is_symlink(),
+   'publish leaves a symlink in place, reports it and fails', r.stderr)
+is_(run('passwd -S', user='selfa').returncode, 1, 'record symlink left in place: still refused')
+os.unlink(SD / 'selfa')
 restore()
-is_(records(), ['badrow', 'lockd', 'nopw', 'peerb', 'selfa', 'starl'], 'publish prunes stray entries')
+is_(records(), ['badrow', 'lockd', 'nopw', 'peerb', 'selfa', 'starl'], 'publish prunes a stray record (selfa.real)')
 os.chmod(SD, 0o731)
 is_(run('passwd -S', user='selfa').returncode, 1, 'group-writable record directory: refused')
 r = publish()
@@ -407,6 +449,117 @@ else:
     for i in range(5):
         ok(True, '# SKIP root chage parity needs --box and --box-baseline')
 
+
+# ---- publication scope: only status data, only the right directory ----
+restore()   # the parity checks above chmod'ed the shadow file
+fxcopy()
+(FXD / 'keep.txt').write_text('unrelated\n')
+(FXD / 'owned').write_text('x\n')
+os.chown(FXD / 'owned', 4101, 100)
+(FXD / 'subdir').mkdir()
+(FXD / 'subdir' / 'inner').write_text('inner\n')
+os.symlink('/etc/hostname', FXD / 'link')
+(FXD / 'peerb').write_text('not a record\n')
+(FXD / 'gone').write_bytes(good)
+(FXD / '+selfa.AbC123').write_text('bashos-acc')
+r = run('passwd publish-status', env=FXENV)
+is_(r.returncode, 1, 'explicit dir: foreign entries make the run fail')
+ok(all(f'unexpected entry {n} left in {FXD}' in r.stderr for n in ('keep.txt', 'owned', 'subdir', 'link')),
+   'explicit dir: each foreign entry is reported', r.stderr)
+ok(f'{FXD}/peerb is not a status record; left in place' in r.stderr, 'explicit dir: foreign file under an account name reported', r.stderr)
+is_(sorted(os.listdir(FXD)), ['badrow', 'keep.txt', 'link', 'lockd', 'nopw', 'owned', 'peerb', 'selfa', 'starl', 'subdir'],
+    'explicit dir: foreign entries kept, stray record and temp removed, records written')
+def probe(f):
+    try:
+        return f()
+    except OSError as e:
+        return repr(e)
+
+
+is_((probe(lambda: (FXD / 'peerb').read_text()), probe(lambda: (FXD / 'subdir' / 'inner').read_text()),
+     probe(lambda: (FXD / 'keep.txt').read_text()), probe(lambda: os.readlink(FXD / 'link')),
+     probe(lambda: os.stat(FXD / 'owned').st_uid)),
+    ('not a record\n', 'inner\n', 'unrelated\n', '/etc/hostname', 4101), 'explicit dir: foreign contents untouched')
+r = run('passwd -S', user='selfa', env=FXENV)
+is_((r.returncode, r.stdout), (0, 'selfa P 2024-10-04 0 99999 7 -1\n'), 'explicit dir: fixture record readable')
+r = run('passwd -S', user='peerb', env=FXENV)
+ok(r.returncode == 1 and 'out of date or invalid' in r.stderr, 'explicit dir: foreign file is not taken as a record', r.stderr)
+for n in ('keep.txt', 'owned', 'link', 'peerb', 'gone'):
+    if (FXD / n).is_symlink() or (FXD / n).exists():
+        os.unlink(FXD / n)
+shutil.rmtree(FXD / 'subdir', ignore_errors=True)
+is_(run('passwd publish-status', env=FXENV).returncode, 0, 'explicit dir: clean once the foreign entries are gone')
+
+inodes = {n: os.stat(SD / n).st_ino for n in records()}
+for label, d in (('by name', str(SD)), ('by another path', '/run/bash-os/../bash-os/./account-status')):
+    r = run('passwd publish-status', env=dict(FXENV, BASHOS_ACCOUNT_STATUS_DIR=d))
+    ok(r.returncode == 1 and 'is the system record directory' in r.stderr,
+       f'fixture files refused in the system directory ({label})', r.stderr)
+r = run('passwd lock selfa', env=dict(FXENV, BASHOS_ACCOUNT_STATUS_DIR=str(SD)))
+ok(r.returncode == 0 and 'not republished' in r.stderr, 'fixture mutation: no republish into the system directory', r.stderr)
+is_({n: os.stat(SD / n).st_ino for n in records()}, inodes, 'system records untouched by fixture publication')
+is_(selfa_s0 := run('passwd -S', user='selfa').stdout, 'selfa P 2024-10-04 0 99999 7 -1\n', 'system record still current')
+run('passwd unlock selfa', env=dict(FXENV, BASHOS_ACCOUNT_STATUS_DIR=str(SD)))
+
+SCR = Path('/run/scratchdir')
+SCR.mkdir(mode=0o711)
+(SCR / 'foreign').write_text('keep\n')
+(SCR / 'selfa').write_bytes(good)
+os.chmod(SCR / 'selfa', 0o440)
+XENV = {'BASHOS_ACCOUNT_STATUS_DIR': str(SCR)}
+r = run('passwd lock selfa', env=XENV)
+ok(r.returncode == 0 and sorted(os.listdir(SCR)) == ['foreign', 'selfa'] and (SCR / 'selfa').read_bytes() == good,
+   'exported dir + system files: a real mutation neither prunes nor writes there', r.stderr + repr(os.listdir(SCR)))
+r = run('passwd -S', user='selfa')
+ok(r.returncode == 0 and r.stdout.startswith('selfa L '), 'exported dir + system files: system record current', r.stdout + r.stderr)
+r = run('passwd unlock selfa', env=XENV)
+r = run('passwd publish-status', env=XENV)
+ok(r.returncode == 0 and 'BASHOS_ACCOUNT_STATUS_DIR is ignored for /etc/passwd and /etc/shadow' in r.stderr and
+   sorted(os.listdir(SCR)) == ['foreign', 'selfa'], 'publish-status + system files: override ignored, said so', r.stderr)
+r = run('passwd -S', user='selfa', env=XENV)
+is_((r.returncode, r.stdout), (0, 'selfa P 2024-10-04 0 99999 7 -1\n'), 'reader + system files: reads the system directory')
+r = run('passwd published-status', user='selfa', env=XENV)
+is_((r.returncode, r.stdout), (0, 'selfa P 20000 0 99999 7 -1 -1\n'), 'published-status + system files: system directory')
+
+# ---- account names: the system rule, writer and reader alike -----------
+P0, S0 = (E / 'passwd').read_text(), (E / 'shadow').read_text()
+(E / 'passwd').write_text(P0 + 'web.adm:x:4107:100::/var/empty:/bin/bash\nhost$:x:4108:100::/var/empty:/bin/bash\n'
+                          '9999:x:4109:100::/var/empty:/bin/bash\nMix_Ed-1:x:4112:100::/var/empty:/bin/bash\n'
+                          'root:x:4111:100::/var/empty:/bin/bash\n')
+(E / 'shadow').write_text(S0 + 'web.adm:SENTINELNEWHASH:20000:-1:-1:-1:-1:-1:\nhost$:!SENTINELNEWHASH:20001:0:99999:7:::\n'
+                          '9999:SENTINELNEWHASH:20002:0:99999:7:::\nMix_Ed-1:SENTINELNEWHASH:20003:0:99999:7:::\n')
+os.chmod(E / 'shadow', 0o600)
+UIDS.update({'web.adm': (4107, 100), 'host$': (4108, 100), '9999': (4109, 100), 'Mix_Ed-1': (4112, 100), 'dupr': (4111, 100)})
+r = publish()
+is_(r.returncode, 1, 'names: an unsupported name fails the run')
+ok('account status: 9999: name not supported; not published' in r.stderr and 'partly published; 1 account not published' in r.stderr,
+   'names: the unsupported name is reported', r.stderr)
+ok({'web.adm', 'host$', 'Mix_Ed-1'} <= set(records()) and '9999' not in records() and 'root' not in records(),
+   'names: dotted, $-suffixed and mixed-case names published; all-digit and duplicate root not', repr(records()))
+for u in ('web.adm', 'host$', 'Mix_Ed-1'):
+    ru, rr = run('passwd -S', user=u), run(f"passwd -S '{u}'")
+    is_((ru.returncode, ru.stdout, ru.stderr), (0, rr.stdout, ''), f'names: {u} passwd -S same as root')
+is_(run('passwd -S', user='web.adm').stdout, 'web.adm P 2024-10-04 -1 -1 -1 -1\n', 'names: literal -1 fields shown as root shows them')
+r = run('passwd published-status web.adm', user='web.adm')
+is_((r.returncode, r.stdout), (0, 'web.adm P 20000 -1 -1 -1 -1 -1\n'), 'names: published-status for a dotted name')
+if BOX:
+    for u in ('web.adm', 'host$'):
+        ru, rr = chage(f"-l '{u}'", user=u), chage(f"-l '{u}'")
+        is_((ru.returncode, ru.stdout, ru.stderr), (0, rr.stdout, ''), f'names: {u} chage -l same as root')
+else:
+    for i in range(2):
+        ok(True, '# SKIP chage checks need --box')
+r = run('passwd -S', user='9999')
+ok(r.returncode == 1 and r.stdout == '' and r.stderr.rstrip().endswith('Permission denied'),
+   'names: unsupported name keeps the original refusal', r.stderr)
+r = run('passwd -S root', user='dupr')
+ok(r.returncode == 1 and r.stdout == '', 'names: a later duplicate root row gets nothing')
+(E / 'passwd').write_text(P0)
+(E / 'shadow').write_text(S0)
+os.chmod(E / 'shadow', 0o600)
+restore()
+ok(not ({'web.adm', 'host$', '9999', 'Mix_Ed-1'} & set(records())), 'names: records removed with the accounts')
+
 # ---- writers republish -------------------------------------------------
 def selfa_s():
     return run('passwd -S selfa', user='selfa')
@@ -427,6 +580,21 @@ ok(r.returncode == 0 and run('passwd -S', user='nopw').stdout.startswith('nopw N
 r = run('passwd delete badrow')
 ok(r.returncode == 0 and 'badrow' not in records(), 'passwd delete: record removed', r.stderr)
 ok(selfa_s().returncode == 0, 'passwd delete: other records current')
+
+# ordinary failures of the C mutators: the change is rolled back, the
+# snapshot relinked the shadow file, and the records are republished
+r = run('passwd unlock nopw')
+ok(r.returncode == 1 and selfa_s().returncode == 0, 'passwd unlock refused (empty password): records still current',
+   r.stderr + selfa_s().stderr)
+r = run('passwd -u starl')
+ok(r.returncode == 1 and run('passwd -S', user='starl').stdout.startswith('starl L '),
+   'passwd -u refused (*): records still current', r.stderr)
+(E / 'passwd').write_text((E / 'passwd').read_text() + 'noshad:x:4113:100::/var/empty:/bin/bash\n')
+r = run('passwd expire noshad')
+ok(r.returncode == 1 and selfa_s().returncode == 0, 'passwd expire without a shadow row fails: records still current',
+   r.stderr + selfa_s().stderr)
+(E / 'passwd').write_text(''.join(l + '\n' for l in (E / 'passwd').read_text().splitlines() if not l.startswith('noshad:')))
+restore()
 if BOX:
     r = chage('-M 60 -I 5 -E 2030-01-01 selfa')
     ok(r.returncode == 0, 'chage edit as root', r.stderr)
@@ -456,8 +624,69 @@ if BOX:
        r.stderr + selfa_s().stdout)
     # a writer run with fixture paths and no record directory override does not publish
 else:
-    for i in range(16):
+    for i in range(13):
         ok(True, '# SKIP account tool checks need --box')
+
+
+# ---- shell writers: the missed writers and ordinary failure paths ------
+if BOX:
+    # pwck removing an orphan shadow row
+    (E / 'shadow').write_text((E / 'shadow').read_text() + 'ghost:SENTINELBADHASH:19000:0:99999:7:::\n')
+    restore()
+    r = run(f'printf "y\\n" | "$BASH" {BOX}/pwck.sh -q')
+    ok('ghost' not in (E / 'shadow').read_text() and selfa_s().returncode == 0,
+       'pwck: orphan row removed, records republished', r.stderr + selfa_s().stderr)
+    r = run(f'"$BASH" {BOX}/pwck.sh -q -r')
+    ok(r.returncode == 0 and selfa_s().returncode == 0, 'pwck -r: no write, records still current', r.stderr)
+    # shadowconfig on: its final chown/chmod of shadow come after pwconv
+    # (passwd delete leaves badrow's gshadow line, which grpck -r rejects)
+    (E / 'gshadow').write_text(''.join(l + '\n' for l in (E / 'gshadow').read_text().splitlines()
+                                       if not l.startswith('badrow:')))
+    r = run(f'"$BASH" {BOX}/shadowconfig.sh on')
+    st = os.stat(E / 'shadow')
+    ok(r.returncode == 0 and (st.st_gid, oct(st.st_mode & 0o777)) == (42, '0o640'),
+       'shadowconfig on: shadow root:shadow 0640', r.stdout + r.stderr)
+    r1, r2 = selfa_s(), chage('-l selfa', user='selfa')
+    ok(r1.returncode == 0 and r1.stdout.startswith('selfa P ') and r2.returncode == 0,
+       'shadowconfig on: passwd -S and chage -l current', r1.stdout + r1.stderr + r2.stderr)
+    r = run(f'"$BASH" {BOX}/shadowconfig.sh on', env=failing('640 /etc/shadow '))
+    ok(r.returncode == 1 and 'injected: chmod' in r.stderr and selfa_s().returncode == 0,
+       'shadowconfig on, chmod fails after chown: records still current', r.stdout + r.stderr + selfa_s().stderr)
+    os.chown(E / 'shadow', 0, 0)
+    os.chmod(E / 'shadow', 0o600)
+    restore()
+    # useradd: the last rename fails, the installed files are rolled back
+    r = run(f'"$BASH" {BOX}/useradd.sh -u 4114 -g 100 -s /bin/bash failu', env=failing('/etc/gshadow '))
+    ok(r.returncode != 0 and 'injected: mv' in r.stderr and 'failu' not in (E / 'passwd').read_text() and
+       'failu' not in (E / 'shadow').read_text(), 'useradd rollback: account not added', r.stderr)
+    ok(selfa_s().returncode == 0 and 'failu' not in records(), 'useradd rollback: records republished', selfa_s().stderr)
+    # userdel: the last rename fails, the installed files are rolled back
+    r = tool('useradd', '-u 4114 -g 100 -s /bin/bash failu')
+    assert r.returncode == 0, r.stderr
+    r = run(f'"$BASH" {BOX}/userdel.sh failu', env=failing('/etc/gshadow '))
+    ok(r.returncode != 0 and 'injected: mv' in r.stderr and 'failu:' in (E / 'passwd').read_text(),
+       'userdel rollback: account kept', r.stderr)
+    UIDS['failu'] = (4114, 100)
+    ok(selfa_s().returncode == 0 and run('passwd -S', user='failu').returncode == 0,
+       'userdel rollback: records republished', selfa_s().stderr)
+    r = tool('userdel', 'failu')
+    ok(r.returncode == 0 and 'failu' not in records(), 'userdel: then removed', r.stderr)
+    # pwconv: shadow renamed in, then its chmod fails
+    r = run(f'"$BASH" {BOX}/pwconv.sh', env=failing('0600 /etc/shadow '))
+    ok(r.returncode == 1 and 'pwconv: failed to chmod /etc/shadow' in r.stderr and selfa_s().returncode == 0,
+       'pwconv: chmod fails after the rename: records republished', r.stderr + selfa_s().stderr)
+    os.chmod(E / 'shadow', 0o600)
+    restore()
+    # an exported fixture directory does not divert a shell tool's real refresh
+    (SCR / 'foreign').write_text('keep\n')
+    r = run(f'"$BASH" {BOX}/chage.sh -W 9 selfa', env=XENV)
+    ok(r.returncode == 0 and sorted(os.listdir(SCR)) == ['foreign', 'selfa'] and (SCR / 'selfa').read_bytes() == good,
+       'chage with an exported dir: nothing written or pruned there', r.stderr)
+    ok(' 9 ' in selfa_s().stdout, 'chage with an exported dir: system record current', selfa_s().stdout)
+    r = run(f'"$BASH" {BOX}/chage.sh -W 7 selfa')
+else:
+    for i in range(13):
+        ok(True, '# SKIP shell writer checks need --box')
 
 # concurrent writers: the cooperative lock serializes; the result is current
 procs = [subprocess.Popen([SHELL, '--norc', '-c', f'for i in 1 2 3 4 5; do passwd lock {u}; passwd unlock {u}; done'],
@@ -475,13 +704,17 @@ nacl = Path('/run/noacl')
 nacl.mkdir(mode=0o711)
 mounted = subprocess.run(['mount', '-t', 'ramfs', '-o', 'mode=0711', 'noacl', str(nacl)]).returncode == 0
 if mounted:
+    # fixture account files: an explicit directory is honoured only for those
     os.chmod(nacl, 0o711)
-    (nacl / 'stale').write_text('old\n')
-    r = run('passwd publish-status', env={'BASHOS_ACCOUNT_STATUS_DIR': str(nacl)})
+    fxcopy()
+    (nacl / 'stale').write_bytes(good)
+    (nacl / 'unrelated').write_text('old\n')
+    env = dict(FXENV, BASHOS_ACCOUNT_STATUS_DIR=str(nacl))
+    r = run('passwd publish-status', env=env)
     ok(r.returncode == 3 and 'no POSIX ACL support' in r.stderr, 'no ACL support: publish fails with the blocker',
        f'rc={r.returncode} {r.stderr}')
-    is_(sorted(os.listdir(nacl)), [], 'no ACL support: no record left, none widened')
-    r = run('passwd -S', user='selfa', env={'BASHOS_ACCOUNT_STATUS_DIR': str(nacl)})
+    is_(sorted(os.listdir(nacl)), ['unrelated'], 'no ACL support: no record left, none widened, unrelated file kept')
+    r = run('passwd -S', user='selfa', env=env)
     ok(r.returncode == 1 and r.stdout == '', 'no ACL support: user keeps the refusal')
 else:
     for i in range(3):
