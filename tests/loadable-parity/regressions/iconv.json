@@ -8,7 +8,8 @@
     "r78-a1-012: Cyrillic and CJK legacy charsets through the C library iconv.",
     "r97-a5-005: MACINTOSH and the EBCDIC code pages IBM037, IBM500, IBM1047 and EBCDIC-US, built in.",
     "r98-a5-006: IBM852, MAC-UK (MACCYRILLIC), IBM273 and ISO-2022-KR, built in.",
-    "r98-a5-007: GBK (CP936) and GB2312 (EUC-CN) as glibc's tables, euro at 80 in GBK."
+    "r98-a5-007: GBK (CP936) and GB2312 (EUC-CN) as glibc's tables, euro at 80 in GBK.",
+    "r98-a5-008: ISO-2022-JP output escapes once per character-set run."
   ],
   "exclusions": [
     "Only diagnostics are covered here; the reviewed suite in suites/ covers ordinary operation."
@@ -103,6 +104,18 @@
         "od"
       ],
       "script": "printf 'a\\342\\202\\254\\344\\270\\255\\n' > in\nfor cs in GBK CP936 MS936 WINDOWS-936 GB13000; do iconv -f UTF-8 -t $cs in > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nprintf 'a\\242\\343b' > a2e3\nrc=0; iconv -f GBK -t UTF-8 a2e3 || rc=$?; echo \" rc=$rc\"\nrc=0; iconv -c -f GBK -t UTF-8 a2e3 || rc=$?; echo \" rc=$rc\"\nprintf '\\241\\244\\241\\252\\n' > gb\nfor cs in GB2312 EUC-CN; do iconv -f $cs -t UTF-8 gb; iconv -f GBK -t UTF-8 gb; done\nprintf '\\342\\202\\254' > eur\nrc=0; iconv -f UTF-8 -t GB2312 eur || rc=$?; echo \"rc=$rc\"\niconv -f UTF-8 -t EUC-CN//TRANSLIT eur; echo\nnames=$(iconv -l)\nwhile IFS= read -r l; do case $l in GBK//|CP936//|MS936//|WINDOWS-936//|GB13000//|EUC-CN//|CN-GB//) echo \"$l\";; esac; done <<< \"$names\"",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "r98-iso2022jp-runs",
+      "kind": "parity",
+      "purpose": "r98-a5-008: ISO-2022-JP output switches set once per run (ESC $ B, ESC ( J, ESC ( B) and returns to ASCII at the end, also after an error, as glibc writes it.",
+      "requires": [
+        "iconv",
+        "od"
+      ],
+      "script": "printf 'abc \\346\\227\\245\\346\\234\\254\\350\\252\\236 x \\343\\202\\253\\343\\203\\212\\n' > in\nfor cs in ISO-2022-JP CSISO2022JP ISO2022JP; do iconv -f UTF-8 -t $cs in > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nprintf '\\302\\245a\\\\~\\342\\200\\276\\346\\227\\245a \\302\\245 \\357\\274\\274\\n' > ro\niconv -f UTF-8 -t ISO-2022-JP ro | od -An -tx1\nprintf '\\346\\227\\245\\346\\234\\254\\342\\202\\254' > bad\nrc=0; iconv -f UTF-8 -t ISO-2022-JP bad > o1 || rc=$?; od -An -tx1 o1; echo \"rc=$rc\"\nrc=0; iconv -c -f UTF-8 -t ISO-2022-JP bad > o2 || rc=$?; od -An -tx1 o2; echo \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "nonempty"
     }

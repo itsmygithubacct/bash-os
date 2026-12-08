@@ -16,7 +16,8 @@
  * through it one character at a time, and a charset the library reads but
  * cannot write (musl: GB18030, GBK, GB2312, BIG5, EUC-KR) is written from a table
  * inverted from its decoder. GBK (CP936) and GB2312 (EUC-CN) are cut down
- * to glibc's tables, with the euro at 80 in GBK. UTF-16, UCS-2 and UTF-32 input without a byte order mark is
+ * to glibc's tables, with the euro at 80 in GBK. ISO-2022-JP is written here
+ * from the library's EUC-JP, escaping once per character-set run as glibc does. UTF-16, UCS-2 and UTF-32 input without a byte order mark is
  * read little-endian, the host order glibc assumes on these targets. Names compare without case. FROM and TO default to the locale's
  * charset.
  *
@@ -279,7 +280,7 @@ typedef struct {
     int from, to, translit, ignore, omit, utf8_locale;
     int bom_done, in_order;      /* UTF-16/32 input: 1 big-endian, 2 little */
     int in_shift, out_shift, in_bits, out_bits;
-    int iso_out;                 /* ISO-2022 output set: 0 ASCII, else shifted */
+    int iso_out;                 /* ISO-2022 output set: 0 ASCII, else another */
     unsigned in_carry, out_carry, high_surrogate;
     FILE *out;
     int from_kind, to_kind;      /* CS_LIBC: BIC_K_* where glibc differs */
@@ -295,10 +296,11 @@ typedef struct {
 static const struct { const char *alias, *name; } bic_libc_aliases[] = {
     { "CP936", "GBK" }, { "MS936", "GBK" }, { "WINDOWS-936", "GBK" }, { "GB13000", "GBK" },
     { "EUC-CN", "GB2312" }, { "EUCCN", "GB2312" }, { "CSGB2312", "GB2312" }, { "CN-GB", "GB2312" },
+    { "CSISO2022JP", "ISO-2022-JP" }, { "ISO2022JP", "ISO-2022-JP" },
 };
 
 /* C library charsets whose tables are adjusted to glibc's. */
-enum { BIC_K_NONE, BIC_K_GBK, BIC_K_GB2312 };
+enum { BIC_K_NONE, BIC_K_GBK, BIC_K_GB2312, BIC_K_ISO2022JP };
 
 static int
 bic_libc_kind (const char *name)
@@ -315,6 +317,7 @@ bic_libc_kind (const char *name)
     k[n] = '\0';
     if (!strcmp (k, "gbk")) return BIC_K_GBK;
     if (!strcmp (k, "gb2312")) return BIC_K_GB2312;
+    if (!strcmp (k, "iso2022jp")) return BIC_K_ISO2022JP;
     return BIC_K_NONE;
 }
 
@@ -557,6 +560,56 @@ bic_utf7_encode (bic_state *st, uint32_t cp)
     return bic_put (st, out, n);
 }
 
+/* JIS X 0208 bytes (21-7E each) for CP from the C library's EUC-JP
+   encoder in ST->probe; 0 when it has none. glibc has 21 40 as U+FF3C,
+   which musl reads as a backslash and cannot write. */
+static unsigned
+bic_jis0208 (bic_state *st, uint32_t cp)
+{
+    unsigned char in[4] = { cp & 0xFF, (cp >> 8) & 0xFF, (cp >> 16) & 0xFF, cp >> 24 }, o[8];
+    char *ip = (char *) in, *op = (char *) o;
+    size_t il = 4, ol = sizeof o;
+    if (cp == 0xFF3C) return 0x2140;
+    iconv (st->probe, NULL, NULL, NULL, NULL);
+    if (iconv (st->probe, &ip, &il, &op, &ol) != 0 || il || sizeof o - ol != 2
+        || o[0] < 0xA1 || o[1] < 0xA1)
+        return 0;
+    return (unsigned) (o[0] & 0x7F) << 8 | (o[1] & 0x7F);
+}
+
+/* ISO-2022-JP as glibc writes it: an escape only when the character set
+   changes (musl's encoder wraps every character in ESC $ B ... ESC ( B).
+   Sets: 0 ASCII (ESC ( B), 1 JIS X 0201 Roman (ESC ( J), 2 JIS X 0208
+   (ESC $ B). JIS-Roman stays in force for the graphic characters it shares
+   with ASCII. */
+static int
+bic_iso2022jp_encode (bic_state *st, uint32_t cp)
+{
+    static const char esc[3][4] = { "\033(B", "\033(J", "\033$B" };
+    unsigned char b[8];
+    unsigned code;
+    int set;
+    size_t k = 0;
+    if (cp < 0x80 && st->iso_out == 1 && cp > 0x20 && cp < 0x7F && cp != 0x5C && cp != 0x7E) {
+        set = 1; code = cp;
+    } else if (cp < 0x80) {
+        set = 0; code = cp;
+    } else if (cp == 0xA5 || cp == 0x203E) {
+        set = 1; code = cp == 0xA5 ? 0x5C : 0x7E;
+    } else if ((code = bic_jis0208 (st, cp)))
+        set = 2;
+    else
+        return 1;
+    if (set != st->iso_out) {
+        memcpy (b, esc[set], 3);
+        k = 3;
+        st->iso_out = set;
+    }
+    if (set == 2) b[k++] = (unsigned char) (code >> 8);
+    b[k++] = (unsigned char) code;
+    return bic_put (st, b, k);
+}
+
 /* Encode one code point in TO. Returns 0, 1 if TO cannot hold it, -1 on a
    write error. */
 static int
@@ -646,6 +699,7 @@ bic_encode_one (bic_state *st, uint32_t cp)
         unsigned char o[32];
         char *ip, *op;
         size_t il, ol, r;
+        if (st->to_kind == BIC_K_ISO2022JP) return bic_iso2022jp_encode (st, cp);
         if (st->rev) {
             int k = bic_libc_rev_encode (st, cp, b);
             return k ? bic_put (st, b, (size_t) k) : 1;
@@ -883,6 +937,13 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         *used = n - il;
         if (ol == 0) {
             *cp = (uint32_t) o[0] | (uint32_t) o[1] << 8 | (uint32_t) o[2] << 16 | (uint32_t) o[3] << 24;
+            /* JIS X 0208 21 40 is U+FF3C in glibc, a backslash in musl.
+               The call may have consumed escapes around the character. */
+            if (st->from_kind == BIC_K_ISO2022JP && *cp == 0x5C) {
+                size_t j = 0;
+                while (j + 3 <= *used && p[j] == 0x1B) j += 3;
+                if (j + 2 <= *used && p[j] == 0x21 && p[j + 1] == 0x40) *cp = 0xFF3C;
+            }
             if ((st->from_kind == BIC_K_GBK || st->from_kind == BIC_K_GB2312) && *used == 2
                 && bic_gb_fix (st->from_kind, (unsigned) p[0] << 8 | p[1], cp)) {
                 *used = bic_gb_bad_len (st->from_kind, p, n);
@@ -1028,7 +1089,7 @@ bic_iso2022_end (bic_state *st)
 {
     if (!st->iso_out) return 0;
     st->iso_out = 0;
-    return bic_put (st, "\017", 1);
+    return st->to == CS_ISO2022KR ? bic_put (st, "\017", 1) : bic_put (st, "\033(B", 3);
 }
 
 static void
@@ -1189,8 +1250,10 @@ iconv_builtin (WORD_LIST *list)
         if (!st.rev) bad_to = 1;
     }
     if (!bad_to && st.to == CS_LIBC) {
-        st.ecd = iconv_open (st.to_name, "UTF-32LE");
-        if (st.ecd != (iconv_t) -1) st.probe = iconv_open (st.to_name, "UTF-32LE");
+        /* ISO-2022-JP is written here, with JIS X 0208 from EUC-JP. */
+        const char *enc = st.to_kind == BIC_K_ISO2022JP ? "EUC-JP" : st.to_name;
+        st.ecd = iconv_open (enc, "UTF-32LE");
+        if (st.ecd != (iconv_t) -1) st.probe = iconv_open (enc, "UTF-32LE");
         if (st.ecd == (iconv_t) -1 || st.probe == (iconv_t) -1) {
             /* No libc encoder: invert the decoder. */
             st.rcd = iconv_open ("UTF-32LE", st.to_name);
