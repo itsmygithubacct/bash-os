@@ -1,0 +1,88 @@
+#!/bin/bash
+# r97-a3-003: sed reads a pipe in peeked blocks. It read a pipe one byte
+# per read(2) call so that a quitting script leaves the rest for the next
+# reader (about 4 s per million lines). Now it peeks at a block (tee(2) on a
+# pipe, MSG_PEEK on a socket) and removes only the records the script has
+# read, so the next reader still starts right after them. Output written
+# for pipe input is buffered and flushed before each wait for input.
+set -u
+bash=$(readlink -f "${1:?built bash}")
+export LC_ALL=C
+d=$(mktemp -d /tmp/r97-a3-003.XXXXXX) || exit 1
+trap 'rm -rf "$d"' EXIT
+pass=0 fail=0
+ok() { echo "  PASS  $*"; pass=$((pass + 1)); }
+no() { echo "  FAIL  $*"; fail=$((fail + 1)); }
+SH() { "$bash" --noprofile --norc -c "PATH=; $1" sh "${@:2}"; }
+S() { "$bash" --noprofile --norc -c 'PATH=; sed "$@"' sed "$@"; }
+if ! "$bash" --noprofile --norc -c '[[ $(type -t sed) == builtin && $(type -t head) == builtin ]]' 2>/dev/null; then
+  echo 'SKIP: no sed and head builtins'; exit 0
+fi
+cd "$d" || exit 1
+seq 1000000 > n
+seq 100000 > small
+flat() { tr '\n' ' '; }
+
+# Read-call count where strace exists (a byte reader makes ~590,000 calls
+# on 100,000 lines), else a wall-clock bound on 1,000,000 lines.
+speed() {   # LABEL SED-ARGS...
+  local label=$1 c s e; shift
+  if command -v strace > /dev/null; then
+    cat small | strace -f -qq -e trace=read,readv,tee -o "$d/st" \
+      "$bash" --noprofile --norc -c 'PATH=; sed "$@"' sed "$@" > /dev/null
+    c=$(grep -c . "$d/st")
+    (( c < 2000 )) && ok "$label reads a pipe in blocks ($c calls)" || no "$label: $c read calls"
+  else
+    s=$(date +%s%N); cat n | S "$@" > /dev/null; e=$(date +%s%N)
+    (( (e - s) / 1000000 <= 1500 )) && ok "$label pipe within 1.5 s" || no "$label: $(( (e - s) / 1000000 )) ms"
+  fi
+}
+speed 'sed s/0/o/' s/0/o/
+speed 'sed -n 99999p' -n 99999p
+speed 'sed 99999q' 99999q
+speed "sed -n '\$p'" -n '$p'
+
+[[ $(cat n | S s/0/o/ | tail -n 2 | flat) == '999999 1o00000 ' ]] && ok 'sed s/0/o/ output' || no 's output'
+[[ $(cat n | S -n '$p') == 1000000 ]] && ok "sed -n '\$p' output" || no '$p output'
+
+# Exact consumption: the next reader starts after the records sed read.
+[[ $(cat n | SH 'sed 5000q > /dev/null; head -n 1') == 5001 ]] && ok 'sed 5000q leaves line 5001' \
+  || no "q boundary: $(cat n | SH 'sed 5000q > /dev/null; head -n 1')"
+[[ $(cat n | SH 'sed -n "\$!N;5000q" > /dev/null; head -n 1') == 5001 ]] && ok 'N then q boundary' || no 'N;q'
+[[ $(printf 'a\nb\nc\n' | SH 'sed "\$!q"; head -n 1' | flat) == 'a b ' ]] && ok '$ lookahead consumes nothing' \
+  || no '$ lookahead'
+mkfifo f
+seq 100000 > f &
+[[ $(SH 'sed 3q > /dev/null; sed 2q; head -n 1' < f | flat) == '4 5 6 ' ]] && ok 'FIFO boundaries' || no 'FIFO'
+wait
+long=$(head -c 200000 /dev/zero | tr '\0' x)
+len='{ IFS= read -r l; echo ${#l}; }'
+[[ $(printf '%s\n%s\nz\n' "$long" "$long" | SH "sed 1q | $len; sed 1q | $len; sed 1q") == $'200000\n200000\nz' ]] \
+  && ok 'records longer than a block' || no 'long records'
+[[ $(printf 'a\0b\0c\0' | SH 'sed -z 1q; sed -z ""' | tr '\0' .) == 'a.b.c.' ]] && ok 'sed -z boundary' || no '-z'
+[[ $(printf 'a\nb\nc' | S s/c/C/ | od -An -c | tr -s ' ') == ' a \n b \n C' ]] && ok 'unterminated last line' \
+  || no 'unterminated'
+# A command that may read the same pipe sees the data after the current record.
+[[ $(printf 'a\nb\nc\nd\n' | S '2r /dev/stdin' | flat) == 'a b c d ' ]] && ok 'r /dev/stdin' || no 'r /dev/stdin'
+# A socket is peeked too.
+if command -v python3 > /dev/null; then
+  got=$(python3 -I -c '
+import socket, subprocess, sys
+a, b = socket.socketpair()
+a.sendall(b"".join(b"%d\n" % i for i in range(1, 3001))); a.shutdown(socket.SHUT_WR)
+r = subprocess.run([sys.argv[1], "--noprofile", "--norc", "-c", "PATH=; sed 1500q > /dev/null; head -n 1"],
+                   stdin=b, capture_output=True)
+sys.stdout.write(r.stdout.decode())' "$bash")
+  [[ $got == 1501 ]] && ok 'socket boundary' || no "socket: $got"
+else
+  ok 'socket boundary (skipped: no python3)'
+fi
+# Output still follows input that arrives slowly.
+got=$(SECONDS=0; { printf 'a\n'; sleep 2; printf 'b\n'; } | S s/a/A/ | { IFS= read -r l; printf '%s %s' "$l" "$SECONDS"; } )
+[[ ${got%% *} == A && ${got##* } -lt 2 ]] && ok 'output not held until EOF' || no "live: $got"
+SH 'sed p > /dev/full' 2>/dev/null <<< a; rc=$?
+printf 'a\nb\n' | SH 'sed p > /dev/full' 2>/dev/null; rc2=$?
+[[ $rc == 4 && $rc2 == 4 ]] && ok 'write failure status 4' || no "full: $rc $rc2"
+
+echo "r97-a3-003: $pass passed, $fail failed"
+(( fail == 0 ))

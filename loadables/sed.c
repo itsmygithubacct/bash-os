@@ -98,6 +98,10 @@
 #if defined (__linux__)
 # include <sys/syscall.h>
 #endif
+#if defined (BASHSED_PORTABLE_PEEK) && !defined (BASHOS_PORTABLE_PEEK)
+# define BASHOS_PORTABLE_PEEK 1
+#endif
+#include "pipe-peek.h"
 
 #include <stdarg.h>
 
@@ -2977,12 +2981,120 @@ typedef struct {
     char *resolved;      /* --follow-symlinks name of the current operand */
     bs_output *out;
     FILE *buffered;
+    /* A peekable pipe or socket: pbuf[0..plen) is a copy of bytes still
+       queued in the input; pbuf[0..ppos) were already handed to the script
+       and are removed by bs_input_sync. */
+    bos_peek peek;
+    char *pbuf;
+    size_t plen, ppos;
 } bs_input;
+
+#define BS_PEEK_BUFSIZE 65536
+
+/* Remove the records the script has already read from a peeked input, so
+   the input position is exactly where an unbuffered reader would be. */
+static int
+bs_input_sync (bs_input *in)
+{
+    if (!in->pbuf || in->ppos == 0) return 0;
+    size_t keep = in->plen - in->ppos;
+    /* Slide the unread copy down and land the consumed bytes after it. */
+    memmove (in->pbuf, in->pbuf + in->ppos, keep);
+    if (bos_peek_consume (&in->peek, in->pbuf + keep, in->ppos) < 0) {
+        builtin_error ("%s: read error: %s", in->name, strerror (errno));
+        in->error = 4;
+        in->plen = in->ppos = 0;
+        return -1;
+    }
+    in->plen = keep;
+    in->ppos = 0;
+    return 0;
+}
+
+static void
+bs_input_unpeek (bs_input *in)
+{
+    if (!in->pbuf) return;
+    bs_input_sync (in);
+    bos_peek_close (&in->peek);
+    free (in->pbuf);
+    in->pbuf = NULL;
+    in->plen = in->ppos = 0;
+}
+
+/* Fill pbuf from the queued input; waits for data or EOF like read.
+   Returns the byte count, 0 at EOF, -1 on error or interrupt. */
+static ssize_t
+bs_input_fill (bs_input *in)
+{
+    if (bs_input_sync (in) < 0) return -1;
+    if (in->plen) return (ssize_t) in->plen;
+    if (in->buffered) {
+        errno = 0;
+        /* The buffer is a private duplicate of stdout. */
+        if (fflush (in->buffered) == EOF) { bs_output_failure (stdout, 0); return -1; }
+    }
+    for (;;) {
+        /* An interrupted wait is an input failure, not EOF: a pending `$`
+           must not match. The shell reports the signal. */
+        if (bs_interrupted ()) { in->error = 4; return -1; }
+        ssize_t n = bos_peek_bytes (&in->peek, in->pbuf, BS_PEEK_BUFSIZE);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            builtin_error ("%s: read error: %s", in->name, strerror (errno));
+            in->error = 4;
+            return -1;
+        }
+        in->plen = (size_t) n;
+        return n;
+    }
+}
+
+/* getdelim over a peeked input. Bytes after the returned record stay in
+   the input until the next read, so a quitting script leaves them for the
+   next reader. A record that is started is always read to its end, so
+   partial records are consumed as they arrive. */
+static ssize_t
+bs_input_getdelim (bs_input *in, char **line, size_t *cap)
+{
+    size_t have = 0;
+    for (;;) {
+        if (in->ppos == in->plen) {
+            ssize_t n = bs_input_fill (in);
+            if (n < 0) return -1;
+            if (n == 0) break;
+        }
+        char *start = in->pbuf + in->ppos;
+        size_t avail = in->plen - in->ppos;
+        char *end = memchr (start, bs_delim, avail);
+        size_t take = end ? (size_t) (end - start) + 1 : avail;
+        if (have + take + 1 > *cap) {
+            size_t want = *cap ? *cap : 128;
+            while (want < have + take + 1) want *= 2;
+            char *grown = realloc (*line, want);
+            if (!grown) {
+                builtin_error ("%s: read error: %s", in->name, strerror (ENOMEM));
+                in->error = 4;
+                return -1;
+            }
+            *line = grown; *cap = want;
+        }
+        memcpy (*line + have, start, take);
+        have += take;
+        in->ppos += take;
+        if (end) break;
+        if (bs_input_sync (in) < 0) return -1;
+    }
+    if (have == 0) return -1;
+    (*line)[have] = 0;
+    return (ssize_t) have;
+}
 
 static void
 bs_input_close (bs_input *in)
 {
     if (!in->fp) return;
+    bs_input_unpeek (in);
     if (ferror (in->fp) && !bs_interrupted ()) {
         builtin_error ("%s: read error: %s", in->name, strerror (errno));
         in->error = 4;
@@ -3028,9 +3140,18 @@ bs_input_open (bs_input *in)
         in->canonical = !in->seekable && isatty (fd)
             && tcgetattr (fd, &settings) == 0 && (settings.c_lflag & ICANON);
         if (!in->seekable && !in->canonical) setvbuf (in->fp, NULL, _IONBF, 0);
+        /* Pipes and sockets are read in peeked blocks instead of one byte
+           per system call (see bs_input_getdelim). */
+        if (!in->seekable && !in->canonical && bos_peek_open (&in->peek, fd)) {
+            in->pbuf = malloc (BS_PEEK_BUFSIZE);
+            in->plen = in->ppos = 0;
+            if (!in->pbuf) bos_peek_close (&in->peek);
+        }
         struct stat sb;
-        if (in->buffer_output && fstat (fd, &sb) == 0 && S_ISREG (sb.st_mode)
-            && fflush (stdout) == 0) {
+        /* A peeked pipe flushes this buffer before each peek that may wait,
+           so output still follows input that arrives slowly. */
+        if (in->buffer_output && fstat (fd, &sb) == 0
+            && (S_ISREG (sb.st_mode) || in->pbuf) && fflush (stdout) == 0) {
             int outfd = dup (STDOUT_FILENO);
             in->buffered = outfd < 0 ? NULL : fdopen (outfd, "w");
             if (in->buffered) in->out->fp = in->buffered;
@@ -3048,8 +3169,10 @@ bs_input_read (bs_input *in, char **line, size_t *cap)
         if (bs_interrupted () || in->error >= 4) return -1;
         if (ferror (in->out->fp)) { bs_io_error = 4; return -1; }
         if (!in->fp && !bs_input_open (in)) return -1;
-        ssize_t n = getdelim (line, cap, bs_delim, in->fp);
+        ssize_t n = in->pbuf ? bs_input_getdelim (in, line, cap)
+                             : getdelim (line, cap, bs_delim, in->fp);
         if (n >= 0) return n;
+        if (in->error >= 4) return -1;
         bs_input_close (in);
     }
 }
@@ -3062,6 +3185,10 @@ bs_input_peek (bs_input *in)
 {
     struct stat sb;
     int fd = fileno (in->fp);
+    if (in->pbuf) {
+        if (in->ppos < in->plen) return 0;
+        return bs_input_fill (in) > 0 ? 0 : EOF;
+    }
     if (!in->seekable && !in->canonical && fstat (fd, &sb) == 0) {
 #if defined (__linux__) && defined (SYS_tee) && !defined (BASHSED_PORTABLE_PEEK)
         if (S_ISFIFO (sb.st_mode)) {
@@ -3198,6 +3325,15 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
         {
             if (bs_interrupted ()) { bs_runtime_error = 1; goto done; }
             if (ferror (out->fp)) goto done;
+            /* r, R, e and s///e may reach the same pipe (/dev/stdin, a
+               child's inherited fd 0): remove what the script has read and
+               forget the peeked copy of the rest, which they may take. */
+            if (in->pbuf && in->plen
+                && (cmds[ci].kind == BS_E || cmds[ci].kind == BS_R
+                    || cmds[ci].kind == BS_BIGR || cmds[ci].s_exec)) {
+                if (bs_input_sync (in) < 0) { bs_runtime_error = 1; goto done; }
+                in->plen = 0;
+            }
             bs_cmd *c = &cmds[ci];
 
             if (bs_debug) bs_debug_command (c, "COMMAND: ", &debug_depth);

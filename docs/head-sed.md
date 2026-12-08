@@ -36,8 +36,12 @@ nonseekable input without reading one byte per system call: on a Linux pipe
 or FIFO it copies the queued bytes with `tee(2)` into a private pipe (a
 stream socket uses `MSG_PEEK`), finds the Nth delimiter in that block, and
 then reads exactly the bytes through it. A terminal or other nonseekable
-input that cannot be peeked uses unbuffered stdio. `sed` uses unbuffered
-stdio on nonseekable input for the same reason. Head byte counts use bounded
+input that cannot be peeked uses unbuffered stdio. `sed` peeks the same way
+but removes only the records the script has read, when it needs the next
+block, quits, or runs `r`, `R`, `e` or `s///e` (which may read the same
+pipe); its output for such input is buffered and flushed before each peek
+that may wait. If sed is killed by a signal, records it has already read
+from the current block can remain in the pipe. Head byte counts use bounded
 reads; tail exclusion consumes through EOF. Ownership follows the opened
 operand or duplicated stdin, even when opening a file reuses descriptor zero
 because shell stdin was closed. Closing that file must close descriptor zero;
@@ -110,10 +114,11 @@ The compatibility boundaries are:
   a shared descriptor. A canonical terminal EOF marker followed by already
   queued input is misclassified (the Linux terminal driver offers no
   nonconsuming way to see it); non-Linux kernels are unqualified.
-- Positive line-count `head` reads pipes, FIFOs and stream sockets in peeked
-  blocks of up to 64 KiB and stops exactly after line N. Avoiding read-ahead
-  still uses byte-at-a-time input syscalls for `head` on terminals and other
-  unpeekable input, and for ordinary `sed` input on pipes and terminals. Head byte
+- Positive line-count `head` and `sed` read pipes, FIFOs and stream sockets
+  in peeked blocks of up to 64 KiB and consume exactly the records they use.
+  Avoiding read-ahead still uses byte-at-a-time input syscalls for `head` on
+  terminals, for `sed` on non-canonical terminals, and for both on other
+  unpeekable input. Head byte
   counts read bounded blocks, and tail exclusion consumes the complete pipe
   using blocks. The historical regular-file benchmark does not measure pipe
   throughput.
