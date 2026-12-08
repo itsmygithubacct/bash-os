@@ -226,6 +226,23 @@ class LessPromptWidth(unittest.TestCase):
         self.assertEqual(run_less("less -m h f", [], self.root)[-1],
                          "h (file 1 of 2) (END) - Next: f")
 
+    # r97-c-004: a file shown again with :n, :p, :x or :e comes back at the
+    # page it was left at, as in less 668; ++CMD still moves it, and a
+    # file :d took off the list starts again at its top.
+    def test_files_shown_again_keep_their_page(self):
+        (self.root / "g").write_text("".join(f"{i}\n" for i in range(1, 51)))
+        expect = [("-M f g", ["G", ":n", ":p"], "L44", "f (file 1 of 2) lines 44-50/50 (END) - Next: g"),
+                  ("-M f g", ["20g", ":n", ":p"], "L20", "f (file 1 of 2) lines 20-26/50 50%"),
+                  ("-M f g", ["G", ":n", ":x"], "L44", "f (file 1 of 2) lines 44-50/50 (END) - Next: g"),
+                  ("-M f g", ["/L30\r", ":n", ":p"], "L30", "f (file 1 of 2) lines 30-36/50 71%"),
+                  ("-M f g", ["20g", ":n", ":e f\r"], "L20", "f (file 1 of 2) lines 20-26/50 50%"),
+                  ("-M ++3 f g", ["G", ":n", ":p"], "L3", "f (file 1 of 2) lines 3-9/50 14%"),
+                  ("-M f g", ["G", ":n", ":p", ":d", ":e f\r"], "L1", "f (file 2 of 2) lines 1-7/50 11%")]
+        for args, keys, top, prompt in expect:
+            with self.subTest(args=args, keys=keys):
+                rows = run_less(f"less {args}", keys, self.root)
+                self.assertEqual((rows[0], rows[-1]), (top, prompt[-COLS:]))
+
     def test_manual_page_keeps_its_title_row(self):
         rows = run_less("less page", [], self.root, env_extra={"BASHOS_MAN_PAGER": "1"})
         self.assertEqual(rows[0], "LS(1)        User Commands        LS(1)")

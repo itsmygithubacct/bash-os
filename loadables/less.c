@@ -2108,7 +2108,51 @@ typedef struct {
     int count, index;
     int owned;      /* names from here on were allocated (by :e) */
     char *prev;     /* the file shown before this one, for :e # */
+    struct bl_filepos { char *key; size_t line; } *pos;
+    int npos;       /* where each file shown before was left */
 } bl_files;
+
+/* The entry for PATH among the saved positions, or -1. Files are known
+   by their real path, as bl_files_find() knows them; KEYP gets the key. */
+static int
+bl_files_slot (const bl_files *f, const char *path, char **keyp)
+{
+    char *key = realpath (path, NULL);
+    if (!key) key = strdup (path);
+    int at = -1;
+    for (int i = 0; key && i < f->npos && at < 0; i++)
+        if (!strcmp (f->pos[i].key, key)) at = i;
+    if (keyp) *keyp = key;
+    else free (key);
+    return at;
+}
+
+/* The saved first line of PATH's last page, as less 668 keeps each
+   file's position for :n, :p, :x and :e of a file it has (r97-c-004).
+   With ADD a missing entry is made; NULL when there is none. */
+static size_t *
+bl_files_pos (bl_files *f, const char *path, int add)
+{
+    char *key = NULL;
+    int at = bl_files_slot (f, path, add ? &key : NULL);
+    if (at >= 0 || !key) { free (key); return at >= 0 ? &f->pos[at].line : NULL; }
+    struct bl_filepos *more = realloc (f->pos, (f->npos + 1UL) * sizeof *more);
+    if (!more) { free (key); return NULL; }
+    f->pos = more;
+    more[f->npos].key = key;
+    more[f->npos].line = 0;
+    return &more[f->npos++].line;
+}
+
+/* A file :d takes off the list starts at its top if it comes back. */
+static void
+bl_files_forget (bl_files *f, const char *path)
+{
+    int at = bl_files_slot (f, path, NULL);
+    if (at < 0) return;
+    free (f->pos[at].key);
+    f->pos[at] = f->pos[--f->npos];
+}
 
 /* The index of PATH in the list (the same name, or the same real path),
    or -1, as less 668 finds a file it already has. */
@@ -3530,9 +3574,13 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     }
     char last_pat[128] = "";
     int last_reverse = 0, last_multi = 0, last_wrap = 0;
-    /* The starting position: +G, +N, then -p/+/ PATTERN. */
+    /* The starting position: where the file was left when it was shown
+       before, then +G, +N, then -p/+/ PATTERN. */
     size_t found = SIZE_MAX;
     int hl_off = 0, seek_match = 0;   /* a search found FOUND: -S shifts to it */
+    size_t *saved = name ? bl_files_pos (files, name, 0) : NULL;
+    if (saved && ls->n)
+        top = *saved < ls->n ? *saved : ls->n - 1;
     if (o->start_end)
         top = ls->n > (size_t) rows ? ls->n - (size_t) rows : 0;
     else if (ls->n && o->start_line > 0)
@@ -4503,6 +4551,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                    (r80-a2-012); the only file stays. */
                 if (files->count < 2) { bl_write (tty, "\a"); continue; }
                 int at = files->index;
+                bl_files_forget (files, files->names[at]);
                 if (at >= files->owned) free (files->names[at]);
                 else files->owned--;
                 memmove (files->names + at, files->names + at + 1,
@@ -4983,6 +5032,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             }
         bl_hl_pat = NULL;
         fflush (stdout);
+    }
+    /* The page this file was left at, for when it is shown again. */
+    if (change_file && name && ls->n)
+    {
+        size_t *keep = bl_files_pos (files, name, 1);
+        if (keep) *keep = BL_FILE_LINE (ls, top < ls->n ? top : ls->n - 1);
     }
     free (enter); free (leave);
     free (filtered.v); free (filtered.len); free (filtered.num);
@@ -5841,6 +5896,8 @@ less_builtin (WORD_LIST *list)
         }
         files = pages.names;
         for (int i = pages.owned; i < pages.count; ++i) free (files[i]);
+        for (int i = 0; i < pages.npos; ++i) free (pages.pos[i].key);
+        free (pages.pos);
         free (pages.prev);
     } else {
         if (!nfiles && bl_copy_stream (stdin) < 0) rc = EXECUTION_FAILURE;
