@@ -317,8 +317,14 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
         int tgz = 0;
         if (o->decode) {
             if (!gzip_known_suffix(file, o->suffix, &cut, &tgz)) {
-                if (o->verbose || (!in_tree && !o->quiet)) builtin_error("%s: unknown suffix -- ignored", file);
-                rc = in_tree ? 0 : 2; goto done;
+                /* GNU gzip sets status 2 only with the warning: -q, or -r
+                   without -v, skips the file silently with status 0. */
+                rc = 0;
+                if (o->verbose || (!in_tree && !o->quiet)) {
+                    builtin_error("%s: unknown suffix -- ignored", file);
+                    rc = 2;
+                }
+                goto done;
             }
             /* -N: the stored name, in the input's directory. */
             const char *stored = strrchr(stored_name, '/');
