@@ -577,6 +577,15 @@ r = run('passwd expire selfa 19000')
 is_((r.returncode, selfa_s().stdout), (0, 'selfa P 2022-01-08 0 99999 7 -1\n'), 'passwd expire: republished')
 r = run('passwd -d nopw')
 ok(r.returncode == 0 and run('passwd -S', user='nopw').stdout.startswith('nopw NP '), 'passwd -d: republished', r.stderr)
+# aging options (r95-q-006): the shadow file keeps its mode and owner
+before = os.stat(E / 'shadow')
+r = run('passwd -n 2 -x 45 -w 6 -i 9 selfa')
+after = os.stat(E / 'shadow')
+is_((r.returncode, selfa_s().stdout.split()[3:]), (0, ['2', '45', '6', '9']), 'passwd -n/-x/-w/-i: republished')
+is_((after.st_mode, after.st_uid, after.st_gid), (before.st_mode, before.st_uid, before.st_gid),
+    'passwd -n/-x/-w/-i: shadow mode and owner kept')
+r = run('passwd --maxdays -1 --inactive -1 selfa')
+is_((r.returncode, selfa_s().stdout.split()[3:]), (0, ['2', '-1', '6', '-1']), 'passwd --maxdays/--inactive -1: republished')
 r = run('passwd delete badrow')
 ok(r.returncode == 0 and 'badrow' not in records(), 'passwd delete: record removed', r.stderr)
 ok(selfa_s().returncode == 0, 'passwd delete: other records current')
@@ -593,6 +602,9 @@ ok(r.returncode == 1 and run('passwd -S', user='starl').stdout.startswith('starl
 r = run('passwd expire noshad')
 ok(r.returncode == 1 and selfa_s().returncode == 0, 'passwd expire without a shadow row fails: records still current',
    r.stderr + selfa_s().stderr)
+r = run('passwd -x 30 noshad')
+ok(r.returncode == 1 and 'no shadow entry for noshad' in r.stderr and selfa_s().returncode == 0,
+   'passwd -x without a shadow row fails: records still current', r.stderr + selfa_s().stderr)
 (E / 'passwd').write_text(''.join(l + '\n' for l in (E / 'passwd').read_text().splitlines() if not l.startswith('noshad:')))
 restore()
 if BOX:

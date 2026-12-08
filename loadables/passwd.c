@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <limits.h>
 #include <pwd.h>
 #include <termios.h>
 #include <time.h>
@@ -1964,6 +1965,116 @@ bpw_unlock_cmd (WORD_LIST *args)
   return bpw_lock_transaction (args->word->word, 1);
 }
 
+/* Aging fields passwd -n/-x/-w/-i set (r95-q-006), in shadow field order
+   3..6.  -1 clears a field, as shadow-utils writes it. */
+enum { BPW_AGE_MIN, BPW_AGE_MAX, BPW_AGE_WARN, BPW_AGE_INACT, BPW_AGE_COUNT };
+
+typedef struct {
+  int set[BPW_AGE_COUNT];
+  long long value[BPW_AGE_COUNT];
+} bpw_aging;
+
+/* Rewrite USER's shadow row with the requested aging fields.  Like
+   shadow-utils passwd, the change also stamps the last-change day with
+   today, unless KEEP_LASTCHG (passwd -e has just set it to 0).  Every
+   other row and field is copied unchanged. */
+static int
+bpw_aging_change (const char *user, const bpw_aging *ag, int keep_lastchg)
+{
+  const char *path = bpw_shadow_path ();
+  FILE *in = fopen (path, "r");
+  if (!in) { builtin_error ("cannot open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+  struct stat st;
+  if (fstat (fileno (in), &st) < 0) { fclose (in); return EXECUTION_FAILURE; }
+  char tmp[512];
+  int fd = bpw_temp_open (path, tmp, sizeof tmp, st.st_mode & 07777);
+  if (fd < 0) { fclose (in); return EXECUTION_FAILURE; }
+  FILE *out = fdopen (fd, "w");
+  if (!out) { close (fd); unlink (tmp); fclose (in); return EXECUTION_FAILURE; }
+  long today = (long) (time (NULL) / 86400);
+  char *line = NULL; size_t cap = 0; ssize_t n; int found = 0, bad = 0;
+  size_t ulen = strlen (user);
+  while ((n = getline (&line, &cap, in)) >= 0)
+    {
+      char *c = memchr (line, ':', (size_t) n);
+      if (found || !c || (size_t) (c - line) != ulen || memcmp (line, user, ulen) != 0)
+        {
+          if (fwrite (line, 1, (size_t) n, out) != (size_t) n) bad = 1;
+          continue;
+        }
+      found = 1;
+      int newline = n > 0 && line[n - 1] == '\n';
+      if (newline) line[--n] = '\0';
+      if (memchr (line, '\0', (size_t) n))
+        { builtin_error ("malformed shadow entry for %s", user); bad = 1; break; }
+      char *field[9] = { NULL }, *rest = line;
+      int nf = 0;
+      while (rest && nf < 9)
+        field[nf++] = strsep (&rest, ":");
+      if (rest || nf < 2)
+        { builtin_error ("malformed shadow entry for %s", user); bad = 1; break; }
+      char num[BPW_AGE_COUNT][24], last[24];
+      if (!keep_lastchg)
+        {
+          snprintf (last, sizeof last, "%ld", today);
+          field[2] = last;
+        }
+      for (int i = 0; i < BPW_AGE_COUNT; i++)
+        if (ag->set[i])
+          {
+            if (ag->value[i] < 0) num[i][0] = '\0';
+            else snprintf (num[i], sizeof num[i], "%lld", ag->value[i]);
+            field[3 + i] = num[i];
+          }
+      for (int i = 0; i < 9; i++)
+        if (fprintf (out, "%s%s", i ? ":" : "", field[i] ? field[i] : "") < 0) bad = 1;
+      if (newline && fputc ('\n', out) == EOF) bad = 1;
+    }
+  if (ferror (in) || ferror (out)) bad = 1;
+  free (line);
+  if (fclose (in) != 0) bad = 1;
+  if (fflush (out) != 0 || fsync (fd) != 0) bad = 1;
+  if (fclose (out) != 0) bad = 1;
+  if (!bad && !found) builtin_error ("no shadow entry for %s", user);
+  if (bad || !found || rename (tmp, path) != 0)
+    { unlink (tmp); return EXECUTION_FAILURE; }
+  if (bpw_fsync_parent (path) != 0)
+    { builtin_error ("cannot sync %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+  return EXECUTION_SUCCESS;
+}
+
+/* The aging change under the account lock and shadow snapshot, as
+   bpw_lock_transaction does; republished whether committed or rolled back. */
+static int
+bpw_aging_transaction (const char *user, const bpw_aging *ag, int keep_lastchg)
+{
+  const char *paths[] = { bpw_shadow_path () };
+  bpw_dir_locks locks = { 0 };
+  int rc = EXECUTION_FAILURE;
+  int attempted = 0;   /* the snapshot links the files: ctime changes */
+  begin_unwind_frame ("passwd mutation lock");
+  add_unwind_protect (bpw_unlock_dirs, &locks);
+  if (bpw_lock_dirs (&locks, paths, 1) < 0)
+    { builtin_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
+  bpw_user existing;
+  if (!bpw_valid_user (user) || bpw_lookup_user (user, &existing, "/bin/bash") < 0)
+    { builtin_error ("user '%s' does not exist", user); goto done; }
+  bpw_snapshot snap[1] = { { .path = paths[0] } };
+  bpw_unwind_snapshot cleanup = { .snap = snap, .count = 1, .active = 1 };
+  add_unwind_protect (bpw_snapshot_unwind, &cleanup);
+  attempted = 1;
+  if (bpw_snapshot_all (snap, 1) < 0) { cleanup.active = 0; goto done; }
+  snap[0].touched = 1;
+  rc = bpw_aging_change (user, ag, keep_lastchg);
+  if (bpw_snapshot_finish (snap, 1, rc != EXECUTION_SUCCESS) < 0 && rc == EXECUTION_SUCCESS)
+    { builtin_error ("aging update committed but backup cleanup failed"); rc = EXECUTION_FAILURE; }
+  cleanup.active = 0;
+done:
+  run_unwind_frame ("passwd mutation lock");
+  if (attempted) bpw_republish ();   /* committed or rolled back */
+  return rc;
+}
+
 /* A same-named group is private only if its gid is the deleted user's
    primary gid and no other account or member still uses it. */
 static int
@@ -3309,36 +3420,214 @@ bpw_option_usage (void)
 }
 
 static int
+bpw_help (void)
+{
+  /* Debian's passwd --help starts with its usage line (guest pass 50,
+     G243); this builtin's own forms follow. */
+  puts ("Usage: passwd [options] [LOGIN]");
+  puts ("");
+  for (char **d = passwd_doc; *d; d++) puts (*d);
+  return EXECUTION_SUCCESS;
+}
+
+/* shadow-utils passwd's refusal of an option or its argument, exit 6
+   (E_BAD_ARG). */
+static int
+bpw_option_bad (void)
+{
+  fputs ("Usage: passwd [options] [LOGIN]\n"
+         "Try 'passwd --help' for more information.\n", stderr);
+  return 6;
+}
+
+/* A day count as shadow-utils passwd reads one: a C integer (decimal,
+   0x hex or 0 octal, optional sign), at least -1. */
+static int
+bpw_option_days (const char *arg, long long *out)
+{
+  char *end;
+  errno = 0;
+  long long v = strtoll (arg, &end, 0);
+  if (end == arg || *end || errno == ERANGE || v < -1 || v > LONG_MAX)
+    {
+      builtin_error ("invalid numeric argument '%s'", arg);
+      return -1;
+    }
+  *out = v;
+  return 0;
+}
+
+/* shadow-utils 4.17 long options, so an abbreviation is ambiguous or
+   unique as it is there; KEY 0 marks one this passwd does not provide. */
+static const struct { const char *name; int key; int has_arg; } bpw_long_options[] = {
+  { "all", 0, 0 }, { "delete", 'd', 0 }, { "expire", 'e', 0 }, { "help", 'h', 0 },
+  { "keep-tokens", 0, 0 }, { "inactive", 'i', 1 }, { "lock", 'l', 0 },
+  { "mindays", 'n', 1 }, { "quiet", 'q', 0 }, { "repository", 0, 1 },
+  { "root", 0, 1 }, { "prefix", 0, 1 }, { "status", 'S', 0 }, { "unlock", 'u', 0 },
+  { "warndays", 'w', 1 }, { "maxdays", 'x', 1 }, { "stdin", 0, 0 },
+};
+
+/* passwd [-S] [-l|-u|-d|-e] [-n MIN] [-x MAX] [-w WARN] [-i INACTIVE] [-q]
+   [LOGIN] in shadow-utils' syntax: clustered short options, attached or
+   separate arguments, unique long-option prefixes, --opt=ARG, operands in
+   any position and "--".  -S stands alone; one of -l/-u/-d/-e may be
+   combined with the aging options (r95-q-006). */
+static int
+bpw_options (WORD_LIST *list)
+{
+  int status = 0, quiet = 0;
+  char action = 0;
+  bpw_aging ag = { { 0 } };
+  const char *operand[2] = { NULL, NULL };
+  int noperands = 0, only_operands = 0;
+  for (WORD_LIST *w = list; w; w = w->next)
+    {
+      char *word = w->word->word;
+      if (only_operands || word[0] != '-' || !word[1])
+        {
+          if (noperands < 2) operand[noperands] = word;
+          noperands++;
+          continue;
+        }
+      if (!strcmp (word, "--")) { only_operands = 1; continue; }
+      for (char *c = word + 1; *c; c++)
+        {
+          int key, has_arg;
+          const char *arg = NULL;
+          char shown[3] = { '-', *c, 0 };
+          const char *display = shown;
+          if (word[1] == '-')
+            {
+              const char *name = word + 2, *eq = strchr (name, '=');
+              size_t len = eq ? (size_t) (eq - name) : strlen (name);
+              int match = -1, matches = 0;
+              for (size_t i = 0; i < sizeof bpw_long_options / sizeof bpw_long_options[0]; i++)
+                if (!strncmp (bpw_long_options[i].name, name, len))
+                  {
+                    if (strlen (bpw_long_options[i].name) == len) { match = (int) i; matches = 1; break; }
+                    match = (int) i; matches++;
+                  }
+              if (matches != 1)
+                {
+                  builtin_error (matches ? "option '--%.*s' is ambiguous" : "unrecognized option '--%.*s'",
+                                 (int) len, name);
+                  return bpw_option_bad ();
+                }
+              key = bpw_long_options[match].key;
+              has_arg = bpw_long_options[match].has_arg;
+              display = word;
+              if (!key)
+                {
+                  builtin_error ("option '--%s' is not supported", bpw_long_options[match].name);
+                  return bpw_option_bad ();
+                }
+              if (eq && !has_arg)
+                {
+                  builtin_error ("option '--%s' doesn't allow an argument", bpw_long_options[match].name);
+                  return bpw_option_bad ();
+                }
+              if (eq) arg = eq + 1;
+              c = word + strlen (word) - 1;   /* the whole word is consumed */
+            }
+          else
+            {
+              key = *c;
+              if (!strchr ("SludeqhnxwiakrRPs", key))
+                {
+                  builtin_error ("invalid option -- '%c'", key);
+                  return bpw_option_bad ();
+                }
+              if (strchr ("akrRPs", key))
+                {
+                  builtin_error ("option '-%c' is not supported", key);
+                  return bpw_option_bad ();
+                }
+              has_arg = strchr ("nxwi", key) != NULL;
+              if (has_arg && c[1]) { arg = c + 1; c = word + strlen (word) - 1; }
+            }
+          if (has_arg && !arg)
+            {
+              if (!w->next)
+                {
+                  if (word[1] == '-') builtin_error ("option '%s' requires an argument", display);
+                  else builtin_error ("option requires an argument -- '%c'", key);
+                  return bpw_option_bad ();
+                }
+              w = w->next;
+              arg = w->word->word;
+            }
+          switch (key)
+            {
+            case 'h': return bpw_help ();
+            case 'S': status = 1; break;
+            case 'q': quiet = 1; break;
+            case 'l': case 'u': case 'd': case 'e':
+              if (action && action != key)
+                {
+                  builtin_error ("only one of -l, -u, -d and -e can be used");
+                  return bpw_option_usage ();
+                }
+              action = (char) key;
+              break;
+            default:
+              {
+                int field = key == 'n' ? BPW_AGE_MIN : key == 'x' ? BPW_AGE_MAX :
+                            key == 'w' ? BPW_AGE_WARN : BPW_AGE_INACT;
+                if (bpw_option_days (arg, &ag.value[field]) < 0) return bpw_option_bad ();
+                ag.set[field] = 1;
+              }
+            }
+        }
+    }
+  int aging = ag.set[0] || ag.set[1] || ag.set[2] || ag.set[3];
+  if (noperands > 1 || (status && (action || aging)) || (!status && noperands == 0))
+    return bpw_option_usage ();
+  if (status)
+    {
+      if (noperands == 0) return bpw_status (NULL);
+      WORD_DESC wd = { .word = (char *) operand[0] };
+      WORD_LIST wl = { .next = NULL, .word = &wd };
+      return bpw_status (&wl);
+    }
+  if (!action && !aging)
+    {
+      builtin_error ("use `passwd change [LOGIN]' to change a password");
+      return bpw_option_usage ();
+    }
+  if (getuid ()) { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
+  const char *name = operand[0];
+  bpw_user target;
+  if (bpw_require_user (name, &target, 1) < 0) return EXECUTION_FAILURE;
+  WORD_DESC wd = { .word = (char *) name };
+  WORD_LIST wl = { .next = NULL, .word = &wd };
+  int rc = EXECUTION_SUCCESS;
+  switch (action)
+    {
+    case 'l': rc = bpw_lock_transaction (name, 0); break;
+    case 'u': rc = bpw_lock_transaction (name, 1); break;
+    case 'e': rc = bpw_expire_cmd (&wl); break;
+    case 'd':
+      rc = bpw_shadow_set_transaction (name, "", 0) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+      break;
+    }
+  if (rc != EXECUTION_SUCCESS || !aging) return rc;
+  rc = bpw_aging_transaction (name, &ag, action == 'e');
+  if (rc != EXECUTION_SUCCESS && action)
+    builtin_error ("the -%c change was made; the aging fields were not changed", action);
+  if (rc == EXECUTION_SUCCESS && !quiet)
+    { puts ("passwd: password changed."); fflush (stdout); }
+  return rc;
+}
+
+static int
 bpw_dispatch (WORD_LIST *list)
 {
   if (!list) { builtin_usage (); return EX_USAGE; }
   const char *cmd = list->word->word;
-  if (strcmp (cmd, "--help") == 0 || strcmp (cmd, "-h") == 0) {
-      char **d;
-      /* Debian's passwd --help starts with its usage line (guest pass 50,
-         G243); this builtin's own forms follow. */
-      puts ("Usage: passwd [options] [LOGIN]");
-      puts ("");
-      for (d = passwd_doc; *d; d++) puts (*d);
-      return EXECUTION_SUCCESS;
-  }
+  if (strcmp (cmd, "--help") == 0 || strcmp (cmd, "-h") == 0)
+    return bpw_help ();
   WORD_LIST *args = list->next;
-  if (!strcmp (cmd, "-S") || !strcmp (cmd, "--status"))
-    return args && args->next ? bpw_option_usage () : bpw_status (args);
-  if (!strcmp (cmd, "-l") || !strcmp (cmd, "--lock") ||
-      !strcmp (cmd, "-u") || !strcmp (cmd, "--unlock") ||
-      !strcmp (cmd, "-e") || !strcmp (cmd, "--expire") ||
-      !strcmp (cmd, "-d") || !strcmp (cmd, "--delete"))
-    {
-      if (!args || args->next) return bpw_option_usage ();
-      if (getuid ()) { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
-      bpw_user target;
-      if (bpw_require_user (args->word->word, &target, 1) < 0) return EXECUTION_FAILURE;
-      if (!strcmp (cmd, "-l") || !strcmp (cmd, "--lock")) return bpw_lock_cmd (args);
-      if (!strcmp (cmd, "-u") || !strcmp (cmd, "--unlock")) return bpw_unlock_cmd (args);
-      if (!strcmp (cmd, "-e") || !strcmp (cmd, "--expire")) return bpw_expire_cmd (args);
-      return bpw_shadow_set_transaction (args->word->word, "", 0) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-    }
+  if (cmd[0] == '-' && cmd[1]) return bpw_options (list);
   if (strcmp (cmd, "add") == 0) return bpw_add_cmd (args);
   if (strcmp (cmd, "add-fd") == 0) return bpw_add_fd_cmd (args);
   if (strcmp (cmd, "change") == 0) return bpw_change_cmd (args);
@@ -3418,6 +3707,10 @@ char *passwd_doc[] = {
   "        Print the password state and aging fields.",
   "    passwd -l|--lock|-u|--unlock|-e|--expire|-d|--delete USER",
   "        As root, lock, unlock, expire or clear the password.",
+  "    passwd [-n|--mindays MIN] [-x|--maxdays MAX] [-w|--warndays WARN]",
+  "           [-i|--inactive INACTIVE] [-q|--quiet] USER",
+  "        As root, set the shadow aging fields (-1 clears one), alone or",
+  "        with one of -l, -u, -d or -e.",
   "    passwd add USER [-u UID] [-g GID] [-d HOME] [-s SHELL]",
   "    passwd add-fd USER FD [-u UID] [-g GID] [-d HOME] [-s SHELL]",
   "    passwd change [USER]",

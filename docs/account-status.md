@@ -131,7 +131,8 @@ fallback to group or world read. A missing shadow file (after `pwunconv`)
 removes every record.
 
 After a `lock`, `unlock`, `expire`, `set`, `change`, `add`, `delete`,
-`-l`, `-u`, `-e` or `-d` run as root, the builtin republishes, whether
+`-l`, `-u`, `-e`, `-d` or an aging option (`-n`, `-x`, `-w`, `-i`) run
+as root, the builtin republishes, whether
 the change committed or was refused and rolled back (for example
 `unlock` of an empty or `*` password): the rollback snapshot hard-links
 the account files, which changes the shadow file's ctime either way. It
