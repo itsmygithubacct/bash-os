@@ -175,5 +175,32 @@ if [[ -x $GNU ]]; then
     || no "GNU short-x rc=$grc"
 fi
 
+# --- r with a/b/i moves an existing member next to the position member ---
+# Expected orders are GNU ar 2.44's, including its quirk of leaving the old
+# member unreplaced when its new slot is the one it already holds.
+pos_case(){ # ARGS... ; prints "order | b c" after r on [a.o b.o c.o]
+  local w=$d/pos; rm -rf "$w"; mkdir "$w"
+  printf a > "$w/a.o"; printf b > "$w/b.o"; printf c > "$w/c.o"
+  "$BX" -c 'PATH=; cd "$1"; ar rc l.a a.o b.o c.o' _ "$w" 2>/dev/null
+  printf B > "$w/b.o"; printf C > "$w/c.o"; printf d > "$w/d.o"; printf e > "$w/e.o"
+  "$BX" -c 'PATH=; cd "$1"; shift; ar "$@" || echo "rc=$?"
+    printf "%s " $(ar t l.a); printf "| %s %s" "$(ar p l.a b.o)" "$(ar p l.a c.o)"' _ "$w" "$@" 2>&1
+}
+pos_check(){ # EXPECTED ARGS...
+  local want=$1; shift
+  local got; got=$(pos_case "$@")
+  [[ $got == "$want" ]] && ok "ar $* -> $want" || no "ar $*: got '$got' want '$want'"
+}
+pos_check 'a.o c.o b.o | b C' rb b.o l.a c.o
+pos_check 'a.o c.o b.o | b C' ra a.o l.a c.o
+pos_check 'a.o c.o b.o | b C' ri b.o l.a c.o
+pos_check 'c.o d.o a.o b.o | b C' rb a.o l.a c.o d.o
+pos_check 'a.o e.o d.o c.o b.o | b C' ra a.o l.a c.o d.o e.o
+pos_check 'c.o b.o a.o | B c' ra c.o l.a a.o b.o
+pos_check 'a.o b.o c.o d.o | b C' rb zz.o l.a c.o d.o
+pos_check 'a.o b.o c.o | B c' ra b.o l.a b.o
+pos_check 'a.o b.o c.o | b c' rb b.o l.a b.o
+pos_check 'a.o b.o c.o | B C' r l.a c.o b.o
+
 echo "ar-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

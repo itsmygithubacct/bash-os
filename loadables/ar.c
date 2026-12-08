@@ -770,9 +770,10 @@ static int op_change(char op, const char *arch, WORD_LIST *files, const struct o
         }
         struct mem *in = inputs.v;
         if (rc == EXECUTION_SUCCESS) {
-            size_t at = insert_pos(o, &a);
             /* As GNU ar: each original member is replaced by the first
-               matching input at most once; other inputs are added. */
+               matching input at most once; other inputs are added. With
+               a/b/i each input, replaced or added, is spliced in next to
+               the position member as it stands at that point. */
             for (size_t k = 0; k < inputs.n; k++) {
                 long i = -1;
                 for (size_t j = 0; op == 'r' && j < a.n; j++)
@@ -780,14 +781,18 @@ static int op_change(char op, const char *arch, WORD_LIST *files, const struct o
                 if (i >= 0) {
                     if (o->update && in[k].file_mtime <= a.v[i].mtime) { a.v[i].fresh = 1; continue; }
                     if (o->verbose) printf("r - %s\n", in[k].name);
-                    mem_free(&a.v[i]);
-                    a.v[i] = in[k];
-                    a.v[i].fresh = 1;
-                    memset(&in[k], 0, sizeof in[k]);
+                    size_t at = o->relpos_mode ? insert_pos(o, &a) : (size_t)i + 1;
+                    /* GNU ar links the new member into the slot just before
+                       the old one and then unlinks that slot, so the old
+                       member stays where it is, unreplaced. */
+                    if (at == (size_t)i) continue;
+                    in[k].fresh = 1;
+                    if (arc_insert(&a, at, &in[k]) < 0) { rc = EXECUTION_FAILURE; break; }
+                    arc_remove(&a, at < (size_t)i ? (size_t)i + 1 : (size_t)i, NULL);
                 } else {
                     if (o->verbose) printf("a - %s\n", in[k].name);
                     in[k].fresh = 1;
-                    if (arc_insert(&a, op == 'q' ? a.n : at++, &in[k]) < 0) { rc = EXECUTION_FAILURE; break; }
+                    if (arc_insert(&a, op == 'q' ? a.n : insert_pos(o, &a), &in[k]) < 0) { rc = EXECUTION_FAILURE; break; }
                 }
             }
         }
