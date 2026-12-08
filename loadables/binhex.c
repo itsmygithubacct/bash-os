@@ -79,6 +79,8 @@
 #include "loadables.h"
 
 #include <sys/types.h>
+#include <sys/stat.h>
+#include <stdint.h>
 
 /* Largest value of the (64-bit) off_t, without relying on a typemax
    header that loadables do not see. */
@@ -292,6 +294,988 @@ binhex_decode (int in_fd, int out_fd)
   return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* Buffered byte input and output for the codec modes (-e, -x, -r).    */
+/* Read errors give status 2, write errors status 1.                   */
+
+#define BH_OUTSZ 65536
+
+struct bh_in
+{
+  int fd;
+  off_t limit;                  /* bytes still to read; -1: no limit */
+  size_t len, pos;
+  int eof;
+  unsigned char buf[BUFSZ];
+};
+
+struct bh_out
+{
+  int fd;
+  size_t len;
+  int err;
+  char buf[BH_OUTSZ];
+};
+
+/* Next byte of the input, -1 at the end, -2 on a read error. */
+static int
+bh_getc (struct bh_in *in)
+{
+  ssize_t n;
+  size_t want;
+
+  if (in->pos < in->len)
+    return in->buf[in->pos++];
+  if (in->eof)
+    return -1;
+  for (;;)
+    {
+      if (in->limit == 0)
+        {
+          in->eof = 1;
+          return -1;
+        }
+      want = BUFSZ;
+      if (in->limit > 0 && in->limit < (off_t) BUFSZ)
+        want = (size_t) in->limit;
+      n = read (in->fd, in->buf, want);
+      if (n < 0)
+        {
+          if (errno == EINTR) { QUIT; continue; }
+          builtin_error ("read: %s", strerror (errno));
+          in->eof = 1;
+          return -2;
+        }
+      if (n == 0)
+        {
+          in->eof = 1;
+          return -1;
+        }
+      if (in->limit > 0)
+        in->limit -= n;
+      in->len = (size_t) n;
+      in->pos = 1;
+      return in->buf[0];
+    }
+}
+
+static int
+bh_write_all (int fd, const char *p, size_t left)
+{
+  while (left > 0)
+    {
+      ssize_t w = write (fd, p, left);
+      if (w < 0)
+        {
+          if (errno == EINTR) { QUIT; continue; }
+          sh_wrerror ();
+          return 1;
+        }
+      p += w;
+      left -= (size_t) w;
+    }
+  return 0;
+}
+
+/* After a write error the buffer is only emptied: the rest of the
+   output is dropped, and the caller sees the error. */
+static int
+bh_flush (struct bh_out *out)
+{
+  if (!out->err && out->len > 0
+      && bh_write_all (out->fd, out->buf, out->len))
+    out->err = 1;
+  out->len = 0;
+  return out->err;
+}
+
+static inline void
+bh_putc (struct bh_out *out, int c)
+{
+  if (out->len >= BH_OUTSZ)
+    bh_flush (out);
+  out->buf[out->len++] = (char) c;
+}
+
+static void
+bh_putn (struct bh_out *out, const char *s, size_t n)
+{
+  while (n > 0)
+    {
+      size_t room;
+      if (out->len == BH_OUTSZ)
+        bh_flush (out);
+      room = BH_OUTSZ - out->len;
+      if (room > n)
+        room = n;
+      memcpy (out->buf + out->len, s, room);
+      out->len += room;
+      s += room;
+      n -= room;
+    }
+}
+
+static void
+bh_puts (struct bh_out *out, const char *s)
+{
+  bh_putn (out, s, strlen (s));
+}
+
+/* ------------------------------------------------------------------ */
+/* -e ENC: the RFC 4648 and basenc(1) encodings, as basenc.sh does     */
+/* them. Encoding wraps the text at -w COLS (0: one unterminated line). */
+/* Decoding drops newlines; other bytes outside the alphabet are       */
+/* invalid unless -i. Bytes decoded before an error are written; the   */
+/* status is then 4 and nothing is printed (the caller words it).      */
+
+#define BH_INVALID 4
+
+enum bh_enc { E_B64, E_B64URL, E_B32, E_B32HEX, E_B16, E_B2M, E_B2L, E_Z85 };
+
+static const struct { const char *name; enum bh_enc enc; } bh_encs[] = {
+  { "base64", E_B64 }, { "base64url", E_B64URL }, { "base32", E_B32 },
+  { "base32hex", E_B32HEX }, { "base16", E_B16 }, { "base2msbf", E_B2M },
+  { "base2lsbf", E_B2L }, { "z85", E_Z85 }, { NULL, E_B64 }
+};
+
+static const char *
+bh_alphabet (enum bh_enc e)
+{
+  switch (e)
+    {
+    case E_B64: return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    case E_B64URL: return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    case E_B32: return "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    case E_B32HEX: return "0123456789ABCDEFGHIJKLMNOPQRSTUV";
+    case E_B16: return "0123456789ABCDEF";
+    case E_Z85: return "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#";
+    default: return "01";
+    }
+}
+
+struct bh_wrap
+{
+  struct bh_out *out;
+  intmax_t wrap, col;
+};
+
+static inline void
+bh_wputc (struct bh_wrap *w, int c)
+{
+  bh_putc (w->out, c);
+  if (w->wrap > 0 && ++w->col == w->wrap)
+    {
+      bh_putc (w->out, '\n');
+      w->col = 0;
+    }
+}
+
+static int
+bh_encode (struct bh_in *in, struct bh_out *out, enum bh_enc e, intmax_t wrap)
+{
+  const char *a = bh_alphabet (e);
+  struct bh_wrap w = { out, wrap, 0 };
+  unsigned char g[5];
+  int c, r = 0, k;
+
+  if (e == E_Z85)
+    {
+      /* The whole input first: a length that is not a multiple of 4
+         is an error with no output. */
+      unsigned char *all = NULL;
+      size_t n = 0, cap = 0, i;
+      while ((c = bh_getc (in)) >= 0)
+        {
+          if (n == cap)
+            {
+              cap = cap ? cap * 2 : 65536;
+              all = (unsigned char *) xrealloc (all, cap);
+            }
+          all[n++] = (unsigned char) c;
+        }
+      if (c == -2 || n % 4 != 0)
+        {
+          free (all);
+          return c == -2 ? 2 : BH_INVALID;
+        }
+      for (i = 0; i < n; i += 4)
+        {
+          unsigned long v = ((unsigned long) all[i] << 24) | ((unsigned long) all[i + 1] << 16)
+                            | ((unsigned long) all[i + 2] << 8) | all[i + 3];
+          bh_wputc (&w, a[v / 52200625 % 85]);
+          bh_wputc (&w, a[v / 614125 % 85]);
+          bh_wputc (&w, a[v / 7225 % 85]);
+          bh_wputc (&w, a[v / 85 % 85]);
+          bh_wputc (&w, a[v % 85]);
+        }
+      free (all);
+    }
+  else
+    for (;;)
+      {
+        c = bh_getc (in);
+        if (c == -2)
+          return 2;
+        if (c >= 0)
+          {
+            if (e == E_B16)
+              {
+                bh_wputc (&w, a[c >> 4]);
+                bh_wputc (&w, a[c & 15]);
+                continue;
+              }
+            if (e == E_B2M || e == E_B2L)
+              {
+                for (k = 0; k < 8; k++)
+                  bh_wputc (&w, '0' + ((c >> (e == E_B2M ? 7 - k : k)) & 1));
+                continue;
+              }
+            g[r++] = (unsigned char) c;
+          }
+        if (e == E_B64 || e == E_B64URL)
+          {
+            if (r == 3 || (c < 0 && r > 0))
+              {
+                unsigned long v = ((unsigned long) g[0] << 16)
+                                  | ((r > 1 ? (unsigned long) g[1] : 0) << 8)
+                                  | (r > 2 ? g[2] : 0);
+                bh_wputc (&w, a[(v >> 18) & 63]);
+                bh_wputc (&w, a[(v >> 12) & 63]);
+                bh_wputc (&w, r > 1 ? a[(v >> 6) & 63] : '=');
+                bh_wputc (&w, r > 2 ? a[v & 63] : '=');
+                r = 0;
+              }
+          }
+        else if (r == 5 || (c < 0 && r > 0))
+          {
+            /* base32, base32hex: 5 bytes -> 8 characters. */
+            static const int nchars[6] = { 0, 2, 4, 5, 7, 8 };
+            uint64_t v = 0;
+            for (k = 0; k < 5; k++)
+              v = (v << 8) | (k < r ? g[k] : 0);
+            for (k = 0; k < 8; k++)
+              bh_wputc (&w, k < nchars[r] ? a[(v >> (35 - 5 * k)) & 31] : '=');
+            r = 0;
+          }
+        if (c < 0)
+          break;
+      }
+  if (w.wrap > 0 && w.col > 0)
+    bh_putc (out, '\n');
+  return bh_flush (out);
+}
+
+struct bh_dec
+{
+  enum bh_enc e;
+  struct bh_out *out;
+  int q, bits, qn, qv[8];
+  int bad, stopped, last;
+  unsigned long acc;
+  int nacc;
+};
+
+/* Is P data characters a valid final quantum? */
+static int
+bh_valid (const struct bh_dec *d, int p)
+{
+  if (d->q == 4)
+    return p == 2 || p == 3;
+  return p == 2 || p == 4 || p == 5 || p == 7;
+}
+
+/* Write the bytes of the first P data values of the quantum; 0 when
+   bits are left over that are not zero. */
+static int
+bh_qbytes (struct bh_dec *d, int p)
+{
+  unsigned long acc = 0;
+  int nb = 0, k;
+
+  for (k = 0; k < p; k++)
+    {
+      acc = (acc << d->bits) | (unsigned long) d->qv[k];
+      nb += d->bits;
+      if (nb >= 8)
+        {
+          nb -= 8;
+          bh_putc (d->out, (int) ((acc >> nb) & 255));
+          acc &= (1UL << nb) - 1;
+        }
+    }
+  return acc == 0;
+}
+
+static int
+bh_lead (const struct bh_dec *d)
+{
+  int p;
+  for (p = 0; p < d->qn && d->qv[p] >= 0; p++)
+    ;
+  return p;
+}
+
+/* One alphabet value: 0.., -1 for '=' padding, -2 for a stray byte. */
+static void
+bh_sym (struct bh_dec *d, int s)
+{
+  int p, k;
+
+  d->last = s;
+  if (d->stopped)
+    return;
+  switch (d->e)
+    {
+    case E_B64: case E_B64URL: case E_B32: case E_B32HEX:
+      if (s == -2)
+        {
+          d->bad = d->stopped = 1;
+          return;
+        }
+      d->qv[d->qn++] = s;
+      if (d->qn < d->q)
+        return;
+      p = bh_lead (d);
+      if (p == d->q)
+        {
+          bh_qbytes (d, p);
+          d->qn = 0;
+          return;
+        }
+      if (!bh_qbytes (d, p))
+        d->bad = 1;
+      for (k = p; k < d->q; k++)
+        if (d->qv[k] != -1)
+          d->bad = 1;
+      if (!bh_valid (d, p))
+        d->bad = 1;
+      d->qn = 0;
+      if (d->bad)
+        d->stopped = 1;
+      return;
+    case E_B16: case E_B2M: case E_B2L: case E_Z85:
+      if (s < 0)
+        {
+          d->bad = d->stopped = 1;
+          return;
+        }
+      if (d->e == E_B16)
+        {
+          d->acc = (d->acc << 4) | (unsigned long) s;
+          if (++d->nacc == 2)
+            {
+              bh_putc (d->out, (int) d->acc);
+              d->acc = 0, d->nacc = 0;
+            }
+        }
+      else if (d->e == E_Z85)
+        {
+          d->acc = d->acc * 85 + (unsigned long) s;
+          if (++d->nacc == 5)
+            {
+              if (d->acc > 4294967295UL)
+                {
+                  d->bad = d->stopped = 1;
+                  return;
+                }
+              bh_putc (d->out, (int) ((d->acc >> 24) & 255));
+              bh_putc (d->out, (int) ((d->acc >> 16) & 255));
+              bh_putc (d->out, (int) ((d->acc >> 8) & 255));
+              bh_putc (d->out, (int) (d->acc & 255));
+              d->acc = 0, d->nacc = 0;
+            }
+        }
+      else
+        {
+          if (d->e == E_B2M)
+            d->acc = (d->acc << 1) | (unsigned long) s;
+          else
+            d->acc |= (unsigned long) s << d->nacc;
+          if (++d->nacc == 8)
+            {
+              bh_putc (d->out, (int) d->acc);
+              d->acc = 0, d->nacc = 0;
+            }
+        }
+      return;
+    }
+}
+
+static int
+bh_decode (struct bh_in *in, struct bh_out *out, enum bh_enc e, int ignore)
+{
+  signed char dec[256];
+  const char *a = bh_alphabet (e);
+  struct bh_dec d;
+  int c, i, padded;
+
+  memset (&d, 0, sizeof d);
+  d.e = e;
+  d.out = out;
+  d.q = (e == E_B64 || e == E_B64URL) ? 4 : 8;
+  d.bits = d.q == 4 ? 6 : 5;
+  memset (dec, -1, sizeof dec);
+  for (i = 0; a[i]; i++)
+    dec[(unsigned char) a[i]] = (signed char) i;
+  if (e == E_B16)
+    for (i = 10; i < 16; i++)
+      dec['a' + i - 10] = (signed char) i;
+  else if (e == E_B32HEX)
+    {
+      /* GNU also reads W-Z with their standard base32 values. */
+      dec['W'] = 22; dec['X'] = 23; dec['Y'] = 24; dec['Z'] = 25;
+    }
+  padded = e == E_B64 || e == E_B64URL || e == E_B32 || e == E_B32HEX;
+
+  while ((c = bh_getc (in)) >= 0)
+    {
+      if (c == '\n')
+        continue;
+      if (dec[c] >= 0)
+        bh_sym (&d, dec[c]);
+      else if (padded && c == '=')
+        bh_sym (&d, -1);
+      else if (!ignore)
+        bh_sym (&d, -2);
+    }
+  if (c == -2)
+    {
+      bh_flush (out);
+      return 2;
+    }
+
+  if (padded && d.qn > 0)
+    {
+      /* A final partial quantum (at the end, or before a stray byte). */
+      int p = bh_lead (&d);
+      if ((e == E_B32 || e == E_B32HEX) && d.last == -1)
+        d.bad = 1;      /* base32 writes nothing of it after '=' padding */
+      else if (p < d.qn)
+        {
+          bh_qbytes (&d, p);    /* unfinished padding: keep the bytes */
+          d.bad = 1;
+        }
+      else if (!bh_qbytes (&d, p) || !bh_valid (&d, p))
+        d.bad = 1;
+    }
+  else if (!padded && d.nacc > 0)
+    d.bad = 1;
+  if (bh_flush (out))
+    return 1;
+  return d.bad ? BH_INVALID : 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* -x FLAGS: the xxd forward dump (xxd.sh's layout). FLAGS letters:    */
+/* u upper-case hex, d decimal offsets, a autoskip, b bits, E EBCDIC   */
+/* text column, e little-endian groups, p plain hex, i C-include body  */
+/* ('-' for none). -c COLS, -g GROUP as xxd.sh resolved them; -o ADDR  */
+/* is the offset shown for the first byte; -t VAR receives the number  */
+/* of bytes dumped.                                                    */
+
+static const char bh_ebcdic[257] =
+  "................................"
+  "................................"
+  " ...........<(+|&.........!$*);~"
+  "-/.........,%_>?.........`:#@'=\""
+  ".abcdefghi.......jklmnopqr^....."
+  "..stuvwxyz...[...............].."
+  "{ABCDEFGHI......}JKLMNOPQR......"
+  "\\.STUVWXYZ......0123456789......";
+
+struct bh_xxd
+{
+  int upper, decimal, autoskip, bits, ebcdic, le, plain, cinc;
+  intmax_t cols, group, addr;
+};
+
+/* xxd's autoskip: the first all-zero row of a run prints, the last is
+   kept and printed before the next other row (or at the end), and the
+   rows between become one '*' line. */
+struct bh_skip
+{
+  intmax_t zseen;
+  char *zline;
+  size_t zlen;
+};
+
+static void
+bh_xline (struct bh_out *out, struct bh_skip *s, const char *l, size_t len, int nz)
+{
+  if (!nz && s->zseen == 1)
+    {
+      memcpy (s->zline, l, len);
+      s->zlen = len;
+    }
+  if (nz || s->zseen++ == 0)
+    {
+      if (nz)
+        {
+          if (nz < 0)
+            s->zseen--;
+          if (s->zseen == 2)
+            {
+              bh_putn (out, s->zline, s->zlen);
+              bh_putc (out, '\n');
+            }
+          if (s->zseen > 2)
+            bh_puts (out, "*\n");
+        }
+      if (nz >= 0 || s->zseen > 0)
+        {
+          bh_putn (out, l, len);
+          bh_putc (out, '\n');
+        }
+      if (nz)
+        s->zseen = 0;
+    }
+}
+
+static int
+bh_xxd_dump (struct bh_in *in, struct bh_out *out, const struct bh_xxd *x,
+             intmax_t *total)
+{
+  const char *hx = x->upper ? "0123456789ABCDEF" : "0123456789abcdef";
+  unsigned char *row;
+  char *line, text[256];
+  size_t ll = 0, linesz;
+  intmax_t tot = 0, cn, k;
+  struct bh_skip skip = { 0, NULL, 0 };
+  int c = 0, v;
+
+  for (v = 0; v < 256; v++)
+    text[v] = x->ebcdic ? bh_ebcdic[v] : (v >= 32 && v < 127 ? (char) v : '.');
+
+  if (x->plain && x->cols == 0)
+    {
+      while ((c = bh_getc (in)) >= 0)
+        {
+          bh_putc (out, hx[c >> 4]);
+          bh_putc (out, hx[c & 15]);
+          tot++;
+        }
+      bh_putc (out, '\n');
+      *total = tot;
+      bh_flush (out);
+      return c == -2 ? 2 : out->err;
+    }
+  if (x->cinc)
+    {
+      while ((c = bh_getc (in)) >= 0)
+        {
+          if (tot == 0)
+            bh_puts (out, "  ");
+          else if (tot % x->cols == 0)
+            bh_puts (out, ",\n  ");
+          else
+            bh_puts (out, ", ");
+          if (x->bits)
+            {
+              bh_puts (out, "0b");
+              for (k = 7; k >= 0; k--)
+                bh_putc (out, '0' + ((c >> k) & 1));
+            }
+          else
+            {
+              bh_puts (out, x->upper ? "0X" : "0x");
+              bh_putc (out, hx[c >> 4]);
+              bh_putc (out, hx[c & 15]);
+            }
+          tot++;
+        }
+      if (tot)
+        bh_putc (out, '\n');
+      *total = tot;
+      bh_flush (out);
+      return c == -2 ? 2 : out->err;
+    }
+
+  if (x->plain)
+    {
+      intmax_t col = 0;
+      while ((c = bh_getc (in)) >= 0)
+        {
+          bh_putc (out, hx[c >> 4]);
+          bh_putc (out, hx[c & 15]);
+          tot++;
+          if (++col == x->cols)
+            {
+              bh_putc (out, '\n');
+              col = 0;
+            }
+        }
+      if (col > 0)
+        bh_putc (out, '\n');
+      *total = tot;
+      bh_flush (out);
+      return c == -2 ? 2 : out->err;
+    }
+
+  row = (unsigned char *) xmalloc ((size_t) x->cols);
+  linesz = (size_t) x->cols * 10 + 64;
+  line = (char *) xmalloc (linesz);
+  skip.zline = (char *) xmalloc (linesz);
+  for (;;)
+    {
+      for (cn = 0; cn < x->cols && (c = bh_getc (in)) >= 0; cn++)
+        row[cn] = (unsigned char) c;
+      if (cn == 0)
+        break;
+      if (x->decimal)
+        ll = (size_t) snprintf (line, 64, "%08jd:", (intmax_t) (x->addr + tot));
+      else
+        ll = (size_t) snprintf (line, 64, "%08jx:", (uintmax_t) (x->addr + tot));
+      if (x->le)
+        {
+          size_t alen = ll, grplen = (size_t) (2 * x->group + 1);
+          size_t tcol = alen + 2 + grplen * (size_t) ((x->cols + x->group - 1) / x->group);
+          memset (line + alen, ' ', tcol + (size_t) cn - alen);
+          for (k = 0; k < cn; k++)
+            {
+              size_t xs = (size_t) (k ^ (x->group - 1));
+              size_t cpos = alen + 1 + (grplen * xs) / (size_t) x->group;
+              line[cpos] = hx[row[k] >> 4];
+              line[cpos + 1] = hx[row[k] & 15];
+              line[tcol + (size_t) k] = text[row[k]];
+            }
+          ll = tcol + (size_t) cn;
+        }
+      else
+        {
+          line[ll++] = ' ';
+          for (k = 0; k < x->cols; k++)
+            {
+              if (k < cn)
+                {
+                  if (x->bits)
+                    {
+                      for (v = 7; v >= 0; v--)
+                        line[ll++] = '0' + ((row[k] >> v) & 1);
+                    }
+                  else
+                    {
+                      line[ll++] = hx[row[k] >> 4];
+                      line[ll++] = hx[row[k] & 15];
+                    }
+                }
+              else
+                {
+                  memset (line + ll, ' ', x->bits ? 8 : 2);
+                  ll += x->bits ? 8 : 2;
+                }
+              if ((k + 1) % x->group == 0 || k == x->cols - 1)
+                line[ll++] = ' ';
+            }
+          line[ll++] = ' ';
+          for (k = 0; k < cn; k++)
+            line[ll++] = text[row[k]];
+        }
+      if (!x->autoskip)
+        {
+          bh_putn (out, line, ll);
+          bh_putc (out, '\n');
+        }
+      else
+        {
+          /* A short last row always prints, as in xxd. */
+          int nz = 0;
+          if (cn < x->cols)
+            nz = 1;
+          for (k = 0; k < cn && !nz; k++)
+            if (row[k])
+              nz = 1;
+          bh_xline (out, &skip, line, ll, nz);
+        }
+      tot += cn;
+      if (cn < x->cols)
+        break;
+    }
+  /* xxd flushes a held zero row after a final full row. */
+  if (x->autoskip && tot % x->cols == 0)
+    bh_xline (out, &skip, line, tot ? ll : 0, -1);
+  free (row);
+  free (line);
+  free (skip.zline);
+  *total = tot;
+  bh_flush (out);
+  return c == -2 ? 2 : out->err;
+}
+
+/* ------------------------------------------------------------------ */
+/* -r FLAGS: xxd -r (xxd.sh's port of xxd's reader). FLAGS: p plain    */
+/* hex, b bits dump, '-' neither. -c COLS bytes per line, -o BASE is   */
+/* added to every offset. Output goes to -O FILE (patched in place, not */
+/* truncated) or standard output. A seekable output is written at the  */
+/* offsets; any other is written in order with gaps zero-filled, and   */
+/* an offset before the data written stops the input: status 5.        */
+
+#define BH_SEEKBACK 5
+
+struct bh_rev
+{
+  int plain, bits, seekable, failed;
+  intmax_t cols, base, have, want, hi, p;
+  int ign, n1, n2, n3, bb, bcnt;
+  int fd;
+  off_t origin;                 /* seekable: file offset of position 0 */
+  intmax_t cur;                 /* sequential: bytes written so far */
+  struct bh_out *out;
+  int err;
+  intmax_t runat;               /* seekable: position of run[0] */
+  size_t runlen;
+  unsigned char run[BH_OUTSZ];
+};
+
+/* Seekable output: write the pending run of consecutive bytes. */
+static void
+bh_rev_flushrun (struct bh_rev *r)
+{
+  size_t done = 0;
+  while (done < r->runlen && !r->err)
+    {
+      ssize_t w = pwrite (r->fd, r->run + done, r->runlen - done,
+                          r->origin + (off_t) r->runat + (off_t) done);
+      if (w < 0 && errno == EINTR) { QUIT; continue; }
+      if (w <= 0)
+        {
+          sh_wrerror ();
+          r->err = 1;
+          break;
+        }
+      done += (size_t) w;
+    }
+  r->runlen = 0;
+}
+
+static void
+bh_rev_put (struct bh_rev *r, int byte)
+{
+  if (r->err)
+    return;
+  if (r->seekable)
+    {
+      if (r->runlen > 0
+          && (r->runlen == sizeof r->run || r->have != r->runat + (intmax_t) r->runlen))
+        bh_rev_flushrun (r);
+      if (r->runlen == 0)
+        r->runat = r->have;
+      r->run[r->runlen++] = (unsigned char) byte;
+      return;
+    }
+  while (r->cur < r->have)
+    {
+      bh_putc (r->out, 0);
+      r->cur++;
+    }
+  bh_putc (r->out, byte);
+  r->cur++;
+}
+
+/* Position before data; 0 when the output cannot go back there (a pipe,
+   or before the start of the output, as xxd's fseek fails there). */
+static int
+bh_rev_seek (struct bh_rev *r)
+{
+  intmax_t t = r->base + r->want;
+  if (t == r->have)
+    return 1;
+  if (r->seekable && t >= 0)
+    r->have = t;
+  else if (t < r->have)
+    {
+      r->failed = 1;
+      return 0;
+    }
+  else
+    {
+      if (t > r->hi)
+        r->hi = t;
+      r->have = t;
+    }
+  return 1;
+}
+
+static void
+bh_rev_eol (struct bh_rev *r)
+{
+  if (!r->plain)
+    r->want = 0;
+  r->p = r->cols;
+  r->ign = 1;
+}
+
+static void
+bh_rev_wrote (struct bh_rev *r)
+{
+  r->have++;
+  r->want++;
+  if (r->have > r->hi)
+    r->hi = r->have;
+}
+
+/* One character; 0 go on, 1 skip the rest of the line, 2 stop. */
+static int
+bh_rev_char (struct bh_rev *r, int c)
+{
+  if (r->bits)
+    {
+      r->n1 = hexval (c);
+      if (r->n1 == -1 && r->ign)
+        return 0;
+      if (c == '0')
+        r->bb = (r->bb << 1) & 255, r->bcnt++;
+      else if (c == '1')
+        r->bb = ((r->bb << 1) | 1) & 255, r->bcnt++;
+      r->ign = 0;
+      if (r->p >= r->cols)
+        {
+          if (r->n1 < 0)
+            r->p = 0, r->bcnt = 0;
+          else
+            r->want = (intmax_t) (((uintmax_t) r->want << 4) | (uintmax_t) r->n1);
+          return 0;
+        }
+      if (!bh_rev_seek (r))
+        return 2;
+      if (r->bcnt == 8)
+        {
+          bh_rev_put (r, r->bb);
+          bh_rev_wrote (r);
+          r->bb = 0, r->bcnt = 0;
+          if (++r->p >= r->cols)
+            return 1;
+        }
+      if (c == '\n')
+        bh_rev_eol (r);
+      return 0;
+    }
+  if (r->plain && (c == ' ' || c == '\n' || c == '\t'))
+    return 0;
+  r->n3 = r->n2;
+  r->n2 = r->n1;
+  r->n1 = hexval (c);
+  if (r->n1 == -1 && r->ign)
+    return 0;
+  r->ign = 0;
+  if (!r->plain && r->p >= r->cols)
+    {
+      if (r->n1 < 0)
+        r->p = 0;
+      else
+        r->want = (intmax_t) (((uintmax_t) r->want << 4) | (uintmax_t) r->n1);
+      return 0;
+    }
+  if (!bh_rev_seek (r))
+    return 2;
+  if (r->n2 >= 0 && r->n1 >= 0)
+    {
+      bh_rev_put (r, (r->n2 << 4) | r->n1);
+      bh_rev_wrote (r);
+      r->n1 = -1;
+      if (!r->plain && ++r->p >= r->cols)
+        return 1;
+    }
+  else if (r->n1 < 0 && r->n2 < 0 && r->n3 < 0)
+    return 1;
+  if (c == '\n')
+    bh_rev_eol (r);
+  return 0;
+}
+
+static int
+bh_reverse (struct bh_in *in, int plain, int bits, intmax_t cols,
+            intmax_t base, const char *outpath)
+{
+  struct bh_rev *rp;
+  struct bh_out *out;
+  struct stat st;
+  int c, rc, skipping = 0, ofd = STDOUT_FILENO, close_out = 0;
+
+  rp = (struct bh_rev *) xmalloc (sizeof *rp);
+  memset (rp, 0, sizeof *rp);
+  rp->plain = plain, rp->bits = bits, rp->cols = cols, rp->base = base;
+  rp->p = cols, rp->ign = 1, rp->n1 = -1;
+  if (outpath)
+    {
+      ofd = open (outpath, O_WRONLY | O_CREAT, 0666);
+      if (ofd < 0)
+        {
+          builtin_error ("%s: %s", outpath, strerror (errno));
+          free (rp);
+          return 1;
+        }
+      close_out = 1;
+      rp->seekable = 1;
+    }
+  else if (fstat (ofd, &st) == 0 && S_ISREG (st.st_mode)
+           && !(fcntl (ofd, F_GETFL) & O_APPEND))
+    {
+      rp->seekable = 1;
+      rp->origin = lseek (ofd, 0, SEEK_CUR);
+      if (rp->origin < 0)
+        rp->seekable = 0, rp->origin = 0;
+    }
+  rp->fd = ofd;
+  out = (struct bh_out *) xmalloc (sizeof *out);
+  out->fd = ofd, out->len = 0, out->err = 0;
+  rp->out = out;
+
+  while ((c = bh_getc (in)) >= 0)
+    {
+      /* bash's read drops NUL bytes; xxd.sh drops CR. */
+      if (c == 0 || c == '\r')
+        continue;
+      if (skipping)
+        {
+          if (c == '\n')
+            skipping = 0;
+          continue;
+        }
+      rc = bh_rev_char (rp, c);
+      if (rc == 2)
+        break;
+      if (rc == 1)
+        {
+          /* Rest of the line skipped. Its end-of-line reset can be
+             done now: nothing on the line is read anymore. */
+          bh_rev_eol (rp);
+          if (c != '\n')
+            skipping = 1;
+        }
+      if (rp->err)
+        break;
+    }
+  rc = 0;
+  if (c == -2)
+    rc = 2;
+  if (rp->seekable)
+    bh_rev_flushrun (rp);
+  if (!rp->err && !rp->seekable)
+    {
+      /* Gaps up to the furthest position are zero-filled. */
+      while (rp->cur < rp->hi)
+        {
+          bh_putc (out, 0);
+          rp->cur++;
+        }
+    }
+  if (bh_flush (out) || rp->err)
+    rc = 1;
+  else if (rp->seekable && !outpath)
+    lseek (ofd, rp->origin + (off_t) rp->hi, SEEK_SET);
+  free (out);
+  rc = rp->err ? 1 : rc;
+  if (rc == 0 && rp->failed)
+    rc = BH_SEEKBACK;
+  free (rp);
+  if (close_out && close (ofd) < 0 && rc == 0)
+    {
+      builtin_error ("%s: %s", outpath, strerror (errno));
+      rc = 1;
+    }
+  return rc;
+}
+
 /* Parse "[+|-]DIGITS" into a sign character ('+', '-' or 0) and a
    non-negative 64-bit value. Returns 0 on success. */
 static int
@@ -367,6 +1351,23 @@ binhex_position (int fd, int sign, off_t off, off_t *start)
   return rc;
 }
 
+/* Parse a signed 64-bit number for -c, -g, -o and -w. */
+static int
+binhex_parse_num (const char *s, intmax_t *val)
+{
+  return legal_number (s, val) == 0;
+}
+
+/* The -x / -r FLAGS letters, '-' being none. Returns 0 when valid. */
+static int
+binhex_flags (const char *s, const char *allowed)
+{
+  for (; *s; s++)
+    if (*s != '-' && strchr (allowed, *s) == NULL)
+      return 1;
+  return 0;
+}
+
 int
 binhex_builtin (WORD_LIST *list)
 {
@@ -378,9 +1379,14 @@ binhex_builtin (WORD_LIST *list)
   int ranged = 0, seek_given = 0, seek_sign = 0;
   off_t seek_off = 0, limit = -1, start = 0;
   const char *startvar = NULL;
+  const char *encname = NULL, *xflags = NULL, *rflags = NULL;
+  const char *totalvar = NULL, *outpath = NULL;
+  int ignore = 0, cols_given = 0, group_given = 0, wrap_given = 0;
+  intmax_t wrap = 76, cols = 16, group = 2, addr = 0, num;
+  enum bh_enc enc = E_B64;
 
   reset_internal_getopt ();
-  while ((opt = internal_getopt (list, "ds:n:v:")) != -1)
+  while ((opt = internal_getopt (list, "ds:n:v:e:w:ix:r:c:g:o:t:O:")) != -1)
     {
       switch (opt)
         {
@@ -407,13 +1413,71 @@ binhex_builtin (WORD_LIST *list)
           }
           break;
         case 'v':
+        case 't':
           if (legal_identifier (list_optarg) == 0)
             {
               sh_invalidid (list_optarg);
               return (EX_USAGE);
             }
-          startvar = list_optarg;
-          ranged = 1;
+          if (opt == 'v')
+            {
+              startvar = list_optarg;
+              ranged = 1;
+            }
+          else
+            totalvar = list_optarg;
+          break;
+        case 'e':
+          {
+            int k;
+            for (k = 0; bh_encs[k].name; k++)
+              if (strcmp (bh_encs[k].name, list_optarg) == 0)
+                break;
+            if (bh_encs[k].name == NULL)
+              {
+                builtin_error ("%s: unknown encoding", list_optarg);
+                return (EX_USAGE);
+              }
+            enc = bh_encs[k].enc;
+            encname = list_optarg;
+          }
+          break;
+        case 'i':
+          ignore = 1;
+          break;
+        case 'x':
+        case 'r':
+          if (binhex_flags (list_optarg, opt == 'x' ? "udabEepi" : "pb"))
+            {
+              builtin_error ("%s: invalid flags", list_optarg);
+              return (EX_USAGE);
+            }
+          if (opt == 'x')
+            xflags = list_optarg;
+          else
+            rflags = list_optarg;
+          break;
+        case 'w':
+        case 'c':
+        case 'g':
+        case 'o':
+          if (binhex_parse_num (list_optarg, &num)
+              || (opt != 'o' && num < 0))
+            {
+              builtin_error ("%s: invalid number", list_optarg);
+              return (EX_USAGE);
+            }
+          if (opt == 'w')
+            wrap = num, wrap_given = 1;
+          else if (opt == 'c')
+            cols = num, cols_given = 1;
+          else if (opt == 'g')
+            group = num, group_given = 1;
+          else
+            addr = num;
+          break;
+        case 'O':
+          outpath = list_optarg;
           break;
         CASE_HELPOPT;
         default:
@@ -423,10 +1487,39 @@ binhex_builtin (WORD_LIST *list)
     }
   list = loptend;
 
-  if (decode && ranged)
+  if ((encname != NULL) + (xflags != NULL) + (rflags != NULL) > 1)
+    {
+      builtin_error ("-e, -x and -r are separate modes");
+      builtin_usage ();
+      return (EX_USAGE);
+    }
+  if ((decode || encname || rflags) && ranged)
     {
       builtin_error ("-s, -n and -v apply only to encoding");
       builtin_usage ();
+      return (EX_USAGE);
+    }
+  if ((decode && (xflags || rflags))
+      || (ignore && !(encname && decode))
+      || (wrap_given && !encname)
+      || ((cols_given || addr) && !(xflags || rflags))
+      || (group_given && !xflags)
+      || (totalvar && !xflags)
+      || (outpath && !rflags))
+    {
+      builtin_error ("option not valid in this mode");
+      builtin_usage ();
+      return (EX_USAGE);
+    }
+  if ((xflags || rflags) && cols <= 0 && !(xflags && strchr (xflags, 'p')))
+    {
+      builtin_error ("%jd: invalid number of columns", cols);
+      return (EX_USAGE);
+    }
+  if (xflags && !strchr (xflags, 'p') && !strchr (xflags, 'i')
+      && (group < 1 || group > cols || cols > 256))
+    {
+      builtin_error ("-c 1..256 and -g 1..COLS are needed for a dump");
       return (EX_USAGE);
     }
 
@@ -449,7 +1542,7 @@ binhex_builtin (WORD_LIST *list)
       if (in_fd < 0)
         {
           builtin_error ("%s: %s", path, strerror (errno));
-          return (EXECUTION_FAILURE);
+          return (encname || xflags || rflags) ? 2 : EXECUTION_FAILURE;
         }
       close_in = 1;
     }
@@ -470,6 +1563,50 @@ binhex_builtin (WORD_LIST *list)
       snprintf (buf, sizeof buf, "%jd", (intmax_t) start);
       if (builtin_bind_variable ((char *) startvar, buf, 0) == 0)
         rc = 1;
+    }
+  if (rc == 0 && (encname || xflags || rflags))
+    {
+      /* The codec modes: statuses 1 write error, 2 read error,
+         4 invalid input (-e), 5 cannot seek backwards (-r). */
+      struct bh_in *in = (struct bh_in *) xmalloc (sizeof *in);
+      struct bh_out *out = (struct bh_out *) xmalloc (sizeof *out);
+      intmax_t total = 0;
+
+      in->fd = in_fd, in->limit = limit, in->len = in->pos = 0, in->eof = 0;
+      out->fd = STDOUT_FILENO, out->len = 0, out->err = 0;
+      if (encname)
+        rc = decode ? bh_decode (in, out, enc, ignore)
+                    : bh_encode (in, out, enc, wrap);
+      else if (rflags)
+        rc = bh_reverse (in, strchr (rflags, 'p') != NULL,
+                         strchr (rflags, 'b') != NULL, cols, addr, outpath);
+      else
+        {
+          struct bh_xxd x;
+          memset (&x, 0, sizeof x);
+          x.upper = strchr (xflags, 'u') != NULL;
+          x.decimal = strchr (xflags, 'd') != NULL;
+          x.autoskip = strchr (xflags, 'a') != NULL;
+          x.bits = strchr (xflags, 'b') != NULL;
+          x.ebcdic = strchr (xflags, 'E') != NULL;
+          x.le = strchr (xflags, 'e') != NULL;
+          x.plain = strchr (xflags, 'p') != NULL;
+          x.cinc = strchr (xflags, 'i') != NULL;
+          x.cols = cols, x.group = group, x.addr = addr;
+          rc = bh_xxd_dump (in, out, &x, &total);
+          if (totalvar)
+            {
+              char buf[32];
+              snprintf (buf, sizeof buf, "%jd", total);
+              if (builtin_bind_variable ((char *) totalvar, buf, 0) == 0 && rc == 0)
+                rc = 1;
+            }
+        }
+      free (in);
+      free (out);
+      if (close_in)
+        close (in_fd);
+      return rc;
     }
   if (rc == 0)
     rc = decode
@@ -507,6 +1644,24 @@ char *binhex_doc[] = {
   "Exit status 3: the input cannot be positioned at OFF (a pipe ends",
   "first, -OFF on a pipe or before the start of the file).",
   "",
+  "Codec modes (the fast paths of basenc, base32 and xxd):",
+  "  -e ENC [-w COLS]   encode in ENC: base64, base64url, base32,",
+  "            base32hex, base16, base2msbf, base2lsbf or z85, as",
+  "            basenc(1) does; lines of COLS characters (76; 0: one",
+  "            line with no newline).",
+  "  -d -e ENC [-i]     decode ENC; newlines are skipped, other bytes",
+  "            outside the alphabet are invalid unless -i.",
+  "  -x FLAGS [-c COLS] [-g N] [-o ADDR] [-t VAR] [-s OFF] [-n COUNT]",
+  "            xxd dump; FLAGS letters u (upper case), d (decimal",
+  "            offsets), a (autoskip), b (bits), E (EBCDIC text), e",
+  "            (little-endian), p (plain), i (C include body), - none.",
+  "            ADDR is the offset shown first; VAR gets the byte count.",
+  "  -r FLAGS [-c COLS] [-o BASE] [-O FILE]",
+  "            xxd -r; FLAGS p (plain), b (bits) or -; BASE is added",
+  "            to every offset; FILE is patched in place.",
+  "Codec statuses: 1 write error, 2 read error, 4 invalid input",
+  "(nothing printed), 5 cannot seek backwards (-r to a pipe).",
+  "",
   "Examples:",
   "    h=$(binhex /etc/hostname)        # capture binary as hex var",
   "    printf %s \"$h\" | binhex -d > /tmp/copy",
@@ -522,6 +1677,6 @@ struct builtin binhex_struct = {
   binhex_builtin,
   BUILTIN_ENABLED,
   binhex_doc,
-  "binhex [-d] [-s [+|-]OFF] [-n COUNT] [-v VAR] [FILE]",
+  "binhex [-d] [-s [+|-]OFF] [-n COUNT] [-v VAR] [-e ENC [-w COLS] [-i]] [-x FLAGS|-r FLAGS [-c COLS] [-g N] [-o OFF] [-t VAR] [-O FILE]] [FILE]",
   0
 };

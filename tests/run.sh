@@ -221,6 +221,8 @@ check 'strings takes options after a file operand (r94-a3-004)' bash tests/r94-a
 check 'patch -o OUT writes every file of a multi-file patch to OUT (r94-a3-001)' bash tests/r94-a3-001.sh out/bash
 check 'patch questions read the reply from the terminal, as GNU patch does (r94-a2-014)' bash tests/r94-a2-014.sh out/bash
 check 'w column header and rows follow procps-ng w layout (r96-a3-005)' bash tests/r96-a3-005.sh out/bash
+check 'base32/basenc codec in C: binhex -e (r96-a3-006)' bash tests/r96-a3-006.sh out/bash
+check 'xxd dump and reverse in C: binhex -x/-r (r96-a3-007)' bash tests/r96-a3-007.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"
