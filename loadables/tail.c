@@ -43,7 +43,13 @@
 
 /* Never read through Bash's long-lived stdin FILE: its EOF flag and
    buffer survive a builtin call, so the second `tail -n 1 < file` in
-   one shell prints nothing. Duplicate fd 0 for this invocation. */
+   one shell prints nothing. Duplicate fd 0 for this invocation.
+   A pipe is read in large blocks: tail reads it to EOF in every mode, so
+   there is nothing to leave for a later reader, and unbuffered line reads
+   would cost one system call per byte (musl's default buffer is 1 KiB). */
+#define BT_PIPE_BUFSIZE 65536
+static char *bt_stdin_buffer;
+
 static FILE *
 bt_open_stdin (void)
 {
@@ -55,8 +61,12 @@ bt_open_stdin (void)
         builtin_error ("stdin: %s", strerror (e));
         return NULL;
     }
-    if (lseek (fd, 0, SEEK_CUR) == (off_t) -1)
-        setvbuf (f, NULL, _IONBF, 0);
+    if (lseek (fd, 0, SEEK_CUR) == (off_t) -1) {
+        free (bt_stdin_buffer);
+        bt_stdin_buffer = malloc (BT_PIPE_BUFSIZE);
+        if (bt_stdin_buffer)
+            setvbuf (f, bt_stdin_buffer, _IOFBF, BT_PIPE_BUFSIZE);
+    }
     return f;
 }
 
@@ -72,6 +82,8 @@ bt_close_stdin (FILE *f)
         rc = -1;
     if (fclose (f) != 0)
         rc = -1;
+    free (bt_stdin_buffer);
+    bt_stdin_buffer = NULL;
     return rc;
 }
 
