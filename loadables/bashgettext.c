@@ -848,8 +848,12 @@ bashgettext_builtin (WORD_LIST *list)
 	 does, a readonly or noassign VAR is a failure, and special
 	 variables (LANG, TEXTDOMAIN, ...) take effect. */
       copy = savestring (r);
+      /* Binding can longjmp (a bad subscript, set -u, an interrupt in a
+	 ${ ...; } subscript); the copy is freed either way. */
+      begin_unwind_frame ("bashgettext -v");
+      add_unwind_protect (xfree, copy);
       v = builtin_bind_variable ((char *)var, copy, 0);
-      free (copy);
+      run_unwind_frame ("bashgettext -v");
       stupidly_hack_special_variables (var);
       return (v == 0 || ASSIGN_DISALLOWED (v, 0)) ? EXECUTION_FAILURE
 						  : EXECUTION_SUCCESS;
