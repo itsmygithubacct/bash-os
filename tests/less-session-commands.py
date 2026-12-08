@@ -17,7 +17,7 @@ matching (r93-a2-012), M (r93-a2-013), +CMD and ++CMD
 commands (r93-a2-010), lesskey #line-edit (r93-a2-011), OSC 8 link
 commands (r93-a2-014), --lesskey-content and LESSKEY_CONTENT
 (r93-a2-015), E and ^X^V (r93-a2-018); '^ and '$ (r94-a2-004),
-^X^X (r94-a2-005).
+^X^X (r94-a2-005), ^G (r94-a2-006).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -61,8 +61,8 @@ def read_quiet(master, out, idle=0.3, limit=5.0):
         out.extend(data)
 
 
-def run_less(command, keys, root, extra_env=None):
-    """The text painted after the keys and =, without escapes."""
+def run_less(command, keys, root, extra_env=None, finish=("=",)):
+    """The text painted after the keys and FINISH (=), without escapes."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     env = {"PATH": "/usr/bin:/bin", "TERM": "xterm", "LC_ALL": "C.UTF-8",
@@ -79,7 +79,7 @@ def run_less(command, keys, root, extra_env=None):
     out = bytearray()
     try:
         read_quiet(master, out)
-        for key in keys + ["="]:
+        for key in keys + list(finish):
             os.write(master, key.encode("latin1"))
             read_quiet(master, out)
         os.write(master, b"\rq")
@@ -654,6 +654,12 @@ class LessSessionCommands(unittest.TestCase):
     def test_ctrl_x_ctrl_x_special_marks(self):
         self.assertEqual(self.pos(["20g", "\x18\x18$"]), "big.txt lines 54-60/60")
         self.assertEqual(self.pos(["20g", "40g", "\x18\x18'"]), "big.txt lines 20-26/60")
+
+    # r94-a2-006: ^G is =, the file information.
+    def test_ctrl_g_shows_file_info(self):
+        text = run_less("less big.txt", ["5g", "\x07"], self.root, finish=())
+        self.assertIn("big.txt lines 5-11/60 byte 79/471 17%", text)
+        self.assertEqual(run_less("less big.txt", ["5g"], self.root, finish=()).count("lines 5-11"), 0)
 
     # r93-a2-010: % and # in a ! command are the current and previous file.
     def shell_output(self, keys, command="less s1.txt"):

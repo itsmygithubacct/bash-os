@@ -3933,6 +3933,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             examine = 1;
             c = ':';
         }
+        /* ^G is = (r94-a2-006). */
+        if (c == 0x07) c = '=';
         /* J is j that goes on past the end of the input; K and Y are k
            (r92-a2-001). */
         if (c == 'J') force = 1;
