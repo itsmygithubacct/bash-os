@@ -2259,9 +2259,16 @@ bps_run (WORD_LIST *list)
             continue;
         }
         /* --headers repeats the header once per screen of --rows lines. */
-        if (!strcmp (w, "--headers")) { no_headers = 0; multi_headers = 1; continue; }
+        /* procps accepts every header/heading spelling, singular and plural,
+         * with and without the dash after "no" (r97-a1-003). */
+        if (!strcmp (w, "--headers") || !strcmp (w, "--header") ||
+            !strcmp (w, "--heading") || !strcmp (w, "--headings")) {
+            no_headers = 0; multi_headers = 1; continue;
+        }
         if (!strcmp (w, "--no-headers") || !strcmp (w, "--no-heading") ||
-            !strcmp (w, "--noheaders") || !strcmp (w, "--noheading")) {
+            !strcmp (w, "--no-header") || !strcmp (w, "--no-headings") ||
+            !strcmp (w, "--noheaders") || !strcmp (w, "--noheading") ||
+            !strcmp (w, "--noheader") || !strcmp (w, "--noheadings")) {
             no_headers = 1;
             multi_headers = 0;
             continue;

@@ -18,6 +18,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `more` counts a screenful in screen rows, as util-linux more does: a line wider than the terminal takes a row per terminal width, and one that does not fit below the rows already shown is cut at the bottom row and goes on after the prompt; the `::::::::::::::` header of a file takes its rows too. The first screen of a file with long lines, or of each file when several are paged, no longer scrolls its top rows away before the prompt. `-f` still counts lines (r94-a2-002).
 - `more` `[k]z` shows the next k lines, a screenful by default, and k becomes the screenful that `z`, space and `f` show from then on, as in util-linux more and POSIX more; `z` used to do nothing. A count before space still applies to that one command only (r94-a2-003).
 - `who` prints ISO times (`2026-12-08 07:18`) and a 16-column TIME heading under C.UTF-8, as coreutils 9.7 does, whether the locale comes from `LC_ALL`, `LC_TIME` or `LANG`. musl reports C.UTF-8's `LC_TIME` as `C`, so it used to print `Dec  8 07:18` there. C, POSIX and no locale keep the traditional form (r97-a1-007).
+- `ps` takes every header spelling procps-ng 4.0.4 does: `--header`, `--heading` and `--headings` repeat the header as `--headers` does, and `--no-header`, `--no-headings`, `--noheader` and `--noheadings` drop it as `--no-headers` does. They used to fail with `unknown gnu long option` (r97-a1-003).
 
 ## 0.1.5 — 2026-12-06
 
