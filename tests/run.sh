@@ -223,6 +223,7 @@ check 'awk literal { outside an interval (r90-a3-004)' bash tests/r90-a3-004.sh 
 check 'grep/sed bare [:class:] diagnosed (r91-a3-001)' bash tests/r91-a3-001.sh out/bash
 check 'awk getline into a[i] and $n (r91-a3-005)' bash tests/r91-a3-005.sh out/bash
 check 'awk backslash before an ordinary char in sub/gsub (r91-a3-004)' bash tests/r91-a3-004.sh out/bash
+check 'awk backslash pairs in a sub/gsub replacement (r98-a4-001)' bash tests/r98-a4-001.sh out/bash
 check 'awk assignment as a ?: operand (r91-a3-006)' bash tests/r91-a3-006.sh out/bash
 check 'ar tv/p match binutils for lesspipe (r92-a2-011)' bash tests/r92-a2-011.sh out/bash
 check 'ls --quoting-style=locale/clocale use UTF-8 quotation marks (r93-a1-003)' bash tests/r93-a1-003.sh out/bash

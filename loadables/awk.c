@@ -5138,10 +5138,32 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                         memcpy (out + olen, src + off, mso - off);
                         olen += mso - off;
                         for (const char *rp = replstr; rp < replend; rp++) {
-                            /* POSIX: \& is a literal &, \\ one backslash;
-                               a backslash before any other character is
-                               itself literal (gsub("/", "\\/") gives \/). */
-                            if (*rp == '\\' && rp + 1 < replend && (rp[1] == '&' || rp[1] == '\\')) { rp++; GSUB_GROW (olen + 1); out[olen++] = *rp; continue; }
+                            /* mawk and gawk: a run of N backslashes followed
+                               by & gives N/2 backslashes, then a literal & when
+                               N is odd or the match when N is even. mawk copies
+                               a run before any other character (or at the end)
+                               as is, so "\\\\" (the string \\) inserts two
+                               backslashes and gsub("/", "\\/") gives \/. gawk
+                               does the same except that each \\\\ in such a run
+                               gives \\ (N=4 -> 2, N=5 -> 3, N=6 -> 4). */
+                            if (*rp == '\\') {
+                                const char *bs = rp;
+                                while (rp < replend && *rp == '\\') rp++;
+                                size_t nbs = (size_t) (rp - bs);
+                                if (rp < replend && *rp == '&') {
+                                    GSUB_GROW (olen + nbs / 2 + 1);
+                                    memset (out + olen, '\\', nbs / 2);
+                                    olen += nbs / 2;
+                                    if (nbs % 2) { out[olen++] = '&'; continue; }
+                                } else {
+                                    if (!bawk_lex_mawk) nbs = nbs / 4 * 2 + nbs % 4;
+                                    GSUB_GROW (olen + nbs + 1);
+                                    memset (out + olen, '\\', nbs);
+                                    olen += nbs;
+                                    rp--;
+                                    continue;
+                                }
+                            }
                             if (*rp == '&') {
                                 size_t mlen = meo - mso;
                                 GSUB_GROW (olen + mlen + 1);
