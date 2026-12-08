@@ -77,6 +77,32 @@ static int cat_copy(int fd, const char *name, struct cat_state *s, int *write_er
     }
 }
 
+/* As GNU cat: refuse only when copying FD to standard output could read
+   back its own output, that is when standard output is the same regular
+   file, unread input remains, and the writes land past the read position
+   (append mode, or a write offset beyond the read offset). An input that
+   is empty (cat f > f truncated it) or a rewrite in place (cat f 1<> f)
+   is copied. */
+static int cat_input_is_output(int fd)
+{
+    struct stat src, dst;
+    off_t in_pos, out_pos;
+    int fl;
+
+    fflush(stdout);     /* bring the write offset up to date */
+    if (fstat(fd, &src) || fstat(1, &dst) || !S_ISREG(dst.st_mode) ||
+        src.st_dev != dst.st_dev || src.st_ino != dst.st_ino)
+        return 0;
+    in_pos = lseek(fd, 0, SEEK_CUR);
+    if (in_pos >= 0 && in_pos >= src.st_size)
+        return 0;
+    fl = fcntl(1, F_GETFL);
+    if (fl >= 0 && !(fl & O_APPEND) && in_pos >= 0 &&
+        (out_pos = lseek(1, 0, SEEK_CUR)) >= 0 && out_pos <= in_pos)
+        return 0;
+    return 1;
+}
+
 /* GNU cat's long options, in GNU's order (an ambiguous prefix lists them
    in this order). */
 static const struct bos_longopt cat_longopts[] = {
@@ -126,9 +152,7 @@ int cat_builtin(WORD_LIST *list)
     for (size_t i = 0; i < used; i++) {
         int fd = !strcmp(files[i], "-") ? 0 : open(files[i], O_RDONLY | O_CLOEXEC);
         if (fd < 0) { builtin_error("%s: %s", files[i], strerror(errno)); rc = 1; continue; }
-        struct stat src, dst;
-        if (!fstat(fd, &src) && !fstat(1, &dst) && S_ISREG(dst.st_mode) &&
-            src.st_dev == dst.st_dev && src.st_ino == dst.st_ino) {
+        if (cat_input_is_output(fd)) {
             builtin_error("%s: input file is output file", files[i]);
             if (fd) close(fd);
             rc = 1; continue;
