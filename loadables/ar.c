@@ -277,6 +277,11 @@ struct mem {
     int fresh;             /* added or replaced by this command */
     const char *given;     /* r/q input: the operand as given (not owned;
                               points into the builtin's word list) */
+    char *parent;          /* thin archive member that is a member of this
+                              normal archive (named relative to the thin
+                              archive's directory), or NULL */
+    long origin;           /* with parent: its header offset there */
+    int flat;              /* r/q input taken from an archive operand */
 };
 
 struct arc {
@@ -286,7 +291,7 @@ struct arc {
     char *dir;             /* archive directory prefix ("" or "dir/") */
 };
 
-static void mem_free(struct mem *m) { free(m->name); free(m->data); memset(m, 0, sizeof *m); }
+static void mem_free(struct mem *m) { free(m->name); free(m->data); free(m->parent); memset(m, 0, sizeof *m); }
 static void arc_free(struct arc *a) {
     for (size_t i = 0; i < a->n; i++) mem_free(&a->v[i]);
     free(a->v); free(a->dir);
@@ -326,9 +331,84 @@ static char *dir_prefix(const char *path) {
     return d;
 }
 
+static int arc_load_in(const char *path, struct arc *a, int *missing, int nested_ok);
+
+/* A thin archive member named "/K:OFF" is the member whose header is at
+   OFF in the normal archive named at K in the name table: GNU ar writes
+   these when it makes a thin archive from a normal one. Its bytes are
+   read now, with the parent's header, as GNU ar lists them. The last
+   parent archive read stays in CACHE (its size in *CACHE_SIZE). As GNU ar,
+   a parent that is missing, not an archive or thin (the converted archive
+   itself), or no member header at OFF, fails the whole archive; OFF with
+   no room for a header before the parent's end ends the archive there
+   (returns 1). */
+static int load_nested(const char *arch, const struct arc *a, struct mem *m, const char *parent,
+                       long origin, struct arc *cache, char **cache_path, long *cache_size) {
+    char *path;
+    if (asprintf(&path, "%s%s", parent[0] == '/' ? "" : a->dir, parent) < 0) {
+        builtin_error("out of memory"); return -1;
+    }
+    if (!*cache_path || strcmp(*cache_path, path)) {
+        if (*cache_path) { arc_free(cache); free(*cache_path); *cache_path = NULL; }
+        FILE *f = fopen(path, "rb");
+        char magic[AR_MAGIC_LEN];
+        struct stat st;
+        if (!f) { builtin_error("%s: %s", arch, strerror(errno)); free(path); return -1; }
+        size_t got = fread(magic, 1, AR_MAGIC_LEN, f);
+        *cache_size = fstat(fileno(f), &st) == 0 ? (long)st.st_size : 0;
+        fclose(f);
+        if (got == AR_MAGIC_LEN && !memcmp(magic, "!<thin>\n", AR_MAGIC_LEN)) {
+            builtin_error("%s: malformed archive", arch); free(path); return -1;
+        }
+        if (got != AR_MAGIC_LEN || memcmp(magic, AR_MAGIC, AR_MAGIC_LEN)) {
+            builtin_error("%s: file format not recognized", arch); free(path); return -1;
+        }
+        int missing;
+        if (arc_load_in(path, cache, &missing, 0) < 0) { free(path); return -1; }
+        if (missing) { builtin_error("%s: %s", arch, strerror(ENOENT)); arc_free(cache); free(path); return -1; }
+        *cache_path = path;
+    } else free(path);
+    if (origin > *cache_size - (long)sizeof(struct ar_hdr)) return 1;
+    for (size_t j = 0; j < cache->n; j++) {
+        const struct mem *pm = &cache->v[j];
+        if (pm->offset - (long)sizeof(struct ar_hdr) != origin) continue;
+        m->name = strdup(pm->name);
+        m->parent = strdup(parent);
+        m->data = malloc(pm->size ? (size_t)pm->size : 1);
+        if (!m->name || !m->parent || !m->data) { builtin_error("out of memory"); return -1; }
+        if (pm->size) memcpy(m->data, pm->data, (size_t)pm->size);
+        m->size = pm->size;
+        m->mtime = pm->mtime; m->uid = pm->uid; m->gid = pm->gid; m->mode = pm->mode;
+        m->origin = origin;
+        return 0;
+    }
+    builtin_error("%s: malformed archive", arch);
+    return -1;
+}
+
+/* "/K:OFF" in a thin archive header: K and OFF, or 0 for other names. */
+static int nested_ref(const struct ar_hdr *h, long *k, long *off) {
+    char b[sizeof h->name];
+    char *e, *e2;
+    if (h->name[0] != '/' || h->name[1] < '0' || h->name[1] > '9') return 0;
+    memcpy(b, h->name + 1, sizeof b - 1);
+    b[sizeof b - 1] = 0;
+    *k = strtol(b, &e, 10);
+    if (*e != ':' || e[1] < '0' || e[1] > '9') return 0;
+    *off = strtol(e + 1, &e2, 10);
+    while (*e2 == ' ') e2++;
+    return !*e2 && *k >= 0 && *off >= 0;
+}
+
 /* Load an archive. Returns 0, or -1 after a diagnostic. *missing is set
    when the file does not exist (no diagnostic then). */
 static int arc_load(const char *path, struct arc *a, int *missing) {
+    return arc_load_in(path, a, missing, 1);
+}
+
+/* NESTED_OK: thin archives may refer to members of normal archives (a
+   parent itself is read with 0, so references never recurse). */
+static int arc_load_in(const char *path, struct arc *a, int *missing, int nested_ok) {
     memset(a, 0, sizeof *a);
     *missing = 0;
     a->dir = dir_prefix(path);
@@ -340,11 +420,16 @@ static int arc_load(const char *path, struct arc *a, int *missing) {
     }
     char magic[AR_MAGIC_LEN];
     size_t got = fread(magic, 1, AR_MAGIC_LEN, f);
-    if (got == AR_MAGIC_LEN && !memcmp(magic, "!<thin>\n", AR_MAGIC_LEN)) a->thin = 1;
-    else if (got != AR_MAGIC_LEN || memcmp(magic, AR_MAGIC, AR_MAGIC_LEN)) {
+    if (got == AR_MAGIC_LEN && !memcmp(magic, "!<thin>\n", AR_MAGIC_LEN)) {
+        if (!nested_ok) { builtin_error("%s: malformed archive", path); fclose(f); return -1; }
+        a->thin = 1;
+    } else if (got != AR_MAGIC_LEN || memcmp(magic, AR_MAGIC, AR_MAGIC_LEN)) {
         builtin_error("%s: file format not recognized", path); fclose(f); return -1;
     }
     char *strtab = NULL; size_t strtab_len = 0;
+    struct arc parent = {0};
+    char *parent_path = NULL;
+    long parent_size = 0;
     int rc = 0;
     struct ar_hdr h;
     for (;;) {
@@ -367,6 +452,18 @@ static int arc_load(const char *path, struct arc *a, int *missing) {
             continue;
         }
         char name[256];
+        long k, origin;
+        if (a->thin && nested_ref(&h, &k, &origin)) {
+            struct mem m = {0};
+            if (!strtab || longname_from_strtab(name, sizeof name, k, strtab, strtab_len) < 0) {
+                builtin_error("%s: malformed archive", path); rc = -1; break;
+            }
+            m.offset = origin + (long)sizeof(struct ar_hdr);
+            int nr = load_nested(path, a, &m, name, origin, &parent, &parent_path, &parent_size);
+            if (nr) { mem_free(&m); if (nr < 0) rc = -1; break; }
+            if (arc_insert(a, a->n, &m) < 0) { mem_free(&m); rc = -1; break; }
+            continue;
+        }
         if (h.name[0] == '/' && h.name[1] >= '0' && h.name[1] <= '9') {
             long off = decfield(h.name + 1, sizeof h.name - 1);
             if (!strtab) {
@@ -398,6 +495,7 @@ static int arc_load(const char *path, struct arc *a, int *missing) {
         if (arc_insert(a, a->n, &m) < 0) { mem_free(&m); rc = -1; break; }
     }
     free(strtab);
+    if (parent_path) { arc_free(&parent); free(parent_path); }
     fclose(f);
     if (rc < 0) arc_free(a);
     return rc;
@@ -483,31 +581,48 @@ static int arc_save(const char *path, struct arc *a, int want_symtab, int determ
     struct ar_symvec sv = {0};
     long *offsets = NULL;
     char *strtab = NULL;
-    char (*fields)[17] = NULL;
+    char (*fields)[32] = NULL;
     int rc = -1;
     if (want_symtab)
         for (size_t i = 0; i < a->n; i++) {
             unsigned char *d = mem_data(a, &a->v[i]);
             if (d && elf_collect_symbols(d, (size_t)a->v[i].size, i, &sv) < 0) { builtin_error("out of memory"); goto out; }
         }
+    /* A thin archive names every member in the table, a member of a
+       normal archive by that archive; as BFD, a member named as the one
+       before it shares its entry. */
     size_t tab_len = 0;
+    const char *prev = NULL;
     for (size_t i = 0; i < a->n; i++) {
-        size_t l = strlen(a->v[i].name);
-        if (a->thin || l > 15) tab_len += l + 2;
+        const char *key = a->v[i].parent ? a->v[i].parent : a->v[i].name;
+        size_t l = strlen(key);
+        if (a->thin) {
+            if (!prev || strcmp(prev, key)) tab_len += l + 2;
+            prev = key;
+        } else if (l > 15) tab_len += l + 2;
     }
     strtab = malloc(tab_len + 1);
     fields = calloc(a->n ? a->n : 1, sizeof *fields);
     offsets = calloc(a->n ? a->n : 1, sizeof *offsets);
     if (!strtab || !fields || !offsets) { builtin_error("out of memory"); goto out; }
-    size_t pos = 0;
+    size_t pos = 0, at = 0;
+    prev = NULL;
     for (size_t i = 0; i < a->n; i++) {
-        size_t l = strlen(a->v[i].name);
-        if (a->thin || l > 15) {
-            snprintf(fields[i], sizeof fields[i], "/%zu", pos);
-            memcpy(strtab + pos, a->v[i].name, l);
+        const struct mem *m = &a->v[i];
+        const char *key = m->parent ? m->parent : m->name;
+        size_t l = strlen(key);
+        if ((a->thin && (!prev || strcmp(prev, key))) || (!a->thin && l > 15)) {
+            at = pos;
+            memcpy(strtab + pos, key, l);
             strtab[pos + l] = '/'; strtab[pos + l + 1] = '\n';
             pos += l + 2;
-        } else snprintf(fields[i], sizeof fields[i], "%s/", a->v[i].name);
+        }
+        if (a->thin) {
+            prev = key;
+            if (m->parent) snprintf(fields[i], sizeof fields[i], "/%zu:%ld", at, m->origin);
+            else snprintf(fields[i], sizeof fields[i], "/%zu", at);
+        } else if (l > 15) snprintf(fields[i], sizeof fields[i], "/%zu", at);
+        else snprintf(fields[i], sizeof fields[i], "%s/", key);
     }
     size_t names_len = 0;
     for (size_t i = 0; i < sv.n; i++) names_len += strlen(sv.v[i].name) + 1;
@@ -641,9 +756,12 @@ static long find_member(const struct opts *o, const struct arc *a, const char *w
 
 /* Thin archive listings include the archive's directory on relative names. */
 static const char *member_prefix(const struct arc *a, const struct mem *m) {
-    return a->thin && m->name[0] != '/' ? a->dir : "";
+    return a->thin && !m->parent && m->name[0] != '/' ? a->dir : "";
 }
 
+/* OFFSETS: show the member's data offset, which GNU ar shows for members
+   of normal archives (also those a thin archive refers to), not for files
+   a thin archive names. */
 static void print_verbose_entry(FILE *out, const struct mem *m, const char *prefix, int offsets) {
     char perm[10];
     const char *rwx = "rwxrwxrwx";
@@ -701,8 +819,9 @@ static int extract_member(struct arc *a, struct mem *m, const struct opts *o) {
 
 static void print_table_entry(const struct arc *a, const struct mem *m, const struct opts *o) {
     const char *prefix = member_prefix(a, m);
-    if (o->verbose) print_verbose_entry(stdout, m, prefix, o->offsets);
-    else if (o->offsets) printf("%s%s 0x%lx\n", prefix, m->name, m->offset);
+    int offsets = o->offsets && (!a->thin || m->parent);
+    if (o->verbose) print_verbose_entry(stdout, m, prefix, offsets);
+    else if (offsets) printf("%s%s 0x%lx\n", prefix, m->name, m->offset);
     else printf("%s%s\n", prefix, m->name);
 }
 
@@ -769,29 +888,53 @@ static size_t insert_pos(const struct opts *o, const struct arc *a) {
     return o->relpos_mode == 'a' ? (size_t)i + 1 : (size_t)i;
 }
 
-/* GNU thin archives contribute references to their members, relative to
-   the input library. Stage the whole operand before modifying the target. */
+/* Add one operand to INPUTS. As GNU ar, an archive added to a thin archive
+   (but not one replacing a member of its name) contributes its members:
+   those of a thin archive as references to their files, those of a normal
+   archive as references to it ("/K:OFF"), all relative to the thin
+   archive's directory and appended. The whole operand is staged before
+   the target is modified. */
 static int collect_input(struct arc *inputs, const char *path, const struct arc *out,
-                         const struct opts *o) {
+                         const struct opts *o, int replacing) {
     struct mem m;
     if (load_input(&m, path, o->deterministic, out->thin, out->dir, o->full_path) < 0)
         return -1;
     int rc = 0;
-    if (out->thin && m.size >= AR_MAGIC_LEN && !memcmp(m.data, "!<thin>\n", AR_MAGIC_LEN)) {
+    if (out->thin && !replacing && m.size >= AR_MAGIC_LEN &&
+        (!memcmp(m.data, "!<thin>\n", AR_MAGIC_LEN) || !memcmp(m.data, AR_MAGIC, AR_MAGIC_LEN))) {
         struct arc nested;
         int missing;
-        if (arc_load(path, &nested, &missing) < 0 || missing || !nested.thin) rc = -1;
+        if (arc_load(path, &nested, &missing) < 0 || missing) rc = -1;
         for (size_t i = 0; !rc && i < nested.n; i++) {
-            const char *name = nested.v[i].name;
-            char *member;
-            if (asprintf(&member, "%s%s", *name == '/' ? "" : nested.dir, name) < 0) {
-                builtin_error("out of memory");
-                rc = -1;
-                break;
+            const struct mem *e = &nested.v[i];
+            struct mem ref = {0};
+            if (nested.thin && !e->parent) {
+                char *member;
+                if (asprintf(&member, "%s%s", *e->name == '/' ? "" : nested.dir, e->name) < 0) {
+                    builtin_error("out of memory");
+                    rc = -1;
+                    break;
+                }
+                rc = load_input(&ref, member, o->deterministic, 1, out->dir, o->full_path);
+                free(member);
+            } else {
+                /* A member of a normal archive keeps its header. */
+                char *arch = NULL;
+                if (!e->parent) arch = strdup(path);
+                else if (asprintf(&arch, "%s%s", *e->parent == '/' ? "" : nested.dir, e->parent) < 0) arch = NULL;
+                ref.parent = arch ? thin_name(out->dir, arch) : NULL;
+                free(arch);
+                ref.name = strdup(e->name);
+                ref.data = malloc(e->size ? (size_t)e->size : 1);
+                if (!ref.parent || !ref.name || !ref.data) { builtin_error("out of memory"); rc = -1; }
+                else {
+                    if (e->size) memcpy(ref.data, e->data, (size_t)e->size);
+                    ref.size = e->size; ref.mtime = e->mtime; ref.uid = e->uid; ref.gid = e->gid;
+                    ref.mode = e->mode; ref.file_mtime = e->mtime;
+                    ref.origin = e->parent ? e->origin : e->offset - (long)sizeof(struct ar_hdr);
+                }
             }
-            struct mem ref;
-            rc = load_input(&ref, member, o->deterministic, 1, out->dir, o->full_path);
-            free(member);
+            ref.flat = 1;
             if (!rc) rc = arc_insert(inputs, inputs->n, &ref);
             mem_free(&ref);
         }
@@ -802,6 +945,22 @@ static int collect_input(struct arc *inputs, const char *path, const struct arc 
     }
     mem_free(&m);
     return rc;
+}
+
+/* T on a normal archive with members (d, m, m with c, s): GNU ar writes a
+   thin archive whose members refer to the members of ARCH as it was. As
+   ARCH is then replaced, GNU ar itself cannot read the result ("malformed
+   archive"); the bytes are the same here. */
+static int thin_convert(struct arc *a, const char *arch) {
+    for (size_t i = 0; i < a->n; i++) {
+        char *p = thin_name(a->dir, arch);
+        if (!p) { builtin_error("out of memory"); return -1; }
+        free(a->v[i].parent);
+        a->v[i].parent = p;
+        a->v[i].origin = a->v[i].offset - (long)sizeof(struct ar_hdr);
+    }
+    a->thin = 1;
+    return 0;
 }
 
 /* The l record, which takes the place of a file named __.LIBDEP. */
@@ -827,7 +986,7 @@ static int replace_inputs(char op, struct arc *a, struct arc *inputs, const stru
     for (size_t k = 0; k < inputs->n; k++) {
         long i = -1;
         const char *shown = in[k].given ? in[k].given : in[k].name;
-        for (size_t j = 0; op == 'r' && j < a->n; j++)
+        for (size_t j = 0; op == 'r' && !in[k].flat && j < a->n; j++)
             if (!a->v[j].fresh && name_matches(o, &a->v[j], in[k].name)) { i = (long)j; break; }
         if (i >= 0) {
             if (o->update && in[k].file_mtime <= a->v[i].mtime) continue;
@@ -900,11 +1059,10 @@ static int op_change(char op, const char *arch, const char **files, size_t nf, s
         else ar_fatal("Cannot convert existing thin library %s to normal format", arch);
         arc_free(&a);
         return EXECUTION_FAILURE;
-    } else if (o->thin && !a.thin && a.n) {
-        builtin_error("Cannot convert existing library %s to thin format", arch);
+    } else if (o->thin && !a.thin && thin_convert(&a, arch) < 0) {
         arc_free(&a);
         return EXECUTION_FAILURE;
-    } else if (o->thin) a.thin = 1;
+    }
     int rc = EXECUTION_SUCCESS, changed = 0;
     if (op == 'r' || op == 'q') {
         for (size_t k = 0; rc == EXECUTION_SUCCESS && k < nf; k++) {
@@ -912,7 +1070,12 @@ static int op_change(char op, const char *arch, const char **files, size_t nf, s
             if (op == 'r' && update_skips(&a, files[k], o)) continue;
             if (o->libdeps && !strcmp(o->full_path ? files[k] : base_of(files[k]), AR_LIBDEP)) {
                 if (libdep_input(&inputs, o) < 0) rc = EXECUTION_FAILURE;
-            } else if (collect_input(&inputs, files[k], &a, o) < 0) rc = EXECUTION_FAILURE;
+            } else {
+                int replacing = 0;
+                for (size_t j = 0; op == 'r' && j < a.n && !replacing; j++)
+                    replacing = !a.v[j].fresh && name_matches(o, &a.v[j], files[k]);
+                if (collect_input(&inputs, files[k], &a, o, replacing) < 0) rc = EXECUTION_FAILURE;
+            }
             /* f: names cut to 15 bytes, as GNU ar's truncation. */
             for (size_t j = 0; o->truncate && !a.thin && j < inputs.n; j++)
                 if (strlen(inputs.v[j].name) > 15) inputs.v[j].name[15] = 0;
@@ -1093,8 +1256,13 @@ static int run_mri(int deterministic) {
                 }
                 if (!mem_data(&lib, &lib.v[i]) && lib.v[i].size) continue;
                 struct mem m = lib.v[i];
-                if (lib.thin) { char *full = thin_name(cur.dir, m.name); free(m.name); m.name = full; }
                 memset(&lib.v[i], 0, sizeof lib.v[i]);
+                if (lib.thin) {
+                    char **ref = m.parent ? &m.parent : &m.name;
+                    char *full = thin_name(cur.dir, *ref);
+                    if (!full) { builtin_error("out of memory"); mem_free(&m); arc_free(&lib); rc = 9; goto done; }
+                    free(*ref); *ref = full;
+                }
                 if (arc_insert(&cur, cur.n, &m) < 0) { mem_free(&m); arc_free(&lib); rc = 9; goto done; }
             }
             arc_free(&lib);
@@ -1197,6 +1365,7 @@ static int op_ranlib(const char *arch, const struct opts *o) {
     struct arc a; int missing;
     if (arc_load(arch, &a, &missing) < 0) return EXECUTION_FAILURE;
     if (missing) { fprintf(stderr, "ar: '%s': No such file\n", arch); arc_free(&a); return EXECUTION_FAILURE; }
+    if (o->thin && !a.thin && thin_convert(&a, arch) < 0) { arc_free(&a); return EXECUTION_FAILURE; }
     int rc = arc_save(arch, &a, 1, o->deterministic) < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     arc_free(&a);
     return rc;

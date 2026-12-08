@@ -491,7 +491,60 @@ gx_check "a - d.o | ar: creating l.a ar: zz.o: No such file or directory | 1 | -
 gx_check " | ar: Cannot convert existing thin library l.a to normal format | 1 | !<thin> 264 | a.o b.o c.o d.o l.a" T r l.a d.o
 gx_check " | ar: Cannot convert existing library l.a to thin format | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U rT l.a d.o
 gx_check " |  | 0 | !<thin> 328 | a.o b.o c.o d.o l.a" T rT l.a d.o
-# @GXCASES@
+# T with d, m, m with c or s on a normal archive with members: GNU ar
+# writes a thin archive whose members refer to the old archive's members
+# ("/0:8"), which GNU ar itself then reads as malformed. Without a change
+# nothing is written; a missing archive is created normal.
+gx_check " |  | 0 | !<thin> 194 | a.o b.o c.o d.o l.a" U dT l.a b.o
+gx_check "d - b.o |  | 0 | !<thin> 194 | a.o b.o c.o d.o l.a" D dTv l.a b.o
+gx_check " |  | 0 | !<thin> 254 | a.o b.o c.o d.o l.a" U mT l.a b.o
+gx_check " |  | 0 | !<thin> 254 | a.o b.o c.o d.o l.a" U mTa c.o l.a a.o
+gx_check " |  | 0 | !<thin> 254 | a.o b.o c.o d.o l.a" U sT l.a
+gx_check " |  | 0 | !<thin> 254 | a.o b.o c.o d.o l.a" U tsT l.a
+gx_check " |  | 0 | !<thin> 264 | a.o b.o c.o d.o l.a" D mcT l.a b.o
+gx_check "r - b.o a - d.o |  | 0 | !<thin> 328 | a.o b.o c.o d.o l.a" U mcTv l.a b.o d.o
+gx_check "No member named \`zz.o' |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U dTv l.a zz.o
+gx_check " |  | 0 | !<thin> 134 | a.o b.o c.o d.o l.a" none mcT l.a b.o
+gx_check " |  | 0 | !<thin> 388 | a.o b.o c.o d.o l.a" T qT l.a d.o d.o
+gx_check " |  | 0 | !<thin> 324 | a.o b.o c.o d.o l.a" none qcT l.a a.o a.o b.o a.o
+
+# Thin archives that refer to members of a normal archive ("/K:OFF", as
+# GNU ar writes for T with an archive operand or when it converts): read,
+# listed with offsets and rewritten as GNU ar does. Each step's output and
+# status, after [a.o b.o c.o] -> l.a (rcU); fixed strings from GNU ar 2.44.
+nest_run(){ # AR STEP...
+  local w=$d/nest ar=$1 c r rc out=; shift; rm -rf "$w"; mkdir -p "$w"
+  printf 'aaa\n' > "$w/a.o"; printf 'bb\n' > "$w/b.o"; printf 'ccccc\n' > "$w/c.o"; printf 'dd\n' > "$w/d.o"
+  touch -d '2020-01-01 00:00:00 UTC' "$w/a.o" "$w/b.o" "$w/c.o" "$w/d.o"
+  for c in "rcU l.a a.o b.o c.o" "$@"; do
+    if [[ $ar == builtin ]]; then r=$(cd "$w" && "$BX" -c 'PATH=; ar "$@"' _ $c 2>&1); rc=$?
+    else r=$(cd "$w" && exec -a ar "$ar" $c 2>&1); rc=$?; fi
+    out+="${r//$'\n'/ } ($rc); "
+  done
+  printf '%s' "$out"
+}
+nest_check(){ # EXPECTED STEP...
+  local want=$1 got; shift
+  got=$(nest_run builtin "$@")
+  [[ $got == "$want" ]] && ok "ar ${*/#/; } -> $want" || no "ar ${*/#/; }: got '$got' want '$want'"
+  [[ -x $GNU ]] || return 0
+  cp "$d/nest/$NEST_ARCH" "$d/nest-bi.a" 2>/dev/null
+  got=$(nest_run "$GNU" "$@")
+  [[ $got == "$want" ]] || no "GNU ar ${*/#/; }: got '$got' want '$want'"
+  cmp -s "$d/nest/$NEST_ARCH" "$d/nest-bi.a" && ok "ar ${*/#/; }: $NEST_ARCH bytes match GNU ar" \
+    || no "ar ${*/#/; }: $NEST_ARCH bytes differ from GNU ar"
+}
+NEST_ARCH=l.a
+nest_check " (0);  (0); ar: l.a: malformed archive (1); ar: l.a: malformed archive (1); " "dT l.a b.o" "t l.a" "d l.a a.o"
+nest_check " (0);  (0); ar: l.a: malformed archive (1); " "sT l.a" "p l.a"
+NEST_ARCH=t.a
+nest_check " (0);  (0); a.o b.o c.o d.o (0); a.o 0x44 b.o 0x84 c.o 0xc4 d.o (0); ccccc aaa (0); ar: \`x' cannot be used on thin archives. (1); " "rcT t.a l.a d.o" "t t.a" "tO t.a" "p t.a c.o a.o" "x t.a"
+nest_check " (0);  (0); d - b.o (0); a.o c.o d.o (0); aaa ccccc dd (0); " "rcT t.a l.a d.o" "dvT t.a b.o" "t t.a" "p t.a"
+nest_check " (0);  (0); a - d.o (0); m - a.o (0); b.o c.o d.o a.o (0); bb ccccc dd aaa (0); " "rcT t.a l.a" "rvT t.a d.o" "mvT t.a a.o" "t t.a" "p t.a"
+nest_check " (0);  (0); ar: Cannot convert existing thin library t.a to normal format (1);  (0); a.o b.o c.o (0); " "rcT t.a l.a" "r t.a d.o" "sT t.a" "t t.a"
+nest_check " (0);  (0);  (0); a.o b.o c.o (0); bb (0); " "rcT t.a l.a" "qcT u.a t.a" "t u.a" "p u.a b.o"
+nest_check " (0);  (0);  (0); b.o c.o (0); " "rcT t.a l.a" "d l.a a.o" "t t.a"
+nest_check " (0);  (0); ar: \`u' modifier ignored since \`D' is the default (see \`U') a - a.o a - b.o a - c.o r - d.o (0); d.o a.o b.o c.o (0); " "rcT t.a d.o" "ruvT t.a l.a d.o" "t t.a"
 
 # An index of odd size is padded with a NUL that its size counts, as GNU ar
 # (BFD) writes it. Needs a C compiler for objects with symbols.
