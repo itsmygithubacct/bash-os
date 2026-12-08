@@ -87,6 +87,59 @@ read -r g1 g2 g3 <<< "$got"
 got=$(SH 'sed p < <(printf "a\n") > /dev/null; sed q < <(printf "1\n2\n3\n"); sed "1e kill -s PIPE \$\$; echo held" < <(echo x)
 while IFS= read -r l; do [[ $l == SigBlk:* ]] && echo "mask=[${l//[!1-9a-f]/}]"; done < /proc/$$/status')
 [[ $got == $'1\nx\nmask=[]' ]] && ok 'shell and e child keep their signal mask' || no "mask: $got"
+# A failed write never leaves a torn record: the start of a record that
+# straddles a peek block is removed only after output was flushed, and the
+# failure paths remove complete records only. The next reader starts on a
+# record boundary (60 runs each; the race hits a straddling record often).
+boundary() {   # LABEL SCRIPT
+  local i torn=0 got
+  for i in {1..60}; do
+    got=$(seq 100000 | SH "$2"'; read -r a; read -r b; [[ $b == $((a + 1)) ]] && echo ok || echo "torn [$a] [$b]"' 2>/dev/null)
+    [[ $got == ok ]] || { torn=$((torn + 1)); last=$got; }
+  done
+  (( torn == 0 )) && ok "$1: next reader on a record boundary (60 runs)" || no "$1: $torn/60 torn, $last"
+}
+boundary 'sed p, SIGPIPE' 'sed p | head -n 1 > /dev/null'
+boundary 'sed i\ hello, SIGPIPE' $'sed "i\\\\\nhello" | head -n 1 > /dev/null'
+boundary 'sed p, SIGPIPE ignored' "trap '' PIPE; sed p | head -n 1 > /dev/null"
+# Deterministic form: a producer that writes 999-byte chunks (splitting
+# lines) with short gaps, so sed peeks small blocks and the failing write is
+# the flush before the next peek, with a straddling record pending.
+if command -v python3 > /dev/null; then
+  cat > chunks.py <<'PY'
+import os, sys, time
+data = b"".join(b"%d\n" % i for i in range(1, 100001))
+try:
+    for i in range(0, len(data), 999):
+        os.write(1, data[i:i + 999]); time.sleep(0.002)
+except BrokenPipeError:
+    pass
+PY
+  for pre in '' "trap '' PIPE; "; do
+    torn=0
+    for i in {1..20}; do
+      got=$(python3 -I chunks.py | SH "${pre}"'sed p | head -n 1 > /dev/null; read -r a; read -r b; [[ $b == $((a + 1)) ]] && echo ok || echo "torn [$a] [$b]"' 2>/dev/null)
+      [[ $got == ok ]] || { torn=$((torn + 1)); last=$got; }
+    done
+    (( torn == 0 )) && ok "${pre}sed p, chunked producer: record boundary (20 runs)" || no "${pre}chunked: $torn/20 torn, $last"
+  done
+else
+  ok 'chunked producer boundary (skipped: no python3)'
+fi
+# Records much longer than a block.
+big=$(head -c 200000 /dev/zero | tr '\0' x)
+for i in {1..12}; do printf '%d%s\n' "$i" "$big"; done > big
+bigtorn=0
+for i in {1..15}; do
+  for pre in '' "trap '' PIPE; "; do
+    got=$(SH "${pre}"'sed p | head -c 1 > /dev/null; read -r a; read -r b; echo "${a%%x*} ${#a} ${b%%x*} ${#b}"' < <(cat big) 2>/dev/null)
+    read -r n1 l1 n2 l2 <<< "$got"
+    [[ $n2 == $((n1 + 1)) && $l1 == $((200000 + ${#n1})) && $l2 == $((200000 + ${#n2})) ]] \
+      || { bigtorn=$((bigtorn + 1)); lastbig=$got; }
+  done
+done
+(( bigtorn == 0 )) && ok 'records longer than a block stay whole after SIGPIPE (30 runs)' \
+  || no "long records torn $bigtorn/30: $lastbig"
 # Another reader that takes peeked bytes is reported, not handed out twice.
 mkfifo ff gg
 long=$(head -c 70000 /dev/zero | tr '\0' x)

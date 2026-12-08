@@ -3025,10 +3025,12 @@ typedef struct {
     FILE *buffered;
     /* A peekable pipe or socket: pbuf[0..plen) is a copy of bytes still
        queued in the input; pbuf[0..ppos) were already handed to the script
-       and are removed by bs_input_sync. */
+       and are removed by bs_input_sync. pbuf[0..pdone) holds only complete
+       records: ppos is past it only while a record that straddles the
+       block is being read. */
     bos_peek peek;
     char *pbuf;
-    size_t plen, ppos;
+    size_t plen, ppos, pdone;
 } bs_input;
 
 #define BS_PEEK_BUFSIZE 65536
@@ -3036,27 +3038,37 @@ typedef struct {
 /* Remove the records the script has already read from a peeked input, so
    the input position is exactly where an unbuffered reader would be. The
    removed bytes land in the second half of pbuf and must equal the peeked
-   copy; another reader of the same pipe could have taken some of them. */
+   copy; another reader of the same pipe could have taken some of them.
+   Removes the first N bytes of pbuf (N <= ppos). */
 static int
-bs_input_sync (bs_input *in)
+bs_input_sync_to (bs_input *in, size_t n)
 {
-    if (!in->pbuf || in->ppos == 0) return 0;
-    size_t keep = in->plen - in->ppos;
+    if (!in->pbuf || n == 0) return 0;
+    size_t keep = in->plen - n;
     int rc = bos_peek_consume_same (&in->peek, in->pbuf + BS_PEEK_BUFSIZE,
-                                    in->pbuf, in->ppos);
+                                    in->pbuf, n);
     if (rc < 0) {
         if (rc == BOS_PEEK_CHANGED)
             builtin_error ("%s: read error: input changed while it was peeked", in->name);
         else
             builtin_error ("%s: read error: %s", in->name, strerror (errno));
         in->error = 4;
-        in->plen = in->ppos = 0;
+        in->plen = in->ppos = in->pdone = 0;
         return -1;
     }
-    memmove (in->pbuf, in->pbuf + in->ppos, keep);
+    memmove (in->pbuf, in->pbuf + n, keep);
     in->plen = keep;
-    in->ppos = 0;
+    in->ppos -= n;
+    in->pdone = in->pdone > n ? in->pdone - n : 0;
     return 0;
+}
+
+/* Remove everything handed to the script, including the start of a record
+   that straddles the block (only once output is flushed, see bs_input_fill). */
+static int
+bs_input_sync (bs_input *in)
+{
+    return bs_input_sync_to (in, in->ppos);
 }
 
 /* The peeked input that is open, if any (see bs_sigpipe_hold). */
@@ -3065,7 +3077,7 @@ static bs_input *bs_peeked_input;
 static void
 bs_input_epipe (void)
 {
-    if (bs_peeked_input) bs_input_sync (bs_peeked_input);
+    if (bs_peeked_input) bs_input_sync_to (bs_peeked_input, bs_peeked_input->pdone);
     bs_sigpipe_release ();
 }
 
@@ -3073,11 +3085,13 @@ static void
 bs_input_unpeek (bs_input *in)
 {
     if (!in->pbuf) return;
-    bs_input_sync (in);
+    /* Normally pdone == ppos. After an error while a straddling record was
+       being read, its start stays in the input with the rest of it. */
+    bs_input_sync_to (in, in->pdone);
     bos_peek_close (&in->peek);
     free (in->pbuf);
     in->pbuf = NULL;
-    in->plen = in->ppos = 0;
+    in->plen = in->ppos = in->pdone = 0;
     if (bs_peeked_input == in) bs_peeked_input = NULL;
     bs_sigpipe_release ();
 }
@@ -3087,8 +3101,8 @@ bs_input_unpeek (bs_input *in)
 static ssize_t
 bs_input_fill (bs_input *in)
 {
-    if (bs_input_sync (in) < 0) return -1;
-    if (in->plen) return (ssize_t) in->plen;
+    /* Flush before removing anything: a failed write must find the start of
+       a straddling record still in the input. */
     if (in->buffered) {
         errno = 0;
         /* The buffer is a private duplicate of stdout. */
@@ -3098,6 +3112,8 @@ bs_input_fill (bs_input *in)
             return -1;
         }
     }
+    if (bs_input_sync (in) < 0) return -1;
+    if (in->plen) return (ssize_t) in->plen;
     for (;;) {
         /* An interrupted wait is an input failure, not EOF: a pending `$`
            must not match. The shell reports the signal. */
@@ -3147,8 +3163,9 @@ bs_input_getdelim (bs_input *in, char **line, size_t *cap)
         have += take;
         in->ppos += take;
         if (end) break;
-        if (bs_input_sync (in) < 0) return -1;
+        /* The next fill flushes output, then removes this partial record. */
     }
+    in->pdone = in->ppos;
     if (have == 0) return -1;
     (*line)[have] = 0;
     return (ssize_t) have;
@@ -3208,7 +3225,7 @@ bs_input_open (bs_input *in)
            per system call (see bs_input_getdelim). */
         if (!in->seekable && !in->canonical && bos_peek_open (&in->peek, fd)) {
             in->pbuf = malloc (2 * BS_PEEK_BUFSIZE);
-            in->plen = in->ppos = 0;
+            in->plen = in->ppos = in->pdone = 0;
             if (!in->pbuf) bos_peek_close (&in->peek);
             else { bs_peeked_input = in; bs_sigpipe_hold (); }
         }

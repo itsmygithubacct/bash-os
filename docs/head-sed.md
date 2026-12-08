@@ -43,7 +43,10 @@ pipe), immediately before such a command runs and after its address
 matched (a `$` address peeks again). Each removal must return exactly the
 peeked bytes; if another reader took some of them, sed reports a read error
 (status 4) instead of handing out records twice. Its output for such input
-is buffered and flushed before each peek that may wait. SIGPIPE is held
+is buffered and flushed before each peek that may wait, and before the
+start of a record that continues past the block is removed; after a failed
+write or a read error, sed removes complete records only, so the next reader
+starts on a record boundary. SIGPIPE is held
 while the peeked input is open: a write to a closed pipe first removes the
 records already read, then the signal is delivered, so `sed -n p | head -n1`
 ends sed by SIGPIPE as before without leaving read records in its input;
