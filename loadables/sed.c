@@ -1247,6 +1247,9 @@ static bs_output bs_wstdout, bs_wstderr;
    and the status is 4. */
 static int bs_write_failed;
 static const char *bs_output_name (FILE *fp);
+/* The private buffered duplicate of stdout used for regular-file and peeked
+   pipe input; it is reported as stdout. */
+static FILE *bs_stdout_dup;
 
 static void
 bs_output_failure (FILE *fp, size_t items)
@@ -1688,7 +1691,7 @@ bs_get_wstream (const char *path)
 static const char *
 bs_output_name (FILE *fp)
 {
-    if (fp == stdout) return "stdout";
+    if (fp == stdout || (fp && fp == bs_stdout_dup)) return "stdout";
     if (fp == stderr) return "stderr";
     for (int i = 0; i < bs_n_wstreams; i++)
         if (bs_wstreams[i].out.fp == fp) return bs_wstreams[i].path;
@@ -3032,7 +3035,11 @@ bs_input_fill (bs_input *in)
     if (in->buffered) {
         errno = 0;
         /* The buffer is a private duplicate of stdout. */
-        if (fflush (in->buffered) == EOF) { bs_output_failure (stdout, 0); return -1; }
+        if (fflush (in->buffered) == EOF) {
+            bs_output_failure (in->buffered, 0);
+            in->error = 4;
+            return -1;
+        }
     }
     for (;;) {
         /* An interrupted wait is an input failure, not EOF: a pending `$`
@@ -3102,7 +3109,7 @@ bs_input_close (bs_input *in)
     if (!in->owned) { in->fp = NULL; return; }
     if (in->buffered) {
         if (fclose (in->buffered) != 0) in->error = 4;
-        in->buffered = NULL;
+        in->buffered = bs_stdout_dup = NULL;
         in->out->fp = stdout;
     }
     if (in->use_stdin && in->seekable && fseeko (in->fp, 0, SEEK_CUR) != 0)
@@ -3154,7 +3161,7 @@ bs_input_open (bs_input *in)
             && (S_ISREG (sb.st_mode) || in->pbuf) && fflush (stdout) == 0) {
             int outfd = dup (STDOUT_FILENO);
             in->buffered = outfd < 0 ? NULL : fdopen (outfd, "w");
-            if (in->buffered) in->out->fp = in->buffered;
+            if (in->buffered) in->out->fp = bs_stdout_dup = in->buffered;
             else if (outfd >= 0) close (outfd);
         }
         return 1;

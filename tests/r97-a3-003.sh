@@ -79,6 +79,18 @@ cmp_last '$!e cat' 'b c d a rc=0 '
 cmp_last '$!s/b/cat/e' 'a c d rc=0 '
 got=$({ printf 'a\nb\n'; sleep 1; printf 'c\nd\ne\n'; } | SH 'sed "p;\$!R /dev/stdin"; echo "rc=$?"' 2>&1 | flat)
 [[ $got == 'a a b c c d rc=0 ' ]] && ok "sed 'p;\$!R /dev/stdin' with a live producer" || no "live R: $got"
+# A failed flush before a peek ends the input instead of opening the next
+# operand; the message names stdout.
+printf 'z\n' > z
+got=$(seq 3000 | SH 'sed p > /dev/full' 2>&1)
+[[ $got == *' stdout: '* ]] && ok 'write failure names stdout' || no "name: $got"
+if command -v strace > /dev/null; then
+  { printf 'a\n'; sleep 1; printf 'b\n'; } | strace -f -qq -e trace=openat,open -o "$d/so" \
+    "$bash" --noprofile --norc -c 'PATH=; sed p - z > /dev/full' 2>/dev/null; rc=$?
+  [[ $rc == 4 ]] && ! grep -q '"z"' "$d/so" && ok 'failed flush stops the input' || no "flush: rc=$rc"
+else
+  ok 'failed flush stops the input (skipped: no strace)'
+fi
 # A socket is peeked too.
 if command -v python3 > /dev/null; then
   got=$(python3 -I -c '
