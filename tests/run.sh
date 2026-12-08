@@ -165,6 +165,8 @@ for name in head-sed fold expand bc nl pr; do
   check "$name parity" python3 "tests/$name-parity.py" out/bash
 done
 check 'passwd fields' python3 tests/passwd-fields.py out/bash
+# shadow-utils passwd options on fixture files as namespace root (r95-q-005).
+check 'passwd options' python3 tests/passwd-options.py out/bash
 # Own-account status records (a2-006, a2-007): fixture accounts in a private
 # user and mount namespace, so it needs a subordinate id range.
 if grep -q "^$(id -un):" /etc/subuid 2>/dev/null && command -v unshare >/dev/null && command -v setpriv >/dev/null; then

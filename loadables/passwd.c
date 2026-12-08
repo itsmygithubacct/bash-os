@@ -32,6 +32,7 @@
 
 #include "_monocypher_monocypher-ed25519.h"
 #include "_bashauth_pwverify.h"
+#include "_bashauth_passwd_lookup.h"
 #include "loadables.h"
 #include "unwind_prot.h"
 
@@ -377,23 +378,13 @@ bpw_unhex (const char *hex, unsigned char *out, size_t outsz)
   return hi < 0 ? (int) o : -1;
 }
 
+/* Account names follow the system rule useradd, su and login apply
+   (bashos_valid_user_name), so passwd can change every account that
+   useradd can create (r95-q-005). */
 static int
 bpw_valid_user (const char *u)
 {
-  if (!u || !*u) return 0;
-  unsigned char c0 = (unsigned char) u[0];
-  if (!((c0 >= 'a' && c0 <= 'z') || c0 == '_')) return 0;
-  size_t n = strlen (u);
-  if (n > 32) return 0;
-  for (size_t i = 1; i < n; i++)
-    {
-      unsigned char c = (unsigned char) u[i];
-      if (!((c >= 'a' && c <= 'z') ||
-            (c >= '0' && c <= '9') ||
-            c == '_' || c == '-'))
-        return 0;
-    }
-  return 1;
+  return bashos_valid_user_name (u);
 }
 
 /* Bash getenv() reuses one allocation for command-local assignments.
@@ -651,6 +642,23 @@ bpw_lookup_user (const char *user, bpw_user *out, const char *default_shell)
   free (line);
   fclose (f);
   return rc;
+}
+
+/* shadow-utils passwd's refusals for a named account (r95-q-005):
+   "Provided user name is not a valid name" or "user 'NAME' does not
+   exist", exit 1.  A status query (STRICT 0) still shows an existing
+   account whatever its name. */
+static int
+bpw_require_user (const char *name, bpw_user *out, int strict)
+{
+  int valid = bpw_valid_user (name);
+  if ((strict && !valid) || bpw_lookup_user (name, out, "/bin/sh") < 0)
+    {
+      if (!valid) builtin_error ("Provided user name is not a valid name");
+      else builtin_error ("user '%s' does not exist", name);
+      return -1;
+    }
+  return 0;
 }
 
 static int
@@ -1865,7 +1873,7 @@ bpw_lock_change (const char *user, int unlock)
 {
   const char *path = bpw_shadow_path ();
   FILE *in = fopen (path, "r");
-  if (!in) return EXECUTION_FAILURE;
+  if (!in) { builtin_error ("cannot open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
   struct stat st;
   if (fstat (fileno (in), &st) < 0) { fclose (in); return EXECUTION_FAILURE; }
   char tmp[512];
@@ -1883,7 +1891,16 @@ bpw_lock_change (const char *user, int unlock)
           char *hash = c + 1, *end = memchr (hash, ':', (size_t) (line + n - hash));
           found = 1;
           if (!end || (unlock && (hash == end || hash[0] == '*' || (hash[0] == '!' && hash + 1 == end))))
-            { bad = 1; break; }
+            {
+              if (!end)
+                builtin_error ("malformed shadow entry for %s", user);
+              else if (hash[0] == '*')
+                builtin_error ("the password of %s is disabled and cannot be unlocked", user);
+              else
+                builtin_error ("unlocking the password would result in a passwordless account.\n"
+                               "You should set a password with usermod -p to unlock the password of this account.");
+              bad = 1; break;
+            }
           if (fwrite (line, 1, (size_t) (hash - line), out) != (size_t) (hash - line)) bad = 1;
           if (!unlock && hash[0] != '!') fputc ('!', out);
           if (unlock && hash[0] == '!') hash++;
@@ -1896,9 +1913,11 @@ bpw_lock_change (const char *user, int unlock)
   if (fclose (in) != 0) bad = 1;
   if (fflush (out) != 0 || fsync (fd) != 0) bad = 1;
   if (fclose (out) != 0) bad = 1;
+  if (!bad && !found) builtin_error ("no shadow entry for %s", user);
   if (bad || !found || rename (tmp, path) != 0)
     { unlink (tmp); return EXECUTION_FAILURE; }
-  if (bpw_fsync_parent (path) != 0) return EXECUTION_FAILURE;
+  if (bpw_fsync_parent (path) != 0)
+    { builtin_error ("cannot sync %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
   return EXECUTION_SUCCESS;
 }
 
@@ -3207,12 +3226,12 @@ bpw_published_status_cmd (WORD_LIST *args)
 static int
 bpw_status (WORD_LIST *args)
 {
-  if (args && args->next) return EX_USAGE;
   struct passwd *caller = args ? NULL : getpwuid (getuid ());
   const char *name = args ? args->word->word : caller ? caller->pw_name : NULL;
   bpw_user u;
-  if (!name || bpw_lookup_user (name, &u, "/bin/sh") < 0)
-    { builtin_error ("unknown user"); return EXECUTION_FAILURE; }
+  if (!name)
+    { builtin_error ("Cannot determine your user name."); return EXECUTION_FAILURE; }
+  if (bpw_require_user (name, &u, 0) < 0) return EXECUTION_FAILURE;
   if (getuid () && getuid () != u.uid)
     { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
   FILE *f = fopen (bpw_shadow_path (), "r");
@@ -3271,12 +3290,23 @@ bpw_status (WORD_LIST *args)
       rc = EXECUTION_SUCCESS;
       break;
     }
+  if (rc != EXECUTION_SUCCESS)
+    builtin_error ("%s: no shadow entry for %s", bpw_shadow_path (), u.name);
   free (line);
   fclose (f);
   return rc;
 }
 
 extern char *passwd_doc[];
+
+/* shadow-utils passwd's usage refusal, exit 2. */
+static int
+bpw_option_usage (void)
+{
+  fputs ("Usage: passwd [options] [LOGIN]\n"
+         "Try 'passwd --help' for more information.\n", stderr);
+  return EX_USAGE;
+}
 
 static int
 bpw_dispatch (WORD_LIST *list)
@@ -3293,14 +3323,17 @@ bpw_dispatch (WORD_LIST *list)
       return EXECUTION_SUCCESS;
   }
   WORD_LIST *args = list->next;
-  if (!strcmp (cmd, "-S") || !strcmp (cmd, "--status")) return bpw_status (args);
+  if (!strcmp (cmd, "-S") || !strcmp (cmd, "--status"))
+    return args && args->next ? bpw_option_usage () : bpw_status (args);
   if (!strcmp (cmd, "-l") || !strcmp (cmd, "--lock") ||
       !strcmp (cmd, "-u") || !strcmp (cmd, "--unlock") ||
       !strcmp (cmd, "-e") || !strcmp (cmd, "--expire") ||
       !strcmp (cmd, "-d") || !strcmp (cmd, "--delete"))
     {
-      if (!args || args->next) return EX_USAGE;
+      if (!args || args->next) return bpw_option_usage ();
       if (getuid ()) { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
+      bpw_user target;
+      if (bpw_require_user (args->word->word, &target, 1) < 0) return EXECUTION_FAILURE;
       if (!strcmp (cmd, "-l") || !strcmp (cmd, "--lock")) return bpw_lock_cmd (args);
       if (!strcmp (cmd, "-u") || !strcmp (cmd, "--unlock")) return bpw_unlock_cmd (args);
       if (!strcmp (cmd, "-e") || !strcmp (cmd, "--expire")) return bpw_expire_cmd (args);
