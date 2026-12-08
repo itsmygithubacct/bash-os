@@ -182,6 +182,8 @@ struct bashos_pax_write_context {
     int self_set;
     /* tar --ignore-failed-read: an unreadable file is a warning only. */
     int ignore_failed_read;
+    /* tar --no-wildcards-match-slash: '*' in an --exclude stops at '/'. */
+    int no_match_slash;
     /* strip_slash: the ".." prefixes already reported, as "M" or "H"
        (member names, hard link targets) then the prefix, NUL-separated. */
     char *dotdot_seen;

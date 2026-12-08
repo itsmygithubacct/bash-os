@@ -836,7 +836,7 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && !strcmp(w, "--show-omitted-dirs")) { read_options.show_omitted_dirs = 1; continue; }
         else if (!end_options && !strcmp(w, "--recursion")) { no_recurse = 0; continue; }
         else if (!end_options && (!strcmp(w, "--wildcards-match-slash") || !strcmp(w, "--no-wildcards-match-slash"))) {
-            read_options.no_match_slash = !strcmp(w, "--no-wildcards-match-slash"); continue;
+            read_options.no_match_slash = writer.no_match_slash = !strcmp(w, "--no-wildcards-match-slash"); continue;
         }
         else if (!end_options && !strcmp(w, "--wildcards")) { read_options.wildcards = 1; continue; }
         else if (!end_options && !strcmp(w, "--no-anchored")) { names_unanchored = 1; continue; }

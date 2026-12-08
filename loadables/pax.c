@@ -406,8 +406,9 @@ static char *xform_apply(const struct bashos_pax_xform *x, const char *name, int
 }
 
 /* --exclude: a pattern excludes NAME when it matches the whole name or any
-   part after a '/' (GNU's unanchored default; '*' matches '/'). */
-static int name_excluded(const char **pats, size_t npats, const char *path){
+   part after a '/' (GNU's unanchored default; '*' matches '/' unless
+   NO_MATCH_SLASH, tar --no-wildcards-match-slash). */
+static int name_excluded(const char **pats, size_t npats, const char *path, int no_match_slash){
     if(!npats) return 0;
     char name[4096];
     snprintf(name, sizeof name, "%s", path);
@@ -416,7 +417,7 @@ static int name_excluded(const char **pats, size_t npats, const char *path){
     for(size_t i = 0; i < npats; i++){
         for(const char *p = name; p; p = strchr(p, '/') ? strchr(p, '/') + 1 : NULL){
             if(!*p) break;
-            if(fnmatch(pats[i], p, FNM_LEADING_DIR) == 0) return 1;
+            if(fnmatch(pats[i], p, FNM_LEADING_DIR | (no_match_slash ? FNM_PATHNAME : 0)) == 0) return 1;
         }
     }
     return 0;
@@ -2051,7 +2052,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 selected = 1; found[i] = 1;
             }
         }
-        if(selected && name_excluded(options->excludes, options->nexcludes, as_stored)) selected = 0;
+        if(selected && name_excluded(options->excludes, options->nexcludes, as_stored, options->no_match_slash)) selected = 0;
         /* -N/--newer-mtime: members older than the date are passed over. */
         if(selected && options->newer_set &&
            (mtime < options->newer_sec || (mtime == options->newer_sec && options->newer_nsec > 0))) selected = 0;
@@ -3086,7 +3087,7 @@ static int member_excluded(const struct bashos_pax_write_context *ctx, const cha
         char tag[PATH_MAX];
         if(path_join3(tag, sizeof tag, path, r->text) == 0 && !lstat(tag, &st)) return 1;
     }
-    return name_excluded(ctx->excludes, ctx->nexcludes, path);
+    return name_excluded(ctx->excludes, ctx->nexcludes, path, ctx->no_match_slash);
 }
 
 /* -u: whether the archive already has NAME at least as new as MTIME. */
@@ -4770,6 +4771,7 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
     else if(!strcmp(kv, "strip-slash")) writer->strip_slash = 1;
     else if(!strcmp(kv, "sparse")) writer->sparse = 1;
     else if(!strcmp(kv, "acls")) writer->acls = 1;
+    else if(!strcmp(kv, "no-wildcards-match-slash")) writer->no_match_slash = 1;
     else if(!strcmp(kv, "ignore-failed-read")) writer->ignore_failed_read = 1;
     else bad = 1;
     if(bad) builtin_error("-o requires mtime:=EPOCH, uid:=N, gid:=N, uname:=NAME, gname:=NAME, exclude:=PATTERN, sort:=name|none, transform:=s/RE/REPL/, strip-slash, sparse or acls");
