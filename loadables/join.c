@@ -278,6 +278,16 @@ bj_out_err (const bj_opts *o, int *err)
     return 0;
 }
 
+/* As GNU join does (its error() flushes stdout first), write out every
+   line produced so far before a diagnostic, so that in a combined
+   `>log 2>&1` the message follows the output that preceded it
+   (round 98, a5-010). A failed flush stays visible through ferror(). */
+static void
+bj_sync_out (const bj_opts *o)
+{
+    fflush (o->out);
+}
+
 static int
 bj_parse_ofmt (bj_opts *o, const char *s)
 {
@@ -356,6 +366,7 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
     *n = getdelim (&r->line, &r->cap, bj_eol, f);
     if (*n == -1) {
         if (ferror (f)) {
+            bj_sync_out (o);
             builtin_error ("%s: read error: %s", ord->name[which], strerror (errno ? errno : EIO));
             return -1;
         }
@@ -372,6 +383,7 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
         && bj_keycmp (ord->prev[which], key, o) > 0) {
         size_t len = (size_t) *n;
         if (len && r->line[len - 1] == bj_eol) len--;
+        bj_sync_out (o);
         builtin_error ("%s:%lld: is not sorted: %.*s", ord->name[which],
                        ord->lineno[which], (int) (len > INT_MAX ? INT_MAX : len), r->line);
         if (o->order == BJ_ORDER_ON) return -1;
@@ -733,6 +745,8 @@ bj_join (WORD_LIST *list, bj_opts *o)
 
     /* A reported disorder fails the command once all output is written. */
     if (rc == EXECUTION_SUCCESS && (ord.warned[0] || ord.warned[1])) {
+        if (!out_err && (fflush (o->out) == EOF || ferror (o->out)))
+            out_err = errno ? errno : EIO;
         builtin_error ("input is not in sorted order");
         rc = EXECUTION_FAILURE;
     }

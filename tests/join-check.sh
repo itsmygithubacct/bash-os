@@ -139,6 +139,25 @@ held "header" "--header --nocheck-order - empty"
 printf 'a R\nb S\n' > matchedright
 held "matched Cartesian group" "--nocheck-order - matchedright" 1
 
+# r98-a5-010: as GNU join, output written before a disorder diagnostic
+# reaches stdout first, so in a combined log the message marks the spot.
+printf 'a 1\nc 3\nb 2\nd 4\n' > o1; printf 'a x\nb y\nc z\nd w\n' > o2
+LC_ALL=C B join o1 o2 >"$d/o.log" 2>&1; rc=$?
+got=$(tr '\n' '|' <"$d/o.log")
+want='a 1 x|join: o1:3: is not sorted: b 2|c 3 z|d 4 w|join: input is not in sorted order|'
+[[ $rc == 1 && $got == "$want" ]] && ok "disorder diagnostic follows earlier output in a combined log" \
+  || no "combined log rc=$rc '$got'"
+LC_ALL=C B join - o2 <o1 >"$d/o.log" 2>&1; rc=$?
+got=$(tr '\n' '|' <"$d/o.log")
+[[ $rc == 1 && $got == "${want//o1:/-:}" ]] && ok "same ordering with standard input" \
+  || no "stdin combined log rc=$rc '$got'"
+printf 'b 1\na 2\n' > o3; printf 'a x\nb y\n' > o4
+LC_ALL=C B join o3 o4 >"$d/o.log" 2>&1; rc=$?
+got=$(tr '\n' '|' <"$d/o.log")
+[[ $rc == 1 && $got == 'join: o3:2: is not sorted: a 2|b 1 y|join: input is not in sorted order|' ]] \
+  && ok "final sorted-order message follows the last output line" \
+  || no "final message rc=$rc '$got'"
+
 python3 "$HERE/tests/sol-join-check.py" "$BX" \
   && ok "extended byte parity and repeated streams" || no "extended byte parity and repeated streams"
 
