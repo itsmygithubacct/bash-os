@@ -466,9 +466,10 @@ static int arc_load_in(const char *path, struct arc *a, int *missing, int nested
             if (!strtab || longname_from_strtab(name, sizeof name, k, strtab, strtab_len) < 0) {
                 builtin_error("%s: malformed archive", path); rc = -1; break;
             }
-            m.offset = origin + (long)sizeof(struct ar_hdr);
             int nr = load_nested(path, a, &m, name, origin, &parent, &parent_path, &parent_size);
             if (nr) { mem_free(&m); if (nr < 0) rc = -1; break; }
+            /* OFF is now a member header's offset in the parent. */
+            m.offset = origin + (long)sizeof(struct ar_hdr);
             if (arc_insert(a, a->n, &m) < 0) { mem_free(&m); rc = -1; break; }
             continue;
         }
