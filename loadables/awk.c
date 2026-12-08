@@ -106,6 +106,7 @@
 #include "loadables.h"
 #include "text-ctype.h"
 #include "shim-prog-name.h"
+#include "stdbuf-mode.h"
 #include "error.h"
 
 /* Use the shell's checked allocation convention throughout the interpreter.
@@ -5594,17 +5595,18 @@ static int bawk_main (WORD_LIST *list);
 /* Bash line-buffers stdout, which costs one write(2) per record. While
    stdout is not a terminal, buffer it fully for the run, as gawk and mawk
    do, and give the shell back its line buffering afterwards. The unwind
-   frame also restores it when an interrupt unwinds the builtin. */
-static int bawk_stdout_full;
+   frame also restores it when an interrupt unwinds the builtin. stdbuf's
+   -oL keeps the line buffering and -o0 turns it off for the run. */
+static int bawk_stdout_changed;
 
 static void
 bawk_stdout_restore (void *unused)
 {
     (void) unused;
     fflush (stdout);
-    if (bawk_stdout_full) {
+    if (bawk_stdout_changed) {
         setvbuf (stdout, NULL, _IOLBF, 0);
-        bawk_stdout_full = 0;
+        bawk_stdout_changed = 0;
     }
 }
 
@@ -5653,9 +5655,14 @@ awk_builtin (WORD_LIST *list)
     fflush (stdout);
     begin_unwind_frame ("bashawk-stdout");
     add_unwind_protect (bawk_stdout_restore, NULL);
-    if (!bawk_stdout_full && !isatty (fileno (stdout)) && __flbf (stdout)
-        && setvbuf (stdout, NULL, _IOFBF, 0) == 0)
-        bawk_stdout_full = 1;
+    int sb = bos_stdbuf_output ();
+    if (sb == BOS_STDBUF_NONE) {
+        if (!bawk_stdout_changed && __flbf (stdout) && setvbuf (stdout, NULL, _IONBF, 0) == 0)
+            bawk_stdout_changed = 1;
+    } else if (sb != BOS_STDBUF_LINE && !bawk_stdout_changed
+               && !isatty (fileno (stdout)) && __flbf (stdout)
+               && setvbuf (stdout, NULL, _IOFBF, 0) == 0)
+        bawk_stdout_changed = 1;
     rc = bos_run_text_command (bawk_main, list, bawk_mawk_dialect ());
     /* mawk checks standard output as it closes it, status 2. */
     if (bawk_mawk_dialect ()) {

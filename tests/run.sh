@@ -267,6 +267,7 @@ check 'head -n N reads a pipe in peeked blocks, stops at line N (r97-a3-004)' ba
 check 'sed reads a pipe in peeked blocks, quits at the record (r97-a3-003)' bash tests/r97-a3-003.sh out/bash
 check 'gzip -d unknown suffix: status 2 only with the warning (r98-a6-010)' bash tests/r98-a6-010.sh out/bash
 check 'bc answers each line as it arrives on a pipe, coproc dialogue (r98-a3-004)' bash tests/r98-a3-004.sh out/bash
+check 'stdbuf -oL / -o0 reach the text builtins (r98-a3-005)' bash tests/r98-a3-005.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"

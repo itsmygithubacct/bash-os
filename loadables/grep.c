@@ -74,6 +74,7 @@
 #include "loadables.h"
 #include "text-ctype.h"
 #include "bracket-class.h"
+#include "stdbuf-mode.h"
 
 /* REG_STARTEND lets regexec see a whole line while matching a part of it,
    so \< and \b know the character before the part and a NUL inside the
@@ -2113,6 +2114,9 @@ bg_setup (bg_opts *o)
     o->ob = malloc (BG_OUTBUF);
     if (!o->ob) return -1;
     o->out_tty = isatty (STDOUT_FILENO);
+    /* stdbuf -oL or -o0 asks for what --line-buffered gives. */
+    int sb = bos_stdbuf_output ();
+    if (sb == BOS_STDBUF_LINE || sb == BOS_STDBUF_NONE) o->line_buffered = 1;
     for (int c = 0; c < 256; c++) o->lower[c] = (unsigned char) tolower (c);
     for (int c = 0; c < 256; c++) o->alt[c] = (unsigned char) c;
     for (int c = 0; c < 256; c++)
