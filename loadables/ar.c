@@ -15,7 +15,9 @@
  * back: d, m, p, q, r, s, t, x with the a/b/i, c, D/U, N, o, O, P, S, T,
  * u and v modifiers, thin archives, @FILE arguments and MRI scripts (-M).
  * The archive is written to a temporary file in its directory and moved
- * into place only once the whole write has succeeded.
+ * into place (or, for a symbolic link, other hard links or an owner or
+ * group a new file would not get, copied into it) only once the whole
+ * write has succeeded.
  *
  * Deliberate difference from GNU ar 2.44: T (or --thin) with d, m, m with
  * c or s on a normal archive with members is refused with "Cannot convert
@@ -604,7 +606,7 @@ static int out_open(struct ar_out *w, const char *path) {
     }
     free(dir);
     if ((fd = mkstemp(w->tmp)) < 0 || !(w->f = fdopen(fd, "wb"))) {
-        builtin_error("%s: %s", w->tmp, strerror(errno));
+        builtin_error("could not create temporary file whilst writing archive: %s", strerror(errno));
         if (fd >= 0) { close(fd); unlink(w->tmp); }
         free(w->tmp); w->tmp = NULL;
         return -1;
@@ -619,13 +621,14 @@ static void out_abort(struct ar_out *w) {
     memset(w, 0, sizeof *w);
 }
 
-/* Copy the finished temporary file into the archive in place, for an
-   archive reached through a symbolic link or with other hard links, which
-   keep pointing at it (GNU ar's smart_rename copies in every case). */
+/* Copy the finished temporary file into the archive in place (GNU ar's
+   smart_rename copies in every case). Used where a rename would lose
+   something: a symbolic link (whose target, if missing, is created through
+   the link), other hard links, or an owner or group the new file lacks. */
 static int copy_into(int from, const char *path) {
     char buf[65536];
     ssize_t n;
-    int to = open(path, O_WRONLY | O_TRUNC);
+    int to = open(path, O_WRONLY | O_TRUNC | O_CREAT, 0666);
     if (to < 0 || lseek(from, 0, SEEK_SET) < 0) { if (to >= 0) close(to); return -1; }
     while ((n = read(from, buf, sizeof buf)) > 0)
         for (ssize_t done = 0; done < n; ) {
@@ -641,8 +644,9 @@ static int copy_into(int from, const char *path) {
    archive's mode (a new archive gets 0666 less the umask). Returns 0, or
    -1 after a diagnostic with the temporary file removed. */
 static int out_commit(struct ar_out *w, int bad) {
-    struct stat st, lst;
+    struct stat st, lst, tst;
     int fd = fileno(w->f), have = stat(w->path, &st) == 0;
+    int link = lstat(w->path, &lst) == 0 && S_ISLNK(lst.st_mode);
     if (!bad && (fflush(w->f) != 0 || ferror(w->f) || fsync(fd) < 0)) {
         builtin_error("%s: write error", w->path); bad = 1;
     }
@@ -650,11 +654,10 @@ static int out_commit(struct ar_out *w, int bad) {
         mode_t mode;
         if (have) mode = st.st_mode & 07777;
         else { mode_t um = umask(0); umask(um); mode = 0666 & ~um; }
-        if (fchmod(fd, mode) < 0) { builtin_error("%s: %s", w->tmp, strerror(errno)); bad = 1; }
-        else if (have) (void)!fchown(fd, st.st_uid, st.st_gid);
+        if (fchmod(fd, mode) < 0 || fstat(fd, &tst) < 0) { builtin_error("%s: %s", w->tmp, strerror(errno)); bad = 1; }
     }
     if (bad) { out_abort(w); return -1; }
-    if (have && lstat(w->path, &lst) == 0 && (S_ISLNK(lst.st_mode) || lst.st_nlink > 1)) {
+    if (link || (have && (st.st_nlink > 1 || st.st_uid != tst.st_uid || st.st_gid != tst.st_gid))) {
         int rc = copy_into(fd, w->path);
         if (rc < 0) builtin_error("%s: %s", w->path, strerror(errno));
         out_abort(w);

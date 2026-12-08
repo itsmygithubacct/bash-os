@@ -609,5 +609,49 @@ for kind in plain hardlink symlink; do
     || no "[$kind] ar r: rc=$rc members='$got' mode=$(stat -c %a "$tgt") links kept=$keep"
 done
 
+# --- A symbolic link whose target does not exist yet: the target is created
+# through the link, which stays a link (GNU ar does the same).
+w=$d/dangle; mkdir -p "$w"; cp "$d/fsz/big.o" "$w/"
+for who in builtin gnu; do
+  [[ $who == gnu && ! -x $GNU ]] && continue
+  rm -f "$w"/*.a "$w"/st??????
+  ln -s real.a "$w/l.a"
+  if [[ $who == builtin ]]; then ( cd "$w" && umask 022 && "$BX" -c 'PATH=; ar rc l.a big.o' ) >/dev/null 2>"$w/err"; rc=$?
+  else ( cd "$w" && umask 022 && "$GNU" rc l.a big.o ) >/dev/null 2>"$w/err"; rc=$?; fi
+  got=$(cd "$w" && "$BX" -c 'PATH=; echo $(ar t real.a)' 2>&1)
+  left=$(cd "$w" && echo st??????)
+  [[ $rc == 0 && -L $w/l.a && $(readlink "$w/l.a") == real.a && -f $w/real.a && ! -L $w/real.a \
+     && $got == big.o && $(stat -c %a "$w/real.a") == 644 && $left == 'st??????' ]] \
+    && ok "[$who] ar rc through a dangling symlink creates the target and keeps the link" \
+    || no "[$who] dangling symlink: rc=$rc link=$(ls -l "$w/l.a" 2>&1) got='$got' left=$left err=$(cat "$w/err")"
+done
+rm -f "$w"/*.a; ln -s nodir/real.a "$w/l.a"
+( cd "$w" && "$BX" -c 'PATH=; ar rc l.a big.o' ) >/dev/null 2>"$w/err"; rc=$?
+left=$(cd "$w" && echo st??????)
+[[ $rc == 1 && -L $w/l.a && ! -e $w/nodir && $left == 'st??????' ]] \
+  && ok "ar rc through a symlink into a missing directory fails and leaves no temporary file" \
+  || no "symlink into missing dir: rc=$rc left=$left err=$(cat "$w/err")"
+
+# --- An archive in a group other than the one a new file would get is
+# rewritten in place, so its group (and inode, ACLs, xattrs) are kept. A
+# different owner needs root and is not arranged here; the same comparison
+# (archive uid/gid against the new temporary file's) covers it.
+w=$d/grp; mkdir -p "$w"; cp "$d/fsz/big.o" "$d/fsz/new.o" "$w/"
+og=
+for g in $(id -G); do [[ $g != "$(id -g)" ]] && { og=$g; break; }; done
+if [[ -n $og ]]; then
+  ( cd "$w" && "$BX" -c 'PATH=; ar rc l.a big.o' )
+  chgrp "$og" "$w/l.a"; chmod 664 "$w/l.a"; ino=$(stat -c %i "$w/l.a")
+  ( cd "$w" && "$BX" -c 'PATH=; ar r l.a new.o' ) >/dev/null 2>"$w/err"; rc=$?
+  got=$(cd "$w" && "$BX" -c 'PATH=; echo $(ar t l.a)')
+  left=$(cd "$w" && echo st??????)
+  [[ $rc == 0 && $got == 'big.o new.o' && $(stat -c %g "$w/l.a") == "$og" && $(stat -c %i "$w/l.a") == "$ino" \
+     && $(stat -c %a "$w/l.a") == 664 && $left == 'st??????' ]] \
+    && ok "ar r on an archive in another group keeps its group and inode" \
+    || no "group archive: rc=$rc got='$got' gid=$(stat -c %g "$w/l.a")/$og ino=$(stat -c %i "$w/l.a")/$ino left=$left err=$(cat "$w/err")"
+else
+  echo "  SKIP  no supplementary group for the group-ownership case"
+fi
+
 echo "ar-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))
