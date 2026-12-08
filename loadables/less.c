@@ -531,6 +531,7 @@ typedef struct {
     int charset;           /* 'u' UTF-8, 'l' latin1, 'a' ASCII */
     int shift_step;        /* -# N: columns per horizontal scroll, 0 for half */
     int uspecial;          /* -U: backspace, tab and CR shown as ^H, ^I, ^M */
+    int uprint;            /* -u: the CR of CR LF is shown as ^M too */
     int proc_bs, proc_tab, proc_ret;   /* --proc-X 1 handles the character as
                               without -U, --PROC-X 2 shows it as with -U;
                               0 follows -U */
@@ -1170,8 +1171,11 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
             i++;
             continue;
         }
-        if (c == '\r' && i + 1 == len && linelen > len && bl_processed (o, o->proc_ret))
-            break;                  /* CR LF: the carriage return is hidden */
+        /* CR LF: the carriage return is hidden, except with -u, which
+           treats it as printable, as less 668 does (r98-a2-013). */
+        if (c == '\r' && i + 1 == len && linelen > len && bl_processed (o, o->proc_ret)
+            && (o->proc_ret == 1 || !o->uprint))
+            break;
         if (c == 0x1b && o->rawctl == 'R')
         {
             size_t end;
@@ -2496,9 +2500,14 @@ bl_less_toggle (bl_less_opts *o, int letter, int change)
         if (change) o->icase = o->icase == 2 ? 0 : 2;
         return o->icase == 2 ? "Ignore case in searches and in patterns"
                              : "Case is significant in searches";
-    case 'U':
-        if (change) o->uspecial = !o->uspecial;
-        return o->uspecial ? "Print backspace as ^H" : "Backspaces cause overstrike";
+    case 'u': case 'U':
+        /* One option with three settings in less 668: -u and -U each
+           turn their own on, or back to the default. */
+        if (change && letter == 'u') o->uspecial = 0, o->uprint = !o->uprint;
+        else if (change) o->uprint = 0, o->uspecial = !o->uspecial;
+        return o->uspecial ? "Print backspace as ^H"
+               : o->uprint ? "Backspaces cause overstrike"
+                           : "Display underlined text in underline mode";
     case 'm': case 'M':
         if (change) o->prompt = o->prompt == letter ? 0 : letter;
         return o->prompt == 'M' ? "Long prompt" : o->prompt == 'm' ? "Medium prompt" : "Short prompt";
@@ -5246,7 +5255,8 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
         if (value[0] == '.') o->jump_frac = strtod (value, NULL);
         else o->jump = atoi (value);
         break;
-    case 'U': o->uspecial = 1; break;
+    case 'U': o->uspecial = 1; o->uprint = 0; break;
+    case 'u': o->uprint = 1; o->uspecial = 0; break;
     case 'f': o->force = 1; break;
     case '#': o->shift_step = atoi (value) > 0 ? atoi (value) : 0; break;
     case '"':
@@ -5319,7 +5329,7 @@ bl_less_reset (bl_less_opts *o, char letter)
     case 'c': case 'C': o->clear_screen = 0; break;
     case 'J': o->status_col = 0; break;
     case '~': o->no_tilde = 0; break;
-    case 'U': o->uspecial = 0; break;
+    case 'U': case 'u': o->uspecial = 0; o->uprint = 0; break;
     case 'f': o->force = 0; break;
     case '#': o->shift_step = 0; break;
     case '"': o->quotes[0] = o->quotes[1] = 0; break;

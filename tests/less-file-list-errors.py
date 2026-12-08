@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """less compared with less 668: :n and :p to a file that cannot be
-opened (r98-a2-003), & with an empty pattern (r98-a2-004) and the status
-when only directories are named (r98-a2-012).
+opened (r98-a2-003), & with an empty pattern (r98-a2-004), the status
+when only directories are named (r98-a2-012) and -u with CR LF line ends
+(r98-a2-013).
 
 Each case runs less from the bash-os binary on an 80x24 pseudo-terminal
 with -X, types the keys, then q, and checks what was painted after the
@@ -167,6 +168,28 @@ class LessFileListErrors(unittest.TestCase):
         self.assertEqual(status(rest), 0)
         _, rest = run_less('less d | less -X; s=${PIPESTATUS[0]}; (exit $s)', [], self.root)
         self.assertEqual(status(rest), 0)
+
+    # r98-a2-013: -u shows the carriage return of CR LF, like -U; without
+    # either it is hidden. -u and -U are one option with three settings.
+    def test_u_shows_cr_of_crlf(self):
+        (self.root / "crlf").write_bytes(b"a\r\nb\r\n")
+        for option, shown in (("-u", "a^M\nb^M"), ("-U", "a^M\nb^M"), ("", "a\nb\n~")):
+            page, _ = run_less(f"less -X {option} crlf", [], self.root)
+            self.assertIn(shown, page, option)
+        page, _ = run_less("less -X -u -+u crlf", [], self.root)
+        self.assertNotIn("^M", page)
+        page, _ = run_less("less -X crlf", ["-u", "\r", "g"], self.root)
+        self.assertIn("a^M", page)
+
+    def test_u_and_U_toggle_messages(self):
+        keys, want = [], ("Backspaces cause overstrike",
+                          "Display underlined text in underline mode",
+                          "Print backspace as ^H", "Backspaces cause overstrike")
+        for key, message in zip(("-u", "-u", "-U", "-u"), want):
+            keys.append(key)
+            page, _ = run_less("less -X f", keys, self.root)
+            self.assertIn(message + "  (press RETURN)", page, keys)
+            keys.append("\r")
 
 
 if __name__ == "__main__":
