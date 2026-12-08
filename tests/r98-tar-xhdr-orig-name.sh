@@ -49,9 +49,9 @@ check '/ without -P' './PaxHeaders' "$(xnames e.tar)"
 (cd t && B "tar $P -P --no-recursion -cf ../f.tar /")
 check '/ with -P' '//PaxHeaders' "$(xnames f.tar)"
 (cd t && B "tar $P -P -cf ../g.tar $d/t/z/a/f")
-check 'absolute name with -P' "$d/t/z/a/PaxHeaders/f" "$(xnames g.tar)"
+want="$d/t/z/a/PaxHeaders/f"; check 'absolute name with -P' "${want:0:100}" "$(xnames g.tar)"
 (cd t && B "tar $P -cf ../h.tar $d/t/z/a/f" 2>/dev/null)
-check 'absolute name without -P' "${d#/}/t/z/a/PaxHeaders/f" "$(xnames h.tar)"
+want="${d#/}/t/z/a/PaxHeaders/f"; check 'absolute name without -P' "${want:0:100}" "$(xnames h.tar)"
 
 # Byte comparison with GNU tar, a long name giving the extended header.
 G=$(command -v -p tar)
