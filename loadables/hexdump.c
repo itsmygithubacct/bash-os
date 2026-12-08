@@ -914,8 +914,9 @@ hexdump_builtin (WORD_LIST *list)
        ("-Cv", "-vC"), an option's argument attached ("-n4", "-ve FMT"'s
        "-eFMT") or in the next word, and the long names of the util-linux
        manual, by any unambiguous prefix, with "=VALUE" or the next word.
-       -L and --color take a value only when attached.  Stop on the first
-       operand or "--". Errors exit 1. */
+       -L and --color take a value only when attached.  Options may follow
+       the operands, as getopt_long permutes them ("hexdump -C FILE -n 4"),
+       unless POSIXLY_CORRECT is set; "--" ends the options. Errors exit 1. */
     static const struct { const char *name; char c; int arg; } hd_long[] = {
         { "one-byte-octal", 'b', 0 }, { "one-byte-hex", 'X', 0 },
         { "one-byte-char", 'c', 0 }, { "canonical", 'C', 0 },
@@ -926,8 +927,17 @@ hexdump_builtin (WORD_LIST *list)
         { "no-squeezing", 'v', 0 }, { "help", 'h', 0 }, { "version", 'V', 0 },
     };
     int r = 0;
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
+    int posix = getenv ("POSIXLY_CORRECT") != NULL;
+    WORD_LIST *ops = NULL, **ops_tail = &ops;
+    while (list) {
         const char *w = list->word->word;
+        if (w[0] != '-' || !w[1]) {
+            if (posix) break;
+            *ops_tail = make_word_list (make_bare_word (w), NULL);
+            ops_tail = &(*ops_tail)->next;
+            list = list->next;
+            continue;
+        }
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (w[1] == '-') {
             const char *name = w + 2, *eq = strchr (name, '=');
@@ -946,6 +956,7 @@ hexdump_builtin (WORD_LIST *list)
                     builtin_error ("unrecognized option '%s'", w);
                 bos_shim_try_help ("hexdump");
                 hd_prog_free (&pg);
+                dispose_words (ops);
                 return EXECUTION_FAILURE;
             }
             const char *arg = eq ? eq + 1 : NULL;
@@ -953,6 +964,7 @@ hexdump_builtin (WORD_LIST *list)
                 builtin_error ("option '--%s' doesn't allow an argument", hd_long[found].name);
                 bos_shim_try_help ("hexdump");
                 hd_prog_free (&pg);
+                dispose_words (ops);
                 return EXECUTION_FAILURE;
             }
             if (hd_long[found].arg == 1 && !arg) {
@@ -960,6 +972,7 @@ hexdump_builtin (WORD_LIST *list)
                     builtin_error ("option '--%s' requires an argument", hd_long[found].name);
                     bos_shim_try_help ("hexdump");
                     hd_prog_free (&pg);
+                    dispose_words (ops);
                     return EXECUTION_FAILURE;
                 }
                 list = list->next;
@@ -975,6 +988,7 @@ hexdump_builtin (WORD_LIST *list)
             if (!strchr ("bcCdoxXvhefnsLV", *cp)) {
                 bos_shim_bad_option (w, (unsigned char) *cp, "hexdump");
                 hd_prog_free (&pg);
+                dispose_words (ops);
                 return EXECUTION_FAILURE;
             }
             if (*cp == 'L') {
@@ -985,6 +999,7 @@ hexdump_builtin (WORD_LIST *list)
                 else {
                     bos_shim_missing_arg ("-", *cp, "hexdump");
                     hd_prog_free (&pg);
+                    dispose_words (ops);
                     return EXECUTION_FAILURE;
                 }
             }
@@ -996,6 +1011,7 @@ hexdump_builtin (WORD_LIST *list)
     }
     if (r != 0) {
         hd_prog_free (&pg);
+        dispose_words (ops);
         return r < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     }
 
@@ -1010,13 +1026,19 @@ hexdump_builtin (WORD_LIST *list)
     }
     if (r < 0 || hd_compile (&pg) < 0) {
         hd_prog_free (&pg);
+        dispose_words (ops);
         return EXECUTION_FAILURE;
     }
 
+    /* The operands after "--" (or the first one, with POSIXLY_CORRECT)
+       follow those gathered among the options. */
+    if (list)
+        *ops_tail = copy_word_list (list);
+
     hd_in in;
     memset (&in, 0, sizeof in);
-    in.files = list;
-    in.use_stdin = list == NULL;
+    in.files = ops;
+    in.use_stdin = ops == NULL;
     in.skip = skip;
     in.length = limit;
     in.rc = EXECUTION_SUCCESS;
@@ -1024,6 +1046,7 @@ hexdump_builtin (WORD_LIST *list)
     hd_in_close (&in);
     fflush (stdout);
     hd_prog_free (&pg);
+    dispose_words (ops);
     return in.rc;
 }
 

@@ -206,6 +206,7 @@ check 'ls --quoting-style=locale/clocale use UTF-8 quotation marks (r93-a1-003)'
 check 'stat %N quotes names in the shell-escape-always style (r93-a1-004)' bash tests/r93-a1-004.sh out/bash
 check 'patch -p0 creates diff -ruN additions in the existing old tree (r93-a3-001)' bash tests/r93-a3-001.sh out/bash
 check 'diff -NUM obsolete context length: -u0, -c1, -2u, -1 (r94-a2-001)' bash tests/r94-a2-001.sh out/bash
+check 'hexdump/hd take options after a file operand (r94-a3-003)' bash tests/r94-a3-003.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"
