@@ -3532,7 +3532,10 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         }
         DIR *d = opendir(path);
         if(!d){
-            if(ctx->tar_words && ctx->ignore_failed_read){ builtin_error("%s: Warning: Cannot open: %s", path, strerror(errno)); return 0; }
+            if(ctx->tar_words && ctx->ignore_failed_read){
+                if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot open: %s", path, strerror(errno));
+                return 0;
+            }
             builtin_error(ctx->tar_words ? "%s: Cannot open: %s" : "%s: %s", path, strerror(errno)); return 1;
         }
         struct pax_exclude_rule *previous = ctx->local_patterns;
@@ -3619,7 +3622,8 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     if(!in){
         /* GNU tar's wording; --ignore-failed-read makes it a warning (a5-087). */
         if(ctx->tar_words && ctx->ignore_failed_read){
-            builtin_error("%s: Warning: Cannot open: %s", path, strerror(errno)); free(extra); return 0;
+            if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot open: %s", path, strerror(errno));
+            free(extra); return 0;
         }
         builtin_error(ctx->tar_words ? "%s: Cannot open: %s" : "%s: %s", path, strerror(errno)); free(extra); return 1;
     }
@@ -4773,6 +4777,7 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
     else if(!strcmp(kv, "acls")) writer->acls = 1;
     else if(!strcmp(kv, "no-wildcards-match-slash")) writer->no_match_slash = 1;
     else if(!strcmp(kv, "ignore-failed-read")) writer->ignore_failed_read = 1;
+    else if(!strcmp(kv, "no-failed-read-warning")) writer->quiet_failed_read = 1;
     else bad = 1;
     if(bad) builtin_error("-o requires mtime:=EPOCH, uid:=N, gid:=N, uname:=NAME, gname:=NAME, exclude:=PATTERN, sort:=name|none, transform:=s/RE/REPL/, strip-slash, sparse or acls");
     return bad ? -1 : 0;

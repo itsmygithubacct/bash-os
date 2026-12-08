@@ -244,6 +244,7 @@ check 'iconv EUC-JP has JIS X 0212 and follows glibc (r98-a5-009)' bash tests/r9
 check 'iconv reports truncated and invalid input as glibc (r98-a5-006..009 follow-up)' bash tests/r98-a5-iconv-diag.sh out/bash
 check 'tar Cannot write diagnostics on archive and extract write errors (r97-a3-006)' bash tests/r97-a3-006.sh out/bash
 check 'tar --no-wildcards-match-slash applies to --exclude (r98-a6-006)' bash tests/r98-a6-006.sh out/bash
+check 'pax -w -o no-failed-read-warning quiets ignore-failed-read (r98-a6-007)' bash tests/r98-a6-007.sh out/bash
 check 'prlimit COMMAND exits 1 when it cannot set a limit (r97-a1-001)' bash tests/r97-a1-001.sh out/bash
 check 'chrt -p shows no runtime line for SCHED_IDLE (r97-a1-002)' bash tests/r97-a1-002.sh out/bash
 check 'ps takes every procps header spelling: --header, --no-header(s), --no-heading(s) (r97-a1-003)' bash tests/r97-a1-003.sh out/bash
