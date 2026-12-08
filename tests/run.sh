@@ -326,6 +326,7 @@ check 'static builtin regressions' python3 tests/regressions.py out/bash-static
 check 'static printf leading-quote byte in the C locale (r94-a1-003)' bash tests/printf-quote-byte.sh out/bash-static
 check 'static readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash-static
 check 'static timeout relays TERM, INT and HUP to its command (r97-a6-008)' bash tests/r97-a6-008.sh out/bash-static
+check 'static $_ after an abbreviated trailing long option (r98-c-006)' bash tests/r98-c-006.sh out/bash-static
 check 'static clear terminal bytes and shell output recovery' python3 tests/clear-check.py out/bash-static
 check 'static tui persistent screen and terminal contracts' python3 tests/sol-tui-check.py out/bash-static
 check 'static vi unterminated tail deletion' python3 tests/sol-vi-delete.py out/bash-static
