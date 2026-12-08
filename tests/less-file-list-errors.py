@@ -144,6 +144,35 @@ class LessFileListErrors(unittest.TestCase):
         page, _ = run_less("less -X h f", [":n", gone, ":p", "\r"], self.root)
         self.assertIn("No previous file  (press RETURN)", page)
 
+    # :n and :p reach standard input ("-"), and a name LESSOPEN's
+    # preprocessor shows, as less 668 tries them before it checks the
+    # file; standard input shows what it read the first time again.
+    def test_next_to_standard_input(self):
+        page, rest = run_less("printf '1\\n2\\n3\\n' | less -X f -", [":n"], self.root)
+        self.assertIn("1\n2\n3\n~", page)
+        self.assertIn("(file 2 of 2) (END)", page)
+        self.assertNotIn("No such file", page)
+        self.assertEqual(status(rest), 0)
+
+    def test_back_to_standard_input(self):
+        page, _ = run_less("printf '1\\n2\\n3\\n' | less -X - g", [":n", ":p"], self.root)
+        self.assertIn("1\n2\n3\n~", page)
+        self.assertIn("(file 1 of 2) (END) - Next: g", page)
+        page, _ = run_less("printf '1\\n2\\n3\\n' | less -X - g", [":n", ":p", "="], self.root)
+        self.assertIn("(file 1 of 2) lines 1-3/3", page)
+
+    def test_next_to_preprocessed_name(self):
+        page, _ = run_less("LESSOPEN='|echo hi %s' less -X f nosuch", [":n"], self.root)
+        self.assertIn("hi nosuch", page)
+        self.assertIn("nosuch (file 2 of 2) (END)", page)
+        page, _ = run_less("LESSOPEN='|echo hi %s' less -X f d", [":n"], self.root)
+        self.assertIn("hi d", page)
+        for command in ("LESSOPEN='|echo hi %s' less -X -L f nosuch",
+                        "LESSOPEN='|echo hi %s' LESSSECURE=1 less -X f nosuch",
+                        "LESSOPEN='|: %s' less -X f nosuch"):
+            page, _ = run_less(command, [":n"], self.root)
+            self.assertIn("nosuch: No such file or directory  (press RETURN)", page, command)
+
     # r98-a2-004: & with an empty pattern keeps the line at the top; a
     # new filter starts at the first line from there that it keeps.
     def test_cleared_filter_keeps_position(self):

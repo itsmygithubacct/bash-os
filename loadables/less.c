@@ -2115,6 +2115,16 @@ typedef struct {
     char *prev;     /* the file shown before this one, for :e # */
     struct bl_filepos { char *key; size_t line; } *pos;
     int npos;       /* where each file shown before was left */
+    /* The lines LESSOPEN's preprocessor gave for READY_NAME when :n, :p,
+       :x or :d checked it, for the outer loop to show, with the
+       preprocessor's status (bl_files_open_error). */
+    char *ready_name;
+    bl_lines ready;
+    int ready_status;
+    /* Standard input ("-") read once, kept while another file is shown,
+       as less 668 keeps it for :n or :p back to it. */
+    bl_lines input;
+    int have_input;
 } bl_files;
 
 /* The entry for PATH among the saved positions, or -1. Files are known
@@ -2338,6 +2348,45 @@ bl_examine_error (const char *path, char *buf, size_t sz)
         return NULL;
     }
     return buf;
+}
+
+/* Drop the lines bl_files_open_error() kept. */
+static void
+bl_files_unready (bl_files *f)
+{
+    free (f->ready_name);
+    f->ready_name = NULL;
+    bl_lines_free (&f->ready);
+}
+
+/* Why :n, :p, :x or :d cannot show PATH, as less 668 finds it: "-" is
+   standard input, and a name LESSOPEN's preprocessor gives lines for is
+   shown whatever the file is, as less tries its preprocessor before it
+   checks the file. Those lines are kept in F for the outer loop, so the
+   preprocessor runs once. Otherwise bl_examine_error()'s answer. */
+static const char *
+bl_files_open_error (bl_files *f, const char *path, char *buf, size_t sz)
+{
+    if (!strcmp (path, "-")) return NULL;
+    bl_lines got = { 0 };
+    int rc = 0, keep = bl_preproc_status;
+    bl_preproc_status = 0;
+    if (bl_lessopen (path, &got, &rc) && rc >= 0)
+    {
+        bl_files_unready (f);
+        f->ready_name = strdup (path);
+        if (f->ready_name)
+        {
+            f->ready = got;
+            f->ready_status = bl_preproc_status;
+        }
+        else bl_lines_free (&got);
+        bl_preproc_status = keep;
+        return NULL;
+    }
+    bl_lines_free (&got);
+    bl_preproc_status = keep;
+    return bl_examine_error (path, buf, sz);
 }
 
 /* The = and :f message: the file, its place in the list when there are
@@ -4586,7 +4635,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                    direction comes after the next key, or "No next file"
                    when there is none. less stays on the file it shows
                    (r98-a2-003). */
-                if (bl_examine_error (files->names[next], info, sizeof info)) {
+                if (bl_files_open_error (files, files->names[next], info, sizeof info)) {
                     char why[sizeof info];
                     notice = info;
                     reopened = 1;
@@ -4594,7 +4643,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                         bl_files_drop (files, next);
                         if (sub == 'p') next--;
                     } while (next >= 0 && next < files->count && next != files->index
-                             && bl_examine_error (files->names[next], why, sizeof why));
+                             && bl_files_open_error (files, files->names[next], why, sizeof why));
                     if (next >= 0 && next < files->count && next != files->index)
                         pending_file = next;
                     else
@@ -5884,14 +5933,33 @@ less_builtin (WORD_LIST *list)
         int examined = 0;
         for (;;) {
             FILE *stream = NULL;
-            if (pages.count && bl_less_skip_directory (pages.names[pages.index], o.force)) {
+            /* The lines LESSOPEN gave when :n, :p, :x or :d checked the
+               file are shown without running the preprocessor again. */
+            int ready = pages.count && pages.ready_name
+                        && !strcmp (pages.ready_name, pages.names[pages.index]);
+            if (ready) {
+                bl_lines_free (&ls);
+                ls = pages.ready;
+                memset (&pages.ready, 0, sizeof pages.ready);
+                bl_preproc_status = pages.ready_status;
+            }
+            bl_files_unready (&pages);
+            if (!ready && pages.count && pages.have_input && !strcmp (pages.names[pages.index], "-")) {
+                bl_lines_free (&ls);
+                ls = pages.input;
+                memset (&pages.input, 0, sizeof pages.input);
+                pages.have_input = 0;
+                bl_preproc_status = 0;
+                ready = 1;
+            }
+            if (!ready && pages.count && bl_less_skip_directory (pages.names[pages.index], o.force)) {
                 /* With nothing left to show, less 668 fails on a terminal
                    (r98-a2-012), unless -f; copying to a pipe it succeeds. */
                 if (++pages.index >= pages.count) { if (!o.force) rc = EXECUTION_FAILURE; break; }
                 bl_lines_free (&ls);
                 continue;
             }
-            if (pages.count && bl_read_file_operand (pages.names[pages.index], &ls, &stream) < 0) {
+            if (!ready && pages.count && bl_read_file_operand (pages.names[pages.index], &ls, &stream) < 0) {
                 if (++pages.index >= pages.count) { rc = EXECUTION_FAILURE; break; }
                 bl_lines_free (&ls);
                 continue;
@@ -5944,6 +6012,11 @@ less_builtin (WORD_LIST *list)
             char *viewed = pages.count ? strdup (pages.names[pages.index]) : NULL;
             if (examined++) bl_less_every (&o);
             int again = bl_interactive (&ls, &o, &pages, &stream);
+            if (again && viewed && !strcmp (viewed, "-") && !pages.have_input) {
+                pages.input = ls;
+                memset (&ls, 0, sizeof ls);
+                pages.have_input = 1;
+            }
             if (again && viewed && pages.count
                 && (pages.index >= pages.count || strcmp (pages.names[pages.index], viewed)))
             {
@@ -5961,6 +6034,8 @@ less_builtin (WORD_LIST *list)
         for (int i = 0; i < pages.npos; ++i) free (pages.pos[i].key);
         free (pages.pos);
         free (pages.prev);
+        bl_files_unready (&pages);
+        bl_lines_free (&pages.input);
     } else {
         if (!nfiles && bl_copy_stream (stdin) < 0) rc = EXECUTION_FAILURE;
         for (int i = 0; i < nfiles; ++i) {
