@@ -23,7 +23,7 @@
  * to stderr unless standard output is /dev/null), and a printed line that
  * is not valid in the locale's
  * encoding is withheld while later lines still print, followed by the same
- * message; stdin is left positioned just after the last
+ * message (none with -I); stdin is left positioned just after the last
  * match for -m, or at its end when grep stopped early. tests/grep-parity.sh
  * holds the output to GNU's.
  *
@@ -1703,8 +1703,11 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
         bg_outc (o, o->Zflag ? '\0' : '\n');
     }
     bg_out_flush (o);
-    /* A file or a pipe still gets the notice. /dev/null is a silent test. */
-    if (!o->stdout_null && st.printmode
+    /* A file or a pipe still gets the notice. /dev/null is a silent test.
+       -I gives none: a NUL already skipped the file, and lines withheld for
+       encoding errors (a Latin-1 file in a UTF-8 locale) go unannounced,
+       as GNU grep 3.11's --binary-files=without-match. */
+    if (!o->stdout_null && st.printmode && !o->Iflag
         && (st.enc_err || (st.binary && st.count_at_null < st.count)))
     {
         fflush (stdout);

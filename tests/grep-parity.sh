@@ -450,6 +450,16 @@ grep -m 2 foo enc.txt
 grep -o '.* foo' enc.txt
 grep foo enc.txt t.txt
 grep -h foo enc.txt enc.txt
+# -I (--binary-files=without-match) withholds the same lines but gives no notice
+grep -I foo enc.txt
+grep -I -n foo enc.txt
+grep --binary-files=without-match foo enc.txt
+grep -I -c foo enc.txt
+grep -I -l foo enc.txt
+grep -I -A1 ok enc.txt
+grep -rI foo enc.txt t.txt
+printf 'caf\xe9 foo\n' | grep -I foo
+grep -I foo enc.txt bin.dat
 printf 'x\nfoo\n\0\nfoo\n' | grep foo
 printf 'x\nfoo\n\0\nfoo\n' | grep -c foo
 printf 'x\nfoo\n\0\nfoo\n' | grep -c ''
