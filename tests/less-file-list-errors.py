@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """less compared with less 668: :n and :p to a file that cannot be
-opened (r98-a2-003) and & with an empty pattern (r98-a2-004).
+opened (r98-a2-003), & with an empty pattern (r98-a2-004) and the status
+when only directories are named (r98-a2-012).
 
 Each case runs less from the bash-os binary on an 80x24 pseudo-terminal
 with -X, types the keys, then q, and checks what was painted after the
@@ -151,6 +152,21 @@ class LessFileListErrors(unittest.TestCase):
         self.assertEqual(numbered(page)[:2], [40, 41])
         page, _ = run_less("less -X -N f", ["30g", "&line 4\r", "&\r"], self.root)
         self.assertEqual(numbered(page)[:2], [40, 41])
+
+    # r98-a2-012: less fails when every file named is a directory, as
+    # less 668 does on a terminal; copying to a pipe it succeeds.
+    def test_directory_status(self):
+        page, rest = run_less("less d", [], self.root)
+        self.assertIn("d is a directory", rest)
+        self.assertEqual(status(rest), 1)
+        _, rest = run_less("less nosuch d", [], self.root)
+        self.assertIn("nosuch: No such file or directory", rest)
+        self.assertEqual(status(rest), 1)
+        _, rest = run_less("less -X d g", [], self.root)
+        self.assertIn("g 5", rest)
+        self.assertEqual(status(rest), 0)
+        _, rest = run_less('less d | less -X; s=${PIPESTATUS[0]}; (exit $s)', [], self.root)
+        self.assertEqual(status(rest), 0)
 
 
 if __name__ == "__main__":

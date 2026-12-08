@@ -310,7 +310,8 @@ bl_lessopen (const char *path, bl_lines *ls, int *rc)
 }
 
 /* A directory is not an error on stderr. less 668 prints "PATH is a
-   directory" on stdout and succeeds; -f prints "read error" the same way.
+   directory" on stdout, and copying to a pipe it succeeds; -f prints
+   "read error" the same way.
    Returns 1 when the operand was a directory and has been reported. */
 static int
 bl_less_skip_directory (const char *path, int force)
@@ -5874,7 +5875,9 @@ less_builtin (WORD_LIST *list)
         for (;;) {
             FILE *stream = NULL;
             if (pages.count && bl_less_skip_directory (pages.names[pages.index], o.force)) {
-                if (++pages.index >= pages.count) break;
+                /* With nothing left to show, less 668 fails on a terminal
+                   (r98-a2-012), unless -f; copying to a pipe it succeeds. */
+                if (++pages.index >= pages.count) { if (!o.force) rc = EXECUTION_FAILURE; break; }
                 bl_lines_free (&ls);
                 continue;
             }

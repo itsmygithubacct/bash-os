@@ -196,7 +196,7 @@ check 'less control-character display and tab stops' python3 tests/less-control-
 check 'less LESS prompts, interrupts, ESC-F and v' python3 tests/less-env-keys.py out/bash
 check 'less search start, paging, -z window, ESC keys, tab stops and sideways scrolling' python3 tests/less-search-paging.py out/bash
 check 'less -N file line numbers under an &pattern filter (r90-a2-003)' python3 tests/less-filter-numbers.py out/bash
-check 'less :n and :p to a file that cannot be opened, & with an empty pattern (r98-a2-003, r98-a2-004)' python3 tests/less-file-list-errors.py out/bash
+check 'less :n and :p to a file that cannot be opened, & with an empty pattern, status for directories (r98-a2-003, r98-a2-004, r98-a2-012)' python3 tests/less-file-list-errors.py out/bash
 check 'less ^S with flow control off, R reload, --follow-name, --quotes (r94-a2-009, r94-a2-010, r94-a2-011, r94-a2-012)' python3 tests/less-session-reload.py out/bash
 check 'less prompt wider than the terminal stays on one row, -m/-M with several files, saved file positions (r97-a2-004, r97-c-001, r97-c-004)' python3 tests/less-prompt-width.py out/bash
 check 'less display options: --header columns and first line, --proc-X, --modelines, --status-col-width, --mouse, -+X -!X -^PX, --redraw-on-quit, --search-options=R (r93-a2, r94-a2)' python3 tests/less-options-display.py out/bash
