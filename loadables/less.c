@@ -3608,7 +3608,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
        a search, a tag) started; the start of the file before any. */
     size_t prev_top = 0;
     const char *notice = NULL, *notice_next = NULL;
-    /* The second message after :n or :p could not open a file, and the
+    /* The second message after :n, :p or :x could not open a file, and the
        key that took away the first one: as in less 668 it is read as the
        next key of a command, after the key that takes away the second
        message, but a message waits for a key of its own. HELD_LIVE: it
@@ -3844,9 +3844,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* man's page comes through a pipe: less learns its length at
            its end, and never its size. */
         if (at_end) end_known = 1;
-        /* After :n or :p could not open a file less 668 opens the shown
-           one again, so its prompt names it again (r98-a2-003), once the
-           keys waiting to run have run. */
+        /* After :n, :p, :x or :d could not open a file less 668 opens
+           the shown one again, so its prompt names it again (r98-a2-003),
+           once the keys waiting to run have run. */
         if (reopened && !notice && !notice_next && held_key < 0 && bl_unget_key < 0)
             first_prompt = 1, reopened = 0;
         bl_pctx pc = { name, top + 1, top + shown, !manual[0] || end_known ? ls->n : 0,
@@ -3994,7 +3994,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (c == BL_KEY_NONE) break;
         if (notice_next)
         {
-            /* The second message after a file :n or :p could not open
+            /* The second message after a file :n, :p or :x could not open
                waits for a key of its own; a key other than RETURN that
                took away the first one runs after it, as in less 668. */
             if (c != BL_KEY_RET && c != ' ' && c != BL_KEY_INTR) held_key = c;
@@ -4680,13 +4680,32 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 size_t want = numbered && count ? count : 1;
                 if (want > (size_t) files->count) { notice = "No such file  (press RETURN)"; continue; }
                 next = (int) want - 1;
+                /* A file that cannot be opened is named and taken off the
+                   list, then "No such file", and less stays on the file it
+                   shows, as less 668 does. */
+                if (next != files->index && bl_files_open_error (files, files->names[next], info, sizeof info)) {
+                    notice = info;
+                    reopened = 1;
+                    bl_files_drop (files, next);
+                    notice_next = "No such file  (press RETURN)";
+                    continue;
+                }
             }
             if (sub == 'd') {
                 /* :d takes the file off the list and shows the one before
                    it, or the next one for the first file, as in less 668
                    (r80-a2-012); the only file stays. */
                 if (files->count < 2) { bl_write (tty, "\a"); continue; }
-                int at = files->index;
+                int at = files->index, to = at > 0 ? at - 1 : at + 1;
+                /* less 668 opens that file first: one that cannot be
+                   opened is named and taken off the list in place of the
+                   shown file, which stays. */
+                if (bl_files_open_error (files, files->names[to], info, sizeof info)) {
+                    notice = info;
+                    reopened = 1;
+                    bl_files_drop (files, to);
+                    continue;
+                }
                 bl_files_drop (files, at);
                 files->index = at > 0 ? at - 1 : 0;
                 name = NULL;

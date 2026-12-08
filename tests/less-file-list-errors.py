@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""less compared with less 668: :n and :p to a file that cannot be
-opened (r98-a2-003), & with an empty pattern (r98-a2-004), the status
+"""less compared with less 668: :n, :p, :x and :d to a file that cannot
+be opened (r98-a2-003), & with an empty pattern (r98-a2-004), the status
 when only directories are named (r98-a2-012) and -u with CR LF line ends
 (r98-a2-013).
 
@@ -165,6 +165,37 @@ class LessFileListErrors(unittest.TestCase):
         (self.root / "h").write_text("h 1\n")
         page, _ = run_less("less -X h f", [":n", gone, ":p", "\r"], self.root)
         self.assertIn("No previous file  (press RETURN)", page)
+
+    # :x N and :d onto a file that cannot be opened name it, take it off
+    # the list and stay on the shown file, as less 668 does; :x then says
+    # "No such file".
+    def test_examine_number_to_directory_stays(self):
+        page, _ = run_less("less -X f d", ["2:x"], self.root)
+        self.assertIn("d is a directory  (press RETURN)", page)
+        self.assertNotIn("status=", page)
+        page, _ = run_less("less -X f d", ["2:x", "\r"], self.root)
+        self.assertIn("No such file  (press RETURN)", page)
+        page, rest = run_less("less -X f d", ["2:x", "\r", "\r", "="], self.root)
+        self.assertIn("f lines 1-23/100", page)
+        self.assertNotIn("of 2", page)
+        self.assertEqual(status(rest), 0)
+        page, _ = run_less("less -X f d g", ["3:x", "2:x", "\r", "\r", "="], self.root)
+        self.assertIn("g (file 2 of 2) lines 1-5/5", page)
+
+    def test_delete_onto_removed_file_stays(self):
+        (self.root / "h").write_text("h 1\n")
+        gone = lambda: (self.root / "h").unlink()
+        page, rest = run_less("less -X h f", [":n", gone, ":d"], self.root)
+        self.assertIn("h: No such file or directory  (press RETURN)", page)
+        self.assertNotIn("status=", page)
+        self.assertEqual(status(rest), 0)
+        (self.root / "h").write_text("h 1\n")
+        page, _ = run_less("less -X h f", [":n", gone, ":d", "\r", "="], self.root)
+        self.assertIn("f lines 1-23/100", page)
+        self.assertNotIn("of 2", page)
+        (self.root / "h").write_text("h 1\n")
+        page, _ = run_less("less -X f h g", [gone, ":d", "\r", "="], self.root)
+        self.assertIn("f (file 1 of 2) lines 1-23/100", page)
 
     # :n and :p reach standard input ("-"), and a name LESSOPEN's
     # preprocessor shows, as less 668 tries them before it checks the
