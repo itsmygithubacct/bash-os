@@ -2192,14 +2192,40 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         }
         if(options->to_stdout){
             unsigned char data[16384]; unsigned long left = sz;
+            /* tar -O: a write error is GNU tar's "NAME: Cannot write: REASON"
+               for this member; the rest of its data is read past and the
+               next member is tried. pax stops at it. */
+            int werr = 0, bad = 0;
+            if(options->tar_mode) clearerr(stdout);
             while(left){
                 size_t want = left > sizeof data ? sizeof data : (size_t)left;
                 size_t got = fread(data, 1, want, f);
-                if(!got || (has_body && fwrite(data, 1, got, stdout) != got)){ rc = 1; break; }
+                if(!got){ bad = 1; break; }
+                if(has_body && !werr){
+                    errno = 0;
+                    if(fwrite(data, 1, got, stdout) != got || (options->tar_mode && ferror(stdout))){
+                        if(!options->tar_mode){ bad = 1; break; }
+                        werr = errno ? errno : EIO;
+                    }
+                }
                 left -= got;
             }
-            if(left || skip_bytes(f, (512 - sz % 512) % 512) < 0) rc = 1;
-            free(smap.v); pax_meta_free(&eff); if(rc) break; continue;
+            /* Each member's data leaves before the next: an error is its own. */
+            if(options->tar_mode && has_body && !werr && !bad){
+                errno = 0;
+                if(fflush(stdout) || ferror(stdout)) werr = errno ? errno : EIO;
+            }
+            if(werr){
+                builtin_error("%s: Cannot write: %s", name, strerror(werr));
+                clearerr(stdout);
+                if(options->member_errors) ++*options->member_errors;
+                rc = EXECUTION_FAILURE;
+            }
+            if(bad || left || skip_bytes(f, (512 - sz % 512) % 512) < 0) bad = 1;
+            free(smap.v); pax_meta_free(&eff);
+            if(bad){ rc = 1; break; }
+            if(rc && !options->tar_mode) break;
+            continue;
         }
         if(options->pax_mode && typeflag != '5' && (options->keep_old || options->update)){
             /* -k keeps any existing file; -u one at least as new as the member. */
@@ -2454,16 +2480,38 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 skip_bytes(f, body_padded); break;
             }
             unsigned long left = sparse ? 0 : sz; unsigned char buf[4096]; int short_body = 0;
+            /* tar: one "NAME: Cannot write: REASON" (GNU tar's) for the
+               member, whose remaining data is then read past. */
+            int werr = 0;
             if(sparse && sparse_write(f, o, &smap, sz - map_bytes, realsize) < 0) short_body = 1;
             while(left){
                 size_t want = left > sizeof buf ? sizeof buf : (size_t)left;
                 size_t n = fread(buf,1,want,f);
                 if(n==0){ short_body = 1; break; }
-                if(fwrite(buf,1,n,o) != n){ builtin_error("%s: write error", name); rc = 1; }
+                if(!werr){
+                    errno = 0;
+                    if(fwrite(buf,1,n,o) != n || (options->tar_mode && ferror(o))){
+                        if(options->tar_mode) werr = errno ? errno : EIO;
+                        else builtin_error("%s: write error", name);
+                        rc = 1;
+                    }
+                }
                 left -= n;
             }
             if(eff.attrs && !short_body) rc |= pax_restore_xattrs(fileno(o), name, &eff);
-            if(fclose(o)){ builtin_error("%s: close error", name); rc = 1; }
+            errno = 0;
+            int ferr = options->tar_mode && !werr && (fflush(o) || ferror(o));
+            if(ferr) werr = errno ? errno : EIO;
+            errno = 0;
+            if(fclose(o) || ferr){
+                if(!options->tar_mode) builtin_error("%s: close error", name);
+                else if(!werr) werr = errno ? errno : EIO;
+                rc = 1;
+            }
+            if(werr){
+                builtin_error("%s: Cannot write: %s", name, strerror(werr));
+                if(options->member_errors) ++*options->member_errors;
+            }
             unsigned long pad = (512 - (sz % 512)) % 512;
             /* tar: the member's last block must be whole (GNU tar reads blocks). */
             if(options->tar_mode && !short_body && pad && skip_bytes(f, pad) < 0) short_body = 1;
@@ -4412,14 +4460,24 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
     return rc;
 }
 
-/* pax -w to a stream that is not a file: count what goes through. */
-struct pax_counted { FILE *to; unsigned long long n; };
+/* pax -w to a stream that is not a file: count what goes through. The
+   first write error is kept (ERR, its errno) and fails every later write. */
+struct pax_counted { FILE *to; unsigned long long n; int err; };
 static ssize_t pax_counted_write(void *c, const char *buf, size_t n){
     struct pax_counted *pc = c;
+    if(pc->err){ errno = pc->err; return -1; }
+    errno = 0;
     size_t w = fwrite(buf, 1, n, pc->to);
     pc->n += w;
-    return w == n ? (ssize_t)n : -1;
+    /* Some C libraries count bytes whose write failed: check ferror too. */
+    if(w != n || ferror(pc->to)){ pc->err = errno ? errno : EIO; return -1; }
+    return (ssize_t)n;
 }
+
+/* pax -w for bashy-box's tar.sh (BASHOS_PAX_AS=tar): the archive could not
+   be written. GNU tar's "ARCHIVE: Cannot write: REASON" and "Error is not
+   recoverable" have been printed; tar.sh adds no closing line. */
+#define PAX_TAR_WRITE_FATAL 3
 
 /* RECORD: pad the archive to a whole number of these (pax's blocking,
    10240 bytes unless -b), or 0 to end after the two zero blocks. */
@@ -4434,35 +4492,52 @@ static int pax_write(const char *archive, char **files, size_t nfiles, struct ba
     if(ctx->tar_words && fstat(fileno(out), &self) == 0 && S_ISREG(self.st_mode)){
         ctx->self_set = 1; ctx->self_dev = self.st_dev; ctx->self_ino = self.st_ino;
     }
-    struct pax_counted counted = { out, 0 };
+    struct pax_counted counted = { out, 0, 0 };
     FILE *real = out;
-    if((out == stdout || gzip) && record){
+    /* tar.sh: every archive write goes through the counter, which keeps the
+       errno of the first one that fails for GNU tar's diagnostic. */
+    int tar_check = ctx->tar_words && !gzip;
+    /* The archive's size comes from its file position, or (stdout, gzip)
+       from the counter. */
+    int use_pos = real != stdout && !gzip;
+    if(tar_check && real == stdout) clearerr(stdout);
+    if(((out == stdout || gzip) && record) || tar_check){
         cookie_io_functions_t io = { .write = pax_counted_write };
         FILE *c = fopencookie(&counted, "w", io);
         if(!c){ if(out != stdout) fclose(out); builtin_error("out of memory"); return EXECUTION_FAILURE; }
         out = c;
     }
-    off_t start = out == real && out != stdout ? ftello(out) : 0;
+    off_t start = use_pos ? ftello(real) : 0;
     if(start < 0) start = 0;
     int rc = 0;
     for(size_t i = 0; i < nfiles; i++){
         ctx->one_fs_have = 0;
         rc |= bashos_pax_write_member_context(out, files[i], ctx);
+        /* GNU tar stops at an archive write error. */
+        if(tar_check && counted.err) break;
     }
     unsigned long written = ctx->written;
     bashos_pax_write_clear(ctx);
     unsigned char z[1024]; memset(z, 0, sizeof z);
-    fwrite(z, 1, sizeof z, out);
+    if(!counted.err) fwrite(z, 1, sizeof z, out);
     unsigned long long total = 0;
-    if(record){
+    if(record && !counted.err){
         fflush(out);
-        off_t pos = out == real ? ftello(out) : 0;
-        total = out == real ? (pos < 0 ? 0 : (unsigned long long)pos) : counted.n;
+        off_t pos = use_pos ? ftello(real) : 0;
+        total = use_pos ? (pos < 0 ? 0 : (unsigned long long)pos) : counted.n;
         static const unsigned char zero[512];
-        while(total % record){ fwrite(zero, 1, 512, out); total += 512; }
+        /* A failed write leaves TOTAL off the 512-byte grid: stop there. */
+        while(total % record && total % 512 == 0 && !ferror(out) && !counted.err &&
+              fwrite(zero, 1, 512, out) == 512) total += 512;
         total -= (unsigned long long)start;
     }
     if(out != real){ if(fclose(out)) rc = 1; out = real; }
+    /* What the archive stream still holds fails here, if anywhere. */
+    if(tar_check && !counted.err){
+        errno = 0;
+        if(fflush(real) || ferror(real)) counted.err = errno ? errno : EIO;
+    }
+    if(counted.err) rc = 1;
     if(verbose){
         fflush(stdout);
         fprintf(stderr, "%s: ustar vol 1, %lu files, 0 bytes read, %llu bytes written.\n",
@@ -4470,6 +4545,12 @@ static int pax_write(const char *archive, char **files, size_t nfiles, struct ba
     }
     if(out != stdout){ if(fclose(out)) rc = 1; }
     else fflush(stdout);
+    if(tar_check && counted.err){
+        builtin_error("%s: Cannot write: %s", archive ? archive : "-", strerror(counted.err));
+        builtin_error("Error is not recoverable: exiting now");
+        if(real == stdout) clearerr(stdout);
+        return PAX_TAR_WRITE_FATAL;
+    }
     return rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 

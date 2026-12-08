@@ -592,13 +592,19 @@ static int tar_set_record(size_t *record, const char *value, int bytes_form)
 }
 
 /* A write-only stream that counts the bytes it passes on. */
-struct tar_count { FILE *out; unsigned long long bytes; };
+/* ERR keeps the errno of the first archive write that failed (GNU tar's
+   "ARCHIVE: Cannot write: REASON"); every later write fails too. */
+struct tar_count { FILE *out; unsigned long long bytes; int err; };
 static ssize_t tar_count_write(void *cookie, const char *buf, size_t n)
 {
     struct tar_count *c = cookie;
+    if (c->err) { errno = c->err; return -1; }
+    errno = 0;
     size_t w = fwrite(buf, 1, n, c->out);
     c->bytes += w;
-    return w == n ? (ssize_t) n : w ? (ssize_t) w : -1;
+    /* Some C libraries count bytes whose write failed: check ferror too. */
+    if (w != n || ferror(c->out)) { c->err = errno ? errno : EIO; return -1; }
+    return (ssize_t) n;
 }
 
 /* Scan with the same reader as -t, then copy complete member records. */
@@ -1164,7 +1170,7 @@ int tar_builtin(WORD_LIST *list)
         if (drc) { if (drc == 1) builtin_error("Exiting with failure status due to previous errors"); rc = 2; }
         goto done;
     }
-    struct tar_count tally = { stream, 0 };
+    struct tar_count tally = { stream, 0, 0 };
     int counted = 0;
     if (mode == 'c' && !zip) {
         /* Count what goes to an archive that may not be seekable (a pipe),
@@ -1205,13 +1211,15 @@ int tar_builtin(WORD_LIST *list)
                     builtin_error("Removing leading `/' from member names");
                 if (incremental_create ? tar_incr_operand(payload, args[i].text, &incr, &writer) :
                     bashos_pax_write_member_context(payload, args[i].text, &writer)) rc = member_failed = 2;
+                /* An archive write error ends tar (GNU's fatal error). */
+                if (tally.err) break;
             }
         }
+        if (tally.err) goto write_failed;
         /* The new snapshot, named from where tar started. */
         if (incr.listed && !(rc == 2 && !member_failed)) {
             if (fchdir(saved) || tar_snapshot_write(&incr) < 0) rc = member_failed = 2;
         }
-        if (member_failed) builtin_error("Exiting with failure status due to previous errors");
         unsigned char zero[1024] = {0};
         if (fwrite(zero, 1, sizeof zero, payload) != sizeof zero) rc = 2;
         /* GNU tar writes whole records: zero-fill the last one. */
@@ -1224,6 +1232,13 @@ int tar_builtin(WORD_LIST *list)
             free(fill);
         }
         if (fflush(payload)) rc = 2;
+        /* The archive's buffered tail fails here, if anywhere. */
+        if (counted && !tally.err) {
+            errno = 0;
+            if (fflush(stream) || ferror(stream)) tally.err = errno ? errno : EIO;
+        }
+        if (tally.err) goto write_failed;
+        if (member_failed) builtin_error("Exiting with failure status due to previous errors");
         if (!rc && zip) {
             if (fseek(payload, 0, SEEK_SET) || bgz_encode(fileno(payload), fileno(stream), 6, NULL, 0)) rc = 2;
         }
@@ -1247,6 +1262,11 @@ int tar_builtin(WORD_LIST *list)
             builtin_error("Exiting with failure status due to previous errors");
         else if (!rc && differences) rc = 1;
     }
+    goto done;
+write_failed:
+    /* GNU tar: the archive name ("-" for stdout), then its fatal line. */
+    builtin_error("%s: Cannot write: %s", archive, strerror(tally.err));
+    builtin_error("Error is not recoverable: exiting now"); rc = 2;
     goto done;
 invalid:
     builtin_error("unsupported option, missing argument, or conflicting operation; try tar --help"); rc = 2;
