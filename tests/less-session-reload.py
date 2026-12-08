@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """less terminal and file-reload behaviour compared with less 668: ^S
 reaches less with flow control off, and the setting comes back on exit
-(r94-a2-009).
+(r94-a2-009); R reads a grown file again (r94-a2-010).
 
 Each case runs less from the bash-os binary on a 60x8 pseudo-terminal,
 types the keys (a callable in the list is run instead, to change the
@@ -118,6 +118,21 @@ class LessSessionReload(unittest.TestCase):
         _, code, iflag = run_less("less big.txt", ["G"], self.root)
         self.assertEqual(code, 0)
         self.assertTrue(iflag & termios.IXON)
+
+    # r94-a2-010: R reads the file again; without a change it stays put.
+    def test_R_reads_appended_lines(self):
+        (self.root / "c.txt").write_text("alpha\nbeta\ngamma\n")
+        self.assertEqual(self.pos([self.append("c.txt", "added\n"), "R", "G"],
+                                  "less c.txt"), "lines 1-4/4")
+
+    def test_without_R_the_old_lines_stay(self):
+        (self.root / "c.txt").write_text("alpha\nbeta\ngamma\n")
+        self.assertEqual(self.pos([self.append("c.txt", "added\n"), "G"],
+                                  "less c.txt"), "lines 1-3/3")
+
+    def test_R_keeps_the_place(self):
+        self.assertEqual(self.pos(["20g", self.append("big.txt", "line 61\n"), "R"]),
+                         "lines 20-26/61")
 
 
 if __name__ == "__main__":

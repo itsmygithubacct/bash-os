@@ -3917,6 +3917,20 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         }
 
         if (c == 'q' || c == 'Q') break;
+        /* R reads the file again, so what was added since it was opened
+           is shown (r94-a2-010). */
+        if (c == 'R')
+        {
+            if (name && bl_reload (name, file, streamp, o->squeeze) == 0)
+            {
+                stream = streamp ? *streamp : NULL;
+                if (ls == &filtered && bl_filter (&filtered, file, filter_pat, o->icase) != 0)
+                    ls = file;
+                if (top >= ls->n) top = bl_end_top (ls, rows, o, cols);
+                if (found != SIZE_MAX && found >= ls->n) found = SIZE_MAX;
+            }
+            continue;
+        }
         /* t and T go to the next and previous match of the tag; they
            share :t's way to its file (r92-a2-005). */
         int tag_step = 0;
