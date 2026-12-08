@@ -573,6 +573,7 @@ typedef struct {
     int save_marks;        /* --save-marks: marks go to the history file */
     int redraw_on_quit;    /* --redraw-on-quit: the last page again after rmcup */
     int follow_name;       /* --follow-name: F opens the file by its name again */
+    char quotes[2];        /* --quotes: file names' open and close quote, '"' when 0 */
     char *tagfile;         /* -T: the tags file, "tags" when unset */
     char *tag;             /* -t, :t: a tag to find before the next page */
     char *tag_pat;         /* the tag's line: its text from the start, */
@@ -2106,25 +2107,28 @@ bl_files_insert (bl_files *f, int at, const char *path)
 /* :e's file name with "%" made the current file and "#" the one shown
    before it ("%%" and "##" are the characters), as less 668 expands it;
    without such a file the character stays. A name with a blank, a quote
-   or a backslash is put in double quotes for bl_examine_words(). */
+   or a backslash is put between the quotes OQ and CQ (--quotes, '"' by
+   default) for bl_examine_words(). */
 static void
-bl_examine_expand (const char *in, const char *cur, const char *prev, char *out, size_t sz)
+bl_examine_expand (const char *in, const char *cur, const char *prev, char *out, size_t sz,
+                   char oq, char cq)
 {
     size_t k = 0;
+    char meta[] = { ' ', '\t', '\\', oq, cq, '\0' };
     for (; *in && k + 1 < sz; in++)
     {
         const char *with = *in == '%' ? cur : *in == '#' ? prev : NULL;
         if ((*in == '%' || *in == '#') && in[1] == *in) out[k++] = *in++;
         else if (with)
         {
-            int quote = with[strcspn (with, " \t\"\\")] != '\0';
-            if (quote && k + 1 < sz) out[k++] = '"';
+            int quote = with[strcspn (with, meta)] != '\0';
+            if (quote && k + 1 < sz) out[k++] = oq;
             for (; *with && k + 2 < sz; with++)
             {
-                if (quote && (*with == '"' || *with == '\\')) out[k++] = '\\';
+                if (quote && (*with == cq || *with == '\\')) out[k++] = '\\';
                 out[k++] = *with;
             }
-            if (quote && k + 1 < sz) out[k++] = '"';
+            if (quote && k + 1 < sz) out[k++] = cq;
         }
         else out[k++] = *in;
     }
@@ -2162,12 +2166,13 @@ bl_shell_expand (const char *in, const char *cur, const char *prev, char *out, s
 }
 
 /* The names :e's TEXT gives, as less 668 has them (r92-a2-004): blanks
-   separate them, double quotes and a backslash quote characters, and a
+   separate them, the quotes OQ and CQ (--quotes, '"' by default, as in
+   r94-a2-012) and a backslash quote characters, and a
    word with *, ? or [ and no quoting stands for the files it matches,
    or for itself when it matches none. Returns a NULL-ended list of
    copies with their number in *N, or NULL. */
 static char **
-bl_examine_words (const char *text, int *n)
+bl_examine_words (const char *text, int *n, char oq, char cq)
 {
     char **v = NULL, *word = malloc (strlen (text) + 1);
     int cnt = 0;
@@ -2181,8 +2186,8 @@ bl_examine_words (const char *text, int *n)
         int quoted = 0, inq = 0;
         for (; *p && (inq || (*p != ' ' && *p != '\t')); p++)
         {
-            if (*p == '"') { inq = !inq; quoted = 1; continue; }
-            if (*p == '\\' && p[1] && (!inq || p[1] == '"' || p[1] == '\\')) { p++; quoted = 1; }
+            if (inq ? *p == cq : *p == oq) { inq = !inq; quoted = 1; continue; }
+            if (*p == '\\' && p[1] && (!inq || p[1] == cq || p[1] == '\\')) { p++; quoted = 1; }
             word[k++] = *p;
         }
         word[k] = '\0';
@@ -4457,12 +4462,16 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                        goes in after the current file (r92-a2-003). */
                     bl_examine_expand (typed + strspn (typed, " "),
                                        files->count ? files->names[files->index] : NULL,
-                                       files->prev, path, sizeof path);
+                                       files->prev, path, sizeof path,
+                                       o->quotes[0] ? o->quotes[0] : '"',
+                                       o->quotes[1] ? o->quotes[1] : '"');
                     /* Several names, or a pattern, put each file in after
                        the one before and show the first; one that cannot
                        be read is left out (r92-a2-004). */
                     int nwords = 0, first = -1, pos = files->count ? files->index + 1 : 0;
-                    char **words = bl_examine_words (path, &nwords), why[sizeof info], other[sizeof info];
+                    char **words = bl_examine_words (path, &nwords,
+                                                     o->quotes[0] ? o->quotes[0] : '"',
+                                                     o->quotes[1] ? o->quotes[1] : '"'), why[sizeof info], other[sizeof info];
                     why[0] = '\0';
                     for (int w = 0; w < nwords; w++) {
                         int at = bl_files_find (files, words[w]);
@@ -5076,6 +5085,15 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
     case 'U': o->uspecial = 1; break;
     case 'f': o->force = 1; break;
     case '#': o->shift_step = atoi (value) > 0 ? atoi (value) : 0; break;
+    case '"':
+        /* One character opens and closes a quoted file name, two are the
+           open and the close quote (r94-a2-012). */
+        if (value[0])
+        {
+            o->quotes[0] = value[0];
+            o->quotes[1] = value[1] ? value[1] : value[0];
+        }
+        break;
     case 'P':
     {
         /* -Ps (or text that names no prompt) the short prompt, -Pm the
@@ -5140,6 +5158,7 @@ bl_less_reset (bl_less_opts *o, char letter)
     case 'U': o->uspecial = 0; break;
     case 'f': o->force = 0; break;
     case '#': o->shift_step = 0; break;
+    case '"': o->quotes[0] = o->quotes[1] = 0; break;
     case 'g': case 'G': o->hilite = 0; break;
     case 'j': o->jump = 0; o->jump_frac = 0; break;
     case 'p': free (o->pattern); o->pattern = NULL; break;

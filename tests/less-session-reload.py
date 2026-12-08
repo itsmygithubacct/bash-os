@@ -3,7 +3,8 @@
 """less terminal and file-reload behaviour compared with less 668: ^S
 reaches less with flow control off, and the setting comes back on exit
 (r94-a2-009); R reads a grown file again (r94-a2-010); --follow-name
-makes F show a new file put under the name (r94-a2-011).
+makes F show a new file put under the name (r94-a2-011); --quotes sets
+the quote characters of :e's file names (r94-a2-012).
 
 Each case runs less from the bash-os binary on a 60x8 pseudo-terminal,
 types the keys (a callable in the list is run instead, to change the
@@ -152,6 +153,19 @@ class LessSessionReload(unittest.TestCase):
         (self.root / "a.txt").write_text("f1\nf2\n")
         self.assertEqual(self.pos(["F", self.rotate("a.txt"), "\x03"],
                                   "less a.txt"), "lines 1-2/2")
+
+    # r94-a2-012: --quotes=CC and --quotes=C quote :e's file names.
+    def test_quotes_open_and_close(self):
+        self.assertEqual(self.pos([":e<x y.txt>\r"], "less '--quotes=<>' s1.txt"),
+                         "(file 2 of 2) lines 1-7/60")
+
+    def test_quotes_one_character(self):
+        self.assertEqual(self.pos([":e|x y.txt|\r"], "less '--quotes=|' s1.txt"),
+                         "(file 2 of 2) lines 1-7/60")
+
+    def test_quotes_default(self):
+        self.assertEqual(self.pos([':e"x y.txt"\r'], "less s1.txt"),
+                         "(file 2 of 2) lines 1-7/60")
 
 
 if __name__ == "__main__":
