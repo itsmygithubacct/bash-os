@@ -3992,6 +3992,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 prev_top = top;
                 top = back;
             }
+            else if (c == '\'' && (key == '^' || key == '$')) {
+                /* '^ and '$ go to the start and the end of the file, as
+                   in less 668 (r94-a2-004). */
+                prev_top = top;
+                top = key == '^' ? 0 : bl_end_top (ls, rows - (int) hdr, o, cols);
+            }
             else if (mark >= 0 && mark < 26) {
                 /* M marks the bottom line, and going to its mark puts that
                    line at the bottom again, as in less 668 (r93-a2-013). */
