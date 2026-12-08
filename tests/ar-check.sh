@@ -250,5 +250,43 @@ upd_check 'r - d2/x.o | b.o x.o | nX2' rvuUa b.o l.a d1/x.o d2/x.o
 upd_check 'r - d1/x.o a - d2/x.o | x.o b.o x.o | X1nX2' rvU l.a d1/x.o d2/x.o
 upd_check 'a - d1/x.o | x.o b.o x.o | xnX1' qvU l.a d1/x.o
 
+# --- u with D in effect, explicitly or by default: GNU ar 2.44 prints its
+# warning but still compares times (r98-c-003). [x.o b.o] made with SETUP
+# (rcU: real 2020 times; rc: deterministic, mtime 0); d1/x.o (X1) is dated
+# 2010, d2/x.o (X2) 2024. Output, member order and bodies are fixed strings
+# from GNU ar; with GNU ar on the host the archive bytes are compared too.
+ud_run(){ # AR-CMD SETUP ARGS... ; leaves $d/ud/l.a, prints "stdout | stderr | rc | order | bodies"
+  local w=$d/ud ar=$1 setup=$2; shift 2; rm -rf "$w"; mkdir -p "$w/d1" "$w/d2"
+  printf x > "$w/x.o"; printf n > "$w/b.o"; printf X1 > "$w/d1/x.o"; printf X2 > "$w/d2/x.o"
+  touch -d '2020-01-01 00:00:00 UTC' "$w/x.o" "$w/b.o"
+  touch -d '2010-01-01 00:00:00 UTC' "$w/d1/x.o"; touch -d '2024-01-01 00:00:00 UTC' "$w/d2/x.o"
+  "$BX" -c 'cd "$1"; ar=$2; shift 2; A(){ if [[ $ar == builtin ]]; then (PATH=; ar "$@"); else (exec -a ar "$ar" "$@"); fi; }
+    A "$1" l.a x.o b.o 2>/dev/null; shift
+    v=$(A "$@" 2>../ud.err); rc=$?
+    printf "%s | %s | %s | " "$(echo $v)" "$(echo $(<../ud.err))" $rc
+    printf "%s " $(A t l.a); printf "| %s" "$(A p l.a)"' _ "$w" "$ar" "$setup" "$@" 2>&1
+}
+ud_check(){ # EXPECTED SETUP ARGS...
+  local want=$1; shift
+  local got; got=$(ud_run builtin "$@")
+  [[ $got == "$want" ]] && ok "[$1] ar ${*:2} -> $want" || no "[$1] ar ${*:2}: got '$got' want '$want'"
+  [[ -x $GNU ]] || return 0
+  cp "$d/ud/l.a" "$d/ud-bi.a"; got=$(ud_run "$GNU" "$@")
+  [[ $got == "$want" ]] || no "[$1] GNU ar ${*:2}: got '$got' want '$want'"
+  cmp -s "$d/ud/l.a" "$d/ud-bi.a" && ok "[$1] ar ${*:2}: archive bytes match GNU ar" \
+    || no "[$1] ar ${*:2}: archive bytes differ from GNU ar"
+}
+wD="ar: \`u' is not meaningful with the \`D' option - replacement will always happen."
+wd="ar: \`u' modifier ignored since \`D' is the default (see \`U')"
+ud_check " | $wd | 0 | x.o b.o | xn" rcU rvu l.a d1/x.o
+ud_check " | $wD | 0 | x.o b.o | xn" rcU rvuD l.a d1/x.o
+ud_check "r - d2/x.o | $wd | 0 | x.o b.o | X2n" rcU rvu l.a d2/x.o
+ud_check "r - d2/x.o | $wD | 0 | x.o b.o | X2n" rcU rvuD l.a d1/x.o d2/x.o
+ud_check "r - d2/x.o a - d1/x.o | $wd | 0 | x.o b.o x.o | X2nX1" rcU rvu l.a d2/x.o d1/x.o
+ud_check "r - d2/x.o | $wD | 0 | b.o x.o | nX2" rcU rvuDa b.o l.a d1/x.o d2/x.o
+ud_check "r - d1/x.o | $wd | 0 | x.o b.o | X1n" rc rvu l.a d1/x.o
+ud_check "r - d1/x.o | $wD | 0 | x.o b.o | X1n" rc rvuD l.a d1/x.o
+ud_check "r - d1/x.o a - d2/x.o | $wD | 0 | x.o b.o x.o | X1nX2" rc rvuD l.a d1/x.o d2/x.o
+
 echo "ar-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

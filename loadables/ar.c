@@ -1135,10 +1135,11 @@ static int ar_main(WORD_LIST *list, int thin, const char *output_dir, const char
     }
     if (!op) { builtin_error("no operation specified"); return EXECUTION_FAILURE; }
     if (o.update && o.deterministic && op == 'r') {
-        /* Zeroed times make u meaningless; GNU ar says so and replaces. */
+        /* GNU ar warns here but still compares times: members stored
+           with mtime 0 are always replaced, members with real times are
+           kept when the input is not newer. */
         if (explicit_d) fprintf(stderr, "ar: `u' is not meaningful with the `D' option - replacement will always happen.\n");
         else fprintf(stderr, "ar: `u' modifier ignored since `D' is the default (see `U')\n");
-        o.update = 0;
     }
     if (op == 's' && want_s) want_s = 1;
     o.want_symtab = want_s || op == 's';
