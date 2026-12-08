@@ -30,6 +30,7 @@
  * Dalvik DEX, Lua bytecode, Blender3D, QOI, MIDI, iNES ROM, Game Boy ROM, Apple binary plist, QEMU QCOW/VMware VMDK image, KeePass KDBX, OpenEXR, pcap/pcapng
  * including nanosecond-resolution pcap, WebAssembly, PostScript, HTML,
  * OpenDocument, EPUB and Office Open XML documents in Zip archives,
+ * file 5.46's header fields for BMP, WAVE, Java class and MIDI files,
  * JSON (heuristic), XML, XHTML, XML sitemap, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
  * rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
  * TeX and LaTeX, SVG, gettext catalogues, mail and news, Python, PHP,
@@ -2631,6 +2632,195 @@ bf_pyc (const unsigned char *buf, size_t n, bf_result *r)
     return 1;
 }
 
+/* riff: WAVE format tags file 5.46 names. */
+static const struct { unsigned short tag; const char *name; } bf_wave_fmt[] = {
+    { 0x01, "Microsoft PCM" }, { 0x02, "Microsoft ADPCM" }, { 0x03, "IEEE Float" },
+    { 0x04, "Compaq VSELP" }, { 0x05, "IBM CVSD" }, { 0x06, "ITU G.711 A-law" },
+    { 0x07, "ITU G.711 mu-law" }, { 0x08, "Microsoft DTS" }, { 0x10, "OKI ADPCM" },
+    { 0x11, "IMA ADPCM" }, { 0x12, "MediaSpace ADPCM" }, { 0x13, "Sierra ADPCM" },
+    { 0x14, "ITU G.723 ADPCM (Yamaha)" }, { 0x15, "DSP Solutions DIGISTD" },
+    { 0x16, "DSP Solutions DIGIFIX" }, { 0x17, "Dialogic OKI ADPCM" },
+    { 0x18, "MediaVision ADPCM" }, { 0x19, "HP CU" }, { 0x20, "Yamaha ADPCM" },
+    { 0x21, "Speech Compression SONARC" }, { 0x22, "DSP Group True Speech" },
+    { 0x23, "Echo Speech EchoSC1" }, { 0x24, "AudioFile AF36" }, { 0x25, "APTX" },
+    { 0x26, "AudioFile AF10" }, { 0x27, "Prosody 1612" }, { 0x28, "LRC" },
+    { 0x30, "Dolby AC2" }, { 0x31, "GSM 6.10" }, { 0x32, "MSN Audio" },
+    { 0x33, "Antex ADPCME" }, { 0x34, "Control Res VQLPC" }, { 0x35, "Digireal" },
+    { 0x36, "DigiADPCM" }, { 0x37, "Control Res CR10" }, { 0x38, "NMS VBXADPCM" },
+    { 0x39, "Roland RDAC" }, { 0x3A, "Echo Speech EchoSC3" }, { 0x3B, "Rockwell ADPCM" },
+    { 0x3C, "Rockwell Digitalk" }, { 0x3D, "Xebec" }, { 0x40, "ITU G.721 ADPCM" },
+    { 0x41, "ITU G.728 CELP" }, { 0x42, "MSG723" }, { 0x50, "MPEG" }, { 0x52, "RT24" },
+    { 0x53, "PAC" }, { 0x55, "MPEG Layer 3" }, { 0x59, "Lucent G.723" }, { 0x60, "Cirrus" },
+    { 0x61, "ESPCM" }, { 0x62, "Voxware" }, { 0x63, "Canopus Atrac" },
+    { 0x64, "ITU G.726 ADPCM" }, { 0x65, "ITU G.722 ADPCM" }, { 0x66, "DSAT" },
+    { 0x67, "DSAT Display" }, { 0x69, "Voxware Byte Aligned" }, { 0x70, "Voxware AC8" },
+    { 0x71, "Voxware AC10" }, { 0x72, "Voxware AC16" }, { 0x73, "Voxware AC20" },
+    { 0x74, "Voxware MetaVoice" }, { 0x75, "Voxware MetaSound" }, { 0x76, "Voxware RT29HW" },
+    { 0x77, "Voxware VR12" }, { 0x78, "Voxware VR18" }, { 0x79, "Voxware TQ40" },
+    { 0x80, "Softsound" }, { 0x81, "Voxware TQ60" }, { 0x82, "MSRT24" },
+    { 0x83, "ITU G.729A" }, { 0x84, "MVI MV12" }, { 0x85, "DF G.726" }, { 0x86, "DF GSM610" },
+    { 0x88, "ISIAudio" }, { 0x89, "Onlive" }, { 0x91, "SBC24" }, { 0x92, "Dolby AC3 S/PDIF" },
+    { 0x97, "ZyXEL ADPCM" }, { 0x98, "Philips LPCBB" }, { 0x99, "Packed" },
+    { 0x100, "Rhetorex ADPCM" }, { 0x101, "BeCubed Software IRAT" }, { 0x111, "Vivo G.723" },
+    { 0x112, "Vivo Siren" }, { 0x123, "Digital G.723" }, { 0x200, "Creative ADPCM" },
+    { 0x202, "Creative FastSpeech8" }, { 0x203, "Creative FastSpeech10" },
+    { 0x220, "Quarterdeck" }, { 0x300, "FM Towns Snd" }, { 0x400, "BTV Digital" },
+    { 0x680, "VME VMPCM" }, { 0x1000, "OLIGSM" }, { 0x1001, "OLIADPCM" }, { 0x1002, "OLICELP" },
+    { 0x1003, "OLISBC" }, { 0x1004, "OLIOPR" }, { 0x1100, "LH Codec" }, { 0x1400, "Norris" },
+    { 0x1401, "ISIAudio" }, { 0x1500, "Soundspace Music Compression" }, { 0x2000, "AC3 DVM" },
+    { 0x2001, "DTS" },
+};
+
+/* Whether the first N bytes include LEN bytes at OFF. */
+static int
+bf_has (size_t n, size_t off, size_t len)
+{
+    return off <= n && n - off >= len;
+}
+
+/* riff-wave: the WAVE "fmt " chunk's fields from W. */
+static void
+bf_riff_wave (const unsigned char *p, size_t n, size_t w, bf_result *r)
+{
+    if (bf_has (n, w, 2)) {
+        unsigned tag = bf_le16 (p + w);
+        for (size_t k = 0; k < sizeof bf_wave_fmt / sizeof bf_wave_fmt[0]; k++)
+            if (bf_wave_fmt[k].tag == tag) { BF_ADD (r, ", %s", bf_wave_fmt[k].name); break; }
+        if (tag == 1 && bf_has (n, w + 14, 2)) {
+            int bits = (short) bf_le16 (p + w + 14);
+            if (bits > 0 && bits < 1024) BF_ADD (r, ", %d bit", bits);
+        }
+    }
+    if (bf_has (n, w + 2, 2)) {
+        int ch = (short) bf_le16 (p + w + 2);
+        if (ch == 1) BF_ADD (r, ", mono");
+        else if (ch == 2) BF_ADD (r, ", stereo");
+        else if (ch > 2 && ch < 128) BF_ADD (r, ", %d channels", ch);
+    }
+    if (bf_has (n, w + 4, 4)) {
+        long hz = (long) (int32_t) bf_le32 (p + w + 4);
+        if (hz > 0 && hz < 1000000) BF_ADD (r, " %ld Hz", hz);
+    }
+}
+
+/* BMP (images "bitmap-bmp"): ", hotspot XxY", if any, at 6. */
+static void
+bf_bmp_hotspot (const unsigned char *p, size_t n, bf_result *r)
+{
+    if (bf_has (n, 6, 2) && bf_le16 (p + 6) > 0) {
+        BF_ADD (r, ", hotspot %ux", bf_le16 (p + 6));
+        if (bf_has (n, 8, 2)) BF_ADD (r, "%u", bf_le16 (p + 8));
+    }
+}
+
+/* Header fields file 5.46 decodes for BMP, WAVE, Java class and MIDI
+   files that the curated table named DESC. */
+static int
+bf_media_details (const unsigned char *p, size_t n, const char *desc, bf_result *r)
+{
+#define BF_U16(o) (bf_has (n, (o), 2) ? (long) bf_le16 (p + (o)) : -1L)
+#define BF_S32(o) ((long) (int32_t) bf_le32 (p + (o)))
+    if (!strcmp (desc, "BMP image") && bf_has (n, 14, 4)) {
+        /* "BM" then 0xCB02 or 0xCB03 can be a VDC bitmap instead. */
+        unsigned cb = bf_be16 (p + 2);
+        if ((cb == 0xcb02 && (!bf_has (n, 6, 2) || bf_le16 (p + 6))) ||
+            (cb == 0xcb03 && bf_has (n, 14, 2) && !bf_le16 (p + 14)))
+            return 0;
+        unsigned long hs = bf_le32 (p + 14);
+        const char *name = hs == 12 ? "OS/2 1.x format" : hs == 48 ? "OS/2 2.x format (DIB header size=48)"
+            : hs == 24 ? "OS/2 2.x format (DIB header size=24)" : hs == 16 ? "OS/2 2.x format (DIB header size=16)"
+            : hs == 64 ? "OS/2 2.x format" : hs == 52 ? "Adobe Photoshop"
+            : hs == 56 ? "Adobe Photoshop with alpha channel mask" : hs == 40 ? "Windows 3.x format"
+            : hs == 124 ? "Windows 98/2000 and newer format" : hs == 108 ? "Windows 95/NT4 and newer format" : NULL;
+        if (!name) return 0;
+        snprintf (r->desc, sizeof r->desc, "PC bitmap, %s", name);
+        r->mime = "image/bmp";
+        if (hs == 48 || hs == 24) {
+            r->mime = "application/octet-stream";   /* no !:mime there */
+            return 1;
+        }
+        if (hs == 12) {
+            if (BF_U16 (18) >= 0) BF_ADD (r, ", %ld x", BF_U16 (18));
+            if (BF_U16 (20) >= 0) BF_ADD (r, " %ld", BF_U16 (20));
+            if (BF_U16 (24) >= 0) BF_ADD (r, " x %ld", BF_U16 (24));
+            bf_bmp_hotspot (p, n, r);
+        } else if (hs == 16 || hs == 64) {
+            if (bf_has (n, 18, 4)) BF_ADD (r, ", %lu x", bf_le32 (p + 18));
+            if (bf_has (n, 22, 4)) BF_ADD (r, " %lu", bf_le32 (p + 22));
+            if (BF_U16 (28) > 1) BF_ADD (r, " x %ld", BF_U16 (28));
+            bf_bmp_hotspot (p, n, r);
+            if (hs == 64 && BF_U16 (26) > 1) BF_ADD (r, ", %ld color planes", BF_U16 (26));
+        } else {
+            if (bf_has (n, 18, 4)) BF_ADD (r, ", %ld x", BF_S32 (18));
+            if (bf_has (n, 22, 4)) BF_ADD (r, " %ld", BF_S32 (22));
+            /* Windows 3.x: one "x" from the !:ext branches: a quad at 18
+               (read zero-padded, libmagic checks no bounds for quads)
+               of 320 x 400, else a "default" at 30, inside the file. */
+            unsigned char q[8] = { 0 };
+            memcpy (q, p + 18, n - 18 < 8 ? n - 18 : 8);
+            if (hs != 40 || (bf_le32 (q) == 320 && bf_le32 (q + 4) == 400) || n >= 30)
+                BF_ADD (r, " x");
+            if (BF_U16 (28) >= 0) BF_ADD (r, " %ld", BF_U16 (28));
+            if (hs == 40) {
+                if (bf_has (n, 30, 4) && bf_le32 (p + 30)) BF_ADD (r, ", %lu compression", bf_le32 (p + 30));
+                if (bf_has (n, 34, 4) && bf_le32 (p + 34)) BF_ADD (r, ", image size %lu", bf_le32 (p + 34));
+                if (bf_has (n, 38, 4) && bf_le32 (p + 38)) {
+                    BF_ADD (r, ", resolution %ld x", BF_S32 (38));
+                    if (bf_has (n, 42, 4)) BF_ADD (r, " %ld px/m", BF_S32 (42));
+                }
+                if (bf_has (n, 50, 4) && bf_le32 (p + 50)) BF_ADD (r, ", %lu important colors", bf_le32 (p + 50));
+            } else bf_bmp_hotspot (p, n, r);
+        }
+        BF_ADD (r, ", cbSize %lu", bf_le32 (p + 2));
+        BF_ADD (r, ", bits offset %lu", bf_le32 (p + 10));
+        return 1;
+    }
+    if (!strcmp (desc, "WAVE audio")) {
+        snprintf (r->desc, sizeof r->desc, "RIFF (little-endian) data, WAVE audio");
+        r->mime = "audio/x-wav";
+        /* riff-walk from 12: "fmt " with a size over 15, or a LIST, DISP,
+           bext or Fake chunk to step over. */
+        size_t at = 12;
+        for (int k = 0; k < 50 && n > 12 && p[12] && bf_has (n, at, 4); k++) {
+            if (!memcmp (p + at, "fmt ", 4)) {
+                if (bf_has (n, at + 4, 4) && BF_S32 (at + 4) > 15) bf_riff_wave (p, n, at + 8, r);
+                break;
+            }
+            if ((memcmp (p + at, "LIST", 4) && memcmp (p + at, "DISP", 4) &&
+                 memcmp (p + at, "bext", 4) && memcmp (p + at, "Fake", 4)) || !bf_has (n, at + 4, 4))
+                break;
+            long next = (long) at + 8 + BF_S32 (at + 4);
+            if (next <= (long) at || (size_t) next >= n) break;
+            at = (size_t) next;
+        }
+        return 1;
+    }
+    if (!strcmp (desc, "Java class data") && n >= 8 && bf_be32 (p + 4) > 30) {
+        unsigned long v = bf_be32 (p + 4);
+        snprintf (r->desc, sizeof r->desc, "compiled Java class data, version %u.%u",
+                  bf_be16 (p + 6), bf_be16 (p + 4));
+        if (v >= 0x2e && v <= 0x33) BF_ADD (r, " (Java 1.%lu)", v - 0x2c);
+        else if (v == 0x34) BF_ADD (r, " (Java 1.8)");
+        else if (v >= 0x35 && v <= 0x46) BF_ADD (r, " (Java SE %lu)", v - 0x2c);
+        r->mime = "application/x-java-applet";
+        return 1;
+    }
+    if (!strcmp (desc, "Standard MIDI data")) {
+        snprintf (r->desc, sizeof r->desc, "Standard MIDI data");
+        if (bf_has (n, 8, 2)) BF_ADD (r, " (format %d)", (short) bf_be16 (p + 8));
+        if (bf_has (n, 10, 2)) {
+            int t = (short) bf_be16 (p + 10);
+            BF_ADD (r, " using %d track%s", t, t > 1 ? "s" : "");
+        }
+        if (bf_has (n, 12, 2)) BF_ADD (r, " at 1/%u", bf_be16 (p + 12) & 0x7fff);
+        r->mime = "audio/midi";
+        return 1;
+    }
+#undef BF_U16
+#undef BF_S32
+    return 0;
+}
+
 /* A text soft-magic description SOFT with the encoding, as ascmagic joins
    them: a trailing " text" becomes ", ", a trailing " text executable" too
    with " executable" after the encoding's "text", else ", " is added. */
@@ -2752,6 +2942,7 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         }
         return;
     }
+    if (bf_media_details (buf, n, desc, r)) return;
     snprintf (r->desc, sizeof r->desc, "%s", desc);
     bf_set_mime (r);
 }

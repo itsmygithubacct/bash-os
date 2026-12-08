@@ -140,6 +140,9 @@ An XML declaration followed by an XHTML doctype or an `html` element with a
 namespace is `XHTML document text (version 1.0)`, `application/xhtml+xml`,
 as in Debian's database; upstream file 5.46's `sgml` file leaves that rule
 unreachable, and the bashy-box file-magic payload compiles it reattached.
+BMP images, WAVE audio, Java class files and MIDI files carry the header
+fields file 5.46 prints (dimensions and depth, codec, bits, channels and
+rate, class file version, MIDI format, tracks and division).
 `file --mime`, `--mime-type`, `--mime-encoding`, `-l`, and `-k` read
 `/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when that database
 is installed. A path that is missing is skipped, not treated as a loaded
