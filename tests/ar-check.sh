@@ -325,5 +325,147 @@ for args in "qvu n.a x.o" "qvuD n.a x.o" "qvuU n.a x.o" "du n.a x.o" "tu n.a"; d
   done
 done
 
+# --- GNU ar 2.44 modifier combinations (r98-c-005). Fixture in $d/gx:
+# a.o b.o c.o dated 2020, an archive l.a of them made with SETUP (rcU, rc,
+# rcTU (thin) or none), then a newer b.o and a new d.o. The result is
+# "stdout | stderr | rc | l.a magic and size | files"; GNU's usage and V
+# texts read as <usage> and <version>. With GNU ar on the host it must give
+# the same string, and the archive bytes must match.
+GX_USAGE=$(cat <<'GXEOF'
+Usage: ar [emulation options] [-]{dmpqrstx}[abcDfilMNoOPsSTuvV] [--plugin <name>] [member-name] [count] archive-file file...
+       ar -M [<mri-script]
+ commands:
+  d            - delete file(s) from the archive
+  m[ab]        - move file(s) in the archive
+  p            - print file(s) found in the archive
+  q[f]         - quick append file(s) to the archive
+  r[ab][f][u]  - replace existing or insert new file(s) into the archive
+  s            - act as ranlib
+  t[O][v]      - display contents of the archive
+  x[o]         - extract file(s) from the archive
+ command specific modifiers:
+  [a]          - put file(s) after [member-name]
+  [b]          - put file(s) before [member-name] (same as [i])
+  [D]          - use zero for timestamps and uids/gids (default)
+  [U]          - use actual timestamps and uids/gids
+  [N]          - use instance [count] of name
+  [f]          - truncate inserted file names
+  [P]          - use full path names when matching
+  [o]          - preserve original dates
+  [O]          - display offsets of files in the archive
+  [u]          - only replace files that are newer than current archive contents
+ generic modifiers:
+  [c]          - do not warn if the library had to be created
+  [s]          - create an archive index (cf. ranlib)
+  [l <text> ]  - specify the dependencies of this library
+  [S]          - do not build a symbol table
+  [T]          - deprecated, use --thin instead
+  [v]          - be verbose
+  [V]          - display the version number
+  @<file>      - read options from <file>
+  --target=BFDNAME - specify the target object format as BFDNAME
+  --output=DIRNAME - specify the output directory for extraction operations
+  --record-libdeps=<text> - specify the dependencies of this library
+  --thin       - make a thin archive
+ optional:
+  --plugin <p> - load the specified plugin
+ emulation options:
+  No emulation specific options
+ar: supported targets: elf64-x86-64 elf32-i386 elf32-iamcu elf32-x86-64 pei-i386 pe-x86-64 pei-x86-64 elf64-little elf64-big elf32-little elf32-big pe-bigobj-x86-64 pe-i386 pdb srec symbolsrec verilog tekhex binary ihex plugin
+GXEOF
+)
+# GNU ends the "emulation options:" line with a space.
+GX_USAGE=${GX_USAGE/$'emulation options:\n'/$'emulation options: \n'}
+GX_VERSION=$(cat <<'GXEOF'
+GNU ar (GNU Binutils for Debian) 2.44
+Copyright (C) 2025 Free Software Foundation, Inc.
+This program is free software; you may redistribute it under the terms of
+the GNU General Public License version 3 or (at your option) any later version.
+This program has absolutely no warranty.
+GXEOF
+)
+gx_run(){ # AR SETUP ARGS...
+  local w=$d/gx ar=$1 setup=$2 out err rc arch; shift 2; rm -rf "$w"; mkdir -p "$w"
+  printf 'aaa\n' > "$w/a.o"; printf 'bb\n' > "$w/b.o"; printf 'ccccc\n' > "$w/c.o"
+  touch -d '2020-01-01 00:00:00 UTC' "$w/a.o" "$w/b.o" "$w/c.o"
+  case $setup in
+    U) ( cd "$w" && "$BX" -c 'PATH=; ar rcU l.a a.o b.o c.o' ) ;;
+    D) ( cd "$w" && "$BX" -c 'PATH=; ar rc l.a a.o b.o c.o' ) ;;
+    T) ( cd "$w" && "$BX" -c 'PATH=; ar rcTU l.a a.o b.o c.o' ) ;;
+  esac
+  printf 'BBBB\n' > "$w/b.o"; printf 'dd\n' > "$w/d.o"
+  touch -d '2021-01-01 00:00:00 UTC' "$w/b.o" "$w/d.o"
+  if [[ $ar == builtin ]]; then
+    ( cd "$w" && TZ=UTC "$BX" -c 'PATH=; ar "$@"' _ "$@" ) > "$d/gx.out" 2> "$d/gx.err"; rc=$?
+  else
+    ( cd "$w" && TZ=UTC exec -a ar "$ar" "$@" ) > "$d/gx.out" 2> "$d/gx.err"; rc=$?
+  fi
+  out=$(<"$d/gx.out"); err=$(<"$d/gx.err")
+  [[ $out == "$GX_VERSION" ]] && out='<version>'
+  [[ $err == *"$GX_USAGE" ]] && err="${err%"$GX_USAGE"}<usage>"
+  arch=-; [[ -e $w/l.a ]] && arch="$(head -c 7 "$w/l.a") $(stat -c %s "$w/l.a")"
+  printf '%s | %s | %s | %s | %s' "${out//$'\n'/ }" "${err//$'\n'/ }" "$rc" "$arch" "$(cd "$w" && echo *)"
+}
+gx_check(){ # EXPECTED SETUP ARGS...
+  local want=$1 got; shift
+  got=$(gx_run builtin "$@")
+  [[ $got == "$want" ]] && ok "[$1] ar ${*:2} -> $want" || no "[$1] ar ${*:2}: got '$got' want '$want'"
+  [[ -x $GNU ]] || return 0
+  rm -f "$d/gx-bi.a"; [[ -e $d/gx/l.a ]] && cp "$d/gx/l.a" "$d/gx-bi.a"
+  got=$(gx_run "$GNU" "$@")
+  [[ $got == "$want" ]] || no "[$1] GNU ar ${*:2}: got '$got' want '$want'"
+  if [[ -e $d/gx/l.a ]]; then
+    cmp -s "$d/gx/l.a" "$d/gx-bi.a" && ok "[$1] ar ${*:2}: archive bytes match GNU ar" \
+      || no "[$1] ar ${*:2}: archive bytes differ from GNU ar"
+  fi
+}
+# Parsing as GNU ar: every operation takes the a/b/i position operand
+# (only r, q and m use it); s and t with s act as ranlib on the first
+# operand; a word without an operation is split again; l takes the next
+# split letter or word.
+gx_check " |  | 0 | !<arch> 138 | a.o b.o c.o d.o l.a" U da c.o l.a b.o
+gx_check "bb |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U pa c.o l.a b.o
+gx_check "rw-r--r-- 0/0      3 Jan  1 00:00 1970 b.o |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" D tbv c.o l.a b.o
+gx_check " |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U xi c.o l.a b.o
+gx_check " |  | 0 | !<arch> 332 | a.o b.o c.o d.o l.a" U qa c.o l.a b.o d.o
+gx_check " | ar: creating l.a | 0 | !<arch> 138 | a.o b.o c.o d.o l.a" none qb c.o l.a b.o d.o
+gx_check " | ar: c.o: file format not recognized | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U sa c.o l.a
+gx_check " | ar: l.a: No such file or directory | 9 | - | a.o b.o c.o d.o" none ta c.o l.a b.o
+gx_check " |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U s l.a a.o
+gx_check " | ar: 'l.a': No such file | 1 | - | a.o b.o c.o d.o" none su l.a a.o
+gx_check " | ar: '1': No such file | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U sN 1 l.a
+gx_check " | <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U sS l.a
+gx_check " |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U ts l.a
+gx_check " | ar: 'l.a': No such file | 1 | - | a.o b.o c.o d.o" none tvs l.a
+gx_check " |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U st l.a b.o
+gx_check " | <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U u l.a
+gx_check " | <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U v l.a
+gx_check " | <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U c l.a b
+gx_check " | -a: invalid option -- '.' <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U a c.o l.a
+gx_check " | -N: invalid option -- '1' <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U N 1 l.a
+gx_check " | <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U qu
+gx_check " | <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U t
+gx_check " | <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U ra c.o
+gx_check " | <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U xN 1
+gx_check " | ar: \`N' is only meaningful with the \`x' and \`d' options. | 1 | - | a.o b.o c.o d.o" none tN x l.a
+gx_check " | ar: invalid option -- 'z' <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U qz l.a b.o
+gx_check " | ar: two different operation options specified | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U tt l.a
+gx_check " | ar: unrecognized option '--frob' <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U --frob l.a
+gx_check " | ar: option requires an argument -- 'l' <usage> | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U ql
+gx_check "<version> |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U V
+gx_check "<version> |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U qV l.a
+gx_check "<version> |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U tV
+gx_check " | ar: two different operation options specified | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U Vqm
+gx_check " | ar: creating x | 0 | !<arch> 202 | a.o b.o c.o d.o l.a x" U qlu x l.a a.o
+gx_check " | ar: creating foo | 0 | !<arch> 202 | a.o b.o c.o d.o foo l.a" U rlc foo l.a b.o
+gx_check "r - b.o a - __.LIBDEP a - d.o |  | 0 | !<arch> 332 | a.o b.o c.o d.o l.a" U -rvlfoo l.a b.o d.o
+gx_check " | ar: libdeps specified more than once | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U -rl foo -l bar l.a b.o
+gx_check " | no entry __.LIBDEP in archive | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U -tl foo l.a
+gx_check "d - a.o No member named \`__.LIBDEP' |  | 0 | !<arch> 138 | a.o b.o c.o d.o l.a" U -dvl foo l.a a.o
+gx_check " |  | 0 | !<arch> 266 | a.o b.o c.o d.o l.a" U rSs l.a d.o
+gx_check "ccccc aaa |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U p l.a c.o a.o
+gx_check " | no entry a.o in archive | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U x l.a c.o a.o a.o
+# @GXCASES@
+
 echo "ar-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

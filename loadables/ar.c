@@ -26,11 +26,13 @@
 #include <time.h>
 #include <fcntl.h>
 #include <strings.h>
+#include <stdarg.h>
 #include "loadables.h"
 
 #define AR_MAGIC      "!<arch>\n"
 #define AR_MAGIC_LEN  8
 #define AR_FMAG       "`\n"
+#define AR_LIBDEP     "__.LIBDEP"
 
 struct ar_hdr { char name[16], mtime[12], uid[6], gid[6], mode[8], size[10], fmag[2]; };
 
@@ -546,7 +548,7 @@ out:
 
 struct opts {
     int verbose, create_quiet, update, preserve_time, full_path, thin;
-    int no_symtab, want_symtab, offsets, deterministic, truncate;
+    int want_symtab, offsets, deterministic, truncate;
     const char *libdeps;   /* --record-libdeps: stored as __.LIBDEP */
     char relpos_mode;      /* 0, 'a' or 'b' */
     const char *relpos, *output_dir;
@@ -636,57 +638,57 @@ static void print_table_entry(const struct arc *a, const struct mem *m, const st
     else printf("%s%s\n", prefix, m->name);
 }
 
-/* t, x and p share selection: every member, or the named ones. */
-static int op_read(char op, const char *arch, WORD_LIST *names, const struct opts *o) {
+/* One t, p or x step on member M. Returns -1 on failure. */
+static int read_one(char op, struct arc *a, struct mem *m, const struct opts *o) {
+    if (op == 't') { print_table_entry(a, m, o); return 0; }
+    if (op == 'x') return extract_member(a, m, o);
+    unsigned char *d = mem_data(a, m);
+    if (!d && m->size) return -1;
+    if (o->verbose) printf("\n<%s>\n\n", m->name);
+    fflush(stdout);
+    if (m->size && fwrite(d, 1, (size_t)m->size, stdout) != (size_t)m->size) return -1;
+    fflush(stdout);
+    return 0;
+}
+
+/* t, x and p visit every member, or, as GNU ar's map_over_members, each
+   named file in turn: the first member of that name not visited yet (the
+   count-th with N). */
+static int op_read(char op, const char *arch, const char **files, size_t nf, const struct opts *o) {
     struct arc a; int missing;
     if (arc_load(arch, &a, &missing) < 0) return EXECUTION_FAILURE;
     if (missing) {
-        builtin_error("%s: %s", arch, strerror(ENOENT));
+        fprintf(stderr, "ar: %s: %s\n", arch, strerror(ENOENT));
         arc_free(&a);
         return 9;
     }
-    int rc = EXECUTION_SUCCESS;
-    if (op == 't' && names) {
-        char *used = calloc(a.n ? a.n : 1, 1);
-        if (!used) { builtin_error("out of memory"); arc_free(&a); return EXECUTION_FAILURE; }
-        for (WORD_LIST *p = names; p; p = p->next) {
-            size_t i = 0;
-            while (i < a.n && (used[i] || !name_matches(o, &a.v[i], p->word->word))) i++;
-            if (i == a.n) fprintf(stderr, "no entry %s in archive\n", p->word->word);
-            else { used[i] = 1; print_table_entry(&a, &a.v[i], o); }
-        }
-        free(used); arc_free(&a); fflush(stdout);
-        return EXECUTION_SUCCESS;
+    if (op == 'x' && a.thin) {
+        fprintf(stderr, "ar: `x' cannot be used on thin archives.\n");
+        arc_free(&a);
+        return EXECUTION_FAILURE;
     }
-    size_t nn = 0;
-    for (WORD_LIST *p = names; p; p = p->next) nn++;
-    char *found = calloc(nn ? nn : 1, 1);
-    for (size_t i = 0; i < a.n; i++) {
-        struct mem *m = &a.v[i];
-        int sel = !names;
-        size_t k = 0;
-        for (WORD_LIST *p = names; p; p = p->next, k++) {
-            if (!name_matches(o, m, p->word->word)) continue;
-            if (o->count > 0 && find_member(o, &a, p->word->word, o->count) != (long)i) continue;
-            sel = 1;
-            if (found) found[k] = 1;
+    int rc = EXECUTION_SUCCESS;
+    if (!nf) {
+        for (size_t i = 0; i < a.n; i++)
+            if (read_one(op, &a, &a.v[i], o) < 0) rc = EXECUTION_FAILURE;
+    } else {
+        char *visited = calloc(a.n ? a.n : 1, 1);
+        if (!visited) { builtin_error("out of memory"); arc_free(&a); return EXECUTION_FAILURE; }
+        for (size_t k = 0; k < nf; k++) {
+            long seen = 0;
+            size_t i;
+            for (i = 0; i < a.n; i++) {
+                if (visited[i] || !name_matches(o, &a.v[i], files[k])) continue;
+                if (o->count > 0 && ++seen != o->count) continue;
+                if (read_one(op, &a, &a.v[i], o) < 0) rc = EXECUTION_FAILURE;
+                visited[i] = 1;
+                break;
+            }
+            if (i == a.n) { fflush(stdout); fprintf(stderr, "no entry %s in archive\n", files[k]); }
         }
-        if (!sel) continue;
-        if (op == 't') print_table_entry(&a, m, o);
-        else if (op == 'p') {
-            unsigned char *d = mem_data(&a, m);
-            if (!d && m->size) { rc = EXECUTION_FAILURE; continue; }
-            if (o->verbose) printf("\n<%s>\n\n", m->name);
-            fflush(stdout);
-            if (m->size && fwrite(d, 1, (size_t)m->size, stdout) != (size_t)m->size) rc = EXECUTION_FAILURE;
-            fflush(stdout);
-        } else if (extract_member(&a, m, o) < 0) rc = EXECUTION_FAILURE;
+        free(visited);
     }
     fflush(stdout);
-    size_t k = 0;
-    for (WORD_LIST *p = names; p; p = p->next, k++)
-        if (found && !found[k]) fprintf(stderr, "no entry %s in archive\n", p->word->word);
-    free(found);
     arc_free(&a);
     return rc;
 }
@@ -753,7 +755,7 @@ static int collect_input(struct arc *inputs, const char *path, const struct arc 
     return rc;
 }
 
-static int op_change(char op, const char *arch, WORD_LIST *files, const struct opts *o) {
+static int op_change(char op, const char *arch, const char **files, size_t nf, const struct opts *o) {
     struct arc a;
     int lr = load_for_change(arch, &a, o, op == 'r' || op == 'q' || op == 'd' || op == 'm');
     if (lr == -2) return 9;
@@ -761,18 +763,22 @@ static int op_change(char op, const char *arch, WORD_LIST *files, const struct o
     int rc = EXECUTION_SUCCESS;
     if (op == 'r' || op == 'q') {
         struct arc inputs = {0};
-        for (WORD_LIST *p = files; p; p = p->next)
-            if (collect_input(&inputs, p->word->word, &a, o) < 0) { rc = EXECUTION_FAILURE; break; }
+        for (size_t k = 0; k < nf; k++) {
+            /* The l record takes the place of a file named __.LIBDEP. */
+            if (o->libdeps && !strcmp(o->full_path ? files[k] : base_of(files[k]), AR_LIBDEP)) {
+                struct mem dep = {0};
+                size_t l = strlen(o->libdeps) + 1;
+                dep.name = strdup(AR_LIBDEP); dep.data = malloc(l); dep.size = (long)l; dep.mode = 0644;
+                if (!dep.name || !dep.data) { builtin_error("out of memory"); mem_free(&dep); rc = EXECUTION_FAILURE; break; }
+                memcpy(dep.data, o->libdeps, l);
+                if (arc_insert(&inputs, inputs.n, &dep) < 0) { mem_free(&dep); rc = EXECUTION_FAILURE; break; }
+                continue;
+            }
+            if (collect_input(&inputs, files[k], &a, o) < 0) { rc = EXECUTION_FAILURE; break; }
+        }
         /* f: names cut to 15 bytes, as GNU ar's truncation. */
         for (size_t k = 0; o->truncate && !a.thin && k < inputs.n; k++)
             if (strlen(inputs.v[k].name) > 15) inputs.v[k].name[15] = 0;
-        if (rc == EXECUTION_SUCCESS && o->libdeps) {
-            struct mem dep = {0};
-            size_t l = strlen(o->libdeps) + 1;
-            dep.name = strdup("__.LIBDEP"); dep.data = malloc(l); dep.size = (long)l; dep.mode = 0644;
-            if (!dep.name || !dep.data) { mem_free(&dep); rc = EXECUTION_FAILURE; }
-            else { memcpy(dep.data, o->libdeps, l); if (arc_insert(&inputs, inputs.n, &dep) < 0) rc = EXECUTION_FAILURE; mem_free(&dep); }
-        }
         struct mem *in = inputs.v;
         if (rc == EXECUTION_SUCCESS) {
             /* As GNU ar: each input replaces the first original member
@@ -810,22 +816,22 @@ static int op_change(char op, const char *arch, WORD_LIST *files, const struct o
                 } else {
                     if (o->verbose) printf("a - %s\n", shown);
                     in[k].fresh = 1;
-                    if (arc_insert(&a, op == 'q' ? a.n : insert_pos(o, &a), &in[k]) < 0) { rc = EXECUTION_FAILURE; break; }
+                    if (arc_insert(&a, insert_pos(o, &a), &in[k]) < 0) { rc = EXECUTION_FAILURE; break; }
                 }
             }
         }
         arc_free(&inputs);
     } else if (op == 'd') {
-        for (WORD_LIST *p = files; p; p = p->next) {
-            long i = find_member(o, &a, p->word->word, o->count);
-            if (i < 0) { if (o->verbose) printf("No member named `%s'\n", p->word->word); continue; }
+        for (size_t k = 0; k < nf; k++) {
+            long i = find_member(o, &a, files[k], o->count);
+            if (i < 0) { if (o->verbose) printf("No member named `%s'\n", files[k]); continue; }
             if (o->verbose) printf("d - %s\n", a.v[i].name);
             arc_remove(&a, (size_t)i, NULL);
         }
     } else if (op == 'm') {
-        for (WORD_LIST *p = files; p; p = p->next) {
-            long i = find_member(o, &a, p->word->word, 1);
-            if (i < 0) { printf("No member named `%s'\n", p->word->word); continue; }
+        for (size_t k = 0; k < nf; k++) {
+            long i = find_member(o, &a, files[k], 1);
+            if (i < 0) { printf("No member named `%s'\n", files[k]); continue; }
             struct mem m;
             if (o->verbose) printf("m - %s\n", a.v[i].name);
             arc_remove(&a, (size_t)i, &m);
@@ -834,7 +840,7 @@ static int op_change(char op, const char *arch, WORD_LIST *files, const struct o
     }
     fflush(stdout);
     if (rc == EXECUTION_SUCCESS &&
-        arc_save(arch, &a, o->want_symtab || !o->no_symtab, o->deterministic) < 0)
+        arc_save(arch, &a, o->want_symtab, o->deterministic) < 0)
         rc = EXECUTION_FAILURE;
     arc_free(&a);
     return rc;
@@ -1071,115 +1077,285 @@ static WORD_LIST *expand_response(WORD_LIST *list, int depth) {
     return head;
 }
 
-static int ar_main(WORD_LIST *list, int thin, const char *output_dir, const char *libdeps) {
+/* GNU ar 2.44's texts for V and for a command line it cannot use. */
+static const char ar_gnu_version[] =
+    "GNU ar (GNU Binutils for Debian) 2.44\n"
+    "Copyright (C) 2025 Free Software Foundation, Inc.\n"
+    "This program is free software; you may redistribute it under the terms of\n"
+    "the GNU General Public License version 3 or (at your option) any later version.\n"
+    "This program has absolutely no warranty.\n";
+static const char ar_gnu_usage[] =
+    "Usage: ar [emulation options] [-]{dmpqrstx}[abcDfilMNoOPsSTuvV] [--plugin <name>] [member-name] [count] archive-file file...\n"
+    "       ar -M [<mri-script]\n"
+    " commands:\n"
+    "  d            - delete file(s) from the archive\n"
+    "  m[ab]        - move file(s) in the archive\n"
+    "  p            - print file(s) found in the archive\n"
+    "  q[f]         - quick append file(s) to the archive\n"
+    "  r[ab][f][u]  - replace existing or insert new file(s) into the archive\n"
+    "  s            - act as ranlib\n"
+    "  t[O][v]      - display contents of the archive\n"
+    "  x[o]         - extract file(s) from the archive\n"
+    " command specific modifiers:\n"
+    "  [a]          - put file(s) after [member-name]\n"
+    "  [b]          - put file(s) before [member-name] (same as [i])\n"
+    "  [D]          - use zero for timestamps and uids/gids (default)\n"
+    "  [U]          - use actual timestamps and uids/gids\n"
+    "  [N]          - use instance [count] of name\n"
+    "  [f]          - truncate inserted file names\n"
+    "  [P]          - use full path names when matching\n"
+    "  [o]          - preserve original dates\n"
+    "  [O]          - display offsets of files in the archive\n"
+    "  [u]          - only replace files that are newer than current archive contents\n"
+    " generic modifiers:\n"
+    "  [c]          - do not warn if the library had to be created\n"
+    "  [s]          - create an archive index (cf. ranlib)\n"
+    "  [l <text> ]  - specify the dependencies of this library\n"
+    "  [S]          - do not build a symbol table\n"
+    "  [T]          - deprecated, use --thin instead\n"
+    "  [v]          - be verbose\n"
+    "  [V]          - display the version number\n"
+    "  @<file>      - read options from <file>\n"
+    "  --target=BFDNAME - specify the target object format as BFDNAME\n"
+    "  --output=DIRNAME - specify the output directory for extraction operations\n"
+    "  --record-libdeps=<text> - specify the dependencies of this library\n"
+    "  --thin       - make a thin archive\n"
+    " optional:\n"
+    "  --plugin <p> - load the specified plugin\n"
+    " emulation options: \n"
+    "  No emulation specific options\n"
+    "ar: supported targets: elf64-x86-64 elf32-i386 elf32-iamcu elf32-x86-64 pei-i386 pe-x86-64 pei-x86-64 elf64-little elf64-big elf32-little elf32-big pe-bigobj-x86-64 pe-i386 pdb srec symbolsrec verilog tekhex binary ihex plugin\n";
+
+static int ar_usage_error(void) {
+    fflush(stdout);
+    fputs(ar_gnu_usage, stderr);
+    return EXECUTION_FAILURE;
+}
+
+static int ar_fatal(const char *fmt, ...) {
+    va_list ap;
+    fflush(stdout);
+    fputs("ar: ", stderr);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    return EXECUTION_FAILURE;
+}
+
+/* s, and t with s: GNU ar's ranlib_only on the first operand alone. */
+static int op_ranlib(const char *arch, const struct opts *o) {
+    struct stat st;
+    if (stat(arch, &st) < 0) {
+        if (errno == ENOENT) fprintf(stderr, "ar: '%s': No such file\n", arch);
+        else fprintf(stderr, "ar: Warning: could not locate '%s'.  reason: %s\n", arch, strerror(errno));
+        return EXECUTION_FAILURE;
+    }
+    if (S_ISDIR(st.st_mode)) { fprintf(stderr, "ar: Warning: '%s' is a directory\n", arch); return EXECUTION_FAILURE; }
+    if (!S_ISREG(st.st_mode)) { fprintf(stderr, "ar: Warning: '%s' is not an ordinary file\n", arch); return EXECUTION_FAILURE; }
+    if (st.st_size < 1) return EXECUTION_FAILURE;
+    struct arc a; int missing;
+    if (arc_load(arch, &a, &missing) < 0) return EXECUTION_FAILURE;
+    if (missing) { fprintf(stderr, "ar: '%s': No such file\n", arch); arc_free(&a); return EXECUTION_FAILURE; }
+    int rc = arc_save(arch, &a, 1, o->deterministic) < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+    arc_free(&a);
+    return rc;
+}
+
+/* Allocations that live until the command is done. */
+struct ar_pool { void **v; size_t n, cap; };
+static void *pool_alloc(struct ar_pool *p, size_t size) {
+    if (p->n == p->cap) {
+        size_t nc = p->cap ? p->cap * 2 : 8;
+        void **nv = realloc(p->v, nc * sizeof *nv);
+        if (!nv) return NULL;
+        p->v = nv; p->cap = nc;
+    }
+    void *m = malloc(size ? size : 1);
+    if (m) p->v[p->n++] = m;
+    return m;
+}
+static void pool_free(struct ar_pool *p) {
+    for (size_t i = 0; i < p->n; i++) free(p->v[i]);
+    free(p->v);
+    memset(p, 0, sizeof *p);
+}
+
+struct ar_cmd {
+    char op;              /* d m p q r t x, or 0 */
+    int write_armap;      /* s 1, S -1: the last one given counts */
+    int det;              /* D 1, U 0, neither -1 */
+    int show_help, show_version, mri, postype, counted;
+};
+
+/* GNU ar's decode_options: a first word without '-' is split into one
+   option per letter; then getopt runs, with permutation, over
+   "hdmpqrtxl:coOVsSuvabiMNfPTDU". While no operation (and no s) has been
+   given, the first operand is split and parsed again, with the option
+   before it as the name in diagnostics. Returns -1 with the operands in
+   *pos, or an exit status. */
+static int ar_parse(struct ar_pool *pool, const char **cur, size_t cn, struct ar_cmd *c,
+                    struct opts *o, const char ***pos, size_t *npos) {
+    const char *argv0 = "ar";
+    for (;;) {
+        const char **el = cur;
+        size_t en = cn;
+        if (cn > 0 && cur[0][0] != '-') {
+            size_t len = strlen(cur[0]);
+            char *buf = pool_alloc(pool, 3 * len + 1);
+            el = pool_alloc(pool, (len + cn) * sizeof *el);
+            if (!buf || !el) { builtin_error("out of memory"); return EXECUTION_FAILURE; }
+            for (size_t k = 0; k < len; k++) {
+                buf[3 * k] = '-'; buf[3 * k + 1] = cur[0][k]; buf[3 * k + 2] = 0;
+                el[k] = buf + 3 * k;
+            }
+            for (size_t k = 1; k < cn; k++) el[len + k - 1] = cur[k];
+            en = len + cn - 1;
+        }
+        const char **non = pool_alloc(pool, (en + 1) * sizeof *non);
+        if (!non) { builtin_error("out of memory"); return EXECUTION_FAILURE; }
+        size_t nn = 0;
+        const char *last = argv0;
+        for (size_t i = 0; i < en; i++) {
+            const char *e = el[i];
+            if (!strcmp(e, "--")) { last = e; while (++i < en) non[nn++] = el[i]; break; }
+            if (e[0] != '-' || !e[1]) { non[nn++] = e; continue; }
+            last = e;
+            if (e[1] == '-') {
+                size_t l = strlen(e + 2);
+                if (l && !strncmp(e + 2, "help", l)) c->show_help = 1;
+                else if (l && !strncmp(e + 2, "version", l)) c->show_version = 1;
+                else { fprintf(stderr, "%s: unrecognized option '%s'\n", argv0, e); return ar_usage_error(); }
+                continue;
+            }
+            for (const char *p = e + 1; *p; p++) {
+                if (*p == 'l') {
+                    /* The rest of the word, or else the next word, even a
+                       letter split from the first word ("rlc" takes "-c"). */
+                    const char *arg = p + 1;
+                    if (!*arg) {
+                        if (i + 1 >= en) {
+                            fprintf(stderr, "%s: option requires an argument -- 'l'\n", argv0);
+                            return ar_usage_error();
+                        }
+                        arg = last = el[++i];
+                    }
+                    if (o->libdeps) return ar_fatal("libdeps specified more than once");
+                    o->libdeps = arg;
+                    break;
+                }
+                switch (*p) {
+                case 'd': case 'm': case 'p': case 'q': case 'r': case 't': case 'x':
+                    if (c->op) return ar_fatal("two different operation options specified");
+                    c->op = *p; break;
+                case 'h': c->show_help = 1; break;
+                case 'c': o->create_quiet = 1; break;
+                case 'o': o->preserve_time = 1; break;
+                case 'O': o->offsets = 1; break;
+                case 'V': c->show_version = 1; break;
+                case 's': c->write_armap = 1; break;
+                case 'S': c->write_armap = -1; break;
+                case 'u': o->update = 1; break;
+                case 'v': o->verbose = 1; break;
+                case 'a': c->postype = 'a'; break;
+                case 'b': case 'i': c->postype = 'b'; break;
+                case 'M': c->mri = 1; break;
+                case 'N': c->counted = 1; break;
+                case 'f': o->truncate = 1; break;
+                case 'P': o->full_path = 1; break;
+                case 'T': o->thin = 1; break;
+                case 'D': c->det = 1; break;
+                case 'U': c->det = 0; break;
+                default:
+                    fprintf(stderr, "%s: invalid option -- '%c'\n", argv0, *p);
+                    return ar_usage_error();
+                }
+            }
+        }
+        /* GNU ar would loop for ever on an operand "-" here. */
+        if (!c->op && c->write_armap != 1 && !c->mri && nn && non[0][0] != '-') {
+            argv0 = last; cur = non; cn = nn;
+            continue;
+        }
+        *pos = non; *npos = nn;
+        return -1;
+    }
+}
+
+static int ar_run(struct ar_pool *pool, WORD_LIST *list, int thin, const char *output_dir, const char *libdeps) {
     struct opts o = {0};
-    int explicit_d = 0;
-    o.libdeps = libdeps;
-    int mri = 0;
-    o.deterministic = 1;  /* Debian's ar defaults to D. */
-    o.thin = thin; o.output_dir = output_dir;
-    if (list && (!strcmp(list->word->word, "--help") || !strcmp(list->word->word, "-h"))) {
+    struct ar_cmd c = {0};
+    const char **words, **pos;
+    size_t n = 0, npos;
+    c.det = -1;
+    o.libdeps = libdeps; o.thin = thin; o.output_dir = output_dir;
+    for (WORD_LIST *p = list; p; p = p->next) n++;
+    if (!(words = pool_alloc(pool, (n + 1) * sizeof *words))) { builtin_error("out of memory"); return EXECUTION_FAILURE; }
+    n = 0;
+    for (WORD_LIST *p = list; p; p = p->next) words[n++] = p->word->word;
+    if (!n) return ar_usage_error();
+    int rc = ar_parse(pool, words, n, &c, &o, &pos, &npos);
+    if (rc >= 0) return rc;
+    if (c.show_help) {
         extern char *ar_doc[];
         puts("Usage: ar [-]{dmpqrstx}[abcDfilMNoOPsSTuUvV] [member-name] [count] archive-file [file...]");
         for (char **line = ar_doc; *line; line++) puts(*line);
         return EXECUTION_SUCCESS;
     }
-    if (list && (!strcmp(list->word->word, "--version") || !strcmp(list->word->word, "-V"))) {
-        puts("GNU ar (GNU Binutils for Debian) 2.44");
-        return EXECUTION_SUCCESS;
-    }
-    for (; list; list = list->next) {
-        const char *w = list->word->word;
-        if (!strcmp(w, "-D")) o.deterministic = 1;
-        else if (!strcmp(w, "-U")) o.deterministic = 0;
-        else if (!strcmp(w, "-M")) mri = 1;
-        else if (!strcmp(w, "--thin")) o.thin = 1;
-        else if (!strcmp(w, "-v") || !strcmp(w, "--verbose")) o.verbose = 1;
-        else break;
-    }
-    if (mri) return run_mri(o.deterministic);
-    if (!list || !list->next) { builtin_usage(); return EXECUTION_FAILURE; }
-    const char *opw = list->word->word;
-    list = list->next;
-    if (opw[0] == '-') opw++;
-    char op = 0;
-    int want_s = 0, need_rel = 0, need_count = 0, need_l = 0;
-    for (const char *m = opw; *m; m++) {
-        switch (*m) {
-        case 'd': case 'm': case 'p': case 'q': case 'r': case 't': case 'x':
-            if (op && op != 's' && op != *m) { builtin_error("two different operation options specified"); return EXECUTION_FAILURE; }
-            if (op == 's') want_s = 1;
-            op = *m; break;
-        case 's': if (op) want_s = 1; else op = 's'; break;
-        case 'a': o.relpos_mode = 'a'; need_rel = 1; break;
-        case 'b': case 'i': o.relpos_mode = 'b'; need_rel = 1; break;
-        case 'c': o.create_quiet = 1; break;
-        case 'D': o.deterministic = 1; explicit_d = 1; break;
-        case 'U': o.deterministic = 0; break;
-        case 'f': o.truncate = 1; break;
-        case 'l': need_l = 1; break;
-        case 'N': need_count = 1; break;
-        case 'o': o.preserve_time = 1; break;
-        case 'O': o.offsets = 1; break;
-        case 'P': o.full_path = 1; break;
-        case 'S': o.no_symtab = 1; break;
-        case 'T': o.thin = 1; break;
-        case 'u': o.update = 1; break;
-        case 'v': o.verbose = 1; break;
-        case 'V': puts("GNU ar (GNU Binutils for Debian) 2.44"); return EXECUTION_SUCCESS;
-        default:
-            builtin_error("invalid option -- '%c'", *m);
-            builtin_usage();
-            return EXECUTION_FAILURE;
-        }
-    }
-    if (!op) { builtin_error("no operation specified"); return EXECUTION_FAILURE; }
+    if (c.show_version) { fputs(ar_gnu_version, stdout); fflush(stdout); return EXECUTION_SUCCESS; }
+    o.deterministic = c.det != 0;
+    if (c.mri) return run_mri(o.deterministic);
+    if (!npos) return ar_usage_error();
     /* GNU ar cannot write an index with q, so q with s or S runs as r. */
-    if (op == 'q' && (want_s || o.no_symtab)) op = 'r';
-    /* GNU ar refuses u with every other operation but r before it touches
-       the archive.  s alone, and t with s (which GNU runs as s), take it. */
-    if (o.update && op != 'r' && op != 's' && !(op == 't' && want_s)) {
-        fprintf(stderr, "ar: `u' is only meaningful with the `r' option.\n");
-        return EXECUTION_FAILURE;
+    if (c.op == 'q' && c.write_armap) c.op = 'r';
+    if ((!c.op || c.op == 't') && c.write_armap == 1) return op_ranlib(pos[0], &o);
+    if (!c.op) return ar_fatal("no operation specified");
+    if (o.update && c.op != 'r') return ar_fatal("`u' is only meaningful with the `r' option.");
+    /* GNU ar warns here but still compares times: members stored with
+       mtime 0 are always replaced, members with real times are kept when
+       the input is not newer. */
+    if (o.update && c.det > 0)
+        fprintf(stderr, "ar: `u' is not meaningful with the `D' option - replacement will always happen.\n");
+    if (o.update && c.det < 0)
+        fprintf(stderr, "ar: `u' modifier ignored since `D' is the default (see `U')\n");
+    o.want_symtab = c.write_armap >= 0;
+    size_t pi = 0;
+    /* Every operation takes the position operand; r, q and m use it. */
+    if (c.postype) {
+        if (pi >= npos) return ar_fatal("missing position arg.");
+        o.relpos = pos[pi++];
+        if (c.op == 'r' || c.op == 'q' || c.op == 'm') o.relpos_mode = (char)c.postype;
     }
-    if (o.update && o.deterministic && op == 'r') {
-        /* GNU ar warns here but still compares times: members stored
-           with mtime 0 are always replaced, members with real times are
-           kept when the input is not newer. */
-        if (explicit_d) fprintf(stderr, "ar: `u' is not meaningful with the `D' option - replacement will always happen.\n");
-        else fprintf(stderr, "ar: `u' modifier ignored since `D' is the default (see `U')\n");
+    if (c.counted) {
+        if (c.op != 'x' && c.op != 'd') return ar_fatal("`N' is only meaningful with the `x' and `d' options.");
+        if (pi >= npos) return ar_fatal("`N' missing value.");
+        o.count = atoi(pos[pi++]);
+        if (o.count <= 0) return ar_fatal("Value for `N' must be positive.");
     }
-    if (op == 's' && want_s) want_s = 1;
-    o.want_symtab = want_s || op == 's';
-    if (need_l) { if (!list) goto usage; o.libdeps = list->word->word; list = list->next; }
-    if (need_rel && (op == 'r' || op == 'm')) { if (!list) goto usage; o.relpos = list->word->word; list = list->next; }
-    else o.relpos_mode = 0;
-    if (need_count) {
-        if (op != 'x' && op != 'd') { fprintf(stderr, "ar: `N' is only meaningful with the `x' and `d' options.\n"); return EXECUTION_FAILURE; }
-        if (!list) goto usage;
-        char *end; long c = strtol(list->word->word, &end, 10);
-        if (*end || c < 1) { fprintf(stderr, "ar: Value for `N' must be positive.\n"); return EXECUTION_FAILURE; }
-        o.count = c; list = list->next;
+    if (pi >= npos) return ar_usage_error();
+    const char *arch = pos[pi++];
+    const char **files = pos + pi;
+    size_t nf = npos - pi;
+    if (o.libdeps) {
+        /* GNU ar operates on __.LIBDEP as the second file named. */
+        const char **nfiles = pool_alloc(pool, (nf + 2) * sizeof *nfiles);
+        if (!nfiles) { builtin_error("out of memory"); return EXECUTION_FAILURE; }
+        if (nf) { nfiles[0] = files[0]; memcpy(nfiles + 1, files, nf * sizeof *files); }
+        nfiles[nf != 0] = AR_LIBDEP;
+        files = nfiles;
+        nf++;
     }
-    if (!list) goto usage;
-    const char *arch = list->word->word;
-    WORD_LIST *rest = list->next;
-    switch (op) {
-    case 't': case 'x': case 'p': return op_read(op, arch, rest, &o);
-    case 'r': case 'q': case 'd': case 'm': return op_change(op, arch, rest, &o);
-    case 's': {
-        if (rest) { builtin_error("s takes only archive"); builtin_usage(); return EX_USAGE; }
-        struct arc a; int missing;
-        if (arc_load(arch, &a, &missing) < 0) return EXECUTION_FAILURE;
-        if (missing) { builtin_error("'%s': No such file", arch); arc_free(&a); return EXECUTION_FAILURE; }
-        int rc = arc_save(arch, &a, 1, o.deterministic) < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-        arc_free(&a);
-        return rc;
+    switch (c.op) {
+    case 't': case 'x': case 'p': return op_read(c.op, arch, files, nf, &o);
+    default: return op_change(c.op, arch, files, nf, &o);
     }
-    }
-usage:
-    builtin_usage();
-    return EXECUTION_FAILURE;
+}
+
+static int ar_main(WORD_LIST *list, int thin, const char *output_dir, const char *libdeps) {
+    struct ar_pool pool = {0};
+    int rc = ar_run(&pool, list, thin, output_dir, libdeps);
+    pool_free(&pool);
+    return rc;
 }
 
 int ar_builtin(WORD_LIST *list) {
