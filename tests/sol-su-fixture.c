@@ -42,7 +42,7 @@ static const char phc[] = "$argon2id$v=19$m=1024,t=1,p=1$666978747572652d73616c7
 static FILE *fixture_fopen(const char *path,const char *mode) {
   char text[2048];
   if (!strcmp(path,"/fixture/passwd"))
-    snprintf(text,sizeof text,"fixture:x:%u:%u:Fixture:%s:%s\n",target_uid,target_gid,workdir,shell);
+    snprintf(text,sizeof text,"fixture:x:%u:%u:Fixture:%s:%s\nweb.adm:x:4545:4646:Dotted:/nonexistent:/bin/sh\n",target_uid,target_gid,workdir,shell);
   else if (!strcmp(path,"/fixture/shadow"))
     snprintf(text,sizeof text,"fixture:%s:20000:0:99999:7:::\n",shadow_phc);
   else if (!strcmp(path,"/etc/group"))
@@ -288,6 +288,16 @@ static void run_checks(void) {
   for(int i=0;invalid[i];i++){reset();shadow_phc=invalid[i];CHECK(call()==2);CHECK(!events[MINT]);}
   reset();char *longpw=malloc(4098);CHECK(longpw);memset(longpw,'x',4097);longpw[4097]=0;password=longpw;CHECK(call()==2);CHECK(events[WIPE]==1 && !events[MINT]);free(longpw);
   reset();char *bad[]={"--invalid"};CHECK(dispatch(1,bad)==2);bad[0]="-c";CHECK(dispatch(1,bad)==2);bad[0]="../bad";CHECK(dispatch(1,bad)==2);bad[0]="missing";CHECK(dispatch(1,bad)==1);
+  /* Account names follow the system rule useradd applies (r95-q-004). */
+  const char *good_names[]={"web.adm","fixture","Web.Adm","_svc","1st","a-b","a.b-c_d","host$","12$","...","0.1",
+    "abcdefghijklmnopqrstuvwxyz012345",NULL};
+  for(int i=0;good_names[i];i++){if(!bashos_valid_user_name(good_names[i]))fprintf(stderr,"rejected %s\n",good_names[i]);CHECK(bashos_valid_user_name(good_names[i]));}
+  const char *bad_names[]={"",".","..","1234","0","-x","-","a/b","/","a:b","a b"," a","a\tb","a\nb","a\x01","a\x7f","\xc3\xa9",
+    "$","a$b","a$$","abcdefghijklmnopqrstuvwxyz0123456","a+b","a@b","a,b",NULL};
+  for(int i=0;bad_names[i];i++){if(bashos_valid_user_name(bad_names[i]))fprintf(stderr,"accepted %s\n",bad_names[i]);CHECK(!bashos_valid_user_name(bad_names[i]));}
+  CHECK(!bashos_valid_user_name(NULL));
+  {bashos_auth_user au;CHECK(bashos_lookup_user("web.adm",&au)==0);CHECK(!strcmp(au.name,"web.adm") && au.uid==4545 && au.gid==4646);}
+  reset();quiet=1;bad[0]="nosuch.dot";CHECK(dispatch(1,bad)==1);bad[0]="..";CHECK(dispatch(1,bad)==2);bad[0]="1234";CHECK(dispatch(1,bad)==2);quiet=0;
   reset();fail=20;CHECK(call()==1);
   reset();owned=real_exec=1;root_route=1;target_uid=getuid();target_gid=getgid();
   CHECK(call()==37);command="kill -TERM $$";CHECK(call()==143);command="exit 0";CHECK(call()==0);
