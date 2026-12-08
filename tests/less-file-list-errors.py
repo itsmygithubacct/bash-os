@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""less compared with less 668: :n and :p to a file that cannot be
+opened (r98-a2-003).
+
+Each case runs less from the bash-os binary on an 80x24 pseudo-terminal
+with -X, types the keys, then q, and checks what was painted after the
+last key and the status less left. f is "line 1" .. "line 100".
+
+Usage: python3 tests/less-file-list-errors.py [BASH]"""
+
+import fcntl
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+
+BINARY = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash").resolve())
+ROWS, COLS = 24, 80
+CSI = re.compile(rb"\033\[[0-9;?]*[A-Za-z]|\033[=>]")
+
+
+def read_quiet(master, out, idle=0.3, limit=5.0):
+    """Collect output until the terminal has been quiet for IDLE seconds."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if not select.select([master], [], [], idle)[0]:
+            return
+        try:
+            data = os.read(master, 65536)
+        except OSError:
+            return
+        if not data:
+            return
+        out.extend(data)
+
+
+def plain(data):
+    return CSI.sub(b"", data).replace(b"\r", b"").decode("latin1")
+
+
+def run_less(command, keys, root):
+    """(painted after the last key, everything after it and q) for the
+    shell COMMAND, which reports less's status as "status=N"."""
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+    env = {"PATH": "", "TERM": "xterm", "LC_ALL": "C.UTF-8", "HOME": str(root),
+           "LESSHISTFILE": "-"}
+
+    def attach():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    process = subprocess.Popen([BINARY, "--noprofile", "--norc", "-c",
+                                command + '; s=$?; echo "status=$s"'],
+                               cwd=root, env=env, stdin=slave, stdout=slave,
+                               stderr=slave, preexec_fn=attach)
+    os.close(slave)
+    out = bytearray()
+    try:
+        read_quiet(master, out)
+        mark = 0
+        for key in keys:
+            if callable(key):
+                key()
+                continue
+            mark = len(out)
+            os.write(master, key.encode())
+            read_quiet(master, out)
+        page = plain(bytes(out[mark:]))
+        os.write(master, b"q")
+        read_quiet(master, out)
+        rest = plain(bytes(out[mark:]))
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=5)
+        os.close(master)
+    return page, rest
+
+
+def status(text):
+    found = re.findall(r"status=(\d+)", text)
+    return int(found[-1]) if found else None
+
+
+def numbered(text):
+    return [int(m.group(1)) for m in re.finditer(r"^ *(\d+) line \d+$", text, re.M)]
+
+
+class LessFileListErrors(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="bash-os-less-list-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "f").write_text("".join(f"line {i}\n" for i in range(1, 101)))
+        (self.root / "g").write_text("".join(f"g {i}\n" for i in range(1, 6)))
+        (self.root / "d").mkdir()
+
+    # r98-a2-003: less names the file :n cannot open and stays on the
+    # file it shows; the file leaves the list, so :n then has no next one.
+    def test_next_to_missing_file_stays(self):
+        page, rest = run_less("less -X f nosuch", [":n"], self.root)
+        self.assertIn("nosuch: No such file or directory  (press RETURN)", page)
+        self.assertNotIn("status=", page)
+        self.assertEqual(status(rest), 0)
+
+    def test_no_next_file_after_the_error(self):
+        page, _ = run_less("less -X f nosuch", [":n", "\r"], self.root)
+        self.assertIn("No next file  (press RETURN)", page)
+        page, _ = run_less("less -X f nosuch", [":n", "\r", "\r", "="], self.root)
+        self.assertIn("f lines 1-23/100", page)
+        self.assertNotIn("of 2", page)
+
+    def test_next_to_directory_stays(self):
+        page, rest = run_less("less -X f d", [":n"], self.root)
+        self.assertIn("d is a directory  (press RETURN)", page)
+        self.assertNotIn("status=", page)
+        self.assertEqual(status(rest), 0)
+
+    def test_next_skips_to_the_file_after(self):
+        page, _ = run_less("less -X f nosuch g", [":n", "\r", "="], self.root)
+        self.assertIn("g (file 2 of 2) lines 1-5/5", page)
+        page, _ = run_less("less -X f nosuch g", [":n", "\r", ":p", "="], self.root)
+        self.assertIn("f (file 1 of 2) lines 1-23/100", page)
+
+    def test_previous_to_removed_file_stays(self):
+        (self.root / "h").write_text("h 1\n")
+        gone = lambda: (self.root / "h").unlink()
+        page, rest = run_less("less -X h f", [":n", gone, ":p"], self.root)
+        self.assertIn("h: No such file or directory  (press RETURN)", page)
+        self.assertEqual(status(rest), 0)
+        (self.root / "h").write_text("h 1\n")
+        page, _ = run_less("less -X h f", [":n", gone, ":p", "\r"], self.root)
+        self.assertIn("No previous file  (press RETURN)", page)
+
+
+if __name__ == "__main__":
+    unittest.main()

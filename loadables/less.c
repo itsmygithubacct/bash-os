@@ -2175,6 +2175,19 @@ bl_files_find (const bl_files *f, const char *path)
     return at;
 }
 
+/* Take the file at AT off the list, as :d does; a name from OWNED on was
+   allocated and is freed. The current index keeps naming the same file. */
+static void
+bl_files_drop (bl_files *f, int at)
+{
+    bl_files_forget (f, f->names[at]);
+    if (at >= f->owned) free (f->names[at]);
+    else f->owned--;
+    memmove (f->names + at, f->names + at + 1, (size_t) (f->count - at - 1) * sizeof *f->names);
+    f->count--;
+    if (f->index > at) f->index--;
+}
+
 /* Put a copy of PATH into the list at AT, as less 668 puts a file :e
    names after the current one. The names before OWNED are copied first,
    so that every name from AT on can be freed. Returns AT, or -1. */
@@ -3535,7 +3548,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     /* '' goes back to where the last large movement (g, G, %, a mark,
        a search, a tag) started; the start of the file before any. */
     size_t prev_top = 0;
-    const char *notice = NULL;
+    const char *notice = NULL, *notice_next = NULL;
+    int reopened = 0;
     char info[512];
     /* The OSC 8 link ^O^N or ^O^P selected: its line, and which of the
        line's links (r93-a2-014). */
@@ -3765,6 +3779,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* man's page comes through a pipe: less learns its length at
            its end, and never its size. */
         if (at_end) end_known = 1;
+        /* After :n or :p could not open a file less 668 opens the shown
+           one again, so its prompt names it again (r98-a2-003). */
+        if (reopened && !notice && !notice_next) first_prompt = 1, reopened = 0;
         bl_pctx pc = { name, top + 1, top + shown, !manual[0] || end_known ? ls->n : 0,
                        bl_bytes (ls, top), bl_bytes (ls, top + shown - (shown > 0)),
                        manual[0] ? 0 : bl_bytes (ls, ls->n), at_end,
@@ -3903,6 +3920,15 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         int c = input_error ? BL_KEY_NONE : bl_less_key (tty);
         bl_write (tty, "\r\033[K");
         if (c == BL_KEY_NONE) break;
+        if (notice_next)
+        {
+            /* The second message after a file :n or :p could not open;
+               a key other than RETURN still runs as a command. */
+            if (c != BL_KEY_RET && c != ' ' && c != BL_KEY_INTR) bl_unget_key = c;
+            notice = notice_next;
+            notice_next = NULL;
+            continue;
+        }
         if (pending_file >= 0)
         {
             /* The key that took away :e's message is the next file's. */
@@ -4538,6 +4564,27 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     continue;
                 }
                 next = sub == 'n' ? next + (int) step : next - (int) step;
+                /* A file that cannot be opened is named, as less 668 does
+                   it, and taken off the list; the one after it in the same
+                   direction comes after the next key, or "No next file"
+                   when there is none. less stays on the file it shows
+                   (r98-a2-003). */
+                if (bl_examine_error (files->names[next], info, sizeof info)) {
+                    char why[sizeof info];
+                    notice = info;
+                    reopened = 1;
+                    do {
+                        bl_files_drop (files, next);
+                        if (sub == 'p') next--;
+                    } while (next >= 0 && next < files->count && next != files->index
+                             && bl_examine_error (files->names[next], why, sizeof why));
+                    if (next >= 0 && next < files->count && next != files->index)
+                        pending_file = next;
+                    else
+                        notice_next = sub == 'n' ? "No next file  (press RETURN)"
+                                                 : "No previous file  (press RETURN)";
+                    continue;
+                }
             }
             if (sub == 'x' && files->count) {
                 /* :x examines the first file, or with N the N-th one. */
@@ -4551,12 +4598,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                    (r80-a2-012); the only file stays. */
                 if (files->count < 2) { bl_write (tty, "\a"); continue; }
                 int at = files->index;
-                bl_files_forget (files, files->names[at]);
-                if (at >= files->owned) free (files->names[at]);
-                else files->owned--;
-                memmove (files->names + at, files->names + at + 1,
-                         (size_t) (files->count - at - 1) * sizeof *files->names);
-                files->count--;
+                bl_files_drop (files, at);
                 files->index = at > 0 ? at - 1 : 0;
                 name = NULL;
                 change_file = 1;
