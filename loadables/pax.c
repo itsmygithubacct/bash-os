@@ -2861,6 +2861,58 @@ static void pax_header_name(char *out, size_t size, const char *fmt, const char 
     out[o] = 0;
 }
 
+/* tar: the name the member being written was found under (its file name,
+   before --transform or the removal of a leading '/'), which GNU tar's
+   extended header names are built from; NULL outside tar. */
+static const char *hdr_orig;
+static size_t unsafe_prefix_len(const char *name, int *dotdot);
+
+/* GNU tar's extended header name (xheader_format_name) for a member found
+   as ORIG: %d is ORIG's directory (dir_name), made safe as a member name
+   is unless ABSOLUTE (-P); %f is its last component, trailing slashes and
+   all; %p, %n and %% as above. Trailing slashes of the result go. */
+static void gnu_xhdr_name(char *out, size_t size, const char *fmt, const char *orig, int absolute, unsigned long seq){
+    /* last_component: after the last run of slashes followed by a byte. */
+    const char *base = orig;
+    int was_slash = 0;
+    while(*base == '/') base++;
+    for(const char *q = base; *q; q++){
+        if(*q == '/') was_slash = 1;
+        else if(was_slash){ base = q; was_slash = 0; }
+    }
+    /* dir_len: up to BASE, less the slashes before it, but a leading
+       '/' stays. */
+    size_t root = orig[0] == '/', dl = (size_t)(base - orig);
+    while(dl > root && orig[dl-1] == '/') dl--;
+    char dir[4096];
+    if(!dl) snprintf(dir, sizeof dir, ".");
+    else snprintf(dir, sizeof dir, "%.*s", dl > sizeof dir - 1 ? (int)(sizeof dir - 1) : (int)dl, orig);
+    const char *d = dir;
+    if(!absolute){
+        int dotdot;
+        d = dir + unsafe_prefix_len(dir, &dotdot);
+        if(!*d) d = ".";
+    }
+    size_t o = 0;
+    for(const char *p = fmt; *p && o + 1 < size; p++){
+        char buf[32]; const char *add; size_t alen;
+        if(*p == '%' && p[1]){
+            switch(*++p){
+            case 'd': add = d; alen = strlen(d); break;
+            case 'f': add = base; alen = strlen(base); break;
+            case 'p': snprintf(buf, sizeof buf, "%ld", (long)getpid()); add = buf; alen = strlen(buf); break;
+            case 'n': snprintf(buf, sizeof buf, "%lu", seq); add = buf; alen = strlen(buf); break;
+            case '%': add = "%"; alen = 1; break;
+            default: buf[0] = '%'; buf[1] = *p; add = buf; alen = 2; break;
+            }
+        } else { add = p; alen = 1; }
+        if(alen > size - 1 - o) alen = size - 1 - o;
+        memcpy(out + o, add, alen); o += alen;
+    }
+    while(o > 0 && out[o-1] == '/') o--;
+    out[o] = 0;
+}
+
 static int write_keyword_header(struct bashos_pax_write_context *ctx, FILE *out, const char *name,
                                 const struct stat *st, char type, const char *body, size_t len){
     if(!len) return 0;
@@ -2872,7 +2924,9 @@ static int write_keyword_header(struct bashos_pax_write_context *ctx, FILE *out,
     const char *fmt = !ctx ? NULL : type == 'g' ? ctx->globexthdr_name : ctx->exthdr_name;
     /* tar: GNU tar's default name for a member's extended header. */
     if(!fmt && ctx && ctx->tar_words && type != 'g') fmt = "%d/PaxHeaders/%f";
-    if(fmt) pax_header_name(xname, sizeof xname, fmt, name, type == 'g' ? ++ctx->global_seq : ctx->global_seq);
+    if(fmt && type != 'g' && ctx->tar_words && hdr_orig)
+        gnu_xhdr_name(xname, sizeof xname, fmt, hdr_orig, !ctx->strip_slash, ctx->global_seq);
+    else if(fmt) pax_header_name(xname, sizeof xname, fmt, name, type == 'g' ? ++ctx->global_seq : ctx->global_seq);
     else snprintf(xname, sizeof xname, type == 'g' ? "GlobalHead/%.88s" : "PaxHeaders/%.88s", pax_fallback_name(name));
     /* GNU cuts the name to the header's 100 bytes. */
     if(strlen(xname) > 100) xname[100] = 0;
@@ -3455,6 +3509,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     struct stat st = *stp;
     pax_override_time(&st, ctx);
     pax_override_owner(&st, ctx);
+    hdr_orig = ctx->tar_words ? path : NULL;
     int skip_header = (ctx->omit_dirs && S_ISDIR(st.st_mode)) || !pax_in_trange(stp, ctx) ||
                       !pax_owner_matches(ctx->owners, stp->st_uid, stp->st_gid) || !*arc || (ctx->update && archived_current(ctx, arc, st.st_mtime));
     int fmt = ctx->format;
@@ -3736,7 +3791,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
 
 int bashos_pax_write_member_context(FILE *out, const char *path, struct bashos_pax_write_context *ctx){
     int rc = write_member_follow(out, path, ctx, ctx->dereference || ctx->dereference_operands) || ferror(out);
-    hdr_format = BASHOS_PAX_FMT_DEFAULT; hdr_incremental = 0;
+    hdr_format = BASHOS_PAX_FMT_DEFAULT; hdr_incremental = 0; hdr_orig = NULL;
     return rc;
 }
 
@@ -3762,6 +3817,7 @@ int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp
     snprintf(named, alen + 2, "%s%s", arc, arc[alen-1] == '/' ? "" : "/");
     int fmt = ctx->format, bad = 0;
     hdr_format = fmt; hdr_incremental = 1;
+    hdr_orig = ctx->tar_words ? path : NULL;
     if(ctx->verbose_out){
         const char *shown = ctx->xforms && !ctx->show_transformed_names ? path : named;
         fprintf(ctx->verbose_out, "%s%s\n", shown, shown[strlen(shown)-1] == '/' ? "" : "/");
@@ -3784,7 +3840,7 @@ int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp
         free(recs);
     }
     free(named); free(arc);
-    hdr_format = BASHOS_PAX_FMT_DEFAULT; hdr_incremental = 0;
+    hdr_format = BASHOS_PAX_FMT_DEFAULT; hdr_incremental = 0; hdr_orig = NULL;
     return bad || ferror(out) ? 1 : 0;
 }
 
