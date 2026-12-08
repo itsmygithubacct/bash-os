@@ -6,6 +6,7 @@
  *
  *   -u, -U N   unified diff, N lines of context (default 3)
  *   -c, -C N   context diff, N lines of context (default 3)
+ *   -NUM       obsolete context length for -c/-u (-u0, -c1, -2u)
  *   -y         side-by-side, laid out as GNU diff (-W NUM width, default 130)
  *   -q / -s    report only that files differ / also that they are identical
  *   -r, -N     recursive directory comparison, with GNU's "Only in" lines;
@@ -2315,6 +2316,9 @@ typedef struct {
     bd_opts *o;
     int style_set;
     int show_c_function;     /* -p seen: an unset style defaults to context */
+    int prev;                /* the option before this one, for -NUM */
+    int explicit_context;    /* -C/-U/--context=/--unified= seen */
+    long ocontext;           /* obsolete -NUM context length, -1 if none */
     char *ignore_pat, *function_pat;
     size_t ecap;
 } bd_parse;
@@ -2482,7 +2486,17 @@ bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
 {
     bd_opts *o = ps->o;
     long v;
+    int prev = ps->prev;
+    ps->prev = c;
     switch (c) {
+    case '0': case '1': case '2': case '3': case '4':
+    case '5': case '6': case '7': case '8': case '9':
+        /* GNU: a digit string is the obsolete context length; digits of
+           consecutive options run together, so "-1 -2" is 12. */
+        if (prev < '0' || prev > '9') ps->ocontext = c - '0';
+        else if (ps->ocontext < INT_MAX / 40) ps->ocontext = ps->ocontext * 10 + c - '0';
+        else ps->ocontext = INT_MAX / 4;
+        break;
     case 'a': o->aflag = 1; break;
     case 'b': o->bflag = 1; break;
     case 'B': o->blank = 1; break;
@@ -2498,6 +2512,7 @@ bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
         if (bd_context_arg (arg, &v) < 0) return -1;
         if (bd_style (ps, c == 'U' ? BD_UNIFIED : BD_CONTEXT) < 0) return -1;
         if (o->context < v) o->context = v;
+        ps->explicit_context = 1;
         break;
     case 'd': o->minimal = 1; break;
     case 'D': return bd_ifdef (ps, arg);
@@ -2634,7 +2649,7 @@ diff_builtin (WORD_LIST *list)
         && bos_gnu_help ("diff"))
         return EXECUTION_SUCCESS;
     bd_opts o = {0};
-    bd_parse ps = { &o, 0, 0, NULL, NULL, 0 };
+    bd_parse ps = { &o, 0, 0, -1, 0, -1, NULL, NULL, 0 };
     const char **paths = NULL;
     const char *from_file = NULL, *to_file = NULL;
     int npos = 0;
@@ -2695,6 +2710,7 @@ diff_builtin (WORD_LIST *list)
                 BD_USAGE_FAIL;
             }
             BD_SW (w);
+            ps.prev = -1;
             const char *arg = eq ? eq + 1 : NULL;
             if (bd_long[found].arg == 0 && arg) {
                 builtin_error ("option '--%s' doesn't allow an argument", bd_long[found].name);
@@ -2811,6 +2827,11 @@ diff_builtin (WORD_LIST *list)
     }
     /* GNU: -p without an explicit output style selects context format. */
     if (ps.show_c_function && !ps.style_set) o.style = BD_CONTEXT;
+    /* GNU: -NUM sets the context of -c/-u unless it is smaller than an
+       explicit -C/-U length; -NUM alone leaves a normal diff. */
+    if (ps.ocontext >= 0 && (o.style == BD_CONTEXT || o.style == BD_UNIFIED)
+        && (o.context < ps.ocontext || (ps.ocontext < o.context && !ps.explicit_context)))
+        o.context = ps.ocontext;
     if (ps.ignore_pat && !(o.ignore_re = bd_compile (ps.ignore_pat))) { rc = 2; goto done; }
     if (ps.function_pat && !(o.function_re = bd_compile (ps.function_pat))) { rc = 2; goto done; }
 #undef BD_USAGE_FAIL
@@ -2852,6 +2873,7 @@ char *diff_doc[] = {
     "",
     "    -u, -U NUM, --unified[=NUM]  unified diff, NUM (default 3) lines of context",
     "    -c, -C NUM, --context[=NUM]  context diff, NUM (default 3) lines of context",
+    "    -NUM             obsolete context length for -c and -u (-u0 is -U0)",
     "    --normal       normal (ed-style) diff, the default",
     "    -y, --side-by-side  side-by-side output; -W NUM, --width=NUM (default 130)",
     "    -q, --brief    only report whether files differ",
