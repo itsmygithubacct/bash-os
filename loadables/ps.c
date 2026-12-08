@@ -852,6 +852,65 @@ bps_add_name_list (const char *s, char names[][64], int *n, int max)
     return 0;
 }
 
+/* procps parse_tty (r96-a3-003): a -t/--tty/t list member names a
+   terminal that exists. It is looked up as /dev/pts/NAME, /dev/NAME,
+   /dev/ttyNAME, /dev/ptyNAME and /dev/NAMEnsole (an absolute path as
+   given); the first one found must be a character device. "-" and "?"
+   mean no terminal. The member is rewritten to the found path below
+   /dev, the name the matcher compares (procps compares device numbers),
+   so "-t 0" selects pts/0 and "-t 1" tty1 as procps does. */
+static int
+bps_check_tty (char *name, size_t size)
+{
+    static const char *const fix[][2] = {
+        { "/dev/pts/", "" }, { "/dev/", "" }, { "/dev/tty", "" },
+        { "/dev/pty", "" }, { "/dev/", "nsole" },
+    };
+    char path[BPS_PATH_MAX];
+    struct stat st;
+    int found = 0;
+
+    if (name[0] == '/') {
+        found = stat (name, &st) == 0;
+        if (found) snprintf (path, sizeof path, "%s", name);
+    } else {
+        for (size_t i = 0; !found && i < sizeof fix / sizeof fix[0]; i++) {
+            int len = snprintf (path, sizeof path, "%s%s%s", fix[i][0], name, fix[i][1]);
+            found = len > 0 && (size_t) len < sizeof path && stat (path, &st) == 0;
+        }
+        if (!found) {
+            if (!strcmp (name, "-") || !strcmp (name, "?"))
+                return 0;
+            /* procps's one-character kludge: a name that exists as given. */
+            if (name[1] == '\0' && stat (name, &st) == 0)
+                return 0;
+        }
+    }
+    if (!found) {
+        bps_usage_error ("TTY could not be found");
+        return -1;
+    }
+    if (!S_ISCHR (st.st_mode)) {
+        bps_usage_error ("list member was not a TTY");
+        return -1;
+    }
+    if (!strncmp (path, "/dev/", 5) && strlen (path + 5) < size)
+        memmove (name, path + 5, strlen (path + 5) + 1);
+    return 0;
+}
+
+static int
+bps_add_tty_list (const char *s, char names[][64], int *n, int max)
+{
+    int first = *n;
+    if (bps_add_name_list (s, names, n, max) < 0)
+        return -1;
+    for (int i = first; i < *n; i++)
+        if (bps_check_tty (names[i], sizeof names[i]) < 0)
+            return -1;
+    return 0;
+}
+
 /* procps ps's usage error: "error: WHY" with no command prefix, then its
    usage block, all on stderr; the caller returns 1. */
 static char bps_last_why[320];
@@ -2145,7 +2204,7 @@ bps_run (WORD_LIST *list)
                                 }
                                 bps_add_format ("state tname time comm", cols, &n_cols);
                             } else if (*c == 't') {
-                                if (bps_add_name_list (arg, ttys, &n_ttys, 64) < 0)
+                                if (bps_add_tty_list (arg, ttys, &n_ttys, 64) < 0)
                                     return EXECUTION_FAILURE;
                             } else if (*c == 'p' || *c == 'q') {
                                 /* q is p in quick mode: the given order. */
@@ -2255,7 +2314,7 @@ bps_run (WORD_LIST *list)
                 }
                 arg = list->word->word;
             }
-            if (bps_add_name_list (arg, ttys, &n_ttys, 64) < 0) return EXECUTION_FAILURE;
+            if (bps_add_tty_list (arg, ttys, &n_ttys, 64) < 0) return EXECUTION_FAILURE;
             continue;
         }
         if (!strcmp (w, "--pid") || !strcmp (w, "--ppid") || !strcmp (w, "--sort")
@@ -2409,7 +2468,7 @@ bps_run (WORD_LIST *list)
                         if (bps_add_pid_list (arg, sids, &n_sids, (int) (sizeof sids / sizeof sids[0])) < 0)
                             return EXECUTION_FAILURE;
                     } else if (opt == 't') {
-                        if (bps_add_name_list (arg, ttys, &n_ttys, 64) < 0)
+                        if (bps_add_tty_list (arg, ttys, &n_ttys, 64) < 0)
                             return EXECUTION_FAILURE;
                     } else if (opt == 'G') {
                         if (bps_add_group_list (arg, rgids, &n_rgids, 64) < 0)
