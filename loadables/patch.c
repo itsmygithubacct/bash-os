@@ -104,6 +104,7 @@ typedef struct {
     int time_mode, follow_symlinks, read_only, reject_context;
     int merge;                     /* --merge: 1 merge style, 2 diff3 style */
     const char *output, *reject, *suffix, *origfile;
+    int *output_started;           /* -o OUT already holds an earlier file */
     const char *text;              /* the whole patch */
     size_t text_len;
 } bp_opts;
@@ -1716,6 +1717,26 @@ bp_write_file (const char *name, const bp_outbuf *o, mode_t mode, int exclusive)
     return 0;
 }
 
+/* -o OUT: as GNU patch 2.8 does, every patched file of the patch goes to
+   OUT in turn. The first one replaces OUT, later ones are appended. */
+static int
+bp_write_output (const bp_opts *o, const bp_outbuf *out, mode_t mode)
+{
+    if (!strcmp (o->output, "-")) return bp_write_lines (stdout, out);
+    if (!*o->output_started) {
+        if (bp_write_file (o->output, out, mode, 0) < 0) return -1;
+        *o->output_started = 1;
+        return 0;
+    }
+    int fd = open (o->output, O_WRONLY | O_APPEND | O_CLOEXEC);
+    if (fd < 0) return -1;
+    FILE *fp = fdopen (fd, "a");
+    if (!fp) { int e = errno; close (fd); errno = e; return -1; }
+    int bad = bp_write_lines (fp, out) < 0;
+    if (fclose (fp) == EOF) bad = 1;
+    return bad ? -1 : 0;
+}
+
 static int
 bp_backup (const bp_opts *o, const char *name)
 {
@@ -2216,8 +2237,8 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                 if (unlink (name) < 0) { builtin_error ("**** Can't remove %s : %s", bp_qname (o, 0, name), strerror (errno)); rc = 2; }
                 else bp_prune_after_unlink (name);
             }
-        } else if ((o->output && !strcmp (dest, "-") ? bp_write_lines (stdout, &out)
-                                                    : bp_write_file (dest, &out, mode, transfer && !o->output)) < 0) {
+        } else if ((o->output ? bp_write_output (o, &out, mode)
+                              : bp_write_file (dest, &out, mode, transfer)) < 0) {
             builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, dest), strerror (errno));
             rc = 2;
         } else if (transfer && f->git_move && !o->output && unlink (name) < 0) {
@@ -2639,6 +2660,8 @@ patch_builtin (WORD_LIST *list)
 {
     bp_opts o;
     memset (&o, 0, sizeof o);
+    int output_started = 0;
+    o.output_started = &output_started;
     o.backup_kind = BOS_BACKUP_EXISTING;
     char *quoted[2] = { NULL, NULL };
     o.quoted = quoted;
