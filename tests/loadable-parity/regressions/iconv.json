@@ -6,7 +6,8 @@
     "Docker parity suite errors/iconv: the usage-error Try line.",
     "r86-a3-007: --usage is the short synopsis and -? is --help, both status 0.",
     "r78-a1-012: Cyrillic and CJK legacy charsets through the C library iconv.",
-    "r97-a5-005: MACINTOSH and the EBCDIC code pages IBM037, IBM500, IBM1047 and EBCDIC-US, built in."
+    "r97-a5-005: MACINTOSH and the EBCDIC code pages IBM037, IBM500, IBM1047 and EBCDIC-US, built in.",
+    "r98-a5-006: IBM852, MAC-UK (MACCYRILLIC), IBM273 and ISO-2022-KR, built in."
   ],
   "exclusions": [
     "Only diagnostics are covered here; the reviewed suite in suites/ covers ordinary operation."
@@ -77,6 +78,18 @@
         "od"
       ],
       "script": "printf 'caf\\303\\251 x\\n' > in\nprintf '[x]^\\n' > br\nfor cs in MACINTOSH MAC IBM037 CP037 EBCDIC-CP-US IBM500 CP500 IBM1047 IBM-1047; do iconv -f UTF-8 -t $cs in > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nprintf 'Hi 12\\n' > a\nfor cs in EBCDIC-US EBCDICUS CSEBCDICUS; do iconv -f UTF-8 -t $cs a > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nfor cs in IBM037 IBM500 IBM1047; do iconv -f ASCII -t $cs br > out.$cs; od -An -tx1 out.$cs; done\nprintf '\\216\\333\\275' > mac; iconv -f MACINTOSH -t UTF-8 mac > u; od -An -tx1 u\nprintf 'caf\\305\\223!' > oe\nrc=0; iconv -f UTF-8 -t IBM037 oe > o1 || rc=$?; od -An -tx1 o1; echo \"rc=$rc\"\nrc=0; iconv -c -f UTF-8 -t IBM1047 oe > o2 || rc=$?; od -An -tx1 o2; echo \"rc=$rc\"\nprintf '\\201\\101\\202' > eb\nrc=0; iconv -f EBCDIC-US -t UTF-8 eb || rc=$?; echo \" rc=$rc\"\nprintf '\\344\\270\\255' > zh\nrc=0; iconv -f UTF-8 -t MACINTOSH zh || rc=$?; echo \"rc=$rc\"\nnames=$(iconv -l)\nwhile IFS= read -r l; do case $l in MACINTOSH//|CSMACINTOSH//|IBM037//|IBM500//|1047//|EBCDIC-US//|CSEBCDICUS//) echo \"$l\";; esac; done <<< \"$names\"",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "r98-cp852-maccyrillic-ibm273-iso2022kr",
+      "kind": "parity",
+      "purpose": "r98-a5-006: IBM852, MAC-UK, IBM273 and ISO-2022-KR convert both ways under glibc's names and aliases, list in -l, and ISO-2022-KR writes its header, SO/SI runs and the final SI as glibc does, also after an error.",
+      "requires": [
+        "iconv",
+        "od"
+      ],
+      "script": "printf '\\305\\201\\303\\263d\\305\\272\\n' > pl\nfor cs in IBM852 CP852 852; do iconv -f UTF-8 -t $cs pl > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nprintf '\\320\\234\\320\\270\\321\\200 \\320\\201\\322\\220\\n' > ru\nfor cs in MAC-UK MACCYRILLIC MAC-CYRILLIC; do iconv -f UTF-8 -t $cs ru > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nprintf 'Gr\\303\\274\\303\\237e [x]\\n' > de\nfor cs in IBM273 CP273 CSIBM273; do iconv -f UTF-8 -t $cs de > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nprintf 'a\\355\\225\\234\\352\\265\\255b\\n\\355\\225\\234\\342\\202\\254' > ko\nfor cs in ISO-2022-KR CSISO2022KR ISO2022KR; do iconv -f UTF-8 -t $cs ko > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; echo; done\nprintf '' | iconv -f UTF-8 -t ISO-2022-KR | od -An -tx1\nprintf '\\355\\225\\234\\303\\251b' > bad\nrc=0; iconv -f UTF-8 -t ISO-2022-KR bad > o1 || rc=$?; od -An -tx1 o1; echo \"rc=$rc\"\nrc=0; iconv -c -f UTF-8 -t ISO-2022-KR bad > o2 || rc=$?; od -An -tx1 o2; echo \"rc=$rc\"\nprintf '\\033$)C\\016GQ\\nGQ\\017' > nl\nrc=0; iconv -f ISO-2022-KR -t UTF-8 nl || rc=$?; echo \" rc=$rc\"\nnames=$(iconv -l)\nwhile IFS= read -r l; do case $l in IBM852//|CP852//|MAC-UK//|MACCYRILLIC//|IBM273//|CP273//|ISO-2022-KR//|CSISO2022KR//) echo \"$l\";; esac; done <<< \"$names\"",
       "expected_status": 0,
       "stderr": "nonempty"
     }

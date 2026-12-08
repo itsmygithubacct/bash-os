@@ -8,7 +8,8 @@
  *   iconv --usage
  *
  * Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, SHIFT_JIS, CP1252,
- * MACINTOSH, the EBCDIC code pages IBM037, IBM500, IBM1047 and EBCDIC-US, UTF-16,
+ * MACINTOSH, MAC-UK (MACCYRILLIC), IBM852, the EBCDIC code pages IBM037, IBM500,
+ * IBM1047, IBM273 and EBCDIC-US, ISO-2022-KR, UTF-16,
  * UTF-16LE/BE, UCS-2, UCS-2LE/BE, UTF-32, UTF-32LE/BE, UCS-4 and their usual
  * aliases, built in; any other charset the C library's iconv(3) can read
  * (KOI8-R, ISO-8859-5, CP866, EUC-JP, GB18030, BIG5, EUC-KR, ...) goes
@@ -54,7 +55,7 @@
 enum { CS_UTF7, CS_UTF8, CS_ASCII, CS_LATIN1, CS_LATIN9, CS_CP1252, CS_UTF16, CS_UTF16LE,
        CS_UTF16BE, CS_UCS2, CS_UCS2LE, CS_UCS2BE, CS_UTF32, CS_UTF32LE, CS_UTF32BE,
        CS_LATIN2, CS_SJIS, CS_CP437, CS_CP1251, CS_MAC, CS_IBM037, CS_IBM500,
-       CS_IBM1047, CS_EBCDICUS, CS_LIBC };
+       CS_IBM1047, CS_EBCDICUS, CS_CP852, CS_MACUK, CS_IBM273, CS_ISO2022KR, CS_LIBC };
 
 static const struct { const char *name; int cs; } bic_names[] = {
     { "UTF-7", CS_UTF7 }, { "UTF7", CS_UTF7 },
@@ -88,6 +89,15 @@ static const struct { const char *name; int cs; } bic_names[] = {
     { "IBM1047", CS_IBM1047 }, { "IBM-1047", CS_IBM1047 }, { "CP1047", CS_IBM1047 },
     { "1047", CS_IBM1047 }, { "OSF10020417", CS_IBM1047 },
     { "EBCDIC-US", CS_EBCDICUS }, { "EBCDICUS", CS_EBCDICUS }, { "CSEBCDICUS", CS_EBCDICUS },
+    { "IBM273", CS_IBM273 }, { "CP273", CS_IBM273 }, { "CSIBM273", CS_IBM273 },
+    { "OSF10020111", CS_IBM273 },
+    { "IBM852", CS_CP852 }, { "CP852", CS_CP852 }, { "852", CS_CP852 }, { "CSPCP852", CS_CP852 },
+    { "OSF10020354", CS_CP852 },
+    { "MAC-UK", CS_MACUK }, { "MACUK", CS_MACUK }, { "MACUKRAINIAN", CS_MACUK },
+    { "MAC-CYRILLIC", CS_MACUK }, { "MACCYRILLIC", CS_MACUK },
+    /* ISO-2022-KR: ASCII plus KS X 1001 shifted in with SO, after an
+       ESC $ ) C header (RFC 1557). */
+    { "ISO-2022-KR", CS_ISO2022KR }, { "ISO2022KR", CS_ISO2022KR }, { "CSISO2022KR", CS_ISO2022KR },
     { "UTF-16", CS_UTF16 }, { "UTF16", CS_UTF16 },
     { "UTF-16LE", CS_UTF16LE }, { "UTF16LE", CS_UTF16LE },
     { "UTF-16BE", CS_UTF16BE }, { "UTF16BE", CS_UTF16BE },
@@ -247,7 +257,7 @@ static const char bic_base_100[] =
     "AaAaAaCcCcCcCcDd" "DdEeEeEeEeEeGgGg" "GgGgHhHhIiIiIiIi" "I\0\0\0JjKk\0LlLlLlL"
     "lLlNnNnNn\0\0\0OoOo" "Oo\0\0RrRrRrSsSsSs" "SsTtTtTtUuUuUuUu" "UuUuWwYyYZzZzZz\0";
 
-/* The full-byte table of a CS_MAC..CS_EBCDICUS charset. */
+/* The full-byte table of a CS_MAC..CS_IBM273 charset. */
 static const uint16_t *
 bic_sbcs (int cs)
 {
@@ -256,6 +266,9 @@ bic_sbcs (int cs)
     case CS_IBM037: return bic_ibm037;
     case CS_IBM500: return bic_ibm500;
     case CS_IBM1047: return bic_ibm1047;
+    case CS_CP852: return bic_cp852;
+    case CS_MACUK: return bic_mac_uk;
+    case CS_IBM273: return bic_ibm273;
     default: return bic_ebcdic_us;
     }
 }
@@ -264,6 +277,7 @@ typedef struct {
     int from, to, translit, ignore, omit, utf8_locale;
     int bom_done, in_order;      /* UTF-16/32 input: 1 big-endian, 2 little */
     int in_shift, out_shift, in_bits, out_bits;
+    int iso_out;                 /* ISO-2022 output set: 0 ASCII, else shifted */
     unsigned in_carry, out_carry, high_surrogate;
     FILE *out;
     int failed;                  /* a character was dropped or invalid */
@@ -520,7 +534,8 @@ bic_encode_one (bic_state *st, uint32_t cp)
         }
         return bic_put (st, b, 1);
     }
-    case CS_MAC: case CS_IBM037: case CS_IBM500: case CS_IBM1047: case CS_EBCDICUS: {
+    case CS_MAC: case CS_IBM037: case CS_IBM500: case CS_IBM1047: case CS_EBCDICUS:
+    case CS_CP852: case CS_MACUK: case CS_IBM273: {
         const uint16_t *table = bic_sbcs (st->to);
         int i = 0;
         /* 0xFFFF marks an undefined byte in a table, so U+FFFF (and
@@ -530,6 +545,24 @@ bic_encode_one (bic_state *st, uint32_t cp)
         if (i == 256) return 1;
         b[0] = (unsigned char) i;
         return bic_put (st, b, 1);
+    }
+    case CS_ISO2022KR: {
+        /* KS X 1001 is the two-byte A1-FE part of EUC-KR, less its high
+           bits; musl lacks the 2002 addition 22 68 (U+327E). */
+        uint32_t v = cp == 0x327E ? 0xA2E8 : cp < 0x10000 ? st->rev[cp] : 0;
+        size_t k = 0;
+        if (cp < 0x80) {
+            if (st->iso_out) b[k++] = 0x0F;
+            st->iso_out = 0;
+            b[k++] = (unsigned char) cp;
+            return bic_put (st, b, k);
+        }
+        if (v < 0xA1A1 || v > 0xFEFE || (v & 0xFF) < 0xA1) return 1;
+        if (!st->iso_out) b[k++] = 0x0E;
+        st->iso_out = 1;
+        b[k++] = (v >> 8) & 0x7F;
+        b[k++] = v & 0x7F;
+        return bic_put (st, b, k);
     }
     case CS_LIBC: {
         unsigned char in[4] = { cp & 0xFF, (cp >> 8) & 0xFF, (cp >> 16) & 0xFF, cp >> 24 };
@@ -728,9 +761,38 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         return p[0] >= 0x80 && !*cp;
     }
     case CS_MAC: case CS_IBM037: case CS_IBM500: case CS_IBM1047: case CS_EBCDICUS:
+    case CS_CP852: case CS_MACUK: case CS_IBM273:
         *used = 1;
         *cp = bic_sbcs (st->from)[p[0]];
         return *cp == 0xFFFF;
+    case CS_ISO2022KR: {
+        /* As glibc: the header may come anywhere, another escape is an
+           ordinary character, and shifted text is pairs of 21-7E bytes. */
+        static const unsigned char hdr[4] = { 0x1B, '$', ')', 'C' };
+        if (p[0] == 0x1B && !memcmp (p, hdr, n < 4 ? n : 4)) {
+            if (n < 4) return 2;
+            *used = 4;
+            return 3;
+        }
+        if (p[0] == 0x0E || p[0] == 0x0F) {
+            st->in_shift = p[0] == 0x0E;
+            *used = 1;
+            return 3;
+        }
+        if (!st->in_shift) {
+            if (p[0] >= 0x80) return 1;
+            *cp = p[0]; *used = 1;
+            return 0;
+        }
+        if (p[0] < 0x21 || p[0] > 0x7E) return 1;
+        if (n < 2) return 2;
+        if (p[1] < 0x21 || p[1] > 0x7E) return 1;
+        unsigned char e[2] = { p[0] | 0x80, p[1] | 0x80 };
+        uint32_t v = p[0] == 0x22 && p[1] == 0x68 ? 0x327E : bic_libc_decode_whole (st->dcd, e, 2);
+        if (v == (uint32_t) -1) return 1;
+        *cp = v; *used = 2;
+        return 0;
+    }
     case CS_LIBC: {
         /* One character per call: a four-byte output buffer makes iconv
            stop after a single code point. */
@@ -872,6 +934,16 @@ bic_libc_end (bic_state *st)
     size_t ol = sizeof o;
     if (iconv (st->ecd, NULL, NULL, &op, &ol) == (size_t) -1) return 0;
     return sizeof o - ol ? bic_put (st, o, sizeof o - ol) : 0;
+}
+
+/* Shift an ISO-2022 output back to ASCII. glibc does so after an
+   unconvertible character too. */
+static int
+bic_iso2022_end (bic_state *st)
+{
+    if (!st->iso_out) return 0;
+    st->iso_out = 0;
+    return bic_put (st, "\017", 1);
 }
 
 static void
@@ -1017,6 +1089,16 @@ iconv_builtin (WORD_LIST *list)
     if (!bad_from && st.from == CS_LIBC
         && (st.dcd = iconv_open ("UTF-32LE", st.from_name)) == (iconv_t) -1)
         bad_from = 1;
+    /* ISO-2022-KR goes through the C library's EUC-KR (musl has no
+       ISO-2022-KR, and no EUC-KR encoder: invert its decoder). */
+    if (!bad_from && st.from == CS_ISO2022KR
+        && (st.dcd = iconv_open ("UTF-32LE", "EUC-KR")) == (iconv_t) -1)
+        bad_from = 1;
+    if (!bad_to && st.to == CS_ISO2022KR) {
+        st.rcd = iconv_open ("UTF-32LE", "EUC-KR");
+        if (st.rcd != (iconv_t) -1) st.rev = bic_libc_rev_build ("EUC-KR");
+        if (!st.rev) bad_to = 1;
+    }
     if (!bad_to && st.to == CS_LIBC) {
         st.ecd = iconv_open (st.to_name, "UTF-32LE");
         if (st.ecd != (iconv_t) -1) st.probe = iconv_open (st.to_name, "UTF-32LE");
@@ -1052,6 +1134,9 @@ iconv_builtin (WORD_LIST *list)
     size_t converted_len = 0;
     st.out = named_output ? open_memstream (&converted, &converted_len) : stdout;
     if (!st.out) { builtin_error ("out of memory"); bic_close_cds (&st); return 1; }
+    int write_failed = 0;
+    /* glibc writes the ISO-2022-KR header first, even for empty input. */
+    if (st.to == CS_ISO2022KR && bic_put (&st, "\033$)C", 4) < 0) write_failed = 1;
 
     for (int i = 0; i < nfiles; i++) {
         if (verbose) fprintf (stderr, "%s:\n", files[i]);
@@ -1063,10 +1148,14 @@ iconv_builtin (WORD_LIST *list)
         if (read_rc < 0) { builtin_error ("unable to read %s: %s", files[i], strerror (errno)); rc = 1; }
         if (fd != STDIN_FILENO) close (fd);
         if (read_rc < 0) continue;
-        int c = bic_convert (&st, data, len);
+        int c = write_failed ? 2 : bic_convert (&st, data, len);
         free (data);
-        if (c == 2) builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        if (c == 2) { builtin_error ("write error: %s", strerror (errno ? errno : EIO)); write_failed = 1; }
         if (c) { rc = 1; break; }
+    }
+    if (!write_failed && bic_iso2022_end (&st) < 0) {
+        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        rc = 1;
     }
     if (rc == 0 && st.to == CS_UTF7 && bic_utf7_end (&st, 1) < 0) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
@@ -1126,7 +1215,8 @@ char *iconv_doc[] = {
     "        --usage            print a short usage message and exit",
     "",
     "Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, CP437, CP1251, CP1252, SHIFT_JIS,",
-    "MACINTOSH, IBM037, IBM500, IBM1047, EBCDIC-US, UTF-16[LE|BE],",
+    "MACINTOSH, MAC-UK, IBM852, IBM037, IBM500, IBM1047, IBM273, EBCDIC-US,",
+    "ISO-2022-KR, UTF-16[LE|BE],",
     "UCS-2[LE|BE], UTF-32[LE|BE], UCS-4 and common aliases, plus the sets the",
     "C library's iconv reads, such as KOI8-R, ISO-8859-5, CP866, EUC-JP,",
     "ISO-2022-JP, GB18030, BIG5 and EUC-KR (iconv -l lists them).",
