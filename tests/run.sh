@@ -65,6 +65,7 @@ check 'file MAGIC database' bash tests/file-magic-env.sh out/bash
 check 'file weak signatures on text' bash tests/file-weak-sigs.sh out/bash
 check 'file text rules (C, makefiles, diffs)' bash tests/file-text-magic.sh out/bash
 check 'file Git index and pack' bash tests/file-git-index.sh out/bash
+check 'file text rules (troff, TeX, SVG, gettext)' bash tests/file-markup-magic.sh out/bash
 check 'bashproctitle shim command line (r76-a3-008)' bash tests/proctitle-check.sh out/bash
 check 'pipeline utility builtin command line (r78-a3-004)' bash tests/pipeline-utility-proctitle.sh out/bash
 check 'utility builtin environment in /proc (r79-a3-005)' bash tests/utility-environ.sh out/bash

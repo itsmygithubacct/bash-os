@@ -30,7 +30,8 @@
  * Dalvik DEX, Lua bytecode, Blender3D, QOI, MIDI, iNES ROM, Game Boy ROM, Apple binary plist, QEMU QCOW/VMware VMDK image, KeePass KDBX, OpenEXR, pcap/pcapng
  * including nanosecond-resolution pcap, WebAssembly, PostScript, HTML,
  * JSON (heuristic), XML, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
- * rules for C, C++, Objective-C and Java source, makefiles and diffs,
+ * rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
+ * TeX and LaTeX, SVG and gettext catalogues,
  * plus a generic "ASCII text" / "data" fallback.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
@@ -1240,8 +1241,9 @@ bf_csv (const unsigned char *p, size_t n)
     return tf >= 2 && nl >= 2;
 }
 
-/* Text soft magic: the rules file 5.46 (Magdir/c-lang, make and diff)
-   applies to text for C, C++, Objective-C, Java, makefiles and diffs,
+/* Text soft magic: the rules file 5.46 (Magdir/c-lang, make, diff, troff,
+   tex, sgml and gnu) applies to text for C, C++, Objective-C, Java,
+   makefiles, diffs, troff, TeX and LaTeX, SVG and gettext catalogues,
    tried in libmagic's strength order. libmagic runs them on the UTF-8 form
    of the text, before it names the encoding. */
 
@@ -1264,7 +1266,7 @@ bf_tm_search (const unsigned char *b, size_t n, size_t off, size_t range, const 
    regex_max (8192) bytes or LINES lines, the region's last byte dropped,
    REG_EXTENDED | REG_NEWLINE in the C locale. Returns 1 and sets *END to the
    offset just past the match. */
-enum { BF_TM_REGIONS = 26 };
+enum { BF_TM_REGIONS = 40 };
 static regex_t bf_tm_rx[BF_TM_REGIONS];
 static signed char bf_tm_rx_state[BF_TM_REGIONS];   /* 0 new, 1 ok, -1 bad */
 
@@ -1337,6 +1339,17 @@ bf_tm_line (const unsigned char *b, size_t n, size_t off, char *out, size_t cap)
     return len;
 }
 
+/* "string S" at offset 0. */
+static int
+bf_tm_at (const unsigned char *b, size_t n, const char *s)
+{
+    size_t sl = strlen (s);
+    return n >= sl && memcmp (b, s, sl) == 0;
+}
+
+/* "search/RANGE S" from 0, as a yes or no. */
+#define BF_TM_HAS(b, n, range, s) (bf_tm_search ((b), (n), 0, (range), (s)) != (size_t) -1)
+
 /* c-lang's "char *x;" style declaration rule for type T. */
 #define BF_TM_CDECL(t) "^[[:space:]]*" t "( \\*|\\*)(.+)(=.*)?;[[:space:]]*$"
 
@@ -1356,6 +1369,12 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         { "public", "^[[:space:]]*public:" },
     };
 
+    /* gnu: "\nmsgid", then "\nmsgstr" within 1024 bytes of it. */
+    if ((e = bf_tm_search (b, n, 0, 1024, "\nmsgid")) != (size_t) -1 &&
+        bf_tm_search (b, n, e, 1024, "\nmsgstr") != (size_t) -1) {
+        *mime = "text/x-po";
+        return snprintf (out, cap, "GNU gettext message catalogue text"), out;
+    }
     /* Unified diff: "--- ", "+++ ", then "@@ -" starting the next line. */
     if (bf_tm_search (b, n, 0, 11054, "--- ") != (size_t) -1 &&
         (e = bf_tm_search (b, n, 0, 11084, "+++ ")) != (size_t) -1 &&
@@ -1380,15 +1399,33 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         }
         return out;
     }
-    for (size_t k = 0; k < sizeof cxx / sizeof cxx[0]; k++)
+    /* The C++ rules from "using" to "namespace" are stronger than an SVG
+       root element at offset 0; "template" and below are weaker. */
+    for (size_t k = 0; k < sizeof cxx / sizeof cxx[0]; k++) {
+        if (k == 3 && bf_tm_at (b, n, "<svg")) {
+            *mime = "image/svg+xml";
+            return snprintf (out, cap, "SVG Scalable Vector Graphics image"), out;
+        }
         if (bf_tm_rule (b, n, cxx[k].word, (int) k, cxx[k].rx, NULL)) {
             *mime = "text/x-c++";
             return snprintf (out, cap, "C++ source text"), out;
         }
+    }
     if (bf_tm_rule (b, n, "#import", 7, "^#import[[:space:]]+[\"<]", NULL)) {
         *mime = "text/x-objective-c";
         return snprintf (out, cap, "Objective-C source text"), out;
     }
+    *mime = "text/x-tex";
+    if (BF_TM_HAS (b, n, 4096, "\\documentstyle"))
+        return snprintf (out, cap, "LaTeX document text"), out;
+    if (BF_TM_HAS (b, n, 4096, "\\documentclass"))
+        return snprintf (out, cap, "LaTeX 2e document text"), out;
+    if (BF_TM_HAS (b, n, 4096, "\\contentsline"))
+        return snprintf (out, cap, "LaTeX table of contents"), out;
+    if (BF_TM_HAS (b, n, 4096, "\\section") || BF_TM_HAS (b, n, 4096, "\\chapter") ||
+        BF_TM_HAS (b, n, 4096, "\\setlength"))
+        return snprintf (out, cap, "LaTeX document text"), out;
+    *mime = NULL;
     if (bf_tm_rule (b, n, "#include", 8, "^#include", NULL)) {
         int cxx_class = bf_tm_regex (b, n, 0, 0, 9, "^class[[:space:]]+", &e)
                         && bf_tm_regex (b, n, e, 0, 10, "\\{[.*]\\}(;)?$", NULL);
@@ -1408,15 +1445,49 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         *mime = "text/x-makefile";
         return snprintf (out, cap, "makefile script text"), out;
     }
+    /* troff and tex, strengths 52 down to 44. */
+    *mime = "text/troff";
+    if (BF_TM_HAS (b, n, 1, "\\\""))
+        return snprintf (out, cap, "troff or preprocessor input text"), out;
+    *mime = "text/x-tex";
+    if (BF_TM_HAS (b, n, 4096, "\\relax"))
+        return snprintf (out, cap, "LaTeX auxiliary file"), out;
+    if (BF_TM_HAS (b, n, 4096, "\\input"))
+        return snprintf (out, cap, "TeX document text"), out;
+    if (BF_TM_HAS (b, n, 4096, "\\begin"))
+        return snprintf (out, cap, "LaTeX document text"), out;
+    *mime = "text/troff";
+    if (bf_tm_regex (b, n, 0, 20, 26, "^\\.[A-Za-z][A-Za-z0-9]$", NULL) ||
+        BF_TM_HAS (b, n, 1, ".\\\"") || BF_TM_HAS (b, n, 1, "'\\\"") ||
+        bf_tm_regex (b, n, 0, 20, 27, "^\\.[A-Za-z][A-Za-z0-9][ \t]", NULL) ||
+        BF_TM_HAS (b, n, 1, "'.\\\""))
+        return snprintf (out, cap, "troff or preprocessor input text"), out;
+    *mime = "text/plain";
+    if (BF_TM_HAS (b, n, 1, "This is METAFONT,"))
+        return snprintf (out, cap, "METAFONT transcript text"), out;
+    if (BF_TM_HAS (b, n, 1, "This is Info file")) {
+        *mime = "text/x-info";
+        return snprintf (out, cap, "GNU Info text"), out;
+    }
+    if (BF_TM_HAS (b, n, 4096, "\\glossaryentry"))
+        return snprintf (out, cap, "LaTeX raw glossary"), out;
     if ((e = bf_tm_search (b, n, 0, 1, "*** ")) != (size_t) -1 &&
         bf_tm_search (b, n, e, 1024, "\n--- ") != (size_t) -1) {
         *mime = "text/x-diff";
         return snprintf (out, cap, "context diff output text"), out;
     }
+    if (BF_TM_HAS (b, n, 4096, "% -*-latex-*-")) {
+        *mime = "text/x-tex";
+        return snprintf (out, cap, "LaTeX document text"), out;
+    }
     if (bf_tm_regex (b, n, 0, 100, 13, "^\\.(BEGIN|endif|include)", NULL)) {
         *mime = "text/x-makefile";
         return snprintf (out, cap, "BSD makefile script text"), out;
     }
+    if (BF_TM_HAS (b, n, 1, "This is TeX,"))
+        return snprintf (out, cap, "TeX transcript text"), out;
+    if (BF_TM_HAS (b, n, 4096, "\\indexentry"))
+        return snprintf (out, cap, "LaTeX raw index file"), out;
     *mime = "text/x-c";
     if (bf_tm_rule (b, n, "union", 14, "^union[[:space:]]+", NULL))
         return snprintf (out, cap, "C source text"), out;
@@ -1442,6 +1513,10 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
     if (bf_tm_search (b, n, 0, 1, "Only in ") != (size_t) -1) {
         *mime = "text/x-diff";
         return snprintf (out, cap, "diff output text"), out;
+    }
+    if (BF_TM_HAS (b, n, 1, "\\ifx")) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "TeX document text"), out;
     }
     if (bf_tm_rule (b, n, "struct", 20, "^struct[[:space:]]+", NULL) ||
         bf_tm_rule (b, n, "pragma", 21, "^#[[:space:]]*pragma", NULL) ||
@@ -2165,6 +2240,16 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         desc = "ISO 9660 CD-ROM filesystem data";
     r->charset = text ? tx.charset : "binary";
     if (text && (!strcmp (desc, "HTML document") || !strcmp (desc, "XML document"))) {
+        /* sgml: an XML declaration whose version is followed by an <svg
+           element within 4096 bytes outranks the generic XML rules. */
+        if (desc[0] == 'X' && !(bf_excluded & (MAGIC_NO_CHECK_SOFT | MAGIC_NO_CHECK_TEXT)) &&
+            bf_tm_at (buf, n, "<?xml version=") &&
+            bf_tm_regex (buf, n, 14, 0, 28, "['\" \t]*[0-9.]+['\" \t]*", NULL) &&
+            bf_tm_search (buf, n, 19, 4096, "<svg") != (size_t) -1) {
+            snprintf (r->desc, sizeof r->desc, "SVG Scalable Vector Graphics image, %s text%s", tx.name, tx.notes);
+            r->mime = "image/svg+xml";
+            return;
+        }
         if (desc[0] == 'X' && n > 15 && !memcmp (buf, "<?xml version=\"", 15)) {
             size_t e = 15;
             while (e < n && e < 24 && buf[e] != '"') e++;
