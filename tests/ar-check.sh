@@ -288,5 +288,42 @@ ud_check "r - d1/x.o | $wd | 0 | x.o b.o | X1n" rc rvu l.a d1/x.o
 ud_check "r - d1/x.o | $wD | 0 | x.o b.o | X1n" rc rvuD l.a d1/x.o
 ud_check "r - d1/x.o a - d2/x.o | $wD | 0 | x.o b.o x.o | X1nX2" rc rvuD l.a d1/x.o d2/x.o
 
+# --- u with any operation but r: GNU ar 2.44 refuses it before touching the
+# archive (r98-c-004). s alone takes u. Same fixtures as above; the archive
+# bytes are compared with GNU ar's as well.
+wu="ar: \`u' is only meaningful with the \`r' option."
+ud_check " | $wu | 1 | x.o b.o | xn" rcU qvu l.a d1/x.o
+ud_check " | $wu | 1 | x.o b.o | xn" rcU qvuU l.a d2/x.o
+ud_check " | $wu | 1 | x.o b.o | xn" rc qvuD l.a d2/x.o
+ud_check " | $wu | 1 | x.o b.o | xn" rcU qu l.a d2/x.o
+ud_check " | $wu | 1 | x.o b.o | xn" rcU du l.a x.o
+ud_check " | $wu | 1 | x.o b.o | xn" rcU mvu l.a x.o
+ud_check " | $wu | 1 | x.o b.o | xn" rcU mau b.o l.a x.o
+ud_check " | $wu | 1 | x.o b.o | xn" rcU pu l.a x.o
+ud_check " | $wu | 1 | x.o b.o | xn" rcU tvu l.a
+ud_check " | $wu | 1 | x.o b.o | xn" rcU xu l.a b.o
+ud_check " | $wu | 1 | x.o b.o | xn" rcU xNu 1 l.a x.o
+ud_check " | $wu | 1 | x.o b.o | xn" rcU sxu l.a x.o
+ud_check " |  | 0 | x.o b.o | xn" rcU su l.a
+# q with s or S runs as r in GNU ar, so u applies there.
+ud_check "r - d2/x.o | $wd | 0 | x.o b.o | X2n" rcU qvsu l.a d1/x.o d2/x.o
+ud_check "r - d2/x.o |  | 0 | x.o b.o | X2n" rcU qvsuU l.a d2/x.o
+ud_check " |  | 0 | x.o b.o | xn" rcU qvSuU l.a d1/x.o
+ud_check " | $wd | 0 | x.o b.o | xn" rcU sqvu l.a d1/x.o
+ud_check "r - d1/x.o | $wD | 0 | x.o b.o | X1n" rc qvSuD l.a d1/x.o
+ud_check "r - d1/x.o |  | 0 | x.o b.o | X1n" rcU qvs l.a d1/x.o
+# A missing archive is not created.
+for args in "qvu n.a x.o" "qvuD n.a x.o" "qvuU n.a x.o" "du n.a x.o" "tu n.a"; do
+  for a in builtin "$GNU"; do
+    [[ $a == builtin || -x $a ]] || continue
+    rm -f "$d/n.a"; printf x > "$d/x.o"
+    got=$("$BX" -c 'cd "$1"; shift; a=$1; shift
+      if [[ $a == builtin ]]; then (PATH=; ar "$@"); else (exec -a ar "$a" "$@"); fi' _ "$d" "$a" $args 2>&1)
+    rc=$?; [[ -e $d/n.a ]] && rc+=" created"
+    [[ "$got | $rc" == "$wu | 1" ]] && ok "[${a##*/}] ar $args -> $wu; no archive" \
+      || no "[${a##*/}] ar $args: got '$got | $rc'"
+  done
+done
+
 echo "ar-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

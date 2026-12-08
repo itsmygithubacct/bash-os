@@ -1134,6 +1134,14 @@ static int ar_main(WORD_LIST *list, int thin, const char *output_dir, const char
         }
     }
     if (!op) { builtin_error("no operation specified"); return EXECUTION_FAILURE; }
+    /* GNU ar cannot write an index with q, so q with s or S runs as r. */
+    if (op == 'q' && (want_s || o.no_symtab)) op = 'r';
+    /* GNU ar refuses u with every other operation but r before it touches
+       the archive.  s alone, and t with s (which GNU runs as s), take it. */
+    if (o.update && op != 'r' && op != 's' && !(op == 't' && want_s)) {
+        fprintf(stderr, "ar: `u' is only meaningful with the `r' option.\n");
+        return EXECUTION_FAILURE;
+    }
     if (o.update && o.deterministic && op == 'r') {
         /* GNU ar warns here but still compares times: members stored
            with mtime 0 are always replaced, members with real times are
