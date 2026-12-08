@@ -16,7 +16,8 @@ matching (r93-a2-012), M (r93-a2-013), +CMD and ++CMD
 (r93-a2-019); --show-preproc-errors (r93-a2-004), % and # in !
 commands (r93-a2-010), lesskey #line-edit (r93-a2-011), OSC 8 link
 commands (r93-a2-014), --lesskey-content and LESSKEY_CONTENT
-(r93-a2-015), E and ^X^V (r93-a2-018); '^ and '$ (r94-a2-004).
+(r93-a2-015), E and ^X^V (r93-a2-018); '^ and '$ (r94-a2-004),
+^X^X (r94-a2-005).
 
 Each case runs less from the bash-os binary on an 60x8 pseudo-terminal,
 types the keys, then = and q, and checks the last "lines X-Y" report.
@@ -644,6 +645,15 @@ class LessSessionCommands(unittest.TestCase):
 
     def test_mark_dollar_sets_quote_quote(self):
         self.assertEqual(self.pos(["20g", "'$", "'", "'"]), "big.txt lines 20-26/60")
+
+    # r94-a2-005: ^X^X is ', the next key the mark.
+    def test_ctrl_x_ctrl_x_goes_to_mark(self):
+        self.assertEqual(self.pos(["10g", "ma", "G", "\x18\x18a"]), "big.txt lines 10-16/60")
+        self.assertEqual(self.pos(["10g", "mb", "G", "\x18\x18b"]), "big.txt lines 10-16/60")
+
+    def test_ctrl_x_ctrl_x_special_marks(self):
+        self.assertEqual(self.pos(["20g", "\x18\x18$"]), "big.txt lines 54-60/60")
+        self.assertEqual(self.pos(["20g", "40g", "\x18\x18'"]), "big.txt lines 20-26/60")
 
     # r93-a2-010: % and # in a ! command are the current and previous file.
     def shell_output(self, keys, command="less s1.txt"):

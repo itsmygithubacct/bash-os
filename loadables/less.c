@@ -3920,11 +3920,16 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (c == 'T') tag_step = -tag_step;
             c = ':';
         }
-        /* E and ^X^V are :e (r93-a2-018). */
+        /* E and ^X^V are :e (r93-a2-018); ^X^X is ' (r94-a2-005). */
         int examine = 0;
+        if (c == 0x18)
+        {
+            int k = bl_less_key (tty);
+            if (k == 0x18) c = '\'';
+            else if (k != 0x16) continue;
+        }
         if (c == 'E' || c == 0x18)
         {
-            if (c == 0x18 && bl_less_key (tty) != 0x16) continue;
             examine = 1;
             c = ':';
         }
