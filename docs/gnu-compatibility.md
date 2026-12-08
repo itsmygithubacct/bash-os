@@ -132,6 +132,9 @@ man page `troff or preprocessor input, ASCII text` and a Python module
 `Python script, ASCII text executable` with or without an installed
 database. Other text rules, such as JavaScript or assembler, are not in the
 table.
+Zip archives that are OpenDocument, EPUB or Office Open XML documents are
+named by file 5.46's archive and msooxml rules (`OpenDocument Text`,
+`EPUB document`, `Microsoft Word 2007+`) with their MIME types.
 `file --mime`, `--mime-type`, `--mime-encoding`, `-l`, and `-k` read
 `/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when that database
 is installed. A path that is missing is skipped, not treated as a loaded

@@ -66,6 +66,7 @@ check 'file weak signatures on text' bash tests/file-weak-sigs.sh out/bash
 check 'file text rules (C, makefiles, diffs)' bash tests/file-text-magic.sh out/bash
 check 'file Git index and pack' bash tests/file-git-index.sh out/bash
 check 'file text rules (troff, TeX, SVG, gettext)' bash tests/file-markup-magic.sh out/bash
+check 'file Zip-based documents (ODF, EPUB, OOXML)' bash tests/file-zip-documents.sh out/bash
 check 'file text rules (mail, news, Python)' bash tests/file-mail-python-magic.sh out/bash
 check 'file LZMA-alone streams' bash tests/file-lzma.sh out/bash
 check 'bashproctitle shim command line (r76-a3-008)' bash tests/proctitle-check.sh out/bash

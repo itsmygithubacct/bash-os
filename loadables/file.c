@@ -29,6 +29,7 @@
  * LLVM bitcode, RPM, GNU message catalog, DICOM, OLE2 compound document, LUKS encrypted file, DOS/MBR boot sector, PEM certificate, PEM certificate request, PEM RSA private key, PEM EC private key, PEM DSA private key, PEM RSA public key, PGP armor (message/signature/public key block/private key block),
  * Dalvik DEX, Lua bytecode, Blender3D, QOI, MIDI, iNES ROM, Game Boy ROM, Apple binary plist, QEMU QCOW/VMware VMDK image, KeePass KDBX, OpenEXR, pcap/pcapng
  * including nanosecond-resolution pcap, WebAssembly, PostScript, HTML,
+ * OpenDocument, EPUB and Office Open XML documents in Zip archives,
  * JSON (heuristic), XML, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
  * rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
  * TeX and LaTeX, SVG, gettext catalogues, mail and news, and Python,
@@ -1283,7 +1284,7 @@ bf_tm_search (const unsigned char *b, size_t n, size_t off, size_t range, const 
    regex_max (8192) bytes or LINES lines, the region's last byte dropped,
    REG_EXTENDED | REG_NEWLINE in the C locale. Returns 1 and sets *END to the
    offset just past the match. */
-enum { BF_TM_REGIONS = 40 };
+enum { BF_TM_REGIONS = 48 };
 static regex_t bf_tm_rx[BF_TM_REGIONS];
 static signed char bf_tm_rx_state[BF_TM_REGIONS];   /* 0 new, 1 ok, -1 bad */
 
@@ -2146,6 +2147,167 @@ bf_elf_full (const unsigned char *buf, size_t n, int fd, bf_result *r)
     return 1;
 }
 
+/* Office Open XML (msooxml): the member names file 5.46 takes for a Word,
+   PowerPoint, Excel, Visio or Silverlight package. */
+static const struct { const char *name, *desc, *mime; } bf_ooxml[] = {
+    { "word/", "Microsoft Word 2007+",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+    { "ppt/", "Microsoft PowerPoint 2007+",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
+    { "xl/", "Microsoft Excel 2007+",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+    { "visio/", "Microsoft Visio 2013+", "application/vnd.ms-visio.drawing.main+xml" },
+    { "AppManifest.xaml", "Microsoft Silverlight Application", "application/x-silverlight-app" },
+};
+
+/* msooxml's "use msooxml": the member name at OFF. */
+static int
+bf_ooxml_name (const unsigned char *b, size_t n, size_t off, bf_result *r)
+{
+    for (size_t k = 0; k < sizeof bf_ooxml / sizeof bf_ooxml[0]; k++) {
+        size_t l = strlen (bf_ooxml[k].name);
+        if (off <= n && n - off >= l && !memcmp (b + off, bf_ooxml[k].name, l)) {
+            snprintf (r->desc, sizeof r->desc, "%s", bf_ooxml[k].desc);
+            r->mime = bf_ooxml[k].mime;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* msooxml's walk over the next local headers: "search/6000 PK\3\4" from
+   FIRST, the member name 26 bytes past the match's end, and the next
+   search 26 bytes further on (a "default" line at &26 is in between).
+   The first FIXED searches name nothing when they fail, and there are
+   STEPS of them. Unknown names all the way, or a later failed search, give
+   "Microsoft OOXML". */
+static int
+bf_ooxml_walk (const unsigned char *b, size_t n, size_t first, int fixed, int steps, bf_result *r)
+{
+    size_t at = first;
+    for (int k = 0; k < steps; k++) {
+        size_t e = bf_tm_search (b, n, at, 6000, "PK\x03\x04");
+        if (e == (size_t) -1) {
+            if (k < fixed) return 0;
+            break;
+        }
+        if (bf_ooxml_name (b, n, e + 26, r)) return 1;
+        at = e + 52;
+    }
+    snprintf (r->desc, sizeof r->desc, "Microsoft OOXML");
+    r->mime = "application/octet-stream";
+    return 1;
+}
+
+/* archive: a stored first member named "mimetype" holding application/...,
+   by the type that follows "application/". TERM, when set, must not be
+   the byte after the type (past the end of the file reads as 0). */
+static const struct { const char *type, *desc; char term; const char *mime; } bf_zip_mimetype[] = {
+#define BF_ODF(t, d) { "vnd.oasis.opendocument." t, "OpenDocument " d, 0, "application/vnd.oasis.opendocument." t }
+#define BF_ODF1(t, d) { "vnd.oasis.opendocument." t, "OpenDocument " d, '-', "application/vnd.oasis.opendocument." t }
+    { "vnd.kde.karbon", "KOffice (>=1.2) Karbon document", 0, NULL },
+    { "vnd.kde.kchart", "KOffice (>=1.2) KChart document", 0, NULL },
+    { "vnd.kde.kformula", "KOffice (>=1.2) KFormula document", 0, NULL },
+    { "vnd.kde.kivio", "KOffice (>=1.2) Kivio document", 0, NULL },
+    { "vnd.kde.kontour", "KOffice (>=1.2) Kontour document", 0, NULL },
+    { "vnd.kde.kpresenter", "KOffice (>=1.2) KPresenter document", 0, NULL },
+    { "vnd.kde.kspread", "KOffice (>=1.2) KSpread document", 0, NULL },
+    { "vnd.kde.kword", "KOffice (>=1.2) KWord document", 0, NULL },
+    { "vnd.kde.", "KOffice (>=1.2)", 0, NULL },
+    { "vnd.sun.xml.writer.template", "OpenOffice.org 1.x Writer template", 0, "application/vnd.sun.xml.writer.template" },
+    { "vnd.sun.xml.writer.web", "OpenOffice.org 1.x Writer Web template", 0, "application/vnd.sun.xml.writer.web" },
+    { "vnd.sun.xml.writer.global", "OpenOffice.org 1.x Writer global document", 0, "application/vnd.sun.xml.writer.global" },
+    { "vnd.sun.xml.writer", "OpenOffice.org 1.x Writer document", '.', "application/vnd.sun.xml.writer" },
+    { "vnd.sun.xml.writer", "OpenOffice.org 1.x Writer", 0, NULL },
+    { "vnd.sun.xml.calc.template", "OpenOffice.org 1.x Calc template", 0, "application/vnd.sun.xml.calc.template" },
+    { "vnd.sun.xml.calc", "OpenOffice.org 1.x Calc spreadsheet", '.', "application/vnd.sun.xml.calc" },
+    { "vnd.sun.xml.calc", "OpenOffice.org 1.x Calc", 0, NULL },
+    { "vnd.sun.xml.draw.template", "OpenOffice.org 1.x Draw template", 0, "application/vnd.sun.xml.draw.template" },
+    { "vnd.sun.xml.draw", "OpenOffice.org 1.x Draw document", '.', "application/vnd.sun.xml.draw" },
+    { "vnd.sun.xml.draw", "OpenOffice.org 1.x Draw", 0, NULL },
+    { "vnd.sun.xml.impress.template", "OpenOffice.org 1.x Impress template", 0, "application/vnd.sun.xml.impress.template" },
+    { "vnd.sun.xml.impress", "OpenOffice.org 1.x Impress presentation", '.', "application/vnd.sun.xml.impress" },
+    { "vnd.sun.xml.impress", "OpenOffice.org 1.x Impress", 0, NULL },
+    { "vnd.sun.xml.math", "OpenOffice.org 1.x Math document", 0, "application/vnd.sun.xml.math" },
+    { "vnd.sun.xml.base", "OpenOffice.org 1.x Database file", 0, "application/vnd.sun.xml.base" },
+    { "vnd.sun.xml.", "OpenOffice.org 1.x", 0, NULL },
+    { "vnd.openofficeorg.extension", "OpenOffice/LibreOffice Extension", 0, "application/vnd.openofficeorg.extension" },
+    { "vnd.openofficeorg.", "OpenOffice", 0, NULL },
+    BF_ODF1 ("text", "Text"), BF_ODF ("text-template", "Text Template"),
+    BF_ODF ("text-web", "HTML Document Template"),
+    BF_ODF1 ("text-master", "Master Document"), BF_ODF ("text-master-template", "Master Template"),
+    BF_ODF1 ("graphics", "Drawing"), BF_ODF ("graphics-template", "Drawing Template"),
+    BF_ODF1 ("presentation", "Presentation"), BF_ODF ("presentation-template", "Presentation Template"),
+    BF_ODF1 ("spreadsheet", "Spreadsheet"), BF_ODF ("spreadsheet-template", "Spreadsheet Template"),
+    BF_ODF1 ("chart", "Chart"), BF_ODF ("chart-template", "Chart Template"),
+    BF_ODF1 ("formula", "Formula"), BF_ODF ("formula-template", "Formula Template"),
+    BF_ODF ("database", "Database"), BF_ODF ("base", "Database"),
+    BF_ODF1 ("image", "Image"), BF_ODF ("image-template", "Image Template"),
+    { "vnd.oasis.opendocument.", "OpenDocument", 0, NULL },
+#undef BF_ODF
+#undef BF_ODF1
+    { "epub+zip", "EPUB document", 0, "application/epub+zip" },
+    { "hwp+zip", "Hancom HWP (Hangul Word Processor) file, HWPX", 0, "application/x-hwp+zip" },
+#define BF_COREL(t, d) { "x-vnd.corel." t, "Corel " d, 0, "application/x-vnd.corel." t }
+    BF_COREL ("draw.document+zip", "Draw drawing, version 14-16"),
+    BF_COREL ("draw.template+zip", "Draw template, version 14-16"),
+    BF_COREL ("zcf.draw.document+zip", "Draw drawing, version 17-22"),
+    BF_COREL ("zcf.draw.template+zip", "Draw template, version 17-22"),
+    BF_COREL ("zcf.pattern+zip", "Draw pattern, version 22"),
+    BF_COREL ("designer.document+zip", "DESIGNER graphics, version 14-16"),
+    BF_COREL ("zcf.designer.document+zip", "DESIGNER graphics, version 17-21"),
+    BF_COREL ("symbol.library+zip", "Symbol Library, version 6-16.3"),
+    BF_COREL ("zcf.symbol.library+zip", "Symbol Library, version 17-22"),
+#undef BF_COREL
+    { "x-vnd.corel.", "Corel", 0, NULL },
+};
+
+/* Office Open XML packages and documents whose first member is "mimetype"
+   (OpenDocument, EPUB, ...), as file 5.46's msooxml and archive rules
+   name them: msooxml is the stronger rule. */
+static int
+bf_zip_document (const unsigned char *b, size_t n, bf_result *r)
+{
+    size_t e;
+    /* msooxml: the first member's name, or after a package part as the
+       first member, the names in the next local headers. */
+    if (bf_ooxml_name (b, n, 0x1e, r)) return 1;
+    if (bf_tm_regex (b, n, 0x1e, 0, 35, "\\[Content_Types\\]\\.xml|_rels/\\.rels|docProps|customXml", NULL)) {
+        long first = n >= 22 ? (long) (int32_t) bf_le32 (b + 18) + 49 : -1;
+        if (first >= 0 && bf_ooxml_walk (b, n, (size_t) first, 2, 5, r)) return 1;
+    } else if (bf_tm_regex (b, n, 0x1e, 0, 36, "\\[trash\\]", &e)) {
+        size_t s = bf_tm_search (b, n, e + 26, 6000, "PK\x03\x04");
+        if (s != (size_t) -1 && bf_ooxml_walk (b, n, s + 26, 1, 2, r)) return 1;
+    }
+    /* archive: "mimetype" stored first, with no extra field. */
+    if (n < 38 || memcmp (b + 26, "\x08\0\0\0mimetype", 12)) return 0;
+    if (n >= 50 && !memcmp (b + 38, "application/", 12)) {
+        for (size_t k = 0; k < sizeof bf_zip_mimetype / sizeof bf_zip_mimetype[0]; k++) {
+            size_t l = strlen (bf_zip_mimetype[k].type);
+            char t = bf_zip_mimetype[k].term;
+            if (n - 50 >= l && !memcmp (b + 50, bf_zip_mimetype[k].type, l) &&
+                (!t || n - 50 == l || b[50 + l] != (unsigned char) t)) {
+                snprintf (r->desc, sizeof r->desc, "%s", bf_zip_mimetype[k].desc);
+                r->mime = bf_zip_mimetype[k].mime ? bf_zip_mimetype[k].mime : "application/octet-stream";
+                return 1;
+            }
+        }
+        snprintf (r->desc, sizeof r->desc, "Zip data");
+    } else r->desc[0] = '\0';
+    /* regex [!-OQ-~]+ from 38: the type, up to an unprintable byte or the
+       "P" of the next header. The regex does not see the last byte. */
+    size_t s = 38, lim = n < 38 + 8192 ? n - 1 : 38 + 8191;
+    while (s < lim && b[s] && !(b[s] >= '!' && b[s] <= '~' && b[s] != 'P')) s++;
+    size_t t = s;
+    while (t < lim && b[t] >= '!' && b[t] <= '~' && b[t] != 'P') t++;
+    if (t > s)
+        BF_ADD (r, "%s(MIME type \"%.*s\"?)", r->desc[0] ? " " : "Zip data ", (int) (t - s > 200 ? 200 : t - s),
+                (const char *) b + s);
+    if (!r->desc[0]) return 0;
+    r->mime = "application/zip";
+    return 1;
+}
+
 /* Zip archives and SQLite 3 databases with the details file(1) 5.46 gives. */
 static int
 bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
@@ -2182,6 +2344,8 @@ bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
     }
     if (n < 4 || memcmp (buf, "PK\x03\x04", 4))
         return 0;
+    if (bf_zip_document (buf, n, r))
+        return 1;
     /* The end-of-central-directory record: last in the file, or before a
        comment of up to 64 KiB. */
     struct stat st;
