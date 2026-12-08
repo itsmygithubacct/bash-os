@@ -4446,12 +4446,19 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         else if (c == '&') {
             char pattern[sizeof filter_pat];
             if (bl_prompt_line (tty, "&", pattern, sizeof pattern) == 0) {
+                /* The view stays where it was, as in less 668: the line at
+                   the top, or with a new filter the first line from there
+                   that it keeps (r98-a2-004). */
+                size_t at = ls->n ? BL_FILE_LINE (ls, top < ls->n ? top : ls->n - 1) : file->n;
                 if (!*pattern) ls = file;
                 else if (bl_filter (&filtered, file, pattern, o->icase) == 0) {
                     ls = &filtered;
                     memcpy (filter_pat, pattern, sizeof filter_pat);
                 }
-                top = prev_top = 0;
+                top = 0;
+                while (top < ls->n && BL_FILE_LINE (ls, top) < at) top++;
+                if (top >= ls->n) top = bl_end_top (ls, rows, o, cols);
+                prev_top = top;
                 osc_line = SIZE_MAX;
                 for (int m = 0; m < 26; ++m) marks[m] = SIZE_MAX;
             }

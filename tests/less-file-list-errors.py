@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """less compared with less 668: :n and :p to a file that cannot be
-opened (r98-a2-003).
+opened (r98-a2-003) and & with an empty pattern (r98-a2-004).
 
 Each case runs less from the bash-os binary on an 80x24 pseudo-terminal
 with -X, types the keys, then q, and checks what was painted after the
@@ -141,6 +141,16 @@ class LessFileListErrors(unittest.TestCase):
         (self.root / "h").write_text("h 1\n")
         page, _ = run_less("less -X h f", [":n", gone, ":p", "\r"], self.root)
         self.assertIn("No previous file  (press RETURN)", page)
+
+    # r98-a2-004: & with an empty pattern keeps the line at the top; a
+    # new filter starts at the first line from there that it keeps.
+    def test_cleared_filter_keeps_position(self):
+        page, _ = run_less("less -X -N f", ["30g", "&\r"], self.root)
+        self.assertEqual(numbered(page)[:2], [30, 31])
+        page, _ = run_less("less -X -N f", ["30g", "&line 4\r"], self.root)
+        self.assertEqual(numbered(page)[:2], [40, 41])
+        page, _ = run_less("less -X -N f", ["30g", "&line 4\r", "&\r"], self.root)
+        self.assertEqual(numbered(page)[:2], [40, 41])
 
 
 if __name__ == "__main__":

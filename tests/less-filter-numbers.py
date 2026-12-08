@@ -102,8 +102,9 @@ class LessFilterNumbers(unittest.TestCase):
         self.assertNotIn((19, "line 20"), got)
 
     def test_cleared_filter_numbers_every_line(self):
+        # The line at the top stays there, as in less 668 (r98-a2-004).
         got = numbered(run_less("-X -N f30", ["&7", "\r", "&", "\r"], self.root))
-        self.assertEqual(got[:3], [(1, "line 1"), (2, "line 2"), (3, "line 3")])
+        self.assertEqual(got[:3], [(7, "line 7"), (8, "line 8"), (9, "line 9")])
 
 
 if __name__ == "__main__":
