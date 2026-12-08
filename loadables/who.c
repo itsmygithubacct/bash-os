@@ -31,12 +31,32 @@
 #include "bos-gnu-help.h"
 
 /* GNU who prints ISO times unless LC_TIME is the C or POSIX locale, where it
-   keeps the traditional "%b %e %H:%M" (gnulib hard_locale). */
+   keeps the traditional "%b %e %H:%M" (gnulib hard_locale). musl runs
+   C.UTF-8 on its built-in C locale for every category but LC_CTYPE, so
+   setlocale (LC_TIME, NULL) says "C" there; glibc names it "C.UTF-8",
+   which is a hard locale. The LC_TIME name the shell asked for (LC_ALL,
+   then LC_TIME, then LANG; unset or empty means C) decides that case. */
+static int
+bw_hard_name (const char *name)
+{
+    return name && *name && strcmp (name, "C") != 0 && strcmp (name, "POSIX") != 0;
+}
+
 static int
 bw_iso_times (void)
 {
+    static const char *const vars[] = { "LC_ALL", "LC_TIME", "LANG" };
     const char *name = setlocale (LC_TIME, NULL);
-    return name && strcmp (name, "C") != 0 && strcmp (name, "POSIX") != 0;
+    size_t i;
+
+    if (bw_hard_name (name))
+        return 1;
+    for (i = 0; i < sizeof vars / sizeof vars[0]; i++) {
+        const char *v = get_string_value (vars[i]);
+        if (v && *v)
+            return bw_hard_name (v);
+    }
+    return 0;
 }
 
 #define BW_DEFAULT_PATH "/var/run/utmp"
