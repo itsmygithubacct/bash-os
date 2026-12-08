@@ -6,6 +6,7 @@
  * Page through input one terminal-screen at a time. After each screen
  * waits on /dev/tty for a single key:
  *   space / f      next screen
+ *   [k]z           next k lines; k becomes the screen size
  *   enter / j      next line
  *   /pattern       search forward to the next matching line
  *   n              repeat the last search
@@ -650,6 +651,8 @@ bm_pager (FILE *f, int rows, int hint)
     int interactive = bm_open_terminal (&s);
     int shown = 0, page = rows, half = rows > 1 ? rows / 2 : 1, prev_blank = 0;
     int last_k = 0, last_count = 0;
+    /* [k]z makes k the screenful that z, space and f show (r94-a2-003). */
+    int window = 0;   /* 0: the screen size */
     /* A line cut at the bottom of a screen: its rest is in s.line. */
     int cont = 0;
     ssize_t rest = 0;
@@ -858,9 +861,12 @@ bm_pager (FILE *f, int rows, int hint)
                 shown = 0;
                 break;
             }
-            if (k != ' ' && k != 'f' && k != '\n' && k != '\r' && k != 'j')
+            if (k != ' ' && k != 'f' && k != 'z' && k != '\n' && k != '\r' && k != 'j')
                 continue;
-            page = s.count ? s.count : k == ' ' || k == 'f' ? rows : 1;
+            /* [k]z shows k lines and keeps k as the screenful for z, space
+               and f, as util-linux more and POSIX more do (r94-a2-003). */
+            if (k == 'z' && s.count) window = s.count;
+            page = s.count ? s.count : k == ' ' || k == 'f' || k == 'z' ? (window ? window : rows) : 1;
             shown = 0;
             break;
         }
@@ -901,7 +907,7 @@ bm_next_file (const char *name, int hint)
                 result = BM_PREV;
                 break;
             }
-            if (k < 0 || k == ' ' || k == 'f' || k == ':' || k == '\n' ||
+            if (k < 0 || k == ' ' || k == 'f' || k == 'z' || k == ':' || k == '\n' ||
                 k == '\r' || k == 'j') break;
             if (k == 'h' || k == 'H' || k == '?') bm_show_key_help ();
         }
@@ -1164,6 +1170,7 @@ char *more_doc[] = {
     "Unavailable named inputs are diagnosed and skipped with success status.",
     "Pause keys (read from /dev/tty):",
     "    space / f       next page",
+    "    [k]z            next k lines; k becomes the page size",
     "    b / ^B          previous page in a seekable file",
     "    d / ^D          advance by half a screen",
     "    = / :n          display the line number / advance to the next file",

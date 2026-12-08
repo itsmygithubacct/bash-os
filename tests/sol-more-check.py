@@ -411,6 +411,20 @@ def main():
             t.done()
         check('PTY a file header takes three rows of the screen (r94-a2-002)', lambda: terminal_test(header_rows))
 
+        # r94-a2-003: [k]z shows the next k lines, a screenful by default,
+        # and k becomes the screenful z, space and f show next, as in
+        # util-linux more and POSIX more.
+        def z_window(t):
+            t.start('more '+source)
+            t.until(file_prompt(7))
+            for key, first, last in [(b'z', 7, 14), (b'4z', 14, 18), (b'z', 18, 22),
+                                     (b' ', 22, 26), (b'2 ', 26, 28), (b'z', 28, 32)]:
+                t.send(key)
+                require(t.until(file_prompt(last)) == ERASE + crlf(lines[first:last]) + file_prompt(last))
+            t.send(b'q')
+            t.done()
+        check('PTY [k]z sets the screenful (r94-a2-003)', lambda: terminal_test(z_window))
+
         def nul_search(t):
             (root/'nul-search').write_bytes(b'one\ntwo\nthree\nskip\nprefix\x00needle\nlast\n')
             t.start('more -n 3 '+shlex.quote(str(root/'nul-search')))
