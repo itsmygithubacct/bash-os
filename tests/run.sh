@@ -223,6 +223,7 @@ check 'patch questions read the reply from the terminal, as GNU patch does (r94-
 check 'w column header and rows follow procps-ng w layout (r96-a3-005)' bash tests/r96-a3-005.sh out/bash
 check 'base32/basenc codec in C: binhex -e (r96-a3-006)' bash tests/r96-a3-006.sh out/bash
 check 'xxd dump and reverse in C: binhex -x/-r (r96-a3-007)' bash tests/r96-a3-007.sh out/bash
+check 'iconv converts MACINTOSH and EBCDIC IBM037/IBM500/IBM1047/EBCDIC-US (r97-a5-005)' bash tests/r97-a5-005.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"

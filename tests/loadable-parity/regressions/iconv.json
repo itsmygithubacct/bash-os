@@ -5,7 +5,8 @@
   "coverage": [
     "Docker parity suite errors/iconv: the usage-error Try line.",
     "r86-a3-007: --usage is the short synopsis and -? is --help, both status 0.",
-    "r78-a1-012: Cyrillic and CJK legacy charsets through the C library iconv."
+    "r78-a1-012: Cyrillic and CJK legacy charsets through the C library iconv.",
+    "r97-a5-005: MACINTOSH and the EBCDIC code pages IBM037, IBM500, IBM1047 and EBCDIC-US, built in."
   ],
   "exclusions": [
     "Only diagnostics are covered here; the reviewed suite in suites/ covers ordinary operation."
@@ -66,6 +67,18 @@
       "script": "printf '\\326' | iconv -f KOI8-R -t UTF-8\nprintf '\\326' | iconv -f ISO-8859-5 -t UTF-8\nprintf '\\246' | iconv -f CP866 -t UTF-8\nprintf '\\306\\374' | iconv -f EUC-JP -t UTF-8\nprintf '\\310\\325' | iconv -f GB18030 -t UTF-8\nprintf '\\244\\351' | iconv -f BIG5 -t UTF-8\nprintf '\\260\\241' | iconv -f EUC-KR -t UTF-8\necho\nprintf '\\320\\266\\320\\270\\320\\267\\320\\275\\321\\214\\n' > ru\nprintf '\\346\\227\\245\\346\\234\\254 \\344\\270\\255\\346\\226\\207\\n' > zh\nprintf '\\352\\260\\200\\353\\202\\230\\n' > ko\nfor cs in KOI8-R CP866 ISO-8859-5; do iconv -f UTF-8 -t $cs ru | od -An -tx1; iconv -f UTF-8 -t $cs ru | iconv -f $cs -t UTF-8; done\nfor cs in EUC-JP GB18030 BIG5; do iconv -f UTF-8 -t $cs zh | od -An -tx1; iconv -f UTF-8 -t $cs zh | iconv -f $cs -t UTF-8; done\niconv -f UTF-8 -t ISO-2022-JP zh | iconv -f ISO-2022-JP -t UTF-8\niconv -f UTF-8 -t EUC-KR ko | od -An -tx1\nprintf '\\360\\237\\230\\200' | iconv -f UTF-8 -t GB18030 | od -An -tx1\niconv -f UTF-8 -t KOI8-R zh 2>/dev/null || echo \"unrepresentable rc=$?\"",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r97-mac-ebcdic",
+      "kind": "parity",
+      "purpose": "r97-a5-005: Mac Roman and EBCDIC (IBM037, IBM500, IBM1047, EBCDIC-US) convert both ways under glibc's names and aliases, list in -l, and stop on an unmappable character or an undefined byte as glibc does.",
+      "requires": [
+        "iconv",
+        "od"
+      ],
+      "script": "printf 'caf\\303\\251 x\\n' > in\nprintf '[x]^\\n' > br\nfor cs in MACINTOSH MAC IBM037 CP037 EBCDIC-CP-US IBM500 CP500 IBM1047 IBM-1047; do iconv -f UTF-8 -t $cs in > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nprintf 'Hi 12\\n' > a\nfor cs in EBCDIC-US EBCDICUS CSEBCDICUS; do iconv -f UTF-8 -t $cs a > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nfor cs in IBM037 IBM500 IBM1047; do iconv -f ASCII -t $cs br > out.$cs; od -An -tx1 out.$cs; done\nprintf '\\216\\333\\275' > mac; iconv -f MACINTOSH -t UTF-8 mac > u; od -An -tx1 u\nprintf 'caf\\305\\223!' > oe\nrc=0; iconv -f UTF-8 -t IBM037 oe > o1 || rc=$?; od -An -tx1 o1; echo \"rc=$rc\"\nrc=0; iconv -c -f UTF-8 -t IBM1047 oe > o2 || rc=$?; od -An -tx1 o2; echo \"rc=$rc\"\nprintf '\\201\\101\\202' > eb\nrc=0; iconv -f EBCDIC-US -t UTF-8 eb || rc=$?; echo \" rc=$rc\"\nprintf '\\344\\270\\255' > zh\nrc=0; iconv -f UTF-8 -t MACINTOSH zh || rc=$?; echo \"rc=$rc\"\nnames=$(iconv -l)\nwhile IFS= read -r l; do case $l in MACINTOSH//|CSMACINTOSH//|IBM037//|IBM500//|1047//|EBCDIC-US//|CSEBCDICUS//) echo \"$l\";; esac; done <<< \"$names\"",
+      "expected_status": 0,
+      "stderr": "nonempty"
     }
   ]
 }

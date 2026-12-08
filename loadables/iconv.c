@@ -7,7 +7,8 @@
  *   iconv -?, --help
  *   iconv --usage
  *
- * Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, SHIFT_JIS, CP1252, UTF-16,
+ * Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, SHIFT_JIS, CP1252,
+ * MACINTOSH, the EBCDIC code pages IBM037, IBM500, IBM1047 and EBCDIC-US, UTF-16,
  * UTF-16LE/BE, UCS-2, UCS-2LE/BE, UTF-32, UTF-32LE/BE, UCS-4 and their usual
  * aliases, built in; any other charset the C library's iconv(3) can read
  * (KOI8-R, ISO-8859-5, CP866, EUC-JP, GB18030, BIG5, EUC-KR, ...) goes
@@ -47,11 +48,13 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "iconv-sjis.h"
+#include "iconv-sbcs.h"
 #include "base64-codec.h"
 
 enum { CS_UTF7, CS_UTF8, CS_ASCII, CS_LATIN1, CS_LATIN9, CS_CP1252, CS_UTF16, CS_UTF16LE,
        CS_UTF16BE, CS_UCS2, CS_UCS2LE, CS_UCS2BE, CS_UTF32, CS_UTF32LE, CS_UTF32BE,
-       CS_LATIN2, CS_SJIS, CS_CP437, CS_CP1251, CS_LIBC };
+       CS_LATIN2, CS_SJIS, CS_CP437, CS_CP1251, CS_MAC, CS_IBM037, CS_IBM500,
+       CS_IBM1047, CS_EBCDICUS, CS_LIBC };
 
 static const struct { const char *name; int cs; } bic_names[] = {
     { "UTF-7", CS_UTF7 }, { "UTF7", CS_UTF7 },
@@ -73,6 +76,18 @@ static const struct { const char *name; int cs; } bic_names[] = {
     { "CP437", CS_CP437 }, { "IBM437", CS_CP437 }, { "437", CS_CP437 }, { "CSPC8CODEPAGE437", CS_CP437 },
     { "CP1251", CS_CP1251 }, { "WINDOWS-1251", CS_CP1251 }, { "MS-CYRL", CS_CP1251 },
     { "CP1252", CS_CP1252 }, { "WINDOWS-1252", CS_CP1252 }, { "MS-ANSI", CS_CP1252 },
+    /* Mac Roman and EBCDIC with glibc's gconv-modules aliases. */
+    { "MACINTOSH", CS_MAC }, { "MAC", CS_MAC }, { "CSMACINTOSH", CS_MAC },
+    { "IBM037", CS_IBM037 }, { "CP037", CS_IBM037 }, { "CSIBM037", CS_IBM037 },
+    { "EBCDIC-CP-US", CS_IBM037 }, { "EBCDIC-CP-CA", CS_IBM037 }, { "EBCDIC-CP-WT", CS_IBM037 },
+    { "EBCDIC-CP-NL", CS_IBM037 }, { "OSF10020025", CS_IBM037 }, { "CP1070", CS_IBM037 },
+    { "CP282", CS_IBM037 },
+    { "IBM500", CS_IBM500 }, { "CP500", CS_IBM500 }, { "500", CS_IBM500 }, { "500V1", CS_IBM500 },
+    { "CSIBM500", CS_IBM500 }, { "EBCDIC-CP-BE", CS_IBM500 }, { "EBCDIC-CP-CH", CS_IBM500 },
+    { "OSF100201F4", CS_IBM500 }, { "CP1084", CS_IBM500 },
+    { "IBM1047", CS_IBM1047 }, { "IBM-1047", CS_IBM1047 }, { "CP1047", CS_IBM1047 },
+    { "1047", CS_IBM1047 }, { "OSF10020417", CS_IBM1047 },
+    { "EBCDIC-US", CS_EBCDICUS }, { "EBCDICUS", CS_EBCDICUS }, { "CSEBCDICUS", CS_EBCDICUS },
     { "UTF-16", CS_UTF16 }, { "UTF16", CS_UTF16 },
     { "UTF-16LE", CS_UTF16LE }, { "UTF16LE", CS_UTF16LE },
     { "UTF-16BE", CS_UTF16BE }, { "UTF16BE", CS_UTF16BE },
@@ -231,6 +246,19 @@ static const char bic_base_c0[] =
 static const char bic_base_100[] =
     "AaAaAaCcCcCcCcDd" "DdEeEeEeEeEeGgGg" "GgGgHhHhIiIiIiIi" "I\0\0\0JjKk\0LlLlLlL"
     "lLlNnNnNn\0\0\0OoOo" "Oo\0\0RrRrRrSsSsSs" "SsTtTtTtUuUuUuUu" "UuUuWwYyYZzZzZz\0";
+
+/* The full-byte table of a CS_MAC..CS_EBCDICUS charset. */
+static const uint16_t *
+bic_sbcs (int cs)
+{
+    switch (cs) {
+    case CS_MAC: return bic_mac;
+    case CS_IBM037: return bic_ibm037;
+    case CS_IBM500: return bic_ibm500;
+    case CS_IBM1047: return bic_ibm1047;
+    default: return bic_ebcdic_us;
+    }
+}
 
 typedef struct {
     int from, to, translit, ignore, omit, utf8_locale;
@@ -492,6 +520,15 @@ bic_encode_one (bic_state *st, uint32_t cp)
         }
         return bic_put (st, b, 1);
     }
+    case CS_MAC: case CS_IBM037: case CS_IBM500: case CS_IBM1047: case CS_EBCDICUS: {
+        const uint16_t *table = bic_sbcs (st->to);
+        int i = 0;
+        if (cp > 0xFFFF) return 1;
+        while (i < 256 && table[i] != cp) i++;
+        if (i == 256) return 1;
+        b[0] = (unsigned char) i;
+        return bic_put (st, b, 1);
+    }
     case CS_LIBC: {
         unsigned char in[4] = { cp & 0xFF, (cp >> 8) & 0xFF, (cp >> 16) & 0xFF, cp >> 24 };
         unsigned char o[32];
@@ -688,6 +725,10 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         *cp = p[0] < 0x80 ? p[0] : table[p[0] - 0x80];
         return p[0] >= 0x80 && !*cp;
     }
+    case CS_MAC: case CS_IBM037: case CS_IBM500: case CS_IBM1047: case CS_EBCDICUS:
+        *used = 1;
+        *cp = bic_sbcs (st->from)[p[0]];
+        return *cp == 0xFFFF;
     case CS_LIBC: {
         /* One character per call: a four-byte output buffer makes iconv
            stop after a single code point. */
@@ -1083,7 +1124,7 @@ char *iconv_doc[] = {
     "        --usage            print a short usage message and exit",
     "",
     "Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, CP437, CP1251, CP1252, SHIFT_JIS,",
-    "UTF-16[LE|BE],",
+    "MACINTOSH, IBM037, IBM500, IBM1047, EBCDIC-US, UTF-16[LE|BE],",
     "UCS-2[LE|BE], UTF-32[LE|BE], UCS-4 and common aliases, plus the sets the",
     "C library's iconv reads, such as KOI8-R, ISO-8859-5, CP866, EUC-JP,",
     "ISO-2022-JP, GB18030, BIG5 and EUC-KR (iconv -l lists them).",
