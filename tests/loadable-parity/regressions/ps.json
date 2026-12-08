@@ -24,7 +24,8 @@
     "r84-a3-005: BSD r restricts the selection to running processes (R or D); r84-a3-006: an exported PS_FORMAT is the -o list when no format option is given, and an unparsable one is ignored with procps's warning.",
     "r85-a3-012: BSD q PIDLIST and t TTYLIST select like -q and -t; a t that ends the command line selects the terminal of ps.",
     "r85-a3-013: -P adds PSR to the standard formats, -D FORMAT sets the lstart format, --signames shows signal masks by name, --cumulative (BSD S) adds dead children's CPU time, and --lines/--rows N set the screen height after which --headers repeats the header.",
-    "r85-a3-014: -o accepts ag_id and ag_nice (the autogroup of /proc/PID/autogroup) and cuc and cuu (lifetime CPU to 0.001%, cuc with waited-for children)."
+    "r85-a3-014: -o accepts ag_id and ag_nice (the autogroup of /proc/PID/autogroup) and cuc and cuu (lifetime CPU to 0.001%, cuc with waited-for children).",
+    "Round 96 (r96-a3-002): a PID list member outside 1..2^31-1 (0, negative, too large) is procps's 'process ID out of range' usage error for -p/-q/--pid/--quick-pid/p/q, -s/--sid, --ppid and a bare PID."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -585,6 +586,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "r96-pid-out-of-range",
+      "kind": "parity",
+      "purpose": "r96-a3-002: procps parse_pid rejects 0, negative numbers and values above 2^31-1 as 'process ID out of range' (usage on stderr, nothing on stdout, exit 1) in every PID-list option and for a bare PID; a list holding a valid PID and 0 lists nothing. A non-numeric member is still 'process ID list syntax error'.",
+      "script": "for a in 0 1,0 00 -5 2147483648 99999999999; do ps -p \"$a\" -o pid= || echo \"-p $a rc=$?\"; done\nps --pid 0 -o pid= || echo \"--pid rc=$?\"\nps --pid=1,0 -o pid= || echo \"--pid= rc=$?\"\nps -q 0 -o pid= || echo \"-q rc=$?\"\nps --quick-pid 0 -o pid= || echo \"--quick-pid rc=$?\"\nps p 0 -o pid= || echo \"p rc=$?\"\nps q 0 -o pid= || echo \"q rc=$?\"\nps 0 -o pid= || echo \"bare rc=$?\"\nps -s 0 -o pid= || echo \"-s rc=$?\"\nps --sid 0 -o pid= || echo \"--sid rc=$?\"\nps --ppid 0 -o pid= || echo \"--ppid rc=$?\"\nps --ppid=0 -o pid= || echo \"--ppid= rc=$?\"\nps -p 1x -o pid= || echo \"syntax rc=$?\"\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "ps"
+      ]
     }
   ]
 }

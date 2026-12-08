@@ -373,6 +373,7 @@ bps_user (uid_t uid)
     return buf;
 }
 
+static void bps_usage_error (const char *msg);
 static int
 bps_parse_pid_operand (const char *s, int *pidp)
 {
@@ -387,9 +388,14 @@ bps_parse_pid_operand (const char *s, int *pidp)
 
     errno = 0;
     n = strtol (s, &end, 10);
-    if (errno || end == s || *end != '\0' || n < 0 || n > INT_MAX) {
+    if (end == s || *end != '\0' || (!errno && n < 0)) {
         builtin_error ("invalid PID operand: %s", s);
         builtin_usage ();
+        return -1;
+    }
+    /* procps: a PID outside 1..2^31-1 is out of range (r96-a3-002). */
+    if (errno || n < 1 || n > INT_MAX) {
+        bps_usage_error ("process ID out of range");
         return -1;
     }
 
@@ -411,7 +417,6 @@ bps_add_pid_operand (const char *s, int *explicit_pids, int *n_pids, int max_pid
     return 0;
 }
 
-static void bps_usage_error (const char *msg);
 static int
 bps_add_pid_list (const char *s, int *explicit_pids, int *n_pids, int max_pids)
 {
@@ -437,8 +442,15 @@ bps_add_pid_list (const char *s, int *explicit_pids, int *n_pids, int max_pids)
         buf[len] = '\0';
         errno = 0;
         v = strtol (buf, &end, 10);
-        if (errno || *end || v < 0 || v > INT_MAX) {
+        if (*end || end == buf) {
             bps_usage_error ("process ID list syntax error");
+            return -1;
+        }
+        /* procps parse_pid: 0, a negative number and anything above
+           2^31-1 are out of range, for -p/-q/--pid, -s/--sid and --ppid
+           alike (r96-a3-002). */
+        if (errno || v < 1 || v > INT_MAX) {
+            bps_usage_error ("process ID out of range");
             return -1;
         }
         if (*n_pids >= max_pids) {
