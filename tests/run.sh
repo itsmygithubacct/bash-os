@@ -69,6 +69,7 @@ check 'file text rules (troff, TeX, SVG, gettext)' bash tests/file-markup-magic.
 check 'file text rules (mail, news, Python)' bash tests/file-mail-python-magic.sh out/bash
 check 'file LZMA-alone streams' bash tests/file-lzma.sh out/bash
 check 'bashproctitle shim command line (r76-a3-008)' bash tests/proctitle-check.sh out/bash
+check 'bashgettext and $"..." read a script catalog (r97-a5-004)' bash tests/gettext-catalog.sh out/bash
 check 'pipeline utility builtin command line (r78-a3-004)' bash tests/pipeline-utility-proctitle.sh out/bash
 check 'utility builtin environment in /proc (r79-a3-005)' bash tests/utility-environ.sh out/bash
 check 'exec -a NAME of a shim utility (r80-a3-008)' bash tests/exec-argv0-title.sh out/bash

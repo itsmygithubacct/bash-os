@@ -370,6 +370,13 @@ patch -p0 -s < "$HERE/patches/shell-init-cwd.patch" >>"$LOG" 2>&1 \
 # (r94-a1-003); UTF-8 locales keep the code point.
 patch -p0 -s < "$HERE/patches/printf-quote-byte.patch" >>"$LOG" 2>&1 \
   || die "printf-quote-byte.patch did not apply (see $LOG)"
+# $"..." looks the string up in TEXTDOMAIN's catalog under TEXTDOMAINDIR
+# through the bashgettext builtin when it is compiled in, as GNU gettext
+# finds it, LANGUAGE included (r97-a5-004). The shell is configured with
+# --disable-nls and musl's dgettext ignores LANGUAGE, so neither could.
+# Without the builtin $"..." is unchanged.
+patch -p0 -s < "$HERE/patches/gettext-catalog.patch" >>"$LOG" 2>&1 \
+  || die "gettext-catalog.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

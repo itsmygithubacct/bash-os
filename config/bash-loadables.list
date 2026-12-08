@@ -44,6 +44,7 @@ getconf|getconf
 setpgid|setpgid pid pgrpid
 bashio|bashio
 bashproctitle|bashproctitle [--] NAME [ARG]...
+bashgettext|bashgettext [-v VAR] [-c CONTEXT] DOMAIN MSGID [MSGID-PLURAL COUNT]
 bashpoll|bashpoll
 bashinotify|bashinotify
 bashclock|bashclock

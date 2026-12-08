@@ -1,0 +1,37 @@
+--- locale.c
++++ locale.c
+@@ -419,6 +419,9 @@
+ }
+
+ #if defined (TRANSLATABLE_STRINGS)
++/* bash-os: defined by the bashgettext builtin when it is compiled in. */
++extern char *bashos_gettext_localetrans (const char *, const char *, const char *) __attribute__ ((__weak__));
++
+ /* Translate the contents of STRING, a $"..." quoted string, according
+    to the current locale.  In the `C' or `POSIX' locale, or if gettext()
+    is not available, the passed string is returned unchanged.  The
+@@ -453,8 +456,22 @@
+       return (t);
+     }
+
+-  /* Now try to translate it. */
+-  if (default_domain && *default_domain)
++  /* Now try to translate it.  bash-os: when the bashgettext builtin is
++     compiled in, look the string up in TEXTDOMAIN's catalog under
++     TEXTDOMAINDIR as GNU gettext would, LANGUAGE included.  This works
++     with --disable-nls and on a C library that ignores LANGUAGE. */
++  if (default_domain && *default_domain && bashos_gettext_localetrans)
++    {
++      t = bashos_gettext_localetrans (default_domain, default_dir, string);
++      if (t)
++	{
++	  if (lenp)
++	    *lenp = strlen (t);
++	  return (t);
++	}
++      translated = (char *)string;
++    }
++  else if (default_domain && *default_domain)
+     translated = dgettext (default_domain, string);
+   else
+     translated = (char *)string;
