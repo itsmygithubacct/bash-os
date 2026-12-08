@@ -744,8 +744,9 @@ int tar_builtin(WORD_LIST *list)
     const char **members = calloc(count + 1, sizeof *members);
     unsigned char *member_unanchored = calloc(count + 1, 1);
     const char **excludes = calloc(count + 3, sizeof *excludes);
-    if (!args || !members || !excludes || !member_unanchored) {
-        free(args); free(members); free(excludes); free(member_unanchored);
+    unsigned char *exclude_anchored = calloc(count + 3, 1);
+    if (!args || !members || !excludes || !member_unanchored || !exclude_anchored) {
+        free(args); free(members); free(excludes); free(member_unanchored); free(exclude_anchored);
         builtin_error("out of memory"); return 2;
     }
     size_t exclude_count = 0; int backups = 0;
@@ -754,8 +755,9 @@ int tar_builtin(WORD_LIST *list)
     struct bashos_pax_xform *xforms = NULL;
     size_t used = 0, member_count = 0;
     int mode = 0, zip = 0, verbose = 0, end_options = 0, first = 1, no_recurse = 0;
-    /* Member names stay anchored until --no-anchored; the flag is per name. */
-    int names_unanchored = 0;
+    /* Member names stay anchored until --no-anchored; the flag is per name.
+       --exclude patterns are unanchored until --anchored, as GNU's. */
+    int names_unanchored = 0, excludes_anchored = 0;
     int saved = -1, rc = 0, zip_warning = 0;
     const char *archive = "-";
     char *derived_top = NULL;
@@ -891,8 +893,8 @@ int tar_builtin(WORD_LIST *list)
             read_options.no_match_slash = writer.no_match_slash = !strcmp(w, "--no-wildcards-match-slash"); continue;
         }
         else if (!end_options && !strcmp(w, "--wildcards")) { read_options.wildcards = 1; continue; }
-        else if (!end_options && !strcmp(w, "--no-anchored")) { names_unanchored = 1; continue; }
-        else if (!end_options && !strcmp(w, "--anchored")) { names_unanchored = 0; continue; }
+        else if (!end_options && !strcmp(w, "--no-anchored")) { names_unanchored = 1; excludes_anchored = 0; continue; }
+        else if (!end_options && !strcmp(w, "--anchored")) { names_unanchored = 0; excludes_anchored = 1; continue; }
         else if (!end_options && !strcmp(w, "--ignore-zeros")) { read_options.ignore_zeros = 1; continue; }
         else if (!end_options && !strcmp(w, "--ignore-failed-read")) { writer.ignore_failed_read = 1; continue; }
         else if (!end_options && (!strcmp(w, "--warning") || !strncmp(w, "--warning=", 10))) {
@@ -958,6 +960,7 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--exclude") || !strncmp(w, "--exclude=", 10))) {
             if (w[9] == '=') value = w + 10;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
+            exclude_anchored[exclude_count] = (unsigned char)excludes_anchored;
             excludes[exclude_count++] = value; continue;
         }
         else if (!end_options && (!strcmp(w, "--transform") || !strcmp(w, "--xform") ||
@@ -1166,9 +1169,11 @@ int tar_builtin(WORD_LIST *list)
     read_options.no_recurse = no_recurse;
     read_options.archive = archive;
     read_options.excludes = excludes; read_options.nexcludes = exclude_count;
+    read_options.exclude_anchored = exclude_anchored;
     read_options.absolute_names = absolute_names;
     read_options.xforms = xforms;
     writer.excludes = excludes; writer.nexcludes = exclude_count;
+    writer.exclude_anchored = exclude_anchored;
     writer.xforms = xforms;
     writer.strip_slash = !absolute_names;
     read_options.same_owner = same_owner < 0 ? geteuid() == 0 : same_owner;
@@ -1346,7 +1351,7 @@ done:
     tar_incr_free(&incr);
     bashos_pax_write_clear(&writer);
     bashos_pax_xform_free(&xforms);
-    free(excludes);
+    free(excludes); free(exclude_anchored);
     if (counter && fclose(counter)) rc = 2;
     if (temporary && fclose(temporary)) rc = 2;
     if (stream && fclose(stream)) rc = 2;

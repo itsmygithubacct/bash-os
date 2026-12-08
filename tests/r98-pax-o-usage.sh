@@ -19,7 +19,7 @@ P() { timeout -k 2 20 "$bash" --noprofile --norc -c "enable pax; pax $1" 2>&1; }
 msg=$(P '-w -o bogus -f a.pax f'); rc=$?
 [[ $rc != 0 && $msg == 'pax: -o requires '* ]] && ok 'unknown keyword is an error' || no "unknown keyword: rc=$rc [$msg]"
 for kv in mtime:=0 uid:=0 gid:=0 uname:=x gname:=x pax-option:=delete=atime owner-map:=map group-map:=map \
-          numeric-owner write_opt=nodir write_opt=dir xattrs clamp-mtime exclude:=y exclude-ignore:=.i \
+          numeric-owner write_opt=nodir write_opt=dir xattrs clamp-mtime exclude:=y exclude-anchored:=y exclude-ignore:=.i \
           exclude-tag-all:=.t sort:=name sort:=none transform:=s/a/b/ hard-dereference strip-slash sparse \
           acls no-wildcards-match-slash ignore-failed-read no-failed-read-warning; do
   k=${kv%%[:=]*}

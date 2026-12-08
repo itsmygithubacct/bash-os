@@ -254,6 +254,7 @@ check 'tar -g/-G/-N: unreadable entries and --warning=no-failed-read as GNU tar'
 check 'pax -o names every keyword it takes in its usage error' bash tests/r98-pax-o-usage.sh out/bash
 check 'tar ustar keeps a link member with a long target cut, as GNU tar' bash tests/r98-tar-ustar-long-link.sh out/bash
 check 'tar gnu/oldgnu LongLink headers as GNU tar' bash tests/r98-tar-gnu-longlink.sh out/bash
+check 'tar --anchored applies to the --exclude patterns after it, as GNU tar' bash tests/r98-tar-anchored-exclude.sh out/bash
 check 'prlimit COMMAND exits 1 when it cannot set a limit (r97-a1-001)' bash tests/r97-a1-001.sh out/bash
 check 'chrt -p shows no runtime line for SCHED_IDLE (r97-a1-002)' bash tests/r97-a1-002.sh out/bash
 check 'ps takes every procps header spelling: --header, --no-header(s), --no-heading(s) (r97-a1-003)' bash tests/r97-a1-003.sh out/bash

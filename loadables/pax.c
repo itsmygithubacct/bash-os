@@ -407,8 +407,9 @@ static char *xform_apply(const struct bashos_pax_xform *x, const char *name, int
 
 /* --exclude: a pattern excludes NAME when it matches the whole name or any
    part after a '/' (GNU's unanchored default; '*' matches '/' unless
-   NO_MATCH_SLASH, tar --no-wildcards-match-slash). */
-static int name_excluded(const char **pats, size_t npats, const char *path, int no_match_slash){
+   NO_MATCH_SLASH, tar --no-wildcards-match-slash). One marked in ANCHORED
+   (tar --anchored; ANCHORED may be NULL) matches from the start only. */
+static int name_excluded(const char **pats, const unsigned char *anchored, size_t npats, const char *path, int no_match_slash){
     if(!npats) return 0;
     char name[4096];
     snprintf(name, sizeof name, "%s", path);
@@ -418,6 +419,7 @@ static int name_excluded(const char **pats, size_t npats, const char *path, int 
         for(const char *p = name; p; p = strchr(p, '/') ? strchr(p, '/') + 1 : NULL){
             if(!*p) break;
             if(fnmatch(pats[i], p, FNM_LEADING_DIR | (no_match_slash ? FNM_PATHNAME : 0)) == 0) return 1;
+            if(anchored && anchored[i]) break;
         }
     }
     return 0;
@@ -1782,7 +1784,8 @@ static int tar_member_matches_at(const struct bashos_pax_read_options *o, const 
 }
 
 /* UNANCHORED (--no-anchored): the operand also matches any suffix that
-   follows a '/'. Excludes stay unanchored on their own in name_excluded(). */
+   follows a '/'. Excludes are unanchored unless given after --anchored
+   (name_excluded()). */
 static int tar_member_matches(const struct bashos_pax_read_options *o, const char *wanted, const char *name, int unanchored){
     if(!unanchored) return tar_member_matches_at(o, wanted, name);
     for(const char *p = name; p && *p; ){
@@ -2052,7 +2055,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 selected = 1; found[i] = 1;
             }
         }
-        if(selected && name_excluded(options->excludes, options->nexcludes, as_stored, options->no_match_slash)) selected = 0;
+        if(selected && name_excluded(options->excludes, options->exclude_anchored, options->nexcludes, as_stored, options->no_match_slash)) selected = 0;
         /* -N/--newer-mtime: members older than the date are passed over. */
         if(selected && options->newer_set &&
            (mtime < options->newer_sec || (mtime == options->newer_sec && options->newer_nsec > 0))) selected = 0;
@@ -3176,7 +3179,7 @@ static int member_excluded(const struct bashos_pax_write_context *ctx, const cha
         char tag[PATH_MAX];
         if(path_join3(tag, sizeof tag, path, r->text) == 0 && !lstat(tag, &st)) return 1;
     }
-    return name_excluded(ctx->excludes, ctx->nexcludes, path, ctx->no_match_slash);
+    return name_excluded(ctx->excludes, ctx->exclude_anchored, ctx->nexcludes, path, ctx->no_match_slash);
 }
 
 /* -u: whether the archive already has NAME at least as new as MTIME. */
@@ -4918,7 +4921,7 @@ static int pax_id_number(const char *s, unsigned long *out){
 }
 
 static int pax_set_option(const char *kv, struct bashos_pax_write_context *writer,
-                          const char **excl, size_t *nexcl){
+                          const char **excl, unsigned char *excl_anchored, size_t *nexcl){
     int bad = 0;
     if(!strncmp(kv, "mtime:=", 7)) bad = bashos_pax_set_mtime(writer, kv + 7) < 0;
     /* Ids and names beyond the ustar fields are written as each format
@@ -4935,7 +4938,8 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
     else if(!strcmp(kv, "write_opt=dir")) writer->omit_dirs = 0;
     else if(!strcmp(kv, "xattrs")) writer->xattrs = 1;
     else if(!strcmp(kv, "clamp-mtime")) writer->clamp_mtime = 1;
-    else if(!strncmp(kv, "exclude:=", 9)) { bad = *nexcl == 64 || !kv[9]; if(!bad) excl[(*nexcl)++] = kv + 9; }
+    else if(!strncmp(kv, "exclude:=", 9)) { bad = *nexcl == 64 || !kv[9]; if(!bad){ excl_anchored[*nexcl] = 0; excl[(*nexcl)++] = kv + 9; } }
+    else if(!strncmp(kv, "exclude-anchored:=", 18)) { bad = *nexcl == 64 || !kv[18]; if(!bad){ excl_anchored[*nexcl] = 1; excl[(*nexcl)++] = kv + 18; } }
     else if(!strncmp(kv, "exclude-ignore:=", 16)) return bashos_pax_add_rule_file(writer, kv + 16, 0);
     else if(!strncmp(kv, "exclude-tag-all:=", 17)) return bashos_pax_add_rule_file(writer, kv + 17, 1);
     else if(!strcmp(kv, "sort:=name")) writer->sort_names = 1;
@@ -4952,7 +4956,7 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
     /* Every keyword above, in the order of the chain. */
     if(bad) builtin_error("-o requires mtime:=EPOCH, uid:=N, gid:=N, uname:=NAME, gname:=NAME, pax-option:=SPEC, "
                           "owner-map:=FILE, group-map:=FILE, numeric-owner, write_opt=nodir|dir, xattrs, clamp-mtime, "
-                          "exclude:=PATTERN, exclude-ignore:=FILE, exclude-tag-all:=FILE, sort:=name|none, "
+                          "exclude:=PATTERN, exclude-anchored:=PATTERN, exclude-ignore:=FILE, exclude-tag-all:=FILE, sort:=name|none, "
                           "transform:=s/RE/REPL/, hard-dereference, strip-slash, sparse, acls, no-wildcards-match-slash, "
                           "ignore-failed-read or no-failed-read-warning");
     return bad ? -1 : 0;
@@ -5031,6 +5035,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
     const char *archive=NULL; WORD_LIST *files=NULL;
     struct bashos_pax_write_context writer = { .owners = owners };
     const char *excl[64]; size_t nexcl = 0;
+    unsigned char excl_anchored[64] = {0};
     pax_use_bzip2 = 0; pax_norm_flags = 0;
     for(; list; list = list->next){
         const char *w=list->word->word;
@@ -5093,7 +5098,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
                     if(pax_add_id(owners, letter == 'U', v) < 0) goto cleanup_options;
                 } else if(letter == 'f') archive = v;
                 else if(letter == 's'){ if(pax_subst_add(&subst, v) < 0) goto cleanup_options; }
-                else if(letter == 'o'){ if(pax_set_option(v, &writer, excl, &nexcl) < 0) goto cleanup_options; }
+                else if(letter == 'o'){ if(pax_set_option(v, &writer, excl, excl_anchored, &nexcl) < 0) goto cleanup_options; }
                 else if(letter == 'x'){
                     /* ustar and pax: ustar, with pax extended headers only
                        for values ustar cannot hold; gnu, oldgnu and v7 as
@@ -5139,7 +5144,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
     }
     int mode = read_mode && write_mode ? 3 : write_mode ? 1 : read_mode ? 2 : 0;
     if(gzip && append){ builtin_error("cannot compress while appending"); rc = EXECUTION_FAILURE; goto cleanup_options; }
-    writer.excludes = excl; writer.nexcludes = nexcl;
+    writer.excludes = excl; writer.nexcludes = nexcl; writer.exclude_anchored = excl_anchored;
     /* -s rules come after any -o transform:= ones. */
     if(subst){
         struct bashos_pax_xform **tail = &writer.xforms;

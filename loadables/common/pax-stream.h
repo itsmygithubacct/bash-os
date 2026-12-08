@@ -33,6 +33,9 @@ struct bashos_pax_read_options {
        wildcards, member operands are fnmatch patterns (tar --wildcards). */
     const char **excludes;
     size_t nexcludes;
+    /* Parallel to excludes (NULL: none): 1 for a pattern given after
+       tar --anchored, which matches only from the start of the name. */
+    const unsigned char *exclude_anchored;
     int wildcards, no_match_slash, no_recurse, ignore_case;
     /* absolute_names (tar -P): extract absolute names as they are;
        otherwise a leading '/' is removed, with GNU's warning. */
@@ -131,9 +134,13 @@ struct bashos_pax_write_context {
     int override_uid, override_gid, set_uname, set_gname, numeric_owner;
     unsigned long uid, gid;
     char uname[256], gname[256];
-    /* -o exclude:=PATTERN (tar --exclude): unanchored fnmatch on member names */
+    /* -o exclude:=PATTERN (tar --exclude): unanchored fnmatch on member
+       names; exclude_anchored (parallel, NULL: none) marks the ones given
+       as -o exclude-anchored:=PATTERN (after tar --anchored), matched only
+       from the start of the name. */
     const char **excludes;
     size_t nexcludes;
+    const unsigned char *exclude_anchored;
     /* -o sort:=name: directory entries in byte order */
     int sort_names, show_transformed_names;
     struct pax_exclude_rule *rule_files, *local_patterns;
