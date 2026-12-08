@@ -3225,7 +3225,9 @@ static char *archive_name(const struct bashos_pax_write_context *cctx, const cha
     int dotdot;
     size_t cut = unsafe_prefix_len(t, &dotdot);
     if(!cut) return t;
-    if(dotdot) warn_dotdot_prefix(ctx, t, cut, scope == XF_HARD);
+    /* tar reports a hard link target's leading '/' here too (GNU's
+       "from hard link targets"); a member name's, the caller. */
+    if(dotdot || (scope == XF_HARD && ctx->tar_words)) warn_dotdot_prefix(ctx, t, cut, scope == XF_HARD);
     char *r = strdup(t[cut] ? t + cut : (scope == XF_REG ? "./" : ""));
     free(t);
     return r;
