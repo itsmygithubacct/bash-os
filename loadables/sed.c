@@ -3325,15 +3325,6 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
         {
             if (bs_interrupted ()) { bs_runtime_error = 1; goto done; }
             if (ferror (out->fp)) goto done;
-            /* r, R, e and s///e may reach the same pipe (/dev/stdin, a
-               child's inherited fd 0): remove what the script has read and
-               forget the peeked copy of the rest, which they may take. */
-            if (in->pbuf && in->plen
-                && (cmds[ci].kind == BS_E || cmds[ci].kind == BS_R
-                    || cmds[ci].kind == BS_BIGR || cmds[ci].s_exec)) {
-                if (bs_input_sync (in) < 0) { bs_runtime_error = 1; goto done; }
-                in->plen = 0;
-            }
             bs_cmd *c = &cmds[ci];
 
             if (bs_debug) bs_debug_command (c, "COMMAND: ", &debug_depth);
@@ -3396,6 +3387,17 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                     if (bs_debug) bs_debug_command (&cmds[ci], "COMMAND: ", &debug_depth);
                 }
                 continue;
+            }
+            /* r, R, e and s///e may reach the same pipe (/dev/stdin, a
+               child's inherited fd 0): remove what the script has read and
+               forget the peeked copy of the rest, which they may take. This
+               runs after the address matched, because a `$` address peeks
+               again, and before the command runs. */
+            if (in->pbuf && in->plen
+                && (c->kind == BS_E || c->kind == BS_R
+                    || c->kind == BS_BIGR || c->s_exec)) {
+                if (bs_input_sync (in) < 0) { bs_runtime_error = 1; goto done; }
+                in->plen = 0;
             }
 
             switch (c->kind)

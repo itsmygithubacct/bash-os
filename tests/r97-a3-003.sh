@@ -64,6 +64,21 @@ len='{ IFS= read -r l; echo ${#l}; }'
   || no 'unterminated'
 # A command that may read the same pipe sees the data after the current record.
 [[ $(printf 'a\nb\nc\nd\n' | S '2r /dev/stdin' | flat) == 'a b c d ' ]] && ok 'r /dev/stdin' || no 'r /dev/stdin'
+# Such a command with a `$` address: the address peeks again, so the read
+# records are removed only after it matched. Expected output is the byte
+# reader's (GNU sed agrees for the r cases; it over-reads for R and e).
+cmp_last() {   # SCRIPT EXPECTED
+  local got
+  got=$(printf 'a\nb\nc\nd\n' | SH 'sed "$1"; echo "rc=$?"; head -n 1' "$1" 2>&1 | flat)
+  [[ $got == "$2" ]] && ok "sed '$1' from a pipe" || no "sed '$1': $got"
+}
+cmp_last '$!r /dev/stdin' 'a b c d rc=0 '
+cmp_last '/b/,$r /dev/stdin' 'a b c d rc=0 '
+cmp_last 'p;$!R /dev/stdin' 'a a b rc=0 '
+cmp_last '$!e cat' 'b c d a rc=0 '
+cmp_last '$!s/b/cat/e' 'a c d rc=0 '
+got=$({ printf 'a\nb\n'; sleep 1; printf 'c\nd\ne\n'; } | SH 'sed "p;\$!R /dev/stdin"; echo "rc=$?"' 2>&1 | flat)
+[[ $got == 'a a b c c d rc=0 ' ]] && ok "sed 'p;\$!R /dev/stdin' with a live producer" || no "live R: $got"
 # A socket is peeked too.
 if command -v python3 > /dev/null; then
   got=$(python3 -I -c '
