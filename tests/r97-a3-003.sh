@@ -140,6 +140,17 @@ for i in {1..15}; do
 done
 (( bigtorn == 0 )) && ok 'records longer than a block stay whole after SIGPIPE (30 runs)' \
   || no "long records torn $bigtorn/30: $lastbig"
+# = and l write without a status check; a held SIGPIPE still ends sed
+# silently (141, no message), as at the write itself.
+for cmd in = l; do
+  bad=0
+  for i in {1..20}; do
+    seq 100000 | SH "sed -n '$cmd' > >(head -c 1 > /dev/null)" 2> err; rc=$?
+    [[ $rc == 141 && ! -s err ]] || { bad=$((bad + 1)); lastrc="rc=$rc $(<err)"; }
+  done
+  (( bad == 0 )) && ok "sed -n $cmd into an early-closing reader dies silently by SIGPIPE" \
+    || no "sed -n $cmd: $bad/20 $lastrc"
+done
 # Another reader that takes peeked bytes is reported, not handed out twice.
 mkfifo ff gg
 long=$(head -c 70000 /dev/zero | tr '\0' x)

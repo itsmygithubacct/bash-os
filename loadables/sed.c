@@ -1290,7 +1290,15 @@ static void
 bs_output_failure (FILE *fp, size_t items)
 {
     int e = errno ? errno : EIO;
-    if (e == EPIPE) { bs_input_epipe (); errno = e; }
+    /* A raw write (=, l) can fail with EPIPE before anything reports it:
+       a held SIGPIPE that is pending ends sed here, silently, as it would
+       have at the write. */
+    sigset_t pending;
+    if (e == EPIPE || (bs_sigpipe_held && sigpending (&pending) == 0
+                       && sigismember (&pending, SIGPIPE))) {
+        bs_input_epipe ();
+        errno = e;
+    }
     if (!bs_write_failed) {
         if (items)
             builtin_error ("couldn't write %zu item%s to %s: %s", items, items == 1 ? "" : "s",
