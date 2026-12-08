@@ -1335,11 +1335,10 @@ bh_reverse (struct bh_in *in, int plain, int bits, intmax_t cols,
           return 1;
         }
       res->fd[1] = ofd;
-      /* A FIFO, pipe or terminal is written in order, as xxd does when
-         its fseek fails; a block device is patched in place like a
-         file. */
-      rp->seekable = fstat (ofd, &st) == 0
-                     && (S_ISREG (st.st_mode) || S_ISBLK (st.st_mode));
+      /* Seek wherever lseek works, as xxd's fseek does: files, block
+         devices and devices like /dev/null are patched in place; a
+         FIFO, pipe, socket or terminal (ESPIPE) is written in order. */
+      rp->seekable = lseek (ofd, 0, SEEK_CUR) >= 0;
     }
   else if (fstat (ofd, &st) == 0 && S_ISREG (st.st_mode)
            && !(fcntl (ofd, F_GETFL) & O_APPEND))

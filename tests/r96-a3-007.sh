@@ -72,6 +72,13 @@ timeout 10 od -An -tx1 < ff > ff.out & odpid=$!
 check '-O FIFO: written in order' 'rc=0' "$(T "printf '0000: 41 42\n0008: 43\n' | binhex -r - -c 16 -O $d/ff")"
 wait "$odpid"
 check '-O FIFO: gap zero-filled' ' 41 42 00 00 00 00 00 00 43' "$(cat ff.out)"
+# -O naming a character device that lseek accepts (/dev/null) is sought
+# like a file, as xxd's fseek does: a backward offset and a huge gap both
+# give status 0 at once (124 would be a zero fill that does not end).
+check '-O /dev/null: backward offset, status 0' 'rc=0' \
+  "$(T "printf '0010: 41\n0000: 42\n' | binhex -r - -c 16 -O /dev/null")"
+check '-O /dev/null: huge gap sought over, status 0' 'rc=0' \
+  "$(T "printf '7fff00000000: 41\n' | binhex -r - -c 16 -O /dev/null")"
 # -t VAR naming a readonly variable fails, as read and printf -v do.
 check '-t on a readonly variable: status 1' 'rc=1 t=7' \
   "$("$bash" --noprofile --norc -c 'enable binhex; readonly t=7; binhex -x - -n 4 -t t in.dat >/dev/null 2>&1; echo "rc=$? t=$t"')"
