@@ -20,6 +20,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `who` prints ISO times (`2026-12-08 07:18`) and a 16-column TIME heading under C.UTF-8, as coreutils 9.7 does, whether the locale comes from `LC_ALL`, `LC_TIME` or `LANG`. musl reports C.UTF-8's `LC_TIME` as `C`, so it used to print `Dec  8 07:18` there. C, POSIX and no locale keep the traditional form (r97-a1-007).
 - `ps` takes every header spelling procps-ng 4.0.4 does: `--header`, `--heading` and `--headings` repeat the header as `--headers` does, and `--no-header`, `--no-headings`, `--noheader` and `--noheadings` drop it as `--no-headers` does. They used to fail with `unknown gnu long option` (r97-a1-003).
 - `top` exits with status 1 for every argument error, as procps-ng 4.0.4 does: an unknown user for `-u`, a count of 0 for `-n`, a bad `-d` delay, a bad `-p` list, `-w` or `-r` value, a missing option argument, an unknown option or an operand. Most of them used to be status 2; `--help` keeps the builtin status 2 (r97-a1-004).
+- `pgrep -L -F FILE` (and `pkill`) accepts a pidfile that another holder has locked with flock(2) or fcntl(2), as procps-ng 4.0.4 checks both; it saw only fcntl locks, so a daemon's flock-locked pidfile was `pidfile not valid` with status 2. An unlocked pidfile under `-L` is status 1. The check takes no fcntl lock, so it never drops one the shell holds (r97-a1-005).
+- `pgrep -F` and `pkill -F` with a missing, empty, non-numeric or non-regular pidfile, or one whose number is followed by anything but blanks, print `pidfile not valid` and procps's ``Try `pgrep --help' `` line and exit 1, as procps-ng 4.0.4 does; they used to exit 1 silently. A FIFO no longer blocks the read (r97-a1-006).
 
 ## 0.1.5 — 2026-12-06
 

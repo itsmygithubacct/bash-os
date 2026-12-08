@@ -233,6 +233,8 @@ check 'prlimit COMMAND exits 1 when it cannot set a limit (r97-a1-001)' bash tes
 check 'chrt -p shows no runtime line for SCHED_IDLE (r97-a1-002)' bash tests/r97-a1-002.sh out/bash
 check 'ps takes every procps header spelling: --header, --no-header(s), --no-heading(s) (r97-a1-003)' bash tests/r97-a1-003.sh out/bash
 check 'top argument errors exit 1 as procps top does (r97-a1-004)' bash tests/r97-a1-004.sh out/bash
+check 'pgrep -L -F accepts a pidfile locked with flock or fcntl (r97-a1-005)' bash tests/r97-a1-005.sh out/bash
+check 'pgrep -F reports a missing, empty or non-numeric pidfile (r97-a1-006)' bash tests/r97-a1-006.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"

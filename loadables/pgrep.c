@@ -53,6 +53,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <pwd.h>
 #include <grp.h>
 #include <limits.h>
@@ -873,24 +874,60 @@ bp_extra_match (int pid, int sig)
     return 1;
 }
 
-/* -F FILE: the first number in the file; -L: the file must be locked. */
+/* -L: another holder has a flock(2) or fcntl(2) lock on the pidfile.
+   procps tests both, since daemons use either. The builtin runs in the
+   shell's process, so it must not take or release fcntl locks the shell
+   holds: an open file description lock query (F_OFD_GETLK) sees every
+   other owner, this process's classic locks included, as a forked pgrep
+   would; kernels without it fall back to F_GETLK. A shared flock taken
+   on our own descriptor ends with it. */
+static int
+bp_pidfile_locked (int fd)
+{
+    if (flock (fd, LOCK_SH | LOCK_NB) < 0 && errno == EWOULDBLOCK)
+        return 1;
+    struct flock fl;
+    memset (&fl, 0, sizeof fl);
+    fl.l_type = F_RDLCK;
+    fl.l_whence = SEEK_SET;
+#ifdef F_OFD_GETLK
+    if (fcntl (fd, F_OFD_GETLK, &fl) == 0)
+        return fl.l_type != F_UNLCK;
+    if (errno != EINVAL)
+        return 0;
+    memset (&fl, 0, sizeof fl);
+    fl.l_type = F_RDLCK;
+    fl.l_whence = SEEK_SET;
+#endif
+    return fcntl (fd, F_GETLK, &fl) == 0 && fl.l_type != F_UNLCK;
+}
+
+/* -F FILE: the PID at the start of a non-empty regular file, followed by
+   whitespace or nothing; -L: the file must also be locked. Anything else
+   (missing, empty, not a number, not locked) is -1, which procps reports
+   as "pidfile not valid" (r97-a1-005, r97-a1-006). */
 static int
 bp_read_pidfile (const char *file, int need_lock)
 {
-    char buf[64];
-    int fd = open (file, O_RDONLY | O_CLOEXEC);
+    char buf[12];
+    struct stat st;
+    int fd = open (file, O_RDONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return -1;
-    if (need_lock) {
-        struct flock fl = { .l_type = F_RDLCK, .l_whence = SEEK_SET };
-        if (fcntl (fd, F_GETLK, &fl) < 0 || fl.l_type == F_UNLCK) { close (fd); return -2; }
+    if (fstat (fd, &st) < 0 || !S_ISREG (st.st_mode) || st.st_size < 1
+        || (need_lock && !bp_pidfile_locked (fd))) {
+        close (fd);
+        return -1;
     }
     ssize_t n = read (fd, buf, sizeof buf - 1);
     close (fd);
-    if (n <= 0) return -1;
+    if (n < 1) return -1;
     buf[n] = '\0';
     char *e = NULL;
-    long v = strtol (buf, &e, 10);
-    if (e == buf || v <= 0 || v > INT_MAX) return -1;
+    errno = 0;
+    unsigned long v = strtoul (buf, &e, 10);
+    if (e == buf || errno || v < 1 || v > INT_MAX
+        || (*e && !isspace ((unsigned char) *e)))
+        return -1;
     return (int) v;
 }
 
@@ -1639,12 +1676,13 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
 
     if (bp_x.pidfile_set) {
         int pv = bp_read_pidfile (bp_x.pidfile, bp_x.need_lock);
-        if (pv == -2) {
+        if (pv < 0) {
             builtin_error ("pidfile not valid");
-            return EX_USAGE;
+            fprintf (stderr, "Try `%s --help' for more information.\n",
+                     bos_shim_prog_name (this_command_name));
+            return EXECUTION_FAILURE;
         }
-        /* An unreadable or empty pidfile matches nothing (procps exits 1). */
-        bp_x.pidfile_pid = pv > 0 ? pv : -1;
+        bp_x.pidfile_pid = pv;
     } else if (bp_x.need_lock) {
         builtin_error ("-L without -F makes no sense");
         return EX_USAGE;
