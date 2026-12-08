@@ -2642,6 +2642,8 @@ static int write_header(FILE *out, const char *path, const struct stat *st, char
     }
     size_t blen = strlen(base);
     memcpy(h, base, blen > 100 ? 100 : blen);
+    /* oldgnu: GNU tar ends the name field with a NUL (tar_name_copy_str). */
+    if(hdr_format == BASHOS_PAX_FMT_OLDGNU) h[99] = 0;
     int v7 = hdr_format == BASHOS_PAX_FMT_V7, gnu = hdr_format == BASHOS_PAX_FMT_GNU || hdr_format == BASHOS_PAX_FMT_OLDGNU;
 
     unsigned long body_size = (typeflag=='0' || typeflag=='x' || typeflag=='g' || typeflag=='L' || typeflag=='K' || typeflag=='D') ? (unsigned long)st->st_size : 0UL;
@@ -2985,13 +2987,21 @@ static int write_pax_ext_n(struct bashos_pax_write_context *ctx, FILE *out, cons
 
 /* GNU format: a ././@LongLink record (type L for a name, K for a link
    target) holding the whole NUL-terminated value, before the header that
-   holds its first 100 bytes. */
-static int write_gnu_long(FILE *out, char type, const char *value){
+   holds its first 100 bytes. As GNU tar, its owner names are those of
+   uid and gid 0 here ("" for none), or empty with --numeric-owner. */
+static int write_gnu_long(FILE *out, char type, const char *value, int numeric){
     struct stat lst = {0};
     size_t len = strlen(value) + 1;
     lst.st_mode = 0644; lst.st_size = (off_t)len;
+    char u0[33] = "", g0[33] = "";
+    if(!numeric){
+        struct passwd *pw = getpwuid(0);
+        if(pw && pw->pw_name) snprintf(u0, sizeof u0, "%s", pw->pw_name);
+        struct group *gr = getgrgid(0);
+        if(gr && gr->gr_name) snprintf(g0, sizeof g0, "%s", gr->gr_name);
+    }
     const char *saved_u = hdr_uname, *saved_g = hdr_gname;
-    hdr_uname = hdr_gname = "root";
+    hdr_uname = u0; hdr_gname = g0;
     int bad = write_header(out, "././@LongLink", &lst, type, NULL) < 0;
     hdr_uname = saved_u; hdr_gname = saved_g;
     if(bad || fwrite(value, 1, len, out) != len) return -1;
@@ -3391,8 +3401,9 @@ static int emit_ext(struct bashos_pax_write_context *ctx, FILE *out, int fmt, co
         if(hdr_gname && strlen(hdr_gname) > 32) numext |= PAX_EXT_GNAME;
     }
     if(fmt != BASHOS_PAX_FMT_DEFAULT && !numext && !has_extra){
-        if(long_link && write_gnu_long(out, 'K', link) < 0) return -1;
-        if(long_name && write_gnu_long(out, 'L', name) < 0) return -1;
+        int numeric = ctx && ctx->numeric_owner;
+        if(long_link && write_gnu_long(out, 'K', link, numeric) < 0) return -1;
+        if(long_name && write_gnu_long(out, 'L', name, numeric) < 0) return -1;
         return 0;
     }
     if(!long_name && !long_link && !numext && !has_extra) return 0;
