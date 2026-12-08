@@ -43,8 +43,13 @@ pipe), immediately before such a command runs and after its address
 matched (a `$` address peeks again). Each removal must return exactly the
 peeked bytes; if another reader took some of them, sed reports a read error
 (status 4) instead of handing out records twice. Its output for such input
-is buffered and flushed before each peek that may wait. If sed is killed by a signal, records it has already read
-from the current block can remain in the pipe. Head byte counts use bounded
+is buffered and flushed before each peek that may wait. SIGPIPE is held
+while the peeked input is open: a write to a closed pipe first removes the
+records already read, then the signal is delivered, so `sed -n p | head -n1`
+ends sed by SIGPIPE as before without leaving read records in its input;
+`e` and `s///e` commands run with the caller's signal mask. If sed is killed
+by any other signal, records it has already read from the current block
+(at most 64 KiB) can remain in the pipe. Head byte counts use bounded
 reads; tail exclusion consumes through EOF. Ownership follows the opened
 operand or duplicated stdin, even when opening a file reuses descriptor zero
 because shell stdin was closed. Closing that file must close descriptor zero;

@@ -95,6 +95,7 @@
 #include <sys/ioctl.h>
 #include <poll.h>
 #include <termios.h>
+#include <signal.h>
 #if defined (__linux__)
 # include <sys/syscall.h>
 #endif
@@ -1251,10 +1252,45 @@ static const char *bs_output_name (FILE *fp);
    pipe input; it is reported as stdout. */
 static FILE *bs_stdout_dup;
 
+/* While a peeked pipe is open, records the script has read stay queued
+   until the next sync. A write to a closed pipe must not kill sed with them
+   still queued, so SIGPIPE is held while the peek is open: a failed write
+   first removes the records read so far (bs_input_epipe), then lets the
+   signal through. Children started by e and s///e get the caller's mask. */
+static int bs_sigpipe_held;
+
+static void
+bs_sigpipe_hold (void)
+{
+    sigset_t set, old;
+    sigemptyset (&set);
+    sigaddset (&set, SIGPIPE);
+    if (!bs_sigpipe_held && sigprocmask (SIG_BLOCK, &set, &old) == 0
+        && !sigismember (&old, SIGPIPE))
+        bs_sigpipe_held = 1;
+}
+
+/* A pending SIGPIPE is delivered here; by default it ends the process. */
+static void
+bs_sigpipe_release (void)
+{
+    sigset_t set;
+    if (!bs_sigpipe_held) return;
+    bs_sigpipe_held = 0;
+    int e = errno;
+    sigemptyset (&set);
+    sigaddset (&set, SIGPIPE);
+    sigprocmask (SIG_UNBLOCK, &set, NULL);
+    errno = e;
+}
+
+static void bs_input_epipe (void);
+
 static void
 bs_output_failure (FILE *fp, size_t items)
 {
     int e = errno ? errno : EIO;
+    if (e == EPIPE) { bs_input_epipe (); errno = e; }
     if (!bs_write_failed) {
         if (items)
             builtin_error ("couldn't write %zu item%s to %s: %s", items, items == 1 ? "" : "s",
@@ -1638,7 +1674,10 @@ bs_exec_capture (const char *cmd, bs_string *out, int strip)
         return -1;
     }
 
+    int held = bs_sigpipe_held;
+    bs_sigpipe_release ();
     fp = popen (cmd ? cmd : "", "r");
+    if (held) bs_sigpipe_hold ();
     if (!fp) {
         builtin_error ("e command failed: %s", strerror (errno));
         bs_runtime_error = 1;
@@ -3020,6 +3059,16 @@ bs_input_sync (bs_input *in)
     return 0;
 }
 
+/* The peeked input that is open, if any (see bs_sigpipe_hold). */
+static bs_input *bs_peeked_input;
+
+static void
+bs_input_epipe (void)
+{
+    if (bs_peeked_input) bs_input_sync (bs_peeked_input);
+    bs_sigpipe_release ();
+}
+
 static void
 bs_input_unpeek (bs_input *in)
 {
@@ -3029,6 +3078,8 @@ bs_input_unpeek (bs_input *in)
     free (in->pbuf);
     in->pbuf = NULL;
     in->plen = in->ppos = 0;
+    if (bs_peeked_input == in) bs_peeked_input = NULL;
+    bs_sigpipe_release ();
 }
 
 /* Fill pbuf from the queued input; waits for data or EOF like read.
@@ -3159,6 +3210,7 @@ bs_input_open (bs_input *in)
             in->pbuf = malloc (2 * BS_PEEK_BUFSIZE);
             in->plen = in->ppos = 0;
             if (!in->pbuf) bos_peek_close (&in->peek);
+            else { bs_peeked_input = in; bs_sigpipe_hold (); }
         }
         struct stat sb;
         /* A peeked pipe flushes this buffer before each peek that may wait,
@@ -4375,6 +4427,8 @@ sed_main (WORD_LIST *list)
         if (bs_interrupt_signal == SIGINT) interrupt_state = 0;
         /* The executor runs the pending trap after this return. */
     }
+    bs_peeked_input = NULL;
+    bs_sigpipe_release ();
     QUIT;
     return rc;
 }

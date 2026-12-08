@@ -79,6 +79,14 @@ cmp_last '$!e cat' 'b c d a rc=0 '
 cmp_last '$!s/b/cat/e' 'a c d rc=0 '
 got=$({ printf 'a\nb\n'; sleep 1; printf 'c\nd\ne\n'; } | SH 'sed "p;\$!R /dev/stdin"; echo "rc=$?"' 2>&1 | flat)
 [[ $got == 'a a b c c d rc=0 ' ]] && ok "sed 'p;\$!R /dev/stdin' with a live producer" || no "live R: $got"
+# SIGPIPE on output: the records sed read are removed before the signal ends
+# it, so the next reader gets no record twice.
+got=$(seq 100000 | SH 'sed -n p | head -n 1; s=${PIPESTATUS[0]}; head -n 1; echo "$s"' | flat)
+read -r g1 g2 g3 <<< "$got"
+[[ $g1 == 1 && $g2 -gt 1 && $g3 == 141 ]] && ok 'SIGPIPE leaves no read record queued' || no "SIGPIPE: $got"
+got=$(SH 'sed p < <(printf "a\n") > /dev/null; sed q < <(printf "1\n2\n3\n"); sed "1e kill -s PIPE \$\$; echo held" < <(echo x)
+while IFS= read -r l; do [[ $l == SigBlk:* ]] && echo "mask=[${l//[!1-9a-f]/}]"; done < /proc/$$/status')
+[[ $got == $'1\nx\nmask=[]' ]] && ok 'shell and e child keep their signal mask' || no "mask: $got"
 # Another reader that takes peeked bytes is reported, not handed out twice.
 mkfifo ff gg
 long=$(head -c 70000 /dev/zero | tr '\0' x)
