@@ -125,12 +125,13 @@ aligns labels across operands and reports filesystem errors on stdout with
 success by default; `-E` makes those errors fail. Its curated magic table is
 not a complete libmagic database. Ordinary descriptions use that table.
 Text also goes through file 5.46's rules for C, C++, Objective-C and Java
-source, makefiles, diffs, troff, TeX and LaTeX, SVG and gettext catalogues,
-in libmagic's order, so a C file is `C source, ASCII text`, a patch
-`unified diff output text, 1st line ...` and a man page
-`troff or preprocessor input, ASCII text` with or without an installed
-database. Other text rules, such as mail and
-Python without `#!`, are not in the table.
+source, makefiles, diffs, troff, TeX and LaTeX, SVG, gettext catalogues,
+mail and news, and Python without `#!`, in libmagic's order, so a C file is
+`C source, ASCII text`, a patch `unified diff output text, 1st line ...`, a
+man page `troff or preprocessor input, ASCII text` and a Python module
+`Python script, ASCII text executable` with or without an installed
+database. Other text rules, such as JavaScript or assembler, are not in the
+table.
 `file --mime`, `--mime-type`, `--mime-encoding`, `-l`, and `-k` read
 `/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when that database
 is installed. A path that is missing is skipped, not treated as a loaded

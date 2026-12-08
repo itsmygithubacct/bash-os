@@ -31,7 +31,7 @@
  * including nanosecond-resolution pcap, WebAssembly, PostScript, HTML,
  * JSON (heuristic), XML, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
  * rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
- * TeX and LaTeX, SVG and gettext catalogues,
+ * TeX and LaTeX, SVG, gettext catalogues, mail and news, and Python,
  * plus a generic "ASCII text" / "data" fallback.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
@@ -1242,9 +1242,10 @@ bf_csv (const unsigned char *p, size_t n)
 }
 
 /* Text soft magic: the rules file 5.46 (Magdir/c-lang, make, diff, troff,
-   tex, sgml and gnu) applies to text for C, C++, Objective-C, Java,
-   makefiles, diffs, troff, TeX and LaTeX, SVG and gettext catalogues,
-   tried in libmagic's strength order. libmagic runs them on the UTF-8 form
+   tex, sgml, gnu, mail.news and python) applies to text for C, C++,
+   Objective-C, Java, makefiles, diffs, troff, TeX and LaTeX, SVG, gettext
+   catalogues, mail and news, and Python without "#!", tried in libmagic's
+   strength order. libmagic runs them on the UTF-8 form
    of the text, before it names the encoding. */
 
 /* search/RANGE: S starting at OFF .. OFF+RANGE. Returns the offset just
@@ -1347,6 +1348,55 @@ bf_tm_at (const unsigned char *b, size_t n, const char *s)
     return n >= sl && memcmp (b, s, sl) == 0;
 }
 
+/* "string/c S" at offset 0: a lowercase letter in S matches either case. */
+static int
+bf_tm_at_ci (const unsigned char *b, size_t n, const char *s)
+{
+    size_t sl = strlen (s);
+    if (n < sl) return 0;
+    for (size_t i = 0; i < sl; i++)
+        if (b[i] != (unsigned char) s[i] && !(s[i] >= 'a' && s[i] <= 'z' && b[i] == (unsigned char) (s[i] - 'a' + 'A')))
+            return 0;
+    return 1;
+}
+
+/* mail.news: the string/t rules at offset 0, strongest first, with the
+   strength libmagic gives each. */
+static const struct { const char *s; int strength, ci; const char *desc, *mime; } bf_tm_mail[] = {
+    { "Relay-Version:", 170, 0, "old news text", "message/rfc822" },
+    { "delivered-to:", 160, 1, "SMTP mail text", "message/rfc822" },
+    { "MIME-Version:", 160, 0, "MIME entity text", "text/plain" },
+    { "return-path:", 150, 1, "SMTP mail text", "message/rfc822" },
+    { "Forward to", 130, 0, "mail forwarding text", "message/rfc822" },
+    { "Received:", 120, 0, "RFC 822 mail text", "message/rfc822" },
+    { "N#! rnews", 120, 0, "mailed, batched news text", "message/rfc822" },
+    { "Subject:", 110, 0, "news or mail text", "message/rfc822" },
+    { "#! rnews", 110, 0, "batched news text", "message/rfc822" },
+    { "Pipe to", 100, 0, "mail piping text", "message/rfc822" },
+    { "Article", 100, 0, "saved news text", "message/news" },
+    { "Path:", 80, 0, "news text", "message/news" },
+    { "Xref:", 80, 0, "news text", "message/news" },
+    { "From:", 80, 0, "news or mail text", "message/rfc822" },
+    { "Date:", 80, 0, "news or mail text", "message/rfc822" },
+    { "Cc:", 60, 0, "news or mail text", "message/rfc822" },
+    { "To:", 60, 0, "news or mail text", "message/rfc822" },
+};
+
+/* The first mail.news rule of strength MIN or more that matches B, if it
+   was not already tried (strength below MAX). */
+static const char *
+bf_tm_mail_rule (const unsigned char *b, size_t n, int min, int max, const char **mime)
+{
+    for (size_t k = 0; k < sizeof bf_tm_mail / sizeof bf_tm_mail[0]; k++) {
+        if (bf_tm_mail[k].strength >= max || bf_tm_mail[k].strength < min) continue;
+        if (bf_tm_mail[k].ci ? bf_tm_at_ci (b, n, bf_tm_mail[k].s) : bf_tm_at (b, n, bf_tm_mail[k].s)) {
+            *mime = bf_tm_mail[k].mime;
+            return bf_tm_mail[k].desc;
+        }
+    }
+    return NULL;
+}
+
 /* "search/RANGE S" from 0, as a yes or no. */
 #define BF_TM_HAS(b, n, range, s) (bf_tm_search ((b), (n), 0, (range), (s)) != (size_t) -1)
 
@@ -1359,6 +1409,8 @@ static const char *
 bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const char **mime)
 {
     size_t e = 0, e2;
+    const char *d;
+    static const char py[] = "Python script text executable";
     static const struct { const char *word, *rx; } cxx[] = {
         { "using", "^using[[:space:]]+(namespace )?std(::)?[[:alpha:]]*[[:space:]]*;" },
         { "protected", "^[[:space:]]*protected:" },
@@ -1369,6 +1421,8 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         { "public", "^[[:space:]]*public:" },
     };
 
+    if ((d = bf_tm_mail_rule (b, n, 140, 1000, mime)))
+        return snprintf (out, cap, "%s", d), out;
     /* gnu: "\nmsgid", then "\nmsgstr" within 1024 bytes of it. */
     if ((e = bf_tm_search (b, n, 0, 1024, "\nmsgid")) != (size_t) -1 &&
         bf_tm_search (b, n, e, 1024, "\nmsgstr") != (size_t) -1) {
@@ -1399,6 +1453,8 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         }
         return out;
     }
+    if ((d = bf_tm_mail_rule (b, n, 61, 140, mime)))
+        return snprintf (out, cap, "%s", d), out;
     /* The C++ rules from "using" to "namespace" are stronger than an SVG
        root element at offset 0; "template" and below are weaker. */
     for (size_t k = 0; k < sizeof cxx / sizeof cxx[0]; k++) {
@@ -1418,12 +1474,40 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
     *mime = "text/x-tex";
     if (BF_TM_HAS (b, n, 4096, "\\documentstyle"))
         return snprintf (out, cap, "LaTeX document text"), out;
+    if ((d = bf_tm_mail_rule (b, n, 0, 61, mime)))
+        return snprintf (out, cap, "%s", d), out;
+    /* python: '"""' at offset 0 has no MIME type of its own. */
+    if (bf_tm_at (b, n, "\"\"\"")) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "%s", py), out;
+    }
+    *mime = "text/x-tex";
     if (BF_TM_HAS (b, n, 4096, "\\documentclass"))
         return snprintf (out, cap, "LaTeX 2e document text"), out;
     if (BF_TM_HAS (b, n, 4096, "\\contentsline"))
         return snprintf (out, cap, "LaTeX table of contents"), out;
-    if (BF_TM_HAS (b, n, 4096, "\\section") || BF_TM_HAS (b, n, 4096, "\\chapter") ||
-        BF_TM_HAS (b, n, 4096, "\\setlength"))
+    *mime = "text/x-script.python";
+    /* def __init__ ... self; if __name__ ... '__main__'. */
+    if ((e = bf_tm_search (b, n, 0, 4096, "def __init__")) != (size_t) -1 &&
+        bf_tm_search (b, n, e, 64, "self") != (size_t) -1)
+        return snprintf (out, cap, "%s", py), out;
+    /* Only the double-quoted '"__main__"' line carries a MIME type. */
+    if ((e = bf_tm_search (b, n, 0, 4096, "if __name__")) != (size_t) -1) {
+        if (bf_tm_search (b, n, e, 64, "'__main__'") != (size_t) -1) {
+            *mime = "text/plain";
+            return snprintf (out, cap, "%s", py), out;
+        }
+        if (bf_tm_search (b, n, e, 64, "\"__main__\"") != (size_t) -1)
+            return snprintf (out, cap, "%s", py), out;
+    }
+    *mime = "text/x-tex";
+    if (BF_TM_HAS (b, n, 4096, "\\section") || BF_TM_HAS (b, n, 4096, "\\chapter"))
+        return snprintf (out, cap, "LaTeX document text"), out;
+    if (bf_tm_rule (b, n, "class", 32, "^class [_[:alpha:]]+(\\(.*\\))?( )*:([ \t]+pass)?$", NULL)) {
+        *mime = "text/x-script.python";
+        return snprintf (out, cap, "%s", py), out;
+    }
+    if (BF_TM_HAS (b, n, 4096, "\\setlength"))
         return snprintf (out, cap, "LaTeX document text"), out;
     *mime = NULL;
     if (bf_tm_rule (b, n, "#include", 8, "^#include", NULL)) {
@@ -1432,6 +1516,16 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         *mime = "text/x-c";
         return snprintf (out, cap, "C%s source text", cxx_class ? "++" : ""), out;
     }
+    /* python: "def name(args):" and "try:" with "except ...:" or "finally:". */
+    *mime = "text/x-script.python";
+    if (bf_tm_rule (b, n, "def ", 33, "^[[:space:]]{0,50}def {1,50}[_a-zA-Z]{1,100}", &e) &&
+        bf_tm_regex (b, n, e, 0, 34, "\\(([[:alpha:]*_, ]){0,255}\\):$", NULL))
+        return snprintf (out, cap, "%s", py), out;
+    if ((e = bf_tm_search (b, n, 0, 4096, "try:")) != (size_t) -1 &&
+        (bf_tm_regex (b, n, e, 0, 31, "^[[:space:]]*except.*:$", NULL) ||
+         bf_tm_search (b, n, e, 4096, "finally:") != (size_t) -1))
+        return snprintf (out, cap, "%s", py), out;
+    *mime = NULL;
     if (bf_tm_rule (b, n, "class", 11,
                     "^[[:space:]]*class[[:space:]]+[[:digit:][:alpha:]:_]+[[:space:]]*\\{(.*[\n]*)*\\}(;)?$", NULL)) {
         *mime = "text/x-c++";
@@ -1444,6 +1538,13 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
     if (bf_tm_regex (b, n, 0, 100, 12, "^(CFLAGS|VPATH|LDFLAGS|all:|\\.PRECIOUS)", NULL)) {
         *mime = "text/x-makefile";
         return snprintf (out, cap, "makefile script text"), out;
+    }
+    /* python: "from x import y" or "import x as y". */
+    if (BF_TM_HAS (b, n, 8192, "import") &&
+        (bf_tm_regex (b, n, 0, 0, 29, "^from[ \t]+([A-Za-z0-9_]|\\.)+[ \t]+import.*$", NULL) ||
+         bf_tm_regex (b, n, 0, 0, 30, "^import [_[:alpha:]]+ as [[:alpha:]][[:space:]]*$", NULL))) {
+        *mime = "text/x-script.python";
+        return snprintf (out, cap, "%s", py), out;
     }
     /* troff and tex, strengths 52 down to 44. */
     *mime = "text/troff";
@@ -2233,6 +2334,13 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         if (!r->charset) r->charset = text ? tx.charset : "binary";
         return;
     }
+    /* mail.news names "#! rnews" batched news, not a script. */
+    if (text && !(bf_excluded & (MAGIC_NO_CHECK_TEXT | MAGIC_NO_CHECK_SOFT)) && bf_tm_at (buf, n, "#! rnews")) {
+        snprintf (r->desc, sizeof r->desc, "batched news, %s text%s", tx.name, tx.notes);
+        r->mime = "message/rfc822";
+        r->charset = tx.charset;
+        return;
+    }
     if (!(bf_excluded & MAGIC_NO_CHECK_TEXT) && bf_script (buf, n, &tx, text, r)) return;
     size_t probe = n < BF_PROBE_LEN ? n : BF_PROBE_LEN;
     const char *desc = bf_classify (buf, probe, text);
@@ -2278,16 +2386,30 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
             r->mime = "text/csv";
             return;
         }
+        /* mail.news: "From " at offset 0 is a binary rule, so the text
+           encoding is not added. */
+        if (!(bf_excluded & MAGIC_NO_CHECK_SOFT) && bf_tm_at (buf, n, "From ")) {
+            char line[512];
+            bf_tm_line (buf, n, 0, line, sizeof line);
+            snprintf (r->desc, sizeof r->desc, "Mailbox text, 1st line \"%s\"", line);
+            r->mime = "application/mbox";
+            return;
+        }
         if (text && !(bf_excluded & MAGIC_NO_CHECK_TEXT)) {
             const char *mime = NULL, *soft = NULL;
             char sd[sizeof r->desc];
             if (!(bf_excluded & MAGIC_NO_CHECK_SOFT))
                 soft = bf_text_soft (buf, n, &tx, sd, sizeof sd, &mime);
             if (soft) {
-                /* ascmagic: a trailing " text" becomes ", ", else ", " is added. */
+                /* ascmagic: a trailing " text" becomes ", ", a trailing
+                   " text executable" too with " executable" after the
+                   encoding's "text", else ", " is added. */
                 size_t sl = strlen (soft);
+                int x = 0;
                 if (sl >= 5 && !strcmp (soft + sl - 5, " text")) sl -= 5;
-                snprintf (r->desc, sizeof r->desc, "%.*s, %s text%s", (int) sl, soft, tx.name, tx.notes);
+                else if (sl >= 16 && !strcmp (soft + sl - 16, " text executable")) sl -= 16, x = 1;
+                snprintf (r->desc, sizeof r->desc, "%.*s, %s text%s%s", (int) sl, soft, tx.name,
+                          x ? " executable" : "", tx.notes);
                 r->mime = mime;
                 return;
             }
