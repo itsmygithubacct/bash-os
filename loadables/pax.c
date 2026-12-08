@@ -3866,11 +3866,21 @@ int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp
         for(size_t i = len; !bad && i % 512; i++) fputc(0, out);
     } else {
         char *recs = NULL; size_t rl = 0, rcap = 0;
-        int need_path = !ustar_name_ok(arc);
+        /* tar: "d/", as write_member_named names a directory; posix: a
+           name over 100 bytes in a path record, its first 100 in the
+           header. */
+        const char *hn = ctx->tar_words ? named : arc;
+        int need_path = !ustar_name_ok(hn);
+        const char *stored = need_path ? pax_fallback_name(hn) : hn;
+        char posix_name[101];
+        if(ctx->posix && strlen(hn) > 100){
+            memcpy(posix_name, hn, 100); posix_name[100] = 0;
+            stored = posix_name; need_path = 1;
+        }
         bad = (ctx->xattrs && pax_xattr_records(path, 0, &recs, &rl, &rcap) < 0) ||
               append_pax_record_n(&recs, &rl, &rcap, "GNU.dumpdir", dumpdir, len) < 0 ||
-              write_pax_ext_n(ctx, out, arc, need_path, NULL, &st, numext, recs, rl, 0) < 0 ||
-              (hdr_format = fmt, write_header(out, need_path ? pax_fallback_name(arc) : arc, &st, '5', NULL) < 0);
+              write_pax_ext_n(ctx, out, hn, need_path, NULL, &st, numext, recs, rl, 0) < 0 ||
+              (hdr_format = fmt, write_header(out, stored, &st, '5', NULL) < 0);
         free(recs);
     }
     free(named); free(arc);
