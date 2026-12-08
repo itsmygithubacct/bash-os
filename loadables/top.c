@@ -1583,10 +1583,12 @@ top_builtin (WORD_LIST *list)
     btop_task_unit = -1;
     btop_percpu = 0;
     btop_hide_idle = 0;
+    /* Every argument error is status 1, as procps top's error_exit and
+       getopt usage are (r97-a1-004); --help keeps the builtin status 2. */
     while (list) {
         const char *w = list->word->word;
         if (!w || !*w || w[0] != '-') break;
-        if (!w[1]) { builtin_error ("unknown option: %s", w); return EX_USAGE; }
+        if (!w[1]) { builtin_error ("unknown option: %s", w); return EXECUTION_FAILURE; }
 
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--once")) { once = 1; list = list->next; continue; }
@@ -1643,7 +1645,7 @@ top_builtin (WORD_LIST *list)
                 for (char **dp = top_doc; *dp; dp++) puts (*dp);
                 return EX_USAGE;
             }
-            if (!strchr ("ndorwpuUEe", c)) { builtin_error ("unknown option: -%c", c); return EX_USAGE; }
+            if (!strchr ("ndorwpuUEe", c)) { builtin_error ("unknown option: -%c", c); return EXECUTION_FAILURE; }
             const char *v = NULL;
             if (w[i + 1]) v = w + i + 1;
             else if (c == 'w') {
@@ -1658,18 +1660,18 @@ top_builtin (WORD_LIST *list)
                 const char *what = "VALUE";
                 for (int k = 0; need[k]; k += 2) if (need[k][0] == c) what = need[k + 1];
                 builtin_error ("-%c requires %s", c, what);
-                return EX_USAGE;
+                return EXECUTION_FAILURE;
             }
             switch (c) {
             case 'n':
                 /* A supplied count is at least 1. 0 used to mean "until
                    killed", so `top -b -n 0` never returned. Omitting -n
                    still leaves iters at 0, which means until killed. */
-                if (btop_parse_int (v, 1, INT_MAX, &iters) < 0) { builtin_error ("invalid count: %s", v); return EX_USAGE; }
+                if (btop_parse_int (v, 1, INT_MAX, &iters) < 0) { builtin_error ("invalid count: %s", v); return EXECUTION_FAILURE; }
                 break;
             case 'd':
                 delay_arg = v;   /* validated once -b is known */
-                if (btop_parse_delay (v, 1, &delay_ms) < 0) { builtin_error ("invalid delay (1..3599): %s", v); return EX_USAGE; }
+                if (btop_parse_delay (v, 1, &delay_ms) < 0) { builtin_error ("invalid delay (1..3599): %s", v); return EXECUTION_FAILURE; }
                 break;
             case 'o':
                 if (btop_parse_sort (v, &sort) < 0) {
@@ -1690,18 +1692,18 @@ top_builtin (WORD_LIST *list)
                 break;
             }
             case 'r':
-                if (btop_parse_int (v, 0, INT_MAX, &row_cap) < 0) { builtin_error ("invalid row cap: %s", v); return EX_USAGE; }
+                if (btop_parse_int (v, 0, INT_MAX, &row_cap) < 0) { builtin_error ("invalid row cap: %s", v); return EXECUTION_FAILURE; }
                 break;
             case 'w':
                 if (!v) width = 512;
-                else if (btop_parse_int (v, 1, 512, &width) < 0) { builtin_error ("invalid width: %s", v); return EX_USAGE; }
+                else if (btop_parse_int (v, 1, 512, &width) < 0) { builtin_error ("invalid width: %s", v); return EXECUTION_FAILURE; }
                 break;
             case 'p': {
                 const char *q = v;
                 while (*q) {
                     char *end; long pid = strtol (q, &end, 10);
                     if (end == q || pid <= 0 || pid > INT_MAX || (*end && *end != ',') || npids == 64) {
-                        builtin_error ("invalid PID list: %s", v); return EX_USAGE;
+                        builtin_error ("invalid PID list: %s", v); return EXECUTION_FAILURE;
                     }
                     pids[npids++] = (int) pid;
                     q = *end ? end + 1 : end;
@@ -1713,7 +1715,7 @@ top_builtin (WORD_LIST *list)
                 if (end != v && !*end && u >= 0) uid_filter = (int) u;
                 else {
                     struct passwd *pw = getpwnam (v);
-                    if (!pw) { builtin_error ("invalid user: %s", v); return EX_USAGE; }
+                    if (!pw) { builtin_error ("invalid user: %s", v); return EXECUTION_FAILURE; }
                     uid_filter = (int) pw->pw_uid;
                 }
                 break;
@@ -1724,10 +1726,10 @@ top_builtin (WORD_LIST *list)
         list = list->next;
     }
 
-    if (list) { builtin_error ("unexpected operand: %s", list->word->word); return EX_USAGE; }
+    if (list) { builtin_error ("unexpected operand: %s", list->word->word); return EXECUTION_FAILURE; }
     if (delay_arg && btop_parse_delay (delay_arg, batch && !once, &delay_ms) < 0) {
         builtin_error ("invalid delay (1..3599): %s", delay_arg);
-        return EX_USAGE;
+        return EXECUTION_FAILURE;
     }
     /* Previous samples belong only to this invocation, including failure paths. */
     btop_prev_n = 0; btop_prev_total = 0;

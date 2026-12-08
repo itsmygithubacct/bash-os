@@ -322,7 +322,7 @@
       "kind": "contract",
       "purpose": "Reject invalid documented options before any procfs sampling or interactive action.",
       "script": "top -d 0",
-      "expected_status": 2,
+      "expected_status": 1,
       "stderr": "nonempty",
       "stdout": ""
     },
@@ -331,7 +331,7 @@
       "kind": "contract",
       "purpose": "Reject invalid documented options before any procfs sampling or interactive action.",
       "script": "top -d 3600",
-      "expected_status": 2,
+      "expected_status": 1,
       "stderr": "nonempty",
       "stdout": ""
     },
@@ -340,7 +340,7 @@
       "kind": "contract",
       "purpose": "Reject invalid documented options before any procfs sampling or interactive action.",
       "script": "top -n nope",
-      "expected_status": 2,
+      "expected_status": 1,
       "stderr": "nonempty",
       "stdout": ""
     },
@@ -349,7 +349,7 @@
       "kind": "contract",
       "purpose": "Reject invalid documented options before any procfs sampling or interactive action.",
       "script": "top -r -1",
-      "expected_status": 2,
+      "expected_status": 1,
       "stderr": "nonempty",
       "stdout": ""
     },
@@ -367,7 +367,7 @@
       "kind": "contract",
       "purpose": "Reject invalid documented options before any procfs sampling or interactive action.",
       "script": "top -d",
-      "expected_status": 2,
+      "expected_status": 1,
       "stderr": "nonempty",
       "stdout": ""
     },
@@ -376,7 +376,7 @@
       "kind": "contract",
       "purpose": "Reject invalid documented options before any procfs sampling or interactive action.",
       "script": "top fixture",
-      "expected_status": 2,
+      "expected_status": 1,
       "stderr": "nonempty",
       "stdout": ""
     }

@@ -47,7 +47,7 @@ check_reject() { # name want-text args...
   local frames msg
   frames=$(grep -c '^top -' "$d/out" || true)
   msg=$(cat "$d/err")
-  if [[ $s == 2 && $frames == 0 && ! -s $d/out && $msg == "top: invalid count: $want" ]]; then
+  if [[ $s == 1 && $frames == 0 && ! -s $d/out && $msg == "top: invalid count: $want" ]]; then
     ok "$name"
   else
     no "$name: rc=$s frames=$frames err=[$msg] out=[$(head -c 80 "$d/out")]"

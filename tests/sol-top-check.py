@@ -218,9 +218,9 @@ def checks(r, root):
     assert r.run('top --once; top --once')==expected()*2; n+=1
     for option in ['-n','-r','-d']:
         for value in ['', 'junk','1x','1.5',' 1','1 ','+1','-1','0x10','2147483648','99999999999999999999999999999']:
-            r.run(f'top --once {option} {shlex.quote(value)}',rc=2); n+=1
+            r.run(f'top --once {option} {shlex.quote(value)}',rc=1); n+=1
     for args in ['-d 0','-d 3600','-n','-r','-d','-o','-o bad','--wat','operand','-- operand']:
-        r.run('top --once '+args,rc=2); n+=1
+        r.run('top --once '+args,rc=1); n+=1
     r.run('top -n 1',rc=1); n+=1  # no controlling terminal
     r.run('top --once >/dev/full',rc=1); n+=1
     r.run('top --once >&-',rc=1); n+=1

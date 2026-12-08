@@ -26,7 +26,7 @@
       "purpose": "-n counts frames in batch mode; procps' clustered -bn1 and fractional -d work; -p limits the rows.",
       "script": "[[ $(top -b -n 2 -d 0.1 | grep -c '^top - ') == 2 ]] && echo two-frames\n[[ $(top -bn1 | grep -c '^%Cpu(s):') == 1 ]] && echo clustered\nrows=$(top -b -n 1 -p $$ | sed -n '8,$p')\n[[ $rows == *\" $$ \"* && $(wc -l <<<\"$rows\") == 1 ]] && echo pid-filter\ntop -b -n 1 -d 0 >/dev/null 2>&1 || echo zero-delay-rc=$?",
       "expected_status": 0,
-      "stdout": "two-frames\nclustered\npid-filter\nzero-delay-rc=2\n",
+      "stdout": "two-frames\nclustered\npid-filter\nzero-delay-rc=1\n",
       "stderr": "empty"
     },
     {
@@ -61,7 +61,7 @@
       "id": "r87_zero_iterations",
       "kind": "contract",
       "purpose": "r87-a3-004: a supplied iteration count of 0 is not 'until killed'. Batch mode rejects 0, 00, -bn0 and --iterations=0 before writing a frame. A positive count still prints that many frames.",
-      "script": "check() {\n  local label=$1 want=$2; shift 2\n  local rc=0 out frames\n  out=$(builtin top \"$@\" 2>&1) || rc=$?\n  frames=$(printf '%s\\n' \"$out\" | grep -c '^top -' || true)\n  [[ $rc == 2 && $frames == 0 && $out == \"top: invalid count: $want\" ]] && printf '%s\\n' \"$label\"\n}\ncheck zero 0 -b -n 0 -d 0.5\ncheck double 00 -b -n 00 -d 0.5\ncheck cluster 0 -bn0\ncheck long 0 -b --iterations=0\n[[ $(builtin top -b -n 1 -d 0.1 | grep -c '^top -') == 1 ]] && echo one\nbuiltin top -b -d 0.5 >frames &\ntp=$!\nsleep 0.8\nkill \"$tp\" 2>/dev/null || true\nwait \"$tp\" 2>/dev/null || true\nframes=$(grep -c '^top -' frames || true)\n[[ $frames -ge 1 ]] && echo until-killed\nrm -f frames\n",
+      "script": "check() {\n  local label=$1 want=$2; shift 2\n  local rc=0 out frames\n  out=$(builtin top \"$@\" 2>&1) || rc=$?\n  frames=$(printf '%s\\n' \"$out\" | grep -c '^top -' || true)\n  [[ $rc == 1 && $frames == 0 && $out == \"top: invalid count: $want\" ]] && printf '%s\\n' \"$label\"\n}\ncheck zero 0 -b -n 0 -d 0.5\ncheck double 00 -b -n 00 -d 0.5\ncheck cluster 0 -bn0\ncheck long 0 -b --iterations=0\n[[ $(builtin top -b -n 1 -d 0.1 | grep -c '^top -') == 1 ]] && echo one\nbuiltin top -b -d 0.5 >frames &\ntp=$!\nsleep 0.8\nkill \"$tp\" 2>/dev/null || true\nwait \"$tp\" 2>/dev/null || true\nframes=$(grep -c '^top -' frames || true)\n[[ $frames -ge 1 ]] && echo until-killed\nrm -f frames\n",
       "expected_status": 0,
       "stdout": "zero\ndouble\ncluster\nlong\none\nuntil-killed\n",
       "stderr": "empty",
