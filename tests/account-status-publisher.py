@@ -595,9 +595,29 @@ ok(selfa_s().returncode == 0, 'passwd delete: other records current')
 r = run('passwd unlock nopw')
 ok(r.returncode == 1 and selfa_s().returncode == 0, 'passwd unlock refused (empty password): records still current',
    r.stderr + selfa_s().stderr)
+# shadow-utils 4.17 leaves a '*' password as it is under -u and succeeds
+# (r95-q-007); the stamped row is republished
 r = run('passwd -u starl')
-ok(r.returncode == 1 and run('passwd -S', user='starl').stdout.startswith('starl L '),
-   'passwd -u refused (*): records still current', r.stderr)
+ok(r.returncode == 0 and run('passwd -S', user='starl').stdout.startswith('starl L '),
+   'passwd -u on "*": unchanged password, records current', r.stderr)
+# r95-q-007: -l stamps today, a refused -u (status 3) writes nothing and
+# the records stay current, -d -e and LOGIN-first forms republish
+import time
+day = time.strftime('%Y-%m-%d', time.gmtime())
+r = run('passwd -l nopw')
+is_((r.returncode, r.stdout, run('passwd -S', user='nopw').stdout.split()[1:3]),
+    (0, 'passwd: password changed.\n', ['L', day]), 'passwd -l: stamps today, republished')
+before = (E / 'shadow').read_text()
+r = run('passwd -u nopw')
+ok(r.returncode == 3 and 'passwordless account' in r.stderr and (E / 'shadow').read_text() == before and
+   run('passwd -S', user='nopw').stdout.startswith('nopw L ') and selfa_s().returncode == 0,
+   'passwd -u refused ("!"): status 3, records still current', r.stderr)
+r = run('passwd -d -e nopw')
+is_((r.returncode, run('passwd -S', user='nopw').stdout), (0, 'nopw NP 1970-01-01 0 99999 7 -1\n'),
+    'passwd -d -e: republished')
+r = run('passwd nopw -q -l -x 40')
+is_((r.returncode, r.stdout, run('passwd -S', user='nopw').stdout.split()[1:5]), (0, '', ['L', day, '0', '40']),
+    'passwd LOGIN -q -l -x: republished')
 (E / 'passwd').write_text((E / 'passwd').read_text() + 'noshad:x:4113:100::/var/empty:/bin/bash\n')
 r = run('passwd expire noshad')
 ok(r.returncode == 1 and selfa_s().returncode == 0, 'passwd expire without a shadow row fails: records still current',

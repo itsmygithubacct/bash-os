@@ -6,6 +6,9 @@ every refusal prints shadow-utils passwd's message.
 r95-q-006: the aging options -n/--mindays, -x/--maxdays, -w/--warndays and
 -i/--inactive, with shadow-utils 4.17's argument rules, messages and exit
 statuses (checked against Debian's passwd -P on the same fixture).
+r95-q-007: -l/-u/-d/-e alone or combined, in shadow-utils' order, with its
+last-change day, "password changed." message and unlock refusal (status
+3), and LOGIN given before the options.
 
 The shell runs as namespace root under `unshare -r` so the root-only
 options are reachable; PHCLIB_PASSWD/PHCLIB_SHADOW name fixture files in a
@@ -180,6 +183,68 @@ with tempfile.TemporaryDirectory(prefix='bash-os-passwd-opts-') as directory:
     r = passwd('-x', '7', 'qxage', user_root=False)
     check(r.returncode == 1 and r.err == 'Permission denied.\n' and (root / 'shadow').read_text() == SHADOW,
           'q006: non-root -x: "Permission denied."', (r.returncode, r.stderr))
+
+    # ---- r95-q-007: -l/-u/-d/-e as shadow-utils 4.17 (Debian passwd -P runs) --
+    # Rows of each password form; T stands for today's day number.  Debian
+    # applies -d, then -u (refused, status 3, nothing written, if exactly "!"
+    # would be unlocked), then -l; the last-change day becomes today, or 0
+    # with -e, and "password changed." is printed unless -q.
+    Q_PASSWD = PASSWD + ''.join(f'q{n}:x:{4300 + i}:{4300 + i}::/nonexistent:/bin/bash\n'
+                                for i, n in enumerate(('h', 'l', 'b', 's', 'e', 'll')))
+    Q_SHADOW = SHADOW + ''.join(f'q{n}:{pw}:20000:1:99999:7:::\n' for n, pw in
+                                (('h', 'HASH'), ('l', '!HASH'), ('b', '!'), ('s', '*'), ('e', ''), ('ll', '!!HASH')))
+    REFUSAL = ('unlocking the password would result in a passwordless account.\n'
+               'You should set a password with usermod -p to unlock the password of this account.\n')
+    for args, want in ((('-l', 'qh'), '!HASH:T'), (('-l', 'ql'), '!HASH:T'), (('-l', 'qb'), '!:T'),
+                       (('-l', 'qs'), '!*:T'), (('-l', 'qe'), '!:T'),
+                       (('-u', 'qh'), 'HASH:T'), (('-u', 'ql'), 'HASH:T'), (('-u', 'qs'), '*:T'),
+                       (('-u', 'qe'), ':T'), (('-u', 'qll'), '!HASH:T'), (('-u', 'qb'), None),
+                       (('-d', 'qh'), ':T'), (('-e', 'qh'), 'HASH:0'), (('-e', 'ql'), '!HASH:0'),
+                       (('-l', '-u', 'qh'), '!HASH:T'), (('-u', '-l', 'ql'), '!HASH:T'), (('-l', '-u', 'qb'), None),
+                       (('-d', '-u', 'qh'), ':T'), (('-d', '-l', 'qh'), '!:T'), (('-ldue', 'qh'), '!:0'),
+                       (('-d', '-e', 'qh'), ':0'), (('-l', '-e', 'qh'), '!HASH:0'), (('-u', '-e', 'qb'), None),
+                       (('--del', '--exp', 'qh'), ':0'), (('-l', '-l', 'qh'), '!HASH:T'),
+                       (('qh', '-l'), '!HASH:T'), (('qh', '-l', '-u'), '!HASH:T'), (('-l', '--', 'qh'), '!HASH:T')):
+        (root / 'passwd').write_text(Q_PASSWD)
+        (root / 'shadow').write_text(Q_SHADOW)
+        os.chmod(root / 'shadow', 0o640)
+        name = [x for x in args if not x.startswith('-')][0]
+        old = row(name)
+        r = passwd(*args)
+        new = row(name)
+        if want is None:
+            ok = (r.returncode == 3 and r.stdout == '' and r.err == REFUSAL and
+                  (root / 'shadow').read_text() == Q_SHADOW)
+        else:
+            pw, last = want.split(':')
+            f = new.split(':')
+            ok = (r.returncode == 0 and r.stdout == 'passwd: password changed.\n' and r.stderr == '' and
+                  f[1] == pw and f[2] in ((today(), str(int(today()) + 1)) if last == 'T' else (last,)) and
+                  f[3:] == old.split(':')[3:] and
+                  [l for l in (root / 'shadow').read_text().splitlines() if not l.startswith(name + ':')] ==
+                  [l for l in Q_SHADOW.splitlines() if not l.startswith(name + ':')])
+        check(ok, f'q007: {" ".join(args)} -> {want or "refused, status 3"}', (r.returncode, r.stdout, r.stderr, old, new))
+    reset()
+    r = passwd('-q', '-l', 'qxage')
+    check(r.returncode == 0 and r.stdout == '' and fields('qxage')[2] in (today(), str(int(today()) + 1)),
+          'q007: -q -l is silent and stamps today', (r.returncode, r.stdout, row('qxage')))
+    reset()
+    r = passwd('qxage', '-x', '30')
+    check(r.returncode == 0 and r.stdout == 'passwd: password changed.\n' and fields('qxage')[4] == '30',
+          'q007: LOGIN before the options', (r.returncode, r.stdout, r.stderr, row('qxage')))
+    r = passwd('qx.dot', '-S')
+    check(r.returncode == 0 and r.stdout.startswith('qx.dot P '), 'q007: LOGIN -S', (r.returncode, r.stderr))
+    r = passwd('-u', '-x', '5', 'nopw')
+    check(r.returncode == 3 and row('nopw') == 'nopw:!:20000:0:99999:7:::',
+          'q007: refused -u writes no aging field either', (r.returncode, row('nopw')))
+    # a first word naming a subcommand stays that subcommand
+    reset()
+    r = passwd('lock', '-x', '3')
+    check(r.returncode == 2 and 'lock needs USER' in r.err and (root / 'shadow').read_text() == SHADOW,
+          'q007: "lock -x 3" is still the lock subcommand', (r.returncode, r.stderr))
+    r = passwd('qxage')
+    check(r.returncode == 2 and 'unknown subcommand: qxage' in r.err, 'q007: a lone unknown word is unchanged',
+          (r.returncode, r.stderr))
 
 if failures:
     print(f'passwd-options: {len(failures)} of {count} failed')
