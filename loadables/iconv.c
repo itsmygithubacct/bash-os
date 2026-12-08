@@ -17,7 +17,8 @@
  * cannot write (musl: GB18030, GBK, GB2312, BIG5, EUC-KR) is written from a table
  * inverted from its decoder. GBK (CP936) and GB2312 (EUC-CN) are cut down
  * to glibc's tables, with the euro at 80 in GBK. ISO-2022-JP is written here
- * from the library's EUC-JP, escaping once per character-set run as glibc does. UTF-16, UCS-2 and UTF-32 input without a byte order mark is
+ * from the library's EUC-JP, escaping once per character-set run as glibc does,
+ * and EUC-JP adds glibc's JIS X 0212 plane (8F R C). UTF-16, UCS-2 and UTF-32 input without a byte order mark is
  * read little-endian, the host order glibc assumes on these targets. Names compare without case. FROM and TO default to the locale's
  * charset.
  *
@@ -297,10 +298,12 @@ static const struct { const char *alias, *name; } bic_libc_aliases[] = {
     { "CP936", "GBK" }, { "MS936", "GBK" }, { "WINDOWS-936", "GBK" }, { "GB13000", "GBK" },
     { "EUC-CN", "GB2312" }, { "EUCCN", "GB2312" }, { "CSGB2312", "GB2312" }, { "CN-GB", "GB2312" },
     { "CSISO2022JP", "ISO-2022-JP" }, { "ISO2022JP", "ISO-2022-JP" },
+    { "EUCJP", "EUC-JP" }, { "UJIS", "EUC-JP" }, { "CSEUCPKDFMTJAPANESE", "EUC-JP" },
+    { "OSF00030010", "EUC-JP" },
 };
 
 /* C library charsets whose tables are adjusted to glibc's. */
-enum { BIC_K_NONE, BIC_K_GBK, BIC_K_GB2312, BIC_K_ISO2022JP };
+enum { BIC_K_NONE, BIC_K_GBK, BIC_K_GB2312, BIC_K_ISO2022JP, BIC_K_EUCJP };
 
 static int
 bic_libc_kind (const char *name)
@@ -318,6 +321,7 @@ bic_libc_kind (const char *name)
     if (!strcmp (k, "gbk")) return BIC_K_GBK;
     if (!strcmp (k, "gb2312")) return BIC_K_GB2312;
     if (!strcmp (k, "iso2022jp")) return BIC_K_ISO2022JP;
+    if (!strcmp (k, "eucjp")) return BIC_K_EUCJP;
     return BIC_K_NONE;
 }
 
@@ -577,6 +581,34 @@ bic_jis0208 (bic_state *st, uint32_t cp)
     return (unsigned) (o[0] & 0x7F) << 8 | (o[1] & 0x7F);
 }
 
+/* Code point -> JIS X 0212 row and cell (A1-FE each), built on first use. */
+static uint16_t *bic_x0212_rev;
+
+/* EUC-JP bytes glibc writes for CP where musl's encoder has none: the C1
+   controls as single bytes, the yen sign and overline as JIS-Roman's 5C
+   and 7E, U+FF3C as A1 C0, and JIS X 0212 as 8F R C. Returns the length,
+   0 for none. */
+static int
+bic_eucjp_extra (uint32_t cp, unsigned char *b, int x0212)
+{
+    if (cp >= 0x80 && cp <= 0x9F && cp != 0x8E && cp != 0x8F) { b[0] = (unsigned char) cp; return 1; }
+    if (cp == 0xA5 || cp == 0x203E) { b[0] = cp == 0xA5 ? 0x5C : 0x7E; return 1; }
+    if (cp == 0xFF3C) { b[0] = 0xA1; b[1] = 0xC0; return 2; }
+    if (!x0212 || cp > 0xFFFF) return 0;
+    if (!bic_x0212_rev) {
+        bic_x0212_rev = calloc (0x10000, sizeof *bic_x0212_rev);
+        if (!bic_x0212_rev) return 0;
+        for (int r = 0; r < BIC_JISX0212_ROWS; r++)
+            for (int c = 0; c < 94; c++)
+                if (bic_jisx0212[r][c])
+                    bic_x0212_rev[bic_jisx0212[r][c]] = (uint16_t) ((0xA1 + r) << 8 | (0xA1 + c));
+    }
+    uint16_t code = bic_x0212_rev[cp];
+    if (!code) return 0;
+    b[0] = 0x8F; b[1] = code >> 8; b[2] = code & 0xFF;
+    return 3;
+}
+
 /* ISO-2022-JP as glibc writes it: an escape only when the character set
    changes (musl's encoder wraps every character in ESC $ B ... ESC ( B).
    Sets: 0 ASCII (ESC ( B), 1 JIS X 0201 Roman (ESC ( J), 2 JIS X 0208
@@ -700,6 +732,10 @@ bic_encode_one (bic_state *st, uint32_t cp)
         char *ip, *op;
         size_t il, ol, r;
         if (st->to_kind == BIC_K_ISO2022JP) return bic_iso2022jp_encode (st, cp);
+        if (st->to_kind == BIC_K_EUCJP) {
+            int k = bic_eucjp_extra (cp, b, 0);
+            if (k) return bic_put (st, b, (size_t) k);
+        }
         if (st->rev) {
             int k = bic_libc_rev_encode (st, cp, b);
             return k ? bic_put (st, b, (size_t) k) : 1;
@@ -711,7 +747,11 @@ bic_encode_one (bic_state *st, uint32_t cp)
         ip = (char *) in; il = 4; op = (char *) o; ol = sizeof o;
         iconv (st->probe, NULL, NULL, NULL, NULL);
         r = iconv (st->probe, &ip, &il, &op, &ol);
-        if (r != 0 || il) return 1;
+        if (r != 0 || il) {
+            /* EUC-JP: musl has no JIS X 0212 (glibc's 8F plane). */
+            int k = st->to_kind == BIC_K_EUCJP ? bic_eucjp_extra (cp, b, 1) : 0;
+            return k ? bic_put (st, b, (size_t) k) : 1;
+        }
         ip = (char *) in; il = 4; op = (char *) o; ol = sizeof o;
         r = iconv (st->ecd, &ip, &il, &op, &ol);
         if (r != 0 || il) return 1;
@@ -926,6 +966,24 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
     }
     case CS_LIBC: {
         if (st->from_kind == BIC_K_GBK && p[0] == 0x80) { *cp = 0x20AC; *used = 1; return 0; }
+        if (st->from_kind == BIC_K_EUCJP) {
+            /* What glibc's EUC-JP reads and musl's does not: C1 controls,
+               A1 C0 as U+FF3C, and JIS X 0212 as 8F R C. */
+            if (p[0] >= 0x80 && p[0] <= 0x9F && p[0] != 0x8E && p[0] != 0x8F) {
+                *cp = p[0]; *used = 1;
+                return 0;
+            }
+            if (p[0] == 0xA1 && n >= 2 && p[1] == 0xC0) { *cp = 0xFF3C; *used = 2; return 0; }
+            if (p[0] == 0x8F) {
+                if (n < 2) return 2;
+                if (p[1] < 0xA1 || p[1] == 0xFF) return 1;
+                if (n < 3) return 2;
+                if (p[2] < 0xA1 || p[2] == 0xFF || p[1] - 0xA1 >= BIC_JISX0212_ROWS) return 1;
+                if (!(*cp = bic_jisx0212[p[1] - 0xA1][p[2] - 0xA1])) return 1;
+                *used = 3;
+                return 0;
+            }
+        }
         /* One character per call: a four-byte output buffer makes iconv
            stop after a single code point. */
         unsigned char o[4];
@@ -1371,7 +1429,7 @@ char *iconv_doc[] = {
     "ISO-2022-KR, UTF-16[LE|BE],",
     "UCS-2[LE|BE], UTF-32[LE|BE], UCS-4 and common aliases, plus the sets the",
     "C library's iconv reads, such as KOI8-R, ISO-8859-5, CP866, EUC-JP,",
-    "ISO-2022-JP, GB18030, BIG5 and EUC-KR (iconv -l lists them).",
+    "ISO-2022-JP, GBK, GB18030, BIG5 and EUC-KR (iconv -l lists them).",
     (char *)NULL
 };
 

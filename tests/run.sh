@@ -240,6 +240,7 @@ check 'iconv converts MACINTOSH and EBCDIC IBM037/IBM500/IBM1047/EBCDIC-US (r97-
 check 'iconv converts IBM852, MAC-UK, IBM273 and ISO-2022-KR (r98-a5-006)' bash tests/r98-a5-006.sh out/bash
 check 'iconv GBK/CP936 and GB2312 follow glibc, euro at 80 in GBK (r98-a5-007)' bash tests/r98-a5-007.sh out/bash
 check 'iconv ISO-2022-JP escapes once per run, as glibc (r98-a5-008)' bash tests/r98-a5-008.sh out/bash
+check 'iconv EUC-JP has JIS X 0212 and follows glibc (r98-a5-009)' bash tests/r98-a5-009.sh out/bash
 check 'tar Cannot write diagnostics on archive and extract write errors (r97-a3-006)' bash tests/r97-a3-006.sh out/bash
 check 'prlimit COMMAND exits 1 when it cannot set a limit (r97-a1-001)' bash tests/r97-a1-001.sh out/bash
 check 'chrt -p shows no runtime line for SCHED_IDLE (r97-a1-002)' bash tests/r97-a1-002.sh out/bash

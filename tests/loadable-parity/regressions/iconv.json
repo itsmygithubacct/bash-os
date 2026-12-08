@@ -9,7 +9,8 @@
     "r97-a5-005: MACINTOSH and the EBCDIC code pages IBM037, IBM500, IBM1047 and EBCDIC-US, built in.",
     "r98-a5-006: IBM852, MAC-UK (MACCYRILLIC), IBM273 and ISO-2022-KR, built in.",
     "r98-a5-007: GBK (CP936) and GB2312 (EUC-CN) as glibc's tables, euro at 80 in GBK.",
-    "r98-a5-008: ISO-2022-JP output escapes once per character-set run."
+    "r98-a5-008: ISO-2022-JP output escapes once per character-set run.",
+    "r98-a5-009: EUC-JP with JIS X 0212 (8F R C), C1 bytes and A1 C0 as in glibc."
   ],
   "exclusions": [
     "Only diagnostics are covered here; the reviewed suite in suites/ covers ordinary operation."
@@ -116,6 +117,18 @@
         "od"
       ],
       "script": "printf 'abc \\346\\227\\245\\346\\234\\254\\350\\252\\236 x \\343\\202\\253\\343\\203\\212\\n' > in\nfor cs in ISO-2022-JP CSISO2022JP ISO2022JP; do iconv -f UTF-8 -t $cs in > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nprintf '\\302\\245a\\\\~\\342\\200\\276\\346\\227\\245a \\302\\245 \\357\\274\\274\\n' > ro\niconv -f UTF-8 -t ISO-2022-JP ro | od -An -tx1\nprintf '\\346\\227\\245\\346\\234\\254\\342\\202\\254' > bad\nrc=0; iconv -f UTF-8 -t ISO-2022-JP bad > o1 || rc=$?; od -An -tx1 o1; echo \"rc=$rc\"\nrc=0; iconv -c -f UTF-8 -t ISO-2022-JP bad > o2 || rc=$?; od -An -tx1 o2; echo \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "r98-eucjp-jisx0212",
+      "kind": "parity",
+      "purpose": "r98-a5-009: EUC-JP reads and writes JIS X 0212 as 8F R C, keeps JIS X 0208 where a character is there, passes C1 bytes, maps A1 C0 to U+FF3C and the yen sign to 5C, and reports undefined and truncated 8F codes as glibc does.",
+      "requires": [
+        "iconv",
+        "od"
+      ],
+      "script": "printf '\\303\\251 \\303\\274 \\346\\227\\245\\357\\275\\266 \\302\\245\\342\\200\\276\\357\\274\\274\\302\\205\\n' > in\nfor cs in EUC-JP EUCJP UJIS CSEUCPKDFMTJAPANESE; do iconv -f UTF-8 -t $cs in > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs | od -An -tx1; done\nprintf '\\217\\260\\241\\241\\300' | iconv -f EUC-JP -t UTF-8 | od -An -tx1\nprintf '\\217\\241\\241' > u\nrc=0; iconv -f EUC-JP -t UTF-8 u || rc=$?; echo \"rc=$rc\"\nprintf '\\217\\253' > t\nrc=0; iconv -f EUC-JP -t UTF-8 t || rc=$?; echo \"rc=$rc\"\nnames=$(iconv -l)\nwhile IFS= read -r l; do case $l in EUC-JP//|EUCJP//|UJIS//|CSEUCPKDFMTJAPANESE//|OSF00030010//) echo \"$l\";; esac; done <<< \"$names\"",
       "expected_status": 0,
       "stderr": "nonempty"
     }
