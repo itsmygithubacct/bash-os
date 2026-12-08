@@ -572,6 +572,7 @@ typedef struct {
     int incsearch;         /* --incsearch: search while the pattern is typed */
     int save_marks;        /* --save-marks: marks go to the history file */
     int redraw_on_quit;    /* --redraw-on-quit: the last page again after rmcup */
+    int follow_name;       /* --follow-name: F opens the file by its name again */
     char *tagfile;         /* -T: the tags file, "tags" when unset */
     char *tag;             /* -t, :t: a tag to find before the next page */
     char *tag_pat;         /* the tag's line: its text from the start, */
@@ -2992,6 +2993,15 @@ bl_reload (const char *name, bl_lines *file, FILE **streamp, int squeeze)
     return 0;
 }
 
+/* Whether the file NAME names now is not the one F reads from STREAM. */
+static int
+bl_renamed (const char *name, FILE *stream)
+{
+    struct stat now, open_one;
+    return stream && stat (name, &now) == 0 && fstat (fileno (stream), &open_one) == 0
+        && (now.st_dev != open_one.st_dev || now.st_ino != open_one.st_ino);
+}
+
 /* Tags (r81-a2-012): -t TAG, :t TAG and -T FILE, as in less 668. The
    first line of the tags file (-T, else "tags") that starts with TAG and
    a blank names the file and either a line number or a pattern between
@@ -3737,10 +3747,23 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (follow && ready == 0) {
                 grew = bl_read_added (stream, file);
                 if (grew) break;
+                /* --follow-name: a different file now under the name is
+                   shown in place of the one that was renamed (r94-a2-011). */
+                if (o->follow_name && name && bl_renamed (name, stream)
+                    && bl_reload (name, file, streamp, o->squeeze) == 0)
+                {
+                    stream = streamp ? *streamp : NULL;
+                    if (ls == &filtered && bl_filter (&filtered, file, filter_pat, o->icase) != 0)
+                        ls = file;
+                    found = SIZE_MAX;
+                    grew = 1;
+                    break;
+                }
             }
             if (ready < 0 && errno != EINTR) { input_error = 1; break; }
         }
         if (follow && have_termios) tcsetattr (tty, TCSANOW, &raw);
+        if (follow && !stream) follow = 0;
         if (grew < 0) break;
         if (grew) {
             top = bl_end_top (ls, rows, o, cols);
@@ -5280,6 +5303,8 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
                 o->save_marks = 1;
             if (letter == 1 && !strcmp (bl_less_options[found].name, "redraw-on-quit"))
                 o->redraw_on_quit = 1;
+            if (letter == 1 && !strcmp (bl_less_options[found].name, "follow-name"))
+                o->follow_name = 1;
             if (letter == 1 && !strncasecmp (bl_less_options[found].name, "proc-", 5))
             {
                 /* --proc-X handles X as without -U, --PROC-X shows it as

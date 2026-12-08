@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """less terminal and file-reload behaviour compared with less 668: ^S
 reaches less with flow control off, and the setting comes back on exit
-(r94-a2-009); R reads a grown file again (r94-a2-010).
+(r94-a2-009); R reads a grown file again (r94-a2-010); --follow-name
+makes F show a new file put under the name (r94-a2-011).
 
 Each case runs less from the bash-os binary on a 60x8 pseudo-terminal,
 types the keys (a callable in the list is run instead, to change the
@@ -133,6 +134,24 @@ class LessSessionReload(unittest.TestCase):
     def test_R_keeps_the_place(self):
         self.assertEqual(self.pos(["20g", self.append("big.txt", "line 61\n"), "R"]),
                          "lines 20-26/61")
+
+    # r94-a2-011: --follow-name opens the name again during F.
+    def rotate(self, name):
+        def go():
+            (self.root / name).rename(self.root / (name + ".old"))
+            (self.root / name).write_text("n1\nn2\nn3\n")
+            time.sleep(0.6)
+        return go
+
+    def test_follow_name_reopens(self):
+        (self.root / "a.txt").write_text("f1\nf2\n")
+        self.assertEqual(self.pos(["F", self.rotate("a.txt"), "\x03"],
+                                  "less --follow-name a.txt"), "lines 1-3/3")
+
+    def test_follow_keeps_the_renamed_file(self):
+        (self.root / "a.txt").write_text("f1\nf2\n")
+        self.assertEqual(self.pos(["F", self.rotate("a.txt"), "\x03"],
+                                  "less a.txt"), "lines 1-2/2")
 
 
 if __name__ == "__main__":
