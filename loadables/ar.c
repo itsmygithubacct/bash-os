@@ -412,19 +412,21 @@ static int arc_load_in(const char *path, struct arc *a, int *missing, int nested
     memset(a, 0, sizeof *a);
     *missing = 0;
     a->dir = dir_prefix(path);
+    if (!a->dir) { builtin_error("out of memory"); return -1; }
     FILE *f = fopen(path, "rb");
     if (!f) {
         if (errno == ENOENT) { *missing = 1; return 0; }
         builtin_error("%s: %s", path, strerror(errno));
+        arc_free(a);
         return -1;
     }
     char magic[AR_MAGIC_LEN];
     size_t got = fread(magic, 1, AR_MAGIC_LEN, f);
     if (got == AR_MAGIC_LEN && !memcmp(magic, "!<thin>\n", AR_MAGIC_LEN)) {
-        if (!nested_ok) { builtin_error("%s: malformed archive", path); fclose(f); return -1; }
+        if (!nested_ok) { builtin_error("%s: malformed archive", path); fclose(f); arc_free(a); return -1; }
         a->thin = 1;
     } else if (got != AR_MAGIC_LEN || memcmp(magic, AR_MAGIC, AR_MAGIC_LEN)) {
-        builtin_error("%s: file format not recognized", path); fclose(f); return -1;
+        builtin_error("%s: file format not recognized", path); fclose(f); arc_free(a); return -1;
     }
     char *strtab = NULL; size_t strtab_len = 0;
     struct arc parent = {0};
