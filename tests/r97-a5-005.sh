@@ -62,6 +62,8 @@ check '-c drops the unmappable character' ' 83 81 86 81 rc=1 ' \
   "$(printf 'caf\305\223a' | I -c -f UTF-8 -t IBM1047)"
 check 'EBCDIC-US undefined byte 0x41' ' 61 rc=1 iconv: illegal input sequence at position 1' \
   "$(printf '\201\101\202' | I -f EBCDIC-US -t ISO-8859-1)"
+check 'U+FFFF has no EBCDIC-US byte' ' 81 rc=1 iconv: illegal input sequence at position 1' \
+  "$(printf 'a\357\277\277' | I -f UTF-8 -t EBCDIC-US)"
 check 'EBCDIC-US -c skips it' ' 61 62 rc=1 ' "$(printf '\201\101\202' | I -c -f CSEBCDICUS -t ASCII)"
 check '//TRANSLIT to IBM500' ' 83 81 86 51 40 c5 e4 d9 rc=0 ' \
   "$(printf 'caf\303\251 \342\202\254' | I -f UTF-8 -t IBM500//TRANSLIT)"

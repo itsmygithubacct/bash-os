@@ -523,7 +523,9 @@ bic_encode_one (bic_state *st, uint32_t cp)
     case CS_MAC: case CS_IBM037: case CS_IBM500: case CS_IBM1047: case CS_EBCDICUS: {
         const uint16_t *table = bic_sbcs (st->to);
         int i = 0;
-        if (cp > 0xFFFF) return 1;
+        /* 0xFFFF marks an undefined byte in a table, so U+FFFF (and
+           anything above the BMP) has no encoding, as in glibc. */
+        if (cp >= 0xFFFF) return 1;
         while (i < 256 && table[i] != cp) i++;
         if (i == 256) return 1;
         b[0] = (unsigned char) i;
