@@ -2246,22 +2246,15 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                 long keep = context - fuzz;
                 long front = prefix - keep, back = suffix - keep;
                 where = bp_locate (&t, h, prefix, front, back);
-                if (hi == 0 && !where && !o->merge && !reversed_now) {
+                /* GNU patch: -f assumes the patch is not reversed, so it
+                   does no reversed-patch detection at all (no message). */
+                if (hi == 0 && !where && !o->merge && !o->force && !reversed_now) {
                     bp_reverse_hunk (h);
                     bp_set_first (h);
                     long saved = t.in_offset;
                     long rwhere = bp_locate (&t, h, prefix, front, back);
                     if (rwhere) {
                         const char *what = o->reverse ? "Unreversed patch detected!" : "Reversed (or previously applied) patch detected!";
-                        if (o->force) {
-                            /* -f: say so, then apply it as given. */
-                            if (!creating) bp_say (o, "%s  Applying it anyway.\n", what);
-                            t.in_offset = saved;
-                            bp_reverse_hunk (h);
-                            bp_set_first (h);
-                            reversed_now = -1;
-                            continue;
-                        }
                         int answer;
                         if (o->forward) {
                             bp_say (o, "%s  Skipping patch.\n", what);
