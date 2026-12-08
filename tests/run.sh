@@ -83,6 +83,7 @@ check 'printf leading-quote byte in the C locale (r94-a1-003)' bash tests/printf
 check 'readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash
 check 'lib/termcap terminfo reader: padding, broken entries, opens (r97-a2-001)' python3 tests/terminfo-termcap-unit.py "$BT"
 check 'timeout relays TERM, INT and HUP to its command (r97-a6-008)' bash tests/r97-a6-008.sh out/bash
+check '$_ after an abbreviated trailing long option (r98-c-006)' bash tests/r98-c-006.sh out/bash
 check 'pidof finds exec -a NAME by argv[0] (r89-a3-002)' bash tests/pidof-exec-argv0.sh out/bash
 check 'lsof -d rejects invalid FD sets (r89-a3-003)' bash tests/lsof-fd-set.sh out/bash
 check 'less -L/--no-lessopen ignore LESSOPEN (r90-a2-004)' bash tests/less-no-lessopen.sh out/bash

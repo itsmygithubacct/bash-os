@@ -1,6 +1,28 @@
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -5079,6 +5079,256 @@
+@@ -4834,7 +4834,12 @@
+   /* Bind the last word in this command to "$_" after execution. */
+   for (lastword = words; lastword->next; lastword = lastword->next)
+     ;
+-  lastarg = lastword->word->word;
++  /* bash-os: a copy, freed below. bashos_expand_longopts replaces (and
++     frees) the word of an abbreviated long option ("--vers" becomes
++     "--version") before a standalone builtin runs; "$_" is still the word
++     as the shell expanded it, as for the program. */
++  lastarg = savestring (lastword->word->word);
++  add_unwind_protect (xfree, lastarg);
+ 
+ #if defined (JOB_CONTROL)
+   /* Is this command a job control related thing? */
+@@ -5040,6 +5045,7 @@
+ 
+  return_result:
+   bind_lastarg (lastarg);
++  free (lastarg);
+   FREE (command_line);
+   dispose_words (words);
+   if (builtin)
+@@ -5079,6 +5085,256 @@
    return (r);
  }
  
@@ -257,7 +279,7 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -5193,7 +5443,17 @@
+@@ -5193,7 +5449,17 @@
  
    executing_builtin++;
    executing_command_builtin |= builtin == command_builtin;
