@@ -3696,23 +3696,24 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     if(S_ISLNK(st.st_mode)){
         char tgt[1024] = {0};
         ssize_t r = readlink(path, tgt, sizeof tgt - 1);
-        if(r < 0){ builtin_error("%s: readlink: %s", path, strerror(errno)); return 1; }
+        if(r < 0){ builtin_error("%s: readlink: %s", path, strerror(errno)); free(extra); return 1; }
         tgt[r] = 0;
         char *t = ctx->xforms ? xform_apply(ctx->xforms, tgt, XF_SYM) : strdup(tgt);
-        if(!t){ builtin_error("out of memory"); return 1; }
-        int need_link_ext = strlen(t) > (fmt == BASHOS_PAX_FMT_OLDGNU || fmt == BASHOS_PAX_FMT_V7 ? 99U : 100U);
+        if(!t){ builtin_error("out of memory"); free(extra); return 1; }
+        int need_link_ext = strlen(t) > (fmt == BASHOS_PAX_FMT_OLDGNU ? 99U : 100U);
         /* GNU tar 1.35 says "not dumped" but stores the target cut to 100 bytes. */
         int v7_cut = need_link_ext && fmt == BASHOS_PAX_FMT_V7;
         if(v7_cut){ builtin_error("%s: link name is too long; not dumped", t); t[100] = '\0'; need_link_ext = 0; }
-        if(ctx->strict_ustar && !fmt && strlen(t) > 100){
-            builtin_error("%s: link name is too long; not dumped", t); free(t); free(extra); return 1;
-        }
+        /* --format=ustar: GNU tar 1.35 says "not dumped" but stores the
+           member with the target cut to 100 bytes, as for v7. */
+        int ustar_cut = ctx->strict_ustar && !fmt && strlen(t) > 100;
+        if(ustar_cut){ builtin_error("%s: link name is too long; not dumped", t); t[100] = '\0'; need_link_ext = 0; }
         /* posix: the header keeps the target's first 100 bytes, as GNU's. */
         char lcut[101];
         snprintf(lcut, sizeof lcut, "%.100s", ctx->posix ? t : "");
         int rc = emit_ext(ctx, out, fmt, named, need_path_ext, t, need_link_ext, &st, numext, extra, el, tl) < 0 ||
                  (hdr_format = fmt, write_header(out, stored_path, &st, '2', need_link_ext && !fmt ? lcut : t) < 0);
-        rc |= v7_cut;
+        rc |= v7_cut | ustar_cut;
         free(t); free(extra);
         return rc;
     }
@@ -3730,7 +3731,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
 
     for(struct bashos_pax_hardlink *entry = ctx->links; entry; entry = entry->next){
         if(entry->device != st.st_dev || entry->inode != st.st_ino) continue;
-        int need_link_ext = strlen(entry->path) > (fmt == BASHOS_PAX_FMT_OLDGNU || fmt == BASHOS_PAX_FMT_V7 ? 99U : 100U);
+        int need_link_ext = strlen(entry->path) > (fmt == BASHOS_PAX_FMT_OLDGNU ? 99U : 100U);
         char cut[101];
         const char *target = entry->path;
         int v7_cut = need_link_ext && fmt == BASHOS_PAX_FMT_V7;
@@ -3739,15 +3740,17 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
             memcpy(cut, target, 100); cut[100] = '\0'; target = cut; need_link_ext = 0;
         }
         numext = pax_numeric_ext(&st, 0) & (ctx->posix && st.st_mtim.tv_nsec ? ~PAX_EXT_MTIME : ~0); /* Hardlinks have no body/size record. */
-        if(ctx->strict_ustar && !fmt && need_link_ext){
-            builtin_error("%s: link name is too long; not dumped", target); free(extra); return 1;
+        int ustar_cut = ctx->strict_ustar && !fmt && need_link_ext;
+        if(ustar_cut){
+            builtin_error("%s: link name is too long; not dumped", target);
+            memcpy(cut, target, 100); cut[100] = '\0'; target = cut; need_link_ext = 0;
         }
         /* tar: as GNU tar, a hard link carries no ACL or xattr records. */
         char lcut[101];
         snprintf(lcut, sizeof lcut, "%.100s", ctx->posix ? target : "");
         int rc = emit_ext(ctx, out, fmt, named, need_path_ext, target, need_link_ext, &st, numext, extra, ctx->tar_words ? tl : el, tl) < 0 ||
                  (hdr_format = fmt, write_header(out, stored_path, &st, '1', need_link_ext && !fmt ? lcut : target) < 0);
-        rc |= v7_cut;
+        rc |= v7_cut | ustar_cut;
         free(extra);
         return rc;
     }
