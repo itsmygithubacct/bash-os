@@ -76,6 +76,7 @@ check 'exec -a NAME of a shim utility (r80-a3-008)' bash tests/exec-argv0-title.
 check 'shim from a removed directory: no shell-init error (r91-a3-003)' bash tests/shell-init-cwd.sh out/bash
 check 'printf leading-quote byte in the C locale (r94-a1-003)' bash tests/printf-quote-byte.sh out/bash
 check 'readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash
+check 'lib/termcap terminfo reader: padding, broken entries, opens (r97-a2-001)' python3 tests/terminfo-termcap-unit.py "$BT"
 check 'pidof finds exec -a NAME by argv[0] (r89-a3-002)' bash tests/pidof-exec-argv0.sh out/bash
 check 'lsof -d rejects invalid FD sets (r89-a3-003)' bash tests/lsof-fd-set.sh out/bash
 check 'less -L/--no-lessopen ignore LESSOPEN (r90-a2-004)' bash tests/less-no-lessopen.sh out/bash
@@ -639,6 +640,11 @@ check 'clip LONG_MAX index under sanitized probe' env CLIP_LOAD_ENV="$scratch/cl
 else
   echo "FAIL C harness prerequisites (need a built tree + $CC)"; fail=$((fail+1))
 fi
+# A host with libtinfo links ncurses into out/bash and out/bash-static; the
+# guest's musl build links Bash's own lib/termcap, so build that one too.
+check 'builds out/bash-termcap-static on lib/termcap' env CONFIGURE_EXTRA=bash_cv_termcap_lib=gnutermcap ./build.sh --profile shell --static --name termcap
+check 'out/bash-termcap-static links lib/termcap' grep -q 'termcap functions.* gnutermcap' out/bash-termcap-static.log
+check 'lib/termcap readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash-termcap-static
 # Last, because the packages compile against the tree this build leaves behind.
 check 'builds out/bash-shell' ./build.sh --profile shell --clean
 check 'package producer and signed release' python3 tests/packages.py out/bash

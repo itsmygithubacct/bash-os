@@ -12,7 +12,9 @@ TERMINFO directory and drives `bash -i` on a 40-column pty:
 - a capable entry wraps the long line and C-l sends its clear string;
   clear-display sends the extended E3 string;
 - an entry without cursor-up, and an unknown TERM, still scroll;
-- `set horizontal-scroll-mode on` in INPUTRC still forces scrolling.
+- `set horizontal-scroll-mode on` in INPUTRC still forces scrolling;
+- a clear string that starts with '*' reaches the terminal whole (termcap
+  tputs would read the '*' as padding).
 """
 import fcntl
 import os
@@ -84,6 +86,7 @@ def compiled_entry(names, flags, numbers, strings, wide=False, extended=None):
 CAPABLE = dict(flags={1, 4}, numbers={0: 80, 2: 24},
                strings={2: b'\r', 5: CLEAR, 6: b'\x1b[K', 14: b'\b',
                         17: b'\x1b[C', 19: b'\x1b[A'})
+PADDED = dict(CAPABLE, strings={**CAPABLE['strings'], 5: b'*' + CLEAR})
 NO_UP = dict(flags={1, 4}, numbers={0: 80, 2: 24},
              strings={2: b'\r', 6: b'\x1b[K', 14: b'\b', 17: b'\x1b[C'})
 
@@ -167,6 +170,8 @@ def main():
         (terminfo/'b/bashos-wide').write_bytes(
             compiled_entry('bashos-wide|32-bit test terminal', **CAPABLE, wide=True,
                            extended=[('E3', E3)]))
+        (terminfo/'b/bashos-pad').write_bytes(
+            compiled_entry('bashos-pad|clear string starting with *', **PADDED))
         (terminfo/'b/bashos-noup').write_bytes(
             compiled_entry('bashos-noup|no cursor-up', **NO_UP))
         inputrc = Path(tmp)/'inputrc'
@@ -195,6 +200,13 @@ def main():
                     check('extended E3 for clear-display', E3 in drawn, drawn)
             finally:
                 sh.close()
+
+        sh = Shell(env('bashos-pad'))
+        try:
+            drawn = sh.typed(b'\x0c')
+            check('a leading * in the clear string is output', b'*' + CLEAR in drawn, drawn)
+        finally:
+            sh.close()
 
         for label, e in (('entry without cursor-up', env('bashos-noup')),
                          ('unknown terminal', env('bashos-no-such-entry')),

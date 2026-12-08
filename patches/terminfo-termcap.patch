@@ -1,6 +1,6 @@
 --- lib/termcap/termcap.c
 +++ lib/termcap/termcap.c
-@@ -420,6 +420,362 @@
+@@ -420,6 +420,393 @@
 
  #endif /* !VMS */
 
@@ -20,6 +20,13 @@
 +#define TI_MAX_FILE 32768	/* ncurses' limit for a compiled entry */
 +#define TI_MAX_ENTRY 1900	/* readline's 2032-byte tgetstr area holds it */
 +#define TI_MAX_STRING 256
++
++#ifndef O_NOCTTY
++#define O_NOCTTY 0
++#endif
++#ifndef O_CLOEXEC
++#define O_CLOEXEC 0
++#endif
 +
 +struct ti_cap { short index; char code[3]; };
 +
@@ -96,16 +103,28 @@
 +   tputs only knows termcap's leading-digit form.  The parameterized
 +   strings readline passes to tgoto (DC and IC) are kept only in the one
 +   form termcap can express, a single %p1%d.  A string that does not fit
-+   is left out, as if the terminal lacked it. */
++   is left out, as if the terminal lacked it.
++
++   tputs reads leading digits, then '.' and one more character, then
++   '*' as a padding count, and tgetstr has already decoded any escape,
++   so an output string that starts with a digit, '.' or '*' is given the
++   prefix "0.0*": zero padding, which tputs consumes entirely, leaving
++   the value as terminfo has it.  Strings readline does not pass to
++   tputs keep their value: the keys it binds (k*, @7, apart from the
++   keypad modes ke and ks), the paste markers PS and PE, and pc, of
++   which it takes the first character. */
 +static void
 +ti_put_string (struct ti_out *out, const char *code, const char *value)
 +{
 +  char tmp[TI_MAX_STRING];
-+  size_t n = 0;
++  size_t n = 0, start;
 +  int param = code[0] == 'D' || code[0] == 'I';
++  int output = !((code[0] == 'k' && code[1] != 'e' && code[1] != 's')
++		 || code[0] == '@' || code[0] == 'P' || strcmp (code, "pc") == 0);
 +  const unsigned char *s = (const unsigned char *) value;
 +
 +  n = snprintf (tmp, sizeof tmp, "%s=", code);
++  start = n;
 +  while (*s)
 +    {
 +      if (s[0] == '$' && s[1] == '<')
@@ -133,9 +152,16 @@
 +	  tmp[n++] = s[-1];
 +	  continue;
 +	}
-+      if (*s > ' ' && *s < 0177 && *s != ':' && *s != '\\' && *s != '^'
-+	  && !(n == 3 && *s >= '0' && *s <= '9'))
++      if (*s > ' ' && *s < 0177 && *s != ':' && *s != '\\' && *s != '^')
 +	{
++	  if (output && n == start
++	      && ((*s >= '0' && *s <= '9') || *s == '.' || *s == '*'))
++	    {
++	      if (n + 4 >= sizeof tmp)
++		return;
++	      memcpy (tmp + n, "0.0*", 4);
++	      n += 4;
++	    }
 +	  if (n + 1 >= sizeof tmp)
 +	    return;
 +	  tmp[n++] = *s;
@@ -265,9 +291,14 @@
 +  return 1;
 +}
 +
-+/* Read DIR/C/NAME (or DIR/HEX/NAME) into BUF; return its length or -1. */
-+static ssize_t
-+ti_read (const char *dir, const char *name, unsigned char *buf)
++/* Load NAME's entry from DIR/C/NAME or DIR/HEX/NAME, reading through
++   BUF (TI_MAX_FILE bytes), and convert it to termcap text in ENTRY.
++   As with ncurses, a file that cannot be read or is empty, truncated or
++   not a compiled entry is passed over, so a later one can be found.
++   Return 1 on success. */
++static int
++ti_load (const char *dir, const char *name, unsigned char *buf,
++	 char *entry, size_t entrysize)
 +{
 +  char path[4096];
 +  struct stat st;
@@ -281,7 +312,10 @@
 +	: snprintf (path, sizeof path, "%s/%02x/%s", dir, (unsigned char) name[0], name);
 +      if (len < 0 || (size_t) len >= sizeof path)
 +	continue;
-+      fd = open (path, O_RDONLY | O_NONBLOCK, 0);
++      /* Only regular files are read; O_NONBLOCK keeps a FIFO from
++	 blocking and O_NOCTTY keeps a terminal from becoming the
++	 controlling one before fstat rejects it. */
++      fd = open (path, O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC, 0);
 +      if (fd < 0)
 +	continue;
 +      if (fstat (fd, &st) < 0 || !S_ISREG (st.st_mode) || st.st_size > TI_MAX_FILE)
@@ -301,10 +335,10 @@
 +	    break;
 +	}
 +      close (fd);
-+      if (n >= 0)
-+	return total;
++      if (n >= 0 && ti_convert (buf, total, name, entry, entrysize))
++	return 1;
 +    }
-+  return -1;
++  return 0;
 +}
 +
 +/* Find NAME's compiled entry the way ncurses does: $TERMINFO,
@@ -320,7 +354,6 @@
 +  const char *env, *home;
 +  char dir[4096], entry[TI_MAX_ENTRY + 1];
 +  unsigned char *buf;
-+  ssize_t len = -1;
 +  size_t i;
 +  int found = 0;
 +
@@ -331,26 +364,24 @@
 +  if (buf == NULL)
 +    return 0;
 +  if ((env = getenv ("TERMINFO")) != NULL && *env)
-+    len = ti_read (env, name, buf);
-+  if (len < 0 && (home = getenv ("HOME")) != NULL && *home
++    found = ti_load (env, name, buf, entry, sizeof entry);
++  if (!found && (home = getenv ("HOME")) != NULL && *home
 +      && snprintf (dir, sizeof dir, "%s/.terminfo", home) < (int) sizeof dir)
-+    len = ti_read (dir, name, buf);
-+  if (len < 0 && (env = getenv ("TERMINFO_DIRS")) != NULL)
-+    while (len < 0 && *env)
++    found = ti_load (dir, name, buf, entry, sizeof entry);
++  if (!found && (env = getenv ("TERMINFO_DIRS")) != NULL)
++    while (!found && *env)
 +      {
 +	size_t n = strcspn (env, ":");
 +	if (n > 0 && n < sizeof dir)
 +	  {
 +	    memcpy (dir, env, n);
 +	    dir[n] = '\0';
-+	    len = ti_read (dir, name, buf);
++	    found = ti_load (dir, name, buf, entry, sizeof entry);
 +	  }
 +	env += n + (env[n] == ':');
 +      }
-+  for (i = 0; len < 0 && i < sizeof system_dirs / sizeof system_dirs[0]; i++)
-+    len = ti_read (system_dirs[i], name, buf);
-+  if (len >= 0)
-+    found = ti_convert (buf, len, name, entry, sizeof entry);
++  for (i = 0; !found && i < sizeof system_dirs / sizeof system_dirs[0]; i++)
++    found = ti_load (system_dirs[i], name, buf, entry, sizeof entry);
 +  free (buf);
 +  if (!found)
 +    return 0;
@@ -363,27 +394,40 @@
  /* Find the termcap entry data for terminal type NAME
     and store it in the block that BP points to.
     Record its address for future use.
-@@ -471,6 +827,10 @@
+@@ -446,6 +833,7 @@
+   char *tcenv = NULL;		/* TERMCAP value, if it contains :tc=.  */
+   char *indirect = NULL;	/* Terminal type in :tc= in TERMCAP value.  */
+   int filep;
++  int ti_tried = 0;		/* bash-os: terminfo already searched.  */
+
+ #ifdef INTERNAL_TERMINAL
+   /* For the internal terminal we don't want to read any termcap file,
+@@ -471,6 +859,15 @@
    termcap_name = getenv ("TERMCAP");
    if (termcap_name && *termcap_name == '\0')
      termcap_name = NULL;
 +  /* bash-os: as with ncurses, the terminfo database comes first unless
-+     TERMCAP names an entry or a file. */
-+  if (termcap_name == NULL && ti_tgetent (&bp, name))
-+    goto ret;
++     TERMCAP names an entry or a file.  When termcap lookup fails,
++     terminfo is the fallback, unless it has been searched already. */
++  if (termcap_name == NULL)
++    {
++      if (ti_tgetent (&bp, name))
++	goto ret;
++      ti_tried = 1;
++    }
  #if 0
  #if defined (MSDOS) && !defined (TEST)
    if (termcap_name && (*termcap_name == '\\'
-@@ -519,7 +879,7 @@
+@@ -519,7 +916,7 @@
    if (fd < 0)
      {
        free (indirect);
 -      return -1;
-+      return ti_tgetent (&bp, name) ? (term_entry = bp, 1) : -1;
++      return !ti_tried && ti_tgetent (&bp, name) ? (term_entry = bp, 1) : -1;
      }
 
    buf.size = BUFSIZE;
-@@ -549,8 +909,11 @@
+@@ -549,8 +946,11 @@
 -	  close (fd);
 +	  close (fd);
 -	  free (buf.beg);
@@ -396,7 +440,7 @@
 +	      free (bp);
 +	      bp = NULL;
 +	    }
-+	  return ti_tgetent (&bp, name) ? (term_entry = bp, 1) : 0;
++	  return !ti_tried && ti_tgetent (&bp, name) ? (term_entry = bp, 1) : 0;
 -	}
 +	}
 
