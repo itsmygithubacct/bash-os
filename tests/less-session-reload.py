@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""less terminal and file-reload behaviour compared with less 668: ^S
+reaches less with flow control off, and the setting comes back on exit
+(r94-a2-009).
+
+Each case runs less from the bash-os binary on a 60x8 pseudo-terminal,
+types the keys (a callable in the list is run instead, to change the
+file while less shows it), then = and q, and checks the last
+"lines X-Y" report. big.txt is "line 1" .. "line 60".
+
+Usage: python3 tests/less-session-reload.py [BASH]"""
+
+import fcntl
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+
+BINARY = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash").resolve())
+ROWS, COLS = 8, 60
+CSI = re.compile(rb"\033\[[0-9;?]*[A-Za-z]|\033[=>]")
+STATUS = re.compile(r"((?:\(file \d+ of \d+\) )?lines \d+-\d+(?:/\d+)?)")
+
+
+def read_quiet(master, out, idle=0.3, limit=5.0):
+    """Collect output until the terminal has been quiet for IDLE seconds."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if not select.select([master], [], [], idle)[0]:
+            return
+        try:
+            data = os.read(master, 65536)
+        except OSError:
+            return
+        if not data:
+            return
+        out.extend(data)
+
+
+def run_less(command, keys, root):
+    """The text painted after the keys and =, without escapes, the exit
+    status, and the terminal's input flags after less has quit."""
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+    attrs = termios.tcgetattr(slave)
+    attrs[0] |= termios.IXON
+    termios.tcsetattr(slave, termios.TCSANOW, attrs)
+    env = {"PATH": "/usr/bin:/bin", "TERM": "xterm", "LC_ALL": "C.UTF-8",
+           "HOME": str(root), "LESSHISTFILE": "-"}
+
+    def attach():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    process = subprocess.Popen([BINARY, "--noprofile", "--norc", "-c", command],
+                               cwd=root, env=env, stdin=slave, stdout=slave,
+                               stderr=slave, preexec_fn=attach)
+    out = bytearray()
+    iflag = None
+    try:
+        read_quiet(master, out)
+        for key in keys + ["="]:
+            if callable(key):
+                key()
+                continue
+            os.write(master, key.encode("latin1"))
+            read_quiet(master, out)
+        os.write(master, b"\rq")
+        read_quiet(master, out)
+        code = process.wait(timeout=5)
+        iflag = termios.tcgetattr(slave)[0]
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        os.close(slave)
+        os.close(master)
+    text = CSI.sub(b" ", bytes(out)).decode("utf-8", "replace")
+    found = STATUS.findall(text)
+    return (found[-1] if found else "NO-STATUS"), code, iflag
+
+
+class LessSessionReload(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="bash-os-less-reload-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "big.txt").write_text("".join(f"line {i}\n" for i in range(1, 61)))
+        (self.root / "s1.txt").write_text("alpha\nbeta\ngamma\n")
+        (self.root / "x y.txt").write_text("".join(f"line {i}\n" for i in range(1, 61)))
+
+    def pos(self, keys, command="less big.txt"):
+        found, code, _ = run_less(command, keys, self.root)
+        self.assertEqual(code, 0)
+        return found
+
+    def append(self, name, text):
+        return lambda: (self.root / name).open("a").write(text)
+
+    # r94-a2-009: ^S is not taken as XOFF; at the prompt it is the ^S N
+    # sub-pattern modifier; the terminal's IXON comes back on exit.
+    def test_ctrl_s_does_not_stop_output(self):
+        self.assertEqual(self.pos(["\x13", "G"]), "lines 54-60/60")
+
+    def test_ctrl_s_search_modifier(self):
+        self.assertEqual(self.pos(["/\x132line 5\r"]), "lines 5-11/60")
+
+    def test_flow_control_restored(self):
+        _, code, iflag = run_less("less big.txt", ["G"], self.root)
+        self.assertEqual(code, 0)
+        self.assertTrue(iflag & termios.IXON)
+
+
+if __name__ == "__main__":
+    unittest.main()

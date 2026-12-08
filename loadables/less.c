@@ -1786,10 +1786,11 @@ bl_prompt_edit (int tty, const char *label, char *buf, size_t bufsz, int hist)
         }
         if (c == BL_KEY_ESC) { n = cur = 0; break; }
         /* At the start of a search pattern ^W (wrap) and ^F (first file)
-           are modifiers, not editing keys (r93-a2-005, r93-a2-006). */
-        int at_mods = hist && (c == 0x17 || c == 0x06);
+           are modifiers, not editing keys (r93-a2-005, r93-a2-006), and so
+           is ^S, which picks a sub-pattern (r94-a2-009). */
+        int at_mods = hist && (c == 0x17 || c == 0x06 || c == 0x13);
         for (size_t i = 0; at_mods && i < cur; i++)
-            if (!strchr ("\016!\022\005*\013\027\006@", buf[i])) at_mods = 0;
+            if (!strchr ("\016!\022\005*\013\027\006@\023", buf[i])) at_mods = 0;
         switch (at_mods ? 0 : c)
         {
         case BL_KEY_LEFT: if (cur) cur--; continue;
@@ -3105,8 +3106,9 @@ bl_tag_locate (bl_less_opts *o, const char *tag, int nth, char **file)
    them: ^K keeps the position and only highlights, ^E or * goes on into
    the next files, ^W wraps around the file (BL_SRCH_WRAP), ^F or @
    begins at the first line of the first file (BL_SRCH_FIRST), as *MORE
-   tells (r93-a2-005, r93-a2-006). They are taken off; ^N, ! and ^R stay
-   for bl_search_match. Returns OUT. */
+   tells (r93-a2-005, r93-a2-006). ^S and a digit (a sub-pattern) are
+   taken, and the whole match counts (r94-a2-009). They are taken off;
+   ^N, ! and ^R stay for bl_search_match. Returns OUT. */
 #define BL_SRCH_WRAP 1
 #define BL_SRCH_FIRST 2
 static char *
@@ -3114,8 +3116,9 @@ bl_search_mods (const char *in, char *out, size_t outsz, int *keep, int *multi, 
 {
     size_t k = 0;
     *keep = *multi = *more = 0;
-    for (; *in && strchr ("\016!\022\005*\013\027\006@", *in); in++)
-        if (*in == 0x0b) *keep = 1;
+    for (; *in && strchr ("\016!\022\005*\013\027\006@\023", *in); in++)
+        if (*in == 0x13) { if (in[1] >= '1' && in[1] <= '5') in++; }
+        else if (*in == 0x0b) *keep = 1;
         else if (*in == 0x05 || *in == '*') *multi = 1;
         else if (*in == 0x17) *more |= BL_SRCH_WRAP;
         else if (*in == 0x06 || *in == '@') *more |= BL_SRCH_FIRST;
@@ -3379,6 +3382,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     {
         raw = old;
         raw.c_lflag &= ~(ICANON | ECHO);
+        /* ^S and ^Q reach less, as with less 668's IXON off; the old
+           setting comes back with the rest on every exit (r94-a2-009). */
+        raw.c_iflag &= ~IXON;
         raw.c_cc[VMIN] = 1;
         raw.c_cc[VTIME] = 0;
         tcsetattr (tty, TCSANOW, &raw);
