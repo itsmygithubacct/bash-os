@@ -228,5 +228,27 @@ dup_check 'a.o a.o a.o b.o b.o | AAAbb' abab r l.a a.o a.o a.o
 dup_check 'a.o a.o b.o b.o a.o | AABBa' abab r l.a b.o a.o b.o a.o
 dup_check 'a.o a.o b.o b.o a.o | AAbba' abab rb b.o l.a a.o a.o
 
+# --- ru: a member kept by u is checked again by a later input of the same
+# name, and v names inputs as given (r98-c-002). [x.o b.o], x.o dated 2020.
+upd_case(){ # ARGS... ; prints "verbose | order | bodies"
+  local w=$d/upd; rm -rf "$w"; mkdir -p "$w/d1" "$w/d2"
+  printf x > "$w/x.o"; printf n > "$w/b.o"; touch -d 2020-01-01 "$w/x.o"
+  "$BX" -c 'PATH=; cd "$1"; ar rcU l.a x.o b.o' _ "$w" 2>/dev/null
+  printf X1 > "$w/d1/x.o"; printf X2 > "$w/d2/x.o"; touch -d 2010-01-01 "$w/d1/x.o"
+  "$BX" -c 'PATH=; cd "$1"; shift; v=$(ar "$@" 2>&1) || v+=" rc=$?"
+    printf "%s | " "$(echo $v)"; printf "%s " $(ar t l.a); printf "| %s" "$(ar p l.a)"' _ "$w" "$@" 2>&1
+}
+upd_check(){ # EXPECTED ARGS...
+  local want=$1; shift
+  local got; got=$(upd_case "$@")
+  [[ $got == "$want" ]] && ok "ar $* -> $want" || no "ar $*: got '$got' want '$want'"
+}
+upd_check 'r - d2/x.o | x.o b.o | X2n' rvuU l.a d1/x.o d2/x.o
+upd_check ' | x.o b.o | X2n' ruU l.a d1/x.o d1/x.o d2/x.o
+upd_check 'r - d2/x.o a - d1/x.o a - d2/x.o | x.o b.o x.o x.o | X2nX1X2' rvuU l.a d2/x.o d1/x.o d2/x.o
+upd_check 'r - d2/x.o | b.o x.o | nX2' rvuUa b.o l.a d1/x.o d2/x.o
+upd_check 'r - d1/x.o a - d2/x.o | x.o b.o x.o | X1nX2' rvU l.a d1/x.o d2/x.o
+upd_check 'a - d1/x.o | x.o b.o x.o | xnX1' qvU l.a d1/x.o
+
 echo "ar-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

@@ -775,17 +775,20 @@ static int op_change(char op, const char *arch, WORD_LIST *files, const struct o
         }
         struct mem *in = inputs.v;
         if (rc == EXECUTION_SUCCESS) {
-            /* As GNU ar: each original member is replaced by the first
-               matching input at most once; other inputs are added. With
-               a/b/i each input, replaced or added, is spliced in next to
-               the position member as it stands at that point. */
+            /* As GNU ar: each input replaces the first original member
+               of that name still in the archive; other inputs are added.
+               A member kept by u stays original, so a later input of the
+               same name is checked against it again. With a/b/i each
+               input, replaced or added, is spliced in next to the
+               position member as it stands at that point. */
             for (size_t k = 0; k < inputs.n; k++) {
                 long i = -1;
+                const char *shown = in[k].given ? in[k].given : in[k].name;
                 for (size_t j = 0; op == 'r' && j < a.n; j++)
                     if (!a.v[j].fresh && name_matches(o, &a.v[j], in[k].name)) { i = (long)j; break; }
                 if (i >= 0) {
-                    if (o->update && in[k].file_mtime <= a.v[i].mtime) { a.v[i].fresh = 1; continue; }
-                    if (o->verbose) printf("r - %s\n", in[k].name);
+                    if (o->update && in[k].file_mtime <= a.v[i].mtime) continue;
+                    if (o->verbose) printf("r - %s\n", shown);
                     /* Without a/b/i GNU ar puts the replacement after the
                        first member whose name equals the old member's,
                        counting members added by this run under the name
@@ -805,7 +808,7 @@ static int op_change(char op, const char *arch, WORD_LIST *files, const struct o
                     if (arc_insert(&a, at, &in[k]) < 0) { rc = EXECUTION_FAILURE; break; }
                     arc_remove(&a, at < (size_t)i ? (size_t)i + 1 : (size_t)i, NULL);
                 } else {
-                    if (o->verbose) printf("a - %s\n", in[k].name);
+                    if (o->verbose) printf("a - %s\n", shown);
                     in[k].fresh = 1;
                     if (arc_insert(&a, op == 'q' ? a.n : insert_pos(o, &a), &in[k]) < 0) { rc = EXECUTION_FAILURE; break; }
                 }
