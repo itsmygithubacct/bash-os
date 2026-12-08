@@ -366,8 +366,9 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
     *n = getdelim (&r->line, &r->cap, bj_eol, f);
     if (*n == -1) {
         if (ferror (f)) {
+            int error = errno ? errno : EIO;
             bj_sync_out (o);
-            builtin_error ("%s: read error: %s", ord->name[which], strerror (errno ? errno : EIO));
+            builtin_error ("%s: read error: %s", ord->name[which], strerror (error));
             return -1;
         }
         return 0;
