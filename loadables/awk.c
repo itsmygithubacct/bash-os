@@ -3011,6 +3011,7 @@ struct bawk_ctx {
     /* Output: usually stdout. */
     FILE     *out;
     int       interactive, posix_space;
+    int       out_unbuffered;     /* stdbuf -o0: flush each print to stdout */
     unsigned  random_seed;
     size_t    sprintf_size;
     int       out_tty;            /* stdout is a terminal: flush before tty reads */
@@ -4495,6 +4496,25 @@ bawk_print_stream (bawk_ctx *c, bawk_node *n)
     return out;
 }
 
+/* Set when a write to standard output fails, with the reason; awk_builtin
+   gives it back in errno for the report. */
+static int bawk_stdout_errno;
+
+/* After a print or printf to standard output: flush it for -W interactive
+   or stdbuf -o0, and stop the program at the first failed write, as gawk
+   and mawk do, instead of reading the rest of an unbounded input (a closed
+   pipe with SIGPIPE ignored). Nothing is reported here; awk_builtin and
+   the shell report the failure as they do when it surfaces at the end. */
+static void
+bawk_stdout_sent (bawk_ctx *c)
+{
+    if (c->interactive || c->out_unbuffered) fflush (stdout);
+    if (ferror (stdout) && !bawk_stdout_errno) {
+        bawk_stdout_errno = errno ? errno : EIO;
+        c->exit_flag = c->fatal_flag = 1;
+    }
+}
+
 static bawk_val
 bawk_eval_print (bawk_ctx *c, bawk_node *n)
 {
@@ -4532,7 +4552,7 @@ bawk_eval_print (bawk_ctx *c, bawk_node *n)
         free (vals);
     }
     fwrite (ors, 1, orslen, out);
-    if (c->interactive && out == stdout) fflush (out);
+    if (out == stdout) bawk_stdout_sent (c);
     return r;
 }
 
@@ -4556,7 +4576,7 @@ bawk_eval_printf (bawk_ctx *c, bawk_node *n)
     size_t rl = 0;
     char *res = c->fatal_flag ? NULL : bawk_format (c, out, fmt, fl, aargs, nargs, &rl, 0);
     if (res) fwrite (res, 1, rl, out);
-    if (c->interactive && out == stdout) fflush (out);
+    if (out == stdout) bawk_stdout_sent (c);
     free (res);
     for (int j = 0; j < nargs; j++) bawk_val_free (&aargs[j]);
     free (aargs);
@@ -5596,7 +5616,11 @@ static int bawk_main (WORD_LIST *list);
    stdout is not a terminal, buffer it fully for the run, as gawk and mawk
    do, and give the shell back its line buffering afterwards. The unwind
    frame also restores it when an interrupt unwinds the builtin. stdbuf's
-   -oL keeps the line buffering and -o0 turns it off for the run. */
+   -oL keeps the line buffering. For -o0 the stream is left as it is and
+   each print to it is flushed (bawk_ctx.out_unbuffered): setvbuf with
+   _IONBF drops the stream's buffer, and glibc and musl do not give one
+   back when line buffering is restored, so the shell's stdout would go
+   out a few bytes per write(2) from then on. */
 static int bawk_stdout_changed;
 
 static void
@@ -5656,24 +5680,25 @@ awk_builtin (WORD_LIST *list)
     begin_unwind_frame ("bashawk-stdout");
     add_unwind_protect (bawk_stdout_restore, NULL);
     int sb = bos_stdbuf_output ();
-    if (sb == BOS_STDBUF_NONE) {
-        if (!bawk_stdout_changed && __flbf (stdout) && setvbuf (stdout, NULL, _IONBF, 0) == 0)
-            bawk_stdout_changed = 1;
-    } else if (sb != BOS_STDBUF_LINE && !bawk_stdout_changed
-               && !isatty (fileno (stdout)) && __flbf (stdout)
-               && setvbuf (stdout, NULL, _IOFBF, 0) == 0)
+    if (sb != BOS_STDBUF_LINE && sb != BOS_STDBUF_NONE && !bawk_stdout_changed
+        && !isatty (fileno (stdout)) && __flbf (stdout)
+        && setvbuf (stdout, NULL, _IOFBF, 0) == 0)
         bawk_stdout_changed = 1;
+    bawk_stdout_errno = 0;
     rc = bos_run_text_command (bawk_main, list, bawk_mawk_dialect ());
     /* mawk checks standard output as it closes it, status 2. */
     if (bawk_mawk_dialect ()) {
         errno = 0;
         if (fflush (stdout) != 0 || ferror (stdout)) {
-            builtin_error ("close failed on file \"/dev/stdout\" (%s)", strerror (errno ? errno : EIO));
+            int e = bawk_stdout_errno ? bawk_stdout_errno : errno ? errno : EIO;
+            builtin_error ("close failed on file \"/dev/stdout\" (%s)", strerror (e));
             clearerr (stdout);
             rc = 2;
         }
     }
     run_unwind_frame ("bashawk-stdout");
+    /* The shell reports a write error with the reason left in errno. */
+    if (bawk_stdout_errno) errno = bawk_stdout_errno;
     return rc;
 }
 
@@ -5709,6 +5734,7 @@ bawk_main (WORD_LIST *list)
     bawk_val_set_num (&ctx.NR, 0); bawk_val_set_num (&ctx.FNR, 0);
     ctx.out = stdout;
     ctx.out_tty = isatty (fileno (stdout));
+    ctx.out_unbuffered = bos_stdbuf_output () == BOS_STDBUF_NONE;
     ctx.max_stack = BAWK_DEFAULT_MAX_STACK;
     ctx.FS = bawk_strdup (" "); ctx.OFS = bawk_strdup (" "); ctx.ORS = bawk_strdup ("\n");
     ctx.SUBSEP = bawk_strdup ("\034");

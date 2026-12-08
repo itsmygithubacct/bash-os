@@ -100,6 +100,7 @@ typedef struct {
     int initial_tab, Zflag, zdflag, aflag, Iflag;
     long mflag;
     int skip_dirs, devices, line_buffered; /* devices: 0 default, 1 read, -1 skip */
+    int out_errno;           /* why the first failed write to stdout failed */
     int mflag_set;           /* -m N */
     int A, B, ctx;                  /* context lines; ctx: any of -A/-B/-C given */
     struct bg_rule { char *glob; int include; } *rules;
@@ -1196,7 +1197,12 @@ bg_lineno (bg_state *st, size_t idx)
 static void
 bg_out_flush (bg_opts *o)
 {
-    if (o->on) { fwrite (o->ob, 1, o->on, stdout); o->on = 0; }
+    if (o->on) {
+        errno = 0;
+        if (fwrite (o->ob, 1, o->on, stdout) != o->on && !o->out_errno)
+            o->out_errno = errno ? errno : EIO;
+        o->on = 0;
+    }
 }
 
 static void
@@ -1205,7 +1211,12 @@ bg_out (bg_opts *o, const char *p, size_t n)
     if (n > BG_OUTBUF - o->on)
     {
         bg_out_flush (o);
-        if (n > BG_OUTBUF) { fwrite (p, 1, n, stdout); return; }
+        if (n > BG_OUTBUF) {
+            errno = 0;
+            if (fwrite (p, 1, n, stdout) != n && !o->out_errno)
+                o->out_errno = errno ? errno : EIO;
+            return;
+        }
     }
     memcpy (o->ob + o->on, p, n);
     o->on += n;
@@ -1218,7 +1229,11 @@ bg_outc (bg_opts *o, int c)
     o->ob[o->on++] = (char) c;
     if (o->line_buffered && (c == o->delim || c == '\n' || !c)) {
         bg_out_flush (o);
-        fflush (stdout);
+        /* Keep the reason: the search loop stops on the error, and by the
+           time it is reported (after reads of a pipe, say) errno may say
+           something else. */
+        if ((fflush (stdout) == EOF || ferror (stdout)) && !o->out_errno)
+            o->out_errno = errno ? errno : EIO;
     }
 }
 
@@ -2826,7 +2841,7 @@ grep_main (WORD_LIST *list)
 out:
     if (fflush (stdout) == EOF || ferror (stdout))
     {
-        int e = errno;
+        int e = o.out_errno ? o.out_errno : errno;
         builtin_error ("write error: %s", strerror (e ? e : EIO));
         clearerr (stdout);
         rc = 2;

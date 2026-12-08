@@ -82,8 +82,10 @@ typedef struct {
 
 /* Buffer locally instead of changing the shell's stdout with setvbuf. Bash's
    line-buffered stdout otherwise enters libc even for each padding space.
-   LINE: a newline sends the buffer (a terminal, or stdbuf -oL); UNBUFFERED:
-   each byte goes out as it is made (stdbuf -o0). */
+   LINE: a newline sends the buffer (a terminal, or stdbuf -oL or -o0).
+   UNBUFFERED: bx_process sends what each input byte made (stdbuf -o0).
+   What is sent early is also flushed out of the shell's stdout, and a
+   failed write ends the run at once. */
 typedef struct {
     unsigned char data[16384];
     size_t used;
@@ -94,19 +96,21 @@ typedef struct {
 static void
 bx_flush (bx_output *out)
 {
-    if (!out->error && out->used &&
-        fwrite (out->data, 1, out->used, stdout) != out->used)
-        out->error = errno ? errno : EIO;
+    if (!out->error && out->used) {
+        errno = 0;
+        if (fwrite (out->data, 1, out->used, stdout) != out->used
+            || ((out->line || out->unbuffered)
+                && (fflush (stdout) == EOF || ferror (stdout))))
+            out->error = errno ? errno : EIO;
+    }
     out->used = 0;
-    if (out->unbuffered && !out->error && fflush (stdout) == EOF)
-        out->error = errno ? errno : EIO;
 }
 
 static void
 bx_byte (bx_output *out, unsigned char c)
 {
     out->data[out->used++] = c;
-    if (out->used == sizeof out->data || (out->line && c == '\n') || out->unbuffered)
+    if (out->used == sizeof out->data || (out->line && c == '\n'))
         bx_flush (out);
 }
 
@@ -121,11 +125,13 @@ bx_spaces (bx_output *out, uintmax_t count)
         count -= n;
         if (out->used == sizeof out->data) bx_flush (out);
     }
-    if (out->unbuffered && out->used) bx_flush (out);
 }
 
-static int
-bx_process (FILE *f, const bx_opts *o, bx_state *state, bx_output *out)
+/* UNBUFFERED is a constant in each of bx_process's two copies, so the
+   default copy's per-byte loop has no extra test. */
+static inline __attribute__ ((always_inline)) int
+bx_process_mode (FILE *f, const bx_opts *o, bx_state *state, bx_output *out,
+                 const int unbuffered)
 {
     uintmax_t col = state->col;
     int seen_nonblank = state->seen_nonblank;
@@ -152,6 +158,7 @@ bx_process (FILE *f, const bx_opts *o, bx_state *state, bx_output *out)
             if (col == UINTMAX_MAX) goto overflow;
             col++;
         }
+        if (unbuffered && out->used) bx_flush (out);
     }
     state->col = col;
     state->seen_nonblank = seen_nonblank;
@@ -164,6 +171,13 @@ bx_process (FILE *f, const bx_opts *o, bx_state *state, bx_output *out)
 overflow:
     builtin_error ("input line is too long");
     return EXECUTION_FAILURE;
+}
+
+static int
+bx_process (FILE *f, const bx_opts *o, bx_state *state, bx_output *out)
+{
+    return out->unbuffered ? bx_process_mode (f, o, state, out, 1)
+                           : bx_process_mode (f, o, state, out, 0);
 }
 
 /* An early output failure can leave input read-ahead behind. Own the FILE

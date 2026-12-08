@@ -73,6 +73,7 @@ struct cut_state {
   size_t olen, ocap;
   int line_out;                 /* each line goes out as it ends (a terminal,
                                    stdbuf -oL or -o0) */
+  int out_failed;               /* stdout's error flag was set on entry */
   SHELL_VAR *array;
   arrayind_t index;
 };
@@ -401,6 +402,11 @@ cut_fd (struct cut_state *st, int fd, const char *name)
       ssize_t n;
       unsigned char *p, *end, *q;
 
+      /* Stop at a failed write, as GNU cut does, rather than reading the
+         rest of an unbounded input (a closed pipe with SIGPIPE ignored);
+         sh_chkwrite reports it. */
+      if (!st->array && !st->out_failed && ferror (stdout))
+        break;
       if (len == cap)                   /* a line longer than the block */
         {
           cap *= 2;
@@ -728,6 +734,7 @@ cut_builtin (WORD_LIST *list)
   st.ocap = CUT_BLOCK;
   st.ob = xmalloc (st.ocap);
   st.line_out = !st.array && bos_stdbuf_line_output (fileno (stdout));
+  st.out_failed = ferror (stdout);
 
   if (nfiles == 0)
     rc = cut_fd (&st, 0, "-");
