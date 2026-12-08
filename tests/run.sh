@@ -250,6 +250,7 @@ check 'tar --format=posix names extended headers from the file name, as GNU tar'
 check 'tar drops an operand'"'"'s trailing slashes, as GNU tar' bash tests/r98-tar-operand-slashes.sh out/bash
 check 'tar --format=posix orders extended records and fills the header as GNU tar' bash tests/r98-tar-pax-record-order.sh out/bash
 check 'tar reports a hard link target'"'"'s leading / as GNU tar' bash tests/r98-tar-hardlink-slash-warning.sh out/bash
+check 'tar -g/-G/-N: unreadable entries and --warning=no-failed-read as GNU tar' bash tests/r98-tar-incr-failed-read.sh out/bash
 check 'prlimit COMMAND exits 1 when it cannot set a limit (r97-a1-001)' bash tests/r97-a1-001.sh out/bash
 check 'chrt -p shows no runtime line for SCHED_IDLE (r97-a1-002)' bash tests/r97-a1-002.sh out/bash
 check 'ps takes every procps header spelling: --header, --no-header(s), --no-heading(s) (r97-a1-003)' bash tests/r97-a1-003.sh out/bash

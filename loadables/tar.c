@@ -120,6 +120,7 @@ struct tar_incr {
     size_t ndirs;
     char *out;               /* this dump's directory records */
     size_t olen, ocap;
+    int failed;              /* an entry was reported and left out */
 };
 
 static int tar_buf(char **b, size_t *len, size_t *cap, const char *s, size_t n)
@@ -293,6 +294,19 @@ static char *tar_current(const char *old, const char *const *from, const char *c
     return p;
 }
 
+/* An entry -g/-G cannot read (WHAT: "open" or "stat"), as GNU tar reports
+   it: an error, or with --ignore-failed-read a warning that
+   --warning=no-failed-read silences. The dump goes on either way. */
+static void tar_failed_read(const struct bashos_pax_write_context *w, struct tar_incr *in,
+                            const char *what, const char *path, int err)
+{
+    if (!w->ignore_failed_read) {
+        builtin_error("%s: Cannot %s: %s", path, what, strerror(err));
+        in->failed = 1;
+    } else if (!w->quiet_failed_read)
+        builtin_error("%s: Warning: Cannot %s: %s", path, what, strerror(err));
+}
+
 /* Add directory PATH and, depth first in name order, the directories below
    it, deciding for each entry whether this dump stores it. As GNU tar does:
    a new directory, everything below one, and a directory that only moved
@@ -336,10 +350,19 @@ static int tar_walk(struct tar_tree *t, const char *path, const struct stat *st,
     node = &t->v[me];
     node->old = old;
     node->all = all || fresh;
+    DIR *d = opendir(path);
+    if (!d) {
+        /* As GNU tar: the directory is left out and the dump goes on;
+           --ignore-failed-read makes it a warning (--warning=no-failed-read
+           a silent one). 2: the caller lists it as not dumped. */
+        int err = errno;
+        tar_failed_read(w, in, "open", path, err);
+        free(node->path); t->n--;
+        errno = err;
+        return 2;
+    }
     if (in->verbose && fresh) builtin_error("%s: Directory is new", path);
     if (in->verbose && old) builtin_error("%s: Directory has been renamed from '%s'", path, old);
-    DIR *d = opendir(path);
-    if (!d) { builtin_error("%s: Cannot open: %s", path, strerror(errno)); return 1; }
     struct dirent *de;
     struct tar_ent *e = NULL; size_t n = 0, cap = 0;
     int rc = 0;
@@ -369,10 +392,11 @@ static int tar_walk(struct tar_tree *t, const char *path, const struct stat *st,
            keeps it. */
         if (bashos_pax_excluded(w, child)) e[i].code = 'N';
         else if ((w->dereference ? stat : lstat)(child, &cs) < 0) {
-            builtin_error("%s: Cannot stat: %s", child, strerror(errno)); rc = 1; e[i].code = 'N';
+            tar_failed_read(w, in, "stat", child, errno); e[i].code = 'N';
         } else if (S_ISDIR(cs.st_mode)) {
-            e[i].code = 'D';
-            rc |= tar_walk(t, child, &cs, (long)me, in, w);
+            int r = tar_walk(t, child, &cs, (long)me, in, w);
+            e[i].code = r == 2 ? 'N' : 'D';
+            if (r == 1) rc = 1;
         } else if (S_ISSOCK(cs.st_mode)) {
             builtin_error("%s: socket ignored", child); e[i].code = 'N';
         } else e[i].code = store_all || tar_changed(&cs, &in->prev) ? 'Y' : 'N';
@@ -473,9 +497,10 @@ static int tar_incr_operand(FILE *out, const char *operand, struct tar_incr *in,
     while (pl > 1 && path[pl-1] == '/') path[--pl] = 0;
     struct stat st;
     int rc = 0;
+    in->failed = 0;
     if (bashos_pax_excluded(w, path)) { free(path); return 0; }
     if ((w->dereference || w->dereference_operands ? stat : lstat)(path, &st) < 0) {
-        builtin_error("%s: Cannot stat: %s", path, strerror(errno)); free(path); return 1;
+        tar_failed_read(w, in, "stat", path, errno); free(path); return in->failed;
     }
     if (!S_ISDIR(st.st_mode)) {
         if (!in->have_prev || tar_changed(&st, &in->prev)) rc = bashos_pax_write_member_context(out, path, w);
@@ -483,6 +508,9 @@ static int tar_incr_operand(FILE *out, const char *operand, struct tar_incr *in,
     }
     struct tar_tree t = { .root = path };
     rc = tar_walk(&t, path, &st, -1, in, w);
+    /* An operand directory that cannot be read: GNU tar reports it a
+       second time, when it would have dumped it. */
+    if (rc == 2) { tar_failed_read(w, in, "open", path, errno); rc = 0; }
     if (!rc) rc = tar_renames(&t, w);
     for (size_t i = 0; i < t.n && !rc; i++) {
         struct tar_node *node = &t.v[i];
@@ -515,7 +543,8 @@ static int tar_incr_operand(FILE *out, const char *operand, struct tar_incr *in,
             if (t.v[i].e[j].code != 'Y') continue;
             char *child = tar_join(t.v[i].path, t.v[i].e[j].name);
             if (!child) { builtin_error("out of memory"); rc = 1; break; }
-            if (bashos_pax_write_member_context(out, child, w)) rc = 1;
+            /* A member that fails is reported; the others are still dumped. */
+            if (bashos_pax_write_member_context(out, child, w)) in->failed = 1;
             free(child);
         }
     w->no_recurse = saved_no_recurse;
@@ -524,7 +553,7 @@ static int tar_incr_operand(FILE *out, const char *operand, struct tar_incr *in,
         free(t.v[i].e); free(t.v[i].path); free(t.v[i].ren);
     }
     free(t.v); free(path);
-    return rc;
+    return rc ? rc : in->failed;
 }
 
 /* --owner=NAME[:UID] / --group=NAME[:GID] on create: the archived owner.
@@ -574,6 +603,29 @@ static int tar_set_format(struct bashos_pax_write_context *writer, const char *n
 
 /* -b N (blocks of 512 bytes) or --record-size=BYTES (BYTES_FORM): the
    archive's record size, as GNU tar checks it. */
+/* --warning=KEYWORD: GNU tar's keywords, each also as no-KEYWORD. Only
+   failed-read (and all/none) changes what this tar says: whether
+   --ignore-failed-read's warnings are printed. */
+static int tar_set_warning(struct bashos_pax_write_context *w, const char *value)
+{
+    static const char *const words[] = { "all", "alone-zero-block", "bad-dumpdir", "cachedir",
+        "contiguous-cast", "file-changed", "file-ignored", "file-removed", "file-shrank",
+        "file-unchanged", "filename-with-nuls", "ignore-archive", "ignore-newer", "new-directory",
+        "rename-directory", "symlink-cast", "timestamp", "unknown-cast", "unknown-keyword", "xdev",
+        "decompress-program", "existing-file", "xattr-write", "record-size", "failed-read",
+        "missing-zero-blocks", "verbose", NULL };
+    if (!strcmp(value, "none") || !strcmp(value, "no-all") || !strcmp(value, "no-failed-read")) {
+        w->quiet_failed_read = 1; return 0;
+    }
+    if (!strcmp(value, "all") || !strcmp(value, "failed-read")) { w->quiet_failed_read = 0; return 0; }
+    const char *k = strncmp(value, "no-", 3) ? value : value + 3;
+    for (size_t i = 0; words[i]; i++) if (!strcmp(k, words[i])) return 0;
+    builtin_error("invalid argument '%s' for '--warning'", value);
+    fputs("Valid arguments are:\n", stderr);
+    for (size_t i = 0; words[i]; i++) fprintf(stderr, "  - '%s'\n", words[i]);
+    return -1;
+}
+
 static int tar_set_record(size_t *record, const char *value, int bytes_form)
 {
     char *end; errno = 0;
@@ -843,6 +895,12 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && !strcmp(w, "--anchored")) { names_unanchored = 0; continue; }
         else if (!end_options && !strcmp(w, "--ignore-zeros")) { read_options.ignore_zeros = 1; continue; }
         else if (!end_options && !strcmp(w, "--ignore-failed-read")) { writer.ignore_failed_read = 1; continue; }
+        else if (!end_options && (!strcmp(w, "--warning") || !strncmp(w, "--warning=", 10))) {
+            if (w[9] == '=') value = w + 10;
+            else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
+            if (tar_set_warning(&writer, value) < 0) { rc = 2; goto done; }
+            continue;
+        }
         else if (!end_options && !strcmp(w, "--keep-directory-symlink")) { read_options.keep_directory_symlink = 1; continue; }
         else if (!end_options && (!strcmp(w, "--quoting-style") || !strncmp(w, "--quoting-style=", 16))) {
             if (w[15] == '=') value = w + 16;

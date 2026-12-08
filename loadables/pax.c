@@ -3404,6 +3404,11 @@ static int write_member_follow(FILE *out, const char *path, struct bashos_pax_wr
     struct stat st;
     if(member_excluded(ctx, path)) return 0;
     if((follow ? stat : lstat)(path, &st) < 0){
+        /* tar --ignore-failed-read: GNU's warning (unless quieted), status 0. */
+        if(ctx->tar_words && ctx->ignore_failed_read){
+            if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot stat: %s", path, strerror(errno));
+            return 0;
+        }
         if(ctx->pax_words) builtin_error("Unable to access %s: %s", path, strerror(errno));
         else builtin_error(ctx->tar_words ? "%s: Cannot stat: %s" : "%s: %s", path, strerror(errno));
         return 1;
@@ -3610,6 +3615,27 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     if(numext && fmt == BASHOS_PAX_FMT_V7 && !skip_header){
         builtin_error("%s: value out of range for the v7 format; not dumped", path); free(extra); return 1;
     }
+    /* tar: GNU tar opens a directory or a regular file (not a hard link to
+       one already stored) before its header or -v line, so one it cannot
+       read is left out altogether (a directory even with --no-recursion). */
+    DIR *pre_d = NULL;
+    FILE *pre_in = NULL;
+    if(ctx->tar_words && !skip_header && (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))){
+        int linked = 0;
+        for(struct bashos_pax_hardlink *entry = ctx->links; entry && !linked; entry = entry->next)
+            linked = entry->device == st.st_dev && entry->inode == st.st_ino;
+        if(S_ISDIR(st.st_mode)) pre_d = opendir(path);
+        else if(!linked) pre_in = fopen(path, "rb");
+        if(S_ISDIR(st.st_mode) ? !pre_d : !linked && !pre_in){
+            int err = errno;
+            free(extra);
+            if(ctx->ignore_failed_read){
+                if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot open: %s", path, strerror(err));
+                return 0;
+            }
+            builtin_error("%s: Cannot open: %s", path, strerror(err)); return 1;
+        }
+    }
     hdr_incremental = ctx->incremental;
     if(!skip_header) ctx->written++;
     if(ctx->verbose_out && !skip_header){
@@ -3619,18 +3645,20 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     }
 
     if(S_ISDIR(st.st_mode)){
+        DIR *d = pre_d;
         if(!skip_header){
-            if(emit_ext(ctx, out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra, el, tl) < 0){ free(extra); return 1; }
-            hdr_format = fmt;
-            if(write_header(out, stored_path, &st, '5', NULL) < 0){ free(extra); return 1; }
+            if(emit_ext(ctx, out, fmt, named, need_path_ext, NULL, 0, &st, numext, extra, el, tl) < 0 ||
+               (hdr_format = fmt, write_header(out, stored_path, &st, '5', NULL) < 0)){
+                free(extra); if(d) closedir(d); return 1;
+            }
         }
         free(extra);
-        if(ctx->no_recurse) return 0;
+        if(ctx->no_recurse){ if(d) closedir(d); return 0; }
         if(ctx->one_fs){
             if(!ctx->one_fs_have){ ctx->one_fs_dev = st.st_dev; ctx->one_fs_have = 1; }
-            else if(stp->st_dev != ctx->one_fs_dev) return 0;
+            else if(stp->st_dev != ctx->one_fs_dev){ if(d) closedir(d); return 0; }
         }
-        DIR *d = opendir(path);
+        if(!d) d = opendir(path);
         if(!d){
             if(ctx->tar_words && ctx->ignore_failed_read){
                 if(!ctx->quiet_failed_read) builtin_error("%s: Warning: Cannot open: %s", path, strerror(errno));
@@ -3724,7 +3752,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         return rc;
     }
 
-    FILE *in = fopen(path, "rb");
+    FILE *in = pre_in ? pre_in : fopen(path, "rb");
     if(!in){
         /* GNU tar's wording; --ignore-failed-read makes it a warning (a5-087). */
         if(ctx->tar_words && ctx->ignore_failed_read){
