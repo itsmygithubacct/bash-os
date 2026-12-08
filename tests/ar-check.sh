@@ -574,5 +574,40 @@ if command -v cc >/dev/null 2>&1 && [[ -x $GNU ]]; then
   fi
 fi
 
+# --- A failed write leaves the archive as it was: the archive is written to
+# a temporary file in its directory, which replaces it (keeping its mode,
+# and its inode when it is reached through a symbolic link or has other
+# links) only once complete. ulimit -f stops the write part way, as a full
+# disk would; with SIGXFSZ ignored the write fails with EFBIG.
+w=$d/fsz; mkdir -p "$w"
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"A" * 20000); open(sys.argv[2], "wb").write(b"N" * 12000)' \
+  "$w/big.o" "$w/new.o"
+for kind in plain hardlink symlink; do
+  rm -f "$w"/*.a "$w"/st?????? "$w/before"
+  ( cd "$w" && "$BX" -c 'PATH=; ar rc l.a big.o' )
+  tgt=$w/l.a
+  case $kind in
+    hardlink) ln "$w/l.a" "$w/l2.a" ;;
+    symlink) mv "$w/l.a" "$w/real.a"; ln -s real.a "$w/l.a"; tgt=$w/real.a ;;
+  esac
+  chmod 640 "$tgt"; cp -p "$tgt" "$w/before"; ino=$(stat -c %i "$tgt")
+  ( cd "$w" && trap '' XFSZ && ulimit -f 30 && "$BX" -c 'PATH=; ar r l.a new.o' ) >/dev/null 2>"$w/err"; rc=$?
+  left=$(cd "$w" && echo st??????)
+  [[ $rc == 1 && $left == 'st??????' && $(stat -c %a "$tgt") == 640 ]] && cmp -s "$tgt" "$w/before" \
+    && grep -q 'write error' "$w/err" \
+    && ok "[$kind] ar r over the file size limit fails; the archive is unchanged, no temporary file" \
+    || no "[$kind] limited ar r: rc=$rc left=$left mode=$(stat -c %a "$tgt") err=$(cat "$w/err")"
+  ( cd "$w" && "$BX" -c 'PATH=; ar r l.a new.o' ) >/dev/null 2>&1; rc=$?
+  got=$(cd "$w" && "$BX" -c 'PATH=; echo $(ar t l.a)')
+  keep=yes
+  case $kind in
+    hardlink) [[ $(stat -c %i "$w/l.a") == "$ino" && $(stat -c %h "$w/l.a") == 2 ]] || keep=no ;;
+    symlink) [[ -L $w/l.a && $(stat -c %i "$tgt") == "$ino" ]] || keep=no ;;
+  esac
+  [[ $rc == 0 && $got == 'big.o new.o' && $(stat -c %a "$tgt") == 640 && $keep == yes ]] \
+    && ok "[$kind] ar r then succeeds and keeps the archive's mode and links" \
+    || no "[$kind] ar r: rc=$rc members='$got' mode=$(stat -c %a "$tgt") links kept=$keep"
+done
+
 echo "ar-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

@@ -14,6 +14,8 @@
  * Every operation loads the archive into memory, changes it and writes it
  * back: d, m, p, q, r, s, t, x with the a/b/i, c, D/U, N, o, O, P, S, T,
  * u and v modifiers, thin archives, @FILE arguments and MRI scripts (-M).
+ * The archive is written to a temporary file in its directory and moved
+ * into place only once the whole write has succeeded.
  *
  * Deliberate difference from GNU ar 2.44: T (or --thin) with d, m, m with
  * c or s on a normal archive with members is refused with "Cannot convert
@@ -583,6 +585,90 @@ static int put_hdr(FILE *out, const char *name, long mtime, long uid, long gid,
     return 0;
 }
 
+/* Archives are written to a temporary file in the archive's directory
+   ("stXXXXXX", as GNU ar names it) that is flushed and synced before it
+   replaces the archive, so a failed write leaves the archive as it was. */
+struct ar_out { FILE *f; char *tmp; const char *path; };
+
+static int out_open(struct ar_out *w, const char *path) {
+    char *dir = dir_prefix(path);
+    int fd = -1;
+    memset(w, 0, sizeof *w);
+    w->path = path;
+    /* An archive that cannot be written is refused before anything else. */
+    if (access(path, W_OK) < 0 && errno != ENOENT) {
+        builtin_error("%s: %s", path, strerror(errno)); free(dir); return -1;
+    }
+    if (!dir || asprintf(&w->tmp, "%sstXXXXXX", dir) < 0) {
+        w->tmp = NULL; builtin_error("out of memory"); free(dir); return -1;
+    }
+    free(dir);
+    if ((fd = mkstemp(w->tmp)) < 0 || !(w->f = fdopen(fd, "wb"))) {
+        builtin_error("%s: %s", w->tmp, strerror(errno));
+        if (fd >= 0) { close(fd); unlink(w->tmp); }
+        free(w->tmp); w->tmp = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+/* Drop the temporary file; the archive is untouched. */
+static void out_abort(struct ar_out *w) {
+    if (w->f) fclose(w->f);
+    if (w->tmp) { unlink(w->tmp); free(w->tmp); }
+    memset(w, 0, sizeof *w);
+}
+
+/* Copy the finished temporary file into the archive in place, for an
+   archive reached through a symbolic link or with other hard links, which
+   keep pointing at it (GNU ar's smart_rename copies in every case). */
+static int copy_into(int from, const char *path) {
+    char buf[65536];
+    ssize_t n;
+    int to = open(path, O_WRONLY | O_TRUNC);
+    if (to < 0 || lseek(from, 0, SEEK_SET) < 0) { if (to >= 0) close(to); return -1; }
+    while ((n = read(from, buf, sizeof buf)) > 0)
+        for (ssize_t done = 0; done < n; ) {
+            ssize_t k = write(to, buf + done, (size_t)(n - done));
+            if (k < 0) { if (errno == EINTR) continue; close(to); return -1; }
+            done += k;
+        }
+    if (n < 0 || fsync(to) < 0) { close(to); return -1; }
+    return close(to);
+}
+
+/* Finish: check every write, sync, and put the file in place with the
+   archive's mode (a new archive gets 0666 less the umask). Returns 0, or
+   -1 after a diagnostic with the temporary file removed. */
+static int out_commit(struct ar_out *w, int bad) {
+    struct stat st, lst;
+    int fd = fileno(w->f), have = stat(w->path, &st) == 0;
+    if (!bad && (fflush(w->f) != 0 || ferror(w->f) || fsync(fd) < 0)) {
+        builtin_error("%s: write error", w->path); bad = 1;
+    }
+    if (!bad) {
+        mode_t mode;
+        if (have) mode = st.st_mode & 07777;
+        else { mode_t um = umask(0); umask(um); mode = 0666 & ~um; }
+        if (fchmod(fd, mode) < 0) { builtin_error("%s: %s", w->tmp, strerror(errno)); bad = 1; }
+        else if (have) (void)!fchown(fd, st.st_uid, st.st_gid);
+    }
+    if (bad) { out_abort(w); return -1; }
+    if (have && lstat(w->path, &lst) == 0 && (S_ISLNK(lst.st_mode) || lst.st_nlink > 1)) {
+        int rc = copy_into(fd, w->path);
+        if (rc < 0) builtin_error("%s: %s", w->path, strerror(errno));
+        out_abort(w);
+        return rc < 0 ? -1 : 0;
+    }
+    int closed = fclose(w->f);
+    w->f = NULL;
+    if (closed != 0) { builtin_error("%s: write error", w->path); out_abort(w); return -1; }
+    if (rename(w->tmp, w->path) < 0) { builtin_error("%s: %s", w->path, strerror(errno)); out_abort(w); return -1; }
+    free(w->tmp);
+    w->tmp = NULL;
+    return 0;
+}
+
 /* Write the archive: `/` index (when wanted and there are symbols), `//`
    long-name table, then the members. Thin archives keep every name in the
    table and store no member bytes. */
@@ -643,8 +729,9 @@ static int arc_save(const char *path, struct arc *a, int want_symtab, int determ
         off += (long)sizeof(struct ar_hdr);
         if (!a->thin) off += a->v[i].size + (a->v[i].size & 1);
     }
-    FILE *out = fopen(path, "wb");
-    if (!out) { builtin_error("%s: %s", path, strerror(errno)); goto out; }
+    struct ar_out w;
+    if (out_open(&w, path) < 0) goto out;
+    FILE *out = w.f;
     fputs(a->thin ? "!<thin>\n" : AR_MAGIC, out);
     int bad = 0;
     if (sv.n && write_symtab_member(out, &sv, offsets, deterministic) < 0) bad = 1;
@@ -660,9 +747,7 @@ static int arc_save(const char *path, struct arc *a, int want_symtab, int determ
         if (m->size) fwrite(m->data, 1, (size_t)m->size, out);
         if (m->size & 1) fputc('\n', out);
     }
-    if (ferror(out)) { if (!bad) builtin_error("%s: write error", path); bad = 1; }
-    if (fclose(out) != 0 && !bad) { builtin_error("%s: write error", path); bad = 1; }
-    rc = bad ? -1 : 0;
+    rc = out_commit(&w, bad);
 out:
     symvec_free(&sv);
     free(offsets); free(strtab); free(fields);
@@ -1027,12 +1112,10 @@ static int update_skips(const struct arc *a, const char *file, const struct opts
 /* GNU ar keeps the empty archive it created when it then has nothing to
    change. */
 static int write_empty(const char *path) {
-    FILE *f = fopen(path, "wb");
-    if (!f) { builtin_error("%s: %s", path, strerror(errno)); return -1; }
-    int bad = fputs(AR_MAGIC, f) == EOF;
-    if (fclose(f) != 0) bad = 1;
-    if (bad) { builtin_error("%s: write error", path); return -1; }
-    return 0;
+    struct ar_out w;
+    if (out_open(&w, path) < 0) return -1;
+    fputs(AR_MAGIC, w.f);
+    return out_commit(&w, 0);
 }
 
 /* d, m, q and r, as GNU ar's open_inarch, delete_members, move_members and
