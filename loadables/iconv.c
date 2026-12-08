@@ -14,8 +14,9 @@
  * aliases, built in; any other charset the C library's iconv(3) can read
  * (KOI8-R, ISO-8859-5, CP866, EUC-JP, GB18030, BIG5, EUC-KR, ...) goes
  * through it one character at a time, and a charset the library reads but
- * cannot write (musl: GB18030, BIG5, EUC-KR) is written from a table
- * inverted from its decoder. UTF-16, UCS-2 and UTF-32 input without a byte order mark is
+ * cannot write (musl: GB18030, GBK, GB2312, BIG5, EUC-KR) is written from a table
+ * inverted from its decoder. GBK (CP936) and GB2312 (EUC-CN) are cut down
+ * to glibc's tables, with the euro at 80 in GBK. UTF-16, UCS-2 and UTF-32 input without a byte order mark is
  * read little-endian, the host order glibc assumes on these targets. Names compare without case. FROM and TO default to the locale's
  * charset.
  *
@@ -50,6 +51,7 @@
 #include "shim-prog-name.h"
 #include "iconv-sjis.h"
 #include "iconv-sbcs.h"
+#include "iconv-cjk.h"
 #include "base64-codec.h"
 
 enum { CS_UTF7, CS_UTF8, CS_ASCII, CS_LATIN1, CS_LATIN9, CS_CP1252, CS_UTF16, CS_UTF16LE,
@@ -280,6 +282,7 @@ typedef struct {
     int iso_out;                 /* ISO-2022 output set: 0 ASCII, else shifted */
     unsigned in_carry, out_carry, high_surrogate;
     FILE *out;
+    int from_kind, to_kind;      /* CS_LIBC: BIC_K_* where glibc differs */
     int failed;                  /* a character was dropped or invalid */
     unsigned long long consumed; /* input bytes handled, across files */
     char from_name[64], to_name[64];   /* CS_LIBC charset names */
@@ -287,6 +290,71 @@ typedef struct {
                                     TO decoder checking inverted codes */
     const uint32_t *rev;         /* CS_LIBC TO without a libc encoder */
 } bic_state;
+
+/* glibc names the C library (musl) does not know, for charsets it does. */
+static const struct { const char *alias, *name; } bic_libc_aliases[] = {
+    { "CP936", "GBK" }, { "MS936", "GBK" }, { "WINDOWS-936", "GBK" }, { "GB13000", "GBK" },
+    { "EUC-CN", "GB2312" }, { "EUCCN", "GB2312" }, { "CSGB2312", "GB2312" }, { "CN-GB", "GB2312" },
+};
+
+/* C library charsets whose tables are adjusted to glibc's. */
+enum { BIC_K_NONE, BIC_K_GBK, BIC_K_GB2312 };
+
+static int
+bic_libc_kind (const char *name)
+{
+    char k[16];
+    size_t n = 0;
+    /* musl matches names without case and without punctuation. */
+    for (; *name; name++) {
+        char c = *name >= 'A' && *name <= 'Z' ? (char) (*name + 32) : *name;
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z'))) continue;
+        if (n == sizeof k - 1) return BIC_K_NONE;
+        k[n++] = c;
+    }
+    k[n] = '\0';
+    if (!strcmp (k, "gbk")) return BIC_K_GBK;
+    if (!strcmp (k, "gb2312")) return BIC_K_GB2312;
+    return BIC_K_NONE;
+}
+
+static int
+bic_u16_cmp (const void *a, const void *b)
+{
+    return (int) *(const uint16_t *) a - (int) *(const uint16_t *) b;
+}
+
+/* glibc's GBK and GB2312 are subsets of the C library's GB18030-based
+   tables: a code the C library maps into the private use area, or one in
+   the reject lists, is undefined; and glibc's GB2312 maps A1A4 and A1AA to
+   U+30FB and U+2015. Returns 1 when CODE is undefined, else adjusts *CP. */
+static int
+bic_gb_fix (int kind, unsigned code, uint32_t *cp)
+{
+    uint16_t key = (uint16_t) code;
+    int gbk = kind == BIC_K_GBK;
+    if (*cp >= 0xE000 && *cp < 0xF900) return 1;
+    if (bsearch (&key, gbk ? bic_gbk_reject : bic_gb2312_reject,
+                 gbk ? sizeof bic_gbk_reject / sizeof bic_gbk_reject[0]
+                     : sizeof bic_gb2312_reject / sizeof bic_gb2312_reject[0],
+                 sizeof key, bic_u16_cmp))
+        return 1;
+    if (!gbk && code == 0xA1A4) *cp = 0x30FB;
+    if (!gbk && code == 0xA1AA) *cp = 0x2015;
+    return 0;
+}
+
+/* The length of the bad character at P as glibc's GBK and EUC-CN decoders
+   judge it, which -c drops: both bytes when the lead and trail byte are in
+   range but name no character, else the lead byte alone. */
+static size_t
+bic_gb_bad_len (int kind, const unsigned char *p, size_t n)
+{
+    if (n < 2) return 1;
+    if (kind == BIC_K_GBK)
+        return p[0] >= 0x81 && p[0] <= 0xFE && p[1] >= 0x40 && !(p[0] == 0xFE && p[1] > 0xA0) ? 2 : 1;
+    return p[1] >= 0xA1 && ((p[0] >= 0xA1 && p[0] <= 0xFE) || p[0] == 0x8E || p[0] == 0x8F) ? 2 : 1;
+}
 
 /* Charsets the C library's iconv(3) may provide beyond the built-in tables
    (the Cyrillic, Greek, Baltic and CJK sets glibc and musl share); -l lists
@@ -335,7 +403,7 @@ static uint32_t *bic_rev_table;
 static char bic_rev_name[64];
 
 static const uint32_t *
-bic_libc_rev_build (const char *name)
+bic_libc_rev_build (const char *name, int kind)
 {
     if (bic_rev_table && !strcmp (bic_rev_name, name)) return bic_rev_table;
     iconv_t cd = iconv_open ("UTF-32LE", name);
@@ -354,6 +422,7 @@ bic_libc_rev_build (const char *name)
         for (unsigned c = 0x40; c < 0xFF; c++) {
             b[1] = (unsigned char) c;
             cp = bic_libc_decode_whole (cd, b, 2);
+            if (cp < 0x10000 && kind != BIC_K_NONE && bic_gb_fix (kind, l << 8 | c, &cp)) continue;
             if (cp < 0x10000 && !t[cp]) t[cp] = l << 8 | c;
         }
         /* Four-byte form LEAD 30-39 81-FE 30-39 for the BMP (leads 81-84). */
@@ -367,6 +436,8 @@ bic_libc_rev_build (const char *name)
                 }
     }
     iconv_close (cd);
+    /* glibc's GBK (Windows code page 936) has the euro at 80. */
+    if (kind == BIC_K_GBK) t[0x20AC] = 0x80;
     free (bic_rev_table);
     bic_rev_table = t;
     snprintf (bic_rev_name, sizeof bic_rev_name, "%s", name);
@@ -399,7 +470,7 @@ bic_libc_rev_encode (bic_state *st, uint32_t cp, unsigned char *b)
 }
 
 static int
-bic_lookup (const char *spec, int *cs, int *translit, int *ignore, char *libc_name)
+bic_lookup (const char *spec, int *cs, int *translit, int *ignore, char *libc_name, int *kind)
 {
     char name[64];
     size_t n = strcspn (spec, "/");
@@ -420,9 +491,15 @@ bic_lookup (const char *spec, int *cs, int *translit, int *ignore, char *libc_na
     }
     for (size_t i = 0; i < sizeof bic_names / sizeof bic_names[0]; i++)
         if (!strcasecmp (name, bic_names[i].name)) { *cs = bic_names[i].cs; return 0; }
+    for (size_t i = 0; i < sizeof bic_libc_aliases / sizeof bic_libc_aliases[0]; i++)
+        if (!strcasecmp (name, bic_libc_aliases[i].alias)) {
+            snprintf (name, sizeof name, "%s", bic_libc_aliases[i].name);
+            break;
+        }
     if (libc_name && bic_libc_usable (name)) {
         memcpy (libc_name, name, strlen (name) + 1);
         *cs = CS_LIBC;
+        *kind = bic_libc_kind (name);
         return 0;
     }
     return -1;
@@ -794,6 +871,7 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         return 0;
     }
     case CS_LIBC: {
+        if (st->from_kind == BIC_K_GBK && p[0] == 0x80) { *cp = 0x20AC; *used = 1; return 0; }
         /* One character per call: a four-byte output buffer makes iconv
            stop after a single code point. */
         unsigned char o[4];
@@ -805,10 +883,17 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         *used = n - il;
         if (ol == 0) {
             *cp = (uint32_t) o[0] | (uint32_t) o[1] << 8 | (uint32_t) o[2] << 16 | (uint32_t) o[3] << 24;
+            if ((st->from_kind == BIC_K_GBK || st->from_kind == BIC_K_GB2312) && *used == 2
+                && bic_gb_fix (st->from_kind, (unsigned) p[0] << 8 | p[1], cp)) {
+                *used = bic_gb_bad_len (st->from_kind, p, n);
+                return 1;
+            }
             return 0;
         }
         if (*used) return 3;   /* shift sequence */
         if (r == (size_t) -1 && e == EINVAL) return 2;
+        if (st->from_kind == BIC_K_GBK || st->from_kind == BIC_K_GB2312)
+            *used = bic_gb_bad_len (st->from_kind, p, n);
         return 1;
     }
     case CS_CP1252:
@@ -904,7 +989,7 @@ bic_convert (bic_state *st, const unsigned char *p, size_t n)
         if (d == 1) {
             if (st->omit || st->ignore) {
                 st->failed = 1;
-                i += st->from == CS_UTF7 && used ? used : 1;
+                i += used ? used : 1;   /* UTF-7, GBK: the whole bad sequence */
                 continue;
             }
             fflush (st->out);
@@ -967,14 +1052,18 @@ static void
 bic_list (void)
 {
     enum { NB = sizeof bic_names / sizeof bic_names[0],
-           NL = sizeof bic_libc_names / sizeof bic_libc_names[0] };
-    const char *names[NB + NL];
+           NL = sizeof bic_libc_names / sizeof bic_libc_names[0],
+           NA = sizeof bic_libc_aliases / sizeof bic_libc_aliases[0] };
+    const char *names[NB + NL + NA];
     size_t N = 0;
     for (size_t i = 0; i < NB; i++)
         names[N++] = bic_names[i].name;
     for (size_t i = 0; i < NL; i++)
         if (bic_libc_usable (bic_libc_names[i]))
             names[N++] = bic_libc_names[i];
+    for (size_t i = 0; i < NA; i++)
+        if (bic_libc_usable (bic_libc_aliases[i].name))
+            names[N++] = bic_libc_aliases[i].alias;
     qsort (names, N, sizeof names[0], bic_name_cmp);
     if (!isatty (fileno (stdout))) {
         for (size_t i = 0; i < N; i++)
@@ -1084,8 +1173,8 @@ iconv_builtin (WORD_LIST *list)
     bic_state st;
     memset (&st, 0, sizeof st);
     st.dcd = st.ecd = st.probe = st.rcd = (iconv_t) -1;
-    int bad_from = bic_lookup (from, &st.from, NULL, NULL, st.from_name) < 0;
-    int bad_to = bic_lookup (to, &st.to, &st.translit, &st.ignore, st.to_name) < 0;
+    int bad_from = bic_lookup (from, &st.from, NULL, NULL, st.from_name, &st.from_kind) < 0;
+    int bad_to = bic_lookup (to, &st.to, &st.translit, &st.ignore, st.to_name, &st.to_kind) < 0;
     if (!bad_from && st.from == CS_LIBC
         && (st.dcd = iconv_open ("UTF-32LE", st.from_name)) == (iconv_t) -1)
         bad_from = 1;
@@ -1096,7 +1185,7 @@ iconv_builtin (WORD_LIST *list)
         bad_from = 1;
     if (!bad_to && st.to == CS_ISO2022KR) {
         st.rcd = iconv_open ("UTF-32LE", "EUC-KR");
-        if (st.rcd != (iconv_t) -1) st.rev = bic_libc_rev_build ("EUC-KR");
+        if (st.rcd != (iconv_t) -1) st.rev = bic_libc_rev_build ("EUC-KR", BIC_K_NONE);
         if (!st.rev) bad_to = 1;
     }
     if (!bad_to && st.to == CS_LIBC) {
@@ -1105,7 +1194,7 @@ iconv_builtin (WORD_LIST *list)
         if (st.ecd == (iconv_t) -1 || st.probe == (iconv_t) -1) {
             /* No libc encoder: invert the decoder. */
             st.rcd = iconv_open ("UTF-32LE", st.to_name);
-            if (st.rcd != (iconv_t) -1) st.rev = bic_libc_rev_build (st.to_name);
+            if (st.rcd != (iconv_t) -1) st.rev = bic_libc_rev_build (st.to_name, st.to_kind);
             if (!st.rev) bad_to = 1;
         }
     }

@@ -7,7 +7,8 @@
     "r86-a3-007: --usage is the short synopsis and -? is --help, both status 0.",
     "r78-a1-012: Cyrillic and CJK legacy charsets through the C library iconv.",
     "r97-a5-005: MACINTOSH and the EBCDIC code pages IBM037, IBM500, IBM1047 and EBCDIC-US, built in.",
-    "r98-a5-006: IBM852, MAC-UK (MACCYRILLIC), IBM273 and ISO-2022-KR, built in."
+    "r98-a5-006: IBM852, MAC-UK (MACCYRILLIC), IBM273 and ISO-2022-KR, built in.",
+    "r98-a5-007: GBK (CP936) and GB2312 (EUC-CN) as glibc's tables, euro at 80 in GBK."
   ],
   "exclusions": [
     "Only diagnostics are covered here; the reviewed suite in suites/ covers ordinary operation."
@@ -90,6 +91,18 @@
         "od"
       ],
       "script": "printf '\\305\\201\\303\\263d\\305\\272\\n' > pl\nfor cs in IBM852 CP852 852; do iconv -f UTF-8 -t $cs pl > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nprintf '\\320\\234\\320\\270\\321\\200 \\320\\201\\322\\220\\n' > ru\nfor cs in MAC-UK MACCYRILLIC MAC-CYRILLIC; do iconv -f UTF-8 -t $cs ru > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nprintf 'Gr\\303\\274\\303\\237e [x]\\n' > de\nfor cs in IBM273 CP273 CSIBM273; do iconv -f UTF-8 -t $cs de > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nprintf 'a\\355\\225\\234\\352\\265\\255b\\n\\355\\225\\234\\342\\202\\254' > ko\nfor cs in ISO-2022-KR CSISO2022KR ISO2022KR; do iconv -f UTF-8 -t $cs ko > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; echo; done\nprintf '' | iconv -f UTF-8 -t ISO-2022-KR | od -An -tx1\nprintf '\\355\\225\\234\\303\\251b' > bad\nrc=0; iconv -f UTF-8 -t ISO-2022-KR bad > o1 || rc=$?; od -An -tx1 o1; echo \"rc=$rc\"\nrc=0; iconv -c -f UTF-8 -t ISO-2022-KR bad > o2 || rc=$?; od -An -tx1 o2; echo \"rc=$rc\"\nprintf '\\033$)C\\016GQ\\nGQ\\017' > nl\nrc=0; iconv -f ISO-2022-KR -t UTF-8 nl || rc=$?; echo \" rc=$rc\"\nnames=$(iconv -l)\nwhile IFS= read -r l; do case $l in IBM852//|CP852//|MAC-UK//|MACCYRILLIC//|IBM273//|CP273//|ISO-2022-KR//|CSISO2022KR//) echo \"$l\";; esac; done <<< \"$names\"",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "r98-gbk-cp936-euro",
+      "kind": "parity",
+      "purpose": "r98-a5-007: GBK writes and reads the euro as 80, rejects A2 E3 and the codes glibc leaves undefined, -c drops a bad pair whole, and CP936, MS936, WINDOWS-936, GB13000 and the EUC-CN names work and list in -l, as in glibc.",
+      "requires": [
+        "iconv",
+        "od"
+      ],
+      "script": "printf 'a\\342\\202\\254\\344\\270\\255\\n' > in\nfor cs in GBK CP936 MS936 WINDOWS-936 GB13000; do iconv -f UTF-8 -t $cs in > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs; done\nprintf 'a\\242\\343b' > a2e3\nrc=0; iconv -f GBK -t UTF-8 a2e3 || rc=$?; echo \" rc=$rc\"\nrc=0; iconv -c -f GBK -t UTF-8 a2e3 || rc=$?; echo \" rc=$rc\"\nprintf '\\241\\244\\241\\252\\n' > gb\nfor cs in GB2312 EUC-CN; do iconv -f $cs -t UTF-8 gb; iconv -f GBK -t UTF-8 gb; done\nprintf '\\342\\202\\254' > eur\nrc=0; iconv -f UTF-8 -t GB2312 eur || rc=$?; echo \"rc=$rc\"\niconv -f UTF-8 -t EUC-CN//TRANSLIT eur; echo\nnames=$(iconv -l)\nwhile IFS= read -r l; do case $l in GBK//|CP936//|MS936//|WINDOWS-936//|GB13000//|EUC-CN//|CN-GB//) echo \"$l\";; esac; done <<< \"$names\"",
       "expected_status": 0,
       "stderr": "nonempty"
     }
