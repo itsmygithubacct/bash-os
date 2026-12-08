@@ -39,5 +39,16 @@ check 'base32 of 256 KiB matches GNU' d34b9bfa869fef6a870e9ee4929707da4483d3f967
 (( ms < 3000 )) && ok "base32 256 KiB in ${ms} ms" || no "base32 256 KiB took ${ms} ms"
 "$bash" --noprofile --norc -c 'enable binhex; binhex -d -e base32 out.b32' | cmp -s - in.dat \
   && ok 'base32 decode round trip' || no 'base32 decode round trip'
+
+# A write error stops the codec at once (status 1), also on endless input;
+# every run is bounded by timeout (124 would be a hang).
+T() { timeout -k 2 10 "$bash" --noprofile --norc -c "enable binhex 2>/dev/null; $1" 2>/dev/null; echo "rc=$?"; }
+check '-e base64 from /dev/zero to /dev/full: status 1' 'rc=1' "$(T 'binhex -e base64 </dev/zero >/dev/full')"
+check '-e base16 from /dev/zero to /dev/full: status 1' 'rc=1' "$(T 'binhex -e base16 </dev/zero >/dev/full')"
+check '-d -e base64 from an endless pipe to /dev/full: status 1' 'rc=1' \
+  "$(T 'while :; do echo QUFBQUFBQUFB; done | binhex -d -e base64 >/dev/full')"
+# -v VAR naming a readonly variable fails, as read and printf -v do.
+check '-v on a readonly variable: status 1' 'rc=1 v=7' \
+  "$("$bash" --noprofile --norc -c 'enable binhex; readonly v=7; binhex -v v -n 0 in.dat >/dev/null 2>&1; echo "rc=$? v=$v"')"
 echo "r96-a3-006: $pass passed, $fail failed"
 (( fail == 0 ))
