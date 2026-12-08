@@ -105,6 +105,7 @@ typedef struct {
     int merge;                     /* --merge: 1 merge style, 2 diff3 style */
     const char *output, *reject, *suffix, *origfile;
     int *output_started;           /* -o OUT already holds an earlier file */
+    int *ttyfd;                    /* where answers come from: -2 not yet opened */
     const char *text;              /* the whole patch */
     size_t text_len;
 } bp_opts;
@@ -127,6 +128,104 @@ bp_say (const bp_opts *o, const char *fmt, ...)
     va_start (ap, fmt);
     vfprintf (bp_messages (o), fmt, ap);
     va_end (ap);
+}
+
+/* GNU's ask (): the question goes out with the messages, even under -s,
+   and the reply comes from the terminal, because standard input is usually
+   the patch itself. Outside --posix /dev/tty is only consulted when the
+   messages (standard output, or standard error with -o -) go to a terminal,
+   so someone is there to see the question. Without a terminal the default
+   answer is taken and the question ends with a newline; end of file at the
+   terminal prints EOF. BUF receives the reply's first line. */
+static void bp_ask (const bp_opts *o, char *buf, size_t size, const char *fmt, ...) __attribute__ ((format (printf, 4, 5)));
+
+static void
+bp_ask (const bp_opts *o, char *buf, size_t size, const char *fmt, ...)
+{
+    FILE *m = bp_messages (o);
+    va_list ap;
+    va_start (ap, fmt);
+    vfprintf (m, fmt, ap);
+    va_end (ap);
+    buf[0] = 0;
+    if (*o->ttyfd == -2)
+        *o->ttyfd = o->posix || isatty (fileno (m)) ? open ("/dev/tty", O_RDONLY | O_CLOEXEC) : -1;
+    if (*o->ttyfd < 0) {
+        fputc ('\n', m);
+        fflush (m);
+        return;
+    }
+    fflush (stdout);
+    fflush (m);
+    ssize_t r;
+    while ((r = read (*o->ttyfd, buf, size - 1)) < 0 && errno == EINTR
+           && !interrupt_state && !terminating_signal)
+        ;
+    if (r > 0) {
+        buf[r] = 0;
+        /* Drop the rest of an overlong line so it does not answer the next question. */
+        if ((size_t) r == size - 1 && buf[r - 1] != '\n') {
+            char rest[256];
+            ssize_t k;
+            while ((k = read (*o->ttyfd, rest, sizeof rest)) == (ssize_t) sizeof rest && rest[k - 1] != '\n')
+                ;
+        }
+    } else if (r == 0)
+        fputs ("EOF\n", m);
+    else {
+        /* An interrupt or a read error: no more questions, take the defaults;
+           the shell acts on a pending interrupt once the builtin returns. */
+        if (!interrupt_state && !terminating_signal) {
+            fflush (m);
+            fprintf (stderr, "tty read: %s\n", strerror (errno));
+        } else
+            fputc ('\n', m);
+        close (*o->ttyfd);
+        *o->ttyfd = -1;
+    }
+    fflush (m);
+}
+
+/* GNU's loop for a file it cannot find: ask for a name until one names an
+   existing file, or the user does not answer n to skipping. Returns the name
+   (malloced), or NULL to skip the patch. */
+static char *
+bp_ask_file (const bp_opts *o)
+{
+    char buf[PATH_MAX + 2];
+    for (;;) {
+        bp_ask (o, buf, sizeof buf, "File to patch: ");
+        size_t len = strcspn (buf, "\n");   /* the line as typed, as GNU takes it */
+        if (len) {
+            char *name = strndup (buf, len);
+            struct stat st;
+            if (!name) return NULL;
+            if (stat (name, &st) == 0) return name;
+            int e = errno;
+            fflush (bp_messages (o));
+            fprintf (stderr, "%s: %s\n", name, strerror (e));
+            free (name);
+        }
+        bp_ask (o, buf, sizeof buf, "Skip this patch? [y] ");
+        if (buf[0] != 'n') {
+            bp_say (o, "Skipping patch.\n");
+            return NULL;
+        }
+    }
+}
+
+/* LEAD, then "Assume -R? [n]" (Ignore -R with -R) and "Apply anyway? [n]".
+   Returns 1 to reverse the patch, 0 to apply it as it is, -1 to skip it. */
+static int
+bp_ask_reverse (const bp_opts *o, const char *lead)
+{
+    char buf[64];
+    bp_ask (o, buf, sizeof buf, "%s%s -R? [n] ", lead, o->reverse ? "Ignore" : "Assume");
+    if (buf[0] == 'y') return 1;
+    bp_ask (o, buf, sizeof buf, "Apply anyway? [n] ");
+    if (buf[0] == 'y') return 0;
+    bp_say (o, "Skipping patch.\n");
+    return -1;
 }
 
 static int
@@ -1982,6 +2081,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         if (bn) { free (new); new = NULL; }
     }
     const char *name = NULL;
+    char *asked = NULL;            /* a name given at "File to patch:" */
     int creating = 0, rc = 0;
     int transfer = (f->git_move || f->git_copy) && !o->origfile;
     if (f->git_binary) {
@@ -2029,19 +2129,22 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     int deleting = !creating && !o->origfile
         && (f->new_null || f->git_delete || (bp_is_epoch (f->new_time) && all_empty_new));
     if (deleting && !bp_exists (name ? name : (name = old ? old : new))) {
-        bp_say (o, "The next patch%s would delete the file %s,\nwhich does not exist!  ",
-                o->reverse ? ", when reversed," : "", bp_qname (o, 0, name ? name : ""));
+        /* The question is part of GNU's ask, so -s does not hide it. */
+        int ask = !o->force && !o->batch && !o->forward;
+        if (ask || o->verbosity != BP_QUIET)
+            fprintf (bp_messages (o), "The next patch%s would delete the file %s,\nwhich does not exist!  ",
+                     o->reverse ? ", when reversed," : "", bp_qname (o, 0, name ? name : ""));
+        int answer = o->force ? 0 : o->batch && !o->forward ? 1 : o->forward ? -1 : bp_ask_reverse (o, "");
         if (o->force) bp_say (o, "Applying it anyway.\n");
-        else if (o->batch && !o->forward) {
-            bp_say (o, "%s -R.\n", o->reverse ? "Ignoring" : "Assuming");
-            for (size_t i = 0; i < f->nh; i++) { bp_reverse_hunk (&f->hunks[i]); bp_set_first (&f->hunks[i]); }
-        } else {
-            if (o->forward) bp_say (o, "Skipping patch.\n");
-            else bp_say (o, "%s -R? [n] \nApply anyway? [n] \nSkipping patch.\n", o->reverse ? "Ignore" : "Assume");
+        else if (!ask && answer > 0) bp_say (o, "%s -R.\n", o->reverse ? "Ignoring" : "Assuming");
+        else if (!ask) bp_say (o, "Skipping patch.\n");
+        if (answer < 0) {
             bp_ignored (o, f);
             free (old); free (new);
             return 1;
         }
+        if (answer > 0)
+            for (size_t i = 0; i < f->nh; i++) { bp_reverse_hunk (&f->hunks[i]); bp_set_first (&f->hunks[i]); }
         creating = 1;
     }
     if (!name || !*name || (!creating && !bp_exists (name))) {
@@ -2052,10 +2155,14 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         fprintf (bp_messages (o), "The text leading up to this was:\n");
         bp_show_lead (o, f);
         if (o->batch || o->force) fprintf (bp_messages (o), "No file to patch.  Skipping patch.\n");
-        else fprintf (bp_messages (o), "File to patch: \nSkip this patch? [y] \nSkipping patch.\n");
-        bp_ignored (o, f);
-        free (old); free (new);
-        return 1;
+        else asked = bp_ask_file (o);
+        if (!asked) {
+            bp_ignored (o, f);
+            free (old); free (new);
+            return 1;
+        }
+        name = asked;
+        creating = 0;
     }
 
     bp_target t = { .loose = o->loose };
@@ -2080,26 +2187,29 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     }
     if (!skip && existed && bp_load (name, &t.in, &t.nin, &mode) < 0) {
         builtin_error ("**** Can't open file %s : %s", bp_qname (o, 0, name), strerror (errno));
-        free (old); free (new);
+        free (old); free (new); free (asked);
         return 2;
     }
     const char *dest = o->output ? o->output : transfer ? new : name;
     if (f->new_mode) mode = f->new_mode;
     if (creating && existed && t.nin) {
-        bp_say (o, "The next patch%s would create the file %s,\nwhich already exists!  ",
-                o->reverse ? ", when reversed," : "", bp_qname (o, 0, name));
+        int ask = !o->force && !o->batch && !o->forward;
+        if (ask || o->verbosity != BP_QUIET)
+            fprintf (bp_messages (o), "The next patch%s would create the file %s,\nwhich already exists!  ",
+                     o->reverse ? ", when reversed," : "", bp_qname (o, 0, name));
+        int answer = o->force ? 0 : o->batch && !o->forward ? 1 : o->forward ? -1 : bp_ask_reverse (o, "");
         if (o->force) bp_say (o, "Applying it anyway.\n");
-        else if (o->batch && !o->forward) {
-            bp_say (o, "%s -R.\n", o->reverse ? "Ignoring" : "Assuming");
-            for (size_t i = 0; i < f->nh; i++) { bp_reverse_hunk (&f->hunks[i]); bp_set_first (&f->hunks[i]); }
-            f->new_null = 1;   /* the reversed creation removes the file */
-            creating = 0;
-        } else {
-            if (o->forward) bp_say (o, "Skipping patch.\n");
-            else bp_say (o, "%s -R? [n] \nApply anyway? [n] \nSkipping patch.\n", o->reverse ? "Ignore" : "Assume");
+        else if (!ask && answer > 0) bp_say (o, "%s -R.\n", o->reverse ? "Ignoring" : "Assuming");
+        else if (!ask) bp_say (o, "Skipping patch.\n");
+        if (answer < 0) {
             bp_ignored (o, f);
             rc = 1;
             goto out_noreject;
+        }
+        if (answer > 0) {
+            for (size_t i = 0; i < f->nh; i++) { bp_reverse_hunk (&f->hunks[i]); bp_set_first (&f->hunks[i]); }
+            f->new_null = 1;   /* the reversed creation removes the file */
+            creating = 0;
         }
     }
     if (!skip) {
@@ -2152,8 +2262,19 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                             reversed_now = -1;
                             continue;
                         }
-                        if (o->batch && !o->forward) {
+                        int answer;
+                        if (o->forward) {
+                            bp_say (o, "%s  Skipping patch.\n", what);
+                            answer = -1;
+                        } else if (o->batch) {
                             bp_say (o, "%s  %s -R.\n", what, o->reverse ? "Ignoring" : "Assuming");
+                            answer = 1;
+                        } else {
+                            char lead[64];
+                            snprintf (lead, sizeof lead, "%s  ", what);
+                            answer = bp_ask_reverse (o, lead);
+                        }
+                        if (answer > 0) {
                             reversed_now = 1;
                             mismatch = 1;   /* the forward try failed */
                             where = rwhere;
@@ -2163,8 +2284,11 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                         t.in_offset = saved;
                         bp_reverse_hunk (h);
                         bp_set_first (h);
-                        if (o->forward) bp_say (o, "%s  Skipping patch.\n", what);
-                        else bp_say (o, "%s  %s -R? [n] \nApply anyway? [n] \nSkipping patch.\n", what, o->reverse ? "Ignore" : "Assume");
+                        if (!answer) {
+                            /* "Apply anyway": the hunk is tried as given. */
+                            reversed_now = -1;
+                            continue;
+                        }
                         skip = 1;
                         break;
                     }
@@ -2271,7 +2395,7 @@ out:
 out_noreject:
     for (size_t i = 0; i < t.nin; i++) free (t.in[i].text);
     free (t.in);
-    free (old); free (new);
+    free (old); free (new); free (asked);
     return rc;
 }
 
@@ -2540,7 +2664,7 @@ bp_ed_script (const bp_opts *o)
     }
     free (lines);
     int rc = 0, ofd = -1, backed_up = 0;
-    char *script = NULL, *tmp = NULL;
+    char *script = NULL, *tmp = NULL, *asked = NULL;
     const char *dest = NULL;
     if (!nh) {
         fflush (stdout);
@@ -2550,10 +2674,13 @@ bp_ed_script (const bp_opts *o)
     }
     const char *name = o->origfile;
     if (!name) {
-        fprintf (bp_messages (o), "can't find file to patch at input line 1\n"
-                "File to patch: \nSkip this patch? [y] \nSkipping patch.\n");
-        rc = 1;
-        goto out;
+        fprintf (bp_messages (o), "can't find file to patch at input line 1\n");
+        if (o->batch || o->force) fprintf (bp_messages (o), "No file to patch.  Skipping patch.\n");
+        else name = asked = bp_ask_file (o);
+        if (!name) {
+            rc = 1;
+            goto out;
+        }
     }
     struct stat st;
     int exists = lstat (name, &st) == 0;
@@ -2650,6 +2777,7 @@ out:
     }
     free (tmp);
     free (script);
+    free (asked);
     free (starts);
     free (buf);
     return rc;
@@ -2662,6 +2790,8 @@ patch_builtin (WORD_LIST *list)
     memset (&o, 0, sizeof o);
     int output_started = 0;
     o.output_started = &output_started;
+    int ttyfd = -2;
+    o.ttyfd = &ttyfd;
     o.backup_kind = BOS_BACKUP_EXISTING;
     char *quoted[2] = { NULL, NULL };
     o.quoted = quoted;
@@ -2902,6 +3032,8 @@ patch_builtin (WORD_LIST *list)
         int r = bp_patch_file (&o, &files[i]);
         if (r > rc) rc = r;
         if (r == 2) break;
+        /* ^C at a question: no more files; the shell handles the interrupt. */
+        if (interrupt_state || terminating_signal) { if (!rc) rc = 1; break; }
     }
     if (o.verbosity == BP_VERBOSE && rc < 2) {
         if (files[nfiles - 1].patch_end < text_len) bp_say (&o, "Hmm...  Ignoring the trailing garbage.\n");
@@ -2909,6 +3041,7 @@ patch_builtin (WORD_LIST *list)
     }
     bp_free_files (files, nfiles);
 done:
+    if (ttyfd >= 0) close (ttyfd);
     free (quoted[0]); free (quoted[1]);
     free (o.ifdef_line); free (o.ifndef_line);
     free (text);
