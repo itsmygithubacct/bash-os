@@ -202,5 +202,31 @@ pos_check 'a.o b.o c.o | B c' ra b.o l.a b.o
 pos_check 'a.o b.o c.o | b c' rb b.o l.a b.o
 pos_check 'a.o b.o c.o | B C' r l.a c.o b.o
 
+# --- r on duplicate member names: GNU ar 2.44 puts a replacement after the
+# first member with the old member's name, which may be one this run added
+# (r98-c-001). Setup: [a.o a.o b.o c.o] with bodies a a2 b c, or [a b a b a].
+dup_case(){ # SETUP ARGS... ; prints "order | bodies"
+  local w=$d/dup setup=$1; shift; rm -rf "$w"; mkdir -p "$w/d"
+  printf A > "$w/A"; printf B > "$w/B"; printf D > "$w/d/a.o"
+  "$BX" -c 'PATH=; cd "$1"; q(){ printf "$1" > "$2"; ar q l.a "$2"; }
+    if [[ $2 == abab ]]; then q a a.o; q b b.o; q a a.o; q b b.o; q a a.o
+    else q a a.o; q a2 a.o; q b b.o; q c c.o; fi' _ "$w" "$setup" 2>/dev/null
+  mv "$w/A" "$w/a.o"; mv "$w/B" "$w/b.o"
+  "$BX" -c 'PATH=; cd "$1"; shift; ar "$@" || echo "rc=$?"
+    printf "%s " $(ar t l.a); printf "| %s" "$(ar p l.a)"' _ "$w" "$@" 2>&1
+}
+dup_check(){ # EXPECTED SETUP ARGS...
+  local want=$1 setup=$2; shift 2
+  local got; got=$(dup_case "$setup" "$@")
+  [[ $got == "$want" ]] && ok "[$setup] ar $* -> $want" || no "[$setup] ar $*: got '$got' want '$want'"
+}
+dup_check 'a.o a.o b.o c.o | Aa2bc' aabc r l.a a.o a.o
+dup_check 'a.o a.o b.o c.o | Aa2bc' aabc r l.a a.o a.o a.o
+dup_check 'a.o a.o b.o c.o | DDbc' aabc r l.a d/a.o d/a.o
+dup_check 'a.o a.o b.o c.o | DAbc' aabc r l.a d/a.o a.o
+dup_check 'a.o a.o a.o b.o b.o | AAAbb' abab r l.a a.o a.o a.o
+dup_check 'a.o a.o b.o b.o a.o | AABBa' abab r l.a b.o a.o b.o a.o
+dup_check 'a.o a.o b.o b.o a.o | AAbba' abab rb b.o l.a a.o a.o
+
 echo "ar-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

@@ -272,6 +272,8 @@ struct mem {
     unsigned char *data;   /* NULL for an unloaded thin member */
     long file_mtime;       /* real mtime of a just-loaded input file */
     int fresh;             /* added or replaced by this command */
+    const char *given;     /* r/q input: the operand as given (not owned;
+                              points into the builtin's word list) */
 };
 
 struct arc {
@@ -743,7 +745,10 @@ static int collect_input(struct arc *inputs, const char *path, const struct arc 
             mem_free(&ref);
         }
         arc_free(&nested);
-    } else rc = arc_insert(inputs, inputs->n, &m);
+    } else {
+        m.given = path;
+        rc = arc_insert(inputs, inputs->n, &m);
+    }
     mem_free(&m);
     return rc;
 }
@@ -781,7 +786,17 @@ static int op_change(char op, const char *arch, WORD_LIST *files, const struct o
                 if (i >= 0) {
                     if (o->update && in[k].file_mtime <= a.v[i].mtime) { a.v[i].fresh = 1; continue; }
                     if (o->verbose) printf("r - %s\n", in[k].name);
-                    size_t at = o->relpos_mode ? insert_pos(o, &a) : (size_t)i + 1;
+                    /* Without a/b/i GNU ar puts the replacement after the
+                       first member whose name equals the old member's,
+                       counting members added by this run under the name
+                       they were given; with unique names that is in place. */
+                    size_t at = (size_t)i + 1;
+                    if (o->relpos_mode) at = insert_pos(o, &a);
+                    else
+                        for (size_t j = 0; j < (size_t)i; j++) {
+                            const char *nj = a.v[j].given ? a.v[j].given : a.v[j].name;
+                            if (!strcmp(nj, a.v[i].name)) { at = j + 1; break; }
+                        }
                     /* GNU ar links the new member into the slot just before
                        the old one and then unlinks that slot, so the old
                        member stays where it is, unreplaced. */
