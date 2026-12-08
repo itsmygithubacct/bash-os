@@ -5,6 +5,9 @@
 # and $"..." as the catalog holds it, so a UTF-8 terminal got raw Latin-1
 # bytes. GNU gettext converts the translation from the catalog's charset to
 # the locale's codeset; bashgettext does the same with the C library's iconv.
+# As with glibc's gettext, a catalog whose charset iconv cannot open is
+# skipped, and the charset name is read as glibc reads it (quotes, a ';' or
+# a CRLF header's '\r' dropped), since musl's iconv_open is stricter.
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 BX=$(readlink -f "${1:-$HERE/out/bash}")
@@ -45,7 +48,7 @@ mo_write() {
 ct() { printf 'Content-Type: text/plain; charset=%s\nPlural-Forms: nplurals=2; plural=(n != 1);\n' "$1"; }
 
 L=$work/loc
-for d in fr ru utf none ph unk asc de; do mkdir -p "$L/$d/LC_MESSAGES"; done
+for d in fr ru utf none ph unk asc de long empty q semi crlf sfx kt; do mkdir -p "$L/$d/LC_MESSAGES"; done
 mo_write "$L/fr/LC_MESSAGES/t.mo" '' "$(ct ISO-8859-1)" 'Hello' $'Bonjour \xe9' \
   '%d file\0%d files' $'%d fichier \xe0\\0%d fichiers \xe0'
 mo_write "$L/ru/LC_MESSAGES/t.mo" '' "$(ct KOI8-R)" 'Hello' $'\xf0\xd2\xc9\xd7\xc5\xd4'
@@ -55,6 +58,13 @@ mo_write "$L/ph/LC_MESSAGES/t.mo" '' "$(ct CHARSET)" 'Hello' $'raw \xe9'
 mo_write "$L/unk/LC_MESSAGES/t.mo" '' "$(ct X-NO-SUCH-CHARSET)" 'Hello' $'raw \xe9'
 mo_write "$L/asc/LC_MESSAGES/t.mo" '' "$(ct ASCII)" 'Hello' $'bad \xe9'
 mo_write "$L/de/LC_MESSAGES/t.mo" '' "$(ct UTF-8)" 'Hello' 'Hallo'
+mo_write "$L/long/LC_MESSAGES/t.mo" '' "$(ct "ISO-8859-1$(printf 'X%.0s' {1..60})")" 'Hello' $'raw \xe9'
+mo_write "$L/empty/LC_MESSAGES/t.mo" '' "$(ct '""')" 'Hello' $'raw \xe9'
+mo_write "$L/q/LC_MESSAGES/t.mo" '' "$(ct '"ISO-8859-1"')" 'Hello' $'quoted \xe9'
+mo_write "$L/semi/LC_MESSAGES/t.mo" '' "$(ct 'ISO-8859-1;')" 'Hello' $'semi \xe9'
+mo_write "$L/crlf/LC_MESSAGES/t.mo" '' "$(ct $'ISO-8859-1\r')" 'Hello' $'crlf \xe9'
+mo_write "$L/sfx/LC_MESSAGES/t.mo" '' "$(ct 'ISO-8859-1//TRANSLIT')" 'Hello' $'sfx \xe9'
+mo_write "$L/kt/LC_MESSAGES/t.mo" '' "$(ct KOI8-T)" 'Hello' 'plain ascii'
 
 run() {
   env -i PATH=/nonexistent TEXTDOMAINDIR="$L" TEXTDOMAIN=t LANG=en_US.UTF-8 "$@" 2>&1 | od -An -c | tr -s ' \n' ' '
@@ -72,9 +82,19 @@ is 'KOI8-R catalog prints UTF-8 Cyrillic' \
   "$(run LANGUAGE=ru "$BX" -c 'bashgettext t Hello')" "$(cs 'Привет')"
 is 'a UTF-8 catalog is printed as it is' \
   "$(run LANGUAGE=utf "$BX" -c 'bashgettext t Hello')" "$(cs 'Grüße')"
-is 'no charset, the CHARSET placeholder or an unknown charset: bytes as they are' \
-  "$(run LANGUAGE=none "$BX" -c 'bashgettext t Hello'; run LANGUAGE=ph "$BX" -c 'bashgettext t Hello'; run LANGUAGE=unk "$BX" -c 'bashgettext t Hello')" \
-  "$(cs $'raw \xe9')$(cs $'raw \xe9')$(cs $'raw \xe9')"
+is 'no charset or an empty one: the bytes as they are' \
+  "$(run LANGUAGE=none "$BX" -c 'bashgettext t Hello'; run LANGUAGE=empty "$BX" -c 'bashgettext t Hello')" \
+  "$(cs $'raw \xe9')$(cs $'raw \xe9')"
+is 'the CHARSET placeholder, an unknown or an over-long charset skips the catalog, as glibc does' \
+  "$(run LANGUAGE=ph:de "$BX" -c 'bashgettext t Hello'; run LANGUAGE=unk:de "$BX" -c 'bashgettext t Hello'; run LANGUAGE=long:de "$BX" -c 'bashgettext t Hello')" \
+  "$(cs Hallo)$(cs Hallo)$(cs Hallo)"
+is 'an unknown charset and no other catalog: status 1, and $"..." gives the msgid' \
+  "$(run LANGUAGE=unk "$BX" -c 'bashgettext t Hello; printf "%s|" $?; printf %s $"Hello"')" "$(cs '1|Hello')"
+is 'a quoted charset, a trailing ;, a CRLF header and a //suffix are read as glibc reads them' \
+  "$(run LANGUAGE=q "$BX" -c 'bashgettext t Hello'; run LANGUAGE=semi "$BX" -c 'bashgettext t Hello'; run LANGUAGE=crlf "$BX" -c 'printf %s $"Hello"'; run LANGUAGE=sfx "$BX" -c 'bashgettext t Hello')" \
+  "$(cs 'quoted é')$(cs 'semi é')$(cs 'crlf é')$(cs 'sfx é')"
+is 'a plain ASCII translation in a charset musl lacks (KOI8-T) is used' \
+  "$(run LANGUAGE=kt "$BX" -c 'bashgettext t Hello')" "$(cs 'plain ascii')"
 is 'a translation that does not convert skips the catalog, as GNU does' \
   "$(run LANGUAGE=asc:de "$BX" -c 'bashgettext t Hello')" "$(cs 'Hallo')"
 

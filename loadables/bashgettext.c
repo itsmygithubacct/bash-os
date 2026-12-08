@@ -41,9 +41,11 @@
  * charset the catalog's header declares (Content-Type: ...; charset=X)
  * to the codeset of the current LC_CTYPE locale (nl_langinfo (CODESET)),
  * so an ISO-8859-1 or KOI8-R catalog prints UTF-8 in a UTF-8 locale.
- * A catalog with no charset, the placeholder CHARSET, or a charset the C
- * library's iconv does not know is used as it is; a translation that does
- * not convert (an invalid byte) skips that catalog, as in GNU.
+ * A catalog with no charset is used as it is. As with glibc's gettext, a
+ * catalog is skipped (the LANGUAGE search goes on) when its translation
+ * does not convert (an invalid byte) or when iconv cannot open its charset
+ * at all (an unknown name, the placeholder CHARSET); the name is first
+ * cleaned of quotes and trailing junk (";", a CRLF's "\r") as glibc does.
  *
  * Bash's $"..." uses the same lookup (bashos_gettext_localetrans, called
  * from locale.c when this builtin is compiled in), with TEXTDOMAIN and
@@ -95,6 +97,7 @@ struct bgt_cat {
   unsigned long nplurals;
   const char *plural;		/* inside data; 0: the germanic rule n != 1 */
   char charset[BGT_MAX_CHARSET];	/* the header's charset=, or "" */
+  int charset_bad;		/* charset= names none that can exist */
 };
 
 static struct bgt_cat bgt_cache[BGT_CACHE];
@@ -409,21 +412,46 @@ bgt_header (struct bgt_cat *c)
   c->nplurals = 2;
   c->plural = 0;
   c->charset[0] = '\0';
+  c->charset_bad = 0;
   i = bgt_find (c, "");
   if (i < 0 || bgt_string (c, c->ttab, (uint32_t)i, &h, &l) == 0)
     return;
-  /* As GNU's _nl_init_domain_conv: the name after "charset=" up to a
-     blank or newline. One too long for any real charset is ignored. */
+  /* As GNU's _nl_find_msg: the name after "charset=" up to a blank or
+     newline. glibc's iconv then drops what cannot be part of a charset
+     name (quotes, a ';', the '\r' of a CRLF header), ignores a "//"
+     and what follows it and a trailing '/', and knows no name with a
+     '/' inside; the name is read the same way here, since musl's
+     iconv_open refuses such junk. An empty result means the locale's
+     own charset. A name too long for any real charset cannot be
+     opened, so its catalog is skipped. The header ends in a NUL inside
+     the file (bgt_string), so the scan stays inside it. */
   pl = strstr (h, "charset=");
   if (pl)
     {
-      pl += 8;
-      l = strcspn (pl, " \t\n");
-      if (l > 0 && l < sizeof c->charset)
+      size_t o = 0;
+      int slash = 0;
+
+      for (pl += 8; *pl && strchr (" \t\n", *pl) == 0; pl++)
 	{
-	  memcpy (c->charset, pl, l);
-	  c->charset[l] = '\0';
+	  if (*pl == '/')
+	    {
+	      if (pl[1] == '/')
+		break;
+	      slash = 1;
+	    }
+	  else if ((*pl >= 'A' && *pl <= 'Z') || (*pl >= 'a' && *pl <= 'z')
+		   || (*pl >= '0' && *pl <= '9') || strchr ("_.:-", *pl))
+	    {
+	      if (slash || o + 1 >= sizeof c->charset)
+		{
+		  c->charset_bad = 1;
+		  o = 0;
+		  break;
+		}
+	      c->charset[o++] = *pl;
+	    }
 	}
+      c->charset[o] = '\0';
     }
   pl = strstr (h, "plural=");
   np = strstr (h, "nplurals=");
@@ -554,14 +582,51 @@ static void bgt_normcs (const char *, size_t, char *, size_t);
 /* The last converted translation; valid until the next conversion. */
 static char *bgt_conv_buf;
 
-/* S (LEN bytes) converted from catalog C's charset to the LC_CTYPE
-   codeset. Returns S itself when no conversion applies: the catalog
-   names no charset (or the placeholder CHARSET), the two are the same,
-   or iconv cannot convert between them (GNU then uses the bytes as they
-   are too). Returns 0 when S does not convert, which skips the catalog
-   as GNU's _nl_find_msg does. */
+/* Charsets GNU msgfmt accepts and glibc's iconv converts that musl's
+   iconv lacks, with the ASCII bytes each maps to themselves (glibc's
+   JOHAB has a won sign at '\\'; VISCII uses C0 controls for letters). */
+static int
+bgt_ascii_same (const char *ncs, const char *s, size_t len)
+{
+  static const char *const names[] = {
+    "koi8t", "cp874", "euctw", "georgianps", "johab", "viscii"
+  };
+  size_t i;
+  int known = 0, johab;
+
+  for (i = 0; i < sizeof names / sizeof names[0]; i++)
+    if (strcmp (ncs, names[i]) == 0)
+      known = 1;
+  if (!known)
+    return 0;
+  johab = strcmp (ncs, "johab") == 0;
+  for (i = 0; i < len; i++)
+    {
+      unsigned char ch = (unsigned char)s[i];
+      if (ch == '\t' || ch == '\n')
+	continue;
+      if (ch < 0x20 || ch > 0x7e || (johab && ch == '\\'))
+	return 0;
+    }
+  return 1;
+}
+
+/* S (LEN bytes and the NUL that follows them inside the catalog)
+   converted from catalog C's charset to the LC_CTYPE codeset. The NUL is
+   converted with them, as glibc converts it, which only matters for a
+   charset such as UTF-16 whose NUL is not a single byte. Returns S
+   itself when no conversion applies: the catalog names no charset (or
+   an empty one, the locale's own), or the two are the same. Returns 0,
+   which skips the catalog as glibc's _nl_find_msg does, when S does not
+   convert or iconv cannot convert between the two at all: an unknown
+   name, the placeholder CHARSET, one too long or with a '/' inside. (GNU
+   libintl on other C libraries uses the bytes as they are then; glibc,
+   the reference, does not use the translation.) One exception: musl's
+   iconv lacks a few charsets glibc converts, and a translation in one of
+   them that is plain ASCII is used as it is, which is what glibc's
+   conversion gives. */
 static const char *
-bgt_convert (const struct bgt_cat *c, const char *s, size_t len)
+bgt_convert1 (const struct bgt_cat *c, const char *s, size_t len)
 {
   char from[BGT_MAX_CHARSET + 4], to[BGT_MAX_CHARSET + 4], *out, *op, *nb;
   const char *cs;
@@ -569,7 +634,9 @@ bgt_convert (const struct bgt_cat *c, const char *s, size_t len)
   size_t il, ol, size, done;
   iconv_t cd;
 
-  if (c->charset[0] == '\0' || strcmp (c->charset, "CHARSET") == 0)
+  if (c->charset_bad)
+    return 0;
+  if (c->charset[0] == '\0')
     return s;
   cs = nl_langinfo (CODESET);
   if (cs == 0 || *cs == '\0')
@@ -580,7 +647,7 @@ bgt_convert (const struct bgt_cat *c, const char *s, size_t len)
     return s;
   cd = iconv_open (cs, c->charset);
   if (cd == (iconv_t)-1)
-    return s;
+    return bgt_ascii_same (from, s, len) ? s : 0;
 
   size = len * 4 + 16;
   out = malloc (size);
@@ -590,13 +657,14 @@ bgt_convert (const struct bgt_cat *c, const char *s, size_t len)
       return 0;
     }
   ip = (char *)s;
-  il = len;
+  il = len + 1;
   op = out;
   ol = size - 1;
   for (;;)
     {
       /* With the input consumed, end in the initial shift state of a
-	 stateful target charset (ISO-2022-JP, say). */
+	 stateful target charset (ISO-2022-JP, say). The result is used up
+	 to its first NUL; a terminator is added after all of it. */
       if (il > 0)
 	{
 	  if (iconv (cd, &ip, &il, &op, &ol) != (size_t)-1)
@@ -628,6 +696,18 @@ bgt_convert (const struct bgt_cat *c, const char *s, size_t len)
   free (bgt_conv_buf);
   bgt_conv_buf = out;
   return out;
+}
+
+/* bgt_convert1, leaving errno alone as bgt_load does. */
+static const char *
+bgt_convert (const struct bgt_cat *c, const char *s, size_t len)
+{
+  const char *r;
+  int save = errno;
+
+  r = bgt_convert1 (c, s, len);
+  errno = save;
+  return r;
 }
 
 /* Translation of KEY in the catalog at PATH, form chosen for N when
@@ -807,8 +887,8 @@ bgt_name_ok (const char *s, size_t len)
 	 && memchr (s, '/', len) == 0;
 }
 
-/* The lookup itself; returns a string inside a cached catalog, valid
-   until the next lookup, or 0. */
+/* The lookup itself; returns a string inside a cached catalog or the
+   conversion buffer (bgt_conv_buf), valid until the next lookup, or 0. */
 static const char *
 bgt_translate (const char *domain, const char *dir, const char *ctx,
 	       const char *msgid, int plural, unsigned long n)
@@ -949,8 +1029,9 @@ bashgettext_builtin (WORD_LIST *list)
     return EXECUTION_FAILURE;
   if (var)
     {
-      /* A private copy: R points into the catalog cache, and the
-	 assignment must not depend on the cache staying put. As printf -v
+      /* A private copy: R points into the catalog cache or the
+	 conversion buffer, and the assignment must not depend on either
+	 staying put. As printf -v
 	 does, a readonly or noassign VAR is a failure, and special
 	 variables (LANG, TEXTDOMAIN, ...) take effect. */
       copy = savestring (r);
