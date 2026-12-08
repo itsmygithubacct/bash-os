@@ -265,7 +265,7 @@ typedef struct {
     int        s_repl_literal;
     int        s_needed_sub;
     int        s_empty_re;   /* s//repl/ : reuse the last regex at runtime */
-    char      *s_repl;       /* replacement, may contain & and \1..\9 */
+    char      *s_repl;       /* replacement, may contain & and \0..\9 */
     int        s_global;     /* g flag */
     int        s_print;      /* p flag */
     int        s_n;          /* N flag (substitute Nth match — simplified) */
@@ -2570,7 +2570,7 @@ bs_case_append (bs_string *out, const char *s, size_t n, int *mode, int *one)
     }
 }
 
-/* Emit the replacement string for one match (expanding & and \1..\9).
+/* Emit the replacement string for one match (expanding & and \0..\9).
    `off` is the absolute offset within pat->str that m[*] are relative to.
    Honors GNU sed case-conversion directives \U \L \u \l \E. */
 static void
@@ -2585,7 +2585,8 @@ bs_emit_replace (bs_cmd *c, bs_string *pat, regmatch_t *m, size_t off, bs_string
     int one  = 0;   /* 0 / 'u' / 'l' : \u \l one-shot */
     for (const char *r = c->s_repl; *r; r++)
     {
-        if (*r == '\\' && r[1] >= (bs_posix ? '0' : '1') && r[1] <= '9') {
+        /* \0 is the whole match, like & (GNU sed, with or without --posix). */
+        if (*r == '\\' && r[1] >= '0' && r[1] <= '9') {
             int idx = r[1] - '0';
             r++;
             if (m[idx].rm_so >= 0) {
@@ -4474,7 +4475,7 @@ char *sed_doc[] = {
     "          r/R FILE, w/W FILE, F, e [COMMAND] (gated), v,",
     "          :LABEL, b LABEL, t/T LABEL, { ... }, ! prefix.",
     "Addresses: $, N, FIRST~STEP, /REGEX/, \\cREGEXc, ADDR1,ADDR2, ADDR1,+N, ADDR1,~N.",
-    "Replace: & = whole match; \\1..\\9 = capture groups.",
+    "Replace: & or \\0 = whole match; \\1..\\9 = capture groups.",
     "",
     "Flags:",
     "    -n            suppress default print",
