@@ -3,7 +3,7 @@
 """less compared with less 668: :n, :p, :x and :d to a file that cannot
 be opened (r98-a2-003), & with an empty pattern (r98-a2-004), the status
 when only directories are named (r98-a2-012) and -u with CR LF line ends
-(r98-a2-013).
+and backspaces (r98-a2-013).
 
 Each case runs less from the bash-os binary on an 80x24 pseudo-terminal
 with -X, types the keys, then q, and checks what was painted after the
@@ -262,6 +262,21 @@ class LessFileListErrors(unittest.TestCase):
         self.assertNotIn("^M", page)
         page, _ = run_less("less -X crlf", ["-u", "\r", "g"], self.root)
         self.assertIn("a^M", page)
+
+    # -u sends backspaces to the terminal as they are, as less 668 does;
+    # first in a line it shows ^H. --proc-backspace and -U still decide.
+    def test_u_sends_backspaces(self):
+        (self.root / "bs").write_bytes(b"a\bab\b_\tx\r\n\bq\tr\n")
+        raw = "a\bab\b_      x^M\n^Hq"
+        for option, shown in (("-u", raw), ("-U -u", raw), ("-u -R", raw),
+                              ("-u --PROC-RETURN", raw), ("-u --proc-tab", raw),
+                              ("-u --proc-return", "a\bab\b_      x\n^Hq"),
+                              ("-u --PROC-TAB", "a\bab\b_^Ix^M\n^Hq^Ir"),
+                              ("-u --proc-backspace", "ab\tx^M\n^Hq"),
+                              ("-u -U", "a^Hab^H_^Ix^M\n^Hq^Ir"),
+                              ("", "ab\tx\n^Hq")):
+            page, _ = run_less(f"less -X {option} bs", [], self.root)
+            self.assertIn(shown, page, option)
 
     def test_u_and_U_toggle_messages(self):
         keys, want = [], ("Backspaces cause overstrike",

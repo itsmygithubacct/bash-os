@@ -531,7 +531,8 @@ typedef struct {
     int charset;           /* 'u' UTF-8, 'l' latin1, 'a' ASCII */
     int shift_step;        /* -# N: columns per horizontal scroll, 0 for half */
     int uspecial;          /* -U: backspace, tab and CR shown as ^H, ^I, ^M */
-    int uprint;            /* -u: the CR of CR LF is shown as ^M too */
+    int uprint;            /* -u: backspaces go to the terminal, and the
+                              CR of CR LF is shown as ^M too */
     int proc_bs, proc_tab, proc_ret;   /* --proc-X 1 handles the character as
                               without -U, --PROC-X 2 shows it as with -U;
                               0 follows -U */
@@ -1111,9 +1112,14 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
        The rest of the row is filled with spaces, so the terminal's own
        wrap still moves to the next row and the columns count the rows. */
     int wrap = o->wordwrap && !chop && cols > 0, seen_word = 0;
+    /* -u: whether the last character was shown as ^X, <XX> or an escape
+       sequence, and whether a backspace went to the terminal. */
+    int last_ctl = 0, raw_bs = 0;
     for (size_t i = 0; i < len && !w.full; )
     {
         unsigned char c = (unsigned char) line[i];
+        int was_ctl = last_ctl;
+        last_ctl = 0;
         if (wrap)
         {
             int at = (prefix + w.col) % cols;
@@ -1146,8 +1152,26 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
         }
         while (hl_k < hl_n && i >= hl_to[hl_k]) hl_k++;
         bl_hl_now = hl_k < hl_n && i >= hl_from[hl_k];
+        /* -u: a backspace goes to the terminal as it is and takes a
+           column back, as less 668 sends it; first in the line, or after
+           a character shown as ^X, it is shown as ^H. */
+        if (c == '\b' && o->uprint && !o->proc_bs)
+        {
+            if (i > 0 && !was_ctl)
+            {
+                bl_emit (&w, "\b", 1, -1, BL_ATTR_NONE);
+                raw_bs = 1;
+            }
+            else
+            {
+                bl_emit (&w, "^H", 2, 2, BL_ATTR_CTRL);
+                last_ctl = 1;
+            }
+            i++;
+            continue;
+        }
         /* Backspace overstrike between two printable ASCII characters. */
-        if (bl_processed (o, o->proc_bs) && i + 2 < len && line[i + 1] == '\b' && c >= 0x20 && c < 0x7f
+        if ((o->proc_bs ? o->proc_bs == 1 : !o->uspecial && !o->uprint) && i + 2 < len && line[i + 1] == '\b' && c >= 0x20 && c < 0x7f
             && (unsigned char) line[i + 2] >= 0x20 && (unsigned char) line[i + 2] < 0x7f)
         {
             char a = line[i], b = line[i + 2];
@@ -1164,7 +1188,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
                sideways (-S) gets spaces: the terminal's own stops would
                fall elsewhere. */
             int next = bl_next_tab (o, w.pos);
-            if (o->tabs > 0 || w.skip > 0 || w.pos != w.col)
+            if (o->tabs > 0 || w.skip > 0 || w.pos != w.col || raw_bs)
                 while (!w.full && w.pos < next) bl_emit (&w, " ", 1, 1, BL_ATTR_NONE);
             else
                 bl_emit (&w, "\t", 1, next - w.pos, BL_ATTR_NONE);
@@ -1198,6 +1222,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
                     }
                 }
                 i = end;
+                last_ctl = 1;
                 continue;
             }
         }
@@ -1212,6 +1237,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
         {
             bl_emit (&w, "ESC", 3, 3, BL_ATTR_CTRL);
             i++;
+            last_ctl = 1;
             continue;
         }
         if (c < 0x20 || c == 0x7f)
@@ -1220,6 +1246,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
             buf[1] = (char) (c == 0x7f ? '?' : c + 0x40);
             bl_emit (&w, buf, 2, 2, BL_ATTR_CTRL);
             i++;
+            last_ctl = 1;
             continue;
         }
         if (c < 0x80)
@@ -1241,6 +1268,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
                 {
                     int bn = snprintf (buf, sizeof buf, "<U+%04X>", cp);
                     bl_emit (&w, buf, (size_t) bn, bn, BL_ATTR_CTRL);
+                    last_ctl = 1;
                 }
                 i += n;
                 continue;
@@ -1255,6 +1283,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
         snprintf (buf, sizeof buf, "<%02X>", c);
         bl_emit (&w, buf, 4, 4, BL_ATTR_CTRL);
         i++;
+        last_ctl = 1;
     }
     bl_hl_now = 0;
     bl_osc8_now = 0;
