@@ -5,7 +5,8 @@
 --proc-backspace and the --PROC-* forms (r93-a2-002); --modelines=N
 takes the tab stops of a vim modeline (r93-a2-003); --status-col-width
 (r93-a2-009); --mouse, --MOUSE and --wheel-lines (r93-a2-016); the
-option commands -+X, -!X and -^PX (r93-a2-017).
+option commands -+X, -!X and -^PX (r93-a2-017); --redraw-on-quit
+(r94-a2-007).
 
 Each case runs less from the bash-os binary (with an empty PATH, so the
 builtin is used) on a 40x8 pseudo-terminal with -X, types the keys,
@@ -118,8 +119,10 @@ def screen(data):
     return ["".join(row).rstrip() for row in grid]
 
 
-def run_less(command, keys, root):
-    """The screen after running COMMAND and typing KEYS (before q)."""
+def run_less(command, keys, root, after_quit=False):
+    """The screen after running COMMAND and typing KEYS (before q); with
+    AFTER_QUIT, the screen of what less wrote once it left the alternate
+    screen."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     env = {"PATH": "", "TERM": "xterm", "LC_ALL": "C.UTF-8",
@@ -147,6 +150,9 @@ def run_less(command, keys, root):
             process.kill()
         process.wait(timeout=5)
         os.close(master)
+    if after_quit:
+        parts = bytes(out).split(b"\033[?1049l")
+        return screen(parts[-1]) if len(parts) > 1 else None
     return screen(shown)
 
 STATUS = re.compile(r"lines \d+-\d+/\d+")
@@ -291,6 +297,21 @@ class LessOptionsDisplay(unittest.TestCase):
         self.assertIn('Cannot use "-+" or "--" for a string opt', screen)
         screen = "".join(run_less("less -X s1.txt", ["-!z"], self.root))
         self.assertIn('Can\'t use "-!" for a numeric option', screen)
+
+    # r94-a2-007: --redraw-on-quit writes the last page again after
+    # leaving the alternate screen (without -X).
+    def test_redraw_on_quit(self):
+        rows = run_less("less --redraw-on-quit s1.txt", [], self.root, after_quit=True)
+        self.assertEqual(rows[:4], ["alpha", "beta", "gamma", ""])
+
+    def test_redraw_on_quit_after_moving(self):
+        # run_less types RETURN before q, so the last page starts at line 11.
+        rows = run_less("less --redraw-on-quit big.txt", ["10g"], self.root, after_quit=True)
+        self.assertEqual(rows[:7], [f"line {i}" for i in range(11, 18)])
+
+    def test_no_redraw_without_option(self):
+        rows = run_less("less s1.txt", [], self.root, after_quit=True)
+        self.assertEqual("".join(rows), "")
 
 
 if __name__ == "__main__":

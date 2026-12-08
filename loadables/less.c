@@ -571,6 +571,7 @@ typedef struct {
     int numwidth;          /* --line-num-width: -N's columns (7) */
     int incsearch;         /* --incsearch: search while the pattern is typed */
     int save_marks;        /* --save-marks: marks go to the history file */
+    int redraw_on_quit;    /* --redraw-on-quit: the last page again after rmcup */
     char *tagfile;         /* -T: the tags file, "tags" when unset */
     char *tag;             /* -t, :t: a tag to find before the next page */
     char *tag_pat;         /* the tag's line: its text from the start, */
@@ -4820,6 +4821,36 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     }
     bl_mouse_tty = saved_mouse_tty;
     if (enter && leave) bl_write (tty, leave);
+    /* --redraw-on-quit: after leaving the alternate screen the last page
+       is written again where the cursor is, without the tildes or the
+       prompt, so it stays visible once less has quit (r94-a2-007). */
+    if (o->redraw_on_quit && enter && leave && !change_file && ls->n)
+    {
+        size_t hstart = o->header_start < ls->n ? o->header_start : ls->n;
+        size_t hdr = o->header > 0 ? ((size_t) o->header < ls->n - hstart ? (size_t) o->header : ls->n - hstart) : 0;
+        if (hdr >= (size_t) rows) hdr = rows > 1 ? (size_t) rows - 1 : 0;
+        int scol = o->status_col ? o->status_col_width : 0;
+        int body_cols = cols > scol + 1 ? cols - scol : cols;
+        bl_hl_pat = last_pat[0] && !hl_off && o->hilite != 'G' ? last_pat : NULL;
+        bl_hl_icase = o->icase;
+        bl_hl_line = o->hilite == 'g' ? found : SIZE_MAX;
+        for (int pass = 0; pass < 2; pass++)
+            for (size_t i = pass ? top : hstart; i < (pass ? top + shown : hstart + hdr) && i < ls->n; i++)
+            {
+                if (scol)
+                {
+                    int ch = ' ';
+                    if (last_pat[0] && bl_search_match (ls->v[i], last_pat, o->icase)) ch = '*';
+                    else
+                        for (int m = 0; m < 26; m++)
+                            if (marks[m] == i) { ch = 'a' + m; break; }
+                    printf ("%c%*s", ch, scol - 1, "");
+                }
+                bl_render_line (ls->v[i], ls->len[i], o, i, BL_FILE_LINE (ls, i), body_cols);
+            }
+        bl_hl_pat = NULL;
+        fflush (stdout);
+    }
     free (enter); free (leave);
     free (filtered.v); free (filtered.len); free (filtered.num);
     close (tty);
@@ -5205,6 +5236,8 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
                 o->no_number_headers = 1;
             if (letter == 1 && !strcmp (bl_less_options[found].name, "save-marks"))
                 o->save_marks = 1;
+            if (letter == 1 && !strcmp (bl_less_options[found].name, "redraw-on-quit"))
+                o->redraw_on_quit = 1;
             if (letter == 1 && !strncasecmp (bl_less_options[found].name, "proc-", 5))
             {
                 /* --proc-X handles X as without -U, --PROC-X shows it as
