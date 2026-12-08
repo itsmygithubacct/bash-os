@@ -69,6 +69,24 @@ got=$("$bash" --noprofile --norc < s 2>&1)
 got=$(printf '%07d\n' {1..20000} | SH 'xargs "$1" -c "echo \$#" sh 2>/dev/null' /bin/sh | head -n1)
 (( got > 8192 && got < 16384 )) && ok 'xargs default batch fills 128 KiB' || no "default batch: '$got'"
 
+# Under a reduced stack limit exec also charges 8 bytes per argument
+# pointer: batches still fit (GNU halves on E2BIG), so nothing fails or is
+# lost, in a subshell so the limit stays there.
+got=$( (ulimit -s 1024 && printf '%d\n' {1..100000} |
+        SH 'xargs "$1" -c "echo \$#" sh; echo "rc=$?"' /bin/sh) | {
+        t=0; while read -r n; do [[ $n == rc=* ]] && r=$n || t=$((t + n)); done; echo "$t $r"; })
+[[ $got == '100000 rc=0' ]] && ok 'ulimit -s 1024: all arguments run, exit 0' || no "ulimit -s 1024: '$got'"
+got=$( (ulimit -s 1024 && printf 'ab\n%.0s' {1..60000} | SH 'xargs "$1"; echo "rc=$?"' /bin/true) )
+[[ $got == rc=0 ]] && ok 'ulimit -s 1024: 60000 short arguments' || no "ulimit -s 1024 short: '$got'"
+# An argument longer than exec's per-string limit: the batch is halved and
+# the part before it runs; the argument alone cannot run, which stops xargs
+# with status 1, as in GNU.
+if pf=$(type -P printf); then
+  got=$(printf 'a\nb\n%0140000d\nc\nd\n' 0 | SH 'xargs -s 2000000 "$1" "<%.3s>" 2>&1; echo " rc=$?"' "$pf")
+  [[ $got == "<a><b>xargs: can't call exec() due to argument size restrictions"$'\n'" rc=1" ]] \
+    && ok 'E2BIG halves the batch, then stops at the oversized argument' || no "E2BIG: '${got:0:200}'"
+fi
+
 # Where the next reader of a seekable file starts, as with GNU xargs 4.10.
 # The file has 8-byte lines, so every block boundary is a line boundary.
 printf '%07d\n' {1..2500} > f

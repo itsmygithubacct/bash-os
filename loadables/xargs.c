@@ -120,6 +120,9 @@ extern FILE _IO_2_1_stdin_ __attribute__ ((weak));
 #define BX_NOEXEC     126
 #define BX_NOTFOUND   127
 #define BX_BAD        1
+/* Internal only, never an exit status: exec failed with E2BIG and the
+   batch can be split (bx_launch_batch retries it in halves). */
+#define BX_TOOBIG     2
 
 /* Why the reading stopped, for where GNU xargs leaves a seekable stdin. */
 #define BX_STOP_END   0         /* EOF or an -E end string */
@@ -513,6 +516,8 @@ typedef struct {
     int gnu_tail;               /* the same, seen only while exiting */
     int gnu_fatal;              /* 255 or a signal seen before exiting */
     int gnu_nested;             /* 255 or a signal seen while exiting */
+    int e2big_split;            /* E2BIG returns BX_TOOBIG, silently */
+    int exec_too_big;           /* one argument alone overflows exec */
 #if defined (_POSIX_SPAWN) && _POSIX_SPAWN >= 0
     posix_spawnattr_t attr;
 #endif
@@ -1244,8 +1249,11 @@ bx_launch (char **argv, const sigset_t *mask, bx_spawn_state *state)
         }
         execvp (argv[0], argv);
         int code = (errno == ENOENT || errno == ENOTDIR) ? 127 : 126;
-        fprintf (stderr, "xargs: %s: %s\n", argv[0], strerror (errno));
         unsigned char tag = (unsigned char) code;
+        if (errno == E2BIG && state->e2big_split)
+            tag = BX_TOOBIG;    /* the parent runs the batch in halves */
+        else
+            fprintf (stderr, "xargs: %s: %s\n", argv[0], strerror (errno));
         ssize_t sent;
         do sent = write (error_pipe[1], &tag, 1); while (sent < 0 && errno == EINTR);
         _exit (code);
@@ -1462,15 +1470,22 @@ bx_gnu_note (bx_spawn_state *state, int r, int serial, int at_exit)
 
 /* Launch one assembled batch: prompt for -p, then run it, or start it in
    the -P pool after waiting for a free slot. Returns the status to test
-   with bx_is_fatal; *rc collects the folded exit status. */
+   with bx_is_fatal; *rc collects the folded exit status.
+   ARGV holds TMPL_N template words, then the batch's arguments. If exec
+   fails with E2BIG ("Argument list too long") and the batch has more than
+   one argument, nothing ran: as GNU xargs does, run the first half and then
+   the rest, each split again if needed. A single argument that is still too
+   long stops xargs, as in GNU: exit status 1 (123 after a failed command),
+   flagged in state->exec_too_big. */
 static int
-bx_launch_batch (char **argv, int total, int pflag, int tflag, int *prompt_error,
-                 int max_p, pid_t *pool_pids, char **pool_cmds, int *pool_n,
-                 int *pool_fatal, bx_spawn_state *state, sigset_t *prev_mask,
-                 int *rc)
+bx_launch_batch (char **argv, int total, int tmpl_n, int pflag, int tflag,
+                 int *prompt_error, int max_p, pid_t *pool_pids, char **pool_cmds,
+                 int *pool_n, int *pool_fatal, bx_spawn_state *state,
+                 sigset_t *prev_mask, int *rc)
 {
     int r = BX_OK;
     if (pflag && !bx_prompt_yes (argv, total, prompt_error)) return r;
+    state->e2big_split = 1;
     if (max_p > 1) {
         while (*pool_n >= max_p) {
             r = bx_wait_one (pool_pids, pool_cmds, pool_n, pool_fatal, state);
@@ -1480,13 +1495,45 @@ bx_launch_batch (char **argv, int total, int pflag, int tflag, int *prompt_error
         }
         bx_pick_slot (state, *pool_n);
         pid_t pid = bx_spawn (argv, total, tflag && !pflag, state);
-        if (pid < 0) { r = pid == -1 ? BX_BAD : (int) -pid; *rc = bx_fold (*rc, r); }
+        if (pid == -BX_TOOBIG) r = BX_TOOBIG;
+        else if (pid < 0) { r = pid == -1 ? BX_BAD : (int) -pid; *rc = bx_fold (*rc, r); }
         else bx_record_spawn (pid, argv[0], pool_pids, pool_cmds, pool_n, state);
     } else {
         r = bx_run (argv, total, tflag && !pflag, state, prev_mask);
-        *rc = bx_fold (*rc, r);
-        bx_gnu_note (state, r, 1, 0);
+        if (r != BX_TOOBIG) {
+            *rc = bx_fold (*rc, r);
+            bx_gnu_note (state, r, 1, 0);
+        }
     }
+    state->e2big_split = 0;
+    if (r != BX_TOOBIG) return r;
+
+    int n = total - tmpl_n, half = n / 2;
+    if (n < 2) {
+        builtin_error ("can't call exec() due to argument size restrictions");
+        state->exec_too_big = 1;
+        return BX_BAD;
+    }
+    /* Split: the template, then each half of the arguments, with its NULL. */
+    char **sub = malloc ((size_t) (tmpl_n + (n - half) + 1) * sizeof *sub);
+    if (!sub) {
+        builtin_error ("%s: %s", argv[0], strerror (ENOMEM));
+        *rc = bx_fold (*rc, BX_BAD);
+        return BX_BAD;
+    }
+    memcpy (sub, argv, (size_t) tmpl_n * sizeof *sub);
+    for (int start = 0; start < n; start += half, half = n - half) {
+        memcpy (sub + tmpl_n, argv + tmpl_n + start, (size_t) half * sizeof *sub);
+        sub[tmpl_n + half] = NULL;
+        r = bx_launch_batch (sub, tmpl_n + half, tmpl_n, pflag, tflag, prompt_error,
+                             max_p, pool_pids, pool_cmds, pool_n, pool_fatal,
+                             state, prev_mask, rc);
+        if (*prompt_error || state->mask_error || bx_is_fatal (r) || *pool_fatal ||
+            state->exec_too_big || r == BX_BAD)
+            break;
+        if (start + half >= n) break;
+    }
+    free (sub);
     return r;
 }
 
@@ -1549,6 +1596,40 @@ bx_gnu_offset (FILE *in, off_t start, int block)
     return st.st_size - pos > gap ? pos + gap : st.st_size;
 }
 
+static long bx_env_bytes (void);
+
+/* Room that exec leaves for a batch's arguments. Linux charges the strings
+   of argv and envp and one pointer for each of them against a quarter of
+   the stack limit (at most 6 MiB, at least 128 KiB); the -s byte count has
+   no pointers. Less the environment, the template, the program's resolved
+   path and the slot variable, with GNU's 2048 bytes of headroom. */
+static size_t
+bx_exec_room (size_t tmpl_bytes, int tmpl_n, const char *slot_var)
+{
+    long long limit = 6LL << 20;
+    struct rlimit rl;
+    if (getrlimit (RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY &&
+        rl.rlim_cur / 4 < (rlim_t) limit)
+        limit = (long long) (rl.rlim_cur / 4);
+    if (limit < 131072) limit = 131072;
+    long long envc = 0;
+    maybe_make_export_env ();
+    for (char **e = export_env; e && *e; e++) envc++;
+    if (slot_var) envc++;
+    limit -= bx_env_bytes () + (slot_var ? (long long) strlen (slot_var) + 16 : 0);
+    limit -= (envc + tmpl_n) * (long long) sizeof (char *);
+    limit -= (long long) tmpl_bytes + PATH_MAX + 2048;
+    return limit > 0 ? (size_t) limit : 0;
+}
+
+/* Whether N arguments of BYTES string bytes (each with its NUL) and their
+   pointers overflow ROOM. */
+static inline int
+bx_exceeds_exec_room (size_t bytes, size_t n, size_t room)
+{
+    return n > room / sizeof (char *) || bytes > room - n * sizeof (char *);
+}
+
 /* Bytes of the -I command line for ARG: each word with its NUL, and ARG
    in place of every REPL (none when REPL is empty). */
 static size_t
@@ -1574,6 +1655,8 @@ typedef struct {
     char **tmpl;
     int tmpl_n;
     size_t cap_bytes, tmpl_bytes, line_limit;
+    size_t exec_room;             /* bx_exec_room */
+    size_t max_args;              /* GNU's argument count limit */
 } bx_read_on_config;
 
 /* A serial command ended with 255 or a signal and reading stopped. GNU
@@ -1604,8 +1687,12 @@ bx_gnu_read_on (FILE *in, const bx_read_on_config *c, bx_arg_buffer *storage,
         size_t alen = strlen (arg) + 1;
         if (c->max_l > 0 && n > 0 && arg_line - batch_line >= (size_t) c->max_l)
             return 1;
+        if (n > 0 && (size_t) c->tmpl_n + n + 1 > c->max_args) return 1;
         if (n > 0 && bytes + alen > c->cap_bytes)
             return !(c->max_l > 0 || (c->xflag && c->max_n > 0));
+        if (n > 0 && !(c->max_l > 0 || (c->xflag && c->max_n > 0)) &&
+            bx_exceeds_exec_room (bytes + alen, n + 1, c->exec_room))
+            return 1;
         if (c->tmpl_bytes + alen > c->line_limit) return 0;
         if (n == 0) batch_line = arg_line;
         n++;
@@ -2068,7 +2155,8 @@ xargs_builtin (WORD_LIST *list)
         }
         if (stop == BX_STOP_FATAL && !parallel && input_start >= 0) {
             bx_read_on_config roc = { delimiter, 0, 0, 0, eof_str, Iflag, tmpl,
-                                    tmpl_n, 0, tmpl_bytes, line_limit };
+                                    tmpl_n, 0, tmpl_bytes, line_limit, (size_t) -1,
+                                    (size_t) -1 };
             bx_arg_buffer storage = { 0 };
             int block = bx_gnu_read_on (in, &roc, &storage, &input, 0);
             free (storage.data);
@@ -2093,13 +2181,21 @@ xargs_builtin (WORD_LIST *list)
            exceeds the limit, no input can fit — each argument is then
            "argument line too long", as in GNU. */
         size_t cap_bytes = tmpl_bytes < line_limit ? line_limit - tmpl_bytes : 0;
+        size_t exec_room = bx_exec_room (tmpl_bytes, tmpl_n, slot_var);
+        /* GNU also caps the words of a command line, whatever -x or -L
+           say: the argument limit less 2048 bytes and the environment,
+           over the pointer size, less 2. */
+        long arg_room = bx_arg_max () - 2048 - bx_env_bytes ();
+        size_t max_args = arg_room / (long) sizeof (char *) > tmpl_n + 3
+                          ? (size_t) (arg_room / (long) sizeof (char *)) - 2
+                          : (size_t) tmpl_n + 1;
 
         size_t batch_n = 0;
         size_t batch_bytes = 0;
         /* Build argv = template + batch, then launch it. */
 #define BX_LAUNCH_BATCH() \
         (bx_batch_argv (&buffers, tmpl_n, batch_n), \
-         bx_launch_batch (buffers.argv, tmpl_n + (int) batch_n, pflag, tflag, \
+         bx_launch_batch (buffers.argv, tmpl_n + (int) batch_n, tmpl_n, pflag, tflag, \
                           &prompt_error, max_p, pool_pids, pool_cmds, &pool_n, \
                           &pool_fatal, &spawn_state, &prev_mask, &rc))
         size_t batch_line = 0, arg_line = 0;
@@ -2132,6 +2228,7 @@ xargs_builtin (WORD_LIST *list)
                 arg_line - batch_line >= (size_t) max_l) flush = 1;
             /* -L implies GNU's -x; -x keeps an -n batch whole: do not
                split a batch to fit -s. */
+            if (batch_n > 0 && (size_t) tmpl_n + batch_n + 1 > max_args) flush = 1;
             if ((max_l > 0 || (xflag && max_n > 0)) && !flush && batch_n > 0 &&
                 batch_bytes + alen > cap_bytes) {
                 if (bx_end_mask_interval (&spawn_state) < 0) {
@@ -2144,6 +2241,13 @@ xargs_builtin (WORD_LIST *list)
                 break;
             }
             if (batch_n > 0 && batch_bytes + alen > cap_bytes) flush = 1;
+            /* Under a small stack limit the pointers can overflow exec
+               first: run the batch before this argument too. A batch that
+               -L or -x keeps whole is instead halved if exec fails, as GNU
+               does. */
+            if (batch_n > 0 && !(max_l > 0 || (xflag && max_n > 0)) &&
+                bx_exceeds_exec_room (batch_bytes + alen, batch_n + 1, exec_room))
+                flush = 1;
             if (flush) {
                 /* -s: the batch is full only now that this argument does
                    not fit; -n and -L batches already ran below. */
@@ -2157,6 +2261,7 @@ xargs_builtin (WORD_LIST *list)
                     held = alen;
                     break;
                 }
+                if (spawn_state.exec_too_big) { aborted_fatal = too_long = 1; break; }
             }
             /* The batch before it has already run. Stop without launching. */
             if (tmpl_bytes + alen > line_limit) {
@@ -2196,11 +2301,13 @@ xargs_builtin (WORD_LIST *list)
                     aborted_fatal = 1;
                     break;
                 }
+                if (spawn_state.exec_too_big) { aborted_fatal = too_long = 1; break; }
             }
         }
         if (stop == BX_STOP_FATAL && !parallel && input_start >= 0) {
             bx_read_on_config roc = { delimiter, max_n, max_l, xflag, eof_str, NULL,
-                                    tmpl, tmpl_n, cap_bytes, tmpl_bytes, line_limit };
+                                    tmpl, tmpl_n, cap_bytes, tmpl_bytes, line_limit,
+                                    exec_room, max_args };
             int block = bx_gnu_read_on (in, &roc, &buffers.lookahead, &input, held);
             bx_seek_to = bx_gnu_offset (in, input_start, block);
             seek_decided = 1;
@@ -2225,6 +2332,7 @@ xargs_builtin (WORD_LIST *list)
         if (!aborted_fatal && batch_n > 0) {
             int r = BX_LAUNCH_BATCH ();
             if (!parallel && bx_is_stop_status (r)) spawn_state.gnu_nested = 1;
+            if (spawn_state.exec_too_big) { too_long = 1; stop = BX_STOP_ERROR; }
         }
 #undef BX_LAUNCH_BATCH
     }
