@@ -393,6 +393,7 @@ gx_run(){ # AR SETUP ARGS...
     D) ( cd "$w" && "$BX" -c 'PATH=; ar rc l.a a.o b.o c.o' ) ;;
     T) ( cd "$w" && "$BX" -c 'PATH=; ar rcTU l.a a.o b.o c.o' ) ;;
   esac
+  rm -f "$d/gx-pre.a"; [[ -e $w/l.a ]] && cp "$w/l.a" "$d/gx-pre.a"
   printf 'BBBB\n' > "$w/b.o"; printf 'dd\n' > "$w/d.o"
   touch -d '2021-01-01 00:00:00 UTC' "$w/b.o" "$w/d.o"
   if [[ $ar == builtin ]]; then
@@ -492,24 +493,34 @@ gx_check " | ar: Cannot convert existing thin library l.a to normal format | 1 |
 gx_check " | ar: Cannot convert existing library l.a to thin format | 1 | !<arch> 202 | a.o b.o c.o d.o l.a" U rT l.a d.o
 gx_check " |  | 0 | !<thin> 328 | a.o b.o c.o d.o l.a" T rT l.a d.o
 # T with d, m, m with c or s on a normal archive with members: GNU ar
-# writes a thin archive whose members refer to the old archive's members
-# ("/0:8"), which GNU ar itself then reads as malformed. Without a change
-# nothing is written; a missing archive is created normal.
-gx_check " |  | 0 | !<thin> 194 | a.o b.o c.o d.o l.a" U dT l.a b.o
-gx_check "d - b.o |  | 0 | !<thin> 194 | a.o b.o c.o d.o l.a" D dTv l.a b.o
-gx_check " |  | 0 | !<thin> 254 | a.o b.o c.o d.o l.a" U mT l.a b.o
-gx_check " |  | 0 | !<thin> 254 | a.o b.o c.o d.o l.a" U mTa c.o l.a a.o
-gx_check " |  | 0 | !<thin> 254 | a.o b.o c.o d.o l.a" U sT l.a
-gx_check " |  | 0 | !<thin> 254 | a.o b.o c.o d.o l.a" U tsT l.a
-gx_check " |  | 0 | !<thin> 264 | a.o b.o c.o d.o l.a" D mcT l.a b.o
-gx_check "r - b.o a - d.o |  | 0 | !<thin> 328 | a.o b.o c.o d.o l.a" U mcTv l.a b.o d.o
-gx_check "No member named \`zz.o' |  | 0 | !<arch> 202 | a.o b.o c.o d.o l.a" U dTv l.a zz.o
+# writes a thin archive that refers to the members of the archive it
+# replaces ("/0:8"), losing them, and then reads it as malformed. The
+# builtin refuses as GNU ar refuses r and q, and leaves the archive as it
+# was (a deliberate difference, so there is no GNU comparison here).
+own_check(){ # EXPECTED SETUP ARGS... ; the builtin only; l.a must be unchanged
+  local want=$1 got; shift
+  got=$(gx_run builtin "$@")
+  [[ $got == "$want" ]] && ok "[$1] ar ${*:2} -> $want" || no "[$1] ar ${*:2}: got '$got' want '$want'"
+  cmp -s "$d/gx/l.a" "$d/gx-pre.a" && ok "[$1] ar ${*:2}: archive unchanged" \
+    || no "[$1] ar ${*:2}: archive changed"
+}
+wT=" | ar: Cannot convert existing library l.a to thin format | 1 | !<arch> 202 | a.o b.o c.o d.o l.a"
+own_check "$wT" U dT l.a b.o
+own_check "$wT" D dTv l.a b.o
+own_check "$wT" U mT l.a b.o
+own_check "$wT" U mTa c.o l.a a.o
+own_check "$wT" U sT l.a
+own_check "$wT" U tsT l.a
+own_check "$wT" D mcT l.a b.o
+own_check "$wT" U mcTv l.a b.o d.o
+own_check "$wT" U dTv l.a zz.o
+# Without members to lose, T makes or keeps a thin archive as GNU ar does.
 gx_check " |  | 0 | !<thin> 134 | a.o b.o c.o d.o l.a" none mcT l.a b.o
 gx_check " |  | 0 | !<thin> 388 | a.o b.o c.o d.o l.a" T qT l.a d.o d.o
 gx_check " |  | 0 | !<thin> 324 | a.o b.o c.o d.o l.a" none qcT l.a a.o a.o b.o a.o
 
 # Thin archives that refer to members of a normal archive ("/K:OFF", as
-# GNU ar writes for T with an archive operand or when it converts): read,
+# GNU ar writes for T with an archive operand): read,
 # listed with offsets and rewritten as GNU ar does. Each step's output and
 # status, after [a.o b.o c.o] -> l.a (rcU); fixed strings from GNU ar 2.44.
 nest_run(){ # AR STEP...
@@ -534,9 +545,6 @@ nest_check(){ # EXPECTED STEP...
   cmp -s "$d/nest/$NEST_ARCH" "$d/nest-bi.a" && ok "ar ${*/#/; }: $NEST_ARCH bytes match GNU ar" \
     || no "ar ${*/#/; }: $NEST_ARCH bytes differ from GNU ar"
 }
-NEST_ARCH=l.a
-nest_check " (0);  (0); ar: l.a: malformed archive (1); ar: l.a: malformed archive (1); " "dT l.a b.o" "t l.a" "d l.a a.o"
-nest_check " (0);  (0); ar: l.a: malformed archive (1); " "sT l.a" "p l.a"
 NEST_ARCH=t.a
 nest_check " (0);  (0); a.o b.o c.o d.o (0); a.o 0x44 b.o 0x84 c.o 0xc4 d.o (0); ccccc aaa (0); ar: \`x' cannot be used on thin archives. (1); " "rcT t.a l.a d.o" "t t.a" "tO t.a" "p t.a c.o a.o" "x t.a"
 nest_check " (0);  (0); d - b.o (0); a.o c.o d.o (0); aaa ccccc dd (0); " "rcT t.a l.a d.o" "dvT t.a b.o" "t t.a" "p t.a"

@@ -14,6 +14,12 @@
  * Every operation loads the archive into memory, changes it and writes it
  * back: d, m, p, q, r, s, t, x with the a/b/i, c, D/U, N, o, O, P, S, T,
  * u and v modifiers, thin archives, @FILE arguments and MRI scripts (-M).
+ *
+ * Deliberate difference from GNU ar 2.44: T (or --thin) with d, m, m with
+ * c or s on a normal archive with members is refused with "Cannot convert
+ * existing library ... to thin format", as GNU ar refuses r and q. GNU ar
+ * instead writes a thin archive that refers to the members of the archive
+ * it has just replaced, which loses them.
  */
 #include <config.h>
 #include <stdio.h>
@@ -949,22 +955,6 @@ static int collect_input(struct arc *inputs, const char *path, const struct arc 
     return rc;
 }
 
-/* T on a normal archive with members (d, m, m with c, s): GNU ar writes a
-   thin archive whose members refer to the members of ARCH as it was. As
-   ARCH is then replaced, GNU ar itself cannot read the result ("malformed
-   archive"); the bytes are the same here. */
-static int thin_convert(struct arc *a, const char *arch) {
-    for (size_t i = 0; i < a->n; i++) {
-        char *p = thin_name(a->dir, arch);
-        if (!p) { builtin_error("out of memory"); return -1; }
-        free(a->v[i].parent);
-        a->v[i].parent = p;
-        a->v[i].origin = a->v[i].offset - (long)sizeof(struct ar_hdr);
-    }
-    a->thin = 1;
-    return 0;
-}
-
 /* The l record, which takes the place of a file named __.LIBDEP. */
 static int libdep_input(struct arc *inputs, const struct opts *o) {
     struct mem dep = {0};
@@ -1061,10 +1051,13 @@ static int op_change(char op, const char *arch, const char **files, size_t nf, s
         else ar_fatal("Cannot convert existing thin library %s to normal format", arch);
         arc_free(&a);
         return EXECUTION_FAILURE;
-    } else if (o->thin && !a.thin && thin_convert(&a, arch) < 0) {
+    } else if (o->thin && !a.thin && a.n) {
+        /* GNU ar would write a thin archive referring to the members of
+           the archive it replaces, losing them; refuse as for r and q. */
+        ar_fatal("Cannot convert existing library %s to thin format", arch);
         arc_free(&a);
         return EXECUTION_FAILURE;
-    }
+    } else if (o->thin) a.thin = 1;
     int rc = EXECUTION_SUCCESS, changed = 0;
     if (op == 'r' || op == 'q') {
         for (size_t k = 0; rc == EXECUTION_SUCCESS && k < nf; k++) {
@@ -1367,7 +1360,12 @@ static int op_ranlib(const char *arch, const struct opts *o) {
     struct arc a; int missing;
     if (arc_load(arch, &a, &missing) < 0) return EXECUTION_FAILURE;
     if (missing) { fprintf(stderr, "ar: '%s': No such file\n", arch); arc_free(&a); return EXECUTION_FAILURE; }
-    if (o->thin && !a.thin && thin_convert(&a, arch) < 0) { arc_free(&a); return EXECUTION_FAILURE; }
+    if (o->thin && !a.thin && a.n) {
+        ar_fatal("Cannot convert existing library %s to thin format", arch);
+        arc_free(&a);
+        return EXECUTION_FAILURE;
+    }
+    if (o->thin) a.thin = 1;
     int rc = arc_save(arch, &a, 1, o->deterministic) < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     arc_free(&a);
     return rc;
