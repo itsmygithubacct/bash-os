@@ -9,6 +9,11 @@
  * same tty_nr, and PCPU comes from the foreground process-group leader when
  * found, otherwise the utmp session leader.
  *
+ * Column widths and the time-field shapes follow procps-ng 4.0.4 w as
+ * shipped by Debian 13: USER and TTY are 9 wide, FROM 16, LOGIN@ 8, then
+ * three 7-wide interval fields and a space before WHAT, which is cut to the
+ * terminal width (COLUMNS, else 512) less the fixed columns.
+ *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
  */
 
@@ -28,6 +33,8 @@
 #include <dirent.h>
 #include <ctype.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <stdint.h>
 #include <arpa/inet.h>
 
 #include "loadables.h"
@@ -35,6 +42,10 @@
 
 #define BW_PATH "/var/run/utmp"
 #define BW_DEV_DIR_DEFAULT "/dev"
+#define BW_USERLEN 8
+#define BW_FROMLEN 16
+#define BW_CMD_MIN 7
+#define BW_CMD_MAX 512
 
 typedef struct bw_proc {
   int pid;
@@ -215,48 +226,103 @@ bw_resolve_tty (const char *raw, char *out, size_t outsz)
     out[0] = '\0';
 }
 
+/* A 7-column interval: seconds with hundredths under a minute, then
+   minutes:seconds, then hours:minutes with an "m" suffix, then whole days
+   from 48 hours on.  Old style blanks a minute or less and swaps which of
+   the two colon forms carries the suffix. */
 static void
-bw_format_duration (time_t secs, char *out, size_t outsz)
+bw_print_ival7 (long long t, unsigned centi, int old_style)
 {
-  long long s;
-
-  if (outsz == 0)
-    return;
-  if (secs < 0)
-    secs = 0;
-  s = (long long) secs;
-
-  if (s < 60)
-    snprintf (out, outsz, "%llus", (unsigned long long) s);
-  else if (s < 60 * 60)
-    snprintf (out, outsz, "%02llu:%02llu",
-              (unsigned long long) (s / 60),
-              (unsigned long long) (s % 60));
-  else if (s < 24 * 60 * 60)
-    snprintf (out, outsz, "%02llu:%02llu",
-              (unsigned long long) (s / 3600),
-              (unsigned long long) ((s / 60) % 60));
+  if (t < 0)
+    fputs ("   ?   ", stdout);
+  else if (t >= 48LL * 60 * 60)
+    printf (" %2lludays", (unsigned long long) (t / (24 * 60 * 60)));
+  else if (t >= 60 * 60)
+    printf (old_style ? " %2llu:%02u " : " %2llu:%02um",
+            (unsigned long long) (t / 3600), (unsigned) ((t / 60) % 60));
+  else if (t > 60)
+    printf (old_style ? " %2llu:%02um" : " %2llu:%02u ",
+            (unsigned long long) (t / 60), (unsigned) (t % 60));
+  else if (old_style)
+    fputs ("       ", stdout);
   else
-    snprintf (out, outsz, "%lludays", (unsigned long long) (s / 86400));
+    printf (" %2llu.%02us", (unsigned long long) t, centi % 100);
 }
 
+/* A CPU total in clock ticks as a 7-column interval. */
 static void
-bw_idle_for_line (const char *line, char *out, size_t outsz)
+bw_print_ticks (unsigned long long ticks, long hz, int old_style)
+{
+  bw_print_ival7 ((long long) (ticks / (unsigned long long) hz),
+                  (unsigned) ((ticks % (unsigned long long) hz) * 100 / (unsigned long long) hz),
+                  old_style);
+}
+
+/* Seconds since the terminal was last read; 0 when it cannot be stat'ed. */
+static long long
+bw_idle_seconds (const char *line)
 {
   char path[512];
   struct stat st;
   time_t now;
 
-  if (outsz == 0)
-    return;
-  snprintf (out, outsz, "?");
   bw_resolve_tty (line, path, sizeof path);
   if (path[0] == '\0' || stat (path, &st) < 0)
-    return;
+    return 0;
   now = time (NULL);
   if (now == (time_t) -1)
-    return;
-  bw_format_duration (now - st.st_atime, out, outsz);
+    return 0;
+  return (long long) (now - st.st_atime);
+}
+
+/* An 8-column login time: HH:MM within the last 12 hours or the same day,
+   weekday and hour within six days, otherwise day, month and year. */
+static void
+bw_print_login (time_t logt)
+{
+  char buf[16];
+  struct tm lt, nt;
+  time_t now = time (NULL);
+
+  if (!localtime_r (&logt, &lt) || !localtime_r (&now, &nt))
+    { fputs ("   ?    ", stdout); return; }
+  if (now - logt > 12 * 60 * 60 && lt.tm_yday != nt.tm_yday)
+    {
+      if (now - logt > 6 * 24 * 60 * 60)
+        {
+          if (!strftime (buf, sizeof buf, "%b", &lt)) strcpy (buf, "???");
+          printf (" %02d%3s%02d", lt.tm_mday, buf, lt.tm_year % 100);
+        }
+      else
+        {
+          if (!strftime (buf, sizeof buf, "%a", &lt)) strcpy (buf, "???");
+          printf (" %3s%02d  ", buf, lt.tm_hour);
+        }
+    }
+  else
+    printf (" %02d:%02d  ", lt.tm_hour, lt.tm_min);
+}
+
+/* A FROM field of exactly WIDTH columns: printable non-blank characters up
+   to the first other one, which shows as '-'; an empty name shows as '-'. */
+static void
+bw_print_from (const char *host, size_t len, int width)
+{
+  int n = 0;
+  size_t i;
+
+  for (i = 0; i < len && n < width && host[i]; i++)
+    {
+      unsigned char c = (unsigned char) host[i];
+      if (isprint (c) && c != ' ')
+        { putchar (c); n++; }
+      else
+        { putchar ('-'); n++; break; }
+    }
+  if (n == 0)
+    { putchar ('-'); n++; }
+  while (n++ < width)
+    putchar (' ');
 }
 
 static void
@@ -374,21 +440,33 @@ bw_bad_usage (void)
          " -u, --no-current    accepted; ignores the caller's user name\n"
          " -s, --short         leave out LOGIN@, JCPU and PCPU\n"
          " -f, --from          toggle the FROM column\n"
-         " -o, --old-style     blank zero times, as old w did\n"
+         " -o, --old-style     old-style times: a minute or less is blank\n"
          " -i, --ip-addr       show the IP address in FROM\n"
          " -p, --pids          show the session and process IDs in WHAT\n"
          "\n     --help     show help\n"
          " -V, --version  show the version\n", stderr);
 }
 
-/* A CPU time in seconds; old style leaves zero blank. */
-static void
-bw_print_cpu (unsigned long long s, int old_style)
+/* Room left for WHAT: the terminal width when stdout is one, else COLUMNS,
+   else the maximum, less the fixed columns; never under 7 or over 512. */
+static int
+bw_cmd_width (int show_from, int long_fmt)
 {
-  if (old_style && s == 0)
-    printf ("%-6s ", "");
+  struct winsize ws;
+  const char *cols;
+  long w;
+
+  if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) != -1 && ws.ws_col > 0)
+    w = ws.ws_col;
+  else if ((cols = getenv ("COLUMNS")) != NULL)
+    w = atol (cols);
   else
-    printf ("%llus  ", s);
+    w = BW_CMD_MAX;
+  if (w < BW_CMD_MIN) w = BW_CMD_MIN;
+  if (w > BW_CMD_MAX) w = BW_CMD_MAX;
+  w -= 21 + BW_USERLEN + (show_from ? BW_FROMLEN : 0) + (long_fmt ? 20 : 0);
+  if (w < BW_CMD_MIN) w = BW_CMD_MIN;
+  return (int) w;
 }
 
 int
@@ -412,7 +490,7 @@ w_builtin (WORD_LIST *list)
                 "  -h, -H, --no-header  suppress both header lines\n"
                 "  -s, --short          leave out LOGIN@, JCPU and PCPU\n"
                 "  -f, --from           toggle the FROM column (shown by default)\n"
-                "  -o, --old-style      leave zero JCPU and PCPU blank\n"
+                "  -o, --old-style      old-style times: a minute or less is blank\n"
                 "  -u, --no-current     accepted for procps compatibility\n"
                 "  -i, --ip-addr        show the recorded IP address in FROM\n"
                 "  -p, --pids           prefix WHAT with SESSION-PID/PROCESS-PID\n"
@@ -524,17 +602,16 @@ w_builtin (WORD_LIST *list)
       /* A process root without uptime or loadavg (a private BASHW_PROC_DIR
          tree, say) still lists sessions: only the summary line is omitted. */
       bw_print_header (users);
-      printf ("%-8s %-8s ", "USER", "TTY");
-      if (show_from) printf ("%-16s ", "FROM");
-      if (!short_fmt) printf ("%-7s ", "LOGIN@");
-      printf ("%-5s ", "IDLE");
-      if (!short_fmt) printf ("%-6s %-6s ", "JCPU", "PCPU");
-      printf ("%s\n", "WHAT");
+      printf ("%-*s TTY      ", BW_USERLEN, "USER");
+      if (show_from) printf ("%-*s", BW_FROMLEN, "FROM");
+      fputs (short_fmt ? "   IDLE WHAT\n"
+                       : " LOGIN@   IDLE   JCPU   PCPU  WHAT\n", stdout);
     }
 
   long clk_tck = sysconf (_SC_CLK_TCK);
   if (clk_tck <= 0)
     clk_tck = 100;
+  int cmd_width = bw_cmd_width (show_from, !short_fmt);
 
   while (index < count)
     {
@@ -542,15 +619,11 @@ w_builtin (WORD_LIST *list)
       char user[UT_NAMESIZE + 1];
       char line[UT_LINESIZE + 1];
       char host[UT_HOSTSIZE + 1];
-      char login_at[16] = "?";
-      char idle[16] = "?";
-      char cmd[256];
+      char cmd[BW_CMD_MAX + 1];
       bw_proc leader;
       unsigned long long jcpu_ticks = 0, pcpu_ticks = 0;
-      unsigned long long jcpu_sec = 0, pcpu_sec = 0;
-      int fg_pid;
-      time_t t;
-      struct tm tm;
+      int fg_pid, width;
+      size_t k;
 
       if (u.ut_type != USER_PROCESS)
         continue;
@@ -558,29 +631,34 @@ w_builtin (WORD_LIST *list)
       bw_copy_field (user, sizeof user, u.ut_user, UT_NAMESIZE);
       if (selected_user && strcmp (selected_user, user))
         continue;
+      /* The terminal name stops at the first byte that is neither
+         alphanumeric nor '/', as procps cleans a garbled ut_line. */
       bw_copy_field (line, sizeof line, u.ut_line, UT_LINESIZE);
+      for (k = 0; line[k]; k++)
+        if (!isalnum ((unsigned char) line[k]) && line[k] != '/')
+          { line[k] = '\0'; break; }
       bw_copy_field (host, sizeof host, u.ut_host, UT_HOSTSIZE);
-      if (ip_addr && (u.ut_addr_v6[0] || u.ut_addr_v6[1] || u.ut_addr_v6[2] || u.ut_addr_v6[3]))
+      if (ip_addr)
         {
-          /* -i shows the recorded address instead of the host name. */
-          if (u.ut_addr_v6[1] || u.ut_addr_v6[2] || u.ut_addr_v6[3])
-            inet_ntop (AF_INET6, u.ut_addr_v6, host, sizeof host);
-          else
-            inet_ntop (AF_INET, u.ut_addr_v6, host, sizeof host);
+          /* -i shows the recorded address instead of the host name; an
+             IPv4-mapped IPv6 address prints as plain IPv4. */
+          uint32_t a6[4];
+          char abuf[INET6_ADDRSTRLEN];
+          memcpy (a6, u.ut_addr_v6, sizeof a6);
+          if (a6[0] == 0 && a6[1] == 0 && a6[2] == htonl (0xffff))
+            { a6[0] = a6[3]; a6[2] = a6[3] = 0; }
+          abuf[0] = '\0';
+          if (a6[1] || a6[2] || a6[3])
+            { if (!inet_ntop (AF_INET6, a6, abuf, sizeof abuf)) abuf[0] = '\0'; }
+          else if (a6[0])
+            { if (!inet_ntop (AF_INET, a6, abuf, sizeof abuf)) abuf[0] = '\0'; }
+          if (abuf[0])
+            snprintf (host, sizeof host, "%s", abuf);
         }
-      if (host[0] == '\0')
-        strcpy (host, "(none)");
-      bw_idle_for_line (line, idle, sizeof idle);
-
-      t = (time_t) u.ut_tv.tv_sec;
-      if (localtime_r (&t, &tm) != 0)
-        strftime (login_at, sizeof login_at, "%H:%M", &tm);
 
       if (bw_read_stat (u.ut_pid, &leader) == 0)
         {
           bw_proc_totals (&leader, &jcpu_ticks, &pcpu_ticks, &fg_pid);
-          jcpu_sec = jcpu_ticks / (unsigned long) clk_tck;
-          pcpu_sec = pcpu_ticks / (unsigned long) clk_tck;
           bw_read_cmdline (fg_pid, cmd, sizeof cmd);
         }
       else
@@ -589,18 +667,33 @@ w_builtin (WORD_LIST *list)
           strcpy (cmd, "-");
         }
 
-      printf ("%-8.8s %-8.8s ", user, line);
-      if (show_from) printf ("%-16.16s ", host);
-      if (!short_fmt) printf ("%-7s ", login_at);
-      printf ("%-5s ", idle);
+      printf ("%-*.*s%-9.8s", BW_USERLEN + 1, BW_USERLEN, user, line);
+      if (show_from)
+        bw_print_from (host, strlen (host), BW_FROMLEN);
+      if (!short_fmt)
+        bw_print_login ((time_t) u.ut_tv.tv_sec);
+      if (u.ut_line[0] == ':')
+        fputs (" ?xdm? ", stdout);   /* no terminal to measure idle time */
+      else
+        bw_print_ival7 (bw_idle_seconds (line), 0, old_style);
       if (!short_fmt)
         {
-          bw_print_cpu (jcpu_sec, old_style);
-          bw_print_cpu (pcpu_sec, old_style);
+          bw_print_ticks (jcpu_ticks, clk_tck, old_style);
+          if (pcpu_ticks > 0)
+            bw_print_ticks (pcpu_ticks, clk_tck, old_style);
+          else
+            fputs ("   ?   ", stdout);
         }
-      if (show_pids && fg_pid >= 0)
-        printf ("%d/%d ", (int) u.ut_pid, fg_pid);
-      printf ("%.60s\n", cmd);
+      width = cmd_width;
+      if (show_pids)
+        {
+          int len = printf (" %d/%d", (int) u.ut_pid, fg_pid);
+          if (len > width)
+            width = 0;
+          else if (len > 0)
+            width -= len;
+        }
+      printf (" %.*s\n", width, cmd);
     }
 
   free (records);
