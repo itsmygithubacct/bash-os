@@ -255,10 +255,11 @@ static int write_symtab_member(FILE *out, const struct ar_symvec *sv,
     long mtime = deterministic ? 0L : (long)time(NULL);
     /* GNU ar writes the `/` symbol-table member with mode 0 (not 0644);
        it is an index, not a file. */
+    /* An odd index is padded with a NUL that its size counts, as BFD does. */
     fprintf(out, "%-16s%-12ld%-6d%-6d%-8o%-10zu`\n",
-            "/", mtime, 0, 0, 0, body_len);
+            "/", mtime, 0, 0, 0, body_len + (body_len & 1));
     fwrite(body, 1, body_len, out);
-    if (body_len & 1) fputc('\n', out);
+    if (body_len & 1) fputc('\0', out);
     free(body);
     return 0;
 }

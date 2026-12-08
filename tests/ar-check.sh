@@ -493,5 +493,25 @@ gx_check " | ar: Cannot convert existing library l.a to thin format | 1 | !<arch
 gx_check " |  | 0 | !<thin> 328 | a.o b.o c.o d.o l.a" T rT l.a d.o
 # @GXCASES@
 
+# An index of odd size is padded with a NUL that its size counts, as GNU ar
+# (BFD) writes it. Needs a C compiler for objects with symbols.
+if command -v cc >/dev/null 2>&1 && [[ -x $GNU ]]; then
+  w=$d/idx; mkdir -p "$w"
+  printf 'int fa(void){return 1;}\n' > "$w/a.c"; printf 'int fbb(void){return 2;}\n' > "$w/b.c"
+  if ( cd "$w" && cc -c a.c b.c ) 2>/dev/null; then
+    for cmd in "rc" "s" "dv"; do
+      for a in builtin "$GNU"; do
+        rm -f "$w/l.a"; ( cd "$w" && "$GNU" rcS l.a a.o b.o )
+        case $cmd in rc) rm -f "$w/l.a"; set -- rc l.a a.o b.o ;; s) set -- s l.a ;; dv) set -- dv l.a b.o ;; esac
+        if [[ $a == builtin ]]; then ( cd "$w" && "$BX" -c 'PATH=; ar "$@"' _ "$@" ) >/dev/null
+        else ( cd "$w" && "$GNU" "$@" ) >/dev/null; fi
+        cp "$w/l.a" "$w/${a##*/}.a"
+      done
+      cmp -s "$w/builtin.a" "$w/ar.a" && ok "ar $cmd: odd index padded as GNU ar pads it" \
+        || no "ar $cmd: index bytes differ from GNU ar"
+    done
+  fi
+fi
+
 echo "ar-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))
