@@ -105,5 +105,66 @@ is 'usage errors: status 2' \
   "$(run "$BX" -c 'bashgettext t 2>/dev/null; echo $?; bashgettext t a b 2>/dev/null; echo $?; bashgettext -v 1x t a 2>/dev/null; echo $?')" \
   $'2\n2\n2\n[0]'
 
+# Review follow-up. -v on a readonly or noassign VAR fails as printf -v
+# does, and -v on a special variable takes effect (TEXTDOMAIN here).
+mo_write "$L/de/LC_MESSAGES/t2.mo" 0 '' "$H2" 'Hello' 'Hallo aus t2'
+mo_write "$L/fr/LC_MESSAGES/t.mo" 0 '' "$H2" 'Bye' 'Salut' 'dom' 't2'
+is '-v VAR: readonly or noassign VAR is status 1, a special VAR takes effect' \
+  "$(run LANGUAGE=de "$BX" -c 'readonly R=old; bashgettext -v R t Hello 2>/dev/null; echo "$? $R"; bashgettext -v GROUPS t Hello; echo $?')$(run LANGUAGE=fr:de "$BX" -c $'bashgettext -v TEXTDOMAIN t dom; echo "$? $TEXTDOMAIN"\necho $"Hello"')" \
+  $'1 old\n1\n[0]0 t2\nHallo aus t2\n[0]'
+# Depth counts only real nesting: parentheses, ?: branches and '!'.
+mkdir -p "$L/nest/LC_MESSAGES" "$L/deep/LC_MESSAGES" "$L/bang/LC_MESSAGES"
+F3=('%d file\0%d files' 'f0\0f1\0f2')
+mo_write "$L/nest/LC_MESSAGES/t.mo" 0 '' $'Plural-Forms: nplurals=3; plural=(((((((n%3)))))));\n' "${F3[@]}"
+mo_write "$L/deep/LC_MESSAGES/t.mo" 0 '' \
+  "Plural-Forms: nplurals=3; plural=$(printf '(%.0s' {1..40})n%3$(printf ')%.0s' {1..40});"$'\n' "${F3[@]}"
+mo_write "$L/bang/LC_MESSAGES/t.mo" 0 '' \
+  "Plural-Forms: nplurals=3; plural=($(printf '!%.0s' {1..90})n) + 1;"$'\n' "${F3[@]}"
+ng() { printf '%s' "$(run LANGUAGE=$1 "$BX" -c 'for c in 0 1 2 5; do bashgettext t "%d file" "%d files" $c; echo -n " "; done')"; }
+is 'seven and forty nested parentheses, and 90 nested ! evaluate' \
+  "$(ng nest; ng deep; ng bang)" 'f0 f1 f2 f2 [0]f0 f1 f2 f2 [0]f1 f2 f2 f2 [0]'
+# As GNU: plural= before nplurals=, a rule that does not parse uses n != 1,
+# an index past the forms the translation holds selects the first form,
+# and a rule longer than 512 bytes is still read.
+mkdir -p "$L/rev/LC_MESSAGES" "$L/bad/LC_MESSAGES" "$L/few/LC_MESSAGES" "$L/long/LC_MESSAGES"
+F2=('%d file\0%d files' 'one\0two')
+mo_write "$L/rev/LC_MESSAGES/t.mo" 0 '' $'Plural-Forms: plural=n==1 ? 1 : 0; nplurals=2;\n' "${F2[@]}"
+mo_write "$L/bad/LC_MESSAGES/t.mo" 0 '' $'Plural-Forms: nplurals=2; plural=n==1 ? 1 : ;\n' "${F2[@]}"
+mo_write "$L/few/LC_MESSAGES/t.mo" 0 '' $'Plural-Forms: nplurals=3; plural=n==1 ? 0 : n==2 ? 1 : 2;\n' "${F2[@]}"
+mo_write "$L/long/LC_MESSAGES/t.mo" 0 '' \
+  "Plural-Forms: nplurals=2; plural=$(printf ' %.0s' {1..600})n==1 ? 1 : 0;"$'\n' "${F2[@]}"
+ng2() { printf '%s' "$(run LANGUAGE=$1 "$BX" -c 'for c in 0 1 2; do bashgettext t "%d file" "%d files" $c; echo -n " "; done')"; }
+is 'Plural-Forms in either order, a bad rule, too few forms, a long rule' \
+  "$(ng2 rev; ng2 bad; ng2 few; ng2 long)" 'one two one [0]two one two [0]one one two [0]one two one [0]'
+# A SIGINT during a long lookup ends it between catalog files. Five sparse
+# 16 MiB catalogs without the message, cycled through 2000 LANGUAGE
+# entries, make the lookup read each catalog again for every entry (about
+# 2 s before the fix). Only an interactive shell turns SIGINT into an
+# interrupt; stderr is not a terminal, so it does not take the terminal.
+for d in a b c d e; do
+  mkdir -p "$L/$d/LC_MESSAGES"
+  mo_write "$L/$d/LC_MESSAGES/t.mo" 0 'Other' 'Autre'
+  truncate -s 16M "$L/$d/LC_MESSAGES/t.mo" 2>/dev/null \
+    || dd if=/dev/null of="$L/$d/LC_MESSAGES/t.mo" bs=1 seek=16M status=none
+done
+LL=
+for i in {1..400}; do LL+=a:b:c:d:e:; done
+# A shell started with SIGINT ignored (a background job) passes that on.
+sigign=$(sed -n 's/^SigIgn:[[:space:]]*//p' /proc/$BASHPID/status 2>/dev/null)
+if [[ $sigign =~ ^[0-9a-fA-F]+$ ]] && ((16#$sigign & 2)); then
+  ok "SIGINT interrupts a lookup between catalogs # SKIP SIGINT is ignored here"
+else
+  t0=$(date +%s%N)
+  got=$(env -i PATH=/nonexistent TEXTDOMAINDIR="$L" LANG=en_US.UTF-8 LANGUAGE="$LL" \
+    "$TIMEOUT" -s INT 0.3 "$BX" --norc -i -c 'bashgettext t Nope; echo finished' </dev/null 2>/dev/null)
+  st=$?
+  t1=$(date +%s%N)
+  el=$(((t1 - t0) / 1000000))
+  # timeout reports 124 once it has sent the signal; "finished" must not
+  # appear, and the shell must stop well before the lookup would end.
+  if [[ $st == 124 && -z $got ]] && ((el < 1300)); then ok "SIGINT interrupts a lookup between catalogs (${el} ms)"
+  else no "SIGINT interrupts a lookup between catalogs"; printf '  got: %q status %s after %s ms\n' "$got" "$st" "$el"; fi
+fi
+
 echo "gettext-catalog: $pass passed, $fail failed"
 ((fail == 0))

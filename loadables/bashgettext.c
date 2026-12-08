@@ -20,9 +20,10 @@
  *   - a catalog that exists but lacks MSGID does not stop the search.
  *
  * With MSGID-PLURAL and COUNT the form is chosen with the catalog's
- * Plural-Forms expression (n != 1 when it has none). COUNT is read as
- * the ngettext program reads it: a decimal unsigned long, anything else
- * selects the plural rule's value for 99.
+ * Plural-Forms expression (the germanic rule n != 1 when it has none or
+ * it does not parse). COUNT is read as the ngettext program reads it: a
+ * decimal unsigned long, anything else selects the plural rule's value
+ * for 99.
  *
  * The catalogs are read, never written, mapped or executed. A file is
  * used only if it is a regular file of at most 16 MiB with a valid .mo
@@ -31,9 +32,13 @@
  * Anything else is skipped as if the file were absent. The plural
  * expression is parsed by a bounded recursive-descent evaluator (C
  * operators ?: || && == != < > <= >= + - * / % ! and parentheses over n
- * and decimal numbers); a malformed expression or a division by zero
- * selects the first form. No character set conversion is done: the
- * translation is printed as the catalog holds it.
+ * and decimal numbers), read as GNU reads it: nplurals= and plural= in
+ * either order, the rule ending at ';' or the end of the line. A rule
+ * that does not parse falls back to the germanic rule n != 1, as in GNU;
+ * a division by zero, or an index beyond nplurals or beyond the forms the
+ * translation holds, selects the first form, as GNU's plural_lookup does.
+ * No character set conversion is done: the translation is printed as the
+ * catalog holds it.
  *
  * Bash's $"..." uses the same lookup (bashos_gettext_localetrans, called
  * from locale.c when this builtin is compiled in), with TEXTDOMAIN and
@@ -41,7 +46,8 @@
  *
  * Exit status: 0 with the translation printed (no newline added) or
  * assigned to VAR; 1, with nothing printed and VAR left alone, when there
- * is no translation; 2 for a usage error.
+ * is no translation or VAR is readonly or cannot be assigned; 2 for a
+ * usage error.
  */
 
 #include <config.h>
@@ -64,8 +70,7 @@
 #define BGT_MAX_FILE (16UL * 1024 * 1024)
 #define BGT_MAX_NAME 255
 #define BGT_MAX_LANGLIST 4096
-#define BGT_MAX_EXPR 512
-#define BGT_MAX_DEPTH 64
+#define BGT_MAX_DEPTH 100
 #define BGT_CACHE 4
 #define BGT_DEFAULT_DIR "/usr/share/locale"
 
@@ -80,7 +85,7 @@ struct bgt_cat {
   int swap;
   uint32_t n, otab, ttab;
   unsigned long nplurals;
-  char plural[BGT_MAX_EXPR + 1];	/* empty: no expression, use n != 1 */
+  const char *plural;		/* inside data; 0: the germanic rule n != 1 */
 };
 
 static struct bgt_cat bgt_cache[BGT_CACHE];
@@ -137,6 +142,18 @@ bgt_find (const struct bgt_cat *c, const char *key)
 
 /* --- Plural-Forms expression ------------------------------------------ */
 
+/* The expression is read as GNU's plural.y reads it: blanks are spaces
+   and tabs; it ends at ';', a newline or the end of the header. A syntax
+   error makes the catalog use the germanic rule n != 1 (nplurals 2),
+   decided when the catalog is loaded; a division by zero on the branch
+   being evaluated, or nesting deeper than BGT_MAX_DEPTH, selects the first
+   form, as GNU's evaluator does. Only real nesting counts toward the
+   depth: a parenthesis, a ?: branch or a '!'. Every other step consumes
+   input, and the expression is NUL-terminated inside the catalog. */
+
+#define BGT_ESYNTAX 1
+#define BGT_EEVAL 2
+
 struct bgt_ev {
   const char *p;
   unsigned long n;
@@ -148,8 +165,15 @@ static unsigned long bgt_expr (struct bgt_ev *, int, int);
 static void
 bgt_ws (struct bgt_ev *e)
 {
-  while (*e->p == ' ' || *e->p == '\t' || *e->p == '\n' || *e->p == '\r')
+  while (*e->p == ' ' || *e->p == '\t')
     e->p++;
+}
+
+static void
+bgt_seterr (struct bgt_ev *e, int err)
+{
+  if (e->err == 0 || err == BGT_ESYNTAX)
+    e->err = err;
 }
 
 static unsigned long
@@ -158,24 +182,31 @@ bgt_prim (struct bgt_ev *e, int live, int d)
   unsigned long v;
 
   bgt_ws (e);
-  if (d > BGT_MAX_DEPTH)
-    {
-      e->err = 1;
-      return 0;
-    }
-  if (*e->p == '!')
+  if (*e->p == '!' && e->p[1] != '=')
     {
       e->p++;
+      if (d >= BGT_MAX_DEPTH)
+	{
+	  bgt_seterr (e, BGT_EEVAL);
+	  return 0;
+	}
       return !bgt_prim (e, live, d + 1);
     }
   if (*e->p == '(')
     {
       e->p++;
+      if (d >= BGT_MAX_DEPTH)
+	{
+	  bgt_seterr (e, BGT_EEVAL);
+	  return 0;
+	}
       v = bgt_expr (e, live, d + 1);
+      if (e->err)
+	return 0;
       bgt_ws (e);
       if (*e->p != ')')
 	{
-	  e->err = 1;
+	  bgt_seterr (e, BGT_ESYNTAX);
 	  return 0;
 	}
       e->p++;
@@ -188,21 +219,13 @@ bgt_prim (struct bgt_ev *e, int live, int d)
     }
   if (*e->p >= '0' && *e->p <= '9')
     {
+      /* Wraps like GNU's lexer; unsigned arithmetic is defined. */
       v = 0;
       while (*e->p >= '0' && *e->p <= '9')
-	{
-	  unsigned long dg = (unsigned long)(*e->p - '0');
-	  if (v > (ULONG_MAX - dg) / 10)
-	    {
-	      e->err = 1;
-	      return 0;
-	    }
-	  v = v * 10 + dg;
-	  e->p++;
-	}
+	v = v * 10 + (unsigned long)(*e->p++ - '0');
       return v;
     }
-  e->err = 1;
+  bgt_seterr (e, BGT_ESYNTAX);
   return 0;
 }
 
@@ -237,6 +260,8 @@ bgt_binop (struct bgt_ev *e, int level)
   return 0;
 }
 
+/* LEVEL runs 0..6 and only increases, so this recursion is bounded by
+   the fixed number of levels; D is passed through unchanged. */
 static unsigned long
 bgt_level (struct bgt_ev *e, int level, int live, int d)
 {
@@ -244,14 +269,9 @@ bgt_level (struct bgt_ev *e, int level, int live, int d)
   int w;
   char op0, op1;
 
-  if (d > BGT_MAX_DEPTH)
-    {
-      e->err = 1;
-      return 0;
-    }
   if (level > 5)
-    return bgt_prim (e, live, d + 1);
-  l = bgt_level (e, level + 1, live, d + 1);
+    return bgt_prim (e, live, d);
+  l = bgt_level (e, level + 1, live, d);
   for (;;)
     {
       bgt_ws (e);
@@ -263,17 +283,17 @@ bgt_level (struct bgt_ev *e, int level, int live, int d)
       /* || and && do not evaluate a right side they do not need. */
       if (level == 0)
 	{
-	  r = bgt_level (e, level + 1, live && !l, d + 1);
+	  r = bgt_level (e, level + 1, live && !l, d);
 	  l = l || r;
 	  continue;
 	}
       if (level == 1)
 	{
-	  r = bgt_level (e, level + 1, live && l, d + 1);
+	  r = bgt_level (e, level + 1, live && l, d);
 	  l = l && r;
 	  continue;
 	}
-      r = bgt_level (e, level + 1, live, d + 1);
+      r = bgt_level (e, level + 1, live, d);
       switch (op0)
 	{
 	case '=': l = l == r; break;
@@ -288,7 +308,7 @@ bgt_level (struct bgt_ev *e, int level, int live, int d)
 	  if (r == 0)
 	    {
 	      if (live)
-		e->err = 1;
+		bgt_seterr (e, BGT_EEVAL);
 	      l = 0;
 	    }
 	  else
@@ -303,21 +323,23 @@ bgt_expr (struct bgt_ev *e, int live, int d)
 {
   unsigned long c, a, b;
 
-  if (d > BGT_MAX_DEPTH)
-    {
-      e->err = 1;
-      return 0;
-    }
-  c = bgt_level (e, 0, live, d + 1);
+  c = bgt_level (e, 0, live, d);
   bgt_ws (e);
   if (e->err || *e->p != '?')
     return c;
   e->p++;
+  if (d >= BGT_MAX_DEPTH)
+    {
+      bgt_seterr (e, BGT_EEVAL);
+      return 0;
+    }
   a = bgt_expr (e, live && c, d + 1);
+  if (e->err)
+    return 0;
   bgt_ws (e);
   if (*e->p != ':')
     {
-      e->err = 1;
+      bgt_seterr (e, BGT_ESYNTAX);
       return 0;
     }
   e->p++;
@@ -325,88 +347,77 @@ bgt_expr (struct bgt_ev *e, int live, int d)
   return c ? a : b;
 }
 
-/* Plural form index for N; 0 when the expression is unusable. */
+/* Evaluate EXPR for N; LIVE 0 only checks the syntax. Returns the value,
+   with *ERRP set to 0, BGT_ESYNTAX or BGT_EEVAL. */
 static unsigned long
-bgt_plural (const struct bgt_cat *c, unsigned long n)
+bgt_eval (const char *expr, unsigned long n, int live, int *errp)
 {
   struct bgt_ev e;
   unsigned long v;
 
-  if (c->plural[0] == '\0')
-    return n != 1;
-  e.p = c->plural;
+  e.p = expr;
   e.n = n;
   e.err = 0;
-  v = bgt_expr (&e, 1, 0);
-  bgt_ws (&e);
-  if (*e.p == ';')
+  v = bgt_expr (&e, live, 0);
+  if (e.err == 0)
     {
-      e.p++;
       bgt_ws (&e);
+      if (*e.p != ';' && *e.p != '\n' && *e.p != '\0')
+	e.err = BGT_ESYNTAX;
     }
-  if (e.err || *e.p != '\0')
-    return 0;
+  *errp = e.err;
   return v;
 }
 
-/* Read "Plural-Forms: nplurals=K; plural=EXPR;" from the header entry. */
+/* Plural form index for N: the germanic rule when the catalog has no
+   usable expression, 0 when the evaluation fails. */
+static unsigned long
+bgt_plural (const struct bgt_cat *c, unsigned long n)
+{
+  unsigned long v;
+  int err;
+
+  if (c->plural == 0)
+    return n != 1;
+  v = bgt_eval (c->plural, n, 1, &err);
+  return err ? 0 : v;
+}
+
+/* Read nplurals= and plural= from the header entry, in either order and
+   anywhere in it, as GNU's extract_plural_expression does. The header is
+   NUL-terminated inside the catalog (bgt_string), so strstr, strtoul and
+   the evaluator stay inside it. */
 static void
 bgt_header (struct bgt_cat *c)
 {
-  const char *h, *p, *end, *q;
-  size_t l, el;
+  const char *h, *pl, *np;
+  size_t l;
   long i;
-  unsigned long np;
+  unsigned long nplurals;
   char *ep;
+  int err;
 
   c->nplurals = 2;
-  c->plural[0] = '\0';
+  c->plural = 0;
   i = bgt_find (c, "");
   if (i < 0 || bgt_string (c, c->ttab, (uint32_t)i, &h, &l) == 0)
     return;
-  end = h + l;
-  for (p = h; p < end; p = q + 1)
-    {
-      q = memchr (p, '\n', (size_t)(end - p));
-      if (q == 0)
-	q = end;
-      if ((size_t)(q - p) > 13 && strncmp (p, "Plural-Forms:", 13) == 0)
-	break;
-      if (q == end)
-	return;
-    }
-  if (p >= end)
+  pl = strstr (h, "plural=");
+  np = strstr (h, "nplurals=");
+  if (pl == 0 || np == 0)
     return;
-  /* The line ends at q; strtoul and the copy below stay before it. */
-  p += 13;
-  while (p < q && (*p == ' ' || *p == '\t'))
-    p++;
-  if ((size_t)(q - p) < 9 || strncmp (p, "nplurals=", 9) != 0)
+  np += 9;
+  while (*np == ' ' || (*np >= '\t' && *np <= '\r'))
+    np++;
+  if (*np < '0' || *np > '9')
     return;
-  p += 9;
-  if (p >= q || *p < '0' || *p > '9')
+  nplurals = strtoul (np, &ep, 10);
+  pl += 7;
+  bgt_eval (pl, 0, 0, &err);
+  if (err == BGT_ESYNTAX)
     return;
-  errno = 0;
-  np = strtoul (p, &ep, 10);
-  if (errno || ep > q || np == 0)
-    return;
-  p = ep;
-  while (p < q && *p != ';')
-    p++;
-  if (p >= q)
-    return;
-  p++;
-  while (p < q && (*p == ' ' || *p == '\t'))
-    p++;
-  if ((size_t)(q - p) < 7 || strncmp (p, "plural=", 7) != 0)
-    return;
-  p += 7;
-  el = (size_t)(q - p);
-  if (el == 0 || el > BGT_MAX_EXPR)
-    return;
-  c->nplurals = np;
-  memcpy (c->plural, p, el);
-  c->plural[el] = '\0';
+  c->nplurals = nplurals;
+  c->plural = pl;
 }
 
 /* --- Catalog files ---------------------------------------------------- */
@@ -534,6 +545,10 @@ bgt_lookup_file (const char *path, const char *key, int plural,
     return 0;
   if (!plural)
     return t;
+  /* As GNU's plural_lookup: an index the rule's nplurals does not allow
+     selects the first form, and so does one past the forms the
+     translation holds. The translation is followed by a NUL inside the
+     file (bgt_string), so P never passes END and *END is '\0'. */
   idx = bgt_plural (c, n);
   if (idx >= c->nplurals)
     idx = 0;
@@ -541,7 +556,7 @@ bgt_lookup_file (const char *path, const char *key, int plural,
   for (p = t; idx > 0; idx--)
     {
       z = memchr (p, '\0', (size_t)(end - p));
-      if (z == 0 || z + 1 >= end)
+      if (z == 0)
 	return t;
       p = z + 1;
     }
@@ -579,6 +594,15 @@ bgt_normcs (const char *cs, size_t len, char *out, size_t outsz)
 #define XPG_CODESET 2
 #define XPG_TERRITORY 4
 #define XPG_MODIFIER 8
+
+/* A SIGINT or terminating signal arrived: stop looking. The caller frees
+   what it holds and then runs QUIT (the builtin) or lets bash's next QUIT
+   act ($"..."), so nothing is left allocated by a longjmp. */
+static int
+bgt_interrupted (void)
+{
+  return interrupt_state || terminating_signal;
+}
 
 /* Try every name GNU derives from the locale name NAME (LEN bytes). */
 static const char *
@@ -640,6 +664,8 @@ bgt_lookup_lang (const char *dir, const char *domain, const char *name,
 		    domain);
       if (w < 0 || (size_t)w >= sizeof path)
 	continue;
+      if (bgt_interrupted ())
+	return 0;
       r = bgt_lookup_file (path, key, plural, n);
       if (r)
 	return r;
@@ -728,6 +754,8 @@ bgt_translate (const char *domain, const char *dir, const char *ctx,
 	e = p + strlen (p);
       if (e == p)
 	continue;
+      if (bgt_interrupted ())
+	break;
       if (bgt_c_locale (p, (size_t)(e - p)))
 	break;
       if (!bgt_name_ok (p, (size_t)(e - p)))
@@ -760,7 +788,8 @@ bashgettext_builtin (WORD_LIST *list)
   const char *var = 0, *ctx = 0, *domain, *msgid, *mplural = 0, *count;
   const char *r;
   unsigned long n = 1;
-  char *ep;
+  char *ep, *copy;
+  SHELL_VAR *v;
   int opt;
 
   reset_internal_getopt ();
@@ -807,13 +836,23 @@ bashgettext_builtin (WORD_LIST *list)
 
   r = bgt_translate (domain, get_string_value ("TEXTDOMAINDIR"), ctx,
 		     msgid, mplural != 0, n);
+  /* bgt_translate has freed what it allocated; nothing leaks if this
+     longjmps. */
+  QUIT;
   if (r == 0)
     return EXECUTION_FAILURE;
   if (var)
     {
-      if (builtin_bind_variable ((char *)var, (char *)r, 0) == 0)
-	return EXECUTION_FAILURE;
-      return EXECUTION_SUCCESS;
+      /* A private copy: R points into the catalog cache, and the
+	 assignment must not depend on the cache staying put. As printf -v
+	 does, a readonly or noassign VAR is a failure, and special
+	 variables (LANG, TEXTDOMAIN, ...) take effect. */
+      copy = savestring (r);
+      v = builtin_bind_variable ((char *)var, copy, 0);
+      free (copy);
+      stupidly_hack_special_variables (var);
+      return (v == 0 || ASSIGN_DISALLOWED (v, 0)) ? EXECUTION_FAILURE
+						  : EXECUTION_SUCCESS;
     }
   fputs (r, stdout);
   return sh_chkwrite (EXECUTION_SUCCESS);
@@ -834,7 +873,7 @@ char *bashgettext_doc[] = {
   "Catalogs are only read; a file that is not a valid .mo file is skipped.",
   "",
   "Exit status: 0 when a translation was found; 1, with no output, when",
-  "there is none; 2 for a usage error.",
+  "there is none or VAR cannot be assigned; 2 for a usage error.",
   (char *)NULL
 };
 
