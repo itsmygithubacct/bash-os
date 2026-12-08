@@ -1,0 +1,403 @@
+--- lib/termcap/termcap.c
++++ lib/termcap/termcap.c
+@@ -420,6 +420,362 @@
+
+ #endif /* !VMS */
+
++/* bash-os: compiled terminfo entries.  This library only reads termcap
++   text, from $TERMCAP or /etc/termcap, and a static build has no system
++   termcap library to fall back on.  Most systems ship a terminfo database
++   instead and no /etc/termcap, so every terminal looked "dumb" and
++   readline scrolled long lines sideways instead of wrapping them.
++   ti_tgetent finds NAME in the terminfo directories that ncurses
++   searches and converts the capabilities readline asks for into a
++   termcap entry for tgetflag, tgetnum and tgetstr. */
++
++#include <errno.h>
++#include <stdio.h>
++#include <sys/stat.h>
++
++#define TI_MAX_FILE 32768	/* ncurses' limit for a compiled entry */
++#define TI_MAX_ENTRY 1900	/* readline's 2032-byte tgetstr area holds it */
++#define TI_MAX_STRING 256
++
++struct ti_cap { short index; char code[3]; };
++
++/* Positions in the standard terminfo tables (term(5) order). */
++static const struct ti_cap ti_flags[] = {
++  { 1, "am" }, { 4, "xn" }, { 8, "km" },
++};
++static const struct ti_cap ti_numbers[] = {
++  { 0, "co" }, { 2, "li" },
++};
++static const struct ti_cap ti_strings[] = {
++  { 2, "cr" }, { 5, "cl" }, { 6, "ce" }, { 12, "ho" }, { 14, "le" },
++  { 16, "ve" }, { 17, "nd" }, { 19, "up" }, { 20, "vs" }, { 21, "dc" },
++  { 31, "im" }, { 35, "so" }, { 42, "ei" }, { 43, "se" }, { 45, "vb" },
++  { 52, "ic" }, { 59, "kD" }, { 61, "kd" }, { 76, "kh" }, { 77, "kI" },
++  { 79, "kl" }, { 80, "kH" }, { 81, "kN" }, { 82, "kP" }, { 83, "kr" },
++  { 87, "ku" }, { 88, "ke" }, { 89, "ks" }, { 101, "mo" }, { 102, "mm" },
++  { 104, "pc" }, { 105, "DC" }, { 108, "IC" }, { 164, "@7" },
++};
++/* Extended (user-defined) string capabilities readline uses. */
++static const char ti_ext_strings[][3] = { "BD", "BE", "E3", "PE", "PS" };
++
++static int
++ti_short (const unsigned char *p)
++{
++  int v = p[0] | (p[1] << 8);
++  return v >= 0x8000 ? v - 0x10000 : v;
++}
++
++static long
++ti_number (const unsigned char *p, int size)
++{
++  unsigned long v;
++
++  if (size == 2)
++    return ti_short (p);
++  v = p[0] | ((unsigned long) p[1] << 8) | ((unsigned long) p[2] << 16)
++      | ((unsigned long) p[3] << 24);
++  return v >= 0x80000000UL ? -1 : (long) v;
++}
++
++/* String I of a table of COUNT offsets at OFFS into the SIZE-byte string
++   table at TABLE, or NULL when absent, cancelled or malformed. */
++static const char *
++ti_string (const unsigned char *buf, size_t offs, int count,
++	   size_t table, size_t size, int i)
++{
++  int o;
++
++  if (i < 0 || i >= count)
++    return NULL;
++  o = ti_short (buf + offs + 2 * i);
++  if (o < 0 || (size_t) o >= size
++      || memchr (buf + table + o, '\0', size - o) == NULL)
++    return NULL;
++  return (const char *) buf + table + o;
++}
++
++struct ti_out { char *p; size_t left; };
++
++static int
++ti_append (struct ti_out *out, const char *s, size_t n)
++{
++  if (n >= out->left)
++    return 0;
++  memcpy (out->p, s, n);
++  out->p += n;
++  out->left -= n;
++  *out->p = '\0';
++  return 1;
++}
++
++/* Append CODE=VALUE in termcap syntax.  Delays ($<5>) are dropped; this
++   tputs only knows termcap's leading-digit form.  The parameterized
++   strings readline passes to tgoto (DC and IC) are kept only in the one
++   form termcap can express, a single %p1%d.  A string that does not fit
++   is left out, as if the terminal lacked it. */
++static void
++ti_put_string (struct ti_out *out, const char *code, const char *value)
++{
++  char tmp[TI_MAX_STRING];
++  size_t n = 0;
++  int param = code[0] == 'D' || code[0] == 'I';
++  const unsigned char *s = (const unsigned char *) value;
++
++  n = snprintf (tmp, sizeof tmp, "%s=", code);
++  while (*s)
++    {
++      if (s[0] == '$' && s[1] == '<')
++	{
++	  const unsigned char *e = s + 2;
++	  while ((*e >= '0' && *e <= '9') || *e == '.' || *e == '*' || *e == '/')
++	    e++;
++	  if (*e == '>')
++	    {
++	      s = e + 1;
++	      continue;
++	    }
++	}
++      if (*s == '%' && param)
++	{
++	  if (strncmp ((const char *) s, "%p1%d", 5) == 0)
++	    s += 5;
++	  else if (s[1] == '%')
++	    s += 2;
++	  else
++	    return;
++	  if (n + 2 >= sizeof tmp)
++	    return;
++	  tmp[n++] = '%';
++	  tmp[n++] = s[-1];
++	  continue;
++	}
++      if (*s > ' ' && *s < 0177 && *s != ':' && *s != '\\' && *s != '^'
++	  && !(n == 3 && *s >= '0' && *s <= '9'))
++	{
++	  if (n + 1 >= sizeof tmp)
++	    return;
++	  tmp[n++] = *s;
++	}
++      else
++	{
++	  if (n + 4 >= sizeof tmp)
++	    return;
++	  n += snprintf (tmp + n, sizeof tmp - n, "\\%03o", *s);
++	}
++      s++;
++    }
++  tmp[n++] = ':';
++  ti_append (out, tmp, n);
++}
++
++/* Convert the compiled entry in BUF[0..LEN) to termcap text in OUT. */
++static int
++ti_convert (const unsigned char *buf, size_t len, const char *name,
++	    char *dest, size_t destsize)
++{
++  struct ti_out out;
++  int magic, names, flags, nums, strs, size, numsize, i, j;
++  size_t off, flags_at, nums_at, strs_at, table_at;
++  char tmp[32];
++
++  if (len < 12)
++    return 0;
++  magic = ti_short (buf);
++  if (magic == 0432)
++    numsize = 2;
++  else if (magic == 01036)
++    numsize = 4;
++  else
++    return 0;
++  names = ti_short (buf + 2);
++  flags = ti_short (buf + 4);
++  nums = ti_short (buf + 6);
++  strs = ti_short (buf + 8);
++  size = ti_short (buf + 10);
++  if (names < 0 || flags < 0 || nums < 0 || strs < 0 || size < 0)
++    return 0;
++  off = 12 + names;
++  flags_at = off;
++  off += flags;
++  off += off & 1;
++  nums_at = off;
++  off += (size_t) nums * numsize;
++  strs_at = off;
++  off += (size_t) strs * 2;
++  table_at = off;
++  off += size;
++  if (off > len)
++    return 0;
++
++  out.p = dest;
++  out.left = destsize;
++  *dest = '\0';
++  if (!ti_append (&out, name, strlen (name)) || !ti_append (&out, ":", 1))
++    return 0;
++  for (i = 0; i < (int) (sizeof ti_flags / sizeof ti_flags[0]); i++)
++    if (ti_flags[i].index < flags && buf[flags_at + ti_flags[i].index] == 1)
++      {
++	snprintf (tmp, sizeof tmp, "%s:", ti_flags[i].code);
++	ti_append (&out, tmp, strlen (tmp));
++      }
++  for (i = 0; i < (int) (sizeof ti_numbers / sizeof ti_numbers[0]); i++)
++    if (ti_numbers[i].index < nums)
++      {
++	long v = ti_number (buf + nums_at + (size_t) ti_numbers[i].index * numsize, numsize);
++	if (v >= 0)
++	  {
++	    snprintf (tmp, sizeof tmp, "%s#%ld:", ti_numbers[i].code, v);
++	    ti_append (&out, tmp, strlen (tmp));
++	  }
++      }
++  for (i = 0; i < (int) (sizeof ti_strings / sizeof ti_strings[0]); i++)
++    {
++      const char *v = ti_string (buf, strs_at, strs, table_at, size, ti_strings[i].index);
++      if (v)
++	ti_put_string (&out, ti_strings[i].code, v);
++    }
++
++  /* The extended section, when present, starts on an even offset. */
++  off += off & 1;
++  if (off + 10 <= len)
++    {
++      int eflags = ti_short (buf + off), enums = ti_short (buf + off + 2);
++      int estrs = ti_short (buf + off + 4), esize = ti_short (buf + off + 8);
++      size_t eoffs_at, enames_at, etable_at, base = 0;
++
++      if (eflags < 0 || enums < 0 || estrs < 0 || esize < 0)
++	return 1;
++      off += 10 + eflags;
++      off += off & 1;
++      off += (size_t) enums * numsize;
++      eoffs_at = off;
++      off += (size_t) estrs * 2;
++      enames_at = off;
++      off += (size_t) (eflags + enums + estrs) * 2;
++      etable_at = off;
++      if (off + esize > len)
++	return 1;
++      /* The names follow the last string value in the table. */
++      for (i = 0; i < estrs; i++)
++	{
++	  const char *v = ti_string (buf, eoffs_at, estrs, etable_at, esize, i);
++	  size_t end = v ? (size_t) (v - (const char *) buf) - etable_at + strlen (v) + 1 : 0;
++	  if (end > base)
++	    base = end;
++	}
++      if (base >= (size_t) esize)
++	return 1;
++      for (i = 0; i < estrs; i++)
++	{
++	  const char *n = ti_string (buf, enames_at, eflags + enums + estrs,
++				     etable_at + base, esize - base, eflags + enums + i);
++	  const char *v;
++	  if (n == NULL || strlen (n) != 2)
++	    continue;
++	  for (j = 0; j < (int) (sizeof ti_ext_strings / sizeof ti_ext_strings[0]); j++)
++	    if (strcmp (n, ti_ext_strings[j]) == 0
++		&& (v = ti_string (buf, eoffs_at, estrs, etable_at, esize, i)))
++	      ti_put_string (&out, ti_ext_strings[j], v);
++	}
++    }
++  return 1;
++}
++
++/* Read DIR/C/NAME (or DIR/HEX/NAME) into BUF; return its length or -1. */
++static ssize_t
++ti_read (const char *dir, const char *name, unsigned char *buf)
++{
++  char path[4096];
++  struct stat st;
++  ssize_t total, n;
++  int fd, form, len;
++
++  for (form = 0; form < 2; form++)
++    {
++      len = form == 0
++	? snprintf (path, sizeof path, "%s/%c/%s", dir, name[0], name)
++	: snprintf (path, sizeof path, "%s/%02x/%s", dir, (unsigned char) name[0], name);
++      if (len < 0 || (size_t) len >= sizeof path)
++	continue;
++      fd = open (path, O_RDONLY | O_NONBLOCK, 0);
++      if (fd < 0)
++	continue;
++      if (fstat (fd, &st) < 0 || !S_ISREG (st.st_mode) || st.st_size > TI_MAX_FILE)
++	{
++	  close (fd);
++	  continue;
++	}
++      for (total = 0; total < TI_MAX_FILE; total += n)
++	{
++	  n = read (fd, buf + total, TI_MAX_FILE - total);
++	  if (n < 0 && errno == EINTR)
++	    {
++	      n = 0;
++	      continue;
++	    }
++	  if (n <= 0)
++	    break;
++	}
++      close (fd);
++      if (n >= 0)
++	return total;
++    }
++  return -1;
++}
++
++/* Find NAME's compiled entry the way ncurses does: $TERMINFO,
++   ~/.terminfo, the $TERMINFO_DIRS list, then the system directories.
++   On success store the termcap text in *BPP (allocated when *BPP is
++   NULL) and return 1. */
++static int
++ti_tgetent (char **bpp, const char *name)
++{
++  static const char *const system_dirs[] = {
++    "/etc/terminfo", "/lib/terminfo", "/usr/share/terminfo",
++  };
++  const char *env, *home;
++  char dir[4096], entry[TI_MAX_ENTRY + 1];
++  unsigned char *buf;
++  ssize_t len = -1;
++  size_t i;
++  int found = 0;
++
++  if (name == NULL || *name == '\0' || *name == '.' || strlen (name) > 255
++      || strpbrk (name, "/:|") != NULL)
++    return 0;
++  buf = (unsigned char *) malloc (TI_MAX_FILE);
++  if (buf == NULL)
++    return 0;
++  if ((env = getenv ("TERMINFO")) != NULL && *env)
++    len = ti_read (env, name, buf);
++  if (len < 0 && (home = getenv ("HOME")) != NULL && *home
++      && snprintf (dir, sizeof dir, "%s/.terminfo", home) < (int) sizeof dir)
++    len = ti_read (dir, name, buf);
++  if (len < 0 && (env = getenv ("TERMINFO_DIRS")) != NULL)
++    while (len < 0 && *env)
++      {
++	size_t n = strcspn (env, ":");
++	if (n > 0 && n < sizeof dir)
++	  {
++	    memcpy (dir, env, n);
++	    dir[n] = '\0';
++	    len = ti_read (dir, name, buf);
++	  }
++	env += n + (env[n] == ':');
++      }
++  for (i = 0; len < 0 && i < sizeof system_dirs / sizeof system_dirs[0]; i++)
++    len = ti_read (system_dirs[i], name, buf);
++  if (len >= 0)
++    found = ti_convert (buf, len, name, entry, sizeof entry);
++  free (buf);
++  if (!found)
++    return 0;
++  if (*bpp == NULL)
++    *bpp = (char *) xmalloc (strlen (entry) + 1);
++  strcpy (*bpp, entry);
++  return 1;
++}
++
+ /* Find the termcap entry data for terminal type NAME
+    and store it in the block that BP points to.
+    Record its address for future use.
+@@ -471,6 +827,10 @@
+   termcap_name = getenv ("TERMCAP");
+   if (termcap_name && *termcap_name == '\0')
+     termcap_name = NULL;
++  /* bash-os: as with ncurses, the terminfo database comes first unless
++     TERMCAP names an entry or a file. */
++  if (termcap_name == NULL && ti_tgetent (&bp, name))
++    goto ret;
+ #if 0
+ #if defined (MSDOS) && !defined (TEST)
+   if (termcap_name && (*termcap_name == '\\'
+@@ -519,7 +879,7 @@
+   if (fd < 0)
+     {
+       free (indirect);
+-      return -1;
++      return ti_tgetent (&bp, name) ? (term_entry = bp, 1) : -1;
+     }
+
+   buf.size = BUFSIZE;
+@@ -549,8 +909,11 @@
+-	  close (fd);
++	  close (fd);
+-	  free (buf.beg);
++	  free (buf.beg);
+-	  if (malloc_size)
++	  if (malloc_size)
+-	    free (bp);
+-	  return 0;
++	    {
++	      free (bp);
++	      bp = NULL;
++	    }
++	  return ti_tgetent (&bp, name) ? (term_entry = bp, 1) : 0;
+-	}
++	}
+
+       /* Free old `term' if appropriate.  */

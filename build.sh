@@ -377,6 +377,14 @@ patch -p0 -s < "$HERE/patches/printf-quote-byte.patch" >>"$LOG" 2>&1 \
 # Without the builtin $"..." is unchanged.
 patch -p0 -s < "$HERE/patches/gettext-catalog.patch" >>"$LOG" 2>&1 \
   || die "gettext-catalog.patch did not apply (see $LOG)"
+# A cross build has no system termcap library, so readline links Bash's
+# own lib/termcap, which reads only $TERMCAP and /etc/termcap. It also
+# reads the compiled terminfo database now, so long input lines wrap on a
+# capable terminal as they do with ncurses, and C-l clears the screen;
+# TERM=dumb and entries without cursor-up still scroll sideways
+# (r97-a2-001).
+patch -p0 -s < "$HERE/patches/terminfo-termcap.patch" >>"$LOG" 2>&1 \
+  || die "terminfo-termcap.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

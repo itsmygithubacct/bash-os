@@ -75,6 +75,7 @@ check 'utility builtin environment in /proc (r79-a3-005)' bash tests/utility-env
 check 'exec -a NAME of a shim utility (r80-a3-008)' bash tests/exec-argv0-title.sh out/bash
 check 'shim from a removed directory: no shell-init error (r91-a3-003)' bash tests/shell-init-cwd.sh out/bash
 check 'printf leading-quote byte in the C locale (r94-a1-003)' bash tests/printf-quote-byte.sh out/bash
+check 'readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash
 check 'pidof finds exec -a NAME by argv[0] (r89-a3-002)' bash tests/pidof-exec-argv0.sh out/bash
 check 'lsof -d rejects invalid FD sets (r89-a3-003)' bash tests/lsof-fd-set.sh out/bash
 check 'less -L/--no-lessopen ignore LESSOPEN (r90-a2-004)' bash tests/less-no-lessopen.sh out/bash
@@ -289,6 +290,7 @@ check final-smoke python3 tests/final-smoke.py out/bash
 check 'builds out/bash-static' ./build.sh --static
 check 'static builtin regressions' python3 tests/regressions.py out/bash-static
 check 'static printf leading-quote byte in the C locale (r94-a1-003)' bash tests/printf-quote-byte.sh out/bash-static
+check 'static readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash-static
 check 'static clear terminal bytes and shell output recovery' python3 tests/clear-check.py out/bash-static
 check 'static tui persistent screen and terminal contracts' python3 tests/sol-tui-check.py out/bash-static
 check 'static vi unterminated tail deletion' python3 tests/sol-vi-delete.py out/bash-static
