@@ -3608,6 +3608,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
        a search, a tag) started; the start of the file before any. */
     size_t prev_top = 0;
     const char *notice = NULL, *notice_next = NULL;
+    /* The second message after :n or :p could not open a file, and the
+       key that took away the first one: as in less 668 it is read as the
+       next key of a command, after the key that takes away the second
+       message, but a message waits for a key of its own. HELD_LIVE: it
+       is in bl_unget_key for the command now running. */
+    int second_notice = 0, held_key = -1, held_live = 0;
     int reopened = 0;
     char info[512];
     /* The OSC 8 link ^O^N or ^O^P selected: its line, and which of the
@@ -3839,8 +3845,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            its end, and never its size. */
         if (at_end) end_known = 1;
         /* After :n or :p could not open a file less 668 opens the shown
-           one again, so its prompt names it again (r98-a2-003). */
-        if (reopened && !notice && !notice_next) first_prompt = 1, reopened = 0;
+           one again, so its prompt names it again (r98-a2-003), once the
+           keys waiting to run have run. */
+        if (reopened && !notice && !notice_next && held_key < 0 && bl_unget_key < 0)
+            first_prompt = 1, reopened = 0;
         bl_pctx pc = { name, top + 1, top + shown, !manual[0] || end_known ? ls->n : 0,
                        bl_bytes (ls, top), bl_bytes (ls, top + shown - (shown > 0)),
                        manual[0] ? 0 : bl_bytes (ls, ls->n), at_end,
@@ -3920,6 +3928,11 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* The shared decoder retries EINTR internally. Wait here first so a
            WINCH can trigger a redraw without requiring a keypress. A bounded
            timeout closes the race between checking the flag and entering poll. */
+        if (held_live && bl_unget_key >= 0 && (notice || notice_next))
+            held_key = bl_unget_key, bl_unget_key = -1;
+        held_live = 0;
+        if (held_key >= 0 && !notice && !notice_next && bl_unget_key < 0)
+            bl_unget_key = held_key, held_key = -1;
         int input_error = 0, grew = 0;
         size_t had = file->n;
         if (follow && have_termios) {
@@ -3981,11 +3994,13 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (c == BL_KEY_NONE) break;
         if (notice_next)
         {
-            /* The second message after a file :n or :p could not open;
-               a key other than RETURN still runs as a command. */
-            if (c != BL_KEY_RET && c != ' ' && c != BL_KEY_INTR) bl_unget_key = c;
+            /* The second message after a file :n or :p could not open
+               waits for a key of its own; a key other than RETURN that
+               took away the first one runs after it, as in less 668. */
+            if (c != BL_KEY_RET && c != ' ' && c != BL_KEY_INTR) held_key = c;
             notice = notice_next;
             notice_next = NULL;
+            second_notice = 1;
             continue;
         }
         if (pending_file >= 0)
@@ -3995,6 +4010,14 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             files->index = pending_file;
             change_file = 1;
             break;
+        }
+        if (second_notice)
+        {
+            /* RETURN or space only takes it away; another key runs. */
+            second_notice = 0;
+            if (c == BL_KEY_RET || c == ' ' || c == BL_KEY_INTR) { notice = NULL; continue; }
+            if (held_key >= 0 && bl_unget_key < 0)
+                bl_unget_key = held_key, held_key = -1, held_live = 1;
         }
         if (c > 0 && c < 128 && bl_keymap[c])
         {

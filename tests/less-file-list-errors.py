@@ -113,6 +113,10 @@ class LessFileListErrors(unittest.TestCase):
         page, rest = run_less("less -X f nosuch", [":n"], self.root)
         self.assertIn("nosuch: No such file or directory  (press RETURN)", page)
         self.assertNotIn("status=", page)
+        # The q that takes the message away runs after "No next file".
+        page, rest = run_less("less -X f nosuch", [":n", "q"], self.root)
+        self.assertIn("No next file  (press RETURN)", page)
+        self.assertNotIn("status=", page)
         self.assertEqual(status(rest), 0)
 
     def test_no_next_file_after_the_error(self):
@@ -122,10 +126,26 @@ class LessFileListErrors(unittest.TestCase):
         self.assertIn("f lines 1-23/100", page)
         self.assertNotIn("of 2", page)
 
+    # A key other than RETURN at the first message does not take away
+    # "No next file", which waits for a key of its own; the first key
+    # runs once that message has gone, as in less 668.
+    def test_key_at_first_message_waits(self):
+        page, _ = run_less("less -X -N f nosuch", [":n", "j"], self.root)
+        self.assertIn("No next file  (press RETURN)", page)
+        self.assertIn(numbered(page)[:1], ([], [1]))
+        page, _ = run_less("less -X -N f nosuch", [":n", "j", "="], self.root)
+        self.assertIn("f lines 1-23/100", page)
+        for last in ("\r", " ", "k"):
+            page, _ = run_less("less -X f nosuch", [":n", "j", last, "="], self.root)
+            self.assertIn("f lines 2-24/100", page, repr(last))
+        page, _ = run_less("less -X f nosuch", [":n", "j", "=", "\r", "="], self.root)
+        self.assertIn("f lines 2-24/100", page)
+
     def test_next_to_directory_stays(self):
         page, rest = run_less("less -X f d", [":n"], self.root)
         self.assertIn("d is a directory  (press RETURN)", page)
         self.assertNotIn("status=", page)
+        _, rest = run_less("less -X f d", [":n", "\r", "\r"], self.root)
         self.assertEqual(status(rest), 0)
 
     def test_next_skips_to_the_file_after(self):
@@ -139,6 +159,8 @@ class LessFileListErrors(unittest.TestCase):
         gone = lambda: (self.root / "h").unlink()
         page, rest = run_less("less -X h f", [":n", gone, ":p"], self.root)
         self.assertIn("h: No such file or directory  (press RETURN)", page)
+        (self.root / "h").write_text("h 1\n")
+        _, rest = run_less("less -X h f", [":n", gone, ":p", "\r", "\r"], self.root)
         self.assertEqual(status(rest), 0)
         (self.root / "h").write_text("h 1\n")
         page, _ = run_less("less -X h f", [":n", gone, ":p", "\r"], self.root)
