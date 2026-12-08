@@ -29,7 +29,8 @@
  * LLVM bitcode, RPM, GNU message catalog, DICOM, OLE2 compound document, LUKS encrypted file, DOS/MBR boot sector, PEM certificate, PEM certificate request, PEM RSA private key, PEM EC private key, PEM DSA private key, PEM RSA public key, PGP armor (message/signature/public key block/private key block),
  * Dalvik DEX, Lua bytecode, Blender3D, QOI, MIDI, iNES ROM, Game Boy ROM, Apple binary plist, QEMU QCOW/VMware VMDK image, KeePass KDBX, OpenEXR, pcap/pcapng
  * including nanosecond-resolution pcap, WebAssembly, PostScript, HTML,
- * JSON (heuristic), XML, UTF-8/UTF-16/UTF-32 BOM text,
+ * JSON (heuristic), XML, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
+ * rules for C, C++, Objective-C and Java source, makefiles and diffs,
  * plus a generic "ASCII text" / "data" fallback.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
@@ -49,6 +50,8 @@
 #include <fcntl.h>
 #include <ctype.h>
 #include <time.h>
+#include <locale.h>
+#include <regex.h>
 #include <stdint.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -1204,6 +1207,255 @@ bf_csv (const unsigned char *p, size_t n)
     return tf >= 2 && nl >= 2;
 }
 
+/* Text soft magic: the rules file 5.46 (Magdir/c-lang, make and diff)
+   applies to text for C, C++, Objective-C, Java, makefiles and diffs,
+   tried in libmagic's strength order. libmagic runs them on the UTF-8 form
+   of the text, before it names the encoding. */
+
+/* search/RANGE: S starting at OFF .. OFF+RANGE. Returns the offset just
+   past the match, or (size_t) -1. */
+static size_t
+bf_tm_search (const unsigned char *b, size_t n, size_t off, size_t range, const char *s)
+{
+    size_t sl = strlen (s), lim;
+    if (off > n) return (size_t) -1;
+    lim = range + sl;
+    if (n - off < lim) lim = n - off;
+    for (size_t i = 0; i + sl <= lim; i++)
+        if (memcmp (b + off + i, s, sl) == 0)
+            return off + i + sl;
+    return (size_t) -1;
+}
+
+/* regex[/LINESl] at OFF, as libmagic's mcopy and magiccheck run it: at most
+   regex_max (8192) bytes or LINES lines, the region's last byte dropped,
+   REG_EXTENDED | REG_NEWLINE in the C locale. Returns 1 and sets *END to the
+   offset just past the match. */
+enum { BF_TM_REGIONS = 26 };
+static regex_t bf_tm_rx[BF_TM_REGIONS];
+static signed char bf_tm_rx_state[BF_TM_REGIONS];   /* 0 new, 1 ok, -1 bad */
+
+static int
+bf_tm_regex (const unsigned char *b, size_t n, size_t off, size_t lines,
+             int id, const char *pat, size_t *end)
+{
+    if (off > n || id < 0 || id >= BF_TM_REGIONS || !pat) return 0;
+    size_t bytecnt = lines * 80;
+    if (bytecnt == 0 || bytecnt > n - off) bytecnt = n - off;
+    if (bytecnt > 8192) bytecnt = 8192;
+    const unsigned char *buf = b + off, *e = buf + bytecnt, *last = e, *p = buf;
+    size_t left = lines;
+    for (; left && p < e; left--, p++) {
+        const unsigned char *c = p;
+        const unsigned char *q = memchr (c, '\n', (size_t) (e - c));
+        if (!q) q = memchr (c, '\r', (size_t) (e - c));
+        if (!q) break;
+        p = q;
+        if (p < e - 1 && p[0] == '\r' && p[1] == '\n') p++;
+        if (p < e - 1 && p[0] == '\n') p++;
+        last = p;
+    }
+    if (left) last = e;
+    size_t slen = (size_t) (last - buf);
+    char *copy = malloc (slen ? slen : 1);
+    if (!copy) return 0;
+    if (slen) { memcpy (copy, buf, slen); copy[slen - 1] = '\0'; }
+    else copy[0] = '\0';
+
+    locale_t cl = newlocale (LC_CTYPE_MASK, "C", (locale_t) 0);
+    locale_t old = cl ? uselocale (cl) : (locale_t) 0;
+    int rc = REG_NOMATCH;
+    regmatch_t pm;
+    if (!bf_tm_rx_state[id])
+        bf_tm_rx_state[id] = regcomp (&bf_tm_rx[id], pat, REG_EXTENDED | REG_NEWLINE) == 0 ? 1 : -1;
+    if (bf_tm_rx_state[id] == 1)
+        rc = regexec (&bf_tm_rx[id], copy, 1, &pm, 0);
+    if (cl) { uselocale (old); freelocale (cl); }
+    free (copy);
+    if (rc != 0) return 0;
+    if (end) *end = off + (size_t) pm.rm_eo;
+    return 1;
+}
+
+/* A search/8192 for WORD, then REGEX over the start of the buffer. */
+static int
+bf_tm_rule (const unsigned char *b, size_t n, const char *word, int id, const char *rx, size_t *end)
+{
+    return bf_tm_search (b, n, 0, 8192, word) != (size_t) -1 && bf_tm_regex (b, n, 0, 0, id, rx, end);
+}
+
+/* "string x" with %s: at most 127 bytes, cut at CR or LF, printed with
+   file_printable's octal escapes unless -r. Returns the string's length. */
+static size_t
+bf_tm_line (const unsigned char *b, size_t n, size_t off, char *out, size_t cap)
+{
+    size_t len = 0, o = 0;
+    while (off + len < n && len < 127 && b[off + len] && b[off + len] != '\r' && b[off + len] != '\n')
+        len++;
+    for (size_t i = 0; i < len && o + 1 < cap; i++) {
+        unsigned char c = b[off + i];
+        if (bf_raw || (c >= 0x20 && c < 0x7f)) out[o++] = (char) c;
+        else if (o + 4 < cap) {
+            snprintf (out + o, cap - o, "\\%03o", c);
+            o += 4;
+        } else break;
+    }
+    out[o] = '\0';
+    return len;
+}
+
+/* c-lang's "char *x;" style declaration rule for type T. */
+#define BF_TM_CDECL(t) "^[[:space:]]*" t "( \\*|\\*)(.+)(=.*)?;[[:space:]]*$"
+
+/* The description (still ending in " text" where the magic's does) and the
+   MIME type for B, or NULL. */
+static const char *
+bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const char **mime)
+{
+    size_t e = 0, e2;
+    static const struct { const char *word, *rx; } cxx[] = {
+        { "using", "^using[[:space:]]+(namespace )?std(::)?[[:alpha:]]*[[:space:]]*;" },
+        { "protected", "^[[:space:]]*protected:" },
+        { "namespace", "^namespace[[:space:]]+[_[:alpha:]]{1,30}[[:space:]]*\\{" },
+        { "template", "^[[:space:]]*template[[:space:]]*<.*>[[:space:]]*$" },
+        { "virtual", "^[[:space:]]*virtual[[:space:]]+.*[};][[:space:]]*$" },
+        { "private", "^[[:space:]]*private:" },
+        { "public", "^[[:space:]]*public:" },
+    };
+
+    /* Unified diff: "--- ", "+++ ", then "@@ -" starting the next line. */
+    if (bf_tm_search (b, n, 0, 11054, "--- ") != (size_t) -1 &&
+        (e = bf_tm_search (b, n, 0, 11084, "+++ ")) != (size_t) -1 &&
+        (e = bf_tm_search (b, n, e, 1024, "\n")) != (size_t) -1 &&
+        bf_tm_search (b, n, e, 2, "@@ -") != (size_t) -1) {
+        *mime = "text/x-diff";
+        if (n >= 4 && !memcmp (b, "--- ", 4)) {
+            snprintf (out, cap, "unified diff output text");
+            return out;
+        }
+        static const char *const nth[] = { "1st", "2nd", "3rd" };
+        char line[512];
+        size_t used, off = 0;
+        snprintf (out, cap, "unified diff output text");
+        for (int k = 0; k < 3; k++) {
+            size_t len = 0;
+            line[0] = '\0';
+            if (off < n) len = bf_tm_line (b, n, off, line, sizeof line);
+            used = strlen (out);
+            snprintf (out + used, cap - used, ", %s line \"%s\"", nth[k], line);
+            off += len + 1;
+        }
+        return out;
+    }
+    for (size_t k = 0; k < sizeof cxx / sizeof cxx[0]; k++)
+        if (bf_tm_rule (b, n, cxx[k].word, (int) k, cxx[k].rx, NULL)) {
+            *mime = "text/x-c++";
+            return snprintf (out, cap, "C++ source text"), out;
+        }
+    if (bf_tm_rule (b, n, "#import", 7, "^#import[[:space:]]+[\"<]", NULL)) {
+        *mime = "text/x-objective-c";
+        return snprintf (out, cap, "Objective-C source text"), out;
+    }
+    if (bf_tm_rule (b, n, "#include", 8, "^#include", NULL)) {
+        int cxx_class = bf_tm_regex (b, n, 0, 0, 9, "^class[[:space:]]+", &e)
+                        && bf_tm_regex (b, n, e, 0, 10, "\\{[.*]\\}(;)?$", NULL);
+        *mime = "text/x-c";
+        return snprintf (out, cap, "C%s source text", cxx_class ? "++" : ""), out;
+    }
+    if (bf_tm_rule (b, n, "class", 11,
+                    "^[[:space:]]*class[[:space:]]+[[:digit:][:alpha:]:_]+[[:space:]]*\\{(.*[\n]*)*\\}(;)?$", NULL)) {
+        *mime = "text/x-c++";
+        return snprintf (out, cap, "C++ source text"), out;
+    }
+    if (bf_tm_search (b, n, 0, 1, "Common subdirectories: ") != (size_t) -1) {
+        *mime = "text/x-diff";
+        return snprintf (out, cap, "diff output text"), out;
+    }
+    if (bf_tm_regex (b, n, 0, 100, 12, "^(CFLAGS|VPATH|LDFLAGS|all:|\\.PRECIOUS)", NULL)) {
+        *mime = "text/x-makefile";
+        return snprintf (out, cap, "makefile script text"), out;
+    }
+    if ((e = bf_tm_search (b, n, 0, 1, "*** ")) != (size_t) -1 &&
+        bf_tm_search (b, n, e, 1024, "\n--- ") != (size_t) -1) {
+        *mime = "text/x-diff";
+        return snprintf (out, cap, "context diff output text"), out;
+    }
+    if (bf_tm_regex (b, n, 0, 100, 13, "^\\.(BEGIN|endif|include)", NULL)) {
+        *mime = "text/x-makefile";
+        return snprintf (out, cap, "BSD makefile script text"), out;
+    }
+    *mime = "text/x-c";
+    if (bf_tm_rule (b, n, "union", 14, "^union[[:space:]]+", NULL))
+        return snprintf (out, cap, "C source text"), out;
+    if ((e = bf_tm_search (b, n, 0, 8192, "main(")) != (size_t) -1) {
+        if (bf_tm_search (b, n, e, 64, "String") != (size_t) -1) {
+            *mime = "text/x-java";
+            return snprintf (out, cap, "Java source text"), out;
+        }
+        if (bf_tm_regex (b, n, e, 0, 15, "\\)[[:space:]]*\\{", NULL))
+            return snprintf (out, cap, "C source text"), out;
+    }
+    if (bf_tm_rule (b, n, "float", 16, BF_TM_CDECL ("float"), NULL) ||
+        (bf_tm_search (b, n, 0, 8192, "endif") != (size_t) -1 &&
+         bf_tm_regex (b, n, 0, 0, 17, "^#[[:space:]]*(if|ifn)def", &e2) &&
+         bf_tm_regex (b, n, e2, 0, 18, "^#[[:space:]]*endif$", NULL)))
+        return snprintf (out, cap, "C source text"), out;
+    if (bf_tm_search (b, n, 0, 1, "diff ") != (size_t) -1) {
+        *mime = "text/x-diff";
+        return snprintf (out, cap, "diff output text"), out;
+    }
+    if (bf_tm_rule (b, n, "char", 19, BF_TM_CDECL ("char"), NULL))
+        return snprintf (out, cap, "C source text"), out;
+    if (bf_tm_search (b, n, 0, 1, "Only in ") != (size_t) -1) {
+        *mime = "text/x-diff";
+        return snprintf (out, cap, "diff output text"), out;
+    }
+    if (bf_tm_rule (b, n, "struct", 20, "^struct[[:space:]]+", NULL) ||
+        bf_tm_rule (b, n, "pragma", 21, "^#[[:space:]]*pragma", NULL) ||
+        bf_tm_rule (b, n, "extern", 22, "^[[:space:]]*extern[[:space:]]+", NULL) ||
+        bf_tm_rule (b, n, "double", 23, BF_TM_CDECL ("double"), NULL) ||
+        (bf_tm_search (b, n, 0, 8192, "define") != (size_t) -1 &&
+         bf_tm_regex (b, n, 0, 0, 17, "^#[[:space:]]*(if|ifn)def", &e2) &&
+         bf_tm_regex (b, n, e2, 0, 24, "^#[[:space:]]*define", NULL)))
+        return snprintf (out, cap, "C source text"), out;
+    if (bf_tm_search (b, n, 0, 1, "Index:") != (size_t) -1) {
+        *mime = "text/x-diff";
+        return snprintf (out, cap, "RCS/CVS diff output text"), out;
+    }
+    if (bf_tm_regex (b, n, 0, 100, 25, "^SUBDIRS[[:space:]]+=", NULL)) {
+        *mime = "text/x-makefile";
+        return snprintf (out, cap, "automake makefile script text"), out;
+    }
+    *mime = NULL;
+    return NULL;
+}
+
+/* Runs bf_text_magic on the text as libmagic's ascmagic hands it over:
+   without a UTF-8 BOM, ISO-8859 and extended-ASCII bytes as UTF-8, and
+   nothing for text of one byte. Only the first 16 KiB can matter. */
+static const char *
+bf_text_soft (const unsigned char *p, size_t n, const bf_text *tx, char *out, size_t cap, const char **mime)
+{
+    enum { BF_TM_MAX = 16384 };
+    if (n <= 1) return NULL;
+    if (!strcmp (tx->charset, "utf-8")) {
+        if (n >= 3 && !memcmp (p, "\xef\xbb\xbf", 3)) { p += 3; n -= 3; }
+        return bf_text_magic (p, n < BF_TM_MAX ? n : BF_TM_MAX, out, cap, mime);
+    }
+    if (!strcmp (tx->charset, "us-ascii"))
+        return bf_text_magic (p, n < BF_TM_MAX ? n : BF_TM_MAX, out, cap, mime);
+    unsigned char *u = malloc (BF_TM_MAX);
+    if (!u) return NULL;
+    size_t o = 0;
+    for (size_t i = 0; i < n && o + 2 <= BF_TM_MAX; i++) {
+        if (p[i] < 0x80) u[o++] = p[i];
+        else { u[o++] = (unsigned char) (0xc0 | (p[i] >> 6)); u[o++] = (unsigned char) (0x80 | (p[i] & 0x3f)); }
+    }
+    const char *d = bf_text_magic (u, o, out, cap, mime);
+    free (u);
+    return d;
+}
+
 static unsigned long
 bf_le32 (const unsigned char *p)
 {
@@ -1909,6 +2161,18 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
             return;
         }
         if (text && !(bf_excluded & MAGIC_NO_CHECK_TEXT)) {
+            const char *mime = NULL, *soft = NULL;
+            char sd[sizeof r->desc];
+            if (!(bf_excluded & MAGIC_NO_CHECK_SOFT))
+                soft = bf_text_soft (buf, n, &tx, sd, sizeof sd, &mime);
+            if (soft) {
+                /* ascmagic: a trailing " text" becomes ", ", else ", " is added. */
+                size_t sl = strlen (soft);
+                if (sl >= 5 && !strcmp (soft + sl - 5, " text")) sl -= 5;
+                snprintf (r->desc, sizeof r->desc, "%.*s, %s text%s", (int) sl, soft, tx.name, tx.notes);
+                r->mime = mime;
+                return;
+            }
             snprintf (r->desc, sizeof r->desc, "%s text%s", tx.name, tx.notes);
             r->mime = "text/plain";
         } else {

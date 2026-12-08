@@ -165,10 +165,11 @@ if bwrap --die-with-parent --unshare-user --clearenv \
     >"$out" 2>"$err"
 then
   [[ ! -s $err ]] && ok "no database: silent" || no "no database: stderr $(tr '\n' ' ' < "$err")"
-  [[ $(field "$out" c) == text/plain && $(field "$out" rc) == 0 ]] \
-    && ok "no database: text/plain" || no "no database: c=$(field "$out" c) rc=$(field "$out" rc)"
-  [[ $(field "$out" bc) == text/plain ]] \
-    && ok "no database: batch text/plain" || no "no database: batch $(field "$out" bc)"
+  # r96-a2-003: the curated text rules name C source without a database too.
+  [[ $(field "$out" c) == text/x-c && $(field "$out" rc) == 0 ]] \
+    && ok "no database: text/x-c" || no "no database: c=$(field "$out" c) rc=$(field "$out" rc)"
+  [[ $(field "$out" bc) == text/x-c ]] \
+    && ok "no database: batch text/x-c" || no "no database: batch $(field "$out" bc)"
   [[ $(field "$out" desc) == "Netpbm image data" ]] \
     && ok "no database: curated description" || no "no database: description $(field "$out" desc)"
 else

@@ -124,6 +124,11 @@ and atomic recovery from a mid-write failure remain unqualified. `file`
 aligns labels across operands and reports filesystem errors on stdout with
 success by default; `-E` makes those errors fail. Its curated magic table is
 not a complete libmagic database. Ordinary descriptions use that table.
+Text also goes through file 5.46's rules for C, C++, Objective-C and Java
+source, makefiles and diffs, in libmagic's order, so a C file is
+`C source, ASCII text` and a patch `unified diff output text, 1st line ...`
+with or without an installed database. Other text rules, such as mail and
+Python without `#!`, are not in the table.
 `file --mime`, `--mime-type`, `--mime-encoding`, `-l`, and `-k` read
 `/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when that database
 is installed. A path that is missing is skipped, not treated as a loaded
