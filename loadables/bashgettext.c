@@ -37,8 +37,13 @@
  * that does not parse falls back to the germanic rule n != 1, as in GNU;
  * a division by zero, or an index beyond nplurals or beyond the forms the
  * translation holds, selects the first form, as GNU's plural_lookup does.
- * No character set conversion is done: the translation is printed as the
- * catalog holds it.
+ * The translation is converted, as GNU gettext converts it, from the
+ * charset the catalog's header declares (Content-Type: ...; charset=X)
+ * to the codeset of the current LC_CTYPE locale (nl_langinfo (CODESET)),
+ * so an ISO-8859-1 or KOI8-R catalog prints UTF-8 in a UTF-8 locale.
+ * A catalog with no charset, the placeholder CHARSET, or a charset the C
+ * library's iconv does not know is used as it is; a translation that does
+ * not convert (an invalid byte) skips that catalog, as in GNU.
  *
  * Bash's $"..." uses the same lookup (bashos_gettext_localetrans, called
  * from locale.c when this builtin is compiled in), with TEXTDOMAIN and
@@ -64,6 +69,8 @@
 #include <stdint.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <langinfo.h>
+#include <iconv.h>
 
 #include "loadables.h"
 
@@ -73,6 +80,7 @@
 #define BGT_MAX_DEPTH 100
 #define BGT_CACHE 4
 #define BGT_DEFAULT_DIR "/usr/share/locale"
+#define BGT_MAX_CHARSET 64
 
 struct bgt_cat {
   int used;
@@ -86,6 +94,7 @@ struct bgt_cat {
   uint32_t n, otab, ttab;
   unsigned long nplurals;
   const char *plural;		/* inside data; 0: the germanic rule n != 1 */
+  char charset[BGT_MAX_CHARSET];	/* the header's charset=, or "" */
 };
 
 static struct bgt_cat bgt_cache[BGT_CACHE];
@@ -399,9 +408,23 @@ bgt_header (struct bgt_cat *c)
 
   c->nplurals = 2;
   c->plural = 0;
+  c->charset[0] = '\0';
   i = bgt_find (c, "");
   if (i < 0 || bgt_string (c, c->ttab, (uint32_t)i, &h, &l) == 0)
     return;
+  /* As GNU's _nl_init_domain_conv: the name after "charset=" up to a
+     blank or newline. One too long for any real charset is ignored. */
+  pl = strstr (h, "charset=");
+  if (pl)
+    {
+      pl += 8;
+      l = strcspn (pl, " \t\n");
+      if (l > 0 && l < sizeof c->charset)
+	{
+	  memcpy (c->charset, pl, l);
+	  c->charset[l] = '\0';
+	}
+    }
   pl = strstr (h, "plural=");
   np = strstr (h, "nplurals=");
   if (pl == 0 || np == 0)
@@ -525,8 +548,91 @@ fail:
   return 0;
 }
 
+/* GNU _nl_normalize_codeset, defined below. */
+static void bgt_normcs (const char *, size_t, char *, size_t);
+
+/* The last converted translation; valid until the next conversion. */
+static char *bgt_conv_buf;
+
+/* S (LEN bytes) converted from catalog C's charset to the LC_CTYPE
+   codeset. Returns S itself when no conversion applies: the catalog
+   names no charset (or the placeholder CHARSET), the two are the same,
+   or iconv cannot convert between them (GNU then uses the bytes as they
+   are too). Returns 0 when S does not convert, which skips the catalog
+   as GNU's _nl_find_msg does. */
+static const char *
+bgt_convert (const struct bgt_cat *c, const char *s, size_t len)
+{
+  char from[BGT_MAX_CHARSET + 4], to[BGT_MAX_CHARSET + 4], *out, *op, *nb;
+  const char *cs;
+  char *ip;
+  size_t il, ol, size, done;
+  iconv_t cd;
+
+  if (c->charset[0] == '\0' || strcmp (c->charset, "CHARSET") == 0)
+    return s;
+  cs = nl_langinfo (CODESET);
+  if (cs == 0 || *cs == '\0')
+    return s;
+  bgt_normcs (c->charset, strlen (c->charset), from, sizeof from);
+  bgt_normcs (cs, strlen (cs), to, sizeof to);
+  if (strcmp (from, to) == 0)
+    return s;
+  cd = iconv_open (cs, c->charset);
+  if (cd == (iconv_t)-1)
+    return s;
+
+  size = len * 4 + 16;
+  out = malloc (size);
+  if (out == 0)
+    {
+      iconv_close (cd);
+      return 0;
+    }
+  ip = (char *)s;
+  il = len;
+  op = out;
+  ol = size - 1;
+  for (;;)
+    {
+      /* With the input consumed, end in the initial shift state of a
+	 stateful target charset (ISO-2022-JP, say). */
+      if (il > 0)
+	{
+	  if (iconv (cd, &ip, &il, &op, &ol) != (size_t)-1)
+	    continue;
+	}
+      else if (iconv (cd, 0, 0, &op, &ol) != (size_t)-1)
+	break;
+      if (errno != E2BIG || size > BGT_MAX_FILE * 4)
+	{
+	  free (out);
+	  iconv_close (cd);
+	  return 0;
+	}
+      done = (size_t)(op - out);
+      nb = realloc (out, size * 2);
+      if (nb == 0)
+	{
+	  free (out);
+	  iconv_close (cd);
+	  return 0;
+	}
+      out = nb;
+      size *= 2;
+      op = out + done;
+      ol = size - 1 - done;
+    }
+  iconv_close (cd);
+  *op = '\0';
+  free (bgt_conv_buf);
+  bgt_conv_buf = out;
+  return out;
+}
+
 /* Translation of KEY in the catalog at PATH, form chosen for N when
-   PLURAL; 0 when the file is unusable or lacks KEY. */
+   PLURAL, converted to the locale's codeset; 0 when the file is
+   unusable, lacks KEY or the translation does not convert. */
 static const char *
 bgt_lookup_file (const char *path, const char *key, int plural,
 		 unsigned long n)
@@ -544,7 +650,7 @@ bgt_lookup_file (const char *path, const char *key, int plural,
   if (i < 0 || bgt_string (c, c->ttab, (uint32_t)i, &t, &tl) == 0)
     return 0;
   if (!plural)
-    return t;
+    return bgt_convert (c, t, tl);
   /* As GNU's plural_lookup: an index the rule's nplurals does not allow
      selects the first form, and so does one past the forms the
      translation holds. The translation is followed by a NUL inside the
@@ -557,10 +663,10 @@ bgt_lookup_file (const char *path, const char *key, int plural,
     {
       z = memchr (p, '\0', (size_t)(end - p));
       if (z == 0)
-	return t;
+	return bgt_convert (c, t, strlen (t));
       p = z + 1;
     }
-  return p;
+  return bgt_convert (c, p, strlen (p));
 }
 
 /* GNU _nl_normalize_codeset: lower-case letters and digits only, "iso"
@@ -874,6 +980,7 @@ char *bashgettext_doc[] = {
   "",
   "With MSGID-PLURAL and COUNT, the form for COUNT is chosen with the",
   "catalog's Plural-Forms rule. -c CONTEXT looks the message up in CONTEXT.",
+  "The translation is converted from the catalog's charset to the locale's.",
   "Catalogs are only read; a file that is not a valid .mo file is skipped.",
   "",
   "Exit status: 0 when a translation was found; 1, with no output, when",
