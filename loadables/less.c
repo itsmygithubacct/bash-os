@@ -1957,6 +1957,8 @@ typedef struct {
     size_t middle;                      /* the middle line, for %lm; 0 unknown */
     const char *editor;                 /* %E */
     const char *osc8;                   /* %o: the selected OSC 8 link's URI */
+    const char *next;                   /* %x: the next file's name, or NULL */
+    const char *kind;                   /* %T: "file", or "tag" with -t */
 } bl_pctx;
 
 /* The value of the prompt item at P ("lt", "pb", ...), as a number, or -1
@@ -2025,7 +2027,7 @@ bl_prompt_eval (const char *fmt, const bl_pctx *c, char *out, size_t sz)
             case 'e': truth = c->at_end; break;
             case 'f': truth = c->name && *c->name; break;
             case 'n': truth = c->first; break;
-            case 'x': truth = c->index + 1 < c->count; break;
+            case 'x': truth = c->next != NULL; break;
             case 'm': truth = c->count > 1; break;
             default: truth = bl_prompt_value (p, c, &len) > 0; break;
             }
@@ -2068,7 +2070,8 @@ bl_prompt_eval (const char *fmt, const bl_pctx *c, char *out, size_t sz)
                 break;
             }
             case 'o': BL_PUT (c->osc8 ? c->osc8 : "?"); break;
-            case 'x': break;
+            case 'x': BL_PUT (c->next ? c->next : ""); break;
+            case 'T': BL_PUT (c->kind ? c->kind : "file"); break;
             case 't': while (n && out[n - 1] == ' ') n--; break;
             default:
             {
@@ -3726,6 +3729,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* %lm: the line in the middle of the screen (r77-a2-012). */
         size_t mid = top + (size_t) (rows - 1) / 2;
         pc.middle = ls->n ? (mid < ls->n ? mid : ls->n - 1) + 1 : 0;
+        pc.next = files->index + 1 < files->count ? files->names[files->index + 1] : NULL;
         /* The prompt -P gave for the current -m/-M setting (r77-a2-003). */
         const char *custom = o->prompt == 'M' ? o->prompt_M : o->prompt == 'm' ? o->prompt_m
                            : o->prompt_str;
@@ -3763,13 +3767,20 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                           "?pB %%pB\\%%.. (press h for help or q to quit)", manual);
             bl_prompt_eval (custom ? custom : fmt, &pc, row, sizeof row);
         }
-        else if (o->tag_count > 1 && first_prompt) {
-            snprintf (row, sizeof row, "%s (tag %d of %d)%s", name ? name : "-",
-                      o->tag_index + 1, o->tag_count, at_end ? " (END)" : "");
-        }
-        else if (files->count > 1 && first_prompt) {
-            snprintf (row, sizeof row, "%s (file %d of %d)%s", name ? name : "-",
-                      files->index + 1, files->count, at_end ? " (END)" : "");
+        else if (o->tag_count > 1 || files->count > 1) {
+            /* Several files or tags: less 668's default prompts, which
+               add "(file N of M)" on a file's first prompt and "- Next:"
+               at its end, and keep the -m/-M fields (r97-c-001). */
+            static const char *const protos[] = {
+                "?n?f%f .?m(%T %i of %m) ..?e(END) ?x- Next\\: %x..%t",
+                "?n?f%f .?m(%T %i of %m) ..?e(END) ?x- Next\\: %x.:?pB%pB\\%:byte %bB?s/%s...%t",
+                "?f%f .?n?m(%T %i of %m) ..?ltlines %lt-%lb?L/%L. :byte %bB?s/%s. .?e(END) ?x- Next\\: %x.:?pB%pB\\%..%t",
+            };
+            bl_pctx mp = pc;
+            if (o->tag_count > 1)
+                mp.kind = "tag", mp.index = o->tag_index, mp.count = o->tag_count, mp.next = NULL;
+            bl_prompt_eval (protos[o->prompt == 'M' ? 2 : o->prompt == 'm'], &mp, row, sizeof row);
+            if (!row[0]) snprintf (row, sizeof row, ":");
         } else bl_show_prompt (row, sizeof row, ls, top, (int) shown, o, name, first_prompt);
         if (!follow && !notice) bl_write_fit (tty, row, cols, o);
         bl_write (tty, "\033[m");

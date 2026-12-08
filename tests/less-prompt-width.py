@@ -198,6 +198,34 @@ class LessPromptWidth(unittest.TestCase):
         self.assertEqual(rows[0], "L1")
         self.assertEqual(rows[-1], NAME[-COLS:])
 
+    # r97-c-001: with several files, -m and -M keep their fields after
+    # "(file N of M)", and the end of a file names the next one.
+    def test_several_files_long_prompt(self):
+        (self.root / "g").write_text("".join(f"{i}\n" for i in range(1, 51)))
+        expect = [([], "f (file 1 of 2) lines 1-7/50 11%"),
+                  ([" "], "f lines 8-14/50 25%"),
+                  (["G"], "f lines 44-50/50 (END) - Next: g"),
+                  (["G", ":n"], "g (file 2 of 2) lines 1-7/50 10%"),
+                  (["G", ":n", "G"], "g lines 44-50/50 (END)")]
+        for keys, prompt in expect:
+            with self.subTest(keys=keys):
+                self.assertEqual(run_less("less -M f g", keys, self.root)[-1], prompt)
+
+    def test_several_files_medium_and_short_prompts(self):
+        (self.root / "g").write_text("".join(f"{i}\n" for i in range(1, 51)))
+        expect = [("-m", [], "f (file 1 of 2) 11%"), ("-m", [" "], "25%"),
+                  ("-m", ["G"], "(END) - Next: g"), ("-m", [":n"], "g (file 2 of 2) 10%"),
+                  ("", [], "f (file 1 of 2)"), ("", [" "], ":"),
+                  ("", ["G"], "(END) - Next: g"), ("", [":n", "G"], "(END)")]
+        for flag, keys, prompt in expect:
+            with self.subTest(flag=flag, keys=keys):
+                self.assertEqual(run_less(f"less {flag} f g", keys, self.root)[-1], prompt)
+
+    def test_short_first_file_names_the_next(self):
+        (self.root / "h").write_text("1\n2\n3\n")
+        self.assertEqual(run_less("less -m h f", [], self.root)[-1],
+                         "h (file 1 of 2) (END) - Next: f")
+
     def test_manual_page_keeps_its_title_row(self):
         rows = run_less("less page", [], self.root, env_extra={"BASHOS_MAN_PAGER": "1"})
         self.assertEqual(rows[0], "LS(1)        User Commands        LS(1)")
