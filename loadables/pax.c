@@ -4935,7 +4935,12 @@ static int pax_set_option(const char *kv, struct bashos_pax_write_context *write
     else if(!strcmp(kv, "ignore-failed-read")) writer->ignore_failed_read = 1;
     else if(!strcmp(kv, "no-failed-read-warning")) writer->quiet_failed_read = 1;
     else bad = 1;
-    if(bad) builtin_error("-o requires mtime:=EPOCH, uid:=N, gid:=N, uname:=NAME, gname:=NAME, exclude:=PATTERN, sort:=name|none, transform:=s/RE/REPL/, strip-slash, sparse or acls");
+    /* Every keyword above, in the order of the chain. */
+    if(bad) builtin_error("-o requires mtime:=EPOCH, uid:=N, gid:=N, uname:=NAME, gname:=NAME, pax-option:=SPEC, "
+                          "owner-map:=FILE, group-map:=FILE, numeric-owner, write_opt=nodir|dir, xattrs, clamp-mtime, "
+                          "exclude:=PATTERN, exclude-ignore:=FILE, exclude-tag-all:=FILE, sort:=name|none, "
+                          "transform:=s/RE/REPL/, hard-dereference, strip-slash, sparse, acls, no-wildcards-match-slash, "
+                          "ignore-failed-read or no-failed-read-warning");
     return bad ? -1 : 0;
 }
 
