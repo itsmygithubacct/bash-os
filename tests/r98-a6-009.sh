@@ -66,7 +66,9 @@ check 'posix -g long directory: header has the first 100 bytes' "$a60/${b45:0:39
 G=$(command -v -p tar)
 if [[ -n $G ]] && "$G" --version 2>/dev/null | grep -q 'GNU tar'; then
   for f in ustar posix gnu; do
-    (cd t && "$G" --format=$f "${R[@]}" -cf ../h.tar d && B "tar --format=$f ${R[*]} -cf ../b.tar d")
+    # posix records atime, which each tar's read of d/a moves: leave it out.
+    P=(); [[ $f == posix ]] && P=(--pax-option=delete=atime)
+    (cd t && "$G" --format=$f "${R[@]}" "${P[@]}" -cf ../h.tar d && B "tar --format=$f ${R[*]} ${P[*]} -cf ../b.tar d")
     cmp -s h.tar b.tar && ok "$f bytes as GNU tar" || no "$f bytes as GNU tar"
   done
   X="--format=posix ${R[*]} --pax-option=delete=atime,delete=ctime"
