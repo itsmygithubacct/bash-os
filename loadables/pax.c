@@ -2607,6 +2607,19 @@ static int hdr_format;
 /* tar -g/-G: GNU headers carry the atime and ctime too, as GNU tar's do. */
 static int hdr_incremental;
 
+/* Where a name over 100 bytes splits into ustar's prefix and name, as GNU
+   tar splits it: at the last '/' that leaves at most 155 bytes before it,
+   never at a directory's trailing '/'. 0: it cannot be split. */
+static size_t ustar_split(const char *path){
+    size_t full = strlen(path), len = full, i;
+    if(!len) return 0;
+    if(len > 156) len = 156;
+    else if(path[len-1] == '/') len--;
+    for(i = len ? len - 1 : 0; i > 0; i--) if(path[i] == '/') break;
+    if(i == 0 || full - i - 1 > 100 || full - i - 1 == 0) return 0;
+    return i;
+}
+
 static int write_header(FILE *out, const char *path, const struct stat *st, char typeflag, const char *linktarget){
     unsigned char h[512]; memset(h, 0, sizeof h);
     const char *base = path;
@@ -2616,12 +2629,10 @@ static int write_header(FILE *out, const char *path, const struct stat *st, char
            v7 names were checked by the caller. */
         plen = 100;
     } else if(plen > 100){
-        const char *slash = strrchr(path, '/');
-        if(slash && strlen(slash+1) <= 100){
-            size_t pl = slash - path;
-            if(pl > 155){ builtin_error("%s: name too long for ustar (prefix > 155)", path); return -1; }
+        size_t pl = ustar_split(path);
+        if(pl){
             memcpy(h+345, path, pl);
-            base = slash + 1;
+            base = path + pl + 1;
         } else {
             builtin_error("%s: name too long for ustar (no split point fitting 100/155)", path); return -1;
         }
@@ -2745,10 +2756,7 @@ static const char *pax_fallback_name(const char *path){
 }
 
 static int ustar_name_ok(const char *path){
-    size_t plen = strlen(path);
-    if(plen <= 100) return 1;
-    const char *slash = strrchr(path, '/');
-    return slash && strlen(slash + 1) <= 100 && (size_t)(slash - path) <= 155;
+    return strlen(path) <= 100 || ustar_split(path);
 }
 
 enum pax_keyword_kind { PAX_LOCAL, PAX_GLOBAL, PAX_DELETE };
@@ -2826,8 +2834,13 @@ static void filter_pax_records(const struct pax_keyword *rules, char *body, size
 }
 
 /* GNU tar's header name template: %d the member's directory, %f its base
-   name, %p the process id, %n the global header's number, %% a '%'. */
-static void pax_header_name(char *out, size_t size, const char *fmt, const char *name, unsigned long seq){
+   name, %p the process id, %n the global header's number, %% a '%'.
+   A directory's trailing '/' is not part of either ("d/" is ./d). */
+static void pax_header_name(char *out, size_t size, const char *fmt, const char *full, unsigned long seq){
+    char name[4096];
+    snprintf(name, sizeof name, "%s", full);
+    size_t nl = strlen(name);
+    while(nl > 1 && name[nl-1] == '/') name[--nl] = '\0';
     const char *slash = strrchr(name, '/');
     size_t o = 0;
     for(const char *p = fmt; *p && o + 1 < size; p++){
@@ -2857,8 +2870,12 @@ static int write_keyword_header(struct bashos_pax_write_context *ctx, FILE *out,
     xst.st_uid = 0; xst.st_gid = 0;           /* the header record itself must fit ustar */
     char xname[256];
     const char *fmt = !ctx ? NULL : type == 'g' ? ctx->globexthdr_name : ctx->exthdr_name;
+    /* tar: GNU tar's default name for a member's extended header. */
+    if(!fmt && ctx && ctx->tar_words && type != 'g') fmt = "%d/PaxHeaders/%f";
     if(fmt) pax_header_name(xname, sizeof xname, fmt, name, type == 'g' ? ++ctx->global_seq : ctx->global_seq);
     else snprintf(xname, sizeof xname, type == 'g' ? "GlobalHead/%.88s" : "PaxHeaders/%.88s", pax_fallback_name(name));
+    /* GNU cuts the name to the header's 100 bytes. */
+    if(strlen(xname) > 100) xname[100] = 0;
     const char *saved_u = hdr_uname, *saved_g = hdr_gname;
     hdr_uname = hdr_gname = NULL;
     int bad = write_header(out, xname, &xst, type, NULL) < 0;
@@ -3442,19 +3459,28 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
                       !pax_owner_matches(ctx->owners, stp->st_uid, stp->st_gid) || !*arc || (ctx->update && archived_current(ctx, arc, st.st_mtime));
     int fmt = ctx->format;
     hdr_format = fmt;
-    /* GNU and v7 store a directory's name with a trailing '/', as GNU tar. */
+    /* GNU and v7 store a directory's name with a trailing '/', as GNU tar;
+       so do tar's ustar and posix formats (plain pax leaves it off). */
     char named_buf[4096];
     const char *named = arc;
-    if(fmt != BASHOS_PAX_FMT_DEFAULT && S_ISDIR(st.st_mode) && *arc && arc[strlen(arc)-1] != '/' &&
+    if((fmt != BASHOS_PAX_FMT_DEFAULT || ctx->tar_words) && S_ISDIR(st.st_mode) && *arc && arc[strlen(arc)-1] != '/' &&
        strlen(arc) + 2 <= sizeof named_buf){
         snprintf(named_buf, sizeof named_buf, "%s/", arc);
         named = named_buf;
     }
-    const char *stored_path = ustar_name_ok(arc) ? arc : pax_fallback_name(arc);
-    int need_path_ext = !ustar_name_ok(arc);
+    const char *stored_path = ustar_name_ok(named) ? named : pax_fallback_name(arc);
+    int need_path_ext = !ustar_name_ok(named);
     if(fmt != BASHOS_PAX_FMT_DEFAULT){
         stored_path = named;
         need_path_ext = strlen(named) > (fmt == BASHOS_PAX_FMT_OLDGNU ? 99U : 100U);
+    }
+    /* tar --format=posix: a name over 100 bytes goes in a path record and
+       the header holds its first 100, as GNU tar writes it (no prefix). */
+    char posix_name[101];
+    if(ctx->posix && fmt == BASHOS_PAX_FMT_DEFAULT && strlen(named) > 100){
+        memcpy(posix_name, named, 100); posix_name[100] = 0;
+        stored_path = posix_name;
+        need_path_ext = 1;
     }
     if(fmt == BASHOS_PAX_FMT_V7 && !skip_header && strlen(named) > 99){
         builtin_error("%s: file name is too long (max 99); not dumped", named); return 1;
@@ -3463,9 +3489,9 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
        (S_ISFIFO(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) || S_ISSOCK(st.st_mode))){
         builtin_error("%s: Unknown file type; file ignored", path); return 1;
     }
-    if(ctx->strict_ustar && fmt == BASHOS_PAX_FMT_DEFAULT && !skip_header && !ustar_name_ok(arc)){
-        if(strlen(arc) > 256) builtin_error("%s: file name is too long (max 256); not dumped", arc);
-        else builtin_error("%s: file name is too long (cannot be split); not dumped", arc);
+    if(ctx->strict_ustar && fmt == BASHOS_PAX_FMT_DEFAULT && !skip_header && !ustar_name_ok(named)){
+        if(strlen(named) > 256) builtin_error("%s: file name is too long (max 256); not dumped", named);
+        else builtin_error("%s: file name is too long (cannot be split); not dumped", named);
         return 1;
     }
     char *extra = NULL;
