@@ -32,7 +32,8 @@
  * OpenDocument, EPUB and Office Open XML documents in Zip archives,
  * JSON (heuristic), XML, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
  * rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
- * TeX and LaTeX, SVG, gettext catalogues, mail and news, and Python,
+ * TeX and LaTeX, SVG, gettext catalogues, mail and news, Python, PHP,
+ * DOS batch files, M3U playlists and m4 macro files,
  * plus a generic "ASCII text" / "data" fallback.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
@@ -1259,10 +1260,11 @@ bf_csv (const unsigned char *p, size_t n)
 }
 
 /* Text soft magic: the rules file 5.46 (Magdir/c-lang, make, diff, troff,
-   tex, sgml, gnu, mail.news and python) applies to text for C, C++,
-   Objective-C, Java, makefiles, diffs, troff, TeX and LaTeX, SVG, gettext
-   catalogues, mail and news, and Python without "#!", tried in libmagic's
-   strength order. libmagic runs them on the UTF-8 form
+   tex, sgml, gnu, mail.news, python, commands, msdos, audio and m4)
+   applies to text for C, C++, Objective-C, Java, makefiles, diffs, troff,
+   TeX and LaTeX, SVG, gettext catalogues, mail and news, Python without
+   "#!", PHP, DOS batch files, M3U playlists and m4 macro files, tried in
+   libmagic's strength order. libmagic runs them on the UTF-8 form
    of the text, before it names the encoding. */
 
 /* search/RANGE: S starting at OFF .. OFF+RANGE. Returns the offset just
@@ -1377,6 +1379,34 @@ bf_tm_at_ci (const unsigned char *b, size_t n, const char *s)
     return 1;
 }
 
+/* "string/cW S" at OFF, as file_strncmp compares it: a lowercase letter in
+   S matches either case, and a blank in S one or more white-space
+   characters. The string is read as libmagic copies it: 128 bytes, zeros
+   past the end of the file. */
+static int
+bf_tm_at_cw (const unsigned char *b, size_t n, size_t off, const char *s)
+{
+    unsigned char t[128] = { 0 };
+    if (off < n) memcpy (t, b + off, n - off < sizeof t ? n - off : sizeof t);
+    const unsigned char *a = (const unsigned char *) s, *p = t, *e = t + sizeof t;
+#define BF_SP(c) ((c) == ' ' || ((c) >= '\t' && (c) <= '\r'))
+    for (size_t len = strlen (s); len > 0; len--) {
+        if (p >= e) return 0;
+        if (*a >= 'a' && *a <= 'z') {
+            unsigned char c = *p++;
+            if ((c >= 'A' && c <= 'Z' ? c + 32 : c) != *a++) return 0;
+        } else if (BF_SP (*a)) {
+            a++;
+            if (!BF_SP (*p)) return 0;
+            p++;
+            if (!BF_SP (*a))
+                while (p < e && BF_SP (*p)) p++;
+        } else if (*p++ != *a++) return 0;
+    }
+#undef BF_SP
+    return 1;
+}
+
 /* mail.news: the string/t rules at offset 0, strongest first, with the
    strength libmagic gives each. */
 static const struct { const char *s; int strength, ci; const char *desc, *mime; } bf_tm_mail[] = {
@@ -1472,9 +1502,14 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
     }
     if ((d = bf_tm_mail_rule (b, n, 61, 140, mime)))
         return snprintf (out, cap, "%s", d), out;
-    /* The C++ rules from "using" to "namespace" are stronger than an SVG
-       root element at offset 0; "template" and below are weaker. */
+    /* The C++ rules from "using" to "namespace" are stronger than a PHP
+       start tag and an SVG root element at offset 0; "template" and below
+       are weaker. commands: "search/1/c =<?php" looks at offset 0 only. */
     for (size_t k = 0; k < sizeof cxx / sizeof cxx[0]; k++) {
+        if (k == 3 && bf_tm_at_ci (b, n, "<?php")) {
+            *mime = "text/x-php";
+            return snprintf (out, cap, "PHP script text"), out;
+        }
         if (k == 3 && bf_tm_at (b, n, "<svg")) {
             *mime = "image/svg+xml";
             return snprintf (out, cap, "SVG Scalable Vector Graphics image"), out;
@@ -1526,6 +1561,11 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
     }
     if (BF_TM_HAS (b, n, 4096, "\\setlength"))
         return snprintf (out, cap, "LaTeX document text"), out;
+    /* m4: an AC_DEFUN([ line, strength 54. */
+    if (bf_tm_rule (b, n, "AC_DEFUN", 37, "^AC_DEFUN\\(\\[", NULL)) {
+        *mime = "text/x-m4";
+        return snprintf (out, cap, "M4 macro processor script text"), out;
+    }
     *mime = NULL;
     if (bf_tm_rule (b, n, "#include", 8, "^#include", NULL)) {
         int cxx_class = bf_tm_regex (b, n, 0, 0, 9, "^class[[:space:]]+", &e)
@@ -1622,12 +1662,30 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
          bf_tm_regex (b, n, 0, 0, 17, "^#[[:space:]]*(if|ifn)def", &e2) &&
          bf_tm_regex (b, n, e2, 0, 18, "^#[[:space:]]*endif$", NULL)))
         return snprintf (out, cap, "C source text"), out;
+    /* msdos: "@" then "echo off", "rem" or "set " (string/cW at 1),
+       strength 41. */
+    if (bf_tm_at (b, n, "@") &&
+        (bf_tm_at_cw (b, n, 1, " echo off") || bf_tm_at_cw (b, n, 1, "echo off") ||
+         bf_tm_at_cw (b, n, 1, "rem") || bf_tm_at_cw (b, n, 1, "set "))) {
+        *mime = "text/x-msdos-batch";
+        return snprintf (out, cap, "DOS batch file text"), out;
+    }
     if (bf_tm_search (b, n, 0, 1, "diff ") != (size_t) -1) {
         *mime = "text/x-diff";
         return snprintf (out, cap, "diff output text"), out;
     }
+    /* m4: a "dnl " line, strength 40. */
+    if (bf_tm_rule (b, n, "dnl", 38, "^dnl ", NULL)) {
+        *mime = "text/x-m4";
+        return snprintf (out, cap, "M4 macro processor script text"), out;
+    }
     if (bf_tm_rule (b, n, "char", 19, BF_TM_CDECL ("char"), NULL))
         return snprintf (out, cap, "C source text"), out;
+    /* commands: "<?" and a line end, strength 39. */
+    if (BF_TM_HAS (b, n, 1, "<?\r") || BF_TM_HAS (b, n, 1, "<?\n")) {
+        *mime = "text/x-php";
+        return snprintf (out, cap, "PHP script text"), out;
+    }
     if (bf_tm_search (b, n, 0, 1, "Only in ") != (size_t) -1) {
         *mime = "text/x-diff";
         return snprintf (out, cap, "diff output text"), out;
@@ -1635,6 +1693,11 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
     if (BF_TM_HAS (b, n, 1, "\\ifx")) {
         *mime = "text/plain";
         return snprintf (out, cap, "TeX document text"), out;
+    }
+    /* audio: "#EXTM3U", strength 37. */
+    if (BF_TM_HAS (b, n, 1, "#EXTM3U")) {
+        *mime = "audio/x-mpegurl";
+        return snprintf (out, cap, "M3U playlist text"), out;
     }
     if (bf_tm_rule (b, n, "struct", 20, "^struct[[:space:]]+", NULL) ||
         bf_tm_rule (b, n, "pragma", 21, "^#[[:space:]]*pragma", NULL) ||

@@ -126,7 +126,8 @@ success by default; `-E` makes those errors fail. Its curated magic table is
 not a complete libmagic database. Ordinary descriptions use that table.
 Text also goes through file 5.46's rules for C, C++, Objective-C and Java
 source, makefiles, diffs, troff, TeX and LaTeX, SVG, gettext catalogues,
-mail and news, and Python without `#!`, in libmagic's order, so a C file is
+mail and news, Python without `#!`, PHP, DOS batch files, M3U playlists
+and m4 macro files, in libmagic's order, so a C file is
 `C source, ASCII text`, a patch `unified diff output text, 1st line ...`, a
 man page `troff or preprocessor input, ASCII text` and a Python module
 `Python script, ASCII text executable` with or without an installed
