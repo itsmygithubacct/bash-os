@@ -231,9 +231,11 @@ bto_signal_child (pid_t child, int sig, int foreground)
    same way, so CMD in its own group is not left running; once CMD has
    ended, the shell's own disposition is restored and the signal delivered
    to it again, so the shell dies, runs its trap or interrupts as it would
-   have. SIGINT is delivered again only when CMD died from it, as Bash
-   treats an interrupt received while it waits for a foreground program. */
-static volatile sig_atomic_t bto_forward_sig;
+   have. SIGINT is delivered again only when CMD died from it or the shell
+   traps it, as Bash treats an interrupt received while it waits for a
+   foreground program. bto_pending has one flag per signal, so signals
+   that arrive together are each relayed and given back. */
+static volatile sig_atomic_t bto_pending[NSIG];
 /* Set for a signal the shell ignores only because it runs asynchronously
    or found it ignored on entry (not `trap ''`): GNU timeout, a program of
    its own, catches it anyway when another process sends it, but a terminal
@@ -246,7 +248,7 @@ bto_forward_handler (int sig, siginfo_t *si, void *uc)
     (void) uc;
     if (bto_user_only[sig] && si && si->si_code > 0)
         return;
-    bto_forward_sig = sig;
+    bto_pending[sig] = 1;
 }
 
 static const int bto_forwarded[] = { SIGTERM, SIGINT, SIGHUP, SIGQUIT };
@@ -434,9 +436,77 @@ timeout_builtin (WORD_LIST *list)
     maybe_make_export_env ();
     fflush (stdout);
     fflush (stderr);
+    /* Install the relay and block the relayed signals before fork(), so
+       one that reaches the shell while CMD is being started is relayed
+       too rather than acting with the shell's disposition (CMD, in its own
+       group, would be left running). The child resets these signals and
+       its mask before exec.
+       relayed[k]: the shell's disposition for bto_forwarded[k] was replaced
+       (in-shell case only) and is restored in bto_unrelay. installed[k]:
+       the handler is in place (either case); undone if fork() fails. */
+    struct sigaction saved_act[BTO_NFORWARD];
+    int relayed[BTO_NFORWARD] = {0};
+    int installed[BTO_NFORWARD] = {0};
+    int relay = forward;
+    int received[BTO_NFORWARD] = {0};
+    int user_only[BTO_NFORWARD] = {0};
+    sigset_t relay_set;
+    sigemptyset (&relay_set);
+    {
+        struct sigaction fa = {0};
+        fa.sa_sigaction = bto_forward_handler;
+        fa.sa_flags = SA_SIGINFO;
+        sigemptyset (&fa.sa_mask);
+        for (size_t k = 0; k < BTO_NFORWARD; k++) {
+            int sk = bto_forwarded[k];
+            bto_user_only[sk] = 0;
+            bto_pending[sk] = 0;
+            if (sigaction (sk, NULL, &saved_act[k]) < 0)
+                continue;
+            int ignored = !(saved_act[k].sa_flags & SA_SIGINFO)
+                          && saved_act[k].sa_handler == SIG_IGN;
+            if (forward) {
+                /* As in the shell's own process: a signal this job ignores
+                   for running in the background, or found ignored, is
+                   relayed only when a process sends it, not from the
+                   terminal (GNU timeout leads its own group). */
+                if (ignored && (signal_is_async_ignored (sk)
+                                || signal_is_hard_ignored (sk))) {
+                    user_only[k] = 1;
+                    bto_user_only[sk] = 1;
+                }
+                if (sigaction (sk, &fa, NULL) == 0)
+                    installed[k] = 1;
+                sigaddset (&relay_set, sk);
+                continue;
+            }
+            /* A signal the shell holds blocked, or that `trap ''` has the
+               shell ignore, stays the shell's. */
+            if (sigismember (&prev_set, sk))
+                continue;
+            if (ignored) {
+                if ((signal_is_trapped (sk) && signal_is_ignored (sk))
+                    || !(signal_is_async_ignored (sk) || signal_is_hard_ignored (sk)))
+                    continue;
+                user_only[k] = 1;
+                bto_user_only[sk] = 1;
+            }
+            sigaddset (&relay_set, sk);
+            if (sigaction (sk, &fa, NULL) == 0)
+                installed[k] = relayed[k] = relay = 1;
+        }
+    }
+    /* Relayed signals are taken only inside bto_wait_remain. */
+    sigset_t wait_mask;
+    sigprocmask (SIG_BLOCK, &relay_set, &wait_mask);
+    for (size_t k = 0; k < BTO_NFORWARD; k++)
+        if (sigismember (&relay_set, bto_forwarded[k]))
+            sigdelset (&wait_mask, bto_forwarded[k]);
+
     pid_t child = fork ();
     if (child < 0) {
         free (argv);
+        bto_unrelay (saved_act, installed);
         sigprocmask (SIG_SETMASK, &prev_set, NULL);
         builtin_error ("fork: %s", strerror (errno));
         return 125;
@@ -484,54 +554,6 @@ timeout_builtin (WORD_LIST *list)
     if (!foreground && !bto_share_group)
         setpgid (child, child);  /* close parent/child process-group setup race */
     free (argv);
-    /* relayed[k]: the shell's disposition for bto_forwarded[k] was replaced
-       (in-shell case only) and is restored in bto_unrelay. */
-    struct sigaction saved_act[BTO_NFORWARD];
-    int relayed[BTO_NFORWARD] = {0};
-    int relay = forward;
-    int received[BTO_NFORWARD] = {0};
-    int user_only[BTO_NFORWARD] = {0};
-    sigset_t relay_set;
-    sigemptyset (&relay_set);
-    bto_forward_sig = 0;
-    {
-        struct sigaction fa = {0};
-        fa.sa_sigaction = bto_forward_handler;
-        fa.sa_flags = SA_SIGINFO;
-        sigemptyset (&fa.sa_mask);
-        for (size_t k = 0; k < BTO_NFORWARD; k++) {
-            int sk = bto_forwarded[k];
-            bto_user_only[sk] = 0;
-            if (forward) {
-                sigaction (sk, &fa, NULL);
-                sigaddset (&relay_set, sk);
-                continue;
-            }
-            /* A signal the shell holds blocked, or that `trap ''` has the
-               shell ignore, stays the shell's. */
-            if (sigismember (&prev_set, sk)
-                || sigaction (sk, NULL, &saved_act[k]) < 0)
-                continue;
-            if (!(saved_act[k].sa_flags & SA_SIGINFO)
-                && saved_act[k].sa_handler == SIG_IGN) {
-                if ((signal_is_trapped (sk) && signal_is_ignored (sk))
-                    || !(signal_is_async_ignored (sk) || signal_is_hard_ignored (sk)))
-                    continue;
-                user_only[k] = 1;
-                bto_user_only[sk] = 1;
-            }
-            sigaddset (&relay_set, sk);
-            if (sigaction (sk, &fa, NULL) == 0)
-                relayed[k] = relay = 1;
-        }
-    }
-    /* Relayed signals are taken only inside bto_wait_remain. */
-    sigset_t wait_mask;
-    sigprocmask (SIG_BLOCK, &relay_set, &wait_mask);
-    for (size_t k = 0; k < BTO_NFORWARD; k++)
-        if (sigismember (&relay_set, bto_forwarded[k]))
-            sigdelset (&wait_mask, bto_forwarded[k]);
-
     /* Parent: SIGCHLD stays blocked so Bash cannot steal this child, but
        we must not dequeue it (sigtimedwait would). pidfd+ppoll wakes when
        this child exits; leftover SIGCHLD still reaches Bash after restore.
@@ -549,12 +571,14 @@ timeout_builtin (WORD_LIST *list)
     int kill_armed = 0;
     double elapsed_at_signal = 0;
     for (;;) {
-        if (relay && bto_forward_sig) {
-            int fs = bto_forward_sig;
-            bto_forward_sig = 0;
-            for (size_t k = 0; k < BTO_NFORWARD; k++)
-                if (bto_forwarded[k] == fs)
-                    received[k] = 1;
+        /* Every relayed signal is blocked here, so testing and clearing
+           its flag cannot race the handler. */
+        for (size_t k = 0; k < BTO_NFORWARD && relay; k++) {
+            int fs = bto_forwarded[k];
+            if (!bto_pending[fs])
+                continue;
+            bto_pending[fs] = 0;
+            received[k] = 1;
             bto_signal_child (child, fs, foreground);
             if (fs != SIGKILL && fs != SIGCONT)
                 bto_signal_child (child, SIGCONT, foreground);
@@ -646,7 +670,8 @@ timeout_builtin (WORD_LIST *list)
     for (size_t k = 0; k < BTO_NFORWARD && !forward; k++)
         if (received[k] && relayed[k] && !user_only[k]
             && (bto_forwarded[k] != SIGINT
-                || (WIFSIGNALED (status) && WTERMSIG (status) == SIGINT)))
+                || (WIFSIGNALED (status) && WTERMSIG (status) == SIGINT)
+                || (signal_is_trapped (SIGINT) && !signal_is_ignored (SIGINT))))
             kill (getpid (), bto_forwarded[k]);
 
     if (timed_out) {
