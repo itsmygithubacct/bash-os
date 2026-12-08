@@ -31,8 +31,13 @@ bytes to the shared descriptor position before closing. This lets a later
 shell `read` continue immediately after `head`'s last line or `sed`'s early
 quit. Simply closing a buffered duplicate would lose that data.
 
-Positive line-count `head` and `sed` use unbuffered stdio on nonseekable
-input to avoid consuming a later reader's bytes. Head byte counts use bounded
+Positive line-count `head` avoids consuming a later reader's bytes on
+nonseekable input without reading one byte per system call: on a Linux pipe
+or FIFO it copies the queued bytes with `tee(2)` into a private pipe (a
+stream socket uses `MSG_PEEK`), finds the Nth delimiter in that block, and
+then reads exactly the bytes through it. A terminal or other nonseekable
+input that cannot be peeked uses unbuffered stdio. `sed` uses unbuffered
+stdio on nonseekable input for the same reason. Head byte counts use bounded
 reads; tail exclusion consumes through EOF. Ownership follows the opened
 operand or duplicated stdin, even when opening a file reuses descriptor zero
 because shell stdin was closed. Closing that file must close descriptor zero;
@@ -105,8 +110,10 @@ The compatibility boundaries are:
   a shared descriptor. A canonical terminal EOF marker followed by already
   queued input is misclassified (the Linux terminal driver offers no
   nonconsuming way to see it); non-Linux kernels are unqualified.
-- Avoiding pipe read-ahead uses byte-at-a-time input syscalls for positive
-  line-count `head` and ordinary `sed` input on pipes and terminals. Head byte
+- Positive line-count `head` reads pipes, FIFOs and stream sockets in peeked
+  blocks of up to 64 KiB and stops exactly after line N. Avoiding read-ahead
+  still uses byte-at-a-time input syscalls for `head` on terminals and other
+  unpeekable input, and for ordinary `sed` input on pipes and terminals. Head byte
   counts read bounded blocks, and tail exclusion consumes the complete pipe
   using blocks. The historical regular-file benchmark does not measure pipe
   throughput.

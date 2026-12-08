@@ -6,14 +6,15 @@
 +#include <stdint.h>
  #include "chartypes.h"
  
-@@ -41,4 +42,6 @@
+@@ -41,4 +42,7 @@
  #include "bashgetopt.h"
  #include "common.h"
 +#include "gnu-longopt.h"
 +#include "shim-prog-name.h"
++#include "pipe-peek.h"
  
  #if !defined (errno)
-@@ -46,121 +49,456 @@
+@@ -46,121 +50,485 @@
  #endif
  
 +#define HEAD_BUFSIZE 65536
@@ -145,6 +146,8 @@
 +  unsigned char buffer[HEAD_BUFSIZE], *p, *match;
 +  uintmax_t count;
 +  size_t n, used;
++  ssize_t r;
++  bos_peek peek;
    int ch;
  
 -  while (cnt--)
@@ -184,10 +187,37 @@
 +        }
      }
 -  return (EXECUTION_SUCCESS);
++  else if (bos_peek_open (&peek, fileno (fp)))
++    {
++      /* A shared pipe or socket keeps every byte after the last line for the
++         next reader. Peek at a block, then consume only through the Nth
++         delimiter. A peek waits while a live producer has nothing queued. */
++      r = 0;
++      while (count)
++        {
++          if (interrupt_state || terminating_signal)
++            { bos_peek_close (&peek); QUIT; }
++          r = bos_peek_bytes (&peek, buffer, sizeof buffer);
++          if (r < 0 && errno == EINTR) continue;
++          if (r <= 0) break;
++          used = r;
++          for (p = buffer; p < buffer + r; p = match + 1)
++            {
++              match = memchr (p, o->delimiter, buffer + r - p);
++              if (match == 0) break;
++              if (--count == 0) { used = match + 1 - buffer; break; }
++            }
++          if (bos_peek_consume (&peek, buffer, used) < 0) { r = -1; break; }
++          if (head_write (buffer, used) < 0) { bos_peek_close (&peek); return -1; }
++          r = 0;
++        }
++      bos_peek_close (&peek);
++      return r < 0 ? -1 : 0;
++    }
 +  else
 +    {
-+      /* No read-ahead on a shared pipe, including when its writer is still
-+         open. Accumulate output only; each input syscall consumes one byte. */
++      /* No read-ahead on a terminal or other shared stream that cannot be
++         peeked. Accumulate output only; each input syscall consumes one byte. */
 +      used = 0;
 +      while (count && (ch = getc (fp)) != EOF)
 +        {
