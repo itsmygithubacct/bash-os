@@ -540,11 +540,14 @@ bpl_set_one (pid_t pid, const bpl_res *res, const char *spec)
     return EXECUTION_FAILURE;
   if (bpl_check_soft_le_hard (res, &newlim) < 0)
     return EXECUTION_FAILURE;
+  /* util-linux 2.41 reports a refused limit this way and exits 1, both
+   * for --pid and for COMMAND mode (where COMMAND is then not run);
+   * 126 would read as "COMMAND found but not executable" (r97-a1-001). */
   if (bpl_prlimit (pid, res->resource, &newlim, NULL) < 0)
     {
-      builtin_error ("set pid %ld %s: %s", (long) pid, res->name,
+      builtin_error ("failed to set the %s resource limit: %s", res->name,
                      strerror (errno));
-      return 126;
+      return EXECUTION_FAILURE;
     }
   return EXECUTION_SUCCESS;
 }
