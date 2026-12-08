@@ -590,6 +590,48 @@ bm_find (bm_session *s, FILE *f, const char *pat, long count)
     return found;
 }
 
+/* The screen rows the N bytes at P take on a COLS-wide terminal with
+   automatic margins: tabs go to the next multiple of eight, UTF-8
+   continuation bytes, other control characters and CSI sequences take no
+   column, and a trailing newline ends the last row. When the bytes take
+   more than AVAIL rows, *CUT is the offset of the first byte of row
+   AVAIL + 1, so the first AVAIL rows can be shown on their own as util-
+   linux more does (r94-a2-002); otherwise *CUT is N. */
+static long
+bm_line_rows (const char *p, size_t n, int cols, long avail, size_t *cut)
+{
+    long rows = 1;
+    int col = 0;
+    *cut = n;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char) p[i];
+        int w = 1;
+        if (c == '\033' && i + 1 < n && p[i+1] == '[') {
+            for (i += 2; i < n && ((unsigned char) p[i] < 0x40 || (unsigned char) p[i] > 0x7e); i++) {}
+            continue;
+        }
+        if (c == '\n') { if (i + 1 == n) break; w = 0; }
+        else if (c == '\r') { col = 0; continue; }
+        else if (c == '\b') { if (col > 0) col--; continue; }
+        else if (c == '\t') w = 8 - col % 8;
+        else if (c < 0x20 || c == 0x7f || (c >= 0x80 && c < 0xc0)) w = 0;
+        if (!w) continue;
+        if (col >= cols) {
+            rows++;
+            col = 0;
+            if (rows == avail + 1) *cut = i;
+            if (c == '\t') w = 8;
+        }
+        col += w;
+        if (col > cols) col = cols;
+    }
+    return rows;
+}
+
+/* The file name of the "::::::::::::::" header printed just before the
+   input bm_pager shows, so its rows count toward the first screen. */
+static const char *bm_header_name;
+
 /* -s squeezes blank-line runs, +NUM starts at line NUM and +/PATTERN at
    the first line matching PATTERN. Like util-linux more these affect the
    terminal display only; other output is a plain copy. */
@@ -608,6 +650,9 @@ bm_pager (FILE *f, int rows, int hint)
     int interactive = bm_open_terminal (&s);
     int shown = 0, page = rows, half = rows > 1 ? rows / 2 : 1, prev_blank = 0;
     int last_k = 0, last_count = 0;
+    /* A line cut at the bottom of a screen: its rest is in s.line. */
+    int cont = 0;
+    ssize_t rest = 0;
     struct stat st;
     if (fstat (fileno (f), &st) == 0 && S_ISREG (st.st_mode)) s.size = st.st_size;
     int rc = EXECUTION_SUCCESS;
@@ -625,8 +670,23 @@ bm_pager (FILE *f, int rows, int hint)
     } else
         for (long skip = 1; skip < bm_start_line; skip++)
             if (bm_read_line (&s, f) == -1) break;
-    while ((n = bm_read_line (&s, f)) != -1) {
-        if (bm_squeeze) {
+    /* The header's two ':' rows and its name take the first rows. */
+    if (interactive && bm_header_name) {
+        struct winsize ws;
+        size_t cut;
+        long name_rows = 1;
+        if (!bm_logical && ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col)
+            name_rows = bm_line_rows (bm_header_name, strlen (bm_header_name), ws.ws_col, page, &cut);
+        shown = name_rows >= page ? page : (int) name_rows + 2;
+        if (shown >= page) shown = page > 1 ? page - 1 : 0;
+    }
+    for (;;) {
+        if (cont) {
+            n = rest;
+            cont = 0;
+        } else if ((n = bm_read_line (&s, f)) == -1)
+            break;
+        else if (bm_squeeze) {
             int blank = n == 1 && s.line[0] == '\n';
             if (blank && prev_blank) continue;
             prev_blank = blank;
@@ -647,20 +707,33 @@ bm_pager (FILE *f, int rows, int hint)
             n = w;
         }
         if (interactive && bm_repaint == 'c') fputs ("\033[K", stdout);
-        if (fwrite (s.line, 1, (size_t) n, stdout) != (size_t) n || ferror (stdout))
-            goto write_error;
-        if (!interactive) continue; /* Complete lines stay visible on pipes. */
-        shown++;
-        if (!bm_logical && n > 1) {
+        /* A screenful is counted in screen rows: a long line takes a row
+           for each terminal width, and one that does not fit below the
+           rows already shown is cut there and goes on after the prompt,
+           as in util-linux more (r94-a2-002). */
+        size_t show = (size_t) n;
+        long line_rows = 1;
+        if (interactive && !bm_logical) {
             struct winsize ws;
             if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col)
-                shown += (int)((n - 1 - (s.line[n-1] == '\n')) / ws.ws_col);
+                line_rows = bm_line_rows (s.line, (size_t) n, ws.ws_col,
+                                          page - shown > 0 ? page - shown : 1, &show);
         }
-        if (shown < page && (bm_no_pause || !memchr (s.line, '\f', n))) continue;
+        if (fwrite (s.line, 1, show, stdout) != show || ferror (stdout))
+            goto write_error;
+        if (!interactive) continue; /* Complete lines stay visible on pipes. */
+        if (show < (size_t) n) {
+            rest = n - (ssize_t) show;
+            memmove (s.line, s.line + show, (size_t) rest + 1);
+            cont = 1;
+            shown = page;
+        } else
+            shown += line_rows > page ? page : (int) line_rows;
+        if (shown < page && (bm_no_pause || !memchr (s.line, '\f', show))) continue;
         for (;;) {
             /* A non-newline final record must be visible before the prompt. */
             if (fflush (stdout) == EOF) goto write_error;
-            if (s.size > 0) s.bytes = ftello (f);
+            if (s.size > 0) s.bytes = ftello (f) - (cont ? rest : 0);
             int k = bm_get_key (&s, hint, NULL);
             tcsetattr (s.tty, TCSANOW, &s.saved);
             bm_erase_prompt ();
@@ -689,6 +762,7 @@ bm_pager (FILE *f, int rows, int hint)
             /* ' goes back to where the last search started (r82-a2-010). */
             if (k == '\'') {
                 if (bm_seek (&s, f, s.mark_off, s.mark_line) < 0) continue;
+                cont = 0;
                 fputs ("\n***Back***\n\n", stdout);
                 prev_blank = shown = 0; page = rows;
                 break;
@@ -725,6 +799,7 @@ bm_pager (FILE *f, int rows, int hint)
             }
             if (k == 's') {
                 long skip = s.count ? s.count : 1, done_lines = 0;
+                if (cont) { cont = 0; done_lines++; }
                 while (done_lines < skip && bm_read_line (&s, f) >= 0) done_lines++;
                 fprintf (stderr, "\r\n...skipping %ld line%s\r\n", skip, skip == 1 ? "" : "s");
                 page = rows; shown = 0;
@@ -735,6 +810,7 @@ bm_pager (FILE *f, int rows, int hint)
                 long back = pages >= LONG_MAX / rows - 1 ? LONG_MAX : (pages + 1) * rows;
                 long skip = s.line_no > back ? s.line_no - back : 0;
                 if (fseeko (f, 0, SEEK_SET) != 0) continue;
+                cont = 0;
                 while (s.back_i < s.back_n) {
                     free (s.back[s.back_i]);
                     s.back[s.back_i++] = NULL;
@@ -766,6 +842,7 @@ bm_pager (FILE *f, int rows, int hint)
                     memcpy (pat, bm_last_pat, sizeof pat);
                 } else if (bm_prompt_search (&s, pat, sizeof pat) < 0)
                     continue;
+                cont = 0;
                 int found = bm_find (&s, f, pat, s.count);
                 if (found == -2) continue;
                 if (found < 0) goto input_done;
@@ -899,7 +976,7 @@ more_main (WORD_LIST *list)
     int rows = bm_screen_rows ();
 
     bm_repaint = bm_plain = bm_no_pause = bm_logical = bm_squeeze = 0; bm_start_line = 0; bm_start_pat = NULL;
-    bm_have_files = 0; bm_last_pat[0] = '\0';
+    bm_have_files = 0; bm_last_pat[0] = '\0'; bm_header_name = NULL;
     while (list && (list->word->word[0] == '-' || list->word->word[0] == '+')
            && list->word->word[1]) {
         const char *w = list->word->word;
@@ -1015,9 +1092,13 @@ more_main (WORD_LIST *list)
         /* Nonterminal output labels every named file, including a single
            operand. The documented '-' extension continues to read stdin. */
         if (n_files > 1 || (!isatty (STDOUT_FILENO) && strcmp (p->word->word, "-")))
+        {
             printf ("::::::::::::::\n%s\n::::::::::::::\n", p->word->word);
+            bm_header_name = p->word->word;
+        }
         bm_cur_name = p->word->word;
         result = bm_page_input (f, rows, hint);
+        bm_header_name = NULL;
         /* Whether :n or :p moves from inside this file or from its end. */
         int inside = result == BM_NEXT || result == BM_PREV;
         if (!inside) {
