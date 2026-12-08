@@ -1141,10 +1141,15 @@ bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
     }
     free (cmdline);
     free (argv0);
+    /* psmisc killall succeeds only when every NAME matched something. */
+    int names_missing = 0;
     if (found) {
         int i = 0;
         for (WORD_LIST *p = patterns; p && p->word && p->word->word; p = p->next, i++)
-            if (!found[i]) fprintf (stderr, "%s: no process found\n", p->word->word);
+            if (!found[i]) {
+                fprintf (stderr, "%s: no process found\n", p->word->word);
+                names_missing = 1;
+            }
         free (found);
     }
     /* -c/--count: print only the tally (procps-ng prints "0" + exit 1 on
@@ -1159,6 +1164,8 @@ bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
     }
     if (mode == BP_MODE_KILLALL5)
         return matched > 0 ? EXECUTION_SUCCESS : 2;
+    if (names_missing)
+        return EXECUTION_FAILURE;
     return matched > 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
