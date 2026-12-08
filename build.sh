@@ -365,6 +365,11 @@ patch -p0 -s < "$HERE/patches/exec-argv0-title.patch" >>"$LOG" 2>&1 \
 # (r91-a3-003); pwd and cd still report the error.
 patch -p0 -s < "$HERE/patches/shell-init-cwd.patch" >>"$LOG" 2>&1 \
   || die "shell-init-cwd.patch did not apply (see $LOG)"
+# printf's leading-quote argument ("'c") is the byte in a single-byte
+# locale (C, POSIX), not musl's U+DF80..U+DFFF code for bytes 0x80..0xFF
+# (r94-a1-003); UTF-8 locales keep the code point.
+patch -p0 -s < "$HERE/patches/printf-quote-byte.patch" >>"$LOG" 2>&1 \
+  || die "printf-quote-byte.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

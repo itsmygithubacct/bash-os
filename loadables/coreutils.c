@@ -3833,7 +3833,10 @@ bcu_pf_numeric_error (bcu_pf *p, const char *arg, const char *msg)
 
 /* A leading ' or " gives the value of the following character (a
    multibyte one in its locale's encoding, else the byte); text after it
-   is ignored with a warning. Returns 1 when ARG had that form. */
+   is ignored with a warning. Returns 1 when ARG had that form. In a
+   single-byte locale (C, POSIX) the value is the byte: musl's C locale
+   decodes bytes 0x80..0xFF to U+DF80..U+DFFF, which is not the value in
+   the codeset (r94-a1-003). */
 static int
 bcu_pf_charconst (bcu_pf *p, const char *arg, uintmax_t *v)
 {
@@ -3845,7 +3848,8 @@ bcu_pf_charconst (bcu_pf *p, const char *arg, uintmax_t *v)
   wchar_t wc;
   memset (&st, 0, sizeof st);
   size_t r = mbrtowc (&wc, s, len, &st);
-  if (r != (size_t) -1 && r != (size_t) -2 && r > 0 && (unsigned char) *s >= 0x80)
+  if (r != (size_t) -1 && r != (size_t) -2 && r > 0 && (unsigned char) *s >= 0x80
+      && MB_CUR_MAX > 1 && !(wc >= 0xDF80 && wc <= 0xDFFF))
     {
       *v = (uintmax_t) wc;
       n = r;
