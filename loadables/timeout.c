@@ -211,11 +211,21 @@ bto_signal_child (pid_t child, int sig, int foreground)
             kill (child, sig);
             return;
         }
+        /* kill (0, sig) reaches this process too. Ignore that copy: when
+           SIG is a relayed signal it is blocked here, so it stays pending
+           even under SIG_IGN and would come back to the relay handler once
+           the old action is restored, to be sent again without end.
+           Setting SIG_IGN once more after kill() discards it (POSIX: a
+           pending signal is discarded when its action is set to SIG_IGN,
+           blocked or not). A SIG from elsewhere that arrives while SIG_IGN
+           is in place is discarded with it, as before the relay existed;
+           its effect, SIG to the whole group, is what was just sent. */
         struct sigaction ign = {0}, old;
         ign.sa_handler = SIG_IGN;
         sigemptyset (&ign.sa_mask);
         sigaction (sig, &ign, &old);
         kill (0, sig);
+        sigaction (sig, &ign, NULL);
         sigaction (sig, &old, NULL);
     }
     else if (kill (-child, sig) < 0 && errno == ESRCH)
@@ -436,7 +446,7 @@ timeout_builtin (WORD_LIST *list)
     maybe_make_export_env ();
     fflush (stdout);
     fflush (stderr);
-    /* Install the relay and block the relayed signals before fork(), so
+    /* Block the relayed signals and install the relay before fork(), so
        one that reaches the shell while CMD is being started is relayed
        too rather than acting with the shell's disposition (CMD, in its own
        group, would be left running). The child resets these signals and
@@ -452,6 +462,44 @@ timeout_builtin (WORD_LIST *list)
     int user_only[BTO_NFORWARD] = {0};
     sigset_t relay_set;
     sigemptyset (&relay_set);
+    for (size_t k = 0; k < BTO_NFORWARD; k++) {
+        int sk = bto_forwarded[k];
+        if (sigaction (sk, NULL, &saved_act[k]) < 0)
+            continue;
+        int ignored = !(saved_act[k].sa_flags & SA_SIGINFO)
+                      && saved_act[k].sa_handler == SIG_IGN;
+        if (forward) {
+            /* As in the shell's own process: a signal this job ignores
+               for running in the background, or found ignored, is
+               relayed only when a process sends it, not from the
+               terminal (GNU timeout leads its own group). */
+            if (ignored && (signal_is_async_ignored (sk)
+                            || signal_is_hard_ignored (sk)))
+                user_only[k] = 1;
+            sigaddset (&relay_set, sk);
+            continue;
+        }
+        /* A signal the shell holds blocked, or that `trap ''` has the
+           shell ignore, stays the shell's. */
+        if (sigismember (&prev_set, sk))
+            continue;
+        if (ignored) {
+            if ((signal_is_trapped (sk) && signal_is_ignored (sk))
+                || !(signal_is_async_ignored (sk) || signal_is_hard_ignored (sk)))
+                continue;
+            user_only[k] = 1;
+        }
+        sigaddset (&relay_set, sk);
+    }
+    /* Relayed signals are taken only inside bto_wait_remain. They are
+       blocked before the handler goes in, so one that arrives meanwhile
+       stays pending: it is relayed, or, if fork() fails, it reaches the
+       shell's own disposition once that is back. */
+    sigset_t wait_mask;
+    sigprocmask (SIG_BLOCK, &relay_set, &wait_mask);
+    for (size_t k = 0; k < BTO_NFORWARD; k++)
+        if (sigismember (&relay_set, bto_forwarded[k]))
+            sigdelset (&wait_mask, bto_forwarded[k]);
     {
         struct sigaction fa = {0};
         fa.sa_sigaction = bto_forward_handler;
@@ -459,49 +507,17 @@ timeout_builtin (WORD_LIST *list)
         sigemptyset (&fa.sa_mask);
         for (size_t k = 0; k < BTO_NFORWARD; k++) {
             int sk = bto_forwarded[k];
-            bto_user_only[sk] = 0;
+            bto_user_only[sk] = user_only[k];
             bto_pending[sk] = 0;
-            if (sigaction (sk, NULL, &saved_act[k]) < 0)
+            if (!sigismember (&relay_set, sk))
                 continue;
-            int ignored = !(saved_act[k].sa_flags & SA_SIGINFO)
-                          && saved_act[k].sa_handler == SIG_IGN;
-            if (forward) {
-                /* As in the shell's own process: a signal this job ignores
-                   for running in the background, or found ignored, is
-                   relayed only when a process sends it, not from the
-                   terminal (GNU timeout leads its own group). */
-                if (ignored && (signal_is_async_ignored (sk)
-                                || signal_is_hard_ignored (sk))) {
-                    user_only[k] = 1;
-                    bto_user_only[sk] = 1;
-                }
-                if (sigaction (sk, &fa, NULL) == 0)
-                    installed[k] = 1;
-                sigaddset (&relay_set, sk);
-                continue;
+            if (sigaction (sk, &fa, NULL) == 0) {
+                installed[k] = 1;
+                if (!forward)
+                    relayed[k] = relay = 1;
             }
-            /* A signal the shell holds blocked, or that `trap ''` has the
-               shell ignore, stays the shell's. */
-            if (sigismember (&prev_set, sk))
-                continue;
-            if (ignored) {
-                if ((signal_is_trapped (sk) && signal_is_ignored (sk))
-                    || !(signal_is_async_ignored (sk) || signal_is_hard_ignored (sk)))
-                    continue;
-                user_only[k] = 1;
-                bto_user_only[sk] = 1;
-            }
-            sigaddset (&relay_set, sk);
-            if (sigaction (sk, &fa, NULL) == 0)
-                installed[k] = relayed[k] = relay = 1;
         }
     }
-    /* Relayed signals are taken only inside bto_wait_remain. */
-    sigset_t wait_mask;
-    sigprocmask (SIG_BLOCK, &relay_set, &wait_mask);
-    for (size_t k = 0; k < BTO_NFORWARD; k++)
-        if (sigismember (&relay_set, bto_forwarded[k]))
-            sigdelset (&wait_mask, bto_forwarded[k]);
 
     pid_t child = fork ();
     if (child < 0) {
