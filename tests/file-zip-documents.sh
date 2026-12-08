@@ -80,6 +80,12 @@ no(){ echo "  FAIL  $*"; fail=$((fail+1)); }
 
 zipw "$work/plain.zip" a.txt hello b.txt x
 zipw "$work/word-at-3" '[Content_Types].xml' '<Types/>' f2 x word/d.xml '<w/>'
+# msooxml adds 49 to the first member's compressed size unsigned, so a
+# size of 0xFFFFFFCF or more points past the file, not back to its start.
+for c in 4294967247 4294967264 4294967295; do
+  zipw "$work/csize-$c" '[Content_Types].xml' '<Types/>' word/d.xml '<w/>'
+  le $c 4 | dd of="$work/csize-$c" bs=1 seek=18 conv=notrunc status=none
+done
 inner='PATH=
 for f in "$@"; do printf "%s\t%s\t%s\n" "$f" "$(file -b "$f")" "$(file -b --mime-type "$f")"; done'
 if ! bwrap --die-with-parent --unshare-user --clearenv \
@@ -87,7 +93,7 @@ if ! bwrap --die-with-parent --unshare-user --clearenv \
     --ro-bind / / \
     --tmpfs /usr/lib/file --tmpfs /usr/share/misc \
     --bind "$work" "$work" --chdir "$work" \
-    -- "$BX" --noprofile --norc -c "$inner" sh "${names[@]}" plain.zip word-at-3 \
+    -- "$BX" --noprofile --norc -c "$inner" sh "${names[@]}" plain.zip word-at-3 csize-4294967247 csize-4294967264 csize-4294967295 \
     >"$work/out" 2>"$work/err"; then
   no "file runs on the fixtures: $(head -c 300 "$work/err")"
 fi
@@ -99,9 +105,10 @@ for i in "${!names[@]}"; do
   if [[ $d == "${want[i]}" && $m == "${wmime[i]}" ]]; then ok "$n: $d ($m)"
   else no "$n: got '$d' ($m) want '${want[i]}' (${wmime[i]})"; fi
 done
-# Near misses stay Zip archives: no mimetype member, and a Word part as the
-# third member, which msooxml's search steps over.
-for n in plain.zip word-at-3; do
+# Near misses stay Zip archives: no mimetype member, a Word part as the
+# third member, which msooxml's search steps over, and a package part whose
+# compressed size sends msooxml's search past the end of the file.
+for n in plain.zip word-at-3 csize-4294967247 csize-4294967264 csize-4294967295; do
   line=$(grep -m1 "^$n"$'\t' "$work/out" || true)
   IFS=$'\t' read -r _ d m <<<"$line"
   if [[ $d == 'Zip archive data, made by v2.0 UNIX, extract using at least v2.0, last modified Jan 01 2020 00:00:00, '* &&

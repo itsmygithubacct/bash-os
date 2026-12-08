@@ -6,7 +6,8 @@
 # 16 bit, stereo 44100 Hz", "compiled Java class data, version 52.0 (Java
 # 1.8)", "Standard MIDI data (format 1) using 2 tracks at 1/480"), with their
 # MIME types. They used to be "BMP image", "WAVE audio", "Java class data"
-# and "Standard MIDI data". The installed magic database is hidden, so the
+# and "Standard MIDI data". Unknown BMP header sizes and Java class
+# versions up to 30 are "data", as in 5.46. The installed magic database is hidden, so the
 # curated table answers.
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -61,6 +62,17 @@ midi a.mid 1 2 480
 fx a.mid 'Standard MIDI data (format 1) using 2 tracks at 1/480' audio/midi
 midi b.mid 0 1 96
 fx b.mid 'Standard MIDI data (format 0) using 1 track at 1/96' audio/midi
+# file 5.46 names nothing for a DIB header size it does not know, nor for
+# 0xCAFEBABE that is neither a Mach-O universal binary (1 to 19
+# architectures) nor a Java class of version 31 or later: "data".
+for hs in 0 1 4294967295; do
+  { printf BM; le 70 4; le 0 4; le 54 4; le $hs 4; le 2 4; le 2 4; le 1 2; le 24 2; le 0 40; } > "$work/hs$hs.bmp"
+  fx hs$hs.bmp data application/octet-stream
+done
+for v in 20 21 30; do
+  class v$v.class 0 $v
+  fx v$v.class data application/octet-stream
+done
 # A Mach-O universal binary shares Java's magic number and keeps the
 # curated table's shorter label (file 5.46 lists its architectures).
 class fat 0 2

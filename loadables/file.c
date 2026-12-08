@@ -939,7 +939,7 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
        Mach-O so ordinary Java class magic remains table-driven below. */
     if (n >= 8 && memcmp (probe, "\xca\xfe\xba\xbe", 4) == 0) {
         unsigned long nfat_arch = bf_be32 (probe + 4);
-        if (nfat_arch >= 1 && nfat_arch <= 20)
+        if (nfat_arch >= 1 && nfat_arch < 20)
             return "Mach-O universal binary";
     }
 
@@ -2417,8 +2417,10 @@ bf_zip_document (const unsigned char *b, size_t n, bf_result *r)
        first member, the names in the next local headers. */
     if (bf_ooxml_name (b, n, 0x1e, r)) return 1;
     if (bf_tm_regex (b, n, 0x1e, 0, 35, "\\[Content_Types\\]\\.xml|_rels/\\.rels|docProps|customXml", NULL)) {
-        long first = n >= 22 ? (long) (int32_t) bf_le32 (b + 18) + 49 : -1;
-        if (first >= 0 && bf_ooxml_walk (b, n, (size_t) first, 2, 5, r)) return 1;
+        /* 5.46 adds 49 to the compressed size unsigned, so a size near
+           2^32 points past the file rather than wrapping to its start. */
+        uint64_t first = n >= 22 ? (uint64_t) bf_le32 (b + 18) + 49 : UINT64_MAX;
+        if (first <= n && bf_ooxml_walk (b, n, (size_t) first, 2, 5, r)) return 1;
     } else if (bf_tm_regex (b, n, 0x1e, 0, 36, "\\[trash\\]", &e)) {
         size_t s = bf_tm_search (b, n, e + 26, 6000, "PK\x03\x04");
         if (s != (size_t) -1 && bf_ooxml_walk (b, n, s + 26, 1, 2, r)) return 1;
@@ -2713,6 +2715,34 @@ bf_bmp_hotspot (const unsigned char *p, size_t n, bf_result *r)
     }
 }
 
+/* BMP (images "bitmap-bmp"): the format named by DIB header size HS. */
+static const char *
+bf_bmp_format (unsigned long hs)
+{
+    return hs == 12 ? "OS/2 1.x format" : hs == 48 ? "OS/2 2.x format (DIB header size=48)"
+        : hs == 24 ? "OS/2 2.x format (DIB header size=24)" : hs == 16 ? "OS/2 2.x format (DIB header size=16)"
+        : hs == 64 ? "OS/2 2.x format" : hs == 52 ? "Adobe Photoshop"
+        : hs == 56 ? "Adobe Photoshop with alpha channel mask" : hs == 40 ? "Windows 3.x format"
+        : hs == 124 ? "Windows 98/2000 and newer format" : hs == 108 ? "Windows 95/NT4 and newer format" : NULL;
+}
+
+/* Whether file 5.46 names nothing for a file the curated table named DESC:
+   "BM" with a DIB header size it does not know (a VDC bitmap aside), or
+   0xCAFEBABE that is neither a Mach-O universal binary nor a Java class of
+   version 31 or later. Both then fall through to "data". */
+static int
+bf_media_unnamed (const unsigned char *p, size_t n, const char *desc)
+{
+    if (!strcmp (desc, "BMP image") && bf_has (n, 14, 4)) {
+        unsigned cb = bf_be16 (p + 2);
+        if ((cb == 0xcb02 && (!bf_has (n, 6, 2) || bf_le16 (p + 6))) ||
+            (cb == 0xcb03 && !bf_le16 (p + 14)))
+            return 0;
+        return !bf_bmp_format (bf_le32 (p + 14));
+    }
+    return !strcmp (desc, "Java class data") && n >= 8 && bf_be32 (p + 4) <= 30;
+}
+
 /* Header fields file 5.46 decodes for BMP, WAVE, Java class and MIDI
    files that the curated table named DESC. */
 static int
@@ -2727,11 +2757,7 @@ bf_media_details (const unsigned char *p, size_t n, const char *desc, bf_result 
             (cb == 0xcb03 && bf_has (n, 14, 2) && !bf_le16 (p + 14)))
             return 0;
         unsigned long hs = bf_le32 (p + 14);
-        const char *name = hs == 12 ? "OS/2 1.x format" : hs == 48 ? "OS/2 2.x format (DIB header size=48)"
-            : hs == 24 ? "OS/2 2.x format (DIB header size=24)" : hs == 16 ? "OS/2 2.x format (DIB header size=16)"
-            : hs == 64 ? "OS/2 2.x format" : hs == 52 ? "Adobe Photoshop"
-            : hs == 56 ? "Adobe Photoshop with alpha channel mask" : hs == 40 ? "Windows 3.x format"
-            : hs == 124 ? "Windows 98/2000 and newer format" : hs == 108 ? "Windows 95/NT4 and newer format" : NULL;
+        const char *name = bf_bmp_format (hs);
         if (!name) return 0;
         snprintf (r->desc, sizeof r->desc, "PC bitmap, %s", name);
         r->mime = "image/bmp";
@@ -2871,6 +2897,7 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     if (!(bf_excluded & MAGIC_NO_CHECK_TEXT) && bf_script (buf, n, &tx, text, r)) return;
     size_t probe = n < BF_PROBE_LEN ? n : BF_PROBE_LEN;
     const char *desc = bf_classify (buf, probe, text);
+    if (bf_media_unnamed (buf, n, desc)) desc = "data";
     if (!strcmp (desc, "data") && fd >= 0 && bf_is_iso9660 (fd))
         desc = "ISO 9660 CD-ROM filesystem data";
     r->charset = text ? tx.charset : "binary";
