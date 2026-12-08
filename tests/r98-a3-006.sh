@@ -3,9 +3,9 @@
 # complete. They read one argument past a full batch before running it, so
 # on a slow pipe the first command waited for the next line or EOF
 # (`tail -f queue | xargs -n1 handler` lagged one item behind). Only a batch
-# that -s fills still waits for the argument that does not fit. After a
-# fatal child, a seekable stdin is left at the first unread byte and its
-# buffer dropped, so a later redirection never reads stale bytes.
+# that -s fills still waits for the argument that does not fit. A seekable
+# stdin is left where GNU xargs 4.10 leaves it, with no bytes buffered, so a
+# later redirection never reads stale bytes.
 set -u
 bash=$(readlink -f "${1:?built bash}")
 export LC_ALL=C
@@ -22,11 +22,12 @@ cd "$d" || exit 1
 
 # FIRST-INPUT xargs ARGS...: FIRST-INPUT is written at once, then the pipe
 # stays open 2 s before "late" follows. Prints the first output line and
-# whether it came within 1 s.
+# whether it came within 1 s (EPOCHREALTIME, in microseconds).
 first() {
-  local input=$1; shift
+  local input=$1 s e; shift
   { printf "$input"; sleep 2; printf 'late\n'; } | SH 'xargs "$@" echo' "$@" |
-    { SECONDS=0; IFS= read -r l; printf '%s|%s' "$l" $(( SECONDS < 1 )); cat > /dev/null; }
+    { s=${EPOCHREALTIME/./}; IFS= read -r l; e=${EPOCHREALTIME/./}
+      printf '%s|%s' "$l" $(( e - s < 1000000 )); cat > /dev/null; }
 }
 expect() {   # LABEL WANT INPUT ARGS...
   local label=$1 want=$2 got; shift 2
@@ -54,12 +55,41 @@ got=$({ printf 'a \n'; sleep 1; printf 'b\n'; } | SH 'xargs -L1 echo')
 [[ $(printf 'one two three four\n' | SH 'xargs -s 18 echo' | tr '\n' '|') == 'one two|three four|' ]] \
   && ok 'xargs -s batches still fill to the size limit' || no 'xargs -s batches'
 
-# A fatal child stops at once: the same file continues after the item it
-# was given, and a different redirection sees only its own file.
-printf 'first\nsecond\nthird\n' > f
+# -x drops an incomplete batch when a quote error ends the input.
+got=$(printf 'a b c q"\n' | SH 'xargs -x -n2 echo' 2>/dev/null | tr '\n' '|')
+[[ $got == 'a b|' ]] && ok 'xargs -x -n2 drops the incomplete batch at a quote error' || no "-x quote: '$got'"
+# "argument line too long" after a failed command exits 123, as GNU does.
+printf 'a %0100d\n' 0 | SH 'xargs -s 20 -n1 "$1"' /bin/false 2>/dev/null
+[[ $? == 123 ]] && ok 'argument line too long after a failure exits 123' || no 'too long after a failure: not 123'
+# A script read from stdin: xargs reads the rest of it, as GNU xargs does.
+printf 'PATH=\nxargs echo got:\na b\nc\n' > s
+got=$("$bash" --noprofile --norc < s 2>&1)
+[[ $got == 'got: a b c' ]] && ok 'xargs reads the rest of a script on stdin' || no "script on stdin: '$got'"
+# The default command buffer is GNU's 131072 bytes, not 64 KiB.
+got=$(printf '%07d\n' {1..20000} | SH 'xargs "$1" -c "echo \$#" sh 2>/dev/null' /bin/sh | head -n1)
+(( got > 8192 && got < 16384 )) && ok 'xargs default batch fills 128 KiB' || no "default batch: '$got'"
+
+# Where the next reader of a seekable file starts, as with GNU xargs 4.10.
+# The file has 8-byte lines, so every block boundary is a line boundary.
+printf '%07d\n' {1..2500} > f
 echo other > g
-got=$(SH 'exec < f; xargs -n1 "$1" -c "exit 255" 2>/dev/null; xargs echo' /bin/sh)
-[[ $got == 'second third' ]] && ok 'same file continues after the fatal item' || no "same file: '$got'"
+bs=$(stat -c %o f)
+(( bs > 0 && bs < 8192 )) || bs=8192          # glibc's stdio buffer size
+block=$(printf '%07d' $(( bs / 8 + 1 )))
+after() { SH "exec < f; $1 2>/dev/null; IFS= read -r l; echo \"\$l\"" /bin/sh; }
+# 255 or a signal: GNU reads on to its next command line, then exits without
+# repositioning stdin, which is left at the end of its stdio block.
+got=$(after 'xargs -n1 "$1" -c "exit 255"')
+[[ $got == "$block" ]] && ok 'exit 255 leaves the file at the end of the stdio block' || no "255: '$got', want '$block'"
+got=$(after 'xargs -L1 "$1" -c "kill -TERM \$\$"')
+[[ $got == "$block" ]] && ok 'a signal leaves the file at the end of the stdio block' || no "signal: '$got', want '$block'"
+# A command that cannot run: the first unread byte.
+got=$(after 'xargs -n1 /nonexistent/cmd')
+[[ $got == 0000002 ]] && ok 'exit 127 leaves the file at the first unread byte' || no "127: '$got'"
+# -E: just after the end string.
+got=$(after 'xargs -E 0000003 echo >/dev/null')
+[[ $got == 0000004 ]] && ok 'xargs -E leaves the file after the end string' || no "-E: '$got'"
+# A different redirection sees only its own file.
 got=$(SH 'xargs -n1 "$1" -c "exit 255" < f 2>/dev/null; xargs echo < g' /bin/sh)
 [[ $got == other ]] && ok 'next redirection reads no stale bytes' || no "redirection: '$got'"
 

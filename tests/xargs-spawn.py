@@ -171,16 +171,24 @@ def parser_checks(checks, helper, root):
     checks.check('xargs "$1" batch', helper, data=b"first second 'unfinished",
                  output=batches([b"first", b"second"], 2), status=1)
 
-    # A fatal child stops reading at once: -n 1 runs each command as soon as
-    # its argument is read, so nothing past "first" is consumed. A second
-    # invocation must see the remaining FILE input, without reopening it.
-    tail = [b"second", b"third", b"fourth", b"fifth"]
+    # A fatal child stops the run. As with GNU xargs 4.10, the reading goes
+    # on to the next command line ("w00000") and the file is left at the end
+    # of that stdio block (glibc's buffer: st_blksize below 8192, else 8192).
+    # A second invocation continues from there, without reopening the file.
+    words = [b"first"] + [b"w%05d" % i for i in range(3000)]
     for separator, flag in ((b" ", ""), (b"\0", "-0")):
         fixture = root / "fatal-input"
-        fixture.write_bytes(separator.join([b"first", *tail]))
+        data = separator.join(words)
+        fixture.write_bytes(data)
+        block = os.stat(fixture).st_blksize
+        block = block if 0 < block < 8192 else 8192
+        consumed = len(words[0]) + len(words[1]) + 2
+        rest = data[min(-(-consumed // block) * block, len(data)):].split(separator)
+        if not flag:
+            rest = [word for word in rest if word]
         checks.check('exec < "$2"; xargs ' + flag + ' -n 1 "$1" status 255; '
                      'printf "status:%s\\n" "$?"; xargs ' + flag + ' "$1" batch',
-                     helper, fixture, output=b"status:124\n" + batches(tail, len(tail)))
+                     helper, fixture, output=b"status:124\n" + batches(rest, len(rest)))
 
 
 def argv_size_checks(checks, helper):
