@@ -425,6 +425,30 @@ def main():
             t.done()
         check('PTY [k]z sets the screenful (r94-a2-003)', lambda: terminal_test(z_window))
 
+        # r97-a2-003: a screen that ends exactly with the file has no prompt
+        # of its own, as in util-linux more: the next file's prompt follows
+        # and one key goes on to it; the last file just ends.
+        def exact_page(t):
+            (root/'exact').write_bytes(b''.join(lines[:4]))
+            (root/'second').write_text('other 1\nother 2\n')
+            exact, second = root/'exact', root/'second'
+            t.start('more '+shlex.quote(str(exact))+' '+shlex.quote(str(second)))
+            next_prompt = PROMPT + b'(Next file: ' + os.fsencode(second) + b')'
+            out = t.until(next_prompt)
+            require(out.endswith(file_header(exact).replace(b'\n', b'\r\n')
+                                 + crlf(lines[:4]) + next_prompt))
+            require(b'%)' not in out)
+            t.send(b' ')
+            require(t.done().startswith(ERASE + file_header(second).replace(b'\n', b'\r\n')
+                                        + b'other 1\r\nother 2\r\n'))
+            t.send(b'\n')   # the reply start() reads
+            (root/'seven').write_bytes(b''.join(lines[:7]))
+            t.start('more '+shlex.quote(str(root/'seven')))
+            out = t.done()
+            require(crlf(lines[:7]) in out and PROMPT not in out)
+        check('PTY a screen ending with the file goes on to the next (r97-a2-003)',
+              lambda: terminal_test(exact_page))
+
         def nul_search(t):
             (root/'nul-search').write_bytes(b'one\ntwo\nthree\nskip\nprefix\x00needle\nlast\n')
             t.start('more -n 3 '+shlex.quote(str(root/'nul-search')))

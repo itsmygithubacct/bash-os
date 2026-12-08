@@ -733,10 +733,30 @@ bm_pager (FILE *f, int rows, int hint)
         } else
             shown += line_rows > page ? page : (int) line_rows;
         if (shown < page && (bm_no_pause || !memchr (s.line, '\f', show))) continue;
+        /* A screen that ends with the input has no prompt of its own: the
+           next file's prompt follows at once, or more ends, as in util-linux
+           more (r97-a2-003). Look one line ahead and keep it queued. */
+        size_t peeked = 0;
+        if (!cont && s.back_i >= s.back_n) {
+            ssize_t ahead = bm_read_line (&s, f);
+            if (ahead == -1) goto input_done;
+            char *copy = malloc ((size_t) ahead + 1);
+            if (!copy) {
+                builtin_error ("%s", strerror (ENOMEM));
+                rc = EXECUTION_FAILURE;
+                goto done;
+            }
+            memcpy (copy, s.line, (size_t) ahead + 1);
+            s.back_i = 0;
+            s.back_n = 1;
+            s.back[0] = copy;
+            s.back_len[0] = peeked = (size_t) ahead;
+            s.line_no--;
+        }
         for (;;) {
             /* A non-newline final record must be visible before the prompt. */
             if (fflush (stdout) == EOF) goto write_error;
-            if (s.size > 0) s.bytes = ftello (f) - (cont ? rest : 0);
+            if (s.size > 0) s.bytes = ftello (f) - (cont ? rest : 0) - (off_t) peeked;
             int k = bm_get_key (&s, hint, NULL);
             tcsetattr (s.tty, TCSANOW, &s.saved);
             bm_erase_prompt ();
