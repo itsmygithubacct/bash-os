@@ -225,10 +225,17 @@ bchrt_print_pid_as (pid_t pid, const char *which)
   struct bchrt_sched_attr attr;
   if (bchrt_get_attr (pid, &attr) == 0)
     {
-      if (attr.sched_runtime)
+      int base = policy & ~SCHED_RESET_ON_FORK;
+      /* util-linux 2.41 shows the runtime (custom slice) only for
+       * SCHED_OTHER and SCHED_BATCH, and with SCHED_DEADLINE's deadline
+       * and period; the kernel also reports a slice for SCHED_IDLE
+       * (r97-a1-002). */
+      if (attr.sched_runtime
+          && (base == SCHED_OTHER || base == SCHED_BATCH
+              || base == SCHED_DEADLINE))
         printf ("pid %ld's %s runtime parameter: %llu\n",
                 (long) pid, which, (unsigned long long) attr.sched_runtime);
-      if ((policy & ~SCHED_RESET_ON_FORK) == SCHED_DEADLINE)
+      if (base == SCHED_DEADLINE)
         {
           printf ("pid %ld's %s deadline parameter: %llu\n",
                   (long) pid, which, (unsigned long long) attr.sched_deadline);
