@@ -2995,20 +2995,26 @@ typedef struct {
 #define BS_PEEK_BUFSIZE 65536
 
 /* Remove the records the script has already read from a peeked input, so
-   the input position is exactly where an unbuffered reader would be. */
+   the input position is exactly where an unbuffered reader would be. The
+   removed bytes land in the second half of pbuf and must equal the peeked
+   copy; another reader of the same pipe could have taken some of them. */
 static int
 bs_input_sync (bs_input *in)
 {
     if (!in->pbuf || in->ppos == 0) return 0;
     size_t keep = in->plen - in->ppos;
-    /* Slide the unread copy down and land the consumed bytes after it. */
-    memmove (in->pbuf, in->pbuf + in->ppos, keep);
-    if (bos_peek_consume (&in->peek, in->pbuf + keep, in->ppos) < 0) {
-        builtin_error ("%s: read error: %s", in->name, strerror (errno));
+    int rc = bos_peek_consume_same (&in->peek, in->pbuf + BS_PEEK_BUFSIZE,
+                                    in->pbuf, in->ppos);
+    if (rc < 0) {
+        if (rc == BOS_PEEK_CHANGED)
+            builtin_error ("%s: read error: input changed while it was peeked", in->name);
+        else
+            builtin_error ("%s: read error: %s", in->name, strerror (errno));
         in->error = 4;
         in->plen = in->ppos = 0;
         return -1;
     }
+    memmove (in->pbuf, in->pbuf + in->ppos, keep);
     in->plen = keep;
     in->ppos = 0;
     return 0;
@@ -3150,7 +3156,7 @@ bs_input_open (bs_input *in)
         /* Pipes and sockets are read in peeked blocks instead of one byte
            per system call (see bs_input_getdelim). */
         if (!in->seekable && !in->canonical && bos_peek_open (&in->peek, fd)) {
-            in->pbuf = malloc (BS_PEEK_BUFSIZE);
+            in->pbuf = malloc (2 * BS_PEEK_BUFSIZE);
             in->plen = in->ppos = 0;
             if (!in->pbuf) bos_peek_close (&in->peek);
         }

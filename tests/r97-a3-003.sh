@@ -79,6 +79,19 @@ cmp_last '$!e cat' 'b c d a rc=0 '
 cmp_last '$!s/b/cat/e' 'a c d rc=0 '
 got=$({ printf 'a\nb\n'; sleep 1; printf 'c\nd\ne\n'; } | SH 'sed "p;\$!R /dev/stdin"; echo "rc=$?"' 2>&1 | flat)
 [[ $got == 'a a b c c d rc=0 ' ]] && ok "sed 'p;\$!R /dev/stdin' with a live producer" || no "live R: $got"
+# Another reader that takes peeked bytes is reported, not handed out twice.
+mkfifo ff gg
+long=$(head -c 70000 /dev/zero | tr '\0' x)
+got=$({ seq 10; sleep 1; seq 11 20; } | SH 'exec 3<&0
+{ exec 4<>gg; IFS= read -r x < ff; head -c 2 <&3 > /dev/null; head -c 70001 <&4 > /dev/null; } &
+exec 3<&-
+sed -u -n "1w ff
+1{h;s/.*/$1/;w gg
+g;}
+p"; echo "rc=$?"; wait' "$long" 2>&1 | flat)
+# (The byte reader never holds a peeked copy: the other reader gets line 2.)
+[[ $got == *'input changed while it was peeked rc=4 ' || $got == '1 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 rc=0 ' ]] \
+  && ok 'second reader is detected' || no "second reader: $got"
 # A failed flush before a peek ends the input instead of opening the next
 # operand; the message names stdout.
 printf 'z\n' > z

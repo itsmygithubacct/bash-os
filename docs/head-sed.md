@@ -40,8 +40,10 @@ input that cannot be peeked uses unbuffered stdio. `sed` peeks the same way
 but removes only the records the script has read, when it needs the next
 block, quits, or runs `r`, `R`, `e` or `s///e` (which may read the same
 pipe), immediately before such a command runs and after its address
-matched (a `$` address peeks again). Its output for such input is buffered
-and flushed before each peek that may wait. If sed is killed by a signal, records it has already read
+matched (a `$` address peeks again). Each removal must return exactly the
+peeked bytes; if another reader took some of them, sed reports a read error
+(status 4) instead of handing out records twice. Its output for such input
+is buffered and flushed before each peek that may wait. If sed is killed by a signal, records it has already read
 from the current block can remain in the pipe. Head byte counts use bounded
 reads; tail exclusion consumes through EOF. Ownership follows the opened
 operand or duplicated stdin, even when opening a file reuses descriptor zero

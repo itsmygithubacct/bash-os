@@ -16,6 +16,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -105,7 +106,9 @@ bos_peek_bytes (bos_peek *p, void *buf, size_t len)
 }
 
 /* Remove exactly LEN bytes that a peek has already seen, storing them in
-   BUF. Returns 0, or -1 with errno. */
+   BUF. Returns 0, or -1 with errno. A caller that writes the bytes it
+   removed (head) needs no check; one that hands out its peeked copy uses
+   bos_peek_consume_same. */
 static inline int
 bos_peek_consume (bos_peek *p, void *buf, size_t len)
 {
@@ -116,6 +119,25 @@ bos_peek_consume (bos_peek *p, void *buf, size_t len)
         r = read (p->fd, (char *) buf + got, len - got);
         if (r < 0 && errno == EINTR) { r = 0; continue; }
         if (r <= 0) { if (r == 0) errno = EIO; return -1; }
+    }
+    return 0;
+}
+
+#define BOS_PEEK_CHANGED (-2)
+
+/* Like bos_peek_consume, but check that the LEN bytes removed (stored in
+   BUF) equal PEEKED, the copy a peek returned. Another reader of the same
+   pipe or socket can take bytes between the peek and the consume; then the
+   caller's copy no longer matches its input position. Returns 0, -1 with
+   errno on a read error or early EOF, or BOS_PEEK_CHANGED on a mismatch. */
+static inline int
+bos_peek_consume_same (bos_peek *p, void *buf, const void *peeked, size_t len)
+{
+    if (bos_peek_consume (p, buf, len) < 0)
+        return -1;
+    if (len && memcmp (buf, peeked, len) != 0) {
+        errno = EIO;
+        return BOS_PEEK_CHANGED;
     }
     return 0;
 }
