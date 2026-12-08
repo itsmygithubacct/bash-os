@@ -131,6 +131,18 @@
       "script": "printf '\\303\\251 \\303\\274 \\346\\227\\245\\357\\275\\266 \\302\\245\\342\\200\\276\\357\\274\\274\\302\\205\\n' > in\nfor cs in EUC-JP EUCJP UJIS CSEUCPKDFMTJAPANESE; do iconv -f UTF-8 -t $cs in > out.$cs; od -An -tx1 out.$cs; iconv -f $cs -t UTF-8 out.$cs | od -An -tx1; done\nprintf '\\217\\260\\241\\241\\300' | iconv -f EUC-JP -t UTF-8 | od -An -tx1\nprintf '\\217\\241\\241' > u\nrc=0; iconv -f EUC-JP -t UTF-8 u || rc=$?; echo \"rc=$rc\"\nprintf '\\217\\253' > t\nrc=0; iconv -f EUC-JP -t UTF-8 t || rc=$?; echo \"rc=$rc\"\nnames=$(iconv -l)\nwhile IFS= read -r l; do case $l in EUC-JP//|EUCJP//|UJIS//|CSEUCPKDFMTJAPANESE//|OSF00030010//) echo \"$l\";; esac; done <<< \"$names\"",
       "expected_status": 0,
       "stderr": "nonempty"
+    },
+    {
+      "id": "r98-iconv-truncated-input-diagnostics",
+      "kind": "parity",
+      "purpose": "r98-a5-006..009 follow-up: truncated and invalid final bytes get glibc's incomplete or illegal diagnostic (ISO-2022-KR shifted byte, EUC-JP 8F row and lone FF, EUC-CN lone 8E, Shift_JIS undefined pair under -c); -c reports a truncated end; a truncated input is reported and the next input converted, with positions counted per input; UTF-7 output is closed after truncated input.",
+      "requires": [
+        "iconv",
+        "od"
+      ],
+      "script": "run() { local rc=0; iconv \"$@\" > o 2> e || rc=$?; od -An -tx1 o; echo \"rc=$rc\"; while IFS= read -r l; do echo \"${l#*iconv: }\"; done < e; }\nprintf '\\016\\040' | run -f ISO-2022-KR -t UTF-8\nprintf '\\217\\241' | run -f EUC-JP -t UTF-8\nprintf 'a\\377' | run -f EUC-JP -t UTF-8\nprintf 'a\\216' | run -f EUC-CN -t UTF-8\nprintf '\\201\\354A' | run -c -f SHIFT_JIS -t UTF-8\nprintf 'a\\344' | run -c -f UTF-8 -t UTF-16LE\nprintf 'a\\303' > f1; printf '\\251b' > f2; printf 'c\\377' > f3; printf 'd' > f4\nrun -f UTF-8 -t UTF-8 f1 f2\nrun -c -f UTF-8 -t UTF-8 f1 f2\nrun -f UTF-8 -t UTF-8 f1 f4 f3 f4\nprintf '\\303\\251\\303' > u7\nrun -f UTF-8 -t UTF-7 u7 f4",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

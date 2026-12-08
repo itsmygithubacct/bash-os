@@ -4,7 +4,8 @@
  * (MAC-UK, glibc's MACCYRILLIC). Generated from the host glibc converters (Debian 13): entry
  * [byte] gives the code point, 0xFFFF for a byte the charset leaves
  * undefined (glibc reports it as an illegal input sequence). Every glibc
- * encoder here is the exact inverse of its decoder. */
+ * encoder here is the exact inverse of its decoder. To regenerate or
+ * check: scripts/gen-iconv-tables.py sbcs CHARSET, or check. */
 #ifndef BIC_SBCS_H
 #define BIC_SBCS_H
 

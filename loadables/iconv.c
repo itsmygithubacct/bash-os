@@ -286,7 +286,7 @@ typedef struct {
     FILE *out;
     int from_kind, to_kind;      /* CS_LIBC: BIC_K_* where glibc differs */
     int failed;                  /* a character was dropped or invalid */
-    unsigned long long consumed; /* input bytes handled, across files */
+    int enc_dropped;             /* //IGNORE dropped an unconvertible one */
     char from_name[64], to_name[64];   /* CS_LIBC charset names */
     iconv_t dcd, ecd, probe, rcd; /* CS_LIBC: decoder, encoder, encoder probe,
                                     TO decoder checking inverted codes */
@@ -888,6 +888,15 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         if (c >= 0xC2 && c <= 0xDF) { len = 2; v = c & 0x1F; min = 0x80; }
         else if (c >= 0xE0 && c <= 0xEF) { len = 3; v = c & 0x0F; min = 0x800; }
         else if (c >= 0xF0 && c <= 0xF4) { len = 4; v = c & 0x07; min = 0x10000; }
+        else if (c >= 0xF5 && c <= 0xFD) {
+            /* glibc: the start of an old 4-6 byte form; it is cut off when
+               only continuation bytes follow to the end of the input. */
+            len = c < 0xF8 ? 4 : c < 0xFC ? 5 : 6;
+            if (n >= len) return 1;
+            for (size_t i = 1; i < n; i++)
+                if ((p[i] & 0xC0) != 0x80) return 1;
+            return 2;
+        }
         else return 1;
         for (size_t i = 1; i < len; i++) {
             if (i >= n) return 2;
@@ -917,12 +926,16 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         unsigned char c = p[0];
         if (c < 0x80) { *cp = c == 0x5C ? 0xA5 : c == 0x7E ? 0x203E : c; *used = 1; return 0; }
         if (c >= 0xA1 && c <= 0xDF) { *cp = 0xFF61 + (c - 0xA1); *used = 1; return 0; }
-        int l = bic_sjis_lead (c);
+        /* As glibc: leads past EA are bad even as the last byte, and -c
+           drops an undefined pair whole when its trail byte is 40 or more. */
+        int l = c > 0xEA ? -1 : bic_sjis_lead (c);
         if (l < 0) return 1;
         if (n < 2) return 2;
+        if (p[1] < 0x40) return 1;
         int t = bic_sjis_trail (p[1]);
+        *used = 2;
         if (t < 0 || !bic_sjis_dbl[l * 188 + t]) return 1;
-        *cp = bic_sjis_dbl[l * 188 + t]; *used = 2;
+        *cp = bic_sjis_dbl[l * 188 + t];
         return 0;
     }
     case CS_CP437: case CS_CP1251: {
@@ -955,9 +968,10 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
             *cp = p[0]; *used = 1;
             return 0;
         }
-        if (p[0] < 0x21 || p[0] > 0x7E) return 1;
+        /* glibc wants both bytes of a pair before it checks the first. */
+        if (p[0] >= 0x80) return 1;
         if (n < 2) return 2;
-        if (p[1] < 0x21 || p[1] > 0x7E) return 1;
+        if (p[0] < 0x21 || p[0] > 0x7E || p[1] < 0x21 || p[1] > 0x7E) return 1;
         unsigned char e[2] = { p[0] | 0x80, p[1] | 0x80 };
         uint32_t v = p[0] == 0x22 && p[1] == 0x68 ? 0x327E : bic_libc_decode_whole (st->dcd, e, 2);
         if (v == (uint32_t) -1) return 1;
@@ -966,19 +980,26 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
     }
     case CS_LIBC: {
         if (st->from_kind == BIC_K_GBK && p[0] == 0x80) { *cp = 0x20AC; *used = 1; return 0; }
+        /* glibc's EUC-CN takes 8E and 8F as lead bytes: alone at the end
+           they are a truncated character. */
+        if (st->from_kind == BIC_K_GB2312 && n == 1 && (p[0] == 0x8E || p[0] == 0x8F)) return 2;
         if (st->from_kind == BIC_K_EUCJP) {
             /* What glibc's EUC-JP reads and musl's does not: C1 controls,
-               A1 C0 as U+FF3C, and JIS X 0212 as 8F R C. */
+               A1 C0 as U+FF3C, and JIS X 0212 as 8F R C. FF is never a
+               lead byte, even as the last byte. */
             if (p[0] >= 0x80 && p[0] <= 0x9F && p[0] != 0x8E && p[0] != 0x8F) {
                 *cp = p[0]; *used = 1;
                 return 0;
             }
+            if (p[0] == 0xFF) return 1;
             if (p[0] == 0xA1 && n >= 2 && p[1] == 0xC0) { *cp = 0xFF3C; *used = 2; return 0; }
             if (p[0] == 0x8F) {
                 if (n < 2) return 2;
-                if (p[1] < 0xA1 || p[1] == 0xFF) return 1;
+                /* glibc rejects a row outside A2-ED before it wants the
+                   third byte. */
+                if (p[1] < 0xA2 || p[1] - 0xA1 >= BIC_JISX0212_ROWS) return 1;
                 if (n < 3) return 2;
-                if (p[2] < 0xA1 || p[2] == 0xFF || p[1] - 0xA1 >= BIC_JISX0212_ROWS) return 1;
+                if (p[2] < 0xA1 || p[2] == 0xFF) return 1;
                 if (!(*cp = bic_jisx0212[p[1] - 0xA1][p[2] - 0xA1])) return 1;
                 *used = 3;
                 return 0;
@@ -1035,6 +1056,7 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
             st->in_order = order = 2;
         }
         uint32_t u = order == 1 ? (uint32_t) (p[0] << 8 | p[1]) : (uint32_t) (p[1] << 8 | p[0]);
+        *used = 2;   /* -c drops a bad unit whole, as glibc */
         if (u >= 0xD800 && u <= 0xDBFF && !ucs2) {
             if (n < 4) return 2;
             uint32_t l = order == 1 ? (uint32_t) (p[2] << 8 | p[3]) : (uint32_t) (p[3] << 8 | p[2]);
@@ -1057,6 +1079,7 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         }
         uint32_t v = order == 1 ? (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3]
                                 : (uint32_t) p[3] << 24 | (uint32_t) p[2] << 16 | (uint32_t) p[1] << 8 | p[0];
+        *used = 4;
         if (v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) return 1;
         *cp = v; *used = 4;
         return 0;
@@ -1088,7 +1111,10 @@ bic_slurp (int fd, unsigned char **out, size_t *len)
     return 0;
 }
 
-/* Convert one input. Returns 0, 1 (stopped on bad input), 2 (write error). */
+/* Convert one input. Returns 0, 1 (stopped on bad input), 2 (write error),
+   3 (truncated at the end: glibc reports it, with -c too, drops the partial
+   character and goes on with the next input). Positions count from the
+   start of this input, as glibc's do. */
 static int
 bic_convert (bic_state *st, const unsigned char *p, size_t n)
 {
@@ -1100,32 +1126,36 @@ bic_convert (bic_state *st, const unsigned char *p, size_t n)
         int d = bic_decode (st, p + i, n - i, &cp, &used);
         if (d == 3) { i += used; continue; }   /* shift bytes or byte order mark */
         if (d == 2) {
-            if (st->omit) { st->failed = 1; break; }
             fflush (st->out);
+            /* glibc: after //IGNORE dropped a character the output cannot
+               hold, a truncated end is bad input. */
+            if (st->ignore && !st->omit && st->enc_dropped) {
+                builtin_error ("illegal input sequence at position %llu", (unsigned long long) i);
+                return 1;
+            }
             builtin_error ("incomplete character or shift sequence at end of buffer");
-            return 1;
+            return 3;
         }
         if (d == 1) {
             if (st->omit || st->ignore) {
                 st->failed = 1;
-                i += used ? used : 1;   /* UTF-7, GBK: the whole bad sequence */
+                i += used ? used : 1;   /* UTF-7, GBK, SJIS: the whole bad sequence */
                 continue;
             }
             fflush (st->out);
-            builtin_error ("illegal input sequence at position %llu", st->consumed + i);
+            builtin_error ("illegal input sequence at position %llu", (unsigned long long) i);
             return 1;
         }
         int e = bic_encode (st, cp);
         if (e < 0) return 2;
         if (e == 1) {
-            if (st->omit || st->ignore) { st->failed = 1; i += used; continue; }
+            if (st->omit || st->ignore) { st->failed = st->enc_dropped = 1; i += used; continue; }
             fflush (st->out);
-            builtin_error ("illegal input sequence at position %llu", st->consumed + i);
+            builtin_error ("illegal input sequence at position %llu", (unsigned long long) i);
             return 1;
         }
         i += used;
     }
-    st->consumed += n;
     return 0;
 }
 
@@ -1360,25 +1390,33 @@ iconv_builtin (WORD_LIST *list)
         if (read_rc < 0) continue;
         int c = write_failed ? 2 : bic_convert (&st, data, len);
         free (data);
+        if (c == 3) { rc = 1; st.failed = 0; continue; }   /* glibc: no //IGNORE report then */
         if (c == 2) { builtin_error ("write error: %s", strerror (errno ? errno : EIO)); write_failed = 1; }
         if (c) { rc = 1; break; }
+        /* glibc reports //IGNORE drops at the end of the input that had
+           them, at its end position, and stops there. */
+        if (st.failed && st.ignore && !omit) {
+            fflush (st.out);
+            builtin_error ("illegal input sequence at position %llu", (unsigned long long) len);
+            rc = 1;
+            break;
+        }
     }
+    /* glibc returns the output to its initial state however the input
+       ended: after bad or truncated input and unreadable files too. */
     if (!write_failed && bic_iso2022_end (&st) < 0) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         rc = 1;
+        write_failed = 1;
     }
-    if (rc == 0 && st.to == CS_UTF7 && bic_utf7_end (&st, 1) < 0) {
+    if (!write_failed && st.to == CS_UTF7 && bic_utf7_end (&st, 1) < 0) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         rc = 1;
+        write_failed = 1;
     }
-    if (rc == 0 && st.ecd != (iconv_t) -1 && bic_libc_end (&st) < 0) {
+    if (!write_failed && st.ecd != (iconv_t) -1 && bic_libc_end (&st) < 0) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         rc = 1;
-    }
-    /* glibc reports //IGNORE drops at the end, at the input's end position. */
-    if (rc == 0 && st.failed && st.ignore && !omit) {
-        fflush (st.out);
-        builtin_error ("illegal input sequence at position %llu", st.consumed);
     }
 #ifdef BASHOS_ICONV_OMIT_SUCCEEDS
     if (omit) st.failed = 0;

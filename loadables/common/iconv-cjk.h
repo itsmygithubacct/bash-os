@@ -11,7 +11,10 @@
  * bic_gbk_reject, bic_gb2312_reject: two-byte codes the C library decodes
  * to a code point outside the private use area that glibc's GBK and
  * GB2312 (EUC-CN) leave undefined. Codes the C library maps into the
- * private use area are undefined in glibc too. Sorted. */
+ * private use area are undefined in glibc too. Sorted.
+ *
+ * To regenerate or check: scripts/gen-iconv-tables.py jisx0212,
+ * gb-reject GBK|GB2312 (with MUSL_CC set) or check. */
 #ifndef BIC_CJK_H
 #define BIC_CJK_H
 
