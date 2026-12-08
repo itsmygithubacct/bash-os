@@ -237,7 +237,7 @@ if [[ "$(out/bash-pure -c 'type -t ls' 2>/dev/null)" != builtin ]]; then
 else
   echo 'FAIL pure build has ls'; fail=$((fail+1))
 fi
-for name in wc-tail-parity text-tools-parity util-linux-smoke system-smoke seq-parity sort-parity zstd-check hostid-check free-check timeout-check uptime-check truncate-check cp-check tail-check mv-check chmod-check du-check crypto-check crypto-crypt-check ar-check diff-check split-check csplit-check col-check colrm-check column-check strings-check strings-wide od-check hexdump-check tee-check join-check comm-check unexpand-check rev-check sort-check wc-check grep-parity cut-parity stat-parity repeat-input-check col-newline-check nproc-check; do
+for name in wc-tail-parity text-tools-parity util-linux-smoke system-smoke seq-parity sort-parity zstd-check hostid-check free-check timeout-check uptime-check truncate-check cp-check tail-check mv-check chmod-check du-check crypto-check crypto-crypt-check ar-check diff-check split-check csplit-check col-check colrm-check column-check strings-check strings-wide od-check hexdump-check tee-check join-check comm-check unexpand-check rev-check sort-check wc-check grep-parity cut-parity stat-parity repeat-input-check col-newline-check nproc-check cred-setids-check; do
   check "$name" bash "tests/$name.sh" out/bash
 done
 check 'expr hang guard' python3 tests/grok-expr-hang.py out/bash

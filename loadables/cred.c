@@ -25,6 +25,17 @@
  *       loadable does not exec; the caller is expected to follow up
  *       with `exec ...` (or `_exit`) themselves.
  *
+ *   cred setids [--ruid N] [--euid N] [--rgid N] [--egid N]
+ *               [--groups N[,N...] | --clear-groups]
+ *       Numeric-id primitive behind setpriv(1)'s --ruid/--euid/--rgid/
+ *       --egid/--groups/--clear-groups. No account lookup and no root
+ *       check: a non-root caller may set its own ids and the kernel
+ *       refuses the rest. Order: setgroups (only with a groups option),
+ *       setresgid(r, e, e), setresuid(r, e, e), verify. Unnamed ids keep
+ *       their values; the saved id follows the effective id. rc 2 on a
+ *       usage error before any change; rc 64 on a failed step, after
+ *       which the caller MUST NOT continue or exec. No exec here.
+ *
  *   cred no-new-privs
  *       prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0). rc 0 on success,
  *       rc 1 on EPERM/ENOSYS with a stderr diagnostic.
@@ -141,6 +152,115 @@ bc_drop_cmd (WORD_LIST *args)
                              keep_sup ? n_groups : 0,
                              err, sizeof err) < 0) {
         builtin_error ("drop %s: %s", user, err[0] ? err : "failed");
+        return BC_DROP_FAIL_RC;
+    }
+    return EXECUTION_SUCCESS;
+}
+
+/* A numeric id for setids: decimal digits only, in range, and never the
+   all-ones value, which set*id(2) would read as "leave unchanged". */
+static int
+bc_setids_id (const char *s, unsigned long *out)
+{
+    if (bc_pd_id (s, out) < 0) return -1;
+    if ((uid_t) *out != *out || (gid_t) *out != *out) return -1;
+    if ((uid_t) *out == (uid_t) -1 || (gid_t) *out == (gid_t) -1) return -1;
+    return 0;
+}
+
+#define BC_SETIDS_GROUPS_MAX 65536
+
+static int
+bc_setids_cmd (WORD_LIST *args)
+{
+    static const char *const names[4] = { "--ruid", "--euid", "--rgid", "--egid" };
+    int have[4] = { 0, 0, 0, 0 };
+    unsigned long val[4] = { 0, 0, 0, 0 };
+    const char *glist = NULL;
+    int clear = 0;
+
+    for (WORD_LIST *p = args; p; p = p->next) {
+        const char *w = p->word->word;
+        if (strcmp (w, "--clear-groups") == 0) {
+            if (clear || glist) {
+                builtin_error ("setids: one groups option only");
+                return EX_USAGE;
+            }
+            clear = 1;
+            continue;
+        }
+        int slot = -1;
+        for (int i = 0; i < 4; i++)
+            if (strcmp (w, names[i]) == 0) slot = i;
+        if (slot < 0 && strcmp (w, "--groups") != 0) {
+            builtin_error ("setids: unknown argument %s", w);
+            return EX_USAGE;
+        }
+        if (!p->next) {
+            builtin_error ("setids: %s needs a value", w);
+            return EX_USAGE;
+        }
+        p = p->next;
+        if (slot < 0) {
+            if (clear || glist) {
+                builtin_error ("setids: one groups option only");
+                return EX_USAGE;
+            }
+            glist = p->word->word;
+            continue;
+        }
+        if (have[slot]) {
+            builtin_error ("setids: duplicate %s", w);
+            return EX_USAGE;
+        }
+        if (bc_setids_id (p->word->word, &val[slot]) < 0) {
+            builtin_error ("setids: invalid id for %s: %s", w, p->word->word);
+            return EX_USAGE;
+        }
+        have[slot] = 1;
+    }
+
+    int n_groups = clear ? 0 : -1;
+    gid_t *groups = NULL;
+    if (glist) {
+        size_t n = 1;
+        for (const char *c = glist; *c; c++) n += *c == ',';
+        if (!*glist || n > BC_SETIDS_GROUPS_MAX) {
+            builtin_error ("setids: invalid group list: %s", glist);
+            return EX_USAGE;
+        }
+        groups = malloc (n * sizeof *groups);
+        char *copy = strdup (glist);
+        if (!groups || !copy) {
+            free (groups); free (copy);
+            builtin_error ("setids: out of memory");
+            return BC_DROP_FAIL_RC;
+        }
+        n_groups = 0;
+        char *start = copy;
+        for (;;) {
+            char *comma = strchr (start, ',');
+            if (comma) *comma = '\0';
+            unsigned long g;
+            if (bc_setids_id (start, &g) < 0) {
+                builtin_error ("setids: invalid group id: %s", start);
+                free (groups); free (copy);
+                return EX_USAGE;
+            }
+            groups[n_groups++] = (gid_t) g;
+            if (!comma) break;
+            start = comma + 1;
+        }
+        free (copy);
+    }
+
+    char err[BC_PD_ERR_MAX];
+    int r = bc_set_ids (have[0], (uid_t) val[0], have[1], (uid_t) val[1],
+                        have[2], (gid_t) val[2], have[3], (gid_t) val[3],
+                        groups, n_groups, err, sizeof err);
+    free (groups);
+    if (r < 0) {
+        builtin_error ("%s", err[0] ? err : "setids failed");
         return BC_DROP_FAIL_RC;
     }
     return EXECUTION_SUCCESS;
@@ -306,12 +426,13 @@ cred_builtin (WORD_LIST *list)
     WORD_LIST *args = list->next;
 
     if (strcmp (cmd, "drop")          == 0) return bc_drop_cmd          (args);
+    if (strcmp (cmd, "setids")        == 0) return bc_setids_cmd        (args);
     if (strcmp (cmd, "no-new-privs")  == 0) return bc_no_new_privs_cmd  (args);
     if (strcmp (cmd, "caps-clear")    == 0) return bc_caps_clear_cmd    (args);
     if (strcmp (cmd, "lookup")        == 0) return bc_lookup_cmd        (args);
     if (strcmp (cmd, "status")        == 0) return bc_status_cmd        (args);
     builtin_error ("unknown verb: %s "
-                   "(try drop, no-new-privs, caps-clear, lookup, or status)",
+                   "(try drop, setids, no-new-privs, caps-clear, lookup, or status)",
                    cmd);
     return EX_USAGE;
 }
@@ -322,6 +443,12 @@ char *cred_doc[] = {
     "    cred drop USER [--keep-supplementary]",
     "        Drop privileges to USER. setgroups + setresgid + setresuid",
     "        + verify. rc 64 on any failure (caller must not continue).",
+    "    cred setids [--ruid N] [--euid N] [--rgid N] [--egid N]",
+    "                [--groups N[,N...] | --clear-groups]",
+    "        Set the named numeric ids, setpriv style: setgroups, then",
+    "        setresgid(r, e, e), then setresuid(r, e, e), then verify.",
+    "        No account lookup or root check; the kernel decides. rc 64",
+    "        on any failure (caller must not continue).",
     "    cred no-new-privs",
     "        prctl(PR_SET_NO_NEW_PRIVS, 1) — defangs setuid binaries +",
     "        file capabilities for this process and its descendants.",
@@ -348,6 +475,6 @@ struct builtin cred_struct = {
     cred_builtin,
     BUILTIN_ENABLED,
     cred_doc,
-    "cred drop|no-new-privs|caps-clear|lookup|status [args...]",
+    "cred drop|setids|no-new-privs|caps-clear|lookup|status [args...]",
     0
 };
