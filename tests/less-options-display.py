@@ -6,7 +6,7 @@
 takes the tab stops of a vim modeline (r93-a2-003); --status-col-width
 (r93-a2-009); --mouse, --MOUSE and --wheel-lines (r93-a2-016); the
 option commands -+X, -!X and -^PX (r93-a2-017); --redraw-on-quit
-(r94-a2-007).
+(r94-a2-007); --search-options=R (r94-a2-008).
 
 Each case runs less from the bash-os binary (with an empty PATH, so the
 builtin is used) on a 40x8 pseudo-terminal with -X, types the keys,
@@ -312,6 +312,14 @@ class LessOptionsDisplay(unittest.TestCase):
     def test_no_redraw_without_option(self):
         rows = run_less("less s1.txt", [], self.root, after_quit=True)
         self.assertEqual("".join(rows), "")
+
+    # r94-a2-008: --search-options=R takes every pattern literally.
+    def test_search_options_literal(self):
+        command = "less -X --search-options=R big.txt"
+        self.assertEqual(position(command, ["/l.ne 3\r"], self.root), "lines 1-7/60")
+        self.assertEqual(position(command, ["/line 3.\r"], self.root), "lines 1-7/60")
+        self.assertEqual(position(command, ["/line 3\r", "n"], self.root), "lines 30-36/60")
+        self.assertEqual(position("less -X big.txt", ["/l.ne 3\r"], self.root), "lines 3-9/60")
 
 
 if __name__ == "__main__":

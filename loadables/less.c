@@ -4521,6 +4521,15 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 else if (*so == 'E' || *so == 'e') multi = 1;
                 else if (*so == 'W' || *so == 'w') more |= BL_SRCH_WRAP;
                 else if (*so == 'F' || *so == 'f') more |= BL_SRCH_FIRST;
+            /* R takes every pattern literally, as a leading ^R does; it
+               stays on the pattern for n, N and the highlighting
+               (r94-a2-008). */
+            if (pr == 0 && bare[0] && bare[0] != 0x12 && strpbrk (o->search_opts, "Rr")
+                && strlen (bare) + 1 < sizeof bare)
+            {
+                memmove (bare + 1, bare, strlen (bare) + 1);
+                bare[0] = 0x12;
+            }
             int repeat = pr == 0 && !bare[0] && last_pat[0];
             if (repeat)
                 snprintf (bare, sizeof bare, "%s", last_pat);
