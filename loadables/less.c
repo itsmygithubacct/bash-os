@@ -1866,38 +1866,84 @@ bl_percent (size_t num, size_t den)
 }
 
 /* The prompt: ":" (the file name first), -m adds the percentage, -M the
-   line range and line count too, and "(END)" at the end of the input. */
+   line range and line count too, and "(END)" at the end of the input.
+   Written into OUT (SZ bytes). */
 static void
-bl_show_prompt (int tty, const bl_lines *ls, size_t top, int rows, const bl_less_opts *o,
-                const char *name, int first_prompt)
+bl_show_prompt (char *out, size_t sz, const bl_lines *ls, size_t top, int rows,
+                const bl_less_opts *o, const char *name, int first_prompt)
 {
     size_t last = top + (size_t) rows < ls->n ? top + (size_t) rows : ls->n;
     int at_end = ls->n - top <= (size_t) rows;
-    char buf[512];
     if (!o->prompt)
     {
-        if (first_prompt && name) {
-            bl_write (tty, name);
-            if (at_end) bl_write (tty, " (END)");
-        } else
-            bl_write (tty, at_end ? "(END)" : ":");
+        if (first_prompt && name)
+            snprintf (out, sz, "%s%s", name, at_end ? " (END)" : "");
+        else
+            snprintf (out, sz, "%s", at_end ? "(END)" : ":");
         return;
     }
     /* -M always names the file; -m only on a file's first prompt. */
     const char *shown = name && (o->prompt == 'M' || first_prompt) ? name : "";
     /* %pB: the byte just past the bottom line, in the input's size. */
     unsigned pct = bl_percent (bl_bytes (ls, last), bl_bytes (ls, ls->n));
-    if (o->prompt == 'M')
-        snprintf (buf, sizeof buf, "%s%slines %zu-%zu/%zu %s", shown, *shown ? " " : "",
-                  top + 1, last, ls->n, at_end ? "(END)" : "");
-    else
-        snprintf (buf, sizeof buf, "%s%s", shown, *shown ? " " : "");
-    bl_write (tty, buf);
+    char tail[32] = "";
     if (!at_end || o->prompt == 'm')
     {
-        if (at_end) bl_write (tty, "(END)");
-        else { snprintf (buf, sizeof buf, "%u%%", pct); bl_write (tty, buf); }
+        if (at_end) snprintf (tail, sizeof tail, "(END)");
+        else snprintf (tail, sizeof tail, "%u%%", pct);
     }
+    if (o->prompt == 'M')
+        snprintf (out, sz, "%s%slines %zu-%zu/%zu %s%s", shown, *shown ? " " : "",
+                  top + 1, last, ls->n, at_end ? "(END)" : "", tail);
+    else
+        snprintf (out, sz, "%s%s%s", shown, *shown ? " " : "", tail);
+}
+
+/* Write the prompt S in at most COLS display columns, so that it never
+   wraps onto a second row and scrolls the page: like less 668 (load_line),
+   a prompt that is too wide keeps its last COLS columns. */
+static void
+bl_write_fit (int tty, const char *s, int cols, const bl_less_opts *o)
+{
+    size_t n = strlen (s), nch = 0;
+    if (cols < 1) cols = 1;
+    /* The byte offset and width of each character. */
+    size_t *at = malloc ((n + 1) * sizeof *at);
+    int *wd = malloc ((n + 1) * sizeof *wd);
+    if (!at || !wd) { free (at); free (wd); bl_write (tty, s); return; }
+    long total = 0;
+    for (size_t i = 0; i < n; )
+    {
+        unsigned cp;
+        size_t step;
+        int w;
+        unsigned char c = (unsigned char) s[i];
+        if (c >= 0x80 && o->charset == 'u'
+            && (step = bl_utf8_seq ((const unsigned char *) s + i, n - i, &cp)) > 0)
+        {
+            w = wcwidth ((wchar_t) cp);
+            if (w < 0) w = 1;
+        }
+        else
+            step = 1, w = c < 0x20 || c == 0x7f ? 0 : 1;
+        at[nch] = i; wd[nch++] = w; total += w; i += step;
+    }
+    at[nch] = n;
+    size_t from = 0, to = nch;
+    while (total > cols && from < nch) total -= wd[from++];
+    /* A wide character cut in two shows as spaces, as in less. */
+    int pad = from > 0 && total < cols ? cols - (int) total : 0;
+    char *cut = malloc (n + (size_t) pad + 1);
+    if (cut)
+    {
+        memset (cut, ' ', (size_t) pad);
+        memcpy (cut + pad, s + at[from], at[to] - at[from]);
+        cut[pad + at[to] - at[from]] = '\0';
+        bl_write (tty, cut);
+        free (cut);
+    }
+    else bl_write (tty, s);
+    free (at); free (wd);
 }
 
 /* What a less prompt string can refer to (less(1) PROMPTS). */
@@ -3683,6 +3729,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* The prompt -P gave for the current -m/-M setting (r77-a2-003). */
         const char *custom = o->prompt == 'M' ? o->prompt_M : o->prompt == 'm' ? o->prompt_m
                            : o->prompt_str;
+        /* A prompt takes one row, never wrapped (r97-a2-004); messages
+           wrap, as less 668's do. */
+        char row[1024];
+        row[0] = '\0';
         if (follow && o->prompt_w) {
             bl_prompt_eval (o->prompt_w, &pc, info, sizeof info);
             bl_write (tty, info);
@@ -3711,19 +3761,17 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             else if (!custom)
                 snprintf (fmt, sizeof fmt, "Manual page %s ?ltline %%lt?L/%%L.:byte %%bB?s/%%s..?e (END):"
                           "?pB %%pB\\%%.. (press h for help or q to quit)", manual);
-            bl_prompt_eval (custom ? custom : fmt, &pc, info, sizeof info);
-            bl_write (tty, info);
+            bl_prompt_eval (custom ? custom : fmt, &pc, row, sizeof row);
         }
         else if (o->tag_count > 1 && first_prompt) {
-            snprintf (info, sizeof info, "%s (tag %d of %d)%s", name ? name : "-",
+            snprintf (row, sizeof row, "%s (tag %d of %d)%s", name ? name : "-",
                       o->tag_index + 1, o->tag_count, at_end ? " (END)" : "");
-            bl_write (tty, info);
         }
         else if (files->count > 1 && first_prompt) {
-            snprintf (info, sizeof info, "%s (file %d of %d)%s", name ? name : "-",
+            snprintf (row, sizeof row, "%s (file %d of %d)%s", name ? name : "-",
                       files->index + 1, files->count, at_end ? " (END)" : "");
-            bl_write (tty, info);
-        } else bl_show_prompt (tty, ls, top, (int) shown, o, name, first_prompt);
+        } else bl_show_prompt (row, sizeof row, ls, top, (int) shown, o, name, first_prompt);
+        if (!follow && !notice) bl_write_fit (tty, row, cols, o);
         bl_write (tty, "\033[m");
         /* The first ordinary prompt names the file, also after +F. */
         if (!follow) first_prompt = 0;
