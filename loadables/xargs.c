@@ -1424,8 +1424,13 @@ bx_close_input (void *fp)
     /* Input after an -E end string is never read by GNU xargs, so it must
        not reach the next builtin reader from stdin's buffer. An exit-255
        stop keeps the unread input: the next reader of the same file sees it,
-       as it would see the rest of the file after a separate xargs process. */
+       as it would see the rest of the file after a separate xargs process.
+       On a seekable file the offset is moved back to the unread bytes and
+       the buffer dropped, so a reader through a different redirection
+       never receives bytes buffered from this one. */
     else if (*in == stdin && bx_eof_seen) __fpurge (stdin);
+    else if (*in == stdin && lseek (fileno (stdin), 0, SEEK_CUR) >= 0)
+        fflush (stdin);
     *in = NULL;
     bx_eof_seen = 0;
 }
