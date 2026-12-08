@@ -25,7 +25,7 @@
  * 7z, tar (POSIX ustar), Debian package, Cabinet, WIM (Windows imaging), ZIM (offline-wiki container), CROMFS, Android bootimg, Android sparse image, U-Boot uImage, Chrome extension (CRX), XAR, Squashfs, cpio, cpio crc, ar archive, shell
  * script (#!/...), Python script, Perl script, JPEG, PNG, GIF, BMP,
  * TIFF, BigTIFF, PSD, PCX, XCF, JP2, JPEG XL, BPG, FLIF, Netpbm/PAM, WebP, Khronos KTX/KTX2 texture, PowerVR 3.0 texture, X11 PCF font, Sun rasterfile, DirectDraw Surface (DDS), Windows shortcut (.lnk), Windows registry hive, Zstandard dictionary, SQLite WAL, Git pack index, Group Policy registry policy, TZif timezone data, PEF executable, ALZip archive, KGB archive, VHDX disk image, NumPy array, MATLAB v5 mat-file, Vim swap file, AppleScript compiled, Java KeyStore (JKS/JCEKS), Redis RDB, ESRI Shapefile, OpenPGP public key, PDF, RIFF, AIFF/AIFF-C, AU, OGG/Opus/Vorbis, MP3, FLAC, WavPack, FLV, SWF (Shockwave Flash), MPEG, WebM, Matroska, MP4, AVIF, ISO9660,
- * SQLite3, Microsoft Access, GDBM (GNU dbm 2.x database), FITS, HDF5 (Hierarchical Data Format v5), Parquet, Avro, ORC, NetCDF, GRIB, WARC, BitTorrent, RealMedia, Doom IWAD/PWAD, Cineon, DPX, OpenPGP public/secret key, Git pack, ICO, icns, AppleSingle/AppleDouble, ICC, WOFF/WOFF2, TrueType, TrueType collection (ttcf), OpenType, age encrypted file, OpenSSH private key, CBOR data, DjVu document, Erlang BEAM, Python bytecode, Java class, Java serialization, Mach-O, Mach-O universal/fat binary,
+ * SQLite3, Microsoft Access, GDBM (GNU dbm 2.x database), FITS, HDF5 (Hierarchical Data Format v5), Parquet, Avro, ORC, NetCDF, GRIB, WARC, BitTorrent, RealMedia, Doom IWAD/PWAD, Cineon, DPX, OpenPGP public/secret key, Git pack, Git index, ICO, icns, AppleSingle/AppleDouble, ICC, WOFF/WOFF2, TrueType, TrueType collection (ttcf), OpenType, age encrypted file, OpenSSH private key, CBOR data, DjVu document, Erlang BEAM, Python bytecode, Java class, Java serialization, Mach-O, Mach-O universal/fat binary,
  * LLVM bitcode, RPM, GNU message catalog, DICOM, OLE2 compound document, LUKS encrypted file, DOS/MBR boot sector, PEM certificate, PEM certificate request, PEM RSA private key, PEM EC private key, PEM DSA private key, PEM RSA public key, PGP armor (message/signature/public key block/private key block),
  * Dalvik DEX, Lua bytecode, Blender3D, QOI, MIDI, iNES ROM, Game Boy ROM, Apple binary plist, QEMU QCOW/VMware VMDK image, KeePass KDBX, OpenEXR, pcap/pcapng
  * including nanosecond-resolution pcap, WebAssembly, PostScript, HTML,
@@ -768,16 +768,45 @@ bf_zlib_desc (const unsigned char *p, size_t n)
     return NULL;
 }
 
+/* Git packfile as Magdir/pack names it: "PACK", a big-endian version
+   below 9, no Acorn PackDir "::" root path from offset 9, then the
+   version and the object count. */
 static const char *
 bf_git_pack_desc (const unsigned char *p, size_t n)
 {
+    static char desc[64];
     if (n < 12 || memcmp (p, "PACK", 4) != 0)
         return NULL;
 
     unsigned long version = bf_be32 (p + 4);
-    if (version == 2 || version == 3)
-        return "Git pack";
-    return NULL;
+    if (version >= 9)
+        return NULL;
+    if (bf_contains (p + 9, n - 9 < 15 ? n - 9 : 15, "::"))
+        return NULL;
+    snprintf (desc, sizeof desc, "Git pack, version %lu, %lu objects", version, bf_be32 (p + 8));
+    return desc;
+}
+
+/* Git index (Magdir/revision): "DIRC", then a positive signed big-endian
+   version and, under it, a positive entry count. */
+static const char *
+bf_git_index_desc (const unsigned char *p, size_t n)
+{
+    static char desc[64];
+    if (n < 4 || memcmp (p, "DIRC", 4) != 0)
+        return NULL;
+    snprintf (desc, sizeof desc, "Git index");
+    long version = n >= 8 ? (long) (int32_t) bf_be32 (p + 4) : 0;
+    if (version > 0) {
+        size_t used = strlen (desc);
+        snprintf (desc + used, sizeof desc - used, ", version %ld", version);
+        long entries = n >= 12 ? (long) (int32_t) bf_be32 (p + 8) : 0;
+        if (entries > 0) {
+            used = strlen (desc);
+            snprintf (desc + used, sizeof desc - used, ", %ld entries", entries);
+        }
+    }
+    return desc;
 }
 
 /* Two-byte signatures that libmagic only tries on binary input (string/b
@@ -864,6 +893,10 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
     const char *git_pack = bf_git_pack_desc (probe, n);
     if (git_pack)
         return git_pack;
+
+    const char *git_index = bf_git_index_desc (probe, n);
+    if (git_index)
+        return git_index;
 
     /* ID3v2 can be a metadata prefix before another audio bitstream.
        Parse the syncsafe tag size so small tagged FLAC fixtures are not
