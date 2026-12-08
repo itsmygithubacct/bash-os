@@ -277,6 +277,16 @@ static int quiet_dispatch(int n,char **args) {
   fflush(stdout);int saved=dup(1),null=open("/dev/null",O_WRONLY);CHECK(saved>=0 && null>=0);
   dup2(null,1);close(null);quiet=1;int rc=dispatch(n,args);fflush(stdout);quiet=0;dup2(saved,1);close(saved);return rc;
 }
+/* Runs su with stderr captured; expects status 1 and exactly MSG then
+   util-linux's "Try" line. */
+static void usage_err(const char *msg,int n,char **args) {
+  FILE *t=tmpfile();CHECK(t);fflush(stderr);int saved=dup(2);CHECK(saved>=0 && dup2(fileno(t),2)==2);
+  int rc=dispatch(n,args);fflush(stderr);dup2(saved,2);close(saved);
+  char got[512]={0};rewind(t);size_t len=fread(got,1,sizeof got-1,t);fclose(t);got[len]=0;
+  char want[512];snprintf(want,sizeof want,"%s\nTry 'su --help' for more information.\n",msg);
+  if(rc!=1 || strcmp(got,want))fprintf(stderr,"su %s: rc=%d stderr=[%s]\n",args[0],rc,got);
+  CHECK(rc==1);CHECK(!strcmp(got,want));
+}
 #define ARGS(...) ((char *[]){__VA_ARGS__})
 #define NARGS(...) (int)(sizeof((char *[]){__VA_ARGS__})/sizeof(char *))
 #define SU(...) dispatch(NARGS(__VA_ARGS__),ARGS(__VA_ARGS__))
@@ -301,11 +311,26 @@ static void option_checks(void) {
     CHECK(forms[i][1]?quiet_dispatch(3,a)==0:quiet_dispatch(2,(char *[]){a[0],"--help"})==0);
     CHECK(!events[PROMPT] && !events[EXEC]);
   }
-  /* Malformed option use is a usage error before anything else. */
-  reset();quiet=1;
-  CHECK(SU("--s","fixture")==2);CHECK(SU("-s")==2);CHECK(SU("--shell")==2);CHECK(SU("--fast=x","fixture")==2);
-  CHECK(SU("-x","fixture")==2);CHECK(SU("-mx","fixture")==2);CHECK(SU("--nope","fixture")==2);
-  CHECK(!events[PROMPT] && !events[EXEC]);quiet=0;
+  /* Malformed option use is a usage error before anything else: getopt_long
+     wording, the "Try" line and status 1, as util-linux su (r96-a2-005). */
+  reset();
+  usage_err("option '--s' is ambiguous; possibilities: '--session-command' '--shell' '--supp-group'",2,ARGS("--s","fixture"));
+  usage_err("option '--s=x' is ambiguous; possibilities: '--session-command' '--shell' '--supp-group'",2,ARGS("--s=x","fixture"));
+  usage_err("option '--p' is ambiguous; possibilities: '--preserve-environment' '--pty'",1,ARGS("--p"));
+  usage_err("option requires an argument -- 's'",1,ARGS("-s"));
+  usage_err("option requires an argument -- 'c'",1,ARGS("-c"));
+  usage_err("option '--shell' requires an argument",1,ARGS("--shell"));
+  usage_err("option '--shell' requires an argument",1,ARGS("--sh"));
+  usage_err("option '--command' requires an argument",1,ARGS("--c"));
+  usage_err("option '--fast' doesn't allow an argument",2,ARGS("--fast=x","fixture"));
+  usage_err("option '--preserve-environment' doesn't allow an argument",1,ARGS("--pres=1"));
+  usage_err("invalid option -- 'x'",2,ARGS("-x","fixture"));
+  usage_err("invalid option -- 'x'",2,ARGS("-mx","fixture"));
+  usage_err("unrecognized option '--nope'",2,ARGS("--nope","fixture"));
+  usage_err("unrecognized option '--bogus=1'",1,ARGS("--bogus=1"));
+  CHECK(!events[PROMPT] && !events[EXEC]);
+  /* A second user name keeps bash-os's own usage status. */
+  quiet=1;CHECK(SU("fixture","extra")==2);quiet=0;
   /* Root: -s, -f, --command= and --session-command shape the exec. */
   reset();root_route=1;login_expected=1;expect("/bin/alt","-alt","-f","-c","exit 37");
   CHECK(SU("-s","/bin/alt","-f","--command=exit 37","fixture")==37);CHECK(events[EXEC]==1 && events[CONSUME]==1);
@@ -402,7 +427,7 @@ static void run_checks(void) {
   const char *invalid[]={"!","*","","malformed",NULL};
   for(int i=0;invalid[i];i++){reset();shadow_phc=invalid[i];CHECK(call()==2);CHECK(!events[MINT]);}
   reset();char *longpw=malloc(4098);CHECK(longpw);memset(longpw,'x',4097);longpw[4097]=0;password=longpw;CHECK(call()==2);CHECK(events[WIPE]==1 && !events[MINT]);free(longpw);
-  reset();char *bad[]={"--invalid"};CHECK(dispatch(1,bad)==2);bad[0]="-c";CHECK(dispatch(1,bad)==2);bad[0]="../bad";CHECK(dispatch(1,bad)==2);bad[0]="missing";CHECK(dispatch(1,bad)==1);
+  reset();quiet=1;char *bad[]={"--invalid"};CHECK(dispatch(1,bad)==1);bad[0]="-c";CHECK(dispatch(1,bad)==1);quiet=0;bad[0]="../bad";CHECK(dispatch(1,bad)==2);bad[0]="missing";CHECK(dispatch(1,bad)==1);
   /* Account names follow the system rule useradd applies (r95-q-004). */
   const char *good_names[]={"web.adm","fixture","Web.Adm","_svc","1st","a-b","a.b-c_d","host$","12$","...","0.1",
     "abcdefghijklmnopqrstuvwxyz012345",NULL};

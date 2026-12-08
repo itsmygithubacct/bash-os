@@ -17,6 +17,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -790,6 +791,21 @@ bsu_apply_opt (bsu_opts *o, int id, const char *arg)
   return EX_USAGE;
 }
 
+/* util-linux su reports a malformed option with getopt_long's wording,
+   adds its "Try" line and exits 1 (r96-a2-005). */
+static int
+bsu_usage (const char *fmt, ...)
+{
+  char msg[512];
+  va_list ap;
+  va_start (ap, fmt);
+  vsnprintf (msg, sizeof msg, fmt, ap);
+  va_end (ap);
+  builtin_error ("%s", msg);
+  fputs ("Try 'su --help' for more information.\n", stderr);
+  return EXECUTION_FAILURE;
+}
+
 /* getopt_long-style parsing of util-linux su's options: bundled short
    flags (-lm), attached or separate arguments (-sSHELL, -s SHELL,
    --shell=SHELL, --shell SHELL), and unambiguous long-option prefixes.
@@ -827,9 +843,26 @@ bsu_parse (WORD_LIST *list, bsu_opts *o, const char **target)
                 match = (int) i;
             }
           if (ambiguous)
-            { builtin_error ("option '%s' is ambiguous", w); return EX_USAGE; }
+            {
+              /* glibc lists the first match and every prefix match that
+                 differs from it, in table order. */
+              char list[256];
+              size_t used = 0;
+              int first = -1;
+              list[0] = '\0';
+              for (size_t i = 0; i < BSU_N_LONG; i++)
+                {
+                  const char *ln = bsu_long_opts[i].name;
+                  if (strncmp (ln, name, nlen) != 0) continue;
+                  if (first < 0) first = (int) i;
+                  else if (bsu_long_opts[i].id == bsu_long_opts[first].id) continue;
+                  int n = snprintf (list + used, sizeof list - used, " '--%s'", ln);
+                  if (n > 0 && (size_t) n < sizeof list - used) used += (size_t) n;
+                }
+              return bsu_usage ("option '%s' is ambiguous; possibilities:%s", w, list);
+            }
           if (match < 0)
-            { builtin_error ("unknown flag: %s", w); return EX_USAGE; }
+            return bsu_usage ("unrecognized option '%s'", w);
           const char *arg = NULL;
           if (bsu_long_opts[match].arg)
             {
@@ -837,14 +870,14 @@ bsu_parse (WORD_LIST *list, bsu_opts *o, const char **target)
               else if (p->next) { p = p->next; arg = p->word->word; }
               else
                 {
-                  builtin_error ("option '--%s' requires an argument", bsu_long_opts[match].name);
-                  return EX_USAGE;
+                  return bsu_usage ("option '--%s' requires an argument",
+                                    bsu_long_opts[match].name);
                 }
             }
           else if (eq)
             {
-              builtin_error ("option '--%s' doesn't allow an argument", bsu_long_opts[match].name);
-              return EX_USAGE;
+              return bsu_usage ("option '--%s' doesn't allow an argument",
+                                bsu_long_opts[match].name);
             }
           if ((rc = bsu_apply_opt (o, bsu_long_opts[match].id, arg)) != 0)
             return rc;
@@ -867,15 +900,14 @@ bsu_parse (WORD_LIST *list, bsu_opts *o, const char **target)
                 case 'G': id = BSU_O_SUPP; break;
                 case 'w': id = BSU_O_WHITELIST; break;
                 default:
-                  builtin_error ("unknown flag: -%c", *c);
-                  return EX_USAGE;
+                  return bsu_usage ("invalid option -- '%c'", *c);
                 }
               const char *arg = NULL;
               if (id >= BSU_O_COMMAND)
                 {
                   if (c[1]) arg = c + 1;
                   else if (p->next) { p = p->next; arg = p->word->word; }
-                  else { builtin_error ("-%c needs an argument", *c); return EX_USAGE; }
+                  else return bsu_usage ("option requires an argument -- '%c'", *c);
                 }
               if ((rc = bsu_apply_opt (o, id, arg)) != 0)
                 return rc;

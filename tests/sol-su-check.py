@@ -89,7 +89,13 @@ if a.shell:
                                capture_output=True, env=env, timeout=60)
             assert q.returncode == rc, (script, q.returncode, q.stdout, q.stderr)
             return q
-        for args in ['--invalid', '-c', '../bad', '-- fixture extra', 'fixture extra']:
+        # Malformed options exit 1 with util-linux's "Try" line (r96-a2-005);
+        # bad names and a second user name stay bash-os usage errors (2).
+        for args in ['--invalid', '-c']:
+            assert b"Try 'su --help' for more information." in run('su '+args, 1).stderr, args
+        assert b"unrecognized option '--invalid'" in run('su --invalid', 1).stderr
+        assert b"option requires an argument -- 's'" in run('su -s', 1).stderr
+        for args in ['../bad', '-- fixture extra', 'fixture extra']:
             run('su '+args, 2)
         # Account names follow the system rule useradd applies (r95-q-004):
         # a dotted name is an account name, malformed ones are usage errors.
