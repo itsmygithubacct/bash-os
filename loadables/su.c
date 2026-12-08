@@ -516,8 +516,32 @@ bsu_close_fds (void)
     }
 }
 
+#define BSU_WL_MAX 128
+#define BSU_WL_BYTES 4096
+
+/* Session options from the command line. Everything here is applied only
+   in the owned child after authentication; nothing changes who may switch
+   to whom. */
+typedef struct {
+  int login;                    /* -1 unset, 0 --no-login, 1 --login */
+  int keep_env;                 /* --keep-env / --unsafe-keep-env */
+  int preserve;                 /* -m/-p/--preserve-environment */
+  int fast;                     /* -f/--fast */
+  int pty;                      /* -P/--pty (refused) */
+  const char *cmd;              /* -c/--command/--session-command */
+  const char *shell;            /* -s/--shell */
+  int use_gid, use_supp;        /* -g/--group, -G/--supp-group (root only) */
+  gid_t gid;
+  gid_t groups[BC_PD_GROUPS_MAX];
+  int ngroups;
+  const char *keep[BSU_WL_MAX]; /* -w/--whitelist-environment names */
+  size_t nkeep;
+  char wl_buf[BSU_WL_BYTES];
+  size_t wl_used;
+} bsu_opts;
+
 static int
-bsu_exec_user (const bc_user_info *u, int keep_env, int login_shell, const char *cmd,
+bsu_exec_user (const bc_user_info *u, const bsu_opts *o, int login_shell,
                int versioned)
 {
   char err[BC_PD_ERR_MAX];
@@ -550,23 +574,44 @@ bsu_exec_user (const bc_user_info *u, int keep_env, int login_shell, const char 
      collapse the drop to {primary gid} only (the historical su behavior). */
   gid_t groups[BC_PD_GROUPS_MAX];
   int n_groups = 0;
-  (void) bc_load_supplementary_groups (u->name, groups, &n_groups, BC_PD_GROUPS_MAX);
-  {
-    int already = 0;
-    for (int i = 0; i < n_groups; i++)
-      if (groups[i] == u->gid) { already = 1; break; }
-    if (!already && n_groups < BC_PD_GROUPS_MAX)
-      groups[n_groups++] = u->gid;
-  }
+  gid_t gid = u->gid;
+  if (o->use_gid || o->use_supp)
+    {
+      /* -g/-G, as util-linux: the named groups replace the supplementary
+         list and -g (else the first -G) is the primary group. The parser
+         refused these for a caller other than uid 0; check again here. */
+      if (getuid () != 0)
+        {
+          builtin_error ("only root can specify alternative groups");
+          return EXECUTION_FAILURE;
+        }
+      memcpy (groups, o->groups, (size_t) o->ngroups * sizeof groups[0]);
+      n_groups = o->ngroups;
+      gid = o->use_gid ? o->gid : o->groups[0];
+    }
+  else
+    {
+      (void) bc_load_supplementary_groups (u->name, groups, &n_groups, BC_PD_GROUPS_MAX);
+      int already = 0;
+      for (int i = 0; i < n_groups; i++)
+        if (groups[i] == u->gid) { already = 1; break; }
+      if (!already && n_groups < BC_PD_GROUPS_MAX)
+        groups[n_groups++] = u->gid;
+    }
 
-  if (bc_privdrop_to_user (u->uid, u->gid, groups, n_groups, err, sizeof err) < 0)
+  if (bc_privdrop_to_user (u->uid, gid, groups, n_groups, err, sizeof err) < 0)
     {
       builtin_error ("privdrop: %s", err[0] ? err : strerror (errno));
       return EXECUTION_FAILURE;
     }
 
-  bashos_cred_exec_user ceu = { u->name, u->uid, u->gid, u->home, u->shell };
-  char **env = bashos_cred_exec_build_env (&ceu, keep_env, NULL);
+  bashos_cred_exec_user ceu = { u->name, u->uid, gid, u->home, u->shell };
+  bashos_cred_exec_env_policy wl;
+  memset (&wl, 0, sizeof wl);
+  wl.keep = o->keep;
+  wl.nkeep = o->nkeep;
+  int keep_env = o->keep_env || (o->preserve && !login_shell);
+  char **env = bashos_cred_exec_build_env (&ceu, keep_env, o->nkeep ? &wl : NULL);
   if (!env) return EXECUTION_FAILURE;
   if (login_shell && chdir (u->home) < 0 && chdir ("/") < 0)
     {
@@ -576,9 +621,11 @@ bsu_exec_user (const bc_user_info *u, int keep_env, int login_shell, const char 
   char login_name[BC_PD_PATH_MAX + 1];
   const char *base = strrchr (u->shell, '/');
   snprintf (login_name, sizeof login_name, "-%s", base ? base + 1 : u->shell);
-  char *argv[4] = { login_shell ? login_name : (char *) u->shell, NULL, NULL, NULL };
-  if (cmd) { argv[1] = "-c"; argv[2] = (char *) cmd; }
-  else if (login_shell) argv[1] = "-i";
+  char *argv[5] = { login_shell ? login_name : (char *) u->shell, NULL, NULL, NULL, NULL };
+  int argc = 1;
+  if (o->fast) argv[argc++] = "-f";
+  if (o->cmd) { argv[argc++] = "-c"; argv[argc++] = (char *) o->cmd; }
+  else if (login_shell) argv[argc++] = "-i";
   if (bsu_close_fds () < 0)
     {
       builtin_error ("close descriptors: %s", strerror (errno));
@@ -591,58 +638,303 @@ bsu_exec_user (const bc_user_info *u, int keep_env, int login_shell, const char 
   _exit (126);
 }
 
+/* util-linux is_restricted_shell: a shell not listed in /etc/shells is
+   restricted. A missing /etc/shells lists /bin/sh and /bin/csh, as
+   getusershell(3) does. */
+static int
+bsu_restricted_shell (const char *shell)
+{
+  FILE *f = fopen ("/etc/shells", "r");
+  if (!f)
+    return !(strcmp (shell, "/bin/sh") == 0 || strcmp (shell, "/bin/csh") == 0);
+  char *line = NULL;
+  size_t cap = 0;
+  ssize_t n;
+  int restricted = 1;
+  while (restricted && (n = getline (&line, &cap, f)) > 0)
+    {
+      while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == ' ' ||
+                       line[n - 1] == '\t' || line[n - 1] == '\r'))
+        line[--n] = '\0';
+      if (line[0] != '#' && line[0] != '\0' && strcmp (line, shell) == 0)
+        restricted = 0;
+    }
+  free (line);
+  fclose (f);
+  return restricted;
+}
+
+/* getgrnam(3) by name against /etc/group, as util-linux su resolves -g/-G. */
+static int
+bsu_lookup_group (const char *name, gid_t *out)
+{
+  FILE *f = fopen ("/etc/group", "r");
+  if (!f) return -1;
+  char *line = NULL;
+  size_t cap = 0;
+  ssize_t n;
+  int found = -1;
+  while (found < 0 && (n = getline (&line, &cap, f)) > 0)
+    {
+      if (line[n - 1] == '\n') line[n - 1] = '\0';
+      if (line[0] == '#' || line[0] == '\0') continue;
+      char *fields[4] = { 0 };
+      unsigned long v;
+      if (bc_pd_fields (line, fields, 4) < 0 || strcmp (fields[0], name) != 0 ||
+          bc_pd_id (fields[2], &v) < 0 || (gid_t) v != v)
+        continue;
+      *out = (gid_t) v;
+      found = 0;
+    }
+  free (line);
+  fclose (f);
+  return found;
+}
+
+static int
+bsu_add_group (bsu_opts *o, const char *name, gid_t *gid)
+{
+  if (o->ngroups >= BC_PD_GROUPS_MAX)
+    {
+      builtin_error ("specifying more than %d supplemental groups is not possible",
+                     BC_PD_GROUPS_MAX - 1);
+      return EXECUTION_FAILURE;
+    }
+  if (bsu_lookup_group (name, gid) < 0)
+    {
+      builtin_error ("group %s does not exist", name);
+      return EXECUTION_FAILURE;
+    }
+  o->groups[o->ngroups++] = *gid;
+  return 0;
+}
+
+static int
+bsu_add_whitelist (bsu_opts *o, const char *list)
+{
+  size_t len = strlen (list);
+  if (len + 1 > sizeof o->wl_buf - o->wl_used)
+    {
+      builtin_error ("whitelist-environment: list too long");
+      return EX_USAGE;
+    }
+  char *copy = o->wl_buf + o->wl_used;
+  memcpy (copy, list, len + 1);
+  o->wl_used += len + 1;
+  char *save = NULL;
+  for (char *name = strtok_r (copy, ",", &save); name; name = strtok_r (NULL, ",", &save))
+    {
+      if (strchr (name, '=') || strncmp (name, "BASHSU_", 7) == 0)
+        continue;
+      if (o->nkeep >= BSU_WL_MAX)
+        {
+          builtin_error ("whitelist-environment: too many names");
+          return EX_USAGE;
+        }
+      o->keep[o->nkeep++] = name;
+    }
+  return 0;
+}
+
+enum {
+  BSU_O_LOGIN, BSU_O_NOLOGIN, BSU_O_KEEP, BSU_O_PRESERVE, BSU_O_FAST,
+  BSU_O_PTY, BSU_O_HELP, BSU_O_COMMAND, BSU_O_SHELL, BSU_O_GROUP,
+  BSU_O_SUPP, BSU_O_WHITELIST
+};
+
+static const struct { const char *name; int id; int arg; } bsu_long_opts[] = {
+  { "login", BSU_O_LOGIN, 0 },
+  { "no-login", BSU_O_NOLOGIN, 0 },
+  { "keep-env", BSU_O_KEEP, 0 },
+  { "unsafe-keep-env", BSU_O_KEEP, 0 },
+  { "preserve-environment", BSU_O_PRESERVE, 0 },
+  { "fast", BSU_O_FAST, 0 },
+  { "pty", BSU_O_PTY, 0 },
+  { "help", BSU_O_HELP, 0 },
+  { "command", BSU_O_COMMAND, 1 },
+  { "session-command", BSU_O_COMMAND, 1 },
+  { "shell", BSU_O_SHELL, 1 },
+  { "group", BSU_O_GROUP, 1 },
+  { "supp-group", BSU_O_SUPP, 1 },
+  { "whitelist-environment", BSU_O_WHITELIST, 1 },
+};
+#define BSU_N_LONG (sizeof bsu_long_opts / sizeof bsu_long_opts[0])
+
+/* Returns 0 to continue, -1 for --help, or an exit status. */
+static int
+bsu_apply_opt (bsu_opts *o, int id, const char *arg)
+{
+  gid_t g;
+  switch (id)
+    {
+    case BSU_O_LOGIN: o->login = 1; return 0;
+    case BSU_O_NOLOGIN: o->login = 0; return 0;
+    case BSU_O_KEEP: o->keep_env = 1; return 0;
+    case BSU_O_PRESERVE: o->preserve = 1; return 0;
+    case BSU_O_FAST: o->fast = 1; return 0;
+    case BSU_O_PTY: o->pty = 1; return 0;
+    case BSU_O_HELP: return -1;
+    case BSU_O_COMMAND: o->cmd = arg; return 0;
+    case BSU_O_SHELL: o->shell = arg; return 0;
+    case BSU_O_GROUP:
+      if (bsu_add_group (o, arg, &g)) return EXECUTION_FAILURE;
+      o->use_gid = 1;
+      o->gid = g;
+      return 0;
+    case BSU_O_SUPP:
+      if (bsu_add_group (o, arg, &g)) return EXECUTION_FAILURE;
+      o->use_supp = 1;
+      return 0;
+    case BSU_O_WHITELIST: return bsu_add_whitelist (o, arg);
+    }
+  return EX_USAGE;
+}
+
+/* getopt_long-style parsing of util-linux su's options: bundled short
+   flags (-lm), attached or separate arguments (-sSHELL, -s SHELL,
+   --shell=SHELL, --shell SHELL), and unambiguous long-option prefixes.
+   Options may follow the user name; only a second user name is an error.
+   Sets *target. Returns 0, -1 for --help, or an exit status. */
+static int
+bsu_parse (WORD_LIST *list, bsu_opts *o, const char **target)
+{
+  int target_set = 0;
+  for (WORD_LIST *p = list; p; p = p->next)
+    {
+      const char *w = p->word->word;
+      int rc;
+      if (strcmp (w, "-") == 0)
+        o->login = 1;
+      else if (strcmp (w, "--") == 0)
+        {
+          if (p->next && !target_set) { p = p->next; *target = p->word->word; target_set = 1; }
+          if (p->next) { builtin_error ("extra arg %s", p->next->word->word); return EX_USAGE; }
+        }
+      else if (w[0] == '-' && w[1] == '-')
+        {
+          const char *name = w + 2;
+          const char *eq = strchr (name, '=');
+          size_t nlen = eq ? (size_t) (eq - name) : strlen (name);
+          int match = -1, ambiguous = 0;
+          for (size_t i = 0; i < BSU_N_LONG; i++)
+            {
+              const char *ln = bsu_long_opts[i].name;
+              if (strncmp (ln, name, nlen) != 0) continue;
+              if (ln[nlen] == '\0') { match = (int) i; ambiguous = 0; break; }
+              if (match >= 0 && bsu_long_opts[match].id != bsu_long_opts[i].id)
+                ambiguous = 1;
+              else if (match < 0)
+                match = (int) i;
+            }
+          if (ambiguous)
+            { builtin_error ("option '%s' is ambiguous", w); return EX_USAGE; }
+          if (match < 0)
+            { builtin_error ("unknown flag: %s", w); return EX_USAGE; }
+          const char *arg = NULL;
+          if (bsu_long_opts[match].arg)
+            {
+              if (eq) arg = eq + 1;
+              else if (p->next) { p = p->next; arg = p->word->word; }
+              else
+                {
+                  builtin_error ("option '--%s' requires an argument", bsu_long_opts[match].name);
+                  return EX_USAGE;
+                }
+            }
+          else if (eq)
+            {
+              builtin_error ("option '--%s' doesn't allow an argument", bsu_long_opts[match].name);
+              return EX_USAGE;
+            }
+          if ((rc = bsu_apply_opt (o, bsu_long_opts[match].id, arg)) != 0)
+            return rc;
+        }
+      else if (w[0] == '-')
+        {
+          for (const char *c = w + 1; *c; c++)
+            {
+              int id;
+              switch (*c)
+                {
+                case 'l': id = BSU_O_LOGIN; break;
+                case 'm': case 'p': id = BSU_O_PRESERVE; break;
+                case 'f': id = BSU_O_FAST; break;
+                case 'P': id = BSU_O_PTY; break;
+                case 'h': id = BSU_O_HELP; break;
+                case 'c': id = BSU_O_COMMAND; break;
+                case 's': id = BSU_O_SHELL; break;
+                case 'g': id = BSU_O_GROUP; break;
+                case 'G': id = BSU_O_SUPP; break;
+                case 'w': id = BSU_O_WHITELIST; break;
+                default:
+                  builtin_error ("unknown flag: -%c", *c);
+                  return EX_USAGE;
+                }
+              const char *arg = NULL;
+              if (id >= BSU_O_COMMAND)
+                {
+                  if (c[1]) arg = c + 1;
+                  else if (p->next) { p = p->next; arg = p->word->word; }
+                  else { builtin_error ("-%c needs an argument", *c); return EX_USAGE; }
+                }
+              if ((rc = bsu_apply_opt (o, id, arg)) != 0)
+                return rc;
+              if (arg) break;
+            }
+        }
+      else if (target_set)
+        { builtin_error ("extra arg %s", w); return EX_USAGE; }
+      else
+        {
+          *target = w;
+          target_set = 1;
+        }
+    }
+  return 0;
+}
+
 extern char *su_doc[];
+static int su_run (bsu_opts *o, const char *target);
 
 int
 su_builtin (WORD_LIST *list)
 {
   clearerr (stdout);
   const char *target = "root";
-  const char *cmd = NULL;
-  int login_shell = 1;
-  int keep_env = 0;
-  int target_set = 0;
+  bsu_opts *o = calloc (1, sizeof *o);
+  if (!o) { builtin_error ("%s", strerror (errno)); return EXECUTION_FAILURE; }
+  o->login = -1;
 
-  /* util-linux su takes options before and after the user name
-     (su - user -c cmd); only a second user name is an error. */
-  for (WORD_LIST *p = list; p; p = p->next)
+  int pr = bsu_parse (list, o, &target);
+  if (pr == -1)
     {
-      const char *w = p->word->word;
-      if (strcmp (w, "-h") == 0 || strcmp (w, "--help") == 0)
-        {
-          for (char **d = su_doc; *d; d++) puts (*d);
-          return fflush (stdout) == EOF || ferror (stdout)
-                   ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-        }
-      if (strcmp (w, "-") == 0 || strcmp (w, "-l") == 0 || strcmp (w, "--login") == 0)
-        login_shell = 1;
-      else if (strcmp (w, "--no-login") == 0)
-        login_shell = 0;
-      else if (strcmp (w, "--keep-env") == 0 || strcmp (w, "--unsafe-keep-env") == 0)
-        keep_env = 1;
-      else if (strcmp (w, "-c") == 0)
-        {
-          if (!p->next) { builtin_error ("-c needs CMD"); return EX_USAGE; }
-          p = p->next;
-          cmd = p->word->word;
-        }
-      else if (strncmp (w, "-c", 2) == 0 && w[2] != '\0')
-        cmd = w + 2;
-      else if (strcmp (w, "--") == 0)
-        {
-          if (p->next && !target_set) { p = p->next; target = p->word->word; target_set = 1; }
-          if (p->next) { builtin_error ("extra arg %s", p->next->word->word); return EX_USAGE; }
-        }
-      else if (w[0] == '-')
-        { builtin_error ("unknown flag: %s", w); return EX_USAGE; }
-      else if (target_set)
-        { builtin_error ("extra arg %s", w); return EX_USAGE; }
-      else
-        {
-          target = w;
-          target_set = 1;
-        }
+      free (o);
+      for (char **d = su_doc; *d; d++) puts (*d);
+      return fflush (stdout) == EOF || ferror (stdout)
+               ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     }
+  if (pr != 0) { free (o); return pr; }
+  int rc = su_run (o, target);
+  free (o);
+  return rc;
+}
+
+static int
+su_run (bsu_opts *o, const char *target)
+{
+  /* util-linux refuses -g/-G for a caller other than root before anything
+     else happens; the refusal never reaches authentication. */
+  if ((o->use_gid || o->use_supp) && getuid () != 0)
+    { builtin_error ("only root can specify alternative groups"); return EXECUTION_FAILURE; }
+  /* No pseudo-terminal session is created here: refuse -P/--pty with the
+     message util-linux gives when built without pty support. */
+  if (o->pty)
+    { builtin_error ("--pty is not supported for your system"); return EXECUTION_FAILURE; }
+  /* The shell defaults to a login shell; -m without -l starts a normal
+     shell that keeps the environment, and -l wins over -m as in util-linux. */
+  int login_shell = o->login >= 0 ? o->login : !o->preserve;
+  if (o->preserve && o->login == 1)
+    builtin_warning ("ignoring --preserve-environment, it's mutually exclusive with --login");
 
   bashos_auth_user au;
   if (!bsu_valid_user_name (target))
@@ -658,6 +950,28 @@ su_builtin (WORD_LIST *list)
   strncpy (u.gecos, au.gecos, sizeof u.gecos - 1);
   strncpy (u.home, au.home, sizeof u.home - 1);
   strncpy (u.shell, au.shell, sizeof u.shell - 1);
+
+  /* -s, or $SHELL under -m, as util-linux: a caller other than root gets
+     the requested shell only when the target's own shell is listed in
+     /etc/shells; otherwise the target's shell is used. */
+  const char *shell = o->shell;
+  if (!shell && o->preserve && !login_shell)
+    {
+      shell = getenv ("SHELL");
+      if (shell && !*shell) shell = NULL;
+    }
+  if (shell && getuid () != 0 && bsu_restricted_shell (u.shell))
+    {
+      builtin_warning ("using restricted shell %s", u.shell);
+      shell = NULL;
+    }
+  if (shell)
+    {
+      if (!*shell || strlen (shell) >= sizeof u.shell)
+        { builtin_error ("invalid shell: %s", shell); return EXECUTION_FAILURE; }
+      memset (u.shell, 0, sizeof u.shell);
+      memcpy (u.shell, shell, strlen (shell));
+    }
 
   /* authority-route.h rule 2: decided once, before the child exists. */
   int versioned = bashos_route_present (BASHOS_ROUTE_IDENTITY_NODE);
@@ -715,13 +1029,34 @@ su_builtin (WORD_LIST *list)
       if (vr != 0) _exit (vr == 1 ? EXECUTION_FAILURE : EX_USAGE);
     }
 
-  _exit (bsu_exec_user (&u, keep_env, login_shell, cmd, versioned));
+  _exit (bsu_exec_user (&u, o, login_shell, versioned));
 }
 
 char *su_doc[] = {
   "Switch user with C-owned password verification.",
   "",
-  "    su [--login|--no-login] [--keep-env] [-c CMD] [USER]",
+  "    su [options] [-] [USER]",
+  "",
+  "    -, -l, --login         start a login shell (the default)",
+  "    --no-login             start a normal shell",
+  "    -m, -p, --preserve-environment",
+  "                           keep the environment (dangerous names are",
+  "                           still removed); ignored with --login",
+  "    --keep-env             keep the environment, even for a login shell",
+  "    -w, --whitelist-environment LIST",
+  "                           keep the comma-separated variables in LIST",
+  "    -c, --command CMD      pass CMD to the shell with -c",
+  "    --session-command CMD  same as -c (no new session is created)",
+  "    -f, --fast             pass -f to the shell",
+  "    -s, --shell SHELL      run SHELL; for a caller other than root only",
+  "                           when the target's shell is in /etc/shells",
+  "    -g, --group GROUP      primary group (root only)",
+  "    -G, --supp-group GROUP supplementary group (root only); the first",
+  "                           is the primary group when -g is not given",
+  "    -P, --pty              not supported: refused before authentication",
+  "",
+  "Options are applied only after authentication and never change who may",
+  "switch to the target account.",
   "",
   "Non-root callers authenticate as the target user through the same",
   "Argon2id PHC shadow format used by passwd. Password bytes are",
@@ -742,6 +1077,6 @@ struct builtin su_struct = {
   su_builtin,
   BUILTIN_ENABLED,
   su_doc,
-  "su [--login|--no-login] [--keep-env] [-c CMD] [USER]",
+  "su [options] [-] [USER]",
   0
 };

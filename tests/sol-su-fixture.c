@@ -34,6 +34,11 @@ static uid_t target_uid=4242, seen_uid;
 static gid_t target_gid=4343, seen_gid;
 static const char *password="fixture-password", *shell="/bin/sh", *command="exit 37";
 static const char *shadow_phc;
+/* Option checks: expected exec, groups and /etc/shells for su options. */
+static const char *exp_argv[6], *exp_shell, *shells_text, *exp_kept;
+static int use_exp, exp_ngroups=-1;
+static gid_t want_gid, exp_groups[8];
+#define WANT_GID (want_gid?want_gid:target_gid)
 static size_t password_pos;
 static char workdir[PATH_MAX], initial_dir[PATH_MAX];
 static struct termios tty_original;
@@ -46,7 +51,11 @@ static FILE *fixture_fopen(const char *path,const char *mode) {
   else if (!strcmp(path,"/fixture/shadow"))
     snprintf(text,sizeof text,"fixture:%s:20000:0:99999:7:::\n",shadow_phc);
   else if (!strcmp(path,"/etc/group"))
-    snprintf(text,sizeof text,"extra:x:%u:fixture\nprimary:x:%u:fixture\n",owned?target_gid:4444,target_gid);
+    snprintf(text,sizeof text,"extra:x:%u:fixture\nprimary:x:%u:fixture\ngrpa:x:5555:\ngrpb:x:6666:\n",owned?target_gid:4444,target_gid);
+  else if (!strcmp(path,"/etc/shells")) {
+    if(!shells_text){errno=ENOENT;return NULL;}
+    snprintf(text,sizeof text,"%s",shells_text);
+  }
   else return fopen(path,mode);
   if(fail==20){errno=EACCES;return NULL;}
   FILE *f=tmpfile();CHECK(f);CHECK(fputs(text,f)>=0);rewind(f);return f;
@@ -55,11 +64,12 @@ static uid_t fixture_getuid(void) { return root_route ? 0 : 1000; }
 static uid_t fixture_geteuid(void) { return fail==9?1000:0; }
 static int fixture_setgroups(size_t n,const gid_t *g) {
   CHECK(getpid()!=owner);CHECK(stage++==0);CHECK(events[CONSUME]);events[GROUPS]++;
-  CHECK(n==2 && g[0]==(owned?target_gid:4444) && g[1]==target_gid);
+  if(exp_ngroups>=0){CHECK(n==(size_t)exp_ngroups);for(size_t i=0;i<n;i++)CHECK(g[i]==exp_groups[i]);}
+  else CHECK(n==2 && g[0]==(owned?target_gid:4444) && g[1]==target_gid);
   if(fail==3){errno=EPERM;return -1;}return 0;
 }
 static int fixture_setresgid(gid_t r,gid_t e,gid_t s) {
-  CHECK(stage++==1);events[GID]++;CHECK(r==target_gid && r==e && e==s);
+  CHECK(stage++==1);events[GID]++;CHECK(r==WANT_GID && r==e && e==s);
   if(fail==4){errno=EPERM;return -1;}seen_gid=r;return owned?setresgid(r,e,s):0;
 }
 static int fixture_setresuid(uid_t r,uid_t e,uid_t s) {
@@ -214,8 +224,18 @@ static const char *envvalue(char *const *env,const char *key) {
   size_t n=strlen(key);for(;*env;env++)if(!strncmp(*env,key,n)&&(*env)[n]=='=')return *env+n+1;return NULL;
 }
 static int fixture_execve(const char *p,char *const *argv,char *const *env) {
-  events[EXEC]++;CHECK(stage==3 && seen_uid==target_uid && seen_gid==target_gid);
-  CHECK(authfd==-1 && ttyfd==-1);CHECK(!strcmp(p,shell));
+  events[EXEC]++;CHECK(stage==3 && seen_uid==target_uid && seen_gid==WANT_GID);
+  CHECK(authfd==-1 && ttyfd==-1);
+  if(use_exp) {
+    CHECK(!strcmp(p,exp_shell));CHECK(!strcmp(envvalue(env,"SHELL"),exp_shell));
+    int i=0;for(;exp_argv[i];i++)CHECK(argv[i] && !strcmp(argv[i],exp_argv[i]));CHECK(!argv[i]);
+    CHECK(!!envvalue(env,"SAFE")==keep_expected);
+    CHECK(!exp_kept || !strcmp(envvalue(env,exp_kept),"kept-too"));
+    CHECK(!envvalue(env,"LD_PRELOAD") && !envvalue(env,"BASHSU_SECRET"));
+    char cwd[PATH_MAX];CHECK(getcwd(cwd,sizeof cwd));CHECK(!strcmp(cwd,login_expected?workdir:initial_dir));
+    _exit(37);
+  }
+  CHECK(!strcmp(p,shell));
   const char *base=strrchr(shell,'/');char login[512];snprintf(login,sizeof login,"-%s",base?base+1:shell);
   CHECK(!strcmp(argv[0],login_expected?login:shell));
   if(command) { CHECK(!strcmp(argv[1],"-c") && !strcmp(argv[2],command) && !argv[3]); }
@@ -252,7 +272,102 @@ static int call(void) {
   args[n++]="fixture";return dispatch(n,args);
 }
 static int fd_count(void) { DIR *d=opendir("/proc/self/fd");CHECK(d);int n=0;while(readdir(d))n++;closedir(d);return n; }
-static void reset(void) { memset(events,0,EVENT_COUNT*sizeof *events);stage=0;password_pos=0;fail=0;root_route=0;owned=0;real_exec=0;login_expected=0;keep_expected=0;shadow_phc=phc;password="fixture-password";command="exit 37";shell="/bin/sh"; }
+static void reset(void) { use_exp=0;exp_ngroups=-1;want_gid=0;exp_shell=NULL;exp_kept=NULL;shells_text="/bin/sh\n/bin/alt\n";memset(exp_argv,0,sizeof exp_argv); memset(events,0,EVENT_COUNT*sizeof *events);stage=0;password_pos=0;fail=0;root_route=0;owned=0;real_exec=0;login_expected=0;keep_expected=0;shadow_phc=phc;password="fixture-password";command="exit 37";shell="/bin/sh"; }
+static int quiet_dispatch(int n,char **args) {
+  fflush(stdout);int saved=dup(1),null=open("/dev/null",O_WRONLY);CHECK(saved>=0 && null>=0);
+  dup2(null,1);close(null);quiet=1;int rc=dispatch(n,args);fflush(stdout);quiet=0;dup2(saved,1);close(saved);return rc;
+}
+#define ARGS(...) ((char *[]){__VA_ARGS__})
+#define NARGS(...) (int)(sizeof((char *[]){__VA_ARGS__})/sizeof(char *))
+#define SU(...) dispatch(NARGS(__VA_ARGS__),ARGS(__VA_ARGS__))
+#define QSU(...) quiet_dispatch(NARGS(__VA_ARGS__),ARGS(__VA_ARGS__))
+static void expect(const char *sh,const char *a0,const char *a1,const char *a2,const char *a3) {
+  use_exp=1;exp_shell=sh;exp_argv[0]=a0;exp_argv[1]=a1;exp_argv[2]=a2;exp_argv[3]=a3;exp_argv[4]=NULL;
+}
+static void denied_before_auth(int rc) {
+  CHECK(rc==1);CHECK(!events[PROMPT] && !events[MINT] && !events[GROUPS] && !events[EXEC]);
+}
+/* util-linux 2.41 su options (r95-q-002): parsing, then the effect on the
+   transition the fixture observes. Authentication and the token are checked
+   unchanged by fixture_ioctl on every successful run. */
+static void option_checks(void) {
+  /* --help after every new option form prints usage and exits 0. */
+  const char *forms[][2]={{"-m",0},{"-p",0},{"--preserve-environment",0},{"-f",0},{"--fast",0},
+    {"-s","/bin/sh"},{"--shell=/bin/sh",0},{"-g","grpa"},{"--group=grpa",0},{"-G","grpa"},{"--supp-group=grpa",0},
+    {"-P",0},{"--pty",0},{"-w","PATH"},{"--whitelist-environment=PATH",0},{"--session-command=true",0},
+    {"--command=true",0},{"--pres",0},{"-mfc","true"}};
+  for(size_t i=0;i<sizeof forms/sizeof forms[0];i++) {
+    reset();char *a[3]={(char *)forms[i][0],(char *)forms[i][1],"--help"};
+    CHECK(forms[i][1]?quiet_dispatch(3,a)==0:quiet_dispatch(2,(char *[]){a[0],"--help"})==0);
+    CHECK(!events[PROMPT] && !events[EXEC]);
+  }
+  /* Malformed option use is a usage error before anything else. */
+  reset();quiet=1;
+  CHECK(SU("--s","fixture")==2);CHECK(SU("-s")==2);CHECK(SU("--shell")==2);CHECK(SU("--fast=x","fixture")==2);
+  CHECK(SU("-x","fixture")==2);CHECK(SU("-mx","fixture")==2);CHECK(SU("--nope","fixture")==2);
+  CHECK(!events[PROMPT] && !events[EXEC]);quiet=0;
+  /* Root: -s, -f, --command= and --session-command shape the exec. */
+  reset();root_route=1;login_expected=1;expect("/bin/alt","-alt","-f","-c","exit 37");
+  CHECK(SU("-s","/bin/alt","-f","--command=exit 37","fixture")==37);CHECK(events[EXEC]==1 && events[CONSUME]==1);
+  reset();root_route=1;login_expected=1;expect("/bin/sh","-sh","-c","exit 37",NULL);
+  CHECK(SU("fixture","--session-command","exit 37")==37);CHECK(events[EXEC]==1);
+  reset();root_route=1;login_expected=1;expect("/bin/sh","-sh","-f","-i",NULL);
+  CHECK(SU("-f","-","fixture")==37);CHECK(events[EXEC]==1);
+  /* -m/-p: a normal shell that keeps the environment and uses $SHELL;
+     --login wins over -m. */
+  reset();root_route=1;keep_expected=1;expect("/bin/alt","/bin/alt","-c","exit 37",NULL);
+  CHECK(SU("--shell=/bin/alt","-mc","exit 37","fixture")==37);CHECK(events[EXEC]==1);
+  setenv("SHELL","/bin/envsh",1);
+  reset();root_route=1;keep_expected=1;expect("/bin/envsh","/bin/envsh",NULL,NULL,NULL);
+  CHECK(SU("-p","fixture")==37);CHECK(events[EXEC]==1);
+  reset();root_route=1;login_expected=1;expect("/bin/sh","-sh","-i",NULL,NULL);
+  CHECK(SU("-m","-l","fixture")==37);CHECK(events[EXEC]==1);
+  unsetenv("SHELL");
+  /* -w keeps the listed names; dangerous and internal names stay out. */
+  setenv("WLVAR","kept-too",1);setenv("LD_PRELOAD","evil",1);
+  reset();root_route=1;login_expected=1;exp_kept="WLVAR";expect("/bin/sh","-sh","-i",NULL,NULL);
+  CHECK(SU("-w","WLVAR,LD_PRELOAD,BASHSU_SECRET","fixture")==37);CHECK(events[EXEC]==1);
+  reset();root_route=1;login_expected=1;exp_kept="WLVAR";expect("/bin/sh","-sh","-i",NULL,NULL);
+  CHECK(SU("--whitelist-environment=WLVAR","fixture")==37);CHECK(events[EXEC]==1);
+  unsetenv("WLVAR");unsetenv("LD_PRELOAD");
+  /* Root: -g/-G replace the supplementary list; -g, else the first -G, is
+     the primary group. The authentication token still names the target. */
+  reset();root_route=1;login_expected=1;expect("/bin/sh","-sh","-i",NULL,NULL);
+  want_gid=5555;exp_ngroups=2;exp_groups[0]=5555;exp_groups[1]=6666;
+  CHECK(SU("-g","grpa","--supp-group=grpb","fixture")==37);CHECK(events[GROUPS]==1 && events[MINT]==1);
+  reset();root_route=1;login_expected=1;expect("/bin/sh","-sh","-i",NULL,NULL);
+  want_gid=6666;exp_ngroups=2;exp_groups[0]=6666;exp_groups[1]=5555;
+  CHECK(SU("-G","grpb","-Ggrpa","fixture")==37);CHECK(events[GROUPS]==1);
+  reset();root_route=1;login_expected=1;expect("/bin/sh","-sh","-i",NULL,NULL);
+  want_gid=6666;exp_ngroups=1;exp_groups[0]=6666;
+  CHECK(SU("--group","grpb","fixture")==37);CHECK(events[GROUPS]==1);
+  reset();root_route=1;quiet=1;denied_before_auth(SU("-g","nosuch","fixture"));
+  /* Not root: -g/-G are refused before any prompt; -P/--pty are refused
+     for everyone. */
+  reset();quiet=1;denied_before_auth(SU("-g","grpa","fixture"));
+  reset();quiet=1;denied_before_auth(SU("--supp-group=grpa","fixture"));
+  reset();quiet=1;denied_before_auth(SU("-G","nosuch","fixture"));
+  reset();quiet=1;denied_before_auth(SU("-P","fixture"));
+  reset();root_route=1;quiet=1;denied_before_auth(SU("--pty","fixture"));
+  quiet=0;
+  /* Not root: -s and -m's $SHELL after the fixture password, only when the
+     target's shell is in /etc/shells (missing file: /bin/sh, /bin/csh). */
+  reset();login_expected=1;expect("/bin/alt","-alt","-i",NULL,NULL);
+  CHECK(SU("-s","/bin/alt","fixture")==37);CHECK(events[PROMPT]==1 && events[EXEC]==1);
+  reset();shells_text=NULL;login_expected=1;expect("/bin/alt","-alt","-i",NULL,NULL);
+  CHECK(SU("-s","/bin/alt","fixture")==37);CHECK(events[EXEC]==1);
+  reset();shells_text="# /bin/sh\n/bin/bash\n";login_expected=1;expect("/bin/sh","-sh","-i",NULL,NULL);
+  CHECK(SU("-s","/bin/alt","fixture")==37);CHECK(events[EXEC]==1);
+  setenv("SHELL","/bin/envsh",1);
+  reset();shells_text="/bin/bash\n";keep_expected=1;expect("/bin/sh","/bin/sh",NULL,NULL,NULL);
+  CHECK(SU("-m","fixture")==37);CHECK(events[EXEC]==1);
+  unsetenv("SHELL");
+  /* A wrong password with the new options still ends before any transition. */
+  reset();password="wrong";quiet=1;CHECK(SU("-s","/bin/alt","-m","-f","-w","SAFE","fixture")==1);
+  CHECK(events[PROMPT]==1 && !events[MINT] && !events[GROUPS] && !events[EXEC]);quiet=0;
+  char lock[PATH_MAX+64];snprintf(lock,sizeof lock,"%s/fail.%u",workdir,target_uid);CHECK(!unlink(lock));
+  printf("sol-su: util-linux su options (-m/-p -f -s -g/-G -P -w --command= --session-command) passed\n");
+}
 static void run_checks(void) {
   uid_t caller_uid=getuid();
   int before=fd_count();
@@ -304,6 +419,7 @@ static void run_checks(void) {
   shell="/missing/sol-su-shell";CHECK(call()==126);shell="/dev/null";CHECK(call()==126);
   CHECK(fd_count()==before);
   printf("sol-su: production auth, denial, transition, environment, argv, status and cleanup fixtures passed\n");
+  option_checks();CHECK(fd_count()==before);
 }
 int main(int argc,char **argv) {
   owner=getpid();events=mmap(NULL,EVENT_COUNT*sizeof *events,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);CHECK(events!=MAP_FAILED);
