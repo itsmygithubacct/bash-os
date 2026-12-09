@@ -2502,8 +2502,10 @@ bl_file_info (char *buf, size_t sz, const bl_lines *ls, size_t top, int rows,
         snprintf (which, sizeof which, " (tag %d of %d)", o->tag_index + 1, o->tag_count);
     else if (files->count > 1)
         snprintf (which, sizeof which, " (file %d of %d)", files->index + 1, files->count);
-    snprintf (buf, sz, "%s%s lines %zu-%zu/%zu byte %zu/%zu %s  (press RETURN)",
-              name ? name : "-", which, top + 1, end, ls->n, bytes, total, pct);
+    /* Standard input has no name here, as in less 668. */
+    snprintf (buf, sz, "%s%s%slines %zu-%zu/%zu byte %zu/%zu %s  (press RETURN)",
+              name ? name : "", name ? which : which + (which[0] == ' '), which[0] || name ? " " : "",
+              top + 1, end, ls->n, bytes, total, pct);
     return buf;
 }
 

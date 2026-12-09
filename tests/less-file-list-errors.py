@@ -285,6 +285,13 @@ class LessFileListErrors(unittest.TestCase):
         page, _ = run_less("less f f | less -X", ["="], self.root)
         self.assertIn("lines 1-23/100", page)
 
+    # = on standard input has no name before its place, as in less 668.
+    def test_equals_on_standard_input(self):
+        page, _ = run_less("printf '1\\n2\\n' | less -X", ["="], self.root)
+        self.assertIn("\nlines 1-2/2 byte 4/4 (END)  (press RETURN)", page)
+        page, _ = run_less("printf '1\\n2\\n' | less -X - f", ["="], self.root)
+        self.assertIn("\n(file 1 of 2) lines 1-2/2", page)
+
     # r98-a2-004: & with an empty pattern keeps the line at the top; a
     # new filter starts at the first line from there that it keeps.
     def test_cleared_filter_keeps_position(self):
