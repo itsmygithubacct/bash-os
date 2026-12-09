@@ -777,13 +777,14 @@ bdd_trace (const char *s, const struct timespec *now, int ok, time_t t, long nse
     }
 
     const char *env = bdd_env_tz ();
+    int universal = utc || (env && strcmp (env, "UTC0") == 0);
     if (it.epoch)
         bdd_say ("input timezone: '@timespec' - always UTC");
     else if (it.zones)
         bdd_say ("input timezone: parsed date/time string (%s)", bdd_zone_str (it.zone, z, sizeof z));
     else if (zone_name)
         bdd_say ("input timezone: TZ=\"%s\" in date string", zone_name);
-    else if (utc)
+    else if (universal)
         bdd_say ("input timezone: TZ=\"UTC0\" environment value or -u");
     else if (env)
         bdd_say ("input timezone: TZ=\"%s\" environment value", env);
@@ -871,7 +872,7 @@ bdd_trace (const char *s, const struct timespec *now, int ok, time_t t, long nse
         }
     }
 
-    if (utc)
+    if (universal)
         bdd_say ("timezone: Universal Time");
     else if ((env = bdd_env_tz ()))
         bdd_say ("timezone: TZ=\"%s\" environment value", env);
