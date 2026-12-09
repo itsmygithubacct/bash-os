@@ -152,7 +152,13 @@ def run_less(command, keys, root, after_quit=False):
         os.close(master)
     if after_quit:
         parts = bytes(out).split(b"\033[?1049l")
-        return screen(parts[-1]) if len(parts) > 1 else None
+        if len(parts) == 1:
+            cap = subprocess.run([BINARY, "-c", "builtin tinfo getstr rmcup xterm"],
+                                 cwd=root, env=env, capture_output=True)
+            if cap.returncode or not cap.stdout.strip():
+                raise unittest.SkipTest("redraw-on-quit requires compiled xterm alternate-screen capabilities")
+            raise AssertionError("less did not leave the xterm alternate screen")
+        return screen(parts[-1])
     return screen(shown)
 
 STATUS = re.compile(r"lines \d+-\d+/\d+")

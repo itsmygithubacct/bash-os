@@ -183,6 +183,19 @@ class LessPagePrompt(unittest.TestCase):
         self.assertEqual(self.prompt(f"{PROMPT} f", ["30g"]), "4/12 5/5 (d) (D)")
         self.assertEqual(self.prompt(f"{PROMPT} f", ["G"]), "11/12 12/12 (d) (D)")
 
+    def test_tiny_terminal(self):
+        for height in (1, 2):
+            with self.subTest(height=height):
+                screen_rows, status = run_less("less -P'%d/%D' f", ["50g"], self.root, height)
+                self.assertEqual(status, 0)
+                self.assertEqual(screen_rows[-1], "50/100")
+
+    def test_percent_counts_end_position(self):
+        for suffix in ("", "\n"):
+            with self.subTest(suffix=suffix):
+                (self.root / "two").write_text("a\nb" + suffix)
+                self.assertEqual(self.prompt("-P'%Pt/%Pb/%PB' two"), "33/67/67")
+
     def test_header_lines_shorten_the_page(self):
         self.assertEqual(self.prompt(f"--header=2 {PROMPT} f"), "1/15 2/2 (d) (D)")
         self.assertEqual(self.prompt(f"--header=2 {PROMPT} f", ["30g"]), "4/15 6/6 (d) (D)")

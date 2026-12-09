@@ -655,7 +655,7 @@ static int
 bl_term_rows (void)
 {
     struct winsize ws;
-    int total = ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 2 ? (int) ws.ws_row : 24;
+    int total = ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0 ? (int) ws.ws_row : 24;
     total = bl_env_size ("LESS_LINES", total);
     return total > 1 ? total - 1 : 1;
 }
@@ -4370,10 +4370,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                        manual[0] || !input_whole ? 0 : bl_bytes (ls, ls->n), at_end,
                        files->index, files->count, first_prompt,
                        bl_bytes (ls, top + shown), 0 };
-        /* less numbers the end of the input as a line of its own when
-           the last line ends with a newline. */
+        /* less counts the end position after the last logical line for %P,
+           including when the last line has no delimiter. */
         if (pc.lines)
-            pc.plines = pc.lines + (ls->len[ls->n - 1] && ls->v[ls->n - 1][ls->len[ls->n - 1] - 1] == '\n');
+            pc.plines = pc.lines + 1;
         pc.lines_known = input_whole && (!manual[0] || end_known);
         pc.page = rows > (int) hdr ? (size_t) rows - hdr : 0;
         /* %lm: the line in the middle of the screen (r77-a2-012). */
