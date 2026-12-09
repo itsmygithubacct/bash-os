@@ -1255,6 +1255,17 @@ static const char *bs_output_name (FILE *fp);
 /* The private buffered duplicate of stdout used for regular-file and peeked
    pipe input; it is reported as stdout. */
 static FILE *bs_stdout_dup;
+/* Bit FD is set when standard descriptor FD was closed at startup and now
+   holds a placeholder (see bs_reserve_std_fds). */
+static int bs_reserved_fds;
+
+/* stdout counts as closed while it holds the placeholder. */
+static int
+bs_stdout_closed (void)
+{
+    return (bs_reserved_fds & (1 << STDOUT_FILENO))
+        || (fcntl (STDOUT_FILENO, F_GETFD) < 0 && errno == EBADF);
+}
 
 /* While a peeked pipe is open, records the script has read stay queued
    until the next sync. A write to a closed pipe must not kill sed with them
@@ -3058,6 +3069,13 @@ typedef struct {
    removed bytes land in the second half of pbuf and must equal the peeked
    copy; another reader of the same pipe could have taken some of them.
    Removes the first N bytes of pbuf (N <= ppos). */
+/* GNU sed names standard input "stdin" in a read error. */
+static const char *
+bs_input_label (const bs_input *in)
+{
+    return in->use_stdin ? "stdin" : in->name;
+}
+
 static int
 bs_input_sync_to (bs_input *in, size_t n)
 {
@@ -3069,7 +3087,7 @@ bs_input_sync_to (bs_input *in, size_t n)
         if (rc == BOS_PEEK_CHANGED)
             builtin_error ("%s: read error: input changed while it was peeked", in->name);
         else
-            builtin_error ("%s: read error: %s", in->name, strerror (errno));
+            builtin_error ("read error on %s: %s", bs_input_label (in), strerror (errno));
         in->error = 4;
         in->plen = in->ppos = in->pdone = 0;
         return -1;
@@ -3139,7 +3157,7 @@ bs_input_fill (bs_input *in)
         ssize_t n = bos_peek_bytes (&in->peek, in->pbuf, BS_PEEK_BUFSIZE);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) {
-            builtin_error ("%s: read error: %s", in->name, strerror (errno));
+            builtin_error ("read error on %s: %s", bs_input_label (in), strerror (errno));
             in->error = 4;
             return -1;
         }
@@ -3195,7 +3213,7 @@ bs_input_close (bs_input *in)
     if (!in->fp) return;
     bs_input_unpeek (in);
     if (ferror (in->fp) && !bs_interrupted ()) {
-        builtin_error ("%s: read error: %s", in->name, strerror (errno));
+        builtin_error ("read error on %s: %s", bs_input_label (in), strerror (errno));
         in->error = 4;
     }
     if (!in->owned) { in->fp = NULL; return; }
@@ -3235,6 +3253,14 @@ bs_input_open (bs_input *in)
             in->name = in->resolved;
         }
         int fd = in->use_stdin ? dup (STDIN_FILENO) : open (in->name, O_RDONLY);
+        if (in->use_stdin && ((fd < 0 && errno == EBADF)
+                              || (bs_reserved_fds & (1 << STDIN_FILENO)))) {
+            /* A closed standard input: GNU sed fails at its first read. */
+            if (fd >= 0) close (fd);
+            builtin_error ("read error on stdin: %s", strerror (EBADF));
+            in->error = 4;
+            continue;
+        }
         in->fp = fd < 0 ? NULL : fdopen (fd, "r");
         if (!in->fp) {
             builtin_error ("can't read %s: %s", in->name, strerror (errno));
@@ -4221,6 +4247,7 @@ sed_main (WORD_LIST *list)
         if (options && w[0] == '-' && w[1] != '\0')
         {
             if (!strcmp (w, "--help") || !strcmp (w, "--version")) {
+                errno = 0;
                 if (w[2] == 'v')
                     puts ("sed (GNU sed) 4.9\n"
                           "This is the bash-os built-in sed; see sed --help.");
@@ -4228,6 +4255,15 @@ sed_main (WORD_LIST *list)
                     bs_usage (stdout);
                 free (files); free (script);
                 int failed = fflush (stdout) == EOF || ferror (stdout);
+                if (failed || bs_stdout_closed ()) {
+                    /* As GNU sed's close_stdout reports it. */
+                    int e = errno ? errno : EIO;
+                    if (!failed || e == EBADF)
+                        builtin_error ("couldn't close stdout: %s", strerror (EBADF));
+                    else
+                        builtin_error ("couldn't flush stdout: %s", strerror (e));
+                    failed = 1;
+                }
                 clearerr (stdout);
                 return failed ? 4 : EXECUTION_SUCCESS;
             }
@@ -4466,7 +4502,7 @@ sed_main (WORD_LIST *list)
     if (fflush (stdout) == EOF || ferror (stdout)) {
         bs_output_failure (stdout, 0);
         rc = 4;
-    } else if (fcntl (STDOUT_FILENO, F_GETFD) < 0 && errno == EBADF) {
+    } else if (bs_stdout_closed ()) {
         if (!bs_write_failed)
             builtin_error ("couldn't close stdout: %s", strerror (EBADF));
         bs_write_failed = 1;
@@ -4493,10 +4529,46 @@ sed_main (WORD_LIST *list)
     return rc;
 }
 
+/* A w or R file opened while descriptor 0, 1 or 2 is closed would take
+   that number, and sed's own input, output or messages would then alias
+   it (stdout written into a w file). As coreutils does at startup, hold
+   each closed standard descriptor with /dev/null for the run. Standard
+   input is opened write-only, so reading it fails with EBADF as before.
+   Output to a held stdout or stderr is discarded; GNU sed buffers it and
+   only fails at exit, so the run completes (w files included) and the
+   final check still reports stdout as closed. The shell gets the
+   descriptors back closed afterwards. */
+static void
+bs_reserve_std_fds (void)
+{
+    bs_reserved_fds = 0;
+    for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
+        if (fcntl (fd, F_GETFD) >= 0 || errno != EBADF) continue;
+        int nfd = open ("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (nfd == fd) bs_reserved_fds |= 1 << fd;
+        else if (nfd >= 0) close (nfd);
+    }
+}
+
+static void
+bs_release_std_fds (void *unused)
+{
+    (void) unused;
+    for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++)
+        if (bs_reserved_fds & (1 << fd)) close (fd);
+    bs_reserved_fds = 0;
+}
+
 int
 sed_builtin (WORD_LIST *list)
 {
-    return bos_run_text_command (sed_main, list, 0);
+    bs_reserve_std_fds ();
+    if (!bs_reserved_fds) return bos_run_text_command (sed_main, list, 0);
+    begin_unwind_frame ("sed-std-fds");
+    add_unwind_protect (bs_release_std_fds, NULL);
+    int rc = bos_run_text_command (sed_main, list, 0);
+    run_unwind_frame ("sed-std-fds");
+    return rc;
 }
 
 char *sed_doc[] = {

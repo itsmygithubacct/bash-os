@@ -36,5 +36,27 @@ check 'no output, stdout closed' 4 "$closed" 'sed -n 5p f >&-'
 check 'no output to /dev/full' 0 '' 'sed -n 5p f > /dev/full'
 check 'reported once' 4 "$full" 'sed -n p f f > /dev/full'
 check 'ordinary output unaffected' 0 '' 'sed p f > out && [[ $(< out) == $'"'"'a\na\nb\nb'"'"' ]]'
+# A closed standard descriptor is held with /dev/null while sed runs, so
+# a w or R file cannot take its number: sed's stdout never lands in a w
+# file, and stdin is never read from one (review finding P1).
+printf 'x\ny\n' > rf
+check 'p;w with stdout closed keeps the w file' 4 "$closed" \
+  'sed "p;w wout" f >&-; r=$?; [[ $(< wout) == $'"'"'a\nb'"'"' ]] || echo "wout: $(< wout)" >&2; exit $r'
+# GNU sed 4.9 itself writes its -u stdout into the w file here (fd 1);
+# the builtin keeps the w file clean, as GNU does without -u.
+check '-u p;w with stdout closed keeps the w file' 4 "$closed" \
+  'sed -u "p;w wout" f >&-; r=$?; [[ $(< wout) == $'"'"'a\nb'"'"' ]] || echo "wout: $(< wout)" >&2; exit $r'
+check 'the shell gets fd 1 back closed' 4 "$closed" \
+  'exec >&-; sed "w wout" f; r=$?; [[ -e /dev/fd/1 ]] && echo "fd 1 left open" >&2; [[ $(< wout) == $'"'"'a\nb'"'"' ]] || echo "wout: $(< wout)" >&2; exit $r'
+check 'R FILE with stdout closed' 4 "$closed" 'sed "R rf" f >&-'
+check 'stdin closed is a read error' 4 'sed: read error on stdin: Bad file descriptor' 'sed p <&-'
+check 'w FILE with stdin closed' 4 'sed: read error on stdin: Bad file descriptor' \
+  'sed "w wout" <&-; r=$?; [[ -e wout && ! -s wout ]] || echo "wout not empty" >&2; exit $r'
+check 'w FILE with stderr closed' 0 '' \
+  '[[ $(sed "w wout" f 2>&-) == $'"'"'a\nb'"'"' && $(< wout) == $'"'"'a\nb'"'"' ]] || echo bad >&2'
+# P3: --version / --help report their stdout failure.
+check 'sed --version > /dev/full' 4 "$full" 'sed --version > /dev/full'
+check 'sed --version >&-' 4 "$closed" 'sed --version >&-'
+check 'sed --help >&-' 4 "$closed" 'sed --help >&-'
 echo "r99-a3-004: $pass passed, $fail failed"
 (( fail == 0 ))
