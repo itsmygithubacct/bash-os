@@ -2321,9 +2321,10 @@ bl_unique_cmp (const void *x, const void *y)
 
 /* Drop the names among the N in V that name a file named before (the
    same name, or the same real path, as bl_files_find() matches them), as
-   less 668 keeps one entry for each file; the first stays. Each real path
-   is found once and the keys are sorted, so many operands stay quick.
-   Returns how many are left; with no memory, all of them. */
+   less 668 keeps one entry for each file, in the first one's place under
+   the shortest of the names. Each real path is found once and the keys
+   are sorted, so many operands stay quick. Returns how many are left;
+   with no memory, all of them. */
 static int
 bl_files_unique (char **v, int n)
 {
@@ -2350,8 +2351,15 @@ bl_files_unique (char **v, int n)
     if (ok)
     {
         qsort (u, (size_t) n, sizeof *u, bl_unique_cmp);
-        for (int i = 1; i < n; i++)
-            if (!strcmp (u[i].key, u[i - 1].key)) dup[u[i].at] = 1;
+        /* The entry keeps the first place, and the shortest name given
+           for the file, the first of those, as less 668 adopts a
+           shorter name for a file it has. */
+        for (int i = 1, first = 0; i < n; i++)
+        {
+            if (strcmp (u[i].key, u[first].key)) { first = i; continue; }
+            dup[u[i].at] = 1;
+            if (strlen (v[u[i].at]) < strlen (v[u[first].at])) v[u[first].at] = v[u[i].at];
+        }
         kept = 0;
         for (int i = 0; i < n; i++)
             if (!dup[i]) v[kept++] = v[i];

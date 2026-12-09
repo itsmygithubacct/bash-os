@@ -285,6 +285,15 @@ class LessFileListErrors(unittest.TestCase):
         page, _ = run_less("less f f | less -X", ["="], self.root)
         self.assertIn("lines 1-23/100", page)
 
+    # A file named twice keeps the first place under the shortest of its
+    # names, the first of those, as less 668 adopts a shorter name.
+    def test_file_named_twice_keeps_shortest_name(self):
+        (self.root / "lf").symlink_to("f")
+        for command, name in (("less -X lf f", "f"), ("less -X f lf", "f"), ("less -X lf ./f", "lf"),
+                              ("less -X ./f lf f g", "f (file 1 of 2)")):
+            page, _ = run_less(command, ["="], self.root)
+            self.assertIn(f"\n{name} lines 1-23/100", page, command)
+
     # Finding the files named twice stays quick with many operands: each
     # real path is found once, not once for every pair (a few thousand
     # files took seconds).
