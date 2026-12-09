@@ -1089,8 +1089,12 @@ bd_parse_items (const char *s, const struct timespec *now,
         }
         if (times++)
             return -1;
-        hour = (int) (d <= 2 ? v : v / 100);
-        min = (int) (d <= 2 ? 0 : v % 100);
+        /* Without a colon, an explicit numeric zone attaches to an hour
+           (003 +0100 is 03:00). An unzoned 003 is the HHMM time 00:03. */
+        const char *next = bd_skip_space (p);
+        int hour_only = d <= 2 || *next == '+' || *next == '-';
+        hour = (int) (hour_only ? v : v / 100);
+        min = (int) (hour_only ? 0 : v % 100);
         sec = 0;
         frac = 0;
         last_time = 1;

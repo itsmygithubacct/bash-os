@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as directory:
         env = dict(os.environ, TZ=zone, LC_ALL="C")
         for expression in ("week -3", "week +3", "weeks +03", "day 3 +0100",
                            "day 3 -03:30", "day 3 UTC", "3 UTC day", "day 3 GMT",
-                           "day 3", "day 3 +1 day", "week -3 days", "-3 weeks",
+                           "day 003 +0100", "day 1030 +0100", "day 003", "day 3", "day 3 +1 day", "week -3 days", "-3 weeks",
                            "day 03:00 +0100", 'TZ="UTC0" day 3 UTC'):
             for name, command in (("expected", ["/usr/bin/touch"]),
                                   ("actual", [binary, "-c", 'builtin touch "$@"', "touch"])):
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as directory:
 for zone in ("UTC0", "America/New_York", "Asia/Kolkata"):
     for expression in ("week -3", "week +3", "day 3 UTC", "day 3 +0100", "day 3 -03:30"):
         env = dict(os.environ, TZ=zone, LC_ALL="C")
-        args = ["-d", expression, "+%s"]
+        args = ["--debug", "-d", expression, "+%s"]
         ref = subprocess.run(["/usr/bin/date", *args], capture_output=True, env=env)
         got = subprocess.run([binary, "-c", 'builtin date "$@"', "date", *args],
                              capture_output=True, env=env)

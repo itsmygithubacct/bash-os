@@ -184,7 +184,7 @@ bdd_num_zone (const char **pp, long *off)
     long long v;
     int d;
     p++;
-    if (bd_read_num (&p, &v, &d) < 0 || d > 4 || d == 3)
+    if (bd_read_num (&p, &v, &d) < 0 || d > 4)
         return 0;
     long h = d <= 2 ? (long) v : (long) v / 100, m = d <= 2 ? 0 : (long) v % 100;
     if (d <= 2 && *p == ':' && p[1] >= '0' && p[1] <= '9') {
@@ -497,7 +497,20 @@ bdd_scan (const char *s, struct bdd_items *it, long long cur_year)
                 it->min = (int) (d1 <= 2 ? 0 : n1 % 100);
                 it->sec = 0;
                 it->ns = 0;
-                bdd_print_time ("number", it, 0);
+                /* A signed offset following a bare hour is part of the
+                   time. A signed count followed by a unit stays relative. */
+                const char *z = bd_skip_space (p);
+                long off, mult;
+                if (bdd_num_zone (&z, &off) &&
+                    (!bdd_peek_word (z, w, sizeof w) || bdd_unit (w, &mult) < 0)) {
+                    it->hour = (int) n1;
+                    it->min = 0;
+                    it->zones = 1;
+                    it->zone = off;
+                    p = z;
+                    bdd_print_time ("time", it, 1);
+                } else
+                    bdd_print_time ("number", it, 0);
             }
             continue;
         }
@@ -709,17 +722,6 @@ bdd_tz_pop (struct bdd_tz *st)
     st->active = 0;
 }
 
-/* The wall clock of T where the date string was read. */
-static int
-bdd_input_wall (const struct bdd_items *it, int utc, time_t t, struct tm *tm)
-{
-    if (it->zones) {
-        time_t shifted = t + (time_t) it->zone;
-        return gmtime_r (&shifted, tm) ? 0 : -1;
-    }
-    return (utc ? gmtime_r (&t, tm) : localtime_r (&t, tm)) ? 0 : -1;
-}
-
 /* Normalize a wall-clock TM by calendar arithmetic. */
 static void
 bdd_normalize (struct tm *tm)
@@ -764,12 +766,6 @@ bdd_trace (const char *s, const struct timespec *now, int ok, time_t t, long nse
             cur_year = (long long) nt.tm_year + 1900;
     }
     bdd_scan (str, &it, cur_year);
-    if (it.zones) {
-        /* the current year where the string's zone applies */
-        struct tm nt;
-        if (bdd_input_wall (&it, utc, now->tv_sec, &nt) == 0 && it.dates && !it.year_given)
-            it.year = (long long) nt.tm_year + 1900;
-    }
     if (!ok) {
         if (it.unknown[0])
             bdd_say ("error: unknown word '%s'", it.unknown);
@@ -794,7 +790,7 @@ bdd_trace (const char *s, const struct timespec *now, int ok, time_t t, long nse
     else
         bdd_say ("input timezone: system default");
 
-    if (!it.epoch && bdd_input_wall (&it, utc, now->tv_sec, &wall) == 0) {
+    if (!it.epoch && (utc ? gmtime_r (&now->tv_sec, &wall) : localtime_r (&now->tv_sec, &wall))) {
         char tzs_txt[24] = "";
         if (it.zones)
             snprintf (tzs_txt, sizeof tzs_txt, " TZ=%s", bdd_zone_str (it.zone, z, sizeof z));
