@@ -144,7 +144,8 @@ def header_array(name):
 # target did not take means the yen sign or overline (tl_probe). SHIFT_JIS,
 # which reads 5C 7E the other way, is not probed.
 TL_TARGETS = ['ISO-8859-1', 'ISO-8859-2', 'ISO-8859-15', 'CP1252', 'CP1251', 'KOI8-R', 'ISO-8859-7',
-              'CP437', 'MACINTOSH', 'GB2312', 'EUC-KR', 'BIG5', 'EUC-JP', 'ASCII']
+              'CP437', 'MACINTOSH', 'GB2312', 'EUC-KR', 'BIG5', 'EUC-JP', 'ASCII', 'GBK', 'UCS-2LE',
+              'CP1253', 'CP1256', 'ISO-8859-8']
 TL_CPS = [c for c in range(1, 0x110000) if c != 10 and not 0xD800 <= c <= 0xDFFF]
 
 
@@ -162,7 +163,10 @@ def tl_split(data, what):
 
 def tl_direct(cs, data):
     """Which input lines CS holds as they are (iconv -c keeps them)."""
-    return [bool(x) for x in tl_split(tl_iconv(['-c', '-f', 'UTF-8', '-t', cs], data), cs)]
+    out = tl_iconv(['-c', '-f', 'UTF-8', '-t', cs], data)
+    if cs == 'UCS-2LE':                       # its bytes hold 0A: read it back first
+        out = tl_iconv(['-f', cs, '-t', 'UTF-8'], out)
+    return [bool(x) for x in tl_split(out, cs)]
 
 
 def tl_lines(cs, data, locale, direct):
@@ -235,8 +239,8 @@ def translit_header():
  * glibc's iconv(1) makes them. Generated from the host glibc (Debian 13,
  * glibc 2.41) by running every code point from U+0080 up through
  * iconv -t CHARSET//TRANSLIT in the C.UTF-8 and C locales, for ISO-8859-1,
- * -2, -7 and -15, CP1252, CP1251, KOI8-R, CP437, MACINTOSH, GB2312,
- * EUC-KR, BIG5, EUC-JP and ASCII.
+ * -2, -7, -8 and -15, CP1251, CP1252, CP1253, CP1256, KOI8-R, CP437,
+ * MACINTOSH, GB2312, GBK, EUC-KR, BIG5, EUC-JP, UCS-2LE and ASCII.
  *
  * bic_tl: sorted by code point; utf8 and c index bic_tl_pool for the
  * replacements in a UTF-8 locale and in any other, 0 for none. A pool

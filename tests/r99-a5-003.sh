@@ -54,6 +54,13 @@ check 'combining acute dropped' ' 65 rc=0 ' "$(printf 'e\314\201' | I $U -f UTF-
 check 'tag character dropped' ' 61 62 rc=0 ' "$(printf 'a\363\240\201\201b' | I $U -f UTF-8 -t ASCII//TRANSLIT)"
 check 'tag character in ISO-2022-JP' ' 61 3f 62 rc=0 ' "$(printf 'a\363\240\201\201b' | I $U -f UTF-8 -t ISO-2022-JP//TRANSLIT)"
 check 'math bold to UCS-2' ' 41 00 31 00 rc=0 ' "$(printf '𝐀𝟏' | I $U -f UTF-8 -t UCS-2LE//TRANSLIT)"
+# Replacements only a wider target can hold: a BMP one for a supplementary
+# character, GBK's katakana, Greek mu before the micro sign, Hebrew, Arabic.
+check 'Latin Extended-F to UCS-2' ' d1 02 rc=0 ' "$(printf '\360\220\236\202' | I $U -f UTF-8 -t UCS-2LE//TRANSLIT)"
+check 'halfwidth prolonged sound to GBK' ' a9 60 rc=0 ' "$(printf 'ｰ' | I $U -f UTF-8 -t GBK//TRANSLIT)"
+check 'squared microampere to CP1253' ' ec 41 rc=0 ' "$(printf '㎂' | I $U -f UTF-8 -t CP1253//TRANSLIT)"
+check 'Yiddish double vav to ISO-8859-8' ' e5 e5 rc=0 ' "$(printf 'װ' | I $U -f UTF-8 -t ISO-8859-8//TRANSLIT)"
+check 'heh goal hamza to CP1256' ' c0 rc=0 ' "$(printf 'ۂ' | I $U -f UTF-8 -t CP1256//TRANSLIT)"
 check 'no replacement: ?' ' 3f rc=0 ' "$(printf '中' | I $U -f UTF-8 -t ASCII//TRANSLIT)"
 check 'without //TRANSLIT: still an error' ' 61 rc=1 iconv: illegal input sequence at position 1' \
   "$(printf 'aț' | I $U -f UTF-8 -t ASCII)"
