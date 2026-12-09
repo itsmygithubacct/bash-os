@@ -39,6 +39,15 @@ check 'a start value keeps the width' "1|100|x00|x99|split: output file suffixes
 check '-n r/700 sizes the suffix' '0|700|xaaa|xbax|' -n r/700 ../in700
 check '-n with start value' '0|30|x05|x34|' -n 30 --numeric-suffixes=5 ../in700
 check '-n with -a too short' '1|0|||split: the suffix length needs to be at least 2' -n 30 -a 1 ../in700
+# -n N with a start value: as GNU set_suffix_length, FROM is read as
+# decimal for the length, even with --hex-suffixes (review finding S1).
+check '-n 245 --hex-suffixes=10 runs out at xff' "1|240|x10|xff|split: output file suffixes exhausted" -n 245 --hex-suffixes=10 ../in
+check '-n 200 --hex-suffixes=100 fits in 3' '0|200|x100|x1c7|' -n 200 --hex-suffixes=100 ../in
+check '-n 300 -a 2 --hex-suffixes=99 is too short' '1|0|||split: the suffix length needs to be at least 3' -n 300 -a 2 --hex-suffixes=99 ../in
+check '-n l/245 --hex-suffixes=10' "1|240|x10|xff|split: output file suffixes exhausted" -n l/245 --hex-suffixes=10 ../in
+check '-n 95 --numeric-suffixes=10' '0|95|x010|x104|' -n 95 --numeric-suffixes=10 ../in
+check 'upper-case hex start is invalid' "1|0|||split: 'A': invalid start value for hexadecimal suffix
+Try 'split --help' for more information." -n 16 --hex-suffixes=A ../in
 rm -rf w; mkdir w
 (cd w && "$bash" --noprofile --norc -c 'PATH=; split -l 1 ../in700')
 cat w/x* | cmp -s - in700 && ok 'pieces concatenate back to the input' || no 'pieces differ from the input'

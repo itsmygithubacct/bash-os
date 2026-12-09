@@ -653,6 +653,7 @@ bs_split (WORD_LIST *list)
     int split_type = 0;         /* 'l', 'b', 'C', 'n', or '0' for obsolete -N */
     int numeric = 0;
     long start = 0;
+    const char *start_str = NULL; /* FROM as given */
     const char *prefix = "x";
     const char *input = NULL;
     const char *chunks = NULL;
@@ -683,22 +684,36 @@ bs_split (WORD_LIST *list)
             int base = w[2] == 'n' ? 10 : 16;
             const char *from = w + (base == 10 ? 19 : 15), *p = from;
             long value = 0;
-            /* GNU treats an explicitly empty starting value as zero. */
+            /* GNU treats an explicitly empty starting value as zero.
+               Its hex alphabet is lower case only. */
             for (; *p; p++) {
                 int d = isdigit ((unsigned char) *p) ? *p - '0'
-                    : base == 16 && isxdigit ((unsigned char) *p) ? tolower ((unsigned char) *p) - 'a' + 10
+                    : base == 16 && *p >= 'a' && *p <= 'f' ? *p - 'a' + 10
                     : -1;
-                if (d < 0 || value > (LONG_MAX - d) / base)
+                if (d < 0)
                     goto invalid_start;
+                if (value > (LONG_MAX - d) / base)
+                    goto start_too_large;
                 value = value * base + d;
             }
             numeric = base;
             start = value;
+            start_str = from;
             start_given = 1;
             list = list->next;
             continue;
 invalid_start:
-            builtin_error ("invalid start value for numerical suffix: %s", from);
+            {
+                char *q = bos_quote (from);
+                builtin_error ("%s: invalid start value for %s suffix", q ? q : from,
+                               base == 10 ? "numerical" : "hexadecimal");
+                free (q);
+                lon_try_help ();
+                return EXECUTION_FAILURE;
+            }
+start_too_large:
+            builtin_error ("numerical suffix start value is too large for the suffix length");
+            lon_try_help ();
             return EXECUTION_FAILURE;
         }
         if (!strncmp (w, "--additional-suffix=", 20)) {
@@ -862,8 +877,19 @@ one_way:
             return EXECUTION_FAILURE;
         }
         uintmax_t end = chunk_n - 1;
-        if (start_given && (uintmax_t) start < chunk_n)
-            end = end > UINTMAX_MAX - (uintmax_t) start ? UINTMAX_MAX : end + (uintmax_t) start;
+        /* GNU set_suffix_length reads FROM as decimal (xstrtoimax base
+           10), even for --hex-suffixes, and skips the adjustment when
+           FROM is empty, is not all decimal digits, or overflows. */
+        uintmax_t from_dec = 0;
+        int from_ok = start_str && *start_str;
+        for (const char *p = start_str; from_ok && *p; p++) {
+            if (!isdigit ((unsigned char) *p) || from_dec > (INTMAX_MAX - (*p - '0')) / 10)
+                from_ok = 0;
+            else
+                from_dec = from_dec * 10 + (uintmax_t) (*p - '0');
+        }
+        if (from_ok && from_dec < chunk_n)
+            end = end > (uintmax_t) INTMAX_MAX - from_dec ? (uintmax_t) INTMAX_MAX : end + from_dec;
         int needed = 0;
         do needed++; while (end /= (uintmax_t) (numeric ? numeric : 26));
         if (suffix_given && suflen < needed) {
@@ -880,6 +906,7 @@ one_way:
         for (int i = 0; i < suflen && capacity <= LONG_MAX / numeric; i++) capacity *= numeric;
         if (start >= capacity) {
             builtin_error ("numerical suffix start value is too large for the suffix length");
+            lon_try_help ();
             return EXECUTION_FAILURE;
         }
     }
