@@ -30,6 +30,14 @@ Z -qq --stream-size=5 < s100 > out 2>err; rc=$?
 Z -q --stream-size=5 -o named.zst < s100 2>err; rc=$?
 [[ $rc == 11 && ! -e named.zst && -z $(ls -A | grep '\.tmp\.') ]] && ok "-o: no output and no temporary left" || no "-o: rc=$rc files=[$(ls -A)]"
 Z -q --stream-size=292 -c < s100 | cmp -s - <(Z -q -c s100) && ok "a matching --stream-size still compresses" || no "matching --stream-size"
+# Several inputs concatenated into one -o file: a stdin operand keeps its
+# --stream-size, as zstd does; a named regular file uses its own size.
+printf abc | Z -q --stream-size=10 -f -o cat1.zst - s100 2>err; rc=$?
+[[ $rc == 11 && $(cat err) == "$e11" ]] && ok "-o concatenation: stdin --stream-size mismatch is error 11" || no "concat stdin first: rc=$rc err=[$(cat err)]"
+printf abc | Z -q --stream-size=10 -f -o cat2.zst s100 - 2>err; rc=$?
+[[ $rc == 11 && $(cat err) == "$e11" && $(Z -dc cat2.zst 2>/dev/null) == "$(cat s100)" ]] && ok "-o concatenation: stops at the stdin mismatch after the file before it" || no "concat stdin last: rc=$rc err=[$(cat err)]"
+printf abc | Z -q --stream-size=3 -f -o cat3.zst - s100 2>err; rc=$?
+[[ $rc == 0 && ! -s err && $(Z -dc cat3.zst) == "abc$(cat s100)" ]] && ok "-o concatenation: a matching stdin --stream-size compresses" || no "concat matching: rc=$rc err=[$(cat err)]"
 
 Z -q -c s100 > s100.zst
 e31='zstd: error 31 : Stat failed on dictionary file nosuch: No such file or directory '

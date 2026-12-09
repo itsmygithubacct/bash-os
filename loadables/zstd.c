@@ -1392,13 +1392,15 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           if (fstat (in, &st) < 0 || S_ISDIR (st.st_mode))
             { builtin_error ("%s: is a directory", src); status = EXECUTION_FAILURE; if (!stdin_src) close (in); continue; }
           int r = zs_stream (in, out, o.decompress, o.level, o.decompress && o.pass_through > 0, o.no_content_size, o.check,
-                             !stdin_src && S_ISREG (st.st_mode) && !o.decompress ? (long long) st.st_size : -1, src, o.outname);
+                             o.decompress ? -1 : !stdin_src && S_ISREG (st.st_mode) ? (long long) st.st_size : o.stream_size,
+                             src, o.outname);
           if (!stdin_src) close (in);
           if (r == -11) { status = 11; break; }
           if (r < 0) status = EXECUTION_FAILURE;
           else zs_summary_one (src, o.decompress, o.outname);
         }
-      if (close (out) < 0) { builtin_error ("%s: %s", o.outname, strerror (errno)); status = EXECUTION_FAILURE; }
+      /* A close error after error 11 still ends with 11, as the run did. */
+      if (close (out) < 0) { builtin_error ("%s: %s", o.outname, strerror (errno)); if (status != 11) status = EXECUTION_FAILURE; }
       if (status != 11) zs_summary_total (o.decompress);
       free (zs_dict); zs_dict = NULL;
       return status;
