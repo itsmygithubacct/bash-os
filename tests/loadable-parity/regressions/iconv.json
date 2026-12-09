@@ -10,7 +10,8 @@
     "r98-a5-006: IBM852, MAC-UK (MACCYRILLIC), IBM273 and ISO-2022-KR, built in.",
     "r98-a5-007: GBK (CP936) and GB2312 (EUC-CN) as glibc's tables, euro at 80 in GBK.",
     "r98-a5-008: ISO-2022-JP output escapes once per character-set run.",
-    "r98-a5-009: EUC-JP with JIS X 0212 (8F R C), C1 bytes and A1 C0 as in glibc."
+    "r98-a5-009: EUC-JP with JIS X 0212 (8F R C), C1 bytes and A1 C0 as in glibc.",
+    "r99-a5-003: //TRANSLIT as glibc's C.UTF-8 and C locale tables."
   ],
   "exclusions": [
     "Only diagnostics are covered here; the reviewed suite in suites/ covers ordinary operation."
@@ -141,6 +142,18 @@
         "od"
       ],
       "script": "run() { local rc=0; iconv \"$@\" > o 2> e || rc=$?; od -An -tx1 o; echo \"rc=$rc\"; while IFS= read -r l; do echo \"${l#*iconv: }\"; done < e; }\nprintf '\\016\\040' | run -f ISO-2022-KR -t UTF-8\nprintf '\\217\\241' | run -f EUC-JP -t UTF-8\nprintf 'a\\377' | run -f EUC-JP -t UTF-8\nprintf 'a\\216' | run -f EUC-CN -t UTF-8\nprintf '\\201\\354A' | run -c -f SHIFT_JIS -t UTF-8\nprintf 'a\\344' | run -c -f UTF-8 -t UTF-16LE\nprintf 'a\\303' > f1; printf '\\251b' > f2; printf 'c\\377' > f3; printf 'd' > f4\nrun -f UTF-8 -t UTF-8 f1 f2\nrun -c -f UTF-8 -t UTF-8 f1 f2\nrun -f UTF-8 -t UTF-8 f1 f4 f3 f4\nprintf '\\303\\251\\303' > u7\nrun -f UTF-8 -t UTF-7 u7 f4",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r99-translit-glibc",
+      "kind": "parity",
+      "purpose": "r99-a5-003: //TRANSLIT replaces comma-below letters, dotless i, fullwidth forms, super- and subscripts, circled and roman numerals, ligatures, plus-minus, division, inverted exclamation and currency signs as glibc does in C.UTF-8 and C, takes the first replacement the target can hold, and still writes ? where there is none.",
+      "requires": [
+        "iconv",
+        "od"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf 'Bucure\\310\\231\\310\\233i Ia\\310\\231i, \\305\\236tefan \\305\\242ar\\304\\203, Diyarbak\\304\\261r, \\357\\274\\241\\357\\274\\242\\357\\274\\243\\357\\274\\221\\357\\274\\222\\357\\274\\223\\357\\274\\201, m\\302\\262 x\\302\\263 H\\342\\202\\202O, \\342\\221\\240\\342\\221\\241 \\342\\205\\243 \\342\\205\\267 o\\357\\254\\203ce, \\302\\2615 6\\303\\2672 \\302\\241hola, \\302\\2435 \\302\\2456 \\342\\202\\2717, \\342\\200\\234x\\342\\200\\235\\342\\200\\224, e\\314\\201, \\344\\270\\255\\n' > in\niconv -f UTF-8 -t ASCII//TRANSLIT in\niconv -f UTF-8 -t ISO-8859-1//TRANSLIT in | od -An -tx1\nprintf '\\342\\204\\203' | iconv -f UTF-8 -t ISO-8859-1//TRANSLIT | od -An -tx1\nprintf '\\342\\204\\203' | iconv -f UTF-8 -t ASCII//TRANSLIT; echo\nprintf '\\307\\205' | iconv -f UTF-8 -t ISO-8859-2//TRANSLIT | od -An -tx1\nprintf '\\320\\200' | iconv -f UTF-8 -t CP1251//TRANSLIT | od -An -tx1\nLC_ALL=C iconv -f UTF-8 -t ASCII//TRANSLIT in",
       "expected_status": 0,
       "stderr": "empty"
     }

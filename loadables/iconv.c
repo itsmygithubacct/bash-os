@@ -27,9 +27,12 @@
  * position N" (exit 1) after writing what was converted, even with -s; a truncated final
  * character reports "incomplete character or shift sequence at end of
  * buffer". -c and //IGNORE drop such characters and exit 1 at the end.
- * //TRANSLIT replaces a character TO lacks: punctuation, ligatures and
- * symbols by glibc's C transliterations, and in a UTF-8 locale accented
- * Latin letters by their base letters; anything else becomes '?'.
+ * //TRANSLIT replaces a character TO lacks as glibc does in the C.UTF-8
+ * locale (here any UTF-8 locale) or the C locale (any other): by the first
+ * of glibc's replacements TO can hold (iconv-translit.h: accented and
+ * comma-below letters by their base letters, fullwidth forms, super- and
+ * subscripts, circled and roman numerals, ligatures, symbols such as
+ * +- / ! GBP), or by '?' when there is none.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
  */
@@ -54,6 +57,7 @@
 #include "iconv-sjis.h"
 #include "iconv-sbcs.h"
 #include "iconv-cjk.h"
+#include "iconv-translit.h"
 #include "base64-codec.h"
 
 enum { CS_UTF7, CS_UTF8, CS_ASCII, CS_LATIN1, CS_LATIN9, CS_CP1252, CS_UTF16, CS_UTF16LE,
@@ -231,36 +235,6 @@ static const uint16_t bic_latin9[][2] = {
     { 0xB8, 0x017E }, { 0xBC, 0x0152 }, { 0xBD, 0x0153 }, { 0xBE, 0x0178 }
 };
 
-/* glibc's C-locale transliterations (locale/C-translit.h), the common part. */
-static const struct { uint32_t cp; const char *to; } bic_translit[] = {
-    { 0x00A0, " " }, { 0x00A9, "(C)" }, { 0x00AB, "<<" }, { 0x00AD, "-" },
-    { 0x00AE, "(R)" }, { 0x00B5, "u" }, { 0x00B8, "," }, { 0x00BB, ">>" },
-    { 0x00BC, " 1/4 " }, { 0x00BD, " 1/2 " }, { 0x00BE, " 3/4 " }, { 0x00C6, "AE" },
-    { 0x00D7, "x" }, { 0x00DF, "ss" }, { 0x00E6, "ae" }, { 0x0132, "IJ" },
-    { 0x0133, "ij" }, { 0x0149, "'n" }, { 0x0152, "OE" }, { 0x0153, "oe" },
-    { 0x017F, "s" }, { 0x02BC, "'" }, { 0x02C6, "^" }, { 0x02C8, "'" },
-    { 0x02CB, "`" }, { 0x02CD, "_" }, { 0x02D0, ":" }, { 0x02DC, "~" },
-    { 0x2002, " " }, { 0x2003, " " }, { 0x2009, " " }, { 0x2010, "-" },
-    { 0x2011, "-" }, { 0x2012, "-" }, { 0x2013, "-" }, { 0x2014, "-" },
-    { 0x2015, "-" }, { 0x2018, "'" }, { 0x2019, "'" }, { 0x201A, "," },
-    { 0x201B, "'" }, { 0x201C, "\"" }, { 0x201D, "\"" }, { 0x201E, ",," },
-    { 0x201F, "\"" }, { 0x2020, "+" }, { 0x2022, "o" }, { 0x2024, "." },
-    { 0x2025, ".." }, { 0x2026, "..." }, { 0x2030, " 0/00" }, { 0x2032, "'" },
-    { 0x2033, "\"" }, { 0x2039, "<" }, { 0x203A, ">" }, { 0x20AC, "EUR" },
-    { 0x2122, "(TM)" }, { 0x2190, "<-" }, { 0x2192, "->" }, { 0x2194, "<->" },
-    { 0x21D0, "<=" }, { 0x21D2, "=>" }, { 0x2212, "-" }, { 0x2215, "/" },
-    { 0x2260, "!=" }, { 0x2264, "<=" }, { 0x2265, ">=" }, { 0xFB00, "ff" },
-    { 0xFB01, "fi" }, { 0xFB02, "fl" },
-};
-
-/* Base letters of U+00C0..U+017F for UTF-8 locales (translit_combining);
-   '\0' means the code point has no single base letter. */
-static const char bic_base_c0[] =
-    "AAAAAA\0CEEEEIIII" "DNOOOOO\0OUUUUY\0\0" "aaaaaa\0ceeeeiiii" "dnooooo\0ouuuuy\0y";
-static const char bic_base_100[] =
-    "AaAaAaCcCcCcCcDd" "DdEeEeEeEeEeGgGg" "GgGgHhHhIiIiIiIi" "I\0\0\0JjKk\0LlLlLlL"
-    "lLlNnNnNn\0\0\0OoOo" "Oo\0\0RrRrRrSsSsSs" "SsTtTtTtUuUuUuUu" "UuUuWwYyYZzZzZz\0";
-
 /* The full-byte table of a CS_MAC..CS_IBM273 charset. */
 static const uint16_t *
 bic_sbcs (int cs)
@@ -286,6 +260,7 @@ typedef struct {
     FILE *out;
     int from_kind, to_kind;      /* CS_LIBC: BIC_K_* where glibc differs */
     int failed;                  /* a character was dropped or invalid */
+    int dry;                     /* bic_put writes nothing (bic_fits) */
     int enc_dropped;             /* //IGNORE dropped an unconvertible one */
     char from_name[64], to_name[64];   /* CS_LIBC charset names */
     iconv_t dcd, ecd, probe, rcd; /* CS_LIBC: decoder, encoder, encoder probe,
@@ -515,6 +490,7 @@ bic_lookup (const char *spec, int *cs, int *translit, int *ignore, char *libc_na
 static int
 bic_put (bic_state *st, const void *p, size_t n)
 {
+    if (st->dry) return 0;
     return fwrite (p, 1, n, st->out) == n ? 0 : -1;
 }
 
@@ -752,6 +728,7 @@ bic_encode_one (bic_state *st, uint32_t cp)
             int k = st->to_kind == BIC_K_EUCJP ? bic_eucjp_extra (cp, b, 1) : 0;
             return k ? bic_put (st, b, (size_t) k) : 1;
         }
+        if (st->dry) return 0;
         ip = (char *) in; il = 4; op = (char *) o; ol = sizeof o;
         r = iconv (st->ecd, &ip, &il, &op, &ol);
         if (r != 0 || il) return 1;
@@ -801,24 +778,49 @@ bic_encode_one (bic_state *st, uint32_t cp)
     }
 }
 
-/* Encode with //TRANSLIT fallbacks. 0, 1 (cannot), -1 (write error). */
+/* 1 when TO can hold the N code points at P, written from the current
+   state; nothing is written and the state is left as it was. */
+static int
+bic_fits (bic_state *st, const uint16_t *p, unsigned n)
+{
+    bic_state save = *st;
+    int ok = 1;
+    st->dry = 1;
+    for (unsigned i = 0; i < n && ok; i++)
+        ok = bic_encode_one (st, p[i]) == 0;
+    *st = save;
+    return ok;
+}
+
+static int
+bic_tl_cmp (const void *key, const void *ent)
+{
+    uint32_t cp = *(const uint32_t *) key, e = ((const struct bic_tl_ent *) ent)->cp;
+    return cp < e ? -1 : cp > e;
+}
+
+/* Encode with //TRANSLIT fallbacks: glibc's replacements for CP in order,
+   the first TO can hold, else '?'. 0, 1 (cannot), -1 (write error). */
 static int
 bic_encode (bic_state *st, uint32_t cp)
 {
     int rc = bic_encode_one (st, cp);
     if (rc != 1 || !st->translit) return rc;
-    if (st->utf8_locale) {
-        char base = 0;
-        if (cp >= 0xC0 && cp < 0x100) base = bic_base_c0[cp - 0xC0];
-        else if (cp >= 0x100 && cp < 0x180) base = bic_base_100[cp - 0x100];
-        if (base) return bic_encode_one (st, (unsigned char) base);
-    }
-    for (size_t i = 0; i < sizeof bic_translit / sizeof bic_translit[0]; i++)
-        if (bic_translit[i].cp == cp) {
-            for (const char *s = bic_translit[i].to; *s; s++)
-                if ((rc = bic_encode_one (st, (unsigned char) *s)) != 0) return rc;
+    const struct bic_tl_ent *e = bsearch (&cp, bic_tl, sizeof bic_tl / sizeof bic_tl[0],
+                                          sizeof bic_tl[0], bic_tl_cmp);
+    unsigned at = !e ? 0 : st->utf8_locale ? e->utf8 : e->c;
+    /* glibc's ISO-2022-JP takes the tag characters as language tags and
+       writes '?' for them where other charsets drop them. */
+    if (st->to == CS_LIBC && st->to_kind == BIC_K_ISO2022JP && cp >= 0xE0000 && cp <= 0xE007F) at = 0;
+    if (at) {
+        const uint16_t *p = bic_tl_pool + at + 1;
+        for (unsigned k = bic_tl_pool[at]; k; k--, p += 1 + *p) {
+            if (!bic_fits (st, p + 1, *p)) continue;
+            for (unsigned i = 1; i <= *p; i++)
+                if ((rc = bic_encode_one (st, p[i])) != 0) return rc;
             return 0;
         }
+    }
     return bic_encode_one (st, '?');
 }
 

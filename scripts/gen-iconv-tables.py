@@ -5,10 +5,13 @@ The tables in loadables/common/iconv-sbcs.h and iconv-cjk.h hold glibc's
 character mappings for charsets the C library (musl) lacks or reads
 differently. They are produced by running the host's glibc converters
 through iconv(3) with ctypes; no glibc source is read or copied.
+iconv-translit.h holds glibc's //TRANSLIT replacements, read from the
+host's iconv(1) output in the C.UTF-8 and C locales.
 
     gen-iconv-tables.py sbcs CHARSET          a [256] single-byte table
     gen-iconv-tables.py jisx0212              the EUC-JP 8F R C plane
     gen-iconv-tables.py gb-reject GBK|GB2312  codes musl reads, glibc does not
+    gen-iconv-tables.py translit              the whole iconv-translit.h
     gen-iconv-tables.py check                 compare all with the headers
 
 Single-byte entries are 0xFFFF where glibc reports an illegal input
@@ -30,6 +33,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HEADERS = [os.path.join(ROOT, 'loadables', 'common', h) for h in ('iconv-sbcs.h', 'iconv-cjk.h')]
+TRANSLIT_H = os.path.join(ROOT, 'loadables', 'common', 'iconv-translit.h')
 SBCS = {'bic_mac': 'MACINTOSH', 'bic_ibm037': 'IBM037', 'bic_ibm500': 'IBM500',
         'bic_ibm1047': 'IBM1047', 'bic_ebcdic_us': 'EBCDIC-US', 'bic_cp852': 'IBM852',
         'bic_mac_uk': 'MAC-UK', 'bic_ibm273': 'IBM273'}
@@ -132,6 +136,125 @@ def header_array(name):
     sys.exit('no %s in the headers' % name)
 
 
+# //TRANSLIT targets probed. glibc tries a character's replacements in
+# order and takes the first that TO can hold; the order is recovered from
+# which one each target took. Output is read back with glibc's decoders.
+# EUC-JP writes both backslash and the yen sign as 5C, both ~ and the
+# overline as 7E, and reads 5C 7E as ASCII: an ASCII reading the ASCII
+# target did not take means the yen sign or overline (tl_probe). SHIFT_JIS,
+# which reads 5C 7E the other way, is not probed.
+TL_TARGETS = ['ISO-8859-1', 'ISO-8859-2', 'ISO-8859-15', 'CP1252', 'CP1251', 'KOI8-R', 'ISO-8859-7',
+              'CP437', 'MACINTOSH', 'GB2312', 'EUC-KR', 'BIG5', 'EUC-JP', 'ASCII']
+TL_CPS = [c for c in range(1, 0x110000) if c != 10 and not 0xD800 <= c <= 0xDFFF]
+
+
+def tl_iconv(args, data, locale='C'):
+    env = {'LC_ALL': locale, 'PATH': os.environ.get('PATH', '/usr/bin:/bin')}
+    return subprocess.run(['iconv'] + args, input=data, capture_output=True, env=env).stdout
+
+
+def tl_split(data, what):
+    lines = data.split(b'\n')[:-1]
+    if len(lines) != len(TL_CPS):
+        sys.exit('translit: %s: %d lines for %d characters' % (what, len(lines), len(TL_CPS)))
+    return lines
+
+
+def tl_direct(cs, data):
+    """Which input lines CS holds as they are (iconv -c keeps them)."""
+    return [bool(x) for x in tl_split(tl_iconv(['-c', '-f', 'UTF-8', '-t', cs], data), cs)]
+
+
+def tl_lines(cs, data, locale, direct):
+    """Each input line through CS//TRANSLIT, read back; None where CS holds it."""
+    out = tl_iconv(['-f', 'UTF-8', '-t', cs + '//TRANSLIT'], data, locale)
+    back = tl_split(tl_iconv(['-f', cs, '-t', 'UTF-8'], out), locale + ' ' + cs)
+    return [None if d else x.decode() for d, x in zip(direct, back)]
+
+
+def tl_order(c, results, holds):
+    """Replacements for code point C given {target: result}; None when none."""
+    def fits(x, cs):
+        return all(ch in holds[cs] for ch in x)
+    cands = []
+    for cs, r in results.items():
+        if r is not None and r != '?' and r not in cands:
+            cands.append(r)
+    # Each target's choice precedes every other replacement it can hold.
+    after = {x: set() for x in cands}
+    for cs, r in results.items():
+        if r in after:
+            after[r] |= {x for x in cands if x != r and fits(x, cs)}
+    order = []
+    while cands:
+        ready = [x for x in cands if not any(x in after[y] for y in cands if y != x)]
+        if not ready:
+            sys.exit('translit: no order for U+%04X' % c)
+        order.append(ready[0])
+        cands.remove(ready[0])
+    for cs, r in results.items():             # the order reproduces every target
+        if r is None:
+            continue
+        got = next((x for x in order if fits(x, cs)), None)
+        if got != (None if r == '?' else r):
+            sys.exit('translit: U+%04X %s gives %r, table %r' % (c, cs, r, got))
+    return order or None
+
+
+def tl_probe(locale, data, direct, holds):
+    out = {cs: tl_lines(cs, data, locale, direct[cs]) for cs in TL_TARGETS}
+    jis = str.maketrans('\\~', '\u00a5\u203e')
+    out['EUC-JP'] = [r.translate(jis) if r is not None and r != a and ('\\' in r or '~' in r) else r
+                     for r, a in zip(out['EUC-JP'], out['ASCII'])]
+    return {c: o for i, c in enumerate(TL_CPS)
+            if c >= 0x80 and (o := tl_order(c, {cs: out[cs][i] for cs in TL_TARGETS}, holds))}
+
+
+def translit_header():
+    data = ''.join(chr(c) + '\n' for c in TL_CPS).encode()
+    direct = {cs: tl_direct(cs, data) for cs in TL_TARGETS}
+    holds = {cs: {chr(c) for c, d in zip(TL_CPS, direct[cs]) if d} | {'\n'} for cs in TL_TARGETS}
+    utf8, clocale = tl_probe('C.UTF-8', data, direct, holds), tl_probe('C', data, direct, holds)
+    pool, at = [0], {}
+
+    def intern(order):
+        if order is None:
+            return 0
+        rec = [len(order)]
+        for x in order:
+            rec += [len(x)] + [ord(ch) for ch in x]
+        key = tuple(rec)
+        if key not in at:
+            at[key] = len(pool)
+            pool.extend(rec)
+        return at[key]
+    rows = [(c, intern(utf8.get(c)), intern(clocale.get(c))) for c in sorted(set(utf8) | set(clocale))]
+    if max(pool) > 0xFFFF or len(pool) > 0xFFFF:
+        sys.exit('translit: the pool does not fit 16 bits')
+    head = """/* iconv-translit.h - //TRANSLIT replacements for the iconv loadable, as
+ * glibc's iconv(1) makes them. Generated from the host glibc (Debian 13,
+ * glibc 2.41) by running every code point from U+0080 up through
+ * iconv -t CHARSET//TRANSLIT in the C.UTF-8 and C locales, for ISO-8859-1,
+ * -2, -7 and -15, CP1252, CP1251, KOI8-R, CP437, MACINTOSH, GB2312,
+ * EUC-KR, BIG5, EUC-JP and ASCII.
+ *
+ * bic_tl: sorted by code point; utf8 and c index bic_tl_pool for the
+ * replacements in a UTF-8 locale and in any other, 0 for none. A pool
+ * record is the number of replacements, then for each its length and code
+ * points, in glibc's order of preference: the first TO can hold is used.
+ * A replacement can be empty (combining marks in a UTF-8 locale).
+ *
+ * To regenerate or check: scripts/gen-iconv-tables.py translit, or check. */
+#ifndef BIC_TRANSLIT_H
+#define BIC_TRANSLIT_H
+
+"""
+    body = 'static const uint16_t bic_tl_pool[%d] = {\n%s\n};\n\n' % (len(pool), c_values(pool, '    ', 10))
+    body += ('static const struct bic_tl_ent { uint32_t cp; uint16_t utf8, c; } bic_tl[%d] = {\n' % len(rows)
+             + '\n'.join('    { 0x%04X, %d, %d },' % r for r in rows) + '\n};\n\n#endif\n')
+    return head + body
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ''
     if cmd == 'sbcs' and len(sys.argv) == 3:
@@ -141,6 +264,8 @@ def main():
     elif cmd == 'gb-reject' and len(sys.argv) == 3:
         v = gb_reject(sys.argv[2])
         print('[%d] = {\n%s\n};' % (len(v), c_values(v, '    ', 10)))
+    elif cmd == 'translit':
+        sys.stdout.write(translit_header())
     elif cmd == 'check':
         bad = 0
         tables = [(n, lambda c=c: sbcs(c)) for n, c in SBCS.items()]
@@ -153,6 +278,9 @@ def main():
             same = header_array(name) == gen()
             bad += not same
             print('%s  %s' % ('same' if same else 'DIFF', name))
+        same = open(TRANSLIT_H).read() == translit_header()
+        bad += not same
+        print('%s  iconv-translit.h' % ('same' if same else 'DIFF'))
         sys.exit(1 if bad else 0)
     else:
         sys.exit(__doc__)
