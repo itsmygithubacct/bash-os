@@ -752,8 +752,9 @@ btop_procps_header (const btop_sys *sys, const btop_proc *procs, int n,
         case 'Z': zomb++; break;
         default: sleep_++; break;
         }
-    printf ("Tasks: %3d total, %3d running, %3d sleeping, %3d stopped, %3d zombie\n",
-            n, run, sleep_, stop, zomb);
+    /* procps-ng names the counted entries: "Threads:" under -H (r99-a1-007). */
+    printf ("%s: %3d total, %3d running, %3d sleeping, %3d stopped, %3d zombie\n",
+            btop_threads ? "Threads" : "Tasks", n, run, sleep_, stop, zomb);
 
     /* us sy ni id wa hi si st, from proc(5) order user nice system idle
        iowait irq softirq steal. */
