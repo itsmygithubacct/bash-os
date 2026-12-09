@@ -2046,6 +2046,8 @@ typedef struct {
     const char *osc8;                   /* %o: the selected OSC 8 link's URI */
     const char *next;                   /* %x: the next file's name, or NULL */
     const char *kind;                   /* %T: "file", or "tag" with -t */
+    size_t page;                        /* lines per page, for %d/%D; 0 unknown */
+    int lines_known;                    /* LINES is known (0 for an empty input) */
 } bl_pctx;
 
 /* The value of the prompt item at P ("lt", "pb", ...), as a number, or -1
@@ -2062,15 +2064,24 @@ bl_prompt_value (const char *p, const bl_pctx *c, int *len)
                 ? (c->lines && c->bottom >= c->lines ? c->lines : c->bottom + 1)
                 : where == 'm' && c->middle ? c->middle : c->top;
     size_t byte = where == 'b' ? c->bbottom : where == 'B' ? c->bnext : c->btop;
+    /* An empty input has no lines, so no line or page numbers, and no
+       pages: %D is 0 (r99-a2-019). */
+    int empty = c->lines_known && !c->lines;
     switch (k)
     {
-    case 'l': return (long long) line;
-    case 'L': return (long long) c->lines;
+    case 'l': return empty ? -1 : (long long) line;
+    case 'L': return c->lines_known && !empty ? (long long) c->lines : -1;
     case 'b': return (long long) byte;
-    case 'B': case 's': return (long long) c->bytes;
+    case 'B': case 's': return c->lines_known ? (long long) c->bytes : -1;
     case 'p': return c->bytes ? (long long) bl_percent (byte, c->bytes) : -1;
     case 'P': return c->plines ? (long long) bl_percent (line, c->plines) : -1;
-    case 'd': case 'D': return -1;
+    /* %d/%D: the page a line is on, as less 668 counts pages of
+       screen height less one (and the header lines) lines; %D is the
+       page of the last line, 0 for an empty input (r99-a2-019). */
+    case 'd': return line && c->page && !empty ? (long long) ((line - 1) / c->page + 1) : -1;
+    case 'D':
+        if (!c->lines_known || !c->page) return -1;
+        return c->lines ? (long long) ((c->lines - 1) / c->page + 1) : 0;
     case 'i': return c->index + 1;
     case 'm': return c->count;
     }
@@ -2116,6 +2127,9 @@ bl_prompt_eval (const char *fmt, const bl_pctx *c, char *out, size_t sz)
             case 'n': truth = c->first; break;
             case 'x': truth = c->next != NULL; break;
             case 'm': truth = c->count > 1; break;
+            /* ?L and ?D: the input's end is known (also when it is
+               empty), as in less 668. */
+            case 'L': case 'D': truth = c->lines_known; break;
             default: truth = bl_prompt_value (p, c, &len) > 0; break;
             }
             p += *p ? len : 0;
@@ -4006,9 +4020,16 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            the last line ends with a newline. */
         if (pc.lines)
             pc.plines = pc.lines + (ls->len[ls->n - 1] && ls->v[ls->n - 1][ls->len[ls->n - 1] - 1] == '\n');
+        pc.lines_known = !manual[0] || end_known;
+        pc.page = rows > (int) hdr ? (size_t) rows - hdr : 0;
         /* %lm: the line in the middle of the screen (r77-a2-012). */
         size_t mid = top + (size_t) (rows - 1) / 2;
         pc.middle = ls->n ? (mid < ls->n ? mid : ls->n - 1) + 1 : 0;
+        /* With --header, less 668 counts the top and middle lines from
+           the screen's first row, the header rows taken off the line
+           below them (r99-a2-019: %lt, %dt and %dm). */
+        if (hdr && pc.top > hdr) pc.top -= hdr;
+        if (hdr && pc.middle > hdr) pc.middle -= hdr;
         pc.next = files->index + 1 < files->count ? files->names[files->index + 1] : NULL;
         /* The prompt -P gave for the current -m/-M setting (r77-a2-003). */
         const char *custom = o->prompt == 'M' ? o->prompt_M : o->prompt == 'm' ? o->prompt_m

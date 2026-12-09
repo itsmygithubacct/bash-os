@@ -207,6 +207,7 @@ check 'less ^S with flow control off, R reload, --follow-name, --quotes (r94-a2-
 check 'less prompt wider than the terminal stays on one row, -m/-M with several files, saved file positions (r97-a2-004, r97-c-001, r97-c-004)' python3 tests/less-prompt-width.py out/bash
 check 'less display options: --header columns and first line, --proc-X, --modelines, --status-col-width, --mouse, -+X -!X -^PX, --redraw-on-quit, --search-options=R (r93-a2, r94-a2)' python3 tests/less-options-display.py out/bash
 check 'less session commands: quote-quote, ^K and multi-file search, ESC-m, ESC-G, --name, =, J/K/Y, N:n, :e # and lists, t/T tags, match shift, header numbers, log file, -F binary, LESS_LINES, binary lesskey, ^W/^F searches, ESC-n/ESC-N, -j with g and %, brackets, M, +CMD, --show-preproc-errors, % and # in !, #line-edit, OSC 8 links, --lesskey-content, E and ^X^V, start and end marks, ^X^X, ^G (r91-a2, r92-a2, r93-a2, r94-a2)' python3 tests/less-session-commands.py out/bash
+check 'less %d and %D page numbers, ?d and ?D, with --header and for an empty file (r99-a2-019)' python3 tests/less-page-prompt.py out/bash
 check 'background FIFO redirection releases the exec handshake' bash tests/async-fifo-redirect.sh out/bash
 check 'background command with a substitution does not hold the shell (r99-a3-005)' bash tests/async-subst-release.sh out/bash
 check 'background command keeps a user fd on the exec handshake number (r99-a3-005)' bash tests/async-handshake-fd.sh out/bash
