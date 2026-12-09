@@ -3,7 +3,7 @@
 """The less prompt escapes %d and %D (page number and number of pages)
 and the ?d and ?D conditions, as less 668 counts them (r99-a2-019): pages
 of the screen height less one line, and less the --header lines; %D is 0
-for an empty file.
+for an empty file and ? for piped input whose end has not been read.
 
 Each case runs less from the bash-os binary (with an empty PATH, so the
 builtin is used) on a 40x10 pseudo-terminal; the expected prompts are
@@ -190,6 +190,11 @@ class LessPagePrompt(unittest.TestCase):
 
     def test_empty_file_has_no_pages(self):
         self.assertEqual(self.prompt(f"{PROMPT} e"), "?/0 ?/? (nod) (D)")
+
+    def test_pipe_has_no_page_count_until_its_end(self):
+        pipe = "for ((i = 1; i <= 100; i++)); do echo $i; done | less "
+        self.assertEqual(self.prompt(None, command=pipe + PROMPT), "1/? 1/2 (d) (noD)")
+        self.assertEqual(self.prompt(None, ["G"], command=pipe + PROMPT), "11/12 12/12 (d) (D)")
 
 
 if __name__ == "__main__":

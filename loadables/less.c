@@ -230,6 +230,112 @@ bl_copy_stream (FILE *f)
     }
 }
 
+/* Piped standard input is read as less pages through it, as in less
+   668 (r99-a2-018): the first screen shows without waiting for the end
+   of the input, which may never come (yes | less, tail -f log | less).
+   BL_PENDING_FD is the input still to be read, -1 once it has ended;
+   bytes read past the last whole line wait in BL_PENDING_BUF. */
+static int bl_pending_fd = -1;
+static char *bl_pending_buf;
+static size_t bl_pending_off, bl_pending_len, bl_pending_cap;
+
+static void
+bl_pending_end (void)
+{
+    free (bl_pending_buf);
+    bl_pending_buf = NULL;
+    bl_pending_off = bl_pending_len = bl_pending_cap = 0;
+    bl_pending_fd = -1;
+}
+
+/* Read the pending input until LS has WANT lines, the input ends or an
+   interrupt comes (the interrupt stays set, so the command in progress
+   uses what was read, as less 668's ABORT_SIGS does); without CAN_READ
+   only the lines already read ahead are taken. -1 on an error. */
+static int
+bl_fill_from (bl_lines *ls, size_t want, int can_read)
+{
+    while (bl_pending_fd >= 0 && ls->n < want && !bl_intr)
+    {
+        size_t avail = bl_pending_len - bl_pending_off;
+        char *at = bl_pending_buf + bl_pending_off;
+        char *nl = avail ? memchr (at, '\n', avail) : NULL;
+        if (nl)
+        {
+            size_t n = (size_t) (nl - at) + 1;
+            if (bl_lines_push (ls, at, n) < 0) return -1;
+            bl_pending_off += n;
+            continue;
+        }
+        if (!can_read) break;
+        if (bl_pending_off)
+        {
+            memmove (bl_pending_buf, at, avail);
+            bl_pending_off = 0;
+            bl_pending_len = avail;
+        }
+        if (bl_pending_cap - bl_pending_len < 65536)
+        {
+            size_t nc = bl_pending_len + 65536;
+            char *nb = realloc (bl_pending_buf, nc);
+            if (!nb) return -1;
+            bl_pending_buf = nb;
+            bl_pending_cap = nc;
+        }
+        ssize_t got = read (bl_pending_fd, bl_pending_buf + bl_pending_len, 65536);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0)
+        {
+            /* The end of the input: a last line without a newline too. */
+            int bad = got < 0 || (bl_pending_len
+                                  && bl_lines_push (ls, bl_pending_buf, bl_pending_len) < 0);
+            bl_pending_end ();
+            return bad ? -1 : 0;
+        }
+        bl_pending_len += (size_t) got;
+    }
+    return 0;
+}
+
+static int
+bl_fill (bl_lines *ls, size_t want)
+{
+    return bl_fill_from (ls, want, 1);
+}
+
+/* Read all of the pending input into LS; once it has ended, *OPEN is
+   cleared, as the end of the input is then known. */
+static int
+bl_fill_all (bl_lines *ls, int *open)
+{
+    int rc = bl_fill (ls, SIZE_MAX);
+    if (bl_pending_fd < 0) *open = 0;
+    return rc;
+}
+
+/* Copy the rest of the pending input to standard output unchanged. */
+static int
+bl_pending_drain (void)
+{
+    if (bl_pending_fd < 0) return 0;
+    if (bl_pending_len > bl_pending_off
+        && fwrite (bl_pending_buf + bl_pending_off, 1, bl_pending_len - bl_pending_off, stdout)
+           != bl_pending_len - bl_pending_off)
+    { bl_pending_end (); return -1; }
+    char buf[65536];
+    int rc = 0;
+    for (;;)
+    {
+        ssize_t got = read (bl_pending_fd, buf, sizeof buf);
+        if (got < 0 && errno == EINTR) { if (bl_intr) break; continue; }
+        if (got < 0) { rc = -1; break; }
+        if (got == 0) break;
+        if (fwrite (buf, 1, (size_t) got, stdout) != (size_t) got) { rc = -1; break; }
+    }
+    bl_pending_end ();
+    return rc;
+}
+
 static void
 bl_close_input (void *arg)
 {
@@ -1590,6 +1696,32 @@ bl_search_wrap (const bl_lines *ls, const bl_less_opts *o, const char *pat, int 
     return 1;
 }
 
+/* Before a search through piped input that is still being read: read
+   on until the search finds its match, or to the end, as less 668 reads
+   only as far as its search goes (r99-a2-018). Each round reads as many
+   lines again as there are, so the lines are searched about twice in
+   all. A backward search uses what has been read, unless it may wrap
+   round to the end. */
+static int
+bl_fill_search (bl_lines *ls, const bl_less_opts *o, const char *pat, int reverse, int wrap,
+                int repeat, size_t top, size_t shown, size_t at, size_t count, int *open)
+{
+    if (bl_pending_fd < 0) return 0;
+    if (wrap) return bl_fill_all (ls, open);
+    if (reverse) return 0;
+    for (;;)
+    {
+        size_t hit, had = ls->n;
+        if (bl_search (ls, o, pat, 0, repeat, top, shown, at, count, &hit)) return 0;
+        if (bl_fill (ls, had + (had > 4096 ? had : 4096)) < 0) return -1;
+        if (ls->n == had)
+        {
+            if (bl_pending_fd < 0) *open = 0;
+            return 0;
+        }
+    }
+}
+
 /* Search history, as less keeps it in its history file (a4-113). */
 #define BL_HIST_MAX 100
 static char *bl_hist[BL_HIST_MAX];
@@ -2553,7 +2685,7 @@ bl_files_open_error (bl_files *f, const char *path, char *buf, size_t sz)
    bytes read. Written to BUF, which is returned. */
 static const char *
 bl_file_info (char *buf, size_t sz, const bl_lines *ls, size_t top, int rows,
-              const char *name, const bl_files *files, const bl_less_opts *o)
+              const char *name, const bl_files *files, const bl_less_opts *o, int whole)
 {
     size_t end = ls->n - top > (size_t) rows ? top + rows : ls->n;
     size_t bytes = bl_bytes (ls, end), total = bl_bytes (ls, ls->n);
@@ -2564,7 +2696,13 @@ bl_file_info (char *buf, size_t sz, const bl_lines *ls, size_t top, int rows,
         snprintf (which, sizeof which, " (tag %d of %d)", o->tag_index + 1, o->tag_count);
     else if (files->count > 1)
         snprintf (which, sizeof which, " (file %d of %d)", files->index + 1, files->count);
-    /* Standard input has no name here, as in less 668. */
+    /* Standard input has no name here, as in less 668. Piped input
+       whose end less has not reached has no line count or size yet. */
+    if (!whole)
+        snprintf (buf, sz, "%s%s%slines %zu-%zu byte %zu  (press RETURN)",
+                  name ? name : "", name ? which : which + (which[0] == ' '), which[0] || name ? " " : "",
+                  top + 1, end, bytes);
+    else
     snprintf (buf, sz, "%s%s%slines %zu-%zu/%zu byte %zu/%zu %s  (press RETURN)",
               name ? name : "", name ? which : which + (which[0] == ' '), which[0] || name ? " " : "",
               top + 1, end, ls->n, bytes, total, pct);
@@ -3721,6 +3859,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     {
         for (size_t i = 0; i < ls->n; i++)
             fwrite (ls->v[i], 1, ls->len[i], stdout);
+        if (ls == file) bl_pending_drain ();
         return EXECUTION_SUCCESS;
     }
 
@@ -3874,6 +4013,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     int have_winch = 0, have_cont = 0;
     int first_prompt = 1;
     int ends_seen = 0, end_known = 0;
+    /* Piped input whose end less has not reached: its length is not
+       known, even when reading ahead found the end (r99-a2-018). */
+    int input_open = bl_pending_fd >= 0, past_end = 0;
     size_t shown = 0;
     cols = bl_term_cols ();
 
@@ -3911,6 +4053,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 top = ls->n - 1;
             bl_resize_seen = 0;
         }
+        /* Enough of piped input for this page and the line below it. */
+        if (bl_pending_fd >= 0 && ls == file && bl_fill (file, top + (size_t) rows + 1) < 0)
+            break;
         /* --header=N keeps the first lines at the top; the page below
            them starts at TOP (a4-103). */
         size_t hstart = o->header_start < ls->n ? o->header_start : ls->n;
@@ -3989,6 +4134,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             for (int r = used; r < rows; ++r) puts ("~");
         fflush (stdout);
         int at_end = top + shown >= ls->n;
+        /* less 668 learns where piped input ends only once it reads past
+           the bottom line: a full page that ends with the last line is
+           not yet at the end, until a forward command finds it is. */
+        if (at_end && input_open && ls == file && used >= rows && !past_end) at_end = 0;
         /* -E leaves at the first end of the input, -e at the second. */
         if (at_end && o->eof_quit == 2) break;
         int prompt_row = 24;
@@ -4006,21 +4155,24 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* man's page comes through a pipe: less learns its length at
            its end, and never its size. */
         if (at_end) end_known = 1;
+        if (at_end && bl_pending_fd < 0) input_open = 0;
         /* After :n, :p, :x or :d could not open a file less 668 opens
            the shown one again, so its prompt names it again (r98-a2-003),
            once the keys waiting to run have run. */
         if (reopened && !notice && !notice_next && !bl_unget_n)
             first_prompt = 1, reopened = 0;
-        bl_pctx pc = { name, top + 1, top + shown, !manual[0] || end_known ? ls->n : 0,
+        /* Piped input not read to its end has no known length yet. */
+        int input_whole = !input_open || ls != file;
+        bl_pctx pc = { name, top + 1, top + shown, input_whole && (!manual[0] || end_known) ? ls->n : 0,
                        bl_bytes (ls, top), bl_bytes (ls, top + shown - (shown > 0)),
-                       manual[0] ? 0 : bl_bytes (ls, ls->n), at_end,
+                       manual[0] || !input_whole ? 0 : bl_bytes (ls, ls->n), at_end,
                        files->index, files->count, first_prompt,
                        bl_bytes (ls, top + shown), 0 };
         /* less numbers the end of the input as a line of its own when
            the last line ends with a newline. */
         if (pc.lines)
             pc.plines = pc.lines + (ls->len[ls->n - 1] && ls->v[ls->n - 1][ls->len[ls->n - 1] - 1] == '\n');
-        pc.lines_known = !manual[0] || end_known;
+        pc.lines_known = input_whole && (!manual[0] || end_known);
         pc.page = rows > (int) hdr ? (size_t) rows - hdr : 0;
         /* %lm: the line in the middle of the screen (r77-a2-012). */
         size_t mid = top + (size_t) (rows - 1) / 2;
@@ -4068,7 +4220,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                           "?pB %%pB\\%%.. (press h for help or q to quit)", manual);
             bl_prompt_eval (custom ? custom : fmt, &pc, row, sizeof row);
         }
-        else if (o->tag_count > 1 || files->count > 1) {
+        else if (o->tag_count > 1 || files->count > 1 || (!input_whole && o->prompt)) {
             /* Several files or tags: less 668's default prompts, which
                add "(file N of M)" on a file's first prompt and "- Next:"
                at its end, and keep the -m/-M fields (r97-c-001). */
@@ -4226,6 +4378,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         size_t count = 0;
         int numbered = 0, force = 0, cross = 0;
         int brac_open = 0, brac_close = 0, brac_fwd = 0;   /* ESC-^F, ESC-^B */
+        int read_end = 0;   /* ESC-G: the end of what was read so far */
         while (c >= '0' && c <= '9') {
             numbered = 1;
             if (count <= (SIZE_MAX - 9) / 10) count = count * 10 + c - '0';
@@ -4268,9 +4421,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                from an Alt/Meta key (r78-a2-014). */
             else if (c == '<') { c = 'g'; break; }
             else if (c == '>') { c = 'G'; break; }
-            /* ESC-G: G at the last line read so far; the whole input is
-               read before the first page, so that is the end. */
-            else if (c == 'G') break;
+            /* ESC-G: G at the last line read so far. */
+            else if (c == 'G') { read_end = 1; break; }
             /* ESC-{ goes back to the first column; ESC-} scrolls so the
                end of the longest line on the screen is at the right edge. */
             else if (c == '{') { bl_shift = 0; continue; }
@@ -4391,9 +4543,33 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            (r92-a2-001). */
         if (c == 'J') force = 1;
         if (c == 'K' || c == 'Y') c = 'k';
+        /* Piped input still being read: what this command moves over,
+           and all of it for the commands that need the end (G, %, &,
+           s, brackets); :, /, ?, n and N read it once they have their
+           argument. An interrupt stops the reading (r99-a2-018). */
+        if (bl_pending_fd >= 0 && ls == file)
+        {
+            int all = !read_end && ((c > 0 && c < 128 && strchr ("G>%p&s{}()[]", c)) || c == 0x0f);
+            size_t base = count > top ? count : top;
+            /* ESC-G: the end of the lines read so far. */
+            if (read_end ? bl_fill_from (file, SIZE_MAX, 0) < 0
+                : all ? bl_fill_all (file, &input_open) < 0
+                : bl_fill (file, count > SIZE_MAX / 4 ? SIZE_MAX : base + count + 3 * (size_t) rows + 2) < 0)
+                break;
+            if (all && bl_intr && bl_pending_fd >= 0)
+            {
+                /* An interrupt before the end was read cancels the
+                   command; G says so, as less 668 does. */
+                bl_intr = 0;
+                bl_intr_hits++;
+                if (c == 'G' || c == '>') notice = "Cannot seek to end of file  (press RETURN)";
+                continue;
+            }
+        }
         int forward = (c > 0 && c < 128 && strchr (" fjzedJ", c)) || c == 6 || c == 5 || c == 14 || c == 4 || c == 22;
         int scroll = forward || c == 'b' || c == 'w' || c == 2 || c == 'k' || c == 'u' || c == 21
                      || c == 'y' || c == 25 || c == 16;
+        if (forward && input_open && top + shown >= file->n) past_end = 1;
         if (fresh && scroll) continue;
         fresh = 0;
         if (forward && at_end && o->eof_quit == 1 && ++ends_seen >= 1) break;
@@ -4516,7 +4692,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             notice = info;
         }
         else if (c == '=')
-            notice = bl_file_info (info, sizeof info, ls, top, rows, name, files, o);
+            notice = bl_file_info (info, sizeof info, ls, top, rows, name, files, o, input_whole);
         else if (c == 0x0f) {
             /* OSC 8 hyperlinks, as in less 668 (r93-a2-014): ^O^N (^On)
                and ^O^P (^Op) select the N-th next and previous link, from
@@ -4758,9 +4934,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int next = files->index;
             if (sub == 'q' || sub == 'Q') break;
             if (sub == 'f') {
-                notice = bl_file_info (info, sizeof info, ls, top, rows, name, files, o);
+                notice = bl_file_info (info, sizeof info, ls, top, rows, name, files, o, input_whole);
                 continue;
             }
+            if (ls == file && bl_fill_all (file, &input_open) < 0) break;
             if (sub == 't') {
                 /* :t TAG: the file and line the tags file gives for TAG. */
                 char tag[256];
@@ -5038,6 +5215,24 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int repeat = pr == 0 && !bare[0] && last_pat[0];
             if (repeat)
                 snprintf (bare, sizeof bare, "%s", last_pat);
+            if (pr == 0 && bare[0] && !keep && ls == file && bl_pending_fd >= 0)
+            {
+                /* ^F searching back starts at the last line. */
+                int wraps = (repeat ? last_wrap : (more & BL_SRCH_WRAP) != 0)
+                            || (c == '?' && (more & BL_SRCH_FIRST));
+                if (bl_fill_search (file, o, bare, c == '?', wraps || (more & BL_SRCH_FIRST), repeat,
+                                    top, shown, top + bl_jump_off (o, rows), numbered ? count : 1,
+                                    &input_open) < 0)
+                    break;
+                if (bl_intr)
+                {
+                    /* An interrupt cancels the search, as in less 668. */
+                    bl_intr = 0;
+                    bl_intr_hits++;
+                    if (have_termios) tcsetattr (tty, TCSANOW, &raw);
+                    continue;
+                }
+            }
             if (pr == 0 && bare[0])
             {
                 strncpy (last_pat, bare, sizeof last_pat - 1);
@@ -5092,6 +5287,15 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int rev = (c == 'N') ? !last_reverse : last_reverse;
             size_t hit = top, tl = bl_jump_off (o, rows);
             size_t at = found != SIZE_MAX && found >= top && found <= top + tl ? found : top + tl;
+            if (ls == file && bl_fill_search (file, o, last_pat, rev, last_wrap, 1, top, shown, at,
+                                              numbered ? count : 1, &input_open) < 0)
+                break;
+            if (bl_intr && bl_pending_fd >= 0)
+            {
+                bl_intr = 0;
+                bl_intr_hits++;
+                continue;
+            }
             int other, wrapped = 0;
             if (bl_search_wrap (ls, o, last_pat, rev, 1, top, shown, at,
                                 numbered ? count : 1, &hit, last_wrap, &wrapped))
@@ -6193,7 +6397,22 @@ less_builtin (WORD_LIST *list)
                 bl_lines_free (&ls);
                 continue;
             }
-            if (!pages.count && bl_read_stream (stdin, &ls) < 0) {
+            /* A pipe is read as the pages need it (r99-a2-018), unless
+               an option needs all of it first: -o logs it, -s squeezes
+               it, and +G, +N, +N%, -p and +F start at its end or in it. */
+            struct stat in_st;
+            int lazy = !pages.count && !o.logfile && !o.squeeze && !o.start_end && o.start_line <= 0
+                       && o.start_pct <= 0 && !o.pattern && !o.follow
+                       && fstat (STDIN_FILENO, &in_st) == 0 && !S_ISREG (in_st.st_mode);
+            if (lazy)
+            {
+                bl_pending_end ();
+                bl_pending_fd = STDIN_FILENO;
+                size_t want = (size_t) (o.rows > 0 ? o.rows : 1) + 1;
+                if (o.modelines > 0 && (size_t) o.modelines > want) want = (size_t) o.modelines;
+                if (bl_fill (&ls, want) < 0) { bl_pending_end (); rc = EXECUTION_FAILURE; break; }
+            }
+            else if (!pages.count && bl_read_stream (stdin, &ls) < 0) {
                 rc = EXECUTION_FAILURE;
                 break;
             }
@@ -6254,6 +6473,7 @@ less_builtin (WORD_LIST *list)
             }
             else free (viewed);
             if (stream) fclose (stream);
+            bl_pending_end ();
             bl_lines_free (&ls);
             if (o.intr_quit) { rc = 2; break; }   /* -K */
             if (!again) break;

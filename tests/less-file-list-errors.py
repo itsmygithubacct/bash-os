@@ -282,8 +282,10 @@ class LessFileListErrors(unittest.TestCase):
             self.assertIn(f"f{count} lines 1-23/100", page, command)
         page, _ = run_less("less -X f nosuch nosuch g", [":n", "\r", "="], self.root)
         self.assertIn("g (file 2 of 2) lines 1-5/5", page)
+        # Piped input has no known length until its end is read
+        # (r99-a2-018), as in less 668.
         page, _ = run_less("less f f | less -X", ["="], self.root)
-        self.assertIn("lines 1-23/100", page)
+        self.assertIn("lines 1-23 byte 175", page)
 
     # A file named twice keeps the first place under the shortest of its
     # names, the first of those, as less 668 adopts a shorter name.
