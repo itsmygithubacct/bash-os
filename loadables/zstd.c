@@ -945,6 +945,15 @@ zs_show_cparams (const char *name, int level, size_t dict_size)
            (unsigned) cp.strategy);
 }
 
+/* -o or -D as the last word: zstd's message and status, before anything
+   is read or written (r99-a6-008). */
+static int
+zs_missing_argument (void)
+{
+  fprintf (stderr, "error: missing command argument \n");
+  return EXECUTION_FAILURE;
+}
+
 /* -T/-B take an optional count in the same word: digits, then K or M, then
    an optional i and B. The next word is never the count, so -9T2c is a
    count of 2 followed by -c, and -Tc is -c with the default count. */
@@ -1147,7 +1156,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           case 'D':
             if (p[1]) dict_file = p + 1;
             else if (l->next) { l = l->next; dict_file = l->word->word; }
-            else { builtin_error ("-D: option requires an argument"); builtin_usage (); return EX_USAGE; }
+            else return zs_missing_argument ();
             zs_prefix = 0; done = 1; break;
           case 't': o.test = 1; break;
           case 'l': list_mode = 1; break;
@@ -1159,7 +1168,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           case 'o':
             if (p[1]) o.outname = p + 1;
             else if (l->next) { l = l->next; o.outname = l->word->word; }
-            else { builtin_error ("-o: option requires an argument"); builtin_usage (); return EX_USAGE; }
+            else return zs_missing_argument ();
             o.to_stdout = 0;
             done = 1; break;
           default: builtin_error ("-%c: invalid option", *p); builtin_usage (); return EX_USAGE;
