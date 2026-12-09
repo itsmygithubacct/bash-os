@@ -32,6 +32,7 @@
  * OpenDocument, EPUB and Office Open XML documents, Android packages and
  * JARs in Zip archives,
  * file 5.46's header fields for BMP, WAVE, Java class and MIDI files,
+ * MPEG audio and AAC ADTS frame headers,
  * JSON (heuristic), XML, XHTML, XML sitemap, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
  * rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
  * TeX and LaTeX, SVG, gettext catalogues, mail and news, Python, PHP,
@@ -962,6 +963,15 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
         if (looks_text && bf_weak_sig (s->magic, s->len)) continue;
         if (memcmp (probe + s->offset, s->magic, (size_t) s->len) == 0)
             return s->desc;
+    }
+
+    /* animation: MPEG audio frame headers and AAC ADTS. The layer III v1
+       rule names nothing for a free or bad bit rate. */
+    if (n >= 2 && probe[0] == 0xff) {
+        unsigned w = probe[1] & 0xfe;
+        if (w == 0xfa ? n >= 3 && (probe[2] & 0xf0) && (probe[2] & 0xf0) != 0xf0
+            : w == 0xfc || w == 0xf2 || w == 0xf4 || w == 0xf6 || w == 0xe2 || (probe[1] & 0xf6) == 0xf0)
+            return "MPEG ADTS";
     }
 
     /* LZMA-alone (.lzma, xz --format=lzma), Magdir/compress: properties
@@ -3046,6 +3056,54 @@ bf_media_unnamed (const unsigned char *p, size_t n, const char *desc)
     return !strcmp (desc, "Java class data") && n >= 8 && bf_be32 (p + 4) <= 30;
 }
 
+/* animation: an MPEG audio frame header or AAC ADTS header, as file 5.46's
+   rules print it, each field only when the file has its bytes. */
+static void
+bf_mpeg_adts (const unsigned char *p, size_t n, bf_result *r)
+{
+    static const struct { unsigned char b1; const char *name; unsigned short kbps[14]; const char *khz[3]; int pad; } v[] = {
+        { 0xfa, "layer III, v1", { 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 },
+          { "44.1", "48", "32" }, 0 },
+        { 0xfc, "layer II, v1", { 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384 },
+          { "44.1", "48", "32" }, 1 },
+        { 0xf2, "layer III, v2", { 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 },
+          { "22.05", "24", "16" }, 1 },
+        { 0xf4, "layer II, v2", { 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 },
+          { "22.05", "24", "16" }, 1 },
+        { 0xf6, "layer I, v2", { 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256 },
+          { "22.05", "24", "16" }, 1 },
+        { 0xe2, "layer III,  v2.5", { 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 },
+          { "11.025", "12", "8" }, 1 },
+    };
+    static const char *const mode[] = { "Stereo", "JntStereo", "2x Monaural", "Monaural" };
+    if ((p[1] & 0xf6) == 0xf0) {
+        static const char *const aac_khz[] = { "96", "88.2", "64", "48", "44.1", "32", "24", "22.05",
+                                               "16", "12", "11.025", "8" };
+        static const char *const prof[] = { "Main", "LC", "SSR", NULL };
+        static const char *const ch[] = { NULL, "monaural", "stereo", "stereo + center",
+                                          "stereo+center+LFE", "surround", "surround + LFE", "surround + side" };
+        snprintf (r->desc, sizeof r->desc, "MPEG ADTS, AAC, %s", p[1] & 0x08 ? "v2" : "v4");
+        r->mime = "audio/x-hx-aac-adts";
+        if (n < 3) return;
+        if (!(p[1] & 0x08) && (p[2] & 0xc0) == 0xc0) BF_ADD (r, " LTP");
+        if (prof[p[2] >> 6]) BF_ADD (r, " %s", prof[p[2] >> 6]);
+        if (((p[2] & 0x3c) >> 2) < 12) BF_ADD (r, ", %s kHz", aac_khz[(p[2] & 0x3c) >> 2]);
+        if (n >= 4 && ch[(bf_be16 (p + 2) & 0x1c0) >> 6]) BF_ADD (r, ", %s", ch[(bf_be16 (p + 2) & 0x1c0) >> 6]);
+        return;
+    }
+    for (size_t k = 0; k < sizeof v / sizeof v[0]; k++) {
+        if ((p[1] & 0xfe) != v[k].b1) continue;
+        snprintf (r->desc, sizeof r->desc, "MPEG ADTS, %s", v[k].name);
+        r->mime = "audio/mpeg";
+        if (n < 3) return;
+        unsigned rate = p[2] >> 4, hz = (p[2] & 0x0c) >> 2;
+        if (rate >= 1 && rate <= 14) BF_ADD (r, v[k].pad ? ", %3u kbps" : ", %u kbps", v[k].kbps[rate - 1]);
+        if (hz < 3) BF_ADD (r, ", %s kHz", v[k].khz[hz]);
+        if (n >= 4) BF_ADD (r, ", %s", mode[p[3] >> 6]);
+        return;
+    }
+}
+
 /* Header fields file 5.46 decodes for BMP, WAVE, Java class and MIDI
    files that the curated table named DESC. */
 static int
@@ -3132,6 +3190,10 @@ bf_media_details (const unsigned char *p, size_t n, const char *desc, bf_result 
         else if (v == 0x34) BF_ADD (r, " (Java 1.8)");
         else if (v >= 0x35 && v <= 0x46) BF_ADD (r, " (Java SE %lu)", v - 0x2c);
         r->mime = "application/x-java-applet";
+        return 1;
+    }
+    if (!strcmp (desc, "MPEG ADTS")) {
+        bf_mpeg_adts (p, n, r);
         return 1;
     }
     if (!strcmp (desc, "Standard MIDI data")) {
