@@ -1059,12 +1059,17 @@ dd_builtin (WORD_LIST *list)
         else          ipart++;
         bytes_in += r;
 
-        /* conv ordering matches GNU dd: case-fold first, then sync-pad the
-           short block, then swab the (possibly padded) block. With
-           conv=block/unblock (reblock active) the case-folded bytes feed the
-           record reblocker, which owns the output framing — sync/swab byte
-           framing doesn't compose with record reblocking, so they're skipped
-           on that path (matching GNU's translate-then-reblock pipeline). */
+        /* conv ordering matches GNU dd: sync-pad the short block, then
+           translate (case-fold / charset), then swab the (possibly padded)
+           block. conv=sync pads with NULs, or with spaces when
+           conv=block/unblock is active (POSIX; the pad spaces form trailing
+           records, and are translated like input, e.g. to EBCDIC). With
+           reblock active the translated bytes feed the record reblocker,
+           which owns the output framing; swab framing is skipped there. */
+        if ((conv & DDC_SYNC) && r < ibs) {
+            memset (ibuf + r, reblock ? ' ' : 0, (size_t) (ibs - r));
+            r = (ssize_t) ibs;
+        }
         if (translate)
             for (ssize_t k = 0; k < r; k++)
                 ibuf[k] = xlate[ibuf[k]];
@@ -1079,12 +1084,6 @@ dd_builtin (WORD_LIST *list)
                 wlen = dd_unblock_stream (ibuf, (size_t) r, rebuf, &rbstate);
             wbuf = rebuf;
         } else {
-            /* conv=sync: pad partial input blocks with NUL up to ibs. */
-            if ((conv & DDC_SYNC) && r < ibs) {
-                memset (ibuf + r, 0, (size_t) (ibs - r));
-                r = (ssize_t) ibs;
-                wlen = (size_t) r;
-            }
             /* Select the write source. conv=swab streams through the global
                carry buffer; the produced length can differ from r by one
                byte (a held carry consumed from a previous block). */

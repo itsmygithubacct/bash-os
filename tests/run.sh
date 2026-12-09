@@ -297,6 +297,7 @@ check 'date ignores an ordinal day of the week next to a calendar date (r99-a1-0
 check 'date refuses two output formats (r99-a1-003)' bash tests/r99-a1-003.sh out/bash
 check 'date --debug notes how the date string was read (r99-a1-002)' bash tests/r99-a1-002.sh out/bash
 check 'a trapped signal does not interrupt a utility builtin (r99-a3-006)' bash tests/r99-a3-006.sh out/bash
+check 'dd conv=sync pads with spaces under block/unblock (r99-a3-001)' bash tests/r99-a3-001.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"
