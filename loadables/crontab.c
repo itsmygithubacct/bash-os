@@ -494,6 +494,27 @@ bct_stdin_copy (char *tmp, size_t size)
     return 0;
 }
 
+/* Ask before -r -i removes a table. The prompt is flushed before the
+   reply is read, and the reply is read from descriptor 0 one byte at a
+   time, so a builtin's redirections ("crontab -ri <answer 2>log") see the
+   prompt and the answer in order and stdio keeps no stale input or EOF
+   state between calls. */
+static int
+bct_confirm_remove (const char *user)
+{
+    fprintf (stderr, "Remove %s's crontab? (y/N) ", user);
+    fflush (stderr);
+    char c, first = 0;
+    int got = 0;
+    for (;;) {
+        ssize_t n = read (0, &c, 1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0 || c == '\n') break;
+        if (!got++) first = c;
+    }
+    return got && tolower ((unsigned char) first) == 'y';
+}
+
 static const char *bct_helper (void);
 static int bct_list_helper (const char *helper, const char *user);
 static int bct_install_helper (const char *helper, const char *src);
@@ -519,26 +540,49 @@ crontab_builtin (WORD_LIST *list)
     }
     int dry_run = 0, interactive = 0;
     arg = NULL;
+    /* Single-letter options may be clustered as with getopt(3) ("-il",
+       "-ri", "-uNAME", "-iu NAME"), as cron 3.0pl1's crontab accepts them
+       (r99-a1-005). The operation (-l, -e, -r) is kept as "-l" etc. in arg;
+       "-" and words not starting with '-' are the file operand. */
     for (; list; list = list->next) {
         const char *word = list->word->word;
-        if (!strcmp (word, "-u")) {
-            if (!(list = list->next)) { builtin_error ("-u needs a user"); return EXECUTION_FAILURE; }
-            struct passwd *pw = getpwnam (list->word->word);
-            if (!pw || (getuid () && pw->pw_uid != getuid ())) {
-                builtin_error ("must be privileged to use -u for another user");
+        if (word[0] != '-' || !word[1]) {
+            if (arg) { builtin_error ("unexpected extra argument"); return EXECUTION_FAILURE; }
+            arg = word;
+            continue;
+        }
+        if (word[1] == '-') {
+            builtin_error ("unknown option: %s", word);
+            return EXECUTION_FAILURE;
+        }
+        for (const char *c = word + 1; *c; c++) {
+            if (*c == 'u') {
+                const char *name = c + 1;
+                if (!*name) {
+                    if (!list->next) { builtin_error ("-u needs a user"); return EXECUTION_FAILURE; }
+                    list = list->next;
+                    name = list->word->word;
+                }
+                struct passwd *pw = getpwnam (name);
+                if (!pw || (getuid () && pw->pw_uid != getuid ())) {
+                    builtin_error ("must be privileged to use -u for another user");
+                    return EXECUTION_FAILURE;
+                }
+                user = name;
+                break;
+            } else if (*c == 'i') interactive = 1;
+            else if (*c == 'n') dry_run = 1;
+            else if (*c == 'l' || *c == 'e' || *c == 'r') {
+                const char *op = *c == 'l' ? "-l" : *c == 'e' ? "-e" : "-r";
+                if (arg) { builtin_error ("unexpected extra argument"); return EXECUTION_FAILURE; }
+                arg = op;
+            } else {
+                builtin_error ("unknown option: -%c", *c);
                 return EXECUTION_FAILURE;
             }
-            user = list->word->word;
-        } else if (!strcmp (word, "-i")) interactive = 1;
-        else if (!strcmp (word, "-n")) dry_run = 1;
-        else if (!arg) arg = word;
-        else { builtin_error ("unexpected extra argument"); return EXECUTION_FAILURE; }
+        }
     }
     if (!arg) { builtin_error ("missing operation or file"); return EXECUTION_FAILURE; }
-    if (arg[0] == '-' && arg[1] && strcmp (arg, "-l") && strcmp (arg, "-r") && strcmp (arg, "-e")) {
-        builtin_error ("unknown option: %s", arg);
-        return EXECUTION_FAILURE;
-    }
     if (dry_run && arg[0] == '-' && arg[1]) {
         builtin_error ("-n requires a file or standard input");
         return EXECUTION_FAILURE;
@@ -571,9 +615,7 @@ crontab_builtin (WORD_LIST *list)
         if (helper)
             return bct_remove_helper (helper, user, interactive);
         if (interactive && access (path, F_OK) == 0) {
-            fprintf (stderr, "Remove %s's crontab? (y/N) ", user);
-            char reply[64];
-            if (!fgets (reply, sizeof reply, stdin) || tolower ((unsigned char)reply[0]) != 'y')
+            if (!bct_confirm_remove (user))
                 return EXECUTION_SUCCESS;
         }
         if (unlink (path) == 0) return EXECUTION_SUCCESS;
@@ -769,9 +811,7 @@ bct_remove_helper (const char *helper, const char *user, int interactive)
         }
         if (rc != 0)
             return EXECUTION_FAILURE;
-        fprintf (stderr, "Remove %s's crontab? (y/N) ", user);
-        char reply[64];
-        if (!fgets (reply, sizeof reply, stdin) || tolower ((unsigned char) reply[0]) != 'y')
+        if (!bct_confirm_remove (user))
             return EXECUTION_SUCCESS;
     }
     char *remove_argv[] = { (char *) "crontab-spool", (char *) "remove", NULL };

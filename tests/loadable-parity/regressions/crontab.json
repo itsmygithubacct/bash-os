@@ -14,7 +14,8 @@
     "A command that starts with '*' is a bad command",
     "A five-field schedule or a bare @keyword with no command is accepted",
     "Non-blank text glued to a finished time field, including '#'",
-    "A step larger than its range warns and still checks successfully"
+    "A step larger than its range warns and still checks successfully",
+    "Clustered single-letter options (-il, -li, -ri, -ir) as getopt(3) parses them"
   ],
   "exclusions": [
     "The scheduler daemon and job execution are outside crontab operation coverage.",
@@ -172,6 +173,15 @@
       "script": "export BASHCRON_SPOOL_DIR=spool\nshow() { local line; while IFS= read -r line || [[ -n $line ]]; do printf '%s\\n' \"$line\"; done; }\nprintf '* * * * * true\\n' > tab\nrc=0\ncrontab -n tab >out 2>err || rc=$?\nprintf 'file rc=%s\\n' \"$rc\"\nshow <err\n/usr/bin/mkdir d\nrc=0\ncrontab -n d >out 2>err || rc=$?\nprintf 'dir rc=%s\\n' \"$rc\"\nshow <err\nrc=0\ncrontab -n /dev/null >out 2>err || rc=$?\nprintf 'null rc=%s\\n' \"$rc\"\nshow <err\n[[ ! -e spool ]] || exit 9\nprintf 'no-spool\\n'",
       "expected_status": 0,
       "stdout": "file rc=0\nThe syntax of the crontab file was successfully checked.\ndir rc=1\nd: Not a regular file.\nnull rc=1\n/dev/null: Not a regular file.\nno-spool\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "clustered-options",
+      "kind": "contract",
+      "purpose": "r99-a1-005: Debian crontab 3.0pl1 parses its options with getopt(3) (\"u:lerix\"), so single-letter options may be clustered. With a table installed in a private relative spool, '-il' and '-li' list it exactly like '-i -l'. '-ri' answered 'n' keeps the table; '-ir' answered 'y' removes it, after which '-il' fails with status 1. An unknown letter in a cluster ('-lz') is rejected naming that letter, and two operations ('-le') are rejected, both with status 1. The sandbox has no system crontab spool, so these literals are the contract. The diagnostic is compared after its 'crontab: ' label, whatever shell location prefix precedes it.",
+      "script": "export BASHCRON_SPOOL_DIR=spool\nshow() { local line; while IFS= read -r line || [[ -n $line ]]; do printf '%s\\n' \"$line\"; done; }\nrun() { local rc=0; crontab \"$@\" >out 2>err || rc=$?; printf '%s rc=%s\\n' \"$*\" \"$rc\"; show <out; }\nprintf '0 1 * * * true\\n' > tab\nrun tab\nrun -i -l\nrun -il\nrun -li\nprintf 'n\\n' > no\nprintf 'y\\n' > yes\ncrontab -ri <no >out 2>err || exit 8\n[[ -s err ]] || exit 7\nfor f in spool/tabs/*; do [[ -s $f ]] && printf 'kept\\n'; done\nrun -ir <yes\nrun -il\ndiag() { local line; while IFS= read -r line; do printf '%s\\n' \"${line#*crontab: }\"; done; }\nrun -lz\ndiag <err\nrun -le\ndiag <err",
+      "expected_status": 0,
+      "stdout": "tab rc=0\n-i -l rc=0\n0 1 * * * true\n-il rc=0\n0 1 * * * true\n-li rc=0\n0 1 * * * true\nkept\n-ir rc=0\n-il rc=1\n-lz rc=1\nunknown option: -z\n-le rc=1\nunexpected extra argument\n",
       "stderr": "empty"
     }
   ]
