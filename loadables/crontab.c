@@ -508,7 +508,18 @@ bct_confirm_remove (const char *user)
     int got = 0;
     for (;;) {
         ssize_t n = read (0, &c, 1);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EINTR) {
+            /* bash's SIGINT handler is installed without SA_RESTART, so
+               Ctrl-C lands here. It cancels the prompt: answer no and leave
+               the table, as the old fgets(stdin) did; the shell then acts
+               on the pending interrupt. Other signals (SIGCHLD, SIGWINCH)
+               just resume the read. */
+            if (interrupt_state || terminating_signal) {
+                fputc ('\n', stderr);
+                return 0;
+            }
+            continue;
+        }
         if (n <= 0 || c == '\n') break;
         if (!got++) first = c;
     }
@@ -538,17 +549,23 @@ crontab_builtin (WORD_LIST *list)
             puts (*dp);
         return EXECUTION_SUCCESS;
     }
-    int dry_run = 0, interactive = 0;
+    int dry_run = 0, interactive = 0, opts_done = 0;
+    char op = 0;
     arg = NULL;
     /* Single-letter options may be clustered as with getopt(3) ("-il",
        "-ri", "-uNAME", "-iu NAME"), as cron 3.0pl1's crontab accepts them
-       (r99-a1-005). The operation (-l, -e, -r) is kept as "-l" etc. in arg;
-       "-" and words not starting with '-' are the file operand. */
+       (r99-a1-005). The operation (-l, -e, -r) is kept in op; arg is the
+       file operand: "-", a word not starting with '-', or any word after
+       "--", which ends the options as with getopt(3) ("crontab -- FILE"). */
     for (; list; list = list->next) {
         const char *word = list->word->word;
-        if (word[0] != '-' || !word[1]) {
-            if (arg) { builtin_error ("unexpected extra argument"); return EXECUTION_FAILURE; }
+        if (opts_done || word[0] != '-' || !word[1]) {
+            if (arg || op) { builtin_error ("unexpected extra argument"); return EXECUTION_FAILURE; }
             arg = word;
+            continue;
+        }
+        if (!strcmp (word, "--")) {
+            opts_done = 1;
             continue;
         }
         if (word[1] == '-') {
@@ -573,17 +590,16 @@ crontab_builtin (WORD_LIST *list)
             } else if (*c == 'i') interactive = 1;
             else if (*c == 'n') dry_run = 1;
             else if (*c == 'l' || *c == 'e' || *c == 'r') {
-                const char *op = *c == 'l' ? "-l" : *c == 'e' ? "-e" : "-r";
-                if (arg) { builtin_error ("unexpected extra argument"); return EXECUTION_FAILURE; }
-                arg = op;
+                if (arg || op) { builtin_error ("unexpected extra argument"); return EXECUTION_FAILURE; }
+                op = *c;
             } else {
                 builtin_error ("unknown option: -%c", *c);
                 return EXECUTION_FAILURE;
             }
         }
     }
-    if (!arg) { builtin_error ("missing operation or file"); return EXECUTION_FAILURE; }
-    if (dry_run && arg[0] == '-' && arg[1]) {
+    if (!arg && !op) { builtin_error ("missing operation or file"); return EXECUTION_FAILURE; }
+    if (dry_run && op) {
         builtin_error ("-n requires a file or standard input");
         return EXECUTION_FAILURE;
     }
@@ -606,12 +622,12 @@ crontab_builtin (WORD_LIST *list)
         return EXECUTION_FAILURE;
     }
     const char *helper = bct_helper ();
-    if (!strcmp (arg, "-l")) {
+    if (op == 'l') {
         if (helper)
             return bct_list_helper (helper, user);
         return bct_cat (path, user);
     }
-    if (!strcmp (arg, "-r")) {
+    if (op == 'r') {
         if (helper)
             return bct_remove_helper (helper, user, interactive);
         if (interactive && access (path, F_OK) == 0) {
@@ -626,7 +642,7 @@ crontab_builtin (WORD_LIST *list)
     /* A directory, device, or fifo is not a table. Say so with no program
        prefix, and do not open a fifo (that would block). A missing path
        still falls through to open. */
-    if (strcmp (arg, "-") && strcmp (arg, "-e")) {
+    if (!op && strcmp (arg, "-")) {
         struct stat stbuf;
         if (stat (arg, &stbuf) == 0 && !S_ISREG (stbuf.st_mode)) {
             fprintf (stderr, "%s: Not a regular file.\n", arg);
@@ -637,7 +653,7 @@ crontab_builtin (WORD_LIST *list)
         builtin_error ("create crontab directory: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
-    if (!strcmp (arg, "-e")) {
+    if (op == 'e') {
         if (helper)
             return bct_edit_helper (helper);
         return bct_edit (path);

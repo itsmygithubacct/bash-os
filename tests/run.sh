@@ -274,6 +274,7 @@ check 'bc answers each line as it arrives on a pipe, coproc dialogue (r98-a3-004
 check 'stdbuf -oL / -o0 reach the text builtins (r98-a3-005)' bash tests/r98-a3-005.sh out/bash
 check 'sed \0 in a replacement is the whole match (r98-a4-004)' bash tests/r98-a4-004.sh out/bash
 check 'xargs -n/-L run a complete batch before reading on (r98-a3-006)' bash tests/r98-a3-006.sh out/bash
+check 'crontab -ri: SIGINT at the prompt cancels it and keeps the table' bash tests/r99-crontab-ri-sigint.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"

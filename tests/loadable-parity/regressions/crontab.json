@@ -15,7 +15,8 @@
     "A five-field schedule or a bare @keyword with no command is accepted",
     "Non-blank text glued to a finished time field, including '#'",
     "A step larger than its range warns and still checks successfully",
-    "Clustered single-letter options (-il, -li, -ri, -ir) as getopt(3) parses them"
+    "Clustered single-letter options (-il, -li, -ri, -ir) as getopt(3) parses them",
+    "'--' ends the options as with getopt(3), so 'crontab -- FILE' installs FILE, even one named '-l'"
   ],
   "exclusions": [
     "The scheduler daemon and job execution are outside crontab operation coverage.",
@@ -182,6 +183,15 @@
       "script": "export BASHCRON_SPOOL_DIR=spool\nshow() { local line; while IFS= read -r line || [[ -n $line ]]; do printf '%s\\n' \"$line\"; done; }\nrun() { local rc=0; crontab \"$@\" >out 2>err || rc=$?; printf '%s rc=%s\\n' \"$*\" \"$rc\"; show <out; }\nprintf '0 1 * * * true\\n' > tab\nrun tab\nrun -i -l\nrun -il\nrun -li\nprintf 'n\\n' > no\nprintf 'y\\n' > yes\ncrontab -ri <no >out 2>err || exit 8\n[[ -s err ]] || exit 7\nfor f in spool/tabs/*; do [[ -s $f ]] && printf 'kept\\n'; done\nrun -ir <yes\nrun -il\ndiag() { local line; while IFS= read -r line; do printf '%s\\n' \"${line#*crontab: }\"; done; }\nrun -lz\ndiag <err\nrun -le\ndiag <err",
       "expected_status": 0,
       "stdout": "tab rc=0\n-i -l rc=0\n0 1 * * * true\n-il rc=0\n0 1 * * * true\n-li rc=0\n0 1 * * * true\nkept\n-ir rc=0\n-il rc=1\n-lz rc=1\nunknown option: -z\n-le rc=1\nunexpected extra argument\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "double-dash-ends-options",
+      "kind": "contract",
+      "purpose": "Debian crontab 3.0pl1 parses its options with getopt(3), so '--' ends them: 'crontab -- tab' installs tab, and 'crontab -- -l' installs a file named '-l' rather than listing. '-l --' still lists and '-n -- tab' still checks. '--' with no operand, and '--' followed by an operation or a second file, are rejected with status 1. The private relative spool is the contract, as in the cases above; the diagnostic is compared after its 'crontab: ' label.",
+      "script": "export BASHCRON_SPOOL_DIR=spool\nshow() { local line; while IFS= read -r line || [[ -n $line ]]; do printf '%s\\n' \"$line\"; done; }\ndiag() { local line; while IFS= read -r line; do printf '%s\\n' \"${line#*crontab: }\"; done; }\nrun() { local rc=0; crontab \"$@\" >out 2>err || rc=$?; printf '%s rc=%s\\n' \"$*\" \"$rc\"; show <out; diag <err; }\nprintf '0 1 * * * true\\n' > tab\nprintf '0 2 * * * true\\n' > ./-l\nrun -- tab\nrun -l\nrun -- -l\nrun -l --\nrun -n -- tab\nrun --\nrun -l -- tab\nrun -- tab tab",
+      "expected_status": 0,
+      "stdout": "-- tab rc=0\n-l rc=0\n0 1 * * * true\n-- -l rc=0\n-l -- rc=0\n0 2 * * * true\n-n -- tab rc=0\nThe syntax of the crontab file was successfully checked.\n-- rc=1\nmissing operation or file\n-l -- tab rc=1\nunexpected extra argument\n-- tab tab rc=1\nunexpected extra argument\n",
       "stderr": "empty"
     }
   ]
