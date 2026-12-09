@@ -52,6 +52,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `pgrep -L -F FILE` (and `pkill`) accepts a pidfile that another holder has locked with flock(2) or fcntl(2), as procps-ng 4.0.4 checks both; it saw only fcntl locks, so a daemon's flock-locked pidfile was `pidfile not valid` with status 2. An unlocked pidfile under `-L` is status 1. The check takes no fcntl lock, so it never drops one the shell holds (r97-a1-005).
 - `pgrep -F` and `pkill -F` with a missing, empty, non-numeric or non-regular pidfile, or one whose number is followed by anything but blanks, print `pidfile not valid` and procps's ``Try `pgrep --help' `` line and exit 1, as procps-ng 4.0.4 does; they used to exit 1 silently. A FIFO no longer blocks the read (r97-a1-006).
 - `dd conv=sync` pads a short input block with spaces instead of NULs when `conv=block` or `conv=unblock` is active, as POSIX and coreutils 9.7 dd do, and pads before translating, so `dd conv=sync,block cbs=80` writes the trailing all-space records GNU dd writes (`conv=sync,ebcdic` pads with EBCDIC spaces). The padding had been dropped on the reblocking path, so fewer records and bytes came out (r99-a3-001).
+- `split` rejects more than one of `-l`, `-b`, `-C` and `-n` (or one of them given twice) with `cannot split in more than one way` and status 1 before making any file, as coreutils 9.7 split does; it used the last one. A repeated obsolete `-N` still replaces the earlier one (r99-a3-003).
 
 ## 0.1.5 — 2026-12-06
 

@@ -6,6 +6,7 @@
  *
  * Splits INPUT (or stdin) into pieces named PREFIX{aa,ab,ac,...}.
  * Default: -l 1000 lines per piece, -a 2 (suffix length), PREFIX=x.
+ * Only one of -l, -b, -C, -n and -N may be given.
  * -d / --numeric-suffixes[=FROM] and -x / --hex-suffixes[=FROM] use
  * decimal or hexadecimal suffixes; --additional-suffix appends a fixed
  * string (no '/') after the generated suffix, as GNU split does.
@@ -621,6 +622,7 @@ bs_split (WORD_LIST *list)
     long line_chunk = 1000;     /* -l N default */
     uintmax_t byte_chunk = 0;   /* -b SIZE; 0 = use lines */
     int suflen = 2;             /* -a */
+    int split_type = 0;         /* 'l', 'b', 'C', 'n', or '0' for obsolete -N */
     int numeric = 0;
     long start = 0;
     const char *prefix = "x";
@@ -688,6 +690,11 @@ invalid_start:
         }
         /* Obsolete -N: N lines per piece. */
         if (w[1] >= '0' && w[1] <= '9' && strspn (w + 1, "0123456789") == strlen (w + 1)) {
+            /* GNU: a later -N replaces an earlier one; any other mode
+               conflicts. */
+            if (split_type && split_type != '0')
+                goto one_way;
+            split_type = '0';
             long long value = bs_parse_count (w + 1);
             if (value <= 0 || value > LONG_MAX) {
                 builtin_error ("invalid number of lines: '%s'", w + 1);
@@ -712,6 +719,13 @@ invalid_start:
                 return EXECUTION_FAILURE;
             }
             char opt = *c;
+            /* GNU: -l, -b, -C and -n each pick the one split mode and may
+               not be combined or repeated; checked before the value. */
+            if (strchr ("lbCn", opt)) {
+                if (split_type)
+                    goto one_way;
+                split_type = opt;
+            }
             const char *v = c[1] ? c + 1 : NULL;
             if (!v) {
                 if (!list->next) {
@@ -780,6 +794,12 @@ invalid_start:
         }
         list = list->next;
         if (next_word) list = list->next;
+    }
+    if (0) {
+one_way:
+        builtin_error ("cannot split in more than one way");
+        lon_try_help ();
+        return EXECUTION_FAILURE;
     }
     if (list) { input = list->word->word; list = list->next; }
     if (list) { prefix = list->word->word; list = list->next; }
