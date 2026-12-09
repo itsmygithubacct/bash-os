@@ -5,7 +5,8 @@
  *         [--additional-suffix=SUFFIX] [--filter=COMMAND] [INPUT [PREFIX]]
  *
  * Splits INPUT (or stdin) into pieces named PREFIX{aa,ab,ac,...}.
- * Default: -l 1000 lines per piece, -a 2 (suffix length), PREFIX=x.
+ * Default: -l 1000 lines per piece, -a 2 (suffix length, widened as GNU
+ * split does when -a, -n and a start value are all absent), PREFIX=x.
  * Only one of -l, -b, -C, -n and -N may be given.
  * -d / --numeric-suffixes[=FROM] and -x / --hex-suffixes[=FROM] use
  * decimal or hexadecimal suffixes; --additional-suffix appends a fixed
@@ -111,20 +112,45 @@ static const char *bs_extra_suffix = "";
 static int bs_sep = '\n';
 static int bs_elide;
 static int bs_verbose;
+/* GNU's suffix auto-widening: with no -a, no -n and no explicit start
+   value, the suffix grows instead of running out. */
+static int bs_suffix_auto;
+/* Room bs_make_name may need beyond PREFIX + SUFLEN + extra suffix when
+   auto-widening: one fixed leading digit and one more position per level. */
+#define BS_AUTO_ROOM 132
 
 /* Compose PREFIX + a fixed-width suffix from `index` + the additional
    suffix. NUMERIC is 0 for lowercase letters, or the digit base (10 or
-   16). Returns -1 if index exceeds capacity. */
+   16). Returns -1 if index exceeds capacity.
+   With bs_suffix_auto, names whose first suffix character would be the
+   last digit of the alphabet are skipped and the suffix widens instead, as
+   GNU split does: xaa ... xyz, xzaaa ... xzyzz, xzzaaaa ...; numeric
+   x00 ... x89, x9000 ... x9899, x990000 ... */
 static int
 bs_make_name (char *out, size_t cap, const char *prefix, int suflen, long index,
               int numeric)
 {
     static const char digits[] = "0123456789abcdef";
     size_t plen = strlen (prefix), xlen = strlen (bs_extra_suffix);
-    if (plen + (size_t) suflen + xlen + 1 > cap) return -1;
-    memcpy (out, prefix, plen);
-    long max = 1;
     int base = numeric ? numeric : 26;
+    char last = numeric ? digits[base - 1] : 'z';
+    int fixed = 0;   /* leading `last` characters added by widening */
+    if (bs_suffix_auto) {
+        for (;;) {
+            /* Names at this width: (base-1) * base^(suflen-1), saturating. */
+            long count = base - 1;
+            for (int i = 1; i < suflen && count <= LONG_MAX / base; i++) count *= base;
+            if (count > LONG_MAX / base || index < count) break;
+            index -= count;
+            fixed++;
+            suflen++;
+        }
+    }
+    if (plen + (size_t) fixed + (size_t) suflen + xlen + 1 > cap) return -1;
+    memcpy (out, prefix, plen);
+    memset (out + plen, last, (size_t) fixed);
+    plen += (size_t) fixed;
+    long max = 1;
     /* base^suflen, saturating: a long suffix never runs out. */
     for (int i = 0; i < suflen && max <= LONG_MAX / base; i++) max *= base;
     if (index >= max) return -1;
@@ -622,6 +648,8 @@ bs_split (WORD_LIST *list)
     long line_chunk = 1000;     /* -l N default */
     uintmax_t byte_chunk = 0;   /* -b SIZE; 0 = use lines */
     int suflen = 2;             /* -a */
+    int suffix_given = 0;       /* -a with a nonzero length */
+    int start_given = 0;        /* --numeric-suffixes=FROM / --hex-suffixes=FROM */
     int split_type = 0;         /* 'l', 'b', 'C', 'n', or '0' for obsolete -N */
     int numeric = 0;
     long start = 0;
@@ -666,6 +694,7 @@ bs_split (WORD_LIST *list)
             }
             numeric = base;
             start = value;
+            start_given = 1;
             list = list->next;
             continue;
 invalid_start:
@@ -769,6 +798,7 @@ invalid_start:
                     return EXECUTION_FAILURE;
                 }
                 suflen = value ? (int) value : 2;
+                suffix_given = value != 0;
             } else {   /* -t SEP */
                 int sep;
                 if (!strcmp (v, "\\0"))
@@ -811,6 +841,40 @@ one_way:
         return EXECUTION_FAILURE;
     }
 
+    /* -n: the number of files is known, so size the suffix for it up
+       front (GNU set_suffix_length) and never widen. */
+    int chunk_mode = 0;
+    uintmax_t chunk_k = 0, chunk_n = 0;
+    if (chunks) {
+        int bad = bs_parse_chunks (chunks, &chunk_mode, &chunk_k, &chunk_n);
+        if (bad == -2) {
+            builtin_error ("invalid chunk number: '%ju'", chunk_k);
+            return EXECUTION_FAILURE;
+        } else if (bad == 0 && chunk_k && bs_filter) {
+            builtin_error ("--filter does not process a chunk extracted to stdout");
+            lon_try_help ();
+            return EXECUTION_FAILURE;
+        } else if (bad < 0) {
+            const char *num = chunks;
+            if ((num[0] == 'l' || num[0] == 'r') && num[1] == '/') num += 2;
+            const char *slash = strrchr (num, '/');
+            builtin_error ("invalid number of chunks: '%s'", slash ? slash + 1 : num);
+            return EXECUTION_FAILURE;
+        }
+        uintmax_t end = chunk_n - 1;
+        if (start_given && (uintmax_t) start < chunk_n)
+            end = end > UINTMAX_MAX - (uintmax_t) start ? UINTMAX_MAX : end + (uintmax_t) start;
+        int needed = 0;
+        do needed++; while (end /= (uintmax_t) (numeric ? numeric : 26));
+        if (suffix_given && suflen < needed) {
+            builtin_error ("the suffix length needs to be at least %d", needed);
+            return EXECUTION_FAILURE;
+        }
+        if (!suffix_given && suflen < needed)
+            suflen = needed;
+    }
+    bs_suffix_auto = !suffix_given && !start_given && !chunks;
+
     if (numeric) {
         long capacity = 1;
         for (int i = 0; i < suflen && capacity <= LONG_MAX / numeric; i++) capacity *= numeric;
@@ -839,7 +903,8 @@ one_way:
         fclose (fin);
         return EXECUTION_FAILURE;
     }
-    size_t namecap = strlen (prefix) + (size_t) suflen + strlen (bs_extra_suffix) + 1;
+    size_t namecap = strlen (prefix) + (size_t) suflen + strlen (bs_extra_suffix) + 1
+                     + (bs_suffix_auto ? BS_AUTO_ROOM : 0);
     char *namebuf = malloc (namecap);
     if (!namebuf) {
         builtin_error ("out of memory");
@@ -850,24 +915,8 @@ one_way:
     int rc = EXECUTION_SUCCESS;
 
     if (chunks) {
-        int mode;
-        uintmax_t k, n;
-        int bad = bs_parse_chunks (chunks, &mode, &k, &n);
-        if (bad == -2) {
-            builtin_error ("invalid chunk number: '%ju'", k);
-            rc = EXECUTION_FAILURE;
-        } else if (bad == 0 && k && bs_filter) {
-            builtin_error ("--filter does not process a chunk extracted to stdout");
-            lon_try_help ();
-            rc = EXECUTION_FAILURE;
-        } else if (bad < 0) {
-            const char *num = chunks;
-            if ((num[0] == 'l' || num[0] == 'r') && num[1] == '/') num += 2;
-            const char *slash = strrchr (num, '/');
-            builtin_error ("invalid number of chunks: '%s'", slash ? slash + 1 : num);
-            rc = EXECUTION_FAILURE;
-        } else if (bs_split_chunks (fin, mode, k, n, namebuf, namecap, prefix, suflen,
-                                    start, numeric, &input_stat) < 0)
+        if (bs_split_chunks (fin, chunk_mode, chunk_k, chunk_n, namebuf, namecap, prefix,
+                             suflen, start, numeric, &input_stat) < 0)
             rc = EXECUTION_FAILURE;
     } else if (byte_chunk > 0) {
         /* Byte-based splitting. */
@@ -1033,7 +1082,7 @@ char *split_doc[] = {
     "                (one byte; '\\0' is NUL)",
     "    -u, --unbuffered  accepted; output is the same",
     "    --verbose   print \"creating file 'NAME'\" before each piece",
-    "    -a SUFLEN, --suffix-length=SUFLEN  suffix length (default 2; 0 = default)",
+    "    -a SUFLEN, --suffix-length=SUFLEN  suffix length (default 2, widened as needed; 0 = default)",
     "    -d, --numeric-suffixes[=FROM]  decimal suffixes (from FROM, default 0)",
     "    -x, --hex-suffixes[=FROM]      hexadecimal suffixes (FROM in hex)",
     "    --additional-suffix=SUFFIX     append SUFFIX (no '/') to every name",

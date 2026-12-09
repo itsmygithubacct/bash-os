@@ -53,6 +53,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `pgrep -F` and `pkill -F` with a missing, empty, non-numeric or non-regular pidfile, or one whose number is followed by anything but blanks, print `pidfile not valid` and procps's ``Try `pgrep --help' `` line and exit 1, as procps-ng 4.0.4 does; they used to exit 1 silently. A FIFO no longer blocks the read (r97-a1-006).
 - `dd conv=sync` pads a short input block with spaces instead of NULs when `conv=block` or `conv=unblock` is active, as POSIX and coreutils 9.7 dd do, and pads before translating, so `dd conv=sync,block cbs=80` writes the trailing all-space records GNU dd writes (`conv=sync,ebcdic` pads with EBCDIC spaces). The padding had been dropped on the reblocking path, so fewer records and bytes came out (r99-a3-001).
 - `split` rejects more than one of `-l`, `-b`, `-C` and `-n` (or one of them given twice) with `cannot split in more than one way` and status 1 before making any file, as coreutils 9.7 split does; it used the last one. A repeated obsolete `-N` still replaces the earlier one (r99-a3-003).
+- `split` without `-a` widens its suffix as GNU split does instead of stopping with `output file suffixes exhausted` after 676 pieces (100 with `-d`): `xyz` is followed by `xzaaa`, `x89` by `x9000`, so `split -l 1000` of a large file keeps every line. `-n N` sizes the suffix for its N pieces (or reports `the suffix length needs to be at least K` for a shorter `-a`); an explicit `-a` or start value keeps a fixed width (r99-a3-002).
 
 ## 0.1.5 — 2026-12-06
 
