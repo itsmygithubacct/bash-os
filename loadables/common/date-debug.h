@@ -20,7 +20,7 @@ struct bdd_items {
     int hour, min, sec, am, pm;        /* hour as written, and its meridian */
     long ns;
     long zone;                         /* seconds east of UTC */
-    long day_ordinal;
+    long long day_ordinal;
     int day_number, ordinal_given;
     long long rel_y, rel_mo, rel_d, rel_h, rel_mi, rel_s;
     char unknown[32];                  /* the first word not understood */
@@ -75,7 +75,7 @@ bdd_day_str (const struct bdd_items *it, char *buf, size_t size)
     else if (it->day_ordinal >= -1 && it->day_ordinal <= 12)
         snprintf (buf, size, "%s %s", ord[it->day_ordinal + 1], d);
     else
-        snprintf (buf, size, "%ld %s", it->day_ordinal, d);
+        snprintf (buf, size, "%lld %s", it->day_ordinal, d);
     return buf;
 }
 
@@ -122,7 +122,8 @@ static void
 bdd_add_rel (struct bdd_items *it, int field, long long amount)
 {
     long long *f[] = { &it->rel_y, &it->rel_mo, &it->rel_d, &it->rel_h, &it->rel_mi, &it->rel_s };
-    *f[field] += amount;
+    if (__builtin_add_overflow (*f[field], amount, f[field]))
+        *f[field] = amount < 0 ? LLONG_MIN : LLONG_MAX;
     it->rels = 1;
 }
 
@@ -162,7 +163,7 @@ bdd_print_day (struct bdd_items *it)
 {
     char buf[48];
     it->days = 1;
-    bdd_say ("parsed day part: %s (day ordinal=%ld number=%d)",
+    bdd_say ("parsed day part: %s (day ordinal=%lld number=%d)",
              bdd_day_str (it, buf, sizeof buf), it->day_ordinal, it->day_number);
 }
 
@@ -261,6 +262,20 @@ bdd_year (long long y, int digits)
     return y;
 }
 
+/* Note the first item not understood, from START to P, and the text
+   after it. */
+static void
+bdd_unknown (struct bdd_items *it, const char *start, const char *p)
+{
+    if (it->unknown[0])
+        return;
+    size_t k = 0;
+    for (const char *c = start; c < p && k + 1 < sizeof it->unknown; c++)
+        it->unknown[k++] = (char) ((*c >= 'a' && *c <= 'z') ? *c - 32 : *c);
+    it->unknown[k] = '\0';
+    snprintf (it->rest, sizeof it->rest, "%s", p);
+}
+
 /* Scan S, print GNU's item notes and fill IT. CUR_YEAR fills a date
    without a year. */
 static void
@@ -303,9 +318,15 @@ bdd_scan (const char *s, struct bdd_items *it, long long cur_year)
             p = bd_skip_space (p + 1);
         }
         if (*p >= '0' && *p <= '9') {
-            long long n1, n2, n3;
-            int d1, d2, d3;
-            bd_read_num (&p, &n1, &d1);
+            long long n1 = 0, n2 = 0, n3 = 0;
+            int d1 = 0, d2 = 0, d3 = 0;
+            if (bd_read_num (&p, &n1, &d1) < 0) {
+                /* Too many digits for any item: note it and move on. */
+                const char *start = p;
+                p += strspn (p, "0123456789");
+                bdd_unknown (it, start, p);
+                continue;
+            }
             if (!sign && *p == '-' && p[1] >= '0' && p[1] <= '9') {
                 /* YYYY-MM-DD, maybe with T and a time. */
                 const char *q = p + 1;
@@ -320,10 +341,9 @@ bdd_scan (const char *s, struct bdd_items *it, long long cur_year)
                     p = q;
                     if ((*p == 'T' || *p == 't') && p[1] >= '0' && p[1] <= '9') {
                         const char *r = p + 1;
-                        long long h;
-                        int dh;
-                        bd_read_num (&r, &h, &dh);
-                        if (*r == ':') {
+                        long long h = 0;
+                        int dh = 0;
+                        if (bd_read_num (&r, &h, &dh) == 0 && *r == ':') {
                             bdd_read_clock (it, &r, h);
                             it->times = 1;
                             long off;
@@ -365,11 +385,21 @@ bdd_scan (const char *s, struct bdd_items *it, long long cur_year)
             }
             if (!sign && *p == '/' && p[1] >= '0' && p[1] <= '9') {
                 const char *q = p + 1;
-                bd_read_num (&q, &n2, &d2);
+                if (bd_read_num (&q, &n2, &d2) < 0) {
+                    const char *start = p;
+                    p = q + strspn (q, "0123456789");
+                    bdd_unknown (it, start, p);
+                    continue;
+                }
                 it->dates = 1;
                 if (*q == '/' && q[1] >= '0' && q[1] <= '9') {
                     q++;
-                    bd_read_num (&q, &n3, &d3);
+                    if (bd_read_num (&q, &n3, &d3) < 0) {
+                        const char *start = p;
+                        p = q + strspn (q, "0123456789");
+                        bdd_unknown (it, start, p);
+                        continue;
+                    }
                     it->year_given = 1;
                     if (d1 >= 4) {
                         it->year = n1; it->month = (int) n2; it->mday = (int) n3;
@@ -437,7 +467,7 @@ bdd_scan (const char *s, struct bdd_items *it, long long cur_year)
                 q = bd_skip_space (q);
                 bd_read_word (&q, w, sizeof w);
                 if (*q == '.') q++;
-                it->day_ordinal = (long) n1;
+                it->day_ordinal = n1;
                 it->day_number = bd_weekday_word (w);
                 it->ordinal_given = 1;
                 bdd_print_day (it);
@@ -570,13 +600,7 @@ bdd_scan (const char *s, struct bdd_items *it, long long cur_year)
                 continue;
             }
         }
-        if (!it->unknown[0]) {
-            size_t k = 0;
-            for (const char *c = start; c < p && k + 1 < sizeof it->unknown; c++)
-                it->unknown[k++] = (char) ((*c >= 'a' && *c <= 'z') ? *c - 32 : *c);
-            it->unknown[k] = '\0';
-            snprintf (it->rest, sizeof it->rest, "%s", p);
-        }
+        bdd_unknown (it, start, p);
     }
 }
 
@@ -800,9 +824,12 @@ bdd_trace (const char *s, const struct timespec *now, int ok, time_t t, long nse
                      bdd_day_str (&it, a, sizeof a));
         else if (it.days) {
             bdd_normalize (&wall);
-            long ord = it.day_ordinal;
-            wall.tm_mday += (it.day_number - wall.tm_wday + 7) % 7
-                + 7 * (int) (ord - (0 < ord && wall.tm_wday != it.day_number));
+            long long ord = it.day_ordinal;
+            long long mday = (long long) wall.tm_mday + (it.day_number - wall.tm_wday + 7) % 7
+                + 7 * (ord - (0 < ord && wall.tm_wday != it.day_number));
+            /* The parser refused a day past an int; this is only a note. */
+            if (mday >= INT_MIN && mday <= INT_MAX)
+                wall.tm_mday = (int) mday;
             bdd_normalize (&wall);
             bdd_say ("new start date: '%s' is '%s%s'", bdd_day_str (&it, a, sizeof a),
                      bdd_wall_str (&wall, b, sizeof b), tzs_txt);
@@ -815,15 +842,30 @@ bdd_trace (const char *s, const struct timespec *now, int ok, time_t t, long nse
                 bdd_say ("warning: when adding relative months/years, it is recommended to specify the 15th of the months");
             if (it.rel_d && wall.tm_hour != 12)
                 bdd_say ("warning: when adding relative days, it is recommended to specify noon");
-            w2.tm_year += (int) it.rel_y;
-            w2.tm_mon += (int) it.rel_mo;
-            w2.tm_mday += (int) it.rel_d;
+            /* Only a note: the parser refused amounts past these. */
+            if (it.rel_y > -INT_MAX / 2 && it.rel_y < INT_MAX / 2 &&
+                it.rel_mo > -INT_MAX / 2 && it.rel_mo < INT_MAX / 2 &&
+                it.rel_d > -INT_MAX / 2 && it.rel_d < INT_MAX / 2) {
+                long long y = w2.tm_year + it.rel_y, mo = w2.tm_mon + it.rel_mo,
+                    d = w2.tm_mday + it.rel_d;
+                if (y >= INT_MIN && y <= INT_MAX && mo >= INT_MIN && mo <= INT_MAX &&
+                    d >= INT_MIN && d <= INT_MAX) {
+                    w2.tm_year = (int) y;
+                    w2.tm_mon = (int) mo;
+                    w2.tm_mday = (int) d;
+                }
+            }
             bdd_normalize (&w2);
             bdd_say ("after date adjustment (%+lld years, %+lld months, %+lld days),",
                      it.rel_y, it.rel_mo, it.rel_d);
             bdd_say ("    new date/time = '%s%s'", bdd_wall_str (&w2, a, sizeof a), tzs_txt);
         }
-        long long relsec = it.rel_h * 3600 + it.rel_mi * 60 + it.rel_s;
+        long long relsec, hs, ms;
+        if (__builtin_mul_overflow (it.rel_h, 3600LL, &hs) ||
+            __builtin_mul_overflow (it.rel_mi, 60LL, &ms) ||
+            __builtin_add_overflow (hs, ms, &relsec) ||
+            __builtin_add_overflow (relsec, it.rel_s, &relsec))
+            relsec = 0;   /* the parser refused such a sum anyway */
         bdd_say ("'%s%s' = %lld epoch-seconds", bdd_wall_str (&w2, a, sizeof a), tzs_txt,
                  (long long) t - relsec);
         if (relsec) {

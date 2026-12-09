@@ -108,5 +108,25 @@ D --debug -f "$d/f" +%F
 D -d '2026-12-08 10:00' +%F
 [[ ! -s $d/err ]] && ok 'no notes without --debug' || no "notes without --debug: $(< "$d/err")"
 
+# A number of 13 or more digits is no item: the trace ends, the string is
+# invalid, and the notes stay short (round-99 review H1: the scanner did
+# not move past it and wrote to stderr without end).
+for s in 1234567890123 2026/1234567890123 2026/12/1234567890123 '+1234567890123 day' \
+         '1234567890123 friday' 'TZ="UTC" 99999999999999' '2026-12-08T1234567890123:00' \
+         '12/1234567890123/2026'; do
+  timeout 5 "$bash" --noprofile --norc -c 'date "$@"' date --debug -d "$s" +%F \
+    > "$d/out" 2> >(head -c 65536 > "$d/err"); rc=$?
+  wait
+  [[ $rc == 1 && ! -s $d/out && $(wc -l < "$d/err") -lt 20 &&
+     $(tail -1 "$d/err") == "date: invalid date '$s'" ]] \
+    && ok "--debug $s: invalid, trace ends" || no "--debug $s: rc $rc, $(wc -c < "$d/err") bytes"
+done
+printf '1234567890123\n' > "$d/f"
+timeout 5 "$bash" --noprofile --norc -c 'date "$@"' date --debug -f "$d/f" +%F \
+  > "$d/out" 2> >(head -c 65536 > "$d/err"); rc=$?
+wait
+[[ $rc == 1 && $(wc -l < "$d/err") -lt 20 ]] && ok '--debug -f: a long number ends' \
+  || no "--debug -f long number: rc $rc, $(wc -c < "$d/err") bytes"
+
 echo "r99-a1-002: $pass passed, $fail failed"
 [[ $fail == 0 ]]
