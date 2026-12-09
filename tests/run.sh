@@ -274,6 +274,7 @@ check 'sed reads a pipe in peeked blocks, quits at the record (r97-a3-003)' bash
 check 'gzip -d unknown suffix: status 2 only with the warning (r98-a6-010)' bash tests/r98-a6-010.sh out/bash
 check 'zstd error 11 on a --stream-size mismatch, 31 on a missing dictionary (r99-a6-007)' bash tests/r99-a6-007.sh out/bash
 check 'zstd -o or -D as the last word: missing command argument (r99-a6-008)' bash tests/r99-a6-008.sh out/bash
+check 'zstd skips a device or directory operand: not a regular file -- ignored (r99-a6-017)' bash tests/r99-a6-017.sh out/bash
 check 'bc answers each line as it arrives on a pipe, coproc dialogue (r98-a3-004)' bash tests/r98-a3-004.sh out/bash
 check 'stdbuf -oL / -o0 reach the text builtins (r98-a3-005)' bash tests/r98-a3-005.sh out/bash
 check 'sed \0 in a replacement is the whole match (r98-a4-004)' bash tests/r98-a4-004.sh out/bash

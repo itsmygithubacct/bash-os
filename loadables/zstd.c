@@ -556,6 +556,21 @@ static WORD_LIST *zs_operands;
    (on for -dcf to standard output). */
 struct zs_opts { int level, decompress, to_stdout, force, remove, quiet, no_content_size, check, test, recursive, exclude_compressed, pass_through; const char *outname, *output_dir; long long stream_size; };
 
+/* zstd 1.5.7 reads a regular file or a FIFO (a process substitution is
+   one) and skips anything else, a device such as /dev/null included, with
+   its message at display level 1 (r99-a6-017). Returns 1 when SRC is
+   skipped; a name that cannot be found is left to open's message. */
+static int
+zs_not_regular (const char *src)
+{
+  struct stat st;
+  if (stat (src, &st) < 0 || S_ISREG (st.st_mode) || S_ISFIFO (st.st_mode)) return 0;
+  if (zs_display >= 1)
+    fprintf (stderr, "zstd: %s is %s -- ignored \n", src,
+             S_ISDIR (st.st_mode) ? "a directory" : "not a regular file");
+  return 1;
+}
+
 /* Compress or decompress one input to its target. Returns 0 or -1. */
 static int
 zs_one (const char *src, const struct zs_opts *o)
@@ -604,6 +619,7 @@ zs_one (const char *src, const struct zs_opts *o)
       if (strcmp (target, src) == 0) { builtin_error ("%s: target is the source", src); return -1; }
     }
 
+  if (!from_stdin && zs_not_regular (src)) return -1;
   in_fd = from_stdin ? 0 : open (src, O_RDONLY);
   if (in_fd < 0)
     {
@@ -1286,6 +1302,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       for (; l; l = l->next)
         {
           const char *src = l->word->word; int stdin_src = !strcmp (src, "-");
+          if (!stdin_src && zs_not_regular (src)) { status = EXECUTION_FAILURE; continue; }
           int in = stdin_src ? 0 : open (src, O_RDONLY); struct stat st;
           if (in < 0) { builtin_error ("can't stat %s : %s -- ignored", src, strerror (errno)); status = EXECUTION_FAILURE; continue; }
           if (fstat (in, &st) < 0 || S_ISDIR (st.st_mode))
