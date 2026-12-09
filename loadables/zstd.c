@@ -716,15 +716,26 @@ out:
 struct zs_info { unsigned frames, skips; unsigned long long csize, dsize, window; int dknown, check;
                  unsigned dict_id, sum; };
 
+/* A size as zstd 1.5.7 shows it: in the largest binary unit it reaches,
+   to three significant digits ("131 KiB", "47.7 KiB", "1.90 MiB",
+   "1.000 KiB"), or in whole bytes from -vv up (r99-a6-016). UNIT starts
+   with its space. */
 static void
 zs_human (unsigned long long n, int *prec, double *v, const char **unit)
 {
-  static const char *units[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB" };
-  int u = 0; double x = (double) n;
+  static const char *units[] = { " B", " KiB", " MiB", " GiB", " TiB", " PiB", " EiB" };
+  int u = 0; double x;
+  if (zs_display > 3)
+    {
+      /* Above 2^53 a double no longer holds every byte count. */
+      if (n >= 1ULL << 53) { *v = (double) n / (double) (1ULL << 20); *unit = units[2]; *prec = 2; }
+      else { *v = (double) n; *unit = units[0]; *prec = 0; }
+      return;
+    }
   while (u < 6 && n >= (1ULL << (10 * (u + 1)))) u++;
   x = (double) n / (double) (1ULL << (10 * u));
   *unit = units[u]; *v = x;
-  *prec = u == 0 || x >= 100 ? 0 : x >= 10 ? 1 : 2;
+  *prec = x >= 100 || (unsigned long long) x == n ? 0 : x >= 10 ? 1 : x > 1 ? 2 : 3;
 }
 
 static void
@@ -815,15 +826,13 @@ done:
   return rc;
 }
 
-/* -lv's sizes: "1.85 KiB (1892 B)". */
+/* -lv's sizes: "1.85 KiB (1892 B)", "131 KiB (134021 B)". */
 static void
 zs_size_line (const char *label, unsigned long long n)
 {
-  static const char *units[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB" };
-  int u = 0;
-  while (u < 6 && n >= (1ULL << (10 * (u + 1)))) u++;
-  if (u) printf ("%s: %.2f %s (%llu B)\n", label, (double) n / (double) (1ULL << (10 * u)), units[u], n);
-  else printf ("%s: %llu B (%llu B)\n", label, n, n);
+  int p; double v; const char *u;
+  zs_human (n, &p, &v, &u);
+  printf ("%s: %.*f%s (%llu B)\n", label, p, v, u, n);
 }
 
 static int
