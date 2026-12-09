@@ -641,12 +641,6 @@ static void pax_meta_merge(struct pax_meta *eff, struct pax_meta *local){
     if(local->has_sparse_major){ eff->sparse_major = local->sparse_major; eff->sparse_minor = local->sparse_minor; eff->has_sparse_major = 1; }
 }
 
-static int pax_parse_decimal_ulong(const char *s, unsigned long *out){
-    char *e; errno = 0; unsigned long v = strtoul(s, &e, 10);
-    if(errno || e == s || (*e && *e != '\n')) return -1;
-    *out = v; return 0;
-}
-
 /* A pax time record, "[-]SECONDS[.FRACTION]": the time as whole seconds
    and nanoseconds (0..999999999), so -0.5 is -1 s + 500000000 ns. */
 static int pax_parse_time(const char *s, time_t *out, long *nsec){
@@ -709,8 +703,38 @@ static int pax_restore_xattrs(int fd, const char *name, const struct pax_meta *m
     return bad;
 }
 
-static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, int xattrs){
+/* A numeric pax record (size, uid, gid) as GNU tar reads it: decimal
+   digits only (a leading '-' only for zero), in 0..MAX. Anything else is
+   reported, unless QUIET, and the record ignored, so the member keeps its
+   header's value: 1, or 0 with *OUT set. */
+static int pax_num_record(const char *key, size_t klen, const char *val, size_t vlen,
+                          unsigned long long max, unsigned long *out, int quiet){
+    size_t i = vlen && val[0] == '-';
+    unsigned long long v = 0;
+    int over = 0, start = (int)i;
+    for(; i < vlen && val[i] >= '0' && val[i] <= '9'; i++){
+        unsigned d = (unsigned)(val[i] - '0');
+        if(over || v > (max - d) / 10) over = 1;
+        else v = v * 10 + d;
+    }
+    if(i == (size_t)start || i != vlen){
+        if(!quiet) builtin_error("Malformed extended header: invalid %.*s=%.*s", (int)klen, key, (int)vlen, val);
+        return 1;
+    }
+    if(over || (start && v)){
+        if(!quiet) builtin_error("Extended header %.*s=%.*s is out of range 0..%llu", (int)klen, key, (int)vlen, val, max);
+        return 1;
+    }
+    *out = (unsigned long)v;
+    return 0;
+}
+
+/* The records of a pax extended header into M: 0, or 1 when a record was
+   invalid and ignored (reported unless QUIET), or -1 when the header
+   itself is malformed. */
+static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, int xattrs, int quiet){
     size_t pos = 0;
+    int ignored = 0;
     while(pos < len && body[pos]){
         char *e; errno = 0; unsigned long reclen = strtoul(body + pos, &e, 10);
         if(errno || e == body + pos || *e != ' ' || reclen > len - pos || reclen <= (size_t)(e + 1 - (body + pos))){
@@ -733,20 +757,18 @@ static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, i
             } else if(klen == 8 && !memcmp(kv, "linkpath", 8)){
                 if(pax_set_string(&m->linkpath, val, vlen) < 0) return -1;
             } else if(klen == 4 && !memcmp(kv, "size", 4)){
-                char tmp[64]; if(vlen >= sizeof tmp) return -1;
-                memcpy(tmp, val, vlen); tmp[vlen] = 0;
-                if(pax_parse_decimal_ulong(tmp, &m->size) < 0) return -1;
-                m->has_size = 1;
+                if(pax_num_record(kv, klen, val, vlen, LONG_MAX, &m->size, quiet)) ignored = 1;
+                else m->has_size = 1;
             } else if(klen == 5 && !memcmp(kv, "mtime", 5)){
                 char tmp[64]; if(vlen >= sizeof tmp) return -1;
                 memcpy(tmp, val, vlen); tmp[vlen] = 0;
                 if(pax_parse_time(tmp, &m->mtime, &m->mtime_nsec) < 0) return -1;
                 m->has_mtime = 1;
             } else if(klen == 3 && (!memcmp(kv, "uid", 3) || !memcmp(kv, "gid", 3))){
-                char tmp[64]; if(vlen >= sizeof tmp) return -1;
-                memcpy(tmp, val, vlen); tmp[vlen] = 0;
-                if(kv[0] == 'u'){ if(pax_parse_decimal_ulong(tmp, &m->uid) < 0) return -1; m->has_uid = 1; }
-                else { if(pax_parse_decimal_ulong(tmp, &m->gid) < 0) return -1; m->has_gid = 1; }
+                unsigned long *id = kv[0] == 'u' ? &m->uid : &m->gid;
+                if(pax_num_record(kv, klen, val, vlen, UINT32_MAX, id, quiet)) ignored = 1;
+                else if(kv[0] == 'u') m->has_uid = 1;
+                else m->has_gid = 1;
             } else if(klen == 5 && !memcmp(kv, "uname", 5)){
                 if(pax_set_string(&m->uname, val, vlen) < 0) return -1;
             } else if(klen == 5 && !memcmp(kv, "gname", 5)){
@@ -784,7 +806,7 @@ static int pax_parse_records(const char *body, size_t len, struct pax_meta *m, i
         }
         pos += reclen;
     }
-    return 0;
+    return ignored;
 }
 
 static void trim_gnu_long_body(char *body, unsigned long sz){
@@ -963,7 +985,10 @@ static char *tar_quote_shell(const char *name, int style){
         }
     }
     if(squote || other) need = 1;
-    char *out = malloc(n * 7 + 8), *w = out;
+    /* Worst case per input byte: 9 for a control byte under the -escape
+       styles ('$'\ooo''), 4 for a quote ('\''); then the two outer quotes
+       and the NUL (sprintf's own NUL lands within that room). */
+    char *out = malloc(n * 9 + 3), *w = out;
     if(!out) return NULL;
     if(!need){ memcpy(out, name, n + 1); return out; }
     if(squote && !other && !strpbrk(name, "$`\\\"")){
@@ -1064,17 +1089,22 @@ static char *tar_quote_colon(const char *name, int style){
    owner/group/size field starts 19 columns wide and only grows. */
 struct pax_meta;
 static void tar_verbose_line_to(FILE *out, const unsigned char *h, const struct pax_meta *eff, int typeflag, unsigned mode,
-                                unsigned long sz, time_t mtime, const char *name, const char *ln, int *ugswidth);
+                                unsigned long sz, time_t mtime, const char *name, const char *raw, const char *ln,
+                                int *ugswidth);
 static void tar_verbose_line(const unsigned char *h, const struct pax_meta *eff, int typeflag, unsigned mode, unsigned long sz,
-                             time_t mtime, const char *name, const char *ln, int *ugswidth){
-    tar_verbose_line_to(stdout, h, eff, typeflag, mode, sz, mtime, name, ln, ugswidth);
+                             time_t mtime, const char *name, const char *raw, const char *ln, int *ugswidth){
+    tar_verbose_line_to(stdout, h, eff, typeflag, mode, sz, mtime, name, raw, ln, ugswidth);
 }
 
 /* tar --numeric-owner: the listing shows ids instead of names. */
 static int tar_list_numeric;
 
+/* NAME is the quoted name, RAW the same name unquoted: a directory whose
+   name does not end in '/' gets one after the quoted name, so the test is
+   on RAW (a quoting style's closing quote is not the name's end). */
 static void tar_verbose_line_to(FILE *out, const unsigned char *h, const struct pax_meta *eff, int typeflag, unsigned mode,
-                                unsigned long sz, time_t mtime, const char *name, const char *ln, int *ugswidth){
+                                unsigned long sz, time_t mtime, const char *name, const char *raw, const char *ln,
+                                int *ugswidth){
     char perms[11], owner[288], group[288], size[64], when[32];
     perms[0] = typeflag == '5' ? 'd' : typeflag == '2' ? 'l' : typeflag == '3' ? 'c' :
                typeflag == '4' ? 'b' : typeflag == '6' ? 'p' : typeflag == '1' ? 'h' : '-';
@@ -1105,7 +1135,7 @@ static void tar_verbose_line_to(FILE *out, const unsigned char *h, const struct 
     if(pad > *ugswidth) *ugswidth = pad;
     fprintf(out, "%s %s/%s %*s %s %s%s", perms, owner, group,
            (int)(*ugswidth - pad + strlen(size)), size, when, name,
-           typeflag == '5' && *name && name[strlen(name)-1] != '/' ? "/" : "");
+           typeflag == '5' && *raw && raw[strlen(raw)-1] != '/' ? "/" : "");
     if(typeflag == '2') fprintf(out, " -> %s", ln);
     else if(typeflag == '1') fprintf(out, " link to %s", ln);
     putc('\n', out);
@@ -1900,7 +1930,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             }
             struct pax_meta *target = typeflag == 'g' ? &global : &local;
             if(typeflag == 'x') pax_meta_free(&local);
-            if(pax_parse_records(body, (size_t)sz, target, typeflag == 'x' && options->extract && options->xattrs) < 0) rc = EXECUTION_FAILURE;
+            int parsed = pax_parse_records(body, (size_t)sz, target, typeflag == 'x' && options->extract && options->xattrs, 0);
+            if(parsed) rc = EXECUTION_FAILURE;
+            /* An ignored record: GNU's closing line, status 2. */
+            if(parsed > 0 && options->tar_mode && options->member_errors) ++*options->member_errors;
             free(body);
             continue;
         }
@@ -2118,7 +2151,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 }
                 char *qn = tar_quote(name, options->quoting), *ql = tar_quote(ln, options->quoting);
                 if(!qn || !ql){ free(qn); free(ql); free(smap.v); pax_meta_free(&eff); builtin_error("out of memory"); rc = 1; break; }
-                if(verbose) tar_verbose_line(h, &eff, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, ql, &ugswidth);
+                if(verbose) tar_verbose_line(h, &eff, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, name, ql, &ugswidth);
                 else printf("%s%s\n", qn, typeflag == '5' && name[strlen(name)-1] != '/' ? "/" : "");
                 free(qn); free(ql);
             }
@@ -2162,7 +2195,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(qn && ql){
                 if(options->to_stdout) fflush(stdout);
                 FILE *vout = options->to_stdout ? stderr : stdout;
-                if(verbose > 1) tar_verbose_line_to(vout, h, &eff, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, ql, &ugswidth);
+                if(verbose > 1) tar_verbose_line_to(vout, h, &eff, typeflag, mode, (unsigned long)realsize, shown_mtime, qn, shown, ql, &ugswidth);
                 else fprintf(vout, "%s%s\n", qn, typeflag == '5' && *shown && shown[strlen(shown)-1] != '/' ? "/" : "");
                 if(!options->to_stdout) fflush(stdout);
             }
@@ -3494,11 +3527,10 @@ static void tar_create_verbose(struct bashos_pax_write_context *ctx, const char 
     memcpy(named, shown, sl + 1);
     if(dir && sl && shown[sl-1] != '/') strcpy(named + sl, "/");   /* quoted with the name */
     char *qn = tar_quote(named, ctx->quoting);
-    free(named);
-    if(!qn){ builtin_error("out of memory"); return; }
+    if(!qn){ free(named); builtin_error("out of memory"); return; }
     if(ctx->verbose_level < 2){
         fprintf(ctx->verbose_out, "%s\n", qn);
-        free(qn); return;
+        free(qn); free(named); return;
     }
     unsigned char fh[512] = {0};
     char target[4096] = "";
@@ -3522,8 +3554,8 @@ static void tar_create_verbose(struct bashos_pax_write_context *ctx, const char 
     if(hdr_uname && *hdr_uname) m.uname = (char *)hdr_uname;
     if(hdr_gname && *hdr_gname) m.gname = (char *)hdr_gname;
     tar_verbose_line_to(ctx->verbose_out, fh, &m, type, (unsigned)st->st_mode & 07777, size, st->st_mtime,
-                        qn, ql ? ql : "", &ctx->ugswidth);
-    free(qn); free(ql);
+                        qn, named, ql ? ql : "", &ctx->ugswidth);
+    free(qn); free(ql); free(named);
 }
 
 /* pax -T: whether ST's times fall in the range. */
@@ -4554,7 +4586,7 @@ int bashos_pax_seek_end(FILE *out, const char *archive, struct bashos_pax_write_
             if(read_padded_body(out, sz, &body) == 0){
                 struct pax_meta m = {0};
                 if(t == 'L'){ trim_gnu_long_body(body, sz); free(pending); pending = strdup(body); }
-                else if(pax_parse_records(body, sz, &m, 0) == 0 && (m.path || m.sparse_name)){
+                else if(pax_parse_records(body, sz, &m, 0, 1) >= 0 && (m.path || m.sparse_name)){
                     free(pending); pending = strdup(m.sparse_name ? m.sparse_name : m.path);
                 }
                 pax_meta_free(&m);
@@ -4624,7 +4656,7 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
         if(t == 'x' || t == 'L' || t == 'K'){
             if(t == 'x'){
                 struct pax_meta m = {0};
-                if(pax_parse_records(body, sz, &m, 0) == 0 && (m.path || m.sparse_name)){
+                if(pax_parse_records(body, sz, &m, 0, 1) >= 0 && (m.path || m.sparse_name)){
                     free(pending); pending = strdup(m.sparse_name ? m.sparse_name : m.path);
                 }
                 pax_meta_free(&m);
