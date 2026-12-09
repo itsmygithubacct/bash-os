@@ -391,6 +391,17 @@
       "stderr": "empty"
     },
     {
+      "id": "r99-a1-001-day-then-number",
+      "kind": "parity",
+      "purpose": "A number after a day name is the time of day on that day, not the day's ordinal (\"friday 3\" is 03:00 on Friday); an ordinal past the calendar is an invalid date.",
+      "requires": [
+        "date"
+      ],
+      "script": "export LC_ALL=C TZ=UTC\nfor i in 'friday 3' 'sunday 12' 'fri 9' 'friday 1030' 'friday 2026' 'friday, 3' 'friday 3 +1 day' 'friday 3 pm' '2026-12-08 friday 3' 'friday 2026-12-08 3'; do date -d \"$i\" '+%F %T'; done\nfor i in '400000000 friday' '999999999999 friday' 'friday third'; do date -d \"$i\" 2>/dev/null || echo rc=$?; done",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "r99-a1-003-multiple-output-formats",
       "kind": "parity",
       "purpose": "Two output formats (-R, -I, --rfc-3339, +FORMAT, or one of them twice) are refused with status 1; two operands stay an extra operand.",

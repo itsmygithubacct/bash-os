@@ -363,7 +363,8 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
         "saturday"
     };
     long long rel[4] = { 0, 0, 0, 0 };   /* years, months, days, seconds */
-    int day_number = -1, day_ordinal = 0, seen = 0;
+    int day_number = -1, seen = 0;
+    long long day_ordinal = 0;
     int last_field = -1;
     long long last_amount = 0;
     const char *p = s;
@@ -436,7 +437,7 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
                "3 friday" is "third friday" (GNU's tUNUMBER tDAY). */
             if ((have_amount == 1 && sign) || day_number >= 0) return -1;
             day_number = wd;
-            day_ordinal = have_amount ? (int) amount : 0;
+            day_ordinal = have_amount ? amount : 0;
             seen = 1;
             if (*p == ',') p++;
             continue;
@@ -467,8 +468,13 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
        (DATED 1). After a time of day alone (DATED 2) it moves the day and
        keeps that time ("9am next monday"). */
     if (day_number >= 0 && dated != 1) {
-        tm.tm_mday += (day_number - tm.tm_wday + 7) % 7
+        /* The ordinal is at most 13 digits, so this fits a long long; the
+           day of the month must still fit an int, or GNU's "invalid date"
+           (r99-a1-001: "400000000 friday"). */
+        long long mday = (long long) tm.tm_mday + (day_number - tm.tm_wday + 7) % 7
             + 7 * (day_ordinal - (0 < day_ordinal && tm.tm_wday != day_number));
+        if (mday > INT_MAX || mday < INT_MIN) return -1;
+        tm.tm_mday = (int) mday;
         if (!dated) {
             tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
             base_nsec = 0;
@@ -477,6 +483,9 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
     if (rel[0] > INT_MAX / 2 || rel[0] < -(INT_MAX / 2) ||
         rel[1] > INT_MAX / 2 || rel[1] < -(INT_MAX / 2) ||
         rel[2] > INT_MAX / 2 || rel[2] < -(INT_MAX / 2))
+        return -1;
+    if ((rel[0] > 0 ? tm.tm_year > INT_MAX - rel[0] : tm.tm_year < INT_MIN - rel[0]) ||
+        (rel[2] > 0 ? tm.tm_mday > INT_MAX - rel[2] : tm.tm_mday < INT_MIN - rel[2]))
         return -1;
     tm.tm_year += (int) rel[0];
     tm.tm_mon += (int) rel[1];
@@ -523,17 +532,21 @@ bd_word_is_time (const char *w)
            !strcasecmp (r, "a.m.") || !strcasecmp (r, "p.m.");
 }
 
+/* MIN_CUT is 0, or the length of an absolute part that must be read
+   whole: bd_parse_reordered joins "ABSOLUTE RELATIVE", and a number at the
+   end of ABSOLUTE that is now next to a moved day name is not that day's
+   ordinal ("friday 3" is 03:00 on Friday, not "3 friday"). */
 static int
-bd_parse_with_relative (const char *s, const struct timespec *now,
-                        time_t *out, long *nsec, int utc)
+bd_parse_with_relative_at (const char *s, const struct timespec *now,
+                           time_t *out, long *nsec, int utc, size_t min_cut)
 {
-    if (bd_parse_relative (s, now->tv_sec, now->tv_nsec, utc, 0, out, nsec) == 0)
+    if (!min_cut && bd_parse_relative (s, now->tv_sec, now->tv_nsec, utc, 0, out, nsec) == 0)
         return 0;
     size_t len = strlen (s);
     if (s[0] == '@') return -1;   /* GNU takes nothing after @SECONDS */
     char *copy = malloc (len + 1);
     if (!copy) return -1;
-    for (size_t cut = 1; cut < len; cut++) {
+    for (size_t cut = min_cut ? min_cut : 1; cut < len; cut++) {
         if (s[cut] != ' ' && s[cut] != '\t') continue;
         if (s[cut - 1] == ' ' || s[cut - 1] == '\t') continue;
         memcpy (copy, s, cut);
@@ -648,6 +661,13 @@ bd_parse_with_relative (const char *s, const struct timespec *now,
     }
     free (copy);
     return -1;
+}
+
+static int
+bd_parse_with_relative (const char *s, const struct timespec *now,
+                        time_t *out, long *nsec, int utc)
+{
+    return bd_parse_with_relative_at (s, now, out, nsec, utc, 0);
 }
 
 static int
@@ -1255,10 +1275,34 @@ bd_parse_reordered (const char *s, const struct timespec *now,
         if (take) i += take - 1;
     }
     if (!moved || !*abs || !*rel) goto done;
+    /* The moved items start with a day name and ABSOLUTE ends in a number
+       or an ordinal word: joined they would read as "3 friday", the third
+       Friday. GNU reads "friday 3" as 03:00 on Friday ("DAY N" is a time
+       of day) and "friday third" as nothing, so ABSOLUTE is read whole. */
+    size_t min_cut = 0;
+    {
+        char first[32], lastw[32];
+        size_t k = 0;
+        for (const char *c = rel; *c && *c != ' ' && k + 1 < sizeof first; c++)
+            first[k++] = (char) ((*c >= 'A' && *c <= 'Z') ? *c | 0x20 : *c);
+        first[k] = '\0';
+        if (k && first[k - 1] == ',') first[--k] = '\0';
+        const char *lt = strrchr (abs, ' ');
+        lt = lt ? lt + 1 : abs;
+        k = 0;
+        for (const char *c = lt; *c && k + 1 < sizeof lastw; c++)
+            lastw[k++] = (char) ((*c >= 'A' && *c <= 'Z') ? *c | 0x20 : *c);
+        lastw[k] = '\0';
+        if (k && lastw[k - 1] == ',') lastw[--k] = '\0';
+        long ordv;
+        if (bd_weekday_word (first) >= 0 && k &&
+            (strspn (lastw, "0123456789") == k || bd_ordinal_word (lastw, &ordv)))
+            min_cut = strlen (abs);
+    }
     char *joined = malloc (len + 3);
     if (!joined) goto done;
     snprintf (joined, len + 3, "%s %s", abs, rel);
-    rc = bd_parse_with_relative (joined, now, out, nsec, utc);
+    rc = bd_parse_with_relative_at (joined, now, out, nsec, utc, min_cut);
     free (joined);
 done:
     free (abs);

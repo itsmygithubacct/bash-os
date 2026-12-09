@@ -55,5 +55,28 @@ out=$(D -d 'third friday ago' +%F); rc=$?
 [[ $rc == 1 && $out == "date: invalid date 'third friday ago'" ]] && ok 'third friday ago: invalid' \
   || no "third friday ago: rc $rc -> $out"
 
+# "DAY N": a number after the day name is the time of day, not the day's
+# ordinal; only "N DAY" is an ordinal (round-99 review H2).
+fri=$(D -d friday +%F) sun=$(D -d sunday +%F) fri1=$(D -d 'friday +1 day' +%F)
+want=(
+  "friday 3|$fri 03:00:00" "sunday 12|$sun 12:00:00" "fri 9|$fri 09:00:00"
+  "friday 1030|$fri 10:30:00" "friday 2026|$fri 20:26:00" "friday, 3|$fri 03:00:00"
+  "friday 3 +1 day|$fri1 03:00:00" "friday 3 pm|$fri 15:00:00"
+  "friday 2026-12-08 3|2026-12-08 03:00:00" "2026-12-08 friday 3|2026-12-08 03:00:00"
+)
+for w in "${want[@]}"; do
+  s=${w%%|*} e=${w#*|}
+  out=$(D -d "$s" '+%F %T'); rc=$?
+  [[ $rc == 0 && $out == "$e" ]] && ok "$s" || no "$s: rc $rc -> $out (want $e)"
+done
+# An ordinal so large the day of the month passes an int is invalid, as in
+# GNU, and an ordinal word after the day name is no item (review H3).
+for s in '400000000 friday' '999999999999 friday' '1234567890123 friday' 'friday third'; do
+  out=$(D -d "$s" +%F); rc=$?
+  [[ $rc == 1 && $out == "date: invalid date '$s'" ]] && ok "$s: invalid" || no "$s: rc $rc -> $out"
+done
+out=$(D -d '1000000 friday' '+%a %T'); rc=$?
+[[ $rc == 0 && $out == 'Fri 00:00:00' ]] && ok '1000000 friday' || no "1000000 friday: rc $rc -> $out"
+
 echo "r99-a1-001: $pass passed, $fail failed"
 [[ $fail == 0 ]]
