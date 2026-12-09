@@ -883,7 +883,7 @@ one_way:
         uintmax_t from_dec = 0;
         int from_ok = start_str && *start_str;
         for (const char *p = start_str; from_ok && *p; p++) {
-            if (!isdigit ((unsigned char) *p) || from_dec > (INTMAX_MAX - (*p - '0')) / 10)
+            if (!isdigit ((unsigned char) *p) || from_dec > (uintmax_t) (INTMAX_MAX - (*p - '0')) / 10)
                 from_ok = 0;
             else
                 from_dec = from_dec * 10 + (uintmax_t) (*p - '0');
