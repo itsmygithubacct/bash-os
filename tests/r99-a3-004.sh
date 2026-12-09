@@ -58,5 +58,10 @@ check 'w FILE with stderr closed' 0 '' \
 check 'sed --version > /dev/full' 4 "$full" 'sed --version > /dev/full'
 check 'sed --version >&-' 4 "$closed" 'sed --version >&-'
 check 'sed --help >&-' 4 "$closed" 'sed --help >&-'
+check 'closed -f - adds an empty script' 0 '' 'sed -f - f <&- > out && [[ $(< out) == $(< f) ]]'
+check 'closed -f - preserves other expressions' 0 '' 'sed -ne p -f - f <&- > out && [[ $(< out) == $(< f) ]]'
+check 'closed -f - followed by closed data input' 4 'sed: read error on stdin: Bad file descriptor' 'sed -f - <&-'
+check 'small write to regular side file finishes before final flush' 4 "$full" \
+  'sed "w side" f > /dev/full; r=$?; [[ $(< side) == $(< f) ]] || echo "incomplete side file" >&2; exit $r'
 echo "r99-a3-004: $pass passed, $fail failed"
 (( fail == 0 ))

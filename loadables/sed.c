@@ -4344,6 +4344,12 @@ sed_main (WORD_LIST *list)
                         } else {
                             /* "-f -" reads the script from standard input (GNU). */
                             int from_stdin = !strcmp (value, "-");
+                            if (from_stdin && (bs_reserved_fds & (1 << STDIN_FILENO))) {
+                                /* GNU reads a closed script input as an empty -f.
+                                   A subsequent data read on fd 0 still fails. */
+                                script_seen = 1;
+                                goto next_word;
+                            }
                             FILE *sf = script_file = from_stdin ? stdin : fopen (value, "r");
                             if (!sf) {
                                 builtin_error ("couldn't open file %s: %s", value, strerror (errno));
@@ -4436,11 +4442,12 @@ sed_main (WORD_LIST *list)
        ordering and may block, so keep immediate stdout delivery for them. */
     bs_unbuffered = unbuffered;
     int buffer_output = !bs_debug && !unbuffered && !isatty (STDOUT_FILENO);
+    struct stat output_stat;
+    int have_output = fstat (STDOUT_FILENO, &output_stat) == 0;
     for (int i = 0; i < n_cmds; i++) {
         bs_cmd *c = &cmds[i];
         if (c->kind == BS_R || c->kind == BS_BIGR
-            || c->kind == BS_W || c->kind == BS_BIGW || c->kind == BS_E
-            || c->s_wfile || c->s_exec) {
+            || c->kind == BS_E || c->s_exec) {
             buffer_output = 0;
             break;
         }
@@ -4455,8 +4462,17 @@ sed_main (WORD_LIST *list)
        their command. Keep handles invocation-owned for error recovery. */
     for (int i = 0; i < n_cmds; i++) {
         bs_cmd *c = &cmds[i];
-        if (c->kind == BS_W || c->kind == BS_BIGW) bs_get_wstream (c->text);
-        if (c->s_wfile) bs_get_wstream (c->s_wfile);
+        const char *path = c->kind == BS_W || c->kind == BS_BIGW ? c->text : c->s_wfile;
+        if (path) {
+            bs_output *w = bs_get_wstream (path);
+            struct stat dest;
+            /* Independent regular w files do not block on a reader. Keep
+               stream destinations and aliases ordered with stdout. */
+            if (!w || !have_output || w == &bs_wstdout || w == &bs_wstderr ||
+                fstat (fileno (w->fp), &dest) < 0 || !S_ISREG (dest.st_mode) ||
+                (dest.st_dev == output_stat.st_dev && dest.st_ino == output_stat.st_ino))
+                buffer_output = 0;
+        }
     }
     if (bs_io_error) rc = bs_io_error;
     else if (inplace)
