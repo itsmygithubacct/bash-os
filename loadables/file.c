@@ -2817,7 +2817,6 @@ bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
     long eocd = -1;
     for (long i = (long) span - 22; got && i >= 0; i--)
         if (!memcmp (t + i, "PK\x05\x06", 4)) { eocd = i; break; }
-    if (eocd < 0 && n < 50) { free (t); return 0; }
     static const char *const methods[] = { "store", "shrink", "reduce-1", "reduce-2", "reduce-3",
                                            "reduce-4", "implode", "tokenize", "deflate", "deflate64",
                                            "PKWARE DCL implode", NULL, "bzip2", NULL, "lzma" };
@@ -2828,6 +2827,14 @@ bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
                        : fd >= 0 && pread (fd, ce, 46, (off_t) cdoff) == 46)
                    && !memcmp (ce, "PK\x01\x02", 4);
     free (t);
+    /* Without the details, the summary reads the local header's version
+       (offset 4) and method (offset 8), and file 5.46 gives it only from
+       50 bytes on: a shorter read, as with -P bytes=4, is "data". */
+    if (!detailed && n < 50) {
+        snprintf (r->desc, sizeof r->desc, "data");
+        r->mime = "application/octet-stream";
+        return 1;
+    }
     char mbuf[16];
     unsigned int m = detailed ? bf_le16 (ce + 10) : bf_le16 (buf + 8);
     const char *method = m < sizeof methods / sizeof methods[0] && methods[m] ? methods[m]
