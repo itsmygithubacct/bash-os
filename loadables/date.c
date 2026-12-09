@@ -65,6 +65,7 @@
 #include "shim-prog-name.h"
 
 #include "date-parse.h"
+#include "date-debug.h"
 
 
 static long
@@ -764,7 +765,7 @@ bd_print (time_t t, long nsec, const char *fmt, int utc)
 /* GNU date -f FILE: parse each line as -d would and print it; a line that
    does not parse is diagnosed, the rest still print, and the status is 1. */
 static int
-bd_batch (const char *path, const char *fmt, int utc)
+bd_batch (const char *path, const char *fmt, int utc, int debug)
 {
     int is_stdin = !strcmp (path, "-");
     FILE *fp;
@@ -787,16 +788,21 @@ bd_batch (const char *path, const char *fmt, int utc)
     while ((len = getline (&line, &cap, fp)) >= 0) {
         if (len > 0 && line[len - 1] == '\n')
             line[--len] = '\0';
-        struct timespec now;
-        time_t t;
-        long nsec;
-        if (clock_gettime (CLOCK_REALTIME, &now) < 0 ||
-            bd_parse_date (line, &now, &t, &nsec, utc) < 0) {
+        struct timespec now = { 0, 0 };
+        time_t t = 0;
+        long nsec = 0;
+        int ok = clock_gettime (CLOCK_REALTIME, &now) == 0 &&
+                 bd_parse_date (line, &now, &t, &nsec, utc) == 0;
+        if (debug)
+            bdd_trace (line, &now, ok, t, nsec, utc);
+        if (!ok) {
             fflush (stdout);
             fprintf (stderr, "date: invalid date '%s'\n", line);
             rc = EXECUTION_FAILURE;
             continue;
         }
+        if (debug)
+            bdd_output_format (fmt);
         if (bd_print (t, nsec, fmt, utc) < 0)
             rc = EXECUTION_FAILURE;
     }
@@ -826,7 +832,7 @@ bd_set_output_format (const char **slot, const char *f)
 static int
 date_main (WORD_LIST *list)
 {
-    int utc = 0;
+    int utc = 0, debug = 0;
     int set_clock = 0, set_failed = 0;
     const char *set_str = NULL;
     const char *posix_str = NULL;
@@ -868,13 +874,14 @@ date_main (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         /* coreutils 9.5+ (guest pass 65, G277): --resolution prints the
-           clock's timestamp resolution; --debug is taken, without GNU's
-           parse notes on stderr. */
+           clock's timestamp resolution. --debug writes GNU's parse notes
+           to stderr (r99-a1-002, date-debug.h). */
         if (!strcmp (w, "--resolution")) {
             puts ("0.000000001");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--debug")) {
+            debug = 1;
             list = list->next;
             continue;
         }
@@ -1076,19 +1083,23 @@ date_main (WORD_LIST *list)
         fprintf (stderr, "date: multiple output formats specified\n");
         return EXECUTION_FAILURE;
     }
-    const char *use_fmt = fmt ? fmt : (opt_fmt ? opt_fmt : "%a %b %e %T %Z %Y");
+    /* GNU's spelling of the default, as --debug shows it. */
+    const char *use_fmt = fmt ? fmt : (opt_fmt ? opt_fmt : "%a %b %e %H:%M:%S %Z %Y");
     struct timespec now;
     if (clock_gettime (CLOCK_REALTIME, &now) < 0) {
         builtin_error ("clock_gettime: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
     if (batch_file)
-        return bd_batch (batch_file, use_fmt, utc);
+        return bd_batch (batch_file, use_fmt, utc, debug);
 
-    time_t t;
-    long nsec;
+    time_t t = 0;
+    long nsec = 0;
     if (set_str) {
-        if (bd_parse_date (set_str, &now, &t, &nsec, utc) < 0) {
+        int ok = bd_parse_date (set_str, &now, &t, &nsec, utc) == 0;
+        if (debug)
+            bdd_trace (set_str, &now, ok, t, nsec, utc);
+        if (!ok) {
             fprintf (stderr, "date: invalid date '%s'\n", set_str);
             return EXECUTION_FAILURE;
         }
@@ -1109,7 +1120,10 @@ date_main (WORD_LIST *list)
         t = st.st_mtim.tv_sec;
         nsec = st.st_mtim.tv_nsec;
     } else if (date_str) {
-        if (bd_parse_date (date_str, &now, &t, &nsec, utc) < 0) {
+        int ok = bd_parse_date (date_str, &now, &t, &nsec, utc) == 0;
+        if (debug)
+            bdd_trace (date_str, &now, ok, t, nsec, utc);
+        if (!ok) {
             fprintf (stderr, "date: invalid date '%s'\n", date_str);
             return EXECUTION_FAILURE;
         }
@@ -1130,6 +1144,8 @@ date_main (WORD_LIST *list)
         }
     }
 
+    if (debug)
+        bdd_output_format (use_fmt);
     if (bd_print (t, nsec, use_fmt, utc) < 0)
         return EXECUTION_FAILURE;
     return set_failed ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
@@ -1221,6 +1237,8 @@ char *date_doc[] = {
     "    +FORMAT      strftime(3) format plus GNU %N with an optional width, %q, %:z/%::z/%:::z,",
     "                 case-fold %^X/%#X, the + year flag (%+4Y, %+6Y), and zero-padded %0k/%0l forms",
     "                 Default: %a %b %e %T %Z %Y",
+    "                 One output format: -R, -I, --rfc-3339 and +FORMAT exclude each other.",
+    "    --debug      note on stderr how a date string was read, as GNU date does",
     (char *)NULL
 };
 
