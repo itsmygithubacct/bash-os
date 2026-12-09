@@ -273,6 +273,18 @@ class LessFileListErrors(unittest.TestCase):
             page, _ = run_less(command, [":n"], self.root)
             self.assertIn("nosuch: No such file or directory  (press RETURN)", page, command)
 
+    # A file named twice is one entry, as in less 668: by its name, or by
+    # its real path; "-" too.
+    def test_file_named_twice_is_one_entry(self):
+        for command, count in (("less -X f f", ""), ("less -X f ./f g f", " (file 1 of 2)"),
+                               ("printf 'x\\n' | less -X f - g -", " (file 1 of 3)")):
+            page, _ = run_less(command, ["="], self.root)
+            self.assertIn(f"f{count} lines 1-23/100", page, command)
+        page, _ = run_less("less -X f nosuch nosuch g", [":n", "\r", "="], self.root)
+        self.assertIn("g (file 2 of 2) lines 1-5/5", page)
+        page, _ = run_less("less f f | less -X", ["="], self.root)
+        self.assertIn("lines 1-23/100", page)
+
     # r98-a2-004: & with an empty pattern keeps the line at the top; a
     # new filter starts at the first line from there that it keeps.
     def test_cleared_filter_keeps_position(self):

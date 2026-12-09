@@ -2307,6 +2307,21 @@ bl_files_insert (bl_files *f, int at, const char *path)
     return at;
 }
 
+/* Drop the names among the N in V that name a file named before (the
+   same name, or the same real path), as less 668 keeps one entry for
+   each file; returns how many are left. */
+static int
+bl_files_unique (char **v, int n)
+{
+    int kept = 0;
+    for (int i = 0; i < n; i++)
+    {
+        bl_files seen = { .names = v, .count = kept };
+        if (bl_files_find (&seen, v[i]) < 0) v[kept++] = v[i];
+    }
+    return kept;
+}
+
 /* :e's file name with "%" made the current file and "#" the one shown
    before it ("%%" and "##" are the characters), as less 668 expands it;
    without such a file the character stays. A name with a blank, a quote
@@ -6043,6 +6058,7 @@ less_builtin (WORD_LIST *list)
     /* -t TAG: the file the tags file names, at the tag's line; no file
        may be named too (r81-a2-012). Output that is not a terminal does
        not use tags, as in less 668. */
+    nfiles = bl_files_unique (files, nfiles);
     int owned = nfiles;
     const char *tag_err = NULL;
     if (o.tag && nfiles && isatty (STDOUT_FILENO))
