@@ -4437,9 +4437,9 @@ sed_main (WORD_LIST *list)
         for (int i = 0; i < n_cmds; ++i) bs_debug_command (&cmds[i], "  ", &depth);
     }
 
-    /* A script that only uses its main input/output can buffer regular
-       file output. Auxiliary streams and execution retain their original
-       ordering and may block, so keep immediate stdout delivery for them. */
+    /* A read or shell command can block before the next input record.
+       Deliver preceding output immediately in that case. Write targets
+       are checked separately once their streams have been opened. */
     bs_unbuffered = unbuffered;
     int buffer_output = !bs_debug && !unbuffered && !isatty (STDOUT_FILENO);
     struct stat output_stat;
