@@ -1,0 +1,60 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -4504,6 +4504,17 @@
+     bashos_release_async_exec ();
+ }
+
++/* A word of the command is about to run a command, process or function
++   substitution in this child. bash runs a background command's expansions
++   in the child so the shell goes on at once; a substitution can take any
++   time, and a forked one would hold the handshake while it runs, so
++   release the parent first. */
++void
++bashos_release_async_exec_subst (void)
++{
++  bashos_release_async_exec ();
++}
++
+ void
+ bashos_wait_async_exec (void)
+ {
+--- execute_cmd.h
++++ execute_cmd.h
+@@ -133,6 +133,8 @@
+ extern void bashos_wait_async_exec (void);
+ /* Release that wait before a redirection opens FILENAME if it is a FIFO. */
+ extern void bashos_release_async_exec_for (const char *);
++/* Release that wait before a substitution runs in the child. */
++extern void bashos_release_async_exec_subst (void);
+
+ /* See execute_cmd.c: the builtin that owns a forked simple-command child. */
+ extern sh_builtin_func_t *bashos_sole_builtin;
+--- subst.c
++++ subst.c
+@@ -6375,6 +6375,8 @@
+   if (!string || !*string || wordexp_only)
+     return ((char *)NULL);
+
++  bashos_release_async_exec_subst ();
++
+ #if !defined (HAVE_DEV_FD)
+   pathname = make_named_pipe ();
+ #else /* HAVE_DEV_FD */
+@@ -6950,6 +6952,8 @@
+   if (s == 0 || *s == 0)
+     return ((WORD_DESC *)NULL);
+
++  bashos_release_async_exec_subst ();
++
+   istring = (char *)NULL;
+   /* Flags to pass to parse_and_execute() */
+   pflags = (interactive && sourcelevel == 0) ? SEVAL_RESETLINE : 0;
+@@ -7157,6 +7161,8 @@
+   if (s == 0 || *s == 0)
+     return ((WORD_DESC *)NULL);
+
++  bashos_release_async_exec_subst ();
++
+   if (*s == '<' && (s[1] != '<' && s[1] != '>' && s[1] != '&'))
+     {
+       COMMAND *cmd;

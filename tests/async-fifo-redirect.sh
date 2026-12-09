@@ -42,13 +42,16 @@ run 'background > /dev/null has exec'"'"'d before $! is used' '
 c=$(< /proc/$p/comm); kill "$p"; wait "$p" 2>/dev/null
 [[ $c == "${SLEEP##*/}" ]] && echo ok'
 
-# A shell waiting on the handshake still dies of SIGTERM. The redirection
-# word below expands in the child before exec, keeping the parent waiting;
-# the EXIT trap makes bash catch SIGTERM rather than die of it.
+# A shell waiting on the handshake still dies of SIGTERM. The arithmetic
+# in the redirection word (2^24 variable lookups, many seconds) expands in
+# the child before exec and runs no substitution, so the parent keeps
+# waiting; timeout signals its whole process group, so the child ends too.
+# The EXIT trap makes bash catch SIGTERM rather than die of it.
 start=$SECONDS
 out=$(cd "$d" && timeout -s TERM 2 "$BASH_UNDER_TEST" -c '
 trap "echo trapped" EXIT
-"$CAT" < "$(sleep 8; echo /dev/null)" > /dev/null &
+a0=1; for ((i = 1; i <= 24; i++)); do declare "a$i=a$((i - 1))+a$((i - 1))"; done
+"$CAT" < "/dev/null$((a24 * 0))" > /dev/null &
 echo after' 2>&1); rc=$?
 if (( rc == 124 && SECONDS - start < 6 )) && [[ $out == trapped ]]; then
     printf 'ok SIGTERM ends a shell waiting on the handshake\n'

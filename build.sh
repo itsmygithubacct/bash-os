@@ -303,6 +303,12 @@ patch -p0 -s < "$HERE/patches/shim-command-name.patch" >>"$LOG" 2>&1 \
 # parent may open only after the handshake (cmd < fifo &  exec 9> fifo).
 patch -p0 -s < "$HERE/patches/async-exec-fifo-release.patch" >>"$LOG" 2>&1 \
   || die "async-exec-fifo-release.patch did not apply (see $LOG)"
+# It also releases the handshake before a command, process or function
+# substitution runs in that child: bash expands a background command's words
+# in the child so the shell goes on at once (cmd <(gen) &, cmd $(gen) &),
+# and a forked substitution would otherwise hold the handshake until it ends.
+patch -p0 -s < "$HERE/patches/async-exec-subst-release.patch" >>"$LOG" 2>&1 \
+  || die "async-exec-subst-release.patch did not apply (see $LOG)"
 # NAME --help for a builtin that stands in for a GNU program prints the
 # program's synopsis line(s) (config/gnu-usage/) and then the builtin's own
 # help text, as the program's --help reads.
