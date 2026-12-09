@@ -309,6 +309,12 @@ patch -p0 -s < "$HERE/patches/async-exec-fifo-release.patch" >>"$LOG" 2>&1 \
 # and a forked substitution would otherwise hold the handshake until it ends.
 patch -p0 -s < "$HERE/patches/async-exec-subst-release.patch" >>"$LOG" 2>&1 \
   || die "async-exec-subst-release.patch did not apply (see $LOG)"
+# The handshake pipe sits above the fds a script names (F_DUPFD_CLOEXEC
+# from 64), and a redirection in the child that replaces, closes or
+# duplicates its fd releases it first, so no later release closes a user's
+# fd that dup2 put on that number (cmd 4>log <<< "$(gen)" &).
+patch -p0 -s < "$HERE/patches/async-exec-handshake-fd.patch" >>"$LOG" 2>&1 \
+  || die "async-exec-handshake-fd.patch did not apply (see $LOG)"
 # NAME --help for a builtin that stands in for a GNU program prints the
 # program's synopsis line(s) (config/gnu-usage/) and then the builtin's own
 # help text, as the program's --help reads.

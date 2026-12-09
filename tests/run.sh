@@ -209,6 +209,7 @@ check 'less display options: --header columns and first line, --proc-X, --modeli
 check 'less session commands: quote-quote, ^K and multi-file search, ESC-m, ESC-G, --name, =, J/K/Y, N:n, :e # and lists, t/T tags, match shift, header numbers, log file, -F binary, LESS_LINES, binary lesskey, ^W/^F searches, ESC-n/ESC-N, -j with g and %, brackets, M, +CMD, --show-preproc-errors, % and # in !, #line-edit, OSC 8 links, --lesskey-content, E and ^X^V, start and end marks, ^X^X, ^G (r91-a2, r92-a2, r93-a2, r94-a2)' python3 tests/less-session-commands.py out/bash
 check 'background FIFO redirection releases the exec handshake' bash tests/async-fifo-redirect.sh out/bash
 check 'background command with a substitution does not hold the shell (r99-a3-005)' bash tests/async-subst-release.sh out/bash
+check 'background command keeps a user fd on the exec handshake number (r99-a3-005)' bash tests/async-handshake-fd.sh out/bash
 check 'git object store' python3 tests/git-odb.py out/bash
 check 'git untrusted objects and paths' python3 tests/git-integrity.py out/bash
 check 'git apply path preflight' python3 tests/git-apply-paths.py out/bash
