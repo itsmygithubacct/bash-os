@@ -285,6 +285,23 @@ class LessFileListErrors(unittest.TestCase):
         page, _ = run_less("less f f | less -X", ["="], self.root)
         self.assertIn("lines 1-23/100", page)
 
+    # Finding the files named twice stays quick with many operands: each
+    # real path is found once, not once for every pair (a few thousand
+    # files took seconds).
+    def test_many_operands_stay_quick(self):
+        many = self.root / "many"
+        many.mkdir()
+        for i in range(2000):
+            (many / f"m{i}").write_text(f"m {i}\n")
+        started = time.monotonic()
+        done = subprocess.run([BINARY, "--noprofile", "--norc", "-c", "less many/* ./many/*"],
+                              cwd=self.root, env={"PATH": "", "LC_ALL": "C"},
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        took = time.monotonic() - started
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(done.stdout.count(b"\n"), 2000)
+        self.assertLess(took, 5.0)
+
     # = on standard input has no name before its place, as in less 668.
     def test_equals_on_standard_input(self):
         page, _ = run_less("printf '1\\n2\\n' | less -X", ["="], self.root)

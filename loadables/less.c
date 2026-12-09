@@ -2307,18 +2307,58 @@ bl_files_insert (bl_files *f, int at, const char *path)
     return at;
 }
 
+/* A name and what bl_files_unique() knows it by: its real path, or the
+   name itself when it has none, each marked so the two never meet. */
+struct bl_unique { char *key; int at; };
+
+static int
+bl_unique_cmp (const void *x, const void *y)
+{
+    const struct bl_unique *a = x, *b = y;
+    int c = strcmp (a->key, b->key);
+    return c ? c : (a->at > b->at) - (a->at < b->at);
+}
+
 /* Drop the names among the N in V that name a file named before (the
-   same name, or the same real path), as less 668 keeps one entry for
-   each file; returns how many are left. */
+   same name, or the same real path, as bl_files_find() matches them), as
+   less 668 keeps one entry for each file; the first stays. Each real path
+   is found once and the keys are sorted, so many operands stay quick.
+   Returns how many are left; with no memory, all of them. */
 static int
 bl_files_unique (char **v, int n)
 {
-    int kept = 0;
-    for (int i = 0; i < n; i++)
+    if (n < 2) return n;
+    struct bl_unique *u = calloc ((size_t) n, sizeof *u);
+    char *dup = calloc ((size_t) n, 1);
+    int ok = u && dup;
+    for (int i = 0; ok && i < n; i++)
     {
-        bl_files seen = { .names = v, .count = kept };
-        if (bl_files_find (&seen, v[i]) < 0) v[kept++] = v[i];
+        char *real = realpath (v[i], NULL);
+        const char *what = real ? real : v[i];
+        size_t len = strlen (what);
+        u[i].at = i;
+        u[i].key = malloc (len + 2);
+        if (u[i].key)
+        {
+            u[i].key[0] = real ? 'r' : 'n';
+            memcpy (u[i].key + 1, what, len + 1);
+        }
+        else ok = 0;
+        free (real);
     }
+    int kept = n;
+    if (ok)
+    {
+        qsort (u, (size_t) n, sizeof *u, bl_unique_cmp);
+        for (int i = 1; i < n; i++)
+            if (!strcmp (u[i].key, u[i - 1].key)) dup[u[i].at] = 1;
+        kept = 0;
+        for (int i = 0; i < n; i++)
+            if (!dup[i]) v[kept++] = v[i];
+    }
+    for (int i = 0; u && i < n; i++) free (u[i].key);
+    free (u);
+    free (dup);
     return kept;
 }
 
