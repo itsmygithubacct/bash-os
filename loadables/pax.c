@@ -3182,12 +3182,15 @@ static int member_excluded(const struct bashos_pax_write_context *ctx, const cha
     return name_excluded(ctx->excludes, ctx->exclude_anchored, ctx->nexcludes, path, ctx->no_match_slash);
 }
 
-/* -u: whether the archive already has NAME at least as new as MTIME. */
-static int archived_current(const struct bashos_pax_write_context *ctx, const char *name, time_t mtime){
+/* -u: whether the archive already has NAME at least as new as MTIME, or
+   at all when ANY_TIME. GNU tar's update never appends a directory it has
+   already archived, whatever its time; only the entries under it are
+   weighed one by one (r99-a6-005). */
+static int archived_current(const struct bashos_pax_write_context *ctx, const char *name, time_t mtime, int any_time){
     size_t n = strlen(name);
     while(n > 1 && name[n-1] == '/') n--;
     for(const struct bashos_pax_archived *a = ctx->archived; a; a = a->next)
-        if(strlen(a->name) == n && !memcmp(a->name, name, n) && a->mtime >= mtime) return 1;
+        if(strlen(a->name) == n && !memcmp(a->name, name, n) && (any_time || a->mtime >= mtime)) return 1;
     return 0;
 }
 
@@ -3541,7 +3544,8 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     hdr_orig = ctx->tar_words ? path : NULL;
     hdr_posix = ctx->posix;
     int skip_header = (ctx->omit_dirs && S_ISDIR(st.st_mode)) || !pax_in_trange(stp, ctx) ||
-                      !pax_owner_matches(ctx->owners, stp->st_uid, stp->st_gid) || !*arc || (ctx->update && archived_current(ctx, arc, st.st_mtime));
+                      !pax_owner_matches(ctx->owners, stp->st_uid, stp->st_gid) || !*arc || (ctx->update &&
+                      archived_current(ctx, arc, st.st_mtime, ctx->tar_words && S_ISDIR(st.st_mode)));
     int fmt = ctx->format;
     hdr_format = fmt;
     /* GNU and v7 store a directory's name with a trailing '/', as GNU tar;
