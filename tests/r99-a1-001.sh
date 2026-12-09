@@ -69,6 +69,47 @@ for w in "${want[@]}"; do
   out=$(D -d "$s" '+%F %T'); rc=$?
   [[ $rc == 0 && $out == "$e" ]] && ok "$s" || no "$s: rc $rc -> $out (want $e)"
 done
+# "UNIT N" likewise: the number after a unit is the time of day, and the
+# unit alone is one of it ("week 3" is a week on at 03:00, not 3 weeks).
+# Expected dates come from the same unit without the number.
+want=(
+  'week 3|1 week|03:00:00' 'weeks 3|1 week|03:00:00' 'day 5|1 day|05:00:00'
+  'month 2|1 month|02:00:00' 'year 10|1 year|10:00:00' 'fortnight 3|1 fortnight|03:00:00'
+  'week 1030|1 week|10:30:00' 'week 3 pm|1 week|15:00:00' 'week 3 +1 day|8 days|03:00:00'
+  'day 2026|1 day|20:26:00' 'day 5 week 2|36 days|02:00:00'
+)
+for w in "${want[@]}"; do
+  IFS='|' read -r s r t <<< "$w"
+  e="$(D -d "today $r" +%F) $t"
+  out=$(D -d "$s" '+%F %T'); rc=$?
+  [[ $rc == 0 && $out == "$e" ]] && ok "$s" || no "$s: rc $rc -> $out (want $e)"
+done
+# An hour or minute unit moves the time it follows.
+for w in 'hour 4|05:00:00' 'minute 7|07:01:00' 'sec 9|09:00:01'; do
+  s=${w%%|*} e="$(D -d today +%F) ${w#*|}"
+  out=$(D -d "$s" '+%F %T'); rc=$?
+  [[ $rc == 0 && $out == "$e" ]] && ok "$s" || no "$s: rc $rc -> $out (want $e)"
+done
+for w in '2026-12-08 day 3|2026-12-09 03:00:00' 'day 2026-12-08 3|2026-12-09 03:00:00'; do
+  s=${w%%|*} e=${w#*|}
+  out=$(D -d "$s" '+%F %T'); rc=$?
+  [[ $rc == 0 && $out == "$e" ]] && ok "$s" || no "$s: rc $rc -> $out (want $e)"
+done
+for s in 'week 25' 'week third' 'week 3 ago'; do
+  out=$(D -d "$s" +%F); rc=$?
+  [[ $rc == 1 && $out == "date: invalid date '$s'" ]] && ok "$s: invalid" || no "$s: rc $rc -> $out"
+done
+# "N UNIT" stays an amount.
+out=$(D -d '3 week' +%s); rc=$?
+now=$(D -d now +%s)
+(( rc == 0 && out - now >= 21 * 86400 - 5 && out - now <= 21 * 86400 + 5 )) && ok '3 week: 3 weeks' \
+  || no "3 week: rc $rc -> $out"
+# The --debug trace says the same: one week and a time of day.
+err=$(timeout 10 "$bash" --noprofile --norc -c 'date "$@"' date --debug -d 'week 3' +%T 2>&1 >/dev/null)
+[[ $err == *'parsed relative part: +7 day(s)'* && $err == *'parsed number part: 03:00:00'* &&
+   $err == *"using specified time as starting value: '03:00:00'"* ]] && ok 'week 3: --debug trace' \
+  || no "week 3 trace: $err"
+
 # An ordinal so large the day of the month passes an int is invalid, as in
 # GNU, and an ordinal word after the day name is no item (review H3).
 for s in '400000000 friday' '999999999999 friday' '1234567890123 friday' 'friday third'; do

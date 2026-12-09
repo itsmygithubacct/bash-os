@@ -1244,6 +1244,18 @@ bd_parse_reordered (const char *s, const struct timespec *now,
         if (k && lw[k - 1] == ',') lw[--k] = '\0';
         int take = 0;
         long ord;
+        if (!strcmp (lw, "ago")) {
+            /* "ago" belongs to the unit right before it; it must not move
+               to one that a number stood between ("week 3 ago" is invalid
+               in GNU, not "week ago" at 03:00). */
+            char pw[32];
+            size_t m = 0;
+            for (const char *c = i > 0 ? tok[i - 1] : ""; *c && m + 1 < sizeof pw; c++)
+                pw[m++] = (char) ((*c >= 'A' && *c <= 'Z') ? *c | 0x20 : *c);
+            pw[m] = '\0';
+            if (bd_rel_word (pw) != 1)
+                goto done;
+        }
         if (bd_rel_word (lw))
             take = 1;
         else if (bd_ordinal_word (lw, &ord) && i + 1 < nt)
@@ -1275,10 +1287,12 @@ bd_parse_reordered (const char *s, const struct timespec *now,
         if (take) i += take - 1;
     }
     if (!moved || !*abs || !*rel) goto done;
-    /* The moved items start with a day name and ABSOLUTE ends in a number
-       or an ordinal word: joined they would read as "3 friday", the third
-       Friday. GNU reads "friday 3" as 03:00 on Friday ("DAY N" is a time
-       of day) and "friday third" as nothing, so ABSOLUTE is read whole. */
+    /* The moved items start with a day name or a unit and ABSOLUTE ends in
+       a number or an ordinal word: joined they would read as "3 friday",
+       the third Friday, or "3 week", three weeks. GNU reads "friday 3" as
+       03:00 on Friday and "week 3" as a week on at 03:00 ("DAY N" and
+       "UNIT N" are a time of day), and "friday third" as nothing, so
+       ABSOLUTE is read whole. */
     size_t min_cut = 0;
     {
         char first[32], lastw[32];
@@ -1295,7 +1309,7 @@ bd_parse_reordered (const char *s, const struct timespec *now,
         lastw[k] = '\0';
         if (k && lastw[k - 1] == ',') lastw[--k] = '\0';
         long ordv;
-        if (bd_weekday_word (first) >= 0 && k &&
+        if ((bd_weekday_word (first) >= 0 || bd_rel_word (first) == 1) && k &&
             (strspn (lastw, "0123456789") == k || bd_ordinal_word (lastw, &ordv)))
             min_cut = strlen (abs);
     }
