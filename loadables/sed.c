@@ -1307,6 +1307,10 @@ bs_output_failure (FILE *fp, size_t items)
         if (items)
             builtin_error ("couldn't write %zu item%s to %s: %s", items, items == 1 ? "" : "s",
                            bs_output_name (fp), strerror (e));
+        else if (e == EBADF)
+            /* GNU sed's flush ignores EBADF; closing the stream then
+               fails with it. */
+            builtin_error ("couldn't close %s: %s", bs_output_name (fp), strerror (e));
         else
             builtin_error ("couldn't flush %s: %s", bs_output_name (fp), strerror (e));
     }
@@ -1339,7 +1343,8 @@ bs_flush_queue (bs_output *out, bs_string *queue, int *pending)
     *pending = 0;
     queue->len = 0;
     if (queue->str) queue->str[0] = '\0';
-    fflush (out->fp);
+    errno = 0;
+    if (fflush (out->fp) == EOF) bs_output_failure (out->fp, 0);
 }
 
 static void
@@ -3195,7 +3200,20 @@ bs_input_close (bs_input *in)
     }
     if (!in->owned) { in->fp = NULL; return; }
     if (in->buffered) {
-        if (fclose (in->buffered) != 0) in->error = 4;
+        /* The private duplicate of stdout: report a failed final flush or
+           close as GNU sed reports its stdout. */
+        errno = 0;
+        if (fflush (in->buffered) == EOF || ferror (in->buffered)) {
+            bs_output_failure (in->buffered, 0);
+            in->error = 4;
+        }
+        errno = 0;
+        if (fclose (in->buffered) != 0) {
+            if (!bs_write_failed)
+                builtin_error ("couldn't close stdout: %s", strerror (errno ? errno : EIO));
+            bs_write_failed = 1;
+            in->error = 4;
+        }
         in->buffered = bs_stdout_dup = NULL;
         in->out->fp = stdout;
     }
@@ -4441,7 +4459,19 @@ sed_main (WORD_LIST *list)
     }
 
     if (bs_close_wstreams () < 0) rc = 4;
-    if (fflush (stdout) == EOF || ferror (stdout)) rc = 4;
+    /* GNU sed flushes and closes stdout as it exits and reports either
+       failure; the shell keeps its stdout open, so a closed descriptor is
+       checked for instead of closing it. */
+    errno = 0;
+    if (fflush (stdout) == EOF || ferror (stdout)) {
+        bs_output_failure (stdout, 0);
+        rc = 4;
+    } else if (fcntl (STDOUT_FILENO, F_GETFD) < 0 && errno == EBADF) {
+        if (!bs_write_failed)
+            builtin_error ("couldn't close stdout: %s", strerror (EBADF));
+        bs_write_failed = 1;
+        rc = 4;
+    }
     if (fflush (stderr) == EOF || ferror (stderr)) rc = 4;
     clearerr (stdout);
     clearerr (stderr);

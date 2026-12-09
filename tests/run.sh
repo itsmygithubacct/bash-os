@@ -300,6 +300,7 @@ check 'a trapped signal does not interrupt a utility builtin (r99-a3-006)' bash 
 check 'dd conv=sync pads with spaces under block/unblock (r99-a3-001)' bash tests/r99-a3-001.sh out/bash
 check 'split refuses more than one split mode (r99-a3-003)' bash tests/r99-a3-003.sh out/bash
 check 'split widens the suffix without -a (r99-a3-002)' bash tests/r99-a3-002.sh out/bash
+check 'sed reports a failed final flush of stdout (r99-a3-004)' bash tests/r99-a3-004.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"
