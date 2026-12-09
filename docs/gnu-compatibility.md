@@ -126,13 +126,15 @@ success by default; `-E` makes those errors fail. Its curated magic table is
 not a complete libmagic database. Ordinary descriptions use that table.
 Text also goes through file 5.46's rules for C, C++, Objective-C and Java
 source, makefiles, diffs, troff, TeX and LaTeX, SVG, gettext catalogues,
-mail and news, Python without `#!`, PHP, DOS batch files, M3U playlists
-and m4 macro files, in libmagic's order, so a C file is
+mail and news, Python without `#!`, PHP, DOS batch files, M3U playlists,
+m4 macro files, JavaScript, FORTRAN, Lisp, assembler, SubRip and WebVTT
+subtitles and BibTeX, in libmagic's order, so a C file is
 `C source, ASCII text`, a patch `unified diff output text, 1st line ...`, a
-man page `troff or preprocessor input, ASCII text` and a Python module
-`Python script, ASCII text executable` with or without an installed
-database. Other text rules, such as JavaScript or assembler, are not in the
-table.
+man page `troff or preprocessor input, ASCII text`, a Python module
+`Python script, ASCII text executable` and a Node module
+`JavaScript source, ASCII text` with or without an installed database.
+Windows `.reg` exports are `Windows Registry text (Win2K or above)`. Other
+text rules, such as Ruby or Perl modules without `#!`, are not in the table.
 Zip archives that are OpenDocument, EPUB or Office Open XML documents are
 named by file 5.46's archive and msooxml rules (`OpenDocument Text`,
 `EPUB document`, `Microsoft Word 2007+`) with their MIME types.

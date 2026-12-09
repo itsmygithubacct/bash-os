@@ -34,8 +34,9 @@
  * JSON (heuristic), XML, XHTML, XML sitemap, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
  * rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
  * TeX and LaTeX, SVG, gettext catalogues, mail and news, Python, PHP,
- * DOS batch files, M3U playlists and m4 macro files,
- * plus a generic "ASCII text" / "data" fallback.
+ * DOS batch files, M3U playlists, m4 macro files, JavaScript, FORTRAN,
+ * Lisp, assembler, SubRip, WebVTT and BibTeX, Windows and WINE registry
+ * text, plus a generic "ASCII text" / "data" fallback.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
  */
@@ -1261,10 +1262,12 @@ bf_csv (const unsigned char *p, size_t n)
 }
 
 /* Text soft magic: the rules file 5.46 (Magdir/c-lang, make, diff, troff,
-   tex, sgml, gnu, mail.news, python, commands, msdos, audio and m4)
+   tex, sgml, gnu, mail.news, python, commands, msdos, audio, m4,
+   javascript, fortran, lisp, assembler and subtitle)
    applies to text for C, C++, Objective-C, Java, makefiles, diffs, troff,
    TeX and LaTeX, SVG, gettext catalogues, mail and news, Python without
-   "#!", PHP, DOS batch files, M3U playlists and m4 macro files, tried in
+   "#!", PHP, DOS batch files, M3U playlists, m4 macro files, JavaScript,
+   FORTRAN, Lisp, assembler, SubRip, WebVTT and BibTeX, tried in
    libmagic's strength order. libmagic runs them on the UTF-8 form
    of the text, before it names the encoding. */
 
@@ -1287,16 +1290,17 @@ bf_tm_search (const unsigned char *b, size_t n, size_t off, size_t range, const 
    regex_max (8192) bytes or LINES lines, the region's last byte dropped,
    REG_EXTENDED | REG_NEWLINE in the C locale. Returns 1 and sets *END to the
    offset just past the match. */
-enum { BF_TM_REGIONS = 48 };
+enum { BF_TM_REGIONS = 64 };
 static regex_t bf_tm_rx[BF_TM_REGIONS];
 static signed char bf_tm_rx_state[BF_TM_REGIONS];   /* 0 new, 1 ok, -1 bad */
 
+/* regex/BYTES (no "l"): the region is BYTES long instead of LINES lines. */
 static int
-bf_tm_regex (const unsigned char *b, size_t n, size_t off, size_t lines,
-             int id, const char *pat, size_t *end)
+bf_tm_regex_n (const unsigned char *b, size_t n, size_t off, size_t lines, size_t bytes,
+               int id, const char *pat, size_t *end)
 {
     if (off > n || id < 0 || id >= BF_TM_REGIONS || !pat) return 0;
-    size_t bytecnt = lines * 80;
+    size_t bytecnt = lines ? lines * 80 : bytes;
     if (bytecnt == 0 || bytecnt > n - off) bytecnt = n - off;
     if (bytecnt > 8192) bytecnt = 8192;
     const unsigned char *buf = b + off, *e = buf + bytecnt, *last = e, *p = buf;
@@ -1331,6 +1335,13 @@ bf_tm_regex (const unsigned char *b, size_t n, size_t off, size_t lines,
     if (rc != 0) return 0;
     if (end) *end = off + (size_t) pm.rm_eo;
     return 1;
+}
+
+static int
+bf_tm_regex (const unsigned char *b, size_t n, size_t off, size_t lines,
+             int id, const char *pat, size_t *end)
+{
+    return bf_tm_regex_n (b, n, off, lines, 0, id, pat, end);
 }
 
 /* A search/8192 for WORD, then REGEX over the start of the buffer. */
@@ -1524,6 +1535,88 @@ bf_tm_mail_rule (const unsigned char *b, size_t n, int min, int max, const char 
 /* c-lang's "char *x;" style declaration rule for type T. */
 #define BF_TM_CDECL(t) "^[[:space:]]*" t "( \\*|\\*)(.+)(=.*)?;[[:space:]]*$"
 
+/* javascript: the "JavaScript source" rules (search and regex at 0, no
+   range, strength raised by 20) with a strength from MIN up to MAX, in
+   libmagic's order. */
+static const struct { int strength, id; const char *rx, *s; } bf_tm_js_rules[] = {
+    { 102, 41, "^export (function|class|default|const|var|let|async) ", NULL },
+    { 74, 40, "^(const|var|let).*=.*require\\(", NULL },
+    { 71, 43, "^(import|export).* from ", NULL },
+    { 70, 39, "module(\\.|\\[[\"'])exports.*=", NULL },
+    { 69, 44, "^(import|export) [\"']\\./", NULL },
+    { 68, 42, "\\((async )?function[( ]", NULL },
+    { 62, -1, NULL, "'use strict'" },
+    { 62, -1, NULL, "\"use strict\"" },
+    { 59, 45, "typeof.*[!=]==", NULL },
+};
+
+static const char *
+bf_tm_js (const unsigned char *b, size_t n, int min, int max, char *out, size_t cap, const char **mime)
+{
+    for (size_t k = 0; k < sizeof bf_tm_js_rules / sizeof bf_tm_js_rules[0]; k++) {
+        if (bf_tm_js_rules[k].strength < min || bf_tm_js_rules[k].strength >= max) continue;
+        if (bf_tm_js_rules[k].s ? bf_tm_search (b, n, 0, n, bf_tm_js_rules[k].s) != (size_t) -1
+                                : bf_tm_regex (b, n, 0, 0, bf_tm_js_rules[k].id, bf_tm_js_rules[k].rx, NULL)) {
+            *mime = "application/javascript";
+            return snprintf (out, cap, "JavaScript source"), out;
+        }
+    }
+    return NULL;
+}
+
+/* HTML that the curated table found: an HTML rule of strength 90 ("<html>"
+   at offset 0, any case) loses to the JavaScript "export" rule. Without
+   it, the HTML rules are searches: "<script>", "<script " and "<a href="
+   (strength 68) lose to the JavaScript rules down to strength 69, the
+   others (67 and below) to those down to 68. A doctype at offset 0
+   (strength 170) beats them all. */
+static const char *
+bf_tm_js_html (const unsigned char *b, size_t n, char *out, size_t cap, const char **mime)
+{
+    if (bf_tm_at_cw (b, n, 0, "<!doctype html")) return NULL;
+    int min = bf_tm_at_ci (b, n, "<html>") ? 91
+            : bf_tm_search_cw (b, n, 0, 4096, "<script>") != (size_t) -1 ||
+              bf_tm_search_cw (b, n, 0, 4096, "<script ") != (size_t) -1 ||
+              bf_tm_search_cw (b, n, 0, 4096, "<a href=") != (size_t) -1 ? 69 : 68;
+    return bf_tm_js (b, n, min, 1000, out, cap, mime);
+}
+
+/* bibtex (tex): "search/1/c @TYPE{" at 0, by strength. */
+static const struct { int strength; const char *s; } bf_tm_bib[] = {
+    { 45, "@inproceedings{" }, { 44, "@incollection{" }, { 43, "@unpublished{" },
+    { 42, "@techreport{" }, { 41, "@phdthesis{" }, { 40, "@preamble{" }, { 39, "@article{" },
+    { 38, "@manual{" }, { 38, "@inbook{" }, { 36, "@misc{" }, { 36, "@book{" },
+};
+
+static const char *
+bf_tm_bibtex (const unsigned char *b, size_t n, int strength, char *out, size_t cap, const char **mime)
+{
+    for (size_t k = 0; k < sizeof bf_tm_bib / sizeof bf_tm_bib[0]; k++)
+        if (bf_tm_bib[k].strength == strength && bf_tm_search_cw (b, n, 0, 1, bf_tm_bib[k].s) != (size_t) -1) {
+            *mime = "text/plain";
+            return snprintf (out, cap, "BibTeX text file"), out;
+        }
+    return NULL;
+}
+
+/* lisp: "search/4096 (WORD " for WORD. */
+static const char *
+bf_tm_lisp (const unsigned char *b, size_t n, const char *word, char *out, size_t cap, const char **mime)
+{
+    if (bf_tm_search (b, n, 0, 4096, word) == (size_t) -1) return NULL;
+    *mime = "text/x-lisp";
+    return snprintf (out, cap, "Lisp/Scheme program text"), out;
+}
+
+/* assembler: a line starting with up to 50 blanks and DIRECTIVE. */
+static const char *
+bf_tm_asm (const unsigned char *b, size_t n, int id, const char *rx, char *out, size_t cap, const char **mime)
+{
+    if (!bf_tm_regex (b, n, 0, 0, id, rx, NULL)) return NULL;
+    *mime = "text/x-asm";
+    return snprintf (out, cap, "assembler source text"), out;
+}
+
 /* The description (still ending in " text" where the magic's does) and the
    MIME type for B, or NULL. */
 static const char *
@@ -1578,16 +1671,39 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         }
         return out;
     }
-    if ((d = bf_tm_mail_rule (b, n, 61, 140, mime)))
+    if ((d = bf_tm_mail_rule (b, n, 102, 140, mime)))
         return snprintf (out, cap, "%s", d), out;
+    if ((d = bf_tm_js (b, n, 102, 1000, out, cap, mime)))
+        return d;
+    if ((d = bf_tm_mail_rule (b, n, 91, 102, mime)))
+        return snprintf (out, cap, "%s", d), out;
+    /* subtitle: "WEBVTT", then a cue time within 255 bytes, strength 91. */
+    if (bf_tm_at (b, n, "WEBVTT") &&
+        bf_tm_regex_n (b, n, 6, 0, 255, 54, "[0-9]{2}:[0-9]{2}\\.[0-9]{3} -->", NULL)) {
+        *mime = "text/vtt";
+        return snprintf (out, cap, "WebVTT subtitles"), out;
+    }
+    if ((d = bf_tm_mail_rule (b, n, 61, 91, mime)))
+        return snprintf (out, cap, "%s", d), out;
+    if ((d = bf_tm_js (b, n, 72, 102, out, cap, mime)))
+        return d;
     /* The C++ rules from "using" to "namespace" are stronger than a PHP
        start tag and an SVG root element at offset 0; "template" and below
-       are weaker. commands: "search/1/c =<?php" looks at offset 0 only. */
+       are weaker. commands: "search/1/c =<?php" looks at offset 0 only.
+       The JavaScript rules of strength 71 to 68 sit among them. */
     for (size_t k = 0; k < sizeof cxx / sizeof cxx[0]; k++) {
+        if (k == 1 && (d = bf_tm_js (b, n, 71, 72, out, cap, mime)))
+            return d;
         if (k == 3 && bf_tm_at_ci (b, n, "<?php")) {
             *mime = "text/x-php";
             return snprintf (out, cap, "PHP script text"), out;
         }
+        if (k == 3 && (d = bf_tm_js (b, n, 70, 71, out, cap, mime)))
+            return d;
+        if (k == 4 && (d = bf_tm_js (b, n, 69, 70, out, cap, mime)))
+            return d;
+        if (k == 6 && (d = bf_tm_js (b, n, 68, 69, out, cap, mime)))
+            return d;
         if (k == 3 && bf_tm_at (b, n, "<svg")) {
             *mime = "image/svg+xml";
             return snprintf (out, cap, "SVG Scalable Vector Graphics image"), out;
@@ -1601,9 +1717,16 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         *mime = "text/x-objective-c";
         return snprintf (out, cap, "Objective-C source text"), out;
     }
+    if ((d = bf_tm_js (b, n, 60, 68, out, cap, mime)))
+        return d;
     *mime = "text/x-tex";
     if (BF_TM_HAS (b, n, 4096, "\\documentstyle"))
         return snprintf (out, cap, "LaTeX document text"), out;
+    /* tex: a BibTeX standard style, strength 61. */
+    if (BF_TM_HAS (b, n, 1, "% BibTeX standard bibliography ")) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "BibTeX standard bibliography style text file"), out;
+    }
     if ((d = bf_tm_mail_rule (b, n, 0, 61, mime)))
         return snprintf (out, cap, "%s", d), out;
     /* python: '"""' at offset 0 has no MIME type of its own. */
@@ -1611,6 +1734,8 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         *mime = "text/plain";
         return snprintf (out, cap, "%s", py), out;
     }
+    if ((d = bf_tm_js (b, n, 0, 60, out, cap, mime)))
+        return d;
     *mime = "text/x-tex";
     if (BF_TM_HAS (b, n, 4096, "\\documentclass"))
         return snprintf (out, cap, "LaTeX 2e document text"), out;
@@ -1666,6 +1791,11 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         *mime = "text/x-c++";
         return snprintf (out, cap, "C++ source text"), out;
     }
+    /* tex: a BibTeX style with the full header, strength 54. */
+    if (bf_tm_search (b, n, 73, 1, "%%%  @BibTeX-style-file{") != (size_t) -1) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "BibTeX style text file (with full header)"), out;
+    }
     if (bf_tm_search (b, n, 0, 1, "Common subdirectories: ") != (size_t) -1) {
         *mime = "text/x-diff";
         return snprintf (out, cap, "diff output text"), out;
@@ -1685,6 +1815,8 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
     *mime = "text/troff";
     if (BF_TM_HAS (b, n, 1, "\\\""))
         return snprintf (out, cap, "troff or preprocessor input text"), out;
+    if ((d = bf_tm_lisp (b, n, "(custom-set-variables ", out, cap, mime)))
+        return d;
     *mime = "text/x-tex";
     if (BF_TM_HAS (b, n, 4096, "\\relax"))
         return snprintf (out, cap, "LaTeX auxiliary file"), out;
@@ -1705,6 +1837,16 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         *mime = "text/x-info";
         return snprintf (out, cap, "GNU Info text"), out;
     }
+    if ((d = bf_tm_bibtex (b, n, 45, out, cap, mime)))
+        return d;
+    /* subtitle: a SubRip cue 1 within 20 bytes, strength 44. */
+    if (bf_tm_regex_n (b, n, 0, 0, 20, 53, "^1[\r\n]+0[01]:[0-9]{2}:[0-9]{2},[0-9]{3} -->", NULL)) {
+        *mime = "application/x-subrip";
+        return snprintf (out, cap, "SubRip"), out;
+    }
+    if ((d = bf_tm_bibtex (b, n, 44, out, cap, mime)))
+        return d;
+    *mime = "text/plain";
     if (BF_TM_HAS (b, n, 4096, "\\glossaryentry"))
         return snprintf (out, cap, "LaTeX raw glossary"), out;
     if ((e = bf_tm_search (b, n, 0, 1, "*** ")) != (size_t) -1 &&
@@ -1712,6 +1854,8 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         *mime = "text/x-diff";
         return snprintf (out, cap, "context diff output text"), out;
     }
+    if ((d = bf_tm_bibtex (b, n, 43, out, cap, mime)))
+        return d;
     if (BF_TM_HAS (b, n, 4096, "% -*-latex-*-")) {
         *mime = "text/x-tex";
         return snprintf (out, cap, "LaTeX document text"), out;
@@ -1720,8 +1864,14 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         *mime = "text/x-makefile";
         return snprintf (out, cap, "BSD makefile script text"), out;
     }
+    if ((d = bf_tm_bibtex (b, n, 42, out, cap, mime)))
+        return d;
+    *mime = "text/plain";
     if (BF_TM_HAS (b, n, 1, "This is TeX,"))
         return snprintf (out, cap, "TeX transcript text"), out;
+    if ((d = bf_tm_bibtex (b, n, 41, out, cap, mime)))
+        return d;
+    *mime = "text/plain";
     if (BF_TM_HAS (b, n, 4096, "\\indexentry"))
         return snprintf (out, cap, "LaTeX raw index file"), out;
     *mime = "text/x-c";
@@ -1748,6 +1898,20 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         *mime = "text/x-msdos-batch";
         return snprintf (out, cap, "DOS batch file text"), out;
     }
+    /* Strength 40: BibTeX, Lisp and the BibTeX full header at 73. */
+    if ((d = bf_tm_bibtex (b, n, 40, out, cap, mime)))
+        return d;
+    if (BF_TM_HAS (b, n, 1, "% BibTeX `")) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "BibTeX custom bibliography style text file"), out;
+    }
+    if ((d = bf_tm_lisp (b, n, "(defparam ", out, cap, mime)) ||
+        (d = bf_tm_lisp (b, n, "(autoload ", out, cap, mime)))
+        return d;
+    if (bf_tm_search (b, n, 73, 1, "%%%  ") != (size_t) -1) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "BibTeX-file{ BibTex text file (with full header)"), out;
+    }
     if (bf_tm_search (b, n, 0, 1, "diff ") != (size_t) -1) {
         *mime = "text/x-diff";
         return snprintf (out, cap, "diff output text"), out;
@@ -1757,6 +1921,9 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         *mime = "text/x-m4";
         return snprintf (out, cap, "M4 macro processor script text"), out;
     }
+    if ((d = bf_tm_bibtex (b, n, 39, out, cap, mime)))
+        return d;
+    *mime = "text/x-c";
     if (bf_tm_rule (b, n, "char", 19, BF_TM_CDECL ("char"), NULL))
         return snprintf (out, cap, "C source text"), out;
     /* commands: "<?" and a line end, strength 39. */
@@ -1764,19 +1931,29 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         *mime = "text/x-php";
         return snprintf (out, cap, "PHP script text"), out;
     }
+    if ((d = bf_tm_asm (b, n, 46, "^[ \t]{0,50}\\.asciiz", out, cap, mime)) ||
+        (d = bf_tm_bibtex (b, n, 38, out, cap, mime)))
+        return d;
     if (bf_tm_search (b, n, 0, 1, "Only in ") != (size_t) -1) {
         *mime = "text/x-diff";
         return snprintf (out, cap, "diff output text"), out;
     }
+    if ((d = bf_tm_lisp (b, n, "(defvar ", out, cap, mime)))
+        return d;
     if (BF_TM_HAS (b, n, 1, "\\ifx")) {
         *mime = "text/plain";
         return snprintf (out, cap, "TeX document text"), out;
     }
+    if ((d = bf_tm_asm (b, n, 47, "^[ \t]{0,50}\\.globl", out, cap, mime)))
+        return d;
     /* audio: "#EXTM3U", strength 37. */
     if (BF_TM_HAS (b, n, 1, "#EXTM3U")) {
         *mime = "audio/x-mpegurl";
         return snprintf (out, cap, "M3U playlist text"), out;
     }
+    if ((d = bf_tm_lisp (b, n, "(defun ", out, cap, mime)))
+        return d;
+    *mime = "text/x-c";
     if (bf_tm_rule (b, n, "struct", 20, "^struct[[:space:]]+", NULL) ||
         bf_tm_rule (b, n, "pragma", 21, "^#[[:space:]]*pragma", NULL) ||
         bf_tm_rule (b, n, "extern", 22, "^[[:space:]]*extern[[:space:]]+", NULL) ||
@@ -1785,13 +1962,30 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
          bf_tm_regex (b, n, 0, 0, 17, "^#[[:space:]]*(if|ifn)def", &e2) &&
          bf_tm_regex (b, n, e2, 0, 24, "^#[[:space:]]*define", NULL)))
         return snprintf (out, cap, "C source text"), out;
+    /* Strength 36: assembler, BibTeX, an RCS/CVS diff and Lisp. */
+    if ((d = bf_tm_asm (b, n, 48, "^[ \t]{0,50}\\.type", out, cap, mime)) ||
+        (d = bf_tm_asm (b, n, 49, "^[ \t]{0,50}\\.text", out, cap, mime)) ||
+        (d = bf_tm_asm (b, n, 50, "^[ \t]{0,50}\\.file", out, cap, mime)) ||
+        (d = bf_tm_asm (b, n, 51, "^[ \t]{0,50}\\.even", out, cap, mime)) ||
+        (d = bf_tm_asm (b, n, 52, "^[ \t]{0,50}\\.byte", out, cap, mime)) ||
+        (d = bf_tm_bibtex (b, n, 36, out, cap, mime)))
+        return d;
     if (bf_tm_search (b, n, 0, 1, "Index:") != (size_t) -1) {
         *mime = "text/x-diff";
         return snprintf (out, cap, "RCS/CVS diff output text"), out;
     }
+    if ((d = bf_tm_lisp (b, n, "(setq ", out, cap, mime)))
+        return d;
     if (bf_tm_regex (b, n, 0, 100, 25, "^SUBDIRS[[:space:]]+=", NULL)) {
         *mime = "text/x-makefile";
         return snprintf (out, cap, "automake makefile script text"), out;
+    }
+    /* fortran (strength 2): no line of the first 100 starts with anything
+       but C, c or a blank, and one starts with C or c and a blank. */
+    if (!bf_tm_regex (b, n, 0, 100, 55, "^[^Cc \t].*$", NULL) &&
+        bf_tm_regex (b, n, 0, 100, 56, "^[Cc][ \t]", NULL)) {
+        *mime = "text/x-fortran";
+        return snprintf (out, cap, "FORTRAN program text"), out;
     }
     *mime = NULL;
     return NULL;
@@ -1932,6 +2126,52 @@ bf_utc_date (bf_result *r, time_t t)
 
 /* Formats whose libmagic description carries decoded header fields.
    TAIL is the file's last four bytes when known (gzip's size). */
+/* "lestring16 S" at OFF: S's characters as UTF-16LE. */
+static int
+bf_at_le16 (const unsigned char *p, size_t n, size_t off, const char *s)
+{
+    size_t sl = strlen (s);
+    if (off > n || (n - off) / 2 < sl) return 0;
+    for (size_t i = 0; i < sl; i++)
+        if (p[off + 2 * i] != (unsigned char) s[i] || p[off + 2 * i + 1]) return 0;
+    return 1;
+}
+
+/* windows: Windows Registry and WINE registry text. These are binary rules,
+   so file 5.46 adds no encoding to the description. */
+static int
+bf_regedit (const unsigned char *p, size_t n, bf_result *r)
+{
+    if (n >= 7 && !memcmp (p, "REGEDIT", 7) && bf_tm_search (p, n, 7, 3, "\n") != (size_t) -1) {
+        snprintf (r->desc, sizeof r->desc, "Windows Registry text%s",
+                  n >= 8 && p[7] == '4' ? " (Win95 or above)" : "");
+        r->mime = "text/x-ms-regedit";
+        r->charset = NULL;
+        return 1;
+    }
+    if (n >= 40 && !memcmp (p, "Windows Registry Editor Version 5.00\r\n\r\n", 40)) {
+        snprintf (r->desc, sizeof r->desc, "Windows Registry text (Win2K or above)");
+        r->mime = "text/x-ms-regedit";
+        r->charset = NULL;
+        return 1;
+    }
+    if (bf_at_le16 (p, n, 2, "Windows Registry Editor ") && bf_at_le16 (p, n, 0x32, "Version 5.00\r\n\r\n")) {
+        snprintf (r->desc, sizeof r->desc, "Windows Registry little-endian text (Win2K or above)");
+        r->mime = "text/x-ms-regedit";
+        r->charset = "utf-16le";
+        return 1;
+    }
+    if (n >= 22 && !memcmp (p, "WINE REGISTRY Version ", 22)) {
+        char v[512];
+        bf_tm_line (p, n, 22, v, sizeof v);
+        snprintf (r->desc, sizeof r->desc, "WINE registry text, version %s", v);
+        r->mime = "text/x-wine-extension-reg";
+        r->charset = NULL;
+        return 1;
+    }
+    return 0;
+}
+
 static int
 bf_detailed (const unsigned char *p, size_t n, const unsigned char *tail, bf_result *r)
 {
@@ -2053,7 +2293,7 @@ bf_detailed (const unsigned char *p, size_t n, const unsigned char *tail, bf_res
         r->mime = "application/x-tar";
         return 1;
     }
-    return 0;
+    return bf_regedit (p, n, r);
 }
 
 /* MIME types for the table's descriptions, by prefix. */
@@ -2904,11 +3144,12 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     if (text && (!strcmp (desc, "HTML document") || !strcmp (desc, "XML document"))) {
         /* sgml: an XML declaration whose version is followed by an <svg
            element within 4096 bytes, then a sitemap, XHTML and the like,
-           outrank the generic XML rules. */
-        if (desc[0] == 'X' && !(bf_excluded & (MAGIC_NO_CHECK_SOFT | MAGIC_NO_CHECK_TEXT))) {
+           outrank the generic XML rules. Some JavaScript rules outrank
+           an HTML rule that does not see a doctype at offset 0. */
+        if (!(bf_excluded & (MAGIC_NO_CHECK_SOFT | MAGIC_NO_CHECK_TEXT))) {
             const char *mime = NULL;
             char sd[sizeof r->desc];
-            if (bf_text_soft (buf, n, &tx, sd, sizeof sd, &mime, bf_tm_xml_decl)) {
+            if (bf_text_soft (buf, n, &tx, sd, sizeof sd, &mime, desc[0] == 'X' ? bf_tm_xml_decl : bf_tm_js_html)) {
                 bf_soft_desc (r, sd, &tx);
                 r->mime = mime;
                 return;
