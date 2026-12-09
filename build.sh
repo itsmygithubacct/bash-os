@@ -385,6 +385,14 @@ patch -p0 -s < "$HERE/patches/gettext-catalog.patch" >>"$LOG" 2>&1 \
 # (r97-a2-001).
 patch -p0 -s < "$HERE/patches/terminfo-termcap.patch" >>"$LOG" 2>&1 \
   || die "terminfo-termcap.patch did not apply (see $LOG)"
+# A trapped signal sent to the shell (trap ... USR1, HUP, ALRM) while a
+# builtin that stands in for a program (sort, tr, tail, xargs, ...) waits
+# in read(2) does not fail it with "Interrupted system call" or cut its
+# input short: the program is a separate process that never sees the
+# signal (r99-a3-006). The trap runs once the builtin is done; SIGINT,
+# SIGQUIT and SIGTERM still interrupt it.
+patch -p0 -s < "$HERE/patches/builtin-trap-restart.patch" >>"$LOG" 2>&1 \
+  || die "builtin-trap-restart.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]
