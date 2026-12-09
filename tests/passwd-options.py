@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix='bash-os-passwd-opts-') as directory:
         if user_root:
             argv = ['unshare', '-r'] + argv
         r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
-        # builtin_error prefixes the script name and line; keep the message.
+        # Keep the message after the "passwd: " prefix (r99-a1-006).
         r.err = ''.join(line.split('passwd: ', 2)[-1] + '\n' for line in r.stderr.splitlines())
         return r
 

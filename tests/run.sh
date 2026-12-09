@@ -182,6 +182,7 @@ done
 check 'passwd fields' python3 tests/passwd-fields.py out/bash
 # shadow-utils passwd options on fixture files as namespace root (r95-q-005, r95-q-006).
 check 'passwd options' python3 tests/passwd-options.py out/bash
+check 'passwd diagnostics start with "passwd: ", no shell source prefix (r99-a1-006)' bash tests/r99-a1-006.sh out/bash
 # Own-account status records (a2-006, a2-007): fixture accounts in a private
 # user and mount namespace, so it needs a subordinate id range.
 if grep -q "^$(id -un):" /etc/subuid 2>/dev/null && command -v unshare >/dev/null && command -v setpriv >/dev/null; then

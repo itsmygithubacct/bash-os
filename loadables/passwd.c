@@ -13,6 +13,7 @@
 #  include <unistd.h>
 #endif
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +62,24 @@ bpw_check_signals (void)
   if (terminating_signal || interrupt_state == 1)
     run_unwind_frame ("passwd environment snapshot");
   QUIT;
+}
+
+/* "passwd: message" on stderr, as shadow-utils passwd prints its
+   diagnostics: builtin_error would add the calling shell's
+   "bash: line N: " source prefix (r99-a1-006).  Standard output is
+   flushed first so the two streams interleave as a program's would. */
+static void bpw_error (const char *fmt, ...) __attribute__ ((format (printf, 1, 2)));
+static void
+bpw_error (const char *fmt, ...)
+{
+  va_list ap;
+  fflush (stdout);
+  fputs ("passwd: ", stderr);
+  va_start (ap, fmt);
+  vfprintf (stderr, fmt, ap);
+  va_end (ap);
+  fputc ('\n', stderr);
+  fflush (stderr);
 }
 
 /* RFC 9106 §4 lists two recommended argon2id parameter sets:
@@ -213,7 +232,7 @@ bpw_auth_open_optional (void)
   if (fd < 0)
     {
       if (bpw_kernel_secrets_required ())
-        builtin_error ("%s: %s", BPW_AUTH_DEV, strerror (errno));
+        bpw_error ("%s: %s", BPW_AUTH_DEV, strerror (errno));
       return -1;
     }
   int fl = fcntl (fd, F_GETFD, 0);
@@ -227,7 +246,7 @@ bpw_auth_open_optional (void)
       (v.features & BPW_AUTH_FEAT_SECRETS) == 0)
     {
       if (bpw_kernel_secrets_required ())
-        builtin_error ("%s: missing secret-slot support", BPW_AUTH_DEV);
+        bpw_error ("%s: missing secret-slot support", BPW_AUTH_DEV);
       close (fd);
       return -1;
     }
@@ -245,7 +264,7 @@ bpw_secret_new (bpw_secret_ref *s)
   memset (&h, 0, sizeof h);
   if (ioctl (fd, BPW_AUTH_IOC_NEW_SECRET, &h) < 0)
     {
-      builtin_error ("kernel secret create: %s", strerror (errno));
+      bpw_error ("kernel secret create: %s", strerror (errno));
       close (fd);
       return -1;
     }
@@ -262,7 +281,7 @@ bpw_secret_new_on_fd (int fd, bpw_secret_ref *s)
   memset (&h, 0, sizeof h);
   if (ioctl (fd, BPW_AUTH_IOC_NEW_SECRET, &h) < 0)
     {
-      builtin_error ("kernel secret create: %s", strerror (errno));
+      bpw_error ("kernel secret create: %s", strerror (errno));
       return -1;
     }
   s->fd = fd;
@@ -482,7 +501,7 @@ static int
 bpw_random_bytes (unsigned char *buf, size_t n)
 {
   int fd = open ("/dev/urandom", O_RDONLY | O_CLOEXEC);
-  if (fd < 0) { builtin_error ("/dev/urandom: %s", strerror (errno)); return -1; }
+  if (fd < 0) { bpw_error ("/dev/urandom: %s", strerror (errno)); return -1; }
   size_t off = 0;
   while (off < n)
     {
@@ -544,7 +563,7 @@ bpw_shadow_phc_capture (const char *user, char *out, size_t outsz,
   const char *path = bpw_shadow_path ();
 
   FILE *f = fopen (path, "r");
-  if (!f) { builtin_error ("cannot read %s: %s", path, strerror (errno)); return -1; }
+  if (!f) { bpw_error ("cannot read %s: %s", path, strerror (errno)); return -1; }
 
   char *line = NULL;
   size_t cap = 0;
@@ -561,8 +580,8 @@ bpw_shadow_phc_capture (const char *user, char *out, size_t outsz,
       char *next = strchr (phc, ':');
       if (next) *next = '\0';
       if (phc[0] == '\0' || phc[0] == '!' || phc[0] == '*')
-        { builtin_error ("%s is locked or has no password", user); rc = -2; break; }
-      if (strlen (phc) >= outsz) { builtin_error ("shadow PHC too long"); rc = -1; break; }
+        { bpw_error ("%s is locked or has no password", user); rc = -2; break; }
+      if (strlen (phc) >= outsz) { bpw_error ("shadow PHC too long"); rc = -1; break; }
       if (auth)
         {
           struct stat st;
@@ -570,7 +589,7 @@ bpw_shadow_phc_capture (const char *user, char *out, size_t outsz,
           if (fd < 0 || fstat (fd, &st) < 0)
             {
               if (fd >= 0) close (fd);
-              builtin_error ("cannot retain authenticated shadow: %s", strerror (errno));
+              bpw_error ("cannot retain authenticated shadow: %s", strerror (errno));
               break;
             }
           auth->fd = fd;
@@ -583,7 +602,7 @@ bpw_shadow_phc_capture (const char *user, char *out, size_t outsz,
     }
   free (line);
   fclose (f);
-  if (rc == -1) builtin_error ("no shadow entry for %s", user);
+  if (rc == -1) bpw_error ("no shadow entry for %s", user);
   return rc;
 }
 
@@ -655,8 +674,8 @@ bpw_require_user (const char *name, bpw_user *out, int strict)
   int valid = bpw_valid_user (name);
   if ((strict && !valid) || bpw_lookup_user (name, out, "/bin/sh") < 0)
     {
-      if (!valid) builtin_error ("Provided user name is not a valid name");
-      else builtin_error ("user '%s' does not exist", name);
+      if (!valid) bpw_error ("Provided user name is not a valid name");
+      else bpw_error ("user '%s' does not exist", name);
       return -1;
     }
   return 0;
@@ -755,7 +774,7 @@ bpw_check_lockout (const char *user)
   long now = (long) time (NULL);
   if (locked_until > now)
     {
-      builtin_error ("account locked; try again in %ld seconds", locked_until - now);
+      bpw_error ("account locked; try again in %ld seconds", locked_until - now);
       return -1;
     }
   return 0;
@@ -811,7 +830,7 @@ bpw_verify_secret (const unsigned char *pw, size_t pw_len, const char *phc)
 {
   int rc = bashos_verify_phc_secret (pw, pw_len, phc);
   if (rc < 0)
-    builtin_error ("unsupported or malformed PHC string");
+    bpw_error ("unsupported or malformed PHC string");
   return rc;
 }
 
@@ -828,7 +847,7 @@ bpw_hash_secret (const unsigned char *pw, size_t pw_len, char *out, size_t outsz
   unsigned int argon_p = bpw_env_uint ("PHCLIB_P", BPW_ARGON_P, 1, 8);
   size_t work_bytes = (size_t) argon_m * 1024;
   void *work = malloc (work_bytes);
-  if (!work) { builtin_error ("argon2id: out of memory"); return -1; }
+  if (!work) { bpw_error ("argon2id: out of memory"); return -1; }
   int locked = (mlock (work, work_bytes) == 0);
 
   crypto_argon2_config cfg = {
@@ -886,14 +905,14 @@ bpw_read_new_password (unsigned char **out, size_t *out_len)
     }
   if (al == 0)
     {
-      builtin_error ("empty password rejected");
+      bpw_error ("empty password rejected");
       bpw_release_tty_password (a);
       bpw_release_tty_password (b);
       return -1;
     }
   if (al != bl || memcmp (a, b, al) != 0)
     {
-      builtin_error ("passwords did not match");
+      bpw_error ("passwords did not match");
       bpw_release_tty_password (a);
       bpw_release_tty_password (b);
       return -1;
@@ -928,24 +947,24 @@ bpw_temp_open (const char *path, char *tmp, size_t tmpsz, mode_t mode)
       lstat (dir, &st) < 0 ||
       !S_ISDIR (st.st_mode))
     {
-      builtin_error ("unsafe temp parent for %s", path);
+      bpw_error ("unsafe temp parent for %s", path);
       return -1;
     }
   if (st.st_uid != geteuid ())
     {
-      builtin_error ("refusing temp file in directory not owned by caller: %s", dir);
+      bpw_error ("refusing temp file in directory not owned by caller: %s", dir);
       return -1;
     }
   if (st.st_mode & (S_IWGRP | S_IWOTH))
     {
-      builtin_error ("refusing temp file in group/world-writable dir: %s", dir);
+      bpw_error ("refusing temp file in group/world-writable dir: %s", dir);
       return -1;
     }
 
   int n = snprintf (tmp, tmpsz, "%s/.%s.XXXXXX", dir, strrchr (path, '/') ? strrchr (path, '/') + 1 : path);
   if (n <= 0 || (size_t) n >= tmpsz)
     {
-      builtin_error ("temp file name too long for %s", path);
+      bpw_error ("temp file name too long for %s", path);
       errno = ENAMETOOLONG;
       return -1;
     }
@@ -954,7 +973,7 @@ bpw_temp_open (const char *path, char *tmp, size_t tmpsz, mode_t mode)
   if (fd < 0)
     {
       int saved = errno;
-      builtin_error ("create temp file in %s: %s", dir, strerror (saved));
+      bpw_error ("create temp file in %s: %s", dir, strerror (saved));
       errno = saved;
       return -1;
     }
@@ -964,7 +983,7 @@ bpw_temp_open (const char *path, char *tmp, size_t tmpsz, mode_t mode)
       int saved = errno;
       close (fd);
       unlink (tmp);
-      builtin_error ("prepare temp file %s: %s", tmp, strerror (saved));
+      bpw_error ("prepare temp file %s: %s", tmp, strerror (saved));
       errno = saved;
       return -1;
     }
@@ -994,11 +1013,11 @@ bpw_fsync_parent (const char *path)
 static int
 bpw_shadow_set (const char *user, const char *phc, int add_missing)
 {
-  if (!bpw_valid_user (user)) { builtin_error ("invalid user name"); return -1; }
+  if (!bpw_valid_user (user)) { bpw_error ("invalid user name"); return -1; }
   const char *path = bpw_shadow_path ();
   FILE *in = fopen (path, "r");
   if (!in && errno != ENOENT)
-    { builtin_error ("open %s: %s", path, strerror (errno)); return -1; }
+    { bpw_error ("open %s: %s", path, strerror (errno)); return -1; }
 
   struct stat shadow_stat;
   mode_t mode = 0600;
@@ -1051,7 +1070,7 @@ bpw_shadow_set (const char *user, const char *phc, int add_missing)
       if (!add_missing)
         {
           fclose (out); unlink (tmp);
-          builtin_error ("no shadow entry for %s", user);
+          bpw_error ("no shadow entry for %s", user);
           return -1;
         }
       fprintf (out, "%s:%s:%ld:0:99999:7:::\n", user, phc, today);
@@ -1061,7 +1080,7 @@ bpw_shadow_set (const char *user, const char *phc, int add_missing)
   if (fsync (fd) != 0) write_error = 1;
   if (fclose (out) != 0) write_error = 1;
   if (write_error || rename (tmp, path) != 0)
-    { unlink (tmp); builtin_error ("rewrite %s: %s", path, strerror (errno)); return -1; }
+    { unlink (tmp); bpw_error ("rewrite %s: %s", path, strerror (errno)); return -1; }
   return bpw_fsync_parent (path);
 }
 
@@ -1119,14 +1138,14 @@ bpw_copy_for_append (FILE *in, FILE *out)
 static int
 bpw_passwd_add (const bpw_user *u)
 {
-  if (!bpw_valid_user (u->name)) { builtin_error ("invalid user name"); return -1; }
+  if (!bpw_valid_user (u->name)) { bpw_error ("invalid user name"); return -1; }
   bpw_user existing;
   if (bpw_lookup_user (u->name, &existing, "/bin/bash") == 0)
-    { builtin_error ("%s already exists", u->name); return -1; }
+    { bpw_error ("%s already exists", u->name); return -1; }
   const char *path = bpw_passwd_path ();
   FILE *in = fopen (path, "r");
   if (!in && errno != ENOENT)
-    { builtin_error ("open %s: %s", path, strerror (errno)); return -1; }
+    { bpw_error ("open %s: %s", path, strerror (errno)); return -1; }
   mode_t mode = 0644;
   if (in)
     {
@@ -1335,7 +1354,7 @@ bpw_snapshot_all (bpw_snapshot *snap, size_t count)
 fail:
   for (size_t i = 0; i < count; i++)
     if (snap[i].present && unlink (snap[i].backup) != 0)
-      builtin_error ("remove backup %s failed: %s", snap[i].backup, strerror (errno));
+      bpw_error ("remove backup %s failed: %s", snap[i].backup, strerror (errno));
   return -1;
 }
 
@@ -1356,23 +1375,23 @@ bpw_snapshot_finish (bpw_snapshot *snap, size_t count, int restore)
                   current.st_dev == snap[i].dev && current.st_ino == snap[i].ino)
                 {
                   if (unlink (snap[i].backup) != 0)
-                    { builtin_error ("remove backup %s failed: %s", snap[i].backup, strerror (errno)); bad = 1; continue; }
+                    { bpw_error ("remove backup %s failed: %s", snap[i].backup, strerror (errno)); bad = 1; continue; }
                 }
               else if (rename (snap[i].backup, snap[i].path) != 0)
-                { builtin_error ("restore %s failed; backup retained at %s", snap[i].path, snap[i].backup); bad = 1; continue; }
+                { bpw_error ("restore %s failed; backup retained at %s", snap[i].path, snap[i].backup); bad = 1; continue; }
               snap[i].present = 0;
             }
           else if (unlink (snap[i].path) != 0 && errno != ENOENT)
-            { builtin_error ("remove newly created %s failed: %s", snap[i].path, strerror (errno)); bad = 1; continue; }
+            { bpw_error ("remove newly created %s failed: %s", snap[i].path, strerror (errno)); bad = 1; continue; }
           if (bpw_fsync_parent (snap[i].path) != 0)
-            { builtin_error ("sync restored %s failed: %s", snap[i].path, strerror (errno)); bad = 1; }
+            { bpw_error ("sync restored %s failed: %s", snap[i].path, strerror (errno)); bad = 1; }
         }
       if (snap[i].present)
         {
           if (unlink (snap[i].backup) != 0)
-            { builtin_error ("remove backup %s failed: %s", snap[i].backup, strerror (errno)); bad = 1; }
+            { bpw_error ("remove backup %s failed: %s", snap[i].backup, strerror (errno)); bad = 1; }
           else if (bpw_fsync_parent (snap[i].path) != 0)
-            { builtin_error ("sync backup cleanup for %s failed: %s", snap[i].path, strerror (errno)); bad = 1; }
+            { bpw_error ("sync backup cleanup for %s failed: %s", snap[i].path, strerror (errno)); bad = 1; }
         }
     }
   return bad ? -1 : 0;
@@ -1404,7 +1423,7 @@ bpw_shadow_set_transaction_checked (const char *user, const char *phc,
   begin_unwind_frame ("passwd mutation lock");
   add_unwind_protect (bpw_unlock_dirs, &locks);
   if (bpw_lock_dirs (&locks, paths, 1) < 0)
-    { builtin_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
+    { bpw_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
   bpw_user existing;
   if (!bpw_valid_user (user) || bpw_lookup_user (user, &existing, "/bin/bash") < 0) goto done;
   if (auth)
@@ -1418,7 +1437,7 @@ bpw_shadow_set_transaction_checked (const char *user, const char *phc,
       if (now.fd >= 0) close (now.fd);
       bpw_wipe (current, sizeof current);
       if (!same)
-        { builtin_error ("authentication changed; retry password change"); goto done; }
+        { bpw_error ("authentication changed; retry password change"); goto done; }
     }
   bpw_snapshot snap[1] = { { .path = paths[0] } };
   bpw_unwind_snapshot cleanup = { .snap = snap, .count = 1, .active = 1 };
@@ -1428,7 +1447,7 @@ bpw_shadow_set_transaction_checked (const char *user, const char *phc,
   snap[0].touched = 1;
   rc = bpw_shadow_set (user, phc, add_missing);
   if (bpw_snapshot_finish (snap, 1, rc != 0) < 0 && rc == 0)
-    { builtin_error ("shadow update committed but backup cleanup failed"); rc = -1; }
+    { bpw_error ("shadow update committed but backup cleanup failed"); rc = -1; }
   cleanup.active = 0;
 done:
   run_unwind_frame ("passwd mutation lock");
@@ -1452,13 +1471,13 @@ bpw_create_account (const bpw_user *u, const char *phc, int create_group)
   begin_unwind_frame ("passwd mutation lock");
   add_unwind_protect (bpw_unlock_dirs, &locks);
   if (bpw_lock_dirs (&locks, paths, 3) < 0)
-    { builtin_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
+    { bpw_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
   /* Allocation occurred before the password was read. Recheck under the
      lock so two cooperating writers cannot install the same uid or gid. */
   int used = bpw_id_in_file (paths[0], u->uid, 0);
   int group_exists = bpw_id_in_file (paths[2], u->gid, 1);
   if (used != 0 || group_exists < 0 || (!!group_exists == !!create_group))
-    { builtin_error ("account ids changed or are already in use"); goto done; }
+    { bpw_error ("account ids changed or are already in use"); goto done; }
   bpw_snapshot snap[3] = { { .path = paths[0] }, { .path = paths[1] }, { .path = paths[2] } };
   size_t count = create_group ? 3 : 2;
   bpw_unwind_snapshot cleanup = { .snap = snap, .count = count, .active = 1 };
@@ -1477,7 +1496,7 @@ bpw_create_account (const bpw_user *u, const char *phc, int create_group)
   rc = 0;
 rollback:
   if (bpw_snapshot_finish (snap, count, rc != 0) < 0 && rc == 0)
-    { builtin_error ("account creation committed but backup cleanup failed"); rc = -1; }
+    { bpw_error ("account creation committed but backup cleanup failed"); rc = -1; }
   cleanup.active = 0;
 done:
   run_unwind_frame ("passwd mutation lock");
@@ -1542,7 +1561,7 @@ bpw_tty_open (bpw_tty_session *s, const char *prompt)
   if (s->fd < 0)
     {
       if (!isatty (STDIN_FILENO))
-        { builtin_error ("stdin is not a tty"); return -1; }
+        { bpw_error ("stdin is not a tty"); return -1; }
       s->fd = STDIN_FILENO;
     }
   if (tcgetattr (s->fd, &s->saved) < 0) return -1;
@@ -1757,15 +1776,15 @@ bpw_read_new_password_secret (bpw_secret_ref *secret, size_t *out_len)
     {
       run_unwind_frame ("passwd secret confirmation");
       if (same < 0)
-        builtin_error ("kernel secret compare: %s", strerror (errno));
+        bpw_error ("kernel secret compare: %s", strerror (errno));
       else
-        builtin_error ("passwords do not match");
+        bpw_error ("passwords do not match");
       return -1;
     }
   if (al == 0)
     {
       run_unwind_frame ("passwd secret confirmation");
-      builtin_error ("empty password rejected");
+      bpw_error ("empty password rejected");
       return -1;
     }
   discard_unwind_frame ("passwd secret confirmation");
@@ -1814,7 +1833,7 @@ bpw_verify_user_buf (const char *user, const unsigned char *pw, size_t pw_len)
 static int
 bpw_verify_cmd (WORD_LIST *args)
 {
-  if (!args) { builtin_error ("verify needs USER"); return EX_USAGE; }
+  if (!args) { bpw_error ("verify needs USER"); return EX_USAGE; }
   const char *user = args->word->word;
   bpw_secret_ref secret = { -1, 0, 0 };
   size_t secret_len = 0;
@@ -1827,13 +1846,13 @@ bpw_verify_cmd (WORD_LIST *args)
     }
   if (sr != -2)
     {
-      builtin_error ("password read: %s", strerror (errno));
+      bpw_error ("password read: %s", strerror (errno));
       return EXECUTION_FAILURE;
     }
   unsigned char *pw = NULL;
   size_t pw_len = 0;
   if (bpw_read_tty_password ("Password: ", &pw, &pw_len) < 0)
-    { builtin_error ("password read: %s", strerror (errno)); return EXECUTION_FAILURE; }
+    { bpw_error ("password read: %s", strerror (errno)); return EXECUTION_FAILURE; }
   int rc = bpw_verify_user_buf (user, pw, pw_len);
   bpw_release_tty_password (pw);
   return rc == 0 ? EXECUTION_SUCCESS : (rc == 1 ? EXECUTION_FAILURE : EX_USAGE);
@@ -1842,10 +1861,10 @@ bpw_verify_cmd (WORD_LIST *args)
 static int
 bpw_verify_fd_cmd (WORD_LIST *args)
 {
-  if (!args || !args->next) { builtin_error ("verify-fd needs USER FD"); return EX_USAGE; }
+  if (!args || !args->next) { bpw_error ("verify-fd needs USER FD"); return EX_USAGE; }
   const char *user = args->word->word;
   int fd = atoi (args->next->word->word);
-  if (fd < 0) { builtin_error ("bad fd"); return EX_USAGE; }
+  if (fd < 0) { bpw_error ("bad fd"); return EX_USAGE; }
   bpw_secret_ref secret = { -1, 0, 0 };
   size_t secret_len = 0;
   int sr = bpw_read_fd_secret (fd, &secret, &secret_len);
@@ -1856,11 +1875,11 @@ bpw_verify_fd_cmd (WORD_LIST *args)
       return rc == 0 ? EXECUTION_SUCCESS : (rc == 1 ? EXECUTION_FAILURE : EX_USAGE);
     }
   if (sr != -2)
-    { builtin_error ("fd read: %s", strerror (errno)); return EXECUTION_FAILURE; }
+    { bpw_error ("fd read: %s", strerror (errno)); return EXECUTION_FAILURE; }
   unsigned char *pw = NULL;
   size_t pw_len = 0;
   if (bpw_read_fd_all (fd, &pw, &pw_len) < 0)
-    { builtin_error ("fd read: %s", strerror (errno)); return EXECUTION_FAILURE; }
+    { bpw_error ("fd read: %s", strerror (errno)); return EXECUTION_FAILURE; }
   int rc = bpw_verify_user_buf (user, pw, pw_len);
   bpw_wipe (pw, pw_len);
   free (pw);
@@ -1874,7 +1893,7 @@ bpw_lock_change (const char *user, int unlock)
 {
   const char *path = bpw_shadow_path ();
   FILE *in = fopen (path, "r");
-  if (!in) { builtin_error ("cannot open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+  if (!in) { bpw_error ("cannot open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
   struct stat st;
   if (fstat (fileno (in), &st) < 0) { fclose (in); return EXECUTION_FAILURE; }
   char tmp[512];
@@ -1894,11 +1913,11 @@ bpw_lock_change (const char *user, int unlock)
           if (!end || (unlock && (hash == end || hash[0] == '*' || (hash[0] == '!' && hash + 1 == end))))
             {
               if (!end)
-                builtin_error ("malformed shadow entry for %s", user);
+                bpw_error ("malformed shadow entry for %s", user);
               else if (hash[0] == '*')
-                builtin_error ("the password of %s is disabled and cannot be unlocked", user);
+                bpw_error ("the password of %s is disabled and cannot be unlocked", user);
               else
-                builtin_error ("unlocking the password would result in a passwordless account.\n"
+                bpw_error ("unlocking the password would result in a passwordless account.\n"
                                "You should set a password with usermod -p to unlock the password of this account.");
               bad = 1; break;
             }
@@ -1914,11 +1933,11 @@ bpw_lock_change (const char *user, int unlock)
   if (fclose (in) != 0) bad = 1;
   if (fflush (out) != 0 || fsync (fd) != 0) bad = 1;
   if (fclose (out) != 0) bad = 1;
-  if (!bad && !found) builtin_error ("no shadow entry for %s", user);
+  if (!bad && !found) bpw_error ("no shadow entry for %s", user);
   if (bad || !found || rename (tmp, path) != 0)
     { unlink (tmp); return EXECUTION_FAILURE; }
   if (bpw_fsync_parent (path) != 0)
-    { builtin_error ("cannot sync %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+    { bpw_error ("cannot sync %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
   return EXECUTION_SUCCESS;
 }
 
@@ -1932,7 +1951,7 @@ bpw_lock_transaction (const char *user, int unlock)
   begin_unwind_frame ("passwd mutation lock");
   add_unwind_protect (bpw_unlock_dirs, &locks);
   if (bpw_lock_dirs (&locks, paths, 1) < 0)
-    { builtin_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
+    { bpw_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
   bpw_user existing;
   if (bpw_lookup_user (user, &existing, "/bin/bash") < 0) goto done;
   bpw_snapshot snap[1] = { { .path = paths[0] } };
@@ -1943,7 +1962,7 @@ bpw_lock_transaction (const char *user, int unlock)
   snap[0].touched = 1;
   rc = bpw_lock_change (user, unlock);
   if (bpw_snapshot_finish (snap, 1, rc != EXECUTION_SUCCESS) < 0 && rc == EXECUTION_SUCCESS)
-    { builtin_error ("lock update committed but backup cleanup failed"); rc = EXECUTION_FAILURE; }
+    { bpw_error ("lock update committed but backup cleanup failed"); rc = EXECUTION_FAILURE; }
   cleanup.active = 0;
 done:
   run_unwind_frame ("passwd mutation lock");
@@ -1954,14 +1973,14 @@ done:
 static int
 bpw_lock_cmd (WORD_LIST *args)
 {
-  if (!args || args->next) { builtin_error ("lock needs USER"); return EX_USAGE; }
+  if (!args || args->next) { bpw_error ("lock needs USER"); return EX_USAGE; }
   return bpw_lock_transaction (args->word->word, 0);
 }
 
 static int
 bpw_unlock_cmd (WORD_LIST *args)
 {
-  if (!args || args->next) { builtin_error ("unlock needs USER"); return EX_USAGE; }
+  if (!args || args->next) { bpw_error ("unlock needs USER"); return EX_USAGE; }
   return bpw_lock_transaction (args->word->word, 1);
 }
 
@@ -1992,7 +2011,7 @@ bpw_option_change (const char *user, int actions, const bpw_aging *ag)
 {
   const char *path = bpw_shadow_path ();
   FILE *in = fopen (path, "r");
-  if (!in) { builtin_error ("cannot open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+  if (!in) { bpw_error ("cannot open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
   struct stat st;
   if (fstat (fileno (in), &st) < 0) { fclose (in); return EXECUTION_FAILURE; }
   char tmp[512];
@@ -2015,20 +2034,20 @@ bpw_option_change (const char *user, int actions, const bpw_aging *ag)
       int newline = n > 0 && line[n - 1] == '\n';
       if (newline) line[--n] = '\0';
       if (memchr (line, '\0', (size_t) n))
-        { builtin_error ("malformed shadow entry for %s", user); bad = 1; break; }
+        { bpw_error ("malformed shadow entry for %s", user); bad = 1; break; }
       char *field[9] = { NULL }, *rest = line;
       int nf = 0;
       while (rest && nf < 9)
         field[nf++] = strsep (&rest, ":");
       if (rest || nf < 2)
-        { builtin_error ("malformed shadow entry for %s", user); bad = 1; break; }
+        { bpw_error ("malformed shadow entry for %s", user); bad = 1; break; }
       char *pw = field[1];
       if (actions & BPW_ACT_DELETE) pw = "";
       if ((actions & BPW_ACT_UNLOCK) && pw[0] == '!')
         {
           if (!pw[1])
             {
-              builtin_error ("unlocking the password would result in a passwordless account.\n"
+              bpw_error ("unlocking the password would result in a passwordless account.\n"
                              "You should set a password with usermod -p to unlock the password of this account.");
               refused = 1; break;
             }
@@ -2057,11 +2076,11 @@ bpw_option_change (const char *user, int actions, const bpw_aging *ag)
   if (fclose (in) != 0) bad = 1;
   if (fflush (out) != 0 || fsync (fd) != 0) bad = 1;
   if (fclose (out) != 0) bad = 1;
-  if (!bad && !refused && !found) builtin_error ("no shadow entry for %s", user);
+  if (!bad && !refused && !found) bpw_error ("no shadow entry for %s", user);
   if (refused || bad || !found || rename (tmp, path) != 0)
     { unlink (tmp); return refused ? BPW_UNLOCK_REFUSED : EXECUTION_FAILURE; }
   if (bpw_fsync_parent (path) != 0)
-    { builtin_error ("cannot sync %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+    { bpw_error ("cannot sync %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
   return EXECUTION_SUCCESS;
 }
 
@@ -2077,10 +2096,10 @@ bpw_option_transaction (const char *user, int actions, const bpw_aging *ag)
   begin_unwind_frame ("passwd mutation lock");
   add_unwind_protect (bpw_unlock_dirs, &locks);
   if (bpw_lock_dirs (&locks, paths, 1) < 0)
-    { builtin_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
+    { bpw_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
   bpw_user existing;
   if (!bpw_valid_user (user) || bpw_lookup_user (user, &existing, "/bin/bash") < 0)
-    { builtin_error ("user '%s' does not exist", user); goto done; }
+    { bpw_error ("user '%s' does not exist", user); goto done; }
   bpw_snapshot snap[1] = { { .path = paths[0] } };
   bpw_unwind_snapshot cleanup = { .snap = snap, .count = 1, .active = 1 };
   add_unwind_protect (bpw_snapshot_unwind, &cleanup);
@@ -2089,7 +2108,7 @@ bpw_option_transaction (const char *user, int actions, const bpw_aging *ag)
   snap[0].touched = 1;
   rc = bpw_option_change (user, actions, ag);
   if (bpw_snapshot_finish (snap, 1, rc != EXECUTION_SUCCESS) < 0 && rc == EXECUTION_SUCCESS)
-    { builtin_error ("shadow update committed but backup cleanup failed"); rc = EXECUTION_FAILURE; }
+    { bpw_error ("shadow update committed but backup cleanup failed"); rc = EXECUTION_FAILURE; }
   cleanup.active = 0;
 done:
   run_unwind_frame ("passwd mutation lock");
@@ -2180,7 +2199,7 @@ bpw_group_delete_user (const char *user, unsigned int gid, int shared_gid)
 static int
 bpw_delete_cmd (WORD_LIST *args)
 {
-  if (!args || args->next) { builtin_error ("delete needs USER"); return EX_USAGE; }
+  if (!args || args->next) { bpw_error ("delete needs USER"); return EX_USAGE; }
   const char *user = args->word->word;
   const char *paths[] = { bpw_passwd_path (), bpw_shadow_path (), bpw_group_path () };
   bpw_dir_locks locks = { 0 }; bpw_user existing;
@@ -2189,7 +2208,7 @@ bpw_delete_cmd (WORD_LIST *args)
   begin_unwind_frame ("passwd mutation lock");
   add_unwind_protect (bpw_unlock_dirs, &locks);
   if (bpw_lock_dirs (&locks, paths, 3) < 0)
-    { builtin_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
+    { bpw_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
   if (bpw_lookup_user (user, &existing, "/bin/bash") < 0) goto done;
   int shared = bpw_other_primary_gid (user, existing.gid);
   if (shared < 0) goto done;
@@ -2207,7 +2226,7 @@ bpw_delete_cmd (WORD_LIST *args)
   rc = EXECUTION_SUCCESS;
 rollback:
   if (bpw_snapshot_finish (snap, 3, rc != EXECUTION_SUCCESS) < 0 && rc == EXECUTION_SUCCESS)
-    { builtin_error ("account deletion committed but backup cleanup failed"); rc = EXECUTION_FAILURE; }
+    { bpw_error ("account deletion committed but backup cleanup failed"); rc = EXECUTION_FAILURE; }
   cleanup.active = 0;
 done:
   run_unwind_frame ("passwd mutation lock");
@@ -2218,10 +2237,10 @@ done:
 static int
 bpw_info_cmd (WORD_LIST *args)
 {
-  if (!args || args->next) { builtin_error ("info needs USER"); return EX_USAGE; }
+  if (!args || args->next) { bpw_error ("info needs USER"); return EX_USAGE; }
   bpw_user u;
   if (!*args->word->word || bpw_lookup_user (args->word->word, &u, "/bin/sh") < 0)
-    { builtin_error ("no passwd entry for %s", args->word->word); return EXECUTION_FAILURE; }
+    { bpw_error ("no passwd entry for %s", args->word->word); return EXECUTION_FAILURE; }
   const char *state = "NP";
   /* A status query must not use the authentication lookup: locked and
      empty passwords are successful results, not authentication errors. */
@@ -2257,10 +2276,10 @@ bpw_list_cmd (WORD_LIST *args)
   for (WORD_LIST *p = args; p; p = p->next)
     {
       if (strcmp (p->word->word, "-l") == 0) long_out = 1;
-      else { builtin_error ("list: unexpected arg %s", p->word->word); return EX_USAGE; }
+      else { bpw_error ("list: unexpected arg %s", p->word->word); return EX_USAGE; }
     }
   FILE *f = fopen (bpw_passwd_path (), "r");
-  if (!f) { builtin_error ("open passwd: %s", strerror (errno)); return EXECUTION_FAILURE; }
+  if (!f) { bpw_error ("open passwd: %s", strerror (errno)); return EXECUTION_FAILURE; }
   char *line = NULL; size_t cap = 0; ssize_t n;
   while ((n = getline (&line, &cap, f)) > 0)
     {
@@ -2283,16 +2302,16 @@ bpw_list_cmd (WORD_LIST *args)
 static int
 bpw_expire_inner (WORD_LIST *args)
 {
-  if (!args) { builtin_error ("expire needs USER [DAYS]"); return EX_USAGE; }
+  if (!args) { bpw_error ("expire needs USER [DAYS]"); return EX_USAGE; }
   const char *user = args->word->word;
   const char *days = args->next ? args->next->word->word : "0";
-  if (args->next && args->next->next) { builtin_error ("expire: too many args"); return EX_USAGE; }
+  if (args->next && args->next->next) { bpw_error ("expire: too many args"); return EX_USAGE; }
 
   unsigned int day_value;
   if (bpw_parse_id (days, &day_value) < 0) return EXECUTION_FAILURE;
   const char *path = bpw_shadow_path ();
   FILE *in = fopen (path, "r");
-  if (!in) { builtin_error ("open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+  if (!in) { bpw_error ("open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
   struct stat st;
   if (fstat (fileno (in), &st) < 0) { fclose (in); return EXECUTION_FAILURE; }
   char tmp[512];
@@ -2356,7 +2375,7 @@ bpw_expire_cmd (WORD_LIST *args)
   begin_unwind_frame ("passwd mutation lock");
   add_unwind_protect (bpw_unlock_dirs, &locks);
   if (bpw_lock_dirs (&locks, paths, 1) < 0)
-    { builtin_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
+    { bpw_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
   bpw_user existing;
   if (bpw_lookup_user (args->word->word, &existing, "/bin/bash") < 0) goto done;
   bpw_snapshot snap[1] = { { .path = paths[0] } };
@@ -2367,7 +2386,7 @@ bpw_expire_cmd (WORD_LIST *args)
   snap[0].touched = 1;
   rc = bpw_expire_inner (args);
   if (bpw_snapshot_finish (snap, 1, rc != EXECUTION_SUCCESS) < 0 && rc == EXECUTION_SUCCESS)
-    { builtin_error ("expiry update committed but backup cleanup failed"); rc = EXECUTION_FAILURE; }
+    { bpw_error ("expiry update committed but backup cleanup failed"); rc = EXECUTION_FAILURE; }
   cleanup.active = 0;
 done:
   run_unwind_frame ("passwd mutation lock");
@@ -2403,18 +2422,18 @@ bpw_set_user (const char *user, const bpw_auth_snapshot *auth)
 static int
 bpw_set_cmd (WORD_LIST *args)
 {
-  if (!args || args->next) { builtin_error ("set needs USER"); return EX_USAGE; }
+  if (!args || args->next) { bpw_error ("set needs USER"); return EX_USAGE; }
   return bpw_set_user (args->word->word, NULL);
 }
 
 static int
 bpw_set_fd_cmd (WORD_LIST *args)
 {
-  if (!args || !args->next) { builtin_error ("set-fd needs USER FD"); return EX_USAGE; }
+  if (!args || !args->next) { bpw_error ("set-fd needs USER FD"); return EX_USAGE; }
   bpw_user user;
   if (!bpw_valid_user (args->word->word) ||
       bpw_lookup_user (args->word->word, &user, "/bin/bash") < 0)
-    { builtin_error ("invalid or missing user"); return EXECUTION_FAILURE; }
+    { bpw_error ("invalid or missing user"); return EXECUTION_FAILURE; }
   int fd = atoi (args->next->word->word);
   bpw_secret_ref secret = { -1, 0, 0 };
   size_t secret_len = 0;
@@ -2422,7 +2441,7 @@ bpw_set_fd_cmd (WORD_LIST *args)
   if (sr == 0)
     {
       if (secret_len == 0)
-        { bpw_secret_clear (&secret); builtin_error ("empty password rejected"); return EXECUTION_FAILURE; }
+        { bpw_secret_clear (&secret); bpw_error ("empty password rejected"); return EXECUTION_FAILURE; }
       char phc[512];
       int rc = bpw_hash_secret_ref (&secret, phc, sizeof phc);
       bpw_secret_clear (&secret);
@@ -2433,7 +2452,7 @@ bpw_set_fd_cmd (WORD_LIST *args)
     return EXECUTION_FAILURE;
   unsigned char *pw = NULL; size_t pw_len = 0;
   if (bpw_read_fd_all (fd, &pw, &pw_len) < 0) return EXECUTION_FAILURE;
-  if (pw_len == 0) { free (pw); builtin_error ("empty password rejected"); return EXECUTION_FAILURE; }
+  if (pw_len == 0) { free (pw); bpw_error ("empty password rejected"); return EXECUTION_FAILURE; }
   char phc[512];
   int rc = bpw_hash_secret (pw, pw_len, phc, sizeof phc);
   bpw_wipe (pw, pw_len); free (pw);
@@ -2464,7 +2483,7 @@ bpw_change_cmd (WORD_LIST *args)
 {
   const char *user = args ? args->word->word : bpw_current_environment->user;
   if (!user || !*user) user = "root";
-  if (args && args->next) { builtin_error ("change takes at most USER"); return EX_USAGE; }
+  if (args && args->next) { bpw_error ("change takes at most USER"); return EX_USAGE; }
   bpw_change_state state = { .auth = { .fd = -1 }, .secret = { -1, 0, 0 }, .old = NULL };
   size_t old_len = 0;
   int rc = EXECUTION_FAILURE;
@@ -2496,7 +2515,7 @@ bpw_change_cmd (WORD_LIST *args)
   rc = bpw_set_user (user, &state.auth);
   goto done;
 auth_failure:
-  builtin_error ("authentication failure");
+  bpw_error ("authentication failure");
 done:
   run_unwind_frame ("passwd change authentication");
   return rc;
@@ -2567,7 +2586,7 @@ bpw_init_add (bpw_user *u, const char *name, WORD_LIST *opts, int *create_group)
   int exists = bpw_id_in_file (bpw_group_path (), u->gid, 1);
   if (exists < 0) return -1;
   if (have_gid && !exists)
-    { builtin_error ("add: primary group does not exist"); return -1; }
+    { bpw_error ("add: primary group does not exist"); return -1; }
   *create_group = !exists;
   return 0;
 }
@@ -2575,10 +2594,10 @@ bpw_init_add (bpw_user *u, const char *name, WORD_LIST *opts, int *create_group)
 static int
 bpw_add_cmd (WORD_LIST *args)
 {
-  if (!args) { builtin_error ("add needs USER"); return EX_USAGE; }
+  if (!args) { bpw_error ("add needs USER"); return EX_USAGE; }
   bpw_user u; int create_group;
   if (bpw_init_add (&u, args->word->word, args->next, &create_group) < 0)
-    { builtin_error ("add: invalid account options"); return EX_USAGE; }
+    { bpw_error ("add: invalid account options"); return EX_USAGE; }
 
   bpw_secret_ref secret = { -1, 0, 0 };
   size_t secret_len = 0;
@@ -2605,20 +2624,20 @@ bpw_add_cmd (WORD_LIST *args)
 static int
 bpw_add_fd_cmd (WORD_LIST *args)
 {
-  if (!args || !args->next) { builtin_error ("add-fd needs USER FD"); return EX_USAGE; }
+  if (!args || !args->next) { bpw_error ("add-fd needs USER FD"); return EX_USAGE; }
   unsigned int parsed_fd;
   if (bpw_parse_id (args->next->word->word, &parsed_fd) < 0 || parsed_fd > 2147483647U)
     return EX_USAGE;
   int fd = (int) parsed_fd;
   bpw_user u; int create_group;
   if (bpw_init_add (&u, args->word->word, args->next->next, &create_group) < 0)
-    { builtin_error ("add-fd: invalid account options"); return EX_USAGE; }
+    { bpw_error ("add-fd: invalid account options"); return EX_USAGE; }
   bpw_secret_ref secret = { -1, 0, 0 };
   size_t secret_len = 0;
   int sr = bpw_read_fd_secret (fd, &secret, &secret_len);
   if (sr == 0)
     {
-      if (secret_len == 0) { bpw_secret_clear (&secret); builtin_error ("empty password rejected"); return EXECUTION_FAILURE; }
+      if (secret_len == 0) { bpw_secret_clear (&secret); bpw_error ("empty password rejected"); return EXECUTION_FAILURE; }
       char phc[512];
       int rc = bpw_hash_secret_ref (&secret, phc, sizeof phc);
       bpw_secret_clear (&secret);
@@ -2629,7 +2648,7 @@ bpw_add_fd_cmd (WORD_LIST *args)
     return EXECUTION_FAILURE;
   unsigned char *pw = NULL; size_t pw_len = 0;
   if (bpw_read_fd_all (fd, &pw, &pw_len) < 0) return EXECUTION_FAILURE;
-  if (pw_len == 0) { free (pw); builtin_error ("empty password rejected"); return EXECUTION_FAILURE; }
+  if (pw_len == 0) { free (pw); bpw_error ("empty password rejected"); return EXECUTION_FAILURE; }
   char phc[512];
   int rc = bpw_hash_secret (pw, pw_len, phc, sizeof phc);
   bpw_wipe (pw, pw_len); free (pw);
@@ -3112,13 +3131,13 @@ bpw_status_prune (int dfd, const char *dir, const bpw_status_name *keep, size_t 
       int ours = bpw_status_entry_ours (dfd, de->d_name);
       if (ours == 0)
         {
-          builtin_error ("account status: unexpected entry %s left in %s",
+          bpw_error ("account status: unexpected entry %s left in %s",
                          bpw_status_shown (de->d_name, shown, sizeof shown), dir);
           bad = 1;
         }
       else if (ours > 0 && unlinkat (dfd, de->d_name, 0) < 0 && errno != ENOENT)
         {
-          builtin_error ("account status: cannot remove %s/%s: %s", dir,
+          bpw_error ("account status: cannot remove %s/%s: %s", dir,
                          bpw_status_shown (de->d_name, shown, sizeof shown), strerror (errno));
           bad = 1;
         }
@@ -3151,12 +3170,12 @@ bpw_publish_status_locked (int dfd)
       /* No shadow file (pwunconv): no account has a status to show. */
       rc = saved == ENOENT ? 0 : 2;
       if (rc)
-        builtin_error ("account status: read %s: %s", bpw_shadow_path (), strerror (saved));
+        bpw_error ("account status: read %s: %s", bpw_shadow_path (), strerror (saved));
       goto prune;
     }
   if (bpw_status_slurp (bpw_passwd_path (), &passwd, &passwd_len, NULL, 0) < 0)
     {
-      builtin_error ("account status: read %s: %s", bpw_passwd_path (), strerror (errno));
+      bpw_error ("account status: read %s: %s", bpw_passwd_path (), strerror (errno));
       rc = 2;
       goto prune;
     }
@@ -3176,7 +3195,7 @@ bpw_publish_status_locked (int dfd)
         {
           size_t ncap = cap ? cap * 2 : 32;
           bpw_status_name *ns = realloc (seen, ncap * sizeof *ns);
-          if (!ns) { builtin_error ("account status: out of memory"); rc = 2; nseen = 0; goto prune; }
+          if (!ns) { bpw_error ("account status: out of memory"); rc = 2; nseen = 0; goto prune; }
           seen = ns; cap = ncap;
         }
       /* The name is claimed even when it gets no record (root, an
@@ -3188,7 +3207,7 @@ bpw_publish_status_locked (int dfd)
       if (uid == 0) continue;
       if (!bpw_status_name_ok (fields[0]))
         {
-          builtin_error ("account status: %s: name not supported; not published",
+          bpw_error ("account status: %s: name not supported; not published",
                          bpw_status_shown (fields[0], shown, sizeof shown));
           rc = 1; skipped++;
           continue;
@@ -3198,21 +3217,21 @@ bpw_publish_status_locked (int dfd)
       if (b == 1) continue;
       if (b < 0)
         {
-          builtin_error ("account status: %s: shadow entry is not in the expected form; not published", fields[0]);
+          bpw_error ("account status: %s: shadow entry is not in the expected form; not published", fields[0]);
           rc = 1; skipped++;
           continue;
         }
       int w = bpw_status_write (dfd, dir, fields[0], uid, body);
       if (w == -2)
         {
-          builtin_error ("account status: %s has no POSIX ACL support; own-account status is not published", dir);
+          bpw_error ("account status: %s has no POSIX ACL support; own-account status is not published", dir);
           rc = 3;
           nseen = 0;
           goto prune;
         }
       if (w == -3)
         {
-          builtin_error ("account status: %s/%s is not a status record; left in place, %s not published",
+          bpw_error ("account status: %s/%s is not a status record; left in place, %s not published",
                          dir, fields[0], fields[0]);
           rc = 1; skipped++;
           e->keep = 1;   /* not ours: never removed, reported once */
@@ -3220,7 +3239,7 @@ bpw_publish_status_locked (int dfd)
         }
       if (w < 0)
         {
-          builtin_error ("account status: %s: %s; not published", fields[0], strerror (errno));
+          bpw_error ("account status: %s: %s; not published", fields[0], strerror (errno));
           rc = 1; skipped++;
           continue;
         }
@@ -3230,12 +3249,12 @@ prune:
   {
     int pr = bpw_status_prune (dfd, dir, seen, nseen);
     if (pr < 0)
-      builtin_error ("account status: cannot list %s: %s", dir, strerror (errno));
+      bpw_error ("account status: cannot list %s: %s", dir, strerror (errno));
     if (pr != 0 && rc == 0) rc = 1;
   }
   if (fsync (dfd) < 0 && rc == 0) rc = 1;
   if (rc == 1 && skipped)
-    builtin_error ("account status: partly published; %zu account%s not published",
+    bpw_error ("account status: partly published; %zu account%s not published",
                    skipped, skipped == 1 ? "" : "s");
   if (shadow) { bpw_wipe (shadow, shadow_len); free (shadow); }
   free (passwd);
@@ -3263,12 +3282,12 @@ bpw_publish_status_run (int missing_ok)
   begin_unwind_frame ("passwd status lock");
   add_unwind_protect (bpw_unlock_dirs, &locks);
   if (bpw_lock_dirs (&locks, paths, 2) < 0)
-    { builtin_error ("account status: cannot lock account directory: %s", strerror (errno)); goto done; }
+    { bpw_error ("account status: cannot lock account directory: %s", strerror (errno)); goto done; }
   dfd = bpw_status_dir_open (bpw_status_dir (), 0);
   if (dfd < 0)
     {
       if (errno == ENOENT && missing_ok) rc = -1;
-      else builtin_error ("account status: %s: %s", bpw_status_dir (),
+      else bpw_error ("account status: %s: %s", bpw_status_dir (),
                           errno == EPERM ? "not a root-owned directory closed to group and other writes" : strerror (errno));
       goto done;
     }
@@ -3281,7 +3300,7 @@ bpw_publish_status_run (int missing_ok)
           (stat (BPW_STATUS_DIR, &sys) == 0 &&
            named.st_dev == sys.st_dev && named.st_ino == sys.st_ino))
         {
-          builtin_error ("account status: %s is the system record directory; only /etc/passwd and /etc/shadow are published there",
+          bpw_error ("account status: %s is the system record directory; only /etc/passwd and /etc/shadow are published there",
                          bpw_status_dir ());
           close (dfd);
           goto done;
@@ -3298,16 +3317,16 @@ done:
 static int
 bpw_publish_status_cmd (WORD_LIST *args)
 {
-  if (args) { builtin_error ("publish-status takes no arguments"); return EX_USAGE; }
+  if (args) { bpw_error ("publish-status takes no arguments"); return EX_USAGE; }
   if (getuid () || geteuid ())
-    { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
+    { bpw_error ("Permission denied."); return EXECUTION_FAILURE; }
   if (!bpw_status_paths_ok ())
     {
-      builtin_error ("account status: set BASHOS_ACCOUNT_STATUS_DIR to publish account files other than /etc/passwd and /etc/shadow");
+      bpw_error ("account status: set BASHOS_ACCOUNT_STATUS_DIR to publish account files other than /etc/passwd and /etc/shadow");
       return EX_USAGE;
     }
   if (bpw_current_environment->status_dir_ignored)
-    builtin_error ("account status: BASHOS_ACCOUNT_STATUS_DIR is ignored for /etc/passwd and /etc/shadow; publishing to %s",
+    bpw_error ("account status: BASHOS_ACCOUNT_STATUS_DIR is ignored for /etc/passwd and /etc/shadow; publishing to %s",
                    BPW_STATUS_DIR);
   int rc = bpw_publish_status_run (0);
   return rc == 0 ? EXECUTION_SUCCESS : rc == 3 ? 3 : EXECUTION_FAILURE;
@@ -3324,10 +3343,10 @@ bpw_republish (void)
   if (geteuid () != 0 || !bpw_status_paths_ok ()) return;
   int rc = bpw_publish_status_run (1);
   if (rc == 1)
-    builtin_error ("warning: account status was only partly republished; "
+    bpw_error ("warning: account status was only partly republished; "
                    "the accounts named above cannot use their own passwd -S and chage -l");
   else if (rc > 1 || rc == -2)
-    builtin_error ("warning: account status was not republished; "
+    bpw_error ("warning: account status was not republished; "
                    "users' own passwd -S and chage -l fail until `passwd publish-status' succeeds");
 }
 
@@ -3344,13 +3363,13 @@ bpw_published_status_cmd (WORD_LIST *args)
   const char *name = args ? args->word->word : caller ? caller->pw_name : NULL;
   bpw_user u;
   if (!name || !bpw_status_name_ok (name) || bpw_lookup_user (name, &u, "/bin/sh") < 0)
-    { builtin_error ("unknown user"); return EXECUTION_FAILURE; }
+    { bpw_error ("unknown user"); return EXECUTION_FAILURE; }
   if (getuid () && getuid () != u.uid)
-    { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
+    { bpw_error ("Permission denied."); return EXECUTION_FAILURE; }
   bpw_status_fields sf;
   int r = bpw_status_record (&u, &sf);
-  if (r > 0) { builtin_error ("no published account status for %s", u.name); return EXECUTION_FAILURE; }
-  if (r < 0) { builtin_error ("account status for %s is out of date or invalid", u.name); return 3; }
+  if (r > 0) { bpw_error ("no published account status for %s", u.name); return EXECUTION_FAILURE; }
+  if (r < 0) { bpw_error ("account status for %s is out of date or invalid", u.name); return 3; }
   printf ("%s %s %s %s %s %s %s %s\n", u.name, sf.state, sf.day[0], sf.day[1],
           sf.day[2], sf.day[3], sf.day[4], sf.day[5]);
   return EXECUTION_SUCCESS;
@@ -3363,10 +3382,10 @@ bpw_status (WORD_LIST *args)
   const char *name = args ? args->word->word : caller ? caller->pw_name : NULL;
   bpw_user u;
   if (!name)
-    { builtin_error ("Cannot determine your user name."); return EXECUTION_FAILURE; }
+    { bpw_error ("Cannot determine your user name."); return EXECUTION_FAILURE; }
   if (bpw_require_user (name, &u, 0) < 0) return EXECUTION_FAILURE;
   if (getuid () && getuid () != u.uid)
-    { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
+    { bpw_error ("Permission denied."); return EXECUTION_FAILURE; }
   FILE *f = fopen (bpw_shadow_path (), "r");
   if (!f)
     {
@@ -3393,11 +3412,11 @@ bpw_status (WORD_LIST *args)
             }
           if (r < 0)
             {
-              builtin_error ("account status for %s is out of date or invalid", u.name);
+              bpw_error ("account status for %s is out of date or invalid", u.name);
               return EXECUTION_FAILURE;
             }
         }
-      builtin_error ("%s", strerror (saved));
+      bpw_error ("%s", strerror (saved));
       return EXECUTION_FAILURE;
     }
   char *line = NULL; size_t cap = 0;
@@ -3424,7 +3443,7 @@ bpw_status (WORD_LIST *args)
       break;
     }
   if (rc != EXECUTION_SUCCESS)
-    builtin_error ("%s: no shadow entry for %s", bpw_shadow_path (), u.name);
+    bpw_error ("%s: no shadow entry for %s", bpw_shadow_path (), u.name);
   free (line);
   fclose (f);
   return rc;
@@ -3472,7 +3491,7 @@ bpw_option_days (const char *arg, long long *out)
   long long v = strtoll (arg, &end, 0);
   if (end == arg || *end || errno == ERANGE || v < -1 || v > LONG_MAX)
     {
-      builtin_error ("invalid numeric argument '%s'", arg);
+      bpw_error ("invalid numeric argument '%s'", arg);
       return -1;
     }
   *out = v;
@@ -3530,7 +3549,7 @@ bpw_options (WORD_LIST *list)
                   }
               if (matches != 1)
                 {
-                  builtin_error (matches ? "option '--%.*s' is ambiguous" : "unrecognized option '--%.*s'",
+                  bpw_error (matches ? "option '--%.*s' is ambiguous" : "unrecognized option '--%.*s'",
                                  (int) len, name);
                   return bpw_option_bad ();
                 }
@@ -3539,12 +3558,12 @@ bpw_options (WORD_LIST *list)
               display = word;
               if (!key)
                 {
-                  builtin_error ("option '--%s' is not supported", bpw_long_options[match].name);
+                  bpw_error ("option '--%s' is not supported", bpw_long_options[match].name);
                   return bpw_option_bad ();
                 }
               if (eq && !has_arg)
                 {
-                  builtin_error ("option '--%s' doesn't allow an argument", bpw_long_options[match].name);
+                  bpw_error ("option '--%s' doesn't allow an argument", bpw_long_options[match].name);
                   return bpw_option_bad ();
                 }
               if (eq) arg = eq + 1;
@@ -3555,12 +3574,12 @@ bpw_options (WORD_LIST *list)
               key = *c;
               if (!strchr ("SludeqhnxwiakrRPs", key))
                 {
-                  builtin_error ("invalid option -- '%c'", key);
+                  bpw_error ("invalid option -- '%c'", key);
                   return bpw_option_bad ();
                 }
               if (strchr ("akrRPs", key))
                 {
-                  builtin_error ("option '-%c' is not supported", key);
+                  bpw_error ("option '-%c' is not supported", key);
                   return bpw_option_bad ();
                 }
               has_arg = strchr ("nxwi", key) != NULL;
@@ -3570,8 +3589,8 @@ bpw_options (WORD_LIST *list)
             {
               if (!w->next)
                 {
-                  if (word[1] == '-') builtin_error ("option '%s' requires an argument", display);
-                  else builtin_error ("option requires an argument -- '%c'", key);
+                  if (word[1] == '-') bpw_error ("option '%s' requires an argument", display);
+                  else bpw_error ("option requires an argument -- '%c'", key);
                   return bpw_option_bad ();
                 }
               w = w->next;
@@ -3608,10 +3627,10 @@ bpw_options (WORD_LIST *list)
     }
   if (!actions && !aging)
     {
-      builtin_error ("use `passwd change [LOGIN]' to change a password");
+      bpw_error ("use `passwd change [LOGIN]' to change a password");
       return bpw_option_usage ();
     }
-  if (getuid ()) { builtin_error ("Permission denied."); return EXECUTION_FAILURE; }
+  if (getuid ()) { bpw_error ("Permission denied."); return EXECUTION_FAILURE; }
   const char *name = operand[0];
   bpw_user target;
   if (bpw_require_user (name, &target, 1) < 0) return EXECUTION_FAILURE;
@@ -3655,7 +3674,7 @@ bpw_dispatch (WORD_LIST *list)
   for (WORD_LIST *w = args; w; w = w->next)
     if (w->word->word[0] == '-' && w->word->word[1])
       return bpw_options (list);
-  builtin_error ("unknown subcommand: %s", cmd);
+  bpw_error ("unknown subcommand: %s", cmd);
   return EX_USAGE;
 }
 
@@ -3702,7 +3721,7 @@ passwd_builtin (WORD_LIST *list)
   if (!environment.passwd_path || !environment.shadow_path ||
       !environment.group_path || !environment.lock_dir || !environment.user ||
       !environment.status_dir)
-    builtin_error ("cannot copy account environment: out of memory");
+    bpw_error ("cannot copy account environment: out of memory");
   else
     {
       bpw_current_environment = &environment;
