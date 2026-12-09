@@ -490,7 +490,10 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
     tm.tm_year += (int) rel[0];
     tm.tm_mon += (int) rel[1];
     tm.tm_mday += (int) rel[2];
-    tm.tm_isdst = -1;
+    /* For purely relative input GNU carries the reference clock's DST flag
+       through the calendar adjustment. An explicit clock or weekday uses
+       the rules at its destination. */
+    if (dated || day_number >= 0) tm.tm_isdst = -1;
     {
         /* A relative day can land in a spring-forward gap. glibc mktime
            moves that clock forward; bash's mktime returns -1 and leaves
@@ -532,6 +535,23 @@ bd_word_is_time (const char *w)
            !strcasecmp (r, "a.m.") || !strcasecmp (r, "p.m.");
 }
 
+static size_t bd_read_word (const char **, char *, size_t);
+static int bd_zone_word (const char *, long *);
+
+/* Interpret a wall clock with no local offset, taking missing calendar
+   fields from the same civil date as the original parse. */
+static int
+bd_parse_wall (const char *s, const struct timespec *now, time_t *out, long *nsec, int utc)
+{
+    struct timespec ref = *now;
+    if (!utc) {
+        struct tm local;
+        if (!localtime_r (&now->tv_sec, &local)) return -1;
+        ref.tv_sec = timegm (&local);
+    }
+    return bd_parse_d (s, &ref, out, nsec, 1);
+}
+
 /* MIN_CUT is 0, or the length of an absolute part that must be read
    whole: bd_parse_reordered joins "ABSOLUTE RELATIVE", and a number at the
    end of ABSOLUTE that is now next to a moved day name is not that day's
@@ -571,7 +591,7 @@ bd_parse_with_relative_at (const char *s, const struct timespec *now,
            a zone ("12:00 UTC +1 day" is a day later at 12:00 UTC). */
         const char *last = strrchr (copy, ' ');
         last = last ? last + 1 : copy;
-        int ends_in_time = strchr (last, ':') && strspn (last, "0123456789:.,-Tt") == strlen (last);
+        int ends_in_time = *last >= '0' && *last <= '9' && strchr (last, ':') && strspn (last, "0123456789:.,-Tt") == strlen (last);
         if (ends_in_time && (*rest == '+' || *rest == '-') &&
             rest[1] >= '0' && rest[1] <= '9') {
             /* Numeric zone: H, HH, HHMM or HH:MM after the sign. */
@@ -594,7 +614,7 @@ bd_parse_with_relative_at (const char *s, const struct timespec *now,
             long offset = (value * 3600L + minutes * 60L) * (*rest == '-' ? -1 : 1);
             time_t wall;
             long wall_nsec;
-            if (bd_parse_d (copy, now, &wall, &wall_nsec, 1) != 0) continue;
+            if (bd_parse_wall (copy, now, &wall, &wall_nsec, utc) != 0) continue;
             base = wall - (time_t) offset;
             base_nsec = wall_nsec;
             rest = after;
@@ -640,8 +660,15 @@ bd_parse_with_relative_at (const char *s, const struct timespec *now,
                 }
                 time_t wall;
                 long wall_nsec;
-                if (hl && bd_word_is_time (hw) &&
-                    bd_parse_d (head, now, &wall, &wall_nsec, 1) == 0) {
+                size_t digits = strspn (hw, "0123456789");
+                const char *zp = last;
+                char zw[16];
+                long ignored;
+                int bare_zoned = digits && digits <= 4 && !hw[digits] &&
+                    (*last == '+' || *last == '-' ||
+                     (bd_read_word (&zp, zw, sizeof zw) && bd_zone_word (zw, &ignored) == 0));
+                if (hl && (bd_word_is_time (hw) || bare_zoned) &&
+                    bd_parse_wall (head, now, &wall, &wall_nsec, utc) == 0) {
                     long offset = (long) (wall - base);
                     free (head);
                     if (bd_parse_relative (rest, wall, wall_nsec, 1, dated, out, nsec) == 0) {
@@ -1077,9 +1104,12 @@ bd_parse_items (const char *s, const struct timespec *now,
         hour = merid == 1 ? hour % 12 : hour % 12 + 12;
     }
 
+    /* Missing calendar fields come from today in the parsing TZ. A zone
+       item interprets the resulting clock, including when today differs
+       from the UTC date. */
     struct tm base;
     time_t nt = now->tv_sec;
-    if (!((utc || zones) ? gmtime_r (&nt, &base) : localtime_r (&nt, &base)))
+    if (!(utc ? gmtime_r (&nt, &base) : localtime_r (&nt, &base)))
         return -1;
     if (!dates) {
         year = base.tm_year + 1900L;
@@ -1309,7 +1339,11 @@ bd_parse_reordered (const char *s, const struct timespec *now,
         lastw[k] = '\0';
         if (k && lastw[k - 1] == ',') lastw[--k] = '\0';
         long ordv;
-        if ((bd_weekday_word (first) >= 0 || bd_rel_word (first) == 1) && k &&
+        /* A signed absolute token cannot become the count of a moved unit.
+           It must already parse as part of the absolute time (its zone). */
+        if ((*lt == '+' || *lt == '-') && lt[1] >= '0' && lt[1] <= '9')
+            min_cut = strlen (abs);
+        else if ((bd_weekday_word (first) >= 0 || bd_rel_word (first) == 1) && k &&
             (strspn (lastw, "0123456789") == k || bd_ordinal_word (lastw, &ordv)))
             min_cut = strlen (abs);
     }
