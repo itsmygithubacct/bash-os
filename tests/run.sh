@@ -262,6 +262,7 @@ check 'tar drops an operand'"'"'s trailing slashes, as GNU tar' bash tests/r98-t
 check 'tar --format=posix orders extended records and fills the header as GNU tar' bash tests/r98-tar-pax-record-order.sh out/bash
 check 'tar reports a hard link target'"'"'s leading / as GNU tar' bash tests/r98-tar-hardlink-slash-warning.sh out/bash
 check 'tar -u does not append an archived directory again for its mtime (r99-a6-005)' bash tests/r99-a6-005.sh out/bash
+check 'tar --quoting-style=locale and clocale use the locale'"'"'s quotes, as GNU tar (r99-a6-018)' bash tests/r99-a6-018.sh out/bash
 check 'tar -g/-G/-N: unreadable entries and --warning=no-failed-read as GNU tar' bash tests/r98-tar-incr-failed-read.sh out/bash
 check 'pax -o names every keyword it takes in its usage error' bash tests/r98-pax-o-usage.sh out/bash
 check 'tar ustar keeps a link member with a long target cut, as GNU tar' bash tests/r98-tar-ustar-long-link.sh out/bash

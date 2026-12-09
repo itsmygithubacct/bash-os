@@ -36,6 +36,7 @@
 #include <regex.h>
 #include <wchar.h>
 #include <wctype.h>
+#include <langinfo.h>
 #include <ctype.h>
 #include <stdint.h>
 #include <zlib.h>
@@ -986,21 +987,39 @@ static char *tar_quote_shell(const char *name, int style){
     return out;
 }
 
+/* Whether the locale's character set is UTF-8, where GNU's locale and
+   clocale styles quote with U+2018 and U+2019 (no message catalog). */
+static int tar_quote_utf8(void){
+    const char *cs = nl_langinfo(CODESET);
+    return cs && (!strcasecmp(cs, "UTF-8") || !strcasecmp(cs, "UTF8"));
+}
+
+/* locale and clocale are c with the locale's quotes, as GNU's quotearg
+   picks them without a message catalog: U+2018/U+2019 in UTF-8, else
+   'NAME' for locale and "NAME" for clocale (r99-a6-018). The closing
+   quote inside the name gets a backslash. */
 static char *tar_quote(const char *name, int style){
     if(style == BASHOS_QUOTE_LITERAL) return strdup(name);
     if(style >= BASHOS_QUOTE_SHELL) return tar_quote_shell(name, style);
-    size_t n = strlen(name);
-    char *out = malloc(n * 4 + 3), *w = out;
+    const char *lq = "\"", *rq = "\"";
+    if(style == BASHOS_QUOTE_LOCALE || style == BASHOS_QUOTE_CLOCALE){
+        if(tar_quote_utf8()){ lq = "\xe2\x80\x98"; rq = "\xe2\x80\x99"; }
+        else if(style == BASHOS_QUOTE_LOCALE) lq = rq = "'";
+    }
+    size_t n = strlen(name), lql = strlen(lq), rql = strlen(rq);
+    char *out = malloc(n * 4 + lql + rql + 1), *w = out;
     if(!out) return NULL;
-    int quoted = style == BASHOS_QUOTE_C, escaped = 0;
-    *w++ = '"';
+    int quoted = style != BASHOS_QUOTE_ESCAPE && style != BASHOS_QUOTE_C_MAYBE, escaped = 0;
+    memcpy(w, lq, lql); w += lql;
     mbstate_t ps; memset(&ps, 0, sizeof ps);
     for(size_t i = 0; i < n; ){
         unsigned char c = (unsigned char)name[i];
         static const char letters[] = "\aa\bb\ff\nn\rr\tt\vv";
         const char *e = NULL;
         if(c == '\\'){ *w++ = '\\'; *w++ = '\\'; i++; escaped = 1; continue; }
-        if(c == '"' && style != BASHOS_QUOTE_ESCAPE){ *w++ = '\\'; *w++ = '"'; i++; escaped = 1; continue; }
+        if(style != BASHOS_QUOTE_ESCAPE && !strncmp(name + i, rq, rql)){
+            *w++ = '\\'; memcpy(w, rq, rql); w += rql; i += rql; escaped = 1; continue;
+        }
         for(const char *l = letters; *l; l += 2) if((unsigned char)*l == c){ e = l + 1; break; }
         if(e){ *w++ = '\\'; *w++ = *e; i++; escaped = 1; continue; }
         if(c >= 0x80){
@@ -1015,8 +1034,8 @@ static char *tar_quote(const char *name, int style){
     }
     *w = 0;
     if(style == BASHOS_QUOTE_C_MAYBE && escaped) quoted = 1;
-    if(quoted){ *w++ = '"'; *w = 0; return out; }
-    memmove(out, out + 1, (size_t)(w - out));
+    if(quoted){ memcpy(w, rq, rql); w[rql] = 0; return out; }
+    memmove(out, out + lql, (size_t)(w - out) - lql + 1);
     return out;
 }
 

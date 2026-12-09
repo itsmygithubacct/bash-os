@@ -910,7 +910,9 @@ int tar_builtin(WORD_LIST *list)
             /* The shell styles quote only what a shell would need; names
                are written as they are there, as before. */
             if (!strcmp(value, "escape")) read_options.quoting = BASHOS_QUOTE_ESCAPE;
-            else if (!strcmp(value, "c") || !strcmp(value, "locale") || !strcmp(value, "clocale")) read_options.quoting = BASHOS_QUOTE_C;
+            else if (!strcmp(value, "c")) read_options.quoting = BASHOS_QUOTE_C;
+            else if (!strcmp(value, "locale")) read_options.quoting = BASHOS_QUOTE_LOCALE;
+            else if (!strcmp(value, "clocale")) read_options.quoting = BASHOS_QUOTE_CLOCALE;
             else if (!strcmp(value, "c-maybe")) read_options.quoting = BASHOS_QUOTE_C_MAYBE;
             else if (!strcmp(value, "literal")) read_options.quoting = BASHOS_QUOTE_LITERAL;
             else if (!strcmp(value, "shell")) read_options.quoting = BASHOS_QUOTE_SHELL;

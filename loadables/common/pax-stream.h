@@ -100,8 +100,10 @@ struct bashos_pax_read_options {
        directory member that is not selected. */
     int show_omitted_dirs;
 };
+/* The shell styles come last: tar_quote takes every style from
+   BASHOS_QUOTE_SHELL on as one of them. */
 enum { BASHOS_QUOTE_LITERAL = 0, BASHOS_QUOTE_ESCAPE, BASHOS_QUOTE_C, BASHOS_QUOTE_C_MAYBE,
-       BASHOS_QUOTE_SHELL, BASHOS_QUOTE_SHELL_ALWAYS, BASHOS_QUOTE_SHELL_ESCAPE, BASHOS_QUOTE_SHELL_ESCAPE_ALWAYS };
+       BASHOS_QUOTE_LOCALE, BASHOS_QUOTE_CLOCALE, BASHOS_QUOTE_SHELL, BASHOS_QUOTE_SHELL_ALWAYS, BASHOS_QUOTE_SHELL_ESCAPE, BASHOS_QUOTE_SHELL_ESCAPE_ALWAYS };
 int bashos_pax_read(FILE *, const struct bashos_pax_read_options *);
 /* tar --delete: copy IN to OUT without the members named in OPTIONS
    (members/count, wildcards, xforms are not applied). Returns 0, 1 when a
