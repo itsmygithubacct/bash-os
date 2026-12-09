@@ -854,8 +854,10 @@ bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level, int force_copy, in
     {
       uint64_t bytes = ((uint64_t)s.total_in_hi32 << 32) | s.total_in_lo32;
       uint64_t compressed = ((uint64_t)s.total_out_hi32 << 32) | s.total_out_lo32;
-      if (!bytes) fputs ("no data compressed.\n", stderr);
-      else fprintf (stderr, "%.3f:1, %.3f bits/byte, %.2f%% saved, %llu in, %llu out.\n",
+      /* bzip2 1.0.8's widths: the caller has written "  NAME: " and the
+         padding, and each figure brings its own leading space. */
+      if (!bytes) fputs (" no data compressed.\n", stderr);
+      else fprintf (stderr, "%6.3f:1, %6.3f bits/byte, %5.2f%% saved, %llu in, %llu out.\n",
                     (double)bytes / compressed, 8.0 * compressed / bytes,
                     100.0 * (1.0 - (double)compressed / bytes),
                     (unsigned long long)bytes, (unsigned long long)compressed);

@@ -10,7 +10,8 @@
     "Fixed Python standard-library XZ/bzip2 decoder vectors and an independently authored binary Zstandard raw-block frame.",
     "Identical fixed gzip truncation/CRC inputs, streamed error output and same-shell write-error recovery.",
     "G30: zlib -l -f xz (the image's xz -l) prints xz --list's table: streams, blocks, sizes, ratio, check, and totals.",
-    "G92: -v, -v -v and -M (xz -lv, -lvv, --robot -l) list output, diagnostics and statuses."
+    "G92: -v, -v -v and -M (xz -lv, -lvv, --robot -l) list output, diagnostics and statuses.",
+    "r99-a6-009: bzip2 -v compression figures keep bzip2 1.0.8's column widths."
   ],
   "exclusions": [
     "Compressed stream bytes are not asserted identical; codec headers and compressor choices may vary. Round trips and decoded bytes are compared, and temporary compressed artifacts are removed before tree comparison.",
@@ -325,6 +326,17 @@
       ],
       "purpose": "G92: in -v and robot list modes a missing, too-small, non-xz or corrupt file prints xz's diagnostic and makes the status 1, a directory is skipped with status 2, -q drops the skip warning, and standard input is refused. (stderr is captured to a file per call, so stdio buffering cannot reorder it.)",
       "script": "xzl() {\n  if [[ $(type -t zlib) == builtin ]]; then\n    local a z=()\n    for a in \"$@\"; do case $a in --robot) z+=(-M) ;; -?*) z+=(\"$a\") ;; *) break ;; esac; shift; done\n    local BASHOS_SHIM_COMMAND=zlib=xz\n    zlib \"${z[@]}\" -f xz \"$@\"\n  else\n    xz \"$@\"\n  fi\n}\n/usr/bin/seq 1 30 > s\n/usr/bin/xz -k s\necho notxz > p.xz\n/usr/bin/seq 1 40 > big.xz\n/usr/bin/head -c 100 s.xz > t.xz\nmkdir d.xz\nxzl -l -v s.xz nope.xz p.xz big.xz t.xz d.xz 2>err || echo rc=$?\n/usr/bin/cat err\nxzl --robot -l -v -v s.xz nope.xz 2>err || echo rc=$?\n/usr/bin/cat err\nxzl -l -v d.xz 2>err || echo rc=$?\n/usr/bin/cat err\nxzl -l -q d.xz 2>err || echo rc=$?\n/usr/bin/cat err\nxzl -l -v s.xz - 2>err || echo rc=$?\n/usr/bin/cat err\nxzl --robot -l - 2>err || echo rc=$?\n/usr/bin/cat err\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "bzip2-verbose-figures",
+      "kind": "parity",
+      "requires": [
+        "bzip2"
+      ],
+      "purpose": "r99-a6-009: the bzip2 -v figures use bzip2 1.0.8's widths (%6.3f ratio and bits/byte, %5.2f saved) with a leading space after the caller's \"  NAME: \" prefix, and an empty input says \" no data compressed.\"; the reference prefix \"  (stdin): \" is removed before comparing.",
+      "script": "i=1; : > f; while (( i <= 1000 )); do echo $i >> f; i=$((i + 1)); done\ni=1; : > s; while (( i <= 10 )); do echo $i >> s; i=$((i + 1)); done\n: > e\nv() { local m; if [[ $(type -t zlib) == builtin ]]; then m=$(zlib -v -e -f bz2 -9 < \"$1\" 2>&1 >/dev/null); else m=$(/usr/bin/bzip2 -9v < \"$1\" 2>&1 >/dev/null); fi; printf '[%s]\\n' \"${m#  (stdin): }\"; }\nv f; v s; v e\n",
       "expected_status": 0,
       "stderr": "empty"
     }
