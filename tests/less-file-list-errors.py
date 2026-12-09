@@ -141,6 +141,44 @@ class LessFileListErrors(unittest.TestCase):
         page, _ = run_less("less -X f nosuch", [":n", "j", "=", "\r", "="], self.root)
         self.assertIn("f lines 2-24/100", page)
 
+    # Several files in a row that cannot be opened are named in turn, as
+    # less 668 tries each; then the file after them, or "No next file".
+    def test_each_missing_file_is_named(self):
+        page, _ = run_less("less -X f n1 n2 g", [":n", "\r"], self.root)
+        self.assertIn("n2: No such file or directory  (press RETURN)", page)
+        page, _ = run_less("less -X f n1 n2 g", [":n", "\r", "\r", "="], self.root)
+        self.assertIn("g (file 2 of 2) lines 1-5/5", page)
+        page, _ = run_less("less -X f n1 n2", [":n", "\r", "\r"], self.root)
+        self.assertIn("No next file  (press RETURN)", page)
+        page, _ = run_less("less -X g n1 n2 f", ["4:x", ":p", "\r"], self.root)
+        self.assertIn("n1: No such file or directory  (press RETURN)", page)
+        page, _ = run_less("less -X g n1 n2 f", ["4:x", ":p", "\r", "\r", "="], self.root)
+        self.assertIn("g (file 1 of 2) lines 1-5/5", page)
+
+    # A key that takes away the message and so moves on to the next file
+    # runs there, and the prompt still names the file, as in less 668. A
+    # scroll among such keys moves nothing, as the page is drawn first.
+    def test_key_carried_to_next_file(self):
+        (self.root / "h").write_text("".join(f"h {i}\n" for i in range(1, 101)))
+        page, _ = run_less("less -X f n1 h", [":n", "G"], self.root)
+        self.assertIn("h (file 2 of 2) (END)", page)
+        page, _ = run_less("less -X f", [":e n1 h\r", "G"], self.root)
+        self.assertIn("h (file 2 of 2) (END)", page)
+        page, _ = run_less("less -X f n1 h", [":n", "j", "="], self.root)
+        self.assertIn("h (file 2 of 2) lines 1-23/100", page)
+        page, _ = run_less("less -X f n1 h", [":n", "j", "j", "="], self.root)
+        self.assertIn("h (file 2 of 2) lines 2-24/100", page)
+
+    # At a "(press RETURN)" message RETURN or space only takes it away;
+    # another key runs as a command, as in less 668.
+    def test_space_only_takes_message_away(self):
+        page, _ = run_less("less -X f", ["=", " ", "="], self.root)
+        self.assertIn("f lines 1-23/100", page)
+        page, _ = run_less("less -X f", ["=", "j", "="], self.root)
+        self.assertIn("f lines 2-24/100", page)
+        _, rest = run_less("less -X f", ["=", "q"], self.root)
+        self.assertEqual(status(rest), 0)
+
     def test_next_to_directory_stays(self):
         page, rest = run_less("less -X f d", [":n"], self.root)
         self.assertIn("d is a directory  (press RETURN)", page)

@@ -81,19 +81,26 @@ bl_intr_check (void)
     if (bl_intr && bl_intr_jmp) siglongjmp (*bl_intr_jmp, 1);
 }
 
-/* A key read at "(press RETURN)" that is not RETURN: less 668 runs it as
-   the next command. */
-static int bl_unget_key = -1;
+/* Keys to read before the terminal's, the last one pushed first, as
+   less 668's ungetcc(): a key other than RETURN, space or the interrupt
+   that takes away a "(press RETURN)" message is pushed here and runs as
+   the next command. They stay for the next file when less goes on to
+   one. */
+static int bl_unget_keys[16];
+static int bl_unget_n;
+
+static void
+bl_unget (int key)
+{
+    if (bl_unget_n < (int) (sizeof bl_unget_keys / sizeof *bl_unget_keys))
+        bl_unget_keys[bl_unget_n++] = key;
+}
 
 static int
 bl_less_key (int tty)
 {
-    if (bl_unget_key >= 0)
-    {
-        int k = bl_unget_key;
-        bl_unget_key = -1;
-        return k;
-    }
+    if (bl_unget_n > 0)
+        return bl_unget_keys[--bl_unget_n];
     sigjmp_buf here;
     sigjmp_buf *outer = bl_intr_jmp;
     if (sigsetjmp (here, 1))
@@ -107,6 +114,27 @@ bl_less_key (int tty)
     int c = bl_read_key_checked (tty, bl_intr_check);
     bl_intr_jmp = outer;
     return c;
+}
+
+/* A key from the terminal itself, past the pushed-back ones: a "(press
+   RETURN)" message waits for one, as less 668's error() reads it. */
+static int
+bl_less_tty_key (int tty)
+{
+    int n = bl_unget_n;
+    bl_unget_n = 0;
+    int k = bl_less_key (tty);
+    bl_unget_n = n;
+    return k;
+}
+
+/* After a message, the key K runs as the next command unless it is
+   RETURN, space or the interrupt, as with less 668's get_return(). */
+static void
+bl_after_message (int k)
+{
+    if (k != BL_KEY_RET && k != '\r' && k != '\n' && k != ' ' && k != BL_KEY_INTR && k != BL_KEY_NONE)
+        bl_unget (k);
 }
 
 typedef struct {
@@ -3539,7 +3567,14 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             for (size_t i = 0; i < len; ++i) manual[i] = tolower ((unsigned char)header[i]);
     }
     int follow = o->follow && stream, change_file = 0;
-    int pending_file = -1, carry_key = -1;   /* a file :e shows next */
+    int pending_file = -1;   /* a file :e shows after its message */
+    /* :n or :p ('n' or 'p') going on past a file it could not open, from
+       STEP_NEXT once the message has gone, as less 668 tries each one. */
+    int step_dir = 0, step_next = -1;
+    /* Keys pushed back for this file before its page was shown: as in
+       less 668, a scroll among them moves nothing, as the page is drawn
+       where it is; a jump, or a key from the terminal, ends that. */
+    int fresh = bl_unget_n > 0;
     int follow_match = 0;   /* ESC-F: stop at a line matching the search */
     if (name && !strcmp (name, "-")) name = NULL;
     /* --modelines=N: a vim modeline in the first N lines sets the tab
@@ -3637,12 +3672,6 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
        a search, a tag) started; the start of the file before any. */
     size_t prev_top = 0;
     const char *notice = NULL, *notice_next = NULL;
-    /* The second message after :n, :p or :x could not open a file, and the
-       key that took away the first one: as in less 668 it is read as the
-       next key of a command, after the key that takes away the second
-       message, but a message waits for a key of its own. HELD_LIVE: it
-       is in bl_unget_key for the command now running. */
-    int second_notice = 0, held_key = -1, held_live = 0;
     int reopened = 0;
     char info[512];
     /* The OSC 8 link ^O^N or ^O^P selected: its line, and which of the
@@ -3876,7 +3905,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* After :n, :p, :x or :d could not open a file less 668 opens
            the shown one again, so its prompt names it again (r98-a2-003),
            once the keys waiting to run have run. */
-        if (reopened && !notice && !notice_next && held_key < 0 && bl_unget_key < 0)
+        if (reopened && !notice && !notice_next && !bl_unget_n)
             first_prompt = 1, reopened = 0;
         bl_pctx pc = { name, top + 1, top + shown, !manual[0] || end_known ? ls->n : 0,
                        bl_bytes (ls, top), bl_bytes (ls, top + shown - (shown > 0)),
@@ -3945,8 +3974,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         } else bl_show_prompt (row, sizeof row, ls, top, (int) shown, o, name, first_prompt);
         if (!follow && !notice) bl_write_fit (tty, row, cols, o);
         bl_write (tty, "\033[m");
-        /* The first ordinary prompt names the file, also after +F. */
-        if (!follow) first_prompt = 0;
+        /* The first ordinary prompt names the file, also after +F; less
+           668 shows none while pushed-back keys wait. */
+        if (!follow && !bl_unget_n) first_prompt = 0;
 
         /* One keystroke. bl_read_key() blocks on the first byte and
          * (when it sees ESC) assembles the CSI/SS3 follow-up burst
@@ -3957,11 +3987,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* The shared decoder retries EINTR internally. Wait here first so a
            WINCH can trigger a redraw without requiring a keypress. A bounded
            timeout closes the race between checking the flag and entering poll. */
-        if (held_live && bl_unget_key >= 0 && (notice || notice_next))
-            held_key = bl_unget_key, bl_unget_key = -1;
-        held_live = 0;
-        if (held_key >= 0 && !notice && !notice_next && bl_unget_key < 0)
-            bl_unget_key = held_key, held_key = -1;
+        /* A message waits for a key from the terminal (r98-a2-003). */
+        int at_message = notice && !follow;
+        if (!at_message && !bl_unget_n) fresh = 0;
         int input_error = 0, grew = 0;
         size_t had = file->n;
         if (follow && have_termios) {
@@ -3969,7 +3997,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             waiting.c_cc[VINTR] = _POSIX_VDISABLE;
             tcsetattr (tty, TCSANOW, &waiting);
         }
-        while (!bl_resize_seen && !bl_intr && bl_unget_key < 0 && !bl_key_pending ())
+        while (!bl_resize_seen && !bl_intr && (at_message || !bl_unget_n) && !bl_key_pending ())
         {
             struct pollfd pfd = { .fd = tty, .events = POLLIN, .revents = 0 };
             int ready = poll (&pfd, 1, 100);
@@ -4018,35 +4046,57 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             bl_write (tty, "\r\033[K");
             continue;
         }
-        int c = input_error ? BL_KEY_NONE : bl_less_key (tty);
+        int c = input_error ? BL_KEY_NONE : at_message ? bl_less_tty_key (tty) : bl_less_key (tty);
         bl_write (tty, "\r\033[K");
         if (c == BL_KEY_NONE) break;
-        if (notice_next)
+        if (at_message)
         {
-            /* The second message after a file :n, :p or :x could not open
-               waits for a key of its own; a key other than RETURN that
-               took away the first one runs after it, as in less 668. */
-            if (c != BL_KEY_RET && c != ' ' && c != BL_KEY_INTR) held_key = c;
-            notice = notice_next;
-            notice_next = NULL;
-            second_notice = 1;
-            continue;
-        }
-        if (pending_file >= 0)
-        {
-            /* The key that took away :e's message is the next file's. */
-            if (c != BL_KEY_RET && c != BL_KEY_INTR) carry_key = c;
-            files->index = pending_file;
-            change_file = 1;
-            break;
-        }
-        if (second_notice)
-        {
-            /* RETURN or space only takes it away; another key runs. */
-            second_notice = 0;
-            if (c == BL_KEY_RET || c == ' ' || c == BL_KEY_INTR) { notice = NULL; continue; }
-            if (held_key >= 0 && bl_unget_key < 0)
-                bl_unget_key = held_key, held_key = -1, held_live = 1;
+            /* As less 668's error(): RETURN, space or the interrupt only
+               take the message away; another key runs as the next
+               command (r98-a2-003). When something waited for the
+               message (a second one, the next file :n or :p tries, or
+               the file :e goes on to), that comes first and the key is
+               pushed back to run after it. */
+            int runs = c != BL_KEY_RET && c != '\r' && c != '\n' && c != ' ' && c != BL_KEY_INTR;
+            notice = NULL;
+            if (runs && (notice_next || step_dir || pending_file >= 0)) bl_unget (c);
+            if (notice_next)
+            {
+                notice = notice_next;
+                notice_next = NULL;
+                continue;
+            }
+            if (step_dir)
+            {
+                int at = step_next;
+                if (at >= 0 && at < files->count && at != files->index)
+                {
+                    if (bl_files_open_error (files, files->names[at], info, sizeof info))
+                    {
+                        /* Each file that cannot be opened is named in turn
+                           and taken off the list, as in less 668. */
+                        notice = info;
+                        bl_files_drop (files, at);
+                        step_next = step_dir == 'p' ? at - 1 : at;
+                        continue;
+                    }
+                    step_dir = 0;
+                    files->index = at;
+                    change_file = 1;
+                    break;
+                }
+                notice = step_dir == 'n' ? "No next file  (press RETURN)"
+                                         : "No previous file  (press RETURN)";
+                step_dir = 0;
+                continue;
+            }
+            if (pending_file >= 0)
+            {
+                files->index = pending_file;
+                change_file = 1;
+                break;
+            }
+            if (!runs) continue;
         }
         if (c > 0 && c < 128 && bl_keymap[c])
         {
@@ -4061,7 +4111,6 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (c == (have_termios ? raw.c_cc[VINTR] : 3) || c == 0x18 || c == 'q') follow = 0;
             continue;
         }
-        if (notice && c == BL_KEY_RET) { notice = NULL; continue; }
         notice = NULL;
         size_t count = 0;
         int numbered = 0, force = 0, cross = 0;
@@ -4232,9 +4281,13 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (c == 'J') force = 1;
         if (c == 'K' || c == 'Y') c = 'k';
         int forward = (c > 0 && c < 128 && strchr (" fjzedJ", c)) || c == 6 || c == 5 || c == 14 || c == 4 || c == 22;
+        int scroll = forward || c == 'b' || c == 'w' || c == 2 || c == 'k' || c == 'u' || c == 21
+                     || c == 'y' || c == 25 || c == 16;
+        if (fresh && scroll) continue;
+        fresh = 0;
         if (forward && at_end && o->eof_quit == 1 && ++ends_seen >= 1) break;
         size_t last = ls->n ? ls->n - 1 : 0;
-        if (forward || c == 'b' || c == 'w' || c == 2 || c == 'k' || c == 'u' || c == 21 || c == 'y' || c == 25 || c == 16) {
+        if (scroll) {
             size_t step = 1;
             /* The scrolling window (-z N): N lines, or the terminal height
                less N (header lines not counted) when N is negative; a
@@ -4548,9 +4601,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             bl_run_command (tty, have_termios ? &old : NULL, &raw, opener, NULL);
             fflush (stdout);
             bl_write (tty, "link done  (press RETURN)");
-            int key = bl_less_key (tty);
-            if (key != BL_KEY_RET && key != ' ' && key != BL_KEY_INTR && key != BL_KEY_NONE)
-                bl_unget_key = key;
+            bl_after_message (bl_less_tty_key (tty));
             bl_write (tty, "\r\n");
             if (enter && leave) bl_write (tty, enter);
         }
@@ -4683,24 +4734,16 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 }
                 next = sub == 'n' ? next + (int) step : next - (int) step;
                 /* A file that cannot be opened is named, as less 668 does
-                   it, and taken off the list; the one after it in the same
-                   direction comes after the next key, or "No next file"
-                   when there is none. less stays on the file it shows
-                   (r98-a2-003). */
+                   it, and taken off the list; once the message has gone
+                   the one after it in the same direction is tried, and so
+                   on, or "No next file" when there is none. less stays on
+                   the file it shows (r98-a2-003). */
                 if (bl_files_open_error (files, files->names[next], info, sizeof info)) {
-                    char why[sizeof info];
                     notice = info;
                     reopened = 1;
-                    do {
-                        bl_files_drop (files, next);
-                        if (sub == 'p') next--;
-                    } while (next >= 0 && next < files->count && next != files->index
-                             && bl_files_open_error (files, files->names[next], why, sizeof why));
-                    if (next >= 0 && next < files->count && next != files->index)
-                        pending_file = next;
-                    else
-                        notice_next = sub == 'n' ? "No next file  (press RETURN)"
-                                                 : "No previous file  (press RETURN)";
+                    bl_files_drop (files, next);
+                    step_dir = sub;
+                    step_next = sub == 'p' ? next - 1 : next;
                     continue;
                 }
             }
@@ -4779,6 +4822,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     if (why[0]) {
                         snprintf (info, sizeof info, "%s", why);
                         notice = info;
+                        reopened = 1;
                         if (first >= 0 && first != files->index) pending_file = first;
                         continue;
                     }
@@ -4806,9 +4850,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 bl_run_command (tty, have_termios ? &old : NULL, &raw, run, NULL);
                 fflush (stdout);
                 bl_write (tty, "!done  (press RETURN)");
-                int k = bl_less_key (tty);
-                if (k != BL_KEY_RET && k != ' ' && k != BL_KEY_INTR && k != BL_KEY_NONE)
-                    bl_unget_key = k;
+                bl_after_message (bl_less_tty_key (tty));
                 bl_write (tty, "\r\n");
                 if (enter && leave) bl_write (tty, enter);
             }
@@ -5161,14 +5203,15 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             bl_write (tty, "\r\033[K");
             bl_write (tty, msg);
             bl_write (tty, "  (press RETURN)");
-            bl_less_key (tty);
+            bl_less_tty_key (tty);
             bl_write (tty, "\r\033[K");
         }
     }
     if (have_termios) tcsetattr (tty, TCSANOW, &old);
     if (have_int) sigaction (SIGINT, &old_int, NULL);
     bl_intr = 0;
-    bl_unget_key = carry_key;
+    /* Pushed-back keys go on to the next file, and end with less. */
+    if (!change_file) bl_unget_n = 0;
     if (have_tstp) sigaction (SIGTSTP, &old_tstp, NULL);
     bl_sus_tty = saved_sus_tty;
     bl_hist_save ();
@@ -5898,6 +5941,7 @@ less_builtin (WORD_LIST *list)
     bl_less_opts o;
     memset (&o, 0, sizeof o);
     bl_no_lessopen = 0;
+    bl_unget_n = 0;
     o.rows = bl_term_rows ();
     o.numwidth = 7;
     o.status_col_width = 2;
