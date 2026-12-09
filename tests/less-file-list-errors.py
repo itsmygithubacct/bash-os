@@ -179,6 +179,15 @@ class LessFileListErrors(unittest.TestCase):
         _, rest = run_less("less -X f", ["=", "q"], self.root)
         self.assertEqual(status(rest), 0)
 
+    # n and N with no search before say so, as in less 668; after :n to
+    # a missing file, a key held from its message runs after them.
+    def test_no_previous_search(self):
+        for key in ("n", "N"):
+            page, _ = run_less("less -X f", [key], self.root)
+            self.assertIn("No previous regular expression  (press RETURN)", page, key)
+        page, _ = run_less("less -X f nosuch", [":n", "j", ":n"], self.root)
+        self.assertIn("No previous regular expression  (press RETURN)", page)
+
     def test_next_to_directory_stays(self):
         page, rest = run_less("less -X f d", [":n"], self.root)
         self.assertIn("d is a directory  (press RETURN)", page)

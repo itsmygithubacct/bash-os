@@ -4999,6 +4999,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             }
             else notice = "Pattern not found  (press RETURN)";
         }
+        else if (c == 'n' || c == 'N')
+            notice = "No previous regular expression  (press RETURN)";
         else if (c == '-' || c == '_')
         {
             static char msg[160];
