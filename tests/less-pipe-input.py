@@ -19,6 +19,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -153,14 +154,71 @@ def run_less(command, keys, root, rows=8):
         except subprocess.TimeoutExpired:
             status = None
     finally:
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait(timeout=5)
+        kill_session(process)
         os.close(master)
     return screen(shown), status
 
 
+def kill_session(process):
+    """Stop this fixture's private process group, including its producer."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+
+
+def run_steps(command, steps, root, rows=8, interactive=False):
+    """Run COMMAND and return the screen after each step: a key to type
+    ("^C" is an interrupt), or a number of seconds to wait. The shell's
+    exit status, when it left within 3 seconds of the last step, comes
+    last (else None). Every process of the session is killed at the end.
+    INTERACTIVE runs an interactive shell and types COMMAND to it."""
+    global ROWS
+    ROWS = rows
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+    env = {"PATH": "", "TERM": "xterm", "LC_ALL": "C.UTF-8",
+           "HOME": str(root), "LESSHISTFILE": "-", "PS1": "$ "}
+
+    def attach():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    argv = [BINARY, "--noprofile", "--norc"] + (["-i"] if interactive else ["-c", command])
+    process = subprocess.Popen(argv, cwd=root, env=env, stdin=slave, stdout=slave,
+                               stderr=slave, preexec_fn=attach)
+    os.close(slave)
+    out = bytearray()
+    screens = []
+    status = None
+    try:
+        if interactive:
+            read_quiet(master, out)
+            os.write(master, b"set +m; " + command.encode() + b"\r")
+        read_quiet(master, out)
+        screens.append(screen(bytes(out)))
+        for step in steps:
+            if isinstance(step, (int, float)):
+                read_quiet(master, out, idle=step, limit=step + 0.5)
+            else:
+                os.write(master, b"\x03" if step == "^C" else step.encode("latin1"))
+                read_quiet(master, out)
+            screens.append(screen(bytes(out)))
+        try:
+            status = process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            status = None
+    finally:
+        kill_session(process)
+        os.close(master)
+    return screens, status
+
+
 YES = "while :; do echo y; done"
+# A wait in the shell alone (PATH is empty): a read that times out.
+PAUSE = "read -t 20 <> <(:)"
+WAITING = "Waiting for data... (^X or interrupt to"[:COLS - 1]
 COUNT = "i=0; while :; do echo $((i+=1)); done"
 FIFTY = "for ((i = 1; i <= 50; i++)); do echo $i; done"
 
@@ -189,10 +247,19 @@ class LessPipeInput(unittest.TestCase):
         self.assertEqual(rows, [str(i) for i in range(1234, 1241)] + ["lines 1234-1240"])
         self.assertEqual(status, 0)
 
-    def test_interrupt_stops_reading_for_G(self):
-        rows, status = run_less(f"{COUNT} | less -M", ["G", "^C"], self.root)
-        self.assertEqual(rows[-2:], ["Cannot seek to end of file  (press RETUR", "N)"])
-        self.assertEqual(status, 0)
+    def test_interrupt_during_G_ends_the_input_there(self):
+        # As in less 668, G interrupted goes to the last line read, and
+        # that is then the end of the input, even when the producer
+        # ignores the interrupt and goes on.
+        screens, _ = run_steps(f"(trap '' INT; {COUNT}) | less -M", ["G", 0.5, "^C", "j"],
+                               self.root)
+        rows = screens[3]
+        match = re.fullmatch(r"lines (\d+)-(\d+)/(\d+) \(END\)", rows[-1])
+        self.assertIsNotNone(match, rows)
+        first, last, total = map(int, match.groups())
+        self.assertEqual((last, total, last - first), (total, total, 6))
+        self.assertEqual(rows[:-1], [str(i) for i in range(first, last + 1)])
+        self.assertEqual(screens[4], rows)
 
     def test_finite_pipe_prompts(self):
         expect = [("-M", [], "lines 1-7"), ("-M", ["20g"], "lines 20-26"),
@@ -212,6 +279,145 @@ class LessPipeInput(unittest.TestCase):
         self.assertEqual(rows, [str(i) for i in range(45, 51)] + ["~", "lines 45-50/50 (END)"])
         rows, status = run_less("printf 'a\\nb\\n' | less -F; echo F-EXIT=$?", [], self.root)
         self.assertEqual(rows[:3], ["a", "b", "F-EXIT=0"])
+
+
+
+class LessSlowPipe(unittest.TestCase):
+    """Input that comes slowly or stops for a while (r99-a2-018, fix 2):
+    less drew nothing and ignored q until a screenful or the end of the
+    input had come, and an interrupt before the first page was lost, so
+    an interactive shell running less < <(producer ignoring SIGINT)
+    hung. Now less draws what has come with less 668's "Waiting for
+    data" message, and q, ^C and ^X are read while it waits."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="bash-os-less-slow-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def test_slow_input_draws_at_once_and_q_quits(self):
+        screens, _ = run_steps(f"{{ echo a; echo b; {PAUSE}; }} | (less; echo LESS-EXIT=$?)",
+                               ["q"], self.root)
+        self.assertEqual(screens[0], ["a", "b"] + ["~"] * 5 + [WAITING])
+        self.assertIn("LESS-EXIT=0", screens[1])
+
+    def test_more_input_is_drawn_as_it_comes(self):
+        screens, _ = run_steps(f"{{ echo a; read -t 1 <> <(:); echo b; {PAUSE}; }} | less -M",
+                               [1.5], self.root)
+        self.assertEqual(screens[0][:2], ["a", "~"])
+        self.assertEqual(screens[1], ["a", "b"] + ["~"] * 5 + [WAITING])
+
+    def test_tail_f_of_a_short_log(self):
+        tail = shutil.which("tail")
+        if not tail:
+            self.skipTest("no tail")
+        (self.root / "shortlog").write_text("one\ntwo\nthree\n")
+        screens, _ = run_steps(f"{tail} -f shortlog | (less; echo LESS-EXIT=$?)", ["q"], self.root)
+        self.assertEqual(screens[0], ["one", "two", "three"] + ["~"] * 4 + [WAITING])
+        self.assertIn("LESS-EXIT=0", screens[1])
+
+    def test_interrupt_or_ctrl_x_ends_the_wait(self):
+        for key in ("^C", "\x18"):
+            with self.subTest(key=key):
+                screens, _ = run_steps(f"(trap '' INT; echo a; echo b; {PAUSE}) "
+                                       f"| (less -M; echo LESS-EXIT=$?)", [key, "j", "q"], self.root)
+                self.assertEqual(screens[1], ["a", "b"] + ["~"] * 5 + ["lines 1-2/2 (END)"])
+                self.assertEqual(screens[2], screens[1])
+                self.assertIn("LESS-EXIT=0", screens[3])
+        screens, _ = run_steps(f"(trap '' INT; echo a; {PAUSE}) | (less -K; echo LESS-EXIT=$?)",
+                               ["^C"], self.root)
+        self.assertIn("LESS-EXIT=2", screens[1])
+
+    def test_interactive_shell_is_not_hung_by_a_producer_ignoring_interrupts(self):
+        for keys in (["^C", "q"], ["q"]):
+            with self.subTest(keys=keys):
+                screens, _ = run_steps(f"less < <(trap '' INT; echo a; {PAUSE})",
+                                       keys + ["echo ALIVE-$((6*7))\r"], self.root, interactive=True)
+                self.assertEqual(screens[0][0], "a")
+                self.assertIn("ALIVE-42", screens[-1])
+
+    def test_q_while_a_command_waits_for_input(self):
+        for keys in (["G", "q"], ["/zzz\r", "q"], ["40j", "q"]):
+            with self.subTest(keys=keys):
+                screens, _ = run_steps(f"{{ echo a; {PAUSE}; }} | (less; echo LESS-EXIT=$?)",
+                                       keys, self.root)
+                self.assertIn("LESS-EXIT=0", screens[-1])
+
+    def test_commands_use_lines_already_available(self):
+        cmd = f"less -X < <(echo one; echo two; {PAUSE}); echo LESS-EXIT=$?"
+        for keys, expected in (([":n"], "No next file"), (["/[\r"], "Invalid pattern"),
+                               (["2G"], "two"), (["j"], "two"), (["/two\r"], "two")):
+            with self.subTest(keys=keys):
+                screens, _ = run_steps(cmd, keys + ["q"], self.root)
+                if expected == "two":
+                    self.assertEqual(screens[1][0], expected)
+                else:
+                    self.assertIn(expected, screens[1][-1])
+                self.assertIn("LESS-EXIT=0", screens[-1])
+
+    def test_search_displays_a_new_match_before_eof(self):
+        cmd = f"less -X < <(echo one; read -t 1 <> <(:); echo needle; {PAUSE}); echo LESS-EXIT=$?"
+        screens, _ = run_steps(cmd, ["/needle\r", 1.5, "q"], self.root)
+        self.assertEqual(screens[2][0], "needle")
+        self.assertIn("LESS-EXIT=0", screens[-1])
+
+    def test_startup_reads_only_the_requested_prefix(self):
+        cmd = f"less --modelines=1 < <(echo one; echo two; {PAUSE}); echo LESS-EXIT=$?"
+        screens, _ = run_steps(cmd, ["q"], self.root)
+        self.assertEqual(screens[0][:2], ["one", "two"])
+        self.assertIn("LESS-EXIT=0", screens[-1])
+        cmd = f"less -F -K < <(trap '' INT; echo one; {PAUSE}); echo LESS-EXIT=$?"
+        screens, _ = run_steps(cmd, ["^C"], self.root)
+        self.assertTrue(any(row.endswith("LESS-EXIT=2") for row in screens[-1]), screens[-1])
+
+    def test_help_has_its_own_end(self):
+        cmd = f"less -X < <(echo one; echo two; {PAUSE}); echo LESS-EXIT=$?"
+        screens, _ = run_steps(cmd, ["h", "G", "q", "2G", "q"], self.root)
+        self.assertEqual(screens[-2][0], "two")
+        self.assertIn("LESS-EXIT=0", screens[-1])
+
+    def test_non_blocking_input_is_waited_for(self):
+        # An O_NONBLOCK pipe gave EAGAIN, and less left with status 1.
+        nonblock = (f"{sys.executable} -c 'import fcntl, os; "
+                    f"fcntl.fcntl(3, fcntl.F_SETFL, fcntl.fcntl(3, fcntl.F_GETFL) | os.O_NONBLOCK)'")
+        screens, _ = run_steps(f"exec 3< <(echo a; read -t 1 <> <(:); echo b; {PAUSE}); {nonblock}; "
+                               f"less -M <&3; echo LESS-EXIT=$?", [1.5, "q"], self.root)
+        self.assertEqual(screens[0][:2], ["a", "~"])
+        self.assertEqual(screens[1], ["a", "b"] + ["~"] * 5 + [WAITING])
+        self.assertIn("LESS-EXIT=0", screens[2])
+
+
+class LessEndlessCommands(unittest.TestCase):
+    """Commands that read an endless pipe to its end without need (fix 2)."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="bash-os-less-endless-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def test_numbered_G_reads_as_far_as_the_line(self):
+        rows, status = run_less(f"{COUNT} | less -M", ["100G"], self.root)
+        self.assertEqual(rows, [str(i) for i in range(100, 107)] + ["lines 100-106"])
+        self.assertEqual(status, 0)
+
+    def test_colon_commands_answer_at_once(self):
+        rows, status = run_less(f"{COUNT} | less", [":n"], self.root)
+        self.assertEqual(rows[-1], "No next file  (press RETURN)")
+        self.assertEqual(status, 0)
+        rows, status = run_less(f"{COUNT} | less", [":e"], self.root)
+        self.assertEqual(rows[-1], "Examine:")
+
+    def test_invalid_pattern_is_refused_at_once(self):
+        rows, status = run_less(f"{COUNT} | less", ["/[\r"], self.root)
+        self.assertEqual(rows, [str(i) for i in range(1, 8)] + ["Invalid pattern  (press RETURN)"])
+        self.assertEqual(status, 0)
+
+    def test_long_line_across_reads(self):
+        # A line much longer than one read, then another line (as less 668).
+        screens, _ = run_steps("{ printf '%0200000d' 0; echo END; echo second; } | less -S -M",
+                               ["\x1b}"], self.root)
+        self.assertEqual(screens[0], ["0" * 39 + ">", "second"] + ["~"] * 5 + ["lines 1-2/2 (END)"])
+        self.assertEqual(screens[1], ["0" * 37 + "END", ""] + ["~"] * 5 + ["lines 1-2/2 (END)"])
 
 
 if __name__ == "__main__":

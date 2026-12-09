@@ -40,6 +40,7 @@
 #include <strings.h>
 #include <termios.h>
 #include <stdint.h>
+#include <time.h>
 #include <limits.h>
 #include <regex.h>
 #include <setjmp.h>
@@ -94,6 +95,17 @@ bl_unget (int key)
 {
     if (bl_unget_n < (int) (sizeof bl_unget_keys / sizeof *bl_unget_keys))
         bl_unget_keys[bl_unget_n++] = key;
+}
+
+/* Push KEY back to run after the keys already pushed back: keys typed
+   while less reads its input run in the order they were typed. */
+static void
+bl_unget_after (int key)
+{
+    if (bl_unget_n >= (int) (sizeof bl_unget_keys / sizeof *bl_unget_keys)) return;
+    memmove (bl_unget_keys + 1, bl_unget_keys, (size_t) bl_unget_n * sizeof *bl_unget_keys);
+    bl_unget_keys[0] = key;
+    bl_unget_n++;
 }
 
 static int
@@ -238,52 +250,169 @@ bl_copy_stream (FILE *f)
 static int bl_pending_fd = -1;
 static char *bl_pending_buf;
 static size_t bl_pending_off, bl_pending_len, bl_pending_cap;
+/* Bytes after BL_PENDING_OFF already searched for a newline, so a long
+   line without one is not searched again on every read. */
+static size_t bl_pending_scan;
+/* The terminal a wait for more input watches for keys, -1 for none; a
+   wait that a key ended pushes it back (BL_PENDING_KEYED), and one that
+   an interrupt or ^X ended treats the input as ended there, as less
+   668 does (BL_PENDING_CUT, until the pager takes note of it). */
+static int bl_pending_tty = -1, bl_pending_cols = 80;
+static int bl_pending_keyed, bl_pending_cut;
+
+static void bl_write (int fd, const char *s);
+
+/* less 668's message while it waits for input, cut to one row of COLS. */
+static const char *
+bl_waiting_text (int cols)
+{
+    static char text[64];
+    static const char say[] = "Waiting for data... (^X or interrupt to abort)";
+    int fit = cols > 1 && cols <= (int) sizeof say ? cols - 1 : (int) sizeof say - 1;
+    snprintf (text, sizeof text, "%.*s", fit, say);
+    return text;
+}
 
 static void
 bl_pending_end (void)
 {
     free (bl_pending_buf);
     bl_pending_buf = NULL;
-    bl_pending_off = bl_pending_len = bl_pending_cap = 0;
+    bl_pending_off = bl_pending_len = bl_pending_cap = bl_pending_scan = 0;
     bl_pending_fd = -1;
 }
 
-/* Read the pending input until LS has WANT lines, the input ends or an
-   interrupt comes (the interrupt stays set, so the command in progress
-   uses what was read, as less 668's ABORT_SIGS does); without CAN_READ
-   only the lines already read ahead are taken. -1 on an error. */
+/* Stop reading the input: what was read is all of it, a last line
+   without a newline too (r99-a2-018). */
 static int
-bl_fill_from (bl_lines *ls, size_t want, int can_read)
+bl_pending_stop (bl_lines *ls)
 {
-    while (bl_pending_fd >= 0 && ls->n < want && !bl_intr)
+    if (bl_pending_fd < 0) return 0;
+    int bad = 0;
+    while (!bad && bl_pending_len > bl_pending_off)
     {
-        size_t avail = bl_pending_len - bl_pending_off;
         char *at = bl_pending_buf + bl_pending_off;
-        char *nl = avail ? memchr (at, '\n', avail) : NULL;
+        size_t avail = bl_pending_len - bl_pending_off;
+        char *nl = memchr (at, '\n', avail);
+        size_t n = nl ? (size_t) (nl - at) + 1 : avail;
+        bad = bl_lines_push (ls, at, n) < 0;
+        bl_pending_off += n;
+    }
+    bl_pending_end ();
+    bl_pending_cut = 1;
+    return bad ? -1 : 0;
+}
+
+/* How long to wait for more input: no time, as long as it takes, or
+   BL_FILL_GRACE milliseconds before the page is drawn with what came. */
+#define BL_FILL_NOW 0
+#define BL_FILL_BLOCK (-1)
+#define BL_FILL_GRACE 100
+/* A blocking wait says it is waiting after this long, as less 668. */
+#define BL_FILL_SAY_MS 1000
+
+/* Read the pending input until LS has WANT lines or the input ends,
+   waiting for it as WAIT_MS says; without CAN_READ only the lines
+   already read ahead are taken. Input that is not there yet is waited
+   for with poll(), watching the terminal (BL_PENDING_TTY) as well:
+   - an interrupt, or ^X while blocking, ends the input where it is;
+   - another key while blocking is pushed back to run next, and the
+     read stops (BL_PENDING_KEYED);
+   - keys typed during a timed wait are left to be read after it.
+   A non-blocking input is waited for in the same way. -1 on an error. */
+static int
+bl_fill_wait (bl_lines *ls, size_t want, int can_read, int wait_ms)
+{
+    int said = 0, tty = wait_ms < 0 ? bl_pending_tty : -1;
+    struct timespec t0;
+    clock_gettime (CLOCK_MONOTONIC, &t0);
+    bl_pending_keyed = 0;
+    while (bl_pending_fd >= 0 && ls->n < want)
+    {
+        if (bl_intr) return bl_pending_stop (ls);
+        size_t avail = bl_pending_len - bl_pending_off;
+        char *nl = NULL;
+        if (bl_pending_scan < avail)
+            nl = memchr (bl_pending_buf + bl_pending_off + bl_pending_scan, '\n',
+                         avail - bl_pending_scan);
         if (nl)
         {
+            char *at = bl_pending_buf + bl_pending_off;
             size_t n = (size_t) (nl - at) + 1;
             if (bl_lines_push (ls, at, n) < 0) return -1;
             bl_pending_off += n;
+            bl_pending_scan = 0;
             continue;
         }
+        bl_pending_scan = avail;
         if (!can_read) break;
         if (bl_pending_off)
         {
-            memmove (bl_pending_buf, at, avail);
+            memmove (bl_pending_buf, bl_pending_buf + bl_pending_off, avail);
             bl_pending_off = 0;
             bl_pending_len = avail;
         }
         if (bl_pending_cap - bl_pending_len < 65536)
         {
-            size_t nc = bl_pending_len + 65536;
+            /* Grows by half again or more, so a long line costs few copies. */
+            if (bl_pending_len > SIZE_MAX - 65536) return -1;
+            size_t nc = bl_pending_cap + bl_pending_cap / 2;
+            if (nc < bl_pending_len + 65536) nc = bl_pending_len + 65536;
+            if (nc < bl_pending_len) return -1;
             char *nb = realloc (bl_pending_buf, nc);
             if (!nb) return -1;
             bl_pending_buf = nb;
             bl_pending_cap = nc;
         }
+        struct pollfd pfd[2] = { { .fd = bl_pending_fd, .events = POLLIN },
+                                 { .fd = tty, .events = POLLIN } };
+        int timeout = wait_ms;
+        if (wait_ms > 0)
+        {
+            struct timespec t1;
+            clock_gettime (CLOCK_MONOTONIC, &t1);
+            long spent = (long) (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+            timeout = spent >= wait_ms ? 0 : (int) (wait_ms - spent);
+        }
+        else if (wait_ms < 0)
+            timeout = BL_FILL_SAY_MS;
+        int ready = poll (pfd, tty >= 0 ? 2 : 1, timeout);
+        if (ready < 0)
+        {
+            if (errno == EINTR || errno == EAGAIN) continue;
+            return -1;
+        }
+        if (ready == 0)
+        {
+            if (wait_ms >= 0) return 0;
+            if (tty < 0 || said) continue;
+            /* Still nothing: say so on the prompt's row. */
+            bl_write (tty, "\r\033[K\033[7m");
+            bl_write (tty, bl_waiting_text (bl_pending_cols));
+            bl_write (tty, "\033[m");
+            said = 1;
+            continue;
+        }
+        if (tty >= 0 && pfd[1].revents)
+        {
+            if (!(pfd[1].revents & POLLIN)) { tty = -1; continue; }   /* the terminal went away */
+            int k = bl_less_tty_key (tty);
+            if (k == BL_KEY_INTR || k == 0x18)
+            {
+                bl_intr = k == BL_KEY_INTR;
+                return bl_pending_stop (ls);
+            }
+            bl_unget_after (k);
+            /* While input keeps coming, only q stops the reading. */
+            if (!pfd[0].revents || k == 'q' || k == 'Q' || k == BL_KEY_NONE)
+            {
+                bl_pending_keyed = 1;
+                return 0;
+            }
+            continue;
+        }
         ssize_t got = read (bl_pending_fd, bl_pending_buf + bl_pending_len, 65536);
-        if (got < 0 && errno == EINTR) continue;
+        if (got < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (got <= 0)
         {
             /* The end of the input: a last line without a newline too. */
@@ -298,9 +427,15 @@ bl_fill_from (bl_lines *ls, size_t want, int can_read)
 }
 
 static int
+bl_fill_from (bl_lines *ls, size_t want, int can_read)
+{
+    return bl_fill_wait (ls, want, can_read, BL_FILL_BLOCK);
+}
+
+static int
 bl_fill (bl_lines *ls, size_t want)
 {
-    return bl_fill_from (ls, want, 1);
+    return bl_fill_wait (ls, want, 1, BL_FILL_BLOCK);
 }
 
 /* Read all of the pending input into LS; once it has ended, *OPEN is
@@ -328,6 +463,13 @@ bl_pending_drain (void)
     {
         ssize_t got = read (bl_pending_fd, buf, sizeof buf);
         if (got < 0 && errno == EINTR) { if (bl_intr) break; continue; }
+        if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        {
+            /* A non-blocking input: wait for more of it. */
+            struct pollfd pfd = { .fd = bl_pending_fd, .events = POLLIN };
+            if (poll (&pfd, 1, -1) < 0 && errno != EINTR) { rc = -1; break; }
+            continue;
+        }
         if (got < 0) { rc = -1; break; }
         if (got == 0) break;
         if (fwrite (buf, 1, (size_t) got, stdout) != (size_t) got) { rc = -1; break; }
@@ -1604,6 +1746,22 @@ bl_search_match (const char *line, const char *pat, int icase)
     return invert ? !hit : hit;
 }
 
+/* Whether PAT, as a search takes it, is not a valid regular expression. */
+static int
+bl_pattern_invalid (const char *pat)
+{
+    for (;; pat++)
+    {
+        if (*pat == 0x12) return 0;
+        if (*pat != 0x0e && *pat != '!') break;
+    }
+    if (!*pat) return 0;
+    regex_t re;
+    if (regcomp (&re, pat, REG_EXTENDED | REG_NOSUB) != 0) return 1;
+    regfree (&re);
+    return 0;
+}
+
 static const char *
 bl_search_literal (const char *line, const char *pat, int fold)
 {
@@ -1696,29 +1854,30 @@ bl_search_wrap (const bl_lines *ls, const bl_less_opts *o, const char *pat, int 
     return 1;
 }
 
-/* Before a search through piped input that is still being read: read
-   on until the search finds its match, or to the end, as less 668 reads
-   only as far as its search goes (r99-a2-018). Each round reads as many
-   lines again as there are, so the lines are searched about twice in
-   all. A backward search uses what has been read, unless it may wrap
-   round to the end. */
+/* Read only as far as a search needs. Check newly completed lines before
+   waiting for another read, even if a slow producer leaves the pipe open. */
 static int
 bl_fill_search (bl_lines *ls, const bl_less_opts *o, const char *pat, int reverse, int wrap,
-                int repeat, size_t top, size_t shown, size_t at, size_t count, int *open)
+                int first, int repeat, size_t top, size_t shown, size_t at, size_t count, int *open)
 {
     if (bl_pending_fd < 0) return 0;
-    if (wrap) return bl_fill_all (ls, open);
-    if (reverse) return 0;
+    if (reverse)
+    {
+        size_t hit;
+        if (first || (wrap && !bl_search (ls, o, pat, 1, repeat, top, shown, at, count, &hit)))
+            return bl_fill_all (ls, open);
+        return 0;
+    }
+    size_t from = first ? 0 : o->search_how == 1 ? top + shown
+                            : o->search_how == 0 && !repeat ? top : at + 1;
+    size_t left = count ? count : 1;
     for (;;)
     {
-        size_t hit, had = ls->n;
-        if (bl_search (ls, o, pat, 0, repeat, top, shown, at, count, &hit)) return 0;
-        if (bl_fill (ls, had + (had > 4096 ? had : 4096)) < 0) return -1;
-        if (ls->n == had)
-        {
-            if (bl_pending_fd < 0) *open = 0;
-            return 0;
-        }
+        while (from < ls->n)
+            if (bl_search_match (ls->v[from++], pat, o->icase) && --left == 0) return 0;
+        if (bl_pending_fd < 0) { *open = 0; return 0; }
+        if (bl_fill (ls, ls->n + 1) < 0) return -1;
+        if (bl_intr || bl_pending_keyed) return 0;
     }
 }
 
@@ -3416,7 +3575,13 @@ bl_show_help (const bl_less_opts *from)
     bl_files none = { 0 };
     int shift = bl_shift;
     bl_shift = 0;
+    /* The help buffer has its own end. Keep the input pipe and its tty
+       with the outer pager while the user navigates help. */
+    int saved_fd = bl_pending_fd, saved_tty = bl_pending_tty;
+    bl_pending_fd = -1;
     bl_interactive (&help, &o, &none, NULL);
+    bl_pending_fd = saved_fd;
+    bl_pending_tty = saved_tty;
     bl_shift = shift;
     bl_lines_free (&help);
 }
@@ -3801,6 +3966,32 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     char filter_pat[256] = "";
     const char *name = files->count ? files->names[files->index] : NULL;
     char manual[128] = "";
+    if (bl_pending_fd >= 0 && ls == file)
+    {
+        /* Piped input is drawn as it comes (r99-a2-018), but -F must
+           know first whether it fits on one screen, a man page names
+           itself in its first line, and --modelines looks at the first
+           lines: those wait for them, or for an interrupt, which ends
+           the input there. */
+        size_t page = (size_t) (rows > 0 ? rows : 1) + 1;
+        size_t want = o->modelines > 0 ? (size_t) o->modelines : getenv ("BASHOS_MAN_PAGER") ? 1 : 0;
+        if (o->quit_if_one && files->count <= 1 && want < page) want = page;
+        int must = want != 0;
+        struct sigaction sa, old_int;
+        int have_int = 0;
+        memset (&sa, 0, sizeof sa);
+        sa.sa_handler = bl_sigint;
+        sigemptyset (&sa.sa_mask);
+        if (must && sigaction (SIGINT, NULL, &old_int) == 0 && old_int.sa_handler != SIG_IGN)
+            have_int = sigaction (SIGINT, &sa, NULL) == 0;
+        bl_intr = 0;
+        int rc = bl_fill_wait (file, must ? want : page, 1, must ? BL_FILL_BLOCK : BL_FILL_NOW);
+        if (have_int) sigaction (SIGINT, &old_int, NULL);
+        if (bl_intr && o->quit_on_intr) o->intr_quit = 1;
+        bl_intr = 0;
+        if (rc < 0) return -1;
+        if (o->intr_quit) return 0;
+    }
     if (getenv ("BASHOS_MAN_PAGER") && ls->n) {
         /* mandoc begins the rendered page with its title and section. */
         const char *header = ls->v[0];
@@ -3859,8 +4050,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     {
         for (size_t i = 0; i < ls->n; i++)
             fwrite (ls->v[i], 1, ls->len[i], stdout);
-        if (ls == file) bl_pending_drain ();
-        return EXECUTION_SUCCESS;
+        return ls == file ? bl_pending_drain () : 0;
     }
 
     struct termios old, raw;
@@ -4023,6 +4213,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     bl_watch_terminal (SIGWINCH, &old_winch, &have_winch);
     bl_watch_terminal (SIGCONT, &old_cont, &have_cont);
     bl_key_reset ();
+    bl_pending_tty = tty;
     int saved_mouse_tty = bl_mouse_tty;
     if (o->mouse)
     {
@@ -4053,9 +4244,16 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 top = ls->n - 1;
             bl_resize_seen = 0;
         }
-        /* Enough of piped input for this page and the line below it. */
-        if (bl_pending_fd >= 0 && ls == file && bl_fill (file, top + (size_t) rows + 1) < 0)
-            break;
+        bl_pending_cols = cols;
+        /* Enough of piped input for this page and the line below it:
+           what has come within a moment is drawn, and the rest is waited
+           for while keys are read, as less 668 shows what it has with
+           "Waiting for data" (r99-a2-018). */
+        if (bl_pending_fd >= 0 && ls == file
+            && bl_fill_wait (file, top + (size_t) rows + 1, 1, BL_FILL_GRACE) < 0)
+            { change_file = -1; break; }
+        /* An interrupt while reading ended the input: its length is known. */
+        if (bl_pending_cut) bl_pending_cut = 0, input_open = 0;
         /* --header=N keeps the first lines at the top; the page below
            them starts at TOP (a4-103). */
         size_t hstart = o->header_start < ls->n ? o->header_start : ls->n;
@@ -4134,6 +4332,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             for (int r = used; r < rows; ++r) puts ("~");
         fflush (stdout);
         int at_end = top + shown >= ls->n;
+        /* A page piped input has not filled yet: less waits for more
+           and says so, and q, ^C and ^X are read meanwhile. */
+        int waiting = bl_pending_fd >= 0 && ls == file && at_end && used < rows && !follow && !notice;
+        if (waiting) at_end = 0;
         /* less 668 learns where piped input ends only once it reads past
            the bottom line: a full page that ends with the last line is
            not yet at the end, until a forward command finds it is. */
@@ -4196,6 +4398,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             bl_write (tty, "... (^X or interrupt to abort)");
         }
         else if (follow) bl_write (tty, "Waiting for data... (^X or interrupt to abort)");
+        else if (waiting) bl_write (tty, bl_waiting_text (cols));
         else if (notice) bl_write (tty, notice);
         else if (manual[0] || custom) {
             /* man-db's prompt for less, or the one -P gave. */
@@ -4235,7 +4438,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             bl_prompt_eval (protos[o->prompt == 'M' ? 2 : o->prompt == 'm'], &mp, row, sizeof row);
             if (!row[0]) snprintf (row, sizeof row, ":");
         } else bl_show_prompt (row, sizeof row, ls, top, (int) shown, o, name, first_prompt);
-        if (!follow && !notice) bl_write_fit (tty, row, cols, o);
+        if (!follow && !notice && !waiting) bl_write_fit (tty, row, cols, o);
         bl_write (tty, "\033[m");
         /* The first ordinary prompt names the file, also after +F; less
            668 shows none while pushed-back keys wait. */
@@ -4253,7 +4456,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* A message waits for a key from the terminal (r98-a2-003). */
         int at_message = notice && !follow;
         if (!at_message && !bl_unget_n) fresh = 0;
-        int input_error = 0, grew = 0;
+        int input_error = 0, grew = 0, arrived = 0;
         size_t had = file->n;
         if (follow && have_termios) {
             struct termios waiting = raw;
@@ -4262,9 +4465,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         }
         while (!bl_resize_seen && !bl_intr && (at_message || !bl_unget_n) && !bl_key_pending ())
         {
-            struct pollfd pfd = { .fd = tty, .events = POLLIN, .revents = 0 };
-            int ready = poll (&pfd, 1, 100);
-            if (ready > 0) break;
+            struct pollfd pfd[2] = { { .fd = tty, .events = POLLIN },
+                                     { .fd = waiting ? bl_pending_fd : -1, .events = POLLIN } };
+            int ready = poll (pfd, 2, 100);
+            if (ready > 0 && pfd[0].revents) break;
+            /* More piped input: the page is drawn again with it. */
+            if (ready > 0 && pfd[1].revents) { arrived = 1; break; }
             if (follow && ready == 0) {
                 grew = bl_read_added (stream, file);
                 if (grew) break;
@@ -4286,6 +4492,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (follow && have_termios) tcsetattr (tty, TCSANOW, &raw);
         if (follow && !stream) follow = 0;
         if (grew < 0) break;
+        if (arrived && !bl_intr && !bl_resize_seen) continue;
         if (grew) {
             top = bl_end_top (ls, rows, o, cols);
             if (follow_match && last_pat[0])
@@ -4367,6 +4574,13 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             c = bl_keymap[c];
         }
 
+        /* An interrupt or ^X ends a wait for more piped input, and so
+           the input, as in less 668. */
+        if (waiting && (c == BL_KEY_INTR || c == 0x18))
+        {
+            if (bl_pending_stop (file) < 0) { change_file = -1; break; }
+            continue;
+        }
         if (c == BL_KEY_INTR) { follow = 0; notice = NULL; continue; }
         if (follow) {
             /* The interrupt key arrives as a byte while F waits. */
@@ -4545,26 +4759,30 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (c == 'K' || c == 'Y') c = 'k';
         /* Piped input still being read: what this command moves over,
            and all of it for the commands that need the end (G, %, &,
-           s, brackets); :, /, ?, n and N read it once they have their
-           argument. An interrupt stops the reading (r99-a2-018). */
+           s, brackets); a line number reads only as far as that line
+           (N G); :, /, ?, n and N read it once they have their
+           argument. An interrupt or ^X while reading ends the input
+           where it is, and the command goes on with what was read, as
+           in less 668; another key typed while less waits for more is
+           run instead (r99-a2-018). */
         if (bl_pending_fd >= 0 && ls == file)
         {
-            int all = !read_end && ((c > 0 && c < 128 && strchr ("G>%p&s{}()[]", c)) || c == 0x0f);
-            size_t base = count > top ? count : top;
-            /* ESC-G: the end of the lines read so far. */
-            if (read_end ? bl_fill_from (file, SIZE_MAX, 0) < 0
-                : all ? bl_fill_all (file, &input_open) < 0
-                : bl_fill (file, count > SIZE_MAX / 4 ? SIZE_MAX : base + count + 3 * (size_t) rows + 2) < 0)
-                break;
-            if (all && bl_intr && bl_pending_fd >= 0)
+            int all = !read_end && ((c > 0 && c < 128 && strchr ("G>%p&s{}()[]", c)
+                                     && !(numbered && (c == 'G' || c == '>'))) || c == 0x0f);
+            int rc = 0;
+            if (read_end) rc = bl_fill_from (file, SIZE_MAX, 0);
+            else if (all) rc = bl_fill_all (file, &input_open);
+            else if (numbered && (c == 'g' || c == '<' || c == 'G' || c == '>'))
+                rc = bl_fill (file, count);
+            if (rc < 0) { change_file = -1; break; }
+            if (bl_intr)
             {
-                /* An interrupt before the end was read cancels the
-                   command; G says so, as less 668 does. */
                 bl_intr = 0;
                 bl_intr_hits++;
-                if (c == 'G' || c == '>') notice = "Cannot seek to end of file  (press RETURN)";
-                continue;
             }
+            if (bl_pending_cut) bl_pending_cut = 0, input_open = 0;
+            /* A key typed while G waited: G goes to the last line read. */
+            if (bl_pending_keyed && all && c != 'G' && c != '>') continue;
         }
         int forward = (c > 0 && c < 128 && strchr (" fjzedJ", c)) || c == 6 || c == 5 || c == 14 || c == 4 || c == 22;
         int scroll = forward || c == 'b' || c == 'w' || c == 2 || c == 'k' || c == 'u' || c == 21
@@ -4584,7 +4802,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (numbered && count && count <= INT_MAX && (c == 'z' || c == 'w')) window = wsize = (long) count;
             int windowed = c == ' ' || c == 'f' || c == 6 || c == 22 || c == 'z'
                         || c == 'b' || c == 'w' || c == 2;
-            if (c == ' ' || c == 'f' || c == 6 || c == 22 || c == 'z') step = shown ? shown : 1;
+            /* A page still waiting for input moves on a whole page. */
+            if (c == ' ' || c == 'f' || c == 6 || c == 22 || c == 'z')
+                step = waiting && rows > (int) hdr ? (size_t) rows - hdr : shown ? shown : 1;
             if (c == 'b' || c == 'w' || c == 2) step = rows;
             /* A negative N larger than the screen moves nothing, as in 668. */
             if (windowed && window) step = wsize > 0 ? (size_t) wsize : 0;
@@ -4593,17 +4813,30 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 step = half;
             }
             if (numbered) step = count;
+            if (forward && bl_pending_fd >= 0 && ls == file)
+            {
+                /* Wait for the destination, then draw whatever follows it. */
+                size_t target = step >= SIZE_MAX - top ? SIZE_MAX : top + step + 1;
+                if (bl_fill (file, target) < 0) { change_file = -1; break; }
+                if (bl_pending_cut) bl_pending_cut = 0, input_open = 0;
+                if (bl_intr) { bl_intr = 0; bl_intr_hits++; }
+                last = ls->n ? ls->n - 1 : 0;
+                if (bl_pending_fd >= 0 && !bl_pending_keyed) force = 1;
+            }
             if (!forward) top = step > top ? 0 : top - step;
             else if (force)
-                top = step > last - top ? last : top + step;
-            else if (!at_end) {
+            {
+                if (top < last) top += step > last - top ? last - top : step;
+            }
+            else if (!at_end && top < last) {
                 /* As in less 668, moving forward stops at the last full
                    page and does nothing once the end is on the screen;
                    only -c repaints a whole window past it (r76-a2-004). */
                 size_t end_top = bl_end_top (ls, rows - (int) hdr, o, cols);
-                top = step > last - top ? last : top + step;
+                size_t before = top;
+                top += step > last - top ? last - top : step;
                 if ((!o->clear_screen || step < (size_t) rows) && top > end_top)
-                    top = end_top > top - step ? end_top : top - step;
+                    top = end_top > before ? end_top : before;
             }
         }
         else if (c == 'g' || c == '<' || c == 'G' || c == '>') {
@@ -4937,7 +5170,6 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 notice = bl_file_info (info, sizeof info, ls, top, rows, name, files, o, input_whole);
                 continue;
             }
-            if (ls == file && bl_fill_all (file, &input_open) < 0) break;
             if (sub == 't') {
                 /* :t TAG: the file and line the tags file gives for TAG. */
                 char tag[256];
@@ -5215,20 +5447,29 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int repeat = pr == 0 && !bare[0] && last_pat[0];
             if (repeat)
                 snprintf (bare, sizeof bare, "%s", last_pat);
+            /* A pattern that is not a regular expression is refused at
+               once, as less 668 does, before any search reads on. */
+            if (pr == 0 && bare[0] && !repeat && bl_pattern_invalid (bare))
+            {
+                notice = "Invalid pattern  (press RETURN)";
+                if (have_termios) tcsetattr (tty, TCSANOW, &raw);
+                continue;
+            }
             if (pr == 0 && bare[0] && !keep && ls == file && bl_pending_fd >= 0)
             {
                 /* ^F searching back starts at the last line. */
-                int wraps = (repeat ? last_wrap : (more & BL_SRCH_WRAP) != 0)
-                            || (c == '?' && (more & BL_SRCH_FIRST));
-                if (bl_fill_search (file, o, bare, c == '?', wraps || (more & BL_SRCH_FIRST), repeat,
+                int wraps = repeat ? last_wrap : (more & BL_SRCH_WRAP) != 0;
+                if (bl_fill_search (file, o, bare, c == '?', wraps, more & BL_SRCH_FIRST, repeat,
                                     top, shown, top + bl_jump_off (o, rows), numbered ? count : 1,
                                     &input_open) < 0)
-                    break;
-                if (bl_intr)
+                    { change_file = -1; break; }
+                if (bl_pending_cut) bl_pending_cut = 0, input_open = 0;
+                if (bl_intr || bl_pending_keyed)
                 {
-                    /* An interrupt cancels the search, as in less 668. */
+                    /* An interrupt cancels the search, as in less 668,
+                       as does a key typed while it waits for input. */
+                    if (bl_intr) bl_intr_hits++;
                     bl_intr = 0;
-                    bl_intr_hits++;
                     if (have_termios) tcsetattr (tty, TCSANOW, &raw);
                     continue;
                 }
@@ -5287,13 +5528,14 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int rev = (c == 'N') ? !last_reverse : last_reverse;
             size_t hit = top, tl = bl_jump_off (o, rows);
             size_t at = found != SIZE_MAX && found >= top && found <= top + tl ? found : top + tl;
-            if (ls == file && bl_fill_search (file, o, last_pat, rev, last_wrap, 1, top, shown, at,
+            if (ls == file && bl_fill_search (file, o, last_pat, rev, last_wrap, 0, 1, top, shown, at,
                                               numbered ? count : 1, &input_open) < 0)
-                break;
-            if (bl_intr && bl_pending_fd >= 0)
+                { change_file = -1; break; }
+            if (bl_pending_cut) bl_pending_cut = 0, input_open = 0;
+            if (bl_intr || bl_pending_keyed)
             {
+                if (bl_intr) bl_intr_hits++;
                 bl_intr = 0;
-                bl_intr_hits++;
                 continue;
             }
             int other, wrapped = 0;
@@ -5573,13 +5815,14 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         fflush (stdout);
     }
     /* The page this file was left at, for when it is shown again. */
-    if (change_file && name && ls->n)
+    if (change_file > 0 && name && ls->n)
     {
         size_t *keep = bl_files_pos (files, name, 1);
         if (keep) *keep = BL_FILE_LINE (ls, top < ls->n ? top : ls->n - 1);
     }
     free (enter); free (leave);
     free (filtered.v); free (filtered.len); free (filtered.num);
+    bl_pending_tty = -1;
     close (tty);
     return change_file;
 }
@@ -6406,11 +6649,10 @@ less_builtin (WORD_LIST *list)
                        && fstat (STDIN_FILENO, &in_st) == 0 && !S_ISREG (in_st.st_mode);
             if (lazy)
             {
+                /* bl_interactive reads it, once it watches the terminal. */
                 bl_pending_end ();
                 bl_pending_fd = STDIN_FILENO;
-                size_t want = (size_t) (o.rows > 0 ? o.rows : 1) + 1;
-                if (o.modelines > 0 && (size_t) o.modelines > want) want = (size_t) o.modelines;
-                if (bl_fill (&ls, want) < 0) { bl_pending_end (); rc = EXECUTION_FAILURE; break; }
+                bl_pending_cut = bl_pending_keyed = 0;
             }
             else if (!pages.count && bl_read_stream (stdin, &ls) < 0) {
                 rc = EXECUTION_FAILURE;
@@ -6460,12 +6702,12 @@ less_builtin (WORD_LIST *list)
             char *viewed = pages.count ? strdup (pages.names[pages.index]) : NULL;
             if (examined++) bl_less_every (&o);
             int again = bl_interactive (&ls, &o, &pages, &stream);
-            if (again && viewed && !strcmp (viewed, "-") && !pages.have_input) {
+            if (again > 0 && viewed && !strcmp (viewed, "-") && !pages.have_input) {
                 pages.input = ls;
                 memset (&ls, 0, sizeof ls);
                 pages.have_input = 1;
             }
-            if (again && viewed && pages.count
+            if (again > 0 && viewed && pages.count
                 && (pages.index >= pages.count || strcmp (pages.names[pages.index], viewed)))
             {
                 free (pages.prev);
@@ -6476,7 +6718,8 @@ less_builtin (WORD_LIST *list)
             bl_pending_end ();
             bl_lines_free (&ls);
             if (o.intr_quit) { rc = 2; break; }   /* -K */
-            if (!again) break;
+            if (again < 0) rc = EXECUTION_FAILURE;
+            if (again <= 0) break;
         }
         files = pages.names;
         for (int i = pages.owned; i < pages.count; ++i) free (files[i]);
