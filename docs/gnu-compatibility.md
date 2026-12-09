@@ -150,7 +150,11 @@ fields file 5.46 prints (dimensions and depth, codec, bits, channels and
 rate, class file version, MIDI format, tracks and division). MPEG audio
 and AAC streams that start with a frame header, without an ID3 tag, are
 `MPEG ADTS, layer III, v1, 128 kbps, 44.1 kHz, JntStereo` and
-`MPEG ADTS, AAC, v4 LC, 44.1 kHz, stereo`.
+`MPEG ADTS, AAC, v4 LC, 44.1 kHz, stereo`. FLAC and Ogg Vorbis files
+carry their bits, channels, rate, sample count, bit rates and encoder
+(`FLAC audio bitstream data, 16 bit, stereo, 44.1 kHz, length unknown`,
+`Ogg data, Vorbis audio, stereo, 44100 Hz, ~128000 bps`); other Ogg
+codecs keep the shorter curated names.
 `file --mime`, `--mime-type`, `--mime-encoding`, `-l`, and `-k` read
 `/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when that database
 is installed. A path that is missing is skipped, not treated as a loaded

@@ -32,7 +32,7 @@
  * OpenDocument, EPUB and Office Open XML documents, Android packages and
  * JARs in Zip archives,
  * file 5.46's header fields for BMP, WAVE, Java class and MIDI files,
- * MPEG audio and AAC ADTS frame headers,
+ * MPEG audio and AAC ADTS frame headers, FLAC and Ogg Vorbis stream fields,
  * JSON (heuristic), XML, XHTML, XML sitemap, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
  * rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
  * TeX and LaTeX, SVG, gettext catalogues, mail and news, Python, PHP,
@@ -2175,7 +2175,7 @@ bf_regedit (const unsigned char *p, size_t n, bf_result *r)
     if (n >= 22 && !memcmp (p, "WINE REGISTRY Version ", 22)) {
         char v[512];
         bf_tm_line (p, n, 22, v, sizeof v);
-        snprintf (r->desc, sizeof r->desc, "WINE registry text, version %s", v);
+        snprintf (r->desc, sizeof r->desc, "WINE registry text, version %.400s", v);
         r->mime = "text/x-wine-extension-reg";
         r->charset = NULL;
         return 1;
@@ -3104,6 +3104,129 @@ bf_mpeg_adts (const unsigned char *p, size_t n, bf_result *r)
     }
 }
 
+/* audio: a FLAC stream's STREAMINFO fields. */
+static void
+bf_flac (const unsigned char *p, size_t n, bf_result *r)
+{
+    static const struct { unsigned long v; const char *khz; } rates[] = {
+        { 0x02b110, "11.025" }, { 0x03e800, "16" }, { 0x056220, "22.05" }, { 0x05dc00, "24" },
+        { 0x07d000, "32" }, { 0x0ac440, "44.1" }, { 0x0bb800, "48" }, { 0x0fa000, "64" },
+        { 0x158880, "88.2" }, { 0x177000, "96" }, { 0x1f4000, "128" }, { 0x2b1100, "176.4" },
+        { 0x2ee000, "192" }, { 0x3e8000, "256" }, { 0x562200, "352.8" }, { 0x5dc000, "384" },
+    };
+    static const char *const chans[] = { "mono", "stereo", "3 channels", "4 channels", "5 channels",
+                                         "6 channels", "7 channels", "8 channels" };
+    snprintf (r->desc, sizeof r->desc, "FLAC audio bitstream data");
+    r->mime = "audio/flac";
+    if (n < 5) return;
+    if (p[4] & 0x7f) { BF_ADD (r, ", unknown version"); return; }
+    if (n >= 22) {
+        unsigned bits = bf_be16 (p + 20) & 0x1f0;
+        if (bits == 0x030 || bits == 0x050 || bits == 0x070 || bits == 0x0b0 || bits == 0x0f0 || bits == 0x170)
+            BF_ADD (r, ", %u bit", (bits >> 4) + 1);
+    }
+    if (n >= 21) BF_ADD (r, ", %s", chans[(p[20] & 0xe) >> 1]);
+    if (n >= 21) {
+        unsigned long v = bf_be32 (p + 17) & 0xfffff0;
+        for (size_t k = 0; k < sizeof rates / sizeof rates[0]; k++)
+            if (rates[k].v == v) { BF_ADD (r, ", %s kHz", rates[k].khz); break; }
+    }
+    if (n >= 22) {
+        if (p[21] & 0xf) BF_ADD (r, ", >4G samples");
+        else if (n >= 26) {
+            unsigned long s = bf_be32 (p + 22);
+            if (s) BF_ADD (r, ", %lu samples", s);
+            else BF_ADD (r, ", length unknown");
+        }
+    }
+}
+
+/* "string/c S" at OFF. */
+static int
+bf_at_ci (const unsigned char *p, size_t n, size_t off, const char *s)
+{
+    return off <= n && bf_tm_at_ci (p + off, n - off, s);
+}
+
+/* "string S" (S of 8 characters) compared at OFF: -2 when the file ends
+   first, else <0, 0 or >0 as memcmp. */
+static int
+bf_cmp8 (const unsigned char *p, size_t n, size_t off, const char *s)
+{
+    if (off > n || n - off < 8) return -2;
+    int c = memcmp (p + off, s, 8);
+    return c < 0 ? -1 : c > 0;
+}
+
+/* vorbis: an Ogg page whose first packet is a Vorbis identification
+   header, with the channels, rate and bit rates, then the encoder named in
+   the comment header on the next page. */
+static void
+bf_ogg_vorbis (const unsigned char *p, size_t n, bf_result *r)
+{
+    static const char ff12[] = "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff";
+    static const struct { const char *d, *v; } xo[] = {
+        { "20020717", "1.0" }, { "20030909", "1.0.1" }, { "20040629", "1.1.0 RC1" }, { "20050304", "1.1.2" },
+        { "20070622", "1.2.0" }, { "20090624", "1.2.2" }, { "20090709", "1.2.3" }, { "20100325", "1.3.1" },
+        { "20101101", "1.3.2" }, { "20120203", "1.3.3" }, { "20140122", "1.3.4" }, { "20150105", "1.3.5" },
+    };
+    static const struct { const char *d, *v; } xp[] = {
+        { "20010615", "1.0 RC1" }, { "20010813", "1.0 RC2" }, { "20010816", "RC2 - Garf tuned v1" },
+        { "20011014", "RC2 - Garf tuned v2" }, { "20011217", "1.0 RC3" }, { "20011231", "1.0 RC3" },
+    };
+#define BF_L32(o) ((long) (int32_t) bf_le32 (p + (o)))
+    snprintf (r->desc, sizeof r->desc, "Ogg data, Vorbis audio,");
+    r->mime = "audio/ogg";
+    /* A "!" test past the end of the file passes on the zero-padded
+       value, as libmagic's match() lets it through. */
+    unsigned char ver[4] = { 0 };
+    memcpy (ver, p + 35, n - 35 < 4 ? n - 35 : 4);
+    if (n < 39 || bf_le32 (ver)) BF_ADD (r, " UNKNOWN VERSION %lu,", bf_le32 (ver));
+    else {
+        if (n >= 40 && p[39] == 1) BF_ADD (r, " mono,");
+        else if (n >= 40 && p[39] == 2) BF_ADD (r, " stereo,");
+        else if (n >= 40 && p[39] > 2) BF_ADD (r, " %u channels,", p[39]);
+        if (n >= 44) BF_ADD (r, " %lu Hz", bf_le32 (p + 40));
+        if (n >= 60 && memcmp (p + 48, ff12, 12) < 0) {
+            BF_ADD (r, ",");
+            if (BF_L32 (52) != -1 && BF_L32 (52) != 0 && BF_L32 (52) != -1000) BF_ADD (r, " <%lu", bf_le32 (p + 52));
+            if (BF_L32 (48) != -1) BF_ADD (r, " ~%lu", bf_le32 (p + 48));
+            if (BF_L32 (44) != -1 && BF_L32 (44) != -1000 && BF_L32 (44) != 0) BF_ADD (r, " >%lu", bf_le32 (p + 44));
+            BF_ADD (r, " bps");
+        }
+    }
+#undef BF_L32
+    if (n < 85) return;
+    size_t c = (size_t) p[84] + 85;
+    if (c > n || n - c < 7 || memcmp (p + c, "\x03vorbis", 7)) return;
+    if (bf_at_ci (p, n, c + 11, "Xiphophorus libVorbis I")) {
+        BF_ADD (r, ", created by: Xiphophorus libVorbis I");
+        size_t d = c + 35;
+        if (bf_cmp8 (p, n, d, "00000000") == 1) {
+            int k;
+            if (bf_cmp8 (p, n, d, "20000508") == -1) BF_ADD (r, " (<beta1, prepublic)");
+            if ((k = bf_cmp8 (p, n, d, "20000508")) == 0) BF_ADD (r, " (1.0 beta 1 or beta 2)");
+            if (k == 1 && bf_cmp8 (p, n, d, "20001031") == -1) BF_ADD (r, " (beta2-3)");
+            if ((k = bf_cmp8 (p, n, d, "20001031")) == 0) BF_ADD (r, " (1.0 beta 3)");
+            if (k == 1 && bf_cmp8 (p, n, d, "20010225") == -1) BF_ADD (r, " (beta3-4)");
+            if ((k = bf_cmp8 (p, n, d, "20010225")) == 0) BF_ADD (r, " (1.0 beta 4)");
+            if (k == 1 && bf_cmp8 (p, n, d, "20010615") == -1) BF_ADD (r, " (beta4-RC1)");
+            for (size_t i = 0; i < sizeof xp / sizeof xp[0]; i++)
+                if (!bf_cmp8 (p, n, d, xp[i].d)) BF_ADD (r, " (%s)", xp[i].v);
+            if (bf_cmp8 (p, n, d, "20011231") == 1) BF_ADD (r, " (pre-1.0 CVS)");
+        }
+    }
+    if (bf_at_ci (p, n, c + 11, "Xiph.Org libVorbis I")) {
+        BF_ADD (r, ", created by: Xiph.Org libVorbis I");
+        size_t d = c + 32;
+        if (bf_cmp8 (p, n, d, "00000000") == 1) {
+            if (bf_cmp8 (p, n, d, "20020717") == -1) BF_ADD (r, " (pre-1.0 CVS)");
+            for (size_t i = 0; i < sizeof xo / sizeof xo[0]; i++)
+                if (!bf_cmp8 (p, n, d, xo[i].d)) BF_ADD (r, " (%s)", xo[i].v);
+        }
+    }
+}
+
 /* Header fields file 5.46 decodes for BMP, WAVE, Java class and MIDI
    files that the curated table named DESC. */
 static int
@@ -3190,6 +3313,19 @@ bf_media_details (const unsigned char *p, size_t n, const char *desc, bf_result 
         else if (v == 0x34) BF_ADD (r, " (Java 1.8)");
         else if (v >= 0x35 && v <= 0x46) BF_ADD (r, " (Java SE %lu)", v - 0x2c);
         r->mime = "application/x-java-applet";
+        return 1;
+    }
+    if (!strcmp (desc, "FLAC audio")) {
+        bf_flac (p, n, r);
+        return 1;
+    }
+    if (!strcmp (desc, "Ogg Vorbis audio") && n >= 5 && p[4]) {
+        snprintf (r->desc, sizeof r->desc, "Ogg data UNKNOWN REVISION %u", p[4]);
+        r->mime = "application/octet-stream";
+        return 1;
+    }
+    if (!strcmp (desc, "Ogg Vorbis audio") && n >= 35 && !memcmp (p + 28, "\x01vorbis", 7)) {
+        bf_ogg_vorbis (p, n, r);
         return 1;
     }
     if (!strcmp (desc, "MPEG ADTS")) {

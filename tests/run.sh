@@ -73,6 +73,7 @@ check 'file text rules (JavaScript, FORTRAN, Lisp, assembler, subtitles, BibTeX,
 check 'file XML documents (XHTML, sitemap)' bash tests/file-xml-documents.sh out/bash
 check 'file BMP, WAVE, Java class and MIDI details' bash tests/file-media-details.sh out/bash
 check 'file MPEG audio and AAC ADTS streams' bash tests/file-mpeg-audio.sh out/bash
+check 'file FLAC and Ogg Vorbis stream fields' bash tests/file-flac-ogg.sh out/bash
 check 'file text rules (mail, news, Python)' bash tests/file-mail-python-magic.sh out/bash
 check 'file LZMA-alone streams' bash tests/file-lzma.sh out/bash
 check 'bashproctitle shim command line (r76-a3-008)' bash tests/proctitle-check.sh out/bash
