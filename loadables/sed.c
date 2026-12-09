@@ -318,9 +318,13 @@ bs_interrupted (void)
     if (terminating_signal) bs_interrupt_signal = terminating_signal;
     else if (interrupt_state) bs_interrupt_signal = SIGINT;
     /* Noninteractive Bash can queue a trap without setting interrupt_state.
-       Defer running it until all invocation-owned resources are released. */
+       Defer running it until all invocation-owned resources are released.
+       Only the signals that still interrupt a utility builtin count: any
+       other trapped signal (SIGHUP, SIGUSR1, ...) restarts its reads, and
+       its trap runs after sed has read its input, as for the separate sed
+       program (r99-a3-006, trap.c bashos_restart_begin). */
     else if (*(volatile int *) &trapped_signal_received) {
-        const int signals[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT };
+        const int signals[] = { SIGINT, SIGTERM, SIGQUIT };
         for (size_t i = 0; i < sizeof signals / sizeof *signals; i++)
             if (signal_is_pending (signals[i])) { bs_interrupt_signal = signals[i]; break; }
     }
