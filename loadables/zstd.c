@@ -15,7 +15,8 @@
  * is kept unless --rm; an existing target is not overwritten without -f;
  * FILE.zst is the target of FILE and FILE that of FILE.zst; "-" is stdin to
  * stdout; -c writes to stdout; -o names the target of a single input; the
- * target gets the source's mode and mtime. Exit 0, or 1 if any file failed.
+ * target gets the source's mode and mtime. Exit 0, or 1 if any file failed;
+ * 11 or 31 for the errors zstd(1) stops on.
  *
  * Copyright (c) 2026 bash_linux contributors
  * MIT License — full text in the repository's LICENSE file.
@@ -1445,7 +1446,9 @@ char *zstd_doc[] = {
   "  -lv          per-file details: frames, window, sizes, checksum",
   "  -f           overwrite an existing target",
   "  -k, --rm     keep (the default) or remove the source after success",
-  "  -q, -v       quieter or more verbose; nothing is printed but errors",
+  "  -q, -v       quieter or more verbose. Each finished file is reported",
+  "               on stderr (one total for several; with -c only with -v);",
+  "               -q prints only errors",
   "  -V, --version  print the version and exit. -qV prints 1.5.7;",
   "               -vV also lists supported formats. Later arguments are ignored.",
   "  --fast[=N]   a faster, negative level (-N); --ultra allows -20..-22,",
@@ -1469,7 +1472,8 @@ char *zstd_doc[] = {
   "Streams use bounded memory; decoder windows are limited to 128 MiB",
   "unless -M or --long raises the limit.",
   "Named output is published atomically after successful completion.",
-  "Exit status: 0, or 1 if any file failed.",
+  "Exit status: 0, or 1 if any file failed; 11 on a compression error such",
+  "as a --stream-size mismatch, 31 when the dictionary is missing.",
   (char *)NULL
 };
 
