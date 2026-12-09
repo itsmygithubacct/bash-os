@@ -29,7 +29,8 @@
  * LLVM bitcode, RPM, GNU message catalog, DICOM, OLE2 compound document, LUKS encrypted file, DOS/MBR boot sector, PEM certificate, PEM certificate request, PEM RSA private key, PEM EC private key, PEM DSA private key, PEM RSA public key, PGP armor (message/signature/public key block/private key block),
  * Dalvik DEX, Lua bytecode, Blender3D, QOI, MIDI, iNES ROM, Game Boy ROM, Apple binary plist, QEMU QCOW/VMware VMDK image, KeePass KDBX, OpenEXR, pcap/pcapng
  * including nanosecond-resolution pcap, WebAssembly, PostScript, HTML,
- * OpenDocument, EPUB and Office Open XML documents in Zip archives,
+ * OpenDocument, EPUB and Office Open XML documents, Android packages and
+ * JARs in Zip archives,
  * file 5.46's header fields for BMP, WAVE, Java class and MIDI files,
  * JSON (heuristic), XML, XHTML, XML sitemap, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
  * rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
@@ -2694,6 +2695,66 @@ bf_zip_document (const unsigned char *b, size_t n, bf_result *r)
     return 1;
 }
 
+/* LEN bytes at SIZE - BACK, the end of a file of SIZE bytes whose first N
+   are in B. */
+static int
+bf_tail_read (const unsigned char *b, size_t n, int fd, unsigned long long size, size_t back,
+              unsigned char *dst, size_t len)
+{
+    if (back > size || len > back) return 0;
+    unsigned long long off = size - back;
+    if (off + len <= n) return memcpy (dst, b + off, len), 1;
+    return fd >= 0 && pread (fd, dst, len, (off_t) off) == (ssize_t) len;
+}
+
+/* archive: the PK\3\4 rule's Android package and JAR children. The first
+   member's name length and name pick the kind; a first member
+   META-INF/MANIFEST.MF needs resources.arsc, classes.dex, lib/armeabi or
+   res/drawable in the last 512 bytes of a file of 512 bytes or more, else
+   it is a JAR. ", with APK Signing Block" follows when the end of central
+   directory record ends the file and the 16 bytes before the central
+   directory are the block's magic. */
+static int
+bf_zip_apk (const unsigned char *b, size_t n, int fd, unsigned long long size, bf_result *r)
+{
+    static const char *const tails[][2] = {
+        { "resources.arsc", "MANIFEST.MF and resources.arsc" },
+        { "classes.dex", "MANIFEST.MF and classes.dex" },
+        { "lib/armeabi", "MANIFEST.MF and armeabi lib" },
+        { "res/drawable", "MANIFEST.MF and drawables" },
+    };
+    const char *with = NULL;
+    unsigned int nl = n >= 28 ? bf_le16 (b + 26) : 0;
+#define BF_NAME(s) (n >= 30 + sizeof (s) - 1 && !memcmp (b + 30, s, sizeof (s) - 1))
+    if (nl == 19 && BF_NAME ("AndroidManifest.xml")) with = "AndroidManifest.xml";
+    else if (nl == 57 && BF_NAME ("META-INF/com/android/build/gradle/app-metadata.properties"))
+        with = "gradle app-metadata.properties";
+    else if (nl == 11 && BF_NAME ("classes.dex")) with = "classes.dex";
+    else if (nl == 20 && BF_NAME ("META-INF/MANIFEST.MF")) {
+        unsigned char t[512];
+        if (!bf_tail_read (b, n, fd, size, 512, t, sizeof t)) return 0;
+        for (size_t k = 0; !with && k < sizeof tails / sizeof tails[0]; k++)
+            if (bf_tm_search (t, sizeof t, 0, sizeof t, tails[k][0]) != (size_t) -1) with = tails[k][1];
+        if (!with) {
+            snprintf (r->desc, sizeof r->desc, "Java archive data (JAR)");
+            r->mime = "application/java-archive";
+            return 1;
+        }
+    } else if (n >= 28 && !memcmp (b + 4, "\0\0\0\0\0\0\x21\x08\x21\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 24))
+        with = "zipflinger virtual entry";
+#undef BF_NAME
+    if (!with) return 0;
+    snprintf (r->desc, sizeof r->desc, "Android package (APK), with %s", with);
+    r->mime = "application/vnd.android.package-archive";
+    unsigned char e[22];
+    if (bf_tail_read (b, n, fd, size, 22, e, sizeof e) && !memcmp (e, "PK\x05\x06", 4)) {
+        unsigned long cd = bf_le32 (e + 16);
+        if (cd >= 16 && cd <= n && !memcmp (b + cd - 16, "APK Sig Block 42", 16))
+            BF_ADD (r, ", with APK Signing Block");
+    }
+    return 1;
+}
+
 /* Zip archives and SQLite 3 databases with the details file(1) 5.46 gives. */
 static int
 bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
@@ -2732,10 +2793,12 @@ bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
         return 0;
     if (bf_zip_document (buf, n, r))
         return 1;
-    /* The end-of-central-directory record: last in the file, or before a
-       comment of up to 64 KiB. */
     struct stat st;
     unsigned long long size = fd >= 0 && fstat (fd, &st) == 0 && S_ISREG (st.st_mode) ? (unsigned long long) st.st_size : n;
+    if (bf_zip_apk (buf, n, fd, size, r))
+        return 1;
+    /* The end-of-central-directory record: last in the file, or before a
+       comment of up to 64 KiB. */
     size_t span = size < 65557 ? (size_t) size : 65557;
     unsigned char *t = malloc (span ? span : 1);
     if (!t) return 0;

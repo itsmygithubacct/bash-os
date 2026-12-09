@@ -137,7 +137,10 @@ Windows `.reg` exports are `Windows Registry text (Win2K or above)`. Other
 text rules, such as Ruby or Perl modules without `#!`, are not in the table.
 Zip archives that are OpenDocument, EPUB or Office Open XML documents are
 named by file 5.46's archive and msooxml rules (`OpenDocument Text`,
-`EPUB document`, `Microsoft Word 2007+`) with their MIME types.
+`EPUB document`, `Microsoft Word 2007+`) with their MIME types, Android
+packages by their first member (`Android package (APK), with
+AndroidManifest.xml`, `..., with APK Signing Block`) and a JAR whose first
+member is `META-INF/MANIFEST.MF` as `Java archive data (JAR)`.
 An XML declaration followed by an XHTML doctype or an `html` element with a
 namespace is `XHTML document text (version 1.0)`, `application/xhtml+xml`,
 as in Debian's database; upstream file 5.46's `sgml` file leaves that rule

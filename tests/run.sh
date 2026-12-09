@@ -67,6 +67,7 @@ check 'file text rules (C, makefiles, diffs)' bash tests/file-text-magic.sh out/
 check 'file Git index and pack' bash tests/file-git-index.sh out/bash
 check 'file text rules (troff, TeX, SVG, gettext)' bash tests/file-markup-magic.sh out/bash
 check 'file Zip-based documents (ODF, EPUB, OOXML)' bash tests/file-zip-documents.sh out/bash
+check 'file Android packages and JARs' bash tests/file-android-packages.sh out/bash
 check 'file text rules (PHP, DOS batch, M3U, m4)' bash tests/file-script-magic.sh out/bash
 check 'file text rules (JavaScript, FORTRAN, Lisp, assembler, subtitles, BibTeX, .reg)' bash tests/file-source-magic.sh out/bash
 check 'file XML documents (XHTML, sitemap)' bash tests/file-xml-documents.sh out/bash
