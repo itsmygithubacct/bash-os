@@ -389,6 +389,17 @@
       "script": "export LC_ALL=C TZ=UTC\nfor i in '2026-12-08 third friday' '2026-12-08 3 friday' '2026-12-08 fourth fri' '2026-12-08 2 friday' '2026-12-08 13 friday' 'third friday 2026-12-08' '3 friday 2026-12-08' 'Dec 8 2026 third friday' '2026-12-08 10:00 third friday' '2026-12-08 10:00 +0100 third friday' '2026-12-08 third friday +1 day' '2026-12-08 third friday 2 days ago'; do date -d \"$i\" '+%F %T'; done\ndate -d 'third friday ago' 2>/dev/null || echo rc=$?",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r99-a1-003-multiple-output-formats",
+      "kind": "parity",
+      "purpose": "Two output formats (-R, -I, --rfc-3339, +FORMAT, or one of them twice) are refused with status 1; two operands stay an extra operand.",
+      "requires": [
+        "date"
+      ],
+      "script": "export LC_ALL=C TZ=UTC\nfor a in '-R +%s' '+%s -R' '-I -R' '-R -I' '--rfc-3339=date -R' '-R -R' '-Idate -Iseconds' '-RI' '-R -- +%s'; do date -d 2026-12-08 $a 2>&1 || echo \"rc=$?\"; done\ndate -d 2026-12-08 -R +%s +%F 2>/dev/null || echo \"rc=$?\"\ndate -d 2026-12-08 -Ru",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

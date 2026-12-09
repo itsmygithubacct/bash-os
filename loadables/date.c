@@ -809,6 +809,20 @@ bd_batch (const char *path, const char *fmt, int utc)
     return rc;
 }
 
+/* Take F as the output format of an option (-R, -I, --rfc-3339). GNU
+   date allows one output format: a second, even the same one, is an
+   error at once (r99-a1-003). */
+static int
+bd_set_output_format (const char **slot, const char *f)
+{
+    if (*slot) {
+        fprintf (stderr, "date: multiple output formats specified\n");
+        return -1;
+    }
+    *slot = f;
+    return 0;
+}
+
 static int
 date_main (WORD_LIST *list)
 {
@@ -819,8 +833,8 @@ date_main (WORD_LIST *list)
     const char *date_str = NULL;
     const char *ref_file = NULL;
     const char *batch_file = NULL;
-    const char *fmt = NULL;
-    const char *iso_fmt = NULL;
+    const char *fmt = NULL;       /* the +FORMAT operand */
+    const char *opt_fmt = NULL;   /* -R, -I[FMT], --iso-8601[=FMT], --rfc-3339=FMT */
 
     while (list) {
         const char *w = list->word->word;
@@ -834,8 +848,8 @@ date_main (WORD_LIST *list)
             int k = next_slot++ % 6;
             if (w[1] == 'u')
                 utc = 1;
-            else
-                fmt = "%a, %d %b %Y %H:%M:%S %z";
+            else if (bd_set_output_format (&opt_fmt, "%a, %d %b %Y %H:%M:%S %z") < 0)
+                return EXECUTION_FAILURE;
             if (slotlen[k] < n) {
                 slot[k] = xrealloc (slot[k], n);
                 slotlen[k] = n;
@@ -872,32 +886,38 @@ date_main (WORD_LIST *list)
         if (!strcmp (w, "-R") || !strcmp (w, "--rfc-email")) {
             /* RFC 5322 date, C-locale equivalent of
                "+%a, %d %b %Y %H:%M:%S %z". */
-            fmt = "%a, %d %b %Y %H:%M:%S %z";
+            if (bd_set_output_format (&opt_fmt, "%a, %d %b %Y %H:%M:%S %z") < 0)
+                return EXECUTION_FAILURE;
             list = list->next;
             continue;
         }
         if (!strcmp (w, "-I") || !strcmp (w, "--iso-8601")) {
-            iso_fmt = bd_iso8601_format ("date");
+            if (bd_set_output_format (&opt_fmt, bd_iso8601_format ("date")) < 0)
+                return EXECUTION_FAILURE;
             list = list->next;
             continue;
         }
         if (!strncmp (w, "-I", 2) && w[2]) {
-            iso_fmt = bd_iso8601_format (w + 2);
-            if (!iso_fmt) {
+            const char *f = bd_iso8601_format (w + 2);
+            if (!f) {
                 builtin_error ("invalid ISO-8601 timespec: %s", w + 2);
                 builtin_usage ();
                 return EXECUTION_FAILURE;
             }
+            if (bd_set_output_format (&opt_fmt, f) < 0)
+                return EXECUTION_FAILURE;
             list = list->next;
             continue;
         }
         if (!strncmp (w, "--iso-8601=", 11)) {
-            iso_fmt = bd_iso8601_format (w + 11);
-            if (!iso_fmt) {
+            const char *f = bd_iso8601_format (w + 11);
+            if (!f) {
                 builtin_error ("invalid ISO-8601 timespec: %s", w + 11);
                 builtin_usage ();
                 return EXECUTION_FAILURE;
             }
+            if (bd_set_output_format (&opt_fmt, f) < 0)
+                return EXECUTION_FAILURE;
             list = list->next;
             continue;
         }
@@ -907,12 +927,14 @@ date_main (WORD_LIST *list)
             return EXECUTION_FAILURE;
         }
         if (!strncmp (w, "--rfc-3339=", 11)) {
-            iso_fmt = bd_rfc3339_format (w + 11);
-            if (!iso_fmt) {
+            const char *f = bd_rfc3339_format (w + 11);
+            if (!f) {
                 builtin_error ("invalid RFC 3339 timespec: %s", w + 11);
                 builtin_usage ();
                 return EXECUTION_FAILURE;
             }
+            if (bd_set_output_format (&opt_fmt, f) < 0)
+                return EXECUTION_FAILURE;
             list = list->next;
             continue;
         }
@@ -1048,7 +1070,13 @@ date_main (WORD_LIST *list)
         return EXECUTION_FAILURE;
     }
 
-    const char *use_fmt = fmt ? fmt : (iso_fmt ? iso_fmt : "%a %b %e %T %Z %Y");
+    /* GNU checks this after the operand count: "-R +%s +%F" is an extra
+       operand, "-R +%s" two formats (r99-a1-003). */
+    if (fmt && opt_fmt) {
+        fprintf (stderr, "date: multiple output formats specified\n");
+        return EXECUTION_FAILURE;
+    }
+    const char *use_fmt = fmt ? fmt : (opt_fmt ? opt_fmt : "%a %b %e %T %Z %Y");
     struct timespec now;
     if (clock_gettime (CLOCK_REALTIME, &now) < 0) {
         builtin_error ("clock_gettime: %s", strerror (errno));

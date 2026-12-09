@@ -278,6 +278,7 @@ check 'sed \0 in a replacement is the whole match (r98-a4-004)' bash tests/r98-a
 check 'xargs -n/-L run a complete batch before reading on (r98-a3-006)' bash tests/r98-a3-006.sh out/bash
 check 'crontab -ri: SIGINT at the prompt cancels it and keeps the table' bash tests/r99-crontab-ri-sigint.sh out/bash
 check 'date ignores an ordinal day of the week next to a calendar date (r99-a1-001)' bash tests/r99-a1-001.sh out/bash
+check 'date refuses two output formats (r99-a1-003)' bash tests/r99-a1-003.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"
