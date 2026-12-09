@@ -1089,6 +1089,24 @@ bl_processed (const bl_less_opts *o, int proc)
     return proc ? proc == 1 : !o->uspecial;
 }
 
+/* The bytes of the printable character at S (N bytes left), with its
+   columns in *WIDTH: printable ASCII, or a UTF-8 character that takes
+   columns with a UTF-8 charset; 0 for anything else. */
+static size_t
+bl_glyph (const char *s, size_t n, int charset, int *width)
+{
+    unsigned char c = (unsigned char) s[0];
+    unsigned cp;
+    *width = 1;
+    if (c >= 0x20 && c < 0x7f) return 1;
+    if (charset != 'u' || c < 0x80) return 0;
+    size_t len = bl_utf8_seq ((const unsigned char *) s, n, &cp);
+    int cw = len ? wcwidth ((wchar_t) cp) : -1;
+    if (cw <= 0) return 0;
+    *width = cw;
+    return len;
+}
+
 static int
 bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t lineno,
                 size_t fileno, int cols)
@@ -1198,16 +1216,23 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
             i++;
             continue;
         }
-        /* Backspace overstrike between two printable ASCII characters. */
-        if ((o->proc_bs ? o->proc_bs == 1 : !o->uspecial && !o->uprint) && i + 2 < len && line[i + 1] == '\b' && c >= 0x20 && c < 0x7f
-            && (unsigned char) line[i + 2] >= 0x20 && (unsigned char) line[i + 2] < 0x7f)
+        /* Backspace overstrike between two printable characters, wide
+           ones too, as less 668 does it: the same twice is bold, with _
+           underlined, and otherwise the second shows. */
+        int wa, wb;
+        size_t la = (o->proc_bs ? o->proc_bs == 1 : !o->uspecial && !o->uprint)
+                    ? bl_glyph (line + i, len - i, o->charset, &wa) : 0;
+        size_t lb = la && i + la + 1 < len && line[i + la] == '\b'
+                    ? bl_glyph (line + i + la + 1, len - i - la - 1, o->charset, &wb) : 0;
+        if (lb)
         {
-            char a = line[i], b = line[i + 2];
-            if (a == b && a != '_') bl_emit (&w, &a, 1, 1, BL_ATTR_BOLD);
-            else if (a == '_' && b != '_') bl_emit (&w, &b, 1, 1, BL_ATTR_UNDERLINE);
-            else if (b == '_') bl_emit (&w, &a, 1, 1, a == '_' ? BL_ATTR_BOLD : BL_ATTR_UNDERLINE);
-            else bl_emit (&w, &b, 1, 1, BL_ATTR_NONE);
-            i += 3;
+            const char *a = line + i, *b = line + i + la + 1;
+            int a_ = la == 1 && *a == '_', b_ = lb == 1 && *b == '_';
+            if (la == lb && !memcmp (a, b, la) && !a_) bl_emit (&w, a, la, wa, BL_ATTR_BOLD);
+            else if (a_ && !b_) bl_emit (&w, b, lb, wb, BL_ATTR_UNDERLINE);
+            else if (b_) bl_emit (&w, a, la, wa, a_ ? BL_ATTR_BOLD : BL_ATTR_UNDERLINE);
+            else bl_emit (&w, b, lb, wb, BL_ATTR_NONE);
+            i += la + 1 + lb;
             continue;
         }
         if (c == '\t' && bl_processed (o, o->proc_tab))

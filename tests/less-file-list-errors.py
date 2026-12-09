@@ -325,6 +325,16 @@ class LessFileListErrors(unittest.TestCase):
             page, _ = run_less(f"less -X {option} bs", [], self.root)
             self.assertIn(shown, page, option)
 
+    # Overstrike works on wide characters too, as in less 668: the
+    # second character shows, and _ underlines.
+    def test_wide_character_overstrike(self):
+        (self.root / "wide").write_bytes("你\bx|\n_\b你|\n你\b你|\n".encode())
+        for option in ("", "-u --proc-backspace"):
+            page, _ = run_less(f"less -X {option} wide", [], self.root)
+            wide = "你".encode().decode("latin1")   # plain() reads bytes as latin1
+            self.assertIn(f"x|\n{wide}|\n{wide}|", page, option)
+            self.assertNotIn("^H", page, option)
+
     def test_u_and_U_toggle_messages(self):
         keys, want = [], ("Backspaces cause overstrike",
                           "Display underlined text in underline mode",
