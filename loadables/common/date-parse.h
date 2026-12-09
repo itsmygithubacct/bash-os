@@ -372,12 +372,13 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
         char word[16];
         size_t n = 0;
         long long amount = 1;
-        int have_amount = 0;
+        int have_amount = 0, sign = 0;
 
         p = bd_skip_space (p);
         if (!*p) break;
         if (*p == '+' || *p == '-' || (*p >= '0' && *p <= '9')) {
             int neg = *p == '-';
+            sign = *p == '+' || *p == '-';
             if (*p == '+' || *p == '-') p = bd_skip_space (p + 1);
             if (*p < '0' || *p > '9') return -1;
             amount = 0;
@@ -431,7 +432,9 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
         if (!strcmp (word, "wednes")) wd = 3;
         if (!strcmp (word, "thur") || !strcmp (word, "thurs")) wd = 4;
         if (wd >= 0) {
-            if (have_amount == 1 || day_number >= 0) return -1;
+            /* An unsigned number is the day's ordinal, as a word is:
+               "3 friday" is "third friday" (GNU's tUNUMBER tDAY). */
+            if ((have_amount == 1 && sign) || day_number >= 0) return -1;
             day_number = wd;
             day_ordinal = have_amount ? (int) amount : 0;
             seen = 1;
@@ -1236,6 +1239,10 @@ bd_parse_reordered (const char *s, const struct timespec *now,
                 nw[m++] = (char) ((*c >= 'A' && *c <= 'Z') ? *c | 0x20 : *c);
             nw[m] = '\0';
             if (bd_rel_word (nw) == 1) take = 2;
+            /* "3 friday": an unsigned ordinal with its day (r99-a1-001). */
+            if (lw[0] != '+' && lw[0] != '-' && bd_weekday_word (nw) >= 0 &&
+                !(i > 0 && bd_month_index (tok[i - 1]) >= 0 && strlen (tok[i - 1]) >= 3))
+                take = 2;
         }
         for (int j = 0; j < (take ? take : 1); j++) {
             char *dst = take ? rel : abs;
@@ -1260,15 +1267,25 @@ done:
     return rc;
 }
 
-/* Day-of-week items as GNU reads them (G207): "sun." is "sun", and a
-   number or ordinal word before a day name counts weeks: "third friday"
-   is "2 weeks next friday" ("next DAY" is the first such day after
-   today, or a week on when today is that day), "1 sunday" is "next
-   sunday" and "0 sunday" is "this sunday". A number right after a month
-   name is that month's day and stays. Returns a new string, or NULL when
-   nothing changed. */
+/* Is the word W of length WL all digits? */
+static int
+bd_is_digit_word (const char *w, size_t wl)
+{
+    return wl && strspn (w, "0123456789") >= wl;
+}
+
+/* Day-of-week items as GNU reads them (G207): "sun." is "sun", "1 sunday"
+   and "first sunday" are "next sunday" and "0 sunday" is "this sunday".
+   A larger number or ordinal word ("3 friday", "third friday") stays: it
+   is the day item's ordinal, which bd_parse_relative applies, and which
+   GNU ignores with the rest of the day item when a calendar date is also
+   given (r99-a1-001). A number right after a month name is that month's
+   day and stays. Returns a new string, or NULL when nothing changed.
+   Sets *NUM_DAY when a number stays before a day name, since the whole
+   string must then not be read as a date and an hour ("2026-12-08
+   3 friday" is not 03:00). */
 static char *
-bd_normalize_day_items (const char *s)
+bd_normalize_day_items (const char *s, int *num_day)
 {
     static const char *const ord[] = {
         "first", "next", "third", "fourth", "fifth", "sixth", "seventh",
@@ -1310,10 +1327,14 @@ bd_normalize_day_items (const char *s)
                 if (count == 1 && wl == 4) count = -1;   /* "next" stays as it is */
             }
         }
+        if (count > 1) {
+            if (bd_is_digit_word (w, wl))
+                *num_day = 1;
+            count = -1;   /* the ordinal stays for bd_parse_relative */
+        }
         if (count >= 0) {
             if (count == 0) o += (size_t) sprintf (outp + o, "this");
-            else if (count == 1) o += (size_t) sprintf (outp + o, "next");
-            else o += (size_t) sprintf (outp + o, "%ld weeks next", count - 1);
+            else o += (size_t) sprintf (outp + o, "next");
             changed = 1;
         } else if (wl >= 4 && w[wl - 1] == '.' && bd_weekday_index (w) >= 0) {
             int letters = 1;
@@ -1336,13 +1357,14 @@ static int
 bd_parse_date_rest (const char *s, const struct timespec *now,
                     time_t *out, long *nsec, int utc)
 {
-    char *norm = bd_normalize_day_items (s);
+    int num_day = 0;
+    char *norm = bd_normalize_day_items (s, &num_day);
     if (norm) {
         int nrc = bd_parse_date_rest (norm, now, out, nsec, utc);
         free (norm);
         return nrc;
     }
-    if (bd_parse_d (s, now, out, nsec, utc) == 0)
+    if (!num_day && bd_parse_d (s, now, out, nsec, utc) == 0)
         return 0;
     if (bd_parse_with_relative (s, now, out, nsec, utc) == 0)
         return 0;
@@ -1366,7 +1388,7 @@ bd_parse_date_rest (const char *s, const struct timespec *now,
     sp[o] = '\0';
     int rc = -1;
     if (changed)
-        rc = bd_parse_d (sp, now, out, nsec, utc) == 0
+        rc = (!num_day && bd_parse_d (sp, now, out, nsec, utc) == 0)
              || bd_parse_with_relative (sp, now, out, nsec, utc) == 0
              || bd_parse_reordered (sp, now, out, nsec, utc) == 0 ? 0 : -1;
     free (sp);

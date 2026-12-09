@@ -378,6 +378,17 @@
       "script": "export LC_ALL=C TZ=UTC\nfor i in 'first day' 'third day' 'third week' 'fifth month' 'eleventh minute' 'twelfth hour' 'third day ago' 'second day'; do date -d \"2024-01-10 12:00:00 $i\" '+%F %T'; done\ndate -d 'third day 2024-01-10 12:00:00' '+%F %T'",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r99-a1-001-ordinal-day-with-date",
+      "kind": "parity",
+      "purpose": "An ordinal day of the week next to an explicit calendar date is ignored with its ordinal (no weeks added, the number is not an hour); the time of day and other relative items still apply.",
+      "requires": [
+        "date"
+      ],
+      "script": "export LC_ALL=C TZ=UTC\nfor i in '2026-12-08 third friday' '2026-12-08 3 friday' '2026-12-08 fourth fri' '2026-12-08 2 friday' '2026-12-08 13 friday' 'third friday 2026-12-08' '3 friday 2026-12-08' 'Dec 8 2026 third friday' '2026-12-08 10:00 third friday' '2026-12-08 10:00 +0100 third friday' '2026-12-08 third friday +1 day' '2026-12-08 third friday 2 days ago'; do date -d \"$i\" '+%F %T'; done\ndate -d 'third friday ago' 2>/dev/null || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
