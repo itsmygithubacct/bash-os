@@ -411,7 +411,10 @@ bct_validate (const char *path, const char *label)
 {
     FILE *f = strcmp (path, "-") ? fopen (path, "r") : NULL;
     if (strcmp (path, "-") && !f) {
-        builtin_error ("open %s: %s", path, strerror (errno));
+        /* cron 3.0pl1 perror(filename): the path and the errno text, with
+           no program name and no "open" word. */
+        int err = errno;
+        fprintf (stderr, "%s: %s\n", path, strerror (err));
         return -1;
     }
     FILE *in = f ? f : stdin;
