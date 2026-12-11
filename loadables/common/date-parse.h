@@ -1529,6 +1529,75 @@ bd_normalize_day_items (const char *s, int *num_day)
 
 static int bd_parse_date_rest (const char *, const struct timespec *, time_t *, long *, int);
 
+/* One zone word at either end ("now UTC", "EST now", "friday UTC") is the
+   zone of the civil time the other words produce. A zone between words
+   ("3 UTC day") is not peeled. Two zone words are not peeled. */
+static int
+bd_edge_zone (const char *s, const struct timespec *now,
+              time_t *out, long *nsec, int utc)
+{
+    const char *wptr[64];
+    size_t wlen[64];
+    int n = 0, zone_at = -1, zones = 0;
+    const char *p = s;
+    long off = 0;
+
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        if (n == 64) return -1;
+        wptr[n] = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        wlen[n] = (size_t) (p - wptr[n]);
+        n++;
+    }
+    if (n < 2) return -1;
+    for (int i = 0; i < n; i++) {
+        char word[16];
+        long sec;
+        int pure = 1;
+        if (wlen[i] == 0 || wlen[i] >= sizeof word) continue;
+        for (size_t k = 0; k < wlen[i]; k++) {
+            if (!bd_is_alpha (wptr[i][k])) { pure = 0; break; }
+            word[k] = (char) (wptr[i][k] | 0x20);
+        }
+        if (!pure) continue;
+        word[wlen[i]] = '\0';
+        if (bd_zone_word (word, &sec) == 0) {
+            zones++;
+            zone_at = i;
+            off = sec;
+        }
+    }
+    if (zones != 1 || (zone_at != 0 && zone_at != n - 1)) return -1;
+    {
+        char *rest = malloc (strlen (s) + 1);
+        size_t o = 0;
+        struct tm tm;
+        time_t as_utc;
+        if (!rest) return -1;
+        for (int i = 0; i < n; i++) {
+            if (i == zone_at) continue;
+            if (o) rest[o++] = ' ';
+            memcpy (rest + o, wptr[i], wlen[i]);
+            o += wlen[i];
+        }
+        rest[o] = '\0';
+        if (!o || bd_parse_date_rest (rest, now, out, nsec, utc) != 0) {
+            free (rest);
+            return -1;
+        }
+        free (rest);
+        if (!(utc ? gmtime_r (out, &tm) : localtime_r (out, &tm))) return -1;
+        tm.tm_isdst = 0;
+        errno = 0;
+        as_utc = timegm (&tm);
+        if (as_utc == (time_t) -1 && errno != 0) return -1;
+        *out = as_utc - (time_t) off;
+    }
+    return 0;
+}
+
 static int
 bd_parse_date_rest (const char *s, const struct timespec *now,
                     time_t *out, long *nsec, int utc)
@@ -1541,6 +1610,8 @@ bd_parse_date_rest (const char *s, const struct timespec *now,
         return nrc;
     }
     if (!num_day && bd_parse_d (s, now, out, nsec, utc) == 0)
+        return 0;
+    if (bd_edge_zone (s, now, out, nsec, utc) == 0)
         return 0;
     if (bd_parse_with_relative (s, now, out, nsec, utc) == 0)
         return 0;
