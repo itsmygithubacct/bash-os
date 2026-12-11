@@ -3635,6 +3635,8 @@ bf_extension (const char *mime)
         { "application/x-7z-compressed", "7z/cb7" }, { "application/x-xz", "xz" },
         { "application/x-lzma", "lzma" },
         { "application/x-bzip2", "bz2" }, { "application/zstd", "zst" },
+        { "application/gzip", "gz/tgz/tpz/ipk/vbox-extpack/svgz/blend/dia/gnucash/rdata/xoj" },
+        { "application/x-compress", "Z" },
         { "text/rtf", "rtf" }
     };
     for (size_t i = 0; i < sizeof types / sizeof types[0]; i++)

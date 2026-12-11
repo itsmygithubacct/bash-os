@@ -79,6 +79,7 @@ check 'file text rules (mail, news, Python)' bash tests/file-mail-python-magic.s
 check 'file LZMA-alone streams' bash tests/file-lzma.sh out/bash
 check 'file names AMR, farbfeld, ORC, and Ruby (r100-a3-003)' bash tests/r100-a3-003.sh out/bash
 check 'file names glTF, Protracker, GPT, PlaySID, and SoundFont (r100-a3-004)' bash tests/r100-a3-004.sh out/bash
+check 'file --extension reports gz and Z (r100-a3-005)' bash tests/r100-a3-005.sh out/bash
 check 'bashproctitle shim command line (r76-a3-008)' bash tests/proctitle-check.sh out/bash
 check 'bashgettext and $"..." read a script catalog (r97-a5-004)' bash tests/gettext-catalog.sh out/bash
 check 'bashgettext and $"..." convert a catalog charset (r98-a5-005)' bash tests/gettext-charset.sh out/bash
