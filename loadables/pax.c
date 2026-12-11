@@ -970,7 +970,9 @@ out:
    when something was escaped. */
 /* The shell styles: NAME as is when a shell would take it so, else in
    single quotes ('\'' for a quote; "..." when a quote is the only
-   reason); the -escape styles write control characters as $'\n'. */
+   reason). The -escape styles write a run of control bytes as one
+   $'...' (\n, \ooo). A run at the end of the name closes that escape
+   with the final quote, so it does not gain an extra ''. */
 static char *tar_quote_shell(const char *name, int style){
     int always = style == BASHOS_QUOTE_SHELL_ALWAYS || style == BASHOS_QUOTE_SHELL_ESCAPE_ALWAYS;
     int esc = style == BASHOS_QUOTE_SHELL_ESCAPE || style == BASHOS_QUOTE_SHELL_ESCAPE_ALWAYS;
@@ -995,17 +997,22 @@ static char *tar_quote_shell(const char *name, int style){
         *w++ = '"'; memcpy(w, name, n); w += n; *w++ = '"'; *w = 0; return out;
     }
     *w++ = '\'';
+    /* pending: the current output is inside $'...' . The next ordinary
+       byte closes it and reopens the single quotes ('') . */
+    int pending = 0;
     for(size_t i = 0; i < n; i++){
         unsigned char c = (unsigned char)name[i];
-        if(c == '\''){ memcpy(w, "'\\''", 4); w += 4; continue; }
+        if(c == '\''){ memcpy(w, "'\\''", 4); w += 4; pending = 0; continue; }
         if(esc && ctl && (c < 0x20 || c == 0x7f)){
+            if(!pending){ memcpy(w, "'$'", 3); w += 3; pending = 1; }
             static const char letters[] = "\aa\bb\ff\nn\rr\tt\vv";
             const char *e = NULL;
             for(const char *l = letters; *l; l += 2) if((unsigned char)*l == c){ e = l + 1; break; }
-            if(e) w += sprintf(w, "'$'\\%c''", *e);
-            else w += sprintf(w, "'$'\\%03o''", c);
+            if(e) w += sprintf(w, "\\%c", *e);
+            else w += sprintf(w, "\\%03o", c);
             continue;
         }
+        if(pending){ memcpy(w, "''", 2); w += 2; pending = 0; }
         *w++ = (char)c;
     }
     *w++ = '\''; *w = 0;
