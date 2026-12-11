@@ -1,0 +1,7 @@
+#!/bin/sh
+# Dummy diff tool. Prints the two temporary files difftool hands it.
+printf 'MERGED %s\n' "$MERGED"
+printf 'LOCAL\n'
+cat "$1"
+printf 'REMOTE\n'
+cat "$2"

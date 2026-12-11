@@ -1,0 +1,7 @@
+# git-request-pull calls /usr/bin/perl by absolute path.
+# The base tag is the tools layer, not this image, so a rebuild does not stack.
+FROM bash-os:parity-bash-os-tools
+USER 0:0
+COPY --from=bash-os:parity-debian /usr/bin/perl /usr/bin/perl
+USER 2000:2000
+ENTRYPOINT ["/bin/bash-os", "--noprofile", "--norc"]

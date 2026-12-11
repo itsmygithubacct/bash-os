@@ -1,0 +1,20 @@
+From da1d0e52e348d8355aa65db8d07adc9305d526cb Mon Sep 17 00:00:00 2001
+From: Parity <parity@example.com>
+Date: Thu, 2 Jan 2020 03:04:05 +0000
+Subject: [PATCH] add hello
+
+---
+ file.txt | 1 +
+ 1 file changed, 1 insertion(+)
+ create mode 100644 file.txt
+
+diff --git a/file.txt b/file.txt
+new file mode 100644
+index 0000000..ce01362
+--- /dev/null
++++ b/file.txt
+@@ -0,0 +1 @@
++hello
+-- 
+2.47.3
+

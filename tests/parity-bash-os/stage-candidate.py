@@ -84,8 +84,13 @@ receipt = {'schema': 1, 'qualification': 'source build and catalog accounting; b
                                                       *(ROOT / 'patches').rglob('*'),
                                                       *(ROOT / 'loadables').rglob('*'),
                                                       *(ROOT / 'tests/parity-bash-os').rglob('*')]))
-                             if path.is_file() and '__pycache__' not in path.parts}}
+                             if path.is_file() and '__pycache__' not in path.parts
+                             and 'debian-tools/bin' not in path.as_posix()}}
 (IMAGE / 'usr/share/bash-os/build.json').write_text(json.dumps(receipt, indent=2)+'\n')
+tools = ROOT / 'tests/parity-bash-os/debian-tools'
+bindir = Path('/tmp/parity-debian-tools')
+subprocess.check_call(['bash', str(tools / 'build-binaries.sh'), str(bindir)])
+subprocess.check_call(['bash', str(tools / 'install.sh'), str(IMAGE), str(bindir)])
 # Source files can have a private checkout umask; runtime data must be readable.
 for path in IMAGE.rglob('*'):
     if not path.is_symlink():

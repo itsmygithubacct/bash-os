@@ -1,0 +1,13 @@
+# Command paths and external tools the Debian system scripts call.
+# /bin/bash-os stays the inventory-pinned binary.
+FROM bash-os:parity-bash-os
+USER 0:0
+COPY . /tmp/debian-tools/
+COPY --from=bash-os:parity-debian /usr/bin/getopt /usr/bin/getopt
+COPY --from=bash-os:parity-debian /usr/bin/bzip2 /usr/bin/bzip2
+COPY --from=bash-os:parity-debian /usr/bin/zdiff /usr/bin/zdiff
+COPY --from=bash-os:parity-debian /usr/lib/x86_64-linux-gnu/libbz2.so.1.0.4 /usr/lib/x86_64-linux-gnu/libbz2.so.1.0.4
+COPY --from=bash-os:parity-debian /usr/share/dpkg/sh/dpkg-error.sh /usr/share/dpkg/sh/dpkg-error.sh
+RUN ["/bin/bash-os", "--noprofile", "--norc", "-c", "/tmp/debian-tools/install.sh / /tmp/debian-tools/bin && rm -rf /tmp/debian-tools"]
+USER 2000:2000
+ENTRYPOINT ["/bin/bash-os", "--noprofile", "--norc"]
