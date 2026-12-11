@@ -356,16 +356,9 @@ static const bf_sig bf_table[] = {
     /* Audio / video */
     { 0, 4, M (".snd"),                 "Sun/NeXT audio data" },
     { 0, 3, M ("FLV"),                  "Macromedia Flash Video" },
-    /* SWF (Shockwave Flash) — 3-byte codec prefix + 1-byte version + 4-byte
-       LE length + codec-specific header byte at offset 8. file(1) splits by
-       prefix: FWS = uncompressed, CWS = zlib (0x78 at offset 8),
-       ZWS = LZMA (0x5d at offset 8). Three table entries are simpler than a
-       single-byte dispatch and stay within the existing magic-byte idiom;
-       the trailing version/length predicates only matter for upstream
-       file(1)'s stricter validity check — file labels by codec family. */
-    { 0, 3, M ("FWS"),                  "Macromedia Flash data" },
-    { 0, 3, M ("CWS"),                  "Macromedia Flash data (compressed)" },
-    { 0, 3, M ("ZWS"),                  "Macromedia Flash data (lzma compressed)" },
+    /* SWF (FWS/CWS/ZWS) is matched in bf_classify: a longer file must carry
+       a plausible version and length, so a sentence that merely begins
+       with those letters stays text. */
     { 0, 4, M ("\x00\x00\x01\xba"),     "MPEG sequence" },
     { 0, 4, M ("OggS"),                 "Ogg container" },
     { 0, 4, M ("fLaC"),                 "FLAC audio" },
@@ -401,11 +394,9 @@ static const bf_sig bf_table[] = {
        >= 5.40 returns "Sun raster image data" plus decoded dimensions;
        file emits the terse stem. The 4-byte magic is unambiguous. */
     { 0, 4, M ("\x59\xa6\x6a\x95"),     "Sun raster image data" },
-    /* Microsoft DirectDraw Surface (DDS) — GPU texture container. 4-byte
-       magic `DDS ` (0x44 0x44 0x53 0x20) at offset 0. Host file(1) >= 5.40
-       returns "Microsoft DirectDraw Surface (DDS): W x H"; file emits the
-       terse stem. */
-    { 0, 4, M ("DDS "),                 "Microsoft DirectDraw Surface" },
+    /* DirectDraw Surface is matched in bf_classify, and only when the
+       header size at offset 4 is 124. A sentence that starts with "DDS "
+       stays text. */
     /* Microsoft Windows shortcut (.lnk) — Shell Link Binary File Format. The
        first 20 bytes are the fixed header size 0x0000004C followed by the
        Shell Link CLSID {00021401-0000-0000-C000-000000000046}. Matching all
@@ -1014,6 +1005,25 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
         else
             snprintf (psid_buf, sizeof psid_buf, "PlaySID v2.2+ (AMIGA) sidtune");
         return psid_buf;
+    }
+    /* DDS: header size 124. Four bytes, or a sentence, are not a surface. */
+    if (n >= 8 && memcmp (probe, "DDS ", 4) == 0 && bf_le32 (probe + 4) == 124)
+        return "Microsoft DirectDraw Surface";
+    /* SWF: a 3- or 4-byte file keeps the codec name. A longer file needs a
+       version in 1..50 and a length that can hold the header. */
+    if (n >= 3 && (memcmp (probe, "FWS", 3) == 0 || memcmp (probe, "CWS", 3) == 0 ||
+                   memcmp (probe, "ZWS", 3) == 0)) {
+        int flash = n == 3 || n == 4;
+        if (!flash && n >= 8) {
+            unsigned ver = probe[3];
+            unsigned long len = bf_le32 (probe + 4);
+            flash = ver >= 1 && ver <= 50 && len >= 8 && len <= 0x10000000UL;
+        }
+        if (flash) {
+            if (probe[0] == 'C') return "Macromedia Flash data (compressed)";
+            if (probe[0] == 'Z') return "Macromedia Flash data (lzma compressed)";
+            return "Macromedia Flash data";
+        }
     }
 
     for (size_t i = 0; i < BF_NSIGS; i++) {
