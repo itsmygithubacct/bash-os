@@ -685,6 +685,13 @@ bf_be16 (const unsigned char *p)
     return ((unsigned int) p[0] << 8) | (unsigned int) p[1];
 }
 
+static unsigned long
+bf_le32 (const unsigned char *p)
+{
+    return (unsigned long) p[0] | ((unsigned long) p[1] << 8) |
+           ((unsigned long) p[2] << 16) | ((unsigned long) p[3] << 24);
+}
+
 static const char *
 bf_elf_desc (const unsigned char *p, size_t n)
 {
@@ -857,6 +864,8 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
         }
         if (memcmp (probe + 8, "WAVE", 4) == 0) return "WAVE audio";
         if (memcmp (probe + 8, "AVI ", 4) == 0) return "AVI video";
+        if (memcmp (probe + 8, "sfbk", 4) == 0)
+            return "RIFF (little-endian) data, SoundFont/Bank";
     }
 
     /* IFF FORM containers use a big-endian length and a form-type tag
@@ -967,6 +976,44 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
         else
             snprintf (farb_buf, sizeof farb_buf, "farbfeld image data,");
         return farb_buf;
+    }
+    if (n >= 8 && memcmp (probe, "glTF", 4) == 0) {
+        static char gltf_buf[96];
+        if (n >= 12)
+            snprintf (gltf_buf, sizeof gltf_buf, "glTF binary model, version %lu, length %lu bytes",
+                      bf_le32 (probe + 4), bf_le32 (probe + 8));
+        else
+            snprintf (gltf_buf, sizeof gltf_buf, "glTF binary model, version %lu", bf_le32 (probe + 4));
+        return gltf_buf;
+    }
+    if (n >= 8 && memcmp (probe, "EFI PART", 8) == 0) {
+        static char gpt_buf[224];
+        unsigned long rev = n >= 12 ? bf_le32 (probe + 8) : 0;
+        unsigned long long alt = 0;
+        if (n >= 40) {
+            alt = bf_le32 (probe + 32);
+            alt |= (unsigned long long) bf_le32 (probe + 36) << 32;
+        }
+        int used = snprintf (gpt_buf, sizeof gpt_buf,
+                             "GPT data structure (nonstandard: at LBA 0), version %u.%u, disk size: %llu sectors (sector size unknown)",
+                             (unsigned) (rev >> 16), (unsigned) (rev & 0xffff), alt + 1);
+        if (n >= 72 && used > 0 && (size_t) used < sizeof gpt_buf) {
+            const unsigned char *g = probe + 56;
+            snprintf (gpt_buf + used, sizeof gpt_buf - (size_t) used,
+                      ", GUID: %02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                      g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6],
+                      g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
+        }
+        return gpt_buf;
+    }
+    if (n >= 4 && memcmp (probe, "PSID", 4) == 0) {
+        static char psid_buf[80];
+        if (n >= 6 && bf_be16 (probe + 4))
+            snprintf (psid_buf, sizeof psid_buf, "PlaySID v2.2+ (AMIGA) sidtune w/ header v%u,",
+                      bf_be16 (probe + 4));
+        else
+            snprintf (psid_buf, sizeof psid_buf, "PlaySID v2.2+ (AMIGA) sidtune");
+        return psid_buf;
     }
 
     for (size_t i = 0; i < BF_NSIGS; i++) {
@@ -2049,13 +2096,6 @@ bf_text_soft (const unsigned char *p, size_t n, const bf_text *tx, char *out, si
     return d;
 }
 
-static unsigned long
-bf_le32 (const unsigned char *p)
-{
-    return (unsigned long) p[0] | ((unsigned long) p[1] << 8) |
-           ((unsigned long) p[2] << 16) | ((unsigned long) p[3] << 24);
-}
-
 #define BF_ADD(r, ...) do { size_t used_ = strlen ((r)->desc); \
     snprintf ((r)->desc + used_, sizeof (r)->desc - used_, __VA_ARGS__); } while (0)
 
@@ -2335,6 +2375,8 @@ static const struct { const char *prefix, *mime; } bf_mimes[] = {
     { "LZ4", "application/x-lz4" }, { "lzop", "application/x-lzop" },
     { "compress'd", "application/x-compress" }, { "Zip archive", "application/zip" },
     { "Apache ORC", "text/plain" }, { "farbfeld", "text/plain" },
+    { "PlaySID", "text/plain" }, { "GPT", "text/plain" },
+    { "RIFF (little-endian) data, SoundFont", "audio/x-sfbk" },
     { "7-zip", "application/x-7z-compressed" }, { "RAR archive", "application/x-rar" },
     { "POSIX tar", "application/x-tar" }, { "Debian binary package", "application/vnd.debian.binary-package" },
     { "ar archive", "application/x-archive" }, { "cpio", "application/x-cpio" },
@@ -3463,6 +3505,12 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         snprintf (r->desc, sizeof r->desc, "%s", desc);
         r->mime = "text/plain";
         r->charset = desc[22] == 'l' ? "utf-16le" : "utf-16be";
+        return;
+    }
+    if (!strcmp (desc, "data") && n >= 1084 && memcmp (buf + 1080, "M.K.", 4) == 0) {
+        snprintf (r->desc, sizeof r->desc, "4-channel Protracker module sound data");
+        r->mime = "audio/x-mod";
+        r->charset = "binary";
         return;
     }
     if (!strcmp (desc, "ASCII text") || !strcmp (desc, "UTF-8 text") || !strcmp (desc, "ISO-8859 text") ||
