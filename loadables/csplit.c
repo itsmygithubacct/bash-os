@@ -471,6 +471,13 @@ csplit_main (WORD_LIST *list)
        of the input as part of that skip and writes NO trailing chunk. This flag
        suppresses the leftover EMIT_CHUNK below for that case. */
     int skip_ate_remainder = 0;
+    /* The next regexp starts on the line after the previous match, not at
+       the split point. A % skip that lands on its match must not make the
+       following pattern emit an empty piece from that same line. */
+    long next_re = 1;
+    /* A regexp whose split is the last line, or past it, has already passed
+       every later line number. */
+    int regex_at_tail = 0;
 
     for (int pi = 0; pi < n_pat && !err; pi++) {
         cs_pat *cp = &pats[pi];
@@ -483,7 +490,7 @@ csplit_main (WORD_LIST *list)
            or "until it stops" for {*} (rep == -1). */
         long reps = (cp->repeat >= 0) ? (cp->repeat + 1) : -1;
         long applied = 0;
-        long search_from = cur;       /* 1-based line to begin a regex scan */
+        long search_from = next_re;   /* 1-based line to begin a regex scan */
         long interval_base = 0;       /* previous CS_LINENO target */
 
         for (;;) {
@@ -504,12 +511,13 @@ csplit_main (WORD_LIST *list)
                    overshoots is a hard error in GNU — it is NOT a graceful
                    stop. The error names the repetition number (= number of
                    repeats attempted, base not counted) when applied > 0. */
-                if (split < cur || split > nlines) {
+                if (regex_at_tail || split < cur || split > nlines) {
                     cs_err_out_of_range (cp->word, applied);
                     err = 1;
                     break;
                 }
                 matched = 1;
+                regex_at_tail = 0;
             } else {
                 /* CS_REGEX / CS_SKIP: scan forward from search_from. */
                 long m = 0;
@@ -536,14 +544,16 @@ csplit_main (WORD_LIST *list)
                     err = 1;
                     break;
                 }
-                /* Next scan starts after this match. */
+                /* Next scan starts after this match, including the next pattern. */
                 search_from = m + 1;
+                next_re = m + 1;
                 split = m + cp->offset;
                 if (split < cur || split > nlines + 1) {
                     cs_err_out_of_range (cp->word, applied);
                     err = 1;
                     break;
                 }
+                regex_at_tail = split >= nlines;
                 matched = 1;
             }
 
@@ -559,6 +569,9 @@ csplit_main (WORD_LIST *list)
                    line of what would be the next chunk) from the output. */
                 cur = suppress ? split + 1 : split;
             }
+            /* A line number's following regexp may still match the split line. */
+            if (cp->kind == CS_LINENO)
+                next_re = cur;
             applied++;
         }
     }
