@@ -339,6 +339,58 @@ bd_ordinal_word (const char *w, long *n)
     return 0;
 }
 
+/* HH:MM[:SS[.frac]] starting at the colon. P points at that colon.
+   Returns 0 and advances *pp, or -1. */
+static int
+bd_read_hms (const char **pp, int hour, int *hh, int *mm, int *ss, long *frac)
+{
+    const char *p = *pp;
+    int m = 0, md = 0, s = 0, sd = 0;
+    long nsec = 0;
+
+    if (hour < 0 || hour > 23 || *p != ':')
+        return -1;
+    p++;
+    while (*p >= '0' && *p <= '9') {
+        if (md >= 2)
+            return -1;
+        m = m * 10 + (*p++ - '0');
+        md++;
+    }
+    if (!md || m > 59)
+        return -1;
+    if (*p == ':') {
+        p++;
+        while (*p >= '0' && *p <= '9') {
+            if (sd >= 2)
+                return -1;
+            s = s * 10 + (*p++ - '0');
+            sd++;
+        }
+        if (!sd || s > 59)
+            return -1;
+        if (*p == '.') {
+            long scale = 100000000L;
+            p++;
+            if (*p < '0' || *p > '9')
+                return -1;
+            while (*p >= '0' && *p <= '9') {
+                if (scale) {
+                    nsec += (long) (*p - '0') * scale;
+                    scale /= 10;
+                }
+                p++;
+            }
+        }
+    }
+    *pp = p;
+    *hh = hour;
+    *mm = m;
+    *ss = s;
+    *frac = nsec;
+    return 0;
+}
+
 /* GNU relative items: "yesterday", "tomorrow", "today", "now",
    "[+-]N UNIT[s] [ago]", "ORDINAL UNIT" (next, last, this, first,
    third ... twelfth), and a day of the week with an optional ordinal.
@@ -346,8 +398,10 @@ bd_ordinal_word (const char *w, long *n)
    date written before them: day of week first, then years, months and
    days on the calendar, then hours, minutes and seconds as elapsed
    time.  A day of week without a date resets the time of day to
-   midnight, as GNU does.  Returns 0 and sets
-   *out/*nsec, or -1 when any word is not a relative item. */
+   midnight, as GNU does.  A clock time after those items
+   ("2026-12-10 +1 day 12:00:00") sets that time.  A signed number
+   after a clock is a zone and is left to the caller.  Returns 0 and
+   sets *out/*nsec, or -1 when any word is not a relative item. */
 static int
 bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
                    int dated, time_t *out, long *nsec)
@@ -367,6 +421,8 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
     long long day_ordinal = 0;
     int last_field = -1;
     long long last_amount = 0;
+    int have_clock = 0, clock_h = 0, clock_m = 0, clock_s = 0;
+    long clock_nsec = 0;
     const char *p = s;
 
     for (;;) {
@@ -389,6 +445,23 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
             }
             if (neg) amount = -amount;
             have_amount = 1;
+            /* "DATE +1 day 12:00:00": the clock is part of the relative
+               suffix. "12:00 +1 day" is a zone, and a relative phrase with
+               no absolute date keeps the old item parse, so both return -1. */
+            if (*p == ':') {
+                const char *q;
+                if (!dated || sign || have_clock || amount > 23)
+                    return -1;
+                if (bd_read_hms (&p, (int) amount, &clock_h, &clock_m, &clock_s, &clock_nsec) < 0)
+                    return -1;
+                q = bd_skip_space (p);
+                if ((*q == '+' || *q == '-') &&
+                    (q[1] == ' ' || q[1] == '\t' || (q[1] >= '0' && q[1] <= '9')))
+                    return -1;
+                have_clock = 1;
+                seen = 1;
+                continue;
+            }
             p = bd_skip_space (p);
         }
         while ((*p | 0x20) >= 'a' && (*p | 0x20) <= 'z') {
@@ -490,10 +563,17 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
     tm.tm_year += (int) rel[0];
     tm.tm_mon += (int) rel[1];
     tm.tm_mday += (int) rel[2];
+    /* The clock is applied after a weekday's midnight reset. */
+    if (have_clock) {
+        tm.tm_hour = clock_h;
+        tm.tm_min = clock_m;
+        tm.tm_sec = clock_s;
+        base_nsec = clock_nsec;
+    }
     /* For purely relative input GNU carries the reference clock's DST flag
        through the calendar adjustment. An explicit clock or weekday uses
        the rules at its destination. */
-    if (dated || day_number >= 0) tm.tm_isdst = -1;
+    if (dated || day_number >= 0 || have_clock) tm.tm_isdst = -1;
     {
         /* A relative day can land in a spring-forward gap. glibc mktime
            moves that clock forward; bash's mktime returns -1 and leaves
