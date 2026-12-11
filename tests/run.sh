@@ -300,6 +300,7 @@ check 'crontab -ri: SIGINT at the prompt cancels it and keeps the table' bash te
 check 'date parser preserves unit counts and local dates with zones' python3 tests/date-unit-zone.py out/bash
 check 'date relative phrase plus a zone keeps the clock (r100-a1-001)' bash tests/r100-a1-001.sh out/bash
 check 'date accepts now plus or minus an hour, then a zone (r100-a1-002)' bash tests/r100-a1-002.sh out/bash
+check 'date friday UTC uses the local calendar date (r100-a1-003)' bash tests/r100-a1-003.sh out/bash
 check 'date explicit date plus relative day and a clock (r100-a1-004)' bash tests/r100-a1-004.sh out/bash
 check 'date ignores an ordinal day of the week next to a calendar date (r99-a1-001)' bash tests/r99-a1-001.sh out/bash
 check 'date refuses two output formats (r99-a1-003)' bash tests/r99-a1-003.sh out/bash
