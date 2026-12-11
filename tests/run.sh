@@ -269,6 +269,7 @@ check 'tar -u does not append an archived directory again for its mtime (r99-a6-
 check 'tar --quoting-style=locale and clocale use the locale'"'"'s quotes, as GNU tar (r99-a6-018)' bash tests/r99-a6-018.sh out/bash
 check 'tar: shell-escape names of control bytes, pax numeric records as GNU, -tv directory slash (r99 tar-opts3 fix2)' bash tests/r99-tar-opts3-fix2.sh out/bash
 check 'tar --quoting-style=shell-escape keeps a run of control bytes in one quote (r100-a4-001)' bash tests/r100-a4-001.sh out/bash
+check 'tar skips a bad header after a member and lists the next one (r100-a4-003)' bash tests/r100-a4-003.sh out/bash
 check 'tar -g/-G/-N: unreadable entries and --warning=no-failed-read as GNU tar' bash tests/r98-tar-incr-failed-read.sh out/bash
 check 'pax -o names every keyword it takes in its usage error' bash tests/r98-pax-o-usage.sh out/bash
 check 'tar ustar keeps a link member with a long target cut, as GNU tar' bash tests/r98-tar-ustar-long-link.sh out/bash

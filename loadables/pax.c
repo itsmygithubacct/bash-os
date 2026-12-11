@@ -1874,7 +1874,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     struct pax_delayed_list dirs = {0};
     struct pax_dlink_list dlinks = {0};
     char *vname = NULL, *dotdot_prefix = NULL, *archived_heap = NULL;
-    int warned_slash = 0, headers = 0, entered_top = 0;
+    int warned_slash = 0, headers = 0, entered_top = 0, skipping = 0;
     pax_tar_words = options->tar_mode; pax_unexpected_eof = 0;
     tar_extract_clock(extract && options->tar_mode && !options->fresh_mtime);
     tar_list_numeric = options->tar_mode && options->numeric_owner;
@@ -1913,8 +1913,24 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(options->member_errors) ++*options->member_errors;
             rc=EXECUTION_FAILURE; break;
         }
-        if(!v7 && memcmp(h+257,"ustar",5)){ builtin_error("bad ustar magic"); rc=EXECUTION_FAILURE; break; }
-        if(!v7 && !hdr_checksum_ok(h)){ builtin_error("bad ustar header checksum"); rc=EXECUTION_FAILURE; break; }
+        if(!v7 && (memcmp(h+257,"ustar",5) || !hdr_checksum_ok(h))){
+            /* A later block that is not a header: GNU tar skips forward
+               ("Skipping to next header"), keeps reading, and fails.
+               One notice covers the bad blocks until the next real header.
+               A zero block does not start a new notice. */
+            if(options->tar_mode && headers){
+                if(!skipping){
+                    builtin_error("Skipping to next header");
+                    if(options->member_errors) ++*options->member_errors;
+                    rc = EXECUTION_FAILURE;
+                    skipping = 1;
+                }
+                continue;
+            }
+            if(memcmp(h+257,"ustar",5)){ builtin_error("bad ustar magic"); rc=EXECUTION_FAILURE; break; }
+            builtin_error("bad ustar header checksum"); rc=EXECUTION_FAILURE; break;
+        }
+        skipping = 0;
         headers++;
 
         char hdrname[257]; name_from_hdr(hdrname, h);
