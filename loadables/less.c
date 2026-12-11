@@ -3219,6 +3219,44 @@ bl_jump_off (const bl_less_opts *o, int rows)
     return (size_t) jl - 1;
 }
 
+/* Put file line HIT on the -j screen line (TL is 0-based). When that
+   line is closer to the start of the file than the screen line, the
+   rows above the file are tildes, as in less 668 (r100-a2-007). */
+static void
+bl_place_target (size_t *top, size_t *lead, size_t hit, size_t tl)
+{
+    if (hit >= tl)
+    {
+        *top = hit - tl;
+        *lead = 0;
+    }
+    else
+    {
+        *top = 0;
+        *lead = tl - hit;
+    }
+}
+
+/* The file line on the -j screen line. LEAD is the tilde rows above
+   TOP. With no tildes this is TOP + TL, as before. */
+static size_t
+bl_on_target (size_t top, size_t lead, size_t tl)
+{
+    return lead < top + tl ? top + tl - lead : top;
+}
+
+/* Tilde rows drawn before the first file line. One file row stays
+   when the target would otherwise fall off the page. */
+static int
+bl_lead_rows (size_t lead, int room, int have_lines)
+{
+    int n;
+    if (!lead || room < 1) return 0;
+    n = lead < (size_t) room ? (int) lead : room;
+    if (have_lines && n >= room) n = room - 1;
+    return n < 0 ? 0 : n;
+}
+
 /* Keys a lesskey source file rebinds: the key less acts as instead, or
    -1 for one that does nothing (a4-136). */
 static int bl_keymap[128];
@@ -3825,6 +3863,7 @@ typedef struct {
     const bl_less_opts *o;
     size_t top, shown, hdr, count;
     int rows, cols, reverse, prompt_row;
+    size_t lead;
 } bl_inc_ctx;
 
 static void
@@ -3832,7 +3871,7 @@ bl_incsearch (const char *pat, void *arg)
 {
     bl_inc_ctx *c = arg;
     const bl_less_opts *o = c->o;
-    size_t top = c->top, hit = SIZE_MAX;
+    size_t top = c->top, lead = c->lead, hit = SIZE_MAX;
     int scol = o->status_col ? o->status_col_width : 0;
     int body_cols = c->cols > scol + 1 ? c->cols - scol : c->cols;
     int keep, multi, more;
@@ -3841,12 +3880,18 @@ bl_incsearch (const char *pat, void *arg)
     if (*pat && !keep)
     {
         size_t h, tl = bl_jump_off (o, c->rows);
-        if (bl_search (c->ls, o, pat, c->reverse, 0, c->top, c->shown, c->top + tl, c->count, &h))
-            top = h > tl ? h - tl : 0, hit = h;
+        if (bl_search (c->ls, o, pat, c->reverse, 0, c->top, c->shown,
+                       bl_on_target (c->top, c->lead, tl), c->count, &h))
+            bl_place_target (&top, &lead, h, tl), hit = h;
     }
-    if (c->hdr && top < o->header_start + c->hdr) top = o->header_start + c->hdr;
+    if (c->hdr && !lead && top < o->header_start + c->hdr) top = o->header_start + c->hdr;
     c->top = top;
-    c->shown = bl_page_lines (c->ls, top, c->rows - (int) c->hdr, o, body_cols);
+    c->lead = lead;
+    int body = c->rows - (int) c->hdr;
+    if (body < 1) body = 1;
+    int lead_rows = bl_lead_rows (lead, body, c->ls->n > 0);
+    int room = body - lead_rows;
+    c->shown = room > 0 ? bl_page_lines (c->ls, top, room, o, body_cols) : 0;
     int used = 0;
     bl_write (STDOUT_FILENO, "\033[H\033[J");
     bl_hl_pat = hit != SIZE_MAX && o->hilite != 'G' ? pat : NULL;
@@ -3855,7 +3900,13 @@ bl_incsearch (const char *pat, void *arg)
     for (int pass = 0; pass < 2; pass++)
     {
         size_t from = pass ? top : o->header_start;
-        size_t cnt = pass ? bl_page_lines (c->ls, top, c->rows - (int) c->hdr, o, body_cols) : c->hdr;
+        size_t cnt = pass ? c->shown : c->hdr;
+        if (pass && lead_rows)
+            for (int i = 0; i < lead_rows; i++)
+            {
+                puts (o->no_tilde ? "" : "~");
+                used++;
+            }
         for (size_t r = 0; r < cnt && from + r < c->ls->n; r++)
         {
             if (scol) printf ("%*s", scol, "");
@@ -4098,12 +4149,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         }
     }
 
-    size_t top = 0, marks[26];
+    size_t top = 0, lead = 0, marks[26];
     for (int m = 0; m < 26; ++m) marks[m] = SIZE_MAX;
     unsigned char mark_bottom[26] = { 0 };   /* set with M: shown at the bottom */
     /* '' goes back to where the last large movement (g, G, %, a mark,
        a search, a tag) started; the start of the file before any. */
-    size_t prev_top = 0;
+    size_t prev_top = 0, prev_lead = 0;
     const char *notice = NULL, *notice_next = NULL;
     int reopened = 0;
     char info[512];
@@ -4168,13 +4219,13 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         last_pat[sizeof last_pat - 1] = '\0';
         size_t hit, tl = bl_jump_off (o, rows);
         if (bl_find (ls, last_pat, top, 0, &hit, o->icase))
-            top = hit > tl ? hit - tl : 0, found = hit, seek_match = 1;
+            bl_place_target (&top, &lead, hit, tl), found = hit, seek_match = 1;
     }
     if (o->tag_pat || o->tag_line > 0)
     {
         /* The line a tag names, on the jump target line (-j). */
         size_t hit = bl_tag_line (ls, o), tl = bl_jump_off (o, rows);
-        if (hit != SIZE_MAX) top = hit > tl ? hit - tl : 0;
+        if (hit != SIZE_MAX) bl_place_target (&top, &lead, hit, tl);
         free (o->tag_pat);
         o->tag_pat = NULL;
         o->tag_line = 0;
@@ -4187,7 +4238,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         last_reverse = o->carry_rev;
         last_multi = 1;
         size_t hit = o->carry_line - 1, tl = bl_jump_off (o, rows);
-        if (hit < ls->n) top = hit > tl ? hit - tl : 0, found = hit, seek_match = 1;
+        if (hit < ls->n) bl_place_target (&top, &lead, hit, tl), found = hit, seek_match = 1;
         o->carry_line = 0;
     }
     if (bl_dumb)
@@ -4241,7 +4292,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             rows = new_rows > 0 ? new_rows : rows;
             cols = bl_term_cols ();
             if (ls->n && top >= ls->n)
-                top = ls->n - 1;
+                top = ls->n - 1, lead = 0;
             bl_resize_seen = 0;
         }
         bl_pending_cols = cols;
@@ -4261,7 +4312,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (hdr >= (size_t) rows) hdr = rows > 1 ? (size_t) rows - 1 : 0;
         /* --header=L,C,N: the header is lines N..N+L-1, and the page
            below it starts after them (r93-a2-001). */
-        if (hdr && top < hstart + hdr) top = hstart + hdr;
+        if (hdr && !lead && top < hstart + hdr) top = hstart + hdr;
         /* Without -c the first page scrolls up from the bottom, so with -X
            what was on the terminal stays in its scrollback (a4-091). */
         if (first_paint && !o->clear_screen && o->no_init)
@@ -4286,10 +4337,22 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         bl_hl_pat = last_pat[0] && !hl_off && o->hilite != 'G' ? last_pat : NULL;
         bl_hl_icase = o->icase;
         bl_hl_line = o->hilite == 'g' ? found : SIZE_MAX;
+        int body_room = rows - (int) hdr;
+        if (body_room < 1) body_room = 1;
+        int lead_rows = bl_lead_rows (lead, body_room, ls->n > 0);
         for (int pass = 0; pass < 2; pass++)
         {
             size_t from = pass ? top : hstart;
-            size_t cnt = pass ? bl_page_lines (ls, top, rows - (int) hdr, o, body_cols) : hdr;
+            int room = pass ? body_room - lead_rows : (int) hdr;
+            size_t cnt = !pass ? hdr : room > 0 ? bl_page_lines (ls, top, room, o, body_cols) : 0;
+            if (pass && lead_rows)
+                for (int i = 0; i < lead_rows; i++)
+                {
+                    /* Same mark as the rows past the end of the file.
+                       -~ leaves the row blank (r100-a2-007). */
+                    puts (o->no_tilde ? "" : "~");
+                    used++;
+                }
             for (size_t r = 0; r < cnt; r++)
             {
                 size_t i = from + r;
@@ -4376,8 +4439,10 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             pc.plines = pc.lines + 1;
         pc.lines_known = input_whole && (!manual[0] || end_known);
         pc.page = rows > (int) hdr ? (size_t) rows - hdr : 0;
-        /* %lm: the line in the middle of the screen (r77-a2-012). */
-        size_t mid = top + (size_t) (rows - 1) / 2;
+        /* %lm: the line in the middle of the screen (r77-a2-012).
+           Rows above the file (-j) are not file lines. */
+        size_t midrow = (size_t) (rows - 1) / 2;
+        size_t mid = midrow >= lead ? top + midrow - lead : top;
         pc.middle = ls->n ? (mid < ls->n ? mid : ls->n - 1) + 1 : 0;
         /* With --header, less 668 counts the top and middle lines from
            the screen's first row, the header rows taken off the line
@@ -4495,6 +4560,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (arrived && !bl_intr && !bl_resize_seen) continue;
         if (grew) {
             top = bl_end_top (ls, rows, o, cols);
+            lead = 0;
             if (follow_match && last_pat[0])
                 /* ESC-F: the first new line that matches the last search
                    ends F with a bell, at the bottom of the screen
@@ -4503,6 +4569,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     if (bl_search_match (file->v[i], last_pat, o->icase))
                     {
                         top = i + 1 > (size_t) rows ? i + 1 - (size_t) rows : 0;
+                        lead = 0;
                         if (top > bl_end_top (ls, rows, o, cols)) top = bl_end_top (ls, rows, o, cols);
                         follow = follow_match = 0;
                         found = i;
@@ -4724,7 +4791,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 stream = streamp ? *streamp : NULL;
                 if (ls == &filtered && bl_filter (&filtered, file, filter_pat, o->icase) != 0)
                     ls = file;
-                if (top >= ls->n) top = bl_end_top (ls, rows, o, cols);
+                if (top >= ls->n) top = bl_end_top (ls, rows, o, cols), lead = 0;
                 if (found != SIZE_MAX && found >= ls->n) found = SIZE_MAX;
             }
             continue;
@@ -4803,20 +4870,33 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int windowed = c == ' ' || c == 'f' || c == 6 || c == 22 || c == 'z'
                         || c == 'b' || c == 'w' || c == 2;
             /* A page still waiting for input moves on a whole page. */
+            int page_from_shown = 0;
             if (c == ' ' || c == 'f' || c == 6 || c == 22 || c == 'z')
-                step = waiting && rows > (int) hdr ? (size_t) rows - hdr : shown ? shown : 1;
+            {
+                if (waiting && rows > (int) hdr)
+                    step = (size_t) rows - hdr;
+                else if (shown)
+                    step = shown, page_from_shown = 1;
+                else
+                    step = 1;
+            }
             if (c == 'b' || c == 'w' || c == 2) step = rows;
             /* A negative N larger than the screen moves nothing, as in 668. */
-            if (windowed && window) step = wsize > 0 ? (size_t) wsize : 0;
+            if (windowed && window) step = wsize > 0 ? (size_t) wsize : 0, page_from_shown = 0;
             if (c == 'd' || c == 4 || c == 'u' || c == 21) {
                 if (numbered && count && count <= INT_MAX) half = (int)count;
                 step = half;
             }
-            if (numbered) step = count;
+            if (numbered) step = count, page_from_shown = 0;
+            /* A full page is the file lines on screen plus the tilde
+               rows -j drew above the file. A count or -z window is
+               already a distance in screen lines (r100-a2-007). */
+            size_t move = step;
+            if (forward && page_from_shown && lead) move += lead;
             if (forward && bl_pending_fd >= 0 && ls == file)
             {
                 /* Wait for the destination, then draw whatever follows it. */
-                size_t target = step >= SIZE_MAX - top ? SIZE_MAX : top + step + 1;
+                size_t target = move >= SIZE_MAX - top ? SIZE_MAX : top + move + 1;
                 if (bl_fill (file, target) < 0) { change_file = -1; break; }
                 if (bl_pending_cut) bl_pending_cut = 0, input_open = 0;
                 if (bl_intr) { bl_intr = 0; bl_intr_hits++; }
@@ -4826,49 +4906,76 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (!forward) top = step > top ? 0 : top - step;
             else if (force)
             {
-                if (top < last) top += step > last - top ? last - top : step;
+                if (move <= lead) lead -= move;
+                else
+                {
+                    size_t adv = move - lead;
+                    lead = 0;
+                    if (top < last) top += adv > last - top ? last - top : adv;
+                }
             }
-            else if (!at_end && top < last) {
+            else if (!at_end && (lead || top < last)) {
                 /* As in less 668, moving forward stops at the last full
                    page and does nothing once the end is on the screen;
-                   only -c repaints a whole window past it (r76-a2-004). */
+                   only -c repaints a whole window past it (r76-a2-004).
+                   Backing up does not add tilde rows; a forward move
+                   spends the ones -j already drew. */
                 size_t end_top = bl_end_top (ls, rows - (int) hdr, o, cols);
                 size_t before = top;
-                top += step > last - top ? last - top : step;
-                if ((!o->clear_screen || step < (size_t) rows) && top > end_top)
-                    top = end_top > before ? end_top : before;
+                size_t adv = move;
+                if (adv <= lead) { lead -= adv; adv = 0; }
+                else { adv -= lead; lead = 0; }
+                if (adv && top < last)
+                {
+                    top += adv > last - top ? last - top : adv;
+                    if ((!o->clear_screen || move < (size_t) rows) && top > end_top)
+                        top = end_top > before ? end_top : before;
+                }
             }
         }
         else if (c == 'g' || c == '<' || c == 'G' || c == '>') {
             prev_top = top;
-            if (numbered) top = count && count <= ls->n ? count - 1 : count ? last : 0;
-            else top = (c == 'G' || c == '>') ? bl_end_top (ls, rows - (int) hdr, o, cols) : 0;
-            /* Line N goes on the target line (-j), as in less 668 (r93-a2-008). */
-            size_t tl = numbered ? bl_jump_off (o, rows) : 0;
-            top = top > tl ? top - tl : 0;
+            prev_lead = lead;
+            if (numbered && count)
+            {
+                /* Line N goes on the target line (-j), as in less 668 (r93-a2-008). */
+                size_t hit = count <= ls->n ? count - 1 : last;
+                bl_place_target (&top, &lead, hit, bl_jump_off (o, rows));
+            }
+            else
+            {
+                top = (c == 'G' || c == '>') ? bl_end_top (ls, rows - (int) hdr, o, cols) : 0;
+                lead = 0;
+            }
         }
         else if (c == '%' || c == 'p') {
             size_t total = bl_bytes (ls, ls->n);
             size_t target = (size_t)((long double)total * (count > 100 ? 100 : count) / 100);
-            size_t pos = 0;
+            size_t pos = 0, hit;
             prev_top = top;
-            for (top = 0; top < last && pos + ls->len[top] <= target; ++top) pos += ls->len[top];
-            size_t tl = bl_jump_off (o, rows);   /* on the target line (r93-a2-008) */
-            top = top > tl ? top - tl : 0;
+            prev_lead = lead;
+            for (hit = 0; hit < last && pos + ls->len[hit] <= target; ++hit) pos += ls->len[hit];
+            /* The line at that position goes on the target line (r93-a2-008). */
+            bl_place_target (&top, &lead, hit, bl_jump_off (o, rows));
         }
         else if (c == 'm' || c == 'M' || c == '\'') {
             int key = bl_less_key (tty), mark = key - 'a';
             if (c == '\'' && key == '\'') {
                 /* '' swaps with the last position, so it toggles. */
                 size_t back = prev_top < ls->n ? prev_top : last;
+                size_t back_lead = prev_top < ls->n ? prev_lead : 0;
                 prev_top = top;
+                prev_lead = lead;
                 top = back;
+                lead = back_lead;
             }
             else if (c == '\'' && (key == '^' || key == '$')) {
                 /* '^ and '$ go to the start and the end of the file, as
                    in less 668 (r94-a2-004). */
                 prev_top = top;
+                prev_lead = lead;
                 top = key == '^' ? 0 : bl_end_top (ls, rows - (int) hdr, o, cols);
+                lead = 0;
             }
             else if (mark >= 0 && mark < 26) {
                 /* M marks the bottom line, and going to its mark puts that
@@ -4878,7 +4985,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 else if (c == 'm') marks[mark] = top, mark_bottom[mark] = 0;
                 else if (marks[mark] <= last)
                 {
-                    prev_top = top, top = marks[mark];
+                    prev_top = top, prev_lead = lead, top = marks[mark], lead = 0;
                     if (mark_bottom[mark]) top = top + 1 > body ? top + 1 - body : 0;
                 }
                 /* The file and offset, kept for the history file. */
@@ -4915,7 +5022,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 snprintf (info, sizeof info, "%s  (press RETURN)", err);
                 notice = info;
             }
-            else top = !brac_fwd ? hit : hit + 1 > body ? hit + 1 - body : 0;
+            else top = !brac_fwd ? hit : hit + 1 > body ? hit + 1 - body : 0, lead = 0;
         }
         else if (c == '=' && o->prompt_eq) {
             /* -P= gave the message (r77-a2-003). */
@@ -4925,7 +5032,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             notice = info;
         }
         else if (c == '=')
-            notice = bl_file_info (info, sizeof info, ls, top, rows, name, files, o, input_whole);
+            notice = bl_file_info (info, sizeof info, ls, top,
+                                   lead && (size_t) rows > lead ? rows - (int) lead : rows,
+                                   name, files, o, input_whole);
         else if (c == 0x0f) {
             /* OSC 8 hyperlinks, as in less 668 (r93-a2-014): ^O^N (^On)
                and ^O^P (^Op) select the N-th next and previous link, from
@@ -4949,7 +5058,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 osc_line = at;
                 osc_ord = at_ord;
                 prev_top = top;
-                top = at > tl ? at - tl : 0;
+                prev_lead = lead;
+                bl_place_target (&top, &lead, at, tl);
                 const char *uri;
                 size_t ulen;
                 bl_osc8_link (ls->v[at], ls->len[at], at_ord, &uri, &ulen, NULL, NULL);
@@ -4966,7 +5076,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             }
             if (k != 0x0f)
             {
-                top = osc_line > tl ? osc_line - tl : 0;
+                bl_place_target (&top, &lead, osc_line, tl);
                 continue;
             }
             const char *u;
@@ -4995,7 +5105,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                                 osc_line = i;
                                 osc_ord = j;
                                 prev_top = top;
-                                top = i > tl ? i - tl : 0;
+                                prev_lead = lead;
+                                bl_place_target (&top, &lead, i, tl);
                                 done = 1;
                                 break;
                             }
@@ -5140,7 +5251,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 top = 0;
                 while (top < ls->n && BL_FILE_LINE (ls, top) < at) top++;
                 if (top >= ls->n) top = bl_end_top (ls, rows, o, cols);
+                lead = 0;
                 prev_top = top;
+                prev_lead = 0;
                 osc_line = SIZE_MAX;
                 for (int m = 0; m < 26; ++m) marks[m] = SIZE_MAX;
             }
@@ -5148,6 +5261,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         else if (c == 'F' && stream) {
             ls = file;
             top = bl_end_top (ls, rows, o, cols);
+            lead = 0;
             follow = 1;
         }
         else if (c == '+') {
@@ -5167,7 +5281,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int next = files->index;
             if (sub == 'q' || sub == 'Q') break;
             if (sub == 'f') {
-                notice = bl_file_info (info, sizeof info, ls, top, rows, name, files, o, input_whole);
+                notice = bl_file_info (info, sizeof info, ls, top,
+                                   lead && (size_t) rows > lead ? rows - (int) lead : rows,
+                                   name, files, o, input_whole);
                 continue;
             }
             if (sub == 't') {
@@ -5214,7 +5330,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 {
                     size_t hit = bl_tag_line (ls, o), tl = bl_jump_off (o, rows);
                     if (hit != SIZE_MAX)
-                        prev_top = top, top = hit > tl ? hit - tl : 0, found = SIZE_MAX, first_prompt = 1;
+                        prev_top = top, prev_lead = lead, bl_place_target (&top, &lead, hit, tl),
+                        found = SIZE_MAX, first_prompt = 1;
                     else notice = "Tag not found  (press RETURN)";
                     free (o->tag_pat);
                     o->tag_pat = NULL;
@@ -5402,7 +5519,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 stream = streamp ? *streamp : NULL;
                 if (ls == &filtered && bl_filter (&filtered, file, filter_pat, o->icase) != 0)
                     ls = file;
-                if (top >= ls->n) top = bl_end_top (ls, rows, o, cols);
+                if (top >= ls->n) top = bl_end_top (ls, rows, o, cols), lead = 0;
                 if (found != SIZE_MAX && found >= ls->n) found = SIZE_MAX;
                 first_prompt = 1;
             }
@@ -5410,9 +5527,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         else if (c == '/' || c == '?')
         {
             char pat[128];
-            size_t before = top;
+            size_t before = top, before_lead = lead;
             bl_inc_ctx inc = { ls, o, top, shown, hdr, numbered ? count : 1,
-                               rows, cols, c == '?', prompt_row };
+                               rows, cols, c == '?', prompt_row, lead };
             if (o->incsearch)
             {
                 bl_edit_hook = bl_incsearch;
@@ -5421,8 +5538,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int pr = bl_prompt_edit (tty, c == '/' ? "/" : "?", pat, sizeof pat, 1);
             bl_edit_hook = NULL;
             bl_edit_hook_arg = NULL;
-            if (o->incsearch && inc.top != top)
-                top = inc.top, shown = inc.shown;
+            if (o->incsearch && (inc.top != top || inc.lead != lead))
+                top = inc.top, shown = inc.shown, lead = inc.lead;
             /* An empty pattern repeats the last one (a4-113), starting
                after the target line as n does. */
             int keep = 0, multi = 0, more = 0;
@@ -5460,7 +5577,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 /* ^F searching back starts at the last line. */
                 int wraps = repeat ? last_wrap : (more & BL_SRCH_WRAP) != 0;
                 if (bl_fill_search (file, o, bare, c == '?', wraps, more & BL_SRCH_FIRST, repeat,
-                                    top, shown, top + bl_jump_off (o, rows), numbered ? count : 1,
+                                    top, shown, bl_on_target (top, lead, bl_jump_off (o, rows)), numbered ? count : 1,
                                     &input_open) < 0)
                     { change_file = -1; break; }
                 if (bl_pending_cut) bl_pending_cut = 0, input_open = 0;
@@ -5484,7 +5601,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 int other, wrapped = 0, start_file = last_reverse ? files->count - 1 : 0;
                 /* ^K: the matches are highlighted where the page is. */
                 if (keep)
-                    found = SIZE_MAX, hl_off = 0, top = before;
+                    found = SIZE_MAX, hl_off = 0, top = before, lead = before_lead;
                 else if ((more & BL_SRCH_FIRST) && files->count > 1 && files->index != start_file)
                 {
                     /* ^F in a later file: the search begins at the first
@@ -5504,10 +5621,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 else if ((more & BL_SRCH_FIRST)
                          ? bl_find_count (ls, o, last_pat, last_reverse && ls->n ? ls->n - 1 : 0,
                                           last_reverse, numbered ? count : 1, &hit)
-                         : bl_search_wrap (ls, o, last_pat, last_reverse, repeat, top, shown, top + tl,
+                         : bl_search_wrap (ls, o, last_pat, last_reverse, repeat, top, shown,
+                                           bl_on_target (top, lead, tl),
                                            numbered ? count : 1, &hit, last_wrap, &wrapped))
                 {
-                    top = hit > tl ? hit - tl : 0, found = hit, seek_match = 1, hl_off = 0, prev_top = before;
+                    bl_place_target (&top, &lead, hit, tl);
+                    found = hit, seek_match = 1, hl_off = 0, prev_top = before, prev_lead = before_lead;
                     if (wrapped)
                         notice = last_reverse ? "Search hit top; continuing at bottom  (press RETURN)"
                                               : "Search hit bottom; continuing at top  (press RETURN)";
@@ -5527,7 +5646,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         {
             int rev = (c == 'N') ? !last_reverse : last_reverse;
             size_t hit = top, tl = bl_jump_off (o, rows);
-            size_t at = found != SIZE_MAX && found >= top && found <= top + tl ? found : top + tl;
+            size_t target_line = bl_on_target (top, lead, tl);
+            size_t at = found != SIZE_MAX && found >= top && found <= target_line ? found : target_line;
             if (ls == file && bl_fill_search (file, o, last_pat, rev, last_wrap, 0, 1, top, shown, at,
                                               numbered ? count : 1, &input_open) < 0)
                 { change_file = -1; break; }
@@ -5542,7 +5662,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (bl_search_wrap (ls, o, last_pat, rev, 1, top, shown, at,
                                 numbered ? count : 1, &hit, last_wrap, &wrapped))
             {
-                prev_top = top, top = hit > tl ? hit - tl : 0, found = hit, seek_match = 1, hl_off = 0;
+                prev_top = top, prev_lead = lead, bl_place_target (&top, &lead, hit, tl);
+                found = hit, seek_match = 1, hl_off = 0;
                 if (wrapped)
                     notice = rev ? "Search hit top; continuing at bottom  (press RETURN)"
                                  : "Search hit bottom; continuing at top  (press RETURN)";

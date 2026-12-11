@@ -11,7 +11,8 @@ a missing file (r92-a2-009), a -S match shifted into view
 (r92-a2-008), -F on a binary file (r92-a2-013), LESS_LINES
 and LESS_COLUMNS (r92-a2-015), binary lesskey files (r92-a2-016);
 ^W and --search-options=W (r93-a2-005), ^F (r93-a2-006),
-ESC-n and ESC-N (r93-a2-007), -j with g and % (r93-a2-008), bracket
+ESC-n and ESC-N (r93-a2-007), -j with g and % (r93-a2-008), -j near
+the start of the file (r100-a2-007), bracket
 matching (r93-a2-012), M (r93-a2-013), +CMD and ++CMD
 (r93-a2-019); --show-preproc-errors (r93-a2-004), % and # in !
 commands (r93-a2-010), lesskey #line-edit (r93-a2-011), OSC 8 link
@@ -536,6 +537,15 @@ class LessSessionCommands(unittest.TestCase):
 
     def test_jump_target_end_unchanged(self):
         self.assertEqual(self.pos(["G"], "less -j4 big.txt"), "big.txt lines 54-60/60")
+
+    # r100-a2-007: a numbered line near the start is placed on the -j
+    # line, so = counts the file lines under the tilde rows. An unnumbered
+    # g, and 0g, stay at the top of the file.
+    def test_jump_target_near_start(self):
+        self.assertEqual(self.pos(["1g"], "less -j4 big.txt"), "big.txt lines 1-4/60")
+        self.assertEqual(self.pos(["2g"], "less -j4 big.txt"), "big.txt lines 1-5/60")
+        self.assertEqual(self.pos(["g"], "less -j4 big.txt"), "big.txt lines 1-7/60")
+        self.assertEqual(self.pos(["0g"], "less -j4 big.txt"), "big.txt lines 1-7/60")
 
     # r93-a2-012: { ( [ and ESC-^F go to the matching bracket of one in
     # the top line, onto the bottom line; } ) ] and ESC-^B go back.
