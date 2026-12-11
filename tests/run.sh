@@ -77,6 +77,7 @@ check 'file MPEG audio and AAC ADTS streams' bash tests/file-mpeg-audio.sh out/b
 check 'file FLAC and Ogg Vorbis stream fields' bash tests/file-flac-ogg.sh out/bash
 check 'file text rules (mail, news, Python)' bash tests/file-mail-python-magic.sh out/bash
 check 'file LZMA-alone streams' bash tests/file-lzma.sh out/bash
+check 'file names AMR, farbfeld, ORC, and Ruby (r100-a3-003)' bash tests/r100-a3-003.sh out/bash
 check 'bashproctitle shim command line (r76-a3-008)' bash tests/proctitle-check.sh out/bash
 check 'bashgettext and $"..." read a script catalog (r97-a5-004)' bash tests/gettext-catalog.sh out/bash
 check 'bashgettext and $"..." convert a catalog charset (r98-a5-005)' bash tests/gettext-charset.sh out/bash

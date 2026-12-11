@@ -258,7 +258,7 @@ static const bf_sig bf_table[] = {
     { 0, 8, M ("\x00\xff\xff\xff\xff\xff\xff\x00"), "EDID data" },
     { 0, 4, M ("PAR1"),                  "Apache Parquet" },
     { 0, 4, M ("Obj\x01"),               "Apache Avro version 1" },
-    { 0, 4, M ("ORC\x01"),               "Apache ORC" },
+    { 0, 3, M ("ORC"),                  "Apache ORC" },
     /* NetCDF classic — Unidata network Common Data Form, classic (pre-HDF5)
        container. 4-byte magic `CDF\x01` (v1) / `CDF\x02` (64-bit offset) at
        offset 0. Host file(1) >= 5.40 returns "NetCDF Data Format data";
@@ -956,6 +956,18 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
     if (n >= 91 && memcmp (probe, "SIMPLE  =", 9) == 0 &&
         probe[89] == 0x20 && probe[90] == 0x20)
         return "FITS image data";
+
+    if (n >= 8 && memcmp (probe, "farbfeld", 8) == 0) {
+        static char farb_buf[64];
+        if (n >= 16)
+            snprintf (farb_buf, sizeof farb_buf, "farbfeld image data, %lux%lu",
+                      bf_be32 (probe + 8), bf_be32 (probe + 12));
+        else if (n >= 12)
+            snprintf (farb_buf, sizeof farb_buf, "farbfeld image data, %lu", bf_be32 (probe + 8));
+        else
+            snprintf (farb_buf, sizeof farb_buf, "farbfeld image data,");
+        return farb_buf;
+    }
 
     for (size_t i = 0; i < BF_NSIGS; i++) {
         const bf_sig *s = &bf_table[i];
@@ -1998,6 +2010,12 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         *mime = "text/x-fortran";
         return snprintf (out, cap, "FORTRAN program text"), out;
     }
+    /* A class, module or def, and an end on its own line. */
+    if (bf_tm_regex (b, n, 0, 0, 57, "^[ \t]*(class|module|def)[ \t]+[A-Za-z_]", NULL) &&
+        bf_tm_regex (b, n, 0, 0, 58, "^[ \t]*end[ \t]*$", NULL)) {
+        *mime = "text/x-ruby";
+        return snprintf (out, cap, "Ruby script text"), out;
+    }
     *mime = NULL;
     return NULL;
 }
@@ -2316,6 +2334,7 @@ static const struct { const char *prefix, *mime; } bf_mimes[] = {
     { "bzip2", "application/x-bzip2" }, { "lzip", "application/x-lzip" },
     { "LZ4", "application/x-lz4" }, { "lzop", "application/x-lzop" },
     { "compress'd", "application/x-compress" }, { "Zip archive", "application/zip" },
+    { "Apache ORC", "text/plain" }, { "farbfeld", "text/plain" },
     { "7-zip", "application/x-7z-compressed" }, { "RAR archive", "application/x-rar" },
     { "POSIX tar", "application/x-tar" }, { "Debian binary package", "application/vnd.debian.binary-package" },
     { "ar archive", "application/x-archive" }, { "cpio", "application/x-cpio" },
@@ -3400,6 +3419,14 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         snprintf (r->desc, sizeof r->desc, "batched news, %s text%s", tx.name, tx.notes);
         r->mime = "message/rfc822";
         r->charset = tx.charset;
+        return;
+    }
+    if (n >= 5 && memcmp (buf, "#!AMR", 5) == 0) {
+        int wb = n >= 8 && memcmp (buf, "#!AMR-WB", 8) == 0;
+        snprintf (r->desc, sizeof r->desc, "Adaptive Multi-Rate Codec (%s)",
+                  wb ? "Wideband" : "GSM telephony");
+        r->mime = "audio/AMR";
+        r->charset = text ? tx.charset : "binary";
         return;
     }
     if (!(bf_excluded & MAGIC_NO_CHECK_TEXT) && bf_script (buf, n, &tx, text, r)) return;
