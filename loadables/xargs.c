@@ -316,6 +316,16 @@ bx_input_separator (bx_input_state *input, int c)
         input->trailing_blank = 1;
 }
 
+/* errno from a failed read of the input stream. 0 means a clean EOF. */
+static int bx_input_errno;
+
+static void
+bx_note_input_error (FILE *in)
+{
+    if (!in || bx_input_errno || !ferror (in)) return;
+    bx_input_errno = errno ? errno : EIO;
+}
+
 static inline int
 bx_read_byte (FILE *in)
 {
@@ -355,10 +365,10 @@ bx_read_arg_into (FILE *in, int delimiter, int line_mode, int *errp,
     if (delimiter < 0) {
         while ((c = bx_read_byte (in)) != EOF && BX_ARG_ISSPACE (c))
             bx_input_separator (input, c);
-        if (c == EOF) return NULL;
+        if (c == EOF) { bx_note_input_error (in); return NULL; }
     } else {
         c = bx_read_byte (in);
-        if (c == EOF) return NULL;
+        if (c == EOF) { bx_note_input_error (in); return NULL; }
     }
     if (arg_line) *arg_line = input->line;
 
@@ -428,6 +438,8 @@ bx_read_arg_into (FILE *in, int delimiter, int line_mode, int *errp,
         c = bx_read_byte (in);
     }
 
+    if (c == EOF)
+        bx_note_input_error (in);
     if (quote && delimiter < 0) {
         if (errp) *errp = quote;
         return NULL;
@@ -1790,6 +1802,7 @@ xargs_builtin (WORD_LIST *list)
     /* Reading stdin in the shell process leaves the EOF flag set for the next
        invocation, which would then build no command lines and exit 0. */
     clearerr (stdin);
+    bx_input_errno = 0;
     bx_eof_seen = 0;
     bx_seek_to = -1;
     long s_flag = 0;          /* -s SIZE: 0 = unset (use default cap). */
@@ -2364,6 +2377,13 @@ xargs_builtin (WORD_LIST *list)
 
 cleanup:
     bx_mask_interval_cleanup (&spawn_state);
+    if (bx_input_errno) {
+        int saved = bx_input_errno;
+        bx_input_errno = 0;
+        if (in) clearerr (in);
+        builtin_error ("error closing file: %s", strerror (saved));
+        rc = bx_fold (rc == BX_BAD ? BX_OK : rc, BX_BAD);
+    }
     if (spawn_state.mask_error) rc = BX_BAD;
     if (parallel && spawn_state.mask_error) {
         /* A transient-mask failure may follow a successful launch. Reap
