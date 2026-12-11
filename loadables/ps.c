@@ -1074,6 +1074,8 @@ static const bps_key bps_keys[] = {
     { "tt",         "TT",       8, 'L', BPS_CUT, K_TTY },
     { "tname",      "TTY",      8, 'L', BPS_CUT, K_TTY },
     { "wchan",      "WCHAN",    6, 'L', BPS_CUT, K_WCHAN },
+    /* procps accepts wname as another name for the wchan symbol. */
+    { "wname",      "WCHAN",    6, 'L', BPS_CUT, K_WCHAN },
     { "addr",       "ADDR",     4, 'R', 0, K_ADDR },
     { "_addrl",     "ADDR",     4, 'L', 0, K_ADDR },
     { "exe",        "EXE",     27, 'L', BPS_CUT, K_EXE },
@@ -2879,7 +2881,7 @@ char *ps_doc[] = {
     "              time cputime bsdtime stime start_time start bsdstart lstart",
     "              etime etimes %cpu pcpu %mem pmem c rss rsz vsz sz",
     "              ni pri priority psr cls class policy sched rtprio f flags",
-    "              tty tt tname wchan addr ttybytes",
+    "              tty tt tname wchan wname addr ttybytes",
     "              ag_id ag_nice (autogroup) cuc cuu (%cpu to 0.001, cuc with children)",
     "              repeat -o to append columns; use key= to leave a heading blank",
     "              if all headings are blank, omit the header row",
