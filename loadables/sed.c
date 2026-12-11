@@ -1623,8 +1623,13 @@ bs_parse_addr (const char **psp, bs_addr *a, int extended)
             long st = 0;
             /* GNU reads a missing STEP as 0. */
             if (isdigit ((unsigned char) *p) && bs_number (&p, &st) < 0) return -1;
-            a->kind = BS_ADDR_STEP;
-            a->step = st;
+            /* GNU keeps a step address only for STEP > 0; FIRST~0 is the
+               plain line FIRST, so 0~0 is line 0 and N~0 as addr2 closes
+               a range like a line number. */
+            if (st > 0) {
+                a->kind = BS_ADDR_STEP;
+                a->step = st;
+            }
         }
         *psp = p;
         return 1;
