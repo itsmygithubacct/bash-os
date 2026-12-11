@@ -2114,7 +2114,14 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         creating = 1;
     } else {
         int oe = bp_exists (old), ne = bp_exists (new);
-        if (oe && ne) name = (o->posix || bp_better (old, new)) ? old : new;
+        /* Names are already swapped under -R, so NEW is the --- file.
+           A tie prefers that file, as bp_create_name does. Forward still
+           prefers OLD. */
+        if (oe && ne) {
+            const char *first = o->reverse ? new : old;
+            const char *second = o->reverse ? old : new;
+            name = (o->posix || bp_better (first, second)) ? first : second;
+        }
         else if (oe) name = old;
         else if (ne) name = new;
         else if (all_empty_old) {

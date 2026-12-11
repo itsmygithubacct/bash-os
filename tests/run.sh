@@ -297,6 +297,7 @@ check 'bc answers each line as it arrives on a pipe, coproc dialogue (r98-a3-004
 check 'stdbuf -oL / -o0 reach the text builtins (r98-a3-005)' bash tests/r98-a3-005.sh out/bash
 check 'sed \0 in a replacement is the whole match (r98-a4-004)' bash tests/r98-a4-004.sh out/bash
 check 'xargs -n/-L run a complete batch before reading on (r98-a3-006)' bash tests/r98-a3-006.sh out/bash
+check 'patch -R with no filename restores the --- file (r100-a3-001)' bash tests/r100-a3-001.sh out/bash
 check 'crontab -ri: SIGINT at the prompt cancels it and keeps the table' bash tests/r99-crontab-ri-sigint.sh out/bash
 check 'crontab of a missing file keeps the table and names the path (r100-a1-008)' bash tests/r100-a1-008.sh out/bash
 check 'date parser preserves unit counts and local dates with zones' python3 tests/date-unit-zone.py out/bash
