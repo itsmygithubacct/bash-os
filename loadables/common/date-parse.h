@@ -574,7 +574,13 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
        through the calendar adjustment. An explicit clock or weekday uses
        the rules at its destination. */
     if (dated || day_number >= 0 || have_clock) tm.tm_isdst = -1;
-    {
+    /* A date followed by an explicit clock can reach this fallback after
+       the absolute parser rejected a nonexistent time. Only calendar
+       adjustments may normalize the wall clock through a DST gap. */
+    if (dated == 1 && have_clock && !rel[0] && !rel[1] && !rel[2]) {
+        if (bd_convert_tm (&tm, utc, &t) < 0)
+            return -1;
+    } else {
         /* A relative day can land in a spring-forward gap. glibc mktime
            moves that clock forward; bash's mktime returns -1 and leaves
            errno unset, which must not be printed as the epoch. */
