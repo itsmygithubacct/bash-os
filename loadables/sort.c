@@ -113,6 +113,7 @@ typedef struct {
     const char *fp;     /* -n: fraction digits, trailing zeros stripped */
     size_t flen;
     int sign;           /* -n: -1, 0 or 1; 0 for zero and for a non-number */
+    int unit;           /* -h: signed magnitude of the suffix */
 } bs_keyval;
 
 typedef struct {
@@ -472,51 +473,6 @@ bs_general_numcmp (const char *a, const char *b)
     if (isnan (na))
         return -1;
     return 1;
-}
-
-static int
-bs_human_unit_order (const char *number)
-{
-    int negative = 0;
-    char *end = NULL;
-    long double value;
-    int order = 0;
-
-    while (*number == ' ' || *number == '\t')
-        number++;
-    if (*number == '-')
-        negative = 1;
-
-    value = strtold (number, &end);
-    if (end == number || value == 0.0L)
-        return 0;
-
-    switch ((unsigned char) *end) {
-        case 'k':
-        case 'K': order = 1; break;
-        case 'M': order = 2; break;
-        case 'G': order = 3; break;
-        case 'T': order = 4; break;
-        case 'P': order = 5; break;
-        case 'E': order = 6; break;
-        case 'Z': order = 7; break;
-        case 'Y': order = 8; break;
-        case 'R': order = 9; break;
-        case 'Q': order = 10; break;
-        default: order = 0; break;
-    }
-    return negative ? -order : order;
-}
-
-static int
-bs_human_numcmp (const char *a, const char *b)
-{
-    int oa = bs_human_unit_order (a);
-    int ob = bs_human_unit_order (b);
-
-    if (oa != ob)
-        return oa - ob;
-    return bs_general_numcmp (a, b);
 }
 
 static int
@@ -1043,7 +999,7 @@ bs_key_span (const char *line, size_t line_len, const bs_opts *o, const bs_keyde
    is decomposed once here; a comparison is then a sign test, a length test
    and a memcmp. */
 static void
-bs_numeric_parse (bs_keyval *k)
+bs_numeric_parse (bs_keyval *k, int human)
 {
     const char *p = k->s, *e = k->s + k->len;
     int neg = 0;
@@ -1060,18 +1016,26 @@ bs_numeric_parse (bs_keyval *k)
     while (p < e && BS_ISDIGIT (*p))
         p++;
     k->ilen = (size_t) (p - k->ip);
+    const char *suffix = p;
     k->fp = p;
     k->flen = 0;
     if (p < e && (unsigned char) *p == bs_decimal_point) {
         const char *f = ++p;
         while (p < e && BS_ISDIGIT (*p))
             p++;
+        suffix = p;
         while (p > f && p[-1] == '0')
             p--;
         k->fp = f;
         k->flen = (size_t) (p - f);
     }
     k->sign = (k->ilen || k->flen) ? (neg ? -1 : 1) : 0;
+    k->unit = 0;
+    if (human && k->sign && suffix < e && *suffix) {
+        static const char units[] = "KMGTPEZYRQ";
+        const char *u = strchr (units, *suffix == 'k' ? 'K' : *suffix);
+        if (u) k->unit = k->sign * (int) (u - units + 1);
+    }
 }
 
 static int
@@ -1289,8 +1253,8 @@ bs_prepare_keys (bs_line *lines, size_t n, const bs_opts *o, bs_keyval **blockp,
             kv[s].ip = kv[s].fp = kv[s].s;
             kv[s].ilen = kv[s].flen = 0;
             kv[s].sign = 0;
-            if (o->keys[s].numeric)
-                bs_numeric_parse (&kv[s]);
+            if (o->keys[s].numeric || o->keys[s].human_numeric)
+                bs_numeric_parse (&kv[s], o->keys[s].human_numeric);
         }
         el[i].pre = bs_prefix (&kv[0], &o->keys[0]);
         el[i].ln = &lines[i];
@@ -1329,7 +1293,9 @@ bs_compare_key (const bs_keyval *a, const bs_keyval *b, const bs_keydef *k)
     const char *ax, *bx;
     int cmp;
 
-    if (mode == BS_NUMERIC)
+    if (mode == BS_HUMAN && a->unit != b->unit)
+        return a->unit - b->unit;
+    if (mode == BS_NUMERIC || mode == BS_HUMAN)
         return bs_numeric_cmp (a, b);
     if (mode == BS_TEXT)
         return bs_cmp_bytes (a->s, a->len, b->s, b->len,
@@ -1338,7 +1304,6 @@ bs_compare_key (const bs_keyval *a, const bs_keyval *b, const bs_keydef *k)
     bx = bs_key_cstr (b, sb, sizeof sb, &hb);
     switch (mode) {
         case BS_GENERAL: cmp = bs_general_numcmp (ax, bx); break;
-        case BS_HUMAN:   cmp = bs_human_numcmp (ax, bx); break;
         case BS_MONTH:   cmp = bs_month_value (ax) - bs_month_value (bx); break;
         default:         cmp = bs_version_cmp (ax, bx); break;
     }
@@ -2228,8 +2193,8 @@ bs_ext_next (bs_ext_cursor *c, const bs_opts *o, int delim, size_t run)
             c->kv[s].ip = c->kv[s].fp = c->kv[s].s;
             c->kv[s].ilen = c->kv[s].flen = 0;
             c->kv[s].sign = 0;
-            if (o->keys[s].numeric)
-                bs_numeric_parse (&c->kv[s]);
+            if (o->keys[s].numeric || o->keys[s].human_numeric)
+                bs_numeric_parse (&c->kv[s], o->keys[s].human_numeric);
         }
     }
     c->live = 1;

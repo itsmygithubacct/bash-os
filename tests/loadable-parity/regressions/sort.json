@@ -17,6 +17,17 @@
   ],
   "cases": [
     {
+      "id": "human-nonnumeric-zero",
+      "kind": "parity",
+      "purpose": "Compare nonnumeric human keys as zero, with stable, unique and field comparisons.",
+      "requires": [
+        "sort"
+      ],
+      "script": "printf '0\\nK\\n-1\\n-2M\\n1K\\n1.5K\\nx\\n0Q\\n' > keys\nsort -h keys\nsort -hs keys\nsort -hru keys\nprintf 'a 0\\nb x\\nc -1\\n' | sort -k2,2h",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
       "id": "fold_case_to_upper",
       "kind": "parity",
       "purpose": "-f folds lower case to upper case, so '[' and '_' (between 'Z' and 'a') sort after the letters.",
