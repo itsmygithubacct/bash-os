@@ -630,6 +630,30 @@ bcol_by_parent (const void *a, const void *b)
   return d ? d : (x > y) - (x < y);
 }
 
+/* Mean cell width plus a multiple of the sample standard deviation. */
+static double
+bcol_width_score (const bcol_row *rows, int n_rows, int column, double factor)
+{
+  double sum = 0, sq = 0;
+  for (int r = 0; r < n_rows; r++)
+    sum += (double) bcol_width (bcol_field (&rows[r], column));
+  double avg = n_rows ? sum / n_rows : 0;
+  if (n_rows > 1 && factor != 0)
+    {
+      for (int r = 0; r < n_rows; r++)
+        {
+          double d = (double) bcol_width (bcol_field (&rows[r], column)) - avg;
+          sq += d * d;
+        }
+      /* Square root by Newton's method (no libm here). */
+      double v = sq / (n_rows - 1), x = v > 1 ? v : 1;
+      for (int it = 0; it < 64 && v > 0; it++)
+        x = (x + v / x) / 2;
+      sq = v > 0 ? x : 0;
+    }
+  return avg + factor * sq;
+}
+
 /* Shrink the visible columns (widths W, minimums MINW, N of them) until
    the table fits in WIDTH. This is an empirical model of util-linux 2.41
    observed on single-row tables: each round takes up to three columns from
@@ -640,7 +664,8 @@ bcol_by_parent (const void *a, const void *b)
    columns that may shrink and NOEXT those that ignore extremes. */
 static void
 bcol_fit (size_t *w, const size_t *minw, const size_t *natural, int n, size_t seplen,
-          size_t width, const char *red, const char *noext)
+          size_t width, const char *red, const char *noext,
+          const bcol_row *rows, int n_rows, const int *vis)
 {
   if (n == 0)
     return;
@@ -651,6 +676,27 @@ bcol_fit (size_t *w, const size_t *minw, const size_t *natural, int n, size_t se
       total += w[i];
       if (natural[i] >= natural[prim])
         prim = i;
+    }
+  int defer_last = 0;
+  /* On multi-row tables libsmartcols first reduces an unusually wide
+     column to the mean plus one standard deviation, stopping at a fit. */
+  if (total > width && n_rows > 1 && red[prim])
+    {
+      size_t target = (size_t) bcol_width_score (rows, n_rows, vis[prim], 1.0);
+      if (target < minw[prim])
+        target = minw[prim];
+      if (w[prim] > target)
+        {
+          size_t drop = w[prim] - target;
+          if (drop > total - width)
+            drop = total - width;
+          w[prim] -= drop;
+          total -= drop;
+          /* Keep a uniform trailing column at its natural width while
+             the outlier column can still absorb the excess. */
+          if (total > width && prim != n - 1 && noext[n - 1])
+            defer_last = bcol_width_score (rows, n_rows, vis[n - 1], 0) == w[n - 1];
+        }
     }
   while (total > width)
     {
@@ -669,7 +715,8 @@ bcol_fit (size_t *w, const size_t *minw, const size_t *natural, int n, size_t se
             break;
         }
       for (int i = n - 1; i >= 0; i--)
-        if (i != prim && red[i] && w[i] > minw[i])
+        if (i != prim && red[i] && w[i] > minw[i]
+            && !(defer_last && i == n - 1 && w[prim] > minw[prim]))
           {
             w[i]--, total--, progressed = 1;
             if (total <= width)
@@ -698,24 +745,7 @@ bcol_maxout (size_t *w, const int *vis, int n, size_t seplen, size_t width,
   int order[n];
   for (int i = 0; i < n; i++)
     {
-      double sum = 0, sq = 0;
-      for (int r = 0; r < n_rows; r++)
-        sum += (double) bcol_width (bcol_field (&rows[r], vis[i]));
-      double avg = n_rows ? sum / n_rows : 0;
-      if (n_rows > 1)
-        {
-          for (int r = 0; r < n_rows; r++)
-            {
-              double d = (double) bcol_width (bcol_field (&rows[r], vis[i])) - avg;
-              sq += d * d;
-            }
-          /* Square root by Newton's method (no libm here). */
-          double v = sq / (n_rows - 1), x = v > 1 ? v : 1;
-          for (int it = 0; it < 64 && v > 0; it++)
-            x = (x + v / x) / 2;
-          sq = v > 0 ? x : 0;
-        }
-      score[i] = avg + 3.0 * sq;
+      score[i] = bcol_width_score (rows, n_rows, vis[i], 3.0);
       order[i] = i;
     }
   /* Stable insertion sort, ascending. */
@@ -774,7 +804,7 @@ bcol_print_row (const bcol_row *row, const int *vis, int n_vis, const size_t *w,
                 seglen = len, segw = cellw;
             }
           size_t pad = segw < w[i] ? w[i] - segw : 0;
-          if (right[k] && (seglen || !last))
+          if (right[k] && (seglen || !last || fill_last))
             for (size_t p = 0; p < pad; p++) putchar (' ');
           fwrite (seg, 1, seglen, stdout);
           pos += w[i] + seplen;
@@ -914,11 +944,11 @@ column_builtin (WORD_LIST *list)
       if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0)
         { puts ("column 1.0 (bash-loadable)"); return EXECUTION_SUCCESS; }
       if (strcmp (w, "--table") == 0)
-        { tflag = 1; continue; }
-      if (strcmp (w, "--fillrows") == 0)
-        { xflag = 1; continue; }
-      if (strcmp (w, "--json") == 0)
-        { jflag = 1; continue; }
+        w = "-t";
+      else if (strcmp (w, "--fillrows") == 0)
+        w = "-x";
+      else if (strcmp (w, "--json") == 0)
+        w = "-J";
       if (strcmp (w, "--table-noheadings") == 0)
         { noheadings = 1; continue; }
       if (strcmp (w, "--table-header-repeat") == 0)
@@ -1101,12 +1131,19 @@ column_builtin (WORD_LIST *list)
         {
           for (const char *q = w + 1; *q; q++)
             {
-              if (*q == 't')
-                { tflag = 1; continue; }
-              if (*q == 'x')
-                { xflag = 1; continue; }
-              if (*q == 'J')
-                { jflag = 1; continue; }
+              if (*q == 't' || *q == 'x' || *q == 'J')
+                {
+                  tflag |= *q == 't';
+                  xflag |= *q == 'x';
+                  jflag |= *q == 'J';
+                  if (xflag && (tflag || jflag))
+                    {
+                      builtin_error ("mutually exclusive arguments: %s --fillrows",
+                                     jflag ? "--json" : "--table");
+                      return EXECUTION_FAILURE;
+                    }
+                  continue;
+                }
               if (*q == 'd')
                 { noheadings = 1; continue; }
               if (*q == 'e')
@@ -1760,7 +1797,8 @@ columnar_cleanup:
         minw[i]--, minimum--;
     }
   if (output_width > 0)
-    bcol_fit (w, minw, natural, n_vis, strlen (outsep), (size_t) output_width, red, noext_vis);
+    bcol_fit (w, minw, natural, n_vis, strlen (outsep), (size_t) output_width, red, noext_vis,
+              rows + hdr, n_rows - hdr, vis);
   if (maxout && output_width > 0)
     {
       int visible = 0;
