@@ -36,6 +36,28 @@
   ],
   "cases": [
     {
+      "id": "gensub-replacement",
+      "kind": "parity",
+      "purpose": "Check global and numbered replacements, captures, empty matches and preservation of the input.",
+      "requires": [
+        "awk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'alpha alas\\n' | awk_cmd '{\n print gensub(/(a)(l)/,\"\\\\2\\\\1\",\"g\"),$0\n s=\"x1y2\"; print gensub(\"[0-9]\",\"<&>\",2,s),s\n print gensub(/([0-9])([a-z])?/,\"\\\\0:\\\\1:\\\\2\",\"G\",s)\n print gensub(/x/,\"\\\\&\",1,s),gensub(/x/,\"X\",3,s)\n print gensub(/x*/,\"X\",\"g\",\"abc\"),gensub(/a*/,\"!\",2,\"ababa\")\n}'",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "split-separators",
+      "kind": "parity",
+      "purpose": "Preserve separators and clear prior array contents for regex, string, whitespace and character splitting.",
+      "requires": [
+        "awk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN {\n s[9]=\"old\"; n=split(\"a1b22c\",p,/[0-9]+/,s)\n print n,p[1] p[2] p[3],length(s),\"[\" s[1] \"][\" s[2] \"][\" s[9] \"]\"\n print split(\"x-y\",p,\"-\",s),length(s),s[1]\n print split(\" a  b\\t\",p,\" \",s),length(s),\"[\" s[0] \"][\" s[1] \"][\" s[2] \"]\"\n print split(\"abc\",p,\"\",s),length(s),(1 in s),(3 in s)\n print split(\"\",p,\",\",s),length(s),length(p)\n}'",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
       "id": "metadata-type-help",
       "kind": "contract",
       "purpose": "Confirms Bash reports awk as a builtin and exposes the builtin help topic.",
