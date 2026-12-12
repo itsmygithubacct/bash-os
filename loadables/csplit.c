@@ -313,6 +313,7 @@ csplit_main (WORD_LIST *list)
     cs_pat *pats = calloc ((size_t) (n_pat + 1), sizeof *pats);
     if (!pats) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
     int i = 0;
+    long previous = 0;
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
         cs_pat *cp = &pats[i];
@@ -370,6 +371,25 @@ csplit_main (WORD_LIST *list)
         if (w[0] >= '0' && w[0] <= '9') {
             cp->kind = CS_LINENO;
             cp->lineno = atol (w);
+            if (cp->lineno <= previous) {
+                char *q = bos_quote (w);
+                if (cp->lineno == 0)
+                    builtin_error ("0: line number must be greater than zero");
+                else if (cp->lineno < previous)
+                    builtin_error ("line number %s is smaller than preceding line number, %ld",
+                                   q ? q : w, previous);
+                else
+                    builtin_error ("warning: line number %s is the same as preceding line number",
+                                   q ? q : w);
+                free (q);
+                if (!cp->lineno || cp->lineno < previous) {
+                    for (int j = 0; j < i; j++)
+                        if (pats[j].re_compiled) regfree (&pats[j].re);
+                    free (pats);
+                    return EXECUTION_FAILURE;
+                }
+            }
+            previous = cp->lineno;
             i++;
             continue;
         }

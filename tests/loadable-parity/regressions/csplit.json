@@ -9,6 +9,28 @@
   "exclusions": [],
   "cases": [
     {
+      "id": "warn-identical-lines",
+      "kind": "parity",
+      "purpose": "Warn for equal line numbers while retaining the empty piece and original pattern spelling.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "printf 'a\\nb\\nc\\nd\\n' > f\ncsplit f 3 03",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "reject-decreasing-lines",
+      "kind": "parity",
+      "purpose": "Reject descending line numbers before creating pieces even with -k.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "printf 'a\\nb\\nc\\nd\\n' > f\ncsplit -k f 3 2",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
       "id": "pass8-operands",
       "kind": "parity",
       "purpose": "G119: missing operands are usage errors with status 1.",
