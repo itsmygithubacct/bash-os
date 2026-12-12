@@ -11,6 +11,17 @@
   ],
   "cases": [
     {
+      "id": "directory-read-error",
+      "kind": "parity",
+      "purpose": "Report the read error on a directory during both encoding and decoding.",
+      "requires": [
+        "base64"
+      ],
+      "script": "base64 . || echo \"$?\"\nbase64 -d .",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
       "id": "pass9-option-errors",
       "kind": "parity",
       "purpose": "Docker parity errors/base64: unknown options, a missing -w/--wrap argument, a rejected flag argument, quoted invalid wrap sizes, and an extra operand with the Try line; options after operands are still read first.",

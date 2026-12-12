@@ -24,7 +24,7 @@ static int base64_decode(int fd, int ignore)
     for (;;) {
         ssize_t n = read(fd, input, sizeof input);
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0) { builtin_error("read: %s", strerror(errno)); return 1; }
+        if (n < 0) { builtin_error("read error: %s", strerror(errno)); return 1; }
         if (!n) break;
         for (ssize_t i = 0; i < n; i++) {
             unsigned char c = input[i];
@@ -132,7 +132,7 @@ int base64_builtin(WORD_LIST *list)
         bos_getopt_free(&g);
         return 1;
     }
-    rc = decode ? base64_decode(fd, ignore) : b64_encode(fd, 1, 0, wrap);
+    rc = decode ? base64_decode(fd, ignore) : b64_encode(fd, 1, 0, wrap, "read error");
     if (fd != 0 && close(fd) < 0) rc = 1;
     bos_getopt_free(&g);
     return rc;
