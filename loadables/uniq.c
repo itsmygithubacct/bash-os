@@ -448,7 +448,10 @@ uniq_main (WORD_LIST *list)
         if (strcmp (input, "-") != 0) {
             fopened = fopen (input, "r");
             if (!fopened) {
-                builtin_error ("%s: %s", input, strerror (errno));
+                int err = errno;
+                char *q = bos_quotef (input);
+                builtin_error ("%s: %s", q ? q : input, strerror (err));
+                free (q);
                 return EXECUTION_FAILURE;
             }
             f = fopened;
@@ -459,7 +462,10 @@ uniq_main (WORD_LIST *list)
             if (strcmp (output, "-") != 0) {
                 outopened = fopen (output, "w");
                 if (!outopened) {
-                    builtin_error ("%s: %s", output, strerror (errno));
+                    int err = errno;
+                    char *q = bos_quotef (output);
+                    builtin_error ("%s: %s", q ? q : output, strerror (err));
+                    free (q);
                     if (fopened) fclose (fopened);
                     return EXECUTION_FAILURE;
                 }

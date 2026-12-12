@@ -27,6 +27,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "argv-permute.h"
+#include "gnu-quote.h"
 
 typedef struct {
     long long lines;
@@ -569,7 +570,10 @@ wc_main (WORD_LIST *list)
             }
             FILE *f = from_stdin ? stdin : fopen (names[k], "r");
             if (!f) {
-                builtin_error ("%s: %s", names[k], strerror (errno));
+                int err = errno;
+                char *q = bos_quotef (names[k]);
+                builtin_error ("%s: %s", q ? q : names[k], strerror (err));
+                free (q);
                 rc = EXECUTION_FAILURE;
                 continue;
             }
@@ -647,7 +651,10 @@ wc_main (WORD_LIST *list)
             int from_stdin = strcmp (p->word->word, "-") == 0;
             FILE *f = from_stdin ? stdin : fopen (p->word->word, "r");
             if (!f) {
-                builtin_error ("%s: %s", p->word->word, strerror (errno));
+                int err = errno;
+                char *q = bos_quotef (p->word->word);
+                builtin_error ("%s: %s", q ? q : p->word->word, strerror (err));
+                free (q);
                 rc = EXECUTION_FAILURE;
                 continue;
             }

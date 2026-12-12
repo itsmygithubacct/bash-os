@@ -20,6 +20,17 @@
   ],
   "cases": [
     {
+      "id": "quote-file-errors",
+      "kind": "parity",
+      "purpose": "Quote missing file names with spaces or newlines in operands and NUL-delimited lists.",
+      "requires": [
+        "wc"
+      ],
+      "script": "wc 'missing file' $'line\\nbreak' || echo \"$?\"\nprintf 'other name\\0line\\nbreak\\0' | wc --files0-from=-",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
       "id": "basic-fields",
       "kind": "parity",
       "purpose": "Compare default output and selected fields on ordinary C-locale text, including repeated spaces, tabs, an empty file, and a final unterminated line.",

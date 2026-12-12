@@ -24,6 +24,17 @@
   ],
   "cases": [
     {
+      "id": "quote-file-errors",
+      "kind": "parity",
+      "purpose": "Quote missing input names and output paths containing spaces or newlines.",
+      "requires": [
+        "uniq"
+      ],
+      "script": "uniq 'missing file' || echo \"$?\"\nuniq $'line\\nbreak' || echo \"$?\"\nuniq - 'no such dir/file name'",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
       "id": "adjacent-records",
       "purpose": "Check default suppression of adjacent duplicates while retaining blank records, a later nonadjacent repeat, and a final record without an input newline.",
       "kind": "parity",
