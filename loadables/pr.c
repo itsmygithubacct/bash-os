@@ -44,6 +44,8 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
+#include <wchar.h>
+#include <wctype.h>
 
 #include "loadables.h"
 #include "shim-prog-name.h"
@@ -267,6 +269,33 @@ pr_parse_int_arg (const char *opt, const char *arg, int *out)
     return EXECUTION_SUCCESS;
 }
 
+/* Header alignment uses display columns. Preserve the original bytes for
+   output, counting invalid bytes and an incomplete final sequence as one
+   column each. Control characters take no space. */
+static int
+pr_header_width (const char *text, size_t len)
+{
+    mbstate_t state = {0};
+    int width = 0;
+    while (len) {
+        wchar_t wc;
+        size_t n = mbrtowc (&wc, text, len, &state);
+        if (n == (size_t) -2) return width + 1;
+        if (n == (size_t) -1) {
+            memset (&state, 0, sizeof state);
+            width++;
+            n = 1;
+        } else {
+            if (!n) break;
+            int cols = wcwidth (wc);
+            width += cols < 0 ? !iswcntrl (wc) : cols;
+        }
+        text += n;
+        len -= n;
+    }
+    return width;
+}
+
 /* Header: blank, blank, DATE FILENAME PAGE, blank, blank (5 lines).
    GNU pr uses ISO-like date/minute text and centers the title between
    date and page marker within the page width. STAMP is the file's
@@ -281,7 +310,7 @@ pr_header (bl_output *out, const pr_opts *o, const char *fname, time_t stamp,
     char pagebuf[32];
     struct tm tm;
     const char *title = o->header ? o->header : (fname ? fname : "");
-    int title_len;
+    size_t title_len, date_len;
     int sep_left;
     int sep_right;
     int available;
@@ -302,8 +331,10 @@ pr_header (bl_output *out, const pr_opts *o, const char *fname, time_t stamp,
     }
     snprintf (pagebuf, sizeof pagebuf, "Page %d", page_no);
 
-    title_len = (int) strlen (title);
-    available = o->width - (int) strlen (tbuf) - title_len - (int) strlen (pagebuf);
+    title_len = strlen (title);
+    date_len = strlen (tbuf);
+    available = o->width - pr_header_width (tbuf, date_len)
+                - pr_header_width (title, title_len) - (int) strlen (pagebuf);
     sep_left = available / 2;
     sep_right = available - sep_left;
     if (sep_left < 1)
@@ -328,9 +359,9 @@ pr_header (bl_output *out, const pr_opts *o, const char *fname, time_t stamp,
     pr_spaces (out, margin);
     bl_output_write (out, "\n\n", 2);
     pr_spaces (out, o->offset);
-    bl_output_write (out, tbuf, strlen (tbuf));
+    bl_output_write (out, tbuf, date_len);
     pr_spaces (out, sep_left);
-    bl_output_write (out, title, (size_t) title_len);
+    bl_output_write (out, title, title_len);
     pr_spaces (out, sep_right);
     bl_output_write (out, pagebuf, strlen (pagebuf));
     bl_output_write (out, "\n\n\n", 3);
