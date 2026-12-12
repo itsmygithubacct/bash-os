@@ -21,6 +21,17 @@
   ],
   "cases": [
     {
+      "id": "zone-modifiers",
+      "kind": "parity",
+      "purpose": "Render E and O zone modifiers with padding, colon forms and nonzero offsets.",
+      "requires": [
+        "date"
+      ],
+      "script": "fmt='+%Ez|%Oz|%E:z|%E::z|%E:::z|%_Ez|%-Oz|%8Ez|%8E::z|%_8Oz|%O:z|%_E:z|%Ey|%OH|%Ea'\ndate -u -d @0 \"$fmt\"\nTZ=XXX-5:30 date -d @0 \"$fmt\"\nTZ=XXX4 date -d @0 \"$fmt\"\ndate -u -d @0 +%260Ez",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
       "id": "epoch_iso_zone_parse",
       "kind": "parity",
       "purpose": "Compare the default output format, signed epoch seconds, Z timestamps, and an explicit +05:30 offset after UTC conversion.",

@@ -54,6 +54,7 @@
 #endif
 
 #include <stdio.h>
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -93,7 +94,9 @@ bd_format_offset (long offset, int colons, char *out, size_t outsz)
     mm = (offset / 60) % 60;
     ss = offset % 60;
 
-    if (colons == 1)
+    if (!colons)
+        snprintf (out, outsz, "%c%02ld%02ld", sign, hh, mm);
+    else if (colons == 1)
         snprintf (out, outsz, "%c%02ld:%02ld", sign, hh, mm);
     else if (colons == 2)
         snprintf (out, outsz, "%c%02ld:%02ld:%02ld", sign, hh, mm, ss);
@@ -240,27 +243,6 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
             continue;
         }
 
-        /* fmt[i] == '%'. Handle the GNU %:z / %::z / %:::z timezone forms
-           first (colons sit between '%' and 'z', not a flag/width run). */
-        if (i + 2 < len && fmt[i + 1] == ':' &&
-            (fmt[i + 2] == 'z' ||
-             (i + 3 < len && fmt[i + 2] == ':' && fmt[i + 3] == 'z') ||
-             (i + 4 < len && fmt[i + 2] == ':' && fmt[i + 3] == ':' && fmt[i + 4] == 'z'))) {
-            char zbuf[16];
-            int colons = 1;
-            if (fmt[i + 2] == ':' && fmt[i + 3] == ':')
-                colons = 3;
-            else if (fmt[i + 2] == ':')
-                colons = 2;
-            bd_format_offset (offset, colons, zbuf, sizeof zbuf);
-            if (bd_buf_append (&out, &cap, &j, zbuf, strlen (zbuf)) < 0) {
-                free (out);
-                return NULL;
-            }
-            i += (size_t) colons + 1;
-            continue;
-        }
-
         /* General GNU shape: %[flags][width]<spec>. Scan the optional flag
            run ('-' '_' '0' '+' '^' '#') and the optional decimal width. We
            remember the first case-fold flag seen, whether a '0' or '-' flag
@@ -294,6 +276,50 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
             ? (size_t) strtoul (fmt + width_start, NULL, 10) : 0;
         char spec = (k < len) ? fmt[k] : '\0';
         int have_flags = (k > i + 1);   /* anything between '%' and spec */
+
+        /* A zone can have a modifier before its colon run. */
+        size_t z = k + (spec == 'E' || spec == 'O');
+        int colons = 0;
+        while (z < len && fmt[z] == ':' && colons < 3) {
+            z++;
+            colons++;
+        }
+        if (z < len && fmt[z] == 'z') {
+            char zone[32], padded[1056];
+            bd_format_offset (offset, colons, zone, sizeof zone);
+            int w = width <= 1024 ? (int) width : 0;
+            if (last_pad == '-') w = 0;
+            if (spec == 'O' && offset >= 0) {
+                /* GNU pads the alternative representation as a string,
+                   including the sign. The colon form renders as %O:. */
+                const char *alt = colons ? "%O:" : zone;
+                int pad = w - (int) strlen (alt);
+                if (pad < 0) pad = 0;
+                memset (padded, last_pad == '0' || last_pad == '+' ? '0' : ' ', pad);
+                strcpy (padded + pad, alt);
+            } else {
+                const char *digits = zone + 1;
+                if (last_pad != '-' && !w)
+                    w = (int) strlen (zone);
+                while (digits[0] == '0' && isdigit ((unsigned char) digits[1]))
+                    digits++;
+                int pad = w - 1 - (int) strlen (digits);
+                if (pad < 0) pad = 0;
+                if (last_pad == '_')
+                    snprintf (padded, sizeof padded, "%*s%c%s", pad, "", zone[0], digits);
+                else {
+                    padded[0] = zone[0];
+                    memset (padded + 1, '0', pad);
+                    strcpy (padded + 1 + pad, digits);
+                }
+            }
+            if (bd_buf_append_literal (&out, &cap, &j, padded) < 0) {
+                free (out);
+                return NULL;
+            }
+            i = z;
+            continue;
+        }
 
         /* '%+6Y' and '%+C': the sign rule is not libc strftime's (glibc
            prints the directive literally). Do it here when '+' is the
@@ -745,20 +771,25 @@ bd_print (time_t t, long nsec, const char *fmt, int utc)
         return -1;
     }
 
-    char buf[256];
     char *expanded_fmt = bd_expand_gnu_tz_formats (fmt, &tm, t, nsec, utc);
     if (!expanded_fmt) {
         builtin_error ("out of memory");
         return -1;
     }
-    if (strftime (buf, sizeof buf, expanded_fmt, &tm) == 0) {
-        /* Empty result is allowed (e.g. `+`); but if buf overflowed,
-           strftime returned 0 with undefined contents — we conservatively
-           print empty in that case. */
-        buf[0] = '\0';
+    /* Expanded offsets are already literal text. Reserve their full
+       length even when a list of formats exceeds the usual short buffer. */
+    size_t capacity = strlen (expanded_fmt) + 256;
+    char *buf = malloc (capacity);
+    if (!buf) {
+        free (expanded_fmt);
+        builtin_error ("out of memory");
+        return -1;
     }
+    if (strftime (buf, capacity, expanded_fmt, &tm) == 0)
+        buf[0] = '\0';
     free (expanded_fmt);
     puts (buf);
+    free (buf);
     return 0;
 }
 
