@@ -10,6 +10,19 @@
   ],
   "cases": [
     {
+      "id": "no-argument-long-options",
+      "kind": "parity",
+      "purpose": "Reject attached values, including empty values, on abbreviated and full long options that take no argument.",
+      "script": "for opt in --help=foo --version=foo --h= --v=x --equal=1; do\n  seq \"$opt\" || echo rc=$?\ndone 2>err\nsed 's/^fixture: line [0-9]*: //' err >&2\nrm err",
+      "requires": [
+        "seq",
+        "sed",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
       "id": "pass6-try-help",
       "kind": "parity",
       "purpose": "G90: usage errors end with coreutils' \"Try 'seq --help' for more information.\" line, not bash's usage synopsis.",
