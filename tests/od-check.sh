@@ -43,5 +43,11 @@ for c in '{ read x; od -An -c -j 3 -N 8; } < "$1"' '{ read x; read y; od -An -c 
   [[ $got == "$want" ]] && ok "matches GNU: $c" || no "differs from GNU: $c"
 done
 
+# Two bounded reads on the same redirection must consume consecutive bytes.
+{ /usr/bin/od -An -tx1 -N2 && /usr/bin/od -An -tx1 -N2; } < "$d/input" > "$d/want"
+"$BX" -c 'builtin od -An -tx1 -N2 && builtin od -An -tx1 -N2' < "$d/input" > "$d/got" \
+  && cmp -s "$d/got" "$d/want" && ok "bounded od reads preserve the stdin offset" \
+  || no "second od read differs from host on shared stdin"
+
 echo "od-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

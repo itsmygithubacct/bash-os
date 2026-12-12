@@ -702,7 +702,12 @@ hd_in_close (hd_in *in)
 {
     if (in->cur && in->cur != in->stdin_f) fclose (in->cur);
     in->cur = NULL;
-    if (in->stdin_f) fclose (in->stdin_f);
+    if (in->stdin_f) {
+        /* A bounded read may leave buffered bytes. Synchronize seekable
+           stdin with the shell's shared file offset before closing our dup. */
+        fflush (in->stdin_f);
+        fclose (in->stdin_f);
+    }
     in->stdin_f = NULL;
 }
 

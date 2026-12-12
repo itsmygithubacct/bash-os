@@ -24,5 +24,11 @@ cmp -s "$d/gnu" "$d/want" && ok "GNU hexdump -C emits three copies" \
 cmp -s "$d/got" "$d/gnu" && ok "three fresh hexdump -C redirections match GNU" \
   || no "repeat-input got $(od -An -tx1 "$d/got" | tr -s ' ') want $(od -An -tx1 "$d/gnu" | tr -s ' ')"
 
+# Two bounded reads on the same redirection must consume consecutive bytes.
+{ /usr/bin/hexdump -C -n2 && /usr/bin/hexdump -C -n2; } < "$d/input" > "$d/want"
+"$BX" -c 'builtin hexdump -C -n2 && builtin hexdump -C -n2' < "$d/input" > "$d/got" \
+  && cmp -s "$d/got" "$d/want" && ok "bounded hexdump reads preserve the stdin offset" \
+  || no "second hexdump read differs from host on shared stdin"
+
 echo "hexdump-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))
