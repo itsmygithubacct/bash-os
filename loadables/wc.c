@@ -503,7 +503,11 @@ wc_main (WORD_LIST *list)
      * GNU) the number_width drops to 1 (the nfiles==0 fstatus path). */
     if (files_from) {
         if (list) {
-            builtin_error ("file operands cannot be combined with --files0-from");
+            char *q = bos_quote (list->word->word);
+            builtin_error ("extra operand %s", q ? q : list->word->word);
+            free (q);
+            fputs ("file operands cannot be combined with --files0-from\n", stderr);
+            bos_shim_try_help ("wc");
             return EXECUTION_FAILURE;
         }
         size_t blen = 0;

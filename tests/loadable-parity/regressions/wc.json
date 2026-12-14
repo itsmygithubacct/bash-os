@@ -300,6 +300,17 @@
       "script": "printf 'a\\n' > f\nwc . || echo rc=$?\nwc -l . || echo rc=$?\nwc -w . || echo rc=$?\nwc -c . || echo rc=$?\nwc -m . || echo rc=$?\nwc . f || echo rc=$?\nwc -l f",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r104-files0-extra",
+      "kind": "parity",
+      "purpose": "Report the extra operand with the reason and help hint.",
+      "script": "wc --files0-from=- 'extra name' </dev/null || echo rc=$?\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "wc"
+      ]
     }
   ]
 }
