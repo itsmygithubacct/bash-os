@@ -976,13 +976,6 @@ env_builtin (WORD_LIST *list)
                 }
             }
             if (skip) continue;
-            for (int j = 0; j < n_set; j++) {
-                const char *seq = strchr (setv[j], '=');
-                if (seq && (size_t) (seq - setv[j]) == nlen && !memcmp (setv[j], e, nlen)) {
-                    skip = 1; break;
-                }
-            }
-            if (skip) continue;
             envp[en++] = (char *) e;
         }
     }

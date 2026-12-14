@@ -1,0 +1,30 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -5621,4 +5621,20 @@
+     int wcheck = bashos_write_checked (words->word->word);
+     bashos_expand_longopts (words->word->word, words->next);
++    /* Match the environment Bash would pass to the external utility.
++       A direct builtin invocation through "builtin" already has the
++       standalone wrapper's environment and bypasses this path. */
++    int env_utility = STREQ (words->word->word, "env") || STREQ (words->word->word, "printenv");
++    if (env_utility)
++      {
++        char *path = find_user_command (words->word->word);
++        if (path)
++          {
++            if ((flags & CMD_NO_FORK) && !(subshell_environment & SUBSHELL_PIPE))
++              adjust_shell_level (-1);
++            maybe_make_export_env ();
++            put_command_name_into_env (path);
++            free (path);
++          }
++      }
+     result = bashos_gnu_help (words->word->word, words->next);
+     if (result < 0)
+@@ -5631,4 +5647,6 @@
+     else if (wcheck)
+       result = EXECUTION_SUCCESS;	/* a failed --help write: reported below */
++    if (env_utility)
++      array_needs_making = 1;
+     if (wcheck)
+       result = bashos_write_status (words->word->word, result);
