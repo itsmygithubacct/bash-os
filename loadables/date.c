@@ -493,23 +493,13 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
         /* (a2) Epoch seconds %s: GNU date emits the actual time_t, NOT
            strftime's %s — glibc/musl derive %s from the broken-down tm via
            mktime(), which is wrong for a UTC-filled tm under -u (it adds the
-           local UTC offset). Emit t directly; honor -/0/width like %k/%l. */
+           local UTC offset). Emit t directly. The final padding flag
+           overrides the default zero fill. */
         if (spec == 's') {
-            char sbuf[32];
-            int w = (width_start < k && width > 0) ? (int) width : 0;
-            int zpad = zero_flag;
-            int nopad = minus_flag;
-            /* '+' is zero-padding when it is the last padding flag. */
-            if (last_pad == '+') {
-                zpad = 1;
-                nopad = 0;
-            }
-            if (nopad || w == 0)
-                snprintf (sbuf, sizeof sbuf, "%lld", (long long) t);
-            else if (zpad)
-                snprintf (sbuf, sizeof sbuf, "%0*lld", w, (long long) t);
-            else
-                snprintf (sbuf, sizeof sbuf, "%*lld", w, (long long) t);
+            char sbuf[1025];
+            int w = last_pad != '-' && width <= 1024 ? (int) width : 0;
+            snprintf (sbuf, sizeof sbuf, last_pad == '_' ? "%*lld" : "%0*lld",
+                      w, (long long) t);
             if (bd_buf_append_literal (&out, &cap, &j, sbuf) < 0) {
                 free (out);
                 return NULL;

@@ -466,6 +466,17 @@
       "requires": [
         "date"
       ]
+    },
+    {
+      "id": "r110-epoch-width",
+      "kind": "parity",
+      "purpose": "Check default zero padding, sign, wide fields and the final padding flag on epoch seconds.",
+      "script": "export LC_ALL=C\ndate -u -d @86400 '+%10s|%12s|%40s'\ndate -u -d @-1 '+%10s|%_10s|%010s|%-10s|%+10s|%-_10s|%_010s|%0-10s'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
     }
   ]
 }

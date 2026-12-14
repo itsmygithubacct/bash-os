@@ -5034,7 +5034,8 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                         ts = (time_t) bawk_val_to_num (&args[1]);
                     struct tm tmv;
                     char out[256];
-                    if (!localtime_r (&ts, &tmv) ||
+                    int utc = n_args >= 3 && bawk_val_true (&args[2]);
+                    if (!(utc ? gmtime_r (&ts, &tmv) : localtime_r (&ts, &tmv)) ||
                         strftime (out, sizeof out, fmt, &tmv) == 0)
                         bawk_val_set_str (&r, "");
                     else

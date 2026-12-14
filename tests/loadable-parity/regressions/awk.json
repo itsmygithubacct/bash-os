@@ -770,6 +770,17 @@
       "requires": [
         "awk"
       ]
+    },
+    {
+      "id": "r110-utc-flag",
+      "kind": "parity",
+      "purpose": "Check UTC and local time in the same expression with a nonzero local offset.",
+      "script": "export LC_ALL=C TZ=Europe/Paris\nawk 'BEGIN { f=\"%Y-%m-%d %H:%M\"; print strftime(f,0,1), strftime(f,0), strftime(f,0,0), strftime(f,0,-1) }'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "awk"
+      ]
     }
   ]
 }
