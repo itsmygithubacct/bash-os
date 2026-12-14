@@ -658,14 +658,14 @@ int gzip_builtin(WORD_LIST *list)
     }
     int in_env = defaults != NULL;
     bos_getopt g;
-    bos_getopt_init(&g, "gzip", "acdfklLnNqrtvVS:123456789", longopts, in_env ? defaults : list);
+    bos_getopt_init(&g, "gzip", "acdfhklLnNqrtvVS:123456789", longopts, in_env ? defaults : list);
     g.no_hint = 1;
     for (;;) {
         c = bos_getopt_next(&g);
         if (in_env && c == -1 && !g.noperands) {
             if (!o.quiet) fputs("gzip: warning: GZIP environment variable is deprecated; use an alias or script\n", stderr);
             bos_getopt_free(&g);
-            bos_getopt_init(&g, "gzip", "acdfklLnNqrtvVS:123456789", longopts, list);
+            bos_getopt_init(&g, "gzip", "acdfhklLnNqrtvVS:123456789", longopts, list);
             g.no_hint = 1;
             in_env = 0;
             continue;
@@ -692,7 +692,7 @@ int gzip_builtin(WORD_LIST *list)
             case 'a': if (!o.quiet) builtin_error("option --ascii ignored on this system"); break;
             case GZ_OPT_SYNCHRONOUS: o.synchronous = 1; break;
             case GZ_OPT_RSYNCABLE: o.rsyncable = 1; break;
-            case BOS_OPT_HELP:
+            case 'h': case BOS_OPT_HELP:
                 puts("Usage: gzip [-cdfklnNqrtv1-9] [-S SUFFIX] [--rsyncable] [FILE...]\nCompress files to .gz, or filter stdin. -d decompresses, -c writes stdout,\n-k keeps input, -f overwrites, -t checks integrity, -n omits name/time,\n-N restores the stored name/time, -l lists sizes, -r recurses, -v reports ratios.\n-L, --license shows license information. --rsyncable makes rsync-friendly output.");
                 bos_getopt_free(&g); goto done;
             case 'L':
