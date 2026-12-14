@@ -477,6 +477,17 @@
       "requires": [
         "date"
       ]
+    },
+    {
+      "id": "r114-numeric-zone-range",
+      "kind": "parity",
+      "purpose": "Enforce the 24-hour boundary on signed numeric offsets after a time.",
+      "script": "export LC_ALL=C TZ=UTC\nfor zone in '+36' '-25' '+2401' '+24:01' '-99:00' '+36 hours' '+2400' '-24:00' '+2360' '+3 hours'; do\n  date -d \"2026-12-14 12:00 $zone\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
     }
   ]
 }

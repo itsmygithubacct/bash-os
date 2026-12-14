@@ -38,7 +38,7 @@ bd_parse_tz_offset (const char *s, long *offset)
         mm = (s[3] - '0') * 10 + (s[4] - '0');
     }
 
-    if (hh > 23 || mm > 59)
+    if (hh * 60 + mm > 24 * 60)
         return -1;
     *offset = sign * (long) (hh * 3600 + mm * 60);
     return 0;
@@ -581,6 +581,10 @@ bd_parse_with_relative_at (const char *s, const struct timespec *now,
                 continue;
             }
             if (*after && *after != ' ' && *after != '\t') continue;
+            if (value * 60 + minutes > 24 * 60) {
+                free (copy);
+                return -1;
+            }
             long offset = (value * 3600L + minutes * 60L) * (*rest == '-' ? -1 : 1);
             time_t wall;
             long wall_nsec;
@@ -918,7 +922,7 @@ bd_parse_items (const char *s, const struct timespec *now,
             } else if (d > 4) {
                 return -1;
             }
-            if (hh > 24 || mm > 59)
+            if (hh * 60 + mm > 24 * 60)
                 return -1;
             zone = sign * (hh * 3600 + mm * 60);
             continue;
