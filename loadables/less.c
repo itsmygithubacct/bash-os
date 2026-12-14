@@ -1271,12 +1271,60 @@ bl_chopping (const bl_less_opts *o)
 }
 static const char *bl_search_literal (const char *, const char *, int);
 
+/* The bytes of the printable character at S (N bytes left), with its
+   columns in *WIDTH: printable ASCII, or a UTF-8 character that takes
+   columns with a UTF-8 charset; 0 for anything else. */
+static size_t
+bl_glyph (const char *s, size_t n, int charset, int *width)
+{
+    unsigned char c = (unsigned char) s[0];
+    unsigned cp;
+    *width = 1;
+    if (c >= 0x20 && c < 0x7f) return 1;
+    if (charset != 'u' || c < 0x80) return 0;
+    size_t len = bl_utf8_seq ((const unsigned char *) s, n, &cp);
+    int cw = len ? wcwidth ((wchar_t) cp) : -1;
+    if (cw <= 0) return 0;
+    *width = cw;
+    return len;
+}
+
+/* Search the displayed glyphs of nroff overstrikes. For highlighting,
+   map each boundary in the compacted text back to the source bytes. */
+static size_t
+bl_search_text (char *text, const bl_less_opts *o, size_t *offset)
+{
+    size_t len = strlen (text), out = 0;
+    for (size_t i = 0; i < len; ) {
+        int width;
+        size_t a = bl_glyph (text + i, len - i, o->charset, &width);
+        size_t b = a && i + a + 1 < len && text[i + a] == '\b'
+                 ? bl_glyph (text + i + a + 1, len - i - a - 1, o->charset, &width) : 0;
+        size_t src = b && !(b == 1 && text[i + a + 1] == '_') ? i + a + 1 : i;
+        size_t n = src == i ? (a ? a : 1) : b;
+        for (size_t j = 0; j < n; ++j) {
+            if (offset) offset[out] = i + j;
+            text[out++] = text[src + j];
+        }
+        i += b ? a + 1 + b : n;
+    }
+    if (offset) offset[out] = len;
+    text[out] = 0;
+    return out;
+}
+
+static int
+bl_overstrikes (const bl_less_opts *o)
+{
+    return o->proc_bs ? o->proc_bs == 1 : !o->uspecial && !o->uprint;
+}
+
 /* The byte ranges of LINE[0..LEN) that PAT matches, at most MAX of them,
    for highlighting. A pattern that finds non-matching lines (^N, !) has no
    ranges. */
 static int
 bl_match_ranges (const char *line, size_t len, const char *pat, int icase,
-                 size_t *from, size_t *to, int max)
+                 size_t *from, size_t *to, int max, const bl_less_opts *o)
 {
     static regex_t re;
     static char *re_pat;
@@ -1298,6 +1346,13 @@ bl_match_ranges (const char *line, size_t len, const char *pat, int icase,
     }
     char *text = strndup (line, len);
     if (!text) return 0;
+    size_t *offset = NULL;
+    len = strlen (text);
+    if (bl_overstrikes (o) && strchr (text, '\b')) {
+        offset = calloc (len + 1, sizeof *offset);
+        if (!offset) { free (text); return 0; }
+        len = bl_search_text (text, o, offset);
+    }
     if (!literal && (!re_pat || strcmp (re_pat, pat) || re_fold != fold))
     {
         if (re_pat && re_ok) regfree (&re);
@@ -1322,9 +1377,14 @@ bl_match_ranges (const char *line, size_t len, const char *pat, int icase,
             if (!h) break;
             s0 = (size_t) (h - text); e0 = s0 + strlen (pat);
         }
-        if (e0 > s0) { from[n] = s0; to[n] = e0; n++; }
+        if (e0 > s0) {
+            from[n] = offset ? offset[s0] : s0;
+            to[n] = offset ? offset[e0] : e0;
+            n++;
+        }
         at = e0 > s0 ? e0 : e0 + 1;
     }
+    free (offset);
     free (text);
     return n;
 }
@@ -1335,24 +1395,6 @@ static int
 bl_processed (const bl_less_opts *o, int proc)
 {
     return proc ? proc == 1 : !o->uspecial;
-}
-
-/* The bytes of the printable character at S (N bytes left), with its
-   columns in *WIDTH: printable ASCII, or a UTF-8 character that takes
-   columns with a UTF-8 charset; 0 for anything else. */
-static size_t
-bl_glyph (const char *s, size_t n, int charset, int *width)
-{
-    unsigned char c = (unsigned char) s[0];
-    unsigned cp;
-    *width = 1;
-    if (c >= 0x20 && c < 0x7f) return 1;
-    if (charset != 'u' || c < 0x80) return 0;
-    size_t len = bl_utf8_seq ((const unsigned char *) s, n, &cp);
-    int cw = len ? wcwidth ((wchar_t) cp) : -1;
-    if (cw <= 0) return 0;
-    *width = cw;
-    return len;
 }
 
 static int
@@ -1398,7 +1440,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
     size_t hl_from[64], hl_to[64];
     int hl_n = 0, hl_k = 0;
     if (bl_hl_pat && !bl_measuring && (bl_hl_line == SIZE_MAX || bl_hl_line == lineno))
-        hl_n = bl_match_ranges (line, len, bl_hl_pat, bl_hl_icase, hl_from, hl_to, 64);
+        hl_n = bl_match_ranges (line, len, bl_hl_pat, bl_hl_icase, hl_from, hl_to, 64, o);
     /* --wordwrap: a word that would run past the screen's edge starts on
        the next row, and the spaces that do not fit at the end of a row
        are dropped; leading spaces stay, and a word wider than the screen
@@ -1468,7 +1510,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
            ones too, as less 668 does it: the same twice is bold, with _
            underlined, and otherwise the second shows. */
         int wa, wb;
-        size_t la = (o->proc_bs ? o->proc_bs == 1 : !o->uspecial && !o->uprint)
+        size_t la = bl_overstrikes (o)
                     ? bl_glyph (line + i, len - i, o->charset, &wa) : 0;
         size_t lb = la && i + la + 1 < len && line[i + la] == '\b'
                     ? bl_glyph (line + i + la + 1, len - i - la - 1, o->charset, &wb) : 0;
@@ -1664,7 +1706,7 @@ bl_match_shift (const char *line, size_t linelen, const char *pat, const bl_less
 {
     size_t from, to, len = linelen;
     if (len && line[len - 1] == '\n') len--;
-    if (bl_match_ranges (line, len, pat, o->icase, &from, &to, 1) != 1) return bl_shift;
+    if (bl_match_ranges (line, len, pat, o->icase, &from, &to, 1, o) != 1) return bl_shift;
     bl_less_opts plain = *o;
     plain.chop = plain.numbers = plain.wordwrap = 0;
     bl_measuring = 1;
@@ -1701,11 +1743,12 @@ bl_less_charset (void)
    do not match; ^R takes the rest literally. The compiled pattern is
    kept for the next line. */
 static int
-bl_search_match (const char *line, const char *pat, int icase)
+bl_search_match (const char *line, const char *pat, const bl_less_opts *o)
 {
     static regex_t re;
     static char *re_pat;
     static int re_fold, re_ok;
+    int icase = o->icase;
     int invert = 0, literal = 0;
     for (;; pat++)
     {
@@ -1719,6 +1762,11 @@ bl_search_match (const char *line, const char *pat, int icase)
         fold = 1;
         for (const char *p = pat; *p; p++)
             if (isupper ((unsigned char) *p)) { fold = 0; break; }
+    }
+    char *plain = NULL;
+    if (bl_overstrikes (o) && strchr (line, '\b') && (plain = strdup (line))) {
+        bl_search_text (plain, o, NULL);
+        line = plain;
     }
     int hit;
     if (literal || !*pat)
@@ -1743,6 +1791,7 @@ bl_search_match (const char *line, const char *pat, int icase)
                     : bl_search_literal (text, pat, fold) != NULL;
         free (copy);
     }
+    free (plain);
     return invert ? !hit : hit;
 }
 
@@ -1778,7 +1827,7 @@ bl_search_literal (const char *line, const char *pat, int fold)
 }
 
 static int
-bl_find (const bl_lines *ls, const char *pat, size_t from, int reverse, size_t *hit, int icase)
+bl_find (const bl_lines *ls, const char *pat, size_t from, int reverse, size_t *hit, const bl_less_opts *o)
 {
     if (!pat || !*pat || ls->n == 0) return 0;
     if (reverse)
@@ -1786,14 +1835,14 @@ bl_find (const bl_lines *ls, const char *pat, size_t from, int reverse, size_t *
         size_t i = from >= ls->n ? ls->n - 1 : from;
         for (;;)
         {
-            if (bl_search_match (ls->v[i], pat, icase)) { *hit = i; return 1; }
+            if (bl_search_match (ls->v[i], pat, o)) { *hit = i; return 1; }
             if (i == 0) break;
             i--;
         }
         return 0;
     }
     for (size_t i = from; i < ls->n; i++)
-        if (bl_search_match (ls->v[i], pat, icase)) { *hit = i; return 1; }
+        if (bl_search_match (ls->v[i], pat, o)) { *hit = i; return 1; }
     return 0;
 }
 
@@ -1817,7 +1866,7 @@ bl_search (const bl_lines *ls, const bl_less_opts *o, const char *pat, int rever
         from = reverse ? at - 1 : at + 1;
     }
     for (size_t k = count ? count : 1; ; ) {
-        if (!bl_find (ls, pat, from, reverse, hit, o->icase)) return 0;
+        if (!bl_find (ls, pat, from, reverse, hit, o)) return 0;
         if (--k == 0) return 1;
         if (reverse && *hit == 0) return 0;
         from = reverse ? *hit - 1 : *hit + 1;
@@ -1831,7 +1880,7 @@ bl_find_count (const bl_lines *ls, const bl_less_opts *o, const char *pat, size_
                int reverse, size_t count, size_t *hit)
 {
     for (size_t k = count ? count : 1; ; ) {
-        if (!bl_find (ls, pat, from, reverse, hit, o->icase)) return 0;
+        if (!bl_find (ls, pat, from, reverse, hit, o)) return 0;
         if (--k == 0) return 1;
         if (reverse ? *hit == 0 : *hit + 1 >= ls->n) return 0;
         from = reverse ? *hit - 1 : *hit + 1;
@@ -1874,7 +1923,7 @@ bl_fill_search (bl_lines *ls, const bl_less_opts *o, const char *pat, int revers
     for (;;)
     {
         while (from < ls->n)
-            if (bl_search_match (ls->v[from++], pat, o->icase) && --left == 0) return 0;
+            if (bl_search_match (ls->v[from++], pat, o) && --left == 0) return 0;
         if (bl_pending_fd < 0) { *open = 0; return 0; }
         if (bl_fill (ls, ls->n + 1) < 0) return -1;
         if (bl_intr || bl_pending_keyed) return 0;
@@ -2935,7 +2984,7 @@ bl_run_command (int tty, const struct termios *saved, const struct termios *raw,
    takes the search modifiers: with ! or ^N only the lines that do not
    match are kept, ^R matches it literally (r80-a2-013). */
 static int
-bl_filter (bl_lines *view, const bl_lines *file, const char *pattern, int icase)
+bl_filter (bl_lines *view, const bl_lines *file, const char *pattern, const bl_less_opts *o)
 {
     char **v = calloc (file->n + 1, sizeof *v);
     size_t *len = calloc (file->n + 1, sizeof *len);
@@ -2943,7 +2992,7 @@ bl_filter (bl_lines *view, const bl_lines *file, const char *pattern, int icase)
     if (!v || !len || !num) { free (v); free (len); free (num); return -1; }
     size_t n = 0;
     for (size_t i = 0; i < file->n; ++i)
-        if (bl_search_match (file->v[i], pattern, icase)) {
+        if (bl_search_match (file->v[i], pattern, o)) {
             v[n] = file->v[i];
             num[n] = BL_FILE_LINE (file, i);
             len[n++] = file->len[i];
@@ -3970,7 +4019,7 @@ bl_search_files (const bl_files *files, const bl_less_opts *o, const char *pat, 
         if (got >= 0 && other.n)
         {
             if (o->squeeze) bl_squeeze (&other);
-            hit = bl_find (&other, pat, reverse ? other.n - 1 : 0, reverse, line, o->icase);
+            hit = bl_find (&other, pat, reverse ? other.n - 1 : 0, reverse, line, o);
         }
         bl_lines_free (&other);
         if (hit) return i;
@@ -4242,7 +4291,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         strncpy (last_pat, o->pattern, sizeof last_pat - 1);
         last_pat[sizeof last_pat - 1] = '\0';
         size_t hit, tl = bl_jump_off (o, rows);
-        if (bl_find (ls, last_pat, top, 0, &hit, o->icase))
+        if (bl_find (ls, last_pat, top, 0, &hit, o))
             bl_place_target (&top, &lead, hit, tl), found = hit, seek_match = 1;
     }
     if (o->tag_pat || o->tag_line > 0)
@@ -4385,7 +4434,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     /* -J: "*" beside a line the last search matches, else
                        the letter of a mark on it. */
                     int ch = ' ';
-                    if (last_pat[0] && bl_search_match (ls->v[i], last_pat, o->icase)) ch = '*';
+                    if (last_pat[0] && bl_search_match (ls->v[i], last_pat, o)) ch = '*';
                     else
                         for (int m = 0; m < 26; m++)
                             if (marks[m] == i) { ch = 'a' + m; break; }
@@ -4458,7 +4507,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         size_t prompt_end = shown ? BL_FILE_LINE (ls, top + shown - 1) + 1 : prompt_start;
         bl_pctx pc = { name, prompt_start + 1, prompt_end, input_whole && (!manual[0] || end_known) ? file->n : 0,
                        bl_bytes (file, prompt_start), bl_bytes (file, prompt_end - (shown > 0)),
-                       manual[0] || !input_whole ? 0 : bl_bytes (file, file->n), at_end,
+                       input_whole && (!manual[0] || end_known) ? bl_bytes (file, file->n) : 0, at_end,
                        files->index, files->count, first_prompt,
                        bl_bytes (file, prompt_end), 0 };
         /* less counts the end position after the last logical line for %P,
@@ -4578,7 +4627,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     && bl_reload (name, file, streamp, o->squeeze) == 0)
                 {
                     stream = streamp ? *streamp : NULL;
-                    if (ls == &filtered && bl_filter (&filtered, file, filter_pat, o->icase) != 0)
+                    if (ls == &filtered && bl_filter (&filtered, file, filter_pat, o) != 0)
                         ls = file;
                     found = SIZE_MAX;
                     grew = 1;
@@ -4599,7 +4648,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                    ends F with a bell, at the bottom of the screen
                    (r77-a2-011). The line that was completed counts. */
                 for (size_t i = had ? had - 1 : 0; i < file->n; i++)
-                    if (bl_search_match (file->v[i], last_pat, o->icase))
+                    if (bl_search_match (file->v[i], last_pat, o))
                     {
                         top = i + 1 > (size_t) rows ? i + 1 - (size_t) rows : 0;
                         lead = 0;
@@ -4822,7 +4871,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (name && bl_reload (name, file, streamp, o->squeeze) == 0)
             {
                 stream = streamp ? *streamp : NULL;
-                if (ls == &filtered && bl_filter (&filtered, file, filter_pat, o->icase) != 0)
+                if (ls == &filtered && bl_filter (&filtered, file, filter_pat, o) != 0)
                     ls = file;
                 if (top >= ls->n) top = bl_end_top (ls, rows, o, cols), lead = 0;
                 if (found != SIZE_MAX && found >= ls->n) found = SIZE_MAX;
@@ -5279,7 +5328,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                    that it keeps (r98-a2-004). */
                 size_t at = ls->n ? BL_FILE_LINE (ls, top < ls->n ? top : ls->n - 1) : file->n;
                 if (!*pattern) ls = file;
-                else if (bl_filter (&filtered, file, pattern, o->icase) == 0) {
+                else if (bl_filter (&filtered, file, pattern, o) == 0) {
                     ls = &filtered;
                     memcpy (filter_pat, pattern, sizeof filter_pat);
                 }
@@ -5552,7 +5601,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 && bl_reload (name, file, streamp, o->squeeze) == 0)
             {
                 stream = streamp ? *streamp : NULL;
-                if (ls == &filtered && bl_filter (&filtered, file, filter_pat, o->icase) != 0)
+                if (ls == &filtered && bl_filter (&filtered, file, filter_pat, o) != 0)
                     ls = file;
                 if (top >= ls->n) top = bl_end_top (ls, rows, o, cols), lead = 0;
                 if (found != SIZE_MAX && found >= ls->n) found = SIZE_MAX;
@@ -5965,7 +6014,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                 if (scol)
                 {
                     int ch = ' ';
-                    if (last_pat[0] && bl_search_match (ls->v[i], last_pat, o->icase)) ch = '*';
+                    if (last_pat[0] && bl_search_match (ls->v[i], last_pat, o)) ch = '*';
                     else
                         for (int m = 0; m < 26; m++)
                             if (marks[m] == i) { ch = 'a' + m; break; }

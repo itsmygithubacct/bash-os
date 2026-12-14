@@ -44,12 +44,15 @@ def read_quiet(master, out, idle=0.3, limit=5.0):
         out.extend(data)
 
 
-def run_less(args, keys, root, rows=ROWS):
+def run_less(args, keys, root, rows=ROWS, manual=False):
     """The text less paints after the last key, before q, without escapes."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, COLS, 0, 0))
     env = {"PATH": "", "TERM": "xterm", "LC_ALL": "C.UTF-8", "HOME": str(root),
            "LESSHISTFILE": "-"}
+
+    if manual:
+        env["BASHOS_MAN_PAGER"] = "1"
 
     def attach():
         os.setsid()
@@ -119,6 +122,21 @@ class LessFilterNumbers(unittest.TestCase):
         for jump in ("50%", "50p", "50g"):
             page = run_less("-X -M f", ["&9\r", jump], self.root, rows=10)
             self.assertIn("& f lines 49-93/100 93%", page)
+
+    def test_overstrike_search(self):
+        for word in ("NEEDLE", "café"):
+            for text in ("".join(c + "\b" + c for c in word),
+                         "".join("_\b" + c for c in word),
+                         "".join(c + "\b_" for c in word)):
+                (self.root / "bold").write_text("row\n" * 14 + text + "\n" + "row\n" * 25)
+                page = run_less("-X -M bold", ["/" + word, "\r"], self.root, rows=10)
+                self.assertIn("bold lines 15-23/40", page)
+
+    def test_manual_percentage_after_end(self):
+        data = "TEST(1)\n" + "body\n" * 99
+        (self.root / "manual").write_text(data)
+        page = run_less("-X manual", ["G", "g"], self.root, rows=10, manual=True)
+        self.assertIn("Manual page test(1) line 1/100 10% (press h", page)
 
     def test_filter_keeps_file_numbers(self):
         got = numbered(run_less("-X -N f30", ["&7", "\r"], self.root))
