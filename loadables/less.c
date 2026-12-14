@@ -2921,12 +2921,13 @@ bl_file_info (char *buf, size_t sz, const bl_lines *file, const bl_lines *ls, si
 {
     size_t end = ls->n - top > (size_t) rows ? top + rows : ls->n;
     int at_end = end == ls->n;
+    size_t next = at_end ? file->n : BL_FILE_LINE (ls, end);
     if (ls != file && end > top) {
         top = BL_FILE_LINE (ls, top);
         end = BL_FILE_LINE (ls, end - 1) + 1;
     }
     size_t total = bl_bytes (file, file->n);
-    size_t bytes = at_end ? total : bl_bytes (file, end);
+    size_t bytes = at_end ? total : bl_bytes (file, next);
     char pct[16] = "(END)", which[48] = "";
     if (!at_end) snprintf (pct, sizeof pct, "%u%%", bl_percent (bytes, total));
     /* A tag with several matches: "(tag N of M)" (r92-a2-005). */
@@ -4511,11 +4512,14 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            measures positions and percentages in the original input. */
         size_t prompt_start = top < ls->n ? BL_FILE_LINE (ls, top) : file->n;
         size_t prompt_end = shown ? BL_FILE_LINE (ls, top + shown - 1) + 1 : prompt_start;
+        /* A line range ends at the last visible line. The byte position
+           includes hidden lines before the next visible one. */
+        size_t next_row = top + shown < ls->n ? BL_FILE_LINE (ls, top + shown) : file->n;
         bl_pctx pc = { name, prompt_start + 1, prompt_end, input_whole && (!manual[0] || end_known) ? file->n : 0,
                        bl_bytes (file, prompt_start), bl_bytes (file, prompt_end - (shown > 0)),
                        input_whole && (!manual[0] || end_known) ? bl_bytes (file, file->n) : 0, at_end,
                        files->index, files->count, first_prompt,
-                       bl_bytes (file, prompt_end), 0 };
+                       bl_bytes (file, next_row), 0 };
         /* less counts the end position after the last logical line for %P,
            including when the last line has no delimiter. */
         if (pc.lines)

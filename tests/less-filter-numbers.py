@@ -119,6 +119,13 @@ class LessFilterNumbers(unittest.TestCase):
             page = run_less("-X f", ["&5\r", "G", info], self.root, rows=10)
             self.assertIn("f lines 55-95/100 byte 792/792 (END)", page)
 
+    def test_filter_skips_hidden_bytes_before_next_row(self):
+        (self.root / "f").write_text("".join(f"line {i}\n" for i in range(1, 201)))
+        page = run_less("-X -M f", ["&5\r"], self.root)
+        self.assertIn("& f lines 5-135/200 70%", page)
+        info = run_less("-X f", ["&5\r", "="], self.root)
+        self.assertIn("lines 5-135/200 byte 1188/1692 70%", info)
+
     def test_filtered_jump(self):
         (self.root / "f").write_text("".join(f"line {i}\n" for i in range(1, 101)))
         for jump in ("50%", "50p", "50g"):
