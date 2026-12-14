@@ -44,10 +44,10 @@ def read_quiet(master, out, idle=0.3, limit=5.0):
         out.extend(data)
 
 
-def run_less(args, keys, root):
+def run_less(args, keys, root, rows=ROWS):
     """The text less paints after the last key, before q, without escapes."""
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, COLS, 0, 0))
     env = {"PATH": "", "TERM": "xterm", "LC_ALL": "C.UTF-8", "HOME": str(root),
            "LESSHISTFILE": "-"}
 
@@ -107,6 +107,18 @@ class LessFilterNumbers(unittest.TestCase):
         page = run_less("-X f30", ["|.echo PIPEOUT", "\r"], self.root)
         self.assertRegex(page, r"PIPEOUT\n\|done  \(press RETURN\)")
         self.assertNotIn("line 1\n", page)
+
+    def test_filtered_info(self):
+        (self.root / "f").write_text("".join(f"line {i}\n" for i in range(1, 101)))
+        for info in ("=", ":f"):
+            page = run_less("-X f", ["&5\r", "G", info], self.root, rows=10)
+            self.assertIn("f lines 55-95/100 byte 792/792 (END)", page)
+
+    def test_filtered_jump(self):
+        (self.root / "f").write_text("".join(f"line {i}\n" for i in range(1, 101)))
+        for jump in ("50%", "50p", "50g"):
+            page = run_less("-X -M f", ["&9\r", jump], self.root, rows=10)
+            self.assertIn("& f lines 49-93/100 93%", page)
 
     def test_filter_keeps_file_numbers(self):
         got = numbered(run_less("-X -N f30", ["&7", "\r"], self.root))

@@ -2839,17 +2839,41 @@ bl_files_open_error (bl_files *f, const char *path, char *buf, size_t sz)
     return bl_examine_error (path, buf, sz);
 }
 
+/* A jump to a hidden position already on screen belongs to the row
+   spanning it. Outside the screen, repaint from the next visible line. */
+static size_t
+bl_view_target (const bl_lines *view, size_t line, size_t top, size_t shown)
+{
+    if (!view->n) return 0;
+    if (!view->num) return line;
+    size_t lo = 0, hi = view->n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (view->num[mid] < line) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == view->n) return lo - 1;
+    if (lo > top && lo < top + shown && view->num[lo] > line) return lo - 1;
+    return lo;
+}
+
 /* The = and :f message: the file, its place in the list when there are
    several (less 668's "(file N of M)"), the lines on the screen and the
    bytes read. Written to BUF, which is returned. */
 static const char *
-bl_file_info (char *buf, size_t sz, const bl_lines *ls, size_t top, int rows,
+bl_file_info (char *buf, size_t sz, const bl_lines *file, const bl_lines *ls, size_t top, int rows,
               const char *name, const bl_files *files, const bl_less_opts *o, int whole)
 {
     size_t end = ls->n - top > (size_t) rows ? top + rows : ls->n;
-    size_t bytes = bl_bytes (ls, end), total = bl_bytes (ls, ls->n);
+    int at_end = end == ls->n;
+    if (ls != file && end > top) {
+        top = BL_FILE_LINE (ls, top);
+        end = BL_FILE_LINE (ls, end - 1) + 1;
+    }
+    size_t total = bl_bytes (file, file->n);
+    size_t bytes = at_end ? total : bl_bytes (file, end);
     char pct[16] = "(END)", which[48] = "";
-    if (end < ls->n) snprintf (pct, sizeof pct, "%u%%", bl_percent (bytes, total));
+    if (!at_end) snprintf (pct, sizeof pct, "%u%%", bl_percent (bytes, total));
     /* A tag with several matches: "(tag N of M)" (r92-a2-005). */
     if (o->tag_count > 1)
         snprintf (which, sizeof which, " (tag %d of %d)", o->tag_index + 1, o->tag_count);
@@ -2864,7 +2888,7 @@ bl_file_info (char *buf, size_t sz, const bl_lines *ls, size_t top, int rows,
     else
     snprintf (buf, sz, "%s%s%slines %zu-%zu/%zu byte %zu/%zu %s  (press RETURN)",
               name ? name : "", name ? which : which + (which[0] == ' '), which[0] || name ? " " : "",
-              top + 1, end, ls->n, bytes, total, pct);
+              top + 1, end, file->n, bytes, total, pct);
     return buf;
 }
 
@@ -4948,7 +4972,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (numbered && count)
             {
                 /* Line N goes on the target line (-j), as in less 668 (r93-a2-008). */
-                size_t hit = count <= ls->n ? count - 1 : last;
+                size_t line = count <= file->n ? count - 1 : file->n ? file->n - 1 : 0;
+                size_t hit = bl_view_target (ls, line, top, shown);
                 bl_place_target (&top, &lead, hit, bl_jump_off (o, rows));
             }
             else
@@ -4958,12 +4983,13 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             }
         }
         else if (c == '%' || c == 'p') {
-            size_t total = bl_bytes (ls, ls->n);
+            size_t total = bl_bytes (file, file->n);
             size_t target = (size_t)((long double)total * (count > 100 ? 100 : count) / 100);
             size_t pos = 0, hit;
             prev_top = top;
             prev_lead = lead;
-            for (hit = 0; hit < last && pos + ls->len[hit] <= target; ++hit) pos += ls->len[hit];
+            for (hit = 0; hit + 1 < file->n && pos + file->len[hit] <= target; ++hit) pos += file->len[hit];
+            hit = bl_view_target (ls, hit, top, shown);
             /* The line at that position goes on the target line (r93-a2-008). */
             bl_place_target (&top, &lead, hit, bl_jump_off (o, rows));
         }
@@ -5041,7 +5067,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             notice = info;
         }
         else if (c == '=')
-            notice = bl_file_info (info, sizeof info, ls, top,
+            notice = bl_file_info (info, sizeof info, file, ls, top,
                                    lead && (size_t) rows > lead ? rows - (int) lead : rows,
                                    name, files, o, input_whole);
         else if (c == 0x0f) {
@@ -5290,7 +5316,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int next = files->index;
             if (sub == 'q' || sub == 'Q') break;
             if (sub == 'f') {
-                notice = bl_file_info (info, sizeof info, ls, top,
+                notice = bl_file_info (info, sizeof info, file, ls, top,
                                    lead && (size_t) rows > lead ? rows - (int) lead : rows,
                                    name, files, o, input_whole);
                 continue;
