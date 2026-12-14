@@ -1112,7 +1112,7 @@ env_builtin (WORD_LIST *list)
                 fprintf (stderr, "chdir:    %s\n", newdir);
             if (chdir (newdir) < 0) {
                 int e = errno;
-                char *q = bos_quote (newdir);
+                char *q = bos_quoteaf (newdir);
                 fprintf (stderr, "env: cannot change directory to %s: %s\n", q ? q : newdir, strerror (e));
                 free (q);
                 _exit (125);

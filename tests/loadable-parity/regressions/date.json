@@ -444,6 +444,17 @@
       "script": "export LC_ALL=C TZ=UTC\nfor s in '2026-12-08 10:00' '2026-12-08 third friday' '2026-12-08 +2 days 3 hours' '2026-12-08 -2 months' '2026-12-08 10:00 EDT' '2026-12-08T10:00:00+05:30' '12/08/2026' 'Dec 8 2026 10:00:00' 'Tue, 08 Dec 2026 10:00:00 +0000' '20261208 1030' '2026-12-08 10pm' '@-1.5'; do date --debug -d \"$s\" '+%F %T'; done\ndate --debug -u -d 2026-12-08 -R\ndate --debug -d 2026-12-08 -Iseconds\ndate --debug -d 'garbage xx' || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r106-locale-quote",
+      "kind": "parity",
+      "purpose": "Invalid date operands and batch lines use locale quotation marks.",
+      "script": "for loc in C C.UTF-8; do\n  export LC_ALL=$loc\n  date -d 2026-02-29 || echo rc=$?\n  printf 'bad date\\n' | date -f - || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
     }
   ]
 }

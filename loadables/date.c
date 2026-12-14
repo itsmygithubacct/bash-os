@@ -67,6 +67,15 @@
 
 #include "date-parse.h"
 #include "date-debug.h"
+#include "gnu-quote.h"
+
+static void
+date_invalid (const char *value)
+{
+    char *quoted = bos_quote (value);
+    fprintf (stderr, "date: invalid date %s\n", quoted ? quoted : value);
+    free (quoted);
+}
 
 
 static long
@@ -828,7 +837,7 @@ bd_batch (const char *path, const char *fmt, int utc, int debug)
             bdd_trace (line, &now, ok, t, nsec, utc);
         if (!ok) {
             fflush (stdout);
-            fprintf (stderr, "date: invalid date '%s'\n", line);
+            date_invalid (line);
             rc = EXECUTION_FAILURE;
             continue;
         }
@@ -1131,13 +1140,13 @@ date_main (WORD_LIST *list)
         if (debug)
             bdd_trace (set_str, &now, ok, t, nsec, utc);
         if (!ok) {
-            fprintf (stderr, "date: invalid date '%s'\n", set_str);
+            date_invalid (set_str);
             return EXECUTION_FAILURE;
         }
         set_clock = 1;
     } else if (posix_str) {
         if (bd_parse_posix_set (posix_str, utc, &t) < 0) {
-            fprintf (stderr, "date: invalid date '%s'\n", posix_str);
+            date_invalid (posix_str);
             return EXECUTION_FAILURE;
         }
         nsec = 0;
@@ -1155,7 +1164,7 @@ date_main (WORD_LIST *list)
         if (debug)
             bdd_trace (date_str, &now, ok, t, nsec, utc);
         if (!ok) {
-            fprintf (stderr, "date: invalid date '%s'\n", date_str);
+            date_invalid (date_str);
             return EXECUTION_FAILURE;
         }
     } else {
