@@ -118,6 +118,17 @@
       "script": "printf '1\\n--\\n2\\n--\\n3\\n' > cs\ni=0\nfor p in '/--/1' '%--%1' '%--%2' '/--/0' '/--/+1' '/--/-1' '/--/x' '/--/+x' '/--/1x'; do\n  i=$((i+1)); rc=0; csplit -s -f \"p$i-\" cs \"$p\" || rc=$?\n  echo \"$p rc=$rc\"; for f in \"p$i-\"*; do [ -e \"$f\" ] && printf '%s: [%s]\\n' \"$f\" \"$(< \"$f\")\"; done\ndone\ntrue\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r104-empty-input",
+      "kind": "parity",
+      "purpose": "Apply the first pattern even to an empty stream, including elision and retained files. Check missing output directories.",
+      "script": "for pat in 1 /x/ %x%; do\n  for flag in '' -k -z; do\n    csplit $flag - \"$pat\" </dev/null || echo rc=$?\n    if test -f xx00; then echo kept; rm xx00; fi\n  done\ndone\nprintf 'one\\ntwo\\n' | csplit --prefix=missing/ - 2 || echo rc=$?\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "csplit"
+      ]
     }
   ]
 }

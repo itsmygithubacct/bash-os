@@ -476,7 +476,8 @@ csplit_main (WORD_LIST *list)
         char *nm = cs_chunk_name (prefix, chunk_idx, digits, sfmt); \
         if (!nm) { err = 1; goto finish; } \
         FILE *cf = fopen (nm, "w"); \
-        if (!cf) { builtin_error ("create %s: %s", nm, strerror (errno)); \
+        if (!cf) { int saved = errno; char *q = bos_quotef (nm); \
+                   builtin_error ("%s: %s", q ? q : nm, strerror (saved)); free (q); \
                    free (nm); err = 1; goto finish; } \
         if (chunk_idx < 1024) created_names[chunk_idx] = nm; else free (nm); \
         long _li; \
@@ -501,10 +502,11 @@ csplit_main (WORD_LIST *list)
 
     for (int pi = 0; pi < n_pat && !err; pi++) {
         cs_pat *cp = &pats[pi];
-        /* Once the input is exhausted (a skip or split reached EOF), GNU stops
+        /* Check the first pattern even on empty input. After a split or
+           skip reaches EOF, GNU stops
            processing: any remaining patterns produce nothing and raise no
            error. */
-        if (cur > nlines)
+        if (pi > 0 && cur > nlines)
             break;
         /* reps = number of times to apply this pattern: 1 + repeat count,
            or "until it stops" for {*} (rep == -1). */
