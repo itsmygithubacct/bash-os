@@ -118,6 +118,15 @@
       "kind": "deferred",
       "purpose": "Compare live process accounting, uptime header, clock and tty idle formatting with procps w.",
       "reason": "GNU procps w has no alternate-utmp FILE selector. Requires coherent reviewed session/process/tty/clock mocks; no host utmp or host processes may be used. Private-file and synthetic process cases are independent bash-os contracts, not GNU output parity."
+    },
+    {
+      "id": "r107-whole-minutes",
+      "kind": "contract",
+      "purpose": "Show completed minutes before and after the hour boundary.",
+      "script": "mkdir procfix\nexport BASHW_PROC_DIR=$PWD/procfix\necho '0 0 0' > procfix/loadavg\nfor n in 179.99 3599.99 3600; do\n  echo \"$n 0\" >procfix/uptime\n  out=$(w)\n  up=${out#* up }\n  echo \"${up%%,*}\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "2 min\n59 min\n 1:00\n"
     }
   ]
 }

@@ -416,7 +416,7 @@ bw_print_header (size_t users)
     { fclose (fp); return -1; }
   fclose (fp);
 
-  minutes = (long long) ((up + 30) / 60);
+  minutes = (long long) (up / 60);
   days = minutes / (24 * 60);
   hours = minutes / 60 % 24;
   minutes %= 60;
