@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# A bare wait must consume a coprocess whether it is running or already done.
+set -eu
+shell=$(realpath "${1:-out/bash}")
+for pause in 0 0.1; do
+    "$shell" -c '
+        coproc C { printf "done\n"; exit 7; }
+        read -r line <&"${C[0]}" || exit 1
+        [[ $line == done ]] || exit 1
+        sleep "$1"
+        wait || exit 1
+        (sleep 0.05; exit 4) &
+        next=$!
+        wait -n -p finished
+        rc=$?
+        [[ $rc == 4 && $finished == "$next" ]] || {
+            echo "expected $next status 4, got $finished status $rc" >&2
+            exit 1
+        }
+    ' bash "$pause"
+done

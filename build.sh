@@ -335,6 +335,8 @@ patch -p0 -s < "$HERE/patches/sh-dash-mode.patch" >>"$LOG" 2>&1 \
   || die "sh-dash-mode.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/interactive-utility-jobs.patch" >>"$LOG" 2>&1 \
   || die "interactive-utility-jobs.patch did not apply (see $LOG)"
+patch -p0 -s < "$HERE/patches/wait-completed-jobs.patch" >>"$LOG" 2>&1 \
+  || die "wait-completed-jobs.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/interactive-startup.patch" >>"$LOG" 2>&1 \
   || die "interactive-startup.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/export-tz.patch" >>"$LOG" 2>&1 \
