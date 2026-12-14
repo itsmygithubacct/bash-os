@@ -66,6 +66,7 @@
 #include "shim-prog-name.h"
 
 #include "date-parse.h"
+#include "zone-display.h"
 #include "date-debug.h"
 #include "gnu-quote.h"
 
@@ -229,32 +230,6 @@ bd_format_plus_year (char spec, const struct tm *tm, int req_w, char *dst, size_
         defw = 4;
     }
     return bd_emit_plus_number (dst, dstsz, mag, neg, req_w, defw);
-}
-
-/* With an unknown named zone musl falls back to UTC. GNU date keeps
-   the leading alphabetic abbreviation in that case. Preserve installed
-   zone aliases (such as Etc/UTC) and explicit POSIX offsets. */
-static const char *
-bd_zone_display (const struct tm *tm, int utc, char *buf, size_t size)
-{
-    if (utc) return "UTC";
-    const char *tz = getenv ("TZ");
-    if (!tz || !*tz) return NULL;
-    if (*tz == ':') tz++;
-    size_t n = strspn (tz, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
-    if (n < 3 || n >= size || (tz[n] && tz[n] != '/')) return NULL;
-    char zone[64], path[PATH_MAX];
-    bd_strftime_one ('Z', tm, zone, sizeof zone);
-    if (strcmp (zone, "UTC") || !strcmp (tz, "UTC")) return NULL;
-    static const char *const roots[] = { "/usr/share/zoneinfo", "/share/zoneinfo", "/etc/zoneinfo" };
-    for (size_t i = 0; i < sizeof roots / sizeof roots[0]; ++i) {
-        struct stat st;
-        int len = snprintf (path, sizeof path, "%s/%s", roots[i], tz);
-        if (len < 0 || (size_t)len >= sizeof path || stat (path, &st) == 0) return NULL;
-    }
-    memcpy (buf, tz, n);
-    buf[n] = 0;
-    return buf;
 }
 
 static char *

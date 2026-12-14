@@ -792,6 +792,26 @@
       "requires": [
         "awk"
       ]
+    },
+    {
+      "id": "r112-mktime",
+      "kind": "contract",
+      "purpose": "Interpret the optional UTC flag and move a local time forward through a daylight saving gap.",
+      "script": "export TZ=America/New_York\nawk 'BEGIN { print mktime(\"2024 03 10 02 30 00\"), mktime(\"2024 07 01 00 00 00\",1), mktime(\"2024 07 01 00 00 00\",0) }'\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "1710055800 1719792000 1719806400\n"
+    },
+    {
+      "id": "r112-unknown-zone",
+      "kind": "parity",
+      "purpose": "Preserve the leading zone name for a missing timezone and keep escaped directives literal.",
+      "script": "export TZ=Nowhere/Fake\nawk 'BEGIN { print strftime(\"%H:%M %Z %z %%Z %Z\",3600), strftime(\"%Z\",3600,1) }'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "awk"
+      ]
     }
   ]
 }

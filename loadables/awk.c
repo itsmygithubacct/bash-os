@@ -104,6 +104,8 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "civil-time.h"
+#include "zone-display.h"
 #include "text-ctype.h"
 #include "shim-prog-name.h"
 #include "stdbuf-mode.h"
@@ -1562,7 +1564,7 @@ bawk_parse_primary (bawk_parser *P)
             [BFN_TOLOWER] = {"tolower", 1, 1, 1, 1, 0}, [BFN_TOUPPER] = {"toupper", 1, 1, 1, 1, 0},
             [BFN_SYSTIME] = {"systime", 0, 0, 0, 0, 0}, [BFN_STRFTIME] = {"strftime", 0, 3, 0, 3, 0},
             [BFN_GENSUB] = {"gensub", 3, 4, 0, 0, 0},
-            [BFN_MKTIME] = {"mktime", 1, 2, 1, 1, 0},
+            [BFN_MKTIME] = {"mktime", 1, 2, 1, 2, 0},
         };
         int nargs = 0, extra_comma = -1;
         bawk_node *head = NULL, *tail = NULL;
@@ -4289,16 +4291,24 @@ bawk_val_numeric (const bawk_val *v)
 /* Debian awk uses GMT for gmtime's zone name. Musl supplies UTC.
    Substitute only unescaped %Z directives, leaving the local zone alone. */
 static char *
-bawk_gmt_format (const char *fmt)
+bawk_zone_format (const char *fmt, const struct tm *tm, int utc)
 {
     if (!strstr (fmt, "%Z")) return NULL;
-    char *result = bawk_calloc (strlen (fmt) + 1, 2);
+    char buf[256];
+    const char *zone = utc ? "GMT" : bd_zone_display (tm, 0, buf, sizeof buf);
+    if (!zone) return NULL;
+    size_t len = strlen (zone), count = 0;
+    for (const char *p = fmt; *p; ++p)
+        if (*p == '%' && p[1] && *++p == 'Z') ++count;
+    size_t size = strlen (fmt) + 1;
+    if (!count || count > (SIZE_MAX - size) / (len - 2)) return NULL;
+    char *result = xmalloc (size + count * (len - 2));
     char *dst = result;
     while (*fmt) {
         if (*fmt == '%' && fmt[1]) {
             if (fmt[1] == 'Z') {
-                memcpy (dst, "GMT", 3);
-                dst += 3;
+                memcpy (dst, zone, len);
+                dst += len;
                 fmt += 2;
                 continue;
             }
@@ -5059,13 +5069,16 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     struct tm tmv;
                     char out[256];
                     int utc = n_args >= 3 && bawk_val_true (&args[2]);
-                    char *gmt = utc ? bawk_gmt_format (fmt) : NULL;
-                    if (!(utc ? gmtime_r (&ts, &tmv) : localtime_r (&ts, &tmv)) ||
-                        strftime (out, sizeof out, gmt ? gmt : fmt, &tmv) == 0)
+                    if (!(utc ? gmtime_r (&ts, &tmv) : localtime_r (&ts, &tmv))) {
+                        bawk_val_set_str (&r, "");
+                        break;
+                    }
+                    char *zfmt = bawk_zone_format (fmt, &tmv, utc);
+                    if (strftime (out, sizeof out, zfmt ? zfmt : fmt, &tmv) == 0)
                         bawk_val_set_str (&r, "");
                     else
                         bawk_val_set_str (&r, out);
-                    free (gmt);
+                    free (zfmt);
                     break;
                 }
                 case BFN_MKTIME: {
@@ -5085,7 +5098,11 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     tmv.tm_min = mi;
                     tmv.tm_sec = se;
                     tmv.tm_isdst = dst;
-                    time_t ts = mktime (&tmv);
+                    int utc = n_args >= 2 && bawk_val_true (&args[1]);
+                    struct tm requested = tmv;
+                    time_t ts = utc ? timegm (&tmv) : mktime (&tmv);
+                    if (!utc && dst < 0 && ts == (time_t) -1)
+                        bd_dst_gap_forward (&requested, &ts);
                     bawk_val_set_num (&r, ts == (time_t) -1 ? -1.0 : (double) ts);
                     break;
                 }
