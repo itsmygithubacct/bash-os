@@ -455,6 +455,17 @@
       "requires": [
         "date"
       ]
+    },
+    {
+      "id": "r109-unknown-zone",
+      "kind": "parity",
+      "purpose": "Keep the leading abbreviation of an unknown TZ while respecting -u and installed UTC aliases.",
+      "script": "for z in Foo Nope/Zone Etc/UTC; do\n  TZ=$z date -d @0 '+%F %T %Z %z %^Z %#Z'\n  TZ=$z date -u -d @0 '+%Z'\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
     }
   ]
 }

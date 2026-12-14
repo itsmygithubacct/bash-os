@@ -231,6 +231,32 @@ bd_format_plus_year (char spec, const struct tm *tm, int req_w, char *dst, size_
     return bd_emit_plus_number (dst, dstsz, mag, neg, req_w, defw);
 }
 
+/* With an unknown named zone musl falls back to UTC. GNU date keeps
+   the leading alphabetic abbreviation in that case. Preserve installed
+   zone aliases (such as Etc/UTC) and explicit POSIX offsets. */
+static const char *
+bd_zone_display (const struct tm *tm, int utc, char *buf, size_t size)
+{
+    if (utc) return "UTC";
+    const char *tz = getenv ("TZ");
+    if (!tz || !*tz) return NULL;
+    if (*tz == ':') tz++;
+    size_t n = strspn (tz, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    if (n < 3 || n >= size || (tz[n] && tz[n] != '/')) return NULL;
+    char zone[64], path[PATH_MAX];
+    bd_strftime_one ('Z', tm, zone, sizeof zone);
+    if (strcmp (zone, "UTC") || !strcmp (tz, "UTC")) return NULL;
+    static const char *const roots[] = { "/usr/share/zoneinfo", "/share/zoneinfo", "/etc/zoneinfo" };
+    for (size_t i = 0; i < sizeof roots / sizeof roots[0]; ++i) {
+        struct stat st;
+        int len = snprintf (path, sizeof path, "%s/%s", roots[i], tz);
+        if (len < 0 || (size_t)len >= sizeof path || stat (path, &st) == 0) return NULL;
+    }
+    memcpy (buf, tz, n);
+    buf[n] = 0;
+    return buf;
+}
+
 static char *
 bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long nsec, int utc)
 {
@@ -492,12 +518,10 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
             continue;
         }
 
-        /* (a3) %Z under -u: GNU date prints "UTC" (it operates in the UTC
-           zone). gmtime() yields tm_zone "GMT" on glibc (musl gives "UTC"),
-           so emit "UTC" explicitly to match GNU independently of the host
-           libc. Without -u, strftime's local zone name is correct. */
-        if (spec == 'Z' && utc && !have_flags) {
-            if (bd_buf_append_literal (&out, &cap, &j, "UTC") < 0) {
+        char zone_text[256];
+        const char *zone_label = spec == 'Z' ? bd_zone_display (tm, utc, zone_text, sizeof zone_text) : NULL;
+        if (zone_label && !have_flags) {
+            if (bd_buf_append_literal (&out, &cap, &j, zone_label) < 0) {
                 free (out);
                 return NULL;
             }
@@ -513,8 +537,8 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
            %Z under -u is "UTC" as in (a3). */
         if (casefold && spec) {
             char tbuf[256];
-            if (spec == 'Z' && utc)
-                snprintf (tbuf, sizeof tbuf, "UTC");
+            if (zone_label)
+                snprintf (tbuf, sizeof tbuf, "%s", zone_label);
             else
                 bd_strftime_one (spec == 'P' ? 'p' : spec, tm, tbuf, sizeof tbuf);   /* musl lacks %P */
             int mode = spec == 'P' ? 'L'          /* GNU: %^P and %#P are "pm" */
