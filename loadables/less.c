@@ -4428,11 +4428,15 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             first_prompt = 1, reopened = 0;
         /* Piped input not read to its end has no known length yet. */
         int input_whole = !input_open || ls != file;
-        bl_pctx pc = { name, top + 1, top + shown, input_whole && (!manual[0] || end_known) ? ls->n : 0,
-                       bl_bytes (ls, top), bl_bytes (ls, top + shown - (shown > 0)),
-                       manual[0] || !input_whole ? 0 : bl_bytes (ls, ls->n), at_end,
+        /* A filter selects rows for display, but the prompt still
+           measures positions and percentages in the original input. */
+        size_t prompt_start = top < ls->n ? BL_FILE_LINE (ls, top) : file->n;
+        size_t prompt_end = shown ? BL_FILE_LINE (ls, top + shown - 1) + 1 : prompt_start;
+        bl_pctx pc = { name, prompt_start + 1, prompt_end, input_whole && (!manual[0] || end_known) ? file->n : 0,
+                       bl_bytes (file, prompt_start), bl_bytes (file, prompt_end - (shown > 0)),
+                       manual[0] || !input_whole ? 0 : bl_bytes (file, file->n), at_end,
                        files->index, files->count, first_prompt,
-                       bl_bytes (ls, top + shown), 0 };
+                       bl_bytes (file, prompt_end), 0 };
         /* less counts the end position after the last logical line for %P,
            including when the last line has no delimiter. */
         if (pc.lines)
@@ -4443,7 +4447,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            Rows above the file (-j) are not file lines. */
         size_t midrow = (size_t) (rows - 1) / 2;
         size_t mid = midrow >= lead ? top + midrow - lead : top;
-        pc.middle = ls->n ? (mid < ls->n ? mid : ls->n - 1) + 1 : 0;
+        pc.middle = ls->n ? BL_FILE_LINE (ls, mid < ls->n ? mid : ls->n - 1) + 1 : 0;
         /* With --header, less 668 counts the top and middle lines from
            the screen's first row, the header rows taken off the line
            below them (r99-a2-019: %lt, %dt and %dm). */
@@ -4488,7 +4492,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                           "?pB %%pB\\%%.. (press h for help or q to quit)", manual);
             bl_prompt_eval (custom ? custom : fmt, &pc, row, sizeof row);
         }
-        else if (o->tag_count > 1 || files->count > 1 || (!input_whole && o->prompt)) {
+        else if (ls == &filtered || o->tag_count > 1 || files->count > 1 || (!input_whole && o->prompt)) {
             /* Several files or tags: less 668's default prompts, which
                add "(file N of M)" on a file's first prompt and "- Next:"
                at its end, and keep the -m/-M fields (r97-c-001). */
@@ -4503,7 +4507,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             bl_prompt_eval (protos[o->prompt == 'M' ? 2 : o->prompt == 'm'], &mp, row, sizeof row);
             if (!row[0]) snprintf (row, sizeof row, ":");
         } else bl_show_prompt (row, sizeof row, ls, top, (int) shown, o, name, first_prompt);
-        if (!follow && !notice && !waiting) bl_write_fit (tty, row, cols, o);
+        if (!follow && !notice && !waiting) {
+            if (ls == &filtered && cols > 2) {
+                bl_write (tty, "& ");
+                bl_write_fit (tty, row, cols - 2, o);
+            } else bl_write_fit (tty, row, cols, o);
+        }
         bl_write (tty, "\033[m");
         /* The first ordinary prompt names the file, also after +F; less
            668 shows none while pushed-back keys wait. */
@@ -5836,6 +5845,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             {
                 if (have_termios) tcsetattr (tty, TCSANOW, &old);
                 fflush (stdout);
+                if (enter && leave) bl_write (tty, leave);
                 FILE *fp = popen (cmd, "w");
                 if (fp)
                 {
@@ -5848,7 +5858,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     bl_intr = 0;
                 }
                 if (have_termios) tcsetattr (tty, TCSANOW, &raw);
-                notice = "!done  (press RETURN)";
+                /* Leave the command's output on the normal screen. Wait
+                   for acknowledgement before repainting the file. */
+                if (enter && leave) bl_write (tty, enter);
+                bl_write (tty, "|done  (press RETURN)");
+                bl_after_message (bl_less_tty_key (tty));
+                bl_write (tty, "\r\n");
             }
         }
         else if (c == 'h' || c == 'H')

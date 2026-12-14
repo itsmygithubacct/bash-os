@@ -91,6 +91,23 @@ class LessFilterNumbers(unittest.TestCase):
         self.root = Path(directory.name)
         (self.root / "f30").write_text("".join(f"line {i}\n" for i in range(1, 31)))
 
+    def test_filtered_prompt(self):
+        # The page holds 23 matches. Percentages use original bytes.
+        data = "".join(f"{i}\n" for i in range(1, 201))
+        (self.root / "numbers").write_text(data)
+        matches = [i for i in range(1, 201) if "1" in str(i)]
+        last = matches[ROWS - 2]
+        percent = round(100 * sum(len(f"{i}\n") for i in range(1, last + 1)) / len(data))
+        for opt, prompt in [("", ":"), ("-m", f"{percent}%"),
+                            ("-M", f"numbers lines 1-{last}/200 {percent}%")]:
+            page = run_less(f"-X {opt} numbers", ["&1", "\r"], self.root)
+            self.assertIn("& " + prompt, page)
+
+    def test_pipe_waits_before_redraw(self):
+        page = run_less("-X f30", ["|.echo PIPEOUT", "\r"], self.root)
+        self.assertRegex(page, r"PIPEOUT\n\|done  \(press RETURN\)")
+        self.assertNotIn("line 1\n", page)
+
     def test_filter_keeps_file_numbers(self):
         got = numbered(run_less("-X -N f30", ["&7", "\r"], self.root))
         self.assertEqual(got, [(7, "line 7"), (17, "line 17"), (27, "line 27")])
