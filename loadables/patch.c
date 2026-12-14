@@ -791,10 +791,12 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             bp_free_files (files, n);
             return 2;
         }
-        /* With an explicit target, the first @@ line can start the diff. */
+        /* With an explicit target, a hunk separator can start the diff. */
         int bare = o->origfile && len >= 4 && !memcmp (line, "@@ -", 4);
-        int normal = !bare && !unified && !context && bp_normal_cmd (line, len, &l1, &l2, &cmd, &r1, &r2);
-        if (!git_names && !bare && !unified && !normal && !context) continue;
+        int bare_context = o->origfile && len >= 15 && !memcmp (line, "***************", 15)
+            && bp_peek (&r, 0, &next, &next_len) && next_len >= 4 && !memcmp (next, "*** ", 4);
+        int normal = !bare_context && !bare && !unified && !context && bp_normal_cmd (line, len, &l1, &l2, &cmd, &r1, &r2);
+        if (!git_names && !bare_context && !bare && !unified && !normal && !context) continue;
 
         if (n == cap) {
             size_t nc = cap ? cap * 2 : 4;
@@ -809,7 +811,7 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
            context range, or the normal diff command. A CR in hunk data
            alone belongs to the file. Decide afresh for each file. */
         if (!o->binary) {
-            if (unified) f->strip_cr = bp_crlf (&r, next, next_len);
+            if (unified || bare_context) f->strip_cr = bp_crlf (&r, next, next_len);
             else if (context && bp_peek (&r, 2, &next2, &next2_len))
                 f->strip_cr = bp_crlf (&r, next2, next2_len);
             else if (normal || bare) f->strip_cr = bp_crlf (&r, line, len);
@@ -823,7 +825,7 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
         f->git_delete = git_delete;
         git_new = git_delete = 0;
         f->lead_start = lead;
-        f->context = context;
+        f->context = context || bare_context;
         if (unified || context) {
             if (bp_header_name (line, len, &f->old_name, &f->old_time, &f->old_null) < 0) goto oom;
             bp_next (&r, &line, &len, NULL);

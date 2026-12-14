@@ -575,6 +575,17 @@
       "requires": [
         "patch"
       ]
+    },
+    {
+      "id": "r112-bare-context",
+      "kind": "parity",
+      "purpose": "Apply and reverse a context diff without file headers on an explicit target.",
+      "script": "printf 'one\\ntwo\\nthree\\n' > target\nprintf '***************\\n*** 1,3 ****\\n  one\\n! two\\n  three\\n--- 1,3 ----\\n  one\\n! TWO\\n  three\\n' > p\npatch target p && cat target && patch -c -R target < p && cat target\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "patch"
+      ]
     }
   ]
 }
