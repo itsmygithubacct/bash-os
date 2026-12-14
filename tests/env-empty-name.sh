@@ -16,4 +16,11 @@ for command in env printenv; do
         done
     done
 done
+# An empty name in the full listing is not a valid lookup operand.
+rc=0
+value=$(/usr/bin/env -i '=x' A=1 "$shell" --noprofile --norc -c '
+    BASHOS_SHIM_COMMAND=printenv=printenv
+    builtin printenv ""
+') || rc=$?
+[[ $rc == 1 && -z $value ]]
 echo PASS

@@ -18,7 +18,7 @@
 +{
 +  char **entry;
 +  size_t length = strlen (name);
-+  if (strchr (name, '='))
++  if (length == 0 || strchr (name, '='))
 +    return 0;
 +  for (entry = entries; *entry; entry++)
 +    if (strncmp (*entry, name, length) == 0 && (*entry)[length] == '=')
