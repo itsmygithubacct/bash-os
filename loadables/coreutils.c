@@ -6153,7 +6153,7 @@ bcu_inst_strip (const bcu_inst *o, const char *dst)
 
 /* Install the file SRC as DST. Returns 0, or -1 after a diagnostic. */
 static int
-bcu_inst_file (const bcu_inst *o, const char *src, const char *dst)
+bcu_inst_file (const bcu_inst *o, const char *src, char *dst, HASH_TABLE *made)
 {
   struct stat ss, ds;
   if (stat (src, &ss) < 0)
@@ -6184,6 +6184,15 @@ bcu_inst_file (const bcu_inst *o, const char *src, const char *dst)
           free (qd);
           free (qs);
         }
+      return -1;
+    }
+  if (made && exists && hash_search (dst, made, 0))
+    {
+      char *qd = bos_quoteaf (dst), *qs = bos_quoteaf (src);
+      builtin_error ("will not overwrite just-created %s with %s",
+                     qd ? qd : dst, qs ? qs : src);
+      free (qd);
+      free (qs);
       return -1;
     }
   if (o->compare && !bcu_install_need_copy (src, dst, o->file_mode, o->uid, o->gid))
@@ -6318,6 +6327,8 @@ bcu_inst_file (const bcu_inst *o, const char *src, const char *dst)
       bcu_inst_fail ("cannot change permissions of ", dst, "", errno);
       return -1;
     }
+  if (made)
+    hash_insert (savestring (dst), made, HASH_NOSRCH);
   return 0;
 }
 
@@ -6713,13 +6724,21 @@ bcu_install_run (WORD_LIST *list)
               goto done;
             }
         }
+      /* Numbered backups preserve each version of a repeated target. */
+      HASH_TABLE *made = n > 1 && o.backup_kind != BOS_BACKUP_NUMBERED
+                         ? hash_create (0) : NULL;
       for (int i = 0; i < n; i++)
         {
           QUIT;
           char *dst = bcu_inst_join (into, ops[i]);
-          if (bcu_inst_file (&o, ops[i], dst) < 0)
+          if (bcu_inst_file (&o, ops[i], dst, made) < 0)
             rc = EXECUTION_FAILURE;
           free (dst);
+        }
+      if (made)
+        {
+          hash_flush (made, NULL);
+          hash_dispose (made);
         }
     }
   else
@@ -6727,7 +6746,7 @@ bcu_install_run (WORD_LIST *list)
       char *parent = o.parents ? bcu_inst_parent (ops[1]) : NULL;
       if (parent && bcu_inst_mkdirs (&o, parent, 1) < 0)
         rc = EXECUTION_FAILURE;
-      else if (bcu_inst_file (&o, ops[0], ops[1]) < 0)
+      else if (bcu_inst_file (&o, ops[0], ops[1], NULL) < 0)
         rc = EXECUTION_FAILURE;
       free (parent);
     }
