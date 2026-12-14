@@ -44,7 +44,7 @@ def read_quiet(master, out, idle=0.3, limit=5.0):
         out.extend(data)
 
 
-def run_less(args, keys, root, rows=ROWS, manual=False):
+def run_less(args, keys, root, rows=ROWS, manual=False, raw=False):
     """The text less paints after the last key, before q, without escapes."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, COLS, 0, 0))
@@ -78,6 +78,8 @@ def run_less(args, keys, root, rows=ROWS, manual=False):
             process.kill()
         process.wait(timeout=5)
         os.close(master)
+    if raw:
+        return page
     return CSI.sub(b"", page).replace(b"\r", b"").decode()
 
 
@@ -137,6 +139,18 @@ class LessFilterNumbers(unittest.TestCase):
         (self.root / "manual").write_text(data)
         page = run_less("-X manual", ["G", "g"], self.root, rows=10, manual=True)
         self.assertIn("Manual page test(1) line 1/100 10% (press h", page)
+
+    def test_highlight_preserves_overstrike_style(self):
+        for word, style in [("a\bab\bb", b"1"), ("_\ba_\bb", b"4")]:
+            (self.root / "styled").write_text("intro\n" + word + "\n")
+            page = run_less("-X styled", ["/ab", "\r"], self.root, raw=True)
+            self.assertIn(b"\033[" + style + b"m\033[7mab", page)
+
+    def test_manual_info_omits_temporary_path(self):
+        (self.root / "f30").write_text("TEST(1)\n" + "body\n" * 29)
+        page = run_less("-X f30", ["="], self.root, manual=True)
+        self.assertNotIn("f30 lines", page)
+        self.assertIn("lines 1-23/30", page)
 
     def test_filter_keeps_file_numbers(self):
         got = numbered(run_less("-X -N f30", ["&7", "\r"], self.root))

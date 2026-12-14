@@ -899,6 +899,7 @@ enum { BL_ATTR_NONE, BL_ATTR_BOLD, BL_ATTR_UNDERLINE, BL_ATTR_STANDOUT,
 
 typedef struct {
     int attr;              /* attribute currently switched on */
+    int highlight;         /* search emphasis over a styled glyph */
     int col;               /* columns used on this screen line */
     int room;              /* columns available with -S, else 0 */
     int full;              /* -S: the line is cut here */
@@ -1098,9 +1099,14 @@ static void
 bl_attr (bl_out *w, int attr)
 {
     if (!bl_use_color && attr > BL_ATTR_STANDOUT) attr = BL_ATTR_STANDOUT;
-    if (w->attr == attr || bl_measuring) return;
+    int highlight = bl_hl_now && (attr == BL_ATTR_BOLD || attr == BL_ATTR_UNDERLINE);
+    int search = bl_use_color ? BL_ATTR_SEARCH : BL_ATTR_STANDOUT;
+    if ((w->attr == attr && w->highlight == highlight) || bl_measuring) return;
+    if (w->highlight) fputs (bl_attr_off[search], stdout);
     if (w->attr > 0 && w->attr < BL_NATTR) fputs (bl_attr_off[w->attr], stdout);
     if (attr > 0 && attr < BL_NATTR) fputs (bl_attr_on[attr], stdout);
+    if (highlight) fputs (bl_attr_on[search], stdout);
+    w->highlight = highlight;
     w->attr = attr;
 }
 
@@ -1417,7 +1423,7 @@ bl_render_line (const char *line, size_t linelen, const bl_less_opts *o, size_t 
     if (len && line[len - 1] == '\n') len--;
     /* Measuring a line keeps -S's room only when -S is set. */
     int chop = bl_measuring ? o->chop : bl_chopping (o);
-    bl_out w = { BL_ATTR_NONE, 0, chop ? room : bl_measuring ? 0 : bl_row_room, 0, chop ? bl_shift : 0,
+    bl_out w = { BL_ATTR_NONE, 0, 0, chop ? room : bl_measuring ? 0 : bl_row_room, 0, chop ? bl_shift : 0,
                  0, chop && bl_shift > 0 ? o->header_cols : 0 };
     int link_seen = 0, link_no = 0, marker = 0;
     char buf[16];
@@ -5118,7 +5124,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         else if (c == '=')
             notice = bl_file_info (info, sizeof info, file, ls, top,
                                    lead && (size_t) rows > lead ? rows - (int) lead : rows,
-                                   name, files, o, input_whole);
+                                   manual[0] ? NULL : name, files, o, input_whole);
         else if (c == 0x0f) {
             /* OSC 8 hyperlinks, as in less 668 (r93-a2-014): ^O^N (^On)
                and ^O^P (^Op) select the N-th next and previous link, from
@@ -5367,7 +5373,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (sub == 'f') {
                 notice = bl_file_info (info, sizeof info, file, ls, top,
                                    lead && (size_t) rows > lead ? rows - (int) lead : rows,
-                                   name, files, o, input_whole);
+                                   manual[0] ? NULL : name, files, o, input_whole);
                 continue;
             }
             if (sub == 't') {
