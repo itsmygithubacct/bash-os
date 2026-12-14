@@ -43,6 +43,17 @@
       "script": "printf 'abcdefgh' | base64 -w +5 || echo \"rc=$?\"\nprintf 'abcdefgh' | base64 -w ' 4' || echo \"rc=$?\"\nprintf 'abcdefgh' | base64 -w 05 || echo \"rc=$?\"\nprintf 'abcdefgh' | base64 --wr=3 || echo \"rc=$?\"\nprintf 'abcdefgh' | base64 -w 99999999999999999999 || echo \"rc=$?\"\nprintf 'abcdefgh' | base64 -w -0 || echo \"rc=$?\"\nbase64 -w + </dev/null || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r104-tail-bits",
+      "kind": "parity",
+      "purpose": "Keep decoded bytes and reject nonzero unused bits both at padding and at end of input.",
+      "script": "set +e\nfor s in YR YR== YWJ YWJ= YR==YQ== YQ==YWI= YQ YWI; do\n  printf %s \"$s\" | base64 -d\n  echo \" rc=$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "base64"
+      ]
     }
   ]
 }
