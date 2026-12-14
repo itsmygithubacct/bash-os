@@ -274,6 +274,11 @@ class LessPipeInput(unittest.TestCase):
                 self.assertEqual(rows[-1], prompt)
                 self.assertEqual(status, 0)
 
+    def test_search_discovers_closed_pipe_length(self):
+        rows, status = run_less(f"{FIFTY} | less -M", ["/20\r"], self.root)
+        self.assertEqual(rows[-1], "lines 20-26/50 49%")
+        self.assertEqual(status, 0)
+
     def test_short_pipe_with_F_and_search(self):
         rows, status = run_less(f"{FIFTY} | less -M", ["/45\r"], self.root)
         self.assertEqual(rows, [str(i) for i in range(45, 51)] + ["~", "lines 45-50/50 (END)"])

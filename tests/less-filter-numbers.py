@@ -126,6 +126,16 @@ class LessFilterNumbers(unittest.TestCase):
         info = run_less("-X f", ["&5\r", "="], self.root)
         self.assertIn("lines 5-135/200 byte 1188/1692 70%", info)
 
+    def test_partial_filtered_page_includes_hidden_tail(self):
+        for n, bottom in [(26, 26), (28, 27)]:
+            (self.root / "f").write_text("".join(
+                ("keep" if i % 3 == 0 else "drop") + f" {i}\n" for i in range(1, n + 1)))
+            for extra in ([], ["="]):
+                text = run_less("-X -M f", ["&keep\r"] + extra, self.root, rows=10)
+                self.assertIn(f"lines 3-{bottom}/{n}", text)
+            text = run_less("-X -M f", ["&absent\r"], self.root, rows=10)
+            self.assertIn(f"lines {n}-{n}/{n}", text)
+
     def test_filtered_jump(self):
         (self.root / "f").write_text("".join(f"line {i}\n" for i in range(1, 101)))
         for jump in ("50%", "50p", "50g"):

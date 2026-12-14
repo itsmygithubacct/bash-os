@@ -1929,7 +1929,16 @@ bl_fill_search (bl_lines *ls, const bl_less_opts *o, const char *pat, int revers
     for (;;)
     {
         while (from < ls->n)
-            if (bl_search_match (ls->v[from++], pat, o) && --left == 0) return 0;
+            if (bl_search_match (ls->v[from++], pat, o) && --left == 0) {
+                /* Search highlighting can discover EOF beyond the match.
+                   Finish a closed pipe without waiting on a live writer. */
+                struct pollfd pfd = { .fd = bl_pending_fd, .events = POLLIN };
+                if (bl_pending_fd >= 0 && poll (&pfd, 1, 0) > 0 && (pfd.revents & POLLHUP)
+                    && bl_fill_wait (ls, SIZE_MAX, 1, 0) < 0)
+                    return -1;
+                if (bl_pending_fd < 0) *open = 0;
+                return 0;
+            }
         if (bl_pending_fd < 0) { *open = 0; return 0; }
         if (bl_fill (ls, ls->n + 1) < 0) return -1;
         if (bl_intr || bl_pending_keyed) return 0;
@@ -2922,9 +2931,10 @@ bl_file_info (char *buf, size_t sz, const bl_lines *file, const bl_lines *ls, si
     size_t end = ls->n - top > (size_t) rows ? top + rows : ls->n;
     int at_end = end == ls->n;
     size_t next = at_end ? file->n : BL_FILE_LINE (ls, end);
-    if (ls != file && end > top) {
-        top = BL_FILE_LINE (ls, top);
-        end = BL_FILE_LINE (ls, end - 1) + 1;
+    if (ls != file) {
+        int partial = end - top < (size_t) rows;
+        top = top < ls->n ? BL_FILE_LINE (ls, top) : file->n ? file->n - 1 : 0;
+        end = partial || !end ? file->n : BL_FILE_LINE (ls, end - 1) + 1;
     }
     size_t total = bl_bytes (file, file->n);
     size_t bytes = at_end ? total : bl_bytes (file, next);
@@ -4497,8 +4507,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            colour, and a message in the error colour, as less 668. */
         bl_write (tty, !bl_use_color ? "\033[7m"
                        : notice && !follow ? bl_col_sgr[BL_COL_E] : bl_col_sgr[BL_COL_P]);
-        /* man's page comes through a pipe: less learns its length at
-           its end, and never its size. */
+        /* The manual page length becomes known at EOF. */
         if (at_end) end_known = 1;
         if (at_end && bl_pending_fd < 0) input_open = 0;
         /* After :n, :p, :x or :d could not open a file less 668 opens
@@ -4512,8 +4521,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            measures positions and percentages in the original input. */
         size_t prompt_start = top < ls->n ? BL_FILE_LINE (ls, top) : file->n;
         size_t prompt_end = shown ? BL_FILE_LINE (ls, top + shown - 1) + 1 : prompt_start;
-        /* A line range ends at the last visible line. The byte position
-           includes hidden lines before the next visible one. */
+        /* A partially filled screen reaches EOF, including hidden lines
+           after the last match. A full screen ends on its last match. */
+        if (ls == &filtered && at_end && used < rows) {
+            if (!shown && file->n) prompt_start = file->n - 1;
+            prompt_end = file->n;
+        }
         size_t next_row = top + shown < ls->n ? BL_FILE_LINE (ls, top + shown) : file->n;
         bl_pctx pc = { name, prompt_start + 1, prompt_end, input_whole && (!manual[0] || end_known) ? file->n : 0,
                        bl_bytes (file, prompt_start), bl_bytes (file, prompt_end - (shown > 0)),
