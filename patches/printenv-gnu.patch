@@ -6,7 +6,7 @@
 +#include <string.h>
  #include <stdio.h>
  
-@@ -34,45 +35,104 @@
+@@ -34,45 +35,105 @@
  extern char **export_env;
  
 +#include "shim-prog-name.h"
@@ -14,13 +14,13 @@
 +/* Read the exported environment, including temporary command assignments.
 +   A shell variable lookup would miss non-identifier environment names. */
 +static char *
-+printenv_value (const char *name)
++printenv_value (const char *name, char **entries)
 +{
 +  char **entry;
 +  size_t length = strlen (name);
 +  if (strchr (name, '='))
 +    return 0;
-+  for (entry = export_env; *entry; entry++)
++  for (entry = entries; *entry; entry++)
 +    if (strncmp (*entry, name, length) == 0 && (*entry)[length] == '=')
 +      return *entry + length + 1;
 +  return 0;
@@ -40,8 +40,8 @@
 -  reset_internal_getopt ();
 -  while ((opt = internal_getopt (list, "")) != -1)
 +  maybe_make_export_env ();
-+  if (bashos_shim_runs ("printenv") && export_env)
-+    bashos_restore_initial_env_order (export_env);
++  char **ordered = bashos_shim_runs ("printenv") ? bashos_restore_initial_env_order (export_env) : NULL;
++  char **entries = ordered ? ordered : export_env;
 +  for (count = 0, word = list; word; word = word->next) count++;
 +  names = xmalloc ((count + 1) * sizeof (*names));
 +  used = 0;
@@ -109,7 +109,7 @@
 -      for (envp = export_env; *envp; envp++)
 -	printf ("%s\n", *envp);
 -      return (EXECUTION_SUCCESS);
-+      for (entry = export_env; *entry; entry++)
++      for (entry = entries; *entry; entry++)
 +        { fputs (*entry, stdout); putchar (delimiter); }
      }
 -
@@ -127,7 +127,7 @@
 -  return (EXECUTION_SUCCESS);
 +    for (i = 0; i < used; i++)
 +      {
-+        value = printenv_value (names[i]);
++        value = printenv_value (names[i], entries);
 +        if (value == 0)
 +          result = EXECUTION_FAILURE;
 +        else
@@ -139,11 +139,12 @@
 +  bos_shim_bad_option (arg, bad, "printenv");
 +  result = EX_USAGE;
 +done:
++  free (ordered);
 +  free (names);
 +  return sh_chkwrite (result);
  }
  
-@@ -80,5 +140,9 @@
+@@ -80,5 +141,9 @@
  	"Display environment.",
  	"",
 -	"Print names and values of environment variables",

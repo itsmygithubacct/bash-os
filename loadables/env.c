@@ -945,16 +945,17 @@ env_builtin (WORD_LIST *list)
     /* Standalone env was given this process's environment in order. The
        shell's export table is hashed, so put the inherited entries back
        before -u and NAME=VALUE are applied. -i does not use them. */
-    if (!clean && environ && bashos_shim_runs ("env"))
-        bashos_restore_initial_env_order (environ);
+    char **ordered = !clean && bashos_shim_runs ("env")
+                   ? bashos_restore_initial_env_order (environ) : NULL;
+    char **entries = ordered ? ordered : environ;
 
     /* Build the new envp. */
     int oldn = 0;
-    if (!clean && environ) {
-        while (environ[oldn]) oldn++;
+    if (!clean && entries) {
+        while (entries[oldn]) oldn++;
     }
     char **envp = calloc ((size_t) (oldn + n_set + 1), sizeof *envp);
-    if (!envp) { builtin_error ("calloc: %s", strerror (errno)); return EXECUTION_FAILURE; }
+    if (!envp) { free (ordered); builtin_error ("calloc: %s", strerror (errno)); return EXECUTION_FAILURE; }
     int en = 0;
     if (clean && debug)
         fprintf (stderr, "cleaning environ\n");
@@ -964,7 +965,7 @@ env_builtin (WORD_LIST *list)
                 fprintf (stderr, "unset:    %s\n", unsetv[j]);
         }
         for (int i = 0; i < oldn; i++) {
-            const char *e = environ[i];
+            const char *e = entries[i];
             const char *eq = strchr (e, '=');
             if (!eq) continue;
             size_t nlen = (size_t) (eq - e);
@@ -985,6 +986,7 @@ env_builtin (WORD_LIST *list)
             envp[en++] = (char *) e;
         }
     }
+    free (ordered);
     for (int j = 0; j < n_set; j++) {
         if (debug)
             fprintf (stderr, "setenv:   %s\n", setv[j]);
