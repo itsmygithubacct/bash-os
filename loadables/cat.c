@@ -31,6 +31,12 @@ static int cat_copy(int fd, const char *name, struct cat_state *s, int *write_er
 {
     unsigned char buf[16384];
     for (;;) {
+        /* A pipe or terminal can remain open indefinitely after a short
+           read. Deliver the completed bytes before blocking for more. */
+        if (fflush(stdout) == EOF) {
+            *write_errno = errno ? errno : EIO;
+            return 1;
+        }
         ssize_t n = read(fd, buf, sizeof buf);
         if (n < 0 && errno == EINTR) continue;
         /* GNU names the operand ("-" for standard input): cat: DIR: Is a directory. */
