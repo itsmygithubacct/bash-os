@@ -779,7 +779,7 @@ env_builtin (WORD_LIST *list)
         }
         /* NAME=VALUE? */
         const char *eq = strchr (w, '=');
-        if (eq && eq != w) {
+        if (eq) {
             if (n_set >= (int) (sizeof setv / sizeof setv[0])) {
                 builtin_error ("too many NAME=VALUE entries");
                 return BASHENV_USAGE_ERR;
@@ -907,7 +907,7 @@ env_builtin (WORD_LIST *list)
                 continue;
             }
             const char *eq = strchr (w, '=');
-            if (eq && eq != w) {
+            if (eq) {
                 if (n_set >= (int) (sizeof setv / sizeof setv[0])) {
                     builtin_error ("too many NAME=VALUE entries");
                     bashenv_free_split (split_argv, split_argc);
