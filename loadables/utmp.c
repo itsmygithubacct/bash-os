@@ -172,10 +172,15 @@ bu_utmp_write_path (const struct utmp *rec, const char *path)
   if (flock (fd, LOCK_EX) < 0 && errno != ENOSYS)
     { builtin_error ("flock %s: %s", path, strerror (errno)); close (fd); return -1; }
   struct utmp tmp;
-  off_t pos = 0;
+  off_t pos = 0, reusable = -1;
   ssize_t n;
   while ((n = read (fd, &tmp, sizeof tmp)) == sizeof tmp)
     {
+      /* Non-terminal commands have distinct accounting lines. Recycle a
+         completed command's slot to keep utmp bounded by peak concurrency. */
+      if (reusable < 0 && tmp.ut_type == DEAD_PROCESS
+          && !strncmp (rec->ut_line, "ssh/", 4) && !strncmp (tmp.ut_line, "ssh/", 4))
+        reusable = pos;
       if (memcmp (tmp.ut_line, rec->ut_line, UT_LINESIZE) == 0)
         {
           /* Found — rewind and overwrite. */
@@ -189,8 +194,8 @@ bu_utmp_write_path (const struct utmp *rec, const char *path)
     }
   if (n < 0)
     { close (fd); return -1; }
-  /* Not found — append. */
-  if (lseek (fd, 0, SEEK_END) < 0
+  /* Prefer an exact match above, then an inactive slot, then append. */
+  if ((reusable >= 0 ? lseek (fd, reusable, SEEK_SET) : lseek (fd, 0, SEEK_END)) < 0
       || write (fd, rec, sizeof *rec) != sizeof *rec)
     { close (fd); return -1; }
   close (fd);
