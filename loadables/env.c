@@ -1065,6 +1065,7 @@ env_builtin (WORD_LIST *list)
         free (argv);
         bashenv_free_split (split_argv, split_argc);
         builtin_error ("cannot specify --null (-0) with command");
+        bos_shim_try_help ("env");
         return BASHENV_USAGE_ERR;
     }
 
