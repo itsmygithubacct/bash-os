@@ -759,6 +759,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 5
+    },
+    {
+      "id": "r107-space-concat",
+      "kind": "parity",
+      "purpose": "A blank before a parenthesis allows concatenation while adjacent calls and builtin functions still work.",
+      "script": "awk 'function twice(x) {return x*2} BEGIN {for(i=1;i<=5;i++) s=s i (i<5?\",\":\"\"); v=\"ab\"; print s, v (\"-x\"), twice(4), length (s)}'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "awk"
+      ]
     }
   ]
 }

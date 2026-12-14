@@ -1414,7 +1414,11 @@ bawk_parse_field_operand (bawk_parser *P)
     }
     if (t->kind == T_IDENT) {
         bawk_token *id = bawk_advance(P);
-        if (bawk_peek(P)->kind == T_LPAREN) {
+        /* A blank separates a variable from a concatenated expression.
+           mawk also accepts a space after a known function name. */
+        if (bawk_peek(P)->kind == T_LPAREN &&
+            (bawk_peek(P)->off == id->off + strlen (id->sval) ||
+             (bawk_lex_mawk && bawk_is_function_name (P, id->sval)))) {
             bawk_advance(P);
             bawk_node *n = bawk_new (P, N_USERCALL);
             n->sval = bawk_strdup (id->sval);
@@ -1607,7 +1611,11 @@ bawk_parse_primary (bawk_parser *P)
     if (t->kind == T_IDENT) {
         bawk_token *id = bawk_advance(P);
         /* User-function call: IDENT immediately followed by `(`. */
-        if (bawk_peek(P)->kind == T_LPAREN) {
+        /* A blank separates a variable from a concatenated expression.
+           mawk also accepts a space after a known function name. */
+        if (bawk_peek(P)->kind == T_LPAREN &&
+            (bawk_peek(P)->off == id->off + strlen (id->sval) ||
+             (bawk_lex_mawk && bawk_is_function_name (P, id->sval)))) {
             bawk_advance(P);
             bawk_node *n = bawk_new (P, N_USERCALL);
             n->sval = bawk_strdup (id->sval);
