@@ -564,6 +564,17 @@
       "script": "printf 'x\\n' > a\nprintf 'x\\r\\n' > b\nprintf '%s\\r\\n' '--- a' '+++ a' '@@ -1 +1 @@' '-x' '+y' > change\nprintf '%s\\n' '--- b' '+++ b' '@@ -1 +1 @@' >> change\nprintf '%s\\r\\n' '-x' '+z' >> change\npatch -p0 < change || exit\ncat a b\nprintf 'x\\r\\n' > a\nprintf '%s\\r\\n' '--- a' '+++ a' '@@ -1 +1 @@' '-x' '+y' | patch --binary a || exit\ncat a",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r111-bare-hunks",
+      "kind": "parity",
+      "purpose": "Apply unified hunks to a named target from stdin and a patch file, then reverse them.",
+      "script": "printf 'a\\nb\\nc\\n' > t\nprintf '@@ -1,3 +1,4 @@\\n a\\n-b\\n+B\\n c\\n+d\\n' > p\npatch t < p && cat t && patch -u -R t p && cat t\nprintf '@@ -2 +2 @@\\n-b\\n+X\\n' | patch t && cat t\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "patch"
+      ]
     }
   ]
 }

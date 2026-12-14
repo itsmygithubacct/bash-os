@@ -781,6 +781,17 @@
       "requires": [
         "awk"
       ]
+    },
+    {
+      "id": "r111-gmt-zone",
+      "kind": "parity",
+      "purpose": "Check the UTC zone label and escaped percent signs alongside the local zone.",
+      "script": "export LC_ALL=C TZ=Asia/Tokyo\nawk 'BEGIN { print strftime(\"%F %T %Z %z %%Z %%%Z\",0,1), strftime(\"%Z\",0) }'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "awk"
+      ]
     }
   ]
 }

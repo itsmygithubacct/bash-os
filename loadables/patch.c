@@ -791,8 +791,10 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             bp_free_files (files, n);
             return 2;
         }
-        int normal = !unified && !context && bp_normal_cmd (line, len, &l1, &l2, &cmd, &r1, &r2);
-        if (!git_names && !unified && !normal && !context) continue;
+        /* With an explicit target, the first @@ line can start the diff. */
+        int bare = o->origfile && len >= 4 && !memcmp (line, "@@ -", 4);
+        int normal = !bare && !unified && !context && bp_normal_cmd (line, len, &l1, &l2, &cmd, &r1, &r2);
+        if (!git_names && !bare && !unified && !normal && !context) continue;
 
         if (n == cap) {
             size_t nc = cap ? cap * 2 : 4;
@@ -810,7 +812,7 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             if (unified) f->strip_cr = bp_crlf (&r, next, next_len);
             else if (context && bp_peek (&r, 2, &next2, &next2_len))
                 f->strip_cr = bp_crlf (&r, next2, next2_len);
-            else if (normal) f->strip_cr = bp_crlf (&r, line, len);
+            else if (normal || bare) f->strip_cr = bp_crlf (&r, line, len);
         }
         f->git_binary = g.binary;
         f->git_move = g.move_to;
@@ -835,7 +837,7 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             }
             f->lead_end = r.at;
         } else {
-            f->normal = 1;
+            f->normal = normal;
             f->lead_end = start;
             r.at = start;   /* reread the command line below */
             r.number--;

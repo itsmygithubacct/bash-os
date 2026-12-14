@@ -4286,6 +4286,30 @@ bawk_val_numeric (const bawk_val *v)
     return v->strnum && bawk_str_looks_numeric (v);
 }
 
+/* Debian awk uses GMT for gmtime's zone name. Musl supplies UTC.
+   Substitute only unescaped %Z directives, leaving the local zone alone. */
+static char *
+bawk_gmt_format (const char *fmt)
+{
+    if (!strstr (fmt, "%Z")) return NULL;
+    char *result = bawk_calloc (strlen (fmt) + 1, 2);
+    char *dst = result;
+    while (*fmt) {
+        if (*fmt == '%' && fmt[1]) {
+            if (fmt[1] == 'Z') {
+                memcpy (dst, "GMT", 3);
+                dst += 3;
+                fmt += 2;
+                continue;
+            }
+            *dst++ = *fmt++;
+        }
+        *dst++ = *fmt++;
+    }
+    *dst = 0;
+    return result;
+}
+
 /* Numeric input keeps its numeric truth value. A literal string such as
    "0" is true because it contains a byte. */
 static int
@@ -5035,11 +5059,13 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     struct tm tmv;
                     char out[256];
                     int utc = n_args >= 3 && bawk_val_true (&args[2]);
+                    char *gmt = utc ? bawk_gmt_format (fmt) : NULL;
                     if (!(utc ? gmtime_r (&ts, &tmv) : localtime_r (&ts, &tmv)) ||
-                        strftime (out, sizeof out, fmt, &tmv) == 0)
+                        strftime (out, sizeof out, gmt ? gmt : fmt, &tmv) == 0)
                         bawk_val_set_str (&r, "");
                     else
                         bawk_val_set_str (&r, out);
+                    free (gmt);
                     break;
                 }
                 case BFN_MKTIME: {
