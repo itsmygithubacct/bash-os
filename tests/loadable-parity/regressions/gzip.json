@@ -339,6 +339,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "ok\n"
+    },
+    {
+      "id": "r106-listing-time",
+      "kind": "parity",
+      "purpose": "Use archive modification time by default and stored time only with -N.",
+      "script": "export TZ=UTC LC_ALL=C\nprintf c > orig.txt\ntouch -t 202001020304.05 orig.txt\ngzip -c orig.txt > named.gz\ntouch -t 202105060708.09 named.gz\ngzip -lv named.gz\ngzip -lvn named.gz\ngzip -lvN named.gz\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "gzip"
+      ]
     }
   ]
 }

@@ -597,7 +597,9 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
         static const char months[][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
         struct stat st;
-        time_t when = stamp ? (time_t)stamp : (fstat(src, &st) == 0 ? st.st_mtime : 0);
+        /* Listing follows the same -N policy as restoring a file. */
+        time_t when = o->name == 1 && stamp ? (time_t)stamp
+                    : (fstat(fd, &st) == 0 ? st.st_mtime : 0);
         struct tm tm;
         printf("%5s %08lx ", "defla", crc);
         if (localtime_r(&when, &tm)) printf("%s%3d %02d:%02d ", months[tm.tm_mon], tm.tm_mday, tm.tm_hour, tm.tm_min);
