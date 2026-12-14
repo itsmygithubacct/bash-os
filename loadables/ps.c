@@ -2645,7 +2645,8 @@ bps_run (WORD_LIST *list)
 
     /* procps selections add up: a process is listed when it matches any of
        -p, -u, -U, -C, --ppid, or BSD a (has a terminal) / x (own process);
-       every process with -e or ax, or when nothing selects. */
+       every process with -e or ax. Without selectors, match the caller's
+       effective user and terminal (BSD options allow any terminal). */
     int by_select = n_pids > 0 || n_euids > 0 || n_ruids > 0 || n_cmds > 0 || n_ppids > 0
                     || n_sids > 0 || n_gids > 0 || n_rgids > 0 || n_ttys > 0 || bsd_a || bsd_x
                     || sysv_a || sysv_d || bsd_T;
@@ -2653,13 +2654,12 @@ bps_run (WORD_LIST *list)
        (our euid) | (session leader) << 1 | (no terminal) << 2 | (our terminal) << 3. */
     unsigned sel_bits = sysv_a && sysv_d ? 0x3f3f : sysv_a ? 0x0303 : sysv_d ? 0x3333
                       : bsd_a ? 0x0f0f : bsd_x ? 0xaaaa : 0;
-    /* -N alone negates procps' default selection: processes with this
-       effective user and this terminal. */
-    int negate_default = negate && !by_select && !all;
-    if ((bsd_a && bsd_x) || !by_select) all = 1;
+    if (bsd_a && bsd_x) all = 1;
+    if (!by_select && !all)
+        sel_bits = bsd ? 0x0a0a : 0xaa00;
     uid_t self = geteuid ();
     int self_tty = 0;
-    if (negate_default || bsd_T || sel_bits) {
+    if (bsd_T || sel_bits) {
         bps_proc me = { 0 };
         if (bps_read_stat (getpid (), &me) == 0) self_tty = me.tty_nr;
     }
@@ -2676,9 +2676,7 @@ bps_run (WORD_LIST *list)
         /* procps' r: a process not running (R) or in uninterruptible
            sleep (D) is not selected; -N then negates that (r84-a3-005). */
         int running = p.state == 'R' || p.state == 'D';
-        if (negate_default) {
-            if (p.uid == self && p.tty_nr == self_tty && (running || !running_only)) continue;
-        } else if (all) {
+        if (all) {
             if (!(running || !running_only) == !negate) continue;
         } else {
             int keep = bps_uid_in (p.uid, euids, n_euids) ||

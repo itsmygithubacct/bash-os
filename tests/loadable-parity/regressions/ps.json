@@ -608,6 +608,15 @@
       "requires": [
         "ps"
       ]
+    },
+    {
+      "id": "r104-default-selection",
+      "kind": "contract",
+      "purpose": "Without a selector, match effective UID and controlling terminal. Check the inverse and explicit all-process selection.",
+      "script": "export BASHOS_PROC_ROOT=procfix\nst() {\n  mkdir -p \"procfix/$1\"\n  printf '%s\\n' \"$1 (worker) S 1 1 1 $3 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n  printf 'Uid:\\t%s\\t%s\\t%s\\t%s\\n' \"$2\" \"$2\" \"$2\" \"$2\" > \"procfix/$1/status\"\n}\nst 101 \"$EUID\" 0\nst 102 \"$((EUID ^ 1))\" 0\nst 103 \"$EUID\" 34816\nps -o pid=\nps -N -o pid=\nps -e -o pid=\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "    101\n    102\n    103\n    101\n    102\n    103\n"
     }
   ]
 }
