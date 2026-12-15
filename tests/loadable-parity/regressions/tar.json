@@ -810,6 +810,19 @@
       "script": "echo a > a; tar -cf /tmp/x.tar a\nst=0; tar -tf /tmp/x.tar a $'no\\nsuch' x:y 2> /tmp/e || st=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"\nst=0; tar --delete -f /tmp/x.tar $'no\\nsuch' 2> /tmp/e || st=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r120-extract-verbose-absolute-name",
+      "kind": "parity",
+      "purpose": "r120-a2-005: tar -xv without -P lists a member stored with a leading '/' by its stored name, while the file is extracted below the target directory; --show-transformed-names lists the name without the '/'.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "sed"
+      ],
+      "script": "/usr/bin/mkdir o; echo a > f\ntar -cPf /tmp/p.tar \"$PWD/f\"\ntar -C o -xvf /tmp/p.tar 2> /tmp/e\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e\ntar --show-transformed-names -C o -xvf /tmp/p.tar 2> /tmp/e\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -2219,9 +2219,9 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         }
         if(options->tar_mode && verbose && vname && (options->absolute_names || !unsafe_path(name))){
             /* GNU tar: on stdout, unless the data goes there (-O); -vv
-               gives the long listing line. */
+               gives the long listing line. The stored name keeps its
+               leading '/'; the transformed one has lost it without -P. */
             const char *shown = options->show_transformed_names ? name : vname;
-            if(!options->absolute_names) while(*shown == '/' && shown[1]) shown++;
             char *qn = tar_quote(shown, options->quoting), *ql = tar_quote(ln, options->quoting);
             if(qn && ql){
                 if(options->to_stdout) fflush(stdout);
