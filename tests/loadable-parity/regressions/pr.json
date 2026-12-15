@@ -12,7 +12,8 @@
     "invalid column geometry status and exact diagnostic parity",
     "Bash builtin/help metadata contract",
     "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status.",
-    "Round 123: the warning for a first page past the end of the input."
+    "Round 123: the warning for a first page past the end of the input.",
+    "Round 124: diagnostics for an invalid page range, with locale quoting."
   ],
   "exclusions": [
     "PTY streaming and early page flushing require a bounded private PTY driver; see the deferred case.",
@@ -230,6 +231,61 @@
         "pr"
       ],
       "script": "printf '%s\\n' 1 2 3 > short\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 > long\npr +2:2 -l 18 -D FIXED short long short\necho \"rc=$?\"\npr +9 -l 18 < short\necho \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r124-invalid-page-range",
+      "kind": "parity",
+      "purpose": "A reversed range, a zero first page and text after the first number are invalid page ranges, with no usage text and status 1.",
+      "requires": [
+        "pr"
+      ],
+      "script": "for range in 3:2 0 0:2 3x 2-3 1:0; do\n  rc=0\n  pr --pages=$range </dev/null || rc=$?\n  echo \"$range rc=$rc\"\ndone\nrc=0\npr --pages 3:2 </dev/null || rc=$?\necho \"separate rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r124-invalid-page-range-quoting",
+      "kind": "parity",
+      "purpose": "The rejected range is quoted with the locale's quotation marks, escaping an apostrophe, a backslash and a control character as that locale does.",
+      "requires": [
+        "pr"
+      ],
+      "script": "for locale in C C.UTF-8; do\n  export LC_ALL=$locale\n  for range in 3:2 \"3'\" '3\\' $'3\\n' $'3\\303\\251'; do\n    rc=0\n    pr --pages=\"$range\" </dev/null || rc=$?\n    echo \"rc=$rc\"\n  done\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r124-unreadable-page-number",
+      "kind": "parity",
+      "purpose": "A page number that is missing, negative, too large or followed by text in the last position is reported as a bad argument instead of a bad range.",
+      "requires": [
+        "pr"
+      ],
+      "script": "for range in '' x -1 3: 3:x 3:-1 3:4x 99999999999999999999999 1:99999999999999999999999; do\n  rc=0\n  pr --pages=\"$range\" </dev/null || rc=$?\n  echo \"$range rc=$rc\"\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r124-plus-word-not-a-range",
+      "kind": "parity",
+      "purpose": "A +WORD whose numbers are not a page range names a file, while an unreadable last page is an error.",
+      "requires": [
+        "pr"
+      ],
+      "script": "echo data > +3:2\npr -t +3:2\nfor word in +0 +3:x; do\n  rc=0\n  pr -t $word </dev/null || rc=$?\n  echo \"$word rc=$rc\"\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r124-large-page-range",
+      "kind": "parity",
+      "purpose": "Page numbers above the int range are valid: a large last page prints to the end and a large first page is past the end.",
+      "requires": [
+        "pr"
+      ],
+      "script": "echo data | pr -t --pages=1:3000000000\necho data | pr -t --pages=3000000000",
       "expected_status": 0,
       "stderr": "exact"
     }

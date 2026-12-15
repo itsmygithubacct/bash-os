@@ -39,6 +39,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdint.h>
 #include <sys/stat.h>
@@ -51,6 +52,7 @@
 #include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
+#include "gnu-quote.h"
 
 typedef struct {
     int    terse;
@@ -73,7 +75,8 @@ typedef struct {
     unsigned char in_tab, out_tab;
     int omit_pagination;
     const char *date_format;
-    int first_page, last_page, first_number, number_set;
+    uintmax_t first_page;  /* may lie beyond any page number reached */
+    int last_page, first_number, number_set;
 
 } pr_opts;
 
@@ -691,7 +694,7 @@ static void
 pr_warn_past_end (bl_output *out, const pr_opts *o, long pages)
 {
     bl_output_flush (out);
-    builtin_error ("starting page number %d exceeds page count %ld",
+    builtin_error ("starting page number %" PRIuMAX " exceeds page count %ld",
                    o->first_page, pages);
 }
 
@@ -767,7 +770,7 @@ pr_single (bl_output *out, pr_input *in, const pr_opts *o)
         && page_no >= o->first_page && page_no <= o->last_page)
         pr_footer (out, o, line_in_page);
     long pages = (long) page_no + (line_in_page >= o->body_lines && !unterminated);
-    if (pages < o->first_page && !in->failed && !out->error)
+    if ((uintmax_t) pages < o->first_page && !in->failed && !out->error)
         pr_warn_past_end (out, o, pages);
     free (line);
     return in->failed ? -1 : 0;
@@ -1067,6 +1070,46 @@ pr_optional_format (const char *arg, unsigned char *sep, int *width)
     return 0;
 }
 
+/* Read one page number of the range PAGES, starting at TEXT. A number that
+   cannot be read is reported in GNU's words for a bad numeric argument of OPT.
+   Only the first number may be followed by other text (MORE). */
+static int
+pr_page_number (const char *opt, const char *pages, const char *text, int more,
+                char **end, uintmax_t *value)
+{
+    const char *digits = text;
+    while (isspace ((unsigned char) *digits)) digits++;
+    errno = 0;
+    *value = strtoumax (text, end, 10);
+    int overflow = errno == ERANGE;
+    if (*end == text || *digits == '-')
+        builtin_error ("invalid %s argument '%s'", opt, pages);
+    else if (**end && (!more || overflow))
+        builtin_error ("invalid suffix in %s argument '%s'", opt, pages);
+    else if (overflow)
+        builtin_error ("%s argument '%s' too large", opt, pages);
+    else
+        return 0;
+    return -1;
+}
+
+/* FIRST[:LAST] from OPT ("--pages" or "+"). Returns 0 when stored, 1 when
+   the numbers do not form a page range, -1 when already reported. */
+static int
+pr_page_range (pr_opts *o, const char *opt, const char *pages)
+{
+    char *end;
+    uintmax_t first, last = UINTMAX_MAX;
+    if (pr_page_number (opt, pages, pages, 1, &end, &first)) return -1;
+    if (!first) return 1;
+    if (*end == ':' && pr_page_number (opt, pages, end + 1, 0, &end, &last))
+        return -1;
+    if (*end || last < first) return 1;
+    o->first_page = first;
+    o->last_page = last > INT_MAX ? INT_MAX : (int) last;
+    return 0;
+}
+
 static int
 pr_options (WORD_LIST *list, pr_opts *o, const char ***files, int *count)
 {
@@ -1186,16 +1229,15 @@ pr_options (WORD_LIST *list, pr_opts *o, const char ***files, int *count)
                 if (pr_parse_int_arg (word, arg, &value) || value < 1) goto invalid;
                 o->columns = value; o->columns_set = 1; break;
             case '+': {
-                char *end; errno = 0;
-                long first = strtol (arg, &end, 10), last = INT_MAX;
-                if (end == arg || first < 1 || first > INT_MAX || errno) goto invalid;
-                if (*end == ':') {
-                    const char *tail = end + 1;
-                    last = strtol (tail, &end, 10);
-                    if (end == tail || last < first || last > INT_MAX || errno) goto invalid;
-                }
-                if (*end) goto invalid;
-                o->first_page = first; o->last_page = last; break;
+                int bad = pr_page_range (o, long_option ? "--pages" : "+", arg);
+                if (bad < 0) return EXECUTION_FAILURE;
+                if (!bad) break;
+                /* GNU takes a +WORD that is not a page range as a file name. */
+                if (!long_option) { (*files)[(*count)++] = word; break; }
+                char *quoted = bos_quote (arg);
+                builtin_error ("invalid page range %s", quoted ? quoted : arg);
+                free (quoted);
+                return EXECUTION_FAILURE;
             }
             default: bos_shim_bad_option (word, key, "pr"); return EXECUTION_FAILURE;
             }
