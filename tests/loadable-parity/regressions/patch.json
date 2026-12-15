@@ -136,10 +136,11 @@
       "kind": "parity",
       "id": "context-new-and-deleted-files",
       "purpose": "G55: diff -rcN | patch -p1 creates a file (old side *** 0 ****), removes one (Epoch-dated new side) and changes one; patching an existing file with a creation patch is refused.",
-      "script": "export TZ=UTC\nmkdir -p a b\nprintf '1\\n2\\n' > a/x\nprintf '1\\nTWO\\n' > b/x\necho o > a/old\necho n > b/new\ndiff -rcN a b > fix.patch || echo diff-rc=$?\ncp -r a work\ncd work\npatch -p1 < ../fix.patch || echo rc=$?\nls\ncat x new\npatch -p1 -N < ../fix.patch || echo rc=$?\ncd ..\nrm -r a fix.patch",
+      "script": "export TZ=UTC\nmkdir -p a b\nprintf '1\\n2\\n' > a/x\nprintf '1\\nTWO\\n' > b/x\necho o > a/old\necho n > b/new\ntouch -t 202401020304.05 a/x b/x a/old b/new\ndiff -rcN a b > fix.patch || echo diff-rc=$?\ncp -r a work\ncd work\npatch -p1 < ../fix.patch || echo rc=$?\nls\ncat x new\npatch -p1 -N < ../fix.patch || echo rc=$?\ncd ..\nrm -r a fix.patch",
       "requires": [
         "patch",
         "diff",
+        "touch",
         "cp",
         "rm",
         "ls"
@@ -581,6 +582,28 @@
       "kind": "parity",
       "purpose": "Apply and reverse a context diff without file headers on an explicit target.",
       "script": "printf 'one\\ntwo\\nthree\\n' > target\nprintf '***************\\n*** 1,3 ****\\n  one\\n! two\\n  three\\n--- 1,3 ----\\n  one\\n! TWO\\n  three\\n' > p\npatch target p && cat target && patch -c -R target < p && cat target\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "patch"
+      ]
+    },
+    {
+      "id": "r117-crlf-bare",
+      "kind": "parity",
+      "purpose": "Leave the line endings of a headerless unified hunk intact.",
+      "script": "printf 'a\\r\\nb\\r\\n' >f\nprintf '@@ -1,2 +1,2 @@\\r\\n a\\r\\n-b\\r\\n+B\\r\\n' >p\npatch f p\ncat f\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "patch"
+      ]
+    },
+    {
+      "id": "r117-explicit-missing",
+      "kind": "parity",
+      "purpose": "Retain failed hunks as rejects for an explicit absent target.",
+      "script": "printf '%s\\n' '--- a.txt' '+++ b.txt' '@@ -1,3 +1,3 @@' ' one' '-two' '+TWO' ' three' > p\npatch missing.txt p </dev/null || echo rc=$?\ncat missing.txt.rej\n",
       "expected_status": 0,
       "stderr": "exact",
       "requires": [

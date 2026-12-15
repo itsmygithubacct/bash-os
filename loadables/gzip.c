@@ -34,7 +34,8 @@ static int gzip_header(int fd, long long *len, unsigned long *mtime, char *name,
     if (n >= 4 && !memcmp(b, "PK\003\004", 4)) return -4;
     if (n >= 3 && b[0] == 0x1f && b[1] == 0x9d) return -5;   /* compress(1) data */
     if (b[0] != 0x1f || b[1] != 0x8b) return -2;
-    if (n < 10 || b[2] != 8) return -1;
+    if (n < 10) return -3;
+    if (b[2] != 8) return -1;
     int flags = b[3];
     size_t pos = 10;
     *mtime = b[4] | (unsigned long)b[5] << 8 | (unsigned long)b[6] << 16 | (unsigned long)b[7] << 24;
@@ -201,6 +202,11 @@ static int gzip_decode(int in, int out, unsigned long *mtime, const char *name, 
             if (!n) return 0;
             if (bgz_write(out, buf, (size_t)n)) return 1;
         }
+    }
+    if (used < 2 || head[0] != 0x1f || head[1] != 0x8b) {
+        fputc('\n', stderr);
+        builtin_error("%s: %s", name, used < 2 ? "unexpected end of file" : "not in gzip format");
+        return 1;
     }
     return bgz_decode_named(in, out, mtime, name, head, used);
 }
@@ -552,7 +558,7 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
         sprintf(opened, "%s%s", file, o->suffix);
         fd = open(opened, O_RDONLY | O_CLOEXEC);
     }
-    const char *shown = opened ? opened : file;
+    const char *shown = from_stdin ? "stdin" : opened ? opened : file;
     if (fd < 0) { builtin_error("%s: %s", shown, strerror(errno)); free(opened); return 1; }
     FILE *spool = NULL;
     if (gzip_fd_size(fd) < 0) {
@@ -580,8 +586,8 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
     base = base ? base + 1 : stored;
     const char *slash = strrchr(shown, '/');
     int dirlen = slash ? (int)(slash - shown) + 1 : 0;
-    if (from_stdin) snprintf(name, sizeof name, "stdout");
-    else if (o->name == 1 && *base) snprintf(name, sizeof name, "%.*s%s", dirlen, shown, base);
+    if (o->name == 1 && *base) snprintf(name, sizeof name, "%.*s%s", dirlen, shown, base);
+    else if (from_stdin) snprintf(name, sizeof name, "stdout");
     else {
         size_t sl = strlen(shown), cut = 0;
         int tar = 0;

@@ -814,7 +814,7 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             if (unified || bare_context) f->strip_cr = bp_crlf (&r, next, next_len);
             else if (context && bp_peek (&r, 2, &next2, &next2_len))
                 f->strip_cr = bp_crlf (&r, next2, next2_len);
-            else if (normal || bare) f->strip_cr = bp_crlf (&r, line, len);
+            else if (normal) f->strip_cr = bp_crlf (&r, line, len);
         }
         f->git_binary = g.binary;
         f->git_move = g.move_to;
@@ -2109,7 +2109,10 @@ bp_patch_file (const bp_opts *o, bp_file *f)
 
     int all_empty_old = 1;
     for (size_t i = 0; i < f->nh; i++) if (f->hunks[i].old_count) all_empty_old = 0;
-    if (o->origfile) name = o->origfile;
+    if (o->origfile) {
+        name = o->origfile;
+        creating = all_empty_old && !bp_exists (name);
+    }
     else if (transfer || f->old_mode) name = old;
     else if (f->old_null || f->git_new) { name = new ? new : old; creating = 1; }
     else if (f->new_null || f->git_delete) name = old ? old : new;
@@ -2158,7 +2161,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
             for (size_t i = 0; i < f->nh; i++) { bp_reverse_hunk (&f->hunks[i]); bp_set_first (&f->hunks[i]); }
         creating = 1;
     }
-    if (!name || !*name || (!creating && !bp_exists (name))) {
+    if (!name || !*name || (!o->origfile && !creating && !bp_exists (name))) {
         bp_verbose_format (o, f, 0);
         long at = f->nh ? f->hunks[0].input_line : 0;
         fprintf (bp_messages (o), "can't find file to patch at input line %ld\n", at);
@@ -2347,6 +2350,11 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         }
         out_offset += h->new_count - h->old_count;
     }
+    /* An explicit missing target is an empty input. Keep its rejects
+       without writing a spurious empty target or a backup. */
+    int missing_failed = o->origfile && !existed && failed == f->nh && failed && !o->output;
+    if (missing_failed && mismatch && o->backup_mismatch && !o->dry_run)
+        bp_say (o, "Cannot stat file %s, skipping backup\n", bp_qname (o, 0, name));
     if (failed) {
         rc = 1;
         fprintf (bp_messages (o), "%zu out of %zu %s %s", failed, f->nh, bp_hunks_word (f->nh), skip ? "ignored" : "FAILED");
@@ -2354,7 +2362,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         fprintf (bp_messages (o), "\n");
     }
     if (conflicts) rc = 1;
-    if (!skip && !o->dry_run && !(transfer && rc)) {
+    if (!skip && !missing_failed && !o->dry_run && !(transfer && rc)) {
         if (bp_copy_to (&out, &t, (long) t.nin) < 0) { builtin_error ("out of memory"); rc = 2; goto out; }
         int remove = !transfer && !out.n && (o->remove_empty || (!o->posix && (f->new_null || f->git_delete || bp_is_epoch (f->new_time)))) && !o->output;
         if ((o->backup || (mismatch && o->backup_mismatch)) && !o->output) {

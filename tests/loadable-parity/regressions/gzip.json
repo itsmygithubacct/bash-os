@@ -350,6 +350,28 @@
       "requires": [
         "gzip"
       ]
+    },
+    {
+      "id": "r117-stdin-list-name",
+      "kind": "parity",
+      "purpose": "Report the saved name under -lN when reading a redirected archive.",
+      "script": "echo hello > h.txt\ngzip -N h.txt\ngzip -lN < h.txt.gz\ngzip -l < h.txt.gz\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "gzip"
+      ]
+    },
+    {
+      "id": "r117-bad-stream",
+      "kind": "parity",
+      "purpose": "Match gzip diagnostics for a pipe, an empty file and an incomplete header.",
+      "script": "BASHOS_SHIM_COMMAND=gzip=gzip\nfor o in -dc -d -t -l;do echo junk | gzip \"$o\" || echo rc=$?; done\nprintf '\\037\\213' >short.gz\ngzip -l short.gz || echo rc=$?\ngzip -l <short.gz || echo rc=$?\n: | gzip -l || echo rc=$?\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "gzip"
+      ]
     }
   ]
 }
