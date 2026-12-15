@@ -88,6 +88,8 @@ typedef struct {
     size_t nh;
     size_t lead_start, lead_end;   /* the text leading up to the first hunk */
     size_t patch_end;              /* first byte after the last hunk */
+    enum { BP_WHOLE, BP_CUT_MALFORMED, BP_CUT_EOF } cut;   /* the patch ends inside the last hunk */
+    long cut_line;                 /* the last line of such a patch */
 } bp_file;
 
 enum { BP_SHELL, BP_LITERAL, BP_SHELL_ALWAYS, BP_SHELL_ESCAPE, BP_SHELL_ESCAPE_ALWAYS,
@@ -226,6 +228,27 @@ bp_ask_reverse (const bp_opts *o, const char *lead)
     if (buf[0] == 'y') return 0;
     bp_say (o, "Skipping patch.\n");
     return -1;
+}
+
+/* GNU's ok_to_reverse: LEAD, then the answer -N, -f or -t implies, else the
+   questions above. Only -f with -s is silent. Returns as bp_ask_reverse. */
+static int
+bp_ok_to_reverse (const bp_opts *o, const char *lead)
+{
+    FILE *m = bp_messages (o);
+    if (o->forward) {
+        fprintf (m, "%sSkipping patch.\n", lead);
+        return -1;
+    }
+    if (o->force) {
+        bp_say (o, "%sApplying it anyway.\n", lead);
+        return 0;
+    }
+    if (o->batch) {
+        fprintf (m, "%s%s -R.\n", lead, o->reverse ? "Ignoring" : "Assuming");
+        return 1;
+    }
+    return bp_ask_reverse (o, lead);
 }
 
 static int
@@ -457,6 +480,22 @@ bp_add_line (bp_hunk *h, size_t *cap, char kind, const char *text, size_t len)
     l->nonl = 0;
     h->n++;
     return 0;
+}
+
+/* The patch ended inside unified hunk H. As GNU patch does, take up to three
+   missing lines for blank context that was trimmed off. The hunk is malformed
+   when context cannot complete it or it changes nothing. Returns a bp_file
+   cut value, or -1 when out of memory. */
+static int
+bp_restore_blank (bp_hunk *h, size_t *cap, long old_left, long new_left)
+{
+    if (new_left > 3) return BP_CUT_EOF;
+    size_t i = 0;
+    while (i < h->n && h->lines[i].kind == ' ') i++;
+    if (old_left != new_left || i == h->n) return BP_CUT_MALFORMED;
+    while (new_left-- > 0)
+        if (bp_add_line (h, cap, ' ', "", 0) < 0) return -1;
+    return BP_WHOLE;
 }
 
 /* Does LINE start a normal-diff command such as 5c5 or 3,4d2? */
@@ -896,9 +935,13 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
                 long old_left = h->old_count, new_left = h->new_count;
                 while (old_left > 0 || new_left > 0) {
                     if (!bp_next (&r, &line, &len, NULL)) {
-                        builtin_error ("**** unexpected end of file in patch");
-                        bp_free_files (files, n);
-                        return 2;
+                        /* An error waits until the file's turn, so that the
+                           patch is applied up to there. */
+                        int cut = bp_restore_blank (h, &lcap, old_left, new_left);
+                        if (cut < 0) goto oom;
+                        f->cut = cut;
+                        f->cut_line = r.number;
+                        break;
                     }
                     char k = len ? line[0] : ' ';
                     if (k == '\\') { if (h->n) h->lines[h->n - 1].nonl = 1; continue; }
@@ -1199,6 +1242,21 @@ bp_match (const bp_target *t, const bp_hunk *h, long base, long front, long back
     for (size_t i = begin; i < end; i++)
         if (h->lines[i].kind != '+' && !bp_same (t, line++, &h->lines[i])) return 0;
     return 1;
+}
+
+/* Does a failed hunk's first old line end in CRLF where line Y of the file
+   does not, or the other way round? Past the end, the last line counts. */
+static int
+bp_endings_differ (const bp_target *t, const bp_hunk *h, long y)
+{
+    size_t i = 0;
+    while (i < h->n && h->lines[i].kind == '+') i++;
+    if (i == h->n || !t->nin || y < 1) return 0;
+    const bp_line *l = &h->lines[i];
+    const bp_fline *fl = &t->in[(y > (long) t->nin ? (long) t->nin : y) - 1];
+    int patch_crlf = !l->nonl && l->len && l->text[l->len - 1] == '\r';
+    int file_crlf = fl->nl && fl->len && fl->text[fl->len - 1] == '\r';
+    return patch_crlf != file_crlf;
 }
 
 /* Use the previous displacement as our guess. Fuzz first discounts the
@@ -1925,13 +1983,26 @@ bp_hunks_word (size_t n)
     return n == 1 ? "hunk" : "hunks";
 }
 
-static void
+/* Report the unfinished last hunk of F. Returns patch's status 2. */
+static int
+bp_cut_error (const bp_file *f)
+{
+    fflush (stdout);
+    if (f->cut == BP_CUT_EOF) builtin_error ("**** unexpected end of file in patch");
+    else builtin_error ("**** malformed patch at line %ld: ", f->cut_line);
+    return 2;
+}
+
+/* Skip every hunk of F. Returns the exit status. */
+static int
 bp_ignored (const bp_opts *o, const bp_file *f)
 {
     if (o->verbosity == BP_VERBOSE)
-        for (size_t i = 0; i < f->nh; i++)
+        for (size_t i = 0; i < f->nh - (f->cut != BP_WHOLE); i++)
             bp_say (o, "Hunk #%zu ignored at %ld.\n", i + 1, f->hunks[i].first);
+    if (f->cut) return bp_cut_error (f);
     fprintf (bp_messages (o), "%zu out of %zu %s ignored\n", f->nh, f->nh, bp_hunks_word (f->nh));
+    return 1;
 }
 
 static void
@@ -2153,9 +2224,9 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         else if (!ask && answer > 0) bp_say (o, "%s -R.\n", o->reverse ? "Ignoring" : "Assuming");
         else if (!ask) bp_say (o, "Skipping patch.\n");
         if (answer < 0) {
-            bp_ignored (o, f);
+            rc = bp_ignored (o, f);
             free (old); free (new);
-            return 1;
+            return rc;
         }
         if (answer > 0)
             for (size_t i = 0; i < f->nh; i++) { bp_reverse_hunk (&f->hunks[i]); bp_set_first (&f->hunks[i]); }
@@ -2171,9 +2242,9 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         if (o->batch || o->force) fprintf (bp_messages (o), "No file to patch.  Skipping patch.\n");
         else asked = bp_ask_file (o);
         if (!asked) {
-            bp_ignored (o, f);
+            rc = bp_ignored (o, f);
             free (old); free (new);
-            return 1;
+            return rc;
         }
         name = asked;
         creating = 0;
@@ -2216,8 +2287,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         else if (!ask && answer > 0) bp_say (o, "%s -R.\n", o->reverse ? "Ignoring" : "Assuming");
         else if (!ask) bp_say (o, "Skipping patch.\n");
         if (answer < 0) {
-            bp_ignored (o, f);
-            rc = 1;
+            rc = bp_ignored (o, f);
             goto out_noreject;
         }
         if (answer > 0) {
@@ -2225,6 +2295,27 @@ bp_patch_file (const bp_opts *o, bp_file *f)
             f->new_null = 1;   /* the reversed creation removes the file */
             creating = 0;
         }
+    }
+    int reversed_now = 0;
+    /* A new side at line 0 leaves the file empty. When it already is, the
+       patch was probably applied before. A normal diff does not say. */
+    if (!skip && !creating && existed && !t.nin && !f->normal && f->nh && !f->hunks[0].new_start) {
+        char *lead;
+        if (asprintf (&lead, "The next patch%s would empty out the file %s,\nwhich is already empty!  ",
+                      o->reverse ? ", when reversed," : "", bp_qname (o, 0, name)) < 0) {
+            builtin_error ("out of memory");
+            rc = 2;
+            goto out_noreject;
+        }
+        int answer = bp_ok_to_reverse (o, lead);
+        free (lead);
+        if (answer < 0) {
+            rc = bp_ignored (o, f);
+            goto out_noreject;
+        }
+        if (answer > 0)
+            for (size_t i = 0; i < f->nh; i++) { bp_reverse_hunk (&f->hunks[i]); bp_set_first (&f->hunks[i]); }
+        reversed_now = answer > 0 ? 1 : -1;   /* do not ask again below */
     }
     if (!skip) {
         bp_verbose_format (o, f, 1);
@@ -2236,7 +2327,6 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         else
             bp_say (o, "%s file %s\n", o->dry_run ? "checking" : "patching", bp_qname (o, 0, dest));
     }
-    int reversed_now = 0;
     int reject_context = o->reject_context ? o->reject_context == 1 : (f->context || f->normal);
 
     bp_outbuf out = { NULL, 0, 0 };
@@ -2248,6 +2338,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     FILE *rej = NULL;
     for (size_t hi = 0; hi < f->nh; hi++) {
         bp_hunk *h = &f->hunks[hi];
+        if (f->cut && hi + 1 == f->nh) { rc = bp_cut_error (f); goto out; }
         long where = 0, fuzz = 0;
         /* GNU caps the fuzz at the hunk's context (pch_context): fuzz only
            drops context lines, never the lines a hunk deletes or changes. */
@@ -2269,18 +2360,9 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                     long rwhere = bp_locate (&t, h, prefix, front, back);
                     if (rwhere) {
                         const char *what = o->reverse ? "Unreversed patch detected!" : "Reversed (or previously applied) patch detected!";
-                        int answer;
-                        if (o->forward) {
-                            bp_say (o, "%s  Skipping patch.\n", what);
-                            answer = -1;
-                        } else if (o->batch) {
-                            bp_say (o, "%s  %s -R.\n", what, o->reverse ? "Ignoring" : "Assuming");
-                            answer = 1;
-                        } else {
-                            char lead[64];
-                            snprintf (lead, sizeof lead, "%s  ", what);
-                            answer = bp_ask_reverse (o, lead);
-                        }
+                        char lead[64];
+                        snprintf (lead, sizeof lead, "%s  ", what);
+                        int answer = bp_ok_to_reverse (o, lead);
                         if (answer > 0) {
                             reversed_now = 1;
                             mismatch = 1;   /* the forward try failed */
@@ -2320,8 +2402,10 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         if (!where || skip) {
             failed++;
             mismatch = 1;
-            if (!skip || o->verbosity == BP_VERBOSE) bp_say (o, "Hunk #%zu %s at %ld.\n", hi + 1, skip ? "ignored" : "FAILED", h->first + out_offset);
-            if (!o->dry_run && !rej && !(o->reject && !strcmp (o->reject, "-"))) {
+            if (!skip || o->verbosity == BP_VERBOSE)
+                bp_say (o, "Hunk #%zu %s at %ld%s.\n", hi + 1, skip ? "ignored" : "FAILED", h->first + out_offset,
+                        !skip && bp_endings_differ (&t, h, h->first + out_offset) ? " (different line endings)" : "");
+            if (!o->dry_run && !rej && !f->cut && !(o->reject && !strcmp (o->reject, "-"))) {
                 if (o->reject) rejname = strdup (o->reject);
                 else {
                     size_t n = strlen (dest) + 5;

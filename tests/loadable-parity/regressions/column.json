@@ -533,6 +533,17 @@
       "script": "printf 'very long here:ab:one\\nb::two\\nc:ef:abc\\n' > input\nfor width in 10 13 17; do\n  column -ts: -N A,B,C -c \"$width\" -T A input\n  column -ts: -N A,B,C -c \"$width\" -W A input\ndone\nprintf 'very long here:ab:one\\nvery long here:ab:two\\n' | column -ts: -N A,B,C -c13 -T A",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r118-tab-alignment",
+      "kind": "parity",
+      "purpose": "Pad short cells with enough tabs to align columns in both fill orders, including full and incomplete rows.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf '%s\\n' Makefile VERSION __init__.py calc.py conf.tmpl main.py x > items\nfor width in 60 80; do\n  column -c \"$width\" items\n  column -x -c \"$width\" items\ndone\nprintf '%s\\n' a 12345678 1234567890123456 b c | column -x -c 80",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

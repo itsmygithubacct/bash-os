@@ -609,6 +609,68 @@
       "requires": [
         "patch"
       ]
+    },
+    {
+      "id": "r118-trimmed-context",
+      "kind": "parity",
+      "purpose": "Restore a trimmed blank last context line. When the file has text there, apply with fuzz.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1,3 +1,3 @@' ' one' '-two' '+TWO' > p\nprintf 'one\\ntwo\\n\\n' > f\npatch f p\ncat f\nprintf 'one\\ntwo\\nthree\\n' > g\npatch g p\ncat g",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r118-truncated-hunk",
+      "kind": "parity",
+      "purpose": "Apply the file before a truncated hunk, name the truncated target, report the last patch line and leave that target unchanged.",
+      "script": "printf '%s\\n' a > g\nprintf '%s\\n' one two three > f\nprintf '%s\\n' '--- g' '+++ g' '@@ -1 +1 @@' '-a' '+b' '--- f' '+++ f' '@@ -1,3 +1,3 @@' ' one' > p\nrc=0\nerr=$(patch < p 2>&1 > out) || rc=$?\ncat out f g\necho rc=$rc\n[[ $err == *'malformed patch at line 9'* ]] && echo line-reported",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r118-already-empty",
+      "kind": "parity",
+      "purpose": "Report that a file to be emptied is already empty, with the default answer, -N, -f, -t and reversed creations.",
+      "script": "printf '%s\\n' '--- old/gone' '+++ new/gone' '@@ -1 +0,0 @@' '-x' > del\nprintf '%s\\n' '--- old/gone' '+++ new/gone' '@@ -0,0 +1 @@' '+x' > add\nfor o in '' -N -f -t; do\n  rm -f gone gone.rej gone.orig\n  : > gone\n  echo \"[$o]\"\n  patch -p1 $o < del || echo rc=$?\n  ls\n  cat gone\ndone\nfor o in -f -t; do\n  rm -f gone gone.rej gone.orig\n  : > gone\n  echo \"[-R $o]\"\n  patch -p1 -R $o < add || echo rc=$?\n  ls\n  cat gone\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "rm",
+        "ls",
+        "cat"
+      ]
+    },
+    {
+      "id": "r118-quiet-reversed-notice",
+      "kind": "parity",
+      "purpose": "Explain a skipped or reversed patch even with -s.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1,3 +1,3 @@' ' a' '-b' '+B' ' c' > p\nprintf '%s\\n' a B c > f\npatch -s -N f p || echo rc=$?\ncat f f.rej\nrm f.rej\npatch -s -t f p || echo rc=$?\ncat f",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat",
+        "rm"
+      ]
+    },
+    {
+      "id": "r118-different-line-endings",
+      "kind": "parity",
+      "purpose": "Explain a failed hunk when only the patch or only the file uses CRLF, but not when both use LF.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1,3 +1,3 @@' > crlf\nprintf '%s\\r\\n' ' one' '-two' '+TWO' ' three' >> crlf\nprintf '%s\\n' '--- f' '+++ f' '@@ -1,3 +1,3 @@' ' one' '-two' '+TWO' ' three' > lf\nprintf '%s\\n' one two three > f\npatch f crlf || echo rc=$?\nprintf '%s\\r\\n' one two three > g\npatch g lf || echo rc=$?\nprintf '%s\\n' one 2 three > h\npatch h lf || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch"
+      ]
     }
   ]
 }

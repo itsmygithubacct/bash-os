@@ -1386,14 +1386,19 @@ column_builtin (WORD_LIST *list)
 
           for (int r = 0; r < n_rows; r++)
             {
-              int printed = 0;
+              size_t pos = 0;   /* display column reached, in tab mode */
               for (int c = 0; c < n_cols; c++)
                 {
                   int idx = xflag ? (r * n_cols + c) : (c * n_rows + r);
                   if (idx >= n_items)
                     continue;
-                  if (printed && use_spaces <= 0)
-                    putchar ('\t');
+                  if (use_spaces <= 0)
+                    {
+                      /* Tab up to the column's start, a tab stop. */
+                      for (; pos < (size_t) c * colstep; pos = (pos | 7) + 1)
+                        putchar ('\t');
+                      pos += bcol_width (items[idx]);
+                    }
                   fputs (items[idx], stdout);
                   if (use_spaces > 0)
                     {
@@ -1411,7 +1416,6 @@ column_builtin (WORD_LIST *list)
                             putchar (' ');
                         }
                     }
-                  printed = 1;
                 }
               putchar ('\n');
             }
