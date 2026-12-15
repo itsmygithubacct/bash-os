@@ -764,6 +764,30 @@
       "script": "echo test >'one space'\nfor op in rename copy; do\n  printf 'diff --git a/one space b/two space\\nsimilarity index 100%%\\n%s from one space\\n%s to two space\\n' \"$op\" \"$op\" >/tmp/p\n  patch -f -p1 </tmp/p || echo \"$?\"\ndone\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r127-rename-offset",
+      "kind": "parity",
+      "purpose": "Show the old name of a Git rename unquoted, forward, with -R and in a dry run. At an offset keep the old file and an empty new file as .orig, but not with --no-backup-if-mismatch.",
+      "script": "printf '%s\\n' 'diff --git a/old name b/new name' 'similarity index 80%' 'rename from old name' 'rename to new name' 'index 1111111..2222222 100644' $'--- a/old name\\t' $'+++ b/new name\\t' '@@ -1,7 +1,7 @@' ' 1' ' 2' ' 3' '-4' '+four' ' 5' ' 6' ' 7' > p\nprintf '%s\\n' 1 2 3 4 5 6 7 > 'old name'\npatch -p1 --batch --dry-run < p\npatch -p1 --batch < p\npatch -p1 --batch -R < p\nprintf '%s\\n' note 1 2 3 4 5 6 7 > 'old name'\npatch -p1 --batch --no-backup-if-mismatch < p\npatch -p1 --batch -R --no-backup-if-mismatch < p\nfor f in *.orig; do echo \"$f\"; done\npatch -p1 --batch < p\nfor f in *; do echo \"$f\"; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch"
+      ]
+    },
+    {
+      "id": "r127-rename-conflict",
+      "kind": "parity",
+      "purpose": "Complete a Git rename into a new directory when one or all hunks fail, keeping the hunks that applied, the rejects and both .orig files. A dry run changes nothing.",
+      "script": "printf '%s\\n' 'diff --git a/old name b/sub/new name' 'similarity index 80%' 'rename from old name' 'rename to sub/new name' 'index 1111111..2222222 100644' $'--- a/old name\\t' $'+++ b/sub/new name\\t' '@@ -1,7 +1,7 @@' ' 1' ' 2' ' 3' '-4' '+four' ' 5' ' 6' ' 7' > one\n{ cat one; printf '%s\\n' '@@ -9,7 +9,7 @@' ' 9' ' 10' ' 11' '-12' '+twelve' ' 13' ' 14' ' 15'; } > two\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 10 11 local 13 14 15 > 'old name'\npatch -p1 --batch --dry-run < two || echo rc=$?\ncat 'old name'\npatch -p1 --batch < two || echo rc=$?\ncat 'sub/new name' 'sub/new name.rej'\nrm -r sub 'old name.orig'\nprintf '%s\\n' 1 2 3 local 5 6 7 > 'old name'\npatch -p1 --batch < one || echo rc=$?\ncat 'sub/new name' 'sub/new name.rej'",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat",
+        "rm"
+      ]
     }
   ]
 }

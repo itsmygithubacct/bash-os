@@ -2232,6 +2232,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     char *asked = NULL;            /* a name given at "File to patch:" */
     int creating = 0, rc = 0;
     int transfer = (f->git_move || f->git_copy) && !o->origfile;
+    int moving = transfer && f->git_move;
     if (f->git_binary) {
         fprintf (bp_messages (o), "File %s: git binary diffs are not supported.\n",
                  bp_qname (o, 0, o->origfile ? o->origfile : new ? new : old ? old : "(unknown)"));
@@ -2402,9 +2403,12 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         bp_verbose_format (o, f, 1);
         if (o->output && strcmp (o->output, name))
             bp_say (o, "%s file %s (read from %s)\n", o->dry_run ? "checking" : "patching", bp_qname (o, 0, dest), bp_qname (o, 1, name));
+        else if (moving)   /* GNU quotes only the new name here */
+            bp_say (o, "%s file %s (renamed from %s)\n", o->dry_run ? "checking" : "patching",
+                    bp_qname (o, 0, dest), name);
         else if (transfer)
-            bp_say (o, "%s file %s (%s from %s)\n", o->dry_run ? "checking" : "patching",
-                    bp_qname (o, 0, dest), f->git_move ? "renamed" : "copied", bp_qname (o, 1, name));
+            bp_say (o, "%s file %s (copied from %s)\n", o->dry_run ? "checking" : "patching",
+                    bp_qname (o, 0, dest), bp_qname (o, 1, name));
         else
             bp_say (o, "%s file %s\n", o->dry_run ? "checking" : "patching", bp_qname (o, 0, dest));
     }
@@ -2492,6 +2496,12 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                     size_t n = strlen (dest) + 5;
                     rejname = malloc (n);
                     if (rejname) snprintf (rejname, n, "%s.rej", dest);
+                    /* A rename may be what creates this directory. */
+                    if (rejname && moving && !o->output && bp_mkdirs (rejname) < 0) {
+                        builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, rejname), strerror (errno));
+                        rc = 2;
+                        goto out;
+                    }
                 }
                 rej = rejname ? fopen (rejname, "w") : NULL;
                 if (rej) {
@@ -2527,11 +2537,16 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         fprintf (bp_messages (o), "\n");
     }
     if (conflicts) rc = 1;
-    if (!skip && !missing_failed && !o->dry_run && !(transfer && rc)) {
+    /* As in GNU patch a rename happens even when hunks fail: the new name
+       gets the hunks that did apply. */
+    if (!skip && !missing_failed && !o->dry_run && !(transfer && !moving && rc)) {
         if (bp_copy_to (&out, &t, (long) t.nin) < 0) { builtin_error ("out of memory"); rc = 2; goto out; }
         int remove = !transfer && !out.n && (o->remove_empty || (!o->posix && (f->new_null || f->git_delete || bp_is_epoch (f->new_time)))) && !o->output;
         if ((o->backup || (mismatch && o->backup_mismatch)) && !o->output) {
             if (bp_backup (o, name) < 0) { builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, name), strerror (errno)); rc = 2; goto out; }
+            /* The new name was not there, so its backup is empty. It comes
+               second: it may take the place of the old name (f.orig to f). */
+            if (moving && bp_backup (o, dest) < 0) { builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, dest), strerror (errno)); rc = 2; goto out; }
         }
         if (remove) {
             if (existed) {
@@ -2542,7 +2557,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
                               : bp_write_file (dest, &out, mode, transfer)) < 0) {
             builtin_error ("**** Can't create file %s : %s", bp_qname (o, 0, dest), strerror (errno));
             rc = 2;
-        } else if (transfer && f->git_move && !o->output && unlink (name) < 0) {
+        } else if (moving && !o->output && unlink (name) < 0) {
             builtin_error ("cannot remove %s: %s", bp_qname (o, 0, name), strerror (errno));
             rc = 2;
         } else if (!remove && o->time_mode && f->new_time && !rc && !o->output) {
