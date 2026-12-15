@@ -2744,3 +2744,41 @@
 +    bashos_dash_signal_report (child);	/* command substitution */
 
  wait_for_return:
+--- shell.c
++++ shell.c
+@@ -1724,10 +1724,18 @@
+   if (fd < 0)
+     {
+       e = errno;
+-      file_error (filename);
++      /* bash-os: dash exits 2 whatever the reason. file_error is not used
++	 because it exits 1 under `-e'. */
++      if (bashos_sh_mode)
++	fprintf (stderr, "%s: 0: cannot open %s: %s\n", shell_name, script_name,
++		 (e == ENOENT || e == ENOTDIR) ? "No such file" : strerror (e));
++      else
++	file_error (filename);
+ #if defined (JOB_CONTROL)
+       end_job_control ();	/* just in case we were run as bash -i script */
+ #endif
++      if (bashos_sh_mode)
++	sh_exit (EX_BADUSAGE);
+       sh_exit ((e == ENOENT) ? EX_NOTFOUND : EX_NOINPUT);
+     }
+ 
+--- builtins/exec.def
++++ builtins/exec.def
+@@ -289,10 +289,11 @@
+   if (default_buffered_input >= 0)
+     sync_buffered_stream (default_buffered_input);
+ 
+-  /* dash: a path that names no file is "exec: PATH: not found". */
++  /* dash: a path that names no file is "exec: PATH: not found", with PATH
++     as typed. dash's exec has no -a or -l, so args[0] is still that word. */
+   if (bashos_dash_mode && absolute_program (command) && access (command, F_OK) < 0 && errno == ENOENT)
+     {
+-      builtin_error (_("%s: not found"), command);
++      builtin_error (_("%s: not found"), args[0]);
+       exit_value = EX_NOTFOUND;
+       opt = ENOENT;
+     }
