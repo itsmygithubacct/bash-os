@@ -1239,14 +1239,17 @@
      }
 --- expr.c
 +++ expr.c
-@@ -1529,6 +1529,12 @@
+@@ -1529,6 +1529,15 @@
    name = this_command_name;
    for (t = expression; t && whitespace (*t); t++)
      ;
 +  if (bashos_dash_mode)
 +    {
++      if (STREQ (msg, _("value too great for base")))
++        msg = "expecting EOF";
++      /* dash preserves whitespace in the original expression. */
 +      internal_error (_("arithmetic expression: %s: \"%s\""),
-+		      STREQ (msg, _("division by 0")) ? "division by zero" : msg, t ? t : "");
++		      STREQ (msg, _("division by 0")) ? "division by zero" : msg, expression ? expression : "");
 +      sh_longjmp (evalbuf, 1);
 +    }
    internal_error (_("%s%s%s: %s (error token is \"%s\")"),
@@ -2966,3 +2969,75 @@
  
        dispose_redirects (command->redirects);
        command->redirects = (REDIRECT *)NULL;
+--- expr.c
++++ expr.c
+@@ -196,7 +196,7 @@
+ static void	free_lvalue (struct lvalue *);
+ 
+ static intmax_t	expr_streval (char *, int, struct lvalue *);
+-static intmax_t	strlong (char *);
++static intmax_t	strlong (char *, char *);
+ static void	evalerror (const char *);
+ 
+ #if defined (ARRAYS)
+@@ -1427,11 +1427,16 @@
+       while (ISALNUM (c) || (c == '#' && bashos_dash_mode == 0) || c == '@' || c == '_')
+ 	c = *cp++;
+ 
+-      c = *--cp;
+-      *cp = '\0';
+-
+-      tokval = strlong (tp);
+-      *cp = c;
++      /* Keep the full expression intact for dash diagnostics. */
++      --cp;
++      if (bashos_dash_mode == 0)
++        {
++          c = *cp;
++          *cp = 0;
++        }
++      tokval = strlong (tp, cp);
++      if (bashos_dash_mode == 0)
++        *cp = c;
+       lasttok = curtok;
+       curtok = NUM;
+     }
+@@ -1577,7 +1582,7 @@
+ #define VALID_NUMCHAR(c)	(ISALNUM(c) || ((c) == '_') || ((c) == '@'))
+ 
+ static intmax_t
+-strlong (char *num)
++strlong (char *num, char *end)
+ {
+   register char *s;
+   register unsigned char c;
+@@ -1592,7 +1597,7 @@
+     {
+       s++;
+ 
+-      if (*s == '\0')
++      if (s == end)
+ 	return 0;
+ 
+        /* Base 16? */
+@@ -1601,7 +1606,7 @@
+ 	  base = 16;
+ 	  s++;
+ #if STRICT_ARITH_PARSING
+-	  if (*s == 0)
++	  if (s == end)
+ 	    evalerror (_("invalid number"));
+ #endif	    
+ 	}
+@@ -1611,8 +1616,9 @@
+     }
+ 
+   val = 0;
+-  for (c = *s++; c; c = *s++)
+-    {
++  while (s < end)
++    {
++      c = *s++;
+       if (c == '#')
+ 	{
+ 	  if (foundbase)
