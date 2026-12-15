@@ -875,6 +875,18 @@
       "script": "/usr/bin/mkdir o\nfor m in -t -x -d; do\n  for f in missing.a ./missing.a /tmp/missing.a; do\n    st=0; tar -C o $m -f $f 2> /tmp/e || st=$?\n    /usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"$m rc=$st\"\n  done\ndone\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r125-blocked-directory",
+      "kind": "parity",
+      "purpose": "Show the directory name without a trailing slash when an ancestor is a regular file.",
+      "requires": [
+        "tar",
+        "mkdir"
+      ],
+      "script": "/usr/bin/mkdir -p var/cache/empty out\necho text >out/var\ntar -cf /tmp/dirs.tar var/cache\ntar -xf /tmp/dirs.tar -C out\n",
+      "expected_status": 2,
+      "stderr": "exact"
     }
   ]
 }

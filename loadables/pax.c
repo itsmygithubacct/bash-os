@@ -2441,9 +2441,6 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
 
         switch(typeflag){
         case '5': {  /* directory */
-            if(mkpath_parents(name, 0755) < 0){
-                builtin_error("%s: mkdir parent: %s", name, strerror(errno)); rc = EXECUTION_FAILURE; break;
-            }
             /* An existing symlink where the archive has a directory is
                replaced by the directory (GNU tar), unless
                --keep-directory-symlink. */
@@ -2452,6 +2449,12 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             while(bl > 1 && name[bl-1] == '/') bl--;
             int have_bare = bl < sizeof bare;
             if(have_bare){ memcpy(bare, name, bl); bare[bl] = 0; }
+            const char *display = options->tar_mode && have_bare ? bare : name;
+            if(mkpath_parents(name, 0755) < 0){
+                builtin_error(options->tar_mode ? "%s: Cannot mkdir: %s" : "%s: mkdir parent: %s",
+                              display, strerror(errno));
+                rc = EXECUTION_FAILURE; break;
+            }
             if(!options->keep_directory_symlink && have_bare){
                 struct stat old;
                 if(lstat(bare, &old) == 0 && S_ISLNK(old.st_mode)) unlink(bare);
@@ -2472,7 +2475,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             }
             if(!made && mkerr != EEXIST){
                 errno = mkerr;
-                builtin_error(options->tar_mode ? "%s: Cannot mkdir: %s" : "%s: %s", name, strerror(errno));
+                builtin_error(options->tar_mode ? "%s: Cannot mkdir: %s" : "%s: %s", display, strerror(errno));
                 rc = EXECUTION_FAILURE; break;
             }
             int delayed = pax_delay_dir(&dirs, name, mtime, mode, h, &eff, options) == 0;
