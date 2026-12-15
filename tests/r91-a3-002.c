@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* r91-a3-002: the ordinal words first, third ... twelfth multiply a
    relative item as GNU's "Relative items in date strings" describes;
    "second" stays a time unit. Expected values are GNU coreutils 9.7. */
