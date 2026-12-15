@@ -887,6 +887,28 @@
       "script": "/usr/bin/mkdir -p var/cache/empty out\necho text >out/var\ntar -cf /tmp/dirs.tar var/cache\ntar -xf /tmp/dirs.tar -C out\n",
       "expected_status": 2,
       "stderr": "exact"
+    },
+    {
+      "id": "r126-blocked-symlink",
+      "kind": "parity",
+      "purpose": "Report a blocked symbolic link with the quoted target.",
+      "requires": [
+        "tar"
+      ],
+      "script": "/usr/bin/mkdir src out\n/usr/bin/ln -s target src/link\necho text >out/src\ntar -cf /tmp/link.tar src/link\ntar -xf /tmp/link.tar -C out || echo \"$?\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r126-partial-next-header",
+      "kind": "parity",
+      "purpose": "Distinguish incomplete bodies from a partial following header.",
+      "requires": [
+        "tar"
+      ],
+      "script": "echo one >one; echo two >two\ntar -cf /tmp/t.tar one two\nfor size in 511 1023 1024 1025 1535 1536; do\n  /usr/bin/head -c \"$size\" /tmp/t.tar >/tmp/cut.tar\n  rc=0; tar -tf /tmp/cut.tar || rc=$?\n  echo \"$size $rc\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

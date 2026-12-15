@@ -1974,7 +1974,9 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(options->member_errors) ++*options->member_errors;
             rc = EXECUTION_FAILURE; break;
         }
-        if(got == 0){
+        /* GNU tar reads complete blocks. A partial next header at EOF
+           after complete members behaves like a missing end marker. */
+        if(got == 0 || (options->tar_mode && got < 512 && feof(f) && !ferror(f))){
             if(options->end_offset) *options->end_offset = ftello(f);
             /* GNU tar accepts an archive that ends without its zero blocks. */
             if(!zero_seen && !options->tar_mode){ builtin_error("archive truncated: no end-of-archive marker"); rc = EXECUTION_FAILURE; }
@@ -2527,7 +2529,14 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 break;
             }
             if(symlink(ln, name) < 0){
-                builtin_error("%s: symlink: %s", name, strerror(errno)); rc = EXECUTION_FAILURE; break;
+                int err = errno;
+                if(options->tar_mode){
+                    char *target = tar_quote(ln, BASHOS_QUOTE_LOCALE);
+                    builtin_error("%s: Cannot create symlink to %s: %s", name,
+                                  target ? target : ln, strerror(err));
+                    free(target);
+                } else builtin_error("%s: symlink: %s", name, strerror(err));
+                rc = EXECUTION_FAILURE; break;
             }
             if(options->same_owner && pax_restore_owner(name, h, &eff, options, 1) < 0) rc = EXECUTION_FAILURE;
             if(!options->fresh_mtime){
