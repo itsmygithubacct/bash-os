@@ -12,6 +12,13 @@ struct bashos_pax_xform;
 int bashos_pax_xform_add(struct bashos_pax_xform **, const char *expr);
 void bashos_pax_xform_free(struct bashos_pax_xform **);
 struct pax_owner_filter;
+/* tar's -C directories on -t, -x and -d, when one comes after a member
+   operand. v[0] is the starting directory (fd open); each other one is
+   relative to the one before and is opened (fd, -1 until then) when a member
+   is first read there, as GNU tar does. top_fd: the --one-top-level
+   directory made in it, or -1. The caller closes the descriptors. */
+struct bashos_pax_dir { const char *name; int fd, top_fd; };
+struct bashos_pax_dirs { struct bashos_pax_dir *v; size_t current; };
 struct bashos_pax_read_options {
     const struct pax_owner_filter *owners;
     int extract, verbose, tar_mode, to_stdout, preserve;
@@ -26,6 +33,10 @@ struct bashos_pax_read_options {
     /* Parallel to members. 1 when that name followed --no-anchored.
        NULL means every name is anchored. */
     const unsigned char *member_unanchored;
+    /* NULL, or the -C directories, with member_dirs (parallel to members)
+       the index of the one that each operand's members are read in. */
+    struct bashos_pax_dirs *dirs;
+    const size_t *member_dirs;
     /* When set, counts members that could not be created while the rest of
        the archive was still extracted. */
     int *member_errors;

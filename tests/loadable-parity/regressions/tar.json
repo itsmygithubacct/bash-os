@@ -823,6 +823,45 @@
       "script": "/usr/bin/mkdir o; echo a > f\ntar -cPf /tmp/p.tar \"$PWD/f\"\ntar -C o -xvf /tmp/p.tar 2> /tmp/e\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e\ntar --show-transformed-names -C o -xvf /tmp/p.tar 2> /tmp/e\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r121-read-positional-directory",
+      "kind": "parity",
+      "purpose": "r121-a2-001: on tar -x and -d each member operand is read in the directory of the -C options before it: two groups, a member before the only -C, a last -C that no operand follows (not opened), directories of two groups with their times, and a compare with the create arguments. The extracted trees are compared.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "touch",
+        "stat"
+      ],
+      "script": "/usr/bin/mkdir -p a/b a/c O P Q R S; echo 1 > a/x; echo 2 > a/b/y; echo 3 > a/c/z\n/usr/bin/touch -d @86400 a/x a/b/y a/c/z a/b a/c\ntar -cf /tmp/t.tar -C a x b c\ntar -xf /tmp/t.tar -C O x -C ../P b/y\ntar -xf /tmp/t.tar x -C Q\ntar -xf /tmp/t.tar -C Q x -C missing\ntar -xf /tmp/t.tar -C R c -C ../S b\n/usr/bin/stat -c '%Y %n' R/c S/b\n/usr/bin/mkdir s1 s2; echo 1 > s1/m; echo 2 > s2/n\ntar -cf /tmp/c.tar -C s1 m -C ../s2 n\nst=0; tar -df /tmp/c.tar -C s1 m -C ../s2 n || st=$?; echo \"rc=$st\"\necho changed > s2/n\nst=0; tar -df /tmp/c.tar -C s1 m -C ../s2 n > /tmp/o || st=$?; echo \"rc=$st\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-read-missing-later-directory",
+      "kind": "parity",
+      "purpose": "r121-a2-001: a -C directory that does not exist is fatal when the first member to be extracted there is reached; what came before it is extracted.",
+      "requires": [
+        "tar",
+        "sed"
+      ],
+      "script": "echo 1 > x; echo 2 > y; tar -cf /tmp/t.tar x y; echo old > x; echo old > y\nst=0; tar -xf /tmp/t.tar x -C missing y 2> /tmp/e || st=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-diff-incremental-directory",
+      "kind": "parity",
+      "purpose": "r121-a2-004: tar -d of an incremental archive reports \"Contents differ\" for a directory that gained or lost an entry, or in which a directory took a file's place, and nothing for an unchanged tree (gnu and posix formats).",
+      "requires": [
+        "tar",
+        "mkdir",
+        "rm"
+      ],
+      "script": "/usr/bin/mkdir -p i/d; echo a > i/a; echo b > i/d/b\nd() { st=0; tar -df \"$1\" 2>/dev/null || st=$?; echo \"rc=$st\"; }\ntar -cf /tmp/g.tar -g /tmp/snap i\ntar --format=posix -cf /tmp/p.tar -g /tmp/snap2 i\nd /tmp/g.tar; d /tmp/p.tar\necho n > i/new; d /tmp/g.tar; d /tmp/p.tar\n/usr/bin/rm i/new; d /tmp/g.tar\necho n > i/d/new; d /tmp/g.tar\n/usr/bin/rm i/d/new i/d/b; d /tmp/g.tar\n/usr/bin/mkdir i/d/b; d /tmp/g.tar\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

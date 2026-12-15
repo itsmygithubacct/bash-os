@@ -1220,9 +1220,39 @@ static int pax_restore_owner(const char *name, const unsigned char *h, const str
 
 static void pax_set_acls(const char *name, const char *access, const char *dflt);
 
+/* The index of the -C directory in use (0 without options->dirs). */
+static size_t pax_current_dir(const struct bashos_pax_read_options *options){
+    return options->dirs ? options->dirs->current : 0;
+}
+
+/* Change to -C directory I, opening it (and those it is relative to) on
+   first use. Returns 0, or -1 after GNU tar's fatal diagnostic. */
+static int pax_use_dir(const struct bashos_pax_read_options *options, size_t i){
+    struct bashos_pax_dirs *d = options->dirs;
+    if(!d || d->current == i) return 0;
+#ifdef O_PATH
+    int flags = O_PATH|O_DIRECTORY|O_CLOEXEC;   /* search permission is enough */
+#else
+    int flags = O_RDONLY|O_DIRECTORY|O_CLOEXEC;
+#endif
+    size_t k = i;
+    while(k && d->v[k].fd < 0 && d->v[k].name[0] != '/') k--;
+    for(; k <= i; k++)
+        if(d->v[k].fd < 0 && (d->v[k].fd = openat(d->v[k-1].fd, d->v[k].name, flags)) < 0) goto fail;
+    k = i;
+    if(fchdir(d->v[i].top_fd >= 0 ? d->v[i].top_fd : d->v[i].fd) < 0) goto fail;
+    d->current = i;
+    return 0;
+fail:
+    builtin_error("%s: Cannot open: %s", d->v[k].name, strerror(errno));
+    builtin_error("Error is not recoverable: exiting now");
+    return -1;
+}
+
 /* Directory owner and times are set once the members inside it have been
-   extracted (as GNU tar does), so later members do not disturb them. */
-struct pax_delayed { char *name, *acl_access, *acl_default; time_t mtime; long mtime_nsec; mode_t mode, made_mode; uid_t uid; gid_t gid; int owner, perms; };
+   extracted (as GNU tar does), so later members do not disturb them.
+   WHERE is the -C directory NAME is relative to. */
+struct pax_delayed { char *name, *acl_access, *acl_default; time_t mtime; long mtime_nsec; mode_t mode, made_mode; uid_t uid; gid_t gid; int owner, perms; size_t where; };
 struct pax_delayed_list { struct pax_delayed *v; size_t n, cap; };
 
 static int pax_inside(const char *dir, const char *name){
@@ -1233,7 +1263,7 @@ static int pax_inside(const char *dir, const char *name){
 /* A symlink whose target is absolute or climbs with "..": GNU tar first puts
    an empty placeholder file there and makes the link once the rest of the
    archive is out, so no later member can be written through it. */
-struct pax_dlink { char *name, *target; dev_t dev; ino_t ino; time_t mtime; long mtime_nsec; uid_t uid; gid_t gid; int owner; };
+struct pax_dlink { char *name, *target; dev_t dev; ino_t ino; time_t mtime; long mtime_nsec; uid_t uid; gid_t gid; int owner; size_t where; };
 struct pax_dlink_list { struct pax_dlink *v; size_t n, cap; };
 
 static int pax_delay_link(struct pax_dlink_list *l, const char *name, const char *target, time_t mtime, long mtime_nsec){
@@ -1267,8 +1297,10 @@ static int pax_finish_links(struct pax_dlink_list *l, const struct bashos_pax_re
         struct stat st, parent;
         char *slash = strrchr(d->name, '/'), *dir = NULL;
         if(slash) dir = strndup(d->name, slash == d->name ? 1 : (size_t)(slash - d->name));
+        int entered = pax_use_dir(options, d->where) == 0;
+        if(!entered) rc = -1;
         int have_parent = stat(dir ? dir : ".", &parent) == 0;
-        if(lstat(d->name, &st) == 0 && S_ISREG(st.st_mode) && st.st_dev == d->dev &&
+        if(entered && lstat(d->name, &st) == 0 && S_ISREG(st.st_mode) && st.st_dev == d->dev &&
            st.st_ino == d->ino && st.st_size == 0 && unlink(d->name) == 0){
             if(symlink(d->target, d->name) < 0){
                 builtin_error(options->tar_mode ? "%s: Cannot create symlink to '%s': %s" : "%s: %s",
@@ -1293,12 +1325,15 @@ static int pax_finish_links(struct pax_dlink_list *l, const struct bashos_pax_re
     return rc;
 }
 
-/* Finish the pending directories that do not contain NAME (all when NULL). */
+/* Finish the pending directories that do not contain NAME (all when NULL).
+   One of another -C directory waits: its members may still come. */
 static int pax_finish_dirs(struct pax_delayed_list *l, const char *name,
                            const struct bashos_pax_read_options *options){
     int rc = 0;
-    while(l->n && !(name && pax_inside(l->v[l->n-1].name, name))){
+    while(l->n && !(name && (l->v[l->n-1].where != pax_current_dir(options) ||
+                             pax_inside(l->v[l->n-1].name, name)))){
         struct pax_delayed *d = &l->v[--l->n];
+        if(pax_use_dir(options, d->where) < 0){ rc = -1; goto next; }
         if(d->owner){
             if(pax_chown(d->name, d->uid, d->gid, options, 0) < 0) rc = -1;
             else if(d->mode & 07000) chmod(d->name, d->mode & 07777);
@@ -1312,6 +1347,7 @@ static int pax_finish_dirs(struct pax_delayed_list *l, const char *name,
             if(options->tar_mode) warn_future_timestamp(d->name, d->mtime);
             set_mtime(d->name, d->mtime, d->mtime_nsec, 0);
         }
+next:
         free(d->name); free(d->acl_access); free(d->acl_default);
     }
     return rc;
@@ -1332,6 +1368,7 @@ static int pax_delay_dir(struct pax_delayed_list *l, const char *name, time_t mt
     size_t len = strlen(d->name);
     while(len > 1 && d->name[len-1] == '/') d->name[--len] = 0;
     d->mtime = mtime; d->mtime_nsec = eff->has_mtime ? eff->mtime_nsec : 0;
+    d->where = pax_current_dir(options);
     d->mode = mode; d->owner = options->same_owner;
     d->perms = options->tar_mode && options->preserve;
     if(options->acls && ((eff->acl_access && !(d->acl_access = strdup(eff->acl_access))) ||
@@ -1547,6 +1584,40 @@ static void pax_set_acls(const char *name, const char *access, const char *dflt)
         builtin_error("%s: Warning: Cannot set default POSIX ACLs: %s", name, strerror(errno));
 }
 
+/* tar -d: whether directory DIR holds other entries than dumpdir DD lists,
+   as GNU tar compares them: the same names, and the directories (D) and the
+   rest (Y or N) the same. An excluded entry counts as N. Returns 1 or 0, or
+   -1 (errno set) when DIR cannot be read. */
+static int pax_dumpdir_differs(const char *dir, const char *dd, size_t len,
+                               const struct bashos_pax_read_options *options){
+    const char *end = dd + len;
+    size_t listed = 0, present = 0;
+    for(const char *p = dd; p < end && *p; p += strlen(p) + 1)
+        if(*p == 'Y' || *p == 'N' || *p == 'D') listed++;
+    DIR *d = opendir(dir);
+    if(!d) return -1;
+    int differs = 0;
+    struct dirent *de;
+    while(!differs && (de = readdir(d)) != NULL){
+        if(!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        present++;
+        size_t n = strlen(dir) + strlen(de->d_name) + 2;
+        char *path = malloc(n);
+        if(!path){ closedir(d); errno = ENOMEM; return -1; }
+        snprintf(path, n, "%s/%s", dir, de->d_name);
+        struct stat st;
+        int isdir = !name_excluded(options->excludes, options->exclude_anchored, options->nexcludes,
+                                   path, options->no_match_slash) &&
+                    (options->dereference ? stat : lstat)(path, &st) == 0 && S_ISDIR(st.st_mode);
+        free(path);
+        differs = 1;
+        for(const char *p = dd; p < end && *p && differs; p += strlen(p) + 1)
+            if((isdir ? *p == 'D' : *p == 'Y' || *p == 'N') && !strcmp(p + 1, de->d_name)) differs = 0;
+    }
+    closedir(d);
+    return differs || present != listed;
+}
+
 /* tar -d: compare one member (its header already read; F at its body) with
    the file system, in GNU tar's words: "NAME: Mode differs" and the like
    on stdout, one per difference, and "NAME: Warning: Cannot stat: ..." on
@@ -1596,6 +1667,12 @@ static int pax_compare_member(FILE *f, const struct bashos_pax_read_options *opt
         if(got < 0){ builtin_error("%s: Warning: Cannot stat: %s", label, strerror(saved)); differs++; break; }
         mode_t want = typeflag == '5' ? S_IFDIR : typeflag == '3' ? S_IFCHR : typeflag == '4' ? S_IFBLK : S_IFIFO;
         if((st.st_mode & S_IFMT) != want){ what = "File type differs"; break; }
+        if(typeflag == '5' && eff->dumpdir){
+            /* An incremental archive's directory: its contents too. */
+            int r = pax_dumpdir_differs(shown, eff->dumpdir, eff->dumpdir_len, options);
+            if(r < 0){ builtin_error("%s: Warning: Cannot open: %s", label, strerror(errno)); differs++; }
+            else if(r) PAX_DIFF("Contents differ");
+        }
         if(typeflag == '3' || typeflag == '4'){
             unsigned long maj = 0, mnr = 0;
             pax_device_number(h+329, 8, &maj); pax_device_number(h+337, 8, &mnr);
@@ -1882,7 +1959,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     struct pax_delayed_list dirs = {0};
     struct pax_dlink_list dlinks = {0};
     char *vname = NULL, *dotdot_prefix = NULL, *archived_heap = NULL;
-    int warned_slash = 0, headers = 0, entered_top = 0, skipping = 0;
+    int warned_slash = 0, headers = 0, entered_top = 0, skipping = 0, no_dir = 0;
     pax_tar_words = options->tar_mode; pax_unexpected_eof = 0;
     tar_extract_clock(extract && options->tar_mode && !options->fresh_mtime);
     tar_list_numeric = options->tar_mode && options->numeric_owner;
@@ -2132,10 +2209,12 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         }
         free(match_name);
         const char *as_stored = archived_heap ? archived_heap : name;
+        size_t hit = options->count;   /* the first operand that selects it */
         for(size_t i = 0; i < options->count && !options->pax_mode; i++){
             int una = options->member_unanchored && options->member_unanchored[i];
             if(tar_member_matches(options, options->members[i], as_stored, una) && occurrence_hit(options, seen, i)){
                 selected = 1; found[i] = 1;
+                if(hit == options->count) hit = i;
             }
         }
         if(selected && name_excluded(options->excludes, options->exclude_anchored, options->nexcludes, as_stored, options->no_match_slash)) selected = 0;
@@ -2159,6 +2238,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             }
             if(skip_bytes(f, body_padded) < 0) rc = 1;
             free(smap.v); pax_meta_free(&eff); continue;
+        }
+        /* The -C directory that operand stands in. */
+        if(options->dirs && hit < options->count && pax_use_dir(options, options->member_dirs[hit]) < 0){
+            free(smap.v); pax_meta_free(&eff); no_dir = 1; rc = EXECUTION_FAILURE; break;
         }
         if(options->compare){
             if(options->tar_mode && !options->absolute_names && name[0] == '/'){
@@ -2233,7 +2316,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             free(qn); free(ql);
         }
         if(options->top_level && *options->top_level && !options->to_stdout && !options->to_command){
-            if(!entered_top){
+            struct bashos_pax_dir *wd = options->dirs ? &options->dirs->v[options->dirs->current] : NULL;
+            if(wd ? wd->top_fd < 0 : !entered_top){
                 const char *dir = options->top_level;
                 int fd = -1;
                 if(mkpath_parents(dir, 0755) == 0 && (mkdir(dir, 0777) == 0 || errno == EEXIST))
@@ -2243,7 +2327,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                     if(fd >= 0) close(fd);
                     free(smap.v); pax_meta_free(&eff); rc = 1; break;
                 }
-                close(fd); entered_top = 1;
+                if(wd) wd->top_fd = fd; else close(fd);
+                entered_top = 1;
             }
             name = within_top_level(name, options->top_level);
             if(typeflag == '1') ln = within_top_level(ln, options->top_level);
@@ -2430,6 +2515,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                     if(options->member_errors) ++*options->member_errors;
                     rc = EXECUTION_FAILURE; break;
                 }
+                dlinks.v[dlinks.n-1].where = pax_current_dir(options);
                 if(options->same_owner){
                     struct pax_dlink *dl = &dlinks.v[dlinks.n-1];
                     dl->owner = 1;
@@ -2661,7 +2747,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
         if(ferror(f) || ferror(stdout)) rc = 1;
         return rc;
     }
-    for(size_t i = 0; i < options->count; i++) if(!found[i]){
+    for(size_t i = 0; i < options->count && !no_dir; i++) if(!found[i]){
         /* GNU tar's hint for a pattern used as a plain member name. */
         if(options->tar_mode && !options->wildcards && !warned_pattern &&
            strpbrk(options->members[i], "*?[")){
@@ -2678,7 +2764,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     }
     free(found); free(seen); free(vname); free(dotdot_prefix);
     if(pax_unexpected_eof){ builtin_error("Error is not recoverable: exiting now"); rc = 1; }
-    else if(rc && options->tar_mode && options->extract)
+    else if(rc && options->tar_mode && options->extract && !no_dir)
         /* A member tar could not extract: GNU's closing line, status 2. */
         builtin_error("Exiting with failure status due to previous errors");
     pax_tar_words = pax_unexpected_eof = 0;

@@ -772,6 +772,8 @@ int tar_builtin(WORD_LIST *list)
     int same_owner = -1, same_permissions = -1, numeric_owner = 0;
     struct tar_newer newer = {0};
     struct tar_incr incr = {0};
+    struct bashos_pax_dirs dirs = {0};
+    size_t *member_dirs = NULL, ndirs = 0;
     const char *bad = NULL;
     char bad_char = 0;
     size_t record = 10240;       /* GNU tar's default: 20 blocks of 512 bytes */
@@ -1311,7 +1313,21 @@ int tar_builtin(WORD_LIST *list)
             if (fseek(payload, 0, SEEK_SET) || bgz_encode(fileno(payload), fileno(stream), 6, NULL, 0)) rc = 2;
         }
     } else {
-        for (size_t i = 0; i < used; i++) if (args[i].directory && chdir(args[i].text)) {
+        /* A -C after a member operand applies to the operands that follow it:
+           the reader then changes directory for each member. */
+        int positional = 0;
+        for (size_t i = 1; i < used; i++) if (args[i].directory && !args[i-1].directory) positional = 1;
+        if (positional) {
+            dirs.v = calloc(used + 1, sizeof *dirs.v);
+            member_dirs = calloc(member_count + 1, sizeof *member_dirs);
+            if (!dirs.v || !member_dirs) { builtin_error("out of memory"); rc = 2; goto done; }
+            dirs.v[ndirs++] = (struct bashos_pax_dir){ ".", saved, -1 };
+            for (size_t i = 0, m = 0; i < used; i++) {
+                if (args[i].directory) dirs.v[ndirs++] = (struct bashos_pax_dir){ args[i].text, -1, -1 };
+                else member_dirs[m++] = ndirs - 1;
+            }
+            read_options.dirs = &dirs; read_options.member_dirs = member_dirs;
+        } else for (size_t i = 0; i < used; i++) if (args[i].directory && chdir(args[i].text)) {
             builtin_error("%s: Cannot open: %s", args[i].text, strerror(errno));
             builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
         }
@@ -1360,6 +1376,11 @@ done:
     if (counter && fclose(counter)) rc = 2;
     if (temporary && fclose(temporary)) rc = 2;
     if (stream && fclose(stream)) rc = 2;
+    for (size_t i = 0; i < ndirs; i++) {
+        if (i && dirs.v[i].fd >= 0) close(dirs.v[i].fd);   /* v[0] is SAVED */
+        if (dirs.v[i].top_fd >= 0) close(dirs.v[i].top_fd);
+    }
+    free(dirs.v); free(member_dirs);
     if (saved >= 0) {
         if (fchdir(saved)) { builtin_error("restore working directory: %s", strerror(errno)); rc = 2; }
         close(saved);
@@ -1377,7 +1398,7 @@ char *tar_doc[] = {
     "-h/--dereference archives (and compares) what symbolic links point to.",
     "--format=FORMAT or -H FORMAT: gnu, oldgnu, v7 as GNU tar writes them; ustar, posix",
     "and pax write ustar with pax headers only when needed. v7 archives are read too.",
-    "Supports -C directory, -z gzip, -v, -O stdout, -p permissions, --strip-components.",
+    "Supports -C directory (for the operands after it), -z gzip, -v, -O stdout, -p permissions, --strip-components.",
     "Extraction restores the archived owner and modes when run as root, as GNU tar does;",
     "--same-owner/--no-same-owner, -p/--no-same-permissions and --numeric-owner override.",
     "Creation accepts --mtime=@EPOCH_SECONDS to normalize all archived timestamps.",
