@@ -3071,3 +3071,45 @@
  #ifdef CHECK_OVERFLOW
  	  pval = val;
  	  val = (val * base) + c;
+--- builtins/printf.def
++++ builtins/printf.def
+@@ -1415,6 +1415,8 @@
+ static inline void
+ chk_converror (char *s, char *ep)
+ {
++  if (bashos_dash_mode && *s == 0)
++    return;
+   if (*ep || ep == s)
+     {
+       if (bashos_dash_mode)
+--- expr.c
++++ expr.c
+@@ -1153,7 +1153,7 @@
+ {
+   SHELL_VAR *v;
+   char *value;
+-  intmax_t tval;
++  intmax_t tval = 0;
+   int initial_depth;
+ #if defined (ARRAY_VARS)
+   arrayind_t ind;
+@@ -1240,7 +1240,7 @@
+       char *ep;
+ 
+       errno = 0;
+-      (void) strtoimax (value, &ep, 0);
++      tval = strtoimax (value, &ep, 0);
+       while (ep != value && whitespace (*ep))
+ 	ep++;
+       if (ep == value || *ep || errno == ERANGE)
+@@ -1257,7 +1257,9 @@
+       return (0);
+     }
+ 
+-  tval = (value && *value) ? subexpr (value) : 0;
++  /* Keep the parsed signed value, including INTMAX_MIN. */
++  if (!bashos_dash_mode && value && *value)
++    tval = subexpr (value);
+ 
+   if (lvalue)
+     {
