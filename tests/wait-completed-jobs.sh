@@ -4,9 +4,12 @@ set -eu
 shell=$(realpath "${1:-out/bash}")
 for pause in 0 0.1; do
     "$shell" -c '
-        coproc C { printf "done\n"; exit 7; }
+        # Keep the pipe open until the parent has read the marker. Otherwise
+        # an early exit can close the descriptor before the read starts.
+        coproc C { printf "done\n"; read -r release || exit 1; exit 7; }
         read -r line <&"${C[0]}" || exit 1
         [[ $line == done ]] || exit 1
+        printf "go\n" >&"${C[1]}" || exit 1
         sleep "$1"
         wait || exit 1
         (sleep 0.05; exit 4) &
