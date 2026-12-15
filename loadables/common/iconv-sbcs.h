@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* iconv-sbcs.h - single-byte tables for the iconv loadable: Mac Roman
  * (MACINTOSH), the EBCDIC code pages IBM037, IBM500, IBM1047, EBCDIC-US
  * and IBM273 (German), DOS Central European IBM852 and Mac Cyrillic
