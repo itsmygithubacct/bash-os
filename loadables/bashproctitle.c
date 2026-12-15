@@ -345,7 +345,10 @@ bpt_set (WORD_LIST *list, int may_use_env, int separate)
          at most a page, in one writable mapping with the environment. */
       if (!may_use_env || es != ae || ee <= es || joined > ee - as
           || joined > page
-          || (nargs && strlen (bpt_base (name)) > BPT_COMM_MAX)
+          /* An explicit exec -a name must remain visible even if it
+             exceeds the short command name limit. */
+          || (nargs && strlen (bpt_base (name)) > BPT_COMM_MAX
+              && !(&bashos_exec_argv0 && name == bashos_exec_argv0))
           || !(bpt_cache > 0 ? bpt_c_all_rw : bpt_writable (as, ee)))
         return EXECUTION_FAILURE;
       /* Clear the rest of the last environment string the line reaches. */

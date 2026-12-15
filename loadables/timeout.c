@@ -20,6 +20,8 @@
  *   127      CMD not found.
  *   128+N    CMD killed by signal N (after timeout, this becomes 124,
  *            except 137 when the timed-out CMD died from SIGKILL).
+ * As the standalone /bin/timeout, the process dies by that signal instead
+ * of exiting 128+N where GNU timeout does; a calling shell never does.
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
@@ -38,6 +40,7 @@
 #include <sys/wait.h>
 #include <sys/time.h>
 #include <sys/syscall.h>
+#include <sys/prctl.h>
 #include <poll.h>
 #include <sys/select.h>
 #include <time.h>
@@ -286,6 +289,26 @@ bto_restore (const sigset_t *prev, int pidfd)
         close (pidfd);
     sigprocmask (SIG_SETMASK, prev, NULL);
     errno = saved;
+}
+
+/* End this process by SIG without a core dump of its own, as GNU timeout
+   does. Only for the standalone /bin/timeout, whose process is timeout
+   itself. Returns only if the signal could not be raised; the caller then
+   reports 128+SIG. */
+static void
+bto_die_by_signal (int sig)
+{
+    sigset_t set;
+
+    fflush (stdout);
+    fflush (stderr);
+    if (prctl (PR_SET_DUMPABLE, 0, 0, 0, 0) < 0)
+        return;
+    signal (sig, SIG_DFL);
+    sigemptyset (&set);
+    sigaddset (&set, sig);
+    sigprocmask (SIG_UNBLOCK, &set, NULL);
+    kill (getpid (), sig);
 }
 
 /* Sleep until the child exits, remain elapses (NULL: no limit) or a
@@ -682,6 +705,19 @@ timeout_builtin (WORD_LIST *list)
     bto_unrelay (saved_act, relayed);
     bto_restore (&prev_set, pidfd);
 
+    /* /bin/timeout: waitpid() callers must see the signal GNU timeout dies
+       by. Outside --foreground its SIGKILL reaches its own group, itself
+       included; before the time limit it repeats CMD's fatal signal. */
+    if (bos_shim_standalone ()) {
+        if (!foreground && (killed_hard || (timed_out && sig == SIGKILL)))
+            bto_die_by_signal (SIGKILL);
+        else if (!timed_out && !killed_hard && WIFSIGNALED (status))
+            bto_die_by_signal (WTERMSIG (status));
+    } else if (!foreground && (killed_hard || (timed_out && sig == SIGKILL))) {
+        /* The builtin has no separate monitor for the parent to report. */
+        fprintf (stderr, "timeout: %s\n", strsignal (SIGKILL));
+    }
+
     /* In the shell's own process, give the shell the signals it received. */
     for (size_t k = 0; k < BTO_NFORWARD && !forward; k++)
         if (received[k] && relayed[k] && !user_only[k]
@@ -692,9 +728,9 @@ timeout_builtin (WORD_LIST *list)
 
     if (timed_out) {
         /* GNU's non-foreground monitor belongs to the group it kills and
-           therefore dies from SIGKILL during escalation.  Our monitor is
-           the calling shell, so report the equivalent status without
-           killing that shell.  A timed-out command that died from SIGKILL
+           therefore dies from SIGKILL during escalation (done above for
+           /bin/timeout).  Here the monitor is the calling shell, so report
+           the equivalent status without killing that shell.  A timed-out command that died from SIGKILL
            (escalation, -s KILL, or its own doing) is also 128+9 in every
            mode, so callers can tell it was forcibly killed. */
         if (killed_hard && !foreground)

@@ -216,6 +216,26 @@
       "script": "opt() { local rc=0; lsof -w \"$@\" -a -p $$ -d 0 >/dev/null 2>>err || rc=$?; echo \"$1 s=$rc\"; }\nopt -g\nopt -T\nopt -Ts\nopt -S 5\nlsof -w -S5 -a -p $$ -d 0 >/dev/null 2>>err; echo \"S5 s=$?\"\nopt -E\nopt +E\nopt -M\nopt -O\nopt -Q\nopt -V\nopt +fg\nlsof -w -g -a -p $$ -d 0 2>>err | awk 'NR==1 && $1==\"COMMAND\" && $2==\"PID\" && $3==\"PGID\"{print \"pgid_col\"}'\nlsof -w -R -g -a -p $$ -d 0 2>>err | awk 'NR==1 && $1==\"COMMAND\" && $2==\"PID\" && $3==\"PPID\" && $4==\"PGID\"{print \"pgid_ppid\"}'\nlsof -w +fg -a -p $$ -d 0 2>>err | awk 'NR==1{for(i=1;i<=NF;i++) if($i==\"FILE-FLAG\") c=i} NR==2{print \"flag\", $c}'\nlsof -w +fG -a -p $$ -d 0 2>>err | awk 'NR==1{for(i=1;i<=NF;i++) if($i==\"FILE-FLAG\") c=i} NR==2{print \"hex\", $c}'\nrc=0\nlsof -w -S1 -a -p $$ -d 0 >/dev/null 2>>err || rc=$?\necho \"slow_s=$rc\"\nawk 'BEGIN{s=1} /WARNING: -S time \\(1\\) changed to 2/{s=0} END{exit s}' err && echo s_warn\nmkdir dd\nrc=0\nlsof -w -x +d dd >/dev/null 2>>err || rc=$?\necho \"x_s=$rc\"\nawk 'BEGIN{s=0} /illegal option/{s=1} END{exit s}' err && echo x_ok\nrc=0\nlsof -w -x >/dev/null 2>>err || rc=$?\necho \"xonly_s=$rc\"\nawk 'BEGIN{s=1} /-x must accompany \\+d or \\+D/{s=0} END{exit s}' err && echo xonly_msg\nrmdir dd\nrm -f err\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r121-a2-005-substitution-self",
+      "kind": "contract",
+      "purpose": "r121-a2-005: in $(...), lsof lists the shell that holds FILE and not the subshell running lsof, which only inherited the descriptor; the same inside ( ), and in -F output.",
+      "script": ": > held\nexec 5>held\npids=$(lsof -w -t held)\nif [[ $pids == \"$$\" ]]; then echo terse-ok; else echo \"terse: $pids (shell $$)\"; fi\nrows=$(lsof -w -F pf held)\nif [[ $rows == \"p$$\"$'\\n'f5 ]]; then echo fields-ok; else echo \"fields: $rows (shell $$)\"; fi\n( exec 7>own; pids=$(lsof -w -t own); if [[ $pids == \"$BASHPID\" ]]; then echo nested-ok; else echo \"nested: $pids (subshell $BASHPID)\"; fi )\nexec 5>&-",
+      "expected_status": 0,
+      "stdout": "terse-ok\nfields-ok\nnested-ok\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-a2-005-own-stdout",
+      "kind": "parity",
+      "purpose": "r121-a2-005: descriptors 0 to 2 are still lsof's own, so in a subshell it lists itself once for the file that is its standard output. The PID is checked to be a number and removed before the tree compare.",
+      "requires": [
+        "lsof"
+      ],
+      "script": "( lsof -w -t out > out )\nmapfile -t rows < out\n[[ ${rows[0]} == +([0-9]) ]]\necho \"rows=${#rows[@]}\"\n: > out",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -53,6 +53,8 @@
 
 #include "loadables.h"
 
+extern pid_t dollar_dollar_pid;
+
 #define BL_MAX_ITEMS 256
 
 /* ---- options and selection items ---------------------------------- */
@@ -872,6 +874,22 @@ bl_fd_name_cmp (const void *a, const void *b)
     const char *x = *(char *const *) a, *y = *(char *const *) b;
     long lx = strtol (x, NULL, 10), ly = strtol (y, NULL, 10);
     return lx < ly ? -1 : lx > ly;
+}
+
+/* lsof closes the descriptors above 2 that it inherits, so it never lists
+   itself for them. Here a subshell made to run the builtin, as in $(lsof -t
+   FILE), still has them. FDNAME of this process is such a copy when the
+   parent has the same file on the same number; one opened here is not. */
+static int
+bl_fd_inherited (const char *fdname)
+{
+    char path[80];
+    struct stat mine, parent;
+    if (strtol (fdname, NULL, 10) <= 2) return 0;
+    snprintf (path, sizeof path, "/proc/%ld/fd/%s", (long) getpid (), fdname);
+    if (stat (path, &mine) != 0) return 0;
+    snprintf (path, sizeof path, "/proc/%ld/fd/%s", (long) getppid (), fdname);
+    return stat (path, &parent) == 0 && mine.st_dev == parent.st_dev && mine.st_ino == parent.st_ino;
 }
 
 /* ---- matching -------------------------------------------------------- */
@@ -2150,11 +2168,13 @@ bl_process (bl_run *run, int pid)
     }
     closedir (d);
     if (n_names > 1) qsort (names, n_names, sizeof *names, bl_fd_name_cmp);
+    /* A subshell running this builtin, unless -p asks for it by number. */
+    int own_subshell = pid == (int) getpid () && pid != (int) dollar_dollar_pid && !by_pid;
     for (size_t i = 0; i < n_names; i++) {
         if (!failed) {
             /* Skip the work for descriptors no selection can list. */
-            int skip = 0;
-            if (!proc_ok && !o->n_items && !o->n_inet && !o->n_tcp_states
+            int skip = own_subshell && bl_fd_inherited (names[i]);
+            if (!skip && !proc_ok && !o->n_items && !o->n_inet && !o->n_tcp_states
                 && !o->sel_unix && !o->sel_nfs && !o->have_link_sel) {
                 skip = 1;
                 for (int k = 0; k < o->n_fds; k++)
