@@ -1,0 +1,13 @@
+{
+  "coreutils": ["cat", "chmod", "cp", "cut", "dirname", "head", "install", "join", "ln",
+                "mkdir", "mkfifo", "mktemp", "readlink", "rm", "rmdir", "sha256sum", "sort",
+                "stat", "tac", "touch", "uniq", "yes"],
+  "dash": ["sh"],
+  "diffutils": ["cmp", "diff"],
+  "findutils": ["find"],
+  "git": ["git"],
+  "make": ["make"],
+  "mawk": ["awk"],
+  "sed": ["sed"],
+  "tar": ["tar"]
+}
