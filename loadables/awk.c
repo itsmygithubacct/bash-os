@@ -2864,6 +2864,11 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
                the precision and width count bytes, as in snprintf. */
             char b2[64]; size_t sl;
             const char *sv = bawk_val_to_strl (a, b2, sizeof b2, &sl);
+            /* mawk writes a numeric positive infinity as "+inf" here too. */
+            if (bawk_lex_mawk && !a->s && a->have_n && isinf (a->n) && a->n > 0) {
+                sv = "+inf";
+                sl = 4;
+            }
             const char *q = spec + 1;
             int left = 0;
             long width = 0, prec = -1;
@@ -3266,6 +3271,29 @@ bawk_negative_field (bawk_ctx *c, int i)
     return 1;
 }
 
+/* Using an array's name as a scalar is fatal (gawk, mawk): status 2, END
+   rules skipped. Returns 1 when V, the variable NAME refers to, is or is
+   bound to an array. Only the first fatal error is reported. */
+static int
+bawk_array_as_scalar (bawk_ctx *c, const bawk_var *v, const char *name)
+{
+    while (v->ref) v = v->ref;
+    if (!v->is_array) return 0;
+    if (c->fatal_flag) return 1;
+    if (c->out) fflush (c->out);
+    fflush (stdout);
+    if (c->mawk)
+        builtin_error ("illegal reference to array %s", name);
+    else {
+        char loc[512];
+        bawk_srcloc (c->cur_off, loc, sizeof loc);
+        builtin_error ("%s: fatal: attempt to use array `%s' in a scalar context", loc, name);
+    }
+    c->exit_code = 2;
+    c->fatal_flag = c->exit_flag = 1;
+    return 1;
+}
+
 /* Under mawk -W posix a newline splits fields only in paragraph mode. */
 static const char *
 bawk_field_blanks (bawk_ctx *c)
@@ -3510,6 +3538,7 @@ bawk_set_scalar_from_getline (bawk_ctx *c, const char *name, const char *line, s
         return;
     }
     bawk_var *v = bawk_lookup_scalar (c, name);
+    if (bawk_array_as_scalar (c, v, name)) return;
     bawk_val_free (&v->val);
     bawk_val_set_field (c, &v->val, line, len);
 }
@@ -3727,13 +3756,19 @@ bawk_pclose_guarded (FILE *fp, pid_t pid, int status_fd)
    1 = "w" (truncate), 2 = "a" (append), 3 = pipe out (write to cmd),
    4 = pipe in (read from cmd), 5 = "r" (file getline). Pipe ops use
    the V42-11 guarded fork+execv helper above; file ops use fopen.
+   `>` and `>>` on one open file share its stream, as in gawk and mawk: the
+   first redirection decides whether the file is truncated, and output
+   keeps program order. Two streams would overwrite each other's data.
    Returns FILE* on success, NULL on error. The stream lives until
    bawk_free_all closes it. */
 static FILE *
 bawk_get_stream (bawk_ctx *c, const char *key, int op)
 {
+    int file_out = op == 1 || op == 2;
     for (size_t i = 0; i < c->n_streams; i++) {
-        if (c->streams[i].op == op && strcmp (c->streams[i].key, key) == 0)
+        int have = c->streams[i].op;
+        if ((have == op || (file_out && (have == 1 || have == 2)))
+            && strcmp (c->streams[i].key, key) == 0)
             return c->streams[i].fp;
     }
     /* gawk and mawk write "/dev/stdout" and "/dev/stderr" through the
@@ -3919,7 +3954,8 @@ bawk_input_read_fatal (bawk_ctx *c, int err)
 
 /* Open the next main input. Returns 1 with c->in_fp set, 0 when the
    operands are used up (or a VAR=VALUE operand ran into exit), -1 after a
-   fatal open error. A directory operand is skipped with gawk's warning. */
+   fatal open error. A directory operand is skipped with gawk's warning;
+   for mawk it is an open error. */
 static int
 bawk_input_open_next (bawk_ctx *c)
 {
@@ -3942,6 +3978,7 @@ bawk_input_open_next (bawk_ctx *c)
         struct stat st;
         if (!is_stdin && fstat (fileno (f), &st) == 0 && S_ISDIR (st.st_mode)) {
             fclose (f);
+            if (c->mawk) { bawk_input_open_fatal (c, w, EISDIR); return -1; }
             if (c->out) fflush (c->out);
             fflush (stdout);
             builtin_warning ("command line argument `%s' is a directory: skipped", w);
@@ -4076,6 +4113,7 @@ bawk_lref_resolve (bawk_ctx *c, bawk_node *lhs)
             return ref;
         }
         bawk_var *v = bawk_lookup_scalar (c, lhs->sval);
+        if (bawk_array_as_scalar (c, v, lhs->sval)) return ref;
         ref.kind = BAWK_LREF_SLOT;
         ref.slot = &v->val;
         return ref;
@@ -4403,6 +4441,7 @@ bawk_eval_ident (bawk_ctx *c, bawk_node *n)
     else if (!strcmp (n->sval, "RLENGTH")) bawk_val_set_num (&r, (double) c->RLENGTH);
     else {
         bawk_var *v = bawk_lookup_scalar (c, n->sval);
+        if (bawk_array_as_scalar (c, v, n->sval)) return r;
         bawk_val_read (&r, &v->val);
     }
     return r;
@@ -4957,7 +4996,24 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
             for (bawk_node *p = n->A; p; p = p->next) n_args++;
             bawk_val *args = bawk_calloc ((size_t) (n_args + 1), sizeof *args);
             int i = 0;
-            for (bawk_node *p = n->A; p; p = p->next) args[i++] = bawk_eval (c, p->A);
+            for (bawk_node *p = n->A; p; p = p->next, i++) {
+                /* split's destinations, match's third argument (GNU mode) and
+                   length(ARRAY) name an array, which has no value to read. */
+                if (p->A->kind == N_IDENT
+                    && ((n->builtin_id == BFN_SPLIT && (i == 1 || i == 3))
+                        || (n->builtin_id == BFN_MATCH && i == 2)
+                        || (n->builtin_id == BFN_LENGTH
+                            && bawk_lookup_array (c, p->A->sval)->is_array)))
+                    continue;
+                args[i] = bawk_eval (c, p->A);
+            }
+            /* A fatal error in an argument: do not make the call (system()
+               would run a command built from the missing value). */
+            if (c->fatal_flag) {
+                for (int j = 0; j < n_args; j++) bawk_val_free (&args[j]);
+                free (args);
+                return r;
+            }
             switch (n->builtin_id) {
                 case BFN_LENGTH: {
                     if (n_args == 0) { bawk_val_set_num (&r, (double) bawk_mb_count (c->fld[0].s, c->fld[0].len)); break; }
@@ -4984,14 +5040,14 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     if (dstart < -1e15) dstart = -1e15;
                     if (dstart > 1e15)  dstart = 1e15;
                     int neg_len = dlen < 0;
-                    if (dlen < 0) dlen = 0;
+                    if (dlen < -1e15) dlen = -1e15;
                     if (dlen > 1e15) dlen = 1e15;
                     long long start = (long long) dstart;
                     long long len = (long long) dlen;
-                    /* A negative length is empty in both dialects. Zeroing
-                       it before the mawk adjustment would turn
-                       substr(s, -1, -1) into one character. */
-                    if (neg_len) { bawk_val_set_str (&r, ""); break; }
+                    /* A negative length is empty, except that mawk first
+                       lengthens it when the start is below 1 (see below):
+                       substr("hello", -4, -1) is "hel". */
+                    if (neg_len && !(c->mawk && start < 1)) { bawk_val_set_str (&r, ""); break; }
                     /* mawk (Debian awk/nawk): a start below 1 lengthens the
                        slice by the distance below 1 and takes that many
                        characters from the front, so substr("hello", -1, 3)
@@ -5843,7 +5899,8 @@ bawk_stdout_restore (void *unused)
 }
 
 /* An option error as GNU getopt words it (none when WORD is NULL), then
-   the usage line on stderr, as awk implementations print it; status 1. */
+   the usage line on stderr, as awk implementations print it. The caller
+   picks the status: 1, or mawk's own (bawk_mawk_command). */
 static void
 bawk_bad_option (const char *word, int c)
 {
@@ -5878,6 +5935,17 @@ bawk_mawk_dialect (void)
     if (d && !strcmp (d, "mawk")) return 1;
     const char *name = bos_shim_prog_name ("awk");
     return !strcmp (name, "mawk") || !strcmp (name, "awk") || !strcmp (name, "nawk");
+}
+
+/* Whether mawk itself was asked for, by name or by BASHOS_AWK_DIALECT. Its
+   command line statuses apply then: 0 with no arguments, 2 for an unknown
+   option. The awk and nawk names keep status 1 for both. */
+static int
+bawk_mawk_command (void)
+{
+    if (!bawk_mawk_dialect ()) return 0;
+    const char *d = get_string_value ("BASHOS_AWK_DIALECT");
+    return (d && !strcmp (d, "mawk")) || !strcmp (bos_shim_prog_name ("awk"), "mawk");
 }
 
 int
@@ -6023,6 +6091,7 @@ bawk_main (WORD_LIST *list)
                 }
 	            if (w[1] == '-') {
 	                bawk_bad_option (w, 0);
+	                if (bawk_mawk_command ()) goto err_fatal;
 	                goto err_usage;
 	            }
 	            for (const char *cc = w + 1; *cc; cc++) {
@@ -6176,6 +6245,7 @@ bawk_main (WORD_LIST *list)
 	                    }
 	                    default:
 	                        bawk_bad_option (w, *cc);
+	                        if (bawk_mawk_command ()) goto err_fatal;
 	                        goto err_usage;
 	                }
 	            }
@@ -6200,7 +6270,11 @@ bawk_main (WORD_LIST *list)
         p = p ? p->next : NULL;
     }
 
-    if (!script_seen) { bawk_bad_option (NULL, 0); goto err_usage; }
+    if (!script_seen) {
+        bawk_bad_option (NULL, 0);
+        if (!list && bawk_mawk_command ()) goto option_success;
+        goto err_usage;
+    }
 
     if (fs_override) {
         free (ctx.FS); ctx.FS = fs_override; ctx.FSlen = fs_override_len; fs_override = NULL;

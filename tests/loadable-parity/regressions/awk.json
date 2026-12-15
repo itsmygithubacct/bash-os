@@ -26,7 +26,8 @@
     "Pass 8 (G120): unknown options print a GNU getopt diagnostic and the usage line naming awk, status 1 (contract).",
     "mawk numeric literals are decimal (0x10 is 0 beside x10, 010 is ten); the gawk dialect reads 0x10 as 16.",
     "-f - and -f- read the awk program from standard input for the awk, mawk, and nawk names. A named program file and a data operand - stay as they are. --file=- stays rejected on the mawk-compatible path.",
-    "r83-a1-003: printf and sprintf accept the ' (thousands grouping) flag in the gawk and mawk dialects and pass it to the C library for d, i, u, f, g and G; the C locale has no separator, so the digits print ungrouped."
+    "r83-a1-003: printf and sprintf accept the ' (thousands grouping) flag in the gawk and mawk dialects and pass it to the C library for d, i, u, f, g and G; the C locale has no separator, so the digits print ungrouped.",
+    "r121-a3: > and >> share one stream per open file, array names used as scalars, and mawk's negative substr lengths, %s of infinity, directory operands and command line statuses."
   ],
   "exclusions": [
     "RT is outside the implementation's documented scope.",
@@ -851,6 +852,82 @@
       "script": "BASHOS_AWK_DIALECT=gawk awk 'BEGIN {s=\"hello\"; print \"[\" substr(s,-1,3) \"][\" substr(s,-1,2) \"][\" substr(s,-2,1) \"][\" substr(s,0,3) \"][\" substr(s,-2,20) \"]\"; print substr(s,0), substr(s,-1), substr(s,2,3)}'\n",
       "expected_status": 0,
       "stdout": "[hel][he][h][hel][hello]\nhello hello ell\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-a3-001-header-then-append",
+      "kind": "parity",
+      "purpose": "A header written with > followed by several buffers of rows written with >> to the same file keeps the header and every row intact.",
+      "requires": [
+        "mawk",
+        "gawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\ngawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nfor cmd in mawk_cmd gawk_cmd; do\n  $cmd -v f=\"$cmd.csv\" 'BEGIN { print \"date,ref,amount\" > f; for (i = 1; i <= 1000; i++) printf \"2026-01-%02d,INV-%04d,%d\\n\", i % 28 + 1, i, i * 7 >> f }'\n  { read -r header; read -r first; } < \"$cmd.csv\"\n  printf '%s\\n' \"$header\" \"$first\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-a3-002-mawk-substr-negative-length",
+      "kind": "contract",
+      "purpose": "In mawk a start below one lengthens a negative length too, as Debian mawk 1.3.4 20250131 does. GNU mode returns an empty string for every negative length.",
+      "script": "prog='BEGIN { s = \"INV-2026-0042\"; print \"[\" substr(s,-4,-1) \"][\" substr(s,-6,-5) \"][\" substr(s,-3,-4) \"][\" substr(s,-20,-1) \"][\" substr(s,2,-1) \"]\" }'\nBASHOS_AWK_DIALECT=mawk awk \"$prog\"\nBASHOS_AWK_DIALECT=gawk awk \"$prog\"\n",
+      "expected_status": 0,
+      "stdout": "[INV][I][][INV-2026-0042][]\n[][][][][]\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-a3-003-shared-output-stream",
+      "kind": "parity",
+      "purpose": "Alternating > and >> on one open file keeps program order, a first >> keeps the old content, and > truncates again only after close().",
+      "requires": [
+        "mawk",
+        "gawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\ngawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nfor cmd in mawk_cmd gawk_cmd; do\n  $cmd 'BEGIN { f = \"mixed\"; print \"HEADER\" > f; print \"row1\" >> f; print \"SUBTOTAL\" > f; print \"row2\" >> f }'\n  printf 'old\\n' > kept\n  $cmd 'BEGIN { print \"new\" >> \"kept\"; print \"TOTAL\" > \"kept\" }'\n  $cmd 'BEGIN { print \"gone\" >> \"closed\"; close(\"closed\"); print \"last\" > \"closed\" }'\n  for f in mixed kept closed; do printf '%s: %s\\n' \"$f\" \"$(< \"$f\")\"; done\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-a3-004-mawk-printf-infinity",
+      "kind": "contract",
+      "purpose": "In mawk printf and sprintf write positive infinity as +inf for %s, like %g, %f and %d; a string and negative infinity are unchanged.",
+      "script": "BASHOS_AWK_DIALECT=mawk awk 'BEGIN { x = 1e300 * 1e300; printf \"%s %g %f %d\\n\", x, x, x, x; print sprintf(\"%s\", x); printf \"%s %s\\n\", \"inf\", -x }'\n",
+      "expected_status": 0,
+      "stdout": "+inf +inf +inf +inf\n+inf\ninf -inf\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-a3-005-array-as-scalar",
+      "kind": "parity",
+      "purpose": "Using an array name as a scalar is an error with status 2 and no output, and a command built from it does not run. Arrays passed to length, split and functions still work.",
+      "requires": [
+        "mawk",
+        "gawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\ngawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nfor cmd in mawk_cmd gawk_cmd; do\n  for end in 'print tot' 'x = tot + 1; print x' 'system(\"echo ran\" tot)'; do\n    rc=0\n    printf '4000,10\\n4100,5\\n' | $cmd -F, \"{ tot[\\$1] += \\$2 } END { $end }\" 2>err || rc=$?\n    [[ -s err ]] || exit 1\n    printf '%s rc=%s\\n' \"$end\" \"$rc\"\n  done\n  $cmd 'function fill(a) { return split(\"x y\", a) } BEGIN { print fill(t), t[2], length(t); n = split(\"p:q:r\", t, \":\"); print n, t[3], length(t) }'\ndone\n: > err\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-a3-006-mawk-directory-operand",
+      "kind": "parity",
+      "purpose": "A directory operand stops mawk with an error and status 2 before END prints a total.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf '4000,10\\n' > jan.csv\nmawk_cmd -F, '{ s += $2 } END { print s }' . jan.csv\n",
+      "expected_status": 2,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "r121-a3-007-mawk-command-statuses",
+      "kind": "parity",
+      "purpose": "mawk exits 0 with no arguments and for -W usage, and 2 for an unknown option.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nrc=0; mawk_cmd </dev/null >/dev/null 2>&1 || rc=$?; echo \"none=$rc\"\nrc=0; mawk_cmd -W usage </dev/null >/dev/null 2>&1 || rc=$?; echo \"usage=$rc\"\nrc=0; mawk_cmd -Z 'BEGIN { print 1 }' </dev/null >/dev/null 2>&1 || rc=$?; echo \"unknown=$rc\"\n",
+      "expected_status": 0,
       "stderr": "empty"
     }
   ]
