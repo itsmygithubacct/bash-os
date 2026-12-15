@@ -90,5 +90,19 @@ for args in "left dirop" "dirop left"; do
     || no "comm $args rc=$rc out=$(tr '\n' ' ' <"$d/dir.out") err=$(cat "$d/dir.err")"
 done
 
+# r98-a5-010: as GNU comm, output written before a disorder diagnostic
+# reaches stdout first, so in a combined log the message marks the spot.
+printf 'b\na\n' > o1; printf 'a\nb\n' > o2
+LC_ALL=C B comm o1 o2 >"$d/o.log" 2>&1; rc=$?
+got=$(tr '\n\t' '|>' <"$d/o.log")
+want='>a|>>b|comm: file 1 is not in sorted order|a|comm: input is not in sorted order|'
+[[ $rc == 1 && $got == "$want" ]] && ok "disorder diagnostic follows earlier output in a combined log" \
+  || no "combined log rc=$rc '$got'"
+LC_ALL=C B comm --check-order o1 o2 >"$d/o.log" 2>&1; rc=$?
+got=$(tr '\n\t' '|>' <"$d/o.log")
+[[ $rc == 1 && $got == '>a|>>b|comm: file 1 is not in sorted order|' ]] \
+  && ok "--check-order diagnostic follows earlier output in a combined log" \
+  || no "check-order combined log rc=$rc '$got'"
+
 echo "comm-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

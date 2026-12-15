@@ -93,6 +93,12 @@
 #define BVT_MODE_MOUSE_URXVT      (1u << 7)   /* DECSET ?1015 */
 #define BVT_MODE_MOUSE_SGR_PIXEL  (1u << 8)   /* DECSET ?1016 */
 #define BVT_MODE_BRACKETED_PASTE  (1u << 9)   /* DECSET ?2004 */
+/* Cursor keys and keypad modes: a multiplexer that writes keys into the
+   pty (tmux send-keys, an attached client) needs them to encode Up as
+   ESC O A (DECCKM) and the keypad as ESC O p.. (DECKPAM), as xterm and
+   tmux do. */
+#define BVT_MODE_APP_CURSOR       (1u << 10)  /* DECSET ?1 (DECCKM) */
+#define BVT_MODE_APP_KEYPAD       (1u << 11)  /* ESC = / ESC >, DECSET ?66 */
 
 typedef struct {
     uint32_t cp;                  /* base codepoint of cluster */
@@ -1234,6 +1240,8 @@ bvt_csi_dispatch (bvt_t *t, unsigned char final_byte)
                 else {
                     uint32_t bit = 0;
                     switch (p) {
+                    case 1:    bit = BVT_MODE_APP_CURSOR;      break;
+                    case 66:   bit = BVT_MODE_APP_KEYPAD;      break;
                     case 9:    bit = BVT_MODE_MOUSE_X10;       break;
                     case 1000: bit = BVT_MODE_MOUSE_X11;       break;
                     case 1002: bit = BVT_MODE_MOUSE_BTNEVENT;  break;
@@ -1328,6 +1336,11 @@ bvt_feed_byte (bvt_t *t, unsigned char b)
             if (t->tab_stops && t->cx >= 0 && t->cx < t->cols)
                 t->tab_stops[t->cx] = 1;
             t->state = VT_GROUND;
+        } else if (b == '=' || b == '>') {
+            /* DECKPAM / DECKPNM — application / numeric keypad */
+            if (b == '=') t->mode_flags |=  BVT_MODE_APP_KEYPAD;
+            else          t->mode_flags &= ~BVT_MODE_APP_KEYPAD;
+            t->state = VT_GROUND;
         } else if (b == 'c') {
             /* RIS — full reset */
             bvt_clear_grid (t);
@@ -1338,6 +1351,7 @@ bvt_feed_byte (bvt_t *t, unsigned char b)
             t->pending_wrap = 0;
             t->reverse_video = 0;
             t->reverse_wraparound = 0;
+            t->mode_flags &= ~(BVT_MODE_APP_CURSOR | BVT_MODE_APP_KEYPAD);
             t->charset_g0 = 'B';
             t->charset_g1 = 'B';
             t->gl_active = 0;
@@ -2369,6 +2383,8 @@ bvt_mode_cmd (WORD_LIST *args)
         { BVT_MODE_MOUSE_URXVT,     "mouse-urxvt" },
         { BVT_MODE_MOUSE_SGR_PIXEL, "mouse-sgr-pixel" },
         { BVT_MODE_BRACKETED_PASTE, "bracketed-paste" },
+        { BVT_MODE_APP_CURSOR,      "app-cursor" },
+        { BVT_MODE_APP_KEYPAD,      "app-keypad" },
     };
     for (size_t i = 0; i < sizeof (map) / sizeof (map[0]); i++) {
         if (!(t->mode_flags & map[i].bit)) continue;
@@ -2709,8 +2725,8 @@ char *vt_doc[] = {
     "    vt mode H [-V VAR]",
     "        List active DEC private modes by name (mouse-x10, mouse-x11,",
     "        mouse-btn, mouse-any, focus, mouse-utf8, mouse-sgr,",
-    "        mouse-urxvt, mouse-sgr-pixel, bracketed-paste, origin,",
-    "        autowrap, reverse-video, reverse-wrap).",
+    "        mouse-urxvt, mouse-sgr-pixel, bracketed-paste, app-cursor,",
+    "        app-keypad, origin, autowrap, reverse-video, reverse-wrap).",
     "    vt mouse-encode H BUTTON ROW COL [release] [-V VAR]",
     "        Emit a mouse-event escape using whichever encoding is",
     "        active (SGR if ?1006h, else legacy X10).",

@@ -68,7 +68,11 @@ enum {
      * accumulator (editors). Default consumer behavior is "treat as
      * BL_KEY_NONE" — see callers. */
     BL_KEY_PASTE_START = 0x120,
-    BL_KEY_PASTE_END   = 0x121
+    BL_KEY_PASTE_END   = 0x121,
+    /* An xterm mouse report (X10 "ESC [ M b x y" or SGR "ESC [ < b;x;y M"
+     * or "...m"), returned only after bl_key_mouse(1); bl_key_mouse_event
+     * gives its button and position. */
+    BL_KEY_MOUSE       = 0x122
 };
 
 /* Read one key from `fd`. See contract in the file header. */
@@ -84,10 +88,20 @@ int bl_read_key_checked (int fd, void (*check) (void));
  * ESC peek/restore). Only one byte of state. */
 void bl_pushback (unsigned char b);
 
-/* Clear any pushback state. Call at session start. */
+/* Clear any pushback state and turn mouse decoding off. Call at session
+ * start. */
 void bl_key_reset (void);
 
 /* True when a decoded ESC left a byte queued; check before polling the fd. */
 int bl_key_pending (void);
+
+/* Decode xterm mouse reports as BL_KEY_MOUSE (ON nonzero) or leave them
+ * as before (0, the default). */
+void bl_key_mouse (int on);
+
+/* The last BL_KEY_MOUSE report: the button code as xterm sends it (64 and
+ * 65 are the wheel up and down, with 4/8/16 for shift/meta/control), its
+ * 1-based column and row, and whether it was a release (SGR "m"). */
+void bl_key_mouse_event (int *button, int *x, int *y, int *release);
 
 #endif /* _BL_KEY_BL_KEY_H */

@@ -11,7 +11,9 @@
     "double spacing and header formatting with a fixed date format",
     "invalid column geometry status and exact diagnostic parity",
     "Bash builtin/help metadata contract",
-    "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status."
+    "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status.",
+    "Round 123: the warning for a first page past the end of the input.",
+    "Round 124: diagnostics for an invalid page range, with locale quoting."
   ],
   "exclusions": [
     "PTY streaming and early page flushing require a bounded private PTY driver; see the deferred case.",
@@ -163,6 +165,127 @@
         "pr"
       ],
       "script": "rc=0\npr -l || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r123-first-page-past-end",
+      "kind": "parity",
+      "purpose": "A first page past the end is reported on stderr with the page count and status 0, for inputs around each page boundary.",
+      "requires": [
+        "pr"
+      ],
+      "script": "for n in 0 1 8 9 10 16 17; do\n  for ((i = 0; i < n; i++)); do echo \"line $i\"; done > in\n  pr +9 -l 18 in\n  echo \"n=$n rc=$?\"\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r123-first-page-boundary",
+      "kind": "parity",
+      "purpose": "A first page equal to the page count does not warn, even when it is empty; an unterminated final line ends the input one page earlier than a terminated one.",
+      "requires": [
+        "pr"
+      ],
+      "script": "printf '%s\\n' 1 2 3 4 5 6 7 8 > full\nprintf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8' > open\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 > over\nfor f in full open over; do\n  for p in 1 2 3; do\n    pr +$p -l 18 -D FIXED $f\n    echo \"$f $p rc=$?\"\n  done\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r123-first-page-past-end-formfeed",
+      "kind": "parity",
+      "purpose": "Form feeds count as page ends in the reported page count, including one that coincides with a full page.",
+      "requires": [
+        "pr"
+      ],
+      "script": "for text in '\\f' '\\f\\f' 'a\\f' 'a\\f\\nb\\n' '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n\\f' '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\f' '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n\\fb\\n'; do\n  printf \"$text\" > in\n  pr +9 -l 18 in\n  pr -t +9 -l 8 in\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r123-first-page-past-end-layouts",
+      "kind": "parity",
+      "purpose": "The page count follows the double-spaced, down-column and across-column page capacity.",
+      "requires": [
+        "pr"
+      ],
+      "script": "for n in 0 3 4 5 15 16 17; do\n  for ((i = 0; i < n; i++)); do echo \"line $i\"; done > in\n  pr -d +9 -l 18 in\n  pr -2 +9 -l 18 in\n  pr -2 -a +9 -l 18 in\ndone\nprintf 'a\\nb\\f\\nc\\n' > in\npr -2 +9 -l 18 in",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r123-first-page-past-end-merge",
+      "kind": "parity",
+      "purpose": "Merged input warns once, with the page on which the last column ended, for unequal files, a form feed, and shared standard input.",
+      "requires": [
+        "pr"
+      ],
+      "script": "printf '%s\\n' 1 2 3 > short\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 > long\nprintf 'a\\f\\nb\\n' > feed\npr -m +9 -l 18 short long\npr -m +9 -l 18 long short\npr -m +9 -l 18 feed short\npr -m +9 -l 18 short\npr -m +9 -l 18 - - < long",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r123-first-page-past-end-operands",
+      "kind": "parity",
+      "purpose": "Each operand is checked separately: a short file warns and later files still print their selected page.",
+      "requires": [
+        "pr"
+      ],
+      "script": "printf '%s\\n' 1 2 3 > short\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 > long\npr +2:2 -l 18 -D FIXED short long short\necho \"rc=$?\"\npr +9 -l 18 < short\necho \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r124-invalid-page-range",
+      "kind": "parity",
+      "purpose": "A reversed range, a zero first page and text after the first number are invalid page ranges, with no usage text and status 1.",
+      "requires": [
+        "pr"
+      ],
+      "script": "for range in 3:2 0 0:2 3x 2-3 1:0; do\n  rc=0\n  pr --pages=$range </dev/null || rc=$?\n  echo \"$range rc=$rc\"\ndone\nrc=0\npr --pages 3:2 </dev/null || rc=$?\necho \"separate rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r124-invalid-page-range-quoting",
+      "kind": "parity",
+      "purpose": "The rejected range is quoted with the locale's quotation marks, escaping an apostrophe, a backslash and a control character as that locale does.",
+      "requires": [
+        "pr"
+      ],
+      "script": "for locale in C C.UTF-8; do\n  export LC_ALL=$locale\n  for range in 3:2 \"3'\" '3\\' $'3\\n' $'3\\303\\251'; do\n    rc=0\n    pr --pages=\"$range\" </dev/null || rc=$?\n    echo \"rc=$rc\"\n  done\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r124-unreadable-page-number",
+      "kind": "parity",
+      "purpose": "A page number that is missing, negative, too large or followed by text in the last position is reported as a bad argument instead of a bad range.",
+      "requires": [
+        "pr"
+      ],
+      "script": "for range in '' x -1 3: 3:x 3:-1 3:4x 99999999999999999999999 1:99999999999999999999999; do\n  rc=0\n  pr --pages=\"$range\" </dev/null || rc=$?\n  echo \"$range rc=$rc\"\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r124-plus-word-not-a-range",
+      "kind": "parity",
+      "purpose": "A +WORD whose numbers are not a page range names a file, while an unreadable last page is an error.",
+      "requires": [
+        "pr"
+      ],
+      "script": "echo data > +3:2\npr -t +3:2\nfor word in +0 +3:x; do\n  rc=0\n  pr -t $word </dev/null || rc=$?\n  echo \"$word rc=$rc\"\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r124-large-page-range",
+      "kind": "parity",
+      "purpose": "Page numbers above the int range are valid: a large last page prints to the end and a large first page is past the end.",
+      "requires": [
+        "pr"
+      ],
+      "script": "echo data | pr -t --pages=1:3000000000\necho data | pr -t --pages=3000000000",
       "expected_status": 0,
       "stderr": "exact"
     }

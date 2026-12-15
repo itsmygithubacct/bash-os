@@ -12,10 +12,11 @@ checks = 0
 prefix = 'if [[ -n ${PR_MODULE:-} ]]; then enable -f "$PR_MODULE" pr; fi\n'
 
 
-def check(args, data=b'', cwd=None):
+def check(args, data=b'', cwd=None, *, locale='C'):
     global checks
-    got = subprocess.run([binary, '--noprofile', '--norc', '-c', prefix+'"$@"', '_', 'pr', *args], input=data, capture_output=True, env=env, cwd=cwd, timeout=30)
-    want = subprocess.run(['/usr/bin/pr', *args], input=data, capture_output=True, env=env, cwd=cwd, timeout=30)
+    run_env = dict(env, LC_ALL=locale)
+    got = subprocess.run([binary, '--noprofile', '--norc', '-c', prefix+'"$@"', '_', 'pr', *args], input=data, capture_output=True, env=run_env, cwd=cwd, timeout=30)
+    want = subprocess.run(['/usr/bin/pr', *args], input=data, capture_output=True, env=run_env, cwd=cwd, timeout=30)
     assert b'AddressSanitizer' not in got.stderr and b'runtime error:' not in got.stderr, got.stderr
     assert (got.returncode, got.stdout) == (want.returncode, want.stdout), (args, data[:80], got.returncode, want.returncode, got.stdout[:250], want.stdout[:250], got.stderr)
     checks += 1
@@ -48,6 +49,13 @@ with tempfile.TemporaryDirectory() as d:
         check([*options, 'a'], cwd=root)
     for opts in [['-t', '-m', '-n', '-w1'], ['-t', '-m', '-n', '-W1']]:
         check(opts, b'abc\n')
+    # Center dates and titles by display width, preserving the original bytes.
+    for locale in ['C', 'C.UTF-8']:
+        for date, title in [('Date', 'München'), ('Date', '日本'),
+                            ('Date', 'Cafe\u0301'), ('Día', 'Report'),
+                            ('Date', 'A\tB'), ('Date', b'a\xffb')]:
+            check(['-l12', '-w28', '-D', date, '-h', title], b'one\ntwo\nthree\n',
+                  locale=locale)
     for width in range(1, 13):
         for opts in [[], ['-2'], ['-3'], ['-2', '-n'], ['-2', '-s,']]:
             check(['-t', f'-w{width}', *opts], b'abcdef\nghijkl\n')

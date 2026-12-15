@@ -136,10 +136,11 @@
       "kind": "parity",
       "id": "context-new-and-deleted-files",
       "purpose": "G55: diff -rcN | patch -p1 creates a file (old side *** 0 ****), removes one (Epoch-dated new side) and changes one; patching an existing file with a creation patch is refused.",
-      "script": "export TZ=UTC\nmkdir -p a b\nprintf '1\\n2\\n' > a/x\nprintf '1\\nTWO\\n' > b/x\necho o > a/old\necho n > b/new\ndiff -rcN a b > fix.patch || echo diff-rc=$?\ncp -r a work\ncd work\npatch -p1 < ../fix.patch || echo rc=$?\nls\ncat x new\npatch -p1 -N < ../fix.patch || echo rc=$?\ncd ..\nrm -r a fix.patch",
+      "script": "export TZ=UTC\nmkdir -p a b\nprintf '1\\n2\\n' > a/x\nprintf '1\\nTWO\\n' > b/x\necho o > a/old\necho n > b/new\ntouch -t 202401020304.05 a/x b/x a/old b/new\ndiff -rcN a b > fix.patch || echo diff-rc=$?\ncp -r a work\ncd work\npatch -p1 < ../fix.patch || echo rc=$?\nls\ncat x new\npatch -p1 -N < ../fix.patch || echo rc=$?\ncd ..\nrm -r a fix.patch",
       "requires": [
         "patch",
         "diff",
+        "touch",
         "cp",
         "rm",
         "ls"
@@ -564,6 +565,229 @@
       "script": "printf 'x\\n' > a\nprintf 'x\\r\\n' > b\nprintf '%s\\r\\n' '--- a' '+++ a' '@@ -1 +1 @@' '-x' '+y' > change\nprintf '%s\\n' '--- b' '+++ b' '@@ -1 +1 @@' >> change\nprintf '%s\\r\\n' '-x' '+z' >> change\npatch -p0 < change || exit\ncat a b\nprintf 'x\\r\\n' > a\nprintf '%s\\r\\n' '--- a' '+++ a' '@@ -1 +1 @@' '-x' '+y' | patch --binary a || exit\ncat a",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r111-bare-hunks",
+      "kind": "parity",
+      "purpose": "Apply unified hunks to a named target from stdin and a patch file, then reverse them.",
+      "script": "printf 'a\\nb\\nc\\n' > t\nprintf '@@ -1,3 +1,4 @@\\n a\\n-b\\n+B\\n c\\n+d\\n' > p\npatch t < p && cat t && patch -u -R t p && cat t\nprintf '@@ -2 +2 @@\\n-b\\n+X\\n' | patch t && cat t\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "patch"
+      ]
+    },
+    {
+      "id": "r112-bare-context",
+      "kind": "parity",
+      "purpose": "Apply and reverse a context diff without file headers on an explicit target.",
+      "script": "printf 'one\\ntwo\\nthree\\n' > target\nprintf '***************\\n*** 1,3 ****\\n  one\\n! two\\n  three\\n--- 1,3 ----\\n  one\\n! TWO\\n  three\\n' > p\npatch target p && cat target && patch -c -R target < p && cat target\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "patch"
+      ]
+    },
+    {
+      "id": "r117-crlf-bare",
+      "kind": "parity",
+      "purpose": "Leave the line endings of a headerless unified hunk intact.",
+      "script": "printf 'a\\r\\nb\\r\\n' >f\nprintf '@@ -1,2 +1,2 @@\\r\\n a\\r\\n-b\\r\\n+B\\r\\n' >p\npatch f p\ncat f\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "patch"
+      ]
+    },
+    {
+      "id": "r117-explicit-missing",
+      "kind": "parity",
+      "purpose": "Retain failed hunks as rejects for an explicit absent target.",
+      "script": "printf '%s\\n' '--- a.txt' '+++ b.txt' '@@ -1,3 +1,3 @@' ' one' '-two' '+TWO' ' three' > p\npatch missing.txt p </dev/null || echo rc=$?\ncat missing.txt.rej\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "patch"
+      ]
+    },
+    {
+      "id": "r118-trimmed-context",
+      "kind": "parity",
+      "purpose": "Restore a trimmed blank last context line. When the file has text there, apply with fuzz.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1,3 +1,3 @@' ' one' '-two' '+TWO' > p\nprintf 'one\\ntwo\\n\\n' > f\npatch f p\ncat f\nprintf 'one\\ntwo\\nthree\\n' > g\npatch g p\ncat g",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r118-truncated-hunk",
+      "kind": "parity",
+      "purpose": "Apply the file before a truncated hunk, name the truncated target, report the last patch line and leave that target unchanged.",
+      "script": "printf '%s\\n' a > g\nprintf '%s\\n' one two three > f\nprintf '%s\\n' '--- g' '+++ g' '@@ -1 +1 @@' '-a' '+b' '--- f' '+++ f' '@@ -1,3 +1,3 @@' ' one' > p\nrc=0\nerr=$(patch < p 2>&1 > out) || rc=$?\ncat out f g\necho rc=$rc\n[[ $err == *'malformed patch at line 9'* ]] && echo line-reported",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r118-already-empty",
+      "kind": "parity",
+      "purpose": "Report that a file to be emptied is already empty, with the default answer, -N, -f, -t and reversed creations.",
+      "script": "printf '%s\\n' '--- old/gone' '+++ new/gone' '@@ -1 +0,0 @@' '-x' > del\nprintf '%s\\n' '--- old/gone' '+++ new/gone' '@@ -0,0 +1 @@' '+x' > add\nfor o in '' -N -f -t; do\n  rm -f gone gone.rej gone.orig\n  : > gone\n  echo \"[$o]\"\n  patch -p1 $o < del || echo rc=$?\n  ls\n  cat gone\ndone\nfor o in -f -t; do\n  rm -f gone gone.rej gone.orig\n  : > gone\n  echo \"[-R $o]\"\n  patch -p1 -R $o < add || echo rc=$?\n  ls\n  cat gone\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "rm",
+        "ls",
+        "cat"
+      ]
+    },
+    {
+      "id": "r118-quiet-reversed-notice",
+      "kind": "parity",
+      "purpose": "Explain a skipped or reversed patch even with -s.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1,3 +1,3 @@' ' a' '-b' '+B' ' c' > p\nprintf '%s\\n' a B c > f\npatch -s -N f p || echo rc=$?\ncat f f.rej\nrm f.rej\npatch -s -t f p || echo rc=$?\ncat f",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat",
+        "rm"
+      ]
+    },
+    {
+      "id": "r118-different-line-endings",
+      "kind": "parity",
+      "purpose": "Explain a failed hunk when only the patch or only the file uses CRLF, but not when both use LF.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1,3 +1,3 @@' > crlf\nprintf '%s\\r\\n' ' one' '-two' '+TWO' ' three' >> crlf\nprintf '%s\\n' '--- f' '+++ f' '@@ -1,3 +1,3 @@' ' one' '-two' '+TWO' ' three' > lf\nprintf '%s\\n' one two three > f\npatch f crlf || echo rc=$?\nprintf '%s\\r\\n' one two three > g\npatch g lf || echo rc=$?\nprintf '%s\\n' one 2 three > h\npatch h lf || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch"
+      ]
+    },
+    {
+      "id": "r119-indented-unified",
+      "kind": "parity",
+      "purpose": "Apply and reverse a unified diff indented by spaces or a tab after leading text, with several hunks and an indented blank context line.",
+      "script": "printf '%s\\n' '--- a/f' '+++ b/f' '@@ -1,4 +1,4 @@' ' 1' '-2' '+two' ' ' ' 4' '@@ -7,2 +7,3 @@' ' 7' ' \t8' '+  9' > plain\nfor i in ' ' '  ' '    ' $'\\t'; do\n  printf '%s\\n' 'Please apply:' '' > p\n  while IFS= read -r line; do\n    printf '%s\\n' \"${line:+$i}$line\"\n  done < plain >> p\n  printf '%s\\n' 1 2 '' 4 5 6 7 $'\\t8' > f\n  patch -p1 < p || echo rc=$?\n  cat f\n  patch -p1 -R < p || echo rc=$?\n  cat f\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r119-indented-context-normal",
+      "kind": "parity",
+      "purpose": "Apply indented context and normal diffs, and an indented unified hunk without file headers.",
+      "script": "printf '%s\\n' '*** f' '--- f' '***************' '*** 1,3 ****' '  a' '! b' '  c' '--- 1,3 ----' '  a' '! B' '  c' > context\nprintf '%s\\n' '2c2' '< b' '---' '> B' '3a4' '> d' > normal\nprintf '%s\\n' '@@ -1,3 +1,3 @@' ' a' '-b' '+B' ' c' > bare\nfor i in ' ' '  ' '    ' $'\\t'; do\n  for kind in context normal bare; do\n    while IFS= read -r line; do\n      printf '%s\\n' \"$i$line\"\n    done < $kind > p\n    printf '%s\\n' a b c > f\n    patch f < p || echo rc=$?\n    cat f\n  done\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r119-indented-files",
+      "kind": "parity",
+      "purpose": "Take the indentation of each file's diff separately, with a Git header, a created file and an unindented diff.",
+      "script": "printf '%s\\n' a > f\nprintf '%s\\n' a > g\nprintf '%s\\n' '  diff --git a/f b/f' '  index 1..2 100644' '  --- a/f' '  +++ b/f' '  @@ -1 +1 @@' '  -a' '  +b' '    --- /dev/null' '    +++ b/new' '    @@ -0,0 +1 @@' '    +n' '--- a/g' '+++ b/g' '@@ -1 +1 @@' '-a' '+  b' > p\npatch -p1 < p || echo rc=$?\ncat f new g",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r119-indented-messages",
+      "kind": "parity",
+      "purpose": "Place the indentation notice before the CR notice and a missing-file report, after the --verbose description, and omit it with -s.",
+      "script": "printf '%s\\n' '  --- f' '  +++ f' '  @@ -1 +1 @@' '  -a' '  +b' > p\nprintf '%s\\r\\n' '  --- f' '  +++ f' '  @@ -1 +1 @@' '  -a' '  +b' > crlf\npatch -f < p || echo rc=$?\nprintf '%s\\n' a > f\npatch < crlf || echo rc=$?\ncat f\npatch --verbose -R < p || echo rc=$?\ncat f\npatch -s < p || echo rc=$?\ncat f",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r119-force-applied",
+      "kind": "parity",
+      "purpose": "With -f, reject an applied patch without reversed-patch detection, forward and with -R, whether or not the patch is indented.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1,3 +1,3 @@' ' a' '-b' '+B' ' c' > plain\nprintf '%s\\n' '  --- f' '  +++ f' '  @@ -1,3 +1,3 @@' '   a' '  -b' '  +B' '   c' > indented\nfor p in plain indented; do\n  printf '%s\\n' a B c > f\n  patch -f f $p || echo rc=$?\n  cat f f.rej\n  printf '%s\\n' a b c > f\n  patch -f -R f $p || echo rc=$?\n  cat f f.rej\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r121-delete-stripped-name",
+      "kind": "parity",
+      "purpose": "When -p strips the whole name of a file to delete, report only that no file can be found, for Epoch and /dev/null deletions and a reversed creation.",
+      "script": "epoch=$'\\t1970-01-01 00:00:00.000000000 +0000'\nprintf '%s\\n' gone > old.c\nprintf '%s\\n' '--- a/src/old.c' \"+++ b/src/old.c$epoch\" '@@ -1 +0,0 @@' '-gone' > del\nprintf '%s\\n' '--- a/src/old.c' '+++ /dev/null' '@@ -1 +0,0 @@' '-gone' > null\nprintf '%s\\n' \"--- a/src/old.c$epoch\" '+++ b/src/old.c' '@@ -0,0 +1 @@' '+gone' > add\nfor o in -f -t; do\n  patch -p3 $o < del || echo rc=$?\n  patch -p3 $o < null || echo rc=$?\n  patch -p3 -R $o < add || echo rc=$?\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch"
+      ]
+    },
+    {
+      "id": "r121-no-newline-line-numbers",
+      "kind": "parity",
+      "purpose": "Leave no-newline markers out of reported input line numbers: inside and after unified hunks, after a context hunk, and before a truncated hunk.",
+      "script": "m='\\ No newline at end of file'\nprintf '%s\\n' '--- a/one' '+++ b/one' '@@ -1 +1 @@' '-1' \"$m\" '+2' \"$m\" '--- a/two' '+++ b/two' '@@ -1 +1,2 @@' ' x' '+y' \"$m\" '--- a/three' '+++ b/three' '@@ -1 +1 @@' '-q' '+Q' > unified\npatch -p1 -f < unified || echo rc=$?\nprintf a > c\nprintf '%s\\n' '*** a/c' '--- b/c' '***************' '*** 1 ****' '! a' \"$m\" '--- 1 ----' '! b' \"$m\" '--- a/three' '+++ b/three' '@@ -1 +1 @@' '-q' '+Q' > context\npatch -p1 -f < context || echo rc=$?\nprintf '%s\\n' a > g\nprintf '%s\\n' one two three > f\nprintf '%s\\n' '--- g' '+++ g' '@@ -1 +1 @@' '-a' '+b' \"$m\" '--- f' '+++ f' '@@ -1,3 +1,3 @@' ' one' > cut\nrc=0\nerr=$(patch < cut 2>&1 > out) || rc=$?\necho rc=$rc\n[[ $err =~ 'malformed patch at line '([0-9]+) ]] && echo \"line ${BASH_REMATCH[1]}\"",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch"
+      ]
+    },
+    {
+      "id": "r126-unquoted-transfer",
+      "kind": "parity",
+      "purpose": "Report ambiguous Git transfer names without modifying the source.",
+      "requires": [
+        "patch"
+      ],
+      "script": "echo test >'one space'\nfor op in rename copy; do\n  printf 'diff --git a/one space b/two space\\nsimilarity index 100%%\\n%s from one space\\n%s to two space\\n' \"$op\" \"$op\" >/tmp/p\n  patch -f -p1 </tmp/p || echo \"$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r127-rename-offset",
+      "kind": "parity",
+      "purpose": "Show the old name of a Git rename unquoted, forward, with -R and in a dry run. At an offset keep the old file and an empty new file as .orig, but not with --no-backup-if-mismatch.",
+      "script": "printf '%s\\n' 'diff --git a/old name b/new name' 'similarity index 80%' 'rename from old name' 'rename to new name' 'index 1111111..2222222 100644' $'--- a/old name\\t' $'+++ b/new name\\t' '@@ -1,7 +1,7 @@' ' 1' ' 2' ' 3' '-4' '+four' ' 5' ' 6' ' 7' > p\nprintf '%s\\n' 1 2 3 4 5 6 7 > 'old name'\npatch -p1 --batch --dry-run < p\npatch -p1 --batch < p\npatch -p1 --batch -R < p\nprintf '%s\\n' note 1 2 3 4 5 6 7 > 'old name'\npatch -p1 --batch --no-backup-if-mismatch < p\npatch -p1 --batch -R --no-backup-if-mismatch < p\nfor f in *.orig; do echo \"$f\"; done\npatch -p1 --batch < p\nfor f in *; do echo \"$f\"; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch"
+      ]
+    },
+    {
+      "id": "r127-rename-conflict",
+      "kind": "parity",
+      "purpose": "Complete a Git rename into a new directory when one or all hunks fail, keeping the hunks that applied, the rejects and both .orig files. A dry run changes nothing.",
+      "script": "printf '%s\\n' 'diff --git a/old name b/sub/new name' 'similarity index 80%' 'rename from old name' 'rename to sub/new name' 'index 1111111..2222222 100644' $'--- a/old name\\t' $'+++ b/sub/new name\\t' '@@ -1,7 +1,7 @@' ' 1' ' 2' ' 3' '-4' '+four' ' 5' ' 6' ' 7' > one\n{ cat one; printf '%s\\n' '@@ -9,7 +9,7 @@' ' 9' ' 10' ' 11' '-12' '+twelve' ' 13' ' 14' ' 15'; } > two\nprintf '%s\\n' 1 2 3 4 5 6 7 8 9 10 11 local 13 14 15 > 'old name'\npatch -p1 --batch --dry-run < two || echo rc=$?\ncat 'old name'\npatch -p1 --batch < two || echo rc=$?\ncat 'sub/new name' 'sub/new name.rej'\nrm -r sub 'old name.orig'\nprintf '%s\\n' 1 2 3 local 5 6 7 > 'old name'\npatch -p1 --batch < one || echo rc=$?\ncat 'sub/new name' 'sub/new name.rej'",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat",
+        "rm"
+      ]
     }
   ]
 }

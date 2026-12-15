@@ -11,6 +11,17 @@
   ],
   "cases": [
     {
+      "id": "directory-read-error",
+      "kind": "parity",
+      "purpose": "Report the read error on a directory during both encoding and decoding.",
+      "requires": [
+        "base64"
+      ],
+      "script": "base64 . || echo \"$?\"\nbase64 -d .",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
       "id": "pass9-option-errors",
       "kind": "parity",
       "purpose": "Docker parity errors/base64: unknown options, a missing -w/--wrap argument, a rejected flag argument, quoted invalid wrap sizes, and an extra operand with the Try line; options after operands are still read first.",
@@ -32,6 +43,17 @@
       "script": "printf 'abcdefgh' | base64 -w +5 || echo \"rc=$?\"\nprintf 'abcdefgh' | base64 -w ' 4' || echo \"rc=$?\"\nprintf 'abcdefgh' | base64 -w 05 || echo \"rc=$?\"\nprintf 'abcdefgh' | base64 --wr=3 || echo \"rc=$?\"\nprintf 'abcdefgh' | base64 -w 99999999999999999999 || echo \"rc=$?\"\nprintf 'abcdefgh' | base64 -w -0 || echo \"rc=$?\"\nbase64 -w + </dev/null || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r104-tail-bits",
+      "kind": "parity",
+      "purpose": "Keep decoded bytes and reject nonzero unused bits both at padding and at end of input.",
+      "script": "set +e\nfor s in YR YR== YWJ YWJ= YR==YQ== YQ==YWI= YQ YWI; do\n  printf %s \"$s\" | base64 -d\n  echo \" rc=$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "base64"
+      ]
     }
   ]
 }

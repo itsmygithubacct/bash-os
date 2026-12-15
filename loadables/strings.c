@@ -236,12 +236,12 @@ static int parse_radix(const char *s) {
     return -1;
 }
 
-static int strings_main(WORD_LIST *, int *, int *, int *, int *);
+static int strings_main(WORD_LIST *, WORD_LIST **, int *, int *, int *, int *);
 
 int strings_builtin(WORD_LIST *list) {
     int min = 4, rc = EXECUTION_SUCCESS;
     int print_fname = 0, radix = 0, incl_ws = 0;
-    WORD_LIST *expanded = NULL;
+    WORD_LIST *expanded = NULL, *ops = NULL;
     strings_enc = 's'; strings_uni = 'd'; strings_sep = "\n";
     /* Expand @FILE response files first, as binutils' expandargv does. */
     for (WORD_LIST *p = list; p; p = p->next)
@@ -256,16 +256,29 @@ int strings_builtin(WORD_LIST *list) {
             list = expanded = out;
             break;
         }
-    rc = strings_main (list, &min, &print_fname, &radix, &incl_ws);
+    rc = strings_main (list, &ops, &min, &print_fname, &radix, &incl_ws);
+    dispose_words (ops);
     if (expanded) dispose_words (expanded);
     return rc;
 }
 
-static int strings_main(WORD_LIST *list, int *minp, int *pfp, int *radixp, int *wsp) {
+/* Options may follow the file operands, as binutils' getopt_long permutes
+   them ("strings FILE -n 6"), unless POSIXLY_CORRECT is set; "--" ends the
+   options.  The operands are gathered in *OPSP, which the caller frees. */
+static int strings_main(WORD_LIST *list, WORD_LIST **opsp, int *minp, int *pfp, int *radixp, int *wsp) {
     int min = *minp, rc = EXECUTION_SUCCESS;
     int print_fname = *pfp, radix = *radixp, incl_ws = *wsp;
-    while (list && list->word->word[0] == '-') {
+    int posix = getenv ("POSIXLY_CORRECT") != NULL;
+    WORD_LIST **ops_tail = opsp;
+    while (list) {
         char *w = list->word->word;
+        if (w[0] != '-') {
+            if (posix) break;
+            *ops_tail = make_word_list (make_bare_word (w), NULL);
+            ops_tail = &(*ops_tail)->next;
+            list = list->next;
+            continue;
+        }
         if (!strcmp(w, "--")) { list = list->next; break; }
         if (!strcmp(w, "--help") || !strcmp(w, "-h")) {
             builtin_usage();
@@ -408,6 +421,9 @@ static int strings_main(WORD_LIST *list, int *minp, int *pfp, int *radixp, int *
         builtin_usage();
         return EXECUTION_FAILURE;
     }
+    if (list)
+        *ops_tail = copy_word_list (list);
+    list = *opsp;
     if (!list) {
         FILE *in = strings_open_stdin ();
         int src;

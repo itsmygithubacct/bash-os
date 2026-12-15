@@ -416,9 +416,14 @@ ka_take_arg (WORD_LIST **list, const char **out)
     return 0;
 }
 
-int
-killall_builtin (WORD_LIST *list)
+/* psmisc parses with getopt_long, which permutes: an option word after a
+   NAME is still an option, so `killall NAME -s 0` is `killall -s 0 NAME`.
+   Non-option words (and "-" alone) collect into *names, in order; after
+   "--" every word is a NAME. */
+static int
+ka_run (WORD_LIST *list, WORD_LIST **names)
 {
+    WORD_LIST *names_tail = NULL;
     int sig = SIGTERM;
     int sig_set = 0;
     int quiet = 0, wait_dead = 0, ignore_case = 0, regexp = 0;
@@ -428,10 +433,16 @@ killall_builtin (WORD_LIST *list)
     long younger = 0, older = 0;
     const char *user_spec = NULL;
 
-    while (list && list->word && list->word->word[0] == '-') {
+    while (list && list->word && list->word->word) {
         const char *w = list->word->word;
-        if (!strcmp (w, "--")) {
+        if (w[0] != '-' || w[1] == '\0') {
+            ka_push (names, &names_tail, w);
             list = list->next;
+            continue;
+        }
+        if (!strcmp (w, "--")) {
+            for (list = list->next; list && list->word && list->word->word; list = list->next)
+                ka_push (names, &names_tail, list->word->word);
             break;
         }
         if (!strcmp (w, "-l") || !strcmp (w, "--list") || !strcmp (w, "--list-signals")) {
@@ -532,6 +543,7 @@ killall_builtin (WORD_LIST *list)
         return ka_usage ();
     }
 
+    list = *names;
     int nnames = 0;
     for (WORD_LIST *p = list; p && p->word && p->word->word; p = p->next)
         nnames++;
@@ -589,6 +601,16 @@ dispatch:
     }
 }
 
+int
+killall_builtin (WORD_LIST *list)
+{
+    WORD_LIST *names = NULL;
+    int rc = ka_run (list, &names);
+    if (names)
+        dispose_words (names);
+    return rc;
+}
+
 char *killall_doc[] = {
     "Signal every process with comm exactly equal to any NAME.",
     "Signal every process whose comm equals NAME, the way psmisc killall does.",
@@ -615,6 +637,9 @@ char *killall_doc[] = {
     "    -u USER    only signal processes whose real uid is USER",
     "               real uid. A numeric USER is accepted.",
     "    -f         match against /proc/PID/cmdline (full command line)",
+    "",
+    "Options may follow NAMEs, as with psmisc: `killall NAME -s 0` checks",
+    "NAME. Every word after -- is a NAME.",
     "",
     "Self is never signalled. Returns 0 if every NAME was signalled, 1 if",
     "none matched or the usage was wrong, 3 if /proc cannot be opened.",

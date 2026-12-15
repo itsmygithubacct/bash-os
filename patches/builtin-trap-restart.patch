@@ -1,0 +1,134 @@
+--- trap.c
++++ trap.c
+@@ -47,6 +47,7 @@
+ #include "builtins.h"
+ #include "builtins/common.h"
+ #include "builtins/builtext.h"
++#include "unwind_prot.h"
+
+ #if defined (READLINE)
+ #  include <readline/readline.h>
+@@ -627,6 +628,84 @@
+   SIGRETURN (0);
+ }
+
++/* bash-os: a builtin that stands in for a program (sort, tr, tail, xargs,
++   ...) runs in the shell's own process, where a trapped signal sent to the
++   shell would interrupt its read(2) or write(2) with EINTR. The program it
++   stands in for is a separate process that never sees that signal: the
++   shell runs the trap once the command is done. While such a builtin runs,
++   the handlers of the trapped signals are installed with SA_RESTART, so
++   its system calls go on and the trap still runs after it, at the usual
++   point. SIGINT, SIGQUIT and SIGTERM keep interrupting it, as does a signal
++   that is not trapped. SIGCHLD already restarts. */
++#if !defined (SA_RESTART)
++#  define SA_RESTART 0
++#endif
++static int bashos_restart_active;
++static sigset_t bashos_restart_set;
++
++static void
++bashos_restart_undo (void *ignore)
++{
++  struct sigaction act;
++  int sig;
++
++  for (sig = 1; sig < NSIG; sig++)
++    if (sigismember (&bashos_restart_set, sig) == 1 &&
++	sigaction (sig, (struct sigaction *)NULL, &act) == 0 &&
++	act.sa_handler == trap_handler && (act.sa_flags & SA_RESTART))
++      {
++	act.sa_flags &= ~SA_RESTART;
++	sigaction (sig, &act, (struct sigaction *)NULL);
++      }
++  sigemptyset (&bashos_restart_set);
++  bashos_restart_active = 0;
++}
++
++/* Returns 1 when it changed a handler: give that to bashos_restart_end. */
++int
++bashos_restart_begin (const char *name)
++{
++  extern int bashos_standalone_command (const char *);
++  struct sigaction act;
++  int sig, changed;
++
++  if (SA_RESTART == 0 || bashos_restart_active ||
++      bashos_standalone_command (name) == 0)
++    return 0;
++  changed = 0;
++  for (sig = 1; sig < NSIG; sig++)
++    {
++      if (sig == SIGINT || sig == SIGQUIT || sig == SIGTERM || sig == SIGCHLD ||
++	  (sigmodes[sig] & SIG_TRAPPED) == 0 || (sigmodes[sig] & SIG_IGNORED))
++	continue;
++      if (sigaction (sig, (struct sigaction *)NULL, &act) < 0 ||
++	  act.sa_handler != trap_handler || (act.sa_flags & SA_RESTART))
++	continue;
++      if (changed == 0)
++	sigemptyset (&bashos_restart_set);
++      act.sa_flags |= SA_RESTART;
++      if (sigaction (sig, &act, (struct sigaction *)NULL) == 0)
++	{
++	  sigaddset (&bashos_restart_set, sig);
++	  changed = 1;
++	}
++    }
++  if (changed == 0)
++    return 0;
++  bashos_restart_active = 1;
++  /* An interrupt that leaves the builtin by longjmp undoes it too. */
++  begin_unwind_frame ("bashos-restart");
++  add_unwind_protect (bashos_restart_undo, (void *)NULL);
++  return 1;
++}
++
++void
++bashos_restart_end (int changed)
++{
++  if (changed)
++    run_unwind_frame ("bashos-restart");
++}
++
+ int
+ next_pending_trap (int start)
+ {
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -5230,6 +5230,8 @@
+ }
+
+ int bashos_gnu_help_print (const char *);
++extern int bashos_restart_begin (const char *);
++extern void bashos_restart_end (int);
+
+ int
+ bashos_gnu_help (const char *name, WORD_LIST *args)
+@@ -5568,7 +5570,12 @@
+     bashos_expand_longopts (words->word->word, words->next);
+     result = bashos_gnu_help (words->word->word, words->next);
+     if (result < 0)
+-      result = ((*builtin) (words->next));
++      {
++	/* bash-os: a trapped signal does not interrupt it (trap.c). */
++	int restart = bashos_restart_begin (words->word->word);
++	result = ((*builtin) (words->next));
++	bashos_restart_end (restart);
++      }
+     else if (wcheck)
+       result = EXECUTION_SUCCESS;	/* a failed --help write: reported below */
+     if (wcheck)
+--- builtins/builtin.def
++++ builtins/builtin.def
+@@ -97,7 +97,11 @@
+             SigHandler *quit = bashos_shim_runs (command)
+                                  ? bashos_exec_quit_begin ()
+                                  : (SigHandler *)SIG_ERR;
++            extern int bashos_restart_begin (const char *);
++            extern void bashos_restart_end (int);
++            int restart = bashos_restart_begin (command);
+             r = (*function) (list);
++            bashos_restart_end (restart);
+             bashos_exec_quit_end (quit);
+           }
+         else if (wcheck)

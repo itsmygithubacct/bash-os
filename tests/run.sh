@@ -43,6 +43,7 @@ check 'complete build cache entries' python3 tests/build-cache.py
 check 'configured build tree relocation' python3 tests/build-tree.py
 check 'dependency cache integrity' python3 tests/dependency-cache.py
 check 'optional interpreter cache integrity' python3 tests/interpreter-cache.py
+check 'python cross configure keeps SipHash (r91-a2-001)' python3 tests/python-build-config.py
 check 'package producer input boundaries' python3 tests/package-inputs.py
 check 'uv data publication' python3 tests/fetch-uv.py
 if [[ $phase == all ]]; then
@@ -62,10 +63,39 @@ check 'host-smoke (default list)' bash tests/host-smoke.sh out/bash config/bash-
 check 'file default magic database' bash tests/file-default-magic.sh out/bash
 check 'file MAGIC database' bash tests/file-magic-env.sh out/bash
 check 'file weak signatures on text' bash tests/file-weak-sigs.sh out/bash
+check 'file text rules (C, makefiles, diffs)' bash tests/file-text-magic.sh out/bash
+check 'file Git index and pack' bash tests/file-git-index.sh out/bash
+check 'file text rules (troff, TeX, SVG, gettext)' bash tests/file-markup-magic.sh out/bash
+check 'file Zip-based documents (ODF, EPUB, OOXML)' bash tests/file-zip-documents.sh out/bash
+check 'file Android packages and JARs' bash tests/file-android-packages.sh out/bash
+check 'file Zip summary read short of 50 bytes is data (r99 file batch F1)' bash tests/file-zip-short-read.sh out/bash
+check 'file text rules (PHP, DOS batch, M3U, m4)' bash tests/file-script-magic.sh out/bash
+check 'file text rules (JavaScript, FORTRAN, Lisp, assembler, subtitles, BibTeX, .reg)' bash tests/file-source-magic.sh out/bash
+check 'file XML documents (XHTML, sitemap)' bash tests/file-xml-documents.sh out/bash
+check 'file BMP, WAVE, Java class and MIDI details' bash tests/file-media-details.sh out/bash
+check 'file MPEG audio and AAC ADTS streams' bash tests/file-mpeg-audio.sh out/bash
+check 'file FLAC and Ogg Vorbis stream fields' bash tests/file-flac-ogg.sh out/bash
+check 'file text rules (mail, news, Python)' bash tests/file-mail-python-magic.sh out/bash
+check 'file LZMA-alone streams' bash tests/file-lzma.sh out/bash
+check 'file names AMR, farbfeld, ORC, and Ruby (r100-a3-003)' bash tests/r100-a3-003.sh out/bash
+check 'file names glTF, Protracker, GPT, PlaySID, and SoundFont (r100-a3-004)' bash tests/r100-a3-004.sh out/bash
+check 'file --extension reports gz and Z (r100-a3-005)' bash tests/r100-a3-005.sh out/bash
+check 'file keeps DDS and FWS sentences as text (r100-a3-006)' bash tests/r100-a3-006.sh out/bash
 check 'bashproctitle shim command line (r76-a3-008)' bash tests/proctitle-check.sh out/bash
+check 'bashgettext and $"..." read a script catalog (r97-a5-004)' bash tests/gettext-catalog.sh out/bash
+check 'bashgettext and $"..." convert a catalog charset (r98-a5-005)' bash tests/gettext-charset.sh out/bash
 check 'pipeline utility builtin command line (r78-a3-004)' bash tests/pipeline-utility-proctitle.sh out/bash
 check 'utility builtin environment in /proc (r79-a3-005)' bash tests/utility-environ.sh out/bash
 check 'exec -a NAME of a shim utility (r80-a3-008)' bash tests/exec-argv0-title.sh out/bash
+check 'shim from a removed directory: no shell-init error (r91-a3-003)' bash tests/shell-init-cwd.sh out/bash
+check 'printf leading-quote byte in the C locale (r94-a1-003)' bash tests/printf-quote-byte.sh out/bash
+check 'readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash
+check 'lib/termcap terminfo reader: padding, broken entries, opens (r97-a2-001)' python3 tests/terminfo-termcap-unit.py "$BT"
+check 'timeout relays TERM, INT and HUP to its command (r97-a6-008)' bash tests/r97-a6-008.sh out/bash
+check '$_ after an abbreviated trailing long option (r98-c-006)' bash tests/r98-c-006.sh out/bash
+check 'pidof finds exec -a NAME by argv[0] (r89-a3-002)' bash tests/pidof-exec-argv0.sh out/bash
+check 'lsof -d rejects invalid FD sets (r89-a3-003)' bash tests/lsof-fd-set.sh out/bash
+check 'less -L/--no-lessopen ignore LESSOPEN (r90-a2-004)' bash tests/less-no-lessopen.sh out/bash
 check 'builtin regressions' python3 tests/regressions.py out/bash
 check 'dash dot operands (r74-c2-002)' bash tests/dash-dot-args.sh out/bash
 check 'dash special built-in redirection exit (r76-a3-007)' bash tests/dash-special-redir.sh out/bash
@@ -159,6 +189,14 @@ for name in head-sed fold expand bc nl pr; do
   check "$name parity" python3 "tests/$name-parity.py" out/bash
 done
 check 'passwd fields' python3 tests/passwd-fields.py out/bash
+# shadow-utils passwd options on fixture files as namespace root (r95-q-005, r95-q-006).
+check 'passwd options' python3 tests/passwd-options.py out/bash
+check 'passwd diagnostics start with "passwd: ", no shell source prefix (r99-a1-006)' bash tests/r99-a1-006.sh out/bash
+# Own-account status records (a2-006, a2-007): fixture accounts in a private
+# user and mount namespace, so it needs a subordinate id range.
+if grep -q "^$(id -un):" /etc/subuid 2>/dev/null && command -v unshare >/dev/null && command -v setpriv >/dev/null; then
+  check 'own-account status records' python3 tests/account-status-publisher.py --shell out/bash
+fi
 check 'mktemp -u' bash tests/mktemp-u-check.sh out/bash
 check 'dmesg split fixture' python3 tests/dmesg-fixture.py out/bash
 for name in pattern-fastpaths join-reuse pcre-streams sed-streams rev-streams core-fastpaths coreutils-fastpaths pack-cache index-cache xargs-spawn pager-interrupts install-truncate; do
@@ -167,7 +205,17 @@ done
 check 'less control-character display and tab stops' python3 tests/less-control-display.py out/bash
 check 'less LESS prompts, interrupts, ESC-F and v' python3 tests/less-env-keys.py out/bash
 check 'less search start, paging, -z window, ESC keys, tab stops and sideways scrolling' python3 tests/less-search-paging.py out/bash
+check 'less -N file line numbers under an &pattern filter (r90-a2-003)' python3 tests/less-filter-numbers.py out/bash
+check 'less :n, :p, :x and :d to files that cannot be opened, keys at messages, n with no search, wide overstrike, files named twice, & with an empty pattern, status for directories, -u with CR LF and backspaces (r98-a2-003, r98-a2-004, r98-a2-012, r98-a2-013)' python3 tests/less-file-list-errors.py out/bash
+check 'less ^S with flow control off, R reload, --follow-name, --quotes (r94-a2-009, r94-a2-010, r94-a2-011, r94-a2-012)' python3 tests/less-session-reload.py out/bash
+check 'less prompt wider than the terminal stays on one row, -m/-M with several files, saved file positions (r97-a2-004, r97-c-001, r97-c-004)' python3 tests/less-prompt-width.py out/bash
+check 'less display options: --header columns and first line, --proc-X, --modelines, --status-col-width, --mouse, -+X -!X -^PX, --redraw-on-quit, --search-options=R (r93-a2, r94-a2)' python3 tests/less-options-display.py out/bash
+check 'less session commands: quote-quote, ^K and multi-file search, ESC-m, ESC-G, --name, =, J/K/Y, N:n, :e # and lists, t/T tags, match shift, header numbers, log file, -F binary, LESS_LINES, binary lesskey, ^W/^F searches, ESC-n/ESC-N, -j with g and %, brackets, M, +CMD, --show-preproc-errors, % and # in !, #line-edit, OSC 8 links, --lesskey-content, E and ^X^V, start and end marks, ^X^X, ^G (r91-a2, r92-a2, r93-a2, r94-a2)' python3 tests/less-session-commands.py out/bash
+check 'less %d and %D page numbers, ?d and ?D, with --header, for an empty file and for a pipe (r99-a2-019)' python3 tests/less-page-prompt.py out/bash
+check 'less pages piped input as it reads it: yes | less, searches and jumps read as far as they go, an interrupt stops G, unknown length until the end (r99-a2-018)' python3 tests/less-pipe-input.py out/bash
 check 'background FIFO redirection releases the exec handshake' bash tests/async-fifo-redirect.sh out/bash
+check 'background command with a substitution does not hold the shell (r99-a3-005)' bash tests/async-subst-release.sh out/bash
+check 'background command keeps a user fd on the exec handshake number (r99-a3-005)' bash tests/async-handshake-fd.sh out/bash
 check 'git object store' python3 tests/git-odb.py out/bash
 check 'git untrusted objects and paths' python3 tests/git-integrity.py out/bash
 check 'git apply path preflight' python3 tests/git-apply-paths.py out/bash
@@ -178,8 +226,99 @@ check 'git over http' python3 tests/git-http.py out/bash
 check 'git over ssh' python3 tests/git-ssh.py out/bash
 check 'sshd session leads its own session and group (r77-a3-006)' bash tests/r77-a3-006.sh out/bash
 check 'logname from the sshd session record (r77-a3-012)' bash tests/r77-a3-012.sh out/bash
+check 'sshd session streams and pty belong to the user (r93-a3-002)' bash tests/r93-a3-002.sh out/bash
 check 'xz raw stream with an lzma1 chain (r78-a3-007)' bash tests/r78-a3-007.sh out/bash
 check 'lz4 --list frame table (r78-a3-008)' bash tests/r78-a3-008.sh out/bash
+check 'sort obsolete +POS1 -POS2 keys (r87-a3-001)' bash tests/r87-a3-001.sh out/bash
+check 'awk pattern-only item terminator (r88-a3-001)' bash tests/r88-a3-001.sh out/bash
+check 'awk input read errors (r88-a3-003)' bash tests/r88-a3-003.sh out/bash
+check 'awk empty statement as a loop or if body (r90-a3-001)' bash tests/r90-a3-001.sh out/bash
+check 'awk newline after a comma (r90-a3-002)' bash tests/r90-a3-002.sh out/bash
+check 'awk comparison after cmd | getline (r90-a3-003)' bash tests/r90-a3-003.sh out/bash
+check 'awk literal { outside an interval (r90-a3-004)' bash tests/r90-a3-004.sh out/bash
+check 'grep/sed bare [:class:] diagnosed (r91-a3-001)' bash tests/r91-a3-001.sh out/bash
+check 'awk getline into a[i] and $n (r91-a3-005)' bash tests/r91-a3-005.sh out/bash
+check 'awk backslash before an ordinary char in sub/gsub (r91-a3-004)' bash tests/r91-a3-004.sh out/bash
+check 'awk backslash pairs in a sub/gsub replacement (r98-a4-001)' bash tests/r98-a4-001.sh out/bash
+check 'awk assignment as a ?: operand (r91-a3-006)' bash tests/r91-a3-006.sh out/bash
+check 'ar tv/p match binutils for lesspipe (r92-a2-011)' bash tests/r92-a2-011.sh out/bash
+check 'ls --quoting-style=locale/clocale use UTF-8 quotation marks (r93-a1-003)' bash tests/r93-a1-003.sh out/bash
+check 'stat %N quotes names in the shell-escape-always style (r93-a1-004)' bash tests/r93-a1-004.sh out/bash
+check 'patch -p0 creates diff -ruN additions in the existing old tree (r93-a3-001)' bash tests/r93-a3-001.sh out/bash
+check 'diff -NUM obsolete context length: -u0, -c1, -2u, -1 (r94-a2-001)' bash tests/r94-a2-001.sh out/bash
+check 'hexdump/hd take options after a file operand (r94-a3-003)' bash tests/r94-a3-003.sh out/bash
+check 'strings takes options after a file operand (r94-a3-004)' bash tests/r94-a3-004.sh out/bash
+check 'patch -o OUT writes every file of a multi-file patch to OUT (r94-a3-001)' bash tests/r94-a3-001.sh out/bash
+check 'patch questions read the reply from the terminal, as GNU patch does (r94-a2-014)' bash tests/r94-a2-014.sh out/bash
+check 'patch -f does no reversed-patch detection, as GNU patch does (r98-a4-002)' bash tests/r98-a4-002.sh out/bash
+check 'w column header and rows follow procps-ng w layout (r96-a3-005)' bash tests/r96-a3-005.sh out/bash
+check 'base32/basenc codec in C: binhex -e (r96-a3-006)' bash tests/r96-a3-006.sh out/bash
+check 'xxd dump and reverse in C: binhex -x/-r (r96-a3-007)' bash tests/r96-a3-007.sh out/bash
+check 'iconv converts MACINTOSH and EBCDIC IBM037/IBM500/IBM1047/EBCDIC-US (r97-a5-005)' bash tests/r97-a5-005.sh out/bash
+check 'iconv converts IBM852, MAC-UK, IBM273 and ISO-2022-KR (r98-a5-006)' bash tests/r98-a5-006.sh out/bash
+check 'iconv GBK/CP936 and GB2312 follow glibc, euro at 80 in GBK (r98-a5-007)' bash tests/r98-a5-007.sh out/bash
+check 'iconv ISO-2022-JP escapes once per run, as glibc (r98-a5-008)' bash tests/r98-a5-008.sh out/bash
+check 'iconv EUC-JP has JIS X 0212 and follows glibc (r98-a5-009)' bash tests/r98-a5-009.sh out/bash
+check 'iconv reports truncated and invalid input as glibc (r98-a5-006..009 follow-up)' bash tests/r98-a5-iconv-diag.sh out/bash
+check 'iconv //TRANSLIT replaces characters as glibc (r99-a5-003)' bash tests/r99-a5-003.sh out/bash
+check 'tar Cannot write diagnostics on archive and extract write errors (r97-a3-006)' bash tests/r97-a3-006.sh out/bash
+check 'tar --no-wildcards-match-slash applies to --exclude (r98-a6-006)' bash tests/r98-a6-006.sh out/bash
+check 'pax -w -o no-failed-read-warning quiets ignore-failed-read (r98-a6-007)' bash tests/r98-a6-007.sh out/bash
+check 'tar ustar/posix store a directory name with its slash, as GNU tar (r98-a6-009)' bash tests/r98-a6-009.sh out/bash
+check 'tar --format=posix names extended headers from the file name, as GNU tar' bash tests/r98-tar-xhdr-orig-name.sh out/bash
+check 'tar drops an operand'"'"'s trailing slashes, as GNU tar' bash tests/r98-tar-operand-slashes.sh out/bash
+check 'tar --format=posix orders extended records and fills the header as GNU tar' bash tests/r98-tar-pax-record-order.sh out/bash
+check 'tar reports a hard link target'"'"'s leading / as GNU tar' bash tests/r98-tar-hardlink-slash-warning.sh out/bash
+check 'tar -u does not append an archived directory again for its mtime (r99-a6-005)' bash tests/r99-a6-005.sh out/bash
+check 'tar --quoting-style=locale and clocale use the locale'"'"'s quotes, as GNU tar (r99-a6-018)' bash tests/r99-a6-018.sh out/bash
+check 'tar: shell-escape names of control bytes, pax numeric records as GNU, -tv directory slash (r99 tar-opts3 fix2)' bash tests/r99-tar-opts3-fix2.sh out/bash
+check 'tar --quoting-style=shell-escape keeps a run of control bytes in one quote (r100-a4-001)' bash tests/r100-a4-001.sh out/bash
+check 'tar skips a bad header after a member and lists the next one (r100-a4-003)' bash tests/r100-a4-003.sh out/bash
+check 'tar -g/-G/-N: unreadable entries and --warning=no-failed-read as GNU tar' bash tests/r98-tar-incr-failed-read.sh out/bash
+check 'pax -o names every keyword it takes in its usage error' bash tests/r98-pax-o-usage.sh out/bash
+check 'tar ustar keeps a link member with a long target cut, as GNU tar' bash tests/r98-tar-ustar-long-link.sh out/bash
+check 'tar gnu/oldgnu LongLink headers as GNU tar' bash tests/r98-tar-gnu-longlink.sh out/bash
+check 'tar --anchored applies to the --exclude patterns after it, as GNU tar' bash tests/r98-tar-anchored-exclude.sh out/bash
+check 'prlimit COMMAND exits 1 when it cannot set a limit (r97-a1-001)' bash tests/r97-a1-001.sh out/bash
+check 'chrt -p shows no runtime line for SCHED_IDLE (r97-a1-002)' bash tests/r97-a1-002.sh out/bash
+check 'ps takes every procps header spelling: --header, --no-header(s), --no-heading(s) (r97-a1-003)' bash tests/r97-a1-003.sh out/bash
+check 'ps accepts the wname format code (r100-a1-005)' bash tests/r100-a1-005.sh out/bash
+check 'top argument errors exit 1 as procps top does (r97-a1-004)' bash tests/r97-a1-004.sh out/bash
+check 'top -H summary says Threads: as procps-ng does (r99-a1-007)' bash tests/r99-a1-007.sh out/bash
+check 'pgrep -L -F accepts a pidfile locked with flock or fcntl (r97-a1-005)' bash tests/r97-a1-005.sh out/bash
+check 'pgrep -F reports a missing, empty or non-numeric pidfile (r97-a1-006)' bash tests/r97-a1-006.sh out/bash
+check 'killall takes options after NAME, as psmisc getopt does (r97-a1-010)' bash tests/r97-a1-010.sh out/bash
+check 'tail -n N / -n +N read a pipe in blocks (r97-a3-002)' bash tests/r97-a3-002.sh out/bash
+check 'head -n N reads a pipe in peeked blocks, stops at line N (r97-a3-004)' bash tests/r97-a3-004.sh out/bash
+check 'sed reads a pipe in peeked blocks, quits at the record (r97-a3-003)' bash tests/r97-a3-003.sh out/bash
+check 'gzip -d unknown suffix: status 2 only with the warning (r98-a6-010)' bash tests/r98-a6-010.sh out/bash
+check 'zstd error 11 on a --stream-size mismatch, 31 on a missing dictionary (r99-a6-007)' bash tests/r99-a6-007.sh out/bash
+check 'zstd -o or -D as the last word: missing command argument (r99-a6-008)' bash tests/r99-a6-008.sh out/bash
+check 'zstd prints its completion summary on stderr, as zstd 1.5.7 (r99-a6-015)' bash tests/r99-a6-015.sh out/bash
+check 'zstd -l/-lv sizes to three significant digits, as zstd 1.5.7 (r99-a6-016)' bash tests/r99-a6-016.sh out/bash
+check 'zstd skips a device or directory operand: not a regular file -- ignored (r99-a6-017)' bash tests/r99-a6-017.sh out/bash
+check 'bc answers each line as it arrives on a pipe, coproc dialogue (r98-a3-004)' bash tests/r98-a3-004.sh out/bash
+check 'stdbuf -oL / -o0 reach the text builtins (r98-a3-005)' bash tests/r98-a3-005.sh out/bash
+check 'sed \0 in a replacement is the whole match (r98-a4-004)' bash tests/r98-a4-004.sh out/bash
+check 'xargs -n/-L run a complete batch before reading on (r98-a3-006)' bash tests/r98-a3-006.sh out/bash
+check 'patch -R with no filename restores the --- file (r100-a3-001)' bash tests/r100-a3-001.sh out/bash
+check 'csplit percent skip and a passed line number (r100-a3-002)' bash tests/r100-a3-002.sh out/bash
+check 'xargs closed stdin is a bad file descriptor (r100-a3-007)' bash tests/r100-a3-007.sh out/bash
+check 'crontab -ri: SIGINT at the prompt cancels it and keeps the table' bash tests/r99-crontab-ri-sigint.sh out/bash
+check 'crontab of a missing file keeps the table and names the path (r100-a1-008)' bash tests/r100-a1-008.sh out/bash
+check 'date parser preserves unit counts and local dates with zones' python3 tests/date-unit-zone.py out/bash
+check 'date relative phrase plus a zone keeps the clock (r100-a1-001)' bash tests/r100-a1-001.sh out/bash
+check 'date accepts now plus or minus an hour, then a zone (r100-a1-002)' bash tests/r100-a1-002.sh out/bash
+check 'date friday UTC uses the local calendar date (r100-a1-003)' bash tests/r100-a1-003.sh out/bash
+check 'date explicit date plus relative day and a clock (r100-a1-004)' bash tests/r100-a1-004.sh out/bash
+check 'date ignores an ordinal day of the week next to a calendar date (r99-a1-001)' bash tests/r99-a1-001.sh out/bash
+check 'date refuses two output formats (r99-a1-003)' bash tests/r99-a1-003.sh out/bash
+check 'date --debug notes how the date string was read (r99-a1-002)' bash tests/r99-a1-002.sh out/bash
+check 'a trapped signal does not interrupt a utility builtin (r99-a3-006)' bash tests/r99-a3-006.sh out/bash
+check 'dd conv=sync pads with spaces under block/unblock (r99-a3-001)' bash tests/r99-a3-001.sh out/bash
+check 'split refuses more than one split mode (r99-a3-003)' bash tests/r99-a3-003.sh out/bash
+check 'split widens the suffix without -a (r99-a3-002)' bash tests/r99-a3-002.sh out/bash
+check 'sed reports a failed final flush of stdout (r99-a3-004)' bash tests/r99-a3-004.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"
@@ -201,7 +340,7 @@ if [[ "$(out/bash-pure -c 'type -t ls' 2>/dev/null)" != builtin ]]; then
 else
   echo 'FAIL pure build has ls'; fail=$((fail+1))
 fi
-for name in wc-tail-parity text-tools-parity util-linux-smoke system-smoke seq-parity sort-parity zstd-check hostid-check free-check timeout-check uptime-check truncate-check cp-check tail-check mv-check chmod-check du-check crypto-check ar-check diff-check split-check csplit-check col-check colrm-check column-check strings-check strings-wide od-check hexdump-check tee-check join-check comm-check unexpand-check rev-check sort-check wc-check grep-parity cut-parity stat-parity repeat-input-check col-newline-check nproc-check; do
+for name in wc-tail-parity text-tools-parity util-linux-smoke system-smoke seq-parity sort-parity zstd-check hostid-check free-check timeout-check uptime-check truncate-check cp-check tail-check mv-check chmod-check du-check crypto-check crypto-crypt-check ar-check diff-check split-check csplit-check col-check colrm-check column-check strings-check strings-wide od-check hexdump-check tee-check join-check comm-check unexpand-check rev-check sort-check wc-check grep-parity cut-parity stat-parity repeat-input-check col-newline-check nproc-check cred-setids-check; do
   check "$name" bash "tests/$name.sh" out/bash
 done
 check 'expr hang guard' python3 tests/grok-expr-hang.py out/bash
@@ -231,6 +370,10 @@ check procstat-smoke python3 tests/procstat-smoke.py out/bash
 check final-smoke python3 tests/final-smoke.py out/bash
 check 'builds out/bash-static' ./build.sh --static
 check 'static builtin regressions' python3 tests/regressions.py out/bash-static
+check 'static printf leading-quote byte in the C locale (r94-a1-003)' bash tests/printf-quote-byte.sh out/bash-static
+check 'static readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash-static
+check 'static timeout relays TERM, INT and HUP to its command (r97-a6-008)' bash tests/r97-a6-008.sh out/bash-static
+check 'static $_ after an abbreviated trailing long option (r98-c-006)' bash tests/r98-c-006.sh out/bash-static
 check 'static clear terminal bytes and shell output recovery' python3 tests/clear-check.py out/bash-static
 check 'static tui persistent screen and terminal contracts' python3 tests/sol-tui-check.py out/bash-static
 check 'static vi unterminated tail deletion' python3 tests/sol-vi-delete.py out/bash-static
@@ -579,6 +722,11 @@ check 'clip LONG_MAX index under sanitized probe' env CLIP_LOAD_ENV="$scratch/cl
 else
   echo "FAIL C harness prerequisites (need a built tree + $CC)"; fail=$((fail+1))
 fi
+# A host with libtinfo links ncurses into out/bash and out/bash-static; the
+# guest's musl build links Bash's own lib/termcap, so build that one too.
+check 'builds out/bash-termcap-static on lib/termcap' env CONFIGURE_EXTRA=bash_cv_termcap_lib=gnutermcap ./build.sh --profile shell --static --name termcap
+check 'out/bash-termcap-static links lib/termcap' grep -q 'termcap functions.* gnutermcap' out/bash-termcap-static.log
+check 'lib/termcap readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash-termcap-static
 # Last, because the packages compile against the tree this build leaves behind.
 check 'builds out/bash-shell' ./build.sh --profile shell --clean
 check 'package producer and signed release' python3 tests/packages.py out/bash

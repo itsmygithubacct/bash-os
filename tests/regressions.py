@@ -5,6 +5,7 @@
 import os
 from pathlib import Path
 import pty
+import resource
 import subprocess
 import sys
 import tempfile
@@ -681,6 +682,74 @@ class ShimCommandTests(BuiltinTest):
                 result = self.shell('BASHOS_SHIM_COMMAND=[=[; ' + script)
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
                                  (2, "", "[: missing ']'\n"))
+
+
+class BinhexRangeTests(BuiltinTest):
+    """r92-a3-003: xxd -s/-l on files of 2 GiB and more. binhex positions
+    the input with 64-bit offsets and streams it, so only the asked bytes
+    are read; a sparse 3 GiB file and a 256 MiB address-space limit show
+    that nothing reads the whole file."""
+
+    def limited(self, script):
+        def limit():
+            resource.setrlimit(resource.RLIMIT_AS, (256 * 1024**2, 256 * 1024**2))
+        return self.shell(script, preexec_fn=limit)
+
+    def test_offsets_past_4_gib_in_a_sparse_file(self):
+        big = self.root / "big"
+        try:
+            with open(big, "wb") as handle:
+                handle.truncate(3 * 1024**3)
+                handle.seek(0, os.SEEK_END)
+                handle.write(b"TAIL")
+        except OSError as error:
+            self.skipTest(f"no sparse 3 GiB file here: {error}")
+        cases = [
+            ("binhex -s 3221225472 big", "5441494c"),
+            ("binhex -s -4 big", "5441494c"),
+            ("binhex -s -6 -n 3 big", "000054"),
+            ("binhex -n 4 big", "00000000"),
+            ("binhex -s 3221225470 -n 4 < big", "00005441"),
+            ("{ binhex -s 3221225000 -n 0; binhex -s +471 -n 3; } < big", "005441"),
+            ("binhex -v st -s -4 -n 0 big; echo $st", "3221225472\n"),
+            ("binhex -v st -s 3221225476 big; echo $st", "3221225476\n"),
+            ("binhex -s 9999999999 big; echo $?", "0\n"),
+        ]
+        for script, expected in cases:
+            with self.subTest(script=script):
+                result = self.limited(script)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, expected, ""))
+
+    def test_pipes_are_read_through_and_bad_ranges_fail(self):
+        (self.root / "small").write_bytes(b"ABCDEFGH")
+        cases = [
+            ("printf ABCDEF | binhex -s 2 -n 2", 0, "4344", ""),
+            ("printf ABCDEF | binhex -s +4", 0, "4546", ""),
+            ("binhex -s 1 -n 2 small; binhex -s -2 small", 0, "42434748", ""),
+            ("binhex -n 0 small", 0, "", ""),
+            ("printf AB | binhex -s 5", 3, "",
+             "regression: line 1: binhex: cannot seek: end of input before offset 5\n"),
+            # The strerror text differs between C libraries (ESPIPE).
+            ("printf AB | binhex -s -1", 3, "", "regression: line 1: binhex: cannot seek: "),
+            ("binhex -s -9 small", 3, "", "regression: line 1: binhex: cannot seek: "),
+            ("binhex -s 1x small", 2, "", "regression: line 1: binhex: 1x: invalid offset\n"),
+            ("binhex -n +1 small", 2, "", "regression: line 1: binhex: +1: invalid byte count\n"),
+            ("binhex -s 99999999999999999999 small", 2, "",
+             "regression: line 1: binhex: 99999999999999999999: invalid offset\n"),
+        ]
+        for script, status, stdout, stderr in cases:
+            with self.subTest(script=script):
+                result = self.limited(script)
+                self.assertEqual((result.returncode, result.stdout), (status, stdout))
+                if stderr.endswith(": "):
+                    self.assertTrue(result.stderr.startswith(stderr), result.stderr)
+                    self.assertEqual(result.stderr.count("\n"), 1, result.stderr)
+                else:
+                    self.assertEqual(result.stderr, stderr)
+        result = self.limited("binhex -d -s 1 small")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("-s, -n and -v apply only to encoding", result.stderr)
 
 
 if __name__ == "__main__":

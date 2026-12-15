@@ -938,10 +938,13 @@ dd_builtin (WORD_LIST *list)
     rbstate.sp = (conv & DDC_EBCDIC) ? dd_tbl_ebcdic[' '] : (conv & DDC_IBM) ? dd_tbl_ibm[' '] : ' ';
     if (reblock) {
         size_t rbsz;
+        /* conv=swab runs before the reblocker (GNU order), and a carried
+           swab byte can make one block's input ibs + 1 bytes. */
+        size_t rin = (size_t) ibs + ((conv & DDC_SWAB) ? 1 : 0);
         if (conv & DDC_BLOCK) {
-            /* ibs*cbs may overflow for absurd sizes; guard it. Both ibs and
+            /* rin*cbs may overflow for absurd sizes; guard it. Both rin and
                cbs are positive here, so compare in size_t arithmetic. */
-            if (ibs != 0 && (size_t) cbs > (SIZE_MAX - 1) / (size_t) ibs) {
+            if ((size_t) cbs > (SIZE_MAX - 1) / rin) {
                 builtin_error ("cbs reblock buffer overflow");
                 free (ibuf); free (swbuf);
                 if (have_usr1) sigaction (SIGUSR1, &old_usr1, NULL);
@@ -949,9 +952,9 @@ dd_builtin (WORD_LIST *list)
                 if (output_owned) close (ofd);
                 return EXECUTION_FAILURE;
             }
-            rbsz = (size_t) ibs * (size_t) cbs + 1;
+            rbsz = rin * (size_t) cbs + 1;
         } else {
-            if ((size_t) ibs > (SIZE_MAX - (size_t) cbs) / 2) {
+            if (rin > (SIZE_MAX - (size_t) cbs) / 2) {
                 builtin_error ("cbs reblock buffer overflow");
                 free (ibuf); free (swbuf);
                 if (have_usr1) sigaction (SIGUSR1, &old_usr1, NULL);
@@ -959,7 +962,7 @@ dd_builtin (WORD_LIST *list)
                 if (output_owned) close (ofd);
                 return EXECUTION_FAILURE;
             }
-            rbsz = 2 * (size_t) ibs + (size_t) cbs;
+            rbsz = 2 * rin + (size_t) cbs;
         }
         rebuf = malloc (rbsz);
     }
@@ -1059,12 +1062,17 @@ dd_builtin (WORD_LIST *list)
         else          ipart++;
         bytes_in += r;
 
-        /* conv ordering matches GNU dd: case-fold first, then sync-pad the
-           short block, then swab the (possibly padded) block. With
-           conv=block/unblock (reblock active) the case-folded bytes feed the
-           record reblocker, which owns the output framing — sync/swab byte
-           framing doesn't compose with record reblocking, so they're skipped
-           on that path (matching GNU's translate-then-reblock pipeline). */
+        /* conv ordering matches GNU dd: sync-pad the short block, then
+           translate (case-fold / charset), then swab the (possibly padded)
+           block. conv=sync pads with NULs, or with spaces when
+           conv=block/unblock is active (POSIX; the pad spaces form trailing
+           records, and are translated like input, e.g. to EBCDIC). With
+           reblock active the translated, swabbed bytes feed the record
+           reblocker, which owns the output framing. */
+        if ((conv & DDC_SYNC) && r < ibs) {
+            memset (ibuf + r, reblock ? ' ' : 0, (size_t) (ibs - r));
+            r = (ssize_t) ibs;
+        }
         if (translate)
             for (ssize_t k = 0; k < r; k++)
                 ibuf[k] = xlate[ibuf[k]];
@@ -1073,18 +1081,22 @@ dd_builtin (WORD_LIST *list)
         size_t wlen = (size_t) r;
 
         if (reblock) {
-            if (conv & DDC_BLOCK)
-                wlen = dd_block_stream (ibuf, (size_t) r, rebuf, &rbstate);
+            const unsigned char *rsrc = ibuf;
+            size_t rlen = (size_t) r;
+            if (conv & DDC_SWAB) {
+                rlen = dd_swab_stream (ibuf, (size_t) r, swbuf,
+                                       &swab_carry, &swab_have_carry);
+                rsrc = swbuf;
+            }
+            /* A zero length would be the reblocker's EOF flush. */
+            if (rlen == 0)
+                wlen = 0;
+            else if (conv & DDC_BLOCK)
+                wlen = dd_block_stream (rsrc, rlen, rebuf, &rbstate);
             else
-                wlen = dd_unblock_stream (ibuf, (size_t) r, rebuf, &rbstate);
+                wlen = dd_unblock_stream (rsrc, rlen, rebuf, &rbstate);
             wbuf = rebuf;
         } else {
-            /* conv=sync: pad partial input blocks with NUL up to ibs. */
-            if ((conv & DDC_SYNC) && r < ibs) {
-                memset (ibuf + r, 0, (size_t) (ibs - r));
-                r = (ssize_t) ibs;
-                wlen = (size_t) r;
-            }
             /* Select the write source. conv=swab streams through the global
                carry buffer; the produced length can differ from r by one
                byte (a held carry consumed from a previous block). */
@@ -1117,11 +1129,20 @@ dd_builtin (WORD_LIST *list)
        short trailing record with a newline. */
     if (rc == EXECUTION_SUCCESS && reblock) {
         size_t flen;
+        /* GNU feeds a held swab byte to the reblocker before its flush. */
+        if ((conv & DDC_SWAB) && swab_have_carry) {
+            unsigned char tail = swab_carry;
+            swab_have_carry = 0;
+            flen = (conv & DDC_BLOCK) ? dd_block_stream (&tail, 1, rebuf, &rbstate)
+                                      : dd_unblock_stream (&tail, 1, rebuf, &rbstate);
+            if (dd_put (&out, rebuf, flen) < 0)
+                rc = EXECUTION_FAILURE;
+        }
         if (conv & DDC_BLOCK)
             flen = dd_block_stream (NULL, 0, rebuf, &rbstate);
         else
             flen = dd_unblock_stream (NULL, 0, rebuf, &rbstate);
-        if (dd_put (&out, rebuf, flen) < 0)
+        if (rc == EXECUTION_SUCCESS && dd_put (&out, rebuf, flen) < 0)
             rc = EXECUTION_FAILURE;
     }
 

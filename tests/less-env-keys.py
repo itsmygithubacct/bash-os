@@ -243,15 +243,16 @@ class LessKeys(LessCase):
     def test_first_and_delete_file(self):
         """r80-a2-012: :x goes back to the first file (N:x to the N-th);
         :d takes the current file off the list and shows the one before
-        it, or the next one for the first file."""
+        it, or the next one for the first file. A file before the last
+        one ends with "- Next: NAME", as less 668's prompt does (r97-c-001)."""
         for name, body in [("a.txt", "alpha\nbeta\n"), ("b.txt", "gamma\ndelta\n"),
                            ("c.txt", "eps\n")]:
             (self.root / name).write_text(body)
         for keys, expect in [
-                (":n:n:x", "a.txt (file 1 of 3) (END)"),
-                ("2:x", "b.txt (file 2 of 3) (END)"),
+                (":n:n:x", "a.txt (file 1 of 3) (END) - Next: b.txt"),
+                ("2:x", "b.txt (file 2 of 3) (END) - Next: c.txt"),
                 ("9:x", "No such file  (press RETURN)"),
-                (":d", "b.txt (file 1 of 2) (END)"),
+                (":d", "b.txt (file 1 of 2) (END) - Next: c.txt"),
                 (":n:n:d", "b.txt (file 2 of 2) (END)"),
                 (":n:d:n", "c.txt (file 2 of 2) (END)"),
                 (":d:d:d", "(END)")]:

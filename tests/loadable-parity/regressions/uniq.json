@@ -24,6 +24,28 @@
   ],
   "cases": [
     {
+      "id": "utf8-character-boundaries",
+      "kind": "parity",
+      "purpose": "Count whole characters in UTF-8 and bytes in C when skipping or limiting the comparison.",
+      "requires": [
+        "uniq"
+      ],
+      "script": "for locale in C C.UTF-8; do\n  export LC_ALL=$locale\n  printf '\\n京\\n' | uniq -s 2\n  printf '京1\\n亮1\\n' | uniq -s 1\n  printf '京1\\n亮2\\n' | uniq -w 1\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "quote-file-errors",
+      "kind": "parity",
+      "purpose": "Quote missing input names and output paths containing spaces or newlines.",
+      "requires": [
+        "uniq"
+      ],
+      "script": "uniq 'missing file' || echo \"$?\"\nuniq $'line\\nbreak' || echo \"$?\"\nuniq - 'no such dir/file name'",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
       "id": "adjacent-records",
       "purpose": "Check default suppression of adjacent duplicates while retaining blank records, a later nonadjacent repeat, and a final record without an input newline.",
       "kind": "parity",

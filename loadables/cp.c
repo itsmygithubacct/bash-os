@@ -418,7 +418,8 @@ static void
 cp_seen_add (cp_ctx *c, const struct stat *src, const char *dst)
 {
     struct stat st;
-    int follow = S_ISREG (src->st_mode);
+    /* Under -s the copy is the symbolic link itself. */
+    int follow = S_ISREG (src->st_mode) && !c->sym_link;
     if ((follow ? stat (dst, &st) : lstat (dst, &st)) < 0)
         return;
     cp_seen *e = malloc (sizeof *e);
@@ -783,19 +784,19 @@ cp_data (const cp_ctx *c, int sfd, int dfd, const char *src, const char *dst,
         written = n;
         end = n;
     }
-    /* The file ends in a hole (or a skipped zero block): set its size. */
+    /* The file ends in a hole (or a skipped zero block): set its size.
+       Skipped blocks only move the offset, so compare the offset with the
+       size the file really has. */
     if (dst_regular && !c->attr_only) {
-        off_t at = lseek (dfd, 0, SEEK_CUR);
         if (extents && written < end && never_holes) {
             if (cp_zero_fill (dfd, end - written, dst) < 0)
                 return -1;
-        } else if ((extents && written < end) || (at >= 0 && at > written) || (zeros && at > written)) {
-            if (ftruncate (dfd, extents ? end : at) < 0) {
-                cp_err (errno, "cannot extend %s", cp_q (dst));
-                return -1;
-            }
-        } else if (!extents && at > written) {
-            if (ftruncate (dfd, at) < 0) {
+        } else {
+            off_t at = lseek (dfd, 0, SEEK_CUR);
+            off_t want = extents ? end : at;
+            struct stat dst_now;
+            if (want > 0 && fstat (dfd, &dst_now) == 0 && dst_now.st_size < want
+                && ftruncate (dfd, want) < 0) {
                 cp_err (errno, "cannot extend %s", cp_q (dst));
                 return -1;
             }
@@ -823,6 +824,8 @@ cp_regular (cp_ctx *c, const char *src, const char *dst, const struct stat *ss,
             cp_err (errno, "cannot remove %s", cp_q (dst));
             return -1;
         }
+        if (c->verbose)
+            cp_out ("removed %s\n", cp_q (dst));
         exists = 0;
     }
     cp_verbose (c, src, dst);
@@ -1146,7 +1149,7 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
     }
 
     /* Links between sources (-d, -a, --preserve=links). */
-    int track = c->p_links && !c->hard_link && !c->sym_link
+    int track = c->p_links && !c->hard_link
                 && (ss.st_nlink > 1 || c->deref == CP_DEREF_ALWAYS || c->deref == CP_DEREF_ARGS);
     cp_seen *earlier = track ? cp_seen_find (c, &ss) : NULL;
 
@@ -1235,7 +1238,7 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
 
     int rc;
     if (earlier) {
-        if (exists && !c->remove_dest && cp_remove (c, dst) < 0)
+        if (exists && cp_remove (c, dst) < 0)
             return -1;
         rc = cp_link (c, src, dst, 0, earlier->follow, 0, earlier->dst);
     } else switch (as) {

@@ -18,7 +18,7 @@
     "Terminal-derived default width, wide-character display alignment, and util-linux options outside the implemented column subset are not covered.",
     "No privileged, host-system, hardware, or network operation is part of column's selected behavior, so no operation case is deferred.",
     "A column named twice in -O is placed once; util-linux 2.41 then also drops another column, which is not reproduced.",
-    "How util-linux 2.41 splits a too-narrow -c width among several -T/-W/-E columns over multi-row tables is reproduced only approximately (libsmartcols' distribution is not documented), so only single-row width cases are compared."
+    "How util-linux 2.41 splits a too-narrow -c width among several -T/-W/-E columns over multi-row tables is reproduced only approximately (libsmartcols' distribution is not documented), so width comparisons focus on single-row tables and a single resizable column in ragged tables."
   ],
   "cases": [
     {
@@ -487,6 +487,61 @@
         "column"
       ],
       "script": "printf 'one:42\\ntwo:-0.5\\nthree:\\n' | column -J -s : -C name=NAME -C name=COUNT,json=number -O COUNT,NAME",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "fillrows-conflicts",
+      "kind": "parity",
+      "purpose": "Reject row filling with table or JSON output in either option order, including bundled flags.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'a b\\n' > input\nfor opts in '-tx' '-xt' '--fillrows --table' '--table --fillrows' '-Jx' '--fillrows --json'; do\n  rc=0\n  column $opts input || rc=$?\n  printf '%s rc=%s\\n' \"$opts\" \"$rc\"\ndone\ncolumn -tx input",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "maxout-right-empty-last",
+      "kind": "parity",
+      "purpose": "Pad missing and empty right-aligned final cells only when maximizing the table width.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'a:b\\nc\\nd:\\n' > input\ncolumn -ts: -c12 -R 2 input\ncolumn -ts: -c12 -m -R 2 input",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "ragged-table-width",
+      "kind": "parity",
+      "purpose": "Shrink one unusually wide column before truncating or wrapping a ragged table.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'very long here:ab:one\\nb::two\\nc:ef\\n' > input\ncolumn -ts: -N A,B,C -c12 -T A input\ncolumn -ts: -N A,B,C -c12 -W A input",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "uniform-final-column-width",
+      "kind": "parity",
+      "purpose": "Keep uniform final cells at full width while shrinking an unusually wide first column.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'very long here:ab:one\\nb::two\\nc:ef:abc\\n' > input\nfor width in 10 13 17; do\n  column -ts: -N A,B,C -c \"$width\" -T A input\n  column -ts: -N A,B,C -c \"$width\" -W A input\ndone\nprintf 'very long here:ab:one\\nvery long here:ab:two\\n' | column -ts: -N A,B,C -c13 -T A",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r118-tab-alignment",
+      "kind": "parity",
+      "purpose": "Pad short cells with enough tabs to align columns in both fill orders, including full and incomplete rows.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf '%s\\n' Makefile VERSION __init__.py calc.py conf.tmpl main.py x > items\nfor width in 60 80; do\n  column -c \"$width\" items\n  column -x -c \"$width\" items\ndone\nprintf '%s\\n' a 12345678 1234567890123456 b c | column -x -c 80",
       "expected_status": 0,
       "stderr": "exact"
     }

@@ -97,6 +97,9 @@ bashos_expand_longopts (const char *name, WORD_LIST *args)
       memcpy (repl, "--", 2);
       memcpy (repl + 2, hit, hl);
       strcpy (repl + 2 + hl, eq ? eq : "");
+      /* The word list owns A; nothing else may hold it across this call.
+         execute_simple_command keeps its own copy of the last word for
+         "$_" (patches/gnu-help.patch), so freeing it here is safe. */
       free (a);
       w->word->word = repl;
     }

@@ -44,7 +44,8 @@ fi
 declare -A want=(
   [prog.py]='ASCII text' [xy.txt]='ASCII text' [paren.txt]='ASCII text'
   [bm.txt]='ASCII text' [mz.txt]='ASCII text'
-  [mz.bin]='MS-DOS executable' [z.bin]='zlib compressed data' [bm.bin]='BMP image'
+  [mz.bin]='MS-DOS executable' [z.bin]='zlib compressed data'
+  [bm.bin]='PC bitmap, Windows 3.x format, cbSize 54, bits offset 54'
 )
 for n in "${names[@]}"; do
   line=$(grep -m1 "^$n"$'\t' "$work/out" || true)

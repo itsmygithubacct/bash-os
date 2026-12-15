@@ -28,7 +28,7 @@
       "purpose": "Bash help contract: expose the timeout synopsis, options, and exit-status documentation without starting a child.",
       "script": "help timeout",
       "expected_status": 0,
-      "stdout": "timeout: timeout [--help|--version] [--preserve-status] [--foreground] [-v|--verbose] [-s SIG] [-k DUR] DURATION CMD [ARG...]\n    Run a command with a time limit.\n    \n        timeout [--help|--version] [--preserve-status] [--foreground] [-v|--verbose]\n                    [-s SIG] [-k DUR] DURATION CMD [ARG...]\n    \n        --help              show this help\n        --version           show version\n        -s SIG              initial signal (name, RTMIN[+N], RTMAX[-N], or number; default TERM)\n        -k DUR              send SIGKILL if still alive DUR after the initial signal\n        -p, --preserve-status  return CMD's actual exit status even on timeout\n        -f, --foreground    leave CMD in the caller's process group\n        -v, --verbose       diagnose to stderr any signal sent upon timeout\n                            (format: \"timeout: sending signal NAME to command 'CMD'\")\n        DURATION            <number>[s|m|h|d]  (default seconds; 0 disables the timeout)\n    \n    Exit 124 on timeout, 125 on internal error, 126 if CMD found but\n    not executable, 127 if not found, 128+N if killed by signal N,\n    otherwise CMD's own exit status.  With --preserve-status, returns\n    CMD's exit status (128+N) instead of 124 when timeout occurs.\n",
+      "stdout": "timeout: timeout [--help|--version] [--preserve-status] [--foreground] [-v|--verbose] [-s SIG] [-k DUR] DURATION CMD [ARG...]\n    Run a command with a time limit.\n    \n        timeout [--help|--version] [--preserve-status] [--foreground] [-v|--verbose]\n                    [-s SIG] [-k DUR] DURATION CMD [ARG...]\n    \n        --help              show this help\n        --version           show version\n        -s SIG              initial signal (name, RTMIN[+N], RTMAX[-N], or number; default TERM)\n        -k DUR              send SIGKILL if still alive DUR after the initial signal\n        -p, --preserve-status  return CMD's actual exit status even on timeout\n        -f, --foreground    leave CMD in the caller's process group\n        -v, --verbose       diagnose to stderr any signal sent upon timeout\n                            (format: \"timeout: sending signal NAME to command 'CMD'\")\n        DURATION            <number>[s|m|h|d]  (default seconds; 0 disables the timeout)\n    \n    Exit 124 on timeout, 125 on internal error, 126 if CMD found but\n    not executable, 127 if not found, 128+N if killed by signal N,\n    otherwise CMD's own exit status.  With --preserve-status, returns\n    CMD's exit status (128+N) instead of 124 when timeout occurs.\n    A TERM, INT, HUP or QUIT received while CMD runs is sent on to CMD.\n",
       "stderr": "empty"
     },
     {
@@ -102,6 +102,27 @@
       ],
       "script": "rc=0; timeout -p 0.2 sleep 5 || rc=$?; echo \"-p timeout rc=$rc\"\nrc=0; timeout -p 5 \"$BASH\" -c 'exit 3' || rc=$?; echo \"-p exit 3 rc=$rc\"\nrc=0; timeout -f 5 true || rc=$?; echo \"-f true rc=$rc\"\nrc=0; timeout -f 0.2 sleep 5 || rc=$?; echo \"-f timeout rc=$rc\"\nrc=0; timeout -fp 0.2 sleep 5 || rc=$?; echo \"-fp timeout rc=$rc\"\n",
       "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-kill-keeps-caller",
+      "kind": "parity",
+      "purpose": "r121-a4-005: a SIGKILL expiry, a -k escalation and a command that kills itself give 137 to the calling shell, which goes on.",
+      "requires": [
+        "timeout",
+        "sleep"
+      ],
+      "script": "for a in '-s KILL 0.2' '-k 0.2 0.2'; do\n  rc=0; { timeout $a \"$BASH\" -c 'trap \"\" TERM; sleep 4; :' || rc=$?; } 2>/dev/null; echo \"$a rc=$rc\"\ndone\nrc=0; { timeout 4 \"$BASH\" -c 'kill -KILL $$' || rc=$?; } 2>/dev/null; echo \"self rc=$rc\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-standalone-dies-by-signal",
+      "kind": "contract",
+      "purpose": "r121-a4-005: run as the /bin/timeout wrapper runs it (a shell of its own, marked by an unexported BASHOS_SHIM_COMMAND), timeout dies by SIGKILL where GNU timeout does, so the parent shell reports Killed; --foreground, a TERM expiry and a plain exit 137 stay exits.",
+      "script": "probe() {\n  local rc=0 how=exit\n  { \"$BASH\" --noprofile --norc -c 'BASHOS_SHIM_COMMAND=timeout=timeout; timeout \"$@\"; exit $?' timeout \"$@\" || rc=$?; } 2>err\n  if [[ $(<err) == *Killed* ]]; then how=signal; fi\n  echo \"$rc $how\"\n}\nprobe -s KILL 0.2 sleep 4\nprobe -k 0.2 0.2 \"$BASH\" -c 'trap \"\" TERM; sleep 4; :'\nprobe 4 \"$BASH\" -c 'kill -KILL $$'\nprobe -f -s KILL 0.2 sleep 4\nprobe 0.2 sleep 4\nprobe 4 \"$BASH\" -c 'exit 137'\n",
+      "expected_status": 0,
+      "stdout": "137 signal\n137 signal\n137 signal\n137 exit\n124 exit\n137 exit\n",
       "stderr": "empty"
     }
   ]

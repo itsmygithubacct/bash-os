@@ -95,5 +95,49 @@ else
   no "tail -F stdin got [$got]"
 fi
 
+# r92-a3-002: counts of 2^31 and more are valid for -c/-n in both forms;
+# values too large to represent saturate ("everything" / "nothing").
+printf '0123456789\n' > "$d/s"
+got=$("$BX" -c 'PATH=; cd "$1" || exit
+  for a in "-c +2147483648" "-n +4294967296" "-c 2147483648" "-n 4294967297" \
+           "-c +99999999999999999999999" "-n 99999999999999999999999" "-n 3E" "-c +1T"; do
+    printf "[%s]" "$(tail $a s 2>&1)$?"
+  done
+  printf "[%s]" "$(cat s | tail -c 2147483648)" "$(cat s | tail -n 4294967297)"' _ "$d")
+if [[ $got == '[0][0][01234567890][01234567890][0][01234567890][01234567890][0][0123456789][0123456789]' ]]; then
+  ok "r92-a3-002 counts >= 2^31 and saturated huge counts"
+else
+  no "r92-a3-002 large counts got [$got]"
+fi
+# Data past 3 GiB in a sparse file (truncate makes holes; nothing is written).
+if truncate -s 3G "$d/img" 2>/dev/null; then
+  printf 'PAYLOAD\n' >> "$d/img"
+  got=$(/usr/bin/timeout 20 "$BX" -c 'PATH=; tail -c +3221225473 "$1"; tail -c 8 "$1"' _ "$d/img" 2>&1)
+  rm -f "$d/img"
+  if [[ $got == $'PAYLOAD\nPAYLOAD' ]]; then
+    ok "r92-a3-002 tail -c +3221225473 on a 3 GiB sparse file"
+  else
+    no "r92-a3-002 sparse file got [$got]"
+  fi
+fi
+
+# r92-a3-004: -f on several files prints a header only when the output
+# switches files, and -n 0 -f still prints the initial (empty) headers.
+got=$(/usr/bin/timeout 20 "$BX" -c 'PATH=; cd "$1" || exit
+  nap(){ read -t "$1" <> <(:) || :; }
+  echo a > f1; echo b > f2
+  tail -f -s 0.2 f1 f2 > o1 & p=$!; nap 0.6; echo c >> f2; nap 0.5; echo d >> f2; nap 0.5
+  echo e >> f1; nap 0.6; kill $p; wait $p
+  echo a > g1; echo b > g2
+  tail -n 0 -f -s 0.2 g1 g2 > o2 & p=$!; nap 0.6; echo x >> g1; nap 0.5; echo y >> g1; nap 0.6
+  kill $p; wait $p
+  printf "%s|" "$(< o1)" "$(< o2)"' _ "$d" 2>/dev/null)
+want=$'==> f1 <==\na\n\n==> f2 <==\nb\nc\nd\n\n==> f1 <==\ne|==> g1 <==\n\n==> g2 <==\n\n==> g1 <==\nx\ny|'
+if [[ $got == "$want" ]]; then
+  ok "r92-a3-004 follow headers only on a file switch, -n 0 keeps initial headers"
+else
+  no "r92-a3-004 follow headers got [$got]"
+fi
+
 echo "tail-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

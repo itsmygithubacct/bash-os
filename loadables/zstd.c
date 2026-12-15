@@ -15,7 +15,8 @@
  * is kept unless --rm; an existing target is not overwritten without -f;
  * FILE.zst is the target of FILE and FILE that of FILE.zst; "-" is stdin to
  * stdout; -c writes to stdout; -o names the target of a single input; the
- * target gets the source's mode and mtime. Exit 0, or 1 if any file failed.
+ * target gets the source's mode and mtime. Exit 0, or 1 if any file failed;
+ * 11 or 31 for the errors zstd(1) stops on.
  *
  * Copyright (c) 2026 bash_linux contributors
  * MIT License — full text in the repository's LICENSE file.
@@ -97,6 +98,13 @@ static struct { ZSTD_cParameter p; int v; } zs_cpar[16];
 static int zs_ncpar;
 static unsigned zs_cwlog;           /* the window log asked for, or 0 */
 static int zs_no_dictid;            /* --no-dictID: frames omit the dictionary ID */
+/* zstd's display level: 2 by default, -q lowers it and -v raises it. An
+   error zstd exits on ("zstd: error N : ...") is shown from level 1. */
+static int zs_display = 2;
+/* The completion summary (r99-a6-015): the bytes zs_stream last read and
+   wrote, the run's totals, and how many inputs the run has. */
+static unsigned long long zs_last_in, zs_last_out, zs_tot_in, zs_tot_out;
+static int zs_tot_files, zs_nfiles;
 
 /* The window size a zstd frame header declares, as ZSTD_getFrameHeader
    reports it; 0 when H (N bytes) is not a whole zstd frame header. */
@@ -370,6 +378,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
   ZSTD_CStream *cs = NULL; zs_dstream *ds = NULL;
   size_t r = 1, pending = 0;
   int rc = -1, eof = 0, frame_start = 1, raw = 0;
+  unsigned long long consumed = 0, produced = 0;
   unsigned char hdr[18]; size_t hdr_len = 0; int hdr_want = decompress;
   in = malloc (ZS_CHUNK); out = malloc (ZS_CHUNK);
   if (!in || !out) goto nomem;
@@ -427,7 +436,6 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
         r = zs.CCtx_loadDictionary (cs, zs_dict, zs_dict_size);
     }
   if (zs.isError (r)) goto liberr;
-  unsigned long long consumed = 0;
   r = 1;                              /* Empty compressed input is incomplete. */
   for (;;)
     {
@@ -461,6 +469,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
           if (raw)
             {
               if (zs_write_all (output, in + ib.pos, ib.size - ib.pos, target) < 0) goto done;
+              produced += ib.size - ib.pos;
               break;
             }
           if (hdr_want)
@@ -474,6 +483,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
           r = decompress ? zs.decompressStream (ds, &ob, &ib) : zs.compressStream (cs, &ob, &ib);
           if (zs.isError (r)) goto liberr;
           if (zs_write_all (output, out, ob.pos, target) < 0) goto done;
+          produced += ob.pos;
           if (decompress && r == 0) { frame_start = 1; hdr_want = 1; hdr_len = 0; }
           if (ib.pos == ib.size && (!decompress || ob.pos < ob.size || r == 0)) break;
           if (ib.pos == before && ob.pos == 0)
@@ -483,8 +493,13 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
             }
         }
     }
+  /* zstd stops with its error 11 when the input is not the size the frame
+     header promised (--stream-size, or a file that changed) (r99-a6-007). */
   if (!decompress && pledged >= 0 && consumed != (unsigned long long) pledged)
-    { builtin_error ("%s: input size differs from pledged size", src); goto done; }
+    {
+      if (zs_display >= 1) fprintf (stderr, "zstd: error 11 : Src size is incorrect \n");
+      rc = -11; goto done;
+    }
   if (decompress)
     {
       if (!raw && r != 0) { builtin_error ("%s: truncated input, the last frame is incomplete", src); goto done; }
@@ -496,6 +511,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
         r = zs.endStream (cs, &ob);
         if (zs.isError (r)) goto liberr;
         if (zs_write_all (output, out, ob.pos, target) < 0) goto done;
+        produced += ob.pos;
         if (r && ob.pos == 0) { builtin_error ("%s: encoder made no progress", src); goto done; }
       }
     while (r);
@@ -526,9 +542,16 @@ liberr:
     }
   else if (strcmp (zs.getErrorName (r), "Unknown frame descriptor") == 0)
     builtin_error ("%s: unsupported format", strcmp (src, "-") ? src : "/*stdin*\\");
+  else if (!decompress)
+    {
+      /* A compression error ends zstd with its error 11 (r99-a6-007). */
+      if (zs_display >= 1) fprintf (stderr, "zstd: error 11 : %s \n", zs.getErrorName (r));
+      rc = -11;
+    }
   else
     builtin_error ("%s: %s", src, zs.getErrorName (r));
 done:
+  zs_last_in = consumed; zs_last_out = produced;
   if (ds) zs.freeDStream (ds);
   if (cs) zs.freeCStream (cs);
   free (in); free (out);
@@ -541,6 +564,82 @@ static WORD_LIST *zs_operands;
 /* pass_through: 1 or 0 for --[no-]pass-through, -1 for zstd's default
    (on for -dcf to standard output). */
 struct zs_opts { int level, decompress, to_stdout, force, remove, quiet, no_content_size, check, test, recursive, exclude_compressed, pass_through; const char *outname, *output_dir; long long stream_size; };
+
+/* A size as zstd 1.5.7 shows it: in the largest binary unit it reaches,
+   to three significant digits ("131 KiB", "47.7 KiB", "1.90 MiB",
+   "1.000 KiB"), or in whole bytes from -vv up (r99-a6-016). UNIT starts
+   with its space. */
+static void
+zs_human (unsigned long long n, int *prec, double *v, const char **unit)
+{
+  static const char *units[] = { " B", " KiB", " MiB", " GiB", " TiB", " PiB", " EiB" };
+  int u = 0; double x;
+  if (zs_display > 3)
+    {
+      /* Above 2^53 a double no longer holds every byte count. */
+      if (n >= 1ULL << 53) { *v = (double) n / (double) (1ULL << 20); *unit = units[2]; *prec = 2; }
+      else { *v = (double) n; *unit = units[0]; *prec = 0; }
+      return;
+    }
+  while (u < 6 && n >= (1ULL << (10 * (u + 1)))) u++;
+  x = (double) n / (double) (1ULL << (10 * u));
+  *unit = units[u]; *v = x;
+  *prec = x >= 100 || (unsigned long long) x == n ? 0 : x >= 10 ? 1 : x > 1 ? 2 : 3;
+}
+
+/* The line zstd 1.5.7 prints on stderr for each input it finishes, from
+   display level 2 when the run has one input and from -v with several:
+   "f                    : 43.36%   (  47.7 KiB =>   20.7 KiB, f.zst) " or
+   "f.zst               : 48894 bytes ". The totals are kept for
+   zs_summary_total (r99-a6-015). */
+static void
+zs_summary_one (const char *src, int decompress, const char *dst)
+{
+  int pi, po; double vi, vo; const char *ui, *uo;
+  zs_tot_in += zs_last_in; zs_tot_out += zs_last_out; zs_tot_files++;
+  if (zs_display < 2 || (zs_nfiles > 1 && zs_display < 3)) return;
+  if (!strcmp (src, "-")) src = "/*stdin*\\";
+  if (decompress) { fprintf (stderr, "%-20s: %llu bytes \n", src, zs_last_out); return; }
+  zs_human (zs_last_in, &pi, &vi, &ui);
+  zs_human (zs_last_out, &po, &vo, &uo);
+  if (!zs_last_in)
+    fprintf (stderr, "%-20s :  (%6.*f%s => %6.*f%s, %s) \n", src, pi, vi, ui, po, vo, uo, dst);
+  else
+    fprintf (stderr, "%-20s :%6.2f%%   (%6.*f%s => %6.*f%s, %s) \n", src,
+             (double) zs_last_out / (double) zs_last_in * 100, pi, vi, ui, po, vo, uo, dst);
+}
+
+/* With several inputs, one line for them all at the end, from level 2. */
+static void
+zs_summary_total (int decompress)
+{
+  int pi, po; double vi, vo; const char *ui, *uo;
+  if (zs_nfiles <= 1 || zs_tot_files < 1 || zs_display < 2) return;
+  if (decompress)
+    {
+      fprintf (stderr, "%d files decompressed : %6llu bytes total \n", zs_tot_files, zs_tot_out);
+      return;
+    }
+  zs_human (zs_tot_in, &pi, &vi, &ui);
+  zs_human (zs_tot_out, &po, &vo, &uo);
+  fprintf (stderr, "%3d files compressed : %.2f%% (%6.*f%4s => %6.*f%4s)\n", zs_tot_files,
+           (double) zs_tot_out / (double) (zs_tot_in + !zs_tot_in) * 100, pi, vi, ui, po, vo, uo);
+}
+
+/* zstd 1.5.7 reads a regular file or a FIFO (a process substitution is
+   one) and skips anything else, a device such as /dev/null included, with
+   its message at display level 1 (r99-a6-017). Returns 1 when SRC is
+   skipped; a name that cannot be found is left to open's message. */
+static int
+zs_not_regular (const char *src)
+{
+  struct stat st;
+  if (stat (src, &st) < 0 || S_ISREG (st.st_mode) || S_ISFIFO (st.st_mode)) return 0;
+  if (zs_display >= 1)
+    fprintf (stderr, "zstd: %s is %s -- ignored \n", src,
+             S_ISDIR (st.st_mode) ? "a directory" : "not a regular file");
+  return 1;
+}
 
 /* Compress or decompress one input to its target. Returns 0 or -1. */
 static int
@@ -590,6 +689,7 @@ zs_one (const char *src, const struct zs_opts *o)
       if (strcmp (target, src) == 0) { builtin_error ("%s: target is the source", src); return -1; }
     }
 
+  if (!from_stdin && zs_not_regular (src)) return -1;
   in_fd = from_stdin ? 0 : open (src, O_RDONLY);
   if (in_fd < 0)
     {
@@ -620,12 +720,13 @@ zs_one (const char *src, const struct zs_opts *o)
   /* -t decodes and discards (x3-034). */
   if (o->test && (sink = open ("/dev/null", O_WRONLY)) < 0)
     { builtin_error ("/dev/null: %s", strerror (errno)); goto out; }
-  if (zs_stream (in_fd, o->test ? sink : to_stdout ? 1 : out_fd, o->decompress || o->test, o->level,
-                 !o->test && (o->pass_through >= 0 ? o->pass_through
-                              : o->force && (o->to_stdout || (from_stdin && !o->outname))),
-                 o->no_content_size, o->check,
-                 !from_stdin && S_ISREG (st.st_mode) ? (long long) st.st_size : o->stream_size,
-                 src, to_stdout ? "stdout" : target) < 0) goto out;
+  /* -11: zstd's error 11, which ends the run (r99-a6-007). */
+  if ((n = zs_stream (in_fd, o->test ? sink : to_stdout ? 1 : out_fd, o->decompress || o->test, o->level,
+                      !o->test && (o->pass_through >= 0 ? o->pass_through
+                                   : o->force && (o->to_stdout || (from_stdin && !o->outname))),
+                      o->no_content_size, o->check,
+                      !from_stdin && S_ISREG (st.st_mode) ? (long long) st.st_size : o->stream_size,
+                      src, to_stdout ? "stdout" : target)) < 0) { rc = n; goto out; }
   /* Close input before publication/removal so delayed input errors also keep
      the old destination and source. Never close the shell's stdin. */
   if (!from_stdin)
@@ -672,6 +773,7 @@ zs_one (const char *src, const struct zs_opts *o)
         { builtin_error ("%s: source changed; not removed", src); goto out; }
       if (unlink (src) < 0) { builtin_error ("%s: not removed: %s", src, strerror (errno)); goto out; }
     }
+  zs_summary_one (src, o->decompress || o->test, to_stdout ? "/*stdout*\\" : target);
   rc = 0;
 out:
   if (sink >= 0) close (sink);
@@ -684,17 +786,6 @@ out:
 /* ---- -l: frame summary, in zstd's table (x3-034) ---- */
 struct zs_info { unsigned frames, skips; unsigned long long csize, dsize, window; int dknown, check;
                  unsigned dict_id, sum; };
-
-static void
-zs_human (unsigned long long n, int *prec, double *v, const char **unit)
-{
-  static const char *units[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB" };
-  int u = 0; double x = (double) n;
-  while (u < 6 && n >= (1ULL << (10 * (u + 1)))) u++;
-  x = (double) n / (double) (1ULL << (10 * u));
-  *unit = units[u]; *v = x;
-  *prec = u == 0 || x >= 100 ? 0 : x >= 10 ? 1 : 2;
-}
 
 static void
 zs_list_row (const struct zs_info *i, const char *name, int files)
@@ -784,15 +875,20 @@ done:
   return rc;
 }
 
-/* -lv's sizes: "1.85 KiB (1892 B)". */
+/* -lv's sizes: "1.85 KiB (1892 B)", "131 KiB (134021 B)". */
 static void
 zs_size_line (const char *label, unsigned long long n)
 {
-  static const char *units[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB" };
-  int u = 0;
-  while (u < 6 && n >= (1ULL << (10 * (u + 1)))) u++;
-  if (u) printf ("%s: %.2f %s (%llu B)\n", label, (double) n / (double) (1ULL << (10 * u)), units[u], n);
-  else printf ("%s: %llu B (%llu B)\n", label, n, n);
+  int p; double v; const char *u;
+  zs_human (n, &p, &v, &u);
+  printf ("%s: %.*f%s (%llu B)\n", label, p, v, u, n);
+}
+
+/* zstd's banner on stderr, from -v (display level 3) up. */
+static void
+zs_welcome (void)
+{
+  fprintf (stderr, "*** Zstandard CLI (%d-bit) v%s, by Yann Collet ***\n", (int) (sizeof (void *) * 8), ZSTD_VERSION_STRING);
 }
 
 static int
@@ -803,7 +899,7 @@ zs_list (WORD_LIST *l, int verbose)
   if (!l) { builtin_error ("No files given"); return EXECUTION_FAILURE; }
   if (verbose)
     {
-      fprintf (stderr, "*** Zstandard CLI (%d-bit) v%s, by Yann Collet ***\n", (int) (sizeof (void *) * 8), ZSTD_VERSION_STRING);
+      zs_welcome ();
       for (; l; l = l->next)
         {
           if (zs_list_one (l->word->word, &i) < 0) { status = EXECUTION_FAILURE; continue; }
@@ -838,26 +934,31 @@ zs_list (WORD_LIST *l, int verbose)
 }
 
 /* -r: the files below DIR; compression skips .zst names, decompression
-   takes only them (x3-056). */
+   takes only them (x3-056). With COUNT, they are only counted, quietly,
+   for the completion summary (r99-a6-015). */
 static int
-zs_walk (const char *dir, const struct zs_opts *o)
+zs_walk (const char *dir, const struct zs_opts *o, int *count)
 {
   DIR *d = opendir (dir); struct dirent *e; int rc = 0;
-  if (!d) { builtin_error ("%s: %s", dir, strerror (errno)); return -1; }
+  if (!d) { if (!count) builtin_error ("%s: %s", dir, strerror (errno)); return -1; }
   while ((e = readdir (d)) != NULL)
     {
       char path[PATH_MAX]; struct stat st; size_t l;
       if (!strcmp (e->d_name, ".") || !strcmp (e->d_name, "..")) continue;
       if (snprintf (path, sizeof path, "%s/%s", dir, e->d_name) >= (int) sizeof path)
-        { builtin_error ("%s/%s: name too long", dir, e->d_name); rc = -1; continue; }
-      if (lstat (path, &st) < 0) { builtin_error ("%s: %s", path, strerror (errno)); rc = -1; continue; }
-      if (S_ISDIR (st.st_mode)) { if (zs_walk (path, o) < 0) rc = -1; continue; }
-      if (!S_ISREG (st.st_mode)) continue;
-      l = strlen (path);
-      int packed = (l > 4 && !strcmp (path + l - 4, ".zst"))
-                   || ((o->decompress || o->test) && l > 5 && !strcmp (path + l - 5, ".tzst"));
-      if (packed != (o->decompress || o->test)) continue;
-      if (zs_one (path, o) < 0) rc = -1;
+        { if (!count) { builtin_error ("%s/%s: name too long", dir, e->d_name); rc = -1; } continue; }
+      if (lstat (path, &st) < 0) { if (!count) { builtin_error ("%s: %s", path, strerror (errno)); rc = -1; } continue; }
+      int r = 0;
+      if (S_ISDIR (st.st_mode)) r = zs_walk (path, o, count);
+      else if (S_ISREG (st.st_mode))
+        {
+          l = strlen (path);
+          int packed = (l > 4 && !strcmp (path + l - 4, ".zst"))
+                       || ((o->decompress || o->test) && l > 5 && !strcmp (path + l - 5, ".tzst"));
+          if (packed == (o->decompress || o->test)) { if (count) ++*count; else r = zs_one (path, o); }
+        }
+      if (r == -11) { rc = r; break; }    /* zstd's error 11 ends the run */
+      if (r < 0) rc = -1;
     }
   closedir (d);
   return rc;
@@ -868,7 +969,7 @@ zs_operand (const char *src, const struct zs_opts *o)
 {
   struct stat st;
   if (o->recursive && strcmp (src, "-") && stat (src, &st) == 0 && S_ISDIR (st.st_mode))
-    return zs_walk (src, o);
+    return zs_walk (src, o, NULL);
   return zs_one (src, o);
 }
 
@@ -926,6 +1027,48 @@ zs_show_cparams (const char *name, int level, size_t dict_size)
            (unsigned) cp.strategy);
 }
 
+/* -o or -D as the last word: zstd's message and status, before anything
+   is read or written (r99-a6-008). */
+static int
+zs_missing_argument (void)
+{
+  fprintf (stderr, "error: missing command argument \n");
+  return EXECUTION_FAILURE;
+}
+
+/* -T/-B take an optional count in the same word: digits, then K or M, then
+   an optional i and B. The next word is never the count, so -9T2c is a
+   count of 2 followed by -c, and -Tc is -c with the default count. */
+static char *
+zs_skip_count (char *p)
+{
+  while (*p >= '0' && *p <= '9') p++;
+  if (*p == 'K' || *p == 'M')
+    {
+      p++;
+      if (*p == 'i') p++;
+      if (*p == 'B') p++;
+    }
+  return p;
+}
+
+/* -V/--version, as zstd 1.5. Display level starts at 2: below that (-q)
+   only the number is printed; -v (3 or more) adds the formats line.
+   The caller exits as soon as -V is seen, so a later -q is not applied. */
+static int
+zs_show_version (int display)
+{
+  if (display < 2)
+    {
+      puts ("1.5.7");
+      return EXECUTION_SUCCESS;
+    }
+  puts ("*** Zstandard CLI (64-bit) v1.5.7, by Yann Collet ***");
+  if (display >= 3)
+    puts ("*** supports: zstd, zstd legacy v0.5+, gzip, lz4, lzma, xz ");
+  return EXECUTION_SUCCESS;
+}
+
 /* The work, shared with zstdcat. */
 int
 bashos_zstd_run (WORD_LIST *list, int cat_mode)
@@ -933,9 +1076,14 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
   struct zs_opts o = { .level = ZS_DEFAULT_LEVEL, .decompress = cat_mode, .to_stdout = cat_mode,
                        .force = cat_mode, .check = 1, .stream_size = -1, .pass_through = -1 };
   WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0, show_cparams = 0;
+  /* zstd's default display level. -q lowers it, -v raises it; -V reads it
+     and returns (r86-a3-001). */
+  int display = 2;
   const char *dict_file = NULL; size_t maxdict = 112640; unsigned long_log = 0;
   zs_dict = NULL; zs_dict_size = 0; zs_prefix = 0; zs_memlimit = 0;
   zs_ldm = 0; zs_ldm_log = 0; zs_ncpar = 0; zs_cwlog = 0; zs_no_dictid = 0;
+  zs_display = 2;
+  zs_tot_in = zs_tot_out = 0; zs_tot_files = 0; zs_nfiles = 0;
   /* ZSTD_CLEVEL: the default level, below the command line's. */
   const char *env_level = cat_mode ? NULL : getenv ("ZSTD_CLEVEL");
   if (env_level && *env_level)
@@ -957,7 +1105,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (strcmp (w, "--stdout") == 0) { o.to_stdout = 1; continue; }
       if (strcmp (w, "--decompress") == 0 || strcmp (w, "--uncompress") == 0) { o.decompress = 1; continue; }
       if (strcmp (w, "--compress") == 0) { o.decompress = 0; continue; }
-      if (strcmp (w, "--quiet") == 0) { o.quiet = 1; continue; }
+      if (strcmp (w, "--quiet") == 0) { o.quiet = 1; display--; continue; }
       if (strcmp (w, "--no-content-size") == 0) { o.no_content_size = 1; continue; }
       if (strcmp (w, "--content-size") == 0) { o.no_content_size = 0; continue; }
       if (strcmp (w, "--check") == 0) { o.check = 1; continue; }
@@ -1031,7 +1179,10 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           if (e) return e == -11 ? 11 : EXECUTION_FAILURE;
           continue;
         }
-      if (strcmp (w, "--verbose") == 0) { verbose++; continue; }
+      if (strcmp (w, "--verbose") == 0) { verbose++; display++; continue; }
+      /* -V/--version with other options, then exit (r86-a3-001). zstdcat
+         is not the version command. --version=anything is not this option. */
+      if (!cat_mode && strcmp (w, "--version") == 0) return zs_show_version (display);
       if (strcmp (w, "--train") == 0) { train = 1; continue; }
       if (strncmp (w, "--maxdict=", 10) == 0)
         {
@@ -1052,15 +1203,11 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
         }
       if (strncmp (w, "--output=", 9) == 0) { o.outname = w + 9; o.to_stdout = 0; continue; }
       if (w[1] == '-') { builtin_error ("%s: invalid option", w); builtin_usage (); return EX_USAGE; }
-      if (w[1] >= '0' && w[1] <= '9')
-        {
-          char *end; long lv = strtol (w + 1, &end, 10);
-          /* A level above the maximum is lowered to it below, with a
-             warning, as zstd does (r80-a3-005). Level 0 is libzstd's
-             default level, 3, as with zstd -0 (r81-a3-001). */
-          if (*end) { builtin_error ("%s: compression level must be 1..19, or up to 22 with --ultra", w); return EX_USAGE; }
-          o.level = lv > 23 ? 23 : (int) lv; continue;
-        }
+      /* A leading number is a compression level, and the letters after it
+         are more short options: -19c is -19 -c, as gzip and zstd 1.5 do
+         (r86-a3-002). The same parse handles a level later in the word
+         (-c19). A level above the maximum is lowered below, with a warning
+         (r80-a3-005). Level 0 is libzstd's default, 3 (r81-a3-001). */
       for (p = w + 1; *p && !done; p++)
         switch (*p)
           {
@@ -1069,12 +1216,30 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           case 'c': o.to_stdout = 1; break;
           case 'f': o.force = 1; break;
           case 'k': o.remove = 0; break;
-          case 'q': o.quiet = 1; break;
-          case 'v': verbose++; break;
+          case 'q': o.quiet = 1; display--; break;
+          case 'v': verbose++; display++; break;
+          case 'V':
+            if (cat_mode) { builtin_error ("-%c: invalid option", *p); builtin_usage (); return EX_USAGE; }
+            return zs_show_version (display);
+          case '0': case '1': case '2': case '3': case '4':
+          case '5': case '6': case '7': case '8': case '9':
+            {
+              char *end; long lv = strtol (p, &end, 10);
+              if (end == p) { builtin_error ("-%c: invalid option", *p); builtin_usage (); return EX_USAGE; }
+              o.level = lv > 23 ? 23 : (int) lv;
+              p = end - 1;
+              break;
+            }
+          case 'T':
+          case 'B':
+            /* This build compresses on one thread. The count is accepted
+               so -9T2c and -19T0 parse (r86-a3-002). */
+            p = zs_skip_count (p + 1) - 1;
+            break;
           case 'D':
             if (p[1]) dict_file = p + 1;
             else if (l->next) { l = l->next; dict_file = l->word->word; }
-            else { builtin_error ("-D: option requires an argument"); builtin_usage (); return EX_USAGE; }
+            else return zs_missing_argument ();
             zs_prefix = 0; done = 1; break;
           case 't': o.test = 1; break;
           case 'l': list_mode = 1; break;
@@ -1086,7 +1251,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           case 'o':
             if (p[1]) o.outname = p + 1;
             else if (l->next) { l = l->next; o.outname = l->word->word; }
-            else { builtin_error ("-o: option requires an argument"); builtin_usage (); return EX_USAGE; }
+            else return zs_missing_argument ();
             o.to_stdout = 0;
             done = 1; break;
           default: builtin_error ("-%c: invalid option", *p); builtin_usage (); return EX_USAGE;
@@ -1122,7 +1287,25 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       if (!k) return EXECUTION_FAILURE;
       l = zs_operands;
     }
+  zs_display = display;
   for (WORD_LIST *m = l; m; m = m->next) nfiles++;
+  /* The inputs the completion summary counts: -r counts the files it
+     will take below each directory operand (r99-a6-015). */
+  zs_nfiles = nfiles ? 0 : 1;
+  for (WORD_LIST *m = l; m; m = m->next)
+    {
+      struct stat ws; int c = 0;
+      if (o.recursive && strcmp (m->word->word, "-") && stat (m->word->word, &ws) == 0 && S_ISDIR (ws.st_mode))
+        { zs_walk (m->word->word, &o, &c); zs_nfiles += c; }
+      else zs_nfiles++;
+    }
+  /* As zstd, display level 2 drops to 1 when the output is standard
+     output, so -c and a pipe print no summary unless -v (r99-a6-015). */
+  if (!list_mode && !train && !o.test && zs_display == 2
+      && (o.to_stdout || (o.outname && !strcmp (o.outname, "-"))
+          || (!o.outname && (nfiles == 0 || (nfiles == 1 && !strcmp (l->word->word, "-"))))))
+    zs_display = 1;
+  if (display >= 3 && !list_mode) zs_welcome ();
   /* As zstd: above 19 without --ultra, or above 22 with it, is lowered
      to that maximum with a warning. */
   if (o.level > (ultra ? 22 : 19))
@@ -1176,6 +1359,15 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
     }
   if (dict_file)
     {
+      /* A dictionary (or --patch-from reference) that cannot be found is
+         zstd's error 31, before any input is read (r99-a6-007). */
+      struct stat ds;
+      if (stat (dict_file, &ds) < 0)
+        {
+          if (zs_display >= 1)
+            fprintf (stderr, "zstd: error 31 : Stat failed on dictionary file %s: %s \n", dict_file, strerror (errno));
+          return 31;
+        }
       if (!(zs_prefix ? zs.CCtx_refPrefix && zs.DCtx_refPrefix : zs.CCtx_loadDictionary && zs.DCtx_loadDictionary))
         { builtin_error ("%s: dictionaries are not in this zstd library", dict_file); return EXECUTION_FAILURE; }
       if (zs_slurp (dict_file, &zs_dict, &zs_dict_size) < 0) return EXECUTION_FAILURE;
@@ -1194,23 +1386,34 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       for (; l; l = l->next)
         {
           const char *src = l->word->word; int stdin_src = !strcmp (src, "-");
+          if (!stdin_src && zs_not_regular (src)) { status = EXECUTION_FAILURE; continue; }
           int in = stdin_src ? 0 : open (src, O_RDONLY); struct stat st;
           if (in < 0) { builtin_error ("can't stat %s : %s -- ignored", src, strerror (errno)); status = EXECUTION_FAILURE; continue; }
           if (fstat (in, &st) < 0 || S_ISDIR (st.st_mode))
             { builtin_error ("%s: is a directory", src); status = EXECUTION_FAILURE; if (!stdin_src) close (in); continue; }
-          if (zs_stream (in, out, o.decompress, o.level, o.decompress && o.pass_through > 0, o.no_content_size, o.check,
-                         !stdin_src && S_ISREG (st.st_mode) && !o.decompress ? (long long) st.st_size : -1, src, o.outname) < 0)
-            status = EXECUTION_FAILURE;
+          int r = zs_stream (in, out, o.decompress, o.level, o.decompress && o.pass_through > 0, o.no_content_size, o.check,
+                             o.decompress ? -1 : !stdin_src && S_ISREG (st.st_mode) ? (long long) st.st_size : o.stream_size,
+                             src, o.outname);
           if (!stdin_src) close (in);
+          if (r == -11) { status = 11; break; }
+          if (r < 0) status = EXECUTION_FAILURE;
+          else zs_summary_one (src, o.decompress, o.outname);
         }
-      if (close (out) < 0) { builtin_error ("%s: %s", o.outname, strerror (errno)); status = EXECUTION_FAILURE; }
+      /* A close error after error 11 still ends with 11, as the run did. */
+      if (close (out) < 0) { builtin_error ("%s: %s", o.outname, strerror (errno)); if (status != 11) status = EXECUTION_FAILURE; }
+      if (status != 11) zs_summary_total (o.decompress);
       free (zs_dict); zs_dict = NULL;
       return status;
     }
 
-  if (nfiles == 0 && zs_one ("-", &o) < 0) status = EXECUTION_FAILURE;
-  for (; l; l = l->next)
-    if (zs_operand (l->word->word, &o) < 0) status = EXECUTION_FAILURE;
+  {
+    int r = nfiles == 0 ? zs_one ("-", &o) : 0;
+    for (; r != -11 && l; l = l->next)
+      if ((r = zs_operand (l->word->word, &o)) < 0 && r != -11) status = EXECUTION_FAILURE;
+    if (r == -11) status = 11;           /* zstd's error 11 ends the run */
+    else if (r < 0) status = EXECUTION_FAILURE;
+    if (r != -11) zs_summary_total (o.decompress || o.test);
+  }
   if (fflush (stdout) == EOF) status = EXECUTION_FAILURE;
   free (zs_dict); zs_dict = NULL;
   return status;
@@ -1219,12 +1422,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
 int
 zstd_builtin (WORD_LIST *list)
 {
-    /* --version as Debian's zstd has it (guest pass 38, G230). */
-    if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-V")))
-      {
-        puts ("*** Zstandard CLI (64-bit) v1.5.7, by Yann Collet ***");
-        return EXECUTION_SUCCESS;
-      }
+  /* -V/--version, including with other options, is handled in the
+     option loop (r86-a3-001). A lone -V is that same path. */
   return bashos_zstd_run (list, 0);
 }
 
@@ -1238,7 +1437,8 @@ char *zstd_doc[] = {
   "mode and modification time. \"-\" reads stdin and writes stdout.",
   "With no FILE, read standard input. -dcf passes unrecognized input through.",
   "",
-  "  -1 .. -19    compression level (default 3; -0 is the default too)",
+  "  -1 .. -19    compression level (default 3; -0 is the default too).",
+  "               Other short options may follow in the same word (-19c).",
   "  -d           decompress",
   "  -c           write to standard output, keep the source",
   "  -o OUT       name the target; with several inputs and -f, all go into OUT",
@@ -1248,7 +1448,11 @@ char *zstd_doc[] = {
   "  -lv          per-file details: frames, window, sizes, checksum",
   "  -f           overwrite an existing target",
   "  -k, --rm     keep (the default) or remove the source after success",
-  "  -q, -v       accepted; nothing is printed but errors",
+  "  -q, -v       quieter or more verbose. Each finished file is reported",
+  "               on stderr (one total for several; with -c only with -v);",
+  "               -q prints only errors",
+  "  -V, --version  print the version and exit. -qV prints 1.5.7;",
+  "               -vV also lists supported formats. Later arguments are ignored.",
   "  --fast[=N]   a faster, negative level (-N); --ultra allows -20..-22,",
   "               which are otherwise lowered to 19 with a warning",
   "ZSTD_CLEVEL in the environment sets the default level.",
@@ -1270,7 +1474,8 @@ char *zstd_doc[] = {
   "Streams use bounded memory; decoder windows are limited to 128 MiB",
   "unless -M or --long raises the limit.",
   "Named output is published atomically after successful completion.",
-  "Exit status: 0, or 1 if any file failed.",
+  "Exit status: 0, or 1 if any file failed; 11 on a compression error such",
+  "as a --stream-size mismatch, 31 when the dictionary is missing.",
   (char *)NULL
 };
 

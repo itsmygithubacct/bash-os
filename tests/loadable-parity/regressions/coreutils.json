@@ -772,6 +772,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 5
+    },
+    {
+      "id": "r114-install-repeated-target",
+      "kind": "parity",
+      "purpose": "Keep the first installed file on a target collision and allow numbered backups.",
+      "script": "BASHOS_SHIM_COMMAND=install=install\ncu() { if [[ $(type -t coreutils) == builtin ]]; then coreutils \"$@\"; else \"$@\"; fi; }\nmkdir a b out numbered\necho first >a/f; echo second >b/f; echo other >b/g\ncu install -t out a/f b/f b/g || echo rc=$?\ncat out/f out/g\ncu install --backup=numbered a/f b/f numbered\ncat numbered/f numbered/f.~1~\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "install"
+      ]
     }
   ]
 }

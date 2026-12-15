@@ -1,0 +1,15 @@
+--- builtins/printf.def
++++ builtins/printf.def
+@@ -1561,7 +1561,11 @@
+   slen = strlen (arg+1);
+   wc = 0;
+   mblength = mbrtowc (&wc, arg+1, slen, &state);
+-  if (MB_INVALIDCH (mblength) == 0)
++  /* bash-os: in a single-byte locale (C, POSIX) the value is the byte.
++     musl's C locale decodes bytes 0x80..0xFF to U+DF80..U+DFFF, which is
++     not the value in the codeset (r94-a1-003). */
++  if (MB_INVALIDCH (mblength) == 0 && MB_CUR_MAX > 1 &&
++      (wc < 0xDF80 || wc > 0xDFFF))
+     ch = wc;		/* XXX */
+   else
+ #endif

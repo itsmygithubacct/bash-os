@@ -10,7 +10,8 @@ The command now rejects malformed decimal counts, row caps, delays, and prompt
 values. Counts and row caps accept zero as unlimited/automatic. Delays accept
 1 through 3599 integer seconds, consistently in options and prompts. Negative
 PID/group targets and malformed mutation requests are rejected. Nice deltas
-accept -40 through 40. Unexpected operands fail with usage status.
+accept -40 through 40. Unexpected operands and every other argument error
+fail with status 1, as procps top exits.
 
 CPU totals exclude guest and guest_nice, already accounted for in user/nice.
 Process identity includes starttime, so PID reuse starts a fresh observation.

@@ -444,13 +444,21 @@ seq_builtin (WORD_LIST *list)
         {
           const char *name = w + 2, *eq = strchr (name, '='); size_t n = eq ? (size_t) (eq - name) : strlen (name);
           const char *val = 0;
-          if (n && strncmp ("equal-width", name, n) == 0)
+          const char *flag = n && strncmp ("equal-width", name, n) == 0 ? "equal-width"
+                             : n && strncmp ("help", name, n) == 0 ? "help"
+                             : n && strncmp ("version", name, n) == 0 ? "version" : 0;
+          if (flag)
             {
-              if (eq) { builtin_error ("option '--equal-width' doesn't allow an argument"); seq_try_help (); return EXECUTION_FAILURE; }
+              if (eq)
+                {
+                  builtin_error ("option '--%s' doesn't allow an argument", flag);
+                  seq_try_help ();
+                  return EXECUTION_FAILURE;
+                }
+              if (flag[0] == 'h') { builtin_help (); return EXECUTION_SUCCESS; }
+              if (flag[0] == 'v') { puts ("seq (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS); }
               wflag = 1; continue;
             }
-          if (n && strncmp ("help", name, n) == 0) { builtin_help (); return EXECUTION_SUCCESS; }
-          if (n && strncmp ("version", name, n) == 0) { puts ("seq (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS); }
           if (n && (strncmp ("format", name, n) == 0 || strncmp ("separator", name, n) == 0))
             {
               if (eq) val = eq + 1;

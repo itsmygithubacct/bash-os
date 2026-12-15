@@ -21,16 +21,24 @@
  *   FILE: TYPE-DESCRIPTION
  *
  * Coverage: ELF (32/64, exec/dyn), MS-DOS executable, gzip, zlib, Unix compress,
- * xz, zstd, lzop, lrzip, Snappy framed, LZFSE, ZPAQ, bzip2, zip, jar,
+ * xz, LZMA-alone, zstd, lzop, lrzip, Snappy framed, LZFSE, ZPAQ, bzip2, zip, jar,
  * 7z, tar (POSIX ustar), Debian package, Cabinet, WIM (Windows imaging), ZIM (offline-wiki container), CROMFS, Android bootimg, Android sparse image, U-Boot uImage, Chrome extension (CRX), XAR, Squashfs, cpio, cpio crc, ar archive, shell
  * script (#!/...), Python script, Perl script, JPEG, PNG, GIF, BMP,
  * TIFF, BigTIFF, PSD, PCX, XCF, JP2, JPEG XL, BPG, FLIF, Netpbm/PAM, WebP, Khronos KTX/KTX2 texture, PowerVR 3.0 texture, X11 PCF font, Sun rasterfile, DirectDraw Surface (DDS), Windows shortcut (.lnk), Windows registry hive, Zstandard dictionary, SQLite WAL, Git pack index, Group Policy registry policy, TZif timezone data, PEF executable, ALZip archive, KGB archive, VHDX disk image, NumPy array, MATLAB v5 mat-file, Vim swap file, AppleScript compiled, Java KeyStore (JKS/JCEKS), Redis RDB, ESRI Shapefile, OpenPGP public key, PDF, RIFF, AIFF/AIFF-C, AU, OGG/Opus/Vorbis, MP3, FLAC, WavPack, FLV, SWF (Shockwave Flash), MPEG, WebM, Matroska, MP4, AVIF, ISO9660,
- * SQLite3, Microsoft Access, GDBM (GNU dbm 2.x database), FITS, HDF5 (Hierarchical Data Format v5), Parquet, Avro, ORC, NetCDF, GRIB, WARC, BitTorrent, RealMedia, Doom IWAD/PWAD, Cineon, DPX, OpenPGP public/secret key, Git pack, ICO, icns, AppleSingle/AppleDouble, ICC, WOFF/WOFF2, TrueType, TrueType collection (ttcf), OpenType, age encrypted file, OpenSSH private key, CBOR data, DjVu document, Erlang BEAM, Python bytecode, Java class, Java serialization, Mach-O, Mach-O universal/fat binary,
+ * SQLite3, Microsoft Access, GDBM (GNU dbm 2.x database), FITS, HDF5 (Hierarchical Data Format v5), Parquet, Avro, ORC, NetCDF, GRIB, WARC, BitTorrent, RealMedia, Doom IWAD/PWAD, Cineon, DPX, OpenPGP public/secret key, Git pack, Git index, ICO, icns, AppleSingle/AppleDouble, ICC, WOFF/WOFF2, TrueType, TrueType collection (ttcf), OpenType, age encrypted file, OpenSSH private key, CBOR data, DjVu document, Erlang BEAM, Python bytecode, Java class, Java serialization, Mach-O, Mach-O universal/fat binary,
  * LLVM bitcode, RPM, GNU message catalog, DICOM, OLE2 compound document, LUKS encrypted file, DOS/MBR boot sector, PEM certificate, PEM certificate request, PEM RSA private key, PEM EC private key, PEM DSA private key, PEM RSA public key, PGP armor (message/signature/public key block/private key block),
  * Dalvik DEX, Lua bytecode, Blender3D, QOI, MIDI, iNES ROM, Game Boy ROM, Apple binary plist, QEMU QCOW/VMware VMDK image, KeePass KDBX, OpenEXR, pcap/pcapng
  * including nanosecond-resolution pcap, WebAssembly, PostScript, HTML,
- * JSON (heuristic), XML, UTF-8/UTF-16/UTF-32 BOM text,
- * plus a generic "ASCII text" / "data" fallback.
+ * OpenDocument, EPUB and Office Open XML documents, Android packages and
+ * JARs in Zip archives,
+ * file 5.46's header fields for BMP, WAVE, Java class and MIDI files,
+ * MPEG audio and AAC ADTS frame headers, FLAC and Ogg Vorbis stream fields,
+ * JSON (heuristic), XML, XHTML, XML sitemap, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
+ * rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
+ * TeX and LaTeX, SVG, gettext catalogues, mail and news, Python, PHP,
+ * DOS batch files, M3U playlists, m4 macro files, JavaScript, FORTRAN,
+ * Lisp, assembler, SubRip, WebVTT and BibTeX, Windows and WINE registry
+ * text, plus a generic "ASCII text" / "data" fallback.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
  */
@@ -49,6 +57,8 @@
 #include <fcntl.h>
 #include <ctype.h>
 #include <time.h>
+#include <locale.h>
+#include <regex.h>
 #include <stdint.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -248,7 +258,7 @@ static const bf_sig bf_table[] = {
     { 0, 8, M ("\x00\xff\xff\xff\xff\xff\xff\x00"), "EDID data" },
     { 0, 4, M ("PAR1"),                  "Apache Parquet" },
     { 0, 4, M ("Obj\x01"),               "Apache Avro version 1" },
-    { 0, 4, M ("ORC\x01"),               "Apache ORC" },
+    { 0, 3, M ("ORC"),                  "Apache ORC" },
     /* NetCDF classic — Unidata network Common Data Form, classic (pre-HDF5)
        container. 4-byte magic `CDF\x01` (v1) / `CDF\x02` (64-bit offset) at
        offset 0. Host file(1) >= 5.40 returns "NetCDF Data Format data";
@@ -346,16 +356,9 @@ static const bf_sig bf_table[] = {
     /* Audio / video */
     { 0, 4, M (".snd"),                 "Sun/NeXT audio data" },
     { 0, 3, M ("FLV"),                  "Macromedia Flash Video" },
-    /* SWF (Shockwave Flash) — 3-byte codec prefix + 1-byte version + 4-byte
-       LE length + codec-specific header byte at offset 8. file(1) splits by
-       prefix: FWS = uncompressed, CWS = zlib (0x78 at offset 8),
-       ZWS = LZMA (0x5d at offset 8). Three table entries are simpler than a
-       single-byte dispatch and stay within the existing magic-byte idiom;
-       the trailing version/length predicates only matter for upstream
-       file(1)'s stricter validity check — file labels by codec family. */
-    { 0, 3, M ("FWS"),                  "Macromedia Flash data" },
-    { 0, 3, M ("CWS"),                  "Macromedia Flash data (compressed)" },
-    { 0, 3, M ("ZWS"),                  "Macromedia Flash data (lzma compressed)" },
+    /* SWF (FWS/CWS/ZWS) is matched in bf_classify: a longer file must carry
+       a plausible version and length, so a sentence that merely begins
+       with those letters stays text. */
     { 0, 4, M ("\x00\x00\x01\xba"),     "MPEG sequence" },
     { 0, 4, M ("OggS"),                 "Ogg container" },
     { 0, 4, M ("fLaC"),                 "FLAC audio" },
@@ -391,11 +394,9 @@ static const bf_sig bf_table[] = {
        >= 5.40 returns "Sun raster image data" plus decoded dimensions;
        file emits the terse stem. The 4-byte magic is unambiguous. */
     { 0, 4, M ("\x59\xa6\x6a\x95"),     "Sun raster image data" },
-    /* Microsoft DirectDraw Surface (DDS) — GPU texture container. 4-byte
-       magic `DDS ` (0x44 0x44 0x53 0x20) at offset 0. Host file(1) >= 5.40
-       returns "Microsoft DirectDraw Surface (DDS): W x H"; file emits the
-       terse stem. */
-    { 0, 4, M ("DDS "),                 "Microsoft DirectDraw Surface" },
+    /* DirectDraw Surface is matched in bf_classify, and only when the
+       header size at offset 4 is 124. A sentence that starts with "DDS "
+       stays text. */
     /* Microsoft Windows shortcut (.lnk) — Shell Link Binary File Format. The
        first 20 bytes are the fixed header size 0x0000004C followed by the
        Shell Link CLSID {00021401-0000-0000-C000-000000000046}. Matching all
@@ -675,6 +676,13 @@ bf_be16 (const unsigned char *p)
     return ((unsigned int) p[0] << 8) | (unsigned int) p[1];
 }
 
+static unsigned long
+bf_le32 (const unsigned char *p)
+{
+    return (unsigned long) p[0] | ((unsigned long) p[1] << 8) |
+           ((unsigned long) p[2] << 16) | ((unsigned long) p[3] << 24);
+}
+
 static const char *
 bf_elf_desc (const unsigned char *p, size_t n)
 {
@@ -765,16 +773,45 @@ bf_zlib_desc (const unsigned char *p, size_t n)
     return NULL;
 }
 
+/* Git packfile as Magdir/pack names it: "PACK", a big-endian version
+   below 9, no Acorn PackDir "::" root path from offset 9, then the
+   version and the object count. */
 static const char *
 bf_git_pack_desc (const unsigned char *p, size_t n)
 {
+    static char desc[64];
     if (n < 12 || memcmp (p, "PACK", 4) != 0)
         return NULL;
 
     unsigned long version = bf_be32 (p + 4);
-    if (version == 2 || version == 3)
-        return "Git pack";
-    return NULL;
+    if (version >= 9)
+        return NULL;
+    if (bf_contains (p + 9, n - 9 < 15 ? n - 9 : 15, "::"))
+        return NULL;
+    snprintf (desc, sizeof desc, "Git pack, version %lu, %lu objects", version, bf_be32 (p + 8));
+    return desc;
+}
+
+/* Git index (Magdir/revision): "DIRC", then a positive signed big-endian
+   version and, under it, a positive entry count. */
+static const char *
+bf_git_index_desc (const unsigned char *p, size_t n)
+{
+    static char desc[64];
+    if (n < 4 || memcmp (p, "DIRC", 4) != 0)
+        return NULL;
+    snprintf (desc, sizeof desc, "Git index");
+    long version = n >= 8 ? (long) (int32_t) bf_be32 (p + 4) : 0;
+    if (version > 0) {
+        size_t used = strlen (desc);
+        snprintf (desc + used, sizeof desc - used, ", version %ld", version);
+        long entries = n >= 12 ? (long) (int32_t) bf_be32 (p + 8) : 0;
+        if (entries > 0) {
+            used = strlen (desc);
+            snprintf (desc + used, sizeof desc - used, ", %ld entries", entries);
+        }
+    }
+    return desc;
 }
 
 /* Two-byte signatures that libmagic only tries on binary input (string/b
@@ -818,6 +855,8 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
         }
         if (memcmp (probe + 8, "WAVE", 4) == 0) return "WAVE audio";
         if (memcmp (probe + 8, "AVI ", 4) == 0) return "AVI video";
+        if (memcmp (probe + 8, "sfbk", 4) == 0)
+            return "RIFF (little-endian) data, SoundFont/Bank";
     }
 
     /* IFF FORM containers use a big-endian length and a form-type tag
@@ -862,6 +901,10 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
     if (git_pack)
         return git_pack;
 
+    const char *git_index = bf_git_index_desc (probe, n);
+    if (git_index)
+        return git_index;
+
     /* ID3v2 can be a metadata prefix before another audio bitstream.
        Parse the syncsafe tag size so small tagged FLAC fixtures are not
        mislabeled as MP3 solely because the file starts with "ID3". */
@@ -899,7 +942,7 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
        Mach-O so ordinary Java class magic remains table-driven below. */
     if (n >= 8 && memcmp (probe, "\xca\xfe\xba\xbe", 4) == 0) {
         unsigned long nfat_arch = bf_be32 (probe + 4);
-        if (nfat_arch >= 1 && nfat_arch <= 20)
+        if (nfat_arch >= 1 && nfat_arch < 20)
             return "Mach-O universal binary";
     }
 
@@ -914,12 +957,106 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
         probe[89] == 0x20 && probe[90] == 0x20)
         return "FITS image data";
 
+    if (n >= 8 && memcmp (probe, "farbfeld", 8) == 0) {
+        static char farb_buf[64];
+        if (n >= 16)
+            snprintf (farb_buf, sizeof farb_buf, "farbfeld image data, %lux%lu",
+                      bf_be32 (probe + 8), bf_be32 (probe + 12));
+        else if (n >= 12)
+            snprintf (farb_buf, sizeof farb_buf, "farbfeld image data, %lu", bf_be32 (probe + 8));
+        else
+            snprintf (farb_buf, sizeof farb_buf, "farbfeld image data,");
+        return farb_buf;
+    }
+    if (n >= 8 && memcmp (probe, "glTF", 4) == 0) {
+        static char gltf_buf[96];
+        if (n >= 12)
+            snprintf (gltf_buf, sizeof gltf_buf, "glTF binary model, version %lu, length %lu bytes",
+                      bf_le32 (probe + 4), bf_le32 (probe + 8));
+        else
+            snprintf (gltf_buf, sizeof gltf_buf, "glTF binary model, version %lu", bf_le32 (probe + 4));
+        return gltf_buf;
+    }
+    if (n >= 8 && memcmp (probe, "EFI PART", 8) == 0) {
+        static char gpt_buf[224];
+        unsigned long rev = n >= 12 ? bf_le32 (probe + 8) : 0;
+        unsigned long long alt = 0;
+        if (n >= 40) {
+            alt = bf_le32 (probe + 32);
+            alt |= (unsigned long long) bf_le32 (probe + 36) << 32;
+        }
+        int used = snprintf (gpt_buf, sizeof gpt_buf,
+                             "GPT data structure (nonstandard: at LBA 0), version %u.%u, disk size: %llu sectors (sector size unknown)",
+                             (unsigned) (rev >> 16), (unsigned) (rev & 0xffff), alt + 1);
+        if (n >= 72 && used > 0 && (size_t) used < sizeof gpt_buf) {
+            const unsigned char *g = probe + 56;
+            snprintf (gpt_buf + used, sizeof gpt_buf - (size_t) used,
+                      ", GUID: %02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                      g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6],
+                      g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
+        }
+        return gpt_buf;
+    }
+    if (n >= 4 && memcmp (probe, "PSID", 4) == 0) {
+        static char psid_buf[80];
+        if (n >= 6 && bf_be16 (probe + 4))
+            snprintf (psid_buf, sizeof psid_buf, "PlaySID v2.2+ (AMIGA) sidtune w/ header v%u,",
+                      bf_be16 (probe + 4));
+        else
+            snprintf (psid_buf, sizeof psid_buf, "PlaySID v2.2+ (AMIGA) sidtune");
+        return psid_buf;
+    }
+    /* DDS: header size 124. Four bytes, or a sentence, are not a surface. */
+    if (n >= 8 && memcmp (probe, "DDS ", 4) == 0 && bf_le32 (probe + 4) == 124)
+        return "Microsoft DirectDraw Surface";
+    /* SWF: a 3- or 4-byte file keeps the codec name. A longer file needs a
+       version in 1..50 and a length that can hold the header. */
+    if (n >= 3 && (memcmp (probe, "FWS", 3) == 0 || memcmp (probe, "CWS", 3) == 0 ||
+                   memcmp (probe, "ZWS", 3) == 0)) {
+        int flash = n == 3 || n == 4;
+        if (!flash && n >= 8) {
+            unsigned ver = probe[3];
+            unsigned long len = bf_le32 (probe + 4);
+            flash = ver >= 1 && ver <= 50 && len >= 8 && len <= 0x10000000UL;
+        }
+        if (flash) {
+            if (probe[0] == 'C') return "Macromedia Flash data (compressed)";
+            if (probe[0] == 'Z') return "Macromedia Flash data (lzma compressed)";
+            return "Macromedia Flash data";
+        }
+    }
+
     for (size_t i = 0; i < BF_NSIGS; i++) {
         const bf_sig *s = &bf_table[i];
         if ((size_t) (s->offset + s->len) > n) continue;
         if (looks_text && bf_weak_sig (s->magic, s->len)) continue;
         if (memcmp (probe + s->offset, s->magic, (size_t) s->len) == 0)
             return s->desc;
+    }
+
+    /* animation: MPEG audio frame headers and AAC ADTS. The layer III v1
+       rule names nothing for a free or bad bit rate. */
+    if (n >= 2 && probe[0] == 0xff) {
+        unsigned w = probe[1] & 0xfe;
+        if (w == 0xfa ? n >= 3 && (probe[2] & 0xf0) && (probe[2] & 0xf0) != 0xf0
+            : w == 0xfc || w == 0xf2 || w == 0xf4 || w == 0xf6 || w == 0xe2 || (probe[1] & 0xf6) == 0xf0)
+            return "MPEG ADTS";
+    }
+
+    /* LZMA-alone (.lzma, xz --format=lzma), Magdir/compress: properties
+       0x5d and a dictionary size whose low bytes are 0, then the 64-bit
+       uncompressed size (all ones when streamed), and at offset 12 its top
+       byte and the first byte of the range coder, which is always 0. */
+    if (n >= 14 && probe[0] == 0x5d && probe[1] == 0 && probe[2] == 0) {
+        unsigned int w = bf_le16 (probe + 12);
+        if (w == 0xff || w == 0) {
+            static char lzma_buf[80];
+            unsigned long long size = 0;
+            for (int i = 7; i >= 0; i--) size = size << 8 | probe[5 + i];
+            if (size == ~0ULL) return "LZMA compressed data, streamed";
+            snprintf (lzma_buf, sizeof lzma_buf, "LZMA compressed data, non-streamed, size %lld", (long long) size);
+            return lzma_buf;
+        }
     }
 
     size_t rem = 0;
@@ -1063,6 +1200,8 @@ typedef struct {
     const char *mime;
     const char *charset;
     const char *zmime;      /* -z: the container's MIME type */
+    char mode[32];          /* "setuid, setgid, sticky", those that are set */
+    const char *mode_sep;   /* what file(1) puts between MODE and DESC */
 } bf_result;
 
 /* Output and decompression switches: -0, -F, -N, -z and -Z. */
@@ -1204,11 +1343,769 @@ bf_csv (const unsigned char *p, size_t n)
     return tf >= 2 && nl >= 2;
 }
 
-static unsigned long
-bf_le32 (const unsigned char *p)
+/* Text soft magic: the rules file 5.46 (Magdir/c-lang, make, diff, troff,
+   tex, sgml, gnu, mail.news, python, commands, msdos, audio, m4,
+   javascript, fortran, lisp, assembler and subtitle)
+   applies to text for C, C++, Objective-C, Java, makefiles, diffs, troff,
+   TeX and LaTeX, SVG, gettext catalogues, mail and news, Python without
+   "#!", PHP, DOS batch files, M3U playlists, m4 macro files, JavaScript,
+   FORTRAN, Lisp, assembler, SubRip, WebVTT and BibTeX, tried in
+   libmagic's strength order. libmagic runs them on the UTF-8 form
+   of the text, before it names the encoding. */
+
+/* search/RANGE: S starting at OFF .. OFF+RANGE. Returns the offset just
+   past the match, or (size_t) -1. */
+static size_t
+bf_tm_search (const unsigned char *b, size_t n, size_t off, size_t range, const char *s)
 {
-    return (unsigned long) p[0] | ((unsigned long) p[1] << 8) |
-           ((unsigned long) p[2] << 16) | ((unsigned long) p[3] << 24);
+    size_t sl = strlen (s), lim;
+    if (off > n) return (size_t) -1;
+    lim = range + sl;
+    if (n - off < lim) lim = n - off;
+    for (size_t i = 0; i + sl <= lim; i++)
+        if (memcmp (b + off + i, s, sl) == 0)
+            return off + i + sl;
+    return (size_t) -1;
+}
+
+/* regex[/LINESl] at OFF, as libmagic's mcopy and magiccheck run it: at most
+   regex_max (8192) bytes or LINES lines, the region's last byte dropped,
+   REG_EXTENDED | REG_NEWLINE in the C locale. Returns 1 and sets *END to the
+   offset just past the match. */
+enum { BF_TM_REGIONS = 64 };
+static regex_t bf_tm_rx[BF_TM_REGIONS];
+static signed char bf_tm_rx_state[BF_TM_REGIONS];   /* 0 new, 1 ok, -1 bad */
+
+/* regex/BYTES (no "l"): the region is BYTES long instead of LINES lines. */
+static int
+bf_tm_regex_n (const unsigned char *b, size_t n, size_t off, size_t lines, size_t bytes,
+               int id, const char *pat, size_t *end)
+{
+    if (off > n || id < 0 || id >= BF_TM_REGIONS || !pat) return 0;
+    size_t bytecnt = lines ? lines * 80 : bytes;
+    if (bytecnt == 0 || bytecnt > n - off) bytecnt = n - off;
+    if (bytecnt > 8192) bytecnt = 8192;
+    const unsigned char *buf = b + off, *e = buf + bytecnt, *last = e, *p = buf;
+    size_t left = lines;
+    for (; left && p < e; left--, p++) {
+        const unsigned char *c = p;
+        const unsigned char *q = memchr (c, '\n', (size_t) (e - c));
+        if (!q) q = memchr (c, '\r', (size_t) (e - c));
+        if (!q) break;
+        p = q;
+        if (p < e - 1 && p[0] == '\r' && p[1] == '\n') p++;
+        if (p < e - 1 && p[0] == '\n') p++;
+        last = p;
+    }
+    if (left) last = e;
+    size_t slen = (size_t) (last - buf);
+    char *copy = malloc (slen ? slen : 1);
+    if (!copy) return 0;
+    if (slen) { memcpy (copy, buf, slen); copy[slen - 1] = '\0'; }
+    else copy[0] = '\0';
+
+    locale_t cl = newlocale (LC_CTYPE_MASK, "C", (locale_t) 0);
+    locale_t old = cl ? uselocale (cl) : (locale_t) 0;
+    int rc = REG_NOMATCH;
+    regmatch_t pm;
+    if (!bf_tm_rx_state[id])
+        bf_tm_rx_state[id] = regcomp (&bf_tm_rx[id], pat, REG_EXTENDED | REG_NEWLINE) == 0 ? 1 : -1;
+    if (bf_tm_rx_state[id] == 1)
+        rc = regexec (&bf_tm_rx[id], copy, 1, &pm, 0);
+    if (cl) { uselocale (old); freelocale (cl); }
+    free (copy);
+    if (rc != 0) return 0;
+    if (end) *end = off + (size_t) pm.rm_eo;
+    return 1;
+}
+
+static int
+bf_tm_regex (const unsigned char *b, size_t n, size_t off, size_t lines,
+             int id, const char *pat, size_t *end)
+{
+    return bf_tm_regex_n (b, n, off, lines, 0, id, pat, end);
+}
+
+/* A search/8192 for WORD, then REGEX over the start of the buffer. */
+static int
+bf_tm_rule (const unsigned char *b, size_t n, const char *word, int id, const char *rx, size_t *end)
+{
+    return bf_tm_search (b, n, 0, 8192, word) != (size_t) -1 && bf_tm_regex (b, n, 0, 0, id, rx, end);
+}
+
+/* "string x" with %s: at most 127 bytes, cut at CR or LF, printed with
+   file_printable's octal escapes unless -r. Returns the string's length. */
+static size_t
+bf_tm_line (const unsigned char *b, size_t n, size_t off, char *out, size_t cap)
+{
+    size_t len = 0, o = 0;
+    while (off + len < n && len < 127 && b[off + len] && b[off + len] != '\r' && b[off + len] != '\n')
+        len++;
+    for (size_t i = 0; i < len && o + 1 < cap; i++) {
+        unsigned char c = b[off + i];
+        if (bf_raw || (c >= 0x20 && c < 0x7f)) out[o++] = (char) c;
+        else if (o + 4 < cap) {
+            snprintf (out + o, cap - o, "\\%03o", c);
+            o += 4;
+        } else break;
+    }
+    out[o] = '\0';
+    return len;
+}
+
+/* "string S" at offset 0. */
+static int
+bf_tm_at (const unsigned char *b, size_t n, const char *s)
+{
+    size_t sl = strlen (s);
+    return n >= sl && memcmp (b, s, sl) == 0;
+}
+
+/* "string/c S" at offset 0: a lowercase letter in S matches either case. */
+static int
+bf_tm_at_ci (const unsigned char *b, size_t n, const char *s)
+{
+    size_t sl = strlen (s);
+    if (n < sl) return 0;
+    for (size_t i = 0; i < sl; i++)
+        if (b[i] != (unsigned char) s[i] && !(s[i] >= 'a' && s[i] <= 'z' && b[i] == (unsigned char) (s[i] - 'a' + 'A')))
+            return 0;
+    return 1;
+}
+
+/* file_strncmp with a lowercase letter in S matching either case and a
+   blank in S matching one or more white-space characters (/cW): S against
+   P, which has AVAIL bytes. */
+static int
+bf_tm_cmp_cw (const unsigned char *p, size_t avail, const char *s)
+{
+    const unsigned char *a = (const unsigned char *) s, *e = p + avail;
+#define BF_SP(c) ((c) == ' ' || ((c) >= '\t' && (c) <= '\r'))
+    for (size_t len = strlen (s); len > 0; len--) {
+        if (p >= e) return 0;
+        if (*a >= 'a' && *a <= 'z') {
+            unsigned char c = *p++;
+            if ((c >= 'A' && c <= 'Z' ? c + 32 : c) != *a++) return 0;
+        } else if (BF_SP (*a)) {
+            a++;
+            if (!BF_SP (*p)) return 0;
+            p++;
+            if (!BF_SP (*a))
+                while (p < e && BF_SP (*p)) p++;
+        } else if (*p++ != *a++) return 0;
+    }
+#undef BF_SP
+    return 1;
+}
+
+/* "string/cW S" at OFF. libmagic compares a copy of at most 128 bytes. */
+static int
+bf_tm_at_cw (const unsigned char *b, size_t n, size_t off, const char *s)
+{
+    if (off >= n) return 0;
+    return bf_tm_cmp_cw (b + off, n - off < 128 ? n - off : 128, s);
+}
+
+/* "search/RANGE/cW S" from OFF: the offset of the match, or (size_t) -1.
+   A search with flags starts a match before OFF + RANGE. */
+static size_t
+bf_tm_search_cw (const unsigned char *b, size_t n, size_t off, size_t range, const char *s)
+{
+    size_t sl = strlen (s);
+    for (size_t i = 0; off <= n && i < range && sl + i <= n - off; i++)
+        if (bf_tm_cmp_cw (b + off + i, n - off - i, s))
+            return off + i;
+    return (size_t) -1;
+}
+
+/* sgml: after an XML declaration, a sitemap, PEF or OpenStreetMap root
+   element, or an XHTML doctype or html element with a namespace, each
+   named in turn. This rule (strength 211) comes after the SVG one (221)
+   and before the generic XML one (210). */
+static const char *
+bf_tm_xml_doc (const unsigned char *b, size_t n, char *out, size_t cap, const char **mime)
+{
+    static const struct { const char *s, *desc, *mime; } roots[] = {
+        { "<urlset", "XML Sitemap document text", "application/xml-sitemap" },
+        { "<pef", "Portable Embosser Format", "application/x-pef+xml" },
+        { "<osm", "OpenStreetMap XML data", NULL },
+    };
+    static const char *const xhtml[] = { "<!doctype html", "<html xmlns=" };
+    size_t used = 0;
+    if (!bf_tm_at (b, n, "<?xml version=")) return NULL;
+    out[0] = '\0';
+    *mime = NULL;
+#define BF_XD(...) (used += (size_t) snprintf (out + used, used < cap ? cap - used : 0, __VA_ARGS__), \
+                    used = used < cap ? used : cap)
+    if (bf_tm_regex (b, n, 14, 0, 28, "['\" \t]*[0-9.]+['\" \t]*", NULL))
+        for (size_t k = 0; k < sizeof roots / sizeof roots[0]; k++)
+            if (bf_tm_search (b, n, 19, 4096, roots[k].s) != (size_t) -1) {
+                BF_XD ("%s%s", used ? " " : "", roots[k].desc);
+                if (!*mime) *mime = roots[k].mime;
+            }
+    for (size_t k = 0; k < sizeof xhtml / sizeof xhtml[0]; k++)
+        if (bf_tm_search_cw (b, n, 19, 4096, xhtml[k]) != (size_t) -1) {
+            BF_XD ("%sXHTML document text", used ? " " : "");
+            if (n > 15 && b[15]) {
+                char v[512];
+                bf_tm_line (b, n, 15, v, sizeof v);
+                BF_XD (" (version %.3s)", v);
+            }
+            if (!*mime) *mime = "application/xhtml+xml";
+        }
+#undef BF_XD
+    if (!used) return NULL;
+    if (!*mime) *mime = "text/plain";
+    return out;
+}
+
+/* sgml's rules for an XML declaration that outrank the generic XML rule:
+   a version, then an <svg element within 4096 bytes (strength 221), then
+   bf_tm_xml_doc's (211). */
+static const char *
+bf_tm_xml_decl (const unsigned char *b, size_t n, char *out, size_t cap, const char **mime)
+{
+    if (bf_tm_at (b, n, "<?xml version=") &&
+        bf_tm_regex (b, n, 14, 0, 28, "['\" \t]*[0-9.]+['\" \t]*", NULL) &&
+        bf_tm_search (b, n, 19, 4096, "<svg") != (size_t) -1) {
+        *mime = "image/svg+xml";
+        return snprintf (out, cap, "SVG Scalable Vector Graphics image"), out;
+    }
+    return bf_tm_xml_doc (b, n, out, cap, mime);
+}
+
+/* mail.news: the string/t rules at offset 0, strongest first, with the
+   strength libmagic gives each. */
+static const struct { const char *s; int strength, ci; const char *desc, *mime; } bf_tm_mail[] = {
+    { "Relay-Version:", 170, 0, "old news text", "message/rfc822" },
+    { "delivered-to:", 160, 1, "SMTP mail text", "message/rfc822" },
+    { "MIME-Version:", 160, 0, "MIME entity text", "text/plain" },
+    { "return-path:", 150, 1, "SMTP mail text", "message/rfc822" },
+    { "Forward to", 130, 0, "mail forwarding text", "message/rfc822" },
+    { "Received:", 120, 0, "RFC 822 mail text", "message/rfc822" },
+    { "N#! rnews", 120, 0, "mailed, batched news text", "message/rfc822" },
+    { "Subject:", 110, 0, "news or mail text", "message/rfc822" },
+    { "#! rnews", 110, 0, "batched news text", "message/rfc822" },
+    { "Pipe to", 100, 0, "mail piping text", "message/rfc822" },
+    { "Article", 100, 0, "saved news text", "message/news" },
+    { "Path:", 80, 0, "news text", "message/news" },
+    { "Xref:", 80, 0, "news text", "message/news" },
+    { "From:", 80, 0, "news or mail text", "message/rfc822" },
+    { "Date:", 80, 0, "news or mail text", "message/rfc822" },
+    { "Cc:", 60, 0, "news or mail text", "message/rfc822" },
+    { "To:", 60, 0, "news or mail text", "message/rfc822" },
+};
+
+/* The first mail.news rule of strength MIN or more that matches B, if it
+   was not already tried (strength below MAX). */
+static const char *
+bf_tm_mail_rule (const unsigned char *b, size_t n, int min, int max, const char **mime)
+{
+    for (size_t k = 0; k < sizeof bf_tm_mail / sizeof bf_tm_mail[0]; k++) {
+        if (bf_tm_mail[k].strength >= max || bf_tm_mail[k].strength < min) continue;
+        if (bf_tm_mail[k].ci ? bf_tm_at_ci (b, n, bf_tm_mail[k].s) : bf_tm_at (b, n, bf_tm_mail[k].s)) {
+            *mime = bf_tm_mail[k].mime;
+            return bf_tm_mail[k].desc;
+        }
+    }
+    return NULL;
+}
+
+/* "search/RANGE S" from 0, as a yes or no. */
+#define BF_TM_HAS(b, n, range, s) (bf_tm_search ((b), (n), 0, (range), (s)) != (size_t) -1)
+
+/* c-lang's "char *x;" style declaration rule for type T. */
+#define BF_TM_CDECL(t) "^[[:space:]]*" t "( \\*|\\*)(.+)(=.*)?;[[:space:]]*$"
+
+/* javascript: the "JavaScript source" rules (search and regex at 0, no
+   range, strength raised by 20) with a strength from MIN up to MAX, in
+   libmagic's order. */
+static const struct { int strength, id; const char *rx, *s; } bf_tm_js_rules[] = {
+    { 102, 41, "^export (function|class|default|const|var|let|async) ", NULL },
+    { 74, 40, "^(const|var|let).*=.*require\\(", NULL },
+    { 71, 43, "^(import|export).* from ", NULL },
+    { 70, 39, "module(\\.|\\[[\"'])exports.*=", NULL },
+    { 69, 44, "^(import|export) [\"']\\./", NULL },
+    { 68, 42, "\\((async )?function[( ]", NULL },
+    { 62, -1, NULL, "'use strict'" },
+    { 62, -1, NULL, "\"use strict\"" },
+    { 59, 45, "typeof.*[!=]==", NULL },
+};
+
+static const char *
+bf_tm_js (const unsigned char *b, size_t n, int min, int max, char *out, size_t cap, const char **mime)
+{
+    for (size_t k = 0; k < sizeof bf_tm_js_rules / sizeof bf_tm_js_rules[0]; k++) {
+        if (bf_tm_js_rules[k].strength < min || bf_tm_js_rules[k].strength >= max) continue;
+        if (bf_tm_js_rules[k].s ? bf_tm_search (b, n, 0, n, bf_tm_js_rules[k].s) != (size_t) -1
+                                : bf_tm_regex (b, n, 0, 0, bf_tm_js_rules[k].id, bf_tm_js_rules[k].rx, NULL)) {
+            *mime = "application/javascript";
+            return snprintf (out, cap, "JavaScript source"), out;
+        }
+    }
+    return NULL;
+}
+
+/* HTML that the curated table found: an HTML rule of strength 90 ("<html>"
+   at offset 0, any case) loses to the JavaScript "export" rule. Without
+   it, the HTML rules are searches: "<script>", "<script " and "<a href="
+   (strength 68) lose to the JavaScript rules down to strength 69, the
+   others (67 and below) to those down to 68. A doctype at offset 0
+   (strength 170) beats them all. */
+static const char *
+bf_tm_js_html (const unsigned char *b, size_t n, char *out, size_t cap, const char **mime)
+{
+    if (bf_tm_at_cw (b, n, 0, "<!doctype html")) return NULL;
+    int min = bf_tm_at_ci (b, n, "<html>") ? 91
+            : bf_tm_search_cw (b, n, 0, 4096, "<script>") != (size_t) -1 ||
+              bf_tm_search_cw (b, n, 0, 4096, "<script ") != (size_t) -1 ||
+              bf_tm_search_cw (b, n, 0, 4096, "<a href=") != (size_t) -1 ? 69 : 68;
+    return bf_tm_js (b, n, min, 1000, out, cap, mime);
+}
+
+/* bibtex (tex): "search/1/c @TYPE{" at 0, by strength. */
+static const struct { int strength; const char *s; } bf_tm_bib[] = {
+    { 45, "@inproceedings{" }, { 44, "@incollection{" }, { 43, "@unpublished{" },
+    { 42, "@techreport{" }, { 41, "@phdthesis{" }, { 40, "@preamble{" }, { 39, "@article{" },
+    { 38, "@manual{" }, { 38, "@inbook{" }, { 36, "@misc{" }, { 36, "@book{" },
+};
+
+static const char *
+bf_tm_bibtex (const unsigned char *b, size_t n, int strength, char *out, size_t cap, const char **mime)
+{
+    for (size_t k = 0; k < sizeof bf_tm_bib / sizeof bf_tm_bib[0]; k++)
+        if (bf_tm_bib[k].strength == strength && bf_tm_search_cw (b, n, 0, 1, bf_tm_bib[k].s) != (size_t) -1) {
+            *mime = "text/plain";
+            return snprintf (out, cap, "BibTeX text file"), out;
+        }
+    return NULL;
+}
+
+/* lisp: "search/4096 (WORD " for WORD. */
+static const char *
+bf_tm_lisp (const unsigned char *b, size_t n, const char *word, char *out, size_t cap, const char **mime)
+{
+    if (bf_tm_search (b, n, 0, 4096, word) == (size_t) -1) return NULL;
+    *mime = "text/x-lisp";
+    return snprintf (out, cap, "Lisp/Scheme program text"), out;
+}
+
+/* assembler: a line starting with up to 50 blanks and DIRECTIVE. */
+static const char *
+bf_tm_asm (const unsigned char *b, size_t n, int id, const char *rx, char *out, size_t cap, const char **mime)
+{
+    if (!bf_tm_regex (b, n, 0, 0, id, rx, NULL)) return NULL;
+    *mime = "text/x-asm";
+    return snprintf (out, cap, "assembler source text"), out;
+}
+
+/* The description (still ending in " text" where the magic's does) and the
+   MIME type for B, or NULL. */
+static const char *
+bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const char **mime)
+{
+    size_t e = 0, e2;
+    const char *d;
+    static const char py[] = "Python script text executable";
+    static const struct { const char *word, *rx; } cxx[] = {
+        { "using", "^using[[:space:]]+(namespace )?std(::)?[[:alpha:]]*[[:space:]]*;" },
+        { "protected", "^[[:space:]]*protected:" },
+        { "namespace", "^namespace[[:space:]]+[_[:alpha:]]{1,30}[[:space:]]*\\{" },
+        { "template", "^[[:space:]]*template[[:space:]]*<.*>[[:space:]]*$" },
+        { "virtual", "^[[:space:]]*virtual[[:space:]]+.*[};][[:space:]]*$" },
+        { "private", "^[[:space:]]*private:" },
+        { "public", "^[[:space:]]*public:" },
+    };
+
+    /* sgml's XML declaration rules, strengths 221 and 211: text with a
+       UTF-8 BOM gets here. */
+    if ((d = bf_tm_xml_decl (b, n, out, cap, mime)))
+        return d;
+    if ((d = bf_tm_mail_rule (b, n, 140, 1000, mime)))
+        return snprintf (out, cap, "%s", d), out;
+    /* gnu: "\nmsgid", then "\nmsgstr" within 1024 bytes of it. */
+    if ((e = bf_tm_search (b, n, 0, 1024, "\nmsgid")) != (size_t) -1 &&
+        bf_tm_search (b, n, e, 1024, "\nmsgstr") != (size_t) -1) {
+        *mime = "text/x-po";
+        return snprintf (out, cap, "GNU gettext message catalogue text"), out;
+    }
+    /* Unified diff: "--- ", "+++ ", then "@@ -" starting the next line. */
+    if (bf_tm_search (b, n, 0, 11054, "--- ") != (size_t) -1 &&
+        (e = bf_tm_search (b, n, 0, 11084, "+++ ")) != (size_t) -1 &&
+        (e = bf_tm_search (b, n, e, 1024, "\n")) != (size_t) -1 &&
+        bf_tm_search (b, n, e, 2, "@@ -") != (size_t) -1) {
+        *mime = "text/x-diff";
+        if (n >= 4 && !memcmp (b, "--- ", 4)) {
+            snprintf (out, cap, "unified diff output text");
+            return out;
+        }
+        static const char *const nth[] = { "1st", "2nd", "3rd" };
+        char line[512];
+        size_t used, off = 0;
+        snprintf (out, cap, "unified diff output text");
+        for (int k = 0; k < 3; k++) {
+            size_t len = 0;
+            line[0] = '\0';
+            if (off < n) len = bf_tm_line (b, n, off, line, sizeof line);
+            used = strlen (out);
+            snprintf (out + used, cap - used, ", %s line \"%s\"", nth[k], line);
+            off += len + 1;
+        }
+        return out;
+    }
+    if ((d = bf_tm_mail_rule (b, n, 102, 140, mime)))
+        return snprintf (out, cap, "%s", d), out;
+    if ((d = bf_tm_js (b, n, 102, 1000, out, cap, mime)))
+        return d;
+    if ((d = bf_tm_mail_rule (b, n, 91, 102, mime)))
+        return snprintf (out, cap, "%s", d), out;
+    /* subtitle: "WEBVTT", then a cue time within 255 bytes, strength 91. */
+    if (bf_tm_at (b, n, "WEBVTT") &&
+        bf_tm_regex_n (b, n, 6, 0, 255, 54, "[0-9]{2}:[0-9]{2}\\.[0-9]{3} -->", NULL)) {
+        *mime = "text/vtt";
+        return snprintf (out, cap, "WebVTT subtitles"), out;
+    }
+    if ((d = bf_tm_mail_rule (b, n, 61, 91, mime)))
+        return snprintf (out, cap, "%s", d), out;
+    if ((d = bf_tm_js (b, n, 72, 102, out, cap, mime)))
+        return d;
+    /* The C++ rules from "using" to "namespace" are stronger than a PHP
+       start tag and an SVG root element at offset 0; "template" and below
+       are weaker. commands: "search/1/c =<?php" looks at offset 0 only.
+       The JavaScript rules of strength 71 to 68 sit among them. */
+    for (size_t k = 0; k < sizeof cxx / sizeof cxx[0]; k++) {
+        if (k == 1 && (d = bf_tm_js (b, n, 71, 72, out, cap, mime)))
+            return d;
+        if (k == 3 && bf_tm_at_ci (b, n, "<?php")) {
+            *mime = "text/x-php";
+            return snprintf (out, cap, "PHP script text"), out;
+        }
+        if (k == 3 && (d = bf_tm_js (b, n, 70, 71, out, cap, mime)))
+            return d;
+        if (k == 4 && (d = bf_tm_js (b, n, 69, 70, out, cap, mime)))
+            return d;
+        if (k == 6 && (d = bf_tm_js (b, n, 68, 69, out, cap, mime)))
+            return d;
+        if (k == 3 && bf_tm_at (b, n, "<svg")) {
+            *mime = "image/svg+xml";
+            return snprintf (out, cap, "SVG Scalable Vector Graphics image"), out;
+        }
+        if (bf_tm_rule (b, n, cxx[k].word, (int) k, cxx[k].rx, NULL)) {
+            *mime = "text/x-c++";
+            return snprintf (out, cap, "C++ source text"), out;
+        }
+    }
+    if (bf_tm_rule (b, n, "#import", 7, "^#import[[:space:]]+[\"<]", NULL)) {
+        *mime = "text/x-objective-c";
+        return snprintf (out, cap, "Objective-C source text"), out;
+    }
+    if ((d = bf_tm_js (b, n, 60, 68, out, cap, mime)))
+        return d;
+    *mime = "text/x-tex";
+    if (BF_TM_HAS (b, n, 4096, "\\documentstyle"))
+        return snprintf (out, cap, "LaTeX document text"), out;
+    /* tex: a BibTeX standard style, strength 61. */
+    if (BF_TM_HAS (b, n, 1, "% BibTeX standard bibliography ")) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "BibTeX standard bibliography style text file"), out;
+    }
+    if ((d = bf_tm_mail_rule (b, n, 0, 61, mime)))
+        return snprintf (out, cap, "%s", d), out;
+    /* python: '"""' at offset 0 has no MIME type of its own. */
+    if (bf_tm_at (b, n, "\"\"\"")) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "%s", py), out;
+    }
+    if ((d = bf_tm_js (b, n, 0, 60, out, cap, mime)))
+        return d;
+    *mime = "text/x-tex";
+    if (BF_TM_HAS (b, n, 4096, "\\documentclass"))
+        return snprintf (out, cap, "LaTeX 2e document text"), out;
+    if (BF_TM_HAS (b, n, 4096, "\\contentsline"))
+        return snprintf (out, cap, "LaTeX table of contents"), out;
+    *mime = "text/x-script.python";
+    /* def __init__ ... self; if __name__ ... '__main__'. */
+    if ((e = bf_tm_search (b, n, 0, 4096, "def __init__")) != (size_t) -1 &&
+        bf_tm_search (b, n, e, 64, "self") != (size_t) -1)
+        return snprintf (out, cap, "%s", py), out;
+    /* Only the double-quoted '"__main__"' line carries a MIME type. */
+    if ((e = bf_tm_search (b, n, 0, 4096, "if __name__")) != (size_t) -1) {
+        if (bf_tm_search (b, n, e, 64, "'__main__'") != (size_t) -1) {
+            *mime = "text/plain";
+            return snprintf (out, cap, "%s", py), out;
+        }
+        if (bf_tm_search (b, n, e, 64, "\"__main__\"") != (size_t) -1)
+            return snprintf (out, cap, "%s", py), out;
+    }
+    *mime = "text/x-tex";
+    if (BF_TM_HAS (b, n, 4096, "\\section") || BF_TM_HAS (b, n, 4096, "\\chapter"))
+        return snprintf (out, cap, "LaTeX document text"), out;
+    if (bf_tm_rule (b, n, "class", 32, "^class [_[:alpha:]]+(\\(.*\\))?( )*:([ \t]+pass)?$", NULL)) {
+        *mime = "text/x-script.python";
+        return snprintf (out, cap, "%s", py), out;
+    }
+    if (BF_TM_HAS (b, n, 4096, "\\setlength"))
+        return snprintf (out, cap, "LaTeX document text"), out;
+    /* m4: an AC_DEFUN([ line, strength 54. */
+    if (bf_tm_rule (b, n, "AC_DEFUN", 37, "^AC_DEFUN\\(\\[", NULL)) {
+        *mime = "text/x-m4";
+        return snprintf (out, cap, "M4 macro processor script text"), out;
+    }
+    *mime = NULL;
+    if (bf_tm_rule (b, n, "#include", 8, "^#include", NULL)) {
+        int cxx_class = bf_tm_regex (b, n, 0, 0, 9, "^class[[:space:]]+", &e)
+                        && bf_tm_regex (b, n, e, 0, 10, "\\{[.*]\\}(;)?$", NULL);
+        *mime = "text/x-c";
+        return snprintf (out, cap, "C%s source text", cxx_class ? "++" : ""), out;
+    }
+    /* python: "def name(args):" and "try:" with "except ...:" or "finally:". */
+    *mime = "text/x-script.python";
+    if (bf_tm_rule (b, n, "def ", 33, "^[[:space:]]{0,50}def {1,50}[_a-zA-Z]{1,100}", &e) &&
+        bf_tm_regex (b, n, e, 0, 34, "\\(([[:alpha:]*_, ]){0,255}\\):$", NULL))
+        return snprintf (out, cap, "%s", py), out;
+    if ((e = bf_tm_search (b, n, 0, 4096, "try:")) != (size_t) -1 &&
+        (bf_tm_regex (b, n, e, 0, 31, "^[[:space:]]*except.*:$", NULL) ||
+         bf_tm_search (b, n, e, 4096, "finally:") != (size_t) -1))
+        return snprintf (out, cap, "%s", py), out;
+    *mime = NULL;
+    if (bf_tm_rule (b, n, "class", 11,
+                    "^[[:space:]]*class[[:space:]]+[[:digit:][:alpha:]:_]+[[:space:]]*\\{(.*[\n]*)*\\}(;)?$", NULL)) {
+        *mime = "text/x-c++";
+        return snprintf (out, cap, "C++ source text"), out;
+    }
+    /* tex: a BibTeX style with the full header, strength 54. */
+    if (bf_tm_search (b, n, 73, 1, "%%%  @BibTeX-style-file{") != (size_t) -1) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "BibTeX style text file (with full header)"), out;
+    }
+    if (bf_tm_search (b, n, 0, 1, "Common subdirectories: ") != (size_t) -1) {
+        *mime = "text/x-diff";
+        return snprintf (out, cap, "diff output text"), out;
+    }
+    if (bf_tm_regex (b, n, 0, 100, 12, "^(CFLAGS|VPATH|LDFLAGS|all:|\\.PRECIOUS)", NULL)) {
+        *mime = "text/x-makefile";
+        return snprintf (out, cap, "makefile script text"), out;
+    }
+    /* python: "from x import y" or "import x as y". */
+    if (BF_TM_HAS (b, n, 8192, "import") &&
+        (bf_tm_regex (b, n, 0, 0, 29, "^from[ \t]+([A-Za-z0-9_]|\\.)+[ \t]+import.*$", NULL) ||
+         bf_tm_regex (b, n, 0, 0, 30, "^import [_[:alpha:]]+ as [[:alpha:]][[:space:]]*$", NULL))) {
+        *mime = "text/x-script.python";
+        return snprintf (out, cap, "%s", py), out;
+    }
+    /* troff and tex, strengths 52 down to 44. */
+    *mime = "text/troff";
+    if (BF_TM_HAS (b, n, 1, "\\\""))
+        return snprintf (out, cap, "troff or preprocessor input text"), out;
+    if ((d = bf_tm_lisp (b, n, "(custom-set-variables ", out, cap, mime)))
+        return d;
+    *mime = "text/x-tex";
+    if (BF_TM_HAS (b, n, 4096, "\\relax"))
+        return snprintf (out, cap, "LaTeX auxiliary file"), out;
+    if (BF_TM_HAS (b, n, 4096, "\\input"))
+        return snprintf (out, cap, "TeX document text"), out;
+    if (BF_TM_HAS (b, n, 4096, "\\begin"))
+        return snprintf (out, cap, "LaTeX document text"), out;
+    *mime = "text/troff";
+    if (bf_tm_regex (b, n, 0, 20, 26, "^\\.[A-Za-z][A-Za-z0-9]$", NULL) ||
+        BF_TM_HAS (b, n, 1, ".\\\"") || BF_TM_HAS (b, n, 1, "'\\\"") ||
+        bf_tm_regex (b, n, 0, 20, 27, "^\\.[A-Za-z][A-Za-z0-9][ \t]", NULL) ||
+        BF_TM_HAS (b, n, 1, "'.\\\""))
+        return snprintf (out, cap, "troff or preprocessor input text"), out;
+    *mime = "text/plain";
+    if (BF_TM_HAS (b, n, 1, "This is METAFONT,"))
+        return snprintf (out, cap, "METAFONT transcript text"), out;
+    if (BF_TM_HAS (b, n, 1, "This is Info file")) {
+        *mime = "text/x-info";
+        return snprintf (out, cap, "GNU Info text"), out;
+    }
+    if ((d = bf_tm_bibtex (b, n, 45, out, cap, mime)))
+        return d;
+    /* subtitle: a SubRip cue 1 within 20 bytes, strength 44. */
+    if (bf_tm_regex_n (b, n, 0, 0, 20, 53, "^1[\r\n]+0[01]:[0-9]{2}:[0-9]{2},[0-9]{3} -->", NULL)) {
+        *mime = "application/x-subrip";
+        return snprintf (out, cap, "SubRip"), out;
+    }
+    if ((d = bf_tm_bibtex (b, n, 44, out, cap, mime)))
+        return d;
+    *mime = "text/plain";
+    if (BF_TM_HAS (b, n, 4096, "\\glossaryentry"))
+        return snprintf (out, cap, "LaTeX raw glossary"), out;
+    if ((e = bf_tm_search (b, n, 0, 1, "*** ")) != (size_t) -1 &&
+        bf_tm_search (b, n, e, 1024, "\n--- ") != (size_t) -1) {
+        *mime = "text/x-diff";
+        return snprintf (out, cap, "context diff output text"), out;
+    }
+    if ((d = bf_tm_bibtex (b, n, 43, out, cap, mime)))
+        return d;
+    if (BF_TM_HAS (b, n, 4096, "% -*-latex-*-")) {
+        *mime = "text/x-tex";
+        return snprintf (out, cap, "LaTeX document text"), out;
+    }
+    if (bf_tm_regex (b, n, 0, 100, 13, "^\\.(BEGIN|endif|include)", NULL)) {
+        *mime = "text/x-makefile";
+        return snprintf (out, cap, "BSD makefile script text"), out;
+    }
+    if ((d = bf_tm_bibtex (b, n, 42, out, cap, mime)))
+        return d;
+    *mime = "text/plain";
+    if (BF_TM_HAS (b, n, 1, "This is TeX,"))
+        return snprintf (out, cap, "TeX transcript text"), out;
+    if ((d = bf_tm_bibtex (b, n, 41, out, cap, mime)))
+        return d;
+    *mime = "text/plain";
+    if (BF_TM_HAS (b, n, 4096, "\\indexentry"))
+        return snprintf (out, cap, "LaTeX raw index file"), out;
+    *mime = "text/x-c";
+    if (bf_tm_rule (b, n, "union", 14, "^union[[:space:]]+", NULL))
+        return snprintf (out, cap, "C source text"), out;
+    if ((e = bf_tm_search (b, n, 0, 8192, "main(")) != (size_t) -1) {
+        if (bf_tm_search (b, n, e, 64, "String") != (size_t) -1) {
+            *mime = "text/x-java";
+            return snprintf (out, cap, "Java source text"), out;
+        }
+        if (bf_tm_regex (b, n, e, 0, 15, "\\)[[:space:]]*\\{", NULL))
+            return snprintf (out, cap, "C source text"), out;
+    }
+    if (bf_tm_rule (b, n, "float", 16, BF_TM_CDECL ("float"), NULL) ||
+        (bf_tm_search (b, n, 0, 8192, "endif") != (size_t) -1 &&
+         bf_tm_regex (b, n, 0, 0, 17, "^#[[:space:]]*(if|ifn)def", &e2) &&
+         bf_tm_regex (b, n, e2, 0, 18, "^#[[:space:]]*endif$", NULL)))
+        return snprintf (out, cap, "C source text"), out;
+    /* msdos: "@" then "echo off", "rem" or "set " (string/cW at 1),
+       strength 41. */
+    if (bf_tm_at (b, n, "@") &&
+        (bf_tm_at_cw (b, n, 1, " echo off") || bf_tm_at_cw (b, n, 1, "echo off") ||
+         bf_tm_at_cw (b, n, 1, "rem") || bf_tm_at_cw (b, n, 1, "set "))) {
+        *mime = "text/x-msdos-batch";
+        return snprintf (out, cap, "DOS batch file text"), out;
+    }
+    /* Strength 40: BibTeX, Lisp and the BibTeX full header at 73. */
+    if ((d = bf_tm_bibtex (b, n, 40, out, cap, mime)))
+        return d;
+    if (BF_TM_HAS (b, n, 1, "% BibTeX `")) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "BibTeX custom bibliography style text file"), out;
+    }
+    if ((d = bf_tm_lisp (b, n, "(defparam ", out, cap, mime)) ||
+        (d = bf_tm_lisp (b, n, "(autoload ", out, cap, mime)))
+        return d;
+    if (bf_tm_search (b, n, 73, 1, "%%%  ") != (size_t) -1) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "BibTeX-file{ BibTex text file (with full header)"), out;
+    }
+    if (bf_tm_search (b, n, 0, 1, "diff ") != (size_t) -1) {
+        *mime = "text/x-diff";
+        return snprintf (out, cap, "diff output text"), out;
+    }
+    /* m4: a "dnl " line, strength 40. */
+    if (bf_tm_rule (b, n, "dnl", 38, "^dnl ", NULL)) {
+        *mime = "text/x-m4";
+        return snprintf (out, cap, "M4 macro processor script text"), out;
+    }
+    if ((d = bf_tm_bibtex (b, n, 39, out, cap, mime)))
+        return d;
+    *mime = "text/x-c";
+    if (bf_tm_rule (b, n, "char", 19, BF_TM_CDECL ("char"), NULL))
+        return snprintf (out, cap, "C source text"), out;
+    /* commands: "<?" and a line end, strength 39. */
+    if (BF_TM_HAS (b, n, 1, "<?\r") || BF_TM_HAS (b, n, 1, "<?\n")) {
+        *mime = "text/x-php";
+        return snprintf (out, cap, "PHP script text"), out;
+    }
+    if ((d = bf_tm_asm (b, n, 46, "^[ \t]{0,50}\\.asciiz", out, cap, mime)) ||
+        (d = bf_tm_bibtex (b, n, 38, out, cap, mime)))
+        return d;
+    if (bf_tm_search (b, n, 0, 1, "Only in ") != (size_t) -1) {
+        *mime = "text/x-diff";
+        return snprintf (out, cap, "diff output text"), out;
+    }
+    if ((d = bf_tm_lisp (b, n, "(defvar ", out, cap, mime)))
+        return d;
+    if (BF_TM_HAS (b, n, 1, "\\ifx")) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "TeX document text"), out;
+    }
+    if ((d = bf_tm_asm (b, n, 47, "^[ \t]{0,50}\\.globl", out, cap, mime)))
+        return d;
+    /* audio: "#EXTM3U", strength 37. */
+    if (BF_TM_HAS (b, n, 1, "#EXTM3U")) {
+        *mime = "audio/x-mpegurl";
+        return snprintf (out, cap, "M3U playlist text"), out;
+    }
+    if ((d = bf_tm_lisp (b, n, "(defun ", out, cap, mime)))
+        return d;
+    *mime = "text/x-c";
+    if (bf_tm_rule (b, n, "struct", 20, "^struct[[:space:]]+", NULL) ||
+        bf_tm_rule (b, n, "pragma", 21, "^#[[:space:]]*pragma", NULL) ||
+        bf_tm_rule (b, n, "extern", 22, "^[[:space:]]*extern[[:space:]]+", NULL) ||
+        bf_tm_rule (b, n, "double", 23, BF_TM_CDECL ("double"), NULL) ||
+        (bf_tm_search (b, n, 0, 8192, "define") != (size_t) -1 &&
+         bf_tm_regex (b, n, 0, 0, 17, "^#[[:space:]]*(if|ifn)def", &e2) &&
+         bf_tm_regex (b, n, e2, 0, 24, "^#[[:space:]]*define", NULL)))
+        return snprintf (out, cap, "C source text"), out;
+    /* Strength 36: assembler, BibTeX, an RCS/CVS diff and Lisp. */
+    if ((d = bf_tm_asm (b, n, 48, "^[ \t]{0,50}\\.type", out, cap, mime)) ||
+        (d = bf_tm_asm (b, n, 49, "^[ \t]{0,50}\\.text", out, cap, mime)) ||
+        (d = bf_tm_asm (b, n, 50, "^[ \t]{0,50}\\.file", out, cap, mime)) ||
+        (d = bf_tm_asm (b, n, 51, "^[ \t]{0,50}\\.even", out, cap, mime)) ||
+        (d = bf_tm_asm (b, n, 52, "^[ \t]{0,50}\\.byte", out, cap, mime)) ||
+        (d = bf_tm_bibtex (b, n, 36, out, cap, mime)))
+        return d;
+    if (bf_tm_search (b, n, 0, 1, "Index:") != (size_t) -1) {
+        *mime = "text/x-diff";
+        return snprintf (out, cap, "RCS/CVS diff output text"), out;
+    }
+    if ((d = bf_tm_lisp (b, n, "(setq ", out, cap, mime)))
+        return d;
+    if (bf_tm_regex (b, n, 0, 100, 25, "^SUBDIRS[[:space:]]+=", NULL)) {
+        *mime = "text/x-makefile";
+        return snprintf (out, cap, "automake makefile script text"), out;
+    }
+    /* fortran (strength 2): no line of the first 100 starts with anything
+       but C, c or a blank, and one starts with C or c and a blank. */
+    if (!bf_tm_regex (b, n, 0, 100, 55, "^[^Cc \t].*$", NULL) &&
+        bf_tm_regex (b, n, 0, 100, 56, "^[Cc][ \t]", NULL)) {
+        *mime = "text/x-fortran";
+        return snprintf (out, cap, "FORTRAN program text"), out;
+    }
+    /* A class, module or def, and an end on its own line. */
+    if (bf_tm_regex (b, n, 0, 0, 57, "^[ \t]*(class|module|def)[ \t]+[A-Za-z_]", NULL) &&
+        bf_tm_regex (b, n, 0, 0, 58, "^[ \t]*end[ \t]*$", NULL)) {
+        *mime = "text/x-ruby";
+        return snprintf (out, cap, "Ruby script text"), out;
+    }
+    *mime = NULL;
+    return NULL;
+}
+
+/* Runs the text rules FN (bf_text_magic) on the text as libmagic's
+   ascmagic hands it over: without a UTF-8 BOM, ISO-8859 and extended-ASCII
+   bytes as UTF-8, and nothing for text of one byte. Only the first 16 KiB
+   can matter. */
+typedef const char *bf_text_rules (const unsigned char *, size_t, char *, size_t, const char **);
+static const char *
+bf_text_soft (const unsigned char *p, size_t n, const bf_text *tx, char *out, size_t cap, const char **mime,
+              bf_text_rules *fn)
+{
+    enum { BF_TM_MAX = 16384 };
+    if (n <= 1) return NULL;
+    if (!strcmp (tx->charset, "utf-8")) {
+        if (n >= 3 && !memcmp (p, "\xef\xbb\xbf", 3)) { p += 3; n -= 3; }
+        return fn (p, n < BF_TM_MAX ? n : BF_TM_MAX, out, cap, mime);
+    }
+    if (!strcmp (tx->charset, "us-ascii"))
+        return fn (p, n < BF_TM_MAX ? n : BF_TM_MAX, out, cap, mime);
+    unsigned char *u = malloc (BF_TM_MAX);
+    if (!u) return NULL;
+    size_t o = 0;
+    for (size_t i = 0; i < n && o + 2 <= BF_TM_MAX; i++) {
+        if (p[i] < 0x80) u[o++] = p[i];
+        else { u[o++] = (unsigned char) (0xc0 | (p[i] >> 6)); u[o++] = (unsigned char) (0x80 | (p[i] & 0x3f)); }
+    }
+    const char *d = fn (u, o, out, cap, mime);
+    free (u);
+    return d;
 }
 
 #define BF_ADD(r, ...) do { size_t used_ = strlen ((r)->desc); \
@@ -1239,6 +2136,11 @@ static const struct { const char *name, *desc, *mime; int style; } bf_interp[] =
 static int
 bf_script (const unsigned char *p, size_t n, const bf_text *tx, int text, bf_result *r)
 {
+    /* The BOM describes the text encoding, outside the interpreter line. */
+    if (text && n >= 3 && memcmp (p, "\xef\xbb\xbf", 3) == 0) {
+        p += 3;
+        n -= 3;
+    }
     if (n < 2 || p[0] != '#' || p[1] != '!') return 0;
     size_t i = 2, end;
     while (i < n && (p[i] == ' ' || p[i] == '\t')) i++;
@@ -1310,6 +2212,52 @@ bf_utc_date (bf_result *r, time_t t)
 
 /* Formats whose libmagic description carries decoded header fields.
    TAIL is the file's last four bytes when known (gzip's size). */
+/* "lestring16 S" at OFF: S's characters as UTF-16LE. */
+static int
+bf_at_le16 (const unsigned char *p, size_t n, size_t off, const char *s)
+{
+    size_t sl = strlen (s);
+    if (off > n || (n - off) / 2 < sl) return 0;
+    for (size_t i = 0; i < sl; i++)
+        if (p[off + 2 * i] != (unsigned char) s[i] || p[off + 2 * i + 1]) return 0;
+    return 1;
+}
+
+/* windows: Windows Registry and WINE registry text. These are binary rules,
+   so file 5.46 adds no encoding to the description. */
+static int
+bf_regedit (const unsigned char *p, size_t n, bf_result *r)
+{
+    if (n >= 7 && !memcmp (p, "REGEDIT", 7) && bf_tm_search (p, n, 7, 3, "\n") != (size_t) -1) {
+        snprintf (r->desc, sizeof r->desc, "Windows Registry text%s",
+                  n >= 8 && p[7] == '4' ? " (Win95 or above)" : "");
+        r->mime = "text/x-ms-regedit";
+        r->charset = NULL;
+        return 1;
+    }
+    if (n >= 40 && !memcmp (p, "Windows Registry Editor Version 5.00\r\n\r\n", 40)) {
+        snprintf (r->desc, sizeof r->desc, "Windows Registry text (Win2K or above)");
+        r->mime = "text/x-ms-regedit";
+        r->charset = NULL;
+        return 1;
+    }
+    if (bf_at_le16 (p, n, 2, "Windows Registry Editor ") && bf_at_le16 (p, n, 0x32, "Version 5.00\r\n\r\n")) {
+        snprintf (r->desc, sizeof r->desc, "Windows Registry little-endian text (Win2K or above)");
+        r->mime = "text/x-ms-regedit";
+        r->charset = "utf-16le";
+        return 1;
+    }
+    if (n >= 22 && !memcmp (p, "WINE REGISTRY Version ", 22)) {
+        char v[512];
+        bf_tm_line (p, n, 22, v, sizeof v);
+        snprintf (r->desc, sizeof r->desc, "WINE registry text, version %.400s", v);
+        r->mime = "text/x-wine-extension-reg";
+        r->charset = NULL;
+        return 1;
+    }
+    return 0;
+}
+
 static int
 bf_detailed (const unsigned char *p, size_t n, const unsigned char *tail, bf_result *r)
 {
@@ -1431,7 +2379,7 @@ bf_detailed (const unsigned char *p, size_t n, const unsigned char *tail, bf_res
         r->mime = "application/x-tar";
         return 1;
     }
-    return 0;
+    return bf_regedit (p, n, r);
 }
 
 /* MIME types for the table's descriptions, by prefix. */
@@ -1439,10 +2387,13 @@ static const struct { const char *prefix, *mime; } bf_mimes[] = {
     { "ELF relocatable", "application/x-object" }, { "ELF shared object", "application/x-sharedlib" },
     { "ELF core", "application/x-coredump" }, { "ELF", "application/x-executable" },
     { "MS-DOS executable", "application/x-dosexec" }, { "gzip", "application/gzip" },
-    { "XZ", "application/x-xz" }, { "Zstandard", "application/zstd" },
+    { "XZ", "application/x-xz" }, { "LZMA", "application/x-lzma" }, { "Zstandard", "application/zstd" },
     { "bzip2", "application/x-bzip2" }, { "lzip", "application/x-lzip" },
     { "LZ4", "application/x-lz4" }, { "lzop", "application/x-lzop" },
     { "compress'd", "application/x-compress" }, { "Zip archive", "application/zip" },
+    { "Apache ORC", "text/plain" }, { "farbfeld", "text/plain" },
+    { "PlaySID", "text/plain" }, { "GPT", "text/plain" },
+    { "RIFF (little-endian) data, SoundFont", "audio/x-sfbk" },
     { "7-zip", "application/x-7z-compressed" }, { "RAR archive", "application/x-rar" },
     { "POSIX tar", "application/x-tar" }, { "Debian binary package", "application/vnd.debian.binary-package" },
     { "ar archive", "application/x-archive" }, { "cpio", "application/x-cpio" },
@@ -1669,6 +2620,229 @@ bf_elf_full (const unsigned char *buf, size_t n, int fd, bf_result *r)
     return 1;
 }
 
+/* Office Open XML (msooxml): the member names file 5.46 takes for a Word,
+   PowerPoint, Excel, Visio or Silverlight package. */
+static const struct { const char *name, *desc, *mime; } bf_ooxml[] = {
+    { "word/", "Microsoft Word 2007+",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+    { "ppt/", "Microsoft PowerPoint 2007+",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
+    { "xl/", "Microsoft Excel 2007+",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+    { "visio/", "Microsoft Visio 2013+", "application/vnd.ms-visio.drawing.main+xml" },
+    { "AppManifest.xaml", "Microsoft Silverlight Application", "application/x-silverlight-app" },
+};
+
+/* msooxml's "use msooxml": the member name at OFF. */
+static int
+bf_ooxml_name (const unsigned char *b, size_t n, size_t off, bf_result *r)
+{
+    for (size_t k = 0; k < sizeof bf_ooxml / sizeof bf_ooxml[0]; k++) {
+        size_t l = strlen (bf_ooxml[k].name);
+        if (off <= n && n - off >= l && !memcmp (b + off, bf_ooxml[k].name, l)) {
+            snprintf (r->desc, sizeof r->desc, "%s", bf_ooxml[k].desc);
+            r->mime = bf_ooxml[k].mime;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* msooxml's walk over the next local headers: "search/6000 PK\3\4" from
+   FIRST, the member name 26 bytes past the match's end, and the next
+   search 26 bytes further on (a "default" line at &26 is in between).
+   The first FIXED searches name nothing when they fail, and there are
+   STEPS of them. Unknown names all the way, or a later failed search, give
+   "Microsoft OOXML". */
+static int
+bf_ooxml_walk (const unsigned char *b, size_t n, size_t first, int fixed, int steps, bf_result *r)
+{
+    size_t at = first;
+    for (int k = 0; k < steps; k++) {
+        size_t e = bf_tm_search (b, n, at, 6000, "PK\x03\x04");
+        if (e == (size_t) -1) {
+            if (k < fixed) return 0;
+            break;
+        }
+        if (bf_ooxml_name (b, n, e + 26, r)) return 1;
+        at = e + 52;
+    }
+    snprintf (r->desc, sizeof r->desc, "Microsoft OOXML");
+    r->mime = "application/octet-stream";
+    return 1;
+}
+
+/* archive: a stored first member named "mimetype" holding application/...,
+   by the type that follows "application/". TERM, when set, must not be
+   the byte after the type (past the end of the file reads as 0). */
+static const struct { const char *type, *desc; char term; const char *mime; } bf_zip_mimetype[] = {
+#define BF_ODF(t, d) { "vnd.oasis.opendocument." t, "OpenDocument " d, 0, "application/vnd.oasis.opendocument." t }
+#define BF_ODF1(t, d) { "vnd.oasis.opendocument." t, "OpenDocument " d, '-', "application/vnd.oasis.opendocument." t }
+    { "vnd.kde.karbon", "KOffice (>=1.2) Karbon document", 0, NULL },
+    { "vnd.kde.kchart", "KOffice (>=1.2) KChart document", 0, NULL },
+    { "vnd.kde.kformula", "KOffice (>=1.2) KFormula document", 0, NULL },
+    { "vnd.kde.kivio", "KOffice (>=1.2) Kivio document", 0, NULL },
+    { "vnd.kde.kontour", "KOffice (>=1.2) Kontour document", 0, NULL },
+    { "vnd.kde.kpresenter", "KOffice (>=1.2) KPresenter document", 0, NULL },
+    { "vnd.kde.kspread", "KOffice (>=1.2) KSpread document", 0, NULL },
+    { "vnd.kde.kword", "KOffice (>=1.2) KWord document", 0, NULL },
+    { "vnd.kde.", "KOffice (>=1.2)", 0, NULL },
+    { "vnd.sun.xml.writer.template", "OpenOffice.org 1.x Writer template", 0, "application/vnd.sun.xml.writer.template" },
+    { "vnd.sun.xml.writer.web", "OpenOffice.org 1.x Writer Web template", 0, "application/vnd.sun.xml.writer.web" },
+    { "vnd.sun.xml.writer.global", "OpenOffice.org 1.x Writer global document", 0, "application/vnd.sun.xml.writer.global" },
+    { "vnd.sun.xml.writer", "OpenOffice.org 1.x Writer document", '.', "application/vnd.sun.xml.writer" },
+    { "vnd.sun.xml.writer", "OpenOffice.org 1.x Writer", 0, NULL },
+    { "vnd.sun.xml.calc.template", "OpenOffice.org 1.x Calc template", 0, "application/vnd.sun.xml.calc.template" },
+    { "vnd.sun.xml.calc", "OpenOffice.org 1.x Calc spreadsheet", '.', "application/vnd.sun.xml.calc" },
+    { "vnd.sun.xml.calc", "OpenOffice.org 1.x Calc", 0, NULL },
+    { "vnd.sun.xml.draw.template", "OpenOffice.org 1.x Draw template", 0, "application/vnd.sun.xml.draw.template" },
+    { "vnd.sun.xml.draw", "OpenOffice.org 1.x Draw document", '.', "application/vnd.sun.xml.draw" },
+    { "vnd.sun.xml.draw", "OpenOffice.org 1.x Draw", 0, NULL },
+    { "vnd.sun.xml.impress.template", "OpenOffice.org 1.x Impress template", 0, "application/vnd.sun.xml.impress.template" },
+    { "vnd.sun.xml.impress", "OpenOffice.org 1.x Impress presentation", '.', "application/vnd.sun.xml.impress" },
+    { "vnd.sun.xml.impress", "OpenOffice.org 1.x Impress", 0, NULL },
+    { "vnd.sun.xml.math", "OpenOffice.org 1.x Math document", 0, "application/vnd.sun.xml.math" },
+    { "vnd.sun.xml.base", "OpenOffice.org 1.x Database file", 0, "application/vnd.sun.xml.base" },
+    { "vnd.sun.xml.", "OpenOffice.org 1.x", 0, NULL },
+    { "vnd.openofficeorg.extension", "OpenOffice/LibreOffice Extension", 0, "application/vnd.openofficeorg.extension" },
+    { "vnd.openofficeorg.", "OpenOffice", 0, NULL },
+    BF_ODF1 ("text", "Text"), BF_ODF ("text-template", "Text Template"),
+    BF_ODF ("text-web", "HTML Document Template"),
+    BF_ODF1 ("text-master", "Master Document"), BF_ODF ("text-master-template", "Master Template"),
+    BF_ODF1 ("graphics", "Drawing"), BF_ODF ("graphics-template", "Drawing Template"),
+    BF_ODF1 ("presentation", "Presentation"), BF_ODF ("presentation-template", "Presentation Template"),
+    BF_ODF1 ("spreadsheet", "Spreadsheet"), BF_ODF ("spreadsheet-template", "Spreadsheet Template"),
+    BF_ODF1 ("chart", "Chart"), BF_ODF ("chart-template", "Chart Template"),
+    BF_ODF1 ("formula", "Formula"), BF_ODF ("formula-template", "Formula Template"),
+    BF_ODF ("database", "Database"), BF_ODF ("base", "Database"),
+    BF_ODF1 ("image", "Image"), BF_ODF ("image-template", "Image Template"),
+    { "vnd.oasis.opendocument.", "OpenDocument", 0, NULL },
+#undef BF_ODF
+#undef BF_ODF1
+    { "epub+zip", "EPUB document", 0, "application/epub+zip" },
+    { "hwp+zip", "Hancom HWP (Hangul Word Processor) file, HWPX", 0, "application/x-hwp+zip" },
+#define BF_COREL(t, d) { "x-vnd.corel." t, "Corel " d, 0, "application/x-vnd.corel." t }
+    BF_COREL ("draw.document+zip", "Draw drawing, version 14-16"),
+    BF_COREL ("draw.template+zip", "Draw template, version 14-16"),
+    BF_COREL ("zcf.draw.document+zip", "Draw drawing, version 17-22"),
+    BF_COREL ("zcf.draw.template+zip", "Draw template, version 17-22"),
+    BF_COREL ("zcf.pattern+zip", "Draw pattern, version 22"),
+    BF_COREL ("designer.document+zip", "DESIGNER graphics, version 14-16"),
+    BF_COREL ("zcf.designer.document+zip", "DESIGNER graphics, version 17-21"),
+    BF_COREL ("symbol.library+zip", "Symbol Library, version 6-16.3"),
+    BF_COREL ("zcf.symbol.library+zip", "Symbol Library, version 17-22"),
+#undef BF_COREL
+    { "x-vnd.corel.", "Corel", 0, NULL },
+};
+
+/* Office Open XML packages and documents whose first member is "mimetype"
+   (OpenDocument, EPUB, ...), as file 5.46's msooxml and archive rules
+   name them: msooxml is the stronger rule. */
+static int
+bf_zip_document (const unsigned char *b, size_t n, bf_result *r)
+{
+    size_t e;
+    /* msooxml: the first member's name, or after a package part as the
+       first member, the names in the next local headers. */
+    if (bf_ooxml_name (b, n, 0x1e, r)) return 1;
+    if (bf_tm_regex (b, n, 0x1e, 0, 35, "\\[Content_Types\\]\\.xml|_rels/\\.rels|docProps|customXml", NULL)) {
+        /* 5.46 adds 49 to the compressed size unsigned, so a size near
+           2^32 points past the file rather than wrapping to its start. */
+        uint64_t first = n >= 22 ? (uint64_t) bf_le32 (b + 18) + 49 : UINT64_MAX;
+        if (first <= n && bf_ooxml_walk (b, n, (size_t) first, 2, 5, r)) return 1;
+    } else if (bf_tm_regex (b, n, 0x1e, 0, 36, "\\[trash\\]", &e)) {
+        size_t s = bf_tm_search (b, n, e + 26, 6000, "PK\x03\x04");
+        if (s != (size_t) -1 && bf_ooxml_walk (b, n, s + 26, 1, 2, r)) return 1;
+    }
+    /* archive: "mimetype" stored first, with no extra field. */
+    if (n < 38 || memcmp (b + 26, "\x08\0\0\0mimetype", 12)) return 0;
+    if (n >= 50 && !memcmp (b + 38, "application/", 12)) {
+        for (size_t k = 0; k < sizeof bf_zip_mimetype / sizeof bf_zip_mimetype[0]; k++) {
+            size_t l = strlen (bf_zip_mimetype[k].type);
+            char t = bf_zip_mimetype[k].term;
+            if (n - 50 >= l && !memcmp (b + 50, bf_zip_mimetype[k].type, l) &&
+                (!t || n - 50 == l || b[50 + l] != (unsigned char) t)) {
+                snprintf (r->desc, sizeof r->desc, "%s", bf_zip_mimetype[k].desc);
+                r->mime = bf_zip_mimetype[k].mime ? bf_zip_mimetype[k].mime : "application/octet-stream";
+                return 1;
+            }
+        }
+        snprintf (r->desc, sizeof r->desc, "Zip data");
+    } else r->desc[0] = '\0';
+    /* regex [!-OQ-~]+ from 38: the type, up to an unprintable byte or the
+       "P" of the next header. The regex does not see the last byte. */
+    size_t s = 38, lim = n < 38 + 8192 ? n - 1 : 38 + 8191;
+    while (s < lim && b[s] && !(b[s] >= '!' && b[s] <= '~' && b[s] != 'P')) s++;
+    size_t t = s;
+    while (t < lim && b[t] >= '!' && b[t] <= '~' && b[t] != 'P') t++;
+    if (t > s)
+        BF_ADD (r, "%s(MIME type \"%.*s\"?)", r->desc[0] ? " " : "Zip data ", (int) (t - s > 200 ? 200 : t - s),
+                (const char *) b + s);
+    if (!r->desc[0]) return 0;
+    r->mime = "application/zip";
+    return 1;
+}
+
+/* LEN bytes at SIZE - BACK, the end of a file of SIZE bytes whose first N
+   are in B. */
+static int
+bf_tail_read (const unsigned char *b, size_t n, int fd, unsigned long long size, size_t back,
+              unsigned char *dst, size_t len)
+{
+    if (back > size || len > back) return 0;
+    unsigned long long off = size - back;
+    if (off + len <= n) return memcpy (dst, b + off, len), 1;
+    return fd >= 0 && pread (fd, dst, len, (off_t) off) == (ssize_t) len;
+}
+
+/* archive: the PK\3\4 rule's Android package and JAR children. The first
+   member's name length and name pick the kind; a first member
+   META-INF/MANIFEST.MF needs resources.arsc, classes.dex, lib/armeabi or
+   res/drawable in the last 512 bytes of a file of 512 bytes or more, else
+   it is a JAR. ", with APK Signing Block" follows when the end of central
+   directory record ends the file and the 16 bytes before the central
+   directory are the block's magic. */
+static int
+bf_zip_apk (const unsigned char *b, size_t n, int fd, unsigned long long size, bf_result *r)
+{
+    static const char *const tails[][2] = {
+        { "resources.arsc", "MANIFEST.MF and resources.arsc" },
+        { "classes.dex", "MANIFEST.MF and classes.dex" },
+        { "lib/armeabi", "MANIFEST.MF and armeabi lib" },
+        { "res/drawable", "MANIFEST.MF and drawables" },
+    };
+    const char *with = NULL;
+    unsigned int nl = n >= 28 ? bf_le16 (b + 26) : 0;
+#define BF_NAME(s) (n >= 30 + sizeof (s) - 1 && !memcmp (b + 30, s, sizeof (s) - 1))
+    if (nl == 19 && BF_NAME ("AndroidManifest.xml")) with = "AndroidManifest.xml";
+    else if (nl == 57 && BF_NAME ("META-INF/com/android/build/gradle/app-metadata.properties"))
+        with = "gradle app-metadata.properties";
+    else if (nl == 11 && BF_NAME ("classes.dex")) with = "classes.dex";
+    else if (nl == 20 && BF_NAME ("META-INF/MANIFEST.MF")) {
+        unsigned char t[512];
+        if (!bf_tail_read (b, n, fd, size, 512, t, sizeof t)) return 0;
+        for (size_t k = 0; !with && k < sizeof tails / sizeof tails[0]; k++)
+            if (bf_tm_search (t, sizeof t, 0, sizeof t, tails[k][0]) != (size_t) -1) with = tails[k][1];
+        if (!with) {
+            snprintf (r->desc, sizeof r->desc, "Java archive data (JAR)");
+            r->mime = "application/java-archive";
+            return 1;
+        }
+    } else if (n >= 28 && !memcmp (b + 4, "\0\0\0\0\0\0\x21\x08\x21\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 24))
+        with = "zipflinger virtual entry";
+#undef BF_NAME
+    if (!with) return 0;
+    snprintf (r->desc, sizeof r->desc, "Android package (APK), with %s", with);
+    r->mime = "application/vnd.android.package-archive";
+    unsigned char e[22];
+    if (bf_tail_read (b, n, fd, size, 22, e, sizeof e) && !memcmp (e, "PK\x05\x06", 4)) {
+        unsigned long cd = bf_le32 (e + 16);
+        if (cd >= 16 && cd <= n && !memcmp (b + cd - 16, "APK Sig Block 42", 16))
+            BF_ADD (r, ", with APK Signing Block");
+    }
+    return 1;
+}
+
 /* Zip archives and SQLite 3 databases with the details file(1) 5.46 gives. */
 static int
 bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
@@ -1705,10 +2879,14 @@ bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
     }
     if (n < 4 || memcmp (buf, "PK\x03\x04", 4))
         return 0;
-    /* The end-of-central-directory record: last in the file, or before a
-       comment of up to 64 KiB. */
+    if (bf_zip_document (buf, n, r))
+        return 1;
     struct stat st;
     unsigned long long size = fd >= 0 && fstat (fd, &st) == 0 && S_ISREG (st.st_mode) ? (unsigned long long) st.st_size : n;
+    if (bf_zip_apk (buf, n, fd, size, r))
+        return 1;
+    /* The end-of-central-directory record: last in the file, or before a
+       comment of up to 64 KiB. */
     size_t span = size < 65557 ? (size_t) size : 65557;
     unsigned char *t = malloc (span ? span : 1);
     if (!t) return 0;
@@ -1717,7 +2895,6 @@ bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
     long eocd = -1;
     for (long i = (long) span - 22; got && i >= 0; i--)
         if (!memcmp (t + i, "PK\x05\x06", 4)) { eocd = i; break; }
-    if (eocd < 0 && n < 50) { free (t); return 0; }
     static const char *const methods[] = { "store", "shrink", "reduce-1", "reduce-2", "reduce-3",
                                            "reduce-4", "implode", "tokenize", "deflate", "deflate64",
                                            "PKWARE DCL implode", NULL, "bzip2", NULL, "lzma" };
@@ -1728,6 +2905,14 @@ bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
                        : fd >= 0 && pread (fd, ce, 46, (off_t) cdoff) == 46)
                    && !memcmp (ce, "PK\x01\x02", 4);
     free (t);
+    /* Without the details, the summary reads the local header's version
+       (offset 4) and method (offset 8), and file 5.46 gives it only from
+       50 bytes on: a shorter read, as with -P bytes=4, is "data". */
+    if (!detailed && n < 50) {
+        snprintf (r->desc, sizeof r->desc, "data");
+        r->mime = "application/octet-stream";
+        return 1;
+    }
     char mbuf[16];
     unsigned int m = detailed ? bf_le16 (ce + 10) : bf_le16 (buf + 8);
     const char *method = m < sizeof methods / sizeof methods[0] && methods[m] ? methods[m]
@@ -1847,6 +3032,421 @@ bf_pyc (const unsigned char *buf, size_t n, bf_result *r)
     return 1;
 }
 
+/* riff: WAVE format tags file 5.46 names. */
+static const struct { unsigned short tag; const char *name; } bf_wave_fmt[] = {
+    { 0x01, "Microsoft PCM" }, { 0x02, "Microsoft ADPCM" }, { 0x03, "IEEE Float" },
+    { 0x04, "Compaq VSELP" }, { 0x05, "IBM CVSD" }, { 0x06, "ITU G.711 A-law" },
+    { 0x07, "ITU G.711 mu-law" }, { 0x08, "Microsoft DTS" }, { 0x10, "OKI ADPCM" },
+    { 0x11, "IMA ADPCM" }, { 0x12, "MediaSpace ADPCM" }, { 0x13, "Sierra ADPCM" },
+    { 0x14, "ITU G.723 ADPCM (Yamaha)" }, { 0x15, "DSP Solutions DIGISTD" },
+    { 0x16, "DSP Solutions DIGIFIX" }, { 0x17, "Dialogic OKI ADPCM" },
+    { 0x18, "MediaVision ADPCM" }, { 0x19, "HP CU" }, { 0x20, "Yamaha ADPCM" },
+    { 0x21, "Speech Compression SONARC" }, { 0x22, "DSP Group True Speech" },
+    { 0x23, "Echo Speech EchoSC1" }, { 0x24, "AudioFile AF36" }, { 0x25, "APTX" },
+    { 0x26, "AudioFile AF10" }, { 0x27, "Prosody 1612" }, { 0x28, "LRC" },
+    { 0x30, "Dolby AC2" }, { 0x31, "GSM 6.10" }, { 0x32, "MSN Audio" },
+    { 0x33, "Antex ADPCME" }, { 0x34, "Control Res VQLPC" }, { 0x35, "Digireal" },
+    { 0x36, "DigiADPCM" }, { 0x37, "Control Res CR10" }, { 0x38, "NMS VBXADPCM" },
+    { 0x39, "Roland RDAC" }, { 0x3A, "Echo Speech EchoSC3" }, { 0x3B, "Rockwell ADPCM" },
+    { 0x3C, "Rockwell Digitalk" }, { 0x3D, "Xebec" }, { 0x40, "ITU G.721 ADPCM" },
+    { 0x41, "ITU G.728 CELP" }, { 0x42, "MSG723" }, { 0x50, "MPEG" }, { 0x52, "RT24" },
+    { 0x53, "PAC" }, { 0x55, "MPEG Layer 3" }, { 0x59, "Lucent G.723" }, { 0x60, "Cirrus" },
+    { 0x61, "ESPCM" }, { 0x62, "Voxware" }, { 0x63, "Canopus Atrac" },
+    { 0x64, "ITU G.726 ADPCM" }, { 0x65, "ITU G.722 ADPCM" }, { 0x66, "DSAT" },
+    { 0x67, "DSAT Display" }, { 0x69, "Voxware Byte Aligned" }, { 0x70, "Voxware AC8" },
+    { 0x71, "Voxware AC10" }, { 0x72, "Voxware AC16" }, { 0x73, "Voxware AC20" },
+    { 0x74, "Voxware MetaVoice" }, { 0x75, "Voxware MetaSound" }, { 0x76, "Voxware RT29HW" },
+    { 0x77, "Voxware VR12" }, { 0x78, "Voxware VR18" }, { 0x79, "Voxware TQ40" },
+    { 0x80, "Softsound" }, { 0x81, "Voxware TQ60" }, { 0x82, "MSRT24" },
+    { 0x83, "ITU G.729A" }, { 0x84, "MVI MV12" }, { 0x85, "DF G.726" }, { 0x86, "DF GSM610" },
+    { 0x88, "ISIAudio" }, { 0x89, "Onlive" }, { 0x91, "SBC24" }, { 0x92, "Dolby AC3 S/PDIF" },
+    { 0x97, "ZyXEL ADPCM" }, { 0x98, "Philips LPCBB" }, { 0x99, "Packed" },
+    { 0x100, "Rhetorex ADPCM" }, { 0x101, "BeCubed Software IRAT" }, { 0x111, "Vivo G.723" },
+    { 0x112, "Vivo Siren" }, { 0x123, "Digital G.723" }, { 0x200, "Creative ADPCM" },
+    { 0x202, "Creative FastSpeech8" }, { 0x203, "Creative FastSpeech10" },
+    { 0x220, "Quarterdeck" }, { 0x300, "FM Towns Snd" }, { 0x400, "BTV Digital" },
+    { 0x680, "VME VMPCM" }, { 0x1000, "OLIGSM" }, { 0x1001, "OLIADPCM" }, { 0x1002, "OLICELP" },
+    { 0x1003, "OLISBC" }, { 0x1004, "OLIOPR" }, { 0x1100, "LH Codec" }, { 0x1400, "Norris" },
+    { 0x1401, "ISIAudio" }, { 0x1500, "Soundspace Music Compression" }, { 0x2000, "AC3 DVM" },
+    { 0x2001, "DTS" },
+};
+
+/* Whether the first N bytes include LEN bytes at OFF. */
+static int
+bf_has (size_t n, size_t off, size_t len)
+{
+    return off <= n && n - off >= len;
+}
+
+/* riff-wave: the WAVE "fmt " chunk's fields from W. */
+static void
+bf_riff_wave (const unsigned char *p, size_t n, size_t w, bf_result *r)
+{
+    if (bf_has (n, w, 2)) {
+        unsigned tag = bf_le16 (p + w);
+        for (size_t k = 0; k < sizeof bf_wave_fmt / sizeof bf_wave_fmt[0]; k++)
+            if (bf_wave_fmt[k].tag == tag) { BF_ADD (r, ", %s", bf_wave_fmt[k].name); break; }
+        if (tag == 1 && bf_has (n, w + 14, 2)) {
+            int bits = (short) bf_le16 (p + w + 14);
+            if (bits > 0 && bits < 1024) BF_ADD (r, ", %d bit", bits);
+        }
+    }
+    if (bf_has (n, w + 2, 2)) {
+        int ch = (short) bf_le16 (p + w + 2);
+        if (ch == 1) BF_ADD (r, ", mono");
+        else if (ch == 2) BF_ADD (r, ", stereo");
+        else if (ch > 2 && ch < 128) BF_ADD (r, ", %d channels", ch);
+    }
+    if (bf_has (n, w + 4, 4)) {
+        long hz = (long) (int32_t) bf_le32 (p + w + 4);
+        if (hz > 0 && hz < 1000000) BF_ADD (r, " %ld Hz", hz);
+    }
+}
+
+/* BMP (images "bitmap-bmp"): ", hotspot XxY", if any, at 6. */
+static void
+bf_bmp_hotspot (const unsigned char *p, size_t n, bf_result *r)
+{
+    if (bf_has (n, 6, 2) && bf_le16 (p + 6) > 0) {
+        BF_ADD (r, ", hotspot %ux", bf_le16 (p + 6));
+        if (bf_has (n, 8, 2)) BF_ADD (r, "%u", bf_le16 (p + 8));
+    }
+}
+
+/* BMP (images "bitmap-bmp"): the format named by DIB header size HS. */
+static const char *
+bf_bmp_format (unsigned long hs)
+{
+    return hs == 12 ? "OS/2 1.x format" : hs == 48 ? "OS/2 2.x format (DIB header size=48)"
+        : hs == 24 ? "OS/2 2.x format (DIB header size=24)" : hs == 16 ? "OS/2 2.x format (DIB header size=16)"
+        : hs == 64 ? "OS/2 2.x format" : hs == 52 ? "Adobe Photoshop"
+        : hs == 56 ? "Adobe Photoshop with alpha channel mask" : hs == 40 ? "Windows 3.x format"
+        : hs == 124 ? "Windows 98/2000 and newer format" : hs == 108 ? "Windows 95/NT4 and newer format" : NULL;
+}
+
+/* Whether file 5.46 names nothing for a file the curated table named DESC:
+   "BM" with a DIB header size it does not know (a VDC bitmap aside), or
+   0xCAFEBABE that is neither a Mach-O universal binary nor a Java class of
+   version 31 or later. Both then fall through to "data". */
+static int
+bf_media_unnamed (const unsigned char *p, size_t n, const char *desc)
+{
+    if (!strcmp (desc, "BMP image") && bf_has (n, 14, 4)) {
+        unsigned cb = bf_be16 (p + 2);
+        if ((cb == 0xcb02 && (!bf_has (n, 6, 2) || bf_le16 (p + 6))) ||
+            (cb == 0xcb03 && !bf_le16 (p + 14)))
+            return 0;
+        return !bf_bmp_format (bf_le32 (p + 14));
+    }
+    return !strcmp (desc, "Java class data") && n >= 8 && bf_be32 (p + 4) <= 30;
+}
+
+/* animation: an MPEG audio frame header or AAC ADTS header, as file 5.46's
+   rules print it, each field only when the file has its bytes. */
+static void
+bf_mpeg_adts (const unsigned char *p, size_t n, bf_result *r)
+{
+    static const struct { unsigned char b1; const char *name; unsigned short kbps[14]; const char *khz[3]; int pad; } v[] = {
+        { 0xfa, "layer III, v1", { 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 },
+          { "44.1", "48", "32" }, 0 },
+        { 0xfc, "layer II, v1", { 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384 },
+          { "44.1", "48", "32" }, 1 },
+        { 0xf2, "layer III, v2", { 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 },
+          { "22.05", "24", "16" }, 1 },
+        { 0xf4, "layer II, v2", { 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 },
+          { "22.05", "24", "16" }, 1 },
+        { 0xf6, "layer I, v2", { 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256 },
+          { "22.05", "24", "16" }, 1 },
+        { 0xe2, "layer III,  v2.5", { 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 },
+          { "11.025", "12", "8" }, 1 },
+    };
+    static const char *const mode[] = { "Stereo", "JntStereo", "2x Monaural", "Monaural" };
+    if ((p[1] & 0xf6) == 0xf0) {
+        static const char *const aac_khz[] = { "96", "88.2", "64", "48", "44.1", "32", "24", "22.05",
+                                               "16", "12", "11.025", "8" };
+        static const char *const prof[] = { "Main", "LC", "SSR", NULL };
+        static const char *const ch[] = { NULL, "monaural", "stereo", "stereo + center",
+                                          "stereo+center+LFE", "surround", "surround + LFE", "surround + side" };
+        snprintf (r->desc, sizeof r->desc, "MPEG ADTS, AAC, %s", p[1] & 0x08 ? "v2" : "v4");
+        r->mime = "audio/x-hx-aac-adts";
+        if (n < 3) return;
+        if (!(p[1] & 0x08) && (p[2] & 0xc0) == 0xc0) BF_ADD (r, " LTP");
+        if (prof[p[2] >> 6]) BF_ADD (r, " %s", prof[p[2] >> 6]);
+        if (((p[2] & 0x3c) >> 2) < 12) BF_ADD (r, ", %s kHz", aac_khz[(p[2] & 0x3c) >> 2]);
+        if (n >= 4 && ch[(bf_be16 (p + 2) & 0x1c0) >> 6]) BF_ADD (r, ", %s", ch[(bf_be16 (p + 2) & 0x1c0) >> 6]);
+        return;
+    }
+    for (size_t k = 0; k < sizeof v / sizeof v[0]; k++) {
+        if ((p[1] & 0xfe) != v[k].b1) continue;
+        snprintf (r->desc, sizeof r->desc, "MPEG ADTS, %s", v[k].name);
+        r->mime = "audio/mpeg";
+        if (n < 3) return;
+        unsigned rate = p[2] >> 4, hz = (p[2] & 0x0c) >> 2;
+        if (rate >= 1 && rate <= 14) BF_ADD (r, v[k].pad ? ", %3u kbps" : ", %u kbps", v[k].kbps[rate - 1]);
+        if (hz < 3) BF_ADD (r, ", %s kHz", v[k].khz[hz]);
+        if (n >= 4) BF_ADD (r, ", %s", mode[p[3] >> 6]);
+        return;
+    }
+}
+
+/* audio: a FLAC stream's STREAMINFO fields. */
+static void
+bf_flac (const unsigned char *p, size_t n, bf_result *r)
+{
+    static const struct { unsigned long v; const char *khz; } rates[] = {
+        { 0x02b110, "11.025" }, { 0x03e800, "16" }, { 0x056220, "22.05" }, { 0x05dc00, "24" },
+        { 0x07d000, "32" }, { 0x0ac440, "44.1" }, { 0x0bb800, "48" }, { 0x0fa000, "64" },
+        { 0x158880, "88.2" }, { 0x177000, "96" }, { 0x1f4000, "128" }, { 0x2b1100, "176.4" },
+        { 0x2ee000, "192" }, { 0x3e8000, "256" }, { 0x562200, "352.8" }, { 0x5dc000, "384" },
+    };
+    static const char *const chans[] = { "mono", "stereo", "3 channels", "4 channels", "5 channels",
+                                         "6 channels", "7 channels", "8 channels" };
+    snprintf (r->desc, sizeof r->desc, "FLAC audio bitstream data");
+    r->mime = "audio/flac";
+    if (n < 5) return;
+    if (p[4] & 0x7f) { BF_ADD (r, ", unknown version"); return; }
+    if (n >= 22) {
+        unsigned bits = bf_be16 (p + 20) & 0x1f0;
+        if (bits == 0x030 || bits == 0x050 || bits == 0x070 || bits == 0x0b0 || bits == 0x0f0 || bits == 0x170)
+            BF_ADD (r, ", %u bit", (bits >> 4) + 1);
+    }
+    if (n >= 21) BF_ADD (r, ", %s", chans[(p[20] & 0xe) >> 1]);
+    if (n >= 21) {
+        unsigned long v = bf_be32 (p + 17) & 0xfffff0;
+        for (size_t k = 0; k < sizeof rates / sizeof rates[0]; k++)
+            if (rates[k].v == v) { BF_ADD (r, ", %s kHz", rates[k].khz); break; }
+    }
+    if (n >= 22) {
+        if (p[21] & 0xf) BF_ADD (r, ", >4G samples");
+        else if (n >= 26) {
+            unsigned long s = bf_be32 (p + 22);
+            if (s) BF_ADD (r, ", %lu samples", s);
+            else BF_ADD (r, ", length unknown");
+        }
+    }
+}
+
+/* "string/c S" at OFF. */
+static int
+bf_at_ci (const unsigned char *p, size_t n, size_t off, const char *s)
+{
+    return off <= n && bf_tm_at_ci (p + off, n - off, s);
+}
+
+/* "string S" (S of 8 characters) compared at OFF: -2 when the file ends
+   first, else <0, 0 or >0 as memcmp. */
+static int
+bf_cmp8 (const unsigned char *p, size_t n, size_t off, const char *s)
+{
+    if (off > n || n - off < 8) return -2;
+    int c = memcmp (p + off, s, 8);
+    return c < 0 ? -1 : c > 0;
+}
+
+/* vorbis: an Ogg page whose first packet is a Vorbis identification
+   header, with the channels, rate and bit rates, then the encoder named in
+   the comment header on the next page. */
+static void
+bf_ogg_vorbis (const unsigned char *p, size_t n, bf_result *r)
+{
+    static const char ff12[] = "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff";
+    static const struct { const char *d, *v; } xo[] = {
+        { "20020717", "1.0" }, { "20030909", "1.0.1" }, { "20040629", "1.1.0 RC1" }, { "20050304", "1.1.2" },
+        { "20070622", "1.2.0" }, { "20090624", "1.2.2" }, { "20090709", "1.2.3" }, { "20100325", "1.3.1" },
+        { "20101101", "1.3.2" }, { "20120203", "1.3.3" }, { "20140122", "1.3.4" }, { "20150105", "1.3.5" },
+    };
+    static const struct { const char *d, *v; } xp[] = {
+        { "20010615", "1.0 RC1" }, { "20010813", "1.0 RC2" }, { "20010816", "RC2 - Garf tuned v1" },
+        { "20011014", "RC2 - Garf tuned v2" }, { "20011217", "1.0 RC3" }, { "20011231", "1.0 RC3" },
+    };
+#define BF_L32(o) ((long) (int32_t) bf_le32 (p + (o)))
+    snprintf (r->desc, sizeof r->desc, "Ogg data, Vorbis audio,");
+    r->mime = "audio/ogg";
+    /* A "!" test past the end of the file passes on the zero-padded
+       value, as libmagic's match() lets it through. */
+    unsigned char ver[4] = { 0 };
+    memcpy (ver, p + 35, n - 35 < 4 ? n - 35 : 4);
+    if (n < 39 || bf_le32 (ver)) BF_ADD (r, " UNKNOWN VERSION %lu,", bf_le32 (ver));
+    else {
+        if (n >= 40 && p[39] == 1) BF_ADD (r, " mono,");
+        else if (n >= 40 && p[39] == 2) BF_ADD (r, " stereo,");
+        else if (n >= 40 && p[39] > 2) BF_ADD (r, " %u channels,", p[39]);
+        if (n >= 44) BF_ADD (r, " %lu Hz", bf_le32 (p + 40));
+        if (n >= 60 && memcmp (p + 48, ff12, 12) < 0) {
+            BF_ADD (r, ",");
+            if (BF_L32 (52) != -1 && BF_L32 (52) != 0 && BF_L32 (52) != -1000) BF_ADD (r, " <%lu", bf_le32 (p + 52));
+            if (BF_L32 (48) != -1) BF_ADD (r, " ~%lu", bf_le32 (p + 48));
+            if (BF_L32 (44) != -1 && BF_L32 (44) != -1000 && BF_L32 (44) != 0) BF_ADD (r, " >%lu", bf_le32 (p + 44));
+            BF_ADD (r, " bps");
+        }
+    }
+#undef BF_L32
+    if (n < 85) return;
+    size_t c = (size_t) p[84] + 85;
+    if (c > n || n - c < 7 || memcmp (p + c, "\x03vorbis", 7)) return;
+    if (bf_at_ci (p, n, c + 11, "Xiphophorus libVorbis I")) {
+        BF_ADD (r, ", created by: Xiphophorus libVorbis I");
+        size_t d = c + 35;
+        if (bf_cmp8 (p, n, d, "00000000") == 1) {
+            int k;
+            if (bf_cmp8 (p, n, d, "20000508") == -1) BF_ADD (r, " (<beta1, prepublic)");
+            if ((k = bf_cmp8 (p, n, d, "20000508")) == 0) BF_ADD (r, " (1.0 beta 1 or beta 2)");
+            if (k == 1 && bf_cmp8 (p, n, d, "20001031") == -1) BF_ADD (r, " (beta2-3)");
+            if ((k = bf_cmp8 (p, n, d, "20001031")) == 0) BF_ADD (r, " (1.0 beta 3)");
+            if (k == 1 && bf_cmp8 (p, n, d, "20010225") == -1) BF_ADD (r, " (beta3-4)");
+            if ((k = bf_cmp8 (p, n, d, "20010225")) == 0) BF_ADD (r, " (1.0 beta 4)");
+            if (k == 1 && bf_cmp8 (p, n, d, "20010615") == -1) BF_ADD (r, " (beta4-RC1)");
+            for (size_t i = 0; i < sizeof xp / sizeof xp[0]; i++)
+                if (!bf_cmp8 (p, n, d, xp[i].d)) BF_ADD (r, " (%s)", xp[i].v);
+            if (bf_cmp8 (p, n, d, "20011231") == 1) BF_ADD (r, " (pre-1.0 CVS)");
+        }
+    }
+    if (bf_at_ci (p, n, c + 11, "Xiph.Org libVorbis I")) {
+        BF_ADD (r, ", created by: Xiph.Org libVorbis I");
+        size_t d = c + 32;
+        if (bf_cmp8 (p, n, d, "00000000") == 1) {
+            if (bf_cmp8 (p, n, d, "20020717") == -1) BF_ADD (r, " (pre-1.0 CVS)");
+            for (size_t i = 0; i < sizeof xo / sizeof xo[0]; i++)
+                if (!bf_cmp8 (p, n, d, xo[i].d)) BF_ADD (r, " (%s)", xo[i].v);
+        }
+    }
+}
+
+/* Header fields file 5.46 decodes for BMP, WAVE, Java class and MIDI
+   files that the curated table named DESC. */
+static int
+bf_media_details (const unsigned char *p, size_t n, const char *desc, bf_result *r)
+{
+#define BF_U16(o) (bf_has (n, (o), 2) ? (long) bf_le16 (p + (o)) : -1L)
+#define BF_S32(o) ((long) (int32_t) bf_le32 (p + (o)))
+    if (!strcmp (desc, "BMP image") && bf_has (n, 14, 4)) {
+        /* "BM" then 0xCB02 or 0xCB03 can be a VDC bitmap instead. */
+        unsigned cb = bf_be16 (p + 2);
+        if ((cb == 0xcb02 && (!bf_has (n, 6, 2) || bf_le16 (p + 6))) ||
+            (cb == 0xcb03 && bf_has (n, 14, 2) && !bf_le16 (p + 14)))
+            return 0;
+        unsigned long hs = bf_le32 (p + 14);
+        const char *name = bf_bmp_format (hs);
+        if (!name) return 0;
+        snprintf (r->desc, sizeof r->desc, "PC bitmap, %s", name);
+        r->mime = "image/bmp";
+        if (hs == 48 || hs == 24) {
+            r->mime = "application/octet-stream";   /* no !:mime there */
+            return 1;
+        }
+        if (hs == 12) {
+            if (BF_U16 (18) >= 0) BF_ADD (r, ", %ld x", BF_U16 (18));
+            if (BF_U16 (20) >= 0) BF_ADD (r, " %ld", BF_U16 (20));
+            if (BF_U16 (24) >= 0) BF_ADD (r, " x %ld", BF_U16 (24));
+            bf_bmp_hotspot (p, n, r);
+        } else if (hs == 16 || hs == 64) {
+            if (bf_has (n, 18, 4)) BF_ADD (r, ", %lu x", bf_le32 (p + 18));
+            if (bf_has (n, 22, 4)) BF_ADD (r, " %lu", bf_le32 (p + 22));
+            if (BF_U16 (28) > 1) BF_ADD (r, " x %ld", BF_U16 (28));
+            bf_bmp_hotspot (p, n, r);
+            if (hs == 64 && BF_U16 (26) > 1) BF_ADD (r, ", %ld color planes", BF_U16 (26));
+        } else {
+            if (bf_has (n, 18, 4)) BF_ADD (r, ", %ld x", BF_S32 (18));
+            if (bf_has (n, 22, 4)) BF_ADD (r, " %ld", BF_S32 (22));
+            /* Windows 3.x: one "x" from the !:ext branches: a quad at 18
+               (read zero-padded, libmagic checks no bounds for quads)
+               of 320 x 400, else a "default" at 30, inside the file. */
+            unsigned char q[8] = { 0 };
+            memcpy (q, p + 18, n - 18 < 8 ? n - 18 : 8);
+            if (hs != 40 || (bf_le32 (q) == 320 && bf_le32 (q + 4) == 400) || n >= 30)
+                BF_ADD (r, " x");
+            if (BF_U16 (28) >= 0) BF_ADD (r, " %ld", BF_U16 (28));
+            if (hs == 40) {
+                if (bf_has (n, 30, 4) && bf_le32 (p + 30)) BF_ADD (r, ", %lu compression", bf_le32 (p + 30));
+                if (bf_has (n, 34, 4) && bf_le32 (p + 34)) BF_ADD (r, ", image size %lu", bf_le32 (p + 34));
+                if (bf_has (n, 38, 4) && bf_le32 (p + 38)) {
+                    BF_ADD (r, ", resolution %ld x", BF_S32 (38));
+                    if (bf_has (n, 42, 4)) BF_ADD (r, " %ld px/m", BF_S32 (42));
+                }
+                if (bf_has (n, 50, 4) && bf_le32 (p + 50)) BF_ADD (r, ", %lu important colors", bf_le32 (p + 50));
+            } else bf_bmp_hotspot (p, n, r);
+        }
+        BF_ADD (r, ", cbSize %lu", bf_le32 (p + 2));
+        BF_ADD (r, ", bits offset %lu", bf_le32 (p + 10));
+        return 1;
+    }
+    if (!strcmp (desc, "WAVE audio")) {
+        snprintf (r->desc, sizeof r->desc, "RIFF (little-endian) data, WAVE audio");
+        r->mime = "audio/x-wav";
+        /* riff-walk from 12: "fmt " with a size over 15, or a LIST, DISP,
+           bext or Fake chunk to step over. */
+        size_t at = 12;
+        for (int k = 0; k < 50 && n > 12 && p[12] && bf_has (n, at, 4); k++) {
+            if (!memcmp (p + at, "fmt ", 4)) {
+                if (bf_has (n, at + 4, 4) && BF_S32 (at + 4) > 15) bf_riff_wave (p, n, at + 8, r);
+                break;
+            }
+            if ((memcmp (p + at, "LIST", 4) && memcmp (p + at, "DISP", 4) &&
+                 memcmp (p + at, "bext", 4) && memcmp (p + at, "Fake", 4)) || !bf_has (n, at + 4, 4))
+                break;
+            long next = (long) at + 8 + BF_S32 (at + 4);
+            if (next <= (long) at || (size_t) next >= n) break;
+            at = (size_t) next;
+        }
+        return 1;
+    }
+    if (!strcmp (desc, "Java class data") && n >= 8 && bf_be32 (p + 4) > 30) {
+        unsigned long v = bf_be32 (p + 4);
+        snprintf (r->desc, sizeof r->desc, "compiled Java class data, version %u.%u",
+                  bf_be16 (p + 6), bf_be16 (p + 4));
+        if (v >= 0x2e && v <= 0x33) BF_ADD (r, " (Java 1.%lu)", v - 0x2c);
+        else if (v == 0x34) BF_ADD (r, " (Java 1.8)");
+        else if (v >= 0x35 && v <= 0x46) BF_ADD (r, " (Java SE %lu)", v - 0x2c);
+        r->mime = "application/x-java-applet";
+        return 1;
+    }
+    if (!strcmp (desc, "FLAC audio")) {
+        bf_flac (p, n, r);
+        return 1;
+    }
+    if (!strcmp (desc, "Ogg Vorbis audio") && n >= 5 && p[4]) {
+        snprintf (r->desc, sizeof r->desc, "Ogg data UNKNOWN REVISION %u", p[4]);
+        r->mime = "application/octet-stream";
+        return 1;
+    }
+    if (!strcmp (desc, "Ogg Vorbis audio") && n >= 35 && !memcmp (p + 28, "\x01vorbis", 7)) {
+        bf_ogg_vorbis (p, n, r);
+        return 1;
+    }
+    if (!strcmp (desc, "MPEG ADTS")) {
+        bf_mpeg_adts (p, n, r);
+        return 1;
+    }
+    if (!strcmp (desc, "Standard MIDI data")) {
+        snprintf (r->desc, sizeof r->desc, "Standard MIDI data");
+        if (bf_has (n, 8, 2)) BF_ADD (r, " (format %d)", (short) bf_be16 (p + 8));
+        if (bf_has (n, 10, 2)) {
+            int t = (short) bf_be16 (p + 10);
+            BF_ADD (r, " using %d track%s", t, t > 1 ? "s" : "");
+        }
+        if (bf_has (n, 12, 2)) BF_ADD (r, " at 1/%u", bf_be16 (p + 12) & 0x7fff);
+        r->mime = "audio/midi";
+        return 1;
+    }
+#undef BF_U16
+#undef BF_S32
+    return 0;
+}
+
+/* A text soft-magic description SOFT with the encoding, as ascmagic joins
+   them: a trailing " text" becomes ", ", a trailing " text executable" too
+   with " executable" after the encoding's "text", else ", " is added. */
+static void
+bf_soft_desc (bf_result *r, const char *soft, const bf_text *tx)
+{
+    size_t sl = strlen (soft);
+    int x = 0;
+    if (sl >= 5 && !strcmp (soft + sl - 5, " text")) sl -= 5;
+    else if (sl >= 16 && !strcmp (soft + sl - 16, " text executable")) sl -= 16, x = 1;
+    snprintf (r->desc, sizeof r->desc, "%.*s, %s text%s%s", (int) sl, soft, tx->name,
+              x ? " executable" : "", tx->notes);
+}
+
 /* Describe the first N bytes of a regular file or stream. */
 static void
 bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int fd, bf_result *r)
@@ -1856,9 +3456,11 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     r->mime = NULL;
     r->charset = NULL;
     r->zmime = NULL;
+    r->mode_sep = " ";
     r->desc[0] = '\0';
     if (n == 0) {
         snprintf (r->desc, sizeof r->desc, "empty");
+        r->mode_sep = ", ";
         r->mime = "inode/x-empty";
         r->charset = "binary";
         return;
@@ -1873,13 +3475,42 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         if (!r->charset) r->charset = text ? tx.charset : "binary";
         return;
     }
+    /* mail.news names "#! rnews" batched news, not a script. */
+    if (text && !(bf_excluded & (MAGIC_NO_CHECK_TEXT | MAGIC_NO_CHECK_SOFT)) && bf_tm_at (buf, n, "#! rnews")) {
+        snprintf (r->desc, sizeof r->desc, "batched news, %s text%s", tx.name, tx.notes);
+        r->mime = "message/rfc822";
+        r->charset = tx.charset;
+        return;
+    }
+    if (n >= 5 && memcmp (buf, "#!AMR", 5) == 0) {
+        int wb = n >= 8 && memcmp (buf, "#!AMR-WB", 8) == 0;
+        snprintf (r->desc, sizeof r->desc, "Adaptive Multi-Rate Codec (%s)",
+                  wb ? "Wideband" : "GSM telephony");
+        r->mime = "audio/AMR";
+        r->charset = text ? tx.charset : "binary";
+        return;
+    }
     if (!(bf_excluded & MAGIC_NO_CHECK_TEXT) && bf_script (buf, n, &tx, text, r)) return;
     size_t probe = n < BF_PROBE_LEN ? n : BF_PROBE_LEN;
     const char *desc = bf_classify (buf, probe, text);
+    if (bf_media_unnamed (buf, n, desc)) desc = "data";
     if (!strcmp (desc, "data") && fd >= 0 && bf_is_iso9660 (fd))
         desc = "ISO 9660 CD-ROM filesystem data";
     r->charset = text ? tx.charset : "binary";
     if (text && (!strcmp (desc, "HTML document") || !strcmp (desc, "XML document"))) {
+        /* sgml: an XML declaration whose version is followed by an <svg
+           element within 4096 bytes, then a sitemap, XHTML and the like,
+           outrank the generic XML rules. Some JavaScript rules outrank
+           an HTML rule that does not see a doctype at offset 0. */
+        if (!(bf_excluded & (MAGIC_NO_CHECK_SOFT | MAGIC_NO_CHECK_TEXT))) {
+            const char *mime = NULL;
+            char sd[sizeof r->desc];
+            if (bf_text_soft (buf, n, &tx, sd, sizeof sd, &mime, desc[0] == 'X' ? bf_tm_xml_decl : bf_tm_js_html)) {
+                bf_soft_desc (r, sd, &tx);
+                r->mime = mime;
+                return;
+            }
+        }
         if (desc[0] == 'X' && n > 15 && !memcmp (buf, "<?xml version=\"", 15)) {
             size_t e = 15;
             while (e < n && e < 24 && buf[e] != '"') e++;
@@ -1891,8 +3522,15 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     }
     if (!strncmp (desc, "Unicode text, UTF-16, ", 22)) {
         snprintf (r->desc, sizeof r->desc, "%s", desc);
+        r->mode_sep = " , ";
         r->mime = "text/plain";
         r->charset = desc[22] == 'l' ? "utf-16le" : "utf-16be";
+        return;
+    }
+    if (!strcmp (desc, "data") && n >= 1084 && memcmp (buf + 1080, "M.K.", 4) == 0) {
+        snprintf (r->desc, sizeof r->desc, "4-channel Protracker module sound data");
+        r->mime = "audio/x-mod";
+        r->charset = "binary";
         return;
     }
     if (!strcmp (desc, "ASCII text") || !strcmp (desc, "UTF-8 text") || !strcmp (desc, "ISO-8859 text") ||
@@ -1908,8 +3546,28 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
             r->mime = "text/csv";
             return;
         }
+        /* mail.news: "From " at offset 0 is a binary rule, so the text
+           encoding is not added. */
+        if (!(bf_excluded & MAGIC_NO_CHECK_SOFT) && bf_tm_at (buf, n, "From ")) {
+            char line[512];
+            bf_tm_line (buf, n, 0, line, sizeof line);
+            snprintf (r->desc, sizeof r->desc, "Mailbox text, 1st line \"%s\"", line);
+            r->mime = "application/mbox";
+            return;
+        }
         if (text && !(bf_excluded & MAGIC_NO_CHECK_TEXT)) {
+            const char *mime = NULL, *soft = NULL;
+            char sd[sizeof r->desc];
+            if (!(bf_excluded & MAGIC_NO_CHECK_SOFT))
+                soft = bf_text_soft (buf, n, &tx, sd, sizeof sd, &mime, bf_text_magic);
+            if (soft) {
+                bf_soft_desc (r, soft, &tx);
+                r->mime = mime;
+                return;
+            }
             snprintf (r->desc, sizeof r->desc, "%s text%s", tx.name, tx.notes);
+            /* libmagic's text test adds ", " after anything already printed. */
+            r->mode_sep = " , ";
             r->mime = "text/plain";
         } else {
             snprintf (r->desc, sizeof r->desc, "data");
@@ -1917,6 +3575,7 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         }
         return;
     }
+    if (bf_media_details (buf, n, desc, r)) return;
     snprintf (r->desc, sizeof r->desc, "%s", desc);
     bf_set_mime (r);
 }
@@ -1996,7 +3655,10 @@ bf_extension (const char *mime)
         { "image/vnd.microsoft.icon", "ico" }, { "application/pdf", "pdf" },
         { "application/wasm", "wasm" }, { "application/zip", "zip/cbz" },
         { "application/x-7z-compressed", "7z/cb7" }, { "application/x-xz", "xz" },
+        { "application/x-lzma", "lzma" },
         { "application/x-bzip2", "bz2" }, { "application/zstd", "zst" },
+        { "application/gzip", "gz/tgz/tpz/ipk/vbox-extpack/svgz/blend/dia/gnucash/rdata/xoj" },
+        { "application/x-compress", "Z" },
         { "text/rtf", "rtf" }
     };
     for (size_t i = 0; i < sizeof types / sizeof types[0]; i++)
@@ -2008,8 +3670,10 @@ static void
 bf_emit (const char *label, int brief, size_t width, int out, const bf_result *r)
 {
     bf_prefix (label, brief, width);
-    if (out == BF_OUT_DESC) fputs (r->desc, stdout);
-    else if (out == BF_OUT_EXT) fputs (bf_extension (r->mime), stdout);
+    if (out == BF_OUT_DESC) {
+        if (r->mode[0]) printf ("%s%s", r->mode, r->mode_sep);
+        fputs (r->desc, stdout);
+    } else if (out == BF_OUT_EXT) fputs (bf_extension (r->mime), stdout);
     /* No Apple creator/type codes are known here; file prints UNKNUNKN. */
     else if (out == BF_OUT_APPLE) fputs ("UNKNUNKN", stdout);
     else if (out == BF_OUT_TYPE) fputs (r->mime, stdout);
@@ -2025,8 +3689,37 @@ static void
 bf_inode (bf_result *r, const char *desc, const char *mime)
 {
     snprintf (r->desc, sizeof r->desc, "%s", desc);
+    r->mode_sep = ", ";
     r->mime = mime;
     r->charset = "binary";
+}
+
+static void
+bf_set_mode (bf_result *r, mode_t mode)
+{
+    static const struct { mode_t bit; const char *name; } bits[] = {
+        { S_ISUID, "setuid" }, { S_ISGID, "setgid" }, { S_ISVTX, "sticky" }
+    };
+    r->mode[0] = '\0';
+    for (size_t i = 0; i < sizeof bits / sizeof bits[0]; i++)
+        if (mode & bits[i].bit) {
+            size_t used = strlen (r->mode);
+            snprintf (r->mode + used, sizeof r->mode - used, "%s%s", used ? ", " : "", bits[i].name);
+        }
+}
+
+/* A file that stat finds but open refuses: file(1) says what it can, in
+   every output mode, and does not count it as an error. */
+static void
+bf_unreadable (const char *path, int brief, size_t width, int out, mode_t mode, const bf_result *r)
+{
+    bf_prefix (path, brief, width);
+    if (out == BF_OUT_DESC && r->mode[0]) printf ("%s ", r->mode);
+    if (access (path, W_OK) == 0) fputs ("writable, ", stdout);
+    if (access (path, X_OK) == 0) fputs ("executable, ", stdout);
+    if (S_ISREG (mode)) fputs ("regular file, ", stdout);
+    fputs ("no read permission", stdout);
+    putchar (bf_print0 > 1 ? '\0' : '\n');
 }
 
 /* Decode at most the prefix the classifier can inspect. A large compressed
@@ -2035,9 +3728,11 @@ static ssize_t
 bf_decode_prefix (const unsigned char *buf, size_t n, unsigned char *inner,
                   const char *mime)
 {
-    if (!strcmp (mime, "application/x-xz")) {
+    if (!strcmp (mime, "application/x-xz") || !strcmp (mime, "application/x-lzma")) {
         lzma_stream xz = LZMA_STREAM_INIT;
-        if (lzma_stream_decoder (&xz, 128ULL << 20, 0) != LZMA_OK) return -1;
+        lzma_ret init = !strcmp (mime, "application/x-xz") ? lzma_stream_decoder (&xz, 128ULL << 20, 0)
+                                                           : lzma_alone_decoder (&xz, 128ULL << 20);
+        if (init != LZMA_OK) return -1;
         xz.next_in = buf;
         xz.avail_in = n;
         xz.next_out = inner;
@@ -2076,6 +3771,7 @@ static void
 bf_describe_compressed (const unsigned char *buf, size_t n, bf_result *r)
 {
     if (!bf_uncompress || (bf_excluded & MAGIC_NO_CHECK_COMPRESS) || (strcmp (r->mime, "application/x-xz") &&
+        strcmp (r->mime, "application/x-lzma") &&
         strcmp (r->mime, "application/x-bzip2") &&
         (n < 18 || strcmp (r->mime, "application/gzip")))) return;
     unsigned char *inner = malloc (BF_BYTES_MAX);
@@ -2091,6 +3787,7 @@ bf_describe_compressed (const unsigned char *buf, size_t n, bf_result *r)
     if (note) *note = '\0';
     if (bf_uncompress == 2) snprintf (r->desc, sizeof r->desc, "%s", in.desc);
     else snprintf (r->desc, sizeof r->desc, "%s (%s)", in.desc, outer);
+    if (got) r->mode_sep = in.mode_sep;
     r->zmime = bf_uncompress == 1 ? r->mime : NULL;
     r->mime = in.mime;
     r->charset = in.charset;
@@ -2157,6 +3854,7 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         bf_emit (path, brief, width, out, &res);
         return 0;
     }
+    bf_set_mode (&res, st.st_mode);
     char kind[64];
     if (S_ISDIR (st.st_mode)) bf_inode (&res, "directory", "inode/directory");
     else if (S_ISFIFO (st.st_mode)) bf_inode (&res, "fifo (named pipe)", "inode/fifo");
@@ -2174,8 +3872,13 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         if (fd < 0 && bf_preserve && errno == EPERM)
             fd = open (path, flags);  /* Non-owners may still read the file. */
         if (fd < 0) {
-            bf_error (path, brief, width, error_mode, "cannot open", errno);
-            return error_mode;
+            /* An empty file is known from stat alone. */
+            if (S_ISREG (st.st_mode) && st.st_size == 0) {
+                bf_describe (buf, 0, NULL, -1, &res);
+                bf_emit (path, brief, width, out, &res);
+            } else
+                bf_unreadable (path, brief, width, out, st.st_mode, &res);
+            return 0;
         }
         ssize_t n = bf_read (fd, buf, bf_bytes);
         if (n < 0) {

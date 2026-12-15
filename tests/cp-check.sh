@@ -110,5 +110,18 @@ B cp -f "$d/s3" "$d/alias"; rc=$?
 [[ $rc == 0 && -L $d/alias ]] && same "$d/alias" "$d/want-fresh" && same "$d/other" "$d/want-fresh" \
   && ok "-f preserves dest symlink and updates its target" || no "symlink follow rc=$rc islink=$([[ -L $d/alias ]] && echo yes || echo no)"
 
+# --sparse=always keeps the source size when the file ends in written zero
+# blocks after a hole, or in written zero blocks only (r92-a3-001).
+dd if=/dev/zero of="$d/zh1" bs=1k seek=1023 count=1 2>/dev/null
+printf abc > "$d/zh2"; dd if=/dev/zero of="$d/zh2" bs=1k seek=1023 count=1 conv=notrunc 2>/dev/null
+head -c 8192 /dev/zero > "$d/zh3"
+for f in zh1 zh2 zh3; do
+  for w in always auto; do
+    B cp --sparse=$w "$d/$f" "$d/$f.$w"; rc=$?
+    [[ $rc == 0 && $(stat -c %s "$d/$f.$w") == $(stat -c %s "$d/$f") ]] && same "$d/$f" "$d/$f.$w" \
+      && ok "--sparse=$w copies $f in full" || no "--sparse=$w $f rc=$rc size=$(stat -c %s "$d/$f.$w" 2>/dev/null)"
+  done
+done
+
 echo "cp-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

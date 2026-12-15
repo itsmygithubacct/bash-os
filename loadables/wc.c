@@ -27,6 +27,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "argv-permute.h"
+#include "gnu-quote.h"
 
 typedef struct {
     long long lines;
@@ -502,7 +503,11 @@ wc_main (WORD_LIST *list)
      * GNU) the number_width drops to 1 (the nfiles==0 fstatus path). */
     if (files_from) {
         if (list) {
-            builtin_error ("file operands cannot be combined with --files0-from");
+            char *q = bos_quote (list->word->word);
+            builtin_error ("extra operand %s", q ? q : list->word->word);
+            free (q);
+            fputs ("file operands cannot be combined with --files0-from\n", stderr);
+            bos_shim_try_help ("wc");
             return EXECUTION_FAILURE;
         }
         size_t blen = 0;
@@ -569,7 +574,10 @@ wc_main (WORD_LIST *list)
             }
             FILE *f = from_stdin ? stdin : fopen (names[k], "r");
             if (!f) {
-                builtin_error ("%s: %s", names[k], strerror (errno));
+                int err = errno;
+                char *q = bos_quotef (names[k]);
+                builtin_error ("%s: %s", q ? q : names[k], strerror (err));
+                free (q);
                 rc = EXECUTION_FAILURE;
                 continue;
             }
@@ -647,7 +655,10 @@ wc_main (WORD_LIST *list)
             int from_stdin = strcmp (p->word->word, "-") == 0;
             FILE *f = from_stdin ? stdin : fopen (p->word->word, "r");
             if (!f) {
-                builtin_error ("%s: %s", p->word->word, strerror (errno));
+                int err = errno;
+                char *q = bos_quotef (p->word->word);
+                builtin_error ("%s: %s", q ? q : p->word->word, strerror (err));
+                free (q);
                 rc = EXECUTION_FAILURE;
                 continue;
             }

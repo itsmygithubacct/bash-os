@@ -120,7 +120,8 @@ int main (void)
   zs.createCStream = saved_cs;
   size_t (*saved_init)(ZSTD_CStream *, int) = zs.initCStream;
   zs.initCStream = init_cs_error;
-  CHECK (compress () == 1 && intact (), "compression initialization error is atomic");
+  /* A libzstd error while compressing is zstd's error 11 (r99-a6-007). */
+  CHECK (compress () == 11 && intact (), "compression initialization error is atomic, error 11");
   zs.initCStream = saved_init;
   size_t (*saved_end)(ZSTD_CStream *, ZSTD_outBuffer *) = zs.endStream;
   zs.endStream = end_stalled;

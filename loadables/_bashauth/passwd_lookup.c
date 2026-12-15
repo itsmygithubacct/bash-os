@@ -40,25 +40,36 @@ bashos_parse_id (const char *s, uintmax_t *value)
   return 0;
 }
 
+/* The system's account-name rule, as useradd and the account publisher
+   apply it (bashy-box grplib_valid_name; shadow's rule as Debian builds
+   it): letters, digits, '_' and '.', then also '-', an optional final
+   '$', not all digits, not "." or "..", at most 32 characters.  No such
+   name contains '/', ':', whitespace or control bytes, or starts with
+   '-'.  su, login and the passwd lookup all use this one predicate. */
 int
 bashos_valid_user_name (const char *user)
 {
-  if (!user || !user[0])
-    return 0;
-  if (!((user[0] >= 'a' && user[0] <= 'z') || user[0] == '_'))
+  if (!user || !user[0] || !strcmp (user, ".") || !strcmp (user, ".."))
     return 0;
 
-  for (size_t i = 1; user[i]; i++)
+  size_t digits = 0, i;
+  for (i = 0; user[i]; i++)
     {
       unsigned char c = (unsigned char) user[i];
       if (i >= 32)
         return 0;
-      if (!((c >= 'a' && c <= 'z') ||
-            (c >= '0' && c <= '9') ||
-            c == '_' || c == '-'))
-        return 0;
+      if (c >= '0' && c <= '9')
+        digits++;
+      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '_' || c == '.')
+        continue;
+      if (c == '-' && i > 0)
+        continue;
+      if (c == '$' && i > 0 && user[i + 1] == '\0')
+        continue;
+      return 0;
     }
-  return 1;
+  return digits != i;
 }
 
 int

@@ -387,6 +387,18 @@
       ],
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r118-a3-date-numbers",
+      "kind": "parity",
+      "purpose": "touch -d refuses a three-digit day without creating the file, and reads a two-digit year and fractional relative seconds.",
+      "script": "export TZ=UTC0\ntouch -d '2026-03-210 01:30' bad 2>/dev/null || echo rc=$?\n[[ ! -e bad ]] && echo absent\ntouch -d 26-3-1 year\ntouch -d '2026-03-08 00:00 1.5 seconds ago' fraction\nstat -c '%n %y' year fraction",
+      "requires": [
+        "touch",
+        "stat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -95,14 +95,20 @@
 #include <sys/ioctl.h>
 #include <poll.h>
 #include <termios.h>
+#include <signal.h>
 #if defined (__linux__)
 # include <sys/syscall.h>
 #endif
+#if defined (BASHSED_PORTABLE_PEEK) && !defined (BASHOS_PORTABLE_PEEK)
+# define BASHOS_PORTABLE_PEEK 1
+#endif
+#include "pipe-peek.h"
 
 #include <stdarg.h>
 
 #include "loadables.h"
 #include "text-ctype.h"
+#include "bracket-class.h"
 #include "quit.h"
 #include "trap.h"
 
@@ -130,6 +136,7 @@ static int bs_nsegs, bs_cap_segs;
 static const char *bs_script_base;
 static size_t bs_script_len;
 static const char *bs_re_error;     /* last regex compiler message */
+static int bs_re_panic;              /* a refusal that makes sed exit 4 */
 
 static int
 bs_seg_add (size_t off, const char *file, int expr)
@@ -258,7 +265,7 @@ typedef struct {
     int        s_repl_literal;
     int        s_needed_sub;
     int        s_empty_re;   /* s//repl/ : reuse the last regex at runtime */
-    char      *s_repl;       /* replacement, may contain & and \1..\9 */
+    char      *s_repl;       /* replacement, may contain & and \0..\9 */
     int        s_global;     /* g flag */
     int        s_print;      /* p flag */
     int        s_n;          /* N flag (substitute Nth match — simplified) */
@@ -311,9 +318,13 @@ bs_interrupted (void)
     if (terminating_signal) bs_interrupt_signal = terminating_signal;
     else if (interrupt_state) bs_interrupt_signal = SIGINT;
     /* Noninteractive Bash can queue a trap without setting interrupt_state.
-       Defer running it until all invocation-owned resources are released. */
+       Defer running it until all invocation-owned resources are released.
+       Only the signals that still interrupt a utility builtin count: any
+       other trapped signal (SIGHUP, SIGUSR1, ...) restarts its reads, and
+       its trap runs after sed has read its input, as for the separate sed
+       program (r99-a3-006, trap.c bashos_restart_begin). */
     else if (*(volatile int *) &trapped_signal_received) {
-        const int signals[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT };
+        const int signals[] = { SIGINT, SIGTERM, SIGQUIT };
         for (size_t i = 0; i < sizeof signals / sizeof *signals; i++)
             if (signal_is_pending (signals[i])) { bs_interrupt_signal = signals[i]; break; }
     }
@@ -930,6 +941,12 @@ bs_compile_re (regex_t *re, const char *pat, size_t len, int flags, bs_prog **pr
     bs_prog *prog = NULL;
     *prog_out = NULL;
     bs_re_error = NULL;
+    /* GNU sed rejects "[:space:]" written for "[[:space:]]" (exit 4). */
+    if (bracket_class_confusing (pat, len)) {
+        builtin_error ("%s", BRACKET_CLASS_MSG);
+        bs_re_panic = 1;
+        return -2;
+    }
     int guard = bs_regex_guard (pat, len, flags, &prog);
     if (guard < 0) {
         free (prog);
@@ -1235,15 +1252,76 @@ static bs_output bs_wstdout, bs_wstderr;
    and the status is 4. */
 static int bs_write_failed;
 static const char *bs_output_name (FILE *fp);
+/* The private buffered duplicate of stdout used for regular-file and peeked
+   pipe input; it is reported as stdout. */
+static FILE *bs_stdout_dup;
+/* Bit FD is set when standard descriptor FD was closed at startup and now
+   holds a placeholder (see bs_reserve_std_fds). */
+static int bs_reserved_fds;
+
+/* stdout counts as closed while it holds the placeholder. */
+static int
+bs_stdout_closed (void)
+{
+    return (bs_reserved_fds & (1 << STDOUT_FILENO))
+        || (fcntl (STDOUT_FILENO, F_GETFD) < 0 && errno == EBADF);
+}
+
+/* While a peeked pipe is open, records the script has read stay queued
+   until the next sync. A write to a closed pipe must not kill sed with them
+   still queued, so SIGPIPE is held while the peek is open: a failed write
+   first removes the records read so far (bs_input_epipe), then lets the
+   signal through. Children started by e and s///e get the caller's mask. */
+static int bs_sigpipe_held;
+
+static void
+bs_sigpipe_hold (void)
+{
+    sigset_t set, old;
+    sigemptyset (&set);
+    sigaddset (&set, SIGPIPE);
+    if (!bs_sigpipe_held && sigprocmask (SIG_BLOCK, &set, &old) == 0
+        && !sigismember (&old, SIGPIPE))
+        bs_sigpipe_held = 1;
+}
+
+/* A pending SIGPIPE is delivered here; by default it ends the process. */
+static void
+bs_sigpipe_release (void)
+{
+    sigset_t set;
+    if (!bs_sigpipe_held) return;
+    bs_sigpipe_held = 0;
+    int e = errno;
+    sigemptyset (&set);
+    sigaddset (&set, SIGPIPE);
+    sigprocmask (SIG_UNBLOCK, &set, NULL);
+    errno = e;
+}
+
+static void bs_input_epipe (void);
 
 static void
 bs_output_failure (FILE *fp, size_t items)
 {
     int e = errno ? errno : EIO;
+    /* A raw write (=, l) can fail with EPIPE before anything reports it:
+       a held SIGPIPE that is pending ends sed here, silently, as it would
+       have at the write. */
+    sigset_t pending;
+    if (e == EPIPE || (bs_sigpipe_held && sigpending (&pending) == 0
+                       && sigismember (&pending, SIGPIPE))) {
+        bs_input_epipe ();
+        errno = e;
+    }
     if (!bs_write_failed) {
         if (items)
             builtin_error ("couldn't write %zu item%s to %s: %s", items, items == 1 ? "" : "s",
                            bs_output_name (fp), strerror (e));
+        else if (e == EBADF)
+            /* GNU sed's flush ignores EBADF; closing the stream then
+               fails with it. */
+            builtin_error ("couldn't close %s: %s", bs_output_name (fp), strerror (e));
         else
             builtin_error ("couldn't flush %s: %s", bs_output_name (fp), strerror (e));
     }
@@ -1276,7 +1354,8 @@ bs_flush_queue (bs_output *out, bs_string *queue, int *pending)
     *pending = 0;
     queue->len = 0;
     if (queue->str) queue->str[0] = '\0';
-    fflush (out->fp);
+    errno = 0;
+    if (fflush (out->fp) == EOF) bs_output_failure (out->fp, 0);
 }
 
 static void
@@ -1544,8 +1623,13 @@ bs_parse_addr (const char **psp, bs_addr *a, int extended)
             long st = 0;
             /* GNU reads a missing STEP as 0. */
             if (isdigit ((unsigned char) *p) && bs_number (&p, &st) < 0) return -1;
-            a->kind = BS_ADDR_STEP;
-            a->step = st;
+            /* GNU keeps a step address only for STEP > 0; FIRST~0 is the
+               plain line FIRST, so 0~0 is line 0 and N~0 as addr2 closes
+               a range like a line number. */
+            if (st > 0) {
+                a->kind = BS_ADDR_STEP;
+                a->step = st;
+            }
         }
         *psp = p;
         return 1;
@@ -1623,7 +1707,10 @@ bs_exec_capture (const char *cmd, bs_string *out, int strip)
         return -1;
     }
 
+    int held = bs_sigpipe_held;
+    bs_sigpipe_release ();
     fp = popen (cmd ? cmd : "", "r");
+    if (held) bs_sigpipe_hold ();
     if (!fp) {
         builtin_error ("e command failed: %s", strerror (errno));
         bs_runtime_error = 1;
@@ -1676,7 +1763,7 @@ bs_get_wstream (const char *path)
 static const char *
 bs_output_name (FILE *fp)
 {
-    if (fp == stdout) return "stdout";
+    if (fp == stdout || (fp && fp == bs_stdout_dup)) return "stdout";
     if (fp == stderr) return "stderr";
     for (int i = 0; i < bs_n_wstreams; i++)
         if (bs_wstreams[i].out.fp == fp) return bs_wstreams[i].path;
@@ -1840,6 +1927,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
     int depth = 0;
     bs_prog_made = 0;
     bs_unsafe_n = 0;
+    bs_re_panic = 0;
     bs_cmd *cmds = calloc ((size_t) cap + 1, sizeof *cmds);
     if (!cmds) return -1;
     const char *p = script;
@@ -2429,6 +2517,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
     *out_cmds = cmds; *out_n = n;
     return 0;
 err:
+    if (bs_re_panic) status = -4;
     for (int i = 0; i <= n; i++) bs_cmd_free (&cmds[i]);
     free (cmds);
     return status;
@@ -2506,7 +2595,7 @@ bs_case_append (bs_string *out, const char *s, size_t n, int *mode, int *one)
     }
 }
 
-/* Emit the replacement string for one match (expanding & and \1..\9).
+/* Emit the replacement string for one match (expanding & and \0..\9).
    `off` is the absolute offset within pat->str that m[*] are relative to.
    Honors GNU sed case-conversion directives \U \L \u \l \E. */
 static void
@@ -2521,7 +2610,8 @@ bs_emit_replace (bs_cmd *c, bs_string *pat, regmatch_t *m, size_t off, bs_string
     int one  = 0;   /* 0 / 'u' / 'l' : \u \l one-shot */
     for (const char *r = c->s_repl; *r; r++)
     {
-        if (*r == '\\' && r[1] >= (bs_posix ? '0' : '1') && r[1] <= '9') {
+        /* \0 is the whole match, like & (GNU sed, with or without --posix). */
+        if (*r == '\\' && r[1] >= '0' && r[1] <= '9') {
             int idx = r[1] - '0';
             r++;
             if (m[idx].rm_so >= 0) {
@@ -2967,20 +3057,187 @@ typedef struct {
     char *resolved;      /* --follow-symlinks name of the current operand */
     bs_output *out;
     FILE *buffered;
+    /* A peekable pipe or socket: pbuf[0..plen) is a copy of bytes still
+       queued in the input; pbuf[0..ppos) were already handed to the script
+       and are removed by bs_input_sync. pbuf[0..pdone) holds only complete
+       records: ppos is past it only while a record that straddles the
+       block is being read. */
+    bos_peek peek;
+    char *pbuf;
+    size_t plen, ppos, pdone;
 } bs_input;
+
+#define BS_PEEK_BUFSIZE 65536
+
+/* Remove the records the script has already read from a peeked input, so
+   the input position is exactly where an unbuffered reader would be. The
+   removed bytes land in the second half of pbuf and must equal the peeked
+   copy; another reader of the same pipe could have taken some of them.
+   Removes the first N bytes of pbuf (N <= ppos). */
+/* GNU sed names standard input "stdin" in a read error. */
+static const char *
+bs_input_label (const bs_input *in)
+{
+    return in->use_stdin ? "stdin" : in->name;
+}
+
+static int
+bs_input_sync_to (bs_input *in, size_t n)
+{
+    if (!in->pbuf || n == 0) return 0;
+    size_t keep = in->plen - n;
+    int rc = bos_peek_consume_same (&in->peek, in->pbuf + BS_PEEK_BUFSIZE,
+                                    in->pbuf, n);
+    if (rc < 0) {
+        if (rc == BOS_PEEK_CHANGED)
+            builtin_error ("%s: read error: input changed while it was peeked", in->name);
+        else
+            builtin_error ("read error on %s: %s", bs_input_label (in), strerror (errno));
+        in->error = 4;
+        in->plen = in->ppos = in->pdone = 0;
+        return -1;
+    }
+    memmove (in->pbuf, in->pbuf + n, keep);
+    in->plen = keep;
+    in->ppos -= n;
+    in->pdone = in->pdone > n ? in->pdone - n : 0;
+    return 0;
+}
+
+/* Remove everything handed to the script, including the start of a record
+   that straddles the block (only once output is flushed, see bs_input_fill). */
+static int
+bs_input_sync (bs_input *in)
+{
+    return bs_input_sync_to (in, in->ppos);
+}
+
+/* The peeked input that is open, if any (see bs_sigpipe_hold). */
+static bs_input *bs_peeked_input;
+
+static void
+bs_input_epipe (void)
+{
+    if (bs_peeked_input) bs_input_sync_to (bs_peeked_input, bs_peeked_input->pdone);
+    bs_sigpipe_release ();
+}
+
+static void
+bs_input_unpeek (bs_input *in)
+{
+    if (!in->pbuf) return;
+    /* Normally pdone == ppos. After an error while a straddling record was
+       being read, its start stays in the input with the rest of it. */
+    bs_input_sync_to (in, in->pdone);
+    bos_peek_close (&in->peek);
+    free (in->pbuf);
+    in->pbuf = NULL;
+    in->plen = in->ppos = in->pdone = 0;
+    if (bs_peeked_input == in) bs_peeked_input = NULL;
+    bs_sigpipe_release ();
+}
+
+/* Fill pbuf from the queued input; waits for data or EOF like read.
+   Returns the byte count, 0 at EOF, -1 on error or interrupt. */
+static ssize_t
+bs_input_fill (bs_input *in)
+{
+    /* Flush before removing anything: a failed write must find the start of
+       a straddling record still in the input. */
+    if (in->buffered) {
+        errno = 0;
+        /* The buffer is a private duplicate of stdout. */
+        if (fflush (in->buffered) == EOF) {
+            bs_output_failure (in->buffered, 0);
+            in->error = 4;
+            return -1;
+        }
+    }
+    if (bs_input_sync (in) < 0) return -1;
+    if (in->plen) return (ssize_t) in->plen;
+    for (;;) {
+        /* An interrupted wait is an input failure, not EOF: a pending `$`
+           must not match. The shell reports the signal. */
+        if (bs_interrupted ()) { in->error = 4; return -1; }
+        ssize_t n = bos_peek_bytes (&in->peek, in->pbuf, BS_PEEK_BUFSIZE);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            builtin_error ("read error on %s: %s", bs_input_label (in), strerror (errno));
+            in->error = 4;
+            return -1;
+        }
+        in->plen = (size_t) n;
+        return n;
+    }
+}
+
+/* getdelim over a peeked input. Bytes after the returned record stay in
+   the input until the next read, so a quitting script leaves them for the
+   next reader. A record that is started is always read to its end, so
+   partial records are consumed as they arrive. */
+static ssize_t
+bs_input_getdelim (bs_input *in, char **line, size_t *cap)
+{
+    size_t have = 0;
+    for (;;) {
+        if (in->ppos == in->plen) {
+            ssize_t n = bs_input_fill (in);
+            if (n < 0) return -1;
+            if (n == 0) break;
+        }
+        char *start = in->pbuf + in->ppos;
+        size_t avail = in->plen - in->ppos;
+        char *end = memchr (start, bs_delim, avail);
+        size_t take = end ? (size_t) (end - start) + 1 : avail;
+        if (have + take + 1 > *cap) {
+            size_t want = *cap ? *cap : 128;
+            while (want < have + take + 1) want *= 2;
+            char *grown = realloc (*line, want);
+            if (!grown) {
+                builtin_error ("%s: read error: %s", in->name, strerror (ENOMEM));
+                in->error = 4;
+                return -1;
+            }
+            *line = grown; *cap = want;
+        }
+        memcpy (*line + have, start, take);
+        have += take;
+        in->ppos += take;
+        if (end) break;
+        /* The next fill flushes output, then removes this partial record. */
+    }
+    in->pdone = in->ppos;
+    if (have == 0) return -1;
+    (*line)[have] = 0;
+    return (ssize_t) have;
+}
 
 static void
 bs_input_close (bs_input *in)
 {
     if (!in->fp) return;
+    bs_input_unpeek (in);
     if (ferror (in->fp) && !bs_interrupted ()) {
-        builtin_error ("%s: read error: %s", in->name, strerror (errno));
+        builtin_error ("read error on %s: %s", bs_input_label (in), strerror (errno));
         in->error = 4;
     }
     if (!in->owned) { in->fp = NULL; return; }
     if (in->buffered) {
-        if (fclose (in->buffered) != 0) in->error = 4;
-        in->buffered = NULL;
+        /* The private duplicate of stdout: report a failed final flush or
+           close as GNU sed reports its stdout. */
+        errno = 0;
+        if (fflush (in->buffered) == EOF || ferror (in->buffered)) {
+            bs_output_failure (in->buffered, 0);
+            in->error = 4;
+        }
+        errno = 0;
+        if (fclose (in->buffered) != 0) {
+            if (!bs_write_failed)
+                builtin_error ("couldn't close stdout: %s", strerror (errno ? errno : EIO));
+            bs_write_failed = 1;
+            in->error = 4;
+        }
+        in->buffered = bs_stdout_dup = NULL;
         in->out->fp = stdout;
     }
     if (in->use_stdin && in->seekable && fseeko (in->fp, 0, SEEK_CUR) != 0)
@@ -3001,6 +3258,14 @@ bs_input_open (bs_input *in)
             in->name = in->resolved;
         }
         int fd = in->use_stdin ? dup (STDIN_FILENO) : open (in->name, O_RDONLY);
+        if (in->use_stdin && ((fd < 0 && errno == EBADF)
+                              || (bs_reserved_fds & (1 << STDIN_FILENO)))) {
+            /* A closed standard input: GNU sed fails at its first read. */
+            if (fd >= 0) close (fd);
+            builtin_error ("read error on stdin: %s", strerror (EBADF));
+            in->error = 4;
+            continue;
+        }
         in->fp = fd < 0 ? NULL : fdopen (fd, "r");
         if (!in->fp) {
             builtin_error ("can't read %s: %s", in->name, strerror (errno));
@@ -3018,12 +3283,22 @@ bs_input_open (bs_input *in)
         in->canonical = !in->seekable && isatty (fd)
             && tcgetattr (fd, &settings) == 0 && (settings.c_lflag & ICANON);
         if (!in->seekable && !in->canonical) setvbuf (in->fp, NULL, _IONBF, 0);
+        /* Pipes and sockets are read in peeked blocks instead of one byte
+           per system call (see bs_input_getdelim). */
+        if (!in->seekable && !in->canonical && bos_peek_open (&in->peek, fd)) {
+            in->pbuf = malloc (2 * BS_PEEK_BUFSIZE);
+            in->plen = in->ppos = in->pdone = 0;
+            if (!in->pbuf) bos_peek_close (&in->peek);
+            else { bs_peeked_input = in; bs_sigpipe_hold (); }
+        }
         struct stat sb;
-        if (in->buffer_output && fstat (fd, &sb) == 0 && S_ISREG (sb.st_mode)
-            && fflush (stdout) == 0) {
+        /* A peeked pipe flushes this buffer before each peek that may wait,
+           so output still follows input that arrives slowly. */
+        if (in->buffer_output && fstat (fd, &sb) == 0
+            && (S_ISREG (sb.st_mode) || in->pbuf) && fflush (stdout) == 0) {
             int outfd = dup (STDOUT_FILENO);
             in->buffered = outfd < 0 ? NULL : fdopen (outfd, "w");
-            if (in->buffered) in->out->fp = in->buffered;
+            if (in->buffered) in->out->fp = bs_stdout_dup = in->buffered;
             else if (outfd >= 0) close (outfd);
         }
         return 1;
@@ -3038,8 +3313,10 @@ bs_input_read (bs_input *in, char **line, size_t *cap)
         if (bs_interrupted () || in->error >= 4) return -1;
         if (ferror (in->out->fp)) { bs_io_error = 4; return -1; }
         if (!in->fp && !bs_input_open (in)) return -1;
-        ssize_t n = getdelim (line, cap, bs_delim, in->fp);
+        ssize_t n = in->pbuf ? bs_input_getdelim (in, line, cap)
+                             : getdelim (line, cap, bs_delim, in->fp);
         if (n >= 0) return n;
+        if (in->error >= 4) return -1;
         bs_input_close (in);
     }
 }
@@ -3052,6 +3329,10 @@ bs_input_peek (bs_input *in)
 {
     struct stat sb;
     int fd = fileno (in->fp);
+    if (in->pbuf) {
+        if (in->ppos < in->plen) return 0;
+        return bs_input_fill (in) > 0 ? 0 : EOF;
+    }
     if (!in->seekable && !in->canonical && fstat (fd, &sb) == 0) {
 #if defined (__linux__) && defined (SYS_tee) && !defined (BASHSED_PORTABLE_PEEK)
         if (S_ISFIFO (sb.st_mode)) {
@@ -3250,6 +3531,17 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                     if (bs_debug) bs_debug_command (&cmds[ci], "COMMAND: ", &debug_depth);
                 }
                 continue;
+            }
+            /* r, R, e and s///e may reach the same pipe (/dev/stdin, a
+               child's inherited fd 0): remove what the script has read and
+               forget the peeked copy of the rest, which they may take. This
+               runs after the address matched, because a `$` address peeks
+               again, and before the command runs. */
+            if (in->pbuf && in->plen
+                && (c->kind == BS_E || c->kind == BS_R
+                    || c->kind == BS_BIGR || c->s_exec)) {
+                if (bs_input_sync (in) < 0) { bs_runtime_error = 1; goto done; }
+                in->plen = 0;
             }
 
             switch (c->kind)
@@ -3960,6 +4252,7 @@ sed_main (WORD_LIST *list)
         if (options && w[0] == '-' && w[1] != '\0')
         {
             if (!strcmp (w, "--help") || !strcmp (w, "--version")) {
+                errno = 0;
                 if (w[2] == 'v')
                     puts ("sed (GNU sed) 4.9\n"
                           "This is the bash-os built-in sed; see sed --help.");
@@ -3967,6 +4260,15 @@ sed_main (WORD_LIST *list)
                     bs_usage (stdout);
                 free (files); free (script);
                 int failed = fflush (stdout) == EOF || ferror (stdout);
+                if (failed || bs_stdout_closed ()) {
+                    /* As GNU sed's close_stdout reports it. */
+                    int e = errno ? errno : EIO;
+                    if (!failed || e == EBADF)
+                        builtin_error ("couldn't close stdout: %s", strerror (EBADF));
+                    else
+                        builtin_error ("couldn't flush stdout: %s", strerror (e));
+                    failed = 1;
+                }
                 clearerr (stdout);
                 return failed ? 4 : EXECUTION_SUCCESS;
             }
@@ -4047,6 +4349,12 @@ sed_main (WORD_LIST *list)
                         } else {
                             /* "-f -" reads the script from standard input (GNU). */
                             int from_stdin = !strcmp (value, "-");
+                            if (from_stdin && (bs_reserved_fds & (1 << STDIN_FILENO))) {
+                                /* GNU reads a closed script input as an empty -f.
+                                   A subsequent data read on fd 0 still fails. */
+                                script_seen = 1;
+                                goto next_word;
+                            }
                             FILE *sf = script_file = from_stdin ? stdin : fopen (value, "r");
                             if (!sf) {
                                 builtin_error ("couldn't open file %s: %s", value, strerror (errno));
@@ -4134,16 +4442,17 @@ sed_main (WORD_LIST *list)
         for (int i = 0; i < n_cmds; ++i) bs_debug_command (&cmds[i], "  ", &depth);
     }
 
-    /* A script that only uses its main input/output can buffer regular
-       file output. Auxiliary streams and execution retain their original
-       ordering and may block, so keep immediate stdout delivery for them. */
+    /* A read or shell command can block before the next input record.
+       Deliver preceding output immediately in that case. Write targets
+       are checked separately once their streams have been opened. */
     bs_unbuffered = unbuffered;
     int buffer_output = !bs_debug && !unbuffered && !isatty (STDOUT_FILENO);
+    struct stat output_stat;
+    int have_output = fstat (STDOUT_FILENO, &output_stat) == 0;
     for (int i = 0; i < n_cmds; i++) {
         bs_cmd *c = &cmds[i];
         if (c->kind == BS_R || c->kind == BS_BIGR
-            || c->kind == BS_W || c->kind == BS_BIGW || c->kind == BS_E
-            || c->s_wfile || c->s_exec) {
+            || c->kind == BS_E || c->s_exec) {
             buffer_output = 0;
             break;
         }
@@ -4158,8 +4467,17 @@ sed_main (WORD_LIST *list)
        their command. Keep handles invocation-owned for error recovery. */
     for (int i = 0; i < n_cmds; i++) {
         bs_cmd *c = &cmds[i];
-        if (c->kind == BS_W || c->kind == BS_BIGW) bs_get_wstream (c->text);
-        if (c->s_wfile) bs_get_wstream (c->s_wfile);
+        const char *path = c->kind == BS_W || c->kind == BS_BIGW ? c->text : c->s_wfile;
+        if (path) {
+            bs_output *w = bs_get_wstream (path);
+            struct stat dest;
+            /* Independent regular w files do not block on a reader. Keep
+               stream destinations and aliases ordered with stdout. */
+            if (!w || !have_output || w == &bs_wstdout || w == &bs_wstderr ||
+                fstat (fileno (w->fp), &dest) < 0 || !S_ISREG (dest.st_mode) ||
+                (dest.st_dev == output_stat.st_dev && dest.st_ino == output_stat.st_ino))
+                buffer_output = 0;
+        }
     }
     if (bs_io_error) rc = bs_io_error;
     else if (inplace)
@@ -4198,7 +4516,19 @@ sed_main (WORD_LIST *list)
     }
 
     if (bs_close_wstreams () < 0) rc = 4;
-    if (fflush (stdout) == EOF || ferror (stdout)) rc = 4;
+    /* GNU sed flushes and closes stdout as it exits and reports either
+       failure; the shell keeps its stdout open, so a closed descriptor is
+       checked for instead of closing it. */
+    errno = 0;
+    if (fflush (stdout) == EOF || ferror (stdout)) {
+        bs_output_failure (stdout, 0);
+        rc = 4;
+    } else if (bs_stdout_closed ()) {
+        if (!bs_write_failed)
+            builtin_error ("couldn't close stdout: %s", strerror (EBADF));
+        bs_write_failed = 1;
+        rc = 4;
+    }
     if (fflush (stderr) == EOF || ferror (stderr)) rc = 4;
     clearerr (stdout);
     clearerr (stderr);
@@ -4214,14 +4544,52 @@ sed_main (WORD_LIST *list)
         if (bs_interrupt_signal == SIGINT) interrupt_state = 0;
         /* The executor runs the pending trap after this return. */
     }
+    bs_peeked_input = NULL;
+    bs_sigpipe_release ();
     QUIT;
     return rc;
+}
+
+/* A w or R file opened while descriptor 0, 1 or 2 is closed would take
+   that number, and sed's own input, output or messages would then alias
+   it (stdout written into a w file). As coreutils does at startup, hold
+   each closed standard descriptor with /dev/null for the run. Standard
+   input is opened write-only, so reading it fails with EBADF as before.
+   Output to a held stdout or stderr is discarded; GNU sed buffers it and
+   only fails at exit, so the run completes (w files included) and the
+   final check still reports stdout as closed. The shell gets the
+   descriptors back closed afterwards. */
+static void
+bs_reserve_std_fds (void)
+{
+    bs_reserved_fds = 0;
+    for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
+        if (fcntl (fd, F_GETFD) >= 0 || errno != EBADF) continue;
+        int nfd = open ("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (nfd == fd) bs_reserved_fds |= 1 << fd;
+        else if (nfd >= 0) close (nfd);
+    }
+}
+
+static void
+bs_release_std_fds (void *unused)
+{
+    (void) unused;
+    for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++)
+        if (bs_reserved_fds & (1 << fd)) close (fd);
+    bs_reserved_fds = 0;
 }
 
 int
 sed_builtin (WORD_LIST *list)
 {
-    return bos_run_text_command (sed_main, list, 0);
+    bs_reserve_std_fds ();
+    if (!bs_reserved_fds) return bos_run_text_command (sed_main, list, 0);
+    begin_unwind_frame ("sed-std-fds");
+    add_unwind_protect (bs_release_std_fds, NULL);
+    int rc = bos_run_text_command (sed_main, list, 0);
+    run_unwind_frame ("sed-std-fds");
+    return rc;
 }
 
 char *sed_doc[] = {
@@ -4234,7 +4602,7 @@ char *sed_doc[] = {
     "          r/R FILE, w/W FILE, F, e [COMMAND] (gated), v,",
     "          :LABEL, b LABEL, t/T LABEL, { ... }, ! prefix.",
     "Addresses: $, N, FIRST~STEP, /REGEX/, \\cREGEXc, ADDR1,ADDR2, ADDR1,+N, ADDR1,~N.",
-    "Replace: & = whole match; \\1..\\9 = capture groups.",
+    "Replace: & or \\0 = whole match; \\1..\\9 = capture groups.",
     "",
     "Flags:",
     "    -n            suppress default print",

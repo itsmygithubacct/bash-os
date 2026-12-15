@@ -174,6 +174,10 @@ bu_process (WORD_LIST *files, const bu_opts *o)
     bu_input in = { .files = files, .implicit_stdin = files == NULL };
     int regular = 0;
     int terminal = isatty (STDOUT_FILENO);
+    /* Without a bl_output (input not a regular file, or a terminal), bytes
+       go through the shell's line-buffered stdout; stdbuf -o0 sends each
+       one as it is made, partial lines included. */
+    int unbuffered = bos_stdbuf_output () == BOS_STDBUF_NONE;
 
     begin_unwind_frame ("unexpand pending");
     add_unwind_protect (bu_free_pending, &pending);
@@ -348,6 +352,10 @@ bu_process (WORD_LIST *files, const bu_opts *o)
             next_tab = 0; last_tab = 0;
         } else if (!suppress) {
             bu_output_byte (out, (unsigned char) c);
+        }
+        if (!out && unbuffered && fflush (stdout) == EOF) {
+            out_failed = 1;
+            break;
         }
         if ((out && out->error) || ferror_unlocked (stdout)) {
             out_failed = 1;

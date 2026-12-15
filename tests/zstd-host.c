@@ -63,7 +63,10 @@ main (void)
 {
   char dir[] = "/tmp/zstd-host.XXXXXX"; if (!mkdtemp (dir)) return 1;
   if (chdir (dir) != 0) return 1;
-  int has_lib = run (0, "-q", "-c", "/dev/null", (char *) 0) == 0;
+  /* An empty regular file: zstd skips /dev/null, which is not one (r99-a6-017). */
+  put ("probe", "", 0);
+  int has_lib = run (0, "-q", "-c", "probe", (char *) 0) == 0;
+  unlink ("probe");
   if (!has_lib) { printf ("zstd-host: SKIP (no libzstd on this host: %s)\n", last_error); return 0; }
 
   /* a text larger than the input/output chunks, so streaming is exercised */

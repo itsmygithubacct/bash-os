@@ -91,7 +91,8 @@ def fixtures(binary, shim, directory):
          calls=[(108, 15, 0), (109, 15, 0)], stderr=''))
     case('missing-name-diagnostic', lambda: runner.run(['absent-fixture'], rc=1,
          stderr='absent-fixture: no process found'))
-    case('partial-name-diagnostic', lambda: runner.run(['absent-fixture', 'target'],
+    # psmisc exits 0 only when every NAME was signalled; the found NAME still is.
+    case('partial-name-diagnostic', lambda: runner.run(['absent-fixture', 'target'], rc=1,
          calls=[(101, 15, 0)], stderr='absent-fixture: no process found'))
     for flag, sig in [('-HUP', 1), ('-SIGUSR1', 10), ('-USR2', 12), ('-9', 9), ('-15', 15)]:
         case('signal-' + flag, lambda flag=flag, sig=sig: runner.run([flag, 'target'], calls=[(101, sig, 0)]))
@@ -129,7 +130,8 @@ def fixtures(binary, shim, directory):
     # Malformed directory PIDs must never wrap to another process or group.
     for name in ['0','-1','101x','4294967397','4294967295','18446744073709551717','999999999999999999999999999999999999']:
         entry(root, name, 'malformed')
-    case('malformed-pid-directories', lambda: runner.run(['target','malformed'], calls=[(101,15,0)] ))
+    case('malformed-pid-directories', lambda: runner.run(['target','malformed'], rc=1, calls=[(101,15,0)],
+         stderr='malformed: no process found'))
     for pid, status in [(201,'Uid:\t-4294966062\n'), (202,'Uid:\t1234junk\n'),
                         (203,'Uid:\t4294968530\n'), (204,'Uid:\t18446744073709551616\n'),
                         (205,'Uid:\tnonsense\n'), (206,'Name:\tmissing uid\n')]:

@@ -6,6 +6,7 @@
  *
  *   -u, -U N   unified diff, N lines of context (default 3)
  *   -c, -C N   context diff, N lines of context (default 3)
+ *   -NUM       obsolete context length for -c/-u (-u0, -c1, -2u)
  *   -y         side-by-side, laid out as GNU diff (-W NUM width, default 130)
  *   -q / -s    report only that files differ / also that they are identical
  *   -r, -N     recursive directory comparison, with GNU's "Only in" lines;
@@ -67,6 +68,7 @@
 #include <fnmatch.h>
 #include <regex.h>
 #include <locale.h>
+#include <wchar.h>
 
 #include "loadables.h"
 #include "shim-prog-name.h"
@@ -1410,9 +1412,12 @@ bd_header_name (bl_output *out, const char *name)
 
 /* A command prefix (LC_ALL=C.UTF-8 diff) is in the environment the
    builtin sees. setlocale(LC_TIME, NULL) stays "C" until something calls
-   setlocale, so the header follows the variables GNU diff would. An
-   unknown name (en_US.UTF-8 on a C/C.utf8-only libc) is not a hard
-   locale. POSIXLY_CORRECT does not change the choice. */
+   setlocale, so the header follows the variables GNU diff would. Any
+   name other than C or POSIX that the C library accepts is a hard
+   locale, as on GNU systems, including C.UTF-8: musl reports that one
+   as "C" for LC_TIME, so the returned name is not compared. A name the
+   library rejects is not a hard locale. POSIXLY_CORRECT does not change
+   the choice. */
 static int
 bd_context_ctime (void)
 {
@@ -1428,7 +1433,7 @@ bd_context_ctime (void)
     cur = setlocale (LC_TIME, NULL);
     saved = cur ? strdup (cur) : NULL;
     got = setlocale (LC_TIME, want);
-    hard = got && strcmp (got, "C") != 0 && strcmp (got, "POSIX") != 0;
+    hard = got != NULL;
     setlocale (LC_TIME, saved ? saved : "C");
     free (saved);
     return !hard;
@@ -1615,12 +1620,25 @@ bd_emit_hunks (bl_output *out, const bd_files *f, const bd_change *ch, int nch,
 }
 
 /* Side-by-side output (-y), laid out as GNU diff does: two half columns,
-   a marker gutter in the middle, tabs used to reach each column. Character
-   widths follow the C locale: printable ASCII is one column, other bytes
-   take no column. With -t a tab in either column is expanded from the
-   start of that column; without it, real tabs keep the page's tab stops.
-   --left-column writes a common line once, with "(" in the gutter. */
-typedef struct { long half, col2; } bd_sbs;
+   a marker gutter in the middle, tabs used to reach each column. Printable
+   ASCII is one column. In a multibyte locale other characters take their
+   display width and are written whole or not at all; in the C locale, and
+   for invalid sequences, the bytes take no column. With -t a tab in either
+   column is expanded from the start of that column; without it, real tabs
+   keep the page's tab stops. --left-column writes a common line once, with
+   "(" in the gutter. */
+typedef struct { long half, col2; int multibyte; } bd_sbs;
+
+/* musl selects UTF-8 when no locale variable is set; GNU diff is then in
+   the C locale. */
+static int
+bd_multibyte_locale (void)
+{
+#ifndef __GLIBC__
+    if (!*get_locale_var ("LC_CTYPE")) return 0;
+#endif
+    return MB_CUR_MAX > 1;
+}
 
 static long
 bd_tab_to (bl_output *out, long from, long to)
@@ -1636,11 +1654,29 @@ bd_tab_to (bl_output *out, long from, long to)
 }
 
 static long
-bd_half_line (bl_output *out, const bd_line *line, long indent, long bound)
+bd_half_line (bl_output *out, const bd_line *line, long indent, long bound,
+              int multibyte)
 {
     long in = 0, outpos = 0;
     for (size_t i = 0; i < line->len; i++) {
         unsigned char c = line->data[i];
+        if (multibyte && c >= 0x80) {
+            wchar_t wc;
+            mbstate_t state;
+            memset (&state, 0, sizeof state);
+            size_t bytes = mbrtowc (&wc, (const char *) line->data + i,
+                                    line->len - i, &state);
+            if (bytes && bytes < (size_t) -2) {
+                int columns = wcwidth (wc);
+                if (columns > 0) in += columns;
+                if (in <= bound) {
+                    outpos = in;
+                    bl_output_write (out, line->data + i, bytes);
+                }
+                i += bytes - 1;
+                continue;
+            }
+        }
         if (c == '\t') {
             long at = bd_out.expand_tabs ? in : in + indent;
             long spaces = bd_out.tabsize - (at % bd_out.tabsize);
@@ -1677,7 +1713,7 @@ bd_sbs_line (bl_output *out, const bd_sbs *g, const bd_line *left, int left_nl,
     int newline = 0;
     if (left) {
         newline |= left_nl;
-        col = bd_half_line (out, left, 0, g->half);
+        col = bd_half_line (out, left, 0, g->half, g->multibyte);
     }
     if (sep != ' ') {
         col = bd_tab_to (out, col, (g->half + g->col2 - 1) / 2) + 1;
@@ -1689,7 +1725,7 @@ bd_sbs_line (bl_output *out, const bd_sbs *g, const bd_line *left, int left_nl,
         newline |= right_nl;
         if (right->len) {
             col = bd_tab_to (out, col, g->col2);
-            bd_half_line (out, right, col, g->half);
+            bd_half_line (out, right, col, g->half, g->multibyte);
         }
     }
     if (newline) bl_output_byte (out, '\n');
@@ -1708,6 +1744,7 @@ bd_emit_side_by_side (bl_output *out, bd_line *A, int n, bd_line *B, int m,
     g.half = off - 3 < width - off ? off - 3 : width - off;
     if (g.half < 0) g.half = 0;
     g.col2 = g.half ? off : width;
+    g.multibyte = bd_multibyte_locale ();
     int i = 0;
     while (i < n_ops) {
         if (ops[i].op == BDOP_EQ) {
@@ -2312,6 +2349,9 @@ typedef struct {
     bd_opts *o;
     int style_set;
     int show_c_function;     /* -p seen: an unset style defaults to context */
+    int prev;                /* the option before this one, for -NUM */
+    int explicit_context;    /* -C/-U/--context=/--unified= seen */
+    long ocontext;           /* obsolete -NUM context length, -1 if none */
     char *ignore_pat, *function_pat;
     size_t ecap;
 } bd_parse;
@@ -2479,7 +2519,17 @@ bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
 {
     bd_opts *o = ps->o;
     long v;
+    int prev = ps->prev;
+    ps->prev = c;
     switch (c) {
+    case '0': case '1': case '2': case '3': case '4':
+    case '5': case '6': case '7': case '8': case '9':
+        /* GNU: a digit string is the obsolete context length; digits of
+           consecutive options run together, so "-1 -2" is 12. */
+        if (prev < '0' || prev > '9') ps->ocontext = c - '0';
+        else if (ps->ocontext < INT_MAX / 40) ps->ocontext = ps->ocontext * 10 + c - '0';
+        else ps->ocontext = INT_MAX / 4;
+        break;
     case 'a': o->aflag = 1; break;
     case 'b': o->bflag = 1; break;
     case 'B': o->blank = 1; break;
@@ -2495,6 +2545,7 @@ bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
         if (bd_context_arg (arg, &v) < 0) return -1;
         if (bd_style (ps, c == 'U' ? BD_UNIFIED : BD_CONTEXT) < 0) return -1;
         if (o->context < v) o->context = v;
+        ps->explicit_context = 1;
         break;
     case 'd': o->minimal = 1; break;
     case 'D': return bd_ifdef (ps, arg);
@@ -2631,7 +2682,7 @@ diff_builtin (WORD_LIST *list)
         && bos_gnu_help ("diff"))
         return EXECUTION_SUCCESS;
     bd_opts o = {0};
-    bd_parse ps = { &o, 0, 0, NULL, NULL, 0 };
+    bd_parse ps = { &o, 0, 0, -1, 0, -1, NULL, NULL, 0 };
     const char **paths = NULL;
     const char *from_file = NULL, *to_file = NULL;
     int npos = 0;
@@ -2692,6 +2743,7 @@ diff_builtin (WORD_LIST *list)
                 BD_USAGE_FAIL;
             }
             BD_SW (w);
+            ps.prev = -1;
             const char *arg = eq ? eq + 1 : NULL;
             if (bd_long[found].arg == 0 && arg) {
                 builtin_error ("option '--%s' doesn't allow an argument", bd_long[found].name);
@@ -2808,6 +2860,11 @@ diff_builtin (WORD_LIST *list)
     }
     /* GNU: -p without an explicit output style selects context format. */
     if (ps.show_c_function && !ps.style_set) o.style = BD_CONTEXT;
+    /* GNU: -NUM sets the context of -c/-u unless it is smaller than an
+       explicit -C/-U length; -NUM alone leaves a normal diff. */
+    if (ps.ocontext >= 0 && (o.style == BD_CONTEXT || o.style == BD_UNIFIED)
+        && (o.context < ps.ocontext || (ps.ocontext < o.context && !ps.explicit_context)))
+        o.context = ps.ocontext;
     if (ps.ignore_pat && !(o.ignore_re = bd_compile (ps.ignore_pat))) { rc = 2; goto done; }
     if (ps.function_pat && !(o.function_re = bd_compile (ps.function_pat))) { rc = 2; goto done; }
 #undef BD_USAGE_FAIL
@@ -2849,6 +2906,7 @@ char *diff_doc[] = {
     "",
     "    -u, -U NUM, --unified[=NUM]  unified diff, NUM (default 3) lines of context",
     "    -c, -C NUM, --context[=NUM]  context diff, NUM (default 3) lines of context",
+    "    -NUM             obsolete context length for -c and -u (-u0 is -U0)",
     "    --normal       normal (ed-style) diff, the default",
     "    -y, --side-by-side  side-by-side output; -W NUM, --width=NUM (default 130)",
     "    -q, --brief    only report whether files differ",

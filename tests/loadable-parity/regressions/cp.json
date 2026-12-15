@@ -766,6 +766,34 @@
       "script": "printf a > f; mkdir d; cp -v f d//; cp -v f ./d; mkdir -p s/x; cp -rv s/. e; cp -rv s/// e2; cp -rv s e2",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r118-hardlink-removed-lines",
+      "kind": "parity",
+      "purpose": "cp -av over a copy that has hard links reports each destination name it removes, also the one it unlinks to keep the old file's other names. Sorted: directory order is not part of the contract.",
+      "requires": [
+        "cp",
+        "ln",
+        "mkdir",
+        "sort"
+      ],
+      "script": "mkdir s; echo x > s/a; ln s/a s/h; cp -a s c\ncp -av s/. c > /tmp/o; sort /tmp/o\nprintf old > n; ln n keep; printf new > f; cp -v --preserve=links f n; cat keep n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r119-symbolic-links-keep-hardlinks",
+      "kind": "parity",
+      "purpose": "cp -as makes one symbolic link with two names for a hard-linked pair, as separate operands, recursively, and over existing links with -f or --remove-destination; without --preserve=links the symbolic links are separate. The recursive copy stays outside the compared tree because directory order picks its link target.",
+      "requires": [
+        "cp",
+        "ln",
+        "mkdir",
+        "stat"
+      ],
+      "script": "mkdir s o f r p; printf x > s/a; ln s/a s/b; printf y > s/c\nlinks() { /usr/bin/stat -c '%n %F %h' \"$@\"; }\ncp -as \"$PWD/s/a\" \"$PWD/s/b\" \"$PWD/s/c\" o; links o/a o/b o/c\ncp -as \"$PWD/s\" /tmp/tree; links /tmp/tree/a /tmp/tree/b /tmp/tree/c\nfor d in f r; do ln -s old $d/a; ln -s old $d/b; done\ncp -asf \"$PWD/s/a\" \"$PWD/s/b\" f; links f/a f/b\ncp -as --remove-destination \"$PWD/s/a\" \"$PWD/s/b\" r; links r/a r/b\ncp -s \"$PWD/s/a\" \"$PWD/s/b\" p; links p/a p/b\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

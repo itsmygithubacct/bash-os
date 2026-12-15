@@ -174,6 +174,17 @@
       "script": "printf '\\303\\251\\303\\251\\303\\251\\303\\251\\n' | fold -w 2 | od -An -c\nprintf '\\303\\251\\303\\251\\303\\251\\303\\251\\n' | fold -b -w 2 | od -An -c\nprintf '\\303\\251\\303\\251\\303\\251\\n' | fold -w 3 | od -An -c\nprintf '\\303\\251\\303\\251 \\303\\251\\303\\251\\n' | fold -s -w 5 | od -An -c\nprintf 'ab\\tcdefghij\\bkl\\rmnopqrstuvwxyz\\n' | fold -w 5 | od -An -c",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r131-width-diagnostics",
+      "kind": "parity",
+      "purpose": "Distinguish malformed widths from zero or overflow across width options.",
+      "requires": [
+        "fold"
+      ],
+      "script": "for locale in C C.UTF-8; do\n  export LC_ALL=$locale\n  fold -w 0 || echo \"$?\"\n  fold --width=bad || echo \"$?\"\n  fold --width -1 || echo \"$?\"\n  fold -w18446744073709551616 || echo \"$?\"\n  fold -0 || echo \"$?\"\n  fold -s0 || echo \"$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -55,13 +55,18 @@ static const char *bc_names[2];
 /* Read one record. A read error (a directory operand gives EISDIR) is not
    end of file: as GNU comm does, report it against the operand and fail
    (round 79, a3-001). Returns -1 at EOF, -2 on a read error. */
+struct bc_obuf;
+static void bc_ob_sync (struct bc_obuf *o);
+
 static ssize_t
-bc_read_record (struct bc_line *line, FILE *f, int delim, int file_no)
+bc_read_record (struct bc_line *line, FILE *f, int delim, int file_no,
+                struct bc_obuf *ob)
 {
     errno = 0;
     line->len = getdelim (&line->buf, &line->cap, delim, f);
     if (line->len == -1 && ferror (f)) {
         int error = errno ? errno : EIO;
+        bc_ob_sync (ob);
         builtin_error ("%s: %s", bc_names[file_no - 1], strerror (error));
         return -2;
     }
@@ -84,6 +89,20 @@ bc_ob_flush (struct bc_obuf *o)
     if (fwrite (o->buf, 1, o->n, stdout) != o->n || ferror (stdout))
         *o->err = errno ? errno : EIO;
     o->n = 0;
+}
+
+/* As GNU comm does (its error() flushes stdout first), write out every
+   line produced so far before a diagnostic, so that in a combined
+   `>log 2>&1` the message follows the output that preceded it
+   (round 98, a5-010). OB may be NULL before any output exists. */
+static void
+bc_ob_sync (struct bc_obuf *o)
+{
+    if (!o)
+        return;
+    bc_ob_flush (o);
+    if (!*o->err && (fflush (stdout) == EOF || ferror (stdout)))
+        *o->err = errno ? errno : EIO;
 }
 
 static void
@@ -162,7 +181,7 @@ static int
 bc_check_order (const struct bc_line *prev, const struct bc_line *cur,
                 int file_no, int delim,
                 enum bc_order_mode mode, int seen_unpairable,
-                int issued[2], int *disorder)
+                int issued[2], int *disorder, struct bc_obuf *ob)
 {
     if (prev->len < 0 || mode == BC_ORDER_NOCHECK)
         return EXECUTION_SUCCESS;
@@ -171,6 +190,7 @@ bc_check_order (const struct bc_line *prev, const struct bc_line *cur,
     if (mode == BC_ORDER_DEFAULT && !seen_unpairable)
         return EXECUTION_SUCCESS;
     if (!issued[file_no - 1]) {
+        bc_ob_sync (ob);
         builtin_error ("file %d is not in sorted order", file_no);
         issued[file_no - 1] = 1;
     }
@@ -190,14 +210,14 @@ static int
 bc_advance (FILE *f, struct bc_line *line, struct bc_line *prev,
             struct bc_line *prev2, int file_no,
             int delim, enum bc_order_mode mode, int seen_unpairable,
-            int issued[2], int *disorder)
+            int issued[2], int *disorder, struct bc_obuf *ob)
 {
     /* Keep the last two records by rotating reusable getdelim buffers.
        Copying every line allocated ~15k blocks on the published fixture. */
     bc_swap_line (prev2, prev);
     bc_swap_line (prev, line);
 
-    ssize_t n = bc_read_record (line, f, delim, file_no);
+    ssize_t n = bc_read_record (line, f, delim, file_no, ob);
     if (n == -2)
         return EXECUTION_FAILURE;
     if (n == -1) {
@@ -206,11 +226,11 @@ bc_advance (FILE *f, struct bc_line *line, struct bc_line *prev,
            first compared (disorder right after a common line). */
         if (prev2->len >= 0 && prev->len >= 0)
             return bc_check_order (prev2, prev, file_no, delim, mode,
-                                   seen_unpairable, issued, disorder);
+                                   seen_unpairable, issued, disorder, ob);
         return EXECUTION_SUCCESS;
     }
     return bc_check_order (prev, line, file_no, delim, mode, seen_unpairable,
-                           issued, disorder);
+                           issued, disorder, ob);
 }
 
 static int
@@ -220,8 +240,8 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
     struct bc_line la = {0}, lb = {0}, prev_a = {0}, prev_b = {0};
     struct bc_line prev2_a = {0}, prev2_b = {0};
     prev_a.len = prev_b.len = prev2_a.len = prev2_b.len = -1;
-    ssize_t na = bc_read_record (&la, fa, delim, 1);
-    ssize_t nb = na == -2 ? -2 : bc_read_record (&lb, fb, delim, 2);
+    ssize_t na = bc_read_record (&la, fa, delim, 1, NULL);
+    ssize_t nb = na == -2 ? -2 : bc_read_record (&lb, fb, delim, 2, NULL);
     unsigned long total[3] = {0, 0, 0};
     int issued[2] = {0, 0};
     int disorder = 0;
@@ -244,7 +264,7 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
             if (out_err)
                 break;
             if (bc_advance (fa, &la, &prev_a, &prev2_a, 1, delim, order_mode,
-                            seen_unpairable, issued, &disorder) != EXECUTION_SUCCESS)
+                            seen_unpairable, issued, &disorder, &ob) != EXECUTION_SUCCESS)
                 goto fail;
             na = la.len;
         } else if (cmp > 0) {
@@ -257,7 +277,7 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
             if (out_err)
                 break;
             if (bc_advance (fb, &lb, &prev_b, &prev2_b, 2, delim, order_mode,
-                            seen_unpairable, issued, &disorder) != EXECUTION_SUCCESS)
+                            seen_unpairable, issued, &disorder, &ob) != EXECUTION_SUCCESS)
                 goto fail;
             nb = lb.len;
         } else {
@@ -269,11 +289,11 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
             if (out_err)
                 break;
             if (bc_advance (fa, &la, &prev_a, &prev2_a, 1, delim, order_mode,
-                            seen_unpairable, issued, &disorder) != EXECUTION_SUCCESS)
+                            seen_unpairable, issued, &disorder, &ob) != EXECUTION_SUCCESS)
                 goto fail;
             na = la.len;
             if (bc_advance (fb, &lb, &prev_b, &prev2_b, 2, delim, order_mode,
-                            seen_unpairable, issued, &disorder) != EXECUTION_SUCCESS)
+                            seen_unpairable, issued, &disorder, &ob) != EXECUTION_SUCCESS)
                 goto fail;
             nb = lb.len;
         }

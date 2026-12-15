@@ -13,7 +13,8 @@
     "-i backup creation, edited contents and backup contents",
     "-z NUL-separated records",
     "malformed regular-expression status and diagnostic presence",
-    "Bash builtin type/help metadata"
+    "Bash builtin type/help metadata",
+    "Unbuffered output, l-command line length including zero, binary mode, and --follow-symlinks in-place edits and F names; q and Q with an explicit status, T, z, n, D, a successful w and W, a successful R, F, and an accepted v check at GNU sed 4.9; BASHSED_ALLOW_EXEC=0 refuses e. Successful d deletions; FIRST~STEP, ADDR,+N and ADDR,~N addresses on successful edits; --sandbox rejection of e, R, W, s///w and s///e."
   ],
   "exclusions": [
     "A PTY case for canonical EOF followed by already queued bytes is deferred because the supplied runner provides no PTY fixture driver; pinned documentation records this as a known limitation.",
@@ -217,6 +218,214 @@
         "sed"
       ],
       "script": "printf 'x\\n' | sed 's/x/echo hi/e'\nprintf '1\\n' | sed '1e echo X'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "unbuffered-final-bytes",
+      "kind": "parity",
+      "purpose": "Check that -u and --unbuffered produce the same final stdout and w-file bytes as GNU sed, including an early q.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'alpha\\nbeta\\ngamma\\n' > in\nsed -u 's/a/A/g' in\necho ---\nsed --unbuffered 's/b/B/g' in\necho ---\nsed -u -n '2p' in\necho ---\nsed --unbuffered '2q' in\necho ---\nsed -u 'w uout.txt' in\ncat uout.txt",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "line-length-l-command",
+      "kind": "parity",
+      "purpose": "Check that -l N, -lN, --line-length N and --line-length=N, including 0, change how the l command wraps, and that an explicit l width overrides the option.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'abcdefghijklmnopqrstuvwxyz0123456789\\n' > wide\nprintf 'a\\\\b\\tcd\\n' > esc\nprintf 'hello\\n' > short\nsed -n -l 10 l wide\necho ---\nsed -n --line-length=10 l wide\necho ---\nsed -n --line-length 8 l wide\necho ---\nsed -n -l 0 l wide\necho ---\nsed -n --line-length=0 l wide\necho ---\nsed -n -l0 l esc\necho ---\nsed -n -l 4 l esc\necho ---\nsed -n -l 4 'l 12' wide\necho ---\nsed -n l short",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "binary-option-bytes",
+      "kind": "parity",
+      "purpose": "Check that -b and --binary are accepted and the final bytes, including a carriage return, match GNU sed.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'a\\r\\nb\\n' > bin\nsed -b 's/a/A/' bin\necho ---\nsed --binary 's/b/B/' bin\necho ---\nsed -bn 's/a/A/;p' bin\necho ---\nsed -b -n l bin",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "follow-symlinks-inplace-and-f",
+      "kind": "parity",
+      "purpose": "Check that --follow-symlinks makes -i edit the final target of a private symlink and makes F print that target, leaving the link itself in place.",
+      "requires": [
+        "sed"
+      ],
+      "script": "mkdir -p sub/nested\nprintf 'old\\nkeep\\n' > sub/nested/file\nln -s nested/file sub/via\nln -s ../nested/file sub/nested/up\nprintf 'plain\\n' > sub/real\nln -s real sub/link\nln -s link sub/chain\nsed --follow-symlinks -n F sub/link\nsed --follow-symlinks -n F sub/chain\nsed --follow-symlinks -n F sub/via\nsed --follow-symlinks -n F sub/nested/up\nsed --follow-symlinks -n F sub/real\nsed --follow-symlinks -i 's/old/new/' sub/via\nsed --follow-symlinks -i 's/^plain$/PLAIN/' sub/chain\ncat sub/nested/file\ncat sub/real\ncat sub/link\ncat sub/via",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "quit-q-and-Q",
+      "kind": "parity",
+      "purpose": "Check that q prints the pattern and stops, Q stops without printing, an explicit status is sed's status, and later private files are not read.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'a\\nb\\nc\\n' > in\nprintf 'x\\n' > other\nsed '1q' in other\necho ---\nsed -n '1q' in\necho ---\nsed '1Q' in\necho ---\nsed '2q' in\necho ---\nsed '2Q' in\necho ---\nrc=0; sed '1q 0' in || rc=$?; echo \"q0=$rc\"\nrc=0; sed '2q 3' in other || rc=$?; echo \"q3=$rc\"\nrc=0; sed -n '1q 4' in || rc=$?; echo \"nq4=$rc\"\nrc=0; sed '1Q 5' in || rc=$?; echo \"Q5=$rc\"\nrc=0; sed '3Q 255' in || rc=$?; echo \"Q255=$rc\"",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "branch-T-not-substituted",
+      "kind": "parity",
+      "purpose": "Check that T branches only when the last s/// did not match, and that a successful substitution clears the way for a later T.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'ab\\ncd\\nax\\n' > in\nsed -n 's/a/A/;T miss;s/b/B/;b;:miss;s/c/C/;p' in\necho ---\nsed 's/a/A/;T;s/b/X/' in\necho ---\nsed -n 'T skip;s/a/Z/;:skip;p' in\necho ---\nprintf 'foo\\n' > one\nsed 's/f/F/;t;T;s/F/G/' one\necho ---\nsed 's/z/Z/;T keep;s/f/X/;:keep;s/o/0/g' one",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "empty-pattern-z",
+      "kind": "parity",
+      "purpose": "Check that z empties the pattern space and later commands in the same cycle see that empty space.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'abc\\ndef\\n' > in\nsed z in\necho ---\nsed -n 'z;p' in\necho ---\nsed 'z;s/^/X/' in\necho ---\nsed 's/a/A/;z' in\necho ---\nprintf 'ab\\ncd\\n' > two\nsed -n 'N;z;p' two",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "next-line-n",
+      "kind": "parity",
+      "purpose": "Check that n prints the pattern space and replaces it with the next input line, including an unterminated final record.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'a\\nb\\nc\\nd\\n' > in\nsed 'n;s/./X/' in\necho ---\nsed -n 'n;p' in\necho ---\nsed n in\necho ---\nprintf 'a\\nb\\nc' > odd\nsed n odd\necho ---\nsed -n n odd\necho END",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "delete-through-newline-D",
+      "kind": "parity",
+      "purpose": "Check that D deletes through the first newline and restarts the cycle on what remains, without reading a new line.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'a\\nb\\nc\\nd\\n' > in\nsed 'N;D' in\necho ---\nsed 'N;P;D' in\necho ---\nprintf 'aa\\nbb\\ncc\\n' > two\nsed 'N;s/\\n/-/;P;D' two\necho ---\nsed -n 'N;D' in\necho ---\nprintf '1\\n2\\n3\\n' > three\nsed 'N;s/1\\n2/X/;D' three",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "write-w-and-W",
+      "kind": "parity",
+      "purpose": "Check that a successful w writes the pattern space to a private file and a successful W writes only through the first newline.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'one\\ntwo\\nthree\\n' > in\nsed -n 'w all.txt' in\nsed -n '2w mid.txt' in\nprintf 'ab\\ncd\\nef\\ngh\\n' > multi\nsed -n 'N;w full.txt' multi\nsed -n 'N;W head.txt' multi\nprintf 'no-nl' > raw\nsed -n 'w raw.txt' raw\nprintf 'ax\\nno\\nbx\\n' > subin\nsed -n 's/x/Y/w sub.txt' subin\necho ALL; cat all.txt; echo MID; cat mid.txt\necho FULL; cat full.txt; echo HEAD; cat head.txt\necho RAW; cat raw.txt; echo SUB; cat sub.txt",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "read-line-R",
+      "kind": "parity",
+      "purpose": "Check that a successful R reads one line of a private file per cycle, including an unterminated line, and that extra cycles at EOF add nothing.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'r1\\nr2\\nr3\\n' > aux\nprintf 'a\\nb\\nc\\nd\\n' > in\nsed 'R aux' in\necho ---\nsed -n 'R aux' in\necho ---\nprintf 'only' > bare\nsed 'R bare' in\necho ---\nsed '2R aux' in\necho ---\nsed 'R aux;R aux' in\necho ---\nprintf 'u1\\n' > short\nprintf 'x\\ny\\n' > xy\nsed 'R short' xy",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "filename-F",
+      "kind": "parity",
+      "purpose": "Check that F prints the current input filename for each selected line, including standard input as a dash.",
+      "requires": [
+        "sed"
+      ],
+      "script": "mkdir -p dir\nprintf 'a\\nb\\n' > one.txt\nprintf 'c\\n' > dir/two.txt\nsed -n F one.txt dir/two.txt\necho ---\nsed F one.txt\necho ---\nsed -n '2F' one.txt\necho ---\nprintf 'z\\n' | sed -n F",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "version-v-accepted",
+      "kind": "parity",
+      "purpose": "Check that a v check at the documented GNU sed 4.9 level is accepted and the rest of the script still runs.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'a\\n' > in\nsed v in\nsed 'v 4.0' in\nsed 'v 4.9' in\nsed 'v 4.09.0' in\nsed 'v4.8;s/a/B/' in\nsed 'v 4.2.2;s/a/C/' in\nsed 'v 4.9\ns/a/D/' in",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "exec-disabled-by-env",
+      "kind": "contract",
+      "purpose": "Check the bash-os gate: BASHSED_ALLOW_EXEC=0 refuses e and s///e with the diagnostic 'e command disabled by BASHSED_ALLOW_EXEC=0', and other commands still run.",
+      "script": "export BASHSED_ALLOW_EXEC=0\nprintf 'a\\n' | sed 's/a/b/'\nrc=0\nprintf 'x\\n' | sed 's/x/echo hi/e' || rc=$?\necho \"s=$rc\"\nrc=0\nprintf 'echo hi\\n' | sed e || rc=$?\necho \"e=$rc\"\nrc=0\nprintf 'x\\n' | sed 'e echo hi' || rc=$?\necho \"cmd=$rc\"",
+      "expected_status": 0,
+      "stdout": "b\ns=1\ne=1\ncmd=1\n",
+      "stderr": "exact",
+      "stderr_text": "sed: e command disabled by BASHSED_ALLOW_EXEC=0\nsed: e command disabled by BASHSED_ALLOW_EXEC=0\nsed: e command disabled by BASHSED_ALLOW_EXEC=0\n"
+    },
+    {
+      "id": "address-delete-d",
+      "kind": "parity",
+      "purpose": "Check that d deletes lines selected by a number, a regex, a range, $ and a negated address, that -n with d skips later commands, and that -i d rewrites a private file.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'a\\nb\\nc\\nd\\n' > in\nsed 2d in\necho ---\nsed '/c/d' in\necho ---\nsed '2,3d' in\necho ---\nsed '$d' in\necho ---\nsed '1!d' in\necho ---\nsed -n '2d;p' in\necho ---\nsed 'd' in\necho ---\ncp_in() { cat in > ed; }\ncp_in; sed -i 3d ed; cat ed",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "address-first-step",
+      "kind": "parity",
+      "purpose": "Check GNU FIRST~STEP addresses on a successful edit: plain selection, FIRST 0, STEP 0, negation, d and s, a step address as the start of a range, and -s per-file numbering; STEP 0 makes FIRST a plain line number, so 0~0 is line 0 and N~0 ends a range like a line.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n' > in\nprintf 'x\\ny\\nz\\n' > in2\nsed -n '1~3p' in\necho ---\nsed -n '0~4p' in\necho ---\nsed '2~2d' in\necho ---\nsed -n '3~0p' in\necho ---\nsed -n '0~3!p' in\necho ---\nsed '1~4s/$/!/' in\necho ---\nsed -n '2~3,+1p' in\necho ---\nsed -n '2~4,6p' in\necho ---\nsed -n '1~2p' in2 in\necho ---\nsed -s -n '1~2p' in2 in\necho ---\nt() { local rc=0; sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -n '0~0p' in\nt -n '5,2~0p' in\nt -n '2,6~0p' in\nt -n '0~0,/3/p' in\nt -n '0~0,4p' in",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "address-plus-n",
+      "kind": "parity",
+      "purpose": "Check GNU ADDR,+N on a successful edit: numeric and regex starts, +0, a range that restarts after it ends, a range past end of input, $ as start, and d over the range.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n' > in\nsed -n '2,+2p' in\necho ---\nsed -n '/3/,+1p' in\necho ---\nsed '2,+0d' in\necho ---\nsed -n '/[147]/,+1p' in\necho ---\nsed -n '9,+5p' in\necho ---\nsed -n '$,+2p' in\necho ---\nsed '3,+4d' in\necho ---\nsed -n '2,+1!p' in\necho ---\nsed -n '2,+p' in\necho ---\nt() { local rc=0; sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -n '0,+1p' in",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "address-mult-n",
+      "kind": "parity",
+      "purpose": "Check GNU ADDR,~N on a successful edit: a start below, at, and past a multiple of N, a regex start that restarts, ~0 and ~1, a range past end of input, and d over the range.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n' > in\nsed -n '2,~4p' in\necho ---\nsed -n '4,~4p' in\necho ---\nsed -n '5,~3p' in\necho ---\nsed '/7/,~5d' in\necho ---\nsed -n '/[13]/,~2p' in\necho ---\nsed -n '3,~0p' in\necho ---\nsed -n '3,~1p' in\necho ---\nsed -n '9,~4p' in\necho ---\nsed -n '2,~4!p' in\necho ---\nsed -n '6,~p' in\necho ---\nt() { local rc=0; sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -n '0,~2p' in",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "sandbox-rejects-e-R-W",
+      "kind": "parity",
+      "purpose": "Check that --sandbox rejects the e, R and W commands, the s///w flag and the s///e flag as GNU does, that each refused script reads no input and writes no file, and that a sandboxed script without them still runs.",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'x\\n' > in\nprintf 'r\\n' > rd\nt() { local rc=0; sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt --sandbox 'e echo hi' in\nt --sandbox e in\nt --sandbox 'R rd' in\nt --sandbox 'W wout' in\nt --sandbox '1{W wout2\n}' in\nt --sandbox 's/x/y/w sout' in\nt --sandbox 's/x/echo hi/e' in\nt --sandbox -e p -e 'R rd' in\nprintf 'W fout\\n' > f.sed\nt --sandbox -f f.sed in\nt --sandbox 's/x/y/' in\nls",
       "expected_status": 0,
       "stderr": "empty"
     }

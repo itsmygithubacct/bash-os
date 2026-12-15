@@ -39,16 +39,20 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
+#include <wchar.h>
+#include <wctype.h>
 
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
+#include "gnu-quote.h"
 
 typedef struct {
     int    terse;
@@ -71,7 +75,8 @@ typedef struct {
     unsigned char in_tab, out_tab;
     int omit_pagination;
     const char *date_format;
-    int first_page, last_page, first_number, number_set;
+    uintmax_t first_page;  /* may lie beyond any page number reached */
+    int last_page, first_number, number_set;
 
 } pr_opts;
 
@@ -267,6 +272,33 @@ pr_parse_int_arg (const char *opt, const char *arg, int *out)
     return EXECUTION_SUCCESS;
 }
 
+/* Header alignment uses display columns. Preserve the original bytes for
+   output, counting invalid bytes and an incomplete final sequence as one
+   column each. Control characters take no space. */
+static int
+pr_header_width (const char *text, size_t len)
+{
+    mbstate_t state = {0};
+    int width = 0;
+    while (len) {
+        wchar_t wc;
+        size_t n = mbrtowc (&wc, text, len, &state);
+        if (n == (size_t) -2) return width + 1;
+        if (n == (size_t) -1) {
+            memset (&state, 0, sizeof state);
+            width++;
+            n = 1;
+        } else {
+            if (!n) break;
+            int cols = wcwidth (wc);
+            width += cols < 0 ? !iswcntrl (wc) : cols;
+        }
+        text += n;
+        len -= n;
+    }
+    return width;
+}
+
 /* Header: blank, blank, DATE FILENAME PAGE, blank, blank (5 lines).
    GNU pr uses ISO-like date/minute text and centers the title between
    date and page marker within the page width. STAMP is the file's
@@ -281,7 +313,7 @@ pr_header (bl_output *out, const pr_opts *o, const char *fname, time_t stamp,
     char pagebuf[32];
     struct tm tm;
     const char *title = o->header ? o->header : (fname ? fname : "");
-    int title_len;
+    size_t title_len, date_len;
     int sep_left;
     int sep_right;
     int available;
@@ -302,8 +334,10 @@ pr_header (bl_output *out, const pr_opts *o, const char *fname, time_t stamp,
     }
     snprintf (pagebuf, sizeof pagebuf, "Page %d", page_no);
 
-    title_len = (int) strlen (title);
-    available = o->width - (int) strlen (tbuf) - title_len - (int) strlen (pagebuf);
+    title_len = strlen (title);
+    date_len = strlen (tbuf);
+    available = o->width - pr_header_width (tbuf, date_len)
+                - pr_header_width (title, title_len) - (int) strlen (pagebuf);
     sep_left = available / 2;
     sep_right = available - sep_left;
     if (sep_left < 1)
@@ -328,9 +362,9 @@ pr_header (bl_output *out, const pr_opts *o, const char *fname, time_t stamp,
     pr_spaces (out, margin);
     bl_output_write (out, "\n\n", 2);
     pr_spaces (out, o->offset);
-    bl_output_write (out, tbuf, strlen (tbuf));
+    bl_output_write (out, tbuf, date_len);
     pr_spaces (out, sep_left);
-    bl_output_write (out, title, (size_t) title_len);
+    bl_output_write (out, title, title_len);
     pr_spaces (out, sep_right);
     bl_output_write (out, pagebuf, strlen (pagebuf));
     bl_output_write (out, "\n\n\n", 3);
@@ -653,6 +687,17 @@ pr_emit_row (bl_output *out, const pr_cell *cols, int ncol, const pr_opts *o,
     pr_row_end (&r);
 }
 
+/* GNU's warning, with exit status 0, when the input ends while pages before
+   +FIRST are being skipped. PAGES is the page on which the end was found: a
+   full page ending in a newline leaves that to the following page. */
+static void
+pr_warn_past_end (bl_output *out, const pr_opts *o, long pages)
+{
+    bl_output_flush (out);
+    builtin_error ("starting page number %" PRIuMAX " exceeds page count %ld",
+                   o->first_page, pages);
+}
+
 /* Single-file, single-column mode: paginate the input one line per row. */
 static int
 pr_single (bl_output *out, pr_input *in, const pr_opts *o)
@@ -661,6 +706,7 @@ pr_single (bl_output *out, pr_input *in, const pr_opts *o)
     size_t cap = 0;
     ssize_t n;
     int line_in_page = 0;
+    int unterminated = 0;       /* the last record itself ran into EOF */
     int page_no = 1;
     long lineno = o->first_number;
 
@@ -692,6 +738,7 @@ pr_single (bl_output *out, pr_input *in, const pr_opts *o)
         cell.text = line;
         cell.len = pr_chomp (line, (size_t) n);
         cell.backspace = in->record_bs;
+        unterminated = in->at_eof;
         if (page_no >= o->first_page && page_no <= o->last_page) {
             pr_emit_row (out, &cell, 1, o, o->number ? lineno : 0, NULL, 1);
         }
@@ -722,6 +769,9 @@ pr_single (bl_output *out, pr_input *in, const pr_opts *o)
     if (line_in_page > 0 && line_in_page < o->body_lines
         && page_no >= o->first_page && page_no <= o->last_page)
         pr_footer (out, o, line_in_page);
+    long pages = (long) page_no + (line_in_page >= o->body_lines && !unterminated);
+    if ((uintmax_t) pages < o->first_page && !in->failed && !out->error)
+        pr_warn_past_end (out, o, pages);
     free (line);
     return in->failed ? -1 : 0;
 }
@@ -794,6 +844,7 @@ pr_columns (bl_output *out, pr_input *in, const pr_opts *o)
         if (!selected) {
             ended = pr_skip_column_page (in, o, full, rows_per_page,
                                          &raw, &rawcap, &number_base);
+            if (ended && !in->failed) pr_warn_past_end (out, o, page_no);
             page_no++;
             continue;
         }
@@ -959,6 +1010,17 @@ pr_merge (bl_output *out, pr_input *ins, int n, const pr_opts *o)
         }
         if (rows == rows_per_page)
             for (int i = 0; i < n; i++) if (!state[i]) full[i] = 1;
+        if (!selected) {
+            int open = 0, bad = 0;
+            for (int i = 0; i < n; i++) {
+                open |= state[i] != 2;
+                bad |= ins[i].failed;
+            }
+            if (!open) {
+                if (!bad) pr_warn_past_end (out, o, page_no);
+                break;
+            }
+        }
         if (page_no == o->last_page) break;
         page_no++;
     }
@@ -1005,6 +1067,46 @@ pr_optional_format (const char *arg, unsigned char *sep, int *width)
     if (*arg) {
         if (pr_parse_int_arg ("format", arg, width) || *width < 1) return EXECUTION_FAILURE;
     }
+    return 0;
+}
+
+/* Read one page number of the range PAGES, starting at TEXT. A number that
+   cannot be read is reported in GNU's words for a bad numeric argument of OPT.
+   Only the first number may be followed by other text (MORE). */
+static int
+pr_page_number (const char *opt, const char *pages, const char *text, int more,
+                char **end, uintmax_t *value)
+{
+    const char *digits = text;
+    while (isspace ((unsigned char) *digits)) digits++;
+    errno = 0;
+    *value = strtoumax (text, end, 10);
+    int overflow = errno == ERANGE;
+    if (*end == text || *digits == '-')
+        builtin_error ("invalid %s argument '%s'", opt, pages);
+    else if (**end && (!more || overflow))
+        builtin_error ("invalid suffix in %s argument '%s'", opt, pages);
+    else if (overflow)
+        builtin_error ("%s argument '%s' too large", opt, pages);
+    else
+        return 0;
+    return -1;
+}
+
+/* FIRST[:LAST] from OPT ("--pages" or "+"). Returns 0 when stored, 1 when
+   the numbers do not form a page range, -1 when already reported. */
+static int
+pr_page_range (pr_opts *o, const char *opt, const char *pages)
+{
+    char *end;
+    uintmax_t first, last = UINTMAX_MAX;
+    if (pr_page_number (opt, pages, pages, 1, &end, &first)) return -1;
+    if (!first) return 1;
+    if (*end == ':' && pr_page_number (opt, pages, end + 1, 0, &end, &last))
+        return -1;
+    if (*end || last < first) return 1;
+    o->first_page = first;
+    o->last_page = last > INT_MAX ? INT_MAX : (int) last;
     return 0;
 }
 
@@ -1127,16 +1229,15 @@ pr_options (WORD_LIST *list, pr_opts *o, const char ***files, int *count)
                 if (pr_parse_int_arg (word, arg, &value) || value < 1) goto invalid;
                 o->columns = value; o->columns_set = 1; break;
             case '+': {
-                char *end; errno = 0;
-                long first = strtol (arg, &end, 10), last = INT_MAX;
-                if (end == arg || first < 1 || first > INT_MAX || errno) goto invalid;
-                if (*end == ':') {
-                    const char *tail = end + 1;
-                    last = strtol (tail, &end, 10);
-                    if (end == tail || last < first || last > INT_MAX || errno) goto invalid;
-                }
-                if (*end) goto invalid;
-                o->first_page = first; o->last_page = last; break;
+                int bad = pr_page_range (o, long_option ? "--pages" : "+", arg);
+                if (bad < 0) return EXECUTION_FAILURE;
+                if (!bad) break;
+                /* GNU takes a +WORD that is not a page range as a file name. */
+                if (!long_option) { (*files)[(*count)++] = word; break; }
+                char *quoted = bos_quote (arg);
+                builtin_error ("invalid page range %s", quoted ? quoted : arg);
+                free (quoted);
+                return EXECUTION_FAILURE;
             }
             default: bos_shim_bad_option (word, key, "pr"); return EXECUTION_FAILURE;
             }

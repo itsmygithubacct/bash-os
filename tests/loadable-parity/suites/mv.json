@@ -9,7 +9,8 @@
     "Force overwrite, no-clobber, and interactive EOF behavior",
     "Moving a symlink itself",
     "Same-file, missing-source, and -T directory-target errors",
-    "Additional bounded regular-file, hardlink, symlink and multi-operand error continuation regressions."
+    "Additional bounded regular-file, hardlink, symlink and multi-operand error continuation regressions.",
+    "Private-file moves with -Z and with --context, onto new names and replacing existing private destinations, and -n -Z keeping an existing destination: GNU status, exact stderr and the resulting tree, without setting an SELinux context."
   ],
   "exclusions": [
     "EXDEV copy-and-remove fallback is deferred because the fixture runner exposes only one writable filesystem tree; exercising it needs a disposable environment with two distinct writable filesystems or a reviewed EXDEV syscall mock.",
@@ -247,6 +248,41 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "context-z-private-file",
+      "kind": "parity",
+      "purpose": "Move a private regular file with -Z. GNU mv supplies the status, the exact stderr and the resulting tree. The case does not set an SELinux context.",
+      "requires": [
+        "mv"
+      ],
+      "script": "printf 'private\\n' > source\nmv -Z source destination",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "context-long-private-file",
+      "kind": "parity",
+      "purpose": "Move a private regular file with --context. GNU mv supplies the status, the exact stderr and the resulting tree. The case does not set an SELinux context.",
+      "requires": [
+        "mv"
+      ],
+      "script": "printf 'private\\n' > source\nmv --context source destination",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "context-replace-existing-private-file",
+      "kind": "parity",
+      "purpose": "Move private regular files onto existing private destinations: -Z and --context replace the destination and remove the source, while -n -Z keeps both files. GNU mv supplies the status, the exact stderr and the resulting tree. The case does not set an SELinux context.",
+      "requires": [
+        "mv",
+        "chmod",
+        "cat"
+      ],
+      "script": "printf 'z new\\n' > zsource; printf 'z old\\n' > zdest; chmod 600 zsource; chmod 640 zdest\nmv -Z zsource zdest\nprintf 'long new\\n' > lsource; printf 'long old\\n' > ldest; chmod 600 lsource; chmod 640 ldest\nmv --context lsource ldest\nprintf 'kept source\\n' > nsource; printf 'kept dest\\n' > ndest; chmod 600 nsource; chmod 640 ndest\nif mv -n -Z nsource ndest; then rc=0; else rc=$?; fi\nprintf 'rc=%s\\n' \"$rc\"\ncat zdest ldest nsource ndest",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -45,6 +45,17 @@
       "script": "printf 'a\\r\\nb\\rc\\n' > f; cat -E f | od -An -c; cat -A f; cat -vE f | od -An -c\nprintf 'a\\r\\nb\\r\\r\\nc\\r' | cat -E | od -An -c\nprintf 'x\\r' > p1; printf '\\ny\\n' > p2; cat -E p1 p2 | od -An -c\nprintf '\\r\\n\\r\\n' | cat -nsE | od -An -c; printf 'a\\r\\n' | cat -ET | od -An -c",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r130-cat-diagnostics",
+      "kind": "parity",
+      "purpose": "Quote missing glob patterns and directory names in operand diagnostics.",
+      "requires": [
+        "cat"
+      ],
+      "script": "mkdir 'a b'\ncat 'a b' 'batch-*.txt' plain\n",
+      "expected_status": 1,
+      "stderr": "exact"
     }
   ]
 }

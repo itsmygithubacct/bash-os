@@ -1284,6 +1284,10 @@ typedef struct {
     int    eof;         /* input is exhausted */
     int    error;       /* errno of a failed read, or 0 */
     int    edit;        /* stdin is a terminal: readline, one line at a time */
+    /* Called before a read(2) that may block, so the answers to the input
+       read so far reach a pipe before bc waits for more (coproc bc). */
+    void (*before_read) (void *);
+    void  *before_read_ctx;
     size_t pos;
     size_t len;
     char   buf[4096];
@@ -1296,6 +1300,8 @@ bc_input_init (bc_input *in, int fd)
     in->eof = 0;
     in->error = 0;
     in->edit = 0;
+    in->before_read = NULL;
+    in->before_read_ctx = NULL;
     in->pos = 0;
     in->len = 0;
 }
@@ -1313,6 +1319,7 @@ bc_input_line (bc_input *in, char **line, size_t *cap)
         if (in->pos == in->len) {
             ssize_t got;
             if (in->eof) break;
+            if (in->before_read) in->before_read (in->before_read_ctx);
             do
                 got = read (in->fd, in->buf, sizeof in->buf);
             while (got < 0 && errno == EINTR);
@@ -1783,6 +1790,7 @@ bc_input_fill (bc_input *in)
         if (edited >= 0) return edited;
         in->edit = 0;            /* no raw mode: read the descriptor plainly */
     }
+    if (in->before_read) in->before_read (in->before_read_ctx);
     do
         got = read (in->fd, in->buf, sizeof in->buf);
     while (got < 0 && errno == EINTR && !interrupt_state && !terminating_signal
@@ -2244,6 +2252,23 @@ bc_flush_for_message (bc_interp *ip)
 {
     bc_out_flush (&ip->out);
     fflush (stdout);
+}
+
+/* Standard input is about to be read and the read may block: hand every
+   completed answer to the reader first, as GNU bc does.  Input that is
+   already buffered is parsed without this, so a script or a file piped in
+   still reaches stdout in blocks. */
+static void
+bc_flush_before_read (void *ctx)
+{
+    bc_interp *ip = ctx;
+
+    bc_out_flush (&ip->out);
+    if (fflush (stdout) == EOF || ferror (stdout)) {
+        ip->failed = 1;
+        ip->fatal = 1;
+        ip->stop = 1;
+    }
 }
 
 static BC_NOINLINE void
@@ -4804,6 +4829,8 @@ bc_run_args (WORD_LIST *list)
     ip->obase = 10;
     ip->last = bc_zero ();
     ip->stdin_in = &input;
+    input.before_read = bc_flush_before_read;
+    input.before_read_ctx = ip;
     ip->out.line_size = bc_line_length ();
 
     struct rlimit rl;

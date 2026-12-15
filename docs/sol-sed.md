@@ -35,8 +35,10 @@ A reached `$` on a Linux pipe/FIFO uses `tee(2)` into a private pipe to observe
 a byte without consuming it. Sockets use `MSG_PEEK`; seekable stdin reconciles
 stdio lookahead before closing the duplicate. A producer with no pending bytes
 must provide another byte or close before `$` can decide whether the current
-line is last. A preceding `q` avoids this dependency. Pipe/terminal input still
-uses byte-at-a-time reads, and terminal output retains immediate line delivery.
+line is last. A preceding `q` avoids this dependency. Pipe, FIFO and stream
+socket input is read in peeked blocks, and only the records the script has read
+are removed (see [head-sed.md](head-sed.md)); other nonseekable input uses
+byte-at-a-time reads, and terminal output retains immediate line delivery.
 Terminals and platforms without Linux `tee` use `poll` and `FIONREAD` where
 available. These queries leave queued bytes untouched. Readable canonical
 terminal EOF markers are recognized when the byte count is zero. A terminal

@@ -13,6 +13,13 @@
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
 
+/* Two or three sextets leave four or two unused low bits. GNU rejects
+   nonzero fill bits but retains the bytes decoded before the error. */
+static int nonzero_tail(unsigned bits, int count)
+{
+    return (count == 2 && (bits & 15)) || (count == 3 && (bits & 3));
+}
+
 /* Decode incrementally, including concatenated padded groups. Only LF is
    ignored without -i. Emit each completed byte even if a later byte is bad. */
 static int base64_decode(int fd, int ignore)
@@ -24,7 +31,7 @@ static int base64_decode(int fd, int ignore)
     for (;;) {
         ssize_t n = read(fd, input, sizeof input);
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0) { builtin_error("read: %s", strerror(errno)); return 1; }
+        if (n < 0) { builtin_error("read error: %s", strerror(errno)); return 1; }
         if (!n) break;
         for (ssize_t i = 0; i < n; i++) {
             unsigned char c = input[i];
@@ -37,6 +44,7 @@ static int base64_decode(int fd, int ignore)
                 continue;
             }
             if (c == '=') {
+                if (nonzero_tail(bits, count)) { invalid = 1; break; }
                 if (count == 2) need_pad = 1;
                 else if (count == 3) count = 0;
                 else { invalid = 1; break; }
@@ -55,7 +63,7 @@ static int base64_decode(int fd, int ignore)
 #ifdef BASHOS_BASE64_REQUIRE_PADDING
     if (count) invalid = 1;
 #endif
-    if (invalid || need_pad || count == 1) {
+    if (invalid || need_pad || count == 1 || nonzero_tail(bits, count)) {
         builtin_error("invalid input");
         return 1;
     }
@@ -132,7 +140,7 @@ int base64_builtin(WORD_LIST *list)
         bos_getopt_free(&g);
         return 1;
     }
-    rc = decode ? base64_decode(fd, ignore) : b64_encode(fd, 1, 0, wrap);
+    rc = decode ? base64_decode(fd, ignore) : b64_encode(fd, 1, 0, wrap, "read error");
     if (fd != 0 && close(fd) < 0) rc = 1;
     bos_getopt_free(&g);
     return rc;

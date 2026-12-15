@@ -20,6 +20,8 @@
  *   127      CMD not found.
  *   128+N    CMD killed by signal N (after timeout, this becomes 124,
  *            except 137 when the timed-out CMD died from SIGKILL).
+ * As the standalone /bin/timeout, the process dies by that signal instead
+ * of exiting 128+N where GNU timeout does; a calling shell never does.
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
@@ -38,7 +40,9 @@
 #include <sys/wait.h>
 #include <sys/time.h>
 #include <sys/syscall.h>
+#include <sys/prctl.h>
 #include <poll.h>
+#include <sys/select.h>
 #include <time.h>
 #include <fcntl.h>
 #include <math.h>
@@ -210,30 +214,69 @@ bto_signal_child (pid_t child, int sig, int foreground)
             kill (child, sig);
             return;
         }
+        /* kill (0, sig) reaches this process too. Ignore that copy: when
+           SIG is a relayed signal it is blocked here, so it stays pending
+           even under SIG_IGN and would come back to the relay handler once
+           the old action is restored, to be sent again without end.
+           Setting SIG_IGN once more after kill() discards it (POSIX: a
+           pending signal is discarded when its action is set to SIG_IGN,
+           blocked or not). A SIG from elsewhere that arrives while SIG_IGN
+           is in place is discarded with it, as before the relay existed;
+           its effect, SIG to the whole group, is what was just sent. */
         struct sigaction ign = {0}, old;
         ign.sa_handler = SIG_IGN;
         sigemptyset (&ign.sa_mask);
         sigaction (sig, &ign, &old);
         kill (0, sig);
+        sigaction (sig, &ign, NULL);
         sigaction (sig, &old, NULL);
     }
     else if (kill (-child, sig) < 0 && errno == ESRCH)
         kill (child, sig);
 }
 
-/* A termination signal received while timeout is the whole job of its
-   process (`timeout D CMD &`): forwarded to CMD as GNU timeout does, after
-   which timeout keeps waiting and reports CMD's status. In the calling
-   shell's own process the shell keeps its usual dispositions. */
-static volatile sig_atomic_t bto_forward_sig;
+/* A termination signal received while timeout waits is forwarded to CMD
+   (and its group) as GNU timeout does, after which timeout keeps waiting
+   (a -k DUR escalation starts then too) and reports CMD's status. When
+   timeout is the whole job of its process (`timeout D CMD &`) that is all.
+   In the calling shell's own process (`bash -c 'timeout D CMD'`, a
+   subshell, a script) a signal the shell does not ignore is relayed the
+   same way, so CMD in its own group is not left running; once CMD has
+   ended, the shell's own disposition is restored and the signal delivered
+   to it again, so the shell dies, runs its trap or interrupts as it would
+   have. SIGINT is delivered again only when CMD died from it or the shell
+   traps it, as Bash treats an interrupt received while it waits for a
+   foreground program. bto_pending has one flag per signal, so signals
+   that arrive together are each relayed and given back. */
+static volatile sig_atomic_t bto_pending[NSIG];
+/* Set for a signal the shell ignores only because it runs asynchronously
+   or found it ignored on entry (not `trap ''`): GNU timeout, a program of
+   its own, catches it anyway when another process sends it, but a terminal
+   key aimed at the foreground must not reach a background command. */
+static volatile sig_atomic_t bto_user_only[NSIG];
 
 static void
-bto_forward_handler (int sig)
+bto_forward_handler (int sig, siginfo_t *si, void *uc)
 {
-    bto_forward_sig = sig;
+    (void) uc;
+    if (bto_user_only[sig] && si && si->si_code > 0)
+        return;
+    bto_pending[sig] = 1;
 }
 
 static const int bto_forwarded[] = { SIGTERM, SIGINT, SIGHUP, SIGQUIT };
+#define BTO_NFORWARD (sizeof bto_forwarded / sizeof *bto_forwarded)
+
+/* Put back the shell's dispositions replaced for the in-shell relay. The
+   relayed signals are still blocked here, so one that arrives after CMD
+   ended stays pending and reaches the shell's own handler on restore. */
+static void
+bto_unrelay (const struct sigaction *saved, const int *relayed)
+{
+    for (size_t k = 0; k < BTO_NFORWARD; k++)
+        if (relayed[k])
+            sigaction (bto_forwarded[k], &saved[k], NULL);
+}
 
 /* Close the child's pidfd (if any) and restore the caller's mask.
    SIGCHLD stays pending: we never dequeue it, so Bash still reaps
@@ -248,28 +291,50 @@ bto_restore (const sigset_t *prev, int pidfd)
     errno = saved;
 }
 
-/* Sleep until the child exits or remain elapses. pidfd+ppoll wakes
-   on our child without consuming SIGCHLD. Without a pidfd, cap each sleep
-   so waitpid can notice an early exit while SIGCHLD remains blocked. */
+/* End this process by SIG without a core dump of its own, as GNU timeout
+   does. Only for the standalone /bin/timeout, whose process is timeout
+   itself. Returns only if the signal could not be raised; the caller then
+   reports 128+SIG. */
 static void
-bto_wait_remain (int pidfd, const struct timespec *remain)
+bto_die_by_signal (int sig)
+{
+    sigset_t set;
+
+    fflush (stdout);
+    fflush (stderr);
+    if (prctl (PR_SET_DUMPABLE, 0, 0, 0, 0) < 0)
+        return;
+    signal (sig, SIG_DFL);
+    sigemptyset (&set);
+    sigaddset (&set, sig);
+    sigprocmask (SIG_UNBLOCK, &set, NULL);
+    kill (getpid (), sig);
+}
+
+/* Sleep until the child exits, remain elapses (NULL: no limit) or a
+   relayed signal arrives. The relayed signals are blocked outside this
+   wait and unblocked only inside it (WAIT_MASK), atomically, so one cannot
+   slip in between the loop's check and the sleep. pidfd+ppoll wakes on our
+   child without consuming SIGCHLD. Without a pidfd, cap each sleep so
+   waitpid can notice an early exit while SIGCHLD remains blocked. */
+static void
+bto_wait_remain (int pidfd, const struct timespec *remain,
+                 const sigset_t *wait_mask)
 {
     if (pidfd >= 0) {
         struct pollfd pfd;
         pfd.fd = pidfd;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        if (ppoll (&pfd, 1, remain, NULL) < 0 && errno != EINTR)
+        if (ppoll (&pfd, 1, remain, wait_mask) < 0 && errno != EINTR)
             return;
         return;
     }
     {
-        struct timespec interval = *remain;
-        if (interval.tv_sec > 0 || interval.tv_nsec > 50000000L) {
-            interval.tv_sec = 0;
-            interval.tv_nsec = 50000000L;
-        }
-        int rc = clock_nanosleep (CLOCK_MONOTONIC, 0, &interval, NULL);
+        struct timespec interval = { 0, 50000000L };
+        if (remain && remain->tv_sec == 0 && remain->tv_nsec < interval.tv_nsec)
+            interval = *remain;
+        int rc = pselect (0, NULL, NULL, NULL, &interval, wait_mask);
         (void) rc;
     }
 }
@@ -404,15 +469,97 @@ timeout_builtin (WORD_LIST *list)
     maybe_make_export_env ();
     fflush (stdout);
     fflush (stderr);
+    /* Block the relayed signals and install the relay before fork(), so
+       one that reaches the shell while CMD is being started is relayed
+       too rather than acting with the shell's disposition (CMD, in its own
+       group, would be left running). The child resets these signals and
+       its mask before exec.
+       relayed[k]: the shell's disposition for bto_forwarded[k] was replaced
+       (in-shell case only) and is restored in bto_unrelay. installed[k]:
+       the handler is in place (either case); undone if fork() fails. */
+    struct sigaction saved_act[BTO_NFORWARD];
+    int relayed[BTO_NFORWARD] = {0};
+    int installed[BTO_NFORWARD] = {0};
+    int relay = forward;
+    int received[BTO_NFORWARD] = {0};
+    int user_only[BTO_NFORWARD] = {0};
+    sigset_t relay_set;
+    sigemptyset (&relay_set);
+    for (size_t k = 0; k < BTO_NFORWARD; k++) {
+        int sk = bto_forwarded[k];
+        if (sigaction (sk, NULL, &saved_act[k]) < 0)
+            continue;
+        int ignored = !(saved_act[k].sa_flags & SA_SIGINFO)
+                      && saved_act[k].sa_handler == SIG_IGN;
+        if (forward) {
+            /* As in the shell's own process: a signal this job ignores
+               for running in the background, or found ignored, is
+               relayed only when a process sends it, not from the
+               terminal (GNU timeout leads its own group). */
+            if (ignored && (signal_is_async_ignored (sk)
+                            || signal_is_hard_ignored (sk)))
+                user_only[k] = 1;
+            sigaddset (&relay_set, sk);
+            continue;
+        }
+        /* A signal the shell holds blocked, or that `trap ''` has the
+           shell ignore, stays the shell's. */
+        if (sigismember (&prev_set, sk))
+            continue;
+        if (ignored) {
+            if ((signal_is_trapped (sk) && signal_is_ignored (sk))
+                || !(signal_is_async_ignored (sk) || signal_is_hard_ignored (sk)))
+                continue;
+            user_only[k] = 1;
+        }
+        sigaddset (&relay_set, sk);
+    }
+    /* Relayed signals are taken only inside bto_wait_remain. They are
+       blocked before the handler goes in, so one that arrives meanwhile
+       stays pending: it is relayed, or, if fork() fails, it reaches the
+       shell's own disposition once that is back. */
+    sigset_t wait_mask;
+    sigprocmask (SIG_BLOCK, &relay_set, &wait_mask);
+    for (size_t k = 0; k < BTO_NFORWARD; k++)
+        if (sigismember (&relay_set, bto_forwarded[k]))
+            sigdelset (&wait_mask, bto_forwarded[k]);
+    {
+        struct sigaction fa = {0};
+        fa.sa_sigaction = bto_forward_handler;
+        fa.sa_flags = SA_SIGINFO;
+        sigemptyset (&fa.sa_mask);
+        for (size_t k = 0; k < BTO_NFORWARD; k++) {
+            int sk = bto_forwarded[k];
+            bto_user_only[sk] = user_only[k];
+            bto_pending[sk] = 0;
+            if (!sigismember (&relay_set, sk))
+                continue;
+            if (sigaction (sk, &fa, NULL) == 0) {
+                installed[k] = 1;
+                if (!forward)
+                    relayed[k] = relay = 1;
+            }
+        }
+    }
+
     pid_t child = fork ();
     if (child < 0) {
         free (argv);
+        bto_unrelay (saved_act, installed);
         sigprocmask (SIG_SETMASK, &prev_set, NULL);
         builtin_error ("fork: %s", strerror (errno));
         return 125;
     }
     if (child == 0) {
         bos_prepare_child ();
+        /* GNU timeout catches these, so its command starts with them at
+           their defaults even where the shell ignores them (`cmd &`,
+           `trap ''`); the signal timeout sends or relays then acts. */
+        signal (SIGALRM, SIG_DFL);
+        for (size_t k = 0; k < BTO_NFORWARD; k++)
+            signal (bto_forwarded[k], SIG_DFL);
+        if (sig != SIGKILL && sig != SIGSTOP)
+            signal (sig, SIG_DFL);
         /* Restore signal mask in child so it sees signals normally. */
         sigprocmask (SIG_SETMASK, &prev_set, NULL);
         if (!foreground && !bto_share_group)
@@ -446,15 +593,6 @@ timeout_builtin (WORD_LIST *list)
     if (!foreground && !bto_share_group)
         setpgid (child, child);  /* close parent/child process-group setup race */
     free (argv);
-    if (forward) {
-        bto_forward_sig = 0;
-        struct sigaction fa = {0};
-        fa.sa_handler = bto_forward_handler;
-        sigemptyset (&fa.sa_mask);
-        for (size_t k = 0; k < sizeof bto_forwarded / sizeof *bto_forwarded; k++)
-            sigaction (bto_forwarded[k], &fa, NULL);
-    }
-
     /* Parent: SIGCHLD stays blocked so Bash cannot steal this child, but
        we must not dequeue it (sigtimedwait would). pidfd+ppoll wakes when
        this child exits; leftover SIGCHLD still reaches Bash after restore.
@@ -469,20 +607,34 @@ timeout_builtin (WORD_LIST *list)
     int status;
     int timed_out = 0;
     int killed_hard = 0;
+    int kill_armed = 0;
     double elapsed_at_signal = 0;
     for (;;) {
-        if (forward && bto_forward_sig) {
-            int fs = bto_forward_sig;
-            bto_forward_sig = 0;
+        /* Every relayed signal is blocked here, so testing and clearing
+           its flag cannot race the handler. */
+        for (size_t k = 0; k < BTO_NFORWARD && relay; k++) {
+            int fs = bto_forwarded[k];
+            if (!bto_pending[fs])
+                continue;
+            bto_pending[fs] = 0;
+            received[k] = 1;
             bto_signal_child (child, fs, foreground);
             if (fs != SIGKILL && fs != SIGCONT)
                 bto_signal_child (child, SIGCONT, foreground);
+            /* GNU arms the -k timer for a relayed signal as for its own. */
+            if (kill_after > 0 && !kill_armed && !killed_hard) {
+                clock_gettime (CLOCK_MONOTONIC, &now);
+                elapsed_at_signal = (double)(now.tv_sec - start.tv_sec)
+                                  + (double)(now.tv_nsec - start.tv_nsec) / 1e9;
+                kill_armed = 1;
+            }
         }
         pid_t r = waitpid (child, &status, WNOHANG);
         if (r == child) break;
         if (r < 0 && errno == EINTR) continue;
         if (r < 0) {
             builtin_error ("waitpid: %s", strerror (errno));
+            bto_unrelay (saved_act, relayed);
             bto_restore (&prev_set, pidfd);
             return 125;
         }
@@ -491,13 +643,15 @@ timeout_builtin (WORD_LIST *list)
                        + (double)(now.tv_nsec - start.tv_nsec) / 1e9;
         /* DURATION of 0 disables the timeout (run CMD to completion), matching
            timeout(1): "A duration of 0 disables the associated timeout." */
-        double deadline = -1;
+        double deadline = -1, kill_deadline = -1;
         if (!timed_out && duration > 0)
             deadline = duration;
-        else if (timed_out && !killed_hard && kill_after > 0)
-            deadline = elapsed_at_signal + kill_after;
+        if (kill_armed && !killed_hard)
+            kill_deadline = elapsed_at_signal + kill_after;
+        if (kill_deadline >= 0 && (deadline < 0 || kill_deadline < deadline))
+            deadline = kill_deadline;
         if (deadline >= 0 && elapsed >= deadline) {
-            if (!timed_out) {
+            if (!(kill_deadline >= 0 && elapsed >= kill_deadline)) {
                 if (verbose) bto_verbose_signal (sig, cmd_name);
                 bto_signal_child (child, sig, foreground);
                 /* A stopped command cannot act on a pending termination
@@ -505,12 +659,19 @@ timeout_builtin (WORD_LIST *list)
                 if (sig != SIGKILL && sig != SIGCONT)
                     bto_signal_child (child, SIGCONT, foreground);
                 timed_out = 1;
-                elapsed_at_signal = elapsed;
+                if (kill_after > 0 && !kill_armed) {
+                    elapsed_at_signal = elapsed;
+                    kill_armed = 1;
+                }
             } else {
                 if (verbose) bto_verbose_signal (SIGKILL, cmd_name);
                 bto_signal_child (child, SIGKILL, foreground);
                 killed_hard = 1;
             }
+            continue;
+        }
+        if ((killed_hard || deadline < 0) && relay) {
+            bto_wait_remain (pidfd, NULL, &wait_mask);
             continue;
         }
         if (killed_hard || deadline < 0) {
@@ -519,6 +680,7 @@ timeout_builtin (WORD_LIST *list)
             if (r < 0 && errno == EINTR) continue;
             if (r < 0) {
                 builtin_error ("waitpid: %s", strerror (errno));
+                bto_unrelay (saved_act, relayed);
                 bto_restore (&prev_set, pidfd);
                 return 125;
             }
@@ -537,16 +699,38 @@ timeout_builtin (WORD_LIST *list)
             wait_ts.tv_sec += 1;
             wait_ts.tv_nsec -= 1000000000L;
         }
-        bto_wait_remain (pidfd, &wait_ts);
+        bto_wait_remain (pidfd, &wait_ts, &wait_mask);
     }
 
+    bto_unrelay (saved_act, relayed);
     bto_restore (&prev_set, pidfd);
+
+    /* /bin/timeout: waitpid() callers must see the signal GNU timeout dies
+       by. Outside --foreground its SIGKILL reaches its own group, itself
+       included; before the time limit it repeats CMD's fatal signal. */
+    if (bos_shim_standalone ()) {
+        if (!foreground && (killed_hard || (timed_out && sig == SIGKILL)))
+            bto_die_by_signal (SIGKILL);
+        else if (!timed_out && !killed_hard && WIFSIGNALED (status))
+            bto_die_by_signal (WTERMSIG (status));
+    } else if (!foreground && (killed_hard || (timed_out && sig == SIGKILL))) {
+        /* The builtin has no separate monitor for the parent to report. */
+        fprintf (stderr, "timeout: %s\n", strsignal (SIGKILL));
+    }
+
+    /* In the shell's own process, give the shell the signals it received. */
+    for (size_t k = 0; k < BTO_NFORWARD && !forward; k++)
+        if (received[k] && relayed[k] && !user_only[k]
+            && (bto_forwarded[k] != SIGINT
+                || (WIFSIGNALED (status) && WTERMSIG (status) == SIGINT)
+                || (signal_is_trapped (SIGINT) && !signal_is_ignored (SIGINT))))
+            kill (getpid (), bto_forwarded[k]);
 
     if (timed_out) {
         /* GNU's non-foreground monitor belongs to the group it kills and
-           therefore dies from SIGKILL during escalation.  Our monitor is
-           the calling shell, so report the equivalent status without
-           killing that shell.  A timed-out command that died from SIGKILL
+           therefore dies from SIGKILL during escalation (done above for
+           /bin/timeout).  Here the monitor is the calling shell, so report
+           the equivalent status without killing that shell.  A timed-out command that died from SIGKILL
            (escalation, -s KILL, or its own doing) is also 128+9 in every
            mode, so callers can tell it was forcibly killed. */
         if (killed_hard && !foreground)
@@ -584,6 +768,7 @@ char *timeout_doc[] = {
     "not executable, 127 if not found, 128+N if killed by signal N,",
     "otherwise CMD's own exit status.  With --preserve-status, returns",
     "CMD's exit status (128+N) instead of 124 when timeout occurs.",
+    "A TERM, INT, HUP or QUIT received while CMD runs is sent on to CMD.",
     (char *)NULL
 };
 

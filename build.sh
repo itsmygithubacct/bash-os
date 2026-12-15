@@ -162,6 +162,12 @@ for flag in $BUILTIN_LIBS; do
       flag="$COMMAND_DEPS/lib/lib${flag#-l}.a"
       [[ -r $flag ]] || die "missing $flag; prepare the prefix with ./build-deps.sh"
       ;;
+    -lcrypt)
+      # crypto's crypt_r: musl has it in libc (its libcrypt.a is empty), so a
+      # musl link stays as it was; glibc hosts need libxcrypt's -lcrypt.
+      printf '#include <crypt.h>\nint main (void) { static struct crypt_data d; return !crypt_r ("a", "ab", &d); }\n' |
+        $CC $CPPFLAGS $LDFLAGS -x c - -o /dev/null >/dev/null 2>&1 && continue
+      ;;
   esac
   LOCAL_LIBS+=" $flag"
 done
@@ -297,6 +303,18 @@ patch -p0 -s < "$HERE/patches/shim-command-name.patch" >>"$LOG" 2>&1 \
 # parent may open only after the handshake (cmd < fifo &  exec 9> fifo).
 patch -p0 -s < "$HERE/patches/async-exec-fifo-release.patch" >>"$LOG" 2>&1 \
   || die "async-exec-fifo-release.patch did not apply (see $LOG)"
+# It also releases the handshake before a command, process or function
+# substitution runs in that child: bash expands a background command's words
+# in the child so the shell goes on at once (cmd <(gen) &, cmd $(gen) &),
+# and a forked substitution would otherwise hold the handshake until it ends.
+patch -p0 -s < "$HERE/patches/async-exec-subst-release.patch" >>"$LOG" 2>&1 \
+  || die "async-exec-subst-release.patch did not apply (see $LOG)"
+# The handshake pipe sits above the fds a script names (F_DUPFD_CLOEXEC
+# from 64), and a redirection in the child that replaces, closes or
+# duplicates its fd releases it first, so no later release closes a user's
+# fd that dup2 put on that number (cmd 4>log <<< "$(gen)" &).
+patch -p0 -s < "$HERE/patches/async-exec-handshake-fd.patch" >>"$LOG" 2>&1 \
+  || die "async-exec-handshake-fd.patch did not apply (see $LOG)"
 # NAME --help for a builtin that stands in for a GNU program prints the
 # program's synopsis line(s) (config/gnu-usage/) and then the builtin's own
 # help text, as the program's --help reads.
@@ -317,6 +335,10 @@ patch -p0 -s < "$HERE/patches/sh-dash-mode.patch" >>"$LOG" 2>&1 \
   || die "sh-dash-mode.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/interactive-utility-jobs.patch" >>"$LOG" 2>&1 \
   || die "interactive-utility-jobs.patch did not apply (see $LOG)"
+patch -p0 -s < "$HERE/patches/wait-completed-jobs.patch" >>"$LOG" 2>&1 \
+  || die "wait-completed-jobs.patch did not apply (see $LOG)"
+patch -p0 -s < "$HERE/patches/missing-script-interpreter.patch" >>"$LOG" 2>&1 \
+  || die "missing-script-interpreter.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/interactive-startup.patch" >>"$LOG" 2>&1 \
   || die "interactive-startup.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/export-tz.patch" >>"$LOG" 2>&1 \
@@ -353,6 +375,42 @@ patch -p0 -s < "$HERE/patches/async-utility-proctitle.patch" >>"$LOG" 2>&1 \
 # argv[0], as for an exec'd program; the kernel itself drops it (r80-a3-008).
 patch -p0 -s < "$HERE/patches/exec-argv0-title.patch" >>"$LOG" 2>&1 \
   || die "exec-argv0-title.patch did not apply (see $LOG)"
+# A shell started to run the image's /bin shim or a /bash-os or /bash
+# wrapper does not print "shell-init: error retrieving current directory"
+# when its directory was removed, as the program it stands in for would not
+# (r91-a3-003); pwd and cd still report the error.
+patch -p0 -s < "$HERE/patches/shell-init-cwd.patch" >>"$LOG" 2>&1 \
+  || die "shell-init-cwd.patch did not apply (see $LOG)"
+# printf's leading-quote argument ("'c") is the byte in a single-byte
+# locale (C, POSIX), not musl's U+DF80..U+DFFF code for bytes 0x80..0xFF
+# (r94-a1-003); UTF-8 locales keep the code point.
+patch -p0 -s < "$HERE/patches/printf-quote-byte.patch" >>"$LOG" 2>&1 \
+  || die "printf-quote-byte.patch did not apply (see $LOG)"
+# $"..." looks the string up in TEXTDOMAIN's catalog under TEXTDOMAINDIR
+# through the bashgettext builtin when it is compiled in, as GNU gettext
+# finds it, LANGUAGE included (r97-a5-004). The shell is configured with
+# --disable-nls and musl's dgettext ignores LANGUAGE, so neither could.
+# Without the builtin $"..." is unchanged.
+patch -p0 -s < "$HERE/patches/gettext-catalog.patch" >>"$LOG" 2>&1 \
+  || die "gettext-catalog.patch did not apply (see $LOG)"
+# A cross build has no system termcap library, so readline links Bash's
+# own lib/termcap, which reads only $TERMCAP and /etc/termcap. It also
+# reads the compiled terminfo database now, so long input lines wrap on a
+# capable terminal as they do with ncurses, and C-l clears the screen;
+# TERM=dumb and entries without cursor-up still scroll sideways
+# (r97-a2-001).
+patch -p0 -s < "$HERE/patches/terminfo-termcap.patch" >>"$LOG" 2>&1 \
+  || die "terminfo-termcap.patch did not apply (see $LOG)"
+# A trapped signal sent to the shell (trap ... USR1, HUP, ALRM) while a
+# builtin that stands in for a program (sort, tr, tail, xargs, ...) waits
+# in read(2) does not fail it with "Interrupted system call" or cut its
+# input short: the program is a separate process that never sees the
+# signal (r99-a3-006). The trap runs once the builtin is done; SIGINT,
+# SIGQUIT and SIGTERM still interrupt it.
+patch -p0 -s < "$HERE/patches/builtin-trap-restart.patch" >>"$LOG" 2>&1 \
+  || die "builtin-trap-restart.patch did not apply (see $LOG)"
+patch -p0 -s < "$HERE/patches/env-command-context.patch" >>"$LOG" 2>&1 \
+  || die "env-command-context.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

@@ -10,7 +10,8 @@
     "The -- end-of-options marker for a relative dash-leading fixture path.",
     "Missing-file status and diagnostic presence.",
     "Additional GNU field boundaries, selection combinations, aliases, and private input errors.",
-    "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status."
+    "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status.",
+    "r97-a1-007: ISO times under C.UTF-8 from LC_ALL, LC_TIME or LANG; the traditional form under C, POSIX and no locale."
   ],
   "exclusions": [
     "With no FILE operand, who reads systemd-logind sessions the way GNU coreutils 9.7 does. These private-file cases always pass a FILE. Live logind sessions are compared in the VM suite.",
@@ -224,6 +225,17 @@
       "script": "rc=0\nwho -Y </dev/null || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r97-a1-007-c-utf8-iso-times",
+      "kind": "parity",
+      "purpose": "r97-a1-007: C.UTF-8 is a hard LC_TIME locale (gnulib hard_locale), so who prints ISO times in a 16-column TIME field whether it comes from LC_ALL, LC_TIME or LANG; C, POSIX and no locale keep \"%b %e %H:%M\" in 12 columns. musl reports C.UTF-8's LC_TIME as \"C\".",
+      "requires": [
+        "who"
+      ],
+      "script": "zpad() { local n=$1 i; for ((i=0;i<n;i++)); do printf '\\000'; done; }\nle() { local v=$1 n=$2 i b; for ((i=0;i<n;i++)); do printf -v b '\\\\%03o' \"$(( (v >> (8*i)) & 255 ))\"; printf '%b' \"$b\"; done; }\nfield() { printf '%s' \"$1\"; zpad \"$(( $2 - ${#1} ))\"; }\nrecord() {\n le \"$1\" 2; zpad 2; le \"${6:-1234}\" 4\n field \"$3\" 32; field \"${5:-}\" 4; field \"$2\" 32; field \"$4\" 256\n le \"${7:-0}\" 2; le \"${8:-0}\" 2; zpad 4\n le 946684800 4; zpad 40\n}\nrecord 7 alice pts/7 lab.example > one.utmp\nshow() { printf '[%s]\\n' \"$1\"; (eval \"$1\"; who -H one.utmp; who -u one.utmp); }\nshow 'export LC_ALL=C.UTF-8'\nshow 'unset LC_ALL LC_TIME; export LANG=C.UTF-8'\nshow 'export LC_ALL= LANG=C LC_TIME=C.UTF-8'\nshow 'unset LC_ALL; export LANG=C.UTF-8 LC_TIME=C'\nshow 'export LC_ALL=POSIX LANG=C.UTF-8'\nshow 'export LC_ALL=C'\nshow 'unset LC_ALL LC_TIME LANG'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -346,8 +346,9 @@ def main():
             require(b'...Skipping back to file ' + os.fsencode(root/'pages') + b'\r\n' in out
                     and b'other 1' not in out)
             t.send(b' ')
+            # The header's three rows count toward the screen (r94-a2-002).
             require(t.until(PROMPT).endswith(file_header(root/'pages').replace(b'\n', b'\r\n')
-                                             + crlf(lines[:7]) + PROMPT))
+                                             + crlf(lines[:4]) + PROMPT))
             t.send(b'q')
             t.done()
         check('PTY :p goes back to the previous file (r82-a2-009)', lambda: terminal_test(previous_file))
@@ -368,6 +369,85 @@ def main():
             t.done()
         check("PTY ' returns to where the search started (r82-a2-010)",
               lambda: terminal_test(back_to_search_start))
+
+        # r94-a2-002: a screenful is counted in screen rows, as in util-linux
+        # more: a line wider than the terminal takes a row per width, one
+        # that does not fit is cut at the bottom row and goes on after the
+        # prompt, and a file header takes its three rows. -f counts lines.
+        wide = [(f'wide-{i:02d} '.encode() + b'x' * 92 + b'\n') for i in range(1, 13)]
+        (root/'wide').write_bytes(b''.join(wide))
+        wide_source = shlex.quote(str(root/'wide'))
+
+        def wrapped_rows(t):
+            t.start('more '+wide_source)
+            # 8 rows: 7 for text (three 2-row lines and one row of the
+            # fourth) and the prompt.
+            first = crlf(wide[:3]) + wide[3][:80]
+            pct = len(b''.join(wide[:3])) + 80
+            require(t.until(PROMPT + b'(').endswith(first + PROMPT + b'('))
+            require(t.until(b'%)') == f'{pct * 100 // len(b"".join(wide))}%)'.encode())
+            t.send(b' ')
+            out = t.until(PROMPT)
+            require(out == ERASE + wide[3][80:].replace(b'\n', b'\r\n') + crlf(wide[4:7]) + PROMPT)
+            t.send(b'q')
+            t.done()
+        check('PTY wrapped lines fill the screen in rows (r94-a2-002)', lambda: terminal_test(wrapped_rows))
+
+        def logical_rows(t):
+            t.start('more -f '+wide_source)
+            require(t.until(PROMPT).endswith(crlf(wide[:7]) + PROMPT))
+            t.send(b'q')
+            t.done()
+        check('PTY -f counts logical lines (r94-a2-002)', lambda: terminal_test(logical_rows))
+
+        def header_rows(t):
+            (root/'second').write_text('other 1\nother 2\n')
+            t.start('more '+source+' '+shlex.quote(str(root/'second')))
+            require(t.until(PROMPT).endswith(file_header(root/'pages').replace(b'\n', b'\r\n')
+                                             + crlf(lines[:4]) + PROMPT))
+            t.send(b' ')
+            require(t.until(PROMPT) .endswith(ERASE + crlf(lines[4:11]) + PROMPT))
+            t.send(b'q')
+            t.done()
+        check('PTY a file header takes three rows of the screen (r94-a2-002)', lambda: terminal_test(header_rows))
+
+        # r94-a2-003: [k]z shows the next k lines, a screenful by default,
+        # and k becomes the screenful z, space and f show next, as in
+        # util-linux more and POSIX more.
+        def z_window(t):
+            t.start('more '+source)
+            t.until(file_prompt(7))
+            for key, first, last in [(b'z', 7, 14), (b'4z', 14, 18), (b'z', 18, 22),
+                                     (b' ', 22, 26), (b'2 ', 26, 28), (b'z', 28, 32)]:
+                t.send(key)
+                require(t.until(file_prompt(last)) == ERASE + crlf(lines[first:last]) + file_prompt(last))
+            t.send(b'q')
+            t.done()
+        check('PTY [k]z sets the screenful (r94-a2-003)', lambda: terminal_test(z_window))
+
+        # r97-a2-003: a screen that ends exactly with the file has no prompt
+        # of its own, as in util-linux more: the next file's prompt follows
+        # and one key goes on to it; the last file just ends.
+        def exact_page(t):
+            (root/'exact').write_bytes(b''.join(lines[:4]))
+            (root/'second').write_text('other 1\nother 2\n')
+            exact, second = root/'exact', root/'second'
+            t.start('more '+shlex.quote(str(exact))+' '+shlex.quote(str(second)))
+            next_prompt = PROMPT + b'(Next file: ' + os.fsencode(second) + b')'
+            out = t.until(next_prompt)
+            require(out.endswith(file_header(exact).replace(b'\n', b'\r\n')
+                                 + crlf(lines[:4]) + next_prompt))
+            require(b'%)' not in out)
+            t.send(b' ')
+            require(t.done().startswith(ERASE + file_header(second).replace(b'\n', b'\r\n')
+                                        + b'other 1\r\nother 2\r\n'))
+            t.send(b'\n')   # the reply start() reads
+            (root/'seven').write_bytes(b''.join(lines[:7]))
+            t.start('more '+shlex.quote(str(root/'seven')))
+            out = t.done()
+            require(crlf(lines[:7]) in out and PROMPT not in out)
+        check('PTY a screen ending with the file goes on to the next (r97-a2-003)',
+              lambda: terminal_test(exact_page))
 
         def nul_search(t):
             (root/'nul-search').write_bytes(b'one\ntwo\nthree\nskip\nprefix\x00needle\nlast\n')

@@ -1,0 +1,97 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -4521,6 +4521,45 @@
+   bashos_release_async_exec ();
+ }
+
++/* A redirection in this child is about to dup2 over, close or duplicate
++   FD. If FD is the handshake's write end, release the parent now: dup2
++   or close would end the handshake anyway, and the number then belongs
++   to the user, so a later release must not close it. Duplicating from
++   it fails with EBADF, as it would in bash, where the fd is not open. */
++void
++bashos_release_async_exec_fd (int fd)
++{
++  if (fd >= 0 && fd == bashos_async_exec_fd)
++    bashos_release_async_exec ();
++}
++
++/* Move a handshake pipe end above the fds a script names (0-9) and
++   bash's own move_to_high_fd(..., 64) range for process substitution
++   and coproc pipes, close-on-exec. A redirection that names it anyway is
++   handled by bashos_release_async_exec_fd. On failure (a low fd limit),
++   keep FD; the caller sets close-on-exec. */
++#define BASHOS_ASYNC_EXEC_FD_BASE 64
++
++static int
++bashos_async_exec_high_fd (int fd)
++{
++  int nfd;
++
++#if defined (F_DUPFD_CLOEXEC)
++  nfd = fcntl (fd, F_DUPFD_CLOEXEC, BASHOS_ASYNC_EXEC_FD_BASE);
++  if (nfd < 0)
++    nfd = fcntl (fd, F_DUPFD_CLOEXEC, 10);
++#else
++  nfd = fcntl (fd, F_DUPFD, BASHOS_ASYNC_EXEC_FD_BASE);
++  if (nfd < 0)
++    nfd = fcntl (fd, F_DUPFD, 10);
++#endif
++  if (nfd < 0)
++    return fd;
++  close (fd);
++  return nfd;
++}
++
+ void
+ bashos_wait_async_exec (void)
+ {
+@@ -4636,6 +4675,8 @@
+       if (async && pipe_in == NO_PIPE && pipe_out == NO_PIPE &&
+ 	  pipe (exec_sync) == 0)
+ 	{
++	  exec_sync[0] = bashos_async_exec_high_fd (exec_sync[0]);
++	  exec_sync[1] = bashos_async_exec_high_fd (exec_sync[1]);
+ 	  if (SET_CLOSE_ON_EXEC (exec_sync[0]) == 0 &&
+ 	      SET_CLOSE_ON_EXEC (exec_sync[1]) == 0)
+ 	    wait_exec = 1;
+--- execute_cmd.h
++++ execute_cmd.h
+@@ -135,6 +135,8 @@
+ extern void bashos_release_async_exec_for (const char *);
+ /* Release that wait before a substitution runs in the child. */
+ extern void bashos_release_async_exec_subst (void);
++/* Release it before a redirection dup2s over, closes or duplicates FD. */
++extern void bashos_release_async_exec_fd (int);
+
+ /* See execute_cmd.c: the builtin that owns a forked simple-command child. */
+ extern sh_builtin_func_t *bashos_sole_builtin;
+--- redir.c
++++ redir.c
+@@ -927,6 +927,18 @@
+
+   fdactive = 0;
+
++  /* A background command's child may hold the async exec handshake on
++     the fd this redirection replaces, closes or duplicates. Release it
++     first, so it is never closed later on top of the user's fd. */
++  if (flags & RX_ACTIVE)
++    {
++      if ((redirect->rflags & REDIR_VARASSIGN) == 0)
++	bashos_release_async_exec_fd (redirector);
++      if (ri == r_duplicating_input || ri == r_duplicating_output ||
++	  ri == r_move_input || ri == r_move_output)
++	bashos_release_async_exec_fd (redir_fd);
++    }
++
+   switch (ri)
+     {
+     case r_output_direction:
+@@ -1258,6 +1270,7 @@
+ 	      redirector = redir_varvalue (redirect);
+ 	      if (redirector < 0)
+ 		return AMBIGUOUS_REDIRECT;
++	      bashos_release_async_exec_fd (redirector);
+ 	    }
+
+ 	  r = 0;

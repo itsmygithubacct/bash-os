@@ -373,6 +373,7 @@ bps_user (uid_t uid)
     return buf;
 }
 
+static void bps_usage_error (const char *msg);
 static int
 bps_parse_pid_operand (const char *s, int *pidp)
 {
@@ -387,9 +388,14 @@ bps_parse_pid_operand (const char *s, int *pidp)
 
     errno = 0;
     n = strtol (s, &end, 10);
-    if (errno || end == s || *end != '\0' || n < 0 || n > INT_MAX) {
+    if (end == s || *end != '\0' || (!errno && n < 0)) {
         builtin_error ("invalid PID operand: %s", s);
         builtin_usage ();
+        return -1;
+    }
+    /* procps: a PID outside 1..2^31-1 is out of range (r96-a3-002). */
+    if (errno || n < 1 || n > INT_MAX) {
+        bps_usage_error ("process ID out of range");
         return -1;
     }
 
@@ -411,7 +417,6 @@ bps_add_pid_operand (const char *s, int *explicit_pids, int *n_pids, int max_pid
     return 0;
 }
 
-static void bps_usage_error (const char *msg);
 static int
 bps_add_pid_list (const char *s, int *explicit_pids, int *n_pids, int max_pids)
 {
@@ -437,8 +442,15 @@ bps_add_pid_list (const char *s, int *explicit_pids, int *n_pids, int max_pids)
         buf[len] = '\0';
         errno = 0;
         v = strtol (buf, &end, 10);
-        if (errno || *end || v < 0 || v > INT_MAX) {
+        if (*end || end == buf) {
             bps_usage_error ("process ID list syntax error");
+            return -1;
+        }
+        /* procps parse_pid: 0, a negative number and anything above
+           2^31-1 are out of range, for -p/-q/--pid, -s/--sid and --ppid
+           alike (r96-a3-002). */
+        if (errno || v < 1 || v > INT_MAX) {
+            bps_usage_error ("process ID out of range");
             return -1;
         }
         if (*n_pids >= max_pids) {
@@ -840,6 +852,65 @@ bps_add_name_list (const char *s, char names[][64], int *n, int max)
     return 0;
 }
 
+/* procps parse_tty (r96-a3-003): a -t/--tty/t list member names a
+   terminal that exists. It is looked up as /dev/pts/NAME, /dev/NAME,
+   /dev/ttyNAME, /dev/ptyNAME and /dev/NAMEnsole (an absolute path as
+   given); the first one found must be a character device. "-" and "?"
+   mean no terminal. The member is rewritten to the found path below
+   /dev, the name the matcher compares (procps compares device numbers),
+   so "-t 0" selects pts/0 and "-t 1" tty1 as procps does. */
+static int
+bps_check_tty (char *name, size_t size)
+{
+    static const char *const fix[][2] = {
+        { "/dev/pts/", "" }, { "/dev/", "" }, { "/dev/tty", "" },
+        { "/dev/pty", "" }, { "/dev/", "nsole" },
+    };
+    char path[BPS_PATH_MAX];
+    struct stat st;
+    int found = 0;
+
+    if (name[0] == '/') {
+        found = stat (name, &st) == 0;
+        if (found) snprintf (path, sizeof path, "%s", name);
+    } else {
+        for (size_t i = 0; !found && i < sizeof fix / sizeof fix[0]; i++) {
+            int len = snprintf (path, sizeof path, "%s%s%s", fix[i][0], name, fix[i][1]);
+            found = len > 0 && (size_t) len < sizeof path && stat (path, &st) == 0;
+        }
+        if (!found) {
+            if (!strcmp (name, "-") || !strcmp (name, "?"))
+                return 0;
+            /* procps's one-character kludge: a name that exists as given. */
+            if (name[1] == '\0' && stat (name, &st) == 0)
+                return 0;
+        }
+    }
+    if (!found) {
+        bps_usage_error ("TTY could not be found");
+        return -1;
+    }
+    if (!S_ISCHR (st.st_mode)) {
+        bps_usage_error ("list member was not a TTY");
+        return -1;
+    }
+    if (!strncmp (path, "/dev/", 5) && strlen (path + 5) < size)
+        memmove (name, path + 5, strlen (path + 5) + 1);
+    return 0;
+}
+
+static int
+bps_add_tty_list (const char *s, char names[][64], int *n, int max)
+{
+    int first = *n;
+    if (bps_add_name_list (s, names, n, max) < 0)
+        return -1;
+    for (int i = first; i < *n; i++)
+        if (bps_check_tty (names[i], sizeof names[i]) < 0)
+            return -1;
+    return 0;
+}
+
 /* procps ps's usage error: "error: WHY" with no command prefix, then its
    usage block, all on stderr; the caller returns 1. */
 static char bps_last_why[320];
@@ -1003,6 +1074,8 @@ static const bps_key bps_keys[] = {
     { "tt",         "TT",       8, 'L', BPS_CUT, K_TTY },
     { "tname",      "TTY",      8, 'L', BPS_CUT, K_TTY },
     { "wchan",      "WCHAN",    6, 'L', BPS_CUT, K_WCHAN },
+    /* procps accepts wname as another name for the wchan symbol. */
+    { "wname",      "WCHAN",    6, 'L', BPS_CUT, K_WCHAN },
     { "addr",       "ADDR",     4, 'R', 0, K_ADDR },
     { "_addrl",     "ADDR",     4, 'L', 0, K_ADDR },
     { "exe",        "EXE",     27, 'L', BPS_CUT, K_EXE },
@@ -2133,7 +2206,7 @@ bps_run (WORD_LIST *list)
                                 }
                                 bps_add_format ("state tname time comm", cols, &n_cols);
                             } else if (*c == 't') {
-                                if (bps_add_name_list (arg, ttys, &n_ttys, 64) < 0)
+                                if (bps_add_tty_list (arg, ttys, &n_ttys, 64) < 0)
                                     return EXECUTION_FAILURE;
                             } else if (*c == 'p' || *c == 'q') {
                                 /* q is p in quick mode: the given order. */
@@ -2188,9 +2261,16 @@ bps_run (WORD_LIST *list)
             continue;
         }
         /* --headers repeats the header once per screen of --rows lines. */
-        if (!strcmp (w, "--headers")) { no_headers = 0; multi_headers = 1; continue; }
+        /* procps accepts every header/heading spelling, singular and plural,
+         * with and without the dash after "no" (r97-a1-003). */
+        if (!strcmp (w, "--headers") || !strcmp (w, "--header") ||
+            !strcmp (w, "--heading") || !strcmp (w, "--headings")) {
+            no_headers = 0; multi_headers = 1; continue;
+        }
         if (!strcmp (w, "--no-headers") || !strcmp (w, "--no-heading") ||
-            !strcmp (w, "--noheaders") || !strcmp (w, "--noheading")) {
+            !strcmp (w, "--no-header") || !strcmp (w, "--no-headings") ||
+            !strcmp (w, "--noheaders") || !strcmp (w, "--noheading") ||
+            !strcmp (w, "--noheader") || !strcmp (w, "--noheadings")) {
             no_headers = 1;
             multi_headers = 0;
             continue;
@@ -2243,7 +2323,7 @@ bps_run (WORD_LIST *list)
                 }
                 arg = list->word->word;
             }
-            if (bps_add_name_list (arg, ttys, &n_ttys, 64) < 0) return EXECUTION_FAILURE;
+            if (bps_add_tty_list (arg, ttys, &n_ttys, 64) < 0) return EXECUTION_FAILURE;
             continue;
         }
         if (!strcmp (w, "--pid") || !strcmp (w, "--ppid") || !strcmp (w, "--sort")
@@ -2397,7 +2477,7 @@ bps_run (WORD_LIST *list)
                         if (bps_add_pid_list (arg, sids, &n_sids, (int) (sizeof sids / sizeof sids[0])) < 0)
                             return EXECUTION_FAILURE;
                     } else if (opt == 't') {
-                        if (bps_add_name_list (arg, ttys, &n_ttys, 64) < 0)
+                        if (bps_add_tty_list (arg, ttys, &n_ttys, 64) < 0)
                             return EXECUTION_FAILURE;
                     } else if (opt == 'G') {
                         if (bps_add_group_list (arg, rgids, &n_rgids, 64) < 0)
@@ -2565,7 +2645,8 @@ bps_run (WORD_LIST *list)
 
     /* procps selections add up: a process is listed when it matches any of
        -p, -u, -U, -C, --ppid, or BSD a (has a terminal) / x (own process);
-       every process with -e or ax, or when nothing selects. */
+       every process with -e or ax. Without selectors, match the caller's
+       effective user and terminal (BSD options allow any terminal). */
     int by_select = n_pids > 0 || n_euids > 0 || n_ruids > 0 || n_cmds > 0 || n_ppids > 0
                     || n_sids > 0 || n_gids > 0 || n_rgids > 0 || n_ttys > 0 || bsd_a || bsd_x
                     || sysv_a || sysv_d || bsd_T;
@@ -2573,13 +2654,12 @@ bps_run (WORD_LIST *list)
        (our euid) | (session leader) << 1 | (no terminal) << 2 | (our terminal) << 3. */
     unsigned sel_bits = sysv_a && sysv_d ? 0x3f3f : sysv_a ? 0x0303 : sysv_d ? 0x3333
                       : bsd_a ? 0x0f0f : bsd_x ? 0xaaaa : 0;
-    /* -N alone negates procps' default selection: processes with this
-       effective user and this terminal. */
-    int negate_default = negate && !by_select && !all;
-    if ((bsd_a && bsd_x) || !by_select) all = 1;
+    if (bsd_a && bsd_x) all = 1;
+    if (!by_select && !all)
+        sel_bits = bsd ? 0x0a0a : 0xaa00;
     uid_t self = geteuid ();
     int self_tty = 0;
-    if (negate_default || bsd_T || sel_bits) {
+    if (bsd_T || sel_bits) {
         bps_proc me = { 0 };
         if (bps_read_stat (getpid (), &me) == 0) self_tty = me.tty_nr;
     }
@@ -2596,9 +2676,7 @@ bps_run (WORD_LIST *list)
         /* procps' r: a process not running (R) or in uninterruptible
            sleep (D) is not selected; -N then negates that (r84-a3-005). */
         int running = p.state == 'R' || p.state == 'D';
-        if (negate_default) {
-            if (p.uid == self && p.tty_nr == self_tty && (running || !running_only)) continue;
-        } else if (all) {
+        if (all) {
             if (!(running || !running_only) == !negate) continue;
         } else {
             int keep = bps_uid_in (p.uid, euids, n_euids) ||
@@ -2801,7 +2879,7 @@ char *ps_doc[] = {
     "              time cputime bsdtime stime start_time start bsdstart lstart",
     "              etime etimes %cpu pcpu %mem pmem c rss rsz vsz sz",
     "              ni pri priority psr cls class policy sched rtprio f flags",
-    "              tty tt tname wchan addr ttybytes",
+    "              tty tt tname wchan wname addr ttybytes",
     "              ag_id ag_nice (autogroup) cuc cuu (%cpu to 0.001, cuc with children)",
     "              repeat -o to append columns; use key= to leave a heading blank",
     "              if all headings are blank, omit the header row",

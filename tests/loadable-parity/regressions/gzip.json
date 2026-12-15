@@ -330,6 +330,117 @@
       "script": "printf 'one\\n' > one.txt\nprintf 'two-two\\n' > two.txt\nprintf 'three three three\\n' > three.txt\n/usr/bin/gzip -n -c one.txt > m.gz\n/usr/bin/gzip -n -c two.txt >> m.gz\n/usr/bin/gzip -n -c three.txt >> m.gz\n/usr/bin/gzip -n -c three.txt > three.txt.gz\ngzip -l m.gz three.txt.gz\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r104-short-help",
+      "kind": "contract",
+      "purpose": "The short and long help flags print the same usage and succeed.",
+      "script": "gzip -h >short && gzip --help >long && test -s short && cmp short long && echo ok\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "ok\n"
+    },
+    {
+      "id": "r106-listing-time",
+      "kind": "parity",
+      "purpose": "Use archive modification time by default and stored time only with -N.",
+      "script": "export TZ=UTC LC_ALL=C\nprintf c > orig.txt\ntouch -t 202001020304.05 orig.txt\ngzip -c orig.txt > named.gz\ntouch -t 202105060708.09 named.gz\ngzip -lv named.gz\ngzip -lvn named.gz\ngzip -lvN named.gz\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "gzip"
+      ]
+    },
+    {
+      "id": "r117-stdin-list-name",
+      "kind": "parity",
+      "purpose": "Report the saved name under -lN when reading a redirected archive.",
+      "script": "echo hello > h.txt\ngzip -N h.txt\ngzip -lN < h.txt.gz\ngzip -l < h.txt.gz\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "gzip"
+      ]
+    },
+    {
+      "id": "r117-bad-stream",
+      "kind": "parity",
+      "purpose": "Match gzip diagnostics for a pipe, an empty file and an incomplete header.",
+      "script": "BASHOS_SHIM_COMMAND=gzip=gzip\nfor o in -dc -d -t -l;do echo junk | gzip \"$o\" || echo rc=$?; done\nprintf '\\037\\213' >short.gz\ngzip -l short.gz || echo rc=$?\ngzip -l <short.gz || echo rc=$?\n: | gzip -l || echo rc=$?\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "gzip"
+      ]
+    },
+    {
+      "id": "r118-list-validates-data",
+      "kind": "parity",
+      "purpose": "gzip -l and -lN decode the whole file before listing it: a truncated body (also just after the header) and a bad CRC are status 1, trailing garbage is status 2, each with a diagnostic and no listing; an intact file still lists. Diagnostic wording is not compared.",
+      "requires": [
+        "gzip",
+        "seq",
+        "head",
+        "tail",
+        "cat"
+      ],
+      "script": "ck() { st=0; gzip \"$@\" > /tmp/o 2> /tmp/e || st=$?; echo \"$* rc=$st\"; /usr/bin/cat /tmp/o; if [ -s /tmp/e ]; then echo diagnostic; fi; }\n/usr/bin/seq 500 > a; /usr/bin/gzip -kn a\n/usr/bin/head -c -5 a.gz > trunc.gz\n/usr/bin/head -c 18 a.gz > t18.gz\n/usr/bin/head -c 20 a.gz > t20.gz\n{ /usr/bin/head -c -8 a.gz; printf XY; /usr/bin/tail -c 6 a.gz; } > crc.gz\n{ /usr/bin/cat a.gz; echo junk; } > junk.gz\nfor f in a trunc t18 t20 crc junk; do ck -l $f.gz; done\nck -lq junk.gz\nck -lN < trunc.gz\nck -lN < a.gz\n/usr/bin/cat crc.gz | ck -l\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r119-list-pipe-time",
+      "kind": "parity",
+      "purpose": "gzip -lv of a pipe has no file time and shows the epoch; -N still shows the stored time. The archive is written by the reference compressor.",
+      "requires": [
+        "gzip",
+        "touch",
+        "cat"
+      ],
+      "script": "printf 'hello\\n' > h; touch -d @86400 h; /usr/bin/gzip -N h\ncat h.gz | gzip -lv\ncat h.gz | gzip -lvN\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r119-truncated-stored-name",
+      "kind": "parity",
+      "purpose": "A file that ends inside the header's stored name is an unexpected end of file for -l and -t, also when nothing of the name is left.",
+      "requires": [
+        "gzip",
+        "touch",
+        "head"
+      ],
+      "script": "BASHOS_SHIM_COMMAND=gzip=gzip\nprintf 'hi\\n' > name; touch -d @86400 name; /usr/bin/gzip -N name\nfor n in 10 12; do\n head -c $n name.gz > cut.gz\n for o in -l -t; do gzip $o cut.gz || echo \"$n $o rc=$?\"; done\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r119-trailer-error-wording",
+      "kind": "parity",
+      "purpose": "A damaged CRC and a damaged length in the trailer are reported in gzip's words.",
+      "requires": [
+        "gzip",
+        "head",
+        "tail"
+      ],
+      "script": "BASHOS_SHIM_COMMAND=gzip=gzip\nprintf 'hello world\\n' | /usr/bin/gzip -n > g.gz\n{ head -c -8 g.gz; printf ABCD; tail -c 4 g.gz; } > crc.gz\n{ head -c -4 g.gz; printf ABCD; } > length.gz\ngzip -t crc.gz || echo rc=$?\ngzip -l crc.gz || echo rc=$?\ngzip -t length.gz || echo rc=$?\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r121-multimember-stored-time",
+      "kind": "parity",
+      "purpose": "r121-a8-001: -dN of a multi-member file restores the first member's name and the last stored time; a last member without a time leaves the previous one. The archives are written by the reference compressor.",
+      "requires": [
+        "gzip",
+        "touch",
+        "cat",
+        "rm",
+        "stat"
+      ],
+      "script": "printf 'first\\n' > first.log; printf 'second\\n' > second.log\n/usr/bin/touch -d @1700000000 first.log; /usr/bin/touch -d @1700003600 second.log\n/usr/bin/gzip -c first.log second.log > merged.gz\n{ /usr/bin/cat merged.gz; /usr/bin/gzip -nc first.log; } > untimed.gz\n/usr/bin/touch -d @1700007200 merged.gz untimed.gz\nfor f in merged untimed; do\n /usr/bin/rm first.log\n gzip -dNk $f.gz\n /usr/bin/cat first.log; /usr/bin/stat -c '%n %Y' first.log\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

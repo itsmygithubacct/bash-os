@@ -12,7 +12,8 @@
     "NUL-delimited records, ordinary no-match status, and invalid-pattern error status",
     "A regular input that is also standard output, including the -q/-c/-l/-L/-m exceptions",
     "The 'binary file matches' notice is omitted when standard output is /dev/null, and kept for a file, a pipe, or /dev/zero",
-    "Invalid -P reports the PCRE2 message with no offset clause, and a basic-regex error stays 'Invalid regular expression'"
+    "Invalid -P reports the PCRE2 message with no offset clause, and a basic-regex error stays 'Invalid regular expression'",
+    "Basic regular expressions (-G), ignore-case (-y), leading context (-B), symlink-following recursion (-R), binary skip (-I), a NUL after the file name (-Z), --exclude-dir, and --color=always with --color=never; byte offsets (-b), -NUM context, patterns from standard input (-f -), suppressed file messages (-s), and trailing context with -H, -h, -l, -L, --include and --exclude"
   ],
   "exclusions": [
     "GNU grep parity is representative rather than exhaustive; other locale encodings, buffer-sized binary detection, large block boundaries, stdin repositioning, output failures, and PCRE match-limit behavior are not covered.",
@@ -218,6 +219,155 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "basic-regexp-G",
+      "kind": "parity",
+      "purpose": "-G selects a line with a basic regular expression. One or more of the preceding character selects food and foo, and not bar.",
+      "script": "printf 'food\nfoo\nbar\n' > private; grep -G 'fo\\+' private",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep"
+      ]
+    },
+    {
+      "id": "ignore-case-y",
+      "kind": "parity",
+      "purpose": "-y is the ignore-case spelling and selects Alpha and alpha.",
+      "script": "printf 'Alpha\nalpha\nbeta\n' > private; grep -y alpha private",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep"
+      ]
+    },
+    {
+      "id": "before-context-B",
+      "kind": "parity",
+      "purpose": "-B prints lines before a match. One leading line is printed with the hit, and the following line is not.",
+      "script": "printf 'one\ntwo\nhit\nfour\n' > private; grep -B 1 hit private",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep"
+      ]
+    },
+    {
+      "id": "dereference-recursive-R",
+      "kind": "parity",
+      "purpose": "-R follows a symlink to a private file and prints the matching line. The link target stays inside the work tree.",
+      "script": "mkdir -p box\nprintf 'needle\n' > private\nln -s ../private box/alias\nprintf 'other\n' > box/plain\ngrep -R needle box",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep",
+        "mkdir",
+        "ln"
+      ]
+    },
+    {
+      "id": "binary-skip-I",
+      "kind": "parity",
+      "purpose": "-I skips a private file that contains a NUL and does not print the binary-match notice. A neighboring text file is still selected.",
+      "script": "printf 'hit\\0more\\n' > private\nprintf 'hit\\n' > shown\ngrep -I hit private shown",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep"
+      ]
+    },
+    {
+      "id": "nul-after-name-Z",
+      "kind": "parity",
+      "purpose": "-Z writes a NUL after the file name. Two private files are named so each selected line carries its file name.",
+      "script": "printf 'hit\n' > private\nprintf 'hit\n' > shown\ngrep -Z hit private shown",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep"
+      ]
+    },
+    {
+      "id": "exclude-dir-private",
+      "kind": "parity",
+      "purpose": "--exclude-dir skips a private directory. A match inside that directory is not selected, and a match beside it is.",
+      "script": "mkdir -p tree/private tree/keep\nprintf 'hit\n' > tree/private/secret\nprintf 'miss\n' > tree/keep/note\nprintf 'hit\n' > tree/shown\ngrep -r --exclude-dir=private hit tree",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep",
+        "mkdir"
+      ]
+    },
+    {
+      "id": "color-always-never",
+      "kind": "parity",
+      "purpose": "--color=always highlights the match on one private line when standard output is not a terminal, and --color=never prints that same line with no highlight.",
+      "script": "printf 'one red line\n' > private\ngrep --color=always red private\ngrep --color=never red private",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep"
+      ]
+    },
+    {
+      "id": "byte-offset-b",
+      "kind": "parity",
+      "purpose": "-b prefixes each selected line with the byte offset of its start in a private file, and with -o the offset of each match.",
+      "script": "printf 'ab\\nhit\\nxhit\\n' > private\ngrep -b hit private\ngrep -bo hit private\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep"
+      ]
+    },
+    {
+      "id": "context-number-NUM",
+      "kind": "parity",
+      "purpose": "-NUM is context of NUM lines on both sides. -1 prints one line around 5, and -2 with -n numbers two lines around 8 in a private file.",
+      "script": "seq 1 9 > private\ngrep -1 5 private\ngrep -2 -n 8 private\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep",
+        "seq"
+      ]
+    },
+    {
+      "id": "pattern-file-stdin",
+      "kind": "parity",
+      "purpose": "-f - reads the patterns from standard input. Two piped patterns select the red and blue lines of a private file, with line numbers.",
+      "script": "printf 'red\\ngreen\\nblue\\n' > private\nprintf 'blue\\nred\\n' | grep -n -f - private\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep"
+      ]
+    },
+    {
+      "id": "no-messages-s",
+      "kind": "parity",
+      "purpose": "-s suppresses the message for a missing file and for a directory operand. The private file still prints its line, and the exit status is kept.",
+      "script": "printf 'hit\\n' > private\nmkdir dir\ngrep -s hit private missing || echo rc=$?\ngrep -s hit dir private || echo rc=$?\ngrep -s hit missing || echo rc=$?\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep",
+        "mkdir"
+      ]
+    },
+    {
+      "id": "names-context-filters",
+      "kind": "parity",
+      "purpose": "-A prints a trailing line with -H names, -h drops names, -l and -L list the files with and without a match, and recursive --include and --exclude keep or skip the private file.",
+      "script": "mkdir tree\nprintf 'hit\\nnext\\nmore\\n' > tree/private\nprintf 'miss\\n' > tree/other\ngrep -A 1 -H hit tree/private\ngrep -h -e hit -e miss tree/private tree/other\ngrep -l hit tree/private tree/other\ngrep -L hit tree/private tree/other\ngrep -r --include='priv*' -e hit -e miss tree\ngrep -r --exclude='priv*' -e hit -e miss tree\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "grep",
+        "mkdir"
+      ]
     }
   ]
 }

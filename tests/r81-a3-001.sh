@@ -29,8 +29,9 @@ Z -q --ultra -0 -o u0.zst in 2>err; rc=$?
 Z -0 -c in 2>err | Z -dc > out; rc=${PIPESTATUS[0]}
 [[ $rc == 0 && ! -s err ]] && cmp -s out in && ok "-0 -c to a pipe, no warning" || no "-0 -c: rc=$rc err=[$(cat err)]"
 
+# -0c is level 0 and -c. A letter that is not an option is still rejected.
 Z -q -0x in 2>err; rc=$?
-[[ $rc != 0 && $(cat err) == *'compression level'* ]] && ok "-0x still rejected" || no "-0x: rc=$rc err=[$(cat err)]"
+[[ $rc != 0 && $(cat err) == *'-x: invalid option'* && ! -e in.zst ]] && ok "-0x still rejected" || no "-0x: rc=$rc err=[$(cat err)]"
 
 echo "r81-a3-001: $pass passed, $fail failed"
 (( fail == 0 ))

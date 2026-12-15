@@ -68,7 +68,7 @@ b64_emit (int out_fd, const char *buf, size_t n, size_t wrap, size_t *col)
    WRAP > 0 line-wraps every WRAP chars (GNU -w); 0 = single line (the
    bash-os shell-variable-round-trip default). */
 static int
-b64_encode (int in_fd, int out_fd, int url_safe, size_t wrap)
+b64_encode (int in_fd, int out_fd, int url_safe, size_t wrap, const char *read_error)
 {
     const char *alpha = url_safe ? b64_url : b64_std;
     unsigned char inbuf[B64_BUFSZ * 3 + 2];  /* + carry from prior read */
@@ -100,7 +100,7 @@ b64_encode (int in_fd, int out_fd, int url_safe, size_t wrap)
             memmove (inbuf, inbuf + groups, carry);
     }
     if (n < 0) {
-        builtin_error ("read: %s", strerror (errno));
+        builtin_error ("%s: %s", read_error, strerror (errno));
         return 1;
     }
     if (carry) {

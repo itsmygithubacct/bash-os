@@ -4,14 +4,21 @@
  *
  *   iconv [-c] [-s] [-f FROM] [-t TO[//TRANSLIT][//IGNORE]] [-o FILE] [FILE...]
  *   iconv -l
+ *   iconv -?, --help
+ *   iconv --usage
  *
- * Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, SHIFT_JIS, CP1252, UTF-16,
+ * Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, SHIFT_JIS, CP1252,
+ * MACINTOSH, MAC-UK (MACCYRILLIC), IBM852, the EBCDIC code pages IBM037, IBM500,
+ * IBM1047, IBM273 and EBCDIC-US, ISO-2022-KR, UTF-16,
  * UTF-16LE/BE, UCS-2, UCS-2LE/BE, UTF-32, UTF-32LE/BE, UCS-4 and their usual
  * aliases, built in; any other charset the C library's iconv(3) can read
  * (KOI8-R, ISO-8859-5, CP866, EUC-JP, GB18030, BIG5, EUC-KR, ...) goes
  * through it one character at a time, and a charset the library reads but
- * cannot write (musl: GB18030, BIG5, EUC-KR) is written from a table
- * inverted from its decoder. UTF-16, UCS-2 and UTF-32 input without a byte order mark is
+ * cannot write (musl: GB18030, GBK, GB2312, BIG5, EUC-KR) is written from a table
+ * inverted from its decoder. GBK (CP936) and GB2312 (EUC-CN) are cut down
+ * to glibc's tables, with the euro at 80 in GBK. ISO-2022-JP is written here
+ * from the library's EUC-JP, escaping once per character-set run as glibc does,
+ * and EUC-JP adds glibc's JIS X 0212 plane (8F R C). UTF-16, UCS-2 and UTF-32 input without a byte order mark is
  * read little-endian, the host order glibc assumes on these targets. Names compare without case. FROM and TO default to the locale's
  * charset.
  *
@@ -20,9 +27,12 @@
  * position N" (exit 1) after writing what was converted, even with -s; a truncated final
  * character reports "incomplete character or shift sequence at end of
  * buffer". -c and //IGNORE drop such characters and exit 1 at the end.
- * //TRANSLIT replaces a character TO lacks: punctuation, ligatures and
- * symbols by glibc's C transliterations, and in a UTF-8 locale accented
- * Latin letters by their base letters; anything else becomes '?'.
+ * //TRANSLIT replaces a character TO lacks as glibc does in the C.UTF-8
+ * locale (here any UTF-8 locale) or the C locale (any other): by the first
+ * of glibc's replacements TO can hold (iconv-translit.h: accented and
+ * comma-below letters by their base letters, fullwidth forms, super- and
+ * subscripts, circled and roman numerals, ligatures, symbols such as
+ * +- / ! GBP), or by '?' when there is none.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
  */
@@ -45,11 +55,15 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "iconv-sjis.h"
+#include "iconv-sbcs.h"
+#include "iconv-cjk.h"
+#include "iconv-translit.h"
 #include "base64-codec.h"
 
 enum { CS_UTF7, CS_UTF8, CS_ASCII, CS_LATIN1, CS_LATIN9, CS_CP1252, CS_UTF16, CS_UTF16LE,
        CS_UTF16BE, CS_UCS2, CS_UCS2LE, CS_UCS2BE, CS_UTF32, CS_UTF32LE, CS_UTF32BE,
-       CS_LATIN2, CS_SJIS, CS_CP437, CS_CP1251, CS_LIBC };
+       CS_LATIN2, CS_SJIS, CS_CP437, CS_CP1251, CS_MAC, CS_IBM037, CS_IBM500,
+       CS_IBM1047, CS_EBCDICUS, CS_CP852, CS_MACUK, CS_IBM273, CS_ISO2022KR, CS_LIBC };
 
 static const struct { const char *name; int cs; } bic_names[] = {
     { "UTF-7", CS_UTF7 }, { "UTF7", CS_UTF7 },
@@ -71,6 +85,27 @@ static const struct { const char *name; int cs; } bic_names[] = {
     { "CP437", CS_CP437 }, { "IBM437", CS_CP437 }, { "437", CS_CP437 }, { "CSPC8CODEPAGE437", CS_CP437 },
     { "CP1251", CS_CP1251 }, { "WINDOWS-1251", CS_CP1251 }, { "MS-CYRL", CS_CP1251 },
     { "CP1252", CS_CP1252 }, { "WINDOWS-1252", CS_CP1252 }, { "MS-ANSI", CS_CP1252 },
+    /* Mac Roman and EBCDIC with glibc's gconv-modules aliases. */
+    { "MACINTOSH", CS_MAC }, { "MAC", CS_MAC }, { "CSMACINTOSH", CS_MAC },
+    { "IBM037", CS_IBM037 }, { "CP037", CS_IBM037 }, { "CSIBM037", CS_IBM037 },
+    { "EBCDIC-CP-US", CS_IBM037 }, { "EBCDIC-CP-CA", CS_IBM037 }, { "EBCDIC-CP-WT", CS_IBM037 },
+    { "EBCDIC-CP-NL", CS_IBM037 }, { "OSF10020025", CS_IBM037 }, { "CP1070", CS_IBM037 },
+    { "CP282", CS_IBM037 },
+    { "IBM500", CS_IBM500 }, { "CP500", CS_IBM500 }, { "500", CS_IBM500 }, { "500V1", CS_IBM500 },
+    { "CSIBM500", CS_IBM500 }, { "EBCDIC-CP-BE", CS_IBM500 }, { "EBCDIC-CP-CH", CS_IBM500 },
+    { "OSF100201F4", CS_IBM500 }, { "CP1084", CS_IBM500 },
+    { "IBM1047", CS_IBM1047 }, { "IBM-1047", CS_IBM1047 }, { "CP1047", CS_IBM1047 },
+    { "1047", CS_IBM1047 }, { "OSF10020417", CS_IBM1047 },
+    { "EBCDIC-US", CS_EBCDICUS }, { "EBCDICUS", CS_EBCDICUS }, { "CSEBCDICUS", CS_EBCDICUS },
+    { "IBM273", CS_IBM273 }, { "CP273", CS_IBM273 }, { "CSIBM273", CS_IBM273 },
+    { "OSF10020111", CS_IBM273 },
+    { "IBM852", CS_CP852 }, { "CP852", CS_CP852 }, { "852", CS_CP852 }, { "CSPCP852", CS_CP852 },
+    { "OSF10020354", CS_CP852 },
+    { "MAC-UK", CS_MACUK }, { "MACUK", CS_MACUK }, { "MACUKRAINIAN", CS_MACUK },
+    { "MAC-CYRILLIC", CS_MACUK }, { "MACCYRILLIC", CS_MACUK },
+    /* ISO-2022-KR: ASCII plus KS X 1001 shifted in with SO, after an
+       ESC $ ) C header (RFC 1557). */
+    { "ISO-2022-KR", CS_ISO2022KR }, { "ISO2022KR", CS_ISO2022KR }, { "CSISO2022KR", CS_ISO2022KR },
     { "UTF-16", CS_UTF16 }, { "UTF16", CS_UTF16 },
     { "UTF-16LE", CS_UTF16LE }, { "UTF16LE", CS_UTF16LE },
     { "UTF-16BE", CS_UTF16BE }, { "UTF16BE", CS_UTF16BE },
@@ -200,49 +235,108 @@ static const uint16_t bic_latin9[][2] = {
     { 0xB8, 0x017E }, { 0xBC, 0x0152 }, { 0xBD, 0x0153 }, { 0xBE, 0x0178 }
 };
 
-/* glibc's C-locale transliterations (locale/C-translit.h), the common part. */
-static const struct { uint32_t cp; const char *to; } bic_translit[] = {
-    { 0x00A0, " " }, { 0x00A9, "(C)" }, { 0x00AB, "<<" }, { 0x00AD, "-" },
-    { 0x00AE, "(R)" }, { 0x00B5, "u" }, { 0x00B8, "," }, { 0x00BB, ">>" },
-    { 0x00BC, " 1/4 " }, { 0x00BD, " 1/2 " }, { 0x00BE, " 3/4 " }, { 0x00C6, "AE" },
-    { 0x00D7, "x" }, { 0x00DF, "ss" }, { 0x00E6, "ae" }, { 0x0132, "IJ" },
-    { 0x0133, "ij" }, { 0x0149, "'n" }, { 0x0152, "OE" }, { 0x0153, "oe" },
-    { 0x017F, "s" }, { 0x02BC, "'" }, { 0x02C6, "^" }, { 0x02C8, "'" },
-    { 0x02CB, "`" }, { 0x02CD, "_" }, { 0x02D0, ":" }, { 0x02DC, "~" },
-    { 0x2002, " " }, { 0x2003, " " }, { 0x2009, " " }, { 0x2010, "-" },
-    { 0x2011, "-" }, { 0x2012, "-" }, { 0x2013, "-" }, { 0x2014, "-" },
-    { 0x2015, "-" }, { 0x2018, "'" }, { 0x2019, "'" }, { 0x201A, "," },
-    { 0x201B, "'" }, { 0x201C, "\"" }, { 0x201D, "\"" }, { 0x201E, ",," },
-    { 0x201F, "\"" }, { 0x2020, "+" }, { 0x2022, "o" }, { 0x2024, "." },
-    { 0x2025, ".." }, { 0x2026, "..." }, { 0x2030, " 0/00" }, { 0x2032, "'" },
-    { 0x2033, "\"" }, { 0x2039, "<" }, { 0x203A, ">" }, { 0x20AC, "EUR" },
-    { 0x2122, "(TM)" }, { 0x2190, "<-" }, { 0x2192, "->" }, { 0x2194, "<->" },
-    { 0x21D0, "<=" }, { 0x21D2, "=>" }, { 0x2212, "-" }, { 0x2215, "/" },
-    { 0x2260, "!=" }, { 0x2264, "<=" }, { 0x2265, ">=" }, { 0xFB00, "ff" },
-    { 0xFB01, "fi" }, { 0xFB02, "fl" },
-};
-
-/* Base letters of U+00C0..U+017F for UTF-8 locales (translit_combining);
-   '\0' means the code point has no single base letter. */
-static const char bic_base_c0[] =
-    "AAAAAA\0CEEEEIIII" "DNOOOOO\0OUUUUY\0\0" "aaaaaa\0ceeeeiiii" "dnooooo\0ouuuuy\0y";
-static const char bic_base_100[] =
-    "AaAaAaCcCcCcCcDd" "DdEeEeEeEeEeGgGg" "GgGgHhHhIiIiIiIi" "I\0\0\0JjKk\0LlLlLlL"
-    "lLlNnNnNn\0\0\0OoOo" "Oo\0\0RrRrRrSsSsSs" "SsTtTtTtUuUuUuUu" "UuUuWwYyYZzZzZz\0";
+/* The full-byte table of a CS_MAC..CS_IBM273 charset. */
+static const uint16_t *
+bic_sbcs (int cs)
+{
+    switch (cs) {
+    case CS_MAC: return bic_mac;
+    case CS_IBM037: return bic_ibm037;
+    case CS_IBM500: return bic_ibm500;
+    case CS_IBM1047: return bic_ibm1047;
+    case CS_CP852: return bic_cp852;
+    case CS_MACUK: return bic_mac_uk;
+    case CS_IBM273: return bic_ibm273;
+    default: return bic_ebcdic_us;
+    }
+}
 
 typedef struct {
     int from, to, translit, ignore, omit, utf8_locale;
     int bom_done, in_order;      /* UTF-16/32 input: 1 big-endian, 2 little */
     int in_shift, out_shift, in_bits, out_bits;
+    int iso_out;                 /* ISO-2022 output set: 0 ASCII, else another */
     unsigned in_carry, out_carry, high_surrogate;
     FILE *out;
+    int from_kind, to_kind;      /* CS_LIBC: BIC_K_* where glibc differs */
     int failed;                  /* a character was dropped or invalid */
-    unsigned long long consumed; /* input bytes handled, across files */
+    int dry;                     /* bic_put writes nothing (bic_fits) */
+    int enc_dropped;             /* //IGNORE dropped an unconvertible one */
     char from_name[64], to_name[64];   /* CS_LIBC charset names */
     iconv_t dcd, ecd, probe, rcd; /* CS_LIBC: decoder, encoder, encoder probe,
                                     TO decoder checking inverted codes */
     const uint32_t *rev;         /* CS_LIBC TO without a libc encoder */
 } bic_state;
+
+/* glibc names the C library (musl) does not know, for charsets it does. */
+static const struct { const char *alias, *name; } bic_libc_aliases[] = {
+    { "CP936", "GBK" }, { "MS936", "GBK" }, { "WINDOWS-936", "GBK" }, { "GB13000", "GBK" },
+    { "EUC-CN", "GB2312" }, { "EUCCN", "GB2312" }, { "CSGB2312", "GB2312" }, { "CN-GB", "GB2312" },
+    { "CSISO2022JP", "ISO-2022-JP" }, { "ISO2022JP", "ISO-2022-JP" },
+    { "EUCJP", "EUC-JP" }, { "UJIS", "EUC-JP" }, { "CSEUCPKDFMTJAPANESE", "EUC-JP" },
+    { "OSF00030010", "EUC-JP" },
+};
+
+/* C library charsets whose tables are adjusted to glibc's. */
+enum { BIC_K_NONE, BIC_K_GBK, BIC_K_GB2312, BIC_K_ISO2022JP, BIC_K_EUCJP };
+
+static int
+bic_libc_kind (const char *name)
+{
+    char k[16];
+    size_t n = 0;
+    /* musl matches names without case and without punctuation. */
+    for (; *name; name++) {
+        char c = *name >= 'A' && *name <= 'Z' ? (char) (*name + 32) : *name;
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z'))) continue;
+        if (n == sizeof k - 1) return BIC_K_NONE;
+        k[n++] = c;
+    }
+    k[n] = '\0';
+    if (!strcmp (k, "gbk")) return BIC_K_GBK;
+    if (!strcmp (k, "gb2312")) return BIC_K_GB2312;
+    if (!strcmp (k, "iso2022jp")) return BIC_K_ISO2022JP;
+    if (!strcmp (k, "eucjp")) return BIC_K_EUCJP;
+    return BIC_K_NONE;
+}
+
+static int
+bic_u16_cmp (const void *a, const void *b)
+{
+    return (int) *(const uint16_t *) a - (int) *(const uint16_t *) b;
+}
+
+/* glibc's GBK and GB2312 are subsets of the C library's GB18030-based
+   tables: a code the C library maps into the private use area, or one in
+   the reject lists, is undefined; and glibc's GB2312 maps A1A4 and A1AA to
+   U+30FB and U+2015. Returns 1 when CODE is undefined, else adjusts *CP. */
+static int
+bic_gb_fix (int kind, unsigned code, uint32_t *cp)
+{
+    uint16_t key = (uint16_t) code;
+    int gbk = kind == BIC_K_GBK;
+    if (*cp >= 0xE000 && *cp < 0xF900) return 1;
+    if (bsearch (&key, gbk ? bic_gbk_reject : bic_gb2312_reject,
+                 gbk ? sizeof bic_gbk_reject / sizeof bic_gbk_reject[0]
+                     : sizeof bic_gb2312_reject / sizeof bic_gb2312_reject[0],
+                 sizeof key, bic_u16_cmp))
+        return 1;
+    if (!gbk && code == 0xA1A4) *cp = 0x30FB;
+    if (!gbk && code == 0xA1AA) *cp = 0x2015;
+    return 0;
+}
+
+/* The length of the bad character at P as glibc's GBK and EUC-CN decoders
+   judge it, which -c drops: both bytes when the lead and trail byte are in
+   range but name no character, else the lead byte alone. */
+static size_t
+bic_gb_bad_len (int kind, const unsigned char *p, size_t n)
+{
+    if (n < 2) return 1;
+    if (kind == BIC_K_GBK)
+        return p[0] >= 0x81 && p[0] <= 0xFE && p[1] >= 0x40 && !(p[0] == 0xFE && p[1] > 0xA0) ? 2 : 1;
+    return p[1] >= 0xA1 && ((p[0] >= 0xA1 && p[0] <= 0xFE) || p[0] == 0x8E || p[0] == 0x8F) ? 2 : 1;
+}
 
 /* Charsets the C library's iconv(3) may provide beyond the built-in tables
    (the Cyrillic, Greek, Baltic and CJK sets glibc and musl share); -l lists
@@ -291,7 +385,7 @@ static uint32_t *bic_rev_table;
 static char bic_rev_name[64];
 
 static const uint32_t *
-bic_libc_rev_build (const char *name)
+bic_libc_rev_build (const char *name, int kind)
 {
     if (bic_rev_table && !strcmp (bic_rev_name, name)) return bic_rev_table;
     iconv_t cd = iconv_open ("UTF-32LE", name);
@@ -310,6 +404,7 @@ bic_libc_rev_build (const char *name)
         for (unsigned c = 0x40; c < 0xFF; c++) {
             b[1] = (unsigned char) c;
             cp = bic_libc_decode_whole (cd, b, 2);
+            if (cp < 0x10000 && kind != BIC_K_NONE && bic_gb_fix (kind, l << 8 | c, &cp)) continue;
             if (cp < 0x10000 && !t[cp]) t[cp] = l << 8 | c;
         }
         /* Four-byte form LEAD 30-39 81-FE 30-39 for the BMP (leads 81-84). */
@@ -323,6 +418,8 @@ bic_libc_rev_build (const char *name)
                 }
     }
     iconv_close (cd);
+    /* glibc's GBK (Windows code page 936) has the euro at 80. */
+    if (kind == BIC_K_GBK) t[0x20AC] = 0x80;
     free (bic_rev_table);
     bic_rev_table = t;
     snprintf (bic_rev_name, sizeof bic_rev_name, "%s", name);
@@ -355,7 +452,7 @@ bic_libc_rev_encode (bic_state *st, uint32_t cp, unsigned char *b)
 }
 
 static int
-bic_lookup (const char *spec, int *cs, int *translit, int *ignore, char *libc_name)
+bic_lookup (const char *spec, int *cs, int *translit, int *ignore, char *libc_name, int *kind)
 {
     char name[64];
     size_t n = strcspn (spec, "/");
@@ -376,9 +473,15 @@ bic_lookup (const char *spec, int *cs, int *translit, int *ignore, char *libc_na
     }
     for (size_t i = 0; i < sizeof bic_names / sizeof bic_names[0]; i++)
         if (!strcasecmp (name, bic_names[i].name)) { *cs = bic_names[i].cs; return 0; }
+    for (size_t i = 0; i < sizeof bic_libc_aliases / sizeof bic_libc_aliases[0]; i++)
+        if (!strcasecmp (name, bic_libc_aliases[i].alias)) {
+            snprintf (name, sizeof name, "%s", bic_libc_aliases[i].name);
+            break;
+        }
     if (libc_name && bic_libc_usable (name)) {
         memcpy (libc_name, name, strlen (name) + 1);
         *cs = CS_LIBC;
+        *kind = bic_libc_kind (name);
         return 0;
     }
     return -1;
@@ -387,6 +490,7 @@ bic_lookup (const char *spec, int *cs, int *translit, int *ignore, char *libc_na
 static int
 bic_put (bic_state *st, const void *p, size_t n)
 {
+    if (st->dry) return 0;
     return fwrite (p, 1, n, st->out) == n ? 0 : -1;
 }
 
@@ -434,6 +538,84 @@ bic_utf7_encode (bic_state *st, uint32_t cp)
         st->out_carry &= (1U << st->out_bits) - 1;
     }
     return bic_put (st, out, n);
+}
+
+/* JIS X 0208 bytes (21-7E each) for CP from the C library's EUC-JP
+   encoder in ST->probe; 0 when it has none. glibc has 21 40 as U+FF3C,
+   which musl reads as a backslash and cannot write. */
+static unsigned
+bic_jis0208 (bic_state *st, uint32_t cp)
+{
+    unsigned char in[4] = { cp & 0xFF, (cp >> 8) & 0xFF, (cp >> 16) & 0xFF, cp >> 24 }, o[8];
+    char *ip = (char *) in, *op = (char *) o;
+    size_t il = 4, ol = sizeof o;
+    if (cp == 0xFF3C) return 0x2140;
+    iconv (st->probe, NULL, NULL, NULL, NULL);
+    if (iconv (st->probe, &ip, &il, &op, &ol) != 0 || il || sizeof o - ol != 2
+        || o[0] < 0xA1 || o[1] < 0xA1)
+        return 0;
+    return (unsigned) (o[0] & 0x7F) << 8 | (o[1] & 0x7F);
+}
+
+/* Code point -> JIS X 0212 row and cell (A1-FE each), built on first use. */
+static uint16_t *bic_x0212_rev;
+
+/* EUC-JP bytes glibc writes for CP where musl's encoder has none: the C1
+   controls as single bytes, the yen sign and overline as JIS-Roman's 5C
+   and 7E, U+FF3C as A1 C0, and JIS X 0212 as 8F R C. Returns the length,
+   0 for none. */
+static int
+bic_eucjp_extra (uint32_t cp, unsigned char *b, int x0212)
+{
+    if (cp >= 0x80 && cp <= 0x9F && cp != 0x8E && cp != 0x8F) { b[0] = (unsigned char) cp; return 1; }
+    if (cp == 0xA5 || cp == 0x203E) { b[0] = cp == 0xA5 ? 0x5C : 0x7E; return 1; }
+    if (cp == 0xFF3C) { b[0] = 0xA1; b[1] = 0xC0; return 2; }
+    if (!x0212 || cp > 0xFFFF) return 0;
+    if (!bic_x0212_rev) {
+        bic_x0212_rev = calloc (0x10000, sizeof *bic_x0212_rev);
+        if (!bic_x0212_rev) return 0;
+        for (int r = 0; r < BIC_JISX0212_ROWS; r++)
+            for (int c = 0; c < 94; c++)
+                if (bic_jisx0212[r][c])
+                    bic_x0212_rev[bic_jisx0212[r][c]] = (uint16_t) ((0xA1 + r) << 8 | (0xA1 + c));
+    }
+    uint16_t code = bic_x0212_rev[cp];
+    if (!code) return 0;
+    b[0] = 0x8F; b[1] = code >> 8; b[2] = code & 0xFF;
+    return 3;
+}
+
+/* ISO-2022-JP as glibc writes it: an escape only when the character set
+   changes (musl's encoder wraps every character in ESC $ B ... ESC ( B).
+   Sets: 0 ASCII (ESC ( B), 1 JIS X 0201 Roman (ESC ( J), 2 JIS X 0208
+   (ESC $ B). JIS-Roman stays in force for the graphic characters it shares
+   with ASCII. */
+static int
+bic_iso2022jp_encode (bic_state *st, uint32_t cp)
+{
+    static const char esc[3][4] = { "\033(B", "\033(J", "\033$B" };
+    unsigned char b[8];
+    unsigned code;
+    int set;
+    size_t k = 0;
+    if (cp < 0x80 && st->iso_out == 1 && cp > 0x20 && cp < 0x7F && cp != 0x5C && cp != 0x7E) {
+        set = 1; code = cp;
+    } else if (cp < 0x80) {
+        set = 0; code = cp;
+    } else if (cp == 0xA5 || cp == 0x203E) {
+        set = 1; code = cp == 0xA5 ? 0x5C : 0x7E;
+    } else if ((code = bic_jis0208 (st, cp)))
+        set = 2;
+    else
+        return 1;
+    if (set != st->iso_out) {
+        memcpy (b, esc[set], 3);
+        k = 3;
+        st->iso_out = set;
+    }
+    if (set == 2) b[k++] = (unsigned char) (code >> 8);
+    b[k++] = (unsigned char) code;
+    return bic_put (st, b, k);
 }
 
 /* Encode one code point in TO. Returns 0, 1 if TO cannot hold it, -1 on a
@@ -490,11 +672,46 @@ bic_encode_one (bic_state *st, uint32_t cp)
         }
         return bic_put (st, b, 1);
     }
+    case CS_MAC: case CS_IBM037: case CS_IBM500: case CS_IBM1047: case CS_EBCDICUS:
+    case CS_CP852: case CS_MACUK: case CS_IBM273: {
+        const uint16_t *table = bic_sbcs (st->to);
+        int i = 0;
+        /* 0xFFFF marks an undefined byte in a table, so U+FFFF (and
+           anything above the BMP) has no encoding, as in glibc. */
+        if (cp >= 0xFFFF) return 1;
+        while (i < 256 && table[i] != cp) i++;
+        if (i == 256) return 1;
+        b[0] = (unsigned char) i;
+        return bic_put (st, b, 1);
+    }
+    case CS_ISO2022KR: {
+        /* KS X 1001 is the two-byte A1-FE part of EUC-KR, less its high
+           bits; musl lacks the 2002 addition 22 68 (U+327E). */
+        uint32_t v = cp == 0x327E ? 0xA2E8 : cp < 0x10000 ? st->rev[cp] : 0;
+        size_t k = 0;
+        if (cp < 0x80) {
+            if (st->iso_out) b[k++] = 0x0F;
+            st->iso_out = 0;
+            b[k++] = (unsigned char) cp;
+            return bic_put (st, b, k);
+        }
+        if (v < 0xA1A1 || v > 0xFEFE || (v & 0xFF) < 0xA1) return 1;
+        if (!st->iso_out) b[k++] = 0x0E;
+        st->iso_out = 1;
+        b[k++] = (v >> 8) & 0x7F;
+        b[k++] = v & 0x7F;
+        return bic_put (st, b, k);
+    }
     case CS_LIBC: {
         unsigned char in[4] = { cp & 0xFF, (cp >> 8) & 0xFF, (cp >> 16) & 0xFF, cp >> 24 };
         unsigned char o[32];
         char *ip, *op;
         size_t il, ol, r;
+        if (st->to_kind == BIC_K_ISO2022JP) return bic_iso2022jp_encode (st, cp);
+        if (st->to_kind == BIC_K_EUCJP) {
+            int k = bic_eucjp_extra (cp, b, 0);
+            if (k) return bic_put (st, b, (size_t) k);
+        }
         if (st->rev) {
             int k = bic_libc_rev_encode (st, cp, b);
             return k ? bic_put (st, b, (size_t) k) : 1;
@@ -506,7 +723,12 @@ bic_encode_one (bic_state *st, uint32_t cp)
         ip = (char *) in; il = 4; op = (char *) o; ol = sizeof o;
         iconv (st->probe, NULL, NULL, NULL, NULL);
         r = iconv (st->probe, &ip, &il, &op, &ol);
-        if (r != 0 || il) return 1;
+        if (r != 0 || il) {
+            /* EUC-JP: musl has no JIS X 0212 (glibc's 8F plane). */
+            int k = st->to_kind == BIC_K_EUCJP ? bic_eucjp_extra (cp, b, 1) : 0;
+            return k ? bic_put (st, b, (size_t) k) : 1;
+        }
+        if (st->dry) return 0;
         ip = (char *) in; il = 4; op = (char *) o; ol = sizeof o;
         r = iconv (st->ecd, &ip, &il, &op, &ol);
         if (r != 0 || il) return 1;
@@ -556,24 +778,49 @@ bic_encode_one (bic_state *st, uint32_t cp)
     }
 }
 
-/* Encode with //TRANSLIT fallbacks. 0, 1 (cannot), -1 (write error). */
+/* 1 when TO can hold the N code points at P, written from the current
+   state; nothing is written and the state is left as it was. */
+static int
+bic_fits (bic_state *st, const uint16_t *p, unsigned n)
+{
+    bic_state save = *st;
+    int ok = 1;
+    st->dry = 1;
+    for (unsigned i = 0; i < n && ok; i++)
+        ok = bic_encode_one (st, p[i]) == 0;
+    *st = save;
+    return ok;
+}
+
+static int
+bic_tl_cmp (const void *key, const void *ent)
+{
+    uint32_t cp = *(const uint32_t *) key, e = ((const struct bic_tl_ent *) ent)->cp;
+    return cp < e ? -1 : cp > e;
+}
+
+/* Encode with //TRANSLIT fallbacks: glibc's replacements for CP in order,
+   the first TO can hold, else '?'. 0, 1 (cannot), -1 (write error). */
 static int
 bic_encode (bic_state *st, uint32_t cp)
 {
     int rc = bic_encode_one (st, cp);
     if (rc != 1 || !st->translit) return rc;
-    if (st->utf8_locale) {
-        char base = 0;
-        if (cp >= 0xC0 && cp < 0x100) base = bic_base_c0[cp - 0xC0];
-        else if (cp >= 0x100 && cp < 0x180) base = bic_base_100[cp - 0x100];
-        if (base) return bic_encode_one (st, (unsigned char) base);
-    }
-    for (size_t i = 0; i < sizeof bic_translit / sizeof bic_translit[0]; i++)
-        if (bic_translit[i].cp == cp) {
-            for (const char *s = bic_translit[i].to; *s; s++)
-                if ((rc = bic_encode_one (st, (unsigned char) *s)) != 0) return rc;
+    const struct bic_tl_ent *e = bsearch (&cp, bic_tl, sizeof bic_tl / sizeof bic_tl[0],
+                                          sizeof bic_tl[0], bic_tl_cmp);
+    unsigned at = !e ? 0 : st->utf8_locale ? e->utf8 : e->c;
+    /* glibc's ISO-2022-JP takes the tag characters as language tags and
+       writes '?' for them where other charsets drop them. */
+    if (st->to == CS_LIBC && st->to_kind == BIC_K_ISO2022JP && cp >= 0xE0000 && cp <= 0xE007F) at = 0;
+    if (at) {
+        const uint16_t *p = bic_tl_pool + at + 1;
+        for (unsigned k = bic_tl_pool[at]; k; k--, p += 1 + *p) {
+            if (!bic_fits (st, p + 1, *p)) continue;
+            for (unsigned i = 1; i <= *p; i++)
+                if ((rc = bic_encode_one (st, p[i])) != 0) return rc;
             return 0;
         }
+    }
     return bic_encode_one (st, '?');
 }
 
@@ -643,6 +890,15 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         if (c >= 0xC2 && c <= 0xDF) { len = 2; v = c & 0x1F; min = 0x80; }
         else if (c >= 0xE0 && c <= 0xEF) { len = 3; v = c & 0x0F; min = 0x800; }
         else if (c >= 0xF0 && c <= 0xF4) { len = 4; v = c & 0x07; min = 0x10000; }
+        else if (c >= 0xF5 && c <= 0xFD) {
+            /* glibc: the start of an old 4-6 byte form; it is cut off when
+               only continuation bytes follow to the end of the input. */
+            len = c < 0xF8 ? 4 : c < 0xFC ? 5 : 6;
+            if (n >= len) return 1;
+            for (size_t i = 1; i < n; i++)
+                if ((p[i] & 0xC0) != 0x80) return 1;
+            return 2;
+        }
         else return 1;
         for (size_t i = 1; i < len; i++) {
             if (i >= n) return 2;
@@ -672,12 +928,16 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         unsigned char c = p[0];
         if (c < 0x80) { *cp = c == 0x5C ? 0xA5 : c == 0x7E ? 0x203E : c; *used = 1; return 0; }
         if (c >= 0xA1 && c <= 0xDF) { *cp = 0xFF61 + (c - 0xA1); *used = 1; return 0; }
-        int l = bic_sjis_lead (c);
+        /* As glibc: leads past EA are bad even as the last byte, and -c
+           drops an undefined pair whole when its trail byte is 40 or more. */
+        int l = c > 0xEA ? -1 : bic_sjis_lead (c);
         if (l < 0) return 1;
         if (n < 2) return 2;
+        if (p[1] < 0x40) return 1;
         int t = bic_sjis_trail (p[1]);
+        *used = 2;
         if (t < 0 || !bic_sjis_dbl[l * 188 + t]) return 1;
-        *cp = bic_sjis_dbl[l * 188 + t]; *used = 2;
+        *cp = bic_sjis_dbl[l * 188 + t];
         return 0;
     }
     case CS_CP437: case CS_CP1251: {
@@ -686,7 +946,67 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         *cp = p[0] < 0x80 ? p[0] : table[p[0] - 0x80];
         return p[0] >= 0x80 && !*cp;
     }
+    case CS_MAC: case CS_IBM037: case CS_IBM500: case CS_IBM1047: case CS_EBCDICUS:
+    case CS_CP852: case CS_MACUK: case CS_IBM273:
+        *used = 1;
+        *cp = bic_sbcs (st->from)[p[0]];
+        return *cp == 0xFFFF;
+    case CS_ISO2022KR: {
+        /* As glibc: the header may come anywhere, another escape is an
+           ordinary character, and shifted text is pairs of 21-7E bytes. */
+        static const unsigned char hdr[4] = { 0x1B, '$', ')', 'C' };
+        if (p[0] == 0x1B && !memcmp (p, hdr, n < 4 ? n : 4)) {
+            if (n < 4) return 2;
+            *used = 4;
+            return 3;
+        }
+        if (p[0] == 0x0E || p[0] == 0x0F) {
+            st->in_shift = p[0] == 0x0E;
+            *used = 1;
+            return 3;
+        }
+        if (!st->in_shift) {
+            if (p[0] >= 0x80) return 1;
+            *cp = p[0]; *used = 1;
+            return 0;
+        }
+        /* glibc wants both bytes of a pair before it checks the first. */
+        if (p[0] >= 0x80) return 1;
+        if (n < 2) return 2;
+        if (p[0] < 0x21 || p[0] > 0x7E || p[1] < 0x21 || p[1] > 0x7E) return 1;
+        unsigned char e[2] = { p[0] | 0x80, p[1] | 0x80 };
+        uint32_t v = p[0] == 0x22 && p[1] == 0x68 ? 0x327E : bic_libc_decode_whole (st->dcd, e, 2);
+        if (v == (uint32_t) -1) return 1;
+        *cp = v; *used = 2;
+        return 0;
+    }
     case CS_LIBC: {
+        if (st->from_kind == BIC_K_GBK && p[0] == 0x80) { *cp = 0x20AC; *used = 1; return 0; }
+        /* glibc's EUC-CN takes 8E and 8F as lead bytes: alone at the end
+           they are a truncated character. */
+        if (st->from_kind == BIC_K_GB2312 && n == 1 && (p[0] == 0x8E || p[0] == 0x8F)) return 2;
+        if (st->from_kind == BIC_K_EUCJP) {
+            /* What glibc's EUC-JP reads and musl's does not: C1 controls,
+               A1 C0 as U+FF3C, and JIS X 0212 as 8F R C. FF is never a
+               lead byte, even as the last byte. */
+            if (p[0] >= 0x80 && p[0] <= 0x9F && p[0] != 0x8E && p[0] != 0x8F) {
+                *cp = p[0]; *used = 1;
+                return 0;
+            }
+            if (p[0] == 0xFF) return 1;
+            if (p[0] == 0xA1 && n >= 2 && p[1] == 0xC0) { *cp = 0xFF3C; *used = 2; return 0; }
+            if (p[0] == 0x8F) {
+                if (n < 2) return 2;
+                /* glibc rejects a row outside A2-ED before it wants the
+                   third byte. */
+                if (p[1] < 0xA2 || p[1] - 0xA1 >= BIC_JISX0212_ROWS) return 1;
+                if (n < 3) return 2;
+                if (p[2] < 0xA1 || p[2] == 0xFF) return 1;
+                if (!(*cp = bic_jisx0212[p[1] - 0xA1][p[2] - 0xA1])) return 1;
+                *used = 3;
+                return 0;
+            }
+        }
         /* One character per call: a four-byte output buffer makes iconv
            stop after a single code point. */
         unsigned char o[4];
@@ -698,10 +1018,24 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         *used = n - il;
         if (ol == 0) {
             *cp = (uint32_t) o[0] | (uint32_t) o[1] << 8 | (uint32_t) o[2] << 16 | (uint32_t) o[3] << 24;
+            /* JIS X 0208 21 40 is U+FF3C in glibc, a backslash in musl.
+               The call may have consumed escapes around the character. */
+            if (st->from_kind == BIC_K_ISO2022JP && *cp == 0x5C) {
+                size_t j = 0;
+                while (j + 3 <= *used && p[j] == 0x1B) j += 3;
+                if (j + 2 <= *used && p[j] == 0x21 && p[j + 1] == 0x40) *cp = 0xFF3C;
+            }
+            if ((st->from_kind == BIC_K_GBK || st->from_kind == BIC_K_GB2312) && *used == 2
+                && bic_gb_fix (st->from_kind, (unsigned) p[0] << 8 | p[1], cp)) {
+                *used = bic_gb_bad_len (st->from_kind, p, n);
+                return 1;
+            }
             return 0;
         }
         if (*used) return 3;   /* shift sequence */
         if (r == (size_t) -1 && e == EINVAL) return 2;
+        if (st->from_kind == BIC_K_GBK || st->from_kind == BIC_K_GB2312)
+            *used = bic_gb_bad_len (st->from_kind, p, n);
         return 1;
     }
     case CS_CP1252:
@@ -724,6 +1058,7 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
             st->in_order = order = 2;
         }
         uint32_t u = order == 1 ? (uint32_t) (p[0] << 8 | p[1]) : (uint32_t) (p[1] << 8 | p[0]);
+        *used = 2;   /* -c drops a bad unit whole, as glibc */
         if (u >= 0xD800 && u <= 0xDBFF && !ucs2) {
             if (n < 4) return 2;
             uint32_t l = order == 1 ? (uint32_t) (p[2] << 8 | p[3]) : (uint32_t) (p[3] << 8 | p[2]);
@@ -746,6 +1081,7 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         }
         uint32_t v = order == 1 ? (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3]
                                 : (uint32_t) p[3] << 24 | (uint32_t) p[2] << 16 | (uint32_t) p[1] << 8 | p[0];
+        *used = 4;
         if (v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) return 1;
         *cp = v; *used = 4;
         return 0;
@@ -777,7 +1113,10 @@ bic_slurp (int fd, unsigned char **out, size_t *len)
     return 0;
 }
 
-/* Convert one input. Returns 0, 1 (stopped on bad input), 2 (write error). */
+/* Convert one input. Returns 0, 1 (stopped on bad input), 2 (write error),
+   3 (truncated at the end: glibc reports it, with -c too, drops the partial
+   character and goes on with the next input). Positions count from the
+   start of this input, as glibc's do. */
 static int
 bic_convert (bic_state *st, const unsigned char *p, size_t n)
 {
@@ -789,32 +1128,36 @@ bic_convert (bic_state *st, const unsigned char *p, size_t n)
         int d = bic_decode (st, p + i, n - i, &cp, &used);
         if (d == 3) { i += used; continue; }   /* shift bytes or byte order mark */
         if (d == 2) {
-            if (st->omit) { st->failed = 1; break; }
             fflush (st->out);
+            /* glibc: after //IGNORE dropped a character the output cannot
+               hold, a truncated end is bad input. */
+            if (st->ignore && !st->omit && st->enc_dropped) {
+                builtin_error ("illegal input sequence at position %llu", (unsigned long long) i);
+                return 1;
+            }
             builtin_error ("incomplete character or shift sequence at end of buffer");
-            return 1;
+            return 3;
         }
         if (d == 1) {
             if (st->omit || st->ignore) {
                 st->failed = 1;
-                i += st->from == CS_UTF7 && used ? used : 1;
+                i += used ? used : 1;   /* UTF-7, GBK, SJIS: the whole bad sequence */
                 continue;
             }
             fflush (st->out);
-            builtin_error ("illegal input sequence at position %llu", st->consumed + i);
+            builtin_error ("illegal input sequence at position %llu", (unsigned long long) i);
             return 1;
         }
         int e = bic_encode (st, cp);
         if (e < 0) return 2;
         if (e == 1) {
-            if (st->omit || st->ignore) { st->failed = 1; i += used; continue; }
+            if (st->omit || st->ignore) { st->failed = st->enc_dropped = 1; i += used; continue; }
             fflush (st->out);
-            builtin_error ("illegal input sequence at position %llu", st->consumed + i);
+            builtin_error ("illegal input sequence at position %llu", (unsigned long long) i);
             return 1;
         }
         i += used;
     }
-    st->consumed += n;
     return 0;
 }
 
@@ -827,6 +1170,16 @@ bic_libc_end (bic_state *st)
     size_t ol = sizeof o;
     if (iconv (st->ecd, NULL, NULL, &op, &ol) == (size_t) -1) return 0;
     return sizeof o - ol ? bic_put (st, o, sizeof o - ol) : 0;
+}
+
+/* Shift an ISO-2022 output back to ASCII. glibc does so after an
+   unconvertible character too. */
+static int
+bic_iso2022_end (bic_state *st)
+{
+    if (!st->iso_out) return 0;
+    st->iso_out = 0;
+    return st->to == CS_ISO2022KR ? bic_put (st, "\017", 1) : bic_put (st, "\033(B", 3);
 }
 
 static void
@@ -850,14 +1203,18 @@ static void
 bic_list (void)
 {
     enum { NB = sizeof bic_names / sizeof bic_names[0],
-           NL = sizeof bic_libc_names / sizeof bic_libc_names[0] };
-    const char *names[NB + NL];
+           NL = sizeof bic_libc_names / sizeof bic_libc_names[0],
+           NA = sizeof bic_libc_aliases / sizeof bic_libc_aliases[0] };
+    const char *names[NB + NL + NA];
     size_t N = 0;
     for (size_t i = 0; i < NB; i++)
         names[N++] = bic_names[i].name;
     for (size_t i = 0; i < NL; i++)
         if (bic_libc_usable (bic_libc_names[i]))
             names[N++] = bic_libc_names[i];
+    for (size_t i = 0; i < NA; i++)
+        if (bic_libc_usable (bic_libc_aliases[i].name))
+            names[N++] = bic_libc_aliases[i].alias;
     qsort (names, N, sizeof names[0], bic_name_cmp);
     if (!isatty (fileno (stdout))) {
         for (size_t i = 0; i < N; i++)
@@ -885,6 +1242,12 @@ bic_list (void)
     }
     putchar ('\n');
 }
+
+/* glibc argp's short synopsis (iconv --usage). -? is --help. */
+static const char iconv_usage_text[] =
+    "Usage: iconv [-lcs?V] [-f NAME] [-t NAME] [-o FILE] [--from-code=NAME]\n"
+    "            [--to-code=NAME] [--list] [--output=FILE] [--silent] [--verbose]\n"
+    "            [--help] [--usage] [--version] [FILE...]\n";
 
 /* glibc iconv's (argp's) usage-error tail, naming the command as invoked. */
 static void
@@ -922,7 +1285,8 @@ iconv_builtin (WORD_LIST *list)
             else if (!strcmp (w, "--list")) { list_only = 1; continue; }
             else if (!strcmp (w, "--verbose")) { verbose = 1; continue; }
             else if (!strcmp (w, "--silent")) continue;   /* glibc still reports errors */
-            else if (!strcmp (w, "--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
+            else if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
+            else if (!strcmp (w, "--usage")) { fputs (iconv_usage_text, stdout); return EXECUTION_SUCCESS; }
             else if (!strcmp (w, "--version")) { puts ("iconv (bash-os) 0.1.5"); return EXECUTION_SUCCESS; }
             else { builtin_error ("unrecognized option '%s'", w); iconv_try_help (); return 64; }
             *slot = v;
@@ -934,6 +1298,7 @@ iconv_builtin (WORD_LIST *list)
                 if (c == 'c') omit = 1;
                 else if (c == 's') continue;
                 else if (c == 'l') list_only = 1;
+                else if (c == '?') { builtin_help (); return EXECUTION_SUCCESS; }
                 else if (c == 'f' || c == 't' || c == 'o') {
                     const char *v = w[i + 1] ? &w[i + 1] : NULL;
                     if (!v) {
@@ -959,18 +1324,30 @@ iconv_builtin (WORD_LIST *list)
     bic_state st;
     memset (&st, 0, sizeof st);
     st.dcd = st.ecd = st.probe = st.rcd = (iconv_t) -1;
-    int bad_from = bic_lookup (from, &st.from, NULL, NULL, st.from_name) < 0;
-    int bad_to = bic_lookup (to, &st.to, &st.translit, &st.ignore, st.to_name) < 0;
+    int bad_from = bic_lookup (from, &st.from, NULL, NULL, st.from_name, &st.from_kind) < 0;
+    int bad_to = bic_lookup (to, &st.to, &st.translit, &st.ignore, st.to_name, &st.to_kind) < 0;
     if (!bad_from && st.from == CS_LIBC
         && (st.dcd = iconv_open ("UTF-32LE", st.from_name)) == (iconv_t) -1)
         bad_from = 1;
+    /* ISO-2022-KR goes through the C library's EUC-KR (musl has no
+       ISO-2022-KR, and no EUC-KR encoder: invert its decoder). */
+    if (!bad_from && st.from == CS_ISO2022KR
+        && (st.dcd = iconv_open ("UTF-32LE", "EUC-KR")) == (iconv_t) -1)
+        bad_from = 1;
+    if (!bad_to && st.to == CS_ISO2022KR) {
+        st.rcd = iconv_open ("UTF-32LE", "EUC-KR");
+        if (st.rcd != (iconv_t) -1) st.rev = bic_libc_rev_build ("EUC-KR", BIC_K_NONE);
+        if (!st.rev) bad_to = 1;
+    }
     if (!bad_to && st.to == CS_LIBC) {
-        st.ecd = iconv_open (st.to_name, "UTF-32LE");
-        if (st.ecd != (iconv_t) -1) st.probe = iconv_open (st.to_name, "UTF-32LE");
+        /* ISO-2022-JP is written here, with JIS X 0208 from EUC-JP. */
+        const char *enc = st.to_kind == BIC_K_ISO2022JP ? "EUC-JP" : st.to_name;
+        st.ecd = iconv_open (enc, "UTF-32LE");
+        if (st.ecd != (iconv_t) -1) st.probe = iconv_open (enc, "UTF-32LE");
         if (st.ecd == (iconv_t) -1 || st.probe == (iconv_t) -1) {
             /* No libc encoder: invert the decoder. */
             st.rcd = iconv_open ("UTF-32LE", st.to_name);
-            if (st.rcd != (iconv_t) -1) st.rev = bic_libc_rev_build (st.to_name);
+            if (st.rcd != (iconv_t) -1) st.rev = bic_libc_rev_build (st.to_name, st.to_kind);
             if (!st.rev) bad_to = 1;
         }
     }
@@ -999,6 +1376,9 @@ iconv_builtin (WORD_LIST *list)
     size_t converted_len = 0;
     st.out = named_output ? open_memstream (&converted, &converted_len) : stdout;
     if (!st.out) { builtin_error ("out of memory"); bic_close_cds (&st); return 1; }
+    int write_failed = 0;
+    /* glibc writes the ISO-2022-KR header first, even for empty input. */
+    if (st.to == CS_ISO2022KR && bic_put (&st, "\033$)C", 4) < 0) write_failed = 1;
 
     for (int i = 0; i < nfiles; i++) {
         if (verbose) fprintf (stderr, "%s:\n", files[i]);
@@ -1010,23 +1390,35 @@ iconv_builtin (WORD_LIST *list)
         if (read_rc < 0) { builtin_error ("unable to read %s: %s", files[i], strerror (errno)); rc = 1; }
         if (fd != STDIN_FILENO) close (fd);
         if (read_rc < 0) continue;
-        int c = bic_convert (&st, data, len);
+        int c = write_failed ? 2 : bic_convert (&st, data, len);
         free (data);
-        if (c == 2) builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        if (c == 3) { rc = 1; st.failed = 0; continue; }   /* glibc: no //IGNORE report then */
+        if (c == 2) { builtin_error ("write error: %s", strerror (errno ? errno : EIO)); write_failed = 1; }
         if (c) { rc = 1; break; }
+        /* glibc reports //IGNORE drops at the end of the input that had
+           them, at its end position, and stops there. */
+        if (st.failed && st.ignore && !omit) {
+            fflush (st.out);
+            builtin_error ("illegal input sequence at position %llu", (unsigned long long) len);
+            rc = 1;
+            break;
+        }
     }
-    if (rc == 0 && st.to == CS_UTF7 && bic_utf7_end (&st, 1) < 0) {
+    /* glibc returns the output to its initial state however the input
+       ended: after bad or truncated input and unreadable files too. */
+    if (!write_failed && bic_iso2022_end (&st) < 0) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         rc = 1;
+        write_failed = 1;
     }
-    if (rc == 0 && st.ecd != (iconv_t) -1 && bic_libc_end (&st) < 0) {
+    if (!write_failed && st.to == CS_UTF7 && bic_utf7_end (&st, 1) < 0) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         rc = 1;
+        write_failed = 1;
     }
-    /* glibc reports //IGNORE drops at the end, at the input's end position. */
-    if (rc == 0 && st.failed && st.ignore && !omit) {
-        fflush (st.out);
-        builtin_error ("illegal input sequence at position %llu", st.consumed);
+    if (!write_failed && st.ecd != (iconv_t) -1 && bic_libc_end (&st) < 0) {
+        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        rc = 1;
     }
 #ifdef BASHOS_ICONV_OMIT_SUCCEEDS
     if (omit) st.failed = 0;
@@ -1069,12 +1461,15 @@ char *iconv_doc[] = {
     "        --verbose          report each named input on standard error",
     "    -s, --silent           accepted; errors are still reported, as in glibc",
     "    -l, --list             list the supported charsets",
+    "    -?, --help             print this help and exit",
+    "        --usage            print a short usage message and exit",
     "",
     "Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, CP437, CP1251, CP1252, SHIFT_JIS,",
-    "UTF-16[LE|BE],",
+    "MACINTOSH, MAC-UK, IBM852, IBM037, IBM500, IBM1047, IBM273, EBCDIC-US,",
+    "ISO-2022-KR, UTF-16[LE|BE],",
     "UCS-2[LE|BE], UTF-32[LE|BE], UCS-4 and common aliases, plus the sets the",
     "C library's iconv reads, such as KOI8-R, ISO-8859-5, CP866, EUC-JP,",
-    "ISO-2022-JP, GB18030, BIG5 and EUC-KR (iconv -l lists them).",
+    "ISO-2022-JP, GBK, GB18030, BIG5 and EUC-KR (iconv -l lists them).",
     (char *)NULL
 };
 

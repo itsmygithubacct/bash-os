@@ -249,7 +249,7 @@ bashbase64_builtin (WORD_LIST *list)
     }
     int rc = decode
         ? b64_decode (in_fd, STDOUT_FILENO, url_safe, ignore_garbage)
-        : b64_encode (in_fd, STDOUT_FILENO, url_safe, wrap);
+        : b64_encode (in_fd, STDOUT_FILENO, url_safe, wrap, "read");
     if (opened) close (in_fd);
     return rc;
 }

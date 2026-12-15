@@ -23,7 +23,7 @@
  * to stderr unless standard output is /dev/null), and a printed line that
  * is not valid in the locale's
  * encoding is withheld while later lines still print, followed by the same
- * message; stdin is left positioned just after the last
+ * message (none with -I); stdin is left positioned just after the last
  * match for -m, or at its end when grep stopped early. tests/grep-parity.sh
  * holds the output to GNU's.
  *
@@ -73,6 +73,8 @@
 
 #include "loadables.h"
 #include "text-ctype.h"
+#include "bracket-class.h"
+#include "stdbuf-mode.h"
 
 /* REG_STARTEND lets regexec see a whole line while matching a part of it,
    so \< and \b know the character before the part and a NUL inside the
@@ -98,6 +100,7 @@ typedef struct {
     int initial_tab, Zflag, zdflag, aflag, Iflag;
     long mflag;
     int skip_dirs, devices, line_buffered; /* devices: 0 default, 1 read, -1 skip */
+    int out_errno;           /* why the first failed write to stdout failed */
     int mflag_set;           /* -m N */
     int A, B, ctx;                  /* context lines; ctx: any of -A/-B/-C given */
     struct bg_rule { char *glob; int include; } *rules;
@@ -1194,7 +1197,12 @@ bg_lineno (bg_state *st, size_t idx)
 static void
 bg_out_flush (bg_opts *o)
 {
-    if (o->on) { fwrite (o->ob, 1, o->on, stdout); o->on = 0; }
+    if (o->on) {
+        errno = 0;
+        if (fwrite (o->ob, 1, o->on, stdout) != o->on && !o->out_errno)
+            o->out_errno = errno ? errno : EIO;
+        o->on = 0;
+    }
 }
 
 static void
@@ -1203,7 +1211,12 @@ bg_out (bg_opts *o, const char *p, size_t n)
     if (n > BG_OUTBUF - o->on)
     {
         bg_out_flush (o);
-        if (n > BG_OUTBUF) { fwrite (p, 1, n, stdout); return; }
+        if (n > BG_OUTBUF) {
+            errno = 0;
+            if (fwrite (p, 1, n, stdout) != n && !o->out_errno)
+                o->out_errno = errno ? errno : EIO;
+            return;
+        }
     }
     memcpy (o->ob + o->on, p, n);
     o->on += n;
@@ -1216,7 +1229,11 @@ bg_outc (bg_opts *o, int c)
     o->ob[o->on++] = (char) c;
     if (o->line_buffered && (c == o->delim || c == '\n' || !c)) {
         bg_out_flush (o);
-        fflush (stdout);
+        /* Keep the reason: the search loop stops on the error, and by the
+           time it is reported (after reads of a pipe, say) errno may say
+           something else. */
+        if ((fflush (stdout) == EOF || ferror (stdout)) && !o->out_errno)
+            o->out_errno = errno ? errno : EIO;
     }
 }
 
@@ -1702,8 +1719,11 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
         bg_outc (o, o->Zflag ? '\0' : '\n');
     }
     bg_out_flush (o);
-    /* A file or a pipe still gets the notice. /dev/null is a silent test. */
-    if (!o->stdout_null && st.printmode
+    /* A file or a pipe still gets the notice. /dev/null is a silent test.
+       -I gives none: a NUL already skipped the file, and lines withheld for
+       encoding errors (a Latin-1 file in a UTF-8 locale) go unannounced,
+       as GNU grep 3.11's --binary-files=without-match. */
+    if (!o->stdout_null && st.printmode && !o->Iflag
         && (st.enc_err || (st.binary && st.count_at_null < st.count)))
     {
         fflush (stdout);
@@ -2109,6 +2129,9 @@ bg_setup (bg_opts *o)
     o->ob = malloc (BG_OUTBUF);
     if (!o->ob) return -1;
     o->out_tty = isatty (STDOUT_FILENO);
+    /* stdbuf -oL or -o0 asks for what --line-buffered gives. */
+    int sb = bos_stdbuf_output ();
+    if (sb == BOS_STDBUF_LINE || sb == BOS_STDBUF_NONE) o->line_buffered = 1;
     for (int c = 0; c < 256; c++) o->lower[c] = (unsigned char) tolower (c);
     for (int c = 0; c < 256; c++) o->alt[c] = (unsigned char) c;
     for (int c = 0; c < 256; c++)
@@ -2146,6 +2169,15 @@ bg_setup (bg_opts *o)
         { builtin_error ("PCRE2 match allocation failed"); return -1; }
         return 0;
     }
+
+    /* GNU grep rejects "[:space:]" written for "[[:space:]]". */
+    if (!o->Fflag)
+        for (int i = 0; i < o->n_arms; i++)
+            if (bracket_class_confusing (o->arms[i].s, o->arms[i].n))
+            {
+                builtin_error ("%s", BRACKET_CLASS_MSG);
+                return -1;
+            }
 
     /* Every arm a literal (as given with -F, or with no operator, or an
        alternation of literals): the fixed-string search. */
@@ -2809,7 +2841,7 @@ grep_main (WORD_LIST *list)
 out:
     if (fflush (stdout) == EOF || ferror (stdout))
     {
-        int e = errno;
+        int e = o.out_errno ? o.out_errno : errno;
         builtin_error ("write error: %s", strerror (e ? e : EIO));
         clearerr (stdout);
         rc = 2;

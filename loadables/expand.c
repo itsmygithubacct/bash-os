@@ -34,6 +34,7 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "tablist.h"
+#include "stdbuf-mode.h"
 #include "bos-gnu-help.h"
 
 /* Bash executes this builtin in one thread. Keep its input buffering, but
@@ -80,20 +81,28 @@ typedef struct {
 } bx_state;
 
 /* Buffer locally instead of changing the shell's stdout with setvbuf. Bash's
-   line-buffered stdout otherwise enters libc even for each padding space. */
+   line-buffered stdout otherwise enters libc even for each padding space.
+   LINE: a newline sends the buffer (a terminal, or stdbuf -oL or -o0).
+   UNBUFFERED: bx_process sends what each input byte made (stdbuf -o0).
+   What is sent early is also flushed out of the shell's stdout, and a
+   failed write ends the run at once. */
 typedef struct {
     unsigned char data[16384];
     size_t used;
-    int terminal;
+    int line, unbuffered;
     int error;
 } bx_output;
 
 static void
 bx_flush (bx_output *out)
 {
-    if (!out->error && out->used &&
-        fwrite (out->data, 1, out->used, stdout) != out->used)
-        out->error = errno ? errno : EIO;
+    if (!out->error && out->used) {
+        errno = 0;
+        if (fwrite (out->data, 1, out->used, stdout) != out->used
+            || ((out->line || out->unbuffered)
+                && (fflush (stdout) == EOF || ferror (stdout))))
+            out->error = errno ? errno : EIO;
+    }
     out->used = 0;
 }
 
@@ -101,7 +110,7 @@ static void
 bx_byte (bx_output *out, unsigned char c)
 {
     out->data[out->used++] = c;
-    if (out->used == sizeof out->data || (out->terminal && c == '\n'))
+    if (out->used == sizeof out->data || (out->line && c == '\n'))
         bx_flush (out);
 }
 
@@ -118,8 +127,11 @@ bx_spaces (bx_output *out, uintmax_t count)
     }
 }
 
-static int
-bx_process (FILE *f, const bx_opts *o, bx_state *state, bx_output *out)
+/* UNBUFFERED is a constant in each of bx_process's two copies, so the
+   default copy's per-byte loop has no extra test. */
+static inline __attribute__ ((always_inline)) int
+bx_process_mode (FILE *f, const bx_opts *o, bx_state *state, bx_output *out,
+                 const int unbuffered)
 {
     uintmax_t col = state->col;
     int seen_nonblank = state->seen_nonblank;
@@ -146,6 +158,7 @@ bx_process (FILE *f, const bx_opts *o, bx_state *state, bx_output *out)
             if (col == UINTMAX_MAX) goto overflow;
             col++;
         }
+        if (unbuffered && out->used) bx_flush (out);
     }
     state->col = col;
     state->seen_nonblank = seen_nonblank;
@@ -158,6 +171,13 @@ bx_process (FILE *f, const bx_opts *o, bx_state *state, bx_output *out)
 overflow:
     builtin_error ("input line is too long");
     return EXECUTION_FAILURE;
+}
+
+static int
+bx_process (FILE *f, const bx_opts *o, bx_state *state, bx_output *out)
+{
+    return out->unbuffered ? bx_process_mode (f, o, state, out, 1)
+                           : bx_process_mode (f, o, state, out, 0);
 }
 
 /* An early output failure can leave input read-ahead behind. Own the FILE
@@ -284,7 +304,8 @@ expand_builtin (WORD_LIST *list)
     bx_output output;
     output.used = 0;
     output.error = 0;
-    output.terminal = isatty (fileno (stdout));
+    output.line = bos_stdbuf_line_output (fileno (stdout));
+    output.unbuffered = bos_stdbuf_output () == BOS_STDBUF_NONE;
     FILE *input = NULL;
     if (!n_files) {
         input = bx_stdin ();

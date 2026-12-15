@@ -35,6 +35,7 @@
 #include <poll.h>
 #include <limits.h>
 #include <arpa/inet.h>
+#include <grp.h>
 
 #include "loadables.h"
 #include "bashcred_privdrop.h"
@@ -535,6 +536,74 @@ bsshd_session_child_enter (const bsshd_target_user *target)
   if (getsid (0) != getpid ())
     setsid ();
   bsshd_login_record_write (target);
+}
+
+/* A descriptor the server made for this session (a pipe, or the file that
+   holds the collected input) is given to the user the session runs as,
+   while the child is still root. The kernel checks the inode's owner and
+   mode when the command reopens its streams through /dev/stdout,
+   /dev/stderr, /dev/stdin or /dev/fd/N, so streams left with root's 0600
+   refuse that with EACCES; an OpenSSH session's pipes are made by a
+   process that already runs as the user. Only descriptors made here are
+   passed, never one inherited from the listener, and the mode stays 0600:
+   the user may reopen them, nobody else. */
+static void
+bsshd_give_session_fd (int fd, const bsshd_target_user *target)
+{
+  struct stat st;
+  if (!target || !target->enabled || geteuid () != 0 || fd < 0)
+    return;
+  if (fstat (fd, &st) < 0 || !(S_ISFIFO (st.st_mode) || S_ISREG (st.st_mode)))
+    return;
+  if (fchown (fd, target->user.uid, target->user.gid) == 0)
+    fchmod (fd, S_IRUSR | S_IWUSR);
+}
+
+/* The pty slave of a session belongs to the user for the session, group
+   tty and mode 0620 (0600 and the user's group with no tty group), as
+   sshd(8) gives it; its earlier owner, group and mode come back when the
+   session ends. */
+typedef struct {
+  char path[64];
+  uid_t uid;
+  gid_t gid;
+  mode_t mode;
+  int changed;
+} bsshd_pty_owner;
+
+static void
+bsshd_pty_give (const char *slave, const bsshd_target_user *target,
+                bsshd_pty_owner *saved)
+{
+  struct stat st;
+  saved->changed = 0;
+  if (!slave || !target || !target->enabled || geteuid () != 0)
+    return;
+  if (snprintf (saved->path, sizeof saved->path, "%s", slave)
+      >= (int) sizeof saved->path)
+    return;
+  if (stat (slave, &st) < 0 || !S_ISCHR (st.st_mode))
+    return;
+  saved->uid = st.st_uid;
+  saved->gid = st.st_gid;
+  saved->mode = st.st_mode & 07777;
+  struct group *gr = getgrnam ("tty");
+  gid_t gid = gr ? gr->gr_gid : target->user.gid;
+  mode_t mode = gr ? (S_IRUSR | S_IWUSR | S_IWGRP) : (S_IRUSR | S_IWUSR);
+  if (chown (slave, target->user.uid, gid) < 0)
+    return;
+  saved->changed = 1;
+  chmod (slave, mode);
+}
+
+static void
+bsshd_pty_restore (bsshd_pty_owner *saved)
+{
+  if (!saved || !saved->changed)
+    return;
+  if (chown (saved->path, saved->uid, saved->gid) == 0)
+    chmod (saved->path, saved->mode);
+  saved->changed = 0;
 }
 
 static const char *bsshd_runtime_dir (void)
@@ -1165,9 +1234,12 @@ static int run_local (const char *cmd, const char *infile,
         {
           int in = open (infile, O_RDONLY);
           if (in < 0) _exit (127);
+          bsshd_give_session_fd (in, target);
           dup2 (in, STDIN_FILENO);
           close (in);
         }
+      bsshd_give_session_fd (op[1], target);
+      bsshd_give_session_fd (ep[1], target);
       dup2 (op[1], STDOUT_FILENO);
       dup2 (ep[1], STDERR_FILENO);
       close (op[1]); close (ep[1]);
@@ -1258,6 +1330,9 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
       bsshd_child_guard_child_end (&guard);
       bsshd_session_child_enter (target);
       close (ip[1]); close (op[0]); close (ep[0]);
+      bsshd_give_session_fd (ip[0], target);
+      bsshd_give_session_fd (op[1], target);
+      bsshd_give_session_fd (ep[1], target);
       if (dup2 (ip[0], STDIN_FILENO) < 0 || dup2 (op[1], STDOUT_FILENO) < 0
           || dup2 (ep[1], STDERR_FILENO) < 0)
         _exit (127);
@@ -2058,9 +2133,12 @@ bsshd_spawn_local (const char *cmd, const char *infile,
         {
           int in = open (infile, O_RDONLY);
           if (in < 0) _exit (127);
+          bsshd_give_session_fd (in, target);
           dup2 (in, STDIN_FILENO);
           close (in);
         }
+      bsshd_give_session_fd (op[1], target);
+      bsshd_give_session_fd (ep[1], target);
       dup2 (op[1], STDOUT_FILENO);
       dup2 (ep[1], STDERR_FILENO);
       close (op[1]); close (ep[1]);
@@ -2096,7 +2174,7 @@ bsshd_spawn_local (const char *cmd, const char *infile,
 
 static int
 bsshd_spawn_pty_shell (const bsshd_target_user *target, int rows, int cols,
-                       const char *cmd, int *master_fd)
+                       const char *cmd, int *master_fd, bsshd_pty_owner *owner)
 {
   int mfd = posix_openpt (O_RDWR | O_NOCTTY | O_CLOEXEC);
   if (mfd < 0)
@@ -2106,6 +2184,7 @@ bsshd_spawn_pty_shell (const bsshd_target_user *target, int rows, int cols,
   char *slave = ptsname (mfd);
   if (!slave)
     { close (mfd); return -1; }
+  bsshd_pty_give (slave, target, owner);
 
   struct bsshd_child_guard guard;
   bsshd_child_guard_begin (&guard);
@@ -2113,6 +2192,7 @@ bsshd_spawn_pty_shell (const bsshd_target_user *target, int rows, int cols,
   if (pid < 0)
     {
       bsshd_child_guard_parent_end (&guard);
+      bsshd_pty_restore (owner);
       close (mfd);
       return -1;
     }
@@ -2183,7 +2263,9 @@ bsshd_encrypted_handle_shell (ssh_session session, ssh_channel ch,
                               int rows, int cols, const char *cmd)
 {
   int mfd = -1;
-  pid_t pid = bsshd_spawn_pty_shell (target, rows, cols, cmd, &mfd);
+  bsshd_pty_owner owner;
+  memset (&owner, 0, sizeof owner);
+  pid_t pid = bsshd_spawn_pty_shell (target, rows, cols, cmd, &mfd, &owner);
   if (pid < 0)
     return -1;
 
@@ -2285,6 +2367,7 @@ bsshd_encrypted_handle_shell (ssh_session session, ssh_channel ch,
       while (waitpid (pid, &status, 0) < 0 && errno == EINTR)
         ;
     }
+  bsshd_pty_restore (&owner);
   close (mfd);
   int rc = 1;
   if (WIFEXITED (status)) rc = WEXITSTATUS (status);

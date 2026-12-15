@@ -1239,14 +1239,19 @@
      }
 --- expr.c
 +++ expr.c
-@@ -1529,6 +1529,12 @@
+@@ -1529,6 +1529,17 @@
    name = this_command_name;
    for (t = expression; t && whitespace (*t); t++)
      ;
 +  if (bashos_dash_mode)
 +    {
++      if (STREQ (msg, _("value too great for base")))
++        msg = "expecting EOF";
++      else if (STREQ (msg, _("arithmetic syntax error: operand expected")))
++        msg = "expecting primary";
++      /* dash preserves whitespace in the original expression. */
 +      internal_error (_("arithmetic expression: %s: \"%s\""),
-+		      STREQ (msg, _("division by 0")) ? "division by zero" : msg, t ? t : "");
++		      STREQ (msg, _("division by 0")) ? "division by zero" : msg, expression ? expression : "");
 +      sh_longjmp (evalbuf, 1);
 +    }
    internal_error (_("%s%s%s: %s (error token is \"%s\")"),
@@ -1776,7 +1781,7 @@
 +      switch (current_token)
 +	{
 +	case WORD: case ASSIGNMENT_WORD: case NUMBER: case REDIR_WORD:
-+	  fprintf (stderr, "word unexpected\n");
++	  fprintf (stderr, "word unexpected%s\n", (parser_state & PST_CASEPAT) ? " (expecting \")\")" : "");
 +	  break;
 +	case '\n':
 +	  fprintf (stderr, "newline unexpected\n");
@@ -1940,7 +1945,7 @@
 +      switch (current_token)
 +	{
 +	case WORD: case ASSIGNMENT_WORD: case NUMBER: case REDIR_WORD:
-+	  fprintf (stderr, "word unexpected\n");
++	  fprintf (stderr, "word unexpected%s\n", (parser_state & PST_CASEPAT) ? " (expecting \")\")" : "");
 +	  break;
 +	case '\n':
 +	  fprintf (stderr, "newline unexpected\n");
@@ -2744,3 +2749,463 @@
 +    bashos_dash_signal_report (child);	/* command substitution */
 
  wait_for_return:
+--- shell.c
++++ shell.c
+@@ -1724,10 +1724,18 @@
+   if (fd < 0)
+     {
+       e = errno;
+-      file_error (filename);
++      /* bash-os: dash exits 2 whatever the reason. file_error is not used
++	 because it exits 1 under `-e'. */
++      if (bashos_sh_mode)
++	fprintf (stderr, "%s: 0: cannot open %s: %s\n", shell_name, script_name,
++		 (e == ENOENT || e == ENOTDIR) ? "No such file" : strerror (e));
++      else
++	file_error (filename);
+ #if defined (JOB_CONTROL)
+       end_job_control ();	/* just in case we were run as bash -i script */
+ #endif
++      if (bashos_sh_mode)
++	sh_exit (EX_BADUSAGE);
+       sh_exit ((e == ENOENT) ? EX_NOTFOUND : EX_NOINPUT);
+     }
+ 
+--- builtins/exec.def
++++ builtins/exec.def
+@@ -289,10 +289,11 @@
+   if (default_buffered_input >= 0)
+     sync_buffered_stream (default_buffered_input);
+ 
+-  /* dash: a path that names no file is "exec: PATH: not found". */
++  /* dash: a path that names no file is "exec: PATH: not found", with PATH
++     as typed. dash's exec has no -a or -l, so args[0] is still that word. */
+   if (bashos_dash_mode && absolute_program (command) && access (command, F_OK) < 0 && errno == ENOENT)
+     {
+-      builtin_error (_("%s: not found"), command);
++      builtin_error (_("%s: not found"), args[0]);
+       exit_value = EX_NOTFOUND;
+       opt = ENOENT;
+     }
+--- builtins/return.def
++++ builtins/return.def
+@@ -68,6 +68,13 @@
+ 
+   if (return_catch_flag)
+     sh_longjmp (return_catch, 1);
++  /* bash-os: in dash, `return' outside a function or sourced script ends
++     the script as `exit' does. An invalid number was reported above. */
++  else if (bashos_dash_mode && interactive_shell == 0 && return_catch_value <= EX_SHERRBASE)
++    {
++      last_command_exit_value = return_catch_value;
++      jump_to_top_level (EXITBLTIN);
++    }
+   else
+     {
+       builtin_error (_("can only `return' from a function or sourced script"));
+--- builtins/set.def
++++ builtins/set.def
+@@ -908,6 +908,18 @@
+     } \
+ } while (0)
+ 
++/* bash-os: return 1 if dash's unset takes NAME as a variable: an identifier,
++   with anything from an `=' on ignored. */
++static int
++bashos_dash_unset_name (const char *name)
++{
++  if (legal_variable_starter ((unsigned char)*name) == 0)
++    return (0);
++  while (legal_variable_char ((unsigned char)*name))
++    name++;
++  return (*name == '\0' || *name == '=');
++}
++
+ int
+ unset_builtin (WORD_LIST *list)
+ {
+@@ -973,6 +985,15 @@
+       unset_function = global_unset_func;
+       unset_variable = global_unset_var;
+ 
++      /* bash-os: without -f, dash never takes a bad variable name as a
++	 function name; it is a fatal special builtin error. */
++      if (bashos_dash_mode && global_unset_func == 0 && bashos_dash_unset_name (name) == 0)
++	{
++	  sh_invalidid (name);
++	  bashos_dash_fatal ();
++	  return (EX_BADUSAGE);
++	}
++
+ #if defined (ARRAY_VARS)
+       vflags = builtin_arrayref_flags (list->word, base_vflags);
+       unset_array = 0;
+--- error.c
++++ error.c
+@@ -239,13 +239,31 @@
+   return (name);
+ }
+ 
++/* If `set -e' is in effect, exit the shell with STATUS after an error has
++   been reported. */
++static void
++errexit_after_error (int status)
++{
++  if (exit_immediately_on_error)
++    {
++      last_command_exit_value = status ? status : EXECUTION_FAILURE;
++      exit_shell (last_command_exit_value);
++    }
++}
++
+ /* Report an error having to do with FILENAME.  This does not use
+    sys_error so the filename is not interpreted as a printf-style
+-   format string. */
++   format string.  The caller has set the exit status (126 or 127 for a
++   command that cannot be run), so it is kept in every mode. */
+ void
+ file_error (const char *filename)
+ {
+-  report_error ("%s: %s", filename, strerror (errno));
++  int e;
++
++  e = errno;
++  error_prolog (1);
++  fprintf (stderr, "%s: %s\n", filename, strerror (e));
++  errexit_after_error (last_command_exit_value);
+ }
+ 
+ void
+@@ -283,8 +301,7 @@
+ }
+ 
+ /* Print an error message and, if `set -e' has been executed, exit the
+-   shell.  Used in this file by file_error and programming_error.  Used
+-   outside this file mostly to report substitution and expansion errors,
++   shell.  Used outside this file mostly to report substitution and expansion errors,
+    and for bad invocation options. */
+ void
+ report_error (const char *format, ...)
+@@ -299,12 +316,9 @@
+   fprintf (stderr, "\n");
+ 
+   va_end (args);
+-  if (exit_immediately_on_error)
+-    {
+-      if (last_command_exit_value == 0)
+-	last_command_exit_value = EXECUTION_FAILURE;
+-      exit_shell (last_command_exit_value);
+-    }
++  /* bash-os: a fatal expansion or assignment error ends a noninteractive
++     dash with status 2, with or without -e. */
++  errexit_after_error ((bashos_dash_mode && interactive_shell == 0) ? EX_BADUSAGE : last_command_exit_value);
+ }
+ 
+ void
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -4190,6 +4190,8 @@
+ {
+   SHELL_VAR *var;
+ 
++  if (bashos_dash_mode)
++    return;
+   if (arg == 0)
+     arg = "";
+   var = bind_variable ("_", arg, 0);
+@@ -6705,6 +6707,10 @@
+     {
+       /* make sure this is set correctly for file_error/report_error */
+       last_command_exit_value = (i == ENOENT) ?  EX_NOTFOUND : EX_NOEXEC; /* XXX Posix.2 says that exit status is 126 */
++      /* bash-os: for dash, a path through a non-directory or a symlink loop
++	 is a command that was not found. */
++      if (bashos_dash_mode && (i == ENOTDIR || i == ELOOP))
++	last_command_exit_value = EX_NOTFOUND;
+       if (file_isdir (command))
+ #if defined (EISDIR)
+ 	internal_error ("%s: %s", command, strerror (EISDIR));
+--- variables.c
++++ variables.c
+@@ -5344,7 +5344,8 @@
+ void
+ put_command_name_into_env (char *command_name)
+ {
+-  update_export_env_inplace ("_=", 2, command_name);
++  if (!bashos_dash_mode)
++    update_export_env_inplace ("_=", 2, command_name);
+ }
+ 
+ /* **************************************************************** */
+--- builtins/read.def
++++ builtins/read.def
+@@ -762,6 +762,10 @@
+ 
+       reading = 0;
+ 
++      /* dash treats a read from a directory as EOF, clearing the targets. */
++      if (bashos_dash_mode && retval < 0 && errno == EISDIR)
++        retval = 0;
++
+       if (retval <= 0)
+ 	{
+ 	  int x;
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -863,8 +863,8 @@
+ 	}
+ #endif
+ 
+-      /* Handle redirection error as command failure if errexit set. */
+-      last_command_exit_value = EXECUTION_FAILURE;
++      /* dash reports status 2 for a failed compound command redirection. */
++      last_command_exit_value = bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE;
+       if (ignore_return == 0 && invert == 0 && pipe_in == NO_PIPE && pipe_out == NO_PIPE)
+ 	{
+ 	  if (was_error_trap)
+@@ -1760,7 +1760,7 @@
+   if (command->redirects)
+     {
+       if (do_redirections (command->redirects, RX_ACTIVE) != 0)
+-	exit (invert ? EXECUTION_SUCCESS : EXECUTION_FAILURE);
++	exit (invert ? EXECUTION_SUCCESS : (bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE));
+ 
+       dispose_redirects (command->redirects);
+       command->redirects = (REDIRECT *)NULL;
+--- expr.c
++++ expr.c
+@@ -196,7 +196,7 @@
+ static void	free_lvalue (struct lvalue *);
+ 
+ static intmax_t	expr_streval (char *, int, struct lvalue *);
+-static intmax_t	strlong (char *);
++static intmax_t	strlong (char *, char *);
+ static void	evalerror (const char *);
+ 
+ #if defined (ARRAYS)
+@@ -1427,11 +1427,16 @@
+       while (ISALNUM (c) || (c == '#' && bashos_dash_mode == 0) || c == '@' || c == '_')
+ 	c = *cp++;
+ 
+-      c = *--cp;
+-      *cp = '\0';
+-
+-      tokval = strlong (tp);
+-      *cp = c;
++      /* Keep the full expression intact for dash diagnostics. */
++      --cp;
++      if (bashos_dash_mode == 0)
++        {
++          c = *cp;
++          *cp = 0;
++        }
++      tokval = strlong (tp, cp);
++      if (bashos_dash_mode == 0)
++        *cp = c;
+       lasttok = curtok;
+       curtok = NUM;
+     }
+@@ -1577,7 +1582,7 @@
+ #define VALID_NUMCHAR(c)	(ISALNUM(c) || ((c) == '_') || ((c) == '@'))
+ 
+ static intmax_t
+-strlong (char *num)
++strlong (char *num, char *end)
+ {
+   register char *s;
+   register unsigned char c;
+@@ -1592,7 +1597,7 @@
+     {
+       s++;
+ 
+-      if (*s == '\0')
++      if (s == end)
+ 	return 0;
+ 
+        /* Base 16? */
+@@ -1601,7 +1606,7 @@
+ 	  base = 16;
+ 	  s++;
+ #if STRICT_ARITH_PARSING
+-	  if (*s == 0)
++	  if (s == end)
+ 	    evalerror (_("invalid number"));
+ #endif	    
+ 	}
+@@ -1611,8 +1616,9 @@
+     }
+ 
+   val = 0;
+-  for (c = *s++; c; c = *s++)
+-    {
++  while (s < end)
++    {
++      c = *s++;
+       if (c == '#')
+ 	{
+ 	  if (foundbase)
+--- builtins/printf.def
++++ builtins/printf.def
+@@ -1417,7 +1417,10 @@
+ {
+   if (*ep || ep == s)
+     {
+-      sh_invalidnum (s);
++      if (bashos_dash_mode)
++        builtin_error ("%s: %s", s, ep == s ? "expected numeric value" : "not completely converted");
++      else
++        sh_invalidnum (s);
+       conversion_error = 1;
+     }
+   else if (errno == ERANGE)
+--- expr.c
++++ expr.c
+@@ -1653,6 +1653,13 @@
+ 	  if (c >= base)
+ 	    evalerror (_("value too great for base"));
+ 
++          /* dash converts a literal with strtoimax. Saturate the literal,
++             but still check any remaining digits and leave operators alone. */
++          if (bashos_dash_mode && val > (INTMAX_MAX - c) / base)
++            {
++              val = INTMAX_MAX;
++              continue;
++            }
+ #ifdef CHECK_OVERFLOW
+ 	  pval = val;
+ 	  val = (val * base) + c;
+--- builtins/printf.def
++++ builtins/printf.def
+@@ -1415,6 +1415,8 @@
+ static inline void
+ chk_converror (char *s, char *ep)
+ {
++  if (bashos_dash_mode && *s == 0)
++    return;
+   if (*ep || ep == s)
+     {
+       if (bashos_dash_mode)
+--- expr.c
++++ expr.c
+@@ -1153,7 +1153,7 @@
+ {
+   SHELL_VAR *v;
+   char *value;
+-  intmax_t tval;
++  intmax_t tval = 0;
+   int initial_depth;
+ #if defined (ARRAY_VARS)
+   arrayind_t ind;
+@@ -1240,7 +1240,7 @@
+       char *ep;
+ 
+       errno = 0;
+-      (void) strtoimax (value, &ep, 0);
++      tval = strtoimax (value, &ep, 0);
+       while (ep != value && whitespace (*ep))
+ 	ep++;
+       if (ep == value || *ep || errno == ERANGE)
+@@ -1257,7 +1257,9 @@
+       return (0);
+     }
+ 
+-  tval = (value && *value) ? subexpr (value) : 0;
++  /* Keep the parsed signed value, including INTMAX_MIN. */
++  if (!bashos_dash_mode && value && *value)
++    tval = subexpr (value);
+ 
+   if (lvalue)
+     {
+--- expr.c
++++ expr.c
+@@ -467,7 +467,13 @@
+     ;
+ 
+   if (p == NULL || *p == '\0')
+-    return (0);
++    {
++      if (bashos_dash_mode == 0)
++        return (0);
++      /* Empty arithmetic expansions require a primary in dash. */
++      if (expr == NULL)
++        expr = "";
++    }
+ 
+   pushexp ();
+   expression = savestring (expr);
+--- parse.y
++++ parse.y
+@@ -871,11 +871,13 @@
+  	|	WHILE compound_list DO compound_list DONE
+ 			{
+ 			  $$ = make_while_command ($2, $4);
++			  $$->line = compoundcmd_top >= 0 ? compoundcmd_lineno[compoundcmd_top].lineno : line_number;
+ 			  if (compoundcmd_top >= 0) compoundcmd_top--;
+ 			}
+ 	|	UNTIL compound_list DO compound_list DONE
+ 			{
+ 			  $$ = make_until_command ($2, $4);
++			  $$->line = compoundcmd_top >= 0 ? compoundcmd_lineno[compoundcmd_top].lineno : line_number;
+ 			  if (compoundcmd_top >= 0) compoundcmd_top--;
+ 			}
+ 	|	select_command
+@@ -6997,6 +6999,11 @@
+     fprintf (stderr, "Missing '}'\n");
+   else if (close)
+     fprintf (stderr, "end of file unexpected (expecting \"%c\")\n", close);
++  else if (!at_eof && current_token == ')' && compoundcmd_top >= 0 &&
++           compoundcmd_lineno[compoundcmd_top].token == CASE &&
++           (last_read_token == IN || last_read_token == '|' || last_read_token == '(' ||
++            last_read_token == '\n' || last_read_token == SEMI_SEMI))
++    fprintf (stderr, "word unexpected (expecting \")\")\n");
+   else if (at_eof == 0)
+     {
+       switch (current_token)
+--- y.tab.c
++++ y.tab.c
+@@ -2694,6 +2694,7 @@
+ #line 868 "/usr/local/src/chet/src/bash/src/parse.y"
+                         {
+ 			  (yyval.command) = make_while_command ((yyvsp[-3].command), (yyvsp[-1].command));
++			  (yyval.command)->line = compoundcmd_top >= 0 ? compoundcmd_lineno[compoundcmd_top].lineno : line_number;
+ 			  if (compoundcmd_top >= 0) compoundcmd_top--;
+ 			}
+ #line 2696 "y.tab.c"
+@@ -2703,6 +2704,7 @@
+ #line 873 "/usr/local/src/chet/src/bash/src/parse.y"
+                         {
+ 			  (yyval.command) = make_until_command ((yyvsp[-3].command), (yyvsp[-1].command));
++			  (yyval.command)->line = compoundcmd_top >= 0 ? compoundcmd_lineno[compoundcmd_top].lineno : line_number;
+ 			  if (compoundcmd_top >= 0) compoundcmd_top--;
+ 			}
+ #line 2705 "y.tab.c"
+@@ -9356,6 +9358,11 @@
+     fprintf (stderr, "Missing '}'\n");
+   else if (close)
+     fprintf (stderr, "end of file unexpected (expecting \"%c\")\n", close);
++  else if (!at_eof && current_token == ')' && compoundcmd_top >= 0 &&
++           compoundcmd_lineno[compoundcmd_top].token == CASE &&
++           (last_read_token == IN || last_read_token == '|' || last_read_token == '(' ||
++            last_read_token == '\n' || last_read_token == SEMI_SEMI))
++    fprintf (stderr, "word unexpected (expecting \")\")\n");
+   else if (at_eof == 0)
+     {
+       switch (current_token)
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -851,7 +851,15 @@
+   was_error_trap = signal_is_trapped (ERROR_TRAP) && signal_is_ignored (ERROR_TRAP) == 0;
+   ignore_return = (command->flags & CMD_IGNORE_RETURN) != 0;
+ 
+-  if (do_redirections (command->redirects, RX_ACTIVE|RX_UNDOABLE) != 0)
++  /* In dash, a loop's redirects are diagnosed at the opening keyword,
++     even when the loop is in a multiline case or conditional. */
++  int redirect_line = line_number;
++  if (bashos_dash_mode && command->redirects &&
++      (command->type == cm_while || command->type == cm_until) && command->line > 0)
++    line_number = command->line;
++  int redirect_failed = do_redirections (command->redirects, RX_ACTIVE|RX_UNDOABLE);
++  line_number = redirect_line;
++  if (redirect_failed != 0)
+     {
+       undo_partial_redirects ();
+       dispose_exec_redirects ();

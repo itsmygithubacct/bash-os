@@ -5,6 +5,8 @@
   "coverage": [
     "Default mode reads literal relative and dangling symlink targets; a regular file failure checks aggregate status and successful output from multiple operands.",
     "An option-like pathname after --, --no-newline output, and NUL-delimited output with a newline inside a link target.",
+    "Multiple operands override -n with a warning, including NUL output and partial failure.",
+    "Trailing slashes in -f mode distinguish regular files from missing leaves.",
     "-f canonicalization through a symlink with dot-dot components, including an absent final component.",
     "-e canonicalization of an existing symlink path and failure on a missing operand.",
     "-m lexical canonicalization through a missing prefix, plus verbose missing-path diagnostics.",
@@ -118,6 +120,24 @@
       "script": "[[ $(type -t readlink) == builtin ]] || exit 1; help_text=$(help readlink); [[ $help_text == *'Read a symbolic link or canonicalize a path.'* ]] || exit 2; [[ $help_text == *'--canonicalize-missing'* ]] || exit 3; printf 'builtin\\nhelp documents canonicalization\\n'",
       "expected_status": 0,
       "stdout": "builtin\nhelp documents canonicalization\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "multiple-ignore-no-newline",
+      "kind": "parity",
+      "purpose": "Warn and retain newline or NUL separators with multiple operands even when quiet or when only one target succeeds.",
+      "requires": ["readlink", "ln"],
+      "script": "ln -s one a; ln -s two b; readlink -n a b 2>&1 || exit 2; readlink -nzq a b 2>&1 || exit 3; readlink --no-newline a missing 2>&1",
+      "expected_status": 1,
+      "stderr": "empty"
+    },
+    {
+      "id": "canonicalize-f-trailing-slash",
+      "kind": "parity",
+      "purpose": "Reject a trailing slash on a regular file or a link to it while permitting a missing final component and a directory.",
+      "requires": ["readlink", "ln", "mkdir"],
+      "script": ": > file; ln -s file sym; mkdir dir; readlink -f file/; echo $?; readlink -f missing/ dir/ || exit 2; readlink -vf sym/ 2>&1",
+      "expected_status": 1,
       "stderr": "empty"
     },
     {

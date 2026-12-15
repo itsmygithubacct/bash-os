@@ -11,6 +11,15 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
+#include "gnu-quote.h"
+
+static void cat_operand_error(const char *name, int err)
+{
+    char *quoted = bos_quotef(name);
+    builtin_error("%s: %s", quoted ? quoted : name,
+                  err ? strerror(err) : "input file is output file");
+    free(quoted);
+}
 
 struct cat_state {
     int number, nonblank, squeeze, ends, tabs, visible;
@@ -31,10 +40,16 @@ static int cat_copy(int fd, const char *name, struct cat_state *s, int *write_er
 {
     unsigned char buf[16384];
     for (;;) {
+        /* A pipe or terminal can remain open indefinitely after a short
+           read. Deliver the completed bytes before blocking for more. */
+        if (fflush(stdout) == EOF) {
+            *write_errno = errno ? errno : EIO;
+            return 1;
+        }
         ssize_t n = read(fd, buf, sizeof buf);
         if (n < 0 && errno == EINTR) continue;
         /* GNU names the operand ("-" for standard input): cat: DIR: Is a directory. */
-        if (n < 0) { builtin_error("%s: %s", name, strerror(errno)); return 1; }
+        if (n < 0) { cat_operand_error(name, errno); return 1; }
         if (!n) return 0;
         if (!(s->number || s->nonblank || s->squeeze || s->ends || s->tabs || s->visible)) {
             if (fwrite(buf, 1, (size_t)n, stdout) != (size_t)n || ferror(stdout)) {
@@ -75,6 +90,32 @@ static int cat_copy(int fd, const char *name, struct cat_state *s, int *write_er
             } else CAT_OUTPUT(putchar(c));
         }
     }
+}
+
+/* As GNU cat: refuse only when copying FD to standard output could read
+   back its own output, that is when standard output is the same regular
+   file, unread input remains, and the writes land past the read position
+   (append mode, or a write offset beyond the read offset). An input that
+   is empty (cat f > f truncated it) or a rewrite in place (cat f 1<> f)
+   is copied. */
+static int cat_input_is_output(int fd)
+{
+    struct stat src, dst;
+    off_t in_pos, out_pos;
+    int fl;
+
+    fflush(stdout);     /* bring the write offset up to date */
+    if (fstat(fd, &src) || fstat(1, &dst) || !S_ISREG(dst.st_mode) ||
+        src.st_dev != dst.st_dev || src.st_ino != dst.st_ino)
+        return 0;
+    in_pos = lseek(fd, 0, SEEK_CUR);
+    if (in_pos >= 0 && in_pos >= src.st_size)
+        return 0;
+    fl = fcntl(1, F_GETFL);
+    if (fl >= 0 && !(fl & O_APPEND) && in_pos >= 0 &&
+        (out_pos = lseek(1, 0, SEEK_CUR)) >= 0 && out_pos <= in_pos)
+        return 0;
+    return 1;
 }
 
 /* GNU cat's long options, in GNU's order (an ambiguous prefix lists them
@@ -125,11 +166,9 @@ int cat_builtin(WORD_LIST *list)
     used = g.noperands ? (size_t)g.noperands : 1;
     for (size_t i = 0; i < used; i++) {
         int fd = !strcmp(files[i], "-") ? 0 : open(files[i], O_RDONLY | O_CLOEXEC);
-        if (fd < 0) { builtin_error("%s: %s", files[i], strerror(errno)); rc = 1; continue; }
-        struct stat src, dst;
-        if (!fstat(fd, &src) && !fstat(1, &dst) && S_ISREG(dst.st_mode) &&
-            src.st_dev == dst.st_dev && src.st_ino == dst.st_ino) {
-            builtin_error("%s: input file is output file", files[i]);
+        if (fd < 0) { cat_operand_error(files[i], errno); rc = 1; continue; }
+        if (cat_input_is_output(fd)) {
+            cat_operand_error(files[i], 0);
             if (fd) close(fd);
             rc = 1; continue;
         }

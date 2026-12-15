@@ -447,7 +447,12 @@ static void
 od_close_input (od_input *in)
 {
     if (in->file && in->file != in->input) fclose (in->file);
-    if (in->input) fclose (in->input);
+    if (in->input) {
+        /* A bounded read may leave buffered bytes. Synchronize seekable
+           stdin with the shell's shared file offset before closing our dup. */
+        fflush (in->input);
+        fclose (in->input);
+    }
 }
 
 static int

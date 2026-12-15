@@ -740,6 +740,226 @@
       "script": "export TZ=UTC0\necho x > f\ntar --mtime=@0 --owner=bigu:3000000 --group=staff:50 -cf g.tar f\ntar -tvf g.tar --numeric-owner\ntar -tvf g.tar\ntar --mtime=@0 -H pax --owner=directory.user.account.name.example:1668600001 --group=uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu:4000000 -cf p.tar f\ntar -tvf p.tar --numeric-owner\ntar -tvf p.tar\nst=0; tar --mtime=@0 -H ustar --owner=x:3000000 -cf u.tar f 2>/dev/null || st=$?\necho \"ustar status $st\"\ntar -tf u.tar\nrm -f f g.tar p.tar u.tar",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r118-diff-escapes-names",
+      "kind": "parity",
+      "purpose": "tar -d writes member names escaped in its reports and warnings (newline, tab, and ':' before the message), so each report stays on one line; the target in \"Not linked to\" is escaped too.",
+      "requires": [
+        "tar",
+        "touch",
+        "ln",
+        "rm",
+        "cat",
+        "sed"
+      ],
+      "script": "printf '1\\n' > $'t\\tb'; printf '2\\n' > $'new\\nline'; printf '3\\n' > a:b; printf '4\\n' > $'gone\\nx'; /usr/bin/ln $'t\\tb' lk\n/usr/bin/touch -d @86400 $'t\\tb' $'new\\nline' a:b $'gone\\nx'\ntar -cf /tmp/v.tar $'t\\tb' $'new\\nline' a:b $'gone\\nx' lk\n/usr/bin/rm $'gone\\nx' lk; printf '1\\n' > lk\nfor f in $'t\\tb' $'new\\nline' a:b; do echo more >> \"$f\"; done\n/usr/bin/touch -d @86400 $'t\\tb' $'new\\nline' a:b lk\nst=0; tar -df /tmp/v.tar > /tmp/o 2> /tmp/e || st=$?\n/usr/bin/cat /tmp/o; /usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r118-posix-non-ascii-path",
+      "kind": "parity",
+      "purpose": "tar --format=posix stores a non-ASCII member name (file and directory) in a pax path record, an ASCII name in none, and the archive extracts. The archive itself is removed.",
+      "requires": [
+        "tar",
+        "touch",
+        "mkdir",
+        "grep",
+        "rm"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nf=$'\\303\\251'; d=$'d\\303\\251'\n/usr/bin/mkdir \"$d\" o; echo 1 > \"$f\"; echo 2 > plain\n/usr/bin/touch -d @86400 \"$f\" \"$d\" plain\ntar --format=posix --pax-option=delete=atime,delete=ctime -cf x.tar \"$f\" \"$d\" plain\n/usr/bin/grep -ao '[0-9]* path=.*' x.tar\ntar -xf x.tar -C o\n/usr/bin/rm x.tar\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r118-exclude-tag-all-notice",
+      "kind": "parity",
+      "purpose": "tar -cv --exclude-tag-all=TAG reports each directory it leaves out for holding TAG; without -v, with --warning=no-cachedir, or when --exclude already leaves the directory out, there is no notice.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "sort",
+        "sed"
+      ],
+      "script": "/usr/bin/mkdir -p s/c; echo x > s/c/f; echo y > s/g; : > s/c/TAG\nt() { echo \"== $*\"; tar --exclude-tag-all=TAG \"$@\" -cf /tmp/x.tar s > /tmp/o 2> /tmp/e; /usr/bin/sort /tmp/o; /usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; tar -tf /tmp/x.tar | /usr/bin/sort; }\nt -v\nt\nt -v --warning=no-cachedir\nt -v --exclude=c\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r119-create-long-listing-hard-link",
+      "kind": "parity",
+      "purpose": "tar -cvv shows a file already stored under another name as a hard link (type h, size 0, \"link to NAME\"), and as a regular file with --hard-dereference.",
+      "requires": [
+        "tar",
+        "touch",
+        "ln"
+      ],
+      "script": "echo a > a; /usr/bin/ln a b; /usr/bin/ln a $'c\\nd'; /usr/bin/touch -d @86400 a\ntar -cvvf /tmp/x.tar a b $'c\\nd'\ntar --hard-dereference -cvvf /tmp/y.tar a b\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r119-missing-member-escaped",
+      "kind": "parity",
+      "purpose": "\"Not found in archive\" writes the member operand escaped (newline, and ':' before the message), so the report stays on one line; on -t and on --delete.",
+      "requires": [
+        "tar",
+        "sed"
+      ],
+      "script": "echo a > a; tar -cf /tmp/x.tar a\nst=0; tar -tf /tmp/x.tar a $'no\\nsuch' x:y 2> /tmp/e || st=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"\nst=0; tar --delete -f /tmp/x.tar $'no\\nsuch' 2> /tmp/e || st=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r120-extract-verbose-absolute-name",
+      "kind": "parity",
+      "purpose": "r120-a2-005: tar -xv without -P lists a member stored with a leading '/' by its stored name, while the file is extracted below the target directory; --show-transformed-names lists the name without the '/'.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "sed"
+      ],
+      "script": "/usr/bin/mkdir o; echo a > f\ntar -cPf /tmp/p.tar \"$PWD/f\"\ntar -C o -xvf /tmp/p.tar 2> /tmp/e\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e\ntar --show-transformed-names -C o -xvf /tmp/p.tar 2> /tmp/e\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-read-positional-directory",
+      "kind": "parity",
+      "purpose": "r121-a2-001: on tar -x and -d each member operand is read in the directory of the -C options before it: two groups, a member before the only -C, a last -C that no operand follows (not opened), directories of two groups with their times, and a compare with the create arguments. The extracted trees are compared.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "touch",
+        "stat"
+      ],
+      "script": "/usr/bin/mkdir -p a/b a/c O P Q R S; echo 1 > a/x; echo 2 > a/b/y; echo 3 > a/c/z\n/usr/bin/touch -d @86400 a/x a/b/y a/c/z a/b a/c\ntar -cf /tmp/t.tar -C a x b c\ntar -xf /tmp/t.tar -C O x -C ../P b/y\ntar -xf /tmp/t.tar x -C Q\ntar -xf /tmp/t.tar -C Q x -C missing\ntar -xf /tmp/t.tar -C R c -C ../S b\n/usr/bin/stat -c '%Y %n' R/c S/b\n/usr/bin/mkdir s1 s2; echo 1 > s1/m; echo 2 > s2/n\ntar -cf /tmp/c.tar -C s1 m -C ../s2 n\nst=0; tar -df /tmp/c.tar -C s1 m -C ../s2 n || st=$?; echo \"rc=$st\"\necho changed > s2/n\nst=0; tar -df /tmp/c.tar -C s1 m -C ../s2 n > /tmp/o || st=$?; echo \"rc=$st\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-read-missing-later-directory",
+      "kind": "parity",
+      "purpose": "r121-a2-001: a -C directory that does not exist is fatal when the first member to be extracted there is reached; what came before it is extracted.",
+      "requires": [
+        "tar",
+        "sed"
+      ],
+      "script": "echo 1 > x; echo 2 > y; tar -cf /tmp/t.tar x y; echo old > x; echo old > y\nst=0; tar -xf /tmp/t.tar x -C missing y 2> /tmp/e || st=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-diff-incremental-directory",
+      "kind": "parity",
+      "purpose": "r121-a2-004: tar -d of an incremental archive reports \"Contents differ\" for a directory that gained or lost an entry, or in which a directory took a file's place, and nothing for an unchanged tree (gnu and posix formats).",
+      "requires": [
+        "tar",
+        "mkdir",
+        "rm"
+      ],
+      "script": "/usr/bin/mkdir -p i/d; echo a > i/a; echo b > i/d/b\nd() { st=0; tar -df \"$1\" 2>/dev/null || st=$?; echo \"rc=$st\"; }\ntar -cf /tmp/g.tar -g /tmp/snap i\ntar --format=posix -cf /tmp/p.tar -g /tmp/snap2 i\nd /tmp/g.tar; d /tmp/p.tar\necho n > i/new; d /tmp/g.tar; d /tmp/p.tar\n/usr/bin/rm i/new; d /tmp/g.tar\necho n > i/d/new; d /tmp/g.tar\n/usr/bin/rm i/d/new i/d/b; d /tmp/g.tar\n/usr/bin/mkdir i/d/b; d /tmp/g.tar\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r124-missing-archive-name-with-C",
+      "kind": "parity",
+      "purpose": "r124-a2: with -C, an archive that does not exist is named in \"Cannot open\" as -f gave it, relative or absolute, on -t, -x and -d (status 2).",
+      "requires": [
+        "tar",
+        "mkdir",
+        "sed"
+      ],
+      "script": "/usr/bin/mkdir o\nfor m in -t -x -d; do\n  for f in missing.a ./missing.a /tmp/missing.a; do\n    st=0; tar -C o $m -f $f 2> /tmp/e || st=$?\n    /usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"$m rc=$st\"\n  done\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r125-blocked-directory",
+      "kind": "parity",
+      "purpose": "Show the directory name without a trailing slash when an ancestor is a regular file.",
+      "requires": [
+        "tar",
+        "mkdir"
+      ],
+      "script": "/usr/bin/mkdir -p var/cache/empty out\necho text >out/var\ntar -cf /tmp/dirs.tar var/cache\ntar -xf /tmp/dirs.tar -C out\n",
+      "expected_status": 2,
+      "stderr": "exact"
+    },
+    {
+      "id": "r126-blocked-symlink",
+      "kind": "parity",
+      "purpose": "Report a blocked symbolic link with the quoted target.",
+      "requires": [
+        "tar"
+      ],
+      "script": "/usr/bin/mkdir src out\n/usr/bin/ln -s target src/link\necho text >out/src\ntar -cf /tmp/link.tar src/link\ntar -xf /tmp/link.tar -C out || echo \"$?\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r126-partial-next-header",
+      "kind": "parity",
+      "purpose": "Distinguish incomplete bodies from a partial following header.",
+      "requires": [
+        "tar"
+      ],
+      "script": "echo one >one; echo two >two\ntar -cf /tmp/t.tar one two\nfor size in 511 1023 1024 1025 1535 1536; do\n  /usr/bin/head -c \"$size\" /tmp/t.tar >/tmp/cut.tar\n  rc=0; tar -tf /tmp/cut.tar || rc=$?\n  echo \"$size $rc\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r127-symlink-replaces-empty-directory",
+      "kind": "parity",
+      "purpose": "A symbolic link member, plain or with '..' in its target, replaces an empty directory. A directory that is not empty stays, and the link is reported (status 2).",
+      "requires": [
+        "tar",
+        "mkdir",
+        "ln",
+        "sed"
+      ],
+      "script": "/usr/bin/mkdir -p src out/a out/b full/a\n/usr/bin/ln -s target src/a; /usr/bin/ln -s ../up src/b\necho mine > full/a/note\ntar -cf /tmp/l.tar -C src a b\ntar -xf /tmp/l.tar -C out\nst=0; tar -xf /tmp/l.tar -C full 2> /tmp/e || st=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r127-lone-zero-block",
+      "kind": "parity",
+      "purpose": "One zero block at the end of an archive, or followed by something else, is a warning with its block number and status 0 on -t, -d and -x, from a file and from a pipe. There is none for no zero block, for two, with -i or with --warning=no-alone-zero-block.",
+      "requires": [
+        "tar",
+        "head",
+        "cat",
+        "sed"
+      ],
+      "script": "echo one > one; tar -cf /tmp/t.tar one\n/usr/bin/head -c 1536 /tmp/t.tar > /tmp/z.tar\n/usr/bin/head -c 1024 /tmp/t.tar > /tmp/n.tar\n/usr/bin/cat /tmp/z.tar /tmp/t.tar > /tmp/m.tar\nt() { echo \"== $*\"; st=0; tar \"$@\" 2> /tmp/e || st=$?; /usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"; }\nfor f in t n z m; do t -tf /tmp/$f.tar; done\nt -df /tmp/z.tar\nt -xf /tmp/z.tar\n/usr/bin/cat /tmp/z.tar | t -tf -\nt -itf /tmp/z.tar\nt --warning=no-alone-zero-block -tf /tmp/z.tar\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r127-lone-zero-block-occurrence",
+      "kind": "parity",
+      "purpose": "With --occurrence, reading stops once the operand has been found, so a lone zero block after it is not reported.",
+      "requires": [
+        "tar",
+        "head"
+      ],
+      "script": "echo one > one; tar -cf /tmp/t.tar one\n/usr/bin/head -c 1536 /tmp/t.tar > /tmp/z.tar\ntar -tf /tmp/z.tar --occurrence=1 one\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r129-hardlink-locale",
+      "kind": "parity",
+      "purpose": "Quote the missing target in a hard-link error according to the locale.",
+      "requires": [
+        "tar"
+      ],
+      "script": "/usr/bin/mkdir out\necho a >'target name'\n/usr/bin/ln 'target name' other\ntar -cf /tmp/h.tar 'target name' other\nfor locale in C C.UTF-8; do\n  export LC_ALL=$locale\n  tar -xf /tmp/h.tar -C out other || echo \"$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

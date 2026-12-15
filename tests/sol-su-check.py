@@ -89,8 +89,26 @@ if a.shell:
                                capture_output=True, env=env, timeout=60)
             assert q.returncode == rc, (script, q.returncode, q.stdout, q.stderr)
             return q
-        for args in ['--invalid', '-c', '../bad', '-- fixture extra', 'fixture extra']:
+        # Malformed options exit 1 with util-linux's "Try" line (r96-a2-005);
+        # bad names and a second user name stay bash-os usage errors (2).
+        for args in ['--invalid', '-c']:
+            assert b"Try 'su --help' for more information." in run('su '+args, 1).stderr, args
+        assert b"unrecognized option '--invalid'" in run('su --invalid', 1).stderr
+        assert b"option requires an argument -- 's'" in run('su -s', 1).stderr
+        for args in ['../bad', '-- fixture extra', 'fixture extra']:
             run('su '+args, 2)
+        # Account names follow the system rule useradd applies (r95-q-004):
+        # a dotted name is an account name, malformed ones are usage errors.
+        assert b'no such user: nosuch.dot' in run('su nosuch.dot', 1).stderr
+        for name in ['.', '..', '1234', 'a:b', "'a b'", 'a/b', "'a$b'", 'x'*33]:
+            assert b'invalid user' in run('su '+name, 2).stderr, name
+        if os.getuid() != 0:
+            with open(tmp/'passwd', 'a') as f:
+                f.write('web.adm:x:4545:4646:Dotted:/nonexistent:/bin/sh\n')
+            (tmp/'shadow').write_text('fixture:!:20000:0:99999:7:::\nweb.adm:!:20000:0:99999:7:::\n')
+            q = run('su web.adm', 2)
+            assert b'invalid user' not in q.stderr and b'no such user' not in q.stderr, q.stderr
+            print('dotted account name reaches account lookup; malformed names stay usage errors')
         run('su --help >/dev/full', 1)
         assert b'Switch user' in run('su --help >/dev/full; su --help').stdout
         if os.getuid() != 0:

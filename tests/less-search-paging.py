@@ -82,7 +82,12 @@ SGR = re.compile(rb"\033\[[0-9;]*m")
 def last_screen(raw):
     """(screen lines, prompt) of the last page painted before q."""
     start = raw.rfind(b"\033[H\033[J")
-    page, _, rest = raw[start + 6:].partition(b"\033[%d;1H\033[K" % ROWS)
+    offset = start + 6
+    if start < 0:
+        # A short initial page scrolls up from the bottom without clearing.
+        scroll = b"\033[%d;1H\r\n" % ROWS
+        offset = raw.index(scroll) + len(scroll)
+    page, _, rest = raw[offset:].partition(b"\033[%d;1H\033[K" % ROWS)
     lines = [SGR.sub(b"", line).rstrip(b"\r").decode() for line in page.split(b"\n")]
     prompt = rest.split(b"\033[m", 1)[0]
     prompt = SGR.sub(b"", prompt).decode()
@@ -292,6 +297,33 @@ class LessSearchPaging(unittest.TestCase):
             ("default", "-N", [], "      1 line 1", "f60"),
             ("too-wide", "-N --line-num-width=20", [], "      1 line 1", "f60"),
         ])
+
+    def test_jump_target_near_start(self):
+        """r100-a2-007: -j keeps the match on its screen line when fewer
+        lines sit above it, drawing tilde rows before the file. With no
+        gap, or once those rows have been scrolled off, the page starts
+        on a file line and backing up does not draw the tildes again."""
+        (self.root / "words").write_text("alphabet\nbeta\nword beta word\n")
+        lines, prompt = last_screen(run_less("-j 3 -p beta", [], self.root, ("words",)))
+        self.assertEqual(lines[:4], ["~", "alphabet", "beta", "word beta word"])
+        self.assertEqual(prompt, "words (END)")
+        lines, prompt = last_screen(run_less("-j 5 -p beta", [], self.root, ("words",)))
+        self.assertEqual(lines[:5], ["~", "~", "~", "alphabet", "beta"])
+        self.assertEqual(prompt, "words (END)")
+        lines, prompt = last_screen(run_less("-p beta", [], self.root, ("words",)))
+        self.assertEqual((lines[0], prompt), ("beta", "words (END)"))
+        lines, prompt = last_screen(run_less("-j 1 -p beta", [], self.root, ("words",)))
+        self.assertEqual((lines[0], prompt), ("beta", "words (END)"))
+        lines, _ = last_screen(run_less("-j4 -p '^line 2$'", [], self.root))
+        self.assertEqual(lines[:4], ["~", "~", "line 1", "line 2"])
+        lines, _ = last_screen(run_less("-j4 -p '^line 2$'", ["j"], self.root))
+        self.assertEqual(lines[:3], ["~", "line 1", "line 2"])
+        lines, _ = last_screen(run_less("-j4 -p '^line 2$'", ["j", "j"], self.root))
+        self.assertEqual(lines[0], "line 1")
+        lines, _ = last_screen(run_less("-j4 -p '^line 2$'", ["j", "j", "k"], self.root))
+        self.assertEqual(lines[0], "line 1")
+        lines, _ = last_screen(run_less("-j4 -p '^line 2$'", [" "], self.root))
+        self.assertEqual(lines[0], "line 22")
 
     def test_incsearch(self):
         """r81-a2-011: with --incsearch the page moves to the first match

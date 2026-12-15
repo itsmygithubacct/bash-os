@@ -11,8 +11,36 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <time.h>
+#include <stdarg.h>
 #include "loadables.h"
+
+/* Diagnostics of the shared stream code, with a member trailer's CRC or
+   length mismatch in gzip's own words instead of zlib's. */
+static void gzip_stream_error(const char *fmt, ...)
+{
+    char text[8192];
+    va_list ap;
+    va_start(ap, fmt);
+    if (!strcmp(fmt, "%s%sinvalid gzip data: %s")) {
+        const char *name = va_arg(ap, const char *), *sep = va_arg(ap, const char *);
+        const char *why = va_arg(ap, const char *);
+        int crc = !strcmp(why, "incorrect data check");
+        if (crc || !strcmp(why, "incorrect length check")) {
+            va_end(ap);
+            fputc('\n', stderr);
+            builtin_error("%s%sinvalid compressed data--%s error", name, sep, crc ? "crc" : "length");
+            return;
+        }
+        va_end(ap);
+        va_start(ap, fmt);
+    }
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    builtin_error("%s", text);
+}
+#define builtin_error gzip_stream_error
 #include "gzip-stream.h"
+#undef builtin_error
 #include "gnu-longopt.h"
 
 /* name: -1 default (save name/time when compressing, use the file's own
@@ -25,7 +53,8 @@ struct gzip_list_state { int first, failed_total; long long total_in, total_out,
 
 /* The gzip member header at the start of FD (pread, offset 0): its length,
    stored modification time and stored file name. -2 without the gzip magic
-   number, -3 when shorter than it, -1 for a header this reader cannot follow. */
+   number, -3 when the file ends inside the header, -1 for a header this
+   reader cannot follow. */
 static int gzip_header(int fd, long long *len, unsigned long *mtime, char *name, size_t namesz)
 {
     unsigned char b[8192];
@@ -34,25 +63,27 @@ static int gzip_header(int fd, long long *len, unsigned long *mtime, char *name,
     if (n >= 4 && !memcmp(b, "PK\003\004", 4)) return -4;
     if (n >= 3 && b[0] == 0x1f && b[1] == 0x9d) return -5;   /* compress(1) data */
     if (b[0] != 0x1f || b[1] != 0x8b) return -2;
-    if (n < 10 || b[2] != 8) return -1;
+    if (n < 10) return -3;
+    if (b[2] != 8) return -1;
     int flags = b[3];
+    int cut = (size_t)n < sizeof b ? -3 : -1;   /* the file or only B ended */
     size_t pos = 10;
     *mtime = b[4] | (unsigned long)b[5] << 8 | (unsigned long)b[6] << 16 | (unsigned long)b[7] << 24;
     if (name && namesz) name[0] = 0;
     if (flags & 4) {
-        if (pos + 2 > (size_t)n) return -1;
+        if (pos + 2 > (size_t)n) return cut;
         pos += 2 + (b[pos] | b[pos + 1] << 8);
     }
     for (int field = 8; field <= 16; field <<= 1) {
         if (!(flags & field)) continue;
         size_t start = pos;
         while (pos < (size_t)n && b[pos]) pos++;
-        if (pos >= (size_t)n) return -1;
+        if (pos >= (size_t)n) return cut;
         if (field == 8 && name && namesz) snprintf(name, namesz, "%.*s", (int)(pos - start), (const char *)b + start);
         pos++;
     }
     if (flags & 2) pos += 2;
-    if (pos > (size_t)n) return -1;
+    if (pos > (size_t)n) return cut;
     *len = (long long)pos;
     return 0;
 }
@@ -202,7 +233,28 @@ static int gzip_decode(int in, int out, unsigned long *mtime, const char *name, 
             if (bgz_write(out, buf, (size_t)n)) return 1;
         }
     }
+    if (used < 2 || head[0] != 0x1f || head[1] != 0x8b) {
+        fputc('\n', stderr);
+        builtin_error("%s: %s", name, used < 2 ? "unexpected end of file" : "not in gzip format");
+        return 1;
+    }
     return bgz_decode_named(in, out, mtime, name, head, used);
+}
+
+/* RESULT is BGZ_TRAILING_GARBAGE or BGZ_TRAILING_ZEROS: GNU gzip ignores
+   data after the last member that is not another member, with a warning
+   (exit status 2); zero padding is ignored silently unless -v. Returns
+   whether this counts as a warning. */
+static int gzip_trailing(const struct gzip_options *o, const char *shown, int result)
+{
+    int garbage = result == BGZ_TRAILING_GARBAGE;
+    if (!garbage && !o->verbose) return 0;
+    if (!o->quiet) {
+        fflush(stdout);
+        fputc('\n', stderr);
+        builtin_error("%s: decompression OK, trailing %s ignored", shown, garbage ? "garbage" : "zero bytes");
+    }
+    return 1;
 }
 
 static long long gzip_fd_size(int fd)
@@ -234,6 +286,39 @@ static int gzip_known_suffix(const char *file, const char *user, size_t *cut, in
         }
     }
     return 0;
+}
+
+/* Set *MTIME to the last nonzero time stored in FD's gzip members, the one
+   GNU gzip -N restores. The shared decoder reports only the first member's
+   time, and a later header can be found only by inflating up to it. FD's
+   offset is not moved; trailing data that is not a member ends the scan. */
+static void gzip_last_mtime(int fd, unsigned long *mtime)
+{
+    z_stream z = {0};
+    gz_header header = {0};
+    unsigned char in[8192], out[8192];
+    off_t pos = 0;
+    if (inflateInit2(&z, 15 + 16) != Z_OK) return;
+    inflateGetHeader(&z, &header);
+    for (;;) {
+        if (!z.avail_in) {
+            ssize_t n = pread(fd, in, sizeof in, pos);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            z.next_in = in; z.avail_in = (uInt)n;
+            pos += n;
+        }
+        z.next_out = out; z.avail_out = sizeof out;
+        int status = inflate(&z, Z_NO_FLUSH);
+        if (status == Z_STREAM_END) {
+            if (header.time) *mtime = header.time;
+            if (inflateReset(&z) != Z_OK) break;
+            /* The reset also drops the header request. */
+            memset(&header, 0, sizeof header);
+            inflateGetHeader(&z, &header);
+        } else if (status != Z_OK && status != Z_BUF_ERROR) break;
+    }
+    inflateEnd(&z);
 }
 
 static int gzip_tree(const char *dir, const struct gzip_options *o, struct gzip_list_state *ls);
@@ -317,8 +402,14 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
         int tgz = 0;
         if (o->decode) {
             if (!gzip_known_suffix(file, o->suffix, &cut, &tgz)) {
-                if (o->verbose || (!in_tree && !o->quiet)) builtin_error("%s: unknown suffix -- ignored", file);
-                rc = in_tree ? 0 : 2; goto done;
+                /* GNU gzip sets status 2 only with the warning: -q, or -r
+                   without -v, skips the file silently with status 0. */
+                rc = 0;
+                if (o->verbose || (!in_tree && !o->quiet)) {
+                    builtin_error("%s: unknown suffix -- ignored", file);
+                    rc = 2;
+                }
+                goto done;
             }
             /* -N: the stored name, in the input's directory. */
             const char *stored = strrchr(stored_name, '/');
@@ -387,26 +478,14 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     rc = o->decode ? gzip_decode(src, dst, &mtime, from_stdin ? "stdin" : file, force_copy) :
         bgz_encode_flags(src, dst, o->level, save_name ? base : NULL,
                          save_name ? (unsigned long)st.st_mtime : 0, o->rsyncable);
-    /* GNU gzip: data after the last member that is not another member is
-       ignored with a warning (exit status 2) once everything before it
-       decoded; zero padding is ignored silently unless -v. */
     if (rc == GZIP_ZIP_MORE) {
         if (!o->quiet) builtin_error("%s has more than one entry%s", file, filter ? "--rest ignored" : " -- unchanged");
         warned = 1;
         rc = filter ? 0 : 1;
     }
     if (rc == BGZ_TRAILING_GARBAGE || rc == BGZ_TRAILING_ZEROS) {
-        int garbage = rc == BGZ_TRAILING_GARBAGE;
+        warned = gzip_trailing(o, from_stdin ? "stdin" : file, rc);
         rc = 0;
-        if (garbage || o->verbose) {
-            warned = 1;
-            if (!o->quiet) {
-                fflush(stdout);
-                fputc('\n', stderr);
-                builtin_error("%s: decompression OK, trailing %s ignored",
-                              from_stdin ? "stdin" : file, garbage ? "garbage" : "zero bytes");
-            }
-        }
     }
     if (o->verbose && !rc && !o->test) bytes_out = gzip_fd_size(dst);
     if (spool_out && !rc && gzip_copy_out(dst, out)) rc = 1;
@@ -424,6 +503,7 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     }
     if (!filter) {
         struct timespec times[2] = { st.st_atim, st.st_mtim };
+        if (o->decode && o->name == 1 && !rc) gzip_last_mtime(in, &mtime);
         /* GNU decompression keeps the input's own time unless -N. */
         if (o->decode && o->name == 1 && mtime) { times[1].tv_sec = (time_t)mtime; times[1].tv_nsec = 0; }
         if (fchmod(out, st.st_mode & 0777) || futimens(out, times)) rc = 1;
@@ -529,7 +609,7 @@ static int gzip_second_member(int fd, long long size)
 }
 
 /* -l: GNU gzip's listing of the stored sizes, from the header and the
-   trailer's CRC and length. */
+   trailer's CRC and length, once the whole file has decoded correctly. */
 static int gzip_list_one(const char *file, const struct gzip_options *o, struct gzip_list_state *ls, int in_tree)
 {
     size_t len = strlen(file), slen = strlen(o->suffix);
@@ -546,7 +626,7 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
         sprintf(opened, "%s%s", file, o->suffix);
         fd = open(opened, O_RDONLY | O_CLOEXEC);
     }
-    const char *shown = opened ? opened : file;
+    const char *shown = from_stdin ? "stdin" : opened ? opened : file;
     if (fd < 0) { builtin_error("%s: %s", shown, strerror(errno)); free(opened); return 1; }
     FILE *spool = NULL;
     if (gzip_fd_size(fd) < 0) {
@@ -567,6 +647,17 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
         rc = 1;
         goto out;
     }
+    /* The last 8 bytes are a trailer only in an intact file: decode it all,
+       discarding the data. As GNU gzip, a damaged file (status 1) or one
+       with trailing data (2 after the warning) is not listed. */
+    if (lseek(src, 0, SEEK_SET) < 0) { builtin_error("%s: %s", shown, strerror(errno)); rc = 1; goto out; }
+    int decoded = bgz_decode_named(src, -1, NULL, shown, NULL, 0);
+    if (decoded) {
+        if (decoded == BGZ_TRAILING_GARBAGE || decoded == BGZ_TRAILING_ZEROS)
+            rc = gzip_trailing(o, shown, decoded) ? 2 : 0;
+        else rc = 1;
+        goto out;
+    }
     unsigned long crc = trailer[0] | (unsigned long)trailer[1] << 8 | (unsigned long)trailer[2] << 16 | (unsigned long)trailer[3] << 24;
     long long out_size = trailer[4] | (long long)trailer[5] << 8 | (long long)trailer[6] << 16 | (long long)trailer[7] << 24;
     char name[4096];
@@ -574,8 +665,8 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
     base = base ? base + 1 : stored;
     const char *slash = strrchr(shown, '/');
     int dirlen = slash ? (int)(slash - shown) + 1 : 0;
-    if (from_stdin) snprintf(name, sizeof name, "stdout");
-    else if (o->name == 1 && *base) snprintf(name, sizeof name, "%.*s%s", dirlen, shown, base);
+    if (o->name == 1 && *base) snprintf(name, sizeof name, "%.*s%s", dirlen, shown, base);
+    else if (from_stdin) snprintf(name, sizeof name, "stdout");
     else {
         size_t sl = strlen(shown), cut = 0;
         int tar = 0;
@@ -591,7 +682,10 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
         static const char months[][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
         struct stat st;
-        time_t when = stamp ? (time_t)stamp : (fstat(src, &st) == 0 ? st.st_mtime : 0);
+        /* Listing follows the same -N policy as restoring a file. Only a
+           regular file has a time of its own; a pipe shows the epoch. */
+        time_t when = o->name == 1 && stamp ? (time_t)stamp
+                    : (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? st.st_mtime : 0);
         struct tm tm;
         printf("%5s %08lx ", "defla", crc);
         if (localtime_r(&when, &tm)) printf("%s%3d %02d:%02d ", months[tm.tm_mon], tm.tm_mday, tm.tm_hour, tm.tm_min);
@@ -652,14 +746,14 @@ int gzip_builtin(WORD_LIST *list)
     }
     int in_env = defaults != NULL;
     bos_getopt g;
-    bos_getopt_init(&g, "gzip", "acdfklLnNqrtvVS:123456789", longopts, in_env ? defaults : list);
+    bos_getopt_init(&g, "gzip", "acdfhklLnNqrtvVS:123456789", longopts, in_env ? defaults : list);
     g.no_hint = 1;
     for (;;) {
         c = bos_getopt_next(&g);
         if (in_env && c == -1 && !g.noperands) {
             if (!o.quiet) fputs("gzip: warning: GZIP environment variable is deprecated; use an alias or script\n", stderr);
             bos_getopt_free(&g);
-            bos_getopt_init(&g, "gzip", "acdfklLnNqrtvVS:123456789", longopts, list);
+            bos_getopt_init(&g, "gzip", "acdfhklLnNqrtvVS:123456789", longopts, list);
             g.no_hint = 1;
             in_env = 0;
             continue;
@@ -686,7 +780,7 @@ int gzip_builtin(WORD_LIST *list)
             case 'a': if (!o.quiet) builtin_error("option --ascii ignored on this system"); break;
             case GZ_OPT_SYNCHRONOUS: o.synchronous = 1; break;
             case GZ_OPT_RSYNCABLE: o.rsyncable = 1; break;
-            case BOS_OPT_HELP:
+            case 'h': case BOS_OPT_HELP:
                 puts("Usage: gzip [-cdfklnNqrtv1-9] [-S SUFFIX] [--rsyncable] [FILE...]\nCompress files to .gz, or filter stdin. -d decompresses, -c writes stdout,\n-k keeps input, -f overwrites, -t checks integrity, -n omits name/time,\n-N restores the stored name/time, -l lists sizes, -r recurses, -v reports ratios.\n-L, --license shows license information. --rsyncable makes rsync-friendly output.");
                 bos_getopt_free(&g); goto done;
             case 'L':

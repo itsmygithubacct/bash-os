@@ -313,6 +313,7 @@ csplit_main (WORD_LIST *list)
     cs_pat *pats = calloc ((size_t) (n_pat + 1), sizeof *pats);
     if (!pats) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
     int i = 0;
+    long previous = 0;
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
         cs_pat *cp = &pats[i];
@@ -370,6 +371,25 @@ csplit_main (WORD_LIST *list)
         if (w[0] >= '0' && w[0] <= '9') {
             cp->kind = CS_LINENO;
             cp->lineno = atol (w);
+            if (cp->lineno <= previous) {
+                char *q = bos_quote (w);
+                if (cp->lineno == 0)
+                    builtin_error ("0: line number must be greater than zero");
+                else if (cp->lineno < previous)
+                    builtin_error ("line number %s is smaller than preceding line number, %ld",
+                                   q ? q : w, previous);
+                else
+                    builtin_error ("warning: line number %s is the same as preceding line number",
+                                   q ? q : w);
+                free (q);
+                if (!cp->lineno || cp->lineno < previous) {
+                    for (int j = 0; j < i; j++)
+                        if (pats[j].re_compiled) regfree (&pats[j].re);
+                    free (pats);
+                    return EXECUTION_FAILURE;
+                }
+            }
+            previous = cp->lineno;
             i++;
             continue;
         }
@@ -456,7 +476,8 @@ csplit_main (WORD_LIST *list)
         char *nm = cs_chunk_name (prefix, chunk_idx, digits, sfmt); \
         if (!nm) { err = 1; goto finish; } \
         FILE *cf = fopen (nm, "w"); \
-        if (!cf) { builtin_error ("create %s: %s", nm, strerror (errno)); \
+        if (!cf) { int saved = errno; char *q = bos_quotef (nm); \
+                   builtin_error ("%s: %s", q ? q : nm, strerror (saved)); free (q); \
                    free (nm); err = 1; goto finish; } \
         if (chunk_idx < 1024) created_names[chunk_idx] = nm; else free (nm); \
         long _li; \
@@ -471,19 +492,27 @@ csplit_main (WORD_LIST *list)
        of the input as part of that skip and writes NO trailing chunk. This flag
        suppresses the leftover EMIT_CHUNK below for that case. */
     int skip_ate_remainder = 0;
+    /* The next regexp starts on the line after the previous match, not at
+       the split point. A % skip that lands on its match must not make the
+       following pattern emit an empty piece from that same line. */
+    long next_re = 1;
+    /* A regexp whose split is the last line, or past it, has already passed
+       every later line number. */
+    int regex_at_tail = 0;
 
     for (int pi = 0; pi < n_pat && !err; pi++) {
         cs_pat *cp = &pats[pi];
-        /* Once the input is exhausted (a skip or split reached EOF), GNU stops
+        /* Check the first pattern even on empty input. After a split or
+           skip reaches EOF, GNU stops
            processing: any remaining patterns produce nothing and raise no
            error. */
-        if (cur > nlines)
+        if (pi > 0 && cur > nlines)
             break;
         /* reps = number of times to apply this pattern: 1 + repeat count,
            or "until it stops" for {*} (rep == -1). */
         long reps = (cp->repeat >= 0) ? (cp->repeat + 1) : -1;
         long applied = 0;
-        long search_from = cur;       /* 1-based line to begin a regex scan */
+        long search_from = next_re;   /* 1-based line to begin a regex scan */
         long interval_base = 0;       /* previous CS_LINENO target */
 
         for (;;) {
@@ -504,12 +533,13 @@ csplit_main (WORD_LIST *list)
                    overshoots is a hard error in GNU — it is NOT a graceful
                    stop. The error names the repetition number (= number of
                    repeats attempted, base not counted) when applied > 0. */
-                if (split < cur || split > nlines) {
+                if (regex_at_tail || split < cur || split > nlines) {
                     cs_err_out_of_range (cp->word, applied);
                     err = 1;
                     break;
                 }
                 matched = 1;
+                regex_at_tail = 0;
             } else {
                 /* CS_REGEX / CS_SKIP: scan forward from search_from. */
                 long m = 0;
@@ -536,14 +566,16 @@ csplit_main (WORD_LIST *list)
                     err = 1;
                     break;
                 }
-                /* Next scan starts after this match. */
+                /* Next scan starts after this match, including the next pattern. */
                 search_from = m + 1;
+                next_re = m + 1;
                 split = m + cp->offset;
                 if (split < cur || split > nlines + 1) {
                     cs_err_out_of_range (cp->word, applied);
                     err = 1;
                     break;
                 }
+                regex_at_tail = split >= nlines;
                 matched = 1;
             }
 
@@ -559,6 +591,9 @@ csplit_main (WORD_LIST *list)
                    line of what would be the next chunk) from the output. */
                 cur = suppress ? split + 1 : split;
             }
+            /* A line number's following regexp may still match the split line. */
+            if (cp->kind == CS_LINENO)
+                next_re = cur;
             applied++;
         }
     }

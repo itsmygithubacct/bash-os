@@ -31,8 +31,28 @@ bytes to the shared descriptor position before closing. This lets a later
 shell `read` continue immediately after `head`'s last line or `sed`'s early
 quit. Simply closing a buffered duplicate would lose that data.
 
-Positive line-count `head` and `sed` use unbuffered stdio on nonseekable
-input to avoid consuming a later reader's bytes. Head byte counts use bounded
+Positive line-count `head` avoids consuming a later reader's bytes on
+nonseekable input without reading one byte per system call: on a Linux pipe
+or FIFO it copies the queued bytes with `tee(2)` into a private pipe (a
+stream socket uses `MSG_PEEK`), finds the Nth delimiter in that block, and
+then reads exactly the bytes through it. A terminal or other nonseekable
+input that cannot be peeked uses unbuffered stdio. `sed` peeks the same way
+but removes only the records the script has read, when it needs the next
+block, quits, or runs `r`, `R`, `e` or `s///e` (which may read the same
+pipe), immediately before such a command runs and after its address
+matched (a `$` address peeks again). Each removal must return exactly the
+peeked bytes; if another reader took some of them, sed reports a read error
+(status 4) instead of handing out records twice. Its output for such input
+is buffered and flushed before each peek that may wait, and before the
+start of a record that continues past the block is removed; after a failed
+write or a read error, sed removes complete records only, so the next reader
+starts on a record boundary. SIGPIPE is held
+while the peeked input is open: a write to a closed pipe first removes the
+records already read, then the signal is delivered, so `sed -n p | head -n1`
+ends sed by SIGPIPE as before without leaving read records in its input;
+`e` and `s///e` commands run with the caller's signal mask. If sed is killed
+by any other signal, records it has already read from the current block
+(at most 64 KiB) can remain in the pipe. Head byte counts use bounded
 reads; tail exclusion consumes through EOF. Ownership follows the opened
 operand or duplicated stdin, even when opening a file reuses descriptor zero
 because shell stdin was closed. Closing that file must close descriptor zero;
@@ -105,8 +125,11 @@ The compatibility boundaries are:
   a shared descriptor. A canonical terminal EOF marker followed by already
   queued input is misclassified (the Linux terminal driver offers no
   nonconsuming way to see it); non-Linux kernels are unqualified.
-- Avoiding pipe read-ahead uses byte-at-a-time input syscalls for positive
-  line-count `head` and ordinary `sed` input on pipes and terminals. Head byte
+- Positive line-count `head` and `sed` read pipes, FIFOs and stream sockets
+  in peeked blocks of up to 64 KiB and consume exactly the records they use.
+  Avoiding read-ahead still uses byte-at-a-time input syscalls for `head` on
+  terminals, for `sed` on non-canonical terminals, and for both on other
+  unpeekable input. Head byte
   counts read bounded blocks, and tail exclusion consumes the complete pipe
   using blocks. The historical regular-file benchmark does not measure pipe
   throughput.

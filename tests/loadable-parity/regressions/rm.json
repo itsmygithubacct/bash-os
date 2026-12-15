@@ -14,7 +14,9 @@
     "Bash type/help metadata contract for builtin registration and documentation.",
     "Explicit native -i with finite stdin answers: regular files, EOF refusal, multiple operands, last -f/-i precedence, state reset and tiny recursive trees; no PTY.",
     "Guest pass 5 (G74/G78): GNU long options, abbreviations and diagnostics, and the -c/-v/-d/-I/--reference behaviours of coreutils 9.7.",
-    "Clean-room rewrite (MIT): nested -ri answers and what they leave of enclosing directories, write-protected and unreadable directories, -f/-i ordering, the './-foo' hint, trailing slashes and verbose output order around prompts."
+    "Clean-room rewrite (MIT): nested -ri answers and what they leave of enclosing directories, write-protected and unreadable directories, -f/-i ordering, the './-foo' hint, trailing slashes and verbose output order around prompts.",
+    "--one-file-system skips a directory on another filesystem and leaves its files behind; --preserve-root=all refuses a command-line operand on a different device from its parent; --no-preserve-root removes an ordinary private file.",
+    "Explicit --preserve-root, --preserve-root=all and a later --preserve-root after --no-preserve-root still remove ordinary private files and same-device trees, with verbose output."
   ],
   "exclusions": [
     "Implicit prompting dependent on a controlling terminal, permission denial, immutable files and filesystem races are not qualified by these bounded private-file cases.",
@@ -402,6 +404,56 @@
       "script": "rm nosuch || echo rc=$?; mkdir d; : > d/f; rm d || echo rc=$?; rm -f nosuch; echo done",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "one-file-system-skips-other-device",
+      "kind": "parity",
+      "purpose": "rm -rf --one-file-system removes same-filesystem children of /tmp/rm-cross/parent and a tree that itself lives on /tmp/rm-otherfs, but skips the other-device directory parent/other, matching GNU's diagnostic, status and the files left behind. The script prints those paths because the work-directory snapshot does not include them. It does not remove /.",
+      "requires": [
+        "rm",
+        "mkdir",
+        "stat"
+      ],
+      "script": "pd=$(stat -c %d /tmp/rm-cross/parent) || exit 91\nod=$(stat -c %d /tmp/rm-cross/parent/other) || exit 91\nfd=$(stat -c %d /tmp/rm-otherfs) || exit 91\n[[ $pd != \"$od\" && $pd != \"$fd\" ]] || exit 92\nmkdir -p /tmp/rm-cross/parent/ofs016-same/sub /tmp/rm-cross/parent/other/ofs016-sub /tmp/rm-otherfs/ofs016-tree\nprintf top > /tmp/rm-cross/parent/ofs016-top\nprintf same > /tmp/rm-cross/parent/ofs016-same/sub/f\nprintf kept > /tmp/rm-cross/parent/other/ofs016-kept\nprintf deep > /tmp/rm-cross/parent/other/ofs016-sub/f\nprintf away > /tmp/rm-otherfs/ofs016-tree/f\nset +e\nrm -rf --one-file-system /tmp/rm-cross/parent /tmp/rm-otherfs/ofs016-tree\necho rc=$?\nset -e\nshow(){ if [[ -f $1 ]]; then printf 'file %s %s\\n' \"$1\" \"$(<\"$1\")\"; elif [[ -d $1 ]]; then printf 'dir %s\\n' \"$1\"; else printf 'gone %s\\n' \"$1\"; fi; }\nshow /tmp/rm-cross/parent\nshow /tmp/rm-cross/parent/ofs016-top\nshow /tmp/rm-cross/parent/ofs016-same\nshow /tmp/rm-cross/parent/ofs016-same/sub\nshow /tmp/rm-cross/parent/ofs016-same/sub/f\nshow /tmp/rm-cross/parent/other\nshow /tmp/rm-cross/parent/other/ofs016-kept\nshow /tmp/rm-cross/parent/other/ofs016-sub\nshow /tmp/rm-cross/parent/other/ofs016-sub/f\nshow /tmp/rm-otherfs/ofs016-tree\nshow /tmp/rm-otherfs/ofs016-tree/f\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "preserve-root-all-refuses-other-device",
+      "kind": "parity",
+      "purpose": "rm -rf --preserve-root=all refuses the command-line operand /tmp/rm-cross/parent/other because that mount is on a different device from its parent, leaves the mount and its files in place, and still removes a later ordinary private file. The script prints the mount paths because the work-directory snapshot does not include them. It does not remove /.",
+      "requires": [
+        "rm",
+        "mkdir",
+        "stat"
+      ],
+      "script": "pd=$(stat -c %d /tmp/rm-cross/parent) || exit 91\nod=$(stat -c %d /tmp/rm-cross/parent/other) || exit 91\n[[ $pd != \"$od\" ]] || exit 92\nmkdir -p /tmp/rm-cross/parent/other/pra016-sub\nprintf kept > /tmp/rm-cross/parent/other/pra016-kept\nprintf deep > /tmp/rm-cross/parent/other/pra016-sub/f\nprintf later > pra016-later\nset +e\nrm -rf --preserve-root=all /tmp/rm-cross/parent/other pra016-later\necho rc=$?\nset -e\nshow(){ if [[ -f $1 ]]; then printf 'file %s %s\\n' \"$1\" \"$(<\"$1\")\"; elif [[ -d $1 ]]; then printf 'dir %s\\n' \"$1\"; else printf 'gone %s\\n' \"$1\"; fi; }\nshow /tmp/rm-cross/parent/other\nshow /tmp/rm-cross/parent/other/pra016-kept\nshow /tmp/rm-cross/parent/other/pra016-sub\nshow /tmp/rm-cross/parent/other/pra016-sub/f\nshow pra016-later\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "no-preserve-root-private-file",
+      "kind": "parity",
+      "purpose": "rm --no-preserve-root is accepted and removes an ordinary private file in the work directory. The operand is not /.",
+      "requires": [
+        "rm"
+      ],
+      "script": "printf 'private payload\\n' > npr016-private\nrm --no-preserve-root npr016-private\n[[ ! -e npr016-private ]]\nprintf 'private file removed\\n'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "preserve-root-private-tree",
+      "kind": "parity",
+      "purpose": "Explicit --preserve-root (and --preserve-root=all, and the last of --no-preserve-root/--preserve-root) still removes ordinary private files and same-device directory trees in the work directory, with verbose output and status matching GNU. No operand is /.",
+      "requires": [
+        "rm",
+        "mkdir",
+        "ls"
+      ],
+      "script": "n(){ \"$@\" 2>&1 && echo rc=0 || echo \"rc=$?\"; }\nmkdir -p t1/s t2/s t3\n: > t1/s/f; : > t2/s/f; : > t3/f; printf x > plain\nn rm --preserve-root plain\nn rm -rv --preserve-root t1\nn rm -rv --preserve-root=all t2\nn rm -rv --no-preserve-root --preserve-root t3\nls\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

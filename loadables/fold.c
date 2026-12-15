@@ -37,6 +37,7 @@
 #include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
+#include "gnu-quote.h"
 
 typedef struct { int64_t width; int bflag; int sflag; int cflag; } bf_opts;
 
@@ -131,11 +132,16 @@ bf_parse_width (const char *arg, int64_t *width)
     const char *p = arg;
 
     while (isspace ((unsigned char) *p)) p++;
-    if (*p == '-') return 0;
     errno = 0;
     n = strtoumax (arg, &end, 10);
-    if (errno || end == arg || *end != '\0' || n < 1 || n > (uintmax_t) SIZE_MAX - 9)
+    int invalid = *p == '-' || end == arg || *end != '\0';
+    if (invalid || errno || n < 1 || n > (uintmax_t) SIZE_MAX - 9) {
+        char *quoted = bos_quote (arg);
+        builtin_error ("invalid number of columns: %s%s", quoted ? quoted : arg,
+                       invalid ? "" : ": Numerical result out of range");
+        free (quoted);
         return 0;
+    }
     *width = n > (uintmax_t) INT64_MAX ? INT64_MAX : (int64_t) n;
     return 1;
 }
@@ -365,8 +371,6 @@ fold_builtin (WORD_LIST *list)
                 return EXECUTION_FAILURE;
             }
             if (!bf_parse_width (p->next->word->word, &o.width)) {
-                builtin_error ("invalid width: %s", p->next->word->word);
-                builtin_usage ();
                 free (files.v);
                 return EXECUTION_FAILURE;
             }
@@ -375,8 +379,6 @@ fold_builtin (WORD_LIST *list)
         }
         if (strncmp (w, "--width=", 8) == 0) {
             if (!bf_parse_width (w + 8, &o.width)) {
-                builtin_error ("invalid width: %s", w + 8);
-                builtin_usage ();
                 free (files.v);
                 return EXECUTION_FAILURE;
             }
@@ -397,8 +399,6 @@ fold_builtin (WORD_LIST *list)
         /* -NN shorthand for -w NN (POSIX historical). */
         if (w[0] == '-' && w[1] >= '0' && w[1] <= '9') {
             if (!bf_parse_width (w + 1, &o.width)) {
-                builtin_error ("invalid width: %s", w);
-                builtin_usage ();
                 free (files.v);
                 return EXECUTION_FAILURE;
             }
@@ -419,8 +419,6 @@ fold_builtin (WORD_LIST *list)
                 case '0': case '1': case '2': case '3': case '4':
                 case '5': case '6': case '7': case '8': case '9':
                     if (!bf_parse_width (w + i, &o.width)) {
-                        builtin_error ("invalid width: %s", w + i);
-                        builtin_usage ();
                         free (files.v);
                         return EXECUTION_FAILURE;
                     }
@@ -429,8 +427,6 @@ fold_builtin (WORD_LIST *list)
                 case 'w':
                     if (w[i + 1]) {
                         if (!bf_parse_width (w + i + 1, &o.width)) {
-                            builtin_error ("invalid width: %s", w + i + 1);
-                            builtin_usage ();
                             free (files.v);
                             return EXECUTION_FAILURE;
                         }
@@ -441,8 +437,6 @@ fold_builtin (WORD_LIST *list)
                             return EXECUTION_FAILURE;
                         }
                         if (!bf_parse_width (p->next->word->word, &o.width)) {
-                            builtin_error ("invalid width: %s", p->next->word->word);
-                            builtin_usage ();
                             free (files.v);
                             return EXECUTION_FAILURE;
                         }

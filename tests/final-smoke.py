@@ -215,7 +215,7 @@ def accounts(d):
     before = (d/'shadow').read_bytes()
     d.chmod(0o770)
     run('passwd', 'set-fd', 'fixture', 0, data=b'other-password\n', env=env, rc=1,
-        stderr=b'_: line 1: passwd: cannot lock account directory: Operation not permitted\n')
+        stderr=b'passwd: cannot lock account directory: Operation not permitted\n')
     assert (d/'shadow').read_bytes() == before
     d.chmod(0o700)
     run('passwd', 'verify-fd', 'fixture', 0, data=b'fixture-password\n', env=env)

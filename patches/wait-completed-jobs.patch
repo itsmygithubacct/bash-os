@@ -1,0 +1,19 @@
+--- jobs.c
++++ jobs.c
+@@ -5238,10 +5238,12 @@
+     {
+     /* XXX could use js.j_firstj here */
+       for (i = 0; i < js.j_jobslots; i++)
+-	{
+-	  if (jobs[i] && DEADJOB (i) && (interactive_shell || (find_last_pid (i, 0) != last_asynchronous_pid)))
+-	    jobs[i]->flags |= J_NOTIFIED;
+-	}
++	{
++	  /* A bare wait consumes completed jobs even if they exited before
++	     its first scan. Otherwise wait -n can report the last one again. */
++	  if (jobs[i] && DEADJOB (i))
++	    jobs[i]->flags |= J_NOTIFIED;
++	}
+       UNBLOCK_CHILD (oset);
+       return;
+     }

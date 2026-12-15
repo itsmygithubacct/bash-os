@@ -34,7 +34,6 @@ def expect_live(process, expected):
 with tempfile.TemporaryDirectory() as directory:
     os.chdir(directory)
     Path('first').write_bytes(b'match saved\n')
-    Path('sink').write_bytes(b'')
     for fifo in (False, True):
         writer = None
         if fifo:
@@ -42,7 +41,7 @@ with tempfile.TemporaryDirectory() as directory:
             writer = os.open('input.fifo', os.O_RDWR | os.O_NONBLOCK)
         try:
             for script, fail_output in (('s/match/NEW/g', False), ('s/match/NEW/g;q', True)):
-                with open('sink', 'rb') as sink:
+                with open('/dev/full', 'wb') as sink:
                     process = subprocess.Popen(
                         [binary, '-c', 'sed "$@"', 'check', script,
                          *(['input.fifo'] if fifo else [])],
@@ -55,8 +54,8 @@ with tempfile.TemporaryDirectory() as directory:
                         else:
                             process.stdin.write(b'match live\n')
                         if fail_output:
-                            assert process.wait(timeout=5) != 0
-                            assert b'write error' in process.stderr.read()
+                            assert process.wait(timeout=5) == 4
+                            assert process.stderr.read() == b"sed: couldn't flush stdout: No space left on device\n"
                             checks += 1
                         else:
                             expect_live(process, b'NEW live\n')

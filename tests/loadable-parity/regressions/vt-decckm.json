@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "vt",
+  "reference": "Contract cases derived from the DEC VT100 cursor key mode (DECCKM, DECSET 1), keypad modes (DECKPAM ESC =, DECKPNM ESC >, DECNKM DECSET 66) and RIS reset state as documented in xterm's control sequence reference, reported through the documented vt mode verb. No GNU command implements this in-memory terminal model.",
+  "coverage": [
+    "r96-a2-002: DECCKM and keypad application modes are tracked and reported, so the tmux wrapper encodes cursor keys as SS3 sequences."
+  ],
+  "exclusions": [
+    "Key encoding itself is done by the bashy-box tmux wrapper and is tested there."
+  ],
+  "cases": [
+    {
+      "id": "decckm-set-reset",
+      "kind": "contract",
+      "purpose": "DECSET ?1 (DECCKM) is reported as app-cursor and DECRST ?1 clears it, per the DEC VT100 cursor key mode and xterm ctlseqs; a multiplexer reads this to send ESC O A for Up.",
+      "script": "vt new -h v -W 8 -H 2\nvt feed \"$v\" $'\\e[?1h'\nprintf '%s\\n' \"$(vt mode \"$v\")\"\nvt feed \"$v\" $'\\e[?1l'\nprintf '%s\\n' \"$(vt mode \"$v\")\"\nvt free \"$v\"",
+      "expected_status": 0,
+      "stdout": "app-cursor autowrap\nautowrap\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "deckpam-esc-equals",
+      "kind": "contract",
+      "purpose": "ESC = (DECKPAM) and ESC > (DECKPNM) set and clear application keypad mode, and DECSET/DECRST ?66 (DECNKM) do the same, per xterm ctlseqs.",
+      "script": "vt new -h v -W 8 -H 2\nvt feed \"$v\" $'\\e='\nprintf '%s\\n' \"$(vt mode \"$v\")\"\nvt feed \"$v\" $'\\e>'\nprintf '%s\\n' \"$(vt mode \"$v\")\"\nvt feed \"$v\" $'\\e[?66h'\nprintf '%s\\n' \"$(vt mode \"$v\")\"\nvt feed \"$v\" $'\\e[?66l'\nprintf '%s\\n' \"$(vt mode \"$v\")\"\nvt free \"$v\"",
+      "expected_status": 0,
+      "stdout": "app-keypad autowrap\nautowrap\napp-keypad autowrap\nautowrap\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "decckm-split-feed-clone-ris",
+      "kind": "contract",
+      "purpose": "The mode survives a sequence split across two feeds and is copied by clone (an attached client's view), and RIS (ESC c) returns both key modes to normal, per the VT100 reset state.",
+      "script": "vt new -h v -W 8 -H 2\nvt feed \"$v\" $'\\e[?1'\nvt feed \"$v\" $'h\\e='\nvt clone \"$v\" -h w\nprintf '%s\\n' \"$(vt mode \"$w\")\"\nvt feed \"$v\" $'\\ec'\nprintf '%s\\n' \"$(vt mode \"$v\")\"\nvt free \"$w\"\nvt free \"$v\"",
+      "expected_status": 0,
+      "stdout": "app-cursor app-keypad autowrap\nautowrap\n",
+      "stderr": "empty"
+    }
+  ]
+}

@@ -21,6 +21,17 @@
   ],
   "cases": [
     {
+      "id": "zone-modifiers",
+      "kind": "parity",
+      "purpose": "Render E and O zone modifiers with padding, colon forms and nonzero offsets.",
+      "requires": [
+        "date"
+      ],
+      "script": "fmt='+%Ez|%Oz|%E:z|%E::z|%E:::z|%_Ez|%-Oz|%8Ez|%8E::z|%_8Oz|%O:z|%_E:z|%Ey|%OH|%Ea'\ndate -u -d @0 \"$fmt\"\nTZ=XXX-5:30 date -d @0 \"$fmt\"\nTZ=XXX4 date -d @0 \"$fmt\"\ndate -u -d @0 +%260Ez",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
       "id": "epoch_iso_zone_parse",
       "kind": "parity",
       "purpose": "Compare the default output format, signed epoch seconds, Z timestamps, and an explicit +05:30 offset after UTC conversion.",
@@ -351,6 +362,264 @@
       "script": "export TZ=UTC0\ndate -d @86400 '+%Q'\ndate -d @86400 '+a%Qb'\ndate -d @86400 '+%Y-%m-%d %Q'\ndate -d @86400 '+100%'\ndate -d @86400 '+%!'\ndate -d @86400 '+[%J]'\ndate -d @86400 '+%E'\ndate -d @86400 '+%+'\ndate -d @86400 '+%10N'\ndate -d @86400 '+%Y-%m-%d'\ndate -d @86400 '+%%'\ndate -d @86400 '+%-5d|%05e'\ndate -d @86400 '+%9N'\ndate -d @86400 '+%EY'\ndate -d @86400 '+%EC'\ndate -d @86400 '+%Od'\ndate -d @86400 '+%OY'\ndate -d @86400 '+%10Q'\ndate -d @86400 '+%5Q'\ndate -d @86400 '+%_10Q'\ndate -d @86400 '+%010Q'\ndate -d @86400 '+%-10Q'\ndate -d @86400 '+%-10N'\ndate -d @86400 '+%_10N'\ndate -d @86400 '+%010N'\ndate -d @86400.123456789 '+%10N'\ndate -d @86400.123456789 '+%3N'",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r87-a1-009-dst-gap-relative",
+      "kind": "parity",
+      "purpose": "A relative day that lands in a spring-forward gap moves forward by the skipped time. A noon control and the fall-back hour stay put.",
+      "requires": ["date"],
+      "script": "export LC_ALL=C TZ=America/New_York\ndate -d '2026-03-07 12:00 tomorrow' '+%F %T %Z %s'\ndate -d '2026-03-07 02:30 tomorrow' '+%F %T %Z %s'\ndate -d '2026-03-07 02:30 1 day' '+%F %T %Z %s'\ndate -d '2026-03-07 02:30 next day' '+%F %T %Z %s'\nTZ=Europe/Berlin date -d '2026-03-28 02:30 1 day' '+%F %T %Z'\nTZ=America/New_York date -d '2026-10-31 01:30 1 day' '+%F %T %Z %s'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r87-a1-010-plus-flag",
+      "kind": "parity",
+      "purpose": "The + flag zero-pads and signs a year wider than its default. Zero and space flags, and a bare %+, stay as they were.",
+      "requires": ["date"],
+      "script": "export LC_ALL=C TZ=UTC\ndate -d 2026-01-04 '+%04Y|%_6Y'\ndate -d 2026-01-04 '+%+4Y'\ndate -d 2026-01-04 '+%+6Y'\ndate -d 2026-01-04 '+%+C'\ndate -d 2026-01-04 '+%+Y'\ndate -d 2026-01-04 '+%+'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r91-a3-002-ordinal-multipliers",
+      "kind": "parity",
+      "purpose": "The ordinal words first, third ... twelfth multiply a relative item, before or after the absolute date; second stays a time unit.",
+      "requires": ["date"],
+      "script": "export LC_ALL=C TZ=UTC\nfor i in 'first day' 'third day' 'third week' 'fifth month' 'eleventh minute' 'twelfth hour' 'third day ago' 'second day'; do date -d \"2024-01-10 12:00:00 $i\" '+%F %T'; done\ndate -d 'third day 2024-01-10 12:00:00' '+%F %T'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r99-a1-001-ordinal-day-with-date",
+      "kind": "parity",
+      "purpose": "An ordinal day of the week next to an explicit calendar date is ignored with its ordinal (no weeks added, the number is not an hour); the time of day and other relative items still apply.",
+      "requires": [
+        "date"
+      ],
+      "script": "export LC_ALL=C TZ=UTC\nfor i in '2026-12-08 third friday' '2026-12-08 3 friday' '2026-12-08 fourth fri' '2026-12-08 2 friday' '2026-12-08 13 friday' 'third friday 2026-12-08' '3 friday 2026-12-08' 'Dec 8 2026 third friday' '2026-12-08 10:00 third friday' '2026-12-08 10:00 +0100 third friday' '2026-12-08 third friday +1 day' '2026-12-08 third friday 2 days ago'; do date -d \"$i\" '+%F %T'; done\ndate -d 'third friday ago' 2>/dev/null || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r99-a1-001-day-then-number",
+      "kind": "parity",
+      "purpose": "A number after a day name is the time of day on that day, not the day's ordinal (\"friday 3\" is 03:00 on Friday); an ordinal past the calendar is an invalid date.",
+      "requires": [
+        "date"
+      ],
+      "script": "export LC_ALL=C TZ=UTC\nfor i in 'friday 3' 'sunday 12' 'fri 9' 'friday 1030' 'friday 2026' 'friday, 3' 'friday 3 +1 day' 'friday 3 pm' '2026-12-08 friday 3' 'friday 2026-12-08 3'; do date -d \"$i\" '+%F %T'; done\nfor i in '400000000 friday' '999999999999 friday' 'friday third'; do date -d \"$i\" 2>/dev/null || echo rc=$?; done",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r99-a1-001-unit-then-number",
+      "kind": "parity",
+      "purpose": "A number after a relative unit is the time of day, and the unit alone is one of it (\"week 3\" is a week on at 03:00, not three weeks); \"ago\" does not move past a number to an earlier unit.",
+      "requires": [
+        "date"
+      ],
+      "script": "export LC_ALL=C TZ=UTC\nfor i in 'week 3' 'weeks 3' 'day 5' 'month 2' 'year 10' 'fortnight 3' 'week 1030' 'week 3 pm' 'week 3 +1 day' 'day 5 week 2' 'hour 4' 'minute 7' '2026-12-08 day 3' 'day 2026-12-08 3'; do date -d \"$i\" '+%F %T'; done\nfor i in 'week 25' 'week third' 'week 3 ago'; do date -d \"$i\" 2>/dev/null || echo rc=$?; done",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r99-a1-003-multiple-output-formats",
+      "kind": "parity",
+      "purpose": "Two output formats (-R, -I, --rfc-3339, +FORMAT, or one of them twice) are refused with status 1; two operands stay an extra operand.",
+      "requires": [
+        "date"
+      ],
+      "script": "export LC_ALL=C TZ=UTC\nfor a in '-R +%s' '+%s -R' '-I -R' '-R -I' '--rfc-3339=date -R' '-R -R' '-Idate -Iseconds' '-RI' '-R -- +%s'; do date -d 2026-12-08 $a 2>&1 || echo \"rc=$?\"; done\ndate -d 2026-12-08 -R +%s +%F 2>/dev/null || echo \"rc=$?\"\ndate -d 2026-12-08 -Ru",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r99-a1-002-debug-trace",
+      "kind": "parity",
+      "purpose": "date --debug notes on stderr how a date string was read: date, time, day, relative and zone items, start values, adjustments, final times and the output format; stdout is unchanged.",
+      "requires": [
+        "date"
+      ],
+      "script": "export LC_ALL=C TZ=UTC\nfor s in '2026-12-08 10:00' '2026-12-08 third friday' '2026-12-08 +2 days 3 hours' '2026-12-08 -2 months' '2026-12-08 10:00 EDT' '2026-12-08T10:00:00+05:30' '12/08/2026' 'Dec 8 2026 10:00:00' 'Tue, 08 Dec 2026 10:00:00 +0000' '20261208 1030' '2026-12-08 10pm' '@-1.5'; do date --debug -d \"$s\" '+%F %T'; done\ndate --debug -u -d 2026-12-08 -R\ndate --debug -d 2026-12-08 -Iseconds\ndate --debug -d 'garbage xx' || echo \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r106-locale-quote",
+      "kind": "parity",
+      "purpose": "Invalid date operands and batch lines use locale quotation marks.",
+      "script": "for loc in C C.UTF-8; do\n  export LC_ALL=$loc\n  date -d 2026-02-29 || echo rc=$?\n  printf 'bad date\\n' | date -f - || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r109-unknown-zone",
+      "kind": "parity",
+      "purpose": "Keep the leading abbreviation of an unknown TZ while respecting -u and installed UTC aliases.",
+      "script": "for z in Foo Nope/Zone Etc/UTC; do\n  TZ=$z date -d @0 '+%F %T %Z %z %^Z %#Z'\n  TZ=$z date -u -d @0 '+%Z'\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r110-epoch-width",
+      "kind": "parity",
+      "purpose": "Check default zero padding, sign, wide fields and the final padding flag on epoch seconds.",
+      "script": "export LC_ALL=C\ndate -u -d @86400 '+%10s|%12s|%40s'\ndate -u -d @-1 '+%10s|%_10s|%010s|%-10s|%+10s|%-_10s|%_010s|%0-10s'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r114-numeric-zone-range",
+      "kind": "parity",
+      "purpose": "Enforce the 24-hour boundary on signed numeric offsets after a time.",
+      "script": "export LC_ALL=C TZ=UTC\nfor zone in '+36' '-25' '+2401' '+24:01' '-99:00' '+36 hours' '+2400' '-24:00' '+2360' '+3 hours'; do\n  date -d \"2026-12-14 12:00 $zone\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r115-spaced-zone",
+      "kind": "parity",
+      "purpose": "Parse whitespace after a numeric offset sign before applying a relative unit.",
+      "script": "export LC_ALL=C TZ=UTC\nfor zone in '+1' '+ 1' '+ 2 hours' '- 1 hour' '+ 1 day' '- 05:30' '+ 25'; do\n  date -d \"2026-03-08 10:00 $zone\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r116-named-zone-space",
+      "kind": "parity",
+      "purpose": "Allow a space between the sign and offset after an explicit zone name.",
+      "script": "export LC_ALL=C TZ=UTC\nfor z in 'UTC+ 3' 'UTC- 3' 'UTC + 3' 'GMT+ 0130' 'EST+ 1' 'UTC + 3 days'; do\n  date -d \"2024-01-01 00:00 $z\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r117-numeric-and-letter-zones",
+      "kind": "parity",
+      "purpose": "Check flexible numeric widths and letter zones on either side of UTC.",
+      "script": "export LC_ALL=C TZ=UTC\nfor z in '+5:3' '+00530' '+00001' '+00025 hours' 'A' 'I' 'K' 'M' 'N' 'Y' 'Z';do\n date -u -d \"2026-01-02 12:00 $z\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r118-a3-001-time-and-zone-width",
+      "kind": "parity",
+      "purpose": "Pad %S, %T and %Z to an explicit width, with the padding and case flags.",
+      "script": "export LC_ALL=C TZ=EST5EDT,M3.2.0,M11.1.0\ndate -d @1772953205 '+%3S|%_5S|%-5S|%12T|%012T|%-12T|%10Z|%010Z|%-10Z|%#10Z|%3H'\ndate -u -d @1772953205 '+%10Z|%#10Z|%S|%T|%Z'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r118-a3-002-zone-dst",
+      "kind": "parity",
+      "purpose": "DST after a standard zone name adds an hour, also before relative items; a daylight zone name does not take it.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor z in 'CET DST' 'EST dst' 'CET DST +1 day' 'CET DST 1 month' 'CEST DST' 'DST'; do\n  date -d \"2026-06-01 00:30 $z\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r118-a3-003-long-day",
+      "kind": "parity",
+      "purpose": "A day number with extra digits is invalid, not split into a day and an hour.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor s in '2026-03-210 01:30' '2026-03-210' '2026-03-2101:30' '2026-03-21 01:30' '2026-03-21 01'; do\n  date -d \"$s\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r118-a3-004-two-digit-year",
+      "kind": "parity",
+      "purpose": "YY-MM-DD years are 1969-2068, with or without a time; a four-digit 0026 stays year 26.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor s in 26-3-1 70-1-1 69-01-01 68-12-31 '26-03-01 10:20' 26-03-01T10:20:30Z '26-03-01 +1 day' 0026-03-01; do\n  date -d \"$s\" '+%s'\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r118-a3-005-fractional-seconds",
+      "kind": "parity",
+      "purpose": "Relative seconds take a fraction with either sign, with ago and before or after the date; other units do not.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor r in '1.5 sec' '+1.5 seconds' '-1.25 seconds' '-0.5 sec' '1.5 seconds ago' '-1.25 seconds ago' 'UTC -1.25 seconds' '1.5 sec 0.75 sec' '-1.0000000001 sec' '1.5 minutes' '1.5 days'; do\n  date -d \"2026-03-08 00:00 $r\" '+%F %T.%N' || echo rc=$?\ndone\ndate -d '1.5 seconds ago 2026-03-08 00:00' '+%F %T.%N'\ndate -d '2026-03-08 00:00:00.75 1.5 sec' '+%F %T.%N'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r118-a3-007-malformed-times",
+      "kind": "parity",
+      "purpose": "Reject a trailing T, T with a bare hour and a second time of day; keep complete T times and one clock after relative items.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor s in '2026-03-08T' '2026-03-08T12' '2026-03-08 03:04 04:05' '2026-03-08 03:04 tomorrow 04:05' '2026-03-08 03:04 +0100 04:05' '2026-03-08T12:00' '2026-03-08T12+01' '2026-03-08T12:00Z' '2026-03-08 +1 day 12:00' '2026-03-08 tomorrow 04:05'; do\n  date -d \"$s\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r119-a3-002-one-digit-year",
+      "kind": "parity",
+      "purpose": "A one-digit year in a textual or slash date is literal; only two-digit years get a century.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor s in '1 Jan 5' 'Jan 1, 5' '1-Jan-5' 'Jan-1-5' '1/1/5' '1 Jan 0' '1 Jan 5 10:20' '1 Jan 5 1 day' '1 Jan 05' '1/1/05' '1 Jan 68' '1/1/69'; do\n  date -d \"$s\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r119-a3-003-full-date-flags",
+      "kind": "parity",
+      "purpose": "The -, _, 0 and + flags and the width of %F apply to its year.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor d in 2026-01-01 0999-01-01 @327000000000; do\n  date -d \"$d\" '+%_12F|%-12F|%+12F|%012F|%12F|%-F|%_F|%+F|%0F|%+10F|%+11F|%5F'\ndone\ndate -d 2026-01-01 +%F\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r119-a3-004-local-zone-season",
+      "kind": "parity",
+      "purpose": "A local zone abbreviation that contradicts the DST state of the date is invalid, also beside relative items; the matching one, either one in the autumn fold, and a foreign one are accepted.",
+      "script": "export LC_ALL=C\nwhile IFS='|' read -r z s; do\n  TZ=$z date -d \"$s\" +%s || echo rc=$?\ndone <<'X'\nAmerica/New_York|2026-07-01 09:00 EST\nAmerica/New_York|2026-01-01 09:00 EDT\nEurope/London|2026-01-01 09:00 BST\nEurope/Berlin|2026-07-01 09:00 CET\nAmerica/New_York|2026-07-01 09:00 1 day EST\nAmerica/New_York|2026-07-01 09:00 EST 1 day\nAmerica/New_York|2026-07-01 09:00 EDT\nAmerica/New_York|2026-01-01 09:00 EST\nAmerica/New_York|2026-07-01 09:00 1 day EDT\nAmerica/New_York|2026-07-01 09:00 EDT 6 months\nAmerica/New_York|2026-11-01 01:30 EDT\nAmerica/New_York|2026-11-01 01:30 EST\nAmerica/New_York|2026-07-01 09:00 PST\nEurope/London|2026-07-01 09:00 GMT\nUTC|2026-07-01 09:00 EST\nX\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
     }
   ]
 }

@@ -42,6 +42,13 @@
  *                  populated with the failing step + errno). Caller
  *                  MUST NOT continue with a -1 — re-exec, _exit, or
  *                  abort. This helper does not exec.
+ *   bc_set_ids(want_ruid, ruid, want_euid, euid, want_rgid, rgid,
+ *              want_egid, egid, gids, n_gids, err, errsz)
+ *                — util-linux setpriv style: numeric ids only, no
+ *                  root check (the kernel enforces), setgroups when
+ *                  n_gids >= 0, then setresgid(r, e, e), then
+ *                  setresuid(r, e, e), then verify. -1 means the
+ *                  caller MUST NOT continue or exec.
  *   bc_no_new_privs(err, errsz)
  *                — prctl(PR_SET_NO_NEW_PRIVS, 1). 0 on success,
  *                  -1 on EPERM/ENOSYS.
@@ -378,6 +385,64 @@ bc_privdrop_to_user (uid_t uid, gid_t gid,
                            "verify: ids did not stick (uid r=%lu e=%lu s=%lu, gid r=%lu e=%lu s=%lu)",
                            (unsigned long) ru, (unsigned long) eu, (unsigned long) su,
                            (unsigned long) rg, (unsigned long) eg, (unsigned long) sg);
+        errno = EPERM;
+        return -1;
+    }
+    return 0;
+}
+
+/* Set explicit numeric ids the way util-linux setpriv does, without
+ * consulting the account database and without requiring root: the kernel
+ * decides which transitions the caller may make. `want_*` selects which ids
+ * change; an unselected id keeps its current value. The saved id follows the
+ * new effective id. Order: setgroups (when n_groups >= 0; 0 clears the set),
+ * setresgid, setresuid, then a getresuid/getresgid verify. Returns -1 with
+ * err set to the failing step on any error; the caller must not continue
+ * (or exec) after a -1 because the identity may be partially changed. */
+static inline int
+bc_set_ids (int want_ruid, uid_t ruid, int want_euid, uid_t euid,
+            int want_rgid, gid_t rgid, int want_egid, gid_t egid,
+            const gid_t *groups, int n_groups,
+            char *err, size_t errsz)
+{
+    if (err && errsz) err[0] = '\0';
+    uid_t ru, eu, su;
+    gid_t rg, eg, sg;
+    if (getresuid (&ru, &eu, &su) < 0 || getresgid (&rg, &eg, &sg) < 0) {
+        if (err) snprintf (err, errsz, "getresuid failed: %s", strerror (errno));
+        return -1;
+    }
+    if (want_ruid) ru = ruid;
+    if (want_euid) eu = euid;
+    if (want_rgid) rg = rgid;
+    if (want_egid) eg = egid;
+    if (n_groups >= 0) {
+        const gid_t none = 0;
+        if (setgroups ((size_t) n_groups, n_groups ? groups : &none) < 0) {
+            if (err) snprintf (err, errsz, "setgroups failed: %s", strerror (errno));
+            return -1;
+        }
+    }
+    if ((want_rgid || want_egid) && setresgid (rg, eg, eg) < 0) {
+        if (err) snprintf (err, errsz, "setresgid failed: %s", strerror (errno));
+        return -1;
+    }
+    if ((want_ruid || want_euid) && setresuid (ru, eu, eu) < 0) {
+        if (err) snprintf (err, errsz, "setresuid failed: %s", strerror (errno));
+        return -1;
+    }
+    uid_t vru, veu, vsu;
+    gid_t vrg, veg, vsg;
+    if (getresuid (&vru, &veu, &vsu) < 0 || getresgid (&vrg, &veg, &vsg) < 0) {
+        if (err) snprintf (err, errsz, "getresuid failed: %s", strerror (errno));
+        return -1;
+    }
+    if (((want_ruid || want_euid) && (vru != ru || veu != eu || vsu != eu)) ||
+        ((want_rgid || want_egid) && (vrg != rg || veg != eg || vsg != eg))) {
+        if (err) snprintf (err, errsz,
+                           "ids did not stick (uid r=%lu e=%lu s=%lu, gid r=%lu e=%lu s=%lu)",
+                           (unsigned long) vru, (unsigned long) veu, (unsigned long) vsu,
+                           (unsigned long) vrg, (unsigned long) veg, (unsigned long) vsg);
         errno = EPERM;
         return -1;
     }

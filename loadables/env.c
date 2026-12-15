@@ -779,7 +779,7 @@ env_builtin (WORD_LIST *list)
         }
         /* NAME=VALUE? */
         const char *eq = strchr (w, '=');
-        if (eq && eq != w) {
+        if (eq) {
             if (n_set >= (int) (sizeof setv / sizeof setv[0])) {
                 builtin_error ("too many NAME=VALUE entries");
                 return BASHENV_USAGE_ERR;
@@ -907,7 +907,7 @@ env_builtin (WORD_LIST *list)
                 continue;
             }
             const char *eq = strchr (w, '=');
-            if (eq && eq != w) {
+            if (eq) {
                 if (n_set >= (int) (sizeof setv / sizeof setv[0])) {
                     builtin_error ("too many NAME=VALUE entries");
                     bashenv_free_split (split_argv, split_argc);
@@ -945,16 +945,17 @@ env_builtin (WORD_LIST *list)
     /* Standalone env was given this process's environment in order. The
        shell's export table is hashed, so put the inherited entries back
        before -u and NAME=VALUE are applied. -i does not use them. */
-    if (!clean && environ && bashos_shim_runs ("env"))
-        bashos_restore_initial_env_order (environ);
+    char **ordered = !clean && bashos_shim_runs ("env")
+                   ? bashos_restore_initial_env_order (environ) : NULL;
+    char **entries = ordered ? ordered : environ;
 
     /* Build the new envp. */
     int oldn = 0;
-    if (!clean && environ) {
-        while (environ[oldn]) oldn++;
+    if (!clean && entries) {
+        while (entries[oldn]) oldn++;
     }
     char **envp = calloc ((size_t) (oldn + n_set + 1), sizeof *envp);
-    if (!envp) { builtin_error ("calloc: %s", strerror (errno)); return EXECUTION_FAILURE; }
+    if (!envp) { free (ordered); builtin_error ("calloc: %s", strerror (errno)); return EXECUTION_FAILURE; }
     int en = 0;
     if (clean && debug)
         fprintf (stderr, "cleaning environ\n");
@@ -964,7 +965,7 @@ env_builtin (WORD_LIST *list)
                 fprintf (stderr, "unset:    %s\n", unsetv[j]);
         }
         for (int i = 0; i < oldn; i++) {
-            const char *e = environ[i];
+            const char *e = entries[i];
             const char *eq = strchr (e, '=');
             if (!eq) continue;
             size_t nlen = (size_t) (eq - e);
@@ -975,16 +976,10 @@ env_builtin (WORD_LIST *list)
                 }
             }
             if (skip) continue;
-            for (int j = 0; j < n_set; j++) {
-                const char *seq = strchr (setv[j], '=');
-                if (seq && (size_t) (seq - setv[j]) == nlen && !memcmp (setv[j], e, nlen)) {
-                    skip = 1; break;
-                }
-            }
-            if (skip) continue;
             envp[en++] = (char *) e;
         }
     }
+    free (ordered);
     for (int j = 0; j < n_set; j++) {
         if (debug)
             fprintf (stderr, "setenv:   %s\n", setv[j]);
@@ -1065,6 +1060,7 @@ env_builtin (WORD_LIST *list)
         free (argv);
         bashenv_free_split (split_argv, split_argc);
         builtin_error ("cannot specify --null (-0) with command");
+        bos_shim_try_help ("env");
         return BASHENV_USAGE_ERR;
     }
 
@@ -1111,7 +1107,7 @@ env_builtin (WORD_LIST *list)
                 fprintf (stderr, "chdir:    %s\n", newdir);
             if (chdir (newdir) < 0) {
                 int e = errno;
-                char *q = bos_quote (newdir);
+                char *q = bos_quoteaf (newdir);
                 fprintf (stderr, "env: cannot change directory to %s: %s\n", q ? q : newdir, strerror (e));
                 free (q);
                 _exit (125);

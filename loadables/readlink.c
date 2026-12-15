@@ -262,6 +262,9 @@ static int
 brl_resolve_f (const char *path, char *out, size_t outsz)
 {
     if (realpath (path, out) != NULL) return 0;
+    /* Only a missing leaf is allowed. In particular, preserve ENOTDIR
+       for a regular file followed by a slash before stripping slashes. */
+    if (errno != ENOENT) return -1;
     return brl_resolve_canonical (path, out, outsz, 1);
 }
 
@@ -372,6 +375,11 @@ readlink_builtin (WORD_LIST *list)
         return EXECUTION_FAILURE;
     }
 
+    if (!newline && nop > 1) {
+        builtin_error ("ignoring --no-newline with multiple arguments");
+        newline = 1;
+    }
+
     char delim = zero ? '\0' : '\n';
     int rc = EXECUTION_SUCCESS;
     char out[PATH_MAX];
@@ -408,7 +416,7 @@ char *readlink_doc[] = {
     "        Canonicalize lexically; no existence requirements.",
     "    Multiple PATH operands are processed in turn (rc=1 if any fails).",
     "    -n, --no-newline",
-    "        Omit the trailing delimiter.",
+    "        Omit the trailing delimiter for a single operand.",
     "    -z, --zero",
     "        Terminate each output line with NUL instead of newline.",
     "    -f, --canonicalize",
