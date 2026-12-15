@@ -2294,35 +2294,38 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
    stack is pushed on directory entry and popped on exit so siblings
    don't pollute each other's history. */
 typedef struct {
-    int     used, cap;
-    dev_t  *dev;
-    ino_t  *ino;
+    dev_t dev;
+    ino_t ino;
+    const char *path; /* borrowed from bf_walk until that frame pops */
+} bf_ancestor;
+
+typedef struct {
+    int used, cap;
+    bf_ancestor *entries;
 } bf_seen;
 
-static int
-bf_chain_contains (const bf_seen *s, const struct stat *st)
+static const char *
+bf_chain_path (const bf_seen *s, const struct stat *st)
 {
-    for (int i = 0; i < s->used; i++)
-        if (s->dev[i] == st->st_dev && s->ino[i] == st->st_ino) return 1;
-    return 0;
+    for (int i = 0; i < s->used; i++) {
+        const bf_ancestor *a = &s->entries[i];
+        if (a->dev == st->st_dev && a->ino == st->st_ino) return a->path;
+    }
+    return NULL;
 }
 
 static int
-bf_chain_push (bf_seen *s, const struct stat *st)
+bf_chain_push (bf_seen *s, const struct stat *st, const char *path)
 {
     if (s->used == s->cap)
     {
         int nc = s->cap ? s->cap * 2 : 16;
-        dev_t *nd = realloc (s->dev, nc * sizeof *nd);
-        if (!nd) return 0;
-        s->dev = nd;  /* commit first realloc before attempting second */
-        ino_t *ni = realloc (s->ino, nc * sizeof *ni);
-        if (!ni) return 0;  /* dev grew but ino didn't; cap unchanged so used<cap remains false */
-        s->ino = ni; s->cap = nc;
+        bf_ancestor *entries = realloc (s->entries, nc * sizeof *entries);
+        if (!entries) return 0;
+        s->entries = entries;
+        s->cap = nc;
     }
-    s->dev[s->used] = st->st_dev;
-    s->ino[s->used] = st->st_ino;
-    s->used++;
+    s->entries[s->used++] = (bf_ancestor) { st->st_dev, st->st_ino, path };
     return 1;
 }
 
@@ -2426,12 +2429,18 @@ bf_walk (const char *path, const struct dirent *de, int depth, bf_ctx *ctx, bf_s
     int pushed = 0;
     if (is_dir && ctx->follow == BF_FOLLOW_ALL)
     {
-        if (bf_chain_contains (seen, &st)) {
-            builtin_warning ("%s: filesystem loop detected", path);
+        const char *ancestor = bf_chain_path (seen, &st);
+        if (ancestor) {
+            char *q = bos_quote (path);
+            char *parent = bos_quote (ancestor);
+            builtin_error ("File system loop detected; %s is part of the same file system loop as %s.",
+                           q ? q : path, parent ? parent : ancestor);
+            free (q);
+            free (parent);
             ctx->exit_status = 1;
             return;
         }
-        pushed = bf_chain_push (seen, &st);
+        pushed = bf_chain_push (seen, &st, path);
         if (!pushed) {
             builtin_error ("%s: cannot allocate directory traversal state", path);
             ctx->exit_status = 1;
@@ -2739,8 +2748,7 @@ find_builtin (WORD_LIST *list)
     bf_ok_release (&ctx);
 
     bf_free (ctx.root);
-    free (seen.dev);
-    free (seen.ino);
+    free (seen.entries);
     free (argv);
     /* GNU find names standard output, then says "write error". The
        reason is the failed flush's, or what an earlier failed write left. */

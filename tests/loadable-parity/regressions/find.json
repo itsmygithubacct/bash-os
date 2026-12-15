@@ -810,6 +810,21 @@
       "script": "export TZ=UTC0\ntouch -d '1998-01-01' old; touch -d '2024-12-31' previous; touch -d '2025-03-02' current\nfor t in 03/01/25 1/1/25 25-03-01 99-03-01 '03/01/25 12:00' 03/01/2025 2025-03-01 2025/3/1; do\n  echo \"[$t]\"; find old previous current -newermt \"$t\" || echo rc=$?\ndone",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r132-loop-ancestor",
+      "kind": "parity",
+      "purpose": "Report both ends of a loop and still visit sibling aliases independently.",
+      "requires": [
+        "find",
+        "mkdir",
+        "ln",
+        "rm",
+        "sort"
+      ],
+      "script": "mkdir -p 'lib/my album/sub'\nln -s .. 'lib/my album/sub/up'\nfor locale in C C.UTF-8; do\n  LC_ALL=$locale find -L lib -type f || echo \"$?\"\ndone\nrm 'lib/my album/sub/up'\nln -s 'my album' lib/alias\n: > 'lib/my album/file'\nfind -L lib -type f | sort\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
