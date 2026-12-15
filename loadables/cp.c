@@ -418,7 +418,8 @@ static void
 cp_seen_add (cp_ctx *c, const struct stat *src, const char *dst)
 {
     struct stat st;
-    int follow = S_ISREG (src->st_mode);
+    /* Under -s the copy is the symbolic link itself. */
+    int follow = S_ISREG (src->st_mode) && !c->sym_link;
     if ((follow ? stat (dst, &st) : lstat (dst, &st)) < 0)
         return;
     cp_seen *e = malloc (sizeof *e);
@@ -1148,7 +1149,7 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
     }
 
     /* Links between sources (-d, -a, --preserve=links). */
-    int track = c->p_links && !c->hard_link && !c->sym_link
+    int track = c->p_links && !c->hard_link
                 && (ss.st_nlink > 1 || c->deref == CP_DEREF_ALWAYS || c->deref == CP_DEREF_ARGS);
     cp_seen *earlier = track ? cp_seen_find (c, &ss) : NULL;
 
@@ -1237,7 +1238,7 @@ cp_copy (cp_ctx *c, const char *src, const char *dst, int top)
 
     int rc;
     if (earlier) {
-        if (exists && !c->remove_dest && cp_remove (c, dst) < 0)
+        if (exists && cp_remove (c, dst) < 0)
             return -1;
         rc = cp_link (c, src, dst, 0, earlier->follow, 0, earlier->dst);
     } else switch (as) {

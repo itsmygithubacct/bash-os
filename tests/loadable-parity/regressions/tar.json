@@ -785,6 +785,31 @@
       "script": "/usr/bin/mkdir -p s/c; echo x > s/c/f; echo y > s/g; : > s/c/TAG\nt() { echo \"== $*\"; tar --exclude-tag-all=TAG \"$@\" -cf /tmp/x.tar s > /tmp/o 2> /tmp/e; /usr/bin/sort /tmp/o; /usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; tar -tf /tmp/x.tar | /usr/bin/sort; }\nt -v\nt\nt -v --warning=no-cachedir\nt -v --exclude=c\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r119-create-long-listing-hard-link",
+      "kind": "parity",
+      "purpose": "tar -cvv shows a file already stored under another name as a hard link (type h, size 0, \"link to NAME\"), and as a regular file with --hard-dereference.",
+      "requires": [
+        "tar",
+        "touch",
+        "ln"
+      ],
+      "script": "echo a > a; /usr/bin/ln a b; /usr/bin/ln a $'c\\nd'; /usr/bin/touch -d @86400 a\ntar -cvvf /tmp/x.tar a b $'c\\nd'\ntar --hard-dereference -cvvf /tmp/y.tar a b\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r119-missing-member-escaped",
+      "kind": "parity",
+      "purpose": "\"Not found in archive\" writes the member operand escaped (newline, and ':' before the message), so the report stays on one line; on -t and on --delete.",
+      "requires": [
+        "tar",
+        "sed"
+      ],
+      "script": "echo a > a; tar -cf /tmp/x.tar a\nst=0; tar -tf /tmp/x.tar a $'no\\nsuch' x:y 2> /tmp/e || st=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"\nst=0; tar --delete -f /tmp/x.tar $'no\\nsuch' 2> /tmp/e || st=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

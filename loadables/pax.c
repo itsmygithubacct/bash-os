@@ -2669,8 +2669,10 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             builtin_error("Use --wildcards to enable pattern matching, or --no-wildcards to suppress this warning");
             warned_pattern = 1;
         }
-        builtin_error("%s: %s", options->members[i], seen[i] ? "Required occurrence not found in archive" :
+        char *q = options->tar_mode ? tar_quote_colon(options->members[i], options->quoting) : NULL;
+        builtin_error("%s: %s", q ? q : options->members[i], seen[i] ? "Required occurrence not found in archive" :
                       options->tar_mode ? "Not found in archive" : "not found in archive");
+        free(q);
         if(options->tar_mode && options->member_errors) ++*options->member_errors;
         rc = 1;
     }
@@ -3587,7 +3589,10 @@ static void tar_create_verbose(struct bashos_pax_write_context *ctx, const char 
         ssize_t r = readlink(path, target, sizeof target - 1);
         if(r > 0) target[r] = 0;
     }
-    char *ql = tar_quote(target, ctx->quoting);
+    /* A file already stored under another name goes in as a link to it. */
+    const struct bashos_pax_hardlink *stored = S_ISREG(st->st_mode) ? ctx->links : NULL;
+    while(stored && (stored->device != st->st_dev || stored->inode != st->st_ino)) stored = stored->next;
+    char *ql = tar_quote(stored ? stored->path : target, ctx->quoting);
     snprintf((char *)fh + 108, 8, "%07lo", (unsigned long)st->st_uid & 07777777);
     snprintf((char *)fh + 116, 8, "%07lo", (unsigned long)st->st_gid & 07777777);
     if(hdr_uname) snprintf((char *)fh + 265, 32, "%s", hdr_uname);
@@ -3595,7 +3600,7 @@ static void tar_create_verbose(struct bashos_pax_write_context *ctx, const char 
     snprintf((char *)fh + 329, 8, "%07lo", (unsigned long)major(st->st_rdev) & 07777777);
     snprintf((char *)fh + 337, 8, "%07lo", (unsigned long)minor(st->st_rdev) & 07777777);
     int type = dir ? '5' : S_ISLNK(st->st_mode) ? '2' : S_ISCHR(st->st_mode) ? '3' :
-               S_ISBLK(st->st_mode) ? '4' : S_ISFIFO(st->st_mode) ? '6' : '0';
+               S_ISBLK(st->st_mode) ? '4' : S_ISFIFO(st->st_mode) ? '6' : stored ? '1' : '0';
     unsigned long size = type == '0' ? (unsigned long)st->st_size : 0;
     /* The ids and names in full, as the archive's records keep them. */
     struct pax_meta m = {0};
@@ -4736,7 +4741,9 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
     if(rc != 2 && fwrite(zero, 1, sizeof zero, out) != sizeof zero) rc = 2;
     free(prefix); free(pending);
     for(size_t i = 0; i < options->count; i++) if(!found[i]){
-        builtin_error("%s: %s", options->members[i], seen[i] ? "Required occurrence not found in archive" : "Not found in archive");
+        char *q = tar_quote_colon(options->members[i], options->quoting);
+        builtin_error("%s: %s", q ? q : options->members[i], seen[i] ? "Required occurrence not found in archive" : "Not found in archive");
+        free(q);
         if(!rc) rc = 1;
     }
     free(found); free(seen);

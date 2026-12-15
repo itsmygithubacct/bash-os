@@ -11,8 +11,36 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <time.h>
+#include <stdarg.h>
 #include "loadables.h"
+
+/* Diagnostics of the shared stream code, with a member trailer's CRC or
+   length mismatch in gzip's own words instead of zlib's. */
+static void gzip_stream_error(const char *fmt, ...)
+{
+    char text[8192];
+    va_list ap;
+    va_start(ap, fmt);
+    if (!strcmp(fmt, "%s%sinvalid gzip data: %s")) {
+        const char *name = va_arg(ap, const char *), *sep = va_arg(ap, const char *);
+        const char *why = va_arg(ap, const char *);
+        int crc = !strcmp(why, "incorrect data check");
+        if (crc || !strcmp(why, "incorrect length check")) {
+            va_end(ap);
+            fputc('\n', stderr);
+            builtin_error("%s%sinvalid compressed data--%s error", name, sep, crc ? "crc" : "length");
+            return;
+        }
+        va_end(ap);
+        va_start(ap, fmt);
+    }
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    builtin_error("%s", text);
+}
+#define builtin_error gzip_stream_error
 #include "gzip-stream.h"
+#undef builtin_error
 #include "gnu-longopt.h"
 
 /* name: -1 default (save name/time when compressing, use the file's own
@@ -25,7 +53,8 @@ struct gzip_list_state { int first, failed_total; long long total_in, total_out,
 
 /* The gzip member header at the start of FD (pread, offset 0): its length,
    stored modification time and stored file name. -2 without the gzip magic
-   number, -3 when shorter than it, -1 for a header this reader cannot follow. */
+   number, -3 when the file ends inside the header, -1 for a header this
+   reader cannot follow. */
 static int gzip_header(int fd, long long *len, unsigned long *mtime, char *name, size_t namesz)
 {
     unsigned char b[8192];
@@ -37,23 +66,24 @@ static int gzip_header(int fd, long long *len, unsigned long *mtime, char *name,
     if (n < 10) return -3;
     if (b[2] != 8) return -1;
     int flags = b[3];
+    int cut = (size_t)n < sizeof b ? -3 : -1;   /* the file or only B ended */
     size_t pos = 10;
     *mtime = b[4] | (unsigned long)b[5] << 8 | (unsigned long)b[6] << 16 | (unsigned long)b[7] << 24;
     if (name && namesz) name[0] = 0;
     if (flags & 4) {
-        if (pos + 2 > (size_t)n) return -1;
+        if (pos + 2 > (size_t)n) return cut;
         pos += 2 + (b[pos] | b[pos + 1] << 8);
     }
     for (int field = 8; field <= 16; field <<= 1) {
         if (!(flags & field)) continue;
         size_t start = pos;
         while (pos < (size_t)n && b[pos]) pos++;
-        if (pos >= (size_t)n) return -1;
+        if (pos >= (size_t)n) return cut;
         if (field == 8 && name && namesz) snprintf(name, namesz, "%.*s", (int)(pos - start), (const char *)b + start);
         pos++;
     }
     if (flags & 2) pos += 2;
-    if (pos > (size_t)n) return -1;
+    if (pos > (size_t)n) return cut;
     *len = (long long)pos;
     return 0;
 }
@@ -618,9 +648,10 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
         static const char months[][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
         struct stat st;
-        /* Listing follows the same -N policy as restoring a file. */
+        /* Listing follows the same -N policy as restoring a file. Only a
+           regular file has a time of its own; a pipe shows the epoch. */
         time_t when = o->name == 1 && stamp ? (time_t)stamp
-                    : (fstat(fd, &st) == 0 ? st.st_mtime : 0);
+                    : (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? st.st_mtime : 0);
         struct tm tm;
         printf("%5s %08lx ", "defla", crc);
         if (localtime_r(&when, &tm)) printf("%s%3d %02d:%02d ", months[tm.tm_mon], tm.tm_mday, tm.tm_hour, tm.tm_min);

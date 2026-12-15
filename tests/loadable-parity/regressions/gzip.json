@@ -387,6 +387,45 @@
       "script": "ck() { st=0; gzip \"$@\" > /tmp/o 2> /tmp/e || st=$?; echo \"$* rc=$st\"; /usr/bin/cat /tmp/o; if [ -s /tmp/e ]; then echo diagnostic; fi; }\n/usr/bin/seq 500 > a; /usr/bin/gzip -kn a\n/usr/bin/head -c -5 a.gz > trunc.gz\n/usr/bin/head -c 18 a.gz > t18.gz\n/usr/bin/head -c 20 a.gz > t20.gz\n{ /usr/bin/head -c -8 a.gz; printf XY; /usr/bin/tail -c 6 a.gz; } > crc.gz\n{ /usr/bin/cat a.gz; echo junk; } > junk.gz\nfor f in a trunc t18 t20 crc junk; do ck -l $f.gz; done\nck -lq junk.gz\nck -lN < trunc.gz\nck -lN < a.gz\n/usr/bin/cat crc.gz | ck -l\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r119-list-pipe-time",
+      "kind": "parity",
+      "purpose": "gzip -lv of a pipe has no file time and shows the epoch; -N still shows the stored time. The archive is written by the reference compressor.",
+      "requires": [
+        "gzip",
+        "touch",
+        "cat"
+      ],
+      "script": "printf 'hello\\n' > h; touch -d @86400 h; /usr/bin/gzip -N h\ncat h.gz | gzip -lv\ncat h.gz | gzip -lvN\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r119-truncated-stored-name",
+      "kind": "parity",
+      "purpose": "A file that ends inside the header's stored name is an unexpected end of file for -l and -t, also when nothing of the name is left.",
+      "requires": [
+        "gzip",
+        "touch",
+        "head"
+      ],
+      "script": "BASHOS_SHIM_COMMAND=gzip=gzip\nprintf 'hi\\n' > name; touch -d @86400 name; /usr/bin/gzip -N name\nfor n in 10 12; do\n head -c $n name.gz > cut.gz\n for o in -l -t; do gzip $o cut.gz || echo \"$n $o rc=$?\"; done\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r119-trailer-error-wording",
+      "kind": "parity",
+      "purpose": "A damaged CRC and a damaged length in the trailer are reported in gzip's words.",
+      "requires": [
+        "gzip",
+        "head",
+        "tail"
+      ],
+      "script": "BASHOS_SHIM_COMMAND=gzip=gzip\nprintf 'hello world\\n' | /usr/bin/gzip -n > g.gz\n{ head -c -8 g.gz; printf ABCD; tail -c 4 g.gz; } > crc.gz\n{ head -c -4 g.gz; printf ABCD; } > length.gz\ngzip -t crc.gz || echo rc=$?\ngzip -l crc.gz || echo rc=$?\ngzip -t length.gz || echo rc=$?\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
