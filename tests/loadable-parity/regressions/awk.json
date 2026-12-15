@@ -929,6 +929,17 @@
       "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nrc=0; mawk_cmd </dev/null >/dev/null 2>&1 || rc=$?; echo \"none=$rc\"\nrc=0; mawk_cmd -W usage </dev/null >/dev/null 2>&1 || rc=$?; echo \"usage=$rc\"\nrc=0; mawk_cmd -Z 'BEGIN { print 1 }' </dev/null >/dev/null 2>&1 || rc=$?; echo \"unknown=$rc\"\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r130-mawk-diagnostics",
+      "kind": "parity",
+      "purpose": "Match the runaway regexp excerpt after increment and decrement operators.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nmawk_cmd 'BEGIN { print int(c++/2)+1 }'\nmawk_cmd 'BEGIN { print c-- /abc }'\nmawk_cmd '/123456789012'\n",
+      "expected_status": 2,
+      "stderr": "exact"
     }
   ]
 }

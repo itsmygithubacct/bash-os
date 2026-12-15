@@ -643,6 +643,12 @@ bawk_lex_string (bawk_lex *L, const char *src)
                 fflush (stdout);
                 if (bawk_lex_mawk) {
                     for (const char *k = src; k < s; k++) if (*k == '\n') line++;
+                    /* After ++ or -- mawk has consumed one lookahead
+                       byte from the pattern before reporting this error. */
+                    if (s < src + le && L->n &&
+                        (L->toks[L->n - 1].kind == T_INC ||
+                         L->toks[L->n - 1].kind == T_DEC))
+                        s++;
                     builtin_error ("line %ld: runaway regular expression /%.*s ...", line,
                                    (int) ((size_t) (src + le - s) < 10 ? (size_t) (src + le - s) : 10), s);
                 } else {

@@ -11,6 +11,15 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
+#include "gnu-quote.h"
+
+static void cat_operand_error(const char *name, int err)
+{
+    char *quoted = bos_quotef(name);
+    builtin_error("%s: %s", quoted ? quoted : name,
+                  err ? strerror(err) : "input file is output file");
+    free(quoted);
+}
 
 struct cat_state {
     int number, nonblank, squeeze, ends, tabs, visible;
@@ -40,7 +49,7 @@ static int cat_copy(int fd, const char *name, struct cat_state *s, int *write_er
         ssize_t n = read(fd, buf, sizeof buf);
         if (n < 0 && errno == EINTR) continue;
         /* GNU names the operand ("-" for standard input): cat: DIR: Is a directory. */
-        if (n < 0) { builtin_error("%s: %s", name, strerror(errno)); return 1; }
+        if (n < 0) { cat_operand_error(name, errno); return 1; }
         if (!n) return 0;
         if (!(s->number || s->nonblank || s->squeeze || s->ends || s->tabs || s->visible)) {
             if (fwrite(buf, 1, (size_t)n, stdout) != (size_t)n || ferror(stdout)) {
@@ -157,9 +166,9 @@ int cat_builtin(WORD_LIST *list)
     used = g.noperands ? (size_t)g.noperands : 1;
     for (size_t i = 0; i < used; i++) {
         int fd = !strcmp(files[i], "-") ? 0 : open(files[i], O_RDONLY | O_CLOEXEC);
-        if (fd < 0) { builtin_error("%s: %s", files[i], strerror(errno)); rc = 1; continue; }
+        if (fd < 0) { cat_operand_error(files[i], errno); rc = 1; continue; }
         if (cat_input_is_output(fd)) {
-            builtin_error("%s: input file is output file", files[i]);
+            cat_operand_error(files[i], 0);
             if (fd) close(fd);
             rc = 1; continue;
         }
