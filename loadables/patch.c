@@ -84,7 +84,7 @@ typedef struct {
     char *old_name, *new_name;     /* as written, NULL for /dev/null */
     char *old_time, *new_time;     /* from the tab on, or NULL */
     int old_null, new_null, git_new, git_delete, normal, context;
-    int git_binary, git_move, git_copy, strip_cr;
+    int git_binary, git_move, git_copy, git_ambiguous, strip_cr;
     long indent;                   /* columns the whole diff is indented by */
     mode_t old_mode, new_mode;
     bp_hunk *hunks;
@@ -825,6 +825,10 @@ bp_git_names (const char *s, size_t n, bp_file *f)
         }
     }
     if (!sep) return -1;
+    /* GNU patch needs two unambiguous names for a metadata-only
+       transfer. Spaces in a quoted path are part of that path. */
+    f->git_ambiguous = (*s != '"' && memchr (s, ' ', sep - s)) ||
+        (sep[1] != '"' && memchr (sep + 1, ' ', end - sep - 1));
     f->old_name = bp_dup (s, sep - s);
     f->new_name = bp_dup (sep + 1, end - sep - 1);
     if (!f->old_name || !f->new_name) return -1;
@@ -2237,6 +2241,12 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     if ((transfer || f->new_mode) && !o->origfile &&
         (!bp_git_path_ok (old) || !bp_git_path_ok (new))) {
         builtin_error ("refusing unsafe Git file path");
+        free (old); free (new);
+        return 1;
+    }
+    if (transfer && f->git_ambiguous) {
+        fprintf (bp_messages (o), "Cannot %s file without two valid file names\n",
+                 f->git_move ? "rename" : "copy");
         free (old); free (new);
         return 1;
     }

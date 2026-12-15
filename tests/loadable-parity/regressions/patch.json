@@ -753,6 +753,17 @@
       "requires": [
         "patch"
       ]
+    },
+    {
+      "id": "r126-unquoted-transfer",
+      "kind": "parity",
+      "purpose": "Report ambiguous Git transfer names without modifying the source.",
+      "requires": [
+        "patch"
+      ],
+      "script": "echo test >'one space'\nfor op in rename copy; do\n  printf 'diff --git a/one space b/two space\\nsimilarity index 100%%\\n%s from one space\\n%s to two space\\n' \"$op\" \"$op\" >/tmp/p\n  patch -f -p1 </tmp/p || echo \"$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
