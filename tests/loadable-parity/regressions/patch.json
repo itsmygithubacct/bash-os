@@ -731,6 +731,28 @@
         "patch",
         "cat"
       ]
+    },
+    {
+      "id": "r121-delete-stripped-name",
+      "kind": "parity",
+      "purpose": "When -p strips the whole name of a file to delete, report only that no file can be found, for Epoch and /dev/null deletions and a reversed creation.",
+      "script": "epoch=$'\\t1970-01-01 00:00:00.000000000 +0000'\nprintf '%s\\n' gone > old.c\nprintf '%s\\n' '--- a/src/old.c' \"+++ b/src/old.c$epoch\" '@@ -1 +0,0 @@' '-gone' > del\nprintf '%s\\n' '--- a/src/old.c' '+++ /dev/null' '@@ -1 +0,0 @@' '-gone' > null\nprintf '%s\\n' \"--- a/src/old.c$epoch\" '+++ b/src/old.c' '@@ -0,0 +1 @@' '+gone' > add\nfor o in -f -t; do\n  patch -p3 $o < del || echo rc=$?\n  patch -p3 $o < null || echo rc=$?\n  patch -p3 -R $o < add || echo rc=$?\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch"
+      ]
+    },
+    {
+      "id": "r121-no-newline-line-numbers",
+      "kind": "parity",
+      "purpose": "Leave no-newline markers out of reported input line numbers: inside and after unified hunks, after a context hunk, and before a truncated hunk.",
+      "script": "m='\\ No newline at end of file'\nprintf '%s\\n' '--- a/one' '+++ b/one' '@@ -1 +1 @@' '-1' \"$m\" '+2' \"$m\" '--- a/two' '+++ b/two' '@@ -1 +1,2 @@' ' x' '+y' \"$m\" '--- a/three' '+++ b/three' '@@ -1 +1 @@' '-q' '+Q' > unified\npatch -p1 -f < unified || echo rc=$?\nprintf a > c\nprintf '%s\\n' '*** a/c' '--- b/c' '***************' '*** 1 ****' '! a' \"$m\" '--- 1 ----' '! b' \"$m\" '--- a/three' '+++ b/three' '@@ -1 +1 @@' '-q' '+Q' > context\npatch -p1 -f < context || echo rc=$?\nprintf '%s\\n' a > g\nprintf '%s\\n' one two three > f\nprintf '%s\\n' '--- g' '+++ g' '@@ -1 +1 @@' '-a' '+b' \"$m\" '--- f' '+++ f' '@@ -1,3 +1,3 @@' ' one' > cut\nrc=0\nerr=$(patch < cut 2>&1 > out) || rc=$?\necho rc=$rc\n[[ $err =~ 'malformed patch at line '([0-9]+) ]] && echo \"line ${BASH_REMATCH[1]}\"",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch"
+      ]
     }
   ]
 }

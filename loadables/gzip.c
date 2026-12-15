@@ -288,6 +288,39 @@ static int gzip_known_suffix(const char *file, const char *user, size_t *cut, in
     return 0;
 }
 
+/* Set *MTIME to the last nonzero time stored in FD's gzip members, the one
+   GNU gzip -N restores. The shared decoder reports only the first member's
+   time, and a later header can be found only by inflating up to it. FD's
+   offset is not moved; trailing data that is not a member ends the scan. */
+static void gzip_last_mtime(int fd, unsigned long *mtime)
+{
+    z_stream z = {0};
+    gz_header header = {0};
+    unsigned char in[8192], out[8192];
+    off_t pos = 0;
+    if (inflateInit2(&z, 15 + 16) != Z_OK) return;
+    inflateGetHeader(&z, &header);
+    for (;;) {
+        if (!z.avail_in) {
+            ssize_t n = pread(fd, in, sizeof in, pos);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            z.next_in = in; z.avail_in = (uInt)n;
+            pos += n;
+        }
+        z.next_out = out; z.avail_out = sizeof out;
+        int status = inflate(&z, Z_NO_FLUSH);
+        if (status == Z_STREAM_END) {
+            if (header.time) *mtime = header.time;
+            if (inflateReset(&z) != Z_OK) break;
+            /* The reset also drops the header request. */
+            memset(&header, 0, sizeof header);
+            inflateGetHeader(&z, &header);
+        } else if (status != Z_OK && status != Z_BUF_ERROR) break;
+    }
+    inflateEnd(&z);
+}
+
 static int gzip_tree(const char *dir, const struct gzip_options *o, struct gzip_list_state *ls);
 static int gzip_list_one(const char *file, const struct gzip_options *o, struct gzip_list_state *ls, int in_tree);
 
@@ -470,6 +503,7 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     }
     if (!filter) {
         struct timespec times[2] = { st.st_atim, st.st_mtim };
+        if (o->decode && o->name == 1 && !rc) gzip_last_mtime(in, &mtime);
         /* GNU decompression keeps the input's own time unless -N. */
         if (o->decode && o->name == 1 && mtime) { times[1].tv_sec = (time_t)mtime; times[1].tv_nsec = 0; }
         if (fchmod(out, st.st_mode & 0777) || futimens(out, times)) rc = 1;

@@ -4313,6 +4313,11 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         size_t hit, tl = bl_jump_off (o, rows);
         if (bl_find (ls, last_pat, top, 0, &hit, o))
             bl_place_target (&top, &lead, hit, tl), found = hit, seek_match = 1;
+        else if (!o->carry_line)
+            /* Reported as for a search typed at the prompt, also on empty
+               input; the page stays where it would have started. */
+            notice = bl_pattern_invalid (last_pat) ? "Invalid pattern  (press RETURN)"
+                                                   : "Pattern not found  (press RETURN)";
     }
     if (o->tag_pat || o->tag_line > 0)
     {
@@ -4631,8 +4636,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         }
         bl_write (tty, "\033[m");
         /* The first ordinary prompt names the file, also after +F; less
-           668 shows none while pushed-back keys wait. */
-        if (!follow && !bl_unget_n) first_prompt = 0;
+           668 shows none while pushed-back keys wait. A message is not a
+           prompt: the one after it still names the file. */
+        if (!follow && !notice && !bl_unget_n) first_prompt = 0;
 
         /* One keystroke. bl_read_key() blocks on the first byte and
          * (when it sees ESC) assembles the CSI/SS3 follow-up burst

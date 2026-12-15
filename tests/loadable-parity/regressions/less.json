@@ -193,6 +193,16 @@
       "stderr": "empty",
       "timeout": 15,
       "stdout": "q [-X]: 0\nq []: 0\nrq [-X]: 21\nq [-X -c]: 21\nq [-X +1]: 21\n"
+    },
+    {
+      "id": "startup-search-no-match",
+      "kind": "contract",
+      "purpose": "A +/PAT or -p PAT search that finds nothing at startup, also on empty input, shows the message a typed search shows; after it is dismissed with space the first prompt still names the file. A startup search that matches shows no message, and an invalid pattern is named as such. The builtin script recorder supplies the private PTY and the queued keys.",
+      "script": "unset LESS LESSOPEN LESSCLOSE LESS_LINES LESS_COLUMNS\nexport LESSHISTFILE=-\nprintf 'one\\ntwo\\n' > short\n: > empty\nshow() {\n  printf ' q' | script record -E never -c \"less -X $1 $2\" -O log > /dev/null\n  page=; IFS= read -r -d '' page < log || :\n  message=none rest=\n  case $page in\n    *'Pattern not found  (press RETURN)'*) message=not-found; rest=${page##*'(press RETURN)'} ;;\n    *'Invalid pattern  (press RETURN)'*) message=invalid; rest=${page##*'(press RETURN)'} ;;\n  esac\n  named=no\n  case $rest in *\"$2\"*) named=yes ;; esac\n  printf '%s %s: %s %s\\n' \"$1\" \"$2\" \"$message\" \"$named\"\n}\nshow +/absent short\nshow -pabsent short\nshow +/absent empty\nshow '+/[' short\nshow +/two short\nshow -ptwo short",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "stdout": "+/absent short: not-found yes\n-pabsent short: not-found yes\n+/absent empty: not-found yes\n+/[ short: invalid yes\n+/two short: none no\n-ptwo short: none no\n"
     }
   ]
 }

@@ -399,6 +399,19 @@ bp_peek (const bp_reader *r, int skip, const char **line, size_t *len)
     return 1;
 }
 
+/* Skip a "\ No newline at end of file" line if it is next. GNU patch leaves
+   these lines out of the input line numbers it reports. */
+static int
+bp_skip_nonl (bp_reader *r)
+{
+    const char *line;
+    size_t len;
+    if (!bp_peek (r, 0, &line, &len) || !len || line[0] != '\\') return 0;
+    bp_next (r, &line, &len, NULL);
+    r->number--;
+    return 1;
+}
+
 /* The indentation removed from the line SKIP lines ahead. */
 static long
 bp_peek_columns (const bp_reader *r, int skip)
@@ -635,10 +648,7 @@ bp_context_side (bp_reader *r, bp_side *s, long want, const char *kinds, const c
         int k = bp_context_kind (line, len, kinds);
         if (!k) { *bad = NULL; return 2; }
         if (bp_side_add (s, (char) k, len > 2 ? line + 2 : line + len, len > 2 ? len - 2 : 0) < 0) return -1;
-        if (bp_peek (r, 0, &line, &len) && len && line[0] == '\\') {
-            bp_next (r, &line, &len, NULL);
-            s->l[s->n - 1].nonl = 1;
-        }
+        if (bp_skip_nonl (r)) s->l[s->n - 1].nonl = 1;
     }
     return 0;
 }
@@ -993,7 +1003,11 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
                         break;
                     }
                     char k = len ? line[0] : ' ';
-                    if (k == '\\') { if (h->n) h->lines[h->n - 1].nonl = 1; continue; }
+                    if (k == '\\') {
+                        r.number--;   /* not counted, as in bp_skip_nonl */
+                        if (h->n) h->lines[h->n - 1].nonl = 1;
+                        continue;
+                    }
                     if (k != ' ' && k != '-' && k != '+') {
                         char *shown = bp_dup (line, len);
                         builtin_error ("**** malformed patch at line %ld: %s", r.number, shown ? shown : "");
@@ -1034,18 +1048,12 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
                             return 2;
                         }
                         if (bp_add_line (h, &lcap, side ? '+' : '-', line + 2, len - 2) < 0) goto oom;
-                        if (bp_peek (&r, 0, &next, &next_len) && next_len && next[0] == '\\') {
-                            bp_next (&r, &line, &len, NULL);
-                            h->lines[h->n - 1].nonl = 1;
-                        }
+                        if (bp_skip_nonl (&r)) h->lines[h->n - 1].nonl = 1;
                     }
                 }
             }
             /* A trailing "\ No newline" after the counts ran out. */
-            if (bp_peek (&r, 0, &line, &len) && len && line[0] == '\\') {
-                bp_next (&r, &line, &len, NULL);
-                if (h->n) h->lines[h->n - 1].nonl = 1;
-            }
+            if (bp_skip_nonl (&r) && h->n) h->lines[h->n - 1].nonl = 1;
         }
         f->patch_end = lead = r.at;
         r.strip_cr = 1;
@@ -2274,12 +2282,14 @@ bp_patch_file (const bp_opts *o, bp_file *f)
     for (size_t i = 0; i < f->nh; i++) if (f->hunks[i].new_count) all_empty_new = 0;
     int deleting = !creating && !o->origfile
         && (f->new_null || f->git_delete || (bp_is_epoch (f->new_time) && all_empty_new));
-    if (deleting && !bp_exists (name ? name : (name = old ? old : new))) {
+    if (deleting && !name) name = old ? old : new;
+    /* When -p leaves no name, only the missing-file report below applies. */
+    if (deleting && name && *name && !bp_exists (name)) {
         /* The question is part of GNU's ask, so -s does not hide it. */
         int ask = !o->force && !o->batch && !o->forward;
         if (ask || o->verbosity != BP_QUIET)
             fprintf (bp_messages (o), "The next patch%s would delete the file %s,\nwhich does not exist!  ",
-                     o->reverse ? ", when reversed," : "", bp_qname (o, 0, name ? name : ""));
+                     o->reverse ? ", when reversed," : "", bp_qname (o, 0, name));
         int answer = o->force ? 0 : o->batch && !o->forward ? 1 : o->forward ? -1 : bp_ask_reverse (o, "");
         if (o->force) bp_say (o, "Applying it anyway.\n");
         else if (!ask && answer > 0) bp_say (o, "%s -R.\n", o->reverse ? "Ignoring" : "Assuming");

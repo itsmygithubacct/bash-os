@@ -426,6 +426,21 @@
       "script": "BASHOS_SHIM_COMMAND=gzip=gzip\nprintf 'hello world\\n' | /usr/bin/gzip -n > g.gz\n{ head -c -8 g.gz; printf ABCD; tail -c 4 g.gz; } > crc.gz\n{ head -c -4 g.gz; printf ABCD; } > length.gz\ngzip -t crc.gz || echo rc=$?\ngzip -l crc.gz || echo rc=$?\ngzip -t length.gz || echo rc=$?\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r121-multimember-stored-time",
+      "kind": "parity",
+      "purpose": "r121-a8-001: -dN of a multi-member file restores the first member's name and the last stored time; a last member without a time leaves the previous one. The archives are written by the reference compressor.",
+      "requires": [
+        "gzip",
+        "touch",
+        "cat",
+        "rm",
+        "stat"
+      ],
+      "script": "printf 'first\\n' > first.log; printf 'second\\n' > second.log\n/usr/bin/touch -d @1700000000 first.log; /usr/bin/touch -d @1700003600 second.log\n/usr/bin/gzip -c first.log second.log > merged.gz\n{ /usr/bin/cat merged.gz; /usr/bin/gzip -nc first.log; } > untimed.gz\n/usr/bin/touch -d @1700007200 merged.gz untimed.gz\nfor f in merged untimed; do\n /usr/bin/rm first.log\n gzip -dNk $f.gz\n /usr/bin/cat first.log; /usr/bin/stat -c '%n %Y' first.log\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
