@@ -87,7 +87,7 @@ binhex_encode (int in_fd, int out_fd)
       n = read (in_fd, inbuf, BUFSZ);
       if (n < 0)
         {
-          if (errno == EINTR) continue;
+          if (errno == EINTR) { QUIT; continue; }
           builtin_error ("read: %s", strerror (errno));
           return 1;
         }
@@ -106,8 +106,10 @@ binhex_encode (int in_fd, int out_fd)
           ssize_t w = write (out_fd, p, left);
           if (w < 0)
             {
-              if (errno == EINTR) continue;
-              builtin_error ("write: %s", strerror (errno));
+              if (errno == EINTR) { QUIT; continue; }
+              /* "write error: REASON"; in a command script (xxd) this
+                 also fails the script with that command's status. */
+              sh_wrerror ();
               return 1;
             }
           p += w;
@@ -191,7 +193,7 @@ binhex_decode (int in_fd, int out_fd)
       n = read (in_fd, inbuf, BUFSZ);
       if (n < 0)
         {
-          if (errno == EINTR) continue;
+          if (errno == EINTR) { QUIT; continue; }
           builtin_error ("read: %s", strerror (errno));
           return 1;
         }
@@ -243,8 +245,8 @@ binhex_decode (int in_fd, int out_fd)
               ssize_t w = write (out_fd, p, left);
               if (w < 0)
                 {
-                  if (errno == EINTR) continue;
-                  builtin_error ("write: %s", strerror (errno));
+                  if (errno == EINTR) { QUIT; continue; }
+                  sh_wrerror ();
                   return 1;
                 }
               p += w;

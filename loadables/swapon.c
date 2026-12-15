@@ -492,6 +492,14 @@ static int
 sw_columns (const char *arg, int *cols, int *ncols)
 {
     *ncols = 0;
+    /* "+LIST" extends the default columns (swapon(8): --show=+PRIO;
+       guest pass 60, G261). */
+    if (*arg == '+') {
+        static const int defaults[] = { SC_NAME, SC_TYPE, SC_SIZE, SC_USED, SC_PRIO };
+        for (int i = 0; i < 5; i++)
+            cols[(*ncols)++] = defaults[i];
+        arg++;
+    }
     for (const char *p = arg;;) {
         const char *comma = strchr (p, ',');
         size_t len = comma ? (size_t) (comma - p) : strlen (p);
@@ -523,7 +531,8 @@ swapon_builtin (WORD_LIST *list)
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) { extern char *swapon_doc[]; for (char **lp = swapon_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS; }
+        if (!strcmp (w, "-V") || !strcmp (w, "--version")) { puts ("swapon from util-linux 2.41.5"); return sh_chkwrite (EXECUTION_SUCCESS); }
+        if (!strcmp (w, "--help") || !strcmp (w, "-h")) { builtin_help (); return EXECUTION_SUCCESS; }
         if (!strcmp (w, "-s") || !strcmp (w, "--summary")) { summary = 1; list = list->next; continue; }
         if (!strcmp (w, "--show")) { show = 1; list = list->next; continue; }
         if (!strncmp (w, "--show=", 7)) {

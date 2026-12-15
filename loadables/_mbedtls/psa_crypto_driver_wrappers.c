@@ -461,8 +461,26 @@ psa_status_t psa_driver_wrapper_export_public_key(
     const uint8_t *key_buffer, size_t key_buffer_size,
     uint8_t *data, size_t data_size, size_t *data_length)
 {
-    return mbedtls_psa_ecp_export_public_key(attributes, key_buffer, key_buffer_size,
-                                             data, data_size, data_length);
+    psa_key_location_t location = PSA_KEY_LIFETIME_GET_LOCATION(
+        psa_get_key_lifetime(attributes));
+
+    /* Local keys live in the builtin export format. Dispatch by type
+       (RSA, ECC, DH) inside psa_export_public_key_internal. Sending
+       every key to the ECC exporter made RSA private-key import fail
+       one step later, when the public half was exported. */
+    switch (location) {
+        case PSA_KEY_LOCATION_LOCAL_STORAGE:
+            return psa_export_public_key_internal(attributes,
+                                                  key_buffer, key_buffer_size,
+                                                  data, data_size, data_length);
+        default:
+            (void) key_buffer;
+            (void) key_buffer_size;
+            (void) data;
+            (void) data_size;
+            (void) data_length;
+            return PSA_ERROR_INVALID_ARGUMENT;
+    }
 }
 
 psa_status_t psa_driver_wrapper_copy_key(

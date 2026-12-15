@@ -9,7 +9,8 @@
     "Open creation, exclusive creation, truncation modes, and FD variable binding",
     "Binary pread/pwrite, lowercase hex output, positional offset independence, and EOF behavior",
     "lseek set/current positions and fstat size/mode fields",
-    "truncate shrink and zero-filled extension"
+    "truncate shrink and zero-filled extension",
+    "fallocate(2) punch-hole (always with KEEP_SIZE) and zero-block hole digging keep the size and the bytes read back (r81-a3-015)"
   ],
   "exclusions": [
     "bashio chown is deferred because ownership changes are prohibited in this fixture run.",
@@ -222,6 +223,33 @@
       "expected_status": 1,
       "stderr": "nonempty",
       "stdout": ""
+    },
+    {
+      "id": "fallocate-punch-keeps-size",
+      "purpose": "A punch-hole request always carries FALLOC_FL_KEEP_SIZE, so it succeeds on filesystems that support holes and leaves the size alone while the range reads back as zeros (r81-a3-015).",
+      "kind": "contract",
+      "script": "printf 'abcdefgh' > f\nbashio fallocate f 0 8192\nprintf 'tail' >> f\nbashio fallocate -p f 0 8192\nbashio open f r fd\nbashio fstat \"$fd\" | { read -r size _; echo \"$size\"; }\nbashio pread \"$fd\" 4 0 -x\nbashio pread \"$fd\" 4 8192 -x\nbashio close \"$fd\"",
+      "expected_status": 0,
+      "stdout": "8196\n00000000\n7461696c\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "fallocate-default-allocates",
+      "purpose": "The default mode extends a file to OFF+LEN with zeros and creates a missing file; a mode bit does not create one (r81-a3-015).",
+      "kind": "contract",
+      "script": "bashio fallocate new 0 4096\nbashio open new r fd\nbashio fstat \"$fd\" | { read -r size _; echo \"$size\"; }\nbashio close \"$fd\"\nif bashio fallocate -p missing 0 10 2>/dev/null; then echo bad; else echo refused; fi\n[[ ! -e missing ]] && echo absent",
+      "expected_status": 0,
+      "stdout": "4096\nrefused\nabsent\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "dig-holes-zero-blocks",
+      "purpose": "dig-holes punches holes over runs of zero blocks only: the size and the data byte read back unchanged and the bytes freed are printed (r81-a3-015).",
+      "kind": "contract",
+      "script": "printf -v zeros '%0131072d' 0\n: > f\nbashio open f w fd\nbashio pwrite \"$fd\" \"${zeros}78\" 0 >/dev/null\nbashio close \"$fd\"\nbashio dig-holes f 0 0\nbashio open f r fd\nbashio fstat \"$fd\" | { read -r size _; echo \"$size\"; }\nbashio pread \"$fd\" 2 65535 -x\nbashio pread \"$fd\" 4 4096 -x\nbashio close \"$fd\"",
+      "expected_status": 0,
+      "stdout": "65536\n65537\n0078\n00000000\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -5,9 +5,13 @@
  *   iconv [-c] [-s] [-f FROM] [-t TO[//TRANSLIT][//IGNORE]] [-o FILE] [FILE...]
  *   iconv -l
  *
- * Charsets: UTF-8, ASCII, ISO-8859-1, ISO-8859-15, CP1252, UTF-16,
+ * Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, SHIFT_JIS, CP1252, UTF-16,
  * UTF-16LE/BE, UCS-2, UCS-2LE/BE, UTF-32, UTF-32LE/BE, UCS-4 and their usual
- * aliases. UTF-16, UCS-2 and UTF-32 input without a byte order mark is
+ * aliases, built in; any other charset the C library's iconv(3) can read
+ * (KOI8-R, ISO-8859-5, CP866, EUC-JP, GB18030, BIG5, EUC-KR, ...) goes
+ * through it one character at a time, and a charset the library reads but
+ * cannot write (musl: GB18030, BIG5, EUC-KR) is written from a table
+ * inverted from its decoder. UTF-16, UCS-2 and UTF-32 input without a byte order mark is
  * read little-endian, the host order glibc assumes on these targets. Names compare without case. FROM and TO default to the locale's
  * charset.
  *
@@ -36,21 +40,36 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <langinfo.h>
+#include <iconv.h>
 
 #include "loadables.h"
+#include "shim-prog-name.h"
+#include "iconv-sjis.h"
+#include "base64-codec.h"
 
-enum { CS_UTF8, CS_ASCII, CS_LATIN1, CS_LATIN9, CS_CP1252, CS_UTF16, CS_UTF16LE,
-       CS_UTF16BE, CS_UCS2, CS_UCS2LE, CS_UCS2BE, CS_UTF32, CS_UTF32LE, CS_UTF32BE };
+enum { CS_UTF7, CS_UTF8, CS_ASCII, CS_LATIN1, CS_LATIN9, CS_CP1252, CS_UTF16, CS_UTF16LE,
+       CS_UTF16BE, CS_UCS2, CS_UCS2LE, CS_UCS2BE, CS_UTF32, CS_UTF32LE, CS_UTF32BE,
+       CS_LATIN2, CS_SJIS, CS_CP437, CS_CP1251, CS_LIBC };
 
 static const struct { const char *name; int cs; } bic_names[] = {
+    { "UTF-7", CS_UTF7 }, { "UTF7", CS_UTF7 },
     { "UTF-8", CS_UTF8 }, { "UTF8", CS_UTF8 },
     { "ASCII", CS_ASCII }, { "US-ASCII", CS_ASCII }, { "ANSI_X3.4-1968", CS_ASCII },
     { "646", CS_ASCII }, { "US", CS_ASCII }, { "ISO646-US", CS_ASCII }, { "CSASCII", CS_ASCII },
     { "ISO-8859-1", CS_LATIN1 }, { "ISO8859-1", CS_LATIN1 }, { "ISO_8859-1", CS_LATIN1 },
     { "ISO88591", CS_LATIN1 }, { "LATIN1", CS_LATIN1 }, { "L1", CS_LATIN1 },
-    { "CP819", CS_LATIN1 }, { "IBM819", CS_LATIN1 },
+    { "CP819", CS_LATIN1 }, { "IBM819", CS_LATIN1 }, { "ISO_8859-1:1987", CS_LATIN1 },
+    { "ISO-IR-100", CS_LATIN1 }, { "CSISOLATIN1", CS_LATIN1 },
+    { "ISO-8859-2", CS_LATIN2 }, { "ISO8859-2", CS_LATIN2 }, { "ISO_8859-2", CS_LATIN2 },
+    { "ISO88592", CS_LATIN2 }, { "ISO_8859-2:1987", CS_LATIN2 }, { "ISO-IR-101", CS_LATIN2 },
+    { "LATIN2", CS_LATIN2 }, { "L2", CS_LATIN2 }, { "CSISOLATIN2", CS_LATIN2 },
+    { "CP912", CS_LATIN2 }, { "IBM912", CS_LATIN2 },
+    { "SHIFT_JIS", CS_SJIS }, { "SHIFT-JIS", CS_SJIS }, { "SJIS", CS_SJIS },
+    { "MS_KANJI", CS_SJIS }, { "CSSHIFTJIS", CS_SJIS },
     { "ISO-8859-15", CS_LATIN9 }, { "ISO8859-15", CS_LATIN9 }, { "ISO_8859-15", CS_LATIN9 },
     { "ISO885915", CS_LATIN9 }, { "LATIN-9", CS_LATIN9 }, { "LATIN9", CS_LATIN9 },
+    { "CP437", CS_CP437 }, { "IBM437", CS_CP437 }, { "437", CS_CP437 }, { "CSPC8CODEPAGE437", CS_CP437 },
+    { "CP1251", CS_CP1251 }, { "WINDOWS-1251", CS_CP1251 }, { "MS-CYRL", CS_CP1251 },
     { "CP1252", CS_CP1252 }, { "WINDOWS-1252", CS_CP1252 }, { "MS-ANSI", CS_CP1252 },
     { "UTF-16", CS_UTF16 }, { "UTF16", CS_UTF16 },
     { "UTF-16LE", CS_UTF16LE }, { "UTF16LE", CS_UTF16LE },
@@ -65,6 +84,44 @@ static const struct { const char *name; int cs; } bic_names[] = {
     { "UCS-4LE", CS_UTF32LE }, { "UCS-4BE", CS_UTF32BE },
 };
 
+static const uint16_t bic_cp437[128] = {
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7,
+    0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5,
+    0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9,
+    0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192,
+    0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA,
+    0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
+    0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510,
+    0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F,
+    0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567,
+    0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B,
+    0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
+    0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4,
+    0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229,
+    0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248,
+    0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0,
+};
+
+static const uint16_t bic_cp1251[128] = {
+    0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x20AC, 0x2030, 0x0409, 0x2039, 0x040A, 0x040C, 0x040B, 0x040F,
+    0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x0000, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F,
+    0x00A0, 0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7,
+    0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407,
+    0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7,
+    0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457,
+    0x0410, 0x0411, 0x0412, 0x0413, 0x0414, 0x0415, 0x0416, 0x0417,
+    0x0418, 0x0419, 0x041A, 0x041B, 0x041C, 0x041D, 0x041E, 0x041F,
+    0x0420, 0x0421, 0x0422, 0x0423, 0x0424, 0x0425, 0x0426, 0x0427,
+    0x0428, 0x0429, 0x042A, 0x042B, 0x042C, 0x042D, 0x042E, 0x042F,
+    0x0430, 0x0431, 0x0432, 0x0433, 0x0434, 0x0435, 0x0436, 0x0437,
+    0x0438, 0x0439, 0x043A, 0x043B, 0x043C, 0x043D, 0x043E, 0x043F,
+    0x0440, 0x0441, 0x0442, 0x0443, 0x0444, 0x0445, 0x0446, 0x0447,
+    0x0448, 0x0449, 0x044A, 0x044B, 0x044C, 0x044D, 0x044E, 0x044F,
+};
+
 /* CP1252 0x80..0x9F; 0 marks the five undefined bytes. */
 static const uint16_t bic_cp1252[32] = {
     0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
@@ -72,6 +129,70 @@ static const uint16_t bic_cp1252[32] = {
     0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
     0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178
 };
+
+/* ISO-8859-2 0xA0..0xFF. */
+static const uint16_t bic_latin2[96] = {
+    0x00A0, 0x0104, 0x02D8, 0x0141, 0x00A4, 0x013D, 0x015A, 0x00A7,
+    0x00A8, 0x0160, 0x015E, 0x0164, 0x0179, 0x00AD, 0x017D, 0x017B,
+    0x00B0, 0x0105, 0x02DB, 0x0142, 0x00B4, 0x013E, 0x015B, 0x02C7,
+    0x00B8, 0x0161, 0x015F, 0x0165, 0x017A, 0x02DD, 0x017E, 0x017C,
+    0x0154, 0x00C1, 0x00C2, 0x0102, 0x00C4, 0x0139, 0x0106, 0x00C7,
+    0x010C, 0x00C9, 0x0118, 0x00CB, 0x011A, 0x00CD, 0x00CE, 0x010E,
+    0x0110, 0x0143, 0x0147, 0x00D3, 0x00D4, 0x0150, 0x00D6, 0x00D7,
+    0x0158, 0x016E, 0x00DA, 0x0170, 0x00DC, 0x00DD, 0x0162, 0x00DF,
+    0x0155, 0x00E1, 0x00E2, 0x0103, 0x00E4, 0x013A, 0x0107, 0x00E7,
+    0x010D, 0x00E9, 0x0119, 0x00EB, 0x011B, 0x00ED, 0x00EE, 0x010F,
+    0x0111, 0x0144, 0x0148, 0x00F3, 0x00F4, 0x0151, 0x00F6, 0x00F7,
+    0x0159, 0x016F, 0x00FA, 0x0171, 0x00FC, 0x00FD, 0x0163, 0x02D9
+};
+
+/* Shift_JIS double-byte index: -1 for a byte that is not a lead (or trail). */
+static int
+bic_sjis_lead (unsigned char c)
+{
+    return c >= 0x81 && c <= 0x9F ? c - 0x81 : c >= 0xE0 && c <= 0xFC ? c - 0xE0 + 31 : -1;
+}
+static int
+bic_sjis_trail (unsigned char c)
+{
+    return c >= 0x40 && c <= 0x7E ? c - 0x40 : c >= 0x80 && c <= 0xFC ? c - 0x80 + 63 : -1;
+}
+
+/* Code point -> Shift_JIS bytes (high byte 0 for one byte), built on first use. */
+static uint16_t *bic_sjis_rev;
+
+static int
+bic_sjis_encode (uint32_t cp, unsigned char *b)
+{
+    if (cp < 0x80 && cp != 0x5C && cp != 0x7E) { b[0] = (unsigned char) cp; return 1; }
+    if (cp == 0xA5) { b[0] = 0x5C; return 1; }
+    if (cp == 0x203E) { b[0] = 0x7E; return 1; }
+    if (cp >= 0xFF61 && cp <= 0xFF9F) { b[0] = (unsigned char) (cp - 0xFF61 + 0xA1); return 1; }
+    /* glibc's encoder also takes these, with no decoding counterpart. */
+    static const uint16_t extra[][2] = { { 0x5C, 0x5C }, { 0x7E, 0x7E }, { 0xFFE0, 0x8191 },
+                                         { 0xFFE1, 0x8192 }, { 0xFFE2, 0x81CA } };
+    for (size_t i = 0; i < sizeof extra / sizeof extra[0]; i++)
+        if (extra[i][0] == cp) {
+            if (extra[i][1] < 0x100) { b[0] = (unsigned char) extra[i][1]; return 1; }
+            b[0] = extra[i][1] >> 8; b[1] = extra[i][1] & 0xFF; return 2;
+        }
+    if (cp > 0xFFFF) return 0;
+    if (!bic_sjis_rev) {
+        bic_sjis_rev = calloc (0x10000, sizeof *bic_sjis_rev);
+        if (!bic_sjis_rev) return 0;
+        for (int l = 0; l < 60; l++)
+            for (int t = 0; t < 188; t++) {
+                uint16_t v = bic_sjis_dbl[l * 188 + t];
+                if (v && !bic_sjis_rev[v])
+                    bic_sjis_rev[v] = (uint16_t) (((l < 31 ? 0x81 + l : 0xE0 + l - 31) << 8)
+                                                  | (t < 63 ? 0x40 + t : 0x80 + t - 63));
+            }
+    }
+    uint16_t code = bic_sjis_rev[cp];
+    if (!code) return 0;
+    b[0] = code >> 8; b[1] = code & 0xFF;
+    return 2;
+}
 
 /* ISO-8859-15 differs from Latin-1 at eight positions. */
 static const uint16_t bic_latin9[][2] = {
@@ -112,13 +233,129 @@ static const char bic_base_100[] =
 typedef struct {
     int from, to, translit, ignore, omit, utf8_locale;
     int bom_done, in_order;      /* UTF-16/32 input: 1 big-endian, 2 little */
+    int in_shift, out_shift, in_bits, out_bits;
+    unsigned in_carry, out_carry, high_surrogate;
     FILE *out;
     int failed;                  /* a character was dropped or invalid */
     unsigned long long consumed; /* input bytes handled, across files */
+    char from_name[64], to_name[64];   /* CS_LIBC charset names */
+    iconv_t dcd, ecd, probe, rcd; /* CS_LIBC: decoder, encoder, encoder probe,
+                                    TO decoder checking inverted codes */
+    const uint32_t *rev;         /* CS_LIBC TO without a libc encoder */
 } bic_state;
 
+/* Charsets the C library's iconv(3) may provide beyond the built-in tables
+   (the Cyrillic, Greek, Baltic and CJK sets glibc and musl share); -l lists
+   those this libc can read. Any other name the libc accepts also works. */
+static const char *const bic_libc_names[] = {
+    "BIG5", "CP1250", "CP1253", "CP1254", "CP1255", "CP1256", "CP1257", "CP1258",
+    "CP850", "CP866", "EUC-JP", "EUC-KR", "GB18030", "GB2312", "GBK", "ISO-2022-JP",
+    "ISO-8859-3", "ISO-8859-4", "ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8",
+    "ISO-8859-9", "ISO-8859-10", "ISO-8859-13", "ISO-8859-14", "ISO-8859-16",
+    "KOI8-R", "KOI8-U",
+};
+
+/* A libc charset is usable when the libc can decode it; encoding falls back
+   to a table inverted from the decoder when the libc has no encoder (musl
+   reads GB18030, BIG5 and EUC-KR but cannot write them). */
 static int
-bic_lookup (const char *spec, int *cs, int *translit, int *ignore)
+bic_libc_usable (const char *name)
+{
+    if (!*name || strlen (name) >= 64) return 0;
+    iconv_t cd = iconv_open ("UTF-32LE", name);
+    if (cd == (iconv_t) -1) return 0;
+    iconv_close (cd);
+    return 1;
+}
+
+/* Decode exactly one character at P (N bytes) with CD from its initial state.
+   Returns the code point, or (uint32_t) -1. */
+static uint32_t
+bic_libc_decode_whole (iconv_t cd, const unsigned char *p, size_t n)
+{
+    unsigned char o[8];
+    char *ip = (char *) p, *op = (char *) o;
+    size_t il = n, ol = sizeof o;
+    iconv (cd, NULL, NULL, NULL, NULL);
+    size_t r = iconv (cd, &ip, &il, &op, &ol);
+    if (r == (size_t) -1 || il || sizeof o - ol != 4) return (uint32_t) -1;
+    return (uint32_t) o[0] | (uint32_t) o[1] << 8 | (uint32_t) o[2] << 16 | (uint32_t) o[3] << 24;
+}
+
+/* Code point -> charset bytes for a libc charset without an encoder, built
+   by decoding every one-, two- and (GB18030-style) four-byte sequence. Each
+   entry packs the bytes big-endian; 0 is unmapped (U+0000 is always 00).
+   The first, lowest sequence for a code point wins. BMP only; four-byte
+   supplementary codes are computed in bic_libc_rev_encode. */
+static uint32_t *bic_rev_table;
+static char bic_rev_name[64];
+
+static const uint32_t *
+bic_libc_rev_build (const char *name)
+{
+    if (bic_rev_table && !strcmp (bic_rev_name, name)) return bic_rev_table;
+    iconv_t cd = iconv_open ("UTF-32LE", name);
+    if (cd == (iconv_t) -1) return NULL;
+    uint32_t *t = calloc (0x10000, sizeof *t);
+    if (!t) { iconv_close (cd); return NULL; }
+    unsigned char b[4];
+    uint32_t cp;
+    for (unsigned c = 1; c < 0x100; c++) {
+        b[0] = (unsigned char) c;
+        cp = bic_libc_decode_whole (cd, b, 1);
+        if (cp < 0x10000 && !t[cp]) t[cp] = c;
+    }
+    for (unsigned l = 0x80; l < 0x100; l++) {
+        b[0] = (unsigned char) l;
+        for (unsigned c = 0x40; c < 0xFF; c++) {
+            b[1] = (unsigned char) c;
+            cp = bic_libc_decode_whole (cd, b, 2);
+            if (cp < 0x10000 && !t[cp]) t[cp] = l << 8 | c;
+        }
+        /* Four-byte form LEAD 30-39 81-FE 30-39 for the BMP (leads 81-84). */
+        if (l < 0x81 || l > 0x84) continue;
+        for (unsigned c2 = 0x30; c2 <= 0x39; c2++)
+            for (unsigned c3 = 0x81; c3 < 0xFF; c3++)
+                for (unsigned c4 = 0x30; c4 <= 0x39; c4++) {
+                    b[1] = (unsigned char) c2; b[2] = (unsigned char) c3; b[3] = (unsigned char) c4;
+                    cp = bic_libc_decode_whole (cd, b, 4);
+                    if (cp < 0x10000 && !t[cp]) t[cp] = l << 24 | c2 << 16 | c3 << 8 | c4;
+                }
+    }
+    iconv_close (cd);
+    free (bic_rev_table);
+    bic_rev_table = t;
+    snprintf (bic_rev_name, sizeof bic_rev_name, "%s", name);
+    return t;
+}
+
+/* Bytes for CP in the inverted table's charset; 0 when it has none. */
+static int
+bic_libc_rev_encode (bic_state *st, uint32_t cp, unsigned char *b)
+{
+    uint32_t v = cp < 0x10000 ? st->rev[cp] : 0;
+    if (cp >= 0x10000 && cp <= 0x10FFFF) {
+        /* GB18030 maps the supplementary planes linearly from 90 30 81 30. */
+        uint32_t lin = cp - 0x10000;
+        b[3] = (unsigned char) (0x30 + lin % 10); lin /= 10;
+        b[2] = (unsigned char) (0x81 + lin % 126); lin /= 126;
+        b[1] = (unsigned char) (0x30 + lin % 10); lin /= 10;
+        b[0] = (unsigned char) (0x90 + lin);
+        return bic_libc_decode_whole (st->rcd, b, 4) == cp ? 4 : 0;
+    }
+    if (!v) {
+        if (cp) return 0;
+        b[0] = 0;
+        return 1;
+    }
+    int k = v > 0xFFFFFF ? 4 : v > 0xFFFF ? 3 : v > 0xFF ? 2 : 1;
+    for (int i = 0; i < k; i++)
+        b[i] = (unsigned char) (v >> (8 * (k - 1 - i)));
+    return k;
+}
+
+static int
+bic_lookup (const char *spec, int *cs, int *translit, int *ignore, char *libc_name)
 {
     char name[64];
     size_t n = strcspn (spec, "/");
@@ -139,6 +376,11 @@ bic_lookup (const char *spec, int *cs, int *translit, int *ignore)
     }
     for (size_t i = 0; i < sizeof bic_names / sizeof bic_names[0]; i++)
         if (!strcasecmp (name, bic_names[i].name)) { *cs = bic_names[i].cs; return 0; }
+    if (libc_name && bic_libc_usable (name)) {
+        memcpy (libc_name, name, strlen (name) + 1);
+        *cs = CS_LIBC;
+        return 0;
+    }
     return -1;
 }
 
@@ -148,6 +390,52 @@ bic_put (bic_state *st, const void *p, size_t n)
     return fwrite (p, 1, n, st->out) == n ? 0 : -1;
 }
 
+/* UTF-7 packs big-endian UTF-16 units into a continuous base64 run.
+   A following direct character can terminate the run implicitly. */
+static int
+bic_utf7_end (bic_state *st, int dash)
+{
+    if (!st->out_shift) return 0;
+    char buf[2];
+    size_t n = 0;
+    if (st->out_bits) buf[n++] = b64_std[st->out_carry << (6 - st->out_bits)];
+    if (dash) buf[n++] = '-';
+    st->out_shift = st->out_bits = st->out_carry = 0;
+    return bic_put (st, buf, n);
+}
+
+static int
+bic_utf7_encode (bic_state *st, uint32_t cp)
+{
+    char out[8];
+    size_t n = 0;
+    int digit = cp < 128 ? b64_lookup ((unsigned char) cp, 0) : -1;
+    if ((digit >= 0 && cp != '+') || (cp && cp < 128 && strchr (" \t\r\n'(),-.:?", cp))) {
+        if (bic_utf7_end (st, digit >= 0 || cp == '-') < 0) return -1;
+        out[0] = (char) cp;
+        return bic_put (st, out, 1);
+    }
+    if (!st->out_shift && cp == '+') return bic_put (st, "+-", 2);
+    if (!st->out_shift) { out[n++] = '+'; st->out_shift = 1; }
+    unsigned units[2] = { cp, 0 };
+    int count = 1;
+    if (cp >= 0x10000) {
+        units[0] = 0xd800 + ((cp - 0x10000) >> 10);
+        units[1] = 0xdc00 + (cp & 0x3ff);
+        count = 2;
+    }
+    for (int i = 0; i < count; i++) {
+        st->out_carry = (st->out_carry << 16) | units[i];
+        st->out_bits += 16;
+        while (st->out_bits >= 6) {
+            st->out_bits -= 6;
+            out[n++] = b64_std[(st->out_carry >> st->out_bits) & 63];
+        }
+        st->out_carry &= (1U << st->out_bits) - 1;
+    }
+    return bic_put (st, out, n);
+}
+
 /* Encode one code point in TO. Returns 0, 1 if TO cannot hold it, -1 on a
    write error. */
 static int
@@ -155,6 +443,7 @@ bic_encode_one (bic_state *st, uint32_t cp)
 {
     unsigned char b[8];
     switch (st->to) {
+    case CS_UTF7: return bic_utf7_encode (st, cp);
     case CS_UTF8:
         if (cp < 0x80) { b[0] = (unsigned char) cp; return bic_put (st, b, 1); }
         if (cp < 0x800) { b[0] = 0xC0 | (cp >> 6); b[1] = 0x80 | (cp & 0x3F); return bic_put (st, b, 2); }
@@ -181,6 +470,48 @@ bic_encode_one (bic_state *st, uint32_t cp)
         if (cp >= 0x100) return 1;
         b[0] = (unsigned char) cp;
         return bic_put (st, b, 1);
+    case CS_LATIN2:
+        if (cp < 0xA0) { b[0] = (unsigned char) cp; return bic_put (st, b, 1); }
+        for (int i = 0; i < 96; i++)
+            if (bic_latin2[i] == cp) { b[0] = (unsigned char) (0xA0 + i); return bic_put (st, b, 1); }
+        return 1;
+    case CS_SJIS: {
+        int k = bic_sjis_encode (cp, b);
+        return k ? bic_put (st, b, (size_t) k) : 1;
+    }
+    case CS_CP437: case CS_CP1251: {
+        const uint16_t *table = st->to == CS_CP437 ? bic_cp437 : bic_cp1251;
+        if (cp < 0x80) b[0] = (unsigned char) cp;
+        else {
+            int i = 0;
+            while (i < 128 && table[i] != cp) i++;
+            if (i == 128) return 1;
+            b[0] = (unsigned char) (0x80 + i);
+        }
+        return bic_put (st, b, 1);
+    }
+    case CS_LIBC: {
+        unsigned char in[4] = { cp & 0xFF, (cp >> 8) & 0xFF, (cp >> 16) & 0xFF, cp >> 24 };
+        unsigned char o[32];
+        char *ip, *op;
+        size_t il, ol, r;
+        if (st->rev) {
+            int k = bic_libc_rev_encode (st, cp, b);
+            return k ? bic_put (st, b, (size_t) k) : 1;
+        }
+        /* Probe from the initial state first: glibc fails on a character
+           the charset lacks, but musl writes '*' and counts it as an
+           irreversible conversion, and a stateful encoder must not see a
+           character whose output would be dropped. */
+        ip = (char *) in; il = 4; op = (char *) o; ol = sizeof o;
+        iconv (st->probe, NULL, NULL, NULL, NULL);
+        r = iconv (st->probe, &ip, &il, &op, &ol);
+        if (r != 0 || il) return 1;
+        ip = (char *) in; il = 4; op = (char *) o; ol = sizeof o;
+        r = iconv (st->ecd, &ip, &il, &op, &ol);
+        if (r != 0 || il) return 1;
+        return bic_put (st, o, sizeof o - ol);
+    }
     case CS_CP1252:
         if (cp < 0x80 || (cp >= 0xA0 && cp < 0x100)) { b[0] = (unsigned char) cp; return bic_put (st, b, 1); }
         for (int i = 0; i < 32; i++)
@@ -246,12 +577,64 @@ bic_encode (bic_state *st, uint32_t cp)
     return bic_encode_one (st, '?');
 }
 
+/* Return 3 when shift bytes have been consumed without a scalar. */
+static int
+bic_utf7_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_t *used)
+{
+    size_t i = 0;
+    if (!st->in_shift && *p == '+') {
+        if (n < 2) return 2;
+        if (p[1] == '-') { *used = 2; *cp = '+'; return 0; }
+        st->in_shift = 1;
+        i++;
+    }
+    if (st->in_shift) {
+        while (i < n) {
+            int digit = b64_lookup (p[i], 0);
+            if (digit < 0) break;
+            i++;
+            st->in_carry = (st->in_carry << 6) | digit;
+            st->in_bits += 6;
+            if (st->in_bits < 16) continue;
+            st->in_bits -= 16;
+            unsigned unit = st->in_carry >> st->in_bits;
+            st->in_carry &= (1U << st->in_bits) - 1;
+            *used = i;
+            if (st->high_surrogate) {
+                if (unit < 0xdc00 || unit > 0xdfff) {
+                    st->high_surrogate = st->in_shift = st->in_bits = st->in_carry = 0;
+                    *used = 1;
+                    return 1;
+                }
+                *cp = 0x10000 + ((st->high_surrogate - 0xd800) << 10) + (unit - 0xdc00);
+                st->high_surrogate = 0;
+            } else if (unit >= 0xd800 && unit <= 0xdbff) {
+                st->high_surrogate = unit;
+                return 3;
+            } else if (unit >= 0xdc00 && unit <= 0xdfff) return 1;
+            else *cp = unit;
+            return 0;
+        }
+        if (i) { *used = i; return 3; }
+        int invalid = st->in_bits > 4 || st->in_carry || st->high_surrogate;
+        st->in_shift = st->in_bits = st->in_carry = st->high_surrogate = 0;
+        if (invalid) return 1;
+        if (*p == '-') { *used = 1; return 3; }
+    }
+    if (!(*p == '\t' || *p == '\n' || *p == '\r' ||
+          (*p >= ' ' && *p < '~' && *p != '\\'))) return 1;
+    *cp = *p;
+    *used = 1;
+    return 0;
+}
+
 /* Decode one character at P (N bytes left). Sets *used. Returns 0, 1 for an
    invalid sequence, 2 for a truncated one at the end of the input. */
 static int
 bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_t *used)
 {
     switch (st->from) {
+    case CS_UTF7: return bic_utf7_decode (st, p, n, cp, used);
     case CS_UTF8: {
         unsigned char c = p[0];
         size_t len;
@@ -282,6 +665,45 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
         for (size_t i = 0; i < sizeof bic_latin9 / sizeof bic_latin9[0]; i++)
             if (bic_latin9[i][0] == p[0]) *cp = bic_latin9[i][1];
         return 0;
+    case CS_LATIN2:
+        *cp = p[0] < 0xA0 ? p[0] : bic_latin2[p[0] - 0xA0]; *used = 1;
+        return 0;
+    case CS_SJIS: {
+        unsigned char c = p[0];
+        if (c < 0x80) { *cp = c == 0x5C ? 0xA5 : c == 0x7E ? 0x203E : c; *used = 1; return 0; }
+        if (c >= 0xA1 && c <= 0xDF) { *cp = 0xFF61 + (c - 0xA1); *used = 1; return 0; }
+        int l = bic_sjis_lead (c);
+        if (l < 0) return 1;
+        if (n < 2) return 2;
+        int t = bic_sjis_trail (p[1]);
+        if (t < 0 || !bic_sjis_dbl[l * 188 + t]) return 1;
+        *cp = bic_sjis_dbl[l * 188 + t]; *used = 2;
+        return 0;
+    }
+    case CS_CP437: case CS_CP1251: {
+        const uint16_t *table = st->from == CS_CP437 ? bic_cp437 : bic_cp1251;
+        *used = 1;
+        *cp = p[0] < 0x80 ? p[0] : table[p[0] - 0x80];
+        return p[0] >= 0x80 && !*cp;
+    }
+    case CS_LIBC: {
+        /* One character per call: a four-byte output buffer makes iconv
+           stop after a single code point. */
+        unsigned char o[4];
+        char *ip = (char *) p, *op = (char *) o;
+        size_t il = n, ol = sizeof o;
+        errno = 0;
+        size_t r = iconv (st->dcd, &ip, &il, &op, &ol);
+        int e = errno;
+        *used = n - il;
+        if (ol == 0) {
+            *cp = (uint32_t) o[0] | (uint32_t) o[1] << 8 | (uint32_t) o[2] << 16 | (uint32_t) o[3] << 24;
+            return 0;
+        }
+        if (*used) return 3;   /* shift sequence */
+        if (r == (size_t) -1 && e == EINVAL) return 2;
+        return 1;
+    }
     case CS_CP1252:
         *used = 1;
         if (p[0] >= 0x80 && p[0] < 0xA0) {
@@ -365,7 +787,7 @@ bic_convert (bic_state *st, const unsigned char *p, size_t n)
         uint32_t cp;
         size_t used = 0;
         int d = bic_decode (st, p + i, n - i, &cp, &used);
-        if (d == 3) { i += used; continue; }   /* byte order mark */
+        if (d == 3) { i += used; continue; }   /* shift bytes or byte order mark */
         if (d == 2) {
             if (st->omit) { st->failed = 1; break; }
             fflush (st->out);
@@ -373,7 +795,11 @@ bic_convert (bic_state *st, const unsigned char *p, size_t n)
             return 1;
         }
         if (d == 1) {
-            if (st->omit || st->ignore) { st->failed = 1; i++; continue; }
+            if (st->omit || st->ignore) {
+                st->failed = 1;
+                i += st->from == CS_UTF7 && used ? used : 1;
+                continue;
+            }
             fflush (st->out);
             builtin_error ("illegal input sequence at position %llu", st->consumed + i);
             return 1;
@@ -392,26 +818,95 @@ bic_convert (bic_state *st, const unsigned char *p, size_t n)
     return 0;
 }
 
+/* Return a stateful libc encoder to its initial shift state. */
+static int
+bic_libc_end (bic_state *st)
+{
+    unsigned char o[32];
+    char *op = (char *) o;
+    size_t ol = sizeof o;
+    if (iconv (st->ecd, NULL, NULL, &op, &ol) == (size_t) -1) return 0;
+    return sizeof o - ol ? bic_put (st, o, sizeof o - ol) : 0;
+}
+
+static void
+bic_close_cds (bic_state *st)
+{
+    iconv_t *cds[] = { &st->dcd, &st->ecd, &st->probe, &st->rcd };
+    for (size_t i = 0; i < sizeof cds / sizeof cds[0]; i++)
+        if (*cds[i] != (iconv_t) -1) { iconv_close (*cds[i]); *cds[i] = (iconv_t) -1; }
+}
+
+static int
+bic_name_cmp (const void *a, const void *b)
+{
+    return strverscmp (*(const char *const *) a, *(const char *const *) b);
+}
+
+/* Sorted as glibc's iconv -l sorts: one NAME// per line into a pipe or
+   file, and a wrapped comma-separated list under a heading on a terminal
+   (a6-063). */
 static void
 bic_list (void)
 {
+    enum { NB = sizeof bic_names / sizeof bic_names[0],
+           NL = sizeof bic_libc_names / sizeof bic_libc_names[0] };
+    const char *names[NB + NL];
+    size_t N = 0;
+    for (size_t i = 0; i < NB; i++)
+        names[N++] = bic_names[i].name;
+    for (size_t i = 0; i < NL; i++)
+        if (bic_libc_usable (bic_libc_names[i]))
+            names[N++] = bic_libc_names[i];
+    qsort (names, N, sizeof names[0], bic_name_cmp);
+    if (!isatty (fileno (stdout))) {
+        for (size_t i = 0; i < N; i++)
+            printf ("%s//\n", names[i]);
+        return;
+    }
     puts ("The following list contains the supported coded character sets.");
+    puts ("Each name below can be given to -f and -t.");
     puts ("");
-    for (size_t i = 0; i < sizeof bic_names / sizeof bic_names[0]; i++)
-        printf ("%s//\n", bic_names[i].name);
+    size_t col = 2;
+    fputs ("  ", stdout);
+    for (size_t i = 0; i < N; i++) {
+        size_t len = strlen (names[i]);
+        if (i) {
+            if (col + len + 2 > 80) {
+                fputs (",\n  ", stdout);
+                col = 2;
+            } else {
+                fputs (", ", stdout);
+                col += 2;
+            }
+        }
+        fputs (names[i], stdout);
+        col += len;
+    }
+    putchar ('\n');
+}
+
+/* glibc iconv's (argp's) usage-error tail, naming the command as invoked. */
+static void
+iconv_try_help (void)
+{
+    const char *name = bos_shim_prog_name ("iconv");
+    fflush (stdout);
+    fprintf (stderr, "Try `%s --help' or `%s --usage' for more information.\n", name, name);
 }
 
 int
 iconv_builtin (WORD_LIST *list)
 {
     const char *from = "", *to = "", *output = NULL;
-    int omit = 0, list_only = 0;
+    int omit = 0, list_only = 0, verbose = 0;
     const char *files[256];
     int nfiles = 0, end_options = 0;
 
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
         if (!end_options && !strcmp (w, "--")) { end_options = 1; continue; }
+        if (!end_options && !strcmp (w, "-V")) { puts ("iconv (bash-os) 0.1.5"); return EXECUTION_SUCCESS; }
         if (!end_options && w[0] == '-' && w[1] == '-') {
             const char **slot = NULL;
             const char *v = NULL;
@@ -419,16 +914,17 @@ iconv_builtin (WORD_LIST *list)
             else if (!strncmp (w, "--to-code=", 10)) { slot = &to; v = w + 10; }
             else if (!strncmp (w, "--output=", 9)) { slot = &output; v = w + 9; }
             else if (!strcmp (w, "--from-code") || !strcmp (w, "--to-code") || !strcmp (w, "--output")) {
-                if (!p->next) { builtin_error ("option '%s' requires an argument", w); return 64; }
+                if (!p->next) { builtin_error ("option '%s' requires an argument", w); iconv_try_help (); return 64; }
                 slot = w[2] == 'f' ? &from : w[2] == 't' ? &to : &output;
                 p = p->next;
                 v = p->word->word;
             }
             else if (!strcmp (w, "--list")) { list_only = 1; continue; }
+            else if (!strcmp (w, "--verbose")) { verbose = 1; continue; }
             else if (!strcmp (w, "--silent")) continue;   /* glibc still reports errors */
             else if (!strcmp (w, "--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
             else if (!strcmp (w, "--version")) { puts ("iconv (bash-os) 0.1.5"); return EXECUTION_SUCCESS; }
-            else { builtin_error ("unrecognized option '%s'", w); builtin_usage (); return 64; }
+            else { builtin_error ("unrecognized option '%s'", w); iconv_try_help (); return 64; }
             *slot = v;
             continue;
         }
@@ -441,7 +937,7 @@ iconv_builtin (WORD_LIST *list)
                 else if (c == 'f' || c == 't' || c == 'o') {
                     const char *v = w[i + 1] ? &w[i + 1] : NULL;
                     if (!v) {
-                        if (!p->next) { builtin_error ("option requires an argument -- '%c'", c); return 64; }
+                        if (!p->next) { builtin_error ("option requires an argument -- '%c'", c); iconv_try_help (); return 64; }
                         p = p->next;
                         v = p->word->word;
                     }
@@ -449,7 +945,7 @@ iconv_builtin (WORD_LIST *list)
                     break;
                 } else {
                     builtin_error ("invalid option -- '%c'", c);
-                    builtin_usage ();
+                    iconv_try_help ();
                     return 64;
                 }
             }
@@ -462,8 +958,22 @@ iconv_builtin (WORD_LIST *list)
 
     bic_state st;
     memset (&st, 0, sizeof st);
-    int bad_from = bic_lookup (from, &st.from, NULL, NULL) < 0;
-    int bad_to = bic_lookup (to, &st.to, &st.translit, &st.ignore) < 0;
+    st.dcd = st.ecd = st.probe = st.rcd = (iconv_t) -1;
+    int bad_from = bic_lookup (from, &st.from, NULL, NULL, st.from_name) < 0;
+    int bad_to = bic_lookup (to, &st.to, &st.translit, &st.ignore, st.to_name) < 0;
+    if (!bad_from && st.from == CS_LIBC
+        && (st.dcd = iconv_open ("UTF-32LE", st.from_name)) == (iconv_t) -1)
+        bad_from = 1;
+    if (!bad_to && st.to == CS_LIBC) {
+        st.ecd = iconv_open (st.to_name, "UTF-32LE");
+        if (st.ecd != (iconv_t) -1) st.probe = iconv_open (st.to_name, "UTF-32LE");
+        if (st.ecd == (iconv_t) -1 || st.probe == (iconv_t) -1) {
+            /* No libc encoder: invert the decoder. */
+            st.rcd = iconv_open ("UTF-32LE", st.to_name);
+            if (st.rcd != (iconv_t) -1) st.rev = bic_libc_rev_build (st.to_name);
+            if (!st.rev) bad_to = 1;
+        }
+    }
     if (bad_from || bad_to) {
         if (bad_from && bad_to)
             builtin_error ("conversions from `%.*s' and to `%.*s' are not supported",
@@ -472,36 +982,46 @@ iconv_builtin (WORD_LIST *list)
             builtin_error ("conversion from `%.*s' is not supported", (int) strcspn (from, "/"), from);
         else
             builtin_error ("conversion to `%.*s' is not supported", (int) strcspn (to, "/"), to);
-        fputs ("Try `iconv --help' or `iconv --usage' for more information.\n", stderr);
+        iconv_try_help ();
+        bic_close_cds (&st);
         return 1;
     }
     st.omit = omit;
     const char *codeset = nl_langinfo (CODESET);
     st.utf8_locale = codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
 
-    int rc = 0, out_fd = -1;
-    if (output && strcmp (output, "-")) {
-        out_fd = open (output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-        if (out_fd < 0 || !(st.out = fdopen (out_fd, "w"))) {
-            builtin_error ("cannot open output file: %s", strerror (errno));
-            if (out_fd >= 0) close (out_fd);
-            return 1;
-        }
-    } else st.out = stdout;
+    int rc = 0;
+    if (!nfiles) { files[nfiles++] = "-"; verbose = 0; }
+    /* Defer writing a named destination until all its inputs are read:
+       -o may name any input, even through another link. */
+    int named_output = output && strcmp (output, "-");
+    char *converted = NULL;
+    size_t converted_len = 0;
+    st.out = named_output ? open_memstream (&converted, &converted_len) : stdout;
+    if (!st.out) { builtin_error ("out of memory"); bic_close_cds (&st); return 1; }
 
-    if (!nfiles) files[nfiles++] = "-";
-    for (int i = 0; i < nfiles && rc == 0; i++) {
+    for (int i = 0; i < nfiles; i++) {
+        if (verbose) fprintf (stderr, "%s:\n", files[i]);
         int fd = strcmp (files[i], "-") ? open (files[i], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
-        if (fd < 0) { builtin_error ("cannot open input file `%s': %s", files[i], strerror (errno)); rc = 1; break; }
+        if (fd < 0) { builtin_error ("cannot open input file `%s': %s", files[i], strerror (errno)); rc = 1; continue; }
         unsigned char *data;
         size_t len;
         int read_rc = bic_slurp (fd, &data, &len);
+        if (read_rc < 0) { builtin_error ("unable to read %s: %s", files[i], strerror (errno)); rc = 1; }
         if (fd != STDIN_FILENO) close (fd);
-        if (read_rc < 0) { builtin_error ("unable to read %s: %s", files[i], strerror (errno)); rc = 1; break; }
+        if (read_rc < 0) continue;
         int c = bic_convert (&st, data, len);
         free (data);
-        if (c == 2) { builtin_error ("write error: %s", strerror (errno ? errno : EIO)); rc = 1; }
-        else if (c) rc = 1;
+        if (c == 2) builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        if (c) { rc = 1; break; }
+    }
+    if (rc == 0 && st.to == CS_UTF7 && bic_utf7_end (&st, 1) < 0) {
+        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        rc = 1;
+    }
+    if (rc == 0 && st.ecd != (iconv_t) -1 && bic_libc_end (&st) < 0) {
+        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        rc = 1;
     }
     /* glibc reports //IGNORE drops at the end, at the input's end position. */
     if (rc == 0 && st.failed && st.ignore && !omit) {
@@ -512,13 +1032,26 @@ iconv_builtin (WORD_LIST *list)
     if (omit) st.failed = 0;
 #endif
     if (rc == 0 && st.failed) rc = 1;
-    if (st.out != stdout) {
-        if (fclose (st.out) == EOF) { builtin_error ("write error: %s", strerror (errno)); rc = 1; }
+    if (named_output) {
+        if (fclose (st.out) == EOF) {
+            builtin_error ("write error: %s", strerror (errno));
+            free (converted);
+            bic_close_cds (&st);
+            return 1;
+        }
+        FILE *dest = fopen (output, "wb");
+        if (!dest) { builtin_error ("cannot open output file: %s", strerror (errno)); rc = 1; }
+        else {
+            int failed = fwrite (converted, 1, converted_len, dest) != converted_len;
+            if (fclose (dest) == EOF || failed) { builtin_error ("write error: %s", strerror (errno ? errno : EIO)); rc = 1; }
+        }
+        free (converted);
     } else if (fflush (stdout) == EOF || ferror (stdout)) {
         builtin_error ("write error: %s", strerror (errno ? errno : EIO));
         clearerr (stdout);
         rc = 1;
     }
+    bic_close_cds (&st);
     return rc;
 }
 
@@ -533,11 +1066,15 @@ char *iconv_doc[] = {
     "                           //IGNORE drops characters it cannot hold",
     "    -c                     drop characters that cannot be converted",
     "    -o, --output=FILE      write to FILE",
+    "        --verbose          report each named input on standard error",
     "    -s, --silent           accepted; errors are still reported, as in glibc",
     "    -l, --list             list the supported charsets",
     "",
-    "Charsets: UTF-8, ASCII, ISO-8859-1, ISO-8859-15, CP1252, UTF-16[LE|BE],",
-    "UCS-2[LE|BE], UTF-32[LE|BE], UCS-4 and common aliases.",
+    "Charsets: UTF-7, UTF-8, ASCII, ISO-8859-1, ISO-8859-2, ISO-8859-15, CP437, CP1251, CP1252, SHIFT_JIS,",
+    "UTF-16[LE|BE],",
+    "UCS-2[LE|BE], UTF-32[LE|BE], UCS-4 and common aliases, plus the sets the",
+    "C library's iconv reads, such as KOI8-R, ISO-8859-5, CP866, EUC-JP,",
+    "ISO-2022-JP, GB18030, BIG5 and EUC-KR (iconv -l lists them).",
     (char *)NULL
 };
 

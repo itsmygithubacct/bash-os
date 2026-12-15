@@ -10,7 +10,9 @@
     "CRC corruption, truncation, unknown suffix, hard-link, and symbolic-link handling",
     "Unforced named symlink errors have status 1 even with -q; quiet hard-link warnings retain status 2.",
     "Explicit force follows source symlinks, preserves referent data, and removes only the symlink name unless -k is used.",
-    "Stdout/test filters follow ordinary symlinks, and mixed warning/error operands continue with failure precedence."
+    "Stdout/test filters follow ordinary symlinks, and mixed warning/error operands continue with failure precedence.",
+    "G30: -l/--list (with -v, -N, -q, totals and errors), -v ratios, -r/--recursive, -N name/time restoration and GNU's default of keeping the compressed file's time.",
+    "Pass 9 (docker suite AN): pass9-errors-and-trailing"
   ],
   "exclusions": [
     "Compression byte identity is intentionally not asserted; the documented interface permits different valid compressed streams.",
@@ -219,6 +221,115 @@
       "script": "printf 'hard\\n' > hard; ln hard peer\nprintf 'target\\n' > target; ln -s target shortcut\nprintf 'last\\n' > plain\nrc=0; gzip hard shortcut plain || rc=$?\n[[ $rc == 1 && hard -ef peer && -L shortcut ]]\nprintf 'mixed-status=%s\\n' \"$rc\"\ngzip -d plain.gz",
       "expected_status": 0,
       "stderr": "nonempty"
+    },
+    {
+      "id": "list-sizes-and-totals",
+      "kind": "parity",
+      "requires": [
+        "gzip"
+      ],
+      "purpose": "G30: gzip -l prints compressed/uncompressed sizes, ratio and name from the header and trailer, a totals row for several operands, -v adds method/CRC/date, -q drops the heading, -N shows the stored name.",
+      "script": "printf 'ab\\n' > a; printf 'abcdef\\n' > b; /usr/bin/touch -d @86400 a b\n/usr/bin/gzip a b\ngzip -l a.gz b.gz\ngzip -lv a.gz\ngzip -lq b.gz\n/usr/bin/mv a.gz renamed.gz\ngzip -l renamed.gz; gzip -lN renamed.gz\n: | /usr/bin/gzip > empty.gz; gzip -l empty.gz\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "list-errors",
+      "kind": "parity",
+      "requires": [
+        "gzip"
+      ],
+      "purpose": "G30: gzip -l reports a missing NAME as NAME.gz and a non-gzip file as not in gzip format (exit 1); totals still cover the files that listed.",
+      "script": "printf 'ab\\n' > a; printf 'abcdef\\n' > b; /usr/bin/touch -d @86400 a b\n/usr/bin/gzip -k a\ngzip -l a.gz missing 2>/tmp/err || echo rc=$?\n/usr/bin/sed 's/^.*gzip: /gzip: /' /tmp/err\ngzip -l a.gz b 2>/tmp/err || echo rc=$?\n/usr/bin/sed 's/^.*gzip: /gzip: /' /tmp/err\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "verbose-ratios",
+      "kind": "parity",
+      "requires": [
+        "gzip"
+      ],
+      "purpose": "G30: -v reports each file's ratio and replacement on stderr when compressing, decompressing, testing, keeping (-k: created) and writing stdout (-c).",
+      "script": "printf 'ab\\n' > a; printf 'abcdef\\n' > b; /usr/bin/touch -d @86400 a b\ngzip -v a 2>&1 | /usr/bin/sed 's/^.*gzip: /gzip: /'\ngzip -dv a.gz 2>&1 | /usr/bin/sed 's/^.*gzip: /gzip: /'\ngzip -kv b 2>&1 | /usr/bin/sed 's/^.*gzip: /gzip: /'\ngzip -tv b.gz 2>&1 | /usr/bin/sed 's/^.*gzip: /gzip: /'\ngzip -cv a 2>&1 | /usr/bin/sed 's/^.*gzip: /gzip: /' | /usr/bin/od -An -c | /usr/bin/head -1 >/dev/null\ngzip -cv a 2>&1 >/dev/null\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "recursive-directories",
+      "kind": "parity",
+      "requires": [
+        "gzip"
+      ],
+      "purpose": "G30: -r compresses and decompresses every file below a directory; without -r a directory is skipped with exit 2; already-suffixed files are skipped quietly inside the tree.",
+      "script": "/usr/bin/mkdir -p d/e\nprintf 'q\\n' > d/q; printf 'x\\n' > d/e/x\n/usr/bin/touch -m -d @1700000000 d/q d/e/x\ngzip d 2>&1 | /usr/bin/sed 's/^.*gzip: /gzip: /' || echo rc=$?\ngzip -r d && /usr/bin/find d -type f | /usr/bin/sort\nprintf 'z\\n' > d/z; /usr/bin/touch -m -d @1700000000 d/z; gzip -r d && /usr/bin/find d -type f | /usr/bin/sort\ngzip -rd d && /usr/bin/find d -type f | /usr/bin/sort\ngzip -rv d 2>&1 | /usr/bin/sort\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "decompress-name-and-time",
+      "kind": "parity",
+      "requires": [
+        "gzip"
+      ],
+      "purpose": "G30: decompression keeps the compressed file's own time and strips the suffix (GNU's -n default); -N restores the stored name and time.",
+      "script": "printf 'ab\\n' > a; printf 'abcdef\\n' > b; /usr/bin/touch -d @86400 a b\n/usr/bin/gzip a\n/usr/bin/cp a.gz b.gz\n/usr/bin/touch -d @172800 a.gz b.gz\n/usr/bin/mv a.gz x.gz; /usr/bin/mv b.gz y.gz\ngzip -d x.gz\ngzip -dN y.gz\n/usr/bin/ls\n/usr/bin/stat -c '%n %Y' x a\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "trailing-garbage",
+      "kind": "parity",
+      "requires": [
+        "gzip"
+      ],
+      "purpose": "G67: after the last member, gzip -d ignores data that is not another member with 'decompression OK, trailing garbage ignored' and exit 2 (-q keeps the status, drops the message), ignores zero padding silently (warns under -v), and treats one stray byte as an unexpected end of file (exit 1). -t and decompressing a file behave the same.",
+      "script": "printf 'a\\n' | /usr/bin/gzip > x.gz\nst() { if \"$@\"; then echo rc=0; else echo rc=$?; fi; }\n{ /usr/bin/cat x.gz; echo junk; } > g.gz; { /usr/bin/cat x.gz; printf '\\0\\0\\0\\0'; } > z.gz\n{ /usr/bin/cat x.gz; printf '\\0\\0x'; } > y.gz; { /usr/bin/cat x.gz; printf 'j'; } > v.gz\nfor f in g z y v; do st gzip -dc $f.gz 2>/tmp/err; /usr/bin/sed 's/^.*gzip: /gzip: /' /tmp/err; done\nst gzip -dcq g.gz 2>/tmp/err; /usr/bin/wc -c < /tmp/err\nst gzip -dc < g.gz 2>/tmp/err; /usr/bin/sed 's/^.*gzip: /gzip: /' /tmp/err\nst gzip -t g.gz 2>/dev/null\nst gzip -tv z.gz 2>/tmp/err; /usr/bin/sed 's/^.*gzip: /gzip: /' /tmp/err\n/usr/bin/cp g.gz h.gz; st gzip -d h.gz 2>/dev/null; /usr/bin/ls h*; /usr/bin/cat h\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "rsyncable",
+      "kind": "parity",
+      "requires": [
+        "gzip"
+      ],
+      "purpose": "G67: --rsyncable is accepted when compressing a file or stdin and the output decompresses to the input.",
+      "script": "/usr/bin/seq 1 100000 > s\ngzip -c --rsyncable s | /usr/bin/gzip -dc | /usr/bin/md5sum\ngzip --rsyncable -k s && /usr/bin/gzip -dc s.gz | /usr/bin/cmp - s && echo same\n/usr/bin/md5sum < s\n/usr/bin/rm s.gz\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "rsyncable-locality",
+      "kind": "contract",
+      "purpose": "G67: with --rsyncable a change at the start of the input leaves the later compressed bytes identical (the property rsync relies on: here the last 40000 bytes before the trailer); without it they differ.",
+      "script": "i=0; while (( i < 60000 )); do i=$((i + 1)); printf '%d\\n' $i; done > s1\n{ echo x; cat s1; } > s2\ntailpart() { gzip -c $1 $2 | tail -c $3 | head -c $4; }\ncmp -s <(tailpart --rsyncable s1 40008 40000) <(tailpart --rsyncable s2 40008 40000) && echo rsyncable-shares-tail\ncmp -s <(tailpart -6 s1 1008 1000) <(tailpart -6 s2 1008 1000) || echo plain-differs\ngzip -c --rsyncable s2 | gzip -dc | cmp -s - s2 && echo roundtrip\n",
+      "expected_status": 0,
+      "stdout": "rsyncable-shares-tail\nplain-differs\nroundtrip\n",
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "pass9-errors-and-trailing",
+      "kind": "parity",
+      "purpose": "Docker suite errors/gzip and archive/gzip-trailing: getopt diagnostics with gzip's backquote hint (exit 1), an empty suffix, a missing NAME also tried as NAME.gz, and trailing garbage ignored with a warning.",
+      "requires": [
+        "gzip"
+      ],
+      "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\ntouch a\ne gzip --bogus\ne gzip -@\ne gzip -S\ne gzip -S '' a\ne gzip nosuch\ne gzip -d nosuch.gz\ne gzip -d nosuch\nprintf 'H4sIAAAAAAAAA8tIzcnJBwCGphA2BQAAAA==' | base64 -d > h.gz; cp h.gz k.gz; printf 'garbage' >> h.gz\ne gzip -t h.gz\ne gzip -dc k\ne gzip -d k; cat k; echo\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "list-multimember-ratio",
+      "kind": "parity",
+      "requires": [
+        "gzip"
+      ],
+      "purpose": "r76-g2-002: gzip -l of a multi-member stream uses 100 * (last length - whole file) / last length. A single member keeps its header-and-trailer ratio. Both streams are written by the reference compressor.",
+      "script": "printf 'one\\n' > one.txt\nprintf 'two-two\\n' > two.txt\nprintf 'three three three\\n' > three.txt\n/usr/bin/gzip -n -c one.txt > m.gz\n/usr/bin/gzip -n -c two.txt >> m.gz\n/usr/bin/gzip -n -c three.txt >> m.gz\n/usr/bin/gzip -n -c three.txt > three.txt.gz\ngzip -l m.gz three.txt.gz\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

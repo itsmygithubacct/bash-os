@@ -74,5 +74,26 @@ else
   ok "huge -n did not crash (rc=$rc)"
 fi
 
+# r81-a3-013: -f with no FILE and a pipe on stdin prints the tail and
+# exits at end of input (POSIX ignores -f there); -F cannot follow stdin.
+got=$(printf 'x\ny\n' | /usr/bin/timeout 5 "$BX" -c 'PATH=; tail -f; echo "rc=$?"' 2>&1)
+if [[ $got == $'x\ny\nrc=0' ]]; then
+  ok "tail -f on a stdin pipe prints the tail and exits"
+else
+  no "tail -f stdin pipe got [$got]"
+fi
+got=$(printf 'x\ny\n' | /usr/bin/timeout 5 "$BX" -c 'PATH=; tail -n1 -f; echo "rc=$?"' 2>&1)
+if [[ $got == $'y\nrc=0' ]]; then
+  ok "tail -n1 -f on a stdin pipe"
+else
+  no "tail -n1 -f stdin pipe got [$got]"
+fi
+got=$(printf 'x\ny\n' | /usr/bin/timeout 5 "$BX" -c 'PATH=; tail -F; echo "rc=$?"; tail --follow=name -; echo "rc=$?"' 2>&1)
+if [[ $got == $'tail: cannot follow \'-\' by name\nrc=1\ntail: cannot follow \'-\' by name\nrc=1' ]]; then
+  ok "tail -F on stdin is refused before any output"
+else
+  no "tail -F stdin got [$got]"
+fi
+
 echo "tail-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

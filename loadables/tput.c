@@ -443,6 +443,8 @@ parameter_code (const char *cap)
 
 extern int bt_compiled_lookup (const char *term, const char *cap,
                                int *flag, int32_t *num, char **str, int *npc);
+extern int bt_standard_cap (const char *cap);
+extern int bt_compiled_longname (const char *term, char **out);
 
 static int
 tp_leave_curated (const char *cap)
@@ -736,7 +738,8 @@ tp_expand_compiled (const char *tmpl, WORD_LIST *args, const char *var,
 /* -1: no compiled entry, or this capability stays on the curated path.
    Otherwise a tput status. */
 static int
-emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *var)
+emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *var,
+               int no_scrollback, int clear_command)
 {
   int flag = 0, npc = 0, kind;
   int32_t num = 0;
@@ -749,10 +752,16 @@ emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *v
   kind = bt_compiled_lookup (term, cap, &flag, &num, &str, &npc);
   if (kind < 0)
     return -1;
+  if (clear_command && kind != 2)
+    return 1;
   if (kind == 4)
     {
       if (known_term (term))
         return -1;
+      /* A real capability the entry lacks is absent (1), not unknown
+         (a4-095). */
+      if (bt_standard_cap (cap))
+        return 1;
       fprintf (stderr, "tput: unknown terminfo capability '%s'\n", cap);
       return 4;
     }
@@ -790,7 +799,7 @@ emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *v
     }
   rc = tp_expand_compiled (str, args, var, npc, args == NULL, &out);
   free (str);
-  if (rc == 0 && !strcmp (cap, "clear"))
+  if (rc == 0 && !no_scrollback && !strcmp (cap, "clear"))
     {
       char *e3 = NULL;
       if (bt_compiled_lookup (term, "E3", NULL, NULL, &e3, NULL) == 2 && e3)
@@ -810,6 +819,13 @@ emit_compiled (const char *term, const char *cap, WORD_LIST *args, const char *v
     rc = 0;
   free (out.data);
   return rc;
+}
+
+/* Used by clear when both commands are built into the same shell. */
+int
+bt_clear_compiled (const char *term, int no_scrollback)
+{
+  return emit_compiled (term, "clear", NULL, NULL, no_scrollback, 1);
 }
 
 /* ncurses reset replaces a special character only when it is disabled, and
@@ -1135,7 +1151,7 @@ done:
 extern char *tput_doc[];   /* forward decl */
 
 static int
-emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, int explicit_term)
+emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, int explicit_term, int no_scrollback)
 {
   char buf[128];
   const char *tmpl;
@@ -1150,15 +1166,37 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
     }
   if (!strcmp (cap, "init") || !strcmp (cap, "reset"))
     return tp_initialize (term, !strcmp (cap, "reset"), var);
+  /* longname is not a capability: ncurses prints the long name from the
+     entry's names section, so every compiled entry has one.  A generic
+     entry (gn) is refused as an unknown terminal, as setupterm does. */
+  if (!strcmp (cap, "longname") && safe_term_name (term))
+    {
+      char *ln = NULL;
+      int gn = 0;
+      if (bt_compiled_longname (term, &ln) == 0)
+        {
+          if (bt_compiled_lookup (term, "gn", &gn, NULL, NULL, NULL) == 0 && gn)
+            {
+              free (ln);
+              fprintf (stderr, "tput: unknown terminal \"%s\"\n", term);
+              return 3;
+            }
+          r = bind_or_print (var, ln, 0);
+          free (ln);
+          return r;
+        }
+    }
   if (!tp_leave_curated (cap))
     {
-      int crc = emit_compiled (term, cap, args, var);
+      int crc = emit_compiled (term, cap, args, var, no_scrollback, 0);
       if (crc >= 0)
         return crc;
     }
-  if (!known_term (term) && !load_side_term (&st, term))
+  if (!known_term (term) && !load_side_term (&st, term) &&
+      !(tp_leave_curated (cap) && safe_term_name (term) &&
+        bt_compiled_lookup (term, "cols", NULL, NULL, NULL, NULL) >= 0))
     {
-      fprintf (stderr, "tput: unknown terminal: %s\n", term ? term : "");
+      fprintf (stderr, "tput: unknown terminal \"%s\"\n", term ? term : "");
       return 3;
     }
   if (st.found)
@@ -1169,6 +1207,8 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
     }
   if (!known_cap (cap))
     {
+      if (bt_standard_cap (cap))
+        return 1;
       fprintf (stderr, "tput: unknown terminfo capability '%s'\n", cap);
       return 4;
     }
@@ -1196,6 +1236,33 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
        !strcmp (cap, "ich") || !strcmp (cap, "dch") ||
        !strcmp (cap, "dl") || !strcmp (cap, "il")))
     return 1;
+  /* String capabilities these entries do not define, so print nothing and
+     exit 1 as ncurses does (a4-134). */
+  {
+    static const char *const absent[][2] = {
+      { "linux", "smcup" }, { "linux", "rmcup" }, { "linux", "sitm" },
+      { "linux", "ritm" }, { "linux", "smkx" }, { "linux", "rmkx" },
+      { "vt100", "smcup" }, { "vt100", "rmcup" }, { "vt100", "civis" },
+      { "vt100", "cnorm" }, { "vt100", "sitm" }, { "vt100", "ritm" },
+      { "vt100", "dim" }, { "vt100", "kf12" },
+      { "screen-256color", "sitm" }, { "screen-256color", "ritm" },
+    };
+    static const char *const longname[][2] = {
+      { "enter_ca_mode", "smcup" }, { "exit_ca_mode", "rmcup" },
+      { "enter_italics_mode", "sitm" }, { "exit_italics_mode", "ritm" },
+      { "keypad_xmit", "smkx" }, { "keypad_local", "rmkx" },
+      { "cursor_invisible", "civis" }, { "cursor_normal", "cnorm" },
+      { "enter_dim_mode", "dim" }, { "key_f12", "kf12" },
+    };
+    const char *sc = cap;
+    size_t k;
+    for (k = 0; k < sizeof longname / sizeof longname[0]; k++)
+      if (!strcmp (cap, longname[k][0]))
+        sc = longname[k][1];
+    for (k = 0; k < sizeof absent / sizeof absent[0]; k++)
+      if (!strcmp (term, absent[k][0]) && !strcmp (sc, absent[k][1]))
+        return 1;
+  }
   tmpl = parameter_template (cap, term);
   if (!args && tmpl)
     return bind_or_print (var, tmpl, 0);
@@ -1203,8 +1270,8 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
   if (!strcmp (cap, "clear") || !strcmp (cap, "clear_screen"))
     {
       if (!strncmp (term, "xterm", 5))
-        return bind_or_print (var, "\033[H\033[2J\033[3J", 0);
-      return bind_or_print (var, !strcmp (term, "linux") || !strcmp (term, "tmux-256color")
+        return bind_or_print (var, no_scrollback ? "\033[H\033[2J" : "\033[H\033[2J\033[3J", 0);
+      return bind_or_print (var, !no_scrollback && (!strcmp (term, "linux") || !strcmp (term, "tmux-256color"))
                             ? "\033[H\033[J\033[3J" : "\033[H\033[J", 0);
     }
   if (!strcmp (cap, "home") || !strcmp (cap, "cursor_home"))
@@ -1381,8 +1448,21 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
       const char *value = explicit_term ? NULL : getenv (columns ? "COLUMNS" : "LINES");
       struct winsize ws;
 
+      /* ncurses reads LINES and COLUMNS as C integers in any base (077,
+         0x10), ignores a value that is not a whole positive number, and
+         caps it at 512. */
       if (value)
-        return bind_or_print (var, value, 1);
+        {
+          char *end;
+          long v;
+          errno = 0;
+          v = strtol (value, &end, 0);
+          if (end != value && *end == '\0' && errno == 0 && v > 0)
+            {
+              snprintf (buf, sizeof buf, "%ld", v > 512 ? 512L : v);
+              return bind_or_print (var, buf, 1);
+            }
+        }
       /* As ncurses tput: LINES and COLUMNS override the window unless -T
          is given (use_env(FALSE), use_tioctl(TRUE)); either way the window
          size of the terminal comes next, and the database only off a
@@ -1395,6 +1475,18 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
           snprintf (buf, sizeof buf, "%u", (unsigned int) (columns ? ws.ws_col : ws.ws_row));
           return bind_or_print (var, buf, 1);
         }
+      /* Off a terminal, ncurses tput -T TYPE prints the entry's own value,
+         -1 when it has none (linux has neither, dumb no lines); without -T
+         it falls back to 80x24. */
+      int32_t num;
+      if (bt_compiled_lookup (term, columns ? "cols" : "lines", NULL, &num, NULL, NULL) == 1
+          && (num > 0 || explicit_term))
+        {
+          snprintf (buf, sizeof buf, "%d", (int) num);
+          return bind_or_print (var, buf, 1);
+        }
+      if (explicit_term && (!strcmp (term, "linux") || (!columns && !strcmp (term, "dumb"))))
+        return bind_or_print (var, "-1", 1);
       return bind_or_print (var, columns ? "80" : "24", 1);
     }
   if (!strcmp (cap, "colors"))
@@ -1416,13 +1508,64 @@ emit_cap (const char *cap, WORD_LIST *args, const char *var, const char *term, i
   return EXECUTION_SUCCESS;
 }
 
+extern WORD_LIST *make_word_list (WORD_DESC *, WORD_LIST *);
+extern WORD_DESC *make_word (const char *);
+extern void dispose_words (WORD_LIST *);
+
+/* tput -S (ncurses tput(1)): one "CAP [ARGS...]" per line of standard
+   input, blank lines skipped. An unknown capability or terminal stops
+   with its usual status (4, 3); a line that reports "absent" (status 1)
+   counts as not interpreted, and the status is then 4 plus that count,
+   as ncurses 6.5 exits. Operands on the command line are ignored. */
+static int
+tput_read_stdin (const char *term, int explicit_term, int no_scrollback)
+{
+  char *line = NULL;
+  size_t cap = 0;
+  ssize_t len;
+  int failed = 0, rc = EXECUTION_SUCCESS;
+
+  while ((len = getline (&line, &cap, stdin)) >= 0)
+    {
+      WORD_LIST *words = NULL, **tail = &words;
+      char *p = line, *w;
+      int r;
+
+      if (len && line[len - 1] == '\n')
+        line[len - 1] = '\0';
+      while ((w = strtok (p, " \t\r")) != NULL)
+        {
+          p = NULL;
+          *tail = make_word_list (make_word (w), (WORD_LIST *) NULL);
+          tail = &(*tail)->next;
+        }
+      if (!words)
+        continue;
+      r = emit_cap (words->word->word, words->next, NULL, term, explicit_term, no_scrollback);
+      dispose_words (words);
+      fflush (stdout);
+      if (r == 1)
+        failed++;
+      else if (r != 0)
+        {
+          rc = r;
+          break;
+        }
+    }
+  free (line);
+  clearerr (stdin);
+  if (rc == EXECUTION_SUCCESS && failed)
+    rc = failed > 251 ? 255 : 4 + failed;
+  return rc;
+}
+
 int
 tput_builtin (WORD_LIST *list)
 {
   const char *term = getenv ("TERM");
   const char *var = NULL;
   const char *verb;
-  int i, explicit_term = 0;
+  int i, explicit_term = 0, from_stdin = 0, no_scrollback = 0;
 
   if (!list) { builtin_usage (); return EX_USAGE; }
   if (!strcmp (list->word->word, "--help") || !strcmp (list->word->word, "-h"))
@@ -1436,6 +1579,8 @@ tput_builtin (WORD_LIST *list)
     {
       const char *opt = list->word->word;
       if (!strcmp (opt, "--")) { list = list->next; break; }
+      if (!strcmp (opt, "-x")) { no_scrollback = 1; list = list->next; continue; }
+      if (!strcmp (opt, "-S")) { from_stdin = 1; list = list->next; continue; }
       if (!strncmp (opt, "-T", 2))
         {
           if (opt[2]) term = opt + 2;
@@ -1450,6 +1595,8 @@ tput_builtin (WORD_LIST *list)
       else { builtin_error ("unknown option: %s", opt); return EX_USAGE; }
       list = list->next;
     }
+  if (from_stdin)
+    return tput_read_stdin (term, explicit_term, no_scrollback);
   if (!list) { builtin_usage (); return EX_USAGE; }
   verb = list->word->word;
   list = list->next;
@@ -1506,7 +1653,7 @@ tput_builtin (WORD_LIST *list)
             }
           if (!known_term (term))
             {
-              fprintf (stderr, "tput: unknown terminal: %s\n", term);
+              fprintf (stderr, "tput: unknown terminal \"%s\"\n", term);
               return 3;
             }
         }
@@ -1547,7 +1694,7 @@ tput_builtin (WORD_LIST *list)
                   printf ("%s=%s\n", st.caps[i].key, st.caps[i].val);
               return EXECUTION_SUCCESS;
             }
-          fprintf (stderr, "tput: unknown terminal: %s\n", term);
+          fprintf (stderr, "tput: unknown terminal \"%s\"\n", term);
           return 3;
         }
       printf ("name=%s\ncols=80\nlines=24\ncolors=%s\n", term,
@@ -1570,10 +1717,10 @@ tput_builtin (WORD_LIST *list)
           else { builtin_error ("unknown or incomplete query option: %s", w); return EX_USAGE; }
           list = list->next;
         }
-      return emit_cap (cap, list, var, term, explicit_term);
+      return emit_cap (cap, list, var, term, explicit_term, no_scrollback);
     }
 
-  return emit_cap (verb, list, NULL, term, explicit_term);
+  return emit_cap (verb, list, NULL, term, explicit_term, no_scrollback);
 }
 
 char *tput_doc[] = {
@@ -1581,6 +1728,7 @@ char *tput_doc[] = {
   "",
   "    tput query CAP [-T TERM] [-V VAR] [ARGS...]",
   "    tput [-T TERM] CAP [ARGS...]",
+  "    tput [-T TERM] -S < FILE        one CAP [ARGS...] per input line",
   "    tput cap-list [-T TERM] [-V VAR]",
   "    tput entry-list",
   "    tput info [-T TERM]",
@@ -1588,6 +1736,8 @@ char *tput_doc[] = {
   "Common boolean queries return 0 for true and 1 for false, without output.",
   "With no parameters, parameterized strings are returned verbatim.",
   "Statuses: 2 for usage/missing TERM, 3 for unknown terminal, 4 for unknown CAP.",
+  "With -S: 0 when every line was interpreted, 4 plus the number of lines",
+  "that reported absent; an unknown CAP or terminal stops with 4 or 3.",
   "A compiled terminfo entry (TERMINFO, ~/.terminfo, TERMINFO_DIRS, or the",
   "system database) is used before an unknown terminal is reported. A",
   "compiled string with parameters is expanded only when it uses %p1-%p9,",

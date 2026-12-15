@@ -183,7 +183,7 @@ for args in cases:
             check(('symlink error status', args), a.returncode, 4)
 
 # 7. z empties the pattern space; v accepts versions up to 4.9; e COMMAND
-#    output precedes the cycle (execution remains gated).
+#    output precedes the cycle (BASHSED_ALLOW_EXEC=0 blocks execution).
 for script in ('z;s/^$/E/', 'z', '$!z', 'v', 'v 4.2', 'v 4.9;p', 'v4.2.2', 'v 4.10', 'v 5', 'v x',
                'v 4.9.1', '1{v\n}', 'z5'):
     parity([script], b'a\nb\n')
@@ -195,8 +195,8 @@ for script in ('e printf X', 'e echo hi', '1e echo hi; echo there', 'e   ', '1{e
         for data in (b'echo a\necho b\n', b'echo a', b'printf a\n', b'echo;echo\n', b'echo a\0',
                      b'printf "a\\0"\0', b'printf "a\\0"'):
             parity([*opts, script], data, allow)
-a = run(['e echo hi'], b'a\n')
-check('e COMMAND stays gated', (a.returncode, a.stdout), (1, b''))
+a = run(['e echo hi'], b'a\n', extra_env={'BASHSED_ALLOW_EXEC': '0'})
+check('e COMMAND blocked by opt-out', (a.returncode, a.stdout), (1, b''))
 
 # 8. w /dev/stdout keeps its own pending-newline state, as in GNU sed.
 for script in ('p;w /dev/stdout', 'W /dev/stdout', 'w /dev/stdout', '$!d;w /dev/stdout'):
@@ -204,15 +204,66 @@ for script in ('p;w /dev/stdout', 'W /dev/stdout', 'w /dev/stdout', '$!d;w /dev/
         parity([script], data)
         parity(['-z', script], data.replace(b'\n', b'\0'))
 
-# 9. Option surface: -b/--binary is a no-op, --version succeeds, and --posix
-#    and --debug are explicit, tested limits: rejected with status 1.
+# 9. Option handling, dialect selection and byte-level debug traces.
 for args in (['-b', 'p'], ['--binary', 'p'], ['-nbz', 'p']):
     parity(args, b'a\nb\0')
 a = run(['--version'])
 check('--version', (a.returncode, a.stdout.split(b'\n')[0].startswith(b'sed ')), (0, True))
-for option in ('--posix', '--debug', '--no-such-option'):
-    a = run([option, 'p'], b'a\n')
-    check(('unsupported option', option), (a.returncode, a.stdout, b'unsupported option' in a.stderr), (1, b'', True))
+# Option errors: GNU's status, empty stdout and GNU's first diagnostic line
+# (glibc getopt wording, program name aside). GNU sed then prints its long
+# usage text; the builtin prints its own short usage instead, so only the
+# first line is compared.
+def first_error(p, name):
+    line = p.stderr.split(b'\n')[0]
+    return line[len(name) + 2:] if line.startswith(name + b': ') else line
+
+
+for args in (['--no-such-option', 'p'], ['-@', 'p'], ['-n', '-X', 'p'], ['--posix', '--bogus=1', 'p'],
+             ['-e'], ['-f'], ['--expression'], ['-n', '-f']):
+    a, g = run(args, b'a\n'), gnu(args, b'a\n')
+    check(('unsupported option', args), (a.returncode, a.stdout, first_error(a, b'sed')),
+          (g.returncode, g.stdout, first_error(g, GNU.encode())))
+
+for opts in ([], ['-E'], ['-z'], ['--debug']):
+    for script in (r's/beta/BETA/', r's/a\+/X/g', r's/a\|b/X/g', r's/\w/X/g',
+                   r's/(a)+/X/g', r's/\(a\)\1/<\1>/g', r's/[\x61]/X/g',
+                   r's/\x61/\U&\E/g', r's/a/\0\9/', r'a\text;more\t\x00hi',
+                   r'1,2c\new', r'\@a@p', 'N'):
+        for data in (b'beta\na+ a|b waa\\x61\n', b'a'):
+            parity(['--posix', *opts, script], data)
+for script in ('z', 'F', 'Q', 'T', 'R data', 'W data', 'e', 'v', '1~2p', '1,+2p',
+               '1,~2p', '0,/x/p', '/x/Ip', '1,2l', '1,2q', 'q 7', 'l 6',
+               'a text', 'i text', 'c text', 's/x/Y/I', 's/x/Y/M', 's/x/Y/e'):
+    result = run(['--posix', script], b'x\n')
+    ref = gnu(['--posix', script], b'x\n')
+    check(('POSIX script rejection', script),
+          (result.returncode, result.stdout, bool(result.stderr)),
+          (ref.returncode, ref.stdout, bool(ref.stderr)))
+
+# Commands, addresses, captures and buffer changes must be visible to a user
+# who traces an actual script, including quiet, multiline and NUL input.
+for args, data in [
+    (['s/beta/BETA/'], b'beta\nalpha\n'),
+    (['s/no/match/'], b''),
+    (['-n', '-E', '2!{s@(a+)@<\\1>@gIp;h;x}'], b'zaa\nx\nA\n'),
+    (['-E', 's/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)/X/'], b'abcdefghijk\n'),
+    ([':again;s/a/b/;t again;p'], b'aa\n'),
+    (['-z', 'N;P;D'], b'a\0b\0c\0'),
+    (['-e', 'H;g;G;z', '-e', 'y/ba/cd/'], b'a\\\t\x01\n'),
+    (['2q 7'], b'one\ntwo\nthree\n'),
+    (['1c new\np'], b'old\nnext\n'),
+]:
+    parity(['--debug', *args], data)
+
+parity(['--debug', 'e printf xyz'], b'one\ntwo\n', allow)
+
+with tempfile.TemporaryDirectory(prefix='sed-debug-') as tmp:
+    d = Path(tmp)
+    (d/'words').write_bytes(b'beta\nalpha\n')
+    args = ['--debug', 's/beta/BETA/', 'words']
+    a, g = run(args, cwd=d), gnu(args, cwd=d)
+    check('named input in debug trace', (a.returncode, a.stdout, a.stderr),
+          (g.returncode, g.stdout, g.stderr))
 
 # 10. One persistent shell, empty PATH: -z, --sandbox and --follow-symlinks
 #     never leak into later calls; failures in between recover cleanly.
@@ -221,6 +272,9 @@ with tempfile.TemporaryDirectory(prefix='opus-sed-state-') as tmp:
     (d/'t').write_bytes(b'a\nb\n'); os.symlink('t', d/'l')
     got = run([d], script='''cd "$1" || exit 9
 ulimit -n 32
+sed --debug p t >/dev/null || exit 25
+sed --debug 's/foo' t >/dev/null 2>&1 && exit 26
+[[ $(sed -n 1p t) == a ]] || exit 27
 for ((i=0;i<64;i++)); do
   printf 'a\\0b\\0' | sed -z '$!d' > z || exit 10
   [[ $(sed -n l z) == 'b\\000$' ]] || exit 11
@@ -231,7 +285,9 @@ for ((i=0;i<64;i++)); do
   sed -n --follow-symlinks F l >/dev/null || exit 16
   [[ $(sed -n 1F l) == l ]] || exit 17
   sed -n '\\,a,p' t >/dev/null || exit 18
-  sed --posix p t >/dev/null 2>&1 && exit 19
+  sed --posix z t >/dev/null 2>&1 && exit 19
+  [[ $(sed --posix -n 's/a/Z/p' t) == Z ]] || exit 28
+  [[ $(sed -n '1{s/a/z/I;p}' t) == z ]] || exit 29
   sed 's1a1[\\1]1' t >/dev/null || exit 20
   printf 'a\\0b' | sed -z p >/dev/full 2>/dev/null; [[ $? == 4 ]] || exit 22
   BASHSED_ALLOW_EXEC=1 sed 'e printf X' t >/dev/full 2>/dev/null; [[ $? == 4 ]] || exit 23

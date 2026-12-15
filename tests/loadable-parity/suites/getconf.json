@@ -194,6 +194,17 @@
       "expected_status": 0,
       "stdout": "INT_BIT\nLONG_MIN\nLONG_MAX\nLLONG_MIN\nLLONG_MAX\nULLONG_MAX\nSIZE_MAX\n",
       "stderr": "empty"
+    },
+    {
+      "id": "glibc-limit-values",
+      "kind": "parity",
+      "purpose": "a6-062: glibc's values for these limits, whatever the C library.",
+      "requires": [
+        "getconf"
+      ],
+      "script": "for v in HOST_NAME_MAX RTSIG_MAX STREAM_MAX _POSIX_STREAM_MAX ATEXIT_MAX PTHREAD_STACK_MIN NL_LANGMAX NL_MSGMAX NL_NMAX NL_SETMAX NL_TEXTMAX; do printf '%s=' \"$v\"; getconf \"$v\"; done",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

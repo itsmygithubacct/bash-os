@@ -40,7 +40,7 @@
       "purpose": "Check the short usage string against the vmstat builtin's documented Bash help metadata.",
       "script": "help -s vmstat",
       "expected_status": 0,
-      "stdout": "vmstat: vmstat [-afstnw] [-S UNIT] [-d|-D|-p DEV|-m] [DELAY [COUNT]]\n",
+      "stdout": "vmstat: vmstat [-afstnwy] [-S UNIT] [-d|-D|-p DEV|-m] [DELAY [COUNT]]\n",
       "stderr": "empty"
     },
     {
@@ -67,7 +67,7 @@
       "purpose": "Exercise wide columns, -a memory labels, decimal-kilobyte scaling, since-boot CPU percentages/rates, and a second zero-delay sample with counter deltas.",
       "script": "printf '%s\\n' 'cpu 100 20 30 400 5 6 7 8 9 10' 'intr 1234 5 6' 'ctxt 2345' 'btime 1111111111' 'processes 321' 'procs_running 2' 'procs_blocked 1' > stat\nprintf '%s\\n' 'pgpgin 600' 'pgpgout 700' 'pswpin 12' 'pswpout 13' > vmstat\nprintf '%s\\n' 'MemTotal: 2048 kB' 'MemFree: 512 kB' 'Buffers: 128 kB' 'Cached: 256 kB' 'Active: 768 kB' 'Inactive: 384 kB' 'SwapTotal: 1024 kB' 'SwapFree: 768 kB' > meminfo\nprintf '%s\\n' '10.50 0.00' > uptime\nBASHOS_PROC_ROOT=. vmstat -a -w -S k 0 2",
       "expected_status": 0,
-      "stdout": "--procs-- -----------------------memory---------------------- ---swap-- -----io---- -system-- ----------cpu----------\n   r    b         swpd         free        inact       active   si   so    bi    bo   in   cs  us  sy  id  wa  st  gu\n   2    1          262          524          393          786    1    1    60    70  123  234  20   7  67   1   1   3\n   2    1          262          524          393          786    0    0     0     0    0    0   0   0   0   0   0   0\n",
+      "stdout": "--procs-- -----------------------memory---------------------- ---swap-- -----io---- -system-- ----------cpu----------\n   r    b         swpd         free        inact       active   si   so    bi    bo   in   cs  us  sy  id  wa  st  gu\n   2    1          262          524          393          786    4    5    60    70  123  234  20   7  67   1   1   3\n   2    1          262          524          393          786    0    0     0     0    0    0   0   0   0   0   0   0\n",
       "stderr": "empty"
     },
     {
@@ -94,7 +94,7 @@
       "purpose": "Verify -p selects exactly the named diskstats entry while retaining the documented table format.",
       "script": "printf '%s\\n' '8 0 sda 10 2 300 40 5 1 600 70 3 8000 9000' '8 1 sda1 5 1 100 20 4 1 400 50 2 6000 7000' > diskstats\nBASHOS_PROC_ROOT=. vmstat -p sda1",
       "expected_status": 0,
-      "stdout": "disk- ------------reads------------ ------------writes----------- -----IO------\ndisk          total merged sectors      ms  total merged sectors      ms    cur    sec\nsda1              5      1     100      20      4      1     400      50      2      6\n",
+      "stdout": "sda1            reads      read sectors      writes  requested writes\n                    5               100           4               400\n",
       "stderr": "empty"
     },
     {

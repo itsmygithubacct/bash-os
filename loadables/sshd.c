@@ -33,6 +33,7 @@
 #include <glob.h>
 #include <time.h>
 #include <poll.h>
+#include <limits.h>
 #include <arpa/inet.h>
 
 #include "loadables.h"
@@ -380,6 +381,160 @@ static void bsshd_install_default_term_handlers (void)
   sigaction (SIGTERM, &sa, NULL);
   sigaction (SIGINT, &sa, NULL);
   sigaction (SIGHUP, &sa, NULL);
+}
+
+/* SIG_IGN and a nonempty mask survive exec. This builtin can be started
+   with SIGHUP and SIGQUIT already ignored, so the session child resets
+   every disposition and the mask before the user's shell or command. */
+static void
+bsshd_session_child_signals (void)
+{
+  sigset_t empty;
+  struct sigaction sa;
+  int sig;
+
+  sigemptyset (&empty);
+  sigprocmask (SIG_SETMASK, &empty, NULL);
+  memset (&sa, 0, sizeof sa);
+  sa.sa_handler = SIG_DFL;
+  sigemptyset (&sa.sa_mask);
+  for (sig = 1; sig < NSIG; sig++)
+    {
+      if (sig == SIGKILL || sig == SIGSTOP)
+        continue;
+      sigaction (sig, &sa, NULL);
+    }
+}
+
+/* Login records for logname. The guest kernel has no audit login UID, so
+   a root sshd leaves one record per session in a root-owned directory:
+   the file is named by the session ID and holds the login UID and the
+   start time of the session leader, which logname checks against /proc so
+   a stale record never matches a later process that reuses the ID. An
+   ordinary user cannot create or change one; logname also ignores any
+   record that is not root-owned. The directory is fixed (logname has the
+   same path), not taken from the environment. */
+#define BSSHD_LOGIN_DIR "/var/run/bash-os-login"
+
+/* Field 22 of /proc/PID/stat, or 0 when it cannot be read. */
+static unsigned long long
+bsshd_proc_start_time (pid_t pid)
+{
+  char path[64], buf[1024];
+  snprintf (path, sizeof path, "/proc/%ld/stat", (long) pid);
+  int fd = open (path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    return 0;
+  ssize_t n = read (fd, buf, sizeof buf - 1);
+  close (fd);
+  if (n <= 0)
+    return 0;
+  buf[n] = '\0';
+  char *p = strrchr (buf, ')');
+  if (!p)
+    return 0;
+  p++;
+  /* p is at field 3; skip fields 3..21 */
+  for (int field = 3; field < 22; field++)
+    {
+      while (*p == ' ')
+        p++;
+      while (*p && *p != ' ')
+        p++;
+    }
+  while (*p == ' ')
+    p++;
+  return strtoull (p, NULL, 10);
+}
+
+/* Records outlive a session whose leader has exited; logname ignores
+   them (the start time no longer matches), and each new session removes
+   them here. Runs as root in a root-owned directory. */
+static void
+bsshd_login_record_prune (void)
+{
+  DIR *dir = opendir (BSSHD_LOGIN_DIR);
+  if (!dir)
+    return;
+  struct dirent *de;
+  while ((de = readdir (dir)))
+    {
+      char *end;
+      errno = 0;
+      long pid = strtol (de->d_name, &end, 10);
+      if (de->d_name[0] < '1' || de->d_name[0] > '9' || errno || pid <= 0 ||
+          (*end && strcmp (end, ".tmp")))
+        continue;
+      unsigned long long live = bsshd_proc_start_time ((pid_t) pid), start = 0;
+      if (live && !*end)
+        {
+          char path[128], buf[96];
+          snprintf (path, sizeof path, "%s/%s", BSSHD_LOGIN_DIR, de->d_name);
+          int fd = open (path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+          if (fd >= 0)
+            {
+              ssize_t n = read (fd, buf, sizeof buf - 1);
+              close (fd);
+              unsigned long uid;
+              if (n > 0)
+                {
+                  buf[n] = '\0';
+                  if (sscanf (buf, "uid=%lu start=%llu", &uid, &start) != 2)
+                    start = 0;
+                }
+            }
+        }
+      if (!live || (!*end && start != live))
+        unlinkat (dirfd (dir), de->d_name, 0);
+    }
+  closedir (dir);
+}
+
+static void
+bsshd_login_record_write (const bsshd_target_user *target)
+{
+  struct stat st;
+  char path[128], tmp[160], line[96];
+  if (!target || !target->enabled || geteuid () != 0 || getsid (0) != getpid ())
+    return;
+  unsigned long long start = bsshd_proc_start_time (getpid ());
+  if (!start)
+    return;
+  /* Readable by every user, whatever umask the daemon runs with. */
+  if (mkdir (BSSHD_LOGIN_DIR, 0755) == 0)
+    chmod (BSSHD_LOGIN_DIR, 0755);
+  else if (errno != EEXIST)
+    return;
+  if (lstat (BSSHD_LOGIN_DIR, &st) < 0 || !S_ISDIR (st.st_mode) ||
+      st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)))
+    return;
+  bsshd_login_record_prune ();
+  snprintf (path, sizeof path, "%s/%ld", BSSHD_LOGIN_DIR, (long) getpid ());
+  snprintf (tmp, sizeof tmp, "%s.tmp", path);
+  int len = snprintf (line, sizeof line, "uid=%lu start=%llu\n",
+                      (unsigned long) target->user.uid, start);
+  unlink (tmp);
+  int fd = open (tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+  if (fd < 0)
+    return;
+  int ok = fchmod (fd, 0644) == 0 && write (fd, line, (size_t) len) == (ssize_t) len;
+  if (close (fd) < 0)
+    ok = 0;
+  if (!ok || rename (tmp, path) < 0)
+    unlink (tmp);
+}
+
+/* Every session child: a session and process group of its own, as a
+   login gives on other systems, so sid/pgid selections (pgrep -s 0,
+   kill 0) cover only this session and not /init or the listener. Then
+   the login record, written while the child may still be root. A pty
+   child has already called setsid before opening its terminal. */
+static void
+bsshd_session_child_enter (const bsshd_target_user *target)
+{
+  if (getsid (0) != getpid ())
+    setsid ();
+  bsshd_login_record_write (target);
 }
 
 static const char *bsshd_runtime_dir (void)
@@ -752,6 +907,63 @@ static void bsshd_sessenv_add (const char *n, const char *v)
   g_n_sessenv++;
 }
 
+/* OpenSSH puts the accepted TCP tuple in the session environment even when
+   the command has no pty (g1-009). SSH_TTY is set only by the pty path.
+   Filled from getpeername/getsockname on the accepted socket. */
+static char g_ssh_client_env[160];
+static char g_ssh_connection_env[300];
+static int g_ssh_have_conn;
+
+static void
+bsshd_sockaddr_ip_port (const struct sockaddr_storage *ss, char *ip, size_t iplen, int *port)
+{
+  if (ip && iplen)
+    ip[0] = '\0';
+  if (port)
+    *port = 0;
+  if (!ss)
+    return;
+  if (ss->ss_family == AF_INET)
+    {
+      const struct sockaddr_in *a = (const struct sockaddr_in *) ss;
+      if (ip && iplen)
+        inet_ntop (AF_INET, &a->sin_addr, ip, (socklen_t) iplen);
+      if (port)
+        *port = ntohs (a->sin_port);
+    }
+  else if (ss->ss_family == AF_INET6)
+    {
+      const struct sockaddr_in6 *a = (const struct sockaddr_in6 *) ss;
+      if (ip && iplen)
+        inet_ntop (AF_INET6, &a->sin6_addr, ip, (socklen_t) iplen);
+      if (port)
+        *port = ntohs (a->sin6_port);
+    }
+}
+
+static void
+bsshd_record_ssh_connection (int fd)
+{
+  struct sockaddr_storage peer, local;
+  socklen_t pl = sizeof peer, ll = sizeof local;
+  char cip[64], sip[64];
+  int cport = 0, sport = 0;
+  g_ssh_have_conn = 0;
+  cip[0] = sip[0] = '\0';
+  if (getpeername (fd, (struct sockaddr *) &peer, &pl) < 0)
+    return;
+  if (getsockname (fd, (struct sockaddr *) &local, &ll) < 0)
+    return;
+  bsshd_sockaddr_ip_port (&peer, cip, sizeof cip, &cport);
+  bsshd_sockaddr_ip_port (&local, sip, sizeof sip, &sport);
+  if (!cip[0] || !sip[0])
+    return;
+  snprintf (g_ssh_client_env, sizeof g_ssh_client_env, "%s %d %d", cip, cport, sport);
+  snprintf (g_ssh_connection_env, sizeof g_ssh_connection_env,
+            "%s %d %s %d", cip, cport, sip, sport);
+  g_ssh_have_conn = 1;
+}
+
 /* Build the command child's environment as an explicit envp and exec it.
    NB: in this static-musl bash a forked child's setenv() does NOT reach a
    subsequent execl()/execve(environ) — the libssh exec child's USER/LOGNAME and
@@ -765,13 +977,19 @@ static void bsshd_exec_child (const char *shell, const char *cmd,
                               const bsshd_target_user *target,
                               const char *xtra_n, const char *xtra_v)
 {
+  bsshd_session_child_signals ();
   /* names we set explicitly (skip the inherited copies to avoid duplicates) */
-  const char *over[5 + BSSHD_MAX_SESSENV];
+  const char *over[8 + BSSHD_MAX_SESSENV];
   int n_over = 0;
   int login = (target && target->enabled);
   if (login) { over[n_over++] = "USER"; over[n_over++] = "LOGNAME";
                over[n_over++] = "HOME"; over[n_over++] = "SHELL"; }
   if (xtra_n) over[n_over++] = xtra_n;
+  if (g_ssh_have_conn)
+    {
+      over[n_over++] = "SSH_CLIENT";
+      over[n_over++] = "SSH_CONNECTION";
+    }
   for (int i = 0; i < g_n_sessenv; i++) over[n_over++] = g_sessenv_name[i];
 
   int base = 0; for (char **e = environ; e && *e; e++) base++;
@@ -799,6 +1017,11 @@ static void bsshd_exec_child (const char *shell, const char *cmd,
       BSSHD_ENVP_PUT ("SHELL", target->user.shell[0] ? target->user.shell : "/bin/bash");
     }
   if (xtra_n) BSSHD_ENVP_PUT (xtra_n, xtra_v);
+  if (g_ssh_have_conn)
+    {
+      BSSHD_ENVP_PUT ("SSH_CLIENT", g_ssh_client_env);
+      BSSHD_ENVP_PUT ("SSH_CONNECTION", g_ssh_connection_env);
+    }
   for (int i = 0; i < g_n_sessenv; i++)
     BSSHD_ENVP_PUT (g_sessenv_name[i], g_sessenv_val[i]);
 #undef BSSHD_ENVP_PUT
@@ -863,7 +1086,8 @@ bsshd_split_command (char *storage, char **argv, int max)
 static void
 bsshd_exec_direct (char **argv, const bsshd_target_user *target)
 {
-  const char *over[4 + BSSHD_MAX_SESSENV];
+  bsshd_session_child_signals ();
+  const char *over[8 + BSSHD_MAX_SESSENV];
   int n_over = 0;
   int login = (target && target->enabled);
   if (login)
@@ -872,6 +1096,11 @@ bsshd_exec_direct (char **argv, const bsshd_target_user *target)
       over[n_over++] = "LOGNAME";
       over[n_over++] = "HOME";
       over[n_over++] = "SHELL";
+    }
+  if (g_ssh_have_conn)
+    {
+      over[n_over++] = "SSH_CLIENT";
+      over[n_over++] = "SSH_CONNECTION";
     }
   for (int i = 0; i < g_n_sessenv; i++)
     over[n_over++] = g_sessenv_name[i];
@@ -906,6 +1135,11 @@ bsshd_exec_direct (char **argv, const bsshd_target_user *target)
       BSSHD_ENVP_PUT ("HOME", target->user.home[0] ? target->user.home : "/");
       BSSHD_ENVP_PUT ("SHELL", target->user.shell[0] ? target->user.shell : "/bin/bash");
     }
+  if (g_ssh_have_conn)
+    {
+      BSSHD_ENVP_PUT ("SSH_CLIENT", g_ssh_client_env);
+      BSSHD_ENVP_PUT ("SSH_CONNECTION", g_ssh_connection_env);
+    }
   for (int i = 0; i < g_n_sessenv; i++)
     BSSHD_ENVP_PUT (g_sessenv_name[i], g_sessenv_val[i]);
 #undef BSSHD_ENVP_PUT
@@ -925,6 +1159,7 @@ static int run_local (const char *cmd, const char *infile,
   if (pid == 0)
     {
       bsshd_child_guard_child_end (&guard);
+      bsshd_session_child_enter (target);
       close (op[0]); close (ep[0]);
       if (infile)
         {
@@ -1021,6 +1256,7 @@ static int run_local_stream (const char *cmd, const bsshd_target_user *target,
   if (pid == 0)
     {
       bsshd_child_guard_child_end (&guard);
+      bsshd_session_child_enter (target);
       close (ip[1]); close (op[0]); close (ep[0]);
       if (dup2 (ip[0], STDIN_FILENO) < 0 || dup2 (op[1], STDOUT_FILENO) < 0
           || dup2 (ep[1], STDERR_FILENO) < 0)
@@ -1611,10 +1847,18 @@ bsshd_write_placeholder_key (const char *path, const char *type)
 static int
 bsshd_write_real_hostkey (const char *path, const char *type)
 {
+  /* The three host key types Debian's sshd creates at install time. */
   const char *kt_arg = "ed25519";
   const char *bits = NULL;
-  if (type && *type && strcmp (type, "ed25519") && strcmp (type, "ED25519"))
-    { errno = EINVAL; return -1; }
+  if (type && *type && strcasecmp (type, "ed25519"))
+    {
+      if (!strcasecmp (type, "rsa"))
+        kt_arg = "rsa", bits = "3072";
+      else if (!strcasecmp (type, "ecdsa"))
+        kt_arg = "ecdsa", bits = "256";
+      else
+        { errno = EINVAL; return -1; }
+    }
   struct bsshd_child_guard guard;
   bsshd_child_guard_begin (&guard);
   pid_t pid = fork ();
@@ -1653,6 +1897,10 @@ bsshd_write_real_hostkey (const char *path, const char *type)
     { errno = EIO; return -1; }
   enum ssh_keytypes_e kt = SSH_KEYTYPE_ED25519;
   int parameter = 0;
+  if (!strcmp (kt_arg, "rsa"))
+    kt = SSH_KEYTYPE_RSA, parameter = 3072;
+  else if (!strcmp (kt_arg, "ecdsa"))
+    kt = SSH_KEYTYPE_ECDSA_P256, parameter = 256;
 
   ssh_key key = NULL;
   int rc = ssh_pki_generate (kt, parameter, &key);
@@ -1804,6 +2052,7 @@ bsshd_spawn_local (const char *cmd, const char *infile,
   if (pid == 0)
     {
       bsshd_child_guard_child_end (&guard);
+      bsshd_session_child_enter (target);
       close (op[0]); close (ep[0]);
       if (infile)
         {
@@ -1873,6 +2122,7 @@ bsshd_spawn_pty_shell (const bsshd_target_user *target, int rows, int cols,
       bsshd_install_default_term_handlers ();
       if (setsid () < 0)
         _exit (126);
+      bsshd_session_child_enter (target);
       int sfd = open (slave, O_RDWR);
       if (sfd < 0)
         _exit (126);
@@ -1909,8 +2159,11 @@ bsshd_spawn_pty_shell (const bsshd_target_user *target, int rows, int cols,
           shell = target->user.shell[0] ? target->user.shell : "/bin/bash";
         }
       /* Interactive login shell via explicit-envp exec (cmd==NULL): login vars +
-         AcceptEnv session vars. setenv()+execl() doesn't propagate here. */
-      bsshd_exec_child (shell, cmd, target, NULL, NULL);
+         AcceptEnv session vars. setenv()+execl() doesn't propagate here.
+         SSH_TTY is the pty slave. A command without a pty does not get it. */
+      char ttyname[64];
+      snprintf (ttyname, sizeof ttyname, "%s", slave);
+      bsshd_exec_child (shell, cmd, target, "SSH_TTY", ttyname);
       _exit (127);
     }
   bsshd_child_guard_parent_end (&guard);
@@ -2487,27 +2740,101 @@ bsshd_authorized_key_match (const char *path, const char *peer, ssh_key offered,
   return matched;
 }
 
+/* True when `path` is `dir` or a file inside it. Both are canonical. */
+static int
+bsshd_path_under (const char *path, const char *dir)
+{
+  size_t n;
+  if (!path || !dir || !dir[0])
+    return 0;
+  n = strlen (dir);
+  if (strncmp (path, dir, n) != 0)
+    return 0;
+  return path[n] == '\0' || path[n] == '/';
+}
+
+/* OpenSSH StrictModes. The key file is a regular file, not group or world
+   writable, owned by the user or (only when it lives under that user's home)
+   by root. Each directory from the file up through the home, or through /
+   when the file is outside the home, is owned by the user or root and is not
+   group or world writable. A sticky directory such as /tmp may be writable
+   by others. */
+static int
+bsshd_strictmodes_ok (const char *path, uid_t uid, const char *home)
+{
+  struct stat st;
+  char canon[PATH_MAX];
+  char home_canon[PATH_MAX];
+  int have_home = 0;
+
+  if (!path || stat (path, &st) < 0 || !S_ISREG (st.st_mode))
+    return 0;
+  if ((st.st_mode & 022) != 0)
+    return 0;
+  if (realpath (path, canon) == NULL)
+    return 0;
+  if (home && home[0] && realpath (home, home_canon) != NULL)
+    have_home = 1;
+  if (st.st_uid != uid &&
+      !(st.st_uid == 0 && have_home && bsshd_path_under (canon, home_canon)))
+    return 0;
+
+  for (;;)
+    {
+      char *slash = strrchr (canon, '/');
+      const char *dir;
+      int writable, sticky;
+      if (!slash)
+        break;
+      if (slash == canon)
+        canon[1] = '\0';
+      else
+        *slash = '\0';
+      dir = canon[0] ? canon : "/";
+      if (stat (dir, &st) < 0 || !S_ISDIR (st.st_mode))
+        return 0;
+      writable = (st.st_mode & 022) != 0;
+      sticky = (st.st_mode & S_ISVTX) != 0;
+      if ((st.st_uid != uid && st.st_uid != 0) || (writable && !sticky))
+        return 0;
+      if (have_home && strcmp (dir, home_canon) == 0)
+        break;
+      if (dir[0] == '/' && dir[1] == '\0')
+        break;
+    }
+  return 1;
+}
+
 static int
 bsshd_auth_pubkey_allowed (const bsshd_target_user *target, const char *user,
                            const char *peer, ssh_key pubkey,
                            bsshd_authz_options *opts)
 {
+  bc_user_info info;
+  const char *authfile;
+  const char *home;
+  char path[PATH_MAX];
+  int have_user = 0;
+
   if (target && target->enabled && strcmp (user ? user : "", target->user.name) != 0)
     return 0;
-  const char *authfile = getenv ("BASHSSHD_AUTHORIZED_KEYS");
-  char path[512];
+  if (target && target->enabled)
+    {
+      info = target->user;
+      have_user = 1;
+    }
+  else if (user && *user && bc_lookup_user (user, &info) == 0)
+    have_user = 1;
+  /* An unknown account has no key file. Falling back to the daemon's HOME
+     would let one user's keys authenticate a different name. */
+  if (!have_user)
+    return 0;
+
+  home = info.home[0] ? info.home : NULL;
+  authfile = getenv ("BASHSSHD_AUTHORIZED_KEYS");
   if (!authfile || !*authfile)
     {
-      const char *home = NULL;
-      if (target && target->enabled)
-        home = target->user.home;
-      else if (user && *user)
-        {
-          bc_user_info info;
-          if (bc_lookup_user (user, &info) == 0 && info.home[0])
-            home = info.home;
-        }
-      if (!home || !*home)
+      if (!home)
         home = getenv ("HOME");
       if (!home || !*home)
         return 0;
@@ -2516,16 +2843,7 @@ bsshd_auth_pubkey_allowed (const bsshd_target_user *target, const char *user,
     }
   else if (authfile[0] != '/')
     {
-      const char *home = NULL;
-      if (target && target->enabled)
-        home = target->user.home;
-      else if (user && *user)
-        {
-          bc_user_info info;
-          if (bc_lookup_user (user, &info) == 0 && info.home[0])
-            home = info.home;
-        }
-      if (!home || !*home)
+      if (!home)
         home = getenv ("HOME");
       if (!home || !*home)
         return 0;
@@ -2535,6 +2853,8 @@ bsshd_auth_pubkey_allowed (const bsshd_target_user *target, const char *user,
         snprintf (path, sizeof path, "%s/%s", home, authfile);
       authfile = path;
     }
+  if (!bsshd_strictmodes_ok (authfile, info.uid, info.home))
+    return 0;
   return bsshd_authorized_key_match (authfile, peer, pubkey, opts);
 }
 
@@ -3360,13 +3680,12 @@ run_encrypted (const char *addr, const char *port, const char *key,
     }
   /* F06 item 2: additional configured HostKeys (the primary `key` was applied
      above; libssh keeps one per algorithm, so this stages rotation/choice). */
+  /* As OpenSSH's sshd does, a further key that cannot be loaded is
+     reported and skipped; the server still offers the others. */
   for (int hk = 0; hk < g_n_hostkeys; hk++)
     if (ssh_bind_options_set (bind, SSH_BIND_OPTIONS_HOSTKEY, g_hostkeys[hk]) != SSH_OK)
-      {
-        builtin_error ("encrypted: HostKey %s: %s", g_hostkeys[hk], ssh_get_error (bind));
-        ssh_bind_free (bind);
-        return EXECUTION_FAILURE;
-      }
+      builtin_warning ("encrypted: HostKey %s not loaded: %s", g_hostkeys[hk],
+                       ssh_get_error (bind));
   /* F06 item 5: apply the crypto allow-lists. A disallowed/unknown algorithm
      name makes ssh_bind_options_set fail → refuse to start (fail-closed). */
   if ((g_ssh_ciphers[0]
@@ -3460,6 +3779,7 @@ run_encrypted (const char *addr, const char *port, const char *key,
 	            }
 	          char sid[64], peer_label[64] = "";
           bsshd_peer_to_str (&peer, peer_label, sizeof peer_label);
+          bsshd_record_ssh_connection (cfd);
           bsshd_session_record (sid, sizeof sid, "encrypted", peer_label);
           ssh_session session = ssh_new ();
           if (session && g_ssh_rekey_data > 0)
@@ -3490,10 +3810,11 @@ run_encrypted (const char *addr, const char *port, const char *key,
                   session_target = &auth_target;
                 }
               else if ((!target || !target->enabled) && auth_user[0]
-                  && bsshd_fill_target_user (auth_user, &auth_target) == 0
-                  && (geteuid () == 0
-                      || auth_target.user.uid != geteuid ()
-                      || auth_target.user.gid != getegid ()))
+                  && bsshd_fill_target_user (auth_user, &auth_target) == 0)
+                /* Always adopt the authenticated account, including when
+                   this process is already that uid, so HOME, SHELL, and the
+                   login environment come from the account rather than the
+                   daemon. */
                 session_target = &auth_target;
               /* F06 server Match: apply per-connection overrides keyed on the
                  peer address + authed user. This is a forked per-connection
@@ -3931,18 +4252,26 @@ static int run (WORD_LIST *args)
   const char *target_user = NULL;
   const char *config_path = NULL;
   bsshd_target_user target;
+  memset (&target, 0, sizeof target);
   int once = 0, key_explicit = 0, encrypted = 0;
   int allow_forwarding = 0, allow_agent_forwarding = 0;
   int auth_methods = BSSHD_AUTH_PUBLICKEY;
   long max_conn = 0;  /* 0 = unlimited */
   /* Per-IP auth-fail accounting (default 0/0/0 = disabled). */
   long auth_fail_max = 0, auth_fail_window_s = 60, auth_fail_cooldown_s = 300;
-  memset (&target, 0, sizeof target);
   while ((w = nw (&args)))
     {
       if ((!strcmp (w, "-a") || !strcmp (w, "--listen")) && args) addr = nw (&args);
       else if (!strcmp (w, "-p") && args) port = nw (&args);
-      else if (!strcmp (w, "-k") && args) { key = nw (&args); key_explicit = 1; }
+      else if (!strcmp (w, "-k") && args)
+        {
+          /* Each -k after the first adds a host key, as repeated HostKey
+             lines do, so one server can offer Ed25519, ECDSA and RSA. */
+          if (key_explicit && key && g_n_hostkeys < BSSHD_MAX_HOSTKEYS)
+            snprintf (g_hostkeys[g_n_hostkeys++], sizeof g_hostkeys[0], "%s", key);
+          key = nw (&args);
+          key_explicit = 1;
+        }
       else if ((!strcmp (w, "-F") || !strcmp (w, "--config")) && args)
         {
           const char *cfg = nw (&args);
@@ -4141,6 +4470,7 @@ static int run (WORD_LIST *args)
 	          bsshd_install_default_term_handlers ();
 	          char sid[64], peer_label[64] = "";
           bsshd_peer_to_str (&peer, peer_label, sizeof peer_label);
+          bsshd_record_ssh_connection (cfd);
           bsshd_session_record (sid, sizeof sid, "native", peer_label);
           int hc = handle_client (cfd, target.enabled ? &target : NULL);
           close (cfd);
@@ -4339,8 +4669,11 @@ char *sshd_doc[] = {
   "    Default host-key path: /etc/bash-os/ssh/host_ed25519, overridable",
   "    via BASHSSHD_HOSTKEY in the environment.  Missing default-path key",
   "    is lazy auto-generated on first start (mode 0600; encrypted uses Ed25519).",
+  "    -k may be repeated to offer several host keys (one per key type).",
   "    Missing explicit -k key still errors out per OpenSSH/Dropbear",
   "    convention; use `sshd keygen -f PATH` to pre-create.",
+  "keygen [--encrypted] [-t ed25519|rsa|ecdsa] -f PATH",
+  "    --encrypted makes a real key: Ed25519, RSA 3072 or ECDSA P-256.",
   NULL
 };
 struct builtin sshd_struct = {

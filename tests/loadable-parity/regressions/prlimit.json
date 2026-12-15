@@ -30,7 +30,7 @@
       "id": "help-documented-forms",
       "purpose": "Check Bash help against the declared documented query, command, range, and output forms without invoking prlimit itself.",
       "kind": "contract",
-      "script": "doc=$(help prlimit)\n[[ $doc == *'prlimit(8) subset over prlimit(2).'* ]] || exit 1\n[[ $doc == *'prlimit --pid PID -r RES SOFT[:HARD]'* ]] || exit 1\n[[ $doc == *'prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]'* ]] || exit 1\n[[ $doc == *'Ranges: SOFT, SOFT:HARD, SOFT: (keep hard), :HARD (keep soft), unlimited.'* ]] || exit 1\n[[ $doc == *'Output: RESOURCE DESCRIPTION SOFT HARD UNITS, --raw escaped fields, or --json.'* ]] || exit 1\nprintf '%s\\n' 'pid query/set, command mode, ranges, and output formats documented'",
+      "script": "doc=$(help prlimit)\n[[ $doc == *'prlimit(8) subset over prlimit(2).'* ]] || exit 1\n[[ $doc == *'prlimit --pid PID --resource RES SOFT[:HARD]'* ]] || exit 1\n[[ $doc == *'prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]'* ]] || exit 1\n[[ $doc == *'Ranges: SOFT, SOFT:HARD, SOFT: (keep hard), :HARD (keep soft), unlimited.'* ]] || exit 1\n[[ $doc == *'Output: RESOURCE DESCRIPTION SOFT HARD UNITS, --raw escaped fields, or --json.'* ]] || exit 1\nprintf '%s\\n' 'pid query/set, command mode, ranges, and output formats documented'",
       "expected_status": 0,
       "stdout": "pid query/set, command mode, ranges, and output formats documented\n",
       "stderr": "empty"
@@ -67,6 +67,39 @@
       "purpose": "Cover command-mode limit inheritance, parent-state preservation, child exit/signal propagation, and exec failure status.",
       "kind": "deferred",
       "reason": "Command mode forks, changes a child's resource limit, and execs a command. A future fixture needs a disposable VM or controlled syscall/process mock plus a private reporting helper to verify inherited limits, parent preservation, and status mapping without involving host commands or processes."
+    },
+    {
+      "id": "pass9-option-errors",
+      "kind": "parity",
+      "purpose": "G129: util-linux prlimit reports unknown options and a missing --pid/-p argument with getopt wording and the Try line, status 1.",
+      "requires": [
+        "prlimit"
+      ],
+      "script": "prlimit --bogus </dev/null || echo \"rc=$?\"\nprlimit -@ </dev/null || echo \"rc=$?\"\nprlimit -@x </dev/null || echo \"rc=$?\"\nprlimit --bogus=1 </dev/null || echo \"rc=$?\"\nprlimit --pid </dev/null || echo \"rc=$?\"\nprlimit -p </dev/null || echo \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "round66-rtprio-short",
+      "kind": "parity",
+      "purpose": "gap: -r is --rtprio.",
+      "requires": [
+        "prlimit"
+      ],
+      "script": "prlimit -r",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "child-multiple-limits",
+      "kind": "parity",
+      "purpose": "Set two limits on the launched shell and propagate its exit status.",
+      "requires": [
+        "prlimit"
+      ],
+      "script": "prlimit --nofile=128:128 --core=0:0 /bin/sh -c 'ulimit -n; ulimit -c; exit 7'",
+      "expected_status": 7,
+      "stderr": "exact"
     }
   ]
 }

@@ -21,7 +21,7 @@
  *     -D FILE | --dump-header FILE | -
  *                         dump response headers
  *     -w FORMAT | --write-out FORMAT
- *                         write-out; supports %{http_code}
+ *                         write-out; curl's common %{variables}, %header{NAME}
  *     -O                  output to basename of URL
  *     -u USER:PASS | --user USER:PASS
  *                         Basic auth (Authorization header)
@@ -34,6 +34,7 @@
  *     -k / --insecure     skip TLS cert verification
  *     --cacert PEM        use PEM as the TLS trust anchor for HTTPS
  *     -f / --fail         exit 22 on HTTP status >= 400
+ *     --fail-with-body    the same, after writing the error page
  *     -s / --silent       suppress progress + non-error chatter
  *     -S / --show-error   pair with -s to keep error diagnostics
  *     -L / --location     follow 3xx Location: redirects (max 20)
@@ -62,6 +63,11 @@
  *     -r / --range RANGE  byte range
  *     -C / --continue-at OFFSET|-
  *                         resume into the output file
+ *     --unix-socket PATH  connect to the unix-domain stream socket PATH
+ *                         instead of HOST:PORT (TLS runs over it for
+ *                         https://); proxies are not used with it
+ *     --abstract-unix-socket NAME
+ *                         the same over Linux's abstract namespace
  *
  * Parser compatibility:
  *     Supported long options accept --name=value where Debian curl does.
@@ -69,8 +75,22 @@
  *     and flag-only short options can be bundled before an argument option
  *     (for example: -fsSLo FILE).
  *
+ *     -i/--include, -e/--referer, --create-dirs, --url, -K/--config FILE,
+ *     --resolve HOST:PORT:ADDR, -4/-6, --noproxy LIST, -z/--time-cond,
+ *     --proto LIST, -n/--netrc, -R/--remote-time, --stderr FILE and
+ *     --trace-ascii FILE (request/response heads and data only) follow
+ *     curl(1); -N, -q, -l and -j are accepted without effect.
+ *
+ *     Several URLs per call run one after another; the Nth -o/-O (or
+ *     --remote-name-all) names the Nth URL's output, and the exit status is
+ *     the last transfer's (--fail-early stops at the first failure). URLs
+ *     are globbed as curl does ({a,b} sets, [1-10], [01-10:2] and [a-z]
+ *     ranges, "#N" in -o names; -g turns it off; IPv6 literals stay).
+ *     --limit-rate caps the average network read rate; -# draws curl's
+ *     progress bar when each transfer ends.
+ *
  * Deliberately omitted (out of scope, per work-doc):
- *     non-HTTP cookie schemes, --resolve, HTTP/2 framing, SOCKS proxies, OAuth.
+ *     non-HTTP cookie schemes, HTTP/2 framing, SOCKS proxies, OAuth.
  *
  * Transport layer:
  *     http://  — raw TCP socket via getaddrinfo + connect.
@@ -88,12 +108,14 @@
  * MIT License. Copyright (c) 2026 bash_linux contributors.
  */
 
+#define _GNU_SOURCE 1
 #include <config.h>
 
 #if defined (HAVE_UNISTD_H)
 #  include <unistd.h>
 #endif
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -103,6 +125,7 @@
 #include <strings.h>
 #include <errno.h>
 #include <ctype.h>
+#include <sys/ioctl.h>
 #include <time.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -110,9 +133,11 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/select.h>
 #include <sys/wait.h>
 #include <sys/time.h>
+#include <pwd.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -162,12 +187,14 @@ typedef struct {
   int         use_basename;    /* -O */
   int         follow;          /* -L */
   int         fail_on_error;   /* -f */
+  int         fail_with_body;  /* --fail-with-body */
   int         silent;          /* -s */
   int         show_error;      /* -S */
   int         insecure;        /* -k */
   int         connect_time;    /* --connect-timeout SEC */
   int         max_time;        /* --max-time SEC */
-  int         max_redirs;      /* --max-redirs N (0 = use BCURL_MAX_REDIRECTS) */
+  int         max_redirs;      /* --max-redirs N: 0 follows none, -1 any number */
+  int         max_redirs_set;  /* else BCURL_MAX_REDIRECTS */
   int         method_set;      /* -X/--request given: keep it across redirects */
   int         offsite;         /* this hop is not on the first URL's origin */
   int         auth_dropped;    /* a hop left the first origin: -u stays off */
@@ -190,9 +217,25 @@ typedef struct {
   const char *upload;          /* -T/--upload-file FILE */
   const char *range;           /* -r/--range RANGE */
   const char *proxy;           /* -x/--proxy [scheme://][user:pass@]host[:port] */
+  const char *unix_socket;     /* --unix-socket / --abstract-unix-socket PATH */
+  int         abstract_unix;   /* unix_socket names an abstract socket */
   const char *forms[BCURL_HEADER_SLOTS]; /* -F/--form specs */
   int         nforms;
   char        proxy_auth[512]; /* base64 user:pass from the proxy URL */
+  int         include;         /* -i/--include: response head before the body */
+  const char *referer;         /* -e/--referer URL */
+  int         create_dirs;     /* --create-dirs */
+  int         remote_time;     /* -R/--remote-time */
+  const char *noproxy;         /* --noproxy LIST */
+  const char *time_cond;       /* -z/--time-cond TIME|FILE */
+  const char *proto;           /* --proto LIST */
+  int         netrc;           /* -n/--netrc */
+  char       *netrc_alloc;     /* user:password found in ~/.netrc */
+  const char *trace_ascii;     /* --trace-ascii FILE */
+  const char *resolve[16];     /* --resolve HOST:PORT:ADDR */
+  int         nresolve;
+  time_t      tc_time;         /* -z time */
+  int         tc_mode;         /* 0 none, 1 If-Modified-Since, 2 If-Unmodified-Since */
 } bc_opts;
 
 typedef struct {
@@ -209,26 +252,111 @@ typedef struct {
   long  missing;               /* Content-Length bytes the peer never sent */
 } bc_response;
 
+static int bc_header_value (const char *hdrs, const char *name, char *out, size_t outsz);
+
 /* Transfer-phase state for one invocation. -s without -S silences the
  * diagnostics curl would also silence; bc_errcode carries curl's exit
  * code (CURLE_*) out of the transport, 0 meaning a plain failure. */
 static int bc_quiet;
 static int bc_errcode;
+
+/* Several URLs and URL globs in one call. curl_builtin runs bc_main once
+   per transfer; the parser records every URL operand and every -o/-O, and
+   bc_select picks this run's URL, glob expansion and output: the Nth -o or
+   -O pairs with the Nth URL, wherever it is on the line, as in curl. */
+#define BC_MAX_URLS 256
+#define BC_MAX_GLOBS 16
+static const char bc_remote_name[] = "";     /* an -O entry in outs[] */
+static struct {
+  long run;                                   /* transfer this run makes */
+  long total;                                 /* transfers in the call */
+  int parsed;                                 /* the options parsed */
+  int nurl, nout, remote_all, globoff, progress_bar, fail_early, silent;
+  const char *urls[BC_MAX_URLS];
+  const char *outs[BC_MAX_URLS];
+} bc_sel;
+static double bc_rate;                        /* --limit-rate, bytes/s */
+static char *bc_stdin_data;                   /* @- read once per call */
+static size_t bc_stdin_len;
+static int bc_stdin_read;
+static int bc_family = AF_UNSPEC;            /* -4 / -6 */
+static const char *const *bc_resolve_list;   /* --resolve entries */
+static int bc_nresolve;
+static FILE *bc_trace;                       /* --trace-ascii output */
+
+/* --trace-ascii: one curl-style block, "%04x: " offsets and printable text. */
+static void
+bc_trace_block (const char *what, const char *data, size_t len, int lines)
+{
+  if (!bc_trace) return;
+  fprintf (bc_trace, "%s, %zu bytes (0x%zx)\n", what, len, len);
+  size_t i = 0;
+  while (i < len)
+    {
+      size_t start = i, n = 0;
+      fprintf (bc_trace, "%04zx: ", start);
+      while (i < len && n < 64)
+        {
+          unsigned char c = (unsigned char) data[i];
+          if (c == '\r' && i + 1 < len && data[i + 1] == '\n') { i += 2; break; }
+          if (c == '\n' && lines) { i++; break; }
+          fputc (c >= 0x20 && c < 0x7f ? c : '.', bc_trace);
+          i++; n++;
+        }
+      fputc ('\n', bc_trace);
+    }
+}
 #define bc_error(...) do { if (!bc_quiet) builtin_error (__VA_ARGS__); } while (0)
 
 /* curl(1)-shaped "curl: (N) message" diagnostic, shown unless silenced. */
+/* What -w/--write-out reports about this invocation. */
+static struct
+{
+  struct timespec start, connected, received;
+  int have_connected, have_received;
+  /* remote_ip holds a socket path under --unix-socket, as curl reports. */
+  char remote_ip[sizeof ((struct sockaddr_un *) 0)->sun_path + 1], local_ip[INET6_ADDRSTRLEN];
+  int remote_port, local_port, connects;
+  const char *url;             /* as given */
+  const char *effective;       /* the last URL fetched */
+  int redirects;
+  long header_bytes;           /* all response heads, as size_header */
+  int exitcode;
+  char errormsg[256];
+} bc_wo;
+
+static double bc_wo_seconds (const struct timespec *t);
 static void bc_curl_error (int code, const char *fmt, ...)
   __attribute__ ((format (printf, 2, 3)));
 static void
 bc_curl_error (int code, const char *fmt, ...)
 {
-  if (bc_quiet) return;
   va_list ap;
   va_start (ap, fmt);
-  fprintf (stderr, "curl: (%d) ", code);
-  vfprintf (stderr, fmt, ap);
-  fputc ('\n', stderr);
+  vsnprintf (bc_wo.errormsg, sizeof bc_wo.errormsg, fmt, ap);
   va_end (ap);
+  bc_wo.exitcode = code;
+  if (bc_quiet) return;
+  fprintf (stderr, "curl: (%d) %s\n", code, bc_wo.errormsg);
+}
+
+static void
+bc_wo_address (const struct sockaddr_storage *ss, char *ip, size_t ipsz, int *port)
+{
+  ip[0] = '\0';
+  *port = 0;
+  if (ss->ss_family == AF_INET)
+    {
+      const struct sockaddr_in *a = (const struct sockaddr_in *) ss;
+      inet_ntop (AF_INET, &a->sin_addr, ip, (socklen_t) ipsz);
+      *port = ntohs (a->sin_port);
+    }
+  else if (ss->ss_family == AF_INET6)
+    {
+      const struct sockaddr_in6 *a = (const struct sockaddr_in6 *) ss;
+      inet_ntop (AF_INET6, &a->sin6_addr, ip, (socklen_t) ipsz);
+      *port = ntohs (a->sin6_port);
+    }
 }
 
 /* ---- url parser (mirrors http's, with bigger path buffer) ---- */
@@ -944,8 +1072,29 @@ bc_connect_tcp (const char *host, const char *port, int timeout_s)
 {
   struct addrinfo hints, *ai = NULL, *p;
   memset (&hints, 0, sizeof hints);
-  hints.ai_family = AF_UNSPEC;
+  hints.ai_family = bc_family;
   hints.ai_socktype = SOCK_STREAM;
+  /* --resolve HOST:PORT:ADDR supplies the address for that host and port. */
+  const char *lookup = host;
+  char forced[256];
+  for (int i = 0; i < bc_nresolve; i++)
+    {
+      const char *e = bc_resolve_list[i] + (bc_resolve_list[i][0] == '+');
+      const char *c1 = strchr (e, ':'), *c2 = c1 ? strchr (c1 + 1, ':') : NULL;
+      if (!c2) continue;
+      size_t hl = (size_t) (c1 - e), pl = (size_t) (c2 - c1 - 1);
+      if ((hl == 1 && e[0] == '*') || (hl == strlen (host) && !strncasecmp (e, host, hl)))
+        if (pl == strlen (port) && !strncmp (c1 + 1, port, pl))
+          {
+            const char *a = c2 + 1;
+            size_t al = strcspn (a, ",");
+            if (al && a[0] == '[' && a[al - 1] == ']') { a++; al -= 2; }
+            snprintf (forced, sizeof forced, "%.*s", (int) al, a);
+            lookup = forced;
+            hints.ai_flags |= AI_NUMERICHOST;
+            break;
+          }
+    }
   /* Retry getaddrinfo on EAI_AGAIN (a *temporary* resolver failure that means
    * "try again") with a short backoff, mirroring crypto's TLS connect: under
    * QEMU slirp the built-in DNS forwarder is intermittently flaky on some names,
@@ -955,7 +1104,7 @@ bc_connect_tcp (const char *host, const char *port, int timeout_s)
   for (int attempt = 0; ; attempt++)
     {
       ai = NULL;
-      rc = getaddrinfo (host, port, &hints, &ai);
+      rc = getaddrinfo (lookup, port, &hints, &ai);
       if (rc != EAI_AGAIN || attempt >= 5) break;   /* up to 6 attempts */
       long ms = 200 + attempt * 200; if (ms > 1000) ms = 1000;
       struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
@@ -963,7 +1112,7 @@ bc_connect_tcp (const char *host, const char *port, int timeout_s)
     }
   if (rc != 0)
     {
-      bc_error ("getaddrinfo %s:%s: %s", host, port, gai_strerror (rc));
+      bc_curl_error (6, "Could not resolve host: %s", host);
       bc_errcode = 6;                     /* CURLE_COULDNT_RESOLVE_HOST */
       return -1;
     }
@@ -993,11 +1142,74 @@ bc_connect_tcp (const char *host, const char *port, int timeout_s)
       break;
     }
   freeaddrinfo (ai);
+  if (fd >= 0)
+    {
+      struct sockaddr_storage ss;
+      socklen_t sl = sizeof ss;
+      if (getpeername (fd, (struct sockaddr *) &ss, &sl) == 0)
+        bc_wo_address (&ss, bc_wo.remote_ip, sizeof bc_wo.remote_ip, &bc_wo.remote_port);
+      sl = sizeof ss;
+      if (getsockname (fd, (struct sockaddr *) &ss, &sl) == 0)
+        bc_wo_address (&ss, bc_wo.local_ip, sizeof bc_wo.local_ip, &bc_wo.local_port);
+      clock_gettime (CLOCK_MONOTONIC, &bc_wo.connected);
+      bc_wo.have_connected = 1;
+      bc_wo.connects++;
+    }
   if (fd < 0)
     {
-      bc_error ("cannot connect to %s:%s", host, port);
+      struct timespec now;
+      clock_gettime (CLOCK_MONOTONIC, &now);
+      bc_curl_error (timed_out ? 28 : 7, "Failed to connect to %s port %s after %.0f ms: %s",
+                     host, port, bc_wo_seconds (&now) * 1000.0,
+                     timed_out ? "Timeout was reached" : "Could not connect to server");
       bc_errcode = timed_out ? 28 : 7;    /* CURLE_OPERATION_TIMEDOUT / CURLE_COULDNT_CONNECT */
     }
+  return fd;
+}
+
+/* ---- network: --unix-socket / --abstract-unix-socket ---- */
+static int
+bc_connect_unix (const char *path, int abstract, const char *host, const char *port)
+{
+  struct sockaddr_un sun;
+  size_t n = strlen (path), off = abstract ? 1 : 0;
+  memset (&sun, 0, sizeof sun);
+  sun.sun_family = AF_UNIX;
+  int fd = -1, err = ENAMETOOLONG;
+  if (n + off < sizeof sun.sun_path)
+    {
+      memcpy (sun.sun_path + off, path, n);
+      /* An abstract name is the bytes after the leading NUL, unterminated. */
+      socklen_t sl = (socklen_t) (offsetof (struct sockaddr_un, sun_path) + off + n + !abstract);
+      fd = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+      if (fd >= 0)
+        {
+          int rc;
+          do rc = connect (fd, (struct sockaddr *) &sun, sl);
+          while (rc < 0 && errno == EINTR);
+          if (rc < 0) { err = errno; close (fd); fd = -1; }
+        }
+      else
+        err = errno;
+    }
+  if (fd < 0)
+    {
+      bc_error ("cannot connect to %s%s: %s", abstract ? "@" : "", path, strerror (err));
+      struct timespec now;
+      clock_gettime (CLOCK_MONOTONIC, &now);
+      snprintf (bc_wo.errormsg, sizeof bc_wo.errormsg,
+                "Failed to connect to %s port %s after %.0f ms: Could not connect to server",
+                host, port, bc_wo_seconds (&now) * 1000.0);
+      bc_errcode = 7;                     /* CURLE_COULDNT_CONNECT */
+      return -1;
+    }
+  snprintf (bc_wo.remote_ip, sizeof bc_wo.remote_ip, "%s", path);
+  bc_wo.remote_port = 0;
+  bc_wo.local_ip[0] = '\0';
+  bc_wo.local_port = 0;
+  clock_gettime (CLOCK_MONOTONIC, &bc_wo.connected);
+  bc_wo.have_connected = 1;
+  bc_wo.connects++;
   return fd;
 }
 
@@ -1136,6 +1348,24 @@ bc_response_complete (const unsigned char *buf, size_t len, int head_request)
     }
 }
 
+/* --limit-rate: after GOT bytes, sleep until the average since START is
+   no faster than the limit. */
+static void
+bc_throttle (const struct timespec *start, size_t got)
+{
+  if (bc_rate <= 0) return;
+  struct timespec now;
+  clock_gettime (CLOCK_MONOTONIC, &now);
+  double spent = (double) (now.tv_sec - start->tv_sec) + (now.tv_nsec - start->tv_nsec) / 1e9;
+  double due = (double) got / bc_rate;
+  if (due > spent)
+    {
+      double w = due - spent;
+      struct timespec ts = { (time_t) w, (long) ((w - (double) (time_t) w) * 1e9) };
+      while (nanosleep (&ts, &ts) < 0 && errno == EINTR) ;
+    }
+}
+
 static unsigned char *
 bc_read_until_close (int fd, int timeout_s, int head_request,
                      int *framed, size_t *out_len)
@@ -1147,6 +1377,8 @@ bc_read_until_close (int fd, int timeout_s, int head_request,
   if (!buf) { bc_error ("out of memory"); return NULL; }
 
   time_t deadline = time (NULL) + timeout_s;
+  struct timespec rate_start;
+  clock_gettime (CLOCK_MONOTONIC, &rate_start);
   for (;;)
     {
       time_t now = time (NULL);
@@ -1179,6 +1411,7 @@ bc_read_until_close (int fd, int timeout_s, int head_request,
                    free (buf); return NULL; }
       if (r == 0) break;                       /* clean EOF */
       got += (size_t) r;
+      bc_throttle (&rate_start, got);
       if (bc_response_complete (buf, got, head_request))
         { *framed = 1; break; }
     }
@@ -1485,7 +1718,7 @@ bc_parse_response (unsigned char *raw, size_t rawlen, int head_request, bc_respo
     { bc_error ("incomplete informational response"); bc_errcode = 8; return -1; }
   raw = (unsigned char *) final;
   if (rawlen == 0)
-    { bc_error ("empty reply from server"); bc_errcode = 52; return -1; }
+    { bc_curl_error (52, "Empty reply from server"); bc_errcode = 52; return -1; }
   if (rawlen < 12 || memcmp (raw, "HTTP/", 5) != 0)
     { bc_error ("malformed response (no HTTP/ status line)"); bc_errcode = 8; return -1; }
   r->status = atoi ((char *) raw + 9);
@@ -1587,13 +1820,29 @@ bc_emit (bc_opts *o, const bc_url *u, const bc_response *r)
       out = nbuf;
     }
   FILE *fp;
-  /* -I -L writes every hop's head to one output; -C appends. */
-  const char *mode = (o->head && o->head_hops > 0) || (o->resume_set && o->resume_from != 0)
+  /* -I -L (and -i -L) writes every hop's head to one output; -C appends. */
+  const char *mode = ((o->head || o->include) && o->head_hops > 0) || (o->resume_set && o->resume_from != 0)
                      ? "ab" : "wb";
   if (!out || strcmp (out, "-") == 0)
     fp = stdout;
   else
     {
+      /* --create-dirs: the missing directories, mode 0750 as curl documents. */
+      if (o->create_dirs)
+        {
+          char dir[BCURL_URL_MAX];
+          snprintf (dir, sizeof dir, "%s", out);
+          for (char *sl = strchr (dir + 1, '/'); sl; sl = strchr (sl + 1, '/'))
+            {
+              *sl = '\0';
+              if (mkdir (dir, 0750) < 0 && errno != EEXIST)
+                {
+                  bc_curl_error (23, "Failed to create the file %s: %s", out, strerror (errno));
+                  return -1;
+                }
+              *sl = '/';
+            }
+        }
       fp = fopen (out, mode);
       if (!fp)
         { bc_error ("%s: %s", out, strerror (errno)); return -1; }
@@ -1609,10 +1858,36 @@ bc_emit (bc_opts *o, const bc_url *u, const bc_response *r)
   else
     {
       want = r->blen;
-      w = fwrite (r->body, 1, r->blen, fp);
+      w = 0;
+      if (o->include)
+        {
+          want += r->informational_len + r->hlen + 2;
+          w = r->informational_len ? fwrite (r->informational, 1, r->informational_len, fp) : 0;
+          w += fwrite (r->headers, 1, r->hlen, fp);
+          w += fwrite ("\r\n", 1, 2, fp);
+        }
+      w += fwrite (r->body, 1, r->blen, fp);
     }
   if (fp != stdout) { if (fclose (fp) == EOF) w = 0; }
   else fflush (fp);
+  /* -R: the output file takes the Last-Modified time. */
+  if (fp != stdout && o->remote_time && r->headers)
+    {
+      char lm[128];
+      struct tm tm;
+      if (bc_header_value (r->headers, "Last-Modified", lm, sizeof lm))
+        {
+          memset (&tm, 0, sizeof tm);
+          const char *e = strptime (lm, "%a, %d %b %Y %H:%M:%S", &tm);
+          if (e)
+            {
+              struct timespec ts[2];
+              ts[0].tv_sec = ts[1].tv_sec = timegm (&tm);
+              ts[0].tv_nsec = ts[1].tv_nsec = 0;
+              utimensat (AT_FDCWD, out, ts, 0);
+            }
+        }
+    }
   return (w == want) ? 0 : -1;
 }
 
@@ -1641,18 +1916,165 @@ bc_emit_headers (const bc_opts *o, const bc_response *r)
   return (w == r->informational_len + r->hlen + 2) ? 0 : -1;
 }
 
+static int bc_resolve_redirect (const char *cur, const char *loc, char *out, size_t cap);
+static int bc_read_data_file (const char *arg, char **out, size_t *out_len);
+
+static double
+bc_wo_seconds (const struct timespec *t)
+{
+  return (double) (t->tv_sec - bc_wo.start.tv_sec)
+         + (double) (t->tv_nsec - bc_wo.start.tv_nsec) / 1e9;
+}
+
+/* The value of response header NAME (case-insensitive), or "". */
+static void
+bc_wo_header (const bc_response *r, const char *name, size_t nlen, char *out, size_t outsz)
+{
+  out[0] = '\0';
+  const char *h = r->headers;
+  if (!h) return;
+  const char *end = h + r->hlen;
+  const char *line = memchr (h, '\n', r->hlen);   /* skip the status line */
+  while (line && line < end)
+    {
+      line++;
+      const char *eol = memchr (line, '\n', (size_t) (end - line));
+      if (!eol) eol = end;
+      if ((size_t) (eol - line) > nlen && line[nlen] == ':' && !strncasecmp (line, name, nlen))
+        {
+          const char *v = line + nlen + 1, *ve = eol;
+          while (v < ve && (*v == ' ' || *v == '\t')) v++;
+          while (ve > v && (ve[-1] == '\r' || ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+          snprintf (out, outsz, "%.*s", (int) (ve - v), v);
+          return;
+        }
+      line = eol;
+    }
+}
+
+/* Expand one %{NAME}. Returns 0, or -1 when NAME is not a variable. */
+static int
+bc_wo_var (const bc_opts *o, const bc_response *r, const char *name, size_t n, FILE *fp)
+{
+#define IS(x) (n == sizeof (x) - 1 && !memcmp (name, x, n))
+  struct timespec now;
+  clock_gettime (CLOCK_MONOTONIC, &now);
+  double total = bc_wo_seconds (&now);
+  double connect = bc_wo.have_connected ? bc_wo_seconds (&bc_wo.connected) : 0.0;
+  double first = bc_wo.have_received ? bc_wo_seconds (&bc_wo.received) : 0.0;
+  char buf[BCURL_URL_MAX];
+  if (IS ("http_code") || IS ("response_code")) fprintf (fp, "%03d", r->status);
+  else if (IS ("size_download")) fprintf (fp, "%zu", r->blen);
+  else if (IS ("size_header")) fprintf (fp, "%ld", bc_wo.header_bytes);
+  else if (IS ("size_upload")) fprintf (fp, "%zu", o->body_set ? o->body_len : (size_t) 0);
+  else if (IS ("content_type"))
+    { bc_wo_header (r, "Content-Type", 12, buf, sizeof buf); fputs (buf, fp); }
+  else if (IS ("url_effective")) fputs (bc_wo.effective ? bc_wo.effective : "", fp);
+  else if (IS ("url")) fputs (bc_wo.url ? bc_wo.url : "", fp);
+  else if (IS ("redirect_url"))
+    {
+      buf[0] = '\0';
+      if (r->status >= 300 && r->status < 400 && r->location[0] && bc_wo.effective)
+        bc_resolve_redirect (bc_wo.effective, r->location, buf, sizeof buf);
+      fputs (buf, fp);
+    }
+  else if (IS ("num_redirects")) fprintf (fp, "%d", bc_wo.redirects);
+  else if (IS ("num_connects")) fprintf (fp, "%d", bc_wo.connects);
+  else if (IS ("num_headers"))
+    {
+      /* Header lines after the status line. */
+      int count = 0;
+      const char *h = r->headers, *end = h ? h + r->hlen : NULL;
+      for (const char *line = h; line && line < end; )
+        {
+          const char *eol = memchr (line, '\n', (size_t) (end - line));
+          if (!eol) eol = end;
+          size_t len = (size_t) (eol - line);
+          if (len && line[len - 1] == '\r') len--;
+          if (len) count++;
+          line = eol + 1;
+        }
+      fprintf (fp, "%d", count > 0 ? count - 1 : 0);
+    }
+  else if (IS ("method")) fputs (o->method, fp);
+  else if (IS ("scheme"))
+    {
+      const char *u = bc_wo.effective ? bc_wo.effective : "", *c = strstr (u, "://");
+      for (const char *q = u; c && q < c; q++) fputc (tolower ((unsigned char) *q), fp);
+    }
+  else if (IS ("http_version"))
+    {
+      const char *v = r->headers && !strncmp (r->headers, "HTTP/", 5) ? r->headers + 5 : NULL;
+      if (!v) fputc ('0', fp);
+      else fprintf (fp, "%.*s", (int) strcspn (v, " \r\n"), v);
+    }
+  else if (IS ("exitcode")) fprintf (fp, "%d", bc_wo.exitcode);
+  else if (IS ("errormsg")) fputs (bc_wo.errormsg, fp);
+  else if (IS ("filename_effective")) fputs (o->outfile ? o->outfile : "", fp);
+  else if (IS ("remote_ip")) fputs (bc_wo.remote_ip, fp);
+  else if (IS ("remote_port")) fprintf (fp, "%d", bc_wo.remote_port);
+  else if (IS ("local_ip")) fputs (bc_wo.local_ip, fp);
+  else if (IS ("local_port")) fprintf (fp, "%d", bc_wo.local_port);
+  else if (IS ("time_total")) fprintf (fp, "%.6f", total);
+  else if (IS ("time_namelookup") || IS ("time_connect")) fprintf (fp, "%.6f", connect);
+  else if (IS ("time_appconnect") || IS ("time_redirect")) fprintf (fp, "%.6f", 0.0);
+  else if (IS ("time_pretransfer")) fprintf (fp, "%.6f", connect);
+  else if (IS ("time_starttransfer")) fprintf (fp, "%.6f", first);
+  else if (IS ("speed_download")) fprintf (fp, "%.0f", total > 0 ? (double) r->blen / total : 0.0);
+  else if (IS ("speed_upload"))
+    fprintf (fp, "%.0f", total > 0 && o->body_set ? (double) o->body_len / total : 0.0);
+  else return -1;
+  return 0;
+#undef IS
+}
+
+/* -w FORMAT: curl's %{variable}s, %header{NAME}, %{stdout}/%{stderr}
+   output switches, %{onerror} (the rest only after a failure), %% and the
+   \n \t \r \\ escapes. An unknown variable is reported and skipped. */
 static int
 bc_emit_write_out (const bc_opts *o, const bc_response *r)
 {
   if (!o->write_out) return 0;
   const char *fmt = o->write_out;
+  char *from_file = NULL;
+  if (*fmt == '@')
+    {
+      /* -w @FILE / @- reads the format from a file or stdin. */
+      size_t len = 0;
+      if (bc_read_data_file (fmt, &from_file, &len) != EXECUTION_SUCCESS) return -1;
+      /* curl joins the file's lines, dropping their line endings. */
+      char *w = from_file;
+      for (const char *q = from_file; *q; q++) if (*q != '\n' && *q != '\r') *w++ = *q;
+      *w = '\0';
+      fmt = from_file;
+    }
+  FILE *fp = stdout;
   while (*fmt)
     {
-      if (strncmp (fmt, "%{http_code}", 12) == 0)
+      if (fmt[0] == '%' && fmt[1] == '{')
         {
-          printf ("%03d", r->status);
-          fmt += 12;
+          const char *name = fmt + 2, *close = strchr (name, '}');
+          if (!close) { putc (*fmt++, fp); continue; }
+          size_t n = (size_t) (close - name);
+          fmt = close + 1;
+          if (n == 6 && !memcmp (name, "stdout", 6)) { fflush (fp); fp = stdout; continue; }
+          if (n == 6 && !memcmp (name, "stderr", 6)) { fflush (fp); fp = stderr; continue; }
+          if (n == 7 && !memcmp (name, "onerror", 7)) { if (bc_wo.exitcode == 0) break; continue; }
+          if (bc_wo_var (o, r, name, n, fp) < 0)
+            fprintf (stderr, "curl: unknown --write-out variable: '%.*s'\n", (int) n, name);
           continue;
+        }
+      if (!strncmp (fmt, "%header{", 8))
+        {
+          const char *name = fmt + 8, *close = strchr (name, '}');
+          if (close)
+            {
+              char value[1024];
+              bc_wo_header (r, name, (size_t) (close - name), value, sizeof value);
+              fputs (value, fp);
+              fmt = close + 1;
+              continue;
+            }
         }
       /* GNU curl -w interprets C-style backslash escapes in the format. */
       if (*fmt == '\\' && fmt[1])
@@ -1660,20 +2082,22 @@ bc_emit_write_out (const bc_opts *o, const bc_response *r)
           fmt++;
           switch (*fmt)
             {
-            case 'n': putchar ('\n'); break;
-            case 't': putchar ('\t'); break;
-            case 'r': putchar ('\r'); break;
-            case '\\': putchar ('\\'); break;
-            default:  putchar ('\\'); putchar (*fmt); break;
+            case 'n': putc ('\n', fp); break;
+            case 't': putc ('\t', fp); break;
+            case 'r': putc ('\r', fp); break;
+            case '\\': putc ('\\', fp); break;
+            default:  putc ('\\', fp); putc (*fmt, fp); break;
             }
           fmt++;
           continue;
         }
       if (fmt[0] == '%' && fmt[1] == '%')   /* %% -> literal % */
-        { putchar ('%'); fmt += 2; continue; }
-      putchar (*fmt++);
+        { putc ('%', fp); fmt += 2; continue; }
+      putc (*fmt++, fp);
     }
   fflush (stdout);
+  fflush (stderr);
+  free (from_file);
   return 0;
 }
 
@@ -1880,6 +2304,118 @@ bc_inflate_body (bc_response *r)
   return -1;
 }
 
+/* ---- file:// URLs (RFC 8089): read a local file, as curl does ----
+   Host must be empty or "localhost"; %XX escapes are decoded. curl's
+   errors: 37 for a file that cannot be read, 3 for another host. */
+static int
+bc_file_url (bc_opts *o, const char *url)
+{
+  const char *p = url + 7;              /* past "file://" */
+  if (*p != '/')
+    {
+      size_t hl = strcspn (p, "/");
+      if (!(hl == 9 && strncasecmp (p, "localhost", 9) == 0))
+        { bc_curl_error (3, "URL using bad/illegal format or missing URL"); return 3; }
+      p += hl;
+    }
+  char path[BCURL_URL_MAX];
+  size_t n = 0;
+  for (; *p && *p != '?' && *p != '#' && n + 1 < sizeof path; p++)
+    {
+      if (p[0] == '%' && isxdigit ((unsigned char) p[1]) && isxdigit ((unsigned char) p[2]))
+        {
+          char hx[3] = { p[1], p[2], 0 };
+          path[n++] = (char) strtol (hx, NULL, 16);
+          p += 2;
+        }
+      else
+        path[n++] = *p;
+    }
+  path[n] = '\0';
+  if (!n) strcpy (path, "/");
+  int fd = open (path, O_RDONLY | O_CLOEXEC);
+  struct stat st;
+  if (fd < 0 || fstat (fd, &st) < 0 || S_ISDIR (st.st_mode))
+    {
+      if (fd >= 0) close (fd);
+      bc_curl_error (37, "Couldn't open file %s", path);
+      return 37;
+    }
+  bc_response r;
+  memset (&r, 0, sizeof r);
+  size_t cap = 0;
+  for (;;)
+    {
+      if (r.blen == cap)
+        {
+          size_t nc = cap ? cap * 2 : 65536;
+          unsigned char *nb = realloc (r.body, nc);
+          if (!nb) { close (fd); free (r.body); bc_error ("out of memory"); return 27; }
+          r.body = nb; cap = nc;
+        }
+      ssize_t k = read (fd, r.body + r.blen, cap - r.blen);
+      if (k < 0 && errno == EINTR) continue;
+      if (k < 0) { close (fd); free (r.body); bc_curl_error (37, "Couldn't open file %s", path); return 37; }
+      if (k == 0) break;
+      r.blen += (size_t) k;
+    }
+  close (fd);
+  size_t full = r.blen;
+  if (o->resume_set && o->resume_from > 0)
+    {
+      size_t skip = (size_t) o->resume_from < r.blen ? (size_t) o->resume_from : r.blen;
+      memmove (r.body, r.body + skip, r.blen - skip);
+      r.blen -= skip;
+    }
+  /* -r A-B, A- or -N: those bytes of the file, as curl reads a range of a
+     local file; a list of ranges takes its first (x6-005). */
+  if (o->range)
+    {
+      unsigned long long a = 0, b = r.blen ? r.blen - 1 : 0;
+      const char *q = o->range;
+      char *end;
+      if (*q == '-')
+        {
+          unsigned long long nlast = strtoull (q + 1, &end, 10);
+          a = nlast >= r.blen ? 0 : r.blen - nlast;
+        }
+      else
+        {
+          a = strtoull (q, &end, 10);
+          if (*end == '-' && isdigit ((unsigned char) end[1]))
+            b = strtoull (end + 1, &end, 10);
+        }
+      if (a >= r.blen || b < a)
+        { free (r.body); bc_curl_error (36, "Offset out of range"); return 36; }
+      if (b >= r.blen) b = r.blen - 1;
+      memmove (r.body, r.body + a, (size_t) (b - a + 1));
+      r.blen = (size_t) (b - a + 1);
+    }
+  /* -I and -i show the file's size and time, as curl's headers for a local
+     file (x6-022). */
+  if (o->head || o->include)
+    {
+      char when[64] = "";
+      struct tm tmv;
+      if (gmtime_r (&st.st_mtime, &tmv))
+        strftime (when, sizeof when, "%a, %d %b %Y %H:%M:%S GMT", &tmv);
+      char hb[256];
+      int hl = snprintf (hb, sizeof hb, "Content-Length: %zu\r\nAccept-ranges: bytes\r\nLast-Modified: %s\r\n",
+                         o->range ? r.blen : full, when);
+      r.headers = malloc ((size_t) hl + 1);
+      if (r.headers) { memcpy (r.headers, hb, (size_t) hl + 1); r.hlen = (size_t) hl; }
+    }
+  bc_url u;
+  memset (&u, 0, sizeof u);
+  snprintf (u.scheme, sizeof u.scheme, "file");
+  snprintf (u.path, sizeof u.path, "%s", path);
+  int rc = 0;
+  if ((!o->head || r.headers) && bc_emit (o, &u, &r) < 0) rc = 23;
+  else if (bc_emit_write_out (o, &r) < 0) rc = EXECUTION_FAILURE;
+  bc_response_free (&r);
+  return rc;
+}
+
 /* ---- single request roundtrip (no redirect handling at this layer) ---- */
 static int
 bc_one_request (const bc_opts *o, const char *url_override, bc_response *out_resp)
@@ -1892,7 +2428,7 @@ bc_one_request (const bc_opts *o, const char *url_override, bc_response *out_res
   int is_https = (strcasecmp (u.scheme, "https") == 0);
   int is_http  = (strcasecmp (u.scheme, "http")  == 0);
   if (!is_http && !is_https)
-    { bc_error ("unsupported scheme: %s", u.scheme); return -1; }
+    { bc_error ("(1) Protocol \"%s\" not supported", u.scheme); return -1; }
 
   size_t reqlen = 0;
   char *req = bc_build_request (o, &u, &reqlen);
@@ -1900,6 +2436,13 @@ bc_one_request (const bc_opts *o, const char *url_override, bc_response *out_res
 
   int timeout = o->max_time > 0 ? o->max_time : BCURL_DEFAULT_TIMEOUT;
   int connect_timeout = o->connect_time > 0 ? o->connect_time : timeout;
+  if (bc_trace)
+    {
+      const char *end = strstr (req, "\r\n\r\n");
+      size_t hl = end ? (size_t) (end - req) + 4 : reqlen;
+      bc_trace_block ("=> Send header", req, hl, 1);
+      if (reqlen > hl) bc_trace_block ("=> Send data", req + hl, reqlen - hl, 0);
+    }
   size_t raw_len = 0;
   unsigned char *raw = NULL;
   if (o->verbose)
@@ -1913,7 +2456,13 @@ bc_one_request (const bc_opts *o, const char *url_override, bc_response *out_res
   if (is_https)
     {
       int tunnel = -1;
-      if (o->proxy && (tunnel = bc_proxy_tunnel (o, &u, connect_timeout, timeout)) < 0)
+      if (o->unix_socket)
+        {
+          /* TLS runs over the unix-domain socket as it would over a tunnel. */
+          if ((tunnel = bc_connect_unix (o->unix_socket, o->abstract_unix, u.host, u.port)) < 0)
+            { free (req); return -1; }
+        }
+      else if (o->proxy && (tunnel = bc_proxy_tunnel (o, &u, connect_timeout, timeout)) < 0)
         { free (req); return -1; }
       raw = bc_https_exchange (&u, req, reqlen, o->insecure, o->cacert,
                                timeout, strcmp (o->method, "HEAD") == 0, tunnel, &raw_len);
@@ -1929,7 +2478,9 @@ bc_one_request (const bc_opts *o, const char *url_override, bc_response *out_res
           chost = phost;
           cport = pport;
         }
-      int fd = bc_connect_tcp (chost, cport, connect_timeout);
+      int fd = o->unix_socket
+               ? bc_connect_unix (o->unix_socket, o->abstract_unix, u.host, u.port)
+               : bc_connect_tcp (chost, cport, connect_timeout);
       if (fd < 0) { free (req); return -1; }
       if (bc_write_all (fd, req, reqlen) < 0)
         { bc_error ("write: %s", strerror (errno)); close (fd); free (req); return -1; }
@@ -1941,8 +2492,27 @@ bc_one_request (const bc_opts *o, const char *url_override, bc_response *out_res
   free (req);
   if (!raw) return -1;
 
+  clock_gettime (CLOCK_MONOTONIC, &bc_wo.received);
+  bc_wo.have_received = 1;
   int rc = bc_parse_response (raw, raw_len, strcmp (o->method, "HEAD") == 0, out_resp);
   free (raw);
+  if (rc == 0)
+    bc_wo.header_bytes += (long) (out_resp->informational_len + out_resp->hlen + 2);
+  if (rc == 0 && bc_trace)
+    {
+      const char *h = out_resp->headers, *hend = h + out_resp->hlen;
+      while (h < hend)
+        {
+          const char *eol = memchr (h, '\n', (size_t) (hend - h));
+          size_t n = eol ? (size_t) (eol - h) + 1 : (size_t) (hend - h);
+          bc_trace_block ("<= Recv header", h, n, 1);
+          h += n;
+        }
+      bc_trace_block ("<= Recv header", "\r\n", 2, 1);
+      if (out_resp->blen)
+        bc_trace_block ("<= Recv data", (const char *) out_resp->body, out_resp->blen, 0);
+      fflush (bc_trace);
+    }
   if (rc == 0 && o->verbose)
     {
       if (out_resp->informational_len)
@@ -2057,6 +2627,122 @@ bc_resolve_redirect (const char *cur, const char *loc, char *out, size_t cap)
          >= (int) cap ? -1 : 0;
 }
 
+/* -z/--time-cond: a file's modification time, or a date curl_getdate(3)
+   reads (the common RFC 1123, RFC 850, asctime and ISO forms, UTC). */
+static int
+bc_parse_time_cond (const char *arg, time_t *out)
+{
+  struct stat st;
+  if (stat (arg, &st) == 0) { *out = st.st_mtime; return 0; }
+  static const char *const fmts[] = {
+    "%a, %d %b %Y %H:%M:%S", "%A, %d-%b-%y %H:%M:%S", "%a %b %d %H:%M:%S %Y",
+    "%d %b %Y %H:%M:%S", "%d %b %Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S",
+    "%Y-%m-%d", "%Y%m%d %H:%M:%S", "%Y%m%d", NULL
+  };
+  for (int i = 0; fmts[i]; i++)
+    {
+      struct tm tm;
+      memset (&tm, 0, sizeof tm);
+      const char *e = strptime (arg, fmts[i], &tm);
+      if (!e) continue;
+      while (*e == ' ') e++;
+      if (*e && strcasecmp (e, "GMT") && strcasecmp (e, "UTC") && strcmp (e, "Z")) continue;
+      *out = timegm (&tm);
+      return 0;
+    }
+  return -1;
+}
+
+/* -n/--netrc: LOGIN:PASSWORD for HOST (or the default entry) from ~/.netrc. */
+static char *
+bc_netrc_lookup (const char *host)
+{
+  const char *home = getenv ("HOME");
+  char path[4096];
+  if (!home || !*home)
+    {
+      struct passwd *pw = getpwuid (getuid ());
+      home = pw ? pw->pw_dir : NULL;
+    }
+  if (!home) return NULL;
+  snprintf (path, sizeof path, "%s/.netrc", home);
+  FILE *f = fopen (path, "r");
+  if (!f) return NULL;
+  char tok[512], login[512] = "", pass[512] = "";
+  int state = 0;   /* 0 looking, 1 in the matching entry, 2 in another */
+  int found = 0;
+  while (fscanf (f, "%511s", tok) == 1)
+    {
+      if (!strcmp (tok, "machine") || !strcmp (tok, "default"))
+        {
+          if (state == 1) { found = 1; break; }
+          if (!strcmp (tok, "default")) state = 1;
+          else if (fscanf (f, "%511s", tok) == 1)
+            state = strcasecmp (tok, host) == 0 ? 1 : 2;
+        }
+      else if (state == 1 && !strcmp (tok, "login"))
+        { if (fscanf (f, "%511s", login) != 1) break; }
+      else if (state == 1 && !strcmp (tok, "password"))
+        { if (fscanf (f, "%511s", pass) != 1) break; }
+    }
+  if (state == 1) found = 1;
+  fclose (f);
+  if (!found || !login[0]) return NULL;
+  size_t n = strlen (login) + strlen (pass) + 2;
+  char *up = malloc (n);
+  if (up) snprintf (up, n, "%s:%s", login, pass);
+  return up;
+}
+
+/* --proto LIST: [+|-|=]PROTOCOL,... applied in order to "all". Returns
+   whether SCHEME stays enabled. */
+static int
+bc_proto_allowed (const char *list, const char *scheme)
+{
+  static const char *const known[] = { "http", "https", "file", "ftp", "ftps", "scp", "sftp",
+                                       "telnet", "ldap", "ldaps", "dict", "tftp", "gopher",
+                                       "gophers", "imap", "imaps", "pop3", "pop3s", "smtp",
+                                       "smtps", "rtsp", "smb", "smbs", "mqtt", "ws", "wss", NULL };
+  int on = 1;     /* the scheme's state; everything starts enabled */
+  char buf[512];
+  snprintf (buf, sizeof buf, "%s", list);
+  for (char *save = NULL, *t = strtok_r (buf, ",", &save); t; t = strtok_r (NULL, ",", &save))
+    {
+      char mod = '+';
+      while (*t == ' ') t++;
+      if (*t == '+' || *t == '-' || *t == '=') mod = *t++;
+      int all = !strcasecmp (t, "all"), match = all || !strcasecmp (t, scheme), valid = all;
+      for (int i = 0; !valid && known[i]; i++) valid = !strcasecmp (t, known[i]);
+      if (!valid)
+        {
+          if (!bc_quiet) fprintf (stderr, "Warning: unrecognized protocol '%s'\n", t);
+          continue;
+        }
+      if (mod == '=') on = match;
+      else if (match) on = mod == '+';
+    }
+  return on;
+}
+
+/* --noproxy LIST: "*" or host names (a leading dot optional) that match the
+   host or one of its parent domains. */
+static int
+bc_noproxy_match (const char *list, const char *host)
+{
+  char buf[1024];
+  snprintf (buf, sizeof buf, "%s", list);
+  size_t hl = strlen (host);
+  for (char *save = NULL, *t = strtok_r (buf, ", ", &save); t; t = strtok_r (NULL, ", ", &save))
+    {
+      if (!strcmp (t, "*")) return 1;
+      if (*t == '.') t++;
+      size_t tl = strlen (t);
+      if (tl == hl && !strcasecmp (t, host)) return 1;
+      if (tl < hl && host[hl - tl - 1] == '.' && !strcasecmp (host + hl - tl, t)) return 1;
+    }
+  return 0;
+}
+
 /* ---- main builtin entrypoint ---- */
 static void
 bc_usage (void)
@@ -2068,6 +2754,7 @@ bc_usage (void)
   builtin_error ("                [--max-redirs N] [-I] [-v] [-F PART] [-T FILE] [-G]");
   builtin_error ("                [--data-urlencode DATA] [--json DATA] [--retry N]");
   builtin_error ("                [-x PROXY] [--compressed] [--http2] [-r RANGE] [-C OFFSET|-]");
+  builtin_error ("                [--unix-socket PATH] [--abstract-unix-socket NAME]");
   builtin_error ("                [--features] [-V|--version] URL");
   builtin_error ("                supported long aliases accept --name=value");
 }
@@ -2076,7 +2763,7 @@ static void
 bc_print_caps (void)
 {
   puts ("Protocols: http https");
-  puts ("Features: basic-auth cacert compressed connect-timeout continue-at cookie cookie-jar cookie-policy data-binary data-urlencode fail form get head json location max-redirs output-file output-remote-name proxy range retry show-error silent timeout upload-file verbose write-out");
+  puts ("Features: basic-auth cacert compressed connect-timeout continue-at cookie cookie-jar cookie-policy data-binary data-urlencode fail form get head json location max-redirs output-file output-remote-name proxy range retry show-error silent timeout unix-socket upload-file verbose write-out");
 }
 
 static void
@@ -2101,13 +2788,22 @@ bc_long_eq (const char *w, const char *name)
   return strncmp (w, name, n) == 0 && w[n] == '=' ? w + n + 1 : NULL;
 }
 
+/* curl's command-line diagnostics: "curl: option X: WHY" and the hint. */
+static void
+bc_option_error (const char *opt, const char *why)
+{
+  fflush (stdout);
+  fprintf (stderr, "curl: option %s: %s\n"
+           "curl: try 'curl --help' or 'curl --manual' for more information\n", opt, why);
+}
+
 static int
 bc_next_arg (WORD_LIST **pp, const char *opt, const char **out)
 {
   WORD_LIST *p = *pp;
   if (!p->next)
     {
-      builtin_error ("option requires an argument: %s", opt);
+      bc_option_error (opt, "requires parameter");
       return EX_USAGE;
     }
   p = p->next;
@@ -2153,7 +2849,21 @@ static int
 bc_read_data_file (const char *arg, char **out, size_t *out_len)
 {
   if (!strcmp (arg, "@-"))
-    return bc_slurp_fd_string (STDIN_FILENO, out, out_len) < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+    {
+      /* Every transfer of the call sends the same data, read once. */
+      if (!bc_stdin_read)
+        {
+          if (bc_slurp_fd_string (STDIN_FILENO, &bc_stdin_data, &bc_stdin_len) < 0)
+            return EXECUTION_FAILURE;
+          bc_stdin_read = 1;
+        }
+      *out = malloc (bc_stdin_len + 1);
+      if (!*out) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+      memcpy (*out, bc_stdin_data, bc_stdin_len);
+      (*out)[bc_stdin_len] = '\0';
+      *out_len = bc_stdin_len;
+      return EXECUTION_SUCCESS;
+    }
   int fd = open (arg + 1, O_RDONLY | O_CLOEXEC);
   if (fd < 0)
     {
@@ -2176,8 +2886,10 @@ bc_set_data_opt (bc_opts *o, const char *arg, int allow_file)
   size_t len, kept = 0;
   if (bc_read_data_file (arg, &buf, &len) != EXECUTION_SUCCESS)
     return EXECUTION_FAILURE;
+  /* curl drops carriage returns, newlines and NUL bytes from -d @FILE
+     (x6-111). */
   for (size_t i = 0; i < len; i++)
-    if (buf[i] != '\r' && buf[i] != '\n')
+    if (buf[i] != '\r' && buf[i] != '\n' && buf[i] != '\0')
       buf[kept++] = buf[i];
   int rc = bc_add_data (o, buf, kept);
   free (buf);
@@ -2484,6 +3196,333 @@ bc_set_resume (bc_opts *o, const char *arg)
   return EXECUTION_SUCCESS;
 }
 
+/* ---- several URLs, URL globs and output pairing ---- */
+
+static void
+bc_sel_out (const char *file)
+{
+  if (bc_sel.nout < BC_MAX_URLS) bc_sel.outs[bc_sel.nout] = file;
+  bc_sel.nout++;
+}
+
+static void
+bc_sel_url (bc_opts *o, const char *url)
+{
+  if (bc_sel.nurl < BC_MAX_URLS) bc_sel.urls[bc_sel.nurl] = url;
+  bc_sel.nurl++;
+  o->url = url;
+}
+
+/* One glob in a URL: a {a,b,...} set or a [N-M:S] / [a-z:S] range. */
+typedef struct {
+  long start;                 /* offset of the glob in the pattern */
+  long len;                   /* its length */
+  int nitems;                 /* sets: items; ranges: values */
+  const char *items[64];      /* set items (pointers into a copy) */
+  size_t itemlen[64];
+  int alpha;                  /* range of letters */
+  long from, step;
+  int width;                  /* zero-padded width of a number range */
+} bc_glob;
+
+typedef struct {
+  char copy[BCURL_URL_MAX];
+  bc_glob g[BC_MAX_GLOBS];
+  int n;
+} bc_globs;
+
+/* curl's glob error: "(3) WHAT in URL position N:", the URL and a caret
+   under the offending character (POS, 0-based). */
+static int
+bc_glob_error (const char *url, const char *what, size_t pos)
+{
+  bc_curl_error (3, "%s in URL position %zu:", what, pos + 1);
+  if (!bc_quiet)
+    fprintf (stderr, "%s\n%*s^\n", url, (int) pos, "");
+  return 3;
+}
+
+/* Does "[...]" at P look like an IPv6 address literal (curl leaves those
+   alone)? Hex digits, ':' and '.', with at least one ':', then ']'. */
+static int
+bc_glob_ipv6 (const char *p)
+{
+  const char *q = p + 1;
+  int colon = 0;
+  for (; *q && *q != ']'; q++)
+    {
+      if (*q == ':') colon = 1;
+      else if (!isxdigit ((unsigned char) *q) && *q != '.' && *q != '%') return 0;
+    }
+  return *q == ']' && colon;
+}
+
+static int
+bc_glob_parse (const char *url, bc_globs *gs)
+{
+  size_t n = strlen (url);
+  if (n >= sizeof gs->copy) n = sizeof gs->copy - 1;
+  memcpy (gs->copy, url, n);
+  gs->copy[n] = '\0';
+  gs->n = 0;
+  char *c = gs->copy;
+  for (size_t i = 0; i < n; i++)
+    {
+      if (c[i] == '\\' && i + 1 < n) { i++; continue; }
+      if (c[i] == '}' || c[i] == ']')
+        return bc_glob_error (url, "unmatched close brace/bracket", i);
+      if (c[i] != '{' && c[i] != '[') continue;
+      if (c[i] == '[' && bc_glob_ipv6 (c + i))
+        { i = (size_t) (strchr (c + i, ']') - c); continue; }
+      if (gs->n >= BC_MAX_GLOBS) return bc_glob_error (url, "too many globs", i);
+      bc_glob *g = &gs->g[gs->n];
+      memset (g, 0, sizeof *g);
+      g->start = (long) i;
+      if (c[i] == '{')
+        {
+          size_t j = i + 1, item = j;
+          for (;; j++)
+            {
+              if (j >= n) return bc_glob_error (url, "unmatched brace", i);
+              if (c[j] == '\\' && j + 1 < n) { j++; continue; }
+              if (c[j] == '{' || c[j] == '[') return bc_glob_error (url, "nested brace", j);
+              if (c[j] == ',' || c[j] == '}')
+                {
+                  if (g->nitems >= 64) return bc_glob_error (url, "too many elements", j);
+                  g->items[g->nitems] = c + item;
+                  g->itemlen[g->nitems++] = j - item;
+                  item = j + 1;
+                  if (c[j] == '}') break;
+                }
+            }
+          g->len = (long) (j + 1 - i);
+          i = j;
+        }
+      else
+        {
+          size_t j = i + 1;
+          char *end;
+          if (isalpha ((unsigned char) c[j]) && c[j + 1] == '-' && isalpha ((unsigned char) c[j + 2]))
+            {
+              char a = c[j], b = c[j + 2];
+              if ((islower ((unsigned char) a) != 0) != (islower ((unsigned char) b) != 0) || a > b)
+                return bc_glob_error (url, "bad range", j + 2);
+              g->alpha = 1; g->from = a; g->step = 1;
+              j += 3;
+              if (c[j] == ':')
+                {
+                  long st = strtol (c + j + 1, &end, 10);
+                  if (end == c + j + 1 || st < 1) return bc_glob_error (url, "bad range", j + 1);
+                  g->step = st; j = (size_t) (end - c);
+                }
+              if (c[j] != ']') return bc_glob_error (url, "bad range", j);
+              g->nitems = (int) ((b - a) / g->step + 1);
+            }
+          else if (isdigit ((unsigned char) c[j]))
+            {
+              long a = strtol (c + j, &end, 10);
+              size_t w = (size_t) (end - (c + j));
+              if (*end != '-' || !isdigit ((unsigned char) end[1]))
+                return bc_glob_error (url, "bad range", (size_t) (end - c));
+              char *e2;
+              long b = strtol (end + 1, &e2, 10);
+              j = (size_t) (e2 - c);
+              long st = 1;
+              if (c[j] == ':')
+                {
+                  st = strtol (c + j + 1, &end, 10);
+                  if (end == c + j + 1 || st < 1) return bc_glob_error (url, "bad range", j + 1);
+                  j = (size_t) (end - c);
+                }
+              if (c[j] != ']' || a > b) return bc_glob_error (url, "bad range", j);
+              g->from = a; g->step = st;
+              g->width = c[i + 1] == '0' ? (int) w : 0;
+              g->nitems = (int) ((b - a) / st + 1);
+            }
+          else
+            return bc_glob_error (url, "bad range specification", j);
+          g->len = (long) (j + 1 - i);
+          i = j;
+        }
+      gs->n++;
+    }
+  return 0;
+}
+
+static long
+bc_glob_total (const bc_globs *gs)
+{
+  long t = 1;
+  for (int i = 0; i < gs->n; i++)
+    {
+      t *= gs->g[i].nitems;
+      if (t > 100000) return 100000;
+    }
+  return t;
+}
+
+/* The text of glob G's value V into OUT. */
+static void
+bc_glob_value (const bc_glob *g, int v, char *out, size_t cap)
+{
+  if (g->items[0] || (!g->alpha && !g->step))
+    snprintf (out, cap, "%.*s", (int) g->itemlen[v], g->items[v]);
+  else if (g->alpha)
+    snprintf (out, cap, "%c", (int) (g->from + v * g->step));
+  else
+    snprintf (out, cap, "%0*ld", g->width, g->from + v * g->step);
+}
+
+/* Unescape the literal text of a URL glob pattern part ("\{" -> "{"). */
+static size_t
+bc_glob_literal (const char *s, size_t n, char *out, size_t cap, size_t at)
+{
+  for (size_t i = 0; i < n && at + 1 < cap; i++)
+    {
+      if (s[i] == '\\' && i + 1 < n && strchr ("{}[]", s[i + 1])) i++;
+      out[at++] = s[i];
+    }
+  return at;
+}
+
+/* Expansion IDX of GS: the URL into URL, each glob's value into VALS. */
+static void
+bc_glob_expand (const bc_globs *gs, long idx, char *url, size_t cap, char vals[][256])
+{
+  int digit[BC_MAX_GLOBS];
+  for (int i = gs->n - 1; i >= 0; i--)
+    {
+      digit[i] = (int) (idx % gs->g[i].nitems);
+      idx /= gs->g[i].nitems;
+    }
+  size_t at = 0;
+  long pos = 0;
+  for (int i = 0; i < gs->n; i++)
+    {
+      at = bc_glob_literal (gs->copy + pos, (size_t) (gs->g[i].start - pos), url, cap, at);
+      bc_glob_value (&gs->g[i], digit[i], vals[i], 256);
+      for (const char *v = vals[i]; *v && at + 1 < cap; v++) url[at++] = *v;
+      pos = gs->g[i].start + gs->g[i].len;
+    }
+  at = bc_glob_literal (gs->copy + pos, strlen (gs->copy + pos), url, cap, at);
+  url[at] = '\0';
+}
+
+/* Choose this run's URL and output after the options are parsed. Sets
+   bc_sel.total to the transfers of the whole call. */
+static int
+bc_select (bc_opts *o, char *url, size_t urlcap, char *out, size_t outcap)
+{
+  static bc_globs gs;
+  char vals[BC_MAX_GLOBS][256];
+  long base = 0;
+  int k;
+
+  bc_sel.parsed = 1;
+  o->outfile = NULL;
+  o->use_basename = 0;
+  if (!o->url) return EXECUTION_SUCCESS;
+  if (bc_sel.nurl > BC_MAX_URLS)
+    { builtin_error ("more than %d URLs", BC_MAX_URLS); return EX_USAGE; }
+  bc_sel.total = 0;
+  for (k = 0; k < bc_sel.nurl; k++)
+    {
+      long n = 1;
+      if (!bc_sel.globoff && strlen (bc_sel.urls[k]) < BCURL_URL_MAX)
+        {
+          bc_globs probe;
+          int saved = bc_quiet;
+          bc_quiet = 1;
+          int bad = bc_glob_parse (bc_sel.urls[k], &probe);
+          bc_quiet = saved;
+          if (!bad) n = bc_glob_total (&probe);
+        }
+      bc_sel.total += n;
+    }
+  for (k = 0; k < bc_sel.nurl; k++)
+    {
+      long n = 1;
+      gs.n = 0;
+      /* An over-long URL is not globbed; the length check below reports it. */
+      if (!bc_sel.globoff && strlen (bc_sel.urls[k]) < BCURL_URL_MAX)
+        {
+          int saved = bc_quiet;
+          bc_quiet = 1;
+          int bad = bc_glob_parse (bc_sel.urls[k], &gs);
+          bc_quiet = saved;
+          if (bad)
+            {
+              if (bc_sel.run == base) return bc_glob_parse (bc_sel.urls[k], &gs);
+              n = 1;
+            }
+          else
+            n = bc_glob_total (&gs);
+        }
+      if (bc_sel.run < base + n) break;
+      base += n;
+    }
+  if (k >= bc_sel.nurl) return EXECUTION_SUCCESS;
+  if (bc_sel.globoff || gs.n == 0)
+    {
+      o->url = bc_sel.urls[k];
+      gs.n = 0;
+    }
+  else
+    {
+      bc_glob_expand (&gs, bc_sel.run - base, url, urlcap, vals);
+      o->url = url;
+    }
+
+  const char *spec = k < bc_sel.nout ? bc_sel.outs[k] : bc_sel.remote_all ? bc_remote_name : NULL;
+  if (spec == bc_remote_name)
+    o->use_basename = 1;
+  else if (spec)
+    {
+      /* "#N" in the name is the current text of the URL's Nth glob. */
+      size_t at = 0;
+      for (const char *p = spec; *p && at + 1 < outcap; p++)
+        {
+          if (*p == '#' && isdigit ((unsigned char) p[1]))
+            {
+              char *end;
+              long gi = strtol (p + 1, &end, 10);
+              if (gi >= 1 && gi <= gs.n)
+                {
+                  for (const char *v = vals[gi - 1]; *v && at + 1 < outcap; v++) out[at++] = *v;
+                  p = end - 1;
+                  continue;
+                }
+            }
+          out[at++] = *p;
+        }
+      out[at] = '\0';
+      o->outfile = out;
+    }
+  return EXECUTION_SUCCESS;
+}
+
+/* -#: curl's progress bar, drawn complete when a transfer ends. */
+static void
+bc_progress_bar_done (void)
+{
+  long cols = 0;
+  const char *c = getenv ("COLUMNS");
+  if (c && *c) cols = strtol (c, NULL, 10);
+  if (cols <= 0)
+    {
+      struct winsize ws;
+      if (isatty (STDERR_FILENO) && ioctl (STDERR_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col)
+        cols = ws.ws_col;
+      else
+        cols = 79;
+    }
+  long hashes = cols > 8 ? cols - 7 : 1;
+  fflush (stdout);
+  fputc ('\r', stderr);
+  for (long i = 0; i < hashes; i++) fputc ('#', stderr);
+  fputs (" 100.0%\n", stderr);
+}
+
 static int
 bc_apply_short_options (bc_opts *o, const char *w, WORD_LIST **pp)
 {
@@ -2497,7 +3536,9 @@ bc_apply_short_options (bc_opts *o, const char *w, WORD_LIST **pp)
         case 'S': o->show_error = 1; break;
         case 'L': o->follow = 1; break;
         case 'k': o->insecure = 1; break;
-        case 'O': o->use_basename = 1; break;
+        case 'O': bc_sel_out (bc_remote_name); break;
+        case 'g': bc_sel.globoff = 1; break;
+        case '#': bc_sel.progress_bar = 1; break;
         case 'I': o->head = 1; break;
         case 'v': o->verbose = 1; break;
         case 'G': o->get_query = 1; break;
@@ -2543,7 +3584,7 @@ bc_apply_short_options (bc_opts *o, const char *w, WORD_LIST **pp)
         case 'o':
           arg = p[1] ? p + 1 : NULL;
           if (!arg && bc_next_arg (pp, "-o", &arg) != EXECUTION_SUCCESS) return EX_USAGE;
-          o->outfile = arg;
+          bc_sel_out (arg);
           return EXECUTION_SUCCESS;
         case 'D':
           arg = p[1] ? p + 1 : NULL;
@@ -2581,23 +3622,41 @@ bc_apply_short_options (bc_opts *o, const char *w, WORD_LIST **pp)
           if (!arg && bc_next_arg (pp, "-m", &arg) != EXECUTION_SUCCESS) return EX_USAGE;
           o->max_time = atoi (arg);
           return EXECUTION_SUCCESS;
+        case 'i': o->include = 1; break;
+        case 'R': o->remote_time = 1; break;
+        case 'N': case 'q': case 'l': case 'j': break;
+        case '4': bc_family = AF_INET; break;
+        case '6': bc_family = AF_INET6; break;
+        case 'n': o->netrc = 1; break;
+        case 'e':
+          arg = p[1] ? p + 1 : NULL;
+          if (!arg && bc_next_arg (pp, "-e", &arg) != EXECUTION_SUCCESS) return EX_USAGE;
+          o->referer = arg;
+          return EXECUTION_SUCCESS;
+        case 'z':
+          arg = p[1] ? p + 1 : NULL;
+          if (!arg && bc_next_arg (pp, "-z", &arg) != EXECUTION_SUCCESS) return EX_USAGE;
+          o->time_cond = arg;
+          return EXECUTION_SUCCESS;
         default:
-          builtin_error ("unknown option: -%c", *p);
+          bc_option_error (w, "is unknown");
           return EX_USAGE;
         }
     }
   return EXECUTION_SUCCESS;
 }
 
-int
-curl_builtin (WORD_LIST *list)
+static int
+bc_main (WORD_LIST *list)
 {
   bc_opts o; memset (&o, 0, sizeof o);
   o.method = "GET";
   bc_quiet = 0;
   bc_errcode = 0;
+  memset (&bc_wo, 0, sizeof bc_wo);
+  clock_gettime (CLOCK_MONOTONIC, &bc_wo.start);
   /* Parse-time exits (errors, --help, --version) release what -d read. */
-#define BC_PARSE_FAIL(rc) do { free (o.cookie_alloc); free (o.body_alloc); free (o.content_type_alloc); return (rc); } while (0)
+#define BC_PARSE_FAIL(rc) do { free (o.cookie_alloc); free (o.body_alloc); free (o.content_type_alloc); free (o.netrc_alloc); return (rc); } while (0)
 
   for (WORD_LIST *p = list; p; p = p->next)
     {
@@ -2624,8 +3683,10 @@ curl_builtin (WORD_LIST *list)
             BC_PARSE_FAIL (EXECUTION_FAILURE);
         }
       else if ((v = bc_long_eq (w, "--data-binary"))) { if (bc_set_data_binary_opt (&o, v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EXECUTION_FAILURE); }
-      else if (!strcmp (w, "--output"))              { if (bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.outfile = v; }
-      else if ((v = bc_long_eq (w, "--output")))      { o.outfile = v; }
+      else if (!strcmp (w, "--output"))              { if (bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); bc_sel_out (v); }
+      else if ((v = bc_long_eq (w, "--output")))      { bc_sel_out (v); }
+      else if (!strcmp (w, "--remote-name"))          bc_sel_out (bc_remote_name);
+      else if (!strcmp (w, "--remote-name-all"))      bc_sel.remote_all = 1;
       else if (!strcmp (w, "--dump-header"))         { if (bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.dump_headers = v; }
       else if ((v = bc_long_eq (w, "--dump-header"))) { o.dump_headers = v; }
       else if (!strcmp (w, "--write-out"))           { if (bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.write_out = v; }
@@ -2642,6 +3703,7 @@ curl_builtin (WORD_LIST *list)
       else if ((v = bc_long_eq (w, "--cacert")))      { o.cacert = v; }
       else if (!strcmp (w, "-k") || !strcmp (w, "--insecure"))   o.insecure = 1;
       else if (!strcmp (w, "-f") || !strcmp (w, "--fail"))       o.fail_on_error = 1;
+      else if (!strcmp (w, "--fail-with-body"))                 o.fail_with_body = 1;
       else if (!strcmp (w, "-s") || !strcmp (w, "--silent"))     o.silent = 1;
       else if (!strcmp (w, "-S") || !strcmp (w, "--show-error")) o.show_error = 1;
       else if (!strcmp (w, "-L") || !strcmp (w, "--location"))   o.follow = 1;
@@ -2649,8 +3711,8 @@ curl_builtin (WORD_LIST *list)
       else if ((v = bc_long_eq (w, "--connect-timeout"))) { o.connect_time = atoi (v); }
       else if (!strcmp (w, "--max-time"))             { if (bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.max_time = atoi (v); }
       else if ((v = bc_long_eq (w, "--max-time")))     { o.max_time = atoi (v); }
-      else if (!strcmp (w, "--max-redirs"))           { if (bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.max_redirs = atoi (v); }
-      else if ((v = bc_long_eq (w, "--max-redirs")))   { o.max_redirs = atoi (v); }
+      else if (!strcmp (w, "--max-redirs"))           { if (bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.max_redirs = atoi (v); o.max_redirs_set = 1; }
+      else if ((v = bc_long_eq (w, "--max-redirs")))   { o.max_redirs = atoi (v); o.max_redirs_set = 1; }
       else if (!strcmp (w, "--features"))              o.features = 1;
       else if (!strcmp (w, "--head"))                  o.head = 1;
       else if (!strcmp (w, "--verbose"))               o.verbose = 1;
@@ -2669,6 +3731,20 @@ curl_builtin (WORD_LIST *list)
         { if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.upload = v; }
       else if (!strcmp (w, "--range") || (v = bc_long_eq (w, "--range")))
         { if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.range = v; }
+      else if (!strcmp (w, "--unix-socket") || (v = bc_long_eq (w, "--unix-socket"))
+               || !strcmp (w, "--abstract-unix-socket") || (v = bc_long_eq (w, "--abstract-unix-socket")))
+        {
+          const char *opt = strncmp (w, "--abstract", 10) ? "--unix-socket" : "--abstract-unix-socket";
+          if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE);
+          if (!*v)
+            {
+              fprintf (stderr, "curl: option %s: blank argument where content is expected\n"
+                       "curl: try 'curl --help' or 'curl --manual' for more information\n", opt);
+              BC_PARSE_FAIL (2);
+            }
+          o.unix_socket = v;
+          o.abstract_unix = opt[2] == 'a';
+        }
       else if (!strcmp (w, "--proxy") || (v = bc_long_eq (w, "--proxy")))
         { if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.proxy = *v ? v : NULL; }
       else if (!strcmp (w, "--continue-at") || (v = bc_long_eq (w, "--continue-at")))
@@ -2702,6 +3778,62 @@ curl_builtin (WORD_LIST *list)
           else if (!strncmp (opt, "--retry-max-time", 16)) ;   /* accepted; each try keeps -m */
           else o.retries = (int) n;
         }
+      else if (!strcmp (w, "--include"))               o.include = 1;
+      else if (!strcmp (w, "--create-dirs"))           o.create_dirs = 1;
+      else if (!strcmp (w, "--remote-time"))           o.remote_time = 1;
+      else if (!strcmp (w, "--ipv4"))                  bc_family = AF_INET;
+      else if (!strcmp (w, "--ipv6"))                  bc_family = AF_INET6;
+      else if (!strcmp (w, "--netrc"))                 o.netrc = 1;
+      /* Accepted; this curl has no globbing, progress meter, FTP listing,
+         rate shaping or session cookie store for them to change. */
+      else if (!strcmp (w, "--globoff"))              bc_sel.globoff = 1;
+      else if (!strcmp (w, "--progress-bar"))         bc_sel.progress_bar = 1;
+      else if (!strcmp (w, "--fail-early"))           bc_sel.fail_early = 1;
+      else if (!strcmp (w, "--no-buffer") || !strcmp (w, "--disable") || !strcmp (w, "--list-only")
+               || !strcmp (w, "--junk-session-cookies")) ;
+      else if (!strcmp (w, "--referer") || (v = bc_long_eq (w, "--referer")))
+        { if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.referer = v; }
+      else if (!strcmp (w, "--url") || (v = bc_long_eq (w, "--url")))
+        {
+          if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE);
+          bc_sel_url (&o, v);
+        }
+      else if (!strcmp (w, "--resolve") || (v = bc_long_eq (w, "--resolve")))
+        {
+          if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE);
+          if (o.nresolve < 16) o.resolve[o.nresolve++] = v;
+        }
+      else if (!strcmp (w, "--noproxy") || (v = bc_long_eq (w, "--noproxy")))
+        { if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.noproxy = v; }
+      else if (!strcmp (w, "--time-cond") || (v = bc_long_eq (w, "--time-cond")))
+        { if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.time_cond = v; }
+      else if (!strcmp (w, "--proto") || (v = bc_long_eq (w, "--proto")))
+        { if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.proto = v; }
+      else if (!strcmp (w, "--trace-ascii") || (v = bc_long_eq (w, "--trace-ascii")))
+        { if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); o.trace_ascii = v; }
+      else if (!strcmp (w, "--stderr") || (v = bc_long_eq (w, "--stderr")))
+        { if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE); }   /* applied by curl_builtin */
+      else if (!strcmp (w, "--limit-rate") || (v = bc_long_eq (w, "--limit-rate")))
+        {
+          if (!v && bc_next_arg (&p, w, &v) != EXECUTION_SUCCESS) BC_PARSE_FAIL (EX_USAGE);
+          /* SPEED[k|m|g|t] bytes per second (powers of 1024). */
+          char *end;
+          errno = 0;
+          double sp = strtod (v, &end);
+          if (end == v || errno || sp < 0 || (*end && (strchr ("kKmMgGtT", *end) == NULL || end[1])))
+            {
+              fflush (stdout);
+              fprintf (stderr, "curl: option --limit-rate: is badly used here\n"
+                       "curl: try 'curl --help' or 'curl --manual' for more information\n");
+              BC_PARSE_FAIL (EX_USAGE);
+            }
+          for (const char *u = "kmgt"; *end && *u; u++)
+            {
+              sp *= 1024;
+              if (tolower ((unsigned char) *end) == *u) break;
+            }
+          bc_rate = sp;
+        }
       else if (!strcmp (w, "--version") || !strcmp (w, "-V")) { bc_version (); BC_PARSE_FAIL (EXECUTION_SUCCESS); }
       else if (!strcmp (w, "-h") || !strcmp (w, "--help"))       { bc_usage (); BC_PARSE_FAIL (EXECUTION_SUCCESS); }
       else if (w[0] == '-' && w[1] != '-' && w[1] != '\0')
@@ -2710,11 +3842,10 @@ curl_builtin (WORD_LIST *list)
           if (brc != EXECUTION_SUCCESS) BC_PARSE_FAIL (brc);
         }
       else if (w[0] == '-' && w[1] != '\0')
-        { builtin_error ("unknown option: %s", w); BC_PARSE_FAIL (EX_USAGE); }
+        { bc_option_error (w, "is unknown"); BC_PARSE_FAIL (EX_USAGE); }
       else
         {
-          if (o.url) { builtin_error ("extra URL: %s", w); BC_PARSE_FAIL (EX_USAGE); }
-          o.url = w;
+          bc_sel_url (&o, w);
         }
     }
   if (o.features) { bc_features (); BC_PARSE_FAIL (EXECUTION_SUCCESS); }
@@ -2740,7 +3871,15 @@ curl_builtin (WORD_LIST *list)
       int frc = bc_build_form (&o);
       if (frc != EXECUTION_SUCCESS) { BC_PARSE_FAIL (frc); }
     }
+  if (o.fail_on_error && o.fail_with_body)
+    {
+      fprintf (stderr, "curl: You must select either --fail or --fail-with-body, not both.\n"
+               "curl: option --fail-with-body: is badly used here\n"
+               "curl: try 'curl --help' or 'curl --manual' for more information\n");
+      BC_PARSE_FAIL (2);
+    }
   if (o.head && !o.method_set) o.method = "HEAD";
+  if (o.unix_socket) o.proxy = NULL;     /* curl does not mix a proxy with a unix socket */
   if (o.proxy)
     {
       char ph[256], pp[16];
@@ -2753,6 +3892,87 @@ curl_builtin (WORD_LIST *list)
    * we just gate the call. */
   int show_errs = (!o.silent) || o.show_error;
   bc_quiet = !show_errs;
+  bc_sel.silent = o.silent;
+
+  /* This run's URL (a glob expansion of it) and output file. */
+  static char bc_sel_url_buf[BCURL_URL_MAX], bc_sel_out_buf[PATH_MAX];
+  {
+    int grc = bc_select (&o, bc_sel_url_buf, sizeof bc_sel_url_buf,
+                         bc_sel_out_buf, sizeof bc_sel_out_buf);
+    if (grc != EXECUTION_SUCCESS) BC_PARSE_FAIL (grc);
+  }
+
+  /* --resolve entries are checked before any transfer. */
+  for (int i = 0; i < o.nresolve; i++)
+    {
+      const char *e = o.resolve[i];
+      const char *c1 = strchr (e, ':'), *c2 = c1 ? strchr (c1 + 1, ':') : NULL;
+      int removal = e[0] == '-';
+      if (!c1 || c1 == e || (!removal && (!c2 || !c2[1] || c2 == c1 + 1)))
+        { bc_curl_error (49, "Couldn't parse CURLOPT_RESOLVE entry '%s'", e); BC_PARSE_FAIL (49); }
+    }
+  bc_resolve_list = o.resolve;
+  bc_nresolve = o.nresolve;
+  {
+    bc_url pu;
+    const char *sep = strstr (o.url, "://");
+    char scheme[16];
+    if (sep && (size_t) (sep - o.url) < sizeof scheme)
+      snprintf (scheme, sizeof scheme, "%.*s", (int) (sep - o.url), o.url);
+    else
+      snprintf (scheme, sizeof scheme, "http");
+    for (char *c = scheme; *c; c++) *c = (char) tolower ((unsigned char) *c);
+    if (o.proto && !bc_proto_allowed (o.proto, scheme))
+      { bc_curl_error (1, "Protocol \"%s\" disabled", scheme); BC_PARSE_FAIL (1); }
+    int have_pu = bc_parse_url (o.url, &pu) == 0;
+    if (o.noproxy && have_pu && bc_noproxy_match (o.noproxy, pu.host))
+      o.proxy = NULL;
+    if (o.netrc && !o.userpass && have_pu && (o.netrc_alloc = bc_netrc_lookup (pu.host)))
+      o.userpass = o.netrc_alloc;
+  }
+  static char bc_referer_hdr[BCURL_URL_MAX + 16], bc_tc_hdr[96];
+  if (o.referer && !bc_user_header (&o, "Referer"))
+    {
+      /* ";auto" (Referer on redirects) is not kept apart; the URL part is sent. */
+      size_t rl = strcspn (o.referer, ";");
+      if (rl)
+        {
+          snprintf (bc_referer_hdr, sizeof bc_referer_hdr, "Referer: %.*s", (int) rl, o.referer);
+          int hrc = bc_add_header_opt (&o, bc_referer_hdr);
+          if (hrc != EXECUTION_SUCCESS) BC_PARSE_FAIL (hrc);
+        }
+    }
+  if (o.time_cond)
+    {
+      const char *t = o.time_cond;
+      int mode = 1;
+      if (*t == '-') { mode = 2; t++; }
+      else if (*t == '+' || *t == '=') t++;
+      if (bc_parse_time_cond (t, &o.tc_time) == 0)
+        {
+          o.tc_mode = mode;
+          struct tm tm;
+          gmtime_r (&o.tc_time, &tm);
+          char when[64];
+          strftime (when, sizeof when, "%a, %d %b %Y %H:%M:%S GMT", &tm);
+          const char *name = mode == 2 ? "If-Unmodified-Since" : "If-Modified-Since";
+          if (!bc_user_header (&o, name))
+            {
+              snprintf (bc_tc_hdr, sizeof bc_tc_hdr, "%s: %s", name, when);
+              int hrc = bc_add_header_opt (&o, bc_tc_hdr);
+              if (hrc != EXECUTION_SUCCESS) BC_PARSE_FAIL (hrc);
+            }
+        }
+      else if (!o.silent)
+        fprintf (stderr, "Warning: Illegal date format for -z, --time-cond (and not a file name).\n"
+                 "Warning: Disabling time condition. See curl_getdate(3) for valid date syntax.\n");
+    }
+  if (o.trace_ascii && !bc_trace)
+    {
+      bc_trace = strcmp (o.trace_ascii, "-") ? fopen (o.trace_ascii, "w") : stdout;
+      if (!bc_trace)
+        { bc_curl_error (23, "Failed to open %s: %s", o.trace_ascii, strerror (errno)); BC_PARSE_FAIL (23); }
+    }
 
   char cur_url[BCURL_URL_MAX];
   if (snprintf (cur_url, sizeof cur_url, "%s", o.url) >= (int) sizeof cur_url)
@@ -2798,6 +4018,15 @@ curl_builtin (WORD_LIST *list)
             }
         }
       o.resume_from = target && strcmp (target, "-") && stat (target, &st) == 0 ? (long long) st.st_size : 0;
+    }
+  bc_wo.url = o.url;
+  bc_wo.effective = cur_url;
+  if (strncasecmp (cur_url, "file://", 7) == 0)
+    {
+      int frc = bc_file_url (&o, cur_url);
+      free (o.cookie_alloc);
+      free (o.body_alloc); free (o.content_type_alloc);
+      return frc;
     }
   bc_url start_url, hop_url_dummy;
   int have_start_url = bc_parse_url (cur_url, &start_url) == 0;
@@ -2884,15 +4113,23 @@ curl_builtin (WORD_LIST *list)
         }
       if (rc < 0)
         {
-          /* bc_error already honoured -s; report curl's code when known. */
+          /* bc_error already honoured -s; report curl's code when known.
+             -w is still written, as curl does (http_code 000). */
+          int code = bc_errcode ? bc_errcode : EXECUTION_FAILURE;
+          bc_response none;
+          memset (&none, 0, sizeof none);
+          if (!bc_wo.exitcode) bc_wo.exitcode = code;
+          bc_emit_write_out (&o, &none);
           free (o.cookie_alloc);
           free (o.body_alloc); free (o.content_type_alloc);
-          return bc_errcode ? bc_errcode : EXECUTION_FAILURE;
+          return code;
         }
       if (o.follow && r.status >= 300 && r.status < 400
           && (r.location[0] || r.location_too_long || r.location_bad))
         {
-          int rcap = o.max_redirs > 0 ? o.max_redirs : BCURL_MAX_REDIRECTS;
+          /* --max-redirs 0 follows no redirect, as curl's does (x6-108). */
+          int rcap = !o.max_redirs_set ? BCURL_MAX_REDIRECTS
+                     : o.max_redirs < 0 ? INT_MAX : o.max_redirs;
           if (++redirects > rcap)
             { bc_curl_error (47, "Maximum (%d) redirects followed", rcap);
               bc_response_free (&r); free (o.cookie_alloc); free (o.body_alloc); free (o.content_type_alloc);
@@ -2909,9 +4146,14 @@ curl_builtin (WORD_LIST *list)
             { if (show_errs) builtin_error ("bad redirect target: %s", r.location);
               bc_response_free (&r); free (o.cookie_alloc); free (o.body_alloc); free (o.content_type_alloc); return EXECUTION_FAILURE; }
           snprintf (cur_url, sizeof cur_url, "%s", next);
-          if (o.head)
+          bc_wo.redirects++;
+          if (o.head || o.include)
             {
-              if (bc_emit (&o, have_start_url ? &start_url : &hop_url_dummy, &r) < 0)
+              int was_head = o.head;
+              o.head = 1;
+              int erc = bc_emit (&o, have_start_url ? &start_url : &hop_url_dummy, &r);
+              o.head = was_head;
+              if (erc < 0)
                 { bc_response_free (&r); free (o.cookie_alloc); free (o.body_alloc); free (o.content_type_alloc); return 23; }
               o.head_hops++;
             }
@@ -2932,13 +4174,19 @@ curl_builtin (WORD_LIST *list)
       break;
     }
 
-  if (o.fail_on_error && r.status >= 400)
+  if ((o.fail_on_error || o.fail_with_body) && r.status >= 400)
     {
+      /* --fail-with-body writes the error page before failing. */
+      int erc = 22;
+      if (o.fail_with_body && (bc_emit_headers (&o, &r) < 0
+                               || bc_emit (&o, have_start_url ? &start_url : &hop_url_dummy, &r) < 0))
+        erc = 23;
       bc_curl_error (22, "The requested URL returned error: %d", r.status);
+      bc_emit_write_out (&o, &r);
       bc_response_free (&r);
       free (o.cookie_alloc);
       free (o.body_alloc); free (o.content_type_alloc);
-      return 22; /* curl's CURLE_HTTP_RETURNED_ERROR */
+      return erc; /* curl's CURLE_HTTP_RETURNED_ERROR (or write error) */
     }
 
   if (o.resume_set && o.resume_from > 0 && !o.head)
@@ -2959,6 +4207,20 @@ curl_builtin (WORD_LIST *list)
         }
     }
 
+  /* -z: a document that fails the time condition is not written. */
+  if (o.tc_mode && r.status == 200 && r.headers && !o.head)
+    {
+      char lm[128];
+      struct tm tm;
+      memset (&tm, 0, sizeof tm);
+      if (bc_header_value (r.headers, "Last-Modified", lm, sizeof lm)
+          && strptime (lm, "%a, %d %b %Y %H:%M:%S", &tm))
+        {
+          time_t mt = timegm (&tm);
+          if (o.tc_mode == 1 ? mt <= o.tc_time : mt > o.tc_time)
+            r.blen = 0;
+        }
+    }
   bc_url eu;
   bc_parse_url (cur_url, &eu);
   if (bc_save_cookie_jar (o.cookie_jar, &eu, r.headers) < 0)
@@ -3004,24 +4266,175 @@ curl_builtin (WORD_LIST *list)
 #undef BC_PARSE_FAIL
 }
 
+/* -K/--config FILE: each line is "OPTION [=|:] VALUE"; long names may drop
+   their dashes, '#' starts a comment, and a double-quoted VALUE takes \\,
+   \", \t, \n, \r and \v escapes. "-" reads standard input. Appends the
+   words to *TAIL; returns -1 when the file cannot be read. */
+static int
+bc_config_words (const char *path, WORD_LIST **head)
+{
+  FILE *f = strcmp (path, "-") ? fopen (path, "r") : stdin;
+  if (!f) return -1;
+  char line[8192];
+  while (fgets (line, sizeof line, f))
+    {
+      char *c = line;
+      while (*c == ' ' || *c == '\t') c++;
+      if (!*c || *c == '#' || *c == '\n' || *c == '\r') continue;
+      char *name = c;
+      while (*c && !strchr (" \t=:\r\n", *c)) c++;
+      char saved = *c;
+      *c = '\0';
+      char opt[512];
+      if (name[0] == '-') snprintf (opt, sizeof opt, "%s", name);
+      else snprintf (opt, sizeof opt, "--%s", name);
+      *head = make_word_list (make_word (opt), *head);
+      *c = saved;
+      while (*c == ' ' || *c == '\t') c++;
+      if (*c == '=' || *c == ':') c++;
+      while (*c == ' ' || *c == '\t') c++;
+      if (!*c || *c == '\n' || *c == '\r') continue;
+      char val[8192];
+      size_t n = 0;
+      if (*c == '"')
+        {
+          for (c++; *c && *c != '"' && n + 1 < sizeof val; c++)
+            {
+              if (*c == '\\' && c[1])
+                {
+                  c++;
+                  val[n++] = *c == 't' ? '\t' : *c == 'n' ? '\n' : *c == 'r' ? '\r'
+                           : *c == 'v' ? '\v' : *c;
+                }
+              else val[n++] = *c;
+            }
+        }
+      else
+        while (*c && !strchr (" \t\r\n", *c) && n + 1 < sizeof val) val[n++] = *c++;
+      val[n] = '\0';
+      *head = make_word_list (make_word (val), *head);
+    }
+  int bad = ferror (f);
+  if (f != stdin) fclose (f);
+  return bad ? -1 : 0;
+}
+
+int
+curl_builtin (WORD_LIST *list)
+{
+  /* Expand -K/--config first, then apply --stderr around the run. */
+  WORD_LIST *rev = NULL;
+  const char *errfile = NULL;
+  int rc;
+  bc_family = AF_UNSPEC;
+  bc_resolve_list = NULL;
+  bc_nresolve = 0;
+  bc_trace = NULL;
+  for (WORD_LIST *p = list; p; p = p->next)
+    {
+      const char *w = p->word->word, *file = NULL;
+      if ((!strcmp (w, "-K") || !strcmp (w, "--config")) && p->next)
+        { p = p->next; file = p->word->word; }
+      else if (!strncmp (w, "--config=", 9)) file = w + 9;
+      else if (w[0] == '-' && w[1] == 'K' && w[2]) file = w + 2;
+      if (file)
+        {
+          if (bc_config_words (file, &rev) < 0)
+            {
+              fflush (stdout);
+              fprintf (stderr, "curl: option %s: error encountered when reading a file\n"
+                       "curl: try 'curl --help' or 'curl --manual' for more information\n",
+                       w[1] == '-' ? "--config" : "-K");
+              if (rev) dispose_words (rev);
+              return 26;
+            }
+          continue;
+        }
+      rev = make_word_list (make_word (w), rev);
+    }
+  WORD_LIST *words = rev ? REVERSE_LIST (rev, WORD_LIST *) : NULL;
+  for (WORD_LIST *p = words; p; p = p->next)
+    {
+      const char *w = p->word->word;
+      if (!strcmp (w, "--stderr") && p->next) errfile = p->next->word->word;
+      else if (!strncmp (w, "--stderr=", 9)) errfile = w + 9;
+    }
+  int saved_err = -1;
+  if (errfile)
+    {
+      int fd = strcmp (errfile, "-") ? open (errfile, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666)
+                                     : dup (STDOUT_FILENO);
+      if (fd >= 0)
+        {
+          fflush (stderr);
+          saved_err = dup (STDERR_FILENO);
+          dup2 (fd, STDERR_FILENO);
+          close (fd);
+        }
+    }
+  /* One bc_main run per transfer: URL operands and their globs, in order. */
+  memset (&bc_sel, 0, sizeof bc_sel);
+  bc_rate = 0;
+  bc_stdin_read = 0;
+  rc = EXECUTION_SUCCESS;
+  for (long run = 0;; run++)
+    {
+      long prev_total = bc_sel.total;
+      memset (&bc_sel, 0, sizeof bc_sel);
+      bc_sel.run = run;
+      bc_sel.total = prev_total;
+      rc = bc_main (words);
+      if (!bc_sel.parsed) break;                 /* help, version or a usage error */
+      if (rc == EXECUTION_SUCCESS && bc_sel.progress_bar && !bc_sel.silent)
+        bc_progress_bar_done ();
+      if (run + 1 >= bc_sel.total) break;
+      if (rc != EXECUTION_SUCCESS && bc_sel.fail_early) break;
+    }
+  free (bc_stdin_data);
+  bc_stdin_data = NULL;
+  bc_stdin_len = 0;
+  bc_stdin_read = 0;
+  if (bc_trace && bc_trace != stdout) fclose (bc_trace);
+  else if (bc_trace) fflush (bc_trace);
+  bc_trace = NULL;
+  if (saved_err >= 0)
+    {
+      fflush (stderr);
+      dup2 (saved_err, STDERR_FILENO);
+      close (saved_err);
+    }
+  if (words) dispose_words (words);
+  return rc;
+}
+
 char *curl_doc[] = {
   "curl(1)-shaped HTTP client over http + crypto.",
   "  curl [-fsSLkO] [-X METHOD] [-H HDR]... [-d DATA]",
-  "           [--data-binary DATA] [-o FILE] [-D FILE] [-w FORMAT]",
+  "           [--data-binary DATA] [-o FILE] [-D FILE] [-w FORMAT] [--fail-with-body]",
   "           [-u USER:PASS] [-A AGENT] [-b COOKIE|FILE] [-c FILE]",
   "           [--cacert PEM] [--connect-timeout SEC] [-m|--max-time SEC] [--max-redirs N]",
   "           [-I] [-v] [-F PART] [-T FILE] [-G] [--data-urlencode DATA] [--json DATA]",
   "           [--retry N] [-x PROXY] [--compressed] [--http2] [-r RANGE] [-C OFFSET|-]",
-  "           [--features] [-V|--version] URL",
+  "           [--unix-socket PATH] [--abstract-unix-socket NAME] [--features] [-V|--version] URL",
   "Long aliases and --name=value forms are normalized for supported options.",
   "Attached short arguments such as -oFILE and bundles like -fsSLo FILE work.",
   "Plain http:// uses raw TCP; https:// pipes the framed request through",
   "`crypto tls connect HOST:PORT -s HOST [-c PEM] [-k]` in a bash subshell.",
-  "Subset: GET/POST/PUT/etc., common -f/-s/-S/-L/-k/-O bundles, -D, -w %{http_code},",
+  "--unix-socket PATH / --abstract-unix-socket NAME connect to a unix-domain",
+  "stream socket instead of HOST:PORT (TLS runs over it); no proxy is used.",
+  "Subset: GET/POST/PUT/etc., common -f/-s/-S/-L/-k/-O bundles, -D, --fail-with-body,",
+  "-w FORMAT|@FILE with %{http_code} %{response_code} %{size_download} %{size_header}",
+  "  %{size_upload} %{content_type} %{url} %{url_effective} %{redirect_url} %{num_redirects}",
+  "  %{num_connects} %{num_headers} %{method} %{scheme} %{http_version} %{exitcode} %{errormsg}",
+  "  %{filename_effective} %{remote_ip} %{remote_port} %{local_ip} %{local_port} %{time_*}",
+  "  %{speed_download} %{speed_upload} %header{NAME} %{stdout} %{stderr} %{onerror},",
   "--data-binary (@-/@FILE/literal), Basic auth, -b/--cookie literal or jar input, -c/--cookie-jar output, redirects (default max 20),",
   "chunked + Content-Length decoding, -F multipart, HTTP proxies (CONNECT for https),",
   "gzip/deflate with --compressed, ranges and resume. --http2 talks HTTP/1.1.",
-  "Out of scope: non-HTTP cookie schemes, --resolve, HTTP/2 framing, SOCKS, OAuth.",
+  "Also -i, -e REFERER, --create-dirs, --url URL, -K FILE, --resolve H:P:ADDR, -4/-6,",
+  "--noproxy LIST, -z TIME|FILE, --proto LIST, -n (~/.netrc), -R, --stderr FILE and",
+  "--trace-ascii FILE; -g -N -# -q -l -j --fail-early --limit-rate are accepted.",
+  "Out of scope: non-HTTP cookie schemes, multiple URLs, HTTP/2 framing, SOCKS, OAuth.",
   (char *) NULL
 };
 

@@ -1,0 +1,2 @@
+Usage: runcon CONTEXT COMMAND [args]
+  or:  runcon [ -c ] [-u USER] [-r ROLE] [-t TYPE] [-l RANGE] COMMAND [args]

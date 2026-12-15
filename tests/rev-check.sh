@@ -50,5 +50,15 @@ B rev --help >"$d/help" 2>&1; rc=$?
 B rev missing >/dev/null 2>"$d/miss"; rc=$?
 [[ $rc != 0 && -s $d/miss ]] && ok "missing file fails with a diagnostic" || no "missing rc=$rc err=$(cat "$d/miss")"
 
+# r79-a3-003: a directory operand is a read error, as util-linux rev: the
+# earlier file is still reversed, then "fgetwc() failed: Is a directory",
+# status 1, and later operands are not read.
+mkdir -p dirop; printf 'abc\n' > dirf
+B rev dirf dirop dirf >"$d/dir.out" 2>"$d/dir.err"; rc=$?
+[[ $rc == 1 && $(cat "$d/dir.out") == cba ]] \
+  && grep -qx 'rev: fgetwc() failed: Is a directory' "$d/dir.err" \
+  && ok "directory operand fails with Is a directory" \
+  || no "dir rc=$rc out=$(tr '\n' ' ' <"$d/dir.out") err=$(cat "$d/dir.err")"
+
 echo "rev-check: $pass passed, $fail failed"
 exit $(( fail>0 ? 1 : 0 ))

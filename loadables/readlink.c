@@ -34,6 +34,9 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "shim-prog-name.h"
+#include "bos-gnu-help.h"
+#include "gnu-quote.h"
 
 enum { MODE_PLAIN, MODE_F, MODE_E, MODE_M };
 
@@ -44,11 +47,11 @@ brl_emit (const char *s, int emit_delim, char delim)
 {
     size_t n = strlen (s);
     if (n && write (STDOUT_FILENO, s, n) < 0) {
-        builtin_error ("write: %s", strerror (errno));
+        builtin_error ("write error: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
     if (emit_delim && write (STDOUT_FILENO, &delim, 1) < 0) {
-        builtin_error ("write: %s", strerror (errno));
+        builtin_error ("write error: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
     return EXECUTION_SUCCESS;
@@ -276,6 +279,8 @@ brl_resolve_m (const char *path, char *out, size_t outsz)
 static int
 brl_resolve_one (int mode, const char *path, char *out, size_t outsz)
 {
+    /* An empty name fails in every mode, as gnulib's canonicalize does. */
+    if (!*path) { errno = ENOENT; return -1; }
     if (mode == MODE_PLAIN) {
         ssize_t n = readlink (path, out, outsz - 1);
         if (n < 0) return -1;
@@ -297,6 +302,11 @@ brl_resolve_one (int mode, const char *path, char *out, size_t outsz)
 int
 readlink_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("readlink"))
+        return EXECUTION_SUCCESS;
     int mode = MODE_PLAIN;
     int newline = 1;
     int quiet = 0;
@@ -319,7 +329,7 @@ readlink_builtin (WORD_LIST *list)
         if (only_files) { operands[nop++] = w; continue; }
         if (strcmp (w, "--help") == 0) { builtin_usage (); free (operands); return EXECUTION_SUCCESS; }
         if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0) {
-            puts ("bashreadlink 1.0 (bash-loadable)"); free (operands); return EXECUTION_SUCCESS;
+            puts ("readlink (bash-os) 1.0"); free (operands); return EXECUTION_SUCCESS;
         }
         if (strcmp (w, "--canonicalize") == 0) { mode = MODE_F; continue; }
         if (strcmp (w, "--canonicalize-existing") == 0) { mode = MODE_E; continue; }
@@ -328,6 +338,12 @@ readlink_builtin (WORD_LIST *list)
         if (strcmp (w, "--zero") == 0) { zero = 1; continue; }
         if (strcmp (w, "--quiet") == 0 || strcmp (w, "--silent") == 0) { quiet = 1; verbose = 0; continue; }
         if (strcmp (w, "--verbose") == 0) { quiet = 0; verbose = 1; continue; }
+        if (w[0] == '-' && w[1] == '-') {
+            /* glibc getopt's wording, coreutils' hint and status 1. */
+            builtin_error ("unrecognized option '%s'", w);
+            bos_shim_try_help ("readlink"); free (operands);
+            return EXECUTION_FAILURE;
+        }
         if (w[0] == '-' && w[1]) {
             for (int i = 1; w[i]; i++) {
                 switch (w[i]) {
@@ -340,9 +356,9 @@ readlink_builtin (WORD_LIST *list)
                 case 'q': quiet = 1; verbose = 0; break;
                 case 'v': quiet = 0; verbose = 1; break;
                 default:
-                    builtin_error ("unknown flag: -%c", w[i]);
-                    builtin_usage (); free (operands);
-                    return EX_USAGE;
+                    builtin_error ("invalid option -- '%c'", w[i]);
+                    bos_shim_try_help ("readlink"); free (operands);
+                    return EXECUTION_FAILURE;
                 }
             }
         } else {
@@ -352,8 +368,8 @@ readlink_builtin (WORD_LIST *list)
 
     if (nop == 0) {
         builtin_error ("missing operand");
-        builtin_usage (); free (operands);
-        return EX_USAGE;
+        bos_shim_try_help ("readlink"); free (operands);
+        return EXECUTION_FAILURE;
     }
 
     char delim = zero ? '\0' : '\n';
@@ -361,8 +377,12 @@ readlink_builtin (WORD_LIST *list)
     char out[PATH_MAX];
     for (int i = 0; i < nop; i++) {
         if (brl_resolve_one (mode, operands[i], out, sizeof out) < 0) {
-            if (verbose && !quiet)
-                builtin_error ("%s: %s", operands[i], strerror (errno));
+            if (verbose && !quiet) {
+                int err = errno;
+                char *q = bos_quotef (operands[i]);
+                builtin_error ("%s: %s", q ? q : operands[i], strerror (err));
+                free (q);
+            }
             rc = EXECUTION_FAILURE;
             continue;
         }

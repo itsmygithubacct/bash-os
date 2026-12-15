@@ -11,7 +11,8 @@
     "NUL-separated filename lists with a space in a name, an unterminated final name, and an empty list.",
     "Missing-file and invalid-option exit behavior.",
     "Bash builtin type and help metadata against the documented wc help entry.",
-    "Reject stdin data entries when --files0-from reads stdin, retain totals and continue valid files, while allowing stdin data for named lists."
+    "Reject stdin data entries when --files0-from reads stdin, retain totals and continue valid files, while allowing stdin data for named lists.",
+    "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status."
   ],
   "exclusions": [
     "Only the harness-provided GNU wc version and C/C.UTF-8 locales are compared; other GNU versions, locales, and libc behavior are not qualified.",
@@ -224,6 +225,70 @@
       "script": "export LC_ALL=C\nprintf 'one two\\n' > a\nprintf -- '-\\0a\\0' > names\nwc --files0-from=- < names",
       "expected_status": 1,
       "stderr": "nonempty"
+    },
+    {
+      "id": "pass8-unknown-long-option",
+      "kind": "parity",
+      "purpose": "G120: an unknown long option is reported as wc reports it, with no internal builtin name and the GNU status.",
+      "requires": [
+        "wc"
+      ],
+      "script": "rc=0\nwc --bogus </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-unknown-short-option",
+      "kind": "parity",
+      "purpose": "G120: an unknown short option is reported as wc reports it, with no internal builtin name and the GNU status.",
+      "requires": [
+        "wc"
+      ],
+      "script": "rc=0\nwc -Y </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-missing-argument",
+      "kind": "parity",
+      "purpose": "G120: --files0-from without its argument.",
+      "requires": [
+        "wc"
+      ],
+      "script": "rc=0\nwc --files0-from || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass9-total-when",
+      "kind": "parity",
+      "purpose": "Docker parity text/wc-total: --total=auto|always|only|never (or a unique prefix, also as the next word): only prints just the total, unpadded and unnamed; always adds it for one file or standard input; never drops it.",
+      "requires": [
+        "wc"
+      ],
+      "script": "printf 'one two\\nthree\\n' > a; printf 'no newline' > b; printf 'a\\0b\\0' > l\nwc --total=never a b; echo --; wc --total=only a b; echo --; wc --total=always a; echo --\nwc --total=auto a b; wc --total=auto a; wc --total=only a; wc --total=only -l a b; wc --total=only -c < a; wc --total=always < a\nwc --tot=al a; wc --total nev a b; wc -c --total=only a b; wc --total=always -L a b\nwc --files0-from=l --total=only; wc --files0-from=l --total=never; wc --total=always --files0-from=l",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass9-total-errors",
+      "kind": "parity",
+      "purpose": "Docker parity text/wc-total: an invalid or ambiguous --total argument prints GNU's argmatch message with the valid arguments and the Try line, status 1; a missing argument is getopt's message; with only, a missing file is still diagnosed.",
+      "requires": [
+        "wc"
+      ],
+      "script": "printf 'one two\\nthree\\n' > a\nwc --total=bogus a || echo \"rc=$?\"\nwc --total=a a || echo \"rc=$?\"\nwc --total= a || echo \"rc=$?\"\nwc --total </dev/null || echo \"rc=$?\"\nwc --total=only nosuch a || echo \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r76-a3-003-directory",
+      "kind": "parity",
+      "purpose": "A directory operand is diagnosed once as a directory and still contributes a zero count line. A regular file is unchanged.",
+      "requires": ["wc"],
+      "script": "printf 'a\\n' > f\nwc . || echo rc=$?\nwc -l . || echo rc=$?\nwc -w . || echo rc=$?\nwc -c . || echo rc=$?\nwc -m . || echo rc=$?\nwc . f || echo rc=$?\nwc -l f",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

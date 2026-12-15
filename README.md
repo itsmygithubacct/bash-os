@@ -64,8 +64,11 @@ are pinned by SHA-256 in `config/versions.sh`.
 All builds need Python 3 and the usual C build tools. The `shell` and `pure`
 profiles need no additional development libraries. The `core` and `device`
 profiles require PCRE2 for grep. Larger selections may also need zlib, liblzma,
-libzstd and bzip2. `build-deps.sh` builds pinned static libraries
-for a host or cross compiler in a private prefix:
+libzstd and bzip2. Builds that select `jq`, `blkid`, or `file` automatically prepare
+the pinned libjq, Oniguruma, libblkid, or libmagic archives they need. The first such
+build downloads sources and needs Python 3.12+ and make. Selecting `file` also
+builds zlib, bzip2 and liblzma for compressed input and requires CMake. To prepare all
+libraries for a host or cross compiler in a private prefix, run
 
 ```sh
 CC=riscv64-unknown-linux-musl-gcc ./build-deps.sh
@@ -156,6 +159,9 @@ python3 scripts/docker-parity.py live --workspace /path/on/nvme/bash-os-parity
 
 The defaults are `bash-os:parity-debian` and `bash-os:parity-bash-os`; override
 them with `--reference` and `--candidate`. The reference must run Bash 5.3.20.
+The [parity suite](docs/docker-parity.md#parity-suite) runs the cases in
+`tests/docker-parity/suite` through the runner with
+`scripts/docker-parity-suite.py` and checks them against its known differences.
 
 Build a minimal local image from the static binary:
 
@@ -210,8 +216,18 @@ bakes them in at build time (`build.sh`):
    `shell_builtins[]` rows are spliced in. bash 5.3 sizes `num_shell_builtins`
    with `sizeof()`, so the count needs no editing.
 
-The result is indistinguishable from a native builtin: `type ls` says
-"ls is a shell builtin", and `enable -n ls` disables it.
+For injected utilities that stand in for external programs, Bash searches
+PATH first. Put an executable wrapper ahead of the system directories and
+a plain call, `command -v` and Bash's command hash follow that wrapper. When
+PATH finds the system entry, Bash can run the corresponding builtin in
+process. Native Bash builtins, such as `printf`, keep their normal priority.
+
+Use `builtin wc` to call the builtin even when a wrapper is first on PATH.
+Use `enable -n wc` to turn off that builtin in the current shell and its
+subshells, and `enable wc` to restore it. A separately started Bash uses its
+normal builtin table. With the builtin disabled, a missing executable gives
+status 127. With it enabled, a standalone Bash-OS shell can still use its
+builtin when no executable is found and the image's shim is absent.
 
 `env`, `nice`, `nohup`, `xargs`, and `find -exec` run enabled builtins in a
 child process, preserving literal arguments and isolating command state from

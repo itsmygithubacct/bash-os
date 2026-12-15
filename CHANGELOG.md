@@ -3,6 +3,168 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## 0.1.5 — 2026-12-06
+
+This release was qualified in a Debian 13 comparison guest booted from the
+bashy.box image built from this exact source. In the final round, all 30
+compatibility fixes passed in the guest. The earlier rounds' fixed issues
+stayed fixed, apart from four reviewed differences that remain open. The
+local suite passed 42/42, and the parity suite passed 1124 checks with no
+failures.
+
+- The `xxd` command script exits with status 3, xxd's status for problems with the output file, when its output cannot be written (a full device, a closed descriptor), instead of 1. `binhex` reports a failed write as `write error: REASON`, and in a command script such as `xxd` under that command's name, failing the script as a failed `printf` does.
+- `diff -p` (`--show-c-function`) without `-u`, `-c` or another output style writes a context diff, with the function heading after each `***************` line, as GNU diff does; `diff -p old.c new.c > fix.patch` gave a plain `6c6` diff before. An explicit style given with `-p` (`-u`, `--normal`, `-e`, `-y`) is kept.
+- `watch -e` (`--errexit`) exits with status 8 when the command fails, as procps documents, also when there is no terminal; status 1 is left for watch's own errors.
+- `ps --cols N` (also `--columns`, `--width`) and an exported `COLUMNS=N` limit the line width when the output is not a terminal, as procps does: the last column is cut to fit, keeping at least three characters, while earlier columns, numbers and headings are not cut. `--cols` overrides `COLUMNS`; one `w` widens the limit to at least 132 and `ww` lifts it.
+- `exec -a NAME` of a utility the image runs through its `/bin` shim (`(exec -a worker sleep 30) &`) shows `NAME` as argv[0], `worker 30`, to `/proc/PID/cmdline`, `ps -o args`, `pgrep -f` and `pkill -f`, as for an exec'd program; `comm` stays `sleep`. The kernel drops argv[0] when it starts a `#!` script, so `exec -a` hands the name to the script's shell in `BASHOS_EXEC_ARGV0`, which that shell takes out of its environment at startup; `bashproctitle` uses it when called with the script's own name, as the shim does. Only `#!` bash or sh scripts receive it.
+- BSD `k SPEC` sorts as `--sort` does (`ps aux k -pcpu`, `ps axk pid`). BSD `O` is procps's preloaded format, `PID LIST S TTY TIME COMMAND` with the command name (`ps O stat -p PID`); later `o` lists add columns. As in procps, `O` given only one-letter sort keys, each once with an optional `+` or `-` (`ps ax O-p`), sorts instead. `O` after another format fails with `option O is neither first format nor sort order`, and a list that is neither fails with `bad sorting code`.
+- `ps -d` lists every process except session leaders, as POSIX and procps specify; `ps -a -d` leaves out only session leaders without a terminal.
+- `ps -aux`, `ps -ax` and `ps -x` work as procps reads them: a command line that fails as SysV options is read again with each dash-prefixed word taken as BSD options, so `ps -aux` is `ps aux`; when that fails too, the first error is reported (`ps -x u` gives `must set personality to get -x option`). `ps -a` lists the processes that have a terminal, other than session leaders. Mixing `-a` with BSD `a` or `x` fails with `process selection options conflict`, and BSD `L` lists the format keys only when given alone.
+- `ps T` lists the processes on the terminal ps runs on, before or after other options (`ps T -o pid=`, `ps -o pid= T`), as procps does. Without a terminal it lists the processes that have none.
+- `ncdu -o FILE` (or `-o -`) saves a scan in ncdu's JSON export format (major 1, minor 2), and `ncdu -f FILE` (or `-f -`) loads one to browse, print with `-p`/`-t`, or save again with `-o`. Files work both ways with Debian ncdu 1.22. `-e` adds owner, mode and mtime. Unreadable entries are marked `read_error` in the export instead of being reported. A malformed file, another major version, or `-f` with a PATH fails with status 1 or 2 and prints nothing. `-0`, `-1`, `-2` and `-q` are accepted and do nothing.
+- `lsof` lists open files as lsof 4.99 does: the columns are `COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME`, each process shows its cwd, rtd, txt and mapped files before its descriptors, FDs carry their access mode and lock (`7w`, `3uW`), and pipes, UNIX, TCP and UDP sockets, netlink and anonymous inodes are named as lsof names them. New: `lsof FILE...` (a mount point covers its file system, a socket file its bound socket), `-t`, `-a` (all selections must match), `-d` FD lists with ranges and `^` exclusions, `-c` with a prefix or `/regex/`, `+d`/`+D DIR`, `-F` field output (`-F0` for NUL), `-i` and `-s TCP:STATE`, `-w`, `-l`, `-n`, `-P`, `-R` and `+c W`. `-p` and `-u` take comma lists with `^`. A process whose `/proc` links cannot be read gives lsof's `unknown` and `NOFD` rows, which `-w` and `-t` leave out. lsof exits 1 when a PID, user, command or file asked for is not found. A bare number that names no file still selects that PID. The whole-table listing has no per-thread (TID/TASKCMD) rows.
+- `ps -N` and `ps --deselect` list every process the selection does not pick (`ps -N -u root`, `ps --deselect -C sshd`), as procps does. With `-e` or BSD `ax` nothing is left, so only the heading prints and ps exits 1.
+- `ps -H` (also `ps -eH` and `ps -ejH`) prints the process tree as procps does: each child is indented two spaces under its parent, pid 1's children included. When `-H` and `--forest` (or BSD `f`) are both given, the last one decides the style.
+- A utility builtin that a script runs in a child of its own (`V=1 sleep 30 &`, `export V; sleep 30 &`, `V=1 sleep 30 | tail -n1`) shows in `/proc/PID/environ`, and so to `ps e`, the environment an exec would have passed it: its prefix assignments, variables exported since the shell started and `_` naming the command. The shell's own environment and variables are unchanged. Where the kernel has checkpoint/restore support (`PR_SET_MM_MAP`, no privilege needed) the child's command line and environment are laid out as exec lays them out, so long command lines fit too. Elsewhere the environment is written over the area the shell started with, which keeps its size: when it is too small, new and changed variables go first, then the shell's unchanged ones, then `PWD`, `OLDPWD`, `SHLVL` and `_`, while they fit.
+- A utility builtin run as a pipeline element in a script (`sleep 30 | tail -n1`, also inside `( ... | ... ) &`) shows its own command line, `sleep 30` and `tail -n1`, to `/proc/PID/cmdline`, `ps -o args`, `pgrep -f` and `pkill -f`, as a background one does, not the script shell's (`bash -s`). Bash's own builtins (`read`, `echo`) in a pipeline keep the shell's line. `pgrep` run as a pipeline element or in the background (`pgrep -f NAME | wc -l`, `pgrep -f NAME > file &`) no longer counts its own process.
+- A utility builtin that a script starts in the background (`sleep 30 &`) shows its own command line, `sleep 30`, in `/proc/PID/cmdline`, `ps -o args`, `pgrep -f`, `pkill -f` and `pidof`, not the script shell's (`bash -s`). The forked child uses `bashproctitle` when it is compiled in. A line longer than the shell's own continues into the environment area after it, as `setproctitle(3)` does: the environment strings it covers are moved to private copies first, so only that child's `/proc/PID/environ` changes. A line that does not fit there either leaves the shell's line.
+- In bash, as in `sh`, a builtin that stands in for a program (`head`, `sort`, `cat`, `ls`, ...) follows `PATH`: a wrapper or test stub earlier in `PATH` runs instead, in `bash -c`, `#!/bin/bash` scripts and pipelines, and `type`, `command -v` and `hash` name it. When `PATH` leads to `/bin`, `/usr/bin`, `/sbin` or `/usr/sbin` NAME, the builtin still runs in the shell's own process. Where the system links NAME to the image shim (`_bash_shim`), a `PATH` without NAME gives `command not found` and status 127, as with the program; on a system with no such link an empty `PATH` keeps the builtin. Bash's own builtins, `builtin NAME`, `enable` and functions are unchanged.
+- `more` erases its prompt with CR and `ESC[K`, as util-linux more does, so the end of the `more -d` prompt (`.]`) no longer stays on the screen after `q`. With `TERM=dumb` it writes as many spaces as the prompt took, at least fifty.
+- `more` `n` repeats the last search from the line after the screen, so each `n` reaches a later match, as in util-linux more; a count finds the k-th. Without a search it says `No previous regular expression`. A search that finds nothing in a file goes on from where it started instead of ending the file.
+- `more` `'` goes back to where the last search started, after a `***Back***` line, as util-linux more does; before any search it goes back to the start.
+- `more` `:p` goes back to the start of the current file, or with a count k to the file k-1 before it; at the prompt between files it goes back to the previous file. `:n` and `:p` print `...Skipping to file NAME` or `...Skipping back to file NAME` and wait at `--More--(Next file: NAME)`, as util-linux more does.
+- `less` `v` runs `LESSEDIT`, by default `%E ?lm+%lm. %g` as in less 668, so the editor opens at the line in the middle of the screen (`vi +41 FILE`). `%E` is `$VISUAL`, `$EDITOR` or `vi`, `%g` the file name quoted for the shell, `%f` the name as it is, and `%lm` the middle line in prompts too.
+- `less` `ESC-F` follows like `F` and stops, with a bell, when a new line matches the last search pattern, as in less 668.
+- `less -K` (`--quit-on-intr`) quits with status 2 on an interrupt, at the prompt, in a search prompt and in `F`, as less 668 does.
+- An interrupt (Ctrl-C) at the `less` prompt, in a search prompt or after a count cancels that command and `less` goes on, as in less 668. `less` holds SIGINT while it pages, so a script or `bash -c` that runs it is no longer killed and no longer leaves the terminal without `icanon`; the shell's own SIGINT action and traps come back when `less` returns. Ctrl-C still ends `F`.
+- `less` uses the prompts `-Pm`, `-PM`, `-P=` and `-Pw` give: the `-m` and `-M` prompts, the `=` message and the `F` message. `-Ps` alone still leaves the `-m` and `-M` prompts at their defaults, as in less 668.
+- `less` reads a string option in `LESS` as less 668 does: the value skips leading blanks and runs, blanks included, to a `$` or the end, and more options may follow the `$`. Python's `help()` and `pydoc`, which set `LESS='-RmPm<prompt>$PM<prompt>$'`, page their text instead of getting less's usage, and `LESS='-Psmy prompt$'` shows `my prompt`.
+- As `sh` or `dash`, a non-interactive shell no longer ignores SIGQUIT itself, as dash does not: `sh -c 'kill -QUIT $$'` dies with status 131, and `trap - QUIT` restores the default. A builtin that a `/bin` shim runs in place of a program no longer inherits the shell's own SIGQUIT ignore, so `timeout -s QUIT` stops it. A SIGQUIT ignored on entry stays ignored. Bash itself and interactive shells still ignore SIGQUIT.
+- New builtin `bashproctitle [--] NAME [ARG]...` rewrites the shell's own command line, so `/proc/PID/cmdline`, `ps -o args`, `pgrep -f` and `pkill -f` read `NAME ARG...` instead of `/bin/bash /bin/NAME ARG...`. Later libc and shell diagnostics still name the command. It is in the device and full profiles. It prints nothing, changes nothing and returns 1 when `/proc` cannot be read or the line does not fit.
+- `ps -o args`, `pgrep -f`, `pkill -f` and `top -c` drop every trailing NUL of `/proc/PID/cmdline`, as procps does, so a process that shortened its own command line shows no trailing spaces and still matches a pattern anchored with `$`.
+- `file -f` and `--files-from` use the same default magic database as a direct path. A MIME query over a name list follows the installed database, and a set `MAGIC` does too. Descriptions stay on the curated table unless `-m` or `MAGIC` names a database.
+- `file` uses the `MAGIC` environment variable as its database when `-m` is omitted, for descriptions as well as MIME queries. An explicit `-m` still selects its own file. `file -l` lists that database and still starts with `Set 0:`.
+- `grep` omits `binary file matches` when standard output is `/dev/null`. A match written to a file or a pipe still reports it, and so does `/dev/zero`. `-q` stays quiet. A directory still reports `Is a directory`.
+- `grep -P` reports a bad pattern as the PCRE2 message alone (`quantifier does not follow a repeatable item`, `missing closing parenthesis`, `reference to non-existent subpattern`), with no offset clause. A basic-regex error stays `Invalid regular expression`.
+- `file --mime`, `--mime-type`, `--mime-encoding`, `-l`, and `-k` read `/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when that database is installed. A missing path is not a successful load, so a database that exists only at `/usr/share/misc/magic.mgc` still reports `text/x-c` and `text/x-diff`. Ordinary descriptions stay on the curated table.
+- `less` on a directory prints `PATH is a directory` on standard output and exits 0. `less -f` on a directory prints `read error` the same way.
+- `less` accepts `--status-line`, `--no-search-header-columns`, `--no-search-header-lines`, and the uppercase `--PROC-BACKSPACE`, `--PROC-RETURN`, and `--PROC-TAB` names (less 668). They need no argument.
+- `shuf --random-source` deals bytes as GNU shuf 9.7 does: one buffered integer, Fisher-Yates, leftover bits kept. A source that runs out fails with `end of file` and prints nothing.
+- `awk`, `nawk`, and `mawk` read a numeric literal as decimal, so `0x10` is 0 next to the name `x10` and `010` is ten. The gawk dialect still reads `0x10` as 16.
+- `grep` reports `input file is also the output` and exits 2 when a regular input is also standard output, as GNU grep 3.11 does. `-q`, `-c`, `-l`, `-L`, and `-m` 0 or 1 still read that file.
+- `pgrep --help` and `pkill --help` start with procps's `Usage:` block and name the commands, not `bashpgrep`/`bashpkill`; `login --help` prints help instead of an unknown-subcommand error.
+- `tr` rejects the sets GNU tr rejects: classes other than `upper`/`lower` and `[=c=]` in string2 when translating, a multi-character `[=ab=]`, misaligned case classes, a string2 ending in a class when string1 is longer, and with `-c` and a class, a string2 that does not map everything to one character.
+- The help text of `ls`, `cp`, `mv`, `rm`, `install`, `chmod`, `chown`, `chgrp`, `cut`, `mkdir`, `rmdir`, `sync`, `ptx`, `sed`, `tty`, `[`, `slabtop`, `uptime`, `pmap` and a few others is rewritten in bash-os's own words. Only GNU's synopsis lines and option names are kept, so the sources stay MIT. A builtin's own Usage lines are no longer printed twice after the GNU synopsis.
+- `find -execdir CMD {} +` makes find exit 1 when the command fails or cannot run, as `-exec CMD {} +` does.
+- `find -exec`/`-execdir` report a command they cannot run (`find: 'nosuchprog': No such file or directory`), and `watch -x` runs a program, not a shell builtin.
+- `env`, `timeout`, `nice`, `nohup`, `xargs`, `find -exec` and `flock` run a program, as GNU's do: shell builtins such as `cd`, `type` or `eval` are not found (status 127), `echo`, `true`, `false`, `pwd`, `test` and `kill` run the program on PATH when there is one, and builtins that stand in for programs still run in the shell. `nice` quotes a command it cannot find.
+- `--help` for a builtin carried as `bashNAME` (`bashwho`) starts with `NAME`'s GNU synopsis line.
+- `--help` reached after another option (`head -n1 --help`) or through `timeout`, `env`, `nice`, `nohup` or `xargs` also starts with the GNU synopsis line.
+- `NAME --help` for a builtin that stands in for a GNU program starts with the program's synopsis line (`Usage: head [OPTION]... [FILE]...`), then the builtin's own help, with internal names such as `bashdate` shown as the command name. The GNU help texts copied in for G152 are replaced, so the sources stay MIT.
+- `numfmt --debug` prints GNU's warnings: no conversion option, `--header` with command-line numbers, grouping with no effect, and numbers that failed to convert.
+- `date -d` reads ordinal and numbered day items (`third friday`, `2 monday`) and day abbreviations ending in a dot (`sun.`).
+- `date -d` accepts a day name followed directly by a comma (`sunday,23:00`).
+- `zlib -L N1,N2,...` ends xz blocks at the listed sizes (`xz --block-list`); the output matches
+  xz's byte for byte. `date -d` reads `11 pm` like `11pm` before a zone.
+- `zlib` takes `-B BYTES` (a new xz block every BYTES of input) and `-F CHAIN` (an xz filter
+  chain in `xz --filters` syntax), both recorded in the stream.
+- `date -d` treats an am/pm time (`sunday 11pm EST`) like a 24-hour one when a zone follows a
+  weekday.
+- `date -d` applies a named zone after a weekday and time (`sunday 23:00 EST`) to the whole date
+  and time, as it already did for numeric corrections.
+- `join` takes `-z`/`--zero-terminated`.
+- `uname`, `whoami`, `taskset`, `locale`, `bc` and `strings` report unknown and invalid options in
+  getopt's words (`unrecognized option '--x'`, `invalid option -- 'z'`), with the
+  Try line where GNU prints one; `locale` exits 64 as glibc's does.
+- `date -d` applies a zone correction after a day of the week to the whole date and time, so it
+  can move the day (`sunday 23:00 -0200` is Monday 01:00 UTC).
+- `date -d` keeps a day of the week given before a time of day with a zone correction
+  (`next monday 10:00 +1 hour`, `friday 10:00 -0500`).
+- `sort` takes `--files0-from=F`, `--batch-size=N` and `--compress-program=PROG`.
+- `find -printf` `%Tk`/`%Tl` (and `%A`/`%C`) print the space-padded 24- and 12-hour hour.
+- `date -d` reads a signed number after a time of day as a zone correction after a day word too
+  (`tomorrow 10:00 +1 hour`).
+- `date -d` takes items in any order (`tomorrow 10:00`, `next monday 9am`, `3 days ago 10:00`,
+  `1970-01-01 UTC 1234567890 seconds`); after a time of day alone, a day of the week moves the date
+  and keeps that time.
+- `tail --follow=name` without `--retry` does not wait for a name it cannot open.
+- `zlib -f xz -m BYTES` limits the decoder's memory.
+- `cksum`, `cmp`, `fold`, `paste`, `readlink`, `hostid`, `link`, `uptime`, `free`, `ps` and `diff`
+  print the GNU, diffutils or procps-ng `--help` text instead of a one-line usage.
+- `tail` reports a directory as `error reading 'DIR': Is a directory` (status 1), and `tail -f`
+  with nothing left to follow says `no files remaining` and exits 1 instead of waiting.
+- `pgrep`/`pkill` take `-i`/`--ignore-case`, `-t`/`--terminal` and `-O`/`--older`.
+- `zlib -f xz -r` reads and writes raw LZMA2 data (xz `--format=raw`).
+- `pgrep` and `pkill` take options after the pattern, as procps's getopt does, and procps 4.0.4's
+  `-F`/`--pidfile`, `-L`/`--logpidfile`, `-r`/`--runstates`, `-A`/`--ignore-ancestors`,
+  `-w`/`--lightweight`, `--ns`, `--nslist`, `--cgroup`, `-H`/`--require-handler` and `--signal`;
+  `pkill` also takes `-e`/`--echo` and `-q`/`--queue`.
+- `tail` takes `--pid=PID` (with `-f`, it stops once PID has exited, a zombie included) and
+  `-s`/`--sleep-interval`; `--retry` without `-f` warns that it is ignored and prints the tail
+  instead of following.
+- `zlib -f xz` takes `-C CHECK` (none, crc32, crc64, sha256) for the check it writes, and `-s` to
+  decode only the first stream.
+- `tar -x` reports a member it cannot create as GNU tar does (`NAME: Cannot open: REASON`, or
+  `Cannot mkdir:`) and ends with `Exiting with failure status due to previous errors`, status 2.
+- `ps -u`/`-U`/`--user`/`--User` with an unknown user print procps's `error: user name does not
+  exist` and usage, as `-G` already did.
+- `getopt` (the `opt` builtin) with no optstring prints util-linux's two lines without a script
+  name or line number; `--version` names getopt.
+- `locale` takes `--help`, `-?`, `--usage` and `--version`; `uuencode` and `uudecode` take
+  `--help` and `--version` (`uuencode --help` no longer encodes stdin as a file named `--help`).
+- `uptime -s` is the real time less `/proc/uptime`, truncated, as procps-ng 4.0.4 computes it,
+  instead of `/proc/stat` btime, which could be a second earlier.
+- `awk` counts characters, not bytes, in a multibyte locale: `length`, `substr`, `index`, `match`'s
+  `RSTART`/`RLENGTH`, `toupper`/`tolower`, `split` with an empty separator and `printf` `%c`/`%s`
+  follow gawk. The C locale is unchanged.
+- `zcat` hands gzip's other options (`-t`, `-l`, `-v`, `-k`, `-r`, `-1`..`-9`, ...) to the gzip
+  builtin as `gzip -cd`, the way GNU zcat runs.
+- `ps` takes `--user`, `--User`, `--group` and `--Group` with a separate list, and `-G`.
+- `tty --help` prints GNU tty's usage text.
+- `pax -w` reports with GNU tar's wording and name when `BASHOS_PAX_AS=tar` is set, for tar
+  adapters built on pax.
+- `curl` takes several URLs per call and globs them as curl does (`{a,b}`, `[1-10]`, `[01-10:2]`,
+  `[a-z]`, `#N` in `-o` names, `-g` to turn it off); the Nth `-o`/`-O` names the Nth URL's output,
+  `--remote-name` and `--remote-name-all` are accepted, and `--fail-early` stops at the first
+  failure. `--limit-rate` now limits the read rate, and `-#` draws curl's progress bar.
+- `ps` takes procps' `KEY:WIDTH`, `-O`, `-q`, `-s`, `-g`, `-t`, `--forest`, BSD `o`, `f`, `v` and `s`;
+  headers overflow instead of being cut.
+- New `ptx` builtin: GNU ptx's permuted index in GNU and traditional (`-G`) modes, with
+  dumb, roff (`-O`) and TeX (`-T`) output, `-A`/`-r` references, `-R`, `-F`, `-M`, `-W`,
+  `-S`, `-b`, `-i`, `-o`, `-f`, `-g` and `-w`.
+- `tty` accepts `--silent`, `--quiet`, `--help`, `--version` and `--`, with GNU's errors and status 2.
+- `sed` prints GNU sed's usage on a usage error or a missing script; `zcat`'s option errors name gzip,
+  as GNU zcat's do; `ls` names `dir` or `vdir` in its diagnostics when run under those names.
+- New `ramdisk` builtin for RAM-backed storage. `ramdisk setup` mounts /run, /run/lock,
+  /dev/shm and /dev/mqueue (and /tmp with `--tmp`) for an init script, skipping what is
+  already mounted; `--root DIR` sets up another tree and `-n` only reports. `ramdisk list`
+  shows tmpfs, ramfs, mqueue and zram mounts with their size, use and mode; `create`,
+  `resize` and `remove` manage tmpfs mounts, and `ramdisk zram add SIZE` makes a zram device.
+- `grep` accepts a separate argument to `--regexp` and highlights matches with `--color`. `diff -w` ignores whitespace and `diff -u --label` sets patch headers.
+- `sed --posix` selects POSIX script and regular expression behavior. `xargs -d` reads arguments separated by a specified byte.
+- `basename -a` accepts multiple paths, `realpath -m` resolves paths with missing components, and `touch -d` accepts a date and time followed by UTC.
+- `cp -t DIRECTORY` and `cp --target-directory=DIRECTORY` copy source files into a named directory.
+- `find -quit` stops at the current entry across all starting paths.
+- `sort` accepts `--parallel=N` and options following file operands, including `sort numbers -n`.
+- `sed --debug` prints the parsed script and traces its execution.
+- Native builds with jq use glibc’s regex entry points for `sed` and `tac`. This fixes a crash when using those builtins with a regular expression.
+- `find -depth` visits directory contents before the directory itself.
+  It applies to the whole search and disables pruning.
+- `tar --mtime=@SECONDS` and `pax -w -o mtime:=SECONDS` can produce archives with a fixed modification time.
+- The `jq` builtin accepts array and string slices, object constructors,
+  `--arg NAME VALUE`, `reduce`, `def`, regular expressions, and `@` formats.
+  Filters work with stdin, files, and the Bash `-i` and `-V` variable options.
+  For example, `jq -nc --arg key rest '{($key): ([1,2,3] | .[1:])}'`
+  prints `{"rest":[2,3]}`.
+- `blkid -p` probes named devices and image files directly. It accepts byte
+  offsets and size limits, filesystem and usage filters, and repeated tag
+  selection. For example, `blkid -p -s TYPE -o value disk.img` prints the
+  filesystem type. A match exits 0, an unidentified image exits 2, and an
+  image with conflicting filesystem signatures exits 8.
+- `ps` supports the procps `lstart` column for the full local process start
+  date and time. `ps -p PID -o stat= -o lstart=` prints both fields without
+  a header.
+
 ## 0.1.4 — 2026-11-18
 
 The first qualification recorded two limits. Both are closed in the published

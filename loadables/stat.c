@@ -34,9 +34,13 @@
 #include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/xattr.h>
+#include <sys/statfs.h>
 #include <fcntl.h>
 #include "loadables.h"
 #include "bashgetopt.h"
+#include "shim-prog-name.h"
+#include "gnu-quote.h"
+#include "argv-permute.h"
 
 /* coreutils 9.x layouts */
 #define STAT_FMT_DEFAULT \
@@ -52,10 +56,20 @@
   "Access: (%04a/%10.10A)  Uid: (%5u/%8U)   Gid: (%5g/%8G)\n" \
   "Access: %x\nModify: %y\nChange: %z\n Birth: %w\n"
 #define STAT_FMT_TERSE "%n %s %b %f %u %g %D %i %h %t %T %X %Y %Z %W %o\n"
+/* -f, --file-system */
+#define STAT_FMT_FS \
+  "  File: \"%n\"\n" \
+  "    ID: %-8i Namelen: %-7l Type: %T\n" \
+  "Block size: %-10s Fundamental block size: %S\n" \
+  "Blocks: Total: %-10b Free: %-10f Available: %a\n" \
+  "Inodes: Total: %-10c Free: %d\n"
+#define STAT_FMT_FS_TERSE "%n %i %l %t %s %S %b %f %a %c %d\n"
 
 struct stat_file {
   const char *name;
   struct stat st;
+  struct statfs fs;             /* -f: the file system holding NAME */
+  int is_fs;
   char link[PATH_MAX + 1];      /* target if NAME is a symlink we did not follow */
   int is_link;
   int quote_always;             /* %N: coreutils always quotes in a user format */
@@ -75,7 +89,50 @@ struct stat_x {
 };
 #define STAT_X_BTIME 0x800U
 #define STAT_X_NOFOLLOW 0x100
+#define STAT_X_FORCE_SYNC 0x2000
 #endif
+
+/* --cached=never: ask the file system to revalidate its cached attributes
+   (statx AT_STATX_FORCE_SYNC) before the stat that reports them. Local file
+   systems answer the same for every mode. */
+static void
+stat_force_sync (const char *name, int follow)
+{
+#ifdef SYS_statx
+  struct stat_x x;
+  syscall (SYS_statx, AT_FDCWD, name, (follow ? 0 : STAT_X_NOFOLLOW) | STAT_X_FORCE_SYNC, 0U, &x);
+#else
+  (void) name; (void) follow;
+#endif
+}
+
+/* GNU argmatch for --cached: an exact or unique abbreviated MODE.
+   Returns 0 default, 1 never, 2 always; -1 after the diagnostic. */
+static int
+stat_cached_mode (const char *arg)
+{
+  static const char *const modes[] = { "default", "never", "always" };
+  size_t len = strlen (arg); int hit = -1, hits = 0;
+  for (int i = 0; i < 3; i++)
+    {
+      if (strcmp (arg, modes[i]) == 0) return i;
+      if (strncmp (arg, modes[i], len) == 0) { hit = i; hits++; }
+    }
+  if (hits == 1) return hit;
+  /* The locale's quotation marks, as GNU's quote () gives them. */
+  char *q = bos_quote (arg), *o = bos_quote ("--cached");
+  builtin_error ("%s argument %s for %s", hits ? "ambiguous" : "invalid", q ? q : arg, o ? o : "'--cached'");
+  free (q); free (o);
+  fputs ("Valid arguments are:\n", stderr);
+  for (int i = 0; i < 3; i++)
+    {
+      char *m = bos_quote (modes[i]);
+      fprintf (stderr, "  - %s\n", m ? m : modes[i]);
+      free (m);
+    }
+  bos_shim_try_help ("stat");
+  return -1;
+}
 
 static void
 stat_birth_time (struct stat_file *f, int follow)
@@ -129,15 +186,65 @@ stat_time_string (char *out, size_t n, time_t sec, long nsec)
   snprintf (out, n, "%s.%09ld %s", date, nsec, zone);
 }
 
-/* %N: coreutils shell-quotes the name in a user-supplied format, and prints
-   it bare in its own default layout. */
+/* %N quoting styles (QUOTING_STYLE, x1-117). */
+enum { SQ_NONE, SQ_LITERAL, SQ_ESCAPE, SQ_SHELL, SQ_SHELL_ALWAYS, SQ_C, SQ_C_MAYBE, SQ_LOCALE };
+
+/* The style a user format uses: QUOTING_STYLE when it names one, else
+   GNU's default shell-escape-always (with a warning for a bad value). */
+static int
+stat_quoting_style (void)
+{
+  static const struct { const char *name; int style; } styles[] = {
+    { "literal", SQ_LITERAL }, { "shell", SQ_SHELL }, { "shell-always", SQ_SHELL_ALWAYS },
+    { "shell-escape", SQ_SHELL }, { "shell-escape-always", SQ_SHELL_ALWAYS },
+    { "c", SQ_C }, { "c-maybe", SQ_C_MAYBE }, { "escape", SQ_ESCAPE },
+    { "locale", SQ_LOCALE }, { "clocale", SQ_C },
+  };
+  const char *v = getenv ("QUOTING_STYLE");
+  size_t i;
+  if (v == 0)
+    return SQ_SHELL_ALWAYS;
+  for (i = 0; i < sizeof styles / sizeof styles[0]; i++)
+    if (strcmp (v, styles[i].name) == 0)
+      return styles[i].style;
+  fprintf (stderr, "stat: ignoring invalid value of environment variable QUOTING_STYLE: '%s'\n", v);
+  return SQ_SHELL_ALWAYS;
+}
+
+/* %N: coreutils quotes the name in a user-supplied format according to
+   QUOTING_STYLE, and prints it bare in its own default layout. */
 static void
 stat_quote_name (char *out, size_t n, const char *name, int quote)
 {
   const char *p; size_t o = 0;
   int delimiter = '\'';
-  if (quote == 0)
+  if (quote == SQ_C_MAYBE)
+    quote = strchr (name, '"') ? SQ_C : SQ_LITERAL;
+  if (quote == SQ_NONE || quote == SQ_LITERAL)
     { snprintf (out, n, "%s", name); return; }
+  if (quote == SQ_ESCAPE || quote == SQ_C || quote == SQ_LOCALE)
+    {
+      int d = quote == SQ_C ? '"' : quote == SQ_LOCALE ? '\'' : 0;
+      if (d && o < n - 1) out[o++] = (char) d;
+      for (p = name; *p && o < n - 6; p++)
+        {
+          if (*p == '\\' || (d && *p == d)) out[o++] = '\\';
+          out[o++] = *p;
+        }
+      if (d && o < n - 1) out[o++] = (char) d;
+      out[o] = 0;
+      return;
+    }
+  if (quote == SQ_SHELL)
+    {
+      int needs = *name == 0;
+      for (p = name; *p && !needs; p++)
+        if (strchr (" \t\n!\"$&'()*;<=>?[\\^`|", *p)
+            || ((*p == '#' || *p == '~') && p == name))
+          needs = 1;
+      if (!needs)
+        { snprintf (out, n, "%s", name); return; }
+    }
   /* GNU shell-escape-always selects double quotes for apostrophes when
      the name contains no characters requiring double-quote escaping. */
   if (strchr (name, '\'') && !strpbrk (name, "\"\\$`")) delimiter = '"';
@@ -249,6 +356,71 @@ stat_directive (const struct stat_file *f, int prefix, int c, char *val, size_t 
   return 0;
 }
 
+/* File-system type names, as coreutils' stat -f prints them. */
+static const char *
+stat_fs_type_name (unsigned long t)
+{
+  static const struct { unsigned long magic; const char *name; } names[] = {
+    { 0x01021994, "tmpfs" }, { 0xEF53, "ext2/ext3" }, { 0x9123683E, "btrfs" },
+    { 0x58465342, "xfs" }, { 0x01021997, "v9fs" }, { 0x9FA0, "proc" },
+    { 0x62656572, "sysfs" }, { 0x1CD1, "devpts" }, { 0x858458F6, "ramfs" },
+    { 0x4D44, "msdos" }, { 0x794C7630, "overlayfs" }, { 0x73717368, "squashfs" },
+    { 0x6969, "nfs" }, { 0x63677270, "cgroup2fs" }, { 0x27E0EB, "cgroupfs" },
+    { 0x65735546, "fuseblk" }, { 0x65735543, "fusectl" }, { 0x9660, "isofs" },
+    { 0x2FC12FC1, "zfs" }, { 0x5346544E, "ntfs" }, { 0x2011BAB0, "exfat" },
+    { 0xF2F52010, "f2fs" }, { 0x73636673, "securityfs" }, { 0x64626720, "debugfs" },
+    { 0x74726163, "tracefs" }, { 0xCAFE4A11, "bpf_fs" }, { 0x19800202, "mqueue" },
+    { 0x958458F6, "hugetlbfs" }, { 0x0187, "autofs" }, { 0x42494E4D, "binfmt_misc" },
+    { 0x50495045, "pipefs" }, { 0x534F434B, "sockfs" }, { 0xDE5E81E4, "efivarfs" },
+    { 0x6165676C, "pstore" }, { 0x62656570, "configfs" }, { 0xFF534D42, "cifs" },
+    { 0xFE534D42, "smb2" }, { 0x7461636F, "ocfs2" }, { 0x3153464A, "jfs" },
+    { 0x52654973, "reiserfs" }, { 0x28CD3D45, "cramfs" }, { 0x453DCD28, "cramfs-wend" },
+    { 0x5A3C69F0, "aafs" }, { 0x6E736673, "nsfs" }, { 0x43415D53, "daxfs" },
+    { 0x13661366, "balloon-kvm-fs" }, { 0xABBA1974, "xenfs" }, { 0x01161970, "gfs/gfs2" },
+    { 0, NULL }
+  };
+  for (int i = 0; names[i].name; i++)
+    if (names[i].magic == t)
+      return names[i].name;
+  return NULL;
+}
+
+static int
+stat_fs_directive (const struct stat_file *f, int c, char *val, size_t n)
+{
+  const struct statfs *fs = &f->fs;
+  switch (c)
+    {
+    case 'a': snprintf (val, n, "%" PRIuMAX, (uintmax_t) fs->f_bavail); break;
+    case 'b': snprintf (val, n, "%" PRIuMAX, (uintmax_t) fs->f_blocks); break;
+    case 'c': snprintf (val, n, "%" PRIuMAX, (uintmax_t) fs->f_files); break;
+    case 'd': snprintf (val, n, "%" PRIuMAX, (uintmax_t) fs->f_ffree); break;
+    case 'f': snprintf (val, n, "%" PRIuMAX, (uintmax_t) fs->f_bfree); break;
+    case 'i':
+      {
+        unsigned int w[2];
+        memcpy (w, &fs->f_fsid, sizeof w);
+        snprintf (val, n, "%" PRIxMAX, ((uintmax_t) w[0] << 32) | w[1]);
+      }
+      break;
+    case 'l': snprintf (val, n, "%lu", (unsigned long) fs->f_namelen); break;
+    case 'n': snprintf (val, n, "%s", f->name); break;
+    case 's': snprintf (val, n, "%lu", (unsigned long) fs->f_bsize); break;
+    case 'S': snprintf (val, n, "%lu", (unsigned long) (fs->f_frsize ? fs->f_frsize : fs->f_bsize)); break;
+    case 't': snprintf (val, n, "%lx", (unsigned long) fs->f_type); break;
+    case 'T':
+      {
+        const char *name = stat_fs_type_name ((unsigned long) fs->f_type);
+        if (name) snprintf (val, n, "%s", name);
+        else snprintf (val, n, "UNKNOWN (0x%lx)", (unsigned long) fs->f_type);
+      }
+      break;
+    case '%': snprintf (val, n, "%%"); break;
+    default: snprintf (val, n, "?"); break;
+    }
+  return 0;
+}
+
 static void
 stat_put_padded (const char *val, int left, int zero, int width, int precision, int numeric)
 {
@@ -291,18 +463,20 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
     {
       if (*p == '%')
         {
-          int left = 0, zero = 0, width = 0, precision = -1, prefix = 0;
+          int left = 0, zero = 0, width = 0, precision = -1, prefix = 0, alt = 0;
           const char *start = p++;
-          while (*p && strchr ("-#0+ '", *p)) { if (*p == '-') left = 1; if (*p == '0') zero = 1; p++; }
+          while (*p && strchr ("-#0+ '", *p)) { if (*p == '-') left = 1; if (*p == '0') zero = 1; if (*p == '#') alt = 1; p++; }
           while (ISDIGIT ((unsigned char) *p))
             {
               int digit = *p++ - '0';
               if (width > (INT_MAX - digit) / 10) { builtin_error ("format width out of range"); return -1; }
               width = width * 10 + digit;
             }
+          int precision_digits = 0;
           if (*p == '.')
             {
               precision = 0; p++;
+              precision_digits = ISDIGIT ((unsigned char) *p);
               while (ISDIGIT ((unsigned char) *p))
                 {
                   int digit = *p++ - '0';
@@ -312,13 +486,45 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
             }
           if (*p == 'H' || *p == 'L') prefix = *p++;
           if (*p == 0) { fputs (start, stdout); break; }
-          if (stat_directive (f, prefix, *p, val, sizeof val) != 0)
+          if ((f->is_fs ? stat_fs_directive (f, *p, val, sizeof val)
+                        : stat_directive (f, prefix, *p, val, sizeof val)) != 0)
             failed = 1;
-          /* Epoch timestamps have separate fractional precision semantics,
-             which this integer/string formatting subset does not implement. */
-          if (strchr ("WXYZ", *p)) precision = -1;
+          /* The '#' flag: octal and hexadecimal fields get a 0 or 0x
+             prefix when nonzero, as printf's alternate form (x1-111). */
+          if (alt && !f->is_fs && strchr ("afDtT", *p) && strcmp (val, "0") != 0)
+            {
+              const char *pre = *p == 'a' ? "0" : "0x";
+              size_t l = strlen (val), pl = strlen (pre);
+              if (l + pl < sizeof val)
+                {
+                  memmove (val + pl, val, l + 1);
+                  memcpy (val, pre, pl);
+                }
+            }
+          /* Epoch timestamps: a precision is the number of fraction digits
+             (GNU stat; truncated, and "%.Y" alone means 9). */
+          if (!f->is_fs && strchr ("WXYZ", *p))
+            {
+              if (precision >= 0)
+                {
+                  long nsec = *p == 'X' ? f->st.st_atim.tv_nsec
+                            : *p == 'Y' ? f->st.st_mtim.tv_nsec
+                            : *p == 'Z' ? f->st.st_ctim.tv_nsec
+                            : (f->has_btime ? (long) f->bnsec : 0);
+                  int digits = precision_digits ? precision : 9;
+                  if (digits > 9) digits = 9;
+                  if (digits > 0)
+                    {
+                      char frac[16];
+                      snprintf (frac, sizeof frac, "%09ld", nsec);
+                      size_t l = strlen (val);
+                      snprintf (val + l, sizeof val - l, ".%.*s", digits, frac);
+                    }
+                }
+              precision = -1;
+            }
           stat_put_padded (val, left, zero, width, precision,
-                           strchr ("abBdhiorstuDfgTtWXYZ", *p) != NULL);
+                           strchr (f->is_fs ? "abcdflsS" : "abBdhiorstuDfgTtWXYZ", *p) != NULL);
           p++;
         }
       else if (*p == '\\' && escapes)
@@ -396,10 +602,37 @@ stat_load_array (const char *aname, const struct stat_file *f)
   return 0;
 }
 
+static int stat_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 stat_builtin (WORD_LIST *list)
 {
-  WORD_LIST *l; const char *fmt = 0, *aname = 0; int escapes = 0, follow = 0, terse = 0;
+    static const char *const long_args[] = { "format", "printf", "cached", NULL };
+    /* A last word that needs an argument has none: after the permutation an
+       operand would follow it and be taken as its argument. */
+    WORD_LIST *w;
+    for (w = list; w && strcmp (w->word->word, "--") != 0; w = w->next)
+      if (w->next == 0)
+        for (int i = 0; long_args[i]; i++)
+          if (strncmp (w->word->word, "--", 2) == 0 && strcmp (w->word->word + 2, long_args[i]) == 0)
+            {
+              builtin_error ("option '%s' requires an argument", w->word->word);
+              bos_shim_try_help ("stat");
+              return EXECUTION_FAILURE;
+            }
+    WORD_LIST *args = bos_permute (list, "c:fLt", long_args);
+    int rc = stat_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+stat_main (WORD_LIST *list)
+{
+  WORD_LIST *l; const char *fmt = 0, *aname = 0; int escapes = 0, follow = 0, terse = 0, fsmode = 0;
+  int cached = 0;
   int status = EXECUTION_SUCCESS;
 
   for (l = list; l; l = l->next)
@@ -407,43 +640,96 @@ stat_builtin (WORD_LIST *list)
       char *w = l->word->word, *p; int consumed_next = 0;
       if (w[0] != '-' || w[1] == 0) break;
       if (strcmp (w, "--") == 0) { l = l->next; break; }
+      if (strcmp (w, "--help") == 0) { builtin_help (); return EXECUTION_SUCCESS; }
+      if (strcmp (w, "--version") == 0) { printf ("stat (bash-os builtin, Bash %s)\n", dist_version); return EXECUTION_SUCCESS; }
       if (strncmp (w, "--format=", 9) == 0) { fmt = w + 9; escapes = 0; continue; }
       if (strncmp (w, "--printf=", 9) == 0) { fmt = w + 9; escapes = 1; continue; }
+      /* GNU getopt_long also takes the FORMAT as the next word. */
+      if (strcmp (w, "--format") == 0 || strcmp (w, "--printf") == 0)
+        {
+          if (l->next == 0)
+            { builtin_error ("option '%s' requires an argument", w); bos_shim_try_help ("stat"); return EXECUTION_FAILURE; }
+          escapes = w[2] == 'p';
+          l = l->next; fmt = l->word->word;
+          continue;
+        }
+      if (strncmp (w, "--cached=", 9) == 0 || strcmp (w, "--cached") == 0)
+        {
+          const char *arg = w[8] == '=' ? w + 9 : 0;
+          if (!arg && l->next == 0)
+            { builtin_error ("option '%s' requires an argument", w); bos_shim_try_help ("stat"); return EXECUTION_FAILURE; }
+          if (!arg) { l = l->next; arg = l->word->word; }
+          if ((cached = stat_cached_mode (arg)) < 0) return EXECUTION_FAILURE;
+          continue;
+        }
       if (strcmp (w, "--dereference") == 0) { follow = 1; continue; }
       if (strcmp (w, "--terse") == 0) { terse = 1; continue; }
-      if (w[1] == '-') { builtin_error ("%s: invalid option", w); builtin_usage (); return EX_USAGE; }
+      if (strcmp (w, "--file-system") == 0) { fsmode = 1; continue; }
+      /* glibc getopt's wording, coreutils' hint and status 1. */
+      if (w[1] == '-') { builtin_error ("unrecognized option '%s'", w); bos_shim_try_help ("stat"); return EXECUTION_FAILURE; }
       for (p = w + 1; *p && consumed_next == 0; p++)
         switch (*p)
           {
           case 'L': follow = 1; break;
           case 't': terse = 1; break;
+          case 'f': fsmode = 1; break;
           case 'c': case 'A':
             {
               char *arg;
               if (p[1]) arg = p + 1;
               else if (l->next) { l = l->next; arg = l->word->word; }
-              else { builtin_error ("-%c: option requires an argument", *p); builtin_usage (); return EX_USAGE; }
+              else { builtin_error ("option requires an argument -- '%c'", *p); bos_shim_try_help ("stat"); return EXECUTION_FAILURE; }
               if (*p == 'c') { fmt = arg; escapes = 0; } else aname = arg;
               consumed_next = 1;
             }
             break;
           default:
-            builtin_error ("-%c: invalid option", *p); builtin_usage (); return EX_USAGE;
+            builtin_error ("invalid option -- '%c'", *p); bos_shim_try_help ("stat"); return EXECUTION_FAILURE;
           }
     }
-  if (l == 0) { builtin_error ("missing operand"); builtin_usage (); return EX_USAGE; }
+  if (l == 0) { builtin_error ("missing operand"); bos_shim_try_help ("stat"); return EXECUTION_FAILURE; }
   if (aname && legal_identifier ((char *) aname) == 0)
     { sh_invalidid ((char *) aname); return EX_USAGE; }
+
+  /* GNU reads QUOTING_STYLE when the format has a plain %N. */
+  int style = fmt && strstr (fmt, "%N") ? stat_quoting_style () : SQ_SHELL_ALWAYS;
 
   for (; l; l = l->next)
     {
       struct stat_file f; int r; const char *use;
       memset (&f, 0, sizeof f);
       f.name = l->word->word;
+      if (fsmode)
+        {
+          /* statfs follows symlinks, as coreutils does for -f. */
+          if (aname)
+            { builtin_error ("-A cannot be combined with -f"); return EX_USAGE; }
+          if (statfs (f.name, &f.fs) < 0)
+            {
+              int e = errno;
+              char *q = bos_quoteaf (f.name);
+              fflush (stdout);
+              fprintf (stderr, "stat: cannot read file system information for %s: %s\n",
+                       q ? q : f.name, strerror (e));
+              free (q);
+              status = EXECUTION_FAILURE;
+              continue;
+            }
+          f.is_fs = 1;
+          use = fmt ? fmt : terse ? STAT_FMT_FS_TERSE : STAT_FMT_FS;
+          if (stat_print (&f, use, escapes) < 0) status = EXECUTION_FAILURE;
+          if (fmt && escapes == 0) putchar ('\n');
+          continue;
+        }
+      if (cached == 1) stat_force_sync (f.name, follow);
       r = follow ? stat (f.name, &f.st) : lstat (f.name, &f.st);
       if (r < 0)
         {
-          builtin_error ("cannot stat '%s': %s", f.name, strerror (errno));
+          /* coreutils 9.7 (statx-based) words it so, quoting the name. */
+          int e = errno;
+          char *q = bos_quoteaf (f.name);
+          builtin_error ("cannot statx %s: %s", q ? q : f.name, strerror (e));
+          free (q);
           status = EXECUTION_FAILURE;
           continue;
         }
@@ -453,7 +739,7 @@ stat_builtin (WORD_LIST *list)
           if (k >= 0) { f.link[k] = 0; f.is_link = 1; }
         }
       stat_birth_time (&f, follow);
-      f.quote_always = fmt != 0;
+      f.quote_always = fmt != 0 ? style : SQ_NONE;
       if (aname)
         {
           if (stat_load_array (aname, &f) < 0) { status = EXECUTION_FAILURE; }
@@ -476,9 +762,14 @@ char *stat_doc[] = {
   "-t prints the terse one-line form.",
   "",
   "  -c FORMAT, --format=FORMAT  print FORMAT, then a newline, for each FILE",
-  "  --printf=FORMAT             like -c, but interpret \\n \\t \\\\ \\NNN \\xHH",
+  "  --printf=FORMAT, --printf FORMAT",
+  "                              like -c, but interpret \\n \\t \\\\ \\NNN \\xHH",
   "                              escapes and print no trailing newline",
   "  -L, --dereference           follow symbolic links",
+  "  --cached=MODE               default, never or always: never asks the file",
+  "                              system to refresh cached attributes first",
+  "  -f, --file-system           display file system status instead of file",
+  "                              status (%a %b %c %d %f %i %l %n %s %S %t %T)",
   "  -t, --terse                 terse form: %n %s %b %f %u %g %D %i %h %t %T %X %Y %Z %W %o",
   "  -A NAME                     load the status into associative array NAME",
   "                              (keys: name device inode type mode perms nlink",
@@ -487,7 +778,7 @@ char *stat_doc[] = {
   "",
   "Directives take optional - (left-align), 0 (zero-pad), width and precision.",
   "String precision limits bytes; integer precision sets minimum digits.",
-  "Fractional epoch-timestamp precision is not implemented.",
+  "On %W %X %Y %Z the precision is the number of fraction digits (%.Y: 9).",
   "  %a octal perms   %A symbolic perms   %b blocks       %B block size (512)",
   "  %d device        %D device (hex)     %Hd/%Ld major/minor of device",
   "  %f raw mode hex  %F file type        %g gid          %G group name",
@@ -503,5 +794,5 @@ char *stat_doc[] = {
 
 struct builtin stat_struct = {
   "stat", stat_builtin, BUILTIN_ENABLED, stat_doc,
-  "stat [-L] [-t] [-c FORMAT | --printf=FORMAT] [-A NAME] FILE...", 0
+  "stat [-L] [-f] [-t] [-c FORMAT | --printf=FORMAT] [-A NAME] FILE...", 0
 };

@@ -23,8 +23,11 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "shim-prog-name.h"
 #include "child-wait.h"
 #include "command-run.h"
+#include "bos-gnu-help.h"
+#include "gnu-quote.h"
 
 extern char *nice_doc[];
 
@@ -58,60 +61,59 @@ nice_builtin (WORD_LIST *list)
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
 	    if (!strcmp (w, "--help")) {
-	        for (char **lp = nice_doc; *lp; lp++)
+	        if (!bos_gnu_help ("nice"))
+	          for (char **lp = nice_doc; *lp; lp++)
 	            puts (*lp);
 	        return EXECUTION_SUCCESS;
 	    }
 	    if (!strcmp (w, "--version")) {
-	        puts ("bashnice 1.0 (bash-loadable, coreutils-compatible)");
+	        puts ("nice 1.0 (bash-loadable, coreutils-compatible)");
 	        return EXECUTION_SUCCESS;
 	    }
 	    if (!strcmp (w, "--")) { list = list->next; break; }
 	    if (!strcmp (w, "-n") || !strcmp (w, "--adjustment")) {
-	        if (!list->next) { builtin_error ("option '%s' requires an argument", w); builtin_usage (); return BNICE_CANCELED; }
+	        if (!list->next) { bos_shim_missing_arg (w, 'n', "nice"); return BNICE_CANCELED; }
 	        list = list->next;
 	        if (bnice_parse_adj (list->word->word, &incr) < 0)
-	            { builtin_error ("invalid adjustment '%s'", list->word->word); return BNICE_CANCELED; }
+	            { char *q_ = bos_quote (list->word->word); builtin_error ("invalid adjustment %s", q_ ? q_ : list->word->word); free (q_); return BNICE_CANCELED; }
 	        adjustment_given = 1;
             list = list->next;
             continue;
         }
 	    if (!strncmp (w, "--adjustment=", 13)) {
 	        if (bnice_parse_adj (w + 13, &incr) < 0)
-	            { builtin_error ("invalid adjustment '%s'", w + 13); return BNICE_CANCELED; }
+	            { char *q_ = bos_quote (w + 13); builtin_error ("invalid adjustment %s", q_ ? q_ : w + 13); free (q_); return BNICE_CANCELED; }
 	        adjustment_given = 1;
 	        list = list->next;
 	        continue;
 	    }
 	    if (!strncmp (w, "-n", 2) && w[2]) {
 	        if (bnice_parse_adj (w + 2, &incr) < 0)
-	            { builtin_error ("invalid adjustment '%s'", w + 2); return BNICE_CANCELED; }
+	            { char *q_ = bos_quote (w + 2); builtin_error ("invalid adjustment %s", q_ ? q_ : w + 2); free (q_); return BNICE_CANCELED; }
 	        adjustment_given = 1;
 	        list = list->next;
 	        continue;
 	    }
 	    if (w[1] == '-') {
-	        builtin_error ("unknown flag: %s", w);
-	        builtin_usage ();
+	        bos_shim_bad_option (w, 0, "nice");
 	        return BNICE_CANCELED;
 	    }
 	    /* POSIX/obsolete shorthand: -N (e.g. nice -10 CMD). */
 	    if (w[1] >= '0' && w[1] <= '9') {
 	        if (bnice_parse_adj (w + 1, &incr) < 0)
-	            { builtin_error ("invalid adjustment '%s'", w + 1); return BNICE_CANCELED; }
+	            { char *q_ = bos_quote (w + 1); builtin_error ("invalid adjustment %s", q_ ? q_ : w + 1); free (q_); return BNICE_CANCELED; }
 	        adjustment_given = 1;
 	        list = list->next;
             continue;
 	    }
-	    builtin_error ("unknown flag: %s", w);
-	    builtin_usage ();
+	    bos_shim_bad_option (w, w[1], "nice");
 	    return BNICE_CANCELED;
 	}
     if (!list) {
         /* GNU: an adjustment without a command is an error. */
         if (adjustment_given) {
             builtin_error ("a command must be given with an adjustment");
-            builtin_usage ();
+            bos_shim_try_help ("nice");
             return BNICE_CANCELED;
         }
         /* POSIX: with no CMD, print current niceness. */
@@ -143,7 +145,9 @@ nice_builtin (WORD_LIST *list)
     maybe_make_export_env ();
     fflush (stdout);
     fflush (stderr);
-    pid_t pid = fork ();
+    /* In a child bash forked just for this builtin, run CMD in place (GNU
+       nice execs it); that branch never returns. */
+    pid_t pid = bos_owns_process () ? 0 : fork ();
     if (pid < 0) {
         int e = errno;
         bos_child_wait_end (&child_wait);
@@ -156,13 +160,13 @@ nice_builtin (WORD_LIST *list)
         bos_child_wait_child (&child_wait);
         errno = 0;
         if (setpriority (PRIO_PROCESS, 0, getpriority (PRIO_PROCESS, 0) + incr) < 0) {
-            fprintf (stderr, "nice: setpriority(%d): %s\n", incr, strerror (errno));
+            fprintf (stderr, "nice: cannot set niceness: %s\n", strerror (errno));
             /* POSIX says: continue anyway with the original priority. */
         }
-        bos_run_builtin (argv[0], argv, NULL);
-        execvp (argv[0], argv);
+        bos_exec_program (argv[0], argv, NULL, 1);
         int err = errno;
-        fprintf (stderr, "nice: %s: %s\n", argv[0], strerror (err));
+        char *q = bos_quote (argv[0]);
+        fprintf (stderr, "nice: %s: %s\n", q ? q : argv[0], strerror (err));
         _exit (err == ENOENT ? 127 : 126);
     }
     free (argv);
@@ -183,7 +187,7 @@ nice_builtin (WORD_LIST *list)
 
 char *nice_doc[] = {
     "Run CMD with adjusted scheduling niceness (POSIX nice).",
-    "CMD may be an enabled shell builtin or an external executable.",
+    "Search PATH for CMD. A standalone builtin can supply a missing program.",
     "",
     "    bashnice [--help|--version] [-n N | --adjustment=N | -N] CMD [ARGS...]",
     "    bashnice                 (print current niceness)",

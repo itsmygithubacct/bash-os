@@ -179,6 +179,17 @@
       "requires": [
         "sort"
       ]
+    },
+    {
+      "id": "files0-from-and-batch-size",
+      "kind": "parity",
+      "purpose": "--files0-from reads NUL-terminated input names; --batch-size and --compress-program are accepted; a batch size below 2 is an error (G181).",
+      "script": "printf 'b\\na\\n' > s1\nprintf 'c\\n' > s2\nprintf 's1\\0s2\\0' > l0\nsort --files0-from=l0\nsort --batch-size=2 --compress-program=gzip s1\nr=0; sort --batch-size=1 s1 2>/dev/null || r=$?\necho \"rc=$r\"",
+      "requires": [
+        "sort"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

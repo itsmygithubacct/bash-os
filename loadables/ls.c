@@ -62,10 +62,14 @@
 #include <pwd.h>
 #include <grp.h>
 #include <time.h>
+#include <locale.h>
 #include <stdarg.h>
 #include <fnmatch.h>
+#include <wchar.h>
+#include <wctype.h>
 
 #include "loadables.h"
+#include "shim-prog-name.h"
 
 /* The system <getopt.h> is shadowed by bash's builtins/getopt.h on the
    loadable include path, so declare the libc getopt_long(3) interface
@@ -478,10 +482,14 @@ bl_push_dired_pos (ls_opts *o, bl_posbuf *pb)
 /* GNU error()-shaped diagnostics for option/usage problems: these keep
    the literal "ls: " prefix for byte parity.  Runtime file errors go
    through builtin_error() instead (so `bashls` reports as a builtin). */
+/* The name GNU would print: "ls", or dir/vdir under the bashy-box shim
+   (BASHOS_SHIM_COMMAND, see common/shim-prog-name.h). */
+static const char *bl_prog = "ls";
+
 static void
 bl_try_help (void)
 {
-    fprintf (stderr, "Try 'ls --help' for more information.\n");
+    fprintf (stderr, "Try '%s --help' for more information.\n", bl_prog);
 }
 
 /* ---------------- uid/gid name cache (from v2) ---------------- */
@@ -796,16 +804,59 @@ restyle:
 
             default:
             {
-                /* Unibyte C locale: a single byte; printable iff graphic
-                   ASCII (bl_qmark_byte is the complement).  */
-                int printable = !bl_qmark_byte (c);
-                c_and_shell_quote_compat = printable;
-                if (backslash_escapes && !printable)
+                /* Unibyte locale: a single byte, printable iff graphic
+                   ASCII (bl_qmark_byte is the complement).  Multibyte
+                   locale: one character, printable per iswprint, copied
+                   whole (gnulib quotearg), so a printable "é" is not
+                   escaped by -b.  */
+                size_t m = 1;
+                int printable;
+                if (MB_CUR_MAX == 1 || c < 0x80)
+                    printable = !bl_qmark_byte (c);
+                else
                 {
-                    BL_START_ESC ();
-                    bl_buf_ch (b, (char) ('0' + (c >> 6)));
-                    bl_buf_ch (b, (char) ('0' + ((c >> 3) & 7)));
-                    c = (unsigned char) ('0' + (c & 7));
+                    mbstate_t mbs;
+                    wchar_t w;
+                    size_t left = strlen (arg + i);
+                    memset (&mbs, 0, sizeof mbs);
+                    size_t bytes = mbrtowc (&w, arg + i, left, &mbs);
+                    if (bytes == 0 || bytes == (size_t) -1)
+                        printable = 0;
+                    else if (bytes == (size_t) -2)
+                    {
+                        m = left;
+                        printable = 0;
+                    }
+                    else
+                    {
+                        m = bytes;
+                        printable = iswprint ((wint_t) w) != 0;
+                    }
+                }
+                c_and_shell_quote_compat = printable;
+                if (m > 1 || (backslash_escapes && !printable))
+                {
+                    size_t ilim = i + m;
+                    for (;;)
+                    {
+                        if (backslash_escapes && !printable)
+                        {
+                            BL_START_ESC ();
+                            bl_buf_ch (b, (char) ('0' + (c >> 6)));
+                            bl_buf_ch (b, (char) ('0' + ((c >> 3) & 7)));
+                            c = (unsigned char) ('0' + (c & 7));
+                        }
+                        else if (is_right_quote)
+                        {
+                            bl_buf_ch (b, '\\');
+                            is_right_quote = 0;
+                        }
+                        if (ilim <= i + 1)
+                            break;
+                        BL_END_ESC ();
+                        bl_buf_ch (b, (char) c);
+                        c = (unsigned char) arg[++i];
+                    }
                     goto store_c;
                 }
                 break;
@@ -863,6 +914,72 @@ force_outer_quoting_style:
 
 /* ================ quote_name layer (ls.c shape) ================ */
 
+/* Display width of BUF[0..LEN) in a multibyte locale (gnulib mbsnwidth
+   with MBSW_ACCEPT_INVALID): wcwidth per character, an invalid byte 1,
+   a control character 0.  (GNU ls lays out names holding raw control
+   characters, i.e. without -q, with an overflowed width; that quirk is
+   not reproduced.)  */
+static size_t
+bl_mb_width (const char *buf, size_t len)
+{
+    size_t w = 0;
+    mbstate_t mbs;
+    memset (&mbs, 0, sizeof mbs);
+    for (size_t i = 0; i < len; )
+    {
+        wchar_t wc;
+        size_t bytes = mbrtowc (&wc, buf + i, len - i, &mbs);
+        if (bytes == (size_t) -1 || bytes == (size_t) -2)
+        {
+            memset (&mbs, 0, sizeof mbs);
+            w++;
+            i++;
+            continue;
+        }
+        if (bytes == 0) bytes = 1;
+        int cw = wcwidth (wc);
+        if (cw > 0) w += (size_t) cw;
+        else if (cw < 0 && !iswcntrl ((wint_t) wc)) w++;
+        i += bytes;
+    }
+    return w;
+}
+
+/* -q in a multibyte locale (coreutils quote_name_buf): each nonprintable
+   character, or invalid byte, becomes one '?'.  Rewrites B in place. */
+static void
+bl_mb_qmark (bl_buf *b)
+{
+    size_t r = 0, q = 0, len = b->len;
+    char *p = b->p;
+    while (r < len)
+    {
+        unsigned char ch = (unsigned char) p[r];
+        if (ch < 0x80)
+        {
+            p[q++] = bl_qmark_byte (ch) ? '?' : (char) ch;
+            r++;
+            continue;
+        }
+        mbstate_t mbs;
+        wchar_t wc;
+        memset (&mbs, 0, sizeof mbs);
+        size_t bytes = mbrtowc (&wc, p + r, len - r, &mbs);
+        if (bytes == (size_t) -1 || bytes == 0) { p[q++] = '?'; r++; continue; }
+        if (bytes == (size_t) -2) { p[q++] = '?'; r = len; continue; }
+        if (iswprint ((wint_t) wc))
+        {
+            memmove (p + q, p + r, bytes);
+            q += bytes;
+        }
+        else
+            p[q++] = '?';
+        r += bytes;
+    }
+    b->len = q;
+    p[q] = '\0';
+}
+
 /* Quote NAME into B per the filename quoting options.  Returns the
    byte length, sets *QUOTEDP, and (when WIDTHP) the display width.
    Mirrors coreutils quote_name_buf for the unibyte case.  */
@@ -896,15 +1013,23 @@ bl_quote_name_buf (ls_opts *o, bl_buf *b, const char *name,
 
     if (needs_further_quoting && b->p)
     {
-        for (size_t i = 0; i < len; i++)
-            if (bl_qmark_byte ((unsigned char) b->p[i]))
-                b->p[i] = '?';
+        if (MB_CUR_MAX > 1)
+        {
+            bl_mb_qmark (b);
+            len = b->len;
+        }
+        else
+            for (size_t i = 0; i < len; i++)
+                if (bl_qmark_byte ((unsigned char) b->p[i]))
+                    b->p[i] = '?';
     }
 
     if (widthp)
     {
         size_t w = 0;
-        if (needs_further_quoting)
+        if (MB_CUR_MAX > 1 && b->p)
+            w = bl_mb_width (b->p, len);
+        else if (needs_further_quoting)
             w = len;
         else if (b->p)
             for (size_t i = 0; i < len; i++)
@@ -2143,7 +2268,7 @@ bl_parse_ls_color (ls_opts *o)
                     }
                     if (state == PS_FAIL)
                         fprintf (stderr,
-                                 "ls: unrecognized prefix: '%c%c'\n",
+                                 "%s: unrecognized prefix: '%c%c'\n", bl_prog,
                                  label0, label1);
                 }
                 break;
@@ -2171,7 +2296,7 @@ done:
     if (state == PS_FAIL)
     {
         fprintf (stderr,
-                 "ls: unparsable value for LS_COLORS environment variable\n");
+                 "%s: unparsable value for LS_COLORS environment variable\n", bl_prog);
         free (o->color_buf);
         o->color_buf = NULL;
         for (bl_color_ext *e = o->color_ext_list; e != NULL;)
@@ -3476,11 +3601,12 @@ bl_calculate_columns (ls_opts *o, int by_columns, size_t **col_arr_out)
         {
             ci[i].col_arr = bp;
             bp += i + 1;
+            /* coreutils init_column_info: every column starts at the
+               minimum width, the last one included.  */
             ci[i].valid_len = 1;
-            ci[i].line_len = i * BL_MIN_COLUMN_WIDTH + 1;
-            for (size_t j = 0; j < i; j++)
+            ci[i].line_len = (i + 1) * BL_MIN_COLUMN_WIDTH;
+            for (size_t j = 0; j <= i; j++)
                 ci[i].col_arr[j] = BL_MIN_COLUMN_WIDTH;
-            ci[i].col_arr[i] = 1;
         }
     }
 
@@ -3499,7 +3625,8 @@ bl_calculate_columns (ls_opts *o, int by_columns, size_t **col_arr_out)
                 {
                     ci[i].line_len += real_length - ci[i].col_arr[idx];
                     ci[i].col_arr[idx] = real_length;
-                    ci[i].valid_len = ci[i].line_len <= o->line_length;
+                    /* GNU: a layout must stay narrower than the line. */
+                    ci[i].valid_len = ci[i].line_len < o->line_length;
                 }
             }
         }
@@ -3610,10 +3737,10 @@ bl_print_with_separator (ls_opts *o, char sep)
         if (filesno != 0)
         {
             char separator;
-            size_t next_pos =
-                2 + (sep == ',' && filesno < o->n_used - 1) + pos + len;
+            /* coreutils print_with_separator: pos + len + 2 < width.  */
+            size_t next_pos = 2 + pos + len;
 
-            if (!o->line_length || next_pos <= o->line_length)
+            if (!o->line_length || next_pos < o->line_length)
             {
                 pos += 2;
                 separator = ' ';
@@ -3935,6 +4062,26 @@ static const int bl_quoting_vals[] =
   BL_Q_SHELL_ESCAPE_ALWAYS, BL_Q_C, BL_Q_C_MAYBE, BL_Q_ESCAPE,
   BL_Q_LOCALE, BL_Q_CLOCALE };
 
+/* gnulib hard_locale (LC_TIME): true unless LC_TIME is C or POSIX.  musl
+   reports LC_TIME of C.UTF-8 as "C" (only its LC_CTYPE differs), where
+   glibc reports "C.UTF-8"; so a C.* name in the governing variable
+   (LC_ALL, else LC_TIME, else LANG) also counts, as it does with GNU ls.  */
+static int
+bl_hard_time_locale (void)
+{
+    const char *lc = setlocale (LC_TIME, NULL);
+    if (lc && strcmp (lc, "C") != 0 && strcmp (lc, "POSIX") != 0)
+        return 1;
+    static const char *const vars[] = { "LC_ALL", "LC_TIME", "LANG" };
+    for (size_t i = 0; i < sizeof vars / sizeof vars[0]; i++)
+    {
+        const char *v = getenv (vars[i]);
+        if (v && *v)
+            return strncmp (v, "C.", 2) == 0 && lc && strcmp (lc, "C") == 0;
+    }
+    return 0;
+}
+
 /* gnulib-argmatch-shaped lookup: exact match, else unambiguous prefix
    (prefixes hitting several distinct values are ambiguous).  Returns
    the matched value, or prints the GNU diagnostic and returns -1.  */
@@ -3963,7 +4110,7 @@ bl_argmatch (const char *context, const char *arg,
 
     if (!quiet)
     {
-        fprintf (stderr, "ls: %s argument '%s' for '%s'\n",
+        fprintf (stderr, "%s: %s argument '%s' for '%s'\n", bl_prog,
                  ambiguous ? "ambiguous" : "invalid", arg, context);
         fputs ("Valid arguments are:\n", stderr);
         for (int i = 0; args[i]; i++)
@@ -4088,6 +4235,7 @@ ls_builtin (WORD_LIST *list)
 {
     ls_opts o;
     memset (&o, 0, sizeof o);
+    bl_prog = bos_shim_prog_name ("ls");
     o.qflag = -1;
     o.print_owner = 1;
     o.print_group = 1;
@@ -4219,7 +4367,7 @@ ls_builtin (WORD_LIST *list)
                 width_opt = bl_decode_line_length (optarg);
                 if (width_opt < 0)
                 {
-                    fprintf (stderr, "ls: invalid line width: '%s'\n", optarg);
+                    fprintf (stderr, "%s: invalid line width: '%s'\n", bl_prog, optarg);
                     usage_rc = 2;
                 }
                 break;
@@ -4272,7 +4420,7 @@ ls_builtin (WORD_LIST *list)
                 if (bl_xstrtoumax (optarg, NULL, 0, &v, "") != BL_LONGINT_OK
                     || v > (uintmax_t) (LONG_MAX / 2))
                 {
-                    fprintf (stderr, "ls: invalid tab size: '%s'\n", optarg);
+                    fprintf (stderr, "%s: invalid tab size: '%s'\n", bl_prog, optarg);
                     usage_rc = 2;
                 }
                 else
@@ -4397,11 +4545,11 @@ ls_builtin (WORD_LIST *list)
                 {
                     if (e & BL_LONGINT_OVERFLOW)
                         fprintf (stderr,
-                                 "ls: --block-size argument '%s' too large\n",
+                                 "%s: --block-size argument '%s' too large\n", bl_prog,
                                  optarg);
                     else
                         fprintf (stderr,
-                                 "ls: invalid --block-size argument '%s'\n",
+                                 "%s: invalid --block-size argument '%s'\n", bl_prog,
                                  optarg);
                     usage_rc = 2;
                 }
@@ -4443,12 +4591,12 @@ ls_builtin (WORD_LIST *list)
                     const struct option *m;
                     size_t wl = strcspn (bad + 2, "=");
                     bl_match_long (bad + 2, wl, &m);
-                    fprintf (stderr, "ls: option '--%s' requires an argument\n",
+                    fprintf (stderr, "%s: option '--%s' requires an argument\n", bl_prog,
                              m ? m->name : bad + 2);
                 }
                 else
                     fprintf (stderr,
-                             "ls: option requires an argument -- '%c'\n",
+                             "%s: option requires an argument -- '%c'\n", bl_prog,
                              optopt);
                 bl_try_help ();
                 usage_rc = 2;
@@ -4469,14 +4617,14 @@ ls_builtin (WORD_LIST *list)
                     if (nm == 1 && m && bad[2 + wl] == '='
                         && m->has_arg == no_argument)
                         fprintf (stderr,
-                                 "ls: option '--%s' doesn't allow an argument\n",
+                                 "%s: option '--%s' doesn't allow an argument\n", bl_prog,
                                  m->name);
                     else if (nm == 0)
-                        fprintf (stderr, "ls: unrecognized option '%s'\n", bad);
+                        fprintf (stderr, "%s: unrecognized option '%s'\n", bl_prog, bad);
                     else if (nm > 1)
                     {
                         fprintf (stderr,
-                                 "ls: option '--%.*s' is ambiguous; possibilities:",
+                                 "%s: option '--%.*s' is ambiguous; possibilities:", bl_prog,
                                  (int) wl, bad + 2);
                         for (const struct option *op = bl_long_options;
                              op->name; op++)
@@ -4485,12 +4633,12 @@ ls_builtin (WORD_LIST *list)
                         fputc ('\n', stderr);
                     }
                     else
-                        fprintf (stderr, "ls: unrecognized option '%s'\n", bad);
+                        fprintf (stderr, "%s: unrecognized option '%s'\n", bl_prog, bad);
                 }
                 else if (optopt)
-                    fprintf (stderr, "ls: invalid option -- '%c'\n", optopt);
+                    fprintf (stderr, "%s: invalid option -- '%c'\n", bl_prog, optopt);
                 else
-                    fprintf (stderr, "ls: unrecognized option '%s'\n", bad);
+                    fprintf (stderr, "%s: unrecognized option '%s'\n", bl_prog, bad);
                 bl_try_help ();
                 usage_rc = 2;
                 break;
@@ -4584,8 +4732,8 @@ ls_builtin (WORD_LIST *list)
                     linelen = bl_decode_line_length (p);
                     if (linelen < 0)
                         fprintf (stderr,
-                                 "ls: ignoring invalid width in environment "
-                                 "variable COLUMNS: '%s'\n", p);
+                                 "%s: ignoring invalid width in environment "
+                                 "variable COLUMNS: '%s'\n", bl_prog, p);
                 }
             }
         }
@@ -4612,8 +4760,8 @@ ls_builtin (WORD_LIST *list)
                     o.tabsize = (size_t) tmp;
                 else
                     fprintf (stderr,
-                             "ls: ignoring invalid tab size in environment "
-                             "variable TABSIZE: '%s'\n", p);
+                             "%s: ignoring invalid tab size in environment "
+                             "variable TABSIZE: '%s'\n", bl_prog, p);
             }
         }
     }
@@ -4632,8 +4780,8 @@ ls_builtin (WORD_LIST *list)
                                   bl_quoting_vals, 1);
                 if (qs < 0)
                     fprintf (stderr,
-                             "ls: ignoring invalid value of environment "
-                             "variable QUOTING_STYLE: '%s'\n", q_style);
+                             "%s: ignoring invalid value of environment "
+                             "variable QUOTING_STYLE: '%s'\n", bl_prog, q_style);
             }
         }
         if (qs < 0)
@@ -4665,7 +4813,7 @@ ls_builtin (WORD_LIST *list)
 
     if (o.eolbyte == 0 && o.dired)
     {
-        fprintf (stderr, "ls: --dired and --zero are incompatible\n");
+        fprintf (stderr, "%s: --dired and --zero are incompatible\n", bl_prog);
         bl_free_all (&o);
         free (argv);
         return 2;
@@ -4686,11 +4834,16 @@ ls_builtin (WORD_LIST *list)
             style = "locale";
 
         int use_defaults = 0;
-        if (strncmp (style, "posix-", 6) == 0)
+        /* posix-STYLE means STYLE, except that the POSIX format is kept
+           when LC_TIME is the C/POSIX locale (gnulib hard_locale).  */
+        while (strncmp (style, "posix-", 6) == 0)
         {
-            /* posix- styles take effect only outside the C locale;
-               bash-os runs in the C locale, so keep the defaults.  */
-            use_defaults = 1;
+            if (!bl_hard_time_locale ())
+            {
+                use_defaults = 1;
+                break;
+            }
+            style += 6;
         }
         if (!use_defaults)
         {
@@ -4706,7 +4859,7 @@ ls_builtin (WORD_LIST *list)
                         if (strchr (nl + 1, '\n'))
                         {
                             fprintf (stderr,
-                                     "ls: invalid time style format '%s'\n",
+                                     "%s: invalid time style format '%s'\n", bl_prog,
                                      style + 1);
                             bl_free_all (&o);
                             free (argv);
@@ -4735,7 +4888,7 @@ ls_builtin (WORD_LIST *list)
                         if (strncmp (ts_args[i], style, sl) == 0)
                             nm++;
                     ambig = nm > 1;
-                    fprintf (stderr, "ls: %s argument '%s' for 'time style'\n",
+                    fprintf (stderr, "%s: %s argument '%s' for 'time style'\n", bl_prog,
                              ambig ? "ambiguous" : "invalid", style);
                     fputs ("Valid arguments are:\n"
                            "  - [posix-]full-iso\n"
@@ -4899,148 +5052,141 @@ ls_builtin (WORD_LIST *list)
     return rc;
 }
 
-/* ================= help text / loadable registration =================
- * The help body mirrors GNU coreutils 9.7 `ls --help`, with a bash-os
- * footer instead of the gnu.org URLs.  `ls --help` prints exactly these
- * lines; `help bashls` renders the same array via bash, so the two
- * always agree.  */
+/* ls --help. The option names and the synopsis line follow GNU ls; the
+ * descriptions are bash-os's own. `ls --help` prints these lines and
+ * `help bashls` renders the same array, so the two always agree.  */
 
 char *ls_doc[] = {
     "Usage: ls [OPTION]... [FILE]...",
-    "List information about the FILEs (the current directory by default).",
-    "Sort entries alphabetically if none of -cftuvSUX nor --sort is specified.",
+    "Show the entries of each FILE, or of the current directory when none is",
+    "given. Entries are sorted by name unless a sort option (-c, -f, -S, -t, -u,",
+    "-U, -v, -X or --sort) says otherwise.",
     "",
-    "Mandatory arguments to long options are mandatory for short options too.",
-    "  -a, --all                  do not ignore entries starting with .",
-    "  -A, --almost-all           do not list implied . and ..",
-    "      --author               with -l, print the author of each file",
-    "  -b, --escape               print C-style escapes for nongraphic characters",
-    "      --block-size=SIZE      with -l, scale sizes by SIZE when printing them;",
-    "                             e.g., '--block-size=M'; see SIZE format below",
+    "An argument a long option requires is required by its short form as well.",
+    "  -a, --all                  include names that start with a dot",
+    "  -A, --almost-all           like -a, but leave out . and ..",
+    "      --author               with -l, add the file's author (its owner here)",
+    "  -b, --escape               write unprintable bytes as C-style escapes",
+    "      --block-size=SIZE      with -l, count sizes in units of SIZE (such",
+    "                             as --block-size=M); SIZE is described below",
     "",
-    "  -B, --ignore-backups       do not list implied entries ending with ~",
-    "  -c                         with -lt: sort by, and show, ctime (time of last",
-    "                             change of file status information);",
-    "                             with -l: show ctime and sort by name;",
-    "                             otherwise: sort by ctime, newest first",
+    "  -B, --ignore-backups       leave out names ending in ~",
+    "  -c                         use the status-change time (ctime): with -lt",
+    "                             sort by it and show it, with -l show it and",
+    "                             sort by name, otherwise sort by it, newest first",
     "",
-    "  -C                         list entries by columns",
-    "      --color[=WHEN]         color the output WHEN; more info below",
-    "  -d, --directory            list directories themselves, not their contents",
-    "  -D, --dired                generate output designed for Emacs' dired mode",
-    "  -f                         same as -a -U",
-    "  -F, --classify[=WHEN]      append indicator (one of */=>@|) to entries WHEN",
-    "      --file-type            likewise, except do not append '*'",
-    "      --format=WORD          across,horizontal (-x), commas (-m), long (-l),",
-    "                             single-column (-1), verbose (-l), vertical (-C)",
+    "  -C                         arrange entries in columns, filled downwards",
+    "      --color[=WHEN]         colour names by file type; WHEN is below",
+    "  -d, --directory            show directories as entries, not their contents",
+    "  -D, --dired                add the offsets Emacs dired mode reads",
+    "  -f                         do not sort, and include dot names (-a -U)",
+    "  -F, --classify[=WHEN]      mark each name with its type: / * @ | = >",
+    "      --file-type            as -F, but without the * for executables",
+    "      --format=WORD          layout: across or horizontal (-x), commas (-m),",
+    "                             long or verbose (-l), single-column (-1),",
+    "                             vertical (-C)",
     "",
-    "      --full-time            like -l --time-style=full-iso",
-    "  -g                         like -l, but do not list owner",
+    "      --full-time            -l with complete ISO timestamps",
+    "  -g                         -l without the owner column",
     "      --group-directories-first",
-    "                             group directories before files",
-    "  -G, --no-group             in a long listing, don't print group names",
-    "  -h, --human-readable       with -l and -s, print sizes like 1K 234M 2G etc.",
-    "      --si                   likewise, but use powers of 1000 not 1024",
+    "                             list directories ahead of other files",
+    "  -G, --no-group             leave the group column out of -l",
+    "  -h, --human-readable       with -l and -s, sizes such as 4.0K, 12M, 3G",
+    "      --si                   as -h, in powers of 1000 rather than 1024",
     "  -H, --dereference-command-line",
-    "                             follow symbolic links listed on the command line",
+    "                             follow symbolic links named as arguments",
     "      --dereference-command-line-symlink-to-dir",
-    "                             follow each command line symbolic link",
-    "                             that points to a directory",
+    "                             follow an argument that is a symbolic link",
+    "                             to a directory",
     "",
-    "      --hide=PATTERN         do not list implied entries matching shell PATTERN",
-    "                             (overridden by -a or -A)",
+    "      --hide=PATTERN         leave out names matching the shell PATTERN,",
+    "                             unless -a or -A is given",
     "",
-    "      --hyperlink[=WHEN]     hyperlink file names WHEN",
+    "      --hyperlink[=WHEN]     make names terminal hyperlinks (file:// URLs)",
     "      --indicator-style=WORD",
-    "                             append indicator with style WORD to entry names:",
-    "                             none (default), slash (-p),",
-    "                             file-type (--file-type), classify (-F)",
+    "                             mark names in style WORD: none (the default),",
+    "                             slash (-p), file-type (--file-type) or",
+    "                             classify (-F)",
     "",
-    "  -i, --inode                print the index number of each file",
-    "  -I, --ignore=PATTERN       do not list implied entries matching shell PATTERN",
-    "  -k, --kibibytes            default to 1024-byte blocks for file system usage;",
-    "                             used only with -s and per directory totals",
+    "  -i, --inode                show each file's inode number",
+    "  -I, --ignore=PATTERN       leave out names matching the shell PATTERN",
+    "  -k, --kibibytes            count -s sizes and directory totals in KiB",
     "",
-    "  -l                         use a long listing format",
-    "  -L, --dereference          when showing file information for a symbolic",
-    "                             link, show information for the file the link",
-    "                             references rather than for the link itself",
+    "  -l                         long format: type and mode, links, owner,",
+    "                             group, size, time and name",
+    "  -L, --dereference          show what a symbolic link points to rather",
+    "                             than the link itself",
     "",
-    "  -m                         fill width with a comma separated list of entries",
-    "  -n, --numeric-uid-gid      like -l, but list numeric user and group IDs",
-    "  -N, --literal              print entry names without quoting",
-    "  -o                         like -l, but do not list group information",
+    "  -m                         list names across, separated by commas",
+    "  -n, --numeric-uid-gid      -l with numeric owner and group",
+    "  -N, --literal              print names as they are, without quoting",
+    "  -o                         -l without the group column",
     "  -p, --indicator-style=slash",
-    "                             append / indicator to directories",
-    "  -q, --hide-control-chars   print ? instead of nongraphic characters",
-    "      --show-control-chars   show nongraphic characters as-is (the default,",
-    "                             unless program is 'ls' and output is a terminal)",
+    "                             add / after directory names",
+    "  -q, --hide-control-chars   show unprintable bytes as ?",
+    "      --show-control-chars   pass unprintable bytes through (the default,",
+    "                             except for ls writing to a terminal)",
     "",
-    "  -Q, --quote-name           enclose entry names in double quotes",
-    "      --quoting-style=WORD   use quoting style WORD for entry names:",
-    "                             literal, locale, shell, shell-always,",
-    "                             shell-escape, shell-escape-always, c, escape",
-    "                             (overrides QUOTING_STYLE environment variable)",
+    "  -Q, --quote-name           put names in double quotes",
+    "      --quoting-style=WORD   quote names in style WORD: literal, locale,",
+    "                             shell, shell-always, shell-escape,",
+    "                             shell-escape-always, c or escape (this wins",
+    "                             over the QUOTING_STYLE variable)",
     "",
-    "  -r, --reverse              reverse order while sorting",
-    "  -R, --recursive            list subdirectories recursively",
-    "  -s, --size                 print the allocated size of each file, in blocks",
-    "  -S                         sort by file size, largest first",
-    "      --sort=WORD            change default 'name' sort to WORD:",
-    "                               none (-U), size (-S), time (-t),",
-    "                               version (-v), extension (-X), name, width",
+    "  -r, --reverse              reverse the sort order",
+    "  -R, --recursive            descend into each subdirectory",
+    "  -s, --size                 show each file's allocated size in blocks",
+    "  -S                         sort by size, largest first",
+    "      --sort=WORD            sort by WORD instead of name: none (-U),",
+    "                               size (-S), time (-t), version (-v),",
+    "                               extension (-X), name or width",
     "",
-    "      --time=WORD            select which timestamp used to display or sort;",
-    "                               access time (-u): atime, access, use;",
-    "                               metadata change time (-c): ctime, status;",
-    "                               modified time (default): mtime, modification;",
-    "                               birth time: birth, creation;",
-    "                             with -l, WORD determines which time to show;",
-    "                             with --sort=time, sort by WORD (newest first)",
+    "      --time=WORD            which time -l shows and --sort=time uses:",
+    "                               atime, access or use (-u);",
+    "                               ctime or status (-c);",
+    "                               mtime or modification (the default);",
+    "                               birth or creation",
     "",
     "      --time-style=TIME_STYLE",
-    "                             time/date format with -l; see TIME_STYLE below",
-    "  -t                         sort by time, newest first; see --time",
-    "  -T, --tabsize=COLS         assume tab stops at each COLS instead of 8",
-    "  -u                         with -lt: sort by, and show, access time;",
-    "                             with -l: show access time and sort by name;",
-    "                             otherwise: sort by access time, newest first",
+    "                             timestamp layout for -l; see TIME_STYLE below",
+    "  -t                         sort by time, newest first (see --time)",
+    "  -T, --tabsize=COLS         take tab stops to be COLS apart, not 8",
+    "  -u                         use the last access time (atime): with -lt",
+    "                             sort by it and show it, with -l show it and",
+    "                             sort by name, otherwise sort by it, newest first",
     "",
-    "  -U                         do not sort directory entries",
-    "  -v                         natural sort of (version) numbers within text",
-    "  -w, --width=COLS           set output width to COLS.  0 means no limit",
-    "  -x                         list entries by lines instead of by columns",
-    "  -X                         sort alphabetically by entry extension",
-    "  -Z, --context              print any security context of each file",
-    "      --zero                 end each output line with NUL, not newline",
-    "  -1                         list one file per line",
-    "      --help        display this help and exit",
-    "      --version     output version information and exit",
+    "  -U                         list entries in directory order, unsorted",
+    "  -v                         sort numbers inside names by value (version sort)",
+    "  -w, --width=COLS           assume COLS columns of output; 0 is unlimited",
+    "  -x                         arrange entries in rows rather than columns",
+    "  -X                         sort by extension, then name",
+    "  -Z, --context              show a security context column (? here)",
+    "      --zero                 end each line with a NUL byte",
+    "  -1                         one name per line",
+    "      --help                 show this help and exit",
+    "      --version              show version information and exit",
     "",
-    "The SIZE argument is an integer and optional unit (example: 10K is 10*1024).",
-    "Units are K,M,G,T,P,E,Z,Y,R,Q (powers of 1024) or KB,MB,... (powers of 1000).",
-    "Binary prefixes can be used, too: KiB=K, MiB=M, and so on.",
+    "SIZE is a whole number with an optional unit: K, M, G, T, P, E, Z, Y, R or",
+    "Q count in powers of 1024 (KiB, MiB, ... mean the same), and KB, MB, ...",
+    "in powers of 1000. 10K is 10240.",
     "",
-    "The TIME_STYLE argument can be full-iso, long-iso, iso, locale, or +FORMAT.",
-    "FORMAT is interpreted like in date(1).  If FORMAT is FORMAT1<newline>FORMAT2,",
-    "then FORMAT1 applies to non-recent files and FORMAT2 to recent files.",
-    "TIME_STYLE prefixed with 'posix-' takes effect only outside the POSIX locale.",
-    "Also the TIME_STYLE environment variable sets the default style to use.",
+    "TIME_STYLE is full-iso, long-iso, iso, locale or +FORMAT, where FORMAT is",
+    "a date(1) format. A FORMAT with a newline gives two formats: the first for",
+    "older files, the second for recent ones. A style that starts with posix-",
+    "applies only outside the C/POSIX locale. The TIME_STYLE environment",
+    "variable sets the default.",
     "",
-    "The WHEN argument defaults to 'always' and can also be 'auto' or 'never'.",
+    "WHEN is always (the default when no WHEN is given), auto or never.",
     "",
-    "Using color to distinguish file types is disabled both by default and",
-    "with --color=never.  With --color=auto, ls emits color codes only when",
-    "standard output is connected to a terminal.  The LS_COLORS environment",
-    "variable can change the settings.  Use the dircolors(1) command to set it.",
+    "Names are not coloured unless --color asks for it. With --color=auto,",
+    "colour is used only when standard output is a terminal. LS_COLORS chooses",
+    "the colours; dircolors(1) prints a setting for it.",
     "",
-    "Exit status:",
-    " 0  if OK,",
-    " 1  if minor problems (e.g., cannot access subdirectory),",
-    " 2  if serious trouble (e.g., cannot access command-line argument).",
+    "Exit status: 0 on success, 1 for a minor problem (such as a subdirectory",
+    "that cannot be read), 2 for a serious one (such as an argument that",
+    "cannot be accessed).",
     "",
-    "bash-os coreutils help: see /docs/bash/ls.txt or run 'help bashls'",
-    "Full GNU option surface documentation: ls(1) of GNU coreutils 9.7",
+    "More: /docs/bash/ls.txt, or run 'help bashls'.",
     (char *)NULL
 };
 

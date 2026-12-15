@@ -173,13 +173,18 @@ def main():
             finally:
                 t.close()
 
+        def file_prompt(shown):
+            return PROMPT + f'({shown * 100 // len(lines)}%)'.encode()
+
         def page(t):
             t.start('more -n 3 '+source)
-            require(t.until(PROMPT).endswith(b''.join(lines[:3]).replace(b'\n', b'\r\n')+PROMPT))
+            prompt = file_prompt(3)
+            require(t.until(prompt).endswith(b''.join(lines[:3]).replace(b'\n', b'\r\n')+prompt))
             for key, start, count in [(b'\n', 3, 1), (b'j', 4, 1), (b'\x1b[B', 5, 1),
                                       (b' ', 6, 3), (b'\x1b[6~', 9, 3), (b'f', 12, 3)]:
                 t.send(key)
-                require(t.until(PROMPT) == ERASE+b''.join(lines[start:start+count]).replace(b'\n', b'\r\n')+PROMPT)
+                prompt = file_prompt(start + count)
+                require(t.until(prompt) == ERASE+b''.join(lines[start:start+count]).replace(b'\n', b'\r\n')+prompt)
             t.send(b'q')
             t.done()
         check('PTY page/enter/j/down/PgDn/f/quit restoration', lambda: terminal_test(page))
@@ -192,6 +197,22 @@ def main():
             t.send(b'Q')
             t.done()
         check('PTY -d hint and Q restoration', lambda: terminal_test(hint))
+
+        # r77-a2-013: the -d prompt is erased whole when more quits: CR and
+        # ESC[K as util-linux writes them, or spaces as wide as the prompt
+        # on a dumb terminal.
+        def hint_erased(t):
+            long_prompt = b"--More--(3%)[Press space to continue, 'q' to quit.]"
+            t.start('TERM=xterm more -d -n 3 '+source)
+            t.until(long_prompt)
+            t.send(b'q')
+            require(t.done().startswith(b'\r\x1b[K'))
+            t.send(b'\n')   # the reply start() reads
+            t.start('more -d -n 3 '+source)
+            t.until(long_prompt)
+            t.send(b'q')
+            require(t.done().startswith(b'\r' + b' ' * len(long_prompt) + b'\r'))
+        check('PTY -d prompt erased on quit (r77-a2-013)', lambda: terminal_test(hint_erased))
 
         def ignored(t):
             t.start('more -n 3 '+source)
@@ -221,15 +242,132 @@ def main():
             t.until(PROMPT)
             t.send(b'h')
             out = t.until(PROMPT)
-            require(b'help:' in out and b'line-0004' not in out)
+            require(b'Show this list' in out and b'line-0004' not in out)
             t.send(b'/')
             t.until(b'/')
             t.send(b'line-002X\x7f0\n')
             out = t.until(PROMPT)
-            require(b'line-0020\r\n' in out and b'line-0019\r\n' not in out)
+            # util-linux more shows two lines above the match and a page one
+            # line shorter than a screen, so with -n 3 the match comes next.
+            require(b'...skipping\r\nline-0018\r\nline-0019\r\n--More--' in out
+                    and b'line-0017' not in out and b'line-0020' not in out)
             t.send(b'q')
             t.done()
         check('PTY help does not advance; search and backspace', lambda: terminal_test(help_search))
+
+        # r76-a2-006: +/PATTERN and /PATTERN keep two lines of context above
+        # the match after a "...skipping" line, as util-linux 2.41 more does.
+        def search_context(t):
+            t.start('more +/line-0030 '+source)
+            out = t.until(PROMPT)
+            require(b'\r\n...skipping\r\n' + b''.join(lines[27:34]).replace(b'\n', b'\r\n') + PROMPT
+                    in out and b'line-0027' not in out)
+            t.send(b'q')
+            t.done()
+
+        def search_context_typed(t):
+            t.start('more '+source)
+            t.until(PROMPT)
+            t.send(b'/')
+            t.until(b'/')
+            t.send(b'line-0030\n')
+            out = t.until(PROMPT)
+            require(out.endswith(b'\r\n...skipping\r\n' + b''.join(lines[27:33]).replace(b'\n', b'\r\n') + PROMPT))
+            t.send(b'q')
+            t.done()
+
+        # Within three lines of the screen, it starts at the first new line.
+        def search_context_near(t):
+            t.start('more '+source)
+            t.until(PROMPT)
+            t.send(b'/')
+            t.until(b'/')
+            t.send(b'line-0009\n')
+            out = t.until(PROMPT)
+            require(b'skipping' not in out and out.endswith(
+                ERASE + b''.join(lines[7:13]).replace(b'\n', b'\r\n') + PROMPT))
+            t.send(b'q')
+            t.done()
+        check('PTY +/ keeps two lines of context (r76-a2-006)', lambda: terminal_test(search_context))
+        check('PTY / keeps two lines of context (r76-a2-006)', lambda: terminal_test(search_context_typed))
+        check('PTY / near the screen starts at the next line (r76-a2-006)',
+              lambda: terminal_test(search_context_near))
+
+        def crlf(chunk):
+            return b''.join(chunk).replace(b'\n', b'\r\n')
+
+        # r82-a2-008: n searches again from the line after the screen, so
+        # each n reaches a later match; past the last one a file goes on
+        # from where that search started.
+        def repeat_search(t):
+            t.start('more '+source)
+            t.until(PROMPT)
+            t.send(b'/')
+            t.until(b'/')
+            t.send(b'5$\n')
+            require(t.until(PROMPT).endswith(b'...skipping\r\n' + crlf(lines[12:18]) + PROMPT))
+            t.send(b'n')
+            require(t.until(PROMPT).endswith(b'...skipping\r\n' + crlf(lines[22:28]) + PROMPT))
+            t.send(b'2n')
+            require(t.until(PROMPT).endswith(b'...skipping\r\n' + crlf(lines[42:48]) + PROMPT))
+            t.send(b'/')
+            t.until(b'/')
+            t.send(b'absent\n')
+            out = t.until(PROMPT)
+            # Messages are written with CR LF, which the terminal's onlcr turns to CR CR LF.
+            require(b'Pattern not found\r\r\n' + crlf(lines[48:54]) + PROMPT in out)
+            t.send(b'q')
+            t.done()
+        check('PTY n repeats the search to a later match (r82-a2-008)', lambda: terminal_test(repeat_search))
+
+        def no_previous_search(t):
+            t.start('more '+source)
+            t.until(PROMPT)
+            t.send(b'n')
+            out = t.until(PROMPT)
+            require(b'No previous regular expression\r\r\n' in out and b'line-0008' not in out)
+            t.send(b'q')
+            t.done()
+        check('PTY n without a search (r82-a2-008)', lambda: terminal_test(no_previous_search))
+
+        # r82-a2-009: :n and :p announce the file they go to and wait at its
+        # prompt, as util-linux more does; :p goes back to the earlier file.
+        def previous_file(t):
+            (root/'second').write_text('other 1\nother 2\n')
+            second = shlex.quote(str(root/'second'))
+            t.start('more '+source+' '+second)
+            t.until(PROMPT)
+            t.send(b':n')
+            out = t.until(b'(Next file: ' + os.fsencode(root/'second') + b')')
+            require(b'...Skipping to file ' + os.fsencode(root/'second') + b'\r\n' in out
+                    and b'other 1' not in out)
+            t.send(b':p')
+            out = t.until(b'(Next file: ' + os.fsencode(root/'pages') + b')')
+            require(b'...Skipping back to file ' + os.fsencode(root/'pages') + b'\r\n' in out
+                    and b'other 1' not in out)
+            t.send(b' ')
+            require(t.until(PROMPT).endswith(file_header(root/'pages').replace(b'\n', b'\r\n')
+                                             + crlf(lines[:7]) + PROMPT))
+            t.send(b'q')
+            t.done()
+        check('PTY :p goes back to the previous file (r82-a2-009)', lambda: terminal_test(previous_file))
+
+        # r82-a2-010: ' goes back to the line where the last search started.
+        def back_to_search_start(t):
+            t.start('more '+source)
+            t.until(PROMPT)
+            t.send(b' ')
+            t.until(PROMPT)
+            t.send(b'/')
+            t.until(b'/')
+            t.send(b'line-0030\n')
+            require(t.until(PROMPT).endswith(b'...skipping\r\n' + crlf(lines[27:33]) + PROMPT))
+            t.send(b"'")
+            require(t.until(PROMPT).endswith(ERASE + b'\r\n***Back***\r\n\r\n' + crlf(lines[14:21]) + PROMPT))
+            t.send(b'q')
+            t.done()
+        check("PTY ' returns to where the search started (r82-a2-010)",
+              lambda: terminal_test(back_to_search_start))
 
         def nul_search(t):
             (root/'nul-search').write_bytes(b'one\ntwo\nthree\nskip\nprefix\x00needle\nlast\n')
@@ -238,17 +376,21 @@ def main():
             t.send(b'/')
             t.until(b'/')
             t.send(b'needle\n')
+            # The line before a near match stays on screen as context.
+            out = t.until(PROMPT)
+            require(b'skip\r\nprefix\x00needle\r\n' in out and b'three' not in out)
+            t.send(b' ')
             out = t.done()
-            require(b'prefix\x00needle\r\nlast\r\n' in out and b'skip\r\n' not in out)
+            require(b'last\r\n' in out)
         check('PTY literal search after embedded NUL', lambda: terminal_test(nul_search))
 
         def resize(t):
             t.start('more '+source)
-            t.until(PROMPT)
+            t.until(file_prompt(7))
             t.size(5)
             os.kill(t.proc.pid, signal.SIGWINCH)
             t.send(b' ')
-            require(t.until(PROMPT) == ERASE+b''.join(lines[7:11]).replace(b'\n', b'\r\n')+PROMPT)
+            require(t.until(file_prompt(11)) == ERASE+b''.join(lines[7:11]).replace(b'\n', b'\r\n')+file_prompt(11))
             t.send(b'q')
             t.done()
         check('PTY resize changes next page', lambda: terminal_test(resize))

@@ -5,12 +5,13 @@
  *   bashfold [-bcs] [-w WIDTH] [FILE...]
  *
  *   -w WIDTH   wrap at WIDTH columns (default 80)
- *   -b         count bytes, not display columns (treat each byte as 1)
+ *   -b         count bytes (TAB, BS and CR count one each too)
  *   -c         count UTF-8 scalars (invalid bytes count one each)
  *   -s         break at last space/tab ≤ WIDTH (word-wrap), if any
  *
- * No FILE or "-" reads stdin. Default mode counts display columns,
- * with TAB advancing to next multiple of 8, BS rewinding by one,
+ * No FILE or "-" reads stdin. Default mode counts columns as GNU fold
+ * 9.7 does: one per byte (a multibyte character counts its bytes, in any
+ * locale), with TAB advancing to next multiple of 8, BS rewinding by one,
  * CR resetting to column 0.
  *
  * --- LICENSE ---
@@ -33,7 +34,9 @@
 #include <inttypes.h>
 
 #include "loadables.h"
+#include "shim-prog-name.h"
 #include "bl-output.h"
+#include "bos-gnu-help.h"
 
 typedef struct { int64_t width; int bflag; int sflag; int cflag; } bf_opts;
 
@@ -48,8 +51,8 @@ bf_decode (const unsigned char *bytes, size_t avail, const bf_opts *o,
 {
     unsigned int c = bytes[0];
     *cp = c;
-    if (o->bflag || c < 0x80)
-        return 1;
+    if (!o->cflag || c < 0x80)
+        return 1;                       /* bytes, the default and -b units */
     *cp = BF_INVALID;
     int length;
     unsigned int code;
@@ -87,17 +90,11 @@ bf_advance (int64_t col, unsigned int cp, int len, int *last_w, const bf_opts *o
         return 0;
     if (cp == '\t')
         return col + (8 - (col % 8));
-    if (o->cflag) {
-        *last_w = 1;                            /* characters: one per char */
-        return col + 1;
-    }
-    /* Printable ASCII has width one in every supported locale. */
-    int w = cp == BF_INVALID || (cp >= 0x20 && cp < 0x7f)
-        ? 1 : wcwidth ((wchar_t) cp);
-    if (w < 0)
-        w = 1;                                  /* invalid char defaults to 1 */
-    *last_w = w;
-    return col + w;
+    /* GNU fold 9.7: every other byte is one column (a UTF-8 character
+       counts its bytes, in any locale); under -c one per character. */
+    (void) len;
+    *last_w = 1;
+    return col + 1;
 }
 
 typedef struct {
@@ -332,6 +329,11 @@ bf_fold_stream (FILE *in, const bf_opts *o, const char *name, bl_output *out)
 int
 fold_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("fold"))
+        return EXECUTION_SUCCESS;
     bf_opts o = { .width = 80, .bflag = 0, .sflag = 0, .cflag = 0 };
     bf_files files = {0};
 
@@ -343,7 +345,7 @@ fold_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (strcmp (w, "--version") == 0) {
-            puts ("bashfold 1.0 (bash-loadable)");
+            puts ("fold 1.0 (bash-loadable)");
             free (files.v);
             return EXECUTION_SUCCESS;
         }
@@ -358,8 +360,7 @@ fold_builtin (WORD_LIST *list)
         }
         if (strcmp (w, "--width") == 0) {
             if (!p->next) {
-                builtin_error ("--width needs WIDTH");
-                builtin_usage ();
+                bos_shim_missing_arg (w, 'w', "fold");
                 free (files.v);
                 return EXECUTION_FAILURE;
             }
@@ -406,8 +407,7 @@ fold_builtin (WORD_LIST *list)
         if (w[0] == '-' && w[1] && strcmp (w, "-") != 0) {
             /* Reject long-option-style --foo as unknown flag. */
             if (w[1] == '-' && w[2] != '\0') {
-                builtin_error ("unknown flag: %s", w);
-                builtin_usage ();
+                bos_shim_bad_option (w, 0, "fold");
                 free (files.v);
                 return EXECUTION_FAILURE;
             }
@@ -436,8 +436,7 @@ fold_builtin (WORD_LIST *list)
                         }
                     } else {
                         if (!p->next) {
-                            builtin_error ("-w needs WIDTH");
-                            builtin_usage ();
+                            bos_shim_missing_arg ("-w", 'w', "fold");
                             free (files.v);
                             return EXECUTION_FAILURE;
                         }
@@ -452,8 +451,7 @@ fold_builtin (WORD_LIST *list)
                     i = (int) strlen (w) - 1;
                     break;
                 default:
-                    builtin_error ("unknown flag: -%c", w[i]);
-                    builtin_usage ();
+                    bos_shim_bad_option (w, w[i], "fold");
                     free (files.v);
                     return EXECUTION_FAILURE;
                 }
@@ -508,13 +506,15 @@ char *fold_doc[] = {
     "    bashfold --help | --version",
     "",
     "    -w WIDTH   wrap at WIDTH columns (default 80)",
-    "    -b         count bytes, not display columns",
+    "    -b         count bytes, TAB, BS and CR included",
     "    -c         count characters: a UTF-8 scalar is one unit and a",
-    "               wrap never splits a multibyte sequence",
+    "               wrap never splits a multibyte sequence (an extension)",
     "    -s         break at last space/tab ≤ WIDTH (word-wrap)",
     "    --help | --version",
     "               show usage or version",
     "",
+    "Columns are counted as in GNU fold 9.7: one per byte, so a UTF-8",
+    "character counts its bytes in any locale and may be split by a wrap;",
     "TAB → next multiple of 8; BS rewinds; CR resets column to 0",
     "(unless -b is set). -b and -c are mutually exclusive (last wins).",
     "Malformed UTF-8 bytes are preserved and each counts as one.",

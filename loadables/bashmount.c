@@ -196,6 +196,54 @@ bm_unescape (char *s)
     *w = '\0';
 }
 
+typedef struct bm_utab {
+    char *line, *src, *dst, *root, *opts, *id;
+    struct bm_utab *next;
+} bm_utab;
+
+/* Both tables use octal escapes. Keep the newest userspace record first
+   so stacked mounts can claim their options from the top down. */
+static int
+bm_read_utab (bm_utab **head)
+{
+    FILE *f = fopen ("/run/mount/utab", "r");
+    if (!f) return 0;
+    size_t cap = 0;
+    char *line = NULL;
+    int rc = 0;
+    while (getline (&line, &cap, f) >= 0) {
+        bm_utab u = { .line = line };
+        char *save;
+        for (char *t = strtok_r (line, " \t\r\n", &save); t;
+             t = strtok_r (NULL, " \t\r\n", &save)) {
+            char *val = strchr (t, '=');
+            if (!val) continue;
+            *val++ = 0;
+            bm_unescape (val);
+            if (!strcmp (t, "SRC")) u.src = val;
+            else if (!strcmp (t, "TARGET")) u.dst = val;
+            else if (!strcmp (t, "ROOT")) u.root = val;
+            else if (!strcmp (t, "ID")) u.id = val;
+            else if (!strcmp (t, "OPTS")) u.opts = val;
+        }
+        if (!u.src || !u.dst || !u.root || !u.opts || !*u.opts) continue;
+        bm_utab *entry = malloc (sizeof *entry);
+        if (!entry) { rc = -1; break; }
+        u.next = *head;
+        *entry = u;
+        *head = entry;
+        line = NULL;
+        cap = 0;
+    }
+    free (line);
+    fclose (f);
+    return rc;
+}
+
+typedef struct {
+    char *line, *id, *src, *dst, *root, *type, *opts, *sopts, *useropts;
+} bm_list_row;
+
 static int
 bm_list_mounts (void)
 {
@@ -204,10 +252,15 @@ bm_list_mounts (void)
         builtin_error ("open /proc/self/mountinfo: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
-    char line[BM_LINE_MAX];
-    while (fgets (line, sizeof (line), f)) {
-        size_t L = strlen (line);
-        if (L && line[L-1] == '\n') line[L-1] = '\0';
+    bm_utab *utab = NULL;
+    bm_list_row *rows = NULL;
+    size_t count = 0, alloc = 0, cap = 0;
+    char *line = NULL;
+    int rc = EXECUTION_FAILURE;
+    if (bm_read_utab (&utab) < 0) goto done;
+    ssize_t len;
+    while ((len = getline (&line, &cap, f)) >= 0) {
+        if (len && line[len-1] == '\n') line[len-1] = 0;
 
         /* Tokenize first 6 mandatory fields. */
         char *tok[6] = {0};
@@ -245,16 +298,72 @@ bm_list_mounts (void)
         }
         if (!type || !src) continue;
 
+        bm_unescape (tok[3]);
         bm_unescape (dst);
         bm_unescape (src);
 
-        if (sopts && *sopts && strcmp (sopts, opts) != 0)
-            printf ("%s on %s type %s (%s,%s)\n", src, dst, type, opts, sopts);
-        else
-            printf ("%s on %s type %s (%s)\n", src, dst, type, opts);
+        /* As libmount: the superblock's own ro/rw is not repeated after
+           the mount options. */
+        if (sopts) {
+            char *w = sopts, *r = sopts;
+            while (*r) {
+                char *end = strchr (r, ',');
+                size_t len = end ? (size_t) (end - r) : strlen (r);
+                if (!((len == 2 && (!strncmp (r, "rw", 2) || !strncmp (r, "ro", 2))))) {
+                    if (w != sopts) *w++ = ',';
+                    memmove (w, r, len);
+                    w += len;
+                }
+                r += len + (end != NULL);
+            }
+            *w = '\0';
+        }
+        if (count == alloc) {
+            size_t size = alloc ? alloc * 2 : 32;
+            bm_list_row *p = reallocarray (rows, size, sizeof *p);
+            if (!p) goto done;
+            rows = p;
+            alloc = size;
+        }
+        rows[count++] = (bm_list_row){ line, tok[0], src, dst, tok[3], type, opts, sopts, NULL };
+        line = NULL;
+        cap = 0;
     }
+    if (!feof (f)) goto done;
+    for (bm_utab *u = utab; u; u = u->next) {
+        for (size_t i = count; i > 0; i--) {
+            bm_list_row *r = &rows[i - 1];
+            if (r->useropts) continue;
+            if (u->id && strcmp (u->id, "0")) {
+                if (strcmp (r->id, u->id)) continue;
+            } else if (strcmp (r->src, u->src) || strcmp (r->dst, u->dst)
+                       || strcmp (r->root, u->root)) continue;
+            r->useropts = u->opts;
+            break;
+        }
+    }
+    for (size_t i = 0; i < count; i++) {
+        bm_list_row *r = &rows[i];
+        printf ("%s on %s type %s (%s", r->src, r->dst, r->type, r->opts);
+        if (r->sopts && *r->sopts && strcmp (r->sopts, r->opts))
+            printf (",%s", r->sopts);
+        if (r->useropts) printf (",%s", r->useropts);
+        puts (")");
+    }
+    rc = EXECUTION_SUCCESS;
+done:
+    if (rc != EXECUTION_SUCCESS) builtin_error ("list mounts: %s", strerror (errno));
+    for (size_t i = 0; i < count; i++) free (rows[i].line);
+    free (rows);
+    while (utab) {
+        bm_utab *next = utab->next;
+        free (utab->line);
+        free (utab);
+        utab = next;
+    }
+    free (line);
     fclose (f);
-    return EXECUTION_SUCCESS;
+    return rc;
 }
 
 static int
@@ -330,6 +439,74 @@ bm_findmnt_table (const char *path)
     return rows && !failed ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
+/* ---------------- util-linux diagnostics -------------------------------- */
+
+/* A failed mount(2)/umount2(2) returns 32, mount(8)'s "mount failure"
+ * status. A non-root caller gets util-linux's own lines, which name the
+ * command (never the shell or this builtin) and the target canonicalized
+ * when it exists: mount(8) refuses with "must be superuser to use mount.",
+ * umount(8) with "must be superuser to unmount." for a mount point and
+ * "not mounted." (status 1) otherwise. Wording and statuses are observed
+ * util-linux 2.41 behaviour. Root keeps the detailed syscall diagnostic. */
+#define BM_EX_FAIL 32
+
+static int bm_mountpoint_find (const char *canon, char *dev_out, size_t dev_outsz);
+
+static char *
+bm_canon (const char *path)
+{
+    char *c = realpath (path, NULL);
+    return c ? c : strdup (path);
+}
+
+static void
+bm_mount_error (const char *src, const char *dst, const char *type,
+                unsigned long flags, const char *data, int error)
+{
+    if (geteuid () != 0 && dst) {
+        char *target = bm_canon (dst);
+        fflush (stdout);
+        fprintf (stderr, "mount: %s: must be superuser to use mount.\n"
+                 "       dmesg(1) may have more information after failed mount system call.\n",
+                 target ? target : dst);
+        free (target);
+        return;
+    }
+    builtin_error ("mount(%s, %s, %s, 0x%lx, %s): %s",
+                   src ? src : "(null)",
+                   dst ? dst : "(null)",
+                   type ? type : "(null)",
+                   flags, data ? data : "(null)",
+                   strerror (error));
+}
+
+static int
+bm_umount_error (const char *dst, int u_flags, int error)
+{
+    struct stat st;
+    char dev[64];
+
+    if (geteuid () == 0) {
+        builtin_error ("umount2(%s, 0x%x): %s", dst, u_flags, strerror (error));
+        return BM_EX_FAIL;
+    }
+    fflush (stdout);
+    if (stat (dst, &st) < 0) {
+        fprintf (stderr, "umount: %s: %s\n", dst, strerror (errno));
+        return EXECUTION_FAILURE;
+    }
+    char *target = bm_canon (dst);
+    const char *shown = target ? target : dst;
+    int rc = BM_EX_FAIL;
+    if (bm_mountpoint_find (shown, dev, sizeof dev) == 0) {
+        fprintf (stderr, "umount: %s: not mounted.\n", shown);
+        rc = EXECUTION_FAILURE;
+    } else
+        fprintf (stderr, "umount: %s: must be superuser to unmount.\n", shown);
+    free (target);
+    return rc;
+}
+
 /* ---------------- mount/umount wrappers --------------------------------- */
 
 /* Probe the filesystems the kernel knows, the way mount(8) does when given no
@@ -376,14 +553,8 @@ bm_do_mount (const char *src, const char *dst, const char *type,
                      ))
         && bm_probe_types (src, dst, flags, data))
         return EXECUTION_SUCCESS;
-    errno = saved;
-    builtin_error ("mount(%s, %s, %s, 0x%lx, %s): %s",
-                   src ? src : "(null)",
-                   dst ? dst : "(null)",
-                   type ? type : "(null)",
-                   flags, data ? data : "(null)",
-                   strerror (errno));
-    return EXECUTION_FAILURE;
+    bm_mount_error (src, dst, type, flags, data, saved);
+    return BM_EX_FAIL;
 }
 
 static int
@@ -391,8 +562,7 @@ bm_do_umount (const char *dst, int u_flags)
 {
     if (umount2 (dst, u_flags) == 0)
         return EXECUTION_SUCCESS;
-    builtin_error ("umount2(%s, 0x%x): %s", dst, u_flags, strerror (errno));
-    return EXECUTION_FAILURE;
+    return bm_umount_error (dst, u_flags, errno);
 }
 
 /* ---------------- mountpoint helper -------------------------------------- */
@@ -682,6 +852,10 @@ bashmount_builtin (WORD_LIST *list)
         return bm_do_mount (NULL, pos[0], NULL, fl, data);
     }
 
+    /* `-o remount[,OPTS] DST` is mount(8)'s spelling of --remount. */
+    if (n_pos == 1 && (o.flags & MS_REMOUNT))
+        return bm_do_mount (NULL, pos[0], NULL, o.flags, data);
+
     /* Plain mount: SRC DST. TYPE optional (kernel rejects if needed). */
     if (n_pos != 2) {
         builtin_error ("usage: bashmount [-t TYPE] [-o OPTS] SRC DST");
@@ -708,6 +882,8 @@ char *bashmount_doc[] = {
     "    relatime / strictatime / sync / dirsync / mand / bind / remount /",
     "    shared / private / slave / unbindable / rec",
     "Unknown tokens are passed as fs-specific data (e.g. tmpfs size=64m).",
+    "A failed mount or unmount returns 32; a non-root caller gets util-linux's",
+    "\"must be superuser\" (or umount's \"not mounted.\", status 1) line.",
     (char *)NULL
 };
 

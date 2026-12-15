@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "loadable": "bzip2recover",
+  "reference": "Installed bzip2recover 1.0.8 (Debian 13). The rec files are compared byte for byte through the tree comparison, and the progress text through standard output.",
+  "coverage": [
+    "An intact three-block file (bzip2 -1 on 40000 lines) splits into rec00001s.bz2 .. rec00003s.bz2 with the reference's progress text; the files are byte-identical to the reference's and decode back to the input in order.",
+    "A one-block file gives one rec file whose stream CRC is the block's CRC, so bzip2 -t accepts it.",
+    "A byte flipped inside block 2 leaves the block boundaries findable: all three blocks are written, blocks 1 and 3 decode and block 2 fails its CRC check.",
+    "A file cut inside its last block reports that block as incomplete and recovers the complete ones before it.",
+    "A file with no block markers: the 'sorry' message and status 1, nothing written.",
+    "Output names keep the input's directory and add .bz2 when the name lacks it.",
+    "No operand or two operands print the usage with status 1; an unreadable file is 'can't read' with status 1.",
+    "An existing rec file is never overwritten: the run stops with 'can't write' and status 1, and the file keeps its contents."
+  ],
+  "exclusions": [
+    "Files with more than 50000 blocks and over-long names are not exercised.",
+    "The program name in messages is the one used to run it; only the plain name is compared."
+  ],
+  "cases": [
+    {
+      "id": "intact-multi-block",
+      "kind": "parity",
+      "purpose": "An intact three-block file (bzip2 -1 on 40000 lines) splits into rec00001s.bz2 .. rec00003s.bz2 with the reference's progress text; the files are byte-identical to the reference's and decode back to the input in order.",
+      "requires": [
+        "bzip2recover",
+        "bzip2",
+        "seq",
+        "cmp"
+      ],
+      "script": "/usr/bin/seq 1 40000 > s\n/usr/bin/bzip2 -1 -k s\nbzip2recover s.bz2 2> err\ncat err\n/usr/bin/bzip2 -dc rec0000*s.bz2 | /usr/bin/cmp - s\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "single-block",
+      "kind": "parity",
+      "purpose": "A one-block file gives one rec file whose stream CRC is the block's CRC, so bzip2 -t accepts it.",
+      "requires": [
+        "bzip2recover",
+        "bzip2"
+      ],
+      "script": "printf 'alpha\\nbeta\\ngamma\\n' > p\n/usr/bin/bzip2 -k p\nbzip2recover p.bz2 2> err\ncat err\n/usr/bin/bzip2 -t rec00001p.bz2\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "corrupt-middle-block",
+      "kind": "parity",
+      "purpose": "A byte flipped inside block 2 leaves the block boundaries findable: all three blocks are written, blocks 1 and 3 decode and block 2 fails its CRC check.",
+      "requires": [
+        "bzip2recover",
+        "bzip2",
+        "seq",
+        "dd"
+      ],
+      "script": "/usr/bin/seq 1 40000 > s\n/usr/bin/bzip2 -1 s\nprintf 'Z' | /usr/bin/dd of=s.bz2 bs=1 seek=30000 conv=notrunc 2>/dev/null\nbzip2recover s.bz2 2> err\ncat err\n/usr/bin/bzip2 -t rec00001s.bz2 rec00003s.bz2\nst=0; /usr/bin/bzip2 -t rec00002s.bz2 2>/dev/null || st=$?; echo block2=$st\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "truncated-file",
+      "kind": "parity",
+      "purpose": "A file cut inside its last block reports that block as incomplete and recovers the complete ones before it.",
+      "requires": [
+        "bzip2recover",
+        "bzip2",
+        "seq",
+        "head"
+      ],
+      "script": "/usr/bin/seq 1 40000 > s\n/usr/bin/bzip2 -1 s\n/usr/bin/head -c 200000 s.bz2 > cut.bz2\nrm s.bz2\nbzip2recover cut.bz2 2> err\ncat err\n/usr/bin/bzip2 -t rec00001cut.bz2\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "no-blocks",
+      "kind": "parity",
+      "purpose": "A file with no block markers: the 'sorry' message and status 1, nothing written.",
+      "requires": [
+        "bzip2recover"
+      ],
+      "script": "printf 'plain text, not bzip2\\n' > junk\ns=0; bzip2recover junk 2> err || s=$?\ncat err\necho $s\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "name-without-bz2-and-subdir",
+      "kind": "parity",
+      "purpose": "Output names keep the input's directory and add .bz2 when the name lacks it.",
+      "requires": [
+        "bzip2recover",
+        "bzip2"
+      ],
+      "script": "mkdir d\nprintf 'data\\n' | /usr/bin/bzip2 > d/blob\nbzip2recover d/blob 2> err\ncat err\nls d\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "usage-and-missing",
+      "kind": "parity",
+      "purpose": "No operand or two operands print the usage with status 1; an unreadable file is 'can't read' with status 1.",
+      "requires": [
+        "bzip2recover"
+      ],
+      "script": "s=0; bzip2recover 2> err || s=$?; echo $s; cat err\ns=0; bzip2recover a b 2> err || s=$?; echo $s; cat err\ns=0; bzip2recover missing.bz2 2> err || s=$?; echo $s; cat err\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "existing-rec-file",
+      "kind": "parity",
+      "purpose": "An existing rec file is never overwritten: the run stops with 'can't write' and status 1, and the file keeps its contents.",
+      "requires": [
+        "bzip2recover",
+        "bzip2"
+      ],
+      "script": "printf 'data\\n' | /usr/bin/bzip2 > p.bz2\nprintf 'keep\\n' > rec00001p.bz2\ns=0; bzip2recover p.bz2 2> err || s=$?\necho $s\ncat err rec00001p.bz2\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

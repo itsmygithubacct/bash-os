@@ -59,8 +59,22 @@ else
 fi
 check 'release version in build manifests' python3 tests/build-version.py out/bash
 check 'host-smoke (default list)' bash tests/host-smoke.sh out/bash config/bash-loadables.list
+check 'file default magic database' bash tests/file-default-magic.sh out/bash
+check 'file MAGIC database' bash tests/file-magic-env.sh out/bash
+check 'file weak signatures on text' bash tests/file-weak-sigs.sh out/bash
+check 'bashproctitle shim command line (r76-a3-008)' bash tests/proctitle-check.sh out/bash
+check 'pipeline utility builtin command line (r78-a3-004)' bash tests/pipeline-utility-proctitle.sh out/bash
+check 'utility builtin environment in /proc (r79-a3-005)' bash tests/utility-environ.sh out/bash
+check 'exec -a NAME of a shim utility (r80-a3-008)' bash tests/exec-argv0-title.sh out/bash
 check 'builtin regressions' python3 tests/regressions.py out/bash
+check 'dash dot operands (r74-c2-002)' bash tests/dash-dot-args.sh out/bash
+check 'dash special built-in redirection exit (r76-a3-007)' bash tests/dash-special-redir.sh out/bash
+check 'dash signal report (r76-a3-002)' bash tests/dash-signal-report.sh out/bash
+check 'SIGQUIT as an exec leaves it (r76-a3-006)' bash tests/exec-sigquit.sh out/bash
+check 'blkid low-level probe on image files' python3 tests/blkid-probe.py out/bash
 check 'GNU command compatibility and archive interoperability' python3 tests/gnu-command-compat.py out/bash
+check 'tar incremental dumps round-trip with GNU tar' python3 tests/tar-incremental-gnu.py out/bash
+check 'ramdisk mounts in a private user namespace' python3 tests/ramdisk-smoke.py out/bash
 check 'clear terminal bytes and shell output recovery' python3 tests/clear-check.py out/bash
 check 'clip contract' python3 tests/sol-clip-check.py out/bash
 check 'lpr list readdir error' python3 tests/sol-lpr-list-readdir.py out/bash
@@ -150,6 +164,10 @@ check 'dmesg split fixture' python3 tests/dmesg-fixture.py out/bash
 for name in pattern-fastpaths join-reuse pcre-streams sed-streams rev-streams core-fastpaths coreutils-fastpaths pack-cache index-cache xargs-spawn pager-interrupts install-truncate; do
   check "$name" python3 "tests/$name.py" out/bash
 done
+check 'less control-character display and tab stops' python3 tests/less-control-display.py out/bash
+check 'less LESS prompts, interrupts, ESC-F and v' python3 tests/less-env-keys.py out/bash
+check 'less search start, paging, -z window, ESC keys, tab stops and sideways scrolling' python3 tests/less-search-paging.py out/bash
+check 'background FIFO redirection releases the exec handshake' bash tests/async-fifo-redirect.sh out/bash
 check 'git object store' python3 tests/git-odb.py out/bash
 check 'git untrusted objects and paths' python3 tests/git-integrity.py out/bash
 check 'git apply path preflight' python3 tests/git-apply-paths.py out/bash
@@ -158,6 +176,10 @@ check 'git packs across implementations' python3 tests/git-packs.py out/bash
 check 'git protocol across implementations' python3 tests/git-proto.py out/bash
 check 'git over http' python3 tests/git-http.py out/bash
 check 'git over ssh' python3 tests/git-ssh.py out/bash
+check 'sshd session leads its own session and group (r77-a3-006)' bash tests/r77-a3-006.sh out/bash
+check 'logname from the sshd session record (r77-a3-012)' bash tests/r77-a3-012.sh out/bash
+check 'xz raw stream with an lzma1 chain (r78-a3-007)' bash tests/r78-a3-007.sh out/bash
+check 'lz4 --list frame table (r78-a3-008)' bash tests/r78-a3-008.sh out/bash
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'git parity against real git' python3 tests/git-parity.py out/bash
 check 'index fault shim' "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl -o "$scratch/index-faults.so"
@@ -179,7 +201,7 @@ if [[ "$(out/bash-pure -c 'type -t ls' 2>/dev/null)" != builtin ]]; then
 else
   echo 'FAIL pure build has ls'; fail=$((fail+1))
 fi
-for name in wc-tail-parity text-tools-parity util-linux-smoke system-smoke seq-parity sort-parity zstd-check hostid-check free-check timeout-check uptime-check truncate-check cp-check tail-check mv-check chmod-check du-check crypto-check ar-check diff-check split-check csplit-check col-check colrm-check column-check strings-check od-check hexdump-check tee-check join-check comm-check unexpand-check rev-check sort-check wc-check grep-parity cut-parity stat-parity repeat-input-check col-newline-check nproc-check; do
+for name in wc-tail-parity text-tools-parity util-linux-smoke system-smoke seq-parity sort-parity zstd-check hostid-check free-check timeout-check uptime-check truncate-check cp-check tail-check mv-check chmod-check du-check crypto-check ar-check diff-check split-check csplit-check col-check colrm-check column-check strings-check strings-wide od-check hexdump-check tee-check join-check comm-check unexpand-check rev-check sort-check wc-check grep-parity cut-parity stat-parity repeat-input-check col-newline-check nproc-check; do
   check "$name" bash "tests/$name.sh" out/bash
 done
 check 'expr hang guard' python3 tests/grok-expr-hang.py out/bash
@@ -546,6 +568,13 @@ check 'clip LONG_MAX index under sanitized probe' env CLIP_LOAD_ENV="$scratch/cl
     check 'grep parity under ASan+UBSan' env GREP_IMPL="$scratch/grep" bash tests/grep-parity.sh out/bash
   else
     echo 'FAIL grep harness compilation'; fail=$((fail+1))
+  fi
+  # The engine non-glibc builds use (musl has no REG_STARTEND).
+  if "$CC" -O1 -g -fsanitize=address,undefined -DBASHGREP_PORTABLE_REGEX "${INC[@]}" -Iloadables/common \
+      loadables/grep.c tests/grep-host.c -lpcre2-8 -o "$scratch/grep-portable"; then
+    check 'grep parity, portable regex, under ASan+UBSan' env GREP_IMPL="$scratch/grep-portable" bash tests/grep-parity.sh out/bash
+  else
+    echo 'FAIL portable grep harness compilation'; fail=$((fail+1))
   fi
 else
   echo "FAIL C harness prerequisites (need a built tree + $CC)"; fail=$((fail+1))

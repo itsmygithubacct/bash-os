@@ -15,10 +15,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "cron-access.h"
 
 static const char *
 bct_spool_root (void)
@@ -30,63 +32,8 @@ bct_spool_root (void)
 static const char *
 bct_user (void)
 {
-    const char *u = getenv ("USER");
-    if (u && *u)
-        return u;
     struct passwd *pw = getpwuid (getuid ());
-    return (pw && pw->pw_name) ? pw->pw_name : "root";
-}
-
-static char *
-bct_policy_trim (char *s)
-{
-    while (isspace ((unsigned char)*s))
-        s++;
-    char *e = s + strlen (s);
-    while (e > s && isspace ((unsigned char)e[-1]))
-        *--e = '\0';
-    return s;
-}
-
-static int
-bct_user_list_contains (const char *path, const char *user)
-{
-    FILE *f = fopen (path, "r");
-    if (!f)
-        return 0;
-    char line[256];
-    int found = 0;
-    while (fgets (line, sizeof line, f)) {
-        char *s = bct_policy_trim (line);
-        if (*s == '\0' || *s == '#')
-            continue;
-        if (!strcmp (s, user)) {
-            found = 1;
-            break;
-        }
-    }
-    fclose (f);
-    return found;
-}
-
-static int
-bct_user_allowed (const char *user)
-{
-    char path[PATH_MAX];
-    if (!user || !*user || strchr (user, '/') || strstr (user, ".."))
-        return 0;
-
-    if (snprintf (path, sizeof path, "%s/cron.allow", bct_spool_root ()) >= (int) sizeof path)
-        return 0;
-    if (access (path, F_OK) == 0)
-        return bct_user_list_contains (path, user);
-
-    if (snprintf (path, sizeof path, "%s/cron.deny", bct_spool_root ()) >= (int) sizeof path)
-        return 0;
-    if (access (path, F_OK) == 0)
-        return !bct_user_list_contains (path, user);
-
-    return 1;
+    return pw ? pw->pw_name : NULL;
 }
 
 static int
@@ -108,26 +55,6 @@ bct_mkdir_p (const char *path)
     if (mkdir (tmp, 0700) < 0 && errno != EEXIST)
         return -1;
     return 0;
-}
-
-static int
-bct_tabs_dir (char *buf, size_t buflen)
-{
-    if (snprintf (buf, buflen, "%s/tabs", bct_spool_root ()) >= (int) buflen)
-        return -1;
-    return bct_mkdir_p (buf);
-}
-
-static int
-bct_user_path (char *buf, size_t buflen)
-{
-    const char *u = bct_user ();
-    if (strchr (u, '/') || strstr (u, ".."))
-        return -1;
-    char dir[PATH_MAX];
-    if (bct_tabs_dir (dir, sizeof dir) < 0)
-        return -1;
-    return snprintf (buf, buflen, "%s/%s", dir, u) < (int) buflen ? 0 : -1;
 }
 
 static int
@@ -192,11 +119,12 @@ bct_copy_file (const char *src, const char *dst)
 }
 
 static int
-bct_cat (const char *path)
+bct_cat (const char *path, const char *user)
 {
     FILE *f = fopen (path, "r");
     if (!f) {
-        builtin_error ("no crontab for %s", bct_user ());
+        if (errno == ENOENT) fprintf (stderr, "no crontab for %s\n", user);
+        else builtin_error ("%s: %s", path, strerror (errno));
         return EXECUTION_FAILURE;
     }
     int bad = bct_copy_stream (f, stdout) < 0;
@@ -204,6 +132,28 @@ bct_cat (const char *path)
     if (fflush (stdout) == EOF || ferror (stdout)) bad = 1;
     if (bad) clearerr (stdout);
     return bad ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
+
+static int bct_validate (const char *, const char *);
+
+static int
+bct_unchanged (const char *path, const char *edited)
+{
+    FILE *a = fopen (path, "r");
+    if (!a && errno != ENOENT) return 0;
+    FILE *b = fopen (edited, "r");
+    int same = 0;
+    if (b) {
+        int x, y;
+        do {
+            x = a ? getc (a) : EOF;
+            y = getc (b);
+        } while (x == y && x != EOF);
+        same = x == y && (!a || !ferror (a)) && !ferror (b);
+        fclose (b);
+    }
+    if (a) fclose (a);
+    return same;
 }
 
 static int
@@ -260,7 +210,9 @@ bct_edit (const char *path)
     }
     if (pid == 0) {
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        execlp (ed, ed, tmp, (char *) NULL);
+        char *command = NULL;
+        if (asprintf (&command, "%s \"$1\"", ed) >= 0)
+            execl ("/bin/sh", "sh", "-c", command, "crontab-editor", tmp, (char *) NULL);
         _exit (127);
     }
     int st;
@@ -288,18 +240,260 @@ bct_edit (const char *path)
         builtin_error ("editor did not leave a readable regular crontab");
         return EXECUTION_FAILURE;
     }
-    if (rename (tmp, path) < 0) {
+    if (bct_unchanged (path, tmp)) {
+        unlink (tmp);
+        fputs ("crontab: no changes made to crontab\n", stderr);
+        return EXECUTION_SUCCESS;
+    }
+    if (bct_validate (tmp, tmp) < 0 || rename (tmp, path) < 0) {
         unlink (tmp);
         return EXECUTION_FAILURE;
     }
+    fputs ("crontab: installing new crontab\n", stderr);
     return EXECUTION_SUCCESS;
+}
+
+
+/* Syntax check as Debian's crontab makes before it installs a tab: each
+   line is blank, a comment, NAME=VALUE, an @keyword entry or five time
+   fields then a command (x6-016). Returns 0, or prints Debian's
+   "NAME":N: bad FIELD diagnostic and returns -1.
+   Debian's counter moves when a newline is read. A value that fails
+   before that newline is one behind the line just read, so the first
+   line is 0. A token that runs into the newline is reported on the
+   line itself, which keeps a lone "bad" on line 1.
+   A schedule with no command is valid: "* * * * *" and a bare
+   "@daily", "@weekly", or "@reboot" all check successfully.
+   Debian reads each element as a number, name, star, or range, and
+   then skips non-blank text glued to that element, including '#',
+   up to the next blank. "* * * * *#x" is five fields and an empty
+   command. "*# * * * * true" is still five fields. "@daily#" stays a
+   bad time specifier, because '#' is part of that keyword.
+   A step larger than (last - first) is still valid. Debian warns
+   "Warning: Step size N higher than possible maximum of M", with M
+   equal to last-first, or 1 when the range runs backwards. A step of
+   0 stays an error and does not warn. */
+static int
+bct_reported_line (int lineno, int at_eol)
+{
+    return at_eol ? lineno : lineno - 1;
+}
+static const char *const bct_months[] = { "jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec", NULL };
+static const char *const bct_days[] = { "sun","mon","tue","wed","thu","fri","sat", NULL };
+
+/* Read one number or symbolic name the way Debian's get_number does:
+   the whole alphanumeric run is one token. Digits are a number. A token
+   with a letter matches a name only when the whole token is that name,
+   so "monday" is not "mon" and "7mon" is not 7. *pp stops on the first
+   character that is not part of the token. */
+static int
+bct_number (char **pp, int lo, const char *const *names, int *out)
+{
+    char *p = *pp;
+    if (!isalnum ((unsigned char) *p))
+        return -1;
+    char *start = p;
+    int digits = 1, over = 0;
+    long v = 0;
+    while (isalnum ((unsigned char) *p)) {
+        if (!isdigit ((unsigned char) *p))
+            digits = 0;
+        else if (!over) {
+            if (v > (LONG_MAX - 9) / 10)
+                over = 1;
+            else
+                v = v * 10 + (*p - '0');
+        }
+        p++;
+    }
+    *pp = p;
+    if (!digits) {
+        size_t n = (size_t) (p - start);
+        if (names)
+            for (int i = 0; names[i]; i++)
+                if (strlen (names[i]) == n && !strncasecmp (start, names[i], n)) {
+                    *out = i + lo;
+                    return 0;
+                }
+        return -1;
+    }
+    if (over || v > INT_MAX)
+        return -1;
+    *out = (int) v;
+    return 0;
+}
+
+static int
+bct_fail_at (char **pp, char *p, int *at_eol)
+{
+    *pp = p;
+    *at_eol = (*p == '\0' || *p == '\n');
+    return -1;
+}
+
+/* One list element: '*', N, or N-M, optionally /step. A slash on a bare
+   number is an error. A step of 0 is an error. Endpoints are checked
+   after the step so a newline after the step counts on that line.
+   A step above (num2 - num1) warns and is still accepted. *pp is left
+   on the character after the element. */
+static int
+bct_element (char **pp, int lo, int hi, const char *const *names, int *at_eol)
+{
+    char *p = *pp;
+    int num1 = lo, num2 = hi, step = 1;
+    int starred = 0, ranged = 0;
+
+    if (*p == '*') {
+        starred = 1;
+        p++;
+    } else {
+        if (bct_number (&p, lo, names, &num1) < 0)
+            return bct_fail_at (pp, p, at_eol);
+        if (*p == '-') {
+            ranged = 1;
+            p++;
+            if (bct_number (&p, lo, names, &num2) < 0)
+                return bct_fail_at (pp, p, at_eol);
+        } else
+            num2 = num1;
+    }
+    if (*p == '/') {
+        if (!starred && !ranged)
+            return bct_fail_at (pp, p, at_eol);
+        p++;
+        if (bct_number (&p, 0, NULL, &step) < 0 || step <= 0)
+            return bct_fail_at (pp, p, at_eol);
+    }
+    if (num1 < lo || num1 > hi || num2 < lo || num2 > hi)
+        return bct_fail_at (pp, p, at_eol);
+    if (step > 1) {
+        int span = num2 - num1;
+        if (step > span) {
+            int maximum = span > 0 ? span : 1;
+            fprintf (stderr,
+                     "Warning: Step size %i higher than possible maximum of %i\n",
+                     step, maximum);
+        }
+    }
+    *pp = p;
+    return 0;
+}
+
+/* A field is a comma-separated list of elements. Non-blank text glued
+   on after the list, including '#', is ignored through the next blank. */
+static int
+bct_field_span (char **pp, int lo, int hi, const char *const *names, int *at_eol)
+{
+    char *p = *pp;
+    for (;;) {
+        if (bct_element (&p, lo, hi, names, at_eol) < 0) {
+            *pp = p;
+            return -1;
+        }
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        while (*p && *p != '\n' && *p != ' ' && *p != '\t')
+            p++;
+        *pp = p;
+        return 0;
+    }
+}
+
+static int
+bct_validate (const char *path, const char *label)
+{
+    FILE *f = strcmp (path, "-") ? fopen (path, "r") : NULL;
+    if (strcmp (path, "-") && !f) {
+        builtin_error ("open %s: %s", path, strerror (errno));
+        return -1;
+    }
+    FILE *in = f ? f : stdin;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t len;
+    int lineno = 0, bad = 0;
+    static const char *const what[] = { "minute", "hour", "day-of-month", "month", "day-of-week" };
+    static const int lo[] = { 0, 0, 1, 1, 0 }, hi[] = { 59, 23, 31, 12, 7 };
+    while (!bad && (len = getline (&line, &cap, in)) >= 0) {
+        if (len && line[len - 1] != '\n') {
+            fputs ("new crontab file is missing newline before EOF, can't install.\n", stderr);
+            bad = 1;
+            break;
+        }
+        lineno++;
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p || *p == '\n' || *p == '#') continue;
+        const char *err = NULL;
+        int at_eol = 0;
+        if (*p == '@') {
+            static const char *const kw[] = { "reboot","yearly","annually","monthly","weekly","daily","midnight","hourly", NULL };
+            size_t n = strcspn (p + 1, " \t\n");
+            int ok = 0;
+            char endc = p[1 + n];
+            for (int i = 0; kw[i]; i++)
+                if (strlen (kw[i]) == n && !strncmp (p + 1, kw[i], n)) ok = 1;
+            if (!ok) {
+                err = "time specifier";
+                at_eol = (endc == '\0' || endc == '\n');
+            }
+            p += 1 + n;
+        } else if (!isdigit ((unsigned char) *p) && *p != '*' && strchr (p, '=')) {
+            continue;
+        } else {
+            for (int i = 0; i < 5 && !err; i++) {
+                while (*p == ' ' || *p == '\t') p++;
+                if (bct_field_span (&p, lo[i], hi[i],
+                                    i == 3 ? bct_months : i == 4 ? bct_days : NULL,
+                                    &at_eol) < 0)
+                    err = what[i];
+            }
+        }
+        p += strspn (p, " \t");
+        /* The sixth field is the command. Debian rejects a command that
+           starts with '*', so "* * * * * * true" is a bad command. The
+           star is the error, before the newline is counted. A missing
+           command is not an error: the line may end after the schedule. */
+        if (!err && *p == '*') {
+            err = "command";
+            at_eol = 0;
+        }
+        if (err) {
+            fprintf (stderr, "\"%s\":%d: bad %s\n", label, bct_reported_line (lineno, at_eol), err);
+            fputs ("errors in crontab file, can't install.\n", stderr);
+            bad = 1;
+        }
+    }
+    free (line);
+    if (f) fclose (f);
+    return bad ? -1 : 0;
+}
+
+/* Read standard input (crontab -) into a private temporary file so it can
+   be checked and then installed (x6-017). */
+static int
+bct_stdin_copy (char *tmp, size_t size)
+{
+    const char *dir = getenv ("TMPDIR");
+    if (snprintf (tmp, size, "%s/crontab.XXXXXX", dir && *dir ? dir : "/tmp") >= (int) size)
+        return -1;
+    int fd = mkstemp (tmp);
+    if (fd < 0) return -1;
+    FILE *out = fdopen (fd, "w");
+    if (!out) { close (fd); unlink (tmp); return -1; }
+    int bad = bct_copy_stream (stdin, out) < 0;
+    if (fclose (out) != 0) bad = 1;
+    if (bad) { unlink (tmp); return -1; }
+    return 0;
 }
 
 int
 crontab_builtin (WORD_LIST *list)
 {
     char path[PATH_MAX];
-    const char *user = bct_user ();
+    const char *user = NULL;
     if (!list) {
         builtin_error ("usage: crontab FILE | -l | -e | -r");
         return EXECUTION_FAILURE;
@@ -312,40 +506,108 @@ crontab_builtin (WORD_LIST *list)
             puts (*dp);
         return EXECUTION_SUCCESS;
     }
-    if (list->next) {
-        builtin_error ("unexpected extra argument");
-        return EXECUTION_FAILURE;
+    int dry_run = 0, interactive = 0;
+    arg = NULL;
+    for (; list; list = list->next) {
+        const char *word = list->word->word;
+        if (!strcmp (word, "-u")) {
+            if (!(list = list->next)) { builtin_error ("-u needs a user"); return EXECUTION_FAILURE; }
+            struct passwd *pw = getpwnam (list->word->word);
+            if (!pw || (getuid () && pw->pw_uid != getuid ())) {
+                builtin_error ("must be privileged to use -u for another user");
+                return EXECUTION_FAILURE;
+            }
+            user = list->word->word;
+        } else if (!strcmp (word, "-i")) interactive = 1;
+        else if (!strcmp (word, "-n")) dry_run = 1;
+        else if (!arg) arg = word;
+        else { builtin_error ("unexpected extra argument"); return EXECUTION_FAILURE; }
     }
-    if (arg[0] == '-' && strcmp (arg, "-l") && strcmp (arg, "-r") && strcmp (arg, "-e")) {
+    if (!arg) { builtin_error ("missing operation or file"); return EXECUTION_FAILURE; }
+    if (arg[0] == '-' && arg[1] && strcmp (arg, "-l") && strcmp (arg, "-r") && strcmp (arg, "-e")) {
         builtin_error ("unknown option: %s", arg);
         return EXECUTION_FAILURE;
     }
-    if (!bct_user_allowed (user)) {
-        builtin_error ("user %s is not allowed to use crontab", user);
+    if (dry_run && arg[0] == '-' && arg[1]) {
+        builtin_error ("-n requires a file or standard input");
         return EXECUTION_FAILURE;
     }
-    if (bct_user_path (path, sizeof path) < 0) {
+    const char *caller = bct_user ();
+    if (!caller) {
+        builtin_error ("cannot determine current user");
+        return EXECUTION_FAILURE;
+    }
+    if (!cron_access ("cron", caller, 1)) {
+        fprintf (stderr, "You (%s) are not allowed to use this program (crontab)\n"
+                         "See crontab(1) for more information\n", caller);
+        return EXECUTION_FAILURE;
+    }
+    if (!user) user = caller;
+    char dir[PATH_MAX];
+    if (strchr (user, '/') || strstr (user, "..") ||
+        snprintf (dir, sizeof dir, "%s/tabs", bct_spool_root ()) >= (int) sizeof dir ||
+        snprintf (path, sizeof path, "%s/%s", dir, user) >= (int) sizeof path) {
         builtin_error ("invalid crontab path");
         return EXECUTION_FAILURE;
     }
     if (!strcmp (arg, "-l"))
-        return bct_cat (path);
+        return bct_cat (path, user);
     if (!strcmp (arg, "-r")) {
-        if (unlink (path) < 0 && errno != ENOENT) {
-            builtin_error ("remove crontab: %s", strerror (errno));
+        if (interactive && access (path, F_OK) == 0) {
+            fprintf (stderr, "Remove %s's crontab? (y/N) ", user);
+            char reply[64];
+            if (!fgets (reply, sizeof reply, stdin) || tolower ((unsigned char)reply[0]) != 'y')
+                return EXECUTION_SUCCESS;
+        }
+        if (unlink (path) == 0) return EXECUTION_SUCCESS;
+        if (errno == ENOENT) fprintf (stderr, "no crontab for %s\n", user);
+        else builtin_error ("remove crontab: %s", strerror (errno));
+        return EXECUTION_FAILURE;
+    }
+    /* A directory, device, or fifo is not a table. Say so with no program
+       prefix, and do not open a fifo (that would block). A missing path
+       still falls through to open. */
+    if (strcmp (arg, "-") && strcmp (arg, "-e")) {
+        struct stat stbuf;
+        if (stat (arg, &stbuf) == 0 && !S_ISREG (stbuf.st_mode)) {
+            fprintf (stderr, "%s: Not a regular file.\n", arg);
             return EXECUTION_FAILURE;
         }
-        return EXECUTION_SUCCESS;
+    }
+    if (!dry_run && bct_mkdir_p (dir) < 0) {
+        builtin_error ("create crontab directory: %s", strerror (errno));
+        return EXECUTION_FAILURE;
     }
     if (!strcmp (arg, "-e"))
         return bct_edit (path);
-    return bct_copy_file (arg, path);
+    char tmp[PATH_MAX];
+    const char *src = arg;
+    if (!strcmp (arg, "-")) {
+        if (bct_stdin_copy (tmp, sizeof tmp) < 0) {
+            builtin_error ("read standard input: %s", strerror (errno));
+            return EXECUTION_FAILURE;
+        }
+        src = tmp;
+    }
+    int rc;
+    if (bct_validate (src, arg) < 0)
+        rc = EXECUTION_FAILURE;
+    else if (dry_run) {
+        fputs ("The syntax of the crontab file was successfully checked.\n", stderr);
+        rc = EXECUTION_SUCCESS;
+    } else
+        rc = bct_copy_file (src, path);
+    if (src == tmp)
+        unlink (tmp);
+    return rc;
 }
 
 char *crontab_doc[] = {
     "Install, list, edit, or remove a user crontab.",
     "",
     "    crontab FILE",
+    "    crontab -         (read the tab from standard input)",
+    "    crontab -n FILE   (check FILE, or -, and install nothing)",
     "    crontab -l",
     "    crontab -e",
     "    crontab -r",
@@ -359,6 +621,6 @@ struct builtin crontab_struct = {
     crontab_builtin,
     BUILTIN_ENABLED,
     crontab_doc,
-    "crontab FILE | -l | -e | -r",
+    "crontab [-n] FILE|- | -l | -e | -r",
     0
 };

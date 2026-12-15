@@ -104,6 +104,8 @@
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <grp.h>
+#include <unistd.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 
@@ -824,8 +826,39 @@ bn_spawn_cmd (WORD_LIST *args)
     int nnp = 0;
     int prop = 0;               /* mount-propagation flag (MS_PRIVATE/SLAVE/SHARED), 0 = unchanged */
     const char *apparmor_profile = NULL;
+    /* util-linux unshare --mount-proc, --root, --wd, --setuid, --setgid
+       and --kill-child, applied in the child before exec. */
+    const char *proc_dir = NULL, *root_dir = NULL, *work_dir = NULL;
+    long set_uid = -1, set_gid = -1, death_sig = 0;
+    const char *prog = "unshare";
     while (args) {
         const char *w = args->word->word;
+        if (!strcmp (w, "--prog") && args->next) {
+            prog = args->next->word->word;
+            args = args->next->next;
+            continue;
+        }
+        if ((!strcmp (w, "--mount-proc") || !strcmp (w, "--root") || !strcmp (w, "--wd")
+             || !strcmp (w, "--setuid") || !strcmp (w, "--setgid") || !strcmp (w, "--pdeathsig"))
+            && args->next) {
+            const char *v = args->next->word->word;
+            if (w[2] == 'm') proc_dir = v;
+            else if (w[2] == 'r') root_dir = v;
+            else if (w[2] == 'w') work_dir = v;
+            else {
+                char *end;
+                long n = strtol (v, &end, 10);
+                if (end == v || *end || n < 0) {
+                    builtin_error ("spawn: %s: bad number %s", w, v);
+                    return EX_USAGE;
+                }
+                if (w[2] == 'p') death_sig = n;
+                else if (w[5] == 'u') set_uid = n;
+                else set_gid = n;
+            }
+            args = args->next->next;
+            continue;
+        }
         if (!strcmp (w, "lsm")) {
             if (!args->next) {
                 builtin_error ("spawn: lsm needs PROFILE");
@@ -916,7 +949,9 @@ bn_spawn_cmd (WORD_LIST *args)
     /* Raw clone() syscall: flags | SIGCHLD gives fork-like semantics
        (parent receives SIGCHLD on child exit). The child returns 0;
        parent gets the child PID. */
-    pid_t pid = (pid_t) syscall (SYS_clone, (long) (flags | SIGCHLD),
+    /* CLONE_NEWTIME shares its bit with clone()'s exit-signal byte, so a
+       time namespace is made with unshare() in the child below. */
+    pid_t pid = (pid_t) syscall (SYS_clone, (long) ((flags & ~CLONE_NEWTIME) | SIGCHLD),
                                  (void *) NULL, (void *) NULL,
                                  (void *) NULL, 0L);
     if (pid < 0) {
@@ -927,6 +962,31 @@ bn_spawn_cmd (WORD_LIST *args)
         return EXECUTION_FAILURE;
     }
     if (pid == 0) {
+        /* A new time namespace applies to the children of the caller:
+           the command runs in a second child, and this one passes on its
+           status. */
+        if (flags & CLONE_NEWTIME) {
+            if (unshare (CLONE_NEWTIME) != 0) {
+                fprintf (stderr, "ns spawn: unshare time: %s\n", strerror (errno));
+                _exit (127);
+            }
+            pid_t inner = fork ();
+            if (inner < 0) {
+                fprintf (stderr, "ns spawn: fork: %s\n", strerror (errno));
+                _exit (127);
+            }
+            if (inner > 0) {
+                int st = 0;
+                while (waitpid (inner, &st, 0) < 0 && errno == EINTR)
+                    ;
+                if (WIFSIGNALED (st)) {
+                    signal (WTERMSIG (st), SIG_DFL);
+                    sigprocmask (SIG_SETMASK, &old_set, NULL);
+                    kill (getpid (), WTERMSIG (st));
+                }
+                _exit (WIFEXITED (st) ? WEXITSTATUS (st) : 1);
+            }
+        }
         sigprocmask (SIG_SETMASK, &old_set, NULL);
         /* Child: optionally set mount propagation on the new mount
            namespace root (util-linux `unshare --propagation MODE`
@@ -939,6 +999,33 @@ bn_spawn_cmd (WORD_LIST *args)
                          strerror (errno));
                 _exit (127);
             }
+        }
+        if (death_sig > 0)
+            prctl (PR_SET_PDEATHSIG, (unsigned long) death_sig);
+        if (proc_dir && (mount ("none", proc_dir, NULL, MS_PRIVATE | MS_REC, NULL) != 0
+                         || mount ("proc", proc_dir, "proc", MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL) != 0)) {
+            fprintf (stderr, "%s: mount %s failed: %s\n", prog, proc_dir, strerror (errno));
+            _exit (1);
+        }
+        if (root_dir && (chroot (root_dir) != 0 || (!work_dir && chdir ("/") != 0))) {
+            fprintf (stderr, "%s: cannot change root directory to %s: %s\n", prog, root_dir, strerror (errno));
+            _exit (1);
+        }
+        if (work_dir && chdir (work_dir) != 0) {
+            fprintf (stderr, "%s: cannot chdir to '%s': %s\n", prog, work_dir, strerror (errno));
+            _exit (1);
+        }
+        if (set_gid >= 0 && setgroups (0, NULL) != 0) {
+            fprintf (stderr, "%s: setgroups failed: %s\n", prog, strerror (errno));
+            _exit (1);
+        }
+        if (set_gid >= 0 && setgid ((gid_t) set_gid) != 0) {
+            fprintf (stderr, "%s: setgid failed: %s\n", prog, strerror (errno));
+            _exit (1);
+        }
+        if (set_uid >= 0 && setuid ((uid_t) set_uid) != 0) {
+            fprintf (stderr, "%s: setuid failed: %s\n", prog, strerror (errno));
+            _exit (1);
         }
         /* Child: optionally raise PR_SET_NO_NEW_PRIVS, then exec. The
            prctl is irrevocable and inherited across exec, neutralizing

@@ -32,6 +32,8 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "gnu-quote.h"
+#include "longopt-normalize.h"
 
 static int
 btr_parse_escaped_char (const char **sp, unsigned char *out)
@@ -123,12 +125,19 @@ btr_check_repeats (const char *s, int set_number, int translating)
 
     while (*s) {
         if (btr_parse_repeat (s, &c, &count, &next)) {
-            if (set_number == 1) {
-                builtin_error ("tr: repeat constructs may not appear in string1");
+            /* GNU tr: a counted repeat [c*N] is allowed in either string;
+               the indefinite [c*] (or [c*0]) only once, in string2, and
+               only when translating. */
+            if (count == 0 && set_number == 1) {
+                builtin_error ("the [c*] repeat construct may not appear in string1");
                 return -1;
             }
-            if (count == 0 && (!translating || ++indefinite > 1)) {
-                builtin_error ("tr: string2 permits one indefinite repeat, only when translating");
+            if (count == 0 && !translating) {
+                builtin_error ("the [c*] construct may appear in string2 only when translating");
+                return -1;
+            }
+            if (count == 0 && ++indefinite > 1) {
+                builtin_error ("only one [c*] repeat construct may appear in string2");
                 return -1;
             }
             s = next;
@@ -137,6 +146,19 @@ btr_check_repeats (const char *s, int set_number, int translating)
         }
     }
     return 0;
+}
+
+/* GNU tr's error for a range X-Y with Y before X; each endpoint is shown
+   as itself when printable, else as a three-digit octal escape. */
+static void
+btr_range_error (unsigned char lo, unsigned char hi)
+{
+    char a[8], b[8];
+    if (lo >= 0x20 && lo < 0x7f) snprintf (a, sizeof a, "%c", lo);
+    else snprintf (a, sizeof a, "\\%03o", lo);
+    if (hi >= 0x20 && hi < 0x7f) snprintf (b, sizeof b, "%c", hi);
+    else snprintf (b, sizeof b, "\\%03o", hi);
+    builtin_error ("range-endpoints of '%s-%s' are in reverse collating sequence order", a, b);
 }
 
 /* Expand SET into a 256-byte slot array. Each slot[i] = 1 iff byte i is
@@ -229,8 +251,8 @@ btr_expand_set (const char *s, unsigned char in_set[256], size_t repeat_fill)
             unsigned char hi;
             if (btr_parse_escaped_char (&p, &hi)) {
                 s = p;
-                if (c <= hi) { for (int i = c; i <= hi; i++) in_set[i] = 1; }
-                else         { in_set[c] = 1; in_set[hi] = 1; }
+                if (c > hi) { btr_range_error (c, hi); return -1; }
+                for (int i = c; i <= hi; i++) in_set[i] = 1;
                 continue;
             }
         }
@@ -344,12 +366,8 @@ btr_expand_list (const char *s, unsigned char *out, size_t *n_out, size_t max,
             unsigned char hi;
             if (btr_parse_escaped_char (&p, &hi)) {
                 s = p;
-                if (c <= hi) {
-                    for (int i = c; i <= hi && n < max; i++) btr_list_byte (out, &n, (unsigned char) i);
-                } else {
-                    btr_list_byte (out, &n, c);
-                    if (n < max) btr_list_byte (out, &n, hi);
-                }
+                if (c > hi) { btr_range_error (c, hi); return -1; }
+                for (int i = c; i <= hi && n < max; i++) btr_list_byte (out, &n, (unsigned char) i);
                 continue;
             }
         }
@@ -359,15 +377,122 @@ btr_expand_list (const char *s, unsigned char *out, size_t *n_out, size_t max,
     return 0;
 }
 
+
+/* One pass over SET recording what GNU tr's set checks need: where each
+   [:upper:]/[:lower:] class starts in the expanded list, whether any other
+   class or an [=c=] appears, and whether the last element is a class.
+   A multi-character [=ab=] is GNU's error in either set. */
+typedef struct {
+    size_t case_pos[64];
+    int    case_n;
+    int    has_class, has_other_class, has_equiv, ends_with_class;
+} btr_scan_t;
+
+static int
+btr_scan (const char *s, size_t repeat_fill, btr_scan_t *sc)
+{
+    size_t pos = 0;
+    memset (sc, 0, sizeof *sc);
+    while (*s) {
+        const char *start = s, *next = NULL;
+        unsigned char c;
+        size_t count;
+        int is_class = 0, is_case = 0;
+        if (btr_parse_repeat (s, &c, &count, &next)) {
+            /* next is set */
+        } else if (*s == '[' && s[1] == ':' && strstr (s + 2, ":]")) {
+            const char *end = strstr (s + 2, ":]");
+            size_t nlen = (size_t) (end - (s + 2));
+            if (nlen > 0 && nlen <= 10) {
+                is_class = 1;
+                is_case = (nlen == 5 && (!strncmp (s + 2, "upper", 5) || !strncmp (s + 2, "lower", 5)));
+                next = end + 2;
+            }
+        } else if (*s == '[' && s[1] == '=' && strstr (s + 2, "=]") && strstr (s + 2, "=]") > s + 2) {
+            const char *end = strstr (s + 2, "=]");
+            const char *q = s + 2;
+            unsigned char ec;
+            int k = 0;
+            while (q < end && btr_parse_escaped_char (&q, &ec))
+                k++;
+            if (k != 1) {
+                builtin_error ("%.*s: equivalence class operand must be a single character",
+                               (int) (end - (s + 2)), s + 2);
+                return -1;
+            }
+            sc->has_equiv = 1;
+            next = end + 2;
+        }
+        if (!next) {
+            /* An ordinary byte, possibly the low end of a range. */
+            const char *q = s;
+            if (btr_parse_escaped_char (&q, &c) == 0)
+                break;
+            if (*q == '-' && q[1] && q[1] != ']') {
+                const char *r = q + 1;
+                unsigned char hi;
+                if (btr_parse_escaped_char (&r, &hi))
+                    q = r;
+            }
+            next = q;
+        }
+        char *tok = strndup (start, (size_t) (next - start));
+        size_t len = 0;
+        if (!tok || btr_expand_list (tok, NULL, &len, SIZE_MAX, repeat_fill) < 0) {
+            free (tok);
+            return -1;
+        }
+        free (tok);
+        if (is_class) {
+            sc->has_class = 1;
+            if (is_case) {
+                if (sc->case_n < 64)
+                    sc->case_pos[sc->case_n++] = pos;
+            } else
+                sc->has_other_class = 1;
+        }
+        sc->ends_with_class = is_class;
+        pos += len;
+        s = next;
+    }
+    return 0;
+}
+
+static int tr_run (WORD_LIST *list);
+
+/* GNU tr's long options; abbreviations and permuted operands are
+   normalized by lon_normalize before tr_run sees the list. */
+static const struct lon_option tr_longopts[] = {
+    { "complement",      LON_NONE, "-c" },
+    { "delete",          LON_NONE, "-d" },
+    { "squeeze-repeats", LON_NONE, "-s" },
+    { "truncate-set1",   LON_NONE, "-t" },
+    { "help",            LON_NONE, NULL },
+    { "version",         LON_NONE, NULL },
+    { NULL, 0, NULL }
+};
+
 int
 tr_builtin (WORD_LIST *list)
+{
+    WORD_LIST *args;
+    if (lon_normalize (list, tr_longopts, "", 0, &args) < 0)
+        return EXECUTION_FAILURE;
+    int rc = tr_run (args);
+    if (args) dispose_words (args);
+    return rc;
+}
+
+static int
+tr_run (WORD_LIST *list)
 {
     int dflag = 0, sflag = 0, cflag = 0, tflag = 0;
     /* Parse flags. */
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--truncate-set1")) { tflag = 1; list = list->next; continue; }
+        if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
+        if (!strcmp (w, "--version")) { puts ("tr (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS); }
         for (const char *p = w + 1; *p; p++) {
             switch (*p) {
                 case 'd': dflag = 1; break;
@@ -375,36 +500,66 @@ tr_builtin (WORD_LIST *list)
                 case 't': tflag = 1; break;
                 case 'c': case 'C': cflag = 1; break;
                 default:
-                    builtin_error ("unknown flag: -%c", *p);
-                    builtin_usage ();
+                    builtin_error ("invalid option -- '%c'", *p);
+                    lon_try_help ();
                     return EXECUTION_FAILURE;
             }
         }
         list = list->next;
     }
-    if (!list) { builtin_error ("usage: bashtr [-Ccdst] SET1 [SET2]"); return EXECUTION_FAILURE; }
+    /* GNU tr's operand-count diagnostics, each followed by the Try line. */
+    if (!list) {
+        builtin_error ("missing operand");
+        lon_try_help ();
+        return EXECUTION_FAILURE;
+    }
     const char *set1 = list->word->word;
     const char *set2 = (list->next) ? list->next->word->word : "";
-    if (list->next && list->next->next) {
-        builtin_error ("extra operand: %s", list->next->next->word->word);
-        builtin_usage ();
+    int max_ops = (dflag && !sflag) ? 1 : 2;
+    if (!dflag && !sflag && !list->next) {
+        char *q = bos_quote (set1);
+        builtin_error ("missing operand after %s", q ? q : set1);
+        free (q);
+        fprintf (stderr, "Two strings must be given when translating.\n");
+        lon_try_help ();
         return EXECUTION_FAILURE;
     }
-    /* POSIX: translate mode (no -d/-s) requires SET2. */
-    if (!dflag && !sflag && !set2[0]) {
-        builtin_error ("translate mode requires SET2; use -d/-s for single-set ops");
+    if ((max_ops == 1 && list->next) || (list->next && list->next->next)) {
+        const char *extra = max_ops == 1 ? set2 : list->next->next->word->word;
+        char *q = bos_quote (extra);
+        builtin_error ("extra operand %s", q ? q : extra);
+        free (q);
+        if (max_ops == 1)
+            fprintf (stderr, "Only one string may be given when deleting without squeezing repeats.\n");
+        lon_try_help ();
         return EXECUTION_FAILURE;
     }
-    /* GNU parity: deleting without squeezing takes only one string. */
-    if (dflag && !sflag && set2[0]) {
-        builtin_error ("extra operand '%s' (only one string may be given "
-                       "when deleting without squeezing repeats)", set2);
-        return EXECUTION_FAILURE;
-    }
-    int translate_mode = (!dflag && set2[0]);
+    /* Two strings without -d translate (with -s too); an empty string2
+       there is GNU's error unless -t truncates set1 to nothing or set1 is
+       empty itself. */
+    int translate_mode = (!dflag && list->next);
     if (btr_check_repeats (set1, 1, translate_mode) < 0 ||
         btr_check_repeats (set2, 2, translate_mode) < 0)
         return EXECUTION_FAILURE;
+    btr_scan_t sc1, sc2;
+    if (btr_scan (set1, 0, &sc1) < 0 || btr_scan (set2, 0, &sc2) < 0)
+        return EXECUTION_FAILURE;
+    if (translate_mode && sc2.has_equiv) {
+        builtin_error ("[=c=] expressions may not appear in string2 when translating");
+        return EXECUTION_FAILURE;
+    }
+    if (translate_mode && sc2.has_other_class) {
+        builtin_error ("when translating, the only character classes that may appear in\n"
+                       "string2 are 'upper' and 'lower'");
+        return EXECUTION_FAILURE;
+    }
+    if (translate_mode && !set2[0]) {
+        if (!tflag && (set1[0] || cflag)) {
+            builtin_error ("when not truncating set1, string2 must be non-empty");
+            return EXECUTION_FAILURE;
+        }
+        translate_mode = 0;
+    }
 
     /* Build set membership for SET1 (with -c complement applied). */
     unsigned char in1[256], in2_set[256];
@@ -448,9 +603,40 @@ tr_builtin (WORD_LIST *list)
             free (l1); free (l2);
             return EXECUTION_FAILURE;
         }
-        if (n1 && n2 == 0) {
+        /* GNU tr's checks on how string2 lines up with string1 (G221). */
+        {
+            btr_scan_t s2f;
+            const char *why = NULL;
+            if (btr_scan (set2, repeat_fill, &s2f) < 0) {
+                free (l1); free (l2);
+                return EXECUTION_FAILURE;
+            }
+            if (!cflag)
+                for (int k = 0; k < s2f.case_n && !why; k++) {
+                    int ok = 0;
+                    for (int m = 0; m < sc1.case_n; m++)
+                        if (sc1.case_pos[m] == s2f.case_pos[k]) ok = 1;
+                    if (!ok)
+                        why = "misaligned [:upper:] and/or [:lower:] construct";
+                }
+            if (!why && n1 > n2 && n2 && !tflag && s2f.ends_with_class)
+                why = "when translating with string1 longer than string2,\n"
+                      "the latter string must not end with a character class";
+            if (!why && cflag && sc1.has_class && n2) {
+                for (size_t k = 1; k < n1 && !why; k++)
+                    if (l2[k < n2 ? k : n2 - 1] != l2[0])
+                        why = "when translating with complemented character classes,\n"
+                              "string2 must map all characters in the domain to one";
+            }
+            if (why) {
+                free (l1); free (l2);
+                builtin_error ("%s", why);
+                return EXECUTION_FAILURE;
+            }
+        }
+        if (n1 && n2 == 0 && !tflag) {
             free (l1); free (l2);
-            builtin_error ("tr: SET2 empty for translate mode");
+            builtin_error ("when not truncating set1, string2 must be non-empty");
             return EXECUTION_FAILURE;
         }
         size_t nmap = tflag && n2 < n1 ? n2 : n1;
@@ -483,7 +669,7 @@ tr_builtin (WORD_LIST *list)
             last_emit = c;
             if (op == sizeof outbuf) {
                 if (write (STDOUT_FILENO, outbuf, op) < 0) {
-                    builtin_error ("write: %s", strerror (errno));
+                    builtin_error ("write error: %s", strerror (errno));
                     return EXECUTION_FAILURE;
                 }
                 op = 0;
@@ -491,7 +677,7 @@ tr_builtin (WORD_LIST *list)
         }
         if (op > 0) {
             if (write (STDOUT_FILENO, outbuf, op) < 0) {
-                builtin_error ("write: %s", strerror (errno));
+                builtin_error ("write error: %s", strerror (errno));
                 return EXECUTION_FAILURE;
             }
         }
@@ -510,10 +696,16 @@ char *tr_doc[] = {
     "    bashtr -c/-C ...          complement: act on chars NOT in SET",
     "    bashtr -t SET1 SET2       truncate SET1 to length of SET2 first",
     "",
+    "Long options: --complement (-c), --delete (-d), --squeeze-repeats (-s),",
+    "--truncate-set1 (-t); any unambiguous prefix is accepted. As in GNU tr,",
+    "options end at the first SET.",
+    "",
     "Char-set syntax: literal bytes, ranges `a-z`, escape sequences",
     "`\\n \\t \\r \\\\ \\NNN` (octal), POSIX classes `[:alpha:]` etc.,",
     "equivalence classes `[=c=]`, and `[c*]`/`[c*N]` repeats in SET2",
-    "(N is octal if it begins with 0).",
+    "(N is octal if it begins with 0; `[c*N]` may appear in SET1 too).",
+    "A reversed range such as `c-a` is an error, as is an empty SET2 when",
+    "translating without -t.",
     "",
     "Examples:",
     "    echo Hello | bashtr A-Z a-z      # 'hello'",

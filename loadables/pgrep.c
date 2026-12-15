@@ -52,6 +52,7 @@
 #include <ctype.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <pwd.h>
 #include <grp.h>
 #include <limits.h>
@@ -59,6 +60,16 @@
 #include <langinfo.h>
 
 #include "loadables.h"
+#include "shim-prog-name.h"
+
+/* Set by the shell (patches/builtin-sole-child.patch) in the child it forks
+   for one simple command: a pipeline element or `CMD &'. Weak, so a build
+   without that patch still links. */
+extern sh_builtin_func_t *bashos_sole_builtin;
+extern int bashos_sole_depth;
+extern int executing_builtin;
+#pragma weak bashos_sole_builtin
+#pragma weak bashos_sole_depth
 
 /* Backend dispatch flag — bashpkill.c / bashkillall.c set this via bp_dispatch. */
 #define BP_MODE_GREP    0
@@ -213,7 +224,9 @@ bp_read_cmdline (int pid, char **out, size_t *cap, int normalize_newlines)
         n += got;
     }
     close (fd);
-    if (n && (*out)[n - 1] == '\0') n--;
+    /* All trailing NULs go, as in procps: a process that shortened its
+       own command line leaves its argument area padded with them. */
+    while (n && (*out)[n - 1] == '\0') n--;
     for (size_t i = 0; i < n; i++)
         if ((*out)[i] == '\0' || (normalize_newlines && (*out)[i] == '\n')) (*out)[i] = ' ';
     (*out)[n] = '\0';
@@ -652,6 +665,271 @@ bp_signal_pid (int pid, int sig)
     return 0;
 }
 
+/* procps 4.0.4 selection and action options beyond the selector lists
+   (G163): -F/--pidfile, -L/--logpidfile, -r/--runstates,
+   -A/--ignore-ancestors, -w/--lightweight, --ns/--nslist, --cgroup,
+   -H/--require-handler, pkill -e/--echo and -q/--queue. Reset by every
+   dispatch. */
+#define BP_NS_KINDS 6
+static const char *bp_ns_names[BP_NS_KINDS] = { "ipc", "mnt", "net", "pid", "user", "uts" };
+static struct {
+    int active;
+    int pidfile_set, pidfile_pid, need_lock;
+    const char *pidfile;
+    const char *runstates;
+    int ignore_ancestors;
+    pid_t *ancestors; int nancestors;
+    int lightweight;
+    int ns_set; char ns_links[BP_NS_KINDS][64]; int ns_mask;
+    const char *cgroups;
+    int require_handler;
+    int echo;
+    int queue_set; int queue_value;
+    int icase;
+    const char *terminals;
+    long older;                      /* -O SECS; -1 unset */
+} bp_x;
+
+static void
+bp_extra_reset (void)
+{
+    free (bp_x.ancestors);
+    memset (&bp_x, 0, sizeof bp_x);
+    bp_x.older = -1;
+}
+
+/* Fields 7 (tty_nr) and 22 (starttime, ticks) of /proc/PID/stat. */
+static int
+bp_read_tty_start (int pid, unsigned long *tty, unsigned long long *start)
+{
+    char path[BP_PATH_MAX], buf[1024], *rp, *tok, *save = NULL;
+    int field = 3;
+    bp_proc_pid_path (path, sizeof path, pid, "stat");
+    if (bp_read_file (path, buf, sizeof buf, 0) < 0) return -1;
+    rp = strrchr (buf, ')');
+    if (!rp) return -1;
+    for (tok = strtok_r (rp + 1, " ", &save); tok; tok = strtok_r (NULL, " ", &save), field++) {
+        if (field == 7) *tty = strtoul (tok, NULL, 10);
+        if (field == 22) { *start = strtoull (tok, NULL, 10); return 0; }
+    }
+    return -1;
+}
+
+/* -t LIST: tty names (pts/0, tty1, /dev/pts/0) or "?"/"-" for none. */
+static int
+bp_tty_match (unsigned long tty)
+{
+    const char *w = bp_x.terminals;
+    while (*w) {
+        const char *e = strchr (w, ',');
+        size_t len = e ? (size_t)(e - w) : strlen (w);
+        char name[256], path[300];
+        struct stat st;
+        snprintf (name, sizeof name, "%.*s", (int) len, w);
+        if (!strcmp (name, "?") || !strcmp (name, "-")) {
+            if (tty == 0) return 1;
+        } else {
+            snprintf (path, sizeof path, "%s%s", strncmp (name, "/dev/", 5) ? "/dev/" : "", name);
+            if (stat (path, &st) == 0 && S_ISCHR (st.st_mode) && (unsigned long) st.st_rdev == tty)
+                return 1;
+        }
+        if (!e) break;
+        w = e + 1;
+    }
+    return 0;
+}
+
+static double
+bp_uptime (void)
+{
+    char path[BP_PATH_MAX], buf[128];
+    bp_proc_path (path, sizeof path, "uptime");
+    if (bp_read_file (path, buf, sizeof buf, 0) < 0) return 0;
+    return strtod (buf, NULL);
+}
+
+static int
+bp_read_stat_fields (int pid, char *state, pid_t *ppid)
+{
+    char path[BP_PATH_MAX], buf[1024], *rp;
+    bp_proc_pid_path (path, sizeof path, pid, "stat");
+    if (bp_read_file (path, buf, sizeof buf, 0) < 0) return -1;
+    rp = strrchr (buf, ')');
+    if (!rp || rp[1] != ' ' || !rp[2]) return -1;
+    if (state) *state = rp[2];
+    if (ppid) *ppid = (pid_t) strtol (rp + 3, NULL, 10);
+    return 0;
+}
+
+static void
+bp_collect_ancestors (void)
+{
+    pid_t p = getpid ();
+    int guard = 0;
+    while (p > 0 && guard++ < 4096) {
+        pid_t *n = realloc (bp_x.ancestors, (size_t)(bp_x.nancestors + 1) * sizeof *n);
+        if (!n) return;
+        bp_x.ancestors = n;
+        bp_x.ancestors[bp_x.nancestors++] = p;
+        pid_t pp = 0;
+        if (bp_read_stat_fields ((int)p, NULL, &pp) < 0 || pp == p) break;
+        p = pp;
+    }
+}
+
+static int
+bp_ns_link (int pid, int kind, char *out, size_t cap)
+{
+    char path[BP_PATH_MAX], name[32];
+    ssize_t n;
+    snprintf (name, sizeof name, "ns/%s", bp_ns_names[kind]);
+    bp_proc_pid_path (path, sizeof path, pid, name);
+    n = readlink (path, out, cap - 1);
+    if (n < 0) return -1;
+    out[n] = '\0';
+    return 0;
+}
+
+static int
+bp_parse_nslist (const char *spec)
+{
+    char buf[256], *tok, *save = NULL;
+    int mask = 0;
+    snprintf (buf, sizeof buf, "%s", spec);
+    for (tok = strtok_r (buf, ",", &save); tok; tok = strtok_r (NULL, ",", &save)) {
+        int i, hit = -1;
+        for (i = 0; i < BP_NS_KINDS; i++)
+            if (!strcmp (tok, bp_ns_names[i])) hit = i;
+        if (hit < 0) return -1;
+        mask |= 1 << hit;
+    }
+    return mask;
+}
+
+/* Lines "0::/path" (cgroup v2) against a comma list of names. */
+static int
+bp_cgroup_match (int pid)
+{
+    char path[BP_PATH_MAX], buf[4096], *line, *save = NULL;
+    bp_proc_pid_path (path, sizeof path, pid, "cgroup");
+    if (bp_read_file (path, buf, sizeof buf, 0) < 0) return 0;
+    for (line = strtok_r (buf, "\n", &save); line; line = strtok_r (NULL, "\n", &save)) {
+        if (strncmp (line, "0::", 3)) continue;
+        const char *cg = line + 3, *w = bp_x.cgroups;
+        while (*w) {
+            const char *e = strchr (w, ',');
+            size_t len = e ? (size_t)(e - w) : strlen (w);
+            if (strlen (cg) == len && !strncmp (cg, w, len)) return 1;
+            if (!e) break;
+            w = e + 1;
+        }
+    }
+    return 0;
+}
+
+static int
+bp_has_handler (int pid, int sig)
+{
+    char path[BP_PATH_MAX], buf[4096], *l;
+    bp_proc_pid_path (path, sizeof path, pid, "status");
+    if (bp_read_file (path, buf, sizeof buf, 0) < 0) return 0;
+    l = strstr (buf, "SigCgt:");
+    if (!l || sig <= 0 || sig > 64) return 0;
+    unsigned long long mask = strtoull (l + 7, NULL, 16);
+    return (mask >> (sig - 1)) & 1;
+}
+
+static int
+bp_extra_match (int pid, int sig)
+{
+    if (bp_x.pidfile_set && pid != bp_x.pidfile_pid) return 0;
+    if (bp_x.runstates) {
+        char st = 0;
+        if (bp_read_stat_fields (pid, &st, NULL) < 0 || !strchr (bp_x.runstates, st)) return 0;
+    }
+    if (bp_x.ignore_ancestors)
+        for (int i = 0; i < bp_x.nancestors; i++)
+            if (bp_x.ancestors[i] == pid) return 0;
+    if (bp_x.ns_set) {
+        char link[64];
+        for (int k = 0; k < BP_NS_KINDS; k++) {
+            if (!(bp_x.ns_mask & (1 << k)) || !bp_x.ns_links[k][0]) continue;
+            if (bp_ns_link (pid, k, link, sizeof link) < 0 || strcmp (link, bp_x.ns_links[k])) return 0;
+        }
+    }
+    if (bp_x.cgroups && !bp_cgroup_match (pid)) return 0;
+    if (bp_x.require_handler && !bp_has_handler (pid, sig)) return 0;
+    if (bp_x.terminals || bp_x.older >= 0) {
+        unsigned long tty = 0;
+        unsigned long long start = 0;
+        if (bp_read_tty_start (pid, &tty, &start) < 0) return 0;
+        if (bp_x.terminals && !bp_tty_match (tty)) return 0;
+        if (bp_x.older >= 0) {
+            long hz = sysconf (_SC_CLK_TCK);
+            double age = bp_uptime () - (double) start / (hz > 0 ? hz : 100);
+            if (age < (double) bp_x.older) return 0;
+        }
+    }
+    return 1;
+}
+
+/* -F FILE: the first number in the file; -L: the file must be locked. */
+static int
+bp_read_pidfile (const char *file, int need_lock)
+{
+    char buf[64];
+    int fd = open (file, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    if (need_lock) {
+        struct flock fl = { .l_type = F_RDLCK, .l_whence = SEEK_SET };
+        if (fcntl (fd, F_GETLK, &fl) < 0 || fl.l_type == F_UNLCK) { close (fd); return -2; }
+    }
+    ssize_t n = read (fd, buf, sizeof buf - 1);
+    close (fd);
+    if (n <= 0) return -1;
+    buf[n] = '\0';
+    char *e = NULL;
+    long v = strtol (buf, &e, 10);
+    if (e == buf || v <= 0 || v > INT_MAX) return -1;
+    return (int) v;
+}
+
+static void
+bp_print_tasks (int pid, const char *delim, int *first)
+{
+    char path[BP_PATH_MAX];
+    DIR *td;
+    struct dirent *te;
+    bp_proc_pid_path (path, sizeof path, pid, "task");
+    td = opendir (path);
+    if (!td) { printf ("%s%d", *first ? "" : delim, pid); *first = 0; return; }
+    while ((te = readdir (td))) {
+        if (te->d_name[0] < '0' || te->d_name[0] > '9') continue;
+        printf ("%s%s", *first ? "" : delim, te->d_name);
+        *first = 0;
+    }
+    closedir (td);
+}
+
+static int
+bp_deliver (int pid, int sig)
+{
+    int ok;
+    if (bp_x.queue_set) {
+        union sigval v = { .sival_int = bp_x.queue_value };
+        ok = sigqueue (pid, sig, v) == 0;
+        if (!ok && errno != ESRCH)
+            builtin_error ("kill (%d): %s", pid, strerror (errno));
+    } else
+        ok = bp_signal_pid (pid, sig);
+    if (ok && bp_x.echo) {
+        char comm[64];
+        if (bp_read_comm (pid, comm, sizeof comm) < 0) snprintf (comm, sizeof comm, "%d", pid);
+        printf ("%s killed (pid %d)\n", comm, pid);
+    }
+    return ok;
+}
+
 static int
 bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
          int filter_uid_set, uid_t want_uid, int mode, int sig,
@@ -746,6 +1024,9 @@ bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
             }
         }
 
+        if (selected && bp_x.active && (mode == BP_MODE_GREP || mode == BP_MODE_KILL))
+            selected = bp_extra_match (pid, sig);
+
         const char *hay = NULL;
         if (mode == BP_MODE_KILLALL5) {
             hay = "";
@@ -798,21 +1079,26 @@ bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
         }
 
         if (delivers) {
-            matched += bp_signal_pid (pid, sig);
+            matched += mode == BP_MODE_KILL ? bp_deliver (pid, sig) : bp_signal_pid (pid, sig);
         } else {
             matched++;
             if (!count_only) {
-                bp_print_pid (pid, lflag, aflag, odelim, &first_print, &cmdline, &cmdcap);
+                if (bp_x.lightweight && !lflag && !aflag)
+                    bp_print_tasks (pid, odelim, &first_print);
+                else
+                    bp_print_pid (pid, lflag, aflag, odelim, &first_print, &cmdline, &cmdcap);
             }
         }
     }
     closedir (d);
     if (best_pid) {
         if (delivers)
-            matched = bp_signal_pid (best_pid, sig);
+            matched = mode == BP_MODE_KILL ? bp_deliver (best_pid, sig) : bp_signal_pid (best_pid, sig);
         else {
             matched = 1;
-            if (!count_only)
+            if (!count_only && bp_x.lightweight && !lflag && !aflag)
+                bp_print_tasks (best_pid, odelim, &first_print);
+            else if (!count_only)
                 bp_print_pid (best_pid, lflag, aflag, odelim, &first_print, &cmdline, &cmdcap);
         }
     }
@@ -843,9 +1129,26 @@ bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
 
 extern char *pgrep_doc[];
 
+extern char *pkill_doc[] __attribute__ ((weak));
+
+static int
+bp_pkill_help (void)
+{
+    if (!pkill_doc) {
+        builtin_usage ();
+        return EXECUTION_SUCCESS;
+    }
+    fputs ("\nUsage:\n pkill [options] <pattern>\n\n", stdout);
+    for (char **line = pkill_doc; *line; line++)
+        puts (*line);
+    return sh_chkwrite (EXECUTION_SUCCESS);
+}
+
 static int
 bp_pgrep_help (void)
 {
+    /* procps's layout first, then the builtin's own text (G222). */
+    fputs ("\nUsage:\n pgrep [options] <pattern>\n\n", stdout);
     for (char **line = pgrep_doc; *line; line++)
         puts (*line);
     return sh_chkwrite (EXECUTION_SUCCESS);
@@ -853,16 +1156,93 @@ bp_pgrep_help (void)
 
 struct bp_selection;
 static int bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp);
+static int bp_dispatch_perm (WORD_LIST *list, int mode, struct bp_selection *selp);
 
 /* procps pkill takes the first argument anywhere in argv that names a
    signal (signal_option()) before option parsing, so `pkill -P -1` sends
    SIGHUP and leaves -P without its argument. The word is unlinked for the
    parse and linked back afterwards, since the shell owns the list. */
+/* Does option word W take the next word as its value (pgrep/pkill)? */
+static int
+bp_opt_takes_value (const char *w, int mode)
+{
+    static const char *const longs[] = {
+        "--delimiter", "--euid", "--uid", "--group", "--parent", "--pgroup",
+        "--session", "--pidfile", "--runstates", "--terminal", "--signal",
+        "--ns", "--nslist", "--cgroup", "--queue", "--older", NULL
+    };
+    if (w[1] == '-') {
+        for (int i = 0; longs[i]; i++)
+            if (!strcmp (w, longs[i])) return 1;
+        return 0;
+    }
+    if (mode == BP_MODE_KILL && bp_parse_signal (w + 1, mode) >= 0) return 0;
+    for (const char *c = w + 1; *c; c++)
+        if (strchr (mode == BP_MODE_GREP ? "duUGPgsFrtO" : "uUGPgsFrtqO", *c))
+            return c[1] == '\0';
+    return 0;
+}
+
+/* procps parses options with getopt_long, which permutes: `pgrep sleep -x`
+   is `pgrep -x sleep`. Reorder a copy of the list (the shell owns the
+   words) so the options come first; "--" ends the options. */
+static WORD_LIST *
+bp_permute (WORD_LIST *list, int mode, WORD_LIST **nodes_out)
+{
+    int n = 0, k = 0, after_dd = 0;
+    WORD_LIST *w, *nodes;
+    for (w = list; w; w = w->next) n++;
+    *nodes_out = NULL;
+    if (n < 2) return list;
+    nodes = calloc ((size_t) n, sizeof *nodes);
+    WORD_LIST **pos = calloc ((size_t) n, sizeof *pos);
+    if (!nodes || !pos) { free (nodes); free (pos); return list; }
+    int np = 0;
+    for (w = list; w; w = w->next) {
+        const char *s = w->word ? w->word->word : NULL;
+        if (after_dd || !s || s[0] != '-' || !s[1]) { pos[np++] = w; continue; }
+        nodes[k].word = w->word; k++;
+        if (!strcmp (s, "--")) { k--; after_dd = 1; continue; }
+        if (bp_opt_takes_value (s, mode) && w->next) {
+            w = w->next;
+            nodes[k].word = w->word; k++;
+        }
+    }
+    if (np && after_dd) {
+        /* Keep "--" between the options and the operands. */
+        for (w = list; w; w = w->next)
+            if (w->word && !strcmp (w->word->word, "--")) { nodes[k].word = w->word; k++; break; }
+    }
+    for (int i = 0; i < np; i++) { nodes[k].word = pos[i]->word; k++; }
+    free (pos);
+    for (int i = 0; i < k - 1; i++) nodes[i].next = &nodes[i + 1];
+    if (k) nodes[k - 1].next = NULL;
+    *nodes_out = nodes;
+    return k ? nodes : list;
+}
+
 int
 bp_dispatch (WORD_LIST *list, int mode)
 {
     struct bp_selection selection = {0};
     int rc;
+    WORD_LIST *perm_nodes = NULL;
+    bp_extra_reset ();
+    if (mode == BP_MODE_GREP || mode == BP_MODE_KILL)
+        list = bp_permute (list, mode, &perm_nodes);
+    rc = bp_dispatch_perm (list, mode, &selection);
+    bp_selection_free (&selection);
+    free (perm_nodes);
+    bp_extra_reset ();
+    return rc;
+}
+
+static int
+bp_dispatch_perm (WORD_LIST *list, int mode, struct bp_selection *selp)
+{
+    struct bp_selection selection = {0};
+    int rc;
+    (void) selp;
     if (mode != BP_MODE_KILL) {
         rc = bp_dispatch_words (list, mode, &selection);
         bp_selection_free (&selection);
@@ -920,11 +1300,10 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
         const char *w = list->word->word;
         if (strcmp (w, "--help") == 0 || strcmp (w, "-h") == 0) {
             if (mode == BP_MODE_GREP) return bp_pgrep_help ();
-            builtin_usage ();
-            return EXECUTION_SUCCESS;
+            return bp_pkill_help ();
         }
         if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0) {
-            printf ("%s 1.0 (bash-loadable)\n", self);
+            printf ("%s (bash-os) 1.0\n", self + 4);
             return sh_chkwrite (EXECUTION_SUCCESS);
         }
     }
@@ -934,11 +1313,10 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
             if (mode == BP_MODE_GREP) return bp_pgrep_help ();
-            builtin_usage ();
-            return EXECUTION_SUCCESS;
+            return bp_pkill_help ();
         }
         if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
-            printf ("%s 1.0 (bash-loadable)\n", self);
+            printf ("%s (bash-os) 1.0\n", self + 4);
             return sh_chkwrite (EXECUTION_SUCCESS);
         }
         /* Signal names such as -USR1, -URG, -PIPE and -PWR overlap
@@ -981,6 +1359,82 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                     return EX_USAGE;
                 }
                 has_selection = 1;
+                list = list->next;
+                continue;
+            }
+        }
+        if (mode == BP_MODE_GREP || mode == BP_MODE_KILL) {
+            /* procps 4.0.4 options (G163). Value options take "--opt=V",
+               "-oV" or the next word. */
+            static const struct { char s; const char *l; int val; } xo[] = {
+                { 'F', "--pidfile", 1 }, { 'L', "--logpidfile", 0 },
+                { 'r', "--runstates", 1 }, { 'A', "--ignore-ancestors", 0 },
+                { 'w', "--lightweight", 0 }, { 0, "--ns", 1 },
+                { 0, "--nslist", 1 }, { 0, "--cgroup", 1 },
+                { 'H', "--require-handler", 0 }, { 0, "--signal", 1 },
+                { 'e', "--echo", 0 }, { 'q', "--queue", 1 },
+                { 'i', "--ignore-case", 0 }, { 't', "--terminal", 1 },
+                { 'O', "--older", 1 },
+            };
+            int hit = -1;
+            const char *value = NULL;
+            for (int i = 0; i < (int)(sizeof xo / sizeof xo[0]); i++) {
+                size_t len = strlen (xo[i].l);
+                if ((xo[i].s == 'e' || xo[i].s == 'q') && mode != BP_MODE_KILL) continue;
+                if (!strncmp (w, xo[i].l, len) && (w[len] == '\0' || (w[len] == '=' && xo[i].val))) {
+                    hit = i; if (w[len] == '=') value = w + len + 1; break;
+                }
+                if (xo[i].s && w[1] == xo[i].s && (w[2] == '\0' || xo[i].val)) {
+                    hit = i; if (w[2]) value = w + 2; break;
+                }
+            }
+            if (hit >= 0) {
+                if (xo[hit].val && !value) {
+                    list = list->next;
+                    if (!list || !list->word) {
+                        builtin_error ("option '%s' requires an argument", w);
+                        builtin_usage ();
+                        return EX_USAGE;
+                    }
+                    value = list->word->word;
+                }
+                bp_x.active = 1;
+                switch (hit) {
+                case 0: bp_x.pidfile = value; bp_x.pidfile_set = 1; has_selection = 1; break;
+                case 1: bp_x.need_lock = 1; break;
+                case 2: bp_x.runstates = value; has_selection = 1; break;
+                case 3: bp_x.ignore_ancestors = 1; break;
+                case 4: bp_x.lightweight = 1; break;
+                case 5: {
+                    char *e = NULL; long np = strtol (value, &e, 10);
+                    if (e == value || *e || np <= 0) { builtin_error ("invalid PID: %s", value); return EX_USAGE; }
+                    if (!bp_x.ns_mask) bp_x.ns_mask = (1 << BP_NS_KINDS) - 1;
+                    for (int k = 0; k < BP_NS_KINDS; k++)
+                        if (bp_ns_link ((int) np, k, bp_x.ns_links[k], sizeof bp_x.ns_links[k]) < 0)
+                            bp_x.ns_links[k][0] = '\0';
+                    bp_x.ns_set = 1; has_selection = 1; break; }
+                case 6: {
+                    int m = bp_parse_nslist (value);
+                    if (m <= 0) { builtin_error ("invalid namespace list: %s", value); return EX_USAGE; }
+                    bp_x.ns_mask = m; break; }
+                case 7: bp_x.cgroups = value; has_selection = 1; break;
+                case 8: bp_x.require_handler = 1; break;
+                case 9: {
+                    int sv = bp_parse_signal (value, mode);
+                    if (sv < 0) { builtin_error ("Unknown signal \"%s\".", value); return EX_USAGE; }
+                    sig = sv; break; }
+                case 10: bp_x.echo = 1; break;
+                case 12: bp_x.icase = 1; break;
+                case 13: bp_x.terminals = value; has_selection = 1; break;
+                case 14: {
+                    char *e = NULL; long ov = strtol (value, &e, 10);
+                    if (e == value || *e || ov < 0) { builtin_error ("invalid number: %s", value); return EX_USAGE; }
+                    bp_x.older = ov; has_selection = 1; break; }
+                case 11: {
+                    char *e = NULL; long qv = strtol (value, &e, 10);
+                    if (e == value || *e) { builtin_error ("invalid queue value: %s", value); return EX_USAGE; }
+                    bp_x.queue_set = 1; bp_x.queue_value = (int) qv; break; }
+                }
                 list = list->next;
                 continue;
             }
@@ -1114,10 +1568,15 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             for (c = w + 1; *c; c++) {
                 if (mode == BP_MODE_GREP && *c == 'h') return bp_pgrep_help ();
                 if (mode == BP_MODE_GREP && *c == 'V') {
-                    printf ("%s 1.0 (bash-loadable)\n", self);
+                    printf ("%s (bash-os) 1.0\n", self + 4);
                     return sh_chkwrite (EXECUTION_SUCCESS);
                 }
                 if (*c == 'f') { by_cmdline = 1; continue; }
+                if (*c == 'i') { bp_x.icase = 1; bp_x.active = 1; continue; }
+                if (*c == 'A') { bp_x.ignore_ancestors = 1; bp_x.active = 1; continue; }
+                if (*c == 'w') { bp_x.lightweight = 1; bp_x.active = 1; continue; }
+                if (*c == 'H') { bp_x.require_handler = 1; bp_x.active = 1; continue; }
+                if (mode == BP_MODE_KILL && *c == 'e') { bp_x.echo = 1; bp_x.active = 1; continue; }
                 if (*c == 'c') { count_only = 1; continue; }
                 if (*c == 'x') { exact = 1; continue; }
                 if (mode == BP_MODE_GREP && *c == 'l') { lflag = 1; continue; }
@@ -1156,8 +1615,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                     }
                     break;
                 }
-                builtin_error ("unknown flag: -%c", *c);
-                builtin_usage ();
+                bos_shim_procps_usage (w, *c, "[options] <pattern>", "1", this_command_name);
                 return EX_USAGE;
             }
             list = list->next;
@@ -1175,11 +1633,24 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 continue;
             }
         }
-        builtin_error ("unknown flag: %s", w);
-        builtin_usage ();
+        bos_shim_procps_usage (w, w[1], "[options] <pattern>", "1", this_command_name);
         return EX_USAGE;
     }
 
+    if (bp_x.pidfile_set) {
+        int pv = bp_read_pidfile (bp_x.pidfile, bp_x.need_lock);
+        if (pv == -2) {
+            builtin_error ("pidfile not valid");
+            return EX_USAGE;
+        }
+        /* An unreadable or empty pidfile matches nothing (procps exits 1). */
+        bp_x.pidfile_pid = pv > 0 ? pv : -1;
+    } else if (bp_x.need_lock) {
+        builtin_error ("-L without -F makes no sense");
+        return EX_USAGE;
+    }
+    if (bp_x.ignore_ancestors)
+        bp_collect_ancestors ();
     if (list && list->word && list->word->word) {
         patterns = list;
         if (mode == BP_MODE_KILLALL) {
@@ -1251,7 +1722,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             snprintf (anchored, len + 5, "^(%s)$", pattern);
             pattern = anchored;
         }
-        int err = regcomp (&regex, pattern, REG_EXTENDED | REG_NOSUB);
+        int err = regcomp (&regex, pattern, REG_EXTENDED | REG_NOSUB | (bp_x.icase ? REG_ICASE : 0));
         free (anchored);
         if (err) {
             char message[256];
@@ -1267,6 +1738,22 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
        their record for the invoking process represents self.  Signal modes
        must continue to exclude the shell that invoked them. */
     int child_walk = mode == BP_MODE_GREP && !bp_using_proc_fixture ();
+    /* Run as the external pgrep (the /bin shim or pgrep.sh names it in
+       BASHOS_SHIM_COMMAND), this shell is the pgrep process: exclude it. */
+    {
+        static const char none[] = "";
+        if (child_walk && bos_shim_prog_name (none) != none)
+            child_walk = 0;
+    }
+    /* Likewise when the shell forked this process for pgrep alone (a
+       pipeline element such as "pgrep -f x | wc -l", or "pgrep ... &"):
+       the process is pgrep, and the shell shows it as "pgrep -f x"
+       (r78-a3-004), which a walker child would match. The shell that
+       forked it is the parent and stays visible. Read, not consumed. */
+    if (child_walk && &bashos_sole_builtin && &bashos_sole_depth &&
+        bashos_sole_builtin && bashos_sole_builtin == this_shell_builtin &&
+        executing_builtin == bashos_sole_depth)
+        child_walk = 0;
     pid_t child = -1;
     sigset_t chld_block, chld_oldmask;
     if (child_walk) {
@@ -1328,9 +1815,9 @@ pgrep_builtin (WORD_LIST *list)
 char *pgrep_doc[] = {
     "Find PIDs of running processes by name or cmdline.",
     "",
-    "    bashpgrep [-cflaxv] [-n|-o] [-u|-U USER] [-G GROUP] [-P PID] [-g PGRP] [-s SID] [PATTERN]",
-    "    bashpgrep [-cf] -u USER",
-    "    bashpgrep -h | --help | -V | --version",
+    "    pgrep [-cflaxv] [-n|-o] [-u|-U USER] [-G GROUP] [-P PID] [-g PGRP] [-s SID] [PATTERN]",
+    "    pgrep [-cf] -u USER",
+    "    pgrep -h | --help | -V | --version",
     "",
     "    -f         match against the full command line (/proc/PID/cmdline)",
     "               instead of the comm field (kernel-truncated to 15 chars)",

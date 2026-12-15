@@ -1,0 +1,569 @@
+{
+  "version": 1,
+  "loadable": "patch",
+  "reference": "GNU patch 2.8 (and GNU diffutils diff for the round trip; GNU ed 1.21.1 for -e, which GNU patch runs), compared for stdout, status and the resulting files, including .orig and .rej.",
+  "coverage": [
+    "Guest pass 3 G45: fuzz is capped at the hunk's context, so deleted lines must match; zero- and one-line-context hunks fail rather than overwrite.",
+    "Ordinary fuzz on a context line, and diff -ruN | patch -p1 creating and removing files.",
+    "Guest pass 4 G55: context diffs (diff -c, -C N): one and several hunks, omitted sides, -R, -p with diff -rcN creating and removing files, missing newlines, offsets, reversed-patch detection and GNU's context-form rejects (also for normal diffs).",
+    "Guest pass 5 G80: -e/--ed applies a diff -e script as GNU patch does through ed: hunks of a/c/d/i/s commands, skipped garbage, ed FAILED, -o (appending each hunk's result), -b, --dry-run and an unfinished last line.",
+    "Round 66 x2-036: --merge, --merge=merge, --merge=diff3 and -m: clean hunks, conflicts in both marker styles, offsets, changed and missing context, several hunks, already-applied changes, -R, file edges, a missing final newline, -U0, -s, --dry-run, --posix and a bad style.",
+    "Round 66 batch 18 exercises hunk placement, fuzz, shared context, output line numbers and verbose diagnostics for ordinary and merged patches.",
+    "Round 67 exercises Git transfers with content edits, mode changes and mixed binary and text patches."
+  ],
+  "exclusions": [
+    "Interactive questions on a terminal are outside this suite."
+  ],
+  "cases": [
+    {
+      "kind": "parity",
+      "id": "u0-deleted-line-mismatch",
+      "purpose": "G45: a zero-context hunk whose '-' line does not match fails (no fuzz is possible without context): Hunk FAILED, f.rej and f.orig written, file unchanged, status 1.",
+      "script": "printf 'one\\ntwo\\nDIFFERENT\\nfour\\nfive\\n' > f\nprintf -- '--- f\\n+++ f\\n@@ -3 +3 @@\\n-three\\n+THREE\\n' > p0\npatch f < p0 || echo rc=$?\ncat f f.rej",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "one-line-file-mismatch",
+      "purpose": "G45: a one-line hunk -a +b on a file holding z fails instead of overwriting it.",
+      "script": "echo z > s\nprintf -- '--- s\\n+++ s\\n@@ -1 +1 @@\\n-a\\n+b\\n' > p1\npatch s < p1 || echo rc=$?\ncat s",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "context-mismatch-fuzz",
+      "purpose": "G45: fuzz still ignores an outer context line: a differing context line applies 'with fuzz 1', status 0.",
+      "script": "printf '1\\n2\\n3\\nX\\nold\\nY\\n7\\n8\\n' > h\nprintf -- '--- h\\n+++ h\\n@@ -4,3 +4,3 @@\\n x\\n-old\\n+new\\n y\\n' > p\npatch h < p || echo rc=$?\ncat h",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "deleted-line-mismatch-with-context",
+      "purpose": "G45: with one line of context on each side, fuzz 1 drops only the context; a '-' line that differs still fails.",
+      "script": "printf '1\\n2\\n3\\nX\\nOLDX\\nY\\n7\\n8\\n' > h\nprintf -- '--- h\\n+++ h\\n@@ -4,3 +4,3 @@\\n x\\n-old\\n+new\\n y\\n' > p\npatch h < p || echo rc=$?\ncat h",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "three-context-mismatch",
+      "purpose": "G45: a default three-line-context hunk with a mismatched '-' line fails at every fuzz level.",
+      "script": "printf 'a\\nb\\nc\\nWRONG\\ne\\nf\\ng\\n' > t\nprintf -- '--- t\\n+++ t\\n@@ -1,7 +1,7 @@\\n a\\n b\\n c\\n-d\\n+D\\n e\\n f\\n g\\n' > p\npatch t < p || echo rc=$?\ncat t",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "ruN-roundtrip",
+      "purpose": "G45/G46: a diff -ruN patch applied with patch -p1 recreates the new tree: changed, created and deleted (Epoch-dated, now empty) files; the deleted file is removed.",
+      "script": "export TZ=UTC\nmkdir -p a/sub b/sub b/onlyb\nprintf '1\\n2\\n' > a/x\nprintf '1\\nTWO\\n' > b/x\necho o > a/sub/old\necho k > a/sub/keep\necho K > b/sub/keep\necho n > b/onlyb/new\ndiff -ruN a b > fix.patch || echo diff-rc=$?\ncp -r a work\ncd work\npatch -p1 < ../fix.patch || echo rc=$?\ncd ..\nrm -r a\nrm fix.patch",
+      "requires": [
+        "patch",
+        "diff",
+        "cp",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "context-one-hunk",
+      "purpose": "G55: a one-line diff -c patch applies, forward and with -R; the patch is checked byte for byte first.",
+      "script": "printf '1\\n' > a\nprintf '2\\n' > b\ndiff -c --label a --label b a b > p1 || echo diff-rc=$?\ncat p1\ncp a t\npatch t < p1 || echo rc=$?\ncat t\npatch -R t < p1 || echo rc=$?\ncat t\npatch -s -c t p1 || echo rc=$?\ncat t\nrm p1",
+      "requires": [
+        "patch",
+        "diff",
+        "cp",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "context-many-hunks",
+      "purpose": "G55: diff -c with changes, a deletion, an insertion and an added empty last line, at -C3 and -C1, round trips both ways. (GNU patch itself rejects the -C0 form of a pure deletion as mangled; bash-os applies it.)",
+      "script": "seq 20 > A\nsed 's/^3$/X/;s/^15$/Y/;/^8$/d;s/^11$/11\\n11b/' A > B\necho >> B\nfor c in 3 1; do\n  diff -C$c --label A --label B A B > p || echo diff-rc=$?\n  cp A T\n  patch T < p || echo rc=$?\n  cmp T B && echo same\n  patch -R T < p || echo rc=$?\n  cmp T A && echo back\ndone\nrm p T",
+      "requires": [
+        "patch",
+        "diff",
+        "cp",
+        "rm",
+        "seq",
+        "sed",
+        "cmp"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "context-hand-written",
+      "purpose": "G55: a hand-written context patch whose old side is left out (pure insertion) and whose new side is left out (pure deletion), with a function name after the stars, applied at an offset.",
+      "script": "printf 'x\\ny\\n1\\n2\\n3\\n4\\n5\\n6\\n7\\n' > f\nprintf -- '*** f.orig\\n--- f\\n***************\\n*** 1,3 ****\\n--- 1,4 ----\\n  1\\n  2\\n+ new\\n  3\\n*************** main\\n*** 5,7 ****\\n  5\\n- 6\\n  7\\n--- 6,7 ----\\n' > p\npatch < p || echo rc=$?\ncat f\nrm p",
+      "requires": [
+        "patch",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "context-new-and-deleted-files",
+      "purpose": "G55: diff -rcN | patch -p1 creates a file (old side *** 0 ****), removes one (Epoch-dated new side) and changes one; patching an existing file with a creation patch is refused.",
+      "script": "export TZ=UTC\nmkdir -p a b\nprintf '1\\n2\\n' > a/x\nprintf '1\\nTWO\\n' > b/x\necho o > a/old\necho n > b/new\ndiff -rcN a b > fix.patch || echo diff-rc=$?\ncp -r a work\ncd work\npatch -p1 < ../fix.patch || echo rc=$?\nls\ncat x new\npatch -p1 -N < ../fix.patch || echo rc=$?\ncd ..\nrm -r a fix.patch",
+      "requires": [
+        "patch",
+        "diff",
+        "cp",
+        "rm",
+        "ls"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "context-no-newline",
+      "purpose": "G55: context patches that add and remove a missing newline at end of file.",
+      "script": "printf 'a\\nx' > n1\nprintf 'a\\ny\\n' > n2\ndiff -c --label n1 --label n2 n1 n2 > p || echo diff-rc=$?\ncp n1 t\npatch t < p || echo rc=$?\nod -c t\npatch -R t < p || echo rc=$?\nod -c t\ndiff -c --label n2 --label n1 n2 n1 > q || echo diff-rc=$?\ncp n2 u\npatch u < q || echo rc=$?\nod -c u\nrm p q",
+      "requires": [
+        "patch",
+        "diff",
+        "cp",
+        "rm",
+        "od"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "context-reject-file",
+      "purpose": "G55: a context hunk that does not apply is saved to F.rej in GNU's context form with both sides listed in full, and the file is kept as F.orig; an already applied patch is detected as reversed.",
+      "script": "seq 10 | sed 's/^8$/Q/' > T\nprintf -- '*** A\\tx\\n--- B\\ty\\n***************\\n*** 2,4 ****\\n  2\\n! 3\\n  4\\n--- 2,4 ----\\n  2\\n! X\\n  4\\n***************\\n*** 7,9 ****\\n  7\\n! 8\\n  9\\n--- 7,9 ----\\n  7\\n! Y\\n  9\\n' > pc\npatch T < pc || echo rc=$?\ncat T T.rej\nrm T.rej T.orig\nprintf '1\\n3\\n' > F\nprintf -- '*** D\\n--- E\\n***************\\n*** 1,3 ****\\n  1\\n- 2\\n  3\\n--- 1,2 ----\\n' > pd\npatch F < pd || echo rc=$?\ncat F.rej\nrm pc pd",
+      "requires": [
+        "patch",
+        "rm",
+        "seq",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "normal-reject-file",
+      "purpose": "G55: a rejected hunk of a normal diff is written in GNU's context form too (/dev/null names, no stars, five dashes).",
+      "script": "seq 10 | sed 's/^8$/Q/' > T\nprintf '3c3\\n< 3\\n---\\n> X\\n8c8\\n< 8\\n---\\n> Y\\n9a10\\n> new\\n' > pn\npatch T < pn || echo rc=$?\ncat T T.rej\nrm pn",
+      "requires": [
+        "patch",
+        "rm",
+        "seq",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "context-malformed",
+      "purpose": "G55: a context hunk whose lines do not match its ranges is a malformed patch (exit 2).",
+      "script": "printf '1\\n' > t\nprintf -- '*** t\\n--- t\\n***************\\n*** 1,2 ****\\n! 1\\n--- 1 ----\\n! 2\\n' > p\npatch t < p",
+      "requires": [
+        "patch"
+      ],
+      "expected_status": 2,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "create-existing-delete-missing",
+      "purpose": "G55: an Epoch-dated creation patch over an existing file and a deletion patch for a missing file get GNU's questions and default answers, with -N, -f, -t, -R and -R -N.",
+      "script": "printf -- '--- old\\t2020-01-01 00:00:00.000000000 +0000\\n+++ old\\t1970-01-01 00:00:00.000000000 +0000\\n@@ -1 +0,0 @@\\n-o\\n' > pd\nprintf -- '--- new\\t1970-01-01 00:00:00.000000000 +0000\\n+++ new\\t2020-01-01 00:00:00.000000000 +0000\\n@@ -0,0 +1 @@\\n+n\\n' > pn\nfor o in '' -N -f -t -R '-R -N'; do\n  rm -f old new *.rej *.orig\n  echo \"## pd [$o]\"\n  patch $o < pd || echo rc=$?\n  ls\n  echo n > new\n  echo \"## pn [$o]\"\n  patch $o < pn || echo rc=$?\n  ls\n  cat new 2>/dev/null || echo no-new\ndone\nrm -f old new *.rej *.orig\n: > new\npatch < pn || echo rc=$?\ncat new",
+      "requires": [
+        "patch",
+        "rm",
+        "ls",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "ed-diff-e-roundtrip",
+      "purpose": "G80: diff -e a b | patch -s --ed a gives b, including lone-dot lines (diff's s/.// fix-ups).",
+      "script": "printf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n' > a\nprintf '0\\n1\\n.\\n3\\n..\\nnew\\n6\\n7\\n8\\n' > b\ndiff -e a b > s || true\npatch -s --ed a s\n[[ $(<a) == \"$(<b)\" ]]\nprintf 'applied\\n'\npatch -e a < /dev/null || echo rc=$?\n",
+      "requires": [
+        "patch",
+        "ed",
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "ed-hunks-and-garbage",
+      "purpose": "-e: runs of commands separated by other lines are separate ed hunks; other lines are skipped; s/^\\.\\././ is not passed on.",
+      "script": "seq 10 > a\nprintf 'junk\\n2d\\n\\n3,4d\\nw\\nq\\n0a\\nfirst\\n.\\n3s/.//\\n4a\\n..x\\n.\\n5s/^\\\\.\\\\././\\n' > s\npatch -e a s || echo rc=$?\nprintf '%s\\n' \"$(<a)\"\n",
+      "requires": [
+        "patch",
+        "ed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "ed-failed",
+      "purpose": "-e: a command ed rejects prints ? and ed FAILED (status 2); earlier hunks stay applied.",
+      "script": "seq 10 > a\nprintf '9d\\n\\n20d\\n' > s\npatch -e a s || echo rc=$?\nprintf '%s\\n' \"$(<a)\"\n",
+      "requires": [
+        "patch",
+        "ed"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "ed-only-garbage",
+      "purpose": "-e: a patch with no ed command is only garbage (status 2); an empty one does nothing.",
+      "script": "seq 10 > a\nprintf 'hello\\n3 d\\n' > s\npatch -e a s || echo rc=$?\n: > e\npatch -e a e || echo rc=$?\n",
+      "requires": [
+        "patch",
+        "ed"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "ed-output-backup-dry-run",
+      "purpose": "-e with -o (each hunk applied to the original and appended), -b and --dry-run.",
+      "script": "seq 10 > a\nprintf '9d\\n\\n1d\\n' > s\npatch -s -e -o out a s\npatch -s -e --dry-run a s\npatch -e -b -z .bak a s\nprintf '%s\\n' \"$(<out)\" \"$(<a)\" \"$(<a.bak)\"\n",
+      "requires": [
+        "patch",
+        "ed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "ed-indent-and-unfinished-line",
+      "purpose": "-e: an indented script is announced and applied; an unfinished last line is reported and dropped.",
+      "script": "seq 10 > a\nprintf '  3d\\n  1a\\n  x\\n  .\\n' > s\npatch -e a s\nprintf '1d\\n2d' > t\npatch -e a t\nprintf '%s\\n' \"$(<a)\"\n",
+      "requires": [
+        "patch",
+        "ed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "ed-not-a-regular-file",
+      "purpose": "-e refuses a directory or symlink operand (status 1).",
+      "script": "seq 10 > a\nmkdir d\nln -s a l\nprintf '2d\\n' > s\npatch -e d s || echo rc=$?\npatch -e l s || echo rc=$?\n",
+      "requires": [
+        "patch",
+        "ed",
+        "mkdir",
+        "ln"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass9-option-errors",
+      "kind": "parity",
+      "purpose": "Docker parity errors/patch: a missing option argument ends with patch's prefixed Try line; bad strip counts and fuzz factors are fatal \"****\" errors, negative ones say so, and the value is shell-quoted when needed.",
+      "requires": [
+        "patch"
+      ],
+      "script": "patch -p </dev/null || echo \"rc=$?\"\npatch --strip </dev/null || echo \"rc=$?\"\npatch -i </dev/null || echo \"rc=$?\"\npatch --input </dev/null || echo \"rc=$?\"\npatch -p x </dev/null || echo \"rc=$?\"\npatch --strip=x </dev/null || echo \"rc=$?\"\npatch -F x </dev/null || echo \"rc=$?\"\npatch -p -1 </dev/null || echo \"rc=$?\"\npatch -F -1 </dev/null || echo \"rc=$?\"\npatch -p ' 1' </dev/null || echo \"rc=$?\"\npatch -p '' </dev/null || echo \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-clean",
+      "purpose": "x2-036: --merge applies a clean hunk as usual: no message, status 0, no backup.",
+      "script": "printf 'old\\n' > f\nprintf '%s\\n' '--- a/f' '+++ b/f' '@@ -1 +1 @@' '-old' '+new' > d\npatch --merge -s -p1 <d || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\n",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-conflict-styles",
+      "purpose": "x2-036: a hunk whose changed line differs in the file gets conflict markers (merge style for --merge, --merge=merge and -m; diff3 style adds the old lines after |||||||), \"Hunk #1 NOT MERGED at A-B.\", status 1, the original kept as f.orig and no f.rej.",
+      "script": "printf 'a\\nb\\nc\\nd\\ne\\n' > o\nprintf 'a\\nb\\nC\\nd\\ne\\n' > n\ndiff -u --label f --label f o n > p || :\nfor s in --merge --merge=merge --merge=diff3 -m; do\n  rm -f f*; printf 'a\\nb\\nX\\nd\\ne\\n' > f\n  echo \"### $s\"; patch $s f <p || echo rc=$?\n  for x in f*; do echo \"== $x\"; cat \"$x\"; done\ndone\n",
+      "requires": [
+        "patch",
+        "cat",
+        "diff",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-offset-and-context",
+      "purpose": "--merge: a hunk at an offset applies silently (but f.orig is kept); one whose context changed is merged with \"merged at L\" and no fuzz; a missing context line or an extra file line inside the hunk becomes part of a conflict.",
+      "script": "seq 20 > o\nsed 's/^10$/TEN/;s/^11$/ELEVEN/' o > n\ndiff -u --label f --label f o n > p || :\n(echo x; echo y; cat o) > f\npatch --merge f <p || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\nrm -f f*; sed 's/^8$/EIGHT/' o > f\npatch --merge f <p || echo rc=$?\ncat f\nrm -f f*; sed '/^9$/d;/^12$/d' o > f\npatch --merge f <p || echo rc=$?\ncat f\nrm -f f*; sed 's/^9$/9\\nins/' o > f\npatch --merge=diff3 f <p || echo rc=$?\ncat f\n",
+      "requires": [
+        "patch",
+        "cat",
+        "diff",
+        "rm",
+        "sed",
+        "seq"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-several-hunks",
+      "purpose": "--merge with several hunks: clean ones apply, conflicts are reported per hunk with output line numbers that count the markers, and a change the file already has is \"already applied\".",
+      "script": "seq 40 > o\nsed 's/^5$/FIVE/;s/^20$/TWENTY/;s/^35$/THIRTYFIVE/' o > n\ndiff -u --label f --label f o n > p || :\nsed 's/^20$/twenty/;s/^1$/one\\nextra/' o > f\npatch --merge f <p || echo rc=$?\ncat f\nrm -f f*; sed 's/^5$/five/;s/^20$/TWENTY/;s/^35$/35b/' o > f\npatch --merge=diff3 f <p || echo rc=$?\ncat f\nseq 10 > o\nsed 's/^5$/FIVE/;s/^8$/EIGHT/' o > n\ndiff -U1 --label f --label f o n > p || :\nrm -f f*; sed 's/^5$/FIVE/;s/^7$/seven/' o > f\npatch --merge f <p || echo rc=$?\ncat f\n",
+      "requires": [
+        "patch",
+        "cat",
+        "diff",
+        "rm",
+        "sed",
+        "seq"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-reversed",
+      "purpose": "--merge never guesses a reversed patch: an applied patch is reported \"already applied\" (status 0); with -R it is undone, and a conflict under -R gets markers.",
+      "script": "seq 10 > o\nsed 's/^5$/FIVE/' o > n\ndiff -u --label f --label f o n > p || :\ncp n f\npatch --merge f <p || echo rc=$?\ncat f\nrm -f f*; cp n f\npatch -R --merge f <p || echo rc=$?\ncat f\nrm -f f*; sed 's/^5$/five/' o > f\npatch -R --merge f <p || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\n",
+      "requires": [
+        "patch",
+        "cat",
+        "cp",
+        "diff",
+        "rm",
+        "sed",
+        "seq"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-edges",
+      "purpose": "--merge at the start and end of a file, with no newline at the end, with no context (-U0), and for a pure addition and a pure deletion.",
+      "script": "seq 10 > o\nfor e in 's/^1$/ONE/' 's/^10$/TEN/' 's/^5$/5\\nNEW/' '/^5$/d'; do\n  sed \"$e\" o > n; diff -u --label f --label f o n > p || :\n  rm -f f*; sed 's/^1$/uno/;s/^10$/diez/;s/^5$/five/' o > f\n  patch --merge f <p || echo rc=$?; cat f\ndone\nsed 's/^5$/FIVE/' o > n; diff -U0 --label f --label f o n > p || :\nrm -f f*; sed 's/^5$/five/' o > f\npatch --merge f <p || echo rc=$?; cat f\nprintf 'a\\nb\\nc' > o; printf 'a\\nb\\nC' > n\ndiff -u --label f --label f o n > p || :\nrm -f f*; printf 'a\\nb\\nX' > f\npatch --merge=diff3 f <p || echo rc=$?; od -c f\n",
+      "requires": [
+        "patch",
+        "cat",
+        "diff",
+        "rm",
+        "sed",
+        "seq",
+        "od"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-quiet-dry-posix",
+      "purpose": "--merge with -s still reports NOT MERGED; --dry-run reports it and changes nothing; --posix keeps no f.orig.",
+      "script": "seq 10 > o\nsed 's/^5$/FIVE/' o > n\ndiff -u --label f --label f o n > p || :\nsed 's/^5$/five/' o > f\npatch -s --merge f <p || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\nrm -f f*; sed 's/^5$/five/' o > f\npatch --dry-run --merge f <p || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\nrm -f f*; sed 's/^5$/five/' o > f\npatch --posix --merge f <p || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\n",
+      "requires": [
+        "patch",
+        "cat",
+        "diff",
+        "rm",
+        "sed",
+        "seq"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-bad-style",
+      "purpose": "--merge=STYLE other than merge or diff3 is a usage error: GNU's Try line, status 2.",
+      "script": "printf 'old\\n' > f\nprintf '%s\\n' '--- a/f' '+++ b/f' '@@ -1 +1 @@' '-old' '+new' > d\npatch --merge=xyz -p1 <d || echo rc=$?\ncat f\n",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "kind": "parity",
+      "id": "merge-misordered",
+      "purpose": "--merge: a hunk merged at the end of the file leaves the next one found before the lines already written: \"misordered hunks! output would be garbled\", that hunk FAILED and saved to f.rej.",
+      "script": "printf '%s\\n' d0 c1 b2 b1 f0 a2 e2 b1 h0 b1 c1 h0 e2 d1 e0 h0 c1 g2 b0 c0 e2 d2 a1 f1 b2 h1 a1 c2 g1 b0 e2 h0 > o\nprintf '%s\\n' d0 c1 b2 b1 f0 a2 e2 b1 h0 b1 c1 h0 e2 d1 e0 f0 h0 c1 g2 b0 a1 c0 e2 d2 g1 f1 b2 h1 a1 c2 g1 b0 e2 h0 > n\ndiff -U1 --label f --label f o n > p || :\nprintf '%s\\n' pre0 d0 c1 b2 b1 f0 a2 e2 b1 h0 b1 c1 h0 e2 d1 e0 h0 c1 g2 g1 e2 d2 a1 f1 b2 h1 a1 c2 g1 b0 e2 h0 > f\npatch --merge f <p || echo rc=$?\nfor x in f*; do echo \"== $x\"; cat \"$x\"; done\n",
+      "requires": [
+        "patch",
+        "cat",
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "failed-hunk-offsets",
+      "purpose": "A failed insertion adds no output lines. A successful insertion at an offset moves the line number in a later reject.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1 +1,3 @@' '-missing' '+a' '+b' '+c' '@@ -3 +5,2 @@' '-three' '+THREE' '+extra' '@@ -7 +10 @@' '-missing' '+end' > p\nprintf '%s\\n' one two new three four five six seven > f\npatch -f f <p || echo rc=$?\ncat f f.rej",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "outward-search-and-fuzz",
+      "purpose": "Two equally distant matches favor the later line. Carry the offset into a fuzzy match, then search backward from a guess past EOF.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -3 +3 @@' '-v' '+V' '@@ -4,3 +4,3 @@' ' y' '-b' '+B' ' z' '@@ -8 +8 @@' '-q' '+Q' > p\nprintf '%s\\n' x v x v y b q > f\npatch --verbose -f f <p\ncat f",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "shared-context-and-misordered",
+      "purpose": "Hunks can share context. Reject an edit to a line already written and continue with a later edit.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -2,3 +2,3 @@' '-b' '+B' ' c' ' d' '@@ -3,3 +3,3 @@' ' c' '-d' '+D' ' e' '@@ -2 +2 @@' '-b' '+X' '@@ -6 +6 @@' '-f' '+F' > p\nprintf '%s\\n' a b c d e f > f\npatch -f f <p || echo rc=$?\ncat f f.rej",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "asymmetric-context-fuzz",
+      "purpose": "Keep a hunk anchored to the start or end of the file until fuzz releases its shorter side.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1,3 +1,3 @@' '-a' '+A' ' b' ' c' '@@ -5,3 +5,3 @@' ' e' ' f' '-g' '+G' > p\nfor fuzz in 0 1 2; do\n  printf '%s\\n' x a b c d e f g y > f\n  patch --verbose -f -F \"$fuzz\" f <p || echo rc=$?\n  cat f\ndone",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "unterminated-context",
+      "purpose": "A final context line with a different newline can require fuzz. Preserve its actual termination when applying the edit.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1,2 +1,2 @@' '-a' '+A' ' b' > p\nprintf 'a\\nb' > f\npatch -f f <p\ncat f\nprintf 'a\\nb' > f\npatch --merge --verbose f <p || echo rc=$?\ncat f",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "verbose-merge-output",
+      "purpose": "Report the changed ranges in clean merge hunks and send diagnostics to stderr when the patched file goes to stdout.",
+      "script": "printf '%s\\n' a b c d e > f\nprintf '%s\\n' '--- f' '+++ f' '@@ -2,3 +2,4 @@' '-b' '+B1' '+B2' ' c' '-d' '+D' > p\npatch --merge --verbose -o - f <p",
+      "requires": [
+        "patch"
+      ],
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "kind": "parity",
+      "id": "verbose-formats",
+      "purpose": "Describe each file and finish once. Check clean and ignored hunks, option order, and the leading text for context and normal diffs.",
+      "script": "printf '%s\\n' a b > f\nprintf '%s\\n' a b > g\nprintf '%s\\n' '*** f' '--- f' '***************' '*** 1,2 ****' '  a' '! b' '--- 1,2 ----' '  a' '! B' '--- g' '+++ g' '@@ -1 +1 @@' '-a' '+A' > p\npatch -s --verbose <p\nprintf '%s\\n' '1c1' '< x' '---' '> A' > n\npatch --verbose -N g <n || echo rc=$?\npatch --verbose -s -R <p || echo rc=$?\ncat f g",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "git-transfer-and-mode",
+      "purpose": "Run a rename with edits, a copy, and a mode change. Compare the forward and dry-run paths.",
+      "script": "echo old > input\necho original > source\nprintf '%s\\n' 'diff --git a/input b/output' 'rename from input' 'rename to output' '--- a/input' '+++ b/output' '@@ -1 +1 @@' '-old' '+new' 'diff --git a/source b/another' 'copy from source' 'copy to another' > changes\npatch -p1 --dry-run < changes || echo rc=$?\ncat input\npatch -p1 < changes || echo rc=$?\nprintf '%s\\n' 'diff --git a/another b/another' 'old mode 100644' 'new mode 100755' > mode\npatch -p1 < mode\ncat output another\ntest -x another && test ! -e input",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "git-binary-and-text",
+      "purpose": "Report the binary section, retain its bytes, and continue to apply the following text patch.",
+      "script": "printf 'old\\0binary' > b\necho old > f\nprintf '%s\\n' 'diff --git a/b b/b' 'GIT binary patch' 'literal 1' 'A' '' 'diff --git a/f b/f' '--- a/f' '+++ b/f' '@@ -1 +1 @@' '-old' '+new' > changes\npatch -p1 < changes || echo rc=$?\ncat f",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "crlf-per-file",
+      "kind": "parity",
+      "purpose": "Remove transport CRs per file, preserve CRs following LF headers and retain all hunk bytes in binary mode.",
+      "requires": [
+        "patch",
+        "cat"
+      ],
+      "script": "printf 'x\\n' > a\nprintf 'x\\r\\n' > b\nprintf '%s\\r\\n' '--- a' '+++ a' '@@ -1 +1 @@' '-x' '+y' > change\nprintf '%s\\n' '--- b' '+++ b' '@@ -1 +1 @@' >> change\nprintf '%s\\r\\n' '-x' '+z' >> change\npatch -p0 < change || exit\ncat a b\nprintf 'x\\r\\n' > a\nprintf '%s\\r\\n' '--- a' '+++ a' '@@ -1 +1 @@' '-x' '+y' | patch --binary a || exit\ncat a",
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

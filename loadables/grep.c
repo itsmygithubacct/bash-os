@@ -20,7 +20,8 @@
  * match at the same place and then the next start; -x is a match spanning
  * the line; -m keeps printing trailing context; a NUL makes a file binary
  * (NULs then separate lines, output goes quiet, "binary file matches" goes
- * to stderr), and a printed line that is not valid in the locale's
+ * to stderr unless standard output is /dev/null), and a printed line that
+ * is not valid in the locale's
  * encoding is withheld while later lines still print, followed by the same
  * message; stdin is left positioned just after the last
  * match for -m, or at its end when grep stopped early. tests/grep-parity.sh
@@ -28,7 +29,7 @@
  *
  * Flags: -E -F -G -P -i -y -v -c -l -L -n -b -o -q -s -H -h -w -x -r -R -a
  * -I -Z -z -m N -e PAT -f FILE -A N -B N -C N -NUM --include --exclude
- * --exclude-dir --binary-files --color (accepted, no color is emitted).
+ * --exclude-dir --binary-files --color.
  *
  * SPDX-License-Identifier: MIT
  * MIT License — same boilerplate as binhex.c.
@@ -47,7 +48,15 @@
 #include <ctype.h>
 #include <wchar.h>
 #include <wctype.h>
-#include <regex.h>
+/* Non-glibc C libraries (musl) have no REG_STARTEND, and their regexec stops
+   at the first NUL of a line. Those builds use sed's private copy of the GNU
+   regex engine, which is glibc's and has it; BASHGREP_PORTABLE_REGEX selects
+   that engine on glibc too, so the same path can be checked on the host. */
+#if defined (__GLIBC__) && !defined (BASHGREP_PORTABLE_REGEX)
+#  include <regex.h>
+#else
+#  include "sed-regex.h"
+#endif
 #include <fnmatch.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -63,17 +72,13 @@
 #endif
 
 #include "loadables.h"
+#include "text-ctype.h"
 
-/* glibc's REG_STARTEND lets regexec see a whole line while matching a part
-   of it, so \< and \b know the character before the part and a NUL inside
-   the line (-a) is data. Without it (musl) the part is NUL-terminated in
-   place, and whether it follows the record delimiter decides REG_NOTBOL;
-   the one thing that path cannot do is match across a NUL under -a (noted
-   in docs/PROVENANCE.md). */
-#ifdef REG_STARTEND
-#  define BG_STARTEND 1
-#else
-#  define BG_STARTEND 0
+/* REG_STARTEND lets regexec see a whole line while matching a part of it,
+   so \< and \b know the character before the part and a NUL inside the
+   line (-a) is data. Both engines above have it. */
+#ifndef REG_STARTEND
+#  error "grep needs a regex engine with REG_STARTEND"
 #endif
 
 #define BG_BLOCK (96 * 1024)
@@ -83,20 +88,27 @@
 
 typedef struct { char *s; size_t n; size_t k; } bg_str;   /* k: index of its rarest byte */
 
+enum bg_color { BG_MS, BG_MC, BG_SL, BG_CX, BG_FN, BG_LN, BG_BN, BG_SE, BG_NCOLORS };
+
 enum bg_mode { BG_FIXED, BG_REGEX, BG_PCRE };
 
 typedef struct {
     int iflag, vflag, cflag, lflag, Lflag, nflag, bflag, oflag, rflag, Rflag;
     int Hflag, hflag, Fflag, Gflag, Eflag, Pflag, qflag, sflag, wflag, xflag;
-    int Zflag, zdflag, aflag, Iflag;
-    int mflag, mflag_set;           /* -m N */
+    int initial_tab, Zflag, zdflag, aflag, Iflag;
+    long mflag;
+    int skip_dirs, devices, line_buffered; /* devices: 0 default, 1 read, -1 skip */
+    int mflag_set;           /* -m N */
     int A, B, ctx;                  /* context lines; ctx: any of -A/-B/-C given */
-    char **incl_globs;  int n_incl;
-    char **excl_globs;  int n_excl;
+    struct bg_rule { char *glob; int include; } *rules;
+    int n_rules;
     char **excl_dir_globs; int n_excl_dir;
     int delim;                      /* record delimiter: '\n', or NUL with -z */
     int mb;                         /* multibyte locale */
     int used;                       /* something was printed: "--" may be needed (across files, as GNU) */
+    const char *group_sep;          /* --group-separator=SEP; NULL: "--" */
+    int no_group_sep;               /* --no-group-separator */
+    const char *label;              /* --label=LABEL: the name of standard input */
     /* the patterns as given, one arm per -e/-f line or positional pattern */
     bg_str *arms; int n_arms, cap_arms;
     /* the matcher */
@@ -105,6 +117,11 @@ typedef struct {
     bg_str *xneedles;               /* the same wrapped in the delimiter (-x, ^lit, lit$) */
     int wrap_l, wrap_r;             /* the wrapped needles carry a delimiter on that side */
     int implicit_dot;               /* -r with no operand: the working directory */
+    int n_operands;                 /* file operands; several name each file */
+    int stdout_reg;                 /* standard output is a regular file */
+    dev_t stdout_dev;
+    ino_t stdout_ino;
+    int stdout_null;                /* standard output is /dev/null: omit "binary file matches" */
     int fold;                       /* the fixed search folds case bytewise */
     unsigned char lower[256], alt[256];   /* fold table; the other byte folding to the same */
     bg_str must;                    /* BG_REGEX: a literal every match contains (n == 0: none) */
@@ -117,6 +134,9 @@ typedef struct {
     int pcre_utf;                  /* effective mode, including (*UTF) */
     size_t *kw_blk, *kw_line;       /* needle caches: the block scan, the line scan */
     char *ob; size_t on;            /* the output buffer: bash line-buffers stdout, a write per line */
+    int color, no_erase, reverse_colors;
+    const char *sgr[BG_NCOLORS];
+    char *color_env;
     int out_tty;                    /* stdout is a terminal: selected lines appear before the next read */
 } bg_opts;
 
@@ -195,9 +215,15 @@ bg_pcre_compile (const char *pattern, size_t length, bg_opts *o)
     if (!code)
     {
         char buf[256];
-        pcre2_get_error_message (errcode, (PCRE2_UCHAR *) buf, sizeof buf);
-        builtin_error ("bad PCRE regex at offset %zu: %s",
-                       (size_t) erroffset, buf);
+        int nmsg;
+        /* The compile message is the PCRE2 text alone. No offset clause. */
+        (void) erroffset;
+        buf[0] = '\0';
+        nmsg = pcre2_get_error_message (errcode, (PCRE2_UCHAR *) buf, sizeof buf);
+        if (nmsg < 0)
+            builtin_error ("internal PCRE2 error %d", errcode);
+        else
+            builtin_error ("%s", buf);
     }
     return code;
 }
@@ -827,21 +853,9 @@ static int
 bg_re_exec (const regex_t *re, char *line, size_t llen, size_t start, size_t end,
             int eflags, regmatch_t *m, int delim)
 {
-    int rc;
-#if BG_STARTEND
     (void) llen; (void) delim;
     m->rm_so = (regoff_t) start; m->rm_eo = (regoff_t) end;
-    rc = regexec (re, line, 1, m, eflags | REG_STARTEND);
-#else
-    (void) llen;
-    char saved = line[end];
-    line[end] = '\0';
-    if (start > 0 && line[start - 1] != delim) eflags |= REG_NOTBOL;
-    rc = regexec (re, line + start, 1, m, eflags);
-    line[end] = saved;
-    if (rc == 0) { m->rm_so += (regoff_t) start; m->rm_eo += (regoff_t) start; }
-#endif
-    return rc == 0;
+    return regexec (re, line, 1, m, eflags | REG_STARTEND) == 0;
 }
 
 /* The leftmost, then longest, match over the compiled regexes. */
@@ -955,6 +969,7 @@ typedef struct {
 typedef struct {
     bg_opts *o;
     const char *name;           /* for prefixes and messages */
+    int num_width;
     int prefix;                 /* print the file name before lines */
     bg_in in;
     size_t pos, lim;            /* the window [pos, lim) of complete lines */
@@ -1066,6 +1081,8 @@ bg_fill (bg_state *st)
     }
 }
 
+static size_t bg_match_end_delim (const char *buf, size_t lim, size_t at, size_t len, int delim);
+
 /* The next line at or after FROM in the window that matches the pattern:
    1 with its bounds [*LS, *LE) (LE is its delimiter) and the match *M,
    0 for none, -1 on an error. */
@@ -1134,8 +1151,10 @@ bg_find (bg_state *st, size_t from, size_t *ls, size_t *le, regmatch_t *m)
         {
             char *b = at > from ? memrchr (buf + from, d, at - from) : NULL;
             s = b ? (size_t) (b - buf) + 1 : from;
-            char *e = memchr (buf + at, d, lim - at);
-            eidx = (size_t) (e - buf);
+            /* len is the fixed-string length, or 0 when the hit is only a
+               place to start a line search. A needle that holds the
+               delimiter selects through the last record it touches. */
+            eidx = bg_match_end_delim (buf, lim, at, len, d);
         }
         if (o->mode == BG_FIXED && !o->wflag)
         {
@@ -1195,23 +1214,108 @@ bg_outc (bg_opts *o, int c)
 {
     if (o->on == BG_OUTBUF) bg_out_flush (o);
     o->ob[o->on++] = (char) c;
+    if (o->line_buffered && (c == o->delim || c == '\n' || !c)) {
+        bg_out_flush (o);
+        fflush (stdout);
+    }
 }
 
 static void
-bg_out_num (bg_opts *o, long long v)
+bg_out_num (bg_opts *o, long long v, int width)
 {
     char d[24]; int k = sizeof d;
     do { d[--k] = (char) ('0' + v % 10); v /= 10; } while (v);
+    while (width-- > (int)sizeof d - k) bg_outc (o, ' ');
     bg_out (o, d + k, sizeof d - (size_t) k);
+}
+
+static int bg_parse_grep_colors (bg_opts *o);
+
+static int
+bg_setup_colors (bg_opts *o)
+{
+    const char *defaults[] = { "01;31", "01;31", "", "", "35", "32", "32", "36" };
+    memcpy (o->sgr, defaults, sizeof defaults);
+    /* The old GREP_COLOR still sets the match colour; GREP_COLORS, read
+       next, overrides it. The warning comes only if it still has an effect. */
+    static char old[128];   /* bash's getenv reuses one buffer: copy */
+    const char *ev = getenv ("GREP_COLOR");
+    snprintf (old, sizeof old, "%s", ev && strlen (ev) < sizeof old ? ev : "");
+    if (*old && !old[strspn (old, "0123456789;")])
+        o->sgr[BG_MS] = o->sgr[BG_MC] = old;
+    if (bg_parse_grep_colors (o) < 0) return -1;
+    if (o->sgr[BG_MS] == old || o->sgr[BG_MC] == old) {
+        fflush (stdout);
+        fprintf (stderr, "grep: warning: GREP_COLOR='%s' is deprecated; use GREP_COLORS='mt=%s'\n", old, old);
+    }
+    return 0;
+}
+
+static int
+bg_parse_grep_colors (bg_opts *o)
+{
+    const char *names[] = { "ms", "mc", "sl", "cx", "fn", "ln", "bn", "se" };
+    const char *env = getenv ("GREP_COLORS");
+    if (!env || !*env) return 0;
+    o->color_env = strdup (env);
+    if (!o->color_env) return -1;
+    char *cursor = o->color_env, *cap;
+    while ((cap = strsep (&cursor, ":")) != NULL) {
+        char *value = strchr (cap, '=');
+        if (!value) {
+            if (!strcmp (cap, "ne")) o->no_erase = 1;
+            if (!strcmp (cap, "rv")) o->reverse_colors = 1;
+            continue;
+        }
+        *value++ = 0;
+        if (value[strspn (value, "0123456789;")]) break;
+        if (!strcmp (cap, "mt")) o->sgr[BG_MS] = o->sgr[BG_MC] = value;
+        for (int c = 0; c < BG_NCOLORS; c++)
+            if (!strcmp (cap, names[c])) o->sgr[c] = value;
+    }
+    return 0;
+}
+
+static void
+bg_style (bg_opts *o, enum bg_color color, int begin)
+{
+    if (!o->color || !*o->sgr[color]) return;
+    bg_out (o, "\033[", 2);
+    if (begin) bg_out (o, o->sgr[color], strlen (o->sgr[color]));
+    bg_outc (o, 'm');
+    if (!o->no_erase) bg_out (o, "\033[K", 3);
+}
+
+static void
+bg_separator (bg_opts *o, int c)
+{
+    if (c) bg_style (o, BG_SE, 1);
+    bg_outc (o, c);
+    if (c) bg_style (o, BG_SE, 0);
+}
+
+static void
+bg_filename (bg_opts *o, const char *name)
+{
+    bg_style (o, BG_FN, 1);
+    bg_out (o, name, strlen (name));
+    bg_style (o, BG_FN, 0);
 }
 
 static void
 bg_prefix (bg_state *st, size_t ls, off_t boff, int sep)
 {
     bg_opts *o = st->o;
-    if (st->prefix) { bg_out (o, st->name, strlen (st->name)); bg_outc (o, o->Zflag ? '\0' : sep); }
-    if (o->nflag) { bg_out_num (o, bg_lineno (st, ls)); bg_outc (o, sep); }
-    if (o->bflag) { bg_out_num (o, (long long) boff); bg_outc (o, sep); }
+    if (st->prefix) { bg_filename (o, st->name); bg_separator (o, o->Zflag ? '\0' : sep); }
+    if (o->nflag) {
+        bg_style (o, BG_LN, 1); bg_out_num (o, bg_lineno (st, ls), st->num_width); bg_style (o, BG_LN, 0);
+        bg_separator (o, sep);
+    }
+    if (o->bflag) {
+        bg_style (o, BG_BN, 1); bg_out_num (o, (long long) boff, st->num_width); bg_style (o, BG_BN, 0);
+        bg_separator (o, sep);
+    }
+    if (o->initial_tab && (st->prefix || o->nflag || o->bflag)) bg_outc (o, '\t');
 }
 
 /* Print the line [LS, LE) with SEP (':' selected, '-' context). MATCHING
@@ -1226,40 +1330,63 @@ bg_emit (bg_state *st, size_t ls, size_t le, int sep, int matching)
     char *line = st->in.buf + ls; size_t llen = le - ls;
     off_t base = st->in.off + (off_t) ls;
     if (st->quiet) return;
-    if (o->oflag)
-    {
-        if (matching)
-        {
-            size_t pos = 0; regmatch_t m;
-            while (pos < llen)
-            {
-                int r = bg_match_line (o, line, llen, pos, &m);
-                if (r < 0) { st->err = 1; break; }
-                if (!r) break;
-                if (m.rm_eo == m.rm_so)
-                {
-                    pos = (size_t) m.rm_so + 1;
-                    if (o->mode == BG_PCRE && o->mb)
-                        while (pos < llen && ((unsigned char) line[pos] & 0xC0) == 0x80) pos++;
-                    continue;
-                }
-                if (!o->aflag && bg_encoding_error (o, line + m.rm_so, (size_t) (m.rm_eo - m.rm_so)))
-                { st->enc_err = 1; return; }
-                bg_prefix (st, ls, base + m.rm_so, sep);
-                bg_out (o, line + m.rm_so, (size_t) (m.rm_eo - m.rm_so));
-                bg_outc (o, o->delim);
-                pos = (size_t) m.rm_eo;
-            }
-        }
-    }
-    else
-    {
+    enum bg_color line_style = ((sep == ':') != (o->vflag && o->reverse_colors)) ? BG_SL : BG_CX;
+    enum bg_color match_style = sep == ':' ? BG_MS : BG_MC;
+    if (!o->oflag) {
         if (!o->aflag && bg_encoding_error (o, line, llen)) { st->enc_err = 1; return; }
         bg_prefix (st, ls, base, sep);
-        bg_out (o, line, llen);
+    }
+    size_t written = 0;
+    if (matching && (o->oflag || (o->color && *o->sgr[match_style]))) {
+        size_t pos = 0;
+        while (pos < llen) {
+            regmatch_t m;
+            int r = bg_match_line (o, line, llen, pos, &m);
+            if (r < 0) { st->err = 1; break; }
+            if (!r) break;
+            if (m.rm_eo == m.rm_so) {
+                pos = (size_t) m.rm_so + 1;
+                if (o->mode == BG_PCRE && o->mb)
+                    while (pos < llen && ((unsigned char) line[pos] & 0xC0) == 0x80) pos++;
+                continue;
+            }
+            size_t start = m.rm_so, length = m.rm_eo - m.rm_so;
+            if (o->oflag) {
+                if (!o->aflag && bg_encoding_error (o, line + start, length))
+                { st->enc_err = 1; return; }
+                bg_prefix (st, ls, base + start, sep);
+            } else {
+                bg_style (o, line_style, 1);
+                bg_out (o, line + written, start - written);
+            }
+            bg_style (o, match_style, 1);
+            bg_out (o, line + start, length);
+            bg_style (o, match_style, 0);
+            if (o->oflag) bg_outc (o, o->delim);
+            written = pos = (size_t) m.rm_eo;
+        }
+    }
+    if (!o->oflag) {
+        if (written < llen) {
+            bg_style (o, line_style, 1);
+            bg_out (o, line + written, llen - written);
+            bg_style (o, line_style, 0);
+        }
         bg_outc (o, o->delim);
     }
     st->last_out = base + (off_t) llen + 1;
+    /* GNU grep 3.11 counts a match that itself contains the record
+       delimiter as one line for -n. The delimiters inside it are not
+       extra line numbers, and a following record continues from there.
+       A non-matching line has no delimiter in [ls, le), so -v still
+       numbers every input record. */
+    if (o->nflag && llen && memchr (line, o->delim, llen) && st->nl_idx <= ls)
+    {
+        if (st->nl_idx < ls)
+            st->nl_count += bg_memcount (st->in.buf + st->nl_idx, ls - st->nl_idx, o->delim);
+        st->nl_count += 1;
+        st->nl_idx = le + 1;
+    }
 }
 
 /* A selected line: count it, print it with its leading context, arm the
@@ -1280,8 +1407,15 @@ bg_select (bg_state *st, size_t ls, size_t le)
             char *q = p - 1 > bp ? memrchr (buf + bp, d, p - 1 - bp) : NULL;
             p = q ? (size_t) (q - buf) + 1 : bp;
         }
-        if (o->ctx && o->used && st->in.off + (off_t) p != st->last_out)
-            bg_out (o, "--\n", 3);
+        if (o->ctx && o->used && st->in.off + (off_t) p != st->last_out
+            && !o->no_group_sep)
+        {
+            const char *sep = o->group_sep ? o->group_sep : "--";
+            bg_style (o, BG_SE, 1);
+            bg_out (o, sep, strlen (sep));
+            bg_style (o, BG_SE, 0);
+            bg_outc (o, '\n');
+        }
         while (p < ls && !st->quiet)
         {
             char *e = memchr (buf + p, d, ls - p);
@@ -1331,6 +1465,21 @@ bg_range_nomatch (bg_state *st, size_t end)
     st->pos = end;
 }
 
+/* Index of the delimiter that ends the records a match touches. A fixed
+   string may contain the record delimiter (-z, and a NUL inside a pattern
+   from -f or -e). GNU grep 3.11 then selects every record from the one
+   where the match starts through the one where it ends. The window ends
+   on a delimiter, so a match that runs to the end still has one. */
+static size_t
+bg_match_end_delim (const char *buf, size_t lim, size_t at, size_t len, int delim)
+{
+    size_t from = at + len;
+    if (from >= lim)
+        return lim ? lim - 1 : 0;
+    const char *e = memchr (buf + from, delim, lim - from);
+    return e ? (size_t) (e - buf) : lim - 1;
+}
+
 /* The common unadorned single-literal search needs no per-line option,
    prefix, or context bookkeeping. Work over complete windows and coalesce
    adjacent selected lines before copying them to the output buffer. Binary
@@ -1345,8 +1494,7 @@ bg_fixed_window (bg_state *st)
     {
         size_t at = bg_memfind (o, buf, st->lim, pos, &o->needles[0]);
         if (at == BG_NOHIT) break;
-        char *e = memchr (buf + at, o->delim, st->lim - at);
-        size_t next = (size_t) (e - buf) + 1;
+        size_t next = bg_match_end_delim (buf, st->lim, at, o->needles[0].n, o->delim) + 1;
         st->count++;
         if (!o->cflag)
         {
@@ -1373,6 +1521,27 @@ bg_file_error (const bg_opts *o, const char *name, int err)
     if (!o->sflag) builtin_error ("%s: %s", name, strerror (err));
 }
 
+/* GNU grep 3.11 reads a regular file that is also standard output only
+   when the output cannot grow without a bound: -q, -c, -l, -L, and
+   -m 0 or -m 1. A larger -m, or the default, would otherwise write a
+   match and then read that match back. -s still fails and stays quiet. */
+static int
+bg_guards_stdout (const bg_opts *o)
+{
+    if (o->qflag || o->cflag || o->lflag || o->Lflag)
+        return 0;
+    if (o->mflag_set && o->mflag >= 0 && o->mflag <= 1)
+        return 0;
+    return 1;
+}
+
+static int
+bg_is_stdout (const bg_opts *o, const struct stat *st)
+{
+    return o->stdout_reg && S_ISREG (st->st_mode)
+        && st->st_dev == o->stdout_dev && st->st_ino == o->stdout_ino;
+}
+
 /* grep one file (PATH, or stdin when NULL or "-"). Returns the number of
    selected lines, or -1 on an error. */
 static long
@@ -1382,17 +1551,57 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
     memset (&st, 0, sizeof st);
     st.o = o;
     int is_stdin = path == NULL || (path[0] == '-' && path[1] == '\0');
-    st.name = is_stdin ? "(standard input)" : path;
+    st.name = is_stdin ? (o->label ? o->label : "(standard input)") : path;
     st.prefix = o->Hflag || (!o->hflag && (n_files > 1 || from_recursion));
+    if (!is_stdin) {
+        const char *base = strrchr (path, '/');
+        base = base ? base + 1 : path;
+        int allowed = !o->n_rules || !o->rules[0].include;
+        for (int i = 0; i < o->n_rules; i++) {
+            /* A command-line file matches when any name suffix does: the
+               whole name or a part starting right after a slash. */
+            int hit = fnmatch (o->rules[i].glob, base, 0) == 0;
+            for (const char *sfx = path; !hit && !from_recursion && sfx; ) {
+                hit = fnmatch (o->rules[i].glob, sfx, 0) == 0;
+                sfx = strchr (sfx, '/');
+                while (sfx && *sfx == '/') sfx++;
+                if (sfx && !*sfx) sfx = NULL;
+            }
+            if (hit) allowed = o->rules[i].include;
+        }
+        if (!allowed) return 0;
+        if (o->devices < 0 || o->skip_dirs) {
+            struct stat stbuf;
+            if (stat (path, &stbuf) == 0 &&
+                (S_ISDIR (stbuf.st_mode) ? o->skip_dirs :
+                 o->devices < 0 && !S_ISREG (stbuf.st_mode))) return 0;
+        }
+    }
+    if (bg_guards_stdout (o))
+    {
+        struct stat same;
+        int have = is_stdin ? fstat (0, &same) == 0 : stat (path, &same) == 0;
+        if (have && bg_is_stdout (o, &same))
+        {
+            if (!o->sflag)
+                builtin_error ("%s: input file is also the output", st.name);
+            return -1;
+        }
+    }
     int fd = is_stdin ? 0 : open (path, O_RDONLY);
     off_t stdin_start = is_stdin ? lseek (0, 0, SEEK_CUR) : -1;
     if (fd < 0) { bg_file_error (o, path, errno); return -1; }
     struct stat sb;
-    if (fstat (fd, &sb) == 0 && S_ISDIR (sb.st_mode))
+    int have_stat = fstat (fd, &sb) == 0;
+    if (have_stat && S_ISDIR (sb.st_mode))
     {
         bg_file_error (o, path, EISDIR);
         if (!is_stdin) close (fd);
         return -1;
+    }
+    if (o->initial_tab && (o->nflag || o->bflag)) {
+        intmax_t bound = have_stat && S_ISREG (sb.st_mode) ? sb.st_size : INTMAX_MAX;
+        for (; bound; bound /= 10) st.num_width++;
     }
     st.in.fd = fd; st.in.cap = BG_BLOCK;
     st.in.base = malloc (st.in.cap + 2);
@@ -1406,10 +1615,10 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
     st.done_on_match = o->lflag || o->Lflag || o->qflag;
     st.quiet = o->cflag || st.done_on_match;
     st.printmode = !st.quiet;
-    int simple_fixed = o->mode == BG_FIXED && o->n_needles == 1
+    int simple_fixed = !o->line_buffered && o->mode == BG_FIXED && o->n_needles == 1
         && o->needles[0].n > 0 && !o->fold && !o->wrap_l && !o->wrap_r
         && !o->wflag && !o->xflag && !o->vflag && !o->ctx && !o->mflag_set
-        && !st.done_on_match && !o->oflag && !o->nflag && !o->bflag
+        && !st.done_on_match && !o->color && !o->oflag && !o->nflag && !o->bflag
         && (o->cflag || !st.prefix);
 
     for (;;)
@@ -1484,16 +1693,18 @@ bg_grep_file (bg_opts *o, const char *path, int n_files, int from_recursion)
 
     if (o->cflag && !st.err)
     {
-        if (st.prefix) { bg_out (o, st.name, strlen (st.name)); bg_outc (o, o->Zflag ? '\0' : ':'); }
-        bg_out_num (o, st.count); bg_outc (o, '\n');
+        if (st.prefix) { bg_filename (o, st.name); bg_separator (o, o->Zflag ? '\0' : ':'); }
+        bg_out_num (o, st.count, 0); bg_outc (o, '\n');
     }
     else if (!st.err && ((o->lflag && st.count > 0) || (o->Lflag && st.count == 0)))
     {
-        bg_out (o, st.name, strlen (st.name));
+        bg_filename (o, st.name);
         bg_outc (o, o->Zflag ? '\0' : '\n');
     }
     bg_out_flush (o);
-    if (st.printmode && (st.enc_err || (st.binary && st.count_at_null < st.count)))
+    /* A file or a pipe still gets the notice. /dev/null is a silent test. */
+    if (!o->stdout_null && st.printmode
+        && (st.enc_err || (st.binary && st.count_at_null < st.count)))
     {
         fflush (stdout);
         fprintf (stderr, "grep: %s: binary file matches\n", st.name);
@@ -1512,6 +1723,13 @@ bg_glob_any (char **globs, int n, const char *name)
     return 0;
 }
 
+/* The directories being walked, innermost first. Meeting one again
+   (a symlink back up the tree under -R) is GNU grep's
+   "recursive directory loop" warning. -s suppresses it. The walk
+   still does not descend, so a cycle cannot explode. */
+typedef struct bg_anc { dev_t dev; ino_t ino; struct bg_anc *up; } bg_anc;
+static bg_anc *bg_ancestors;
+
 /* Walk PATH for -r/-R. Symlinks are followed on the command line and with
    -R; -r skips those met inside a directory, as GNU. */
 static long
@@ -1524,16 +1742,21 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
         bg_file_error (o, path, errno);
         return -1;
     }
-    if (S_ISREG (st.st_mode))
-    {
-        const char *bn = strrchr (path, '/');
-        bn = bn ? bn + 1 : path;
-        if (o->n_incl > 0 && !bg_glob_any (o->incl_globs, o->n_incl, bn)) return 0;
-        if (o->n_excl > 0 && bg_glob_any (o->excl_globs, o->n_excl, bn)) return 0;
-        return bg_grep_file (o, path, 1, from_recursion);
-    }
+    if (S_ISREG (st.st_mode) ||
+        (!S_ISDIR (st.st_mode) && !S_ISLNK (st.st_mode) &&
+         (o->devices > 0 || (!o->devices && (o->Rflag || !from_recursion)))))
+        return bg_grep_file (o, path, from_recursion ? 1 : o->n_operands, from_recursion);
     if (!S_ISDIR (st.st_mode)) return 0;
-    if (o->n_excl_dir > 0)
+    if (!from_recursion) bg_ancestors = NULL;
+    for (bg_anc *a = bg_ancestors; a; a = a->up)
+        if (a->dev == st.st_dev && a->ino == st.st_ino)
+        {
+            if (!o->sflag)
+                builtin_error ("%s: warning: recursive directory loop", path);
+            return 0;
+        }
+    /* GNU never excludes the implicit '.' of grep -r with no operand. */
+    if (o->n_excl_dir > 0 && (from_recursion || !o->implicit_dot))
     {
         const char *bn = strrchr (path, '/');
         bn = bn ? bn + 1 : path;
@@ -1547,6 +1770,8 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
     }
     long total = 0; int err = 0;
     struct dirent *de;
+    bg_anc self = { st.st_dev, st.st_ino, bg_ancestors };
+    bg_ancestors = &self;
     while ((de = readdir (d)) != NULL)
     {
         if (!strcmp (de->d_name, ".") || !strcmp (de->d_name, "..")) continue;
@@ -1567,6 +1792,7 @@ bg_grep_recursive (bg_opts *o, const char *path, int from_recursion)
         if (r < 0) err = 1; else total += r;
         if (o->qflag && total > 0) break;
     }
+    bg_ancestors = self.up;
     closedir (d);
     if (err && !(o->qflag && total > 0)) return -1;
     return total;
@@ -1668,10 +1894,169 @@ bg_cmp_len_desc (const void *a, const void *b)
     return x > y ? -1 : x < y ? 1 : 0;
 }
 
+
+/* GNU grep composes stacked repetition operators (a\{1\}*, a+*): the
+   second applies to the first's result.  glibc's regex mis-handles some
+   of these, so fold a pair into one operator when the counts it allows
+   form one range (a+* is a*, a\{1,2\}\{2\} is a\{2,4\}).  Other stacks
+   (a\{2\}*) get a group around the first repetition when the pattern
+   has no back-reference to renumber.  Returns a new pattern, or NULL to
+   use PAT as is. */
+#define BG_INF (-1L)
+static int
+bg_read_rep (const char *p, size_t n, size_t i, int ere, long *mn, long *mx, size_t *len)
+{
+    size_t j = i;
+    if (p[j] == '*') { *mn = 0; *mx = BG_INF; *len = 1; return 1; }
+    if (ere && (p[j] == '+' || p[j] == '?')) { *mn = p[j] == '+'; *mx = p[j] == '+' ? BG_INF : 1; *len = 1; return 1; }
+    if (!ere && p[j] == '\\' && j + 1 < n && (p[j + 1] == '+' || p[j + 1] == '?'))
+        { *mn = p[j + 1] == '+'; *mx = p[j + 1] == '+' ? BG_INF : 1; *len = 2; return 1; }
+    if (ere ? p[j] == '{' : (p[j] == '\\' && j + 1 < n && p[j + 1] == '{')) {
+        j += ere ? 1 : 2;
+        long a = -1, b;
+        if (j < n && isdigit ((unsigned char) p[j])) { a = 0; while (j < n && isdigit ((unsigned char) p[j]) && a < 100000) a = a * 10 + (p[j++] - '0'); }
+        b = a;
+        if (j < n && p[j] == ',') {
+            j++; b = BG_INF;
+            if (j < n && isdigit ((unsigned char) p[j])) { b = 0; while (j < n && isdigit ((unsigned char) p[j]) && b < 100000) b = b * 10 + (p[j++] - '0'); }
+        }
+        if (a < 0) a = 0;
+        if (ere ? (j < n && p[j] == '}') : (j + 1 < n && p[j] == '\\' && p[j + 1] == '}')) {
+            if (b != BG_INF && b < a) return 0;
+            *mn = a; *mx = b; *len = j + (ere ? 1 : 2) - i; return 1;
+        }
+    }
+    return 0;
+}
+
+static char *
+bg_fold_reps (const char *pat, int ere)
+{
+    size_t n = strlen (pat), o = 0;
+    char *out = malloc (n * 8 + 64);
+    if (!out) return NULL;
+    int changed = 0, prev = 0;          /* prev: 0 none, 1 atom, 2 repetition */
+    size_t rep_at = 0, atom_at = 0; long rmn = 0, rmx = 0;
+    size_t opens[64]; int depth = 0;    /* output offsets of open groups */
+    int backrefs = 0;
+    for (size_t k = 0; k + 1 < n; k++)
+        if (pat[k] == '\\') { if (pat[k + 1] >= '1' && pat[k + 1] <= '9') backrefs = 1; k++; }
+    for (size_t i = 0; i < n; ) {
+        long mn, mx; size_t len;
+        if (prev && bg_read_rep (pat, n, i, ere, &mn, &mx, &len)) {
+            if (prev == 2) {
+                /* Counts k*[rmn,rmx] for k in [mn,mx]: one range when the
+                   ranges for consecutive k meet. */
+                int ok = 1;
+                if (rmx != BG_INF && rmn > 1) {
+                    long kmax = mx == BG_INF ? 64 : mx;
+                    for (long k = mn; k < kmax && ok; k++)
+                        if ((k + 1) * rmn > k * rmx + 1) ok = 0;
+                    if (mx == BG_INF && rmx < 2 * rmn - 1) ok = 0;
+                }
+                if (mn == 0 && mx == 0) ok = 0;
+                if (ok) {
+                    long nmn = rmn * mn;
+                    long nmx = (rmx == BG_INF || mx == BG_INF) ? (rmx == 0 ? 0 : BG_INF) : rmx * mx;
+                    if (rmn == 0 && mn == 0) nmn = 0;
+                    o = rep_at;
+                    if (nmn == 0 && nmx == BG_INF) out[o++] = '*';
+                    else if (nmn == 1 && nmx == BG_INF) o += (size_t) sprintf (out + o, ere ? "+" : "\\+");
+                    else if (nmn == 0 && nmx == 1) o += (size_t) sprintf (out + o, ere ? "?" : "\\?");
+                    else if (nmx == BG_INF) o += (size_t) sprintf (out + o, ere ? "{%ld,}" : "\\{%ld,\\}", nmn);
+                    else o += (size_t) sprintf (out + o, ere ? "{%ld,%ld}" : "\\{%ld,%ld\\}", nmn, nmx);
+                    rmn = nmn; rmx = nmx;
+                    i += len; changed = 1;
+                    continue;
+                }
+                if (!backrefs) {
+                    /* (ATOM OP1) OP2 */
+                    size_t gl = ere ? 1 : 2;
+                    memmove (out + atom_at + gl, out + atom_at, o - atom_at);
+                    memcpy (out + atom_at, ere ? "(" : "\\(", gl);
+                    o += gl;
+                    memcpy (out + o, ere ? ")" : "\\)", gl); o += gl;
+                    changed = 1;
+                }
+            }
+            rep_at = o; rmn = mn; rmx = mx;
+            memcpy (out + o, pat + i, len); o += len; i += len;
+            prev = 2;
+            continue;
+        }
+        char c = pat[i];
+        if (c == '[') {
+            size_t j = i + 1;
+            if (j < n && pat[j] == '^') j++;
+            if (j < n && pat[j] == ']') j++;
+            while (j < n && pat[j] != ']') {
+                if (pat[j] == '[' && j + 1 < n && strchr (":.=", pat[j + 1])) {
+                    const char *q = strstr (pat + j + 2, (char[]) { pat[j + 1], ']', 0 });
+                    if (!q) { free (out); return NULL; }
+                    j = (size_t) (q - pat) + 2;
+                } else j++;
+            }
+            if (j >= n) { free (out); return NULL; }
+            atom_at = o;
+            memcpy (out + o, pat + i, j + 1 - i); o += j + 1 - i; i = j + 1;
+            prev = 1;
+            continue;
+        }
+        if (c == '\\' && i + 1 < n) {
+            char d = pat[i + 1];
+            size_t at = o;
+            out[o++] = c; out[o++] = d; i += 2;
+            if (!ere && d == '(') { if (depth == 64) { free (out); return NULL; } opens[depth++] = at; }
+            if (!ere && d == ')' && depth) atom_at = opens[--depth];
+            else atom_at = at;
+            prev = (!ere && (d == '(' || d == '|')) ? 0 : 1;
+            continue;
+        }
+        size_t at = o;
+        out[o++] = c; i++;
+        if (ere && c == '(') { if (depth == 64) { free (out); return NULL; } opens[depth++] = at; }
+        if (ere && c == ')' && depth) atom_at = opens[--depth];
+        else atom_at = at;
+        if (ere && (c == '(' || c == '|')) prev = 0;
+        else if (c == '^' && (!ere ? o == 1 : 1)) prev = 0;
+        else prev = 1;
+    }
+    out[o] = 0;
+    if (!changed) { free (out); return NULL; }
+    return out;
+}
+
+/* Use GNU syntax bits so dot can match NUL inside a counted record.
+   On an invalid pattern let regcomp supply its POSIX diagnostic code. */
+static int
+bg_regcomp (regex_t *re, const char *pat, int flags)
+{
+    reg_syntax_t syntax = flags & REG_EXTENDED ? RE_SYNTAX_POSIX_EXTENDED : RE_SYNTAX_POSIX_BASIC;
+    /* GNU grep lets one BRE repetition follow another (a**, a\{1\}*). */
+    if (!(flags & REG_EXTENDED)) syntax &= ~RE_CONTEXT_INVALID_DUP;
+    syntax &= ~RE_DOT_NOT_NULL;
+    if (flags & REG_NEWLINE) syntax = (syntax & ~RE_DOT_NEWLINE) | RE_HAT_LISTS_NOT_NEWLINE;
+    if (flags & REG_ICASE) syntax |= RE_ICASE;
+    if (flags & REG_NOSUB) syntax |= RE_NO_SUB;
+    memset (re, 0, sizeof *re);
+    re->fastmap = malloc (256);
+    if (!re->fastmap) return REG_ESPACE;
+    reg_syntax_t saved = re_set_syntax (syntax);
+    const char *error = re_compile_pattern (pat, strlen (pat), re);
+    re_set_syntax (saved);
+    if (error) {
+        regfree (re);
+        return regcomp (re, pat, flags);
+    }
+    re->newline_anchor = !!(flags & REG_NEWLINE);
+    re_compile_fastmap (re);
+    return 0;
+}
+
 static int
 bg_compile_one (bg_opts *o, regex_t *re, const char *pat, int flags)
 {
-    int rrc = regcomp (re, pat, flags);
+    int rrc = bg_regcomp (re, pat, flags);
     if (rrc && (flags & REG_EXTENDED)
         && (rrc == REG_BADBR || rrc == REG_BADRPT
 #ifdef REG_EBRACE
@@ -1684,7 +2069,7 @@ bg_compile_one (bg_opts *o, regex_t *re, const char *pat, int flags)
         if (retry)
         {
             regex_t re2;
-            if (regcomp (&re2, retry, flags) == 0) { *re = re2; rrc = 0; }
+            if (bg_regcomp (&re2, retry, flags) == 0) { *re = re2; rrc = 0; }
             free (retry);
         }
     }
@@ -1705,11 +2090,11 @@ bg_compile_aux (const char *pat, int flags)
 {
     regex_t *re = calloc (1, sizeof *re);
     if (!re) return NULL;
-    int rrc = regcomp (re, pat, flags);
+    int rrc = bg_regcomp (re, pat, flags);
     if (rrc && (flags & REG_EXTENDED))
     {
         char *retry = bg_escape_braces (pat);
-        if (retry) { rrc = regcomp (re, retry, flags); free (retry); }
+        if (retry) { rrc = bg_regcomp (re, retry, flags); free (retry); }
     }
     if (rrc) { free (re); return NULL; }
     return re;
@@ -1847,6 +2232,10 @@ bg_setup (bg_opts *o)
         }
         else
         {
+            if (strlen (o->arms[i].s) == o->arms[i].n) {
+                char *folded = bg_fold_reps (o->arms[i].s, ere);
+                if (folded) { free (o->arms[i].s); o->arms[i].s = folded; o->arms[i].n = strlen (folded); }
+            }
             texts[i].s = o->arms[i].s; texts[i].n = o->arms[i].n;
             if (!ere && texts[i].n > 0 && texts[i].s[0] == '^') any_caret = 1;
             bg_str lit, must; int br, b, e;
@@ -1941,10 +2330,10 @@ bg_free (bg_opts *o)
     if (o->pcre_ctx) pcre2_match_context_free (o->pcre_ctx);
     free (o->kw_blk); free (o->kw_line);
     free (o->ob);
-    for (int i = 0; i < o->n_incl; i++) free (o->incl_globs[i]);
-    for (int i = 0; i < o->n_excl; i++) free (o->excl_globs[i]);
+    for (int i = 0; i < o->n_rules; i++) free (o->rules[i].glob);
+    free (o->rules);
     for (int i = 0; i < o->n_excl_dir; i++) free (o->excl_dir_globs[i]);
-    free (o->incl_globs); free (o->excl_globs); free (o->excl_dir_globs);
+    free (o->excl_dir_globs);
 }
 
 /* ------------------------------------------------------------- options --- */
@@ -1952,7 +2341,7 @@ bg_free (bg_opts *o)
 static void
 bg_print_help (void)
 {
-    puts ("grep [OPTION]... PATTERNS [FILE]...");
+    puts ("Usage: grep [OPTION]... PATTERNS [FILE]...");
     puts ("  -E, --extended-regexp       PATTERNS are extended regular expressions");
     puts ("  -F, --fixed-strings         PATTERNS are strings");
     puts ("  -G, --basic-regexp          PATTERNS are basic regular expressions (default)");
@@ -1966,15 +2355,22 @@ bg_print_help (void)
     puts ("  -s, --no-messages           suppress error messages");
     puts ("  -v, --invert-match          select non-matching lines");
     puts ("  -m, --max-count=NUM         stop after NUM selected lines");
+    puts ("  -T, --initial-tab           align line content after any prefixes");
     puts ("  -b, --byte-offset           print the byte offset with output lines");
     puts ("  -n, --line-number           print line number with output lines");
     puts ("  -H, --with-filename         print file name with output lines");
     puts ("  -h, --no-filename           suppress the file name prefix on output");
+    puts ("      --label=LABEL           use LABEL as the standard input file name prefix");
     puts ("  -o, --only-matching         show only nonempty parts of lines that match");
     puts ("  -q, --quiet, --silent       suppress all normal output");
     puts ("      --binary-files=TYPE     TYPE is 'binary', 'text', or 'without-match'");
     puts ("  -a, --text                  equivalent to --binary-files=text");
     puts ("  -I                          equivalent to --binary-files=without-match");
+    puts ("      --line-buffered         flush each output record");
+    puts ("  -d, --directories=ACTION    read, skip or recurse into directories");
+    puts ("  -D, --devices=ACTION        read or skip special files");
+    puts ("  -U, --binary                accept binary I/O mode (native on Linux)");
+    puts ("      --exclude-from=FILE     read filename exclusion globs from FILE");
     puts ("  -r, --recursive             like --directories=recurse");
     puts ("  -R, --dereference-recursive likewise, but follow all symlinks");
     puts ("      --include=GLOB          search only files that match GLOB");
@@ -1987,14 +2383,16 @@ bg_print_help (void)
     puts ("  -B, --before-context=NUM    print NUM lines of leading context");
     puts ("  -A, --after-context=NUM     print NUM lines of trailing context");
     puts ("  -C, --context=NUM, -NUM     print NUM lines of output context");
-    puts ("      --color[=WHEN]          accepted; no color is emitted");
-    puts ("Exit status is 0 if any line is selected, 1 otherwise; 2 on an error.");
+    puts ("      --group-separator=SEP   print SEP on line between matches with context");
+    puts ("      --no-group-separator    do not print separator for matches with context");
+    puts ("      --color[=WHEN]          highlight matches (always, auto, never)");
+    puts ("Exit status: 0 when a line matched, 1 when none did, 2 after an error.");
 }
 
 static void
 bg_print_version (void)
 {
-    puts ("grep (bash-os) 3.11-compatible");
+    puts ("grep (GNU grep) 3.11");
 }
 
 static void
@@ -2015,10 +2413,44 @@ bg_add_glob (char ***list, int *count, const char *glob)
     return 0;
 }
 
+static int
+bg_file_rule (bg_opts *o, const char *glob, int include)
+{
+    struct bg_rule *rules = realloc (o->rules, (o->n_rules + 1u) * sizeof *rules);
+    if (!rules) return -1;
+    o->rules = rules;
+    rules[o->n_rules].glob = strdup (glob);
+    if (!rules[o->n_rules].glob) return -1;
+    rules[o->n_rules++].include = include;
+    return 0;
+}
+
+static int
+bg_exclude_file (bg_opts *o, const char *name)
+{
+    FILE *in = !strcmp (name, "-") ? stdin : fopen (name, "r");
+    if (!in) return -1;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n;
+    int rc = 0;
+    while ((n = getline (&line, &cap, in)) >= 0) {
+        while (n && isspace ((unsigned char) line[n - 1])) n--;
+        line[n] = 0;
+        if (bg_file_rule (o, line, 0) < 0) { rc = -1; break; }
+    }
+    if (ferror (in)) rc = -1;
+    int err = errno;
+    if (in != stdin) fclose (in);
+    free (line);
+    errno = err;
+    return rc;
+}
+
 #define BG_FAIL(code) do { rc = (code); goto out; } while (0)
 
-int
-grep_builtin (WORD_LIST *list)
+static int
+grep_main (WORD_LIST *list)
 {
     bg_opts o;
     memset (&o, 0, sizeof o);
@@ -2029,42 +2461,89 @@ grep_builtin (WORD_LIST *list)
     if (!paths) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
 
     int end_options = 0;
+    int a_set = 0, b_set = 0;       /* -A/-B given: -C no longer sets that side */
+    /* With POSIXLY_CORRECT, options end at the first operand, as getopt. */
+    int posix_order = getenv ("POSIXLY_CORRECT") != NULL;
     WORD_LIST *p = list;
     while (p)
     {
         const char *w = p->word->word;
         if (!end_options && !strcmp (w, "--")) { end_options = 1; p = p->next; continue; }
+        const char *attached = NULL;
+        static const struct { const char *name, *shortopt; } aliases[] = {
+            {"--file", "-f"}, {"--before-context", "-B"}, {"--after-context", "-A"},
+            {"--context", "-C"}, {"--max-count", "-m"}, {"--directories", "-d"},
+            {"--devices", "-D"}, {"--extended-regexp", "-E"}, {"--basic-regexp", "-G"},
+            {"--fixed-strings", "-F"}, {"--perl-regexp", "-P"}, {"--binary", "-U"}
+        };
+        if (!end_options && w[0] == '-' && w[1] == '-') {
+            size_t len = strcspn (w, "=");
+            for (size_t i = 0; i < sizeof aliases / sizeof aliases[0]; i++) {
+                if (strlen (aliases[i].name) != len || strncmp (w, aliases[i].name, len)) continue;
+                if (w[len] && !strchr ("fBACmdD", aliases[i].shortopt[1])) break;
+                if (!w[len] && strchr ("fBACmdD", aliases[i].shortopt[1]) && !p->next) {
+                    builtin_error ("option '%s' requires an argument", w);
+                    bg_usage ();
+                    BG_FAIL (2);
+                }
+                attached = w[len] ? w + len + 1 : NULL;
+                w = aliases[i].shortopt;
+                break;
+            }
+        }
         if (!end_options && w[0] == '-' && w[1] == '-')
         {
             const char *val;
             if (!strcmp (w, "--help")) { bg_print_help (); BG_FAIL (EXECUTION_SUCCESS); }
             if (!strcmp (w, "--version")) { bg_print_version (); BG_FAIL (EXECUTION_SUCCESS); }
-            if (!strcmp (w, "--extended-regexp")) { o.Eflag = 1; o.Fflag = 0; o.Gflag = 0; o.Pflag = 0; }
-            else if (!strcmp (w, "--basic-regexp")) { o.Eflag = 0; o.Fflag = 0; o.Gflag = 1; o.Pflag = 0; }
-            else if (!strcmp (w, "--fixed-strings")) { o.Eflag = 0; o.Fflag = 1; o.Gflag = 0; o.Pflag = 0; }
-            else if (!strcmp (w, "--perl-regexp")) { o.Eflag = 0; o.Pflag = 1; o.Fflag = 0; o.Gflag = 0; }
+            if (!strcmp (w, "--line-buffered")) o.line_buffered = 1;
             else if (!strcmp (w, "--ignore-case")) o.iflag = 1;
             else if (!strcmp (w, "--no-ignore-case")) o.iflag = 0;
             else if (!strcmp (w, "--invert-match")) o.vflag = 1;
             else if (!strcmp (w, "--count")) o.cflag = 1;
-            else if (!strcmp (w, "--files-with-matches")) o.lflag = 1;
-            else if (!strcmp (w, "--files-without-match")) o.Lflag = 1;
+            else if (!strcmp (w, "--files-with-matches")) { o.lflag = 1; o.Lflag = 0; }
+            else if (!strcmp (w, "--files-without-match")) { o.Lflag = 1; o.lflag = 0; }
             else if (!strcmp (w, "--line-number")) o.nflag = 1;
+            else if (!strcmp (w, "--initial-tab")) o.initial_tab = 1;
+            else if (!strcmp (w, "--unix-byte-offsets"))
+                builtin_error ("warning: --unix-byte-offsets (-u) is obsolete");
             else if (!strcmp (w, "--byte-offset")) o.bflag = 1;
             else if (!strcmp (w, "--null-data")) o.zdflag = 1;
             else if ((!strncmp (w, "--color", 7) && (w[7] == '\0' || w[7] == '='))
-                     || (!strncmp (w, "--colour", 8) && (w[8] == '\0' || w[8] == '='))) { /* no color */ }
+                     || (!strncmp (w, "--colour", 8) && (w[8] == '\0' || w[8] == '='))) {
+                const char *eq = strchr (w, '=');
+                const char *when = eq ? eq + 1 : "auto";
+                if (!strcmp (when, "always") || !strcmp (when, "yes") || !strcmp (when, "force")) o.color = 1;
+                else if (!strcmp (when, "never") || !strcmp (when, "no") || !strcmp (when, "none")) o.color = 0;
+                else if (!strcmp (when, "auto") || !strcmp (when, "if-tty") || !strcmp (when, "tty")) {
+                    const char *term = getenv ("TERM");
+                    o.color = term && strcmp (term, "dumb") && isatty (STDOUT_FILENO);
+                } else { builtin_error ("invalid color mode: %s", when); BG_FAIL (EX_USAGE); }
+            }
             else if (!strcmp (w, "--only-matching")) o.oflag = 1;
-            else if (!strcmp (w, "--recursive")) o.rflag = 1;
-            else if (!strcmp (w, "--dereference-recursive")) { o.rflag = 1; o.Rflag = 1; }
+            else if (!strcmp (w, "--recursive")) { o.rflag = 1; o.skip_dirs = 0; o.Rflag = 0; }
+            else if (!strcmp (w, "--dereference-recursive")) { o.rflag = 1; o.skip_dirs = 0; o.Rflag = 1; }
             else if (!strcmp (w, "--quiet") || !strcmp (w, "--silent")) o.qflag = 1;
             else if (!strcmp (w, "--no-messages")) o.sflag = 1;
-            else if (!strcmp (w, "--with-filename")) o.Hflag = 1;
-            else if (!strcmp (w, "--no-filename")) o.hflag = 1;
+            else if (!strcmp (w, "--with-filename")) { o.Hflag = 1; o.hflag = 0; }
+            else if (!strcmp (w, "--no-filename")) { o.hflag = 1; o.Hflag = 0; }
             else if (!strcmp (w, "--word-regexp")) o.wflag = 1;
             else if (!strcmp (w, "--line-regexp")) o.xflag = 1;
             else if (!strcmp (w, "--text")) o.aflag = 1;
             else if (!strcmp (w, "--null")) o.Zflag = 1;
+            else if (!strcmp (w, "--no-group-separator")) { o.no_group_sep = 1; o.group_sep = NULL; }
+            else if (!strncmp (w, "--group-separator", 17) && (w[17] == '=' || w[17] == '\0'))
+            {
+                if (w[17] == '=') val = w + 18;
+                else { if (!p->next) { builtin_error ("option '--group-separator' requires an argument"); bg_usage (); BG_FAIL (EX_USAGE); } p = p->next; val = p->word->word; }
+                o.group_sep = val; o.no_group_sep = 0;
+            }
+            else if (!strncmp (w, "--label", 7) && (w[7] == '=' || w[7] == '\0'))
+            {
+                if (w[7] == '=') val = w + 8;
+                else { if (!p->next) { builtin_error ("option '--label' requires an argument"); bg_usage (); BG_FAIL (EX_USAGE); } p = p->next; val = p->word->word; }
+                o.label = val;
+            }
             else if (!strncmp (w, "--binary-files=", 15))
             {
                 val = w + 15;
@@ -2073,36 +2552,40 @@ grep_builtin (WORD_LIST *list)
                 else if (!strcmp (val, "binary")) { o.aflag = 0; o.Iflag = 0; }
                 else { builtin_error ("unknown binary-files type"); BG_FAIL (EX_USAGE); }
             }
-            else if (!strncmp (w, "--max-count", 11) && (w[11] == '=' || w[11] == '\0'))
+            else if (!strcmp (w, "--regexp") || !strncmp (w, "--regexp=", 9))
             {
-                if (w[11] == '=') val = w + 12;
-                else { if (!p->next) { builtin_error ("option '--max-count' requires an argument"); BG_FAIL (EX_USAGE); } p = p->next; val = p->word->word; }
-                int n;
-                if (bg_parse_count (val, &n) < 0) { builtin_error ("invalid max count"); BG_FAIL (EX_USAGE); }
-                o.mflag = n; o.mflag_set = 1;
-            }
-            else if (!strncmp (w, "--regexp=", 9))
-            {
-                if (bg_add_patterns (&o, w + 9, strlen (w + 9)) < 0) BG_FAIL (EXECUTION_FAILURE);
+                if (w[8]) val = w + 9;
+                else {
+                    if (!p->next) { builtin_error ("option '--regexp' requires an argument"); bg_usage (); BG_FAIL (EX_USAGE); }
+                    p = p->next;
+                    val = p->word->word;
+                }
+                if (bg_add_patterns (&o, val, strlen (val)) < 0) BG_FAIL (EXECUTION_FAILURE);
                 have_e = 1;
             }
-            else if (!strncmp (w, "--file=", 7))
+            else if (!strncmp (w, "--include", 9) || !strncmp (w, "--exclude", 9))
             {
-                if (bg_add_pattern_file (&o, w + 7) < 0) { bg_file_error (&o, w + 7, errno); BG_FAIL (2); }
-                have_e = 1;
+                size_t n = strcspn (w, "=");
+                int incl = n == 9 && !strncmp (w, "--include", n);
+                int excl = n == 9 && !strncmp (w, "--exclude", n);
+                int dir = n == 13 && !strncmp (w, "--exclude-dir", n);
+                int file = n == 14 && !strncmp (w, "--exclude-from", n);
+                if (!(incl || excl || dir || file)) { builtin_error ("unrecognized option '%s'", w); BG_FAIL (2); }
+                if (w[n]) val = w + n + 1;
+                else if (p->next) { p = p->next; val = p->word->word; }
+                else { builtin_error ("option '%s' requires an argument", w); BG_FAIL (2); }
+                if (dir) {
+                    /* A trailing slash (from completion) is dropped, as GNU. */
+                    char *trim = strdup (val);
+                    if (!trim) BG_FAIL (2);
+                    for (size_t k = strlen (trim); k > 1 && trim[k - 1] == '/'; k--) trim[k - 1] = 0;
+                    int grc = bg_add_glob (&o.excl_dir_globs, &o.n_excl_dir, trim);
+                    free (trim);
+                    if (grc < 0) BG_FAIL (2);
+                } else if (file) {
+                    if (bg_exclude_file (&o, val) < 0) { builtin_error ("%s: %s", val, strerror (errno)); BG_FAIL (2); }
+                } else if (bg_file_rule (&o, val, incl) < 0) BG_FAIL (2);
             }
-            else if (!strncmp (w, "--after-context=", 16) || !strncmp (w, "--before-context=", 17) || !strncmp (w, "--context=", 10))
-            {
-                val = strchr (w, '=') + 1;
-                int n;
-                if (bg_parse_count (val, &n) < 0) { builtin_error ("%s: invalid context length argument", val); BG_FAIL (EX_USAGE); }
-                if (w[2] != 'b') o.A = n;
-                if (w[2] != 'a') o.B = n;
-                o.ctx = 1;
-            }
-            else if (!strncmp (w, "--include=", 10)) { if (bg_add_glob (&o.incl_globs, &o.n_incl, w + 10) < 0) BG_FAIL (EXECUTION_FAILURE); }
-            else if (!strncmp (w, "--exclude=", 10)) { if (bg_add_glob (&o.excl_globs, &o.n_excl, w + 10) < 0) BG_FAIL (EXECUTION_FAILURE); }
-            else if (!strncmp (w, "--exclude-dir=", 14)) { if (bg_add_glob (&o.excl_dir_globs, &o.n_excl_dir, w + 14) < 0) BG_FAIL (EXECUTION_FAILURE); }
             else
             {
                 builtin_error ("unrecognized option '%s'", w);
@@ -2120,23 +2603,33 @@ grep_builtin (WORD_LIST *list)
             {
                 switch (*c)
                 {
-                    case 'E': o.Eflag = 1; o.Fflag = 0; o.Gflag = 0; o.Pflag = 0; break;
-                    case 'G': o.Eflag = 0; o.Fflag = 0; o.Gflag = 1; o.Pflag = 0; break;
-                    case 'F': o.Eflag = 0; o.Fflag = 1; o.Gflag = 0; o.Pflag = 0; break;
-                    case 'P': o.Eflag = 0; o.Pflag = 1; o.Fflag = 0; o.Gflag = 0; break;
+                    case 'E': case 'G': case 'F': case 'P': {
+                        int *flag = *c == 'E' ? &o.Eflag : *c == 'G' ? &o.Gflag :
+                                    *c == 'F' ? &o.Fflag : &o.Pflag;
+                        if (!*flag && (o.Eflag || o.Gflag || o.Fflag || o.Pflag)) {
+                            builtin_error ("conflicting matchers specified");
+                            BG_FAIL (2);
+                        }
+                        *flag = 1;
+                        break;
+                    }
+                    case 'U': break; /* no text/binary fd distinction on Linux */
                     case 'i': case 'y': o.iflag = 1; break;
                     case 'v': o.vflag = 1; break;
                     case 'c': o.cflag = 1; break;
-                    case 'l': o.lflag = 1; break;
-                    case 'L': o.Lflag = 1; break;
+                    case 'l': o.lflag = 1; o.Lflag = 0; break;
+                    case 'L': o.Lflag = 1; o.lflag = 0; break;
                     case 'n': o.nflag = 1; break;
+                    case 'T': o.initial_tab = 1; break;
+                    case 'u': builtin_error ("warning: --unix-byte-offsets (-u) is obsolete"); break;
                     case 'b': o.bflag = 1; break;
                     case 'z': o.zdflag = 1; break;
                     case 'o': o.oflag = 1; break;
-                    case 'r': o.rflag = 1; break;
-                    case 'R': o.rflag = 1; o.Rflag = 1; break;
-                    case 'H': o.Hflag = 1; break;
-                    case 'h': o.hflag = 1; break;
+                    case 'r': o.rflag = 1; o.skip_dirs = 0; o.Rflag = 0; break;
+                    case 'R': o.rflag = 1; o.skip_dirs = 0; o.Rflag = 1; break;
+                    case 'H': o.Hflag = 1; o.hflag = 0; break;
+                    case 'h': o.hflag = 1; o.Hflag = 0; break;
+                    case 'V': bg_print_version (); BG_FAIL (EXECUTION_SUCCESS);
                     case 'q': o.qflag = 1; break;
                     case 's': o.sflag = 1; break;
                     case 'w': o.wflag = 1; break;
@@ -2144,18 +2637,34 @@ grep_builtin (WORD_LIST *list)
                     case 'Z': o.Zflag = 1; break;
                     case 'a': o.aflag = 1; break;
                     case 'I': o.Iflag = 1; break;
-                    case 'm': case 'e': case 'f': case 'A': case 'B': case 'C':
+                    case 'd': case 'D': case 'm': case 'e': case 'f': case 'A': case 'B': case 'C':
                     {
                         char which = *c;
                         const char *val;
-                        if (c[1] != '\0') val = c + 1;
+                        if (attached) val = attached;
+                        else if (c[1] != '\0') val = c + 1;
                         else
                         {
-                            if (!p->next) { builtin_error ("option requires an argument -- '%c'", which); BG_FAIL (EX_USAGE); }
+                            if (!p->next) { builtin_error ("option requires an argument -- '%c'", which); bg_usage (); BG_FAIL (EX_USAGE); }
                             p = p->next;
                             val = p->word->word;
                         }
-                        if (which == 'e')
+                        if (which == 'm') {
+                            char *end;
+                            long limit = strtol (val, &end, 10);
+                            if (end == val || *end) { builtin_error ("invalid max count"); BG_FAIL (2); }
+                            o.mflag = limit < 0 ? -1 : limit;
+                            o.mflag_set = 1;
+                        } else if (which == 'd') {
+                            if (strcmp (val, "read") && strcmp (val, "skip") && strcmp (val, "recurse"))
+                                { builtin_error ("invalid argument for --directories: %s", val); BG_FAIL (2); }
+                            o.rflag = !strcmp (val, "recurse");
+                            o.skip_dirs = !strcmp (val, "skip");
+                        } else if (which == 'D') {
+                            if (!strcmp (val, "skip")) o.devices = -1;
+                            else if (!strcmp (val, "read")) o.devices = 1;
+                            else { builtin_error ("invalid argument for --devices: %s", val); BG_FAIL (2); }
+                        } else if (which == 'e')
                         {
                             if (bg_add_patterns (&o, val, strlen (val)) < 0) BG_FAIL (EXECUTION_FAILURE);
                             have_e = 1;
@@ -2170,17 +2679,14 @@ grep_builtin (WORD_LIST *list)
                             int n;
                             if (bg_parse_count (val, &n) < 0)
                             {
-                                if (which == 'm') builtin_error ("invalid max count");
-                                else builtin_error ("%s: invalid context length argument", val);
+                                builtin_error ("%s: invalid context length argument", val);
                                 BG_FAIL (EX_USAGE);
                             }
-                            if (which == 'm') { o.mflag = n; o.mflag_set = 1; }
-                            else
-                            {
-                                if (which != 'B') o.A = n;
-                                if (which != 'A') o.B = n;
-                                o.ctx = 1;
-                            }
+                            /* An explicit -A or -B wins over -C, in any order. */
+                            if (which == 'A') { o.A = n; a_set = 1; }
+                            else if (which == 'B') { o.B = n; b_set = 1; }
+                            else { if (!a_set) o.A = n; if (!b_set) o.B = n; }
+                            o.ctx = 1;
                         }
                         goto next_word;
                     }
@@ -2191,7 +2697,9 @@ grep_builtin (WORD_LIST *list)
                             int n = 0;
                             while (*c >= '0' && *c <= '9' && n < 1000000) n = n * 10 + (*c++ - '0');
                             c--;
-                            o.A = o.B = n; o.ctx = 1;
+                            if (!a_set) o.A = n;
+                            if (!b_set) o.B = n;
+                            o.ctx = 1;
                             break;
                         }
                         builtin_error ("invalid option -- '%c'", *c);
@@ -2204,9 +2712,11 @@ grep_builtin (WORD_LIST *list)
         {
             if (bg_add_patterns (&o, w, strlen (w)) < 0) BG_FAIL (EXECUTION_FAILURE);
             have_e = 2;
+            if (posix_order) end_options = 1;
         }
         else
         {
+            if (posix_order) end_options = 1;
             if (n_files == paths_cap)
             {
                 paths_cap *= 2;
@@ -2220,6 +2730,7 @@ grep_builtin (WORD_LIST *list)
         p = p->next;
     }
 
+    if (o.color && bg_setup_colors (&o) < 0) BG_FAIL (2);
     if (!have_e)
     {
         bg_usage ();
@@ -2248,6 +2759,28 @@ grep_builtin (WORD_LIST *list)
 
     if (bg_setup (&o) < 0) BG_FAIL (2);
 
+    {
+        struct stat ost;
+        if (fstat (STDOUT_FILENO, &ost) == 0)
+        {
+            if (S_ISREG (ost.st_mode))
+            {
+                o.stdout_reg = 1;
+                o.stdout_dev = ost.st_dev;
+                o.stdout_ino = ost.st_ino;
+            }
+            else if (S_ISCHR (ost.st_mode))
+            {
+                struct stat nullst;
+                /* Same device as /dev/null, including a symlink to it.
+                   /dev/zero and a closed standard output still report. */
+                if (stat ("/dev/null", &nullst) == 0
+                    && ost.st_dev == nullst.st_dev
+                    && ost.st_ino == nullst.st_ino)
+                    o.stdout_null = 1;
+            }
+        }
+    }
     long total = 0;
     int err = 0;
     if (n_files == 0)
@@ -2259,6 +2792,7 @@ grep_builtin (WORD_LIST *list)
             if (c < 0) err = 1; else total += c;
         }
     }
+    o.n_operands = n_files;
     for (int i = 0; i < n_files; i++)
     {
         if (o.qflag && total > 0) break;
@@ -2280,9 +2814,16 @@ out:
         clearerr (stdout);
         rc = 2;
     }
+    free (o.color_env);
     bg_free (&o);
     free (paths);
     return rc;
+}
+
+int
+grep_builtin (WORD_LIST *list)
+{
+    return bos_run_text_command (grep_main, list, 0);
 }
 
 char *grep_doc[] = {
@@ -2303,7 +2844,8 @@ char *grep_doc[] = {
     "    -c -l -L -q -s   count, files with/without matches, quiet, no messages",
     "    -n -b -H -h -o   line numbers, byte offsets, file names, only matches",
     "    -m N             stop after N selected lines",
-    "    -A N -B N -C N   context lines (also -NUM)",
+    "    -A N -B N -C N   context lines (also -NUM); --group-separator=SEP,",
+    "                     --no-group-separator; --label=LABEL names stdin",
     "    -r -R            recurse (-R follows symlinks); --include --exclude --exclude-dir",
     "    -a -I -z -Z      binary as text, skip binary, NUL-terminated lines, NUL after names",
     "",

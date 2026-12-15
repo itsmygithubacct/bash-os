@@ -330,6 +330,18 @@
       "stderr": "empty",
       "stdout": "builtin\n",
       "script": "help zcat > help.out\ntype -t zcat"
+    },
+    {
+      "id": "gzip-only-options",
+      "kind": "parity",
+      "purpose": "G145: GNU zcat is gzip -cd, so gzip's -t, -l, -v, -k and level options work and its diagnostics name gzip.",
+      "requires": [
+        "zcat",
+        "gzip"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf 'x\\n' | gzip -n > z.gz\nrc=0; zcat -t z.gz || rc=$?; echo t=$rc\nzcat -l z.gz\nzcat -k z.gz; zcat -1 z.gz\nzcat -v z.gz 2>&1\nrc=0; zcat -t nosuch 2>&1 || rc=$?; echo miss=$rc\nrc=0; zcat --bogus 2>/dev/null || rc=$?; echo bogus=$rc\n"
     }
   ]
 }

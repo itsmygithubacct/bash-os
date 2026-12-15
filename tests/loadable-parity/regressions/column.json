@@ -7,12 +7,18 @@
     "util-linux table output with default whitespace separators, ragged rows, explicit field separators, empty fields, and a custom output separator.",
     "util-linux non-table layout with explicit output width, column-first versus row-first filling, and explicit space padding.",
     "Named relative file operands, an unterminated final input record, repeated redirected stdin in one shell, and invalid output-width handling.",
-    "Nonempty zero-width list and table modes, ragged explicitly separated tails, repeated dash operands, and a custom identity banner."
+    "Nonempty zero-width list and table modes, ragged explicitly separated tails, repeated dash operands, and a custom identity banner.",
+    "G66: display-width -t padding under UTF-8, -N/--table-columns, -n/--table-name and -J/--json.",
+    "Guest pass 5 G81: -R/--table-right, -l/--table-columns-limit, -H/--table-hide and -O/--table-order with util-linux 2.41 column lists (names, numbers, ranges, 0, -1, '-'), and no header without data.",
+    "Guest pass 6 G96: -d/--table-noheadings, -L/--keep-empty-lines, -e/--table-header-repeat (LINES page height), -r/--tree with -i/-p (ASCII, UTF-8 and JSON), and -T/-W/-E against an explicit -c width on single-row tables.",
+    "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status."
   ],
   "exclusions": [
     "Only the column command is covered; the sibling col and colrm builtins are outside this suite.",
     "Terminal-derived default width, wide-character display alignment, and util-linux options outside the implemented column subset are not covered.",
-    "No privileged, host-system, hardware, or network operation is part of column's selected behavior, so no operation case is deferred."
+    "No privileged, host-system, hardware, or network operation is part of column's selected behavior, so no operation case is deferred.",
+    "A column named twice in -O is placed once; util-linux 2.41 then also drops another column, which is not reproduced.",
+    "How util-linux 2.41 splits a too-narrow -c width among several -T/-W/-E columns over multi-row tables is reproduced only approximately (libsmartcols' distribution is not documented), so only single-row width cases are compared."
   ],
   "cases": [
     {
@@ -193,6 +199,296 @@
       "script": ": > empty\nfor form in split attached long-split long-equals; do\n rc=0\n case $form in\n  split) column -c -1 empty || rc=$? ;;\n  attached) column -c-1 empty || rc=$? ;;\n  long-split) column --output-width -1 empty || rc=$? ;;\n  long-equals) column --output-width=-1 empty || rc=$? ;;\n esac\n printf 'negative-status=%s\\n' \"$rc\"\n [[ $rc == 1 ]]\ndone\nprintf 'one\\n' > data\ncolumn -c 0 data",
       "expected_status": 0,
       "stderr": "nonempty"
+    },
+    {
+      "id": "table-utf8-display-width",
+      "kind": "parity",
+      "purpose": "G66: under a UTF-8 locale -t pads by display width (wcwidth), so accented and double-width text aligns.",
+      "requires": [
+        "column"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf 'é x\\n日本 y\\nz w\\n' > u\ncolumn -t u\ncolumn -t -o '|' u\nprintf 'a\\tb\\n日本語\\tc\\n' | column -t -s \"$(printf '\\t')\"",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "table-columns-header",
+      "kind": "parity",
+      "purpose": "G66: -N/--table-columns prints a header row in -t mode, with fewer or more names than fields.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'a 1\\nbb 22\\nccc\\n' > t\ncolumn -t -N NAME,VAL t\ncolumn -t -N X,Y,Z t\ncolumn --table --table-columns=K t\ncolumn -t -N 'Long Name',V -o ' | ' t",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "json-output",
+      "kind": "parity",
+      "purpose": "G66: -J/--json with -N prints util-linux's JSON (lower-cased keys, null for missing cells, escaped strings, -n table name).",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'a 1\\nbb\\n' > t\nprintf 'q\"x b\\\\y\\n' > e\ncolumn -J -N Name,Val t\ncolumn --json --table-columns Name,Val --table-name Things t\ncolumn -J -N k,v e\ncolumn -J -s , -N a,b t\n: > empty; column -J -N a empty; echo end",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "json-and-table-option-errors",
+      "kind": "parity",
+      "purpose": "G66: -J without -N, -N or -n without -t/-J, and a row wider than the names under -J fail with status 1.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'a b c\\n' > t\nfor args in '-J' '-N a,b' '-n x' '-J -N a,b'; do rc=0; column $args t || rc=$?; echo \"$args rc=$rc\"; done",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "table-right",
+      "purpose": "G81: -R/--table-right right-aligns columns named by number, -N name, range (A-B, clipped), 0 (all) or -1 (last not hidden); a right-aligned column is padded on the left, an empty last cell is not padded.",
+      "script": "printf 'a 1 x\\nccc 22 yyy\\n' > T\nprintf 'a 1 x\\nccc\\n' > S\nprintf 'a 1\\nccc 2\\n' | column -t -R1\nfor r in 2 0 -1 1-2 3 3-1 2-9 ,1 1, '' 1,1; do echo \"[$r]\"; column -t -R \"$r\" T; done\ncolumn -t -N A,B,C -R B T\ncolumn -t -N A,B -R 3 T\ncolumn -t -N A,B,C,D -R D T\ncolumn -t -R 2 S\ncolumn -t -R 2 -R 1 T\ncolumn -t --table-right=1 T\ncolumn -t --table-right 3 T\ncolumn -tR1 T\nprintf 'aa b\\nc dd\\n' | column -t -R 1,2 -o '|'\ncolumn -t -N A -R - T",
+      "requires": [
+        "column"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "table-columns-limit",
+      "purpose": "G81: -l/--table-columns-limit N makes the N-th field the rest of the line: after a run of whitespace by default, after one separator with -s, trailing blanks kept; the last -l wins.",
+      "script": "echo 'a b c' | column -t -l2\necho 'a   b   c   d' | column -t -l2\necho '  a   b   c   d  ' | column -t -l2\necho 'a:b::c:d' | column -t -s: -l2\necho 'a:b::c:d' | column -t -s: -l3\nprintf 'a b c\\nd e\\n' | column -t -l1\nprintf 'a\\tb  c\\n' | column -t -l 2\nprintf 'a  b  c\\n' | column -t -l2 -s ' '\nprintf 'a b c d\\ne f\\n' | column -t -l 3 -N A,B\nprintf 'a b c\\n' | column -t -l2 -N A,B -J\nprintf 'a 1 xx\\nccc 22 yyy\\n' | column -t -l 2 -l 3\nprintf 'a b\\n' | column -t -l ' 2'\nprintf 'a b\\n' | column -t --table-columns-limit=1\nprintf 'a b\\n' | column -l 2",
+      "requires": [
+        "column"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "table-hide",
+      "purpose": "G81: -H/--table-hide leaves out columns by number, name, range, 0, -1 or '-' (every unnamed column); the last visible column is then the unpadded one.",
+      "script": "printf 'a b c\\nc d e\\n' > U\nprintf 'a b\\nc d\\n' | column -t -N X,Y -H Y\nprintf 'a b\\nc d\\n' | column -t -N X,Y -H X\nfor h in 2 0 -1 1-2 2,3 1; do echo \"[$h]\"; column -t -H \"$h\" U; done\ncolumn -t -N X -H - U\nprintf 'a b\\n' | column -t -H 1 -o :\nprintf 'a b c\\n' | column -t -H 1 -R 2 -o :\nprintf 'a b c\\n' | column -t -N A,B,C,D -H C\nprintf 'a b\\n' | column -t --table-hide=1\ncolumn -t -H 1 -H 2 U\nprintf 'a 1 xx\\nccc 22 yyy\\n' | column -t -H 3 -R -1\nprintf 'a b c\\n' | column -t -N A,B,C -J -H B\nprintf 'a b c\\n' | column -t -N A,B,C -J -H A,B,C",
+      "requires": [
+        "column"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "table-order",
+      "purpose": "G81: -O/--table-order prints the named columns first, in that order, then the rest in input order; -H applies after it and -R -1 still names the last input column not hidden.",
+      "script": "printf 'a b c\\nd e f\\n' > U\nprintf 'a 1 xx\\nccc 22 yyy\\n' > T\nprintf 'a b\\nc d\\n' | column -t -N X,Y -O Y,X\nfor o in 3 3,1 1,2 2,3 1,3 2,1 3,2 -1 -1,1 1,-1 01; do echo \"[$o]\"; column -t -O \"$o\" U; done\ncolumn -t -O 3 -H 2 U\ncolumn -t -O 3,1 -R 1 T\ncolumn -t -O 3,1 -R -1 T\ncolumn -t -O 3 -O 2 T\nprintf 'a b c\\n' | column -t -O 2 -H 2 -o :\nprintf 'a 1 x\\nccc\\n' | column -t -O 2 -N A,B,C\nprintf 'a b c\\n' | column -t -N A,B,C -J -O C\ncolumn -t --table-right=1 --table-hide 2 --table-order=3 --table-columns-limit=3 T",
+      "requires": [
+        "column"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "table-option-errors",
+      "purpose": "G81: an unknown column name or number, -O 0 or a range in -O, a bad -l value, an option without its argument, and -R/-H/-O without -t exit 1.",
+      "script": "printf 'a 1 x\\nccc 22 yyy\\n' > T\nfor args in '-t -R 4' '-t -R X' '-t -R 2-' '-t -R x-1' '-t -R +1' '-t -N a,B,c -R A' '-t -O 0' '-t -O 2-3' '-t -O 5' '-t -l 0' '-t -l x' '-t -l -1' '-t -l 2x' '-t -l 99999999999' '-R1' '-H1' '-O1' '-t -H'; do rc=0; column $args T > out || rc=$?; echo \"$args rc=$rc $(wc -c < out)\"; done",
+      "requires": [
+        "column",
+        "wc"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "header-needs-data",
+      "purpose": "util-linux prints no -N header when there is no data row, and then does not check -R names either.",
+      "script": "printf '' | column -t -N A,B || echo rc=$?\nprintf '\\n\\n' | column -t -N A,B || echo rc=$?\nprintf '' | column -t -N A,B -R 5 || echo rc=$?\nprintf '' | column -t -R 5 || echo rc=$?",
+      "requires": [
+        "column"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "table-noheadings",
+      "purpose": "G96: -d/--table-noheadings prints the table without the -N header, while -N still names the columns for -R and -J.",
+      "script": "printf 'a b c\\nd e f\\n' > T\ncolumn -t -N A,B,C -d T\ncolumn -t -N A,B,C --table-noheadings -R C T\ncolumn -t -d T",
+      "requires": [
+        "column"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "keep-empty-lines",
+      "purpose": "G96: -L/--keep-empty-lines keeps blank and whitespace-only input lines as empty table rows and as empty fill-mode items; a table whose only lines are blank prints nothing and fails.",
+      "script": "printf 'a b\\n\\nc d\\n  \\ne f\\n' | column -t -L\nprintf 'a b\\n\\nc d\\n' | column -L -c 30\nprintf 'a b\\n\\nc d\\n' | column -L -x -c 30\nprintf 'a,b\\n  \\n\\nc,d\\n' | column -t -s, -L\nprintf 'a b\\n\\nc d\\n' | column -t -N X,Y --table-empty-lines -R 2\nprintf 'a b\\n\\nc d\\n' | column -J -N x,y --keep-empty-lines\nprintf '\\n\\n' | column -t -L || echo rc=$?\nprintf '\\n\\n' | column -L || echo rc=$?",
+      "requires": [
+        "column"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "header-repeat",
+      "purpose": "G96: -e/--table-header-repeat prints the header again at the top of every terminal page, the page height coming from LINES when output is not a terminal; -d turns the header (and the repeat) off.",
+      "script": "seq 1 30 | sed 's/.*/& x/' > T\nLINES=10 column -t -N A,B -e T\nLINES=1 column -t -N A,B --table-header-repeat T | sed -n '1,6p'\nLINES=10 column -t -N A,B -e -d T | sed -n '1,3p'\nLINES=10 column -t -e T | sed -n '1,3p'",
+      "requires": [
+        "column",
+        "seq",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "tree-ascii",
+      "purpose": "G96: -r/--tree with -i/--tree-id and -p/--tree-parent nests each row under the row whose ID matches its parent, in input order, with ASCII branch prefixes in the C locale; rows with an unknown parent stay at the top level and a later duplicate ID takes the children over.",
+      "script": "export LC_ALL=C\nprintf '1 0 root\\n2 1 kid\\n3 1 kid2\\n4 2 grand\\n7 4 gg\\n8 4 gg2\\n9 3 k2c\\n5 0 other\\n6 5 x\\n10 99 orphan\\n' > T\ncolumn -t -r 3 -i 1 -p 2 T\nprintf '1 0 root\\n2 1 kid\\n3 1 kid2\\n4 2 grand\\n' | column -t -N ID,P,NAME --tree NAME --tree-id ID --tree-parent P -H ID,P\nprintf '4 1 late\\n1 0 root\\n' | column -t -r 3 -i 1 -p 2\nprintf '1 0 root\\n1 0 dup\\n2 1 kid\\n' | column -t -r 3 -i 1 -p 2\nprintf '1 2 a\\n2 1 b\\n3 3 c\\n4 0 d\\n' | column -t -r 3 -i 1 -p 2\nprintf '1 0 root\\n2 1 kid\\n3 1 kid2\\n4 2 grand\\n' | column -r 3 -i 1 -p 2",
+      "requires": [
+        "column"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "tree-utf8-and-json",
+      "purpose": "G96: in a UTF-8 locale the tree uses box-drawing prefixes; with -J the tree is nested as \"children\" arrays instead of prefixes.",
+      "script": "export LC_ALL=C.UTF-8\nprintf '1 0 root\\n2 1 kid\\n3 1 kid2\\n4 2 grand\\n5 0 r2\\n' > T\ncolumn -t -N ID,P,NAME -r NAME -i ID -p P T\ncolumn -J -N id,p,name -r name -i id -p p T",
+      "requires": [
+        "column"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "tree-option-errors",
+      "purpose": "G96: -r needs both -i and -p, the tree columns must exist, and every --table-* or tree option needs -t; each failure exits 1 with no output.",
+      "script": "printf '1 0 root\\n2 1 kid\\n' > T\nfor a in '-t -N ID,P,NAME -r NAME -i ID' '-t -N ID,P,NAME -r NAME -p P' '-t -N ID,P,NAME -r NOPE -i ID -p P' '-t -r 7 -i 1 -p 2' '-T 1' '-E 1' '-W 1' '-d' '-e' '-i 1' '-p 1' '-t -T' '-t -T NOPE'; do rc=0; column $a T > out || rc=$?; echo \"$a rc=$rc $(wc -c < out)\"; done",
+      "requires": [
+        "column",
+        "wc"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "truncate-wrap-noextreme-width",
+      "purpose": "G96: with an explicit -c/--output-width, -T/--table-truncate cuts, -W/--table-wrap wraps and -E/--table-noextreme lets the named columns overflow, the other columns keeping their width; 0 or 'unlimited' disables the limit. Single-row tables, whose space split util-linux distributes deterministically.",
+      "script": "L=$(printf '%040d' 0)\nprintf \"$L $L 1\\n\" > T\ncolumn -t -T 1,2 -c 30 -N LONGHEADERNAME,BB,C T\ncolumn -t -T 1,2 -c 10 -N LONGHEADERNAME,BB,C T\ncolumn -t -T 1,2 -c 0 T\ncolumn -t -T 1,2 --output-width=unlimited T\nprintf 'aaa bbb ccc ddd,x\\n' | column -t -s, -W 1 -c 12\nprintf 'aaa bbb ccc ddd,x\\n' | column -t -s, --table-truncate 1 -c 12\nM=$(printf '%060d' 0)\nprintf \"a $M 1\\n\" | column -t -T 1,2 -R 2 -c 40\nprintf \"a $M 1\\n\" | column -t --table-wrap 2 -c 40\nprintf \"a $M 1\\n\" | column -t --table-noextreme 2 -c 40\nprintf \"a $M 1\\n\" | column -t -T 2 -J -N a,b,c -c 40",
+      "requires": [
+        "column"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass8-unknown-long-option",
+      "kind": "parity",
+      "purpose": "G120: an unknown long option is reported as column reports it, with no internal builtin name and the GNU status.",
+      "requires": [
+        "column"
+      ],
+      "script": "rc=0\ncolumn --bogus </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-unknown-short-option",
+      "kind": "parity",
+      "purpose": "G120: an unknown short option is reported as column reports it, with no internal builtin name and the GNU status.",
+      "requires": [
+        "column"
+      ],
+      "script": "rc=0\ncolumn -Y </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-missing-argument",
+      "kind": "parity",
+      "purpose": "G120: --table-columns without its argument.",
+      "requires": [
+        "column"
+      ],
+      "script": "rc=0\ncolumn --table-columns || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "round66-columns-alias",
+      "kind": "parity",
+      "purpose": "x4-101: --columns sets the output width.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'a b c d e f g h\\n' | tr ' ' '\\n' | column --columns 20",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "round66-table-maxout",
+      "kind": "parity",
+      "purpose": "x4-102: -m widens table columns to the output width.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'a b\\nccc d\\n' | column -t -m -c 30",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "round66-multibyte-separator",
+      "kind": "parity",
+      "purpose": "x4-103: a multibyte -s separator splits cells.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'a\\u00b7b\\nccc\\u00b7d\\n' | LC_ALL=C.UTF-8 column -t -s $'\\u00b7'",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "maxout-overflow-padding",
+      "kind": "parity",
+      "purpose": "Compare narrow tables including spaces on continuation lines.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'aaaa bb\\nc xyz\\n' > table\nfor width in 1 2 3 6 8 9; do column -tm -c \"$width\" table; done",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "c-locale-control-width",
+      "kind": "parity",
+      "purpose": "Measure printable cells around controls in both output layouts.",
+      "requires": [
+        "column"
+      ],
+      "script": "export LC_ALL=C\nprintf 'a\\001b:y\\nxxxxx:z\\n' | column -t -s :\nprintf 'ab\\007cd\\nef\\ng\\n' | column -c 30 --use-spaces=2",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "typed-json-reordered",
+      "kind": "parity",
+      "purpose": "Keep the numeric type attached to its column when columns change order and a field is empty.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'one:42\\ntwo:-0.5\\nthree:\\n' | column -J -s : -C name=NAME -C name=COUNT,json=number -O COUNT,NAME",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

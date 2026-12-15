@@ -50,10 +50,11 @@
     {
       "id": "unified-context",
       "kind": "parity",
-      "purpose": "Compare every byte of the documented filename-only unified output against GNU diff with explicit labels. The deliberate reference adapter asks GNU for those headers; no output bytes or timestamps are removed.",
-      "script": "printf 'first\\nold\\nmiddle\\nlast\\n' > left\nprintf 'first\\nnew\\nmiddle\\nlast\\n' > right\nif [[ $(type -t diff) == builtin ]]; then\n  diff -u left right\nelse\n  diff -u --label left --label right left right\nfi",
+      "purpose": "Compare every byte of unified output, including the file modification times GNU prints in the headers (fixed with touch, shown in UTC).",
+      "script": "export TZ=UTC\nprintf 'first\\nold\\nmiddle\\nlast\\n' > left\nprintf 'first\\nnew\\nmiddle\\nlast\\n' > right\n/usr/bin/touch -d @1234567890.123456789 left\n/usr/bin/touch -d @1234567891 right\ndiff -u left right",
       "requires": [
-        "diff"
+        "diff",
+        "touch"
       ],
       "expected_status": 1,
       "stderr": "empty"
@@ -153,6 +154,73 @@
       "script": ": > left\nprintf 'one\\ntwo' > right\ndiff left right",
       "requires": [
         "diff"
+      ],
+      "expected_status": 1,
+      "stderr": "empty"
+    },
+    {
+      "id": "ignore-whitespace",
+      "kind": "parity",
+      "purpose": "Compare whitespace or labeled output and exit status with GNU diff.",
+      "script": "printf \"a b\\tc\\n\" > left\nprintf \"abc\" > right\ndiff -w left right",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "quiet-case-and-space",
+      "kind": "parity",
+      "purpose": "Compare whitespace or labeled output and exit status with GNU diff.",
+      "script": "printf \"A B\\n\" > left\nprintf \"ab\\n\" > right\ndiff -qiw left right",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "space-preserves-lines",
+      "kind": "parity",
+      "purpose": "Compare whitespace or labeled output and exit status with GNU diff.",
+      "script": "printf \"ab\\ncd\\n\" > left\nprintf \"abcd\\n\" > right\ndiff --ignore-all-space left right",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 1,
+      "stderr": "empty"
+    },
+    {
+      "id": "unified-labels",
+      "kind": "parity",
+      "purpose": "Compare whitespace or labeled output and exit status with GNU diff.",
+      "script": "printf \"old\\n\" > left\nprintf \"new\\n\" > right\ndiff -u --label \"old file\" --label=\"new file\" left right",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 1,
+      "stderr": "empty"
+    },
+    {
+      "id": "short-labels",
+      "kind": "parity",
+      "purpose": "Compare whitespace or labeled output and exit status with GNU diff.",
+      "script": "printf \"old\\n\" > left\nprintf \"new\\n\" > right\ndiff -uLbefore -L after left right",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 1,
+      "stderr": "empty"
+    },
+    {
+      "id": "unified-single-label",
+      "kind": "parity",
+      "purpose": "A single label retains the timestamp and quoted filename on the second header.",
+      "script": "printf \"old\\n\" > before\nprintf \"new\\n\" > \"after file\"\n/usr/bin/touch -d @1234567890.123456789 \"after file\"\nTZ=UTC diff -u --label before before \"after file\"",
+      "requires": [
+        "diff",
+        "touch"
       ],
       "expected_status": 1,
       "stderr": "empty"

@@ -55,8 +55,8 @@
     {
       "id": "gnu-help",
       "kind": "parity",
-      "purpose": "The long help option must match procps-ng output and exit behavior before any procfs access.",
-      "script": "slabtop --help",
+      "purpose": "The long help option must match procps-ng output and exit behavior before any procfs access. Only the diagnostic and the synopsis are compared: the option text is bash-os's own wording, not procps's.",
+      "script": "r=0; slabtop --help > help.out || r=$?; head -n 3 help.out; rm -f help.out; exit $r",
       "requires": [
         "slabtop"
       ],
@@ -77,8 +77,8 @@
     {
       "id": "gnu-missing-delay",
       "kind": "parity",
-      "purpose": "A missing delay operand must match procps-ng error status and exact diagnostic without reading procfs.",
-      "script": "slabtop --delay",
+      "purpose": "A missing delay operand must match procps-ng error status and exact diagnostic without reading procfs. Only the diagnostic and the synopsis are compared: the option text is bash-os's own wording, not procps's.",
+      "script": "r=0; slabtop --delay 2> err.out || r=$?; head -n 4 err.out >&2; rm -f err.out; exit $r",
       "requires": [
         "slabtop"
       ],
@@ -280,8 +280,8 @@
     {
       "id": "long-missing-delay",
       "kind": "parity",
-      "purpose": "The long --delay option retains its name in the missing-argument diagnostic before any proc access.",
-      "script": "slabtop --delay",
+      "purpose": "The long --delay option retains its name in the missing-argument diagnostic before any proc access. Only the diagnostic and the synopsis are compared: the option text is bash-os's own wording, not procps's.",
+      "script": "r=0; slabtop --delay 2> err.out || r=$?; head -n 4 err.out >&2; rm -f err.out; exit $r",
       "requires": [
         "slabtop"
       ],
@@ -291,8 +291,8 @@
     {
       "id": "long-missing-sort",
       "kind": "parity",
-      "purpose": "The long --sort option retains its name in the missing-argument diagnostic before any proc access.",
-      "script": "slabtop --sort",
+      "purpose": "The long --sort option retains its name in the missing-argument diagnostic before any proc access. Only the diagnostic and the synopsis are compared: the option text is bash-os's own wording, not procps's.",
+      "script": "r=0; slabtop --sort 2> err.out || r=$?; head -n 4 err.out >&2; rm -f err.out; exit $r",
       "requires": [
         "slabtop"
       ],

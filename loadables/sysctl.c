@@ -9,6 +9,7 @@
  *   sysctl --system                   # load standard locations in
  *                                         # the procps-ng order
  *   sysctl -n                         # value only (suppress name = )
+ *   sysctl -b                         # value only, without newlines
  *   sysctl -e                         # ignore unknown keys
  *   sysctl -q                         # quiet (no print on write)
  *
@@ -40,6 +41,7 @@
 #include <regex.h>
 
 #include "loadables.h"
+#include "shim-prog-name.h"
 
 #define BSC_PROC_SYS  "/proc/sys"
 #define BSC_PATH_MAX  4096
@@ -55,6 +57,7 @@
 #define BSC_F_DUMP_ALL       (1 << 6)
 #define BSC_F_NAMES_ONLY     (1 << 7)
 #define BSC_F_IGNORE_PERM    (1 << 8)
+#define BSC_F_BINARY         (1 << 9)   /* -b: values without their newlines */
 
 /* -r/--pattern: when set, only keys whose dotted name matches this
  * POSIX extended regex are read/written (procps-ng semantics). Reset at
@@ -180,8 +183,11 @@ bsc_read_key (const char *display_name, const char *fspath, int flags)
             printf ("%s = ", display_name);
             fwrite (line, 1, (size_t)n, stdout);
             if (line[n - 1] != '\n') putchar ('\n');
-        } else
+        } else {
+            /* procps -b: each line's newline is dropped. */
+            if ((flags & BSC_F_BINARY) && line[n - 1] == '\n') n--;
             fwrite (line, 1, (size_t)n, stdout);
+        }
     }
     if (ferror (fp)) {
         int saved = errno;
@@ -254,7 +260,7 @@ bsc_write_key (const char *display_name, const char *fspath,
         else if (flags & BSC_F_SHOW_KEYS)
             printf ("%s = %s\n", display_name, value);
         else
-            printf ("%s\n", value);
+            printf ((flags & BSC_F_BINARY) ? "%s" : "%s\n", value);
     }
     return EXECUTION_SUCCESS;
 }
@@ -508,45 +514,60 @@ sysctl_builtin (WORD_LIST *list)
     int flags = BSC_F_SHOW_KEYS | BSC_F_SHOW_KEY_ERROR;
     bsc_pattern = NULL;   /* reset -r/--pattern from any prior invocation */
 
+    const char *load_first = NULL;   /* --load=FILE */
+
     /* Phase 1: collect leading flags. */
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
 
+        if (!strcmp (w, "-V") || !strcmp (w, "--version")) {
+            puts ("sysctl from procps-ng 4.0.4");
+            return EXECUTION_SUCCESS;
+        }
         if (!strcmp (w, "-h") || !strcmp (w, "--help")) {
-            printf ("Usage: sysctl [-eNnq] [-r PATTERN] {-a | -p [FILE]... | "
+            printf ("Usage: sysctl [-beNnq] [-r PATTERN] {-a | -p [FILE]... | "
                     "--system | [-w] KEY[=VAL]...}\n");
             printf ("  -a  dump all readable keys under /proc/sys\n");
             printf ("  -w  write mode (KEY=VAL is implicit -w too)\n");
             printf ("  -p  load conf file(s); default /etc/sysctl.conf\n");
             printf ("  --system  load standard sysctl.d locations in order\n");
             printf ("  -n, --values  print values without 'KEY = ' prefix\n");
+            printf ("  -b, --binary  print values without 'KEY = ' prefix or newline\n");
             printf ("  -N, --names   print key names only (no values)\n");
             printf ("  -r, --pattern EXPR  only keys whose name matches EXPR (regex)\n");
-            printf ("  -e  ignore 'unknown key' errors\n");
-            printf ("  -q  quiet (do not echo on write)\n");
+            printf ("  -e, --ignore  ignore 'unknown key' errors\n");
+            printf ("  -q, --quiet   quiet (do not echo on write)\n");
+            printf ("  -a, --all; -w, --write; -p, --load[=FILE]  long forms\n");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--system")) { flags |= BSC_F_SYSTEM; list = list->next; continue; }
+        /* procps's long spellings of the short options. */
+        if (!strcmp (w, "--all")) w = "-a";
+        else if (!strcmp (w, "--write")) w = "-w";
+        else if (!strcmp (w, "--load")) w = "-p";
+        else if (!strcmp (w, "--ignore")) w = "-e";
+        else if (!strcmp (w, "--quiet")) w = "-q";
+        if (!strncmp (w, "--load=", 7)) { flags |= BSC_F_PRELOAD; load_first = w + 7; list = list->next; continue; }
         if (!strcmp (w, "-a") || !strcmp (w, "-A")) {
             flags |= BSC_F_DUMP_ALL; list = list->next; continue;
         }
         if (!strcmp (w, "-w")) { flags |= BSC_F_WRITE; list = list->next; continue; }
         if (!strcmp (w, "-p")) { flags |= BSC_F_PRELOAD; list = list->next; continue; }
         if (!strcmp (w, "-n") || !strcmp (w, "--values")) { flags &= ~BSC_F_SHOW_KEYS; list = list->next; continue; }
+        if (!strcmp (w, "-b") || !strcmp (w, "--binary")) { flags &= ~BSC_F_SHOW_KEYS; flags |= BSC_F_BINARY; list = list->next; continue; }
         if (!strcmp (w, "-N") || !strcmp (w, "--names")) { flags |= BSC_F_NAMES_ONLY; list = list->next; continue; }
         if (!strcmp (w, "-e")) { flags &= ~BSC_F_SHOW_KEY_ERROR; list = list->next; continue; }
         if (!strcmp (w, "-q")) { flags |= BSC_F_QUIET; list = list->next; continue; }
         if (!strcmp (w, "-r") || !strcmp (w, "--pattern")) {
-            if (!list->next) { builtin_error ("-r needs a pattern"); builtin_usage (); return EX_USAGE; }
+            if (!list->next) { bos_shim_missing_arg (w, 'r', "sysctl"); return EX_USAGE; }
             list = list->next;
             bsc_pattern = list->word->word;
             list = list->next;
             continue;
         }
         if (!strncmp (w, "--pattern=", 10)) { bsc_pattern = w + 10; list = list->next; continue; }
-        builtin_error ("unknown flag: %s", w);
-        builtin_usage ();
+        bos_shim_procps_usage (w, w[1], "[options] [variable[=value] ...]", "8", "sysctl");
         return EX_USAGE;
     }
 
@@ -557,7 +578,10 @@ sysctl_builtin (WORD_LIST *list)
     if (flags & BSC_F_PRELOAD) {
         struct bsc_line *head = NULL, **tail = &head;
         int rc = EXECUTION_SUCCESS;
-        if (!list) {
+        if (load_first &&
+            bsc_load_file (load_first, flags, 0, 0, &tail) != EXECUTION_SUCCESS)
+            rc = EXECUTION_FAILURE;
+        if (!list && !load_first) {
             if (bsc_load_file ("/etc/sysctl.conf", flags, 0, 0, &tail) != EXECUTION_SUCCESS)
                 rc = EXECUTION_FAILURE;
         }
@@ -612,7 +636,7 @@ char *sysctl_doc[] = {
     "",
     "Flags: -n/--values value-only, -N/--names names-only,",
     "       -r/--pattern EXPR filter keys by regex, -e ignore unknown,",
-    "       -q quiet on write.",
+    "       -q quiet on write, -b/--binary value-only without newlines.",
     "",
     "KEY syntax: dotted (kernel.ostype) — internally mapped onto",
     "/proc/sys/kernel/ostype.  sysctl(2) the syscall was removed in",
@@ -625,6 +649,6 @@ struct builtin sysctl_struct = {
     sysctl_builtin,
     BUILTIN_ENABLED,
     sysctl_doc,
-    "sysctl [-eNnq] [-r PATTERN] {-a | -p [FILE]... | --system | [-w] KEY[=VAL]...}",
+    "sysctl [-beNnq] [-r PATTERN] {-a | -p [FILE]... | --system | [-w] KEY[=VAL]...}",
     0
 };

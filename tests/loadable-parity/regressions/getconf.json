@@ -10,7 +10,8 @@
     "pathconf on a relative file path containing spaces and a created directory",
     "getconf -a with an explicit relative path",
     "pathconf failure for a missing relative path",
-    "argument-count error for a sysconf variable"
+    "argument-count error for a sysconf variable",
+    "r78-a1-014: unknown sysconf and pathconf names, glibc wording and status 2."
   ],
   "exclusions": [
     "The -v programming-environment option is excluded because the Bash loadable requests disk fallback for it; this suite targets the builtin query interface.",
@@ -192,6 +193,17 @@
       "script": "for name in INT_BIT LONG_MIN LONG_MAX LLONG_MIN LLONG_MAX ULLONG_MAX SIZE_MAX; do\n  getconf \"$name\" >/dev/null || exit 1\n  printf '%s\\n' \"$name\"\ndone",
       "expected_status": 0,
       "stdout": "INT_BIT\nLONG_MIN\nLONG_MAX\nLLONG_MIN\nLLONG_MAX\nULLONG_MAX\nSIZE_MAX\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r78-unknown-variable",
+      "kind": "parity",
+      "purpose": "r78-a1-014: an unknown name, alone or with a path, prints glibc's \"Unrecognized variable `NAME'\" and exits 2.",
+      "requires": [
+        "getconf"
+      ],
+      "script": "getconf NOSUCH_R78 2>&1 || echo \"rc=$?\"\ngetconf GETPW_R_SIZE_MAX 2>&1 || echo \"rc=$?\"\ngetconf _POSIX_LOGIN_NAME_MAX 2>&1 || echo \"rc=$?\"\ngetconf NOSUCH_R78 . 2>&1 || echo \"rc=$?\"",
+      "expected_status": 0,
       "stderr": "empty"
     }
   ]

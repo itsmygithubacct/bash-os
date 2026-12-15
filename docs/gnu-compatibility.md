@@ -123,7 +123,13 @@ indexes are omitted. Automatic populated-index maintenance, thin/BSD archives
 and atomic recovery from a mid-write failure remain unqualified. `file`
 aligns labels across operands and reports filesystem errors on stdout with
 success by default; `-E` makes those errors fail. Its curated magic table is
-not a complete libmagic database.
+not a complete libmagic database. Ordinary descriptions use that table.
+`file --mime`, `--mime-type`, `--mime-encoding`, `-l`, and `-k` read
+`/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when that database
+is installed. A path that is missing is skipped, not treated as a loaded
+database. When `MAGIC` is set and `-m` is omitted, that name is the database
+for descriptions and MIME queries. An explicit `-m` still selects its own file.
+`-f` and `--files-from` use that same default database.
 
 Repeated `ed` substitutions now use the correct match offsets and preserve
 beginning-of-line anchors. `signal` handles Linux standard aliases and upper

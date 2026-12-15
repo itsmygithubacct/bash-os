@@ -1,0 +1,193 @@
+{
+  "version": 1,
+  "loadable": "sed",
+  "reference": "GNU sed from the runner's read-only /usr tree is the parity oracle; each parity case runs the same script under reference Bash with GNU sed on PATH and under bash-os with PATH empty. Cases that need multibyte behaviour export LC_ALL=C.UTF-8 themselves.",
+  "coverage": [
+    "UTF-8 y/// character pairing and \\U \\L \\u \\l case conversion of non-ASCII letters (guest pass 3).",
+    "a/i/c text to the end of the line in every form (one-liner, a\\ plus newline, -e continuation, -f files), and sed -i through search-only directories (guest pass 6)."
+  ],
+  "exclusions": [
+    "Unibyte-locale y/// and case conversion are covered by suites/sed.json."
+  ],
+  "cases": [
+    {
+      "id": "utf8_transliterate_and_case",
+      "kind": "parity",
+      "purpose": "In a UTF-8 locale y/// pairs characters, not bytes (y/éà/ea/ used to fail with 'SET1 and SET2 must be same length'), and \\U \\L \\u \\l convert non-ASCII letters (guest pass 3, G49).",
+      "requires": [
+        "sed"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf 'éàx\\n' | sed 'y/éà/ea/'\nprintf 'abc\\n' | sed 'y/abc/αβγ/'\nprintf 'αβγ abc\\n' | sed 'y/αβγ/abc/'\nprintf 'école ÉCOLE ça\\n' | sed 's/.*/\\U&/'\nprintf 'École ÉCOLE\\n' | sed 's/.*/\\L&/'\nprintf 'école\\n' | sed 's/.*/\\u&/'\nprintf 'École\\n' | sed 's/\\(.\\)\\(.*\\)/\\l\\1\\U\\2/'\nprintf 'x\\n' | sed 's/x/\\Uéà\\E-é/'\nprintf 'é\\n' | sed 'y/é/ab/' 2>/dev/null || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "aic_text_runs_to_end_of_line",
+      "kind": "parity",
+      "purpose": "a, i and c text runs to the end of the line: ';', '}' and '#' are text, not command separators (sed '1a x; p' used to print line 1 twice and append only 'x'; sed '1i x; y' failed with 'missing delimiter') (guest pass 6, G101).",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'a\\nb\\n' | sed '1a x; p'\nprintf 'a\\n' | sed '1i x; y'\nprintf 'a\\nb\\nc\\n' | sed '1,2c X;Y'\nprintf 'a\\nb\\n' | sed '1!c X;Y'\nprintf 'a\\n' | sed 's/a/b/;a x; y'\nprintf 'a\\n' | sed '1{a x; }\n}'\nprintf 'a\\n' | sed '1a h # c'\nprintf 'a\\n' | sed -n '1a x; p'\nprintf 'a\\nb\\n' | sed 'N;a x;y'\nprintf 'a\\nb\\n' | sed '1a x; p\n2i y; z'\nprintf 'a\\n' | sed -e '1a x; y' -e p\nprintf 'a\\n' | sed '1a    lead;  trail  '\nprintf 'a\\0b\\0' | sed -z '1a x;y\n1i i;j\n2c c;d'\nprintf 'a\\n' > f\nsed -i '1a x; y' f\ncat f",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "aic_backslash_forms_and_escapes",
+      "kind": "parity",
+      "purpose": "a\\ followed by a newline keeps the text's leading blanks; a\\TEXT drops only the backslash; -e 'i\\' -e TEXT and a trailing backslash at the end of an -e chunk continue into the next chunk; escapes (\\t \\n \\xHH \\oNNN \\dNNN \\cX \\\\) are decoded and any other \\X is X; a bare a\\ at the end of the script outputs nothing (guest pass 6, G101).",
+      "requires": [
+        "sed",
+        "od"
+      ],
+      "script": "printf 'a\\n' | sed '1a\\\nx; p'\nprintf 'a\\n' | sed '1a\\\n   indented; x\\\n  second'\nprintf 'a\\n' | sed '1a\\  x; p'\nprintf 'a\\n' | sed '1a\\text; more'\nprintf 'a\\n' | sed -e '1i\\' -e 'x; y'\nprintf 'a\\n' | sed -e '1a x\\' -e 'y' -e p\nprintf 'a\\n' | sed '1a x\\\n    y'\nprintf 'a\\n' | sed '1a x\\ty\\nz\\x41\\o102\\d067\\cA|\\w|\\;|\\\\' | od -An -c\nprintf 'a\\n' | sed '1a \\  lead'\nprintf 'a\\n' | sed '1a x\\\\\np'\nprintf 'a\\n' | sed '1a x\\'\nprintf 'a\\n' | sed '1a\\'\nprintf 'a\\n' | sed '1i\\'\nprintf 'a\\nb\\n' | sed '1c\\'\nprintf 'a\\n' | sed '1a\\\n'\nprintf 'a\\n' | sed -e '1a\\' -e ''",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "aic_script_files",
+      "kind": "parity",
+      "purpose": "-f script files read a/i/c text the same way: ';' is text, a\\ continues onto the next line, and a file that ends in a\\ continues into a following -e chunk (guest pass 6, G101).",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf '1a x; y\\n2i\\\\\\nfoo; bar\\\\\\nbaz\\n$c\\\\\\nend;\\n' > s.sed\nprintf 'a\\nb\\nc\\n' | sed -f s.sed\nprintf '1a\\\\' > t.sed\nprintf 'a\\n' | sed -f t.sed -e 'zz; p'\nprintf '1a x\\\\' > u.sed\nprintf 'a\\n' | sed -f u.sed\nprintf '1a x\\\\\\n' > v.sed\nprintf 'a\\n' | sed -f v.sed -e p",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "aic_missing_text_is_an_error",
+      "kind": "parity",
+      "purpose": "a, i or c with no text (end of script, or only blanks) is a usage error with status 1 and no output (guest pass 6, G101).",
+      "requires": [
+        "sed"
+      ],
+      "script": "printf 'a\\n' | sed a || echo rc=$?\nprintf 'a\\n' | sed '1i   ' || echo rc=$?\nprintf 'a\\n' | sed 'p;c' || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "inplace_search_only_ancestors",
+      "kind": "parity",
+      "purpose": "sed -i needs only search permission on the directories above the file and search plus write permission on its own directory, like a 0711 home directory seen by another user; it used to open every path component for reading and fail with 'Permission denied' (guest pass 6, G102). The [ -r ] lines prove read permission is really withheld.",
+      "requires": [
+        "sed"
+      ],
+      "script": "mkdir -p x/w y/v\necho a > x/w/f\necho a > y/v/f\nchmod 0311 x y/v\n[ -r x ] || echo x-unreadable\n[ -r y/v ] || echo v-unreadable\nsed -i s/a/b/ \"$PWD/x/w/f\"\nsed -i s/b/c/ x/w/f\nsed -i.bak s/c/d/ x/w/f\nsed -i s/a/b/ y/v/f\n(cd y/v && sed -i.orig s/b/c/ f)\ncat x/w/f x/w/f.bak y/v/f\nchmod 0755 x y/v\nls x/w y/v",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g105-s-command-errors",
+      "kind": "parity",
+      "purpose": "s/// parse errors name the expression and the character count GNU sed 4.9 shows (\"-e expression #1, char 5: unterminated `s' command\", \"unknown option to `s'\", repeated g/p/number options, a zero number, a missing w filename, modifiers on an empty regex); they used to read \"s/// unterminated regex\" and the like, and an unknown flag was parsed as the next command (guest pass 7, G105).",
+      "requires": [
+        "sed"
+      ],
+      "script": "t() { local rc=0; echo x | sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -e $'s/a/b'\nt -e $'s/a'\nt -e $'s'\nt -e $'s/'\nt -e $'s/a/'\nt -e $'s/a/b/q'\nt -e $'s/a/b/gx'\nt -e $'s/a/b/ k'\nt -e $'s/a/b/33x'\nt -e $'s/a/b/gg'\nt -e $'s/a/b/pp'\nt -e $'s/a/b/3g3'\nt -e $'s/a/b/3 4'\nt -e $'s/a/b/0'\nt -e $'s/a/b/w'\nt -e $'s/a/b/w\\n'\nt -e $'s/a/b/}'\nt -e $'s//x/I'\nt -e $'s/a\\np'\nt -e $'s/a/b\\np'\nt -e $'s\\\\na\\\\nb\\\\n'\nt -e $'s/a/b/;k'\nt -e $'s/a/b/ ; k'\nt -e $'s/a/b/#c'\nt -e $'{s/a/b/}'\nt -e $'s/a/b/2g'\nt -e $'s/a/b/g 3'\nt -e $'s/a/b/gI3'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g105-y-command-errors",
+      "kind": "parity",
+      "purpose": "y/// parse errors: \"unterminated `y' command\" at the character GNU stops on, \"strings for `y' command are different lengths\" after the closing delimiter, and extra characters after it (guest pass 7, G105).",
+      "requires": [
+        "sed"
+      ],
+      "script": "t() { local rc=0; echo x | sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -e $'y'\nt -e $'y/'\nt -e $'y/a'\nt -e $'y/a/'\nt -e $'y/a/b'\nt -e $'yaba'\nt -e $'y/ab/c/'\nt -e $'y/ab/cd'\nt -e $'y/abc/de/x'\nt -e $'y/abc/d/;p'\nt -e $'y/a//'\nt -e $'y/a/b/g'\nt -e $'y/a\\\\/b/c/'\nt -e $'y/a\\\\nb/cd/'\nt -e $'y/a\\np'\nt -e $'y/a/b/}'\nt -e $'y///'\nt -e $'y/a/b/ ;p'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g105-command-and-address-errors",
+      "kind": "parity",
+      "purpose": "Unknown commands (`k'), extra characters, missing commands, a stray `,', line address 0, multiple `!'s, a label-less `:', missing r/R/w/W filenames, unterminated address regexes and the version check report GNU's wording and character count, a newline included (guest pass 7, G105).",
+      "requires": [
+        "sed"
+      ],
+      "script": "t() { local rc=0; echo x | sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -e $'k'\nt -e $'1k'\nt -e $'p;k'\nt -e $'p x'\nt -e $'=x'\nt -e $'q 5 5'\nt -e $'q x'\nt -e $'l 5 x'\nt -e $'l x'\nt -e $'F x'\nt -e $'/a/'\nt -e $'/a'\nt -e $'\\\\%a'\nt -e $'\\\\'\nt -e $'\\\\na'\nt -e $'/a/I'\nt -e $'/a/X'\nt -e $'3,'\nt -e $'1,p'\nt -e $'1,\\np'\nt -e $'/a/,'\nt -e $'1,2,3p'\nt -e $'1~2~3p'\nt -e $'1,+xp'\nt -e $','\nt -e $'!'\nt -e $'1!'\nt -e $'!!p'\nt -e $'1!!p'\nt -e $'1! !p'\nt -e $'0p'\nt -e $'0,5p'\nt -e $'0,5!p'\nt -e $':'\nt -e $': '\nt -e $'s/x/y/;:'\nt -e $'1:a'\nt -e $'a'\nt -e $'r'\nt -e $'r\\n'\nt -e $'W'\nt -e $'R'\nt -e $'v 9.9'\nt -e $'v 4.9.1'\nt -e $'/a/\\n'\nt -e $'!\\n'\nt -e $'k\\n'\nt -e $'p x\\n'\nt -e $'p\\nk'\nt -e $'\\n\\nk'\nt -e $'#n\\nk'\nt -e $'a foo\\nk'\nt -e $'i\\\\\\nfoo\\\\\\nbar\\nk'\nt -e $'s/a/b/;#x\\nk'\nt -e $'1~p'\nt -e $'1,~0p'\nt -e $'0~3p'\nt -e $'0,/a/p'\nt -e $'1~0p'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g105-brace-and-label-errors",
+      "kind": "parity",
+      "purpose": "Braces and labels: \"unexpected `}'\", \"unmatched `{'\" at char 0, \"`}' doesn't want any addresses\", extra characters after `}', and \"can't find label for jump to `foo'\" with status 4 (guest pass 7, G105).",
+      "requires": [
+        "sed"
+      ],
+      "script": "t() { local rc=0; echo x | sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -e $'{p'\nt -e $'{'\nt -e $'{{p}'\nt -e $'1{\\np\\n'\nt -e $'}'\nt -e $'}x'\nt -e $'{p};}'\nt -e $'{p;};}'\nt -e $'p;}'\nt -e $'1,2}'\nt -e $'1{p;1}'\nt -e $'{p}x'\nt -e $'b foo'\nt -e $'b foo;'\nt -e $'T x'\nt -e $':a;:a'\nt -e $'b a\\n:a'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g105-regex-errors",
+      "kind": "parity",
+      "purpose": "Regex compile errors carry the regex library's message (\"Unmatched ( or \\\\(\") and the count GNU shows, which runs to the end of the command's flags; an out-of-range \\\\N reads \"invalid reference \\\\1 on `s' command's RHS\" (guest pass 7, G105).",
+      "requires": [
+        "sed"
+      ],
+      "script": "t() { local rc=0; echo x | sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -e $'s/\\\\(a/b/'\nt -e $'s/a\\\\)/b/'\nt -e $'s/\\\\(a/b/g;p'\nt -e $'s/\\\\(a/b/g\\np'\nt -e $'s/\\\\(//#c'\nt -e $'s/\\\\(// '\nt -e $'s/\\\\(//g '\nt -e $'{s/\\\\(//}'\nt -e $'s/\\\\(a/b/w /dev/null'\nt -e $'s/a/b/;s/\\\\(//'\nt -e $'/\\\\(/p'\nt -e $'/\\\\(/Ip'\nt -e $'/\\\\(/I'\nt -e $'\\\\%\\\\(%p'\nt -e $'/a/,/\\\\(/p'\nt -e $'s/a/\\\\1/'\nt -e $'s/a/\\\\1/g'\nt -e $'s/\\\\(a\\\\)/\\\\2/'\nt -e $'s/[/x/'\nt -e $'/[/p'\nt -E 's/(/x/'\nt -E '/(/p'\nt -E 's/a)/x/'\nt -E 's/a{1/x/'\nt 's/a\\{1/x/'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g105-expression-and-file-locations",
+      "kind": "parity",
+      "purpose": "Each -e (and the program operand) is its own \"-e expression #N\", counted from 1 with characters counted from its start; a -f FILE error reads \"file FILE line N:\", \"-f -\" reads the script from standard input (\"file - line 1:\"), and an unmatched `{' in a file names the brace's line. When -e or -f appears anywhere, the first operand is an input file (guest pass 7, G105).",
+      "requires": [
+        "sed"
+      ],
+      "script": "t() { local rc=0; echo x | sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -e p -e k\nt -e p -e s/a\nt -e 'p;p' -e 'y/a/bc/'\nt -e '1{' -e p\nt -n -e p -e '}'\nt --expression=p --expression=k\nt -ne p -e k\nprintf 'p\\nk\\n' > f1.sed; t -f f1.sed\nprintf 'p\\ns/a\\n' > f2.sed; t -f f2.sed\nprintf 'p\\n1{\\n' > f4.sed; t -f f4.sed\nt -e p -f f1.sed\nt -f f1.sed -e k\nprintf 's/a/b/\\n' > ok.sed; t -f ok.sed -e k\nt -e p -f ok.sed -e k\nprintf 'y/a/bc/' > f5.sed; t -f f5.sed\nprintf 'p\\n\\nk' > f6.sed; t -f f6.sed\nprintf '1{\\n' > ob.sed; t -f ob.sed -e p\nprintf 'p\\n}\\n' > cb.sed; t -f cb.sed\nt --file=f1.sed\nprintf 'p\\n' > ok2.sed; t -f ok2.sed -e 'b nolab'\nt -f nosuch\nrc=0; printf 'k\\n' | sed -f - 2>&1 || rc=$?; echo \"rc=$rc\"\nrc=0; printf 's/a/b/\\n' | sed -f - in1 2>&1 || rc=$?; echo \"rc=$rc\"\nprintf 'a\\n' > in1; rc=0; sed in1 -e s/a/b/ 2>&1 || rc=$?; echo \"rc=$rc\"\nt --sandbox 'r x'\nt --sandbox 's/a/b/w x'\nt -s -e k\nt --posix 'F'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass9-option-error-wording",
+      "kind": "parity",
+      "purpose": "Docker parity errors/sed: the first diagnostic line uses glibc getopt wording for an unknown option and for a missing -e/-f/--expression argument. Only the first line is compared: GNU then prints its full usage, a separately recorded known difference (errors/sed-usage).",
+      "requires": [
+        "sed",
+        "head",
+        "rm"
+      ],
+      "script": "{ sed -@ </dev/null || echo \"rc=$?\"; } 2>err\nhead -n 1 err >&2\n{ sed --bogus </dev/null || echo \"rc=$?\"; } 2>err\nhead -n 1 err >&2\n{ sed -e </dev/null || echo \"rc=$?\"; } 2>err\nhead -n 1 err >&2\n{ sed -f </dev/null || echo \"rc=$?\"; } 2>err\nhead -n 1 err >&2\n{ sed --expression </dev/null || echo \"rc=$?\"; } 2>err\nhead -n 1 err >&2\n{ sed -n -f </dev/null || echo \"rc=$?\"; } 2>err\nhead -n 1 err >&2\nrm err",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "initial-hold-and-zero-read",
+      "kind": "parity",
+      "purpose": "Exercise an initially empty hold space and immediate zero-address reads before queued output.",
+      "requires": [
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf 'one\\ntwo\\n' > data; printf 'header' > intro\nsed -n 'x;l;P' data\nsed -e '1a queued' -e '0r intro' data\nsed -s -e '0r intro' data data"
+    },
+    {
+      "id": "backup-name-asterisks",
+      "kind": "parity",
+      "purpose": "Expand repeated stars and backup directory templates for a nested input path.",
+      "requires": [
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "mkdir -p sub bak/sub\nprintf 'old\\n' > sub/file\nsed -i'bak/*' 's/old/new/' sub/file\ncat bak/sub/file sub/file\nprintf 'a\\n' > x\nsed -i'*.*.bak' 's/a/b/' x\ncat x.x.bak x"
+    },
+    {
+      "id": "inplace-read-and-write-errors",
+      "kind": "parity",
+      "purpose": "Report the input operand or auxiliary output filename for in-place edits and write commands.",
+      "requires": [
+        "sed"
+      ],
+      "script": "sed -i s/x/y/ missing || echo \"rc=$?\"\nsed -i s/x/y/ missing/leaf || echo \"rc=$?\"\nprintf 'x\\n' | sed 'w nodir/out' || echo \"rc=$?\"\nprintf 'x\\n' | sed 's/x/y/w nodir/out' || echo \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    }
+  ]
+}

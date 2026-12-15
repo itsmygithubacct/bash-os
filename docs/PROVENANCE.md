@@ -6,7 +6,7 @@ bash-os is assembled from these sources:
 
 - **GNU bash 5.3** (GPL-3.0-or-later), pinned by sha256 in `config/versions.sh`
   and fetched at build time. Its own `examples/loadables/*.c` supply the stock
-  builtins a list names but this repo does not carry (`cat`, `chmod`, `head`, …
+  builtins a list names but this repo does not carry (`cat`, `head`, …
   — the pure list except for the MIT replacements described below).
 - **An upstream bash-os loadables collection** (MIT, "bash_linux contributors").
   The busybox-replacement loadables — `ls cp mv find sed sort grep ip ps pax`
@@ -53,6 +53,21 @@ bash-os is assembled from these sources:
   takes the source's mode and mtime. `tests/zstd-check.sh` checks it against
   the host's zstd both ways; `tests/zstd-host.c` runs the buffer paths under
   the sanitizers.
+- **Written for bash-os** (MIT): `ptx`, the permuted index: GNU and
+  traditional (-G) modes, field fitting with head/tail wrapping and the
+  truncation flag, dumb, roff and TeX output, -A/-r references and the -i,
+  -o, -b, -W and -S word and context controls. Written from the coreutils
+  manual's description of ptx and checked case by case against GNU ptx
+  output; regexes are Emacs syntax translated to POSIX ERE.
+- **Written for bash-os** (MIT): `ramdisk`, RAM-backed storage for an init:
+  `setup` mounts /run, /run/lock, /dev/shm, /dev/mqueue and (`--tmp`) /tmp,
+  leaving whatever is already mounted, and `list`, `create`, `resize`,
+  `remove` and `zram` manage tmpfs mounts and zram devices. Written from the
+  Linux man pages (mount(2), umount(2), statfs(2), tmpfs(5), mq_overview(7),
+  shm_overview(7), proc_pid_mountinfo(5)), the kernel's zram documentation
+  and observed kernel behaviour, in the style of `bashmount` and `mkswap`;
+  no util-linux, systemd or kernel source was read. `tests/ramdisk-smoke.py`
+  mounts for real in a private user namespace.
 
 ## Licences, file by file
 
@@ -79,6 +94,7 @@ configuration. See [Perl inside Bash](perl.md).
 | `_mbedtls` | Apache-2.0, selected from the upstream dual licence |
 | `_libssh` | LGPL-2.1, source notices retained |
 | `_monocypher` | BSD-2-Clause OR CC0-1.0 |
+| `_lz4` | BSD-2-Clause, liblz4 1.10.0 library only (not the GPL-2 CLI); `LICENSE.txt` retained |
 | `_sha1dc`, `_bashauth`, `_bashos_authcrypto`, `_stb` | MIT, per-tree notices |
 | `_md4` | Public-domain dedication with BSD fallback notice |
 | `_tree_sitter` | MIT with Unicode/ICU notices for bundled Unicode headers |
@@ -192,9 +208,6 @@ as taken. The patches preserve their upstream GPL headers:
   a private stream, restores unread seekable input, avoids pipe read-ahead and
   propagates I/O errors. The upstream copyright and GPL header are preserved;
   [behavior and validation](head-sed.md) document the remaining option limits.
-- `mkdir -p`: only `chmod` the components it actually created, not existing
-  parents or an existing final directory. Explicit `-m` modes ignore the umask;
-  missing operands and invalid options return status 1.
 - `mktemp`: invalid options return status 1; `-u` retains the existing fix to
   generate a name without creating or removing filesystem entries.
 - `printenv`: print every requested exported value, continue past missing
@@ -204,14 +217,11 @@ as taken. The patches preserve their upstream GPL headers:
   hook never fires for a static builtin). Needs `libm`, linked via `LOCAL_LIBS`.
   Its lexer also recognizes the logical `&&` and `||` operators already handled
   by the expression parser.
-- `basename`, `dirname`, `pathchk`, `rm`, `tee`, `tty`, `unlink`: operand and
+- `basename`, `dirname`, `pathchk`, `tee`, `tty`, `unlink`: operand and
   option validation, empty-path behavior, pathname limits and error statuses.
   `dirname` accepts multiple operands and NUL termination; `unlink` validates
   its single operand before changing the filesystem.
-- `chmod`, `mkfifo`, `rmdir`: GNU mode semantics, creation umasks, recursive
-  permission changes, and removal of empty parent directories. Directory
-  set-ID preservation and command-line versus descendant symlinks have focused
-  fixtures.
+- `mkfifo`: GNU mode semantics and creation umasks.
 - `realpath`, `getconf`, `finfo`: missing final path components and lexical
   normalization, configuration listings and undefined values, and sticky bits.
 - `id`, `logname`, `whoami`, `uname`: identity/group formatting, operand checks
@@ -220,6 +230,16 @@ as taken. The patches preserve their upstream GPL headers:
   longest matching common date formats, reset state between parsing attempts,
   and numeric timezone offsets. The C-library date parser's locale and ISO-week
   limitations remain documented.
+
+`chmod`, `mkdir`, `rm`, `rmdir` and `sync` are no longer patched: since guest
+pass 5 this repository carries MIT replacements (`loadables/NAME.c`), written
+for bash-os from the coreutils manual, POSIX and observed GNU coreutils 9.7
+behaviour (long options and abbreviations, `-c`/`-v` reports, `--reference`,
+`rm -d`/`-I`, `mkdir -v`, `sync -d`/`-f`). The same holds for the pass-5 work
+in `chown`, `chgrp`, `mv`, `cp` and `coreutils install`, and for the shared
+MIT headers `loadables/common/gnu-longopt.h` (option scanning, keyword
+arguments, backup names), `gnu-mode.h` (chmod-style modes) and
+`chown-operand.h` (OWNER[:GROUP] operands and the chown/chgrp walk).
 
 The [compatibility notes](gnu-compatibility.md) and
 [`tests/loadable-parity/regressions/`](../tests/loadable-parity/regressions/)
@@ -251,14 +271,13 @@ Changes carried in the sources, noted there:
   for `-m` or at its end when grep stopped early. PCRE2 (`-P`) stays behind
   `BASHGREP_PCRE2` (default 0) so no libpcre2 is needed. Not reproduced:
   `--color` (accepted, no color), and `.` matching a NUL byte under `-a`
-  (glibc's `.` never matches NUL). Where the C library has no
-  `REG_STARTEND` (musl, so every cross build), a part of a line is matched
-  by terminating it in place, and a pattern that has to reach across an
-  embedded NUL under `-a` does not match there; measured by forcing that
-  path on the host, it is the only difference of the 574.
-  `tests/grep-parity.sh` holds it to GNU grep on those 574 command lines in
-  a UTF-8 and in the C locale, and `tests/grep-host.c` runs them again
-  under ASan+UBSan.
+  (glibc's `.` never matches NUL). Where the C library is not glibc (musl,
+  so every cross build) grep uses sed's private copy of the GNU regex
+  engine (`loadables/common/sed-regex.h`), whose `REG_STARTEND` keeps a NUL
+  inside a line as data; `BASHGREP_PORTABLE_REGEX` selects it on glibc.
+  `tests/grep-parity.sh` holds grep to GNU grep's output on its command
+  lines in a UTF-8 and in the C locale, and `tests/grep-host.c` runs them
+  again under ASan+UBSan.
 - `pax`: the collection's `bashpax.c`, renamed; plain libc ustar list, create,
   extract and copy with PAX and GNU long-name headers read and `..` rejected.
   Fixed here: bodies were skipped with `fseek`, which fails on a pipe, so
@@ -433,8 +452,8 @@ completed for twelve sources; its coreutils run crashed, so Clang's analyzer
 was used for that file. Remaining reports concern a buffer filled by fread,
 a stream protected by a `!= stdin` close guard, and unused assignments.
 
-These are the upstream subsets. jq uses compact output and a bounded filter
-language; bc has no user-defined functions or output-base conversion; fw's
+At import time jq used compact output and a bounded filter language, and bc
+lacked user-defined functions and output-base conversion. The fw command’s
 pure backend stores rules without installing kernel filters. curl's TLS path
 requires the crypto loadable. Tests exercise nft/iptables dry runs only.
 
@@ -453,6 +472,17 @@ same manifest selects external libraries. The full build now needs development
 libraries for PCRE2, zlib, liblzma, libzstd, and bzip2; static builds also need
 their static archives. The pure list still needs only its original libraries.
 The builtin archive is revisited in a linker group for circular helper calls.
+
+Beginning with 0.1.5, the `jq` builtin compiles slices, object construction,
+variable bindings, reductions, definitions, regex functions and format filters
+with libjq 1.8.2. The release includes Oniguruma and the decNumber library.
+The build gives jq’s Bison parser private names so it can coexist with Bash's
+parser. The `blkid` builtin uses util-linux libblkid 2.41.6 for `-p`. A local
+patch preserves the ambiguous-signature return from the probe chain so the
+command can report exit 8. Source archives and hashes are recorded in
+[`config/dependencies.json`](../config/dependencies.json). Dependency builds
+stage upstream notices in `share/licenses/jq` and `share/licenses/blkid` under
+the chosen prefix.
 
 These imports expose upstream subsets. SQLite's handle API uses an unlocked
 VFS for file databases: separate processes must not write one database
@@ -496,7 +526,12 @@ inputs; building does not fetch moving library branches.
 
 The staged Mbed TLS headers identify 4.1.0, with TF-PSA-Crypto compatibility
 headers and a selected configuration. This supersedes the collection's stale
-3.6.x version label. The libssh headers identify 0.11.2. Tree-sitter supports
+3.6.x version label. The libssh headers identify 0.11.2. The Tree-sitter
+runtime is upstream's development line for 0.27.0 at commit
+a53c3b03a005ef51f21e12f39c2a27e10d008b6e (2026-05-18): every file of its
+`lib/src` and `lib/include` that `loadables/_tree_sitter` carries matches that
+commit apart from include paths, the WebAssembly store is replaced by
+`wasm_stub.c`, and no release tag matches (v0.26.9 is the nearest). It supports
 language ABIs 13 through 15 and includes generated Bash, JSON, TOML, Markdown,
 and inline-Markdown parsers. Monocypher supplies Ed25519 and Argon2id; SHA1DC
 supplies Git object/index checksums; stb_image supplies image decoding. Original

@@ -246,6 +246,94 @@
       "requires": [
         "tr"
       ]
+    },
+    {
+      "id": "set2-class-not-case",
+      "purpose": "In string2 when translating, a class other than upper or lower is rejected (G221).",
+      "kind": "parity",
+      "script": "printf 'abc\\n' | tr '[:alpha:]' '[:digit:]'",
+      "expected_status": 1,
+      "requires": [
+        "tr"
+      ],
+      "stderr": "exact"
+    },
+    {
+      "id": "set2-equiv-class",
+      "purpose": "An [=c=] in string2 when translating is rejected (G221).",
+      "kind": "parity",
+      "script": "printf 'abc\\n' | tr a '[=a=]'",
+      "expected_status": 1,
+      "requires": [
+        "tr"
+      ],
+      "stderr": "exact"
+    },
+    {
+      "id": "equiv-class-one-char",
+      "purpose": "A multi-character equivalence class is rejected in either set (G221).",
+      "kind": "parity",
+      "script": "printf 'abc\\n' | tr -d '[=ab=]'",
+      "expected_status": 1,
+      "requires": [
+        "tr"
+      ],
+      "stderr": "exact"
+    },
+    {
+      "id": "case-class-misaligned",
+      "purpose": "An [:upper:] in string2 must line up with a case class in string1 (G221).",
+      "kind": "parity",
+      "script": "printf 'abc\\n' | tr a-c '[:upper:]'",
+      "expected_status": 1,
+      "requires": [
+        "tr"
+      ],
+      "stderr": "exact"
+    },
+    {
+      "id": "set2-ends-with-class",
+      "purpose": "A longer string1 cannot be padded from a string2 that ends with a class (G221).",
+      "kind": "parity",
+      "script": "printf 'abc\\n' | tr '[:lower:]0' '[:upper:]'",
+      "expected_status": 1,
+      "requires": [
+        "tr"
+      ],
+      "stderr": "exact"
+    },
+    {
+      "id": "complement-class-to-one",
+      "purpose": "With -c and a class in string1, string2 must map everything to one character (G221).",
+      "kind": "parity",
+      "script": "printf 'abc\\n' | tr -c '[:lower:]' 'XY'",
+      "expected_status": 1,
+      "requires": [
+        "tr"
+      ],
+      "stderr": "exact"
+    },
+    {
+      "id": "complement-class-repeat-ok",
+      "purpose": "With -c and a class, a [c*] string2 maps everything to one character and is accepted.",
+      "kind": "parity",
+      "script": "printf 'ab1\\n' | tr -c '[:lower:]' '[X*]'",
+      "expected_status": 0,
+      "requires": [
+        "tr"
+      ],
+      "stderr": "empty"
+    },
+    {
+      "id": "aligned-case-classes",
+      "purpose": "Case classes at the same position in both strings translate.",
+      "kind": "parity",
+      "script": "printf 'ab0\\n' | tr 'a[:lower:]' 'x[:upper:]'",
+      "expected_status": 0,
+      "requires": [
+        "tr"
+      ],
+      "stderr": "empty"
     }
   ]
 }

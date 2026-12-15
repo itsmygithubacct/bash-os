@@ -3,8 +3,9 @@
  * Phase A.4 of bash-os shell-ergonomics. Reads arguments from stdin
  * and runs CMD with them in batches.
  *
- *   bashxargs [-0] [-r] [-t] [-p] [-n MAX] [-L MAX] [-P MAX]
- *             [-s SIZE] [-I REPL] CMD [ARG...]
+ *   bashxargs [-0] [-r] [-t] [-p] [-o] [-a FILE] [-E EOF] [-n MAX]
+ *             [-L MAX] [-P MAX] [-s SIZE] [-I REPL]
+ *             [--process-slot-var=NAME] CMD [ARG...]
  *
  *   -0       NUL-separated input (pairs with `bashfind ... -print0`)
  *   -r       no-run-if-empty
@@ -19,6 +20,14 @@
  *            Overrides the internal min(ARG_MAX/2, 65536) heuristic.
  *   -I REPL  substitute REPL with each input arg, run CMD once per
  *            input (implies -n 1)
+ *   -a FILE, --arg-file=FILE  read the items from FILE; the commands
+ *            then keep the shell's standard input instead of /dev/null
+ *   -E EOF   logical end of input: an item (with -I, a line) equal to EOF
+ *            ends the input. -e[EOF] / --eof[=EOF] is the older spelling;
+ *            without EOF it disables the string. Ignored with -0 / -d.
+ *   -o, --open-tty  give each command /dev/tty as its standard input
+ *   --process-slot-var=NAME  export NAME to each command, set to its
+ *            parallel slot number (0 .. -P MAX minus one), as GNU xargs
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
@@ -30,6 +39,7 @@
 #endif
 
 #include <stdio.h>
+#include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -47,6 +57,8 @@
 
 #include "loadables.h"
 #include "command-run.h"
+#include "shim-prog-name.h"
+#include "gnu-longopt.h"
 
 /* This parent-side stdio optimization also stays instrumented in sanitizer
    builds. An older libc or a process that has created threads uses fgetc. */
@@ -106,6 +118,11 @@ extern FILE _IO_2_1_stdin_ __attribute__ ((weak));
 #define BX_NOTFOUND   127
 #define BX_BAD        1
 
+/* Standard input given to each command. */
+#define BX_STDIN_NULL 0         /* GNU default: /dev/null */
+#define BX_STDIN_KEEP 1         /* -a FILE: the shell's own standard input */
+#define BX_STDIN_TTY  2         /* -o: /dev/tty */
+
 /* Promote `cur` to `add` if `add` is "worse." The ordering reflects
    POSIX-ish severity (not numeric): notfound/noexec/signaled/fatal_255
    are sticky, then any_fail, then ok. */
@@ -127,6 +144,28 @@ bx_is_fatal (int rc)
 {
     return rc == BX_FATAL_255 || rc == BX_SIGNALED
         || rc == BX_NOEXEC    || rc == BX_NOTFOUND;
+}
+
+/* Return a literal byte, or -1 for an invalid GNU -d spelling. */
+static int
+bx_delimiter (const char *s)
+{
+    if (!*s) return -1;
+    if (!s[1]) return (unsigned char)*s;
+    if (*s++ != '\\') return -1;
+
+    static const char escapes[] = "abfnrtv\\";
+    static const char values[] = "\a\b\f\n\r\t\v\\";
+    const char *named = strchr (escapes, *s);
+    if (named) return (unsigned char)values[named - escapes];
+
+    int base = 8;
+    if (*s == 'x') { base = 16; ++s; }
+    else if (*s < '0' || *s > '7') return -1;
+    char *end;
+    errno = 0;
+    unsigned long n = strtoul (s, &end, base);
+    return !errno && !*end && n <= UCHAR_MAX ? (int)n : -1;
 }
 
 static int
@@ -156,6 +195,66 @@ bx_parse_positive_long (const char *s, long *out)
     *out = n;
     return 0;
 }
+
+/* findutils' numeric option checks: strtol syntax (leading blanks and a
+   sign allowed), then the bounds.  CLAMP takes values above MAX silently.
+   Returns 0, or -1 after the diagnostic and help hint. */
+static int
+bx_option_number (int opt, const char *text, long min, long max, int clamp, long *out)
+{
+    char *end = NULL;
+    long n;
+
+    errno = 0;
+    n = strtol (text, &end, 10);
+    if (end == text || *end) {
+        builtin_error ("invalid number \"%s\" for -%c option", text, opt);
+        bos_shim_try_help ("xargs");
+        return -1;
+    }
+    if (n < min) {
+        builtin_error ("value %s for -%c option should be >= %ld", text, opt, min);
+        bos_shim_try_help ("xargs");
+        return -1;
+    }
+    if (n > max) {
+        if (!clamp) {
+            builtin_error ("value %s for -%c option should be <= %ld", text, opt, max);
+            bos_shim_try_help ("xargs");
+            return -1;
+        }
+        n = max;
+    }
+    *out = n;
+    return 0;
+}
+
+enum {
+    BX_OPT_SLOT_VAR = BOS_OPT_FIRST,
+    BX_OPT_SHOW_LIMITS
+};
+
+static const struct bos_longopt bx_longopts[] = {
+    { "null", BOS_NO_ARG, '0' },
+    { "arg-file", BOS_REQ_ARG, 'a' },
+    { "delimiter", BOS_REQ_ARG, 'd' },
+    { "eof", BOS_OPT_ARG, 'e' },
+    { "replace", BOS_OPT_ARG, 'i' },
+    { "max-lines", BOS_REQ_ARG, 'L' },
+    { "max-args", BOS_REQ_ARG, 'n' },
+    { "open-tty", BOS_NO_ARG, 'o' },
+    { "max-procs", BOS_REQ_ARG, 'P' },
+    { "interactive", BOS_NO_ARG, 'p' },
+    { "process-slot-var", BOS_REQ_ARG, BX_OPT_SLOT_VAR },
+    { "no-run-if-empty", BOS_NO_ARG, 'r' },
+    { "max-chars", BOS_REQ_ARG, 's' },
+    { "show-limits", BOS_NO_ARG, BX_OPT_SHOW_LIMITS },
+    { "verbose", BOS_NO_ARG, 't' },
+    { "exit", BOS_NO_ARG, 'x' },
+    { "help", BOS_NO_ARG, BOS_OPT_HELP },
+    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+};
 
 static int
 bx_prompt_yes (char **argv, int n, int *prompt_error)
@@ -191,7 +290,7 @@ typedef struct {
    empty physical lines do not consume -L's count. NUL mode counts records. */
 typedef struct {
     size_t line;
-    int nonblank, trailing_blank;
+    int nonblank, trailing_blank, warned_nul;
 } bx_input_state;
 
 static void
@@ -221,7 +320,7 @@ bx_read_byte (FILE *in)
 }
 
 static char *
-bx_read_arg_into (FILE *in, int nul_sep, int line_mode, int *errp,
+bx_read_arg_into (FILE *in, int delimiter, int line_mode, int *errp,
                   bx_arg_buffer *storage, int plain_span,
                   bx_input_state *input, size_t *arg_line)
 {
@@ -242,7 +341,7 @@ bx_read_arg_into (FILE *in, int nul_sep, int line_mode, int *errp,
     int c;
 
     len = 0;
-    if (!nul_sep) {
+    if (delimiter < 0) {
         while ((c = bx_read_byte (in)) != EOF && BX_ARG_ISSPACE (c))
             bx_input_separator (input, c);
         if (c == EOF) return NULL;
@@ -255,8 +354,8 @@ bx_read_arg_into (FILE *in, int nul_sep, int line_mode, int *errp,
     int quote = 0;
     for (;;) {
         if (c == EOF) break;
-        if (nul_sep) {
-            if (c == '\0') { input->line++; break; }
+        if (delimiter >= 0) {
+            if (c == delimiter) { input->line++; break; }
         } else {
             if (c == '\n' && quote) {
                 if (errp) *errp = quote;
@@ -287,13 +386,17 @@ bx_read_arg_into (FILE *in, int nul_sep, int line_mode, int *errp,
             storage->data = buf;
             storage->capacity = cap = new_cap;
         }
+        if (!c && delimiter < 0 && !input->warned_nul) {
+            builtin_warning ("NUL byte in input argument; use --null for NUL-delimited input");
+            input->warned_nul = 1;
+        }
         buf[len++] = (char) c;
 #if defined (BX_SINGLE_THREADED_STDIO) && defined (__GLIBC__)
         /* The caller's ordinary interval excludes nonlocal signal exits.
            A plain run in the current input buffer invokes no refill,
            conversion, or allocation callback. Commit only that run;
            syntax and buffer boundaries retain the scalar path. */
-        if (plain_span && !nul_sep && !line_mode && !quote && cap - len > 1 &&
+        if (plain_span && delimiter < 0 && !line_mode && !quote && cap - len > 1 &&
             in == &_IO_2_1_stdin_ && &__libc_single_threaded &&
             *(volatile char *) &__libc_single_threaded) {
             const unsigned char *first = (const unsigned char *) in->_IO_read_ptr;
@@ -302,7 +405,7 @@ bx_read_arg_into (FILE *in, int nul_sep, int line_mode, int *errp,
             size_t room = cap - len - 1;
             while (next < end && (size_t) (next - first) < room) {
                 unsigned char byte = *next;
-                if (BX_ARG_ISSPACE (byte) || byte == '\'' || byte == '"' || byte == '\\')
+                if (!byte || BX_ARG_ISSPACE (byte) || byte == '\'' || byte == '"' || byte == '\\')
                     break;
                 buf[len++] = (char) byte;
                 next++;
@@ -314,7 +417,7 @@ bx_read_arg_into (FILE *in, int nul_sep, int line_mode, int *errp,
         c = bx_read_byte (in);
     }
 
-    if (quote && !nul_sep) {
+    if (quote && delimiter < 0) {
         if (errp) *errp = quote;
         return NULL;
     }
@@ -326,12 +429,11 @@ bx_read_arg_into (FILE *in, int nul_sep, int line_mode, int *errp,
 }
 
 static char *
-bx_read_arg (FILE *in, int nul_sep, int line_mode, int *errp)
+bx_read_arg (FILE *in, int delimiter, int line_mode, int *errp, bx_input_state *input)
 {
     bx_arg_buffer storage = { 0 };
-    bx_input_state input = { 0 };
-    char *arg = bx_read_arg_into (in, nul_sep, line_mode, errp, &storage, 0,
-                                  &input, NULL);
+    char *arg = bx_read_arg_into (in, delimiter, line_mode, errp, &storage, 0,
+                                  input, NULL);
     if (!arg) free (storage.data);
     return arg;
 }
@@ -384,6 +486,10 @@ typedef struct {
     int stdin_ready;            /* 1: descriptors below are open; -1: unavailable */
     int stdin_copy;             /* the shell's standard input, or -1 when closed */
     int null_fd;                /* /dev/null, given to each command */
+    int stdin_mode;             /* BX_STDIN_NULL, _KEEP (-a) or _TTY (-o) */
+    const char *slot_name;      /* --process-slot-var NAME, or NULL */
+    int slot_value;             /* slot of the command being launched */
+    int *slots;                 /* -P pool: slot of each running command */
 #if defined (_POSIX_SPAWN) && _POSIX_SPAWN >= 0
     posix_spawnattr_t attr;
 #endif
@@ -590,7 +696,8 @@ bx_report_read_error (bx_spawn_state *state, int error)
 {
     if (bx_end_mask_interval (state) < 0) return -1;
     if (error == '\\') builtin_error ("unterminated escape in input");
-    else builtin_error ("unmatched %c quote in input", error);
+    else builtin_error ("unmatched %s quote; by default quotes are special to xargs unless you use the -0 option",
+                        error == '\'' ? "single" : "double");
     return 0;
 }
 
@@ -882,7 +989,7 @@ bx_try_spawn_external (pid_t *pid, char **argv, const sigset_t *mask,
 #if defined (_POSIX_SPAWN) && _POSIX_SPAWN >= 0
     extern SigHandler *original_signals[NSIG];
     if (interactive_shell || job_control ||
-        (!strchr (argv[0], '/') && builtin_address_internal (argv[0], 0)))
+        (bos_path_builtin (argv[0]) && builtin_address_internal (argv[0], 0)))
         return 0;
 #if defined (PGRP_PIPE)
     int pipes[2];
@@ -983,11 +1090,13 @@ unavailable:
 static int
 bx_stdin_detach (bx_spawn_state *state)
 {
+    if (state->stdin_mode == BX_STDIN_KEEP) return 0;
     if (!state->stdin_ready) {
         state->stdin_ready = -1;
         int copy = fcntl (STDIN_FILENO, F_DUPFD_CLOEXEC, 10);
         if (copy >= 0 || errno == EBADF) {
-            int opened = open ("/dev/null", O_RDONLY | O_CLOEXEC);
+            int opened = open (state->stdin_mode == BX_STDIN_TTY ? "/dev/tty" : "/dev/null",
+                               O_RDONLY | O_CLOEXEC);
             int null_fd = opened < 0 ? -1 : fcntl (opened, F_DUPFD_CLOEXEC, 10);
             if (opened >= 0) close (opened);
             if (null_fd >= 0) {
@@ -999,6 +1108,37 @@ bx_stdin_detach (bx_spawn_state *state)
         }
     }
     return state->stdin_ready > 0 && dup2 (state->null_fd, STDIN_FILENO) == STDIN_FILENO;
+}
+
+/* --process-slot-var: Bash's export environment with NAME=SLOT in place of
+   any inherited NAME. The vector borrows Bash's strings; only the vector
+   and the NAME=SLOT entry belong to the caller. */
+static char **
+bx_slot_env (const bx_spawn_state *state)
+{
+    size_t name_len = strlen (state->slot_name), n = 0;
+    while (export_env && export_env[n]) n++;
+    char **env = malloc ((n + 2) * sizeof *env);
+    char *entry = malloc (name_len + 24);
+    if (!env || !entry) { free (env); free (entry); return NULL; }
+    snprintf (entry, name_len + 24, "%s=%d", state->slot_name, state->slot_value);
+    size_t used = 0;
+    for (size_t i = 0; i < n; i++)
+        if (strncmp (export_env[i], entry, name_len + 1) != 0)
+            env[used++] = export_env[i];
+    env[used++] = entry;
+    env[used] = NULL;
+    return env;
+}
+
+static void
+bx_slot_env_free (char **env)
+{
+    if (!env) return;
+    size_t n = 0;
+    while (env[n]) n++;
+    free (env[n - 1]);
+    free (env);
 }
 
 static void
@@ -1022,6 +1162,16 @@ bx_launch (char **argv, const sigset_t *mask, bx_spawn_state *state)
         return -1;
 #endif
     maybe_make_export_env ();
+    /* --process-slot-var: every launch path reads export_env while it
+       starts the child, so lend it the slot environment for that window. */
+    char **slot_env = NULL, **shell_env = export_env;
+    char slot_text[24];
+    if (state->slot_name) {
+        slot_env = bx_slot_env (state);
+        if (!slot_env) { errno = ENOMEM; return -1; }
+        snprintf (slot_text, sizeof slot_text, "%d", state->slot_value);
+        export_env = slot_env;
+    }
     /* Only the ordinary active interval excludes every parent output or
        callback between launches. Retry both streams after any failed flush
        and after every invalidation; the first launch always flushes. */
@@ -1040,24 +1190,61 @@ bx_launch (char **argv, const sigset_t *mask, bx_spawn_state *state)
     int launched = bx_try_spawn_external (&pid, argv, mask, state);
     if (launched != 0) {
         bx_stdin_attach (state, detached);
+        export_env = shell_env;
+        bx_slot_env_free (slot_env);
         return launched > 0 ? pid : -1;
     }
     /* fork may run application-registered parent atfork callbacks. */
     if (bx_end_mask_interval (state) < 0) {
         bx_stdin_attach (state, detached);
+        export_env = shell_env;
+        bx_slot_env_free (slot_env);
         return -1;
     }
-    pid = fork ();
+    int error_pipe[2];
+    int have_pipe = pipe2 (error_pipe, O_CLOEXEC) == 0;
+    pid = have_pipe ? fork () : -1;
     if (pid == 0) {
+        close (error_pipe[0]);
         bos_prepare_child ();
         sigprocmask (SIG_SETMASK, mask, NULL);
-        bos_run_builtin (argv[0], argv, NULL);
+        if (state->slot_name) {
+            /* A builtin reads the shell variable; a program the environment. */
+            extern char **environ;
+            SHELL_VAR *slot = bind_variable (state->slot_name, slot_text, 0);
+            if (slot) VSETATTR (slot, att_exported);
+            environ = slot_env;
+        }
+        if (bos_path_builtin (argv[0]) && builtin_address_internal (argv[0], 0)) {
+            close (error_pipe[1]);
+            bos_run_program (argv[0], argv, NULL);
+        }
         execvp (argv[0], argv);
         int code = (errno == ENOENT || errno == ENOTDIR) ? 127 : 126;
-        fprintf (stderr, "bashxargs: %s: %s\n", argv[0], strerror (errno));
+        fprintf (stderr, "xargs: %s: %s\n", argv[0], strerror (errno));
+        unsigned char tag = (unsigned char) code;
+        ssize_t sent;
+        do sent = write (error_pipe[1], &tag, 1); while (sent < 0 && errno == EINTR);
         _exit (code);
     }
+    if (have_pipe) {
+        int saved = errno;
+        close (error_pipe[1]);
+        if (pid > 0) {
+            unsigned char tag;
+            ssize_t n;
+            do n = read (error_pipe[0], &tag, 1); while (n < 0 && errno == EINTR);
+            if (n == 1) {
+                while (waitpid (pid, NULL, 0) < 0 && errno == EINTR) { }
+                pid = -tag;
+            }
+        }
+        close (error_pipe[0]);
+        errno = saved;
+    }
     bx_stdin_attach (state, detached);
+    export_env = shell_env;
+    bx_slot_env_free (slot_env);
     return pid;
 }
 
@@ -1098,15 +1285,13 @@ bx_run (char **argv, int n, int tflag, bx_spawn_state *state,
         if (WIFSIGNALED (status)) {
             if (bx_end_mask_interval (state) < 0) return BX_BAD;
             int sig = WTERMSIG (status);
-            fprintf (stderr, "bashxargs: %s: terminated by signal %d\n",
+            fprintf (stderr, "xargs: %s: terminated by signal %d\n",
                      argv[0], sig);
             return BX_SIGNALED;
         }
         if (WIFEXITED (status)) {
             int s = WEXITSTATUS (status);
             if (s == 0)   return BX_OK;
-            if (s == 127) return BX_NOTFOUND;
-            if (s == 126) return BX_NOEXEC;
             if (s == 255) {
                 if (bx_end_mask_interval (state) < 0) return BX_BAD;
                 builtin_error ("%s: exited with status 255; aborting", argv[0]);
@@ -1117,6 +1302,7 @@ bx_run (char **argv, int n, int tflag, bx_spawn_state *state,
         return BX_ANY_FAIL;
     }
     if (state->mask_error) return BX_BAD;
+    if (pid < -1) return (int) -pid;
     builtin_error ("fork: %s", strerror (errno));
     return BX_BAD;
 }
@@ -1140,7 +1326,7 @@ bx_spawn (char **argv, int n, int tflag, bx_spawn_state *state)
     sigset_t empty;
     sigemptyset (&empty);
     pid_t pid = bx_launch (argv, &empty, state);
-    if (pid < 0 && !state->mask_error)
+    if (pid == -1 && !state->mask_error)
         builtin_error ("fork: %s", strerror (errno));
     (void)n;
     return pid;
@@ -1153,6 +1339,7 @@ bx_record_spawn (pid_t pid, const char *cmd, pid_t *pids, char **cmds,
                  int *count, const bx_spawn_state *state)
 {
     pids[*count] = pid;
+    if (state->slots) state->slots[*count] = state->slot_value;
     cmds[(*count)++] = state->mask_error ? NULL : strdup (cmd);
 }
 
@@ -1161,14 +1348,12 @@ bx_status_to_rc (const char *cmd, int status)
 {
     if (WIFSIGNALED (status)) {
         int sig = WTERMSIG (status);
-        fprintf (stderr, "bashxargs: %s: terminated by signal %d\n", cmd, sig);
+        fprintf (stderr, "xargs: %s: terminated by signal %d\n", cmd, sig);
         return BX_SIGNALED;
     }
     if (WIFEXITED (status)) {
         int s = WEXITSTATUS (status);
         if (s == 0)   return BX_OK;
-        if (s == 127) return BX_NOTFOUND;
-        if (s == 126) return BX_NOEXEC;
         if (s == 255) {
             builtin_error ("%s: exited with status 255; aborting", cmd);
             return BX_FATAL_255;
@@ -1204,6 +1389,7 @@ bx_wait_one (pid_t *pids, char **cmds, int *n_pids, int *fatal,
             free (cmds[i]);
             pids[i] = pids[*n_pids - 1];
             cmds[i] = cmds[*n_pids - 1];
+            if (state->slots) state->slots[i] = state->slots[*n_pids - 1];
             (*n_pids)--;
             if (bx_is_fatal (rc)) *fatal = 1;
             return rc;
@@ -1215,185 +1401,249 @@ bx_wait_one (pid_t *pids, char **cmds, int *n_pids, int *fatal,
     return BX_OK;
 }
 
+/* The lowest slot no running command holds (GNU reuses freed slots). */
+static void
+bx_pick_slot (bx_spawn_state *state, int running)
+{
+    if (!state->slots) return;
+    for (int slot = 0; ; slot++) {
+        int used = 0;
+        for (int i = 0; i < running && !used; i++) used = state->slots[i] == slot;
+        if (!used) { state->slot_value = slot; return; }
+    }
+}
+
+/* Set when an -E end string stopped the reading. */
+static int bx_eof_seen;
+
+static void
+bx_close_input (void *fp)
+{
+    FILE **in = fp;
+    if (*in && *in != stdin) fclose (*in);
+    /* Input after an -E end string is never read by GNU xargs, so it must
+       not reach the next builtin reader from stdin's buffer. An exit-255
+       stop keeps the unread input: the next reader of the same file sees it,
+       as it would see the rest of the file after a separate xargs process. */
+    else if (*in == stdin && bx_eof_seen) __fpurge (stdin);
+    *in = NULL;
+    bx_eof_seen = 0;
+}
+
+/* --show-limits, on stderr as GNU xargs prints it: the exported
+   environment's bytes (each string and its NUL), the system's argument
+   limit less POSIX's 2048 bytes of headroom and the environment, what is
+   left after the environment again, and the buffer in use (-s SIZE or
+   131072, at most the system limit). With a terminal as input, also the
+   notice that xargs goes on to read it. */
+static void
+bx_show_limits (long s_flag, int rflag, int tty_input, const char *cmd)
+{
+    long env_bytes = 0;
+    maybe_make_export_env ();
+    for (char **e = export_env; e && *e; e++)
+        env_bytes += (long) strlen (*e) + 1;
+    long arg_max = sysconf (_SC_ARG_MAX);
+    if (arg_max <= 0) arg_max = 131072;
+    long upper = arg_max - 2048 - env_bytes;
+    long usable = upper - env_bytes;
+    long buffer = s_flag > 0 ? s_flag : 131072;
+    if (s_flag > upper)
+        builtin_error ("value %ld for -s option should be <= %ld", s_flag, upper);
+    if (buffer > upper) buffer = upper;
+    fflush (stdout);
+    fprintf (stderr,
+             "Your environment variables take up %ld bytes\n"
+             "POSIX upper limit on argument length (this system): %ld\n"
+             "POSIX smallest allowable upper limit on argument length (all systems): %d\n"
+             "Maximum length of command we could actually use: %ld\n"
+             "Size of command buffer we are actually using: %ld\n"
+             "Maximum parallelism (--max-procs must be no greater): %d\n",
+             env_bytes, upper, 4096, usable, buffer, INT_MAX);
+    if (tty_input) {
+        fputs ("\nExecution of xargs will continue now, and it will try to read its input and run commands; if this is not what you wanted to happen, please type the end-of-file keystroke.\n", stderr);
+        if (!rflag)
+            fprintf (stderr, "Warning: %s will be run at least once.  If you do not want that to happen, then press the interrupt keystroke.\n", cmd);
+    }
+    fflush (stderr);
+}
+
 int
 xargs_builtin (WORD_LIST *list)
 {
-    int nul_sep = 0, rflag = 0, tflag = 0, pflag = 0;
+    int delimiter = -1, rflag = 0, tflag = 0, pflag = 0;
     int max_n = 0, max_l = 0, max_p = 1;
     /* Reading stdin in the shell process leaves the EOF flag set for the next
        invocation, which would then build no command lines and exit 0. */
     clearerr (stdin);
+    bx_eof_seen = 0;
     long s_flag = 0;          /* -s SIZE: 0 = unset (use default cap). */
     char *Iflag = NULL;
+    const char *arg_file = NULL;  /* -a FILE */
+    const char *eof_str = NULL;   /* -E EOF */
+    const char *slot_var = NULL;  /* --process-slot-var NAME */
+    int open_tty = 0;             /* -o */
+    int show_limits = 0;          /* --show-limits */
+    FILE *in = stdin;
 
-    /* Parse flags. */
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) {
-            builtin_usage ();
+    /* Parse flags: GNU getopt_long, stopping at the command ("+"). */
+    int xflag = 0;
+    bos_getopt g;
+    int c;
+    long num;
+    bos_getopt_init (&g, "xargs", "0a:d:E:e::I:i::L:l::n:oP:prs:tx", bx_longopts, list);
+    g.posix = 1;
+#define BX_USAGE_FAIL() do { bos_getopt_free (&g); return EXECUTION_FAILURE; } while (0)
+    while ((c = bos_getopt_next (&g)) != -1) {
+        switch (c) {
+        case BOS_OPT_HELP:
+            bos_getopt_free (&g);
+            builtin_help ();
             return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--version")) {
-            puts ("bashxargs 1.0 (bash-loadable)");
+        case BOS_OPT_VERSION:
+            bos_getopt_free (&g);
+            puts ("xargs (bash-os) 1.0");
             return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "-0")) { nul_sep = 1; list = list->next; continue; }
-        if (!strcmp (w, "-r")) { rflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "-t")) { tflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "-p")) { pflag = 1; tflag = 1; list = list->next; continue; }
-        if (w[1] == 'n' && w[2]) {
-            if (bx_parse_positive_int (w + 2, &max_n) != 0) {
-                builtin_error ("-n needs a positive count");
-                builtin_usage ();
-                return EX_USAGE;
+        case BX_OPT_SHOW_LIMITS:
+            show_limits = 1;
+            break;
+        case '0':
+            delimiter = 0;
+            break;
+        case 'd':
+            delimiter = bx_delimiter (g.optarg);
+            if (delimiter < 0) {
+                builtin_error ("Invalid input delimiter specification %s: the delimiter must be either a single character or an escape sequence starting with \\.", g.optarg);
+                BX_USAGE_FAIL ();
             }
+            break;
+        case 'a':
+            arg_file = g.optarg;
+            break;
+        case 'E':
+            eof_str = *g.optarg ? g.optarg : NULL;
+            break;
+        case 'e':
+            /* -e[EOF] and --eof[=EOF] take an optional attached string only. */
+            eof_str = g.optarg && *g.optarg ? g.optarg : NULL;
+            break;
+        case 'o':
+            open_tty = 1;
+            break;
+        case BX_OPT_SLOT_VAR:
+            slot_var = g.optarg;
+            /* GNU's two diagnostics; it reports an empty NAME only when
+               unsetenv fails before the first command. */
+            if (strchr (slot_var, '=')) {
+                builtin_error ("option --process-slot-var may not be set to a value which includes `='");
+                BX_USAGE_FAIL ();
+            }
+            if (!*slot_var) {
+                builtin_error ("failed to unset environment variable : %s", strerror (EINVAL));
+                BX_USAGE_FAIL ();
+            }
+            break;
+        case 'r': rflag = 1; break;
+        case 't': tflag = 1; break;
+        case 'p': pflag = 1; tflag = 1; break;
+        case 'x': xflag = 1; break;
+        case 'n':
+            if (bx_option_number ('n', g.optarg, 1, INT_MAX, 1, &num) < 0) BX_USAGE_FAIL ();
+            max_n = (int) num;
             if (max_l || (Iflag && max_n != 1)) {
                 builtin_error ("warning: -n overrides previous -L or -I");
                 max_l = 0;
                 Iflag = NULL;
             }
             if (Iflag && max_n == 1) max_n = 0;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-n")) {
-            if (!list->next) { builtin_error ("-n needs MAX"); builtin_usage (); return EX_USAGE; }
-            list = list->next;
-            if (bx_parse_positive_int (list->word->word, &max_n) != 0) {
-                builtin_error ("-n needs a positive count");
-                builtin_usage ();
-                return EX_USAGE;
-            }
-            if (max_l || (Iflag && max_n != 1)) {
-                builtin_error ("warning: -n overrides previous -L or -I");
-                max_l = 0;
-                Iflag = NULL;
-            }
-            if (Iflag && max_n == 1) max_n = 0;
-            list = list->next;
-            continue;
-        }
-        if (w[1] == 'L' && w[2]) {
-            if (bx_parse_positive_int (w + 2, &max_l) != 0) {
-                builtin_error ("-L needs a positive count");
-                builtin_usage ();
-                return EX_USAGE;
-            }
+            break;
+        case 'L':
+        case 'l': {
+            /* -l without a count means one line. */
+            const char *text = (c == 'l' && !g.optarg) ? "1" : g.optarg;
+            if (bx_option_number (c, text, 1, INT_MAX, 1, &num) < 0) BX_USAGE_FAIL ();
+            max_l = (int) num;
             if (max_n || Iflag) {
                 builtin_error ("warning: -L overrides previous -n or -I");
                 max_n = 0;
                 Iflag = NULL;
             }
-            list = list->next;
-            continue;
+            break;
         }
-        if (!strcmp (w, "-L")) {
-            if (!list->next) { builtin_error ("-L needs MAX"); builtin_usage (); return EX_USAGE; }
-            list = list->next;
-            if (bx_parse_positive_int (list->word->word, &max_l) != 0) {
-                builtin_error ("-L needs a positive count");
-                builtin_usage ();
-                return EX_USAGE;
+        case 'P':
+            if (bx_option_number ('P', g.optarg, 0, INT_MAX, 0, &num) < 0) BX_USAGE_FAIL ();
+            /* -P 0 runs as many as possible; the pool needs a bound. */
+            max_p = num == 0 ? 1024 : num > 1024 ? 1024 : (int) num;
+            break;
+        case 's': {
+            char *end = NULL;
+            errno = 0;
+            num = strtol (g.optarg, &end, 10);
+            if (end == g.optarg || *end) {
+                builtin_error ("invalid number \"%s\" for -s option", g.optarg);
+                bos_shim_try_help ("xargs");
+                BX_USAGE_FAIL ();
             }
-            if (max_n || Iflag) {
-                builtin_error ("warning: -L overrides previous -n or -I");
-                max_n = 0;
-                Iflag = NULL;
+            /* GNU warns and raises the size to 1; the size check below
+               then refuses it. */
+            if (num < 1) {
+                builtin_error ("value %s for -s option should be >= 1", g.optarg);
+                num = 1;
             }
-            list = list->next;
-            continue;
+            s_flag = num;
+            break;
         }
-        if (w[1] == 'P' && w[2]) {
-            if (bx_parse_positive_int (w + 2, &max_p) != 0) {
-                builtin_error ("-P needs a positive count");
-                builtin_usage ();
-                return EX_USAGE;
-            }
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-P")) {
-            if (!list->next) { builtin_error ("-P needs MAX"); builtin_usage (); return EX_USAGE; }
-            list = list->next;
-            if (bx_parse_positive_int (list->word->word, &max_p) != 0) {
-                builtin_error ("-P needs a positive count");
-                builtin_usage ();
-                return EX_USAGE;
-            }
-            list = list->next;
-            continue;
-        }
-        if (w[1] == 's' && w[2]) {
-            if (bx_parse_positive_long (w + 2, &s_flag) != 0) {
-                builtin_error ("-s needs a positive byte count");
-                builtin_usage ();
-                return EX_USAGE;
-            }
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-s")) {
-            if (!list->next) { builtin_error ("-s needs SIZE"); builtin_usage (); return EX_USAGE; }
-            list = list->next;
-            if (bx_parse_positive_long (list->word->word, &s_flag) != 0) {
-                builtin_error ("-s needs a positive byte count");
-                builtin_usage ();
-                return EX_USAGE;
-            }
-            list = list->next;
-            continue;
-        }
-        if (w[1] == 'I' && w[2]) {
-            Iflag = (char *) (w + 2);
+        case 'I':
+        case 'i':
+            Iflag = (char *) (g.optarg ? g.optarg : "{}");
             if (max_n || max_l) {
                 builtin_error ("warning: -I overrides previous -n or -L");
                 max_n = max_l = 0;
             }
-            list = list->next;
-            continue;
+            break;
+        default:
+            /* getopt's diagnostic is out; usage errors exit 1 (findutils). */
+            BX_USAGE_FAIL ();
         }
-        if (!strcmp (w, "-I")) {
-            if (!list->next) { builtin_error ("-I needs REPL"); builtin_usage (); return EX_USAGE; }
-            list = list->next;
-            Iflag = list->word->word;
-            if (max_n || max_l) {
-                builtin_error ("warning: -I overrides previous -n or -L");
-                max_n = max_l = 0;
-            }
-            list = list->next;
-            continue;
-        }
-        builtin_error ("unknown flag: %s", w);
-        builtin_usage ();
-        return EX_USAGE;
+    }
+#undef BX_USAGE_FAIL
+    if (eof_str && delimiter >= 0) {
+        /* GNU's message carries its own newline, so a blank line follows. */
+        builtin_error ("warning: the -E option has no effect if -0 or -d is used.\n");
+        eof_str = NULL;
     }
 
-    /* Build template argv. Default if no CMD: /bin/echo. */
-    int tmpl_n = 0;
-    for (WORD_LIST *p = list; p; p = p->next) tmpl_n++;
+    /* Build template argv. Default if no CMD: echo, found on PATH as GNU
+       xargs runs it, so -t traces and diagnostics name "echo". */
+    int tmpl_n = g.noperands;
     char **tmpl;
     int default_echo = 0;
     if (tmpl_n == 0) {
         tmpl = malloc (2 * sizeof *tmpl);
-        if (!tmpl) return EXECUTION_FAILURE;
-        tmpl[0] = (char *) "/bin/echo";
+        if (!tmpl) { bos_getopt_free (&g); return EXECUTION_FAILURE; }
+        tmpl[0] = (char *) "echo";
         tmpl[1] = NULL;
         tmpl_n = 1;
         default_echo = 1;
     } else {
         tmpl = malloc ((size_t) (tmpl_n + 1) * sizeof *tmpl);
-        if (!tmpl) return EXECUTION_FAILURE;
-        int i = 0;
-        for (WORD_LIST *p = list; p; p = p->next) tmpl[i++] = p->word->word;
+        if (!tmpl) { bos_getopt_free (&g); return EXECUTION_FAILURE; }
+        for (int i = 0; i < tmpl_n; i++) tmpl[i] = g.operands[i];
         tmpl[tmpl_n] = NULL;
     }
+    bos_getopt_free (&g);
 
     bx_spawn_state spawn_state = { 0 };
+    /* GNU: with -a the commands keep xargs' own standard input. */
+    spawn_state.stdin_mode = open_tty ? BX_STDIN_TTY
+                           : arg_file ? BX_STDIN_KEEP : BX_STDIN_NULL;
+    spawn_state.slot_name = slot_var;
 #if defined (BX_PRIVATE_SPAWN)
     /* Formatted trace/prompt output and continuing parallel diagnostics
        can invoke application-registered printf conversion callbacks. */
     if (tflag || pflag || max_p > 1) spawn_state.clone_default_scan = -1;
+    /* Per-launch slot environments must not reuse a cached snapshot. */
+    if (slot_var) spawn_state.clone_default_scan = -1;
 #endif
     bx_batch_buffers buffers = { 0 };
     int rc = BX_OK;
@@ -1408,8 +1658,9 @@ xargs_builtin (WORD_LIST *list)
     if (parallel) {
         pool_pids = calloc ((size_t) max_p, sizeof *pool_pids);
         pool_cmds = calloc ((size_t) max_p, sizeof *pool_cmds);
-        if (!pool_pids || !pool_cmds) {
-            free (pool_pids); free (pool_cmds); free (tmpl);
+        if (slot_var) spawn_state.slots = calloc ((size_t) max_p, sizeof *spawn_state.slots);
+        if (!pool_pids || !pool_cmds || (slot_var && !spawn_state.slots)) {
+            free (pool_pids); free (pool_cmds); free (spawn_state.slots); free (tmpl);
             return BX_BAD;
         }
     }
@@ -1426,6 +1677,29 @@ xargs_builtin (WORD_LIST *list)
     add_unwind_protect (bx_spawn_state_cleanup, &spawn_state);
     add_unwind_protect (bx_batch_buffers_cleanup, &buffers);
     add_unwind_protect (bx_mask_interval_cleanup, &spawn_state);
+    add_unwind_protect (bx_close_input, &in);
+    if (arg_file && strcmp (arg_file, "-") != 0) {
+        in = fopen (arg_file, "re");
+        if (!in) {
+            builtin_error ("Cannot open input file '%s': %s", arg_file, strerror (errno));
+            rc = BX_BAD;
+            goto cleanup;
+        }
+    }
+    /* -o: GNU opens /dev/tty for each command; failing to open it here
+       reports the same error before any command runs. */
+    if (open_tty) {
+        int tty = open ("/dev/tty", O_RDONLY | O_CLOEXEC);
+        if (tty < 0) {
+            builtin_error ("'/dev/tty': %s", strerror (errno));
+            rc = BX_BAD;
+            goto cleanup;
+        }
+        close (tty);
+    }
+    if (show_limits)
+        bx_show_limits (s_flag, rflag, !arg_file && isatty (0),
+                        default_echo ? "echo" : tmpl[0]);
     sigemptyset (&block_chld);
     sigaddset (&block_chld, SIGCHLD);
     if (sigprocmask (SIG_BLOCK, &block_chld, NULL) < 0) {
@@ -1441,12 +1715,22 @@ xargs_builtin (WORD_LIST *list)
     size_t line_limit = s_flag > 0 ? (size_t) s_flag : 131072;
     size_t tmpl_bytes = 0;
     for (int i = 0; i < tmpl_n; i++) tmpl_bytes += strlen (tmpl[i]) + 1;
+    if (default_echo) tmpl_bytes = sizeof "echo";
+    /* GNU checks the size before reading: the command alone must fit. */
+    if (s_flag > 0 && (size_t) s_flag < tmpl_bytes) {
+        builtin_error ("cannot fit single argument within argument list size limit");
+        rc = BX_BAD;
+        goto cleanup;
+    }
 
     if (Iflag) {
         /* -I REPL: run CMD once per input, with REPL replaced by the input. */
         char *arg;
         int read_error = 0;
-        while ((arg = bx_read_arg (stdin, nul_sep, 1, &read_error)) != NULL) {
+        bx_input_state input = { 0 };
+        while ((arg = bx_read_arg (in, delimiter, 1, &read_error, &input)) != NULL) {
+            /* -E: with -I a whole input line is compared. */
+            if (eof_str && !strcmp (arg, eof_str)) { free (arg); bx_eof_seen = 1; break; }
             got_any = 1;
             char **argv = malloc ((size_t) (tmpl_n + 1) * sizeof *argv);
             if (!argv) { free (arg); break; }
@@ -1502,7 +1786,8 @@ xargs_builtin (WORD_LIST *list)
             size_t line_bytes = 0;
             for (int i = 0; i < tmpl_n; i++) line_bytes += (argv[i] ? strlen (argv[i]) : 0) + 1;
             if (line_bytes > line_limit) {
-                builtin_error ("argument line too long");
+                /* -I implies -x. */
+                builtin_error ("argument list too long");
                 too_long = 1;
                 for (int i = 0; i < tmpl_n; i++) free (argv[i]);
                 free (argv);
@@ -1518,8 +1803,9 @@ xargs_builtin (WORD_LIST *list)
                         if (pool_fatal) break;
                     }
                     if (!pool_fatal) {
+                        bx_pick_slot (&spawn_state, pool_n);
                         pid_t pid = bx_spawn (argv, tmpl_n, tflag && !pflag, &spawn_state);
-                        if (pid < 0) { r = BX_BAD; rc = bx_fold (rc, r); }
+                        if (pid < 0) { r = pid == -1 ? BX_BAD : (int) -pid; rc = bx_fold (rc, r); }
                         else bx_record_spawn (pid, argv[0], pool_pids, pool_cmds,
                                               &pool_n, &spawn_state);
                     }
@@ -1552,17 +1838,12 @@ xargs_builtin (WORD_LIST *list)
            so when -s is given we subtract the template overhead
            (sum of strlen(tmpl[i])+1) once up front. If the template
            already meets or exceeds SIZE, no input can fit — diagnose
-           and exit EX_USAGE, matching GNU "argument list too long". */
+           and exit 1, matching GNU "argument line too long". */
         long arg_max = sysconf (_SC_ARG_MAX);
         if (arg_max <= 0) arg_max = 131072;
         size_t cap_bytes;
         if (s_flag > 0) {
-            if ((size_t) s_flag <= tmpl_bytes) {
-                builtin_error ("-s %ld: argument list too long (template alone needs %zu bytes)",
-                               s_flag, tmpl_bytes);
-                rc = EX_USAGE;
-                goto cleanup;
-            }
+            /* Equal sizes leave no room: each argument is then too long. */
             cap_bytes = (size_t) s_flag - tmpl_bytes;
         } else {
             cap_bytes = (size_t) arg_max / 2;
@@ -1585,18 +1866,21 @@ xargs_builtin (WORD_LIST *list)
            whether the preceding batch must run, including fatal stops.
            Swapping its storage with each slot reuses argument capacities
            without copying bytes or overwriting the batch being launched. */
-        while ((arg = bx_read_arg_into (stdin, nul_sep, 0, &read_error,
+        while ((arg = bx_read_arg_into (in, delimiter, 0, &read_error,
                                        &buffers.lookahead,
                                        bx_plain_span_allowed (&spawn_state),
                                        &input, &arg_line)) != NULL) {
+            /* -E: GNU compares each unquoted item and stops reading there. */
+            if (eof_str && !strcmp (arg, eof_str)) { bx_eof_seen = 1; break; }
             got_any = 1;
             size_t alen = strlen (arg) + 1;
             int flush = 0;
             if (max_n > 0 && (int) batch_n >= max_n) flush = 1;
             if (max_l > 0 && batch_n > 0 &&
                 arg_line - batch_line >= (size_t) max_l) flush = 1;
-            /* -L implies GNU's -x: do not split a logical batch to fit -s. */
-            if (max_l > 0 && !flush && batch_n > 0 &&
+            /* -L implies GNU's -x; -x keeps an -n batch whole: do not
+               split a batch to fit -s. */
+            if ((max_l > 0 || (xflag && max_n > 0)) && !flush && batch_n > 0 &&
                 batch_bytes + alen > cap_bytes) {
                 if (bx_end_mask_interval (&spawn_state) < 0) {
                     rc = BX_BAD;
@@ -1623,8 +1907,9 @@ xargs_builtin (WORD_LIST *list)
                             if (pool_fatal) break;
                         }
                         if (!pool_fatal) {
+                            bx_pick_slot (&spawn_state, pool_n);
                             pid_t pid = bx_spawn (argv, total, tflag && !pflag, &spawn_state);
-                            if (pid < 0) { r = BX_BAD; rc = bx_fold (rc, r); }
+                            if (pid < 0) { r = pid == -1 ? BX_BAD : (int) -pid; rc = bx_fold (rc, r); }
                             else bx_record_spawn (pid, argv[0], pool_pids, pool_cmds,
                                               &pool_n, &spawn_state);
                         }
@@ -1690,8 +1975,9 @@ xargs_builtin (WORD_LIST *list)
                         if (pool_fatal) break;
                     }
                     if (!pool_fatal) {
+                        bx_pick_slot (&spawn_state, pool_n);
                         pid_t pid = bx_spawn (argv, total, tflag && !pflag, &spawn_state);
-                        if (pid < 0) { r = BX_BAD; rc = bx_fold (rc, r); }
+                        if (pid < 0) { r = pid == -1 ? BX_BAD : (int) -pid; rc = bx_fold (rc, r); }
                         else bx_record_spawn (pid, argv[0], pool_pids, pool_cmds,
                                               &pool_n, &spawn_state);
                     }
@@ -1746,6 +2032,8 @@ cleanup:
     if (parallel) {
         free (pool_pids);
         free (pool_cmds);
+        free (spawn_state.slots);
+        spawn_state.slots = NULL;
     }
 
     /* GNU exits 1 at once; here the commands already started were waited for. */
@@ -1761,19 +2049,33 @@ char *xargs_doc[] = {
     "Run an enabled builtin or external command for each argument batch.",
     "Build and run command lines from stdin.",
     "",
-    "    bashxargs [-0rtp] [-n MAX] [-L MAX] [-P MAX] [-s SIZE]",
-    "              [-I REPL] [CMD [ARG...]]",
-    "    bashxargs --help | --version",
+    "    xargs [-0rtpox] [-a FILE] [-E EOF] [-d DELIM] [-n MAX] [-L MAX]",
+    "              [-P MAX] [-s SIZE] [-I REPL] [--process-slot-var=NAME]",
+    "              [--show-limits] [CMD [ARG...]]",
+    "    xargs --help | --version",
     "",
+    "    -d DELIM, --delimiter=DELIM  split literal items at the given byte",
     "    -0        NUL-separated input (pair with `find -print0`)",
     "    -r        no-run-if-empty",
     "    -t        echo command before run",
     "    -p        prompt before run (yes/no)",
     "    -n MAX    max args per invocation",
     "    -L MAX    max nonblank logical input lines per invocation",
-    "    -P MAX    run up to MAX invocations in parallel",
+    "              (-l[MAX] is the old form; MAX defaults to 1)",
+    "    -P MAX    run up to MAX invocations in parallel (0: up to 1024)",
     "    -s SIZE   max command-line bytes per invocation (POSIX/GNU)",
     "    -I REPL   substitute REPL with input arg; run once per input",
+    "              (-i[REPL], --replace[=REPL] is the old form; REPL: {})",
+    "    -x        exit if an -n batch does not fit in the -s size",
+    "    -a FILE, --arg-file=FILE  read items from FILE, not standard input;",
+    "              the commands keep the standard input (else /dev/null)",
+    "    -E EOF    stop at an input item (with -I, a line) equal to EOF;",
+    "              -e[EOF], --eof[=EOF] is the old form (no EOF: none)",
+    "    -o, --open-tty  reopen /dev/tty as each command's standard input",
+    "    --process-slot-var=NAME  set NAME to the command's -P slot number",
+    "    --show-limits  report the command-line length limits on stderr",
+    "",
+    "Usage errors exit 1, as in GNU findutils.",
     (char *)NULL
 };
 
@@ -1782,6 +2084,6 @@ struct builtin bashxargs_struct = {
     xargs_builtin,
     BUILTIN_ENABLED,
     xargs_doc,
-    "bashxargs [-0rtp] [-n MAX] [-L MAX] [-P MAX] [-s SIZE] [-I REPL] [CMD [ARG...]]",
+    "xargs [-0rtpox] [-a FILE] [-E EOF] [-d DELIM] [-n MAX] [-L MAX] [-P MAX] [-s SIZE] [-I REPL] [--process-slot-var=NAME] [--show-limits] [CMD [ARG...]]",
     0
 };

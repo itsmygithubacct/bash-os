@@ -64,6 +64,7 @@
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 
 #include <zlib.h>
 #include <lzma.h>
@@ -75,6 +76,10 @@
 #define BZ_BUFSZ 65536
 
 enum bz_format { BZ_GZIP = 0, BZ_XZ, BZ_LZMA, BZ_ZSTD, BZ_ZLIB, BZ_DEFLATE, BZ_BZIP2 };
+
+/* A codec's result when trailing garbage followed a complete gzip member
+   or bzip2 stream (decoding itself succeeded). */
+#define BZ_GARBAGE 2
 
 /* ---- gzip / zlib / deflate (libz) ----------------------------------- */
 static int
@@ -188,22 +193,68 @@ bz_codec_zlib (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
           if (!encode && fmt == BZ_GZIP)
             {
               inflateReset (&s);
-              if (s.avail_in > 0)
-                continue;             /* next member already buffered */
-              /* Exact buffer boundary — try to read the next member. */
-              do
-                n = read (in_fd, inbuf, sizeof inbuf);
-              while (n < 0 && errno == EINTR);
-              if (n < 0)
+              /* What follows a member, by gzip's rules: EOF, another
+                 member (magic 1f 8b), zero padding (ignored silently),
+                 or trailing garbage (ignored with a warning). One stray
+                 byte before EOF is an unexpected end of file. */
+              while (s.avail_in < 2)
                 {
-                  builtin_error ("read: %s", strerror (errno));
+                  if (s.avail_in)
+                    memmove (inbuf, s.next_in, s.avail_in);
+                  s.next_in = inbuf;
+                  do
+                    n = read (in_fd, inbuf + s.avail_in, sizeof inbuf - s.avail_in);
+                  while (n < 0 && errno == EINTR);
+                  if (n < 0)
+                    {
+                      builtin_error ("read: %s", strerror (errno));
+                      inflateEnd (&s);
+                      return 1;
+                    }
+                  if (n == 0)
+                    break;
+                  s.avail_in += (uInt) n;
+                }
+              if (s.avail_in == 0)
+                break;                /* EOF — all members processed */
+              if (s.next_in[0] == 0)
+                {
+                  /* Zero padding (tape blocks) is ignored when nothing
+                     else follows it. */
+                  for (;;)
+                    {
+                      while (s.avail_in && s.next_in[0] == 0)
+                        { s.next_in++; s.avail_in--; }
+                      if (s.avail_in)
+                        break;
+                      do
+                        n = read (in_fd, inbuf, sizeof inbuf);
+                      while (n < 0 && errno == EINTR);
+                      if (n <= 0)
+                        break;
+                      s.next_in = inbuf;
+                      s.avail_in = (uInt) n;
+                    }
+                  inflateEnd (&s);
+                  if (n < 0)
+                    {
+                      builtin_error ("read: %s", strerror (errno));
+                      return 1;
+                    }
+                  return s.avail_in ? BZ_GARBAGE : 0;
+                }
+              if (s.avail_in < 2)
+                {
+                  builtin_error ("unexpected end of file");
                   inflateEnd (&s);
                   return 1;
                 }
-              if (n == 0)
-                break;                /* EOF — all members processed */
-              s.next_in = inbuf;
-              s.avail_in = (uInt) n;
+              if (s.next_in[0] != 0x1f || s.next_in[1] != 0x8b)
+                {
+                  inflateEnd (&s);
+                  return BZ_GARBAGE;
+                }
+              n = 1;                  /* more input may follow */
               continue;
             }
           /* Non-gzip or encode: single member is terminal. */
@@ -218,6 +269,22 @@ bz_codec_zlib (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
 }
 
 /* ---- xz / lzma (liblzma) -------------------------------------------- */
+/* -C CHECK (xz --check) and -s (xz --single-stream); set per call. */
+static lzma_check bz_xz_check = LZMA_CHECK_CRC64;
+static int bz_xz_single = 0;
+static int bz_xz_raw = 0;
+static uint64_t bz_xz_block = 0;               /* -B BYTES: xz --block-size */
+static const char *bz_xz_filters = NULL;       /* -F CHAIN: xz --filters */
+/* -L SIZES: xz --block-list, in bytes; the last one repeats, and a last 0
+   leaves the rest as one block. */
+#define BZ_XZ_BLIST_MAX 64
+static uint64_t bz_xz_blist[BZ_XZ_BLIST_MAX];
+static int bz_xz_nblist = 0;
+static const char *bz_xz_chains[10];
+static unsigned bz_xz_chain_ids[BZ_XZ_BLIST_MAX];
+static lzma_action bz_xz_flush_action = LZMA_FULL_BARRIER;
+static uint64_t bz_xz_memlimit = UINT64_MAX;  /* -m BYTES: memory limit for this operation */
+
 static int
 bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
 {
@@ -229,6 +296,12 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
   if (level < 0) level = LZMA_PRESET_DEFAULT;
   if (level > 9) level = 9;
 
+  unsigned first_id = bz_xz_nblist ? bz_xz_chain_ids[0] : 0;
+  const char *first_chain = first_id ? bz_xz_chains[first_id] : bz_xz_filters;
+  for (int i = 0; i < bz_xz_nblist; i++)
+    if (bz_xz_chain_ids[i] && !bz_xz_chains[bz_xz_chain_ids[i]])
+      { builtin_error ("undefined filter chain %u", bz_xz_chain_ids[i]); return 1; }
+
   if (fmt == BZ_LZMA)
     {
       if (encode)
@@ -239,30 +312,160 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
               builtin_error ("lzma preset: %d", level);
               return 1;
             }
-          ret = lzma_alone_encoder (&s, &opt_lzma);
+          lzma_filter chain[] = { { LZMA_FILTER_LZMA1, &opt_lzma }, { LZMA_VLI_UNKNOWN, NULL } };
+          lzma_filter custom[LZMA_FILTERS_MAX + 1];
+          lzma_filter *selected = chain;
+          if (bz_xz_filters)
+            {
+              int pos;
+              const char *err = lzma_str_to_filters (bz_xz_filters, &pos, custom, LZMA_STR_ALL_FILTERS, NULL);
+              if (err) { builtin_error ("--filters: %s", err); return 1; }
+              selected = custom;
+            }
+          if (selected[0].id != LZMA_FILTER_LZMA1 || selected[1].id != LZMA_VLI_UNKNOWN)
+            ret = LZMA_OPTIONS_ERROR;
+          else ret = lzma_raw_encoder_memusage (selected) > bz_xz_memlimit ? LZMA_MEMLIMIT_ERROR
+                     : lzma_alone_encoder (&s, selected[0].options);
+          if (selected == custom) lzma_filters_free (custom, NULL);
         }
       else
-        ret = lzma_alone_decoder (&s, UINT64_MAX);
+        ret = lzma_alone_decoder (&s, bz_xz_memlimit);
     }
+  else if ((encode && (bz_xz_filters || bz_xz_block || bz_xz_nblist)) ||
+           (bz_xz_raw && bz_xz_filters))
+    {
+      /* A filter chain and/or a block size (xz --filters, --block-size):
+         the stream encoder that splits blocks and records the chain. */
+      lzma_filter chain[LZMA_FILTERS_MAX + 1];
+      lzma_options_lzma opt_preset;
+      int have_chain = 0;
+      if (first_chain)
+        {
+          int pos = 0;
+          /* A raw stream may hold lzma1, which the .xz format cannot. */
+          const char *err = lzma_str_to_filters (first_chain, &pos, chain,
+                                                 bz_xz_raw ? LZMA_STR_ALL_FILTERS : 0,
+                                                 NULL);
+          if (err)
+            {
+              builtin_error ("--filters: %s", err);
+              return 1;
+            }
+          have_chain = 1;
+        }
+      else
+        {
+          if (lzma_lzma_preset (&opt_preset, (uint32_t) level))
+            {
+              builtin_error ("lzma preset: %d", level);
+              return 1;
+            }
+          chain[0] = (lzma_filter) { .id = LZMA_FILTER_LZMA2, .options = &opt_preset };
+          chain[1] = (lzma_filter) { .id = LZMA_VLI_UNKNOWN, .options = NULL };
+        }
+      if (encode && lzma_raw_encoder_memusage (chain) > bz_xz_memlimit)
+        ret = LZMA_MEMLIMIT_ERROR;
+      else if (bz_xz_raw)
+        ret = encode ? lzma_raw_encoder (&s, chain) : lzma_raw_decoder (&s, chain);
+      else
+        {
+          /* The block size bounds the encoder's buffers. With only a
+             --block-list it is the largest listed size, or what is left
+             of a regular file when the list ends in 0 (the rest as one
+             block); xz writes each block's sizes into its header. */
+          uint64_t bsz = bz_xz_block;
+          if (!bsz)
+            {
+              for (int i = 0; i < bz_xz_nblist; i++)
+                if (bz_xz_blist[i] > bsz) bsz = bz_xz_blist[i];
+              if (bz_xz_nblist && bz_xz_blist[bz_xz_nblist - 1] == 0)
+                {
+                  struct stat st;
+                  off_t at = lseek (in_fd, 0, SEEK_CUR);
+                  if (fstat (in_fd, &st) == 0 && S_ISREG (st.st_mode) && at >= 0)
+                    {
+                      uint64_t rest = (uint64_t) (st.st_size - at);
+                      /* xz's own default for that block, which sizes
+                         its header, unless the rest is larger. */
+                      uint64_t dflt = lzma_mt_block_size (chain);
+                      if (dflt != UINT64_MAX && dflt > bsz) bsz = dflt;
+                      if (rest > bsz) bsz = rest;
+                    }
+                  else
+                    bsz = 0;     /* unknown length: see below */
+                }
+              if (bsz == 0) bsz = 1;
+            }
+          bz_xz_flush_action = LZMA_FULL_BARRIER;
+          if (!bz_xz_block && bz_xz_nblist && bz_xz_blist[bz_xz_nblist - 1] == 0 && bsz == 1)
+            {
+              /* A pipe whose rest is one block: the single-threaded
+                 encoder, which needs no bound (LZMA_FULL_FLUSH). */
+              bz_xz_flush_action = LZMA_FULL_FLUSH;
+              ret = lzma_stream_encoder (&s, chain, bz_xz_check);
+              goto xz_init_done;
+            }
+          lzma_mt mt;
+          memset (&mt, 0, sizeof mt);
+          mt.threads = 1;
+          mt.block_size = bsz;
+          mt.filters = chain;
+          mt.check = bz_xz_check;
+          ret = lzma_stream_encoder_mt_memusage (&mt) > bz_xz_memlimit ? LZMA_MEMLIMIT_ERROR
+                : lzma_stream_encoder_mt (&s, &mt);
+        }
+    xz_init_done:
+      if (have_chain)
+        lzma_filters_free (chain, NULL);
+    }
+  else if (bz_xz_raw)
+    {
+      lzma_options_lzma opt_raw;
+      if (lzma_lzma_preset (&opt_raw, (uint32_t) level))
+        {
+          builtin_error ("lzma preset: %d", level);
+          return 1;
+        }
+      lzma_filter filters[2] = {
+        { .id = LZMA_FILTER_LZMA2, .options = &opt_raw },
+        { .id = LZMA_VLI_UNKNOWN, .options = NULL },
+      };
+      if (encode && lzma_raw_encoder_memusage (filters) > bz_xz_memlimit)
+        ret = LZMA_MEMLIMIT_ERROR;
+      else ret = encode ? lzma_raw_encoder (&s, filters) : lzma_raw_decoder (&s, filters);
+    }
+  else if (encode && lzma_easy_encoder_memusage ((uint32_t) level) > bz_xz_memlimit)
+    ret = LZMA_MEMLIMIT_ERROR;
   else
     ret = encode
-          ? lzma_easy_encoder (&s, (uint32_t) level, LZMA_CHECK_CRC64)
-          : lzma_auto_decoder (&s, UINT64_MAX, LZMA_CONCATENATED);
+          ? lzma_easy_encoder (&s, (uint32_t) level, bz_xz_check)
+          : lzma_auto_decoder (&s, bz_xz_memlimit, bz_xz_single ? 0 : LZMA_CONCATENATED);
   if (ret != LZMA_OK)
     {
-      builtin_error ("lzma init: code=%d", (int) ret);
+      if (ret == LZMA_MEMLIMIT_ERROR && encode) builtin_error ("Memory usage limit reached");
+      else builtin_error ("lzma init: code=%d", (int) ret);
       return 1;
     }
 
   lzma_action action = LZMA_RUN;
   s.next_in = NULL; s.avail_in = 0;
   s.next_out = outbuf; s.avail_out = sizeof outbuf;
+  /* --block-list: the input offset where the current block ends. */
+  int bl_on = encode && bz_xz_nblist && fmt == BZ_XZ && !bz_xz_raw;
+  int bl_i = 0;
+  uint64_t bl_fed = 0, bl_end = bl_on ? bz_xz_blist[0] : 0;
+  if (bl_on && bl_end == 0) bl_on = 0;
 
   for (;;)
     {
-      if (s.avail_in == 0 && action != LZMA_FINISH)
+      if (bl_on && action == LZMA_RUN && s.avail_in == 0 && bl_fed == bl_end)
+        action = bz_xz_flush_action;
+      if (s.avail_in == 0 && action == LZMA_RUN)
         {
-          n = read (in_fd, inbuf, sizeof inbuf);
+          size_t want = sizeof inbuf;
+          if (bl_on && bl_end - bl_fed < want) want = (size_t) (bl_end - bl_fed);
+          n = read (in_fd, inbuf, want);
+          if (n > 0) bl_fed += (uint64_t) n;
           if (n < 0)
             {
               if (errno == EINTR) continue;
@@ -277,7 +480,9 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
 
       ret = lzma_code (&s, action);
 
-      if (s.avail_out == 0 || ret == LZMA_STREAM_END)
+      /* On an error too: what was decoded before a cut or damaged spot
+         still reaches the reader, as xz's does (a5-060). */
+      if (s.avail_out == 0 || ret != LZMA_OK)
         {
           size_t produced = sizeof outbuf - s.avail_out;
           unsigned char *p = outbuf;
@@ -300,7 +505,50 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
           s.avail_out = sizeof outbuf;
         }
 
-      if (ret == LZMA_STREAM_END) break;
+      if (ret == LZMA_STREAM_END && (action == LZMA_FULL_BARRIER || action == LZMA_FULL_FLUSH))
+        {
+          /* That block is done: on to the next size in the list. */
+          action = LZMA_RUN;
+          unsigned previous = bz_xz_chain_ids[bl_i];
+          if (bl_i + 1 < bz_xz_nblist) bl_i++;
+          unsigned id = bz_xz_chain_ids[bl_i];
+          if (id != previous)
+            {
+              char preset[32];
+              snprintf (preset, sizeof preset, "lzma2:preset=%d", level);
+              const char *spec = id ? bz_xz_chains[id] : bz_xz_filters ? bz_xz_filters : preset;
+              lzma_filter chain[LZMA_FILTERS_MAX + 1];
+              int pos;
+              const char *err = lzma_str_to_filters (spec, &pos, chain, 0, NULL);
+              if (err) { builtin_error ("--filters: %s", err); lzma_end (&s); return 1; }
+              ret = lzma_raw_encoder_memusage (chain) > bz_xz_memlimit ? LZMA_MEMLIMIT_ERROR
+                    : lzma_filters_update (&s, chain);
+              lzma_filters_free (chain, NULL);
+              if (ret != LZMA_OK)
+                { builtin_error ("cannot switch filter chain: %d", (int) ret); lzma_end (&s); return 1; }
+            }
+          if (bz_xz_blist[bl_i] == 0) bl_on = 0;
+          else bl_end += bz_xz_blist[bl_i];
+          continue;
+        }
+      if (ret == LZMA_STREAM_END)
+        {
+          if (!encode && fmt == BZ_LZMA && !bz_xz_single)
+            {
+              if (!s.avail_in && action != LZMA_FINISH)
+                {
+                  do n = read (in_fd, inbuf, 1); while (n < 0 && errno == EINTR);
+                }
+              else n = s.avail_in;
+              if (n != 0)
+                {
+                  builtin_error ("lzma: %s", n < 0 ? strerror (errno) : "trailing data");
+                  lzma_end (&s);
+                  return 1;
+                }
+            }
+          break;
+        }
       if (ret != LZMA_OK)
         {
           builtin_error ("lzma: code=%d", (int) ret);
@@ -424,15 +672,59 @@ bz_codec_zstd (int in_fd, int out_fd, int encode, int level)
 }
 
 /* ---- bzip2 (libbz2) ------------------------------------------------- */
+/* Decoding follows bzip2 1.0.8: concatenated streams (pbzip2/lbzip2 output,
+   or `bzip2 >> file`) decode one after another.  Bytes after a complete
+   stream that do not start another one ("BZh" plus a block-size digit) are
+   trailing garbage: bzip2 ignores them with a warning.  Returns 0, 1 after a
+   diagnostic, or BZ_GARBAGE when garbage followed a complete stream. */
 static int
-bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level)
+bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level, int force_copy, int verbose)
 {
   bz_stream s;
   unsigned char inbuf[BZ_BUFSZ], outbuf[BZ_BUFSZ];
   int ret;
   ssize_t n = 0;
+  int streams = 0;   /* complete streams decoded so far */
+  int started = 0;   /* the current stream has consumed input */
 
   memset (&s, 0, sizeof s);   /* bzalloc/bzfree/opaque NULL → libc malloc */
+
+  if (!encode && force_copy)
+    {
+      /* Keep the probed bytes also when stdin is a pipe. A partial BZh
+         signature goes to the decoder so truncation stays an error. */
+      size_t used = 0;
+      while (used < 4)
+        {
+          n = read (in_fd, inbuf + used, 4 - used);
+          if (n < 0 && errno == EINTR) continue;
+          if (n < 0) { builtin_error ("read: %s", strerror (errno)); return 1; }
+          if (!n) break;
+          used += n;
+        }
+      if (memcmp (inbuf, "BZh", used < 3 ? used : 3) ||
+          (used == 4 && (inbuf[3] < '1' || inbuf[3] > '9')))
+        {
+          for (;;)
+            {
+              size_t pos = 0;
+              while (pos < used)
+                {
+                  ssize_t w = write (out_fd, inbuf + pos, used - pos);
+                  if (w < 0 && errno == EINTR) continue;
+                  if (w <= 0) { builtin_error ("write failed"); return 1; }
+                  pos += w;
+                }
+              do { n = read (in_fd, inbuf, sizeof inbuf); } while (n < 0 && errno == EINTR);
+              if (n < 0) { builtin_error ("read: %s", strerror (errno)); return 1; }
+              if (!n) return 0;
+              used = (size_t)n;
+            }
+        }
+      s.next_in = (char *)inbuf;
+      s.avail_in = (unsigned int)used;
+      n = used;
+    }
 
   if (encode)
     {
@@ -463,14 +755,23 @@ bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level)
             }
           s.next_in = (char *) inbuf;
           s.avail_in = (unsigned int) n;
+          /* EOF between streams: every stream was complete. */
+          if (!encode && n == 0 && streams > 0 && !started)
+            {
+              BZ2_bzDecompressEnd (&s);
+              return 0;
+            }
         }
       int action = (n == 0) ? BZ_FINISH : BZ_RUN;   /* encode side only */
 
       do
         {
+          unsigned int before = s.avail_in;
           s.next_out = (char *) outbuf;
           s.avail_out = sizeof outbuf;
           ret = encode ? BZ2_bzCompress (&s, action) : BZ2_bzDecompress (&s);
+          if (!encode && s.avail_in != before)
+            started = 1;
 
           if (encode)
             {
@@ -483,9 +784,19 @@ bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level)
             }
           else
             {
+              if (ret == BZ_DATA_ERROR_MAGIC && streams > 0)
+                {
+                  /* Not another stream: bzip2's "trailing garbage after
+                     EOF ignored", which is not an error. */
+                  BZ2_bzDecompressEnd (&s);
+                  return BZ_GARBAGE;
+                }
               if (ret != BZ_OK && ret != BZ_STREAM_END)
                 {
-                  builtin_error ("bzip2 decompress: error %d", ret);
+                  builtin_error ("bzip2 decompress: %s",
+                                 ret == BZ_DATA_ERROR_MAGIC ? "not a bzip2 file (bad magic number)"
+                                 : ret == BZ_DATA_ERROR ? "data integrity error (CRC or stream corrupt)"
+                                 : ret == BZ_MEM_ERROR ? "out of memory" : "decompression failed");
                   BZ2_bzDecompressEnd (&s);
                   return 1;
                 }
@@ -515,14 +826,611 @@ bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level)
       while (s.avail_out == 0 && ret != BZ_STREAM_END);
 
       if (ret == BZ_STREAM_END)
-        break;             /* single bzip2 stream is terminal */
+        {
+          if (encode)
+            break;             /* the one encoded stream is complete */
+          /* Another stream may follow: keep the unread bytes and restart
+             the decoder on them (BZ2_bzDecompressEnd leaves next_in). */
+          char *next = s.next_in;
+          unsigned int left = s.avail_in;
+          streams++;
+          started = 0;
+          BZ2_bzDecompressEnd (&s);
+          memset (&s, 0, sizeof s);
+          ret = BZ2_bzDecompressInit (&s, 0, 0);
+          if (ret != BZ_OK)
+            { builtin_error ("bzip2 decompressInit: error %d", ret); return 1; }
+          s.next_in = next;
+          s.avail_in = left;
+          if (n == 0 && left == 0)
+            { BZ2_bzDecompressEnd (&s); return 0; }
+          continue;
+        }
       if (n == 0)
         break;
     }
 
+  if (encode && verbose && ret == BZ_STREAM_END)
+    {
+      uint64_t bytes = ((uint64_t)s.total_in_hi32 << 32) | s.total_in_lo32;
+      uint64_t compressed = ((uint64_t)s.total_out_hi32 << 32) | s.total_out_lo32;
+      if (!bytes) fputs ("no data compressed.\n", stderr);
+      else fprintf (stderr, "%.3f:1, %.3f bits/byte, %.2f%% saved, %llu in, %llu out.\n",
+                    (double)bytes / compressed, 8.0 * compressed / bytes,
+                    100.0 * (1.0 - (double)compressed / bytes),
+                    (unsigned long long)bytes, (unsigned long long)compressed);
+    }
   (encode ? BZ2_bzCompressEnd : BZ2_bzDecompressEnd) (&s);
-  if (ret != BZ_STREAM_END) { builtin_error ("bzip2: truncated stream"); return 1; }
+  if (ret != BZ_STREAM_END) { builtin_error ("bzip2: truncated stream (compressed file ends unexpectedly)"); return 1; }
   return 0;
+}
+
+/* ---- xz --list (-l -f xz) ------------------------------------------- */
+/* Layout and wording follow xz 5.8's --list as documented in xz(1) (List
+   mode, Robot mode) and as its output reads: a table by default, a per-file
+   report with -v (streams and blocks tables) and -v -v (block headers,
+   check values, filter chains, memory needed), and xz's tab-separated
+   robot lines with -M. Numbers use the locale's digit grouping, as xz's
+   human-readable output does; robot output never groups. */
+
+/* Encoded XZ Utils versions, as robot mode prints them (stable = 2). */
+#define BZ_XZ_VER_500 50000002u
+#define BZ_XZ_VER_540 50040002u
+#define BZ_XZ_VER_560 50060002u
+
+struct bz_xz_totals
+{
+  uint64_t files, streams, blocks, compressed, uncompressed, padding, memusage;
+  uint32_t checks, min_version;
+  int all_sizes;
+};
+
+/* One block's header facts, for -v -v. */
+struct bz_xz_block
+{
+  uint32_t header_size;
+  char flags[3];
+  uint64_t compressed;          /* compressed data, without header/check */
+  uint64_t memusage;
+  char *filters;
+  char check[2 * LZMA_CHECK_SIZE_MAX + 1];
+};
+
+static const char *
+bz_xz_group (uint64_t v, char *buf, size_t n)
+{
+  snprintf (buf, n, "%'llu", (unsigned long long) v);
+  return buf;
+}
+
+/* The table's size column: bytes below 10000, else one decimal of the
+   largest binary unit that keeps the value under 10000. */
+static const char *
+bz_xz_nicestr (uint64_t v, char *buf, size_t n)
+{
+  static const char units[][4] = { "B", "KiB", "MiB", "GiB", "TiB" };
+  if (v < 10000)
+    {
+      char g[32];
+      snprintf (buf, n, "%s B", bz_xz_group (v, g, sizeof g));
+    }
+  else
+    {
+      double d = (double) v;
+      int unit = 0;
+      do { d /= 1024.0; unit++; } while (d > 9999.9 && unit < 4);
+      snprintf (buf, n, "%.1f %s", d, units[unit]);
+    }
+  return buf;
+}
+
+/* -v's size lines: the table form, plus the exact byte count when the
+   table form is rounded ("21.7 KiB (22,256 B)"). */
+static const char *
+bz_xz_verbose_size (uint64_t v, char *buf, size_t n)
+{
+  char nice[48], g[32];
+  bz_xz_nicestr (v, nice, sizeof nice);
+  if (v < 10000)
+    snprintf (buf, n, "%s", nice);
+  else
+    snprintf (buf, n, "%s (%s B)", nice, bz_xz_group (v, g, sizeof g));
+  return buf;
+}
+
+static const char *
+bz_xz_ratio (uint64_t comp, uint64_t uncomp, char *buf, size_t n)
+{
+  double r = uncomp ? (double) comp / (double) uncomp : 0.0;
+  if (!uncomp || r > 9.999) return "---";
+  snprintf (buf, n, "%.3f", r);
+  return buf;
+}
+
+static const char *
+bz_xz_check_name (int id, char *buf, size_t n)
+{
+  static const char *names[16] = { "None", "CRC32", NULL, NULL, "CRC64", NULL, NULL, NULL,
+                                   NULL, NULL, "SHA-256", NULL, NULL, NULL, NULL, NULL };
+  if (id >= 0 && id < 16 && names[id]) snprintf (buf, n, "%s", names[id]);
+  else snprintf (buf, n, "Unknown-%d", id);
+  return buf;
+}
+
+/* The checks in MASK by id, joined with SEP; "None" for an empty mask (as
+   robot totals print when no file was listed). */
+static const char *
+bz_xz_checks (uint32_t mask, const char *sep, char *buf, size_t n)
+{
+  size_t used = 0;
+  buf[0] = '\0';
+  if (!mask)
+    mask = 1u << LZMA_CHECK_NONE;
+  for (int i = 0; i < 16; i++)
+    {
+      if (!(mask & (1u << i))) continue;
+      char one[16];
+      bz_xz_check_name (i, one, sizeof one);
+      used += (size_t) snprintf (buf + used, used < n ? n - used : 0, "%s%s", used ? sep : "", one);
+    }
+  return buf;
+}
+
+static void
+bz_xz_version_str (uint32_t v, char *buf, size_t n)
+{
+  snprintf (buf, n, "%u.%u.%u", v / 10000000u, v / 10000u % 1000u, v / 10u % 1000u);
+}
+
+/* Memory sizes in -v -v human output: whole MiB, rounded up. */
+static const char *
+bz_xz_mib (uint64_t v, char *buf, size_t n)
+{
+  char g[32];
+  snprintf (buf, n, "%s MiB", bz_xz_group ((v + 1048575) / 1048576, g, sizeof g));
+  return buf;
+}
+
+static void
+bz_xz_row (uint64_t streams, uint64_t blocks, uint64_t comp, uint64_t uncomp,
+           uint32_t checks, const char *name)
+{
+  char a[32], b[32], c[48], d[48], e[32], f[96];
+  bz_xz_group (streams, a, sizeof a);
+  bz_xz_group (blocks, b, sizeof b);
+  printf ("%5s %7s  %11s  %11s  %5s  %-7s %s\n", a, b,
+          bz_xz_nicestr (comp, c, sizeof c), bz_xz_nicestr (uncomp, d, sizeof d),
+          bz_xz_ratio (comp, uncomp, e, sizeof e), bz_xz_checks (checks, ",", f, sizeof f), name);
+}
+
+/* Read a block's header and check value (-v -v). Returns 0, or -1 when the
+   header cannot be read or decoded. */
+static int
+bz_xz_block_info (int fd, const lzma_index_iter *it, struct bz_xz_block *bi)
+{
+  uint8_t hdr[LZMA_BLOCK_HEADER_SIZE_MAX];
+  lzma_filter filters[LZMA_FILTERS_MAX + 1];
+  lzma_block block;
+  lzma_check check = it->stream.flags->check;
+  uint32_t csize = lzma_check_size (check);
+  off_t at = (off_t) it->block.compressed_file_offset;
+
+  memset (bi, 0, sizeof *bi);
+  if (pread (fd, hdr, 1, at) != 1 || hdr[0] == 0)
+    return -1;
+  memset (&block, 0, sizeof block);
+  block.version = 1;
+  block.check = check;
+  block.header_size = lzma_block_header_size_decode (hdr[0]);
+  block.filters = filters;
+  if (pread (fd, hdr, block.header_size, at) != (ssize_t) block.header_size
+      || lzma_block_header_decode (&block, NULL, hdr) != LZMA_OK)
+    return -1;
+  bi->header_size = block.header_size;
+  bi->flags[0] = block.compressed_size != LZMA_VLI_UNKNOWN ? 'c' : '-';
+  bi->flags[1] = block.uncompressed_size != LZMA_VLI_UNKNOWN ? 'u' : '-';
+  bi->flags[2] = '\0';
+  bi->compressed = it->block.unpadded_size - block.header_size - csize;
+  bi->memusage = lzma_raw_decoder_memusage (filters);
+  if (lzma_str_from_filters (&bi->filters, filters, LZMA_STR_DECODER | LZMA_STR_GETOPT_LONG, NULL) != LZMA_OK)
+    bi->filters = NULL;
+  for (int i = 0; filters[i].id != LZMA_VLI_UNKNOWN; i++)
+    free (filters[i].options);
+  if (check == LZMA_CHECK_NONE || csize == 0)
+    snprintf (bi->check, sizeof bi->check, "---");
+  else
+    {
+      uint8_t cv[LZMA_CHECK_SIZE_MAX];
+      if (pread (fd, cv, csize, (off_t) (it->block.compressed_file_offset + it->block.total_size - csize))
+          != (ssize_t) csize)
+        { free (bi->filters); bi->filters = NULL; return -1; }
+      /* xz shows CRC32 and CRC64 as the integers they store little-endian,
+         and other checks (SHA-256) byte by byte. */
+      int rev = check == LZMA_CHECK_CRC32 || check == LZMA_CHECK_CRC64;
+      for (uint32_t i = 0; i < csize; i++)
+        snprintf (bi->check + 2 * i, 3, "%02x", cv[rev ? csize - 1 - i : i]);
+    }
+  return 0;
+}
+
+/* The oldest XZ Utils release that decodes a block's filter chain. */
+static uint32_t
+bz_xz_block_version (const char *filters)
+{
+  if (!filters) return BZ_XZ_VER_500;
+  if (strstr (filters, "--riscv")) return BZ_XZ_VER_560;
+  if (strstr (filters, "--arm64")) return BZ_XZ_VER_540;
+  return BZ_XZ_VER_500;
+}
+
+/* Parse the stream indexes of every concatenated .xz stream, last to first,
+   as xz --list does. Returns the combined index, or NULL after setting *MSG
+   (and *WARN for a file that is skipped rather than failed). */
+static lzma_index *
+bz_xz_read_index (int fd, const char **msg, int *warn)
+{
+  struct stat st;
+  uint8_t buf[LZMA_STREAM_HEADER_SIZE];
+  static const uint8_t magic[6] = { 0xFD, '7', 'z', 'X', 'Z', 0 };
+
+  if (fstat (fd, &st) < 0)
+    { *msg = strerror (errno); return NULL; }
+  if (S_ISDIR (st.st_mode))
+    { *msg = "Is a directory, skipping"; *warn = 1; return NULL; }
+  if (!S_ISREG (st.st_mode))
+    { *msg = "Not a regular file, skipping"; *warn = 1; return NULL; }
+  if (st.st_size < 2 * LZMA_STREAM_HEADER_SIZE)
+    { *msg = "Too small to be a valid .xz file"; return NULL; }
+  if (pread (fd, buf, sizeof buf, 0) != (ssize_t) sizeof buf || memcmp (buf, magic, 6))
+    { *msg = "File format not recognized"; return NULL; }
+  lzma_index *combined = NULL;
+  uint64_t pos = (uint64_t) st.st_size;
+  int bad = 0;
+  while (pos > 0 && !bad)
+    {
+      /* Stream Padding: multiples of four zero bytes after a stream. */
+      uint64_t padding = 0;
+      for (;;)
+        {
+          uint8_t w[4];
+          if (pos < 4 || pread (fd, w, 4, (off_t) (pos - 4)) != 4) { bad = 1; break; }
+          if (w[0] | w[1] | w[2] | w[3]) break;
+          pos -= 4; padding += 4;
+        }
+      lzma_stream_flags footer, header;
+      if (bad || pos < 2 * LZMA_STREAM_HEADER_SIZE
+          || pread (fd, buf, sizeof buf, (off_t) (pos - LZMA_STREAM_HEADER_SIZE)) != (ssize_t) sizeof buf
+          || lzma_stream_footer_decode (&footer, buf) != LZMA_OK
+          || footer.backward_size > pos - 2 * LZMA_STREAM_HEADER_SIZE)
+        { bad = 1; break; }
+      size_t isize = (size_t) footer.backward_size;
+      uint8_t *ibuf = malloc (isize);
+      lzma_index *idx = NULL;
+      uint64_t memlimit = UINT64_MAX;
+      size_t in_pos = 0;
+      if (!ibuf || pread (fd, ibuf, isize, (off_t) (pos - LZMA_STREAM_HEADER_SIZE - isize)) != (ssize_t) isize
+          || lzma_index_buffer_decode (&idx, &memlimit, NULL, ibuf, &in_pos, isize) != LZMA_OK)
+        { free (ibuf); bad = 1; break; }
+      free (ibuf);
+      uint64_t ssize = lzma_index_stream_size (idx);
+      if (ssize > pos
+          || pread (fd, buf, sizeof buf, (off_t) (pos - ssize)) != (ssize_t) sizeof buf
+          || lzma_stream_header_decode (&header, buf) != LZMA_OK
+          || lzma_stream_flags_compare (&header, &footer) != LZMA_OK
+          || lzma_index_stream_flags (idx, &footer) != LZMA_OK
+          || lzma_index_stream_padding (idx, padding) != LZMA_OK
+          || (combined && lzma_index_cat (idx, combined, NULL) != LZMA_OK))
+        { lzma_index_end (idx, NULL); bad = 1; break; }
+      combined = idx;
+      pos -= ssize;
+    }
+  if (bad || !combined)
+    {
+      if (combined) lzma_index_end (combined, NULL);
+      *msg = "Compressed data is corrupt";
+      return NULL;
+    }
+  return combined;
+}
+
+/* List one file. NTH/COUNT number it among the operands (-v headings).
+   Returns 0, 1 for an error or 2 for a skipped file, after a diagnostic. */
+static int
+bz_xz_list_file (const char *path, int nth, int count, int verbose, int robot,
+                 int quiet, int *headings, struct bz_xz_totals *t)
+{
+  const char *msg = NULL;
+  int warn = 0, fd;
+  lzma_index *idx = NULL;
+  struct bz_xz_block *binfo = NULL;
+  lzma_index_iter it;
+  char a[64], b[64], c[64], d[64], e[64], f[96], g[64];
+
+  if (verbose && !robot)
+    {
+      if (nth > 1)
+        putchar ('\n');
+      printf ("%s (%d/%d)\n", strcmp (path, "-") ? path : "(stdin)", nth, count);
+    }
+  if (!strcmp (path, "-"))
+    {
+      fflush (stdout);
+      if (quiet < 2)
+        builtin_error ("--list does not support reading from standard input");
+      return 1;
+    }
+  fd = open (path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    msg = strerror (errno);
+  else
+    idx = bz_xz_read_index (fd, &msg, &warn);
+
+  uint64_t nblocks = idx ? lzma_index_block_count (idx) : 0;
+  uint64_t memusage = 0;
+  uint32_t version = BZ_XZ_VER_500;
+  int all_sizes = 1, checkw = 8;
+  if (idx && verbose >= 2 && nblocks)
+    {
+      binfo = calloc ((size_t) nblocks, sizeof *binfo);
+      if (!binfo)
+        msg = strerror (ENOMEM);
+      else
+        {
+          size_t k = 0;
+          lzma_index_iter_init (&it, idx);
+          while (!lzma_index_iter_next (&it, LZMA_INDEX_ITER_BLOCK) && k < nblocks)
+            {
+              if (bz_xz_block_info (fd, &it, &binfo[k]) < 0)
+                { msg = "Compressed data is corrupt"; break; }
+              if (binfo[k].memusage > memusage) memusage = binfo[k].memusage;
+              if (strcmp (binfo[k].flags, "cu")) all_sizes = 0;
+              uint32_t v = bz_xz_block_version (binfo[k].filters);
+              if (v > version) version = v;
+              k++;
+            }
+        }
+    }
+  if (fd >= 0)
+    close (fd);
+  if (msg)
+    {
+      if (binfo)
+        {
+          for (uint64_t k = 0; k < nblocks; k++) free (binfo[k].filters);
+          free (binfo);
+        }
+      if (idx) lzma_index_end (idx, NULL);
+      fflush (stdout);
+      /* -q silences warnings (skipped files), -q -q errors as well. */
+      if (quiet < (warn ? 1 : 2))
+        builtin_error ("%s: %s", path, msg);
+      return warn ? 2 : 1;
+    }
+
+  uint64_t streams = lzma_index_stream_count (idx);
+  uint64_t comp = lzma_index_file_size (idx), uncomp = lzma_index_uncompressed_size (idx);
+  uint32_t checks = lzma_index_checks (idx);
+  uint64_t padding = 0;
+  lzma_index_iter_init (&it, idx);
+  while (!lzma_index_iter_next (&it, LZMA_INDEX_ITER_STREAM))
+    {
+      int w = 2 * (int) lzma_check_size (it.stream.flags->check);
+      padding += it.stream.padding;
+      if (w > checkw) checkw = w;
+    }
+
+  if (robot)
+    {
+      printf ("name\t%s\n", path);
+      printf ("file\t%llu\t%llu\t%llu\t%llu\t%s\t%s\t%llu\n",
+              (unsigned long long) streams, (unsigned long long) nblocks,
+              (unsigned long long) comp, (unsigned long long) uncomp,
+              bz_xz_ratio (comp, uncomp, e, sizeof e), bz_xz_checks (checks, ",", f, sizeof f),
+              (unsigned long long) padding);
+      if (verbose)
+        {
+          lzma_index_iter_init (&it, idx);
+          while (!lzma_index_iter_next (&it, LZMA_INDEX_ITER_STREAM))
+            printf ("stream\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%s\t%s\t%llu\n",
+                    (unsigned long long) it.stream.number, (unsigned long long) it.stream.block_count,
+                    (unsigned long long) it.stream.compressed_offset,
+                    (unsigned long long) it.stream.uncompressed_offset,
+                    (unsigned long long) it.stream.compressed_size,
+                    (unsigned long long) it.stream.uncompressed_size,
+                    bz_xz_ratio (it.stream.compressed_size, it.stream.uncompressed_size, e, sizeof e),
+                    bz_xz_check_name (it.stream.flags->check, g, sizeof g),
+                    (unsigned long long) it.stream.padding);
+          size_t k = 0;
+          lzma_index_iter_init (&it, idx);
+          while (!lzma_index_iter_next (&it, LZMA_INDEX_ITER_BLOCK))
+            {
+              printf ("block\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%s\t%s",
+                      (unsigned long long) it.stream.number,
+                      (unsigned long long) it.block.number_in_stream,
+                      (unsigned long long) it.block.number_in_file,
+                      (unsigned long long) it.block.compressed_file_offset,
+                      (unsigned long long) it.block.uncompressed_file_offset,
+                      (unsigned long long) it.block.total_size,
+                      (unsigned long long) it.block.uncompressed_size,
+                      bz_xz_ratio (it.block.total_size, it.block.uncompressed_size, e, sizeof e),
+                      bz_xz_check_name (it.stream.flags->check, g, sizeof g));
+              if (binfo)
+                {
+                  struct bz_xz_block *bi = &binfo[k++];
+                  printf ("\t%s\t%u\t%s\t%llu\t%llu\t%s", bi->check, bi->header_size, bi->flags,
+                          (unsigned long long) bi->compressed, (unsigned long long) bi->memusage,
+                          bi->filters ? bi->filters : "");
+                }
+              putchar ('\n');
+            }
+          if (verbose >= 2)
+            printf ("summary\t%llu\t%s\t%u\n", (unsigned long long) memusage,
+                    all_sizes ? "yes" : "no", version);
+        }
+    }
+  else if (!verbose)
+    {
+      if (!*headings)
+        {
+          puts ("Strms  Blocks   Compressed Uncompressed  Ratio  Check   Filename");
+          *headings = 1;
+        }
+      bz_xz_row (streams, nblocks, comp, uncomp, checks, path);
+    }
+  else
+    {
+      printf ("  %-19s%s\n", "Streams:", bz_xz_group (streams, a, sizeof a));
+      printf ("  %-19s%s\n", "Blocks:", bz_xz_group (nblocks, a, sizeof a));
+      printf ("  %-19s%s\n", "Compressed size:", bz_xz_verbose_size (comp, a, sizeof a));
+      printf ("  %-19s%s\n", "Uncompressed size:", bz_xz_verbose_size (uncomp, a, sizeof a));
+      printf ("  %-19s%s\n", "Ratio:", bz_xz_ratio (comp, uncomp, e, sizeof e));
+      printf ("  %-19s%s\n", "Check:", bz_xz_checks (checks, ", ", f, sizeof f));
+      printf ("  %-19s%s\n", "Stream Padding:", bz_xz_verbose_size (padding, a, sizeof a));
+      puts ("  Streams:");
+      printf ("    %6s %9s %15s %15s %15s %15s  %5s  %-10s %7s\n", "Stream", "Blocks",
+              "CompOffset", "UncompOffset", "CompSize", "UncompSize", "Ratio", "Check", "Padding");
+      lzma_index_iter_init (&it, idx);
+      while (!lzma_index_iter_next (&it, LZMA_INDEX_ITER_STREAM))
+        {
+          char p[64];
+          printf ("    %6s %9s %15s %15s %15s %15s  %5s  %-10s %7s\n",
+                  bz_xz_group (it.stream.number, a, sizeof a),
+                  bz_xz_group (it.stream.block_count, b, sizeof b),
+                  bz_xz_group (it.stream.compressed_offset, c, sizeof c),
+                  bz_xz_group (it.stream.uncompressed_offset, d, sizeof d),
+                  bz_xz_group (it.stream.compressed_size, g, sizeof g),
+                  bz_xz_group (it.stream.uncompressed_size, f, sizeof f),
+                  bz_xz_ratio (it.stream.compressed_size, it.stream.uncompressed_size, e, sizeof e),
+                  bz_xz_check_name (it.stream.flags->check, p, sizeof p),
+                  bz_xz_group (it.stream.padding, p + 32, 32));
+        }
+      if (nblocks)
+        {
+          puts ("  Blocks:");
+          if (binfo)
+            printf ("    %6s %9s %15s %15s %15s %15s  %5s  %-10s %-*s  %6s  %-5s %15s  %10s  %s\n",
+                    "Stream", "Block", "CompOffset", "UncompOffset", "TotalSize", "UncompSize",
+                    "Ratio", "Check", checkw, "CheckVal", "Header", "Flags", "CompSize",
+                    "MemUsage", "Filters");
+          else
+            printf ("    %6s %9s %15s %15s %15s %15s  %5s  %s\n", "Stream", "Block",
+                    "CompOffset", "UncompOffset", "TotalSize", "UncompSize", "Ratio", "Check");
+          size_t k = 0;
+          lzma_index_iter_init (&it, idx);
+          while (!lzma_index_iter_next (&it, LZMA_INDEX_ITER_BLOCK))
+            {
+              char p[32];
+              printf ("    %6s %9s %15s %15s %15s %15s  %5s  ",
+                      bz_xz_group (it.stream.number, a, sizeof a),
+                      bz_xz_group (it.block.number_in_stream, b, sizeof b),
+                      bz_xz_group (it.block.compressed_file_offset, c, sizeof c),
+                      bz_xz_group (it.block.uncompressed_file_offset, d, sizeof d),
+                      bz_xz_group (it.block.total_size, g, sizeof g),
+                      bz_xz_group (it.block.uncompressed_size, f, sizeof f),
+                      bz_xz_ratio (it.block.total_size, it.block.uncompressed_size, e, sizeof e));
+              bz_xz_check_name (it.stream.flags->check, p, sizeof p);
+              if (!binfo)
+                {
+                  printf ("%s\n", p);
+                  continue;
+                }
+              struct bz_xz_block *bi = &binfo[k++];
+              printf ("%-10s %-*s  %6u  %-5s %15s  %10s  %s\n", p, checkw, bi->check,
+                      bi->header_size, bi->flags, bz_xz_group (bi->compressed, a, sizeof a),
+                      bz_xz_mib (bi->memusage, b, sizeof b), bi->filters ? bi->filters : "");
+            }
+        }
+      if (verbose >= 2)
+        {
+          bz_xz_version_str (version, g, sizeof g);
+          printf ("  %-19s%s\n", "Memory needed:", bz_xz_mib (memusage, a, sizeof a));
+          printf ("  %-19s%s\n", "Sizes in headers:", all_sizes ? "Yes" : "No");
+          printf ("  Minimum XZ Utils version: %s\n", g);
+        }
+    }
+
+  t->files++; t->streams += streams; t->blocks += nblocks; t->padding += padding;
+  t->compressed += comp; t->uncompressed += uncomp; t->checks |= checks;
+  if (memusage > t->memusage) t->memusage = memusage;
+  if (version > t->min_version) t->min_version = version;
+  if (!all_sizes) t->all_sizes = 0;
+  if (binfo)
+    {
+      for (uint64_t k = 0; k < nblocks; k++) free (binfo[k].filters);
+      free (binfo);
+    }
+  lzma_index_end (idx, NULL);
+  return 0;
+}
+
+static int
+bz_xz_list (WORD_LIST *list, int verbose, int robot, int quiet)
+{
+  int headings = 0, rc = 0, count = 0, nth = 0;
+  struct bz_xz_totals t = { 0 };
+  char a[64], e[32], f[96], g[32];
+
+  t.all_sizes = 1;
+  t.min_version = BZ_XZ_VER_500;
+  for (WORD_LIST *p = list; p; p = p->next)
+    count++;
+  /* Standard input alone is refused before anything is listed; among other
+     operands it fails in its turn. */
+  if (!list || (count == 1 && !strcmp (list->word->word, "-")))
+    {
+      if (quiet < 2)
+        builtin_error ("--list does not support reading from standard input");
+      rc = 1;
+      list = NULL;
+    }
+  for (; list; list = list->next)
+    {
+      int r = bz_xz_list_file (list->word->word, ++nth, count, verbose, robot, quiet,
+                                &headings, &t);
+      if (r == 1 || (r == 2 && rc == 0))
+        rc = r;
+    }
+  if (robot)
+    {
+      printf ("totals\t%llu\t%llu\t%llu\t%llu\t%s\t%s\t%llu\t%llu",
+              (unsigned long long) t.streams, (unsigned long long) t.blocks,
+              (unsigned long long) t.compressed, (unsigned long long) t.uncompressed,
+              bz_xz_ratio (t.compressed, t.uncompressed, e, sizeof e),
+              bz_xz_checks (t.checks, ",", f, sizeof f), (unsigned long long) t.padding,
+              (unsigned long long) t.files);
+      if (verbose >= 2)
+        printf ("\t%llu\t%s\t%u", (unsigned long long) t.memusage,
+                t.all_sizes ? "yes" : "no", t.min_version);
+      putchar ('\n');
+    }
+  else if (t.files > 1 && !verbose)
+    {
+      char files[48];
+      puts ("-------------------------------------------------------------------------------");
+      snprintf (files, sizeof files, "%s files", bz_xz_group (t.files, g, sizeof g));
+      bz_xz_row (t.streams, t.blocks, t.compressed, t.uncompressed, t.checks, files);
+    }
+  else if (t.files > 1)
+    {
+      printf ("\nTotals:\n");
+      printf ("  %-19s%s\n", "Number of files:", bz_xz_group (t.files, a, sizeof a));
+      printf ("  %-19s%s\n", "Streams:", bz_xz_group (t.streams, a, sizeof a));
+      printf ("  %-19s%s\n", "Blocks:", bz_xz_group (t.blocks, a, sizeof a));
+      printf ("  %-19s%s\n", "Compressed size:", bz_xz_verbose_size (t.compressed, a, sizeof a));
+      printf ("  %-19s%s\n", "Uncompressed size:", bz_xz_verbose_size (t.uncompressed, a, sizeof a));
+      printf ("  %-19s%s\n", "Ratio:", bz_xz_ratio (t.compressed, t.uncompressed, e, sizeof e));
+      printf ("  %-19s%s\n", "Check:", bz_xz_checks (t.checks, ", ", f, sizeof f));
+      printf ("  %-19s%s\n", "Stream Padding:", bz_xz_verbose_size (t.padding, a, sizeof a));
+      if (verbose >= 2)
+        {
+          bz_xz_version_str (t.min_version, g, sizeof g);
+          printf ("  %-19s%s\n", "Memory needed:", bz_xz_mib (t.memusage, a, sizeof a));
+          printf ("  %-19s%s\n", "Sizes in headers:", t.all_sizes ? "Yes" : "No");
+          printf ("  Minimum XZ Utils version: %s\n", g);
+        }
+    }
+  fflush (stdout);
+  return rc;
 }
 
 /* ---- bash builtin entry --------------------------------------------- */
@@ -537,13 +1445,93 @@ zlib_builtin (WORD_LIST *list)
   const char *path = NULL;
   int in_fd = -1;
   int close_in = 0;
+  int list_mode = 0, list_verbose = 0, list_robot = 0, list_quiet = 0;
+  int force_copy = 0;
+  int garbage_status = 0;  /* -g: trailing garbage is exit status 2 */
 
+  bz_xz_check = LZMA_CHECK_CRC64;
+  bz_xz_single = 0;
+  bz_xz_raw = 0;
+  bz_xz_memlimit = UINT64_MAX;
+  bz_xz_block = 0;
+  bz_xz_filters = NULL;
+  memset (bz_xz_chains, 0, sizeof bz_xz_chains);
+  bz_xz_nblist = 0;
   reset_internal_getopt ();
   /* Single-char flags. -1..-9 also valid (level shortcuts). */
-  while ((opt = internal_getopt (list, "edzRf:0123456789")) != -1)
+  while ((opt = internal_getopt (list, "edgplvqMzRrsC:m:f:B:F:L:0123456789")) != -1)
     {
       switch (opt)
         {
+        case 's': bz_xz_single = 1; break;
+        case 'B':
+          {
+            char *e = NULL;
+            unsigned long long v = strtoull (list_optarg, &e, 10);
+            if (e == list_optarg || *e)
+              {
+                builtin_error ("%s: invalid block size", list_optarg);
+                return (EX_USAGE);
+              }
+            bz_xz_block = (uint64_t) v;
+            break;
+          }
+        case 'F':
+          if (list_optarg[0] >= '1' && list_optarg[0] <= '9' && list_optarg[1] == '=')
+            bz_xz_chains[list_optarg[0] - '0'] = list_optarg + 2;
+          else bz_xz_filters = list_optarg;
+          break;
+        case 'L':
+          {
+            const char *p = list_optarg;
+            bz_xz_nblist = 0;
+            while (*p)
+              {
+                char *e = NULL;
+                unsigned id = 0;
+                if (*p >= '0' && *p <= '9' && p[1] == ':') { id = *p - '0'; p += 2; }
+                unsigned long long v = strtoull (p, &e, 10);
+                if (e == p || (*e && *e != ',') || bz_xz_nblist == BZ_XZ_BLIST_MAX)
+                  {
+                    builtin_error ("%s: invalid block list", list_optarg);
+                    return (EX_USAGE);
+                  }
+                bz_xz_chain_ids[bz_xz_nblist] = id;
+                bz_xz_blist[bz_xz_nblist++] = (uint64_t) v;
+                p = *e ? e + 1 : e;
+              }
+            break;
+          }
+        case 'r': bz_xz_raw = 1; break;
+        case 'm':
+          {
+            char *e = NULL;
+            unsigned long long v = strtoull (list_optarg, &e, 10);
+            if (e == list_optarg || *e)
+              {
+                builtin_error ("%s: invalid memory limit", list_optarg);
+                return (EX_USAGE);
+              }
+            bz_xz_memlimit = v ? (uint64_t) v : UINT64_MAX;
+            break;
+          }
+        case 'C':
+          if      (strcmp (list_optarg, "none")   == 0) bz_xz_check = LZMA_CHECK_NONE;
+          else if (strcmp (list_optarg, "crc32")  == 0) bz_xz_check = LZMA_CHECK_CRC32;
+          else if (strcmp (list_optarg, "crc64")  == 0) bz_xz_check = LZMA_CHECK_CRC64;
+          else if (strcmp (list_optarg, "sha256") == 0) bz_xz_check = LZMA_CHECK_SHA256;
+          else
+            {
+              builtin_error ("%s: unsupported integrity check type", list_optarg);
+              return (EX_USAGE);
+            }
+          break;
+        case 'l': list_mode = 1; break;
+        case 'v': list_verbose++; break;
+        case 'M': list_robot = 1; break;
+        case 'q': list_quiet++; break;
+        case 'p': force_copy = 1; break;
+        case 'g': garbage_status = 1; break;
         case 'e': encode = 1; break;
         case 'd': encode = 0; break;
         case 'z': fmt = BZ_ZLIB;    explicit_format = 1; break;
@@ -578,6 +1566,16 @@ zlib_builtin (WORD_LIST *list)
         }
     }
   list = loptend;
+
+  if (list_mode)
+    {
+      if (fmt != BZ_XZ || encode)
+        {
+          builtin_error ("-l lists .xz files only (use -l -f xz FILE...)");
+          return (EX_USAGE);
+        }
+      return bz_xz_list (list, list_verbose, list_robot, list_quiet);
+    }
 
   /* Optional FILE arg. "-" or absent → stdin. */
   if (list != 0)
@@ -621,7 +1619,7 @@ zlib_builtin (WORD_LIST *list)
       rc = bz_codec_zstd (in_fd, STDOUT_FILENO, encode, level);
       break;
     case BZ_BZIP2:
-      rc = bz_codec_bzip2 (in_fd, STDOUT_FILENO, encode, level);
+      rc = bz_codec_bzip2 (in_fd, STDOUT_FILENO, encode, level, force_copy, list_verbose);
       break;
     default:
       rc = 1;
@@ -629,6 +1627,17 @@ zlib_builtin (WORD_LIST *list)
 
   if (close_in) close (in_fd);
   fflush (stdout);
+  if (rc == BZ_GARBAGE)
+    {
+      /* Everything before the garbage decoded. -g leaves the diagnostic
+         to the caller (gzip/bzip2 name the file); otherwise warn here.
+         gzip treats it as a warning (status 2), bzip2 as success. */
+      if (garbage_status)
+        return 2;
+      builtin_error (fmt == BZ_BZIP2 ? "trailing garbage after EOF ignored"
+                                     : "decompression OK, trailing garbage ignored");
+      return fmt == BZ_BZIP2 ? EXECUTION_SUCCESS : 2;
+    }
   return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
@@ -647,11 +1656,37 @@ char *zlib_doc[] = {
   "    xz        .xz container; auto-decodes .xz and legacy .lzma",
   "    lzma      legacy .lzma-alone stream",
   "    zstd      RFC 8478",
-  "    bzip2     .bz2 (alias bz2); single-stream",
+  "    bzip2     .bz2 (alias bz2); concatenated streams decode in turn",
   "    zlib      RFC 1950 (raw zlib wrap, NOT gzip)",
   "    deflate   RFC 1951 (raw bit stream, no wrap)",
   "  Shortcuts: -z = -f zlib, -R = -f deflate.",
   "  Gzip decode handles concatenated (multi-member) .gz files.",
+  "",
+  "Trailing data after a complete gzip member or bzip2 stream that does not",
+  "start another one is ignored, as gzip and bzip2 do: gzip warns",
+  "\"decompression OK, trailing garbage ignored\" and returns 2 (zero padding",
+  "alone is ignored silently); bzip2 warns \"trailing garbage after EOF",
+  "ignored\" and returns 0. With -g no warning is printed and both return 2,",
+  "so a wrapper can name the file in its own diagnostic.",
+  "",
+  "List mode: -l -f xz FILE... prints xz --list's table (streams, blocks,",
+  "  sizes, ratio, check) for each .xz file, with totals for several files.",
+  "  -v adds xz -lv's per-file report with stream and block tables; -v -v",
+  "  (xz -lvv) also reads each block header: check value, header size, size",
+  "  flags, filter chain, memory needed and minimum XZ Utils version. -M",
+  "  prints xz --robot --list's tab-separated name/file/stream/block/summary/",
+  "  totals lines. A directory or non-regular file is skipped (status 2).",
+  "  -q drops the skip warnings, -q -q every diagnostic (statuses stay).",
+  "",
+  "xz: -C CHECK picks the integrity check written by -e (none, crc32,",
+  "  crc64 (default), sha256); -s decodes only the first stream; -r reads",
+  "  and writes raw LZMA2 data with no container (xz --format=raw);",
+  "  -m BYTES limits the xz decoder's memory (liblzma code 6 when reached).",
+  "  -B BYTES starts a new xz block every BYTES of input (xz --block-size),",
+  "  and -F CHAIN encodes with that filter chain (xz --filters syntax, e.g.",
+  "  \"x86 lzma2:preset=6\"); both record the chain in the stream.",
+  "  -L N1,N2,... ends xz blocks after N1, N2, ... bytes (xz --block-list);",
+  "  the last size repeats, and a last 0 leaves the rest as one block.",
   "",
   "Compression levels: -1 (fastest) to -9 (max) for gzip/zlib/xz.",
   "  zstd accepts -1..-22 (use -f zstd -N).",
@@ -672,6 +1707,6 @@ struct builtin zlib_struct = {
   zlib_builtin,
   BUILTIN_ENABLED,
   zlib_doc,
-  "zlib [-e|-d] [-f FORMAT|-z|-R] [-N] [FILE]",
+  "zlib [-e|-d] [-g] [-f FORMAT|-z|-R] [-C CHECK] [-s] [-r] [-m BYTES] [-B BYTES] [-F CHAIN] [-L SIZES] [-N] [FILE] | zlib -l [-v [-v]] [-M] [-q [-q]] -f xz FILE...",
   0
 };

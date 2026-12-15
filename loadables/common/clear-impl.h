@@ -89,14 +89,20 @@ bashclear_vt_padding (void)
 static int
 bashclear_version (void)
 {
-  puts ("bashclear 0.1.1 (bash-os; built-in terminal table)");
+  puts ("clear (bash-os) 0.1.1");
   return sh_chkwrite (EXECUTION_SUCCESS);
 }
 
+extern int bt_clear_compiled (const char *, int) __attribute__ ((weak));
+
+/* ENV_ONLY: read TERM only when it is exported, as a separate clear process
+   would see it (bash gives a script an unexported TERM=dumb of its own when
+   the environment has none). */
 static int
-bashclear_run (WORD_LIST *list)
+bashclear_run_env (WORD_LIST *list, int env_only)
 {
-  const char *term = get_string_value ("TERM");
+  SHELL_VAR *tv = find_variable ("TERM");
+  const char *term = tv && (!env_only || exported_p (tv)) ? get_string_value ("TERM") : NULL;
   int opt, keep_scrollback = 0, i;
 
   if (list && !list->next && !strcmp (list->word->word, "--version"))
@@ -124,10 +130,18 @@ bashclear_run (WORD_LIST *list)
       return EXECUTION_FAILURE;
     }
 
+  /* ncurses clear's own wording, without a command-name prefix. */
   if (!term)
     {
-      builtin_error ("TERM is not set (use -T TERM)");
+      fflush (stdout);
+      fputs ("TERM environment variable not set.\n", stderr);
+      fflush (stderr);
       return EXECUTION_FAILURE;
+    }
+  if (bt_clear_compiled)
+    {
+      int rc = bt_clear_compiled (term, keep_scrollback);
+      if (rc >= 0) return sh_chkwrite (rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS);
     }
   if (!strcmp (term, "dumb"))
     return EXECUTION_FAILURE;
@@ -143,8 +157,16 @@ bashclear_run (WORD_LIST *list)
            next builtin using Bash's existing output-error handling. */
         return sh_chkwrite (EXECUTION_SUCCESS);
       }
-  builtin_error ("unsupported terminal type: %s", term);
+  fflush (stdout);
+  fprintf (stderr, "'%s': unknown terminal type.\n", term);
+  fflush (stderr);
   return EXECUTION_FAILURE;
+}
+
+static int
+bashclear_run (WORD_LIST *list)
+{
+  return bashclear_run_env (list, 0);
 }
 
 #define BASHCLEAR_BUILTIN(fn) \
@@ -157,12 +179,13 @@ bashclear_run (WORD_LIST *list)
     "-V/--version reports bashclear's version, not an ncurses version.", \
     "Writes control bytes to stdout, including when redirected; no newline.", \
     "", \
-    "Built-in terminal names (no external terminfo database):", \
+    "With tput built in, clear uses compiled terminfo entries and their E3 capability.", \
+    "Fallback terminal names for systems without a compiled entry:", \
     "  xterm, xterm-256color, xterm-color, xterm-kitty, alacritty, foot,", \
     "  foot-direct, screen, screen-256color, screen.xterm-256color, tmux,", \
     "  tmux-256color, linux, vt100, vt102, vt220, ansi, rxvt, rxvt-unicode,", \
     "  rxvt-unicode-256color, st, st-256color.", \
-    "Scrollback clearing: xterm, xterm-256color, alacritty, foot, foot-direct,", \
+    "Fallback scrollback clearing: xterm, xterm-256color, alacritty, foot, foot-direct,", \
     "tmux, tmux-256color and linux. Other names clear only the visible screen.", \
     "", \
     "Exit status: 0 on success; 1 for output errors, unset/unsupported TERM", \

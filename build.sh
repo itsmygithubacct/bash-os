@@ -140,17 +140,31 @@ STRIPTOOL=strip; [[ "$CC" == *-gcc ]] && STRIPTOOL="${CC%-gcc}-strip"
 # Hardened by default; a consumer overrides CFLAGS/LDFLAGS_EXTRA wholesale.
 CFLAGS="${CFLAGS:--O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2}"
 LDFLAGS="-Wl,--build-id=none -Wl,-z,relro -Wl,-z,now ${LDFLAGS_EXTRA:-}"; [[ $STATIC == 1 ]] && LDFLAGS="-static $LDFLAGS"
-CPPFLAGS="${CPPFLAGS:-}"
+# Read login profiles when a noninteractive login is requested through argv[0].
+CPPFLAGS="${CPPFLAGS:-} -DNON_INTERACTIVE_LOGIN_SHELLS"
 [[ $STATIC == 0 ]] || CPPFLAGS="$CPPFLAGS -DBASHOS_STATIC=1"
-if [[ -n $DEPS_PREFIX ]]; then
-  [[ $DEPS_PREFIX != *[[:space:]]* ]] || die "--deps-prefix cannot contain whitespace"
-  [[ -d $DEPS_PREFIX/include && -d $DEPS_PREFIX/lib ]] || die "dependency prefix needs include/ and lib/"
-  CPPFLAGS="$CPPFLAGS -I$DEPS_PREFIX/include"
-  LDFLAGS="$LDFLAGS -L$DEPS_PREFIX/lib"
+COMMAND_DEPS=$DEPS_PREFIX
+if [[ -z $COMMAND_DEPS ]]; then
+  COMMAND_DEPS=$(CC="$CC" JOBS="$JOBS" ./build-deps.sh --for-builtins "${NAMES[@]}")
 fi
-# LOCAL_LIBS is bash's own hook for libraries the injected builtins pull in:
-# fltexpr needs libm, so -lm by default (a consumer adds e.g. -lz).
-LOCAL_LIBS="${LOCAL_LIBS:--lm} $(python3 config/stage-helpers.py --libs "$HERE" - "${NAMES[@]}")"
+if [[ -n $COMMAND_DEPS ]]; then
+  [[ $COMMAND_DEPS != *[[:space:]]* ]] || die "--deps-prefix cannot contain whitespace"
+  [[ -d $COMMAND_DEPS/include && -d $COMMAND_DEPS/lib ]] || die "dependency prefix needs include/ and lib/"
+  CPPFLAGS="$CPPFLAGS -I$COMMAND_DEPS/include"
+  LDFLAGS="$LDFLAGS -L$COMMAND_DEPS/lib"
+fi
+# jq and blkid are embedded in dynamic as well as static shells.
+BUILTIN_LIBS=$(python3 config/stage-helpers.py --libs "$HERE" - "${NAMES[@]}")
+LOCAL_LIBS=${LOCAL_LIBS:--lm}
+for flag in $BUILTIN_LIBS; do
+  case $flag in
+    -ljq|-lonig|-lblkid|-lmagic)
+      flag="$COMMAND_DEPS/lib/lib${flag#-l}.a"
+      [[ -r $flag ]] || die "missing $flag; prepare the prefix with ./build-deps.sh"
+      ;;
+  esac
+  LOCAL_LIBS+=" $flag"
+done
 PERL_CONFIG=""
 if [[ " ${NAMES[*]} " == *" bashperl "* ]]; then
   if [[ -z $PERL_PREFIX ]]; then
@@ -179,7 +193,11 @@ export PYTHON_CONFIG
 CROSS_CACHE=(bash_cv_getcwd_malloc=yes bash_cv_job_control_missing=present
   bash_cv_sys_named_pipes=present bash_cv_func_sigsetjmp=present bash_cv_printf_a_format=yes
   bash_cv_ulimit_maxblocks=yes bash_cv_unusable_rtsigs=no bash_cv_wcwidth_broken=no
-  bash_cv_dev_fd=standard bash_cv_dev_stdin=present)
+  bash_cv_dev_fd=standard bash_cv_dev_stdin=present
+  ac_cv_func_strcoll_works=yes)
+# Without HAVE_STRCOLL bash sorts glob results with a signed-char compare, so
+# names with bytes >= 0x80 sorted before ASCII on musl targets (r84-a3-009);
+# glibc and musl strcoll both work.
 CFGX=(); if [[ $CROSS == 1 ]]; then CFGX=("${CROSS_CACHE[@]}"); [[ "${CONFIGURE_EXTRA:-}" == *--host=* ]] || CFGX+=("--host=$TARGET"); fi
 
 # Stamp: a hash of every input, so an unchanged rebuild is a no-op.
@@ -197,10 +215,11 @@ while read -r stock_name stock_patch; do
 done <<< "$PATCHES_TEXT"
 STAMP=$( { echo "$BASH_SRC_SHA256 ${BASH_PATCHES[*]} $BASH_PATCHLEVEL static=$STATIC strip=$STRIP cc=$CC target=$TARGET cflags=$CFLAGS cppflags=$CPPFLAGS ldflags=$LDFLAGS local_libs=$LOCAL_LIBS extra=${CONFIGURE_EXTRA:-}";
            printf '%s\n' "$SELECTION" "$GNU_REFERENCE"; "$CC" --version;
-           cat VERSION config/versions.sh config/helpers.json config/profiles.json config/loadables.py config/bash-loadables-optional.list config/stage-helpers.py config/build-cache.py config/relocate-build.py config/publish-binary.py config/stock-patches.json build.sh patches/*.patch;
+           cat VERSION config/versions.sh config/helpers.json config/profiles.json config/loadables.py config/bash-loadables-optional.list config/stage-helpers.py config/build-cache.py config/relocate-build.py config/publish-binary.py config/stock-patches.json config/standalone-commands.list config/gen-longopts.py config/longopt-expand.inc config/longopts-extra build.sh patches/*.patch;
+           for _u in config/gnu-usage/*; do printf "%s\n" "$_u"; cat "$_u"; done;
            printf '%s\n' "$PERL_CONFIG";
            printf '%s\n' "$PYTHON_CONFIG";
-           [[ -z $DEPS_PREFIX ]] || find "$DEPS_PREFIX/include" "$DEPS_PREFIX/lib" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum;
+           [[ -z $COMMAND_DEPS ]] || find "$COMMAND_DEPS/include" "$COMMAND_DEPS/lib" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum;
            find -L loadables "${EXTRA_DIRS[@]}" -type f \( -name '*.c' -o -name '*.h' -o -name '*.data' \) -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; } | sha256sum | cut -c1-64)
 if [[ "$CLEAN" != 1 ]] && python3 config/build-cache.py "$OUTBIN" "$SRC" "$STAMP"; then
   say "up to date — $OUTBIN (pass --clean to force)"; build_authority; exit 0
@@ -258,6 +277,95 @@ patch -p0 -s < "$HERE/patches/async-exec-handshake.patch" >>"$LOG" 2>&1 \
   || die "async-exec-handshake.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/enable-static-uv.patch" >>"$LOG" 2>&1 \
   || die "enable-static-uv.patch did not apply (see $LOG)"
+# The forked child of `builtin &` (or of a pipeline element) records which
+# builtin it was made for, so env, nice and nohup can run their command in
+# place, as the GNU tools exec it, and $! is the command.
+patch -p0 -s < "$HERE/patches/builtin-sole-child.patch" >>"$LOG" 2>&1 \
+  || die "builtin-sole-child.patch did not apply (see $LOG)"
+# The /bin/<cmd> shim runs a builtin as a standalone program. While the
+# shell variable BASHOS_SHIM_COMMAND=BUILTIN=NAME is set (never exported),
+# diagnostics start "NAME: " with no script name or line number, so the
+# shim needs no stderr capture; and the test builtin run as /bin/test or
+# /bin/[ follows coreutils test (any-length integers, -l, [ --help). A builtin
+# that stands in for an external command (config/standalone-commands.list)
+# reports "NAME: message" everywhere, as the program would, while bash's own
+# builtins keep "SCRIPT: line N: NAME: message".
+patch -p0 -s < "$HERE/patches/shim-command-name.patch" >>"$LOG" 2>&1 \
+  || die "shim-command-name.patch did not apply (see $LOG)"
+# A background command's child releases the async exec handshake before a
+# redirection opens a FIFO: that open waits for the other end, which the
+# parent may open only after the handshake (cmd < fifo &  exec 9> fifo).
+patch -p0 -s < "$HERE/patches/async-exec-fifo-release.patch" >>"$LOG" 2>&1 \
+  || die "async-exec-fifo-release.patch did not apply (see $LOG)"
+# NAME --help for a builtin that stands in for a GNU program prints the
+# program's synopsis line(s) (config/gnu-usage/) and then the builtin's own
+# help text, as the program's --help reads.
+patch -p0 -s < "$HERE/patches/gnu-help.patch" >>"$LOG" 2>&1 \
+  || die "gnu-help.patch did not apply (see $LOG)"
+# A command script (BASHOS_SHIM_COMMAND set) reports a failed write to
+# standard output as "NAME: write error: REASON" and exits non-zero, as
+# the program it stands in for would.
+patch -p0 -s < "$HERE/patches/script-write-status.patch" >>"$LOG" 2>&1 \
+  || die "script-write-status.patch did not apply (see $LOG)"
+# Posix mode with xpg_echo (dash, and /bin/sh in bashy.box) takes echo -n
+# as dash does (round 66 batch 14).
+patch -p0 -s < "$HERE/patches/dash-echo.patch" >>"$LOG" 2>&1 \
+  || die "dash-echo.patch did not apply (see $LOG)"
+# Bash started as sh or -sh is bashy.box's /bin/sh and acts like dash
+# (round 66 batch 14); run as bash it is unchanged.
+patch -p0 -s < "$HERE/patches/sh-dash-mode.patch" >>"$LOG" 2>&1 \
+  || die "sh-dash-mode.patch did not apply (see $LOG)"
+patch -p0 -s < "$HERE/patches/interactive-utility-jobs.patch" >>"$LOG" 2>&1 \
+  || die "interactive-utility-jobs.patch did not apply (see $LOG)"
+patch -p0 -s < "$HERE/patches/interactive-startup.patch" >>"$LOG" 2>&1 \
+  || die "interactive-startup.patch did not apply (see $LOG)"
+patch -p0 -s < "$HERE/patches/export-tz.patch" >>"$LOG" 2>&1 \
+  || die "export-tz.patch did not apply (see $LOG)"
+# Remember the order of the environment this process was started with.
+# env and printenv, when run as the standalone command, put that order
+# back before printing or passing it on.
+patch -p0 -s < "$HERE/patches/initial-env-order.patch" >>"$LOG" 2>&1 \
+  || die "initial-env-order.patch did not apply (see $LOG)"
+# SIGQUIT as an exec would leave it (r76-a3-006): a non-interactive sh or
+# dash does not ignore it itself, as dash does not, and the builtin the /bin
+# shim runs in place of a program drops the shell's own ignore. Signals
+# ignored on entry stay ignored; interactive shells are unchanged.
+patch -p0 -s < "$HERE/patches/exec-signals.patch" >>"$LOG" 2>&1 \
+  || die "exec-signals.patch did not apply (see $LOG)"
+# A builtin that stands in for a program (head, sort, cat, ...) follows
+# PATH in bash as in sh (r77-a3-007): a wrapper or stub earlier in PATH
+# runs instead, and where the image links NAME to its shim a PATH without
+# it is "command not found". PATH leading to /bin, /usr/bin, /sbin or
+# /usr/sbin NAME runs the builtin in-process; so does a PATH that finds
+# nothing on a system with no image shim for NAME. type, command -v and
+# hash report the same choice.
+patch -p0 -s < "$HERE/patches/utility-path-lookup.patch" >>"$LOG" 2>&1 \
+  || die "utility-path-lookup.patch did not apply (see $LOG)"
+# The child forked to run a utility builtin in the background ("sleep 5 &"
+# in a script) or as a pipeline element ("sleep 5 | tail -n1") shows the
+# command's own line to ps, pgrep -f, pkill -f and pidof, and the
+# environment an exec would pass it to /proc/PID/environ and ps e, through
+# bashproctitle when it is compiled in (r77-a3-003, r78-a3-004, r79-a3-005).
+patch -p0 -s < "$HERE/patches/async-utility-proctitle.patch" >>"$LOG" 2>&1 \
+  || die "async-utility-proctitle.patch did not apply (see $LOG)"
+# exec -a NAME on a "#!" bash script (the image's /bin shim for a builtin)
+# hands NAME to that script's shell, whose bashproctitle then shows NAME as
+# argv[0], as for an exec'd program; the kernel itself drops it (r80-a3-008).
+patch -p0 -s < "$HERE/patches/exec-argv0-title.patch" >>"$LOG" 2>&1 \
+  || die "exec-argv0-title.patch did not apply (see $LOG)"
+python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
+import json, os, sys
+d = sys.argv[1]
+print('/* generated by bash-os build.sh from config/gnu-usage/ */')
+print('static const struct { const char *name; const char *text; } bashos_gnu_usage_table[] = {')
+for n in sorted(os.listdir(d)):
+    t = open(os.path.join(d, n), encoding='utf-8').read()
+    print('  { ' + json.dumps(n) + ', ' + json.dumps(t, ensure_ascii=False) + ' },')
+print('  { 0, 0 }\n};')
+PYUSAGE
+# Unambiguous long-option prefixes for the standalone builtins (G269).
+python3 "$HERE/config/gen-longopts.py" "$HERE" > bashos-longopts.h || die "long-option table failed"
+cat "$HERE/config/longopt-expand.inc" >> bashos-gnu-usage.h || die "long-option expansion failed"
 
 # --- 3. stage the loadable sources + helper headers ------------------------
 say "staging loadables"
@@ -352,10 +460,28 @@ make -C builtins builtins.c >>"$LOG" 2>&1 || { tail -30 "$LOG"; die "mkbuiltins 
   echo "/* bash-os loadables injected */"
   for n in "${NAMES[@]}"; do echo "extern int ${n}_builtin (WORD_LIST *);"; echo "extern char * const ${n}_doc[];"; done
 } >> builtins/builtext.h
-python3 - <<'PYTABLE'
-import json, os
+BASHOS_HERE="$HERE" python3 - <<'PYTABLE'
+import json, os, re
 from pathlib import Path
 entries = json.loads(os.environ['SELECTION'])['entries']
+# The loadables that stand in for an external command and report errors as
+# it does ("rm: ...", see config/standalone-commands.list and
+# patches/shim-command-name.patch). Every listed name is a catalog loadable.
+here = Path(os.environ['BASHOS_HERE'])
+def list_names(path):
+    found = []
+    for number, line in enumerate(path.read_text().split('\n'), 1):
+        line = line.strip()
+        if line and not line.startswith('#'):
+            name = line.partition('|')[0].strip()
+            assert re.fullmatch(r'[a-z_][a-z0-9_]*', name), f'{path}:{number}: invalid name {name!r}'
+            found.append(name)
+    return found
+catalog = set(list_names(here/'config/bash-loadables.list')) | set(list_names(here/'config/bash-loadables-optional.list'))
+standalone = list_names(here/'config/standalone-commands.list')
+unknown = sorted(set(standalone) - catalog)
+assert not unknown, 'config/standalone-commands.list names non-catalog loadables: ' + ' '.join(unknown)
+assert len(set(standalone)) == len(standalone), 'config/standalone-commands.list has duplicates'
 p = Path('builtins/builtins.c'); text = p.read_text()
 anchor = '  { (char *)0x0,'
 assert text.count(anchor) == 1, 'builtin table anchor not found'
@@ -365,7 +491,11 @@ names = ''.join('  '+json.dumps(n)+',\n' for n in entries)
 # pkg load may replace these with a package build, never Bash's own builtins.
 p.write_text(text.replace(anchor, rows+anchor)
              + '\n/* bash-os loadables compiled into this shell */\n'
-             + 'const char *const bashos_injected_builtins[] = {\n' + names + '  (const char *)0\n};\n')
+             + 'const char *const bashos_injected_builtins[] = {\n' + names + '  (const char *)0\n};\n'
+             + '\n/* the ones that stand in for an external command (config/standalone-commands.list) */\n'
+             + 'const char *const bashos_standalone_builtins[] = {\n'
+             + ''.join('  '+json.dumps(n)+',\n' for n in sorted(set(standalone) & set(entries)))
+             + '  (const char *)0\n};\n')
 PYTABLE
 
 # --- 8. build --------------------------------------------------------------

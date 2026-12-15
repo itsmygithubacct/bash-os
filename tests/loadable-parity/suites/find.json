@@ -245,6 +245,20 @@
       "script": "mkdir tree\nprintf hidden > tree/file\nchmod 000 tree\nif find tree -maxdepth 0; then rc=0; else rc=$?; fi\nchmod 700 tree\nexit \"$rc\"",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "execdir-plus-sibling-batches",
+      "kind": "parity",
+      "purpose": "Batch sibling arguments in each working directory, preserve ./ names, and propagate a failed child after processing both directories.",
+      "requires": [
+        "find",
+        "mkdir",
+        "sh",
+        "sort"
+      ],
+      "script": "mkdir -p tree/left tree/right\n: > 'tree/left/a b'; : > tree/left/-n; : > tree/right/x; : > tree/right/y\nrc=0\nout=$(find tree -type f -execdir /bin/sh -c 'echo \"${PWD##*/} $#\"; for f do [ -f \"$f\" ] || exit 2; printf \"%s\\n\" \"$f\"; done; [ \"${PWD##*/}\" != left ]' sh '{}' +) || rc=$?\nprintf '%s\\n' \"$out\" | sort\necho \"$rc\"\nfind tree/left tree/right -maxdepth 0 -execdir /bin/echo '{}' + -print\nfind tree/left -type f -exec /bin/echo regular '{}' + -execdir /bin/echo local '{}' + -quit",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

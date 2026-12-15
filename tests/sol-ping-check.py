@@ -59,6 +59,8 @@ if not args.native_only:
         for mode in ['clean', 'mixed', 'dgram', 'eintr', 'eagain']:
             p = summary(run(command, mode), 3, 3, 0)
             assert p.stdout.count('icmp_seq=') == 3
+            if family == 4 and mode == 'dgram':
+                assert p.stdout.count('ttl=47 ') == 3, p.stdout
             expected_rtt = (5.25 if family == 4 else 3.25) if mode == 'mixed' else .25
             assert f'rtt min/avg/max/mdev = {expected_rtt:.3f}/{expected_rtt:.3f}/{expected_rtt:.3f}/0.000' in p.stdout, p.stdout
             expected_reads = 3 * (21 if family == 4 else 13) if mode == 'mixed' else 3
@@ -98,12 +100,12 @@ if not args.native_only:
     assert 'elapsed=60000.250' in p.stderr
     p = summary(run('ping -q -c 1 -W 60 127.0.0.1', 'timeout', rc=1), 1, 0, 100)
     assert 'elapsed=60000.000' in p.stderr
-    for option, values in [('-c', ['', '0', '-1', '10001', '1.5', 'x', '1x', '999999999999999999999']),
-                           ('-W', ['', '0', '.09', '60.1', '-1', 'nan', 'inf', '1x']),
-                           ('-i', ['', '0', '.09', '60.1', '-1', 'nan', 'inf', '1x']),
-                           ('-w', ['', '0', '.0009', '86401', '-1', 'nan', 'inf', '1x'])]:
+    for option, values, status in [('-c', ['', '0', '-1', '1.5', 'x', '1x', '999999999999999999999'], 1),
+                                   ('-W', ['', '0', '.09', '60.1', '-1', 'nan', 'inf', '1x'], 2),
+                                   ('-i', ['', '0', '.09', '60.1', '-1', 'nan', 'inf', '1x'], 2),
+                                   ('-w', ['', '-1', 'nan', 'inf', '1x', '2147483648'], 1)]:
         for value in values:
-            p = run(f'ping {option} {shlex.quote(value)} 127.0.0.1', 'clean', rc=2)
+            p = run(f'ping {option} {shlex.quote(value)} 127.0.0.1', 'clean', rc=status)
             assert 'FIXTURE' not in p.stderr
     for command in ['ping', 'ping -c', 'ping -w', 'ping -Z 127.0.0.1',
                     'ping 127.0.0.1 extra', 'ping selftest-checksum extra', 'ping -T -w 1 127.0.0.1']:
@@ -137,6 +139,52 @@ if not args.sanitize:
             'after=(/proc/$$/fd/*); [[ ${#before[@]} == ${#after[@]} ]] || exit 9; '
             'IFS= read -r children </proc/$$/task/$$/children || :; [[ -z $children ]]', load=False)
         print(f'PASS IPv{family} real loopback and native repeated-call FD cleanup')
+    p = summary(run('ping -4 -c 1 -W 1 -p 2a 127.0.0.1', load=False), 1, 1, 0)
+    lines = p.stdout.splitlines()
+    assert lines[0] == 'PATTERN: 0x2a', p.stdout
+    assert lines[1].startswith('PING 127.0.0.1 (127.0.0.1) '), p.stdout
+    assert 'bytes from' in p.stdout
+    p = summary(run('ping -4 -q -c 1 -W 1 -p 2a 127.0.0.1', load=False), 1, 1, 0)
+    assert 'PATTERN' not in p.stdout and 'icmp_seq=' not in p.stdout, p.stdout
+    print('PASS -p 2a prints PATTERN: 0x2a before the loopback reply; -q omits it')
+    p = run('ping -4 -c 1 -W 1 -p zz 127.0.0.1', load=False, rc=2)
+    assert p.stdout == '', p.stdout
+    assert p.stderr == 'ping: patterns must be specified as hex digits: zz\n', p.stderr
+    print('PASS -p zz names the non-hex pattern and exits 2 before any probe')
+    # r77-a1-011: -Q is the TOS byte / IPv6 traffic class, decimal or 0x hex.
+    for family, host in [(4, '127.0.0.1'), (6, '::1')]:
+        for tos in ['16', '0x10', '0', '-1', '0xff']:
+            summary(run(f'ping -{family} -q -c 1 -W 1 -Q {tos} {host}', load=False), 1, 1, 0)
+    for tos, err in [('256', 'the decimal value of TOS bits must be in range 0-255: 256'),
+                     ('0x100', 'the decimal value of TOS bits must be in range 0-255: 256'),
+                     ('abc', 'bad TOS value: abc'), ('1x', 'bad TOS value: 1x')]:
+        p = run(f'ping -c 1 -W 1 -Q {tos} 127.0.0.1', load=False, rc=2)
+        assert p.stdout == '' and p.stderr == f'ping: {err}\n', (tos, p.stdout, p.stderr)
+    p = run('ping -T -Q 11 127.0.0.1', load=False, rc=2)
+    assert 'PROBES' in p.stderr, p.stderr
+    print('PASS -Q sets TOS/traffic class on loopback, refuses 256 and garbage; -T -Q stays probes')
+    # r77-a1-012: iputils' "invalid argument" wording and status 1.
+    big = '9223372036854775807'
+    for opts, err in [('-c abc', "'abc'"), ('-c 0', f"'0': out of range: 1 <= value <= {big}"),
+                      ('-c 1.5', "'1.5'"), ('-c 1 -w abc', "'abc'"),
+                      # Overflow keeps glibc's ERANGE text (also on musl);
+                      # no-digit text gets none (musl sets EINVAL there).
+                      ("-c ''", "''"), ('-c 1x', "'1x'"),
+                      ('-c 99999999999999999999', "'99999999999999999999': Numerical result out of range"),
+                      ('-c 99999999999999999999x', "'99999999999999999999x': Numerical result out of range"),
+                      ('-c 1 -s 99999999999999999999', "'99999999999999999999': Numerical result out of range"),
+                      ('-c 1 -w -1', "'-1': out of range: 0 <= value <= 2147483647"),
+                      ('-c 1 -l abc', "'abc'"), ('-c 1 -l 0', "'0': out of range: 1 <= value <= 65536"),
+                      ('-c 1 -t abc', "'abc'"), ('-c 1 -t 256', "'256': out of range: 0 <= value <= 255"),
+                      ('-c 1 -S 0', "'0': out of range: 1 <= value <= 2147483647"),
+                      ('-c 1 -s -1', "'-1': out of range: 0 <= value <= 2147483647")]:
+        p = run(f'ping {opts} 127.0.0.1', load=False, rc=1)
+        assert p.stdout == '' and p.stderr == f'ping: invalid argument: {err}\n', (opts, p.stdout, p.stderr)
+    p = run('ping -c 1 -t 0 127.0.0.1', load=False, rc=2)
+    assert p.stderr == 'ping: cannot set unicast time-to-live: Invalid argument\n', p.stderr
+    for opts in ['-w 0', '-w 1', '-w .5', '-l 1', '-t 64', '-S 4096']:
+        summary(run(f'ping -q -c 1 -W 1 {opts} 127.0.0.1', load=False), 1, 1, 0)
+    print('PASS -c/-w/-l/-t/-S/-s refuse bad values with iputils wording and status 1')
 if not args.sanitize:
     # Interrupt only this owned shell. Its trap verifies that Bash's unwind
     # cleanup closed the raw/datagram socket before returning to the caller.

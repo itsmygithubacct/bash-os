@@ -139,7 +139,9 @@ def build_cases():
 
 
 def portable_unsupported(case, utf8):
-    if case['backref'] or case['glibc_only']:
+    if case['backref']:
+        return False
+    if case['glibc_only']:
         return True
     # '.' is the byte scanner in the C locale. Only a UTF-8 locale
     # declines it.

@@ -9,12 +9,13 @@
     "A deterministic regular-file record exactly 65,536 bytes including LF, at the implementation's output-batch boundary.",
     "Empty stdin and empty files.",
     "Missing-file diagnostics and continuation to a later readable file.",
-    "Unknown-option status and end-of-options handling."
+    "Unknown-option status and end-of-options handling.",
+    "UTF-8 locale character reversal, multibyte characters kept whole (guest pass 3).",
+    "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status."
   ],
   "exclusions": [
     "No interactive or live-producer latency/backpressure case; fixtures run with closed outer stdin and captured regular-file stdout.",
-    "No output-failure device case because fixtures may not use device paths.",
-    "No locale-dependent multibyte-character behavior; the harness fixes LC_ALL=C, and the byte contract case covers arbitrary bytes independently."
+    "No output-failure device case because fixtures may not use device paths."
   ],
   "cases": [
     {
@@ -144,6 +145,39 @@
       "requires": [
         "rev"
       ]
+    },
+    {
+      "id": "utf8_characters",
+      "kind": "parity",
+      "purpose": "rev reverses characters in a UTF-8 locale, keeping multibyte characters and combining marks' bytes whole (it used to reverse bytes, garbling \u00e9) (guest pass 3, G50).",
+      "requires": [
+        "rev"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf 'h\u00e9\\nabc\\n\u65e5\u672c\u8a9e ok\\n\u00e7\u00e0\\n\\n' | rev\nprintf 'e\\xcc\\x81x\\n' | rev | /usr/bin/python3 -c 'import sys; print(sys.stdin.buffer.read().hex())'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass8-unknown-long-option",
+      "kind": "parity",
+      "purpose": "G120: an unknown long option is reported as rev reports it, with no internal builtin name and the GNU status.",
+      "requires": [
+        "rev"
+      ],
+      "script": "rc=0\nrev --bogus </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-unknown-short-option",
+      "kind": "parity",
+      "purpose": "G120: an unknown short option is reported as rev reports it, with no internal builtin name and the GNU status.",
+      "requires": [
+        "rev"
+      ],
+      "script": "rc=0\nrev -Y </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

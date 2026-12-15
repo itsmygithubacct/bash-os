@@ -349,6 +349,11 @@ def main():
                 stderr_has=['Will retry in'], files=['retry-body'],
                 setup=lambda: (work / 'retry-body').unlink(missing_ok=True))
         compare('retry no transient', ['-s', '--retry', '3', f'{H}/plain'], work)
+        # A retried body sent to /dev/null is not a write error (r78-a1-015).
+        for extra in ([], ['--retry-all-errors']):
+            compare(f'retry dev null {extra}', ['-sS', '--retry', '1', '--retry-delay', '0', *extra,
+                                                '-o', '/dev/null', '-w', '%{http_code}',
+                                                f'{H}/always503'], work)
 
         # -x/--proxy: absolute-form forwarding, CONNECT tunnels and refusals.
         for real in (True, False):

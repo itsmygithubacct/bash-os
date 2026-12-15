@@ -98,6 +98,12 @@ human_size (uint64_t bytes, char *out, size_t size)
 int
 mkswap_builtin (WORD_LIST *list)
 {
+    /* --version as Debian's mkswap has it (guest pass 38, G230). */
+    if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-V")))
+      {
+        puts ("mkswap (bash-os) 0.1.5");
+        return EXECUTION_SUCCESS;
+      }
     const char *label = NULL, *uuid_arg = NULL, *dev = NULL, *size_arg = NULL;
     uint64_t pagesize = 0;
     int force = 0, quiet = 0;

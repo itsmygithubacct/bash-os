@@ -20,7 +20,8 @@
  * call, because glibc does not return on the original. Other anchor pluses
  * stay as written: GNU finishes them, and the spelled span can differ. A
  * nullable '+' that mixes a hang anchor with \' \b or \B is refused. A
- * back-reference keeps the original pattern.
+ * back-reference keeps the original pattern. On other libcs, backreferences
+ * use the bundled GNU regex engine with the same reverse search windows.
  * Output is batched without changing Bash's stdio state.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
@@ -35,7 +36,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#include <regex.h>
+#ifdef __GLIBC__
+# include <regex.h>
+#else
+# include "sed-regex.h"
+#endif
 #include <stdint.h>
 #include <limits.h>
 #include <fcntl.h>
@@ -46,6 +51,45 @@
 
 #include "loadables.h"
 #include "bl-output.h"
+#include "gnu-quote.h"
+#include "shim-prog-name.h"
+#include "bos-gnu-help.h"
+
+/* coreutils' usage (EXIT_FAILURE) line after an option diagnostic. */
+static void
+tac_try_help (void)
+{
+    bos_shim_try_help ("tac");
+}
+
+/* GNU's quotef: a name stays bare unless a shell would need it quoted. */
+static char *
+tac_quotef (const char *name)
+{
+    size_t length = strlen (name);
+    if (length && strspn (name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                               "0123456789_./+-,@%^") == length)
+        return strdup (name);
+    return bos_quoteaf (name);
+}
+
+/* Diagnostics in GNU tac's wording: an open failure quotes the operand,
+   a read failure names it first ("standard input" for "-"). */
+static void
+tac_open_error (const char *name, int error)
+{
+    char *q = bos_quoteaf (name);
+    builtin_error ("failed to open %s for reading: %s", q ? q : name, strerror (error));
+    free (q);
+}
+
+static void
+tac_read_error (const char *name, int error)
+{
+    char *q = tac_quotef (strcmp (name, "-") ? name : "standard input");
+    builtin_error ("%s: read error: %s", q ? q : name, strerror (error));
+    free (q);
+}
 
 /* Input and record sizes never determine the literal scanner's allocation.
    Keep record offsets and reread their bytes in forward order when emitting. */
@@ -340,6 +384,7 @@ enum {
     TE_OK, TE_BADPAT, TE_EESCAPE, TE_ESUBREG, TE_EBRACK, TE_EPAREN,
     TE_ERANGE, TE_ESPACE, TE_ERPAREN, TE_UNSUPPORTED
 };
+
 #ifndef __GLIBC__
 static const char *const tac_re_errors[] = {
     "Success", "Invalid regular expression", "Trailing backslash",
@@ -419,6 +464,32 @@ tac_tree_class (tac_parser *ps, const unsigned char *member, int invert)
             if (!member[c] != !invert)
                 ps->set[n][c >> 6] |= (uint64_t) 1 << (c & 63);
     return n;
+}
+
+/* Any one UTF-8 character: the ASCII bytes set in 'ascii', or a well-formed
+   lead byte with its continuation bytes. Used for '.' and '[^...]'. */
+static int
+tac_tree_utf8_any (tac_parser *ps, const uint64_t *ascii)
+{
+    static const unsigned char lead[3][2] = { {0xc2, 0xdf}, {0xe0, 0xef}, {0xf0, 0xf4} };
+    int tree = tac_tree_new (ps, TT_SET, -1, -1);
+    if (tree < 0) return -1;
+    ps->set[tree][0] = ascii[0];
+    ps->set[tree][1] = ascii[1];
+    for (int k = 0; k < 3; k++) {
+        int seq = tac_tree_new (ps, TT_SET, -1, -1);
+        if (seq < 0) return -1;
+        for (int c = lead[k][0]; c <= lead[k][1]; c++)
+            ps->set[seq][c >> 6] |= (uint64_t) 1 << (c & 63);
+        for (int i = 0; i <= k; i++) {
+            int cont = tac_tree_new (ps, TT_SET, -1, -1);
+            if (cont < 0) return -1;
+            ps->set[cont][2] = ~(uint64_t) 0;      /* 0x80-0xbf */
+            seq = tac_tree_new (ps, TT_CAT, seq, cont);
+        }
+        tree = tac_tree_new (ps, TT_ALT, tree, seq);
+    }
+    return tree;
 }
 
 /* glibc peek_token for syntax 0, with RE_CARET_ANCHORS_HERE as 'caret'. */
@@ -569,13 +640,16 @@ tac_parse_bracket (tac_parser *ps)
                 if (ps->err) return -1;
             }
         }
-        if (range && (!ps->c_collate || ps->utf8)) { ps->err = TE_UNSUPPORTED; return -1; }
+        if (range && (!ps->c_collate || (ps->utf8 && high >= 0x80))) { ps->err = TE_UNSUPPORTED; return -1; }
         for (int x = low; x <= high; x++) set[x >> 6] |= (uint64_t) 1 << (x & 63);
         if (type == TBK_END) { ps->err = TE_EBRACK; return -1; }
         if (type == TBK_CLOSE) break;
     }
     ps->pos += len;
-    if (invert && ps->utf8) { ps->err = TE_UNSUPPORTED; return -1; }
+    if (invert && ps->utf8) {
+        uint64_t ascii[2] = { ~set[0], ~set[1] };
+        return tac_tree_utf8_any (ps, ascii);
+    }
     int n = tac_tree_new (ps, TT_SET, -1, -1);
     if (n >= 0)
         for (int i = 0; i < 4; i++) ps->set[n][i] = invert ? ~set[i] : set[i];
@@ -645,7 +719,11 @@ tac_parse_expression (tac_parser *ps, tac_token *t, int nest)
         tac_fetch (ps, t, 0);
         return tree;
     case TK_PERIOD:
-        if (ps->utf8) { ps->err = TE_UNSUPPORTED; return -1; }
+        if (ps->utf8) {
+            uint64_t ascii[2] = { ~((uint64_t) 1 << '\n'), ~(uint64_t) 0 };
+            tree = tac_tree_utf8_any (ps, ascii);
+            break;
+        }
         tree = tac_tree_new (ps, TT_SET, -1, -1);
         if (tree >= 0) {
             memset (ps->set[tree], 0xff, sizeof ps->set[tree]);
@@ -1075,7 +1153,9 @@ tac_engine_compile (tac_engine *e, const char *pattern)
     ps.len = strlen (pattern);
     const char *ctype = setlocale (LC_CTYPE, NULL), *collate = setlocale (LC_COLLATE, NULL);
     int c_ctype = ctype && (!strcmp (ctype, "C") || !strcmp (ctype, "POSIX"));
-    ps.c_collate = collate && (!strcmp (collate, "C") || !strcmp (collate, "POSIX"));
+    /* C.UTF-8 collates by code point, so ASCII ranges keep byte order. */
+    ps.c_collate = collate && (!strcmp (collate, "C") || !strcmp (collate, "POSIX")
+                               || !strcmp (collate, "C.UTF-8") || !strcmp (collate, "C.utf8"));
     if (MB_CUR_MAX > 1) {
         const char *codeset = nl_langinfo (CODESET);
         if (!codeset || strcmp (codeset, "UTF-8")) return TE_UNSUPPORTED;
@@ -1251,7 +1331,6 @@ found:
     return 1;
 }
 
-#ifdef __GLIBC__
 /* The general fallback for back-references and multibyte constructs keeps
    GNU's own buffer: the current window plus the unprinted record. */
 typedef struct {
@@ -1296,7 +1375,6 @@ tac_gnu_search (void *matcher, tac_input *in, off_t B, off_t E, off_t past,
     *found_end = B + g->regs.end[0];
     return 1;
 }
-#endif
 
 /* GNU tac_seekable's regex loop. The window is aligned on the file, grows
    while the pending record exceeds it, and its size carries over to later
@@ -1380,9 +1458,7 @@ typedef struct {
     size_t read_size;
     tac_atom atom;
     tac_engine engine;
-#ifdef __GLIBC__
     tac_gnu gnu;
-#endif
 } tac_job;
 
 /* Returns 0, -1 with errno for a file error, or -2/-3 for GNU's fatal
@@ -1424,13 +1500,11 @@ tac_file (int fd, tac_job *job, bl_output *out)
                                 tac_engine_search, &job->engine);
         in.data = NULL;         /* Borrowed engine block. */
         break;
-#ifdef __GLIBC__
     case TAC_GNU:
         job->gnu.loaded = 0;
         rc = tac_regex_windows (&in, &job->read_size, job->before, out,
                                 tac_gnu_search, &job->gnu);
         break;
-#endif
     default:
         rc = tac_literal (&in, job->sep, job->before, &job->read_size, out);
         free (in.data);
@@ -1444,14 +1518,7 @@ tac_file (int fd, tac_job *job, bl_output *out)
 static void
 tac_help (void)
 {
-    puts ("Concatenate and print files in reverse (last record first).");
-    puts ("");
-    puts ("    tac [OPTION]... [FILE]...");
-    puts ("");
-    puts ("    -b, --before          attach the separator before each record");
-    puts ("    -r, --regex           the separator is a GNU Emacs regex");
-    puts ("    -s, --separator=SEP   record separator (default newline)");
-    puts ("    -h, --help / -V, --version");
+    builtin_help ();
 }
 
 static const struct { const char *name; int arg, id; } tac_longopts[] = {
@@ -1459,7 +1526,6 @@ static const struct { const char *name; int arg, id; } tac_longopts[] = {
     { "help", 0, 'h' }, { "version", 0, 'V' }, { NULL, 0, 0 }
 };
 
-#ifdef __GLIBC__
 /* glibc compiles X+ by copying X and then mis-evaluates anchors in the
    copy. That copy is where set_regs fails to finish when X can match empty
    and contains \` ^ \< or \>. Those nullable pluses are spelled XX*.
@@ -1477,7 +1543,7 @@ static const struct { const char *name; int arg, id; } tac_longopts[] = {
 typedef struct {
     char *buf;
     size_t len, cap;
-    int changed, backref, failed, depth;
+    int changed, backref, glibc_bracket, failed, depth;
 } tac_spell;
 
 typedef struct {
@@ -1575,6 +1641,7 @@ spell_bracket (tac_spell *sp, tac_parser *ps, tac_token *t)
     if (i < n && s[i] == ']') i++;
     while (i < n && s[i] != ']') {
         if (s[i] == '[' && i + 1 < n && (s[i + 1] == '.' || s[i + 1] == '=')) {
+            sp->glibc_bracket = 1;
             unsigned char kind = s[i + 1];
             i += 2;
             while (i + 1 < n && !(s[i] == kind && s[i + 1] == ']')) i++;
@@ -1583,6 +1650,7 @@ spell_bracket (tac_spell *sp, tac_parser *ps, tac_token *t)
             continue;
         }
         if (s[i] == '-' && i + 2 < n && s[i + 1] == '-' && s[i + 2] == '-') {
+            sp->glibc_bracket = 1;
             i += 3;
             continue;
         }
@@ -1757,6 +1825,8 @@ spell_might_loop (const char *s)
     return plus && anchor;
 }
 
+enum { TAC_SPELL_UNSUPPORTED = -2 };
+
 static int
 tac_spell_anchor_plus (const char *pattern, char **out)
 {
@@ -1776,6 +1846,14 @@ tac_spell_anchor_plus (const char *pattern, char **out)
     tac_spell_piece piece;
     int rc = spell_alts (&sp, &ps, &t, 0, &piece);
     int bad = rc < 0 || sp.failed || t.type != TK_END;
+#ifndef __GLIBC__
+    /* Only backreferences use the bundled fallback. Even with a reference,
+       a collating element or ambiguous bracket such as [a---] needs glibc. */
+    if (bad || !sp.backref || sp.glibc_bracket) {
+        free (sp.buf);
+        return TAC_SPELL_UNSUPPORTED;
+    }
+#endif
     if (bad || !sp.changed || sp.backref) {
         int refuse = !sp.backref && ((bad && sp.changed) || (bad && spell_might_loop (pattern)));
         free (sp.buf);
@@ -1786,7 +1864,19 @@ tac_spell_anchor_plus (const char *pattern, char **out)
     *out = sp.buf;
     return 1;
 }
-#endif
+
+/* Restore the process-wide syntax before returning to Bash. */
+static int
+tac_gnu_compile (regex_t *re, const char *pattern)
+{
+    re->fastmap = malloc (256);
+    if (!re->fastmap) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+    reg_syntax_t saved = re_set_syntax (RE_SYNTAX_EMACS);
+    const char *error = re_compile_pattern (pattern, strlen (pattern), re);
+    re_set_syntax (saved);
+    if (error) { builtin_error ("%s", error); return EXECUTION_FAILURE; }
+    return 0;
+}
 
 /* Select the matcher once per invocation. Returns 0 or an exit status. */
 static int
@@ -1795,27 +1885,30 @@ tac_prepare (tac_job *job, int regex, regex_t *re)
     if (!regex) return 0;
     if (!*job->sep) { builtin_error ("separator cannot be empty"); return EXECUTION_FAILURE; }
 #ifdef __GLIBC__
-    /* glibc decides validity exactly as GNU tac does. re_syntax_options
-       belongs to the process, including Bash's own regex users. */
-    re->fastmap = malloc (256);
-    if (!re->fastmap) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
-    reg_syntax_t saved = re_set_syntax (RE_SYNTAX_EMACS);
-    const char *error = re_compile_pattern (job->sep, strlen (job->sep), re);
-    re_set_syntax (saved);
-    if (error) { builtin_error ("%s", error); return EXECUTION_FAILURE; }
-    job->gnu.re = re;
+    /* glibc decides validity exactly as GNU tac does. */
+    if (tac_gnu_compile (re, job->sep)) return EXECUTION_FAILURE;
 #endif
     if (tac_byte_atom (job->sep, &job->atom)) { job->mode = TAC_ATOM; return 0; }
     int status = tac_engine_compile (&job->engine, job->sep);
     if (status == TE_OK) { job->mode = TAC_ENGINE; return 0; }
     if (status == TE_ESPACE) { builtin_error ("memory exhausted"); return EXECUTION_FAILURE; }
-#ifdef __GLIBC__
+#ifndef __GLIBC__
+    if (status != TE_UNSUPPORTED) {
+        builtin_error ("%s", tac_re_errors[status]);
+        return EXECUTION_FAILURE;
+    }
+    if (tac_gnu_compile (re, job->sep)) return EXECUTION_FAILURE;
+#endif
     /* The original pattern is already compiled. Replace it only when the
        spelling differs, and do not search a '+' the spelling could not
        finish: that is the call that does not return. */
     if (status == TE_UNSUPPORTED) {
         char *spelled = NULL;
         int spell = tac_spell_anchor_plus (job->sep, &spelled);
+        if (spell == TAC_SPELL_UNSUPPORTED) {
+            builtin_error ("this regex separator requires the GNU regex API on this build");
+            return EXECUTION_FAILURE;
+        }
         if (spell < 0) {
             builtin_error ("this regex separator cannot be matched safely");
             return EXECUTION_FAILURE;
@@ -1823,34 +1916,24 @@ tac_prepare (tac_job *job, int regex, regex_t *re)
         if (spell > 0) {
             regfree (re);
             memset (re, 0, sizeof *re);
-            re->fastmap = malloc (256);
-            if (!re->fastmap) {
-                free (spelled);
-                builtin_error ("out of memory");
-                return EXECUTION_FAILURE;
-            }
-            reg_syntax_t saved = re_set_syntax (RE_SYNTAX_EMACS);
-            const char *error = re_compile_pattern (spelled, strlen (spelled), re);
-            re_set_syntax (saved);
+            int rc = tac_gnu_compile (re, spelled);
             free (spelled);
-            if (error) { builtin_error ("%s", error); return EXECUTION_FAILURE; }
-            job->gnu.re = re;
+            if (rc) return rc;
         }
     }
+    job->gnu.re = re;
     job->mode = TAC_GNU;
     return 0;
-#else
-    if (status == TE_UNSUPPORTED)
-        builtin_error ("this regex separator requires the GNU regex API on this build");
-    else
-        builtin_error ("%s", tac_re_errors[status]);
-    return EXECUTION_FAILURE;
-#endif
 }
 
 int
 tac_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("tac"))
+        return EXECUTION_SUCCESS;
     tac_job job;
     memset (&job, 0, sizeof job);
     job.sep = "\n";
@@ -1887,7 +1970,7 @@ tac_builtin (WORD_LIST *list)
                 }
             if (match < 0) {
                 builtin_error ("unrecognized option '%s'", w);
-                builtin_usage (); free (files); return EXECUTION_FAILURE;
+                tac_try_help (); free (files); return EXECUTION_FAILURE;
             }
             id = tac_longopts[match].id;
             if (tac_longopts[match].arg) {
@@ -1895,11 +1978,11 @@ tac_builtin (WORD_LIST *list)
                 else if (p->next) { p = p->next; value = p->word->word; }
                 else {
                     builtin_error ("option '--%s' requires an argument", tac_longopts[match].name);
-                    builtin_usage (); free (files); return EXECUTION_FAILURE;
+                    tac_try_help (); free (files); return EXECUTION_FAILURE;
                 }
             } else if (eq) {
                 builtin_error ("option '--%s' doesn't allow an argument", tac_longopts[match].name);
-                builtin_usage (); free (files); return EXECUTION_FAILURE;
+                tac_try_help (); free (files); return EXECUTION_FAILURE;
             }
         }
         /* Short options cluster (-br); -s takes the rest of the word or the
@@ -1911,7 +1994,7 @@ tac_builtin (WORD_LIST *list)
                 else if (p->next) { p = p->next; value = p->word->word; }
                 else {
                     builtin_error ("option requires an argument -- 's'");
-                    builtin_usage (); free (files); return EXECUTION_FAILURE;
+                    tac_try_help (); free (files); return EXECUTION_FAILURE;
                 }
             }
             switch (option) {
@@ -1924,7 +2007,7 @@ tac_builtin (WORD_LIST *list)
                 free (files); return EXECUTION_SUCCESS;
             default:
                 builtin_error ("invalid option -- '%c'", option);
-                builtin_usage (); free (files); return EXECUTION_FAILURE;
+                tac_try_help (); free (files); return EXECUTION_FAILURE;
             }
             if (id || option == 's') break;
         }
@@ -1947,7 +2030,7 @@ tac_builtin (WORD_LIST *list)
             const char *name = n_files ? files[i] : "-";
             int owned = strcmp (name, "-") != 0;
             int fd = owned ? open (name, O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
-            if (fd < 0) { builtin_error ("%s: %s", name, strerror (errno)); rc = EXECUTION_FAILURE; continue; }
+            if (fd < 0) { tac_open_error (name, errno); rc = EXECUTION_FAILURE; continue; }
             int result = tac_file (fd, &job, &out);
             if (result == -2 || result == -3) {
                 /* GNU tac exits here without reading later operands. */
@@ -1958,7 +2041,7 @@ tac_builtin (WORD_LIST *list)
                 break;
             }
             if (result < 0) {
-                if (!out.error) builtin_error ("%s: %s", name, strerror (errno));
+                if (!out.error) tac_read_error (name, errno);
                 rc = EXECUTION_FAILURE;
             }
             if (owned && close (fd) < 0) {
@@ -1973,13 +2056,11 @@ tac_builtin (WORD_LIST *list)
     } else {
         rc = status;
     }
-#ifdef __GLIBC__
     if (regex) {
         regfree (&re);
         free (job.gnu.regs.start); free (job.gnu.regs.end);
         free (job.gnu.data);
     }
-#endif
     if (job.mode == TAC_ENGINE) tac_engine_free (&job.engine);
     free (files);
     return rc;

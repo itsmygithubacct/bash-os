@@ -31,7 +31,10 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "shim-prog-name.h"
 #include "bl-output.h"
+#include "bos-gnu-help.h"
+#include "argv-permute.h"
 
 typedef struct {
     char *bytes;
@@ -203,9 +206,28 @@ bp_close_input (FILE *f, int is_stdin)
     return fclose (f);
 }
 
+static int paste_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 paste_builtin (WORD_LIST *list)
 {
+    static const char *const long_args[] = { "delimiters", NULL };
+    WORD_LIST *args = bos_permute (list, "d:sz", long_args);
+    int rc = paste_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+paste_main (WORD_LIST *list)
+{
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("paste"))
+        return EXECUTION_SUCCESS;
     int sflag = 0;
     unsigned char line_delim = '\n';
     const char *delim_arg = "\t";
@@ -218,15 +240,14 @@ paste_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--version")) {
-            puts ("bashpaste 1.0 (bash-loadable)");
+            puts ("paste 1.0 (bash-loadable)");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--serial")) { sflag = 1; list = list->next; continue; }
         if (!strcmp (w, "--zero-terminated")) { line_delim = '\0'; list = list->next; continue; }
         if (!strcmp (w, "--delimiters")) {
             if (!list->next) {
-                builtin_error ("--delimiters needs DELIM");
-                builtin_usage ();
+                bos_shim_missing_arg (w, 'd', "paste");
                 return EXECUTION_FAILURE;
             }
             list = list->next;
@@ -247,8 +268,7 @@ paste_builtin (WORD_LIST *list)
                         arg = w + pos + 1;
                     else {
                         if (!list->next) {
-                            builtin_error ("-d needs DELIM");
-                            builtin_usage ();
+                            bos_shim_missing_arg ("-d", 'd', "paste");
                             return EXECUTION_FAILURE;
                         }
                         list = list->next;
@@ -257,16 +277,14 @@ paste_builtin (WORD_LIST *list)
                     delim_arg = arg;
                     break;
                 } else {
-                    builtin_error ("unknown flag: %s", w);
-                    builtin_usage ();
+                    bos_shim_bad_option (w, w[pos], "paste");
                     return EXECUTION_FAILURE;
                 }
             }
             list = list->next;
             continue;
         }
-        builtin_error ("unknown flag: %s", w);
-        builtin_usage ();
+        bos_shim_bad_option (w, 0, "paste");
         return EXECUTION_FAILURE;
     }
 

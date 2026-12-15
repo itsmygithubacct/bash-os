@@ -124,13 +124,68 @@ bos_quoteaf (const char *name)
     return out;
 }
 
+/* A file name at the start of a "NAME: message" diagnostic, quoted as
+   bos_quoteaf does only when a shell (or a reader splitting at ": ") needs
+   it, as GNU's diagnostics that start with a file name do: an empty name,
+   white space, shell metacharacters, a colon, a leading '#' or '~', a lone
+   brace, or an unprintable character. */
+static inline char *
+bos_quotef (const char *name)
+{
+    size_t len = strlen (name), i;
+    int need = len == 0;
+    mbstate_t st;
+
+    memset (&st, 0, sizeof st);
+    for (i = 0; i < len && !need;) {
+        unsigned char c = (unsigned char) name[i];
+
+        if (c < 0x80) {
+            if (c < 0x20 || c == 0x7f || strchr (" !\"$&'()*;<=>?[\\^`|:", c))
+                need = 1;
+            else if ((c == '#' || c == '~') && i == 0)
+                need = 1;
+            else if ((c == '{' || c == '}') && len == 1)
+                need = 1;
+            i++;
+        } else {
+            wchar_t w;
+            size_t n = mbrtowc (&w, name + i, len - i, &st);
+
+            if (n == 0 || n == (size_t) -1 || n == (size_t) -2 || !iswprint ((wint_t) w))
+                need = 1;
+            else
+                i += n;
+        }
+    }
+    return need ? bos_quoteaf (name) : strdup (name);
+}
+
 /* A word between the locale's quotation marks: U+2018 and U+2019 under a
    UTF-8 character set, apostrophes otherwise. */
+/* Whether bos_quote uses the curly quotation marks: a UTF-8 locale that
+   a locale variable selects (musl's default with none set is UTF-8,
+   coreutils' is the POSIX locale). */
+static inline int
+bos_quote_utf8 (void)
+{
+    const char *codeset = nl_langinfo (CODESET);
+    const char *locale = getenv ("LC_ALL");
+    if (!locale || !*locale) locale = getenv ("LC_CTYPE");
+    if (!locale || !*locale) locale = getenv ("LANG");
+    return locale && *locale && codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
+}
+
 static inline char *
 bos_quote (const char *text)
 {
     const char *codeset = nl_langinfo (CODESET);
-    int utf8 = codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
+    /* musl's default for setlocale(LC_ALL, "") is UTF-8 even when
+       no locale was requested. Use POSIX quotation marks in that case. */
+    const char *locale = getenv ("LC_ALL");
+    if (!locale || !*locale) locale = getenv ("LC_CTYPE");
+    if (!locale || !*locale) locale = getenv ("LANG");
+    int utf8 = locale && *locale && codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
     const char *left = utf8 ? "\xe2\x80\x98" : "'";
     const char *right = utf8 ? "\xe2\x80\x99" : "'";
     size_t length = strlen (text), mark = strlen (right), at = 0;

@@ -56,6 +56,7 @@
 #include <fcntl.h>
 #include <ctype.h>
 #include <time.h>
+#include <sys/time.h>
 #include <sys/syscall.h>
 #include <poll.h>
 #include <limits.h>
@@ -74,6 +75,7 @@
 #endif
 
 #include "loadables.h"
+#include "shim-prog-name.h"
 
 /* Linux ABI: priority byte = (facility << 3) | level. */
 #define BD_LEVEL(p)    ((p) & 0x07)
@@ -187,21 +189,30 @@ bd_parse_seconds_us (const char *spec, unsigned long long *out)
     return 0;
 }
 
-/* Boot wall-clock offset for -T: time(NULL) - CLOCK_BOOTTIME. The
-   record's timestamp is microseconds since boot. Override via
-   $BASHDMESG_BOOT_EPOCH so tests can render deterministic dates. */
+/* Boot wall-clock offset for -T, in microseconds since the epoch. The
+   record's timestamp is microseconds since boot. As util-linux: the boot
+   time is now less CLOCK_BOOTTIME, to the microsecond, and record times
+   also count the time spent suspended (CLOCK_BOOTTIME less
+   CLOCK_MONOTONIC). $BASHDMESG_BOOT_EPOCH (seconds) overrides it so tests
+   can render deterministic dates. */
 static time_t
 bd_boot_epoch (void)
 {
     const char *env = getenv ("BASHDMESG_BOOT_EPOCH");
-    if (env && *env) return (time_t) strtoll (env, NULL, 10);
-    struct timespec mono;
-    if (clock_gettime (CLOCK_BOOTTIME, &mono) == 0)
-        return time (NULL) - (time_t) mono.tv_sec;
-    /* Fall back to MONOTONIC if BOOTTIME is unavailable (very old
-       kernel — unlikely on bash-os but keep the code robust). */
+    if (env && *env) return (time_t) strtoll (env, NULL, 10) * 1000000;
+    struct timespec mono, boot;
+    struct timeval now;
+    if (clock_gettime (CLOCK_BOOTTIME, &boot) == 0 && gettimeofday (&now, NULL) == 0) {
+        long long up_us = (long long) boot.tv_sec * 1000000LL + boot.tv_nsec / 1000;
+        long long epoch = (long long) now.tv_sec * 1000000LL + now.tv_usec - up_us;
+        if (clock_gettime (CLOCK_MONOTONIC, &mono) == 0) {
+            long long suspended = up_us - ((long long) mono.tv_sec * 1000000LL + mono.tv_nsec / 1000);
+            if (suspended > 0) epoch += suspended;
+        }
+        return (time_t) epoch;
+    }
     if (clock_gettime (CLOCK_MONOTONIC, &mono) == 0)
-        return time (NULL) - (time_t) mono.tv_sec;
+        return (time (NULL) - (time_t) mono.tv_sec) * 1000000;
     return 0;
 }
 
@@ -256,7 +267,9 @@ bd_emit (unsigned int pri, unsigned long long us, const char *text,
         if (human_ts) {
             time_t when;
             struct tm tm;
-            if (!__builtin_add_overflow (boot_epoch, (time_t) (us / 1000000ULL), &when) &&
+            if (us <= (unsigned long long) LLONG_MAX
+                && !__builtin_add_overflow (boot_epoch, (time_t) us, &when)
+                && (when /= 1000000, 1) &&
                 localtime_r (&when, &tm))
                 strftime (tbuf, sizeof tbuf, "[%a %b %e %H:%M:%S %Y] ", &tm);
         }
@@ -287,6 +300,74 @@ bd_emit (unsigned int pri, unsigned long long us, const char *text,
     free (copy);
 }
 
+static int
+bd_selected (unsigned int pri, unsigned long long us, int kernel_only,
+             int facility_mask, int level_mask, int have_since,
+             unsigned long long since_us, int have_until, unsigned long long until_us)
+{
+    if (kernel_only && BD_FACILITY (pri) != 0) return 0;
+    if (facility_mask && (BD_FACILITY (pri) >= BD_FACILITY_COUNT ||
+                          !((facility_mask >> BD_FACILITY (pri)) & 1))) return 0;
+    if (level_mask && !((level_mask >> BD_LEVEL (pri)) & 1)) return 0;
+    if (have_since && us < since_us) return 0;
+    if (have_until && us > until_us) return 0;
+
+    return 1;
+}
+
+/* -F reads the textual syslog format, not /dev/kmsg's comma-separated records. */
+static int
+bd_read_syslog (const char *path, int kernel_only, int facility_mask, int level_mask,
+                int raw, int no_ts, int human_ts, int decode, int have_since,
+                unsigned long long since_us, int have_until, unsigned long long until_us)
+{
+    FILE *fp = fopen (path, "r");
+    if (!fp) { builtin_error ("cannot open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n;
+    time_t boot = bd_boot_epoch ();
+    unsigned int pri = 0;
+    unsigned long long us = 0;
+    int first = 1;
+    while ((n = getline (&line, &cap, fp)) >= 0) {
+        char *text = line, *end;
+        int continuation = !first;
+        first = 0;
+        if (*text == '<' && isdigit ((unsigned char)text[1])) {
+            unsigned long v = strtoul (text + 1, &end, 10);
+            if (*end == '>' && v <= 191) {
+                pri = (unsigned int)v; text = end + 1;
+                continuation = 0; us = 0;
+            }
+        }
+        if (*text == '[' && (end = strchr (text + 1, ']'))) {
+            *end = 0;
+            unsigned long long stamp;
+            if (bd_parse_seconds_us (text + 1, &stamp) == 0) {
+                us = stamp; text = end + 1;
+                if (*text == ' ') text++;
+                continuation = 0;
+            }
+            *end = ']';
+        }
+        if (!bd_selected (pri, us, kernel_only, facility_mask, level_mask,
+                          have_since, since_us, have_until, until_us)) continue;
+        if (raw) {
+            fwrite (line, 1, (size_t)n, stdout);
+            if (!n || line[n - 1] != '\n') putchar ('\n');
+        } else if (continuation) {
+            printf ("%*s", (no_ts ? 0 : human_ts ? 27 : 15) + (decode ? 15 : 0), "");
+            fputs (text, stdout);
+            if (!n || line[n - 1] != '\n') putchar ('\n');
+        } else bd_emit (pri, us, text, 0, no_ts, human_ts, boot, decode);
+    }
+    int failed = ferror (fp) || ferror (stdout);
+    free (line);
+    fclose (fp);
+    return failed ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
+
 /* Read /dev/kmsg records until EAGAIN (no more records) or EOF on a
    fixture file. Decoded records that pass the filters are emitted. */
 static int
@@ -303,12 +384,8 @@ bd_process_record (const char *record, int kernel_only, int facility_mask,
     if (bd_parse_record (record, &pri, &seq, &us, &text) != 0) return 0;
     (void) seq;
 
-    if (kernel_only && BD_FACILITY (pri) != 0) return 0;
-    if (facility_mask && (BD_FACILITY (pri) >= BD_FACILITY_COUNT ||
-                          !((facility_mask >> BD_FACILITY (pri)) & 1))) return 0;
-    if (level_mask && !((level_mask >> BD_LEVEL (pri)) & 1)) return 0;
-    if (have_since && us < since_us) return 0;
-    if (have_until && us > until_us) return 0;
+    if (!bd_selected (pri, us, kernel_only, facility_mask, level_mask,
+                      have_since, since_us, have_until, until_us)) return 0;
 
     bd_emit (pri, us, text, raw, no_ts, human_ts, boot_epoch, decode);
     return 1;
@@ -454,6 +531,7 @@ dmesg_builtin (WORD_LIST *list)
     int no_ts       = 0;
     int human_ts    = 0;
     int do_clear    = 0;
+    const char *saved = NULL;
     int set_console = -1;      /* -n LEVEL */
     int have_since = 0;
     int have_until = 0;
@@ -464,67 +542,72 @@ dmesg_builtin (WORD_LIST *list)
     while (list && list->word->word[0] == '-') {
         const char *w = list->word->word;
         if (!strcmp (w, "-k")) kernel_only = 1;
-        else if (!strcmp (w, "-T")) human_ts = 1;
-        else if (!strcmp (w, "-r")) raw = 1;
+        else if (!strcmp (w, "--kernel")) kernel_only = 1;
+        else if (!strcmp (w, "-T") || !strcmp (w, "--ctime")) human_ts = 1;
+        else if (!strcmp (w, "-r") || !strcmp (w, "--raw")) raw = 1;
         else if (!strcmp (w, "-x") || !strcmp (w, "--decode")) decode = 1;
-        else if (!strcmp (w, "-t")) no_ts = 1;
+        else if (!strcmp (w, "-t") || !strcmp (w, "--notime")) no_ts = 1;
         else if (!strcmp (w, "-w") || !strcmp (w, "--follow")) follow = 1;
         else if (!strcmp (w, "-c") || !strcmp (w, "-C")) do_clear = 1;
         else if (!strcmp (w, "--since")) {
             list = list->next;
-            if (!list) { builtin_error ("--since: missing SECONDS"); builtin_usage (); return EX_USAGE; }
+            if (!list) { bos_shim_missing_arg ("--since", 0, "dmesg"); return EXECUTION_FAILURE; }
             if (bd_parse_seconds_us (list->word->word, &since_us) < 0) {
                 builtin_error ("--since: invalid seconds '%s'", list->word->word);
-                builtin_usage ();
-                return EX_USAGE;
+                bos_shim_try_help ("dmesg");
+                return EXECUTION_FAILURE;
             }
             have_since = 1;
         }
         else if (!strncmp (w, "--since=", 8)) {
             if (bd_parse_seconds_us (w + 8, &since_us) < 0) {
                 builtin_error ("--since: invalid seconds '%s'", w + 8);
-                builtin_usage ();
-                return EX_USAGE;
+                bos_shim_try_help ("dmesg");
+                return EXECUTION_FAILURE;
             }
             have_since = 1;
         }
         else if (!strcmp (w, "--until")) {
             list = list->next;
-            if (!list) { builtin_error ("--until: missing SECONDS"); builtin_usage (); return EX_USAGE; }
+            if (!list) { bos_shim_missing_arg ("--until", 0, "dmesg"); return EXECUTION_FAILURE; }
             if (bd_parse_seconds_us (list->word->word, &until_us) < 0) {
                 builtin_error ("--until: invalid seconds '%s'", list->word->word);
-                builtin_usage ();
-                return EX_USAGE;
+                bos_shim_try_help ("dmesg");
+                return EXECUTION_FAILURE;
             }
             have_until = 1;
         }
         else if (!strncmp (w, "--until=", 8)) {
             if (bd_parse_seconds_us (w + 8, &until_us) < 0) {
                 builtin_error ("--until: invalid seconds '%s'", w + 8);
-                builtin_usage ();
-                return EX_USAGE;
+                bos_shim_try_help ("dmesg");
+                return EXECUTION_FAILURE;
             }
             have_until = 1;
         }
+        else if (!strcmp (w, "-F") || !strcmp (w, "--file")) {
+            if (!(list = list->next)) { bos_shim_missing_arg (w, 'F', "dmesg"); return EXECUTION_FAILURE; }
+            saved = list->word->word;
+        }
+        else if (!strncmp (w, "--file=", 7)) saved = w + 7;
+        else if (!strncmp (w, "-F", 2) && w[2]) saved = w + 2;
         else if (!strcmp (w, "-f")) {
             list = list->next;
-            if (!list) { builtin_error ("-f: missing FACILITIES"); builtin_usage (); return EX_USAGE; }
+            if (!list) { bos_shim_missing_arg ("-f", 'f', "dmesg"); return EXECUTION_FAILURE; }
             int mask = bd_parse_facility_mask (list->word->word);
             if (mask < 0) {
-                builtin_error ("-f: unknown facility in '%s'", list->word->word);
-                builtin_usage ();
-                return EX_USAGE;
+                builtin_error ("unknown facility '%s'", list->word->word);
+                return EXECUTION_FAILURE;
             }
             facility_mask = mask;
         }
         else if (!strcmp (w, "-l")) {
             list = list->next;
-            if (!list) { builtin_error ("-l: missing LEVELS"); builtin_usage (); return EX_USAGE; }
+            if (!list) { bos_shim_missing_arg ("-l", 'l', "dmesg"); return EXECUTION_FAILURE; }
             int mask = bd_parse_level_mask (list->word->word);
             if (mask < 0) {
-                builtin_error ("-l: unknown level in '%s'", list->word->word);
-                builtin_usage ();
-                return EX_USAGE;
+                builtin_error ("unknown level '%s'", list->word->word);
+                return EXECUTION_FAILURE;
             }
             level_mask = mask;
         }
@@ -532,8 +615,7 @@ dmesg_builtin (WORD_LIST *list)
             list = list->next;
             if (!list) {
                 /* util-linux's getopt diagnostic and status. */
-                builtin_error ("option requires an argument -- 'n'");
-                fprintf (stderr, "Try 'dmesg --help' for more information.\n");
+                bos_shim_missing_arg ("-n", 'n', "dmesg");
                 return EXECUTION_FAILURE;
             }
             const char *arg = list->word->word;
@@ -547,21 +629,24 @@ dmesg_builtin (WORD_LIST *list)
             }
             set_console = lvl;
         }
+        else if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
+            puts ("dmesg from util-linux 2.41.5");
+            return EXECUTION_SUCCESS;
+        }
         else if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
-            builtin_usage ();
+            builtin_help ();
             return EXECUTION_SUCCESS;
         }
         else {
-            builtin_error ("unknown flag: %s", w);
-            builtin_usage ();
-            return EX_USAGE;
+            bos_shim_bad_option (w, w[1], "dmesg");
+            return EXECUTION_FAILURE;
         }
         list = list->next;
     }
     if (list) {
-        builtin_error ("unexpected operand: %s", list->word->word);
-        builtin_usage ();
-        return EX_USAGE;
+        builtin_error ("bad usage");
+        bos_shim_try_help ("dmesg");
+        return EXECUTION_FAILURE;
     }
 
     /* These output formats are mutually exclusive in dmesg(1), including
@@ -570,6 +655,16 @@ dmesg_builtin (WORD_LIST *list)
         builtin_error ("mutually exclusive arguments: --raw %s",
                        no_ts ? "--notime" : human_ts ? "--ctime" : "--decode");
         return EXECUTION_FAILURE;
+    }
+
+    if (saved) {
+        if (do_clear || set_console >= 0 || follow) {
+            builtin_error ("--file cannot be combined with a live kernel operation");
+            return EXECUTION_FAILURE;
+        }
+        return bd_read_syslog (saved, kernel_only, facility_mask, level_mask,
+                               raw, no_ts, human_ts, decode, have_since, since_us,
+                               have_until, until_us);
     }
 
     /* -n LEVEL: set console log level. SYSLOG_ACTION_CONSOLE_LEVEL
@@ -644,12 +739,12 @@ char *dmesg_doc[] = {
     "    dmesg [-k] [-T] [-r] [-t] [-x] [--since S] [--until S]",
     "               [-f FACILITIES] [-l LEVELS] [-w|--follow] [-n LEVEL] [-c]",
     "",
-    "    -k          kernel-facility messages only",
-    "    -T          human-readable wall-clock timestamps",
-    "    -r          raw output (keeps the leading <priority> column)",
+    "    -k, --kernel  kernel-facility messages only",
+    "    -T, --ctime   human-readable wall-clock timestamps",
+    "    -r, --raw   raw output (keeps the leading <priority> column)",
     "    -x          decode facility and level names (may be combined with -t)",
     "                -r is incompatible with -t, -T and -x",
-    "    -t          suppress the timestamp column",
+    "    -t, --notime  suppress the timestamp column",
     "    -f FACILS   comma list: kern,user,mail,daemon,auth,syslog,...",
     "    -l LEVELS   comma list: emerg,alert,crit,err,warn,notice,info,debug",
     "    --since S   records at/after S seconds since boot",

@@ -1,17 +1,96 @@
 --- builtins/sleep.c
 +++ builtins/sleep.c
-@@ -44,6 +44,10 @@
+@@ -44,9 +44,89 @@
  #endif
  
  #include <stdio.h>
 +#include <limits.h>
 +#include <errno.h>
++#include <stdlib.h>
++#include <math.h>
 +#include <time.h>
 +#include "trap.h"
  #include "chartypes.h"
  
  #include "loadables.h"
-@@ -121,50 +125,80 @@
++#include "shim-prog-name.h"
++#include "gnu-quote.h"
++
++/* coreutils' "invalid time interval 'X'" for one operand. */
++static void
++sleep_invalid (const char *arg)
++{
++  char *quoted = bos_quote (arg);
++
++  builtin_error ("invalid time interval %s", quoted ? quoted : arg);
++  free (quoted);
++}
++
++/* An operand strtod accepts, then one optional s/m/h/d suffix. Infinity,
++   including an overflow, waits until the process is killed. A multi-suffix
++   interval such as 2m30s returns 0 so the older parser can accept it. */
++static int
++sleep_strtod_seconds (const char *arg, double *seconds)
++{
++  char *end;
++  double value, scale;
++
++  if (arg == 0 || *arg == '\0' || *arg == '-')
++    return 0;
++  errno = 0;
++  value = strtod (arg, &end);
++  if (end == arg)
++    return 0;
++  scale = 1.0;
++  if (*end)
++    {
++      switch (*end)
++        {
++        case 's': scale = 1.0; break;
++        case 'm': scale = 60.0; break;
++        case 'h': scale = 3600.0; break;
++        case 'd': scale = 86400.0; break;
++        default: return 0;
++        }
++      if (end[1] != '\0')
++        return 0;
++      value *= scale;
++    }
++  if (isnan (value) || value < 0.0)
++    return 0;
++  *seconds = value;
++  return 1;
++}
++
++/* The multi-unit extension (2m30s, 1h0.5m): every part is a decimal
++   NUMBER and one s/m/h/d suffix, with nothing after the last suffix, so
++   a typo such as 1d2, 0.1ss or 0.1s5 is rejected as GNU sleep does. */
++static int
++sleep_multi_unit_ok (const char *arg)
++{
++  const char *s = arg;
++  int digits;
++
++  if (*s == '\0')
++    return 0;
++  while (*s)
++    {
++      digits = 0;
++      while (ISDIGIT ((unsigned char) *s))
++        s++, digits++;
++      if (*s == '.')
++        for (s++; ISDIGIT ((unsigned char) *s); s++)
++          digits++;
++      if (digits == 0 || *s == '\0' || strchr ("smhd", *s) == 0)
++        return 0;
++      s++;
++    }
++  return 1;
++}
+ 
+ #define S_SEC	1
+ #define S_MIN	(60*S_SEC)
+@@ -121,50 +201,156 @@
  int
  sleep_builtin (WORD_LIST *list)
  {
@@ -53,54 +132,125 @@
 -	}
 -	builtin_error("%s: bad sleep interval", list->word->word);
 -	return (EXECUTION_FAILURE);
-+  long sec, usec, total_sec = 0, total_usec = 0;
++  long sec, usec;
++  double total_seconds = 0.0;
 +  char *ep, *arg;
 +  WORD_LIST *word;
-+  int r;
++  int r, options = 1, bad = 0;
++  SHELL_VAR *posix_var = find_variable ("POSIXLY_CORRECT");
++  int posix = posix_var && exported_p (posix_var);
 +
-+  if (list && strcmp (list->word->word, "--help") == 0)
-+    { builtin_help (); return sh_chkwrite (EXECUTION_SUCCESS); }
-+  if (list && strcmp (list->word->word, "--version") == 0)
-+    { printf ("sleep (bash-os builtin)\n"); return sh_chkwrite (EXECUTION_SUCCESS); }
-+  if (list == 0)
-+    { builtin_error ("missing operand"); return EXECUTION_FAILURE; }
-+  if (strcmp (list->word->word, "--") == 0)
-+    list = list->next;
-+
-+  /* Validate and add all operands before waiting. */
++  /* Options first, wherever they are, as getopt permutes: only --help and
++     --version (or a prefix of them) exist; "--" ends the options; any
++     other word starting with '-' (except "-" itself) is a usage error. */
 +  for (word = list; word; word = word->next)
 +    {
 +      arg = word->word->word;
-+      if (*arg == 0 || *arg == '-')
-+        goto invalid;
-+      sec = usec = 0;
-+      r = uconvert (arg, &sec, &usec, &ep);
-+      if (r == 0 && (strchr ("dhms", *ep) || strpbrk (arg, "dhms")))
-+        r = parse_gnutimefmt (arg, &sec, &usec);
-+      if (r == 0 || sec < 0 || usec < 0 || sec > LONG_MAX - total_sec)
-+        goto invalid;
-+      total_sec += sec;
-+      total_usec += usec;
-+      if (total_usec >= 1000000)
++      if (options && strcmp (arg, "--") == 0)
++        { options = 0; continue; }
++      if (!options || arg[0] != '-' || arg[1] == 0)
 +        {
-+          if (total_sec == LONG_MAX) goto invalid;
-+          total_sec++;
-+          total_usec -= 1000000;
++          if (posix) options = 0;
++          continue;
 +        }
++      if (arg[1] == '-')
++        {
++          size_t length = strcspn (arg + 2, "=");
++          const char *name = 0;
++
++          if (length && length <= 4 && strncmp (arg + 2, "help", length) == 0)
++            name = "help";
++          else if (length && length <= 7 && strncmp (arg + 2, "version", length) == 0)
++            name = "version";
++          if (name && arg[2 + length])
++            {
++              builtin_error ("option '--%s' doesn't allow an argument", name);
++              bos_shim_try_help ("sleep");
++              return EXECUTION_FAILURE;
++            }
++          if (name && *name == 'h')
++            { builtin_help (); return sh_chkwrite (EXECUTION_SUCCESS); }
++          if (name)
++            { printf ("sleep (bash-os builtin)\n"); return sh_chkwrite (EXECUTION_SUCCESS); }
++        }
++      bos_shim_bad_option (arg, (unsigned char) arg[1], "sleep");
++      return EXECUTION_FAILURE;
++    }
++
++  /* Validate and add all operands before waiting: each bad one is
++     reported, then a single Try line. */
++  options = 1;
++  for (word = list; word; word = word->next)
++    {
++      arg = word->word->word;
++      if (options && strcmp (arg, "--") == 0)
++        { options = 0; continue; }
++      if (posix) options = 0;
++      {
++        double part = 0.0;
++
++        if (!sleep_strtod_seconds (arg, &part))
++          {
++            sec = usec = 0;
++            r = sleep_multi_unit_ok (arg) ? uconvert (arg, &sec, &usec, &ep) : 0;
++            if (r == 0 && sleep_multi_unit_ok (arg))
++              r = parse_gnutimefmt (arg, &sec, &usec);
++            if (r == 0 || sec < 0 || usec < 0)
++              { sleep_invalid (arg); bad = 1; continue; }
++            part = (double) sec + ((double) usec / 1000000.0);
++          }
++        if (isinf (part) || isinf (total_seconds) || part > (double) LONG_MAX
++            || total_seconds > (double) LONG_MAX - part)
++          total_seconds = INFINITY;
++        else
++          total_seconds += part;
++      }
++    }
++  /* As GNU: only a bare "sleep" lacks an operand ("sleep --" waits 0). */
++  if (list == 0)
++    builtin_error ("missing operand");
++  if (list == 0 || bad)
++    {
++      bos_shim_try_help ("sleep");
++      return EXECUTION_FAILURE;
 +    }
 +#if defined (HAVE_NANOSLEEP)
 +  {
 +    struct timespec req, rem;
 +    int result;
++    time_t sleep_sec;
++    long sleep_nsec;
 +
-+    req.tv_sec = total_sec;
-+    req.tv_nsec = total_usec * 1000;
++    if (isinf (total_seconds))
++      {
++        sleep_sec = 24 * 60 * 60;
++        sleep_nsec = 0;
++      }
++    else
++      {
++        sleep_sec = (time_t) total_seconds;
++        sleep_nsec = (long) ((total_seconds - (double) sleep_sec) * 1000000000.0 + 0.5);
++        if (sleep_nsec >= 1000000000L)
++          {
++            sleep_nsec -= 1000000000L;
++            if (sleep_sec < LONG_MAX)
++              sleep_sec++;
++          }
++      }
++    req.tv_sec = sleep_sec;
++    req.tv_nsec = sleep_nsec;
 +    for (;;)
 +      {
 +        QUIT;
 +        result = nanosleep (&req, &rem);
 +        if (result == 0)
-+          break;
++          {
++            if (!isinf (total_seconds))
++              break;
++            req.tv_sec = sleep_sec;
++            req.tv_nsec = sleep_nsec;
++            continue;
++          }
 +        if (errno != EINTR)
 +          { builtin_error ("nanosleep: %s", strerror (errno)); return EXECUTION_FAILURE; }
 +        QUIT;
@@ -113,13 +263,18 @@
 +      }
 +  }
 +#else
-+  fsleep (total_sec, total_usec);
++  if (isinf (total_seconds))
++    for (;;)
++      fsleep (24 * 60 * 60, 0);
++  else
++    {
++      long sleep_sec = (long) total_seconds;
++      long sleep_usec = (long) ((total_seconds - (double) sleep_sec) * 1000000.0 + 0.5);
++      fsleep (sleep_sec, sleep_usec);
++    }
 +#endif
 +  QUIT;
 +  return EXECUTION_SUCCESS;
-+invalid:
-+  builtin_error ("%s: bad sleep interval", arg);
-+  return EXECUTION_FAILURE;
  }
  
  char *sleep_doc[] = {
@@ -131,7 +286,7 @@
  	"As an extension, sleep accepts GNU-style time intervals (e.g., 2m30s).",
  	(char *)NULL
  };
-@@ -174,6 +207,6 @@
+@@ -174,6 +360,6 @@
  	sleep_builtin,
  	BUILTIN_ENABLED,
  	sleep_doc,

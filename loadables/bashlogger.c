@@ -55,10 +55,9 @@ blog_open_syslog_socket (void)
 }
 
 static int
-blog_send_line (const char *line)
+blog_send_line (const char *sock_path, const char *line)
 {
   struct sockaddr_un sun;
-  const char *sock_path = getenv ("BASHLOGGER_SOCKET");
   int fd;
   if (!sock_path || !*sock_path)
     sock_path = "/dev/log";
@@ -269,12 +268,16 @@ blog_cmd (WORD_LIST *args)
     len = snprintf (line, sizeof line, "<%d> %s: %s", pri, tag, msg);
   if (len < 0 || (size_t) len >= sizeof line)
     { builtin_error ("formatted message too long (maximum 3071 bytes)"); return EX_USAGE; }
-  return blog_send_line (line);
+  return blog_send_line (getenv ("BASHLOGGER_SOCKET"), line);
 }
 
 int
 bashlogger_builtin (WORD_LIST *list)
 {
+  /* The front-end already composed the complete RFC 3164/5424 record. */
+  if (list && !strcmp (list->word->word, "-u") && list->next &&
+      list->next->next && !list->next->next->next)
+    return blog_send_line (list->next->word->word, list->next->next->word->word);
   return blog_cmd (list);
 }
 

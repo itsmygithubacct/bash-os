@@ -4,6 +4,7 @@
   "reference": "GNU find on the runner's reference PATH is the independent oracle for parity cases. The runner validates each script status against GNU find, compares stdout bytes and the resulting fixture tree, including modes and links. The metadata contract uses Bash type/help builtins and the documented loadable registry; it is not counted as operation coverage.",
   "coverage": [
     "Bounded depth and default -print on a small nested relative tree.",
+    "POSIX -depth postorder, default -print, and traversal effects across Boolean branches and starting paths.",
     "Boolean expression grouping, basename globs, and -prune traversal control.",
     "-P, -L, and -H behavior on an ordinary directory symlink without a cycle.",
     "Byte-size boundaries, exact and symbolic permission masks, and -empty.",
@@ -13,7 +14,13 @@
     "Postorder -delete of relative entries inside the disposable fixture tree.",
     "GNU error status for a missing starting path and an -L symlink cycle.",
     "Bash type/help metadata contract; xdev mount-boundary behavior is deferred.",
-    "Additional bounded regular-file, hardlink, symlink and multi-operand error continuation regressions."
+    "Additional bounded regular-file, hardlink, symlink and multi-operand error continuation regressions.",
+    "-newermt/-newerXY/-anewer/-cnewer, -samefile, -inum and -links (guest compatibility pass 1).",
+    "Guest pass 4 G57: find -newermt shares date's parser, with TZ=\"ZONE\" prefixes and zone-plus-offset items.",
+    "Guest pass 7 G110/G105: -size unit rounding, -ls/-fls, -xtype and type lists, -ok/-okdir, -used, -fstype, -noleaf, -[no]ignore_readdir_race, -version, and GNU's missing-start-point message.",
+    "Pass 9 (docker suite AN): pass9-errors",
+    "r84-a1-005: -iname folds the case of non-ASCII letters in a UTF-8 locale, as -ipath does.",
+    "r84-a3-008: -exec, -exec + and -execdir run the command PATH finds first, also for names of built-in utilities."
   ],
   "exclusions": [
     "No host or system paths, mount operations, network activity, devices, credentials, or process-control operations are used.",
@@ -32,6 +39,30 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "mkdir -p tree/one/two tree/two\nprintf a > tree/top\nprintf b > tree/one/mid\nprintf c > tree/one/two/deep\nprintf d > tree/two/other\nfind tree -mindepth 1 -maxdepth 2 -type f"
+    },
+    {
+      "id": "depth-postorder",
+      "kind": "parity",
+      "purpose": "Check that -depth takes no argument, is true for default printing, and visits descendants before each directory.",
+      "requires": [
+        "find",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "mkdir -p tree/sub\nprintf x > tree/sub/item\nfind tree -depth"
+    },
+    {
+      "id": "depth-global",
+      "kind": "parity",
+      "purpose": "Check that -depth sets postorder for all roots even in a branch skipped by short-circuit evaluation, and that -prune is true without blocking descent.",
+      "requires": [
+        "find",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "mkdir -p first/sub second/sub\nprintf x > first/sub/item\nprintf y > second/sub/item\nfind first second \\( -prune -print \\) -o \\( ! -depth \\)"
     },
     {
       "id": "expression-prune",
@@ -240,6 +271,470 @@
       "script": "mkdir tree\nprintf hidden > tree/file\nchmod 000 tree\nif find tree -maxdepth 0; then rc=0; else rc=$?; fi\nchmod 700 tree\nexit \"$rc\"",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "quit-multiple-starts",
+      "kind": "parity",
+      "purpose": "Stops before descent and a later missing operand.",
+      "requires": [
+        "find",
+        "mkdir"
+      ],
+      "script": "mkdir tree; : > tree/file\nfind tree missing -print -quit",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "quit-depth",
+      "kind": "parity",
+      "purpose": "Stops the depth-first traversal without evaluating its parent or later actions.",
+      "requires": [
+        "find",
+        "mkdir"
+      ],
+      "script": "mkdir -p tree/sub; : > tree/sub/file\nfind tree -depth -print -quit -print",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "quit-negated",
+      "kind": "parity",
+      "purpose": "Negation and disjunction cannot resume evaluation after quit.",
+      "requires": [
+        "find",
+        "mkdir"
+      ],
+      "script": "mkdir tree; : > tree/file\nfind tree ! -quit -o -print",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "quit-short-circuit",
+      "kind": "parity",
+      "purpose": "A skipped quit leaves implicit printing active.",
+      "requires": [
+        "find"
+      ],
+      "script": ": > a; : > b\nfind a b -name a -o -quit",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "quit-exec-batch",
+      "kind": "parity",
+      "purpose": "Flushes the pending command arguments on quit.",
+      "requires": [
+        "find",
+        "printf"
+      ],
+      "script": ": > a; : > b\nfind a b -exec printf '%s\\n' '{}' + -quit",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "quit-exec-batch-status",
+      "kind": "parity",
+      "purpose": "Returns failure if the pending command fails during quit.",
+      "requires": [
+        "find",
+        "false"
+      ],
+      "script": ": > a\nfind a -exec false '{}' + -quit",
+      "expected_status": 1,
+      "stderr": "empty"
+    },
+    {
+      "id": "newer_xy_and_date",
+      "kind": "parity",
+      "purpose": "-newermt DATE, -newerXY REF, -anewer and -newer compare the chosen timestamps like GNU (guest pass 1, G13).",
+      "requires": [
+        "find",
+        "touch",
+        "sort"
+      ],
+      "script": "touch -d @100 a; touch -d @200 b; touch -d @2000000000 c\nfind . -newermt 2000-01-01 ! -name . | sort\nfind . -newermt '1970-01-01 00:02:00Z' ! -name . | sort\nfind . -newermt @150 ! -name . | sort\nfind . -newermm a ! -name . | sort\nfind . -newer b ! -name . | sort\nfind . -neweram b ! -name . | sort\nfind . -anewer a ! -name . | sort\nfind . -newermt '2033-05-18 03:33:20' ! -name . | sort",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "samefile_inum_links",
+      "kind": "parity",
+      "purpose": "-samefile, -inum and -links select by inode and link count (guest pass 1, G13).",
+      "requires": [
+        "find",
+        "touch",
+        "ln",
+        "sort",
+        "stat"
+      ],
+      "script": "touch h1 x; ln h1 h2; mkdir d\nfind . -samefile h1 | sort\nfind . -samefile h1 ! -name h1\nfind . -inum $(stat -c %i h1) | sort\nfind . -type f -links 2 | sort\nfind . -type f -links -2\nfind . -type f -links +1 | sort",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "newer_bad_operands",
+      "kind": "parity",
+      "purpose": "An invalid -newerXY letter, an unparsable date and a missing -samefile reference fail with status 1.",
+      "requires": [
+        "find"
+      ],
+      "script": "find . -newerqt 2000-01-01 || echo rc=$?\nfind . -newermt 'not a date at all' || echo rc=$?\nfind . -samefile missing || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "printf_directives_and_widths",
+      "kind": "parity",
+      "purpose": "GNU -printf directives %m %#m %M %T@ %A+ %AT %t %Tk %u %U %g %G %b %k %n %d %y %Y %l %P %H %S, flags/width/precision, octal and \\\\c escapes (guest pass 2, G32).",
+      "requires": [
+        "find",
+        "touch",
+        "chmod",
+        "ln",
+        "mkfifo",
+        "sort"
+      ],
+      "script": "export TZ=UTC0 LC_ALL=C\nmkdir s; printf abc > s/f; chmod 644 s/f; touch -d @1709622489.25 s/f; ln -s f s/l; ln -s nope s/dang; ln -s loop s/loop; mkfifo s/p; chmod 755 s\nfind s/f -printf '[%05s|%-5s|%5m|%#m|%05m|%.2f|%-6f|%10T@]\\n'\nfind s/f -printf '%t\\n%T@\\n%T+\\n%TT\\n%TS\\n%Tk\\n%TY-%Tm-%Td %TH:%TM %Ta %Tb %Tp %TZ %Tz %Ts %Tj %TD %Tc\\n'\nfind s -printf '%y %Y %p %l %d %P %H|\\n' | sort\nfind s/f -printf '%b %k %n %S %M %m\\n'\nfind s/f -printf '%u:%g %U:%G\\n' | { IFS=' ' read -r names ids; [[ $names == \"$(id -un):$(id -gn)\" && $ids == \"$(id -u):$(id -g)\" ]] && echo owner-ok; }\nfind s -maxdepth 0 -printf '%M %m %#m %y\\n'; find s/l -printf '%M\\n'; find s/p -printf '%M %y\\n'\nfind s/f -printf 'a\\tb\\101\\cZZZ\\n'; echo",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "printf_bad_directives",
+      "kind": "parity",
+      "purpose": "A lone trailing % is an error (status 1); an unknown directive or escape is warned about and printed literally with status 0 (guest pass 2, G32).",
+      "requires": [
+        "find"
+      ],
+      "script": ": > f\nfind f -printf '%' || echo rc=$?\nfind f -printf '%Q|\\q|\\n'; echo rc=$?",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "missing_predicates",
+      "kind": "parity",
+      "purpose": "-daystart, -ipath/-iwholename/-wholename, -regextype with whole-path -regex, -executable/-readable/-writable, -true/-false, -fprint/-fprint0/-fprintf (guest pass 2, G32).",
+      "requires": [
+        "find",
+        "touch",
+        "chmod",
+        "sort",
+        "tr"
+      ],
+      "script": "mkdir s; : > s/f; : > s/ab; chmod 755 s/ab; chmod 644 s/f\nfind s -daystart -mtime 0 | sort\nfind s/f -daystart -mtime +0 || echo none\nfind s -ipath S/F; find s -iwholename 'S/A*'; find s -wholename s/f\nfind s -regex f; find s -regex 's/f'\nfind s -regextype posix-basic -regex 's/\\(a\\|f\\)b*' | sort\nfind s -regextype posix-extended -regex 's/(a|f)b*' | sort\nfind s -regextype bogus -regex x || echo rc=$?\nfind s -type f -executable; find s -type f -readable | sort; find s -type f -writable | sort\nfind s/f -true; find s/f -false; find s/f -not -false\nfind s -name f -fprint out; cat out\nfind s -fprint0 out0 -false; tr '\\0' '|' < out0 | tr -s '|' '\\n' | sort\nfind s -name ab -fprintf outf '%f %m\\n'; cat outf",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "newermt_date_strings",
+      "kind": "parity",
+      "purpose": "-newermt reads date -d's strings, including month names (guest pass 2, G32 via the shared date parser).",
+      "requires": [
+        "find",
+        "touch"
+      ],
+      "script": "export TZ=UTC0\ntouch -d @1709622489 f\nfind f -newermt 'Mar 5 2024 07:00'\nfind f -newermt 'Mar 5 2024 08:00'\nfind f -newermt '03/04/2024'\necho end",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "help-stdout-status",
+      "kind": "contract",
+      "purpose": "GNU tools answer --help with help on stdout and status 0; find --help used to write usage to stderr or exit nonzero (guest pass 2, G38).",
+      "script": "find --help >o 2>e; echo rc=$?; [[ -s o && ! -s e ]] && echo stdout-only",
+      "expected_status": 0,
+      "stdout": "rc=0\nstdout-only\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "newermt_relative_dates",
+      "kind": "parity",
+      "purpose": "-newermt takes relative date strings: '1 hour ago', 'yesterday', '-30 min' and a negated '-2 hours' (guest pass 3, G43; fixed by the shared date parser of pass 2).",
+      "requires": [
+        "find",
+        "touch"
+      ],
+      "script": "touch -d '3 hours ago' old; touch -d '20 min ago' mid; touch new\nfor t in '1 hour ago' yesterday '-30 min' '-2 hours'; do\n  printf '%s:' \"$t\"\n  for f in old mid new; do [[ -n $(find \"$f\" -newermt \"$t\") ]] && printf ' %s' \"$f\"; done\n  echo\ndone\nfind old ! -newermt '-2 hours'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "newermt-tz-prefix-and-offset",
+      "kind": "parity",
+      "purpose": "G57: -newermt reads TZ=\"ZONE\" prefixes and zone-plus-offset items as date -d does.",
+      "requires": [
+        "find",
+        "touch",
+        "sort",
+        "mkdir"
+      ],
+      "script": "export TZ=UTC0\nmkdir t\ntouch -d '2024-01-01 04:00' t/four\ntouch -d '2024-01-01 06:00' t/six\nfind t -type f -newermt 'TZ=\"UTC+5\" 2024-01-01 00:00' | sort\nfind t -type f -newermt '2024-01-01 08:00 UTC+3' | sort\nfind t -type f ! -newermt '2024-01-01 00:00 UTC-0500' | sort",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g110-size-rounds-up-units",
+      "kind": "parity",
+      "purpose": "G110: -size rounds the file size up to whole units before comparing (c, w, b, k, M, G and the default 512-byte blocks, with exact, + and - forms); -size -1k and -size -1M match only empty files.",
+      "requires": [
+        "find",
+        "head",
+        "sort",
+        "tr"
+      ],
+      "script": "mkdir t\n: > t/e\nfor n in 1 2 10 511 512 513 1024 1025 1500 1048576 1048577; do head -c \"$n\" /dev/zero > \"t/s$n\"; done\nfor a in 0 1 2 3 -1 +1 -2 +2 +0 -0 0c 1c 10c -10c +10c 0w 1w 5w 6w -6w +5w 1b 2b -2b +1b 0k 1k 2k -1k +1k -2k +2k 1M 2M -1M +1M -2M 0G 1G -1G +0G 010c ' 1'; do\n  printf '%-5s' \"$a\"; find t -type f -size \"$a\" | sort | tr '\\n' ' '; echo\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g110-size-invalid-operands",
+      "kind": "parity",
+      "purpose": "G110: GNU find's -size diagnostics and status 1 for an empty operand, an unknown unit, a bad number, an overflow and a missing operand.",
+      "requires": [
+        "find"
+      ],
+      "script": ": > e\nfor a in x 1x '' + - 1.5k 1kk k -1.5 1K 99999999999999999999999; do rc=0; find e -size \"$a\" || rc=$?; echo \"[$a] rc=$rc\"; done\nrc=0; find e -size || rc=$?; echo rc=$rc",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "g110-ls-and-fls-format",
+      "kind": "parity",
+      "purpose": "G110: -ls and -fls print GNU's `ls -dils` line (blocks, mode, links, owner, group, size or device numbers, a recent HH:MM or an old/future year, backslash-escaped names and the -> target); 512-byte blocks under POSIXLY_CORRECT. The inode column is cut because inode numbers differ between the two sandboxes; the 9-wide column keeps the rest aligned.",
+      "requires": [
+        "find",
+        "touch",
+        "head",
+        "ln",
+        "mkdir",
+        "date",
+        "cut",
+        "cat"
+      ],
+      "script": "mkdir -p t/sub\nhead -c 1500 /dev/zero > t/data\n: > 't/sp ace'; : > \"t/$(printf 'nl\\nx')\"; : > 't/q\"x\\y'; : > \"t/$(printf 'c\\001\\177\\303\\251')\"; : > \"t/$(printf 't\\tb')\"\nln -s data t/link; ln -s 'no such' t/dangling\n: > t/old; : > t/future\nrecent=$(( ($(date +%s) / 86400 - 10) * 86400 + 3600 ))\nfor f in t/*; do [ -L \"$f\" ] || touch -d '2021-02-03 04:05:06' \"$f\"; done\ntouch -d \"@$recent\" t/data t/sub\ntouch -d '2020-01-02 03:04:05' t/old\ntouch -d '2031-06-07 08:09:10' t/future\ntouch -h -d '2022-03-04 05:06:07' t/link t/dangling\ntouch -d '2023-04-05 06:07:08' t\nfind t -mindepth 1 -ls | cut -c11- | LC_ALL=C sort\nfind t/data /dev/null -fls out\ncut -c11- out\nrm out\nPOSIXLY_CORRECT=1 find t/data -ls | cut -c11-\nfind -L t/link t/dangling -ls | cut -c11-",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g110-xtype-and-type-lists",
+      "kind": "parity",
+      "purpose": "G110: -xtype checks the type -type does not (the target under -P/-H, the link itself under -L; a broken link stays l), and both take comma-separated type lists.",
+      "requires": [
+        "find",
+        "ln",
+        "mkdir",
+        "sort",
+        "tr"
+      ],
+      "script": "mkdir -p xt/d\n: > xt/f\nln -s f xt/lf; ln -s d xt/ld; ln -s nosuch xt/ln; ln -s lf xt/llf\nfor m in -P -H -L; do for t in f d l f,d l,f; do\n  printf '%s %s: ' \"$m\" \"$t\"; find $m xt -xtype \"$t\" | sort | tr '\\n' ' '; printf '/ '; find $m xt -type \"$t\" | sort | tr '\\n' ' '; echo\ndone; done\nfind -H xt/lf xt/ln -maxdepth 0 -xtype l\nfind -H xt/lf -xtype f\necho end",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g110-type-list-diagnostics",
+      "kind": "parity",
+      "purpose": "G110: GNU find's -type/-xtype argument diagnostics (unknown letter, empty, trailing comma, missing separator, duplicate, D) and status 1.",
+      "requires": [
+        "find"
+      ],
+      "script": ": > e\nfor o in -type -xtype; do for a in x '' f, ff f,f D ,f 'f d'; do rc=0; find e $o \"$a\" || rc=$?; echo \"$o [$a] rc=$rc\"; done; done",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "g110-symlink-loop-entry-under-L",
+      "kind": "parity",
+      "purpose": "G110 (-xtype under -L): a self-referencing link is a 'Too many levels of symbolic links' error under -L, is not evaluated, and the walk continues with status 1.",
+      "requires": [
+        "find",
+        "ln",
+        "mkdir",
+        "sort"
+      ],
+      "script": "mkdir t\n: > t/f\nln -s self t/self\nrc=0; find -L t -xtype l -o -type f -print | sort || rc=$?\nrc=0; find -L t >/dev/null || rc=$?; echo rc=$rc",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "g110-ok-okdir-answers",
+      "kind": "parity",
+      "purpose": "G110: -ok and -okdir prompt \"< CMD ... FILE > ? \" on stderr and read the answer from standard input (y/Y agrees; n, other text and end of input do not); a seekable input is left just after the last answer; -ok has no + form.",
+      "requires": [
+        "find",
+        "printf",
+        "cat",
+        "mkdir"
+      ],
+      "script": "mkdir -p n1/n2; : > n1/n2/f; : > a; : > b; : > c\nprintf 'y\\nn\\nyes\\n' | find a b c -ok printf 'hit %s\\n' {} \\;\nfind a -ok printf 'hit %s\\n' {} \\; </dev/null; echo eof-rc=$?\nprintf 'y\\n' | find a -ok false \\; -o -print\nprintf ' y\\n' | find a -ok printf no \\; -o -print\nprintf 'y\\n' | find n1 -name f -okdir printf 'dir %s\\n' {} \\;\nprintf 'y\\nY\\nrest\\n' > answers\n{ find a b -ok printf 'got %s\\n' {} \\; ; cat; } < answers\nrc=0; find a -ok printf {} + || rc=$?; echo rc=$rc",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "g110-used-days",
+      "kind": "parity",
+      "purpose": "G110: -used N compares the days from the last status change to the last access (N: N-1 <= days < N, +N: more, -N: fewer); an access older than the change never matches.",
+      "requires": [
+        "find",
+        "touch",
+        "date",
+        "sort",
+        "tr",
+        "mkdir"
+      ],
+      "script": "mkdir u\nnow=$(date +%s)\nfor x in -86400 3600 43200 129600 216000; do : > \"u/a$x\"; touch -a -d \"@$((now + x))\" \"u/a$x\"; done\n: > u/z\nfor n in 0 1 2 3 -1 -2 +0 +1 +2 1.25 -1.25; do printf '%s: ' \"$n\"; find u -type f -used \"$n\" | sort | tr '\\n' ' '; echo; done\nrc=0; find u -used x || rc=$?; echo rc=$rc",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "g110-fstype-noleaf-race-version",
+      "kind": "parity",
+      "purpose": "G110: -fstype matches the type -printf %F reports (from the mount table), -noleaf and -[no]ignore_readdir_race are accepted as true, a missing starting point is still reported under -ignore_readdir_race, and -version/--version answer with status 0 wherever they stand.",
+      "requires": [
+        "find",
+        "head"
+      ],
+      "script": "fs=$(find . -maxdepth 0 -printf '%F')\necho \"fs=$fs\"\nfind . -maxdepth 0 -fstype \"$fs\" -print\nfind . -maxdepth 0 -fstype nosuchfs -print\nfind . -maxdepth 0 -noleaf -ignore_readdir_race -noignore_readdir_race -print\nrc=0; find nosuch -ignore_readdir_race || rc=$?; echo rc=$rc\nfind --version | head -c 5; echo\nfind . -maxdepth 0 -version | head -c 5; echo\nrc=0; find . -fstype || rc=$?; echo rc=$rc\nrc=0; find . -fls || rc=$?; echo rc=$rc",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "g105-missing-start-point-message",
+      "kind": "parity",
+      "purpose": "G105: a missing starting point is reported as GNU find does (\"find: 'nosuch': No such file or directory\", names quoted and escaped), the other starting points are still searched, and the status is 1.",
+      "requires": [
+        "find",
+        "mkdir"
+      ],
+      "script": "mkdir d\nrc=0; find nosuch d -maxdepth 0 || rc=$?; echo rc=$rc\nrc=0; find d 'a b' \"it's\" 'x\\y' -maxdepth 0 || rc=$?; echo rc=$rc\nrc=0; find d/x '' || rc=$?; echo rc=$rc",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass9-errors",
+      "kind": "parity",
+      "purpose": "Docker suite find/find-errors and errors/find: GNU find's 'unknown predicate `X'' and 'Expected a positive decimal integer argument to -maxdepth, but got 'X'' diagnostics, a range error, and their status 1.",
+      "requires": [
+        "find"
+      ],
+      "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\nmkdir x; touch x/f\ne find x nosuch -name f\ne find x -bogus\ne find x -name\ne find x -maxdepth z\ne find . -maxdepth -1\ne find . -maxdepth 99999999999\ne find . -mindepth x\ne find --bogus\ne find -@\ne find . -maxdepth 03 -prune\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "default-root-and-operators",
+      "kind": "parity",
+      "purpose": "Bare find, conjunction and disjunction aliases, and comma precedence and side effects.",
+      "requires": [
+        "find"
+      ],
+      "script": "find | sort\n: > ab\nfind ab -false -or -true -and -name ab\nfind ab -true -or -false , -print\nfind ab \\( -print , -false \\) -or -print\nfind ab -false , -true -and -false",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "emacs-grouping",
+      "kind": "parity",
+      "purpose": "Default and explicit Emacs syntax, literal unescaped parentheses, case folding, and switching dialects.",
+      "requires": [
+        "find"
+      ],
+      "script": ": > ab; : > '(a)b'\nfind ab -regex '\\(a\\)b'\nfind ab -regextype emacs -iregex '\\(A\\)B'\nfind '(a)b' -regex '(a)b'\nfind ab -regextype posix-extended -regex '(a)b' -regextype emacs -regex '\\(a\\)b'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "files0-starting-points",
+      "kind": "parity",
+      "purpose": "Stream starting points from stdin and a file. Exercise embedded newlines, repeats, empty input, a final unterminated name and invalid combinations.",
+      "requires": [
+        "find"
+      ],
+      "script": ": > 'a b'; : > $'a\\nb'\nprintf '%s\\0' 'a b' $'a\\nb' 'a b' | find -files0-from - -printf '%p\\0'\nprintf '%s' 'a b' > names\nfind -files0-from names\nfind -files0-from /dev/null\nprintf '\\0a b\\0' | find -files0-from - || echo rc=$?\nfind . -files0-from names || echo rc=$?\nfind -files0-from - -ok true '{}' \\; </dev/null || echo rc=$?\nfind -files0-from missing || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "symlink-targets-zero-mask-and-level",
+      "kind": "parity",
+      "purpose": "Search the stored target with and without dereferencing, and accept both zero-mask and search-level options.",
+      "requires": [
+        "find"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty",
+      "script": ": > target; ln -s target link; ln -s MISSING dangling\nfind -O0 link -lname 'tar*'\nfind -O3 link -ilname 'TAR*'\nfind -L link -lname 'tar*'\nfind -L dangling -ilname 'miss*'\nfind target -perm /000"
+    },
+    {
+      "id": "numeric-user-and-group-ids",
+      "kind": "parity",
+      "purpose": "Take an all-digit -user or -group argument that names no account as the numeric ID, and still reject a non-numeric unknown name.",
+      "requires": [
+        "find"
+      ],
+      "expected_status": 1,
+      "stderr": "nonempty",
+      "script": ": > f\nfind f -user \"$(id -u)\" -group \"$(id -g)\"\nfind f -user 4294967001 -o -group 4294967001\nfind f -user 1x"
+    },
+    {
+      "id": "non-numeric-age-and-id-arguments",
+      "kind": "parity",
+      "purpose": "Reject an empty, bare-sign or non-numeric argument to -mtime, -mmin, -atime, -cmin, -uid, -gid, -links and -inum with status 1 instead of matching every file or none (r80-a3-009), while ordinary numeric arguments still select.",
+      "requires": [
+        "find"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty",
+      "script": ": > f\nfor a in '-mtime x' '-mmin abc' '-mtime 1x' '-atime +z' '-cmin -' '-mtime +-1' '-uid u' '-gid g' '-uid +0x' '-links y' '-inum q'; do\n  if find f $a; then echo \"accepted $a\"; else echo \"rejected $a: $?\"; fi\ndone\nif find f -mtime ''; then echo \"accepted empty\"; else echo \"rejected empty: $?\"; fi\nfind f -mtime 0 -mmin -60 -cmin -60 -atime -1\nfind f -uid \"$(id -u)\" -gid \"$(id -g)\" -links 1"
+    },
+    {
+      "id": "signed-uid-and-gid-comparisons",
+      "kind": "parity",
+      "purpose": "-uid and -gid take +N for an ID above N and -N for an ID below N, like -links, instead of ignoring the sign and comparing for equality.",
+      "requires": [
+        "find"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": ": > f\nu=$(id -u); g=$(id -g)\nfind f -uid \"-$((u + 1))\" -gid \"-$((g + 1))\"\nfind f -uid \"+$((u + 1))\" -o -gid \"+$((g + 1))\"\nfind f -uid \"+$u\" -o -gid \"-$g\"\nfind f -uid \"$u\" -gid \"$g\"\nif [ \"$u\" -gt 0 ]; then find f -uid +0 -gid \"-$((g + 1))\"; else find f -uid -1; fi"
+    },
+    {
+      "id": "fractional-day-ages",
+      "kind": "parity",
+      "purpose": "-mtime, -atime and -ctime take a fractional day count and compare it with the exact age (r81-a3-002): -mtime -0.5 selects files changed in the last 12 hours, 0.5 an age from 12 to 36 hours and +0.5 one above 36 hours, instead of truncating the count to whole days.",
+      "requires": [
+        "find",
+        "date",
+        "touch",
+        "sort",
+        "tr"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "now=$(date +%s); mkdir t\nfor h in 1 11 13 30 40 60; do : > t/h$h; touch -d \"@$((now - h * 3600))\" t/h$h; touch -a -d \"@$((now - h * 3600 - 43200))\" t/h$h; done\nfor n in -0.5 0.5 +0.5 -1.5 1.5 +1.5 0.25 -2.25 1e0 -1 1 +1 0; do\n  printf 'mtime %s:' \"$n\"; find t -type f -mtime \"$n\" | sort | tr '\\n' ' '; echo\n  printf 'atime %s:' \"$n\"; find t -type f -atime \"$n\" | sort | tr '\\n' ' '; echo\ndone\nprintf 'ctime -0.5:'; find t -type f -ctime -0.5 | sort | tr '\\n' ' '; echo\nprintf 'ctime +0.5:'; find t -type f -ctime +0.5 | sort | tr '\\n' ' '; echo"
+    },
+    {
+      "id": "r84-iname-utf8",
+      "kind": "parity",
+      "purpose": "r84-a1-005: in C.UTF-8, -iname matches accented names whatever the case of pattern and name (àb finds ÀB, été and ÉTÉ find Été, a [à] bracket finds À), while ASCII folding and -name stay as before.",
+      "requires": [
+        "find",
+        "sort"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "export LC_ALL=C.UTF-8\nmkdir d\n: > d/ÀB; : > d/Été; : > d/abc\nfor p in aBC àb été ÉTÉ '[à]b' '*É*' '*é*'; do printf '%s:' \"$p\"; find d -iname \"$p\" | sort | tr '\\n' ' '; echo; done\nprintf 'name:'; find d -name 'àb' | tr '\\n' ' '; echo\n"
+    },
+    {
+      "id": "r84-exec-path-override",
+      "kind": "parity",
+      "purpose": "r84-a3-008: a cat earlier in PATH than the system's runs for -exec, -exec + and -execdir, as GNU find execvp's it; a name PATH leads to only through the system directories (or not at all) still runs normally.",
+      "requires": [
+        "find",
+        "cat",
+        "wc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "mkdir pb\nprintf '#!/bin/sh\\necho \"override-${0##*/} $*\"\\n' > pb/cat\nchmod +x pb/cat\nprintf 'l1\\n' > f\nPATH=$PWD/pb:$PATH\nfind f -exec cat {} \\;\nfind f -exec cat {} +\nfind f -execdir cat {} \\;\nfind f -exec wc -l {} \\;\n"
     }
   ]
 }

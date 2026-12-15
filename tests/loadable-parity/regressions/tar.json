@@ -12,13 +12,18 @@
     "Regular hardlink creation for nonconflicting member names, recursive/PAX link targets, duplicate same-inode operands and strip-components link rewriting.",
     "Archive-lifetime writer context across -C and repeated successful/failed calls.",
     "Ordinary FIFO metadata creation/extraction, independent USTAR input, -p and default umask behavior.",
-    "Observe GNU-compatible late hardlink binding after an ordinary archive-name collision; this does not qualify preservation of source topology or data across collisions."
+    "Observe GNU-compatible late hardlink binding after an ordinary archive-name collision; this does not qualify preservation of source topology or data across collisions.",
+    "--same-owner/--no-same-owner/--numeric-owner owner restoration against GNU tar in the same unprivileged sandbox (H2); delayed directory times.",
+    "G39-G41: leading '/' removal and -P, uname/gname in headers, --exclude/--wildcards on extract, -S sparse members, --acls, --transform, --delete and --to-command, against GNU tar.",
+    "G111: -g/--listed-incremental level-0 and increments (GNU snapshot format 2, dumpdir members, renamed and swapped directories, deletion on -g /dev/null extraction), GNU-made incremental archives, -N/--newer/--after-date/--newer-mtime on create and list, and the incremental option diagnostics.",
+    "Pass 9 (docker suite AN): pass9-ustar-record-bytes; pass9-errors"
   ],
   "exclusions": [
     "Append/update, sparse formats, unsafe or absolute member/link paths, device nodes, and exact archive/compression bytes are not asserted.",
     "Device-node parity is deferred pending an isolated synthetic mknod/stat fixture or reviewed syscall mock.",
     "Only stable ordinary regular-file hardlinks and FIFO metadata are extended. Character/block devices, copy-mode special files, concurrent mutation, forward hardlinks, fault injection and exhaustive archive dialects remain outside this coverage.",
-    "Distinct source inodes mapped onto one archive pathname can make a later hardlink alias bind to the replacement data, as independently observed with GNU tar. General preservation of source data/topology across conflicting archive member names is not claimed."
+    "Distinct source inodes mapped onto one archive pathname can make a later hardlink alias bind to the replacement data, as independently observed with GNU tar. General preservation of source data/topology across conflicting archive member names is not claimed.",
+    "Root's default owner restoration cannot be observed in the unprivileged sandbox; it shares the --same-owner path and is checked in the image as root."
   ],
   "cases": [
     {
@@ -43,6 +48,22 @@
         "mkdir",
         "rm",
         "tar"
+      ]
+    },
+    {
+      "id": "normalized-archive-mtime",
+      "kind": "parity",
+      "purpose": "Build the same archive after changing the input timestamp and confirm its extracted timestamp is the requested epoch.",
+      "script": "mkdir src restored\nprintf 'same bytes\\n' > src/member\ntouch -t 202001010000 src/member\ntar --mtime=@0 -cf a.tar -C src member\ntouch -t 202001020000 src/member\ntar --mtime @0 -cf b.tar -C src member\ncmp a.tar b.tar || exit 1\ntar -xf b.tar -C restored\nstat -c %Y restored/member\nrm a.tar b.tar",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "cmp",
+        "mkdir",
+        "rm",
+        "stat",
+        "tar",
+        "touch"
       ]
     },
     {
@@ -252,6 +273,471 @@
         "rm"
       ],
       "script": "mkdir first second restored\nprintf first-data > first/a\nln first/a first/alias\nprintf second-data > second/a\ntar -cf archive.tar -C first a -C ../second a -C ../first alias\n/usr/bin/tar -xf archive.tar -C restored\nprintf 'a=%s\\nalias=%s\\n' \"$(<restored/a)\" \"$(<restored/alias)\"\nif [[ restored/a -ef restored/alias ]]; then printf 'topology=linked\\n'; else printf 'topology=distinct\\n'; fi\nrm archive.tar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "tar-same-owner-foreign-owner-non-root",
+      "kind": "parity",
+      "purpose": "H2: --same-owner makes extraction chown each member to the archived owner; as a non-root user a foreign uid fails with GNU's per-member diagnostic (file before its directory) and exit 2.",
+      "requires": [
+        "tar"
+      ],
+      "script": "/usr/bin/mkdir -p s out\nprintf hi > s/f\n/usr/bin/chmod 4755 s/f\n/usr/bin/touch -d @86400 s/f s\n/usr/bin/tar --owner=12345 --group=12345 -cf other.tar s\ntar --same-owner -xf other.tar -C out 2>/tmp/err || echo rc=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/err\n/usr/bin/stat -c '%a %n' out/s/f\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "tar-default-non-root-keeps-self-owner",
+      "kind": "parity",
+      "purpose": "H2: without --same-owner a non-root extraction does not chown (no diagnostics), and applies the umask (set-id bits dropped) unless -p.",
+      "requires": [
+        "tar"
+      ],
+      "script": "/usr/bin/mkdir -p s out\nprintf hi > s/f\n/usr/bin/chmod 4755 s/f\n/usr/bin/tar --mtime=@1700000000 --owner=12345 --group=12345 -cf other.tar s\ntar -xf other.tar -C out\n/usr/bin/stat -c '%a %n' out/s/f\n/usr/bin/mkdir p\ntar -p -xf other.tar -C p\n/usr/bin/stat -c '%a %n' p/s/f\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "tar-same-owner-name-wins-over-id",
+      "kind": "parity",
+      "purpose": "H2: the archived user/group names are used when they exist locally (here the runner's own), so chown succeeds; --numeric-owner uses the archived ids instead and fails for a foreign id.",
+      "requires": [
+        "tar"
+      ],
+      "script": "/usr/bin/mkdir -p s out num\nprintf hi > s/f\n/usr/bin/touch -d @86400 s/f\n/usr/bin/tar --owner=runner:12345 --group=runner:12345 -cf named.tar s/f\ntar --same-owner -xf named.tar -C out && echo named-ok\ntar --same-owner --numeric-owner -xf named.tar -C num 2>/tmp/err || echo rc=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/err\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "tar-no-same-owner-overrides",
+      "kind": "parity",
+      "purpose": "H2: --no-same-owner after --same-owner turns owner restoration off again (the last option wins).",
+      "requires": [
+        "tar"
+      ],
+      "script": "/usr/bin/mkdir -p s out\nprintf hi > s/f\n/usr/bin/chmod 4755 s/f\n/usr/bin/touch -d @86400 s/f s\n/usr/bin/tar --owner=12345 --group=12345 -cf other.tar s\ntar --same-owner --no-same-owner -xf other.tar -C out && echo quiet\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "tar-directory-mtime-set-after-contents",
+      "kind": "parity",
+      "purpose": "Directory times (and owners) are applied once the members inside the directory are extracted, so an archived directory keeps its modification time.",
+      "requires": [
+        "tar"
+      ],
+      "script": "/usr/bin/mkdir -p s/d out\nprintf hi > s/d/f\n/usr/bin/touch -d @86400 s/d/f s/d s\n/usr/bin/tar -cf d.tar s\ntar -xf d.tar -C out\n/usr/bin/stat -c '%Y %n' out/s out/s/d\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "absolute-names",
+      "kind": "parity",
+      "requires": [
+        "tar"
+      ],
+      "purpose": "G40: tar -c of an absolute path stores it without the leading '/' (GNU's warning on stderr) and the archive extracts; -P keeps the '/' on create and list.",
+      "script": "mkdir src; echo payload > src/f\ntar -cf /tmp/a.tar \"$PWD/src/f\" 2>/tmp/err\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/err\ntar -tf /tmp/a.tar | /usr/bin/sed \"s|^${PWD#/}|PWD|\"\nmkdir x; (cd x && tar -xf /tmp/a.tar) && echo extracted\ntar -cPf /tmp/p.tar \"$PWD/src/f\" 2>/tmp/err; /usr/bin/wc -c < /tmp/err\ntar -tPf /tmp/p.tar | /usr/bin/sed \"s|^$PWD|/PWD|\"\n/usr/bin/rm -rf x/*\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "owner-names-in-headers",
+      "kind": "parity",
+      "requires": [
+        "tar"
+      ],
+      "purpose": "G40: plain archives carry the owner's user and group names (ustar uname/gname), so tar -tv shows names, not ids.",
+      "script": "touch plain\ntar -cf /tmp/u.tar plain\n/usr/bin/dd if=/tmp/u.tar bs=1 skip=265 count=32 2>/dev/null | /usr/bin/tr -d '\\0'; echo\n/usr/bin/dd if=/tmp/u.tar bs=1 skip=297 count=32 2>/dev/null | /usr/bin/tr -d '\\0'; echo\ntar -tvf /tmp/u.tar | /usr/bin/awk '{print $1, $2, $3, $NF}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "extract-exclude-and-wildcards",
+      "kind": "parity",
+      "requires": [
+        "tar"
+      ],
+      "purpose": "G39: --exclude applies on extraction and listing; --wildcards makes member operands fnmatch patterns ('*.c' matches s/a.c).",
+      "script": "mkdir s; touch s/a.c s/b.o\ntar -cf /tmp/x.tar s\nmkdir o1; tar -xf /tmp/x.tar -C o1 --exclude='*.o'; (cd o1 && /usr/bin/find . | /usr/bin/sort)\ntar -tf /tmp/x.tar --exclude=a.c\nmkdir o2; tar -xf /tmp/x.tar -C o2 --wildcards '*.c' || echo rc=$?\n(cd o2 && /usr/bin/find . -type f | /usr/bin/sort)\ntar -tf /tmp/x.tar --wildcards 's/*.o'\ntar -tf /tmp/x.tar '*.c' 2>/tmp/err || echo rc=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/err\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "sparse-members",
+      "kind": "parity",
+      "requires": [
+        "tar"
+      ],
+      "purpose": "G39: -S stores a file with an 512 KiB hole as a sparse member (small archive), tar -tv shows the real size, and extraction restores the hole and the bytes.",
+      "script": "/usr/bin/truncate -s 512K sp; printf x >> sp\ntar -cSf /tmp/sp.tar sp\n[ $(/usr/bin/stat -c %s /tmp/sp.tar) -lt 65536 ] && echo small-archive\ntar -tvf /tmp/sp.tar | /usr/bin/awk '{print $3, $NF}'\nmkdir o; tar -xf /tmp/sp.tar -C o\n/usr/bin/cmp sp o/sp && echo same\n[ $(/usr/bin/stat -c %b o/sp) -le 64 ] && echo has-hole\ntar -xOf /tmp/sp.tar | /usr/bin/wc -c\n/usr/bin/rm -f sp o/sp\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "transform-names",
+      "kind": "parity",
+      "requires": [
+        "tar"
+      ],
+      "purpose": "G41: --transform/--xform rewrite member names with sed s expressions (flags g, x, number) on create and extract; a bad expression is a usage error.",
+      "script": "mkdir s; touch s/f s/aaa\ntar -cf /tmp/t.tar --transform='s,^s,p,' s/f\ntar -tf /tmp/t.tar\ntar -cf /tmp/u.tar --xform='s/a/b/2' --transform='s|s/|q/|' s/aaa\ntar -tf /tmp/u.tar\ntar -cf /tmp/g.tar s/aaa; mkdir o; tar -xf /tmp/g.tar -C o --transform='s/a/A/g;s,^s/,,'; /usr/bin/ls o\ntar -cf /tmp/v.tar --transform='s/(f)/[\\1]/x' s/f; tar -tf /tmp/v.tar\ntar -cf /tmp/w.tar --transform=foo s/f 2>/tmp/err || echo rc=$?\n/usr/bin/sed -n '1s/^.*tar: /tar: /p' /tmp/err\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "delete-members",
+      "kind": "parity",
+      "requires": [
+        "tar"
+      ],
+      "purpose": "G41: --delete removes the named members (and directory contents) in place; a missing member is reported with exit 2.",
+      "script": "mkdir d; touch a b d/c\ntar -cf /tmp/t.tar a b d\ntar --delete -f /tmp/t.tar a d\ntar -tf /tmp/t.tar\ntar --delete -f /tmp/t.tar zz 2>/tmp/err || echo rc=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/err\ntar -tf /tmp/t.tar\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "to-command",
+      "kind": "parity",
+      "requires": [
+        "tar"
+      ],
+      "purpose": "G41: --to-command pipes each regular member to a sh -c command with TAR_FILENAME, TAR_SIZE, TAR_MODE and TAR_FILETYPE; a failing command is reported and tar exits 2.",
+      "script": "mkdir d; echo abc > d/f; chmod 640 d/f; ln -s f d/l\ntar -cf /tmp/t.tar d\ntar -xf /tmp/t.tar --to-command='echo \"$TAR_FILENAME $TAR_SIZE $TAR_MODE $TAR_FILETYPE\"; /usr/bin/tr a-z A-Z'\ntar -xf /tmp/t.tar --to-command='/usr/bin/cat >/dev/null; exit 3' 2>/tmp/err || echo rc=$?\n/usr/bin/sed 's/^.*tar: [0-9]*: /tar: PID: /; s/^.*tar: /tar: /' /tmp/err\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "acls-roundtrip",
+      "kind": "parity",
+      "requires": [
+        "tar",
+        "setfacl",
+        "getfacl"
+      ],
+      "purpose": "G39: --acls stores POSIX ACLs as SCHILY.acl.access/default records and restores them on extract; without --acls none are restored.",
+      "script": "echo q > q; mkdir dd\n/usr/bin/setfacl -m u:$UID:rw q 2>/dev/null || exit 0\n/usr/bin/setfacl -d -m u:$UID:rx dd\ntar --acls -cf /tmp/q.tar q dd\nmkdir o; tar --acls -xf /tmp/q.tar -C o\n/usr/bin/getfacl -c -n o/q o/dd 2>/dev/null\nmkdir n; tar -xf /tmp/q.tar -C n\n/usr/bin/getfacl -c -n n/q 2>/dev/null\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "diff-compare",
+      "kind": "parity",
+      "requires": [
+        "tar"
+      ],
+      "purpose": "G62: -d/--diff/--compare reports what differs on disk with GNU's words (Mod time, Size, Contents, Mode, Symlink, File type, Not linked to, Cannot stat/readlink) and exits 1 when anything differs, 2 for a member that is not in the archive.",
+      "script": "run() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/o; /usr/bin/sed 's/^[^ ]*: line [0-9]*: //' /tmp/e; echo \"rc=$r\"; }\n/usr/bin/mkdir -p s/d; echo a > s/a; echo bb > s/b; /usr/bin/ln -s a s/l; /usr/bin/ln s/a s/h\n/usr/bin/touch -h -d @86400 s/a s/b s/l s/d s\ntar -cf /tmp/x.tar s\nrun tar -df /tmp/x.tar\nrun tar -dvf /tmp/x.tar\necho b > s/a; /usr/bin/touch -d @86400 s/a; run tar --diff -f /tmp/x.tar\necho zzzz > s/a; run tar --compare -f /tmp/x.tar\necho a > s/a; /usr/bin/touch -d @86400 s/a; /usr/bin/chmod 600 s/b; run tar -df /tmp/x.tar; /usr/bin/chmod 644 s/b\n/usr/bin/rm s/l; /usr/bin/ln -s b s/l; run tar -df /tmp/x.tar\n/usr/bin/rm s/l; run tar -df /tmp/x.tar; /usr/bin/ln -s a s/l\n/usr/bin/rm s/b; /usr/bin/mkdir s/b; run tar -df /tmp/x.tar; /usr/bin/rmdir s/b\nrun tar -df /tmp/x.tar s/a\nrun tar -df /tmp/x.tar s/zz\nrun tar -d < /tmp/x.tar\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "diff-compressed",
+      "kind": "parity",
+      "requires": [
+        "tar",
+        "gzip"
+      ],
+      "purpose": "G62: -d reads a gzip archive (-z) and compares through -C.",
+      "script": "run() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/o; /usr/bin/sed 's/^[^ ]*: line [0-9]*: //' /tmp/e; echo \"rc=$r\"; }\n/usr/bin/mkdir s o; echo a > s/a; /usr/bin/touch -d @86400 s/a s\ntar -czf /tmp/x.tgz s\nrun tar -dzf /tmp/x.tgz\ncd o; run tar -dzf /tmp/x.tgz -C ..; cd ..\necho c > s/a; run tar -dzf /tmp/x.tgz\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "dereference",
+      "kind": "parity",
+      "requires": [
+        "tar"
+      ],
+      "purpose": "G62: -h/--dereference archives what symbolic links point to (a file, a directory's contents); a dangling link fails with exit 2.",
+      "script": "run() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/o; /usr/bin/sed 's/^[^ ]*: line [0-9]*: //' /tmp/e; echo \"rc=$r\"; }\n/usr/bin/mkdir s; echo a > s/a; /usr/bin/ln -s s/a la; /usr/bin/ln -s s sl; /usr/bin/ln -s nowhere dang\ntar -chf /tmp/h.tar la; tar -tvf /tmp/h.tar | /usr/bin/cut -c1-10\ntar --dereference -cf /tmp/h2.tar la sl; tar -tf /tmp/h2.tar\ntar -cf /tmp/p.tar la; tar -tvf /tmp/p.tar | /usr/bin/cut -c1-10\nr=0; tar -chf /tmp/d.tar dang 2>/dev/null || r=$?; echo \"dangling rc=$r\"\n/usr/bin/mkdir o; tar -xf /tmp/h.tar -C o; /usr/bin/cat o/la; test -L o/la || echo regular\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "format-option",
+      "kind": "parity",
+      "requires": [
+        "tar"
+      ],
+      "purpose": "G62: --format=FORMAT and -H FORMAT write gnu, oldgnu and v7 headers as GNU tar does (magic, directory slash, ././@LongLink names, v7 limits and refusals); an unknown name is \"Invalid archive format\", exit 2.",
+      "script": "run() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/o; /usr/bin/sed 's/^[^ ]*: line [0-9]*: //' /tmp/e; echo \"rc=$r\"; }\n/usr/bin/mkdir -p s/d; echo a > s/a; /usr/bin/ln -s a s/l; /usr/bin/touch -h -d @86400 s/a s/l s/d s\nfor f in gnu oldgnu v7 ustar; do\n  tar --format=$f -cf /tmp/f.tar s/a s/d s/l; echo \"$f\"\n  tar -tvf /tmp/f.tar | /usr/bin/cut -c1-10,32-\n  /usr/bin/od -An -c -j257 -N8 /tmp/f.tar; /usr/bin/od -An -c -j512 -N100 /tmp/f.tar | /usr/bin/tr -s ' \\\\0' ' '\ndone\ntar -H gnu -cf /tmp/h.tar s/a; /usr/bin/od -An -c -j257 -N8 /tmp/h.tar\ntar --format posix -cf /tmp/p.tar s/a; tar -tf /tmp/p.tar\nn=$(printf \"n%0120d\" 0); : > s/$n; /usr/bin/touch -d @86400 s/$n\ntar --format=gnu -cf /tmp/L.tar s/$n; tar -tf /tmp/L.tar | /usr/bin/wc -c; /usr/bin/od -An -c -N16 /tmp/L.tar | /usr/bin/head -1\nrun tar --format=v7 -cf /tmp/v.tar s/$n\n/usr/bin/mkfifo s/f; run tar --format=v7 -cf /tmp/v.tar s/f\nrun tar --format=bogus -cf /tmp/b.tar s/a\nrun tar -H bogus -cf /tmp/b.tar s/a\n/usr/bin/mkdir x; tar --format=v7 -cf /tmp/v7.tar s/a s/d; tar -xf /tmp/v7.tar -C x; test -d x/s/d && echo v7-dir-extracted\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "fatal-exit-2",
+      "kind": "parity",
+      "requires": [
+        "tar"
+      ],
+      "purpose": "G62: fatal errors end with GNU tar's words and exit 2: not a tar archive, an archive that cannot be opened, a missing -C directory, and an archive cut short (Unexpected EOF in archive).",
+      "script": "run() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/o; /usr/bin/sed 's/^[^ ]*: line [0-9]*: //' /tmp/e; echo \"rc=$r\"; }\necho junk > j.tar; run tar -tf j.tar\n: > e.tar; run tar -tf e.tar\nrun tar -tf nope.tar\necho a > a; tar -cf /tmp/a.tar a\n/usr/bin/head -c 700 /tmp/a.tar > t.tar; run tar -tf t.tar\n/usr/bin/mkdir o; run tar -xf t.tar -C o\n/usr/bin/head -c 1024 /tmp/a.tar > n.tar; run tar -tf n.tar\nrun tar -xf /tmp/a.tar -C /nonexistent\nr=0; tar -tzf j.tar 2>/dev/null || r=$?; echo \"tzf junk rc=$r\"\n/usr/bin/rm -f t.tar n.tar\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "listed-incremental-round-trip",
+      "kind": "parity",
+      "requires": [
+        "tar",
+        "find",
+        "touch",
+        "sleep",
+        "mv",
+        "rm",
+        "sort",
+        "head"
+      ],
+      "purpose": "G111: -g SNAPSHOT makes a level-0 dump (the snapshot names GNU's format 2) and two increments that store only changed files, with dumpdir 'D' members listed by -tvv -G (Y/N/D entries, R/T for a renamed directory, X and a temporary name for two swapped directories); extracting the three dumps with -g /dev/null deletes the files the increments no longer hold and leaves the dumped tree. Archives and snapshot live in /tmp: their times and inode numbers vary. Changes wait a clock tick after each dump: GNU takes a dump's start from the fine clock, so a change within the same coarse tick (the clock file times use) can look older than the dump.",
+      "script": "TOUCH() { /usr/bin/touch -h -d \"@$1\" \"${@:2}\"; }\n/usr/bin/mkdir -p s/a/b s/c s/old s/x s/y s/gone/sub\necho one > s/a/one; echo two > s/a/b/two; echo three > s/c/three; echo o > s/old/o\necho X > s/x/xf; echo Y > s/y/yf; echo g > s/gone/sub/g\nTOUCH 86400 $(/usr/bin/find s)\n/usr/bin/sleep 0.1\ntar -cf /tmp/l0.tar -g /tmp/snap s\n/usr/bin/head -c 15 /tmp/snap; echo\n/usr/bin/sleep 0.1\necho more >> s/a/one; echo new > s/c/new; /usr/bin/rm s/c/three; /usr/bin/rm -r s/gone; /usr/bin/mv s/old s/renamed\nTOUCH 172800 s/a/one s/c/new $(/usr/bin/find s -type d)\n/usr/bin/sleep 0.1\ntar -cf /tmp/l1.tar -g /tmp/snap s\n/usr/bin/sleep 0.1\n/usr/bin/mv s/x s/t; /usr/bin/mv s/y s/x; /usr/bin/mv s/t s/y; echo z > s/renamed/z\nTOUCH 259200 s/renamed/z $(/usr/bin/find s -type d)\n/usr/bin/sleep 0.1\ntar -cf /tmp/l2.tar -g /tmp/snap s\nfor l in 0 1 2; do echo \"== level $l\"; tar -tvv -G -f /tmp/l$l.tar; done\n/usr/bin/mkdir o; cd o\nfor l in 0 1 2; do tar -xf /tmp/l$l.tar -g /dev/null; /usr/bin/find . | LC_ALL=C /usr/bin/sort; done\n/usr/bin/cat s/a/one s/x/* s/y/*\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "incremental-gnu-made-archives",
+      "kind": "parity",
+      "requires": [
+        "tar",
+        "base64",
+        "find",
+        "sort",
+        "mkdir",
+        "cat"
+      ],
+      "purpose": "G111: two incremental archives made by GNU tar 1.35 (-g, gzip'ed: a level 0, then an increment that deletes and adds files, renames a directory and swaps two) are listed with -tvv -G (dumpdirs with X/R/T records) and extracted with -G over a tree holding extra files, which are deleted, with the renames applied.",
+      "script": "printf '%s' 'H4sIAAAAAAACA+3YQWqEMBTG8bfuKbxB8jTxXcBD1GVh0E0hME7B3L6xs2kVplDwTcr7/gsT1E0WP4NZHJ2eL0mMX2NpP3rPcp+30ffbfW5ZmJqBFPpYbm/XpqFrSrdH7/32fB/HzjNHkcA/5pU1XGhI7+Wy0pAJWWtxF/d0//7gP3AH/xqNE40zGBj2X77+7tn+w96/BPjX8Z9gwLb/tYL9Px72/y7Cv4r/dQIC0/5znf57+Ffxn+Hf+v//pOC/D+GB//bgX4Qa/5/9f19Qxf6nFxiw7n+uz38sA/wrNMO/cf/b+V+qzH/nt/M/+D+/BP/G/a/u7COgP+z/wvCv0iv8G/efXa7Rf4R/jUb4Rwghk30CC8FBRgAsAAA=' | /usr/bin/base64 -d > /tmp/l0.tgz\nprintf '%s' 'H4sIAAAAAAACA+3YP26DMBiH4W/OKbiB/2DjC3CCKEMyRgKmFks4Ve3bx66K1FKpUQYMkX/v4k8hGRiegO0YrR6PGa2/1thy5WKetRQqzUKKRlDVUoY+3O06VRVN1t7++96j68uErrkQ2hglfs07q+2onfrx+t7HwVMb6Ozo6FigU1o8ndJ8TItPH9i3Ls3zT9CL51jHtvYfbSz9K67hP0eXgS5j/wkIxfr//itnG/rnauG/jlbgP4t/CwNl+/fbP/+5/vP8rxX8Z/EfBiAo2n/Yp3+8/+fx7+G/9P3/kMF/o9Qz/nVcKv7K/n/e0I79D4dBHsCgaP9rn/889i+X+38epcB/hkbgL9z/fP5n9+S/MQ3858jCf+H+PVv7COh5/9IICf9Z9v/wX7j/wDz8F+v/DP8IIVRkd5egKLsALAAA' | /usr/bin/base64 -d > /tmp/l1.tgz\ntar -tvv -G -zf /tmp/l0.tgz; tar -tvv -G -zf /tmp/l1.tgz; tar -tzf /tmp/l1.tgz\n/usr/bin/mkdir o; cd o; tar -xzf /tmp/l0.tgz -G\necho junk > s/d/junk; /usr/bin/mkdir -p s/d/jd/deeper; echo k > s/x/keep-not\ntar -xzf /tmp/l1.tgz -G\n/usr/bin/find . | LC_ALL=C /usr/bin/sort; /usr/bin/cat s/x/* s/y/* s/d/f s/renamed/o\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "newer-date-options",
+      "kind": "parity",
+      "requires": [
+        "tar",
+        "touch",
+        "sort",
+        "sed",
+        "mkdir"
+      ],
+      "purpose": "G111: -N/--newer/--after-date DATE (data or status time) and --newer-mtime DATE (data time) on create keep directories and leave out older files (\"file is unchanged; not dumped\" with -v); a DATE starting with . or / names a file whose mtime is used; on -t only members not older than DATE are listed; GNU's \"Treating date\" note, unknown-date substitution and missing-file diagnostics.",
+      "script": "run() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/o; /usr/bin/sed 's/^[^ ]*: line [0-9]*: //' /tmp/e; echo \"rc=$r\"; }\n/usr/bin/mkdir -p n/sub; echo o > n/old; echo e > n/edge; echo m > n/sub/mid\n/usr/bin/touch -d '2020-01-01 00:00:00' n/old; /usr/bin/touch -d '2021-01-01 00:00:00' n/edge ref\n/usr/bin/touch -d '2022-06-01 00:00:00' n/sub/mid; /usr/bin/touch -d '2019-01-01' n/sub n\nS() { /usr/bin/sed 's/^[^ ]*: line [0-9]*: //' | LC_ALL=C /usr/bin/sort; }\ntar -cf /tmp/a.tar --newer-mtime=2021-01-01 n; tar -tf /tmp/a.tar | S\ntar -cvf /tmp/b.tar --newer-mtime=./ref n 2>&1 | S\ntar -cvf /tmp/b.tar --newer-mtime '2021-01-01 00:00:01' n 2>&1 | S\ntar -cvf /tmp/c.tar -N 2030-01-01 n 2>&1 | S\ntar -cf /tmp/c.tar --after-date=2021-01-01 n; tar -tf /tmp/c.tar | S\ntar -cf /tmp/all.tar n\ntar -tvf /tmp/all.tar --newer-mtime=2021-01-01 2>&1 | S\ntar -tf /tmp/all.tar -N '2021-06-01 00:00:00' 2>&1 | S\nrun tar -cf /tmp/d.tar -N 'not a date' n\nrun tar -cf /tmp/d.tar -N ./missing n\nrun tar -cf /tmp/d.tar --newer=/missing n\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "incremental-diagnostics",
+      "kind": "parity",
+      "requires": [
+        "tar",
+        "mkdir",
+        "cat",
+        "sed"
+      ],
+      "purpose": "G111: GNU tar's checks of the incremental options: -g with -N, a bad --level, --level without -g (a warning; the archive is made), --level=0 forcing a full dump, and a dumpdir in an incompatible ustar archive.",
+      "script": "run() { r=0; \"$@\" >/tmp/o 2>/tmp/e || r=$?; /usr/bin/cat /tmp/o; /usr/bin/sed 's/^[^ ]*: line [0-9]*: //' /tmp/e; echo \"rc=$r\"; }\n/usr/bin/mkdir -p s/d; echo a > s/a; echo b > s/d/b\nrun tar -cf /tmp/x.tar -g /tmp/s1 -N 2021-01-01 s\nrun tar -cf /tmp/x.tar -g /tmp/s1 --level=x s\nrun tar -cf /tmp/x.tar --level=1 s\ntar -tf /tmp/x.tar | LC_ALL=C /usr/bin/sort\nrun tar -cf /tmp/x.tar --format=ustar -g /tmp/s2 s\ntar -cf /tmp/f0.tar -g /tmp/s3 s; tar -cf /tmp/f1.tar -g /tmp/s3 s; tar -tf /tmp/f1.tar\ntar -cf /tmp/f2.tar -g /tmp/s3 --level=0 s; tar -tf /tmp/f2.tar\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "bash-builtin-help-contract",
+      "kind": "contract",
+      "purpose": "Bash exposes tar as a builtin whose help documents the incremental (-g, -G, --level) and date (-N, --newer-mtime) options.",
+      "script": "[[ $(type -t tar) == builtin ]] || exit 1; h=$(help tar) || exit 1; for w in --listed-incremental -G/--incremental --level=0 --newer-mtime=DATE -N/--newer; do [[ $h == *\"$w\"* ]] || exit 1; done; printf 'tar builtin and documented help available\\n'",
+      "expected_status": 0,
+      "stdout": "tar builtin and documented help available\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "pass9-ustar-record-bytes",
+      "kind": "parity",
+      "purpose": "Docker suite archive/tar-ustar-bytes: GNU tar pads an archive to whole 10240-byte records (20 blocks); -b N and --record-size set other record sizes, and a size that is not a multiple of 512 is an error.",
+      "requires": [
+        "tar"
+      ],
+      "script": "mkdir -p src/sub; printf 'alpha\\n' > src/a; printf 'beta\\n' > src/sub/b; chmod 640 src/a; chmod 750 src/sub\ntouch -h -d @1700000000 src/a src/sub/b src/sub src\ntar --format=ustar -cf u.tar --owner=0 --group=0 --numeric-owner --mtime=@1700000000 --sort=name src/a src/sub/b; wc -c < u.tar; head -c 2048 u.tar | md5sum; md5sum < u.tar; od -An -c -j 257 -N 8 u.tar\ntar -cf - src/a | wc -c\ntar -b 1 -cf - src/a | wc -c\ntar --record-size=1024 -cf - src/a | wc -c\ntar --record-size=1000 -cf - src/a || echo \"rc=$?\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass9-errors",
+      "kind": "parity",
+      "purpose": "Docker suite archive/tar-errors and errors/tar: GNU tar's diagnostics and statuses for a missing member, a bad archive, a missing archive, unknown and argument-less options, conflicting operations, an empty create and an invalid --sort.",
+      "requires": [
+        "tar"
+      ],
+      "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\ne tar -cf x.tar nosuch\nprintf 'junk' > bad.tar; e tar -tf bad.tar\ne tar -xf nosuch.tar\ne tar --bogus\ne tar -@\ne tar\ne tar -f\ne tar -c\ne tar -cf o.tar\ne tar -tf nosuch\ne tar -x -t\ne tar --sort=bogus -cf o.tar .\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "binary-user-xattrs-gnu-interchange",
+      "kind": "parity",
+      "purpose": "Exchange PAX archives with GNU tar in both directions, including binary and empty user attributes, escaped keys and directory metadata.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "python3",
+        "rm"
+      ],
+      "script": "set -e\nmkdir tree from_builtin from_gnu\nprintf payload > tree/f\n/usr/bin/python3 - <<'PYTHON'\nimport os\nfor path in ('tree', 'tree/f'):\n    os.setxattr(path, 'user.label%=', b'blue\\x00\\xff\\nred')\n    os.setxattr(path, 'user.empty', b'')\nPYTHON\ntar --xattrs --format=pax -cf ours.tar tree\n/usr/bin/tar --xattrs -xf ours.tar -C from_builtin\n/usr/bin/tar --xattrs --format=pax -cf gnu.tar tree\ntar --xattrs -xf gnu.tar -C from_gnu\n/usr/bin/python3 - <<'PYTHON'\nimport os\nfor dest in ('from_builtin', 'from_gnu'):\n    for path in ('tree', 'tree/f'):\n        for key in ('user.label%=', 'user.empty'):\n            assert os.getxattr(dest + '/' + path, key) == os.getxattr(path, key)\nPYTHON\nrm ours.tar gnu.tar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r77-empty-dir-replaced-by-file",
+      "kind": "parity",
+      "purpose": "r77-a3-002: extracting a regular file over an existing empty directory replaces the directory (GNU's default); a non-empty directory is kept and the member fails with status 2.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "stat",
+        "rm"
+      ],
+      "script": "echo hi > a.txt\n/usr/bin/tar -cf t.tar a.txt\nrm a.txt\nmkdir -p out/a.txt full/a.txt/keep\ntar -xf t.tar -C out\n/usr/bin/stat -c %F out/a.txt\ncat out/a.txt\nrc=0\ntar -xf t.tar -C full 2>/dev/null || rc=$?\necho \"rc=$rc\"\n/usr/bin/stat -c %F full/a.txt\nrm t.tar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r80-dir-member-replaces-file",
+      "kind": "parity",
+      "purpose": "r80-a3-001: a regular file in the place of a directory member is replaced by the directory (GNU's default), so the directory's members extract.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "stat",
+        "rm"
+      ],
+      "script": "mkdir -p src/sub\necho b > src/sub/b.txt\n/usr/bin/tar -cf t.tar -C src sub\nrm -r src\nmkdir out\necho plain > out/sub\ntar -xf t.tar -C out\necho \"rc=$? $(/usr/bin/stat -c %F out/sub)\"\ncat out/sub/b.txt\nrm t.tar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r80-wildcard-dir-contents-only",
+      "kind": "parity",
+      "purpose": "r80-a3-003: --wildcards 'dir/*' selects what dir holds but not the member dir/ itself (trailing slashes are dropped before matching), on -t and --delete; 'dir/' still selects the directory and its contents.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "cp",
+        "rm"
+      ],
+      "script": "mkdir -p w/dir\necho 1 > w/dir/f\n/usr/bin/tar -cf w.tar -C w dir\nrm -r w\ntar -tf w.tar --wildcards 'dir/*'\ntar -tf w.tar --wildcards --no-wildcards-match-slash 'dir/*'\ntar -tf w.tar --wildcards 'dir/'\ntar -tf w.tar --wildcards --no-recursion 'di?/'\ncp w.tar d.tar\ntar --delete --wildcards -f d.tar 'dir/*'\ntar -tf d.tar\nrm w.tar d.tar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r81-create-strips-dotdot-prefix",
+      "kind": "parity",
+      "purpose": "r81-a3-003: without -P, -c stores a name without everything through its last '..' component ('../out' as 'out', 'm/a/../b/y' as 'b/y'), reports each prefix once, also for hard link targets, and the archive extracts. -P keeps the name.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "ln",
+        "grep",
+        "rm"
+      ],
+      "script": "mkdir -p dd/in m/a m/b x\necho x > dd/out\necho y > m/b/y\nln m/b/y m/b/hl\ntar -cf dd.tar -C dd/in ../out 2>err\ngrep -c \"Removing leading \\`../' from member names\" err\ntar -tf dd.tar\ntar -cf mid.tar m/a/../b 2>err\ngrep -c \"Removing leading \\`m/a/../' from member names\" err\ngrep -c \"Removing leading \\`m/a/../' from hard link targets\" err\ntar -tvf mid.tar | while read -r mode own size day time name rest; do echo \"$mode $name $rest\"; done\ntar -cPf p.tar m/a/../b/y 2>/dev/null\ntar -tPf p.tar\ntar -xf dd.tar -C x\ncat x/out\nrm -r dd m dd.tar mid.tar p.tar err",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r81-delete-occurrence",
+      "kind": "parity",
+      "purpose": "r81-a3-004: --delete --occurrence[=N] removes only the Nth copy of a member operand; a missing occurrence is 'Required occurrence not found' (status 2); --occurrence with no member list is a usage error.",
+      "requires": [
+        "tar",
+        "cp",
+        "rm"
+      ],
+      "script": "echo v1 > f1\n/usr/bin/tar -cf od.tar f1\necho v2 > f1\n/usr/bin/tar -rf od.tar f1\necho v3 > f1\n/usr/bin/tar -rf od.tar f1\nrm f1\nfor o in --occurrence=1 --occurrence --occurrence=3 --occurrence=0; do\n  cp od.tar t.tar\n  tar --delete $o -f t.tar f1\n  echo \"$o: $(tar -xOf t.tar | tr '\\n' ' ')\"\ndone\ncp od.tar t.tar\nrc=0; tar --delete --occurrence=4 -f t.tar f1 2>/dev/null || rc=$?\necho \"4: rc=$rc $(tar -xOf t.tar | tr '\\n' ' ')\"\nrc=0; tar --delete --occurrence -f t.tar 2>/dev/null || rc=$?\necho \"no list: rc=$rc\"\ntar -xO --occurrence=2 -f od.tar f1\nrm od.tar t.tar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r81-gnu-135-option-spellings",
+      "kind": "parity",
+      "purpose": "r81-a3-006: --gunzip and --ungzip read as -z, --add-file[=]FILE adds FILE as a member even when it starts with '-', and --exclude-ignore-recursive=FILE excludes FILE's patterns in that directory and below, as --exclude-ignore does in GNU tar 1.35.",
+      "requires": [
+        "tar",
+        "gzip",
+        "mkdir",
+        "touch",
+        "sort",
+        "rm"
+      ],
+      "script": "echo hi > f\ntar -czf f.tgz f\ntar --gunzip -tf f.tgz\ntar --ungzip -tf f.tgz\necho z > ./-dash\ntar -cf a.tar --add-file=f --add-file -dash\ntar -tf a.tar\nmkdir -p ei/sub/deep\necho 'x*' > ei/.ig\necho 'y*' > ei/sub/.ig\ntouch ei/x1 ei/y1 ei/sub/x2 ei/sub/y2 ei/sub/deep/x3\ntar --exclude-ignore-recursive=.ig -cf e.tar ei\ntar -tf e.tar | sort\nrm -r ei f f.tgz ./-dash a.tar e.tar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r82-existing-dir-mode",
+      "kind": "parity",
+      "purpose": "r82-a3-002: extracting a directory member over a directory that already exists gives it the archived mode (less the umask), as GNU tar's default --overwrite-dir does, including the '.' member; -p does the same without the umask.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "chmod",
+        "stat"
+      ],
+      "script": "umask 022\nmkdir -p ow/x/y\nchmod 755 ow/x\nchmod 750 ow/x/y\ntar -cf ow.tar -C ow x\nchmod 700 ow/x ow/x/y\ntar -xf ow.tar -C ow\nstat -c '%n %a' ow/x ow/x/y\nchmod 700 ow/x ow/x/y\ntar -xpf ow.tar -C ow\nstat -c '%n %a' ow/x ow/x/y\nmkdir dot\n(cd ow/x && tar -cf ../../dot.tar .)\nchmod 700 dot\ntar -xf dot.tar -C dot\nstat -c '%n %a' dot\nrm -r ow dot ow.tar dot.tar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r83-owner-name-without-account",
+      "kind": "parity",
+      "purpose": "r83-a1-006: --owner=NAME and --group=NAME with a name that has no local account store that name, and each member keeps its own uid and gid, as GNU tar 1.35 does; NAME:ID stores both; NAME: with an empty id is still an error.",
+      "requires": [
+        "tar",
+        "awk",
+        "id",
+        "rm"
+      ],
+      "script": "echo x > f\nme=\"$(id -u)/$(id -g)\"\ntar --owner=nosuchuser83 --group=nosuchgroup83 -cvf o.tar f\ntar -tvf o.tar | awk '{print $2}'\nn=$(tar --numeric-owner -tvf o.tar | awk '{print $2}')\n[ \"$n\" = \"$me\" ] && echo ids-kept\ntar --owner=nosuchuser83:1234 --group=nosuchgroup83 -cf p.tar f\ntar -tvf p.tar | awk '{print $2}'\nn=$(tar --numeric-owner -tvf p.tar | awk '{print $2}')\n[ \"$n\" = \"1234/$(id -g)\" ] && echo id-from-option\ntar --owner=nosuchuser83: -cf q.tar f 2>/dev/null || echo rc=$?\nrm -f f o.tar p.tar q.tar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r84-positional-recursion",
+      "kind": "parity",
+      "purpose": "r84-a3-003: on create, --recursion and --no-recursion between names apply to the names after them, as GNU tar 1.35 does: '--no-recursion d --recursion d/s' stores d, d/s and d/s's files, and 'd/s --no-recursion d' stores d/s's tree then d alone.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "rm"
+      ],
+      "script": "mkdir -p d/s\n: > d/top\n: > d/s/f\ntar -cf r.tar --no-recursion d --recursion d/s\ntar -tf r.tar\ntar -cf b.tar d/s --no-recursion d\ntar -tf b.tar\ntar -cvf v.tar --no-recursion d --recursion d/s\nrm -rf d r.tar b.tar v.tar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r85-pax-subsecond-mtime",
+      "kind": "parity",
+      "purpose": "r85-a3-004: a pax archive's mtime records keep their fractions on extraction (files, directories and symlinks), and -d compares the nanoseconds, as GNU tar 1.35 does; a gnu-format archive still restores whole seconds.",
+      "requires": [
+        "tar",
+        "touch",
+        "stat",
+        "mkdir",
+        "rm",
+        "ln"
+      ],
+      "script": "export TZ=UTC0\nmkdir -p s/d\necho a > s/a\nln -s a s/l\ntouch -h -d '2020-01-01 00:00:00.75' s/l\ntouch -d '2020-01-01 00:00:00.5' s/a\ntouch -d '2020-01-02 00:00:00.125' s/d\ntouch -d '2021-01-01 00:00:00.123456789' s\ntar --format=pax -cf p.tar s\ntar --format=gnu -cf g.tar s/a\nrm -rf s\ntar -xf p.tar\nstat -c '%n %y' s s/a s/d\nstat -c '%n %y' s/l\ntar -df p.tar s/a\ntouch -d '2020-01-01 00:00:00.6' s/a\nst=0; tar -df p.tar s/a || st=$?\necho \"diff status $st\"\nrm -rf s\ntar -xf g.tar\nstat -c '%n %y' s/a\nrm -rf s p.tar g.tar",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r85-large-owner",
+      "kind": "parity",
+      "purpose": "r85-a3-005: --owner/--group with ids above 2097151 are kept in gnu format (base-256) and pax format (uid=/gid= records), names over 32 bytes as pax uname=/gname= records, and --format=ustar refuses the id with status 2 and no member, as GNU tar 1.35 does.",
+      "requires": [
+        "tar",
+        "rm"
+      ],
+      "script": "export TZ=UTC0\necho x > f\ntar --mtime=@0 --owner=bigu:3000000 --group=staff:50 -cf g.tar f\ntar -tvf g.tar --numeric-owner\ntar -tvf g.tar\ntar --mtime=@0 -H pax --owner=directory.user.account.name.example:1668600001 --group=uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu:4000000 -cf p.tar f\ntar -tvf p.tar --numeric-owner\ntar -tvf p.tar\nst=0; tar --mtime=@0 -H ustar --owner=x:3000000 -cf u.tar f 2>/dev/null || st=$?\necho \"ustar status $st\"\ntar -tf u.tar\nrm -f f g.tar p.tar u.tar",
       "expected_status": 0,
       "stderr": "empty"
     }

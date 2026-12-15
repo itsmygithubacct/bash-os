@@ -146,17 +146,44 @@ def ref_rows(output):
 
 
 def candidate_rows(output):
+    """Descriptor rows of the lsof 4.99 table (COMMAND PID USER FD TYPE DEVICE
+    SIZE/OFF NODE NAME). cwd, rtd, txt, mem, DEL and NOFD rows describe no
+    numbered descriptor and are skipped; NAME may contain spaces."""
     lines = output.decode('utf-8','replace').splitlines()
-    if not lines or lines[0].split() != ['COMMAND','PID','USER','FD','TYPE','PATH']:
+    if not lines:
+        return []
+    heading = lines[0].split()
+    if heading != ['COMMAND','PID','USER','FD','TYPE','DEVICE','SIZE/OFF','NODE','NAME']:
         raise ValueError('unexpected candidate heading')
     rows=[]
     for line in lines[1:]:
-        fields=line.split(None, 5)
-        if len(fields) != 6 or not fields[1].isdigit() or not fields[3].isdigit():
+        fields=line.split(None, 8)
+        if len(fields) < 5 or not fields[1].isdigit():
+            raise ValueError('unparseable candidate row: ' + line[:300])
+        fd=re.match(r'^(\d+)[rwu ]?[rRwWuU ]?$', fields[3])
+        if not fd:
+            continue
+        if len(fields) == 8:
+            # netlink: no DEVICE column
+            fields=fields[:5] + [''] + fields[5:]
+        if len(fields) != 9:
             raise ValueError('unparseable candidate row: ' + line[:300])
         rows.append({'command':fields[0],'pid':int(fields[1]),'user':fields[2],
-                     'fd':int(fields[3]),'type':fields[4],'path':fields[5]})
+                     'fd':int(fd.group(1)),'type':fields[4],'device':fields[5],
+                     'node':fields[7],'path':fields[8]})
     return rows
+
+
+def candidate_matches(row, kernel):
+    """Whether an lsof row names the descriptor /proc shows (descriptor_snapshot)."""
+    kind, inode = kernel['kind'], str(kernel['inode'])
+    if kind == 'sock':
+        return row['type'] in ('unix','IPv4','IPv6','sock','netlink') and inode in (row['node'], row['device'])
+    if kind == 'pipe':
+        return row['type'] == 'FIFO' and row['path'] == 'pipe' and row['node'] == inode
+    if kind == 'anon':
+        return row['type'] == 'a_inode'
+    return row['type'] == kind and row['path'] == kernel['target']
 
 
 def raw_output(recording):
@@ -253,7 +280,7 @@ def candidate_known(rows, info, proc_fds):
         if len(found)!=1:
             problems.append('%s fd count %d' % (label,len(found))); continue
         kernel=proc_fds[str(fd)]
-        if found[0]['type']!=kernel['kind'] or found[0]['path']!=kernel['target']:
+        if not candidate_matches(found[0], kernel):
             problems.append('%s differs from proc target/type' % label)
     return problems
 
@@ -338,7 +365,7 @@ def run(mode, binary=None):
                         if pid==call['pid'] and fd != '0':
                             continue
                         match=[r for r in rows if r['pid']==pid and r['fd']==int(fd) and
-                               r['path']==data['target'] and r['type']==data['kind']]
+                               candidate_matches(r, data)]
                         if len(match)!=1:
                             errors.append('stable proc fd missing for pid=%d fd=%s' % (pid,fd))
             call['selected']=sorted(selected); call['errors']=errors

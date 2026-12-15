@@ -32,7 +32,7 @@
       "purpose": "Check the loadable's documented --version output without treating it as GNU parity.",
       "script": "script --version",
       "expected_status": 0,
-      "stdout": "script 1.0 (bash-loadable)\n",
+      "stdout": "script (bash-os) 0.1.5\n",
       "stderr": "empty"
     },
     {
@@ -54,6 +54,26 @@
       "stderr": "empty",
       "timeout": 10,
       "stdout": "tail\r\n"
+    },
+    {
+      "id": "record-multiple-logs",
+      "kind": "contract",
+      "purpose": "Every -O and -I log is written, as util-linux script writes each -O, -I and -B file; a name given to both kinds receives input and output in order, and a repeated name is one file (r78-a2-010).",
+      "script": "printf 'abc\\n' | script record -E never -c 'read -r l; printf \"%s.\\\\n\" \"$l\"' -O o1 -I i1 -O both -I both -O o1 > /dev/null\nfor f in o1 i1 both; do\n  actual=; IFS= read -r -d '' actual < \"$f\" || :\n  printf '%s=%q\\n' \"$f\" \"$actual\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10,
+      "stdout": "o1=$'abc.\\r\\n'\ni1=$'abc\\n'\nboth=$'abc\\nabc.\\r\\n'\n"
+    },
+    {
+      "id": "record-pipe-eof",
+      "kind": "contract",
+      "purpose": "A canonical PTY reader must finish after the input pipe closes. Its input log contains only the supplied bytes.",
+      "script": "printf 'one\\ntwo\\n' | script record -E never -c 'wc -l' -I input.log -O output.log\nprintf 'one\\ntwo\\n' > expected.log\n/usr/bin/cmp expected.log input.log\n",
+      "expected_status": 0,
+      "stdout": "2\r\n",
+      "stderr": "empty",
+      "timeout": 5
     },
     {
       "id": "record-input-no-echo",
@@ -229,7 +249,7 @@
       "id": "record-invalid-size-limits",
       "kind": "contract",
       "purpose": "reject ordinary malformed, negative, nonfinite and excessive size limits with usage status 2 before creating logs or running a child. All inputs are short and output remains bounded.",
-      "script": "for limit in bad -1 12Q nan inf 1e99999 9223372036854775808 9000000000G; do\n rc=0; script record -c 'printf child-ran > marker' -O output.log -l \"$limit\" || rc=$?\n [[ $rc == 2 && ! -e marker && ! -e output.log ]]\ndone\nprintf 'invalid size limits rejected\\n'",
+      "script": "for limit in bad -1 12Q nan inf 1e99999 9223372036854775808 9000000000G; do\n rc=0; script record -c 'printf child-ran > marker' -O output.log -l \"$limit\" || rc=$?\n [[ $rc == 1 && ! -e marker && ! -e output.log ]]\ndone\nprintf 'invalid size limits rejected\\n'",
       "expected_status": 0,
       "stdout": "invalid size limits rejected\n",
       "stderr": "nonempty"
@@ -243,6 +263,16 @@
       "stdout": "reply:ready\r\nready\r\nreply:ready\r\nreply:ready\r\n",
       "stderr": "empty",
       "timeout": 10
+    },
+    {
+      "id": "record-advanced-start-time-format",
+      "kind": "contract",
+      "purpose": "r82-a2-001: the advanced timing log's START_TIME header holds the local start time as util-linux writes it (YYYY-MM-DD hh:mm:ss+HH:MM, documented in script(1) as the session start time), not a Unix epoch; with TZ=UTC0 the zone reads +00:00. The clock value itself varies and is checked by shape only.",
+      "script": "export TZ=UTC0\nscript record -m advanced -c 'printf adv' -O out -T tim > /dev/null\nstart=\nwhile read -r tag _ key val; do\n  if [[ $tag == H && $key == START_TIME ]]; then start=$val; fi\ndone < tim\nif [[ $start =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\\ [0-9]{2}:[0-9]{2}:[0-9]{2}\\+00:00$ ]]; then\n  printf 'START_TIME is a date\\n'\nelse\n  printf 'START_TIME is [%s]\\n' \"$start\"\nfi\nout_text=; IFS= read -r -d '' out_text < out || :\nprintf '%s\\n' \"$out_text\"",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 10,
+      "stdout": "START_TIME is a date\nadv\n"
     }
   ]
 }

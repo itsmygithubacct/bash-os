@@ -1,0 +1,75 @@
+--- config-top.h
++++ config-top.h
+@@ -92,7 +92,7 @@
+ #define DEFAULT_BASHRC "~/.bashrc"
+ 
+ /* System-wide .bashrc file for interactive shells. */
+-/* #define SYS_BASHRC "/etc/bash.bashrc" */
++#define SYS_BASHRC "/etc/bash.bashrc"
+ 
+ /* System-wide .bash_logout for login shells. */
+ /* #define SYS_BASH_LOGOUT "/etc/bash.bash_logout" */
+--- shell.c
++++ shell.c
+@@ -1897,6 +1897,11 @@
+     enable_history_list = 1;				/* set default  */
+   remember_on_history = enable_history_list;
+ #  if defined (BANG_HISTORY)
++  if (bashos_dash_mode)
++    {
++      history_expansion = hashing_enabled = 0;
++      no_line_editing = 1;
++    }
+   histexp_flag = history_expansion;			/* XXX */
+ #  endif
+ #endif
+--- variables.c
++++ variables.c
+@@ -569,7 +569,8 @@
+   if (interactive_shell)
+     {
+ #if defined (PROMPT_STRING_DECODE)
+-      set_if_not ("PS1", primary_prompt);
++      extern int bashos_dash_mode;
++      set_if_not ("PS1", bashos_dash_mode ? (geteuid () ? "$ " : "# ") : primary_prompt);
+ #else
+       if (current_user.uid == -1)
+ 	get_current_user_info ();
+--- jobs.c
++++ jobs.c
+@@ -1979,7 +1979,10 @@
+ 
+   if (STOPPED (j) && format == 0)
+     {
+-      if (posixly_correct == 0 || p == 0 || (WIFSTOPPED (p->status) == 0))
++      extern int bashos_dash_mode;
++      if (bashos_dash_mode && p && WIFSTOPPED (p->status))
++        temp = j_strsignal (WSTOPSIG (p->status));
++      else if (posixly_correct == 0 || p == 0 || (WIFSTOPPED (p->status) == 0))
+ 	temp = _("Stopped");
+       else
+ 	{
+--- parse.y
++++ parse.y
+@@ -6280,2 +6281,3 @@
+ #if defined (PROMPT_STRING_DECODE)
++  extern int bashos_dash_mode;
+   size_t result_size;
+@@ -6294 +6295 @@
+-      if (posixly_correct && c == '!')
++      if (!bashos_dash_mode && posixly_correct && c == '!')
+@@ -6312 +6313 @@
+-      if (c == '\\')
++      if (!bashos_dash_mode && c == '\\')
+--- y.tab.c
++++ y.tab.c
+@@ -8639,2 +8640,3 @@
+ #if defined (PROMPT_STRING_DECODE)
++  extern int bashos_dash_mode;
+   size_t result_size;
+@@ -8653 +8654 @@
+-      if (posixly_correct && c == '!')
++      if (!bashos_dash_mode && posixly_correct && c == '!')
+@@ -8671 +8672 @@
+-      if (c == '\\')
++      if (!bashos_dash_mode && c == '\\')

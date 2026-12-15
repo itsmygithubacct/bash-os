@@ -4,11 +4,39 @@
 #ifndef BASHOS_COMMAND_RUN_H
 #define BASHOS_COMMAND_RUN_H
 
+#include <sys/stat.h>
+#include <unistd.h>
+#include <string.h>
+#include "findcmd.h"
 #include "execute_cmd.h"
 #include "jobs.h"
 #include "trap.h"
 #include "flags.h"
 #include "unwind_prot.h"
+
+/* Set by patches/builtin-sole-child.patch in the child bash forks for one
+   simple command (`CMD &`, a pipeline element). Weak, so a harness linked
+   without that shell patch still links and simply never sees one. */
+extern sh_builtin_func_t *bashos_sole_builtin;
+extern int bashos_sole_depth;
+#pragma weak bashos_sole_builtin
+#pragma weak bashos_sole_depth
+
+/* True, once, when the running builtin is the whole job of this process:
+   it is the command bash forked a child for, at that command's own depth
+   (not reached through eval, source, command or a function). A wrapper may
+   then run its child side here instead of forking, so the command replaces
+   this process exactly as GNU env/nice/nohup exec it. */
+static int
+bos_owns_process (void)
+{
+    if (!&bashos_sole_builtin || !&bashos_sole_depth || !bashos_sole_builtin)
+        return 0;
+    if (bashos_sole_builtin != this_shell_builtin || executing_builtin != bashos_sole_depth)
+        return 0;
+    bashos_sole_builtin = 0;
+    return 1;
+}
 
 /* A raw fork must not let a builtin jump into the caller's function, loop,
    trap or cleanup stack. Run this before applying child-specific signals. */
@@ -55,7 +83,66 @@ bos_builtin_environment (char **envp)
     maybe_make_export_env ();
 }
 
-/* Returns only when PROGRAM is not an enabled builtin. The caller then uses
+/* A command named to a GNU runner (env, nice, nohup, timeout, xargs,
+   find -exec, flock) is a program. It runs as a builtin only when the
+   builtin stands in for one (config/standalone-commands.list), or for
+   printf (as coreutils printf); bash's own shell builtins (cd, type,
+   echo, true, ...) are left to the PATH search, where cd is no program at
+   all (guest pass 29, G218). */
+static int
+bos_program_builtin (const char *program)
+{
+    extern int bashos_standalone_command (const char *) __attribute__ ((weak));
+    if (strchr (program, '/'))
+        return 0;
+    if (!strcmp (program, "printf"))
+        return 1;
+    if (!bashos_standalone_command)
+        return 1;
+    if (bashos_standalone_command (program))
+        return 1;
+    /* bash's builtins that are also coreutils programs run as the program
+       found on PATH, and as the builtin only where there is none (a system
+       whose coreutils are all builtins). */
+    static const char *const both[] = {
+        "echo", "true", "false", "pwd", "test", "[", "kill", NULL
+    };
+    for (int i = 0; both[i]; i++)
+        if (!strcmp (program, both[i])) {
+            char *found = find_user_command (program);
+            if (found) {
+                free (found);
+                return 0;
+            }
+            return 1;
+        }
+    return 0;
+}
+
+/* bos_program_builtin, and PATH also leads to the builtin: a file named
+   PROGRAM earlier in PATH than the system's own entry (a wrapper, a test
+   double, a newer tool) runs instead, as GNU xargs, find -exec and flock
+   execvp it. The shell decides the same way for its own commands
+   (bashos_utility_lookup, findcmd.c); a PATH with no PROGRAM at all on an
+   image that installs it is "not found", as for the program. */
+#ifdef BASHOS_UTIL_BUILTIN
+#pragma weak bashos_utility_lookup
+#endif
+static int
+bos_path_builtin (const char *program)
+{
+    if (!bos_program_builtin (program))
+        return 0;
+#ifdef BASHOS_UTIL_BUILTIN
+    if (&bashos_utility_lookup &&
+        bashos_utility_lookup (program, 0, (char **) NULL) != BASHOS_UTIL_BUILTIN)
+        return 0;
+#endif
+    return 1;
+}
+
+/* Returns only when PROGRAM is not an enabled builtin (an enabled printf
+   runs as `coreutils printf` when that bundle is present). The caller then uses
    its existing exec path, including its own 126/127 error handling. A slash
    always requests an external executable. PROGRAM is separate from argv[0]
    so env --argv0 cannot change which builtin is selected. */
@@ -65,6 +152,19 @@ bos_run_builtin (const char *program, char **argv, char **envp)
     struct builtin *entry;
     if (strchr (program, '/') || !(entry = builtin_address_internal (program, 0)))
         return;
+    /* The external printf these wrappers stand in for is coreutils printf
+       (no -v, %q as 'a b'), not Bash's builtin: while printf is enabled,
+       run `coreutils printf`. A disabled printf still reaches PATH. */
+    const char *verb = NULL;
+    if (!strcmp (program, "printf")) {
+        struct builtin *cu = builtin_address_internal ("coreutils", 0);
+        if (!cu)
+            cu = builtin_address_internal ("bashcoreutils", 0);
+        if (cu) {
+            entry = cu;
+            verb = "printf";
+        }
+    }
 
     /* A wrapper may have called chdir without using Bash's cd builtin. */
     free (the_current_working_directory);
@@ -80,6 +180,8 @@ bos_run_builtin (const char *program, char **argv, char **envp)
         if (envp)
             bos_builtin_environment (envp);
         WORD_LIST *words = strvec_to_word_list (argv + 1, 1, 0);
+        if (verb)
+            words = make_word_list (make_word (verb), words);
         this_command_name = (char *) program;
         current_builtin = entry;
         this_shell_builtin = entry->function;
@@ -92,6 +194,93 @@ bos_run_builtin (const char *program, char **argv, char **envp)
         status = EXECUTION_FAILURE;
     fflush (stderr);
     _exit (status == EX_USAGE ? EX_BADUSAGE : status);
+}
+
+/* bos_run_builtin for a runner's command: only a builtin that stands in
+   for a program and that PATH leads to (bos_path_builtin); otherwise
+   returns, and the caller searches PATH. */
+static void
+bos_run_program (const char *program, char **argv, char **envp)
+{
+    if (bos_path_builtin (program))
+        bos_run_builtin (program, argv, envp);
+}
+
+/* execvp on musl returns ENOEXEC to its caller. Pass the actual candidate
+   path to sh so a PATH lookup, env -C, and env --argv0 all survive. */
+static void
+bos_exec_file (const char *file, char **argv, char **envp)
+{
+    execve (file, argv, envp);
+    if (errno != ENOEXEC)
+        return;
+
+    size_t argc = 0;
+    while (argv[argc])
+        argc++;
+    char **sh_argv = calloc (argc + 2, sizeof *sh_argv);
+    if (!sh_argv)
+        return;
+    sh_argv[0] = "sh";
+    sh_argv[1] = (char *) file;
+    memcpy (sh_argv + 2, argv + 1, argc * sizeof *argv);
+    execve ("/bin/sh", sh_argv, envp);
+    int err = errno;
+    free (sh_argv);
+    errno = err;
+}
+
+/* Search the command child's environment, after any requested chdir.
+   A standalone builtin can supply a missing program in a builtin-only
+   rootfs. A file selected by PATH always gets the first chance to run. */
+static void
+bos_exec_program (const char *program, char **argv, char **envp, int allow_builtin)
+{
+    extern char **environ;
+    char **child_env = envp ? envp : environ;
+    if (strchr (program, '/')) {
+        bos_exec_file (program, argv, child_env);
+        return;
+    }
+    if (!*program) {
+        errno = ENOENT;
+        return;
+    }
+    const char *path = "/bin:/usr/bin";
+    for (char **entry = child_env; *entry; entry++)
+        if (!strncmp (*entry, "PATH=", 5)) {
+            path = *entry + 5;
+            break;
+        }
+    int denied = 0;
+    for (;;) {
+        const char *end = strchr (path, ':');
+        size_t n = end ? (size_t) (end - path) : strlen (path);
+        char *file = xmalloc (n + strlen (program) + 2);
+        memcpy (file, path, n);
+        if (n)
+            file[n++] = '/';
+        strcpy (file + n, program);
+        bos_exec_file (file, argv, child_env);
+        int err = errno;
+        /* An executable with a missing interpreter is still a real file. */
+        if (err == ENOENT && allow_builtin && access (file, F_OK) == 0)
+            allow_builtin = 0;
+        free (file);
+        if (err == EACCES)
+            denied = 1;
+        else if (err != ENOENT && err != ENOTDIR) {
+            errno = err;
+            return;
+        }
+        if (!end)
+            break;
+        path = end + 1;
+    }
+    /* PATH has no PROGRAM: a standalone builtin supplies it. */
+    if (allow_builtin && !denied && bos_program_builtin (program))
+        bos_run_builtin (program, argv, envp);
+    errno = denied ? EACCES : ENOENT;
 }
 
 #endif

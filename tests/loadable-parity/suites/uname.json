@@ -318,6 +318,17 @@
       ],
       "expected_status": 1,
       "stderr": "nonempty"
+    },
+    {
+      "id": "getopt-long-messages",
+      "kind": "parity",
+      "purpose": "Unknown, invalid and ambiguous options and an extra operand get getopt_long's wording and the Try line (G191).",
+      "script": "export LC_ALL=C\nfor a in --bogus -z --kernel '-a x'; do r=0; uname $a 2>&1 || r=$?; echo \"rc=$r\"; done",
+      "requires": [
+        "uname"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

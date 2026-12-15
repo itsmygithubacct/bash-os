@@ -38,12 +38,18 @@
 #include <math.h>
 
 #include "loadables.h"
+#include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
-typedef enum { BF_K, BF_B, BF_M, BF_G } bf_unit;
+typedef enum { BF_K, BF_B, BF_M, BF_G, BF_T, BF_P } bf_unit;
+
+/* -l/--lohi and -v/--committed (guest pass 63, G271). */
+static int bf_lohi, bf_comm;
 
 typedef struct {
     long total, free, available, buffers, cached, shared, sreclaimable;
     long swap_total, swap_free;
+    long high_total, high_free, commit_limit, committed;
 } bf_meminfo;
 
 static const char *
@@ -81,6 +87,10 @@ bf_read_meminfo (bf_meminfo *m)
         { "SReclaimable:",  &m->sreclaimable },
         { "SwapTotal:",    &m->swap_total },
         { "SwapFree:",     &m->swap_free  },
+        { "HighTotal:",    &m->high_total },
+        { "HighFree:",     &m->high_free  },
+        { "CommitLimit:",  &m->commit_limit },
+        { "Committed_AS:", &m->committed  },
     };
     for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) {
         char *p = buf;
@@ -131,6 +141,12 @@ bf_print_val (long kib, bf_unit u, int human, int si)
             break;
         case BF_G:
             printf ("%11ld", si ? (long)(bytes / 1000000000.0) : kib / 1024L / 1024L);
+            break;
+        case BF_T:
+            printf ("%11ld", si ? (long)(bytes / 1e12) : kib / 1024L / 1024L / 1024L);
+            break;
+        case BF_P:
+            printf ("%11ld", si ? (long)(bytes / 1e15) : kib / 1024L / 1024L / 1024L / 1024L);
             break;
         case BF_K:
         default:
@@ -229,6 +245,18 @@ bf_print_snapshot (bf_unit u, int human, int si, int total, int wide, int line)
     printf (" "); bf_print_val (m.available, u, human, si);
     putchar ('\n');
 
+    if (bf_lohi) {
+        long low_total = m.total - m.high_total, low_free = m.free - m.high_free;
+        printf ("Low:     "); bf_print_val (low_total, u, human, si);
+        printf (" "); bf_print_val (low_total - low_free, u, human, si);
+        printf (" "); bf_print_val (low_free, u, human, si);
+        putchar ('\n');
+        printf ("High:    "); bf_print_val (m.high_total, u, human, si);
+        printf (" "); bf_print_val (m.high_total - m.high_free, u, human, si);
+        printf (" "); bf_print_val (m.high_free, u, human, si);
+        putchar ('\n');
+    }
+
     printf ("Swap:    "); bf_print_val (m.swap_total, u, human, si);
     printf (" "); bf_print_val (swap_used, u, human, si);
     printf (" "); bf_print_val (m.swap_free, u, human, si);
@@ -240,6 +268,12 @@ bf_print_snapshot (bf_unit u, int human, int si, int total, int wide, int line)
         printf (" "); bf_print_val (m.free + m.swap_free, u, human, si);
         putchar ('\n');
     }
+    if (bf_comm) {
+        printf ("Comm:    "); bf_print_val (m.commit_limit, u, human, si);
+        printf (" "); bf_print_val (m.committed, u, human, si);
+        printf (" "); bf_print_val (m.commit_limit - m.committed, u, human, si);
+        putchar ('\n');
+    }
 
     return EXECUTION_SUCCESS;
 }
@@ -247,7 +281,13 @@ bf_print_snapshot (bf_unit u, int human, int si, int total, int wide, int line)
 int
 free_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("free"))
+        return EXECUTION_SUCCESS;
     bf_unit u = BF_K;
+    bf_lohi = bf_comm = 0;
     int human = 0;
     int si = 0;
     int total = 0;
@@ -259,9 +299,9 @@ free_builtin (WORD_LIST *list)
     struct timespec seconds = { 1, 0 };
     while (list && list->word->word[0] == '-') {
         const char *w = list->word->word;
-        if (!strcmp (w, "--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
+        if (!strcmp (w, "--help")) { builtin_help (); return EXECUTION_SUCCESS; }
         else if (!strcmp (w, "--version")) {
-            puts ("bashfree 1.0 (bash-loadable)");
+            puts ("free (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         else if (!strcmp (w, "--si")) { si = 1; }
@@ -273,6 +313,15 @@ free_builtin (WORD_LIST *list)
         else if (!strcmp (w, "--total")) { total = 1; }
         else if (!strcmp (w, "--wide")) { wide = 1; }
         else if (!strcmp (w, "--line")) { line = 1; }
+        else if (!strcmp (w, "--kilo")) { u = BF_K; si = 1; }
+        else if (!strcmp (w, "--mega")) { u = BF_M; si = 1; }
+        else if (!strcmp (w, "--giga")) { u = BF_G; si = 1; }
+        else if (!strcmp (w, "--tera")) { u = BF_T; si = 1; }
+        else if (!strcmp (w, "--peta")) { u = BF_P; si = 1; }
+        else if (!strcmp (w, "--tebi")) { u = BF_T; }
+        else if (!strcmp (w, "--pebi")) { u = BF_P; }
+        else if (!strcmp (w, "--lohi")) { bf_lohi = 1; }
+        else if (!strcmp (w, "--committed")) { bf_comm = 1; }
         else if (!strcmp (w, "-s") || !strcmp (w, "--seconds")) {
             if (list->next == NULL) {
                 builtin_error ("%s requires seconds", w);
@@ -341,7 +390,7 @@ free_builtin (WORD_LIST *list)
                 switch (w[i]) {
                     case 'h': human = 1; break;
                     case 'V':
-                        puts ("bashfree 1.0 (bash-loadable)");
+                        puts ("free (bash-os) 1.0");
                         return EXECUTION_SUCCESS;
                     case 'b': u = BF_B; break;
                     case 'k': u = BF_K; break;
@@ -350,6 +399,8 @@ free_builtin (WORD_LIST *list)
                     case 't': total = 1; break;
                     case 'w': wide = 1; break;
                     case 'L': line = 1; break;
+                    case 'l': bf_lohi = 1; break;
+                    case 'v': bf_comm = 1; break;
                     case 's':
                         if (w[i + 1] != '\0') {
                             if (bf_parse_seconds (w + i + 1, &seconds) < 0) {
@@ -398,15 +449,13 @@ free_builtin (WORD_LIST *list)
                         i = strlen (w) - 1;
                         break;
                     default:
-                        builtin_error ("unknown flag: -%c", w[i]);
-                        builtin_usage ();
+                        bos_shim_procps_usage (w, w[i], "[options]", "1", "free");
                         return EXECUTION_FAILURE;
                 }
             }
         }
         else {
-            builtin_error ("unknown flag: %s", w);
-            builtin_usage ();
+            bos_shim_procps_usage (w, w[1], "[options]", "1", "free");
             return EXECUTION_FAILURE;
         }
         list = list->next;

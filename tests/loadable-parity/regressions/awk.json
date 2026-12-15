@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "awk",
-  "reference": "Parity cases call GNU awk via the gawk executable in reference Bash; a small Bash function dispatches to the awk builtin only when that builtin exists, which occurs in the candidate. The runner checks the reference exit status, then compares stdout bytes, stderr policy, and relative fixture trees (contents, modes, hardlinks, and symlink targets). The sole contract case uses Bash type/help builtins and the source's awk_doc text; its expected stdout is stated directly.",
+  "reference": "Parity cases call GNU awk via the gawk executable in reference Bash, except mawk-numeric-literals and program-stdin, which call mawk (and the gawk dialect on one line of mawk-numeric-literals). A small Bash function dispatches to the awk builtin only when that builtin exists, which occurs in the candidate. The runner checks the reference exit status, then compares stdout bytes, stderr policy, and relative fixture trees (contents, modes, hardlinks, and symlink targets). The sole contract case uses Bash type/help builtins and the source's awk_doc text; its expected stdout is stated directly.",
   "coverage": [
     "Bash builtin availability and help metadata",
     "Field splitting, -F and -v, record counters, associative aggregation, OFS, and formatted output",
@@ -16,7 +16,17 @@
     "A gated system() call restricted to a shell builtin and a relative fixture output",
     "Invalid option status with diagnostic presence",
     "Writable NR/FNR assignments, compound and increment forms, strings/fractions and new-input FNR reset.",
-    "Counter changes with fallback AST dispatch and main-input getline."
+    "Counter changes with fallback AST dispatch and main-input getline.",
+    "POSIX numeric-string comparisons (guest pass 2, G21).",
+    "RS paragraph, single-character and regex modes (G22).",
+    "VAR=VALUE operands, -v escapes and array parameters by reference (G23).",
+    "G64: block-buffered stdout and redirected files when not a tty, flushed before system(), command pipes, getline from a command, fflush(), close() and at exit.",
+    "G75: NUL bytes in records, fields, strings, regex matching, printf, gsub/sub, split, array subscripts and regex RS (gawk keeps them).",
+    "G87: NUL bytes in program strings and escapes, -v/-F/operand values, RS, FS, split(), gsub(), regex literals and OFS/ORS/SUBSEP; parenthesized print/printf argument lists.",
+    "Pass 8 (G120): unknown options print a GNU getopt diagnostic and the usage line naming awk, status 1 (contract).",
+    "mawk numeric literals are decimal (0x10 is 0 beside x10, 010 is ten); the gawk dialect reads 0x10 as 16.",
+    "-f - and -f- read the awk program from standard input for the awk, mawk, and nawk names. A named program file and a data operand - stay as they are. --file=- stays rejected on the mawk-compatible path.",
+    "r83-a1-003: printf and sprintf accept the ' (thousands grouping) flag in the gawk and mawk dialects and pass it to the C library for d, i, u, f, g and G; the C locale has no separator, so the digits print ungrouped."
   ],
   "exclusions": [
     "RT is outside the implementation's documented scope.",
@@ -41,7 +51,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'a,2' 'b,3' 'a,4' | awk_cmd -F, -v OFS=: '{ total[$1] += $2; print NR, $1, NF } END { print \"sum\", total[\"a\"], total[\"b\"], NR }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'a,2' 'b,3' 'a,4' | awk_cmd -F, -v OFS=: '{ total[$1] += $2; print NR, $1, NF } END { print \"sum\", total[\"a\"], total[\"b\"], NR }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -52,7 +62,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'function twice(x) { return 2*x } BEGIN { a[\"north\",\"oak\"] = 3; a[\"south\",\"pine\"] = 4; sum = 0; for (k in a) sum += a[k]; printf \"double=%d north=%d member=%d\\n\", twice(sum), a[\"north\",\"oak\"], ((\"north\",\"oak\") in a) }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'function twice(x) { return 2*x } BEGIN { a[\"north\",\"oak\"] = 3; a[\"south\",\"pine\"] = 4; sum = 0; for (k in a) sum += a[k]; printf \"double=%d north=%d member=%d\\n\", twice(sum), a[\"north\",\"oak\"], ((\"north\",\"oak\") in a) }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -63,7 +73,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { s = \"abracadabra\"; n = gsub(/a/, \"A\", s); print n, s; pos = match(s, /cA/); print pos, RSTART, RLENGTH; n = split(\"red::blue:green\", parts, /:+/); print n, parts[1], parts[2], parts[3]; t = \"x9\"; print sub(/[0-9]/, \"!\", t), t }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { s = \"abracadabra\"; n = gsub(/a/, \"A\", s); print n, s; pos = match(s, /cA/); print pos, RSTART, RLENGTH; n = split(\"red::blue:green\", parts, /:+/); print n, parts[1], parts[2], parts[3]; t = \"x9\"; print sub(/[0-9]/, \"!\", t), t }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -74,7 +84,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'a1' 'a2' > first\nprintf '%s\\n' 'b1' 'b2' > second\nawk_cmd 'FNR == 2 { nextfile } { print FILENAME, NR, FNR, $0 } END { print \"end\", NR }' first second",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'a1' 'a2' > first\nprintf '%s\\n' 'b1' 'b2' > second\nawk_cmd 'FNR == 2 { nextfile } { print FILENAME, NR, FNR, $0 } END { print \"end\", NR }' first second",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -85,7 +95,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'red' 'blue' > side\nawk_cmd 'BEGIN { rc = (getline first < \"side\"); print rc, first; rc = (getline second < \"side\"); print rc, second; rc = (getline third < \"side\"); print rc; close(\"side\") }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'red' 'blue' > side\nawk_cmd 'BEGIN { rc = (getline first < \"side\"); print rc, first; rc = (getline second < \"side\"); print rc, second; rc = (getline third < \"side\"); print rc; close(\"side\") }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -96,7 +106,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'alpha' 'beta' > input\nawk_cmd 'BEGIN { print \"header\" > \"report\"; print \"intro\" >> \"report\" } { print NR, $0 >> \"report\"; print $0 } END { print \"count\", NR >> \"report\" }' input",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'alpha' 'beta' > input\nawk_cmd 'BEGIN { print \"header\" > \"report\"; print \"intro\" >> \"report\" } { print NR, $0 >> \"report\"; print $0 } END { print \"count\", NR >> \"report\" }' input",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -107,7 +117,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'BEGIN { OFS = \"|\" }' > setup.awk\nprintf '%s\\n' 'low:3' 'high:8' > values\nawk_cmd -F: -v limit=5 -f setup.awk -e '$2 >= limit { print $1, $2 }' values",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'BEGIN { OFS = \"|\" }' > setup.awk\nprintf '%s\\n' 'low:3' 'high:8' > values\nawk_cmd -F: -v limit=5 -f setup.awk -e '$2 >= limit { print $1, $2 }' values",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -118,7 +128,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { print \"begin\"; exit 7 } END { print \"end\", NR }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { print \"begin\"; exit 7 } END { print \"end\", NR }'",
       "expected_status": 7,
       "stderr": "empty"
     },
@@ -129,18 +139,18 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'first' 'second' > records\nawk_cmd '{ if (NR == 1) FNR = 40; print NR, FNR }' records",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' 'first' 'second' > records\nawk_cmd '{ if (NR == 1) FNR = 40; print NR, FNR }' records",
       "expected_status": 0,
       "stderr": "empty"
     },
     {
       "id": "system-private-file",
       "kind": "parity",
-      "purpose": "Checks the documented BASHAWK_ALLOW_SYSTEM gate with one fixed shell-builtin printf that creates a relative fixture file, then reads that file through Bash.",
+      "purpose": "Checks that system() runs by default, with one fixed shell-builtin printf that creates a relative fixture file, then reads that file through Bash.",
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nBASHAWK_ALLOW_SYSTEM=1 awk_cmd 'BEGIN { print system(\"printf \\\"child\\\\n\\\" > system.out\") }'\nIFS= read -r child < system.out\nprintf 'child=%s\\n' \"$child\"",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { print system(\"printf \\\"child\\\\n\\\" > system.out\") }'\nIFS= read -r child < system.out\nprintf 'child=%s\\n' \"$child\"",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -151,7 +161,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd --not-an-option",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd --not-an-option",
       "expected_status": 1,
       "stderr": "nonempty"
     },
@@ -162,7 +172,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { NR=5; FNR=8; print NR,FNR; print NR++,++FNR; NR+=2; FNR-=3; print NR,FNR; FNR=\"0040\"; print \"<\" FNR \">\"; FNR++; NR=2.5; NR+=0.25; print NR,FNR }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { NR=5; FNR=8; print NR,FNR; print NR++,++FNR; NR+=2; FNR-=3; print NR,FNR; FNR=\"0040\"; print \"<\" FNR \">\"; FNR++; NR=2.5; NR+=0.25; print NR,FNR }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -173,7 +183,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' a b > first\nprintf '%s\\n' c d > second\nfor mode in 0 1; do\n BASHAWK_NO_LOWER=$mode awk_cmd '{ if ($0==\"a\") { NR=20; FNR=30 } print FILENAME,NR,FNR } END { print NR,FNR }' first second\ndone",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' a b > first\nprintf '%s\\n' c d > second\nfor mode in 0 1; do\n BASHAWK_NO_LOWER=$mode awk_cmd '{ if ($0==\"a\") { NR=20; FNR=30 } print FILENAME,NR,FNR } END { print NR,FNR }' first second\ndone",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -184,7 +194,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' first second | awk_cmd -v NR=10.5 -v FNR=20 'BEGIN { print NR,FNR } { print NR,FNR; if ($0==\"first\") { NR=\"0030\"; FNR=\"0040\"; print \"<\" NR \">\",\"<\" FNR \">\" } } END { print NR,FNR }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' first second | awk_cmd -v NR=10.5 -v FNR=20 'BEGIN { print NR,FNR } { print NR,FNR; if ($0==\"first\") { NR=\"0030\"; FNR=\"0040\"; print \"<\" NR \">\",\"<\" FNR \">\" } } END { print NR,FNR }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -195,7 +205,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' first second | awk_cmd 'BEGIN { print getline item; print item,NR,FNR; NR=10; FNR=20 } { print $0,NR,FNR } END { print NR,FNR }'",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '%s\\n' first second | awk_cmd 'BEGIN { print getline item; print item,NR,FNR; NR=10; FNR=20 } { print $0,NR,FNR } END { print NR,FNR }'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -206,7 +216,7 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nfor scenario in short long none; do\n if case $scenario in short) awk_cmd -Z ;; long) awk_cmd --not-an-option ;; none) awk_cmd ;; esac; then exit 91; else rc=$?; fi\n printf '%s:%s\\n' \"$scenario\" \"$rc\"\ndone",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nfor scenario in short long none; do\n if case $scenario in short) awk_cmd -Z ;; long) awk_cmd --not-an-option ;; none) awk_cmd ;; esac; then exit 91; else rc=$?; fi\n printf '%s:%s\\n' \"$scenario\" \"$rc\"\ndone",
       "expected_status": 0,
       "stderr": "nonempty"
     },
@@ -217,9 +227,516 @@
       "requires": [
         "gawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { NR=2.5; FNR=3.5; print \"assigned\",NR,FNR; print \"expr\",(NR=4.5),(FNR=5.5); print \"read\",NR,FNR; NR=\"004.5\"; FNR=\"005.5\"; print \"str\",NR,FNR; print \"post\",NR++,FNR++; print \"read\",NR,FNR }'\nprintf '%s\\n' a b | awk_cmd 'BEGIN { NR=10; FNR=20; print \"begin\",NR,FNR } { print \"record\",NR,FNR }'\nprintf '%s\\n' a b | awk_cmd 'BEGIN { FNR=20; print \"getline\",(getline x),NR,FNR } { print \"record\",NR,FNR }'\nprintf '%s\\n' a b > counter-file\nawk_cmd -v FNR=20 'BEGIN { print \"file-preset\",FNR } { print \"file-record\",NR,FNR }' counter-file\nawk_cmd 'BEGIN { FNR=20; print \"file-begin\",FNR } { print \"file-record\",NR,FNR }' counter-file\n",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { NR=2.5; FNR=3.5; print \"assigned\",NR,FNR; print \"expr\",(NR=4.5),(FNR=5.5); print \"read\",NR,FNR; NR=\"004.5\"; FNR=\"005.5\"; print \"str\",NR,FNR; print \"post\",NR++,FNR++; print \"read\",NR,FNR }'\nprintf '%s\\n' a b | awk_cmd 'BEGIN { NR=10; FNR=20; print \"begin\",NR,FNR } { print \"record\",NR,FNR }'\nprintf '%s\\n' a b | awk_cmd 'BEGIN { FNR=20; print \"getline\",(getline x),NR,FNR } { print \"record\",NR,FNR }'\nprintf '%s\\n' a b > counter-file\nawk_cmd -v FNR=20 'BEGIN { print \"file-preset\",FNR } { print \"file-record\",NR,FNR }' counter-file\nawk_cmd 'BEGIN { FNR=20; print \"file-begin\",FNR } { print \"file-record\",NR,FNR }' counter-file\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "numeric-string-comparisons",
+      "kind": "parity",
+      "purpose": "Guest compatibility pass 2 (G21): fields, -v values, getline and split() pieces that look numeric compare as numbers; string constants and non-numeric strings compare as strings; an unset variable is both \"\" and 0.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\necho '9 10' | awk_cmd '{ print ($1 < $2) }'\nprintf '5\\n12\\n3\\n' | awk_cmd '$1 > max { max = $1 } END { print max }'\necho '2.0 2 abc' | awk_cmd '{ print ($1 == $2), ($3 < 1), ($1 == \"2\") }'\necho 9 | awk_cmd -v t=10 '{ print ($1 < t) }'\nawk_cmd 'BEGIN { x = \"9\"; y = \"10\"; print (x < y), (\"10\" < 9), (u == 0), (u == \"\"), (u < -1) }'\nprintf '7\\n30\\n' > nums\nawk_cmd 'BEGIN { getline a < \"nums\"; getline b < \"nums\"; print (a < b); n = split(\"8 40\", p); print (p[1] < p[2]); s = $1; print (s == 0) }'\necho ' 10 ' | awk_cmd -F, '{ print ($1 == 10), ($1 \" \" == \"10\") }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "record-separator-modes",
+      "kind": "parity",
+      "purpose": "Guest compatibility pass 2 (G22): RS=\"\" paragraph mode (blank-line runs end records, newline always separates fields, also with -F), a single-character RS and a regex RS.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf '\\n\\na x\\nb\\n\\n\\n\\nc\\n' | awk_cmd 'BEGIN { RS = \"\" } { print NR \": \" NF \" [\" $1 \"|\" $NF \"]\" } END { print NR }'\nprintf 'a:b\\nc:d\\n\\ne:f\\n' | awk_cmd -F: 'BEGIN { RS = \"\" } { print NF, $3 }'\nprintf 'a;b;c' | awk_cmd 'BEGIN { RS = \";\" } { printf \"%s|\", $0 } END { print NR }'\nprintf 'a;b,,c' | awk_cmd 'BEGIN { RS = \"[,;]+\" } { printf \"%s|\", $0 } END { print NR }'\nprintf 'one\\n\\ntwo\\nthree\\n' > para\nawk_cmd 'BEGIN { RS = \"\"; while ((getline r < \"para\") > 0) n++; print n, r }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "operand-assignments-escapes-array-params",
+      "kind": "parity",
+      "purpose": "Guest compatibility pass 2 (G23): VAR=VALUE operands are assignments made when reached (and stdin is read when there are no file operands), -v and operand values have escapes processed, arrays and untyped variables pass to functions by reference, and parameters without arguments are local arrays.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\necho a > f\necho b > g\nawk_cmd '{ print v, $0 }' v=1 f v=2 g\necho in | awk_cmd '{ print v \"-\" $0 }' v=only\nawk_cmd -v 'x=a\\tb\\\\n' 'BEGIN { print x }'\nawk_cmd '{ print y }' 'y=c\\td' f\nawk_cmd 'function fill(a, n) { a[\"k\"] = n } function fwd(b) { fill(b, 2) } BEGIN { fill(t, 1); print t[\"k\"]; fwd(u); print u[\"k\"]; arr[\"x\"] = 5; fill(arr, 3); print arr[\"x\"], arr[\"k\"] }'\nawk_cmd 'function g(v,  loc) { loc[1] = v; return loc[1] + length(loc) } BEGIN { print g(4), length(loc); s = 1 }'\nawk_cmd 'function sc(p) { p = 9; return p } BEGIN { print sc(q), \"[\" q \"]\" }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "buffered-stdout-ordering",
+      "kind": "parity",
+      "purpose": "G64: stdout to a file is block-buffered, yet system(), a command pipe, close(), fflush() and /dev/stdout keep gawk's ordering; /dev/stderr output, unbuffered, lands before still-buffered stdout as in gawk.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nexport BASHAWK_ALLOW_SYSTEM=1\nawk_cmd 'BEGIN { print \"a\"; system(\"printf \\\"sys\\\\n\\\"\"); print \"b\" }' > o1\nawk_cmd 'BEGIN { print \"a\"; print \"b\" | \"/bin/cat\"; print \"c\"; close(\"/bin/cat\"); print \"d\" }' > o2\nawk_cmd 'BEGIN { print \"x\" | \"/bin/cat\"; print \"a\"; close(\"/bin/cat\"); print \"c\" }' > o3\nawk_cmd 'BEGIN { print \"a\"; print \"e\" | \"/bin/cat 1>&2\"; print \"b\" }' > o4 2>&1\nawk_cmd 'BEGIN { print \"a\"; print \"f\" > \"/dev/stderr\"; print \"b\" }' > o5 2>&1\nawk_cmd 'BEGIN { print \"a\"; print \"f\" > \"/dev/stdout\"; print \"b\" }' > o6\nawk_cmd 'BEGIN { printf \"a\"; system(\"\"); printf \"b\" > \"/dev/stderr\"; print \"c\" }' > o7 2>&1\nawk_cmd 'BEGIN { print \"a\"; fflush(); print \"f\" > \"/dev/stderr\"; print \"b\" }' > o8 2>&1\nawk_cmd 'BEGIN { print \"a\" > \"/dev/stdout\"; close(\"/dev/stdout\"); print \"f\" > \"/dev/stderr\"; print \"b\" }' > o9 2>&1\nawk_cmd 'BEGIN { print \"a\"; print \"b\" > \"t\"; close(\"t\"); while ((getline l < \"t\") > 0) print \"r\" l }' > o10\nrm -f t\nfor f in o1 o2 o3 o4 o5 o6 o7 o8 o9 o10; do printf '%s: %s\\n' \"$f\" \"$(< \"$f\")\"; done",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "buffered-stdout-many-records",
+      "kind": "parity",
+      "purpose": "G64: block-buffered output of many records to a file and to a pipe is complete and in order.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { for (i = 1; i <= 3000; i++) print i }' > big\nawk_cmd '{ s += $1; n++ } END { print n, s }' big\nawk_cmd '{ print }' big | awk_cmd 'NR != $1 { bad = 1 } END { print NR, bad + 0 }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "getline-command-flushes-stdout",
+      "kind": "contract",
+      "purpose": "G64: before a command is read with getline, buffered stdout is flushed (as mawk does; gawk 5.3 does not), so the command's own output follows it.",
+      "script": "export BASHAWK_ALLOW_SYSTEM=1\nawk 'BEGIN { print \"a\"; \"printf \\\"g\\\\n\\\" >&2\" | getline v; print \"b\" }' > o 2>&1\nprintf '%s\\n' \"$(< o)\"",
+      "stdout": "a\ng\nb\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "nul-record-print-length-fields",
+      "kind": "parity",
+      "purpose": "G75: a NUL byte is record data, as in gawk: print copies it, length() counts it, and the fields after it are kept.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'ab\\0cd e\\n\\0\\0\\n' | awk_cmd '{ print; print length($0), length(), length($1), NF; print $2 }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "nul-regex-matching",
+      "kind": "parity",
+      "purpose": "G75: regular expressions match past a NUL, and `.` and a negated bracket match the NUL itself (gawk), for literal, ~ dynamic and match() forms.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'x\\0abc\\na\\0c\\nab\\n' | awk_cmd '/a.c/ { print NR \": dot\" } /x[^y]a/ { print NR \": bracket\" } $0 ~ \"b.?c$\" { print NR \": dynamic\" } { print NR, match($0, /c/), RSTART, RLENGTH }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "nul-string-functions",
+      "kind": "parity",
+      "purpose": "G75: substr, index, toupper, concatenation, sprintf and printf %s keep NUL bytes; %c of an empty string and of 0 writes a NUL (gawk); comparisons see the bytes after a NUL.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'ab\\0cd\\n' | awk_cmd '{ print substr($0, 2, 3); print index($0, \"c\"), index($0, \"z\"); print toupper($0); s = $0 \"-\" $0; print s, length(s); x = sprintf(\"%s\", $0); print length(x); printf \"%s|%c%c|\\n\", $0, \"\", 0; print ($0 == \"ab\"), ($0 > \"ab\"), ($0 < \"ab\\001\") }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "nul-gsub-split-fields",
+      "kind": "parity",
+      "purpose": "G75: gsub and sub work on the whole record and rebuild $0 with its NUL bytes; split and FS (blank, single character and regex) split past a NUL; assigning a field or NF rebuilds the record with the NULs kept.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b c\\0d,e\\0f\\n' | awk_cmd '{ x = $0; n = gsub(/[bdf]/, \"<&>\", x); print n, x; n = sub(/c/, \"[&]\"); print n; print; n = split($0, A, \",\"); print n, A[1], A[2]; n = split($0, B, /,|[[:space:]]/); print n, B[3]; $4 = \"z\"; print; print NF; NF = 1; print }'\nprintf 'a\\0b:c\\0d\\n' | awk_cmd -F: '{ print $2; print NF }'\nprintf 'a\\0b::c\\0d\\n' | awk_cmd -F'::?' '{ print $1; print $2 }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "nul-array-subscripts",
+      "kind": "parity",
+      "purpose": "G75: array subscripts keep their NUL bytes, so records that differ only after a NUL are different keys (`!seen[$0]++` keeps both).",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0x\\na\\0y\\na\\0x\\n' | awk_cmd '!seen[$0]++ { print NR } { c[$0]++ } END { n = 0; t = 0; for (k in c) { n++; t += length(k) } print n, t }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "nul-regex-record-separator",
+      "kind": "parity",
+      "purpose": "G75: with a regular-expression RS the records may hold NUL bytes, which are kept.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b;;c\\0d;e' | awk_cmd 'BEGIN { RS = \";+\" } { print NR, length($0); print }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "printf-long-string-not-truncated",
+      "kind": "parity",
+      "purpose": "G75 (found alongside): %s output longer than 1023 bytes is no longer cut at the formatter's fixed chunk; gawk prints the whole string.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { s = sprintf(\"%2000s\", \"x\"); print length(s); t = sprintf(\"%s\", s s); print length(t) }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "nul-program-string-literals",
+      "kind": "parity",
+      "purpose": "G87: \"\\0\", \"\\000\" and \"\\x00\" in the program are one NUL byte: length(\"\\0\") is 1 and \"a\\0b\" keeps all three bytes through print, printf formats, concatenation, comparison, substr, toupper, truth tests, array subscripts and sub() replacements (they used to end the string).",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { print length(\"\\0\"), length(\"a\\0b\"), length(\"\\000\"), length(\"a\\x00b\"), length(\"\\0001\") }'\nawk_cmd 'BEGIN { print \"a\\0b\"; printf \"x\\0y\\n\"; printf \"%s|%5s|\\n\", \"a\\0b\", \"c\\0d\" }'\nawk_cmd 'BEGIN { s = \"a\\0\" \"b\"; print length(s), s; print (\"a\\0b\" == \"a\"), (\"a\\0b\" > \"a\"), (\"\\0\" == \"\") }'\nawk_cmd 'BEGIN { print substr(\"a\\0bc\", 2, 2); print toupper(\"a\\0b\"), tolower(\"A\\0B\"); if (\"\\0\") print \"true\" }'\nawk_cmd 'BEGIN { a[\"x\\0y\"] = 1; a[\"x\"] = 2; n = 0; for (k in a) n++; print n, (\"x\\0y\" in a), (\"x\\0z\" in a) }'\nawk_cmd 'BEGIN { print index(\"a\\0b\", \"b\"), index(\"abc\", \"\\0\"), length(sprintf(\"%s%c%s\", \"a\", 0, \"b\")) }'\nprintf 'ab\\n' | awk_cmd '{ sub(/a/, \"\\0\"); print }'\nawk_cmd -v s='a\\0b' 'BEGIN { print length(s) }'\necho | awk_cmd '{ print length(s) }' s='a\\0b'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "nul-record-separator",
+      "kind": "parity",
+      "purpose": "G87: RS can be a NUL byte, written as -v RS='\\0', RS = \"\\0\" or RS = sprintf(\"%c\", 0), so `find -print0 | awk -v RS='\\0'` sees one record per name; a two-byte RS of NULs is a regex (gawk). It used to read the whole input as one record.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b\\0' | awk_cmd -v RS='\\0' 'END { print NR }'\nprintf './a\\0./b c\\0' | awk_cmd -v RS='\\0' '{ print NR \": \" $0 }'\nprintf 'a\\0b\\0' | awk_cmd 'BEGIN { RS = sprintf(\"%c\", 0) } { print NR \":\" $0 }'\nprintf 'a\\0b\\0c' | awk_cmd 'BEGIN { RS = \"\\0\" } { print NR \":\" $0 }'\nprintf 'a\\0\\0b' | awk_cmd 'BEGIN { RS = \"\\0\\0\" } { print NR \":\" $0 }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "nul-field-separator-and-split",
+      "kind": "parity",
+      "purpose": "G87: FS, -F and split() separators can be a NUL byte (-F '\\0', FS = \"\\0\", FS = sprintf(\"%c\", 0), -F '[\\0]', split(s, a, \"\\0\") and split(s, a, /\\0/)); -F decodes escapes such as '\\t' as gawk does. Assigning a field rebuilds $0 with OFS.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b\\n' | awk_cmd -F '\\0' '{ print $2, NF }'\nprintf 'a\\0b\\0c\\n' | awk_cmd 'BEGIN { FS = sprintf(\"%c\", 0) } { print $2, NF }'\nprintf 'a\\0b\\0c\\n' | awk_cmd 'BEGIN { FS = \"\\0\" } { print $3, NF; $2 = \"X\"; print }'\nprintf 'p\\0q\\n' | awk_cmd -F '\\0' -v OFS=: '{ $1 = $1 } 1'\nprintf 'x\\0y\\n' | awk_cmd -F '[\\0]' '{ print $2 }'\nprintf 'a\\tb\\n' | awk_cmd -F '\\t' '{ print $2 }'\nprintf 'a\\0b\\n' | awk_cmd '{ print split($0, x, \"\\0\"), x[2]; print split($0, y, /\\0/), y[2] }'\nawk_cmd 'BEGIN { print split(\"a\\0b\\0c\", x, \"\"); FS = \"\\0\"; print split(\"u\\0v\", y), y[2] }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "nul-regex-escapes-and-gsub",
+      "kind": "parity",
+      "purpose": "G87: regex literals decode awk escapes as gawk does (/\\0/ and /a\\0b/ match a NUL byte, /a\\tb/ a tab, /a\\x58b/ an X), and gsub(), match() and ~ accept a NUL pattern written as \"\\0\" or /\\0/.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a\\0b\\n' | awk_cmd '{ gsub(/\\0/, \"-\"); print }'\nprintf 'a\\0b\\n' | awk_cmd '{ gsub(\"\\0\", \"-\"); print }'\nprintf 'xa\\0b\\n' | awk_cmd '{ print match($0, /\\0/), RSTART, RLENGTH }'\nprintf 'a\\0b\\n' | awk_cmd '$0 ~ \"\\0\" { print \"string\" } /a\\0b/ { print \"literal\" }'\nprintf 'a\\tb\\naXb\\n' | awk_cmd '/a\\tb/ { print \"tab\" } /a\\x58b/ { print \"hex\" }'\nawk_cmd 'BEGIN { s = \"a\\0b\"; n = gsub(/[^a-z]/, \"_\", s); print n, s }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "nul-output-separators",
+      "kind": "parity",
+      "purpose": "G87: OFS, ORS and SUBSEP can hold NUL bytes, assigned in the program or with -v, and print writes them in full.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { OFS = \"\\0\"; print \"a\", \"b\" }'\nawk_cmd 'BEGIN { ORS = \"\\0\"; print \"a\"; print \"b\" }'\nprintf 'a b\\n' | awk_cmd -v OFS='\\0' '{ $1 = $1; print }'\nprintf 'a\\n' | awk_cmd -v ORS='\\0' '{ print }'\nawk_cmd 'BEGIN { SUBSEP = \"\\0\"; a[1, 2] = 1; for (k in a) print length(k); if ((1, 2) in a) print \"in\" }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "print-printf-parenthesized-lists",
+      "kind": "parity",
+      "purpose": "Found alongside G87: printf (FMT, ARGS...) and print (A, B) with the argument list in parentheses used to fail with \"(subscript list) is only valid before 'in'\"; (A, B) in ARRAY and a parenthesized first operand such as print (1)+2 keep their meaning.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nawk_cmd 'BEGIN { printf(\"%5s|\\n\", \"ab\"); printf (\"%s-%s\\n\", \"a\", \"b\"); print(\"a\", \"b\") }'\nprintf 'a b\\n' | awk_cmd '{ printf(\"%s:%s\\n\", $2, $1) }'\nawk_cmd 'BEGIN { printf(\"%s %s\\n\", \"x\", \"y\") > \"o\"; close(\"o\"); getline l < \"o\"; print l }'\nawk_cmd 'BEGIN { a[1, 2] = 3; print (1, 2) in a; print (1)+2, 3; print (\"a\")(\"b\"); x = 2; print (x > 1 ? \"big\" : \"small\"), \"z\" }'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g104-constant-division-by-zero",
+      "kind": "parity",
+      "purpose": "A constant zero divisor (0, -0, !1, 0^1; not a parenthesized one) is a parse-time error as in gawk 5.2: \"awk: cmd. line:1: error: division by zero attempted\" (\" in `%'\" for %), every such error is listed, nothing runs and the status is 1. Each -e counts lines from 1; -f FILE names the file (guest pass 7, G104).",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\na() { local rc=0 out; out=$(awk_cmd \"$@\" 2>&1) || rc=$?; out=${out//gawk: /awk: }; printf '%s\\nrc=%s\\n' \"$out\" \"$rc\"; }\na 'BEGIN{print 1/0}'\na 'BEGIN{print 1%0}'\na 'BEGIN{print 1/-0}'\na 'BEGIN{print 1/!1}'\na 'BEGIN{print 1/0^1}'\na 'BEGIN{print 1/- -0}'\na 'BEGIN{print 1e3%0}'\na 'BEGIN{print 0/0}'\na 'BEGIN{print 2*3/0}'\na 'BEGIN{print (1)/0}'\na 'BEGIN{x=1;print x/0}'\na 'BEGIN{print 1/0 1}'\na 'BEGIN{print \"a\"; print 1/0}'\na 'BEGIN{print 1/0; print 2%0}'\na -e 'BEGIN{x=1}' -e 'BEGIN{print 1/0}'\nprintf 'BEGIN{\\nprint 1\\nprint 2/0\\n}\\n' > d.awk; a -f d.awk\na 'BEGIN{print 1/0.5-0.5}'\na 'BEGIN { x = 6; x /= 3; print x; x %= 4; print x; print 7 % 3, 7 / 2 }'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g104-runtime-division-by-zero",
+      "kind": "parity",
+      "purpose": "A zero divisor found while running is fatal as in gawk: \"awk: cmd. line:1: fatal: division by zero attempted\" (\" in `%'\", \" in `/='\", \" in `%='\"), status 2, END skipped, output printed before it kept in order; x/=0 and x%=0, 1/(0), 1/\"0\" and 1/(1-1) are runtime cases (guest pass 7, G104).",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\na() { local rc=0 out; out=$(awk_cmd \"$@\" 2>&1) || rc=$?; out=${out//gawk: /awk: }; printf '%s\\nrc=%s\\n' \"$out\" \"$rc\"; }\na 'BEGIN{x=1;x/=0;print x}'\na 'BEGIN{x=1;x%=0;print x}'\na 'BEGIN{z=0;print 1/z}'\na 'BEGIN{z=0;print 1%z}'\na 'BEGIN{z=0;x=1;x/=z;print x}'\na 'BEGIN{z=0;x=1;x%=z;print x}'\na 'BEGIN{print 1/(1-1)}'\na 'BEGIN{print 1/\"0\"}'\na 'BEGIN{print 1/(0)}'\na 'BEGIN{print 1/+0}'\na 'BEGIN{print 1/0.0}'\na 'function f(){return 1/z} BEGIN{f()}'\na 'BEGIN { printf \"%d\\n\", 1/z }'\na 'BEGIN { print \"a\", 1/z, \"b\" }'\na -e 'BEGIN{x=1}' -e 'BEGIN{print 1/z}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g104-runtime-division-location",
+      "kind": "parity",
+      "purpose": "With a record read, the fatal message carries \"(FILENAME=F FNR=N) \" (\"-\" for standard input, the assigned value after FILENAME=...), and a -f program names FILE:LINE (guest pass 7, G104).",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\na() { local rc=0 out; out=$(awk_cmd \"$@\" 2>&1) || rc=$?; out=${out//gawk: /awk: }; printf '%s\\nrc=%s\\n' \"$out\" \"$rc\"; }\nprintf '1\\n2\\n' > in2\necho 0 | a '{print 1/$1}'\necho 0 | a 'BEGIN{print \"a\"} END{print \"end\"} {print 5/$1}'\na 'END{print 1/z}' in2\na '{x=1} END{print 1/z}' in2\na 'NR==2{print 1%z}' in2\na '{print 1/z}' < in2\nprintf '' | a 'END{print 1/z}'\necho a | a 'END{FNR=0; print 1/z}'\necho a | a '{FILENAME=\"q\"; print 1/z}'\necho a | a 'END{NR=5;FNR=7; print 1/z}'\nprintf 'BEGIN{z=0\\nprint 1\\nprint 2/z\\n}\\n' > d2.awk; a -f d2.awk\nprintf 'BEGIN{\\n}\\n' > e1.awk; a -f e1.awk -e 'BEGIN{print 1/z}'\na -f e1.awk -f d2.awk\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass8-unknown-long-option",
+      "kind": "contract",
+      "purpose": "G120: awk --bogus reports a GNU getopt option error and the usage line, naming awk only, status 1 (gawk prints only its long usage text).",
+      "script": "rc=0\nawk --bogus </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stdout": "rc=1\n",
+      "stderr": "exact",
+      "stderr_text": "awk: unrecognized option '--bogus'\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\n"
+    },
+    {
+      "id": "pass8-unknown-short-option",
+      "kind": "contract",
+      "purpose": "G120: awk -Y reports a GNU getopt option error and the usage line, naming awk only, status 1 (gawk prints only its long usage text).",
+      "script": "rc=0\nawk -Y </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stdout": "rc=1\n",
+      "stderr": "exact",
+      "stderr_text": "awk: invalid option -- 'Y'\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\n"
+    },
+    {
+      "id": "pass9-getline-main-input",
+      "kind": "parity",
+      "purpose": "Docker parity awk/awk-getline-file: plain getline and getline VAR read the next record of the file operands (not standard input), move on to the next operand, open the first operand in BEGIN, count NR and FNR, return 0 at the end and keep reading in END after exit; VAR=VALUE operands apply when the walk reaches them.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nprintf 'l1\\nl2\\nl3\\n' > f; printf 'm1\\nm2\\n' > g\nawk_cmd 'NR==1{getline; print \"after getline:\", $0, NR}' f; awk_cmd 'NR==1{getline v; print v, NR, $0}' f; awk_cmd '{getline; print}' f\necho stdin | awk_cmd 'BEGIN{getline; print \"B\", $0, NR, FNR, FILENAME; getline x; print x}{print \"M\", $0, NR, FNR, FILENAME}' f g\nawk_cmd 'FNR==3{r=getline; print r, $0, NR, FNR, FILENAME}' f g\nawk_cmd '{r=getline; print r, $0, NR, FNR}' f\nawk_cmd 'END{r=getline; print r, $0, NR; r=getline v; print r, v}' f\nawk_cmd 'NR==1{exit} END{r=getline v; print r, v, NR}' f\nawk_cmd 'FNR==3{getline; print $0, x, FILENAME}' f x=5 g\nawk_cmd 'FNR==1{getline; print; nextfile}' f g\nawk_cmd 'BEGIN{while ((getline line) > 0) n++; print n, NR, line}' f g\nprintf 's1\\ns2\\n' | awk_cmd 'BEGIN{getline; print \"B\", $0, NR, FILENAME}{print \"M\", $0, \"[\" FILENAME \"]\"}'\nprintf 'a b c\\n' > h; awk_cmd '{getline v; print NF, v}' h",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass9-getline-file-counters",
+      "kind": "parity",
+      "purpose": "getline < FILE and getline VAR < FILE leave NR and FNR alone (gawk, mawk); only the main-input forms count records.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nprintf 'l1\\nl2\\nl3\\n' > f; printf 'm1\\nm2\\n' > g\nawk_cmd 'BEGIN{getline < \"f\"; print NR, FNR, NF, $0}' f\nawk_cmd 'BEGIN{getline v < \"f\"; print NR, FNR, v}' f\nawk_cmd 'NR==1{getline < \"g\"; print NR, FNR, $0}' f",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass9-input-open-errors",
+      "kind": "parity",
+      "purpose": "Docker parity awk/awk-errors: an operand that cannot be opened is gawk's fatal \"cannot open file `F' for reading: ERR\", status 2, with the running statement's \"cmd. line:N:\" or \"FILE:N:\" location once any rule has run (also from getline in BEGIN); a directory operand is skipped with gawk's warning.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nprintf 'l1\\nl2\\n' > f\nprintf 'BEGIN{x=1}\\n\\n{print}\\n' > p.awk\nawk_cmd '{print}' nosuch || echo \"rc=$?\"\nawk_cmd '{print}' f nosuch f || echo \"rc=$?\"\nawk_cmd 'END{print NR}' nosuch || echo \"rc=$?\"\nawk_cmd 'BEGIN{x=1}{print}' nosuch || echo \"rc=$?\"\nawk_cmd 'BEGIN{getline; print}' nosuch || echo \"rc=$?\"\nawk_cmd -f p.awk f nosuch || echo \"rc=$?\"\nawk_cmd '{print}' . f || echo \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass9-syntax-errors",
+      "kind": "parity",
+      "purpose": "Docker parity awk/awk-errors: a syntax error is reported as gawk does, the source line then a caret line under the offending token (\"syntax error\") or after the end of the line (\"unexpected newline or end of string\"), status 1.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nawk_cmd 'BEGIN{print 1' || echo \"rc=$?\"\nawk_cmd 'BEGIN{print (1}' || echo \"rc=$?\"\nawk_cmd 'BEGIN{x = }' || echo \"rc=$?\"\nawk_cmd 'BEGIN{print 1)}' || echo \"rc=$?\"\nawk_cmd '{print' || echo \"rc=$?\"\nawk_cmd 'BEGIN {\n  print 1\n' || echo \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass9-environ-exports",
+      "kind": "parity",
+      "purpose": "Docker parity awk/awk-environ-prefix: ENVIRON holds VAR=VALUE prefixes of the awk command and variables exported in the running shell.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "# No command substitution or fork before the awk calls: either makes bash\n# rebuild the C environ, which would hide the bug this case covers.\nif help awk >/dev/null 2>&1; then A=awk; else A=gawk; fi\nFOO=bar $A 'BEGIN{print \"[\" ENVIRON[\"FOO\"] \"]\"}'\nX=1 $A 'BEGIN{print (\"X\" in ENVIRON)}'\nexport LATER=set\n$A 'BEGIN{print \"[\" ENVIRON[\"LATER\"] \"]\"}'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass9-decimal-input",
+      "kind": "parity",
+      "purpose": "Docker parity awk/awk-hex-input: input and string data convert to numbers as decimal only: hexadecimal reads as its leading 0, inf/nan words without a sign are not numbers, and such fields compare as strings.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\necho '0x10 0x1A' | awk_cmd '{print ($1==16), $1+0, $2+1}'\nfor v in 0x10 0X1A 0x1p3 -0x10 inf nan infinity +infinity +infx '-nan(1)' 1e3 ' 12 ' 010 1e .5 +.5 .; do printf '%s\\n' \"$v\" | awk_cmd '{printf \"[%s] %s %d\\n\", $0, $0+0, ($0<2)}'; done\nawk_cmd 'BEGIN{print \"0x10\"+0, \"inf\"+0, \" 0x5\"+1}'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass9-substr-start-below-one",
+      "kind": "parity",
+      "purpose": "Docker parity awk/awk-substr-range: substr with a start below 1 counts from 1 and keeps the length (gawk, BWK awk); start and length truncate.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nawk_cmd 'BEGIN{s=\"Hello\"; print substr(s,0,3), substr(s,-1,3), substr(s,0), substr(s,1.5,2)}'\nawk_cmd 'BEGIN{s=\"Hello\"; print substr(s,-1), substr(s,2,-1) \"|\", substr(s,0.5,1), substr(s,1.5), substr(s,2.5,1.5), substr(s,1,1.5), substr(s,1,2.5), substr(s,5,10), substr(s,6) \"|\" substr(s,-1e10,1e10+2)}'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass9-convfmt-integer",
+      "kind": "parity",
+      "purpose": "Docker parity awk/awk-convfmt-int: an integer conversion in CONVFMT or OFMT takes the value truncated toward zero, in string conversion, array subscripts and print.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nawk_cmd 'BEGIN{CONVFMT=\"%d\"; y=2.7; z=y \"\"; print z; a[y]=1; for (k in a) print k}'\nawk_cmd 'BEGIN{CONVFMT=\"%d\"; y=-2.7; print y \"\"; CONVFMT=\"%x\"; print 255.5 \"\"; CONVFMT=\"%5.2d|\"; print 3.9 \"\"; OFMT=\"%d\"; print 7.9; OFMT=\"%ld\"; print 8.2; CONVFMT=\"%.2f\"; print 3.14159 \"\"}'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass9-version",
+      "kind": "parity",
+      "purpose": "Docker parity avail/version-awk-hexdump: awk --version, -V and -W version print a version and exit 0.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else (exec -a awk gawk \"$@\"); fi; }\nawk_cmd --version </dev/null >/dev/null && echo ok1\nawk_cmd -V </dev/null >/dev/null && echo ok2\nawk_cmd -W version </dev/null >/dev/null && echo ok3",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass9-option-argument-errors",
+      "kind": "contract",
+      "purpose": "Docker parity errors/awk: -f, -F, -v and -e without an argument print gawk's \"option requires an argument -- C\" and the usage line, status 1; -f naming a missing file is gawk's fatal \"cannot open source file\", status 2; -v without VAR=VALUE and with an illegal name use gawk's wording (gawk's long usage text is not reproduced).",
+      "script": "for o in -f -F -v -e; do rc=0; awk $o </dev/null || rc=$?; echo \"$o rc=$rc\"; done\nrc=0; awk -f nosuch </dev/null || rc=$?; echo \"nosuch rc=$rc\"\nrc=0; awk -v x 1 </dev/null || rc=$?; echo \"x rc=$rc\"\nrc=0; awk -v 1x=2 'BEGIN{}' </dev/null || rc=$?; echo \"1x rc=$rc\"",
+      "expected_status": 0,
+      "stdout": "-f rc=1\n-F rc=1\n-v rc=1\n-e rc=1\nnosuch rc=2\nx rc=1\n1x rc=2\n",
+      "stderr": "exact",
+      "stderr_text": "awk: option requires an argument -- f\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: option requires an argument -- F\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: option requires an argument -- v\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: option requires an argument -- e\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: fatal: cannot open source file `nosuch' for reading: No such file or directory\nawk: `x' argument to `-v' not in `var=value' form\n\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: fatal: `1x' is not a legal variable name\n"
+    },
+    {
+      "id": "live-input-argv",
+      "kind": "parity",
+      "purpose": "Read operands changed by BEGIN or a record action, including assignments and appended files.",
+      "requires": [
+        "awk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf 'first\\n' > a; printf 'second\\n' > b\nawk 'BEGIN{delete ARGV[1]} {print FILENAME,$0}' a b\nawk 'NR==1 {ARGV[2]=\"v=ok\"; ARGV[ARGC++]=\"b\"} {print FILENAME,v,$0}' a absent\nprintf 'stdin\\n' | awk 'BEGIN{ARGC=1} {print FILENAME,$0}' a"
+    },
+    {
+      "id": "mawk-numeric-field-truth",
+      "kind": "parity",
+      "purpose": "Input zeros are false. Assigning a string or number to a field retains its type.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf '%s\\n' 0 00 -0.00 0e3 0x0 1 text | mawk_cmd '$1 {print}'\nmawk_cmd 'BEGIN{$0=\"0\";print !!$0,!!$1; $1=\"0\";print !!$0,!!$1; $1=0;print !!$0,!!$1}'\nprintf '1e-999!\\v0!0\\r! 0 !' | mawk_cmd 'BEGIN{RS=\"!\";FS=\":\"}{x=$1;print !!x,!!$0}'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mawk-empty-split",
+      "kind": "parity",
+      "purpose": "Empty input clears the destination array for string, regex and default separators.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nmawk_cmd 'BEGIN{FS=\":\";a[7]=1;print split(\"\",a),length(a);a[7]=1;print split(\"\",a,\":\"),length(a);a[7]=1;print split(\"\",a,/:+/),length(a);print split(\":x:\",a,\":\"),length(a)}'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mawk-paragraph-fields",
+      "kind": "parity",
+      "purpose": "With paragraph records mawk applies the supplied FS to the entire record, including its embedded newline.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nfor fs in ':' ':+' ' ' ''; do printf 'x:y\\nq:z\\n\\nw:v\\n' | mawk_cmd -F \"$fs\" 'BEGIN{RS=\"\"}{print NF,\"[\" $2 \"]\",length($0)}'; done",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mawk-delete-during-iteration",
+      "kind": "parity",
+      "purpose": "Visit the original keys when a function deletes the current entry, including NUL-containing keys.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nmawk_cmd 'function clear(a, k) {for(k in a){delete a[k];n++;s+=length(k);continue}} BEGIN{a[1]=a[2]=a[\"x\\0y\"]=1;clear(a);print n,s,length(a);a[1]=a[2]=1;for(k in a){delete a;break};print length(a)}'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mawk-nonempty-separators",
+      "kind": "parity",
+      "purpose": "Empty regex matches preserve input between nonempty separators in fields, split arrays and records.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf '%s\\n' ',,left,,right,' 'uncut' '' | mawk_cmd -F ',*' '{n=split($0,a,/,*/);print NF,n;for(i=1;i<=NF;i++)print \"[\" $i \"]\",\"[\" a[i] \"]\"}'\nprintf ',,left,,right,' | mawk_cmd 'BEGIN{RS=\",*\"}{print \"[\" $0 \"]\"}'\nprintf 'aa,,aa' | mawk_cmd -F '^a*|,*' '{print NF,\"[\" $1 \"]\",\"[\" $2 \"]\",\"[\" $3 \"]\"}'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "file-output-open-fatal",
+      "kind": "parity",
+      "purpose": "Fail print and printf redirections without emitting the record, continuing the rule or running END.",
+      "requires": [
+        "awk"
+      ],
+      "script": "for stmt in 'print > \"missing/f\"' 'print >> \"missing/f\"' 'printf \"%s\",$0 > \"missing/f\"'; do\n  printf 'record\\n' | awk \"{print \\\"before\\\"; $stmt; print \\\"after\\\"} END {print \\\"end\\\"}\" 2>err || echo \"rc=$?\"\n  [[ -s err ]] || exit 1\ndone\n: > err",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "format-missing-args",
+      "kind": "parity",
+      "purpose": "Handle missing conversion, width and precision arguments, including a failing sprintf in an exit expression.",
+      "requires": [
+        "gawk",
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nfor stmt in 'printf' 'print sprintf()' 'printf \"%s%s\",\"a\"' 'print sprintf(\"%*.*f\",3)' 'exit sprintf(\"%d\")'; do\n  awk_cmd \"BEGIN {$stmt; print \\\"after\\\"} END {print \\\"end\\\"}\" 2>err || echo \"rc=$?\"\n  [[ -s err ]] || exit 1\ndone\nawk_cmd 'BEGIN {printf \"%%|%*.*f|%s\\n\",4,1,2,uninitialized}'\nmawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nmawk_cmd 'BEGIN {printf \"kept:%s:%s\", \"first\"} END {print \"end\"}' 2>err || echo \"rc=$?\"\n[[ -s err ]] || exit 1\n: > err",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "argument-counts-and-option-end",
+      "kind": "parity",
+      "purpose": "Reject wrong builtin argument counts, next in BEGIN and return outside a function at compile time; accept -- and an attached -fFILE, and stop option parsing at the program text.",
+      "requires": [
+        "gawk",
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nmawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nrun() { local out rc=0; out=$(\"$@\" 2>&1) || rc=$?; out=${out//gawk:/awk:}; printf '%s\\nrc=%s\\n' \"${out//mawk:/awk:}\" \"$rc\"; }\necho 'BEGIN{print \"solo\"}' > solo.awk\nfor cmd in awk_cmd mawk_cmd; do\n  for prog in 'BEGIN{x = match(); print \"after\"}' 'BEGIN{print substr(\"abc\",1,2,3)}' 'BEGIN{print index(\"a\")}' \\\n      'BEGIN{print length(1,2)}' 'BEGIN{print srand(1,2)}' 'BEGIN{next}' 'BEGIN{return}' \\\n      'BEGIN{print \"before\"; if (0) g(1)}' 'BEGIN{print substr(\"abc\",2)}'; do\n    run $cmd \"$prog\" </dev/null\n  done\n  echo a:b | run $cmd -F: -- '{print $2}'\n  run $cmd -- 'BEGIN{print ARGV[1], ARGC}' -x -v\n  run $cmd -v x=1 -fsolo.awk\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mawk-numeric-literals",
+      "kind": "parity",
+      "purpose": "In the mawk dialect, including the awk and nawk names, a numeric literal is decimal: 0x10 is 0 beside the name x10, and 010 is ten. The gawk dialect still reads 0x10 as 16. String conversion of \"0x10\" stays 0 in the mawk dialect.",
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nnawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=nawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nplain() { if [[ $(type -t awk) == builtin ]]; then builtin awk \"$@\"; else mawk \"$@\"; fi; }\ngawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nmawk_cmd 'BEGIN{print 0x10, 0xFF, 010}'\nmawk_cmd 'BEGIN{x=0x10; print x+1}'\nmawk_cmd 'BEGIN{print (\"0x10\"+0), (\"0x10\"), (1e2)}'\nmawk_cmd 'BEGIN{print 0x10.5}'\nmawk_cmd 'BEGIN{print 1.2e3, 1.2e, 08, 09, 00x10, +0x10, -0x10, 0Xff}'\nmawk_cmd 'BEGIN{print 0x1.0p4}'\nnawk_cmd 'BEGIN{print 0x10, 0xFF, 010}'\nplain 'BEGIN{print 0x10, 010, (\"0x10\"+0)}'\ngawk_cmd 'BEGIN{print 0x10, 0xFF, 0X10, 0x10+1}'\n",
+      "requires": [
+        "mawk",
+        "gawk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 5
+    },
+    {
+      "id": "program-stdin",
+      "kind": "parity",
+      "purpose": "The program operand -f - (and the attached spelling -f-) is read from standard input for the awk, mawk, and nawk names, including when a file named - is present. A named program file with a data file, and a named program file with data operand -, keep their existing meanings. --file=- stays rejected on this mawk-compatible path.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nnawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=nawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nplain() { if [[ $(type -t awk) == builtin ]]; then builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf '{print toupper($1)}\\n' > upper.awk\nprintf 'page title\\n' > record\nprintf 'Ada 7\\nBea 9\\n' > rows\nprintf '{ total += $2 }\\nEND { print total }\\n' > report.awk\nprintf 'BEGIN { print \"decoy\" }\\n' > ./- \nfor cmd in plain mawk_cmd nawk_cmd; do\n  $cmd -f report.awk rows\n  $cmd -f - rows < report.awk\n  $cmd -f report.awk - < rows\n  $cmd -f - record < upper.awk\n  printf 'BEGIN { print 42 }\\n' | $cmd -f -\n  printf 'BEGIN { print 42 }\\n' | $cmd -f-\n  rc=0\n  $cmd --file=- </dev/null >/dev/null 2>/dev/null || rc=$?\n  if [[ $rc -eq 0 ]]; then printf 'long-accepted\\n'; else printf 'long-rejected\\n'; fi\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r83-printf-grouping-flag",
+      "kind": "parity",
+      "purpose": "r83-a1-003: %'d, %'.2f, %'10d, %-'8d, %'u, %'g and %'x format the number (C locale: no separator) instead of stopping with mawk's improper conversion error, in both dialects; sprintf too.",
+      "requires": [
+        "mawk",
+        "gawk"
+      ],
+      "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\ngawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nprog='BEGIN { printf \"%'\\''d|%'\\''.2f|%'\\''10d|%-'\\''8d|%'\\''u|%'\\''g|%'\\''x|\\n\", 1234567, 1234567, 1234567, -42, 7, 1234567, 255; s = sprintf(\"%'\\''d\", -9876543); print s }'\nfor cmd in mawk_cmd gawk_cmd; do\n  $cmd \"$prog\"; echo \"rc=$?\"\n  $cmd -v f=\"%'d\" 'BEGIN { printf f \"\\n\", 1234567 }'\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 5
     }
   ]
 }

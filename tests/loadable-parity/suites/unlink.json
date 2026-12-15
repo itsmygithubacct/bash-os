@@ -166,8 +166,8 @@
     {
       "id": "help-with-operand",
       "kind": "contract",
-      "purpose": "Help metadata requested with a pathname preserves its bytes; GNU help formatting is not asserted.",
-      "script": "printf keep > keep; unlink keep --help > usage; [[ -s usage ]]; [[ $(<keep) == keep ]]; doc=$(<usage); [[ $doc == *'Remove a directory entry.'* ]]; printf 'help preserves operand\\n'",
+      "purpose": "Help metadata requested with a pathname preserves its bytes; it starts with GNU's usage line (G216).",
+      "script": "printf keep > keep; unlink keep --help > usage; [[ -s usage ]]; [[ $(<keep) == keep ]]; doc=$(<usage); [[ $doc == 'Usage: unlink FILE'* ]]; printf 'help preserves operand\\n'",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "help preserves operand\n"

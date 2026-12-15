@@ -34,6 +34,9 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "gnu-quote.h"
+#include "shim-prog-name.h"
+#include "argv-permute.h"
 
 /* Never read through Bash's long-lived stdin FILE: its EOF flag and
    buffer survive a builtin call, so the second `tail -n 1 < file` in
@@ -286,6 +289,18 @@ bt_suffix_mult (const char *suf)
     return 0;
 }
 
+/* GNU's diagnostic for a bad -n/-c value: "invalid number of lines: 'V'"
+   (or "bytes"), with no usage line. V is the value as given, except that a
+   leading '-' (the default direction) is not shown. */
+static void
+bt_bad_count (const char *what, const char *shown)
+{
+    int bytes = !strcmp (what, "-c") || !strcmp (what, "--bytes");
+    char *q = bos_quote (shown);
+    builtin_error ("invalid number of %s: %s", bytes ? "bytes" : "lines", q ? q : shown);
+    free (q);
+}
+
 static int
 bt_parse_count (const char *s, const char *what, int allow_sign,
                 int *from_start, long long *out)
@@ -293,43 +308,39 @@ bt_parse_count (const char *s, const char *what, int allow_sign,
     char *end = NULL;
     long long n;
     int local_from_start = 0;
+    const char *shown;
 
-    if (s == NULL || *s == '\0') {
-        builtin_error ("%s needs N", what);
-        builtin_usage ();
-        return -1;
-    }
+    if (s == NULL)
+        s = "";
+    shown = s;
     if (*s == '+') {
         local_from_start = 1;
         s++;
     } else if (allow_sign && *s == '-') {
         s++;
+        shown = s;
     }
-    if (*s == '\0') {
-        builtin_error ("%s needs a non-negative count", what);
-        builtin_usage ();
+    if (!isdigit ((unsigned char) *s)) {
+        bt_bad_count (what, shown);
         return -1;
     }
     errno = 0;
     n = strtoll (s, &end, 10);
     if (errno || end == s || n < 0) {
-        builtin_error ("%s needs a non-negative count", what);
-        builtin_usage ();
+        bt_bad_count (what, shown);
         return -1;
     }
     /* Optional GNU multiplier suffix (e.g. 1K, 512b, 4M). */
     if (*end) {
         long long mult = bt_suffix_mult (end);
         if (mult == 0 || (mult > 1 && n > INT_MAX / mult)) {
-            builtin_error ("%s: invalid number: %s", what, s);
-            builtin_usage ();
+            bt_bad_count (what, shown);
             return -1;
         }
         n *= mult;
     }
     if (n > INT_MAX) {
-        builtin_error ("%s needs a non-negative count", what);
-        builtin_usage ();
+        bt_bad_count (what, shown);
         return -1;
     }
     if (from_start)
@@ -343,6 +354,27 @@ bt_parse_count (const char *s, const char *what, int allow_sign,
    IN_DELETE_SELF and emits appended bytes. POSIX-shape: line-buffered
    writes; multi-file separators on source switch. Loops until SIGINT
    (the parent shell's signal disposition propagates here). */
+/* --pid=PID: follow ends once PID has gone. Set per call. */
+static pid_t bt_watch_pid;
+
+/* PID exists and has not exited: a zombie (a child of the shell running
+   this builtin, which cannot reap it meanwhile) has exited. */
+static int
+bt_pid_running (pid_t pid)
+{
+    char path[64], buf[512], *rp;
+    if (kill (pid, 0) < 0 && errno == ESRCH) return 0;
+    snprintf (path, sizeof path, "/proc/%d/stat", (int) pid);
+    int fd = open (path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 1;
+    ssize_t n = read (fd, buf, sizeof buf - 1);
+    close (fd);
+    if (n <= 0) return 1;
+    buf[n] = '\0';
+    rp = strrchr (buf, ')');
+    return !(rp && rp[1] == ' ' && rp[2] == 'Z');
+}
+
 struct bt_follow_file {
     char *path;
     int wd;
@@ -389,6 +421,16 @@ bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
                      int *last_emitted, char *buf, size_t bufsz)
 {
     if (f->fd < 0) return 0;
+    /* A regular file shorter than the offset read so far was truncated
+       (copytruncate rotation): say so and read again from the start. */
+    struct stat st;
+    off_t at = lseek (f->fd, 0, SEEK_CUR);
+    if (at > 0 && fstat (f->fd, &st) == 0 && S_ISREG (st.st_mode) && st.st_size < at) {
+        char *q = bos_quotef (f->path);
+        fprintf (stderr, "tail: %s: file truncated\n", q ? q : f->path);
+        free (q);
+        lseek (f->fd, 0, SEEK_SET);
+    }
     if (n_paths > 1 && *last_emitted != idx) {
         if (printf ("\n==> %s <==\n", f->path) < 0 || ferror (stdout)) {
             builtin_error ("write error: %s", strerror (errno ? errno : EIO));
@@ -497,7 +539,9 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry)
         pfd.fd = infd;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        int prc = poll (&pfd, 1, retry ? 250 : -1);
+        if (bt_watch_pid && !bt_pid_running (bt_watch_pid))
+            break;
+        int prc = poll (&pfd, 1, retry ? 250 : bt_watch_pid ? 1000 : -1);
         if (prc < 0) {
             if (errno == EINTR) continue;
             builtin_error ("inotify poll: %s", strerror (errno));
@@ -588,8 +632,22 @@ bt_process (FILE *f, long long n_bytes, int from_start, long long start_count,
     return bt_tail_lines (f, n_lines, delim);
 }
 
+static int tail_main (WORD_LIST *);
+
+/* Options may follow the files and short options may share a word
+   ("tail log -n5", "tail -fn2 log"), as getopt allows (round 69). */
 int
 tail_builtin (WORD_LIST *list)
+{
+    static const char *const long_args[] = { "lines", "bytes", "pid", "sleep-interval", "max-unchanged-stats", NULL };
+    WORD_LIST *args = bos_permute (list, "c:n:fFqs:vz", long_args);
+    int rc = tail_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+tail_main (WORD_LIST *list)
 {
     int n_lines = 10;
     long long n_bytes = -1;
@@ -597,24 +655,62 @@ tail_builtin (WORD_LIST *list)
     long long start_count = 1;
     int follow = 0;
     int follow_retry = 0;
+    int retry_opt = 0;
+    int name_only = 0;
+    int by_name = 0;
+    bt_watch_pid = 0;
     int quiet = 0;
     int verbose = 0;
     char delim = '\n';     /* -z/--zero-terminated switches this to NUL */
+    /* The obsolete usage GNU tail still accepts: a first argument
+       [+-][N][b|c|l][f] followed by at most one file. "+N" starts at line
+       (or byte) N, "-N" keeps the last N; N defaults to 10; b counts
+       512-byte blocks, c bytes, l (the default) lines; f follows. A "-"
+       form needs a digit ("-c", "-f" stay options). */
+    if (list && (!list->next || !list->next->next)) {
+        const char *w = list->word->word, *p = w + 1;
+        long long n = 0;
+        int digits = 0, unit = 'l', fol = 0, over = 0;
+        if (w[0] == '+' || w[0] == '-') {
+            while (*p >= '0' && *p <= '9') {
+                if (n > (LLONG_MAX - 9) / 10) over = 1; else n = n * 10 + (*p - '0');
+                p++; digits++;
+            }
+            if (*p == 'b' || *p == 'c' || *p == 'l') unit = *p++;
+            if (*p == 'f') { fol = 1; p++; }
+        }
+        if ((w[0] == '+' || (w[0] == '-' && digits)) && !*p && !over) {
+            if (!digits) n = 10;
+            if (unit == 'b') n = n > LLONG_MAX / 512 ? LLONG_MAX : n * 512;
+            if (w[0] == '+') {
+                from_start = 1;
+                start_count = n;
+                n_bytes = unit == 'l' ? -1 : 0;
+            } else if (unit == 'l') {
+                n_lines = n > INT_MAX ? INT_MAX : (int) n;
+                n_bytes = -1;
+            } else
+                n_bytes = n;
+            follow = fol;
+            list = list->next;
+            goto operands;
+        }
+    }
     /* Parse flags. */
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help")) {
-            builtin_usage ();
+            builtin_help ();
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
-            puts ("bashtail 1.0 (bash-loadable)");
+            puts ("tail (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "-n")) {
             long long n;
-            if (!list->next) { builtin_error ("-n needs N"); builtin_usage (); return EXECUTION_FAILURE; }
+            if (!list->next) { builtin_error ("option requires an argument -- 'n'"); bos_shim_try_help ("tail"); return EXECUTION_FAILURE; }
             list = list->next;
             if (bt_parse_count (list->word->word, "-n", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
             if (from_start) start_count = n;
@@ -625,7 +721,7 @@ tail_builtin (WORD_LIST *list)
         }
         if (!strcmp (w, "--lines")) {
             long long n;
-            if (!list->next) { builtin_error ("--lines needs N"); builtin_usage (); return EXECUTION_FAILURE; }
+            if (!list->next) { builtin_error ("option '--lines' requires an argument"); bos_shim_try_help ("tail"); return EXECUTION_FAILURE; }
             list = list->next;
             if (bt_parse_count (list->word->word, "--lines", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
             if (from_start) start_count = n;
@@ -655,7 +751,7 @@ tail_builtin (WORD_LIST *list)
         }
         if (!strcmp (w, "-c")) {
             long long n;
-            if (!list->next) { builtin_error ("-c needs N"); builtin_usage (); return EXECUTION_FAILURE; }
+            if (!list->next) { builtin_error ("option requires an argument -- 'c'"); bos_shim_try_help ("tail"); return EXECUTION_FAILURE; }
             list = list->next;
             if (bt_parse_count (list->word->word, "-c", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
             if (from_start) { start_count = n; n_bytes = 0; }
@@ -665,7 +761,7 @@ tail_builtin (WORD_LIST *list)
         }
         if (!strcmp (w, "--bytes")) {
             long long n;
-            if (!list->next) { builtin_error ("--bytes needs N"); builtin_usage (); return EXECUTION_FAILURE; }
+            if (!list->next) { builtin_error ("option '--bytes' requires an argument"); bos_shim_try_help ("tail"); return EXECUTION_FAILURE; }
             list = list->next;
             if (bt_parse_count (list->word->word, "--bytes", 1, &from_start, &n) != 0) return EXECUTION_FAILURE;
             if (from_start) { start_count = n; n_bytes = 0; }
@@ -695,9 +791,67 @@ tail_builtin (WORD_LIST *list)
             list = list->next;
             continue;
         }
-        if (!strcmp (w, "-F") || !strcmp (w, "--follow=name") || !strcmp (w, "--retry")) {
+        if (!strcmp (w, "-F") || !strcmp (w, "--follow=name")) {
             follow = 1;
             follow_retry = 1;
+            by_name = 1;
+            /* --follow=name alone does not retry a name it cannot open at
+               the start; -F is --follow=name --retry (G177). */
+            if (w[1] == '-') name_only = 1; else { name_only = 0; retry_opt = 1; }
+            list = list->next;
+            continue;
+        }
+        /* --retry alone does not follow (GNU warns and prints the tail). */
+        if (!strcmp (w, "--retry")) {
+            retry_opt = 1;
+            list = list->next;
+            continue;
+        }
+        /* -s N / --sleep-interval=N: GNU's polling interval. Follow here
+           waits on inotify, so it is checked and otherwise unused. */
+        if (!strcmp (w, "-s") || !strncmp (w, "-s", 2) ||
+            !strcmp (w, "--sleep-interval") || !strncmp (w, "--sleep-interval=", 17)) {
+            const char *v;
+            if (!strcmp (w, "-s") || !strcmp (w, "--sleep-interval")) {
+                if (!list->next) {
+                    if (w[1] == '-') builtin_error ("option '%s' requires an argument", w);
+                    else builtin_error ("option requires an argument -- 's'");
+                    bos_shim_try_help ("tail");
+                    return EXECUTION_FAILURE;
+                }
+                list = list->next;
+                v = list->word->word;
+            } else
+                v = w[1] == '-' ? w + 17 : w + 2;
+            char *e = NULL;
+            double d = strtod (v, &e);
+            if (e == v || *e || d < 0) {
+                builtin_error ("invalid number of seconds: '%s'", v);
+                return EXECUTION_FAILURE;
+            }
+            list = list->next;
+            continue;
+        }
+        /* --pid=PID: with -f, end when PID dies. */
+        if (!strcmp (w, "--pid") || !strncmp (w, "--pid=", 6)) {
+            const char *v;
+            if (!w[5]) {
+                if (!list->next) {
+                    builtin_error ("option '--pid' requires an argument");
+                    bos_shim_try_help ("tail");
+                    return EXECUTION_FAILURE;
+                }
+                list = list->next;
+                v = list->word->word;
+            } else
+                v = w + 6;
+            char *e = NULL;
+            long pv = strtol (v, &e, 10);
+            if (e == v || *e || pv <= 0 || pv > INT_MAX) {
+                builtin_error ("invalid PID: '%s'", v);
+                return EXECUTION_FAILURE;
+            }
+            bt_watch_pid = (pid_t) pv;
             list = list->next;
             continue;
         }
@@ -728,20 +882,44 @@ tail_builtin (WORD_LIST *list)
             list = list->next;
             continue;
         }
-        builtin_error ("unknown flag: %s", w);
-        builtin_usage ();
+        /* glibc getopt's wording, then coreutils' help hint. */
+        if (w[1] == '-')
+            builtin_error ("unrecognized option '%s'", w);
+        else
+            builtin_error ("invalid option -- '%c'", w[1]);
+        bos_shim_try_help ("tail");
         return EXECUTION_FAILURE;
     }
 
-    int n_files = 0;
-    for (WORD_LIST *p = list; p; p = p->next) n_files++;
+operands:;
+    if (retry_opt) name_only = 0;
+    if (retry_opt) {
+        if (follow)
+            follow_retry = 1;
+        else
+            fprintf (stderr, "tail: warning: --retry ignored; --retry is useful mainly when following\n");
+    }
+    if (bt_watch_pid && !follow) {
+        fprintf (stderr, "tail: warning: PID ignored; --pid=PID is useful only when following\n");
+        bt_watch_pid = 0;
+    }
+    int n_files = 0, stdin_operand = 0;
+    for (WORD_LIST *p = list; p; p = p->next) {
+        n_files++;
+        stdin_operand |= strcmp (p->word->word, "-") == 0;
+    }
+    /* Standard input has no name to reopen: GNU refuses -F on it before
+       printing anything. */
+    if (follow && by_name && (n_files == 0 || stdin_operand)) {
+        builtin_error ("cannot follow '-' by name");
+        return EXECUTION_FAILURE;
+    }
     int rc = EXECUTION_SUCCESS;
     FILE *stdin_f = NULL;
     if (n_files == 0) {
-        if (follow) {
-            builtin_error ("-f requires at least one FILE (cannot follow stdin)");
-            return EXECUTION_FAILURE;
-        }
+        /* No FILE reads standard input. -f is not applied to it, as with
+           an explicit "-": POSIX ignores -f on a pipe or FIFO, and GNU tail
+           prints the tail and exits at end of input. */
         stdin_f = bt_open_stdin ();
         if (!stdin_f) return EXECUTION_FAILURE;
         if (bt_process (stdin_f, n_bytes, from_start, start_count,
@@ -762,6 +940,7 @@ tail_builtin (WORD_LIST *list)
         }
         int p_idx = 0;
         int first = 1;
+        int named_files = 0;
         int initial_zero = !from_start &&
             ((n_bytes >= 0 && n_bytes == 0) || (n_bytes < 0 && n_lines == 0));
         int show_headers = !initial_zero && !quiet && (verbose || n_files > 1);
@@ -769,6 +948,7 @@ tail_builtin (WORD_LIST *list)
             /* GNU treats "-" as standard input (header "standard input"). */
             int is_stdin = (strcmp (p->word->word, "-") == 0);
             FILE *f;
+            named_files += !is_stdin;
             if (is_stdin) {
                 if (!stdin_f) stdin_f = bt_open_stdin ();
                 f = stdin_f;
@@ -782,7 +962,7 @@ tail_builtin (WORD_LIST *list)
                     fprintf (stderr, "tail: cannot open '%s' for reading: %s\n",
                              p->word->word, strerror (open_error));
                 rc = EXECUTION_FAILURE;
-                if (paths && follow_retry) {
+                if (paths && follow_retry && !name_only) {
                     initial_errors[p_idx] = open_error;
                     paths[p_idx++] = p->word->word;
                 }
@@ -793,6 +973,19 @@ tail_builtin (WORD_LIST *list)
                 printf ("==> %s <==\n", is_stdin ? "standard input" : p->word->word);
             }
             first = 0;
+            {
+                /* GNU reads a directory and reports EISDIR; it is not
+                   followed (G170). */
+                struct stat dst;
+                if (!is_stdin && fstat (fileno (f), &dst) == 0 && S_ISDIR (dst.st_mode)) {
+                    fflush (stdout);
+                    fprintf (stderr, "tail: error reading '%s': %s\n",
+                             p->word->word, strerror (EISDIR));
+                    rc = EXECUTION_FAILURE;
+                    fclose (f);
+                    continue;
+                }
+            }
             if (!initial_zero) {
                 if (bt_process (f, n_bytes, from_start, start_count,
                                 n_lines, delim) < 0)
@@ -805,6 +998,13 @@ tail_builtin (WORD_LIST *list)
         }
         if (fflush (stdout) == EOF) {
             builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+            rc = EXECUTION_FAILURE;
+        }
+        /* -f with nothing left that can be followed ends, as GNU tail
+           does; -F keeps trying the names. */
+        if (follow && (!follow_retry || name_only) && p_idx == 0 && named_files) {
+            fflush (stdout);
+            fprintf (stderr, "tail: no files remaining\n");
             rc = EXECUTION_FAILURE;
         }
         if (follow && p_idx > 0) {
@@ -830,6 +1030,9 @@ char *tail_doc[] = {
     "    -N         POSIX shorthand for -n N",
     "    -c BYTES   last BYTES bytes",
     "    -c +BYTES  start at byte BYTES (1-based)",
+    "    +N, -N     obsolete forms, alone before at most one FILE: +N[bcl][f]",
+    "               starts at line N (b: 512-byte blocks, c: bytes), -N[bcl][f]",
+    "               keeps the last N; N defaults to 10",
     "    -f         follow: after the initial tail, watch each FILE via",
     "               inotify(7) and emit appended bytes until interrupted",
     "    -F         follow by name: retry missing files and reopen after",

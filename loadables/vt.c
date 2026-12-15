@@ -1905,6 +1905,20 @@ bvt_render_cell_append (bvt_t *t, bvt_cell *cell, char **out, size_t *cap, size_
     return 0;
 }
 
+/* Both the visible grid and reflowed history emit self-contained rows. */
+static int
+bvt_render_style (bvt_t *t, bvt_cell *cell, bvt_cell *previous,
+                  char **out, size_t *cap, size_t *off)
+{
+    bvt_cell effective;
+    bvt_effective_cell_style (t, cell, &effective);
+    if (bvt_cell_style_equal (previous, &effective)) return 0;
+    char sgr[96];
+    size_t n = bvt_format_sgr (&effective, sgr, sizeof sgr);
+    *previous = effective;
+    return bvt_buf_append_mem (out, cap, off, sgr, n);
+}
+
 static int
 bvt_render_cmd (WORD_LIST *args)
 {
@@ -1955,22 +1969,8 @@ bvt_render_cmd (WORD_LIST *args)
         for (int c = 0; c <= last; c++) {
             bvt_cell *cell = &t->grid[r * t->cols + c];
             if (cell->flags & BVT_CELL_FLAG_CONT) continue;       /* skip wide-char cont */
-            bvt_cell effective;
-            bvt_effective_cell_style (t, cell, &effective);
-            if (ansi && !bvt_cell_style_equal (&cur_style, &effective)) {
-                char sgr[96];
-                size_t n = bvt_format_sgr (&effective, sgr, sizeof (sgr));
-                if (bvt_buf_append_mem (&out, &cap, &off, sgr, n) < 0) {
-                    free (out);
-                    return EXECUTION_FAILURE;
-                }
-                cur_style.fg = effective.fg;
-                cur_style.bg = effective.bg;
-                cur_style.attrs = effective.attrs;
-                memcpy (cur_style.fg_rgb, effective.fg_rgb, sizeof cur_style.fg_rgb);
-                memcpy (cur_style.bg_rgb, effective.bg_rgb, sizeof cur_style.bg_rgb);
-            }
-            if (bvt_render_cell_append (t, cell, &out, &cap, &off) < 0) {
+            if ((ansi && bvt_render_style (t, cell, &cur_style, &out, &cap, &off) < 0) ||
+                bvt_render_cell_append (t, cell, &out, &cap, &off) < 0) {
                 free (out);
                 return EXECUTION_FAILURE;
             }
@@ -2102,79 +2102,56 @@ bvt_scrollback_row_cmd (WORD_LIST *args)
 static int
 bvt_scrollback_render_cmd (WORD_LIST *args)
 {
-    if (!args) { builtin_error ("scrollback-render: HANDLE [-F FD] [-N ROWS]"); return EX_USAGE; }
+    if (!args) { builtin_error ("scrollback-render: HANDLE [-A] [-F FD] [-N ROWS]"); return EX_USAGE; }
     bvt_t *t = bvt_get (args->word->word);
     if (!t) { builtin_error ("scrollback-render: bad handle"); return EX_USAGE; }
     bvt_emit_cluster (t);
-    int fd = STDOUT_FILENO;
+    int ansi = 0, fd = STDOUT_FILENO;
     int max_rows = t->rows;
     for (WORD_LIST *p = args->next; p; p = p->next) {
         if (!strcmp (p->word->word, "-F") && p->next) { fd = atoi (p->next->word->word); p = p->next; }
+        else if (!strcmp (p->word->word, "-A")) ansi = 1;
         else if (!strcmp (p->word->word, "-N") && p->next) { max_rows = atoi (p->next->word->word); p = p->next; }
         else { builtin_error ("scrollback-render: unexpected '%s'", p->word->word); return EX_USAGE; }
     }
     if (max_rows < 1) max_rows = t->rows;
-    size_t cap = (size_t) (t->scrollback_size * (t->cols * 16 + 4) + 64);
-    if (cap < 1024) cap = 1024;
-    char *out = malloc (cap);
-    if (!out) return EXECUTION_FAILURE;
-    size_t rows_cap = 64;
-    size_t *row_starts = malloc (rows_cap * sizeof (size_t));
-    if (!row_starts) { free (out); return EXECUTION_FAILURE; }
-    size_t off = 0;
+    size_t cap = 0, off = 0, rows_cap = 64;
+    char *out = NULL;
+    size_t *row_starts = malloc (rows_cap * sizeof *row_starts);
+    if (!row_starts) return EXECUTION_FAILURE;
     int visual_rows = 0;
     row_starts[0] = 0;
     for (int li = 0; li < t->scrollback_size; li++) {
         bvt_scroll_line *line = bvt_scrollback_line_at (t, li);
         if (!line) continue;
+        bvt_cell style;
+        bvt_clear_cell (&style);
         int col = 0;
-        for (size_t ci = 0; ci < line->len; ci++) {
-            bvt_cell *cell = &line->cells[ci];
-            if (cell->flags & BVT_CELL_FLAG_CONT) continue;
-            int w = bgr_cell_width (cell->cp ? cell->cp : ' ');
+        for (size_t ci = 0; ci <= line->len; ci++) {
+            bvt_cell *cell = ci < line->len ? &line->cells[ci] : NULL;
+            if (cell && (cell->flags & BVT_CELL_FLAG_CONT)) continue;
+            int w = cell ? bgr_cell_width (cell->cp ? cell->cp : ' ') : 0;
             if (w < 1) w = 1;
-            if (col > 0 && col + w > t->cols) {
-                if (off + 2 >= cap) {
-                    cap *= 2;
-                    char *nb = realloc (out, cap);
-                    if (!nb) { free (row_starts); free (out); return EXECUTION_FAILURE; }
-                    out = nb;
+            if (!cell || (col > 0 && col + w > t->cols)) {
+                if (ansi && !bvt_cell_style_is_default (&style)) {
+                    if (bvt_buf_append_mem (&out, &cap, &off, "\033[0m", 4) < 0) goto fail;
+                    bvt_clear_cell (&style);
                 }
-                out[off++] = '\n';
-                visual_rows++;
-                if ((size_t) (visual_rows + 1) >= rows_cap) {
+                if (bvt_buf_append_char (&out, &cap, &off, '\n') < 0) goto fail;
+                if (++visual_rows >= (int) rows_cap) {
                     rows_cap *= 2;
-                    size_t *nr = realloc (row_starts, rows_cap * sizeof (size_t));
-                    if (!nr) { free (row_starts); free (out); return EXECUTION_FAILURE; }
+                    size_t *nr = realloc (row_starts, rows_cap * sizeof *nr);
+                    if (!nr) goto fail;
                     row_starts = nr;
                 }
                 row_starts[visual_rows] = off;
                 col = 0;
             }
-            if (off + 512 >= cap) {
-                cap *= 2;
-                char *nb = realloc (out, cap);
-                if (!nb) { free (row_starts); free (out); return EXECUTION_FAILURE; }
-                out = nb;
-            }
-            off = bvt_render_cell_to_buf (t, cell, out, off, cap);
+            if (!cell) break;
+            if ((ansi && bvt_render_style (t, cell, &style, &out, &cap, &off) < 0) ||
+                bvt_render_cell_append (t, cell, &out, &cap, &off) < 0) goto fail;
             col += w;
         }
-        if (off + 2 >= cap) {
-            cap *= 2;
-            char *nb = realloc (out, cap);
-            if (!nb) { free (row_starts); free (out); return EXECUTION_FAILURE; }
-            out = nb;
-        }
-        out[off++] = '\n';
-        visual_rows++;
-        if ((size_t) (visual_rows + 1) >= rows_cap) {
-            rows_cap *= 2;
-            size_t *nr = realloc (row_starts, rows_cap * sizeof (size_t));
-            if (!nr) { free (row_starts); free (out); return EXECUTION_FAILURE; }
-            row_starts = nr;
-        }
-        row_starts[visual_rows] = off;
     }
     int start_row = visual_rows > max_rows ? visual_rows - max_rows : 0;
     size_t start_off = row_starts[start_row];
@@ -2182,12 +2159,16 @@ bvt_scrollback_render_cmd (WORD_LIST *args)
     size_t wpos = start_off;
     while (wpos < off) {
         ssize_t w = write (fd, out + wpos, off - wpos);
-        if (w < 0) { if (errno == EINTR) continue; break; }
+        if (w < 0) { if (errno == EINTR) continue; goto fail; }
         wpos += (size_t) w;
     }
     free (row_starts);
     free (out);
     return EXECUTION_SUCCESS;
+fail:
+    free (row_starts);
+    free (out);
+    return EXECUTION_FAILURE;
 }
 
 static int
@@ -2717,7 +2698,7 @@ char *vt_doc[] = {
     "        joined; render reflows at the current width after resize.",
     "    vt scrollback-size H",
     "    vt scrollback-row H N [-F FD]",
-    "    vt scrollback-render H [-F FD] [-N ROWS]",
+    "    vt scrollback-render H [-A] [-F FD] [-N ROWS]",
     "    vt flush H",
     "        Materialize any pending grapheme cluster into the grid.",
     "        Stage 13 (2026-05): cluster state persists across feed/feed-fd",

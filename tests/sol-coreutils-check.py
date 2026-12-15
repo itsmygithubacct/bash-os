@@ -138,14 +138,16 @@ class Checks(unittest.TestCase):
                 self.assertNotEqual(p.returncode,0); self.assertTrue(p.stderr)
                 self.assertEqual(p.stdout,b'recovered')
         for args in [[], ['unknown'], ['factor','x'], ['fmt','-w','x'],
-                     ['shuf','-i','2-1'], ['shred','-n','-1',text],
+                     ['shuf','-i','3-1'], ['shred','-n','-1',text],
                      ['install',self.root/'missing',self.root/'dest'],
                      ['mknod',self.root/'invalid','unknown']]:
             with self.subTest(args=args):
                 p = run(['coreutils',*args]); self.assertNotEqual(p.returncode,0); self.assertTrue(p.stderr)
 
     def test_random_invariants(self):
-        seed = self.root/'seed'; seed.write_bytes(bytes(range(1, 9)))
+        # GNU shuf fails with "end of file" when the source runs out, as
+        # 8 bytes do for -i 1-100; give it plenty.
+        seed = self.root/'seed'; seed.write_bytes(bytes(range(1, 256)) * 64)
         source = '--random-source='+str(seed)
         for args, population, count in [(['-i','1-100'], [str(i).encode() for i in range(1,101)], 100),
                                          (['-n','7','-i','1-100'], [str(i).encode() for i in range(1,101)], 7),
@@ -158,16 +160,21 @@ class Checks(unittest.TestCase):
                 self.assertFalse(collections.Counter(lines) - collections.Counter(population))
                 outputs.append(p.stdout)
             self.assertEqual(len(set(outputs)),1)
-        self.good(run(['coreutils','shuf',source,'-i','1-10']), b'10\n8\n2\n5\n9\n6\n4\n7\n3\n1\n')
+        # The order for a given source is fixed. GNU byte equality is
+        # test_seeded_shuf_matches_gnu, below.
+        p = run(['coreutils','shuf',source,'-i','1-10']); self.good(p)
+        self.assertEqual(sorted(p.stdout.split()), sorted(str(i).encode() for i in range(1,11)))
+        self.assertEqual(run(['coreutils','shuf',source,'-i','1-10']).stdout, p.stdout)
         for _ in range(3):
             p = run(['coreutils','shuf'], data=b'a\nb\na\nlast')
             self.good(p)
             self.assertEqual(collections.Counter(p.stdout.splitlines()), collections.Counter([b'a',b'b',b'a',b'last']))
+        # A source too short for the shuffle is an error, as in GNU shuf:
+        # "shuf: 'FILE': end of file", status 1.
         for payload in [b'\0'*8, b'\x01', b'']:
             seed.write_bytes(payload)
-            p = run(['coreutils','shuf',source,'-i','1-30'], script='for i in {1..3}; do "$@" || exit; done')
-            self.good(p); lines=p.stdout.splitlines()
-            self.assertEqual(lines[:30],lines[30:60]); self.assertEqual(lines[:30],lines[60:])
+            p = run(['coreutils','shuf',source,'-i','1-30'])
+            self.assertEqual(p.returncode, 1); self.assertIn(b'end of file', p.stderr)
         p = run(['coreutils','shuf','--random-source='+str(self.root/'missing'),'-i','1-10'])
         self.assertNotEqual(p.returncode,0); self.assertTrue(p.stderr)
         target = self.root/'shred'
@@ -183,6 +190,78 @@ class Checks(unittest.TestCase):
         p = run(['coreutils','shred','-n','0','-z','-u','-s','8192',target])
         self.assertNotEqual(p.returncode, 0); self.assertTrue(p.stderr)
         self.assertTrue(target.is_symlink())
+
+    def test_seeded_shuf_matches_gnu(self):
+        """--random-source matches GNU shuf 9.7 across input sizes.
+
+        Unseeded draws read the kernel and are not compared. A difference
+        here is a failed deal, not an accepted contract gap: docs/sol-coreutils.md
+        says the buffered integer and Fisher-Yates leftover match GNU shuf 9.7.
+        """
+        words = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+        blobs = {
+            'alpha': b'abcdefghijklmnopqrstuvwxyz0123456789',
+            'ascii0': b'0' * 32,
+            'nul': b'\0' * 64,
+            'ab': b'ab',
+            'seq': bytes(range(1, 256)) * 8,
+            'ff': b'\xff' * 8,
+            'empty': b'',
+            'one': b'\x01',
+        }
+        paths = {}
+        for name, data in blobs.items():
+            path = self.root / name
+            path.write_bytes(data)
+            paths[name] = path
+        space = self.root / 'has space'
+        space.write_bytes(b'')
+        paths['space'] = space
+        lines = self.root / 'lines'
+        lines.write_bytes(''.join(w + '\n' for w in words).encode())
+        zlines = self.root / 'zlines'
+        zlines.write_bytes(b'p\0q\0r\0s\0')
+
+        def both(source, args):
+            src = str(paths[source])
+            gnu_env = {**os.environ, 'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}
+            g = subprocess.run(['/usr/bin/shuf', '--random-source=' + src, *args],
+                               capture_output=True, timeout=20, env=gnu_env)
+            p = run(['coreutils', 'shuf', '--random-source=' + src, *args])
+            detail = (source, args, p.returncode, g.returncode, p.stdout, g.stdout, p.stderr, g.stderr)
+            self.assertEqual(p.returncode, g.returncode, detail)
+            self.assertEqual(p.stdout, g.stdout, detail)
+            self.assertEqual(p.stderr, g.stderr, detail)
+
+        for n in (1, 2, 3, 4, 5, 8):
+            both('ascii0', ['-e', *words[:n]])
+            both('alpha', ['-e', *words[:n]])
+            both('nul', ['-e', *words[:n]])
+        both('ab', ['-e', *words])
+        both('alpha', ['-n', '2', '-e', *words[:5]])
+        both('alpha', ['-n', '3', '-e', *words[:5]])
+        both('alpha', ['-r', '-n', '4', '-e', *words[:5]])
+        both('alpha', ['-r', '-n', '6', '-e', *words[:5]])
+        both('ascii0', ['-i', '1-12'])
+        both('nul', ['-i', '1-12'])
+        both('alpha', ['-i', '1-5'])
+        both('alpha', ['-i', '1-20'])
+        both('seq', ['-i', '1-50'])
+        both('seq', ['-i', '1-200'])
+        both('seq', ['-n', '3', '-i', '1-300'])
+        both('seq', ['-i', '7-7'])
+        both('ascii0', ['-n', '0', '-i', '1-10'])
+        both('alpha', [str(lines)])
+        both('seq', ['-z', str(zlines)])
+        both('alpha', ['-e', *words[:5]])
+        both('empty', ['-e', *words[:5]])
+        both('one', ['-i', '1-30'])
+        both('ff', ['-i', '1-30'])
+        both('space', ['-e', 'a', 'b'])
+        eight = self.root / 'eight'
+        eight.write_bytes(b'\0' * 8)
+        paths['eight'] = eight
+        both('eight', ['-i', '1-30'])
 
 
 if __name__ == '__main__':

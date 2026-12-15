@@ -12,7 +12,7 @@
  *     watch -n SEC CMD [ARGS...]       run every SEC seconds
  *     watch -x CMD [ARGS...]           execvp CMD directly (no sh -c)
  *     watch -b CMD [ARGS...]           write BEL when CMD exits non-zero
- *     watch -e CMD [ARGS...]           exit when CMD exits non-zero
+ *     watch -e CMD [ARGS...]           exit with status 8 when CMD exits non-zero
  *     watch -g CMD [ARGS...]           exit when CMD output changes
  *     watch -d CMD [ARGS...]           highlight cells that differ
  *                                          from the previous iteration
@@ -130,15 +130,24 @@ static size_t bw_older_len;
    captured stdout for byte-positional comparison; bw_cap_fd is the
    append-mode descriptor to the capture file (or -1 when unset). */
 static int bw_diff_mode = 0;
+/* --differences=permanent: highlight against the first output; -w cuts
+   lines at the terminal width. */
+static int bw_diff_perm, bw_no_wrap;
+static char *bw_first_buf;
+static size_t bw_first_len;
 static int bw_beep_mode = 0;
 static int bw_errexit_mode = 0;
 static int bw_chgexit_mode = 0;
+static unsigned long bw_equexit = 0;    /* -q N: stop after N unchanged cycles */
+static unsigned long bw_same_runs = 0;
 static int bw_cap_fd = -1;
 static char *bw_prev_buf = NULL;
 static size_t bw_prev_len = 0;
 static unsigned long bw_iter = 0;
 
-static void
+#define BW_OPT_NO_COLOR '\001'
+
+static int
 bw_normalize_long_options (WORD_LIST *list)
 {
   for (WORD_LIST *p = list; p && p->word && p->word->word; p = p->next)
@@ -148,19 +157,40 @@ bw_normalize_long_options (WORD_LIST *list)
         break;
       if (strcmp (w, "--") == 0)
         break;
-      if (strcmp (w, "--no-title") == 0)
+      static const struct { const char *name; char option; } aliases[] = {
+        { "--chgexit", 'g' }, { "--equexit", 'q' }, { "--exec", 'x' },
+        { "--beep", 'b' }, { "--errexit", 'e' }, { "--differences", 'd' },
+        { "--color", 'c' }, { "--no-wrap", 'w' },
+        { "--interval", 'n' }, { "--no-title", 't' }, { "--precise", 'p' },
+        { "--version", 'v' }, { "--no-rerun", 'r' },
+        /* procps -C is --no-color, but -C FILE is taken here (capture), so
+           the long form maps to an internal letter no user types. */
+        { "--no-color", BW_OPT_NO_COLOR }
+      };
+      if (strcmp (w, "--differences=permanent") == 0)
         {
-          w[1] = 't';
+          bw_diff_perm = 1;
+          w[1] = 'd';
           w[2] = '\0';
         }
-      else if (strcmp (w, "--precise") == 0)
+      else if (strncmp (w, "--interval=", 11) == 0)
         {
-          w[1] = 'p';
-          w[2] = '\0';
+          if (!w[11]) { builtin_error ("--interval: empty interval"); return -1; }
+          w[1] = 'n';
+          memmove (w + 2, w + 11, strlen (w + 11) + 1);
         }
-      if ((strcmp (w, "-n") == 0 || strcmp (w, "-C") == 0) && p->next)
+      else
+        for (size_t i = 0; i < sizeof aliases / sizeof aliases[0]; i++)
+          if (strcmp (w, aliases[i].name) == 0)
+            {
+              w[1] = aliases[i].option;
+              w[2] = '\0';
+              break;
+            }
+      if ((strcmp (w, "-n") == 0 || strcmp (w, "-C") == 0 || strcmp (w, "-q") == 0) && p->next)
         p = p->next;
     }
+  return 0;
 }
 
 static void
@@ -214,14 +244,15 @@ bw_header (void)
     }
 }
 
-/* The prompt is interactive only. Preserve the existing non-terminal
-   failure behavior used by scripts and capture consumers. */
+/* -e after a failing command: status 8, as procps watch(1) documents.
+   The key prompt is interactive only; without a terminal watch exits 8
+   at once. */
 static int
 bw_error_prompt (void)
 {
-  if (!bw_tty || !isatty (STDIN_FILENO)) return EXECUTION_FAILURE;
+  if (!bw_tty || !isatty (STDIN_FILENO)) return 8;
   struct termios saved, raw;
-  if (tcgetattr (STDIN_FILENO, &saved) < 0) return EXECUTION_FAILURE;
+  if (tcgetattr (STDIN_FILENO, &saved) < 0) return 8;
   raw = saved;
   raw.c_lflag &= ~(ICANON | ECHO);
   raw.c_cc[VMIN] = 1;
@@ -340,6 +371,19 @@ bw_write_diff (int fd, const char *src, size_t srclen)
 {
   static const char on[]  = "\033[7m";
   static const char off[] = "\033[27m";
+  if (bw_diff_perm && bw_first_buf && bw_prev_buf)
+    {
+      char *saved = bw_prev_buf;
+      size_t saved_len = bw_prev_len;
+      bw_prev_buf = bw_first_buf;
+      bw_prev_len = bw_first_len;
+      bw_diff_perm = 0;
+      int r = bw_write_diff (fd, src, srclen);
+      bw_diff_perm = 1;
+      bw_prev_buf = saved;
+      bw_prev_len = saved_len;
+      return r;
+    }
   int in_run = 0;
   size_t i = 0;
   while (i < srclen)
@@ -443,7 +487,7 @@ bw_run_iteration (char **argv, int exec_form)
       return -1;
     }
 
-  int capture_pipe = (bw_tty || bw_diff_mode || bw_chgexit_mode || bw_cap_fd >= 0);
+  int capture_pipe = (bw_tty || bw_diff_mode || bw_chgexit_mode || bw_equexit || bw_cap_fd >= 0);
   int pfd[2] = { -1, -1 };
   if (capture_pipe && pipe (pfd) < 0)
     {
@@ -480,7 +524,8 @@ bw_run_iteration (char **argv, int exec_form)
 
       bos_prepare_child ();
       if (exec_form) {
-        bos_run_builtin (argv[0], argv, NULL);
+        /* -x runs a program, as procps watch execs it (G219). */
+        bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
       }
       else
@@ -510,8 +555,27 @@ bw_run_iteration (char **argv, int exec_form)
       bw_capture_iteration (cur_buf, cur_len);
       /* Mirror to real stdout so the live tty still sees the frame.
          Diff escapes only emitted when -d is on. */
+      if (bw_diff_perm && bw_first_buf == NULL && cur_len && (bw_first_buf = malloc (cur_len)))
+        {
+          memcpy (bw_first_buf, cur_buf, cur_len);
+          bw_first_len = cur_len;
+        }
       if (bw_diff_mode)
         (void) bw_write_diff (STDOUT_FILENO, cur_buf, cur_len);
+      else if (cur_len && bw_no_wrap && bw_tty)
+        {
+          struct winsize ws;
+          size_t width = (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col) ? ws.ws_col : 80;
+          for (size_t at = 0; at < cur_len; )
+            {
+              size_t end = at;
+              while (end < cur_len && cur_buf[end] != '\n') end++;
+              size_t n = end - at > width ? width : end - at;
+              if (write (STDOUT_FILENO, cur_buf + at, n) < 0) break;
+              if (end < cur_len && write (STDOUT_FILENO, "\n", 1) < 0) break;
+              at = end + 1;
+            }
+        }
       else if (cur_len)
         {
           size_t off = 0;
@@ -568,6 +632,13 @@ bw_run_iteration (char **argv, int exec_form)
   if (bw_chgexit_mode && changed)
     return 2;
 
+  if (bw_equexit && capture_pipe && bw_iter > 1)
+    {
+      bw_same_runs = changed ? 0 : bw_same_runs + 1;
+      if (bw_same_runs >= bw_equexit)
+        return 2;
+    }
+
   /* Don't propagate the child's rc by default — watch loops regardless
      of exit status unless -e/--errexit is selected. */
   return 0;
@@ -613,11 +684,15 @@ watch_builtin (WORD_LIST *list)
 
   bw_tty = isatty (STDOUT_FILENO);
   bw_no_title = 0;
+  bw_diff_perm = bw_no_wrap = 0;
+  free (bw_first_buf); bw_first_buf = NULL; bw_first_len = 0;
   free (bw_older_buf); bw_older_buf = NULL; bw_older_len = 0;
   bw_diff_mode = 0;
   bw_beep_mode = 0;
   bw_errexit_mode = 0;
   bw_chgexit_mode = 0;
+  bw_equexit = 0;
+  bw_same_runs = 0;
   if (bw_cap_fd >= 0) { close (bw_cap_fd); bw_cap_fd = -1; }
   free (bw_prev_buf);
   bw_prev_buf = NULL;
@@ -631,18 +706,34 @@ watch_builtin (WORD_LIST *list)
     return (_rc);                                                             \
   } while (0)
 
-  bw_normalize_long_options (list);
+  if (bw_normalize_long_options (list) < 0)
+    BW_CLEANUP_AND_RETURN (EXECUTION_FAILURE);
   reset_internal_getopt ();
-  while ((opt = internal_getopt (list, "n:xbegdtpC:")) != -1)
+  while ((opt = internal_getopt (list, "n:xbegdtpvC:q:cwr\001")) != -1)
     {
       switch (opt)
         {
+        case 'v':
+          puts ("watch from procps-ng 4.0.4");
+          BW_CLEANUP_AND_RETURN (sh_chkwrite (EXECUTION_SUCCESS));
         case 'n':
           if (bw_parse_interval (list_optarg, &interval, "-n") < 0)
             BW_CLEANUP_AND_RETURN (EXECUTION_FAILURE);
           break;
         case 'x':
           exec_form = 1;
+          break;
+        case 'c':
+        case BW_OPT_NO_COLOR:
+          /* Colour sequences already reach the terminal unchanged; there is
+             no interpreting layer for --color or --no-color to switch. */
+          break;
+        case 'r':
+          /* --no-rerun: a resize already redraws the last output without
+             running the command again. */
+          break;
+        case 'w':
+          bw_no_wrap = 1;
           break;
         case 'b':
           bw_beep_mode = 1;
@@ -652,6 +743,19 @@ watch_builtin (WORD_LIST *list)
           break;
         case 'g':
           bw_chgexit_mode = 1;
+          break;
+        case 'q':
+          {
+            char *end;
+            errno = 0;
+            unsigned long n = strtoul (list_optarg, &end, 10);
+            if (errno || end == list_optarg || *end || n == 0 || list_optarg[0] == '-')
+              {
+                builtin_error ("failed to parse argument: '%s'", list_optarg);
+                BW_CLEANUP_AND_RETURN (EXECUTION_FAILURE);
+              }
+            bw_equexit = n;
+          }
           break;
         case 'd':
           bw_diff_mode = 1;
@@ -686,7 +790,7 @@ watch_builtin (WORD_LIST *list)
 
   if (!list)
     {
-      builtin_error ("usage: watch [-n SEC] [-x] [-b] [-e] [-g] [-d] [-t|--no-title] [-p|--precise] [-C FILE] CMD [ARGS...]");
+      builtin_error ("usage: watch [-n SEC] [-x] [-b] [-e] [-g] [-q N] [-d] [-t|--no-title] [-p|--precise] [-C FILE] CMD [ARGS...]");
       BW_CLEANUP_AND_RETURN (EXECUTION_FAILURE);
     }
 
@@ -820,7 +924,16 @@ char *watch_doc[] = {
   "    watch -n SEC CMD [ARGS...]       run every SEC seconds",
   "    watch -x CMD [ARGS...]           execvp CMD directly (no sh -c)",
   "    watch -b CMD [ARGS...]           beep when CMD exits non-zero",
-  "    watch -e CMD [ARGS...]           exit when CMD exits non-zero",
+  "    watch -e CMD [ARGS...]           exit with status 8 when CMD exits",
+  "                                         non-zero",
+  "    watch -c CMD [ARGS...]           pass colour sequences through (--color)",
+  "    watch --no-color CMD [ARGS...]   accepted; colour sequences are",
+  "                                         passed through either way",
+  "    watch -r|--no-rerun CMD [...]    do not rerun CMD on a terminal",
+  "                                         resize (resizes only redraw)",
+  "    watch -w CMD [ARGS...]           cut long lines at the terminal width",
+  "                                         (--no-wrap); --differences=permanent",
+  "                                         highlights against the first output",
   "    watch -g CMD [ARGS...]           exit when output changes",
   "    watch -d CMD [ARGS...]           highlight differences from the",
   "                                         previous iteration (SGR reverse",
@@ -829,6 +942,7 @@ char *watch_doc[] = {
   "                                         --differences)",
   "    watch -t|--no-title CMD [...]    no-title compatibility flag",
   "                                         (suppress terminal header)",
+  "    watch -v|--version               print the procps version",
   "    watch -p|--precise CMD [...]     precise compatibility flag",
   "                                         (no-op; cadence is already",
   "                                         absolute-deadline based)",

@@ -32,9 +32,9 @@ pkill_builtin (WORD_LIST *list)
 char *pkill_doc[] = {
     "Signal running processes by name or cmdline.",
     "",
-    "    bashpkill [-SIGNAL] [-cfx] [-n|-o] [SELECTORS] [PATTERN]",
-    "    bashpkill [-SIGNAL] [-cf] -u USER",
-    "    bashpkill -h | --help | -V | --version",
+    "    pkill [-SIGNAL] [-cfx] [-n|-o] [SELECTORS] [PATTERN]",
+    "    pkill [-SIGNAL] [-cf] -u USER",
+    "    pkill -h | --help | -V | --version",
     "",
     "    -SIGNAL    signal name (TERM, KILL, HUP, USR1, …) or number;",
     "               with or without leading SIG. Default: TERM",

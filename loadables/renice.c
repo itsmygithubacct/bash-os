@@ -204,8 +204,9 @@ renice_donice_self (int prio, int relative)
 static int
 renice_finish (int status, int write_error)
 {
-    if (fflush (stdout) == EOF && errno != EPIPE && write_error == 0)
-        write_error = errno;
+    errno = 0;
+    if ((fflush (stdout) == EOF || ferror (stdout)) && errno != EPIPE && write_error == 0)
+        write_error = errno ? errno : EIO;
     if (write_error) {
         errno = write_error;
         renice_warn ("write error");

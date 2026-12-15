@@ -1,9 +1,9 @@
 --- builtins/realpath.c
 +++ builtins/realpath.c
-@@ -63,11 +63,96 @@
- 
- extern char	*sh_realpath(const char *, char *);
- 
+@@ -58,0 +59,2 @@
++#include "gnu-longopt.h"
++#include "shim-prog-name.h"
+@@ -65,0 +68,256 @@
 +/* GNU's default permits a missing final component, including the target of
 +   a dangling final symlink. Resolve every parent before accepting that leaf. */
 +static char *
@@ -89,63 +89,275 @@
 +  return result;
 +}
 +
- int
- realpath_builtin(WORD_LIST *list)
- {
- 	int	opt, cflag, vflag, qflag, sflag, aflag, es;
++/* Resolve symlinks as components are encountered so a subsequent ".."
++   applies to the link target. In missing mode every other component is
++   accepted, even below a nonexistent or nondirectory parent. */
++typedef struct rp_frame {
++  char *text, *rest, *link_path;
++  struct rp_frame *parent;
++} rp_frame;
++
++static char *
++realpath_missing (const char *path, int physical)
++{
++  char *base, *part;
++  rp_frame start, *frame = &start;
++  if (!*path) { errno = ENOENT; return 0; }
++  base = *path == '/' ? savestring ("/") : getcwd (0, 0);
++  if (!base) return 0;
++  start.text = start.rest = savestring (path);
++  start.link_path = 0;
++  start.parent = 0;
++  while (frame) {
++    char *next;
++    part = strsep (&frame->rest, "/");
++    if (!part) {
++      rp_frame *parent = frame->parent;
++      free (frame->text);
++      free (frame->link_path);
++      if (parent) free (frame);
++      frame = parent;
++      continue;
++    }
++    if (!*part || STREQ (part, ".")) continue;
++    if (STREQ (part, "..")) {
++      char *last = strrchr (base, '/');
++      if (last != base) *last = 0;
++      else base[1] = 0;
++      continue;
++    }
++    next = sh_makepath (base, part, 0);
++    if (physical) {
++      char link[PATH_MAX + 1];
++      ssize_t n = readlink (next, link, sizeof link - 1);
++      if (n > 0) {
++        rp_frame *seen;
++        for (seen = frame; seen->link_path; seen = seen->parent)
++          if (STREQ (seen->link_path, next)) break;
++        if (!seen->link_path) {
++          rp_frame *target = xmalloc (sizeof *target);
++          link[n] = 0;
++          target->text = target->rest = savestring (link);
++          target->link_path = next;
++          target->parent = frame;
++          frame = target;
++          if (link[0] == '/') base[1] = 0;
++          continue;
++        }
++      }
++    }
++    free (base);
++    base = next;
++  }
++  return base;
++}
++
++/* Canonicalize P in the selected mode: -e/-c every component exists,
++   default the last may be missing, -m any may be; -s lexical; -L applies
++   ".." before resolving symlinks. Returns allocated text or 0 (errno). */
++static char *
++realpath_canon (const char *p, int mflag, int cflag, int sflag, int lflag)
++{
++	char *r, *cwd, *lex;
++	struct stat sb;
++
++	if (lflag && !sflag && *p) {
++		cwd = getcwd (0, 0);
++		if (cwd == 0) return 0;
++		lex = make_absolute ((char *)p, cwd);
++		free (cwd);
++		r = sh_canonpath (lex, 0);
++		free (lex);
++		if (r == 0) { errno = ENOENT; return 0; }
++		lex = r;
++		r = mflag ? realpath_missing (lex, 1) : realpath_leaf (lex, 0);
++		free (lex);
++	} else if (mflag)
++		r = realpath_missing (p, !sflag);
++	else
++		r = sflag ? realpath_lexical (p) : realpath_leaf (p, 0);
++	if (r && cflag && stat (r, &sb) < 0) {
++		int error = errno;
++		free (r);
++		errno = error;
++		return 0;
++	}
++	return r;
++}
++
++/* GNU path_prefix: PREFIX names PATH or one of its ancestors. */
++static int
++realpath_prefix (const char *prefix, const char *path)
++{
++	size_t n = strlen (prefix);
++	if (STREQ (prefix, "/")) return 1;
++	return strncmp (prefix, path, n) == 0 && (path[n] == '/' || path[n] == 0);
++}
++
++/* PATH relative to directory DIR, both canonical and absolute. */
++static char *
++realpath_relative (const char *path, const char *dir)
++{
++	const char *p = path, *d = dir, *q;
++	size_t up = 0, pl, dl, i, len;
++	char *out;
++
++	/* Skip the common leading components. */
++	for (;;) {
++		while (*p == '/') p++;
++		while (*d == '/') d++;
++		pl = strcspn (p, "/");
++		dl = strcspn (d, "/");
++		if (pl == 0 || pl != dl || strncmp (p, d, pl) != 0)
++			break;
++		p += pl;
++		d += dl;
++	}
++	for (q = d; *q; ) {
++		while (*q == '/') q++;
++		if (*q == 0) break;
++		up++;
++		q += strcspn (q, "/");
++	}
++	out = xmalloc (up * 3 + strlen (p) + 2);
++	out[0] = 0;
++	for (i = 0; i < up; i++)
++		strcat (out, "../");
++	strcat (out, p);
++	len = strlen (out);
++	if (len > 1 && out[len - 1] == '/')
++		out[len - 1] = 0;
++	if (*out == 0)
++		strcpy (out, ".");
++	return out;
++}
++
++/* coreutils realpath's long options, matched by unambiguous prefix. The
++   order is the one GNU lists in an ambiguity diagnostic. */
++enum { RP_RELATIVE_TO = BOS_OPT_FIRST, RP_RELATIVE_BASE };
++static const struct bos_longopt realpath_longopts[] = {
++	{ "canonicalize-existing", BOS_NO_ARG, 'e' },
++	{ "canonicalize-missing", BOS_NO_ARG, 'm' },
++	{ "relative-to", BOS_REQ_ARG, RP_RELATIVE_TO },
++	{ "relative-base", BOS_REQ_ARG, RP_RELATIVE_BASE },
++	{ "quiet", BOS_NO_ARG, 'q' },
++	{ "strip", BOS_NO_ARG, 's' },
++	{ "no-symlinks", BOS_NO_ARG, 's' },
++	{ "zero", BOS_NO_ARG, 'z' },
++	{ "logical", BOS_NO_ARG, 'L' },
++	{ "physical", BOS_NO_ARG, 'P' },
++	{ "help", BOS_NO_ARG, BOS_OPT_HELP },
++	{ "version", BOS_NO_ARG, BOS_OPT_VERSION },
++	{ 0, 0, 0 }
++};
++
++/* A file name in a diagnostic, quoted only when a reader needs it. */
++static void
++realpath_file_error (const char *name, int error)
++{
++	char *q = bos_quotef (name);
++	builtin_error ("%s: %s", q ? q : name, strerror (error));
++	free (q);
++}
++
+@@ -69,3 +327,4 @@
+-	int	opt, cflag, vflag, qflag, sflag, aflag, es;
 -	char	*r, realbuf[PATH_MAX], *p, *newpath;
-+	char	*r, *p;
- 	struct stat sb;
- #if defined (ARRAY_VARS)
- 	arrayind_t	ind;
-@@ -77,7 +162,7 @@
- 
- 	if (list == 0) {
- 		builtin_usage();
+-	struct stat sb;
++	int	cflag, vflag, qflag, sflag, aflag, mflag, zflag, lflag, es, opt, i;
++	char	*r, *p, *rel_to, *rel_base, *can_to, *can_base;
++	const char *prog;
++	bos_getopt g;
+@@ -78,6 +337,2 @@
+-	if (list == 0) {
+-		builtin_usage();
 -		return (EX_USAGE);
-+		return (EXECUTION_FAILURE);
- 	}
- 
- 	vflag = cflag = qflag = aflag = sflag = 0;
-@@ -87,7 +172,7 @@
- 	ind = 0;
- #endif
- 	reset_internal_getopt();
+-	}
+-
+-	vflag = cflag = qflag = aflag = sflag = 0;
++	vflag = cflag = qflag = aflag = sflag = mflag = zflag = lflag = 0;
++	rel_to = rel_base = can_to = can_base = 0;
+@@ -89,2 +344,10 @@
+-	reset_internal_getopt();
 -	while ((opt = internal_getopt (list, "a:cqsv")) != -1) {
-+	while ((opt = internal_getopt (list, "a:ceqsv")) != -1) {
- 		switch (opt) {
- #if defined (ARRAY_VARS)
- 		case 'a':
-@@ -95,6 +180,7 @@
- 			aname = list_optarg;
- 			break;
- #endif
++	/* Options as GNU getopt_long scans them: clusters ("-ez"), unambiguous
++	   long prefixes, options after operands, "--". Errors are coreutils'
++	   (glibc's wording, the Try line, status 1). */
++	prog = bos_shim_prog_name ("realpath");
++#if defined (ARRAY_VARS)
++	bos_getopt_init (&g, prog, "a:cemqsvzLP", realpath_longopts, list);
++#else
++	bos_getopt_init (&g, prog, "cemqsvzLP", realpath_longopts, list);
++#endif
++	while ((opt = bos_getopt_next (&g)) != -1) {
+@@ -95 +358 @@
+-			aname = list_optarg;
++			aname = (char *)g.optarg;
+@@ -99,4 +362,3 @@
+-			cflag = 1;
+-			break;
+-		case 'q':
+-			qflag = 1;
 +		case 'e':
- 		case 'c':
- 			cflag = 1;
- 			break;
-@@ -110,7 +196,7 @@
- 		CASE_HELPOPT;
- 		default:
- 			builtin_usage();
++			/* -e (GNU) and -c: every component must exist. */
++			cflag = 1; mflag = 0;
+@@ -104,2 +366,2 @@
+-		case 's':
+-			sflag = 1;
++		case 'm':
++			mflag = 1; cflag = 0;
+@@ -107,4 +369,16 @@
+-		case 'v':
+-			vflag = 1;
+-			break;
+-		CASE_HELPOPT;
++		case 'q': qflag = 1; break;
++		case 's': sflag = 1; break;
++		case 'v': vflag = 1; break;
++		case 'z': zflag = 1; break;
++		case 'L': lflag = 1; break;
++		case 'P': lflag = 0; break;
++		case RP_RELATIVE_TO: rel_to = (char *)g.optarg; break;
++		case RP_RELATIVE_BASE: rel_base = (char *)g.optarg; break;
++		case BOS_OPT_HELP:
++			bos_getopt_free (&g);
++			builtin_help ();
++			return (sh_chkwrite (EXECUTION_SUCCESS));
++		case BOS_OPT_VERSION:
++			bos_getopt_free (&g);
++			printf ("realpath (bash-os builtin, Bash %s)\n", dist_version);
++			return (sh_chkwrite (EXECUTION_SUCCESS));
+@@ -112,2 +386,2 @@
+-			builtin_usage();
 -			return (EX_USAGE);
++			bos_getopt_free (&g);
 +			return (EXECUTION_FAILURE);
- 		}
- 	}
- 
-@@ -118,7 +204,7 @@
- 
- 	if (list == 0) {
- 		builtin_usage();
+@@ -117,5 +391,5 @@
+-	list = loptend;
+-
+-	if (list == 0) {
+-		builtin_usage();
 -		return (EX_USAGE);
++	if (g.noperands == 0) {
++		builtin_error ("missing operand");
++		bos_try_help (prog);
++		bos_getopt_free (&g);
 +		return (EXECUTION_FAILURE);
- 	}
- 
- #if defined (ARRAY_VARS)
-@@ -146,13 +232,7 @@
- 
- 	for (es = EXECUTION_SUCCESS; list; list = list->next) {
- 		p = list->word->word;
+@@ -126,0 +401 @@
++		bos_getopt_free (&g);
+@@ -129 +404,2 @@
+-	if (aname && builtin_unbind_variable (aname) == -2)
++	if (aname && builtin_unbind_variable (aname) == -2) {
++		bos_getopt_free (&g);
+@@ -130,0 +407 @@
++	}
+@@ -135,0 +413 @@
++			bos_getopt_free (&g);
+@@ -138,0 +417 @@
++			bos_getopt_free (&g);
+@@ -147,9 +426,25 @@
+-	for (es = EXECUTION_SUCCESS; list; list = list->next) {
+-		p = list->word->word;
 -		if (sflag) {
 -			/* sh_canonpath doesn't convert to absolute pathnames */
 -			newpath = make_absolute(p, get_string_value("PWD"));
@@ -153,35 +365,85 @@
 -			free(newpath);
 -		} else
 -			r = sh_realpath(p, realbuf);
-+		r = sflag ? realpath_lexical (p) : realpath_leaf (p, 0);
- 		if (r == 0) {
- 			es = EXECUTION_FAILURE;
- 			if (qflag == 0)
-@@ -163,6 +243,7 @@
- 			es = EXECUTION_FAILURE;
- 			if (qflag == 0)
- 				builtin_error("%s: %s", p, strerror(errno));
++	/* --relative-to/--relative-base, canonicalized like the operands. A
++	   --relative-to outside --relative-base disables relative output. */
++	if (rel_base && (can_base = realpath_canon (rel_base, mflag, cflag, sflag, lflag)) == 0) {
++		realpath_file_error (rel_base, errno);
++		bos_getopt_free (&g);
++		return (EXECUTION_FAILURE);
++	}
++	if (rel_to) {
++		if ((can_to = realpath_canon (rel_to, mflag, cflag, sflag, lflag)) == 0) {
++			realpath_file_error (rel_to, errno);
++			free (can_base);
++			bos_getopt_free (&g);
++			return (EXECUTION_FAILURE);
++		}
++		if (can_base && !realpath_prefix (can_base, can_to)) {
++			free (can_to);
++			free (can_base);
++			can_to = can_base = 0;
++		}
++	} else if (can_base)
++		can_to = savestring (can_base);
++
++	for (es = EXECUTION_SUCCESS, i = 0; i < g.noperands; i++) {
++		p = g.operands[i];
++		r = realpath_canon (p, mflag, cflag, sflag, lflag);
+@@ -159 +454 @@
+-				builtin_error("%s: cannot resolve: %s", p, strerror(errno));
++				realpath_file_error (p, errno);
+@@ -162,5 +457,4 @@
+-		if (cflag && (stat(r, &sb) < 0)) {
+-			es = EXECUTION_FAILURE;
+-			if (qflag == 0)
+-				builtin_error("%s: %s", p, strerror(errno));
+-			continue;
++		if (can_to && (can_base == 0 || realpath_prefix (can_base, r))) {
++			char *rel = realpath_relative (r, can_to);
 +			free (r);
- 			continue;
- 		}
- #if defined (ARRAY_VARS)
-@@ -176,8 +257,7 @@
- 				printf ("%s -> ", p);
- 			printf("%s\n", r);
- 		}
++			r = rel;
+@@ -174 +468,3 @@
+-		if (qflag == 0) {
++		/* coreutils -q only quiets diagnostics. Bash's -q -a VARNAME
++		   fills the array without printing. */
++		if (qflag == 0 || aflag == 0) {
+@@ -177 +473,2 @@
+-			printf("%s\n", r);
++			fputs (r, stdout);
++			putchar (zflag ? '\0' : '\n');
+@@ -179,2 +476 @@
 -		if (sflag)
 -			free (r);
 +		free (r);
- 	}
- 	return es;
- }
-@@ -189,7 +269,8 @@
- 	"symbolic links.",
- 	"The -a option stores each canonicalized PATHNAME argument into the indexed",
- 	"array VARNAME.",
+@@ -182 +478,4 @@
+-	return es;
++	free (can_to);
++	free (can_base);
++	bos_getopt_free (&g);
++	return (sh_chkwrite (es));
+@@ -189 +488 @@
+-	"symbolic links.",
++	"symbolic links, as coreutils realpath does.",
+@@ -192,4 +491,12 @@
 -	"The -c option checks whether or not each resolved name exists.",
-+	"The -c or -e option requires each resolved name to exist.",
+-	"The -q option produces no output; the exit status determines the",
+-	"validity of each PATHNAME, but any array assignment is still performed.",
+-	"If the -s option is supplied, canonicalize . and .. pathname components",
++	"The -c or -e (--canonicalize-existing) option requires every component",
++	"of each resolved name to exist.",
 +	"By default, a missing final pathname component is permitted.",
- 	"The -q option produces no output; the exit status determines the",
- 	"validity of each PATHNAME, but any array assignment is still performed.",
- 	"If the -s option is supplied, canonicalize . and .. pathname components",
++	"With -m (--canonicalize-missing), any component of a pathname may be missing.",
++	"-L (--logical) resolves '..' before symbolic links; -P (--physical, the",
++	"default) after them.",
++	"--relative-to=DIR prints each name relative to DIR; --relative-base=DIR",
++	"prints names below DIR relative to it and others absolute.",
++	"-z (--zero) ends each output name with NUL, not newline.",
++	"The -q (--quiet) option suppresses most error messages. With -a, -q also",
++	"suppresses the output; the array assignment is still performed.",
++	"With -s (--strip, --no-symlinks), canonicalize . and .. pathname components",
+@@ -197,0 +505 @@
++	"--help displays help; --version displays the Bash builtin version.",
+@@ -207 +515 @@
+-	"realpath [-a varname] [-cqsv] pathname [pathname...]",	/* usage synopsis */
++	"realpath [-a varname] [-cemqsvzLP] [--relative-to=DIR] [--relative-base=DIR] pathname [pathname...]",	/* usage synopsis */

@@ -49,7 +49,9 @@
 #include <regex.h>
 
 #include "loadables.h"
+#include "shim-prog-name.h"
 #include "bl-output.h"
+#include "bos-gnu-help.h"
 
 #if defined REG_STARTEND && !defined BNL_NO_STARTEND
 #  define BNL_USE_STARTEND 1
@@ -110,7 +112,8 @@ static const char bnl_zeros[64] =
 static void
 bnl_print_help (bl_output *out)
 {
-    for (char **p = nl_doc; *p; p++) {
+    if (!bos_gnu_help ("nl"))
+      for (char **p = nl_doc; *p; p++) {
         bl_output_write (out, *p, strlen (*p));
         bl_output_byte (out, '\n');
     }
@@ -640,7 +643,7 @@ nl_builtin (WORD_LIST *list)
                 if (bnl_long[match].opt == 'H')
                     bnl_print_help (&out);
                 else {
-                    const char version[] = "bashnl 1.0 (bash-loadable)\n";
+                    const char version[] = "nl (bash-os) 1.0\n";
                     bl_output_write (&out, version, sizeof version - 1);
                 }
                 bl_output_flush (&out);
@@ -734,7 +737,7 @@ nl_builtin (WORD_LIST *list)
     return rc;
 
 usage:
-    builtin_usage ();
+    bos_shim_try_help ("nl");
     bnl_release (&o, files);
     return EXECUTION_FAILURE;
 }

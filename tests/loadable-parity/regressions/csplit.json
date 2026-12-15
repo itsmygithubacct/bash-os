@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "loadable": "csplit",
+  "reference": "GNU coreutils csplit, run by the harness with Bash as the reference shell, LC_ALL=C and the same fixture files; status (recorded on stdout), stdout, stderr bytes and the resulting files are compared with the candidate.",
+  "coverage": [
+    "Pass 8 (G119, G120): usage and pattern errors exit 1 in GNU form; long options and clustered short options.",
+    "r83-a3-003: an unsigned OFFSET after /RE/ and %RE% counts forward like +OFFSET; anything else after the closing delimiter is GNU's 'integer expected after delimiter' error."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "pass8-operands",
+      "kind": "parity",
+      "purpose": "G119: missing operands are usage errors with status 1.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "printf 'a\\nb\\n' > cf\nrc=0\ncsplit || rc=$?\necho \"rc=$rc\"\nrc=0\ncsplit cf || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-missing-argument",
+      "kind": "parity",
+      "purpose": "G119: an option missing its argument.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "printf 'a\\nb\\n' > cf\nrc=0\ncsplit -n || rc=$?\necho \"rc=$rc\"\nrc=0\ncsplit -f || rc=$?\necho \"rc=$rc\"\nrc=0\ncsplit -b || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-invalid-number",
+      "kind": "parity",
+      "purpose": "G119: an invalid -n or --digits value.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "printf 'a\\nb\\n' > cf\nrc=0\ncsplit -n x cf 1 || rc=$?\necho \"rc=$rc\"\nrc=0\ncsplit --digits=x cf 1 || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-patterns",
+      "kind": "parity",
+      "purpose": "G119: invalid patterns and a missing closing delimiter.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "printf 'a\\nb\\n' > cf\nrc=0\ncsplit cf \"{3}\" || rc=$?\necho \"rc=$rc\"\nrc=0\ncsplit cf \"/a\" || rc=$?\necho \"rc=$rc\"\nrc=0\ncsplit cf foo || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-clusters",
+      "kind": "parity",
+      "purpose": "G119: clustered short options with an attached argument.",
+      "requires": [
+        "csplit",
+        "ls"
+      ],
+      "script": "printf 'a\\nb\\n' > cf\nrc=0\ncsplit -sk cf 1 || rc=$?\necho \"rc=$rc\"\nrc=0\ncsplit -sn1 cf 1 || rc=$?\necho \"rc=$rc\"\nrc=0\nls xx* || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-unknown-option",
+      "kind": "parity",
+      "purpose": "G120: unknown options name only csplit, status 1.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "printf 'a\\nb\\n' > cf\nrc=0\ncsplit -Y || rc=$?\necho \"rc=$rc\"\nrc=0\ncsplit --bogus || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass9-c-locale-quotes",
+      "kind": "parity",
+      "purpose": "Docker parity text/csplit-errors: pattern diagnostics quote the pattern in the locale's quotation marks, ASCII apostrophes in the C locale.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "seq 1 5 > f\ncsplit f '/9/' 2>err || echo \"rc=$?\"; cat err >&2; n=0; for x in xx*; do [ -e \"$x\" ] && n=$((n+1)); done; echo \"files=$n\"\ncsplit -k f 2 '/9/' 2>err || echo \"rc=$?\"; cat err >&2; ls xx*; rm -f xx*\ncsplit f 9 2>err || echo \"rc=$?\"; cat err >&2\ncsplit f '%9%' 2>err || echo \"rc=$?\"; cat err >&2\ncsplit f '/1/' '{9}' 2>err || echo \"rc=$?\"; cat err >&2; rm -f xx*",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r83-unsigned-offset",
+      "kind": "parity",
+      "purpose": "r83-a3-003: /--/1, %--%1, %--%2 and /--/0 split as GNU does (the offset is not ignored); /--/x, /--/+x and /--/1x are rejected with status 1.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "printf '1\\n--\\n2\\n--\\n3\\n' > cs\ni=0\nfor p in '/--/1' '%--%1' '%--%2' '/--/0' '/--/+1' '/--/-1' '/--/x' '/--/+x' '/--/1x'; do\n  i=$((i+1)); rc=0; csplit -s -f \"p$i-\" cs \"$p\" || rc=$?\n  echo \"$p rc=$rc\"; for f in \"p$i-\"*; do [ -e \"$f\" ] && printf '%s: [%s]\\n' \"$f\" \"$(< \"$f\")\"; done\ndone\ntrue\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    }
+  ]
+}

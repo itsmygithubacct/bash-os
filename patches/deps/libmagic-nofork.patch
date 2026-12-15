@@ -1,0 +1,14 @@
+--- a/src/compress.c
++++ b/src/compress.c
+@@ -1144,5 +1144 @@
+-	if (decompress) {
+-		if (nofork) {
+-			return makeerror(newch, n,
+-			    "Fork is required to uncompress, but disabled");
+-		}
++	if (decompress)
+@@ -1150 +1146,3 @@
+-	}
++	if (nofork)
++		return makeerror(newch, n,
++		    "Fork is required to uncompress, but disabled");

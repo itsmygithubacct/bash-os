@@ -11,7 +11,7 @@
  *   -i           ignore case when comparing join fields
  *   -1 N         join field for FILE1 (1-based; default 1)
  *   -2 N         join field for FILE2 (1-based; default 1)
- *   -t SEP       single-char field separator (default: any whitespace run)
+ *   -t SEP       one-character field separator (may be multibyte) (default: any whitespace run)
  *   -a 1 / -a 2  also print unmatched lines from FILE1 / FILE2
  *   -v 1 / -v 2  only print unmatched lines from FILE1 / FILE2
  *   -e STR       replace missing or empty output fields with STR
@@ -33,17 +33,24 @@
 #include <errno.h>
 #include <ctype.h>
 #include <limits.h>
+#include <wchar.h>
 #include <stdint.h>
 #include <inttypes.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "gnu-quote.h"
+#include "shim-prog-name.h"
+#include "bos-gnu-help.h"
+#include "argv-permute.h"
 
 typedef struct {
     int   field1;       /* 1-based; 0 = an index beyond INT_MAX (missing) */
     int   field2;
-    int   sep;          /* 0 = whitespace; else byte */
+    int   sep;          /* 0 = whitespace; BJ_SEP_LINE; BJ_SEP_NUL; BJ_SEP_MB; else byte */
+    char  sepmb[MB_LEN_MAX]; /* BJ_SEP_MB: one multibyte character */
+    size_t sepmb_len;
     int   show_unmatched_1;
     int   show_unmatched_2;
     int   only_unmatched;
@@ -60,12 +67,16 @@ typedef struct {
     FILE *out;
 } bj_opts;
 
+/* The line delimiter: newline, or NUL with -z/--zero-terminated. */
+static int bj_eol = '\n';
+
 extern char *join_doc[];
 
 static void
 bj_print_help (void)
 {
-    for (char **p = join_doc; *p; p++)
+    if (!bos_gnu_help ("join"))
+      for (char **p = join_doc; *p; p++)
         puts (*p);
 }
 
@@ -119,11 +130,17 @@ bj_add_field (bj_record *r, size_t start, size_t end)
     return 0;
 }
 
+/* -t '': the whole line is one field; -t '\0': a NUL byte (x1-114/115). */
+#define BJ_SEP_LINE (-1)
+#define BJ_SEP_NUL 256
+/* -t with one multibyte character of the current locale (r84-a1-006). */
+#define BJ_SEP_MB 257
+
 /* Tokenize the getline buffer once, without copying or changing its bytes. */
 static int
-bj_split (bj_record *r, size_t len, int sep)
+bj_split (bj_record *r, size_t len, int sep, const char *mb, size_t mblen)
 {
-    if (len && r->line[len - 1] == '\n') len--;
+    if (len && r->line[len - 1] == bj_eol) len--;
     r->nf = 0;
     size_t pos = 0;
     if (sep == 0) {
@@ -134,10 +151,22 @@ bj_split (bj_record *r, size_t len, int sep)
             while (pos < len && r->line[pos] != ' ' && r->line[pos] != '\t') pos++;
             if (bj_add_field (r, start, pos) < 0) return -1;
         }
+    } else if (sep == BJ_SEP_LINE) {
+        if (bj_add_field (r, 0, len) < 0) return -1;
+    } else if (sep == BJ_SEP_MB) {
+        size_t start = 0;
+        while (pos + mblen <= len) {
+            if (memcmp (r->line + pos, mb, mblen) != 0) { pos++; continue; }
+            if (bj_add_field (r, start, pos) < 0) return -1;
+            pos += mblen;
+            start = pos;
+        }
+        if (bj_add_field (r, start, len) < 0) return -1;
     } else {
         size_t start = 0;
+        int byte = sep == BJ_SEP_NUL ? 0 : sep;
         for (; pos < len; pos++) {
-            if ((unsigned char) r->line[pos] != sep) continue;
+            if ((unsigned char) r->line[pos] != byte) continue;
             if (bj_add_field (r, start, pos) < 0) return -1;
             start = pos + 1;
         }
@@ -181,9 +210,12 @@ bj_emit_value (const bj_opts *o, bj_value v)
 }
 
 static void
-bj_emit_outsep (int sep, FILE *out)
+bj_emit_outsep (const bj_opts *o)
 {
-    fputc (sep == 0 ? ' ' : (char) sep, out);
+    int sep = o->sep;
+    FILE *out = o->out;
+    if (sep == BJ_SEP_MB) { fwrite (o->sepmb, 1, o->sepmb_len, out); return; }
+    fputc (sep == 0 || sep == BJ_SEP_LINE ? ' ' : sep == BJ_SEP_NUL ? '\0' : (char) sep, out);
 }
 
 /* Default join layout: KEY <sep> rest-of-FILE1 <sep> rest-of-FILE2. */
@@ -196,25 +228,25 @@ bj_emit_default (const bj_opts *o, const bj_record *r1, const bj_record *r2)
     if (r1 || o->auto_fmt) {
         for (int i = 1; i <= (o->auto_fmt ? o->auto_n1 : r1->nf); i++) {
             if (i == o->field1) continue;
-            bj_emit_outsep (o->sep, o->out);
+            bj_emit_outsep (o);
             bj_emit_value (o, bj_field (r1, i));
         }
     }
     if (r2 || o->auto_fmt) {
         for (int i = 1; i <= (o->auto_fmt ? o->auto_n2 : r2->nf); i++) {
             if (i == o->field2) continue;
-            bj_emit_outsep (o->sep, o->out);
+            bj_emit_outsep (o);
             bj_emit_value (o, bj_field (r2, i));
         }
     }
-    fputc ('\n', o->out);
+    fputc (bj_eol, o->out);
 }
 
 static void
 bj_emit_format (const bj_opts *o, const bj_record *r1, const bj_record *r2)
 {
     for (int i = 0; i < o->n_ofmt; i++) {
-        if (i) bj_emit_outsep (o->sep, o->out);
+        if (i) bj_emit_outsep (o);
         int filenum = o->ofmt[i][0];
         int fnum    = o->ofmt[i][1];
         bj_value v;
@@ -223,7 +255,7 @@ bj_emit_format (const bj_opts *o, const bj_record *r1, const bj_record *r2)
         else                    v = r2 ? bj_field (r2, fnum) : (bj_value) { "", 0 };
         bj_emit_value (o, v);
     }
-    fputc ('\n', o->out);
+    fputc (bj_eol, o->out);
 }
 
 static void
@@ -321,7 +353,7 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
             ssize_t *n, bj_record *r, int track)
 {
     int field = which ? o->field2 : o->field1;
-    *n = getline (&r->line, &r->cap, f);
+    *n = getdelim (&r->line, &r->cap, bj_eol, f);
     if (*n == -1) {
         if (ferror (f)) {
             builtin_error ("%s: read error: %s", ord->name[which], strerror (errno ? errno : EIO));
@@ -330,7 +362,7 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
         return 0;
     }
     ord->lineno[which]++;
-    if (bj_split (r, (size_t) *n, o->sep) < 0) {
+    if (bj_split (r, (size_t) *n, o->sep, o->sepmb, o->sepmb_len) < 0) {
         builtin_error ("out of memory");
         return -1;
     }
@@ -339,7 +371,7 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
         && (o->order == BJ_ORDER_ON || ord->seen_unpairable)
         && bj_keycmp (ord->prev[which], key, o) > 0) {
         size_t len = (size_t) *n;
-        if (len && r->line[len - 1] == '\n') len--;
+        if (len && r->line[len - 1] == bj_eol) len--;
         builtin_error ("%s:%lld: is not sorted: %.*s", ord->name[which],
                        ord->lineno[which], (int) (len > INT_MAX ? INT_MAX : len), r->line);
         if (o->order == BJ_ORDER_ON) return -1;
@@ -390,6 +422,16 @@ bj_open_input (const char *name)
     return input;
 }
 
+/* GNU join's diagnostic for a bad option argument: WHAT (with any colon)
+   then the quoted value; usage errors exit 1. */
+static void
+bj_bad_value (const char *what, const char *value)
+{
+    char *q = bos_quote (value);
+    builtin_error ("%s %s", what, q ? q : value);
+    free (q);
+}
+
 static int
 bj_join (WORD_LIST *list, bj_opts *o)
 {
@@ -410,6 +452,11 @@ bj_join (WORD_LIST *list, bj_opts *o)
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--ignore-case")) {
             o->ignore_case = 1;
+            list = list->next;
+            continue;
+        }
+        if (!strcmp (w, "--zero-terminated")) {
+            bj_eol = '\0';
             list = list->next;
             continue;
         }
@@ -435,20 +482,27 @@ bj_join (WORD_LIST *list, bj_opts *o)
         const char *attached = w[2] ? w + 2 : NULL;
         const char *arg;
         switch (flag) {
-            case 'i':
-                if (attached) { builtin_error ("unknown flag: %s", w); builtin_usage (); return EX_USAGE; }
-                o->ignore_case = 1;
+            case 'z': case 'i':
+                /* -i and -z bundle with each other (-zi, -iz). */
+                if (attached && attached[strspn (attached, "iz")]) {
+                    bos_shim_bad_option (w, attached[strspn (attached, "iz")], "join");
+                    return EXECUTION_FAILURE;
+                }
+                for (const char *c = w + 1; *c; c++) {
+                    if (*c == 'z') bj_eol = '\0';
+                    else o->ignore_case = 1;
+                }
                 list = list->next;
                 continue;
             case '1': case '2': case 'j': {
                 arg = bj_optarg (&list, attached);
-                if (!arg) { builtin_error ("-%c needs N", flag); builtin_usage (); return EX_USAGE; }
+                if (!arg) { bos_shim_missing_arg ("-", flag, "join"); return EXECUTION_FAILURE; }
                 char *end;
                 errno = 0;
                 const char *digits = arg;
                 while (isspace ((unsigned char) *digits)) digits++;
                 uintmax_t fld = strtoumax (arg, &end, 10);
-                if (*digits == '-' || end == arg || *end || fld == 0) { builtin_error ("invalid field number: %s", arg); builtin_usage (); return EX_USAGE; }
+                if (*digits == '-' || end == arg || *end || fld == 0) { bj_bad_value ("invalid field number:", arg); return EXECUTION_FAILURE; }
                 int field = fld > INT_MAX ? 0 : (int) fld;
                 if (flag == '1' || flag == 'j') o->field1 = field;
                 if (flag == '2' || flag == 'j') o->field2 = field;
@@ -457,21 +511,36 @@ bj_join (WORD_LIST *list, bj_opts *o)
             }
             case 't': {
                 arg = bj_optarg (&list, attached);
-                if (!arg || arg[0] == '\0' || arg[1] != '\0') {
-                    builtin_error ("-t: SEP must be a single byte");
-                    builtin_usage ();
-                    return EX_USAGE;
-                }
-                o->sep = (unsigned char) arg[0];
+                if (!arg) { bos_shim_missing_arg ("-", 't', "join"); return EXECUTION_FAILURE; }
+                if (arg[0] == '\0')
+                    o->sep = BJ_SEP_LINE;
+                else if (!strcmp (arg, "\\0"))
+                    o->sep = BJ_SEP_NUL;
+                else if (arg[1] != '\0') {
+                    /* One character of the locale's multibyte encoding
+                       (C.UTF-8: '\xc2\xb7', '\xe2\x86\x92') is accepted. */
+                    size_t al = strlen (arg);
+                    mbstate_t st;
+                    memset (&st, 0, sizeof st);
+                    size_t cl = MB_CUR_MAX > 1 ? mbrlen (arg, al, &st) : 1;
+                    if (cl != al || al > sizeof o->sepmb) {
+                        bj_bad_value ("multi-character tab", arg);
+                        return EXECUTION_FAILURE;
+                    }
+                    memcpy (o->sepmb, arg, al);
+                    o->sepmb_len = al;
+                    o->sep = BJ_SEP_MB;
+                } else
+                    o->sep = (unsigned char) arg[0];
                 list = list->next;
                 continue;
             }
             case 'a': case 'v': {
                 arg = bj_optarg (&list, attached);
-                if (!arg || (strcmp (arg, "1") && strcmp (arg, "2"))) {
-                    builtin_error ("-%c: must be 1 or 2", flag);
-                    builtin_usage ();
-                    return EX_USAGE;
+                if (!arg) { bos_shim_missing_arg ("-", flag, "join"); return EXECUTION_FAILURE; }
+                if (strcmp (arg, "1") && strcmp (arg, "2")) {
+                    bj_bad_value ("invalid file number:", arg);
+                    return EXECUTION_FAILURE;
                 }
                 if (arg[0] == '1') o->show_unmatched_1 = 1;
                 else               o->show_unmatched_2 = 1;
@@ -481,14 +550,14 @@ bj_join (WORD_LIST *list, bj_opts *o)
             }
             case 'e': {
                 arg = bj_optarg (&list, attached);
-                if (!arg) { builtin_error ("-e needs STR"); builtin_usage (); return EX_USAGE; }
+                if (!arg) { bos_shim_missing_arg ("-", 'e', "join"); return EXECUTION_FAILURE; }
                 o->empty = arg;
                 list = list->next;
                 continue;
             }
             case 'o': {
                 arg = bj_optarg (&list, attached);
-                if (!arg) { builtin_error ("-o needs FORMAT"); builtin_usage (); return EX_USAGE; }
+                if (!arg) { bos_shim_missing_arg ("-", 'o', "join"); return EXECUTION_FAILURE; }
                 if (!strcmp (arg, "auto")) {
                     o->auto_fmt = 1;
                     list = list->next;
@@ -496,22 +565,29 @@ bj_join (WORD_LIST *list, bj_opts *o)
                 }
                 if (bj_parse_ofmt (o, arg) < 0) {
                     builtin_error ("-o: bad format: %s", arg);
-                    builtin_usage ();
-                    return EX_USAGE;
+                    return EXECUTION_FAILURE;
                 }
                 list = list->next;
                 continue;
             }
             default:
-                builtin_error ("unknown flag: %s", w);
-                builtin_usage ();
-                return EX_USAGE;
+                bos_shim_bad_option (w, flag, "join");
+                return EXECUTION_FAILURE;
         }
     }
 
+    /* GNU join's operand diagnostics, status 1. */
     if (!list || !list->next || list->next->next) {
-        builtin_usage ();
-        return EX_USAGE;
+        char *q = list ? bos_quote (list->next ? list->next->next->word->word : list->word->word) : NULL;
+        if (!list)
+            builtin_error ("missing operand");
+        else if (!list->next)
+            builtin_error ("missing operand after %s", q ? q : list->word->word);
+        else
+            builtin_error ("extra operand %s", q ? q : list->next->next->word->word);
+        free (q);
+        bos_shim_try_help ("join");
+        return EXECUTION_FAILURE;
     }
     const char *p1 = list->word->word;
     const char *p2 = list->next->word->word;
@@ -679,10 +755,25 @@ done:
     return rc;
 }
 
+static int join_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 join_builtin (WORD_LIST *list)
 {
+    static const char *const long_args[] = { NULL };
+    WORD_LIST *args = bos_permute (list, "a:e:ij:o:t:v:z1:2:", long_args);
+    int rc = join_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+join_main (WORD_LIST *list)
+{
     bj_opts o = { .field1 = 1, .field2 = 1, .order = BJ_ORDER_DEFAULT, .out = stdout };
+    bj_eol = '\n';
     int rc = bj_join (list, &o);
     free (o.ofmt);
     return rc;
@@ -695,10 +786,11 @@ char *join_doc[] = {
     "             [-o FORMAT] [--help|--version] FILE1 FILE2",
     "",
     "    -i, --ignore-case  ignore case when comparing join fields",
+    "    -z, --zero-terminated  lines end in NUL bytes, not newlines",
     "    -1 N        join field for FILE1 (1-based, default 1)",
     "    -2 N        join field for FILE2 (1-based, default 1)",
     "    -j N        equivalent to -1 N -2 N",
-    "    -t SEP      single-byte field separator (default: whitespace)",
+    "    -t SEP      one-character field separator (default: whitespace)",
     "    -a 1|2      also print unmatched lines from FILE1 / FILE2",
     "    -v 1|2      only print unmatched lines from FILE1 / FILE2",
     "    -e EMPTY    fill missing or empty output fields with EMPTY",

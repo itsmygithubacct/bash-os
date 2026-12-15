@@ -981,7 +981,17 @@ bt_load_tput_term (const char *term, unsigned char **out, size_t *out_len)
   return -1;
 }
 
-/* 0 bool (*flag), 1 number (*num), 2 string (*str malloc'd),
+/* 1 when CAP is a standard terminfo capability name (long or short),
+   whether or not any entry defines it. */
+int
+bt_standard_cap (const char *cap)
+{
+  return cap && (bt_lookup (bt_bool_caps, cap) >= 0
+                 || bt_lookup (bt_num_caps, cap) >= 0
+                 || bt_lookup (bt_str_caps, cap) >= 0);
+}
+
+/* 0 bool (*flag), 1 number (*num; -1 when absent), 2 string (*str malloc'd),
    4 entry loaded but the capability is absent, -1 no entry.
    *npc is 1 when the loaded entry sets npc. */
 int
@@ -992,7 +1002,7 @@ bt_compiled_lookup (const char *term, const char *cap,
   size_t len = 0;
   bt_entry e;
   int v = 0;
-  int32_t number = 0;
+  int32_t number = -1;
   const char *s;
   const unsigned char *base;
   int tablen;
@@ -1019,7 +1029,7 @@ bt_compiled_lookup (const char *term, const char *cap,
       if (flag) *flag = v;
       return 0;
     }
-  if (bt_get_num (&e, cap, &number) == 0)
+  if (bt_get_num (&e, cap, &number) == 0 || bt_lookup (bt_num_caps, cap) >= 0)
     {
       free (buf);
       if (num) *num = number;
@@ -1062,6 +1072,50 @@ bt_compiled_lookup (const char *term, const char *cap,
     }
   free (buf);
   return 4;
+}
+
+/* The long name of TERM's compiled entry, as ncurses longname(3): the text
+   after the last '|' of the names section, or the whole section when it has
+   no '|'.  0 with *out malloc'd, -1 when no entry loads or the names
+   section is malformed. */
+int
+bt_compiled_longname (const char *term, char **out)
+{
+  unsigned char *buf = NULL;
+  size_t len = 0, nlen, start = 0, i;
+  bt_entry e;
+  int names;
+
+  *out = NULL;
+  if (!term || !*term || strchr (term, '/'))
+    return -1;
+  if (bt_load_tput_term (term, &buf, &len) < 0)
+    return -1;
+  if (bt_parse (buf, len, &e) < 0)
+    {
+      free (buf);
+      return -1;
+    }
+  names = bt_s16 (buf + 2);
+  nlen = strnlen ((const char *) buf + 12, (size_t) names);
+  if (nlen == 0 || nlen == (size_t) names)
+    {
+      free (buf);
+      return -1;
+    }
+  for (i = 0; i < nlen; i++)
+    if (buf[12 + i] == '|')
+      start = i + 1;
+  *out = malloc (nlen - start + 1);
+  if (!*out)
+    {
+      free (buf);
+      return -1;
+    }
+  memcpy (*out, buf + 12 + start, nlen - start);
+  (*out)[nlen - start] = '\0';
+  free (buf);
+  return 0;
 }
 
 static void

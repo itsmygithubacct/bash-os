@@ -22,6 +22,17 @@
  *       Exits 0 iff at least one port was open. -w sets the per-port
  *       timeout (default 1s).
  *
+ *   nc connect PATH -U [-u] [-w SECS]
+ *   nc listen  PATH -U [-u] [-w SECS]
+ *   nc scan    PATH -U
+ *       Unix-domain sockets, as netcat-openbsd's -U: PATH is a socket
+ *       file instead of HOST PORT. The listener replaces a stale socket
+ *       file at PATH (any other kind of file is left alone and the bind
+ *       fails) and leaves the socket file behind when it exits. With -u
+ *       the socket is SOCK_DGRAM; the client autobinds an abstract
+ *       address so the listener can reply. scan only tests that PATH
+ *       accepts a stream connection and prints nothing.
+ *
  * Multiplexing: epoll(7). poll's listen FDVAR machinery binds an fd
  * into the caller's shell so bash arithmetic redirections can drive
  * it; we don't need that here because the whole transfer happens
@@ -41,6 +52,7 @@
 #  include <unistd.h>
 #endif
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,14 +63,16 @@
 #include <netdb.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/un.h>
 #include <time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
 #include "loadables.h"
 
-#define BASHNC_VERSION "0.1 (TCP/UDP + -z scan; multiplex via epoll)"
+#define BASHNC_VERSION "0.2 (TCP/UDP/unix + -z scan; multiplex via epoll)"
 
 #define BNC_IO_BUF 4096
 
@@ -126,7 +140,7 @@ bnc_resolve (const char *host, const char *port, int type, int passive,
   if (gai != 0)
     {
       builtin_error ("getaddrinfo %s:%s: %s",
-                     host ? host : "(null)", port, gai_strerror (gai));
+                     host ? host : "(null)", port, gai == EAI_NONAME ? "Name or service not known" : gai_strerror (gai));
       return -1;
     }
   memcpy (out, res->ai_addr, res->ai_addrlen);
@@ -145,6 +159,47 @@ bnc_set_nonblock (int fd, int on)
   if (on) flags |= O_NONBLOCK;
   else    flags &= ~O_NONBLOCK;
   return fcntl (fd, F_SETFL, flags);
+}
+
+/* Fill a sockaddr_un for the socket file PATH (-U). */
+static int
+bnc_unix_addr (const char *path, struct sockaddr_un *sun, socklen_t *len)
+{
+  size_t n = strlen (path);
+  memset (sun, 0, sizeof *sun);
+  sun->sun_family = AF_UNIX;
+  if (n == 0 || n >= sizeof sun->sun_path)
+    {
+      builtin_error ("%s: %s", path, strerror (n ? ENAMETOOLONG : ENOENT));
+      return -1;
+    }
+  memcpy (sun->sun_path, path, n);
+  *len = (socklen_t) (offsetof (struct sockaddr_un, sun_path) + n + 1);
+  return 0;
+}
+
+/* A connected (stream) or autobound (datagram) socket for PATH, or -1. */
+static int
+bnc_unix_client (const char *path, int udp, struct sockaddr_un *sun, socklen_t *len)
+{
+  if (bnc_unix_addr (path, sun, len) < 0) return -1;
+  int fd = socket (AF_UNIX, (udp ? SOCK_DGRAM : SOCK_STREAM) | SOCK_CLOEXEC, 0);
+  if (fd < 0) { builtin_error ("socket: %s", strerror (errno)); return -1; }
+  if (udp)
+    {
+      /* Binding only the family autobinds an abstract name (Linux), so the
+       * listener sees a source address it can reply to. */
+      sa_family_t fam = AF_UNIX;
+      if (bind (fd, (struct sockaddr *) &fam, sizeof fam) < 0)
+        { builtin_error ("bind: %s", strerror (errno)); close (fd); return -1; }
+      return fd;
+    }
+  int rc;
+  do rc = connect (fd, (struct sockaddr *) sun, *len);
+  while (rc < 0 && errno == EINTR);
+  if (rc < 0)
+    { builtin_error ("%s: %s", path, strerror (errno)); close (fd); return -1; }
+  return fd;
 }
 
 /* Write a buffer to fd until done or a fatal error. Loops over EINTR
@@ -197,6 +252,33 @@ bnc_write_all (int fd, const void *buf, size_t n, int socket_output)
  *   - sock  → stdout (read half)
  * Closing stdin shuts the socket's write half via shutdown(SHUT_WR).
  * EOF or RDHUP on the socket ends the loop. */
+/* -H keeps the socket's write half open at stdin EOF, as netcat-openbsd
+   does without -N; -q SECS then ends the session SECS seconds after that
+   EOF (0 at once), and a negative value waits for the peer (a1-120). */
+static int bnc_hold, bnc_quit = -1;
+
+static int
+bnc_quit_arg (const char *s)
+{
+  char *end;
+  errno = 0;
+  long v = strtol (s, &end, 10);
+  if (!*s || *end || errno || v > INT_MAX || v < INT_MIN) return -1;
+  bnc_quit = v < 0 ? -1 : (int) v;
+  return 0;
+}
+
+/* stdin reached EOF: half-close unless held, then pick the wait that
+   follows. Returns 1 when the session should end now. */
+static int
+bnc_stdin_eof (int sock, int *wait_secs)
+{
+  if (!bnc_hold) shutdown (sock, SHUT_WR);
+  if (bnc_quit == 0) return 1;
+  if (bnc_quit > 0) *wait_secs = bnc_quit;
+  return 0;
+}
+
 static int
 bnc_tcp_pump (int sock, int wait_secs)
 {
@@ -236,7 +318,7 @@ bnc_tcp_pump (int sock, int wait_secs)
           if (bnc_write_all (sock, buf, (size_t) n, 1) < 0)
             { builtin_error ("write sock: %s", strerror (errno)); close (epfd); return EXECUTION_FAILURE; }
         }
-      shutdown (sock, SHUT_WR);
+      if (bnc_stdin_eof (sock, &wait_secs)) { close (epfd); return EXECUTION_SUCCESS; }
     }
 
   while (1)
@@ -244,7 +326,7 @@ bnc_tcp_pump (int sock, int wait_secs)
       struct epoll_event ready[2];
       int n = bnc_wait (epfd, ready, 2, wait_secs > 0 ? wait_secs * 1000 : -1);
       if (n < 0) { builtin_error ("epoll_wait: %s", strerror (errno)); close (epfd); return EXECUTION_FAILURE; }
-      if (n == 0) { builtin_error ("idle timeout"); close (epfd); return EXECUTION_FAILURE; }
+      if (n == 0) { close (epfd); return EXECUTION_SUCCESS; }
 
       for (int i = 0; i < n; i++)
         {
@@ -264,9 +346,9 @@ bnc_tcp_pump (int sock, int wait_secs)
                 {
                   /* HUP can accompany unread bytes. Only read's EOF ends
                    * this half, after every queued byte reaches the peer. */
-                  shutdown (sock, SHUT_WR);
                   epoll_ctl (epfd, EPOLL_CTL_DEL, STDIN_FILENO, NULL);
                   stdin_open = 0;
+                  if (bnc_stdin_eof (sock, &wait_secs)) { close (epfd); return EXECUTION_SUCCESS; }
                 }
             }
           else if (fd == sock)
@@ -413,18 +495,47 @@ bnc_connect (WORD_LIST *args)
 {
   const char *host = NULL;
   const char *port = NULL;
-  int udp = 0;
+  int udp = 0, unix_socket = 0, verbose = 0;
   int wait_secs = 0;          /* 0 = no TCP timeout; default UDP drain window */
+  bnc_hold = 0; bnc_quit = -1;
   for (WORD_LIST *p = args; p; p = p->next)
     {
       const char *w = p->word->word;
       if (strcmp (w, "-u") == 0) udp = 1;
+      else if (strcmp (w, "-v") == 0) verbose = 1;
+      else if (strcmp (w, "-U") == 0) unix_socket = 1;
+      else if (strcmp (w, "-H") == 0) bnc_hold = 1;
+      else if (strcmp (w, "-q") == 0)
+        { if (!p->next || bnc_quit_arg (p->next->word->word) < 0)
+            { builtin_error ("-q needs SECS"); return EX_USAGE; }
+          p = p->next; }
       else if (strcmp (w, "-w") == 0)
         { if (!p->next) { builtin_error ("-w needs SECS"); return EX_USAGE; }
           p = p->next; if (bnc_wait_arg (p->word->word, &wait_secs) < 0) return EX_USAGE; }
       else if (!host) host = w;
       else if (!port) port = w;
       else { builtin_error ("connect: extra arg %s", w); return EX_USAGE; }
+    }
+  if (unix_socket)
+    {
+      if (!host) { builtin_error ("connect needs PATH -U [-u] [-w SECS]"); return EX_USAGE; }
+      if (port) { builtin_error ("cannot use port with -U"); return EX_USAGE; }
+      struct sockaddr_un sun;
+      socklen_t sunlen;
+      int fd = bnc_unix_client (host, udp, &sun, &sunlen);
+      if (fd < 0) return EXECUTION_FAILURE;
+      if (wait_secs > 0)
+        {
+          struct timeval tv = { .tv_sec = wait_secs, .tv_usec = 0 };
+          if (setsockopt (fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv) < 0)
+            builtin_warning ("setsockopt SO_SNDTIMEO: %s", strerror (errno));
+        }
+      struct sockaddr_storage peer;
+      memset (&peer, 0, sizeof peer);
+      memcpy (&peer, &sun, sunlen);
+      int rc = udp ? bnc_udp_pump (fd, &peer, sunlen, wait_secs) : bnc_tcp_pump (fd, wait_secs);
+      close (fd);
+      return rc;
     }
   if (!host || !port) { builtin_error ("connect needs HOST PORT [-u] [-w SECS]"); return EX_USAGE; }
   int port_number;
@@ -455,6 +566,11 @@ bnc_connect (WORD_LIST *args)
       if (connect (fd, (struct sockaddr *) &ss, sl) < 0)
         { builtin_error ("connect %s:%s: %s", host, port, strerror (errno));
           close (fd); return EXECUTION_FAILURE; }
+      if (verbose) {
+        struct servent *svc = getservbyport (htons (port_number), "tcp");
+        fprintf (stderr, "Connection to %s %s port [tcp/%s] succeeded!\n", host, port,
+                 svc ? svc->s_name : "*");
+      }
       int rc = bnc_tcp_pump (fd, wait_secs);
       close (fd);
       return rc;
@@ -476,12 +592,20 @@ bnc_listen (WORD_LIST *args)
 {
   const char *port = NULL;
   const char *addr = NULL;
-  int udp = 0;
+  int udp = 0, unix_socket = 0, verbose = 0;
   int wait_secs = 0;
+  bnc_hold = 0; bnc_quit = -1;
   for (WORD_LIST *p = args; p; p = p->next)
     {
       const char *w = p->word->word;
       if (strcmp (w, "-u") == 0) udp = 1;
+      else if (strcmp (w, "-v") == 0) verbose = 1;
+      else if (strcmp (w, "-U") == 0) unix_socket = 1;
+      else if (strcmp (w, "-H") == 0) bnc_hold = 1;
+      else if (strcmp (w, "-q") == 0)
+        { if (!p->next || bnc_quit_arg (p->next->word->word) < 0)
+            { builtin_error ("-q needs SECS"); return EX_USAGE; }
+          p = p->next; }
       else if (strcmp (w, "-s") == 0 || strcmp (w, "-a") == 0)
         { if (!p->next || p->next->word->word[0] == '-')
             { builtin_error ("%s needs ADDR", w); return EX_USAGE; }
@@ -492,23 +616,42 @@ bnc_listen (WORD_LIST *args)
       else if (!port) port = w;
       else { builtin_error ("listen: extra arg %s", w); return EX_USAGE; }
     }
-  if (!port) { builtin_error ("listen needs PORT -s ADDR [-u] [-w SECS]"); return EX_USAGE; }
-  if (!addr) { builtin_error ("listen needs explicit -s ADDR"); return EX_USAGE; }
-  int port_number;
-  if (bnc_number (port, 1, 65535, &port_number) < 0)
-    { builtin_error ("listen: invalid port %s", port); return EX_USAGE; }
-
+  int sktype = udp ? SOCK_DGRAM : SOCK_STREAM;
   struct sockaddr_storage ss;
   socklen_t sl;
   int fam;
-  int sktype = udp ? SOCK_DGRAM : SOCK_STREAM;
-  if (bnc_resolve (addr, port, sktype, /*passive*/ 1, &ss, &sl, &fam) < 0)
-    return EXECUTION_FAILURE;
+  if (unix_socket)
+    {
+      /* nc listen PATH -U: the operand is the socket file. */
+      if (!port) { builtin_error ("listen needs PATH -U [-u] [-w SECS]"); return EX_USAGE; }
+      if (addr) { builtin_error ("cannot use -s with -U"); return EX_USAGE; }
+      struct sockaddr_un sun;
+      if (bnc_unix_addr (port, &sun, &sl) < 0) return EXECUTION_FAILURE;
+      /* Replace a stale socket file as netcat-openbsd does; never remove
+       * a regular file or anything else that is not a socket. */
+      struct stat st;
+      if (lstat (port, &st) == 0 && S_ISSOCK (st.st_mode) && unlink (port) < 0)
+        { builtin_error ("%s: %s", port, strerror (errno)); return EXECUTION_FAILURE; }
+      memset (&ss, 0, sizeof ss);
+      memcpy (&ss, &sun, sl);
+      fam = AF_UNIX;
+      addr = port;
+    }
+  else
+    {
+      if (!port) { builtin_error ("listen needs PORT -s ADDR [-u] [-w SECS]"); return EX_USAGE; }
+      if (!addr) { builtin_error ("listen needs explicit -s ADDR"); return EX_USAGE; }
+      int port_number;
+      if (bnc_number (port, 1, 65535, &port_number) < 0)
+        { builtin_error ("listen: invalid port %s", port); return EX_USAGE; }
+      if (bnc_resolve (addr, port, sktype, /*passive*/ 1, &ss, &sl, &fam) < 0)
+        return EXECUTION_FAILURE;
+    }
 
   int fd = socket (fam, sktype | SOCK_CLOEXEC, 0);
   if (fd < 0) { builtin_error ("socket: %s", strerror (errno)); return EXECUTION_FAILURE; }
   int yes = 1;
-  if (setsockopt (fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) < 0)
+  if (!unix_socket && setsockopt (fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) < 0)
     builtin_warning ("setsockopt SO_REUSEADDR: %s", strerror (errno));
 
   if (wait_secs > 0)
@@ -521,7 +664,8 @@ bnc_listen (WORD_LIST *args)
     }
 
   if (bind (fd, (struct sockaddr *) &ss, sl) < 0)
-    { builtin_error ("bind %s:%s: %s", addr, port, strerror (errno));
+    { if (unix_socket) builtin_error ("%s: %s", port, strerror (errno));
+      else builtin_error ("bind %s:%s: %s", addr, port, strerror (errno));
       close (fd); return EXECUTION_FAILURE; }
 
   if (!udp)
@@ -529,10 +673,18 @@ bnc_listen (WORD_LIST *args)
       if (listen (fd, 1) < 0)
         { builtin_error ("listen: %s", strerror (errno)); close (fd); return EXECUTION_FAILURE; }
       int cfd;
-      do { cfd = accept4 (fd, NULL, NULL, SOCK_CLOEXEC); }
+      struct sockaddr_storage peer;
+      socklen_t plen = sizeof peer;
+      if (verbose && !unix_socket) fprintf (stderr, "Listening on %s %s\n", addr, port);
+      do { cfd = accept4 (fd, (struct sockaddr *)&peer, &plen, SOCK_CLOEXEC); }
       while (cfd < 0 && errno == EINTR);
       close (fd);                /* listener no longer needed for v1 */
       if (cfd < 0) { builtin_error ("accept: %s", strerror (errno)); return EXECUTION_FAILURE; }
+      if (verbose && !unix_socket) {
+        char h[NI_MAXHOST], service[NI_MAXSERV];
+        if (!getnameinfo ((struct sockaddr *)&peer, plen, h, sizeof h, service, sizeof service, NI_NUMERICSERV))
+          fprintf (stderr, "Connection received on %s %s\n", h, service);
+      }
       int rc = bnc_tcp_pump (cfd, wait_secs);
       close (cfd);
       return rc;
@@ -548,7 +700,7 @@ bnc_listen (WORD_LIST *args)
 /* Non-blocking TCP probe for one port. Returns 1 if open, 0 if
  * closed/timeout, -1 on hard error. Uses a fresh socket per port. */
 static int
-bnc_probe_port (const char *host, int port, int wait_secs)
+bnc_probe_port (const char *host, int port, int wait_secs, char *addr, size_t addrlen)
 {
   char portstr[8];
   snprintf (portstr, sizeof portstr, "%d", port);
@@ -556,6 +708,9 @@ bnc_probe_port (const char *host, int port, int wait_secs)
   socklen_t sl;
   int fam;
   if (bnc_resolve (host, portstr, SOCK_STREAM, 0, &ss, &sl, &fam) < 0)
+    return -1;
+  if (addr && getnameinfo ((struct sockaddr *) &ss, sl, addr, addrlen,
+                           NULL, 0, NI_NUMERICHOST) != 0)
     return -1;
   int fd = socket (fam, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (fd < 0) return -1;
@@ -575,13 +730,14 @@ bnc_probe_port (const char *host, int port, int wait_secs)
   int timeout_ms = (wait_secs > 0 ? wait_secs : 1) * 1000;
   int n = bnc_wait (epfd, ready, 1, timeout_ms);
   close (epfd);
-  if (n <= 0) { close (fd); return 0; }              /* timeout or error */
+  if (n <= 0) { close (fd); if (!n) errno = ETIMEDOUT; return 0; }              /* timeout or error */
 
   int err = 0;
   socklen_t errlen = sizeof err;
   if (getsockopt (fd, SOL_SOCKET, SO_ERROR, &err, &errlen) < 0)
     { close (fd); return -1; }
   close (fd);
+  errno = err;
   return err == 0 ? 1 : 0;
 }
 
@@ -592,18 +748,33 @@ bnc_scan (WORD_LIST *args)
   const char *host = NULL;
   int first = -1, last = -1;
   int wait_secs = 1;
+  int unix_socket = 0, verbose = 0;
   for (WORD_LIST *p = args; p; p = p->next)
     {
       const char *w = p->word->word;
       if (strcmp (w, "-w") == 0)
         { if (!p->next) { builtin_error ("-w needs SECS"); return EX_USAGE; }
           p = p->next; if (bnc_wait_arg (p->word->word, &wait_secs) < 0) return EX_USAGE; }
+      else if (strcmp (w, "-v") == 0) verbose = 1;
+      else if (strcmp (w, "-U") == 0) unix_socket = 1;
+      else if (unix_socket && host) { builtin_error ("cannot use port with -U"); return EX_USAGE; }
       else if (!host) host = w;
       else if (first < 0)
         { if (bnc_number (w, 1, 65535, &first) < 0) { builtin_error ("scan: invalid port %s", w); return EX_USAGE; } }
       else if (last < 0)
         { if (bnc_number (w, 1, 65535, &last) < 0) { builtin_error ("scan: invalid port %s", w); return EX_USAGE; } }
       else { builtin_error ("scan: extra arg %s", w); return EX_USAGE; }
+    }
+  if (unix_socket)
+    {
+      /* nc -zU PATH: succeed iff PATH accepts a stream connection. */
+      if (!host || first >= 0) { builtin_error ("scan needs PATH -U"); return EX_USAGE; }
+      struct sockaddr_un sun;
+      socklen_t sunlen;
+      int fd = bnc_unix_client (host, 0, &sun, &sunlen);
+      if (fd < 0) return EXECUTION_FAILURE;
+      close (fd);
+      return EXECUTION_SUCCESS;
     }
   if (!host || first < 0)
     { builtin_error ("scan needs HOST FIRST [LAST] [-w SECS]"); return EX_USAGE; }
@@ -616,9 +787,17 @@ bnc_scan (WORD_LIST *args)
   int any_open = 0;
   for (int p = first; p <= last; p++)
     {
-      int got = bnc_probe_port (host, p, wait_secs);
+      char addr[NI_MAXHOST];
+      int got = bnc_probe_port (host, p, wait_secs, verbose ? addr : NULL, sizeof addr);
       if (got == 1)
-        { printf ("%d open\n", p); any_open = 1; }
+        {
+          printf ("%d open", p);
+          if (verbose) printf (" %s", addr);
+          putchar ('\n');
+          any_open = 1;
+        }
+      else if (got == 0 && verbose)
+        fprintf (stderr, "nc: connect to %s port %d (tcp) failed: %s\n", host, p, strerror (errno));
     }
   fflush (stdout);
   return any_open ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
@@ -651,14 +830,21 @@ char *nc_doc[] = {
   "    nc connect HOST PORT [-u] [-w SECS]   TCP/UDP client",
   "    nc listen  PORT -s ADDR [-u] [-w SECS]   bind + accept-one (TCP) / recv (UDP)",
   "    nc scan    HOST FIRST [LAST] [-w SECS]   -z TCP port scan",
+  "    nc connect PATH -U [-u] [-w SECS]     unix-domain stream/datagram client",
+  "    nc listen  PATH -U [-u] [-w SECS]     unix-domain listener on socket file PATH",
+  "    nc scan    PATH -U                    test that PATH accepts a connection",
   "    nc --version",
   "-w bounds TCP connect/accept, writes and idle reads (timeout returns 1);",
   "for UDP it sets the reply drain window after stdin EOF. Zero uses defaults.",
+  "At stdin EOF a TCP session half-closes the socket; -H keeps it open.",
+  "-q SECS ends the session SECS seconds after stdin EOF (0: at once).",
   "",
   "Multiplexes stdin and the socket via epoll(7). Listen mode requires",
   "explicit `-s ADDR`; use `-s 127.0.0.1` for loopback or `-s 0.0.0.0`",
   "to expose externally. v1 always exits after the first connection (no -k);",
   "SOCKS proxy, TLS, broker mode, and named-pipe wiring are deferred.",
+  "-U (netcat-openbsd): the listener replaces a stale socket file at PATH,",
+  "never another kind of file, and leaves its socket file behind.",
   (char *) NULL
 };
 

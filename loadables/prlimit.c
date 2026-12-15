@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: MIT */
 /* prlimit.c — prlimit(8) subset over prlimit(2).
  *
- *   prlimit [-r RES]                 (no --pid: the calling process)
+ *   prlimit [--resource RES]                 (no --pid: the calling process)
  *   prlimit --pid PID
- *   prlimit --pid PID -r RES
- *   prlimit --pid PID -r RES SOFT[:HARD]
+ *   prlimit --pid PID --resource RES
+ *   prlimit --pid PID --resource RES SOFT[:HARD]
  *   prlimit --pid PID --nofile[=SOFT[:HARD]]
- *   prlimit --json --pid PID [-r RES]
- *   prlimit --raw --noheadings --pid PID [-r RES]
+ *   prlimit --json --pid PID [--resource RES]
+ *   prlimit --raw --noheadings --pid PID [--resource RES]
  *   prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]
  *   prlimit --help | --version
  *
@@ -36,6 +36,8 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "output-columns.h"
+#include "shim-prog-name.h"
 #include "child-wait.h"
 
 typedef struct bpl_res {
@@ -117,7 +119,7 @@ static const bpl_alias bpl_aliases[] = {
   { "nofile",     'n', "NOFILE" },
   { "nproc",      'u', "NPROC" },
   { "rss",        'm', "RSS" },
-  { "rtprio",      0, "RTPRIO" }, /* -r is the historic -r RES selector. */
+  { "rtprio",     'r', "RTPRIO" },
   { "rttime",     'y', "RTTIME" },
   { "sigpending", 'i', "SIGPENDING" },
   { "stack",      's', "STACK" },
@@ -164,32 +166,27 @@ bpl_find_short_alias (char opt)
 
 #define BPL_MAX_SELECTED 64
 
+typedef struct {
+  const bpl_res *res;
+  const char *spec;
+} bpl_request;
+
 static int
-bpl_select_resource (const char **res_name, const char **set_spec,
-                     unsigned char *selected, int *nselected,
-                     const char *new_res, const char *new_spec)
+bpl_select_resource (bpl_request *selected, int *nselected,
+                     const char *name, const char *spec)
 {
-  const bpl_res *res = bpl_find_res (new_res);
-  size_t index;
+  const bpl_res *res = bpl_find_res (name);
   if (!res)
     {
-      builtin_error ("unknown resource: %s", new_res);
+      builtin_error ("unknown resource: %s", name);
       return EX_USAGE;
     }
-  index = (size_t) (res - bpl_resources);
-  /* Rows print in command-line order, repeats included, as util-linux does. */
-  if (*nselected < BPL_MAX_SELECTED)
-    selected[(*nselected)++] = (unsigned char) index;
-  *res_name = res->name;
-  if (new_spec)
+  if (*nselected == BPL_MAX_SELECTED)
     {
-      if (*set_spec)
-        {
-          builtin_error ("only one limit value may be specified");
-          return EX_USAGE;
-        }
-      *set_spec = new_spec;
+      builtin_error ("too many resource options");
+      return EX_USAGE;
     }
+  selected[(*nselected)++] = (bpl_request){ res, spec };
   return EXECUTION_SUCCESS;
 }
 
@@ -335,6 +332,7 @@ bpl_parse_pid (const char *s, pid_t *out)
    separator is a single space. --raw escapes blanks and '\\' as \\xNN
    and does not pad. */
 #define BPL_COLS 5
+static const char *const headers[BPL_COLS] = { "RESOURCE", "DESCRIPTION", "SOFT", "HARD", "UNITS" };
 
 static void
 bpl_fputs_raw (const char *s)
@@ -416,11 +414,8 @@ bpl_print_cell (const char *text, size_t width, int right, int last, int raw)
 
 static void
 bpl_print_table (const bpl_res **rows, char soft[][64], char hard[][64],
-                 int n, int raw, int noheadings)
+                 int n, int raw, int noheadings, const struct bos_columns *cols)
 {
-  static const char *headers[BPL_COLS] = {
-    "RESOURCE", "DESCRIPTION", "SOFT", "HARD", "UNITS"
-  };
   char *cells[BPL_COLS][64];
   size_t width[BPL_COLS];
   int col, i;
@@ -438,24 +433,14 @@ bpl_print_table (const bpl_res **rows, char soft[][64], char hard[][64],
     }
   for (col = 0; col < BPL_COLS; col++)
     width[col] = bpl_column_width (headings, headers[col], cells[col], n);
-  if (headings)
+  for (i = -headings; i < n; i++)
     {
-      for (col = 0; col < BPL_COLS; col++)
-        bpl_print_cell (headers[col], width[col], col == 2 || col == 3,
-                        col == BPL_COLS - 1, raw);
-      putchar ('\n');
-    }
-  for (i = 0; i < n; i++)
-    {
-      const char *vals[BPL_COLS];
-      vals[0] = rows[i]->name;
-      vals[1] = rows[i]->description ? rows[i]->description : "";
-      vals[2] = soft[i];
-      vals[3] = hard[i];
-      vals[4] = rows[i]->units ? rows[i]->units : "";
-      for (col = 0; col < BPL_COLS; col++)
-        bpl_print_cell (vals[col], width[col], col == 2 || col == 3,
-                        col == BPL_COLS - 1, raw);
+      for (int j = 0; j < cols->count; j++)
+        {
+          col = cols->index[j];
+          bpl_print_cell (i < 0 ? headers[col] : cells[col][i], width[col],
+                          col == 2 || col == 3, j + 1 == cols->count, raw);
+        }
       putchar ('\n');
     }
 }
@@ -471,7 +456,7 @@ bpl_print_json_one (pid_t pid, const bpl_res *res, const struct rlimit *lim)
 }
 
 static int
-bpl_show_one (pid_t pid, const bpl_res *res, int json, int raw, int noheadings)
+bpl_show_one (pid_t pid, const bpl_res *res, int json, int raw, int noheadings, const struct bos_columns *cols)
 {
   struct rlimit oldlim;
   const bpl_res *rows[1];
@@ -490,13 +475,13 @@ bpl_show_one (pid_t pid, const bpl_res *res, int json, int raw, int noheadings)
   rows[0] = res;
   bpl_format_limit (soft[0], sizeof soft[0], oldlim.rlim_cur);
   bpl_format_limit (hard[0], sizeof hard[0], oldlim.rlim_max);
-  bpl_print_table (rows, soft, hard, 1, raw, noheadings);
+  bpl_print_table (rows, soft, hard, 1, raw, noheadings, cols);
   return EXECUTION_SUCCESS;
 }
 
 static int
-bpl_show_all (pid_t pid, int json, int raw, int noheadings,
-              const unsigned char *selected, int nselected)
+bpl_show_all (pid_t pid, int json, int raw, int noheadings, const struct bos_columns *cols,
+              const bpl_request *selected, int nselected)
 {
   int rc = EXECUTION_SUCCESS;
   int first = 1;
@@ -511,7 +496,7 @@ bpl_show_all (pid_t pid, int json, int raw, int noheadings,
       ;
   for (int k = 0; k < total; k++)
     {
-      const bpl_res *r = &bpl_resources[selected ? selected[k] : k];
+      const bpl_res *r = selected ? selected[k].res : &bpl_resources[k];
       struct rlimit oldlim;
       if (bpl_prlimit (pid, r->resource, NULL, &oldlim) < 0)
         {
@@ -537,7 +522,7 @@ bpl_show_all (pid_t pid, int json, int raw, int noheadings,
   if (json)
     puts ("]}");
   else
-    bpl_print_table (rows, soft, hard, n, raw, noheadings);
+    bpl_print_table (rows, soft, hard, n, raw, noheadings, cols);
   return rc;
 }
 
@@ -548,7 +533,7 @@ bpl_set_one (pid_t pid, const bpl_res *res, const char *spec)
   int found;
   if (bpl_parse_limit_pair (spec, &newlim, &found) < 0)
     {
-      builtin_error ("invalid limit: %s", spec);
+      builtin_error ("failed to parse %s limit", res->name);
       return EXECUTION_FAILURE;
     }
   if (bpl_fill_unspecified (pid, res, &newlim, found) < 0)
@@ -559,7 +544,7 @@ bpl_set_one (pid_t pid, const bpl_res *res, const char *spec)
     {
       builtin_error ("set pid %ld %s: %s", (long) pid, res->name,
                      strerror (errno));
-      return EXECUTION_FAILURE;
+      return 126;
     }
   return EXECUTION_SUCCESS;
 }
@@ -586,25 +571,12 @@ bpl_words_to_argv (WORD_LIST *cmd)
 }
 
 static int
-bpl_spawn (const bpl_res *res, const char *spec, WORD_LIST *cmd)
+bpl_spawn (const bpl_request *selected, int nselected, WORD_LIST *cmd)
 {
-  struct rlimit newlim;
   char **argv;
   pid_t child;
   int status;
-  int found;
 
-  if (bpl_parse_limit_pair (spec, &newlim, &found) < 0)
-    {
-      builtin_error ("invalid limit: %s", spec);
-      return EXECUTION_FAILURE;
-    }
-  /* An omitted side is taken from the calling process's current limit,
-   * which the child inherits — matching prlimit(1) COMMAND mode. */
-  if (bpl_fill_unspecified (0, res, &newlim, found) < 0)
-    return EXECUTION_FAILURE;
-  if (bpl_check_soft_le_hard (res, &newlim) < 0)
-    return EXECUTION_FAILURE;
   argv = bpl_words_to_argv (cmd);
   if (argv == NULL)
     {
@@ -633,11 +605,12 @@ bpl_spawn (const bpl_res *res, const char *spec, WORD_LIST *cmd)
   if (child == 0)
     {
       bos_child_wait_child (&child_wait);
-      if (bpl_prlimit (0, res->resource, &newlim, NULL) < 0)
-        {
-          builtin_error ("set %s: %s", res->name, strerror (errno));
-          _exit (126);
-        }
+      for (int i = 0; i < nselected; i++)
+        if (selected[i].spec)
+          {
+            int rc = bpl_set_one (0, selected[i].res, selected[i].spec);
+            if (rc != EXECUTION_SUCCESS) _exit (rc);
+          }
       execvp (argv[0], argv);
       int saved = errno;
       builtin_error ("%s: %s", argv[0], strerror (saved));
@@ -665,20 +638,20 @@ static int
 bpl_help (void)
 {
   puts ("prlimit — prlimit(8) subset over prlimit(2)");
-  puts ("usage: prlimit [-r RES]            (no --pid: the calling process)");
+  puts ("usage: prlimit [--resource RES]            (no --pid: the calling process)");
   puts ("       prlimit --pid PID");
-  puts ("       prlimit --pid PID -r RES");
-  puts ("       prlimit --pid PID -r RES SOFT[:HARD]");
+  puts ("       prlimit --pid PID --resource RES");
+  puts ("       prlimit --pid PID --resource RES SOFT[:HARD]");
   puts ("       prlimit --pid PID --nofile[=SOFT[:HARD]]");
-  puts ("       prlimit --json --pid PID [-r RES]");
-  puts ("       prlimit --raw --noheadings --pid PID [-r RES]");
+  puts ("       prlimit --json --pid PID [--resource RES]");
+  puts ("       prlimit --raw --noheadings --pid PID [--resource RES]");
   puts ("       prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]");
   puts ("       prlimit --help | --version");
   puts ("RES names: AS CORE CPU DATA FSIZE LOCKS MEMLOCK MSGQUEUE NICE");
   puts ("           NOFILE NPROC RSS RTPRIO RTTIME SIGPENDING STACK");
   puts ("Aliases: --as --core --cpu --data --fsize --locks --memlock");
   puts ("         --msgqueue --nice --nofile --nproc --rss --rtprio");
-  puts ("         --rttime --sigpending --stack; short aliases except -r");
+  puts ("         --rttime --sigpending --stack; short aliases, -r being --rtprio");
   puts ("Ranges: SOFT, SOFT:HARD, SOFT: (keep hard), :HARD (keep soft), unlimited.");
   puts ("Output: RESOURCE DESCRIPTION SOFT HARD UNITS, --raw escaped fields, or --json.");
   return EXECUTION_SUCCESS;
@@ -688,15 +661,14 @@ int
 prlimit_builtin (WORD_LIST *list)
 {
   pid_t pid = -1;
-  const char *res_name = NULL;
-  const char *set_spec = NULL;
+  int has_spec = 0;
   WORD_LIST *command = NULL;
   int json = 0;
   int raw = 0;
   int noheadings = 0;
-  unsigned char selected[BPL_MAX_SELECTED] = { 0 };
+  struct bos_columns cols = { 5, { 0, 1, 2, 3, 4 } };
+  bpl_request selected[BPL_MAX_SELECTED];
   int nselected = 0;
-  const bpl_res *res;
 
   /* No args is not an error: prlimit(1) prints every limit of the
    * calling process. The pid<0 default below routes there. */
@@ -706,12 +678,22 @@ prlimit_builtin (WORD_LIST *list)
       const char *w = p->word->word;
       if (strcmp (w, "--help") == 0 || strcmp (w, "-h") == 0)
         return bpl_help ();
-      if (strcmp (w, "--version") == 0)
-        { puts ("prlimit 0.5"); return EXECUTION_SUCCESS; }
+      if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0)
+        { puts ("prlimit from util-linux 2.41.5"); return EXECUTION_SUCCESS; }
       if (strcmp (w, "--json") == 0)
         { json = 1; continue; }
       if (strcmp (w, "--raw") == 0)
         { raw = 1; continue; }
+      if (!strncmp (w, "-o", 2) || !strcmp (w, "--output") || !strncmp (w, "--output=", 9))
+        {
+          const char *arg;
+          if (w[1] == 'o' && w[2]) arg = w + 2;
+          else if (w[1] == '-' && w[8] == '=') arg = w + 9;
+          else if ((p = p->next)) arg = p->word->word;
+          else { bos_shim_missing_arg (w, 'o', "prlimit"); return EXECUTION_FAILURE; }
+          if (bos_select_columns (&cols, arg, headers, BPL_COLS) < 0) return EXECUTION_FAILURE;
+          continue;
+        }
       if (strcmp (w, "--noheadings") == 0)
         { noheadings = 1; continue; }
       if (strcmp (w, "--") == 0)
@@ -725,21 +707,36 @@ prlimit_builtin (WORD_LIST *list)
           if (bpl_parse_pid (p->word->word, &pid) < 0)
             { builtin_error ("invalid pid: %s", p->word->word); return EXECUTION_FAILURE; }
         }
+      else if (strcmp (w, "--pid") == 0 || strcmp (w, "-p") == 0)
+        {
+          /* util-linux: getopt's wording, the Try line, status 1. */
+          bos_shim_missing_arg (w, 'p', "prlimit");
+          return EXECUTION_FAILURE;
+        }
+      else if (strncmp (w, "-p", 2) == 0 && w[2] != '-')
+        {
+          if (bpl_parse_pid (w + 2, &pid) < 0)
+            { builtin_error ("invalid pid: %s", w + 2); return EXECUTION_FAILURE; }
+        }
       else if (strncmp (w, "--pid=", 6) == 0)
         {
           if (bpl_parse_pid (w + 6, &pid) < 0)
             { builtin_error ("invalid pid: %s", w + 6); return EXECUTION_FAILURE; }
         }
-      else if ((strcmp (w, "-r") == 0 || strcmp (w, "--resource") == 0) && p->next)
+      /* --resource RES (a bash-os extension) shows RES alone; -r is
+         util-linux's --rtprio. */
+      else if (strcmp (w, "--resource") == 0 && p->next)
         {
           p = p->next;
-          if (bpl_select_resource (&res_name, &set_spec, selected, &nselected,
+          if (bpl_select_resource (selected, &nselected,
                                    p->word->word, NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
         }
+      else if (strcmp (w, "--resource") == 0)
+        { bos_shim_missing_arg (w, 'r', "prlimit"); return EXECUTION_FAILURE; }
       else if (strncmp (w, "--resource=", 11) == 0)
         {
-          if (bpl_select_resource (&res_name, &set_spec, selected, &nselected,
+          if (bpl_select_resource (selected, &nselected,
                                    w + 11, NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
         }
@@ -749,31 +746,34 @@ prlimit_builtin (WORD_LIST *list)
           const char *eq = strchr (name, '=');
           const bpl_alias *a = bpl_find_long_alias (name, eq ? (size_t)(eq - name) : strlen (name));
           if (!a)
-            { builtin_error ("unknown option: %s", w); return EX_USAGE; }
-          if (bpl_select_resource (&res_name, &set_spec, selected, &nselected,
+            { bos_shim_bad_option (w, 0, "prlimit"); return EXECUTION_FAILURE; }
+          if (bpl_select_resource (selected, &nselected,
                                    a->resource_name,
                                    eq ? eq + 1 : NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
         }
-      else if (w[0] == '-' && w[1] != '\0' && w[2] == '\0')
+      else if (w[0] == '-' && w[1] != '\0' && w[1] != '-')
         {
+          /* -X or -XLIMITS: a resource option takes its optional value
+             only attached, as getopt's "X::" does. */
           const bpl_alias *a = bpl_find_short_alias (w[1]);
           if (!a)
-            { builtin_error ("unknown option: %s", w); return EX_USAGE; }
-          if (bpl_select_resource (&res_name, &set_spec, selected, &nselected,
+            { bos_shim_bad_option (w, (unsigned char) w[1], "prlimit"); return EXECUTION_FAILURE; }
+          if (bpl_select_resource (selected, &nselected,
                                    a->resource_name,
-                                   NULL) != EXECUTION_SUCCESS)
+                                   /* -n=SOFT:HARD as util-linux takes it */
+                                   w[2] ? w + 2 + (w[2] == '=') : NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
         }
-      else if (!set_spec)
-        set_spec = w;
-      else if (!command)
+      else if (nselected && !has_spec)
+        selected[nselected - 1].spec = w;  /* --resource RES SOFT[:HARD] */
+      else
         {
           command = p;
           break;
         }
-      else
-        { builtin_error ("unexpected argument: %s", w); return EX_USAGE; }
+      if (nselected && selected[nselected - 1].spec)
+        has_spec = 1;
     }
 
   if (command && pid > 0)
@@ -787,45 +787,36 @@ prlimit_builtin (WORD_LIST *list)
    * --json's pid field meaningful; prlimit(2) treats them alike. */
   if (!command && pid < 0)
     pid = getpid ();
-  if (!res_name)
-    {
-      if (set_spec)
-        { builtin_error ("limit value requires -r RES"); return EX_USAGE; }
-      return bpl_show_all (pid, json, raw, noheadings, NULL, 0);
-    }
-  if (nselected > 1)
-    {
-      if (set_spec || command)
-        {
-          builtin_error ("only one resource may be set");
-          return EX_USAGE;
-        }
-      return bpl_show_all (pid, json, raw, noheadings, selected, nselected);
-    }
-  res = bpl_find_res (res_name);
-  if (!res)
-    { builtin_error ("unknown resource: %s", res_name); return EX_USAGE; }
   if (command)
     {
-      if (!set_spec)
-        { builtin_error ("command mode requires a limit value"); return EX_USAGE; }
-      return bpl_spawn (res, set_spec, command);
+      if (!nselected)
+        { builtin_error ("command mode requires a resource"); return EX_USAGE; }
+      return bpl_spawn (selected, nselected, command);
     }
-  if (set_spec)
-    return bpl_set_one (pid, res, set_spec);
-  return bpl_show_one (pid, res, json, raw, noheadings);
+  if (!nselected)
+    return bpl_show_all (pid, json, raw, noheadings, &cols, NULL, 0);
+  if (nselected > 1)
+    {
+      if (has_spec)
+        { builtin_error ("only one resource may be set on a target pid"); return EX_USAGE; }
+      return bpl_show_all (pid, json, raw, noheadings, &cols, selected, nselected);
+    }
+  if (has_spec)
+    return bpl_set_one (pid, selected[0].res, selected[0].spec) == 0
+           ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  return bpl_show_one (pid, selected[0].res, json, raw, noheadings, &cols);
 }
 
 char *prlimit_doc[] = {
   "prlimit(8) subset over prlimit(2).",
   "",
-  "    prlimit [-r RES]            (no --pid: the calling process)",
+  "    prlimit [--resource RES]            (no --pid: the calling process)",
   "    prlimit --pid PID",
-  "    prlimit --pid PID -r RES",
-  "    prlimit --pid PID -r RES SOFT[:HARD]",
+  "    prlimit --pid PID --resource RES",
+  "    prlimit --pid PID --resource RES SOFT[:HARD]",
   "    prlimit --pid PID --nofile[=SOFT[:HARD]]",
-  "    prlimit --json --pid PID [-r RES]",
-  "    prlimit --raw --noheadings --pid PID [-r RES]",
+  "    prlimit --json --pid PID [--resource RES]",
+  "    prlimit --raw --noheadings --pid PID [--resource RES]",
   "    prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]",
   "    prlimit --help | --version",
   "",
@@ -833,7 +824,7 @@ char *prlimit_doc[] = {
   "           NOFILE NPROC RSS RTPRIO RTTIME SIGPENDING STACK",
   "Aliases: --as --core --cpu --data --fsize --locks --memlock",
   "         --msgqueue --nice --nofile --nproc --rss --rtprio",
-  "         --rttime --sigpending --stack; short aliases except -r",
+  "         --rttime --sigpending --stack; short aliases, -r being --rtprio",
   "Ranges: SOFT, SOFT:HARD, SOFT: (keep hard), :HARD (keep soft), unlimited.",
   "Output: RESOURCE DESCRIPTION SOFT HARD UNITS, --raw escaped fields, or --json.",
   (char *)0
@@ -844,6 +835,6 @@ struct builtin prlimit_struct = {
   prlimit_builtin,
   BUILTIN_ENABLED,
   prlimit_doc,
-  "prlimit --pid PID [-r RES [SOFT[:HARD]]] | --nofile=LIMIT COMMAND",
+  "prlimit --pid PID [--resource RES [SOFT[:HARD]]] | --nofile=LIMIT COMMAND",
   0
 };

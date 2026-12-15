@@ -25,6 +25,18 @@
   ],
   "cases": [
     {
+      "id": "full-path-create",
+      "kind": "parity",
+      "purpose": "Compare GNU ar P for a short inline path and two long paths with the same basename, including listing, selection and the inline header bytes.",
+      "requires": [
+        "ar",
+        "mkdir"
+      ],
+      "script": "mkdir short long-directory-left long-directory-right\nprintf s > short/f\nprintf L > long-directory-left/f\nprintf R > long-directory-right/f\nar rcP short.a short/f\nar rcP long.a long-directory-left/f long-directory-right/f\nar tP short.a\nar tP long.a\nar pP long.a long-directory-right/f\nexec 3<short.a\nIFS= read -r -N 8 magic <&3\nIFS= read -r -N 16 header <&3\nprintf '\\n%s\\n' \"$header\"\nexec 3<&-",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "type_builtin",
       "kind": "contract",
       "purpose": "The ar command is registered as a Bash builtin and remains available with the candidate's empty PATH.",
@@ -37,7 +49,7 @@
       "id": "help_metadata",
       "kind": "contract",
       "purpose": "Bash help exposes the documented operation synopsis and deterministic-write description for ar.",
-      "script": "doc=$(help ar)\n[[ $doc == *\"Create, list, or extract simple ar archives.\"* ]]\n[[ $doc == *\"Writes are deterministic\"* ]]\n[[ $doc == *\"ar [-D|-U] -t|-x|-r|-q|-s|s ARCHIVE [FILE...]\"* ]]\nprintf 'help metadata present\\n'",
+      "script": "doc=$(help ar)\n[[ $doc == *\"Create, change, list or extract ar archives.\"* ]]\n[[ $doc == *\"D is the default\"* ]]\n[[ $doc == *\"ar [-D|-U] [-]{dmpqrstx}[abcDfilMNoOPsSTuUvV] [member-name] [count] archive-file file...\"* ]]\nprintf 'help metadata present\\n'",
       "expected_status": 0,
       "stdout": "help metadata present\n",
       "stderr": "empty"
@@ -297,6 +309,18 @@
       "expected_status": 0,
       "stdout": "overlong imported name refused without changes\n",
       "stderr": "nonempty"
+    },
+    {
+      "id": "mri_addmod_groups",
+      "kind": "parity",
+      "purpose": "A later MRI ADDMOD group precedes earlier groups while preserving operand order within each group.",
+      "requires": [
+        "ar"
+      ],
+      "script": ": > a; : > b; : > c; : > d\nprintf 'CREATE lib.a\\nADDMOD a b\\nADDMOD c d\\nSAVE\\nEND\\n' | ar -M && ar t lib.a",
+      "expected_status": 0,
+      "stdout": "c\nd\na\nb\n",
+      "stderr": "empty"
     },
     {
       "id": "truncated_archive",

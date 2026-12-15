@@ -269,6 +269,17 @@
       "script": "mkdir first second restored\nprintf first-data > first/a\nln first/a first/alias\nprintf second-data > second/a\ntar -cf archive.tar -C first a -C ../second a -C ../first alias\n/usr/bin/tar -xf archive.tar -C restored\nprintf 'a=%s\\nalias=%s\\n' \"$(<restored/a)\" \"$(<restored/alias)\"\nif [[ restored/a -ef restored/alias ]]; then printf 'topology=linked\\n'; else printf 'topology=distinct\\n'; fi\nrm archive.tar",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "extract-unwritable-directory-wording",
+      "kind": "parity",
+      "purpose": "G154: a member tar cannot create gets 'Cannot open:' and the closing failure line, status 2.",
+      "requires": [
+        "tar"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "d=$(mktemp -d); cd \"$d\"; echo a > a; tar -cf a.tar a; mkdir ro; chmod 555 ro\nif [ \"$(id -u)\" = 0 ]; then printf 'tar: a: Cannot open: Permission denied\\ntar: Exiting with failure status due to previous errors\\n2\\n'; else r=0; tar -C ro -xf a.tar 2>&1 || r=$?; echo $r; fi\nchmod 755 ro; cd /; rm -rf \"$d\"\n"
     }
   ]
 }

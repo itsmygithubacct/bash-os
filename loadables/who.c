@@ -16,6 +16,7 @@
 #include <time.h>
 #include <locale.h>
 #include <utmp.h>
+#include "bos-utmp.h"
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <dirent.h>
@@ -25,6 +26,9 @@
 #include <limits.h>
 #include <sys/sysinfo.h>
 #include "loadables.h"
+#include "gnu-quote.h"
+#include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 /* GNU who prints ISO times unless LC_TIME is the C or POSIX locale, where it
    keeps the traditional "%b %e %H:%M" (gnulib hard_locale). */
@@ -51,6 +55,10 @@ bw_option (const char *word)
 {
     static const struct { const char *name; int flag; } aliases[] = {
         {"--all", 'a'}, {"--boot", 'b'}, {"--dead", 'd'},
+        /* --lookup canonicalizes host names through DNS; hosts are shown
+           as recorded here, so it is accepted and changes nothing (guest
+           pass 55, G254). It has no short form: '\001' is internal. */
+        {"--lookup", '\001'},
         {"--heading", 'H'}, {"--login", 'l'}, {"--process", 'p'},
         {"--count", 'q'}, {"--runlevel", 'r'}, {"--short", 's'},
         {"--time", 't'}, {"--mesg", 'T'}, {"--message", 'T'},
@@ -578,6 +586,11 @@ bw_show_logind (unsigned int mask, int quiet, int idle, int pidcol, int mesg, in
 int
 who_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("who"))
+        return EXECUTION_SUCCESS;
     int headers = 0, quiet = 0, users = 0, all = 0, short_form = 0;
     int mesg = 0, my_line = 0, idle, pid, exits;
     unsigned int mask = 0;
@@ -590,12 +603,12 @@ who_builtin (WORD_LIST *list)
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
         if (!strcmp (w, "--version")) {
-            puts ("who 1.0 (bash-loadable)"); return EXECUTION_SUCCESS;
+            puts ("who (bash-os) 1.0"); return EXECUTION_SUCCESS;
         }
         if (w[1] == '-') {
             single[0] = bw_option (w);
             if (!single[0]) {
-                builtin_error ("unrecognized option: %s", w);
+                bos_shim_bad_option (w, 0, "who");
                 return EXECUTION_FAILURE;
             }
             flags = single;
@@ -621,8 +634,9 @@ who_builtin (WORD_LIST *list)
             case 's': short_form = 1; break;
             case 'T': case 'w': mesg = 1; break;
             case 'm': my_line = 1; break;
+            case '\001': break;
             default:
-                builtin_error ("invalid option: -%c", *c);
+                bos_shim_bad_option (w, *c, "who");
                 return EXECUTION_FAILURE;
             }
         }
@@ -638,7 +652,10 @@ who_builtin (WORD_LIST *list)
            that exact spelling still means the logind sessions. */
         file_operand = strcmp (path, BW_DEFAULT_PATH) != 0;
         if (list->next) {
-            builtin_error ("extra operand: %s", list->next->word->word);
+            char *q = bos_quote (list->next->word->word);
+            builtin_error ("extra operand %s", q ? q : list->next->word->word);
+            free (q);
+            bos_shim_try_help ("who");
             return EXECUTION_FAILURE;
         }
     }
@@ -657,9 +674,16 @@ who_builtin (WORD_LIST *list)
         printf (" COMMENT%s\n", exits ? "  EXIT" : "");
     }
 
-    /* No FILE operand, or the default path by its exact name. */
-    if (!file_operand)
-        return bw_show_logind (mask, quiet, idle, pid, mesg, my_line);
+    /* No FILE operand, or the default path by its exact name: logind's
+       sessions where libsystemd can be loaded; otherwise (a static build, or
+       a system without systemd) the utmp file itself, as coreutils who built
+       without systemd reads it (guest pass 54, G254). */
+    if (!file_operand) {
+        struct bw_sd sd;
+        if (bw_load_sd (&sd))
+            return bw_show_logind (mask, quiet, idle, pid, mesg, my_line);
+        path = BW_DEFAULT_PATH;
+    }
 
     /* GNU who treats unavailable explicit inputs and incomplete tails as empty.
        Use a private fd rather than changing libc's process-wide utmp state. */

@@ -7,7 +7,7 @@
  * If CMD: execvp it with the modified environment.
  *
  * Flags:
- *   -, -i        start with an empty environment (POSIX -i / clean-env)
+ *   -, -i        run COMMAND with no inherited variables (POSIX -i / clean-env)
  *   -u NAME      remove NAME from the environment
  *   -C DIR       change directory before executing command
  *   -a ARG       pass ARG as command argv[0]
@@ -36,7 +36,10 @@
 
 #include "loadables.h"
 #include "command-run.h"
+#include "shim-prog-name.h"
+#include "gnu-quote.h"
 #include "trap.h"   /* signal_is_trapped / signal_is_hard_ignored */
+#include "bos-gnu-help.h"
 
 /* GNU env (coreutils) exits 125 (EXIT_CANCELED) for EVERY usage/option error
    — invalid signal name, missing option argument, bad -S escape, unterminated
@@ -48,6 +51,19 @@
 #ifndef BASHENV_USAGE_ERR
 #  define BASHENV_USAGE_ERR 125
 #endif
+
+/* glibc getopt's "option requires an argument" for short option C (or the
+   long option NAME), then coreutils' hint; env's usage status. */
+static int
+bashenv_missing_arg (char c, const char *name)
+{
+    if (name)
+        builtin_error ("option '%s' requires an argument", name);
+    else
+        builtin_error ("option requires an argument -- '%c'", c);
+    bos_shim_try_help ("env");
+    return BASHENV_USAGE_ERR;
+}
 
 extern char **environ;
 extern char *env_doc[];
@@ -157,8 +173,19 @@ bashenv_record_signal_action (struct bashenv_sig_action *actions, int *n_actions
        entries (including the all-empty list `--ignore-signal=`) are a
        documented no-op. We stop at the first invalid token, matching
        coreutils' behavior. */
-    if (!operand)
-        operand = "";
+    if (!operand) {
+        /* No =SIG: every signal (coreutils' --default-signal etc. with the
+           optional argument left out). Signal number 0 stands for "all" and
+           is expanded, in command-line order, when the actions are applied. */
+        if (*n_actions >= 32) {
+            builtin_error ("too many signal options");
+            return BASHENV_USAGE_ERR;
+        }
+        actions[*n_actions].signo = 0;
+        actions[*n_actions].action = action;
+        (*n_actions)++;
+        return EXECUTION_SUCCESS;
+    }
 
     const char *p = operand;
     for (;;) {
@@ -236,6 +263,31 @@ bashenv_apply_child_signal_actions (const struct bashenv_sig_action *actions, in
     for (int i = 0; i < n_actions; i++) {
         sigset_t set;
         sigemptyset (&set);
+        if (actions[i].signo == 0) {
+            /* Every signal. SIGKILL and SIGSTOP cannot be changed, and the C
+               library keeps a few for itself; those are skipped silently, as
+               coreutils ignores the errors for this form. */
+            for (int sig = 1; sig < NSIG; sig++) {
+                if (sig == SIGKILL || sig == SIGSTOP)
+                    continue;
+                if (actions[i].action == BASHENV_SIG_BLOCK) {
+                    sigaddset (&set, sig);
+                    continue;
+                }
+                struct sigaction sa;
+                memset (&sa, 0, sizeof sa);
+                sa.sa_handler = actions[i].action == BASHENV_SIG_IGNORE ? SIG_IGN : SIG_DFL;
+                sigemptyset (&sa.sa_mask);
+                sigaction (sig, &sa, NULL);
+            }
+            if (actions[i].action == BASHENV_SIG_BLOCK)
+                sigprocmask (SIG_BLOCK, &set, NULL);
+            else if (actions[i].action == BASHENV_SIG_DEFAULT) {
+                sigfillset (&set);
+                sigprocmask (SIG_UNBLOCK, &set, NULL);
+            }
+            continue;
+        }
         sigaddset (&set, actions[i].signo);
         if (actions[i].action == BASHENV_SIG_BLOCK) {
             sigprocmask (SIG_BLOCK, &set, NULL);
@@ -254,7 +306,9 @@ bashenv_apply_child_signal_actions (const struct bashenv_sig_action *actions, in
 static int
 bashenv_has_option_space (const char *s)
 {
-    for (; *s; s++)
+    /* Only option letters count: the value of an attached -u, -C, -a or
+       -S (as in -vS'cmd arg') may hold blanks. */
+    for (; *s && !strchr ("uCaS", *s); s++)
         if (*s == ' ' || *s == '\t' || *s == '\n' ||
             *s == '\v' || *s == '\f' || *s == '\r')
             return 1;
@@ -289,6 +343,20 @@ bashenv_push_split_arg (char ***argv, int *argc, int *cap, const char *buf, size
     arg[len] = '\0';
     (*argv)[(*argc)++] = arg;
     return 0;
+}
+
+/* -v traces how -S split its string, as coreutils env does (a6-056). */
+static void
+bashenv_trace_split (const char *s, char **argv, int argc)
+{
+    char *q = bos_quote (s);
+    fprintf (stderr, "split -S:  %s\n", q ? q : s);
+    free (q);
+    for (int k = 0; k < argc; k++) {
+        q = bos_quote (argv[k]);
+        fprintf (stderr, k ? "     &    %s\n" : " into:    %s\n", q ? q : argv[k]);
+        free (q);
+    }
 }
 
 static int
@@ -471,20 +539,22 @@ nomem:
 }
 
 static void
-bashenv_exec_shell_fallback (const char *program, char **argv, int argc, char **envp)
+bashenv_list_signals (void)
 {
-    char **sh_argv = calloc ((size_t) argc + 2, sizeof *sh_argv);
-    if (!sh_argv)
-        return;
-
-    sh_argv[0] = "sh";
-    sh_argv[1] = (char *) program;
-    for (int i = 1; i < argc; i++)
-        sh_argv[i + 1] = argv[i];
-    sh_argv[argc + 1] = NULL;
-
-    execve ("/bin/sh", sh_argv, envp);
-    free (sh_argv);
+    sigset_t mask;
+    sigprocmask (SIG_BLOCK, NULL, &mask);
+    for (int sig = 1; sig < NSIG; sig++) {
+        struct sigaction action;
+        if (sigaction (sig, NULL, &action) < 0) continue;
+        int blocked = sigismember (&mask, sig) == 1;
+        int ignored = action.sa_handler == SIG_IGN;
+        if (!blocked && !ignored) continue;
+        const char *name = signal_name (sig);
+        if (strncmp (name, "SIG", 3) == 0) name += 3;
+        fprintf (stderr, "%-10s (%2d): %s%s%s\n", name, sig,
+                 blocked ? "BLOCK" : "", blocked && ignored ? "," : "",
+                 ignored ? "IGNORE" : "");
+    }
 }
 
 int
@@ -493,6 +563,7 @@ env_builtin (WORD_LIST *list)
     int clean = 0;
     int null_delim = 0;
     int debug = 0;
+    int list_signals = 0;
     /* Up to 32 -u removals + 64 NAME=VALUE entries — generous defaults
        sized for typical POSIX scripting. */
     const char *unsetv[32];
@@ -511,12 +582,13 @@ env_builtin (WORD_LIST *list)
     while (list) {
         const char *w = list->word->word;
         if (!options_done && !operands_started && !strcmp (w, "--help")) {
-            for (char **lp = env_doc; *lp; lp++)
+            if (!bos_gnu_help ("env"))
+              for (char **lp = env_doc; *lp; lp++)
                 puts (*lp);
             return EXECUTION_SUCCESS;
         }
         if (!options_done && !operands_started && !strcmp (w, "--version")) {
-            puts ("bashenv 1.0 (bash-loadable, coreutils-compatible)");
+            puts ("env (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (!options_done && !operands_started && !strcmp (w, "--")) {
@@ -534,26 +606,31 @@ env_builtin (WORD_LIST *list)
             list = list->next;
             continue;
         }
-        if (!options_done && !operands_started && !strncmp (w, "--default-signal=", 17)) {
-            int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_DEFAULT, w + 17);
+        if (!options_done && !operands_started && !strcmp (w, "--list-signal-handling")) {
+            list_signals = 1;
+            list = list->next;
+            continue;
+        }
+        if (!options_done && !operands_started && (!strncmp (w, "--default-signal=", 17) || !strcmp (w, "--default-signal"))) {
+            int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_DEFAULT, w[17 - 1] == '=' ? w + 17 : NULL);
             if (r != EXECUTION_SUCCESS) return r;
             list = list->next;
             continue;
         }
-        if (!options_done && !operands_started && !strncmp (w, "--ignore-signal=", 16)) {
-            int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_IGNORE, w + 16);
+        if (!options_done && !operands_started && (!strncmp (w, "--ignore-signal=", 16) || !strcmp (w, "--ignore-signal"))) {
+            int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_IGNORE, w[16 - 1] == '=' ? w + 16 : NULL);
             if (r != EXECUTION_SUCCESS) return r;
             list = list->next;
             continue;
         }
-        if (!options_done && !operands_started && !strncmp (w, "--block-signal=", 15)) {
-            int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_BLOCK, w + 15);
+        if (!options_done && !operands_started && (!strncmp (w, "--block-signal=", 15) || !strcmp (w, "--block-signal"))) {
+            int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_BLOCK, w[15 - 1] == '=' ? w + 15 : NULL);
             if (r != EXECUTION_SUCCESS) return r;
             list = list->next;
             continue;
         }
         if (!options_done && !operands_started && (!strcmp (w, "-u") || !strcmp (w, "--unset"))) {
-            if (!list->next) { builtin_error ("-u needs NAME"); return BASHENV_USAGE_ERR; }
+            if (!list->next) return bashenv_missing_arg ('u', w[1] == '-' ? w : NULL);
             list = list->next;
             if (n_unset >= (int) (sizeof unsetv / sizeof unsetv[0])) {
                 builtin_error ("too many -u entries");
@@ -573,7 +650,7 @@ env_builtin (WORD_LIST *list)
             continue;
         }
         if (!options_done && !operands_started && (!strcmp (w, "-C") || !strcmp (w, "--chdir"))) {
-            if (!list->next) { builtin_error ("-C needs DIR"); return BASHENV_USAGE_ERR; }
+            if (!list->next) return bashenv_missing_arg ('C', w[1] == '-' ? w : NULL);
             list = list->next;
             newdir = list->word->word;
             list = list->next;
@@ -585,7 +662,7 @@ env_builtin (WORD_LIST *list)
             continue;
         }
         if (!options_done && !operands_started && (!strcmp (w, "-a") || !strcmp (w, "--argv0"))) {
-            if (!list->next) { builtin_error ("-a needs ARG"); return BASHENV_USAGE_ERR; }
+            if (!list->next) return bashenv_missing_arg ('a', w[1] == '-' ? w : NULL);
             list = list->next;
             argv0_override = list->word->word;
             list = list->next;
@@ -597,7 +674,7 @@ env_builtin (WORD_LIST *list)
             continue;
         }
         if (!options_done && !operands_started && (!strcmp (w, "-S") || !strcmp (w, "--split-string"))) {
-            if (!list->next) { builtin_error ("-S needs STRING"); return BASHENV_USAGE_ERR; }
+            if (!list->next) return bashenv_missing_arg ('S', w[1] == '-' ? w : NULL);
             list = list->next;
             int sr = bashenv_split_string (list->word->word, &split_argv, &split_argc);
             if (sr < 0) {
@@ -605,6 +682,8 @@ env_builtin (WORD_LIST *list)
                     builtin_error ("malloc: %s", strerror (errno));
                 return sr == -2 ? BASHENV_USAGE_ERR : EXECUTION_FAILURE;
             }
+            if (debug)
+                bashenv_trace_split (list->word->word, split_argv, split_argc);
             list = list->next;
             break;
         }
@@ -618,6 +697,8 @@ env_builtin (WORD_LIST *list)
                     builtin_error ("malloc: %s", strerror (errno));
                 return sr == -2 ? BASHENV_USAGE_ERR : EXECUTION_FAILURE;
             }
+            if (debug)
+                bashenv_trace_split (w + 2, split_argv, split_argc);
             list = list->next;
             break;
         }
@@ -628,6 +709,8 @@ env_builtin (WORD_LIST *list)
                     builtin_error ("malloc: %s", strerror (errno));
                 return sr == -2 ? BASHENV_USAGE_ERR : EXECUTION_FAILURE;
             }
+            if (debug)
+                bashenv_trace_split (w + 15, split_argv, split_argc);
             list = list->next;
             break;
         }
@@ -642,10 +725,57 @@ env_builtin (WORD_LIST *list)
                 builtin_error ("use -[v]S to pass options in shebang lines");
                 return BASHENV_USAGE_ERR;
             }
-            /* Unknown flag — could be CMD starting with -; POSIX uses
-               first non-flag, non-NAME=VAL token as CMD, so leave it
-               alone. */
-            break;
+            /* Any other word starting with '-' before the command is an
+               option to GNU env (getopt; a command whose name starts with
+               '-' follows "--"): an unknown one is a usage error (125). A
+               cluster of short options is read as getopt reads it. */
+            if (w[1] == '-') {
+                builtin_error ("unrecognized option '%s'", w);
+                bos_shim_try_help ("env");
+                return BASHENV_USAGE_ERR;
+            }
+            int split_now = 0;
+            for (const char *c = w + 1; *c; c++) {
+                if (*c == 'i') { clean = 1; continue; }
+                if (*c == 'v') { debug = 1; continue; }
+                if (*c == '0') { null_delim = 1; continue; }
+                if (!strchr ("uCaS", *c)) {
+                    builtin_error ("invalid option -- '%c'", *c);
+                    bos_shim_try_help ("env");
+                    return BASHENV_USAGE_ERR;
+                }
+                const char *arg = c[1] ? c + 1 : NULL;
+                if (!arg) {
+                    if (!list->next) return bashenv_missing_arg (*c, NULL);
+                    list = list->next;
+                    arg = list->word->word;
+                }
+                if (*c == 'u') {
+                    if (n_unset >= (int) (sizeof unsetv / sizeof unsetv[0])) {
+                        builtin_error ("too many -u entries");
+                        return BASHENV_USAGE_ERR;
+                    }
+                    unsetv[n_unset++] = arg;
+                } else if (*c == 'C') {
+                    newdir = arg;
+                } else if (*c == 'a') {
+                    argv0_override = arg;
+                } else {
+                    int sr = bashenv_split_string (arg, &split_argv, &split_argc);
+                    if (sr < 0) {
+                        if (sr == -1)
+                            builtin_error ("malloc: %s", strerror (errno));
+                        return sr == -2 ? BASHENV_USAGE_ERR : EXECUTION_FAILURE;
+                    }
+                    if (debug)
+                        bashenv_trace_split (arg, split_argv, split_argc);
+                    split_now = 1;
+                }
+                break;
+            }
+            list = list->next;
+            if (split_now) break;
+            continue;
         }
         /* NAME=VALUE? */
         const char *eq = strchr (w, '=');
@@ -684,8 +814,13 @@ env_builtin (WORD_LIST *list)
                 split_cmd_start++;
                 continue;
             }
-            if (!options_done && !operands_started && !strncmp (w, "--default-signal=", 17)) {
-                int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_DEFAULT, w + 17);
+            if (!options_done && !operands_started && !strcmp (w, "--list-signal-handling")) {
+                list_signals = 1;
+                split_cmd_start++;
+                continue;
+            }
+            if (!options_done && !operands_started && (!strncmp (w, "--default-signal=", 17) || !strcmp (w, "--default-signal"))) {
+                int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_DEFAULT, w[17 - 1] == '=' ? w + 17 : NULL);
                 if (r != EXECUTION_SUCCESS) {
                     bashenv_free_split (split_argv, split_argc);
                     return r;
@@ -693,8 +828,8 @@ env_builtin (WORD_LIST *list)
                 split_cmd_start++;
                 continue;
             }
-            if (!options_done && !operands_started && !strncmp (w, "--ignore-signal=", 16)) {
-                int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_IGNORE, w + 16);
+            if (!options_done && !operands_started && (!strncmp (w, "--ignore-signal=", 16) || !strcmp (w, "--ignore-signal"))) {
+                int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_IGNORE, w[16 - 1] == '=' ? w + 16 : NULL);
                 if (r != EXECUTION_SUCCESS) {
                     bashenv_free_split (split_argv, split_argc);
                     return r;
@@ -702,8 +837,8 @@ env_builtin (WORD_LIST *list)
                 split_cmd_start++;
                 continue;
             }
-            if (!options_done && !operands_started && !strncmp (w, "--block-signal=", 15)) {
-                int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_BLOCK, w + 15);
+            if (!options_done && !operands_started && (!strncmp (w, "--block-signal=", 15) || !strcmp (w, "--block-signal"))) {
+                int r = bashenv_record_signal_action (sig_actions, &n_sig_actions, BASHENV_SIG_BLOCK, w[15 - 1] == '=' ? w + 15 : NULL);
                 if (r != EXECUTION_SUCCESS) {
                     bashenv_free_split (split_argv, split_argc);
                     return r;
@@ -787,6 +922,18 @@ env_builtin (WORD_LIST *list)
         }
     }
 
+    /* With -i GNU env skips removals because the environment is empty. */
+    for (int j = 0; !clean && j < n_unset; j++) {
+        if (!*unsetv[j] || strchr (unsetv[j], '=')) {
+            char *q = bos_quote (unsetv[j]);
+            fprintf (stderr, "env: cannot unset %s: %s\n",
+                     q ? q : unsetv[j], strerror (EINVAL));
+            free (q);
+            bashenv_free_split (split_argv, split_argc);
+            return BASHENV_USAGE_ERR;
+        }
+    }
+
     /* Sync bash's export table into the C `environ` array before reading it.
        bash keeps exported shell variables in its own internal table and only
        materializes them into `environ` lazily (at execve time, via
@@ -795,6 +942,11 @@ env_builtin (WORD_LIST *list)
        walk, even though a forked /usr/bin/env would see it — the same fix
        printenv.c uses. Harmless when there is nothing new to export. */
     maybe_make_export_env ();
+    /* Standalone env was given this process's environment in order. The
+       shell's export table is hashed, so put the inherited entries back
+       before -u and NAME=VALUE are applied. -i does not use them. */
+    if (!clean && environ && bashos_shim_runs ("env"))
+        bashos_restore_initial_env_order (environ);
 
     /* Build the new envp. */
     int oldn = 0;
@@ -931,10 +1083,13 @@ env_builtin (WORD_LIST *list)
     sigaddset (&chld_set, SIGCHLD);
     sigprocmask (SIG_BLOCK, &chld_set, &prev_mask);
 
-    /* Fork+exec so we don't replace the calling shell. */
+    /* Fork+exec so we don't replace the calling shell. When this builtin is
+       the whole job of a child bash forked for it (`env CMD &`), run the
+       child side here instead: CMD replaces this process, as with GNU env,
+       so $! and kill reach CMD. That branch never returns. */
     fflush (stdout);
     fflush (stderr);
-    pid_t pid = fork ();
+    pid_t pid = bos_owns_process () ? 0 : fork ();
     if (pid < 0) {
         int e = errno;
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
@@ -950,11 +1105,15 @@ env_builtin (WORD_LIST *list)
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
         bashenv_reset_inherited_job_signals ();
         bashenv_apply_child_signal_actions (sig_actions, n_sig_actions);
+        if (list_signals) bashenv_list_signals ();
         if (newdir) {
             if (debug)
                 fprintf (stderr, "chdir:    %s\n", newdir);
             if (chdir (newdir) < 0) {
-                fprintf (stderr, "env: cannot change directory to %s: %s\n", newdir, strerror (errno));
+                int e = errno;
+                char *q = bos_quote (newdir);
+                fprintf (stderr, "env: cannot change directory to %s: %s\n", q ? q : newdir, strerror (e));
+                free (q);
                 _exit (125);
             }
         }
@@ -967,24 +1126,27 @@ env_builtin (WORD_LIST *list)
                environ / setenv: / executing:) are unquoted. Match the quoting
                byte-for-byte (\xe2\x80\x98 ... \xe2\x80\x99). */
             for (int k = 0; k < argc; k++)
-                fprintf (stderr, "   arg[%d]= \xe2\x80\x98%s\xe2\x80\x99\n",
-                         k, argv[k]);
+                fprintf (stderr, bos_quote_utf8 () ? "   arg[%d]= \xe2\x80\x98%s\xe2\x80\x99\n"
+                                                   : "   arg[%d]= '%s'\n", k, argv[k]);
         }
-        bos_run_builtin (program, argv, envp);
-        /* execvpe gets its search PATH through getenv. Bash's getenv reads
-           its variable tables first, falling back to environ only without
-           shell_variables. Detach those tables only in this exec-only child
-           and keep the original envp strings alive for execvpe. */
-        temporary_env = NULL;
-        shell_variables = NULL;
-        environ = envp;
-        execvpe (program, argv, envp);
+        /* A caller that explicitly changes PATH requests a filesystem
+           search even on a system with builtin-only commands (x6-101). */
+        int path_changed = 0;
+        for (int j = 0; j < n_set; j++)
+            if (!strncmp (setv[j], "PATH=", 5)) path_changed = 1;
+        for (int j = 0; j < n_unset; j++)
+            if (!strcmp (unsetv[j], "PATH")) path_changed = 1;
+        bos_exec_program (program, argv, envp, !path_changed);
         int err = errno;
-        if (err == ENOEXEC) {
-            bashenv_exec_shell_fallback (program, argv, argc, envp);
-            err = errno;
+        /* GNU quotes the name and, when a missing name holds white space
+           (a whole shebang line passed as one word), points at -S. */
+        {
+            char *q = bos_quote (program);
+            fprintf (stderr, "env: %s: %s\n", q ? q : program, strerror (err));
+            free (q);
         }
-        fprintf (stderr, "env: %s: %s\n", program, strerror (err));
+        if (err == ENOENT && strpbrk (program, " \t\n\v\f\r"))
+            fputs ("env: use -[v]S to pass options in shebang lines\n", stderr);
         _exit (err == ENOENT ? 127 : 126);
     }
     free (envp); free (argv);
@@ -1020,9 +1182,9 @@ char *env_doc[] = {
     "    -v, --debug  print verbose processing diagnostics",
     "    -0, --null  end each output line with NUL (script-friendly)",
     "    -S, --split-string STRING  split STRING into options/command argv",
-    "    --default-signal=SIG  reset SIG to its default disposition for CMD",
-    "    --ignore-signal=SIG  ignore SIG for CMD",
-    "    --block-signal=SIG  block SIG for CMD",
+    "    --default-signal[=SIG]  reset SIG (default: every signal) to its default disposition for CMD",
+    "    --ignore-signal[=SIG]  ignore SIG (default: every signal) for CMD",
+    "    --block-signal[=SIG]  block SIG (default: every signal) for CMD",
     "    NAME=VAL  set/replace NAME (any number, processed in order)",
     "",
     "Without CMD, prints the resulting environment one entry per line.",
@@ -1038,6 +1200,6 @@ struct builtin bashenv_struct = {
     env_builtin,
     BUILTIN_ENABLED,
     env_doc,
-    "bashenv [--help|--version] [-i] [-v] [-0] [-C DIR] [-a ARG] [-S STRING] [--default-signal=SIG] [--ignore-signal=SIG] [--block-signal=SIG] [-u NAME]... [NAME=VALUE]... [CMD [ARGS...]]",
+    "bashenv [--help|--version] [-i] [-v] [-0] [-C DIR] [-a ARG] [-S STRING] [--default-signal[=SIG]] [--ignore-signal[=SIG]] [--block-signal[=SIG]] [-u NAME]... [NAME=VALUE]... [CMD [ARGS...]]",
     0
 };

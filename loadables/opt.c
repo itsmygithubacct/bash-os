@@ -257,7 +257,11 @@ bg_set_shell (struct bg_ctl *c, const char *s)
 {
   if (!strcmp (s, "bash") || !strcmp (s, "sh"))   { c->shell_tcsh = 0; return 0; }
   if (!strcmp (s, "tcsh") || !strcmp (s, "csh"))  { c->shell_tcsh = 1; return 0; }
-  builtin_error ("%s: unknown shell after -s argument: %s", c->progname, s);
+  /* util-linux names itself here, not the --name it was given. */
+  (void) s;
+  fflush (stdout);
+  fputs ("getopt: unknown shell after -s or --shell argument\n"
+         "Try 'getopt --help' for more information.\n", stderr);
   return -1;
 }
 
@@ -462,6 +466,16 @@ bg_generate (struct bg_ctl *c, int argc, char **argv)
   return exit_code;
 }
 
+/* util-linux getopt's wording, without the script name and line that
+   builtin_error adds when /bin/getopt runs this builtin (G155). */
+static void
+opt_missing_optstring (void)
+{
+  fflush (stdout);
+  fputs ("getopt: missing optstring argument\n"
+         "Try 'getopt --help' for more information.\n", stderr);
+}
+
 int
 opt_builtin (WORD_LIST *list)
 {
@@ -470,7 +484,7 @@ opt_builtin (WORD_LIST *list)
 
   if (!list)
     {
-      builtin_error ("%s: missing optstring argument", c.progname);
+      opt_missing_optstring ();
       return BG_PARAM_ERR;
     }
 
@@ -578,13 +592,18 @@ opt_builtin (WORD_LIST *list)
           bg_free (&c);
           return BG_TEST_RC;
         case 'h':
-          for (int i = 0; opt_doc[i]; i++)
+          fputs ("Usage:\n"
+                 " getopt <optstring> <parameters>\n"
+                 " getopt [options] [--] <optstring> <parameters>\n"
+                 " getopt [options] -o|--options <optstring> [options] [--] <parameters>\n"
+                 "\n", stdout);
+          for (int i = 6; opt_doc[i]; i++)
             printf ("%s\n", opt_doc[i]);
           free (argv);
           bg_free (&c);
           return EXECUTION_SUCCESS;
         case 'V':
-          printf ("opt from bash-os 1.0\n");
+          printf ("getopt from bash-os 1.0\n");
           free (argv);
           bg_free (&c);
           return EXECUTION_SUCCESS;
@@ -601,7 +620,7 @@ opt_builtin (WORD_LIST *list)
     {
       if (optind >= argc)
         {
-          builtin_error ("%s: missing optstring argument", c.progname);
+          opt_missing_optstring ();
           goto err;
         }
       if (bg_install_optstr (&c, argv[optind]) < 0) goto err;

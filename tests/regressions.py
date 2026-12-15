@@ -62,7 +62,11 @@ class CopyTests(BuiltinTest):
     def test_failed_recursive_copy_restores_directory_permissions(self):
         source = self.root / "source"
         source.mkdir()
-        os.mkfifo(source / "fifo")  # Unsupported by this cp implementation.
+        # An unreadable member makes the copy fail part-way. (A FIFO used to,
+        # but cp -R now recreates FIFOs as GNU cp does.)
+        unreadable = source / "unreadable"
+        unreadable.write_text("secret\n")
+        unreadable.chmod(0o000)
         source.chmod(0o555)
         result = self.shell('umask 022; cp -R source target')
         self.assertNotEqual(result.returncode, 0)
@@ -216,6 +220,57 @@ class NohupTests(BuiltinTest):
     def test_child_ignores_hangup_and_preserves_exit_status(self):
         result = self.shell('nohup "$1" -c \'kill -HUP $$; exit 23\'', BINARY)
         self.assertEqual(result.returncode, 23, result.stderr)
+
+
+class SoleChildExecTests(BuiltinTest):
+    """Guest compatibility pass 2 (G26): in `WRAPPER CMD &` the wrapper is the
+    whole job of the child bash forks, so env, nice and nohup run CMD in that
+    process (GNU execs it) and $! is CMD; timeout stays as the supervisor
+    and forwards a TERM it receives. Commands after a wrapper inside a group,
+    subshell, eval or function must still run."""
+
+    def test_bang_is_the_command_and_kill_reaches_it(self):
+        for wrapper in ("env", "nice", "nohup", "timeout 30"):
+            with self.subTest(wrapper=wrapper):
+                result = self.shell(
+                    wrapper + ' /bin/sleep 30 >/dev/null 2>&1 & p=$!; '
+                    'for i in 1 2 3 4 5 6 7 8 9 10; do read -rt 0.1 <> <(:) || :; '
+                    '[[ $(</proc/$p/comm) == sleep ]] && break; done; '
+                    'printf "%s " "$(</proc/$p/comm)"; kill $p; wait $p; printf "%s\\n" "$?"')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                # timeout keeps a forked shell as the parent: its comm is the
+                # binary's own name (bash, bash-static, ...), at most 15 bytes.
+                comm = Path(BINARY).name[:15] if wrapper.startswith("timeout") else "sleep"
+                self.assertEqual(result.stdout, comm + " 143\n")
+
+    def test_timeout_forwards_term_to_the_command(self):
+        result = self.shell(
+            'timeout 30 /bin/sh -c \'echo $$ > pid; exec /bin/sleep 30\' & p=$!; '
+            'for i in {1..50}; do '
+            '[[ -s pid ]] && break; read -rt 0.1 <> <(:) || :; done; '
+            'c=$(<pid); kill $p; wait $p; s=$?; read -rt 0.3 <> <(:) || :; '
+            '[[ -e /proc/$c ]] && echo left-running; echo "status=$s"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "status=143\n")
+
+    def test_statuses_and_following_commands(self):
+        result = self.shell(
+            "{ env /bin/true; echo group-after; } & wait\n"
+            "( nice /bin/true; echo paren-after ) & wait\n"
+            "eval 'env /bin/true; echo eval-after' & wait\n"
+            "env eval 'nice /bin/true; echo nested-after' & wait\n"
+            "f() { nohup /bin/true 2>/dev/null; echo func-after; }; f & wait\n"
+            "env printf 'pipe-ok\\n' | { read -r l; echo \"$l\"; }\n"
+            "env false & wait $!; echo env-false=$?\n"
+            "nice /bin/sh -c 'exit 3' & wait $!; echo nice-3=$?\n"
+            "env missing-command 2>/dev/null & wait $!; echo env-missing=$?\n"
+            "timeout 0.2 /bin/sleep 5 & wait $!; echo timeout-expired=$?\n"
+            "env /bin/true; echo fg-env=$?\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout,
+                         "group-after\nparen-after\neval-after\nnested-after\n"
+                         "func-after\npipe-ok\nenv-false=1\nnice-3=3\n"
+                         "env-missing=127\ntimeout-expired=124\nfg-env=0\n")
 
 
 class WrapperTests(BuiltinTest):
@@ -428,6 +483,204 @@ class PagerTests(BuiltinTest):
                 self.assertIn("status=1", result.stderr)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertGreater((self.root / "out").stat().st_size, 0)
+
+
+class StandaloneCommandTests(BuiltinTest):
+    """G88: a builtin that stands in for an external command (the names in
+    config/standalone-commands.list) reports errors as that program does,
+    "NAME: message", in a script, bash -c, sh -c and an interactive shell.
+    Bash's own builtins, the bash-os shell extensions and the shell's own
+    errors (a failed redirection) keep "SCRIPT: line N: "."""
+
+    MESSAGES = {
+        "rm nosuch": "rm: cannot remove 'nosuch': No such file or directory\n",
+        "cat nosuch": "cat: nosuch: No such file or directory\n",
+        "ls nosuch": "ls: cannot access 'nosuch': No such file or directory\n",
+        "mkdir nosuch/a": "mkdir: cannot create directory 'nosuch/a': No such file or directory\n",
+        "rmdir nosuch": "rmdir: failed to remove 'nosuch': No such file or directory\n",
+    }
+
+    def test_script_file_and_dash_c(self):
+        for command, message in self.MESSAGES.items():
+            with self.subTest(command=command):
+                (self.root / "s.sh").write_text("\n" + command + "\n")
+                result = subprocess.run(
+                    [BINARY, "--noprofile", "--norc", "s.sh"], cwd=self.root,
+                    env={**os.environ, "PATH": "", "LC_ALL": "C"},
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.stderr, message)
+                self.assertEqual(self.shell(command).stderr, message)
+                # Called through `builtin', `command' or a function of the name.
+                self.assertEqual(self.shell("builtin " + command).stderr, message)
+                self.assertEqual(self.shell("command " + command).stderr, message)
+                name = command.split()[0]
+                result = self.shell(f'{name}() {{ builtin {name} "$@"; }}; {command}')
+                self.assertEqual(result.stderr, message)
+
+    def test_posix_mode_and_interactive(self):
+        result = self.shell('set -o posix; rm nosuch')
+        self.assertEqual(result.stderr, self.MESSAGES["rm nosuch"])
+        result = subprocess.run(
+            [BINARY, "--noprofile", "--norc", "-i"], input="rm nosuch\ncd nosuch\n",
+            cwd=self.root, env={**os.environ, "PATH": "", "LC_ALL": "C", "PS1": ""},
+            capture_output=True, text=True, timeout=10)
+        lines = [line for line in result.stderr.splitlines() if "No such" in line]
+        self.assertEqual(lines, ["rm: cannot remove 'nosuch': No such file or directory",
+                                 os.path.basename(BINARY) + ": cd: nosuch: No such file or directory"])
+
+    def test_others_keep_bash_messages(self):
+        # Bash's own builtins.
+        result = self.shell('cd nosuch')
+        self.assertEqual(result.stderr,
+                         "regression: line 1: cd: nosuch: No such file or directory\n")
+        result = self.shell('kill -s NOSUCH 1')
+        self.assertTrue(result.stderr.startswith("regression: line 1: kill: "), result.stderr)
+        # A bash-os shell extension that is not an external command.
+        result = self.shell('fdflags -s +x 99')
+        self.assertTrue(result.stderr.startswith("regression: line 1: fdflags: "), result.stderr)
+        # The shell's own error while it sets up a standalone builtin.
+        result = self.shell('cat < nosuch')
+        self.assertEqual(result.stderr,
+                         "regression: line 1: nosuch: No such file or directory\n")
+        # A builtin a standalone one runs names itself, in its own form.
+        result = self.shell('env rm nosuch; xargs cd <<< nosuch')
+        self.assertEqual(result.stderr.splitlines()[0],
+                         "rm: cannot remove 'nosuch': No such file or directory")
+
+
+class ShimCommandTests(BuiltinTest):
+    """G73/G85: the bashy-box /bin shim sets BASHOS_SHIM_COMMAND=BUILTIN=NAME
+    (unexported) and runs `builtin BUILTIN'. The shell then words diagnostics
+    as the standalone NAME would, so the shim inherits fd 2 instead of
+    capturing and rewriting it, and test/[ follow coreutils test."""
+
+    def test_diagnostics_name_the_command(self):
+        result = self.shell('BASHOS_SHIM_COMMAND=cat=kat; cat nosuch')
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "kat: nosuch: No such file or directory\n")
+        # Another builtin run on the command's behalf keeps its own name.
+        result = self.shell('BASHOS_SHIM_COMMAND=cat=kat; printf %d x')
+        self.assertEqual(result.stderr, "printf: x: invalid number\n")
+        # error_prolog: shell-level messages drop the script name and line.
+        result = self.shell('BASHOS_SHIM_COMMAND=cat=kat; cat < nosuch')
+        self.assertEqual(result.stderr, "kat: nosuch: No such file or directory\n")
+        # coreutils' Try line names the command as invoked (G90).
+        result = self.shell('BASHOS_SHIM_COMMAND=cut=kut; cut')
+        self.assertEqual(result.stderr,
+                         "kut: you must specify a list of bytes, characters, or fields\n"
+                         "Try 'kut --help' for more information.\n")
+        # Pass 8 (G120): a usage line whose synopsis starts with the
+        # builtin's own name names the command as invoked, as the bashy-box
+        # alias builtins (bashsort, bashjoin, ...) need.
+        result = self.shell('BASHOS_SHIM_COMMAND=lsof=klsof; lsof -Y')
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr,
+                         "klsof: illegal option character: Y\nklsof: usage: klsof\n")
+        # Without the shim the synopsis is printed unchanged.
+        self.assertEqual(self.shell('lsof -Y').stderr,
+                         "lsof: illegal option character: Y\nlsof: usage: lsof\n")
+
+    def test_xxd_script_output_failure_exits_3(self):
+        # r85-a3-006: xxd(1) exits 3 for problems with the output file. The
+        # xxd command script runs as BASHOS_SHIM_COMMAND=xxd=xxd; a failed
+        # write fails it with 3 (other command scripts keep 1), whether the
+        # write was printf's or binhex's.
+        if not os.access("/dev/full", os.W_OK):
+            self.skipTest("no /dev/full")
+        full = "No space left on device"
+        cases = [
+            ("exec >/dev/full; BASHOS_SHIM_COMMAND=xxd=xxd; printf 'x\\n'; exit 0",
+             3, f"xxd: write error: {full}\n"),
+            ("exec >&-; BASHOS_SHIM_COMMAND=xxd=xxd; printf 'x\\n'; exit 0",
+             3, "xxd: write error: Bad file descriptor\n"),
+            ("exec >/dev/full; BASHOS_SHIM_COMMAND=xxd=xxd; binhex -d <<<616263; exit 0",
+             3, f"xxd: write error: {full}\n"),
+            ("exec >/dev/full; BASHOS_SHIM_COMMAND=xxd=xxd; "
+             "printf 616263 | binhex -d || exit 3; exit 0",
+             3, f"xxd: write error: {full}\n"),
+            ("exec >/dev/full; BASHOS_SHIM_COMMAND=cat=kat; printf 'x\\n'; exit 0",
+             1, f"kat: write error: {full}\n"),
+        ]
+        for script, status, stderr in cases:
+            with self.subTest(script=script):
+                result = self.shell(script)
+                self.assertEqual((result.returncode, result.stderr), (status, stderr))
+        # Outside a command script binhex reports the write error and fails.
+        result = self.shell("binhex -d <<<61 >/dev/full; echo status=$? >&2")
+        self.assertEqual(result.stderr,
+                         f"regression: line 1: binhex: write error: {full}\nstatus=1\n")
+
+    def test_ordinary_scripts_keep_bash_messages(self):
+        # cat stands in for /usr/bin/cat, so it says "cat:" (G88); the shim
+        # name kat is never used without the unexported variable.
+        expected = "cat: nosuch: No such file or directory\n"
+        self.assertEqual(self.shell('cat nosuch').stderr, expected)
+        # An exported value (from the environment) is ignored.
+        result = subprocess.run(
+            [BINARY, "--noprofile", "--norc", "-c", "cat nosuch", "regression"],
+            cwd=self.root, capture_output=True, text=True, timeout=10,
+            env={**os.environ, "PATH": "", "LC_ALL": "C",
+                 "BASHOS_SHIM_COMMAND": "cat=kat"})
+        self.assertEqual(result.stderr, expected)
+        result = self.shell('export BASHOS_SHIM_COMMAND=cat=kat; cat nosuch')
+        self.assertEqual(result.stderr, expected)
+        # Bash's own builtins keep the script name and line number.
+        result = self.shell('export BASHOS_SHIM_COMMAND=cd=kd; cd nosuch')
+        self.assertEqual(result.stderr,
+                         "regression: line 1: cd: nosuch: No such file or directory\n")
+        # The builtin test keeps bash's rules.
+        result = self.shell('test 99999999999999999999 -gt 1')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("integer expected", result.stderr)
+        self.assertEqual(self.shell('[ --help ]; [ --help ] && test --help').returncode, 0)
+
+    def test_test_follows_coreutils(self):
+        cases = [
+            (["99999999999999999999", "-gt", "1"], 0, ""),
+            (["-99999999999999999999", "-lt", "-9"], 0, ""),
+            (["18446744073709551617", "-ne", "18446744073709551616"], 0, ""),
+            (["+5", "-eq", " 05 "], 0, ""),
+            (["-0", "-eq", "+0"], 0, ""),
+            (["-l", "abc", "-eq", "3"], 0, ""),
+            (["3", "-eq", "-l", "abc"], 0, ""),
+            (["--help"], 0, ""),
+            (["--version"], 0, ""),
+            (["0x10", "-eq", "16"], 2, "test: invalid integer '0x10'\n"),
+            (["-v", "PATH"], 2, "test: '-v': unary operator expected\n"),
+            (["-a", "."], 2, "test: '-a': unary operator expected\n"),
+            (["-t", "x"], 2, "test: invalid integer 'x'\n"),
+            (["a", "b"], 2, "test: missing argument after 'b'\n"),
+            (["a", "b", "c", "d"], 2, "test: extra argument 'b'\n"),
+            (["-l", "a", "-nt", "b"], 2, "test: -nt does not accept -l\n"),
+        ]
+        gnu = "/usr/bin/test" if os.access("/usr/bin/test", os.X_OK) else None
+        for argv, status, stderr in cases:
+            with self.subTest(argv=argv):
+                result = self.shell('BASHOS_SHIM_COMMAND=test=test; test "$@"', *argv)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (status, "", stderr))
+                if gnu:
+                    ref = subprocess.run([gnu, *argv], capture_output=True, text=True,
+                                         env={**os.environ, "LC_ALL": "C"}, timeout=10)
+                    self.assertEqual(ref.returncode, status, ref.stderr)
+                    self.assertEqual(ref.stderr.replace(gnu, "test"), stderr)
+                result = self.shell('BASHOS_SHIM_COMMAND=[=[; [ "$@" ]', *argv)
+                self.assertEqual((result.returncode, result.stderr),
+                                 (status, stderr.replace("test:", "[:")))
+
+    def test_bracket_help_and_version(self):
+        result = self.shell('BASHOS_SHIM_COMMAND=[=[; [ --help')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("Usage: test EXPRESSION\n"))
+        self.assertIn("INTEGER may also be -l STRING", result.stdout)
+        result = self.shell('BASHOS_SHIM_COMMAND=[=[; [ --version')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("[ (bash-os) "))
+        for script in ('[', '[ 1', '[ --help x'):
+            with self.subTest(script=script):
+                result = self.shell('BASHOS_SHIM_COMMAND=[=[; ' + script)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (2, "", "[: missing ']'\n"))
 
 
 if __name__ == "__main__":

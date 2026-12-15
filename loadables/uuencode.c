@@ -64,7 +64,21 @@ static int enc_classic(FILE *in) {
 
 int uuencode_builtin(WORD_LIST *list) {
     int base64_mode = 0; const char *src = NULL, *name = NULL; FILE *f = stdin; struct stat st; int mode = 0644;
-    if (list && !strcmp(list->word->word, "-m")) { base64_mode = 1; list = list->next; }
+    /* --help and --version, as sharutils takes them (G157): never encode
+       stdin under the name "--help". */
+    if (list && (!strcmp(list->word->word, "--help") || !strcmp(list->word->word, "-h"))) {
+        fputs("Usage:  uuencode [ -<flag> | --<name> ]... [<in-file>] <output-name>\n"
+              "Encode a file into email friendly text.\n\n"
+              "  -m, --base64               convert using base64\n"
+              "  -h, --help                 display usage information and exit\n"
+              "  -v, --version              output version information and exit\n\n"
+              "With no <in-file>, or when it is -, read standard input.\n", stdout);
+        return EXECUTION_SUCCESS;
+    }
+    if (list && (!strcmp(list->word->word, "--version") || !strcmp(list->word->word, "-v"))) {
+        puts("uuencode (bash-os) 4.15.2"); return EXECUTION_SUCCESS;
+    }
+    if (list && (!strcmp(list->word->word, "-m") || !strcmp(list->word->word, "--base64"))) { base64_mode = 1; list = list->next; }
     if (!list) { builtin_error("usage: uuencode [-m] [file] decode_path"); return EX_USAGE; }
     if (list->next) { src = list->word->word; name = list->next->word->word; }
     else { name = list->word->word; }

@@ -249,6 +249,85 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "retry-without-follow-warns",
+      "kind": "parity",
+      "purpose": "--retry without -f prints the file's tail, warns that --retry is ignored, and exits instead of following (G165).",
+      "script": "printf 'a\\nb\\n' > f\ntail --retry -n1 f",
+      "requires": [
+        "tail"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "sleep-interval-accepted",
+      "kind": "parity",
+      "purpose": "-s N, -sN and --sleep-interval=N are accepted without following (G165).",
+      "script": "printf 'a\\nb\\n' > f\ntail -s 0.1 -n1 f\ntail -s0.5 -n1 f\ntail --sleep-interval=0.1 -n1 f",
+      "requires": [
+        "tail"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "sleep-interval-invalid",
+      "kind": "parity",
+      "purpose": "A sleep interval that is not a number is an error (G165).",
+      "script": "printf 'a\\n' > f\nr=0; tail -s x f || r=$?\necho \"rc=$r\"",
+      "requires": [
+        "tail"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "pid-ends-follow",
+      "kind": "parity",
+      "purpose": "tail -f --pid=PID ends once PID has exited (G165).",
+      "script": "printf 'a\\n' > f\nsleep 1 &\np=$!\ntail -f --pid=\"$p\" -n1 f\nwait",
+      "requires": [
+        "tail",
+        "sleep"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "follow-missing-no-files-remaining",
+      "kind": "parity",
+      "purpose": "tail -f with no file it can follow says 'no files remaining' and exits 1 (G170).",
+      "script": "r=0; tail -f nosuch || r=$?\necho \"rc=$r\"",
+      "requires": [
+        "tail"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "directory-is-an-error",
+      "kind": "parity",
+      "purpose": "A directory operand is read and reported as EISDIR; the other files still print, status 1 (G170).",
+      "script": "mkdir dd\nprintf 'x\\n' > f\nr=0; tail dd f || r=$?\necho \"rc=$r\"\nr=0; tail -f dd || r=$?\necho \"rc=$r\"",
+      "requires": [
+        "tail",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "follow-name-without-retry",
+      "kind": "parity",
+      "purpose": "--follow=name without --retry does not wait for a name it cannot open: no files remaining, status 1 (G177).",
+      "script": "r=0; tail --follow=name nosuch || r=$?\necho \"rc=$r\"",
+      "requires": [
+        "tail"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
     }
   ]
 }

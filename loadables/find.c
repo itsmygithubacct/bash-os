@@ -3,16 +3,22 @@
  * Phase A of bash-os shell-ergonomics. Recursive walker + predicate
  * expression tree + cycle detection (via dev/inode tuple set).
  *
- * Supported predicates: -name, -iname, -path, -type, -size, -mtime,
- * -mmin, -amin, -cmin, -atime, -ctime, -perm, -user, -group,
- * -uid, -gid, -nouser, -nogroup, -regex, -iregex, -maxdepth,
- * -mindepth, -xdev/-mount, -prune, -empty, -newer.
+ * Supported predicates: -name, -iname, -path/-wholename, -ipath/-iwholename,
+ * -type, -size, -mtime, -mmin, -amin, -cmin, -atime, -ctime, -daystart,
+ * -perm, -user, -group, -uid, -gid, -nouser, -nogroup, -regex, -iregex,
+ * -regextype, -maxdepth, -mindepth, -depth, -xdev/-mount, -prune, -empty,
+ * -newer, -anewer, -cnewer, -newerXY (X: a/m/c, Y: a/m/c/t), -samefile,
+ * -inum, -links, -executable, -readable, -writable, -true, -false,
+ * -xtype, -fstype, -used, -noleaf, -ignore_readdir_race,
+ * -noignore_readdir_race.
  * Operators: `-a` (implicit AND between predicates), `-o`, `!`,
  *           `(` `)`.
- * Actions: -print (default), -print0, -printf FORMAT, -delete,
- *          -exec ... \;, -exec ... {} +, -execdir.
+ * Actions: -print (default), -print0, -printf FORMAT, -fprint FILE,
+ *          -fprint0 FILE, -fprintf FILE FORMAT, -ls, -fls FILE, -delete,
+ *          -exec ... \;, -exec ... {} +, -execdir, -ok, -okdir.
+ * Also -version/--version and -help/--help.
  *
- * Out of scope: -links, -inum, -anewer.
+ * Out of scope: birth times (-newer with X or Y of B).
  *
  * No static globals — per-call options live on the stack. Walker uses
  * a small (dev,ino) set to avoid symlink-loop infinite recursion.
@@ -33,7 +39,11 @@
 #include <errno.h>
 #include <dirent.h>
 #include <fnmatch.h>
-#include <regex.h>
+#ifdef __GLIBC__
+# include <regex.h>
+#else
+# include "sed-regex.h"
+#endif
 #include <pwd.h>
 #include <grp.h>
 #include <sys/stat.h>
@@ -43,21 +53,34 @@
 #include <time.h>
 #include <ctype.h>
 #include <limits.h>
+#include <sys/sysmacros.h>
+#include <fcntl.h>
 
 #include "loadables.h"
+#include "date-parse.h"
+#include "gnu-quote.h"
+
+/* Set when the expression parser has already reported its error, so the
+   generic "parse error" line is not added (GNU prints one diagnostic and
+   exits 1). */
+static int bf_reported;
+#define builtin_error(...) (bf_reported = 1, builtin_error (__VA_ARGS__))
 #include "command-run.h"
 
 /* Predicate kinds. */
 typedef enum {
-    BF_AND, BF_OR, BF_NOT,
-    BF_NAME, BF_INAME, BF_PATH,
+    BF_AND, BF_OR, BF_NOT, BF_COMMA,
+    BF_NAME, BF_INAME, BF_LNAME, BF_ILNAME, BF_PATH,
     BF_TYPE, BF_SIZE, BF_MTIME, BF_MAXDEPTH, BF_MINDEPTH, BF_XDEV,
-    BF_PRUNE, BF_EMPTY, BF_NEWER,
+    BF_PRUNE, BF_QUIT, BF_EMPTY, BF_NEWER,
     BF_PRINT, BF_PRINT0, BF_PRINTF, BF_EXEC, BF_EXECDIR, BF_DELETE,
     BF_MMIN, BF_AMIN, BF_CMIN, BF_ATIME, BF_CTIME,
     BF_REGEX, BF_IREGEX,
     BF_PERM, BF_USER, BF_GROUP, BF_UID, BF_GID, BF_NOUSER, BF_NOGROUP,
-    BF_TRUE, BF_FALSE
+    BF_SAMEFILE, BF_INUM, BF_LINKS,
+    BF_TRUE, BF_FALSE,
+    BF_IPATH, BF_ACCESS,
+    BF_XTYPE, BF_LS, BF_FSTYPE, BF_USED
 } bf_kind;
 
 typedef struct bf_expr {
@@ -66,6 +89,8 @@ typedef struct bf_expr {
     char          *sval;       /* glob pattern, type char, etc. */
     long long      nval;       /* size/mtime/depth */
     int            ncmp;       /* -1: <N, 0: =N, +1: >N (for size/mtime) */
+    long long      unit;       /* -size: bytes per unit (rounded up) */
+    double         dval;       /* -used: days */
     time_t         tval;       /* -newer reference mtime (seconds) */
     long           tnsec;      /* -newer reference mtime (nanoseconds) */
     /* For BF_EXEC / BF_EXECDIR: argv template terminated by NULL.
@@ -73,7 +98,8 @@ typedef struct bf_expr {
     char         **exec_argv;
     int            exec_argc;
     int            exec_batch;
-    /* For BF_EXEC `+` form: per-node pending batch. */
+    int            exec_ok;    /* -ok / -okdir: ask first */
+    /* For BF_EXEC and BF_EXECDIR `+` forms: per-node pending batch. */
     char         **pending_paths;
     size_t         pending_count;
     size_t         pending_cap;
@@ -81,6 +107,8 @@ typedef struct bf_expr {
     /* For BF_REGEX / BF_IREGEX: compiled regex. */
     regex_t        re;
     int            re_ok;
+    /* -fprint/-fprint0/-fprintf: the output file (NULL = stdout). */
+    FILE          *out;
 } bf_expr;
 
 /* Symlink-traversal mode. POSIX find takes the first non-option arg as
@@ -101,6 +129,7 @@ typedef struct {
     bf_expr *root;
     int      maxdepth;         /* -1 = unbounded */
     int      mindepth;         /* 0 = no min */
+    int      quit;             /* stop the expression and all remaining traversal */
     int      pruned;           /* set by -prune for current dir */
     int      had_action;       /* if no -print/-print0 specified, default to -print */
     int      print0;           /* default action: 0 = newline, 1 = NUL */
@@ -108,9 +137,26 @@ typedef struct {
     int      xdev;             /* -xdev/-mount: do not descend across devices */
     int      root_dev_valid;   /* root_dev is set once per starting path */
     dev_t    root_dev;
-    int      postorder;        /* set by -delete: evaluate after children */
+    int      postorder;        /* set by -depth or -delete */
+    int      explicit_depth, saw_prune, saw_delete;   /* -prune with -delete check */
     int      exit_status;      /* 1 if any search operation failed */
     const char *start_path;    /* current command-line starting point (depth 0); for -printf %P */
+    reg_syntax_t regex_syntax; /* zero selects Emacs syntax */
+    const char *files0_from;
+    int      has_ok;
+    int      dir_fd;           /* borrowed from readdir, or owned for a starting point */
+    int      dir_batch_pending;
+    int      daystart;         /* -daystart: ages count from the end of today */
+    int      ignore_race;      /* -ignore_readdir_race */
+    int      early_exit;       /* -version / -help already answered */
+    time_t   now;              /* start of the search (-ls dates) */
+    int      ls_w[6];          /* -ls column widths: inode, blocks, links,
+                                  user, group, size; they only grow */
+    int      fs_valid;         /* -fstype cache */
+    dev_t    fs_dev;
+    char     fs_type[64];
+    size_t   ok_len, ok_pos;   /* -ok answers: standard input read ahead */
+    char     ok_buf[4096];
 } bf_ctx;
 
 typedef struct {
@@ -118,6 +164,7 @@ typedef struct {
     const char    *base;        /* basename within path */
     const char    *root;        /* command-line starting point (for -printf %P) */
     int            depth;
+    int            followed;    /* st came from stat(), not lstat() */
     struct stat    st;
 } bf_pinfo;
 
@@ -156,7 +203,105 @@ bf_free (bf_expr *e)
         free (e->pending_paths);
     }
     if (e->re_ok) regfree (&e->re);
+    if (e->out) fclose (e->out);
     free (e);
+}
+
+/* The date operand of -newerXt. GNU accepts any date(1) -d string; this
+   takes the common absolute forms: @EPOCH, YYYY-MM-DD[ T]HH:MM[:SS] with an
+   optional Z or numeric zone, YYYY-MM-DD, YYYY/MM/DD, and HH:MM[:SS]
+   (today). Local time unless a zone is given. */
+static int
+bf_parse_when (const char *s, time_t *out)
+{
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '@') {
+        char *end;
+        errno = 0;
+        long long v = strtoll (s + 1, &end, 10);
+        if (errno || end == s + 1 || *end) return -1;
+        *out = (time_t) v;
+        return 0;
+    }
+    static const char *const fmts[] = {
+        "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M",
+        "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M", "%Y-%m-%d", "%Y/%m/%d", "%Y%m%d",
+        "%H:%M:%S", "%H:%M", NULL
+    };
+    for (int i = 0; fmts[i]; i++) {
+        struct tm tm;
+        memset (&tm, 0, sizeof tm);
+        int time_only = fmts[i][1] == 'H';
+        if (time_only) {
+            time_t now = time (NULL);
+            localtime_r (&now, &tm);
+        }
+        char *e = strptime (s, fmts[i], &tm);
+        if (!e) continue;
+        while (*e == ' ') e++;
+        long off = 0;
+        int zoned = 0;
+        if (*e == 'Z' && !e[1]) zoned = 1;
+        else if ((*e == '+' || *e == '-') && isdigit ((unsigned char) e[1])) {
+            int sign = *e == '-' ? -1 : 1, hh = 0, mm = 0, n = 0;
+            const char *z = e + 1;
+            while (isdigit ((unsigned char) z[n]) && n < 4) n++;
+            if (n == 4 && !z[4]) { hh = (z[0]-'0')*10 + (z[1]-'0'); mm = (z[2]-'0')*10 + (z[3]-'0'); }
+            else if (n == 2 && z[2] == ':' && isdigit ((unsigned char) z[3]) && isdigit ((unsigned char) z[4]) && !z[5])
+                { hh = (z[0]-'0')*10 + (z[1]-'0'); mm = (z[3]-'0')*10 + (z[4]-'0'); }
+            else if ((n == 1 || n == 2) && !z[n]) { hh = atoi (z); }
+            else continue;
+            off = sign * (hh * 3600L + mm * 60L);
+            zoned = 1;
+        }
+        else if (*e) continue;
+        tm.tm_isdst = -1;
+        time_t t = zoned ? timegm (&tm) - off : mktime (&tm);
+        if (t == (time_t) -1 && !zoned) continue;
+        *out = t;
+        return 0;
+    }
+    return -1;
+}
+
+/* A count operand (-links, -inum, -uid, -gid) after its optional sign:
+   decimal digits only, and within range. */
+static int
+bf_valid_count (const char *digits)
+{
+    char *end;
+    if (*digits < '0' || *digits > '9') return 0;
+    errno = 0;
+    (void) strtoull (digits, &end, 10);
+    return !*end && !errno;
+}
+
+/* An age operand (-mtime, -mmin and the rest) after its comparison sign:
+   GNU reads it with strtod, so a fraction, an exponent or a further sign
+   (`-mtime +-1') is a number, while an empty, trailing-junk or
+   non-finite operand is an error. The whole part is stored in *out and
+   the exact value in *exact. */
+static int
+bf_valid_age (const char *digits, long long *out, double *exact)
+{
+    char *end;
+    errno = 0;
+    double v = strtod (digits, &end);
+    if (end == digits || *end || errno || v != v
+        || v >= 9.2e18 || v <= -9.2e18)
+        return 0;
+    *out = (long long) v;
+    *exact = v;
+    return 1;
+}
+
+/* GNU's wording for a bad count operand. */
+static void
+bf_non_numeric (const char *pred, const char *arg)
+{
+    char *q = bos_quote (arg);
+    builtin_error ("non-numeric argument to %s: %s", pred, q ? q : arg);
+    free (q);
 }
 
 /* Parse N / +N / -N for size and mtime style predicates.
@@ -243,35 +388,199 @@ bf_parse_perm_mode (const char *s, mode_t *out)
     return 0;
 }
 
-static bf_expr *bf_parse_or (bf_parse *p, bf_ctx *ctx);
+static bf_expr *bf_parse_list (bf_parse *p, bf_ctx *ctx);
 
+/* GNU -printf: the directive letters, and the strftime-style letters
+   that may follow %A, %C and %T (plus GNU's @, +, S, T and X with
+   fractional seconds). */
+#define BF_PRINTF_DIRECTIVES "%aAbcCdDfFgGhHiklmMnpPsStTuUyY"
+#define BF_PRINTF_TIMECHARS "@+aAbBcCdDeFgGhHIjklmMnprRsStTuUVwWxXyYzZ"
+
+/* Check FMT as GNU find does when it parses -printf: a lone trailing '%'
+   is an error (returns -1); an unknown directive or escape is only
+   warned about, and printed literally later. */
 static int
 bf_printf_validate (const char *fmt, const char **bad)
 {
     for (const char *s = fmt; *s; s++)
     {
-        if (*s == '%')
+        if (*s == '\\')
         {
+            if (!s[1]) break;
             s++;
-            if (!*s || !strchr ("%pPfhys", *s))
-            {
-                if (bad) *bad = s;
-                return -1;
-            }
+            if (!strchr ("abcfnrtv\\", *s) && !(*s >= '0' && *s <= '7'))
+                builtin_warning ("unrecognized escape `\\%c'", *s);
+            continue;
+        }
+        if (*s != '%') continue;
+        const char *d = s + 1;
+        while (*d && strchr ("-+ #0", *d)) d++;
+        while (isdigit ((unsigned char) *d)) d++;
+        if (*d == '.') { d++; while (isdigit ((unsigned char) *d)) d++; }
+        if (!*d)
+        {
+            if (bad) *bad = s;
+            return -1;
+        }
+        if (!strchr (BF_PRINTF_DIRECTIVES, *d))
+            builtin_warning ("unrecognized format directive `%%%c'", *d);
+        else if (*d == 'A' || *d == 'C' || *d == 'T')
+        {
+            if (!d[1])
+                builtin_warning ("format directive `%%%c' should be followed by another character", *d);
+            else if (!strchr (BF_PRINTF_TIMECHARS, d[1]))
+                builtin_warning ("unrecognized format directive `%%%c%c'", *d, d[1]);
+            if (d[1]) d++;
+        }
+        s = d;
+    }
+    return 0;
+}
+
+/* File-type letters for -type and -xtype, as bits of a mask. */
+#define BF_TYPE_LETTERS "bcdpfls"
+
+static int
+bf_type_bit (char c)
+{
+    const char *at = c ? strchr (BF_TYPE_LETTERS, c) : NULL;
+    return at ? 1 << (int) (at - BF_TYPE_LETTERS) : 0;
+}
+
+/* The TYPE operand of -type/-xtype: one letter or a comma-separated list
+   ("f,d"). GNU's diagnostics; returns 0 and the mask, or -1. */
+static int
+bf_parse_types (const char *opt, const char *arg, long long *mask)
+{
+    *mask = 0;
+    if (!*arg)
+    {
+        builtin_error ("Arguments to %s should contain at least one letter", opt);
+        return -1;
+    }
+    for (const char *s = arg; *s; s += 2)
+    {
+        int bit = bf_type_bit (*s);
+        if (!bit)
+        {
+            if (*s == 'D')
+                builtin_error ("%s D is not supported because Solaris doors are not supported on the platform find was compiled on.", opt);
+            else
+                builtin_error ("Unknown argument to %s: %c", opt, *s);
+            return -1;
+        }
+        if (*mask & bit)
+        {
+            builtin_error ("Duplicate file type '%c' in the argument list to %s.", *s, opt);
+            return -1;
+        }
+        *mask |= bit;
+        if (!s[1]) break;
+        if (s[1] != ',')
+        {
+            builtin_error ("Must separate multiple arguments to %s using: ','", opt);
+            return -1;
+        }
+        if (!s[2])
+        {
+            builtin_error ("Last file type in list argument to %s is missing, i.e., list is ending on: ','", opt);
+            return -1;
         }
     }
     return 0;
 }
 
+/* The operand of -size: [+-]N[bcwkMG], N decimal; no suffix means b
+   (512-byte blocks). A file's size is rounded up to whole units before
+   the comparison, so -size -1k matches only empty files. */
+static int
+bf_parse_size (const char *arg, bf_expr *e)
+{
+    size_t l = strlen (arg);
+    if (!l)
+    {
+        builtin_error ("invalid null argument to -size");
+        return -1;
+    }
+    char suf = arg[l - 1];
+    e->unit = 512;
+    if (!isdigit ((unsigned char) suf))
+    {
+        switch (suf)
+        {
+            case 'b': e->unit = 512; break;
+            case 'c': e->unit = 1; break;
+            case 'w': e->unit = 2; break;
+            case 'k': e->unit = 1024; break;
+            case 'M': e->unit = 1024LL * 1024; break;
+            case 'G': e->unit = 1024LL * 1024 * 1024; break;
+            default:
+                builtin_error ("invalid -size type `%c'", suf);
+                return -1;
+        }
+        l--;
+    }
+    const char *s = arg;
+    e->ncmp = 0;
+    if (*s == '+') { e->ncmp = 1; s++; }
+    else if (*s == '-') { e->ncmp = -1; s++; }
+    while (s < arg + l && isspace ((unsigned char) *s)) s++;
+    const char *digits = s;
+    unsigned long long v = 0;
+    int bad = s == arg + l;
+    for (; !bad && s < arg + l; s++)
+    {
+        if (!isdigit ((unsigned char) *s)) { bad = 1; break; }
+        unsigned d = (unsigned) (*s - '0');
+        if (v > (ULLONG_MAX - d) / 10) { bad = 1; break; }
+        v = v * 10 + d;
+    }
+    if (bad || s == digits || v > (unsigned long long) LLONG_MAX)
+    {
+        builtin_error ("Invalid argument `%s' to -size", arg);
+        return -1;
+    }
+    e->nval = (long long) v;
+    return 0;
+}
+
+static void
+bf_print_version (void)
+{
+    printf ("find (bash-os) 4.10.0-compatible\n"
+            "Shell builtin; option-compatible with GNU findutils 4.10 find.\n"
+            "License MIT (bash-os); not GNU findutils code.\n");
+    fflush (stdout);
+}
+
+/* This global option contributes no operand to the expression. Consume it
+   only between tokens, never inside a predicate argument or -exec command. */
+static int
+bf_files_options (bf_parse *p, bf_ctx *ctx)
+{
+    while (bf_peek (p) && !strcmp (bf_peek (p), "-files0-from")) {
+        bf_advance (p);
+        ctx->files0_from = bf_peek (p);
+        if (!ctx->files0_from) {
+            builtin_error ("missing argument to `-files0-from'");
+            return 0;
+        }
+        bf_advance (p);
+    }
+    return 1;
+}
+
 static bf_expr *
 bf_parse_primary (bf_parse *p, bf_ctx *ctx)
 {
+    if (!bf_files_options (p, ctx)) return NULL;
     const char *t = bf_peek (p);
     if (!t) return NULL;
 
     if (!strcmp (t, "(")) {
         bf_advance (p);
-        bf_expr *inner = bf_parse_or (p, ctx);
+        bf_expr *inner = bf_parse_list (p, ctx);
+        if (!inner && ctx->early_exit) return NULL;
         if (!inner || !bf_peek (p) || strcmp (bf_peek (p), ")") != 0)
             { bf_free (inner); builtin_error ("expected )"); return NULL; }
         bf_advance (p);
@@ -292,17 +601,61 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
     int is_action = 0;
 
     if      (!strcmp (t, "-name"))     { k = BF_NAME;     needs_arg = 1; }
+    else if (!strcmp (t, "-lname"))    { k = BF_LNAME;    needs_arg = 1; }
+    else if (!strcmp (t, "-ilname"))   { k = BF_ILNAME;   needs_arg = 1; }
     else if (!strcmp (t, "-iname"))    { k = BF_INAME;    needs_arg = 1; }
-    else if (!strcmp (t, "-path"))     { k = BF_PATH;     needs_arg = 1; }
+    else if (!strcmp (t, "-path") || !strcmp (t, "-wholename"))
+                                       { k = BF_PATH;     needs_arg = 1; }
+    else if (!strcmp (t, "-ipath") || !strcmp (t, "-iwholename"))
+                                       { k = BF_IPATH;    needs_arg = 1; }
+    else if (!strcmp (t, "-executable")) { k = BF_ACCESS; }
+    else if (!strcmp (t, "-readable")) { k = BF_ACCESS; }
+    else if (!strcmp (t, "-writable")) { k = BF_ACCESS; }
+    else if (!strcmp (t, "-true"))     { k = BF_TRUE; }
+    else if (!strcmp (t, "-false"))    { k = BF_FALSE; }
+    else if (!strcmp (t, "-daystart")) { k = BF_TRUE;     ctx->daystart = 1; }
+    else if (!strcmp (t, "-regextype")) { k = BF_TRUE;    needs_arg = 1; }
     else if (!strcmp (t, "-type"))     { k = BF_TYPE;     needs_arg = 1; }
+    else if (!strcmp (t, "-xtype"))    { k = BF_XTYPE;    needs_arg = 1; }
+    else if (!strcmp (t, "-fstype"))   { k = BF_FSTYPE;   needs_arg = 1; }
+    else if (!strcmp (t, "-used"))     { k = BF_USED;     needs_arg = 1; }
+    else if (!strcmp (t, "-noleaf"))   { k = BF_TRUE; }
+    else if (!strcmp (t, "-ignore_readdir_race"))   { k = BF_TRUE; ctx->ignore_race = 1; }
+    else if (!strcmp (t, "-noignore_readdir_race")) { k = BF_TRUE; ctx->ignore_race = 0; }
+    else if (!strcmp (t, "-ls"))       { k = BF_LS;       is_action = 1; ctx->had_action = 1; }
+    else if (!strcmp (t, "-version") || !strcmp (t, "--version"))
+    {
+        /* GNU answers these where they stand and exits 0. */
+        bf_print_version ();
+        ctx->early_exit = 1;
+        bf_reported = 1;
+        return NULL;
+    }
+    else if (!strcmp (t, "-help") || !strcmp (t, "--help"))
+    {
+        builtin_help ();
+        ctx->early_exit = 1;
+        bf_reported = 1;
+        return NULL;
+    }
     else if (!strcmp (t, "-size"))     { k = BF_SIZE;     needs_arg = 1; }
     else if (!strcmp (t, "-mtime"))    { k = BF_MTIME;    needs_arg = 1; }
     else if (!strcmp (t, "-maxdepth")) { k = BF_MAXDEPTH; needs_arg = 1; is_action = 1; }
     else if (!strcmp (t, "-mindepth")) { k = BF_MINDEPTH; needs_arg = 1; is_action = 1; }
+    else if (!strcmp (t, "-depth") || !strcmp (t, "-d"))
+                                       { k = BF_TRUE;    ctx->postorder = 1; ctx->explicit_depth = 1; }
+    else if (!strcmp (t, "-follow"))   { k = BF_TRUE;    ctx->follow = BF_FOLLOW_ALL; }
+    else if (!strcmp (t, "-warn") || !strcmp (t, "-nowarn")) { k = BF_TRUE; }
     else if (!strcmp (t, "-xdev") || !strcmp (t, "-mount")) { k = BF_XDEV; ctx->xdev = 1; }
-    else if (!strcmp (t, "-prune"))    { k = BF_PRUNE; }
+    else if (!strcmp (t, "-quit"))     { k = BF_QUIT; }
+    else if (!strcmp (t, "-prune"))    { k = BF_PRUNE; ctx->saw_prune = 1; }
     else if (!strcmp (t, "-empty"))    { k = BF_EMPTY; }
-    else if (!strcmp (t, "-newer"))    { k = BF_NEWER;    needs_arg = 1; }
+    else if (!strcmp (t, "-newer") || !strcmp (t, "-anewer") || !strcmp (t, "-cnewer") ||
+             (!strncmp (t, "-newer", 6) && strlen (t) == 8))
+                                       { k = BF_NEWER;    needs_arg = 1; }
+    else if (!strcmp (t, "-samefile")) { k = BF_SAMEFILE; needs_arg = 1; }
+    else if (!strcmp (t, "-inum"))     { k = BF_INUM;     needs_arg = 1; }
+    else if (!strcmp (t, "-links"))    { k = BF_LINKS;    needs_arg = 1; }
     else if (!strcmp (t, "-mmin"))     { k = BF_MMIN;     needs_arg = 1; }
     else if (!strcmp (t, "-amin"))     { k = BF_AMIN;     needs_arg = 1; }
     else if (!strcmp (t, "-cmin"))     { k = BF_CMIN;     needs_arg = 1; }
@@ -317,24 +670,63 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
     else if (!strcmp (t, "-gid"))      { k = BF_GID;      needs_arg = 1; }
     else if (!strcmp (t, "-nouser"))   { k = BF_NOUSER; }
     else if (!strcmp (t, "-nogroup"))  { k = BF_NOGROUP; }
-    else if (!strcmp (t, "-delete"))   { k = BF_DELETE;   is_action = 1; ctx->had_action = 1; ctx->postorder = 1; }
+    else if (!strcmp (t, "-delete"))   { k = BF_DELETE;   is_action = 1; ctx->had_action = 1; ctx->postorder = 1; ctx->saw_delete = 1; }
     else if (!strcmp (t, "-print"))    { k = BF_PRINT;    is_action = 1; ctx->had_action = 1; }
     else if (!strcmp (t, "-print0"))   { k = BF_PRINT0;   is_action = 1; ctx->had_action = 1; ctx->print0 = 1; }
     else if (!strcmp (t, "-printf"))   { k = BF_PRINTF;   needs_arg = 1; is_action = 1; ctx->had_action = 1; }
-    else if (!strcmp (t, "-exec") || !strcmp (t, "-execdir"))
+    else if (!strcmp (t, "-fprint") || !strcmp (t, "-fprint0") || !strcmp (t, "-fprintf")
+             || !strcmp (t, "-fls"))
     {
-        /* Consume tokens until `\;` (per-file) or `+` (batched). */
-        int is_execdir = !strcmp (t, "-execdir");
+        /* -fprint FILE, -fprint0 FILE, -fprintf FILE FORMAT, -fls FILE:
+           like -print, -print0, -printf and -ls, into FILE (created, or
+           truncated, even when nothing matches). */
+        int fmt_arg = !strcmp (t, "-fprintf");
+        bf_advance (p);
+        const char *file = bf_peek (p);
+        const char *fmt = file ? (bf_advance (p), bf_peek (p)) : NULL;
+        if (!file || (fmt_arg && !fmt))
+            { builtin_error ("missing argument to `%s'", t); return NULL; }
+        if (fmt_arg) {
+            const char *bad = NULL;
+            if (bf_printf_validate (fmt, &bad) != 0)
+                { builtin_error ("error: %% at end of format string"); return NULL; }
+            bf_advance (p);
+        }
+        bf_expr *e = bf_alloc (fmt_arg ? BF_PRINTF : !strcmp (t, "-fprint0") ? BF_PRINT0
+                               : !strcmp (t, "-fls") ? BF_LS : BF_PRINT);
+        if (!e) return NULL;
+        if (fmt_arg && !(e->sval = strdup (fmt))) { bf_free (e); return NULL; }
+        e->out = fopen (file, "w");
+        if (!e->out) {
+            int err = errno;
+            char *q = bos_quote (file);
+            builtin_error ("%s: %s", q ? q : file, strerror (err));
+            free (q);
+            bf_free (e);
+            return NULL;
+        }
+        ctx->had_action = 1;
+        return e;
+    }
+    else if (!strcmp (t, "-exec") || !strcmp (t, "-execdir")
+             || !strcmp (t, "-ok") || !strcmp (t, "-okdir"))
+    {
+        /* Consume tokens until `\;` (per-file) or `+` (batched). -ok and
+           -okdir end only at `;` (GNU: no `+` form). */
+        int is_execdir = !strcmp (t, "-execdir") || !strcmp (t, "-okdir");
+        int is_ok = t[1] == 'o';
         bf_advance (p);
         bf_expr *e = bf_alloc (is_execdir ? BF_EXECDIR : BF_EXEC);
         if (!e) return NULL;
         e->exec_argv = NULL;
         e->exec_argc = 0;
+        e->exec_ok = is_ok;
+        if (is_ok) ctx->has_ok = 1;
         int cap = 0;
         const char *tok;
         while ((tok = bf_peek (p)) != NULL) {
             if (!strcmp (tok, ";")) { e->exec_batch = 0; bf_advance (p); break; }
-            if (!strcmp (tok, "+"))  { e->exec_batch = 1; bf_advance (p); break; }
+            if (!is_ok && !strcmp (tok, "+"))  { e->exec_batch = 1; bf_advance (p); break; }
             if (e->exec_argc >= cap) {
                 cap = cap ? cap * 2 : 8;
                 char **n = realloc (e->exec_argv, (size_t) cap * sizeof *n);
@@ -348,7 +740,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         }
         if (e->exec_argc == 0 || (tok == NULL)) {
             bf_free (e);
-            builtin_error ("-exec: missing terminator (`;` or `+`)");
+            builtin_error ("missing argument to `%s'", t);
             return NULL;
         }
         /* For `+` form, POSIX requires `{}` immediately before `+`. */
@@ -362,53 +754,128 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         ctx->had_action = 1;
         return e;
     }
+    else if (t[0] != '-')
+    {
+        /* GNU's wording for a starting point after the expression, with a
+           hint when it follows an unquoted pattern the shell expanded. */
+        builtin_error ("paths must precede expression: `%s'", t);
+        if (p->pos >= 2) {
+            const char *pred = p->argv[p->pos - 2], *pat = p->argv[p->pos - 1];
+            static const char *const names[] = { "-name", "-iname", "-path", "-ipath",
+                "-wholename", "-iwholename", "-lname", "-ilname", NULL };
+            for (int i = 0; names[i]; i++)
+                if (!strcmp (pred, names[i]) && !strpbrk (pat, "*?[")) {
+                    builtin_error ("possible unquoted pattern after predicate `%s'?", pred);
+                    break;
+                }
+        }
+        return NULL;
+    }
     else
     {
-        builtin_error ("unknown predicate: %s", t);
+        builtin_error ("unknown predicate `%s'", t);
         return NULL;
     }
     bf_advance (p);
 
     bf_expr *e = bf_alloc (k);
     if (!e) return NULL;
+    if (k == BF_ACCESS)
+        e->nval = t[1] == 'e' ? X_OK : t[1] == 'r' ? R_OK : W_OK;
+    if (k == BF_MTIME || k == BF_MMIN || k == BF_AMIN || k == BF_CMIN ||
+        k == BF_ATIME || k == BF_CTIME)
+    {
+        /* Ages count from the start of the search, or under -daystart
+           from the end of today (GNU: "from the beginning of today rather
+           than from 24 hours ago"). */
+        struct timespec start;
+        if (clock_gettime (CLOCK_REALTIME, &start) != 0) {
+            start.tv_sec = time (NULL);
+            start.tv_nsec = 0;
+        }
+        time_t now = start.tv_sec;
+        e->tval = now;
+        e->tnsec = start.tv_nsec;   /* -mtime/-atime/-ctime compare exactly */
+        if (ctx->daystart) {
+            struct tm tm;
+            if (localtime_r (&now, &tm)) {
+                tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+                tm.tm_mday += 1;
+                tm.tm_isdst = -1;
+                time_t end = mktime (&tm);
+                if (end != (time_t) -1) { e->tval = end; e->tnsec = 0; }
+            }
+        }
+    }
 
     if (needs_arg)
     {
         const char *arg = bf_peek (p);
-        if (!arg) { bf_free (e); builtin_error ("predicate %s needs an argument", t); return NULL; }
+        if (!arg) { bf_free (e); builtin_error ("missing argument to `%s'", t); return NULL; }
         bf_advance (p);
-        if (k == BF_SIZE || k == BF_MTIME ||
+        if (k == BF_SIZE)
+        {
+            if (bf_parse_size (arg, e) != 0) { bf_free (e); return NULL; }
+        }
+        else if (k == BF_TYPE || k == BF_XTYPE)
+        {
+            if (bf_parse_types (t, arg, &e->nval) != 0) { bf_free (e); return NULL; }
+        }
+        else if (k == BF_USED)
+        {
+            /* -used [+-]N: N days, a decimal fraction allowed (GNU). */
+            const char *n = arg;
+            e->ncmp = *n == '+' ? 1 : *n == '-' ? -1 : 0;
+            if (e->ncmp) n++;
+            char *end;
+            errno = 0;
+            double v = (*n == '+' || *n == '-') ? 0 : strtod (n, &end);
+            if (*n == '+' || *n == '-' || end == n || *end || errno || v != v)
+                { bf_free (e); builtin_error ("Invalid argument %s to -used", arg); return NULL; }
+            e->dval = v;
+        }
+        else if (k == BF_MTIME || k == BF_INUM || k == BF_LINKS ||
             k == BF_MMIN || k == BF_AMIN || k == BF_CMIN ||
             k == BF_ATIME || k == BF_CTIME)
         {
+            /* GNU: an optional comparison sign, then a number; an empty
+               operand, a bare sign or letters are an error rather than a
+               silent 0 that matches everything or nothing. */
+            const char *digits = arg + (arg[0] == '+' || arg[0] == '-');
+            long long age = 0;
+            double days = 0;
+            int ok;
+            if (k == BF_INUM || k == BF_LINKS)
+                ok = bf_valid_count (digits);
+            else
+                ok = bf_valid_age (digits, &age, &days);
+            if (!ok) {
+                if (k == BF_INUM || k == BF_LINKS)
+                    bf_non_numeric (t, arg);
+                else
+                    builtin_error ("invalid argument `%s' to `%s'", arg, t);
+                bf_free (e);
+                return NULL;
+            }
             e->nval = bf_parse_signed (arg, &e->ncmp);
-            /* For -size, suffix 'k', 'M', 'c': default is 512-byte blocks
-               (POSIX), but we'll accept just bytes (cN), KiB (kN), MiB (MN).
-               Time predicates keep nval in user units here; evaluation
+            if (k != BF_INUM && k != BF_LINKS)
+                e->nval = age;
+            e->dval = days;
+            /* Time predicates keep nval in user units here; evaluation
                applies the minute/day bucket once so +N/-N match find-style
                truncated age semantics. */
-            if (k == BF_SIZE)
-            {
-                size_t l = strlen (arg);
-                char suf = (l > 0) ? arg[l - 1] : 'b';
-                if (suf == 'c' || suf == 'k' || suf == 'M')
-                {
-                    long long mult = (suf == 'c') ? 1 : (suf == 'k') ? 1024 : 1024 * 1024;
-                    e->nval *= mult;
-                }
-                else
-                {
-                    /* default: 512-byte blocks */
-                    e->nval *= 512;
-                }
-            }
         }
         else if (k == BF_REGEX || k == BF_IREGEX)
         {
-            int flags = REG_EXTENDED | REG_NOSUB;
-            if (k == BF_IREGEX) flags |= REG_ICASE;
-            if (regcomp (&e->re, arg, flags) != 0)
-                { bf_free (e); builtin_error ("bad regex: %s", arg); return NULL; }
+            /* No REG_NOSUB: GNU -regex must match the whole path, which
+               the evaluator checks from the match offsets. */
+            reg_syntax_t syntax = ctx->regex_syntax;
+            if (k == BF_IREGEX) syntax |= RE_ICASE;
+            reg_syntax_t saved = re_set_syntax (syntax);
+            const char *error = re_compile_pattern (arg, strlen (arg), &e->re);
+            re_set_syntax (saved);
+            if (error) { regfree (&e->re); bf_free (e); builtin_error ("bad regex: %s", arg); return NULL; }
+            e->re.newline_anchor = 0;
             e->re_ok = 1;
         }
         else if (k == BF_PERM)
@@ -421,44 +888,141 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             mode_t mode = 0;
             if (bf_parse_perm_mode (m, &mode) != 0)
                 { bf_free (e); builtin_error ("-perm: bad mode: %s", arg); return NULL; }
+            if (op == 'n' && !mode)
+                builtin_warning ("mode pattern %s is equivalent to /000 and matches all files", arg);
             e->nval = mode;
             e->ncmp = (op == 'a') ? -1 : (op == 'n') ? 1 : 0;
         }
         else if (k == BF_USER)
         {
             struct passwd *pw = getpwnam (arg);
-            if (!pw) { bf_free (e); builtin_error ("-user: unknown user: %s", arg); return NULL; }
-            e->nval = pw->pw_uid;
+            /* No such name: a decimal number is taken as the UID. */
+            if (!pw && *arg && arg[strspn (arg, "0123456789")] == '\0')
+                e->nval = strtoull (arg, NULL, 10);
+            else if (!pw) {
+                char *q = bos_quote (arg);
+                builtin_error ("invalid user name or UID argument to -user: %s", q ? q : arg);
+                free (q); bf_free (e); return NULL;
+            }
+            else
+                e->nval = pw->pw_uid;
         }
         else if (k == BF_GROUP)
         {
             struct group *gr = getgrnam (arg);
-            if (!gr) { bf_free (e); builtin_error ("-group: unknown group: %s", arg); return NULL; }
-            e->nval = gr->gr_gid;
+            if (!gr && *arg && arg[strspn (arg, "0123456789")] == '\0')
+                e->nval = strtoull (arg, NULL, 10);
+            else if (!gr) {
+                char *q = bos_quote (arg);
+                builtin_error ("invalid group name or GID argument to -group: %s", q ? q : arg);
+                free (q); bf_free (e); return NULL;
+            }
+            else
+                e->nval = gr->gr_gid;
         }
         else if (k == BF_UID || k == BF_GID)
         {
-            e->nval = atoll (arg);
+            if (!bf_valid_count (arg + (arg[0] == '+' || arg[0] == '-')))
+                { bf_non_numeric (t, arg); bf_free (e); return NULL; }
+            /* +N / -N compare like -links: above or below N. */
+            e->nval = bf_parse_signed (arg, &e->ncmp);
+        }
+        else if (!strcmp (t, "-regextype"))
+        {
+            static const char *const bre[] = {
+                "posix-basic", "posix-minimal-basic", "ed", "grep", "sed", NULL
+            };
+            static const char *const ere[] = {
+                "posix-extended", "posix-egrep",
+                "egrep", "posix-awk", "awk", "gnu-awk", NULL
+            };
+            int found = !strcmp (arg, "emacs") || !strcmp (arg, "findutils-default");
+            if (found) {
+                ctx->regex_syntax = RE_SYNTAX_EMACS;
+                if (!strcmp (arg, "findutils-default")) ctx->regex_syntax |= RE_DOT_NEWLINE;
+            }
+            for (int i = 0; bre[i]; i++) if (!strcmp (arg, bre[i])) { ctx->regex_syntax = RE_SYNTAX_POSIX_BASIC; found = 1; }
+            for (int i = 0; ere[i]; i++) if (!strcmp (arg, ere[i])) { ctx->regex_syntax = RE_SYNTAX_POSIX_EXTENDED; found = 1; }
+            if (!found)
+                { bf_free (e); builtin_error ("Unknown regular expression type '%s'; valid types are 'findutils-default', 'ed', 'emacs', 'gnu-awk', 'grep', 'posix-awk', 'awk', 'posix-basic', 'posix-egrep', 'egrep', 'posix-extended', 'posix-minimal-basic', 'sed'.", arg); return NULL; }
         }
         else if (k == BF_MAXDEPTH || k == BF_MINDEPTH)
         {
-            int d = atoi (arg);
+            /* GNU: decimal digits only, no sign or blanks. */
+            const char *q = arg;
+            long long v = 0;
+            while (*q >= '0' && *q <= '9') {
+                if (v <= INT_MAX) v = v * 10 + (*q - '0');
+                q++;
+            }
+            if (q == arg || *q) {
+                bf_free (e);
+                builtin_error ("Expected a positive decimal integer argument to %s, but got '%s'", t, arg);
+                return NULL;
+            }
+            if (v > INT_MAX) {
+                bf_free (e);
+                builtin_error ("%s: %s", arg, strerror (ERANGE));
+                return NULL;
+            }
+            int d = (int) v;
             if (k == BF_MAXDEPTH) ctx->maxdepth = d;
             else                  ctx->mindepth = d;
         }
         else if (k == BF_NEWER)
         {
+            /* -newer = -newermm, -anewer = -neweram, -cnewer = -newercm.
+               ncmp holds X, the candidate's time; Y picks the reference. */
+            char x = 'm', y = 'm';
+            if (!strcmp (t, "-anewer")) x = 'a';
+            else if (!strcmp (t, "-cnewer")) x = 'c';
+            else if (t[6]) { x = t[6]; y = t[7]; }
+            if (x == 'B' || y == 'B')
+                { bf_free (e); builtin_error ("%s: birth times are not supported", t); return NULL; }
+            if (!strchr ("amc", x) || !strchr ("amct", y))
+                { bf_free (e); builtin_error ("invalid predicate `%s'", t); return NULL; }
+            e->ncmp = x;
+            if (y == 't')
+            {
+                e->tnsec = 0;
+                if (bf_parse_when (arg, &e->tval) != 0)
+                {
+                    /* Anything else date -d reads ("Mar 5 2024", "1 hour ago"). */
+                    struct timespec now;
+                    time_t t;
+                    long ns;
+                    clock_gettime (CLOCK_REALTIME, &now);
+                    if (bd_parse_date (arg, &now, &t, &ns, 0) != 0)
+                        { bf_free (e); builtin_error ("I cannot figure out how to interpret `%s' as a date or time", arg); return NULL; }
+                    e->tval = t;
+                    e->tnsec = ns;
+                }
+            }
+            else
+            {
+                struct stat st;
+                int r = ctx->follow == BF_FOLLOW_NONE ? lstat (arg, &st) : stat (arg, &st);
+                if (r != 0)
+                    { bf_free (e); builtin_error ("'%s': %s", arg, strerror (errno)); return NULL; }
+                struct timespec ts = y == 'a' ? st.st_atim : y == 'c' ? st.st_ctim : st.st_mtim;
+                e->tval = ts.tv_sec;
+                e->tnsec = ts.tv_nsec;
+            }
+        }
+        else if (k == BF_SAMEFILE)
+        {
             struct stat st;
-            if (stat (arg, &st) != 0)
-                { bf_free (e); builtin_error ("-newer %s: %s", arg, strerror (errno)); return NULL; }
-            e->tval = st.st_mtim.tv_sec;
-            e->tnsec = st.st_mtim.tv_nsec;
+            int r = ctx->follow == BF_FOLLOW_NONE ? lstat (arg, &st) : stat (arg, &st);
+            if (r != 0)
+                { bf_free (e); builtin_error ("'%s': %s", arg, strerror (errno)); return NULL; }
+            e->nval = (long long) st.st_ino;
+            e->tval = (time_t) st.st_dev;
         }
         else if (k == BF_PRINTF)
         {
             const char *bad = NULL;
             if (bf_printf_validate (arg, &bad) != 0)
-                { bf_free (e); builtin_error ("-printf: unsupported format escape near: %s", bad ? bad : arg); return NULL; }
+                { bf_free (e); builtin_error ("error: %% at end of format string"); return NULL; }
             e->sval = strdup (arg);
         }
         else
@@ -475,10 +1039,12 @@ bf_parse_and (bf_parse *p, bf_ctx *ctx)
 {
     bf_expr *lhs = bf_parse_primary (p, ctx);
     if (!lhs) return NULL;
-    while (bf_peek (p) && strcmp (bf_peek (p), ")") != 0
-                       && strcmp (bf_peek (p), "-o") != 0)
-    {
-        if (!strcmp (bf_peek (p), "-a")) bf_advance (p);
+    for (;;) {
+        if (!bf_files_options (p, ctx)) { bf_free (lhs); return NULL; }
+        const char *op = bf_peek (p);
+        if (!op || !strcmp (op, ")") || !strcmp (op, ",") ||
+            !strcmp (op, "-o") || !strcmp (op, "-or")) break;
+        if (!strcmp (op, "-a") || !strcmp (op, "-and")) bf_advance (p);
         bf_expr *rhs = bf_parse_primary (p, ctx);
         if (!rhs) { bf_free (lhs); return NULL; }
         bf_expr *and_node = bf_alloc (BF_AND);
@@ -494,7 +1060,7 @@ bf_parse_or (bf_parse *p, bf_ctx *ctx)
 {
     bf_expr *lhs = bf_parse_and (p, ctx);
     if (!lhs) return NULL;
-    while (bf_peek (p) && !strcmp (bf_peek (p), "-o"))
+    while (bf_peek (p) && (!strcmp (bf_peek (p), "-o") || !strcmp (bf_peek (p), "-or")))
     {
         bf_advance (p);
         bf_expr *rhs = bf_parse_and (p, ctx);
@@ -507,41 +1073,47 @@ bf_parse_or (bf_parse *p, bf_ctx *ctx)
     return lhs;
 }
 
-/* ---- evaluator ---- */
-
-/* lowercase a string into a buf (for -iname). */
-static void
-bf_strlower (const char *src, char *dst, size_t dstsz)
+static bf_expr *
+bf_parse_list (bf_parse *p, bf_ctx *ctx)
 {
-    size_t i;
-    for (i = 0; i < dstsz - 1 && src[i]; i++)
-        dst[i] = (char) tolower ((unsigned char) src[i]);
-    dst[i] = '\0';
+    bf_expr *lhs = bf_parse_or (p, ctx);
+    while (lhs && bf_peek (p) && !strcmp (bf_peek (p), ",")) {
+        bf_advance (p);
+        bf_expr *rhs = bf_parse_or (p, ctx);
+        if (!rhs) { bf_free (lhs); return NULL; }
+        bf_expr *node = bf_alloc (BF_COMMA);
+        if (!node) { bf_free (lhs); bf_free (rhs); return NULL; }
+        node->a = lhs;
+        node->b = rhs;
+        lhs = node;
+    }
+    return lhs;
 }
 
+/* ---- evaluator ---- */
+
+/* -iname folds case as -ipath does: fnmatch's FNM_CASEFOLD compares
+   characters of the locale (À matches à in a UTF-8 locale), where
+   lowering single bytes would fold ASCII letters only. */
 static int
 bf_match_glob (const char *pat, const char *s, int icase)
 {
-    if (!icase) return fnmatch (pat, s, 0) == 0;
-    /* Heap-alloc sized to inputs so paths >4095 bytes don't truncate. */
-    size_t dlen = strlen (s) + 1, plen = strlen (pat) + 1;
-    char *dst = malloc (dlen);
-    char *dpat = malloc (plen);
-    int rc = 0;
-    if (dst && dpat)
-    {
-        bf_strlower (s, dst, dlen);
-        bf_strlower (pat, dpat, plen);
-        rc = fnmatch (dpat, dst, 0) == 0;
-    }
-    free (dst); free (dpat);
-    return rc;
+    return fnmatch (pat, s, icase ? FNM_CASEFOLD : 0) == 0;
 }
 
 static int bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx);
 
 /* Run a single-shot exec for the `\;` form: substitute every `{}` in the
    template with `path`, fork+execvp+waitpid. Return WEXITSTATUS == 0. */
+/* -ok/-okdir children read /dev/null (findutils manual). */
+static void
+bf_child_null_stdin (void)
+{
+    int fd = open ("/dev/null", O_RDONLY);
+    if (fd < 0) { close (0); return; }
+    if (fd != 0) { dup2 (fd, 0); close (fd); }
+}
+
 static int
 bf_exec_once (bf_expr *e, const char *path)
 {
@@ -603,9 +1175,15 @@ bf_exec_once (bf_expr *e, const char *path)
     if (pid == 0) {
         bos_prepare_child ();
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        bos_run_builtin (argv[0], argv, NULL);
+        if (e->exec_ok) bf_child_null_stdin ();
+        bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
-        _exit (127);
+        {
+            /* As GNU find reports a command it could not run (G219). */
+            int err = errno;
+            fprintf (stderr, "find: '%s': %s\n", argv[0], strerror (err));
+            _exit (err == ENOENT ? 127 : 126);
+        }
     } else if (pid > 0) {
         int status = 0;
         pid_t w;
@@ -685,9 +1263,15 @@ bf_exec_once_in_dir (bf_expr *e, const char *dir, const char *arg_path)
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
         if (chdir (dir) < 0)
             _exit (126);
-        bos_run_builtin (argv[0], argv, NULL);
+        if (e->exec_ok) bf_child_null_stdin ();
+        bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
-        _exit (127);
+        {
+            /* As GNU find reports a command it could not run (G219). */
+            int err = errno;
+            fprintf (stderr, "find: '%s': %s\n", argv[0], strerror (err));
+            _exit (err == ENOENT ? 127 : 126);
+        }
     } else if (pid > 0) {
         int status = 0;
         pid_t w;
@@ -706,7 +1290,7 @@ bf_exec_once_in_dir (bf_expr *e, const char *dir, const char *arg_path)
 /* Flush a `+`-form pending batch: build argv from template (with `{}`
    replaced by ALL pending paths), fork+execvp+waitpid. */
 static int
-bf_exec_flush (bf_expr *e)
+bf_exec_flush (bf_expr *e, int dir_fd)
 {
     if (e->pending_count == 0) return 1;
     /* argv = template[0..argc-2]   (everything except the trailing `{}`)
@@ -714,8 +1298,9 @@ bf_exec_flush (bf_expr *e)
               + NULL */
     int prefix_n = e->exec_argc - 1;   /* drop the `{}` placeholder */
     size_t total = (size_t) prefix_n + e->pending_count + 1;
+    int rc = 0;
     char **argv = malloc (total * sizeof *argv);
-    if (!argv) { builtin_error ("oom"); return 0; }
+    if (!argv) { builtin_error ("oom"); goto reset; }
     int n = 0;
     for (int i = 0; i < prefix_n; i++) argv[n++] = e->exec_argv[i];
     for (size_t i = 0; i < e->pending_count; i++) argv[n++] = e->pending_paths[i];
@@ -735,13 +1320,21 @@ bf_exec_flush (bf_expr *e)
     fflush (stdout);
     fflush (stderr);
     pid_t pid = fork ();
-    int rc = 1;
     if (pid == 0) {
         bos_prepare_child ();
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        bos_run_builtin (argv[0], argv, NULL);
+        if (dir_fd >= 0 && fchdir (dir_fd) < 0) {
+            fprintf (stderr, "find: fchdir: %s\n", strerror (errno));
+            _exit (126);
+        }
+        bos_run_program (argv[0], argv, NULL);
         execvp (argv[0], argv);
-        _exit (127);
+        {
+            /* As GNU find reports a command it could not run (G219). */
+            int err = errno;
+            fprintf (stderr, "find: '%s': %s\n", argv[0], strerror (err));
+            _exit (err == ENOENT ? 127 : 126);
+        }
     } else if (pid > 0) {
         int status = 0;
         pid_t w;
@@ -754,27 +1347,38 @@ bf_exec_flush (bf_expr *e)
     sigprocmask (SIG_SETMASK, &prev_mask, NULL);
     sigaction (SIGCHLD, &chld_save, NULL);
     free (argv);
-    /* Reset batch. */
+reset:
     for (size_t i = 0; i < e->pending_count; i++) free (e->pending_paths[i]);
     e->pending_count = 0;
     e->pending_bytes = 0;
     return rc;
 }
 
-/* Recursively flush all BF_EXEC `+` batches in the AST. */
+/* Directory changes finish local batches. EOF and -quit finish all actions. */
 static void
-bf_flush_all (bf_expr *e)
+bf_flush_all (bf_expr *e, bf_ctx *ctx, int dir_only)
 {
     if (!e) return;
-    bf_flush_all (e->a);
-    bf_flush_all (e->b);
-    if (e->kind == BF_EXEC && e->exec_batch) bf_exec_flush (e);
+    bf_flush_all (e->a, ctx, dir_only);
+    bf_flush_all (e->b, ctx, dir_only);
+    if ((e->kind == BF_EXECDIR || (!dir_only && e->kind == BF_EXEC))
+        && !bf_exec_flush (e, e->kind == BF_EXECDIR ? ctx->dir_fd : -1))
+        ctx->exit_status = 1;
+}
+
+static void
+bf_flush_dir (bf_ctx *ctx)
+{
+    if (ctx->dir_batch_pending) {
+        bf_flush_all (ctx->root, ctx, 1);
+        ctx->dir_batch_pending = 0;
+    }
 }
 
 /* Append a path to a `+`-form node's pending batch. Flush if batch is
    getting large (env limit minus reserved slack). */
 static int
-bf_exec_batch_append (bf_expr *e, const char *path)
+bf_exec_batch_append (bf_expr *e, const char *path, bf_ctx *ctx, int dir_fd)
 {
     /* Use a conservative cap — half ARG_MAX or 64 KiB, whichever smaller. */
     long arg_max = sysconf (_SC_ARG_MAX);
@@ -782,20 +1386,26 @@ bf_exec_batch_append (bf_expr *e, const char *path)
     size_t cap_bytes = (size_t) arg_max / 2;
     if (cap_bytes > 65536) cap_bytes = 65536;
     size_t plen = strlen (path) + 1;
-    if (e->pending_count > 0 && e->pending_bytes + plen > cap_bytes)
-        bf_exec_flush (e);
+    if (e->pending_count > 0 && e->pending_bytes + plen > cap_bytes
+        && !bf_exec_flush (e, dir_fd))
+        ctx->exit_status = 1;
     if (e->pending_count >= e->pending_cap) {
         size_t nc = e->pending_cap ? e->pending_cap * 2 : 16;
         char **n = realloc (e->pending_paths, nc * sizeof *n);
-        if (!n) { builtin_error ("oom in -exec batch"); return 0; }
+        if (!n) goto oom;
         e->pending_paths = n;
         e->pending_cap = nc;
     }
     e->pending_paths[e->pending_count] = strdup (path);
-    if (!e->pending_paths[e->pending_count]) return 0;
+    if (!e->pending_paths[e->pending_count]) goto oom;
     e->pending_count++;
     e->pending_bytes += plen;
+    if (dir_fd >= 0) ctx->dir_batch_pending = 1;
     return 1;   /* `+` form is always-true predicate */
+oom:
+    builtin_error ("oom in -exec batch");
+    ctx->exit_status = 1;
+    return 1;
 }
 
 static char
@@ -811,26 +1421,128 @@ bf_type_char (mode_t m)
     return '?';
 }
 
+/* ls -l style mode string, e.g. "-rw-r--r--" (GNU -printf %M). */
 static void
-bf_put_dirname (const char *path)
+bf_mode_string (mode_t m, char *b)
 {
-    const char *slash = strrchr (path, '/');
-    if (!slash)
+    b[0] = S_ISDIR (m) ? 'd' : S_ISLNK (m) ? 'l' : S_ISCHR (m) ? 'c'
+         : S_ISBLK (m) ? 'b' : S_ISFIFO (m) ? 'p' : S_ISSOCK (m) ? 's' : '-';
+    b[1] = (m & S_IRUSR) ? 'r' : '-';
+    b[2] = (m & S_IWUSR) ? 'w' : '-';
+    b[3] = (m & S_ISUID) ? ((m & S_IXUSR) ? 's' : 'S') : ((m & S_IXUSR) ? 'x' : '-');
+    b[4] = (m & S_IRGRP) ? 'r' : '-';
+    b[5] = (m & S_IWGRP) ? 'w' : '-';
+    b[6] = (m & S_ISGID) ? ((m & S_IXGRP) ? 's' : 'S') : ((m & S_IXGRP) ? 'x' : '-');
+    b[7] = (m & S_IROTH) ? 'r' : '-';
+    b[8] = (m & S_IWOTH) ? 'w' : '-';
+    b[9] = (m & S_ISVTX) ? ((m & S_IXOTH) ? 't' : 'T') : ((m & S_IXOTH) ? 'x' : '-');
+    b[10] = '\0';
+}
+
+/* A time for %a/%c/%t (KIND 0) or %Ak/%Ck/%Tk.  GNU adds the fraction,
+   ten digits, to @ (epoch), + (date+time), S, T and X, and to the
+   ctime-like %a/%c/%t form. */
+static void
+bf_time_string (char kind, const struct timespec *ts, char *buf, size_t sz)
+{
+    struct tm tm;
+    time_t t = ts->tv_sec;
+    char frac[16], tmp[128];
+    snprintf (frac, sizeof frac, "%09ld0", (long) ts->tv_nsec);
+    if (kind == '@')
     {
-        fputs (".", stdout);
+        snprintf (buf, sz, "%lld.%s", (long long) t, frac);
         return;
     }
-    if (slash == path)
+    if (!localtime_r (&t, &tm))
     {
-        fputs ("/", stdout);
+        snprintf (buf, sz, "%lld", (long long) t);
         return;
     }
-    fwrite (path, 1, (size_t) (slash - path), stdout);
+    const char *f = NULL;
+    switch (kind)
+    {
+        case 0:   f = "%a %b %e %H:%M:%S"; break;
+        case '+': f = "%Y-%m-%d+%H:%M:%S"; break;
+        case 'S': f = "%S"; break;
+        case 'T': f = "%H:%M:%S"; break;
+        case 'X': f = "%X"; break;
+    }
+    if (f)
+    {
+        if (strftime (tmp, sizeof tmp, f, &tm) == 0) tmp[0] = '\0';
+        if (kind == 0)
+        {
+            char year[16];
+            strftime (year, sizeof year, "%Y", &tm);
+            snprintf (buf, sz, "%s.%s %s", tmp, frac, year);
+        }
+        else
+            snprintf (buf, sz, "%s.%s", tmp, frac);
+        return;
+    }
+    /* %k and %l (hour 0-23 and 1-12, space-padded): musl's strftime has
+       neither (G180). */
+    if (kind == 'k' || kind == 'l')
+    {
+        int h = tm.tm_hour;
+        if (kind == 'l') h = h % 12 ? h % 12 : 12;
+        snprintf (buf, sz, "%2d", h);
+        return;
+    }
+    char one[3] = { '%', kind, '\0' };
+    if (strftime (buf, sz, one, &tm) == 0) buf[0] = '\0';
+}
+
+/* The file system type of DEV (GNU %F), from /proc/self/mountinfo. */
+static void
+bf_fstype (dev_t dev, char *buf, size_t sz)
+{
+    snprintf (buf, sz, "unknown");
+    FILE *f = fopen ("/proc/self/mountinfo", "r");
+    if (!f) return;
+    char *line = NULL;
+    size_t cap = 0;
+    while (getline (&line, &cap, f) > 0)
+    {
+        unsigned ma, mi;
+        if (sscanf (line, "%*s %*s %u:%u", &ma, &mi) != 2) continue;
+        if (ma != major (dev) || mi != minor (dev)) continue;
+        char *sep = strstr (line, " - ");
+        if (!sep) continue;
+        char type[64];
+        if (sscanf (sep + 3, "%63s", type) == 1)
+            snprintf (buf, sz, "%s", type);
+        break;
+    }
+    free (line);
+    fclose (f);
+}
+
+/* Print VAL under the directive's flags, width and precision (SPEC, the
+   text between '%' and the letter), as GNU prints its string fields:
+   only '-', the width and the precision matter. */
+static void
+bf_put_field (FILE *out, const char *spec, size_t speclen, const char *val)
+{
+    char fmt[64];
+    size_t n = 0, i = 0;
+    int left = 0;
+    for (; i < speclen && strchr ("-+ #0", spec[i]); i++)
+        if (spec[i] == '-') left = 1;
+    fmt[n++] = '%';
+    if (left) fmt[n++] = '-';
+    for (; i < speclen && n < sizeof fmt - 2; i++)
+        fmt[n++] = spec[i];
+    fmt[n++] = 's';
+    fmt[n] = '\0';
+    fprintf (out, fmt, val);
 }
 
 static int
-bf_printf_emit (bf_pinfo *p, const char *fmt)
+bf_printf_emit (bf_pinfo *p, const char *fmt, FILE *out)
 {
+    char buf[PATH_MAX + 64];
     for (const char *s = fmt; *s; s++)
     {
         if (*s == '\\')
@@ -838,81 +1550,383 @@ bf_printf_emit (bf_pinfo *p, const char *fmt)
             s++;
             switch (*s)
             {
-                case '\0':
-                    putchar ('\\');
-                    return 1;
-                case 'n':
-                    putchar ('\n');
-                    break;
-                case '0':
-                    putchar ('\0');
-                    break;
-                case '\\':
-                    putchar ('\\');
-                    break;
+                case '\0': putc ('\\', out); return 1;
+                case 'a': putc ('\a', out); break;
+                case 'b': putc ('\b', out); break;
+                case 'c': fflush (out); return 1;   /* stop this format */
+                case 'f': putc ('\f', out); break;
+                case 'n': putc ('\n', out); break;
+                case 'r': putc ('\r', out); break;
+                case 't': putc ('\t', out); break;
+                case 'v': putc ('\v', out); break;
+                case '\\': putc ('\\', out); break;
                 default:
-                    putchar ('\\');
-                    putchar (*s);
-                    break;
-            }
-            continue;
-        }
-        if (*s == '%')
-        {
-            s++;
-            switch (*s)
-            {
-                case '%':
-                    putchar ('%');
-                    break;
-                case 'p':
-                    fputs (p->path, stdout);
-                    break;
-                case 'P':
-                    /* Path with the command-line starting point removed
-                       (GNU find %P). For root ".", "./a/b" -> "a/b"; the
-                       start itself -> "". */
+                    if (*s >= '0' && *s <= '7')
                     {
-                        const char *pp = p->path;
-                        const char *rt = p->root;
-                        if (rt && *rt)
-                        {
-                            size_t rl = strlen (rt);
-                            if (strncmp (pp, rt, rl) == 0)
-                            {
-                                pp += rl;
-                                if (*pp == '/') pp++;
-                            }
-                        }
-                        fputs (pp, stdout);
+                        int v = 0, n = 0;
+                        while (n < 3 && *s >= '0' && *s <= '7') { v = v * 8 + (*s - '0'); s++; n++; }
+                        s--;
+                        putc (v, out);
+                    }
+                    else
+                    {
+                        putc ('\\', out);
+                        putc (*s, out);
                     }
                     break;
-                case 'f':
-                    fputs (p->base, stdout);
-                    break;
-                case 'h':
-                    bf_put_dirname (p->path);
-                    break;
-                case 'y':
-                    putchar (bf_type_char (p->st.st_mode));
-                    break;
-                case 's':
-                    printf ("%lld", (long long) p->st.st_size);
-                    break;
-                default:
-                    builtin_error ("-printf: unsupported format escape near: %c", *s ? *s : '%');
-                    return 0;
             }
             continue;
         }
-        putchar (*s);
+        if (*s != '%')
+        {
+            putc (*s, out);
+            continue;
+        }
+
+        const char *spec = s + 1, *d = spec;
+        while (*d && strchr ("-+ #0", *d)) d++;
+        while (isdigit ((unsigned char) *d)) d++;
+        if (*d == '.') { d++; while (isdigit ((unsigned char) *d)) d++; }
+        size_t speclen = (size_t) (d - spec);
+        const char *val = buf;
+        buf[0] = '\0';
+        switch (*d)
+        {
+            case '\0':
+                return 1;
+            case '%':
+                putc ('%', out);
+                s = d;
+                continue;
+            case 'p': val = p->path; break;
+            case 'P':
+                /* Path with the command-line starting point removed (GNU
+                   find %P). For root ".", "./a/b" -> "a/b"; the start
+                   itself -> "". */
+                val = p->path;
+                if (p->root && *p->root)
+                {
+                    size_t rl = strlen (p->root);
+                    if (strncmp (val, p->root, rl) == 0)
+                    {
+                        val += rl;
+                        if (*val == '/') val++;
+                    }
+                }
+                break;
+            case 'f':
+                val = p->base;
+                if (*p->path && p->path[strlen (p->path) - 1] == '/' && strcmp (val, "/"))
+                {
+                    snprintf (buf, sizeof buf, "%s/", val);
+                    val = buf;
+                }
+                break;
+            case 'h':
+            {
+                const char *slash = strrchr (p->path, '/');
+                if (!slash) val = ".";
+                else if (slash == p->path) val = "/";
+                else snprintf (buf, sizeof buf, "%.*s", (int) (slash - p->path), p->path);
+                break;
+            }
+            case 'H': val = p->root ? p->root : ""; break;
+            case 'y': buf[0] = bf_type_char (p->st.st_mode); buf[1] = '\0'; break;
+            case 'Y':
+            {
+                struct stat t;
+                if (!S_ISLNK (p->st.st_mode)) buf[0] = bf_type_char (p->st.st_mode);
+                else if (stat (p->path, &t) == 0) buf[0] = bf_type_char (t.st_mode);
+                else buf[0] = errno == ELOOP ? 'L' : errno == ENOENT ? 'N' : '?';
+                buf[1] = '\0';
+                break;
+            }
+            case 's': snprintf (buf, sizeof buf, "%lld", (long long) p->st.st_size); break;
+            case 'b': snprintf (buf, sizeof buf, "%lld", (long long) p->st.st_blocks); break;
+            case 'k': snprintf (buf, sizeof buf, "%lld", ((long long) p->st.st_blocks + 1) / 2); break;
+            case 'd': snprintf (buf, sizeof buf, "%d", p->depth); break;
+            case 'D': snprintf (buf, sizeof buf, "%llu", (unsigned long long) p->st.st_dev); break;
+            case 'i': snprintf (buf, sizeof buf, "%llu", (unsigned long long) p->st.st_ino); break;
+            case 'n': snprintf (buf, sizeof buf, "%llu", (unsigned long long) p->st.st_nlink); break;
+            case 'U': snprintf (buf, sizeof buf, "%lu", (unsigned long) p->st.st_uid); break;
+            case 'G': snprintf (buf, sizeof buf, "%lu", (unsigned long) p->st.st_gid); break;
+            case 'u':
+            {
+                struct passwd *pw = getpwuid (p->st.st_uid);
+                if (pw) snprintf (buf, sizeof buf, "%s", pw->pw_name);
+                else snprintf (buf, sizeof buf, "%lu", (unsigned long) p->st.st_uid);
+                break;
+            }
+            case 'g':
+            {
+                struct group *gr = getgrgid (p->st.st_gid);
+                if (gr) snprintf (buf, sizeof buf, "%s", gr->gr_name);
+                else snprintf (buf, sizeof buf, "%lu", (unsigned long) p->st.st_gid);
+                break;
+            }
+            case 'm':
+            {
+                /* Octal permission bits; the flags work as for printf %o. */
+                char ofmt[64];
+                size_t n = 0;
+                ofmt[n++] = '%';
+                for (size_t i = 0; i < speclen && n < sizeof ofmt - 2; i++)
+                    if (spec[i] != '+' && spec[i] != ' ') ofmt[n++] = spec[i];
+                ofmt[n++] = 'o';
+                ofmt[n] = '\0';
+                fprintf (out, ofmt, (unsigned) (p->st.st_mode & 07777));
+                s = d;
+                continue;
+            }
+            case 'M': bf_mode_string (p->st.st_mode, buf); break;
+            case 'l':
+            {
+                if (S_ISLNK (p->st.st_mode))
+                {
+                    ssize_t n = readlink (p->path, buf, sizeof buf - 1);
+                    buf[n < 0 ? 0 : n] = '\0';
+                }
+                break;
+            }
+            case 'S':
+            {
+                double v = p->st.st_size ? (512.0 * (double) p->st.st_blocks) / (double) p->st.st_size : 1.0;
+                snprintf (buf, sizeof buf, "%g", v);
+                break;
+            }
+            case 'F': bf_fstype (p->st.st_dev, buf, sizeof buf); break;
+            case 'a': bf_time_string (0, &p->st.st_atim, buf, sizeof buf); break;
+            case 'c': bf_time_string (0, &p->st.st_ctim, buf, sizeof buf); break;
+            case 't': bf_time_string (0, &p->st.st_mtim, buf, sizeof buf); break;
+            case 'A':
+            case 'C':
+            case 'T':
+            {
+                const struct timespec *ts = *d == 'A' ? &p->st.st_atim
+                                          : *d == 'C' ? &p->st.st_ctim : &p->st.st_mtim;
+                if (!d[1])
+                {
+                    fprintf (out, "%%%c", *d);
+                    return 1;
+                }
+                if (!strchr (BF_PRINTF_TIMECHARS, d[1]))
+                {
+                    /* GNU prints an unknown time letter as %<letter>. */
+                    fprintf (out, "%%%c", d[1]);
+                    s = d + 1;
+                    continue;
+                }
+                bf_time_string (d[1], ts, buf, sizeof buf);
+                d++;
+                break;
+            }
+            default:
+                /* Unknown directive: warned about at parse time; printed
+                   literally, as GNU does. */
+                fputc ('%', out);
+                fwrite (spec, 1, speclen, out);
+                fputc (*d, out);
+                s = d;
+                continue;
+        }
+        bf_put_field (out, spec, speclen, val);
+        s = d;
     }
     return 1;
+}
+
+/* -ok/-okdir: ask "< CMD ... FILE > ? " on stderr and read one line from
+   standard input (GNU reads its standard input, tty or not). An answer
+   starting with y or Y agrees; end of input does not. Input is read in
+   4096-byte blocks, as GNU's buffered standard input is: what a pipe
+   delivered beyond the answers is consumed, and a seekable input is put
+   back after the last answer when the search ends (bf_ok_release). */
+static int
+bf_ok_prompt (bf_expr *e, const char *path, bf_ctx *ctx)
+{
+    fflush (stdout);
+    fprintf (stderr, "< %s ... %s > ? ", e->exec_argv[0], path);
+    fflush (stderr);
+    char first = 0;
+    int got = 0;
+    for (;;)
+    {
+        if (ctx->ok_pos == ctx->ok_len)
+        {
+            ssize_t n = read (0, ctx->ok_buf, sizeof ctx->ok_buf);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            ctx->ok_len = (size_t) n;
+            ctx->ok_pos = 0;
+        }
+        char c = ctx->ok_buf[ctx->ok_pos++];
+        if (!got) { first = c; got = 1; }
+        if (c == '\n') break;
+    }
+    return got && (first == 'y' || first == 'Y');
+}
+
+static void
+bf_ok_release (bf_ctx *ctx)
+{
+    if (ctx->ok_pos < ctx->ok_len)
+        (void) lseek (0, -(off_t) (ctx->ok_len - ctx->ok_pos), SEEK_CUR);
+    ctx->ok_pos = ctx->ok_len = 0;
+}
+
+/* The file system type of DEV, cached for the last device seen. */
+static const char *
+bf_fstype_cached (bf_ctx *ctx, dev_t dev)
+{
+    if (!ctx->fs_valid || ctx->fs_dev != dev)
+    {
+        bf_fstype (dev, ctx->fs_type, sizeof ctx->fs_type);
+        ctx->fs_dev = dev;
+        ctx->fs_valid = 1;
+    }
+    return ctx->fs_type;
+}
+
+/* A name as GNU -ls prints it: backslash escapes for space, '"' and
+   '\\', \b \f \n \r \t, and \OOO for every other control or non-ASCII
+   byte. */
+static void
+bf_ls_name (FILE *out, const char *s)
+{
+    for (; *s; s++)
+    {
+        unsigned char c = (unsigned char) *s;
+        switch (c)
+        {
+            case ' ':  fputs ("\\ ", out); continue;
+            case '"':  fputs ("\\\"", out); continue;
+            case '\\': fputs ("\\\\", out); continue;
+            case '\b': fputs ("\\b", out); continue;
+            case '\f': fputs ("\\f", out); continue;
+            case '\n': fputs ("\\n", out); continue;
+            case '\r': fputs ("\\r", out); continue;
+            case '\t': fputs ("\\t", out); continue;
+        }
+        if (c < 0x20 || c >= 0x7f)
+            fprintf (out, "\\%03o", c);
+        else
+            putc (c, out);
+    }
+}
+
+/* Print FIELD right- (or with LEFT, left-) aligned in a column whose
+   width only grows, as GNU -ls lines up later lines with the widest
+   value seen so far. */
+static void
+bf_ls_col (FILE *out, int *width, const char *field, int left)
+{
+    int n = (int) strlen (field);
+    if (n > *width) *width = n;
+    fprintf (out, left ? "%-*s " : "%*s ", *width, field);
+}
+
+/* -ls / -fls: `ls -dils` style. 1 KiB blocks (512-byte ones when
+   POSIXLY_CORRECT is set); a date with the time when the mtime is at most
+   180 days old and at most an hour ahead, else with the year. */
+static void
+bf_ls_emit (bf_pinfo *p, bf_ctx *ctx, FILE *out)
+{
+    char f[64], mode[12], when[64];
+    struct stat *st = &p->st;
+    int *w = ctx->ls_w;
+
+    snprintf (f, sizeof f, "%llu", (unsigned long long) st->st_ino);
+    bf_ls_col (out, &w[0], f, 0);
+    long long blocks = (long long) st->st_blocks;
+    if (!getenv ("POSIXLY_CORRECT")) blocks = (blocks + 1) / 2;
+    snprintf (f, sizeof f, "%lld", blocks);
+    bf_ls_col (out, &w[1], f, 0);
+    bf_mode_string (st->st_mode, mode);
+    fprintf (out, "%s ", mode);
+    snprintf (f, sizeof f, "%llu", (unsigned long long) st->st_nlink);
+    bf_ls_col (out, &w[2], f, 0);
+    struct passwd *pw = getpwuid (st->st_uid);
+    if (pw) snprintf (f, sizeof f, "%s", pw->pw_name);
+    else snprintf (f, sizeof f, "%lu", (unsigned long) st->st_uid);
+    bf_ls_col (out, &w[3], f, 1);
+    struct group *gr = getgrgid (st->st_gid);
+    if (gr) snprintf (f, sizeof f, "%s", gr->gr_name);
+    else snprintf (f, sizeof f, "%lu", (unsigned long) st->st_gid);
+    bf_ls_col (out, &w[4], f, 1);
+    if (S_ISCHR (st->st_mode) || S_ISBLK (st->st_mode))
+        snprintf (f, sizeof f, "%3u, %3u", (unsigned) major (st->st_rdev), (unsigned) minor (st->st_rdev));
+    else
+        snprintf (f, sizeof f, "%lld", (long long) st->st_size);
+    bf_ls_col (out, &w[5], f, 0);
+    struct tm tm;
+    time_t t = st->st_mtime;
+    int recent = t >= ctx->now - 180L * 86400 && t <= ctx->now + 3600;
+    if (localtime_r (&t, &tm)
+        && strftime (when, sizeof when, recent ? "%b %e %H:%M" : "%b %e  %Y", &tm) > 0)
+        fputs (when, out);
+    else
+        fprintf (out, "%lld", (long long) t);
+    putc (' ', out);
+    bf_ls_name (out, p->path);
+    if (S_ISLNK (st->st_mode))
+    {
+        char target[PATH_MAX + 1];
+        ssize_t n = readlink (p->path, target, sizeof target - 1);
+        if (n >= 0)
+        {
+            target[n] = '\0';
+            fputs (" -> ", out);
+            bf_ls_name (out, target);
+        }
+    }
+    putc ('\n', out);
+}
+
+static void bf_path_error (const char *path, int err);
+
+/* -mtime/-atime/-ctime N, as GNU find compares them: N is a day count
+   that may have a fraction, and the file time is compared exactly with
+   START - N days, START being the time the predicate was parsed (the end
+   of today under -daystart). N matches an age of at least N days and
+   below N+1 days; +N an age above N+1 days; -N an age below N days plus
+   one second (GNU widens the newer-than bound by that second). */
+static int
+bf_day_age_match (const bf_expr *e, const struct timespec *ts)
+{
+    double off = e->dval * 86400.0;
+    if (off > 1e15) off = 1e15;          /* far beyond any file time */
+    else if (off < -1e15) off = -1e15;
+    double whole = (double) (long long) off;
+    double frac = off - whole;
+    long long ref_s = (long long) e->tval - (long long) whole;
+    long long ref_ns = (long long) e->tnsec - (long long) (frac * 1e9);
+    if (e->ncmp > 0)
+        ref_s -= 86400;                  /* +N: older than N+1 days */
+    else if (e->ncmp < 0)
+        ref_s -= 1;                      /* -N: newer than N days + 1 s */
+    else
+        ref_s -= 86400;                  /* N: window (ref, ref + 1 day] */
+    while (ref_ns < 0) { ref_ns += 1000000000LL; ref_s--; }
+    while (ref_ns >= 1000000000LL) { ref_ns -= 1000000000LL; ref_s++; }
+
+    long long fs = (long long) ts->tv_sec, fns = (long long) ts->tv_nsec;
+    int cmp = fs < ref_s ? -1 : fs > ref_s ? 1
+            : fns < ref_ns ? -1 : fns > ref_ns ? 1 : 0;
+    if (e->ncmp > 0)
+        return cmp < 0;
+    if (e->ncmp < 0)
+        return cmp > 0;
+    if (cmp <= 0)
+        return 0;
+    /* At or before ref + 1 day. */
+    long long hs = ref_s + 86400;
+    return fs < hs || (fs == hs && fns <= ref_ns);
 }
 
 static int
 bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
 {
+    if (ctx->quit) return 0;
     if (!e) return 1;
     switch (e->kind)
     {
@@ -920,82 +1934,125 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             return bf_eval (e->a, p, ctx) && bf_eval (e->b, p, ctx);
         case BF_OR:
             return bf_eval (e->a, p, ctx) || bf_eval (e->b, p, ctx);
+        case BF_COMMA:
+            bf_eval (e->a, p, ctx);
+            return bf_eval (e->b, p, ctx);
         case BF_NOT:
             return !bf_eval (e->a, p, ctx);
         case BF_NAME:
             return bf_match_glob (e->sval, p->base, 0);
         case BF_INAME:
             return bf_match_glob (e->sval, p->base, 1);
+        case BF_LNAME:
+        case BF_ILNAME: {
+            if (!S_ISLNK (p->st.st_mode)) return 0;
+            char target[PATH_MAX + 1];
+            ssize_t len = readlink (p->path, target, sizeof target - 1);
+            if (len < 0) {
+                bf_path_error (p->path, errno);
+                ctx->exit_status = 1;
+                return 0;
+            }
+            target[len] = 0;
+            return fnmatch (e->sval, target, e->kind == BF_ILNAME ? FNM_CASEFOLD : 0) == 0;
+        }
         case BF_PATH:
             return fnmatch (e->sval, p->path, 0) == 0;
+        case BF_IPATH:
+            return fnmatch (e->sval, p->path, FNM_CASEFOLD) == 0;
+        case BF_ACCESS:
+            return access (p->path, (int) e->nval) == 0;
         case BF_TYPE:
+            return (bf_type_bit (bf_type_char (p->st.st_mode)) & e->nval) != 0;
+        case BF_XTYPE:
         {
-            char want = e->sval[0];
+            /* The type -type does not look at: the link itself when the
+               walk followed it, else what a symlink points to (a broken
+               link stays a link). */
+            struct stat t;
             mode_t m = p->st.st_mode;
-            switch (want)
-            {
-                case 'f': return S_ISREG (m);
-                case 'd': return S_ISDIR (m);
-                case 'l': return S_ISLNK (m);
-                case 'c': return S_ISCHR (m);
-                case 'b': return S_ISBLK (m);
-                case 'p': return S_ISFIFO (m);
-                case 's': return S_ISSOCK (m);
-            }
-            return 0;
+            if (p->followed) {
+                if (lstat (p->path, &t) == 0) m = t.st_mode;
+            } else if (S_ISLNK (m) && stat (p->path, &t) == 0)
+                m = t.st_mode;
+            return (bf_type_bit (bf_type_char (m)) & e->nval) != 0;
         }
         case BF_SIZE:
-            switch (e->ncmp)
-            {
-                case  0: return (long long) p->st.st_size == e->nval;
-                case  1: return (long long) p->st.st_size >  e->nval;
-                case -1: return (long long) p->st.st_size <  e->nval;
-            }
-            return 0;
-        case BF_MTIME:
         {
-            /* GNU find: `-mtime N` divides age by 86400 and compares
-               the truncated count, so the operand is in DAYS, not
-               seconds. Multiply nval by the bucket size before the
-               comparison; case 1 (+N "older than N days") uses
-               age >= (N+1)*bucket because truncation makes
-               int(age/bucket) > N equivalent to age >= (N+1)*bucket. */
-            time_t age = time (NULL) - p->st.st_mtime;
-            long long threshold = (long long) e->nval * 86400;
+            /* Units used, rounded up (GNU find): 1..1024 bytes is 1k. */
+            unsigned long long size = p->st.st_size > 0 ? (unsigned long long) p->st.st_size : 0;
+            unsigned long long unit = (unsigned long long) e->unit;
+            unsigned long long used = size / unit + (size % unit != 0);
+            unsigned long long n = (unsigned long long) e->nval;
             switch (e->ncmp)
             {
-                case  0: return (long long) age >= threshold &&
-                                (long long) age <  threshold + 86400;
-                case  1: return (long long) age >= threshold + 86400;
-                case -1: return (long long) age <  threshold;
+                case  0: return used == n;
+                case  1: return used >  n;
+                case -1: return used <  n;
             }
             return 0;
         }
+        case BF_USED:
+        {
+            /* Days from the last status change to the last access, as GNU
+               find compares them: never true when the access is older;
+               N matches N-1 <= days < N, +N days > N, -N days < N. */
+            double d = (double) (p->st.st_atim.tv_sec - p->st.st_ctim.tv_sec)
+                     + (double) (p->st.st_atim.tv_nsec - p->st.st_ctim.tv_nsec) / 1e9;
+            if (d < 0) return 0;
+            d /= 86400.0;
+            switch (e->ncmp)
+            {
+                case  0: return d >= e->dval - 1 && d < e->dval;
+                case  1: return d > e->dval;
+                case -1: return d < e->dval;
+            }
+            return 0;
+        }
+        case BF_FSTYPE:
+            return strcmp (bf_fstype_cached (ctx, p->st.st_dev), e->sval) == 0;
+        case BF_LS:
+            bf_ls_emit (p, ctx, e->out ? e->out : stdout);
+            return 1;
+        case BF_MTIME:
+            return bf_day_age_match (e, &p->st.st_mtim);
         case BF_NEWER:
-            /* GNU find compares full-precision mtimes: a file is newer iff
-               its mtime is strictly greater than the reference's, tie-broken
+        {
+            /* GNU find compares full-precision times: a file is newer iff
+               its time is strictly greater than the reference's, tie-broken
                by nanoseconds. Second-granularity (st_mtime) wrongly treats
                sub-second-newer files as not newer. */
-            return p->st.st_mtim.tv_sec > e->tval
-                   || (p->st.st_mtim.tv_sec == e->tval
-                       && p->st.st_mtim.tv_nsec > e->tnsec);
+            struct timespec ts = e->ncmp == 'a' ? p->st.st_atim
+                               : e->ncmp == 'c' ? p->st.st_ctim : p->st.st_mtim;
+            return ts.tv_sec > e->tval
+                   || (ts.tv_sec == e->tval && ts.tv_nsec > e->tnsec);
+        }
+        case BF_SAMEFILE:
+            return (long long) p->st.st_ino == e->nval && p->st.st_dev == (dev_t) e->tval;
+        case BF_INUM:
+        case BF_LINKS:
+        {
+            unsigned long long v = e->kind == BF_INUM ? (unsigned long long) p->st.st_ino
+                                                      : (unsigned long long) p->st.st_nlink;
+            unsigned long long n = (unsigned long long) e->nval;
+            return e->ncmp > 0 ? v > n : e->ncmp < 0 ? v < n : v == n;
+        }
+        case BF_ATIME:
+            return bf_day_age_match (e, &p->st.st_atim);
+        case BF_CTIME:
+            return bf_day_age_match (e, &p->st.st_ctim);
         case BF_MMIN:
         case BF_AMIN:
         case BF_CMIN:
-        case BF_ATIME:
-        case BF_CTIME:
         {
-            /* GNU find: operand is in MINUTES for -*min and DAYS for
-               -*time. Same truncation rule as BF_MTIME above. */
-            time_t now = time (NULL);
-            time_t when = (e->kind == BF_AMIN || e->kind == BF_ATIME)
-                              ? p->st.st_atime
-                          : (e->kind == BF_CMIN || e->kind == BF_CTIME)
-                              ? p->st.st_ctime
-                              : p->st.st_mtime;
+            /* GNU find: the operand is in minutes, compared against the
+               age in whole seconds. */
+            time_t now = e->tval;
+            time_t when = e->kind == BF_AMIN ? p->st.st_atime
+                        : e->kind == BF_CMIN ? p->st.st_ctime
+                        : p->st.st_mtime;
             time_t age = now - when;
-            int bucket = (e->kind == BF_MMIN || e->kind == BF_AMIN || e->kind == BF_CMIN)
-                              ? 60 : 86400;
+            int bucket = 60;
             long long threshold = (long long) e->nval * bucket;
             switch (e->ncmp)
             {
@@ -1008,8 +2065,12 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
         }
         case BF_REGEX:
         case BF_IREGEX:
+        {
+            regmatch_t m;
             if (!e->re_ok) return 0;
-            return regexec (&e->re, p->path, 0, NULL, 0) == 0;
+            return regexec (&e->re, p->path, 1, &m, 0) == 0
+                   && m.rm_so == 0 && (size_t) m.rm_eo == strlen (p->path);
+        }
         case BF_PERM:
         {
             mode_t m = p->st.st_mode & 07777;
@@ -1018,16 +2079,21 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
             {
                 case  0: return m == want;
                 case -1: return (m & want) == want;     /* all bits set */
-                case  1: return (m & want) != 0;        /* any bit set */
+                case  1: return !want || (m & want) != 0;        /* any bit set */
             }
             return 0;
         }
         case BF_USER:
         case BF_UID:
-            return p->st.st_uid == (uid_t) e->nval;
         case BF_GROUP:
         case BF_GID:
-            return p->st.st_gid == (gid_t) e->nval;
+        {
+            /* -user/-group always compare exactly (ncmp 0). */
+            unsigned long long v = e->kind == BF_USER || e->kind == BF_UID
+                ? (unsigned long long) p->st.st_uid : (unsigned long long) p->st.st_gid;
+            unsigned long long n = (unsigned long long) e->nval;
+            return e->ncmp > 0 ? v > n : e->ncmp < 0 ? v < n : v == n;
+        }
         case BF_NOUSER:
             return getpwuid (p->st.st_uid) == NULL;
         case BF_NOGROUP:
@@ -1041,10 +2107,13 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
                 return 0;
             }
             rc = S_ISDIR (p->st.st_mode) ? rmdir (p->path) : unlink (p->path);
+            if (rc < 0 && errno == ENOENT && ctx->ignore_race)
+                return 1;
             if (rc < 0) {
-                builtin_warning ("%s %s: %s",
-                                 S_ISDIR (p->st.st_mode) ? "rmdir" : "unlink",
-                                 p->path, strerror (errno));
+                int err = errno;
+                char *q = bos_quote (p->path);
+                builtin_error ("cannot delete %s: %s", q ? q : p->path, strerror (err));
+                free (q);
                 ctx->exit_status = 1;
             }
             return rc == 0;
@@ -1053,22 +2122,44 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
         {
             /* Like -exec but run from the matched file's parent directory;
                {} is replaced with ./basename. */
-            const char *base = strrchr (p->path, '/');
-            base = base ? base + 1 : p->path;
             char relbuf[PATH_MAX];
+            if (e->exec_batch && p->depth > 0) {
+                snprintf (relbuf, sizeof relbuf, "./%s", p->base);
+                return bf_exec_batch_append (e, relbuf, ctx, ctx->dir_fd);
+            }
             char dirbuf[PATH_MAX];
-            const char *slash = strrchr (p->path, '/');
-            if (slash) {
-                size_t n = (size_t) (slash - p->path);
-                if (n == 0) n = 1;
+            size_t end = strlen (p->path);
+            int trailing_slash = end && p->path[end - 1] == '/';
+            while (end > 1 && p->path[end - 1] == '/') end--;
+            size_t n = end - strlen (p->base);
+            if (n || p->path[0] == '/') {
+                if (!n) n = 1;
                 if (n >= sizeof dirbuf) return 0;
                 memcpy (dirbuf, p->path, n);
                 dirbuf[n] = '\0';
             } else {
                 snprintf (dirbuf, sizeof dirbuf, ".");
             }
-            if (snprintf (relbuf, sizeof relbuf, "./%s", base) >= (int) sizeof relbuf)
+            if (!strcmp (p->base, "/"))
+                strcpy (relbuf, "/");
+            else if (snprintf (relbuf, sizeof relbuf, "./%s%s", p->base,
+                               trailing_slash ? "/" : "") >= (int) sizeof relbuf)
                 return 0;
+            if (e->exec_ok && !bf_ok_prompt (e, p->path, ctx))
+                return 0;
+            /* The "+" form is true, and a command that fails or cannot run
+               makes find exit 1, as with -exec ... + (G220). */
+            if (e->exec_batch) {
+                /* Starting points have no parent directory stream. */
+                if (ctx->dir_fd < 0)
+                    ctx->dir_fd = open (dirbuf, O_PATH | O_DIRECTORY | O_CLOEXEC);
+                if (ctx->dir_fd < 0) {
+                    bf_path_error (dirbuf, errno);
+                    ctx->exit_status = 1;
+                    return 1;
+                }
+                return bf_exec_batch_append (e, relbuf, ctx, ctx->dir_fd);
+            }
             return bf_exec_once_in_dir (e, dirbuf, relbuf);
         }
         case BF_EMPTY:
@@ -1087,20 +2178,30 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
                 return empty;
             }
             return 0;
+        case BF_QUIT:
+            bf_flush_all (ctx->root, ctx, 0);
+            ctx->dir_batch_pending = 0;
+            ctx->quit = 1;
+            return 0;
         case BF_PRUNE:
-            ctx->pruned = 1;
+            if (!ctx->postorder)
+                ctx->pruned = 1;
             return 1;       /* always true */
         case BF_PRINT:
-            fputs (p->path, stdout); putchar ('\n');
-            return 1;
         case BF_PRINT0:
-            fputs (p->path, stdout); putchar ('\0');
+        {
+            FILE *o = e->out ? e->out : stdout;
+            fputs (p->path, o);
+            putc (e->kind == BF_PRINT0 ? '\0' : '\n', o);
             return 1;
+        }
         case BF_PRINTF:
-            return bf_printf_emit (p, e->sval);
+            return bf_printf_emit (p, e->sval, e->out ? e->out : stdout);
         case BF_EXEC:
             if (e->exec_batch)
-                return bf_exec_batch_append (e, p->path);
+                return bf_exec_batch_append (e, p->path, ctx, -1);
+            if (e->exec_ok && !bf_ok_prompt (e, p->path, ctx))
+                return 0;
             return bf_exec_once (e, p->path);
         case BF_MAXDEPTH:
         case BF_MINDEPTH:
@@ -1161,14 +2262,29 @@ bf_chain_pop (bf_seen *s)
     if (s->used > 0) s->used--;
 }
 
+/* GNU's "find: 'PATH': REASON" for a file it cannot search. */
+static void
+bf_path_error (const char *path, int err)
+{
+    char *q = bos_quote (path);
+    builtin_error ("%s: %s", q ? q : path, strerror (err));
+    free (q);
+}
+
 /* Recursive walker. */
 static void
 bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
 {
     struct stat st;
     /* Remember the command-line starting point so -printf %P can strip it. */
-    if (depth == 0)
+    if (depth == 0) {
+        if (ctx->dir_fd >= 0) {
+            bf_flush_dir (ctx);
+            close (ctx->dir_fd);
+            ctx->dir_fd = -1;
+        }
         ctx->start_path = path;
+    }
     /* -L: follow symlinks at every depth.
        -H: follow symlinks only when the path was named on the command
             line (depth == 0).
@@ -1176,20 +2292,26 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
     int do_stat = (ctx->follow == BF_FOLLOW_ALL)
                 || (ctx->follow == BF_FOLLOW_ARGS && depth == 0);
     int sr = do_stat ? stat (path, &st) : lstat (path, &st);
+    int followed = do_stat && sr == 0;
     if (sr != 0)
     {
         /* Symlink-follow miss (-L on a dangling link) falls back to lstat
-           so the symlink itself is still reported, mirroring GNU find. */
-        if (do_stat && (errno == ENOENT || errno == ELOOP) &&
-            lstat (path, &st) == 0)
+           so the symlink itself is still reported, mirroring GNU find. A
+           link loop (ELOOP) is an error, as in GNU find. */
+        if (do_stat && errno == ENOENT && lstat (path, &st) == 0)
         {
             /* keep going with the symlink-itself stat */
         }
         else
         {
             /* Missing paths are search errors too. A dangling symlink
-               successfully handled by lstat above is still searchable. */
-            builtin_warning ("%s: %s", path, strerror (errno));
+               successfully handled by lstat above is still searchable.
+               -ignore_readdir_race silences a vanished file; a missing
+               starting point is still reported (as GNU find does). */
+            int err = errno;
+            if (ctx->ignore_race && err == ENOENT && depth > 0)
+                return;
+            bf_path_error (path, err);
             ctx->exit_status = 1;
             return;
         }
@@ -1228,17 +2350,32 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
     }
 
     /* Find the basename. */
-    const char *base = strrchr (path, '/');
-    base = base ? base + 1 : path;
+    const char *name_path = path;
+    char *trimmed = NULL;
+    size_t len = strlen (path);
+    if (len && path[len - 1] == '/') {
+        while (len > 1 && path[len - 1] == '/') len--;
+        trimmed = strndup (path, len);
+        if (!trimmed) {
+            if (pushed) bf_chain_pop (seen);
+            builtin_error ("out of memory");
+            ctx->exit_status = 1;
+            return;
+        }
+        name_path = trimmed;
+    }
+    const char *base = strrchr (name_path, '/');
+    base = base && base[1] ? base + 1 : name_path;
 
-    bf_pinfo info = { .path = path, .base = base, .root = ctx->start_path, .depth = depth, .st = st };
+    bf_pinfo info = { .path = path, .base = base, .root = ctx->start_path, .depth = depth,
+                      .followed = followed, .st = st };
     int saved_pruned = ctx->pruned;
     ctx->pruned = 0;
 
     if (!ctx->postorder && depth >= ctx->mindepth)
     {
         int matched = bf_eval (ctx->root, &info, ctx);
-        if (matched && !ctx->had_action)
+        if (!ctx->quit && matched && !ctx->had_action)
         {
             /* default action: -print */
             fputs (path, stdout);
@@ -1246,7 +2383,7 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
         }
     }
 
-    if (is_dir && !ctx->pruned
+    if (is_dir && !ctx->quit && !ctx->pruned
         && (ctx->maxdepth < 0 || depth < ctx->maxdepth)
         && (!ctx->xdev || depth == 0 || !ctx->root_dev_valid
             || st.st_dev == ctx->root_dev))
@@ -1254,8 +2391,11 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
         DIR *d = opendir (path);
         if (d)
         {
+            int parent_fd = ctx->dir_fd;
+            bf_flush_dir (ctx);
+            ctx->dir_fd = dirfd (d);
             struct dirent *de;
-            while ((de = readdir (d)) != NULL)
+            while (!ctx->quit && (de = readdir (d)) != NULL)
             {
                 const char *n = de->d_name;
                 if (!strcmp (n, ".") || !strcmp (n, "..")) continue;
@@ -1269,6 +2409,8 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
                 bf_walk (child, depth + 1, ctx, seen);
                 free (child);
             }
+            bf_flush_dir (ctx);
+            ctx->dir_fd = parent_fd;
             closedir (d);
         }
         else
@@ -1278,16 +2420,16 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
                (exit 1). ENOENT means the directory vanished between
                stat() and opendir() — silence, mirroring GNU find. */
             if (errno != ENOENT) {
-                builtin_warning ("%s: %s", path, strerror (errno));
+                bf_path_error (path, errno);
                 ctx->exit_status = 1;
             }
         }
     }
 
-    if (ctx->postorder && depth >= ctx->mindepth)
+    if (!ctx->quit && ctx->postorder && depth >= ctx->mindepth)
     {
         int matched = bf_eval (ctx->root, &info, ctx);
-        if (matched && !ctx->had_action)
+        if (!ctx->quit && matched && !ctx->had_action)
         {
             /* default action: -print */
             fputs (path, stdout);
@@ -1300,19 +2442,76 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
        same inode. */
     if (pushed) bf_chain_pop (seen);
     ctx->pruned = saved_pruned;
+    free (trimmed);
+}
+
+static void
+bf_walk_files (bf_ctx *ctx, bf_seen *seen, const char *operand)
+{
+    const char *name = ctx->files0_from;
+    int from_stdin = !strcmp (name, "-");
+    if (operand) {
+        char *q = bos_quote (operand);
+        builtin_error ("extra operand %s", q ? q : operand);
+        free (q);
+        builtin_error ("file operands cannot be combined with -files0-from");
+        ctx->exit_status = 1;
+        return;
+    }
+    if (from_stdin && ctx->has_ok) {
+        builtin_error ("option -files0-from reading from standard input cannot be combined with -ok, -okdir");
+        ctx->exit_status = 1;
+        return;
+    }
+    int fd = from_stdin ? fcntl (STDIN_FILENO, F_DUPFD_CLOEXEC, 3)
+                        : open (name, O_RDONLY | O_CLOEXEC);
+    FILE *in = fd < 0 ? NULL : fdopen (fd, "r");
+    if (!in) {
+        int err = errno;
+        char *q = bos_quote (name);
+        builtin_error ("cannot open %s for reading: %s", q ? q : name, strerror (err));
+        free (q);
+        if (fd >= 0) close (fd);
+        ctx->exit_status = 1;
+        return;
+    }
+    char *path = NULL;
+    size_t cap = 0, record = 0;
+    while (!ctx->quit) {
+        if (getdelim (&path, &cap, 0, in) < 0) {
+            if (!feof (in)) {
+                builtin_error ("%s: %s", name, strerror (errno));
+                ctx->exit_status = 1;
+            }
+            break;
+        }
+        record++;
+        if (!*path) {
+            const char *source = from_stdin ? "(standard input)" : name;
+            char *q = bos_quote (source);
+            builtin_error ("%s:%zu: invalid zero-length file name", q ? q : source, record);
+            free (q);
+            ctx->exit_status = 1;
+            continue;
+        }
+        ctx->root_dev_valid = 0;
+        bf_walk (path, 0, ctx, seen);
+    }
+    free (path);
+    fclose (in);
 }
 
 int
 find_builtin (WORD_LIST *list)
 {
+    bf_reported = 0;
     /* Convert WORD_LIST → argv. */
     int argc = 0;
     for (WORD_LIST *p = list; p; p = p->next) argc++;
-	if (argc < 1)
-	{
-	    builtin_usage ();
-	    return EX_USAGE;
-	}
+    if (list && !strcmp (list->word->word, "--help")) {
+        builtin_help ();
+        return EXECUTION_SUCCESS;
+    }
     char **argv = malloc ((argc + 1) * sizeof *argv);
     if (!argv) { builtin_error ("malloc: %s", strerror (errno)); return EXECUTION_FAILURE; }
     int i = 0;
@@ -1329,6 +2528,55 @@ find_builtin (WORD_LIST *list)
         if      (!strcmp (a, "-H")) follow = BF_FOLLOW_ARGS;
         else if (!strcmp (a, "-L")) follow = BF_FOLLOW_ALL;
         else if (!strcmp (a, "-P")) follow = BF_FOLLOW_NONE;
+        else if (!strncmp (a, "-D", 2)) {
+            /* Debug flags: accepted, and only "help" does anything here. */
+            const char *flags = a[2] ? a + 2 : argv[opt_start + 1];
+            if (!flags) {
+                builtin_error ("Missing argument after the -D option.");
+                fputs ("Try 'find --help' for more information.\n", stderr);
+                free (argv);
+                return EXECUTION_FAILURE;
+            }
+            if (!a[2]) opt_start++;
+            static const char *const known[] = { "exec", "opt", "rates", "search", "stat",
+                                                  "time", "tree", "all", "help", "cost", NULL };
+            int want_help = 0;
+            for (const char *f = flags; *f; ) {
+                size_t n = strcspn (f, ",");
+                int ok = 0;
+                for (int k = 0; known[k]; k++)
+                    if (strlen (known[k]) == n && !strncmp (known[k], f, n)) ok = 1;
+                if (n == 4 && !strncmp (f, "help", 4)) want_help = 1;
+                if (n && !ok) builtin_error ("Ignoring unrecognised debug flag '%.*s'", (int) n, f);
+                f += n;
+                if (*f == ',') f++;
+            }
+            if (want_help) {
+                puts ("Valid arguments for -D:\n"
+                      "exec       Report each command run by -exec, -execdir, -ok and -okdir\n"
+                      "opt        Report how the expression was optimised\n"
+                      "rates      Report how often each test succeeded\n"
+                      "search     Report each step of the directory walk\n"
+                      "stat       Report each stat(2) and lstat(2) call\n"
+                      "time       Report time-of-day and timestamp comparisons\n"
+                      "tree       Print the parsed expression\n"
+                      "all        Turn on every flag except help\n"
+                      "help       Print this list");
+                fflush (stdout);
+                free (argv);
+                return EXECUTION_SUCCESS;
+            }
+        }
+        else if (!strncmp (a, "-O", 2)) {
+            const char *digits = a + 2;
+            if (!*digits || digits[strspn (digits, "0123456789")] ||
+                strtoul (digits, NULL, 10) > USHRT_MAX) {
+                builtin_error ("invalid optimization level: %s", digits);
+                free (argv);
+                return EXECUTION_FAILURE;
+            }
+            /* The traversal evaluates expressions in source order at every level. */
+        }
         else break;
         opt_start++;
     }
@@ -1343,48 +2591,80 @@ find_builtin (WORD_LIST *list)
         if (a[0] == '-' || !strcmp (a, "(") || !strcmp (a, "!")) break;
         n_paths++;
     }
-    /* When no path is given, default to ".". Don't mutate eff_argv[0] —
-       it's the first expression token and clobbering it loses the
-       predicate. */
-    const char *default_path = ".";
-    char **paths;
-    int paths_count;
-    if (n_paths == 0) { paths = (char **) &default_path; paths_count = 1; }
-    else               { paths = eff_argv; paths_count = n_paths; }
-
     bf_ctx ctx = {0};
+    ctx.dir_fd = -1;
     ctx.maxdepth = -1;
     ctx.mindepth = 0;
     ctx.follow   = follow;
+    ctx.now      = time (NULL);
+    static const int ls_widths[6] = { 9, 6, 3, 8, 8, 8 };
+    memcpy (ctx.ls_w, ls_widths, sizeof ctx.ls_w);
 
     bf_parse pp = { .argc = eff_argc - n_paths, .argv = eff_argv + n_paths, .pos = 0 };
-    if (pp.argc > 0)
+    if (!bf_files_options (&pp, &ctx)) { free (argv); return EXECUTION_FAILURE; }
+    if (pp.pos < pp.argc)
     {
-        ctx.root = bf_parse_or (&pp, &ctx);
+        ctx.root = bf_parse_list (&pp, &ctx);
+        if (ctx.early_exit)
+        {
+            bf_free (ctx.root);
+            free (argv);
+            return EXECUTION_SUCCESS;
+        }
         if (!ctx.root || pp.pos != pp.argc)
 	        {
 	            bf_free (ctx.root);
-	            const char *unparsed = (pp.pos < pp.argc) ? pp.argv[pp.pos] : "(end of args)";
-	            builtin_error ("parse error in find expression at: %s", unparsed);
-	            builtin_usage ();
+	            if (!bf_reported) {
+	                const char *unparsed = (pp.pos < pp.argc) ? pp.argv[pp.pos] : "(end of args)";
+	                builtin_error ("parse error in find expression at: %s", unparsed);
+	                builtin_usage ();
+	            }
 	            free (argv);
-	            return EX_USAGE;
+	            return EXECUTION_FAILURE;
 	        }
     }
 
+    /* -delete implies -depth, under which -prune does nothing: GNU refuses
+       rather than delete inside the "pruned" tree, unless -depth is given. */
+    if (ctx.saw_delete && ctx.saw_prune && !ctx.explicit_depth) {
+        builtin_error ("The -delete action automatically turns on -depth, but -prune does nothing when -depth is in effect.  If you want to carry on anyway, just explicitly use the -depth option.");
+        bf_free (ctx.root);
+        free (argv);
+        return EXECUTION_FAILURE;
+    }
+
     bf_seen seen = {0};
-    for (int j = 0; j < paths_count; j++) {
-        ctx.root_dev_valid = 0;
-        bf_walk (paths[j], 0, &ctx, &seen);
+    if (ctx.files0_from)
+        bf_walk_files (&ctx, &seen, n_paths ? eff_argv[0] : NULL);
+    else {
+        for (int j = 0; j < (n_paths ? n_paths : 1) && !ctx.quit; j++) {
+            ctx.root_dev_valid = 0;
+            bf_walk (n_paths ? eff_argv[j] : ".", 0, &ctx, &seen);
+        }
     }
 
     /* Flush any pending `-exec ... +` batches. */
-    bf_flush_all (ctx.root);
+    bf_flush_all (ctx.root, &ctx, 0);
+    if (ctx.dir_fd >= 0) close (ctx.dir_fd);
+    bf_ok_release (&ctx);
 
     bf_free (ctx.root);
     free (seen.dev);
     free (seen.ino);
     free (argv);
+    /* GNU find names standard output, then says "write error". The
+       reason is the failed flush's, or what an earlier failed write left. */
+    int last_errno = errno;
+    errno = 0;
+    if (fflush (stdout) != 0 || ferror (stdout)) {
+        int e = errno ? errno : last_errno ? last_errno : EIO;
+        char *q = bos_quote ("standard output");
+        builtin_error ("%s: %s", q ? q : "standard output", strerror (e));
+        builtin_error ("write error");
+        free (q);
+        clearerr (stdout);
+        ctx.exit_status = 1;
+    }
     /* Match GNU/BSD find: 0 on full success, 1 if any path could not be
        descended (permission denied, broken non-ENOENT lstat). */
     return ctx.exit_status ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
@@ -1393,46 +2673,82 @@ find_builtin (WORD_LIST *list)
 char *find_doc[] = {
     "POSIX-shape find(1) — recursive directory search.",
     "",
-    "    bashfind [-H|-L|-P] PATH... [EXPR]",
+    "    find [-H|-L|-P] [-D FLAGS] [PATH...] [EXPR]",
     "",
     "    -H  follow symlinks only when named on the command line",
     "    -L  follow symlinks at every depth (cycles broken by dev/ino)",
     "    -P  never follow symlinks (default)",
+    "    -D FLAGS  debug flags (comma list); accepted, -D help lists them",
+    "",
+    "    -files0-from FILE  read NUL-separated starting paths (use - for stdin)",
+    "    Operators by precedence: !, -a/-and, -o/-or, then comma",
     "",
     "Predicates:",
     "    -name PAT        glob match against basename",
     "    -iname PAT       case-insensitive -name",
-    "    -path PAT        glob match against full path",
-    "    -type X          X is one of f d l c b p s",
-    "    -size N[ckM]     size compare; +N larger / -N smaller",
+    "    -path PAT        glob match against full path (also -wholename)",
+    "    -ipath PAT       case-insensitive -path (also -iwholename)",
+    "    -type X          X is one of f d l c b p s, or a list such as f,d",
+    "    -xtype X         like -type, for a symlink the type -type does not check",
+    "    -size N[bcwkMG]  size in units rounded up: +N more / -N fewer than N;",
+    "                     b 512 bytes (default), c 1, w 2, k KiB, M MiB, G GiB",
     "    -mtime N         modified N days ago; +N older / -N newer",
     "    -mmin N          modified N minutes ago; +N older / -N newer",
     "    -amin/-cmin N    access/change time in minutes",
     "    -atime/-ctime N  access/change time in days",
+    "    -daystart        later -*min/-*time ages count from the end of today",
     "    -perm MODE       exact mode; -MODE all bits; /MODE any bit",
     "                     MODE may be octal or symbolic (u+x,g-w,a=r)",
     "    -user/-group N   owner/group name",
     "    -uid/-gid N      numeric owner/group id",
     "    -nouser/-nogroup owner/group id has no passwd/group entry",
-    "    -regex PAT       POSIX ERE match against full path",
+    "    -regex PAT       regex that must match the whole path (Emacs syntax by default)",
     "    -iregex PAT      case-insensitive -regex",
+    "    -regextype TYPE  posix-basic, posix-minimal-basic, ed, grep, sed (BRE);",
+    "                     posix-extended, posix-egrep, egrep, awk, posix-awk,",
+    "                     gnu-awk (ERE); emacs, findutils-default (Emacs)",
     "    -maxdepth N      limit recursion",
     "    -mindepth N      skip output until depth >= N",
+    "    -depth, -d       evaluate each directory after its contents (always true)",
+    "    -follow          old spelling of -L",
+    "    -warn, -nowarn   accepted (always true)",
     "    -xdev, -mount    do not descend into directories on other filesystems",
-    "    -prune           skip subtree below this point",
+    "    -quit            stop immediately after flushing pending -exec ... + batches",
+    "    -prune           skip subtree below this point unless -depth or -delete is used",
     "    -empty           zero-size files / empty directories",
     "    -newer FILE      modified after FILE's mtime",
+    "    -anewer/-cnewer FILE, -newerXY REF   X (a, m, c) of the file is newer",
+    "                     than Y (a, m, c of REF, or t: REF is a date)",
+    "    -samefile FILE   same inode as FILE;  -inum [+-]N;  -links [+-]N",
+    "    -used N          accessed N days after the last status change",
+    "    -fstype TYPE     on a file system of TYPE (from /proc/self/mountinfo)",
+    "    -noleaf          accepted for GNU compatibility (always true)",
+    "    -ignore_readdir_race, -noignore_readdir_race",
+    "                     do (not) ignore files that vanish while searching",
+    "    -executable, -readable, -writable   access(2) allows it",
+    "    -true, -false    always true / always false",
     "Operators: -a (implicit), -o, ! / -not, ( )",
     "Actions:",
     "    -print           one path per line (default)",
     "    -print0          NUL-separated paths (pipe to xargs -0)",
-    "    -printf FORMAT   bounded GNU formatter: %% \\n \\0 \\\\ %p %f %h %y %s",
+    "    -printf FORMAT   GNU directives %% %a %Ak %b %c %Ck %d %D %f %F %g %G %h",
+    "                     %H %i %k %l %m %M %n %p %P %s %S %t %Tk %u %U %y %Y with",
+    "                     [-][WIDTH][.PREC] (k: strftime letter or @ + S T X);",
+    "                     escapes \\a \\b \\c \\f \\n \\r \\t \\v \\\\ \\NNN",
+    "    -fprint FILE, -fprint0 FILE, -fprintf FILE FORMAT",
+    "                     -print, -print0, -printf into FILE",
+    "    -ls, -fls FILE   `ls -dils` style line (1 KiB blocks; 512-byte blocks",
+    "                     when POSIXLY_CORRECT is set), to stdout or FILE",
     "    -delete          depth-first unlink/rmdir matched paths",
     "    -exec CMD {} \\;  per-file fork+exec (`{}` substituted)",
     "    -exec CMD {} +   batched: queue paths up to ARG_MAX, then exec",
     "    -execdir CMD ... like -exec but cwd is the file's parent dir",
+    "    -ok CMD ... \\;    like -exec ;, after asking `< CMD ... FILE > ?' on",
+    "                     stderr; a line from stdin starting with y or Y agrees",
+    "    -okdir CMD ... \\; like -execdir ;, asking first as -ok does",
+    "Also: -version, --version, -help, --help.",
     "",
-    "Out of scope: -links, -inum, -anewer, full GNU -printf formatting.",
+    "Out of scope: birth times (-newerB*), SELinux %Z.",
     (char *)NULL
 };
 
@@ -1441,6 +2757,6 @@ struct builtin bashfind_struct = {
     find_builtin,
     BUILTIN_ENABLED,
     find_doc,
-    "bashfind [-H|-L|-P] PATH... [EXPR]",
+    "find [-H|-L|-P] [PATH...] [EXPR]",
     0
 };

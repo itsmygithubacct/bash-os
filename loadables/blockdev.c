@@ -228,8 +228,8 @@ blockdev_builtin (WORD_LIST *list)
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
-        else if (!strcmp (w, "--help")) { for (char **lp = blockdev_doc; *lp; lp++) puts (*lp); return finish_output (EXECUTION_SUCCESS); }
-        else if (!strcmp (w, "--version")) { puts ("blockdev 1.0 (bash-loadable)"); return finish_output (EXECUTION_SUCCESS); }
+        else if (!strcmp (w, "--help") || !strcmp (w, "-h")) { builtin_help (); return finish_output (EXECUTION_SUCCESS); }
+        else if (!strcmp (w, "--version")) { puts ("blockdev from util-linux 2.41.5"); return finish_output (EXECUTION_SUCCESS); }
         else if (!strcmp (w, "--report")) { want_report = 1; list = list->next; continue; }
         else if (!find_action (w)) {
             builtin_error ("Unknown command: %s", w);

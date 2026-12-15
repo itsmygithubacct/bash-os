@@ -7,7 +7,10 @@
     "Directory and symbolic-link lstat reporting, plus -L and --dereference target reporting.",
     "Hard-link count, multiple operands, -- operand termination, and partial failure status when one operand is missing.",
     "--printf backslash escapes and its lack of an implicit trailing newline.",
-    "Bash type/help metadata and the documented associative-array -A extension."
+    "Bash type/help metadata and the documented associative-array -A extension.",
+    "GNU -f/--file-system with stable statfs fields and the missing-operand error.",
+    "G59: --printf FORMAT and --format FORMAT as separate words.",
+    "r83-a3-009: --cached=MODE and --cached MODE take default, never or always (or a unique abbreviation); a bad or ambiguous MODE and a missing one fail in GNU form."
   ],
   "exclusions": [
     "Raw default and -t output are not byte-compared because their inode and creation-time fields vary between the harness's independently constructed reference and candidate fixture trees; stable format directives are compared directly.",
@@ -230,6 +233,73 @@
       "script": "printf x > \"target'quote\"\nln -s \"target'quote\" \"link'quote\"\nstat -c '%N' \"link'quote\"",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "file-system-stable-fields",
+      "kind": "parity",
+      "purpose": "stat -f/--file-system reports the file system holding the operand (guest compatibility pass 1); only fields that cannot change between the two arms are printed.",
+      "requires": [
+        "stat"
+      ],
+      "script": "stat -f -c '%n|%t|%T|%l|%s|%S|%i' .\nstat --file-system --printf='%T %l\\n' .\nstat -f -c '%n' missing || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "epoch-fraction-precision",
+      "kind": "parity",
+      "purpose": "Guest compatibility pass 2 (G34 follow-up): a precision on %X %Y %Z prints that many fraction digits, truncated; %.Y alone prints nine; width still pads.",
+      "script": "touch -d '2024-03-05 07:08:09.56789' f\ntouch -a -d '2001-02-03 04:05:06' f\nstat -c '%.1Y|%.3Y|%.Y|%Y|%14.2Y|%-14.1Y|%.4X|%.0Y' f",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "stat",
+        "touch"
+      ]
+    },
+    {
+      "id": "printf-and-format-separate-argument",
+      "kind": "parity",
+      "purpose": "G59: --printf FORMAT and --format FORMAT take the next word as FORMAT, like --printf=FORMAT and --format=FORMAT.",
+      "requires": [
+        "stat"
+      ],
+      "script": "printf abc > f\nstat --printf '%n:%s\\n' f\nstat --printf='%s\\t%n\\n' f\nstat --format '%n %s' f\nstat --printf '%n' f f; echo",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "g113-usage-errors",
+      "kind": "parity",
+      "purpose": "stat usage errors print GNU's wording (\"missing operand\", getopt messages) and the Try line and exit 1 (guest pass 7, G113).",
+      "requires": [
+        "stat"
+      ],
+      "script": "s() { local rc=0; eval \"$1\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\ns 'stat -Q'\ns 'stat --bogus'\ns stat\ns 'stat -c'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass9-statx-wording",
+      "kind": "parity",
+      "purpose": "Docker parity errors/stat: coreutils 9.7 reports a missing file as \"cannot statx\", quoting the name as a shell word; file-system mode quotes it the same way.",
+      "requires": [
+        "stat"
+      ],
+      "script": "stat nosuch </dev/null || echo \"rc=$?\"\nstat 'no such' </dev/null || echo \"rc=$?\"\nstat -L nosuch </dev/null || echo \"rc=$?\"\nstat -f 'no such' </dev/null || echo \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r83-cached-mode",
+      "kind": "parity",
+      "purpose": "r83-a3-009: --cached=never/always/default, the abbreviations n and al, and --cached never as two words leave the reported attributes unchanged on a local file system; --cached=bogus, --cached= and --cached without MODE fail with status 1 and GNU's argmatch or getopt wording. A trailing --cached or --printf with no argument does not take the operand before it.",
+      "requires": [
+        "stat"
+      ],
+      "script": "echo a > f\nfor m in never always default n al; do rc=0; stat --cached=$m -c %s f || rc=$?; echo \"$m rc=$rc\"; done\nrc=0; stat --cached never -c '%s %n' f || rc=$?; echo \"two-words rc=$rc\"\nrc=0; stat -c %s f --cached=always || rc=$?; echo \"after rc=$rc\"\nfor a in --cached=bogus --cached=; do rc=0; stat \"$a\" -c %s f || rc=$?; echo \"$a rc=$rc\"; done\nrc=0; stat -c %s f --cached || rc=$?; echo \"missing rc=$rc\"\nrc=0; stat f --printf || rc=$?; echo \"printf-missing rc=$rc\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

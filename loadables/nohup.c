@@ -32,8 +32,11 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "gnu-quote.h"
 #include "child-wait.h"
 #include "command-run.h"
+#include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 extern char *nohup_doc[];
 
@@ -145,58 +148,48 @@ bn_redirect_tty (void)
     return 0;
 }
 
-static void
-bn_exec_shell_fallback (char **argv, int argc)
-{
-    char **sh_argv = calloc ((size_t) argc + 2, sizeof *sh_argv);
-    if (!sh_argv)
-        return;
-
-    sh_argv[0] = "sh";
-    sh_argv[1] = argv[0];
-    for (int i = 1; i < argc; i++)
-        sh_argv[i + 1] = argv[i];
-    sh_argv[argc + 1] = NULL;
-
-    execv ("/bin/sh", sh_argv);
-    execvp ("sh", sh_argv);
-    free (sh_argv);
-}
-
 int
 nohup_builtin (WORD_LIST *list)
 {
-	if (!list) {
-	    builtin_usage ();
-	    return BN_USAGE_FAILURE;
-	}
-
-    /* coreutils-shape info flags before the command. The only flags
-       coreutils nohup itself recognizes are --help and --version; any
-       other leading argument is treated as the command name. A literal
-       `--` terminates option parsing so e.g. `bashnohup -- --help`
-       still execs a program named `--help`. */
-    {
+    /* GNU nohup reads options as getopt_long does in "+" mode, knowing
+       only --help and --version (any unambiguous prefix): the first
+       non-option word is the command, `--` ends the options (so
+       `nohup -- --help` runs a program named --help), and every other
+       option word is a usage error. Usage errors give glibc's wording,
+       the coreutils Try line and status 125. */
+    while (list) {
         const char *w = list->word->word;
-        if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
-            for (char **lp = nohup_doc; *lp; lp++) puts (*lp);
+        size_t n = strlen (w);
+        if (w[0] != '-' || w[1] == '\0')
+            break;
+        if (!strcmp (w, "--")) { list = list->next; break; }
+        if (w[1] == '-' && n - 2 <= 4 && !strncmp (w + 2, "help", n - 2)) {
+            if (!bos_gnu_help ("nohup"))
+              for (char **lp = nohup_doc; *lp; lp++) puts (*lp);
             return EXECUTION_SUCCESS;
         }
-        if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
-            puts ("bashnohup 1.0 (bash-loadable, coreutils-compatible)");
+        if (w[1] == '-' && n - 2 <= 7 && !strncmp (w + 2, "version", n - 2)) {
+            puts ("nohup (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
-        if (!strcmp (w, "--")) {
-            list = list->next;
-            if (!list) {
-                builtin_usage ();
-                return BN_USAGE_FAILURE;
-            }
-        } else if (w[0] == '-' && w[1] != '\0') {
-            builtin_error ("invalid option: %s", w);
-            builtin_usage ();
+        if (w[1] == '-' && strchr (w, '=')) {
+            size_t k = (size_t) (strchr (w, '=') - w);
+            if (k > 2 && k - 2 <= 4 && !strncmp (w + 2, "help", k - 2))
+                builtin_error ("option '--help' doesn't allow an argument");
+            else if (k > 2 && k - 2 <= 7 && !strncmp (w + 2, "version", k - 2))
+                builtin_error ("option '--version' doesn't allow an argument");
+            else
+                builtin_error ("unrecognized option '%s'", w);
+            bos_shim_try_help ("nohup");
             return BN_USAGE_FAILURE;
         }
+        bos_shim_bad_option (w, (unsigned char) w[1], "nohup");
+        return BN_USAGE_FAILURE;
+    }
+    if (!list) {
+        builtin_error ("missing operand");
+        bos_shim_try_help ("nohup");
+        return BN_USAGE_FAILURE;
     }
 
     /* Build argv. */
@@ -222,7 +215,9 @@ nohup_builtin (WORD_LIST *list)
     maybe_make_export_env ();
     fflush (stdout);
     fflush (stderr);
-    pid_t pid = fork ();
+    /* In a child bash forked just for this builtin, run CMD in place (GNU
+       nohup execs it); that branch never returns. */
+    pid_t pid = bos_owns_process () ? 0 : fork ();
     if (pid < 0) {
         builtin_error ("fork: %s", strerror (errno));
         bos_child_wait_end (&child_wait);
@@ -243,15 +238,11 @@ nohup_builtin (WORD_LIST *list)
         }
         if (bn_redirect_tty () < 0)
             _exit (BN_USAGE_FAILURE);
-        bos_run_builtin (argv[0], argv, NULL);
-        execvp (argv[0], argv);
+        bos_exec_program (argv[0], argv, NULL, 1);
         int err = errno;
-        if (err == ENOEXEC) {
-            bn_exec_shell_fallback (argv, argc);
-            err = errno;
-        }
-        fprintf (stderr, "nohup: failed to run command '%s': %s\n",
-                 argv[0], strerror (err));
+        char *q = bos_quote (argv[0]);
+        fprintf (stderr, "nohup: failed to run command %s: %s\n",
+                 q ? q : argv[0], strerror (err));
         _exit (err == ENOENT ? 127 : 126);
     }
     free (argv);
@@ -271,7 +262,7 @@ nohup_builtin (WORD_LIST *list)
 
 char *nohup_doc[] = {
     "Run CMD with SIGHUP ignored and tty fds redirected.",
-    "CMD may be an enabled shell builtin or an external executable.",
+    "Search PATH for CMD. A standalone builtin can supply a missing program.",
     "",
     "    bashnohup CMD [ARGS...]",
     "",

@@ -166,30 +166,30 @@ static void
 slab_usage(FILE *fp)
 {
     fputs("\n"
-          "Usage:\n"
-          " slabtop [options]\n"
-          "\n"
-          "Options:\n"
-          " -d, --delay <secs>  delay updates\n"
-          " -o, --once          only display once, then exit\n"
-          " -s, --sort <char>   specify sort criteria by character (see below)\n"
-          "\n"
-          " -h, --help     display this help and exit\n"
-          " -V, --version  output version information and exit\n"
-          "\n"
-          "The following are valid sort criteria:\n"
-          " a: sort by number of active objects\n"
-          " b: sort by objects per slab\n"
-          " c: sort by cache size\n"
-          " l: sort by number of slabs\n"
-          " v: sort by (non display) number of active slabs\n"
-          " n: sort by name\n"
-          " o: sort by number of objects (the default)\n"
-          " p: sort by (non display) pages per slab\n"
-          " s: sort by object size\n"
-          " u: sort by cache utilization\n"
-          "\n"
-          "For more details see slabtop(1).\n", fp);
+"Usage:\n"
+" slabtop [options]\n"
+"\n"
+"Options:\n"
+" -d, --delay <secs>  wait <secs> seconds between updates\n"
+" -o, --once          show one screen and exit\n"
+" -s, --sort <char>   order the caches by <char> (see below)\n"
+"\n"
+" -h, --help     show this help and exit\n"
+" -V, --version  show version information and exit\n"
+"\n"
+"Sort keys for -s:\n"
+" a: active objects\n"
+" b: objects per slab\n"
+" c: cache size\n"
+" l: slab count\n"
+" v: active slabs (not shown)\n"
+" n: name\n"
+" o: object count (the default)\n"
+" p: pages per slab (not shown)\n"
+" s: object size\n"
+" u: how full the cache is\n"
+"\n"
+"The slabtop(1) manual has more.\n", fp);
 }
 
 static int
@@ -512,11 +512,11 @@ char *slabtop_doc[] = {
     "",
     "    slabtop [options]",
     "",
-    "    -d, --delay <secs>  delay updates",
-    "    -o, --once          only display once, then exit",
+    "    -d, --delay <secs>  wait <secs> seconds between updates",
+    "    -o, --once          show one screen and exit",
     "    -s, --sort <char>   sort by a/b/c/l/v/n/o/p/s/u",
-    "    -h, --help          display help and exit",
-    "    -V, --version       output version information and exit",
+    "    -h, --help          show this help and exit",
+    "    -V, --version       show version information and exit",
     (char *) NULL
 };
 

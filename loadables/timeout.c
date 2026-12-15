@@ -46,6 +46,9 @@
 
 #include "loadables.h"
 #include "command-run.h"
+#include "shim-prog-name.h"
+#include "gnu-longopt.h"
+#include "bos-gnu-help.h"
 
 /* Parse "30", "30s", "1.5m", "2h" → seconds (double). */
 static int
@@ -178,9 +181,7 @@ static void
 bto_verbose_signal (int sig, const char *cmd)
 {
     const char *nm = bto_signal_name (sig);
-    const char *codeset = nl_langinfo (CODESET);
-    int utf8 = codeset && (strcasecmp (codeset, "UTF-8") == 0
-                           || strcasecmp (codeset, "UTF8") == 0);
+    int utf8 = bos_quote_utf8 ();
     const char *open_quote = utf8 ? "\342\200\230" : "'";
     const char *close_quote = utf8 ? "\342\200\231" : "'";
     if (nm)
@@ -194,14 +195,45 @@ bto_verbose_signal (int sig, const char *cmd)
 
 /* Signal only the child in foreground mode; otherwise target its process
    group, falling back to the child if the group does not exist. */
+/* Set when the shell forked timeout as a job of its own (an interactive
+   prompt): CMD then stays in that group, which may own the terminal, and
+   timeout signals the group, as GNU timeout leading its own group does. */
+static int bto_share_group;
+
 static void
 bto_signal_child (pid_t child, int sig, int foreground)
 {
     if (foreground)
         kill (child, sig);
+    else if (bto_share_group) {
+        if (sig == SIGKILL || sig == SIGSTOP) {
+            kill (child, sig);
+            return;
+        }
+        struct sigaction ign = {0}, old;
+        ign.sa_handler = SIG_IGN;
+        sigemptyset (&ign.sa_mask);
+        sigaction (sig, &ign, &old);
+        kill (0, sig);
+        sigaction (sig, &old, NULL);
+    }
     else if (kill (-child, sig) < 0 && errno == ESRCH)
         kill (child, sig);
 }
+
+/* A termination signal received while timeout is the whole job of its
+   process (`timeout D CMD &`): forwarded to CMD as GNU timeout does, after
+   which timeout keeps waiting and reports CMD's status. In the calling
+   shell's own process the shell keeps its usual dispositions. */
+static volatile sig_atomic_t bto_forward_sig;
+
+static void
+bto_forward_handler (int sig)
+{
+    bto_forward_sig = sig;
+}
+
+static const int bto_forwarded[] = { SIGTERM, SIGINT, SIGHUP, SIGQUIT };
 
 /* Close the child's pidfd (if any) and restore the caller's mask.
    SIGCHLD stays pending: we never dequeue it, so Bash still reaps
@@ -254,117 +286,87 @@ timeout_builtin (WORD_LIST *list)
     int foreground = 0;
     int verbose = 0;
 
-    WORD_LIST *p = list;
-    while (p) {
-        const char *w = p->word->word;
-        if (strcmp (w, "--") == 0) { p = p->next; break; }
-        if (strcmp (w, "--help") == 0 || strcmp (w, "-h") == 0) {
+    /* glibc getopt_long in "+" mode, as GNU timeout: options up to the
+       first operand (DURATION), clusters such as -vs9, abbreviations,
+       "--". Option arguments are checked as they are read; then a missing
+       operand gets only the Try line, as GNU's. */
+    static const struct bos_longopt timeout_longopts[] = {
+        { "kill-after", BOS_REQ_ARG, 'k' },
+        { "signal", BOS_REQ_ARG, 's' },
+        { "verbose", BOS_NO_ARG, 'v' },
+        { "foreground", BOS_NO_ARG, 'f' },
+        { "preserve-status", BOS_NO_ARG, 'p' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
+    const char *prog = bos_shim_prog_name ("timeout");
+    bos_getopt g;
+    int c, nwords = 0;
+    char *quoted;
+
+    bos_getopt_init (&g, prog, "fk:ps:v", timeout_longopts, list);
+    g.posix = 1;
+    while ((c = bos_getopt_next (&g)) != -1) {
+        switch (c) {
+        case 'k':
+            if (bto_parse_duration (g.optarg, &kill_after) < 0) {
+                quoted = bos_quote (g.optarg);
+                builtin_error ("invalid time interval %s", quoted ? quoted : g.optarg);
+                free (quoted);
+                bos_shim_try_help ("timeout");
+                bos_getopt_free (&g);
+                return 125;
+            }
+            break;
+        case 's':
+            sig = bto_parse_signal (g.optarg);
+            if (sig < 0) {
+                quoted = bos_quote (g.optarg);
+                builtin_error ("%s: invalid signal", quoted ? quoted : g.optarg);
+                free (quoted);
+                bos_shim_try_help ("timeout");
+                bos_getopt_free (&g);
+                return 125;
+            }
+            break;
+        case 'v': verbose = 1; break;
+        case 'f': foreground = 1; break;
+        case 'p': preserve_status = 1; break;
+        case BOS_OPT_HELP: {
             char **d;
-            for (d = timeout_doc; *d; d++) puts (*d);
+            bos_getopt_free (&g);
+            if (!bos_gnu_help ("timeout"))
+              for (d = timeout_doc; *d; d++) puts (*d);
             return EXECUTION_SUCCESS;
         }
-        if (strcmp (w, "--version") == 0) {
+        case BOS_OPT_VERSION:
+            bos_getopt_free (&g);
             puts ("timeout 1.0 (bash-loadable, coreutils-compatible)");
             return EXECUTION_SUCCESS;
+        default:
+            bos_getopt_free (&g);
+            return 125;
         }
-        if (strcmp (w, "--preserve-status") == 0) {
-            preserve_status = 1;
-            p = p->next;
-            continue;
-        }
-        if (strcmp (w, "--foreground") == 0) {
-            foreground = 1;
-            p = p->next;
-            continue;
-        }
-        if (strcmp (w, "--verbose") == 0 || strcmp (w, "-v") == 0) {
-            verbose = 1;
-            p = p->next;
-            continue;
-        }
-	    if (strcmp (w, "-s") == 0) {
-	        if (!p->next) {
-	            builtin_error ("-s needs SIG");
-	            builtin_usage ();
-	            return 125;
-	        }
-	        sig = bto_parse_signal (p->next->word->word);
-	        if (sig < 0) { fprintf (stderr, "timeout: '%s': invalid signal\n", p->next->word->word); return 125; }
-	        p = p->next->next;
-	        continue;
-	    }
-        if (strncmp (w, "--signal=", 9) == 0) {
-            sig = bto_parse_signal (w + 9);
-            if (sig < 0) { fprintf (stderr, "timeout: '%s': invalid signal\n", w + 9); return 125; }
-            p = p->next; continue;
-        }
-        if (strcmp (w, "--signal") == 0) {
-            if (!p->next) {
-                builtin_error ("--signal needs SIG");
-                builtin_usage ();
-                return 125;
-            }
-            sig = bto_parse_signal (p->next->word->word);
-            if (sig < 0) { fprintf (stderr, "timeout: '%s': invalid signal\n", p->next->word->word); return 125; }
-            p = p->next->next;
-            continue;
-        }
-	    if (strcmp (w, "-k") == 0) {
-	        if (!p->next) {
-	            builtin_error ("-k needs DUR");
-	            builtin_usage ();
-	            return 125;
-	        }
-	        if (bto_parse_duration (p->next->word->word, &kill_after) < 0) {
-	            builtin_error ("invalid kill-after duration: %s", p->next->word->word);
-	            return 125;
-	        }
-	        p = p->next->next; continue;
-        }
-        if (strncmp (w, "--kill-after=", 13) == 0) {
-            if (bto_parse_duration (w + 13, &kill_after) < 0) {
-                builtin_error ("invalid kill-after duration: %s", w + 13);
-                return 125;
-            }
-            p = p->next; continue;
-	    }
-        if (strcmp (w, "--kill-after") == 0) {
-            if (!p->next) {
-                builtin_error ("--kill-after needs DUR");
-                builtin_usage ();
-                return 125;
-            }
-            if (bto_parse_duration (p->next->word->word, &kill_after) < 0) {
-                builtin_error ("invalid kill-after duration: %s", p->next->word->word);
-                return 125;
-            }
-            p = p->next->next; continue;
-        }
-	    /* First non-flag is DURATION. */
-	    if (w[0] == '-' && w[1] != '\0') {
-	        builtin_error ("unknown flag: %s", w);
-	        builtin_usage ();
-	        return 125;
-	    }
-	    if (bto_parse_duration (w, &duration) < 0) {
-	        fprintf (stderr, "timeout: invalid time interval '%s'\n", w);
-	        return 125;
-        }
-        cmd_list = p->next;
-        break;
     }
-    /* --foreground: skip setpgid(0,0) in the child so the child stays in
-       the controlling-terminal pgrp and SIGINT/SIGQUIT from the tty reach
-       it (GNU timeout semantics). Default mode still calls setpgid for
-       process-group kill coverage. */
-    /* Handle "--" terminator: remaining words after "--" are duration + cmd. */
-    if (duration < 0 && p && bto_parse_duration (p->word->word, &duration) >= 0) {
-        cmd_list = p->next;
-    }
-    if (duration < 0 || !cmd_list) {
-        builtin_usage ();
+    if (g.noperands < 2) {
+        bos_getopt_free (&g);
+        bos_shim_try_help ("timeout");
         return 125;
     }
+    if (bto_parse_duration (g.operands[0], &duration) < 0) {
+        quoted = bos_quote (g.operands[0]);
+        builtin_error ("invalid time interval %s", quoted ? quoted : g.operands[0]);
+        free (quoted);
+        bos_shim_try_help ("timeout");
+        bos_getopt_free (&g);
+        return 125;
+    }
+    /* In "+" mode the operands are the list's tail: DURATION, CMD, ARGs. */
+    for (WORD_LIST *w = list; w; w = w->next) nwords++;
+    cmd_list = list;
+    for (int skip = nwords - g.noperands + 1; skip > 0; skip--) cmd_list = cmd_list->next;
+    bos_getopt_free (&g);
 
     /* Build argv. */
     int argc = 0;
@@ -389,6 +391,16 @@ timeout_builtin (WORD_LIST *list)
     sigaddset (&chld_set, SIGCHLD);
     sigprocmask (SIG_BLOCK, &chld_set, &prev_set);
 
+    /* Decide before forking: the command child must not inherit the handler
+       or the sole-child mark. */
+    int forward = bos_owns_process ();
+    {
+        extern int bashos_util_child;
+        bto_share_group = !foreground && bashos_util_child
+                          && !(subshell_environment & SUBSHELL_PIPE)
+                          && getpgrp () == getpid ();
+    }
+
     maybe_make_export_env ();
     fflush (stdout);
     fflush (stderr);
@@ -403,7 +415,7 @@ timeout_builtin (WORD_LIST *list)
         bos_prepare_child ();
         /* Restore signal mask in child so it sees signals normally. */
         sigprocmask (SIG_SETMASK, &prev_set, NULL);
-        if (!foreground)
+        if (!foreground && !bto_share_group)
             setpgid (0, 0);  /* own process group — subprocess coverage on kill */
         /* Optional pgid probe for tests: write the post-setpgid pgid to
            the path named by BASHTIMEOUT_PGID_PROBE. Lets the test observe
@@ -422,18 +434,26 @@ timeout_builtin (WORD_LIST *list)
                 close (pfd);
             }
         }
-        bos_run_builtin (argv[0], argv, NULL);
-        execvp (argv[0], argv);
+        bos_exec_program (argv[0], argv, NULL, 1);
         /* Preserve execvp's error across diagnostic formatting and flushing. */
         int exec_error = errno;
-        fprintf (stderr, "timeout: failed to run command '%s': %s\n",
-                 argv[0], strerror (exec_error));
+        char *q = bos_quote (argv[0]);
+        fprintf (stderr, "timeout: failed to run command %s: %s\n",
+                 q ? q : argv[0], strerror (exec_error));
         fflush (stderr);
         _exit (exec_error == ENOENT ? 127 : 126);
     }
-    if (!foreground)
+    if (!foreground && !bto_share_group)
         setpgid (child, child);  /* close parent/child process-group setup race */
     free (argv);
+    if (forward) {
+        bto_forward_sig = 0;
+        struct sigaction fa = {0};
+        fa.sa_handler = bto_forward_handler;
+        sigemptyset (&fa.sa_mask);
+        for (size_t k = 0; k < sizeof bto_forwarded / sizeof *bto_forwarded; k++)
+            sigaction (bto_forwarded[k], &fa, NULL);
+    }
 
     /* Parent: SIGCHLD stays blocked so Bash cannot steal this child, but
        we must not dequeue it (sigtimedwait would). pidfd+ppoll wakes when
@@ -451,6 +471,13 @@ timeout_builtin (WORD_LIST *list)
     int killed_hard = 0;
     double elapsed_at_signal = 0;
     for (;;) {
+        if (forward && bto_forward_sig) {
+            int fs = bto_forward_sig;
+            bto_forward_sig = 0;
+            bto_signal_child (child, fs, foreground);
+            if (fs != SIGKILL && fs != SIGCONT)
+                bto_signal_child (child, SIGCONT, foreground);
+        }
         pid_t r = waitpid (child, &status, WNOHANG);
         if (r == child) break;
         if (r < 0 && errno == EINTR) continue;
@@ -547,7 +574,8 @@ char *timeout_doc[] = {
     "    --version           show version",
     "    -s SIG              initial signal (name, RTMIN[+N], RTMAX[-N], or number; default TERM)",
     "    -k DUR              send SIGKILL if still alive DUR after the initial signal",
-    "    --preserve-status   return CMD's actual exit status even on timeout",
+    "    -p, --preserve-status  return CMD's actual exit status even on timeout",
+    "    -f, --foreground    leave CMD in the caller's process group",
     "    -v, --verbose       diagnose to stderr any signal sent upon timeout",
     "                        (format: \"timeout: sending signal NAME to command 'CMD'\")",
     "    DURATION            <number>[s|m|h|d]  (default seconds; 0 disables the timeout)",

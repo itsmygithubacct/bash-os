@@ -82,6 +82,48 @@ ipcctl_finish_output (void)
     return EXECUTION_SUCCESS;
 }
 
+union ipcctl_semun {
+    int val;
+    struct semid_ds *buf;
+    unsigned short *array;
+};
+
+/* ipcctl --semvals ID: one "VALUE NCOUNT ZCOUNT PID" line per semaphore
+   of set ID, for ipcs -s -i (guest pass 61, G264). Read-only, so the
+   removal policy does not apply; the kernel checks read permission. */
+static int
+ipcctl_semvals (WORD_LIST *list)
+{
+    struct semid_ds ds;
+    union ipcctl_semun arg;
+    int id, val, ncnt, zcnt, pid;
+    unsigned long i;
+
+    if (list == NULL || list->next != NULL)
+        return ipcctl_usage ();
+    if (ipcctl_parse_id (list->word->word, &id) < 0) {
+        fprintf (stderr, "ipcctl: invalid id '%s'\n", list->word->word);
+        return EXECUTION_FAILURE;
+    }
+    arg.buf = &ds;
+    if (semctl (id, 0, IPC_STAT, arg) < 0) {
+        fprintf (stderr, "ipcctl: sem IPC_STAT failed for id %d: %s\n", id, strerror (errno));
+        return EXECUTION_FAILURE;
+    }
+    for (i = 0; i < (unsigned long) ds.sem_nsems; i++) {
+        val = semctl (id, (int) i, GETVAL);
+        ncnt = semctl (id, (int) i, GETNCNT);
+        zcnt = semctl (id, (int) i, GETZCNT);
+        pid = semctl (id, (int) i, GETPID);
+        if (val < 0 || ncnt < 0 || zcnt < 0 || pid < 0) {
+            fprintf (stderr, "ipcctl: sem read failed for id %d: %s\n", id, strerror (errno));
+            return EXECUTION_FAILURE;
+        }
+        printf ("%d %d %d %d\n", val, ncnt, zcnt, pid);
+    }
+    return ipcctl_finish_output ();
+}
+
 int
 ipcctl_builtin (WORD_LIST *list)
 {
@@ -101,6 +143,8 @@ ipcctl_builtin (WORD_LIST *list)
         puts ("ipcctl 1.0 (bash-os)");
         return ipcctl_finish_output ();
     }
+    if (!strcmp (op, "--semvals"))
+        return ipcctl_semvals (list->next);
     if (strcmp (op, "--rm") != 0)
         return ipcctl_usage ();
 
@@ -154,7 +198,9 @@ char *ipcctl_doc[] = {
     "Run gated System V IPC control operations.",
     "",
     "    ipcctl --rm shm|msg|sem <id>",
+    "    ipcctl --semvals <id>",
     "",
+    "--semvals prints VALUE NCOUNT ZCOUNT PID for each semaphore of a set.",
     "IDs must contain only decimal digits and fit in a nonnegative int.",
     "Mutating removal requires BASHOS_IPCRM_ALLOW_RMID=1.",
     (char *) NULL

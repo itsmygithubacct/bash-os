@@ -268,7 +268,7 @@ bsv_writef (const char *path, const char *fmt, ...)
   va_start (ap, fmt);
   int rc = vfprintf (f, fmt, ap);
   va_end (ap);
-  fclose (f);
+  if (fclose (f) != 0) return -1;
   return rc < 0 ? -1 : 0;
 }
 
@@ -2142,6 +2142,8 @@ bsv_supervise (const char *name)
   char svdir[512], run_script[512], status[512], transition[512], pidfile[512], spidfile[512], down[512], logfile[512];
   char ns_flags[128], run_user[128], caps_drop[256];
   int backoff = 1;
+  unsigned long starts = 0;
+  char restart_file[512];
   struct bsv_log_policy log_policy;
   struct bsv_restart_policy restart_policy;
   time_t restart_window_start = 0;
@@ -2178,8 +2180,15 @@ bsv_supervise (const char *name)
   bsv_path (down, sizeof down, bsv_run_dir, name, "down");
   bsv_path (logfile, sizeof logfile, bsv_log_dir, name, NULL);
   unlink (down);
+  if (bsv_path (restart_file, sizeof restart_file, bsv_run_dir, name, "nrestarts") < 0)
+    _exit (111);
   bsv_writef (spidfile, "%ld\n", (long) getpid ());
 
+  char restarts[512], exit_file[512];
+  unsigned int launches = 0;
+  bsv_path (restarts, sizeof restarts, bsv_run_dir, name, "restarts");
+  bsv_path (exit_file, sizeof exit_file, bsv_run_dir, name, "last-exit");
+  unlink (exit_file);
   int oneshot = bsv_service_is_oneshot (run_script);
 
   while (!bsv_stop)
@@ -2245,7 +2254,9 @@ bsv_supervise (const char *name)
           if (backoff < 60) backoff *= 2;
           continue;
         }
+      bsv_writef (restart_file, "%lu\n", starts++);
       bsv_writef (pidfile, "%ld\n", (long) pid);
+      bsv_writef (restarts, "%u\n", launches++);
       int st = 0;
       pid_t first = waitpid (pid, &st, WNOHANG);
       if (first == pid)
@@ -2259,6 +2270,8 @@ bsv_supervise (const char *name)
             }
           unlink (pidfile);
           bsv_write_exit_status_pair (status, transition, st);
+          bsv_writef (exit_file, "%s %d\n", WIFSIGNALED (st) ? "signal" : (WEXITSTATUS (st) ? "exit-code" : "success"),
+                      WIFSIGNALED (st) ? WTERMSIG (st) : WEXITSTATUS (st));
           bsv_run_finish (name, st, logfile);
           if (log_error)
             {
@@ -2361,6 +2374,8 @@ bsv_supervise (const char *name)
 
       unlink (pidfile);
       bsv_write_exit_status_pair (status, transition, st);
+      bsv_writef (exit_file, "%s %d\n", WIFSIGNALED (st) ? "signal" : (WEXITSTATUS (st) ? "exit-code" : "success"),
+                  WIFSIGNALED (st) ? WTERMSIG (st) : WEXITSTATUS (st));
       bsv_run_finish (name, st, logfile);
       if (log_error)
         {
@@ -2426,6 +2441,9 @@ bsv_signal_from_name (const char *name, int *sig)
   const char *p = name;
   if (!name || !*name)
     return -1;
+  char *end;
+  long num = strtol (p, &end, 10);
+  if (end != p && !*end && num >= 0 && num < NSIG) { *sig = (int) num; return 0; }
   if (strncmp (p, "SIG", 3) == 0)
     p += 3;
   for (size_t i = 0; i < sizeof signals / sizeof signals[0]; i++)
@@ -2467,9 +2485,13 @@ bsv_up (const char *name)
   char svdir[512], down[512];
   if (!bsv_service_exists (name, NULL, 0))
     { builtin_error ("no service: %s", name); return EXECUTION_FAILURE; }
-  bsv_path (svdir, sizeof svdir, bsv_run_dir, name, NULL);
-  bsv_mkdir_p (svdir, 0755);
-  bsv_mkdir_p (bsv_log_dir, 0755);
+  if (bsv_path (down, sizeof down, bsv_sv_dir, name, "masked") < 0 ||
+      access (down, F_OK) == 0)
+    { builtin_error ("service is masked: %s", name); return EXECUTION_FAILURE; }
+  if (bsv_path (svdir, sizeof svdir, bsv_run_dir, name, NULL) < 0 ||
+      bsv_mkdir_p (svdir, 0755) < 0 || bsv_mkdir_p (bsv_log_dir, 0755) < 0 ||
+      access (svdir, W_OK | X_OK) < 0 || access (bsv_log_dir, W_OK | X_OK) < 0)
+    { builtin_error ("start %s: cannot write runtime directories", name); return EXECUTION_FAILURE; }
   if (bsv_super_running (name))
     { printf ("%s: already up\n", name); return EXECUTION_SUCCESS; }
   /* s6-rc oneshot semantics: a oneshot that completed successfully is
@@ -2497,19 +2519,21 @@ bsv_up (const char *name)
       if (strcmp (sbuf, "oneshot-ok") == 0 && strcmp (wbuf, "down") != 0)
         { printf ("%s: already up (oneshot-ok)\n", name); return EXECUTION_SUCCESS; }
     }
-  bsv_path (down, sizeof down, bsv_run_dir, name, "down");
-  unlink (down);
-  if (bsv_path (down, sizeof down, bsv_run_dir, name, "want") == 0)
-    bsv_writef (down, "up\n");
+  if (bsv_path (down, sizeof down, bsv_run_dir, name, "down") < 0 ||
+      (unlink (down) < 0 && errno != ENOENT) ||
+      bsv_path (down, sizeof down, bsv_run_dir, name, "want") < 0 ||
+      bsv_writef (down, "up\n") < 0)
+    { builtin_error ("start %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
 
   bsv_stale_pid_cleanup (name);
   /* Publish the new attempt before returning to readiness/oneshot barriers;
      a previous instance's terminal status must not satisfy or fail them. */
   char state[512];
-  bsv_path (state, sizeof state, bsv_run_dir, name, "transition");
-  bsv_writef (state, "starting\n");
-  bsv_path (state, sizeof state, bsv_run_dir, name, "status");
-  bsv_writef (state, "starting\n");
+  if (bsv_path (state, sizeof state, bsv_run_dir, name, "transition") < 0 ||
+      bsv_writef (state, "starting\n") < 0 ||
+      bsv_path (state, sizeof state, bsv_run_dir, name, "status") < 0 ||
+      bsv_writef (state, "starting\n") < 0)
+    { builtin_error ("start %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
 
   pid_t pid = fork ();
   if (pid < 0) { builtin_error ("fork: %s", strerror (errno)); return EXECUTION_FAILURE; }
@@ -2523,6 +2547,11 @@ bsv_up (const char *name)
           dup2 (fd, STDERR_FILENO);
           if (fd > STDERR_FILENO) close (fd);
         }
+      /* Drop the shell's other descriptors (a saved stdout copy, a command
+         substitution pipe): a long-lived supervisor holding them makes
+         out=$(systemctl start X >/dev/null) wait forever (a1-115). */
+      for (int k = 3; k < 1024; k++)
+        close (k);
       bsv_supervise (name);
     }
   printf ("%s: up\n", name);
@@ -2650,13 +2679,16 @@ bsv_down (const char *name)
   pid_t pid;
   if (!bsv_valid_name (name)) { builtin_error ("bad service name"); return EX_USAGE; }
   bsv_path (p, sizeof p, bsv_run_dir, name, NULL);
-  bsv_mkdir_p (p, 0755);
-  bsv_path (p, sizeof p, bsv_run_dir, name, "down");
-  bsv_writef (p, "1\n");
-  bsv_path (p, sizeof p, bsv_run_dir, name, "want");
-  bsv_writef (p, "down\n");
+  if (bsv_mkdir_p (p, 0755) < 0 ||
+      bsv_path (p, sizeof p, bsv_run_dir, name, "down") < 0 ||
+      bsv_writef (p, "1\n") < 0 ||
+      bsv_path (p, sizeof p, bsv_run_dir, name, "want") < 0 ||
+      bsv_writef (p, "down\n") < 0)
+    { builtin_error ("stop %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
   bsv_path (p, sizeof p, bsv_run_dir, name, "pid");
-  if (bsv_read_pid (p, &pid) == 0) { kill (-pid, SIGTERM); kill (pid, SIGTERM); }
+  if (bsv_read_pid (p, &pid) == 0 &&
+      kill (-pid, SIGTERM) < 0 && kill (pid, SIGTERM) < 0 && errno != ESRCH)
+    { builtin_error ("stop %s: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
   printf ("%s: down\n", name);
   return EXECUTION_SUCCESS;
 }
@@ -2771,6 +2803,8 @@ bsv_collect_services (struct bsv_service_meta *svcs, int *nsvcs, int parse_deps)
       m->type = BSV_TYPE_LONGRUN;
       bsv_path (disabled, sizeof disabled, bsv_sv_dir, de->d_name, "disabled");
       m->disabled = access (disabled, F_OK) == 0;
+      if (bsv_path (disabled, sizeof disabled, bsv_sv_dir, de->d_name, "masked") == 0 &&
+          access (disabled, F_OK) == 0) m->disabled = 1;
       if (parse_deps && bsv_parse_service_deps (run, m) < 0)
         {
           rc = EXECUTION_FAILURE;
@@ -2918,7 +2952,7 @@ bsv_down_target (const char *name)
                                  selected) != EXECUTION_SUCCESS)
     return EXECUTION_FAILURE;
   for (int i = nordered - 1; i >= 0; i--)
-    bsv_down (ordered[i]);
+    if (bsv_down (ordered[i]) != EXECUTION_SUCCESS) return EXECUTION_FAILURE;
   return EXECUTION_SUCCESS;
 }
 

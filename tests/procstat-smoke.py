@@ -27,7 +27,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert cpu[1].split()==['all','35.00','8.00','20.00','5.00','2.00','2.00','1.00','5.00','2.00','20.00']
     assert len(run('mpstat','-P','ALL').splitlines())==3
     assert run('sar','-u')=='\n'.join(cpu)+'\n'
-    assert run('iostat','-d').splitlines()[1].split()==['sda','0.30','1.00','2.00','100.0','200.0']
+    # sysstat 12.7: discard columns, whole-kB totals; the device table follows a blank line.
+    io=[l for l in run('iostat','-d').splitlines() if l.startswith('sda')]
+    assert io[0].split()==['sda','0.30','1.00','2.00','0.00','100','200','0'],io
     hz=os.sysconf('SC_CLK_TCK');pagesize=os.sysconf('SC_PAGESIZE')
     fields=['0']*21
     for field,value in {4:1,14:2*hz,15:hz,20:3,22:50*hz,23:65536,24:4}.items():fields[field-4]=str(value)
@@ -41,10 +43,24 @@ with tempfile.TemporaryDirectory() as tmp:
     (root/'42/maps').write_text('1000-2000 r-xp 00000000 08:01 1 /lib/fixture.so.1\n'
                               '2000-3000 r--p 00001000 08:01 1 /lib/fixture.so.1\n'
                               '4000-6000 rw-p 00000000 00:00 0 [heap]\n')
-    assert run('pmap','42').endswith('total 16K\n')
-    assert '0000000000001000 /lib/fixture.so.1' in run('pmap','-x','42')
+    # procps 4.0: " total" then the size right-aligned in 16 columns.
+    assert run('pmap','42').endswith(' total               16K\n')
+    # procps 4.0: -d carries the offset and device; -x the RSS and Dirty
+    # columns from smaps.
+    assert '0000000000001000       4 r-x-- 0000000000000000 008:00001 fixture.so.1\n' in run('pmap','-d','42')
+    (root/'42/smaps').write_text('1000-2000 r-xp 00000000 08:01 1 /lib/fixture.so.1\n'
+                                 'Size:                  4 kB\nRss:                   4 kB\n'
+                                 'Private_Dirty:         0 kB\nShared_Dirty:          0 kB\n'
+                                 '4000-6000 rw-p 00000000 00:00 0 [heap]\n'
+                                 'Size:                  8 kB\nRss:                   8 kB\n'
+                                 'Private_Dirty:         8 kB\nShared_Dirty:          0 kB\n')
+    x=run('pmap','-x','42')
+    assert '0000000000001000       4       4       0 r-x-- fixture.so.1\n' in x,x
+    assert x.endswith('total kB              12      12       8\n'),x
     assert run('pldd','42')=='42:\n/lib/fixture.so.1\n'
-    for args in [('prtstat','../42'),('pidstat','-p','0'),('pmap','-x'),('mpstat','2'),('unknown',)]:run(*args,rc=2)
+    for args in [('prtstat','../42'),('pidstat','-p','0'),('mpstat','2'),('unknown',)]:run(*args,rc=2)
+    # procps 4.0: 'pmap: argument missing', status 1.
+    run('pmap','-x',rc=1)
     run('prtstat','43',rc=1)
     (root/'42/stat').write_text('42 (bad) S 1\n');run('prtstat','42',rc=1)
     (root/'42/maps').write_text('broken\n');run('pmap','42',rc=1)

@@ -14,6 +14,7 @@
  *     bashclock now              CLOCK_REALTIME (wallclock)
  *     bashclock mono             CLOCK_MONOTONIC (steady, no NTP step)
  *     bashclock boot             CLOCK_BOOTTIME (mono + suspend time)
+ *     bashclock sync-accuracy    max error in microseconds when synchronized
  *     bashclock since T0         elapsed seconds since prior `mono`
  *     bashclock sleep SECS       ns-precision sleep (clock_nanosleep)
  *
@@ -65,6 +66,7 @@
 #include <string.h>
 #include <errno.h>
 #include <time.h>
+#include <sys/timex.h>
 #include <stdint.h>
 #include <inttypes.h>
 
@@ -238,10 +240,17 @@ bashclock_builtin (WORD_LIST *list)
     if (args) { builtin_error ("boot: unexpected arg: %s", args->word->word); return EX_USAGE; }
     return bc_get_clock (CLOCK_BOOTTIME);
   }
+  if (strcmp (cmd, "sync-accuracy") == 0) {
+    if (args) { builtin_error ("sync-accuracy: unexpected argument"); return EX_USAGE; }
+    struct timex tx = {0};  /* modes == 0 only queries the kernel clock */
+    if (adjtimex (&tx) != TIME_OK) return EXECUTION_FAILURE;
+    printf ("%ld\n", (long) tx.maxerror);
+    return EXECUTION_SUCCESS;
+  }
   if (strcmp (cmd, "since") == 0) return bc_since (args);
   if (strcmp (cmd, "sleep") == 0) return bc_sleep (args);
 
-  builtin_error ("unknown subcommand: %s (try now/mono/boot/since/sleep)", cmd);
+  builtin_error ("unknown subcommand: %s (try now/mono/boot/since/sleep/sync-accuracy)", cmd);
   builtin_usage ();
   return EX_USAGE;
 }
@@ -255,7 +264,9 @@ char *bashclock_doc[] = {
   "    bashclock since T0      elapsed seconds since a prior `mono` reading",
   "    bashclock sleep SECS    ns-precision sleep (clock_nanosleep)",
   "",
-  "Output is always SECS.NANOS with literal '.' (locale-independent).",
+  "    bashclock sync-accuracy  maximum clock error in us if synchronized",
+  "",
+  "Time readings use SECS.NANOS with literal '.' (locale-independent).",
   "Use with fltexpr to compose with floats; with `bench.sh` for timing.",
   (char *)NULL
 };
@@ -265,6 +276,6 @@ struct builtin bashclock_struct = {
   bashclock_builtin,
   BUILTIN_ENABLED,
   bashclock_doc,
-  "bashclock now|mono|boot|since T0|sleep SECS",
+  "bashclock now|mono|boot|since T0|sleep SECS|sync-accuracy",
   0
 };

@@ -7,7 +7,24 @@
     "GNU ps versus candidate rejection of an unknown -o column, preserving status and diagnostic presence.",
     "Synthetic proc records for stat field parsing, UID fallback, STAT flags, comm containing a right parenthesis, and NUL-separated argv conversion.",
     "Full-format row layout, explicit PID-list order, and the documented [comm] fallback for empty cmdline.",
-    "Exact synthetic PID selection and empty headers for -p and --pid; invalid attached, combined and repeated column options, missing column list, invalid PID list and unknown option."
+    "Procps-shaped lstart with a fixed boot time, local timezone, repeated -o options and empty headings.",
+    "Exact synthetic PID selection and empty headers for -p and --pid; invalid attached, combined and repeated column options, missing column list, invalid PID list and unknown option.",
+    "G31: --no-headers, --sort, -C, --ppid, -L and the etimes/etime/%mem/ni/lwp/nlwp columns over a synthetic BASHOS_PROC_ROOT; invalid --sort/-C/--ppid arguments against procps.",
+    "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status.",
+    "Pass 9 G135: procps output keys, standard formats (-f -F -l -j -L -y), BSD j/u/l and bare-PID layouts, column widths/alignment/truncation, exit 1 when nothing is listed, conflicting-format and unknown-key errors.",
+    "Round 77 (r77-a3-004): SysV -H process hierarchy, a synthetic contract plus live parity over the test shell's own subshells.",
+    "Round 77 (r77-a3-011): -N and --deselect negate the selection, a synthetic contract plus live membership parity.",
+    "Round 79 (r79-a3-006): BSD T selects the processes on ps's own terminal (none: the processes without one), a synthetic contract plus live membership parity.",
+    "Round 79 (r79-a3-007): POSIX -a, and -aux/-ax/-x read as BSD options when they fail as SysV syntax, with procps's selection table and errors; a synthetic contract plus live membership parity.",
+    "Round 79 (r79-a3-008): POSIX -d (every process but session leaders) and -a -d, a synthetic contract plus live membership parity.",
+    "Round 79 (r79-a3-009): BSD k (sort) and BSD O (preloaded format with the command name, or one-letter sort keys), a synthetic contract plus live parity.",
+    "r80-a3-006: --cols/--columns/--width and an exported COLUMNS limit the output width with stdout a pipe; -w widens it to at least 132, -ww lifts it.",
+    "Round 81 (r81-a3-011): BSD m lists threads after each process, like -m.",
+    "r83-a3-008: -o accepts procps's documented flag, nwchan, sgi_p, wcbytes and lxc specifiers.",
+    "r84-a3-005: BSD r restricts the selection to running processes (R or D); r84-a3-006: an exported PS_FORMAT is the -o list when no format option is given, and an unparsable one is ignored with procps's warning.",
+    "r85-a3-012: BSD q PIDLIST and t TTYLIST select like -q and -t; a t that ends the command line selects the terminal of ps.",
+    "r85-a3-013: -P adds PSR to the standard formats, -D FORMAT sets the lstart format, --signames shows signal masks by name, --cumulative (BSD S) adds dead children's CPU time, and --lines/--rows N set the screen height after which --headers repeats the header.",
+    "r85-a3-014: -o accepts ag_id and ag_nice (the autogroup of /proc/PID/autogroup) and cuc and cuu (lifetime CPU to 0.001%, cuc with waited-for children)."
   ],
   "exclusions": [
     "Full process-table enumeration and aux percentages/START values are deferred because a stable VM process set and procps comparison are required.",
@@ -38,19 +55,19 @@
     {
       "id": "proc-columns-and-stat-flags",
       "kind": "contract",
-      "purpose": "Check deterministic custom columns against a synthetic proc record, including a comm containing ')' and the procps nice/thread/foreground STAT flags. The stat record has exactly 24 fields; VSZ independently checks field 23 (8192 bytes = 8 KiB).",
+      "purpose": "Check deterministic custom columns against a synthetic proc record, including a comm containing ')' and the procps nice/thread/foreground STAT flags. The stat record has exactly 24 fields; VSZ independently checks field 23 (8192 bytes = 8 KiB). Pass 9 (G135): columns are laid out as procps does (widths, alignment, PID order).",
       "script": "PATH=; export PATH\nexport BASHOS_PROC_ROOT=procfix\nmkdir -p procfix/9001\nprintf '%s\\n' '9001 (worker ) core) S 32 77 70 0 77 0 0 0 0 0 0 0 0 0 20 2 3 0 1000 8192 4' > procfix/9001/stat\nprintf 'Name:\\tworker ) core\\nUid:\\t70001\\t70001\\t70001\\t70001\\nVmLck:\\t0 kB\\n' > procfix/9001/status\nprintf 'alpha\\0--flag\\0two words\\0' > procfix/9001/cmdline\nps -p 9001 -o pid,ppid,pgrp,sid,uid,user,state,stat,vsz,comm,args",
       "expected_status": 0,
-      "stdout": "PID PPID PGRP SID UID USER S STAT VSZ COMMAND COMMAND\n9001 32 77 70 70001 70001 S SNl+ 8 worker ) core alpha --flag two words\n",
+      "stdout": "    PID    PPID    PGRP     SID   UID USER     S STAT    VSZ COMMAND         COMMAND\n   9001      32      77      70 70001 70001    S SNl+      8 worker ) core   alpha --flag two words\n",
       "stderr": "empty"
     },
     {
       "id": "full-format-pid-list-and-empty-cmdline",
       "kind": "contract",
-      "purpose": "Check documented -f formatting, PID-list order, zero CPU-time formatting, and the [comm] fallback for an empty cmdline using two synthetic proc records.",
+      "purpose": "Check documented -f formatting, PID-list order, zero CPU-time formatting, and the [comm] fallback for an empty cmdline using two synthetic proc records. Pass 9 (G135): columns are laid out as procps does (widths, alignment, PID order).",
       "script": "PATH=; export PATH\nexport BASHOS_PROC_ROOT=procfix\nmkdir -p procfix/9101 procfix/9102\nprintf '%s\\n' '9101 (zombie) Z 1 91 9101 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 4096 1' > procfix/9101/stat\nprintf 'Name:\\tzombie\\nUid:\\t70002\\t70002\\t70002\\t70002\\n' > procfix/9101/status\n: > procfix/9101/cmdline\nprintf '%s\\n' '9102 (worker) R 9101 92 9101 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 2' > procfix/9102/stat\nprintf 'Name:\\tworker\\nUid:\\t70003\\t70003\\t70003\\t70003\\n' > procfix/9102/status\nprintf 'worker\\0--mode\\0quick\\0' > procfix/9102/cmdline\nps -f -p 9102,9101",
       "expected_status": 0,
-      "stdout": "USER       PID  PPID S TIME     CMD\n70003     9102  9101 R 00:00:00 worker --mode quick\n70002     9101     1 Z 00:00:00 [zombie]\n",
+      "stdout": "UID          PID    PPID  C STIME TTY          TIME CMD\n70002       9101       1  0     ? ?        00:00:00 [zombie] <defunct>\n70003       9102    9101  0     ? ?        00:00:00 worker --mode quick\n",
       "stderr": "empty"
     },
     {
@@ -59,7 +76,7 @@
       "purpose": "Confirm the documented -V/--version entry points return the loadable's published version string.",
       "script": "PATH=; export PATH\nps --version",
       "expected_status": 0,
-      "stdout": "bashps 1.0 (bash-loadable, procps-compatible)\n",
+      "stdout": "ps (bash-os) 1.0\n",
       "stderr": "empty"
     },
     {
@@ -131,11 +148,23 @@
     {
       "id": "synthetic-selection-and-empty-header",
       "kind": "contract",
-      "purpose": "Use the established BASHOS_PROC_ROOT fixture interface to assert exact selected PID, both option spellings and empty-header behavior without observing live processes.",
+      "purpose": "Use the established BASHOS_PROC_ROOT fixture interface to assert exact selected PID, both option spellings and empty-header behavior without observing live processes. Pass 9 (G135): columns are laid out as procps does (widths, alignment, PID order).",
       "script": "PATH=; export PATH\nexport BASHOS_PROC_ROOT=procfix\nmkdir -p procfix/9101 procfix/9102\nprintf '%s\\n' '9101 (zombie) Z 1 91 9101 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 4096 1' > procfix/9101/stat\nprintf 'Name:\\tzombie\\nUid:\\t70002\\t70002\\t70002\\t70002\\n' > procfix/9101/status\n: > procfix/9101/cmdline\nprintf '%s\\n' '9102 (worker) R 9101 92 9101 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 2' > procfix/9102/stat\nprintf 'Name:\\tworker\\nUid:\\t70003\\t70003\\t70003\\t70003\\n' > procfix/9102/status\nprintf 'worker\\0--mode\\0quick\\0' > procfix/9102/cmdline\nps -p 9101 -o pid=\nps --pid 9102 -o pid=",
       "expected_status": 0,
       "stderr": "empty",
-      "stdout": "9101\n9102\n"
+      "stdout": "   9101\n   9102\n"
+    },
+    {
+      "id": "synthetic-lstart-repeated-o",
+      "kind": "contract",
+      "purpose": "Check the procps lstart date format, local timezone, space-padded day and whole-second clock-tick conversion. Exercise the Codex query with repeated -o and empty headings, then check the default heading and reversed column order.",
+      "requires": [
+        "getconf"
+      ],
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC-2\nhz=$(getconf CLK_TCK) || exit 1\nmkdir -p procfix/9001 || exit 1\nprintf 'btime 1704067200\\n' > procfix/stat\nprintf '%s\\n' \"9001 (worker) S 1 77 70 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 $((3723 * hz + hz - 1)) 8192 4\" > procfix/9001/stat\nprintf 'Name:\\tworker\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' > procfix/9001/status\n: > procfix/9001/cmdline\nps -p 9001 -o stat= -o lstart= || exit 1\nps -p 9001 -o stat,lstart || exit 1\nps -p 9001 -o lstart= -o stat=",
+      "expected_status": 0,
+      "stdout": "S    Mon Jan  1 03:02:03 2024\nSTAT                  STARTED\nS    Mon Jan  1 03:02:03 2024\nMon Jan  1 03:02:03 2024 S\n",
+      "stderr": "empty"
     },
     {
       "id": "gnu-invalid-pid-spellings",
@@ -156,7 +185,7 @@
         "getconf",
         "date"
       ],
-      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nnow=$(date +%s) || exit 1\nexpected_start=$(date -d \"@$now\" +%H:%M) || exit 1\nhz=$(getconf CLK_TCK) || exit 1\npagesize=$(getconf PAGESIZE) || exit 1\nmkdir -p procfix/9001\nprintf '200.00 0.00\\n' > procfix/uptime\nprintf 'btime %s\\n' \"$((now - 100))\" > procfix/stat\nprintf 'MemTotal: %s kB\\n' \"$((pagesize / 1024 * 400))\" > procfix/meminfo\nprintf '%s\\n' \"9001 (worker ) core) S 1 77 70 0 77 0 0 0 0 0 $((30 * hz)) 0 0 0 20 2 3 0 $((100 * hz)) 8192 4\" > procfix/9001/stat\nprintf 'Name:\\tworker\\nUid:\\t70001\\t70001\\t70001\\t70001\\nVmLck:\\t0 kB\\n' > procfix/9001/status\nprintf 'worker\\0--flag\\0' > procfix/9001/cmdline\nresult=$(ps -e -o pid,stat,%cpu,vsz,rss,comm) || exit 1\n[[ $result == \"PID STAT %CPU VSZ RSS COMMAND\"$'\\n'\"9001 SNl+ 30.0 8 $((4 * pagesize / 1024)) worker ) core\" ]] || { printf 'unexpected custom table: %s\\n' \"$result\"; exit 1; }\nresult=$(ps aux) || exit 1\nread -r user pid cpu mem vsz rss tty stat start elapsed command <<< \"${result#*$'\\n'}\"\n[[ $user == 70001 && $pid == 9001 && $cpu == 30.0 && $mem == 1.0 && $vsz == 8 && $rss == $((4 * pagesize / 1024)) && $tty == '?' && $stat == SNl+ && $start == \"$expected_start\" && $elapsed == 0:30 && $command == 'worker --flag' ]] || { printf 'unexpected aux table: %s\\n' \"$result\"; exit 1; }\nprintf 'synthetic table ok\\n' ",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nnow=$(date +%s) || exit 1\nexpected_start=$(date -d \"@$now\" +%H:%M) || exit 1\nhz=$(getconf CLK_TCK) || exit 1\npagesize=$(getconf PAGESIZE) || exit 1\nmkdir -p procfix/9001\nprintf '200.00 0.00\\n' > procfix/uptime\nprintf 'btime %s\\n' \"$((now - 100))\" > procfix/stat\nprintf 'MemTotal: %s kB\\n' \"$((pagesize / 1024 * 400))\" > procfix/meminfo\nprintf '%s\\n' \"9001 (worker ) core) S 1 77 70 0 77 0 0 0 0 0 $((30 * hz)) 0 0 0 20 2 3 0 $((100 * hz)) 8192 4\" > procfix/9001/stat\nprintf 'Name:\\tworker\\nUid:\\t70001\\t70001\\t70001\\t70001\\nVmLck:\\t0 kB\\n' > procfix/9001/status\nprintf 'worker\\0--flag\\0' > procfix/9001/cmdline\nresult=$(ps -e -o pid,stat,%cpu,vsz,rss,comm) || exit 1\nprintf -v want '    PID STAT %%CPU    VSZ   RSS COMMAND\\n   9001 SNl+ 30.0      8 %5s worker ) core' \"$((4 * pagesize / 1024))\"\n[[ $result == \"$want\" ]] || { printf 'unexpected custom table: %s\\n' \"$result\"; exit 1; }\nresult=$(ps aux) || exit 1\nread -r user pid cpu mem vsz rss tty stat start elapsed command <<< \"${result#*$'\\n'}\"\n[[ $user == 70001 && $pid == 9001 && $cpu == 30.0 && $mem == 1.0 && $vsz == 8 && $rss == $((4 * pagesize / 1024)) && $tty == '?' && $stat == SNl+ && $start == \"$expected_start\" && $elapsed == 0:30 && $command == 'worker --flag' ]] || { printf 'unexpected aux table: %s\\n' \"$result\"; exit 1; }\nprintf 'synthetic table ok\\n' ",
       "expected_status": 0,
       "stdout": "synthetic table ok\n",
       "stderr": "empty"
@@ -166,6 +195,396 @@
       "kind": "deferred",
       "purpose": "Validate default full-table enumeration and aux layout, percentages, and start times against a stable real procfs process set.",
       "reason": "Requires a disposable Linux VM with a private procfs mount, a controlled process tree, fixed locale/time settings, and GNU procps ps observing the same snapshot. The provided runner's live process table is intentionally nondeterministic, and GNU ps cannot consume the candidate's BASHOS_PROC_ROOT fixture."
+    },
+    {
+      "id": "synthetic-elapsed-nice-mem-columns",
+      "kind": "contract",
+      "requires": [
+        "getconf"
+      ],
+      "purpose": "G31: -o etimes (whole seconds since start, from uptime and the start tick), etime ([[DD-]hh:]mm:ss), ni (stat field 19) and %mem (VmRSS share of MemTotal, truncated to one decimal). Pass 9 (G135): columns are laid out as procps does (widths, alignment, PID order).",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nhz=$(getconf CLK_TCK) || exit 1\nmkdir -p procfix/9201/task/9201 procfix/9201/task/9211 procfix/9202 procfix/9203\nprintf '100000.00 1.00\\n' > procfix/uptime\nprintf 'MemTotal:        1000000 kB\\n' > procfix/meminfo\nst() { printf '%s\\n' \"$1 ($2) $3 $4 92 92 0 -1 0 0 0 0 0 0 0 0 0 20 $5 $6 0 $(( (100000 - $7) * hz )) 8192 4\" > \"$8/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n%b' \"$2\" \"$9\" > \"$8/status\"; printf '%s\\0' \"$2\" > \"${8%%/task/*}/cmdline\"; }\nst 9201 alpha S 1 5 2 100 procfix/9201 'VmRSS:\\t   12345 kB\\n'\nst 9201 alpha S 1 5 2 100 procfix/9201/task/9201 'VmRSS:\\t   12345 kB\\n'\nst 9211 alpha S 1 5 2 100 procfix/9201/task/9211 ''\nst 9202 beta S 9201 -3 1 4000 procfix/9202 ''\nst 9203 alpha R 9201 0 1 90061 procfix/9203 ''\nps -p 9201,9202,9203 -o pid=,etimes=,etime=,ni=,%mem=\nps -p 9202 -o etimes,etime,ni,%mem,pmem,nice\n",
+      "expected_status": 0,
+      "stdout": "   9201     100       01:40   5  1.2\n   9202    4000    01:06:40  -3  0.0\n   9203   90061  1-01:01:01   0  0.0\nELAPSED     ELAPSED  NI %MEM %MEM  NI\n   4000    01:06:40  -3  0.0  0.0  -3\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "synthetic-no-headers-and-sort",
+      "kind": "contract",
+      "requires": [
+        "getconf"
+      ],
+      "purpose": "G31: --no-headers (and --no-heading) drops the header row; --sort orders by -o column keys, - descending, several keys in turn; a /proc walk is listed in pid order. Pass 9 (G135): columns are laid out as procps does (widths, alignment, PID order).",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nhz=$(getconf CLK_TCK) || exit 1\nmkdir -p procfix/9201/task/9201 procfix/9201/task/9211 procfix/9202 procfix/9203\nprintf '100000.00 1.00\\n' > procfix/uptime\nprintf 'MemTotal:        1000000 kB\\n' > procfix/meminfo\nst() { printf '%s\\n' \"$1 ($2) $3 $4 92 92 0 -1 0 0 0 0 0 0 0 0 0 20 $5 $6 0 $(( (100000 - $7) * hz )) 8192 4\" > \"$8/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n%b' \"$2\" \"$9\" > \"$8/status\"; printf '%s\\0' \"$2\" > \"${8%%/task/*}/cmdline\"; }\nst 9201 alpha S 1 5 2 100 procfix/9201 'VmRSS:\\t   12345 kB\\n'\nst 9201 alpha S 1 5 2 100 procfix/9201/task/9201 'VmRSS:\\t   12345 kB\\n'\nst 9211 alpha S 1 5 2 100 procfix/9201/task/9211 ''\nst 9202 beta S 9201 -3 1 4000 procfix/9202 ''\nst 9203 alpha R 9201 0 1 90061 procfix/9203 ''\nps -e --no-headers -o pid,comm\nps -e -o pid= --sort=-pid\nps -e --no-heading -o pid,ni --sort=ni\nps -e -o comm=,pid= --sort comm,-pid\n",
+      "expected_status": 0,
+      "stdout": "   9201 alpha\n   9202 beta\n   9203 alpha\n   9203\n   9202\n   9201\n   9202  -3\n   9203   0\n   9201   5\nalpha              9203\nalpha              9201\nbeta               9202\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "synthetic-command-parent-thread-selection",
+      "kind": "contract",
+      "requires": [
+        "getconf"
+      ],
+      "purpose": "G31: -C selects by command name, --ppid by parent (both add to -p), -L lists one row per /proc/PID/task thread with lwp/nlwp; a selection matching nothing exits 1. Pass 9 (G135): columns are laid out as procps does (widths, alignment, PID order).",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nhz=$(getconf CLK_TCK) || exit 1\nmkdir -p procfix/9201/task/9201 procfix/9201/task/9211 procfix/9202 procfix/9203\nprintf '100000.00 1.00\\n' > procfix/uptime\nprintf 'MemTotal:        1000000 kB\\n' > procfix/meminfo\nst() { printf '%s\\n' \"$1 ($2) $3 $4 92 92 0 -1 0 0 0 0 0 0 0 0 0 20 $5 $6 0 $(( (100000 - $7) * hz )) 8192 4\" > \"$8/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n%b' \"$2\" \"$9\" > \"$8/status\"; printf '%s\\0' \"$2\" > \"${8%%/task/*}/cmdline\"; }\nst 9201 alpha S 1 5 2 100 procfix/9201 'VmRSS:\\t   12345 kB\\n'\nst 9201 alpha S 1 5 2 100 procfix/9201/task/9201 'VmRSS:\\t   12345 kB\\n'\nst 9211 alpha S 1 5 2 100 procfix/9201/task/9211 ''\nst 9202 beta S 9201 -3 1 4000 procfix/9202 ''\nst 9203 alpha R 9201 0 1 90061 procfix/9203 ''\nps -C alpha -o pid=\nps --ppid 9201 -o pid=\nps --ppid=9201 -p 9201 -o pid=\nps -L -p 9201 -o pid=,lwp=,nlwp=\nps -L -p 9201 | /usr/bin/awk '{print $1, $2}'\nps -C nosuch -o pid= || echo rc=$?\n",
+      "expected_status": 0,
+      "stdout": "   9201\n   9203\n   9202\n   9203\n   9201\n   9202\n   9203\n   9201    9201    2\n   9201    9211    2\nPID LWP\n9201 9201\n9201 9211\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "gnu-invalid-sort-key",
+      "kind": "parity",
+      "requires": [
+        "ps"
+      ],
+      "purpose": "G31: an unknown --sort key is rejected with status 1 and nothing on stdout, as procps does.",
+      "script": "ps --sort=definitely_not_a_key -o pid",
+      "expected_status": 1,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "gnu-missing-selection-lists",
+      "kind": "parity",
+      "requires": [
+        "ps"
+      ],
+      "purpose": "G31: -C and --ppid without a list, and a non-numeric --ppid, fail with status 1.",
+      "script": "for a in -C --ppid '--ppid=x'; do rc=0; ps $a >/dev/null 2>&1 || rc=$?; echo \"$a $rc\"; done",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass8-unknown-long-option",
+      "kind": "parity",
+      "purpose": "G120: an unknown long option is reported as ps reports it, with no internal builtin name and the GNU status.",
+      "requires": [
+        "ps"
+      ],
+      "script": "rc=0\nps --bogus </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-unknown-short-option",
+      "kind": "parity",
+      "purpose": "G120: an unknown short option is reported as ps reports it, with no internal builtin name and the GNU status.",
+      "requires": [
+        "ps"
+      ],
+      "script": "rc=0\nps -Y </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-exclusive-version",
+      "kind": "parity",
+      "purpose": "G120: -V combined with another option.",
+      "requires": [
+        "ps"
+      ],
+      "script": "rc=0\nps -VY || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass9-format-headers",
+      "kind": "parity",
+      "purpose": "G135: the -f, -F, -l, -lf, -lF, -j, -fj, -L, -fL, -lL and -y -l formats, BSD j, u and l, and bare PID operands print procps' header line (column names, widths and alignment) and exit 1 when no process is listed.",
+      "script": "for f in '-p 999999' '-f -p 999999' '-F -p 999999' '-l -p 999999' '-lf -p 999999' '-lF -p 999999' '-j -p 999999' '-fj -p 999999' '-L -p 999999' '-fL -p 999999' '-lL -p 999999' '-y -l -p 999999' 'j 999999' 'u 999999' 'l 999999' '999999' '-f 999999' '-l 999999' '-j 999999'; do\n  printf '== %s\\n' \"$f\"; ps $f || echo \"rc=$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "ps"
+      ]
+    },
+    {
+      "id": "pass9-output-keys",
+      "kind": "parity",
+      "purpose": "G135: procps' STANDARD FORMAT SPECIFIERS (tty, tname, ruser, group, gid, pri, sz, cputime, start, start_time, wchan, psr, cls, policy, rtprio, f, c, ucmd, fname, exe, tpgid, euid, egroup and the rest) are accepted with procps' headers and widths, and KEY=HEADER widens a column.",
+      "script": "ps -o tty,tname,ruser,group,gid,pri,sz,cputime,start,start_time,wchan,psr,cls,policy,rtprio,f,flags,c,ucmd,fname,exe,tpgid,euid,egroup -p 999999 || echo \"rc=$?\"\nps -o pid,ppid,pgrp,pgid,sid,sess,uid,ruid,suid,fsuid,user,ruser,state,stat,s,comm,command,cmd,args,time,bsdtime,stime,start,bsdstart,lstart,%cpu,pcpu,rss,rsz,vsz,etimes,etime,%mem,ni,nice,priority,lwp,tid,spid,nlwp,thcount,sched,addr -p 999999 || echo \"rc=$?\"\nps -o pid=A,comm= -p 999999 || echo \"rc=$?\"\nps -o pid=VERYLONGHEADER,comm=LONGERHEADERNAMEHERE,ppid -p 999999 || echo \"rc=$?\"\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "ps"
+      ]
+    },
+    {
+      "id": "pass9-format-rows",
+      "kind": "parity",
+      "purpose": "G135: rows of a sleeping /bin/sleep in the standard, -f, -l, -lf, -j, -fj, -L, BSD j and bare-PID layouts and in an -o list of stable keys (PID and parent PID masked): values, padding, truncation of non-final text columns and the unpadded last column match procps. -f -p uses the same layout as -ef.",
+      "script": "/bin/sleep 30 </dev/null >/dev/null 2>&1 & p=$!\nn=0; while [[ ! -r /proc/$p/exe || $(</proc/$p/comm) != sleep ]] && (( n++ < 200 )); do /bin/sleep 0.01; done\n# Mask the two process IDs as whole words, keeping their width.\nmask() { local l w out=; while IFS= read -r l; do w=\" $l \"; w=${w// $p / ${p//?/P} }; w=${w// $$ / ${$//?/Q} }; w=${w# }; out+=\"${w% }\"$'\\n'; done <<< \"$1\"; printf '%s' \"$out\"; }\nshow() { mask \"$(ps \"$@\")\"; }\nshow -p $p\nshow -f -p $p\nshow -l -p $p\nshow -lf -p $p\nshow -j -p $p\nshow -fj -p $p\nshow -L -p $p\nshow j $p\nshow $p\nshow -f $p\nshow -l $p\nshow -o f,state,uid,user,group,gid,euid,egroup,ruser,pri,ni,cls,class,policy,rtprio,sched,sz,vsz,tty,tname,tpgid,wchan,comm,ucmd,fname,exe,args,pid -p $p\nshow -o args,pid -p $p\nshow -o pid=,comm= -p $p\nkill $p; wait $p 2>/dev/null || true\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "ps"
+      ],
+      "timeout": 15
+    },
+    {
+      "id": "pass9-format-errors",
+      "kind": "parity",
+      "purpose": "G135: an unknown -o key is procps' 'unknown user-defined format specifier' usage error, and -o with -l or BSD u is 'conflicting format options' (exit 1).",
+      "script": "ps -o pid,bogus -p 1 || echo \"rc=$?\"\nps -l -o pid -p 1 || echo \"rc=$?\"\nps u -o pid -p 1 || echo \"rc=$?\"\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "ps"
+      ]
+    },
+    {
+      "id": "sysv-threads",
+      "kind": "parity",
+      "purpose": "Compare the SPID heading and list the selected main thread by its thread ID.",
+      "requires": [
+        "ps"
+      ],
+      "script": "ps -Tp $$ | head -1\nps -T --pid $$ --no-headers --format tid | awk -v pid=$$ '$1 == pid { print \"main thread\" }'\nps -LT -p $$ >/dev/null",
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "own-groups-and-oom",
+      "kind": "parity",
+      "purpose": "Verify group lists and OOM fields against the selected process, independent of the account or OOM score.",
+      "requires": [
+        "ps"
+      ],
+      "script": "ids=$(sed -n 's/^Groups:[[:blank:]]*//p' /proc/$$/status)\nread -ra groups <<< \"$ids\"\nIFS=,\n[[ $(ps -p $$ -o supgid=) == \"${groups[*]:--}\" ]] || exit 1\nfor key in oom oomadj; do\n    path=oom_score\n    [[ $key == oom ]] || path=oom_score_adj\n    read -r want < \"/proc/$$/$path\"\n    got=$(ps -p $$ -o \"$key=\")\n    [[ ${got// /} == \"$want\" ]] || exit 1\ndone\nprintf 'ok\\n'",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r77-sysv-hierarchy-synthetic",
+      "kind": "contract",
+      "purpose": "r77-a3-004: -H (also -eH) lists the process tree with each child indented two spaces under its parent, pid 1's children included, while --forest keeps pid 1's children at the top level; whichever of -H and --forest comes last decides. Roots are listed last pid first, as procps 4.0.4 does on the host.",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S $3 $1 $1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s\\0' \"$2\" > \"procfix/$1/cmdline\"; }\nst 1 init 0; st 5 alpha 1; st 6 beta 5; st 7 kthr 0; st 8 kwork 7\nps -eH -o pid,ppid,comm\nps -e --forest -o pid,comm\nps -e -H --forest -o comm=\nps -e --forest -H -o comm=\nps -eH -o pid=,args=\n",
+      "expected_status": 0,
+      "stdout": "    PID    PPID COMMAND\n      7       0 kthr\n      8       7   kwork\n      1       0 init\n      5       1   alpha\n      6       5     beta\n    PID COMMAND\n      7 kthr\n      8  \\_ kwork\n      1 init\n      5 alpha\n      6  \\_ beta\nkthr\n \\_ kwork\ninit\nalpha\n \\_ beta\nkthr\n  kwork\ninit\n  alpha\n    beta\n      7 kthr\n      8   kwork\n      1 init\n      5   alpha\n      6     beta\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r77-sysv-hierarchy-live",
+      "kind": "parity",
+      "purpose": "r77-a3-004: ps -H indents a child and a grandchild of the shell as procps does, and the -ejH heading matches. Both levels are subshells of the test shell, released through a FIFO and waited for before the case ends.",
+      "requires": [
+        "ps",
+        "sed"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( ( read -t 20 <&3 ) & read -t 20 <&3; wait ) & c=$!\nfor i in {1..200}; do g=$(ps --ppid \"$c\" -o pid= | sed 's/ //g'); [[ -n $g ]] && break; read -t 0.05 -u 3 x || :; done\n{ ps -H -o comm,ppid -p $$,\"$c\",\"$g\" | sed -E \"s/ +[0-9]+$//\"; ps -ejH -p $$ | sed -n 1p; ps -H -p $$,\"$c\",\"$g\" -o comm=; } | sed -E 's/bash(-os)?(-static)?/SH/g'\nprintf 'x\\nx\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r77-deselect-synthetic",
+      "kind": "contract",
+      "purpose": "r77-a3-011: -N and --deselect list every process the selection does not pick; -N with -e (or BSD ax) picks nothing, prints only the heading and exits 1.",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S $3 $1 $1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s\\0' \"$2\" > \"procfix/$1/cmdline\"; }\nst 1 init 0; st 5 alpha 1; st 6 beta 5; st 7 kthr 0; st 8 kwork 7\nps -N -p 5,8 -o pid=\nps --deselect -p 1 --ppid 1 -o pid=,comm=\nps -N -C alpha,kwork -o comm=\nps -e -N || echo rc=$?\nps -N ax || echo rc=$?\n",
+      "expected_status": 0,
+      "stdout": "      1\n      6\n      7\n      6 beta\n      7 kthr\n      8 kwork\ninit\nbeta\nkthr\n    PID TTY          TIME CMD\nrc=1\n    PID TTY      STAT   TIME COMMAND\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r77-deselect-live",
+      "kind": "parity",
+      "purpose": "r77-a3-011: ps -N -p $$ and ps --deselect -p $$ leave out the shell and still list its child, as procps does; -e -N exits 1. Membership is compared, not the whole table, because the reference ps is itself a process.",
+      "requires": [
+        "ps",
+        "sed"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nfor opt in -N --deselect; do\n  out=$(ps \"$opt\" -p $$ -o pid=) && rc=0 || rc=$?\n  self=0 child=0\n  while read -r p; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"$opt rc=$rc self=$self child=$child\"\ndone\nps -e -N -o pid= && echo rc=0 || echo rc=$?\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-bsd-T-synthetic",
+      "kind": "contract",
+      "purpose": "r79-a3-006: BSD T selects processes whose controlling terminal is ps's own; with no terminal (the synthetic root has no record for the shell) that is every process without one. T adds to other selections.",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S $3 $4 $4 $5 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s --flag\\0' \"$2\" > \"procfix/$1/cmdline\"; }\nst 1 init 0 1 0; st 5 alpha 1 5 34816; st 6 beta 5 5 34816; st 7 kthr 0 0 0; st 8 gamma 1 1 0\nps T -o pid=,tty=\nps -o pid= T -p 6\nps Tx -o pid= || echo rc=$?\n",
+      "expected_status": 0,
+      "stdout": "      1 ?\n      7 ?\n      8 ?\n      1\n      6\n      7\n      8\n      1\n      7\n      8\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-bsd-T-live",
+      "kind": "parity",
+      "purpose": "r79-a3-006: ps T and ps -o pid= T are accepted and list the shell and its child, which share the test's (absent) terminal, as procps does. Membership is compared, not the whole table, because the reference ps is itself a process.",
+      "requires": [
+        "ps"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nm() { local out rc self=0 child=0; out=$(ps \"$@\") && rc=0 || rc=$?\n  while read -r p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"ps $* rc=$rc self=$self child=$child\"; }\nm T -o pid=\nm -o pid= T\nm T\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-sysv-a-bsd-retry-synthetic",
+      "kind": "contract",
+      "purpose": "r79-a3-007: -a picks processes with a terminal that are not session leaders; -ax, -aux and -x are BSD ax, aux and x; -x with SysV-only options or genuine BSD words keeps the SysV error; -a with BSD x conflicts; L must be alone.",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S $3 $4 $4 $5 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s --flag\\0' \"$2\" > \"procfix/$1/cmdline\"; }\nst 1 init 0 1 0; st 5 alpha 1 5 34816; st 6 beta 5 5 34816; st 7 kthr 0 0 0; st 8 gamma 1 1 0\nps -a -o pid=,comm=\nps -ax -o pid=\nps -x -o pid= || echo rc=$?\nps -x -p 6 -o pid=,comm=\nps -aux | sed -n 1p\n{ ps -a x 2>&1 || echo rc=$?; } | sed -n '1p;$p'\n{ ps -x -C beta 2>&1 || echo rc=$?; } | sed -n '1p;$p'\n{ ps -x u 2>&1 || echo rc=$?; } | sed -n '1p;$p'\n{ ps L x 2>&1 || echo rc=$?; } | sed -n '1p;$p'\n",
+      "expected_status": 0,
+      "stdout": "      6 beta\n      1\n      5\n      6\n      7\n      8\nrc=1\n      6 beta\nUSER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\nerror: process selection options conflict\nrc=1\nerror: must set personality to get -x option\nrc=1\nerror: must set personality to get -x option\nrc=1\nerror: the option is exclusive: L\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-sysv-a-bsd-retry-live",
+      "kind": "parity",
+      "purpose": "r79-a3-007: ps -aux, -ax, -xa, -a -x and -x list the shell and its child as procps does; -a leaves both out (no terminal here). Membership and status are compared, plus the -aux heading, because the reference ps is itself a process.",
+      "requires": [
+        "ps",
+        "sed"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nm() { local out rc self=0 child=0; out=$(ps \"$@\") && rc=0 || rc=$?\n  while read -r p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"ps $* rc=$rc self=$self child=$child\"; }\nfor o in -ax -xa \"-a -x\" -x -a; do m $o -o pid=; done\nout=$(ps -aux); self=0 child=0\nwhile read -r _ p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\necho \"ps -aux self=$self child=$child\"\nsed -n 1p <<<\"$out\"\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-sysv-d-synthetic",
+      "kind": "contract",
+      "purpose": "r79-a3-008: -d leaves out session leaders; -a -d (and -ad) leaves out only session leaders without a terminal; -N negates it; -dx keeps the -x error.",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S $3 $4 $4 $5 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s --flag\\0' \"$2\" > \"procfix/$1/cmdline\"; }\nst 1 init 0 1 0; st 5 alpha 1 5 34816; st 6 beta 5 5 34816; st 7 kthr 0 0 0; st 8 gamma 1 1 0\nps -d -o pid=,comm=\nps -a -d -o pid=\nps -ad -N -o pid=,comm=\n{ ps -dx 2>&1 || echo rc=$?; } | sed -n '1p;$p'\n",
+      "expected_status": 0,
+      "stdout": "      6 beta\n      7 kthr\n      8 gamma\n      5\n      6\n      7\n      8\n      1 init\nerror: must set personality to get -x option\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-sysv-d-live",
+      "kind": "parity",
+      "purpose": "r79-a3-008: ps -d and ps -a -d are accepted; the shell's child (not a session leader) is listed, and the shell exactly when procps lists it. Membership and status are compared because the reference ps is itself a process.",
+      "requires": [
+        "ps"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nm() { local out rc self=0 child=0; out=$(ps \"$@\") && rc=0 || rc=$?\n  while read -r p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"ps $* rc=$rc self=$self child=$child\"; }\nm -d -o pid=\nm -d\nm -a -d -o pid=\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-bsd-k-O-synthetic",
+      "kind": "contract",
+      "purpose": "r79-a3-009: BSD k sorts by -o keys (attached or separate); O LIST is pid,LIST,state,tname,time,comm and later o lists append; one-letter O keys sort; O after a format, unknown O lists and missing k/O arguments are procps's errors.",
+      "script": "export BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S $3 $1 $1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s --flag\\0' \"$2\" > \"procfix/$1/cmdline\"; }\nst 1 init 0; st 5 beta 1; st 6 alpha 5; st 7 alpha 1\nps ax k -pid -o pid=\nps axk comm,-pid -o pid=,comm=\nps O stat -p 6\nps Ostat,ni -p 7\nps ax O -P -o pid=,ppid=\nps ax O c-p -o pid= | tr -d ' \\n'; echo\nps O stat o pid -p 5\nfor a in \"-o pid O stat\" \"O nosuch\" \"O p,P\" \"O stat u\" \"ax k\" \"ax O\"; do { ps $a 2>&1 || echo rc=$?; } | sed -n '1p;$p'; done\n",
+      "expected_status": 0,
+      "stdout": "      7\n      6\n      5\n      1\n      7 alpha\n      6 alpha\n      5 beta\n      1 init\n    PID STAT S TTY          TIME COMMAND\n      6 Ss   S ?        00:00:00 alpha\n    PID STAT  NI S TTY          TIME COMMAND\n      7 Ss     0 S ?        00:00:00 alpha\n      6       5\n      5       1\n      7       1\n      1       0\n7651\n    PID STAT S TTY          TIME COMMAND             PID\n      5 Ss   S ?        00:00:00 beta                  5\nerror: option O is neither first format nor sort order\nrc=1\nerror: bad sorting code\nrc=1\nerror: bad sorting code\nrc=1\nerror: conflicting format options\nrc=1\nerror: long sort specification must follow 'k'\nrc=1\nerror: format or sort specification must follow O\nrc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r79-bsd-k-O-live",
+      "kind": "parity",
+      "purpose": "r79-a3-009: ps aux k -pcpu and ps axk pid are accepted; k -pid and O -p order the shell and its child the same way as procps; O stat prints procps's heading and the child's row with its command name.",
+      "requires": [
+        "ps",
+        "sed"
+      ],
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( read -t 20 <&3 ) & c=$!\nm() { local out rc self=0 child=0; out=$(ps \"$@\") && rc=0 || rc=$?\n  while read -r p _; do [[ $p == $$ ]] && self=1; [[ $p == \"$c\" ]] && child=1; done <<<\"$out\"\n  echo \"ps $* rc=$rc self=$self child=$child\"; }\nm aux k -pcpu\nm axk pid\nps k -pid -p $$,\"$c\" -o pid= | sed -e \"s/^ *$c\\$/child/\" -e \"s/^ *$$\\$/shell/\"\nps O-p -p $$,\"$c\" -o pid= | sed -e \"s/^ *$c\\$/child/\" -e \"s/^ *$$\\$/shell/\"\nps O stat -p \"$c\" | sed -E -e \"s/^ *$c /C /\" -e \"s/bash(-os)?(-static)?$/SH/\"\nprintf 'x\\n' >&3; wait \"$c\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r80-cols-width-synthetic",
+      "kind": "contract",
+      "purpose": "r80-a3-006: --cols, --columns, --width and an exported COLUMNS cut the last left-aligned value to the width when stdout is a pipe; earlier columns, numbers and headings are not cut; the last value keeps at least three characters; --cols overrides COLUMNS; an unexported or non-numeric COLUMNS is ignored; one -w widens it to at least 132 (more than this line) and -ww or BSD ww lift it.",
+      "script": "unset COLUMNS\nexport BASHOS_PROC_ROOT=procfix LC_ALL=C TZ=UTC\nst() { mkdir -p \"procfix/$1\"; printf '%s\\n' \"$1 ($2) S 1 $1 $1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 8192 4\" > \"procfix/$1/stat\"\n       printf 'Name:\\t%s\\nUid:\\t70001\\t70001\\t70001\\t70001\\n' \"$2\" > \"procfix/$1/status\"; printf '%s\\0' \"$2\" \"$3\" > \"procfix/$1/cmdline\"; }\nst 5 longjob abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ\nl() { local line; while IFS= read -r line; do printf '%s|' \"${#line}\"; done; echo \"$*\"; }\nps -o args -p 5 | l plain\nps --cols 20 -o args -p 5 | l cols20\nps --columns=25 -o args -p 5 | l columns=25\nps --width 30 -o pid,args -p 5 | l width30\nps --cols 20 -o args,pid -p 5 | l args-not-last\nps --cols 2 -o pid,args -p 5 | l min3\nps --cols 3 -o pid -p 5 | l number-last\nCOLUMNS=25 ps -o args -p 5 | l env25\nCOLUMNS=25; ps -o args -p 5 | l unexported\nCOLUMNS=x ps -o args -p 5 | l env-bad\nCOLUMNS=25 ps --cols 40 -o args -p 5 | l cols-over-env\nps --cols 20 -w -o args -p 5 | l w\nps --cols 20 -ww -o args -p 5 | l ww\nps --cols 20 ww -o args -p 5 | l bsd-ww\nps --cols 20 -o args -p 5\n",
+      "expected_status": 0,
+      "stdout": "7|54|plain\n7|20|cols20\n7|25|columns=25\n15|30|width30\n35|35|args-not-last\n15|11|min3\n7|7|number-last\n7|25|env25\n7|54|unexported\n7|54|env-bad\n7|40|cols-over-env\n7|54|w\n7|54|ww\n7|54|bsd-ww\nCOMMAND\nlongjob abcdefghijkl\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r80-cols-width-live",
+      "kind": "parity",
+      "purpose": "r80-a3-006: on the shell's own process, ps --cols 20 -o args, --width 30 -o pid,args and COLUMNS=25 ps -o args give data lines of the requested width when the full line is longer (else unchanged), one -w widens --cols 20 to 132 and -ww lifts it, as procps does with stdout a pipe. Lengths are compared as rules because the reference and candidate command lines differ.",
+      "requires": [
+        "ps"
+      ],
+      "script": "unset COLUMNS\nc25() { COLUMNS=25 ps \"$@\"; }\nfull=$(ps -ww -o args= -p $$); n=${#full}\nchk() { local want=$1 got; shift; got=$(\"$@\" -p $$ | { read -r _; IFS= read -r l; echo ${#l}; })\n  (( want > n )) && want=$n; echo \"$* -> $(( got == want ))\"; }\nchk 20 ps --cols 20 -o args\nchk 25 c25 -o args\nchk 132 ps --cols 20 -w -o args\nchk 99999 ps --cols 20 -ww -o args\npfull=$(ps -ww -o pid,args -p $$ | { read -r _; IFS= read -r l; echo ${#l}; })\ngot=$(ps --width 30 -o pid,args -p $$ | { read -r _; IFS= read -r l; echo ${#l}; })\necho \"width30 -> $(( got == (pfull < 30 ? pfull : 30) ))\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r81-bsd-m-threads-live",
+      "kind": "parity",
+      "purpose": "r81-a3-011: the BSD letter m (threads after processes) is accepted alone, with o and after -o, and lists the shell's own process then its one thread (PID then -, - then TID), as ps -m does. The shell's PID is replaced by SELF.",
+      "requires": [
+        "ps"
+      ],
+      "script": "export LC_ALL=C\nself() { local a b c; while read -r a b c; do if [[ $a == $$ ]]; then a=SELF; fi; if [[ $b == $$ ]]; then b=SELF; fi; echo \"$a $b${c:+ $c}\"; done; }\nps m -o pid=,tid= -p $$ | self; echo \"rc=${PIPESTATUS[0]}\"\nps mo pid=,tid= -p $$ | self\nps -o pid=,tid= m -p $$ | self\nps m -o pid,lwp -p $$ | self\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r83-more-format-keys-live",
+      "kind": "parity",
+      "purpose": "r83-a3-008: ps -o flag, nwchan, sgi_p, wcbytes and lxc succeed for the shell's own process with procps's headings F, WCHAN, P, WCBYTES and LXC; nwchan and lxc print - (no visible wait address, no lxc container), sgi_p a processor number or *, wcbytes a count.",
+      "requires": [
+        "ps"
+      ],
+      "script": "export LC_ALL=C\nfor k in flag nwchan sgi_p wcbytes lxc; do out=$(ps -o \"$k\" -p $$); echo \"$k rc=$? [${out%%$'\\n'*}]\"; done\nps -o nwchan=,lxc= -p $$\nv=$(ps -o sgi_p= -p $$); [[ $v =~ ^\\ *([0-9]+|\\*)$ ]] && echo sgi_p-ok || echo \"sgi_p [$v]\"\nv=$(ps -o wcbytes= -p $$); [[ $v =~ ^\\ *([0-9]+|-)$ ]] && echo wcbytes-ok || echo \"wcbytes [$v]\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r84-bsd-r-running-only",
+      "kind": "parity",
+      "purpose": "r84-a3-005: ps accepts BSD r (and -r through the BSD retry) and lists only running processes: the listing process itself is R, while the shell waiting in a command substitution is not running, so -p $$ with r selects nothing (status 1). Only the first STAT letter is printed, so concurrent pipeline processes cannot change the output.",
+      "requires": [
+        "ps",
+        "cut",
+        "sort"
+      ],
+      "script": "export LC_ALL=C\nps rx -o stat= | cut -c1 | sort -u\nps -e r -o stat= | cut -c1 | sort -u\nps -o stat= r -A | cut -c1 | sort -u\nfor f in r -r; do if out=$(ps $f -o stat= -p $$); then echo \"$f rc=0 [$out]\"; else echo \"$f rc=$? [$out]\"; fi; done\nif out=$(ps -o stat= -p $$); then echo \"no-r rc=0 ${out:+listed}\"; else echo \"no-r rc=$?\"; fi\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r84-ps-format-environment",
+      "kind": "parity",
+      "purpose": "r84-a3-006: an exported PS_FORMAT replaces the default columns (also with -L, which then adds no LWP column); -o, -f and BSD u override it; a shell variable that is not exported is ignored; an unknown key is ignored with procps's warning and the default columns.",
+      "requires": [
+        "ps"
+      ],
+      "script": "export LC_ALL=C\nhdr() { local out; out=$(\"$@\"); echo \"[${out%%$'\\n'*}]\"; }\nPS_FORMAT=pid,stat hdr ps -p $$\nPS_FORMAT='pid=PROCESS comm' hdr ps -p $$\nout=$(PS_FORMAT=pid,comm ps --no-headers -p $$); set -- $out; echo \"fields=$#\"\nPS_FORMAT=pid,stat hdr ps -L -p $$\nPS_FORMAT=pid,stat hdr ps -o pid -p $$\nPS_FORMAT=pid,stat hdr ps -f -p $$\nPS_FORMAT=pid,stat hdr ps u -p $$\nPS_FORMAT= hdr ps -p $$\nPS_FORMAT=pid,stat; hdr ps -p $$; unset PS_FORMAT\nerr=$(PS_FORMAT=pid,bogus ps -p $$ 2>&1 >/dev/null); echo \"$err\"\nPS_FORMAT=pid,bogus hdr ps -p $$ 2>/dev/null\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r85-bsd-q-t-selection",
+      "kind": "parity",
+      "purpose": "r85-a3-012: BSD q lists the given PIDs in their order, attached or as the next word; t - selects processes without a terminal, a t that ends the line selects the terminal of ps (here none), and t takes the next word as its list even when it is an option.",
+      "requires": [
+        "ps",
+        "sleep",
+        "sed",
+        "grep"
+      ],
+      "script": "export LC_ALL=C\nsleep 5 & c=$!\nname() { sed -e \"s/^ *$c\\$/child/\" -e \"s/^ *$$\\$/self/\"; }\nps q $$ -o pid= | name\nps q $c,$$ -o pid= | name\nps q$$,$c -o pid= | name\nps -o pid= q $c | name\nps t - -o pid= | grep -cw \"$$\"\nps -o pid= t | grep -cw \"$$\"\nps -o pid= t- | grep -cw \"$$\"\nif ps t -o pid= >/dev/null 2>&1; then echo \"t-o rc=0\"; else echo \"t-o rc=$?\"; fi\nif ps -o pid= q >/dev/null 2>&1; then echo \"q rc=0\"; else echo \"q rc=$?\"; fi\nkill $c\nwait $c && echo w0 || echo \"w=$?\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r85-output-modifiers",
+      "kind": "parity",
+      "purpose": "r85-a3-013: -P puts PSR before C or the terminal in the standard formats (not the BSD u format, and an error with -o or -O); -D takes the next word as the lstart strftime format; --lines/--rows need a positive number and make --headers repeat the header every screen (also an exported LINES); --signames names the signals of a mask (masks below 10, which procps 4.0.4 also decodes correctly) in left-aligned 27-column fields; --cumulative and BSD S add a reaped child's CPU time to %CPU (bsdtime and c too).",
+      "requires": [
+        "ps",
+        "sleep",
+        "sed"
+      ],
+      "script": "export LC_ALL=C TZ=UTC\nsleep 8 & c=$!\nnm() { sed -e \"s/^ *$c\\$/child/\" -e \"s/^ *$$\\$/self/\"; }\nhdr() { local out; out=$(\"$@\"); echo \"[${out%%$'\\n'*}]\"; }\nfor o in -P -fP -FP -lP -jP -lFP -PL -PT \"-P x\" \"-P u\" \"-P -P\"; do hdr ps $o -p $$; done\nPS_FORMAT=pid,comm hdr ps -P -p $$\nfor o in \"-P -o pid\" \"-PO ni\" \"-P O ni\" \"-D%Y -o pid\" \"--rows 0\" \"--rows=-3\" \"--lines 3x\" \"--lines=\" \"--cumulative=1\"; do\n  if ps $o -p $$ >/dev/null 2>&1; then echo \"$o rc=0\"; else echo \"$o rc=$?\"; fi\ndone\nif ps -o pid -p $$ -D >/dev/null 2>&1; then echo \"D-last rc=0\"; else echo \"D-last rc=$?\"; fi\nps -D %Y -o lstart= -p $$ | sed 's/[0-9]/9/g'\nps -D 'at %Y-%m' -o lstart,pid= -p $$ | sed -e 's/[0-9]/9/g'\nps --rows 3 -o pid -p $$,$c | nm\nps --headers --rows 3 -o pid= -p $$,$c | nm\nps --headers --rows=2 -o pid -p $$,$c | nm\nps --headers --lines 1 -o pid -p $$,$c | nm\nLINES=2 ps --headers -o pid -p $$,$c | nm\n(trap '' HUP ILL; ps --signames -o ignored,pending -p $BASHPID; :)\n(trap '' INT; ps --signames -o ignored=,ignored:5,pid= -p $BASHPID; :) | sed \"s/ [0-9]*\\$/ P/\"\n(trap '' INT; ps --signames s -p $BASHPID; :) | sed -n 1p\n( end=$((SECONDS + 2)); while (( SECONDS < end )); do :; done )\nfor o in \"\" --cumulative S; do t=$(ps $o -o pcpu= -p $$); t=${t%%.*}; (( t < 20 )) && echo \"${o:-plain} none\" || echo \"${o:-plain} children\"; done\nkill $c\nwait $c && echo w0 || echo \"w=$?\"\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "r85-autogroup-cpu-keys",
+      "kind": "parity",
+      "purpose": "r85-a3-014: ag_id, ag_nice, cuc and cuu are format and sort keys with procps's headings (AGID AGNI %CUC %CUU) and are listed by BSD L; ag_id/ag_nice read /proc/PID/autogroup; cuc and cuu print ##.### unpadded, and after a reaped child burns CPU, cuc includes it while cuu does not.",
+      "requires": [
+        "ps",
+        "sed",
+        "grep"
+      ],
+      "script": "export LC_ALL=C\nps -o pid,ag_id,ag_nice,cuc,cuu -p $$ | sed -n 1p\nps L | grep -E '^(ag_id|ag_nice|cuc|cuu) '\nread -r ag < /proc/$$/autogroup\nwant=\"${ag#/autogroup-}\"; want=\"${want/ nice / }\"\ngot=$(ps -o ag_id=,ag_nice= -p $$); set -- $got\n[[ \"$1 $2\" == \"$want\" ]] && echo \"autogroup matches\" || echo \"autogroup [$1 $2] want [$want]\"\n( end=$((SECONDS + 2)); while (( SECONDS < end )); do :; done )\nfor k in cuc cuu cuc:1 cuu:1; do\n  v=$(ps -o $k= -p $$)\n  [[ $v =~ ^\\ *[0-9]{1,2}\\.[0-9]{3}$ ]] && f=ok || f=\"bad [$v]\"\n  v=${v# }; v=${v# }; (( ${v%%.*} >= 20 )) && echo \"$k $f children\" || echo \"$k $f own\"\ndone\nif ps -o pid= --sort=-cuc,ag_id -p $$ >/dev/null; then echo \"sort rc=0\"; else echo \"sort rc=$?\"; fi\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

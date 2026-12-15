@@ -30,7 +30,7 @@
       "id": "help-documented-forms",
       "purpose": "Check Bash help against the declared documented query, command, range, and output forms without invoking prlimit itself.",
       "kind": "contract",
-      "script": "doc=$(help prlimit)\n[[ $doc == *'prlimit(8) subset over prlimit(2).'* ]] || exit 1\n[[ $doc == *'prlimit --pid PID -r RES SOFT[:HARD]'* ]] || exit 1\n[[ $doc == *'prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]'* ]] || exit 1\n[[ $doc == *'Ranges: SOFT, SOFT:HARD, SOFT: (keep hard), :HARD (keep soft), unlimited.'* ]] || exit 1\n[[ $doc == *'Output: RESOURCE DESCRIPTION SOFT HARD UNITS, --raw escaped fields, or --json.'* ]] || exit 1\nprintf '%s\\n' 'pid query/set, command mode, ranges, and output formats documented'",
+      "script": "doc=$(help prlimit)\n[[ $doc == *'prlimit(8) subset over prlimit(2).'* ]] || exit 1\n[[ $doc == *'prlimit --pid PID --resource RES SOFT[:HARD]'* ]] || exit 1\n[[ $doc == *'prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]'* ]] || exit 1\n[[ $doc == *'Ranges: SOFT, SOFT:HARD, SOFT: (keep hard), :HARD (keep soft), unlimited.'* ]] || exit 1\n[[ $doc == *'Output: RESOURCE DESCRIPTION SOFT HARD UNITS, --raw escaped fields, or --json.'* ]] || exit 1\nprintf '%s\\n' 'pid query/set, command mode, ranges, and output formats documented'",
       "expected_status": 0,
       "stdout": "pid query/set, command mode, ranges, and output formats documented\n",
       "stderr": "empty"
@@ -229,7 +229,7 @@
       "id": "query-self-text",
       "kind": "parity",
       "purpose": "Compare the plain-text NOFILE query with util-linux prlimit --nofile, without changing any limit.",
-      "script": "if [[ $(type -t prlimit) == builtin ]]; then prlimit -r NOFILE; else prlimit --nofile; fi",
+      "script": "prlimit --nofile",
       "expected_status": 0,
       "stderr": "empty",
       "requires": [
@@ -240,7 +240,7 @@
       "id": "query-self-json-contract",
       "kind": "contract",
       "purpose": "Compare every JSON output byte, including PID and newline, against an independent Bash ulimit query and the known calling PID. Query in the parent shell, retain the output file and prove limits were unchanged.",
-      "script": "soft=$(ulimit -Sn)\nhard=$(ulimit -Hn)\nprintf -v expected '{\"pid\":%s,\"resource\":\"NOFILE\",\"soft\":\"%s\",\"hard\":\"%s\"}\\n' \"$$\" \"$soft\" \"$hard\"\nprlimit --json --pid \"$$\" -r NOFILE > limits.json\nexec 3< limits.json\nIFS= read -r -N \"${#expected}\" actual <&3\n[[ $actual == \"$expected\" ]]\nif IFS= read -r -N 1 extra <&3; then exit 90; fi\n[[ -z $extra ]]\nexec 3<&-\n[[ $(ulimit -Sn) == \"$soft\" && $(ulimit -Hn) == \"$hard\" ]]\nprintf 'self JSON limits and parent state verified\\n' ",
+      "script": "soft=$(ulimit -Sn)\nhard=$(ulimit -Hn)\nprintf -v expected '{\"pid\":%s,\"resource\":\"NOFILE\",\"soft\":\"%s\",\"hard\":\"%s\"}\\n' \"$$\" \"$soft\" \"$hard\"\nprlimit --json --pid \"$$\" --resource NOFILE > limits.json\nexec 3< limits.json\nIFS= read -r -N \"${#expected}\" actual <&3\n[[ $actual == \"$expected\" ]]\nif IFS= read -r -N 1 extra <&3; then exit 90; fi\n[[ -z $extra ]]\nexec 3<&-\n[[ $(ulimit -Sn) == \"$soft\" && $(ulimit -Hn) == \"$hard\" ]]\nprintf 'self JSON limits and parent state verified\\n' ",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "self JSON limits and parent state verified\n"

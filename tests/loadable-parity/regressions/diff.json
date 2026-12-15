@@ -1,0 +1,659 @@
+{
+  "version": 1,
+  "loadable": "diff",
+  "reference": "GNU diffutils 3.10 diff, compared byte for byte (stdout, status) in UTC and the C locale; header times come from files given a fixed mtime with touch.",
+  "coverage": [
+    "Guest pass 3 G46: -N/--new-file, -ruN patches, -c/-C/--context, -U/--unified=N, -s, -B, -i, -b, -Z, -w, -x/--exclude, -X/--exclude-from, -p, -I and option conflicts.",
+    "Edit-script choice and change placement among repeated lines, without and with -d, --horizon-lines and the -c/-u context, compared with GNU diff (clean-room matcher, 0.1.5 pass 5).",
+    "Guest pass 4 G63: -e/--ed (reverse order, lone '.' lines, incomplete lines), -t/--expand-tabs and --tabsize in every format, -y --suppress-common-lines, --strip-trailing-cr, --color=never|always|auto and --palette with GNU's default palette, and their option errors.",
+    "Guest pass 5 G80: -T/--initial-tab, -D/--ifdef, the --*-line-format and --*-group-format options with GNU's % directives and defaults, -n/--rcs, --from-file/--to-file, --no-dereference, --left-column, and -t -y tabs in the right column.",
+    "Pass 8 (G120): option errors in GNU form, naming the command only, with the GNU status."
+  ],
+  "exclusions": [
+    "Side-by-side output, -q and stdin are covered by suites/diff.json; the -l/--paginate, --suppress-blank-empty, -E, --ignore-tab-expansion and --ignore-file-name-case options are not implemented."
+  ],
+  "cases": [
+    {
+      "kind": "parity",
+      "id": "ruN-patch-tree",
+      "purpose": "G46: diff -ruN a b writes the whole patch GNU writes: changed, added, deleted and nested one-sided files against an Epoch-dated empty side, with timestamped headers and the 'diff -ruN' lines.",
+      "script": "export TZ=UTC\nmkdir -p a/sub b/onlyb/deep\nprintf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n' > a/x\nprintf '1\\n2\\nthree\\n4\\n5\\n6\\n7\\n8\\nnine\\n10\\n11\\n' > b/x\necho n > b/new\necho o > a/sub/old\necho q > b/onlyb/deep/q\n/usr/bin/touch -h -d @1700000000.5 a/x b/x b/new a/sub/old b/onlyb/deep/q\ndiff -ruN a b || echo rc=$?",
+      "requires": [
+        "diff",
+        "touch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "new-file-operand",
+      "purpose": "G46: -N treats an absent top-level operand as empty in normal and unified output; without -N it is an error.",
+      "script": "export TZ=UTC\nprintf 'a\\nb\\n' > f\n/usr/bin/touch -h -d @1700000000.5 f\ndiff -N absent f || echo rc=$?\ndiff -uN f absent || echo rc=$?\ndiff absent f 2>/dev/null || echo rc=$?",
+      "requires": [
+        "diff",
+        "touch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "context-format",
+      "purpose": "G46: -c and -C N context output: traditional C-locale header dates, ! - + markers, separate hunks, an old section omitted when it only inserts.",
+      "script": "export TZ=UTC\nprintf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n' > l\nprintf '1\\n2\\nthree\\n4\\n5\\n6\\n7\\n8\\nnine\\n10\\n11\\n' > r\nprintf 'x\\n' > e\nprintf 'x\\ny\\n' > g\n/usr/bin/touch -h -d @1700000000.5 l r e g\ndiff -c l r || echo rc=$?\ndiff -C 1 l r || echo rc=$?\ndiff --context=0 e g || echo rc=$?",
+      "requires": [
+        "diff",
+        "touch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "unified-lengths",
+      "purpose": "G46: -U 0, -U1 and --unified=N set the context; ranges for empty sides (N,0) follow GNU.",
+      "script": "export TZ=UTC\nprintf 'a\\nb\\nc\\nd\\ne\\nf\\n' > l\nprintf 'a\\nB\\nc\\nd\\nnew\\ne\\nf\\n' > r\n/usr/bin/touch -h -d @1700000000.5 l r\ndiff -U 0 l r || echo rc=$?\ndiff -U1 l r || echo rc=$?\ndiff --unified=2 l r || echo rc=$?\ndiff -U1 -u l r | tail -n +3 || echo rc=$?",
+      "requires": [
+        "diff",
+        "touch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "report-identical",
+      "purpose": "G46: -s reports identical files, also inside a recursive comparison, and keeps status 0.",
+      "script": "printf 'same\\n' > a1\ncp a1 a2\nmkdir d1 d2\nprintf 'z\\n' > d1/z\nprintf 'z\\n' > d2/z\ndiff -s a1 a2 || echo rc=$?\ndiff --report-identical-files -r d1 d2 || echo rc=$?",
+      "requires": [
+        "diff",
+        "cp"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "blank-and-case",
+      "purpose": "G46: -B hides changes made only of empty lines (with -i); a line of spaces is blank only together with -b, -w or -Z.",
+      "script": "printf 'A\\n\\n' > f\nprintf 'a\\n' > g\nprintf 'a\\n  \\nb\\n' > w1\nprintf 'a\\nb\\n' > w2\ndiff -B -i f g || echo rc=$?\ndiff -B w1 w2 || echo rc=$?\ndiff -B -b w1 w2 || echo rc=$?\ndiff --ignore-blank-lines -u --label L --label R f g || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "white-space-options",
+      "purpose": "G46: -b equates runs of white space and ignores trailing space, -Z only trailing space, -w all of it; a missing final newline is ignored by all three.",
+      "script": "printf 'a  b\\nx \\n' > h\nprintf 'a b\\nx\\n' > k\nprintf 'ab\\nx' > m\ndiff -b h k || echo rc=$?\ndiff -Z h k || echo rc=$?\ndiff -b h m || echo rc=$?\ndiff -w h m || echo rc=$?\ndiff --ignore-space-change --ignore-trailing-space k m || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "exclude-patterns",
+      "purpose": "G46: -x PAT, --exclude=PAT and -X FILE skip directory entries by name at every level; the switch words are shell-quoted on the 'diff' lines as GNU quotes them.",
+      "script": "mkdir -p a/sub b/sub\nprintf '1\\n' > a/x\nprintf '2\\n' > b/x\nprintf 'o\\n' > a/x.o\nprintf 'p\\n' > b/x.o\nprintf 'k\\n' > a/sub/keep\nprintf 'K\\n' > b/sub/keep\nprintf 'n\\n' > b/new\nprintf '*.o\\nsub\\n' > list\ndiff -r -x x a b || echo rc=$?\ndiff -r -x '*.o' a b || echo rc=$?\ndiff -r --exclude=sub a b || echo rc=$?\ndiff -r -X list a b || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "show-c-function",
+      "purpose": "G46: -p names the enclosing C function after each hunk header, in unified and context form.",
+      "script": "printf 'int f(void)\\n{\\n  int a;\\n  int b;\\n  int c;\\n  return 1;\\n}\\n\\nstatic int g(void)\\n{\\n  int x;\\n  int y;\\n  int z;\\n  return 2;\\n}\\n' > l\nsed 's/return 1/return 10/; s/return 2/return 20/' l > r\ndiff -up --label l --label r l r || echo rc=$?\ndiff -cp --label l --label r l r || echo rc=$?",
+      "requires": [
+        "diff",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "show-c-function-default-context",
+      "purpose": "r85-a3-001: -p or --show-c-function without an output style writes a context diff; --normal or -e given with -p keeps that style.",
+      "script": "printf 'int f()\\n{\\n1\\n2\\n3\\n4\\n5\\n}\\n' > l\nsed s/4/X/ l > r\ndiff -p --label l --label r l r || echo rc=$?\ndiff --show-c-function --label l --label r l r || echo rc=$?\ndiff -p --normal l r || echo rc=$?\ndiff -e -p l r || echo rc=$?",
+      "requires": [
+        "diff",
+        "sed"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "ignore-matching",
+      "purpose": "G46: -I RE hides a change whose lines all match RE; a hunk with any other change still shows the matching lines.",
+      "script": "printf 'id: 1\\nbody\\n' > l\nprintf 'id: 2\\nbody\\n' > r\nprintf 'id: 2\\nBODY\\n' > s\ndiff -I '^id:' l r || echo rc=$?\ndiff -u -I '^id:' --label l --label s l s || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "change-placement",
+      "purpose": "G46: changes among repeated lines (and under -w) land where GNU diff puts them.",
+      "script": "printf '\\tfoo\\nc\\nx\\nx\\nB b\\n}\\na\\na b\\nfoo \\n}\\n' > l\nprintf '{\\nc\\n \\nb\\na b\\n \\n\\tfoo\\nfoo \\n\\na b\\nB b\\nint main()\\n' > r\nprintf 'y\\ny\\nz\\n' > h1\nprintf 'y\\ny\\ny\\nz\\n' > h2\ndiff -w l r || echo rc=$?\ndiff -u -w --label l --label r l r || echo rc=$?\ndiff h1 h2 || echo rc=$?\ndiff -U5 --label h1 --label h2 h1 h2 || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "style-conflict",
+      "purpose": "G46: -c with -u is a usage error, as is an invalid context length.",
+      "script": "printf 'a\\n' > l\nprintf 'b\\n' > r\ndiff -c -u l r",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 2,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "bad-context-length",
+      "purpose": "G46: -U with a non-numeric length is a usage error.",
+      "script": "printf 'a\\n' > l\nprintf 'b\\n' > r\ndiff -U x l r",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 2,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "ed-script",
+      "purpose": "G63: diff -e prints an ed script, last change first; a line that is just '.' is written '..', the insertion ended and s/.// added; pure deletions and appends; identical files print nothing.",
+      "script": "printf 'a\\nb\\nc\\nd\\ne\\n' > e1\nprintf 'a\\nX\\nc\\n.\\ne\\nf\\n' > e2\ndiff -e e1 e2 || echo rc=$?\ndiff --ed e2 e1 || echo rc=$?\nprintf '.\\n.\\nz\\n' > e3\ndiff -e e1 e3 || echo rc=$?\ndiff -e e1 /dev/null || echo rc=$?\ndiff -e /dev/null e2 || echo rc=$?\ndiff -e e1 e1 && echo same\nmkdir d1 d2\ncp e1 d1/x\ncp e2 d2/x\ndiff -r -e d1 d2 || echo rc=$?",
+      "requires": [
+        "diff",
+        "cp",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "ed-incomplete-line",
+      "purpose": "G63: with -e a missing final newline is reported for each such file and diff exits 2, the ed script itself comparing the last lines as complete.",
+      "script": "printf 'a\\nb\\nc' > m1\nprintf 'A\\nb\\nc' > m2\nprintf 'a\\nb\\nc\\n' > m3\ndiff -e m1 m2 || echo rc=$?\ndiff -e m1 m3 || echo rc=$?\ndiff -e m3 m1 || echo rc=$?\ndiff -e m2 m2 && echo same",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "expand-tabs",
+      "purpose": "G63: -t expands tabs from the start of each line's text in normal, unified, context and ed output, with --tabsize; backspaces and carriage returns move the column as GNU's output_1_line does.",
+      "script": "printf '\\tx\\ty\\n' > t1\nprintf '2\\n' > t2\nprintf 'ab\\tc\\bd\\te\\rf\\tg\\n' > t3\ndiff -t t1 t2 || echo rc=$?\ndiff --expand-tabs --tabsize=4 t1 t2 || echo rc=$?\ndiff -tu --label a --label b t1 t3 || echo rc=$?\ndiff -t -c --label a --label b t3 t2 || echo rc=$?\ndiff -te t2 t1 || echo rc=$?\ndiff -t t3 t2 || echo rc=$?\ndiff -t -y -W 60 t3 t2 || echo rc=$?\ndiff t1 t2 || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "expand-tabs-side-by-side",
+      "purpose": "G63: -y -t lays the columns out with unit tab stops and pads with spaces, at the default width and with -W, and --tabsize changes the tab columns without -t.",
+      "script": "printf '\\tx\\ty\\nsame\\n' > t1\nprintf '2\\nsame\\n' > t2\ndiff -y -t t1 t2 || echo rc=$?\ndiff -y -t -W 40 t1 t2 || echo rc=$?\ndiff -y --tabsize=4 -W 50 t1 t2 || echo rc=$?\ndiff -y -W 50 t1 t2 || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "suppress-common-lines",
+      "purpose": "G63: -y --suppress-common-lines leaves out the common lines but keeps |, < and > lines; without -y it changes nothing.",
+      "script": "printf '1\\n2\\n3\\n4\\n5\\n' > a\nprintf '1\\nX\\n3\\n5\\n6\\n7\\n' > b\ndiff -y --suppress-common-lines a b || echo rc=$?\ndiff -y --suppress-common-lines -W 30 b a || echo rc=$?\ndiff --suppress-common-lines a b || echo rc=$?\ndiff -y --suppress-common-lines a a && echo same",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "strip-trailing-cr",
+      "purpose": "G63: --strip-trailing-cr drops one CR before each newline, so CRLF and LF files compare equal; a CR without a newline after it, and a second CR, still count.",
+      "script": "printf '1\\r\\n2\\r\\n' > cr\nprintf '1\\n2\\n' > lf\ndiff --strip-trailing-cr cr lf && echo same\ndiff cr lf || echo rc=$?\nprintf 'a\\r' > c1\nprintf 'a' > c2\ndiff --strip-trailing-cr c1 c2 || echo rc=$?\nprintf 'x\\r\\r\\n' > c3\nprintf 'y\\r\\n' > c4\ndiff --strip-trailing-cr c3 c4 || echo rc=$?\nprintf '1\\r\\nB\\r\\n' > cr2\ndiff --strip-trailing-cr -u --label a --label b cr2 lf || echo rc=$?\ndiff --strip-trailing-cr -q cr lf && echo quiet-same",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "color-always",
+      "purpose": "G63: --color=always uses GNU's default palette: bold headers, cyan line numbers and hunk ranges, red deleted and green added lines (all of a context hunk's old and new sections), reset before the newline; side-by-side < and > runs are coloured from the line start to after the newline; ed scripts and 'Only in' lines stay plain.",
+      "script": "export TZ=UTC\nprintf 'int main()\\n{\\n1\\n2\\n3\\n4\\n5\\nq' > f1\nprintf 'int main()\\n{\\n1\\n2\\n3\\n4\\nX\\nr' > f2\ntouch -d '2020-01-02 03:04:05' f1 f2\ndiff --color=always f1 f2 || echo rc=$?\ndiff --color=always -u -p f1 f2 || echo rc=$?\ndiff --color=always -c -p f1 f2 || echo rc=$?\ndiff --color=always -y -W 40 f1 f2 || echo rc=$?\ndiff --color=always -y -W 40 f2 /dev/null || echo rc=$?\ndiff --color=always -y -W 40 /dev/null f1 || echo rc=$?\nprintf '1\\n2\\n' > g\ndiff --color=always -e g /dev/null || echo rc=$?\nmkdir d1 d2\ncp -p f1 d1/x\ncp -p f2 d2/x\necho o > d1/only\ndiff -r --color=always -u d1 d2 || echo rc=$?",
+      "requires": [
+        "diff",
+        "touch",
+        "cp",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "color-never-auto-palette",
+      "purpose": "G63: --color=never and --color (auto) on a pipe print plain output; --palette replaces colours, an empty entry is allowed.",
+      "script": "printf '1\\n2\\n' > a\nprintf '1\\n3\\n' > b\ndiff --color=never a b || echo rc=$?\n{ diff --color a b || echo rc=$?; } | cat\ndiff --color=auto a b || echo rc=$?\ndiff --palette='ad=1;32:de=1;31:ln=35:' --color=always a b || echo rc=$?\ndiff --palette='rs=5:hd=4' --color=always -u --label x --label y a b || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "color-bad-palette",
+      "purpose": "G63: an unparsable --palette is reported and colour is turned off; the diff still runs.",
+      "script": "printf '1\\n' > a\nprintf '2\\n' > b\ndiff --palette=zz=1 --color=always a b || echo rc=$?\ndiff --palette=ad --color=always a b || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "color-bad-when",
+      "purpose": "G63: --color=WHEN accepts only never, always and auto; others are a usage error (exit 2).",
+      "script": "printf '1\\n' > a\nprintf '2\\n' > b\ndiff --color=yes a b",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 2,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "bad-tabsize",
+      "purpose": "G63: --tabsize=0 is invalid (exit 2).",
+      "script": "printf '1\\n' > a\nprintf '2\\n' > b\ndiff --tabsize=0 a b",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 2,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "ed-style-conflict",
+      "purpose": "G63: -e with -u is a conflicting output style (exit 2).",
+      "script": "printf '1\\n' > a\nprintf '2\\n' > b\ndiff -e -u a b",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 2,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "initial-tab",
+      "purpose": "G80: -T/--initial-tab puts a tab after the flag in normal, context and unified output (a lone unified ' ' flag becomes the tab), before -t expansion and before an incomplete-line note; ed and RCS scripts are unchanged.",
+      "script": "export TZ=UTC\nprintf 'a\\n\\tb\\nc\\n\\nd\\n' > A\nprintf 'a\\n\\tB\\nc\\n\\ne\\nf\\n' > B\nprintf 'x\\n' > N1\nprintf 'y' > N2\nprintf 'a\\rb\\n' > R1\nprintf 'c\\n' > R2\n/usr/bin/touch -h -d @1700000000.5 A B\ndiff -T A B || echo rc=$?\ndiff -Tu A B || echo rc=$?\ndiff --initial-tab -c A B || echo rc=$?\ndiff -Tt A B || echo rc=$?\ndiff -T N1 N2 || echo rc=$?\ndiff -Tu -L l -L r N1 N2 || echo rc=$?\ndiff -T R1 R2 || echo rc=$?\ndiff -Tt R1 R2 || echo rc=$?\ndiff -Te A B || echo rc=$?\ndiff -Tn A B || echo rc=$?",
+      "requires": [
+        "diff",
+        "touch"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "ifdef-output",
+      "purpose": "G80: -D NAME/--ifdef=NAME writes the merged file with #ifndef/#ifdef/#else/#endif groups; equal files are written whole, incomplete lines get a newline, -t expands tabs, a change -B hides keeps the old lines, and -s still reports identical files.",
+      "script": "printf 'a\\n\\tb\\nc\\n\\nd\\n' > A\nprintf 'a\\n\\tB\\nc\\n\\ne\\nf\\n' > B\nprintf '1\\n2\\n3\\n' > P\nprintf '1\\n3\\n4\\n' > Q\nprintf 'x\\n' > N1\nprintf 'y' > N2\nprintf 'a\\n\\nb\\n' > E1\nprintf 'a\\nb\\n' > E2\ndiff -DX A B || echo rc=$?\ndiff -D X A A || echo rc=$?\ndiff --ifdef=X N1 N2 || echo rc=$?\ndiff -D 'a b' P Q || echo rc=$?\ndiff -D '' P Q || echo rc=$?\ndiff -t -DX A B || echo rc=$?\ndiff -B -DX E1 E2 || echo rc=$?\ndiff -s -DX P P || echo rc=$?\ndiff -q -DX P Q || echo rc=$?\ndiff -DX -DX P Q || echo rc=$?\ndiff -DX - Q < P || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "line-formats",
+      "purpose": "G80: --old-line-format, --new-line-format, --unchanged-line-format and --line-format with %l, %L, %%, %c'C' (character or octal escape), printf-style %dn/%xn/%on/%Xn with flags, width and precision, and GNU's literal output of anything else after '%'.",
+      "script": "printf 'a\\n\\tb\\nc\\n\\nd\\n' > A\nprintf 'a\\n\\tB\\nc\\n\\ne\\nf\\n' > B\nprintf '1\\n2\\n3\\n' > P\nprintf '1\\n3\\n4\\n' > Q\nprintf 'x\\n' > N1\nprintf 'y' > N2\ndiff --old-line-format=O%L --new-line-format=N%L A B || echo rc=$?\ndiff --unchanged-line-format= '--old-line-format=<%dn %l|' '--new-line-format=>%3dn %L' A B || echo rc=$?\ndiff '--line-format=%5xn:%-4on:%04dn:%Xn:%l|' A B || echo rc=$?\ndiff \"--line-format=%c'['%l%c']'%c'\\012'\" P Q || echo rc=$?\ndiff \"--line-format=%-'08.3dn|%#xn|%+dn|% dn|%.2Xn|%ld|%dN|%.dn|%5.dn\" P Q || echo rc=$?\ndiff \"--old-line-format=%(n=2?two:%dn)%c':'%l\n\" '--new-line-format=%L' P Q || echo rc=$?\ndiff --unchanged-line-format=%dn%%% P Q || echo rc=$?\ndiff --line-format=% P Q || echo rc=$?\ndiff --line-format=%L% P Q || echo rc=$?\ndiff --line-format=%l N1 N2 || echo rc=$?\ndiff --line-format=%L N1 N2 || echo rc=$?\ndiff -i --old-line-format=O%L P Q || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "group-formats",
+      "purpose": "G80: --old/new/unchanged/changed-group-format with %< %> %=, the group letters e f l m n and E F L M N, %(A=B?T:E) (nested, without an else part, with numbers), %c'C', and GNU's defaults: the changed format (or %< / %>) for one-sided groups, old then new for a change.",
+      "script": "printf 'a\\n\\tb\\nc\\n\\nd\\n' > A\nprintf 'a\\n\\tB\\nc\\n\\ne\\nf\\n' > B\nprintf '1\\n2\\n3\\n' > P\nprintf '1\\n3\\n4\\n' > Q\ndiff '--old-group-format=OG(%df,%dl,%de,%dm,%dn|%dF,%dL,%dE,%dM,%dN)%<' '--new-group-format=NG(%df,%dl,%de,%dm,%dn|%dF,%dL,%dE,%dM,%dN)%>' '--changed-group-format=CG(%df,%dl,%de,%dm,%dn|%dF,%dL,%dE,%dM,%dN)%<--%>' '--unchanged-group-format=UG(%df,%dl,%dn|%dF,%dL,%dN)%=' A B || echo rc=$?\ndiff \"--changed-group-format=%(n=1?a%(N=1?b:c)d:e)|%(f=f?yes:no)|%(1=01?y:n)|%(n=1?x)|%(n=1)|%(q=1?a:b)|%(n=1?a:b|\" P Q || echo rc=$?\ndiff '--changed-group-format=%(n=0?:z)%(n=1?:z)' P Q || echo rc=$?\ndiff \"--changed-group-format=%c'x'%c'\\101'%c'\\''%c'ab'%c''|%c'\\1234'|%5c'y'%dz%d%-3.2dF|%'5dn\" P Q || echo rc=$?\ndiff '--changed-group-format=a%(9223372036854775807=9223372036854775807?b:c)a%(9223372036854775808=1?b:c)' P Q || echo rc=$?\ndiff '--changed-group-format=[%<|%>]' P Q || echo rc=$?\ndiff '--old-group-format=[%<]' P Q || echo rc=$?\ndiff '--old-group-format=[%<]' --changed-group-format=C P Q || echo rc=$?\ndiff '--changed-group-format=%<%<' '--old-line-format=(%l)' P Q || echo rc=$?\ndiff --unchanged-group-format= P Q || echo rc=$?\ndiff --unchanged-group-format= P P || echo rc=$?\ndiff --unchanged-line-format= P P || echo rc=$?\ndiff --old-line-format= P P || echo rc=$?\ndiff '--changed-group-format=a%(' P Q || echo rc=$?\ndiff '--changed-group-format=a%(n=1?b:' P Q || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "format-conflicts",
+      "purpose": "G80: an option repeated with another value, -D NAME after a group format, a format option with another output style, -n with -e, and --from-file with --to-file are errors (exit 2).",
+      "script": "printf '1\\n2\\n3\\n' > P\nprintf '1\\n3\\n4\\n' > Q\nfor args in '-DX -DY' '-DX --old-group-format=Q' '--old-group-format=Q -DX' '--line-format=%L --unchanged-line-format=x' '-u --old-line-format=x' '-n -e' '-DX -y' '--from-file=P --from-file=Q' '--from-file=P --to-file=Q'; do rc=0; diff $args P Q > out || rc=$?; echo \"$args rc=$rc $(wc -c < out)\"; done",
+      "requires": [
+        "diff",
+        "wc"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "ifdef-directories",
+      "purpose": "G80: -D on two directories is GNU's fatal error '-D option not supported with directories' (exit 2).",
+      "script": "mkdir r1 r2\nprintf '1\\n' > r1/f\nprintf '2\\n' > r2/f\ndiff -r -DX r1 r2",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 2,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "rcs-output",
+      "purpose": "G80: -n/--rcs writes RCS 'dL N' and 'aL N' commands first change first, with added lines as they are (an incomplete last line stays incomplete, without a note); equal files and changes -B hides print nothing.",
+      "script": "printf 'a\\n\\tb\\nc\\n\\nd\\n' > A\nprintf 'a\\n\\tB\\nc\\n\\ne\\nf\\n' > B\nprintf '1\\n2\\n3\\n' > P\nprintf '1\\n3\\n4\\n' > Q\nprintf 'x\\n' > N1\nprintf 'y' > N2\n: > Z\nprintf 'a\\n\\nb\\n' > E1\nprintf 'a\\nb\\n' > E2\nmkdir r1 r2\ncp P r1/f\ncp Q r2/f\ndiff -n N1 N2 || echo rc=$?\ndiff -n N2 N1 || echo rc=$?\ndiff -n P Q || echo rc=$?\ndiff --rcs A B || echo rc=$?\ndiff -n Z P || echo rc=$?\ndiff -n P Z || echo rc=$?\ndiff -n -B E1 E2 || echo rc=$?\ndiff -s -n P P || echo rc=$?\ndiff -r -n r1 r2 || echo rc=$?",
+      "requires": [
+        "diff",
+        "cp"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "from-to-file",
+      "purpose": "G80: --from-file=FILE compares FILE with each operand and --to-file=FILE each operand with FILE, in order, the worst status winning; no operand is no comparison; FILE may be a directory (DIR/basename) or -; a missing operand is reported and the rest still compared.",
+      "script": "printf 'a\\n\\tb\\nc\\n\\nd\\n' > A\nprintf 'a\\n\\tB\\nc\\n\\ne\\nf\\n' > B\nprintf '1\\n2\\n3\\n' > P\nprintf '1\\n3\\n4\\n' > Q\nmkdir r1\ncp P r1/Q\ndiff --from-file=P Q P A || echo rc=$?\ndiff --from-file P Q || echo rc=$?\ndiff --from-file=P || echo rc=$?\ndiff --to-file=Q P A || echo rc=$?\ndiff --from-file=P --from-file=P A || echo rc=$?\ndiff --from-file=r1 Q || echo rc=$?\ndiff --to-file=r1/Q P Q || echo rc=$?\ndiff --from-file=P nope Q 2>/dev/null || echo rc=$?\ndiff --from-file=- P < Q || echo rc=$?\ndiff -q --from-file=P Q P || echo rc=$?\ndiff --from-file=P -- -x 2>/dev/null || echo rc=$?",
+      "requires": [
+        "diff",
+        "cp"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "no-dereference",
+      "purpose": "G80: --no-dereference compares symbolic links by their targets ('Symbolic links A and B differ'), reports a link against another kind of file as 'File A is a symbolic link while file B is a regular file', and with -s reports identical links; -r does the same inside directories.",
+      "script": "mkdir x y\nln -s p x/l\nln -s q y/l\nln -s p x/s\nln -s p y/s\nln -s p x/m\nprintf 'f\\n' > y/m\nprintf 'P\\n' > P\nln -s P x/t\nln -s P y/t\ndiff -r --no-dereference x y || echo rc=$?\ndiff -rs --no-dereference x y || echo rc=$?\ndiff --no-dereference x/l y/l || echo rc=$?\ndiff --no-dereference x/s y/s || echo rc=$?\ndiff -s --no-dereference x/s y/s || echo rc=$?\ndiff --no-dereference x/m y/m || echo rc=$?\ndiff --no-dereference x/t P || echo rc=$?\ndiff --no-dereference x/t y/t || echo rc=$?\ndiff x/t y/t 2>/dev/null || echo rc=$?",
+      "requires": [
+        "diff",
+        "ln"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "left-column",
+      "purpose": "G80: --left-column with -y prints each common line once, in the left column, marked '('; --suppress-common-lines still drops them, and without -y the option changes nothing.",
+      "script": "printf 'a\\n\\tb\\nc\\n\\nd\\n' > A\nprintf 'a\\n\\tB\\nc\\n\\ne\\nf\\n' > B\nprintf '1\\n2\\n3\\n' > P\nprintf '1\\n3\\n4\\n' > Q\nprintf 'x\\n' > N1\nprintf 'y' > N2\ndiff -y --left-column A B || echo rc=$?\ndiff -y --left-column P P || echo rc=$?\ndiff --left-column P Q || echo rc=$?\ndiff -y --left-column --suppress-common-lines A B || echo rc=$?\ndiff -W 20 -y --left-column P Q || echo rc=$?\ndiff -y --left-column N1 N1 || echo rc=$?\ndiff -t -y --left-column A B || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "side-by-side-expand-tabs-right",
+      "purpose": "-t -y expands a tab in the right column from the start of that column, as GNU does (the right column then need not start on a tab stop).",
+      "script": "printf 'x\\n' > L1\nprintf 'ab\\tB\\n' > L2\nprintf '\\tB\\n' > L3\nfor w in 130 30 31 17; do diff -t -y -W $w L1 L2; diff -t -y -W $w L1 L3; diff -t -y -W $w L3 L3; diff -T -t -y -W $w L3 L1; done || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "format-hidden-changes",
+      "purpose": "G80: a change -B or -I hides joins the unchanged group around it, whose %= writes the old file's lines (an inserted blank line is not written); line formats see those lines as unchanged; -n leaves the hidden change out.",
+      "script": "printf 'a\\n\\nb\\n' > E1\nprintf 'a\\nb\\n' > E2\nprintf 'a\\nb\\n\\n' > E3\nprintf 'a\\n\\nb\\nc\\n' > E4\nprintf 'a\\nb\\nC\\n' > E5\ndiff -B --old-line-format='O%l\n' --new-line-format='N%l\n' --unchanged-line-format='U%dn:%l\n' E1 E2 || echo rc=$?\ndiff -B --old-group-format='OG%<' --new-group-format='NG%>' '--unchanged-group-format=UG(%df-%dl,%dF-%dL)%=' --changed-group-format='CG%<%>' E1 E2 || echo rc=$?\ndiff -B '--unchanged-group-format=UG(%df-%dl,%dF-%dL)%=' --new-group-format='NG%>' E2 E3 || echo rc=$?\ndiff -B -DX E4 E5 || echo rc=$?\ndiff -n -B E4 E5 || echo rc=$?\ndiff -n -I a E4 E5 || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "format-group-numbers",
+      "purpose": "G80: the e f l m n and E F L M N numbers of one-sided groups (an empty side starts after the line before it), the default changed group (old group then new group) and empty or identical files.",
+      "script": "printf '1\\n2\\n3\\n' > P\nprintf '1\\n3\\n4\\n' > Q\nprintf '1\\nX\\n3\\n4\\n' > R\n: > Z\n: > Z2\ndiff '--old-group-format=O(%de,%df,%dl,%dm,%dn|%dE,%dF,%dL,%dM,%dN)\n' '--new-group-format=N(%de,%df,%dl,%dm,%dn|%dE,%dF,%dL,%dM,%dN)\n' --unchanged-group-format= P Q || echo rc=$?\ndiff '--old-group-format=O%<' '--new-group-format=N%>' P R || echo rc=$?\ndiff '--old-group-format=O%<' P R || echo rc=$?\ndiff --unchanged-group-format=U%= Z Z2 || echo rc=$?\ndiff --unchanged-group-format=U%= Z P || echo rc=$?\ndiff --unchanged-group-format=U%= P Z || echo rc=$?\ndiff -DX Z P || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "format-directive-edges",
+      "purpose": "G80: which directives each kind of format has (%< %> %= in every group format, %l and %L only in line formats, no conditionals in line formats), %c'\\OOO' up to three octal digits taken modulo 256 (NUL included), flags and widths before c, and the operands a conditional accepts.",
+      "script": "printf '1\\n2\\n3\\n' > P\nprintf '1\\n3\\n4\\n' > Q\ndiff '--changed-group-format=[%=|%l|%L|%dn]' P Q || echo rc=$?\ndiff '--unchanged-group-format=[%<|%>|%=]' P Q || echo rc=$?\ndiff '--line-format=%in|%un|%cn|%en|%dl|%<|%=|%(n=1?a:b)|' P Q || echo rc=$?\ndiff \"--line-format=%5l|%5%|%-c'y'|%'c'y'|%5L|%.c'z'|%00dn|%''dn|\" P Q || echo rc=$?\ndiff \"--changed-group-format=%c'\\\\0'|%c'\\\\'|%c'\\\\08'|%c'\\\\377'|%c'''|%c'\\\\400'|%c'\\\\7'|%5<|%-=|%c'%'|%c'\\\\n'|\" P Q | od -An -c || echo rc=$?\ndiff '--changed-group-format=%(n=1?a%(n=x?b:c)' P Q || echo rc=$?\ndiff '--changed-group-format=%(=1?a:b)%(n?a:b)%(n=?a:b)%(N=-1?a:b)%(n=+1?a:b)%( n=1?a:b)%(n= 1?a:b)' P Q || echo rc=$?\ndiff -D 'a%cb' P Q || echo rc=$?",
+      "requires": [
+        "diff",
+        "od"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "format-tabs-and-other-styles",
+      "purpose": "G80: -t expands tabs in %l and %L from the start of the line; -T changes neither -D nor line-format output; -t expands tabs in RCS added lines.",
+      "script": "printf 'a\\tb\\n2\\n3\\n' > T1\nprintf 'a\\tb\\n3\\nx\\ty\\n' > T2\ndiff -t '--line-format=[%l|%L]' T1 T2 || echo rc=$?\ndiff -T -DX T1 T2 || echo rc=$?\ndiff -T '--old-line-format=<%L' T1 T2 || echo rc=$?\ndiff -t -n T1 T2 || echo rc=$?\ndiff -tT -n T1 T2 || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "format-directories",
+      "purpose": "G80: a line or group format option with two directories is the same fatal error as -D (exit 2), even when the directories are empty; -n compares them.",
+      "script": "mkdir r1 r2\ndiff -n r1 r2 && echo same\ndiff --old-line-format=x r1 r2",
+      "requires": [
+        "diff",
+        "mkdir"
+      ],
+      "expected_status": 2,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "no-dereference-edges",
+      "purpose": "G80: with --no-dereference a top-level link against a directory still compares DIR/NAME, -q reports differing links the same way, and links inside a directory against a directory are a type mismatch.",
+      "script": "printf 'P\\n' > P\nprintf 'Q\\n' > Q\nmkdir -p d1/sub d2\nln -s P d1/k\nln -s Q d2/k\nln -s P d2/sub\nln -s P lk\ndiff -q --no-dereference d1/k d2/k || echo rc=$?\ndiff -q --no-dereference P Q || echo rc=$?\ndiff --no-dereference lk d1 2>/dev/null || echo rc=$?\ndiff -r --no-dereference d1 d2 || echo rc=$?\ndiff -r --no-dereference d2 d1 || echo rc=$?",
+      "requires": [
+        "diff",
+        "ln",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "to-file-edges",
+      "purpose": "G80: --to-file or --from-file alone compares nothing and exits 0; --to-file=DIR compares each operand with DIR/basename; -s reports each identical pair.",
+      "script": "printf '1\\n2\\n' > P\nprintf '1\\n3\\n' > Q\nmkdir r\ncp P r/P\ncp P r/Q\ndiff --to-file=P && echo none\ndiff --from-file=P && echo none\ndiff --to-file=r P Q || echo rc=$?\ndiff -s --from-file=P P r/P Q || echo rc=$?",
+      "requires": [
+        "diff",
+        "cp",
+        "mkdir"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "left-column-tabs",
+      "purpose": "G80: --left-column with narrow -W, with and without -t, keeps the '(' and '<' gutter marks in GNU's column.",
+      "script": "printf 'a\\tb\\n2\\n3\\n' > T1\nprintf 'a\\tb\\n3\\nx\\ty\\n' > T2\ndiff --left-column -y -W 30 T1 T2 || echo rc=$?\ndiff -y --left-column -t -W 30 T1 T2 || echo rc=$?\ndiff -y --left-column -W 17 T2 T1 || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "edit-script-ties",
+      "purpose": "Clean-room matcher: among equally short edit scripts, the one GNU prints (normal, -u and -d), including repeated lines.",
+      "script": "printf 'c\\na\\nc\\nb\\nc\\n' > a1\nprintf 'c\\nb\\nb\\nc\\nb\\n' > b1\nprintf 'a\\nb\\nd\\nd\\nb\\nc\\nb\\nb\\nd\\nc\\na\\nd\\n' > a2\nprintf 'a\\nb\\nc\\na\\nc\\nd\\n' > b2\nprintf 'a\\na\\na\\nb\\na\\na\\nb\\na\\nb\\na\\na\\nb\\na\\nb\\na\\nb\\nb\\nb\\n' > a3\nprintf 'a\\nb\\nb\\nb\\na\\na\\na\\nb\\n' > b3\nprintf 'e\\nb\\nc\\ne\\na\\n' > a4\nprintf 'd\\ne\\nd\\nd\\nc\\ne\\ne\\na\\nd\\nb\\nc\\na\\nd\\nb\\n' > b4\nfor p in '1' '2' '3' '4'; do diff a$p b$p || echo rc=$?; diff -d a$p b$p || echo rc=$?; diff -U1 --label a --label b a$p b$p || echo rc=$?; done",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "run-sliding",
+      "purpose": "Clean-room line matcher: runs of changed lines that can slide over identical lines are joined with neighbouring runs, then face changes in the other file, else go towards the end, as GNU places them.",
+      "script": "printf 'd\\nd\\na\\nd\\nd\\nd\\nc\\nd\\nd\\nc\\na\\nd\\na\\na\\nd\\n' > a1\nprintf 'b\\nd\\nd\\nd\\nd\\na\\nb\\nc\\nb\\na\\nb\\nb\\nd\\na\\nb\\na\\n' > b1\nprintf 'b\\nb\\nc\\nb\\na\\na\\na\\n' > a2\nprintf 'c\\nb\\na\\nc\\nc\\nb\\nb\\nc\\nc\\nb\\nb\\nc\\nc\\nc\\nc\\nb\\na\\nb\\na\\na\\n' > b2\nprintf 'a\\nb\\na\\nb\\n' > a3\nprintf 'b\\nb\\nb\\nb\\na\\nb\\na\\na\\n' > b3\nprintf 'b\\na\\nb\\nc\\na\\nb\\nc\\nb\\nc\\nc\\nb\\nc\\na\\na\\nc\\na\\na\\na\\n' > a4\nprintf 'a\\na\\nc\\na\\n' > b4\nprintf 'd\\na\\nc\\nc\\nb\\nb\\n' > a5\nprintf 'b\\na\\nb\\nc\\nb\\nb\\nd\\n' > b5\nfor p in 1 2 3 4 5; do diff a$p b$p || echo rc=$?; diff b$p a$p || echo rc=$?; diff -e a$p b$p || echo rc=$?; done",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "minimal-and-one-sided-lines",
+      "purpose": "Clean-room line matcher: without -d, lines found in only one file are left out of the matching, which changes which equal lines pair up; -d keeps them (GNU does both).",
+      "script": "printf 'c\\n' > a1\nprintf 'a\\nc\\na\\nc\\nc\\na\\n' > b1\nprintf 'c\\na\\nc\\nb\\n' > a2\nprintf 'd\\na\\nc\\na\\nc\\nd\\nc\\na\\na\\nc\\nb\\n' > b2\nprintf 'a\\na\\nb\\nb\\nc\\na\\n' > a3\nprintf 'b\\n' > b3\nfor p in 1 2 3; do diff a$p b$p || echo rc=$?; diff --minimal a$p b$p || echo rc=$?; diff -y -W 20 a$p b$p || echo rc=$?; done",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "horizon-lines",
+      "purpose": "Clean-room line matcher: --horizon-lines=N, and the context of -c/-u, keep that many lines of the common ends in the comparison, which shows in the edit script.",
+      "script": "printf 'c\\na\\nc\\nb\\n' > a\nprintf 'd\\na\\nc\\na\\nc\\nd\\nc\\na\\na\\nc\\nb\\n' > b\nprintf 'b\\na\\na\\nc\\n' > c\nprintf 'b\\na\\nc\\na\\nb\\nc\\na\\na\\nc\\na\\nc\\nb\\nc\\nb\\nc\\nb\\nc\\n' > d\nfor o in --horizon-lines=0 --horizon-lines=1 --horizon-lines=3 '--horizon-lines=99999999999999999999'; do diff $o a b || echo rc=$?; diff $o c d || echo rc=$?; done\ndiff -U0 --label a --label b a b || echo rc=$?\ndiff -u --label c --label d c d || echo rc=$?\ndiff -U1 --horizon-lines=4 --label c --label d c d || echo rc=$?\ndiff -C 1 --label a --label b a b || echo rc=$?",
+      "requires": [
+        "diff"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "kind": "parity",
+      "id": "horizon-lines-errors",
+      "purpose": "Clean-room line matcher: an invalid --horizon-lines value is an error (exit 2), as in GNU.",
+      "script": "printf 'a\\n' > a\nprintf 'b\\n' > b\nfor v in x -1 3x ''; do diff --horizon-lines=\"$v\" a b > out || echo \"$v rc=$? $(wc -c < out)\"; done\ndiff --horizon-lines=' 2' a b || echo rc=$?",
+      "requires": [
+        "diff",
+        "wc"
+      ],
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "kind": "parity",
+      "id": "larger-edit-scripts",
+      "purpose": "Clean-room line matcher: edit scripts for 1500-line inputs with many repeated lines and for a 1200-line permutation, in normal, unified, ed and -d form, byte for byte.",
+      "script": "for ((i = 0; i < 1500; i++)); do echo \"v$(( (i * 7919 + i / 7) % 97 ))\"; done > a\nfor ((i = 0; i < 1500; i++)); do\n  if (( i % 53 == 5 )); then continue; fi\n  if (( i % 71 == 3 )); then echo \"new $i\"; fi\n  if (( i % 89 == 7 )); then echo \"v$(( (i * 31) % 97 ))\"; continue; fi\n  echo \"v$(( (i * 7919 + i / 7) % 97 ))\"\ndone > b\nfor ((i = 0; i < 1200; i++)); do echo \"w$(( (i * 2654435761) % 1200 ))\"; done > c\nfor ((i = 0; i < 1200; i++)); do echo \"w$(( (i * 40503 + 17) % 1200 ))\"; done > d\nfor o in '' -d -e '-u --label x --label y' '-c --label x --label y'; do rc=0; diff $o a b > out || rc=$?; echo \"[$o] rc=$rc $(cksum < out)\"; rc=0; diff $o c d > out || rc=$?; echo \"[$o] rc=$rc $(cksum < out)\"; done",
+      "requires": [
+        "diff",
+        "cksum"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass8-unknown-long-option",
+      "kind": "parity",
+      "purpose": "G120: an unknown long option is reported as diff reports it, with no internal builtin name and the GNU status.",
+      "requires": [
+        "diff"
+      ],
+      "script": "rc=0\ndiff --bogus </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-unknown-short-option",
+      "kind": "parity",
+      "purpose": "G120: an unknown short option is reported as diff reports it, with no internal builtin name and the GNU status.",
+      "requires": [
+        "diff"
+      ],
+      "script": "rc=0\ndiff -Y </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-operands",
+      "kind": "parity",
+      "purpose": "G120: operand errors with the \"diff: Try\" line, status 2.",
+      "requires": [
+        "diff"
+      ],
+      "script": "rc=0\ndiff || rc=$?\necho \"rc=$rc\"\nrc=0\n: > a || rc=$?\necho \"rc=$rc\"\nrc=0\ndiff a || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass9-all-missing-operands",
+      "kind": "parity",
+      "purpose": "Docker parity errors/diff: every operand that cannot be accessed is reported, also with -N when neither side exists or the other side fails.",
+      "requires": [
+        "diff",
+        "touch"
+      ],
+      "script": "touch a </dev/null || echo \"rc=$?\"\ndiff nosuch nosuch2 </dev/null || echo \"rc=$?\"\ndiff -q nosuch nosuch2 </dev/null || echo \"rc=$?\"\ndiff -N nosuch nosuch2 </dev/null || echo \"rc=$?\"\ndiff -N a/x nosuch </dev/null || echo \"rc=$?\"\ndiff a/x b/y </dev/null || echo \"rc=$?\"\ndiff a nosuch </dev/null || echo \"rc=$?\"\ndiff nosuch a </dev/null || echo \"rc=$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "suppress-empty-prefix",
+      "kind": "parity",
+      "purpose": "Compare empty context and changed lines, with and without initial tabs.",
+      "requires": [
+        "diff"
+      ],
+      "script": "printf 'same\\n\\nA\\nX\\n' > a\nprintf 'same\\n\\nB\\n\\n' > b\nfor style in --normal -u -c; do\n  for tab in '' -T; do\n    diff \"$style\" ${tab:+\"$tab\"} --suppress-blank-empty -L a -L b a b || echo \"rc=$?\"\n  done\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+Usage: ptx [OPTION]... [INPUT]...   (without -G)
+  or:  ptx -G [OPTION]... [INPUT [OUTPUT]]

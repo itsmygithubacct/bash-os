@@ -98,7 +98,10 @@ static int fx_getsockname(int fd, struct sockaddr *addr, socklen_t *len) {
   return 0;
 }
 static int fx_setsockopt(int fd, int level, int opt, const void *v, socklen_t len) {
-  require(fd == active && level == IPPROTO_IPV6 && opt == IPV6_RECVHOPLIMIT && len == sizeof(int) && *(const int *)v == 1); return 0;
+  require(fd == active && len == sizeof(int) && *(const int *)v == 1);
+  if (family == AF_INET) require(!raw && level == IPPROTO_IP && opt == IP_RECVTTL);
+  else require(level == IPPROTO_IPV6 && opt == IPV6_RECVHOPLIMIT);
+  return 0;
 }
 static ssize_t fx_sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *dst, socklen_t slen) {
   require(fd == active && len == 64 && flags == 0 && slen > 0);
@@ -174,7 +177,16 @@ static ssize_t fx_recvmsg(int fd, struct msghdr *m, int flags) {
     if (family == AF_INET) ((struct sockaddr_in *)src)->sin_addr.s_addr=htonl(0x7f000002);
     else ((struct sockaddr_in6 *)src)->sin6_addr.s6_addr[15]=2;
   }
-  m->msg_controllen=0;
+  if (family == AF_INET && !raw) {
+    int ttl = 47;
+    require(m->msg_controllen >= CMSG_SPACE(sizeof ttl));
+    m->msg_controllen = CMSG_SPACE(sizeof ttl);
+    struct cmsghdr *cm = CMSG_FIRSTHDR(m);
+    cm->cmsg_level = IPPROTO_IP;
+    cm->cmsg_type = IP_TTL;
+    cm->cmsg_len = CMSG_LEN(sizeof ttl);
+    memcpy(CMSG_DATA(cm), &ttl, sizeof ttl);
+  } else m->msg_controllen = 0;
   return length;
 }
 static int fx_clock_gettime(clockid_t clock, struct timespec *ts) {

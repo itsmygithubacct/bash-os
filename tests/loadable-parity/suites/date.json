@@ -128,6 +128,105 @@
           "id": "mig-w6-date-setter-request"
         }
       ]
+    },
+    {
+      "id": "items-in-any-order",
+      "kind": "parity",
+      "purpose": "Relative items may come before the time of day and absolute items after them, as GNU's parser takes items in any order (G173).",
+      "script": "export TZ=UTC0\nb=2026-01-07\ndate -d \"$b 10:00 tomorrow\" '+%F %T'\ndate -d \"1970-01-01 UTC 1234567890 seconds\" +%s\ndate -d \"2026-01-05 next monday\" +%F\ndate -d \"2026-01-05 9am\" '+%F %T'",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "zone-correction-after-relative-day",
+      "kind": "parity",
+      "purpose": "A signed number right after a time of day is a zone correction even after a day word (G178).",
+      "script": "export TZ=UTC0\ndate -d '2026-01-07 10:00 +1 hour' '+%F %T'\ndate -d '10:00 +2 hours' +%T",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "weekday-time-and-zone-correction",
+      "kind": "parity",
+      "purpose": "A day of the week followed by a time of day with a zone correction keeps the day (G184).",
+      "script": "export TZ=UTC0\nb=2026-01-07\ndate -d \"$b\" +%F >/dev/null\ndate -d '2026-01-07 friday' +%F\nfor s in 'friday 10:00 +1 hour' 'last friday 10:00 -0500'; do date -d \"$s\" '+%a %T'; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "weekday-zone-correction-crosses-midnight",
+      "kind": "parity",
+      "purpose": "A zone correction applies to the weekday's date and time together, so it can move the day (G187).",
+      "script": "export TZ=UTC0\nfor s in 'sunday 23:00 -0200' 'friday 23:30 -1'; do date -d \"$s\" '+%a %T'; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "weekday-named-zone-crosses-midnight",
+      "kind": "parity",
+      "purpose": "A named zone after a weekday and time applies to the whole date and time, so it can move the day (G189).",
+      "script": "export TZ=UTC0\nfor s in 'sunday 23:00 EST' 'monday 00:30 CET' 'friday 22:00 PST'; do date -d \"$s\" '+%a %T'; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "weekday-meridian-named-zone",
+      "kind": "parity",
+      "purpose": "An am/pm time with a named zone after a weekday applies the zone to the whole date and time (G193).",
+      "script": "export TZ=UTC0\nfor s in 'sunday 11pm EST' 'monday 12:30am CET' 'sunday 11:00p.m. PST'; do date -d \"$s\" '+%a %T'; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "weekday-spaced-meridian-zone",
+      "kind": "parity",
+      "purpose": "am/pm as its own word ('11 pm') before a zone after a weekday moves the day like '11pm' (G197).",
+      "script": "export TZ=UTC0\nfor s in 'sunday 11 pm EST' 'sunday 11:00 PM PST' 'monday 12:30 am CET'; do date -d \"$s\" '+%a %T'; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "weekday-comma-no-space",
+      "kind": "parity",
+      "purpose": "A day name followed directly by a comma and a time (G203).",
+      "script": "export TZ=UTC0\nfor s in 'sunday,23:00' 'sun,23:00' 'sunday,11 pm EST'; do date -d \"$s\" '+%a %T'; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "ordinal-and-dotted-day-items",
+      "kind": "parity",
+      "purpose": "Ordinals and numbers before a day name count weeks, and a day abbreviation may end in a dot (G207).",
+      "script": "export TZ=UTC0\nb='2026-11-30 12:00'\nfor s in 'first sunday' 'third friday 10:00' 'eleventh friday' '2 monday' '1 sunday' 'sun. 23:00' 'Dec 2 monday'; do date -d \"$s\" '+%a' >/dev/null && echo ok; done",
+      "requires": [
+        "date"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

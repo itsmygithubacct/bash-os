@@ -158,6 +158,17 @@
       "requires": [
         "tac"
       ]
+    },
+    {
+      "id": "regex-backreference-separators",
+      "kind": "parity",
+      "purpose": "Compare captured separators on a pipe and in a file, including repeated NUL bytes and a reference to the second capture.",
+      "requires": [
+        "tac"
+      ],
+      "script": "printf 'alpha::beta::gamma' | tac --regex --separator='\\(:\\)\\1'\nprintf 'a::b..c\\0\\0d' > records\ntac -brs '\\(.\\)\\1' records\nprintf 'beforexababafter' | tac -rs '\\(x\\)\\(ab\\)\\2'",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

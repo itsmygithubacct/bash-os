@@ -32,6 +32,7 @@
 #include <netdb.h>
 
 #include "loadables.h"
+#include "longopt-normalize.h"
 
 static const char *
 hostname_fixture_root (void)
@@ -125,10 +126,46 @@ print_fixture_tokens (const char *name)
     return 1;
 }
 
+/* net-tools hostname's long options (getopt_long, any unambiguous prefix,
+   options permuted ahead of a NAME operand). */
+static const struct lon_option hostname_longopts[] = {
+    { "alias",            LON_NONE,     "-a" },
+    { "all-fqdns",        LON_NONE,     "-A" },
+    { "boot",             LON_NONE,     "-b" },
+    { "domain",           LON_NONE,     "-d" },
+    { "fqdn",             LON_NONE,     "-f" },
+    { "long",             LON_NONE,     "-f" },
+    { "file",             LON_REQUIRED, "-F" },
+    { "ip-address",       LON_NONE,     "-i" },
+    { "all-ip-addresses", LON_NONE,     "-I" },
+    { "short",            LON_NONE,     "-s" },
+    { "yp",               LON_NONE,     "-y" },
+    { "nis",              LON_NONE,     "-y" },
+    { "dry-run",          LON_NONE,     "-n" },
+    { "version",          LON_NONE,     "-V" },
+    { "help",             LON_NONE,     NULL },
+    { NULL, 0, NULL }
+};
+
+static int hostname_run (WORD_LIST *list);
+
 int
 hostname_builtin (WORD_LIST *list)
 {
+    WORD_LIST *args;
+    if (lon_normalize (list, hostname_longopts, "aAbdfF:hiIsVyn", 1, &args) < 0)
+        return EX_USAGE;
+    int rc = hostname_run (args);
+    if (args) dispose_words (args);
+    return rc;
+}
+
+static int
+hostname_run (WORD_LIST *list)
+{
     int short_form = 0;
+    int alias_form = 0;
+    int nis_form = 0;
     int domain_form = 0;
     int fqdn_form = 0;
     int all_ips = 0;
@@ -148,8 +185,16 @@ hostname_builtin (WORD_LIST *list)
         if (!strcmp (w, "-I")) { all_ips = 1; list = list->next; continue; }
         if (!strcmp (w, "-i") || !strcmp (w, "--ip-address")) { ip_form = 1; list = list->next; continue; }
         if (!strcmp (w, "-A")) { all_fqdns = 1; list = list->next; continue; }
+        if (!strcmp (w, "-a")) { alias_form = 1; list = list->next; continue; }
+        if (!strcmp (w, "-y")) { nis_form = 1; list = list->next; continue; }
+        /* -b: set a default name only when none is available; a set or a
+           display request behaves the same with or without it here. */
+        if (!strcmp (w, "-b")) { list = list->next; continue; }
         if (!strcmp (w, "-n") || !strcmp (w, "--dry-run")) {
             dry_run = 1; list = list->next; continue;
+        }
+        if (!strncmp (w, "-F", 2) && w[2]) {
+            file_set = 1; file_arg = w + 2; list = list->next; continue;
         }
         if (!strcmp (w, "-F")) {
             file_set = 1;
@@ -163,15 +208,15 @@ hostname_builtin (WORD_LIST *list)
             list = list->next;
             continue;
         }
-        if (!strcmp (w, "--help")) {
-            puts ("bashhostname: get or set the system hostname");
+        if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
             printf ("Usage: %s [-s | -d | -f | -i | -I | -A | -F FILE | [-n|--dry-run] NAME]\n",
-                    "bashhostname");
+                    "hostname");
+            puts ("Show or set the system's host name.");
             puts ("  -n, --dry-run  print 'would set' audit line, skip sethostname(2)");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
-            puts ("bashhostname 1.0 (bash-loadable, hostname-compatible)");
+            puts ("hostname (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         builtin_error ("unknown flag: %s", w);
@@ -180,7 +225,8 @@ hostname_builtin (WORD_LIST *list)
     }
 
     /* Print-mode selectors are mutually exclusive (coreutils/busybox parity). */
-    if (short_form + domain_form + fqdn_form + ip_form + all_ips + all_fqdns > 1) {
+    if (short_form + domain_form + fqdn_form + ip_form + all_ips + all_fqdns
+        + alias_form + nis_form > 1) {
         builtin_error ("-s, -d, -f, -i, -I, -A are mutually exclusive");
         builtin_usage ();
         return EX_USAGE;
@@ -233,8 +279,9 @@ hostname_builtin (WORD_LIST *list)
 
     if (name) {
         /* Set form. */
-        if (short_form || domain_form || fqdn_form || ip_form || all_ips || all_fqdns) {
-            builtin_error ("-s/-d/-f/-i/-I/-A cannot be combined with a set operation");
+        if (short_form || domain_form || fqdn_form || ip_form || all_ips || all_fqdns
+            || alias_form || nis_form) {
+            builtin_error ("-s/-d/-f/-i/-I/-A/-a/-y cannot be combined with a set operation");
             builtin_usage ();
             return EX_USAGE;
         }
@@ -259,7 +306,10 @@ hostname_builtin (WORD_LIST *list)
                 fprintf (stderr, "hostname: name too long\n");
                 return EXECUTION_FAILURE;
             }
-            builtin_error ("sethostname: %s", strerror (errno));
+            if (errno == EPERM || errno == EACCES)
+                fputs ("hostname: you must be root to change the host name\n", stderr);
+            else
+                builtin_error ("sethostname: %s", strerror (errno));
             return EXECUTION_FAILURE;
         }
         return EXECUTION_SUCCESS;
@@ -339,7 +389,7 @@ hostname_builtin (WORD_LIST *list)
         int rc = getaddrinfo (hostbuf, NULL, &hints, &res);
         if (rc != 0) {
             fflush (stdout);
-            fprintf (stderr, "hostname: %s\n", gai_strerror (rc));
+            fprintf (stderr, "hostname: %s\n", rc == EAI_NONAME ? "Name or service not known" : gai_strerror (rc));
             return EXECUTION_FAILURE;
         }
         int first = 1;
@@ -356,19 +406,65 @@ hostname_builtin (WORD_LIST *list)
         return EXECUTION_SUCCESS;
     }
 
+    if (nis_form) {
+        /* net-tools hostname -y: the NIS/YP domain from getdomainname(2). */
+        char dom[256];
+        if (getdomainname (dom, sizeof dom) < 0 || !dom[0] || !strcmp (dom, "(none)")) {
+            fflush (stdout);
+            fprintf (stderr, "hostname: Local domain name not set\n");
+            return EXECUTION_FAILURE;
+        }
+        dom[sizeof dom - 1] = '\0';
+        puts (dom);
+        return EXECUTION_SUCCESS;
+    }
+
+    if (alias_form) {
+        /* net-tools hostname -a: the resolver's aliases for this host. */
+        char hostbuf[256];
+        if (gethostname (hostbuf, sizeof hostbuf) < 0) {
+            builtin_error ("gethostname: %s", strerror (errno));
+            return EXECUTION_FAILURE;
+        }
+        hostbuf[sizeof hostbuf - 1] = '\0';
+        struct hostent *hp = gethostbyname (hostbuf);
+        if (!hp) {
+            fflush (stdout);
+            fprintf (stderr, "hostname: %s\n", hstrerror (h_errno));
+            return EXECUTION_FAILURE;
+        }
+        for (char **a = hp->h_aliases; a && *a; a++)
+            printf ("%s%s", *a, a[1] ? " " : "");
+        putchar ('\n');
+        return EXECUTION_SUCCESS;
+    }
+
     /* Print form. */
     char buf[256];
-    {
-        int frc = read_fixture_line ("hostname", buf, sizeof buf);
-        if (frc < 0)
+    int frc = read_fixture_line ("hostname", buf, sizeof buf);
+    if (frc < 0)
+        return EXECUTION_FAILURE;
+    if (!frc) {
+        if (gethostname (buf, sizeof buf) < 0) {
+            builtin_error ("gethostname: %s", strerror (errno));
             return EXECUTION_FAILURE;
-        if (frc == 0) {
-            if (gethostname (buf, sizeof buf) < 0) {
-                builtin_error ("gethostname: %s", strerror (errno));
-                return EXECUTION_FAILURE;
-            }
-            buf[sizeof buf - 1] = '\0';
         }
+        buf[sizeof buf - 1] = '\0';
+    }
+    if ((domain_form || fqdn_form) && !frc) {
+        struct addrinfo hints = {0}, *res;
+        hints.ai_flags = AI_CANONNAME;
+        hints.ai_socktype = SOCK_STREAM;
+        int rc = getaddrinfo (buf, NULL, &hints, &res);
+        if (rc) {
+            fprintf (stderr, "hostname: %s\n", rc == EAI_NONAME ? "Name or service not known" : gai_strerror (rc));
+            return EXECUTION_FAILURE;
+        }
+        const char *fqdn = res->ai_canonname ? res->ai_canonname : buf;
+        const char *dot = strchr (fqdn, '.');
+        puts (domain_form ? (dot ? dot + 1 : "") : fqdn);
+        freeaddrinfo (res);
+        return EXECUTION_SUCCESS;
     }
     if (short_form) {
         char *dot = strchr (buf, '.');
@@ -388,20 +484,26 @@ hostname_builtin (WORD_LIST *list)
 char *hostname_doc[] = {
     "Get or set the system hostname.",
     "",
-    "    bashhostname            # print current hostname",
-    "    bashhostname -s         # short form (strip at first dot)",
-    "    bashhostname -d         # domain form (strip up to and including first dot)",
-    "    bashhostname -f         # fqdn form (full gethostname() result; default)",
-    "    bashhostname -i         # resolved IP address(es) for this host",
-    "    bashhostname -I         # configured non-loopback IP addresses",
-    "    bashhostname -A         # all discoverable FQDNs for this host",
-    "    bashhostname -F FILE    # read hostname from FILE (requires privilege)",
-    "    bashhostname NAME       # sethostname(NAME) -- requires privilege",
-    "    bashhostname -n NAME    # dry-run: print 'would set' audit, no sethostname(2)",
-    "    bashhostname -V, --version",
+    "    hostname            # print current hostname",
+    "    hostname -s         # short form (strip at first dot)",
+    "    hostname -d         # domain form (strip up to and including first dot)",
+    "    hostname -f         # canonical hostname from the resolver",
+    "    hostname -i         # resolved IP address(es) for this host",
+    "    hostname -I         # configured non-loopback IP addresses",
+    "    hostname -A         # all discoverable FQDNs for this host",
+    "    hostname -a         # resolver aliases for this host",
+    "    hostname -y         # NIS/YP domain name (getdomainname(2))",
+    "    hostname -b ...     # accepted; a name or file is still required to set",
+    "    hostname -F FILE    # read hostname from FILE (requires privilege)",
+    "    hostname NAME       # sethostname(NAME) -- requires privilege",
+    "    hostname -n NAME    # dry-run: print 'would set' audit, no sethostname(2)",
+    "    hostname -V, --version",
     "",
     "Default form prints the kernel hostname via gethostname(2).",
     "-s, -d, -f, -i, -I, -A are mutually exclusive.",
+    "net-tools long options: --short --domain --fqdn/--long --ip-address",
+    "  --all-ip-addresses --all-fqdns --alias --yp/--nis --boot --file=FILE",
+    "  --dry-run --version --help; any unambiguous prefix is accepted.",
     "-i resolves the current hostname and prints unique IP addresses with no",
     "  trailing space; resolver absence yields an empty successful line.",
     "-I enumerates UP non-loopback AF_INET/AF_INET6 addresses via getifaddrs(3),",
@@ -422,6 +524,6 @@ struct builtin bashhostname_struct = {
     hostname_builtin,
     BUILTIN_ENABLED,
     hostname_doc,
-    "bashhostname [-s | -d | -f | -i | -I | -A | -F FILE | NAME | -V | --version]",
+    "hostname [-b] [-s | -d | -f | -i | -I | -A | -a | -y | -F FILE | NAME | -V | --version]",
     0
 };

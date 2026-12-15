@@ -30,6 +30,7 @@ printf 'ab\0cd\n' > nulline
 printf 'ok foo\ncaf\xe9 foo\nok2 foo\nzz\nok3 foo\n' > enc.txt
 printf 'tab\there\r\nplain\nfoo\tbar\nÜber café\nnaïve foo\n' > misc.txt
 mkdir -p dir sub/deep; echo foo > dir/f; echo foo > sub/deep/g
+ln -sfn /dev/null devnull
 python3 - <<'PYX'
 import random
 r = random.Random(7)
@@ -287,6 +288,16 @@ grep --after-context=1 --before-context=0 baz t.txt
 grep --fixed-strings --ignore-case FOO t.txt
 grep --null-data -c a z.bin
 grep --colour foo t.txt
+grep --regexp b t.txt
+grep --regexp=foo --regexp bar t.txt
+grep --color=always b t.txt
+grep --color=always -nHb -E 'ba.|oo' t.txt
+grep --colour=always -on --regexp a t.txt
+grep --color=always -Hc foo t.txt misc.txt
+grep --color=always -lZ foo t.txt misc.txt
+grep --color=always -1 ctx5001 big.txt
+GREP_COLORS='ms=33:mc=36:sl=34:cx=32:ne:rv' grep -vC1 --color=always --regexp oo t.txt
+grep --color=never foo t.txt
 grep --color foo t.txt
 grep --binary-files=without-match foo bin.dat
 # patterns: several, empty, from files, newlines
@@ -397,6 +408,19 @@ grep -m 3 -A1 -n MARK big.txt
 grep -m 1 -v -n alpha big.txt
 grep -m 2 -n -E 'delta.*delta' big.txt
 # binary files and encoding errors
+# /dev/null omits "binary file matches"; a file, a pipe, and /dev/zero keep it
+grep foo bin.dat >/dev/null
+grep zz bin.dat >/dev/null
+grep foo bin.dat > bin.out
+grep foo bin.dat | while IFS= read -r x || [ -n "$x" ]; do printf '%s\n' "$x"; done >/dev/null
+grep foo bin.dat >/dev/zero
+grep -q foo bin.dat >/dev/null
+grep --binary-files=without-match foo bin.dat >/dev/null
+grep -a foo bin.dat >/dev/null
+grep foo t.txt bin.dat >/dev/null
+grep foo dir >/dev/null
+grep foo < bin.dat >/dev/null
+grep foo bin.dat > devnull
 grep foo bin.dat
 grep -c foo bin.dat
 grep -a foo bin.dat
@@ -433,6 +457,14 @@ printf 'ab\0cd\n' | grep -c d
 printf 'ab\0cd\n' | grep -o d
 printf 'ab\0cd\n' | grep -a -c 'b[^x]c'
 grep -a -c 'cd' nulline
+# Matches after an embedded NUL, which need the regex engine (not a literal):
+# a regexec without REG_STARTEND stops at the first NUL of the line.
+printf 'x\0abc\n' | grep -a -c '.bc'
+printf 'x\0abc\n' | grep -a -o 'a.c'
+printf 'x\0././@LongLink\0\n' | grep -a -c '././@LongLink'
+printf 'x\0ab\0cd\n' | grep -a -o '[a-d]d'
+printf 'x\0foo bar\n' | grep -a -c '\<bar'
+printf 'x\0foo bar\n' | grep -a -c -E 'o+ b'
 grep -a -o 'b[^x]c' nulline | od -c | sed -n '1,1p'
 grep foo latenul.txt
 grep -c foo latenul.txt
@@ -462,6 +494,27 @@ printf 'a\nb\0c\nd\0' | grep -z -o -E 'a.b' | od -c | sed -n '1,1p'
 printf 'a\nb\0c\nd\0' | grep -z -c '^c'
 printf 'a\nb\0c\nd\0' | grep -z -c 'b$'
 printf 'a\nb\0c\nd\0' | grep -z -c -E 'b[[:space:]]c'
+# a fixed pattern that itself contains the NUL record delimiter (-z -F -f)
+printf 'red\0blue\n' > nulpat.txt
+printf 'red\nblue\n' > nullinesep.txt
+printf 'red\0blue\0green\0' > nulrec.txt
+printf 'red\0blue\0' > nulshort.txt
+printf 'red\0blue\0red\0blue\0' > nultwice.txt
+printf 'red\0blue\0XX\0YY\0red\0blue\0' > nulgap.txt
+printf 'red\0blue\ngreen\n' > nullines.txt
+grep -azF -f nulpat.txt nulshort.txt
+grep -azF -f nulpat.txt < nulshort.txt
+grep -azF -f nulpat.txt nulrec.txt
+grep -azcF -f nulpat.txt nulrec.txt
+grep -aznF -f nulpat.txt nulrec.txt
+grep -aznF -f nulpat.txt nultwice.txt
+grep -az -A1 -n -F -f nulpat.txt nulgap.txt
+grep -az -B1 -n -F -f nulpat.txt nulgap.txt
+grep -azvF -f nulpat.txt nulrec.txt
+grep -azvnF -f nulpat.txt nulrec.txt
+grep -azxF -f nulpat.txt nulrec.txt
+grep -azxF -f nullinesep.txt nulrec.txt
+grep -axF -f nulpat.txt nullines.txt
 # patterns that could match the newline (block search must not be used)
 printf 'ab\ncd\n' | grep -c -E 'b[[:space:]]c'
 printf 'ab\ncd\n' | grep -c -E 'b\sc'
@@ -653,6 +706,16 @@ grep --exclude=latenul.txt -r foo | LC_ALL=C sort
 { grep -l foo; echo ---; cat; } < t.txt
 { grep -c foo; echo ---; cat; } < t.txt
 { grep -m1 -A1 foo; echo ---; cat; } < t.txt
+# invalid -P is the PCRE2 message, with no offset clause
+grep -P '*' t.txt
+grep -P '(?' t.txt
+grep -P '\1' t.txt
+grep -P '[' t.txt
+grep '[' t.txt
+printf 'Foo1\nfoo\nFOO9\n' | grep -P '(?i)^foo\d+$'
+printf 'abc def\n' | grep -P -o '\w+'
+printf 'ab\nac\n' | grep -P -o 'a(?=b)'
+printf '12\nx\n' | grep -P -o '\d+'
 CASES
 
 # --- the C locale: bytes are characters, nothing folds beyond ASCII

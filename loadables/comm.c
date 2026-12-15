@@ -29,6 +29,9 @@
 #include <fcntl.h>
 
 #include "loadables.h"
+#include "shim-prog-name.h"
+#include "bos-gnu-help.h"
+#include "argv-permute.h"
 
 struct bc_line {
     char *buf;
@@ -41,14 +44,27 @@ extern char *comm_doc[];
 static void
 bc_print_help (void)
 {
-    for (char **p = comm_doc; *p; p++)
+    if (!bos_gnu_help ("comm"))
+      for (char **p = comm_doc; *p; p++)
         puts (*p);
 }
 
+/* Operand names for read-error diagnostics, index 0 = FILE1. */
+static const char *bc_names[2];
+
+/* Read one record. A read error (a directory operand gives EISDIR) is not
+   end of file: as GNU comm does, report it against the operand and fail
+   (round 79, a3-001). Returns -1 at EOF, -2 on a read error. */
 static ssize_t
-bc_read_record (struct bc_line *line, FILE *f, int delim)
+bc_read_record (struct bc_line *line, FILE *f, int delim, int file_no)
 {
+    errno = 0;
     line->len = getdelim (&line->buf, &line->cap, delim, f);
+    if (line->len == -1 && ferror (f)) {
+        int error = errno ? errno : EIO;
+        builtin_error ("%s: %s", bc_names[file_no - 1], strerror (error));
+        return -2;
+    }
     return line->len;
 }
 
@@ -171,17 +187,28 @@ bc_swap_line (struct bc_line *a, struct bc_line *b)
 }
 
 static int
-bc_advance (FILE *f, struct bc_line *line, struct bc_line *prev, int file_no,
+bc_advance (FILE *f, struct bc_line *line, struct bc_line *prev,
+            struct bc_line *prev2, int file_no,
             int delim, enum bc_order_mode mode, int seen_unpairable,
             int issued[2], int *disorder)
 {
-    /* Keep the previous record by swapping reusable getdelim buffers.
+    /* Keep the last two records by rotating reusable getdelim buffers.
        Copying every line allocated ~15k blocks on the published fixture. */
+    bc_swap_line (prev2, prev);
     bc_swap_line (prev, line);
 
-    ssize_t n = bc_read_record (line, f, delim);
-    if (n == -1)
+    ssize_t n = bc_read_record (line, f, delim, file_no);
+    if (n == -2)
+        return EXECUTION_FAILURE;
+    if (n == -1) {
+        /* As GNU comm does: at end of file re-check the last two lines,
+           since an unpairable line may have turned up after they were
+           first compared (disorder right after a common line). */
+        if (prev2->len >= 0 && prev->len >= 0)
+            return bc_check_order (prev2, prev, file_no, delim, mode,
+                                   seen_unpairable, issued, disorder);
         return EXECUTION_SUCCESS;
+    }
     return bc_check_order (prev, line, file_no, delim, mode, seen_unpairable,
                            issued, disorder);
 }
@@ -191,15 +218,18 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
         const char *sep, int delim, enum bc_order_mode order_mode)
 {
     struct bc_line la = {0}, lb = {0}, prev_a = {0}, prev_b = {0};
-    prev_a.len = prev_b.len = -1;
-    ssize_t na = bc_read_record (&la, fa, delim);
-    ssize_t nb = bc_read_record (&lb, fb, delim);
+    struct bc_line prev2_a = {0}, prev2_b = {0};
+    prev_a.len = prev_b.len = prev2_a.len = prev2_b.len = -1;
+    ssize_t na = bc_read_record (&la, fa, delim, 1);
+    ssize_t nb = na == -2 ? -2 : bc_read_record (&lb, fb, delim, 2);
     unsigned long total[3] = {0, 0, 0};
     int issued[2] = {0, 0};
     int disorder = 0;
     int seen_unpairable = 0;
     int out_err = 0;
     struct bc_obuf ob = { .n = 0, .err = &out_err };
+    if (na == -2 || nb == -2)
+        goto fail;
     /* POSIX column prefixes: col 1 = no tab, col 2 = 1 tab, col 3 = 2 tabs. */
     while (!out_err && (na != -1 || nb != -1)) {
         int cmp;
@@ -213,7 +243,7 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
                 bc_write_record (&ob, la.buf, (size_t)la.len, delim);
             if (out_err)
                 break;
-            if (bc_advance (fa, &la, &prev_a, 1, delim, order_mode,
+            if (bc_advance (fa, &la, &prev_a, &prev2_a, 1, delim, order_mode,
                             seen_unpairable, issued, &disorder) != EXECUTION_SUCCESS)
                 goto fail;
             na = la.len;
@@ -226,7 +256,7 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
             }
             if (out_err)
                 break;
-            if (bc_advance (fb, &lb, &prev_b, 2, delim, order_mode,
+            if (bc_advance (fb, &lb, &prev_b, &prev2_b, 2, delim, order_mode,
                             seen_unpairable, issued, &disorder) != EXECUTION_SUCCESS)
                 goto fail;
             nb = lb.len;
@@ -238,11 +268,11 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
             }
             if (out_err)
                 break;
-            if (bc_advance (fa, &la, &prev_a, 1, delim, order_mode,
+            if (bc_advance (fa, &la, &prev_a, &prev2_a, 1, delim, order_mode,
                             seen_unpairable, issued, &disorder) != EXECUTION_SUCCESS)
                 goto fail;
             na = la.len;
-            if (bc_advance (fb, &lb, &prev_b, 2, delim, order_mode,
+            if (bc_advance (fb, &lb, &prev_b, &prev2_b, 2, delim, order_mode,
                             seen_unpairable, issued, &disorder) != EXECUTION_SUCCESS)
                 goto fail;
             nb = lb.len;
@@ -275,11 +305,13 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
     else if (disorder)
         builtin_error ("input is not in sorted order");
     free (la.buf); free (lb.buf); free (prev_a.buf); free (prev_b.buf);
+    free (prev2_a.buf); free (prev2_b.buf);
     return (out_err || disorder) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 
 fail:
     bc_ob_flush (&ob);
     free (la.buf); free (lb.buf); free (prev_a.buf); free (prev_b.buf);
+    free (prev2_a.buf); free (prev2_b.buf);
     return EXECUTION_FAILURE;
 }
 
@@ -298,8 +330,22 @@ bc_open_stdin (void)
     return in;
 }
 
+static int comm_main (WORD_LIST *);
+
+/* Options may follow the operands and short options may share a word, as
+   getopt allows (round 69, a7-003). */
 int
 comm_builtin (WORD_LIST *list)
+{
+    static const char *const long_args[] = { "output-delimiter", NULL };
+    WORD_LIST *args = bos_permute (list, "123z", long_args);
+    int rc = comm_main (args);
+    dispose_words (args);
+    return rc;
+}
+
+static int
+comm_main (WORD_LIST *list)
 {
     int suppress[3] = {0, 0, 0};
     int total_option = 0;
@@ -311,7 +357,7 @@ comm_builtin (WORD_LIST *list)
         const char *w = list->word->word;
         if (!strcmp (w, "--help")) { bc_print_help (); return EXECUTION_SUCCESS; }
         if (!strcmp (w, "--version")) {
-            puts ("bashcomm 1.0 (bash-loadable)");
+            puts ("comm (bash-os) 1.0");
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--check-order")) { order_mode = BC_ORDER_CHECK; list = list->next; continue; }
@@ -333,8 +379,7 @@ comm_builtin (WORD_LIST *list)
         }
         if (!strcmp (w, "--output-delimiter")) {
             if (!list->next) {
-                builtin_error ("--output-delimiter needs an argument");
-                builtin_usage ();
+                bos_shim_missing_arg (w, 0, "comm");
                 return EXECUTION_FAILURE;
             }
             const char *newsep = list->next->word->word;
@@ -348,10 +393,9 @@ comm_builtin (WORD_LIST *list)
             continue;
         }
         if (!strcmp (w, "--")) { list = list->next; break; }
-        /* Reject long-option-style --foo as unknown flag. */
+        /* An unknown long option, in GNU's words. */
         if (w[1] == '-' && w[2] != '\0') {
-            builtin_error ("unknown flag: %s", w);
-            builtin_usage ();
+            bos_shim_bad_option (w, 0, "comm");
             return EXECUTION_FAILURE;
         }
         for (const char *c = w + 1; *c; c++) {
@@ -361,8 +405,7 @@ comm_builtin (WORD_LIST *list)
                 case '3': suppress[2] = 1; break;
                 case 'z': delim = '\0'; break;
                 default:
-                    builtin_error ("unknown flag: -%c", *c);
-                    builtin_usage ();
+                    bos_shim_bad_option (w, *c, "comm");
                     return EXECUTION_FAILURE;
             }
         }
@@ -371,21 +414,23 @@ comm_builtin (WORD_LIST *list)
     /* Operand-count diagnostics mirror GNU comm's wording. */
     if (!list) {
         builtin_error ("missing operand");
-        builtin_usage ();
+        bos_shim_try_help ("comm");
         return EXECUTION_FAILURE;
     }
     if (!list->next) {
         builtin_error ("missing operand after '%s'", list->word->word);
-        builtin_usage ();
+        bos_shim_try_help ("comm");
         return EXECUTION_FAILURE;
     }
     if (list->next->next) {
         builtin_error ("extra operand '%s'", list->next->next->word->word);
-        builtin_usage ();
+        bos_shim_try_help ("comm");
         return EXECUTION_FAILURE;
     }
     const char *p1 = list->word->word;
     const char *p2 = list->next->word->word;
+    bc_names[0] = p1;
+    bc_names[1] = p2;
     if (!strcmp (p1, "-") && !strcmp (p2, "-")) {
         builtin_error ("standard input is listed more than once");
         return EXECUTION_FAILURE;
@@ -437,11 +482,11 @@ char *comm_doc[] = {
     "    -1   suppress column 1",
     "    -2   suppress column 2",
     "    -3   suppress column 3",
-    "    --check-order    fail if either input is not sorted",
-    "    --nocheck-order  do not diagnose unsorted input",
-    "    -z, --zero-terminated  line delimiter is NUL, not newline",
-    "    --total  output a final count summary line",
-    "    --output-delimiter=STR  separate columns with STR instead of TAB",
+    "    --check-order    exit with an error at the first unsorted line",
+    "    --nocheck-order  say nothing about unsorted input",
+    "    -z, --zero-terminated  lines end in NUL bytes, not newlines",
+    "    --total  end with a line counting each column",
+    "    --output-delimiter=STR  put STR between columns, not a TAB",
     "    --help     display this help and exit",
     "    --version  display version information and exit",
     "",

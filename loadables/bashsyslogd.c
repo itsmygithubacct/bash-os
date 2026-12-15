@@ -25,6 +25,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <poll.h>
 #include <netdb.h>
 #include <signal.h>
@@ -161,9 +162,8 @@ bsd_open_socket (const char *path, mode_t mode)
 }
 
 static void
-bsd_stamp (char *buf, size_t cap)
+bsd_stamp (char *buf, size_t cap, time_t now)
 {
-  time_t now = time (NULL);
   struct tm tmv;
 
   static const char *months[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -176,33 +176,73 @@ bsd_stamp (char *buf, size_t cap)
 }
 
 static int
-bsd_append_line (const char *log_path, const char *msg, ssize_t len)
+bsd_append_line (const char *log_path, const char *msg, ssize_t len, int journal_pri, time_t received)
 {
   char ts[32];
   char host[128];
   FILE *fp;
   int failed;
-  char clean[BSD_RECV_BUFSZ];
+  char clean[BSD_RECV_BUFSZ * 4];
+  size_t used = 0;
 
-  fp = fopen (log_path, "a");
+  int flags = O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
+  int fd = open (log_path, flags | O_CREAT | O_EXCL, 0640);
+  int created = fd >= 0;
+  if (!created && errno == EEXIST) fd = open (log_path, flags);
+  struct stat st;
+  if (fd < 0) { builtin_error ("open %s: %s", log_path, strerror (errno)); return -1; }
+  if (fstat (fd, &st) < 0 || !S_ISREG (st.st_mode) ||
+      ((created || (st.st_mode & 0137)) && fchmod (fd, created ? 0640 : st.st_mode & 0640) < 0))
+    { builtin_error ("cannot secure log %s", log_path); close (fd); return -1; }
+  if (geteuid () == 0)
+    {
+      struct group *adm = getgrnam ("adm");
+      if (adm && adm->gr_gid != st.st_gid && fchown (fd, (uid_t) -1, adm->gr_gid) < 0)
+        { builtin_error ("chgrp %s: %s", log_path, strerror (errno)); close (fd); return -1; }
+    }
+  fp = fdopen (fd, "a");
   if (!fp)
     {
+      close (fd);
       builtin_error ("open %s: %s", log_path, strerror (errno));
       return -1;
     }
 
-  bsd_stamp (ts, sizeof ts);
+  bsd_stamp (ts, sizeof ts, received);
   if (gethostname (host, sizeof host) < 0)
     snprintf (host, sizeof host, "bash-os");
   host[sizeof host - 1] = '\0';
 
+  /* syslog(3) prepends a fixed-width local timestamp without a hostname. */
+  if (len >= 16 && msg[15] == ' ')
+    {
+      char prefix[16];
+      struct tm tmv = {0};
+      memcpy (prefix, msg, 15);
+      prefix[15] = 0;
+      char *end = strptime (prefix, "%b %e %T", &tmv);
+      if (end == prefix + 15)
+        {
+          memcpy (ts, prefix, sizeof prefix);
+          msg += 16;
+          len -= 16;
+        }
+    }
+  if (len && msg[len - 1] == '\n') len--;
   for (ssize_t i = 0; i < len; i++)
     {
       unsigned char c = (unsigned char) msg[i];
-      clean[i] = (c < 0x20 && c != '\t') || c == 0x7f ? ' ' : (char) c;
+      if (c < 0x20 || c == 0x7f)
+        {
+          clean[used++] = '#';
+          clean[used++] = '0' + (c >> 6);
+          clean[used++] = '0' + ((c >> 3) & 7);
+          clean[used++] = '0' + (c & 7);
+        }
+      else clean[used++] = (char) c;
     }
-  failed = fprintf (fp, "%s %s ", ts, host) < 0;
-  if (fwrite (clean, 1, (size_t) len, fp) != (size_t) len
+  failed = journal_pri >= 0 && fprintf (fp, "<%d>", journal_pri) < 0;
+  if (fprintf (fp, "%s %s ", ts, host) < 0 || fwrite (clean, 1, used, fp) != used
       || fputc ('\n', fp) == EOF)
     failed = 1;
   if (fclose (fp) != 0)
@@ -343,10 +383,43 @@ bsd_route_local (const char *messages_path, const char *syslog_path,
   const char *stream_path = bsd_stream_path (msg, len, syslog_path,
                                             auth_path, kern_path);
 
-  int failed = bsd_append_line (messages_path, msg, len) < 0;
-  if (stream_path && strcmp (stream_path, messages_path) != 0
-      && bsd_append_line (stream_path, msg, len) < 0)
+  int pri = bsd_parse_pri (msg, len);
+  if (pri >= 0)
+    {
+      const char *body = (const char *) memchr (msg, '>', (size_t) len) + 1;
+      len -= body - msg;
+      msg = body;
+      if (len > 0 && *msg == ' ') { msg++; len--; }
+    }
+  time_t received = time (NULL);
+  int failed = messages_path && bsd_append_line (messages_path, msg, len, -1, received) < 0;
+  /* The service opts into a private journal retaining priority and facility.
+     Text destinations keep their traditional format. */
+  const char *journal = getenv ("BASHSYSLOGD_JOURNAL");
+  if (journal && *journal && bsd_append_line (journal, msg, len, pri >= 0 ? pri : 13, received) < 0)
     failed = 1;
+  if (stream_path && (!messages_path || strcmp (stream_path, messages_path) != 0)
+      && bsd_append_line (stream_path, msg, len, -1, received) < 0)
+    failed = 1;
+  if (pri >= 0 && (pri >> 3) != 4 && (pri >> 3) != 10)
+    {
+      if (strcmp (stream_path, syslog_path) && (!messages_path || strcmp (messages_path, syslog_path)))
+        failed |= bsd_append_line (syslog_path, msg, len, -1, received) < 0;
+      const char *base = NULL;
+      switch (pri >> 3)
+        {
+        case 1: base = "user.log"; break;
+        case 2: base = "mail.log"; break;
+        case 9: base = "cron.log"; break;
+        }
+      if (base)
+        {
+          char path[512];
+          bsd_derive_stream_path (syslog_path, base, path, sizeof path);
+          if (strcmp (path, syslog_path) && (!messages_path || strcmp (path, messages_path)))
+            failed |= bsd_append_line (path, msg, len, -1, received) < 0;
+        }
+    }
   return failed ? -1 : 0;
 }
 
@@ -951,7 +1024,7 @@ bashsyslogd_builtin (WORD_LIST *list)
 {
   const char *cmd = "run";
   const char *sock_path = "/dev/log";
-  const char *log_path = "/var/log/messages";
+  const char *log_path = NULL;
   const char *syslog_path = NULL;
   const char *auth_path = NULL;
   const char *kern_path = NULL;
@@ -975,7 +1048,7 @@ bashsyslogd_builtin (WORD_LIST *list)
   if (list && list->word && list->word->word
       && strcmp (list->word->word, "--version") == 0)
     {
-      puts ("bashsyslogd 1.0 (bash-loadable)");
+      puts ("syslogd (bash-os) 1.0");
       return EXECUTION_SUCCESS;
     }
 
@@ -1083,17 +1156,17 @@ bashsyslogd_builtin (WORD_LIST *list)
 
   if (!syslog_path)
     {
-      bsd_derive_stream_path (log_path, "syslog", syslog_buf, sizeof syslog_buf);
+      bsd_derive_stream_path (log_path ? log_path : "/var/log/syslog", "syslog", syslog_buf, sizeof syslog_buf);
       syslog_path = syslog_buf;
     }
   if (!auth_path)
     {
-      bsd_derive_stream_path (log_path, "auth.log", auth_buf, sizeof auth_buf);
+      bsd_derive_stream_path (log_path ? log_path : "/var/log/syslog", "auth.log", auth_buf, sizeof auth_buf);
       auth_path = auth_buf;
     }
   if (!kern_path)
     {
-      bsd_derive_stream_path (log_path, "kern.log", kern_buf, sizeof kern_buf);
+      bsd_derive_stream_path (log_path ? log_path : "/var/log/syslog", "kern.log", kern_buf, sizeof kern_buf);
       kern_path = kern_buf;
     }
 
@@ -1109,7 +1182,7 @@ char *bashsyslogd_doc[] = {
   "    bashsyslogd --help | --version",
   "",
   "Binds an AF_UNIX SOCK_DGRAM socket (default /dev/log), appends",
-  "received datagrams to FILE (default /var/log/messages), and routes",
+  "received datagrams to FILE when -o is given, and routes",
   "numeric PRI facilities auth/authpriv/kern to auth.log/kern.log.",
   "Existing socket paths are replaced; non-socket paths are refused.",
   "--forward sends a best-effort UDP copy with control bytes defanged.",

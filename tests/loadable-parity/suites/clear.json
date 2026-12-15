@@ -132,7 +132,7 @@
       "purpose": "Check both version aliases against the documented bash-os version banner and ensure --help succeeds without producing terminal control output.",
       "script": "clear --help >help-capture.txt\nhelp_text=$(<help-capture.txt)\n[[ -s help-capture.txt && $help_text == *\"Clear the terminal screen\"* && $help_text == *\"-T TERM\"* && $help_text != *$'\\e'* ]]\nclear -V\nclear --version",
       "expected_status": 0,
-      "stdout": "bashclear 0.1.1 (bash-os; built-in terminal table)\nbashclear 0.1.1 (bash-os; built-in terminal table)\n",
+      "stdout": "clear (bash-os) 0.1.1\nclear (bash-os) 0.1.1\n",
       "stderr": "empty"
     },
     {

@@ -1,63 +1,47 @@
 /* SPDX-License-Identifier: MIT */
-/* chgrp.c — change file group via chown(2)/lchown(2). bash-os loadable (MIT).
- * Replaces busybox chgrp (plan D22).  chgrp [-h] GROUP FILE... */
+/* chgrp: change the group of files. A bash-os loadable written from the
+   coreutils manual, POSIX chgrp and the observed behaviour of GNU
+   coreutils 9.7; the work is shared with chown in chown-operand.h. */
 #include <config.h>
-#include <errno.h>
-#include <string.h>
-#include <stdlib.h>
-#include <sys/types.h>
-#include <grp.h>
 #include "loadables.h"
-#include "bashgetopt.h"
 #include "chown-operand.h"
 
 int
 chgrp_builtin (WORD_LIST *list)
 {
-  int opt, deref = 1, rc = EXECUTION_SUCCESS;
-  gid_t gid; char *end; struct group *gr;
-  WORD_LIST *l;
-
-  reset_internal_getopt ();
-  while ((opt = internal_getopt (list, "h")) != -1)
-    {
-      if (opt == 'h') deref = 0;
-      else { builtin_usage (); return (EXECUTION_FAILURE); }
-    }
-  list = loptend;
-  if (list == 0 || list->next == 0)
-    { builtin_usage (); return (EXECUTION_FAILURE); }
-
-  gr = getgrnam (list->word->word);
-  if (gr)
-    gid = gr->gr_gid;
-  else
-    {
-      long v = strtol (list->word->word, &end, 10);
-      if (*end)
-	{
-	  char *quoted = bos_quote (list->word->word);
-
-	  builtin_error ("invalid group: %s", quoted ? quoted : list->word->word);
-	  free (quoted);
-	  return (EXECUTION_FAILURE);
-	}
-      gid = (gid_t) v;
-    }
-
-  for (l = list->next; l; l = l->next)
-    if (bos_chown_operand (l->word->word, (uid_t) -1, gid, deref) < 0)
-      rc = EXECUTION_FAILURE;
-  return (rc);
+  return bos_chown_main (list, 1);
 }
 
 char *chgrp_doc[] = {
   "Change file group.",
   "",
-  "chgrp [-h] GROUP FILE...   GROUP is a name or numeric id.",
+  "chgrp [OPTION]... GROUP FILE...   GROUP is a name or a number.",
+  "chgrp [OPTION]... --reference=RFILE FILE...",
+  "",
+  "Give each FILE the group GROUP, or with --reference RFILE's group.",
+  "A leading '+' takes GROUP as a number.",
+  "",
+  "  -c, --changes          print a line only for files that changed",
+  "  -f, --silent, --quiet  leave out most error messages",
+  "  -v, --verbose          print a line for every file",
+  "      --dereference      change what a symbolic link points to (the",
+  "                         default), not the link",
+  "  -h, --no-dereference   change symbolic links themselves",
+  "      --from=CURRENT_OWNER:CURRENT_GROUP",
+  "                         change a file only when its owner and group are",
+  "                         these",
+  "      --no-preserve-root  allow -R on '/' (the default)",
+  "      --preserve-root    refuse -R on '/'",
+  "      --reference=RFILE  take the group from RFILE; a symbolic link",
+  "                         RFILE is always followed",
+  "  -R, --recursive        descend into directories",
+  "",
+  "With -R: -H follows an argument that is a symbolic link to a directory,",
+  "-L follows every symbolic link to a directory, -P (the default) none.",
   (char *) NULL
 };
 
 struct builtin chgrp_struct = {
-  "chgrp", chgrp_builtin, BUILTIN_ENABLED, chgrp_doc, "chgrp [-h] GROUP FILE...", 0
+  "chgrp", chgrp_builtin, BUILTIN_ENABLED, chgrp_doc,
+  "chgrp GROUP FILE...", 0
 };

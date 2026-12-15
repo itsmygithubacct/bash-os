@@ -285,10 +285,8 @@ swapoff_all (int verbose)
 static int
 so_help (void)
 {
-    extern char *swapoff_doc[];
-    for (char **lp = swapoff_doc; *lp; lp++)
-        puts (*lp);
-    return fflush (stdout) == 0 && !ferror (stdout) ? 0 : 1;
+    builtin_help ();
+    return EXECUTION_SUCCESS;
 }
 
 int
@@ -304,6 +302,9 @@ swapoff_builtin (WORD_LIST *list)
             list = list->next;
             break;
         }
+        if (!strcmp (w, "-V") || !strcmp (w, "--version"))
+            return puts ("swapoff from util-linux 2.41.5") == EOF || fflush (stdout) == EOF
+                ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
         if (w[0] != '-' || !w[1]) {
             if (nops == cap) {
                 cap = cap ? cap * 2 : 8;

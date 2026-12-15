@@ -12,10 +12,15 @@
     "Truncation of an existing piece and umask-derived modes for a new piece",
     "An output-path directory obstruction",
     "Zero line count rejection",
-    "Bash builtin type and generated short-help metadata"
+    "Bash builtin type and generated short-help metadata",
+    "-d / --numeric-suffixes, -x / --hex-suffixes and --additional-suffix (guest pass 2 G35)",
+    "G68: --filter=COMMAND, with FILE exported, early-closing filters, and filter exit/signal statuses.",
+    "Guest compatibility pass 5 (G74/G83): pass5-long-lines-bytes, pass5-number-elide-hex, pass5-line-bytes-and-separator, pass5-long-diagnostics.",
+    "Guest compatibility pass 6 (G90): GNU diagnostic wording for operand and usage errors.",
+    "Pass 8 (G121): -a 0 is the default suffix length, -a 8 and longer are accepted, an overlong length is rejected."
   ],
   "exclusions": [
-    "This is focused coverage, not the full GNU split option surface; numeric line/byte splitting and common suffix behavior are covered, while options such as --number, --filter, and --elide-empty-files are outside the documented builtin interface.",
+    "This is focused coverage, not the full GNU split option surface; numeric line/byte splitting and common suffix behavior are covered, while options such as --elide-empty-files are outside the documented builtin interface.",
     "No host/device paths, write-failure devices, or input aliasing cases are used."
   ],
   "cases": [
@@ -145,8 +150,163 @@
       "purpose": "Bash short help reports the supported split command synopsis.",
       "script": "help -s split",
       "expected_status": 0,
-      "stdout": "split: split [-l N | -b SIZE] [-a SUFLEN] [INPUT [PREFIX]]\n",
+      "stdout": "split: split [-l N | -b SIZE | -C SIZE | -n CHUNKS] [-a SUFLEN] [-d|-x] [-e] [-t SEP] [-u] [--verbose] [--additional-suffix=S] [--filter=COMMAND] [INPUT [PREFIX]]\n",
       "stderr": "empty"
+    },
+    {
+      "id": "numeric-hex-and-additional-suffixes",
+      "kind": "parity",
+      "purpose": "-d and bare --numeric-suffixes give decimal names from 00, -x hexadecimal ones, --hex-suffixes=FROM starts in hex, and --additional-suffix is appended after the generated suffix (guest pass 2 G35).",
+      "requires": [
+        "split",
+        "ls"
+      ],
+      "script": "printf 0123 > f; printf a > g\nsplit -b 2 -d f p\nsplit -b 1 --numeric-suffixes f n\nsplit -b 1 -x f h\nsplit -b 1 --hex-suffixes=10 f r\nsplit -b 1 -d -a 1 --additional-suffix=.txt f t\nsplit --additional-suffix .x g q\nsplit -b 1 -d --numeric-suffixes=3 f m\nls",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "additional-suffix-rejects-slash",
+      "kind": "parity",
+      "purpose": "An --additional-suffix containing '/' is rejected with status 1 and creates nothing.",
+      "requires": [
+        "split",
+        "ls"
+      ],
+      "script": "printf a > g; rc=0; split --additional-suffix=a/b g p || rc=$?; echo rc=$rc; ls",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "filter-command",
+      "kind": "parity",
+      "purpose": "G68: --filter=COMMAND and --filter COMMAND pipe each piece to $SHELL -c COMMAND (here /bin/sh) with FILE set to the piece name; no piece file is created by split itself.",
+      "requires": [
+        "split",
+        "ls"
+      ],
+      "script": "printf '%s\\n' 1 2 3 4 5 6 7 > in\nsplit -l 3 --filter='while IFS= read -r l; do printf \"%s:%s\\n\" \"$FILE\" \"$l\"; done' in\nsplit -b 5 --filter 'n=0; while IFS= read -r l; do n=$((n+1)); done; printf \"%s %s\\n\" \"$FILE\" $n' in\nsplit -n l/2 -d --additional-suffix=.txt --filter='read -r first; printf \"%s<%s>\\n\" \"$FILE\" \"$first\" > \"$FILE.out\"' in p_\nls",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "filter-early-close-and-failures",
+      "kind": "parity",
+      "purpose": "G68: a filter that stops reading early is not an error; a failing filter's exit or signal becomes split's status with GNU's message; --filter rejects -n K/N and a missing COMMAND.",
+      "requires": [
+        "split"
+      ],
+      "script": "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); echo \"line $i\"; done > big\nsplit -l 5000 --filter='read -r l; printf \"%s %s\\n\" \"$FILE\" \"$l\"' big\nrc=0; split -l 2 --filter='exit 3' big || rc=$?; echo exit-rc=$rc\nrc=0; split -l 2 --filter='kill -TERM $$' big || rc=$?; echo signal-rc=$rc\nrc=0; split -n 1/3 --filter=true big || rc=$?; echo chunk-rc=$rc\nrc=0; split --filter || rc=$?; echo missing-rc=$rc",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "pass5-long-lines-bytes",
+      "kind": "parity",
+      "purpose": "G74: --lines, --bytes, --suffix-length, --numeric-suffixes=FROM, --additional-suffix and --verbose.",
+      "script": "printf '1\\n2\\n3\\n4\\n5\\n' > in; split --lines=2 in L; split --bytes 4 --suffix-length=3 in B; split --lines 2 --numeric-suffixes=5 --additional-suffix=.t --verbose in N; for f in L* B* N*; do printf '%s:' \"$f\"; cat \"$f\"; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "split"
+      ]
+    },
+    {
+      "id": "pass5-number-elide-hex",
+      "kind": "parity",
+      "purpose": "G74: --number=N, --elide-empty-files and --hex-suffixes.",
+      "script": "printf 'ab' > in; split --number=4 --elide-empty-files in E; split --number 3 --hex-suffixes in H; for f in E* H*; do printf '%s:' \"$f\"; cat \"$f\"; echo; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "split"
+      ]
+    },
+    {
+      "id": "pass5-line-bytes-and-separator",
+      "kind": "parity",
+      "purpose": "G74: --line-bytes packs whole lines (an unterminated final record included) and -t/--separator splits records on another byte.",
+      "script": "printf 'aa\\nbbbb\\ncc\\nddddddd\\ne' > in; split --line-bytes=5 in C; printf 'a,b,c,d' > s; split --separator=, -l 2 s S; for f in C* S*; do printf '%s:' \"$f\"; cat \"$f\"; echo; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "split"
+      ]
+    },
+    {
+      "id": "pass5-long-diagnostics",
+      "kind": "parity",
+      "purpose": "G74: ambiguous and unknown long options and a multi-character separator print GNU's diagnostics.",
+      "script": "{ split --s 2 /dev/null || echo rc=$?; } 2>&1 | sed 's/^fixture: line [0-9]*: //'; { split --bogus || echo rc=$?; } 2>&1 | sed 's/^fixture: line [0-9]*: //'; { split -t ab /dev/null || echo rc=$?; } 2>&1 | sed 's/^fixture: line [0-9]*: //'",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "split",
+        "sed"
+      ]
+    },
+    {
+      "id": "pass6-input-diagnostics",
+      "kind": "parity",
+      "purpose": "G90: GNU split's \"cannot open 'NAME' for reading\", a read error naming the input ('-' for standard input) and the extra-operand diagnostic with its Try line; no output piece is created.",
+      "script": "mkdir d\nprintf 'x\\n' > f\n{ split nosuch || echo rc=$?; } 2>err\n{ split 'a b' || echo rc=$?; } 2>>err\n{ split d || echo rc=$?; } 2>>err\n{ split < d || echo rc=$?; } 2>>err\n{ split f p extra || echo rc=$?; } 2>>err\nsed 's/^fixture: line [0-9]*: //' err >&2\nrm err",
+      "requires": [
+        "split",
+        "mkdir",
+        "sed",
+        "rm"
+      ],
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "g105-invalid-number-diagnostics",
+      "kind": "parity",
+      "purpose": "split -l x prints \"split: invalid number of lines: 'x'\" with no usage line, -b \"invalid number of bytes\", -C GNU 9.7's \"invalid number of lines\", -a \"invalid suffix length\"; status 1 (guest pass 7, G105).",
+      "requires": [
+        "split"
+      ],
+      "script": "s() { local rc=0; eval \"$1\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\ns 'split -l x </dev/null'\ns 'split -l 0 </dev/null'\ns 'split -l '\"'\"''\"'\"' </dev/null'\ns 'split -l 1x </dev/null'\ns 'split --lines=x </dev/null'\ns 'split -b x </dev/null'\ns 'split -b 0 </dev/null'\ns 'split -C x </dev/null'\ns 'split -a x </dev/null'\ns 'split --bogus </dev/null'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "pass8-suffix-length-zero",
+      "kind": "parity",
+      "purpose": "G121: -a 0 means the default length.",
+      "requires": [
+        "split",
+        "seq",
+        "ls"
+      ],
+      "script": "rc=0\nseq 3 | split -l1 -a 0 || rc=$?\necho \"rc=$rc\"\nrc=0\nls x* || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-suffix-length-eight",
+      "kind": "parity",
+      "purpose": "G121: -a 8 is accepted.",
+      "requires": [
+        "split",
+        "seq",
+        "ls"
+      ],
+      "script": "rc=0\nseq 3 | split -l1 -a 8 || rc=$?\necho \"rc=$rc\"\nrc=0\nls x* || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "pass8-suffix-length-huge",
+      "kind": "parity",
+      "purpose": "G121: a suffix length too large for the type is rejected.",
+      "requires": [
+        "split",
+        "seq"
+      ],
+      "script": "rc=0\nseq 3 | split -a 99999999999999999999 || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

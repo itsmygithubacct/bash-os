@@ -7,22 +7,18 @@
  *   bashdd [if=FILE] [of=FILE] [bs=N|ibs=N obs=N] [count=N]
  *          [skip=N] [seek=N]
  *          [cbs=N]
- *          [conv=notrunc,sync,noerror,swab,fsync,fdatasync,excl,nocreat,ucase,lcase,block,unblock]
+ *          [conv=notrunc,sync,noerror,swab,fsync,fdatasync,excl,nocreat,ucase,lcase,block,unblock,sparse,ascii,ebcdic,ibm]
  *          [iflag=fullblock,count_bytes,skip_bytes]
  *          [oflag=append,seek_bytes]
  *          [status=none|noxfer|progress]
  *
- * v2 surface is a sbase/toybox-equivalent subset. The mainframe conv=
- * ascii/ebcdic variants are dropped, but cbs= + conv=block/unblock
- * (record reblocking, GNU dd byte-exact) and ucase/lcase ARE supported.
+ * v2 surface is a sbase/toybox-equivalent subset plus cbs= with
+ * conv=block/unblock (record reblocking, GNU dd byte-exact), ucase/lcase,
+ * and the ascii/ebcdic/ibm code-table conversions.
  *
  * Block sizes accept POSIX suffixes:
- *   c=1, w=2, b=512, k=1024, K=1000, M=1024^2, G=1024^3
+ *   c=1, w=2, b=512, k=1024, K=1024, M=1024^2, G=1024^3
  *   xN multiplier:  bs=2x1024 → 2048
- *
- * Differences from POSIX:
- *   conv=ascii|ebcdic                            — pipe through tr
- *   (conv=ucase/lcase/block/unblock ARE supported; cbs=N supported.)
  *
  * --- LICENSE ---
  * MIT License — same boilerplate as binhex.c.
@@ -48,6 +44,9 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "gnu-quote.h"
+#include "shim-prog-name.h"
+#include "bos-gnu-help.h"
 
 /* conv=  */
 #define DDC_NOTRUNC   (1<<0)
@@ -62,6 +61,10 @@
 #define DDC_LCASE     (1<<9)
 #define DDC_BLOCK     (1<<10)
 #define DDC_UNBLOCK   (1<<11)
+#define DDC_SPARSE    (1<<12)
+#define DDC_ASCII     (1<<13)
+#define DDC_EBCDIC    (1<<14)
+#define DDC_IBM       (1<<15)
 /* iflag= */
 #define DDI_FULLBLOCK (1<<0)
 #define DDI_COUNT_BYTES (1<<1)
@@ -110,10 +113,16 @@ dd_parsesize (const char *expr)
             case 'c': factor = 1;          s++; break;
             case 'w': factor = 2;          s++; break;
             case 'b': factor = 512;        s++; break;
-            case 'k': factor = 1024;       s++; break;
-            case 'K': factor = 1000;       s++; break;
-            case 'M': factor = 1048576;    s++; break;
-            case 'G': factor = 1073741824; s++; break;
+            case 'B': s++; break;
+            case 'k': case 'K': case 'M': case 'G': {
+                int power = *s == 'G' ? 3 : *s == 'M' ? 2 : 1;
+                int base = 1024;
+                s++;
+                if (*s == 'B') { base = 1000; s++; }
+                else if (s[0] == 'i' && s[1] == 'B') s += 2;
+                while (power--) factor *= base;
+                break;
+            }
             default: break;
         }
         if (factor != 1) {
@@ -188,14 +197,62 @@ dd_swab_stream (const unsigned char *in, size_t len,
     return oi;
 }
 
-/* conv=ucase / conv=lcase byte-at-a-time case fold. */
-static void
-dd_case (unsigned char *buf, size_t len, int up)
-{
-    for (size_t i = 0; i < len; i++)
-        buf[i] = up ? (unsigned char) toupper (buf[i])
-                    : (unsigned char) tolower (buf[i]);
-}
+/* conv=ebcdic, conv=ibm and conv=ascii: the POSIX dd code tables, from
+   ASCII to EBCDIC, ASCII to IBM EBCDIC, and EBCDIC to ASCII (x1-103). */
+static const unsigned char dd_tbl_ebcdic[256] = {
+    0x00,0x01,0x02,0x03,0x37,0x2d,0x2e,0x2f,0x16,0x05,0x25,0x0b,0x0c,0x0d,0x0e,0x0f,
+    0x10,0x11,0x12,0x13,0x3c,0x3d,0x32,0x26,0x18,0x19,0x3f,0x27,0x1c,0x1d,0x1e,0x1f,
+    0x40,0x5a,0x7f,0x7b,0x5b,0x6c,0x50,0x7d,0x4d,0x5d,0x5c,0x4e,0x6b,0x60,0x4b,0x61,
+    0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,0xf9,0x7a,0x5e,0x4c,0x7e,0x6e,0x6f,
+    0x7c,0xc1,0xc2,0xc3,0xc4,0xc5,0xc6,0xc7,0xc8,0xc9,0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,
+    0xd7,0xd8,0xd9,0xe2,0xe3,0xe4,0xe5,0xe6,0xe7,0xe8,0xe9,0xad,0xe0,0xbd,0x9a,0x6d,
+    0x79,0x81,0x82,0x83,0x84,0x85,0x86,0x87,0x88,0x89,0x91,0x92,0x93,0x94,0x95,0x96,
+    0x97,0x98,0x99,0xa2,0xa3,0xa4,0xa5,0xa6,0xa7,0xa8,0xa9,0xc0,0x4f,0xd0,0x5f,0x07,
+    0x20,0x21,0x22,0x23,0x24,0x15,0x06,0x17,0x28,0x29,0x2a,0x2b,0x2c,0x09,0x0a,0x1b,
+    0x30,0x31,0x1a,0x33,0x34,0x35,0x36,0x08,0x38,0x39,0x3a,0x3b,0x04,0x14,0x3e,0xe1,
+    0x41,0x42,0x43,0x44,0x45,0x46,0x47,0x48,0x49,0x51,0x52,0x53,0x54,0x55,0x56,0x57,
+    0x58,0x59,0x62,0x63,0x64,0x65,0x66,0x67,0x68,0x69,0x70,0x71,0x72,0x73,0x74,0x75,
+    0x76,0x77,0x78,0x80,0x8a,0x8b,0x8c,0x8d,0x8e,0x8f,0x90,0x6a,0x9b,0x9c,0x9d,0x9e,
+    0x9f,0xa0,0xaa,0xab,0xac,0x4a,0xae,0xaf,0xb0,0xb1,0xb2,0xb3,0xb4,0xb5,0xb6,0xb7,
+    0xb8,0xb9,0xba,0xbb,0xbc,0xa1,0xbe,0xbf,0xca,0xcb,0xcc,0xcd,0xce,0xcf,0xda,0xdb,
+    0xdc,0xdd,0xde,0xdf,0xea,0xeb,0xec,0xed,0xee,0xef,0xfa,0xfb,0xfc,0xfd,0xfe,0xff,
+};
+static const unsigned char dd_tbl_ibm[256] = {
+    0x00,0x01,0x02,0x03,0x37,0x2d,0x2e,0x2f,0x16,0x05,0x25,0x0b,0x0c,0x0d,0x0e,0x0f,
+    0x10,0x11,0x12,0x13,0x3c,0x3d,0x32,0x26,0x18,0x19,0x3f,0x27,0x1c,0x1d,0x1e,0x1f,
+    0x40,0x5a,0x7f,0x7b,0x5b,0x6c,0x50,0x7d,0x4d,0x5d,0x5c,0x4e,0x6b,0x60,0x4b,0x61,
+    0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,0xf9,0x7a,0x5e,0x4c,0x7e,0x6e,0x6f,
+    0x7c,0xc1,0xc2,0xc3,0xc4,0xc5,0xc6,0xc7,0xc8,0xc9,0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,
+    0xd7,0xd8,0xd9,0xe2,0xe3,0xe4,0xe5,0xe6,0xe7,0xe8,0xe9,0xad,0xe0,0xbd,0x5f,0x6d,
+    0x79,0x81,0x82,0x83,0x84,0x85,0x86,0x87,0x88,0x89,0x91,0x92,0x93,0x94,0x95,0x96,
+    0x97,0x98,0x99,0xa2,0xa3,0xa4,0xa5,0xa6,0xa7,0xa8,0xa9,0xc0,0x4f,0xd0,0xa1,0x07,
+    0x20,0x21,0x22,0x23,0x24,0x15,0x06,0x17,0x28,0x29,0x2a,0x2b,0x2c,0x09,0x0a,0x1b,
+    0x30,0x31,0x1a,0x33,0x34,0x35,0x36,0x08,0x38,0x39,0x3a,0x3b,0x04,0x14,0x3e,0xe1,
+    0x41,0x42,0x43,0x44,0x45,0x46,0x47,0x48,0x49,0x51,0x52,0x53,0x54,0x55,0x56,0x57,
+    0x58,0x59,0x62,0x63,0x64,0x65,0x66,0x67,0x68,0x69,0x70,0x71,0x72,0x73,0x74,0x75,
+    0x76,0x77,0x78,0x80,0x8a,0x8b,0x8c,0x8d,0x8e,0x8f,0x90,0x9a,0x9b,0x9c,0x9d,0x9e,
+    0x9f,0xa0,0xaa,0xab,0xac,0xad,0xae,0xaf,0xb0,0xb1,0xb2,0xb3,0xb4,0xb5,0xb6,0xb7,
+    0xb8,0xb9,0xba,0xbb,0xbc,0xbd,0xbe,0xbf,0xca,0xcb,0xcc,0xcd,0xce,0xcf,0xda,0xdb,
+    0xdc,0xdd,0xde,0xdf,0xea,0xeb,0xec,0xed,0xee,0xef,0xfa,0xfb,0xfc,0xfd,0xfe,0xff,
+};
+static const unsigned char dd_tbl_ascii[256] = {
+    0x00,0x01,0x02,0x03,0x9c,0x09,0x86,0x7f,0x97,0x8d,0x8e,0x0b,0x0c,0x0d,0x0e,0x0f,
+    0x10,0x11,0x12,0x13,0x9d,0x85,0x08,0x87,0x18,0x19,0x92,0x8f,0x1c,0x1d,0x1e,0x1f,
+    0x80,0x81,0x82,0x83,0x84,0x0a,0x17,0x1b,0x88,0x89,0x8a,0x8b,0x8c,0x05,0x06,0x07,
+    0x90,0x91,0x16,0x93,0x94,0x95,0x96,0x04,0x98,0x99,0x9a,0x9b,0x14,0x15,0x9e,0x1a,
+    0x20,0xa0,0xa1,0xa2,0xa3,0xa4,0xa5,0xa6,0xa7,0xa8,0xd5,0x2e,0x3c,0x28,0x2b,0x7c,
+    0x26,0xa9,0xaa,0xab,0xac,0xad,0xae,0xaf,0xb0,0xb1,0x21,0x24,0x2a,0x29,0x3b,0x7e,
+    0x2d,0x2f,0xb2,0xb3,0xb4,0xb5,0xb6,0xb7,0xb8,0xb9,0xcb,0x2c,0x25,0x5f,0x3e,0x3f,
+    0xba,0xbb,0xbc,0xbd,0xbe,0xbf,0xc0,0xc1,0xc2,0x60,0x3a,0x23,0x40,0x27,0x3d,0x22,
+    0xc3,0x61,0x62,0x63,0x64,0x65,0x66,0x67,0x68,0x69,0xc4,0xc5,0xc6,0xc7,0xc8,0xc9,
+    0xca,0x6a,0x6b,0x6c,0x6d,0x6e,0x6f,0x70,0x71,0x72,0x5e,0xcc,0xcd,0xce,0xcf,0xd0,
+    0xd1,0xe5,0x73,0x74,0x75,0x76,0x77,0x78,0x79,0x7a,0xd2,0xd3,0xd4,0x5b,0xd6,0xd7,
+    0xd8,0xd9,0xda,0xdb,0xdc,0xdd,0xde,0xdf,0xe0,0xe1,0xe2,0xe3,0xe4,0x5d,0xe6,0xe7,
+    0x7b,0x41,0x42,0x43,0x44,0x45,0x46,0x47,0x48,0x49,0xe8,0xe9,0xea,0xeb,0xec,0xed,
+    0x7d,0x4a,0x4b,0x4c,0x4d,0x4e,0x4f,0x50,0x51,0x52,0xee,0xef,0xf0,0xf1,0xf2,0xf3,
+    0x5c,0x9f,0x53,0x54,0x55,0x56,0x57,0x58,0x59,0x5a,0xf4,0xf5,0xf6,0xf7,0xf8,0xf9,
+    0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0xfa,0xfb,0xfc,0xfd,0xfe,0xff,
+};
 
 /* conv=block / conv=unblock record-reblocking state, carried across read
    blocks (records may span the boundary between two input reads). GNU dd
@@ -210,6 +267,8 @@ typedef struct {
     long long truncated;    /* block: total truncated-record count        */
     long long pending_sp;   /* unblock: trailing spaces held back, emitted
                                only if a non-space follows (else dropped)  */
+    unsigned char nl, sp;   /* record end and pad bytes: EBCDIC after
+                               conv=ebcdic or conv=ibm, else ASCII         */
 } dd_block_state;
 
 /* conv=block: input is newline-delimited records. Each record is emitted as
@@ -229,7 +288,7 @@ dd_block_stream (const unsigned char *in, size_t len,
            padded out to cbs. A record that ended exactly on a newline left
            started=0, so nothing is emitted here. */
         if (st->started) {
-            while (st->col < st->cbs) { out[oi++] = ' '; st->col++; }
+            while (st->col < st->cbs) { out[oi++] = st->sp; st->col++; }
             st->started = 0;
             st->col = 0;
             st->trunc_marked = 0;
@@ -238,8 +297,8 @@ dd_block_stream (const unsigned char *in, size_t len,
     }
     for (size_t i = 0; i < len; i++) {
         unsigned char c = in[i];
-        if (c == '\n') {
-            while (st->col < st->cbs) { out[oi++] = ' '; st->col++; }
+        if (c == st->nl) {
+            while (st->col < st->cbs) { out[oi++] = st->sp; st->col++; }
             st->col = 0;
             st->started = 0;
             st->trunc_marked = 0;
@@ -276,7 +335,7 @@ dd_unblock_stream (const unsigned char *in, size_t len,
            trailing spaces are dropped. A record that ended exactly on a
            boundary (col==0) emitted its newline already. */
         if (st->col > 0) {
-            out[oi++] = '\n';
+            out[oi++] = st->nl;
             st->col = 0;
             st->pending_sp = 0;
         }
@@ -284,17 +343,17 @@ dd_unblock_stream (const unsigned char *in, size_t len,
     }
     for (size_t i = 0; i < len; i++) {
         unsigned char c = in[i];
-        if (c == ' ') {
+        if (c == st->sp) {
             st->pending_sp++;
         } else {
-            while (st->pending_sp > 0) { out[oi++] = ' '; st->pending_sp--; }
+            while (st->pending_sp > 0) { out[oi++] = st->sp; st->pending_sp--; }
             out[oi++] = c;
         }
         st->col++;
         if (st->col == st->cbs) {
             /* End of a full record: drop held trailing spaces, terminate. */
             st->pending_sp = 0;
-            out[oi++] = '\n';
+            out[oi++] = st->nl;
             st->col = 0;
         }
     }
@@ -306,12 +365,25 @@ typedef struct { const char *name; int bit; } dd_flag_entry;
 
 extern char *dd_doc[];
 
-/* Parse a comma-separated flag list and OR matching bits into *out. */
+/* GNU dd's "WHAT: 'VALUE'" diagnostic; with TRY, its Try line. */
+static void
+dd_bad_value (const char *what, const char *value, int try)
+{
+    char *q = bos_quote (value);
+    builtin_error ("%s%s%s", what, *what ? " " : "", q ? q : value);
+    free (q);
+    if (try)
+        bos_shim_try_help ("dd");
+}
+
+/* Parse a comma-separated flag list and OR matching bits into *out. WHAT
+   names the list in GNU's diagnostic ("invalid conversion: 'X'"). */
 static int
-dd_parse_flags (const char *spec, const dd_flag_entry *table, int *out)
+dd_parse_flags (const char *spec, const dd_flag_entry *table, int *out,
+                const char *what)
 {
     char buf[256];
-    if (strlen (spec) >= sizeof buf) return -1;
+    if (strlen (spec) >= sizeof buf) { dd_bad_value (what, spec, 1); return -1; }
     strcpy (buf, spec);
     char *save = NULL;
     for (char *tok = strtok_r (buf, ",", &save); tok;
@@ -325,8 +397,7 @@ dd_parse_flags (const char *spec, const dd_flag_entry *table, int *out)
             }
         }
         if (!hit) {
-            builtin_error ("unknown flag value: %s", tok);
-            builtin_usage ();
+            dd_bad_value (what, tok, 1);
             return -1;
         }
     }
@@ -520,6 +591,87 @@ dd_print_xfer (long long bytes, double elapsed, int progress)
     fprintf (stderr, "%s, %g s, %s%s\n", line, elapsed, rate, tail);
 }
 
+/* The output side. GNU dd writes each input block as it is read only for
+   bs= without a data-transforming conversion; otherwise it collects the
+   data and writes it in obs-sized records, the last one partial. */
+struct dd_out {
+    int fd, direct, sparse, final_seek;
+    unsigned char *buf;
+    size_t len, obs;
+    long long full, part, bytes;
+    const char *name;
+};
+
+/* Write one output record (seeking over it for conv=sparse when it is all
+   NUL). Returns 0, or -1 after GNU's diagnostic. */
+static int
+dd_write_record (struct dd_out *o, const unsigned char *b, size_t n)
+{
+    size_t off = 0;
+    if (o->sparse && n > 0) {
+        size_t z = 0;
+        while (z < n && b[z] == 0) z++;
+        if (z == n) {
+            if (lseek (o->fd, (off_t) n, SEEK_CUR) < 0)
+                o->sparse = 0;
+            else {
+                o->final_seek = 1;
+                off = n;
+            }
+        }
+        if (off < n) o->final_seek = 0;
+    }
+    /* Handle EINTR and short writes. */
+    while (off < n) {
+        ssize_t w = write (o->fd, b + off, n - off);
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR) continue;
+            if (w == 0) errno = EIO; /* avoid looping on no progress */
+            dd_file_error ("error writing", o->name, errno);
+            /* A device can accept a prefix before reporting ENOSPC.
+               Account for that partial output record and its bytes. */
+            if (off > 0) {
+                o->part++;
+                o->bytes += (long long) off;
+            }
+            return -1;
+        }
+        off += (size_t) w;
+    }
+    if (n == o->obs) o->full++;
+    else             o->part++;
+    o->bytes += (long long) n;
+    return 0;
+}
+
+static int
+dd_put (struct dd_out *o, const unsigned char *b, size_t n)
+{
+    if (o->direct)
+        return dd_write_record (o, b, n);
+    while (n > 0) {
+        size_t take = o->obs - o->len < n ? o->obs - o->len : n;
+        memcpy (o->buf + o->len, b, take);
+        o->len += take;
+        b += take;
+        n -= take;
+        if (o->len == o->obs) {
+            o->len = 0;
+            if (dd_write_record (o, o->buf, o->obs) < 0) return -1;
+        }
+    }
+    return 0;
+}
+
+static int
+dd_flush_out (struct dd_out *o)
+{
+    if (o->direct || o->len == 0) return 0;
+    size_t n = o->len;
+    o->len = 0;
+    return dd_write_record (o, o->buf, n);
+}
+
 int
 dd_builtin (WORD_LIST *list)
 {
@@ -544,6 +696,10 @@ dd_builtin (WORD_LIST *list)
         { "lcase",   DDC_LCASE   },
         { "block",   DDC_BLOCK   },
         { "unblock", DDC_UNBLOCK },
+        { "sparse",  DDC_SPARSE  },
+        { "ascii",   DDC_ASCII | DDC_UNBLOCK },
+        { "ebcdic",  DDC_EBCDIC | DDC_BLOCK },
+        { "ibm",     DDC_IBM | DDC_BLOCK },
         { NULL, 0 }
     };
     static const dd_flag_entry iflag_tbl[] = {
@@ -568,18 +724,26 @@ dd_builtin (WORD_LIST *list)
     for (WORD_LIST *l = list; l; l = l->next) {
         const char *arg = l->word->word;
         if (!strcmp (arg, "--help")) {
-            for (char **dp = dd_doc; *dp; dp++) puts (*dp);
+            if (!bos_gnu_help ("dd"))
+              for (char **dp = dd_doc; *dp; dp++) puts (*dp);
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (arg, "--version")) {
-            puts ("bashdd 1.0 (bash-loadable)");
+            puts ("dd 1.0 (bash-loadable)");
             return EXECUTION_SUCCESS;
+        }
+        /* GNU dd: "--" before the first operand ends the options; other
+           words starting with '-' are unknown options. */
+        if (l == list && !strcmp (arg, "--"))
+            continue;
+        if (arg[0] == '-' && arg[1] && l == list) {
+            bos_shim_bad_option (arg, arg[1], "dd");
+            return EXECUTION_FAILURE;
         }
         const char *eq = strchr (arg, '=');
         if (!eq) {
-            builtin_error ("bad operand (no =): %s", arg);
-            builtin_usage ();
-            return EX_USAGE;
+            dd_bad_value ("unrecognized operand", arg, 1);
+            return EXECUTION_FAILURE;
         }
         size_t klen = (size_t) (eq - arg);
         const char *val = eq + 1;
@@ -590,32 +754,42 @@ dd_builtin (WORD_LIST *list)
         else if (K ("ibs"))    { if (dd_parse_positive (val, &ibs)   < 0) goto bad_size; }
         else if (K ("obs"))    { if (dd_parse_positive (val, &obs)   < 0) goto bad_size; }
         else if (K ("cbs"))    { if (dd_parse_positive (val, &cbs)   < 0) goto bad_size; }
-        else if (K ("count"))  { if (dd_parse_nonnegative (val, &count) < 0) goto bad_size; }
-        else if (K ("skip"))   { if (dd_parse_nonnegative (val, &skip)  < 0) goto bad_size; }
-        else if (K ("seek"))   { if (dd_parse_nonnegative (val, &seek)  < 0) goto bad_size; }
-        else if (K ("conv"))   { if (dd_parse_flags (val, conv_tbl,   &conv)   < 0) return EX_USAGE; }
-        else if (K ("iflag"))  { if (dd_parse_flags (val, iflag_tbl,  &iflag)  < 0) return EX_USAGE; }
-        else if (K ("oflag"))  { if (dd_parse_flags (val, oflag_tbl,  &oflag)  < 0) return EX_USAGE; }
-        else if (K ("status")) { if (dd_parse_flags (val, status_tbl, &status) < 0) return EX_USAGE; }
+        else if (K ("count")) {
+            if (dd_parse_nonnegative (val, &count) < 0) goto bad_size;
+            if (val[strlen (val) - 1] == 'B') iflag |= DDI_COUNT_BYTES;
+        }
+        else if (K ("skip")) {
+            if (dd_parse_nonnegative (val, &skip) < 0) goto bad_size;
+            if (val[strlen (val) - 1] == 'B') iflag |= DDI_SKIP_BYTES;
+        }
+        else if (K ("seek")) {
+            if (dd_parse_nonnegative (val, &seek) < 0) goto bad_size;
+            if (val[strlen (val) - 1] == 'B') oflag |= DDO_SEEK_BYTES;
+        }
+        else if (K ("conv"))   { if (dd_parse_flags (val, conv_tbl,   &conv, "invalid conversion:") < 0) return EXECUTION_FAILURE; }
+        else if (K ("iflag"))  { if (dd_parse_flags (val, iflag_tbl,  &iflag, "invalid input flag:") < 0) return EXECUTION_FAILURE; }
+        else if (K ("oflag"))  { if (dd_parse_flags (val, oflag_tbl,  &oflag, "invalid output flag:") < 0) return EXECUTION_FAILURE; }
+        else if (K ("status")) { if (dd_parse_flags (val, status_tbl, &status, "invalid status level:") < 0) return EXECUTION_FAILURE; }
         else {
-            builtin_error ("unknown operand: %.*s", (int) klen, arg);
-            builtin_usage ();
-            return EX_USAGE;
+            dd_bad_value ("unrecognized operand", arg, 1);
+            return EXECUTION_FAILURE;
         }
 #undef K
         continue;
     bad_size:
-        builtin_error ("bad size: %s", val);
-        builtin_usage ();
-        return EX_USAGE;
+        dd_bad_value ("invalid number:", val, 0);
+        return EXECUTION_FAILURE;
     }
     if (bs > 0) { ibs = bs; obs = bs; }
 
+    if (!!(conv & DDC_ASCII) + !!(conv & DDC_EBCDIC) + !!(conv & DDC_IBM) > 1) {
+        builtin_error ("cannot combine any two of {ascii,ebcdic,ibm}");
+        return EXECUTION_FAILURE;
+    }
     /* GNU dd rejects combining the two reblocking modes. */
     if ((conv & DDC_BLOCK) && (conv & DDC_UNBLOCK)) {
         builtin_error ("cannot combine block and unblock");
-        builtin_usage ();
-        return EX_USAGE;
+        return EXECUTION_FAILURE;
     }
     /* conv=block/unblock with cbs unset (0) is an identity passthrough in
        GNU dd, so only treat the reblocking as active when cbs > 0. */
@@ -654,7 +828,7 @@ dd_builtin (WORD_LIST *list)
     } else {
         ifd = open (iname, O_RDONLY | O_CLOEXEC);
         if (ifd < 0) {
-            builtin_error ("if=%s: %s", iname, strerror (errno));
+            dd_file_error ("failed to open", iname, errno);
             return EXECUTION_FAILURE;
         }
     }
@@ -674,7 +848,7 @@ dd_builtin (WORD_LIST *list)
         if (oflag & DDO_APPEND) flags |= O_APPEND;
         ofd = open (oname, flags | O_CLOEXEC, 0666);
         if (ofd < 0) {
-            builtin_error ("of=%s: %s", oname, strerror (errno));
+            dd_file_error ("failed to open", oname, errno);
             if (input_owned) close (ifd);
             return EXECUTION_FAILURE;
         }
@@ -712,6 +886,7 @@ dd_builtin (WORD_LIST *list)
     /* Main copy loop. */
     long long ifull = 0, ipart = 0, ofull = 0, opart = 0;
     long long bytes_total = 0;
+    int final_seek = 0;     /* conv=sparse: the last output block was a seek */
     double start_time = dd_now_seconds ();
     double next_progress = start_time + 1.0;
     struct sigaction old_usr1;
@@ -746,6 +921,21 @@ dd_builtin (WORD_LIST *list)
     dd_block_state rbstate;
     memset (&rbstate, 0, sizeof rbstate);
     rbstate.cbs = cbs;
+    /* One translation table, composed as GNU dd does: EBCDIC to ASCII,
+       then the case fold, then ASCII to EBCDIC. Records are framed after
+       translation, so conv=ebcdic pads and splits with EBCDIC bytes. */
+    unsigned char xlate[256];
+    int translate = (conv & (DDC_UCASE | DDC_LCASE | DDC_ASCII | DDC_EBCDIC | DDC_IBM)) != 0;
+    for (int c = 0; c < 256; c++) {
+        unsigned char v = (conv & DDC_ASCII) ? dd_tbl_ascii[c] : (unsigned char) c;
+        if (conv & DDC_UCASE) v = (unsigned char) toupper (v);
+        else if (conv & DDC_LCASE) v = (unsigned char) tolower (v);
+        if (conv & DDC_EBCDIC) v = dd_tbl_ebcdic[v];
+        else if (conv & DDC_IBM) v = dd_tbl_ibm[v];
+        xlate[c] = v;
+    }
+    rbstate.nl = (conv & DDC_EBCDIC) ? dd_tbl_ebcdic['\n'] : (conv & DDC_IBM) ? dd_tbl_ibm['\n'] : '\n';
+    rbstate.sp = (conv & DDC_EBCDIC) ? dd_tbl_ebcdic[' '] : (conv & DDC_IBM) ? dd_tbl_ibm[' '] : ' ';
     if (reblock) {
         size_t rbsz;
         if (conv & DDC_BLOCK) {
@@ -786,17 +976,29 @@ dd_builtin (WORD_LIST *list)
     }
 
     int rc = EXECUTION_SUCCESS;
+    struct dd_out out = { 0 };
+    out.fd = ofd;
+    out.obs = (size_t) obs;
+    out.sparse = (conv & DDC_SPARSE) != 0;
+    out.name = output_owned ? oname : "standard output";
+    out.direct = bs > 0 && !(conv & (DDC_UCASE | DDC_LCASE | DDC_ASCII | DDC_EBCDIC | DDC_IBM | DDC_SWAB | DDC_BLOCK | DDC_UNBLOCK));
+    if (!out.direct && !(out.buf = malloc ((size_t) obs))) {
+        builtin_error ("memory exhausted");
+        rc = EXECUTION_FAILURE;
+        goto done;
+    }
     /* Track the intended position: a failed read may itself move the file
        offset.  ESPIPE means a stream, where seeking past a block is impossible. */
     off_t input_pos = lseek (ifd, 0, SEEK_CUR);
     int input_seek_errno = input_pos < 0 ? errno : 0;
+    long long bytes_in = 0;  /* input bytes read, for iflag=count_bytes */
     while ((iflag & DDI_COUNT_BYTES)
-           ? (count < 0 || bytes_total < count)
+           ? (count < 0 || bytes_in < count)
            : (count < 0 || (ifull + ipart) < count)) {
         ssize_t r;
         size_t want = (size_t) ibs;
         if ((iflag & DDI_COUNT_BYTES) && count >= 0) {
-            long long remain = count - bytes_total;
+            long long remain = count - bytes_in;
             if (remain <= 0) break;
             if (remain < ibs) want = (size_t) remain;
         }
@@ -825,9 +1027,9 @@ dd_builtin (WORD_LIST *list)
             }
             if (!(status & DDS_NONE)) {
                 fprintf (stderr, "%lld+%lld records in\n", ifull, ipart);
-                fprintf (stderr, "%lld+%lld records out\n", ofull, opart);
+                fprintf (stderr, "%lld+%lld records out\n", out.full, out.part);
                 if (!(status & DDS_NOXFER))
-                    dd_print_xfer (bytes_total, dd_now_seconds () - start_time, 0);
+                    dd_print_xfer (out.bytes, dd_now_seconds () - start_time, 0);
             }
             if (input_seek_errno != ESPIPE) {
                 int seek_error = input_seek_errno;
@@ -855,6 +1057,7 @@ dd_builtin (WORD_LIST *list)
         }
         if (r == ibs) ifull++;
         else          ipart++;
+        bytes_in += r;
 
         /* conv ordering matches GNU dd: case-fold first, then sync-pad the
            short block, then swab the (possibly padded) block. With
@@ -862,8 +1065,9 @@ dd_builtin (WORD_LIST *list)
            record reblocker, which owns the output framing — sync/swab byte
            framing doesn't compose with record reblocking, so they're skipped
            on that path (matching GNU's translate-then-reblock pipeline). */
-        if (conv & (DDC_UCASE | DDC_LCASE))
-            dd_case (ibuf, (size_t) r, (conv & DDC_UCASE) ? 1 : 0);
+        if (translate)
+            for (ssize_t k = 0; k < r; k++)
+                ibuf[k] = xlate[ibuf[k]];
 
         unsigned char *wbuf = ibuf;
         size_t wlen = (size_t) r;
@@ -891,34 +1095,18 @@ dd_builtin (WORD_LIST *list)
             }
         }
 
-        /* Write loop — handle EINTR + short writes. */
-        size_t off = 0;
-        while (off < wlen) {
-            ssize_t w = write (ofd, wbuf + off, wlen - off);
-            if (w <= 0) {
-                if (w < 0 && errno == EINTR) continue;
-                if (w == 0) errno = EIO; /* avoid looping on no progress */
-                dd_file_error ("error writing", output_owned ? oname : "standard output", errno);
-                /* A device can accept a prefix before reporting ENOSPC.
-                   Account for that partial output record and its bytes. */
-                if (off > 0) {
-                    opart++;
-                    bytes_total += (long long) off;
-                }
-                rc = EXECUTION_FAILURE;
-                goto done;
-            }
-            off += (size_t) w;
+        /* conv=sparse (GNU): seek over an all-NUL output record instead of
+           writing it; an unseekable output drops the advisory request. */
+        if (dd_put (&out, wbuf, wlen) < 0) {
+            rc = EXECUTION_FAILURE;
+            goto done;
         }
-        if (r == obs) ofull++;
-        else          opart++;
-        bytes_total += r;
 
         if (status & DDS_PROGRESS) {
             double now = dd_now_seconds ();
             if (dd_sigusr1_progress || now >= next_progress) {
                 dd_sigusr1_progress = 0;
-                dd_print_xfer (bytes_total, now - start_time, 1);
+                dd_print_xfer (out.bytes, now - start_time, 1);
                 next_progress = now + 1.0;
             }
         }
@@ -933,18 +1121,8 @@ dd_builtin (WORD_LIST *list)
             flen = dd_block_stream (NULL, 0, rebuf, &rbstate);
         else
             flen = dd_unblock_stream (NULL, 0, rebuf, &rbstate);
-        size_t off = 0;
-        while (off < flen) {
-            ssize_t w = write (ofd, rebuf + off, flen - off);
-            if (w < 0) {
-                if (errno == EINTR) continue;
-                dd_file_error ("error writing", output_owned ? oname : "standard output", errno);
-                rc = EXECUTION_FAILURE;
-                break;
-            }
-            off += (size_t) w;
-        }
-        if (rc == EXECUTION_SUCCESS) bytes_total += (long long) flen;
+        if (dd_put (&out, rebuf, flen) < 0)
+            rc = EXECUTION_FAILURE;
     }
 
     /* Flush any held swab carry byte (odd-length stream). GNU emits the
@@ -952,21 +1130,32 @@ dd_builtin (WORD_LIST *list)
     if (rc == EXECUTION_SUCCESS && (conv & DDC_SWAB) && swab_have_carry) {
         unsigned char tail = swab_carry;
         swab_have_carry = 0;
-        size_t off = 0;
-        while (off < 1) {
-            ssize_t w = write (ofd, &tail + off, 1 - off);
-            if (w < 0) {
-                if (errno == EINTR) continue;
-                dd_file_error ("error writing", output_owned ? oname : "standard output", errno);
-                rc = EXECUTION_FAILURE;
-                break;
-            }
-            off += (size_t) w;
-        }
-        if (rc == EXECUTION_SUCCESS) bytes_total += 1;
+        if (dd_put (&out, &tail, 1) < 0)
+            rc = EXECUTION_FAILURE;
     }
+    /* The last, partial output record. */
+    if (rc == EXECUTION_SUCCESS && dd_flush_out (&out) < 0)
+        rc = EXECUTION_FAILURE;
 
 done:
+    ofull = out.full;
+    opart = out.part;
+    bytes_total = out.bytes;
+    final_seek = out.final_seek;
+    free (out.buf);
+    /* A trailing sparse seek leaves the file short: extend it, as GNU dd
+       does, so the hole is part of the output. */
+    if (final_seek) {
+        struct stat st;
+        off_t end = lseek (ofd, 0, SEEK_CUR);
+        if (fstat (ofd, &st) == 0 && S_ISREG (st.st_mode) && end > st.st_size
+            && ftruncate (ofd, end) < 0) {
+            builtin_error ("failed to truncate to %lld bytes in output file %s: %s",
+                           (long long) end, output_owned ? oname : "standard output",
+                           strerror (errno));
+            rc = EXECUTION_FAILURE;
+        }
+    }
     free (rebuf);
     free (swbuf);
     free (ibuf);
@@ -1019,22 +1208,22 @@ char *dd_doc[] = {
     "    bashdd [if=FILE] [of=FILE] [bs=N|ibs=N obs=N] [cbs=N] [count=N]",
     "           [skip=N] [seek=N]",
     "           [conv=notrunc,sync,noerror,swab,fsync,fdatasync,excl,nocreat,",
-    "                 ucase,lcase,block,unblock]",
+    "                 ucase,lcase,block,unblock,sparse,ascii,ebcdic,ibm]",
     "           [iflag=fullblock,count_bytes,skip_bytes]",
     "           [oflag=append,seek_bytes]",
     "           [status=none|noxfer|progress]",
     "    bashdd --help | --version",
     "",
     "Block sizes accept POSIX suffixes (c=1, w=2, b=512, k=1024,",
-    "K=1000, M=1024^2, G=1024^3) and 'xN' multipliers (e.g. 2x1024).",
+    "K=1024, M=1024^2, G=1024^3) and 'xN' multipliers (e.g. 2x1024).",
     "",
     "conv=block reblocks newline-delimited records to fixed cbs-byte",
     "records (space-padded / truncated); conv=unblock reverses it",
     "(strip trailing spaces, append newline). Both require cbs=N.",
-    "",
-    "Differences from POSIX dd:",
-    "  - conv=ascii|ebcdic dropped (use tr).",
-    "  - conv=ucase/lcase/block/unblock and cbs=N supported.",
+    "conv=sparse seeks over all-NUL output blocks instead of writing them.",
+    "conv=ebcdic and conv=ibm translate ASCII to an EBCDIC table, and",
+    "conv=ascii translates EBCDIC to ASCII; with cbs=N they also block",
+    "(ebcdic, ibm) or unblock (ascii) the records.",
     (char *) NULL
 };
 

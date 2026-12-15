@@ -119,6 +119,17 @@
       "requires": [
         "chrt"
       ]
+    },
+    {
+      "id": "round66-verbose-pid",
+      "kind": "parity",
+      "purpose": "x4-122: -v prints current and new policy.",
+      "requires": [
+        "chrt"
+      ],
+      "script": "sleep 5 & p=$!\nchrt -v -o -p 0 $p | sed \"s/$p/P/\"\nkill $p",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

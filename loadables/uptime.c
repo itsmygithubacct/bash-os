@@ -26,8 +26,10 @@
 #include <fcntl.h>
 #include <time.h>
 #include <utmp.h>
+#include "bos-utmp.h"
 
 #include "loadables.h"
+#include "bos-gnu-help.h"
 
 static const char *
 bu_proc_path (const char *name, char *buf, size_t bufsz)
@@ -56,9 +58,9 @@ bu_read_uptime (double *up_secs, double *idle)
     return sscanf (buf, "%lf %lf", up_secs, idle) == 2 ? 0 : -1;
 }
 
-/* Exact boot time (epoch seconds) from /proc/stat's "btime" line — the same
-   integer GNU `uptime -s` uses. Avoids the +/-1s rounding of now-uptime, which
-   truncates the fractional /proc/uptime value and is read non-atomically.
+/* Boot time (epoch seconds) from /proc/stat's "btime" line, used only when
+   CLOCK_REALTIME is unavailable (procps-ng computes uptime -s as now less
+   /proc/uptime).
    Scans line-by-line so the long "intr" line never truncates the search. */
 static int
 bu_read_btime (time_t *out)
@@ -108,29 +110,69 @@ bu_count_users (void)
     return n;
 }
 
+/* procps uptime's usage text, which it prints on standard error after a
+   usage error (status 1). */
+static void
+bu_usage (FILE *out)
+{
+    fputs ("\n"
+"Usage:\n"
+" uptime [options]\n"
+"\n"
+"Options:\n"
+" -p, --pretty   say how long the system has been up, in words\n"
+" -h, --help     show this help and exit\n"
+" -s, --since    print the time the system came up\n"
+" -V, --version  show version information and exit\n"
+"\n"
+"The uptime(1) manual has more.\n", out);
+}
+
 int
 uptime_builtin (WORD_LIST *list)
 {
+    /* --help first: the shell's GNU help (bos-gnu-help.h), also when run by
+       timeout or env. */
+    if (list && list->word && strcmp (list->word->word, "--help") == 0
+        && bos_gnu_help ("uptime"))
+        return EXECUTION_SUCCESS;
     int pretty = 0, since = 0;
-    while (list && list->word->word[0] == '-') {
+    /* procps options: short ones cluster ("-ps"); long ones may be
+       abbreviated to any prefix (their first letters differ). */
+    while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
-        if (!strcmp (w, "-h") || !strcmp (w, "--help")) {
-            builtin_usage ();
-            return EXECUTION_SUCCESS;
+        int bad = 0;
+        if (!strcmp (w, "--")) { list = list->next; break; }
+        if (w[1] == '-') {
+            const char *n = w + 2;
+            size_t len = strlen (n);
+            if (len && !strncmp (n, "help", len)) { builtin_help (); return EXECUTION_SUCCESS; }
+            else if (len && !strncmp (n, "version", len)) { puts ("uptime 1.0 (bash-loadable)"); return EXECUTION_SUCCESS; }
+            else if (len && !strncmp (n, "pretty", len)) pretty = 1;
+            else if (len && !strncmp (n, "since", len)) since = 1;
+            else bad = '-';
+        } else
+            for (const char *c = w + 1; *c && !bad; c++)
+                switch (*c) {
+                case 'h': builtin_help (); return EXECUTION_SUCCESS;
+                case 'V': puts ("uptime 1.0 (bash-loadable)"); return EXECUTION_SUCCESS;
+                case 'p': pretty = 1; break;
+                case 's': since = 1; break;
+                default: bad = (unsigned char) *c; break;
+                }
+        if (bad) {
+            if (bad == '-')
+                builtin_error ("unrecognized option '%s'", w);
+            else
+                builtin_error ("invalid option -- '%c'", bad);
+            bu_usage (stderr);
+            return EXECUTION_FAILURE;
         }
-        else if (!strcmp (w, "-V") || !strcmp (w, "--version")) {
-            puts ("uptime 1.0 (bash-loadable)");
-            return EXECUTION_SUCCESS;
-        }
-        else if (!strcmp (w, "-p")) pretty = 1;
-        else if (!strcmp (w, "-s")) since = 1;
-        else { builtin_error ("unknown flag: %s", w); builtin_usage (); return EX_USAGE; }
         list = list->next;
     }
     if (list != NULL) {
-        builtin_error ("unexpected operand: %s", list->word->word);
-        builtin_usage ();
-        return EX_USAGE;
+        bu_usage (stderr);
+        return EXECUTION_FAILURE;
     }
     double up_secs, idle;
     if (bu_read_uptime (&up_secs, &idle) < 0) {
@@ -143,10 +185,14 @@ uptime_builtin (WORD_LIST *list)
     long mm = (u % 3600) / 60;
 
     if (since) {
-        /* Prefer the exact /proc/stat btime (GNU uptime -s); fall back to
-           now - uptime if /proc/stat lacks it. */
+        /* procps-ng 4.0.4 uptime -s: the real time, with its fraction, less
+           the /proc/uptime seconds, truncated (not /proc/stat btime, which
+           can differ by a second). */
+        struct timespec now;
         time_t boot;
-        if (bu_read_btime (&boot) < 0)
+        if (clock_gettime (CLOCK_REALTIME, &now) == 0)
+            boot = (time_t) ((double) now.tv_sec + now.tv_nsec * 1e-9 - up_secs);
+        else if (bu_read_btime (&boot) < 0)
             boot = time (NULL) - (time_t) up_secs;
         struct tm tm;
         localtime_r (&boot, &tm);

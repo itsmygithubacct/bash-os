@@ -601,7 +601,10 @@ su_builtin (WORD_LIST *list)
   const char *cmd = NULL;
   int login_shell = 1;
   int keep_env = 0;
+  int target_set = 0;
 
+  /* util-linux su takes options before and after the user name
+     (su - user -c cmd); only a second user name is an error. */
   for (WORD_LIST *p = list; p; p = p->next)
     {
       const char *w = p->word->word;
@@ -627,15 +630,17 @@ su_builtin (WORD_LIST *list)
         cmd = w + 2;
       else if (strcmp (w, "--") == 0)
         {
-          if (p->next) { p = p->next; target = p->word->word; }
+          if (p->next && !target_set) { p = p->next; target = p->word->word; target_set = 1; }
           if (p->next) { builtin_error ("extra arg %s", p->next->word->word); return EX_USAGE; }
         }
       else if (w[0] == '-')
         { builtin_error ("unknown flag: %s", w); return EX_USAGE; }
+      else if (target_set)
+        { builtin_error ("extra arg %s", w); return EX_USAGE; }
       else
         {
           target = w;
-          if (p->next) { builtin_error ("extra arg %s", p->next->word->word); return EX_USAGE; }
+          target_set = 1;
         }
     }
 

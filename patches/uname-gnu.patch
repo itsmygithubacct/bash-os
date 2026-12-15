@@ -17,7 +17,7 @@
  
  #include "bashtypes.h"
  
-@@ -47,75 +48,135 @@
+@@ -47,75 +48,157 @@
  #include "bashgetopt.h"
  #include "common.h"
  
@@ -69,7 +69,8 @@
 +          count++;
 +        }
 +    }
-+  return count == 1 ? match : -1;
++  /* -1: no such option; -2: a prefix of several (G191). */
++  return count == 1 ? match : count ? -2 : -1;
 +}
  
  int
@@ -85,7 +86,11 @@
 -  uname_flags = 0;
 -  reset_internal_getopt ();
 -  while ((opt = internal_getopt (list, "amnprsv")) != -1)
--    {
++  flags = all = end_options = 0;
++  operand = 0;
++  posix_options = getenv ("POSIXLY_CORRECT") != 0;
++  for (; list; list = list->next)
+     {
 -      switch (opt)
 -	{
 -	case 'a':
@@ -112,24 +117,6 @@
 -	  builtin_usage ();
 -	  return (EX_USAGE);
 -	}
--    }
--  list = loptend;
--
--  if (list)
--    {
--      builtin_usage ();
--      return (EX_USAGE);
--    }
--
--  if (uname_flags == 0)
--    uname_flags = FLAG_SYSNAME;
--
--  /* Only ancient systems will not have uname(2). */
-+  flags = all = end_options = 0;
-+  operand = 0;
-+  posix_options = getenv ("POSIXLY_CORRECT") != 0;
-+  for (; list; list = list->next)
-+    {
 +      arg = list->word->word;
 +      if (!end_options && strcmp (arg, "--") == 0)
 +        {
@@ -176,17 +163,43 @@
 +              goto bad_option;
 +            default:
 +            bad_option:
-+              builtin_error ("%s: invalid or ambiguous option", arg);
++              /* getopt_long's wording, as GNU uname prints it (G191). */
++              if (!long_option)
++                builtin_error ("invalid option -- '%c'", p[-1]);
++              else if (option == -2)
++                {
++                  static const char *const ln[] = {
++                    "all", "kernel-name", "nodename", "kernel-release", "kernel-version",
++                    "machine", "processor", "hardware-platform", "operating-system",
++                    "help", "version", 0
++                  };
++                  size_t al = strlen (arg + 2);
++                  int k;
++                  fprintf (stderr, "uname: option '%s' is ambiguous; possibilities:", arg);
++                  for (k = 0; ln[k]; k++)
++                    if (strncmp (ln[k], arg + 2, al) == 0)
++                      fprintf (stderr, " '--%s'", ln[k]);
++                  fputc ('\n', stderr);
++                }
++              else
++                builtin_error ("unrecognized option '%s'", arg);
++              fprintf (stderr, "Try 'uname --help' for more information.\n");
 +              return (EXECUTION_FAILURE);
 +            }
 +        }
 +      while (!long_option && *p);
-+    }
+     }
+-  list = loptend;
+-
+-  if (list)
 +  if (operand)
-+    {
-+      builtin_error ("extra operand: %s", operand);
+     {
+-      builtin_usage ();
+-      return (EX_USAGE);
++      builtin_error ("extra operand '%s'", operand);
++      fprintf (stderr, "Try 'uname --help' for more information.\n");
 +      return (EXECUTION_FAILURE);
-+    }
+     }
 +  if (flags == 0)
 +    flags = FLAG_SYSNAME;
 +  /* Like GNU, only the kernel fields need uname(2): -p, -i and -o are
@@ -197,7 +210,11 @@
 +  need_uname = 1;
 +#endif
 +  memset (&uninfo, 0, sizeof uninfo);
-+
+ 
+-  if (uname_flags == 0)
+-    uname_flags = FLAG_SYSNAME;
+-
+-  /* Only ancient systems will not have uname(2). */
  #ifdef HAVE_UNAME
 -  if (uname (&uninfo) < 0)
 +  if (need_uname && uname (&uninfo) < 0)
@@ -209,7 +226,7 @@
        return (EXECUTION_FAILURE);
      }
  #else
-@@ -123,37 +184,53 @@
+@@ -123,37 +206,53 @@
    return (EXECUTION_FAILURE);
  #endif
  
@@ -220,6 +237,16 @@
 -  uprint (FLAG_MACHINE, uninfo.machine);
 -
 -  return (EXECUTION_SUCCESS);
+-}
+-
+-static void
+-uprint (int flag, char *info)
+-{
+-  if (uname_flags & flag)
+-    {
+-      uname_flags &= ~flag;
+-      printf ("%s%c", info, uname_flags ? ' ' : '\n');
+-    }
 +  fields[0] = uninfo.sysname;
 +  fields[1] = uninfo.nodename;
 +  fields[2] = uninfo.release;
@@ -248,16 +275,6 @@
 +  return (sh_chkwrite (EXECUTION_SUCCESS));
  }
  
--static void
--uprint (int flag, char *info)
--{
--  if (uname_flags & flag)
--    {
--      uname_flags &= ~flag;
--      printf ("%s%c", info, uname_flags ? ' ' : '\n');
--    }
--}
--
  char *uname_doc[] = {
 -	"Display system information.",
 -	"",
