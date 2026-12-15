@@ -862,6 +862,19 @@
       "script": "/usr/bin/mkdir -p i/d; echo a > i/a; echo b > i/d/b\nd() { st=0; tar -df \"$1\" 2>/dev/null || st=$?; echo \"rc=$st\"; }\ntar -cf /tmp/g.tar -g /tmp/snap i\ntar --format=posix -cf /tmp/p.tar -g /tmp/snap2 i\nd /tmp/g.tar; d /tmp/p.tar\necho n > i/new; d /tmp/g.tar; d /tmp/p.tar\n/usr/bin/rm i/new; d /tmp/g.tar\necho n > i/d/new; d /tmp/g.tar\n/usr/bin/rm i/d/new i/d/b; d /tmp/g.tar\n/usr/bin/mkdir i/d/b; d /tmp/g.tar\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r124-missing-archive-name-with-C",
+      "kind": "parity",
+      "purpose": "r124-a2: with -C, an archive that does not exist is named in \"Cannot open\" as -f gave it, relative or absolute, on -t, -x and -d (status 2).",
+      "requires": [
+        "tar",
+        "mkdir",
+        "sed"
+      ],
+      "script": "/usr/bin/mkdir o\nfor m in -t -x -d; do\n  for f in missing.a ./missing.a /tmp/missing.a; do\n    st=0; tar -C o $m -f $f 2> /tmp/e || st=$?\n    /usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"$m rc=$st\"\n  done\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
