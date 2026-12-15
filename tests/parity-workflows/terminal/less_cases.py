@@ -239,7 +239,20 @@ READ_E = {
 }
 
 
+SHORT_INLINE = {
+    "id": "short-inline",
+    "purpose": "-X keeps short output directly below the preceding command",
+    "script": "echo before; less -X note",
+    "files": {"note": "one\ntwo\nthree\n"},
+    "steps": [
+        rows(None, r0="^before$", r1="^one$", r2="^two$", r3="^three$",
+             r4=r"^note \(END\)$", r5="^$"),
+        send("q"),
+    ],
+}
+
+
 def cases(less):
     """The cases for LESS, "builtin" or "external"."""
     return [NAVIGATION, FORWARD, REVERSE, CURSOR_EDIT, ONE_SCREEN, COMBINED, DASH_N[less],
-            RESIZE, MODES, WINCH, READ_E]
+            RESIZE, MODES, WINCH, READ_E, SHORT_INLINE]

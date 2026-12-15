@@ -4422,7 +4422,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         o->no_squish = 1;
         /* Without -c the first page scrolls up from the bottom, so with -X
            what was on the terminal stays in its scrollback (a4-091). */
-        if (squish || (first_paint && !o->clear_screen && o->no_init))
+        /* -X leaves the cursor on the caller's screen. A short first
+           page and its prompt start right there, wherever that is. */
+        int inline_page = squish && o->no_init && first_paint;
+        if (inline_page)
+            bl_write (STDOUT_FILENO, "\r");
+        else if (squish || (first_paint && !o->clear_screen && o->no_init))
         {
             char bottom[32];
             if (rows + 1 < brow) brow = rows + 1;
@@ -4514,7 +4519,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             prompt_row = rows + 1;
         char position[32];
         snprintf (position, sizeof position, "\033[%d;1H\033[K", prompt_row);
-        bl_write (tty, position);
+        bl_write (tty, inline_page ? "\r\033[K" : position);
         /* The prompt in standout, or with --use-color in the prompt's
            colour, and a message in the error colour, as less 668. */
         bl_write (tty, !bl_use_color ? "\033[7m"
