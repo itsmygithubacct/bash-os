@@ -235,7 +235,8 @@ def translit_header():
     rows = [(c, intern(utf8.get(c)), intern(clocale.get(c))) for c in sorted(set(utf8) | set(clocale))]
     if max(pool) > 0xFFFF or len(pool) > 0xFFFF:
         sys.exit('translit: the pool does not fit 16 bits')
-    head = """/* iconv-translit.h - //TRANSLIT replacements for the iconv loadable, as
+    head = """/* SPDX-License-Identifier: MIT */
+/* iconv-translit.h - //TRANSLIT replacements for the iconv loadable, as
  * glibc's iconv(1) makes them. Generated from the host glibc (Debian 13,
  * glibc 2.41) by running every code point from U+0080 up through
  * iconv -t CHARSET//TRANSLIT in the C.UTF-8 and C locales, for ISO-8859-1,

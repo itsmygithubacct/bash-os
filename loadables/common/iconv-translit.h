@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* iconv-translit.h - //TRANSLIT replacements for the iconv loadable, as
  * glibc's iconv(1) makes them. Generated from the host glibc (Debian 13,
  * glibc 2.41) by running every code point from U+0080 up through
