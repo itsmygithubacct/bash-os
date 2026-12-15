@@ -2782,3 +2782,152 @@
        exit_value = EX_NOTFOUND;
        opt = ENOENT;
      }
+--- builtins/return.def
++++ builtins/return.def
+@@ -68,6 +68,13 @@
+ 
+   if (return_catch_flag)
+     sh_longjmp (return_catch, 1);
++  /* bash-os: in dash, `return' outside a function or sourced script ends
++     the script as `exit' does. An invalid number was reported above. */
++  else if (bashos_dash_mode && interactive_shell == 0 && return_catch_value <= EX_SHERRBASE)
++    {
++      last_command_exit_value = return_catch_value;
++      jump_to_top_level (EXITBLTIN);
++    }
+   else
+     {
+       builtin_error (_("can only `return' from a function or sourced script"));
+--- builtins/set.def
++++ builtins/set.def
+@@ -908,6 +908,18 @@
+     } \
+ } while (0)
+ 
++/* bash-os: return 1 if dash's unset takes NAME as a variable: an identifier,
++   with anything from an `=' on ignored. */
++static int
++bashos_dash_unset_name (const char *name)
++{
++  if (legal_variable_starter ((unsigned char)*name) == 0)
++    return (0);
++  while (legal_variable_char ((unsigned char)*name))
++    name++;
++  return (*name == '\0' || *name == '=');
++}
++
+ int
+ unset_builtin (WORD_LIST *list)
+ {
+@@ -973,6 +985,15 @@
+       unset_function = global_unset_func;
+       unset_variable = global_unset_var;
+ 
++      /* bash-os: without -f, dash never takes a bad variable name as a
++	 function name; it is a fatal special builtin error. */
++      if (bashos_dash_mode && global_unset_func == 0 && bashos_dash_unset_name (name) == 0)
++	{
++	  sh_invalidid (name);
++	  bashos_dash_fatal ();
++	  return (EX_BADUSAGE);
++	}
++
+ #if defined (ARRAY_VARS)
+       vflags = builtin_arrayref_flags (list->word, base_vflags);
+       unset_array = 0;
+--- error.c
++++ error.c
+@@ -239,13 +239,31 @@
+   return (name);
+ }
+ 
++/* If `set -e' is in effect, exit the shell with STATUS after an error has
++   been reported. */
++static void
++errexit_after_error (int status)
++{
++  if (exit_immediately_on_error)
++    {
++      last_command_exit_value = status ? status : EXECUTION_FAILURE;
++      exit_shell (last_command_exit_value);
++    }
++}
++
+ /* Report an error having to do with FILENAME.  This does not use
+    sys_error so the filename is not interpreted as a printf-style
+-   format string. */
++   format string.  The caller has set the exit status (126 or 127 for a
++   command that cannot be run), so it is kept in every mode. */
+ void
+ file_error (const char *filename)
+ {
+-  report_error ("%s: %s", filename, strerror (errno));
++  int e;
++
++  e = errno;
++  error_prolog (1);
++  fprintf (stderr, "%s: %s\n", filename, strerror (e));
++  errexit_after_error (last_command_exit_value);
+ }
+ 
+ void
+@@ -283,8 +301,7 @@
+ }
+ 
+ /* Print an error message and, if `set -e' has been executed, exit the
+-   shell.  Used in this file by file_error and programming_error.  Used
+-   outside this file mostly to report substitution and expansion errors,
++   shell.  Used outside this file mostly to report substitution and expansion errors,
+    and for bad invocation options. */
+ void
+ report_error (const char *format, ...)
+@@ -299,12 +316,9 @@
+   fprintf (stderr, "\n");
+ 
+   va_end (args);
+-  if (exit_immediately_on_error)
+-    {
+-      if (last_command_exit_value == 0)
+-	last_command_exit_value = EXECUTION_FAILURE;
+-      exit_shell (last_command_exit_value);
+-    }
++  /* bash-os: a fatal expansion or assignment error ends a noninteractive
++     dash with status 2, with or without -e. */
++  errexit_after_error ((bashos_dash_mode && interactive_shell == 0) ? EX_BADUSAGE : last_command_exit_value);
+ }
+ 
+ void
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -4190,6 +4190,8 @@
+ {
+   SHELL_VAR *var;
+ 
++  if (bashos_dash_mode)
++    return;
+   if (arg == 0)
+     arg = "";
+   var = bind_variable ("_", arg, 0);
+@@ -6705,6 +6707,10 @@
+     {
+       /* make sure this is set correctly for file_error/report_error */
+       last_command_exit_value = (i == ENOENT) ?  EX_NOTFOUND : EX_NOEXEC; /* XXX Posix.2 says that exit status is 126 */
++      /* bash-os: for dash, a path through a non-directory or a symlink loop
++	 is a command that was not found. */
++      if (bashos_dash_mode && (i == ENOTDIR || i == ELOOP))
++	last_command_exit_value = EX_NOTFOUND;
+       if (file_isdir (command))
+ #if defined (EISDIR)
+ 	internal_error ("%s: %s", command, strerror (EISDIR));
+--- variables.c
++++ variables.c
+@@ -5344,7 +5344,8 @@
+ void
+ put_command_name_into_env (char *command_name)
+ {
+-  update_export_env_inplace ("_=", 2, command_name);
++  if (!bashos_dash_mode)
++    update_export_env_inplace ("_=", 2, command_name);
+ }
+ 
+ /* **************************************************************** */
