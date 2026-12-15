@@ -684,6 +684,17 @@ pr_emit_row (bl_output *out, const pr_cell *cols, int ncol, const pr_opts *o,
     pr_row_end (&r);
 }
 
+/* GNU's warning, with exit status 0, when the input ends while pages before
+   +FIRST are being skipped. PAGES is the page on which the end was found: a
+   full page ending in a newline leaves that to the following page. */
+static void
+pr_warn_past_end (bl_output *out, const pr_opts *o, long pages)
+{
+    bl_output_flush (out);
+    builtin_error ("starting page number %d exceeds page count %ld",
+                   o->first_page, pages);
+}
+
 /* Single-file, single-column mode: paginate the input one line per row. */
 static int
 pr_single (bl_output *out, pr_input *in, const pr_opts *o)
@@ -692,6 +703,7 @@ pr_single (bl_output *out, pr_input *in, const pr_opts *o)
     size_t cap = 0;
     ssize_t n;
     int line_in_page = 0;
+    int unterminated = 0;       /* the last record itself ran into EOF */
     int page_no = 1;
     long lineno = o->first_number;
 
@@ -723,6 +735,7 @@ pr_single (bl_output *out, pr_input *in, const pr_opts *o)
         cell.text = line;
         cell.len = pr_chomp (line, (size_t) n);
         cell.backspace = in->record_bs;
+        unterminated = in->at_eof;
         if (page_no >= o->first_page && page_no <= o->last_page) {
             pr_emit_row (out, &cell, 1, o, o->number ? lineno : 0, NULL, 1);
         }
@@ -753,6 +766,9 @@ pr_single (bl_output *out, pr_input *in, const pr_opts *o)
     if (line_in_page > 0 && line_in_page < o->body_lines
         && page_no >= o->first_page && page_no <= o->last_page)
         pr_footer (out, o, line_in_page);
+    long pages = (long) page_no + (line_in_page >= o->body_lines && !unterminated);
+    if (pages < o->first_page && !in->failed && !out->error)
+        pr_warn_past_end (out, o, pages);
     free (line);
     return in->failed ? -1 : 0;
 }
@@ -825,6 +841,7 @@ pr_columns (bl_output *out, pr_input *in, const pr_opts *o)
         if (!selected) {
             ended = pr_skip_column_page (in, o, full, rows_per_page,
                                          &raw, &rawcap, &number_base);
+            if (ended && !in->failed) pr_warn_past_end (out, o, page_no);
             page_no++;
             continue;
         }
@@ -990,6 +1007,17 @@ pr_merge (bl_output *out, pr_input *ins, int n, const pr_opts *o)
         }
         if (rows == rows_per_page)
             for (int i = 0; i < n; i++) if (!state[i]) full[i] = 1;
+        if (!selected) {
+            int open = 0, bad = 0;
+            for (int i = 0; i < n; i++) {
+                open |= state[i] != 2;
+                bad |= ins[i].failed;
+            }
+            if (!open) {
+                if (!bad) pr_warn_past_end (out, o, page_no);
+                break;
+            }
+        }
         if (page_no == o->last_page) break;
         page_no++;
     }
