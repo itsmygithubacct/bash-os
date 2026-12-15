@@ -949,6 +949,17 @@
       "script": "echo one > one; tar -cf /tmp/t.tar one\n/usr/bin/head -c 1536 /tmp/t.tar > /tmp/z.tar\ntar -tf /tmp/z.tar --occurrence=1 one\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r129-hardlink-locale",
+      "kind": "parity",
+      "purpose": "Quote the missing target in a hard-link error according to the locale.",
+      "requires": [
+        "tar"
+      ],
+      "script": "/usr/bin/mkdir out\necho a >'target name'\n/usr/bin/ln 'target name' other\ntar -cf /tmp/h.tar 'target name' other\nfor locale in C C.UTF-8; do\n  export LC_ALL=$locale\n  tar -xf /tmp/h.tar -C out other || echo \"$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -2593,7 +2593,9 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                     err = errno;
                 }
                 /* GNU tar: "NAME: Cannot hard link to 'TARGET': REASON" (a5-076). */
-                builtin_error("%s: Cannot hard link to '%s': %s", name, ln, strerror(err));
+                char *quoted = tar_quote(ln, BASHOS_QUOTE_LOCALE);
+                builtin_error("%s: Cannot hard link to %s: %s", name, quoted ? quoted : ln, strerror(err));
+                free(quoted);
                 rc = EXECUTION_FAILURE; break;
             }
             unlink(name);
