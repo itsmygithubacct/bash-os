@@ -82,7 +82,12 @@ SGR = re.compile(rb"\033\[[0-9;]*m")
 def last_screen(raw):
     """(screen lines, prompt) of the last page painted before q."""
     start = raw.rfind(b"\033[H\033[J")
-    page, _, rest = raw[start + 6:].partition(b"\033[%d;1H\033[K" % ROWS)
+    offset = start + 6
+    if start < 0:
+        # A short initial page scrolls up from the bottom without clearing.
+        scroll = b"\033[%d;1H\r\n" % ROWS
+        offset = raw.index(scroll) + len(scroll)
+    page, _, rest = raw[offset:].partition(b"\033[%d;1H\033[K" % ROWS)
     lines = [SGR.sub(b"", line).rstrip(b"\r").decode() for line in page.split(b"\n")]
     prompt = rest.split(b"\033[m", 1)[0]
     prompt = SGR.sub(b"", prompt).decode()

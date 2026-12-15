@@ -421,7 +421,9 @@ class LessEndlessCommands(unittest.TestCase):
         # A line much longer than one read, then another line (as less 668).
         screens, _ = run_steps("{ printf '%0200000d' 0; echo END; echo second; } | less -S -M",
                                ["\x1b}"], self.root)
-        self.assertEqual(screens[0], ["0" * 39 + ">", "second"] + ["~"] * 5 + ["lines 1-2/2 (END)"])
+        # less 668 bottom-aligns the short initial page. Only a repaint
+        # pads the remaining rows with tildes.
+        self.assertEqual(screens[0], [""] * 5 + ["0" * 39 + ">", "second", "lines 1-2/2 (END)"])
         self.assertEqual(screens[1], ["0" * 37 + "END", ""] + ["~"] * 5 + ["lines 1-2/2 (END)"])
 
 

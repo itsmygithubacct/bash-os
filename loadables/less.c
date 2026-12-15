@@ -821,6 +821,8 @@ typedef struct {
     char *logfile;         /* -o/-O: copy piped input here */
     int log_over;          /* -O: replace an existing log file */
     int clear_screen;      /* -c/-C: repaint from the top, also the first page */
+    int no_squish;         /* a page was drawn, or +CMD, -p or -t was given:
+                              a short page is filled with "~" */
     int header;            /* --header=N: lines kept at the top of the screen */
     int no_number_headers; /* --no-number-headers: -N skips the header lines */
     int header_cols;       /* --header=L,C: columns kept when -S scrolls sideways */
@@ -4404,14 +4406,25 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* --header=L,C,N: the header is lines N..N+L-1, and the page
            below it starts after them (r93-a2-001). */
         if (hdr && !lead && top < hstart + hdr) top = hstart + hdr;
+        int scol = o->status_col ? o->status_col_width : 0;
+        int body_cols = cols > scol + 1 ? cols - scol : cols;
+        int brow = 24;
+        if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0)
+            brow = (int) ws.ws_row;
+        /* The first page less draws, when the whole input fits on it, is
+           only the text, just above the prompt, without "~" rows; the next
+           repaint fills the screen, as in less 668 (r118-a4-002). A page
+           shortened with -n LINES does not end at the terminal's last row,
+           so it cannot scroll up from there. */
+        int squish = !o->no_squish && !o->clear_screen && o->header <= 0 && !top && !lead
+                     && bl_pending_fd < 0 && rows + 1 >= brow
+                     && bl_page_lines (ls, 0, rows, o, body_cols) >= ls->n;
+        o->no_squish = 1;
         /* Without -c the first page scrolls up from the bottom, so with -X
            what was on the terminal stays in its scrollback (a4-091). */
-        if (first_paint && !o->clear_screen && o->no_init)
+        if (squish || (first_paint && !o->clear_screen && o->no_init))
         {
             char bottom[32];
-            int brow = 24;
-            if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0)
-                brow = (int) ws.ws_row;
             if (rows + 1 < brow) brow = rows + 1;
             snprintf (bottom, sizeof bottom, "\033[%d;1H\n", brow);
             bl_write (STDOUT_FILENO, bottom);
@@ -4419,8 +4432,6 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         else
             bl_write (STDOUT_FILENO, "\033[H\033[J");
         first_paint = 0;
-        int scol = o->status_col ? o->status_col_width : 0;
-        int body_cols = cols > scol + 1 ? cols - scol : cols;
         int used = 0;
         if (seek_match && found < ls->n && last_pat[0] && bl_chopping (o))
             bl_shift = bl_match_shift (ls->v[found], ls->len[found], last_pat, o, body_cols, cols);
@@ -4482,7 +4493,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            full-screen page, even when fewer lines remain, and directly under
            a shorter page set with -n. Flush the stdio content before writing
            control sequences through write(2). */
-        if (!o->no_tilde)
+        if (!o->no_tilde && !squish)
             for (int r = used; r < rows; ++r) puts ("~");
         fflush (stdout);
         int at_end = top + shown >= ls->n;
@@ -6219,6 +6230,7 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
     case 'p':
         free (o->pattern);
         o->pattern = strdup (value);
+        o->no_squish = 1;
         break;
     case 'r': o->rawctl = 'r'; break;
     case 'X': o->no_init = 1; break;
@@ -6263,6 +6275,7 @@ bl_less_apply (bl_less_opts *o, char letter, const char *value)
     case 't':
         free (o->tag);
         o->tag = strdup (value);
+        o->no_squish = 1;
         break;
     case 'T':
         free (o->tagfile);
@@ -6378,6 +6391,7 @@ bl_less_parse (bl_less_opts *o, char **words, int n, int in_env, char **files, i
             /* +CMD: +G the end, +N or +Ng line N, +/PAT the first match,
                in the first file; ++CMD in every file (r93-a2-019). */
             const char *cmd = w + 1 + (w[1] == '+');
+            o->no_squish = 1;
             if (w[1] == '+') snprintf (o->every_cmd, sizeof o->every_cmd, "+%s", cmd);
             if (!strcmp (cmd, "F")) o->follow = o->start_end = 1;
             else if (!strcmp (cmd, "G") || !strcmp (cmd, ">")) o->start_end = 1;
