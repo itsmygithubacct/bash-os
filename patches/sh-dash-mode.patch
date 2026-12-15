@@ -2931,3 +2931,38 @@
  }
  
  /* **************************************************************** */
+--- builtins/read.def
++++ builtins/read.def
+@@ -762,6 +762,10 @@
+ 
+       reading = 0;
+ 
++      /* dash treats a read from a directory as EOF, clearing the targets. */
++      if (bashos_dash_mode && retval < 0 && errno == EISDIR)
++        retval = 0;
++
+       if (retval <= 0)
+ 	{
+ 	  int x;
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -863,8 +863,8 @@
+ 	}
+ #endif
+ 
+-      /* Handle redirection error as command failure if errexit set. */
+-      last_command_exit_value = EXECUTION_FAILURE;
++      /* dash reports status 2 for a failed compound command redirection. */
++      last_command_exit_value = bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE;
+       if (ignore_return == 0 && invert == 0 && pipe_in == NO_PIPE && pipe_out == NO_PIPE)
+ 	{
+ 	  if (was_error_trap)
+@@ -1760,7 +1760,7 @@
+   if (command->redirects)
+     {
+       if (do_redirections (command->redirects, RX_ACTIVE) != 0)
+-	exit (invert ? EXECUTION_SUCCESS : EXECUTION_FAILURE);
++	exit (invert ? EXECUTION_SUCCESS : (bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE));
+ 
+       dispose_redirects (command->redirects);
+       command->redirects = (REDIRECT *)NULL;
