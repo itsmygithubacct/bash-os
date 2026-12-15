@@ -69,6 +69,7 @@
 #include <wctype.h>
 
 #include "loadables.h"
+#include "zone-display.h"
 #include "shim-prog-name.h"
 #include "gnu-quotearg.h"
 
@@ -1220,6 +1221,13 @@ bl_strftime_ns (char *out, size_t outsz, const char *fmt,
             char ns[16];
             snprintf (ns, sizeof ns, "%09ld", nsec);
             bl_buf_str (&f, ns);
+            p++;
+        }
+        else if (p[0] == '%' && p[1] == 'Z')
+        {
+            char buf[256];
+            const char *label = bd_zone_display (tm, 0, buf, sizeof buf);
+            bl_buf_str (&f, label ? label : "%Z");
             p++;
         }
         else if (p[0] == '%' && p[1] != '\0')

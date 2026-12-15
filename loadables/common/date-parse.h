@@ -562,10 +562,10 @@ bd_parse_with_relative_at (const char *s, const struct timespec *now,
         const char *last = strrchr (copy, ' ');
         last = last ? last + 1 : copy;
         int ends_in_time = *last >= '0' && *last <= '9' && strchr (last, ':') && strspn (last, "0123456789:.,-Tt") == strlen (last);
-        if (ends_in_time && (*rest == '+' || *rest == '-') &&
-            rest[1] >= '0' && rest[1] <= '9') {
-            /* Numeric zone: H, HH, HHMM or HH:MM after the sign. */
-            const char *z = rest + 1;
+        if (ends_in_time && (*rest == '+' || *rest == '-')) {
+            /* GNU allows whitespace between the sign and numeric zone. */
+            const char *z = bd_skip_space (rest + 1);
+            if (*z < '0' || *z > '9') continue;
             int digits = 0, value = 0, minutes = 0;
             while (z[digits] >= '0' && z[digits] <= '9' && digits < 5)
                 value = value * 10 + (z[digits++] - '0');
@@ -902,12 +902,12 @@ bd_parse_items (const char *s, const struct timespec *now,
             return -1;
         }
 
-        if ((*p == '+' || *p == '-') && p[1] >= '0' && p[1] <= '9') {
+        if (*p == '+' || *p == '-') {
             /* A numeric zone right after a time: H, HH, HHMM or HH:MM. */
             int sign = *p == '-' ? -1 : 1;
             if (!after_time || zones++)
                 return -1;
-            p++;
+            p = bd_skip_space (p + 1);
             if (bd_read_num (&p, &v, &d) < 0) return -1;
             long hh = (long) v, mm = 0;
             if (*p == ':' && d <= 2) {

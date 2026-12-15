@@ -735,6 +735,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "mkdir pb\nprintf '#!/bin/sh\\necho \"override-${0##*/} $*\"\\n' > pb/cat\nchmod +x pb/cat\nprintf 'l1\\n' > f\nPATH=$PWD/pb:$PATH\nfind f -exec cat {} \\;\nfind f -exec cat {} +\nfind f -execdir cat {} \\;\nfind f -exec wc -l {} \\;\n"
+    },
+    {
+      "id": "r115-unknown-zone",
+      "kind": "parity",
+      "purpose": "Use consistent unknown timezone labels for file times.",
+      "script": "export LC_ALL=C TZ=Nowhere/Fake\ntouch -d @3600 f\nfind f -printf '%TZ %AZ %CZ\\\\n'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "find"
+      ]
     }
   ]
 }

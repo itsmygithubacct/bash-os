@@ -57,6 +57,7 @@
 #include <fcntl.h>
 
 #include "loadables.h"
+#include "zone-display.h"
 #include "date-parse.h"
 #include "gnu-quote.h"
 
@@ -1490,6 +1491,8 @@ bf_time_string (char kind, const struct timespec *ts, char *buf, size_t sz)
         snprintf (buf, sz, "%2d", h);
         return;
     }
+    if (kind == 'Z' && bd_zone_display (&tm, 0, buf, sz))
+        return;
     char one[3] = { '%', kind, '\0' };
     if (strftime (buf, sz, one, &tm) == 0) buf[0] = '\0';
 }
