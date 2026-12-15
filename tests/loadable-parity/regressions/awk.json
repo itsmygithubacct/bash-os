@@ -838,10 +838,19 @@
     {
       "id": "r119-a3-001-substr-below-one",
       "kind": "contract",
-      "purpose": "Under the awk name, positions before 1 use up the substr length as POSIX specifies; an omitted length still reaches the end of the string.",
+      "purpose": "Match Debian mawk for starts below one, including the extended slice for negative positions. GNU mode clamps the start without changing the length.",
       "script": "awk 'BEGIN {s=\"hello\"; print \"[\" substr(s,-1,3) \"][\" substr(s,-1,2) \"][\" substr(s,-2,1) \"][\" substr(s,0,3) \"][\" substr(s,-2,20) \"]\"; print substr(s,0), substr(s,-1), substr(s,2,3)}'\n",
       "expected_status": 0,
-      "stdout": "[h][][][he][hello]\nhello hello ell\n",
+      "stdout": "[hell][hel][hel][hel][hello]\nhello hello ell\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r120-gnu-substr-below-one",
+      "kind": "contract",
+      "purpose": "GNU mode keeps the length when clamping a start below one.",
+      "script": "BASHOS_AWK_DIALECT=gawk awk 'BEGIN {s=\"hello\"; print \"[\" substr(s,-1,3) \"][\" substr(s,-1,2) \"][\" substr(s,-2,1) \"][\" substr(s,0,3) \"][\" substr(s,-2,20) \"]\"; print substr(s,0), substr(s,-1), substr(s,2,3)}'\n",
+      "expected_status": 0,
+      "stdout": "[hel][he][h][hel][hello]\nhello hello ell\n",
       "stderr": "empty"
     }
   ]
