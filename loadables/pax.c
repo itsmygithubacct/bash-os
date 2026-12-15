@@ -1944,6 +1944,22 @@ static int occurrence_hit(const struct bashos_pax_read_options *options, unsigne
     return !options->occurrence || seen[i] == options->occurrence;
 }
 
+/* After the first zero block of an archive that began at ORIGIN: GNU tar
+   warns, without failing, when a second one does not follow. The number is
+   that of the block after the first. With --occurrence GNU stops reading,
+   before the marker, once every operand has been found. */
+static void tar_check_end_marker(FILE *f, off_t origin, const struct bashos_pax_read_options *options,
+                                 const unsigned long *seen){
+    unsigned char next[512];
+    int reading = !options->occurrence || !options->count;
+    for(size_t i = 0; i < options->count && !reading; i++) reading = seen[i] < options->occurrence;
+    off_t pos = ftello(f);
+    if(!reading || origin < 0 || pos < 0) return;
+    if(fread(next, 1, sizeof next, f) == sizeof next && zero_block(next)) return;
+    fflush(stdout);
+    builtin_error("A lone zero block at %lld", (long long)((pos - origin) / 512));
+}
+
 int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     int ugswidth = 19;
     int extract = options->extract, verbose = options->verbose;
@@ -1964,6 +1980,7 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
     tar_extract_clock(extract && options->tar_mode && !options->fresh_mtime);
     tar_list_numeric = options->tar_mode && options->numeric_owner;
     pax_read_saw_ext = 0;
+    off_t origin = ftello(f);   /* stdin may not be at its start */
     while(1){
         free(archived_heap); archived_heap = NULL;
         if(pax_unexpected_eof) break;          /* tar: nothing after a truncation */
@@ -1991,6 +2008,8 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
             if(options->end_offset) *options->end_offset = ftello(f) - 512;
             zero_seen = 1;
             if(options->ignore_zeros) continue;
+            if(options->tar_mode && !options->quiet_lone_zero && !options->end_offset)
+                tar_check_end_marker(f, origin, options, seen);
             break;
         }
         int v7 = memcmp(h+257,"ustar",5) && hdr_v7(h);
@@ -2512,7 +2531,9 @@ int bashos_pax_read(FILE *f, const struct bashos_pax_read_options *options){
                 builtin_error("%s: unsafe or empty symlink target '%s'", name, ln); rc = EXECUTION_FAILURE; break;
             }
             mkpath_parents(name, 0755);
-            unlink(name);
+            /* GNU tar replaces an empty directory in the way, too; one that
+               is not empty stays, and making the link reports EEXIST. */
+            if(unlink(name) < 0 && options->tar_mode && (errno == EISDIR || errno == EPERM)) rmdir(name);
             if(!options->absolute_names && (ln[0]=='/' || unsafe_path(ln))){
                 /* Made last, after a placeholder (a5-075). */
                 if(pax_delay_link(&dlinks, name, ln, mtime, mtime_ns) < 0){

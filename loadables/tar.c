@@ -604,10 +604,10 @@ static int tar_set_format(struct bashos_pax_write_context *writer, const char *n
 /* -b N (blocks of 512 bytes) or --record-size=BYTES (BYTES_FORM): the
    archive's record size, as GNU tar checks it. */
 /* --warning=KEYWORD: GNU tar's keywords, each also as no-KEYWORD. Only
-   failed-read and cachedir (and all/none) change what this tar says:
-   whether --ignore-failed-read's warnings and --exclude-tag-all's
-   notices are printed. */
-static int tar_set_warning(struct bashos_pax_write_context *w, const char *value)
+   failed-read, cachedir and alone-zero-block (and all/none) change what
+   this tar says: whether --ignore-failed-read's warnings, --exclude-tag-all's
+   notices and the one for a lone zero block (QUIET_ZERO) are printed. */
+static int tar_set_warning(struct bashos_pax_write_context *w, int *quiet_zero, const char *value)
 {
     static const char *const words[] = { "all", "alone-zero-block", "bad-dumpdir", "cachedir",
         "contiguous-cast", "file-changed", "file-ignored", "file-removed", "file-shrank",
@@ -615,8 +615,10 @@ static int tar_set_warning(struct bashos_pax_write_context *w, const char *value
         "rename-directory", "symlink-cast", "timestamp", "unknown-cast", "unknown-keyword", "xdev",
         "decompress-program", "existing-file", "xattr-write", "record-size", "failed-read",
         "missing-zero-blocks", "verbose", NULL };
-    if (!strcmp(value, "none") || !strcmp(value, "no-all")) { w->quiet_failed_read = w->quiet_cachedir = 1; return 0; }
-    if (!strcmp(value, "all")) { w->quiet_failed_read = w->quiet_cachedir = 0; return 0; }
+    if (!strcmp(value, "none") || !strcmp(value, "no-all")) { w->quiet_failed_read = w->quiet_cachedir = *quiet_zero = 1; return 0; }
+    if (!strcmp(value, "all")) { w->quiet_failed_read = w->quiet_cachedir = *quiet_zero = 0; return 0; }
+    if (!strcmp(value, "no-alone-zero-block")) { *quiet_zero = 1; return 0; }
+    if (!strcmp(value, "alone-zero-block")) { *quiet_zero = 0; return 0; }
     if (!strcmp(value, "no-failed-read")) { w->quiet_failed_read = 1; return 0; }
     if (!strcmp(value, "failed-read")) { w->quiet_failed_read = 0; return 0; }
     if (!strcmp(value, "no-cachedir")) { w->quiet_cachedir = 1; return 0; }
@@ -660,6 +662,28 @@ static ssize_t tar_count_write(void *cookie, const char *buf, size_t n)
     /* Some C libraries count bytes whose write failed: check ferror too. */
     if (w != n || ferror(c->out)) { c->err = errno ? errno : EIO; return -1; }
     return (ssize_t) n;
+}
+
+/* An archive read from a pipe, with the position that ftello needs. */
+#ifdef __GLIBC__
+typedef off64_t tar_cookie_off;
+#else
+typedef off_t tar_cookie_off;
+#endif
+struct tar_source { int fd; tar_cookie_off pos; };
+static ssize_t tar_source_read(void *cookie, char *buf, size_t n)
+{
+    struct tar_source *s = cookie;
+    ssize_t got = read(s->fd, buf, n);
+    if (got > 0) s->pos += got;
+    return got;
+}
+static int tar_source_seek(void *cookie, tar_cookie_off *off, int whence)
+{
+    struct tar_source *s = cookie;
+    if (whence != SEEK_CUR || *off) { errno = ESPIPE; return -1; }
+    *off = s->pos;
+    return 0;
 }
 
 /* Scan with the same reader as -t, then copy complete member records. */
@@ -754,7 +778,7 @@ int tar_builtin(WORD_LIST *list)
     }
     size_t exclude_count = 0; int backups = 0;
     int absolute_names = 0;
-    int occurrence_set = 0;
+    int occurrence_set = 0, quiet_zero = 0;
     struct bashos_pax_xform *xforms = NULL;
     size_t used = 0, member_count = 0;
     int mode = 0, zip = 0, verbose = 0, end_options = 0, first = 1, no_recurse = 0;
@@ -905,7 +929,7 @@ int tar_builtin(WORD_LIST *list)
         else if (!end_options && (!strcmp(w, "--warning") || !strncmp(w, "--warning=", 10))) {
             if (w[9] == '=') value = w + 10;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
-            if (tar_set_warning(&writer, value) < 0) { rc = 2; goto done; }
+            if (tar_set_warning(&writer, &quiet_zero, value) < 0) { rc = 2; goto done; }
             continue;
         }
         else if (!end_options && !strcmp(w, "--keep-directory-symlink")) { read_options.keep_directory_symlink = 1; continue; }
@@ -1250,6 +1274,13 @@ int tar_builtin(WORD_LIST *list)
         if (!wrapped) { builtin_error("archive: %s", strerror(errno)); rc = 2; goto done; }
         payload = counter = wrapped; counted = 1;
     }
+    struct tar_source source = { fileno(stream), 0 };
+    if (mode != 'c' && !zip && lseek(source.fd, 0, SEEK_CUR) < 0) {
+        cookie_io_functions_t io = { .read = tar_source_read, .seek = tar_source_seek };
+        FILE *wrapped = fopencookie(&source, "rb", io);
+        if (!wrapped) { builtin_error("archive: %s", strerror(errno)); rc = 2; goto done; }
+        payload = counter = wrapped;
+    }
     if (mode == 'c') {
         writer.no_recurse = no_recurse;
         struct stat self;
@@ -1334,6 +1365,7 @@ int tar_builtin(WORD_LIST *list)
         read_options.extract = mode == 'x'; read_options.verbose = verbose;
         read_options.members = members; read_options.count = member_count;
         read_options.member_unanchored = member_unanchored;
+        read_options.quiet_lone_zero = quiet_zero;
         int member_errors = 0, differences = 0;
         read_options.member_errors = &member_errors;
         /* -d: GNU tar exits 1 when files differ, 2 on trouble. */

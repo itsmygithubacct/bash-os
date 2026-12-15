@@ -95,6 +95,7 @@ struct bashos_pax_read_options {
     unsigned long long read_bytes, archive_size;
     /* tar -i/--ignore-zeros: zero blocks do not end the archive. */
     int ignore_zeros;
+    int quiet_lone_zero;
     /* tar --keep-directory-symlink: a directory member whose name is an
        existing symlink follows it rather than replacing it. */
     int keep_directory_symlink;

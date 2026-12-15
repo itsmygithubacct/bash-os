@@ -909,6 +909,46 @@
       "script": "echo one >one; echo two >two\ntar -cf /tmp/t.tar one two\nfor size in 511 1023 1024 1025 1535 1536; do\n  /usr/bin/head -c \"$size\" /tmp/t.tar >/tmp/cut.tar\n  rc=0; tar -tf /tmp/cut.tar || rc=$?\n  echo \"$size $rc\"\ndone\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r127-symlink-replaces-empty-directory",
+      "kind": "parity",
+      "purpose": "A symbolic link member, plain or with '..' in its target, replaces an empty directory. A directory that is not empty stays, and the link is reported (status 2).",
+      "requires": [
+        "tar",
+        "mkdir",
+        "ln",
+        "sed"
+      ],
+      "script": "/usr/bin/mkdir -p src out/a out/b full/a\n/usr/bin/ln -s target src/a; /usr/bin/ln -s ../up src/b\necho mine > full/a/note\ntar -cf /tmp/l.tar -C src a b\ntar -xf /tmp/l.tar -C out\nst=0; tar -xf /tmp/l.tar -C full 2> /tmp/e || st=$?\n/usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r127-lone-zero-block",
+      "kind": "parity",
+      "purpose": "One zero block at the end of an archive, or followed by something else, is a warning with its block number and status 0 on -t, -d and -x, from a file and from a pipe. There is none for no zero block, for two, with -i or with --warning=no-alone-zero-block.",
+      "requires": [
+        "tar",
+        "head",
+        "cat",
+        "sed"
+      ],
+      "script": "echo one > one; tar -cf /tmp/t.tar one\n/usr/bin/head -c 1536 /tmp/t.tar > /tmp/z.tar\n/usr/bin/head -c 1024 /tmp/t.tar > /tmp/n.tar\n/usr/bin/cat /tmp/z.tar /tmp/t.tar > /tmp/m.tar\nt() { echo \"== $*\"; st=0; tar \"$@\" 2> /tmp/e || st=$?; /usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"; }\nfor f in t n z m; do t -tf /tmp/$f.tar; done\nt -df /tmp/z.tar\nt -xf /tmp/z.tar\n/usr/bin/cat /tmp/z.tar | t -tf -\nt -itf /tmp/z.tar\nt --warning=no-alone-zero-block -tf /tmp/z.tar\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r127-lone-zero-block-occurrence",
+      "kind": "parity",
+      "purpose": "With --occurrence, reading stops once the operand has been found, so a lone zero block after it is not reported.",
+      "requires": [
+        "tar",
+        "head"
+      ],
+      "script": "echo one > one; tar -cf /tmp/t.tar one\n/usr/bin/head -c 1536 /tmp/t.tar > /tmp/z.tar\ntar -tf /tmp/z.tar --occurrence=1 one\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
