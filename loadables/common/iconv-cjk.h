@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* iconv-cjk.h - CJK data for the iconv loadable where the C library's
  * converters (musl) differ from glibc's. Generated from the host glibc
  * converters (Debian 13).
