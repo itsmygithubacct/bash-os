@@ -499,6 +499,17 @@
       "requires": [
         "date"
       ]
+    },
+    {
+      "id": "r116-named-zone-space",
+      "kind": "parity",
+      "purpose": "Allow a space between the sign and offset after an explicit zone name.",
+      "script": "export LC_ALL=C TZ=UTC\nfor z in 'UTC+ 3' 'UTC- 3' 'UTC + 3' 'GMT+ 0130' 'EST+ 1' 'UTC + 3 days'; do\n  date -d \"2024-01-01 00:00 $z\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
     }
   ]
 }

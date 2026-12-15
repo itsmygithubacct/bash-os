@@ -870,9 +870,9 @@ bd_parse_items (const char *s, const struct timespec *now,
                    zone). One or two digits are hours, more are HHMM; a
                    signed number followed by a word is a relative item. */
                 const char *q = bd_skip_space (p);
-                if ((*q == '+' || *q == '-') && q[1] >= '0' && q[1] <= '9') {
+                if (*q == '+' || *q == '-') {
                     int sign = *q == '-' ? -1 : 1;
-                    const char *r = q + 1;
+                    const char *r = bd_skip_space (q + 1);
                     long long hv, mv = -1;
                     int hd, md;
                     if (bd_read_num (&r, &hv, &hd) < 0)
