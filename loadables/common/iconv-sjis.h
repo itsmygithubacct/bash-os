@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* iconv-sjis.h - Shift_JIS double-byte table for the iconv loadable.
  * Generated from the host glibc SHIFT_JIS converter (Debian 13): entry
  * [lead * 188 + trail] gives the code point, 0 for an unmapped pair. Leads
