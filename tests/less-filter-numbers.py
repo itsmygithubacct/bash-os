@@ -145,6 +145,14 @@ class LessFilterNumbers(unittest.TestCase):
             if keys[-1] in ("=", ":f"):
                 self.assertIn("byte 89/89 (END)", page)
 
+    def test_bottom_aligned_hidden_prefix(self):
+        (self.root / "f").write_text("".join(
+            ("hit" if n % 10 == 0 and n <= 60 else "no") + "\n" for n in range(1, 101)))
+        for keys, span in [(["="], "10-100"), (["G"], "1-60"),
+                           (["G", "="], "1-60"), (["G", "g", ":f"], "1-100")]:
+            page = run_less("-X -M f", ["&hit\r"] + keys, self.root, rows=10)
+            self.assertIn(f"lines {span}/100", page)
+
     def test_filtered_jump(self):
         (self.root / "f").write_text("".join(f"line {i}\n" for i in range(1, 101)))
         for jump in ("50%", "50p", "50g"):
@@ -159,6 +167,12 @@ class LessFilterNumbers(unittest.TestCase):
                 (self.root / "bold").write_text("row\n" * 14 + text + "\n" + "row\n" * 25)
                 page = run_less("-X -M bold", ["/" + word, "\r"], self.root, rows=10)
                 self.assertIn("bold lines 15-23/40", page)
+
+    def test_manual_percentage_after_search(self):
+        data = "TEST(1)\n" + "".join(f"o{i}\n" for i in range(1, 100))
+        (self.root / "manual").write_text(data)
+        page = run_less("-X manual", ["/o20", "\r"], self.root, rows=10, manual=True)
+        self.assertRegex(page, r"Manual page test\(1\) line 21/100 \d+%")
 
     def test_manual_percentage_after_end(self):
         data = "TEST(1)\n" + "body\n" * 99

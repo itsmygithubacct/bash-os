@@ -2925,7 +2925,7 @@ bl_view_target (const bl_lines *view, size_t line, size_t top, size_t shown)
    several (less 668's "(file N of M)"), the lines on the screen and the
    bytes read. Written to BUF, which is returned. */
 static const char *
-bl_file_info (char *buf, size_t sz, const bl_lines *file, const bl_lines *ls, size_t top, int rows,
+bl_file_info (char *buf, size_t sz, const bl_lines *file, const bl_lines *ls, size_t top, size_t start, int rows,
               const char *name, const bl_files *files, const bl_less_opts *o, int whole)
 {
     size_t end = ls->n - top > (size_t) rows ? top + rows : ls->n;
@@ -2933,7 +2933,7 @@ bl_file_info (char *buf, size_t sz, const bl_lines *file, const bl_lines *ls, si
     size_t next = at_end ? file->n : BL_FILE_LINE (ls, end);
     if (ls != file) {
         int partial = end - top < (size_t) rows;
-        top = top < ls->n ? BL_FILE_LINE (ls, top) : file->n ? file->n - 1 : 0;
+        top = start;
         end = partial || !end ? file->n : BL_FILE_LINE (ls, end - 1) + 1;
     }
     size_t total = bl_bytes (file, file->n);
@@ -4240,6 +4240,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
     }
 
     size_t top = 0, lead = 0, marks[26];
+    int filtered_start_known = 0;
     for (int m = 0; m < 26; ++m) marks[m] = SIZE_MAX;
     unsigned char mark_bottom[26] = { 0 };   /* set with M: shown at the bottom */
     /* '' goes back to where the last large movement (g, G, %, a mark,
@@ -4507,8 +4508,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            colour, and a message in the error colour, as less 668. */
         bl_write (tty, !bl_use_color ? "\033[7m"
                        : notice && !follow ? bl_col_sgr[BL_COL_E] : bl_col_sgr[BL_COL_P]);
-        /* The manual page length becomes known at EOF. */
-        if (at_end) end_known = 1;
+        /* A successful search also exposes the length of a closed manual. */
+        if (at_end || (manual[0] && found != SIZE_MAX && bl_pending_fd < 0))
+            end_known = 1;
         if (at_end && bl_pending_fd < 0) input_open = 0;
         /* After :n, :p, :x or :d could not open a file less 668 opens
            the shown one again, so its prompt names it again (r98-a2-003),
@@ -4520,6 +4522,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* A filter selects rows for display, but the prompt still
            measures positions and percentages in the original input. */
         size_t prompt_start = top < ls->n ? BL_FILE_LINE (ls, top) : file->n;
+        if (ls == &filtered && filtered_start_known && top == 0 && shown)
+            prompt_start = 0;
         size_t prompt_end = shown ? BL_FILE_LINE (ls, top + shown - 1) + 1 : prompt_start;
         /* A partially filled screen reaches EOF, including hidden lines
            after the last match. A full screen ends on its last match. */
@@ -5062,7 +5066,12 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     int spare = body_room;
                     for (size_t i = 0; i < ls->n && spare > 0; i++)
                         spare -= bl_line_rows (ls, i, o, body_cols);
-                    if (spare > 0) lead = (size_t) spare;
+                    /* Scanning back past the first match reaches byte
+                       zero, including any hidden prefix. */
+                    if (spare > 0) {
+                        lead = (size_t) spare;
+                        filtered_start_known = 1;
+                    }
                 }
             }
         }
@@ -5151,7 +5160,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             notice = info;
         }
         else if (c == '=')
-            notice = bl_file_info (info, sizeof info, file, ls, top,
+            notice = bl_file_info (info, sizeof info, file, ls, top, prompt_start,
                                    lead && (size_t) rows > lead ? rows - (int) lead : rows,
                                    manual[0] ? NULL : name, files, o, input_whole);
         else if (c == 0x0f) {
@@ -5362,6 +5371,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                    the top, or with a new filter the first line from there
                    that it keeps (r98-a2-004). */
                 size_t at = ls->n ? BL_FILE_LINE (ls, top < ls->n ? top : ls->n - 1) : file->n;
+                filtered_start_known = 0;
                 if (!*pattern) ls = file;
                 else if (bl_filter (&filtered, file, pattern, o) == 0) {
                     ls = &filtered;
@@ -5400,7 +5410,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             int next = files->index;
             if (sub == 'q' || sub == 'Q') break;
             if (sub == 'f') {
-                notice = bl_file_info (info, sizeof info, file, ls, top,
+                notice = bl_file_info (info, sizeof info, file, ls, top, prompt_start,
                                    lead && (size_t) rows > lead ? rows - (int) lead : rows,
                                    manual[0] ? NULL : name, files, o, input_whole);
                 continue;
