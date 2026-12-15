@@ -1239,7 +1239,7 @@
      }
 --- expr.c
 +++ expr.c
-@@ -1529,6 +1529,15 @@
+@@ -1529,6 +1529,17 @@
    name = this_command_name;
    for (t = expression; t && whitespace (*t); t++)
      ;
@@ -1247,6 +1247,8 @@
 +    {
 +      if (STREQ (msg, _("value too great for base")))
 +        msg = "expecting EOF";
++      else if (STREQ (msg, _("arithmetic syntax error: operand expected")))
++        msg = "expecting primary";
 +      /* dash preserves whitespace in the original expression. */
 +      internal_error (_("arithmetic expression: %s: \"%s\""),
 +		      STREQ (msg, _("division by 0")) ? "division by zero" : msg, expression ? expression : "");

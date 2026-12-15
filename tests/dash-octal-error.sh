@@ -31,3 +31,7 @@ done
 [[ $(./dash -c 'v=-9223372036854775808; echo $((v))') == -9223372036854775808 ]]
 ./dash -c 'printf "%d %u %x %f\n" "" "" "" ""' >out 2>err
 [[ ! -s err && $(cat out) == '0 0 0 0.000000' ]]
+rc=0
+./dash -c 'echo $(( 5 + $(printf "") ))' >out 2>err || rc=$?
+[[ $rc == 2 && ! -s out ]]
+grep -Fq 'arithmetic expression: expecting primary: " 5 +  "' err
