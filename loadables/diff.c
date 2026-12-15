@@ -68,6 +68,7 @@
 #include <fnmatch.h>
 #include <regex.h>
 #include <locale.h>
+#include <wchar.h>
 
 #include "loadables.h"
 #include "shim-prog-name.h"
@@ -1619,12 +1620,25 @@ bd_emit_hunks (bl_output *out, const bd_files *f, const bd_change *ch, int nch,
 }
 
 /* Side-by-side output (-y), laid out as GNU diff does: two half columns,
-   a marker gutter in the middle, tabs used to reach each column. Character
-   widths follow the C locale: printable ASCII is one column, other bytes
-   take no column. With -t a tab in either column is expanded from the
-   start of that column; without it, real tabs keep the page's tab stops.
-   --left-column writes a common line once, with "(" in the gutter. */
-typedef struct { long half, col2; } bd_sbs;
+   a marker gutter in the middle, tabs used to reach each column. Printable
+   ASCII is one column. In a multibyte locale other characters take their
+   display width and are written whole or not at all; in the C locale, and
+   for invalid sequences, the bytes take no column. With -t a tab in either
+   column is expanded from the start of that column; without it, real tabs
+   keep the page's tab stops. --left-column writes a common line once, with
+   "(" in the gutter. */
+typedef struct { long half, col2; int multibyte; } bd_sbs;
+
+/* musl selects UTF-8 when no locale variable is set; GNU diff is then in
+   the C locale. */
+static int
+bd_multibyte_locale (void)
+{
+#ifndef __GLIBC__
+    if (!*get_locale_var ("LC_CTYPE")) return 0;
+#endif
+    return MB_CUR_MAX > 1;
+}
 
 static long
 bd_tab_to (bl_output *out, long from, long to)
@@ -1640,11 +1654,29 @@ bd_tab_to (bl_output *out, long from, long to)
 }
 
 static long
-bd_half_line (bl_output *out, const bd_line *line, long indent, long bound)
+bd_half_line (bl_output *out, const bd_line *line, long indent, long bound,
+              int multibyte)
 {
     long in = 0, outpos = 0;
     for (size_t i = 0; i < line->len; i++) {
         unsigned char c = line->data[i];
+        if (multibyte && c >= 0x80) {
+            wchar_t wc;
+            mbstate_t state;
+            memset (&state, 0, sizeof state);
+            size_t bytes = mbrtowc (&wc, (const char *) line->data + i,
+                                    line->len - i, &state);
+            if (bytes && bytes < (size_t) -2) {
+                int columns = wcwidth (wc);
+                if (columns > 0) in += columns;
+                if (in <= bound) {
+                    outpos = in;
+                    bl_output_write (out, line->data + i, bytes);
+                }
+                i += bytes - 1;
+                continue;
+            }
+        }
         if (c == '\t') {
             long at = bd_out.expand_tabs ? in : in + indent;
             long spaces = bd_out.tabsize - (at % bd_out.tabsize);
@@ -1681,7 +1713,7 @@ bd_sbs_line (bl_output *out, const bd_sbs *g, const bd_line *left, int left_nl,
     int newline = 0;
     if (left) {
         newline |= left_nl;
-        col = bd_half_line (out, left, 0, g->half);
+        col = bd_half_line (out, left, 0, g->half, g->multibyte);
     }
     if (sep != ' ') {
         col = bd_tab_to (out, col, (g->half + g->col2 - 1) / 2) + 1;
@@ -1693,7 +1725,7 @@ bd_sbs_line (bl_output *out, const bd_sbs *g, const bd_line *left, int left_nl,
         newline |= right_nl;
         if (right->len) {
             col = bd_tab_to (out, col, g->col2);
-            bd_half_line (out, right, col, g->half);
+            bd_half_line (out, right, col, g->half, g->multibyte);
         }
     }
     if (newline) bl_output_byte (out, '\n');
@@ -1712,6 +1744,7 @@ bd_emit_side_by_side (bl_output *out, bd_line *A, int n, bd_line *B, int m,
     g.half = off - 3 < width - off ? off - 3 : width - off;
     if (g.half < 0) g.half = 0;
     g.col2 = g.half ? off : width;
+    g.multibyte = bd_multibyte_locale ();
     int i = 0;
     while (i < n_ops) {
         if (ops[i].op == BDOP_EQ) {

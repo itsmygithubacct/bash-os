@@ -654,6 +654,39 @@
       "script": "printf 'same\\n\\nA\\nX\\n' > a\nprintf 'same\\n\\nB\\n\\n' > b\nfor style in --normal -u -c; do\n  for tab in '' -T; do\n    diff \"$style\" ${tab:+\"$tab\"} --suppress-blank-empty -L a -L b a b || echo \"rc=$?\"\n  done\ndone",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "side-by-side-accented-columns",
+      "kind": "parity",
+      "purpose": "r123-a6: -y places the gutter and the right column after accented text by display width in C.UTF-8 and by GNU's byte rules in C, with tabs, -t, --left-column and --suppress-common-lines.",
+      "requires": [
+        "diff"
+      ],
+      "script": "printf 'same caf\\303\\251\\n  every page (Jos\\303\\251 N\\303\\272\\303\\261ez)\\nna\\303\\257ve\\tx\\n' > a\nprintf 'same caf\\303\\251\\n   and number on every page (Jos\\303\\251 N\\303\\272\\303\\261ez\\nnaive\\tx\\n\\303\\205sa \\303\\226berg\\n' > b\nfor l in C C.UTF-8; do\n  export LC_ALL=$l\n  echo \"[$l]\"\n  diff -y -W 70 a b || echo rc=$?\n  diff -y -W 70 --suppress-common-lines a b || echo rc=$?\n  diff -y -W 70 --left-column a b || echo rc=$?\n  diff -y -t -W 70 a b || echo rc=$?\n  diff -y -W 70 b a || echo rc=$?\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "side-by-side-multibyte-truncation",
+      "kind": "parity",
+      "purpose": "r123-a6: in C.UTF-8 -y cuts each column between characters at every nearby width: accented, double-width and combining characters, and invalid or incomplete sequences.",
+      "requires": [
+        "diff"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf '\\303\\251\\303\\250\\303\\252\\303\\253\\303\\240\\303\\242\\303\\244\\303\\264\\303\\266\\303\\271\\303\\273\\303\\274\\n\\346\\227\\245\\346\\234\\254\\350\\252\\236\\346\\227\\245\\346\\234\\254\\350\\252\\236\\nae\\314\\201e\\314\\201e\\314\\201e\\314\\201e\\314\\201e\\314\\201e\\314\\201e\\314\\201e\\314\\201\\na\\377b\\303c\\342\\202\\n' > a\nprintf 'x\\303\\251\\303\\250\\303\\252\\303\\253\\303\\240\\303\\242\\303\\244\\303\\264\\303\\266\\303\\271\\303\\273\\nx\\346\\227\\245\\346\\234\\254\\350\\252\\236\\346\\227\\245\\346\\234\\254\\ne\\314\\201e\\314\\201e\\314\\201e\\314\\201e\\314\\201e\\314\\201e\\314\\201e\\314\\201e\\314\\201\\nd\\303\\251\\n' > b\nfor w in 17 18 19 20 21 22 23 24; do\n  echo \"[$w]\"\n  diff -y -W $w a b || echo rc=$?\n  diff -y -t -W $w a b || echo rc=$?\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "side-by-side-locale-selection",
+      "kind": "parity",
+      "purpose": "r123-a6: -y widths follow LC_ALL, then LC_CTYPE, then LANG; with none of them set the C locale applies.",
+      "requires": [
+        "diff"
+      ],
+      "script": "printf '\\303\\251\\303\\250\\303\\252\\303\\253\\303\\240\\303\\242\\303\\244\\303\\264\\n' > a\nprintf 'x\\n' > b\nunset LC_ALL LC_CTYPE LANG\ndiff -y -W 40 a b || echo rc=$?\nexport LANG=C.UTF-8\ndiff -y -W 40 a b || echo rc=$?\nexport LC_CTYPE=C\ndiff -y -W 40 a b || echo rc=$?\nexport LC_ALL=C.UTF-8\ndiff -y -W 40 a b || echo rc=$?\nexport LC_ALL=C\ndiff -y -W 40 a b || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
