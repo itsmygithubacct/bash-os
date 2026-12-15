@@ -6975,6 +6975,7 @@ less_builtin (WORD_LIST *list)
             }
             /* The file shown before the next one is :e #'s file. */
             char *viewed = pages.count ? strdup (pages.names[pages.index]) : NULL;
+            bl_shift = 0;  /* Each file starts at the left margin. */
             if (examined++) bl_less_every (&o);
             int again = bl_interactive (&ls, &o, &pages, &stream);
             if (again > 0 && viewed && !strcmp (viewed, "-") && !pages.have_input) {

@@ -335,6 +335,11 @@ class LessSessionCommands(unittest.TestCase):
     def write_wide(self):
         (self.root / "ms.txt").write_text("0" * 80 + "needle\n" + "needle short\n")
 
+    def test_next_file_resets_horizontal_scroll(self):
+        self.write_wide()
+        text = run_less("less -S ms.txt s1.txt", ["\x1b[C", ":n"], self.root)
+        self.assertIn("alpha", text)
+
     def test_match_shift_default(self):
         self.write_wide()
         text = run_less("less -S ms.txt", ["/needle\r"], self.root)
