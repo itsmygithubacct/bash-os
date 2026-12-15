@@ -136,6 +136,15 @@ class LessFilterNumbers(unittest.TestCase):
             text = run_less("-X -M f", ["&absent\r"], self.root, rows=10)
             self.assertIn(f"lines {n}-{n}/{n}", text)
 
+    def test_short_filter_bottom_alignment(self):
+        (self.root / "f").write_text("m1\nx\nm2\n" + "".join(f"{n}\n" for n in range(1, 31)))
+        for keys, end in [(["G"], 3), (["G", "="], 3), (["G", ":f"], 3),
+                          (["G", "g", "="], 33), (["G", " ", "="], 33)]:
+            page = run_less("-X -M f", ["&^m\r"] + keys, self.root, rows=10)
+            self.assertIn(f"lines 1-{end}/33", page)
+            if keys[-1] in ("=", ":f"):
+                self.assertIn("byte 89/89 (END)", page)
+
     def test_filtered_jump(self):
         (self.root / "f").write_text("".join(f"line {i}\n" for i in range(1, 101)))
         for jump in ("50%", "50p", "50g"):

@@ -5019,6 +5019,8 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
                     if (top < last) top += adv > last - top ? last - top : adv;
                 }
             }
+            else if (at_end && lead && ls == &filtered)
+                lead = move < lead ? lead - move : 0;
             else if (!at_end && (lead || top < last)) {
                 /* As in less 668, moving forward stops at the last full
                    page and does nothing once the end is on the screen;
@@ -5050,8 +5052,18 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             }
             else
             {
-                top = (c == 'G' || c == '>') ? bl_end_top (ls, rows - (int) hdr, o, cols) : 0;
+                int bottom = c == 'G' || c == '>';
+                top = bottom ? bl_end_top (ls, body_room, o, body_cols) : 0;
                 lead = 0;
+                /* A short filtered view is bottom-aligned after G. Its
+                   last match occupies the last row, even with hidden
+                   lines between that match and the end of the file. */
+                if (bottom && ls == &filtered && !top && ls->n) {
+                    int spare = body_room;
+                    for (size_t i = 0; i < ls->n && spare > 0; i++)
+                        spare -= bl_line_rows (ls, i, o, body_cols);
+                    if (spare > 0) lead = (size_t) spare;
+                }
             }
         }
         else if (c == '%' || c == 'p') {
