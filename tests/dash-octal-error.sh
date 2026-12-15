@@ -14,3 +14,17 @@ for expression in 08 09 018 '1+08' '08+5' ' 08 '; do
     grep -Fq "arithmetic expression: expecting EOF: \" $expression \"" err
 done
 [[ $(./dash -c 'echo $((017))') == 15 ]]
+for value in 08 12x xx; do
+    rc=0
+    ./dash -c 'printf "%d\n" "$1"' dash "$value" >out 2>err || rc=$?
+    [[ $rc == 1 ]]
+    case $value in
+        xx) grep -Fq 'xx: expected numeric value' err ;;
+        *) grep -Fq "$value: not completely converted" err ;;
+    esac
+    if [[ $value == 12x ]]; then [[ $(cat out) == 12 ]]; else [[ $(cat out) == 0 ]]; fi
+done
+[[ $(./dash -c 'echo $((9223372036854775808))') == 9223372036854775807 ]]
+[[ $(./dash -c 'echo $((-9223372036854775808))') == -9223372036854775807 ]]
+[[ $(./dash -c 'echo $((0xffffffffffffffff))') == 9223372036854775807 ]]
+[[ $(./dash -c 'echo $((9223372036854775807+1))') == -9223372036854775808 ]]
