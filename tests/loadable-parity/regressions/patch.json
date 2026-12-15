@@ -671,6 +671,66 @@
       "requires": [
         "patch"
       ]
+    },
+    {
+      "id": "r119-indented-unified",
+      "kind": "parity",
+      "purpose": "Apply and reverse a unified diff indented by spaces or a tab after leading text, with several hunks and an indented blank context line.",
+      "script": "printf '%s\\n' '--- a/f' '+++ b/f' '@@ -1,4 +1,4 @@' ' 1' '-2' '+two' ' ' ' 4' '@@ -7,2 +7,3 @@' ' 7' ' \t8' '+  9' > plain\nfor i in ' ' '  ' '    ' $'\\t'; do\n  printf '%s\\n' 'Please apply:' '' > p\n  while IFS= read -r line; do\n    printf '%s\\n' \"${line:+$i}$line\"\n  done < plain >> p\n  printf '%s\\n' 1 2 '' 4 5 6 7 $'\\t8' > f\n  patch -p1 < p || echo rc=$?\n  cat f\n  patch -p1 -R < p || echo rc=$?\n  cat f\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r119-indented-context-normal",
+      "kind": "parity",
+      "purpose": "Apply indented context and normal diffs, and an indented unified hunk without file headers.",
+      "script": "printf '%s\\n' '*** f' '--- f' '***************' '*** 1,3 ****' '  a' '! b' '  c' '--- 1,3 ----' '  a' '! B' '  c' > context\nprintf '%s\\n' '2c2' '< b' '---' '> B' '3a4' '> d' > normal\nprintf '%s\\n' '@@ -1,3 +1,3 @@' ' a' '-b' '+B' ' c' > bare\nfor i in ' ' '  ' '    ' $'\\t'; do\n  for kind in context normal bare; do\n    while IFS= read -r line; do\n      printf '%s\\n' \"$i$line\"\n    done < $kind > p\n    printf '%s\\n' a b c > f\n    patch f < p || echo rc=$?\n    cat f\n  done\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r119-indented-files",
+      "kind": "parity",
+      "purpose": "Take the indentation of each file's diff separately, with a Git header, a created file and an unindented diff.",
+      "script": "printf '%s\\n' a > f\nprintf '%s\\n' a > g\nprintf '%s\\n' '  diff --git a/f b/f' '  index 1..2 100644' '  --- a/f' '  +++ b/f' '  @@ -1 +1 @@' '  -a' '  +b' '    --- /dev/null' '    +++ b/new' '    @@ -0,0 +1 @@' '    +n' '--- a/g' '+++ b/g' '@@ -1 +1 @@' '-a' '+  b' > p\npatch -p1 < p || echo rc=$?\ncat f new g",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r119-indented-messages",
+      "kind": "parity",
+      "purpose": "Place the indentation notice before the CR notice and a missing-file report, after the --verbose description, and omit it with -s.",
+      "script": "printf '%s\\n' '  --- f' '  +++ f' '  @@ -1 +1 @@' '  -a' '  +b' > p\nprintf '%s\\r\\n' '  --- f' '  +++ f' '  @@ -1 +1 @@' '  -a' '  +b' > crlf\npatch -f < p || echo rc=$?\nprintf '%s\\n' a > f\npatch < crlf || echo rc=$?\ncat f\npatch --verbose -R < p || echo rc=$?\ncat f\npatch -s < p || echo rc=$?\ncat f",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
+    },
+    {
+      "id": "r119-force-applied",
+      "kind": "parity",
+      "purpose": "With -f, reject an applied patch without reversed-patch detection, forward and with -R, whether or not the patch is indented.",
+      "script": "printf '%s\\n' '--- f' '+++ f' '@@ -1,3 +1,3 @@' ' a' '-b' '+B' ' c' > plain\nprintf '%s\\n' '  --- f' '  +++ f' '  @@ -1,3 +1,3 @@' '   a' '  -b' '  +B' '   c' > indented\nfor p in plain indented; do\n  printf '%s\\n' a B c > f\n  patch -f f $p || echo rc=$?\n  cat f f.rej\n  printf '%s\\n' a b c > f\n  patch -f -R f $p || echo rc=$?\n  cat f f.rej\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "patch",
+        "cat"
+      ]
     }
   ]
 }

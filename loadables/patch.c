@@ -26,6 +26,8 @@
  * context form. Fuzz never exceeds a
  * hunk's context, so deleted lines always match exactly. A header time at
  * the Epoch (diff -N) marks a file absent: created, or removed once empty.
+ * A diff indented as a whole (quoted in a mail or a note) is announced and
+ * read without its indentation.
  *
  * -e (--ed) takes the patch as an ed script (diff -e) for ORIGFILE, as GNU
  * patch 2.8 does: only [N[,M]]c, [N[,M]]d, [N]a and [N]i with their text
@@ -83,6 +85,7 @@ typedef struct {
     char *old_time, *new_time;     /* from the tab on, or NULL */
     int old_null, new_null, git_new, git_delete, normal, context;
     int git_binary, git_move, git_copy, strip_cr;
+    long indent;                   /* columns the whole diff is indented by */
     mode_t old_mode, new_mode;
     bp_hunk *hunks;
     size_t nh;
@@ -346,8 +349,28 @@ bp_free_files (bp_file *files, size_t n)
     free (files);
 }
 
-/* Line iterator over the patch text. */
-typedef struct { const char *s; size_t len, at; long number; int strip_cr; } bp_reader;
+/* Line iterator over the patch text. Each line loses up to INDENT columns
+   of leading blanks; BP_ANY_INDENT, used while looking for headers, removes
+   them all. COLUMNS is the width removed from the last line read. */
+#define BP_ANY_INDENT (-1L)
+typedef struct { const char *s; size_t len, at; long number; int strip_cr; long indent, columns; } bp_reader;
+
+/* The number of leading bytes of LINE to skip for INDENT. As in GNU patch a
+   tab reaches the next multiple of eight and is never split, and a line with
+   fewer blanks (trimmed blank context) just loses those it has. */
+static size_t
+bp_unindent (const char *line, size_t len, long indent, long *columns)
+{
+    size_t i = 0;
+    *columns = 0;
+    while (i < len && (indent == BP_ANY_INDENT || *columns < indent)) {
+        if (line[i] == ' ') ++*columns;
+        else if (line[i] == '\t') *columns = (*columns + 8) & ~7L;
+        else break;
+        i++;
+    }
+    return i;
+}
 
 static int
 bp_next (bp_reader *r, const char **line, size_t *len, size_t *start)
@@ -360,6 +383,9 @@ bp_next (bp_reader *r, const char **line, size_t *len, size_t *start)
     if (start) *start = r->at;
     r->at += *len + (nl ? 1 : 0);
     if (r->strip_cr && nl && *len && p[*len - 1] == '\r') (*len)--;
+    size_t cut = bp_unindent (p, *len, r->indent, &r->columns);
+    *line += cut;
+    *len -= cut;
     r->number++;
     return 1;
 }
@@ -371,6 +397,18 @@ bp_peek (const bp_reader *r, int skip, const char **line, size_t *len)
     for (int i = 0; i <= skip; i++)
         if (!bp_next (&copy, line, len, NULL)) return 0;
     return 1;
+}
+
+/* The indentation removed from the line SKIP lines ahead. */
+static long
+bp_peek_columns (const bp_reader *r, int skip)
+{
+    bp_reader copy = *r;
+    const char *line;
+    size_t len;
+    for (int i = 0; i <= skip; i++)
+        if (!bp_next (&copy, &line, &len, NULL)) return 0;
+    return copy.columns;
 }
 
 /* In header-scanning mode bp_next leaves a transport CR just beyond
@@ -789,7 +827,7 @@ bp_git_names (const char *s, size_t n, bp_file *f)
 static int
 bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
 {
-    bp_reader r = { o->text, o->text_len, 0, 0, 1 };
+    bp_reader r = { o->text, o->text_len, 0, 0, 1, BP_ANY_INDENT, 0 };
     bp_file *files = NULL;
     size_t n = 0, cap = 0, lead = 0;
     int git_new = 0, git_delete = 0;
@@ -835,6 +873,10 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
         int bare_context = o->origfile && len >= 15 && !memcmp (line, "***************", 15)
             && bp_peek (&r, 0, &next, &next_len) && next_len >= 4 && !memcmp (next, "*** ", 4);
         int normal = !bare_context && !bare && !unified && !context && bp_normal_cmd (line, len, &l1, &l2, &cmd, &r1, &r2);
+        /* Indented text such as "3c3" is a command only before its lines. */
+        if (normal && r.columns)
+            normal = bp_peek (&r, 0, &next, &next_len) && next_len >= 2
+                && (*next == '<' || *next == '>') && next[1] == ' ';
         if (!git_names && !bare_context && !bare && !unified && !normal && !context) continue;
 
         if (n == cap) {
@@ -855,6 +897,12 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
                 f->strip_cr = bp_crlf (&r, next2, next2_len);
             else if (normal) f->strip_cr = bp_crlf (&r, line, len);
         }
+        /* GNU takes the indentation from the first @@ line, the first
+           context range or the first line of a normal diff's change. */
+        if (unified) f->indent = bp_peek_columns (&r, 1);
+        else if (context) f->indent = bp_peek_columns (&r, 2);
+        else if (bare) f->indent = r.columns;
+        else if (bare_context || normal) f->indent = bp_peek_columns (&r, 0);
         f->git_binary = g.binary;
         f->git_move = g.move_to;
         f->git_copy = g.copy_to;
@@ -890,6 +938,7 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
             return 2;
         }
         r.strip_cr = f->strip_cr;
+        r.indent = f->indent;
         size_t hcap = 0;
         for (;;) {
             if (!bp_peek (&r, 0, &line, &len)) break;
@@ -1000,6 +1049,7 @@ bp_parse (const bp_opts *o, bp_file **out, size_t *n_out)
         }
         f->patch_end = lead = r.at;
         r.strip_cr = 1;
+        r.indent = BP_ANY_INDENT;
     }
     *out = files;
     *n_out = n;
@@ -2012,6 +2062,13 @@ bp_cr_notice (const bp_opts *o)
 }
 
 static void
+bp_indent_notice (const bp_opts *o, const bp_file *f)
+{
+    if (f->indent)
+        bp_say (o, "(Patch is indented %ld space%s.)\n", f->indent, f->indent == 1 ? "" : "s");
+}
+
+static void
 bp_verbose_format (const bp_opts *o, const bp_file *f, int show_lead)
 {
     if (o->verbosity != BP_VERBOSE) {
@@ -2021,6 +2078,7 @@ bp_verbose_format (const bp_opts *o, const bp_file *f, int show_lead)
     const char *format = f->normal ? "normal" : f->context ? "new-style context" : "unified";
     bp_say (o, f->lead_start ? "  The next patch looks like a %s diff to me...\n"
                              : "  Looks like a %s diff to me...\n", format);
+    bp_indent_notice (o, f);
     if (f->strip_cr) bp_cr_notice (o);
     if (show_lead && f->lead_start < f->lead_end) {
         bp_say (o, "The text leading up to this was:\n");
@@ -2155,6 +2213,9 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         if (bo) { free (old); old = NULL; }
         if (bn) { free (new); new = NULL; }
     }
+    /* Ahead of any question about the file. With --verbose it follows the
+       description of the diff instead. */
+    if (o->verbosity != BP_VERBOSE) bp_indent_notice (o, f);
     const char *name = NULL;
     char *asked = NULL;            /* a name given at "File to patch:" */
     int creating = 0, rc = 0;
@@ -3102,7 +3163,7 @@ patch_builtin (WORD_LIST *list)
     rc = bp_parse (&o, &files, &nfiles);
     if (rc) goto done;
     if (!nfiles) {
-        bp_reader scan = { text, text_len, 0, 0, !o.binary };
+        bp_reader scan = { text, text_len, 0, 0, !o.binary, 0, 0 };
         const char *line;
         size_t len;
         while (bp_next (&scan, &line, &len, NULL)) {
