@@ -508,6 +508,30 @@ bd_word_is_time (const char *w)
 static size_t bd_read_word (const char **, char *, size_t);
 static int bd_zone_word (const char *, long *);
 
+static int bd_read_num (const char **, long long *, int *);
+
+/* A signed zone accepts loose minute widths and leading zeros. Without
+   a colon, more than two digits denote hours followed by two minutes. */
+static int
+bd_signed_zone (const char **pp, long *offset)
+{
+    int sign = **pp == '-' ? -1 : 1, digits;
+    const char *p = bd_skip_space (*pp + 1);
+    long long h, m = 0;
+    if (bd_read_num (&p, &h, &digits) < 0) return -1;
+    if (*p == ':') {
+        p++;
+        if (bd_read_num (&p, &m, &digits) < 0) return -1;
+    } else if (digits > 2) {
+        m = h % 100;
+        h /= 100;
+    }
+    if (h * 60 + m > 24 * 60) return -1;
+    *offset = (long) (sign * (h * 60 + m) * 60);
+    *pp = p;
+    return 0;
+}
+
 /* Interpret a wall clock with no local offset, taking missing calendar
    fields from the same civil date as the original parse. */
 static int
@@ -566,26 +590,13 @@ bd_parse_with_relative_at (const char *s, const struct timespec *now,
             /* GNU allows whitespace between the sign and numeric zone. */
             const char *z = bd_skip_space (rest + 1);
             if (*z < '0' || *z > '9') continue;
-            int digits = 0, value = 0, minutes = 0;
-            while (z[digits] >= '0' && z[digits] <= '9' && digits < 5)
-                value = value * 10 + (z[digits++] - '0');
-            const char *after = z + digits;
-            if (digits <= 2 && *after == ':' && after[1] >= '0' && after[1] <= '9' &&
-                after[2] >= '0' && after[2] <= '9') {
-                minutes = (after[1] - '0') * 10 + (after[2] - '0');
-                after += 3;
-            } else if (digits == 4) {
-                minutes = value % 100;
-                value /= 100;
-            } else if (digits > 2) {
-                continue;
-            }
-            if (*after && *after != ' ' && *after != '\t') continue;
-            if (value * 60 + minutes > 24 * 60) {
+            const char *after = rest;
+            long offset;
+            if (bd_signed_zone (&after, &offset) < 0) {
                 free (copy);
                 return -1;
             }
-            long offset = (value * 3600L + minutes * 60L) * (*rest == '-' ? -1 : 1);
+            if (*after && *after != ' ' && *after != '\t') continue;
             time_t wall;
             long wall_nsec;
             if (bd_parse_wall (copy, now, &wall, &wall_nsec, utc) != 0) continue;
@@ -754,6 +765,11 @@ bd_weekday_word (const char *word)
 static int
 bd_zone_word (const char *word, long *seconds)
 {
+    if (word[0] && !word[1] && word[0] >= 'a' && word[0] <= 'y' && word[0] != 'j') {
+        int h = word[0] <= 'm' ? word[0] - 'a' + 1 - (word[0] > 'j') : 'm' - word[0];
+        *seconds = h * 3600L;
+        return 0;
+    }
     static const struct { const char *name; int minutes; } zones[] = {
         { "utc", 0 }, { "gmt", 0 }, { "ut", 0 }, { "z", 0 }, { "wet", 0 },
         { "west", 60 }, { "bst", 60 }, { "art", -180 }, { "brt", -180 },
@@ -871,29 +887,10 @@ bd_parse_items (const char *s, const struct timespec *now,
                    signed number followed by a word is a relative item. */
                 const char *q = bd_skip_space (p);
                 if (*q == '+' || *q == '-') {
-                    int sign = *q == '-' ? -1 : 1;
-                    const char *r = bd_skip_space (q + 1);
-                    long long hv, mv = -1;
-                    int hd, md;
-                    if (bd_read_num (&r, &hv, &hd) < 0)
-                        return -1;
-                    if (*r == ':' && r[1] >= '0' && r[1] <= '9') {
-                        r++;
-                        if (bd_read_num (&r, &mv, &md) < 0 || md > 2)
-                            return -1;
-                    }
-                    if (!bd_is_alpha (*bd_skip_space (r))) {
-                        long minutes;
-                        if (mv >= 0)
-                            minutes = (long) hv * 60 + (long) mv;
-                        else {
-                            if (hd <= 2)
-                                hv *= 100;
-                            minutes = (long) (hv / 100) * 60 + (long) (hv % 100);
-                        }
-                        if (hd > 4 || minutes > 24 * 60)
-                            return -1;
-                        zone += sign * minutes * 60L;
+                    const char *r = q;
+                    long adjustment;
+                    if (bd_signed_zone (&r, &adjustment) == 0 && !bd_is_alpha (*bd_skip_space (r))) {
+                        zone += adjustment;
                         p = r;
                     }
                 }
@@ -903,28 +900,8 @@ bd_parse_items (const char *s, const struct timespec *now,
         }
 
         if (*p == '+' || *p == '-') {
-            /* A numeric zone right after a time: H, HH, HHMM or HH:MM. */
-            int sign = *p == '-' ? -1 : 1;
-            if (!after_time || zones++)
+            if (!after_time || zones++ || bd_signed_zone (&p, &zone) < 0)
                 return -1;
-            p = bd_skip_space (p + 1);
-            if (bd_read_num (&p, &v, &d) < 0) return -1;
-            long hh = (long) v, mm = 0;
-            if (*p == ':' && d <= 2) {
-                p++;
-                long long m2;
-                int d2;
-                if (bd_read_num (&p, &m2, &d2) < 0 || d2 != 2) return -1;
-                mm = (long) m2;
-            } else if (d == 3 || d == 4) {
-                hh = (long) v / 100;
-                mm = (long) v % 100;
-            } else if (d > 4) {
-                return -1;
-            }
-            if (hh * 60 + mm > 24 * 60)
-                return -1;
-            zone = sign * (hh * 3600 + mm * 60);
             continue;
         }
 

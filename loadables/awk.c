@@ -263,7 +263,7 @@ bawk_regcomp_raw (regex_t *re, const char *pat, size_t len)
     memset (re, 0, sizeof *re);
     re->fastmap = malloc (256);
     if (!re->fastmap) return "out of memory";
-    reg_syntax_t saved = re_set_syntax ((RE_SYNTAX_POSIX_EXTENDED & ~RE_DOT_NOT_NULL));
+    reg_syntax_t saved = re_set_syntax ((RE_SYNTAX_POSIX_EXTENDED | RE_BACKSLASH_ESCAPE_IN_LISTS) & ~RE_DOT_NOT_NULL);
     const char *error = re_compile_pattern (pat, len, re);
     re_set_syntax (saved);
     re->newline_anchor = 0;
@@ -4288,26 +4288,62 @@ bawk_val_numeric (const bawk_val *v)
     return v->strnum && bawk_str_looks_numeric (v);
 }
 
-/* Debian awk uses GMT for gmtime's zone name. Musl supplies UTC.
-   Substitute only unescaped %Z directives, leaving the local zone alone. */
+/* Some mktime implementations ignore an explicit seasonal offset or
+   reject a missing wall time. Find a nearby example of the requested
+   season and interpret the requested civil clock with that offset. */
+static time_t
+bawk_local_time (struct tm request)
+{
+    struct tm tm = request, local;
+    time_t ts = mktime (&tm);
+    if (request.tm_isdst < 0) {
+        if (ts == (time_t) -1) bd_dst_gap_forward (&request, &ts);
+        return ts;
+    }
+    int dst = request.tm_isdst > 0;
+    if (ts != (time_t) -1 && localtime_r (&ts, &local) && local.tm_isdst == dst)
+        return ts;
+    request.tm_isdst = 0;
+    time_t wall = timegm (&request);
+    for (int i = 0; i <= 13; ++i) {
+        for (int direction = -1; direction <= 1; direction += 2) {
+            time_t sample = wall + direction * i * 14 * 86400;
+            if (localtime_r (&sample, &local) && local.tm_isdst == dst)
+                return wall - (timegm (&local) - sample);
+        }
+    }
+    return ts;
+}
+
+/* In UTC mode Debian awk prints GMT for %Z. Its %s interprets the
+   broken-down clock as local standard time, including under UTC mode.
+   Preserve escaped percent signs and leave other directives to libc. */
 static char *
 bawk_zone_format (const char *fmt, const struct tm *tm, int utc)
 {
-    if (!strstr (fmt, "%Z")) return NULL;
-    char buf[256];
+    if (!strstr (fmt, "%Z") && !(utc && strstr (fmt, "%s"))) return NULL;
+    char buf[256], epoch[32];
     const char *zone = utc ? "GMT" : bd_zone_display (tm, 0, buf, sizeof buf);
     if (!zone) return NULL;
-    size_t len = strlen (zone), count = 0;
-    for (const char *p = fmt; *p; ++p)
-        if (*p == '%' && p[1] && *++p == 'Z') ++count;
+    if (utc && strstr (fmt, "%s"))
+        snprintf (epoch, sizeof epoch, "%lld", (long long) bawk_local_time (*tm));
     size_t size = strlen (fmt) + 1;
-    if (!count || count > (SIZE_MAX - size) / (len - 2)) return NULL;
-    char *result = xmalloc (size + count * (len - 2));
-    char *dst = result;
+    for (const char *p = fmt; *p; ++p) {
+        if (*p != '%' || !p[1]) continue;
+        ++p;
+        const char *v = *p == 'Z' ? zone : utc && *p == 's' ? epoch : NULL;
+        if (!v) continue;
+        size_t len = strlen (v);
+        if (len > SIZE_MAX - size) return NULL;
+        size += len;
+    }
+    char *result = xmalloc (size), *dst = result;
     while (*fmt) {
         if (*fmt == '%' && fmt[1]) {
-            if (fmt[1] == 'Z') {
-                memcpy (dst, zone, len);
+            const char *v = fmt[1] == 'Z' ? zone : utc && fmt[1] == 's' ? epoch : NULL;
+            if (v) {
+                size_t len = strlen (v);
+                memcpy (dst, v, len);
                 dst += len;
                 fmt += 2;
                 continue;
@@ -5099,10 +5135,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     tmv.tm_sec = se;
                     tmv.tm_isdst = dst;
                     int utc = n_args >= 2 && bawk_val_true (&args[1]);
-                    struct tm requested = tmv;
-                    time_t ts = utc ? timegm (&tmv) : mktime (&tmv);
-                    if (!utc && dst < 0 && ts == (time_t) -1)
-                        bd_dst_gap_forward (&requested, &ts);
+                    time_t ts = utc ? timegm (&tmv) : bawk_local_time (tmv);
                     bawk_val_set_num (&r, ts == (time_t) -1 ? -1.0 : (double) ts);
                     break;
                 }

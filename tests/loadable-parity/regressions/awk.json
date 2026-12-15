@@ -812,6 +812,28 @@
       "requires": [
         "awk"
       ]
+    },
+    {
+      "id": "r117-escaped-brackets",
+      "kind": "parity",
+      "purpose": "Honor bracket and hyphen escapes within character lists.",
+      "script": "echo '[a-b]' | awk '{gsub(/[\\[\\]]/,\"\"); print; gsub(/[a\\-d]/,\"!\"); print}'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "awk"
+      ]
+    },
+    {
+      "id": "r117-dst-and-epoch",
+      "kind": "parity",
+      "purpose": "Honor explicit daylight saving choices and local interpretation of the UTC epoch directive.",
+      "script": "export TZ=America/New_York\nawk 'BEGIN {for(i=0;i<=1;i++) print mktime(\"2026 03 08 02 30 00 \" i),mktime(\"2026 07 01 12 00 00 \" i),mktime(\"2026 01 01 12 00 00 \" i); print strftime(\"%s %%s %Z\",0,1)}'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "awk"
+      ]
     }
   ]
 }

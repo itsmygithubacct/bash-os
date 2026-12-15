@@ -510,6 +510,17 @@
       "requires": [
         "date"
       ]
+    },
+    {
+      "id": "r117-numeric-and-letter-zones",
+      "kind": "parity",
+      "purpose": "Check flexible numeric widths and letter zones on either side of UTC.",
+      "script": "export LC_ALL=C TZ=UTC\nfor z in '+5:3' '+00530' '+00001' '+00025 hours' 'A' 'I' 'K' 'M' 'N' 'Y' 'Z';do\n date -u -d \"2026-01-02 12:00 $z\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
     }
   ]
 }
