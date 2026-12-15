@@ -1200,6 +1200,8 @@ typedef struct {
     const char *mime;
     const char *charset;
     const char *zmime;      /* -z: the container's MIME type */
+    char mode[32];          /* "setuid, setgid, sticky", those that are set */
+    const char *mode_sep;   /* what file(1) puts between MODE and DESC */
 } bf_result;
 
 /* Output and decompression switches: -0, -F, -N, -z and -Z. */
@@ -2134,6 +2136,11 @@ static const struct { const char *name, *desc, *mime; int style; } bf_interp[] =
 static int
 bf_script (const unsigned char *p, size_t n, const bf_text *tx, int text, bf_result *r)
 {
+    /* The BOM describes the text encoding, outside the interpreter line. */
+    if (text && n >= 3 && memcmp (p, "\xef\xbb\xbf", 3) == 0) {
+        p += 3;
+        n -= 3;
+    }
     if (n < 2 || p[0] != '#' || p[1] != '!') return 0;
     size_t i = 2, end;
     while (i < n && (p[i] == ' ' || p[i] == '\t')) i++;
@@ -3449,9 +3456,11 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     r->mime = NULL;
     r->charset = NULL;
     r->zmime = NULL;
+    r->mode_sep = " ";
     r->desc[0] = '\0';
     if (n == 0) {
         snprintf (r->desc, sizeof r->desc, "empty");
+        r->mode_sep = ", ";
         r->mime = "inode/x-empty";
         r->charset = "binary";
         return;
@@ -3513,6 +3522,7 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     }
     if (!strncmp (desc, "Unicode text, UTF-16, ", 22)) {
         snprintf (r->desc, sizeof r->desc, "%s", desc);
+        r->mode_sep = " , ";
         r->mime = "text/plain";
         r->charset = desc[22] == 'l' ? "utf-16le" : "utf-16be";
         return;
@@ -3556,6 +3566,8 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
                 return;
             }
             snprintf (r->desc, sizeof r->desc, "%s text%s", tx.name, tx.notes);
+            /* libmagic's text test adds ", " after anything already printed. */
+            r->mode_sep = " , ";
             r->mime = "text/plain";
         } else {
             snprintf (r->desc, sizeof r->desc, "data");
@@ -3658,8 +3670,10 @@ static void
 bf_emit (const char *label, int brief, size_t width, int out, const bf_result *r)
 {
     bf_prefix (label, brief, width);
-    if (out == BF_OUT_DESC) fputs (r->desc, stdout);
-    else if (out == BF_OUT_EXT) fputs (bf_extension (r->mime), stdout);
+    if (out == BF_OUT_DESC) {
+        if (r->mode[0]) printf ("%s%s", r->mode, r->mode_sep);
+        fputs (r->desc, stdout);
+    } else if (out == BF_OUT_EXT) fputs (bf_extension (r->mime), stdout);
     /* No Apple creator/type codes are known here; file prints UNKNUNKN. */
     else if (out == BF_OUT_APPLE) fputs ("UNKNUNKN", stdout);
     else if (out == BF_OUT_TYPE) fputs (r->mime, stdout);
@@ -3675,8 +3689,37 @@ static void
 bf_inode (bf_result *r, const char *desc, const char *mime)
 {
     snprintf (r->desc, sizeof r->desc, "%s", desc);
+    r->mode_sep = ", ";
     r->mime = mime;
     r->charset = "binary";
+}
+
+static void
+bf_set_mode (bf_result *r, mode_t mode)
+{
+    static const struct { mode_t bit; const char *name; } bits[] = {
+        { S_ISUID, "setuid" }, { S_ISGID, "setgid" }, { S_ISVTX, "sticky" }
+    };
+    r->mode[0] = '\0';
+    for (size_t i = 0; i < sizeof bits / sizeof bits[0]; i++)
+        if (mode & bits[i].bit) {
+            size_t used = strlen (r->mode);
+            snprintf (r->mode + used, sizeof r->mode - used, "%s%s", used ? ", " : "", bits[i].name);
+        }
+}
+
+/* A file that stat finds but open refuses: file(1) says what it can, in
+   every output mode, and does not count it as an error. */
+static void
+bf_unreadable (const char *path, int brief, size_t width, int out, mode_t mode, const bf_result *r)
+{
+    bf_prefix (path, brief, width);
+    if (out == BF_OUT_DESC && r->mode[0]) printf ("%s ", r->mode);
+    if (access (path, W_OK) == 0) fputs ("writable, ", stdout);
+    if (access (path, X_OK) == 0) fputs ("executable, ", stdout);
+    if (S_ISREG (mode)) fputs ("regular file, ", stdout);
+    fputs ("no read permission", stdout);
+    putchar (bf_print0 > 1 ? '\0' : '\n');
 }
 
 /* Decode at most the prefix the classifier can inspect. A large compressed
@@ -3744,6 +3787,7 @@ bf_describe_compressed (const unsigned char *buf, size_t n, bf_result *r)
     if (note) *note = '\0';
     if (bf_uncompress == 2) snprintf (r->desc, sizeof r->desc, "%s", in.desc);
     else snprintf (r->desc, sizeof r->desc, "%s (%s)", in.desc, outer);
+    if (got) r->mode_sep = in.mode_sep;
     r->zmime = bf_uncompress == 1 ? r->mime : NULL;
     r->mime = in.mime;
     r->charset = in.charset;
@@ -3810,6 +3854,7 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         bf_emit (path, brief, width, out, &res);
         return 0;
     }
+    bf_set_mode (&res, st.st_mode);
     char kind[64];
     if (S_ISDIR (st.st_mode)) bf_inode (&res, "directory", "inode/directory");
     else if (S_ISFIFO (st.st_mode)) bf_inode (&res, "fifo (named pipe)", "inode/fifo");
@@ -3827,8 +3872,13 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         if (fd < 0 && bf_preserve && errno == EPERM)
             fd = open (path, flags);  /* Non-owners may still read the file. */
         if (fd < 0) {
-            bf_error (path, brief, width, error_mode, "cannot open", errno);
-            return error_mode;
+            /* An empty file is known from stat alone. */
+            if (S_ISREG (st.st_mode) && st.st_size == 0) {
+                bf_describe (buf, 0, NULL, -1, &res);
+                bf_emit (path, brief, width, out, &res);
+            } else
+                bf_unreadable (path, brief, width, out, st.st_mode, &res);
+            return 0;
         }
         ssize_t n = bf_read (fd, buf, bf_bytes);
         if (n < 0) {

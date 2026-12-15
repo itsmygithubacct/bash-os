@@ -504,6 +504,73 @@
       "script": "printf '%s\\n' '0 string R76TAPE Round76 tape' '!:mime application/x-r76-tape' '0 string R76LEDGER Round76 ledger' '!:mime application/x-r76-ledger' > project.magic\nprintf 'R76TAPE session\\n' > tape.bin\nprintf 'R76LEDGER row\\n' > ledger.bin\nfile -C -m project.magic\ntest -s project.magic.mgc\nfile -b --mime-type -m ./project.magic.mgc tape.bin ledger.bin\n/bin/rm -f project.magic.mgc",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r121-a2-002-mode-prefixes",
+      "kind": "contract",
+      "purpose": "r121-a2-002: setuid, setgid and sticky come before the description, with file 5.46's separators: a space and comma before plain text, a comma before a directory or an empty file.",
+      "script": "echo hi > f\n: > e\nmkdir t s\nchmod 4755 f e\nchmod 1777 t\nchmod 2755 s\nfile -b f t s e",
+      "expected_status": 0,
+      "stdout": "setuid , ASCII text\nsticky, directory\nsetgid, directory\nsetuid, empty\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-a2-002-mode-prefix-kinds",
+      "kind": "parity",
+      "purpose": "r121-a2-002: all three bits together, the separator before scripts, data, JSON and UTF-8 text, a link with and without -L, and no prefix in MIME output or for standard input.",
+      "requires": [
+        "file",
+        "chmod",
+        "ln"
+      ],
+      "script": "echo hi > all\nprintf '#!/bin/sh\\necho\\n' > script\nprintf '\\001\\002\\003' > data\nprintf '{\"k\":1}\\n' > json\nprintf 'h\\303\\251\\n' > utf8\nchmod 7755 all\nchmod 4755 script data json utf8\nln -s all link\nfile all script data json utf8 link\nfile -bL link\nfile -i all\nfile -b - < all",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-a2-002-mode-prefix-compressed",
+      "kind": "parity",
+      "purpose": "r121-a2-002: -Z describes the text inside a setuid gzip file after the same prefix and separator.",
+      "requires": [
+        "file",
+        "chmod",
+        "gzip"
+      ],
+      "script": "echo hi > note\n/usr/bin/gzip -nc < note > note.gz\nchmod 4755 note.gz\nfile -bZ note.gz",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-a2-003-unreadable",
+      "kind": "contract",
+      "purpose": "r121-a2-003: a file that cannot be opened is described from its type and permissions with status 0, also with -E. Readable modes are restored so the runner can read the tree.",
+      "script": "echo data > r\nchmod 000 r\nfile r\nfile -E r\nchmod 644 r",
+      "expected_status": 0,
+      "stdout": "r: regular file, no read permission\nr: regular file, no read permission\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-a2-003-unreadable-kinds",
+      "kind": "parity",
+      "purpose": "r121-a2-003: writable, executable and setuid unreadable files, an empty one (known from its size), and MIME output. Readable modes are restored so the runner can read the tree.",
+      "requires": [
+        "file",
+        "chmod"
+      ],
+      "script": "for f in w x wx s; do echo data > $f; done\n: > e\nchmod 200 w\nchmod 100 x\nchmod 300 wx\nchmod 4100 s\nchmod 000 e\nfile w x wx s e\nfile -i w e\nchmod 644 w x wx s e",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-script-with-bom",
+      "kind": "parity",
+      "purpose": "Identify the interpreter after the UTF-8 byte order mark and keep the encoding in the description.",
+      "script": "for i in bash sh; do printf '\\xef\\xbb\\xbf#!/bin/%s\\necho hello\\n' \"$i\" > s; file -b s; done\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "file"
+      ]
     }
   ]
 }

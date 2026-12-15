@@ -166,6 +166,9 @@ typedef struct {
     const char    *root;        /* command-line starting point (for -printf %P) */
     int            depth;
     int            followed;    /* st came from stat(), not lstat() */
+    int            stat_err;    /* errno when the entry could not be examined;
+                                   st then holds only the type and inode from
+                                   readdir, or zeros when the type is unknown */
     struct stat    st;
 } bf_pinfo;
 
@@ -229,7 +232,11 @@ bf_parse_when (const char *s, time_t *out)
         "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M", "%Y-%m-%d", "%Y/%m/%d", "%Y%m%d",
         "%H:%M:%S", "%H:%M", NULL
     };
+    /* strptime's %Y takes "03/01/25" as the year 3. Dates that do not start
+       with a four-digit year are left to the shared date parser. */
+    int full_year = strspn (s, "0123456789") >= 4;
     for (int i = 0; fmts[i]; i++) {
+        if (fmts[i][1] == 'Y' && !full_year) continue;
         struct tm tm;
         memset (&tm, 0, sizeof tm);
         int time_only = fmts[i][1] == 'H';
@@ -257,9 +264,11 @@ bf_parse_when (const char *s, time_t *out)
         }
         else if (*e) continue;
         tm.tm_isdst = -1;
-        time_t t = zoned ? timegm (&tm) - off : mktime (&tm);
-        if (t == (time_t) -1 && !zoned) continue;
-        *out = t;
+        /* Rejects fields that do not exist (Feb 29 of a common year, second
+           60) instead of carrying them into the next day or minute. */
+        time_t t;
+        if (bd_convert_tm (&tm, zoned, &t) < 0) continue;
+        *out = t - off;
         return 0;
     }
     return -1;
@@ -395,7 +404,7 @@ static bf_expr *bf_parse_list (bf_parse *p, bf_ctx *ctx);
    that may follow %A, %C and %T (plus GNU's @, +, S, T and X with
    fractional seconds). */
 #define BF_PRINTF_DIRECTIVES "%aAbcCdDfFgGhHiklmMnpPsStTuUyY"
-#define BF_PRINTF_TIMECHARS "@+aAbBcCdDeFgGhHIjklmMnprRsStTuUVwWxXyYzZ"
+#define BF_PRINTF_TIMECHARS "@+aAbBcCdDeFgGhHIjklmMnpPrRsStTuUVwWxXyYzZ"
 
 /* Check FMT as GNU find does when it parses -printf: a lone trailing '%'
    is an error (returns -1); an unknown directive or escape is only
@@ -1491,6 +1500,13 @@ bf_time_string (char kind, const struct timespec *ts, char *buf, size_t sz)
         snprintf (buf, sz, "%2d", h);
         return;
     }
+    /* %P is %p in lower case; musl's strftime has no %P. */
+    if (kind == 'P')
+    {
+        if (strftime (buf, sz, "%p", &tm) == 0) buf[0] = '\0';
+        for (char *c = buf; *c; c++) *c = (char) tolower ((unsigned char) *c);
+        return;
+    }
     if (kind == 'Z' && bd_zone_display (&tm, 0, buf, sz))
         return;
     char one[3] = { '%', kind, '\0' };
@@ -1926,11 +1942,62 @@ bf_day_age_match (const bf_expr *e, const struct timespec *ts)
     return fs < hs || (fs == hs && fns <= ref_ns);
 }
 
+/* Does -printf FMT use more than the path and what readdir told (MODE, the
+   file type, is 0 when unknown)? Scans FMT as bf_printf_emit does. */
+static int
+bf_printf_needs_stat (const char *fmt, mode_t mode)
+{
+    for (const char *s = fmt; *s; s++)
+    {
+        if (*s == '\\')
+        {
+            if (!*++s || *s == 'c') return 0;
+            continue;
+        }
+        if (*s != '%') continue;
+        s++;
+        s += strspn (s, "-+ #0123456789.");
+        if (!*s) return 0;
+        if (strchr ("aAbcCDFgGkmMnsStTuU", *s)) return 1;
+        if (strchr ("iyYl", *s) && !mode) return 1;
+        if (*s == 'l' && S_ISLNK (mode)) return 1;
+    }
+    return 0;
+}
+
+/* Can E not be evaluated for an entry that could not be examined? */
+static int
+bf_needs_stat (const bf_expr *e, mode_t mode)
+{
+    switch (e->kind)
+    {
+        case BF_TYPE: case BF_INUM:
+            return !mode;
+        case BF_PRINTF:
+            return bf_printf_needs_stat (e->sval, mode);
+        case BF_XTYPE: case BF_SIZE: case BF_EMPTY: case BF_NEWER:
+        case BF_MTIME: case BF_ATIME: case BF_CTIME:
+        case BF_MMIN: case BF_AMIN: case BF_CMIN: case BF_USED:
+        case BF_PERM: case BF_USER: case BF_GROUP: case BF_UID: case BF_GID:
+        case BF_NOUSER: case BF_NOGROUP:
+        case BF_SAMEFILE: case BF_LINKS: case BF_LS: case BF_FSTYPE:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 static int
 bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
 {
     if (ctx->quit) return 0;
     if (!e) return 1;
+    if (p->stat_err && bf_needs_stat (e, p->st.st_mode))
+    {
+        bf_path_error (p->path, p->stat_err);
+        ctx->exit_status = 1;
+        return 0;
+    }
     switch (e->kind)
     {
         case BF_AND:
@@ -2274,11 +2341,13 @@ bf_path_error (const char *path, int err)
     free (q);
 }
 
-/* Recursive walker. */
+/* Recursive walker. DE is PATH's directory entry, NULL for a starting point;
+   it is not used after the first call that may read the directory again. */
 static void
-bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
+bf_walk (const char *path, const struct dirent *de, int depth, bf_ctx *ctx, bf_seen *seen)
 {
     struct stat st;
+    int stat_err = 0;
     /* Remember the command-line starting point so -printf %P can strip it. */
     if (depth == 0) {
         if (ctx->dir_fd >= 0) {
@@ -2314,9 +2383,27 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
             int err = errno;
             if (ctx->ignore_race && err == ENOENT && depth > 0)
                 return;
-            bf_path_error (path, err);
-            ctx->exit_status = 1;
-            return;
+            /* A readable directory without search permission still gives
+               names and types. Like GNU find, evaluate such an entry, and
+               report it here only if it might have to be descended into. */
+            int listed = de && err == EACCES;
+            if (listed)
+            {
+                stat_err = err;
+                memset (&st, 0, sizeof st);
+            }
+            if (listed && de->d_type != DT_UNKNOWN && de->d_type != DT_DIR
+                && !(do_stat && de->d_type == DT_LNK))
+            {
+                st.st_mode = DTTOIF (de->d_type);
+                st.st_ino = de->d_ino;
+            }
+            else
+            {
+                bf_path_error (path, err);
+                ctx->exit_status = 1;
+                if (!listed) return;
+            }
         }
     }
 
@@ -2371,7 +2458,7 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
     base = base && base[1] ? base + 1 : name_path;
 
     bf_pinfo info = { .path = path, .base = base, .root = ctx->start_path, .depth = depth,
-                      .followed = followed, .st = st };
+                      .followed = followed, .stat_err = stat_err, .st = st };
     int saved_pruned = ctx->pruned;
     ctx->pruned = 0;
 
@@ -2409,7 +2496,7 @@ bf_walk (const char *path, int depth, bf_ctx *ctx, bf_seen *seen)
                 memcpy (child, path, pl);
                 if (slash) child[pl] = '/';
                 memcpy (child + pl + slash, n, nl + 1);
-                bf_walk (child, depth + 1, ctx, seen);
+                bf_walk (child, de, depth + 1, ctx, seen);
                 free (child);
             }
             bf_flush_dir (ctx);
@@ -2498,7 +2585,7 @@ bf_walk_files (bf_ctx *ctx, bf_seen *seen, const char *operand)
             continue;
         }
         ctx->root_dev_valid = 0;
-        bf_walk (path, 0, ctx, seen);
+        bf_walk (path, NULL, 0, ctx, seen);
     }
     free (path);
     fclose (in);
@@ -2642,7 +2729,7 @@ find_builtin (WORD_LIST *list)
     else {
         for (int j = 0; j < (n_paths ? n_paths : 1) && !ctx.quit; j++) {
             ctx.root_dev_valid = 0;
-            bf_walk (n_paths ? eff_argv[j] : ".", 0, &ctx, &seen);
+            bf_walk (n_paths ? eff_argv[j] : ".", NULL, 0, &ctx, &seen);
         }
     }
 

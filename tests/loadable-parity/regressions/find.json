@@ -746,6 +746,70 @@
       "requires": [
         "find"
       ]
+    },
+    {
+      "id": "r121-newermt-invalid-calendar",
+      "kind": "parity",
+      "purpose": "r121-a8-002: -newermt rejects dates and times that do not exist with status 1 instead of carrying them forward; a valid leap day still selects.",
+      "requires": [
+        "find",
+        "touch"
+      ],
+      "script": "export TZ=UTC0\ntouch -d '2025-06-01 01:00:00' f\nfor d in 2025-02-29 2025-04-31 20250229 '2025-02-30 00:00:00' '2025-02-29 00:00:00Z' '2025-03-01 12:00:60' 2024-02-29 '2025-02-28 23:59:59Z'; do\n echo \"[$d]\"; find f -newermt \"$d\" || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "r121-printf-lowercase-meridiem",
+      "kind": "parity",
+      "purpose": "r121-a8-003: %TP and %AP print am or pm in lower case without a warning; %Tp stays upper case.",
+      "requires": [
+        "find",
+        "touch"
+      ],
+      "script": "export LC_ALL=C TZ=UTC0\ntouch -d '2025-03-01 13:00:00' f; touch -a -d '2025-03-01 00:30:00' f\nfind f -printf '%Tl:%TM %TP %Tp %AP\\n'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-unsearchable-directory-names",
+      "kind": "parity",
+      "purpose": "r121-a2-006: names and types in a readable directory without search permission need no stat, so plain printing, -name, -path and -type succeed without a diagnostic.",
+      "requires": [
+        "find",
+        "mkdir",
+        "ln",
+        "chmod",
+        "sort"
+      ],
+      "script": "mkdir no; : > no/x; ln -s gone no/link; chmod 600 no\nfind no | sort || echo rc=$?\nfind no -name x || echo rc=$?\nfind no -path 'no/l*' -printf '%p %P %f %h %d\\n' || echo rc=$?\nfind no -type f || echo rc=$?\nfind no -type l || echo rc=$?\nchmod 700 no",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r121-unsearchable-directory-stat-errors",
+      "kind": "parity",
+      "purpose": "r121-a2-006: a test that needs file details still reports each unexaminable entry, is false and gives status 1, only when evaluated; a subdirectory is reported but its name is still printed.",
+      "requires": [
+        "find",
+        "mkdir",
+        "chmod"
+      ],
+      "script": "mkdir -p no up/sub; : > no/x; chmod 600 no up\nfind no -name x -size 0 || echo rc=$?\nfind no -name x ! -size 0 || echo rc=$?\nfind no -name y -size 0 || echo rc=$?\nfind up || echo rc=$?\nchmod 700 no up",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r121-newermt-two-digit-years",
+      "kind": "parity",
+      "purpose": "r121-a8-006: -newermt reads two-digit years in M/D/Y and Y-M-D dates as 1969-2068, as date -d does, while four-digit years are unchanged.",
+      "requires": [
+        "find",
+        "touch"
+      ],
+      "script": "export TZ=UTC0\ntouch -d '1998-01-01' old; touch -d '2024-12-31' previous; touch -d '2025-03-02' current\nfor t in 03/01/25 1/1/25 25-03-01 99-03-01 '03/01/25 12:00' 03/01/2025 2025-03-01 2025/3/1; do\n  echo \"[$t]\"; find old previous current -newermt \"$t\" || echo rc=$?\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
