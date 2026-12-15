@@ -1,0 +1,7 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -6737 +6737,3 @@
+-	  if (sample_len > 2 && sample[0] == '#' && sample[1] == '!')
++	  /* Let ENOENT use the missing-file diagnostic and status below.
++	     Other interpreter errors still mean the script cannot run. */
++	  if (i != ENOENT && sample_len > 2 && sample[0] == '#' && sample[1] == '!')
