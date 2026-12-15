@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* r87-a1-009: relative items that land in a DST gap move forward.
    Linked with bash's mktime, which returns -1 for a missing civil time
    and leaves errno unset. An absolute time in the gap stays invalid. */
