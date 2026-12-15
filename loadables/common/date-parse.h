@@ -275,8 +275,21 @@ bd_read_hms (const char **pp, int hour, int *hh, int *mm, int *ss, long *frac)
     return 0;
 }
 
+/* "-1.25": a signed decimal is a count of seconds, never a zone. */
+static int
+bd_signed_decimal (const char *p)
+{
+    if (*p != '+' && *p != '-')
+        return 0;
+    p = bd_skip_space (p + 1);
+    size_t n = strspn (p, "0123456789");
+    p += n;
+    return n && (*p == '.' || *p == ',') && p[1] >= '0' && p[1] <= '9';
+}
+
 /* GNU relative items: "yesterday", "tomorrow", "today", "now",
-   "[+-]N UNIT[s] [ago]", "ORDINAL UNIT" (next, last, this, first,
+   "[+-]N UNIT[s] [ago]" (N may have a fraction when UNIT is seconds),
+   "ORDINAL UNIT" (next, last, this, first,
    third ... twelfth), and a day of the week with an optional ordinal.
    They apply, in GNU's order, to the current time or to an absolute
    date written before them: day of week first, then years, months and
@@ -305,6 +318,7 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
     long long day_ordinal = 0;
     int last_field = -1;
     long long last_amount = 0;
+    long long rel_nsec = 0, last_nsec = 0;
     int have_clock = 0, clock_h = 0, clock_m = 0, clock_s = 0;
     long clock_nsec = 0;
     const char *p = s;
@@ -313,7 +327,8 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
         char word[16];
         size_t n = 0;
         long long amount = 1;
-        int have_amount = 0, sign = 0;
+        int have_amount = 0, sign = 0, decimal = 0;
+        long fraction = 0;
 
         p = bd_skip_space (p);
         if (!*p) break;
@@ -339,12 +354,27 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
                 if (bd_read_hms (&p, (int) amount, &clock_h, &clock_m, &clock_s, &clock_nsec) < 0)
                     return -1;
                 q = bd_skip_space (p);
-                if ((*q == '+' || *q == '-') &&
+                if ((*q == '+' || *q == '-') && !bd_signed_decimal (q) &&
                     (q[1] == ' ' || q[1] == '\t' || (q[1] >= '0' && q[1] <= '9')))
                     return -1;
                 have_clock = 1;
                 seen = 1;
                 continue;
+            }
+            /* "1.5 seconds". Like GNU, digits past the ninth round toward
+               minus infinity. */
+            if ((*p == '.' || *p == ',') && p[1] >= '0' && p[1] <= '9') {
+                int digits = 0, excess = 0;
+                decimal = 1;
+                for (p++; *p >= '0' && *p <= '9'; p++) {
+                    if (digits < 9) {
+                        fraction = fraction * 10 + (*p - '0');
+                        digits++;
+                    } else if (*p != '0')
+                        excess = 1;
+                }
+                while (digits++ < 9) fraction *= 10;
+                if (neg) fraction = -(fraction + excess);
             }
             p = bd_skip_space (p);
         }
@@ -362,6 +392,7 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
             if (!strcmp (word, "ago")) {
                 if (last_field < 0) return -1;
                 rel[last_field] -= 2 * last_amount;
+                rel_nsec -= 2 * last_nsec;
                 last_field = -1;
                 continue;
             }
@@ -392,7 +423,7 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
         if (wd >= 0) {
             /* An unsigned number is the day's ordinal, as a word is:
                "3 friday" is "third friday" (GNU's tUNUMBER tDAY). */
-            if ((have_amount == 1 && sign) || day_number >= 0) return -1;
+            if ((have_amount == 1 && sign) || decimal || day_number >= 0) return -1;
             day_number = wd;
             day_ordinal = have_amount ? amount : 0;
             seen = 1;
@@ -410,10 +441,14 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
             }
         }
         if (u < 0) return -1;
+        /* Only seconds take a fraction. */
+        if (decimal && (units[u].field != 3 || units[u].mult != 1)) return -1;
         long long add = amount * units[u].mult;
         rel[units[u].field] += add;
+        rel_nsec += fraction;
         last_field = units[u].field;
         last_amount = add;
+        last_nsec = fraction;
         seen = 1;
     }
     if (!seen) return -1;
@@ -476,8 +511,15 @@ bd_parse_relative (const char *s, time_t base, long base_nsec, int utc,
                 return -1;
         }
     }
+    rel_nsec += base_nsec;
+    rel[3] += rel_nsec / 1000000000;
+    rel_nsec %= 1000000000;
+    if (rel_nsec < 0) {
+        rel_nsec += 1000000000;
+        rel[3]--;
+    }
     *out = t + (time_t) rel[3];
-    *nsec = base_nsec;
+    *nsec = (long) rel_nsec;
     return 0;
 }
 
@@ -546,6 +588,26 @@ bd_parse_wall (const char *s, const struct timespec *now, time_t *out, long *nse
     return bd_parse_d (s, &ref, out, nsec, 1);
 }
 
+static int bd_parse_items (const char *, const struct timespec *, time_t *, long *, int);
+
+/* Does the absolute text S, which parses, already hold a time of day?
+   bd_parse_items takes one at most, so it then refuses another. */
+static int
+bd_has_clock (const char *s, const struct timespec *now)
+{
+    size_t n = strlen (s);
+    time_t t;
+    long nsec;
+    if (!strcmp (s, "now")) return 0;
+    char *probe = malloc (n + sizeof " 0:00");
+    if (!probe) return 1;
+    memcpy (probe, s, n);
+    memcpy (probe + n, " 0:00", sizeof " 0:00");
+    int rc = bd_parse_items (probe, now, &t, &nsec, 1);
+    free (probe);
+    return rc != 0;
+}
+
 /* MIN_CUT is 0, or the length of an absolute part that must be read
    whole: bd_parse_reordered joins "ABSOLUTE RELATIVE", and a number at the
    end of ABSOLUTE that is now next to a moved day name is not that day's
@@ -586,7 +648,12 @@ bd_parse_with_relative_at (const char *s, const struct timespec *now,
         const char *last = strrchr (copy, ' ');
         last = last ? last + 1 : copy;
         int ends_in_time = *last >= '0' && *last <= '9' && strchr (last, ':') && strspn (last, "0123456789:.,-Tt") == strlen (last);
-        if (ends_in_time && (*rest == '+' || *rest == '-')) {
+        /* "CET DST" is one zone: start at its name. */
+        if (last != copy && !strcasecmp (last, "dst")) {
+            while (last > copy && last[-1] == ' ') last--;
+            while (last > copy && last[-1] != ' ') last--;
+        }
+        if (ends_in_time && (*rest == '+' || *rest == '-') && !bd_signed_decimal (rest)) {
             /* GNU allows whitespace between the sign and numeric zone. */
             const char *z = bd_skip_space (rest + 1);
             if (*z < '0' || *z > '9') continue;
@@ -612,13 +679,17 @@ bd_parse_with_relative_at (const char *s, const struct timespec *now,
             /* The relative items (a day of the week first) act on the wall
                time in that zone; the correction then applies to the whole
                date and time, so it can move the day (G187). */
-            if (bd_parse_relative (rest, wall, wall_nsec, 1, dated, out, nsec) == 0) {
+            if (!strchr (rest, ':') &&
+                bd_parse_relative (rest, wall, wall_nsec, 1, dated, out, nsec) == 0) {
                 free (copy);
                 *out -= (time_t) offset;
                 return 0;
             }
             continue;
         }
+        /* A colon here is a clock among the relative items, and GNU takes
+           one time of day: "03:04 04:05" is invalid. */
+        if (strchr (rest, ':') && bd_has_clock (copy, now)) continue;
         /* A named zone after the time of day ("23:00 EST", "UTC-2"): the
            relative items act on the wall time in that zone, as for a numeric
            correction, and the zone's offset applies last (G189). */
@@ -793,6 +864,21 @@ bd_zone_word (const char *word, long *seconds)
     return -1;
 }
 
+/* May "DST" follow zone WORD ("CET DST" is an hour east of CET)? Not when
+   the abbreviation already names daylight time. */
+static int
+bd_zone_takes_dst (const char *word)
+{
+    static const char *const daylight[] = {
+        "west", "bst", "brst", "ndt", "adt", "clst", "edt", "cdt", "mdt",
+        "pdt", "akdt", "hadt", "cest", "mest", "mesz", "eest", "msd", "nzdt",
+        NULL
+    };
+    for (int i = 0; daylight[i]; i++)
+        if (!strcmp (word, daylight[i])) return 0;
+    return 1;
+}
+
 /* A year written after a calendar date: "Mar 5, 2024" or "5 Mar 24".
    Takes the number only when it is not the hour of a time of day. */
 static int
@@ -881,6 +967,14 @@ bd_parse_items (const char *s, const struct timespec *now,
                 if (zones++)
                     return -1;
                 zone = z;
+                char next[16];
+                const char *after = bd_skip_space (p);
+                if (bd_read_word (&after, next, sizeof next) && !strcmp (next, "dst") &&
+                    bd_zone_takes_dst (word)) {
+                    zone += 3600;
+                    p = after;
+                    continue;
+                }
                 /* GNU's "zone: tZONE tSNUMBER o_colon_minutes": UTC+3,
                    UTC -0500, UTC+05:30, EST+1 (the offset is added to the
                    zone). One or two digits are hours, more are HHMM; a
@@ -984,8 +1078,19 @@ bd_parse_items (const char *s, const struct timespec *now,
             year_digits = d;
             mon = (int) b - 1;
             day = (int) c;
-            if ((*p == 'T' || *p == 't') && p[1] >= '0' && p[1] <= '9')
-                p++;
+            /* T starts HH:MM[:SS], or an hour with a numeric zone. It is not
+               the letter zone here, and a bare hour is not enough. */
+            if ((*p == 'T' || *p == 't') && !bd_is_alpha (p[1])) {
+                p = bd_skip_space (p + 1);
+                const char *q = p;
+                if (bd_read_num (&q, &v, &d) < 0)
+                    return -1;
+                if (*q != ':') {
+                    q = bd_skip_space (q);
+                    if (*q != '+' && *q != '-')
+                        return -1;
+                }
+            }
             continue;
         }
 
@@ -1160,7 +1265,15 @@ bd_parse_d (const char *s, const struct timespec *now,
     /* Slash dates (Y/M/D and GNU's M/D/Y) are bd_parse_items'. */
     const int fmt_zulu[] = { 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0 };
     const int fmt_terminal_ok[] = { 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1 };
-    for (int i = 0; fmts[i]; i++) {
+    /* strptime reads "26-3-1" as year 26. A blank in its format also matches
+       nothing, so "2026-03-210" would be day 21 at hour 0. Both go to
+       bd_parse_items, which sees whole numbers. */
+    struct tm probe;
+    memset (&probe, 0, sizeof probe);
+    const char *day_end = strptime (s, "%Y-%m-%d", &probe);
+    int whole_numbers = (strspn (s, "0123456789") == 2 && s[2] == '-') ||
+                        (day_end && *day_end >= '0' && *day_end <= '9');
+    for (int i = 0; !whole_numbers && fmts[i]; i++) {
         char *e = strptime (s, fmts[i], &t);
         if (e && fmt_terminal_ok[i] && (*e == '\0' || (*e == 'Z' && e[1] == '\0')
             || strcmp (e, " UTC") == 0)) {
@@ -1229,6 +1342,11 @@ bd_parse_reordered (const char *s, const struct timespec *now,
         if (k && lw[k - 1] == ',') lw[--k] = '\0';
         int take = 0;
         long ord;
+        /* "1.5" or "-1.25", the count of a seconds item. */
+        const char *num = lw + (lw[0] == '+' || lw[0] == '-');
+        size_t whole = strspn (num, "0123456789");
+        int decimal = whole && (num[whole] == '.' || num[whole] == ',') && num[whole + 1] &&
+            !num[whole + 1 + strspn (num + whole + 1, "0123456789")];
         if (!strcmp (lw, "ago")) {
             /* "ago" belongs to the unit right before it; it must not move
                to one that a number stood between ("week 3 ago" is invalid
@@ -1245,11 +1363,10 @@ bd_parse_reordered (const char *s, const struct timespec *now,
             take = 1;
         else if (bd_ordinal_word (lw, &ord) && i + 1 < nt)
             take = 2;
-        else if ((lw[0] == '+' || lw[0] == '-') && i > 0 && strchr (tok[i - 1], ':') &&
+        else if (!decimal && (lw[0] == '+' || lw[0] == '-') && i > 0 && strchr (tok[i - 1], ':') &&
                  lw[1] >= '0' && lw[1] <= '9')
             take = 0;   /* "10:00 +1": a zone correction on the time (G178) */
-        else if (i + 1 < nt && strspn (lw + (lw[0] == '+' || lw[0] == '-'), "0123456789") ==
-                     strlen (lw + (lw[0] == '+' || lw[0] == '-')) && lw[lw[0] == '+' || lw[0] == '-']) {
+        else if (i + 1 < nt && (decimal || (whole && !num[whole]))) {
             char nw[32];
             size_t m = 0;
             for (const char *c = tok[i + 1]; *c && m + 1 < sizeof nw; c++)
@@ -1409,7 +1526,7 @@ bd_edge_zone (const char *s, const struct timespec *now,
 {
     const char *wptr[64];
     size_t wlen[64];
-    int n = 0, zone_at = -1, zones = 0;
+    int n = 0, zone_at = -1, zones = 0, span = 1;
     const char *p = s;
     long off = 0;
 
@@ -1438,9 +1555,14 @@ bd_edge_zone (const char *s, const struct timespec *now,
             zones++;
             zone_at = i;
             off = sec;
+            if (i + 1 < n && wlen[i + 1] == 3 && !strncasecmp (wptr[i + 1], "dst", 3) &&
+                bd_zone_takes_dst (word)) {
+                off += 3600;
+                span = 2;
+            }
         }
     }
-    if (zones != 1 || (zone_at != 0 && zone_at != n - 1)) return -1;
+    if (zones != 1 || (zone_at != 0 && zone_at + span != n)) return -1;
     {
         char *rest = malloc (strlen (s) + 1);
         size_t o = 0;
@@ -1448,7 +1570,7 @@ bd_edge_zone (const char *s, const struct timespec *now,
         time_t as_utc;
         if (!rest) return -1;
         for (int i = 0; i < n; i++) {
-            if (i == zone_at) continue;
+            if (i >= zone_at && i < zone_at + span) continue;
             if (o) rest[o++] = ' ';
             memcpy (rest + o, wptr[i], wlen[i]);
             o += wlen[i];

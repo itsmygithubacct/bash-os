@@ -28,8 +28,9 @@
  * §4.1: bashclock has time underpinnings but no date(1) shape).
  *
  * The -d parser (common/date-parse.h, shared with touch -d) accepts:
- *   YYYY-MM-DDTHH[:MM[:SS[.FRAC]]][Z|+HH:MM|-HHMM]
- *                              (ISO 8601 with optional zone)
+ *   YYYY-MM-DDTHH:MM[:SS[.FRAC]][Z|+HH:MM|-HHMM]
+ *                              (ISO 8601 with optional zone; THH alone
+ *                               needs a numeric zone, as in GNU)
  *   YYYY-MM-DD HH[:MM[:SS[.FRAC]]]   (separator space variant)
  *   [DAY[,]] D Mon YYYY HH:MM:SS UTC|GMT|+HHMM|-HH:MM
  *                              (RFC/email timestamp)
@@ -420,17 +421,17 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
         /* A field width on a single conversion (%5d, %_5m, %10A, %^10b):
            musl's strftime drops widths, so pad here as GNU does. Numbers
            pad with '0' (%e with spaces) unless '_' asks for spaces or '-'
-           for none; names pad with spaces ('0' gives zeros). %+e has no
+           for none; names, %T and %Z pad with spaces ('0' gives zeros). %+e has no
            width but still zero-pads, unlike %e. */
         int plus_bare_e = (spec == 'e' && last_pad == '+' &&
                            !(width_start < k && width > 0));
         if (plus_bare_e)
             width = 2;
         if (((width_start < k && width > 0) || plus_bare_e) && width < 1024 && spec
-            && strchr ("aAbBCdegGhHIjmMpuUVwWyY", spec)) {
+            && strchr ("aAbBCdegGhHIjmMpSTuUVwWyYZ", spec)) {
             char tbuf[256], pbuf[1280];
             int pad_flag = 0;
-            int numeric = strchr ("CdegGHIjmMuUVwWyY", spec) != NULL;
+            int numeric = strchr ("CdegGHIjmMSuUVwWyY", spec) != NULL;
             for (size_t f = i + 1; f < width_start; f++)
                 if (fmt[f] == '-' || fmt[f] == '_' || fmt[f] == '0' || fmt[f] == '+')
                     pad_flag = fmt[f];
@@ -438,6 +439,12 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
             if (pad_flag == '+')
                 pad_flag = '0';
             bd_strftime_one (spec, tm, tbuf, sizeof tbuf);
+            if (spec == 'Z') {
+                char zbuf[256];
+                const char *label = bd_zone_display (tm, utc, zbuf, sizeof zbuf);
+                if (label)
+                    snprintf (tbuf, sizeof tbuf, "%s", label);
+            }
             char *v = tbuf;
             if (numeric) {
                 while (*v == ' ') v++;
@@ -445,7 +452,7 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
             }
             if (casefold) {
                 int mode = casefold == '^' || strchr ("aAbBh", spec) ? 'U'
-                         : spec == 'p' ? 'L' : 0;
+                         : spec == 'p' || spec == 'Z' ? 'L' : 0;
                 for (char *q = v; *q; q++) {
                     if (mode == 'U' && *q >= 'a' && *q <= 'z') *q = (char) (*q - 32);
                     else if (mode == 'L' && *q >= 'A' && *q <= 'Z') *q = (char) (*q + 32);
@@ -1247,7 +1254,7 @@ char *date_doc[] = {
     "                 print the last modification time of FILE",
     "    -d STRING, --date=STRING",
     "                 parse STRING; accepted shapes:",
-    "                   YYYY-MM-DD[THH[:MM[:SS[.FRAC]]]][Z|+HH:MM|-HHMM]",
+    "                   YYYY-MM-DD[THH:MM[:SS[.FRAC]]][Z|+HH:MM|-HHMM]",
     "                   YYYY-MM-DD HH[:MM[:SS[.FRAC]]]",
     "                   [DAY[,]] D Mon YYYY HH:MM:SS UTC|GMT|+HHMM|-HH:MM",
     "                   Mon D[, YYYY]  D Mon [YYYY]  D-Mon-YYYY  MM/DD[/YYYY]",

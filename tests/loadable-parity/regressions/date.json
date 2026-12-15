@@ -521,6 +521,72 @@
       "requires": [
         "date"
       ]
+    },
+    {
+      "id": "r118-a3-001-time-and-zone-width",
+      "kind": "parity",
+      "purpose": "Pad %S, %T and %Z to an explicit width, with the padding and case flags.",
+      "script": "export LC_ALL=C TZ=EST5EDT,M3.2.0,M11.1.0\ndate -d @1772953205 '+%3S|%_5S|%-5S|%12T|%012T|%-12T|%10Z|%010Z|%-10Z|%#10Z|%3H'\ndate -u -d @1772953205 '+%10Z|%#10Z|%S|%T|%Z'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r118-a3-002-zone-dst",
+      "kind": "parity",
+      "purpose": "DST after a standard zone name adds an hour, also before relative items; a daylight zone name does not take it.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor z in 'CET DST' 'EST dst' 'CET DST +1 day' 'CET DST 1 month' 'CEST DST' 'DST'; do\n  date -d \"2026-06-01 00:30 $z\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r118-a3-003-long-day",
+      "kind": "parity",
+      "purpose": "A day number with extra digits is invalid, not split into a day and an hour.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor s in '2026-03-210 01:30' '2026-03-210' '2026-03-2101:30' '2026-03-21 01:30' '2026-03-21 01'; do\n  date -d \"$s\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r118-a3-004-two-digit-year",
+      "kind": "parity",
+      "purpose": "YY-MM-DD years are 1969-2068, with or without a time; a four-digit 0026 stays year 26.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor s in 26-3-1 70-1-1 69-01-01 68-12-31 '26-03-01 10:20' 26-03-01T10:20:30Z '26-03-01 +1 day' 0026-03-01; do\n  date -d \"$s\" '+%s'\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r118-a3-005-fractional-seconds",
+      "kind": "parity",
+      "purpose": "Relative seconds take a fraction with either sign, with ago and before or after the date; other units do not.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor r in '1.5 sec' '+1.5 seconds' '-1.25 seconds' '-0.5 sec' '1.5 seconds ago' '-1.25 seconds ago' 'UTC -1.25 seconds' '1.5 sec 0.75 sec' '-1.0000000001 sec' '1.5 minutes' '1.5 days'; do\n  date -d \"2026-03-08 00:00 $r\" '+%F %T.%N' || echo rc=$?\ndone\ndate -d '1.5 seconds ago 2026-03-08 00:00' '+%F %T.%N'\ndate -d '2026-03-08 00:00:00.75 1.5 sec' '+%F %T.%N'\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r118-a3-007-malformed-times",
+      "kind": "parity",
+      "purpose": "Reject a trailing T, T with a bare hour and a second time of day; keep complete T times and one clock after relative items.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor s in '2026-03-08T' '2026-03-08T12' '2026-03-08 03:04 04:05' '2026-03-08 03:04 tomorrow 04:05' '2026-03-08 03:04 +0100 04:05' '2026-03-08T12:00' '2026-03-08T12+01' '2026-03-08T12:00Z' '2026-03-08 +1 day 12:00' '2026-03-08 tomorrow 04:05'; do\n  date -d \"$s\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
     }
   ]
 }
