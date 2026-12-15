@@ -1781,7 +1781,7 @@
 +      switch (current_token)
 +	{
 +	case WORD: case ASSIGNMENT_WORD: case NUMBER: case REDIR_WORD:
-+	  fprintf (stderr, "word unexpected\n");
++	  fprintf (stderr, "word unexpected%s\n", (parser_state & PST_CASEPAT) ? " (expecting \")\")" : "");
 +	  break;
 +	case '\n':
 +	  fprintf (stderr, "newline unexpected\n");
@@ -1945,7 +1945,7 @@
 +      switch (current_token)
 +	{
 +	case WORD: case ASSIGNMENT_WORD: case NUMBER: case REDIR_WORD:
-+	  fprintf (stderr, "word unexpected\n");
++	  fprintf (stderr, "word unexpected%s\n", (parser_state & PST_CASEPAT) ? " (expecting \")\")" : "");
 +	  break;
 +	case '\n':
 +	  fprintf (stderr, "newline unexpected\n");
@@ -3115,3 +3115,20 @@
  
    if (lvalue)
      {
+--- expr.c
++++ expr.c
+@@ -467,7 +467,13 @@
+     ;
+ 
+   if (p == NULL || *p == '\0')
+-    return (0);
++    {
++      if (bashos_dash_mode == 0)
++        return (0);
++      /* Empty arithmetic expansions require a primary in dash. */
++      if (expr == NULL)
++        expr = "";
++    }
+ 
+   pushexp ();
+   expression = savestring (expr);

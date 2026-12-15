@@ -35,3 +35,13 @@ rc=0
 ./dash -c 'echo $(( 5 + $(printf "") ))' >out 2>err || rc=$?
 [[ $rc == 2 && ! -s out ]]
 grep -Fq 'arithmetic expression: expecting primary: " 5 +  "' err
+for expression in '' ' ' '   '; do
+    rc=0
+    ./dash -c "echo \$(($expression))" >out 2>err || rc=$?
+    [[ $rc == 2 && ! -s out ]]
+    grep -Fq "arithmetic expression: expecting primary: \"$expression\"" err
+done
+rc=0
+./dash -n -c 'case x in a b) :;; esac' >out 2>err || rc=$?
+[[ $rc == 2 && ! -s out ]]
+grep -Fq 'word unexpected (expecting ")")' err
