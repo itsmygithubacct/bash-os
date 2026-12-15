@@ -740,6 +740,51 @@
       "script": "export TZ=UTC0\necho x > f\ntar --mtime=@0 --owner=bigu:3000000 --group=staff:50 -cf g.tar f\ntar -tvf g.tar --numeric-owner\ntar -tvf g.tar\ntar --mtime=@0 -H pax --owner=directory.user.account.name.example:1668600001 --group=uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu:4000000 -cf p.tar f\ntar -tvf p.tar --numeric-owner\ntar -tvf p.tar\nst=0; tar --mtime=@0 -H ustar --owner=x:3000000 -cf u.tar f 2>/dev/null || st=$?\necho \"ustar status $st\"\ntar -tf u.tar\nrm -f f g.tar p.tar u.tar",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r118-diff-escapes-names",
+      "kind": "parity",
+      "purpose": "tar -d writes member names escaped in its reports and warnings (newline, tab, and ':' before the message), so each report stays on one line; the target in \"Not linked to\" is escaped too.",
+      "requires": [
+        "tar",
+        "touch",
+        "ln",
+        "rm",
+        "cat",
+        "sed"
+      ],
+      "script": "printf '1\\n' > $'t\\tb'; printf '2\\n' > $'new\\nline'; printf '3\\n' > a:b; printf '4\\n' > $'gone\\nx'; /usr/bin/ln $'t\\tb' lk\n/usr/bin/touch -d @86400 $'t\\tb' $'new\\nline' a:b $'gone\\nx'\ntar -cf /tmp/v.tar $'t\\tb' $'new\\nline' a:b $'gone\\nx' lk\n/usr/bin/rm $'gone\\nx' lk; printf '1\\n' > lk\nfor f in $'t\\tb' $'new\\nline' a:b; do echo more >> \"$f\"; done\n/usr/bin/touch -d @86400 $'t\\tb' $'new\\nline' a:b lk\nst=0; tar -df /tmp/v.tar > /tmp/o 2> /tmp/e || st=$?\n/usr/bin/cat /tmp/o; /usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; echo \"rc=$st\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r118-posix-non-ascii-path",
+      "kind": "parity",
+      "purpose": "tar --format=posix stores a non-ASCII member name (file and directory) in a pax path record, an ASCII name in none, and the archive extracts. The archive itself is removed.",
+      "requires": [
+        "tar",
+        "touch",
+        "mkdir",
+        "grep",
+        "rm"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nf=$'\\303\\251'; d=$'d\\303\\251'\n/usr/bin/mkdir \"$d\" o; echo 1 > \"$f\"; echo 2 > plain\n/usr/bin/touch -d @86400 \"$f\" \"$d\" plain\ntar --format=posix --pax-option=delete=atime,delete=ctime -cf x.tar \"$f\" \"$d\" plain\n/usr/bin/grep -ao '[0-9]* path=.*' x.tar\ntar -xf x.tar -C o\n/usr/bin/rm x.tar\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r118-exclude-tag-all-notice",
+      "kind": "parity",
+      "purpose": "tar -cv --exclude-tag-all=TAG reports each directory it leaves out for holding TAG; without -v, with --warning=no-cachedir, or when --exclude already leaves the directory out, there is no notice.",
+      "requires": [
+        "tar",
+        "mkdir",
+        "sort",
+        "sed"
+      ],
+      "script": "/usr/bin/mkdir -p s/c; echo x > s/c/f; echo y > s/g; : > s/c/TAG\nt() { echo \"== $*\"; tar --exclude-tag-all=TAG \"$@\" -cf /tmp/x.tar s > /tmp/o 2> /tmp/e; /usr/bin/sort /tmp/o; /usr/bin/sed 's/^.*tar: /tar: /' /tmp/e; tar -tf /tmp/x.tar | /usr/bin/sort; }\nt -v\nt\nt -v --warning=no-cachedir\nt -v --exclude=c\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

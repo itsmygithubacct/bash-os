@@ -1560,9 +1560,14 @@ static int pax_compare_member(FILE *f, const struct bashos_pax_read_options *opt
     snprintf(shown, sizeof shown, "%s", name);
     size_t sl = strlen(shown);
     while(sl > 1 && shown[sl-1] == '/') shown[--sl] = 0;
+    /* The name as the reports write it, in the --quoting-style. */
+    char label[4 * sizeof shown];
+    char *quoted = tar_quote_colon(shown, options->quoting);
+    snprintf(label, sizeof label, "%s", quoted ? quoted : shown);
+    free(quoted);
     const char *what = NULL;     /* the one difference that ends the checks */
     int differs = 0, body_left = 1;
-#define PAX_DIFF(msg) do { printf("%s: %s\n", shown, (msg)); differs++; } while(0)
+#define PAX_DIFF(msg) do { printf("%s: %s\n", label, (msg)); differs++; } while(0)
     struct stat st;
     int got = (options->dereference ? stat : lstat)(shown, &st);
     int saved = errno;
@@ -1570,22 +1575,25 @@ static int pax_compare_member(FILE *f, const struct bashos_pax_read_options *opt
     case '2': {
         char target[4096];
         ssize_t n = readlink(shown, target, sizeof target - 1);
-        if(n < 0){ builtin_error("%s: Warning: Cannot readlink: %s", shown, strerror(errno)); differs++; break; }
+        if(n < 0){ builtin_error("%s: Warning: Cannot readlink: %s", label, strerror(errno)); differs++; break; }
         target[n] = 0;
         if(strcmp(target, ln)) what = "Symlink differs";
         break;
     }
     case '1': {
         struct stat target;
-        if(got < 0){ builtin_error("%s: Warning: Cannot stat: %s", shown, strerror(saved)); differs++; break; }
-        if(stat(ln, &target) < 0){ builtin_error("%s: Warning: Cannot stat: %s", ln, strerror(errno)); differs++; break; }
-        if(st.st_dev != target.st_dev || st.st_ino != target.st_ino){
-            char msg[4200]; snprintf(msg, sizeof msg, "Not linked to %s", ln); PAX_DIFF(msg);
+        if(got < 0){ builtin_error("%s: Warning: Cannot stat: %s", label, strerror(saved)); differs++; break; }
+        int lost = stat(ln, &target) < 0 ? errno : 0;
+        char *ql = tar_quote_colon(ln, options->quoting);
+        if(lost){ builtin_error("%s: Warning: Cannot stat: %s", ql ? ql : ln, strerror(lost)); differs++; }
+        else if(st.st_dev != target.st_dev || st.st_ino != target.st_ino){
+            printf("%s: Not linked to %s\n", label, ql ? ql : ln); differs++;
         }
+        free(ql);
         break;
     }
     case '5': case '3': case '4': case '6': {
-        if(got < 0){ builtin_error("%s: Warning: Cannot stat: %s", shown, strerror(saved)); differs++; break; }
+        if(got < 0){ builtin_error("%s: Warning: Cannot stat: %s", label, strerror(saved)); differs++; break; }
         mode_t want = typeflag == '5' ? S_IFDIR : typeflag == '3' ? S_IFCHR : typeflag == '4' ? S_IFBLK : S_IFIFO;
         if((st.st_mode & S_IFMT) != want){ what = "File type differs"; break; }
         if(typeflag == '3' || typeflag == '4'){
@@ -1597,7 +1605,7 @@ static int pax_compare_member(FILE *f, const struct bashos_pax_read_options *opt
         break;
     }
     case '0': case '\0': case '7': {
-        if(got < 0){ builtin_error("%s: Warning: Cannot stat: %s", shown, strerror(saved)); differs++; break; }
+        if(got < 0){ builtin_error("%s: Warning: Cannot stat: %s", label, strerror(saved)); differs++; break; }
         if(!S_ISREG(st.st_mode)){ what = "File type differs"; break; }
         if((st.st_mode & 07777) != (mode & 07777)) PAX_DIFF("Mode differs");
         uid_t uid; gid_t gid;
@@ -1609,7 +1617,7 @@ static int pax_compare_member(FILE *f, const struct bashos_pax_read_options *opt
         if((unsigned long long)st.st_size != realsize){ what = "Size differs"; break; }
         if(sparse) break;        /* holes: sizes and times only */
         FILE *in = fopen(shown, "rb");
-        if(!in){ builtin_error("%s: Warning: Cannot open: %s", shown, strerror(errno)); differs++; break; }
+        if(!in){ builtin_error("%s: Warning: Cannot open: %s", label, strerror(errno)); differs++; break; }
         unsigned char a[16384], b[16384];
         unsigned long left = sz;
         int same = 1;
@@ -2843,6 +2851,14 @@ static int ustar_name_ok(const char *path){
     return strlen(path) <= 100 || ustar_split(path);
 }
 
+/* tar --format=posix: whether GNU tar gives NAME a path record, for being
+   over 100 bytes or not plain ASCII. */
+static int posix_path_record(const char *name){
+    if(strlen(name) > 100) return 1;
+    for(; *name; name++) if((unsigned char)*name >= 0x80) return 1;
+    return 0;
+}
+
 enum pax_keyword_kind { PAX_LOCAL, PAX_GLOBAL, PAX_DELETE };
 struct pax_keyword {
     struct pax_keyword *next;
@@ -3247,14 +3263,24 @@ static int member_excluded(const struct bashos_pax_write_context *ctx, const cha
     const char *base = strrchr(path, '/');
     for(struct pax_exclude_rule *r = ctx->local_patterns; r; r = r->next)
         if(!fnmatch(r->text, base ? base + 1 : path, 0)) return 1;
+    /* Before the tags: a directory a pattern leaves out gets no notice. */
+    if(name_excluded(ctx->excludes, ctx->exclude_anchored, ctx->nexcludes, path, ctx->no_match_slash)) return 1;
     for(struct pax_exclude_rule *r = ctx->rule_files; r; r = r->next){
         if(!r->tag) continue;
         struct stat st;
         if((ctx->dereference ? stat : lstat)(path, &st) < 0 || !S_ISDIR(st.st_mode)) break;
         char tag[PATH_MAX];
-        if(path_join3(tag, sizeof tag, path, r->text) == 0 && !lstat(tag, &st)) return 1;
+        if(path_join3(tag, sizeof tag, path, r->text) < 0 || lstat(tag, &st) < 0) continue;
+        if(ctx->tar_words && ctx->verbose_out && !ctx->quiet_cachedir){
+            /* GNU tar -v names the directory, with its '/', and the tag. */
+            tag[strlen(tag) - strlen(r->text)] = 0;
+            char *qd = tar_quote_colon(tag, ctx->quoting), *qt = tar_quote(r->text, ctx->quoting);
+            builtin_error("%s: contains a cache directory tag %s; directory not dumped", qd ? qd : tag, qt ? qt : r->text);
+            free(qd); free(qt);
+        }
+        return 1;
     }
-    return name_excluded(ctx->excludes, ctx->exclude_anchored, ctx->nexcludes, path, ctx->no_match_slash);
+    return 0;
 }
 
 /* -u: whether the archive already has NAME at least as new as MTIME, or
@@ -3637,11 +3663,12 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         stored_path = named;
         need_path_ext = strlen(named) > (fmt == BASHOS_PAX_FMT_OLDGNU ? 99U : 100U);
     }
-    /* tar --format=posix: a name over 100 bytes goes in a path record and
-       the header holds its first 100, as GNU tar writes it (no prefix). */
+    /* tar --format=posix: a name over 100 bytes or not ASCII goes in a path
+       record and the header holds its first 100 bytes, as GNU tar writes it
+       (no prefix). */
     char posix_name[101];
-    if(ctx->posix && fmt == BASHOS_PAX_FMT_DEFAULT && strlen(named) > 100){
-        memcpy(posix_name, named, 100); posix_name[100] = 0;
+    if(ctx->posix && fmt == BASHOS_PAX_FMT_DEFAULT && posix_path_record(named)){
+        snprintf(posix_name, sizeof posix_name, "%.100s", named);
         stored_path = posix_name;
         need_path_ext = 1;
     }
@@ -3992,14 +4019,14 @@ int bashos_pax_write_dumpdir(FILE *out, const char *path, const struct stat *stp
     } else {
         char *recs = NULL; size_t rl = 0, rcap = 0;
         /* tar: "d/", as write_member_named names a directory; posix: a
-           name over 100 bytes in a path record, its first 100 in the
-           header. */
+           name over 100 bytes or not ASCII in a path record, its first
+           100 bytes in the header. */
         const char *hn = ctx->tar_words ? named : arc;
         int need_path = !ustar_name_ok(hn);
         const char *stored = need_path ? pax_fallback_name(hn) : hn;
         char posix_name[101];
-        if(ctx->posix && strlen(hn) > 100){
-            memcpy(posix_name, hn, 100); posix_name[100] = 0;
+        if(ctx->posix && posix_path_record(hn)){
+            snprintf(posix_name, sizeof posix_name, "%.100s", hn);
             stored = posix_name; need_path = 1;
         }
         bad = (ctx->xattrs && pax_xattr_records(path, 0, &recs, &rl, &rcap) < 0) ||

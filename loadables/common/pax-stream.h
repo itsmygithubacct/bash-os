@@ -190,8 +190,10 @@ struct bashos_pax_write_context {
     /* tar: the archive being written, which is never stored in itself. */
     int self_set;
     /* tar --ignore-failed-read: an unreadable file is a warning only;
-       quiet_failed_read (--warning=no-failed-read) leaves the warning out. */
-    int ignore_failed_read, quiet_failed_read;
+       quiet_failed_read (--warning=no-failed-read) leaves the warning out.
+       quiet_cachedir (--warning=no-cachedir): no notice with -v for a
+       directory that --exclude-tag-all leaves out. */
+    int ignore_failed_read, quiet_failed_read, quiet_cachedir;
     /* tar --no-wildcards-match-slash: '*' in an --exclude stops at '/'. */
     int no_match_slash;
     /* strip_slash: the ".." prefixes already reported, as "M" or "H"

@@ -604,8 +604,9 @@ static int tar_set_format(struct bashos_pax_write_context *writer, const char *n
 /* -b N (blocks of 512 bytes) or --record-size=BYTES (BYTES_FORM): the
    archive's record size, as GNU tar checks it. */
 /* --warning=KEYWORD: GNU tar's keywords, each also as no-KEYWORD. Only
-   failed-read (and all/none) changes what this tar says: whether
-   --ignore-failed-read's warnings are printed. */
+   failed-read and cachedir (and all/none) change what this tar says:
+   whether --ignore-failed-read's warnings and --exclude-tag-all's
+   notices are printed. */
 static int tar_set_warning(struct bashos_pax_write_context *w, const char *value)
 {
     static const char *const words[] = { "all", "alone-zero-block", "bad-dumpdir", "cachedir",
@@ -614,10 +615,12 @@ static int tar_set_warning(struct bashos_pax_write_context *w, const char *value
         "rename-directory", "symlink-cast", "timestamp", "unknown-cast", "unknown-keyword", "xdev",
         "decompress-program", "existing-file", "xattr-write", "record-size", "failed-read",
         "missing-zero-blocks", "verbose", NULL };
-    if (!strcmp(value, "none") || !strcmp(value, "no-all") || !strcmp(value, "no-failed-read")) {
-        w->quiet_failed_read = 1; return 0;
-    }
-    if (!strcmp(value, "all") || !strcmp(value, "failed-read")) { w->quiet_failed_read = 0; return 0; }
+    if (!strcmp(value, "none") || !strcmp(value, "no-all")) { w->quiet_failed_read = w->quiet_cachedir = 1; return 0; }
+    if (!strcmp(value, "all")) { w->quiet_failed_read = w->quiet_cachedir = 0; return 0; }
+    if (!strcmp(value, "no-failed-read")) { w->quiet_failed_read = 1; return 0; }
+    if (!strcmp(value, "failed-read")) { w->quiet_failed_read = 0; return 0; }
+    if (!strcmp(value, "no-cachedir")) { w->quiet_cachedir = 1; return 0; }
+    if (!strcmp(value, "cachedir")) { w->quiet_cachedir = 0; return 0; }
     const char *k = strncmp(value, "no-", 3) ? value : value + 3;
     for (size_t i = 0; words[i]; i++) if (!strcmp(k, words[i])) return 0;
     builtin_error("invalid argument '%s' for '--warning'", value);

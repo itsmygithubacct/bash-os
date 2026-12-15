@@ -823,6 +823,8 @@ cp_regular (cp_ctx *c, const char *src, const char *dst, const struct stat *ss,
             cp_err (errno, "cannot remove %s", cp_q (dst));
             return -1;
         }
+        if (c->verbose)
+            cp_out ("removed %s\n", cp_q (dst));
         exists = 0;
     }
     cp_verbose (c, src, dst);

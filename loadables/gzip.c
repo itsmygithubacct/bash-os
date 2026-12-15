@@ -211,6 +211,22 @@ static int gzip_decode(int in, int out, unsigned long *mtime, const char *name, 
     return bgz_decode_named(in, out, mtime, name, head, used);
 }
 
+/* RESULT is BGZ_TRAILING_GARBAGE or BGZ_TRAILING_ZEROS: GNU gzip ignores
+   data after the last member that is not another member, with a warning
+   (exit status 2); zero padding is ignored silently unless -v. Returns
+   whether this counts as a warning. */
+static int gzip_trailing(const struct gzip_options *o, const char *shown, int result)
+{
+    int garbage = result == BGZ_TRAILING_GARBAGE;
+    if (!garbage && !o->verbose) return 0;
+    if (!o->quiet) {
+        fflush(stdout);
+        fputc('\n', stderr);
+        builtin_error("%s: decompression OK, trailing %s ignored", shown, garbage ? "garbage" : "zero bytes");
+    }
+    return 1;
+}
+
 static long long gzip_fd_size(int fd)
 {
     struct stat st;
@@ -399,26 +415,14 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     rc = o->decode ? gzip_decode(src, dst, &mtime, from_stdin ? "stdin" : file, force_copy) :
         bgz_encode_flags(src, dst, o->level, save_name ? base : NULL,
                          save_name ? (unsigned long)st.st_mtime : 0, o->rsyncable);
-    /* GNU gzip: data after the last member that is not another member is
-       ignored with a warning (exit status 2) once everything before it
-       decoded; zero padding is ignored silently unless -v. */
     if (rc == GZIP_ZIP_MORE) {
         if (!o->quiet) builtin_error("%s has more than one entry%s", file, filter ? "--rest ignored" : " -- unchanged");
         warned = 1;
         rc = filter ? 0 : 1;
     }
     if (rc == BGZ_TRAILING_GARBAGE || rc == BGZ_TRAILING_ZEROS) {
-        int garbage = rc == BGZ_TRAILING_GARBAGE;
+        warned = gzip_trailing(o, from_stdin ? "stdin" : file, rc);
         rc = 0;
-        if (garbage || o->verbose) {
-            warned = 1;
-            if (!o->quiet) {
-                fflush(stdout);
-                fputc('\n', stderr);
-                builtin_error("%s: decompression OK, trailing %s ignored",
-                              from_stdin ? "stdin" : file, garbage ? "garbage" : "zero bytes");
-            }
-        }
     }
     if (o->verbose && !rc && !o->test) bytes_out = gzip_fd_size(dst);
     if (spool_out && !rc && gzip_copy_out(dst, out)) rc = 1;
@@ -541,7 +545,7 @@ static int gzip_second_member(int fd, long long size)
 }
 
 /* -l: GNU gzip's listing of the stored sizes, from the header and the
-   trailer's CRC and length. */
+   trailer's CRC and length, once the whole file has decoded correctly. */
 static int gzip_list_one(const char *file, const struct gzip_options *o, struct gzip_list_state *ls, int in_tree)
 {
     size_t len = strlen(file), slen = strlen(o->suffix);
@@ -577,6 +581,17 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
         builtin_error("%s: %s", shown, bad == -3 || (bad == 0 && size < 18) ? "unexpected end of file" : "not in gzip format");
         ls->header_bytes = 0;   /* as GNU gzip's totals then count */
         rc = 1;
+        goto out;
+    }
+    /* The last 8 bytes are a trailer only in an intact file: decode it all,
+       discarding the data. As GNU gzip, a damaged file (status 1) or one
+       with trailing data (2 after the warning) is not listed. */
+    if (lseek(src, 0, SEEK_SET) < 0) { builtin_error("%s: %s", shown, strerror(errno)); rc = 1; goto out; }
+    int decoded = bgz_decode_named(src, -1, NULL, shown, NULL, 0);
+    if (decoded) {
+        if (decoded == BGZ_TRAILING_GARBAGE || decoded == BGZ_TRAILING_ZEROS)
+            rc = gzip_trailing(o, shown, decoded) ? 2 : 0;
+        else rc = 1;
         goto out;
     }
     unsigned long crc = trailer[0] | (unsigned long)trailer[1] << 8 | (unsigned long)trailer[2] << 16 | (unsigned long)trailer[3] << 24;
