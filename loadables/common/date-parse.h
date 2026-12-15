@@ -632,14 +632,16 @@ bd_parse_with_relative_at (const char *s, const struct timespec *now,
         if (bd_parse_d (copy, now, &base, &base_nsec, utc) != 0) continue;
         /* Does the prefix name a calendar date, or only a time of day?
            Parsed against a NOW three days later, a time-only prefix moves
-           with it. */
+           with it. Both probes are in UTC, so a DST change in those days
+           (or a zone abbreviation it makes invalid) does not matter. */
         int dated = 1;
         {
             struct timespec later = *now;
-            time_t b2;
+            time_t b1, b2;
             long n2;
             later.tv_sec += 3 * 86400;
-            if (bd_parse_d (copy, &later, &b2, &n2, utc) == 0 && b2 - base == 3 * 86400)
+            if (bd_parse_d (copy, now, &b1, &n2, 1) == 0 &&
+                bd_parse_d (copy, &later, &b2, &n2, 1) == 0 && b2 - b1 == 3 * 86400)
                 dated = 2;
         }
         const char *rest = bd_skip_space (s + cut);
@@ -879,6 +881,43 @@ bd_zone_takes_dst (const char *word)
     return 1;
 }
 
+/* GNU looks a zone word up among the local zone's own abbreviations (those
+   in use at NOW and over the next three quarters) before its table, and
+   such a word also states whether daylight time is in force. Returns that
+   state, 0 or 1, or -1 when WORD is not a local abbreviation, is one of
+   the universal names, or names both states. */
+static int
+bd_local_zone_dst (const char *word, time_t now, int utc)
+{
+    int first = 0, found = -1;
+    if (utc || !strcmp (word, "utc") || !strcmp (word, "gmt") || !strcmp (word, "ut"))
+        return -1;
+    for (int quarter = 0; quarter <= 3; quarter++) {
+        time_t t = now + (time_t) quarter * 90 * 86400;
+        struct tm tm;
+        char name[32];
+        if (!localtime_r (&t, &tm)) break;
+        int dst = tm.tm_isdst > 0;
+        if (!quarter) first = dst;
+        else if (dst == first) continue;
+        if (strftime (name, sizeof name, "%Z", &tm) && !strcasecmp (name, word)) {
+            if (found >= 0) return -1;
+            found = dst;
+        }
+        if (quarter) break;
+    }
+    return found;
+}
+
+/* Is daylight time in force (DST 1) or not (DST 0) at T, as a local
+   abbreviation said? "EST" on a July date in New York is invalid in GNU. */
+static int
+bd_local_dst_is (time_t t, int dst)
+{
+    struct tm tm;
+    return localtime_r (&t, &tm) && (tm.tm_isdst > 0) == dst;
+}
+
 /* A year written after a calendar date: "Mar 5, 2024" or "5 Mar 24".
    Takes the number only when it is not the hour of a time of day. */
 static int
@@ -910,6 +949,7 @@ bd_parse_items (const char *s, const struct timespec *now,
     int hour = 0, min = 0, sec = 0, merid = 0;
     long frac = 0, zone = 0;
     int dates = 0, times = 0, zones = 0, wdays = 0, last_time = 0;
+    int local_dst = -1;   /* the DST state a local zone abbreviation states */
     const char *p = s;
     char word[16];
 
@@ -967,11 +1007,13 @@ bd_parse_items (const char *s, const struct timespec *now,
                 if (zones++)
                     return -1;
                 zone = z;
+                local_dst = bd_local_zone_dst (word, now->tv_sec, utc);
                 char next[16];
                 const char *after = bd_skip_space (p);
                 if (bd_read_word (&after, next, sizeof next) && !strcmp (next, "dst") &&
                     bd_zone_takes_dst (word)) {
                     zone += 3600;
+                    if (local_dst >= 0) local_dst = 1;
                     p = after;
                     continue;
                 }
@@ -985,6 +1027,7 @@ bd_parse_items (const char *s, const struct timespec *now,
                     long adjustment;
                     if (bd_signed_zone (&r, &adjustment) == 0 && !bd_is_alpha (*bd_skip_space (r))) {
                         zone += adjustment;
+                        local_dst = -1;
                         p = r;
                     }
                 }
@@ -1177,7 +1220,7 @@ bd_parse_items (const char *s, const struct timespec *now,
         day = base.tm_mday;
     } else if (year < 0) {
         year = base.tm_year + 1900L;
-    } else if (year_digits <= 2) {
+    } else if (year_digits == 2) {              /* "5" is the year 5 */
         year += year < 69 ? 2000 : 1900;
     }
     if (year > 100000000LL)
@@ -1195,6 +1238,8 @@ bd_parse_items (const char *s, const struct timespec *now,
     if (bd_convert_tm (&t, utc || zones, out) < 0)
         return -1;
     *out -= (time_t) zone;
+    if (local_dst >= 0 && !bd_local_dst_is (*out, local_dst))
+        return -1;
     *nsec = frac;
     return 0;
 }
@@ -1517,6 +1562,39 @@ bd_normalize_day_items (const char *s, int *num_day)
 
 static int bd_parse_date_rest (const char *, const struct timespec *, time_t *, long *, int);
 
+/* Is the local abbreviation whose offset is OFF and DST state is DST in
+   season for REST, the text without it? GNU checks the starting time,
+   before any relative item moves it: the absolute part of REST (its longest
+   run of words that parses), or NOW when it has none. */
+static int
+bd_edge_zone_in_season (const char *rest, const struct timespec *now, long off, int dst)
+{
+    time_t wall, t;
+    long nsec;
+    size_t best = 0, len = strlen (rest);
+    char *run = malloc (len + 1);
+    if (!run) return 0;
+    if (bd_parse_wall ("now", now, &wall, &nsec, 0) != 0) {
+        free (run);
+        return 0;
+    }
+    for (size_t a = 0; a < len; a++) {
+        if (a && rest[a - 1] != ' ') continue;
+        for (size_t b = len; b > a + best; b--) {
+            if (rest[b] && rest[b] != ' ') continue;
+            memcpy (run, rest + a, b - a);
+            run[b - a] = '\0';
+            if (bd_parse_wall (run, now, &t, &nsec, 0) == 0) {
+                wall = t;
+                best = b - a;
+                break;
+            }
+        }
+    }
+    free (run);
+    return bd_local_dst_is (wall - (time_t) off, dst);
+}
+
 /* One zone word at either end ("now UTC", "EST now", "friday UTC") is the
    zone of the civil time the other words produce. A zone between words
    ("3 UTC day") is not peeled. Two zone words are not peeled. */
@@ -1526,7 +1604,7 @@ bd_edge_zone (const char *s, const struct timespec *now,
 {
     const char *wptr[64];
     size_t wlen[64];
-    int n = 0, zone_at = -1, zones = 0, span = 1;
+    int n = 0, zone_at = -1, zones = 0, span = 1, local_dst = -1;
     const char *p = s;
     long off = 0;
 
@@ -1555,9 +1633,11 @@ bd_edge_zone (const char *s, const struct timespec *now,
             zones++;
             zone_at = i;
             off = sec;
+            local_dst = bd_local_zone_dst (word, now->tv_sec, utc);
             if (i + 1 < n && wlen[i + 1] == 3 && !strncasecmp (wptr[i + 1], "dst", 3) &&
                 bd_zone_takes_dst (word)) {
                 off += 3600;
+                if (local_dst >= 0) local_dst = 1;
                 span = 2;
             }
         }
@@ -1576,7 +1656,8 @@ bd_edge_zone (const char *s, const struct timespec *now,
             o += wlen[i];
         }
         rest[o] = '\0';
-        if (!o || bd_parse_date_rest (rest, now, out, nsec, utc) != 0) {
+        if (!o || (local_dst >= 0 && !bd_edge_zone_in_season (rest, now, off, local_dst)) ||
+            bd_parse_date_rest (rest, now, out, nsec, utc) != 0) {
             free (rest);
             return -1;
         }

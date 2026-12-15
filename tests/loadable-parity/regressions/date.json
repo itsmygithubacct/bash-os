@@ -587,6 +587,39 @@
       "requires": [
         "date"
       ]
+    },
+    {
+      "id": "r119-a3-002-one-digit-year",
+      "kind": "parity",
+      "purpose": "A one-digit year in a textual or slash date is literal; only two-digit years get a century.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor s in '1 Jan 5' 'Jan 1, 5' '1-Jan-5' 'Jan-1-5' '1/1/5' '1 Jan 0' '1 Jan 5 10:20' '1 Jan 5 1 day' '1 Jan 05' '1/1/05' '1 Jan 68' '1/1/69'; do\n  date -d \"$s\" '+%F %T' || echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r119-a3-003-full-date-flags",
+      "kind": "parity",
+      "purpose": "The -, _, 0 and + flags and the width of %F apply to its year.",
+      "script": "export LC_ALL=C TZ=UTC0\nfor d in 2026-01-01 0999-01-01 @327000000000; do\n  date -d \"$d\" '+%_12F|%-12F|%+12F|%012F|%12F|%-F|%_F|%+F|%0F|%+10F|%+11F|%5F'\ndone\ndate -d 2026-01-01 +%F\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
+    },
+    {
+      "id": "r119-a3-004-local-zone-season",
+      "kind": "parity",
+      "purpose": "A local zone abbreviation that contradicts the DST state of the date is invalid, also beside relative items; the matching one, either one in the autumn fold, and a foreign one are accepted.",
+      "script": "export LC_ALL=C\nwhile IFS='|' read -r z s; do\n  TZ=$z date -d \"$s\" +%s || echo rc=$?\ndone <<'X'\nAmerica/New_York|2026-07-01 09:00 EST\nAmerica/New_York|2026-01-01 09:00 EDT\nEurope/London|2026-01-01 09:00 BST\nEurope/Berlin|2026-07-01 09:00 CET\nAmerica/New_York|2026-07-01 09:00 1 day EST\nAmerica/New_York|2026-07-01 09:00 EST 1 day\nAmerica/New_York|2026-07-01 09:00 EDT\nAmerica/New_York|2026-01-01 09:00 EST\nAmerica/New_York|2026-07-01 09:00 1 day EDT\nAmerica/New_York|2026-07-01 09:00 EDT 6 months\nAmerica/New_York|2026-11-01 01:30 EDT\nAmerica/New_York|2026-11-01 01:30 EST\nAmerica/New_York|2026-07-01 09:00 PST\nEurope/London|2026-07-01 09:00 GMT\nUTC|2026-07-01 09:00 EST\nX\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "date"
+      ]
     }
   ]
 }

@@ -4988,23 +4988,20 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                     if (dlen > 1e15) dlen = 1e15;
                     long long start = (long long) dstart;
                     long long len = (long long) dlen;
-                    /* A negative length is empty in both dialects. Zeroing
-                       it before the mawk adjustment would turn
-                       substr(s, -1, -1) into one character. */
+                    /* A negative length is empty in both dialects. */
                     if (neg_len) { bawk_val_set_str (&r, ""); break; }
-                    /* mawk (Debian awk/nawk): a start below 1 lengthens the
-                       slice by the distance below 1 and takes that many
-                       characters from the front, so substr("hello", -1, 3)
-                       is "hell" and an omitted length (the string length)
-                       makes substr(s, 0) and substr(s, -1) the whole string.
-                       gawk clamps the start to 1 and keeps the length
-                       ("hel"). Start and length truncate toward zero.
-                       Offsets stay in characters (bawk_mb_off). */
-                    if (c->mawk && start < 1) {
-                        len -= start;
+                    /* A start below 1: the mawk dialect follows POSIX, where
+                       the positions before 1 use up the length, so
+                       substr("hello", -1, 3) is "h". gawk clamps the start
+                       to 1 and keeps the length ("hel"). With the length
+                       omitted both give the whole string. Start and length
+                       truncate toward zero. Offsets stay in characters
+                       (bawk_mb_off). */
+                    if (start < 1) {
+                        if (c->mawk && n_args >= 3)
+                            len += start - 1;
                         start = 1;
-                    } else if (start < 1)
-                        start = 1;
+                    }
                     if (len < 0) len = 0;
                     if (start - 1 > sl) { bawk_val_set_str (&r, ""); break; }
                     if (start - 1 + len > sl) len = sl - (start - 1);

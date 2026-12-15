@@ -233,6 +233,30 @@ bd_format_plus_year (char spec, const struct tm *tm, int req_w, char *dst, size_
     return bd_emit_plus_number (dst, dstsz, mag, neg, req_w, defw);
 }
 
+/* %F with a padding flag or a width. GNU pads only the year, to the width
+   less the six columns of "-MM-DD"; a flag without a width leaves the year
+   unpadded. PAD is '-', '_', '0', '+' or 0 (zeros), WIDTH below 1024. */
+static void
+bd_format_full_date (const struct tm *tm, int pad, int width, char *dst, size_t dstsz)
+{
+    long long year = (long long) tm->tm_year + 1900;
+    long long mag = year < 0 ? -year : year;
+    int year_w = width > 6 ? width - 6 : 0;
+    const char *sign = year < 0 ? "-"
+                     : pad == '+' && (mag > 9999 || year_w > 4) ? "+" : "";
+    int digits = snprintf (NULL, 0, "%lld", mag);
+    int fill = pad == '-' ? 0 : year_w - digits - (int) strlen (sign);
+
+    if (fill < 0)
+        fill = 0;
+    if (pad == '_')
+        snprintf (dst, dstsz, "%*s%s%lld-%02d-%02d", fill, "", sign, mag,
+                  tm->tm_mon + 1, tm->tm_mday);
+    else
+        snprintf (dst, dstsz, "%s%0*lld-%02d-%02d", sign, digits + fill, mag,
+                  tm->tm_mon + 1, tm->tm_mday);
+}
+
 static char *
 bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long nsec, int utc)
 {
@@ -346,6 +370,31 @@ bd_expand_gnu_tz_formats (const char *fmt, const struct tm *tm, time_t t, long n
                 i = k;
                 continue;
             }
+        }
+
+        if (spec == 'Y' && width_start == k && last_pad != '-' && last_pad != '+') {
+            char year[32];
+            snprintf (year, sizeof year, last_pad == '_' ? "%4lld" : "%04lld",
+                      (long long) tm->tm_year + 1900);
+            if (bd_buf_append_literal (&out, &cap, &j, year) < 0) {
+                free (out);
+                return NULL;
+            }
+            i = k;
+            continue;
+        }
+
+        if (spec == 'F' && width < 1024) {
+            char fbuf[1280];
+            int plain = !last_pad && width_start == k;
+            bd_format_full_date (tm, plain ? '+' : last_pad, plain ? 10 : (int) width,
+                                 fbuf, sizeof fbuf);
+            if (bd_buf_append_literal (&out, &cap, &j, fbuf) < 0) {
+                free (out);
+                return NULL;
+            }
+            i = k;
+            continue;
         }
 
         /* Sub-second precision. The field is a prefix of the 9-digit
