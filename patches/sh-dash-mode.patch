@@ -3132,3 +3132,80 @@
  
    pushexp ();
    expression = savestring (expr);
+--- parse.y
++++ parse.y
+@@ -871,11 +871,13 @@
+  	|	WHILE compound_list DO compound_list DONE
+ 			{
+ 			  $$ = make_while_command ($2, $4);
++			  $$->line = compoundcmd_top >= 0 ? compoundcmd_lineno[compoundcmd_top].lineno : line_number;
+ 			  if (compoundcmd_top >= 0) compoundcmd_top--;
+ 			}
+ 	|	UNTIL compound_list DO compound_list DONE
+ 			{
+ 			  $$ = make_until_command ($2, $4);
++			  $$->line = compoundcmd_top >= 0 ? compoundcmd_lineno[compoundcmd_top].lineno : line_number;
+ 			  if (compoundcmd_top >= 0) compoundcmd_top--;
+ 			}
+ 	|	select_command
+@@ -6997,6 +6999,11 @@
+     fprintf (stderr, "Missing '}'\n");
+   else if (close)
+     fprintf (stderr, "end of file unexpected (expecting \"%c\")\n", close);
++  else if (!at_eof && current_token == ')' && compoundcmd_top >= 0 &&
++           compoundcmd_lineno[compoundcmd_top].token == CASE &&
++           (last_read_token == IN || last_read_token == '|' || last_read_token == '(' ||
++            last_read_token == '\n' || last_read_token == SEMI_SEMI))
++    fprintf (stderr, "word unexpected (expecting \")\")\n");
+   else if (at_eof == 0)
+     {
+       switch (current_token)
+--- y.tab.c
++++ y.tab.c
+@@ -2694,6 +2694,7 @@
+ #line 868 "/usr/local/src/chet/src/bash/src/parse.y"
+                         {
+ 			  (yyval.command) = make_while_command ((yyvsp[-3].command), (yyvsp[-1].command));
++			  (yyval.command)->line = compoundcmd_top >= 0 ? compoundcmd_lineno[compoundcmd_top].lineno : line_number;
+ 			  if (compoundcmd_top >= 0) compoundcmd_top--;
+ 			}
+ #line 2696 "y.tab.c"
+@@ -2703,6 +2704,7 @@
+ #line 873 "/usr/local/src/chet/src/bash/src/parse.y"
+                         {
+ 			  (yyval.command) = make_until_command ((yyvsp[-3].command), (yyvsp[-1].command));
++			  (yyval.command)->line = compoundcmd_top >= 0 ? compoundcmd_lineno[compoundcmd_top].lineno : line_number;
+ 			  if (compoundcmd_top >= 0) compoundcmd_top--;
+ 			}
+ #line 2705 "y.tab.c"
+@@ -9356,6 +9358,11 @@
+     fprintf (stderr, "Missing '}'\n");
+   else if (close)
+     fprintf (stderr, "end of file unexpected (expecting \"%c\")\n", close);
++  else if (!at_eof && current_token == ')' && compoundcmd_top >= 0 &&
++           compoundcmd_lineno[compoundcmd_top].token == CASE &&
++           (last_read_token == IN || last_read_token == '|' || last_read_token == '(' ||
++            last_read_token == '\n' || last_read_token == SEMI_SEMI))
++    fprintf (stderr, "word unexpected (expecting \")\")\n");
+   else if (at_eof == 0)
+     {
+       switch (current_token)
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -851,7 +851,15 @@
+   was_error_trap = signal_is_trapped (ERROR_TRAP) && signal_is_ignored (ERROR_TRAP) == 0;
+   ignore_return = (command->flags & CMD_IGNORE_RETURN) != 0;
+ 
+-  if (do_redirections (command->redirects, RX_ACTIVE|RX_UNDOABLE) != 0)
++  /* In dash, a loop's redirects are diagnosed at the opening keyword,
++     even when the loop is in a multiline case or conditional. */
++  int redirect_line = line_number;
++  if (bashos_dash_mode && command->redirects &&
++      (command->type == cm_while || command->type == cm_until) && command->line > 0)
++    line_number = command->line;
++  int redirect_failed = do_redirections (command->redirects, RX_ACTIVE|RX_UNDOABLE);
++  line_number = redirect_line;
++  if (redirect_failed != 0)
+     {
+       undo_partial_redirects ();
+       dispose_exec_redirects ();
