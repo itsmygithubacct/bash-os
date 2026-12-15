@@ -23,6 +23,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <inttypes.h>
+#include <wchar.h>
 
 #include "loadables.h"
 #include "shim-prog-name.h"
@@ -189,6 +190,27 @@ bu_is_plus_number (const char *s)
     return 1;
 }
 
+/* Both -s and -w count characters. Treat an invalid byte as a
+   single unit, and never consume the record delimiter. */
+static size_t
+bu_prefix_bytes (const char *line, size_t len, size_t count)
+{
+    if (count >= len) return len;
+    if (MB_CUR_MAX == 1) return count;
+    mbstate_t state = {0};
+    size_t pos = 0;
+    while (pos < len && count) {
+        size_t n = mbrlen (line + pos, len - pos, &state);
+        if (n == (size_t) -1 || n == (size_t) -2) {
+            memset (&state, 0, sizeof state);
+            n = 1;
+        }
+        pos += n ? n : 1;
+        --count;
+    }
+    return pos;
+}
+
 static size_t
 bu_compare_start (const char *line, size_t len, const bu_opts *o)
 {
@@ -203,9 +225,7 @@ bu_compare_start (const char *line, size_t len, const bu_opts *o)
         while (pos < lim && line[pos] != ' ' && line[pos] != '\t' && line[pos] != '\n')
             pos++;
     }
-    for (size_t c = 0; c < o->skip_chars && pos < lim; c++)
-        pos++;
-    return pos;
+    return pos + bu_prefix_bytes (line + pos, lim - pos, o->skip_chars);
 }
 
 /* NUL-safe comparison: memcmp over the exact byte length (NUL bytes
@@ -223,10 +243,8 @@ bu_eq (const char *a, size_t alen, const char *b, size_t blen, const bu_opts *o,
         alen--;
     if (blen > 0 && b[boff + blen - 1] == o->delimiter)
         blen--;
-    if (alen > o->check_chars)
-        alen = o->check_chars;
-    if (blen > o->check_chars)
-        blen = o->check_chars;
+    alen = bu_prefix_bytes (a + aoff, alen, o->check_chars);
+    blen = bu_prefix_bytes (b + boff, blen, o->check_chars);
     if (alen != blen) return 0;
     if (!icase) return memcmp (a + aoff, b + boff, alen) == 0;
     for (size_t i = 0; i < alen; i++) {
