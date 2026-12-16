@@ -28,6 +28,17 @@
       "script": "rc=0\nnl -Y </dev/null || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-039-names",
+      "kind": "parity",
+      "purpose": "Names with blanks are quoted; a prefix of several long options lists them.",
+      "requires": [
+        "nl"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt nl 'no such'; t nl 'd r'; t nl missing f; t nl --n f; t nl --number f\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -3,10 +3,14 @@
    standalone builtin runs, as glibc getopt_long and argp accept it for the
    programs these builtins stand in for (guest pass 63, G269). The names come
    from config/longopts-extra (bashos-longopts.h). An exact name, an
-   ambiguous prefix and anything after "--" are left as they are; for the
+   ambiguous prefix (which the builtin rejects) and anything after "--" are left as they are; for the
    commands that run another command, the scan stops at the first operand. */
 #include "bashos-longopts.h"
 extern int bashos_standalone_command (const char *);
+
+/* The options of the running builtin, when one of its words is an ambiguous
+   prefix: bos_shim_bad_option lists those that it can stand for. */
+const char *bashos_ambiguous_longopts;
 
 static const char *
 bashos_longopt_names (const char *name)
@@ -30,6 +34,7 @@ bashos_expand_longopts (const char *name, WORD_LIST *args)
   int i, first_only = getenv ("POSIXLY_CORRECT") != 0;
   WORD_LIST *w;
 
+  bashos_ambiguous_longopts = 0;
   if (name == 0 || args == 0)
     return;
   if (bashos_standalone_command (program) == 0)
@@ -91,6 +96,8 @@ bashos_expand_longopts (const char *name, WORD_LIST *args)
             }
           p = e + 1;
         }
+      if (count == 2 && !exact)
+        bashos_ambiguous_longopts = opts;
       if (exact || count != 1)
         continue;
       repl = (char *) xmalloc (2 + hl + (eq ? strlen (eq) : 0) + 1);
