@@ -178,6 +178,7 @@ typedef struct {
     int          argc;
     char       **argv;
     int          pos;
+    const char *predicate;      /* the last test or action read */
 } bf_parse;
 
 static const char *bf_peek (bf_parse *p) { return (p->pos < p->argc) ? p->argv[p->pos] : NULL; }
@@ -403,7 +404,7 @@ static bf_expr *bf_parse_list (bf_parse *p, bf_ctx *ctx);
 /* GNU -printf: the directive letters, and the strftime-style letters
    that may follow %A, %C and %T (plus GNU's @, +, S, T and X with
    fractional seconds). */
-#define BF_PRINTF_DIRECTIVES "%aAbcCdDfFgGhHiklmMnpPsStTuUyY"
+#define BF_PRINTF_DIRECTIVES "%aAbBcCdDfFgGhHiklmMnpPsStTuUyY"
 #define BF_PRINTF_TIMECHARS "@+aAbBcCdDeFgGhHIjklmMnpPrRsStTuUVwWxXyYzZ"
 
 /* Check FMT as GNU find does when it parses -printf: a lone trailing '%'
@@ -416,7 +417,10 @@ bf_printf_validate (const char *fmt, const char **bad)
     {
         if (*s == '\\')
         {
-            if (!s[1]) break;
+            if (!s[1]) {
+                builtin_warning ("escape `\\' followed by nothing at all");
+                break;
+            }
             s++;
             if (!strchr ("abcfnrtv\\", *s) && !(*s >= '0' && *s <= '7'))
                 builtin_warning ("unrecognized escape `\\%c'", *s);
@@ -434,13 +438,11 @@ bf_printf_validate (const char *fmt, const char **bad)
         }
         if (!strchr (BF_PRINTF_DIRECTIVES, *d))
             builtin_warning ("unrecognized format directive `%%%c'", *d);
-        else if (*d == 'A' || *d == 'C' || *d == 'T')
+        else if (*d == 'A' || *d == 'B' || *d == 'C' || *d == 'T')
         {
             if (!d[1])
                 builtin_warning ("format directive `%%%c' should be followed by another character", *d);
-            else if (!strchr (BF_PRINTF_TIMECHARS, d[1]))
-                builtin_warning ("unrecognized format directive `%%%c%c'", *d, d[1]);
-            if (d[1]) d++;
+            else d++;
         }
         s = d;
     }
@@ -563,13 +565,18 @@ bf_print_version (void)
     fflush (stdout);
 }
 
-/* This global option contributes no operand to the expression. Consume it
+/* These contribute no operand to the expression. Consume them
    only between tokens, never inside a predicate argument or -exec command. */
 static int
 bf_files_options (bf_parse *p, bf_ctx *ctx)
 {
-    while (bf_peek (p) && !strcmp (bf_peek (p), "-files0-from")) {
+    const char *t;
+    while ((t = bf_peek (p)) && (!strcmp (t, "-files0-from") || !strcmp (t, "-daystart"))) {
         bf_advance (p);
+        if (t[1] == 'd') {
+            ctx->daystart = 1;
+            continue;
+        }
         ctx->files0_from = bf_peek (p);
         if (!ctx->files0_from) {
             builtin_error ("missing argument to `-files0-from'");
@@ -655,7 +662,6 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
     else if (!strcmp (t, "-writable")) { k = BF_ACCESS; }
     else if (!strcmp (t, "-true"))     { k = BF_TRUE; }
     else if (!strcmp (t, "-false"))    { k = BF_FALSE; }
-    else if (!strcmp (t, "-daystart")) { k = BF_TRUE;     ctx->daystart = 1; }
     else if (!strcmp (t, "-regextype")) { k = BF_TRUE;    needs_arg = 1; }
     else if (!strcmp (t, "-type"))     { k = BF_TYPE;     needs_arg = 1; }
     else if (!strcmp (t, "-xtype"))    { k = BF_XTYPE;    needs_arg = 1; }
@@ -748,6 +754,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             return NULL;
         }
         ctx->had_action = 1;
+        p->predicate = t;
         return e;
     }
     else if (!strcmp (t, "-exec") || !strcmp (t, "-execdir")
@@ -789,14 +796,28 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             return NULL;
         }
         /* For `+` form, POSIX requires `{}` immediately before `+`. */
-        if (e->exec_batch && (e->exec_argc == 0 ||
-            strcmp (e->exec_argv[e->exec_argc - 1], "{}") != 0)) {
-            bf_free (e);
-            builtin_error ("-exec ... +: `{}` must be the last argument before `+`");
-            return NULL;
+        if (e->exec_batch) {
+            int alone = 0;
+            const char *within = NULL;
+            for (int i = 0; i < e->exec_argc; i++)
+                if (!strcmp (e->exec_argv[i], "{}")) alone++;
+                else if (!within && strstr (e->exec_argv[i], "{}")) within = e->exec_argv[i];
+            if (within)
+                builtin_error ("In '%s ... {} +' the '{}' must appear by itself, but you specified '%s'", t, within);
+            else if (alone > 1)
+                builtin_error ("Only one instance of {} is supported with %s ... +", t);
+            else if (strcmp (e->exec_argv[e->exec_argc - 1], "{}") != 0)
+                builtin_error ("missing argument to `%s'", t);
+            else
+                alone = -1;
+            if (alone >= 0) {
+                bf_free (e);
+                return NULL;
+            }
         }
         is_action = 1;
         ctx->had_action = 1;
+        p->predicate = t;
         return e;
     }
     else if (t[0] != '-')
@@ -804,16 +825,9 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         /* GNU's wording for a starting point after the expression, with a
            hint when it follows an unquoted pattern the shell expanded. */
         builtin_error ("paths must precede expression: `%s'", t);
-        if (p->pos >= 2) {
-            const char *pred = p->argv[p->pos - 2], *pat = p->argv[p->pos - 1];
-            static const char *const names[] = { "-name", "-iname", "-path", "-ipath",
-                "-wholename", "-iwholename", "-lname", "-ilname", NULL };
-            for (int i = 0; names[i]; i++)
-                if (!strcmp (pred, names[i]) && !strpbrk (pat, "*?[")) {
-                    builtin_error ("possible unquoted pattern after predicate `%s'?", pred);
-                    break;
-                }
-        }
+        struct stat st;
+        if (p->predicate && stat (t, &st) == 0)
+            builtin_error ("possible unquoted pattern after predicate `%s'?", p->predicate);
         return NULL;
     }
     else
@@ -821,6 +835,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         builtin_error ("unknown predicate `%s'", t);
         return NULL;
     }
+    p->predicate = t;
     bf_advance (p);
 
     bf_expr *e = bf_alloc (k);
@@ -919,7 +934,13 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             reg_syntax_t saved = re_set_syntax (syntax);
             const char *error = re_compile_pattern (arg, strlen (arg), &e->re);
             re_set_syntax (saved);
-            if (error) { regfree (&e->re); bf_free (e); builtin_error ("bad regex: %s", arg); return NULL; }
+            if (error) {
+                builtin_error ("failed to compile regular expression '%s': %s", arg,
+                               strstr (error, "nmatched [") ? "Invalid regular expression" : error);
+                regfree (&e->re);
+                bf_free (e);
+                return NULL;
+            }
             e->re.newline_anchor = 0;
             e->re_ok = 1;
         }
@@ -1038,7 +1059,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
                     long ns;
                     clock_gettime (CLOCK_REALTIME, &now);
                     if (bd_parse_date (arg, &now, &t, &ns, 0) != 0)
-                        { bf_free (e); builtin_error ("I cannot figure out how to interpret `%s' as a date or time", arg); return NULL; }
+                        { bf_free (e); builtin_error ("I cannot figure out how to interpret '%s' as a date or time", arg); return NULL; }
                     e->tval = t;
                     e->tnsec = ns;
                 }
@@ -1072,6 +1093,9 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         }
         else
         {
+            size_t n = strlen (arg);
+            if ((k == BF_PATH || k == BF_IPATH) && n > 1 && arg[n - 1] == '/')
+                builtin_warning ("%s %s will not match anything because it ends with /.", t, arg);
             e->sval = strdup (arg);
         }
     }
@@ -1759,9 +1783,11 @@ bf_printf_emit (bf_pinfo *p, const char *fmt, FILE *out)
             case 'c': bf_time_string (0, &p->st.st_ctim, buf, sizeof buf); break;
             case 't': bf_time_string (0, &p->st.st_mtim, buf, sizeof buf); break;
             case 'A':
+            case 'B':
             case 'C':
             case 'T':
             {
+                struct timespec born = { 0, 0 };
                 const struct timespec *ts = *d == 'A' ? &p->st.st_atim
                                           : *d == 'C' ? &p->st.st_ctim : &p->st.st_mtim;
                 if (!d[1])
@@ -1775,6 +1801,19 @@ bf_printf_emit (bf_pinfo *p, const char *fmt, FILE *out)
                     fprintf (out, "%%%c", d[1]);
                     s = d + 1;
                     continue;
+                }
+                if (*d == 'B')
+                {
+                    struct statx x;
+                    ts = &born;
+                    if (statx (AT_FDCWD, p->path, AT_SYMLINK_NOFOLLOW, STATX_BTIME, &x) < 0
+                        || !(x.stx_mask & STATX_BTIME))
+                    {
+                        s = ++d;        /* not known: nothing */
+                        continue;
+                    }
+                    born.tv_sec = x.stx_btime.tv_sec;
+                    born.tv_nsec = x.stx_btime.tv_nsec;
                 }
                 bf_time_string (d[1], ts, buf, sizeof buf);
                 d++;
@@ -2212,11 +2251,8 @@ bf_eval (bf_expr *e, bf_pinfo *p, bf_ctx *ctx)
         case BF_DELETE:
         {
             int rc;
-            if (!strcmp (p->base, ".") || !strcmp (p->base, "..")) {
-                builtin_warning ("refusing to delete %s", p->path);
-                ctx->exit_status = 1;
-                return 0;
-            }
+            if (!strcmp (p->path, "."))
+                return 1;       /* only its contents can go */
             rc = S_ISDIR (p->st.st_mode) ? rmdir (p->path) : unlink (p->path);
             if (rc < 0 && errno == ENOENT && ctx->ignore_race)
                 return 1;
@@ -2711,7 +2747,12 @@ find_builtin (WORD_LIST *list)
             const char *digits = a + 2;
             if (!*digits || digits[strspn (digits, "0123456789")] ||
                 strtoul (digits, NULL, 10) > USHRT_MAX) {
-                builtin_error ("invalid optimization level: %s", digits);
+                if (!*digits)
+                    builtin_error ("The -O option must be immediately followed by a decimal integer");
+                else if (!isdigit ((unsigned char) *digits))
+                    builtin_error ("Please specify a decimal number immediately after -O");
+                else
+                    builtin_error ("invalid optimization level: %s", digits);
                 free (argv);
                 return EXECUTION_FAILURE;
             }
@@ -2720,6 +2761,8 @@ find_builtin (WORD_LIST *list)
         else break;
         opt_start++;
     }
+    if (opt_start < argc && !strcmp (argv[opt_start], "--"))
+        opt_start++;
     int eff_argc   = argc - opt_start;
     char **eff_argv = argv + opt_start;
 
@@ -2801,7 +2844,8 @@ find_builtin (WORD_LIST *list)
         int e = errno ? errno : last_errno ? last_errno : EIO;
         char *q = bos_quote ("standard output");
         builtin_error ("%s: %s", q ? q : "standard output", strerror (e));
-        builtin_error ("write error");
+        if (e == EBADF) builtin_error ("write error: %s", strerror (e));
+        else builtin_error ("write error");
         free (q);
         clearerr (stdout);
         ctx.exit_status = 1;
