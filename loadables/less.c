@@ -2117,7 +2117,8 @@ bl_paint_line (const bl_lines *ls, const bl_less_opts *o, int cols, size_t i, si
     bl_status_chars = chars;
     bl_row_from = from;
     bl_row_to = to;
-    bl_row_attn = pm->attn.line == i ? pm->attn.row : SIZE_MAX;
+    /* A shifted or chopped line has one row. */
+    bl_row_attn = pm->attn.line != i ? SIZE_MAX : bl_chopping (o) ? 0 : pm->attn.row;
     bl_render_line (ls->v[i], ls->len[i], o, i, BL_FILE_LINE (ls, i), cols);
     bl_row_attn = SIZE_MAX;
     bl_row_from = 0;
