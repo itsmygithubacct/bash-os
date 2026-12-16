@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: MIT
+# Messages that the message strings of loadables/*.c show and no other file here reached.
+ar t f nosuch
+ar rc x.a f; ar t x.a 'no such'
+ar rc x.a nosuch
+ar rc x.a d
+ar rc x.a f; ar d x.a "it's"
+ar rc x.a f; ar x x.a nosuch
+each ': >@; ar rc x.a @; ar t x.a'
+bzip2recover
+bzip2recover f
+bzip2recover nosuch
+cal -w99
+factor --exponents=3 6
+factor --expo=3 6
+numfmt --to=none 1e30
+numfmt 99999999999999999999999999
+numfmt --to=si --format=%.3f 1e999
+numfmt --grouping --to=none 999999999999999999999999999999999999999
+numfmt --from=si 999999999999Q
+numfmt --format=%.2000f 12345678901234567
+numfmt --to=si 1e40
+find . -printf '%'
+find . -printf '%z'
+find . -printf '%A'
+find . -printf '%A%'
+find . -printf '%(a'
+find . \( -name x -o \)
+find . \( ! \)
+find . ! \)
+flock -E 999999999999999999999 f true
+flock 99999999999999999999999
+flock -E x f true
+free -c 99999999999999999999999
+free -c 0
+iconv -f UTF-8 -t nosuch f
+iconv -f nosuch -t nosuch2 f
+iconv -f nosuch -t UTF-8 f
+each 'iconv -f @ f'
+each 'iconv -f UTF-8 -t @ f'
+ionice -c 99999999999999999999999 true
+ionice -Z true
+ionice -c
+ipcmk -S 99999999999999999999999999
+ipcmk -Z
+locale -Z
+ls --block-size=99999999999999999999999999
+od -w99999999999999999999999999 f
+od -j 99999999999999999999999999 f
+od -N 99999999999999999999999999 f
+od -S 99999999999999999999999999 f
+pr -l 99999999999999999999999999 f
+pr -w 99999999999999999999999999 f
+pr -o 99999999999999999999999999 f
+pgrep nosuchnosuchnosuchnosuch
+ping -s 99999999999999999999999 127.0.0.1
+ping -c 99999999999999999999999 127.0.0.1
+ping -s 70000 127.0.0.1
+sort -S 99999999999999999999999999 f
+sort --parallel=99999999999999999999999999 f
+sort -T nosuch -S 1k f
+strings nosuch
+strings d
+sysctl kernel.hostname=x
+sysctl -p nosuch
+taskset -Z
+zstd -r nosuch
+zstd nosuch
+chrt -Z
+tar cf a.tar --newer='2020-01-01 00:00' f; tar cf a.tar --newer='@0' f
+each 'find . -printf "%@" | head -3'
+each 'find . -regextype @ -regex x'
+each 'find . -newermt @'
+each 'find . -maxdepth @'
+each 'find . -exec @ \;'
+each 'find . -maxdepth 0 -exec @ {} +'
+each 'find . -maxdepth 0 -exec echo a@{} +'
+each 'find . -D @ -maxdepth 0; find -D @ . -maxdepth 0'
+each 'nl -w @ f; nl -l @ f; nl -b @ f'
+each 'split -n @ f; split -n 3/@ f'
+each 'tail --follow=@ f'
+each 'tar cf a.tar --format=@ f'
+each 'tar cf a.tar --sort=@ f'
+each 'tar cf a.tar --newer=@ f'
+each 'tar cf a.tar --warning=@ f'
+each 'patch --quoting-style=@ </dev/null'
+each 'patch -d @ </dev/null'
+each 'patch -F @ </dev/null'

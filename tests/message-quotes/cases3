@@ -1,0 +1,1071 @@
+
+## util-linux, procps, psmisc and other packages: their own plain quotes
+cal 13 2024
+cal x
+cal 1 x
+cal --bogus
+cal 32 1 2024
+cal -n x
+cal a b c d
+each 'cal @'
+col --bogus
+col -l x <f
+col x
+colcrt --bogus
+colcrt nosuch
+colrm x <f
+colrm 1 x <f
+column --bogus
+column -c x f
+column -o
+column nosuch
+column -t -N a,a -H x f
+column -t -R x f
+column -t -O x f
+column -t -l x f
+column -J f
+column -t -r x f
+column -t -C x f
+each 'column @'
+each 'column -c @ f'
+hexdump --bogus
+hexdump -n x f
+hexdump -s x f
+hexdump -e x f
+hexdump -e '"%z"' f
+hexdump -f nosuch f
+hexdump nosuch
+hexdump -e '1/1 "%y"' f
+hexdump -e '1/x "%d"' f
+hexdump -e '"%d' f
+each 'hexdump @'
+each 'hexdump -n @ f'
+rev --bogus
+rev nosuch
+each 'rev @'
+look
+look --bogus
+look a nosuch
+look -t ab c f
+ul --bogus
+ul nosuch
+ul -t nosuchterm f
+getopt
+getopt ab -c
+getopt ab -- -c
+getopt -o a -l foo -- --bar
+getopt -o a: -- -a
+getopt -o a -l foo -- --foo=1
+getopt -o a -l foo: -- --foo
+getopt -o a -l foo,fob -- --fo
+getopt -o a -n prog -- -x
+getopt -s x -o a --
+getopt --bogus
+getopt -l foo -- 
+each 'getopt -o a -n @ -- -x'
+each 'getopt -s @ -o a --'
+each 'getopt -o a -- --@'
+flock
+flock -w x f true
+flock nosuch/x true
+flock f
+flock f nosuchcmd
+flock -E x f true
+flock --bogus
+flock 99
+flock x
+flock -c
+each 'flock -w @ f true'
+each 'flock @/x true'
+each 'flock f @'
+ionice -c x true
+ionice -n x true
+ionice -p x
+ionice --bogus
+ionice nosuchcmd
+ionice -c 9 true
+ionice -p 99999999
+renice
+renice x 1
+renice 5 x
+renice -n x 1
+renice 5 -u nosuchuser
+renice 5 -p 99999999
+renice --bogus
+each 'renice 5 @'
+taskset
+taskset x true
+taskset -p x
+taskset -c x true
+taskset 1
+taskset 1 nosuchcmd
+taskset --bogus
+taskset -p 99999999
+each 'taskset @ true'
+chrt
+chrt x true
+chrt -p x
+chrt -r 1
+chrt -r 0 true
+chrt --bogus
+chrt -T x -d 0 true
+chrt -o 0 nosuchcmd
+each 'chrt @ true'
+prlimit --bogus
+prlimit --nofile=x true
+prlimit --pid x
+prlimit --pid 99999999
+prlimit --nofile=3:2 true
+prlimit --nofile=1 nosuchcmd
+prlimit -o x
+each 'prlimit --nofile=@ true'
+each 'prlimit -o @'
+setsid
+setsid --bogus
+setsid nosuchcmd
+each 'setsid @'
+lsblk --bogus
+lsblk nosuch
+lsblk -o x
+lsblk -e x
+lsblk -I x
+lsblk -x x
+each 'lsblk @'
+each 'lsblk -o @'
+blkid --bogus
+blkid -o x
+blkid -u x -p f
+blkid -n '' -p f
+blkid nosuch
+blkid -p nosuch
+blkid -O x -p f
+each 'blkid -o @'
+blockdev
+blockdev --bogus
+blockdev --getsz nosuch
+blockdev --getsz f
+blockdev --setra
+blockdev --setra x f
+findmnt --bogus
+findmnt nosuch
+findmnt -o x
+findmnt -d x
+mountpoint
+mountpoint f
+mountpoint nosuch
+mountpoint d
+mountpoint -x d
+mountpoint --bogus
+each 'mountpoint @'
+losetup --bogus
+losetup nosuch
+losetup -o x f
+losetup -a -O x
+losetup -b x
+each 'losetup @'
+swapon nosuch
+swapon --bogus
+swapon --show=x
+swapon -p x f
+swapoff nosuch
+swapoff --bogus
+swapoff
+mkswap
+mkswap nosuch
+mkswap --bogus
+mkswap -p x f
+mkswap -U x f
+mkswap -L aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa f
+mkswap f
+mkswap f x
+mkswap f 1 2
+mkswap -v 5 f
+wipefs --bogus
+wipefs nosuch
+wipefs -o x f
+wipefs -t x f
+wipefs -O x f
+wipefs
+wipefs -ao 1 f
+fincore nosuch
+fincore --bogus
+fincore -o x f
+fincore
+fincore d
+fsfreeze
+fsfreeze -f
+fsfreeze -f nosuch
+fsfreeze -f f
+fsfreeze --bogus
+fsfreeze -f -u d
+fstrim
+fstrim nosuch
+fstrim f
+fstrim -o x d
+fstrim -l x d
+fstrim --bogus
+fstrim a b
+each 'fstrim @'
+hwclock --bogus
+hwclock x
+hwclock --date=x --set
+hwclock --set
+hwclock -r -w
+fallocate
+fallocate f
+fallocate -l x f
+fallocate -l 0 f
+fallocate -l 1 nosuch/x
+fallocate -l 1
+fallocate --bogus
+fallocate -d -p f
+fallocate -l 1 f e
+fallocate -o x -l 1 f
+each 'fallocate -l @ f'
+each 'fallocate -l 1 @/x'
+whereis --bogus
+whereis -B
+whereis
+namei nosuch
+namei --bogus
+namei
+rename
+rename a
+rename --bogus
+rename a b nosuch
+rename -v f g f
+rename a c 'a b' -v
+rename -nv ' ' "'" 'a b'
+logger --bogus
+logger -p x a
+logger -p user.x a
+logger -p x.info a
+logger -f nosuch
+logger -t
+logger -S x a
+logger -P x -n 127.0.0.1 a
+logger --id=x a
+logger --sd-id x a
+logger --rfc5424=x a
+each 'logger -p @ a'
+script --bogus
+script -E x -c true
+script a b
+script -o x -c true
+script -m x -T t -c true
+scriptreplay
+scriptreplay nosuch
+scriptreplay --bogus
+scriptreplay -d x f
+scriptreplay -m x f
+wall --bogus
+wall -g nosuchgroup x
+wall -t x a
+wall -t 0 a
+mesg x
+mesg --bogus
+write
+write --bogus
+write nosuchuser
+last --bogus
+last -n x
+last -f nosuch
+last -s x
+lslogins --bogus
+lslogins -o x
+lslogins nosuchuser
+lscpu --bogus
+lscpu -e=x
+lscpu -p=x
+lscpu -s nosuch
+lscpu -J -p
+lsns --bogus
+lsns -t x
+lsns -o x
+lsns x
+lsns -p x
+lsipc --bogus
+lsipc -i x
+lsipc -o x
+lsmem --bogus
+lsmem -o x
+lslocks --bogus
+lslocks -p x
+lslocks -o x
+ipcs --bogus
+ipcs -i x -m
+ipcs -i 5
+ipcrm
+ipcrm --bogus
+ipcrm -m x
+ipcrm -M x
+ipcrm -m 99999
+ipcrm shm x
+ipcrm bogus 1
+ipcmk
+ipcmk --bogus
+ipcmk -M x
+ipcmk -S x
+ipcmk -Q -p x
+uuidgen --bogus
+uuidgen -n x -N a -s
+uuidgen -n @dns
+uuidgen -s
+uuidgen -s -n @x -N a
+uuidgen -C x
+uuidparse --bogus
+mcookie --bogus
+mcookie -f nosuch
+mcookie -m x
+unshare --bogus
+unshare --propagation x true
+unshare --setgroups x true
+unshare --map-user=x true
+unshare nosuchcmd
+unshare -U nosuchcmd
+nsenter --bogus
+nsenter -t x
+nsenter -t 99999999 -m
+nsenter -m
+setpriv --bogus
+setpriv
+setpriv --reuid x true
+setpriv --regid x true
+setpriv --no-new-privs nosuchcmd
+setpriv --inh-caps x true
+setpriv --groups x true
+setarch
+setarch x true
+setarch --bogus
+setarch x86_64 nosuchcmd
+linux64 --bogus
+choom
+choom --bogus
+choom -n x true
+choom -p x
+choom -n 5 nosuchcmd
+utmpdump nosuch
+utmpdump --bogus
+chmem x
+chcpu -e x
+chcpu
+readprofile -m nosuch
+uclampset --bogus
+uclampset -m x true
+hardlink --bogus
+hardlink
+hardlink nosuch
+hardlink -x '[' d
+hardlink -s x d
+lsfd --bogus
+lsfd -o x
+lsfd -p x
+lsfd -Q x
+partx --bogus
+partx
+partx -l nosuch
+partx -n x f
+tunelp --bogus
+fdisk --bogus
+fdisk
+fdisk nosuch
+fdisk -l nosuch
+fdisk -b x f
+fdisk -c=x f
+fdisk -o x -l f
+fdisk -t x f
+fdisk -w x f
+sfdisk --bogus
+sfdisk -l nosuch
+sfdisk
+isosize nosuch
+isosize --bogus
+isosize -d x f
+zramctl --bogus
+zramctl -o x
+rtcwake --bogus
+rtcwake -m x
+rtcwake -m show -s x
+rtcwake -m show -t x
+ldattach
+ldattach --bogus
+pivot_root
+pivot_root --bogus
+switch_root
+runuser --bogus
+su --bogus
+setterm --bogus
+setterm --blank x
+setterm --foreground x
+tabs --bogus
+tabs x
+tput
+tput nosuchcap
+tput -T nosuchterm cols
+tput -S x </dev/null
+tput cup
+echo nosuchcap | tput -S
+tput --bogus
+clear --bogus
+clear -T nosuchterm
+TERM=nosuchterm clear
+TERM= tput cols
+tset --bogus
+TERM=nosuchterm infocmp
+infocmp --bogus
+infocmp nosuchterm
+tic nosuch
+tic --bogus
+## procps
+free --bogus
+free -s x
+free -c x
+free -s -1
+free x
+each 'free -s @'
+each 'free @'
+pgrep
+pgrep --bogus
+pgrep a b
+pgrep -u nosuchuser
+pgrep -g x a
+pgrep -P x
+pgrep -G nosuchgroup
+pgrep -t
+pgrep '['
+pgrep -F nosuch
+pgrep -s x
+pgrep -d
+pgrep --ns x
+pgrep -r x
+pgrep --nslist x --ns 1
+pgrep -O x
+each 'pgrep a @'
+each 'pgrep -u @'
+pkill
+pkill --bogus a
+pkill a b
+pkill -signal a
+pkill -u nosuchuser
+pkill -XYZ nosuchprocess
+pidof
+pidof --bogus
+pidwait
+pidwait --bogus
+pmap
+pmap x
+pmap --bogus
+pmap -A x 1
+pwdx
+pwdx x
+pwdx --bogus
+ps --bogus
+ps -o x
+ps -p x
+ps -u nosuchuser
+ps -g x
+ps -C
+ps --sort=x
+ps -G nosuchgroup
+ps xyz
+ps -t nosuch
+ps --ppid x
+ps -s x
+ps aux Z q
+ps -O
+ps k x
+each 'ps -o @'
+each 'ps -p @'
+each 'ps -u @'
+each 'ps --sort=@'
+skill
+snice
+skill -XYZ nosuchuser
+slabtop --bogus
+slabtop -d x
+slabtop -s
+slabtop -d -1
+sysctl
+sysctl --bogus
+sysctl nosuch.key
+sysctl nosuch.key=1
+sysctl -p nosuch
+sysctl kernel.ostype=x
+sysctl -w kernel.ostype
+sysctl kernel.ostype=
+each 'sysctl @'
+tload --bogus
+tload -d x
+tload -s x
+top --bogus
+top -d x
+top -n x
+top -p x
+top -u nosuchuser -b -n1
+top -o x -b -n1
+top -Z
+top -E x
+top -w x
+vmstat --bogus
+vmstat x
+vmstat 1 x
+vmstat 1 2 3
+vmstat -S x
+vmstat -p nosuch
+vmstat -p
+each 'vmstat @'
+each 'vmstat -S @'
+w --bogus
+watch
+watch --bogus
+watch -n x true
+watch -q x true
+each 'watch -n @ true'
+uptime x
+uptime -x
+## psmisc
+fuser
+fuser --bogus f
+fuser nosuch
+fuser -n x f
+fuser -k -XYZ f
+fuser -XYZ f
+fuser x/tcp
+each 'fuser @'
+killall
+killall --bogus
+killall -s x a
+killall nosuchprocess
+killall -u nosuchuser a
+killall -o x a
+killall -y x a
+killall -r '[' 
+killall -n x a
+each 'killall @'
+pstree --bogus
+pstree nosuchuser
+pstree 99999999
+pstree -H x
+pstree -C x
+prtstat
+prtstat x
+prtstat 99999999
+peekfd
+pslog x
+## e2fsprogs
+chattr
+chattr +Q f
+chattr +i
+chattr +i nosuch
+chattr f
+chattr -v x f
+chattr -p x f
+chattr = f
+each 'chattr +a @'
+lsattr --bogus
+lsattr nosuch
+each 'lsattr @'
+## acl
+getfacl
+getfacl --bogus
+getfacl nosuch
+each 'getfacl @'
+setfacl
+setfacl --bogus
+setfacl -m x f
+setfacl -m u:nosuchuser:r f
+setfacl -m u::q f
+setfacl -m u::r
+setfacl -m u::r nosuch
+setfacl -M nosuch f
+setfacl --restore=nosuch
+setfacl -x x f
+each 'setfacl -m @ f'
+each 'setfacl -m u::r @'
+## shadow
+chage --bogus
+chage
+chage -l nosuchuser
+chage -d x root
+chsh --bogus
+chsh nosuchuser
+chsh -s nosuch
+chfn --bogus
+chfn nosuchuser
+gpasswd
+gpasswd --bogus
+gpasswd nosuchgroup
+passwd --bogus
+passwd nosuchuser
+passwd -x x root
+passwd a b
+newgrp nosuchgroup </dev/null
+sg nosuchgroup </dev/null
+expiry
+expiry --bogus
+useradd
+useradd --bogus
+useradd 'a b'
+useradd -u x a
+useradd -g nosuchgroup a
+useradd root
+useradd -s nosuch a
+useradd -e x a
+useradd -d x a
+userdel
+userdel --bogus
+userdel nosuchuser
+usermod
+usermod --bogus
+usermod nosuchuser
+usermod -u x root
+usermod -g nosuchgroup root
+groupadd
+groupadd --bogus
+groupadd 'a b'
+groupadd -g x a
+groupadd root
+groupdel nosuchgroup
+groupdel
+groupmod nosuchgroup
+groupmod -g x root
+groupmod
+chpasswd --bogus </dev/null
+chpasswd -c x </dev/null
+chgpasswd --bogus </dev/null
+newusers nosuch
+pwck --bogus
+pwck a b c
+grpck --bogus
+vipw --bogus
+adduser
+adduser --bogus
+adduser 'a b'
+addgroup
+addgroup 'A B'
+deluser nosuchuser
+deluser
+delgroup nosuchgroup
+## cron, at
+crontab nosuch
+crontab -x
+crontab -u nosuchuser -l
+crontab a b
+crontab f
+crontab -u
+printf 'x y z\n' | crontab -
+printf '99 * * * * a\n' | crontab -
+printf '* * * * mop a\n' | crontab -
+at
+at foo
+at -f nosuch now
+at -q
+at -q xx now
+at -c x
+at -d x
+at -t x
+at -Z
+atq x
+atrm x
+atrm 99999
+batch x </dev/null
+## file, less, man
+file
+file nosuch
+file --bogus f
+file -m nosuch f
+file -f nosuch
+file -P x f
+file -P x=1 f
+file -e x f
+file -F
+each 'file @'
+less --bogus f
+less nosuch | cat
+less -Q9 nosuch
+less d | cat
+less --tabs=x f | cat
+less -j
+more --bogus
+more nosuch
+more -n x f
+man
+man nosuchpage
+man --bogus
+man 1 nosuchpage
+apropos
+apropos nosuchthingatall
+whatis nosuchthingatall
+whatis
+## others
+awk
+awk 'BEGIN{' 
+awk --bogus
+awk -f nosuch
+awk '{print}' nosuch
+awk 'BEGIN{print > "nosuch/x"}'
+awk 'BEGIN{getline x < "nosuch"; printf "%d %z\n"}'
+awk 'BEGIN{print "a" }}'
+awk '"a' f
+awk -v 1=2 'BEGIN{}'
+awk 'BEGIN{nosuchfn(1)}'
+awk '/[/' f
+awk "BEGIN{print 'a'}"
+awk 'BEGIN{@}'
+bc --bogus
+bc nosuch
+echo 'a b c' | bc
+echo '1 +' | bc
+echo '"a' | bc
+echo '1 @ 2' | bc
+echo 'foo(1)' | bc
+echo 'ibase=99' | bc
+echo '1/0' | bc
+dc --bogus
+dc nosuch
+dc -e 'x'
+dc -e '1 0/'
+dc -e "'"
+dc -e '+'
+dc -e '[a'
+ed nosuch </dev/null
+ed --bogus
+printf 'z z\nh\n' | ed -s f
+make --bogus
+make -Z
+make nosuch
+make -f nosuch
+make -C nosuch
+make -C
+make -j x
+printf 'a:\n\tfalse\nb: nosuch\n' >Makefile; make a; make b; make c
+printf 'a: a\n\ttouch a\n' >Makefile; make a
+printf 'all:\n  x\n' >Makefile; make
+each 'make @'
+jq
+jq . nosuch
+jq '.a[' f
+jq --bogus . f
+jq . f
+curl
+curl --bogus
+curl nosuch://x
+curl -o
+curl -m x http://127.0.0.1:1/
+curl 'http://[x'
+wget
+wget --bogus
+wget -Z
+wget nosuch://x
+wget -t x http://127.0.0.1:1/
+wget --tries
+wget --progress=x http://127.0.0.1:1/
+wget --restrict-file-names=x http://127.0.0.1:1/
+wget -O nosuch/x http://127.0.0.1:1/
+git --bogus
+git nosuchcmd
+git log
+git init -q r; cd r; git log; git checkout nosuch; git add nosuch; git show nosuch; git branch -d nosuch; git commit -m x
+git init -q r; cd r; git add --bogus; git log --bogus; git -c x log; git rm nosuch; git mv a b; git tag -d nosuch; git remote rm nosuch; git merge nosuch; git reset nosuch; git stash pop; git config nosuch
+git clone nosuch
+iconv -f x f
+iconv -t x f
+iconv -f utf8 -t ascii nosuch
+iconv --bogus
+printf '\303\251\377' | iconv -f utf8 -t latin1 | od -c
+each 'iconv -f @ f'
+locale --bogus
+locale nosuch
+locale -k nosuch
+locale x
+each 'locale @'
+localedef
+localedef --bogus
+getconf
+getconf nosuch
+getconf PATH_MAX
+getconf -v x PATH_MAX
+getconf PATH_MAX nosuch
+getconf a b c
+getent
+getent nosuch
+getent --bogus
+getent passwd nosuch
+getent x y
+each 'getent @'
+gettext
+gettext --bogus
+gettext a b c
+ngettext a b
+ngettext a b x
+msgfmt nosuch
+envsubst --bogus </dev/null
+envsubst a b </dev/null
+hostname --bogus
+hostname -F nosuch
+hostname nosuchname
+hostname a b
+each 'hostname -F @'
+strings nosuch
+strings --bogus
+strings -n x f
+strings -t q f
+strings -e q f
+strings d
+strings
+each 'strings @'
+each 'strings -n @ f'
+ar
+ar x
+ar t nosuch
+ar q
+ar zz f
+ar t f
+ar --bogus
+ar r
+ar x a.a f
+ar rc a.a f; ar x a.a nosuch; ar p a.a nosuch; ar d a.a nosuch
+ar rcv a.a f nosuch
+ar rcv a.a f 'a b'
+each 'ar t @'
+uuencode
+uuencode nosuch x
+uuencode --bogus
+uuencode a b c
+uudecode nosuch
+uudecode f
+uudecode --bogus
+uudecode -o
+each 'uuencode @ x'
+each 'uudecode @'
+lsof --bogus
+lsof -Z
+lsof nosuch
+lsof -p x
+lsof -u nosuchuser
+lsof -i x
+lsof -i :nosuchport
+lsof +d nosuch
+hostid a b
+dmesg --bogus
+dmesg -l x
+dmesg -f x
+dmesg -F nosuch
+dmesg -n x
+dmesg -s x
+dmesg --since x -F f
+dmesg --time-format x
+dmesg --color=x
+each 'dmesg -l @'
+nc
+nc -Z
+nc -l
+nc 127.0.0.1
+nc 127.0.0.1 nosuchport
+nc -w x 127.0.0.1 1
+nc -p x 127.0.0.1 1
+nc 127.0.0.1 99999
+nc -X x 127.0.0.1 1
+nc -q
+ss --bogus
+ss -f x
+ss -A x
+ss x
+ss state x
+ss dport
+ss dport = :nosuchport
+ss -F nosuch
+ip bogus
+ip addr bogus
+ip link show nosuch
+ip -bogus
+ip -f x addr
+ip route get x
+ip addr add x dev lo
+ip link set nosuch up
+ip addr show dev
+ip route add x
+ping
+ping -Z
+ping -c x 127.0.0.1
+ping -c 0 127.0.0.1
+ping -i x 127.0.0.1
+ping -s x 127.0.0.1
+ping nosuchhost.invalid
+ping -t 999 127.0.0.1
+rsync
+rsync --bogus a b
+rsync nosuch d
+rsync -e
+rsync --timeout=x f g
+rsync --chmod=x f g
+rsync --max-size=x f g
+rsync --info=x f g
+rsync --files-from=nosuch . d
+rsync --exclude-from=nosuch f g
+rsync -f x f g
+each 'rsync @ d2/'
+ssh
+ssh -Z
+ssh -p x h
+ssh -o x h
+ssh -o Port=x h
+ssh -F nosuch h
+ssh -o NoSuch=1 h
+ssh -c x h
+ssh -m x h
+ssh -i nosuch -o BatchMode=yes -p 1 127.0.0.1
+scp
+scp -Z
+scp f
+scp nosuch g
+scp -P x f g
+scp -l x f g
+scp f e nosuch
+scp d g
+each 'scp @ g'
+sftp
+sftp -Z
+sftp -b nosuch h
+ssh-keygen --bogus
+ssh-keygen -t x -f k
+ssh-keygen -l -f nosuch
+ssh-keygen -y -f nosuch
+ssh-keygen -t rsa -b 5 -f k
+sudo --bogus
+sudo -u nosuchuser true </dev/null
+sudo -n true
+sudo -Z
+sudo
+doas
+doas -Z
+doas -u nosuchuser true
+su nosuchuser </dev/null
+su -x
+su -s nosuch root </dev/null
+login --bogus
+strace
+strace -Z
+strace nosuchcmd
+strace -p x
+strace -e x true
+strace -e trace=x true
+strace -s x true
+strace -o nosuch/x true
+each 'strace @'
+each 'strace -e trace=@ true'
+expect -Z
+expect nosuch
+sqlite3 -bogus
+sqlite3 :memory: 'select'
+sqlite3 :memory: 'select * from nosuch'
+sqlite3 :memory: .bogus
+logrotate
+logrotate nosuch
+logrotate --bogus
+printf 'bogus x\n' >c; chmod 644 c; logrotate -d c
+printf '/x {\nrotate x\n}\n' >c; chmod 644 c; logrotate -d c
+screen -Z
+screen -S
+tmux --bogus
+tmux nosuchcmd
+whiptail
+whiptail --bogus
+whiptail --msgbox
+whiptail --msgbox a x y
+dialog --bogus
+dialog --msgbox a
+zip
+unzip nosuch
+unzip f
+zgrep
+zgrep a nosuch
+zdiff
+zdiff f nosuch
+zcmp f nosuch
+bzgrep a nosuch
+xzgrep a nosuch
+run-parts
+run-parts nosuch
+run-parts --bogus d
+run-parts --regex='[' d
+run-parts a b
+tempfile --bogus
+savelog
+savelog nosuch
+which -x
+ischroot --bogus
+mkfs --bogus
+mkfs -t nosuch f
+fsck --bogus
+fsck.ext4 nosuch
+start-stop-daemon
+start-stop-daemon --bogus
+start-stop-daemon --start
+start-stop-daemon --start --signal x --exec /bin/true
+dpkg --bogus
+dpkg
+dpkg -i
+dpkg -i nosuch
+dpkg -s nosuch
+dpkg -L nosuch
+dpkg -S nosuchfile
+dpkg-query -W nosuch
+dpkg-query -L nosuch
+dpkg-deb -I nosuch
+dpkg-deb --bogus
+dpkg --compare-versions 1 x 2
+dpkg --compare-versions 1
+update-alternatives
+update-alternatives --bogus
+update-alternatives --display nosuch
+update-alternatives --set nosuch x
+update-alternatives --install x
+update-alternatives --query nosuch
+ldd
+ldd nosuch
+ldd f
+ldd --bogus
+nm nosuch
+nm --bogus
+objdump
+objdump --bogus
+objdump -d nosuch
+objdump -m x -d f
+readelf
+readelf --bogus
+readelf -h nosuch
+readelf -h f
+size nosuch
+size --format=x f
+size --radix=x f
+size --bogus
+strip nosuch
+strip
+strip f
+strip --bogus
+addr2line --bogus
+addr2line -e nosuch 0
+c++filt --bogus
+c++filt -s x a
+objcopy nosuch
+objcopy -O x f g
+ranlib nosuch
+ranlib
+xxd nosuch
+xxd --bogus
+xxd -c x f
+m4 nosuch
+socat
+groff --bogus
+openssl nosuch
+openssl x509 -in nosuch
+tree nosuch
+tree --bogus
+base64 --wrap
+perl -e 'die'
+perl nosuch
+perl -Z
+python3 nosuch
+python3 --bogus
+busybox nosuch

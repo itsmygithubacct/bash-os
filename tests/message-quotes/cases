@@ -1,0 +1,1442 @@
+# One shell command a line, run in a scratch directory that holds:
+#   f (two lines), e (empty), 'a b' (text), d/x, d2 (empty), l -> gone (dangling), bin (executable script)
+# each 'CMD @' runs CMD for every awkward name of the prelude in message-quotes.py.
+
+## arch, base32, base64, basenc
+base64 --bogus f
+base64 -Z f
+base64 -w x f
+base64 -w -1 f
+base64 f e
+base64 nosuch
+each 'base64 @'
+echo '*' | base64 -d
+base32 f e
+base32 -w x f
+basenc f
+basenc --base16 f e
+## basename, dirname
+basename
+basename a b c
+basename -Z
+dirname
+dirname --bogus
+## cat
+cat nosuch
+cat d
+cat --bogus
+cat -Z
+cat --show
+cat --number=3 f
+cat f >>f
+each 'cat @'
+## chgrp, chown, chmod
+chgrp
+chgrp nosuchgroup f
+chgrp nosuchgroup
+chgrp --reference
+chgrp --reference=nosuch f
+chgrp "$(id -g)" nosuch
+chgrp -v "$(id -g)" f
+chgrp -c "$(id -g)" f
+chgrp 0 f
+chgrp -v 0 f
+chgrp -R -h --dereference 0 f
+each 'chgrp "$(id -g)" @'
+each 'chgrp @ f'
+chown
+chown nosuchuser f
+chown nosuchuser
+chown "$(id -un)":nosuchgroup f
+chown :nosuchgroup f
+chown nosuch.grp f
+chown --from=nosuchuser 0 f
+chown --reference=nosuch f
+chown "$(id -u)" nosuch
+chown -v "$(id -u)" f
+chown 0 f
+chown -v 0 f
+chown -R --preserve-root 0 /
+chown 0: f
+chown -v 0:0 f
+each 'chown "$(id -u)" @'
+each 'chown @ f'
+chmod
+chmod 644
+chmod foo f
+chmod foo
+chmod 9 f
+chmod 644 nosuch
+chmod --reference=nosuch f
+chmod --reference
+chmod -v 644 f
+chmod -v 600 f
+chmod -c 600 f
+chmod -v 600 nosuch
+chmod 600 l
+chmod -R 600 l
+chmod -v -R 755 d
+chmod -w,+Q f
+chmod 644 /etc/passwd
+chmod -v 644 /etc
+chmod --bogus f
+chmod -R --preserve-root 755 /
+each 'chmod 644 @'
+each 'chmod @ f'
+each ': >@; chmod -v 600 @'
+## cksum family
+cksum nosuch
+cksum -a x f
+cksum -a md5 --check nosuch
+cksum --algorithm
+cksum d
+cksum -l 3 -a blake2b f
+cksum --length=x f
+cksum -a sha2 f
+cksum -a sha3 -l 7 f
+cksum --check --tag
+cksum --tag --untagged -a md5 --check f
+cksum --raw f e
+cksum -a bsd -c f
+cksum -c f
+cksum --text f
+each 'cksum @'
+md5sum nosuch
+md5sum d
+md5sum -c f
+md5sum -c nosuch
+md5sum -c e
+md5sum --status f
+md5sum --quiet f
+md5sum --strict f
+md5sum --warn f
+md5sum --ignore-missing f
+md5sum -c --tag f
+md5sum --zero -c f
+md5sum --bogus
+md5sum --check=3 f
+md5sum --s f
+echo 'd41d8cd98f00b204e9800998ecf8427e  nosuch' | md5sum -c
+echo 'd41d8cd98f00b204e9800998ecf8427e  a b' | md5sum -c
+echo 'd41d8cd98f00b204e9800998ecf8427e  e' | md5sum -c
+echo 'd41d8cd98f00b204e9800998ecf8427e  f' | md5sum -c
+each 'md5sum @'
+sha256sum nosuch
+sha256sum -c f
+sha256sum -c e
+sha256sum --bogus f
+sha1sum nosuch
+sha1sum -c f
+sha512sum -c f
+b2sum nosuch
+b2sum -l x f
+b2sum -l 7 f
+b2sum -l 1024 f
+b2sum -c f
+sum nosuch
+sum --bogus
+sum d
+## comm
+comm
+comm f
+comm f e f
+comm f nosuch
+comm --output-delimiter=a --output-delimiter=b f e
+comm --check-order f e
+comm --bogus f e
+printf 'b\na\n' >u; comm u e
+each 'comm @ f'
+each 'comm @'
+## cp
+cp
+cp f
+cp f nosuch/
+cp f g nosuch
+cp f e nosuch
+cp nosuch g
+cp d g
+cp f f
+cp -T f e d2
+cp -t
+cp -t nosuch f
+cp -t f e
+cp -t d
+cp -T -t d f
+cp --reflink=x f g
+cp --reflink=al f g
+cp --backup=x f g
+cp --preserve=x f g
+cp --no-preserve=x f g
+cp --sparse=x f g
+cp --update=x f g
+cp --update=none-fail f e
+cp -v f g
+cp -v f d2
+cp -rv d g
+cp -vb f e
+cp -v --backup=numbered f e
+cp -r d d/y
+cp -n f e
+cp -vn f e
+cp --parents f g
+cp -l d g
+cp -s d/x d2/
+cp -R --reflink=always --sparse=always f g
+cp f d/x/y
+cp d f
+cp -r d f
+cp -T f d2
+cp f l
+cp -v f f d2
+cp --attributes-only --reflink=always f g
+cp --bogus
+cp --no
+cp --context=x f g
+cp -S
+cp --link --symbolic-link f g
+cp /etc/shadow g
+cp -vr d2 'a b'
+each 'cp @ g'
+each 'cp f @/'
+each 'cp -v f @'
+each 'cp --backup=@ f g'
+## csplit
+csplit
+csplit f
+csplit f 99
+csplit f /nomatch/
+csplit f 0
+csplit f x
+csplit f 2 1
+csplit f '/['
+csplit f /a
+csplit f /a/x
+csplit f 1 '{x}'
+csplit f 1 '{1'
+csplit f 1 '{*'
+csplit -b '%x%y' f 1
+csplit -b '%' f 1
+csplit -b 'x' f 1
+csplit -b '%s' f 1
+csplit -n x f 1
+csplit -n 0 f 1
+csplit nosuch 1
+csplit f '/a/{2}'
+csplit -k f /nomatch/ 
+csplit f %nomatch%
+csplit f 2 2
+csplit f 1 '{5}'
+csplit f /c/ '{5}'
+csplit --bogus f 1
+csplit f /c/+x
+csplit f ''
+each 'csplit @ 1'
+each 'csplit f @'
+## cut
+cut
+cut f
+cut -f
+cut -f x f
+cut -f 0 f
+cut -f 3-1 f
+cut -f - f
+cut -f 1-2-3 f
+cut -f 1-x f
+cut -f 1,x f
+cut -f 99999999999999999999999 f
+cut -c x f
+cut -c 0 f
+cut -b 3-1 f
+cut -b 99999999999999999999999 f
+cut -f 1 -b 1 f
+cut -d ab -f 1 f
+cut -d x -c 1 f
+cut -s -c 1 f
+cut -f1 nosuch
+cut -f1 d
+cut --output-delimiter
+cut --complement=3 -f1 f
+cut --bogus
+cut --o=1
+each 'cut -f1 @'
+each 'cut -f @ f'
+## date
+date a b
+date foo
+date +%Y bar
+date +%Y +%m
+date -d foo
+date -d ''
+date -d "it's"
+date -d 'a b'
+date -s foo
+date -f nosuch
+date -r nosuch
+date -r nosuch -d now
+date -I=x
+date -Ix
+date --iso-8601=x
+date --iso-8601=s=3
+date --rfc-3339=x
+date --rfc-3339
+date --rfc-3339=
+date --rfc-3339=s --iso-8601
+date 13320000
+date -d 2024-02-30
+date -d 'TZ="x" foo'
+date --debug -d foo
+date --debug -d '2024-01-01 00:00:00 UTC' +%F
+date --bogus
+date --r
+date -d
+each 'date -d @'
+each 'date @'
+each 'date -r @'
+each 'date -f @'
+## dd
+dd bs=x
+dd bs=0
+dd bs=
+dd foo
+dd foo=bar
+dd if=nosuch
+dd of=nosuch/x </dev/null
+dd conv=x
+dd iflag=x
+dd oflag=x
+dd status=x
+dd count=x
+dd count=1x if=f
+dd conv=ascii,ebcdic
+dd conv=lcase,ucase
+dd conv=block,unblock
+dd conv=excl,nocreat
+dd iflag=direct,nocache
+dd bs=99999999999999999999999
+dd ibs=-1
+dd skip=x
+dd seek=-1
+dd skip=99 if=f status=none
+dd if=d of=/dev/null status=none
+dd if=f of=d
+dd --bogus
+dd -x
+dd bs=0x10 if=f of=/dev/null status=none
+dd count=0x10 if=f of=/dev/null status=none
+each 'dd if=@'
+each 'dd of=@/x </dev/null'
+each 'dd @'
+each 'dd bs=@'
+each 'dd conv=@'
+each 'dd status=@'
+## df
+df nosuch
+df --output=x
+df --output=size,size
+df --output=x,y
+df -B x
+df -B 0
+df --block-size=1y
+df -t nosuchtype
+df -t ext4 -x ext4
+df --output -i
+df --output -T
+df --output -P
+df --bogus
+df --ty
+df -B
+each 'df @'
+each 'df -B @'
+each 'df --output=@'
+## du
+du nosuch
+du -d x
+du -d -1
+du -s -d 1
+du -s -a
+du -B x
+du -B 0
+du -t x
+du -t -0
+du --time=x
+du --time-style=x
+du --time --time-style=x f
+du --files0-from=nosuch
+du --files0-from=- x
+du --files0-from=f x
+printf 'a\0\0' | du --files0-from=-
+du -X nosuch f
+du --bogus
+du --max
+du --inodes -b f
+each 'du @'
+each 'du -d @'
+each 'du --time=@ f'
+## echo, printf, test as programs
+/usr/bin/env printf '%d\n' x
+## env
+env --bogus
+env -u
+env -u a=b true
+env -u ''
+env -C nosuch true
+env -C d
+env nosuchcmd
+env -S 'a "b'
+env -S 'a ${b'
+env -S 'a $b'
+env -S "a 'b"
+env -S 'a \z'
+env -S 'a\'
+env ./f
+env ./nosuch
+env d
+env -i -C
+env --ignore-signal=x true
+env --default-signal=99 true
+env 'a b'
+env -v true
+env -0 true
+each 'env @'
+each 'env -C @ true'
+each 'env -u @ true'
+each 'env --block-signal=@ true'
+## expand, unexpand
+expand -t x f
+expand -t 0 f
+expand -t 3,2 f
+expand -t 4,/2,3 f
+expand -t 4,+2,/3 f
+expand -t 99999999999999999999999 f
+expand -t 4/ f
+expand nosuch
+expand d
+expand -x f
+expand --bogus
+each 'expand @'
+each 'expand -t @ f'
+unexpand -t x f
+unexpand -t 0 f
+unexpand -t 3,2 f
+unexpand nosuch
+unexpand --bogus
+each 'unexpand @'
+each 'unexpand -t @ f'
+## expr
+expr
+expr 1 +
+expr 1 2
+expr '(' 1
+expr '(' 1 2
+expr ')' 
+expr a + 1
+expr 1 / 0
+expr length
+expr index a
+expr substr a b
+expr match
+expr a : '\('
+expr a : '['
+expr 99999999999999999999999 + a
+expr --bogus
+expr 1 + 'a b'
+each 'expr 1 @'
+each 'expr 1 + 1 @'
+## factor
+factor x
+factor -1
+factor 1 x
+echo 'x' | factor
+factor --bogus
+each 'factor @'
+## fmt
+fmt -w x f
+fmt -x f
+fmt -w 3000 f
+fmt -g x f
+fmt -g 99 -w 10 f
+fmt nosuch
+fmt d
+fmt -5x f
+fmt f -5
+each 'fmt @'
+each 'fmt -w @ f'
+## fold
+fold -w x f
+fold -w 0 f
+fold -w
+fold nosuch
+fold d
+fold --bogus
+fold -5x f
+each 'fold @'
+each 'fold -w @ f'
+## head
+head -n x f
+head -c x f
+head -n -x f
+head -n 99999999999999999999999999 f
+head -5x f
+head nosuch
+head d
+head --bogus
+head -n
+head --li
+head f nosuch
+each 'head @'
+each 'head -n @ f'
+## tail
+tail -n x f
+tail -c x f
+tail nosuch
+tail -n 99999999999999999999999999x f
+tail d
+tail -s x f
+tail --pid=x f
+tail --pid=1 f
+tail --retry f
+tail --follow=x f
+tail --max-unchanged-stats=x f
+tail -5x f
+tail --bogus
+tail -c
+timeout 1 tail -F nosuch
+timeout 1 tail -f nosuch
+timeout 1 tail --retry -f nosuch
+timeout 1 tail -f d
+timeout 1 tail -f --pid=999999 e nosuch
+each 'tail @'
+each 'tail -n @ f'
+## id, groups, logname, whoami, tty, hostid, users, who, pinky
+id nosuchuser
+id -n
+id -r
+id -gu
+id --bogus
+id -u nosuch1 nosuch2
+id -z
+each 'id @'
+groups nosuchuser
+groups --bogus
+each 'groups @'
+logname x
+logname --bogus
+whoami x
+whoami --bogus
+tty x
+tty --bogus
+hostid x
+hostid --bogus
+users a b
+users --bogus
+who a b c
+who a b
+who --bogus
+each 'who @ x y'
+each 'users x @'
+each 'whoami @'
+each 'tty @'
+## install
+install
+install f
+install f nosuch/
+install -t
+install -t nosuch f
+install f e nosuch
+install nosuch g
+install d g
+install -m x f g
+install -o nosuchuser f g
+install -g nosuchgroup f g
+install -d f
+install -d -t d2 x
+install -T f d2
+install -T -t d2 f
+install -v f g
+install -vD f x/y/z
+install -vd x/y
+install --strip-program
+install -s --strip-program=nosuch f g
+install -C -s f g
+install --backup=x f g
+install f f
+install -vb f e
+install --bogus
+install -p -C --preserve-context f g
+each 'install @ g'
+each 'install -m @ f g'
+each 'install f @/'
+each 'install -v f @'
+## join
+join
+join f
+join f e f
+join f nosuch
+join - - </dev/null
+join -1 x f e
+join -1 0 f e
+join -j x f e
+join -o x f e
+join -o 3.1 f e
+join -o 1.x f e
+join -o 1 f e
+join -o 1.0 f e
+join -a 3 f e
+join -a x f e
+join -t ab f e
+join -v x f e
+join -1 1 -1 2 f e
+join -e a -e b f e
+join --bogus f e
+printf 'b\na\n' >u; join u f
+join --check-order u f
+join d f
+each 'join @ f'
+each 'join @'
+each 'join -o @ f e'
+each 'join -1 @ f e'
+## kill
+env kill -l x
+env kill -s x 1
+env kill x
+env kill
+## link, unlink, ln
+link
+link f
+link f g h
+link nosuch g
+link f e
+link d g
+link --bogus
+each 'link @ g'
+each 'link @'
+each 'link a b @'
+unlink
+unlink nosuch
+unlink a b
+unlink d
+unlink --bogus
+each 'unlink @'
+each 'unlink a @'
+ln
+ln nosuch
+ln nosuch g
+ln f e
+ln d g
+ln -s x f
+ln -sv x g
+ln -v f g
+ln -sfv x f
+ln -sbv x f
+ln -s a b nosuch
+ln -t nosuch f
+ln -t
+ln -T a b c
+ln -T a
+ln -T -t d f
+ln f f
+ln -sf f f
+ln -s x nosuch/y
+ln -r f g
+ln -sT x d
+ln -sfT x d
+ln --backup=x f g
+ln --bogus
+ln -sv f 'a b' d2
+ln f e d2 nosuch
+each 'ln @ g'
+each 'ln -s x @/y'
+each 'ln -sv x @'
+each 'ln -T a @ c'
+## ls, dir, vdir
+ls nosuch
+ls --color=x
+ls --sort=x
+ls --time=x
+ls --format=x
+ls --quoting-style=x
+ls --indicator-style=x
+ls --hyperlink=x
+ls --block-size=x
+ls -w x
+ls -T x
+ls --time-style=x -l
+ls --time-style=+a -l e
+ls --time-style
+ls -I
+ls --bogus
+ls --co=x
+ls --so=x
+ls --s
+QUOTING_STYLE=x ls e
+COLUMNS=x ls e
+TABSIZE=x ls e
+BLOCK_SIZE=x ls e
+LS_COLORS=zz=1 ls --color e
+TIME_STYLE=x ls -l e
+chmod 0 d; ls d
+each 'ls @'
+each 'ls --sort=@'
+each 'ls --time-style=@ -l'
+each 'ls -w @'
+each 'ls --block-size=@'
+dir nosuch
+dir --bogus
+vdir nosuch
+## mkdir
+mkdir
+mkdir d
+mkdir f/x
+mkdir nosuch/x
+mkdir -m x g
+mkdir -v g
+mkdir -pv a/b/c
+mkdir -p f
+mkdir -p f/x/y
+mkdir --bogus
+mkdir --mode
+mkdir -Z g
+mkdir --context=x g
+each 'mkdir @/x'
+each 'mkdir -v @'
+each 'mkdir -pv @/a'
+each 'mkdir -m @ g'
+## mkfifo, mknod
+mkfifo
+mkfifo f
+mkfifo -m x g
+mkfifo nosuch/x
+mkfifo -m 1777 g; mkfifo -m 01000 h
+mkfifo --bogus
+each 'mkfifo @/x'
+each 'mkfifo -m @ g'
+mknod
+mknod g
+mknod g x
+mknod g b
+mknod g b 1
+mknod g p 1 2
+mknod g b x 1
+mknod g b 1 x
+mknod g c 1 2 3
+mknod f p
+mknod -m x g p
+mknod g b 99999999999 1
+mknod --bogus
+each 'mknod @/x p'
+each 'mknod g @'
+each 'mknod @'
+## mktemp
+mktemp nope
+mktemp a b
+mktemp -d nope
+mktemp nosuch/XXXX
+mktemp -d nosuch/XXXX
+mktemp --suffix=a/b XXXXXX
+mktemp --suffix=.x XXXXXXy
+mktemp -t a/XXXXXX
+mktemp -p nosuch XXXXXX
+mktemp -p . /XXXXXX
+mktemp --tmpdir=nosuch
+mktemp -u XX
+mktemp --bogus
+mktemp --suffix
+mktemp -q nope
+TMPDIR=nosuch mktemp
+each 'mktemp @'
+each 'mktemp @/XXXX'
+each 'mktemp -p @'
+## mv
+mv
+mv f
+mv f nosuch/
+mv f e nosuch
+mv nosuch g
+mv f f
+mv d d/x
+mv -T f d2
+mv -T d f
+mv d f
+mv f e d/x
+mv -t
+mv -t nosuch f
+mv -t d2
+mv -T -t d2 f
+mv -v f g
+mv -v f 'a b' d2
+mv -vb f e
+mv --backup=x f g
+mv --update=x f g
+mv --update=none-fail f e
+mv -n f e
+mv -vn f e
+mv --exchange f nosuch
+mv -v --exchange f e
+mv --strip-trailing-slashes f/ g
+mv f/ g
+mv --bogus
+mv d d
+mkdir d2/d; mv d d2; : >d2/d/z; mkdir d; mv d d2
+mv f e f
+each 'mv @ g'
+each 'mv f @/'
+each ': >@; mv -v @ g'
+## nice, nohup, stdbuf, timeout, chroot
+nice -n x true
+nice -n
+nice -n 5
+nice nosuchcmd
+nice ./f
+nice --bogus
+nice -x
+each 'nice -n @ true'
+each 'nice @'
+nohup
+nohup nosuchcmd </dev/null
+nohup ./f </dev/null
+nohup --bogus
+each 'nohup @ </dev/null'
+stdbuf
+stdbuf -o
+stdbuf -o x true
+stdbuf -i L true
+stdbuf -o L
+stdbuf true
+stdbuf -oL nosuchcmd
+stdbuf -o -1 true
+stdbuf --bogus
+each 'stdbuf -o @ true'
+each 'stdbuf -oL @'
+timeout
+timeout 1
+timeout x true
+timeout -s x 1 true
+timeout -k x 1 true
+timeout 1 nosuchcmd
+timeout 1 ./f
+timeout -v 0.1 sleep 1
+timeout --bogus
+timeout -s
+timeout -v -k 0.1 0.1 sh -c 'trap "" TERM; sleep 1; sleep 1'
+each 'timeout @ true'
+each 'timeout -s @ 1 true'
+each 'timeout 1 @'
+each 'timeout -k @ 1 true'
+chroot
+chroot nosuch
+chroot d
+chroot --userspec=nosuchuser / true
+chroot --groups=nosuchgroup / true
+chroot --bogus
+chroot --skip-chdir d true
+each 'chroot @ true'
+## nl
+nl -b x f
+nl -h x f
+nl -f x f
+nl -b 'p[' f
+nl -b p'\(' f
+nl -n x f
+nl -i x f
+nl -l x f
+nl -l 0 f
+nl -v x f
+nl -w x f
+nl -w 0 f
+nl -w
+nl nosuch
+nl d
+nl --bogus
+each 'nl @'
+each 'nl -b @ f'
+each 'nl -w @ f'
+each 'nl -n @ f'
+## nproc
+nproc x
+nproc --ignore=x
+nproc --ignore
+nproc --bogus
+each 'nproc @'
+each 'nproc --ignore=@'
+## numfmt
+numfmt x
+numfmt 1x
+numfmt --from=si 1x
+numfmt --from=x 1
+numfmt --to=x 1
+numfmt --from-unit=x 1
+numfmt --to-unit=0 1
+numfmt --padding=x 1
+numfmt --padding=0 1
+numfmt --field=x 1
+numfmt --field=0 1
+numfmt --header=x 1
+numfmt --format=x 1
+numfmt --format=%d 1
+numfmt --format=%f%f 1
+numfmt --format=% 1
+numfmt --format=%.xf 1
+numfmt --format="%'f" --to=si 1
+numfmt --invalid=x 1
+numfmt --round=x 1
+numfmt --grouping --to=si 1
+numfmt --delimiter=ab 1
+numfmt --from=iec-i 1K
+numfmt --from=auto 1.x
+numfmt --invalid=warn x
+numfmt --from=si 1KQ
+numfmt 99999999999999999999999999999999999999
+numfmt --bogus
+numfmt --unit-separator
+numfmt ''
+numfmt -- -x
+each 'numfmt @'
+each 'numfmt --from=@ 1'
+each 'numfmt --format=@ 1'
+## od
+od -t q f
+od -t x9 f
+od -t f3 f
+od -t d1x f
+od -A q f
+od -j x f
+od -N x f
+od -w0 f
+od -wx f
+od -S x f
+od nosuch
+od d
+od -j 99999 f
+od -S 1 -t x1 f
+od --endian=x f
+od --bogus
+od --traditional f x y z
+od f +x
+od -t
+each 'od @'
+each 'od -t @ f'
+each 'od -A @ f'
+each 'od -j @ f'
+## paste
+paste nosuch
+paste d
+paste -d '\' f
+paste -d 'a\' f
+paste --bogus
+paste -d
+each 'paste @'
+each 'paste -d "@"\\ f'
+## pathchk
+pathchk
+pathchk -p 'a b'
+pathchk -p "$(printf %0300d 1)"
+pathchk "$(printf %0300d 1)"
+pathchk -P ''
+pathchk -P -- -a
+pathchk ''
+pathchk --bogus
+pathchk f/x
+pathchk -p 'é'
+each 'pathchk -p @'
+each 'pathchk --portability @'
+## pr
+pr nosuch
+pr d
+pr -l x f
+pr -l 0 f
+pr -w x f
+pr -o x f
+pr -N x f
+pr -n5x3 f
+pr -nx f
+pr -e0x f
+pr -i5xy f
+pr --pages=x f
+pr --pages=3:1 f
+pr +x f
+pr +0 f
+pr -x f
+pr -0 f
+pr -2 -m f e
+pr -m -a f e
+pr --columns=x f
+pr -S
+pr --bogus
+each 'pr @'
+each 'pr -l @ f'
+each 'pr --pages=@ f'
+## printenv
+printenv --bogus
+printenv nosuch
+## ptx
+ptx nosuch
+ptx -g x f
+ptx -w x f
+ptx -w 0 f
+ptx --format=x f
+ptx -W '[' f
+ptx -S '\(' f
+ptx -b nosuch f
+ptx -i nosuch f
+ptx -o nosuch f
+ptx -G a b c
+ptx --bogus
+each 'ptx @'
+each 'ptx -w @ f'
+## pwd
+env pwd --bogus
+env pwd x
+## readlink, realpath
+readlink
+readlink f
+readlink -v f
+readlink -v nosuch
+readlink -v l
+readlink -ev nosuch
+readlink -fv nosuch/x
+readlink -n f e
+readlink --bogus
+each 'readlink -v @'
+each 'readlink -ev @'
+realpath
+realpath nosuch/x
+realpath -e nosuch
+realpath -q nosuch/x
+realpath --relative-to=nosuch/x f
+realpath --relative-base=f/x f
+realpath --bogus
+realpath ''
+each 'realpath -e @'
+each 'realpath @/x'
+each 'realpath -e --relative-to=@ f'
+## rm, rmdir
+rm
+rm nosuch
+rm d
+rm -d d
+rm -d f nosuch
+rm -v f
+rm -rv d
+rm -dv d2
+rm --interactive=x f
+rm --preserve-root=x f
+rm -r /
+rm -r .
+rm -r ..
+rm -r d/. d/..
+rm --no-preserve-root
+rm --bogus
+rm --i f
+rm --no
+rm -i f </dev/null
+rm -i e </dev/null
+rm -ri d </dev/null
+rm -I f e d l </dev/null
+rm -rI d </dev/null
+rm f/x
+chmod 444 f; rm --interactive=always f </dev/null
+chmod 444 f; yes n | rm -i f
+chmod 555 d; rm d/x
+chmod 555 d; rm -rf d
+each 'rm @'
+each ': >@; rm -v @'
+each 'rm --interactive=@ f'
+each ': >@; rm -i @ </dev/null'
+each 'mkdir @; rm @'
+rmdir
+rmdir nosuch
+rmdir d
+rmdir f
+rmdir -v d2
+rmdir -pv d2
+mkdir -p a/b; rmdir -pv a/b
+rmdir -p d/x
+rmdir --ignore-fail-on-non-empty f
+rmdir --bogus
+rmdir -v l
+ln -s d2 s; rmdir s/
+each 'rmdir @'
+each 'mkdir @; rmdir -v @'
+## runcon, chcon
+chcon
+chcon x
+chcon x f
+chcon -u x f
+chcon --reference=nosuch f
+chcon --bogus
+runcon --bogus
+runcon x
+runcon x y
+each 'chcon x @'
+## seq
+seq
+seq x
+seq 1 x
+seq 1 2 x
+seq 1 2 3 4
+seq 1 0 5
+seq -f x 1
+seq -f %d 1
+seq -f %f%f 1
+seq -f % 1
+seq -f %g -w 1
+seq -s
+seq nan
+seq 1 nan 5
+seq ''
+seq --bogus
+seq --f
+seq -x
+each 'seq @'
+each 'seq 1 2 3 @'
+each 'seq -f @ 1'
+## shred
+shred
+shred nosuch
+shred -n x f
+shred -s x f
+shred --remove=x f
+shred --random-source=nosuch f
+shred -u d
+shred -vn1 f
+shred -vun0 f
+shred --bogus
+each 'shred @'
+each 'shred -n @ f'
+## shuf
+shuf f e
+shuf -e -i 1-2
+shuf -i x
+shuf -i 5-1
+shuf -i 1-x
+shuf -i 1-2 x
+shuf -n x f
+shuf -i 1-2 -i 3-4
+shuf -o a -o b f
+shuf -r e
+shuf --random-source=a --random-source=b f
+shuf --random-source=nosuch f
+shuf nosuch
+shuf -r </dev/null
+shuf --bogus
+each 'shuf @'
+each 'shuf -i @'
+each 'shuf -n @ f'
+each 'shuf f @'
+## sleep
+sleep
+sleep x
+sleep 0 x
+sleep 1x y
+sleep -1
+sleep --bogus
+each 'sleep @'
+## sort
+sort nosuch
+sort -k x f
+sort -k 0 f
+sort -k 1.0 f
+sort -k 1x f
+sort -k 1,x f
+sort -k 1,0 f
+sort -k 1.x f
+sort -k '' f
+sort -t ab f
+sort -t '' f
+sort -t a -t b f
+sort -S x f
+sort -S 1y f
+sort -S 1Kx f
+sort --batch-size=x f
+sort --batch-size=1 f
+sort --parallel=x f
+sort --parallel=0 f
+sort --sort=x f
+sort --check=x f
+sort -o a -o b f
+sort -c f e
+sort -nM f
+sort -hn f
+sort -c u; printf 'b\na\n' >u; sort -c u
+sort -C f e
+sort -cC f
+sort --files0-from=nosuch
+sort --files0-from=f e
+printf 'a\0\0' | sort --files0-from=-
+printf '\0' | sort --files0-from=-
+sort --files0-from=e
+sort --compress-program=nosuch f
+sort --random-source=nosuch -R f
+sort -T nosuch f
+sort -o nosuch/x f
+sort -o d f
+sort d
+sort --bogus
+sort --debug -k1,1n -t ' ' f
+sort --debug -b -k 2 f
+sort -k 1 -x f
+sort -m nosuch f
+sort +x f
+each 'sort @'
+each 'sort -k @ f'
+each 'sort -t @ f'
+each 'sort -S @ f'
+each 'sort --sort=@ f'
+each 'sort -o @/x f'
+each 'sort -c f @'
+each 'sort --files0-from=@'
+## split
+split nosuch
+split d
+split f a b
+split f a b c
+split -n 0 f
+split -n x f
+split -n l/x f
+split -n 3/2 f
+split -n 0/2 f
+split -n r/x/2 f
+split -n 1/2/3 f
+split -b x f
+split -b 0 f
+split -l x f
+split -l 0 f
+split -C x f
+split -a x f
+split -a 0 f
+split --additional-suffix=a/b f
+split -t ab f
+split -t a -t b f
+split -l 1 -b 1 f
+split -e -n 2 f
+split --numeric-suffixes=x f
+split --hex-suffixes=z f
+split --numeric-suffixes=99 -a1 f
+split -l1 -a1 --numeric-suffixes=9 f
+split --filter
+split --filter=false -n 1/2 f
+split --filter='exit 3' f
+split -l1 f nosuch/x
+split --verbose -l1 f
+split --verbose --filter='cat >/dev/null' -l1 f
+split --bogus
+split -n
+split -u f
+split -0x f
+split -5x f
+split -n 2 - </dev/null
+each 'split @'
+each 'split f a @'
+each 'split -n @ f'
+each 'split -b @ f'
+each 'split --verbose f @'
+each 'split --additional-suffix=@/ f'
+## stat
+stat
+stat nosuch
+stat -f nosuch
+stat -c
+stat -L l
+stat --cached=x f
+stat --printf='\q' f
+stat --printf='\' f
+stat --printf='%' f
+stat --printf='\x' f
+stat -c %N f
+stat -c %N l
+stat --bogus
+stat -f -
+each 'stat @'
+each 'stat -f @'
+each 'stat --cached=@ f'
+## stty (no terminal)
+stty foo </dev/null
+stty </dev/null
+stty -F nosuch
+stty -a -g </dev/null
+stty -a foo </dev/null
+stty --bogus </dev/null
+stty -F f
+stty -F /dev/null
+stty ispeed </dev/null
+stty rows x </dev/null
+stty -bogus </dev/null
+each 'stty @ </dev/null'
+each 'stty -F @'
+## sync
+sync nosuch
+sync -d
+sync -d -f f
+sync --bogus
+## tac
+tac nosuch
+tac d
+tac -r -s '[' f
+tac -s '' f
+tac --bogus
+each 'tac @'
+each 'tac -rs @ f'
+## tee
+tee nosuch/x </dev/null
+tee d </dev/null
+tee --output-error=x f </dev/null
+tee --bogus
+each 'tee @/x </dev/null'
+each 'tee --output-error=@ </dev/null'
+## touch
+touch
+touch nosuch/x
+touch -d x f
+touch -t x f
+touch -t 1 f
+touch -r nosuch f
+touch --time=x f
+touch -d now -t 202401010000 f
+touch -d now -r e -t 202401010000 f
+touch -ah nosuch/x
+touch --time
+touch --bogus
+touch 0101000099
+each 'touch @/x'
+each 'touch -d @ f'
+each 'touch -t @ f'
+each 'touch -r @ f'
+each 'touch --time=@ f'
+## tr
+tr
+tr a
+tr a b c
+tr -d a b
+tr -d
+tr -ds a
+tr '[:foo:]' a
+tr a '[:alpha:]'
+tr b-a x
+tr '[=ab=]' x
+tr '[a*x]' y
+tr a '[b*x]'
+tr a '[b*]c[d*]'
+tr '[:alpha' x
+tr a ''
+tr '[:upper:]' '[:digit:]'
+tr -c '[:upper:]' '[:lower:]'
+echo | tr '\777' x
+echo | tr 'a\' x
+tr --bogus
+tr '[::]' x
+tr '[==]' x
+tr -t a
+each 'tr a b @'
+each 'tr @'
+each 'tr "[:@:]" x'
+each 'tr a "[b*@]"'
+## truncate
+truncate
+truncate x
+truncate -s
+truncate -s x f
+truncate -s 1
+truncate -s 1y f
+truncate -s '' f
+truncate -s %0 f
+truncate -s /0 f
+truncate -o f
+truncate -o -s 1 f
+truncate -r nosuch f
+truncate -r e -s 1 f
+truncate -s 1 d
+truncate -s 1 nosuch/x
+truncate -c -s 1 nosuch/x
+truncate -s +-1 f
+truncate -r e
+truncate --bogus
+each 'truncate -s @ f'
+each 'truncate -s 1 @/x'
+each 'truncate -r @ f'
+## tsort
+echo a | tsort
+echo a b b a | tsort
+tsort nosuch
+tsort a b
+tsort d
+tsort --bogus
+each 'tsort @'
+each 'tsort f @'
+## uname, arch
+uname x
+uname --bogus
+uname -Z
+arch x
+arch --bogus
+each 'uname @'
+each 'arch @'
+## uniq
+uniq nosuch
+uniq d
+uniq f e g
+uniq f nosuch/x
+uniq -f x f
+uniq -s x f
+uniq -w x f
+uniq --group=x f
+uniq --all-repeated=x f
+uniq -D -c f
+uniq --group -c f
+uniq --bogus
+uniq --group --all-repeated f
+each 'uniq @'
+each 'uniq f @/x'
+each 'uniq f e @'
+each 'uniq -f @ f'
+each 'uniq --group=@ f'
+## uptime
+uptime --bogus
+uptime nosuch
+## wc
+wc nosuch
+wc -l nosuch f
+wc d
+wc --total=x f
+wc --files0-from=nosuch
+wc --files0-from=f e
+printf 'a\0\0' | wc --files0-from=-
+wc --bogus
+each 'wc @'
+each 'wc --total=@ f'
+## yes
+yes --bogus
+yes -x
+## true and false take anything
+## Help hints of a second set
+[ -f
+/usr/bin/[ a
+/usr/bin/test a b c
+/usr/bin/test a b
+/usr/bin/test '(' a
+/usr/bin/test 1 -eq x
+/usr/bin/test a -eq 1
+/usr/bin/printf
+/usr/bin/printf %d x
+/usr/bin/printf %d 1x
+/usr/bin/printf %q
+/usr/bin/printf '%z' 1
+/usr/bin/printf '\xz'
+/usr/bin/printf '%d\n' a b
+/usr/bin/printf x y
+/usr/bin/printf %s%*d x y
+/usr/bin/dircolors nosuch
+dircolors f
+dircolors f e
+dircolors -p f
+dircolors -b -c -p
+dircolors --bogus
+each 'dircolors @'
+each 'dircolors e @'
+echo 'TERM' | dircolors -
+printf 'BOGUS x\n' | dircolors -
+## Too many operands
+each 'basename a b @'
+each 'chmod @'
+each 'hostid @'
+each 'logname @'
+each 'ln -s @ d2/x/y'
