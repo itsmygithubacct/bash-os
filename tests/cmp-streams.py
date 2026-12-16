@@ -141,7 +141,7 @@ class CompareStreams(unittest.TestCase):
                                     'cmp -s "$1" "$1"; printf "again=%s\\n" "$?"',
                                     self.first, self.second)
                 self.assertEqual(result.stdout, b"status=2\nagain=0\n")
-                self.assertIn(b"write error", result.stderr)
+                self.assertIn(b"cmp: standard output: No space left on device", result.stderr)
 
     def test_read_error_and_extra_operands(self):
         self.first.write_bytes(b"abc")

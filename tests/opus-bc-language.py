@@ -559,7 +559,7 @@ bc -l "$1" <<< $'3\\n4'""", d/'churn.bc', env=churn_env, timeout=600)
 
     # 10. Usage errors and informational options.
     p = bashos('bc -z; echo "rc=$?"; bc -e; echo "rc=$?"; bc -h; bc --version')
-    assert p.stdout.startswith(b'rc=2\nrc=2\nusage: bc') and b'bash-os' in p.stdout, (p.stdout, p.stderr)
+    assert p.stdout.startswith(b'rc=1\nrc=1\nusage: bc') and b'bash-os' in p.stdout, (p.stdout, p.stderr)
     checks += 1
 
 print(f'bc-language: {checks} GNU differential and builtin contract checks passed')

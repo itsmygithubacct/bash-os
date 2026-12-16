@@ -229,7 +229,7 @@ class DiffSafety(unittest.TestCase):
                                         'printf "failed=%s\\n" "$?"; '
                                         'diff a a; printf "again=%s\\n" "$?"')
                     self.assertEqual(result.stdout, b"failed=2\nagain=0\n")
-                    self.assertIn(b"write error", result.stderr)
+                    self.assertIn(b"diff: standard output: No space left on device", result.stderr)
 
 
 if __name__ == "__main__":
