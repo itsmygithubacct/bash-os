@@ -8,7 +8,7 @@ All notable changes to bash-os are recorded here. Versions follow
 ### New
 
 - Commands `ncal`, `ul` and `colcrt`.
-- `passwd serve`, a root service with which ordinary users change their own password as on Debian, without a setuid program.
+- `passwd serve` and `su --serve`, root services with which ordinary users use `passwd`, `su`, `chsh`, `chfn`, `newgrp`, `sg` and `gpasswd` as on Debian, without setuid programs. Wrong passwords are counted per caller and target, and lock out only that caller.
 - The standalone `tar` reads and writes bzip2 archives. `dd` has `iseek=` and `oseek=`. `cal`, `bc`, `jq` and others gained the options and functions Debian has.
 
 ### Changed behaviour
@@ -19,6 +19,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `skill` and `snice` choose commands by exact name: `skill slee` no longer ends `sleep`.
 - `watch -C` turns colours off, as in procps. It no longer names a capture file.
 - `fold -c` and file operands of `col` are refused.
+- `find` refuses `-exec ... {} +` with more than one `{}` or with other text beside it. `dd` refuses conflicting conversions, and `diff` two different `-S` names.
 - `sh` has no `fc`, refuses syntax that only Bash has, and no longer imports exported Bash functions.
 
 ### Fixes
@@ -33,6 +34,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - A limit set with `ulimit` ends the command that meets it, not the shell.
 - `top` has Debian's summary, columns and interactive keys. `more`, `less`, `watch` and `ed` follow Debian's programs on a terminal.
 - A locale that is not installed is refused with Debian's warnings. Dates read by `jq` and `date` follow glibc for weekdays, clock changes and times before 1970. Signals have glibc's numbers and descriptions.
+- Error messages use the quotation marks of Debian's programs: ‘x’ in a UTF-8 locale where they print it, 'x' in the C locale. `tar`, `tail`, `du` and `date` list the valid words of an option and accept abbreviations.
 - `ps`, `pgrep`, `free`, `vmstat`, `fuser`, `nice`, `ionice`, `prlimit`, `df` and `du` follow Debian in options, block sizes and usage errors.
 
 ## 0.1.7 — 2026-12-15
