@@ -301,6 +301,9 @@ with tempfile.TemporaryDirectory(prefix='bash-os-passwd-opts-') as directory:
         r = passwd('-S', '-a', user_root=False)
         check(r.returncode == 1 and r.stderr == 'passwd: Permission denied.\n',
               'a6-027: -S -a needs root', (r.returncode, r.stderr))
+    r = passwd('nosuch')
+    check(r.returncode == 1 and "user 'nosuch' does not exist" in r.err, 'r134-a5-052: a lone word is a LOGIN',
+          (r.returncode, r.stderr))
 
 if failures:
     print(f'passwd-options: {len(failures)} of {count} failed')

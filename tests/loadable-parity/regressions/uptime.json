@@ -10,33 +10,33 @@
     {
       "id": "pass8-unknown-long-option",
       "kind": "parity",
-      "purpose": "G119: an unknown long option prints the procps usage on stderr, status 1.",
+      "purpose": "G119: an unknown long option prints the procps usage on stderr, status 1. Only the diagnostic and the synopsis are compared: the option text is in bash-os's own words.",
       "requires": [
         "uptime"
       ],
-      "script": "rc=0\nuptime --bogus || rc=$?\necho \"rc=$rc\"",
+      "script": "rc=0\nuptime --bogus 2> err.out || rc=$?\nhead -n 4 err.out >&2; rm -f err.out\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
     },
     {
       "id": "pass8-unknown-short-option",
       "kind": "parity",
-      "purpose": "G119: an unknown short option, status 1.",
+      "purpose": "G119: an unknown short option, status 1. Only the diagnostic and the synopsis are compared: the option text is in bash-os's own words.",
       "requires": [
         "uptime"
       ],
-      "script": "rc=0\nuptime -Y || rc=$?\necho \"rc=$rc\"",
+      "script": "rc=0\nuptime -Y 2> err.out || rc=$?\nhead -n 4 err.out >&2; rm -f err.out\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
     },
     {
       "id": "pass8-operand",
       "kind": "parity",
-      "purpose": "G119: an operand is a usage error, status 1.",
+      "purpose": "G119: an operand is a usage error, status 1. Only the diagnostic and the synopsis are compared: the option text is in bash-os's own words.",
       "requires": [
         "uptime"
       ],
-      "script": "rc=0\nuptime x || rc=$?\necho \"rc=$rc\"",
+      "script": "rc=0\nuptime x 2> err.out || rc=$?\nhead -n 3 err.out >&2; rm -f err.out\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
     }

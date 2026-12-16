@@ -15,6 +15,14 @@ BX=$(readlink -f "${1:-$HERE/out/bash}")
 kind=$("$BX" -c 'PATH=; type -t bashgettext' 2>/dev/null || true)
 [[ $kind == builtin ]] || { echo "gettext-charset: SKIP (bashgettext is not a builtin)"; exit 0; }
 
+# The message locale: en_US.UTF-8, or another installed UTF-8 one. Without any there
+# is nothing to translate, as in GNU gettext.
+EN=
+for l in en_US.UTF-8 $(locale -a 2>/dev/null | grep -iE '^[^CP].*utf-?8'); do
+  [[ -n $(LC_ALL=$l "$BX" --norc -c : 2>&1) ]] || { EN=$l; break; }
+done
+[[ -n $EN ]] || { echo "gettext-charset: SKIP (no UTF-8 locale but C.UTF-8 installed)"; exit 0; }
+
 mkdir -p "$HERE/build"
 work=$(mktemp -d "$HERE/build/.gettext-charset.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -67,7 +75,7 @@ mo_write "$L/sfx/LC_MESSAGES/t.mo" '' "$(ct 'ISO-8859-1//TRANSLIT')" 'Hello' $'s
 mo_write "$L/kt/LC_MESSAGES/t.mo" '' "$(ct KOI8-T)" 'Hello' 'plain ascii'
 
 run() {
-  env -i PATH=/nonexistent TEXTDOMAINDIR="$L" TEXTDOMAIN=t LANG=en_US.UTF-8 "$@" 2>&1 | od -An -c | tr -s ' \n' ' '
+  env -i PATH=/nonexistent TEXTDOMAINDIR="$L" TEXTDOMAIN=t LANG="$EN" "$@" 2>&1 | od -An -c | tr -s ' \n' ' '
 }
 cs() { printf '%s' "$*" | od -An -c | tr -s ' \n' ' '; }
 

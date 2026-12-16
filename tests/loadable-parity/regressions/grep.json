@@ -380,6 +380,17 @@
         "grep",
         "mkdir"
       ]
+    },
+    {
+      "id": "r134-a2-042-ambiguous-option",
+      "kind": "parity",
+      "purpose": "A prefix of several long options is reported as ambiguous, with the options it may stand for.",
+      "requires": [
+        "grep"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nfor o in --files-with --files --no --co --line --i --in=x --re --foo --n --b; do t grep \"$o\" a f; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

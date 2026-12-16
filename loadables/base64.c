@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include "loadables.h"
+#include "name-error.h"
 #include "base64-codec.h"
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
@@ -136,7 +137,7 @@ int base64_builtin(WORD_LIST *list)
     if (g.noperands) file = g.operands[0];
     int fd = !file || !strcmp(file, "-") ? 0 : open(file, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
-        builtin_error("%s: %s", file, strerror(errno));
+        bos_name_error (file, errno);
         bos_getopt_free(&g);
         return 1;
     }

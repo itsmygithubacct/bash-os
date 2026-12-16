@@ -72,6 +72,14 @@
 #include "gnu-quote.h"
 
 static void
+bdate_name_error (const char *name, int error)
+{
+    char *q = bos_quotef (name);
+    fprintf (stderr, "date: %s: %s\n", q ? q : name, strerror (error));
+    free (q);
+}
+
+static void
 date_invalid (const char *value)
 {
     char *quoted = bos_quote (value);
@@ -863,7 +871,7 @@ bd_batch (const char *path, const char *fmt, int utc, int debug)
         fp = fopen (path, "r");
     }
     if (!fp) {
-        fprintf (stderr, "date: %s: %s\n", path, strerror (errno));
+        bdate_name_error (path, errno);
         return EXECUTION_FAILURE;
     }
     int rc = EXECUTION_SUCCESS;
@@ -892,7 +900,7 @@ bd_batch (const char *path, const char *fmt, int utc, int debug)
             rc = EXECUTION_FAILURE;
     }
     if (ferror (fp)) {
-        fprintf (stderr, "date: %s: %s\n", path, strerror (errno));
+        bdate_name_error (path, errno);
         rc = EXECUTION_FAILURE;
     }
     free (line);
@@ -1194,7 +1202,7 @@ date_main (WORD_LIST *list)
     } else if (ref_file) {
         struct stat st;
         if (stat (ref_file, &st) < 0) {
-            fprintf (stderr, "date: %s: %s\n", ref_file, strerror (errno));
+            bdate_name_error (ref_file, errno);
             return EXECUTION_FAILURE;
         }
         t = st.st_mtim.tv_sec;

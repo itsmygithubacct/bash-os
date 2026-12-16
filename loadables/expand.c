@@ -32,6 +32,7 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "shim-prog-name.h"
 #include "tablist.h"
 #include "stdbuf-mode.h"
@@ -78,6 +79,7 @@ bx_padding (uintmax_t col, const bx_opts *o)
 typedef struct {
     uintmax_t col;
     int seen_nonblank;
+    const char *name;   /* the input, for diagnostics */
 } bx_state;
 
 /* Buffer locally instead of changing the shell's stdout with setvbuf. Bash's
@@ -163,7 +165,9 @@ bx_process_mode (FILE *f, const bx_opts *o, bx_state *state, bx_output *out,
     state->col = col;
     state->seen_nonblank = seen_nonblank;
     if (ferror (f)) {
-        builtin_error ("read error: %s", strerror (errno));
+        int error = errno;
+        bx_flush (out);
+        bos_name_error (state->name, error);
         return EXECUTION_FAILURE;
     }
     return EXECUTION_SUCCESS;
@@ -300,7 +304,7 @@ expand_builtin (WORD_LIST *list)
     }
 
     int rc = EXECUTION_SUCCESS;
-    bx_state state = { 0 };
+    bx_state state = { .name = "-" };
     bx_output output;
     output.used = 0;
     output.error = 0;
@@ -312,7 +316,7 @@ expand_builtin (WORD_LIST *list)
         if (input)
             rc = bx_process (input, &o, &state, &output);
         else {
-            builtin_error ("stdin: %s", strerror (errno));
+            bos_name_error ("-", errno);
             rc = EXECUTION_FAILURE;
         }
     } else {
@@ -324,14 +328,15 @@ expand_builtin (WORD_LIST *list)
             } else
                 f = fopen (files[i], "r");
             if (!f) {
-                builtin_error ("%s: %s", files[i], strerror (errno));
+                bos_name_error (files[i], errno);
                 rc = EXECUTION_FAILURE;
                 continue;
             }
+            state.name = files[i];
             if (bx_process (f, &o, &state, &output) != EXECUTION_SUCCESS)
                 rc = EXECUTION_FAILURE;
             if (f != input && fclose (f) == EOF) {
-                builtin_error ("%s: %s", files[i], strerror (errno));
+                bos_name_error (files[i], errno);
                 rc = EXECUTION_FAILURE;
             }
             if (output.error) break;

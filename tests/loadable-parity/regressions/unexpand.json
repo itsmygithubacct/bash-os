@@ -287,6 +287,17 @@
       "script": "rc=0\nunexpand -t '0,x' </dev/null || rc=$?\necho \"rc=$rc\"\nrc=0\nunexpand -t '2,1x' </dev/null || rc=$?\necho \"rc=$rc\"\nrc=0\nunexpand -t '0' -t 'x' </dev/null || rc=$?\necho \"rc=$rc\"\nrc=0\nunexpand -t '0,+2,/3' </dev/null || rc=$?\necho \"rc=$rc\"\nrc=0\nunexpand -t '+2,/3,x' </dev/null || rc=$?\necho \"rc=$rc\"\nrc=0\nunexpand -t '0,/2,/3' </dev/null || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-040-read-errors",
+      "kind": "parity",
+      "purpose": "Read errors name the file.",
+      "requires": [
+        "unexpand"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt unexpand dir; t unexpand f 'd r' f; t unexpand 'no such' f; t unexpand < dir\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

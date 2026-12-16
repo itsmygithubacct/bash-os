@@ -38,6 +38,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include "loadables.h"
+#include "name-error.h"
 
 #include "shim-prog-name.h"
 #include "stdbuf-mode.h"
@@ -420,7 +421,7 @@ cut_fd (struct cut_state *st, int fd, const char *name)
               QUIT;
               continue;
             }
-          builtin_error ("%s: %s", name, strerror (errno));
+          bos_name_error (name, errno);
           rc = EXECUTION_FAILURE;
           break;
         }
@@ -750,7 +751,7 @@ cut_builtin (WORD_LIST *list)
           fd = open (name, O_RDONLY);
           if (fd < 0)
             {
-              builtin_error ("%s: %s", name, strerror (errno));
+              bos_name_error (name, errno);
               rc = EXECUTION_FAILURE;
               continue;
             }

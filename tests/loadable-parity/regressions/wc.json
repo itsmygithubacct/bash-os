@@ -296,7 +296,9 @@
       "id": "r76-a3-003-directory",
       "kind": "parity",
       "purpose": "A directory operand is diagnosed once as a directory and still contributes a zero count line. A regular file is unchanged.",
-      "requires": ["wc"],
+      "requires": [
+        "wc"
+      ],
       "script": "printf 'a\\n' > f\nwc . || echo rc=$?\nwc -l . || echo rc=$?\nwc -w . || echo rc=$?\nwc -c . || echo rc=$?\nwc -m . || echo rc=$?\nwc . f || echo rc=$?\nwc -l f",
       "expected_status": 0,
       "stderr": "exact"
@@ -311,6 +313,18 @@
       "requires": [
         "wc"
       ]
+    },
+    {
+      "id": "r134-a2-042-diagnostics",
+      "kind": "parity",
+      "purpose": "Errors name the file, empty names are refused, --files0-from keeps the order and totals of GNU wc, and a closed stdout is an error.",
+      "requires": [
+        "wc",
+        "cat"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nwc /dev/null >&- || echo \"rc $?\"; wc -l < f >&- || echo \"rc $?\"; t wc 'd r' f; t wc - < dir; t wc < dir; t wc ''; t wc f '' f; t wc 'no such'\nprintf 'f\\0\\0missing\\0f' > l; t wc --files0-from=l; t wc --files0-from=- < l; cat l | t wc --files0-from=-; printf 'f\\0-\\0' | t wc --files0-from=-\nt wc --files0-from=dir; t wc --files0-from='no such'; t wc --files0-from=l 'a b'; t wc --total=only f n; t wc --total=always f; t wc --total=never f n\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

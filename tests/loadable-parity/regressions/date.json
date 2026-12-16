@@ -358,7 +358,9 @@
       "id": "r76-a3-010-unknown-and-wide-nsec",
       "kind": "parity",
       "purpose": "An unknown or trailing percent conversion is copied literally and the rest of the format is still applied. A nanosecond width above nine digits is padded on the right. Real conversions, including E and O modifiers, stay formatted.",
-      "requires": ["date"],
+      "requires": [
+        "date"
+      ],
       "script": "export TZ=UTC0\ndate -d @86400 '+%Q'\ndate -d @86400 '+a%Qb'\ndate -d @86400 '+%Y-%m-%d %Q'\ndate -d @86400 '+100%'\ndate -d @86400 '+%!'\ndate -d @86400 '+[%J]'\ndate -d @86400 '+%E'\ndate -d @86400 '+%+'\ndate -d @86400 '+%10N'\ndate -d @86400 '+%Y-%m-%d'\ndate -d @86400 '+%%'\ndate -d @86400 '+%-5d|%05e'\ndate -d @86400 '+%9N'\ndate -d @86400 '+%EY'\ndate -d @86400 '+%EC'\ndate -d @86400 '+%Od'\ndate -d @86400 '+%OY'\ndate -d @86400 '+%10Q'\ndate -d @86400 '+%5Q'\ndate -d @86400 '+%_10Q'\ndate -d @86400 '+%010Q'\ndate -d @86400 '+%-10Q'\ndate -d @86400 '+%-10N'\ndate -d @86400 '+%_10N'\ndate -d @86400 '+%010N'\ndate -d @86400.123456789 '+%10N'\ndate -d @86400.123456789 '+%3N'",
       "expected_status": 0,
       "stderr": "empty"
@@ -367,7 +369,9 @@
       "id": "r87-a1-009-dst-gap-relative",
       "kind": "parity",
       "purpose": "A relative day that lands in a spring-forward gap moves forward by the skipped time. A noon control and the fall-back hour stay put.",
-      "requires": ["date"],
+      "requires": [
+        "date"
+      ],
       "script": "export LC_ALL=C TZ=America/New_York\ndate -d '2026-03-07 12:00 tomorrow' '+%F %T %Z %s'\ndate -d '2026-03-07 02:30 tomorrow' '+%F %T %Z %s'\ndate -d '2026-03-07 02:30 1 day' '+%F %T %Z %s'\ndate -d '2026-03-07 02:30 next day' '+%F %T %Z %s'\nTZ=Europe/Berlin date -d '2026-03-28 02:30 1 day' '+%F %T %Z'\nTZ=America/New_York date -d '2026-10-31 01:30 1 day' '+%F %T %Z %s'",
       "expected_status": 0,
       "stderr": "empty"
@@ -376,7 +380,9 @@
       "id": "r87-a1-010-plus-flag",
       "kind": "parity",
       "purpose": "The + flag zero-pads and signs a year wider than its default. Zero and space flags, and a bare %+, stay as they were.",
-      "requires": ["date"],
+      "requires": [
+        "date"
+      ],
       "script": "export LC_ALL=C TZ=UTC\ndate -d 2026-01-04 '+%04Y|%_6Y'\ndate -d 2026-01-04 '+%+4Y'\ndate -d 2026-01-04 '+%+6Y'\ndate -d 2026-01-04 '+%+C'\ndate -d 2026-01-04 '+%+Y'\ndate -d 2026-01-04 '+%+'",
       "expected_status": 0,
       "stderr": "empty"
@@ -385,7 +391,9 @@
       "id": "r91-a3-002-ordinal-multipliers",
       "kind": "parity",
       "purpose": "The ordinal words first, third ... twelfth multiply a relative item, before or after the absolute date; second stays a time unit.",
-      "requires": ["date"],
+      "requires": [
+        "date"
+      ],
       "script": "export LC_ALL=C TZ=UTC\nfor i in 'first day' 'third day' 'third week' 'fifth month' 'eleventh minute' 'twelfth hour' 'third day ago' 'second day'; do date -d \"2024-01-10 12:00:00 $i\" '+%F %T'; done\ndate -d 'third day 2024-01-10 12:00:00' '+%F %T'",
       "expected_status": 0,
       "stderr": "empty"
@@ -629,6 +637,17 @@
       "expected_status": 0,
       "stdout": "00:00:00\n00:00:00\n00:00:00\ntoday\n",
       "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-039-names",
+      "kind": "parity",
+      "purpose": "A file name with a blank or another special character is quoted in errors.",
+      "requires": [
+        "date"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt date -r \"no such\"; t date -f \"no such\"; t date -f missing\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

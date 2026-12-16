@@ -2,11 +2,10 @@
  *
  * Phase T of bash-os POSIX gap-fillers.
  *
- *   bashfold [-bcs] [-w WIDTH] [FILE...]
+ *   bashfold [-bs] [-w WIDTH] [FILE...]
  *
  *   -w WIDTH   wrap at WIDTH columns (default 80)
  *   -b         count bytes (TAB, BS and CR count one each too)
- *   -c         count UTF-8 scalars (invalid bytes count one each)
  *   -s         break at last space/tab ≤ WIDTH (word-wrap), if any
  *
  * No FILE or "-" reads stdin. Default mode counts columns as GNU fold
@@ -29,72 +28,32 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ctype.h>
-#include <wchar.h>
 #include <stdint.h>
 #include <inttypes.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
 #include "gnu-quote.h"
 
-typedef struct { int64_t width; int bflag; int sflag; int cflag; } bf_opts;
+typedef struct { int64_t width; int bflag; int sflag; } bf_opts;
 
-/* Decode one strict UTF-8 scalar, independently of LC_CTYPE. Invalid bytes
- * remain separate width-one units (sentinel above Unicode's scalar range).
- * Return zero only for a prefix that can still become a valid scalar; the
- * caller then fetches continuations, or falls back one byte at EOF. */
-#define BF_INVALID 0x110000U
-static int
-bf_decode (const unsigned char *bytes, size_t avail, const bf_opts *o,
-           unsigned int *cp)
-{
-    unsigned int c = bytes[0];
-    *cp = c;
-    if (!o->cflag || c < 0x80)
-        return 1;                       /* bytes, the default and -b units */
-    *cp = BF_INVALID;
-    int length;
-    unsigned int code;
-    if (c >= 0xC2 && c <= 0xDF)      { length = 2; code = c & 0x1F; }
-    else if (c >= 0xE0 && c <= 0xEF) { length = 3; code = c & 0x0F; }
-    else if (c >= 0xF0 && c <= 0xF4) { length = 4; code = c & 0x07; }
-    else return 1;
-    for (int k = 1; k < length; k++) {
-        if ((size_t) k >= avail) return 0;
-        unsigned int next = bytes[k];
-        if ((next & 0xC0) != 0x80) return 1;
-        if (k == 1 && ((c == 0xE0 && next < 0xA0) ||
-                       (c == 0xED && next >= 0xA0) ||
-                       (c == 0xF0 && next < 0x90) ||
-                       (c == 0xF4 && next >= 0x90)))
-            return 1; /* overlong, surrogate, or above U+10FFFF */
-        code = (code << 6) | (next & 0x3F);
-    }
-    *cp = code;
-    return length;
-}
-
-/* Column reached after consuming the unit (codepoint CP, byte length LEN)
- * starting from COL. *LAST_W carries the width of the most recent
- * non-control character so '\b' can rewind by the right amount, exactly
- * as fold's adjust_column() uses last_character_width. */
+/* Column reached after the byte C, starting from COL. As in GNU fold 9.7
+   every byte but the controls below is one column, so a UTF-8 character
+   counts its bytes in any locale. */
 static int64_t
-bf_advance (int64_t col, unsigned int cp, int len, int *last_w, const bf_opts *o)
+bf_advance (int64_t col, unsigned char c, const bf_opts *o)
 {
     if (o->bflag)
-        return col + len;                       /* bytes: TAB/CR/BS not special */
-    if (cp == '\b')
-        return col > *last_w ? col - *last_w : 0;
-    if (cp == '\r')
+        return col + 1;                         /* TAB/CR/BS not special */
+    if (c == '\b')
+        return col > 1 ? col - 1 : 0;
+    if (c == '\r')
         return 0;
-    if (cp == '\t')
+    if (c == '\t')
         return col + (8 - (col % 8));
-    /* GNU fold 9.7: every other byte is one column (a UTF-8 character
-       counts its bytes, in any locale); under -c one per character. */
-    (void) len;
-    *last_w = 1;
     return col + 1;
 }
 
@@ -181,7 +140,7 @@ bf_open_stdin (void)
     if (!in) {
         int error = errno;
         if (fd >= 0) close (fd);
-        builtin_error ("stdin: %s", strerror (error));
+        builtin_error ("-: %s", strerror (error));
     }
     return in;
 }
@@ -205,40 +164,33 @@ bf_fold_stream (FILE *in, const bf_opts *o, const char *name, bl_output *out)
     size_t len = 0;       /* bytes in buf */
     int64_t col = 0;      /* allow a TAB/wide character beyond INT_MAX width */
     size_t last_space = 0; /* offset just after last blank, or zero */
-    int last_w = 1;       /* width of last non-control char, for '\b' */
 
     unsigned char ib[8192];     /* input lookahead */
     size_t ipos = 0, iend = 0;
     int eof = 0;
     int read_error = 0;
 
-    int need_more = 0;
     while (!out->error) {
         /* read(), unlike fread(), returns a short available pipe/terminal
-           chunk without trying to fill 8 KiB. Refill only when exhausted or
-           when decoding a genuinely incomplete UTF-8 prefix. */
-        if (!eof && (ipos == iend || need_more)) {
+           chunk without trying to fill 8 KiB. Refill only when exhausted. */
+        if (!eof && ipos == iend) {
             bl_output_flush (out); /* deliver completed lines before blocking */
             if (out->error) break;
-            if (ipos > 0) {
-                memmove (ib, ib + ipos, iend - ipos);
-                iend -= ipos; ipos = 0;
-            }
+            ipos = iend = 0;
             ssize_t got;
-            do got = read (fileno (in), ib + iend, sizeof ib - iend);
+            do got = read (fileno (in), ib, sizeof ib);
             while (got < 0 && errno == EINTR);
             if (got <= 0) {
                 eof = 1;
                 if (got < 0) read_error = errno;
-            } else iend += (size_t) got;
-            need_more = 0;
+            } else iend = (size_t) got;
         }
         if (ipos >= iend) break;
 
         /* Copy a span that fits without wrapping. In byte mode all bytes
-           except newline count one, including non-ASCII and controls. Other
-           modes take only printable ASCII here; UTF-8 and controls still
-           need decoding/column adjustment below (including -s rescanning). */
+           except newline count one, including non-ASCII and controls. The
+           default takes only printable ASCII here; controls need the column
+           adjustment below (including -s rescanning). */
         if (col < o->width && (o->bflag ? ib[ipos] != '\n'
                               : ib[ipos] >= 0x20 && ib[ipos] < 0x7f)) {
             size_t limit = iend - ipos;
@@ -261,26 +213,20 @@ bf_fold_stream (FILE *in, const bf_opts *o, const char *name, bl_output *out)
             }
             if (space) last_space = len + space;
             memcpy (buf + len, ib + ipos, n);
-            len += n; ipos += n; col += n; last_w = 1;
+            len += n; ipos += n; col += n;
             continue;
         }
 
-        unsigned int cp;
-        int clen = bf_decode (ib + ipos, iend - ipos, o, &cp);
-        if (clen == 0) {
-            if (!eof) { need_more = 1; continue; }
-            clen = 1; /* truncated at EOF: preserve each byte, width one */
-        }
-
-        if (cp == '\n' && clen == 1) {
+        unsigned char c = ib[ipos];
+        if (c == '\n') {
             bl_output_write (out, buf, len);
             bl_output_byte (out, '\n');
-            len = 0; col = 0; last_space = 0; last_w = 1;
-            ipos += 1;
+            len = 0; col = 0; last_space = 0;
+            ipos++;
             continue;
         }
 
-        int64_t new_col = bf_advance (col, cp, clen, &last_w, o);
+        int64_t new_col = bf_advance (col, c, o);
         /* While this unit would exceed the width, flush the line and
            re-evaluate the unit against the (now shorter) remainder. This
            loop mirrors GNU fold's `goto rescan`: a single flush is not
@@ -299,34 +245,29 @@ bf_fold_stream (FILE *in, const bf_opts *o, const char *name, bl_output *out)
             size_t rem = len - (size_t) break_at;
             if (rem > 0) memmove (buf, buf + break_at, rem);
             len = rem;
-            /* Recompute col/last_space/last_w over the remainder. */
-            col = 0; last_space = 0; last_w = 1;
-            for (size_t i = 0; i < len; ) {
-                unsigned int cp2;
-                int l2 = bf_decode ((unsigned char *) buf + i, len - i, o, &cp2);
-                if (l2 == 0) l2 = 1; /* incomplete bytes already rejected at EOF */
-                col = bf_advance (col, cp2, l2, &last_w, o);
-                if (cp2 == ' ' || cp2 == '\t') last_space = i + 1;
-                i += (size_t) l2;
+            /* Recompute col and last_space over the remainder. */
+            col = 0; last_space = 0;
+            for (size_t i = 0; i < len; i++) {
+                unsigned char b = (unsigned char) buf[i];
+                col = bf_advance (col, b, o);
+                if (b == ' ' || b == '\t') last_space = i + 1;
             }
-            new_col = bf_advance (col, cp, clen, &last_w, o);
+            new_col = bf_advance (col, c, o);
         }
 
-        if (!bf_reserve (&buf, &cap, len, (size_t) clen)) {
+        if (!bf_reserve (&buf, &cap, len, 1)) {
             free (buf); return EXECUTION_FAILURE;
         }
-        if (cp == ' ' || cp == '\t') last_space = len + 1;
-        if (clen == 1) buf[len] = ib[ipos];
-        else memcpy (buf + len, ib + ipos, (size_t) clen);
-        len += (size_t) clen;
+        if (c == ' ' || c == '\t') last_space = len + 1;
+        buf[len++] = (char) c;
         col = new_col;
-        ipos += (size_t) clen;
+        ipos++;
     }
 
     if (len > 0) bl_output_write (out, buf, len);
     free (buf);
     if (read_error) {
-        builtin_error ("read %s: %s", name ? name : "stdin", strerror (read_error));
+        bos_name_error (name ? name : "-", read_error);
         return EXECUTION_FAILURE;
     }
     return EXECUTION_SUCCESS;
@@ -340,7 +281,7 @@ fold_builtin (WORD_LIST *list)
     if (list && list->word && strcmp (list->word->word, "--help") == 0
         && bos_gnu_help ("fold"))
         return EXECUTION_SUCCESS;
-    bf_opts o = { .width = 80, .bflag = 0, .sflag = 0, .cflag = 0 };
+    bf_opts o = { .width = 80, .bflag = 0, .sflag = 0 };
     bf_files files = {0};
 
     for (WORD_LIST *p = list; p; p = p->next) {
@@ -385,11 +326,7 @@ fold_builtin (WORD_LIST *list)
             continue;
         }
         if (strcmp (w, "--bytes") == 0) {
-            o.bflag = 1; o.cflag = 0;   /* counting mode: last one wins */
-            continue;
-        }
-        if (strcmp (w, "--characters") == 0) {
-            o.cflag = 1; o.bflag = 0;
+            o.bflag = 1;
             continue;
         }
         if (strcmp (w, "--spaces") == 0) {
@@ -413,8 +350,7 @@ fold_builtin (WORD_LIST *list)
             }
             for (int i = 1; w[i]; i++) {
                 switch (w[i]) {
-                case 'b': o.bflag = 1; o.cflag = 0; break;  /* last mode wins */
-                case 'c': o.cflag = 1; o.bflag = 0; break;
+                case 'b': o.bflag = 1; break;
                 case 's': o.sflag = 1; break;
                 case '0': case '1': case '2': case '3': case '4':
                 case '5': case '6': case '7': case '8': case '9':
@@ -475,7 +411,7 @@ fold_builtin (WORD_LIST *list)
                 fp = input;
             } else fp = fopen (files.v[i], "r");
             if (!fp) {
-                builtin_error ("%s: %s", files.v[i], strerror (errno));
+                bos_name_error (files.v[i], errno);
                 rc = EXECUTION_FAILURE;
                 continue;
             }
@@ -496,13 +432,11 @@ fold_builtin (WORD_LIST *list)
 char *fold_doc[] = {
     "POSIX fold — wrap each input line to fit a column width.",
     "",
-    "    bashfold [-bcs] [-w WIDTH] [FILE...]",
+    "    bashfold [-bs] [-w WIDTH] [FILE...]",
     "    bashfold --help | --version",
     "",
     "    -w WIDTH   wrap at WIDTH columns (default 80)",
     "    -b         count bytes, TAB, BS and CR included",
-    "    -c         count characters: a UTF-8 scalar is one unit and a",
-    "               wrap never splits a multibyte sequence (an extension)",
     "    -s         break at last space/tab ≤ WIDTH (word-wrap)",
     "    --help | --version",
     "               show usage or version",
@@ -510,8 +444,7 @@ char *fold_doc[] = {
     "Columns are counted as in GNU fold 9.7: one per byte, so a UTF-8",
     "character counts its bytes in any locale and may be split by a wrap;",
     "TAB → next multiple of 8; BS rewinds; CR resets column to 0",
-    "(unless -b is set). -b and -c are mutually exclusive (last wins).",
-    "Malformed UTF-8 bytes are preserved and each counts as one.",
+    "(unless -b is set).",
     "No FILE or '-' reads stdin.",
     (char *)NULL
 };
@@ -521,6 +454,6 @@ struct builtin bashfold_struct = {
     fold_builtin,
     BUILTIN_ENABLED,
     fold_doc,
-    "bashfold [-bcs] [-w WIDTH] [FILE...]",
+    "bashfold [-bs] [-w WIDTH] [FILE...]",
     0
 };

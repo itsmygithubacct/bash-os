@@ -242,6 +242,17 @@
       "script": "printf '1\\n2\\n3\\n4\\n5\\n' > f\ntail +4 f; echo \"rc=$?\"; tail -3 f; tail +4 < f; tail +4c f; tail +2l f; tail -2c f; tail + f; tail +0 f; tail +3b f; tail +1c f; tail -3l f\ntail +4 f f || echo \"rc=$?\"\ntail -- +4 f || echo \"rc=$?\"\ntail +x f || echo \"rc=$?\"\ntail -n 2 +4 </dev/null || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-039-names",
+      "kind": "parity",
+      "purpose": "A file name with a blank or another special character is quoted in errors.",
+      "requires": [
+        "tail"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt tail \"no such\"; t tail -n1 \"d r\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -40,6 +40,7 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "longopt-normalize.h"
 #include "bos-gnu-help.h"
 #include "shim-prog-name.h"
@@ -413,7 +414,7 @@ od_next_input (od_input *in)
             if (!in->file) {
                 int e = errno;
                 fflush (stdout);   /* keep GNU's order on a shared stream */
-                builtin_error ("%s: %s", in->name, strerror (e));
+                bos_name_error (in->name, e);
             }
         }
         if (in->file) return 1;
@@ -434,7 +435,7 @@ od_read_input (od_input *in, unsigned char *buf, size_t want)
         n += got;
         if (n == want) break;
         if (ferror (in->file)) {
-            builtin_error ("%s: %s", in->name, strerror (errno ? errno : EIO));
+            bos_name_error (in->name, errno ? errno : EIO);
             in->status = EXECUTION_FAILURE;
         }
         if (!od_next_input (in)) break;
@@ -653,7 +654,7 @@ od_custom_strings (WORD_LIST *list, od_opts *o)
             } else
                 f = fopen (p->word->word, "rb");
             if (!f) {
-                builtin_error ("%s: %s", p->word->word, strerror (errno));
+                bos_name_error (p->word->word, errno);
                 rc = EXECUTION_FAILURE;
                 continue;
             }

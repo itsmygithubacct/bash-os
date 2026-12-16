@@ -37,6 +37,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "argv-permute.h"
@@ -536,7 +537,7 @@ bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
         wrote = 1;
     }
     if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-        builtin_error ("%s: %s", f->path, strerror (errno));
+        bos_name_error (f->path, errno);
         return -1;
     }
     if (wrote)

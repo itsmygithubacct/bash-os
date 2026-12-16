@@ -49,6 +49,7 @@
 #include <regex.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
@@ -525,7 +526,7 @@ bnl_process (bnl_input *in, const char *name, char **line, size_t *cap,
             bl_output_byte (out, '\n');
     }
     if (status == BNL_OK && in->error) {
-        builtin_error ("%s: %s", name, strerror (in->error));
+        bos_name_error (name, in->error);
         status = BNL_FILE_ERROR;
     }
     return status;
@@ -547,17 +548,17 @@ bnl_release (bnl_opts *o, const char **files)
 }
 
 static const struct { const char *name; int opt; int arg; } bnl_long[] = {
-    { "body-numbering",       'b', 1 },
-    { "section-delimiter",    'd', 1 },
-    { "footer-numbering",     'f', 1 },
     { "header-numbering",     'h', 1 },
-    { "line-increment",       'i', 1 },
-    { "join-blank-lines",     'l', 1 },
-    { "number-format",        'n', 1 },
-    { "no-renumber",          'p', 0 },
-    { "number-separator",     's', 1 },
+    { "body-numbering",       'b', 1 },
+    { "footer-numbering",     'f', 1 },
     { "starting-line-number", 'v', 1 },
+    { "line-increment",       'i', 1 },
+    { "no-renumber",          'p', 0 },
+    { "join-blank-lines",     'l', 1 },
+    { "number-separator",     's', 1 },
     { "number-width",         'w', 1 },
+    { "number-format",        'n', 1 },
+    { "section-delimiter",    'd', 1 },
     { "help",                 'H', 0 },
     { "version",              'V', 0 },
     { NULL,                   0,   0 }
@@ -631,7 +632,14 @@ nl_builtin (WORD_LIST *list)
                 goto usage;
             }
             if (matches > 1) {
-                builtin_error ("option '%s' is ambiguous", w);
+                char names[256];
+                size_t at = 0;
+                names[0] = '\0';
+                for (i = 0; bnl_long[i].name; i++)
+                    if (!strncmp (bnl_long[i].name, name, len))
+                        at += (size_t) snprintf (names + at, sizeof names - at, " '--%s'",
+                                                 bnl_long[i].name);
+                builtin_error ("option '%s' is ambiguous; possibilities:%s", w, names);
                 goto usage;
             }
             if (!bnl_long[match].arg && eq) {
@@ -710,7 +718,7 @@ nl_builtin (WORD_LIST *list)
         for (k = 0; k < nfiles; k++) {
             int status, fd = bnl_open_fd (files[k]);
             if (fd < 0) {
-                builtin_error ("%s: %s", files[k], strerror (errno));
+                bos_name_error (files[k], errno);
                 rc = EXECUTION_FAILURE;
                 continue;
             }

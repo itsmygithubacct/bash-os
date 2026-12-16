@@ -72,6 +72,18 @@
       "script": ": > e1; : > e2\nrc=0\njoin --bogus || rc=$?\necho \"rc=$rc\"\nrc=0\njoin -Y || rc=$?\necho \"rc=$rc\"\nrc=0\njoin -ix e1 e2 || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-013-014-blanks-and-case",
+      "kind": "parity",
+      "purpose": "With -z a newline is a blank between fields; -i folds to upper case; options are read as getopt does.",
+      "requires": [
+        "join",
+        "od"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nprintf 'a\\n1\\0b\\n2\\0' > z1; printf 'a\\nx\\0b y\\0' > z2; join -z z1 z2 | od -c\nprintf '[ 1\\nA 2\\n_ 3\\n' > i1; printf '[ x\\na y\\n_ z\\n' > i2; t join -i i1 i2; t join i1 i2\nprintf 'k1 a b\\nk2 c d\\n' > j1; printf 'k1 x\\nk3 y\\n' > j2\nt join -a1 -a 2 -e - -o 0,1.2,2.2 j1 j2; t join -o '1.1 2.2' j1 j2; t join -j1 1 j1 j2; t join -11 -21 j1 j2; t join -v1 j1 j2; t join -t '' j1 j2; t join --head j1 j2\nt join -o 3.1 j1 j2; t join -o x j1 j2; t join -1 0 j1 j2; t join -1 x j1 j2; t join -t ab j1 j2; t join j1; t join j1 j2 'a b'; t join 'no such' j2; t join dir j2; t join -a 3 j1 j2; t join -q\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

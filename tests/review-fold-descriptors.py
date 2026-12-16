@@ -14,7 +14,7 @@ checks = 0
 with tempfile.TemporaryDirectory(prefix='fold-descriptors-') as directory:
     fixture = Path(directory) / 'input'
     for data in (b'ab\ncd\n', b'a\t' * 20000 + b'\nend\n'):
-        for args in [["-w2"], ["-bw3"], ["-cw3"]]:
+        for args in [["-w2"], ["-bw3"]]:
             fixture.write_bytes(data)
             script = prefix + 'before=(/proc/$$/fd/*)\nfor ((i=0;i<20;i++)); do\n  fold "${@:2}" 0<>"$1" >&- 2>/dev/null\n  [[ $? == 1 ]] || exit 91\ndone\nafter=(/proc/$$/fd/*)\n[[ ${#before[@]} == ${#after[@]} ]] || exit 92\nprintf recovered\n'
             p = subprocess.run([binary, '--noprofile', '--norc', '-c', script,

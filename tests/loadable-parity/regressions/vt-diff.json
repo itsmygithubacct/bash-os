@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "loadable": "vt",
+  "reference": "Contract cases for the documented vt diff verb: ECMA-48 cursor positioning (CUP) and select graphic rendition (SGR) sequences. No GNU command implements this in-memory terminal model.",
+  "coverage": [
+    "r134-a5-047: vt diff writes a phrase in one piece; vt diff -A keeps colours and attributes for an attached tmux client."
+  ],
+  "exclusions": [
+    "How the terminal multiplexer uses the output is tested in bashy-box."
+  ],
+  "cases": [
+    {
+      "id": "diff-joins-short-gaps",
+      "kind": "contract",
+      "purpose": "vt diff draws a typed phrase in one piece: an unchanged gap of up to four cells is written again, a longer one is passed by a cursor move (r134-a5-047).",
+      "script": "vt new -h v -W 20 -H 2\nvt diff \"$v\" >/dev/null\nvt feed \"$v\" $'a b    c     d\\r\\nx'\nd=${ vt diff \"$v\"; }\nprintf \"%q\\n\" \"$d\"\nvt diff \"$v\"\nvt free \"$v\"",
+      "expected_status": 0,
+      "stdout": "$'\\E[1;1Ha b    c\\E[1;14Hd\\E[2;1Hx'\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "diff-attributes",
+      "kind": "contract",
+      "purpose": "vt diff -A writes the colours and attributes of the cells it draws, and a changed colour alone is a change.",
+      "script": "vt new -h v -W 12 -H 2\nvt diff \"$v\" >/dev/null\nvt feed \"$v\" $'\\e[1;31mab\\e[0mc \\e[44md\\e[0m'\nd=${ vt diff \"$v\" -A; }\nprintf \"%q\\n\" \"$d\"\nvt feed \"$v\" $'\\r\\e[32mab'\nd=${ vt diff \"$v\" -A; }\nprintf \"%q\\n\" \"$d\"\nvt feed \"$v\" $'\\r\\e[4ma'\nd=${ vt diff \"$v\"; }\nprintf \"%q\\n\" \"$d\"\nvt free \"$v\"",
+      "expected_status": 0,
+      "stdout": "$'\\E[1;1H\\E[0;1;31mab\\E[0mc \\E[0;44md\\E[0m'\n$'\\E[1;1H\\E[0;32mab\\E[0m'\n$'\\E[1;1Ha'\n",
+      "stderr": "empty"
+    }
+  ]
+}
