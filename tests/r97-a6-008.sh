@@ -126,6 +126,11 @@ r=$(run k INT "( trap 'echo INT-trap' INT; timeout 30 /bin/sh -c 'trap \"exit 3\
 r=$(run l INT 'exec /usr/bin/env --default-signal=INT "$B" --noprofile --norc -c '\''timeout 30 /bin/sh -c "trap \"exit 3\" INT; echo \$\$ > l.pid; while :; do /bin/sleep 0.1; done"; echo rc=$?'\''')
 [[ $r == "ended 0|rc=3 " ]] && ok "INT caught by the command, no trap: the shell carries on (rc 3)" || no "untrapped, caught INT: $r"
 
+# A static shell ignores LD_PRELOAD while the commands it starts may not,
+# so the marker file alone does not show that the shell was hooked.
+preload=
+[[ $(LD_TRACE_LOADED_OBJECTS=1 "$bash" --version 2>/dev/null) == *libc.* ]] && preload=1
+
 # Defect 3: a TERM that reaches the shell right after fork(), before the
 # wait loop, is relayed too. An LD_PRELOAD fork() sends it at that point.
 if cc -shared -fPIC -o forkterm.so -x c - -ldl 2>/dev/null <<'EOC'
@@ -156,7 +161,7 @@ EOC
 then
   { R97_FORK_TERM=$d/m.hit LD_PRELOAD=$d/forkterm.so "$bash" --noprofile --norc -c 'timeout 30 /bin/sh -c "echo \$\$ \$(cut -d\" \" -f22 /proc/\$\$/stat 2>/dev/null) > m.own; exec /bin/sleep 30"; echo rc=$?' > m.out 2>&1
     s=$?; } 2>/dev/null
-  if [[ ! -e m.hit ]]; then
+  if [[ ! -e m.hit || -z $preload ]]; then
     echo "  SKIP  TERM right after fork (LD_PRELOAD has no effect on this bash)"
   else
     /bin/sleep 0.5

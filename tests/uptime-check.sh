@@ -13,15 +13,18 @@ t=$(B type -t uptime 2>/dev/null) || t=
 [[ $t == builtin ]] && ok "uptime is a builtin with empty PATH" || no "type -t uptime -> '$t'"
 
 mkdir "$d/proc"
-# Distinctive btime: 1700000000 is 2023-11-14 22:13:20 UTC, not this host's boot.
+# -s is the real time less the fixture's uptime, as in procps; the btime
+# (2023-11-14) is a decoy that must not be used.
 printf '90061.00 10.00\n' > "$d/proc/uptime"
 printf 'cpu 0\nbtime 1700000000\n' > "$d/proc/stat"
 printf '0.01 0.02 0.03 1/2 3\n' > "$d/proc/loadavg"
-want_s=$(date -d @1700000000 '+%Y-%m-%d %H:%M:%S')
 
+lo=$(( $(date +%s) - 90061 ))
 got=$(BASHOS_PROC_ROOT=$d/proc "$BX" -c 'PATH=; uptime -s')
-[[ $got == "$want_s" ]] && ok "uptime -s matches fixture btime $want_s" \
-  || no "uptime -s '$got' want '$want_s'"
+hi=$(( $(date +%s) - 90061 ))
+at=$(date -d "$got" +%s 2>/dev/null) || at=0
+(( at >= lo && at <= hi )) && ok "uptime -s is now less the fixture uptime: $got" \
+  || no "uptime -s '$got' want $(date -d "@$lo" '+%Y-%m-%d %H:%M:%S')"
 
 live=$(B uptime -s 2>/dev/null) || live=
 [[ -n $live && $got != "$live" ]] \

@@ -34,6 +34,14 @@ def scrub(data):
     return bytes(32 if (c < 32 and c != 9) or c == 127 else c for c in data[:8192])
 
 
+def local(data):
+    """The body a local log keeps: no priority, control bytes as #ooo."""
+    import re
+    body = re.sub(rb'^<[0-9]{1,3}> ?', b'', data[:8192])
+    body = body[:-1] if body.endswith(b'\n') else body
+    return b''.join(b'#%03o' % c if c < 32 or c == 127 else bytes([c]) for c in body)
+
+
 def readline(process):
     ready, _, _ = select.select([process.stdout], [], [], 5)
     assert ready, 'shell output timeout'
@@ -148,11 +156,12 @@ def routing(binary):
             assert server.recv(10000) == scrub(msg)
             d.received(index)
         d.finish(stop=True)
-        expected = [scrub(m) for m in messages]
+        expected = [local(m) for m in messages]
         assert records(d.output) == expected
         assert records(d.root/'kern.log') == expected[:2]
         assert records(d.root/'auth.log') == [expected[2], expected[3], expected[12]]
-        assert records(d.root/'syslog') == [m for i, m in enumerate(expected) if i not in (0, 1, 2, 3, 12)]
+        assert records(d.root/'syslog') == [m for i, m in enumerate(expected) if i not in (2, 3, 12)]
+        assert records(d.root/'user.log') == [expected[4], expected[14]]
         assert b'truncated' in d.stderr
         assert not d.queue.exists()
         # Restart and append without altering prior bytes.
@@ -162,7 +171,7 @@ def routing(binary):
             again.send(b'<13>append')
             again.finish()
             assert d.output.read_bytes().startswith(before)
-            assert records(d.output) == expected + [b'<13>append']
+            assert records(d.output) == expected + [b'append']
         finally:
             again.cleanup()
 
@@ -205,7 +214,7 @@ def collisions(binary):
     with daemon(binary, ['--once'], setup=stale) as d:
         d.ready().send(b'<13>stale')
         d.finish()
-        assert records(d.output) == [b'<13>stale']
+        assert records(d.output) == [b'stale']
 
 
 def invalid_options(binary):
@@ -254,7 +263,7 @@ def config(binary):
             d.send(b'<13>disabled')
             d.received(4)
             d.finish(stop=True)
-            assert records(d.output) == [b'<13>first', b'<13>second', b'<13>retained', b'<13>disabled']
+            assert records(d.output) == [b'first', b'second', b'retained', b'disabled']
             two.settimeout(.1)
             try:
                 raise AssertionError(('unexpected copy', two.recv(10000)))
@@ -286,7 +295,7 @@ def queue(binary):
             assert d.queue.read_bytes() == encoded*2, d.queue.read_bytes()
             d.finish(stop=True, expected=1)
             assert b'queue' in d.stderr and b'drop' in d.stderr
-            assert records(d.output) == [scrub(msg)]*3
+            assert records(d.output) == [local(msg)]*3
         finally:
             d.cleanup()
         with udp() as (server, target):
@@ -305,14 +314,14 @@ def queue(binary):
 
 
 def output_errors(binary):
-    # /dev/full is private through a task-owned symlink; no host log files.
+    # Logs are regular files: a symlink is refused and the failure reported.
     for stream in ('messages', 'syslog'):
         def setup(root):
             (root/stream).symlink_to('/dev/full')
         with daemon(binary, ['--once'], setup=setup) as d:
             d.ready().send(b'<13>write-failure')
             d.finish(expected=1)
-            assert b'write' in d.stderr
+            assert b'open ' + str(d.root/stream).encode() in d.stderr, d.stderr
 
 
 def repeated(binary):
@@ -374,10 +383,10 @@ def controlled_queue(binary):
             wait_for(lambda: not d.queue.exists(), 'idle replay cleanup')
             d.finish(stop=True)
             prefix = b'Nov 14 22:13:20 ' + socket.gethostname().encode()[:127] + b' '
-            assert d.output.read_bytes() == b''.join(prefix + scrub(m) + b'\n' for m in messages)
-            assert (root/'syslog').read_bytes() == prefix + scrub(messages[0]) + b'\n'
-            assert (root/'auth.log').read_bytes() == prefix + scrub(messages[1]) + b'\n'
-            assert (root/'kern.log').read_bytes() == prefix + scrub(messages[2]) + b'\n'
+            assert d.output.read_bytes() == b''.join(prefix + local(m) + b'\n' for m in messages)
+            assert (root/'syslog').read_bytes() == b''.join(prefix + local(messages[i]) + b'\n' for i in (0, 2))
+            assert (root/'auth.log').read_bytes() == prefix + local(messages[1]) + b'\n'
+            assert (root/'kern.log').read_bytes() == prefix + local(messages[2]) + b'\n'
         finally:
             d.cleanup()
 
@@ -387,7 +396,7 @@ def disabled_queue(binary):
         d.ready().send(b'<13>drop')
         d.finish(expected=1)
         assert not d.queue.exists()
-        assert records(d.output) == [b'<13>drop']
+        assert records(d.output) == [b'drop']
         assert b'dropped' in d.stderr
 
 
@@ -493,7 +502,7 @@ def stream_overrides(binary):
                 d.send(value)
                 d.received(i)
             d.finish(stop=True)
-            assert records(d.output) == values == records(custom)
+            assert records(d.output) == [local(v) for v in values] == records(custom)
             assert not any((root/p).exists() for p in ('syslog', 'auth.log', 'kern.log'))
         finally:
             d.cleanup()
@@ -502,7 +511,7 @@ def stream_overrides(binary):
         try:
             d.send(b'<13>one-copy')
             d.finish()
-            assert records(d.output) == values + [b'<13>one-copy']
+            assert records(d.output) == [local(v) for v in values] + [b'one-copy']
         finally:
             d.cleanup()
 
@@ -513,7 +522,7 @@ def queue_unwritable(binary):
     with daemon(binary, ['--once', '--forward', 'bad-target'], setup=setup) as d:
         d.ready().send(b'<13>unwritable')
         d.finish(expected=1)
-        assert records(d.output) == [b'<13>unwritable']
+        assert records(d.output) == [b'unwritable']
         assert b'dropped copy' in d.stderr
 
 
