@@ -21,12 +21,12 @@ struct bos_block_size {
     int human;                  /* 1024 or 1000 for "human-readable" and "si" */
     uint64_t size;              /* bytes in a block otherwise */
     char unit[4];               /* printed after each amount */
+    int group;                  /* a leading ': group the digits */
 };
 
 /* GNU's SIZE for -B, --block-size and the DF_BLOCK_SIZE, DU_BLOCK_SIZE,
    BLOCK_SIZE and BLOCKSIZE variables (coreutils manual, "Block size", and observed
-   coreutils 9.7): a leading ' asks for digit grouping, which needs a locale
-   with a separator and is otherwise accepted without effect. Then
+   coreutils 9.7): a leading ' asks for digit grouping (digit-group.h). Then
    "human-readable" or "si" (or the start of either), or a positive integer (C
    notation: 0x10 and 010 work) and/or a unit letter K, M, G, T, P or E
    (k, m, g and t also), powers of 1024, followed by "B" for powers of 1000
@@ -43,7 +43,8 @@ bos_parse_block_size (const char *arg, struct bos_block_size *o)
 
     if (!arg)
         return -1;
-    if (*arg == '\'')
+    o->group = *arg == '\'';
+    if (o->group)
         arg++;
     const char *p = arg;
     o->human = 0;

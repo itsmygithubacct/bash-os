@@ -59,6 +59,8 @@
 #include "loadables.h"
 #include "block-size.h"
 #include "shim-prog-name.h"
+#include "name-error.h"
+#include "digit-group.h"
 
 /* GNU du's operand diagnostics: "cannot access 'NAME'" for a failed stat,
    "cannot read directory 'NAME'" for a failed open. */
@@ -86,6 +88,7 @@ typedef struct {
     int inodes;
     int fmt;                /* BDU_BLOCKS, BDU_HUMAN or BDU_SI */
     uint64_t block_size;    /* BDU_BLOCKS: output unit in bytes */
+    int group;              /* group the digits: 1,234 */
     char unit[8];           /* suffix printed after each amount ("K", "kB", "MiB") */
     int max_depth;
     const bdu_words *excludes;
@@ -289,6 +292,8 @@ bdu_print (uint64_t amount, const char *path, const bdu_opts *o,
         uint64_t bytes = o->apparent ? amount : amount * 512;
         uint64_t unit = o->block_size ? o->block_size : 1024;
         snprintf (h, sizeof h, "%" PRIu64 "%s", bytes / unit + (bytes % unit != 0), o->unit);
+        if (o->group)
+            bos_group_digits (h, sizeof h);
     }
     if (o->time_kind && t) {
         char tb[256];
@@ -340,8 +345,12 @@ bdu_parse_depth (const char *arg, int *out)
         return -1;
     errno = 0;
     v = strtol (arg, &end, 10);
-    if (errno || !end || *end || v < 0 || v > INT_MAX)
+    if (errno || !end || *end)
         return -1;
+    if (v < 0)
+        v = 0;                  /* GNU du takes -1 for 0 */
+    else if (v > INT_MAX)
+        v = INT_MAX;
     *out = (int) v;
     return 0;
 }
@@ -353,6 +362,7 @@ bdu_use_block_size (bdu_opts *o, const struct bos_block_size *b)
     if (!b->human) {
         o->block_size = b->size;
         memcpy (o->unit, b->unit, sizeof o->unit);
+        o->group = b->group;
     }
 }
 
@@ -374,6 +384,7 @@ bdu_set_unit (bdu_opts *o, uint64_t size)
     o->fmt = BDU_BLOCKS;
     o->block_size = size;
     o->unit[0] = '\0';
+    o->group = 0;
 }
 
 /* Ancestor directories of the entry being walked, to stop at a directory
@@ -894,6 +905,12 @@ du_builtin (WORD_LIST *list)
                 rc = EXECUTION_FAILURE;
                 goto out;
             }
+            if (getenv ("POSIXLY_CORRECT"))   /* the options end here */
+                for (; p->next; p = p->next)
+                    if (bdu_words_add (&paths, p->next->word->word) < 0) {
+                        rc = EXECUTION_FAILURE;
+                        goto out;
+                    }
         }
     next_word:
         ;
@@ -984,13 +1001,8 @@ du_builtin (WORD_LIST *list)
     }
     if (o.cflag)
         bdu_print (grand_total, "total", &o, &newest);
-    /* GNU du says only "write error". */
-    errno = 0;
-    if (fflush (stdout) != 0 || ferror (stdout)) {
-        builtin_error ("write error");
-        clearerr (stdout);
+    if (bos_write_failed ())
         err = 1;
-    }
     /* Free seen set. */
     free (bdu_seen);
     bdu_seen = NULL;
