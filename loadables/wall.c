@@ -75,6 +75,8 @@
 #include <fcntl.h>
 #include <time.h>
 #include <pwd.h>
+#include <grp.h>
+#include <limits.h>
 #include <ctype.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -82,6 +84,7 @@
 #include "bos-utmp.h"
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "shim-prog-name.h"
 
 #define BW_UTMP_DEFAULT     "/var/run/utmp"
@@ -343,7 +346,7 @@ bw_src_tty (char *buf, size_t cap)
    becomes CRLF on output so terminals don't show stair-step indent.
    Output may contain embedded NUL bytes; *out_len is authoritative. */
 static int
-bw_compose_message (WORD_LIST *args, char **out, size_t *out_len)
+bw_compose_message (WORD_LIST *args, char **out, size_t *out_len, int in)
 {
   *out = NULL;
   *out_len = 0;
@@ -377,7 +380,7 @@ bw_compose_message (WORD_LIST *args, char **out, size_t *out_len)
       *out_len = off;
       return 0;
     }
-  /* Stdin path. Read up to hardcap; reject larger. */
+  /* A file or standard input. Read up to hardcap; reject larger. */
   size_t cap = 4096, len = 0;
   char *m = (char *) malloc (cap);
   if (!m) { builtin_error ("malloc: %s", strerror (errno)); return -1; }
@@ -393,7 +396,7 @@ bw_compose_message (WORD_LIST *args, char **out, size_t *out_len)
           if (!n) { free (m); builtin_error ("realloc: %s", strerror (errno)); return -1; }
           m = n; cap = newcap;
         }
-      ssize_t r = read (STDIN_FILENO, m + len, cap - len - 1);
+      ssize_t r = read (in, m + len, cap - len - 1);
       if (r < 0) { if (errno == EINTR) continue; free (m); builtin_error ("read: %s", strerror (errno)); return -1; }
       if (r == 0) break;
       len += (size_t) r;
@@ -582,80 +585,93 @@ wall_builtin (WORD_LIST *list)
 {
   char *msg = NULL;
   size_t msg_len = 0;
+  static const struct bos_longopt longopts[] = {
+    { "group", BOS_REQ_ARG, 'g' }, { "nobanner", BOS_NO_ARG, 'n' },
+    { "timeout", BOS_REQ_ARG, 't' }, { "version", BOS_NO_ARG, 'V' },
+    { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
+  };
   const char *group = NULL;
-  int nobanner = bw_env_bool ("BASHWALL_NOBANNER");
-  long timeout = 0; /* accepted for util-linux arg parity; writes are synchronous */
+  char group_name[256];
+  int nobanner = bw_env_bool ("BASHWALL_NOBANNER"), c, rc = 0, in = STDIN_FILENO;
+  bos_getopt g;
 
-  while (list)
-    {
-      const char *w = list->word->word;
-
-      if (!strcmp (w, "-h") || !strcmp (w, "--help"))
+  bos_getopt_init (&g, "wall", "g:nt:Vh", longopts, list);
+  while ((c = bos_getopt_next (&g)) != -1)
+    switch (c)
+      {
+      case 'h':
+        for (char **p = wall_doc; *p; p++) puts (*p);
+        bos_getopt_free (&g);
+        return sh_chkwrite (EXECUTION_SUCCESS);
+      case 'V':
+        puts ("wall from util-linux 2.41.5");
+        bos_getopt_free (&g);
+        return sh_chkwrite (EXECUTION_SUCCESS);
+      case 'g':
         {
-          for (char **p = wall_doc; *p; p++) puts (*p);
-          return sh_chkwrite (EXECUTION_SUCCESS);
-        }
-      if (!strcmp (w, "-g") || !strcmp (w, "--group"))
-        {
-          list = list->next;
-          if (!list)
-            { bos_shim_missing_arg (w, w[1], "wall"); return EXECUTION_FAILURE; }
-          group = list->word->word;
-          list = list->next;
-          continue;
-        }
-      if (!strncmp (w, "--group=", 8))
-        {
-          group = w + 8;
-          if (!*group)
-            { builtin_error ("option requires an argument: --group"); return EXECUTION_FAILURE; }
-          list = list->next;
-          continue;
-        }
-      if (!strcmp (w, "-n") || !strcmp (w, "--nobanner"))
-        {
-          /* Matches util-linux: --nobanner is honored only for root; for
-             anyone else it warns and the banner is still printed. */
-          if (geteuid () == 0)
-            nobanner = 1;
-          else
-            builtin_error ("--nobanner is available only for root");
-          list = list->next;
-          continue;
-        }
-      if (!strcmp (w, "-t") || !strcmp (w, "--timeout"))
-        {
-          list = list->next;
-          if (!list)
-            { bos_shim_missing_arg (w, w[1], "wall"); return EXECUTION_FAILURE; }
-          if (!bw_parse_long_field (list->word->word, &timeout) || timeout < 1)
-            { builtin_error ("invalid timeout: %s", list->word->word); return EXECUTION_FAILURE; }
-          list = list->next;
-          continue;
-        }
-      if (!strncmp (w, "--timeout=", 10))
-        {
-          if (!bw_parse_long_field (w + 10, &timeout) || timeout < 1)
-            { builtin_error ("invalid timeout: %s", w + 10); return EXECUTION_FAILURE; }
-          list = list->next;
-          continue;
-        }
-      if (!strcmp (w, "--"))
-        {
-          list = list->next;
+          char members[4096], *end;
+          long gid = strtol (g.optarg, &end, 10);
+          group = g.optarg;
+          if (*group && !*end)
+            {
+              struct group *gr = getgrgid ((gid_t) gid);
+              if (!gr)
+                { builtin_error ("%s: unknown gid", group); goto refused; }
+              snprintf (group_name, sizeof group_name, "%s", gr->gr_name);
+              group = group_name;
+              break;
+            }
+          if (!bw_group_info (group, &gid, members, sizeof members))
+            { builtin_error ("invalid group argument: '%s'", group); goto refused; }
           break;
         }
-      if (w[0] == '-' && w[1] != '\0')
+      case 'n':
+        /* Matches util-linux: --nobanner is honored only for root; for
+           anyone else it warns and the banner is still printed. */
+        if (geteuid () == 0)
+          nobanner = 1;
+        else
+          builtin_error ("--nobanner is available only for root");
+        break;
+      case 't':
         {
-          /* util-linux: getopt's wording and the Try line, status 1. */
-          bos_shim_bad_option (w, (unsigned char) w[1], "wall");
-          return EXECUTION_FAILURE;
+          /* Checked only: the writes to each terminal do not wait. */
+          char *end;
+          errno = 0;
+          unsigned long seconds = strtoul (g.optarg, &end, 10);
+          int wide = errno == ERANGE || seconds > UINT_MAX || (*g.optarg == '-' && seconds);
+          if (!*g.optarg || *end || wide)
+            { builtin_error ("invalid timeout argument: '%s'%s", g.optarg,
+                             !*end && wide ? ": Numerical result out of range" : ""); goto refused; }
+          if (!seconds)
+            { builtin_error ("invalid timeout argument: %s", g.optarg); goto refused; }
+          break;
         }
-      break;
-    }
-  (void) timeout; /* validated for parity; per-tty writes are synchronous */
+      default:
+      refused:
+        bos_getopt_free (&g);
+        return EXECUTION_FAILURE;
+      }
 
-  if (bw_compose_message (list, &msg, &msg_len) < 0)
+  /* One operand that names a file: the message is in it. */
+  if (g.noperands == 1)
+    {
+      struct stat file;
+      if (stat (g.operands[0], &file) == 0 && S_ISREG (file.st_mode))
+        {
+          int fd = open (g.operands[0], O_RDONLY | O_CLOEXEC);
+          if (fd >= 0) in = fd;
+        }
+    }
+  WORD_LIST *words = NULL;
+  if (in == STDIN_FILENO)
+    for (int i = g.noperands - 1; i >= 0; i--)
+      words = make_word_list (make_word (g.operands[i]), words);
+  bos_getopt_free (&g);
+  rc = bw_compose_message (words, &msg, &msg_len, in);
+  if (words) dispose_words (words);
+  if (in != STDIN_FILENO) close (in);
+  if (rc < 0)
     return EXECUTION_FAILURE;
 
   char banner[512];
@@ -697,7 +713,7 @@ wall_builtin (WORD_LIST *list)
       bw_resolve_tty (line, path, sizeof path);
       int rc = bw_emit_one (path, banner, banner_len, msg, msg_len);
       if (rc == 0) n_targets++;
-      else if (rc == 1) n_skipped++;
+      else if (rc == 1 || errno == ENOENT) n_skipped++;   /* a session without a terminal */
       else { n_failed++; builtin_error ("write %s: %s", path, strerror (errno)); }
     }
   close (fd);
@@ -826,7 +842,7 @@ write_builtin (WORD_LIST *list)
 
   char *msg = NULL;
   size_t msg_len = 0;
-  if (bw_compose_message (args, &msg, &msg_len) < 0)
+  if (bw_compose_message (args, &msg, &msg_len, STDIN_FILENO) < 0)
     { if (fd >= 0) close (fd); return EXECUTION_FAILURE; }
 
   char banner[512];
