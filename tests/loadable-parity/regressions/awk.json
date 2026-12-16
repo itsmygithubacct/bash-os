@@ -497,8 +497,8 @@
     {
       "id": "pass8-unknown-long-option",
       "kind": "contract",
-      "purpose": "G120: awk --bogus reports a GNU getopt option error and the usage line, naming awk only, status 1 (gawk prints only its long usage text).",
-      "script": "rc=0\nawk --bogus </dev/null || rc=$?\necho \"rc=$rc\"",
+      "purpose": "gawk dialect. G120: awk --bogus reports a GNU getopt option error and the usage line, naming awk only, status 1 (gawk prints only its long usage text).",
+      "script": "export BASHOS_AWK_DIALECT=gawk\nrc=0\nawk --bogus </dev/null || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stdout": "rc=1\n",
       "stderr": "exact",
@@ -507,8 +507,8 @@
     {
       "id": "pass8-unknown-short-option",
       "kind": "contract",
-      "purpose": "G120: awk -Y reports a GNU getopt option error and the usage line, naming awk only, status 1 (gawk prints only its long usage text).",
-      "script": "rc=0\nawk -Y </dev/null || rc=$?\necho \"rc=$rc\"",
+      "purpose": "gawk dialect. G120: awk -Y reports a GNU getopt option error and the usage line, naming awk only, status 1 (gawk prints only its long usage text).",
+      "script": "export BASHOS_AWK_DIALECT=gawk\nrc=0\nawk -Y </dev/null || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stdout": "rc=1\n",
       "stderr": "exact",
@@ -616,12 +616,51 @@
     {
       "id": "pass9-option-argument-errors",
       "kind": "contract",
-      "purpose": "Docker parity errors/awk: -f, -F, -v and -e without an argument print gawk's \"option requires an argument -- C\" and the usage line, status 1; -f naming a missing file is gawk's fatal \"cannot open source file\", status 2; -v without VAR=VALUE and with an illegal name use gawk's wording (gawk's long usage text is not reproduced).",
-      "script": "for o in -f -F -v -e; do rc=0; awk $o </dev/null || rc=$?; echo \"$o rc=$rc\"; done\nrc=0; awk -f nosuch </dev/null || rc=$?; echo \"nosuch rc=$rc\"\nrc=0; awk -v x 1 </dev/null || rc=$?; echo \"x rc=$rc\"\nrc=0; awk -v 1x=2 'BEGIN{}' </dev/null || rc=$?; echo \"1x rc=$rc\"",
+      "purpose": "gawk dialect. Docker parity errors/awk: -f, -F, -v and -e without an argument print gawk's \"option requires an argument -- C\" and the usage line, status 1; -f naming a missing file is gawk's fatal \"cannot open source file\", status 2; -v without VAR=VALUE and with an illegal name use gawk's wording (gawk's long usage text is not reproduced).",
+      "script": "export BASHOS_AWK_DIALECT=gawk\nfor o in -f -F -v -e; do rc=0; awk $o </dev/null || rc=$?; echo \"$o rc=$rc\"; done\nrc=0; awk -f nosuch </dev/null || rc=$?; echo \"nosuch rc=$rc\"\nrc=0; awk -v x 1 </dev/null || rc=$?; echo \"x rc=$rc\"\nrc=0; awk -v 1x=2 'BEGIN{}' </dev/null || rc=$?; echo \"1x rc=$rc\"",
       "expected_status": 0,
       "stdout": "-f rc=1\n-F rc=1\n-v rc=1\n-e rc=1\nnosuch rc=2\nx rc=1\n1x rc=2\n",
       "stderr": "exact",
       "stderr_text": "awk: option requires an argument -- f\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: option requires an argument -- F\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: option requires an argument -- v\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: option requires an argument -- e\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: fatal: cannot open source file `nosuch' for reading: No such file or directory\nawk: `x' argument to `-v' not in `var=value' form\n\nUsage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\nawk: fatal: `1x' is not a legal variable name\n"
+    },
+    {
+      "id": "mawk-option-errors",
+      "purpose": "The default dialect reports option errors as mawk does, with status 2, takes the -W options as long options, and succeeds without a program.",
+      "script": "r() { printf '[%s]' \"$@\"; echo; rc=0; mawk \"$@\" </dev/null || rc=$?; echo \"rc=$rc\"; }\nif [[ $(type -t awk) == builtin ]]; then mawk() { awk \"$@\"; }; fi\nprintf 'BEGIN{print 5}' > prog\nfor o in -f -F -v -W --bogus --bogus=3 -Y -Yx -h; do r $o; done 2>&1 | sed 's/^mawk: /awk: /'\n{ r -v x 1; r -v 1x=2 'BEGIN{}'; r -f nosuch; r -f .; r -W random=x 1; r -W sprintf=x 1; r --random; r -W random\n  r --; r - x; r -v x=1; r -F :; r -W exec; r -W exec=prog; r --exec prog; r --exec=prog\n  for o in --posix --re --non-decimal-data --traditional --i --posix=3 --lint=fatal --s=100; do r $o 'BEGIN{print 1}'; done\n  for o in posix posix=3 bogus=3 bogus,posix posix,bogus lint; do r -W $o 'BEGIN{print 1}'; done\n} 2>&1 | sed 's/^mawk: /awk: /'",
+      "kind": "parity",
+      "requires": [
+        "mawk",
+        "gawk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 5
+    },
+    {
+      "id": "mawk-syntax-messages",
+      "purpose": "mawk's messages for unclosed and extra parentheses and braces, an expression cut short at the end of a line, and BEGIN or END without an action.",
+      "script": "if [[ $(type -t awk) == builtin ]]; then mawk() { awk \"$@\"; }; fi\nfor p in 'BEGIN{print 1' 'BEGIN{x=1+' $'BEGIN{x=1+\\n' $'BEGIN{print (1\\nprint 2}' 'BEGIN{x=(1+' 'BEGIN{for(;;' 'BEGIN{a[1' '(1' '-' '1,' $'x\\ny+' 'function f(a' function $'BEGIN{print 1}\\nfunction' BEGIN END $'BEGIN\\n{print 1}' 'BEGIN;{print 1}' 'BEGIN print 1' '1 }' 'BEGIN{)}' 'BEGIN { print 1 2) }' '{ print $1 )' 'BEGIN{x=(1;print x}' 'BEGIN{while(1}' '(1]' '{x=1+ # c'; do\n  printf '[%s]\\n' \"$p\"; rc=0; mawk \"$p\" </dev/null || rc=$?; echo \"rc=$rc\"\ndone 2>&1 | sed 's/^mawk: /awk: /'",
+      "kind": "parity",
+      "requires": [
+        "mawk",
+        "gawk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 5
+    },
+    {
+      "id": "for-header-line-breaks",
+      "purpose": "A newline may follow either semicolon of a for header in both dialects.",
+      "script": "m() { if [[ $(type -t awk) == builtin ]]; then awk \"$@\"; else mawk \"$@\"; fi; }\ng() { if [[ $(type -t awk) == builtin ]]; then BASHOS_AWK_DIALECT=gawk awk \"$@\"; else gawk \"$@\"; fi; }\nfor c in m g; do\n  $c 'BEGIN { for (i = 0;\n      i < 3;\n\n      i++) printf \"%d \", i\n    for (;;\n      ) { print \"once\"; break }\n    for (k = split(\"a b\", q);\n         k > 0; k--)\n      print q[k] }' </dev/null\ndone",
+      "kind": "parity",
+      "requires": [
+        "mawk",
+        "gawk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 5
     },
     {
       "id": "live-input-argv",

@@ -27,7 +27,7 @@
   },
   "errors/awk-usage": {
     "category": "version-string",
-    "reason": "On a usage error gawk prints its own multi-page option summary and bug-report text; bash-os awk prints a one-line `Usage: awk [-F SEP] ...` and does not claim to be gawk. Statuses match.",
+    "reason": "Without arguments mawk prints its own option summary on stderr; bash-os awk prints a one-line `Usage: awk [-F SEP] ...` and does not claim to be mawk. Statuses match.",
     "differences": ["stderr"]
   }
 }

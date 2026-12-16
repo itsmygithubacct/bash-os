@@ -1088,20 +1088,41 @@ bawk_syntax_report (bawk_parser *P)
             else if (s[1] && strchr ("=&|+-<>!", s[1]) && strchr ("=&|+-<>!*/%^", *s))
                 tl = 2;
         }
-        fflush (stdout);
-        int open_braces = 0;
-        for (int b = 0; b < i; b++)
-            open_braces += L->toks[b].kind == T_LBRACE ? 1 : L->toks[b].kind == T_RBRACE ? -1 : 0;
-        /* mawk counts the newline it adds at the end of the program. */
-        if (t->kind == T_EOF) line++;
-        if (t->kind == T_EOF && open_braces > 0)
-            builtin_error ("line %d: missing } near end of file", line);
-        else if (t->kind == T_EOF)
-            builtin_error ("line %d: syntax error at or near end of file", line);
-        else if (t->kind == T_NEWLINE)
-            builtin_error ("line %d: syntax error at or near end of line", line);
+        int braces = 0, parens = 0;
+        for (int b = 0; b < i; b++) {
+            bawk_tok k = L->toks[b].kind;
+            braces += k == T_LBRACE ? 1 : k == T_RBRACE ? -1 : 0;
+            parens += k == T_LPAREN ? 1 : k == T_RPAREN ? -1 : 0;
+        }
+        char near[64];
+        int ends = t->kind == T_NEWLINE || t->kind == T_SEMI || t->kind == T_RBRACE || t->kind == T_EOF;
+        if (t->kind == T_EOF || t->kind == T_NEWLINE)
+            snprintf (near, sizeof near, "end of %s", t->kind == T_EOF ? "file" : "line");
         else
-            builtin_error ("line %d: syntax error at or near %.*s", line, tl, s);
+            near[0] = '\0';
+        const char *what = near[0] ? near : s;
+        if (near[0]) tl = (int) strlen (near);
+        fflush (stdout);
+        if (parens > 0 && ends)
+            builtin_error ("line %d: missing ) near %.*s", line, tl, what);
+        else if (t->kind == T_EOF && braces > 0)
+            builtin_error ("line %d: missing } near end of file", line);
+        else if (t->kind == T_RPAREN && parens <= 0)
+            builtin_error ("line %d: extra ')'", line);
+        else if (t->kind == T_RBRACE && braces <= 0)
+            builtin_error ("line %d: extra '}'", line);
+        else
+            builtin_error ("line %d: syntax error at or near %.*s", line, tl, what);
+        /* mawk reads on after an error inside an action, so it also notices
+           an action the program never closes. */
+        if (t->kind != T_EOF && braces > 0) {
+            for (; i < L->n && L->toks[i].kind != T_EOF && braces > 0; i++)
+                braces += L->toks[i].kind == T_LBRACE ? 1 : L->toks[i].kind == T_RBRACE ? -1 : 0;
+            if (braces > 0) {
+                for (line = 1, s = bawk_src; *s; s++) line += *s == '\n';
+                builtin_error ("line %d: missing } near end of file", line);
+            }
+        }
         return;
     }
     int at_end = t->kind == T_EOF || t->kind == T_NEWLINE;
@@ -1115,7 +1136,8 @@ bawk_syntax_report (bawk_parser *P)
     while (bawk_src[le] && bawk_src[le] != '\n') le++;
     size_t col = at_end ? le - ls : off - ls;
     char loc[512];
-    bawk_srcloc (off, loc, sizeof loc);
+    /* gawk has counted the newline it stops at. */
+    bawk_srcloc (off + (t->kind == T_NEWLINE), loc, sizeof loc);
     fflush (stdout);
     builtin_error ("%s: %.*s", loc, (int) (le - ls), bawk_src + ls);
     builtin_error ("%s: %*s^ %s", loc, (int) col, "",
@@ -1146,7 +1168,7 @@ bawk_sem_report (bawk_parser *P)
     fflush (stdout);
     if (P->mawk) {
         /* mawk: "line N: MSG", with "FILE: " before it for -f programs;
-           past the end of the program it counts one line beyond it. */
+           the program already ends with the newline mawk adds. */
         const char *name = "cmd. line";
         size_t start = 0;
         long line = 1;
@@ -1154,7 +1176,6 @@ bawk_sem_report (bawk_parser *P)
             if (bawk_segs[i].off <= off) { start = bawk_segs[i].off; name = bawk_segs[i].name; }
         for (size_t k = start; k < off && bawk_src[k]; k++)
             if (bawk_src[k] == '\n') line++;
-        if (P->sem_tok < 0) line++;
         if (strcmp (name, "cmd. line"))
             builtin_error ("%s: line %ld: %s", name, line, P->sem_msg);
         else
@@ -2125,9 +2146,12 @@ bawk_parse_stmt (bawk_parser *P)
         /* C-style for (init; cond; step) body */
         bawk_node *init = NULL, *cond = NULL, *step = NULL;
         if (bawk_peek(P)->kind != T_SEMI) init = bawk_parse_expr (P);
+        /* A newline may follow each semicolon, though not come before it. */
         if (bawk_expect (P, T_SEMI, "expected ;") < 0) return NULL;
+        while (bawk_peek(P)->kind == T_NEWLINE) bawk_advance(P);
         if (bawk_peek(P)->kind != T_SEMI) cond = bawk_parse_expr (P);
         if (bawk_expect (P, T_SEMI, "expected ;") < 0) return NULL;
+        while (bawk_peek(P)->kind == T_NEWLINE) bawk_advance(P);
         if (bawk_peek(P)->kind != T_RPAREN) step = bawk_parse_expr (P);
         if (bawk_expect (P, T_RPAREN, "expected )") < 0) return NULL;
         bawk_node *body = bawk_parse_body (P); if (!body) return NULL;
@@ -2271,7 +2295,7 @@ bawk_parse_program (bawk_parser *P)
         if (bawk_peek(P)->kind == T_KW_FUNCTION) {
             bawk_advance (P);
             if (bawk_peek(P)->kind != T_IDENT) {
-                builtin_error ("expected function name"); return NULL;
+                bawk_syntax_error (P); return NULL;
             }
             bawk_node *fdef = bawk_new (P, N_FUNCDEF);
             fdef->sval = bawk_strdup (bawk_peek(P)->sval);
@@ -2337,10 +2361,17 @@ bawk_parse_program (bawk_parser *P)
                 r->B = pr;
             }
         } else {
-            bawk_skip_nl (P);
-            if (bawk_peek(P)->kind == T_LBRACE) {
-                r->B = bawk_parse_block (P); if (!r->B) return NULL;
+            /* BEGIN and END need an action that starts on the same line. */
+            bawk_token *nt = bawk_peek (P);
+            if (!P->mawk && (nt->kind == T_NEWLINE || nt->kind == T_SEMI || nt->kind == T_EOF)) {
+                char loc[512];
+                bawk_srcloc (nt->off + (nt->kind == T_NEWLINE), loc, sizeof loc);
+                fflush (stdout);
+                builtin_error ("%s: %s blocks must have an action part", loc,
+                               r->nval == 1 ? "BEGIN" : "END");
+                return NULL;
             }
+            r->B = bawk_parse_block (P); if (!r->B) return NULL;
         }
         bawk_node *cell = bawk_new (P, N_LIST);
         cell->A = r;
@@ -5904,32 +5935,6 @@ bawk_stdout_restore (void *unused)
     }
 }
 
-/* An option error as GNU getopt words it (none when WORD is NULL), then
-   the usage line on stderr, as awk implementations print it. The caller
-   picks the status: 1, or mawk's own (bawk_mawk_command). */
-static void
-bawk_bad_option (const char *word, int c)
-{
-    fflush (stdout);
-    if (word && word[1] == '-')
-        builtin_error ("unrecognized option '%s'", word);
-    else if (word)
-        builtin_error ("invalid option -- '%c'", c);
-    fprintf (stderr, "Usage: %s [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\n",
-             bos_shim_prog_name ("awk"));
-}
-
-/* gawk's getopt wording for an option missing its argument (no quotes
-   round the letter), then the usage line; status 1. */
-static void
-bawk_missing_arg (int c)
-{
-    fflush (stdout);
-    builtin_error ("option requires an argument -- %c", c);
-    fprintf (stderr, "Usage: %s [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\n",
-             bos_shim_prog_name ("awk"));
-}
-
 /* Debian's awk and nawk are mawk, so those names run the mawk dialect.
    The variable BASHOS_AWK_DIALECT set to gawk or mawk chooses one
    whatever the name; under any other name the builtin is GNU awk. */
@@ -5943,15 +5948,57 @@ bawk_mawk_dialect (void)
     return !strcmp (name, "mawk") || !strcmp (name, "awk") || !strcmp (name, "nawk");
 }
 
-/* Whether mawk itself was asked for, by name or by BASHOS_AWK_DIALECT. Its
-   command line statuses apply then: 0 with no arguments, 2 for an unknown
-   option. The awk and nawk names keep status 1 for both. */
-static int
-bawk_mawk_command (void)
+static void
+bawk_usage (void)
 {
-    if (!bawk_mawk_dialect ()) return 0;
-    const char *d = get_string_value ("BASHOS_AWK_DIALECT");
-    return (d && !strcmp (d, "mawk")) || !strcmp (bos_shim_prog_name ("awk"), "mawk");
+    fprintf (stderr, "Usage: %s [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]\n",
+             bos_shim_prog_name ("awk"));
+}
+
+/* An unknown option. mawk names the whole word and exits 2. Otherwise the
+   error is worded as GNU getopt does, with the usage line and status 1. */
+static void
+bawk_bad_option (const char *word, int c)
+{
+    fflush (stdout);
+    if (bawk_mawk_dialect ()) {
+        builtin_error ("not an option: %s", word);
+        return;
+    }
+    if (word[1] == '-')
+        builtin_error ("unrecognized option '%s'", word);
+    else
+        builtin_error ("invalid option -- '%c'", c);
+    bawk_usage ();
+}
+
+/* An option missing its argument: mawk's words and status 2, or gawk's (no
+   quotes round the letter), the usage line and status 1. */
+static void
+bawk_missing_arg (int c)
+{
+    fflush (stdout);
+    if (bawk_mawk_dialect ()) {
+        builtin_error ("option -%c lacks argument", c);
+        return;
+    }
+    builtin_error ("option requires an argument -- %c", c);
+    bawk_usage ();
+}
+
+/* Whether the N bytes at OPT abbreviate one of mawk's long options. */
+static int
+bawk_mawk_long_option (const char *opt, size_t n)
+{
+    static const char *const names[] = {
+        "version", "dump", "exec", "help", "interactive", "posix", "random",
+        "re-interval", "sprintf", "traditional", "usage", "lint", "lint-old",
+        "non-decimal-data", NULL };
+
+    for (int i = 0; n && names[i]; i++)
+        if (!strncasecmp (names[i], opt, n))
+            return 1;
+    return 0;
 }
 
 int
@@ -6086,6 +6133,7 @@ bawk_main (WORD_LIST *list)
             goto next_word;
         }
         if (!exec_operands && !opts_done && w[0] == '-' && w[1] != '\0') {
+	            const char *long_opt = NULL, *pf;
 	            if (!strcmp (w, "--help")) {
 	                puts ("awk: POSIX-subset awk");
 	                puts ("Usage: awk [-F SEP] [-v VAR=VAL] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]");
@@ -6096,64 +6144,93 @@ bawk_main (WORD_LIST *list)
                     goto option_success;
                 }
 	            if (w[1] == '-') {
-	                bawk_bad_option (w, 0);
-	                if (bawk_mawk_command ()) goto err_fatal;
-	                goto err_usage;
+	                /* mawk takes its -W options as long options too. */
+	                if (!ctx.mawk || !bawk_mawk_long_option (w + 2, strcspn (w + 2, "="))) {
+	                    bawk_bad_option (w, 0);
+	                    goto err_usage;
+	                }
+	                long_opt = w + 2;
 	            }
 	            for (const char *cc = w + 1; *cc; cc++) {
-	                switch (*cc) {
+	                switch (long_opt ? 'W' : *cc) {
                     case 'W': {
-                        const char *opt = cc + 1;
-                        if (!*opt) {
+                        const char *opt = long_opt ? long_opt : cc + 1;
+                        if (!long_opt && !*opt) {
                             if (!p->next) { bawk_missing_arg ('W'); goto err_usage; }
                             p = p->next;
                             opt = p->word->word;
                         }
                         /* Several -W options may share one word, split by
                            commas; an unknown one only draws a warning. */
+                        const char *whole = opt;
                         char *wlist = bawk_strdup (opt), *wsave = NULL;
-                        for (char *item = strtok_r (wlist, ",", &wsave); item;
+                        for (char *item = strtok_r (wlist, long_opt ? "" : ",", &wsave); item;
                              item = strtok_r (NULL, ",", &wsave)) {
                         opt = item;
                         const char *eq = strchr (opt, '=');
                         size_t n = eq ? (size_t) (eq - opt) : strlen (opt);
                         if (!n) continue;
-                        if (!eq && !strncasecmp ("version", opt, n)) {
+                        if (!strncasecmp ("version", opt, n)) {
                             free (wlist);
                             puts ("mawk 1.3.4 (bash-os: bashawk backend)");
                             goto option_success;
                         }
-                        if (!eq && (!strncasecmp ("help", opt, n) || !strncasecmp ("usage", opt, n))) {
+                        if (!strncasecmp ("help", opt, n) || !strncasecmp ("usage", opt, n)) {
                             free (wlist);
                             printf ("Usage: %s [Options] [Program] [file ...]\n", bos_shim_prog_name ("awk"));
                             puts ("-W exec FILE, interactive, posix, random=NUM, sprintf=NUM, version");
                             goto option_success;
                         }
-                        if (!eq && !strncasecmp ("exec", opt, n)) { free (wlist); exec_operands = 1; goto program_file; }
-                        if (!eq && !strncasecmp ("dump", opt, n)) { dump_only = 1; continue; }
-                        if (!eq && !strncasecmp ("interactive", opt, n)) ctx.interactive = 1;
-                        else if (!eq && !strncasecmp ("posix_space", opt, n)) {
-                            ctx.posix_space = 1;
-                            if (ctx.mawk) builtin_error ("deprecated option, use -W posix");
+                        if (!strncasecmp ("exec", opt, n)) {
+                            pf = eq ? whole + (eq + 1 - wlist) : NULL;
+                            free (wlist);
+                            exec_operands = 1;
+                            if (pf) goto have_program_file;
+                            /* mawk runs nothing when no file follows. */
+                            if (ctx.mawk && !p->next) goto option_success;
+                            goto program_file;
                         }
-                        else if (!strncasecmp ("random", opt, n) || !strncasecmp ("sprintf", opt, n)) {
-                            const char *arg = eq ? eq + 1 : NULL;
+                        if (!strncasecmp ("random", opt, n) || !strncasecmp ("sprintf", opt, n)) {
+                            const char *arg = eq && eq[1] ? eq + 1 : NULL;
                             if (!arg && p->next) { p = p->next; arg = p->word->word; }
-                            if (!arg) { bawk_missing_arg ('W'); goto err_usage; }
+                            if (!arg) {
+                                if (ctx.mawk)
+                                    builtin_error ("missing value for -W \"%.*s\"", (int) n, opt);
+                                else
+                                    bawk_missing_arg ('W');
+                                free (wlist);
+                                goto err_usage;
+                            }
                             char *end;
                             errno = 0;
                             long num = strtol (arg, &end, 10);
                             if (errno || end == arg || *end) {
+                                builtin_error ("invalid numeric option: \"%s\"", arg);
                                 free (wlist);
-                                builtin_error ("invalid numeric option: \"%s\"", arg); goto err_usage;
+                                goto err_usage;
                             }
                             if (!strncasecmp ("random", opt, n)) {
                                 srandom ((unsigned) num);
                                 /* srand() then reports 0 as the old seed, as mawk does. */
                                 ctx.random_seed = ctx.mawk ? 0 : (unsigned) num;
                             } else if (num > 0) ctx.sprintf_size = num > 65536 ? 65536 : (size_t) num;
-                        } else if (eq || (strncasecmp ("posix", opt, n) && strncasecmp ("traditional", opt, n)))
-                            builtin_error ("vacuous option: -W \"%s\"", opt);
+                            continue;
+                        }
+                        int known = 1;
+                        if (!strncasecmp ("dump", opt, n)) dump_only = 1;
+                        else if (!strncasecmp ("interactive", opt, n)) ctx.interactive = 1;
+                        else if (!strncasecmp ("posix_space", opt, n)) {
+                            /* POSIX mode, so --posix and its abbreviations too. */
+                            ctx.posix_space = 1;
+                            if (ctx.mawk && !long_opt && n > strlen ("posix"))
+                                builtin_error ("deprecated option, use -W posix");
+                        }
+                        else if (strncasecmp ("traditional", opt, n) && !long_opt) known = 0;
+                        if (!known)
+                            builtin_error ("vacuous option: -W \"%s\"", whole + (item - wlist));
+                        if (eq)
+                            builtin_error ("unexpected option value \"%s\"", whole + (item - wlist));
+                        if (!known) break;
                         }
                         free (wlist);
                         goto next_word;
@@ -6172,11 +6249,15 @@ bawk_main (WORD_LIST *list)
                         else if (p->next) { p = p->next; vw = p->word->word; }
                         else { bawk_missing_arg ('v'); goto err_usage; }
                         const char *eq = strchr (vw, '=');
+                        if (ctx.mawk && (!eq || !bawk_operand_assignment (vw))) {
+                            builtin_error ("improper assignment: -v %s", vw);
+                            goto err_fatal;
+                        }
                         if (!eq) {
                             /* gawk: the message, a blank line, then the usage. */
                             builtin_error ("`%s' argument to `-v' not in `var=value' form", vw);
                             fputc ('\n', stderr);
-                            bawk_bad_option (NULL, 0);
+                            bawk_usage ();
                             goto err;
                         }
                         if (!bawk_operand_assignment (vw)) {
@@ -6204,7 +6285,6 @@ bawk_main (WORD_LIST *list)
                         goto next_word;
                     }
                     case 'f': {
-                        const char *pf;
                         if (cc[1] && *cc == 'f') { pf = cc + 1; goto have_program_file; }
                     program_file:
                         if (!p->next) { bawk_missing_arg ('f'); goto err_usage; }
@@ -6217,8 +6297,11 @@ bawk_main (WORD_LIST *list)
                         int from_stdin = pf[0] == '-' && pf[1] == '\0';
                         FILE *f = from_stdin ? stdin : fopen (pf, "r");
                         if (!f) {
-                            builtin_error ("fatal: cannot open source file `%s' for reading: %s",
-                                           pf, strerror (errno));
+                            if (ctx.mawk)
+                                builtin_error ("cannot open \"%s\" (%s)", pf, strerror (errno));
+                            else
+                                builtin_error ("fatal: cannot open source file `%s' for reading: %s",
+                                               pf, strerror (errno));
                             goto err_fatal;
                         }
                         if (script_len) {
@@ -6241,6 +6324,10 @@ bawk_main (WORD_LIST *list)
                         if (from_stdin)
                             clearerr (f);
                         else if (fclose (f) != 0 && !read_failed) { read_failed = 1; read_errno = errno; }
+                        if (read_failed && ctx.mawk) {
+                            builtin_error ("read error (%s)", strerror (read_errno ? read_errno : EIO));
+                            goto err_fatal;
+                        }
                         if (read_failed) {
                             builtin_error ("%s:1: error: cannot read source file `%s': %s",
                                            pf, pf, strerror (read_errno ? read_errno : EIO));
@@ -6251,11 +6338,12 @@ bawk_main (WORD_LIST *list)
 	                    }
 	                    default:
 	                        bawk_bad_option (w, *cc);
-	                        if (bawk_mawk_command ()) goto err_fatal;
 	                        goto err_usage;
 	                }
 	            }
 	        }
+        else if (ctx.mawk && !script_seen && !opts_done && !strcmp (w, "-"))
+            goto option_success;
         else if (!script_seen) {
             size_t l = strlen (w);
             size_t need = l + 2;
@@ -6277,8 +6365,11 @@ bawk_main (WORD_LIST *list)
     }
 
     if (!script_seen) {
-        bawk_bad_option (NULL, 0);
-        if (!list && bawk_mawk_command ()) goto option_success;
+        /* mawk succeeds without a program. Only a bare command gets usage. */
+        if (ctx.mawk && list) goto option_success;
+        fflush (stdout);
+        bawk_usage ();
+        if (ctx.mawk) goto option_success;
         goto err_usage;
     }
 
@@ -6304,7 +6395,11 @@ bawk_main (WORD_LIST *list)
         }
     }
 
-    /* Lex + parse. */
+    /* Lex + parse. mawk adds a newline to the end of the program. */
+    if (ctx.mawk) {
+        script = xrealloc (script, script_len + 2);
+        strcpy (script + script_len, "\n");
+    }
     bawk_src = script;
     bawk_lex L = {0};
     bawk_lex_mawk = ctx.mawk;
@@ -6450,12 +6545,13 @@ bawk_main (WORD_LIST *list)
 	    free (pre_vars);
 	    return EXECUTION_FAILURE;
 
-	err_usage:
+	err_usage:;
+	    int mawk = ctx.mawk;
 	    bawk_free_all (NULL, &ctx);
 	    free (script); free ((void *) files); free (fs_override);
 	    for (int i = 0; i < n_pre; i++) { free (pre_vars[i].name); free (pre_vars[i].val); }
 	    free (pre_vars);
-	    return EXECUTION_FAILURE;
+	    return mawk ? 2 : EXECUTION_FAILURE;
 
 	err_fatal:      /* gawk's fatal errors exit with status 2 */
 	    bawk_free_all (NULL, &ctx);
