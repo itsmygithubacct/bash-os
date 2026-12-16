@@ -1277,6 +1277,17 @@
       "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" in 2> err || rc=$?; echo \"rc=$rc\"; while IFS= read -r l; do printf '%s\\n' \"${l/#*run time error/run time error}\"; done < err; done; rm -f err; }\nprintf 'a b c\\n-3.5 x y\\n2 q r s\\n' > in\nt '{ printf \"%s\", sprintf(\"%c|%c|%c|%c\", 66 y, \"66\", \"66x\", \" 67 \") }' \\\n  '{ printf \"%c|%c|%c|%c\", 66 y, \"66\", \"66x\", \" 67 \" }' \\\n  'BEGIN { printf \"%*d|%*d|%*d|\\n\", x % y, 5, 1 / x, 6, 4, 7 }'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "awk"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'awk '\"'\"'{print}'\"'\"' f missing'\nt 'awk '\"'\"'{print > \"/dev/stderr\"; print 1}'\"'\"' f missing'\nt 'awk '\"'\"'BEGIN{print 1; printf \"%d\"}'\"'\"''\nt 'awk '\"'\"'BEGIN{print 1; printf \"a%z\"}'\"'\"''\nt 'awk '\"'\"'BEGIN{print 1; x=\"(\"; if (\"a\" ~ x) print 2}'\"'\"''\nt 'awk '\"'\"'{print}'\"'\"' f d'\nt 'awk 1 f missing g'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

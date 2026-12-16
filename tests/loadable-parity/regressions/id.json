@@ -501,6 +501,17 @@
       ],
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "id"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'id '\"'\"''\"'\"'; echo $?; id -u '\"'\"''\"'\"'; echo $?; id nosuch; echo $?; id -n; echo $?; id -ug; echo $?; id -r; echo $?; id 0; echo $?'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

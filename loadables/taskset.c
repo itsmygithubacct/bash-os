@@ -33,6 +33,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "child-wait.h"
 #include "command-run.h"
 #include "shim-prog-name.h"
@@ -45,7 +46,7 @@ bts_parse_pid (const char *s, pid_t *out)
   if (!s || !*s) return -1;
   errno = 0;
   v = strtol (s, &end, 10);
-  if (errno || !end || *end != '\0' || v < 0 || v > INT_MAX)
+  if (errno || !end || *end != '\0' || v < INT_MIN || v > INT_MAX)
     return -1;
   *out = (pid_t) v;
   return 0;
@@ -56,17 +57,18 @@ bts_parse_mask (const char *s, cpu_set_t *set)
 {
   const char *p = s;
   int bit = 0;
-  if (!s || !*s) return -1;
+  if (!s) return -1;
   if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
-  if (!*p) return -1;
+  /* A comma may follow a digit, as in the masks of /proc. */
   for (const char *q = p; *q; q++)
-    if (!isxdigit ((unsigned char) *q))
+    if (!isxdigit ((unsigned char) *q) && !(*q == ',' && q > p && q[-1] != ','))
       return -1;
 
   CPU_ZERO (set);
   for (const char *q = p + strlen (p); q > p; )
     {
       unsigned char c = (unsigned char) *--q;
+      if (c == ',') continue;
       int v = (c >= '0' && c <= '9') ? c - '0'
               : (c >= 'a' && c <= 'f') ? c - 'a' + 10
               : c - 'A' + 10;
@@ -95,7 +97,7 @@ bts_parse_cpu_list (const char *s, cpu_set_t *set)
       char *end = NULL;
       errno = 0;
       long first = strtol (p, &end, 10);
-      if (errno || end == p || first < 0 || first >= CPU_SETSIZE)
+      if (errno || end == p || first < 0)
         return -1;
       long last = first, stride = 1;
       if (*end == '-')
@@ -103,7 +105,7 @@ bts_parse_cpu_list (const char *s, cpu_set_t *set)
           p = end + 1;
           errno = 0;
           last = strtol (p, &end, 10);
-          if (errno || end == p || last < first || last >= CPU_SETSIZE)
+          if (errno || end == p || last < first)
             return -1;
           /* A range may take a stride: 0-6:2 is 0,2,4,6. */
           if (*end == ':')
@@ -115,7 +117,8 @@ bts_parse_cpu_list (const char *s, cpu_set_t *set)
                 return -1;
             }
         }
-      for (long cpu = first; cpu <= last; cpu += stride)
+      /* CPUs above the largest are left out. */
+      for (long cpu = first; cpu <= last && cpu < CPU_SETSIZE; cpu += stride)
         CPU_SET ((int) cpu, set);
       if (*end == '\0') break;
       if (*end != ',') return -1;
@@ -219,35 +222,12 @@ bts_set_affinity (pid_t pid, const cpu_set_t *set)
 }
 
 static int
-bts_argv_from_list (WORD_LIST *list, char ***out)
+bts_run_command (const cpu_set_t *set, char **argv)
 {
-  int argc = 0;
-  char **argv;
-  for (WORD_LIST *p = list; p; p = p->next) argc++;
-  argv = calloc ((size_t) argc + 1, sizeof *argv);
-  if (!argv)
-    {
-      builtin_error ("calloc: %s", strerror (errno));
-      return -1;
-    }
-  int i = 0;
-  for (WORD_LIST *p = list; p; p = p->next) argv[i++] = p->word->word;
-  argv[argc] = NULL;
-  *out = argv;
-  return argc;
-}
-
-static int
-bts_run_command (const cpu_set_t *set, WORD_LIST *cmd)
-{
-  char **argv = NULL;
-  if (bts_argv_from_list (cmd, &argv) < 0)
-    return EXECUTION_FAILURE;
-
   bos_child_wait child_wait;
   if (bos_child_wait_begin (&child_wait) < 0) {
       builtin_error ("SIGCHLD setup: %s", strerror (errno));
-      free (argv); return EXECUTION_FAILURE;
+      return EXECUTION_FAILURE;
   }
 
   maybe_make_export_env ();
@@ -260,7 +240,6 @@ bts_run_command (const cpu_set_t *set, WORD_LIST *cmd)
     {
       int e = errno;
       bos_child_wait_end (&child_wait);
-      free (argv);
       builtin_error ("fork: %s", strerror (e));
       return EXECUTION_FAILURE;
     }
@@ -274,10 +253,9 @@ bts_run_command (const cpu_set_t *set, WORD_LIST *cmd)
         }
       execvp (argv[0], argv);
       int err = errno;
-      fprintf (stderr, "taskset: %s: %s\n", argv[0], strerror (err));
+      fprintf (stderr, "taskset: failed to execute %s: %s\n", argv[0], strerror (err));
       _exit (err == ENOENT ? 127 : 126);
     }
-  free (argv);
 
   int status = 0;
   pid_t w;
@@ -363,112 +341,85 @@ bts_help (void)
   puts ("every thread of the process.");
 }
 
+static int
+bts_bad_usage (void)
+{
+  builtin_error ("bad usage");
+  bos_try_help ("taskset");
+  return EXECUTION_FAILURE;
+}
+
 int
 taskset_builtin (WORD_LIST *list)
 {
-  if (!list)
-    { bts_help (); return EXECUTION_FAILURE; }
+  static const struct bos_longopt longopts[] = {
+    { "all-tasks", BOS_NO_ARG, 'a' }, { "pid", BOS_NO_ARG, 'p' },
+    { "cpu-list", BOS_NO_ARG, 'c' }, { "help", BOS_NO_ARG, 'h' },
+    { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+  };
+  bos_getopt g;
+  int c, rc = EXECUTION_FAILURE, cpu_list = 0, all_tasks = 0, n;
+  pid_t pid = 0;
+  cpu_set_t set;
 
-  const char *w = list->word->word;
-  if (strcmp (w, "--help") == 0 || strcmp (w, "-h") == 0)
-    { bts_help (); return EXECUTION_SUCCESS; }
-  if (strcmp (w, "--version") == 0 || strcmp (w, "-V") == 0)
-    { puts ("taskset from util-linux 2.41.5"); return EXECUTION_SUCCESS; }
-
-  /* util-linux getopt_long wording for options it does not know (G191). */
-  if (w[0] == '-' && w[1] == '-' && w[2])
-    {
-      static const char *const longs[] = { "all-tasks", "pid", "cpu-list", "help", "version", 0 };
-      const char *n = w + 2;
-      size_t nl = strcspn (n, "=");
-      int known = 0;
-      for (int i = 0; longs[i]; i++)
-        if (strncmp (longs[i], n, nl) == 0) known = 1;
-      if (!known)
+  bos_getopt_init (&g, "taskset", "apchV", longopts, list);
+  g.posix = 1;                  /* the command's own options are not ours */
+  while ((c = bos_getopt_next (&g)) != -1)
+    switch (c)
+      {
+      case 'a': all_tasks = 1; break;
+      case 'c': cpu_list = 1; break;
+      case 'p':
         {
-          fprintf (stderr, "taskset: unrecognized option '%s'\nTry 'taskset --help' for more information.\n", w);
-          return EXECUTION_FAILURE;
+          /* The PID is the last word, whatever else follows. */
+          WORD_LIST *last = list;
+          while (last->next) last = last->next;
+          if (bts_parse_pid (last->word->word, &pid) < 0)
+            {
+              builtin_error ("invalid PID argument: '%s'", last->word->word);
+              goto done;
+            }
+          break;
         }
-    }
-  else if (w[0] == '-' && w[1] && w[1] != '-' && w[1 + strspn (w + 1, "apchV")])
-    {
-      fprintf (stderr, "taskset: invalid option -- '%c'\nTry 'taskset --help' for more information.\n",
-               w[1 + strspn (w + 1, "apchV")]);
-      return EXECUTION_FAILURE;
-    }
+      case 'h': bts_help (); rc = EXECUTION_SUCCESS; goto done;
+      case 'V': puts ("taskset from util-linux 2.41.5"); rc = EXECUTION_SUCCESS; goto done;
+      default: goto done;
+      }
 
-  int cpu_list = 0, pid_mode = 0, all_tasks = 0;
-  while (list)
+  n = g.noperands;
+  if (pid ? n < 1 || n > 2 : n < 2)
     {
-      w = list->word->word;
-      if (!strcmp (w, "--")) { list = list->next; break; }
-      if (!strcmp (w, "--pid")) pid_mode = 1;
-      else if (!strcmp (w, "--cpu-list")) cpu_list = 1;
-      else if (!strcmp (w, "--all-tasks")) all_tasks = 1;
-      else if (w[0] == '-' && w[1] && !w[1 + strspn (w + 1, "acp")])
-        {
-          if (strchr (w, 'c')) cpu_list = 1;
-          if (strchr (w, 'p')) pid_mode = 1;
-          if (strchr (w, 'a')) all_tasks = 1;
-        }
-      else break;
-      list = list->next;
+      rc = bts_bad_usage ();
+      goto done;
     }
-  if (!list)
-    { builtin_error ("missing affinity or PID"); return EXECUTION_FAILURE; }
-  w = list->word->word;
-  if (!strncmp (w, "--cpu-list=", 11))
+  if (n > 1 && (cpu_list ? bts_parse_cpu_list : bts_parse_mask) (g.operands[0], &set) < 0)
     {
-      cpu_list = 1;
-      w += 11;
-      if (!*w)
-        { builtin_error ("--cpu-list needs LIST"); return EXECUTION_FAILURE; }
+      builtin_error ("failed to parse CPU %s: %s", cpu_list ? "list" : "mask", g.operands[0]);
+      goto done;
     }
-  if (pid_mode)
+  if (!pid)
+    rc = bts_run_command (&set, g.operands + 1);
+  else if (!all_tasks)
+    rc = bts_pid_affinity (pid, cpu_list, n == 2 ? &set : NULL);
+  else
     {
-      int argc = 0;
-      for (WORD_LIST *p = list; p; p = p->next) argc++;
-      if (argc != 1 && argc != 2)
-        { builtin_error ("usage: taskset -p [MASK] PID"); return EXECUTION_FAILURE; }
-
-      pid_t pid;
-      const char *pid_s = argc == 1 ? list->word->word : list->next->word->word;
-      if (bts_parse_pid (pid_s, &pid) < 0)
-        { builtin_error ("invalid pid: %s", pid_s); return EXECUTION_FAILURE; }
-
-      cpu_set_t newset;
-      if (argc == 2
-          && (cpu_list ? bts_parse_cpu_list : bts_parse_mask) (list->word->word, &newset) < 0)
-        { builtin_error ("failed to parse CPU %s: %s", cpu_list ? "list" : "mask", list->word->word); return EXECUTION_FAILURE; }
       /* With -a, every thread of the process, in /proc order. */
-      if (!all_tasks)
-        return bts_pid_affinity (pid, cpu_list, argc == 2 ? &newset : NULL);
       char dir[64];
-      snprintf (dir, sizeof dir, "/proc/%ld/task", (long) pid);
       struct dirent **names = NULL;
-      int n = scandir (dir, &names, bts_task_entry, bts_task_order);
-      if (n < 0)
-        { builtin_error ("cannot obtain the list of tasks: %s", strerror (errno)); return EXECUTION_FAILURE; }
-      int rc = EXECUTION_SUCCESS;
-      for (int i = 0; i < n; i++)
+      snprintf (dir, sizeof dir, "/proc/%ld/task", (long) pid);
+      int tasks = scandir (dir, &names, bts_task_entry, bts_task_order);
+      rc = EXECUTION_SUCCESS;   /* a process that is gone has none */
+      for (int i = 0; i < tasks; i++)
         {
-          if (rc == EXECUTION_SUCCESS
-              && bts_pid_affinity ((pid_t) atol (names[i]->d_name), cpu_list,
-                                   argc == 2 ? &newset : NULL) != EXECUTION_SUCCESS)
-            rc = EXECUTION_FAILURE;
+          if (rc == EXECUTION_SUCCESS)
+            rc = bts_pid_affinity ((pid_t) atol (names[i]->d_name), cpu_list, n == 2 ? &set : NULL);
           free (names[i]);
         }
       free (names);
-      return rc;
     }
-
-  if (!list->next)
-    { builtin_error ("missing command for mask %s", w); return EXECUTION_FAILURE; }
-
-  cpu_set_t set;
-  if ((cpu_list ? bts_parse_cpu_list : bts_parse_mask) (w, &set) < 0)
-    { builtin_error ("failed to parse CPU %s: %s", cpu_list ? "list" : "mask", w); return EXECUTION_FAILURE; }
-  return bts_run_command (&set, list->next);
+done:
+  bos_getopt_free (&g);
+  return rc;
 }
 
 char *taskset_doc[] = {

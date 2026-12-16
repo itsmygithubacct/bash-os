@@ -42,6 +42,7 @@
 #include "gnu-quote.h"
 #include "gnu-quotearg.h"
 #include "argv-permute.h"
+#include "digit-group.h"
 
 /* coreutils 9.x layouts */
 #define STAT_FMT_DEFAULT \
@@ -307,6 +308,7 @@ stat_directive (const struct stat_file *f, int prefix, int c, char *val, size_t 
       else if (prefix == 'L') snprintf (val, n, "%u", minor (st->st_rdev));
       else                    snprintf (val, n, "%" PRIuMAX, (uintmax_t) st->st_rdev);
       break;
+    case 'R': snprintf (val, n, "%" PRIxMAX, (uintmax_t) st->st_rdev); break;
     case 's': snprintf (val, n, "%" PRIdMAX, (intmax_t) st->st_size); break;
     case 't': snprintf (val, n, "%x", major (st->st_rdev)); break;
     case 'T': snprintf (val, n, "%x", minor (st->st_rdev)); break;
@@ -331,7 +333,11 @@ stat_directive (const struct stat_file *f, int prefix, int c, char *val, size_t 
           : getxattr (f->name, "security.selinux", val, n - 1);
         if (size < 0)
           {
-            builtin_error ("%s: cannot read security context: %s", f->name, strerror (errno));
+            int e = errno;
+            char *q = bos_quoteaf (f->name);
+            fflush (stdout);
+            builtin_error ("failed to get security context of %s: %s", q ? q : f->name, strerror (e));
+            free (q);
             snprintf (val, n, "?");
             return 1;
           }
@@ -415,7 +421,7 @@ stat_put_padded (const char *val, int left, int zero, int width, int precision, 
   int len = (int) strlen (val), digits = 0, sign = 0, i;
   if (numeric)
     {
-      sign = len && (val[0] == '-' || val[0] == '+');
+      sign = len && (val[0] == '-' || val[0] == '+' || val[0] == ' ');
       if (precision == 0 && len == 1 && val[0] == '0') len = 0;
       digits = precision > len - sign ? precision - (len - sign) : 0;
       if (precision >= 0) zero = 0;
@@ -439,21 +445,34 @@ stat_put_padded (const char *val, int left, int zero, int width, int precision, 
     for (i = 0; i < pad; i++) putchar (' ');
 }
 
+/* An escape --printf does not know stands for its character. */
+static void
+stat_bad_escape (char c)
+{
+  fflush (stdout);
+  builtin_error ("warning: unrecognized escape '\\%c'", c);
+  putchar (c);
+}
+
 /* Print FMT for F. ESCAPES: interpret backslash sequences (--printf).
-   Returns -1 when a requested attribute could not be read. Unknown directives
+   Returns -1 when a requested attribute could not be read, and -2 for a
+   directive that cannot be, which ends the command. Unknown directives
    print a question mark, as coreutils does. */
 static int
 stat_print (const struct stat_file *f, const char *fmt, int escapes)
 {
   const char *p = fmt; char val[PATH_MAX * 10 + 64];
   int failed = 0;
+  char flag[128];
   while (*p)
     {
       if (*p == '%')
         {
           int left = 0, zero = 0, width = 0, precision = -1, prefix = 0, alt = 0;
           const char *start = p++;
-          while (*p && strchr ("-#0+ '", *p)) { if (*p == '-') left = 1; if (*p == '0') zero = 1; if (*p == '#') alt = 1; p++; }
+          memset (flag, 0, sizeof flag);
+          while (*p && strchr ("-#0+ 'I", *p)) flag[(unsigned char) *p++] = 1;
+          left = flag['-']; zero = flag['0']; alt = flag['#'];
           while (ISDIGIT ((unsigned char) *p))
             {
               int digit = *p++ - '0';
@@ -472,8 +491,14 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
                   precision = precision * 10 + digit;
                 }
             }
-          if (*p == 'H' || *p == 'L') prefix = *p++;
-          if (*p == 0) { fputs (start, stdout); break; }
+          if ((*p == 'H' || *p == 'L') && !f->is_fs && (p[1] == 'd' || p[1] == 'r')) prefix = *p++;
+          if (*p == 0 ? p > start + 1 : *p == '%' && p > start + 1)
+            {
+              fflush (stdout);
+              builtin_error ("'%.*s': invalid directive", (int) (p - start) + (*p == '%'), start);
+              return -2;
+            }
+          if (*p == 0) { putchar ('%'); break; }
           if ((f->is_fs ? stat_fs_directive (f, *p, val, sizeof val)
                         : stat_directive (f, prefix, *p, val, sizeof val)) != 0)
             failed = 1;
@@ -529,8 +554,21 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
                 }
               precision = -1;
             }
-          stat_put_padded (val, left, zero, width, precision,
-                           strchr (f->is_fs ? "abcdflsS" : "abBdhiorstuDfgTtWXYZ", *p) != NULL);
+          int numeric = strchr (f->is_fs ? "abcdflsS" : "abBdhiorRstuDfgTtWXYZ", *p) != NULL;
+          if (strcmp (val, "?") == 0 && !numeric) width = 0;
+          if (flag['\''] && numeric && strchr (f->is_fs ? "abcdflsS" : "bBdhiorsugWXYZ", *p))
+            {
+              char *digits = val + (val[0] == '-');
+              bos_group_digits (digits, sizeof val - 1);
+            }
+          /* A sign or a blank before a number that is not negative, for
+             the signed fields. */
+          if (!f->is_fs && (flag['+'] || flag[' ']) && strchr (flag['+'] ? "WXYZ" : "sWXYZ", *p) && val[0] != '-')
+            {
+              memmove (val + 1, val, strlen (val) + 1);
+              val[0] = flag['+'] ? '+' : ' ';
+            }
+          stat_put_padded (val, left, zero, width, precision, numeric);
           p++;
         }
       else if (*p == '\\' && escapes)
@@ -545,6 +583,7 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
             case 'b': putchar ('\b'); p++; break;
             case 'f': putchar ('\f'); p++; break;
             case 'v': putchar ('\v'); p++; break;
+            case 'e': putchar ('\033'); p++; break;
             case '\\': putchar ('\\'); p++; break;
             case '"': putchar ('"'); p++; break;
             case 'x':
@@ -552,8 +591,7 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
                 int v = 0, k = 0;
                 p++;
                 while (k < 2 && ISXDIGIT ((unsigned char) *p)) { v = v * 16 + (ISDIGIT ((unsigned char)*p) ? *p - '0' : (*p | 32) - 'a' + 10); p++; k++; }
-                if (k) putchar (v);
-                else { putchar ('x'); builtin_warning ("unrecognized escape '\\x'"); }
+                if (k) putchar (v); else stat_bad_escape ('x');
               }
               break;
             case '0': case '1': case '2': case '3': case '4': case '5': case '6': case '7':
@@ -564,14 +602,11 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
               }
               break;
             case 0:
+              fflush (stdout);
+              builtin_error ("warning: backslash at end of format");
               putchar ('\\');
-              builtin_warning ("backslash at end of format");
               break;
-            default:
-              putchar (*p);
-              builtin_warning ("unrecognized escape '\\%c'", *p);
-              p++;
-              break;
+            default: stat_bad_escape (*p++); break;
             }
         }
       else
@@ -778,7 +813,9 @@ stat_main (WORD_LIST *list)
         }
       use = fmt ? fmt : terse ? STAT_FMT_TERSE
           : (S_ISCHR (f.st.st_mode) || S_ISBLK (f.st.st_mode)) ? STAT_FMT_DEVICE : STAT_FMT_DEFAULT;
-      if (stat_print (&f, use, escapes) < 0) status = EXECUTION_FAILURE;
+      int printed = stat_print (&f, use, escapes);
+      if (printed < 0) status = EXECUTION_FAILURE;
+      if (printed == -2) break;
       if (fmt && escapes == 0) putchar ('\n');     /* -c/--format: newline after each use */
     }
   fflush (stdout);

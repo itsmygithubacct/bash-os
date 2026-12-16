@@ -366,6 +366,7 @@ readlink_builtin (WORD_LIST *list)
             }
         } else {
             operands[nop++] = w;
+            if (getenv ("POSIXLY_CORRECT")) only_files = 1;
         }
     }
 

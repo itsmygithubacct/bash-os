@@ -203,6 +203,28 @@
       "expected_status": 0,
       "stdout": "pgrep: pattern that searches for process name longer than 15 characters will result in zero matches\nTry `pgrep -f' option to match against the complete command line.\npgrep 1234567890123456: 1\npgrep 123456789012345: 1\npgrep: pattern that searches for process name longer than 15 characters will result in zero matches\nTry `pgrep -f' option to match against the complete command line.\npgrep -x 1234567890123456: 1\npgrep -f nosuch[9]0123456: 1\npgrep 1234567890|23456789: 1\npgrep [1234567890123456]x: 1\npgrep: pattern that searches for process name longer than 15 characters will result in zero matches\nTry `pgrep -f' option to match against the complete command line.\npgrep éééééééé: 1\npkill: pattern that searches for process name longer than 15 characters will result in zero matches\nTry `pkill -f' option to match against the complete command line.\npkill: 1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "r134-leftover-usage",
+      "kind": "parity",
+      "purpose": "Messages for a missing pattern, a bad list and options that exclude each other.",
+      "requires": [
+        "pgrep"
+      ],
+      "script": "set +e\nt() { printf '== %s\\n' \"$*\"; \"$@\" 2>&1 | sed '/^Options:/,$d'; echo \"rc ${PIPESTATUS[0]}\"; }\nt pgrep; t pgrep a b; t pgrep -u; t pgrep --euid; t pgrep -d; t pgrep -xu; t pgrep --bogus; t pgrep -n -o x; t pgrep -v -n x\nt pgrep -u nosuch x; t pgrep -G nosuch x; t pgrep -g x a; t pgrep -s x a; t pgrep -P 1,x a; t pgrep '['; t pgrep -L x\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-left-ns",
+      "kind": "parity",
+      "purpose": "--ns with a negative number",
+      "requires": [
+        "pgrep"
+      ],
+      "script": "set +e\npgrep --ns -1 a; echo $?\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

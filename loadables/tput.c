@@ -30,6 +30,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 
 #define BTP_MAX_SIDE_CAPS 96
 #define BTP_MAX_NAME 64
@@ -1517,6 +1518,73 @@ extern void dispose_words (WORD_LIST *);
    with its usual status (4, 3); a line that reports "absent" (status 1)
    counts as not interpreted, and the status is then 4 plus that count,
    as ncurses 6.5 exits. Operands on the command line are ignored. */
+/* The words of WORD that are parameters of capability CAP: numbers, and any
+   word where the string prints that parameter as text. Only a string
+   capability takes some; -1 for the others. */
+static int
+tp_parameters (const char *cap, const char *term, WORD_LIST *words)
+{
+  static const char *const plain[] = {
+    "cols", "columns", "lines", "rows", "colors", "longname", NULL
+  };
+  int flag = 0, npc = 0, kind = -1, n = 0;
+  int32_t num = 0;
+  char *str = NULL;
+
+  for (int i = 0; plain[i]; i++)
+    if (!strcmp (cap, plain[i]))
+      return -1;
+  if (safe_term_name (term))
+    kind = bt_compiled_lookup (term, cap, &flag, &num, &str, &npc);
+  if (kind == 0 || kind == 1 || (kind < 0 && boolean_index (cap) >= 0))
+    n = -1;
+  for (; n >= 0 && n < 9 && words; n++, words = words->next)
+    {
+      char *end, text[8];
+      snprintf (text, sizeof text, "%%p%d%%s", n + 1);
+      (void) strtol (words->word->word, &end, 0);
+      if ((end == words->word->word || *end) && !(kind == 2 && str && strstr (str, text)))
+        break;
+    }
+  free (str);
+  return n;
+}
+
+/* Each capability among WORDS with the parameters after it. The status is
+   the last one's; an unknown capability or terminal ends the run. */
+static int
+emit_words (WORD_LIST *words, const char *term, int explicit_term, int no_scrollback)
+{
+  int rc = EXECUTION_SUCCESS;
+
+  while (words)
+    {
+      const char *cap = words->word->word;
+      int n = tp_parameters (cap, term ? term : "", words->next);
+      WORD_LIST *args = NULL, **tail = &args;
+
+      words = words->next;
+      for (int i = 0; i < n; i++, words = words->next)
+        {
+          /* In decimal: the parameters of the tables are read that way. */
+          char *end, text[32];
+          long v = strtol (words->word->word, &end, 0);
+          snprintf (text, sizeof text, "%ld", v);
+          *tail = make_word_list (make_word (*end ? words->word->word : text), (WORD_LIST *) NULL);
+          tail = &(*tail)->next;
+        }
+      /* Alone, a string is printed as it is stored; with words after it, it
+         is expanded, with zeros. */
+      if (words && !args && n >= 0)
+        args = make_word_list (make_word ("0"), (WORD_LIST *) NULL);
+      rc = emit_cap (cap, args, NULL, term, explicit_term, no_scrollback);
+      dispose_words (args);
+      if (rc != EXECUTION_SUCCESS)
+        break;
+    }
+  return rc;
+}
+
 static int
 tput_read_stdin (const char *term, int explicit_term, int no_scrollback)
 {
@@ -1541,7 +1609,7 @@ tput_read_stdin (const char *term, int explicit_term, int no_scrollback)
         }
       if (!words)
         continue;
-      r = emit_cap (words->word->word, words->next, NULL, term, explicit_term, no_scrollback);
+      r = emit_words (words, term, explicit_term, no_scrollback);
       dispose_words (words);
       fflush (stdout);
       if (r == 1)
@@ -1559,6 +1627,13 @@ tput_read_stdin (const char *term, int explicit_term, int no_scrollback)
   return rc;
 }
 
+static int
+is_verb (const char *w)
+{
+  return !strcmp (w, "query") || !strcmp (w, "cap-list") || !strcmp (w, "entry-list")
+         || !strcmp (w, "info");
+}
+
 int
 tput_builtin (WORD_LIST *list)
 {
@@ -1567,37 +1642,73 @@ tput_builtin (WORD_LIST *list)
   const char *verb;
   int i, explicit_term = 0, from_stdin = 0, no_scrollback = 0;
 
-  if (!list) { builtin_usage (); return EX_USAGE; }
-  if (!strcmp (list->word->word, "--help") || !strcmp (list->word->word, "-h"))
+  if (list && (!strcmp (list->word->word, "--help") || !strcmp (list->word->word, "-h")))
     {
       char *const *dp;
       for (dp = tput_doc; *dp; dp++)
         puts (*dp);
-      return (EX_USAGE);
+      return (EXECUTION_SUCCESS);
     }
-  while (list && list->word->word[0] == '-')
+  /* The shell's own verbs, whose options follow them. */
+  WORD_LIST *first = list;
+  while (first && !strncmp (first->word->word, "-T", 2))
     {
-      const char *opt = list->word->word;
-      if (!strcmp (opt, "--")) { list = list->next; break; }
-      if (!strcmp (opt, "-x")) { no_scrollback = 1; list = list->next; continue; }
-      if (!strcmp (opt, "-S")) { from_stdin = 1; list = list->next; continue; }
-      if (!strncmp (opt, "-T", 2))
-        {
-          if (opt[2]) term = opt + 2;
-          else
-            {
-              list = list->next;
-              if (!list) { builtin_error ("-T needs TERM"); return EX_USAGE; }
-              term = list->word->word;
-            }
-          explicit_term = 1;
-        }
-      else { builtin_error ("unknown option: %s", opt); return EX_USAGE; }
-      list = list->next;
+      const char *type = first->word->word + 2;
+      if (!*type && first->next)
+        { first = first->next; type = first->word->word; }
+      first = first->next;
+      if (first && is_verb (first->word->word))
+        { term = type; explicit_term = 1; list = first; }
     }
-  if (from_stdin)
-    return tput_read_stdin (term, explicit_term, no_scrollback);
-  if (!list) { builtin_usage (); return EX_USAGE; }
+  if (!list || !is_verb (list->word->word))
+    {
+      bos_getopt g;
+      int c, rc = EXECUTION_SUCCESS;
+      SHELL_VAR *v = find_variable ("TERM");
+
+      bos_getopt_init (&g, "tput", "ST:Vvx", NULL, list);
+      g.no_hint = 1;
+      while ((c = bos_getopt_next (&g)) != -1)
+        switch (c)
+          {
+          case 'S': from_stdin = 1; break;
+          case 'T': term = g.optarg; explicit_term = 1; break;
+          case 'x': no_scrollback = 1; break;
+          case 'v': break;
+          case 'V': puts ("ncurses 6.5.20250216"); goto done;
+          default: goto usage;
+          }
+      if (!from_stdin && !g.noperands)
+        {
+        usage:
+          fputs ("Usage: tput [-v] [-T TERM] [-x] CAPABILITY [PARAMETER...]...\n"
+                 "       tput [-v] [-T TERM] [-x] -S < FILE\n"
+                 "       tput -V\n"
+                 "  -S    read the capabilities from standard input, line by line\n"
+                 "  -T    the terminal type, in place of $TERM\n"
+                 "  -v    accepted\n"
+                 "  -x    clear: keep what has scrolled away\n", stderr);
+          rc = 2;
+        }
+      else if (!explicit_term && (!v || !exported_p (v) || !term || !*term))
+        {
+          builtin_error ("No value for $TERM and no -T specified");
+          rc = 2;
+        }
+      else if (from_stdin)
+        rc = tput_read_stdin (term, explicit_term, no_scrollback);
+      else
+        {
+          WORD_LIST *words = NULL;
+          for (i = g.noperands - 1; i >= 0; i--)
+            words = make_word_list (make_word (g.operands[i]), words);
+          rc = emit_words (words, term, explicit_term, no_scrollback);
+          dispose_words (words);
+        }
+    done:
+      bos_getopt_free (&g);
+      return rc;
+    }
   verb = list->word->word;
   list = list->next;
 
@@ -1720,14 +1831,14 @@ tput_builtin (WORD_LIST *list)
       return emit_cap (cap, list, var, term, explicit_term, no_scrollback);
     }
 
-  return emit_cap (verb, list, NULL, term, explicit_term, no_scrollback);
+  return EX_USAGE;
 }
 
 char *tput_doc[] = {
   "Query a curated terminfo-compatible ANSI capability table.",
   "",
   "    tput query CAP [-T TERM] [-V VAR] [ARGS...]",
-  "    tput [-T TERM] CAP [ARGS...]",
+  "    tput [-x] [-T TERM] CAP [ARGS...] [CAP [ARGS...]]...",
   "    tput [-T TERM] -S < FILE        one CAP [ARGS...] per input line",
   "    tput cap-list [-T TERM] [-V VAR]",
   "    tput entry-list",

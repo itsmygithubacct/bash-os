@@ -170,7 +170,9 @@ truncate_builtin (WORD_LIST *list)
                 int parsed = bt_parse_size (g.optarg, &mode, &mag);
                 if (parsed < 0) {
                     /* GNU: Invalid number: 'SIZE'[: Value too large ...] */
-                    char *q = bos_quote (g.optarg);
+                    const char *num = g.optarg + strspn (g.optarg, " \t\n\v\f\r");
+                    if (*num && strchr ("<>/%", *num)) num++;
+                    char *q = bos_quote (num);
                     if (parsed == -2)
                         builtin_error ("Invalid number: %s: %s", q ? q : g.optarg, strerror (EOVERFLOW));
                     else

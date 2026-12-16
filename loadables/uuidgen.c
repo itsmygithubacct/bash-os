@@ -114,6 +114,7 @@
 #include "_mbedtls_md5.h"
 #include "_mbedtls_sha1.h"
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "shim-prog-name.h"
 
 /* getrandom(2) syscall number — preferred over <sys/random.h> here
@@ -185,40 +186,22 @@ bu_hexval (int c)
 static int
 bu_parse_uuid (const char *s, unsigned char out[16])
 {
-  unsigned char tmp[16];
-  size_t n = 0;
-  int hi = -1;
-
-  if (s == NULL || *s == '\0')
+  if (strlen (s) != 36)
     return -1;
-
-  if (*s == '{')
-    s++;
-
-  for (const char *p = s; *p; p++)
-    {
-      if (*p == '}' && p[1] == '\0')
-        break;
-      if (*p == '-')
-        continue;
-      int v = bu_hexval ((unsigned char) *p);
-      if (v < 0)
-        return -1;
-      if (hi < 0)
-        {
-          hi = v;
-          continue;
-        }
-      if (n >= sizeof tmp)
-        return -1;
-      tmp[n++] = (unsigned char) ((hi << 4) | v);
-      hi = -1;
-    }
-
-  if (hi >= 0 || n != sizeof tmp)
-    return -1;
-
-  memcpy (out, tmp, sizeof tmp);
+  for (int i = 0, n = 0; i < 36; i++)
+    if (i == 8 || i == 13 || i == 18 || i == 23)
+      {
+        if (s[i] != '-')
+          return -1;
+      }
+    else
+      {
+        int hi = bu_hexval ((unsigned char) s[i]), lo = bu_hexval ((unsigned char) s[i + 1]);
+        if (hi < 0 || lo < 0)
+          return -1;
+        out[n++] = (unsigned char) (hi << 4 | lo);
+        i++;
+      }
   return 0;
 }
 
@@ -242,15 +225,13 @@ bu_namespace_bytes (const char *ns, unsigned char out[16])
     0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8
   };
 
-  if (ns == NULL)
-    return -1;
-  if (!strcmp (ns, "@dns") || !strcmp (ns, "dns"))
+  if (!strcmp (ns, "@dns"))
     { memcpy (out, ns_dns, sizeof ns_dns); return 0; }
-  if (!strcmp (ns, "@url") || !strcmp (ns, "url"))
+  if (!strcmp (ns, "@url"))
     { memcpy (out, ns_url, sizeof ns_url); return 0; }
-  if (!strcmp (ns, "@oid") || !strcmp (ns, "oid"))
+  if (!strcmp (ns, "@oid"))
     { memcpy (out, ns_oid, sizeof ns_oid); return 0; }
-  if (!strcmp (ns, "@x500") || !strcmp (ns, "x500"))
+  if (!strcmp (ns, "@x500"))
     { memcpy (out, ns_x500, sizeof ns_x500); return 0; }
 
   return bu_parse_uuid (ns, out);
@@ -324,16 +305,13 @@ bu_name_based (int version, const char *ns_arg, const char *name, int is_hex)
   unsigned char ns[16];
   if (bu_namespace_bytes (ns_arg, ns) < 0)
     {
-      builtin_error ("invalid uuid for namespace: '%s'", ns_arg ? ns_arg : "");
+      if (*ns_arg == '@')
+        builtin_error ("unknown namespace alias: '%s'", ns_arg);
+      else
+      builtin_error ("invalid uuid for namespace: '%s'", ns_arg);
       bos_shim_try_help ("uuidgen");
       return EXECUTION_FAILURE;
     }
-  if (name == NULL)
-    {
-      builtin_error ("-N/--name is required for name-based UUIDs");
-      return EX_USAGE;
-    }
-
   /* -x/--hex: the name is a hex string to be decoded to raw bytes before
      hashing (util-linux unhex()).  An odd length or any non-hex digit is an
      error.  Without -x the name is hashed verbatim. */
@@ -503,21 +481,23 @@ bu_v7 (void)
   return EXECUTION_SUCCESS;
 }
 
+/* -C's number; 0 and a message when it is not one. */
 static int
 bu_parse_count (const char *s, unsigned int *out)
 {
   char *end = NULL;
-  unsigned long v;
-
-  if (s == NULL || *s == '\0')
-    return -1;
-
   errno = 0;
-  v = strtoul (s, &end, 10);
-  if (errno != 0 || end == s || *end != '\0' || v > UINT_MAX)
-    return -1;
+  long long v = strtoll (s, &end, 10);
 
-  *out = (unsigned int) v;
+  if (end == s || *end != '\0')
+    builtin_error ("invalid count argument: '%s'", s);
+  else if (errno != 0 || v < 0 || v > UINT_MAX)
+    builtin_error ("invalid count argument: '%s': %s", s, strerror (ERANGE));
+  else
+    {
+      *out = (unsigned int) v;
+      return 1;
+    }
   return 0;
 }
 
@@ -526,231 +506,90 @@ extern char *uuidgen_doc[];
 int
 uuidgen_builtin (WORD_LIST *list)
 {
-  int mode = 4;
-  int mode_set = 0;
+  static const struct bos_longopt longopts[] = {
+    { "count", BOS_REQ_ARG, 'C' }, { "help", BOS_NO_ARG, 'h' },
+    { "hex", BOS_NO_ARG, 'x' }, { "md5", BOS_NO_ARG, 'm' },
+    { "namespace", BOS_REQ_ARG, 'n' }, { "name", BOS_REQ_ARG, 'N' },
+    { "random", BOS_NO_ARG, 'r' }, { "sha1", BOS_NO_ARG, 's' },
+    { "time", BOS_NO_ARG, 't' }, { "time-v6", BOS_NO_ARG, '6' },
+    { "time-v7", BOS_NO_ARG, '7' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+  };
+  /* No two options of a group go together. */
+  static const struct { const char *letters, *names; } groups[] = {
+    { "67mrst", "--time-v6 --time-v7 --md5 --random --sha1 --time" },
+    { "Cms", "--count --md5 --sha1" },
+    { "Nrt", "--name --random --time" },
+    { "nrt", "--namespace --random --time" },
+  };
+  char first[4] = "";
+  const char *namespace_arg = NULL, *name_arg = NULL;
+  int c, kind = 'r', is_hex = 0, rc = EXECUTION_FAILURE;
   unsigned int count = 1;
-  const char *namespace_arg = NULL;
-  const char *name_arg = NULL;
-  int is_hex = 0;
+  bos_getopt g;
 
-  for (WORD_LIST *p = list; p; )
+  bos_getopt_init (&g, "uuidgen", "C:hmN:n:rstVx67", longopts, list);
+  while ((c = bos_getopt_next (&g)) != -1)
     {
-      const char *w = p->word->word;
-      if (!strcmp (w, "-r") || !strcmp (w, "--random"))
+      for (int i = 0; i < 4; i++)
+        if (c < 128 && strchr (groups[i].letters, c))
+          {
+            if (first[i] && first[i] != c)
+              {
+                builtin_error ("mutually exclusive arguments: %s", groups[i].names);
+                goto done;
+              }
+            first[i] = (char) c;
+          }
+      switch (c)
         {
-          if (mode_set && mode != 4)
-            {
-              builtin_error ("UUID version options are mutually exclusive");
-              bos_shim_try_help ("uuidgen");
-              return EXECUTION_FAILURE;
-            }
-          mode = 4;
-          mode_set = 1;
-          p = p->next;
-        }
-      else if (!strcmp (w, "-t") || !strcmp (w, "--time"))
-        {
-          if (mode_set && mode != 1)
-            {
-              builtin_error ("UUID version options are mutually exclusive");
-              bos_shim_try_help ("uuidgen");
-              return EXECUTION_FAILURE;
-            }
-          mode = 1;
-          mode_set = 1;
-          p = p->next;
-        }
-      else if (!strcmp (w, "-m") || !strcmp (w, "--md5"))
-        {
-          if (mode_set && mode != 3)
-            {
-              builtin_error ("UUID version options are mutually exclusive");
-              bos_shim_try_help ("uuidgen");
-              return EXECUTION_FAILURE;
-            }
-          mode = 3;
-          mode_set = 1;
-          p = p->next;
-        }
-      else if (!strcmp (w, "-s") || !strcmp (w, "--sha1"))
-        {
-          if (mode_set && mode != 5)
-            {
-              builtin_error ("UUID version options are mutually exclusive");
-              bos_shim_try_help ("uuidgen");
-              return EXECUTION_FAILURE;
-            }
-          mode = 5;
-          mode_set = 1;
-          p = p->next;
-        }
-      else if (!strcmp (w, "-6") || !strcmp (w, "--time-v6"))
-        {
-          if (mode_set && mode != 6)
-            {
-              builtin_error ("UUID version options are mutually exclusive");
-              bos_shim_try_help ("uuidgen");
-              return EXECUTION_FAILURE;
-            }
-          mode = 6;
-          mode_set = 1;
-          p = p->next;
-        }
-      else if (!strcmp (w, "-n") || !strcmp (w, "--namespace"))
-        {
-          if (p->next == NULL)
-            {
-              bos_shim_missing_arg (w, w[1], "uuidgen");
-              return EXECUTION_FAILURE;
-            }
-          namespace_arg = p->next->word->word;
-          p = p->next->next;
-        }
-      else if (!strncmp (w, "--namespace=", 12))
-        {
-          namespace_arg = w + 12;
-          p = p->next;
-        }
-      else if (!strcmp (w, "-N") || !strcmp (w, "--name"))
-        {
-          if (p->next == NULL)
-            {
-              bos_shim_missing_arg (w, w[1], "uuidgen");
-              return EXECUTION_FAILURE;
-            }
-          name_arg = p->next->word->word;
-          p = p->next->next;
-        }
-      else if (!strncmp (w, "--name=", 7))
-        {
-          name_arg = w + 7;
-          p = p->next;
-        }
-      else if (!strcmp (w, "-7") || !strcmp (w, "--time-v7"))
-        {
-          if (mode_set && mode != 7)
-            {
-              builtin_error ("UUID version options are mutually exclusive");
-              bos_shim_try_help ("uuidgen");
-              return EXECUTION_FAILURE;
-            }
-          mode = 7;
-          mode_set = 1;
-          p = p->next;
-        }
-      else if (!strcmp (w, "-C") || !strcmp (w, "--count"))
-        {
-          if (p->next == NULL)
-            {
-              bos_shim_missing_arg (w, w[1], "uuidgen");
-              return EXECUTION_FAILURE;
-            }
-          if (bu_parse_count (p->next->word->word, &count) < 0)
-            {
-              builtin_error ("invalid count: %s", p->next->word->word);
-              bos_shim_try_help ("uuidgen");
-              return EXECUTION_FAILURE;
-            }
-          p = p->next->next;
-        }
-      else if (!strncmp (w, "-C", 2) && w[2] != '\0')
-        {
-          if (bu_parse_count (w + 2, &count) < 0)
-            {
-              builtin_error ("invalid count: %s", w + 2);
-              bos_shim_try_help ("uuidgen");
-              return EXECUTION_FAILURE;
-            }
-          p = p->next;
-        }
-      else if (!strncmp (w, "--count=", 8))
-        {
-          if (bu_parse_count (w + 8, &count) < 0)
-            {
-              builtin_error ("invalid count: %s", w + 8);
-              bos_shim_try_help ("uuidgen");
-              return EXECUTION_FAILURE;
-            }
-          p = p->next;
-        }
-      else if (!strcmp (w, "-x") || !strcmp (w, "--hex"))
-        {
-          is_hex = 1;
-          p = p->next;
-        }
-      else if (!strcmp (w, "-h") || !strcmp (w, "--help"))
-        {
-          builtin_help ();
-          return EXECUTION_SUCCESS;
-        }
-      else if (!strcmp (w, "--version") || !strcmp (w, "-V"))
-        {
-          puts ("uuidgen from util-linux 2.41.5");
-          return EXECUTION_SUCCESS;
-        }
-      else if (!strcmp (w, "--"))
-        {
-          /* End-of-options marker; remaining words are unexpected. */
-          if (p->next)
-            {
-              builtin_error ("unexpected argument: %s", p->next->word->word);
-              bos_shim_try_help ("uuidgen");
-              return EXECUTION_FAILURE;
-            }
+        case 'r': case 't': case 'm': case 's': case '6': case '7': kind = c; break;
+        case 'C':
+          if (!bu_parse_count (g.optarg, &count))
+            goto done;
           break;
+        case 'N': name_arg = g.optarg; break;
+        case 'n': namespace_arg = g.optarg; break;
+        case 'x': is_hex = 1; break;
+        case 'h':
+          for (char **line = uuidgen_doc; *line; line++)
+            puts (*line);
+          rc = EXECUTION_SUCCESS;
+          goto done;
+        case 'V':
+          puts ("uuidgen from util-linux 2.41.5");
+          rc = EXECUTION_SUCCESS;
+          goto done;
+        default:
+          goto done;
         }
-      else
-        {
-          bos_shim_bad_option (w, w[1], "uuidgen");
-          return EXECUTION_FAILURE;
-        }
+    }
+  const char *wrong = (kind == 'm' || kind == 's') && !name_arg && !namespace_arg
+                        ? "--md5 or --sha1 requires --namespace argument"
+                      : namespace_arg && !name_arg ? "--namespace requires --name argument"
+                      : name_arg && !namespace_arg ? "--name requires --namespace argument"
+                      : name_arg && kind != 'm' && kind != 's' ? "--namespace requires --md5 or --sha1"
+                      : NULL;
+  if (wrong)
+    {
+      builtin_error ("%s", wrong);
+      bos_try_help ("uuidgen");
+      goto done;
     }
 
-  if (namespace_arg != NULL && mode != 3 && mode != 5)
-    {
-      builtin_error ("-n/--namespace requires -m/--md5 or -s/--sha1");
-      bos_shim_try_help ("uuidgen");
-      return EXECUTION_FAILURE;
-    }
-  if (name_arg != NULL && mode != 3 && mode != 5)
-    {
-      builtin_error ("-N/--name requires -m/--md5 or -s/--sha1");
-      bos_shim_try_help ("uuidgen");
-      return EXECUTION_FAILURE;
-    }
-  if ((mode == 3 || mode == 5) && namespace_arg == NULL)
-    {
-      builtin_error ("-n/--namespace is required for name-based UUIDs");
-      bos_shim_try_help ("uuidgen");
-      return EXECUTION_FAILURE;
-    }
-  if ((mode == 3 || mode == 5) && name_arg == NULL)
-    {
-      builtin_error ("-N/--name is required for name-based UUIDs");
-      bos_shim_try_help ("uuidgen");
-      return EXECUTION_FAILURE;
-    }
-
-  for (unsigned int i = 0; i < count; i++)
-    {
-      int rc;
-      if (mode == 1)
-        rc = bu_v1 ();
-      else if (mode == 3)
-        rc = bu_name_based (3, namespace_arg, name_arg, is_hex);
-      else if (mode == 5)
-        rc = bu_name_based (5, namespace_arg, name_arg, is_hex);
-      else if (mode == 6)
-        rc = bu_v6 ();
-      else if (mode == 7)
-        rc = bu_v7 ();
-      else
-        rc = bu_v4 ();
-      if (rc != EXECUTION_SUCCESS)
-        return rc;
-    }
-
-  return EXECUTION_SUCCESS;
+  rc = EXECUTION_SUCCESS;
+  for (unsigned int i = 0; i < count && rc == EXECUTION_SUCCESS; i++)
+    switch (kind)
+      {
+      case 't': rc = bu_v1 (); break;
+      case 'm': rc = bu_name_based (3, namespace_arg, name_arg, is_hex); break;
+      case 's': rc = bu_name_based (5, namespace_arg, name_arg, is_hex); break;
+      case '6': rc = bu_v6 (); break;
+      case '7': rc = bu_v7 (); break;
+      default: rc = bu_v4 (); break;
+      }
+done:
+  bos_getopt_free (&g);
+  return rc;
 }
 
 char *uuidgen_doc[] = {

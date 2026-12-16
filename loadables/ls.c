@@ -24,8 +24,6 @@
  * Known divergences from GNU ls (documented; out of scope per spec):
  *   - locale support: C/POSIX locale only (no LC_COLLATE tables, no
  *     multibyte width handling, no translated time formats);
- *   - human_group_digits (--block-size="'1k") parses but never groups,
- *     matching the C locale where the thousands separator is empty;
  *   - SELinux/SMACK contexts come from the security.selinux xattr only
  *     ("?" when absent, like GNU on a no-SELinux kernel);
  *   - +FORMAT time styles support the strftime(3) of the host libc
@@ -70,6 +68,7 @@
 
 #include "loadables.h"
 #include "zone-display.h"
+#include "digit-group.h"
 #include "shim-prog-name.h"
 #include "gnu-quotearg.h"
 
@@ -825,8 +824,7 @@ bl_adjust_value (int inexact_style, long double value)
     return value;
 }
 
-/* Port of gnulib human_readable (C locale: '.' decimal point, no
-   grouping).  BUF must hold BL_HUMAN_BUFLEN bytes.  */
+/* Port of gnulib human_readable (C locale: '.' decimal point).  BUF must hold BL_HUMAN_BUFLEN bytes.  */
 static char *
 bl_human_readable (uintmax_t n, char *buf, int opts,
                    uintmax_t from_block_size, uintmax_t to_block_size)
@@ -1006,6 +1004,12 @@ do_suffix:
         }
     }
     *psuffix = '\0';
+    if (opts & BL_HUMAN_GROUP_DIGITS)
+    {
+        memmove (buf, p, (size_t) (psuffix - p) + 1);
+        bos_group_digits (buf, BL_HUMAN_BUFLEN);
+        return buf;
+    }
     return p;
 }
 
@@ -2831,7 +2835,7 @@ bl_sort_entries (ls_opts *o)
     }
 
     bl_sort_opts = o;
-    if (!o->fflag)
+    if (!o->fflag && o->n_used)
         qsort (ents, o->n_used, sizeof *ents, bl_entcmp);
 }
 
@@ -4169,7 +4173,8 @@ ls_builtin (WORD_LIST *list)
                                  optarg);
                     else
                         fprintf (stderr,
-                                 "%s: invalid --block-size argument '%s'\n", bl_prog,
+                                 "%s: invalid %s--block-size argument '%s'\n", bl_prog,
+                                 e & BL_LONGINT_INVALID_SUFFIX ? "suffix in " : "",
                                  optarg);
                     usage_rc = 2;
                 }

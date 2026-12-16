@@ -428,11 +428,19 @@ out:
     return rc;
 }
 
+static int
+sf_usage (void)
+{
+    fputs ("Usage: setfacl [-bkndRLP] { -m|-M|-x|-X ... } file ...\n"
+           "Try `setfacl --help' for more information.\n", stderr);
+    return EX_USAGE;
+}
+
 static const char *sf_value (WORD_LIST **lp, const char *w, const char *longname) {
     size_t ll = strlen (longname);
     if (!strncmp (w, longname, ll) && w[ll] == '=') return w + ll + 1;
     if ((*lp)->next) { *lp = (*lp)->next; return (*lp)->word->word; }
-    builtin_error ("%s requires an argument", w);
+    sf_usage ();
     return NULL;
 }
 
@@ -475,7 +483,7 @@ int
 setfacl_builtin (WORD_LIST *list)
 {
     /* --version as Debian's setfacl has it (guest pass 38, G230). */
-    if (list && !list->next && (!strcmp (list->word->word, "--version")))
+    if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-v")))
       {
         puts ("setfacl (bash-os) 0.1.5");
         return EXECUTION_SUCCESS;
@@ -490,7 +498,7 @@ setfacl_builtin (WORD_LIST *list)
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         const char *w = list->word->word;
         if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) { extern char *setfacl_doc[]; for (char **lp = setfacl_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS; }
+        if (!strcmp (w, "--help") || !strcmp (w, "-h")) { extern char *setfacl_doc[]; for (char **lp = setfacl_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS; }
         if (w[1] == '-') {
             const char **slot = NULL;
             if (!strncmp (w, "--modify", 8) && (!w[8] || w[8] == '=')) slot = &o.mod;
@@ -508,7 +516,7 @@ setfacl_builtin (WORD_LIST *list)
                 int kind = w[2] == 'm' ? 'M' : w[4] == 'm' ? 'X' : 'S';
                 const char *name = kind == 'M' ? "--modify-file" : kind == 'X' ? "--remove-file" : "--set-file";
                 if (strncmp (w, name, strlen (name)) || (w[strlen (name)] && w[strlen (name)] != '=')) {
-                    builtin_error ("unknown option: %s", w); builtin_usage (); return EX_USAGE;
+                    return sf_usage ();
                 }
                 const char *v = sf_value (&list, w, name);
                 if (!v) return EX_USAGE;
@@ -527,7 +535,7 @@ setfacl_builtin (WORD_LIST *list)
             else if (!strcmp (w, "--mask")) o.force_mask = 1;
             else if (!strcmp (w, "--physical")) o.logical = 0;
             else if (!strcmp (w, "--logical")) o.logical = 1;
-            else { builtin_error ("unknown option: %s", w); builtin_usage (); return EX_USAGE; }
+            else { return sf_usage (); }
             list = list->next;
             continue;
         }
@@ -545,7 +553,7 @@ setfacl_builtin (WORD_LIST *list)
                 const char *v;
                 if (w[i+1]) v = w + i + 1;
                 else if (list->next) { list = list->next; v = list->word->word; }
-                else { builtin_error ("-%c requires an argument", w[i]); return EX_USAGE; }
+                else { return sf_usage (); }
                 if (w[i] == 'm') o.mod = v;
                 else if (w[i] == 'x') o.del = v;
                 else {
@@ -559,7 +567,7 @@ setfacl_builtin (WORD_LIST *list)
                 break;
             }
             default:
-                builtin_error ("unknown option: -%c", w[i]); builtin_usage (); return EX_USAGE;
+                return sf_usage ();
             }
         }
         list = list->next;
@@ -569,8 +577,8 @@ setfacl_builtin (WORD_LIST *list)
         if (list) { builtin_error ("--restore takes no file operands"); return EX_USAGE; }
         return sf_restore (restore, &o) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     }
-    if (!o.mod && !o.del && !o.setspec && !o.do_b && !o.do_k) { builtin_error ("need one of -m, -x, -b, -k, --set, --restore"); builtin_usage (); return EX_USAGE; }
-    if (!list) { builtin_error ("no files specified"); builtin_usage (); return EX_USAGE; }
+    if (!o.mod && !o.del && !o.setspec && !o.do_b && !o.do_k) { return sf_usage (); }
+    if (!list) { return sf_usage (); }
 
     char *am = NULL, *dm = NULL, *ax = NULL, *dx = NULL, *as = NULL, *ds = NULL;
     int rc = EXECUTION_SUCCESS;

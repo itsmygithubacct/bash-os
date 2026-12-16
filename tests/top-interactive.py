@@ -214,6 +214,24 @@ class TopSelection(unittest.TestCase):
         rows, _, _, _ = self.top("-d 60 -p $S; top -n 1 -d 60 -p $S", ["l", "W", "q"], last=True)
         self.assertTrue(rows[0].startswith("Tasks:"), rows)
 
+    def test_saved_windows_and_filters(self):
+        """The filters are saved as procps writes them, and batch mode shows
+        every window when that was the view."""
+        command = ("top -d 60 -p $$; printf 'RC:'; sed -n '/^begin/,$p' .config/procps/toprc;"
+                   " printf 'BATCH:'; top -b -n 1 -p $$")
+        raw, status = run(command, ["A", "oPID=1\r", "O!COMMAND=top\r", "W", "q"], wait=12.0)
+        self.assertEqual(status, 0)
+        text = raw.decode("utf-8", "replace").replace("\r", "")
+        self.assertIn("RC:begin: saved other filter data -------------------\n"
+                      "window #0, osel_tot=2\n\ttype=79,\tfilter=!COMMAND=top\n\ttype=111,\tfilter=PID=1\n"
+                      "end  : saved other filter data -------------------\nBATCH:", text)
+        batch = text.split("BATCH:")[1]
+        self.assertEqual([r[0] for r in batch.splitlines() if re.match(r"[1-4] *PID ", r)], list("1234"), batch)
+
+    def test_conflicting_selections(self):
+        raw, status = run("top -b -n 1 -u root -p 1")
+        self.assertEqual((raw, status), (b"top: conflicting process selections (U/p/u)\r\n", 1))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -186,6 +186,17 @@
       "script": "for locale in C C.UTF-8; do\n  export LC_ALL=$locale\n  fold -w 0 || echo \"$?\"\n  fold --width=bad || echo \"$?\"\n  fold --width -1 || echo \"$?\"\n  fold -w18446744073709551616 || echo \"$?\"\n  fold -0 || echo \"$?\"\n  fold -s0 || echo \"$?\"\ndone\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "fold"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'POSIXLY_CORRECT=1 fold f -w1'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

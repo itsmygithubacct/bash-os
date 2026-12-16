@@ -432,7 +432,7 @@ class WrapperTests(BuiltinTest):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(sorted(result.stdout.splitlines()),
                                  ["files/one", "files/two words"])
-        result = self.shell('find files -type f -execdir pwd ";"')
+        result = self.shell('PATH=/usr/bin find files -type f -execdir pwd ";"')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, f"{self.root}/files\n" * 2)
 

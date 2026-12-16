@@ -648,6 +648,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt date -r \"no such\"; t date -f \"no such\"; t date -f missing\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "date"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'date -u -d @0 +%Ob'\nt 'date -u -d @0 +%OB'\nt 'date -u -d @0 +%OC'\nt 'date -u -d @0 +%OG'\nt 'date -u -d @0 +%Og'\nt 'date -u -d @0 +%Os'\nt 'date -u -d @0 +%Eq'\nt 'date -u -d @0 +%5%'\nt 'date -u -d '\"'\"'0099-01-02'\"'\"' +%Y.%C.%y.%G.%F.%D.%c.%x'\nt 'date -u -d @-99999999999 +%Y.%F.%G.%C.%y'\nt 'date -u -d @-62167219201 +%Y.%F.%G.%C.%y.%s'\nt 'date -u -d @67768036191676800'\nt 'date -u -d @0 +%N.%3N.%-N.%_N.%6N.%12N.%_3N.%-3N'\nt 'date -u -d @1.5 +%N.%3N.%-N.%_N.%6N.%12N.%_3N.%-3N'\nt 'date -u -d @0 +%P.%p.%^P.%5p.%05P'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

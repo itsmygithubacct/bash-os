@@ -251,6 +251,17 @@
       "script": "touch f g h\nchmod 664 f g h\nsetfacl -m m::r f\ngetfacl -n f | sed -e 's/^# owner: [0-9]*$/# owner: N/' -e 's/^# group: [0-9]*$/# group: N/'\ngetfacl -nc f\ngetfacl -ec f\ngetfacl -Ec f\ngetfacl -c --all-effective g\ngetfacl -sc f g\nprintf 'm::r\\n# comment\\n\\ng::rw\\n' > spec\nsetfacl -M spec g && getfacl -c g\nprintf 'm::rwx\\n' | setfacl -M - h && getfacl -c h\nprintf 'u::rwx\\ng::r\\no::-\\n' > full\nsetfacl --set-file=full h && getfacl -c h\nsetfacl -M missing-spec f 2>/dev/null || echo M-missing=$?\nsetfacl -nM spec f && getfacl -c f",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "Options after the files, abbreviations and usage errors",
+      "requires": [
+        "getfacl"
+      ],
+      "script": "set +e\n: > f; mkdir d; setfacl -m u:1:rw,g:2:r,m::r f; setfacl -d -m u:1:rwx d\nfor a in \"f -c\" \"-c f d\" \"--om f\" \"-cn f\" \"-cd d\" \"-cee f\"; do echo \"-- $a\"; getfacl $a 2>&1; echo $?; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

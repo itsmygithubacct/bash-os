@@ -274,10 +274,17 @@ cmp_builtin (WORD_LIST *list)
     int owned[2] = { strcmp (paths[0], "-") != 0, strcmp (paths[1], "-") != 0 };
     /* Check before opening operands: an owned file may reuse descriptor 0. */
     if ((!owned[0] || !owned[1]) && fcntl (STDIN_FILENO, F_GETFD) < 0) {
-        builtin_error ("standard input: %s", strerror (errno));
+        builtin_error ("-: %s", strerror (errno));
         return 2;
     }
     if (!owned[0] && !owned[1] && skip[0] == skip[1]) return 0;
+    if (owned[0] && owned[1] && skip[0] == skip[1]) {
+        /* The same directory is equal to itself, without reading it. */
+        struct stat a, b;
+        if (stat (paths[0], &a) == 0 && stat (paths[1], &b) == 0 && S_ISDIR (a.st_mode)
+            && a.st_dev == b.st_dev && a.st_ino == b.st_ino)
+            return 0;
+    }
     if (bcm_open (paths[0], &fd[0], sflag) < 0) return 2;
     if (bcm_open (paths[1], &fd[1], sflag) < 0) {
         if (owned[0]) close (fd[0]);
@@ -327,6 +334,7 @@ cmp_builtin (WORD_LIST *list)
                 do { n = read (fd[j], buf[j], sizeof buf[j]); }
                 while (n < 0 && errno == EINTR);
                 if (n < 0) {
+                    fflush (stdout);
                     builtin_error ("%s: %s", paths[j], strerror (errno));
                     rc = 2;
                     goto done;
@@ -338,6 +346,7 @@ cmp_builtin (WORD_LIST *list)
         }
         if (eof[0] || eof[1]) {
             if (eof[0] != eof[1]) {
+                fflush (stdout);
                 if (!sflag && off == 1)
                     fprintf (stderr, "cmp: EOF on %s which is empty\n",
                              eof[0] ? paths[0] : paths[1]);
@@ -396,9 +405,13 @@ done:
     if (owned[0]) close (fd[0]);
     if (owned[1]) close (fd[1]);
     if (fflush (stdout) == EOF || ferror (stdout)) {
-        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        /* A difference written to a closed stdout is not an error. */
+        int error = errno ? errno : EIO;
+        if (error != EBADF) {
+            builtin_error ("standard output: %s", strerror (error));
+            rc = 2;
+        }
         clearerr (stdout);
-        rc = 2;
     }
     return rc;
 }

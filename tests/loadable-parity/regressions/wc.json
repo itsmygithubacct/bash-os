@@ -325,6 +325,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nwc /dev/null >&- || echo \"rc $?\"; wc -l < f >&- || echo \"rc $?\"; t wc 'd r' f; t wc - < dir; t wc < dir; t wc ''; t wc f '' f; t wc 'no such'\nprintf 'f\\0\\0missing\\0f' > l; t wc --files0-from=l; t wc --files0-from=- < l; cat l | t wc --files0-from=-; printf 'f\\0-\\0' | t wc --files0-from=-\nt wc --files0-from=dir; t wc --files0-from='no such'; t wc --files0-from=l 'a b'; t wc --total=only f n; t wc --total=always f; t wc --total=never f n\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "wc"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'wc d'\nt 'wc d f'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

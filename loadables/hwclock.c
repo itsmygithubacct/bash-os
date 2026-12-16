@@ -32,9 +32,13 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
 #include <linux/rtc.h>
 
 #include "loadables.h"
+#include "date-parse.h"
+#include "gnu-longopt.h"
 #include "shim-prog-name.h"
 
 #define BHC_RTC_PATH "/dev/rtc0"
@@ -55,6 +59,8 @@ struct bhc_adjtime
   long long last_calib;
   enum bhc_time_mode mode;
 };
+
+static int bhc_verbose, bhc_test;
 
 static int
 bhc_is_leap (long long y)
@@ -366,24 +372,26 @@ bhc_write_adjtime (const char *path, const struct bhc_adjtime *adj)
   return 0;
 }
 
+/* The drift since the last adjustment: what an RTC that is slow by the
+   factor, in seconds a day, has lost and has to get back. */
 static int
 bhc_correct_time (const struct bhc_adjtime *adj, time_t rtc_time,
-                  time_t *adjusted, double *remainder)
+                  struct timespec *corrected, long double *correction)
 {
-  long double correction = 0;
+  *correction = 0;
   if (adj->last_adjust != 0)
-    correction = (((long double) rtc_time - adj->last_adjust)
+    *correction = (((long double) rtc_time - adj->last_adjust)
                    * adj->drift_factor / BHC_SECONDS_PER_DAY) + adj->not_adjusted;
-  long double whole = truncl (correction);
-  long double value = (long double) rtc_time - whole;
+  long double whole = floorl (*correction);
+  long double value = (long double) rtc_time + whole;
   long double limit = ldexpl (1.0L, sizeof (time_t) * CHAR_BIT - 1);
   if (!isfinite (value) || value < -limit || value >= limit)
     {
       builtin_error ("adjtime correction is outside time_t range");
       return -1;
     }
-  *adjusted = (time_t) value;
-  *remainder = (double) (correction - whole);
+  corrected->tv_sec = (time_t) value;
+  corrected->tv_nsec = (long) ((*correction - whole) * 1e9L);
   return 0;
 }
 
@@ -391,8 +399,16 @@ static int
 bhc_open_rtc (const char *path, int write_mode)
 {
   int fd = open (path, (write_mode ? O_WRONLY : O_RDONLY) | O_CLOEXEC);
-  if (fd < 0)
-    builtin_error ("%s: %s", path, strerror (errno));
+  if (fd < 0 && bhc_verbose)
+    {
+      printf ("Trying to open %s: %s\nNo usable clock interface found.\n", path, strerror (errno));
+      builtin_error ("Cannot access the Hardware Clock via any known method.");
+    }
+  else if (fd < 0)
+    {
+      builtin_error ("Cannot access the Hardware Clock via any known method.");
+      builtin_error ("Use the --verbose option to see the details of our search for an access method.");
+    }
   return fd;
 }
 
@@ -404,7 +420,7 @@ bhc_read_rtc (const char *path, struct rtc_time *rt)
     return -1;
   if (ioctl (fd, RTC_RD_TIME, rt) < 0)
     {
-      builtin_error ("RTC_RD_TIME: %s", strerror (errno));
+      builtin_error ("ioctl(RTC_RD_TIME) to %s to read the time failed: %s", path, strerror (errno));
       close (fd);
       return -1;
     }
@@ -416,6 +432,10 @@ bhc_read_rtc (const char *path, struct rtc_time *rt)
 static int
 bhc_write_rtc (const char *path, const struct rtc_time *rt)
 {
+  if (bhc_verbose)
+    printf ("Setting Hardware Clock to %02d:%02d:%02d\n", rt->tm_hour, rt->tm_min, rt->tm_sec);
+  if (bhc_test)
+    return 0;
   int fd = bhc_open_rtc (path, 1);
   if (fd < 0)
     return -1;
@@ -439,74 +459,122 @@ bhc_output_status (void)
 }
 
 static int
-bhc_print_rtc (const struct rtc_time *rt)
+bhc_print_time (const struct timespec *ts)
 {
-  printf ("%04d-%02d-%02dT%02d:%02d:%02d\n",
-          rt->tm_year + 1900, rt->tm_mon + 1, rt->tm_mday,
-          rt->tm_hour, rt->tm_min, rt->tm_sec);
+  char date[64], zone[16];
+  struct tm tm;
+
+  if (localtime_r (&ts->tv_sec, &tm) == NULL
+      || strftime (date, sizeof date, "%Y-%m-%d %H:%M:%S", &tm) == 0
+      || strftime (zone, sizeof zone, "%z", &tm) == 0)
+    {
+      builtin_error ("%s", strerror (errno));
+      return EXECUTION_FAILURE;
+    }
+  printf ("%s.%06ld%.3s:%s\n", date, ts->tv_nsec / 1000, zone, zone + 3);
   return bhc_output_status ();
 }
 
+/* The RTC's time, with the drift in CORRECTION and in CORRECTED. */
 static int
-bhc_show (const char *rtc_path)
+bhc_clock (const char *rtc_path, enum bhc_time_mode mode, const struct bhc_adjtime *adj,
+           time_t *rtc_time, struct timespec *corrected, long double *correction)
 {
   struct rtc_time rt;
+
   memset (&rt, 0, sizeof rt);
-  if (bhc_read_rtc (rtc_path, &rt) < 0)
-    return EXECUTION_FAILURE;
-  if (bhc_valid_rtc (&rt) < 0)
-    return EXECUTION_FAILURE;
-  return bhc_print_rtc (&rt);
+  if (bhc_read_rtc (rtc_path, &rt) < 0 || bhc_rtc_to_time (&rt, mode, rtc_time) < 0)
+    return -1;
+  if (bhc_verbose)
+    printf ("Hw clock time : %04d/%02d/%02d %02d:%02d:%02d = %lld seconds since 1969\n",
+            rt.tm_year + 1900, rt.tm_mon + 1, rt.tm_mday, rt.tm_hour, rt.tm_min, rt.tm_sec,
+            (long long) *rtc_time);
+  if (bhc_correct_time (adj, *rtc_time, corrected, correction) < 0)
+    return -1;
+  if (bhc_verbose)
+    printf ("Calculated Hardware Clock drift is %Lf seconds\n", *correction);
+  return 0;
 }
 
 static int
-bhc_hctosys (const char *rtc_path, enum bhc_time_mode mode,
-             const struct bhc_adjtime *adj, int use_adjtime)
+bhc_show (const char *rtc_path, enum bhc_time_mode mode, const struct bhc_adjtime *adj, int corrected)
 {
-  struct rtc_time rt;
+  struct timespec ts, raw = { 0, 0 };
+  long double correction;
+
+  if (bhc_clock (rtc_path, mode, adj, &raw.tv_sec, &ts, &correction) < 0)
+    return EXECUTION_FAILURE;
+  return bhc_print_time (corrected ? &ts : &raw);
+}
+
+static int
+bhc_hctosys (const char *rtc_path, enum bhc_time_mode mode, const struct bhc_adjtime *adj)
+{
   struct timespec ts;
-  memset (&rt, 0, sizeof rt);
-  if (bhc_read_rtc (rtc_path, &rt) < 0)
+  time_t rtc_time;
+  long double correction;
+
+  if (bhc_clock (rtc_path, mode, adj, &rtc_time, &ts, &correction) < 0)
     return EXECUTION_FAILURE;
-  if (bhc_rtc_to_time (&rt, mode, &ts.tv_sec) < 0)
-    return EXECUTION_FAILURE;
-  double remainder;
-  if (use_adjtime && bhc_correct_time (adj, ts.tv_sec, &ts.tv_sec, &remainder) < 0)
-    return EXECUTION_FAILURE;
-  ts.tv_nsec = 0;
-  if (clock_settime (CLOCK_REALTIME, &ts) < 0)
+  if (bhc_verbose)
+    printf ("Setting the system time to %lld.%06ld\n", (long long) ts.tv_sec, ts.tv_nsec / 1000);
+  if (!bhc_test && clock_settime (CLOCK_REALTIME, &ts) < 0)
     {
       builtin_error ("clock_settime: %s", strerror (errno));
       return EXECUTION_FAILURE;
     }
-  return EXECUTION_SUCCESS;
+  return bhc_output_status ();
 }
 
+/* Set the RTC to the system's time, or to *WANTED. */
 static int
-bhc_systohc (const char *rtc_path, enum bhc_time_mode mode,
-             const char *adj_path, struct bhc_adjtime *adj, int use_adjtime)
+bhc_systohc (const char *rtc_path, enum bhc_time_mode mode, const char *adj_path,
+             struct bhc_adjtime *adj, const struct timespec *wanted, int update_drift)
 {
-  struct timespec ts;
+  struct timespec ts, corrected;
   struct rtc_time rt;
+  time_t before;
+  long double correction;
 
-  if (clock_gettime (CLOCK_REALTIME, &ts) < 0)
+  if (wanted)
+    ts = *wanted;
+  else if (clock_gettime (CLOCK_REALTIME, &ts) < 0)
     {
       builtin_error ("clock_gettime: %s", strerror (errno));
       return EXECUTION_FAILURE;
     }
-  if (bhc_time_to_rtc (ts.tv_sec, mode, &rt) < 0)
-    return EXECUTION_FAILURE;
-  if (bhc_write_rtc (rtc_path, &rt) < 0)
-    return EXECUTION_FAILURE;
-  if (use_adjtime)
+  /* The drift factor follows from what the RTC is off by now. Less than
+     four hours after the last calibration it would be a guess. */
+  if (update_drift)
     {
-      adj->last_adjust = adj->last_calib = (long long) ts.tv_sec;
-      adj->not_adjusted = 0;
-      adj->mode = mode;
-      if (bhc_write_adjtime (adj_path, adj) < 0)
+      if (bhc_clock (rtc_path, mode, adj, &before, &corrected, &correction) < 0)
         return EXECUTION_FAILURE;
+      long double days = ((long double) before - adj->last_calib) / BHC_SECONDS_PER_DAY;
+      long double off = (long double) ts.tv_sec - corrected.tv_sec
+                        + (ts.tv_nsec - corrected.tv_nsec) / 1e9L;
+      if (adj->last_calib == 0)
+        {
+          if (bhc_verbose)
+            puts ("Not adjusting drift factor because last calibration time is zero.");
+        }
+      else if (days * 24 < 4)
+        {
+          if (bhc_verbose)
+            puts ("Not adjusting drift factor because it has been less than four hours since the last calibration.");
+        }
+      else if (fabsl (adj->drift_factor + off / days) <= 2145)
+        adj->drift_factor += (double) (off / days);
+      else
+        adj->drift_factor = 0;
     }
-  return EXECUTION_SUCCESS;
+  if (bhc_time_to_rtc (ts.tv_sec, mode, &rt) < 0 || bhc_write_rtc (rtc_path, &rt) < 0)
+    return EXECUTION_FAILURE;
+  adj->last_adjust = adj->last_calib = (long long) ts.tv_sec;
+  adj->not_adjusted = 0;
+  adj->mode = mode;
+  if (adj_path && !bhc_test && bhc_write_adjtime (adj_path, adj) < 0)
+    return EXECUTION_FAILURE;
+  return bhc_output_status ();
 }
 
 static int
@@ -514,298 +582,291 @@ bhc_adjust (const char *rtc_path, const char *adj_path,
             enum bhc_time_mode mode, struct bhc_adjtime *adj)
 {
   struct rtc_time rt;
-  time_t rtc_time, adjusted;
-  double remainder;
+  struct timespec ts;
+  time_t rtc_time;
+  long double correction;
 
+  if (bhc_clock (rtc_path, mode, adj, &rtc_time, &ts, &correction) < 0)
+    return EXECUTION_FAILURE;
   if (adj->last_adjust == 0)
     {
-      builtin_error ("%s: last adjustment time is zero", adj_path);
-      return EXECUTION_FAILURE;
+      if (bhc_verbose)
+        puts ("Not setting clock because last adjustment time is zero, so history is bad.");
+      return bhc_output_status ();
     }
-
-  memset (&rt, 0, sizeof rt);
-  if (bhc_read_rtc (rtc_path, &rt) < 0)
+  if (correction >= -1 && correction < 1)
+    {
+      puts ("Needed adjustment is less than one second, so not setting clock.");
+      return bhc_output_status ();
+    }
+  if (bhc_time_to_rtc (ts.tv_sec, mode, &rt) < 0 || bhc_write_rtc (rtc_path, &rt) < 0)
     return EXECUTION_FAILURE;
-  if (bhc_rtc_to_time (&rt, mode, &rtc_time) < 0)
-    return EXECUTION_FAILURE;
-
-  if (bhc_correct_time (adj, rtc_time, &adjusted, &remainder) < 0)
-    return EXECUTION_FAILURE;
-  if (adjusted == rtc_time)
-    return EXECUTION_SUCCESS;
-  if (bhc_time_to_rtc (adjusted, mode, &rt) < 0)
-    return EXECUTION_FAILURE;
-  if (bhc_write_rtc (rtc_path, &rt) < 0)
-    return EXECUTION_FAILURE;
-
-  adj->last_adjust = (long long) adjusted;
-  adj->not_adjusted = remainder;
+  adj->last_adjust = (long long) ts.tv_sec;
+  adj->not_adjusted = 0;
   adj->mode = mode;
-  if (bhc_write_adjtime (adj_path, adj) < 0)
+  if (!bhc_test && bhc_write_adjtime (adj_path, adj) < 0)
     return EXECUTION_FAILURE;
+  return bhc_output_status ();
+}
+
+/* What an RTC left alone will show at a time. */
+static int
+bhc_predict (const struct bhc_adjtime *adj, const struct timespec *date)
+{
+  struct timespec ts;
+  long double correction, value;
+
+  if (bhc_correct_time (adj, date->tv_sec, &ts, &correction) < 0)
+    return EXECUTION_FAILURE;
+  value = date->tv_sec - correction;
+  ts.tv_sec = (time_t) floorl (value);
+  ts.tv_nsec = (long) ((value - floorl (value)) * 1e9L);
+  if (bhc_verbose)
+    printf ("Calculated Hardware Clock drift is %Lf seconds\nTarget date:   %lld\nPredicted RTC: %lld\n",
+            correction, (long long) date->tv_sec, (long long) ts.tv_sec);
+  return bhc_print_time (&ts);
+}
+
+/* Tell the kernel how the RTC is kept. The first call after a boot also
+   moves the system's time by the zone, unless the zone given is UTC. */
+static int
+bhc_systz (enum bhc_time_mode mode)
+{
+  struct timezone tz = { 0, 0 };
+  time_t now = time (NULL);
+  struct tm tm;
+  int step;
+
+  if (bhc_verbose)
+    puts (mode == BHC_UTC ? "Calling settimeofday(NULL, 0) to lock the warp_clock function."
+                          : "Calling settimeofday(NULL, 0) to warp System time, set PCIL and the kernel tz.");
+  if (bhc_test)
+    return EXECUTION_SUCCESS;
+  for (step = mode == BHC_UTC ? 0 : 1; step < 2; step++)
+    {
+      if (step && localtime_r (&now, &tm))
+        tz.tz_minuteswest = (int) (-tm.tm_gmtoff / 60);
+      if (step && mode == BHC_UTC && tz.tz_minuteswest == 0)
+        break;
+      /* musl's settimeofday does not pass the zone on. */
+      if (syscall (SYS_settimeofday, NULL, &tz) < 0)
+        {
+          builtin_error ("settimeofday() failed: %s", strerror (errno));
+          return EXECUTION_FAILURE;
+        }
+    }
   return EXECUTION_SUCCESS;
 }
 
 static int
 bhc_help (void)
 {
-  puts ("hwclock — hwclock(8) subset over /dev/rtc0");
-  puts ("usage: hwclock [--show] [--utc|--localtime] [--rtc PATH|--rtc=PATH]");
-  puts ("       hwclock --hctosys [--utc|--localtime] [--rtc PATH|--rtc=PATH]");
-  puts ("       hwclock --systohc [--utc|--localtime] [--rtc PATH|--rtc=PATH]");
-  puts ("       hwclock --adjust [--adjfile PATH] [--rtc PATH|--rtc=PATH]");
-  puts ("       hwclock --help | --version");
-  puts ("Default mode treats RTC as UTC unless /etc/adjtime says LOCAL.");
-  puts ("--show prints the raw RTC calendar as YYYY-MM-DDTHH:MM:SS.");
-  puts ("Local conversions reject DST gaps; repeated DST hours follow libc mktime.");
-  puts ("Short forms (util-linux): -r show, -s hctosys, -w systohc, -a adjust,");
-  puts ("  -u utc, -l localtime, -f PATH rtc, -V version.");
-  puts ("--adjfile PATH selects an alternate adjtime file; --noadjfile disables it");
-  puts ("  and then needs --utc or --localtime. Conflicting options fail (util-linux).");
-  puts ("--hctosys/--systohc need CAP_SYS_TIME.");
+  static const char *const text[] = {
+    "Usage:",
+    " hwclock [function] [option...]",
+    "",
+    "Show or set the clock of the hardware (the RTC).",
+    "",
+    "Functions:",
+    " -r, --show            show its time (what happens without a function)",
+    "     --get             the same with the drift corrected",
+    " -s, --hctosys         set the system's time from it",
+    " -w, --systohc         set it from the system's time",
+    "     --set             set it to the time of --date",
+    " -a, --adjust          correct its drift since the last time it was set",
+    "     --predict         show what it will say at the time of --date",
+    "     --systz           tell the kernel the zone it is kept in",
+    "",
+    "Options:",
+    " -u, --utc             it is kept in UTC",
+    " -l, --localtime       it is kept in local time",
+    " -f, --rtc FILE        the device, not /dev/rtc0",
+    "     --date TIME       a time as date -d takes it",
+    "     --update-drift    with --set or --systohc: learn the drift",
+    "     --noadjfile       leave /etc/adjtime alone; needs -u or -l",
+    "     --adjfile FILE    use FILE instead of /etc/adjtime",
+    "     --test            say what would be done, change nothing",
+    " -v, --verbose         say more",
+    " -h, --help            show this text",
+    " -V, --version         show the version",
+    "",
+    "Without -u or -l the third line of /etc/adjtime decides, else it is UTC.",
+    "Setting a clock needs CAP_SYS_TIME.",
+    NULL };
+
+  for (const char *const *line = text; *line; line++)
+    puts (*line);
   return bhc_output_status ();
 }
 
 int
 hwclock_builtin (WORD_LIST *list)
 {
-  enum { BHC_SHOW, BHC_HCTOSYS, BHC_SYSTOHC, BHC_ADJUST } action = BHC_SHOW;
-  int action_seen = 0;
-  enum bhc_time_mode time_mode = BHC_UTC;
-  int time_mode_seen = 0;
-  int use_adjtime = 1;
-  int adjfile_seen = 0, operand_seen = 0;
-  const char *rtc_path = BHC_RTC_PATH;
-  const char *adj_path = BHC_ADJTIME_PATH;
+  enum { O_ADJFILE = BOS_OPT_FIRST, O_NOADJFILE, O_DATE, O_GET, O_SET, O_PREDICT, O_SYSTZ,
+         O_TEST, O_DRIFT, O_DELAY };
+  static const struct bos_longopt longopts[] = {
+    { "adjfile", BOS_REQ_ARG, O_ADJFILE }, { "adjust", BOS_NO_ARG, 'a' },
+    { "date", BOS_REQ_ARG, O_DATE }, { "delay", BOS_REQ_ARG, O_DELAY },
+    { "get", BOS_NO_ARG, O_GET }, { "hctosys", BOS_NO_ARG, 's' },
+    { "help", BOS_NO_ARG, 'h' }, { "localtime", BOS_NO_ARG, 'l' },
+    { "noadjfile", BOS_NO_ARG, O_NOADJFILE }, { "predict", BOS_NO_ARG, O_PREDICT },
+    { "rtc", BOS_REQ_ARG, 'f' }, { "set", BOS_NO_ARG, O_SET },
+    { "show", BOS_NO_ARG, 'r' }, { "systohc", BOS_NO_ARG, 'w' },
+    { "systz", BOS_NO_ARG, O_SYSTZ }, { "test", BOS_NO_ARG, O_TEST },
+    { "update-drift", BOS_NO_ARG, O_DRIFT }, { "utc", BOS_NO_ARG, 'u' },
+    { "verbose", BOS_NO_ARG, 'v' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+  };
+  const char *rtc_path = BHC_RTC_PATH, *adj_path = BHC_ADJTIME_PATH, *date = NULL;
+  int action = 0, time_mode = 0, adjfile = 0, update_drift = 0, c, rc = EXECUTION_FAILURE;
   struct bhc_adjtime adj;
+  struct timespec now, when = { 0, 0 };
+  enum bhc_time_mode mode;
+  bos_getopt g;
 
   clearerr (stdout);
-  for (; list; list = list->next)
-    {
-      /* A cluster such as -ul or -fPATH is taken one option at a time, as
-         getopt does; each letter stands for its long spelling below. */
-      const char *word = list->word->word;
-      const char *cluster = word[0] == '-' && word[1] && word[1] != '-' && word[2] ? word + 1 : NULL;
-      do {
-      const char *arg = word;
-      if (cluster)
+  bhc_verbose = bhc_test = 0;
+  bos_getopt_init (&g, "hwclock", "hVulf:rswavD", longopts, list);
+  while ((c = bos_getopt_next (&g)) != -1)
+    switch (c)
+      {
+      case 'h':
+        rc = bhc_help ();
+        goto done;
+      case 'V':
+        puts ("hwclock 0.5");
+        rc = bhc_output_status ();
+        goto done;
+      case 'r': case 's': case 'w': case 'a':
+      case O_GET: case O_SET: case O_PREDICT: case O_SYSTZ:
+        if (action && action != c)
+          {
+            builtin_error ("mutually exclusive arguments: --adjust --show --hctosys --systohc"
+                           " --get --predict --set --systz");
+            goto done;
+          }
+        action = c;
+        break;
+      case 'u': case 'l':
+        if (time_mode && time_mode != c)
+          {
+            builtin_error ("mutually exclusive arguments: --localtime --utc");
+            goto done;
+          }
+        time_mode = c;
+        break;
+      case O_ADJFILE: case O_NOADJFILE:
+        if (adjfile && adjfile != c)
+          {
+            builtin_error ("mutually exclusive arguments: --adjfile --noadjfile");
+            goto done;
+          }
+        adjfile = c;
+        adj_path = c == O_ADJFILE ? g.optarg : NULL;    /* "" is a missing file */
+        break;
+      case 'f': rtc_path = g.optarg; break;
+      case 'D':
+        builtin_error ("use --verbose, --debug has been deprecated.");
+        break;
+      case 'v': bhc_verbose = 1; break;
+      case O_TEST: bhc_test = bhc_verbose = 1; break;
+      case O_DRIFT: update_drift = 1; break;
+      case O_DATE: date = g.optarg; break;
+      case O_DELAY:
         {
-          static const char shorts[] = "hVulfrswa";
-          static const char *const longs[] = { "--help", "--version", "--utc", "--localtime",
-                                               "--rtc", "--show", "--hctosys", "--systohc", "--adjust" };
-          const char *at = strchr (shorts, *cluster);
-          if (at == NULL)
+          char *end;
+          (void) strtod (g.optarg, &end);
+          if (end == g.optarg || *end)
             {
-              bos_shim_bad_option ("-", (unsigned char) *cluster, "hwclock");
-              return EXECUTION_FAILURE;
+              builtin_error ("invalid --delay argument: '%s'", g.optarg);
+              goto done;
             }
-          arg = longs[at - shorts];
-          if (*cluster == 'f' && cluster[1])
-            {
-              rtc_path = cluster + 1;
-              cluster = NULL;
-              continue;
-            }
-          cluster++;
+          break;
         }
-      if (strcmp (arg, "--help") == 0 || strcmp (arg, "-h") == 0)
-        return bhc_help ();
-      if (strcmp (arg, "--version") == 0 || strcmp (arg, "-V") == 0)
-        { puts ("hwclock 0.4"); return bhc_output_status (); }
-      if (strcmp (arg, "--adjfile") == 0)
-        {
-          list = list->next;
-          if (list == 0)
-            {
-              bos_shim_missing_arg (arg, 0, "hwclock");
-              return EXECUTION_FAILURE;
-            }
-          if (use_adjtime == 0)
-            goto adjfile_conflict;
-          adj_path = list->word->word;      /* "" is a missing file, as in util-linux */
-          adjfile_seen = 1;
-          continue;
-        }
-      if (strncmp (arg, "--adjfile=", 10) == 0)
-        {
-          if (use_adjtime == 0)
-            goto adjfile_conflict;
-          adj_path = arg + 10;
-          adjfile_seen = 1;
-          continue;
-        }
-      if (strcmp (arg, "--noadjfile") == 0)
-        {
-          if (adjfile_seen)
-            goto adjfile_conflict;
-          use_adjtime = 0;
-          continue;
-        }
-      if (strcmp (arg, "--utc") == 0 || strcmp (arg, "-u") == 0)
-        {
-          if (time_mode_seen && time_mode != BHC_UTC)
-            goto multiple_time_modes;
-          time_mode = BHC_UTC;
-          time_mode_seen = 1;
-          continue;
-        }
-      if (strcmp (arg, "--localtime") == 0 || strcmp (arg, "-l") == 0)
-        {
-          if (time_mode_seen && time_mode != BHC_LOCALTIME)
-            goto multiple_time_modes;
-          time_mode = BHC_LOCALTIME;
-          time_mode_seen = 1;
-          continue;
-        }
-      if (strcmp (arg, "--rtc") == 0 || strcmp (arg, "-f") == 0)
-        {
-          list = list->next;
-          if (list == 0)
-            {
-              bos_shim_missing_arg (cluster ? "-" : arg, 'f', "hwclock");
-              return EXECUTION_FAILURE;
-            }
-          rtc_path = list->word->word;      /* "" is checked after parsing */
-          continue;
-        }
-      if (strncmp (arg, "--rtc=", 6) == 0)
-        {
-          rtc_path = arg + 6;
-          continue;
-        }
-
-      if (strcmp (arg, "--show") == 0 || strcmp (arg, "-r") == 0)
-        {
-          if (action_seen && action != BHC_SHOW)
-            goto multiple_actions;
-          action = BHC_SHOW;
-          action_seen = 1;
-          continue;
-        }
-      if (strcmp (arg, "--hctosys") == 0 || strcmp (arg, "-s") == 0)
-        {
-          if (action_seen && action != BHC_HCTOSYS)
-            goto multiple_actions;
-          action = BHC_HCTOSYS;
-          action_seen = 1;
-          continue;
-        }
-      if (strcmp (arg, "--systohc") == 0 || strcmp (arg, "-w") == 0)
-        {
-          if (action_seen && action != BHC_SYSTOHC)
-            goto multiple_actions;
-          action = BHC_SYSTOHC;
-          action_seen = 1;
-          continue;
-        }
-      if (strcmp (arg, "--adjust") == 0 || strcmp (arg, "-a") == 0)
-        {
-          if (action_seen && action != BHC_ADJUST)
-            goto multiple_actions;
-          action = BHC_ADJUST;
-          action_seen = 1;
-          continue;
-        }
-
-      /* An operand is reported after all options, as getopt permutes it
-         to the end; an unknown option is reported in place. util-linux:
-         getopt's wording, the Try line, status 1. */
-      if (arg[0] != '-' || arg[1] == '\0')
-        {
-          operand_seen = 1;
-          continue;
-        }
-      bos_shim_bad_option (arg, (unsigned char) arg[1], "hwclock");
-      return EXECUTION_FAILURE;
-      } while (cluster && *cluster);
-    }
+      default:
+        goto done;
+      }
 
   /* util-linux 2.41's checks after option parsing, in its order, each
      status 1. The clock is chosen before adjtime is read: an empty --rtc
      path names no device, so no clock interface is usable. */
-  if (operand_seen)
+  if (g.noperands)
     {
       fflush (stdout);
       builtin_error ("too many arguments");
       bos_shim_try_help ("hwclock");
-      return EXECUTION_FAILURE;
+      goto done;
     }
-  if (use_adjtime == 0 && time_mode_seen == 0)
+  if (update_drift && action != O_SET && action != 'w')
+    {
+      builtin_error ("--update-drift requires --set or --systohc");
+      goto done;
+    }
+  if (adj_path == NULL && time_mode == 0)
     {
       builtin_error ("With --noadjfile, you must specify either --utc or --localtime");
-      return EXECUTION_FAILURE;
+      goto done;
     }
+  if (action == O_SET || action == O_PREDICT)
+    {
+      if (date == NULL)
+        {
+          builtin_error ("--date is required for --set or --predict");
+          goto done;
+        }
+      clock_gettime (CLOCK_REALTIME, &now);
+      if (bd_parse_date (date, &now, &when.tv_sec, &when.tv_nsec, 0) < 0)
+        {
+          builtin_error ("invalid date '%s'", date);
+          goto done;
+        }
+    }
+  if (bhc_verbose)
+    puts ("hwclock from util-linux 2.41.5");
   if (*rtc_path == '\0')
     {
       builtin_error ("Cannot access the Hardware Clock via any known method.");
-      return EXECUTION_FAILURE;
+      if (!bhc_verbose)
+        builtin_error ("Use the --verbose option to see the details of our search for an access method.");
+      goto done;
     }
 
-  if (use_adjtime)
-    {
-      if (bhc_parse_adjtime (adj_path, &adj) < 0)
-        return EXECUTION_FAILURE;
-      if (!time_mode_seen)
-        time_mode = adj.mode;
-      else
-        adj.mode = time_mode;
-    }
-  else
-    {
-      memset (&adj, 0, sizeof adj);
-      adj.mode = time_mode;
-    }
-
-  if (action == BHC_ADJUST && use_adjtime == 0)
+  memset (&adj, 0, sizeof adj);
+  if (adj_path && bhc_parse_adjtime (adj_path, &adj) < 0)
+    goto done;
+  if (time_mode)
+    adj.mode = time_mode == 'u' ? BHC_UTC : BHC_LOCALTIME;
+  mode = adj.mode;
+  if (bhc_verbose)
+    printf ("Assuming hardware clock is kept in %s time.\n", mode == BHC_UTC ? "UTC" : "local");
+  if (action == 'a' && adj_path == NULL)
     {
       builtin_error ("--adjust requires an adjtime file");
-      return EXECUTION_FAILURE;
+      goto done;
     }
 
   switch (action)
     {
-    case BHC_SHOW:
-      return bhc_show (rtc_path);
-    case BHC_HCTOSYS:
-      return bhc_hctosys (rtc_path, time_mode, &adj, use_adjtime);
-    case BHC_SYSTOHC:
-      return bhc_systohc (rtc_path, time_mode, adj_path, &adj, use_adjtime);
-    case BHC_ADJUST:
-      return bhc_adjust (rtc_path, adj_path, time_mode, &adj);
+    case 's': rc = bhc_hctosys (rtc_path, mode, &adj); break;
+    case 'w': rc = bhc_systohc (rtc_path, mode, adj_path, &adj, NULL, update_drift); break;
+    case O_SET: rc = bhc_systohc (rtc_path, mode, adj_path, &adj, &when, update_drift); break;
+    case 'a': rc = bhc_adjust (rtc_path, adj_path, mode, &adj); break;
+    case O_PREDICT: rc = bhc_predict (&adj, &when); break;
+    case O_SYSTZ: rc = bhc_systz (mode); break;
+    default: rc = bhc_show (rtc_path, mode, &adj, action == O_GET); break;
     }
-  return EXECUTION_FAILURE;
-
-/* util-linux names every option of the exclusive group, in its order. */
-multiple_actions:
-  builtin_error ("mutually exclusive arguments: --adjust --show --hctosys --systohc"
-                 " --get --predict --set --systz");
-  return EXECUTION_FAILURE;
-
-multiple_time_modes:
-  builtin_error ("mutually exclusive arguments: --localtime --utc");
-  return EXECUTION_FAILURE;
-
-adjfile_conflict:
-  builtin_error ("mutually exclusive arguments: --adjfile --noadjfile");
-  return EXECUTION_FAILURE;
+  if (bhc_test && rc == EXECUTION_SUCCESS)
+    puts ("Test mode: nothing was changed.");
+done:
+  bos_getopt_free (&g);
+  return rc;
 }
 
 char *hwclock_doc[] = {
-  "hwclock(8) subset over /dev/rtc0.",
+  "Show or set the clock of the hardware (the RTC).",
   "",
-  "    hwclock [--show] [--utc|--localtime] [--rtc PATH|--rtc=PATH]",
-  "    hwclock --hctosys [--utc|--localtime] [--rtc PATH|--rtc=PATH]",
-  "    hwclock --systohc [--utc|--localtime] [--rtc PATH|--rtc=PATH]",
-  "    hwclock --adjust [--adjfile PATH] [--rtc PATH|--rtc=PATH]",
-  "    hwclock --help | --version",
-  "",
-  "Default mode treats RTC as UTC unless adjtime says LOCAL.",
-  "--show prints the raw RTC calendar as YYYY-MM-DDTHH:MM:SS (years 1900..9999).",
-  "Local conversions reject DST gaps; repeated DST hours follow libc mktime.",
-  "Short forms (util-linux): -r/-s/-w/-a actions; -u/-l mode; -f PATH rtc; -V version.",
-  "--adjfile PATH selects an alternate adjtime file; --noadjfile disables it",
-  "and then needs --utc or --localtime. Conflicting options fail (util-linux).",
-  "Set paths need CAP_SYS_TIME.",
+  "Functions: --show, --get, --hctosys, --systohc, --set, --adjust, --predict",
+  "and --systz. --adjfile PATH selects another /etc/adjtime, --noadjfile",
+  "none. hwclock --help lists every option.",
   (char *)0
 };
 
@@ -814,6 +875,6 @@ struct builtin hwclock_struct = {
   hwclock_builtin,
   BUILTIN_ENABLED,
   hwclock_doc,
-  "hwclock [-r|--show|-s|--hctosys|-w|--systohc|-a|--adjust] [-u|--utc|-l|--localtime] [--adjfile PATH] [-f|--rtc PATH]",
+  "hwclock [function] [option...]",
   0
 };

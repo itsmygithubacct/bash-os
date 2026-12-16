@@ -346,7 +346,7 @@ bc_open_stdin (void)
     if (!in) {
         int error = errno;
         if (fd >= 0) close (fd);
-        builtin_error ("stdin: %s", strerror (error));
+        builtin_error ("-: %s", strerror (error));
     }
     return in;
 }

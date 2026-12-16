@@ -888,7 +888,9 @@ od_open_stdin (void)
     if (!in) {
         int error = errno;
         if (fd >= 0) close (fd);
-        builtin_error ("stdin: %s", strerror (error));
+        builtin_error ("'standard input': %s", strerror (error));
+        if (error == EBADF)      /* and once more as od closes it */
+            builtin_error ("standard input: %s", strerror (error));
     }
     return in;
 }
@@ -1128,6 +1130,12 @@ od_builtin (WORD_LIST *list)
         }
         if (own_files)
             files = make_word_list (make_word (op[0]), (WORD_LIST *) NULL);
+    }
+
+    if (o.nspecs && (o.strings_min || o.gnu_strings_min >= 0)) {
+        builtin_error ("no type may be specified when dumping strings");
+        rc = EXECUTION_FAILURE;
+        goto out;
     }
 
     /* If no display flag set and not in either strings mode, default to -t o2. */

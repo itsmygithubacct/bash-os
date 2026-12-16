@@ -106,7 +106,7 @@ static int fixture_get (clockid_t id, struct timespec *t)
 }
 static int fixture_set (clockid_t id, const struct timespec *t)
 {
-  sets++; event ("SET\n"); if (id != CLOCK_REALTIME || t->tv_nsec != 0) bad++;
+  sets++; event ("SET\n"); if (id != CLOCK_REALTIME) bad++;
   if (denied ("set")) return -1;
   system_set = *t; return 0;
 }
@@ -194,6 +194,11 @@ void builtin_usage (void) { fputs ("hwclock usage error\n", stderr); }
    the /bin shim. */
 char *this_command_name;
 SHELL_VAR *find_variable (const char *name) { (void) name; return 0; }
+/* The same for --date 'TZ="ZONE" ...', which these fixtures do not use. */
+int array_needs_making;
+SHELL_VAR *bind_variable (const char *name, const char *value, int flags) { (void) name; (void) value; (void) flags; return 0; }
+int unbind_variable (const char *name) { (void) name; return 0; }
+void sv_tz (const char *name) { (void) name; }
 /* Tab separated commands on stdin, preserving empty arguments. Same test
    protocol as Bash, with no fork/exec or privileged operation underneath. */
 int main (void)

@@ -52,6 +52,7 @@
 #include "loadables.h"
 #include "bl-output.h"
 #include "gnu-quote.h"
+#include "name-error.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -2049,6 +2050,10 @@ tac_builtin (WORD_LIST *list)
             }
         }
         bl_output_flush (&out);
+        int used = n_files == 0;
+        for (int i = 0; i < n_files; i++)
+            if (!strcmp (files[i], "-")) used = 1;
+        if (bos_stdin_lost (used)) rc = EXECUTION_FAILURE;
         if (out.error) {
             builtin_error ("write error: %s", strerror (out.error));
             rc = EXECUTION_FAILURE;

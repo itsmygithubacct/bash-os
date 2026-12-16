@@ -427,6 +427,13 @@ patch -p0 -s < "$HERE/patches/locale-warning.patch" >>"$LOG" 2>&1 \
 # expansions and what sh takes from and passes to the environment (r134-a1).
 patch -p0 -s < "$HERE/patches/sh-dash-scripts.patch" >>"$LOG" 2>&1 \
   || die "sh-dash-scripts.patch did not apply (see $LOG)"
+# As sh: an error in a $( ) of several lines names its line in the script, an
+# unfinished text given to eval or . counts its last line end, a failed exec
+# ends an interactive shell, sh -i works without TERM, and the lines of eval's
+# text are counted from 1. In either mode
+# getopts stays inside the arguments when they change between calls.
+patch -p0 -s < "$HERE/patches/sh-script-lines.patch" >>"$LOG" 2>&1 \
+  || die "sh-script-lines.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

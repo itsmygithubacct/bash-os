@@ -16,6 +16,7 @@
 static void cat_operand_error(const char *name, int err)
 {
     char *quoted = bos_quotef(name);
+    fflush(stdout);
     builtin_error("%s: %s", quoted ? quoted : name,
                   err ? strerror(err) : "input file is output file");
     free(quoted);
@@ -139,7 +140,7 @@ int cat_builtin(WORD_LIST *list)
     const char *stdin_only[] = { "-", NULL };
     const char **files;
     size_t used;
-    int rc = 0, write_errno = 0, c;
+    int rc = 0, write_errno = 0, used_stdin = 0, c;
     bos_getopt g;
 
     /* glibc getopt_long scanning: clusters, options after operands,
@@ -165,15 +166,17 @@ int cat_builtin(WORD_LIST *list)
     files = g.noperands ? (const char **)g.operands : stdin_only;
     used = g.noperands ? (size_t)g.noperands : 1;
     for (size_t i = 0; i < used; i++) {
-        int fd = !strcmp(files[i], "-") ? 0 : open(files[i], O_RDONLY | O_CLOEXEC);
+        int from_stdin = !strcmp(files[i], "-");
+        int fd = from_stdin ? 0 : open(files[i], O_RDONLY | O_CLOEXEC);
+        used_stdin |= from_stdin;
         if (fd < 0) { cat_operand_error(files[i], errno); rc = 1; continue; }
         if (cat_input_is_output(fd)) {
             cat_operand_error(files[i], 0);
-            if (fd) close(fd);
+            if (!from_stdin) close(fd);
             rc = 1; continue;
         }
         rc |= cat_copy(fd, files[i], &s, &write_errno);
-        if (fd != 0 && close(fd) < 0) rc = 1;
+        if (!from_stdin && close(fd) < 0) rc = 1;
         if (write_errno) break;
     }
     if (s.pending_cr && !write_errno) putchar('\r');
@@ -185,8 +188,13 @@ done:
         /* GNU's line, without the shell's source prefix. */
         /* Inside a command script, the failed write is the script's. */
         const char *shown = bashos_shim_display();
-        fprintf(stderr, "%s: write error: %s\n", shown ? shown : "cat", strerror(write_errno));
+        fprintf(stderr, "%s: %s: %s\n", shown ? shown : "cat",
+                write_errno == EBADF ? "standard output" : "write error", strerror(write_errno));
         clearerr(stdout); rc = 1;
+    }
+    if (used_stdin && fcntl(0, F_GETFD) < 0 && errno == EBADF) {
+        builtin_error("closing standard input: %s", strerror(errno));
+        rc = 1;
     }
     return rc;
 }

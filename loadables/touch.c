@@ -276,7 +276,7 @@ touch_builtin (WORD_LIST *list)
             case 'h': hflag = 1; break;   /* --no-dereference */
             case 'f': break;              /* GNU compat: ignored */
             case 'r': ref = g.optarg; break;
-            case 'd': date_arg = g.optarg; have_fixed = 0; break;
+            case 'd': date_arg = g.optarg; break;
             case 't':
                 fixed.tv_nsec = 0;
                 if (bt_parsetime (g.optarg, &fixed.tv_sec) < 0) {
@@ -285,7 +285,6 @@ touch_builtin (WORD_LIST *list)
                     return EXECUTION_FAILURE;
                 }
                 have_fixed = 1;
-                date_arg = NULL;
                 break;
             case BOS_OPT_FIRST: {
                 int v = bos_argmatch ("touch", "--time", g.optarg, time_names, time_vals);
@@ -314,6 +313,12 @@ touch_builtin (WORD_LIST *list)
 
     /* -d is read once the options are known: with -r its relative items
        apply to each of REF's times, as in GNU touch. */
+    if (have_fixed && (ref || date_arg)) {
+        builtin_error ("cannot specify times from more than one source");
+        bos_shim_try_help ("touch");
+        free (operands);
+        return EXECUTION_FAILURE;
+    }
     struct stat ref_st;
     if (ref && stat (ref, &ref_st) < 0) {
         bt_file_error ("failed to get attributes of", ref, errno);

@@ -381,16 +381,14 @@ bps_parse_pid_operand (const char *s, int *pidp)
     long n;
 
     if (s == NULL || *s == '\0') {
-        builtin_error ("PID operand must be a decimal integer");
-        builtin_usage ();
+        bps_usage_error ("process ID list syntax error");
         return -1;
     }
 
     errno = 0;
     n = strtol (s, &end, 10);
     if (end == s || *end != '\0' || (!errno && n < 0)) {
-        builtin_error ("invalid PID operand: %s", s);
-        builtin_usage ();
+        bps_usage_error ("process ID list syntax error");
         return -1;
     }
     /* procps: a PID outside 1..2^31-1 is out of range (r96-a3-002). */
@@ -423,8 +421,7 @@ bps_add_pid_list (const char *s, int *explicit_pids, int *n_pids, int max_pids)
     const char *p = s;
 
     if (!s || !*s) {
-        builtin_error ("PID operand must be a decimal integer");
-        builtin_usage ();
+        bps_usage_error ("process ID list syntax error");
         return -1;
     }
     while (*p) {
@@ -1186,8 +1183,8 @@ bps_add_o_list (const char *list, bps_colspec *cols, int *n_cols)
 {
     char buf[512];
     size_t n = strlen (list);
-    if (n >= sizeof buf) {
-        bps_usage_error ("improper list");
+    if (n == 0 || n >= sizeof buf) {
+        bps_usage_error (n ? "improper list" : "format specification must follow -o");
         return -1;
     }
     memcpy (buf, list, n + 1);
@@ -1891,7 +1888,11 @@ bps_add_sort (const char *spec)
 {
     char buf[256];
     size_t len = strlen (spec);
-    if (len == 0 || len >= sizeof buf) goto bad;
+    if (len == 0) {
+        bps_usage_error ("long sort specification must follow --sort");
+        return -1;
+    }
+    if (len >= sizeof buf) goto bad;
     memcpy (buf, spec, len + 1);
     for (char *save = NULL, *tok = strtok_r (buf, ",", &save); tok;
          tok = strtok_r (NULL, ",", &save)) {
@@ -1904,8 +1905,7 @@ bps_add_sort (const char *spec)
     }
     return 0;
 bad:
-    builtin_error ("unknown sort specifier");
-    builtin_usage ();
+    bps_usage_error ("unknown sort specifier");
     return -1;
 }
 
@@ -2120,6 +2120,18 @@ bps_run (WORD_LIST *list)
                 return EXECUTION_FAILURE;
             }
             if (w[1] != '-') { w++; bsd_word = 1; }
+            if (bsd_word && isdigit ((unsigned char) *w)) {
+                bps_usage_error ("garbage option");
+                return EXECUTION_FAILURE;
+            }
+        }
+        /* -7 is the process 7, as the operand 7 is. */
+        if (!bsd_word && isdigit ((unsigned char) w[1])) {
+            bsd = 1;
+            if (bps_add_pid_list (w + 1, explicit_pids, &n_pids,
+                                  (int) (sizeof explicit_pids / sizeof explicit_pids[0])) < 0)
+                return EXECUTION_FAILURE;
+            continue;
         }
         if (bsd_word) {
             int b = bps_bsd_word (w);
@@ -2254,7 +2266,7 @@ bps_run (WORD_LIST *list)
             if (arg) arg++;
             else if (list->next) { list = list->next; arg = list->word->word; }
             if (!arg || (n = strtol (arg, &end, 10)) <= 0 || *end) {
-                bps_usage_error ("width must be a number");
+                bps_usage_error ("number of columns must follow --cols, --width, or --columns");
                 return EXECUTION_FAILURE;
             }
             out_cols = n > 1000000 ? 1000000 : (int) n;
@@ -2331,8 +2343,10 @@ bps_run (WORD_LIST *list)
             const char *opt = w;
             list = list->next;
             if (!list) {
-                builtin_error ("option %s requires an argument", opt);
-                builtin_usage ();
+                bps_usage_error (opt[2] == 's' ? "long sort specification must follow --sort"
+                                 : opt[2] == 'f' ? "format specification must follow --format"
+                                 : opt[3] == 'i' ? "list of process IDs must follow --pid"
+                                 : "list of process IDs must follow --ppid");
                 return EXECUTION_FAILURE;
             }
             int bad = opt[2] == 's' ? bps_add_sort (list->word->word)
@@ -2410,7 +2424,7 @@ bps_run (WORD_LIST *list)
                 case 'j':           jobs = 1; break;
                 case 'y':           yflag = 1; break;
                 case 'w':           wide++; break;
-                case 'M':           label = 1; break;
+                case 'M': case 'Z': label = 1; break;
                 case 'm':           m_threads = 1; break;
                 case 'H':           forest = 'u'; break;
                 case 'N':           negate = 1; break;
@@ -2447,16 +2461,18 @@ bps_run (WORD_LIST *list)
                     if (*arg == '\0') {
                         list = list->next;
                         if (!list) {
-                            builtin_error (opt == 'o' || opt == 'O'
-                                ? "option -%c requires a column list"
-                                : opt == 'p' || opt == 'q' ? "option -%c requires a PID list"
-                                : opt == 'C' ? "list of command names must follow -C"
+char why[96];
+                            snprintf (why, sizeof why,
+                                opt == 'o' ? "format specification must follow -%c"
+                                : opt == 'O' ? "format or sort specification must follow -%c"
+                                : opt == 'p' || opt == 'q' ? "list of process IDs must follow -%c"
+                                : opt == 'C' ? "list of command names must follow -%c"
                                 : opt == 's' ? "list of session IDs must follow -%c"
                                 : opt == 'g' ? "list of session leaders OR effective group names must follow -%c"
-                                : opt == 't' ? "list of ttys must follow -%c"
+                                : opt == 't' ? "list of terminals (pty, tty...) must follow -%c"
                                 : opt == 'G' ? "list of real groups must follow -%c"
                                 : "list of users must follow -%c", opt);
-                            builtin_usage ();
+                            bps_usage_error (why);
                             return EXECUTION_FAILURE;
                         }
                         arg = list->word->word;

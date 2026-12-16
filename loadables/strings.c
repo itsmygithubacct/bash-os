@@ -5,12 +5,14 @@
 #  include <unistd.h>
 #endif
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include "loadables.h"
+#include "gnu-longopt.h"
 
 /* Own stdin's stdio state for this invocation. Bash's persistent stdin FILE
    keeps EOF across redirections. Never fclose stdin. */
@@ -210,19 +212,23 @@ strings_response (const char *path, int depth)
     return head;
 }
 
+/* -n's number; 0 and a message when it is not one. */
 static int parse_min_length(const char *s, int *out) {
     char *end = NULL;
     long v;
 
-    if (s == NULL || *s == '\0')
-        return -1;
-
     errno = 0;
-    v = strtol(s, &end, 10);
-    if (errno != 0 || end == s || *end != '\0' || v < 1 || v > INT_MAX)
-        return -1;
-
-    *out = (int)v;
+    v = strtol(s, &end, 0);
+    if (*end != '\0')
+        builtin_error("invalid integer argument %s", s);
+    else if (errno != 0 || v < 0 || v > INT_MAX)
+        builtin_error("minimum string length is too big: %s", s);
+    else if (v == 0)
+        builtin_error("minimum string length is too small: %s", s);
+    else {
+        *out = (int)v;
+        return 1;
+    }
     return 0;
 }
 
@@ -236,12 +242,12 @@ static int parse_radix(const char *s) {
     return -1;
 }
 
-static int strings_main(WORD_LIST *, WORD_LIST **, int *, int *, int *, int *);
+static int strings_main(WORD_LIST *, bos_getopt *);
 
 int strings_builtin(WORD_LIST *list) {
-    int min = 4, rc = EXECUTION_SUCCESS;
-    int print_fname = 0, radix = 0, incl_ws = 0;
-    WORD_LIST *expanded = NULL, *ops = NULL;
+    int rc;
+    bos_getopt g;
+    WORD_LIST *expanded = NULL;
     strings_enc = 's'; strings_uni = 'd'; strings_sep = "\n";
     /* Expand @FILE response files first, as binutils' expandargv does. */
     for (WORD_LIST *p = list; p; p = p->next)
@@ -256,175 +262,69 @@ int strings_builtin(WORD_LIST *list) {
             list = expanded = out;
             break;
         }
-    rc = strings_main (list, &ops, &min, &print_fname, &radix, &incl_ws);
-    dispose_words (ops);
+    rc = strings_main (list, &g);
+    bos_getopt_free (&g);
     if (expanded) dispose_words (expanded);
     return rc;
 }
 
 /* Options may follow the file operands, as binutils' getopt_long permutes
-   them ("strings FILE -n 6"), unless POSIXLY_CORRECT is set; "--" ends the
-   options.  The operands are gathered in *OPSP, which the caller frees. */
-static int strings_main(WORD_LIST *list, WORD_LIST **opsp, int *minp, int *pfp, int *radixp, int *wsp) {
-    int min = *minp, rc = EXECUTION_SUCCESS;
-    int print_fname = *pfp, radix = *radixp, incl_ws = *wsp;
-    int posix = getenv ("POSIXLY_CORRECT") != NULL;
-    WORD_LIST **ops_tail = opsp;
-    while (list) {
-        char *w = list->word->word;
-        if (w[0] != '-') {
-            if (posix) break;
-            *ops_tail = make_word_list (make_bare_word (w), NULL);
-            ops_tail = &(*ops_tail)->next;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp(w, "--")) { list = list->next; break; }
-        if (!strcmp(w, "--help") || !strcmp(w, "-h")) {
-            builtin_usage();
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp(w, "--version") || !strcmp(w, "-v") || !strcmp(w, "-V")) {
+   them ("strings FILE -n 6"), unless POSIXLY_CORRECT is set. */
+static int strings_main(WORD_LIST *list, bos_getopt *g) {
+    static const struct bos_longopt longopts[] = {
+        { "all", BOS_NO_ARG, 'a' }, { "bytes", BOS_REQ_ARG, 'n' }, { "data", BOS_NO_ARG, 'd' },
+        { "encoding", BOS_REQ_ARG, 'e' }, { "help", BOS_NO_ARG, 'h' },
+        { "include-all-whitespace", BOS_NO_ARG, 'w' }, { "output-separator", BOS_REQ_ARG, 's' },
+        { "print-file-name", BOS_NO_ARG, 'f' }, { "radix", BOS_REQ_ARG, 't' },
+        { "target", BOS_REQ_ARG, 'T' }, { "unicode", BOS_REQ_ARG, 'U' },
+        { "version", BOS_NO_ARG, 'v' }, { NULL, 0, 0 }
+    };
+    static const char *const modes[] = { "default", "invalid", "locale", "escape", "hex", "highlight", NULL };
+    int min = 4, rc = EXECUTION_SUCCESS, c, k;
+    int print_fname = 0, radix = 0, incl_ws = 0;
+    char digits[2];
+
+    bos_getopt_init(g, "strings", "adfhHn:wot:e:T:s:U:vV0123456789", longopts, list);
+    g->no_hint = 1;
+    while ((c = bos_getopt_next(g)) != -1)
+        switch (c) {
+        case 'a': case 'd': case 'T': break;    /* the whole file is read anyhow */
+        case 'f': print_fname = 1; break;
+        case 'w': incl_ws = 1; break;
+        case 'o': radix = 8; break;
+        case 's': strings_sep = g->optarg; break;
+        case 'n':
+            if (!parse_min_length(g->optarg, &min)) return EXECUTION_FAILURE;
+            break;
+        case 't':
+            if ((radix = parse_radix(g->optarg)) < 0) goto usage;
+            break;
+        case 'e':
+            if (!g->optarg[0] || g->optarg[1] || !strchr("sSblBL", g->optarg[0])) goto usage;
+            strings_enc = g->optarg[0];
+            break;
+        case 'U':
+            for (k = 0; modes[k]; k++)
+                if (!strcmp(g->optarg, modes[k]) || (!g->optarg[1] && g->optarg[0] == "dilexh"[k])) break;
+            if (!modes[k]) {
+                builtin_error("invalid argument to -U/--unicode: %s", g->optarg);
+                return EXECUTION_FAILURE;
+            }
+            strings_uni = "dilexh"[k];
+            break;
+        case 'h': case 'H': builtin_usage(); return EXECUTION_SUCCESS;
+        case 'v': case 'V':
             puts("GNU strings (GNU Binutils for Debian) 2.44");
             return EXECUTION_SUCCESS;
+        default:
+            if (c < '0' || c > '9') goto usage;
+            /* -NUMBER: its digits are the rest of the word */
+            for (min = c - '0'; g->cluster && isdigit((unsigned char)*g->cluster); g->cluster++)
+                if (min < INT_MAX / 10) min = min * 10 + (*g->cluster - '0');
+            snprintf(digits, sizeof digits, "%d", min);
+            if (!min && !parse_min_length(digits, &min)) return EXECUTION_FAILURE;
         }
-        if (!strcmp(w, "-a") || !strcmp(w, "--all")) { list = list->next; continue; }
-        if (!strcmp(w, "-f") || !strcmp(w, "--print-file-name")) {
-            print_fname = 1; list = list->next; continue;
-        }
-        if (!strcmp(w, "-w") || !strcmp(w, "--include-all-whitespace")) {
-            incl_ws = 1; list = list->next; continue;
-        }
-        if (!strcmp(w, "-o")) { radix = 8; list = list->next; continue; }
-        /* -e ENC, -s SEP and -U MODE, in their short and long spellings. */
-        {
-            const char *v = NULL;
-            int opt = 0;
-            if ((w[1] == 'e' || w[1] == 's' || w[1] == 'U') && w[2] != '-') {
-                opt = w[1];
-                if (w[2]) v = w + 2;
-                else if (list->next) { list = list->next; v = list->word->word; }
-            } else if (!strncmp (w, "--encoding", 10) && (w[10] == '=' || !w[10])) {
-                opt = 'e'; v = w[10] ? w + 11 : list->next ? (list = list->next)->word->word : NULL;
-            } else if (!strncmp (w, "--output-separator", 18) && (w[18] == '=' || !w[18])) {
-                opt = 's'; v = w[18] ? w + 19 : list->next ? (list = list->next)->word->word : NULL;
-            } else if (!strncmp (w, "--unicode", 9) && (w[9] == '=' || !w[9])) {
-                opt = 'U'; v = w[9] ? w + 10 : list->next ? (list = list->next)->word->word : NULL;
-            }
-            if (opt) {
-                if (!v) {
-                    builtin_error ("option requires an argument -- '%c'", opt);
-                    builtin_usage ();
-                    return EXECUTION_FAILURE;
-                }
-                if (opt == 's') strings_sep = v;
-                else if (opt == 'e') {
-                    if (!v[0] || v[1] || !strchr ("sSblBL", v[0])) {
-                        builtin_error ("invalid encoding: %s", v);
-                        builtin_usage ();
-                        return EXECUTION_FAILURE;
-                    }
-                    strings_enc = v[0];
-                } else {
-                    static const char *const modes[] = { "default", "invalid", "locale",
-                                                         "escape", "hex", "highlight", NULL };
-                    static const char keys[] = "dilexh";
-                    int k;
-                    for (k = 0; modes[k]; k++)
-                        if (!strcmp (v, modes[k]) || (!v[1] && v[0] == keys[k])) break;
-                    if (!modes[k]) {
-                        builtin_error ("invalid argument to -U/--unicode: %s", v);
-                        builtin_usage ();
-                        return EXECUTION_FAILURE;
-                    }
-                    strings_uni = keys[k];
-                }
-                list = list->next;
-                continue;
-            }
-        }
-        /* -t RADIX | --radix RADIX */
-        if (!strcmp(w, "-t") || !strcmp(w, "--radix")) {
-            if (!list->next) {
-                builtin_error("%s requires o, d, or x", w);
-                builtin_usage();
-                return EXECUTION_FAILURE;
-            }
-            radix = parse_radix(list->next->word->word);
-            if (radix < 0) {
-                builtin_error("invalid radix: %s", list->next->word->word);
-                builtin_usage();
-                return EXECUTION_FAILURE;
-            }
-            list = list->next->next; continue;
-        }
-        if (!strncmp(w, "-t", 2) && w[2]) {            /* -tRADIX */
-            radix = parse_radix(w + 2);
-            if (radix < 0) {
-                builtin_error("invalid radix: %s", w + 2);
-                builtin_usage();
-                return EXECUTION_FAILURE;
-            }
-            list = list->next; continue;
-        }
-        if (!strncmp(w, "--radix=", 8)) {
-            radix = parse_radix(w + 8);
-            if (radix < 0) {
-                builtin_error("invalid radix: %s", w + 8);
-                builtin_usage();
-                return EXECUTION_FAILURE;
-            }
-            list = list->next; continue;
-        }
-        /* -n LEN | --bytes LEN */
-        if (!strcmp(w, "-n") || !strcmp(w, "--bytes")) {
-            if (!list->next) {
-                builtin_error("-n requires a length");
-                builtin_usage();
-                return EXECUTION_FAILURE;
-            }
-            if (parse_min_length(list->next->word->word, &min) < 0) {
-                builtin_error("invalid minimum string length: %s", list->next->word->word);
-                builtin_usage();
-                return EXECUTION_FAILURE;
-            }
-            list = list->next->next; continue;
-        }
-        if (!strncmp(w, "-n", 2) && w[2]) {            /* -nLEN */
-            if (parse_min_length(w + 2, &min) < 0) {
-                builtin_error("invalid minimum string length: %s", w + 2);
-                builtin_usage();
-                return EXECUTION_FAILURE;
-            }
-            list = list->next; continue;
-        }
-        if (!strncmp(w, "--bytes=", 8)) {
-            if (parse_min_length(w + 8, &min) < 0) {
-                builtin_error("invalid minimum string length: %s", w + 8);
-                builtin_usage();
-                return EXECUTION_FAILURE;
-            }
-            list = list->next; continue;
-        }
-        if (isdigit((unsigned char)w[1])) {            /* -LEN */
-            if (parse_min_length(w + 1, &min) < 0) {
-                builtin_error("invalid minimum string length: %s", w + 1);
-                builtin_usage();
-                return EXECUTION_FAILURE;
-            }
-            list = list->next; continue;
-        }
-        if (w[1] == '-')
-            builtin_error("unrecognized option '%s'", w);
-        else
-            builtin_error("invalid option -- '%c'", w[1]);
-        builtin_usage();
-        return EXECUTION_FAILURE;
-    }
-    if (list)
-        *ops_tail = copy_word_list (list);
-    list = *opsp;
-    if (!list) {
+    if (!g->noperands) {
         FILE *in = strings_open_stdin ();
         int src;
         if (!in)
@@ -434,11 +334,12 @@ static int strings_main(WORD_LIST *list, WORD_LIST **opsp, int *minp, int *pfp, 
         fclose (in);
         return src ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     }
-    for (; list; list = list->next) {
-        FILE *f = fopen(list->word->word, "rb");
+    for (int i = 0; i < g->noperands; i++) {
+        struct stat st;
+        const char *name = g->operands[i];
+        FILE *f = fopen(name, "rb");
         if (!f) {
             int error = errno;
-            const char *name = list->word->word;
             if (error == ENOENT)
                 fprintf(stderr, "strings: '%s': No such file\n", name);
             else if (error == ENOTDIR)
@@ -449,10 +350,16 @@ static int strings_main(WORD_LIST *list, WORD_LIST **opsp, int *minp, int *pfp, 
             rc = EXECUTION_FAILURE;
             continue;
         }
-        if (strings_stream(f, min, list->word->word, print_fname, radix, incl_ws)) rc = EXECUTION_FAILURE;
+        if (fstat(fileno(f), &st) == 0 && S_ISDIR(st.st_mode)) {
+            builtin_error("Warning: '%s' is a directory", name);
+            rc = EXECUTION_FAILURE;
+        } else if (strings_stream(f, min, name, print_fname, radix, incl_ws)) rc = EXECUTION_FAILURE;
         fclose(f);
     }
     return rc;
+usage:
+    builtin_usage();
+    return EXECUTION_FAILURE;
 }
 
 char *strings_doc[] = {

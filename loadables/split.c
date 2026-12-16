@@ -751,24 +751,6 @@ start_too_large:
             list = list->next;
             continue;
         }
-        /* Obsolete -N: N lines per piece. */
-        if (w[1] >= '0' && w[1] <= '9' && strspn (w + 1, "0123456789") == strlen (w + 1)) {
-            /* GNU: a later -N replaces an earlier one; any other mode
-               conflicts. */
-            if (split_type && split_type != '0')
-                goto one_way;
-            split_type = '0';
-            long long value = bs_parse_count (w + 1);
-            if (value <= 0 || value > LONG_MAX) {
-                builtin_error ("invalid number of lines: %s", bos_q (w + 1));
-                return EXECUTION_FAILURE;
-            }
-            line_chunk = (long) value;
-            byte_chunk = 0;
-            line_bytes = 0;
-            list = list->next;
-            continue;
-        }
         /* A cluster of short options; one that takes a value ends it. */
         int next_word = 0;
         for (const char *c = w + 1; *c; c++) {
@@ -776,6 +758,25 @@ start_too_large:
             if (*c == 'x') { numeric = 16; continue; }
             if (*c == 'e') { bs_elide = 1; continue; }
             if (*c == 'u') { continue; }   /* unbuffered: output is unchanged */
+            if (*c >= '0' && *c <= '9') {
+                /* Obsolete -N: N lines per piece. A later -N replaces an
+                   earlier one; any other mode conflicts. */
+                char number[32];
+                size_t n = strspn (c, "0123456789");
+                if (split_type && split_type != '0')
+                    goto one_way;
+                split_type = '0';
+                snprintf (number, sizeof number, "%.*s", (int) (n < 31 ? n : 31), c);
+                long long value = bs_parse_count (number);
+                if (value <= 0 || value > LONG_MAX) {
+                    builtin_error ("invalid number of lines: %s", bos_q (number));
+                    lon_try_help ();
+                    return EXECUTION_FAILURE;
+                }
+                line_chunk = (long) value;
+                c += n - 1;
+                continue;
+            }
             if (!strchr ("lbCnat", *c)) {
                 builtin_error ("invalid option -- '%c'", *c);
                 lon_try_help ();

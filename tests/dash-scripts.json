@@ -2398,5 +2398,345 @@
 0,
 "200\n",
 ""
+],
+"lines-1": [
+127,
+"",
+"t.sh: 2: foo: not found\nt.sh: 4: foo: not found\n"
+],
+"lines-2": [
+127,
+"",
+"t.sh: 1: foo: not found\nt.sh: 2: foo: not found\nt.sh: 3: foo: not found\n"
+],
+"lines-3": [
+127,
+"a\n",
+"t.sh: 2: foo: not found\nt.sh: 3: foo: not found\nt.sh: 5: foo: not found\n"
+],
+"lines-5": [
+127,
+"a\n",
+"t.sh: 3: foo: not found\nt.sh: 4: foo: not found\nt.sh: 6: foo: not found\n"
+],
+"lines-6": [
+0,
+"a\nb\n\n",
+""
+],
+"lines-7": [
+127,
+"",
+"t.sh: 3: foo: not found\nt.sh: 5: foo: not found\nt.sh: 3: foo: not found\nt.sh: 5: foo: not found\n"
+],
+"lines-8": [
+127,
+"\n",
+"t.sh: 1: foo: not found\nt.sh: 2: foo: not found\nt.sh: 3: foo: not found\n"
+],
+"lines-10": [
+127,
+"",
+"t.sh: 3: foo: not found\nt.sh: 5: foo: not found\n"
+],
+"lines-11": [
+127,
+"",
+"t.sh: 2: foo: not found\nt.sh: 4: foo: not found\n"
+],
+"lines-12": [
+127,
+"",
+"t.sh: 2: foo: not found\nt.sh: 4: foo: not found\n"
+],
+"lines-13": [
+127,
+"",
+"t.sh: 1: foo: not found\nt.sh: 2: a: not found\nt.sh: 3: b: not found\nt.sh: 4: foo: not found\n"
+],
+"lines-14": [
+127,
+"",
+"t.sh: 2: foo: not found\nt.sh: 2: foo: not found\nt.sh: 3: foo: not found\nt.sh: 6: foo: not found\n"
+],
+"lines-15": [
+127,
+"\n",
+"t.sh: 2: foo: not found\nt.sh: 4: foo: not found\nt.sh: 6: foo: not found\n"
+],
+"lines-16": [
+127,
+"",
+"t.sh: 1: eval: foo: not found\nt.sh: 2: eval: foo: not found\nt.sh: 3: foo: not found\n"
+],
+"lines-17": [
+127,
+"a\n",
+"t.sh: 1: eval: foo: not found\nt.sh: 2: eval: foo: not found\nt.sh: 4: foo: not found\n"
+],
+"lines-19": [
+0,
+"a\n",
+"t.sh: 1: foo: not found\nt.sh: 2: foo: not found\n"
+],
+"lines-21": [
+127,
+"",
+"t.sh: 2: foo: not found\nt.sh: 4: foo: not found\n"
+],
+"lines-22": [
+0,
+"\n\n",
+"t.sh: 2: foo: not found\n"
+],
+"lines-23": [
+127,
+"",
+"t.sh: 4: foo: not found\nt.sh: 6: foo: not found\n"
+],
+"lines-24": [
+127,
+"",
+"t.sh: 4: foo: not found\nt.sh: 5: foo: not found\n"
+],
+"lines-25": [
+127,
+"",
+"t.sh: 1: ./s: foo: not found\nt.sh: 2: ./s: foo: not found\nt.sh: 4: foo: not found\nt.sh: 8: foo: not found\n"
+],
+"lines-26": [
+2,
+"",
+"t.sh: 2: ./s: Syntax error: end of file unexpected (expecting \"then\")\n"
+],
+"lines-27": [
+2,
+"a\n",
+"t.sh: 3: ./s: Syntax error: end of file unexpected (expecting \"then\")\n"
+],
+"lines-28": [
+2,
+"",
+"t.sh: 1: ./s: Syntax error: \")\" unexpected\n"
+],
+"lines-29": [
+2,
+"",
+"t.sh: 1: eval: Syntax error: end of file unexpected (expecting \"then\")\n"
+],
+"lines-30": [
+2,
+"a\n",
+"t.sh: 2: eval: Syntax error: end of file unexpected (expecting \"then\")\n"
+],
+"lines-31": [
+2,
+"a\n",
+"t.sh: 3: eval: Syntax error: end of file unexpected (expecting \"then\")\n"
+],
+"lines-32": [
+2,
+"",
+"s: 2: Syntax error: end of file unexpected (expecting \"then\")\ns: 2: Syntax error: end of file unexpected (expecting \"then\")\n"
+],
+"lines-33": [
+2,
+"",
+"t.sh: 4: Syntax error: \")\" unexpected\n"
+],
+"lines-34": [
+2,
+"",
+"t.sh: 2: foo: not found\nt.sh: 5: Syntax error: end of file unexpected (expecting \"then\")\n"
+],
+"lines-35": [
+2,
+"",
+"t.sh: 1: cannot open x: No such file\n"
+],
+"lines-36": [
+2,
+"",
+"t.sh: 2: cd: can't cd to /nonexistent\n"
+],
+"lines-37": [
+2,
+"",
+"t.sh: 2: arithmetic expression: expecting primary: \"1+\"\n"
+],
+"lines-38": [
+2,
+"",
+"t.sh: 2: x: no\n"
+],
+"lines-39": [
+127,
+"a\n",
+"t.sh: 1: eval: foo: not found\nt.sh: 3: foo: not found\n"
+],
+"lines-40": [
+0,
+"a\n\n\n",
+""
+],
+"lines-41": [
+127,
+"a\n",
+"t.sh: 1: eval: foo: not found\nt.sh: 2: foo: not found\n"
+],
+"lines-42": [
+0,
+"a\n\n\n",
+"t.sh: 1: eval: foo: not found\n"
+],
+"lines-43": [
+0,
+"a\n\n\n\n",
+"t.sh: 1: eval: foo: not found\n"
+],
+"lines-44": [
+127,
+"a\n",
+"t.sh: 2: eval: foo: not found\nt.sh: 4: eval: foo: not found\nt.sh: 6: foo: not found\n"
+],
+"lines-45": [
+127,
+"a\n",
+"t.sh: 1: eval: foo: not found\nt.sh: 2: eval: foo: not found\nt.sh: 4: foo: not found\n"
+],
+"lines-46": [
+127,
+"a\n",
+"t.sh: 2: eval: foo: not found\nt.sh: 5: foo: not found\n"
+],
+"lines-47": [
+127,
+"a\n",
+"t.sh: 1: eval: foo: not found\nt.sh: 3: foo: not found\n"
+],
+"lines-48": [
+127,
+"a\n",
+"t.sh: 2: foo: not found\nt.sh: 3: foo: not found\nt.sh: 7: foo: not found\n"
+],
+"lines-49": [
+127,
+"a\n",
+"t.sh: 1: eval: foo: not found\nt.sh: 2: eval: foo: not found\nt.sh: 5: foo: not found\n"
+],
+"lines-50": [
+127,
+"a\n",
+"t.sh: 2: foo: not found\nt.sh: 3: foo: not found\n"
+],
+"lines-51": [
+127,
+"a\n",
+"t.sh: 4: foo: not found\nt.sh: 1: foo: not found\nt.sh: 2: foo: not found\n"
+],
+"lines-52": [
+127,
+"a\n",
+"t.sh: 4: foo: not found\nt.sh: 1: foo: not found\n"
+],
+"lines-53": [
+127,
+"a\n\n",
+"t.sh: 1: foo: not found\nt.sh: 6: foo: not found\n"
+],
+"lines-54": [
+2,
+"a\n",
+"t.sh: 1: eval: nope: parameter not set\n"
+],
+"lines-55": [
+2,
+"a\n",
+"t.sh: 1: eval: nope: gone\n"
+],
+"lines-56": [
+127,
+"a\n",
+"t.sh: 1: exec: /nonexist: not found\n"
+],
+"lines-57": [
+2,
+"a\n",
+"t.sh: 1: cd: can't cd to /nonexist\nt.sh: 3: cd: can't cd to /nonexist\n"
+],
+"lines-58": [
+2,
+"a\n",
+"t.sh: 2: cd: can't cd to /nonexist\nt.sh: 4: cd: can't cd to /nonexist\n"
+],
+"lines-59": [
+2,
+"a\n",
+"t.sh: 1: eval: r: is read only\n"
+],
+"lines-60": [
+127,
+"a\n",
+"t.sh: 1: ./s: foo: not found\nt.sh: 3: ./s: foo: not found\nt.sh: 7: foo: not found\n"
+],
+"lines-61": [
+0,
+"a\n\n\n",
+"t.sh: 1: ./s: foo: not found\nt.sh: 7: foo: not found\n"
+],
+"lines-62": [
+127,
+"a\n",
+"t.sh: 1: eval: foo: not found\nt.sh: 2: eval: foo: not found\nt.sh: 4: foo: not found\n"
+],
+"lines-63": [
+127,
+"a\n",
+"t.sh: 1: eval: foo: not found\nt.sh: 4: foo: not found\n"
+],
+"lines-64": [
+127,
+"a\n",
+"t.sh: 1: eval: foo: not found\nt.sh: 1: eval: foo: not found\nt.sh: 3: foo: not found\n"
+],
+"lines-65": [
+127,
+"a\n",
+"t.sh: 2: eval: foo: not found\nt.sh: 5: foo: not found\n"
+],
+"return-300": [
+44,
+"300\n300\n44\nl\n300\n0\n",
+""
+],
+"return-256": [
+0,
+"256\n256\n",
+""
+],
+"return-258": [
+2,
+"258\n2\n",
+"t.sh: 1: return: Illegal number: 1x\n"
+],
+"return-negative": [
+2,
+"",
+"t.sh: 1: return: Illegal number: -1\n"
+],
+"local-bad-name": [
+2,
+"in\n",
+"t.sh: 1: a-b: bad variable name\n"
+],
+"local-bad-name-subshell": [
+2,
+"in\n0\n2 in\nin\n",
+"t.sh: 1: a-b: bad variable name\nt.sh: 1: a-b: bad variable name\nt.sh: 1: a-b: bad variable name\n"
+],
+"local-bad-name-plain": [
+2,
+"",
+"t.sh: 1: local: a-b: bad variable name\n"
 ]
 }

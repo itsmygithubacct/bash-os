@@ -395,6 +395,16 @@ paste_main (WORD_LIST *list)
             goto done;
         }
         int i = 0;
+        /* With standard input closed, a named file takes its descriptor:
+           Debian's paste stops there. */
+        if (input_error == EBADF)
+            for (WORD_LIST *p = list; p; p = p->next)
+                if (strcmp (p->word->word, "-") && access (p->word->word, R_OK) == 0) {
+                    builtin_error ("standard input is closed");
+                    rc = EXECUTION_FAILURE;
+                    need_stdin = 0;
+                    goto parallel_done;
+                }
         for (WORD_LIST *p = list; i < n_files; i++) {
             const char *name = p ? p->word->word : "-";
             files[i] = bp_open_input (name, &is_stdin[i], input, input_error);
@@ -464,6 +474,7 @@ parallel_done:
         free (blocks); free (records); free (lines); free (caps); free (lens); free (files); free (is_stdin);
     }
 done:
+    if (bos_stdin_lost (need_stdin)) rc = EXECUTION_FAILURE;
     if (input) fclose (input);
     bl_output_flush (&output);
     if (output.error) { builtin_error ("write error: %s", strerror (output.error)); rc = EXECUTION_FAILURE; }

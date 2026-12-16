@@ -700,7 +700,7 @@ enum { BCK_ENC_HEX, BCK_ENC_BASE64, BCK_ENC_RAW };
 static void
 bck_print_digest (enum bck_alg alg, const char *name,
                   const unsigned char digest[64], int untagged, int delim, int enc)
-{
+{   /* UNTAGGED 2: the line marks binary mode (--untagged --binary) */
     char hex[129];
     size_t dlen = bck_alg_digest_len (alg);
     if (enc == BCK_ENC_RAW) {
@@ -711,7 +711,7 @@ bck_print_digest (enum bck_alg alg, const char *name,
     if (enc == BCK_ENC_BASE64) bck_base64 (digest, dlen, hex);
     else bck_hex (digest, dlen, hex);
     if (untagged)
-        printf ("%s  %s%c", hex, name, delim);
+        printf ("%s %c%s%c", hex, untagged == 2 ? '*' : ' ', name, delim);
     else if (alg == BCK_ALG_BLAKE2B && bck_b2_len < 64)
         printf ("%s-%zu (%s) = %s%c", bck_alg_tag (alg), bck_b2_len * 8, name, hex, delim);
     else
@@ -719,6 +719,7 @@ bck_print_digest (enum bck_alg alg, const char *name,
 }
 
 static int cksum_main (WORD_LIST *);
+static int bck_stdin_used;      /* some input was standard input */
 
 /* Options may follow the operands and short options may share a word, as
    getopt allows (round 69, a7-003). */
@@ -736,14 +737,15 @@ cksum_builtin (WORD_LIST *list)
 {
     static const char *const long_args[] = { "algorithm", "length", NULL };
     WORD_LIST *args = bos_permute (list, "a:l:bctwz", long_args);
+    bck_stdin_used = 0;
     int rc = cksum_main (args);
     dispose_words (args);
-    /* GNU cksum says only "write error". */
-    if (fflush (stdout) != 0 || ferror (stdout)) {
-        builtin_error ("write error");
-        clearerr (stdout);
+    if (bck_stdin_used && fcntl (STDIN_FILENO, F_GETFD) < 0) {
+        builtin_error ("standard input: %s", strerror (errno));
         rc = EXECUTION_FAILURE;
     }
+    if (bos_write_failed ())
+        rc = EXECUTION_FAILURE;
     return rc;
 }
 
@@ -758,7 +760,7 @@ cksum_main (WORD_LIST *list)
     int rc = EXECUTION_SUCCESS;
     int delim = '\n';   /* '\0' under -z/--zero */
     enum bck_alg selected_alg = BCK_ALG_CRC;
-    int untagged = 0, check = 0, tag_given = 0, base64 = 0, raw = 0, debug = 0, enc;
+    int untagged = 0, check = 0, tag_given = 0, binary = -1, base64 = 0, raw = 0, debug = 0, enc;
     struct bck_check co = { 0, 0, 0, 0, 0, 0, BCK_ALG_CRC };
     const char *length_arg = NULL;
     bck_b2_len = 64;
@@ -779,9 +781,12 @@ cksum_main (WORD_LIST *list)
         if (!strcmp (w, "--tag")) {
             untagged = 0;
             tag_given = 1;
+            binary = 1;
             list = list->next;
             continue;
         }
+        if (!strcmp (w, "-b") || !strcmp (w, "--binary")) { binary = 1; list = list->next; continue; }
+        if (!strcmp (w, "-t") || !strcmp (w, "--text")) { binary = 0; list = list->next; continue; }
         if (!strcmp (w, "-c") || !strcmp (w, "--check")) { check = 1; list = list->next; continue; }
         if (!strcmp (w, "-w") || !strcmp (w, "--warn")) { co.warn = 1; list = list->next; continue; }
         if (!strcmp (w, "--quiet")) { co.quiet = 1; list = list->next; continue; }
@@ -792,7 +797,9 @@ cksum_main (WORD_LIST *list)
         if (!strcmp (w, "--raw")) { raw = 1; list = list->next; continue; }
         if (!strcmp (w, "--debug")) { debug = 1; list = list->next; continue; }
         if (!strcmp (w, "--untagged")) {
+            if (tag_given) binary = -1;
             untagged = 1;
+            tag_given = 0;
             list = list->next;
             continue;
         }
@@ -884,6 +891,10 @@ cksum_main (WORD_LIST *list)
         builtin_error ("--base64 and --raw are mutually exclusive");
         return bck_try ();
     }
+    if (!untagged && binary == 0) {
+        builtin_error ("--text mode is only supported with --untagged");
+        return bck_try ();
+    }
     /* CRC output has no base64 form: GNU ignores --base64 there. */
     enc = raw ? BCK_ENC_RAW : base64 && !bck_legacy (selected_alg) ? BCK_ENC_BASE64 : BCK_ENC_HEX;
     if (check) {
@@ -891,7 +902,7 @@ cksum_main (WORD_LIST *list)
             builtin_error ("--check is not supported with --algorithm={bsd,sysv,crc,crc32b}");
             return EXECUTION_FAILURE;
         }
-        if (tag_given) {
+        if (binary >= 0) {
             builtin_error ("the --binary and --text options are meaningless when verifying checksums");
             return bck_try ();
         }
@@ -918,10 +929,12 @@ cksum_main (WORD_LIST *list)
         return EXECUTION_FAILURE;
     }
     if (!list) {
+        bck_stdin_used = 1;
+        if (untagged && binary == 1) untagged = 2;
         if (!bck_legacy (selected_alg)) {
             unsigned char digest[64];
             if (bck_compute_digest_fd (STDIN_FILENO, selected_alg, digest) < 0) {
-                builtin_error ("read stdin: %s", strerror (errno));
+                bos_name_error ("-", errno);
                 return EXECUTION_FAILURE;
             }
             bck_print_digest (selected_alg, "-", digest, untagged, delim, enc);
@@ -930,13 +943,14 @@ cksum_main (WORD_LIST *list)
         uint32_t crc;
         uint64_t bytes;
         if (bck_compute_legacy_fd (STDIN_FILENO, selected_alg, &crc, &bytes) < 0) {
-            builtin_error ("read stdin: %s", strerror (errno));
+            bos_name_error ("-", errno);
             return EXECUTION_FAILURE;
         }
         bck_print_legacy (selected_alg, crc, bytes, NULL, delim, enc == BCK_ENC_RAW);
         if (debug) bck_debug (selected_alg);
         return EXECUTION_SUCCESS;
     }
+    if (untagged && binary == 1) untagged = 2;
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *path = p->word->word;
         int fd;
@@ -945,6 +959,7 @@ cksum_main (WORD_LIST *list)
         int from_stdin = (strcmp (path, "-") == 0);
         if (from_stdin) {
             fd = STDIN_FILENO;
+            bck_stdin_used = 1;
         } else {
             fd = open (path, O_RDONLY);
             if (fd < 0) {
@@ -965,7 +980,7 @@ cksum_main (WORD_LIST *list)
         if (!bck_legacy (selected_alg)) {
             unsigned char digest[64];
             if (bck_compute_digest_fd (fd, selected_alg, digest) < 0) {
-                builtin_error ("read %s: %s", path, strerror (errno));
+                bos_name_error (path, errno);
                 if (!from_stdin) close (fd);
                 rc = EXECUTION_FAILURE;
                 continue;
@@ -977,7 +992,7 @@ cksum_main (WORD_LIST *list)
         uint32_t crc;
         uint64_t bytes;
         if (bck_compute_legacy_fd (fd, selected_alg, &crc, &bytes) < 0) {
-            builtin_error ("read %s: %s", path, strerror (errno));
+            bos_name_error (path, errno);
             if (!from_stdin) close (fd);
             rc = EXECUTION_FAILURE;
             continue;

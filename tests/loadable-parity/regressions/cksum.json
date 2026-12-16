@@ -389,6 +389,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt cksum \"no such\" f; t cksum \"d r\"; t cksum missing\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "cksum"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'cksum --text f; echo $?; cksum --binary f; cksum -a md5 --text f; cksum -a md5 --binary f; cksum -a md5 --untagged --binary f;  cksum -a sm3 f; cksum -a bsd --text f; echo $?'\nt 'cksum --binary f'\nt 'cksum --text f'\nt 'cksum --binary -a md5 f'\nt 'cksum --text -a md5 f'\nt 'cksum --untagged --binary -a md5 f'\nt 'cksum --untagged --text -a md5 f'\nt 'cksum --text --untagged -a md5 f'\nt 'cksum --binary --untagged -a md5 f'\nt 'cksum -a md5 --tag --text f'\nt 'cksum -a md5 --tag --binary f'\nt 'cksum -a sha256 -b f'\nt 'cksum -a sha256 -t f'\nt 'cksum f >&-'\nt 'cksum --check --binary f'\nt 'cksum -a md5 -b --untagged f'\nt 'cksum -a md5 --tag --untagged --binary f'\nt 'cksum -a md5 --binary --untagged --tag -t f'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

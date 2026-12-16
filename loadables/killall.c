@@ -27,9 +27,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include <unistd.h>
 #include "shell-copies.h"
 
@@ -243,6 +245,31 @@ ka_read_age (int pid, double *age)
     return 0;
 }
 
+/* -i: ask about each process; -n: only those in this PID namespace. */
+static int ka_ask;
+static ino_t ka_namespace;
+
+static ino_t
+ka_pid_namespace (int pid)
+{
+    char path[64];
+    struct stat st;
+    snprintf (path, sizeof path, "/proc/%d/ns/pid", pid);
+    return stat (path, &st) < 0 ? 0 : st.st_ino;
+}
+
+static int
+ka_confirm (const char *comm, const char *kind, int id)
+{
+    char c, yes = 0;
+
+    printf ("Kill %s(%s%d) ? (y/N) ", comm, kind, id);
+    fflush (stdout);
+    for (int at = 0; read (STDIN_FILENO, &c, 1) == 1 && c != '\n'; at++)
+        if (at == 0) yes = c == 'y' || c == 'Y';
+    return yes;
+}
+
 static int
 ka_walk (int sig, char **names, int nnames, int ignore_case, int regexp,
          int process_group, int quiet, int verbose, int wait_dead,
@@ -288,6 +315,8 @@ ka_walk (int sig, char **names, int nnames, int ignore_case, int regexp,
         if (pid == (int) self || pid == (int) dollar_dollar_pid)
             continue;
         if (ka_is_shell_copy (pid))
+            continue;
+        if (ka_namespace && ka_pid_namespace (pid) != ka_namespace)
             continue;
         if (filter_uid) {
             uid_t uid;
@@ -343,6 +372,8 @@ ka_walk (int sig, char **names, int nnames, int ignore_case, int regexp,
                 continue;
             dest = -dest;
         }
+        if (ka_ask && !ka_confirm (comm, process_group ? "pgid " : "", process_group ? (int) -dest : pid))
+            continue;
         if (kill (dest, sig) == 0) {
             if (which >= 0)
                 found[which] = 1;
@@ -406,26 +437,25 @@ ka_push (WORD_LIST **head, WORD_LIST **tail, const char *text)
     return node;
 }
 
+/* The options are getopt_long's: they cluster and may follow a NAME, so
+   `killall NAME -s 0` is `killall -s 0 NAME`. Before that a word such as
+   -HUP or -9 is taken as -s HUP or -s 9; NAMES gets the rewritten list,
+   which the caller disposes of. */
 static int
-ka_take_arg (WORD_LIST **list, const char **out)
+ka_run (WORD_LIST *list, WORD_LIST **words, bos_getopt *g)
 {
-    if (!*list || !(*list)->next || !(*list)->next->word)
-        return -1;
-    *list = (*list)->next;
-    *out = (*list)->word->word;
-    return 0;
-}
-
-/* psmisc parses with getopt_long, which permutes: an option word after a
-   NAME is still an option, so `killall NAME -s 0` is `killall -s 0 NAME`.
-   Non-option words (and "-" alone) collect into *names, in order; after
-   "--" every word is a NAME. */
-static int
-ka_run (WORD_LIST *list, WORD_LIST **names)
-{
-    WORD_LIST *names_tail = NULL;
-    int sig = SIGTERM;
-    int sig_set = 0;
+    static const struct bos_longopt longopts[] = {
+        { "exact", BOS_NO_ARG, 'e' }, { "full", BOS_NO_ARG, 'f' },
+        { "ignore-case", BOS_NO_ARG, 'I' }, { "interactive", BOS_NO_ARG, 'i' },
+        { "list", BOS_NO_ARG, 'l' }, { "list-signals", BOS_NO_ARG, 'l' },
+        { "ns", BOS_REQ_ARG, 'n' }, { "older-than", BOS_REQ_ARG, 'o' },
+        { "process-group", BOS_NO_ARG, 'g' }, { "quiet", BOS_NO_ARG, 'q' },
+        { "regexp", BOS_NO_ARG, 'r' }, { "signal", BOS_REQ_ARG, 's' },
+        { "user", BOS_REQ_ARG, 'u' }, { "verbose", BOS_NO_ARG, 'v' },
+        { "version", BOS_NO_ARG, 'V' }, { "wait", BOS_NO_ARG, 'w' },
+        { "younger-than", BOS_REQ_ARG, 'y' }, { NULL, 0, 0 } };
+    WORD_LIST *tail = NULL;
+    int sig = SIGTERM, sig_set = 0, c, names_only = 0;
     int quiet = 0, wait_dead = 0, ignore_case = 0, regexp = 0;
     int process_group = 0, verbose = 0, exact = 0, full = 0;
     int filter_uid = 0;
@@ -433,141 +463,89 @@ ka_run (WORD_LIST *list, WORD_LIST **names)
     long younger = 0, older = 0;
     const char *user_spec = NULL;
 
-    while (list && list->word && list->word->word) {
+    ka_ask = 0;
+    ka_namespace = 0;
+    for (; list; list = list->next) {
         const char *w = list->word->word;
-        if (w[0] != '-' || w[1] == '\0') {
-            ka_push (names, &names_tail, w);
-            list = list->next;
-            continue;
+        if (!strcmp (w, "--")) names_only = 1;
+        if (!names_only && w[0] == '-' && (isupper ((unsigned char) w[1]) || isdigit ((unsigned char) w[1]))
+            && strcmp (w, "-I") && strcmp (w, "-V")) {
+            ka_push (words, &tail, "-s");
+            w++;
         }
-        if (!strcmp (w, "--")) {
-            for (list = list->next; list && list->word && list->word->word; list = list->next)
-                ka_push (names, &names_tail, list->word->word);
-            break;
-        }
-        if (!strcmp (w, "-l") || !strcmp (w, "--list") || !strcmp (w, "--list-signals")) {
+        ka_push (words, &tail, w);
+    }
+    bos_getopt_init (g, "killall", "efgIiln:o:qrs:u:VvwZy:", longopts, *words);
+    g->silent = 1;
+    while ((c = bos_getopt_next (g)) != -1)
+        switch (c) {
+        case 'e': exact = 1; break;
+        case 'f': full = 1; break;
+        case 'g': process_group = 1; break;
+        case 'I': ignore_case = 1; break;
+        case 'i': ka_ask = 1; break;
+        case 'q': quiet = 1; break;
+        case 'r': regexp = 1; break;
+        case 'v': verbose = 1; break;
+        case 'w': wait_dead = 1; break;
+        case 'l':
             ka_list_signals ();
             return sh_chkwrite (EXECUTION_SUCCESS);
-        }
-        if (!strcmp (w, "-q") || !strcmp (w, "--quiet")) { quiet = 1; list = list->next; continue; }
-        if (!strcmp (w, "-w") || !strcmp (w, "--wait")) { wait_dead = 1; list = list->next; continue; }
-        if (!strcmp (w, "-I") || !strcmp (w, "--ignore-case")) { ignore_case = 1; list = list->next; continue; }
-        if (!strcmp (w, "-r") || !strcmp (w, "--regexp")) { regexp = 1; list = list->next; continue; }
-        if (!strcmp (w, "-g") || !strcmp (w, "--process-group")) { process_group = 1; list = list->next; continue; }
-        if (!strcmp (w, "-v") || !strcmp (w, "--verbose") || !strcmp (w, "-verbose")) {
-            verbose = 1; list = list->next; continue;
-        }
-        if (!strcmp (w, "-ve")) { verbose = 1; exact = 1; list = list->next; continue; }
-        if (!strcmp (w, "-e") || !strcmp (w, "--exact")) { exact = 1; list = list->next; continue; }
-        if (!strcmp (w, "-f") || !strcmp (w, "--full")) { full = 1; list = list->next; continue; }
-        if (!strcmp (w, "-V") || !strcmp (w, "--version")) {
+        case 'V':
             puts ("killall (bash-loadable)");
             return sh_chkwrite (EXECUTION_SUCCESS);
-        }
-        if (!strcmp (w, "-y") || !strcmp (w, "--younger-than")
-            || !strncmp (w, "--younger-than=", 15) || (w[1] == 'y' && w[2])) {
-            const char *val = NULL;
-            if (!strncmp (w, "--younger-than=", 15))
-                val = w + 15;
-            else if (w[0] == '-' && w[1] == 'y' && w[2])
-                val = w + 2;
-            else if (ka_take_arg (&list, &val) < 0)
-                return ka_usage ();
-            younger = ka_parse_time (val);
-            if (younger <= 0)
-                return ka_usage ();
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-o") || !strcmp (w, "--older-than")
-            || !strncmp (w, "--older-than=", 13) || (w[1] == 'o' && w[2])) {
-            const char *val = NULL;
-            if (!strncmp (w, "--older-than=", 13))
-                val = w + 13;
-            else if (w[0] == '-' && w[1] == 'o' && w[2])
-                val = w + 2;
-            else if (ka_take_arg (&list, &val) < 0)
-                return ka_usage ();
-            older = ka_parse_time (val);
-            if (older <= 0)
-                return ka_usage ();
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-s") || !strcmp (w, "--signal") || !strncmp (w, "--signal=", 9)
-            || (!strncmp (w, "-s", 2) && w[2])) {
-            const char *val = NULL;
-            if (!strncmp (w, "--signal=", 9))
-                val = w + 9;
-            else if (!strncmp (w, "-s", 2) && w[2])
-                val = w + 2;
-            else if (ka_take_arg (&list, &val) < 0)
-                return ka_usage ();
-            if (ka_parse_signal (val, &sig) < 0)
+        case 'n':
+            {
+                char *end;
+                long pid = strtol (g->optarg, &end, 10);
+                if (end == g->optarg || *end || pid < 0 || pid > INT_MAX) {
+                    fputs ("Invalid namespace PID\n", stderr);
+                    return ka_usage ();
+                }
+                if (pid && !(ka_namespace = ka_pid_namespace ((int) pid))) {
+                    builtin_error ("%s: %s", g->optarg, strerror (errno));
+                    return EXECUTION_FAILURE;
+                }
+                break;
+            }
+        case 'y': case 'o':
+            {
+                long age = ka_parse_time (g->optarg);
+                if (age < 0) {
+                    fputs ("Invalid time format\n", stderr);
+                    return ka_usage ();
+                }
+                *(c == 'y' ? &younger : &older) = age;
+                break;
+            }
+        case 's':
+            if (ka_parse_signal (g->optarg, &sig) < 0)
                 return EXECUTION_FAILURE;
             sig_set = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "-u") || !strcmp (w, "--user") || !strncmp (w, "--user=", 7)
-            || (w[1] == 'u' && w[2])) {
-            /* -usr1 is -u with argument sr1, not SIGUSR1. */
-            const char *val = NULL;
-            if (!strncmp (w, "--user=", 7))
-                val = w + 7;
-            else if (w[1] == 'u' && w[2])
-                val = w + 2;
-            else if (ka_take_arg (&list, &val) < 0)
-                return ka_usage ();
-            if (ka_resolve_user (val, &want_uid) < 0)
+            break;
+        case 'u':       /* -usr1 is -u with argument sr1, not SIGUSR1 */
+            if (ka_resolve_user (g->optarg, &want_uid) < 0)
                 return EXECUTION_FAILURE;
             filter_uid = 1;
-            user_spec = val;
-            list = list->next;
-            continue;
+            user_spec = g->optarg;
+            break;
+        default:
+            return ka_usage ();
         }
-        if (w[1] >= 'A' && w[1] <= 'Z') {
-            if (ka_parse_signal (w + 1, &sig) < 0)
-                return EXECUTION_FAILURE;
-            sig_set = 1;
-            list = list->next;
-            continue;
-        }
-        if (w[1] >= '0' && w[1] <= '9') {
-            if (ka_parse_signal (w + 1, &sig) < 0)
-                return EXECUTION_FAILURE;
-            sig_set = 1;
-            list = list->next;
-            continue;
-        }
-        return ka_usage ();
-    }
-
-    list = *names;
-    int nnames = 0;
-    for (WORD_LIST *p = list; p && p->word && p->word->word; p = p->next)
-        nnames++;
-    if (nnames == 0)
+    if (g->noperands == 0)
         return ka_usage ();
 
     int special = quiet || wait_dead || ignore_case || regexp || process_group
-        || verbose || younger || older || (sig_set && sig == 0);
+        || verbose || ka_ask || ka_namespace || younger || older || (sig_set && (sig == 0 || sig > 64));
     if (special || filter_uid) {
         /* -u on the shared walker is fine, but signal 0 and the psmisc
            flags are not. Any of those takes the local walker, which also
            applies a uid filter when one was given. */
         if (!special && filter_uid)
             goto dispatch;
-        char **names = calloc ((size_t) nnames, sizeof *names);
-        if (!names)
-            return 3;
-        int i = 0;
-        for (WORD_LIST *p = list; p && p->word && p->word->word; p = p->next)
-            names[i++] = p->word->word;
-        int rc = ka_walk (sig, names, nnames, ignore_case, regexp, process_group,
+        int rc = ka_walk (sig, g->operands, g->noperands, ignore_case, regexp, process_group,
                           quiet, verbose, wait_dead, filter_uid, want_uid,
                           younger, older);
-        free (names);
         (void) exact;
         (void) full;
         return sh_chkwrite (rc);
@@ -575,7 +553,7 @@ ka_run (WORD_LIST *list, WORD_LIST **names)
 
 dispatch:
     {
-        WORD_LIST *head = NULL, *tail = NULL;
+        WORD_LIST *head = NULL;
         char sigbuf[32];
         if (sig_set && sig != SIGTERM) {
             snprintf (sigbuf, sizeof sigbuf, "%d", sig);
@@ -591,8 +569,8 @@ dispatch:
             ka_push (&head, &tail, user_spec);
         }
         ka_push (&head, &tail, "--");
-        for (WORD_LIST *p = list; p && p->word && p->word->word; p = p->next)
-            ka_push (&head, &tail, p->word->word);
+        for (int i = 0; i < g->noperands; i++)
+            ka_push (&head, &tail, g->operands[i]);
         int rc = bp_dispatch (head, BP_MODE_KILLALL);
         dispose_words (head);
         if (rc == EX_USAGE)
@@ -604,10 +582,11 @@ dispatch:
 int
 killall_builtin (WORD_LIST *list)
 {
-    WORD_LIST *names = NULL;
-    int rc = ka_run (list, &names);
-    if (names)
-        dispose_words (names);
+    WORD_LIST *words = NULL;
+    bos_getopt g = { 0 };
+    int rc = ka_run (list, &words, &g);
+    bos_getopt_free (&g);
+    dispose_words (words);
     return rc;
 }
 
@@ -617,7 +596,7 @@ char *killall_doc[] = {
     "Default: TERM",
     "",
     "    killall [-SIGNAL | -s SIGNAL | --signal SIGNAL] [-e] [-f] [-u USER] NAME...",
-    "    killall [-q] [-w] [-v] [-I] [-r] [-g] [-y TIME] [-o TIME] NAME...",
+    "    killall [-giqrvwI] [-n PID] [-y TIME] [-o TIME] NAME...",
     "    killall -l",
     "",
     "    -SIGNAL    uppercase name (HUP, SIGUSR1) or a number. -usr1 is -u sr1.",
@@ -627,6 +606,9 @@ char *killall_doc[] = {
     "    -w, --wait     wait until the signalled process is gone",
     "    -v, --verbose  report each signal that was sent",
     "    -I, --ignore-case",
+    "    -i, --interactive",
+    "               ask before each signal",
+    "    -n, --ns PID   only processes in the PID namespace of PID",
     "    -r, --regexp   NAME is an extended regular expression",
     "    -g, --process-group",
     "               signal the process group of each match",

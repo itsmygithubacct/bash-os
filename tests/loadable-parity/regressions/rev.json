@@ -193,6 +193,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nfor l in C C.UTF-8; do export LC_ALL=$l; t rev u8; t rev u8 f; printf 'ab\\303' | t rev; printf 'a\\377\\nb\\n' | t rev; done\nt rev missing; t rev 'no such' f; t rev dir; rev f >&- || echo \"rc $?\"; rev < f >&- || echo \"rc $?\"; t rev f missing n\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "rev"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'rev f missing f'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

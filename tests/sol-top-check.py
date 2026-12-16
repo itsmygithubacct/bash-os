@@ -230,7 +230,7 @@ def checks(r, root):
     assert r.run('top --once; top --once')==expected()*2; n+=1
     for option in ['-n','-r']:
         for value in ['', 'junk','1x','1.5',' 1','1 ','+1','-1','0x10','2147483648','99999999999999999999999999999']:
-            r.run(f'top --once {option} {shlex.quote(value)}',rc=1); n+=1
+            r.run(f'top --once {option} {shlex.quote(value)}',rc=0 if (option,value)==('-n','+1') else 1); n+=1
     # -d takes any number of seconds from 0 up, as procps top does.
     for value in ['', 'junk','1x','1 ','.','-1','-0.5','nan','1.2.3']:
         r.run(f'top --once -d {shlex.quote(value)}',rc=1); n+=1
@@ -293,7 +293,7 @@ def checks(r, root):
         t.send(b'c'); t.until(lambda:'reused --fixture' in t.screen.text()); n+=1
         t.send(b'c'); t.until(lambda:'--fixture' not in t.screen.text())
         ask(b'o','add filter #1',b'COMMAND=ET'); t.until(lambda:t.screen.pids()==[707,202]); n+=1
-        ask(b'o','add filter #2',b'!pid>500'); t.until(lambda:t.screen.pids()==[202]); n+=1
+        ask(b'o','add filter #2',b'!PID>500'); t.until(lambda:t.screen.pids()==[202]); n+=1
         t.send(b'='); t.until(lambda:t.screen.pids()==[404,707,*mid,101,*new]); n+=1
         ask(b'n','Maximum tasks = 0',b'3'); t.until(lambda:t.screen.pids()==[404,707,mid[0]]); n+=1
         # Production kill/renice request construction, all intercepted by shim.

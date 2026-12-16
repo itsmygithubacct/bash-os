@@ -395,6 +395,28 @@
       "expected_status": 0,
       "stdout": "rc=1 data\n",
       "stderr": "nonempty"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "ln"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'POSIXLY_CORRECT=1 ln f q -s'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-left-target-directory",
+      "kind": "parity",
+      "purpose": "-t with something that is no directory",
+      "requires": [
+        "ln"
+      ],
+      "script": "set +e\n: > f; ln -t nosuch f; ln -t f f; ln -t f/x f; echo $?\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

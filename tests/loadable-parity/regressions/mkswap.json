@@ -32,7 +32,7 @@
       "purpose": "Check Bash short help against the documented mkswap command synopsis.",
       "script": "help -s mkswap",
       "expected_status": 0,
-      "stdout": "mkswap: mkswap [-L label] [-U uuid] [-p pagesize] [-f] [-q] device|file [size]\n",
+      "stdout": "mkswap: mkswap [options] device|file [size]\n",
       "stderr": "empty"
     },
     {
@@ -319,6 +319,17 @@
       "script": "/usr/bin/python3 -c 'from pathlib import Path; Path(\"image\").write_bytes(bytes(65536)); Path(\"image\").chmod(0o600)'\nif [[ $(type -t mkswap) == builtin ]]; then mkswap -p 4096 -U 00112233-4455-6677-8899-aabbccddeeff image -1; else /usr/bin/python3 -c 'import os; os.execv(\"/usr/sbin/mkswap\",['\"'\"'mkswap'\"'\"', '\"'\"'-p'\"'\"', '\"'\"'4096'\"'\"', '\"'\"'-U'\"'\"', '\"'\"'00112233-4455-6677-8899-aabbccddeeff'\"'\"', '\"'\"'image'\"'\"', '\"'\"'-1'\"'\"'])'; fi",
       "expected_status": 1,
       "stderr": "nonempty"
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "Offsets, byte order, page sizes, -F with -s, warnings about modes and holes",
+      "requires": [
+        "mkswap"
+      ],
+      "script": "set +e\numask 077\nnew() { : > s; printf '%81920s' '' > s; }\nfor a in \"\" \"-e big\" \"-e x\" \"-p 8192\" \"-p 3000\" \"-p x\" \"-v1\" \"-v 0\" \"-L 12345678901234567\" \"--lock=x\" \"--offset 4K\" \"--uu=x\" \"--verbose\" \"-fq\"; do new; echo \"-- $a\"; mkswap -U clear $a s 2>&1; echo $?; cksum < s; done\nmkswap -F -s 80K -U clear f 2>&1; stat -c '%s %a' f; new; chmod 644 s; mkswap -U 11111111-2222-3333-4444-555555555555 -L ab s 2>&1\nfor a in \"s 1\" \"s 40\" \"s 2000\" \"s 100x\" \"s 40 x\" \"\" \"nosuch\" \".\" \"/dev/null\" \"--l x s\" \"-L\" \"--bogus\" \"-U x s\" \"s -q\"; do echo \"-- $a\"; mkswap -U clear $a 2>&1; echo $?; done\nnew; mkswap -U clear -o 4096 s; tail -c +5121 s | cksum; rm s\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -590,6 +590,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\ncolumn f >&- || echo \"rc $?\"; column -t f >&- || echo \"rc $?\"; column -J -N a,b f >&- || echo \"rc $?\"\nt column -c x f; t column -c -1 f; t column -S x f; t column -l x -t f; t column missing; t column 'no such'; t column dir; t column -t dir\nt column -x -t f; t column -N A f; t column -T 1 f; t column -q; t column --tab f; t column -S 0 n; t column -c 99999999999999999999 f\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "column"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'column missing missing missing'\nt 'column -J -N a,b f missing'\nt 'column -t f missing'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

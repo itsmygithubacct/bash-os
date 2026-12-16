@@ -31,6 +31,17 @@
       "script": "hwclock --utc --localtime </dev/null || echo \"rc=$?\"\nhwclock -l -u </dev/null || echo \"rc=$?\"\nhwclock -ul </dev/null || echo \"rc=$?\"\nhwclock -r -s </dev/null || echo \"rc=$?\"\nhwclock -a -w </dev/null || echo \"rc=$?\"\nhwclock --show --systohc </dev/null || echo \"rc=$?\"\nhwclock -rs </dev/null || echo \"rc=$?\"\nhwclock --adjfile=adj --noadjfile </dev/null || echo \"rc=$?\"\nhwclock --noadjfile --adjfile= </dev/null || echo \"rc=$?\"\nhwclock --noadjfile </dev/null || echo \"rc=$?\"\nhwclock -a --noadjfile </dev/null || echo \"rc=$?\"\nhwclock --noadjfile -r </dev/null || echo \"rc=$?\"\nhwclock --noadjfile --rtc= </dev/null || echo \"rc=$?\"\nhwclock operand -r -s </dev/null || echo \"rc=$?\"\nhwclock --noadjfile operand </dev/null || echo \"rc=$?\"\nhwclock -r -s --bogus </dev/null || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-left-functions",
+      "kind": "parity",
+      "purpose": "--predict, --set, --date, --systz, --update-drift and --delay without an RTC",
+      "requires": [
+        "hwclock"
+      ],
+      "script": "set +e\nexport TZ=UTC0\nprintf '2.0 1577836800 0.75\\n1577836800\\nUTC\\n' > adj\nfor a in \"--predict --date=2020-01-11\" \"--predict --date=2020-01-11 --adjfile=adj\" \"--predict --date=@1578700800 --adjfile=adj -l\" \"--predict\" \"--set\" \"--set --date=nosuch\" \"--predict --date=nosuch\" \"--set --predict --date=now\" \"--update-drift\" \"--update-drift -s\" \"--delay=x\" \"--get\" \"--sho\" \"-D\" \"--rtc=/dev/nosuch\" \"--epoch\" \"-c\" \"--set --get\" \"--pred --dat=2020-01-11\"; do echo \"-- $a\"; hwclock $a 2>&1 </dev/null; echo $?; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -29,6 +29,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "child-wait.h"
 
 #ifndef SCHED_BATCH
@@ -111,6 +112,8 @@ bchrt_parse_u64 (const char *s, uint64_t *out)
   if (!s || !*s) return -1;
   errno = 0;
   v = strtoull (s, &end, 10);
+  if (!errno && !*end && *s == '-' && v)
+    errno = ERANGE;
   if (errno || !end || *end != '\0')
     return -1;
   *out = (uint64_t) v;
@@ -373,37 +376,14 @@ bchrt_all_tasks (pid_t pid, int set, int policy, int reset_on_fork, int prio,
 }
 
 static int
-bchrt_argv_from_list (WORD_LIST *list, char ***out)
-{
-  int argc = 0;
-  char **argv;
-  for (WORD_LIST *p = list; p; p = p->next) argc++;
-  argv = calloc ((size_t) argc + 1, sizeof *argv);
-  if (!argv)
-    {
-      fprintf (stderr, "chrt: calloc: %s\n", strerror (errno));
-      return -1;
-    }
-  int i = 0;
-  for (WORD_LIST *p = list; p; p = p->next) argv[i++] = p->word->word;
-  argv[argc] = NULL;
-  *out = argv;
-  return argc;
-}
-
-static int
 bchrt_run_command (int policy, int reset_on_fork, int prio,
                    uint64_t runtime, uint64_t deadline, uint64_t period,
-                   WORD_LIST *cmd)
+                   char **argv)
 {
-  char **argv = NULL;
-  if (bchrt_argv_from_list (cmd, &argv) < 0)
-    return EXECUTION_FAILURE;
-
   bos_child_wait child_wait;
   if (bos_child_wait_begin (&child_wait) < 0) {
       builtin_error ("SIGCHLD setup: %s", strerror (errno));
-      free (argv); return EXECUTION_FAILURE;
+      return EXECUTION_FAILURE;
   }
 
   maybe_make_export_env ();
@@ -414,7 +394,6 @@ bchrt_run_command (int policy, int reset_on_fork, int prio,
     {
       int e = errno;
       bos_child_wait_end (&child_wait);
-      free (argv);
       fprintf (stderr, "chrt: fork: %s\n", strerror (e));
       return EXECUTION_FAILURE;
     }
@@ -426,10 +405,9 @@ bchrt_run_command (int policy, int reset_on_fork, int prio,
         _exit (1);
       execvp (argv[0], argv);
       int err = errno;
-      fprintf (stderr, "chrt: %s: %s\n", argv[0], strerror (err));
+      fprintf (stderr, "chrt: failed to execute %s: %s\n", argv[0], strerror (err));
       _exit (err == ENOENT ? 127 : 126);
     }
-  free (argv);
 
   int status = 0;
   pid_t w;
@@ -445,133 +423,112 @@ bchrt_run_command (int policy, int reset_on_fork, int prio,
   return EXECUTION_FAILURE;
 }
 
+/* An option's count of nanoseconds. */
+static int
+bchrt_time_arg (const char *arg, const char *what, uint64_t *out)
+{
+  if (bchrt_parse_u64 (arg, out) == 0)
+    return 0;
+  fprintf (stderr, "chrt: invalid %s argument: '%s'%s%s\n", what, arg, errno == ERANGE ? ": " : "",
+           errno == ERANGE ? strerror (ERANGE) : "");
+  return -1;
+}
+
 int
 chrt_builtin (WORD_LIST *list)
 {
-  bchrt_verbose = 0;
-  if (!list)
-    {
-      bchrt_bad_usage ();
-      return EXECUTION_FAILURE;
-    }
-
-  int policy = SCHED_RR;
-  int pid_mode = 0, max_mode = 0, reset_on_fork = 0, all_tasks = 0;
+  static const struct bos_longopt longopts[] = {
+    { "all-tasks", BOS_NO_ARG, 'a' }, { "batch", BOS_NO_ARG, 'b' },
+    { "deadline", BOS_NO_ARG, 'd' }, { "fifo", BOS_NO_ARG, 'f' },
+    { "idle", BOS_NO_ARG, 'i' }, { "pid", BOS_NO_ARG, 'p' },
+    { "help", BOS_NO_ARG, 'h' }, { "max", BOS_NO_ARG, 'm' },
+    { "other", BOS_NO_ARG, 'o' }, { "rr", BOS_NO_ARG, 'r' },
+    { "sched-runtime", BOS_REQ_ARG, 'T' }, { "sched-period", BOS_REQ_ARG, 'P' },
+    { "sched-deadline", BOS_REQ_ARG, 'D' }, { "reset-on-fork", BOS_NO_ARG, 'R' },
+    { "verbose", BOS_NO_ARG, 'v' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+  };
+  bos_getopt g;
+  int c, rc = EXECUTION_FAILURE;
+  int policy = SCHED_RR, pid_mode = 0, reset_on_fork = 0, all_tasks = 0;
   uint64_t runtime = 0, deadline = 0, period = 0;
+  pid_t pid = 0;
+  long prio;
 
-  while (list)
-    {
-      const char *w = list->word->word;
-      if (strcmp (w, "--") == 0) { list = list->next; break; }
-      if (strcmp (w, "-h") == 0 || strcmp (w, "--help") == 0)
-        { bchrt_help (); return EXECUTION_SUCCESS; }
-      if (strcmp (w, "-V") == 0 || strcmp (w, "--version") == 0)
-        { puts ("chrt 0.1"); return EXECUTION_SUCCESS; }
-      if (strcmp (w, "-m") == 0 || strcmp (w, "--max") == 0)
-        { max_mode = 1; list = list->next; continue; }
-      if (strcmp (w, "-p") == 0 || strcmp (w, "--pid") == 0)
-        { pid_mode = 1; list = list->next; continue; }
-      if (strcmp (w, "-o") == 0 || strcmp (w, "--other") == 0)
-        { policy = SCHED_OTHER; list = list->next; continue; }
-      if (strcmp (w, "-b") == 0 || strcmp (w, "--batch") == 0)
-        { policy = SCHED_BATCH; list = list->next; continue; }
-      if (strcmp (w, "-i") == 0 || strcmp (w, "--idle") == 0)
-        { policy = SCHED_IDLE; list = list->next; continue; }
-      if (strcmp (w, "-f") == 0 || strcmp (w, "--fifo") == 0)
-        { policy = SCHED_FIFO; list = list->next; continue; }
-      if (strcmp (w, "-r") == 0 || strcmp (w, "--rr") == 0)
-        { policy = SCHED_RR; list = list->next; continue; }
-      if (strcmp (w, "-d") == 0 || strcmp (w, "--deadline") == 0)
-        { policy = SCHED_DEADLINE; list = list->next; continue; }
-      if (strcmp (w, "-R") == 0 || strcmp (w, "--reset-on-fork") == 0)
-        { reset_on_fork = 1; list = list->next; continue; }
-      if (strcmp (w, "-a") == 0 || strcmp (w, "--all-tasks") == 0)
-        { all_tasks = 1; list = list->next; continue; }
-      if (strcmp (w, "-v") == 0 || strcmp (w, "--verbose") == 0)
-        { bchrt_verbose = 1; list = list->next; continue; }
-      if (strcmp (w, "-T") == 0 || strcmp (w, "--sched-runtime") == 0 ||
-          strcmp (w, "-P") == 0 || strcmp (w, "--sched-period") == 0 ||
-          strcmp (w, "-D") == 0 || strcmp (w, "--sched-deadline") == 0)
+  bchrt_verbose = 0;
+  bos_getopt_init (&g, "chrt", "abdfioprRmT:P:D:vhV", longopts, list);
+  g.posix = 1;                  /* the command's own options are not ours */
+  while ((c = bos_getopt_next (&g)) != -1)
+    switch (c)
+      {
+      case 'a': all_tasks = 1; break;
+      case 'b': policy = SCHED_BATCH; break;
+      case 'd': policy = SCHED_DEADLINE; break;
+      case 'f': policy = SCHED_FIFO; break;
+      case 'i': policy = SCHED_IDLE; break;
+      case 'o': policy = SCHED_OTHER; break;
+      case 'r': policy = SCHED_RR; break;
+      case 'R': reset_on_fork = 1; break;
+      case 'v': bchrt_verbose = 1; break;
+      case 'T': if (bchrt_time_arg (g.optarg, "runtime", &runtime) < 0) goto done; break;
+      case 'P': if (bchrt_time_arg (g.optarg, "period", &period) < 0) goto done; break;
+      case 'D': if (bchrt_time_arg (g.optarg, "deadline", &deadline) < 0) goto done; break;
+      case 'p':
         {
-          const char *opt = w;
-          list = list->next;
-          if (!list || bchrt_parse_u64 (list->word->word,
-                (strcmp (opt, "-T") == 0 || strcmp (opt, "--sched-runtime") == 0) ? &runtime :
-                (strcmp (opt, "-P") == 0 || strcmp (opt, "--sched-period") == 0) ? &period :
-                &deadline) < 0)
+          /* The PID is the last word, whatever else follows. */
+          WORD_LIST *last = list;
+          while (last->next) last = last->next;
+          if (bchrt_parse_pid (last->word->word, &pid) < 0)
             {
-              fprintf (stderr, "chrt: invalid argument for %s\n", opt);
-              return EXECUTION_FAILURE;
+              fprintf (stderr, "chrt: invalid PID argument: '%s'\n", last->word->word);
+              goto done;
             }
-          list = list->next;
-          continue;
+          pid_mode = 1;
+          break;
         }
-      if (w[0] == '-')
-        {
-          if (w[1] == '-')
-            fprintf (stderr, "chrt: unrecognized option '%s'\n", w);
-          else
-            fprintf (stderr, "chrt: invalid option -- '%c'\n", w[1]);
-          bchrt_usage_stderr ();
-          return EXECUTION_FAILURE;
-        }
-      break;
+      case 'm': rc = bchrt_print_max (); goto done;
+      case 'h': bchrt_help (); rc = EXECUTION_SUCCESS; goto done;
+      case 'V': puts ("chrt 0.1"); rc = EXECUTION_SUCCESS; goto done;
+      default: goto done;
+      }
+
+  if (g.noperands < (pid_mode ? 1 : 2))
+    {
+      bchrt_bad_usage ();
+      goto done;
     }
-
-  if (max_mode)
-    return bchrt_print_max ();
-
-  int argc = 0;
-  for (WORD_LIST *p = list; p; p = p->next) argc++;
-
+  if (pid_mode && g.noperands == 1)
+    {
+      rc = all_tasks ? bchrt_all_tasks (pid, 0, policy, reset_on_fork, 0, runtime, deadline, period)
+                     : bchrt_print_pid (pid);
+      goto done;
+    }
+  if (bchrt_parse_long (g.operands[0], INT_MIN, INT_MAX, &prio) < 0)
+    {
+      fprintf (stderr, "chrt: invalid priority argument: '%s'\n", g.operands[0]);
+      goto done;
+    }
+  if ((deadline || period) && policy != SCHED_DEADLINE)
+    {
+      fprintf (stderr, "chrt: --sched-{deadline,period} options are supported for SCHED_DEADLINE only\n");
+      goto done;
+    }
+  if (prio < sched_get_priority_min (policy) || prio > sched_get_priority_max (policy))
+    {
+      fprintf (stderr, "chrt: unsupported priority value for the policy: %ld: see --max for valid range\n", prio);
+      goto done;
+    }
   if (pid_mode)
+    rc = all_tasks ? bchrt_all_tasks (pid, 1, policy, reset_on_fork, (int) prio, runtime, deadline, period)
+                   : bchrt_set_pid (pid, policy, reset_on_fork, (int) prio, runtime, deadline, period);
+  else
     {
-      if (argc == 1)
-        {
-          pid_t pid;
-          if (bchrt_parse_pid (list->word->word, &pid) < 0)
-            {
-              fprintf (stderr, "chrt: invalid PID argument: '%s'\n", list->word->word);
-              return EXECUTION_FAILURE;
-            }
-          return all_tasks ? bchrt_all_tasks (pid, 0, policy, reset_on_fork, 0,
-                                              runtime, deadline, period)
-                           : bchrt_print_pid (pid);
-        }
-      if (argc == 2)
-        {
-          long prio_l;
-          pid_t pid;
-          if (bchrt_parse_long (list->word->word, 0, INT_MAX, &prio_l) < 0)
-            { bchrt_bad_usage (); return EXECUTION_FAILURE; }
-          if (bchrt_parse_pid (list->next->word->word, &pid) < 0)
-            {
-              fprintf (stderr, "chrt: invalid PID argument: '%s'\n", list->next->word->word);
-              return EXECUTION_FAILURE;
-            }
-          return all_tasks ? bchrt_all_tasks (pid, 1, policy, reset_on_fork,
-                                             (int) prio_l, runtime, deadline, period)
-                           : bchrt_set_pid (pid, policy, reset_on_fork, (int) prio_l,
-                                            runtime, deadline, period);
-        }
-      bchrt_bad_usage ();
-      return EXECUTION_FAILURE;
+      char **command = g.operands + 1;
+      if (!strcmp (command[0], "--") && command[1]) command++;
+      rc = bchrt_run_command (policy, reset_on_fork, (int) prio, runtime, deadline, period, command);
     }
-
-  if (argc < 2)
-    {
-      bchrt_bad_usage ();
-      return EXECUTION_FAILURE;
-    }
-  long prio_l;
-  if (bchrt_parse_long (list->word->word, 0, INT_MAX, &prio_l) < 0)
-    {
-      bchrt_bad_usage ();
-      return EXECUTION_FAILURE;
-    }
-
-  return bchrt_run_command (policy, reset_on_fork, (int) prio_l,
-                            runtime, deadline, period, list->next);
+done:
+  bos_getopt_free (&g);
+  return rc;
 }
 
 char *chrt_doc[] = {

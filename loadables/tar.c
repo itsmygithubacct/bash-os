@@ -1358,7 +1358,9 @@ int tar_builtin(WORD_LIST *list)
         }
         writer.verbose_out = verbose ? (!strcmp(archive, "-") ? stderr : stdout) : NULL;
         writer.verbose_level = verbose; writer.quoting = read_options.quoting; writer.ugswidth = 19;
-        int warned = 0, member_failed = 0;
+        int warned = 0, member_failed = 0, names = 0;
+        for (size_t i = 0; i < used; i++) names += !args[i].directory;
+        writer.many_names = names > 1;
         if (incremental_create) {
             if (incr.listed) tar_dump_start(&incr.start);
             /* --level=0 makes a full dump whatever the snapshot holds. */

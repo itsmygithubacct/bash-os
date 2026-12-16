@@ -1786,7 +1786,7 @@ static int
 bd_finish_output (int status)
 {
     if (fflush (stdout) == EOF || ferror (stdout)) {
-        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        builtin_error ("standard output: %s", strerror (errno ? errno : EIO));
         clearerr (stdout);
         return 2;
     }
@@ -1969,7 +1969,7 @@ bd_compare_files (const char *p0, const char *p1, const bd_opts *o, const char *
             fclose (page);
         }
         if (out.error) {
-            builtin_error ("write error: %s", strerror (out.error));
+            builtin_error ("standard output: %s", strerror (out.error));
             clearerr (stdout);
             rc = 2;
         }
@@ -2341,7 +2341,7 @@ bd_context_arg (const char *arg, long *out)
     char *end;
     errno = 0;
     long v = strtol (arg, &end, 10);
-    if (end == arg || *end || v < 0) {
+    if (*end || v < 0) {        /* nothing at all is 0 */
         builtin_error ("invalid context length '%s'", arg);
         return -1;
     }
@@ -2431,7 +2431,7 @@ bd_compile (const char *pat)
     if (err) {
         char msg[256];
         regerror (err, re, msg, sizeof msg);
-        builtin_error ("%s", msg);
+        builtin_error ("%s: %s", pat, msg);
         free (re);
         return NULL;
     }
@@ -2612,32 +2612,48 @@ bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
 
 /* GNU long options: NAME, the short option it stands for, and whether
    its argument is required (1) or optional (2). */
+/* In the order in which GNU getopt lists the possibilities. */
 static const struct { const char *name; int c, arg; } bd_long[] = {
-    { "binary", 1, 0 }, { "paginate", 'l', 0 }, { "forward-ed", 'f', 0 },
-    { "unidirectional-new-file", 'P', 0 }, { "ignore-tab-expansion", 'E', 0 },
-    { "text", 'a', 0 }, { "ignore-space-change", 'b', 0 },
-    { "ignore-blank-lines", 'B', 0 }, { "context", 'C', 2 },
-    { "minimal", 'd', 0 }, { "ignore-case", 'i', 0 },
-    { "ignore-matching-lines", 'I', 1 }, { "show-function-line", 'F', 1 },
-    { "show-c-function", 'p', 0 }, { "new-file", 'N', 0 },
-    { "brief", 'q', 0 }, { "recursive", 'r', 0 },
-    { "report-identical-files", 's', 0 }, { "unified", 'U', 2 },
-    { "ignore-all-space", 'w', 0 }, { "ignore-trailing-space", 'Z', 0 },
-    { "side-by-side", 'y', 0 }, { "exclude", 'x', 1 },
-    { "exclude-from", 'X', 1 }, { "label", 'L', 1 }, { "width", 'W', 1 },
-    { "normal", 0, 0 }, { "speed-large-files", 1, 0 },
-    { "horizon-lines", 2, 1 }, { "ed", 'e', 0 }, { "expand-tabs", 't', 0 },
-    { "suppress-blank-empty", 22, 0 }, { "suppress-common-lines", 3, 0 }, { "strip-trailing-cr", 4, 0 },
-    { "color", 5, 2 }, { "palette", 6, 1 }, { "tabsize", 7, 1 },
-    { "initial-tab", 'T', 0 }, { "ifdef", 'D', 1 }, { "rcs", 'n', 0 },
-    { "from-file", 8, 1 }, { "to-file", 9, 1 }, { "no-dereference", 10, 0 },
-    { "left-column", 11, 0 }, { "starting-file", 'S', 1 },
-    { "ignore-file-name-case", 20, 0 }, { "no-ignore-file-name-case", 21, 0 },
-    { "old-line-format", 12, 1 }, { "new-line-format", 13, 1 },
-    { "unchanged-line-format", 14, 1 }, { "line-format", 15, 1 },
-    { "old-group-format", 16, 1 }, { "new-group-format", 17, 1 },
-    { "unchanged-group-format", 18, 1 }, { "changed-group-format", 19, 1 },
+    { "binary", 1, 0 }, { "brief", 'q', 0 },
+    { "changed-group-format", 19, 1 }, { "color", 5, 2 },
+    { "context", 'C', 2 }, { "ed", 'e', 0 }, { "exclude", 'x', 1 },
+    { "exclude-from", 'X', 1 }, { "expand-tabs", 't', 0 },
+    { "forward-ed", 'f', 0 }, { "from-file", 8, 1 },
+    { "horizon-lines", 2, 1 }, { "ifdef", 'D', 1 },
+    { "ignore-all-space", 'w', 0 }, { "ignore-blank-lines", 'B', 0 },
+    { "ignore-case", 'i', 0 }, { "ignore-file-name-case", 20, 0 },
+    { "ignore-matching-lines", 'I', 1 }, { "ignore-space-change", 'b', 0 },
+    { "ignore-tab-expansion", 'E', 0 }, { "ignore-trailing-space", 'Z', 0 },
+    { "inhibit-hunk-merge", 1, 0 }, { "initial-tab", 'T', 0 },
+    { "label", 'L', 1 }, { "left-column", 11, 0 }, { "line-format", 15, 1 },
+    { "minimal", 'd', 0 }, { "new-file", 'N', 0 },
+    { "new-group-format", 17, 1 }, { "new-line-format", 13, 1 },
+    { "no-dereference", 10, 0 }, { "no-ignore-file-name-case", 21, 0 },
+    { "normal", 0, 0 }, { "old-group-format", 16, 1 },
+    { "old-line-format", 12, 1 }, { "paginate", 'l', 0 }, { "palette", 6, 1 },
+    { "rcs", 'n', 0 }, { "recursive", 'r', 0 },
+    { "report-identical-files", 's', 0 }, { "sdiff-merge-assist", 1, 0 },
+    { "show-c-function", 'p', 0 }, { "show-function-line", 'F', 1 },
+    { "side-by-side", 'y', 0 }, { "speed-large-files", 1, 0 },
+    { "starting-file", 'S', 1 }, { "strip-trailing-cr", 4, 0 },
+    { "suppress-blank-empty", 22, 0 }, { "suppress-common-lines", 3, 0 },
+    { "tabsize", 7, 1 }, { "text", 'a', 0 }, { "to-file", 9, 1 },
+    { "unchanged-group-format", 18, 1 }, { "unchanged-line-format", 14, 1 },
+    { "unidirectional-new-file", 'P', 0 }, { "unified", 'U', 2 },
+    { "width", 'W', 1 },
 };
+
+/* Long option WORD, whose name has LEN characters, could be several. */
+static void
+bd_ambiguous (const char *word, size_t len)
+{
+    char text[1024];
+    size_t n = snprintf (text, sizeof text, "option '%s' is ambiguous; possibilities:", word);
+    for (size_t k = 0; k < sizeof bd_long / sizeof bd_long[0] && n < sizeof text; k++)
+        if (!strncmp (bd_long[k].name, word + 2, len))
+            n += snprintf (text + n, sizeof text - n, " '--%s'", bd_long[k].name);
+    builtin_error ("%s", text);
+}
 
 /* --palette: GNU's DIFF_COLORS syntax, KEY=SGR pairs split by ':' for
    rs, hd, ad, de and ln. A bad palette is reported and turns colour off. */
@@ -2759,7 +2775,11 @@ diff_builtin (WORD_LIST *list)
                 matches++;
             }
             if (matches != 1) {
-                builtin_error ("%s option '%s'", matches ? "ambiguous" : "unrecognized", w);
+                if (matches) {
+                    fflush (stdout);
+                    bd_ambiguous (w, nl);
+                } else
+                    builtin_error ("unrecognized option '%s'", w);
                 BD_USAGE_FAIL;
             }
             BD_SW (w);

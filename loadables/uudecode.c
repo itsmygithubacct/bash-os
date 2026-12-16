@@ -2,7 +2,7 @@
 /* uudecode.c — decode traditional uuencode (`begin MODE NAME`) and
  *                   base64-uuencode (`begin-base64 MODE NAME`) streams.
  *
- *   uudecode [-m] [-o OUT] [FILE...]
+ *   uudecode [-cm] [-o OUT] [FILE...]
  *
  * Written independently. Header rules, statuses and partial output follow
  * GNU sharutils uudecode as black-box runs of it show them: the first line
@@ -26,6 +26,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "loadables.h"
+#include "gnu-longopt.h"
 
 #define BU_INVALID   2		/* malformed input: stops the run */
 #define BU_NO_INPUT  4		/* a FILE cannot be opened: the rest still run */
@@ -44,8 +45,39 @@ b64val (int c)
   return -1;
 }
 
+/* SRC cannot be decoded, for the reason TEXT. */
+static int
+bu_fatal (const char *src, const char *text)
+{
+  fflush (stdout);
+  fprintf (stderr, "uudecode fatal error:\n%s: %s\n", src, text);
+  return BU_INVALID;
+}
+
+/* The base64 text S, decoded in place. -1: it is none. */
+static int
+bu_decode_name (char *s)
+{
+  char *to = s;
+  unsigned v = 0;
+  int bits = 0;
+
+  for (; *s && *s != '='; s++)
+    {
+      int d = b64val ((unsigned char) *s);
+      if (d < 0)
+	return -1;
+      v = (v << 6 | (unsigned) d) & 0xffffff;
+      if ((bits += 6) >= 8)
+	*to++ = (char) (v >> (bits -= 8));
+    }
+  *to = 0;
+  return 0;
+}
+
 /* Find the header. The first line starting "begin" decides: it is
-   "begin " or "begin-base64 ", an octal mode as scanf reads one (sign and
+   "begin " or "begin-base64 ", either with "-encoded" when the name is in
+   base64, an octal mode as scanf reads one (sign and
    leading blanks allowed, it ends at the first non-octal digit), then a
    non-empty name running to the newline with trailing blanks dropped.
    A header cut off before its newline is not one. */
@@ -57,18 +89,19 @@ bu_header (FILE *in, const char *src, int *is_b64, unsigned *mode,
   const char *p;
   size_t len;
   unsigned long v = 0;
-  int neg = 0, digits = 0;
+  int neg = 0, digits = 0, encoded;
 
   do
     if (!fgets (line, sizeof line, in))
       goto bad;
   while (strncmp (line, "begin", 5));
 
-  if (!strncmp (line, "begin-base64 ", 13))
-    *is_b64 = 1, p = line + 13;
-  else if (!strncmp (line, "begin ", 6))
-    *is_b64 = 0, p = line + 6;
-  else
+  p = line + 5;
+  if ((*is_b64 = !strncmp (p, "-base64", 7)))
+    p += 7;
+  if ((encoded = !strncmp (p, "-encoded", 8)))
+    p += 8;
+  if (*p++ != ' ')
     goto bad;
   len = strlen (line);
   if (line[len - 1] != '\n')
@@ -90,11 +123,12 @@ bu_header (FILE *in, const char *src, int *is_b64, unsigned *mode,
     goto bad;
   memcpy (name, p, len);
   name[len] = 0;
+  if (encoded && (bu_decode_name (name) < 0 || !*name))
+    goto bad;
   return 0;
 
 bad:
-  builtin_error ("%s: invalid or missing begin line", src);
-  return BU_INVALID;
+  return bu_fatal (src, "Invalid or missing 'begin' line");
 }
 
 /* Traditional uuencode. The first byte of a line gives its decoded length;
@@ -116,8 +150,7 @@ bu_body_uu (FILE *in, FILE *out, const char *src)
       const unsigned char *p = (const unsigned char *) buf + 1;
       if (!fgets (buf, sizeof buf, in))
 	{
-	  builtin_error ("%s: short file", src);
-	  return BU_INVALID;
+	  return bu_fatal (src, "Short file");
 	}
       if ((n = UU_DEC (buf[0])) == 0)
 	break;
@@ -181,8 +214,7 @@ bu_body_b64 (FILE *in, FILE *out, const char *src)
       size_t len, made = 0;
       if (!fgets (buf, sizeof buf, in))
 	{
-	  builtin_error ("%s: short file", src);
-	  return BU_INVALID;
+	  return bu_fatal (src, "Short file");
 	}
       if (!strncmp (buf, "====", 4))
 	return 0;
@@ -200,8 +232,7 @@ bu_body_b64 (FILE *in, FILE *out, const char *src)
 	  held = 0;
 	  if ((k = bu_quantum (group, obuf + made)) < 0)
 	    {
-	      builtin_error ("%s: invalid base64 input", src);
-	      return BU_INVALID;
+	      return bu_fatal (src, "invalid input");
 	    }
 	  made += (size_t) k;
 	}
@@ -210,8 +241,7 @@ bu_body_b64 (FILE *in, FILE *out, const char *src)
          Do not copy that. */
       if (!payload)
 	{
-	  builtin_error ("%s: invalid base64 input", src);
-	  return BU_INVALID;
+	  return bu_fatal (src, "invalid input");
 	}
       if (made && fwrite (obuf, 1, made, out) != made)
 	return -1;
@@ -220,7 +250,7 @@ bu_body_b64 (FILE *in, FILE *out, const char *src)
 
 /* Decode the first stream in IN: 0, or the status that ends the run. */
 static int
-bu_decode (FILE *in, const char *src, const char *override)
+bu_decode (FILE *in, const char *src, const char *override, int ignore_chmod)
 {
   char name[BU_LINE];
   unsigned mode = 0;
@@ -235,7 +265,7 @@ bu_decode (FILE *in, const char *src, const char *override)
   outpath = override ? override : name;
   to_stdout = !strcmp (outpath, "-") || !strcmp (outpath, "/dev/stdout");
   out = to_stdout ? stdout : fopen (outpath, "wb");
-  if (!out || (!to_stdout && fchmod (fileno (out), mode) < 0))
+  if (!out || (!to_stdout && fchmod (fileno (out), mode) < 0 && !ignore_chmod))
     {
       builtin_error ("%s: %s", outpath, strerror (errno));
       if (out)
@@ -254,51 +284,54 @@ bu_decode (FILE *in, const char *src, const char *override)
   return rc;
 }
 
+static void
+bu_usage (FILE *out)
+{
+  fputs ("Usage:  uudecode [ -<flag> [<val>] | --<name>[{=| }<val>] ]... [<file>...]\n", out);
+}
+
 int
 uudecode_builtin (WORD_LIST *list)
 {
+  static const struct bos_longopt longopts[] = {
+    { "output-file", BOS_REQ_ARG, 'o' }, { "ignore-chmod", BOS_NO_ARG, 'c' },
+    { "version", BOS_NO_ARG, 'v' }, { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
+  };
   const char *override = NULL;
-  int status = EXECUTION_SUCCESS;
+  int status = EXECUTION_SUCCESS, ignore_chmod = 0, c;
+  bos_getopt g;
 
-  /* Argv parse: accept -m (a no-op) and -o OUT before the FILEs. */
-  while (list && list->word->word[0] == '-' && list->word->word[1])
-    {
-      const char *w = list->word->word;
-      if (!strcmp (w, "-m"))
-	{ list = list->next; continue; }
-      if (!strcmp (w, "-o"))
-	{
-	  if (!list->next)
-	    { builtin_error ("-o requires output"); return EX_USAGE; }
-	  override = list->next->word->word;
-	  list = list->next->next;
-	  continue;
-	}
-      if (!strcmp (w, "--"))
-	{ list = list->next; break; }
-      if (!strcmp (w, "--help") || !strcmp (w, "-h"))
-	{
-	  /* sharutils-style usage, status 0 (G157). */
-	  fputs ("Usage:  uudecode [-o FILE] [<file>...]\n"
-		 "Decode an encoded file.\n\n"
-		 "  -o FILE                    direct output to FILE\n"
-		 "  -h, --help                 display usage information and exit\n"
-		 "  -v, --version              output version information and exit\n\n"
-		 "With no <file>, or when it is -, read standard input.\n", stdout);
-	  return EXECUTION_SUCCESS;
-	}
-      if (!strcmp (w, "--version") || !strcmp (w, "-v"))
-	{ puts ("uudecode (bash-os) 4.15.2"); return EXECUTION_SUCCESS; }
-      builtin_error ("invalid option: %s", w);
-      builtin_usage ();
-      return EX_USAGE;
-    }
+  bos_getopt_init (&g, "uudecode", "chmo:v", longopts, list);   /* -m does nothing */
+  g.posix = 1;
+  g.no_hint = 1;
+  while ((c = bos_getopt_next (&g)) != -1)
+    switch (c)
+      {
+      case 'm': break;
+      case 'c': ignore_chmod = 1; break;
+      case 'o': override = g.optarg; break;
+      case 'h':
+	bu_usage (stdout);
+	fputs ("Decode an encoded file.\n\n"
+	       "  -o, --output-file=FILE     direct output to FILE\n"
+	       "  -c, --ignore-chmod         go on when the permissions cannot be set\n"
+	       "  -h, --help                 display usage information and exit\n"
+	       "  -v, --version              output version information and exit\n\n"
+	       "With no <file>, or when it is -, read standard input.\n", stdout);
+	goto done;
+      case 'v': puts ("uudecode (bash-os) 4.15.2"); goto done;
+      default:
+	bu_usage (stderr);
+	bos_try_help ("uudecode");
+	status = EXECUTION_FAILURE;
+	goto done;
+      }
 
-  if (!list)
-    return bu_decode (stdin, "stdin", override);
-  for (; list; list = list->next)
+  if (!g.noperands)
+    status = bu_decode (stdin, "standard input", override, ignore_chmod);
+  for (int i = 0; i < g.noperands; i++)
     {
-      const char *src = list->word->word;
+      const char *src = g.operands[i];
       int is_stdin = !strcmp (src, "-"), rc;
       FILE *in = is_stdin ? stdin : fopen (src, "r");
       if (!in)
@@ -307,19 +340,24 @@ uudecode_builtin (WORD_LIST *list)
 	  status = BU_NO_INPUT;
 	  continue;
 	}
-      rc = bu_decode (in, is_stdin ? "stdin" : src, override);
+      rc = bu_decode (in, is_stdin ? "standard input" : src, override, ignore_chmod);
       if (!is_stdin)
 	fclose (in);
       if (rc)
-	return rc;
+	{
+	  status = rc;
+	  break;
+	}
     }
+done:
+  bos_getopt_free (&g);
   return status;
 }
 
 char *uudecode_doc[] = {
   "Decode traditional uuencode and base64-uuencode streams.",
   "",
-  "    uudecode [-m] [-o OUT] [FILE...]",
+  "    uudecode [-cm] [-o OUT] [FILE...]",
   "",
   "Each FILE ('-' or none for stdin) is searched for its first line",
   "starting 'begin': 'begin MODE NAME' starts uuencoded lines ending with",
@@ -339,5 +377,5 @@ char *uudecode_doc[] = {
 
 struct builtin uudecode_struct = {
   "uudecode", uudecode_builtin, BUILTIN_ENABLED, uudecode_doc,
-  "uudecode [-m] [-o OUT] [FILE...]", 0
+  "uudecode [-cm] [-o OUT] [FILE...]", 0
 };

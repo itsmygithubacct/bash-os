@@ -1298,3 +1298,333 @@ fg
 exit
 #### t:race
 set -m; i=0; while [ $i -lt 200 ]; do (exit $((i % 7))) & : $(true) & jobs >/dev/null; wait $!; i=$((i + 1)); done; wait; jobs >/dev/null; echo $i
+#### lines-1
+x=$(
+foo
+)
+foo
+#### lines-2
+x=$(foo
+foo)
+foo
+#### lines-3
+echo a
+x=$(foo
+foo
+)
+foo
+#### lines-5
+echo a
+x="$(
+foo
+foo
+)"
+foo
+#### lines-6
+echo a
+echo b $(
+echo $LINENO
+echo $LINENO
+)
+echo $LINENO
+#### lines-7
+f() {
+  x=$(
+    foo
+  )
+  foo
+}
+f
+f
+#### lines-8
+echo `foo
+foo`
+foo
+#### lines-10
+if x=$(
+true
+foo
+); then :; fi
+foo
+#### lines-11
+(
+foo
+)
+foo
+#### lines-12
+echo a | while read x; do
+foo
+done
+foo
+#### lines-13
+foo \\
+ a \\
+ b
+foo
+#### lines-14
+x=$(
+foo | foo
+foo &
+wait
+)
+foo
+#### lines-15
+echo $(echo $(
+foo
+)
+foo
+)
+foo
+#### lines-16
+eval 'foo
+foo'
+foo
+#### lines-17
+echo a
+eval 'foo
+foo'
+foo
+#### lines-19
+trap 'foo
+foo' EXIT
+echo a
+#### lines-21
+case a in
+a) foo;;
+esac
+foo
+#### lines-22
+f() {
+ foo; }
+echo $LINENO
+f
+echo $LINENO
+#### lines-23
+x=$(
+# c
+
+foo
+)
+foo
+#### lines-24
+x=$(echo a
+# c
+
+foo)
+foo
+#### lines-25
+echo 'foo
+foo
+f() {
+foo
+}
+' > s; . ./s
+f
+foo
+#### lines-26
+echo 'if' > s
+. ./s
+#### lines-27
+echo 'echo a
+if' > s
+. ./s
+#### lines-28
+echo 'echo a; )' > s
+. ./s
+#### lines-29
+eval 'if'
+#### lines-30
+eval 'echo a
+if'
+#### lines-31
+eval 'echo a
+if
+'
+#### lines-32
+echo "if" > s; sh s; dash s
+#### lines-33
+x=$(
+foo
+if
+)
+#### lines-34
+x=$(
+foo
+)
+if
+#### lines-35
+exec 3<x
+y
+#### lines-36
+x=$(
+cd /nonexistent
+)
+#### lines-37
+x=$(
+echo $((1+))
+)
+#### lines-38
+x=$(
+echo ${x?no}
+)
+#### lines-39
+echo a
+eval foo
+foo
+#### lines-40
+echo a
+
+eval 'echo $LINENO'
+echo $LINENO
+#### lines-41
+echo a
+eval 'foo'; foo
+#### lines-42
+echo a
+eval 'foo
+
+echo $LINENO'
+echo $LINENO
+#### lines-43
+echo a
+f() {
+ eval 'foo
+echo $LINENO'
+echo $LINENO; }
+f
+echo $LINENO
+#### lines-44
+echo a
+eval '
+eval "
+foo"
+foo'
+foo
+#### lines-45
+echo a
+eval 'x=$(foo
+foo)'
+foo
+#### lines-46
+echo a
+eval "x=\$(
+foo
+)"
+foo
+#### lines-47
+echo a
+eval "x=\$(foo)"
+foo
+#### lines-48
+echo a
+eval 'f() {
+foo
+foo
+}'
+f
+foo
+#### lines-49
+echo a
+x='foo
+foo'
+eval "$x"
+foo
+#### lines-50
+echo a
+eval : ; foo
+foo
+#### lines-51
+echo a
+trap 'foo
+foo' EXIT
+foo
+exit
+#### lines-52
+echo a
+trap 'foo' EXIT
+
+foo
+#### lines-53
+echo a
+trap 'foo;echo $LINENO' USR1
+
+kill -USR1 $$
+
+foo
+#### lines-54
+echo a
+eval 'set -u; echo $nope'
+echo b
+#### lines-55
+echo a
+eval 'echo ${nope?gone}'
+echo b
+#### lines-56
+echo a
+eval 'exec /nonexist'
+echo b
+#### lines-57
+echo a
+eval 'cd /nonexist'
+cd /nonexist
+#### lines-58
+echo a
+eval '
+cd /nonexist'
+cd /nonexist
+#### lines-59
+echo a
+eval 'readonly r=1; r=2'
+cd /nonexist
+#### lines-60
+echo a
+printf 'foo
+
+foo
+' > s
+. ./s
+foo
+#### lines-61
+echo a
+printf 'foo
+
+echo $LINENO
+' > s
+. ./s
+foo;echo $LINENO
+#### lines-62
+echo a
+eval '(foo
+foo)'
+foo
+#### lines-63
+echo a
+eval 'foo &
+wait'
+foo
+#### lines-64
+echo a
+eval 'foo | foo'
+foo
+#### lines-65
+echo a
+eval 'for i in 1; do
+foo
+done'
+foo
+#### return-300
+f() { return 300; }; f; echo $?; g() { f; return; }; g; echo $?; f | cat; (f); echo $?
+until f; do echo l; break; done; if f; then echo t; else echo $?; fi; ! f; echo $?
+return 300
+#### return-256
+f() { return 256; }; f; echo $?; if f; then echo z; fi; f && echo t || echo $?
+#### return-258
+f() { return 258; }; f; echo $?; f() { return 2 3; }; f; echo $?; f() { return 1x; }; f; echo $?
+#### return-negative
+f() { return -1; }; f; echo $?
+#### local-bad-name
+f() { local a-b=1; echo in; }; f; echo $?
+#### local-bad-name-subshell
+f() { local x a-b=1; echo in; return 4; }; f | cat; echo $?; x=$(f); echo $? $x; f || echo no; echo after
+#### local-bad-name-plain
+f() { local a-b; echo in; }; f; echo $?

@@ -854,7 +854,8 @@ bp_extra_match (int pid, int sig)
     if (bp_x.ns_set) {
         char link[64];
         for (int k = 0; k < BP_NS_KINDS; k++) {
-            if (!(bp_x.ns_mask & (1 << k)) || !bp_x.ns_links[k][0]) continue;
+            if (!(bp_x.ns_mask & (1 << k))) continue;
+            if (!bp_x.ns_links[k][0]) return 0;   /* no such process, or not ours to see */
             if (bp_ns_link (pid, k, link, sizeof link) < 0 || strcmp (link, bp_x.ns_links[k])) return 0;
         }
     }
@@ -1177,27 +1178,119 @@ extern char *pgrep_doc[];
 
 extern char *pkill_doc[] __attribute__ ((weak));
 
+/* The options, for --help and for a usage error. */
+static void
+bp_usage (FILE *fp, int mode)
+{
+    const char *name = mode == BP_MODE_KILL ? "pkill" : "pgrep";
+    fprintf (fp, "\nUsage:\n %s [options] <pattern>\n\nOptions:\n", name);
+    if (mode == BP_MODE_KILL)
+        fputs (" -<sig>                    the signal, by name or number (TERM)\n"
+               " -H, --require-handler     only processes that handle the signal\n"
+               " -q, --queue <value>       send this number along with the signal\n"
+               " -e, --echo                name each process signalled\n", fp);
+    else
+        fputs (" -d, --delimiter <string>  put this between the PIDs, not a newline\n"
+               " -l, --list-name           print the name after each PID\n"
+               " -a, --list-full           print the command line after each PID\n"
+               " -v, --inverse             print the processes that do not match\n"
+               " -w, --lightweight         print the IDs of all threads\n", fp);
+    fputs (" -c, --count               print how many matched\n"
+           " -f, --full                look at the command line, not the name\n"
+           " -g, --pgroup <PGID,...>   in these process groups\n"
+           " -G, --group <GID,...>     with these real group IDs\n"
+           " -i, --ignore-case         upper and lower case are the same\n"
+           " -n, --newest              only the one started last\n"
+           " -o, --oldest              only the one started first\n"
+           " -O, --older <seconds>     only those older than this\n"
+           " -P, --parent <PPID,...>   children of these processes\n"
+           " -s, --session <SID,...>   in these sessions\n"
+           "     --signal <sig>        the signal, by name or number\n"
+           " -t, --terminal <tty,...>  on these terminals\n"
+           " -u, --euid <ID,...>       of these effective users\n"
+           " -U, --uid <ID,...>        of these real users\n"
+           " -x, --exact               the pattern is the whole name\n"
+           " -F, --pidfile <file>      the process whose PID is in the file\n"
+           " -L, --logpidfile          with -F, fail if the file is not locked\n"
+           " -r, --runstates <state>   in these states [D,S,Z,...]\n"
+           " -A, --ignore-ancestors    leave out the parents of this program\n"
+           " --cgroup <grp,...>        in these version 2 control groups\n"
+           " --ns <PID>                in the same namespaces as this process\n"
+           " --nslist <ns,...>         the namespaces that --ns compares:\n"
+           "                           ipc, mnt, net, pid, user, uts\n\n"
+           " -h, --help     print this help\n"
+           " -V, --version  print the version\n", fp);
+    fprintf (fp, "\nFor more details see %s(1).\n", name);
+}
+
 static int
 bp_pkill_help (void)
 {
-    if (!pkill_doc) {
-        builtin_usage ();
-        return EXECUTION_SUCCESS;
-    }
-    fputs ("\nUsage:\n pkill [options] <pattern>\n\n", stdout);
-    for (char **line = pkill_doc; *line; line++)
-        puts (*line);
+    bp_usage (stdout, BP_MODE_KILL);
     return sh_chkwrite (EXECUTION_SUCCESS);
 }
 
 static int
 bp_pgrep_help (void)
 {
-    /* procps's layout first, then the builtin's own text (G222). */
-    fputs ("\nUsage:\n pgrep [options] <pattern>\n\n", stdout);
-    for (char **line = pgrep_doc; *line; line++)
-        puts (*line);
+    bp_usage (stdout, BP_MODE_GREP);
     return sh_chkwrite (EXECUTION_SUCCESS);
+}
+
+/* After a message: where to look. */
+static int
+bp_try_help (void)
+{
+    fprintf (stderr, "Try `%s --help' for more information.\n", bos_shim_prog_name (this_command_name));
+    return EX_USAGE;
+}
+
+/* Option word W, or its letter C in a cluster, has no argument. */
+static int
+bp_no_argument (const char *w, int c, int mode)
+{
+    if (w[1] == '-') builtin_error ("option '%s' requires an argument", w);
+    else builtin_error ("option requires an argument -- '%c'", c);
+    if (mode == BP_MODE_GREP || mode == BP_MODE_KILL) bp_usage (stderr, mode);
+    else builtin_usage ();
+    return EX_USAGE;
+}
+
+static int
+bp_bad_option (const char *w, int c, int mode)
+{
+    if (mode != BP_MODE_GREP && mode != BP_MODE_KILL) {
+        bos_shim_procps_usage (w, c, "[options] <pattern>", "1", this_command_name);
+        return EX_USAGE;
+    }
+    fflush (stdout);
+    if (w && w[1] == '-') bos_shim_unrecognized (w);
+    else if (w) builtin_error ("invalid option -- '%c'", c);
+    bp_usage (stderr, mode);
+    return EX_USAGE;
+}
+
+/* -u, -U, -G, -P, -g or -s was given LIST, which has a bad entry. */
+static int
+bp_bad_selector (int kind, const char *list, int mode)
+{
+    static const char *const what[BP_SELECTORS] = {
+        [BP_EUID] = "invalid user name", [BP_RUID] = "invalid user name",
+        [BP_RGID] = "invalid group name", [BP_PARENT] = "not a number",
+        [BP_PGROUP] = "invalid process group", [BP_SESSION] = "invalid session id",
+    };
+    if (!*list) return bp_bad_option (NULL, 0, mode);
+    while (*list) {
+        size_t len = strcspn (list, ",");
+        struct bp_selector one = { 0 };
+        char word[300];
+        snprintf (word, sizeof word, "%.*s", len < 299 ? (int) len : 299, list);
+        int bad = !*word || bp_selector_parse (&one, kind, word) < 0;
+        free (one.ids);
+        if (bad) { builtin_error ("%s: %s", what[kind], word); break; }
+        list += len + (list[len] == ',');
+    }
+    return EX_USAGE;
 }
 
 struct bp_selection;
@@ -1397,12 +1490,11 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             if (kind >= 0) {
                 if (!value) {
                     list = list->next;
-                    if (!list || !list->word) { builtin_error ("selector needs an argument"); return EX_USAGE; }
+                    if (!list || !list->word) return bp_no_argument (w, w[1], mode);
                     value = list->word->word;
                 }
                 if (bp_selector_parse (&selection->list[kind], kind, value) < 0) {
-                    builtin_error ("invalid selector: %s", value);
-                    return EX_USAGE;
+                    return bp_bad_selector (kind, value, mode);
                 }
                 has_selection = 1;
                 list = list->next;
@@ -1437,11 +1529,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             if (hit >= 0) {
                 if (xo[hit].val && !value) {
                     list = list->next;
-                    if (!list || !list->word) {
-                        builtin_error ("option '%s' requires an argument", w);
-                        builtin_usage ();
-                        return EX_USAGE;
-                    }
+                    if (!list || !list->word) return bp_no_argument (w, w[1], mode);
                     value = list->word->word;
                 }
                 bp_x.active = 1;
@@ -1452,8 +1540,11 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 case 3: bp_x.ignore_ancestors = 1; break;
                 case 4: bp_x.lightweight = 1; break;
                 case 5: {
-                    char *e = NULL; long np = strtol (value, &e, 10);
-                    if (e == value || *e || np <= 0) { builtin_error ("invalid PID: %s", value); return EX_USAGE; }
+                    long np = strtol (value, NULL, 10);   /* what is no number is 0: no process */
+                    if (np < 0) {
+                        builtin_error ("Error reading reference namespace information\n");
+                        return 3;
+                    }
                     if (!bp_x.ns_mask) bp_x.ns_mask = (1 << BP_NS_KINDS) - 1;
                     for (int k = 0; k < BP_NS_KINDS; k++)
                         if (bp_ns_link ((int) np, k, bp_x.ns_links[k], sizeof bp_x.ns_links[k]) < 0)
@@ -1461,24 +1552,33 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                     bp_x.ns_set = 1; has_selection = 1; break; }
                 case 6: {
                     int m = bp_parse_nslist (value);
-                    if (m <= 0) { builtin_error ("invalid namespace list: %s", value); return EX_USAGE; }
+                    if (m <= 0) return EX_USAGE;
                     bp_x.ns_mask = m; break; }
                 case 7: bp_x.cgroups = value; has_selection = 1; break;
                 case 8: bp_x.require_handler = 1; break;
                 case 9: {
                     int sv = bp_parse_signal (value, mode);
-                    if (sv < 0) { builtin_error ("Unknown signal \"%s\".", value); return EX_USAGE; }
+                    if (sv < 0) {
+                        fprintf (stderr, "Unknown signal \"%s\".", value);
+                        return bp_bad_option (NULL, 0, mode);
+                    }
                     sig = sv; break; }
                 case 10: bp_x.echo = 1; break;
                 case 12: bp_x.icase = 1; break;
                 case 13: bp_x.terminals = value; has_selection = 1; break;
                 case 14: {
-                    char *e = NULL; long ov = strtol (value, &e, 10);
-                    if (e == value || *e || ov < 0) { builtin_error ("invalid number: %s", value); return EX_USAGE; }
+                    /* procps takes a word that is no number for 0 here, and
+                       `pkill --older WORD` then ends every process. */
+                    char *e = NULL;
+                    long ov = strtol (value, &e, 10);
+                    if (e == value || *e) {
+                        builtin_error ("not a number: %s", value);
+                        return bp_bad_option (NULL, 0, mode);
+                    }
                     bp_x.older = ov; has_selection = 1; break; }
                 case 11: {
                     char *e = NULL; long qv = strtol (value, &e, 10);
-                    if (e == value || *e) { builtin_error ("invalid queue value: %s", value); return EX_USAGE; }
+                    if (e == value || *e) return bp_bad_option (NULL, 0, mode);
                     bp_x.queue_set = 1; bp_x.queue_value = (int) qv; break; }
                 }
                 list = list->next;
@@ -1488,7 +1588,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
         if ((mode == BP_MODE_GREP || mode == BP_MODE_KILL) && (!strcmp (w, "-n") || !strcmp (w, "--newest") ||
                                      !strcmp (w, "-o") || !strcmp (w, "--oldest"))) {
             int age = (!strcmp (w, "-n") || !strcmp (w, "--newest")) ? 1 : -1;
-            if (selection->age && selection->age != age) { builtin_error ("-n and -o are mutually exclusive"); return EX_USAGE; }
+            if (selection->age && selection->age != age) return bp_bad_option (NULL, 0, mode);
             selection->age = age;
             list = list->next;
             continue;
@@ -1541,7 +1641,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             if (!strcmp (w, "-v") || !strcmp (w, "--inverse"))   { vflag = 1; list = list->next; continue; }
             if (!strcmp (w, "-d") || !strcmp (w, "--delimiter")) {
                 list = list->next;
-                if (!list || !list->word) { builtin_error ("-d needs a DELIM argument"); builtin_usage (); return EX_USAGE; }
+                if (!list || !list->word) return bp_no_argument (w, w[1], mode);
                 odelim = list->word->word; list = list->next; continue;
             }
             if (!strncmp (w, "-d", 2) && w[2]) { odelim = w + 2; list = list->next; continue; }  /* attached -d, */
@@ -1630,7 +1730,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 if (mode == BP_MODE_GREP && *c == 'v') { vflag = 1; continue; }
                 if (*c == 'n' || *c == 'o') {
                     int age = *c == 'n' ? 1 : -1;
-                    if (selection->age && selection->age != age) { builtin_error ("-n and -o are mutually exclusive"); return EX_USAGE; }
+                    if (selection->age && selection->age != age) return bp_bad_option (NULL, 0, mode);
                     selection->age = age;
                     continue;
                 }
@@ -1641,11 +1741,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                     const char *val = c + 1;
                     if (*val == '\0') {
                         list = list->next;
-                        if (!list || !list->word || !list->word->word) {
-                            builtin_error ("-%c needs an argument", *c);
-                            builtin_usage ();
-                            return EX_USAGE;
-                        }
+                        if (!list || !list->word || !list->word->word) return bp_no_argument ("-", *c, mode);
                         val = list->word->word;
                     }
                     if (*c == 'd') {
@@ -1653,16 +1749,13 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                     } else {
                         int kind = bp_selector_kind (*c);
                         if (bp_selector_parse (&selection->list[kind], kind, val) < 0) {
-                            builtin_error ("invalid selector: %s", val);
-                            builtin_usage ();
-                            return EX_USAGE;
+                            return bp_bad_selector (kind, val, mode);
                         }
                         has_selection = 1;
                     }
                     break;
                 }
-                bos_shim_procps_usage (w, *c, "[options] <pattern>", "1", this_command_name);
-                return EX_USAGE;
+                return bp_bad_option (w, *c, mode);
             }
             list = list->next;
             continue;
@@ -1679,8 +1772,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 continue;
             }
         }
-        bos_shim_procps_usage (w, w[1], "[options] <pattern>", "1", this_command_name);
-        return EX_USAGE;
+        return bp_bad_option (w, w[1], mode);
     }
 
     if (bp_x.pidfile_set) {
@@ -1694,7 +1786,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
         bp_x.pidfile_pid = pv;
     } else if (bp_x.need_lock) {
         builtin_error ("-L without -F makes no sense");
-        return EX_USAGE;
+        return bp_try_help ();
     }
     if (bp_x.ignore_ancestors)
         bp_collect_ancestors ();
@@ -1713,6 +1805,10 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
     /* Extra positional args are an error for pgrep/pkill/killall5. killall accepts
        NAME [NAME ...] and matches any exact name. */
     if (list) {
+        if (mode == BP_MODE_GREP || mode == BP_MODE_KILL) {
+            builtin_error ("only one pattern can be provided");
+            return bp_try_help ();
+        }
         builtin_error ("extra positional arg: %s", list->word->word);
         builtin_usage ();
         return EX_USAGE;
@@ -1749,13 +1845,11 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             builtin_error ("invalid signal: %d", sig);
             return EXECUTION_FAILURE;
         }
-        builtin_usage ();
-        return EX_USAGE;
+        if (mode == BP_MODE_KILLALL) { builtin_usage (); return EX_USAGE; }
+        builtin_error ("no matching criteria specified");
+        return bp_try_help ();
     }
-    if (selection->age && vflag) {
-        builtin_error ("-n/-o and -v are mutually exclusive");
-        return EX_USAGE;
-    }
+    if (selection->age && vflag) return bp_bad_option (NULL, 0, mode);
 
     regex_t regex;
     int compiled = 0;
@@ -1774,7 +1868,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
         if (err) {
             char message[256];
             regerror (err, &regex, message, sizeof message);
-            builtin_error ("invalid regular expression: %s", message);
+            builtin_error ("regex error: %s", message);
             return 2;
         }
         compiled = 1;

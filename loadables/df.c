@@ -44,6 +44,7 @@
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 #include "block-size.h"
+#include "digit-group.h"
 
 
 /* Runtime diagnostics use GNU df's "df: MESSAGE" form; usage errors keep the
@@ -75,6 +76,7 @@ typedef struct {
     int ntype, nexclude;
     uint64_t block_size;
     char block_unit[4];
+    int group;                  /* a size with a leading apostrophe: 1,234 */
     int output_all;         /* bare --output seen */
     int output_fields[16];
 } bdf_opts;
@@ -224,6 +226,8 @@ bdf_block_value (uint64_t bytes, const bdf_opts *o, char *out, size_t outsz)
 {
     uint64_t v = bdf_div_ceil (bytes, o->block_size);
     snprintf (out, outsz, "%" PRIu64 "%s", v, o->block_unit);
+    if (o->group)
+        bos_group_digits (out, outsz);
 }
 
 static void
@@ -235,6 +239,7 @@ bdf_use_block_size (bdf_opts *o, const struct bos_block_size *b)
     if (!b->human) {
         o->block_size = b->size;
         memcpy (o->block_unit, b->unit, sizeof o->block_unit);
+        o->group = b->group;
     }
 }
 
@@ -993,8 +998,8 @@ df_builtin (WORD_LIST *list)
                 case 'h': o.hflag = 1; o.Hflag = 0; break;
                 case 'H': o.Hflag = 1; o.hflag = 0; break;
                 case 'i': o.iflag = 1; conflict = 'i'; if (o.output_count || o.output_all) goto output_conflict; break;
-                case 'k': bdf_use_block_size (&o, &(struct bos_block_size) { 0, 1024, "" }); break;
-                case 'm': bdf_use_block_size (&o, &(struct bos_block_size) { 0, 1024 * 1024, "" }); break;
+                case 'k': bdf_use_block_size (&o, &(struct bos_block_size) { .size = 1024 }); break;
+                case 'm': bdf_use_block_size (&o, &(struct bos_block_size) { .size = 1024 * 1024 }); break;
                 case 'B': {
                     struct bos_block_size b;
                     if (!w[i + 1] && p->next == NULL) {
@@ -1069,6 +1074,12 @@ df_builtin (WORD_LIST *list)
                 free (positional.v);
                 return EXECUTION_FAILURE;
             }
+            if (getenv ("POSIXLY_CORRECT"))   /* the options end here */
+                for (; p->next; p = p->next)
+                    if (bdf_words_add (&positional, p->next->word->word) < 0) {
+                        free (positional.v);
+                        return EXECUTION_FAILURE;
+                    }
         }
     }
 

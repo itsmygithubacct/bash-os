@@ -129,14 +129,14 @@ ionice|Get or set the I/O scheduling class and priority of a process
 blockdev|Call block-device ioctls from the command line
 ipcmk|Create System V IPC resources
 ipcctl|Run gated System V IPC control operations
-chattr|chattr [-R] [+-=]MODE file...
+chattr|chattr [-RVf] [-v VERSION] [-p PROJECT] [+-=]FLAGS FILE...
 lsattr|List file attributes on a Linux filesystem
-mkswap|mkswap [-L label] [-U uuid] [-p pagesize] [-f] [-q] device|file [size]
+mkswap|mkswap [options] device|file [size]
 swapon|Enable a swap area, or list the active ones
 swapoff|swapoff [-a] [device...]
 ramdisk|ramdisk [list|setup|create|resize|remove|zram] [OPTION]... [ARG]...
 wipefs|wipefs [-a] [-n] device...
-fincore|fincore [-b|--bytes] [-n|--noheadings] FILE...
+fincore|fincore [-bJnr] [-o LIST] FILE...
 fsfreeze|Suspend or resume access to a filesystem
 losetup|Set up and control loop devices
 dmsetup|Low-level device-mapper control
@@ -172,7 +172,7 @@ tinfo|Read compiled terminfo entries
 strings|Print printable character sequences from files or stdin
 ed|ed [-EGlqrsv] [-p PROMPT] [--strip-trailing-cr] [[+LINE] FILE | !COMMAND]
 ar|ar [-D|-U] [-]{dmpqrstx}[abcDfilMNoOPsSTuUvV] [member-name] [count] archive-file file...
-uuencode|uuencode [-m] [FILE] NAME
+uuencode|uuencode [-em] [FILE] NAME
 uudecode|Decode traditional uuencode and base64-uuencode streams
 
 # Process and system tools

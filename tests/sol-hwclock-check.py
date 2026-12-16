@@ -21,6 +21,10 @@ def iso(values):
     y, m, d, h, mi, s = values
     return f'{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}'
 
+def shown(t, zone=UTC):
+    s = dt.datetime.fromtimestamp(t, zone).strftime('%Y-%m-%d %H:%M:%S.000000%z')
+    return f'{s[:-2]}:{s[-2:]}\n'
+
 def epoch(values, zone=UTC):
     return int(dt.datetime(*values, tzinfo=zone).timestamp())
 
@@ -120,11 +124,11 @@ def main():
             put(f'2.5 {t-86400} 0.25\n123\nUTC\n')
             adj.chmod(0o640)
             rc,out,stats,err=driver.case(['-a'],rtc=vals,adj=adj)
-            expect(rc,0,out); assert stats['rtc'] == iso(fields(t-2)), stats
-            assert adj.read_text() == f'2.500000 {t-2} 0.750000\n123\nUTC\n', adj.read_text()
+            expect(rc,0,out); assert stats['rtc'] == iso(fields(t+2)), stats
+            assert adj.read_text() == f'2.500000 {t+2} 0.000000\n123\nUTC\n', adj.read_text()
             assert adj.stat().st_mode & 0o777 == 0o640
             assert list(d.iterdir()) == [adj]
-        check('regression-adjust-retains-fraction-and-mode', fractional)
+        check('regression-adjust-adds-drift-and-retains-mode', fractional)
         def systohc_metadata():
             t=epoch((2024,2,29,12,34,56))
             put('2.5 1000 0.75\n500\nLOCAL\n')
@@ -150,7 +154,7 @@ hwclock --noadjfile -u --rtc /fixture/rtc; rc=$?
 printf 'RECOVER=%s\\n' "$rc"
 '''
                 statuses,out,err=driver.run([],extra=script)
-                assert 'FULL=1\n' in out and 'HELPFULL=1\n' in out and 'VERSIONFULL=1\n' in out and 'RECOVER=0\n' in out and '2024-02-29T12:34:56\n' in out, (out,err)
+                assert 'FULL=1\n' in out and 'HELPFULL=1\n' in out and 'VERSIONFULL=1\n' in out and 'RECOVER=0\n' in out and '2024-02-29 12:34:56.000000+00:00\n' in out, (out,err)
             check('regression-output-failure-and-recovery', output_failure)
         if not args.regressions:
             rng=random.Random(20261019)
@@ -165,7 +169,7 @@ printf 'RECOVER=%s\\n' "$rc"
                 def conversions(vals=vals):
                     t=epoch(vals)
                     rc,out,stats,err=driver.case(['-r','-u'],rtc=vals)
-                    expect(rc,0,out,iso(vals)+'\n'); assert stats['read']==stats['close']==1 and stats['cloexec']==1
+                    expect(rc,0,out,shown(t)); assert stats['read']==stats['close']==1 and stats['cloexec']==1
                     rc,out,stats,err=driver.case(['-s','-u'],rtc=vals)
                     expect(rc,0,out,''); assert stats['sys']==t and stats['nsec']==0,stats
                     rc,out,stats,err=driver.case(['-w','-u'],now=t)
@@ -278,20 +282,20 @@ printf 'RECOVER=%s\\n' "$rc"
 
             def drift():
                 vals=(2024,3,1,0,0,1); t=epoch(vals)
-                for factor,rem,whole,remainder in [(2.5,.25,2,.75),(-2.5,-.25,-2,-.75),(.1,.2,0,.3)]:
+                for factor,rem,whole,rest in [(2.5,.25,2,.75),(-2.5,-.25,-3,.25),(.1,.2,0,.3)]:
                     original=f'{factor} {t-86400} {rem}\n123\nUTC\n'
                     put(original)
                     rc,out,stats,err=driver.case(['-s'],rtc=vals,adj=adj)
-                    expect(rc,0,out); assert stats['sys']==t-whole
+                    expect(rc,0,out); assert stats['sys']==t+whole and abs(stats['nsec']-rest*1e9)<1000,stats
                     rc,out,stats,err=driver.case(['-a'],rtc=vals,adj=adj)
                     expect(rc,0,out)
                     if whole:
-                        assert stats['rtc']==iso(fields(t-whole)),stats
-                        assert adj.read_text()==f'{factor:.6f} {t-whole} {remainder:.6f}\n123\nUTC\n'
+                        assert stats['rtc']==iso(fields(t+whole)),stats
+                        assert adj.read_text()==f'{factor:.6f} {t+whole} 0.000000\n123\nUTC\n'
                     else:
                         assert stats['write']==0 and adj.read_text()==original
                 put('0 0 0\n0\nUTC\n')
-                rc,out,stats,err=driver.case(['-a'],adj=adj); expect(rc,1,out); assert stats['open']==0
+                rc,out,stats,err=driver.case(['-a'],adj=adj); expect(rc,0,out); assert stats['write']==0
                 for action in ('-s','-a'):
                     put('1e300 1 0\n1\nUTC\n')
                     rc,out,stats,err=driver.case([action],adj=adj)
@@ -303,18 +307,18 @@ printf 'RECOVER=%s\\n' "$rc"
                 rc,out,stats,err=driver.case(['-a'],rtc=vals,adj=adj)
                 expect(rc,0,out); updated=adj.read_text()
                 # Feed the observed setter calendar back as the next RTC read.
-                rc,out,stats,err=driver.case(['-a'],rtc=fields(t-2),adj=adj)
+                rc,out,stats,err=driver.case(['-a'],rtc=fields(t+2),adj=adj)
                 expect(rc,0,out); assert stats['read']==1 and stats['write']==0 and adj.read_text()==updated
-                rc,out,stats,err=driver.case(['-s'],rtc=fields(t-2),adj=adj)
-                expect(rc,0,out); assert stats['sys']==t-2
+                rc,out,stats,err=driver.case(['-s'],rtc=fields(t+2),adj=adj)
+                expect(rc,0,out); assert stats['sys']==t+2
             check('adjust-readback-does-not-apply-whole-correction-twice',adjustment_then_readback)
 
             def local_adjust():
                 vals=(2024,3,10,3,0,1); t=epoch(vals,ZoneInfo('America/New_York'))
                 put(f'2 {t-86400} 0\n123\nLOCAL\n')
                 rc,out,stats,err=driver.case(['-a'],rtc=vals,adj=adj,tz='America/New_York')
-                expect(rc,0,out); assert stats['rtc']=='2024-03-10T01:59:59',stats
-                assert adj.read_text()==f'2.000000 {t-2} 0.000000\n123\nLOCAL\n'
+                expect(rc,0,out); assert stats['rtc']=='2024-03-10T03:00:03',stats
+                assert adj.read_text()==f'2.000000 {t+2} 0.000000\n123\nLOCAL\n'
             check('adjust-local-across-dst-gap',local_adjust)
             def adjust_write_directory_denied():
                 # The RTC write is intercepted; the real private directory
@@ -364,7 +368,7 @@ printf 'RECOVER=%s\\n' "$rc"
             def equals_options():
                 put('0 0 0\n0\nUTC\n')
                 rc,out,stats,err=driver.case(['--show','--rtc=/fixture/rtc','--adjfile='+str(adj)],noadj=False)
-                expect(rc,0,out,'2024-02-29T12:34:56\n')
+                expect(rc,0,out,'2024-02-29 12:34:56.000000+00:00\n')
                 rc,out,stats,err=driver.case(['--systohc','--utc','--adjfile='+str(adj)],now=1709210096,noadj=False)
                 expect(rc,0,out); assert adj.read_text()=='0.000000 1709210096 0.000000\n1709210096\nUTC\n'
             check('equals-path-options-and-long-actions',equals_options)
@@ -373,13 +377,14 @@ printf 'RECOVER=%s\\n' "$rc"
             # '--rtc /fixture/rtc'. TRY marks getopt errors and an operand,
             # which util-linux follows with its Try line. An empty --rtc path
             # names no device: util-linux reports that no clock interface is
-            # usable, then suggests --verbose, which this builtin lacks.
+            # usable, then suggests --verbose.
             TRY="Try 'hwclock --help' for more information."
             NOADJ='With --noadjfile, you must specify either --utc or --localtime'
             ACTIONS='mutually exclusive arguments: --adjust --show --hctosys --systohc --get --predict --set --systz'
             MODES='mutually exclusive arguments: --localtime --utc'
             ADJFILES='mutually exclusive arguments: --adjfile --noadjfile'
             NOCLOCK='Cannot access the Hardware Clock via any known method.'
+            HINT='Use the --verbose option to see the details of our search for an access method.'
             invalid_args=[
                 (['--noadjfile','--rtc'],["option '--rtc' requires an argument",TRY]),
                 (['--noadjfile','-f'],["option requires an argument -- 'f'",TRY]),
@@ -392,9 +397,9 @@ printf 'RECOVER=%s\\n' "$rc"
                 (['--bogus','-r','-s'],["unrecognized option '--bogus'",TRY]),
                 (['-r','-s','--bogus'],[ACTIONS]),
                 (['operand','-r','-s'],[ACTIONS]),
-                (['-u','--rtc='],[NOCLOCK]),
-                (['-u','--rtc',''],[NOCLOCK]),
-                (['-u','-f',''],[NOCLOCK]),
+                (['-u','--rtc='],[NOCLOCK,HINT]),
+                (['-u','--rtc',''],[NOCLOCK,HINT]),
+                (['-u','-f',''],[NOCLOCK,HINT]),
                 (['--noadjfile','--rtc='],[NOADJ]),
                 (['--noadjfile','--adjfile='],[ADJFILES]),
                 (['--noadjfile','--adjfile',''],[ADJFILES]),
@@ -438,7 +443,7 @@ printf 'RECOVER=%s\\n' "$rc"
                 for a in (['-s','-s','-u','--noadjfile'],['-u','-u','-s','--noadjfile'],['-r','--show','-u','--noadjfile']):
                     rc,out,stats,err=driver.case(a,noadj=False); expect(rc,0,out); assert err=='',err
                 rc,out,stats,err=driver.case(['--show','--adjfile='],noadj=False)
-                expect(rc,0,out,'2024-02-29T12:34:56\n'); assert err=='',err
+                expect(rc,0,out,'2024-02-29 12:34:56.000000+00:00\n'); assert err=='',err
                 rc,out,stats,err=driver.case(['-s','--adjfile',''],noadj=False)
                 expect(rc,0,out); assert stats['sys']==epoch((2024,2,29,12,34,56)),stats
             check('repeated-options-and-empty-adjfile',accepted_forms)
@@ -450,7 +455,7 @@ printf 'RECOVER=%s\\n' "$rc"
                 commands += [('fixture','stats')]
                 statuses,out,err=driver.run(commands)
                 assert all(s==0 for s in statuses),statuses
-                assert out.count('2024-02-29T12:34:56\n')==100
+                assert out.count('2024-02-29 12:34:56.000000+00:00\n')==100
                 assert 'open=200 read=200 write=0 close=200 get=0 set=100 live=0 bad=0' in out,out
             check('100-repeated-native-empty-PATH',repeated)
             def mode_state():
@@ -505,11 +510,17 @@ hwclock_fixture stats
                             p=subprocess.run([tool,'--predict','--date',iso(vals).replace('T',' '),'--adjfile',str(adj)],
                                              env=env,text=True,capture_output=True)
                             assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
-                            match=re.match(r'(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})',p.stdout)
-                            assert match,p.stdout
                             rc,out,stats,err=driver.case(['-r'],rtc=vals,adj=adj)
-                            expect(rc,0,out,match[1]+'T'+match[2]+'\n')
+                            expect(rc,0,out,p.stdout)
                             print('REFERENCE-CALENDAR', mode, p.stdout.strip())
+                    # What the RTC will say shows which way the drift counts.
+                    for line in ('2.0 1577836800 0.75','-2.0 1577836800 0.25','0.5 1577836800 0'):
+                        put(f'{line}\n1577836800\nUTC\n')
+                        for when in ('2020-01-11 00:00:00','2020-01-05 12:00:00'):
+                            argv=['--predict','--date',when,'--adjfile',str(adj)]
+                            p=subprocess.run([tool,*argv],env=dict(os.environ,TZ='UTC0',LC_ALL='C'),text=True,capture_output=True)
+                            rc,out,stats,err=driver.case(argv,noadj=False)
+                            expect(rc,p.returncode,out,p.stdout); assert stats['open']==0,stats
                 check('util-linux-safe-predict-calendar-and-adjtime',util_linux)
     report=dict(cases=results,passed=sum(r['status']=='pass' for r in results),failed=sum(r['status']=='fail' for r in results),
                 binary=driver.binary,module=driver.module,host=driver.host)

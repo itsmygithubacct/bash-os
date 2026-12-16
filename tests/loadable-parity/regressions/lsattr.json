@@ -219,6 +219,17 @@
       "requires": [
         "lsattr"
       ]
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "-l, -v, -p and the messages of e2fsprogs",
+      "requires": [
+        "lsattr"
+      ],
+      "script": "set +e\nmkdir d; echo a>f; ln -s f l\nfor a in \"nosuch\" \"nosuch f\" \"-z\" \"-Z f\" \"-d d\" \"-Rx\" \"-l f\" \"-dl .\" \"-V f\" \"f -d\" \"l\" \"/dev/null\" \"-- -l\"; do echo \"-- $a\"; lsattr $a 2>&1; echo $?; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

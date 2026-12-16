@@ -32,7 +32,7 @@ check 'strings b.dat -- -n: -n after -- is a file' $'abcdefgh\nrc=0' "$(S b.dat 
 check 'POSIXLY_CORRECT: options stop at the first operand' \
   $'abcdefgh\nstrings: \'6\': No such file\nrc=1' "$(POSIXLY_CORRECT=1 S b.dat -n 6)"
 got=$(S b.dat -n 0)
-[[ $got == *'invalid minimum string length'*rc=1 ]] && [[ $got != *abcdefgh* ]] \
+[[ $got == *'minimum string length is too small: 0'*rc=1 ]] && [[ $got != *abcdefgh* ]] \
   && ok 'a bad option after an operand is an error before any output' || no "bad option: got [$got]"
 echo "r94-a3-004: $pass passed, $fail failed"
 (( fail == 0 ))

@@ -132,6 +132,17 @@
       "script": "wall --bogus </dev/null || echo \"rc=$?\"\nwall -@ </dev/null || echo \"rc=$?\"\nwall --bogus=1 </dev/null || echo \"rc=$?\"\nwall -t </dev/null || echo \"rc=$?\"\nwall -g </dev/null || echo \"rc=$?\"\nwall --timeout </dev/null || echo \"rc=$?\"\nwall --group </dev/null || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "Wrong group and timeout arguments",
+      "requires": [
+        "wall"
+      ],
+      "script": "set +e\nfor a in \"-g nosuchgroup x\" \"-g 99999 x\" \"-g\" \"-t 0 x\" \"-t 5x x\" \"-t -1 x\" \"-t 99999999999 x\" \"-t\" \"-x\" \"--nosuch\"; do echo \"-- $a\"; wall $a 2>&1 </dev/null; echo $?; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

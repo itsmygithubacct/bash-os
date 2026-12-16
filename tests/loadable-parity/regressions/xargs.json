@@ -860,6 +860,17 @@
       "script": "printf '\"x y\" \"\" a:b\\n' | xargs -t echo\nprintf 'a\\tb\\0$x\\0*\\0;\\0&\\0~\\0~a\\0a~\\0#\\0a#\\0!\\0a=b\\0{\\0}\\0[\\0]\\0?\\0\\\\\\0(\\0<\\0|\\0`\\0\"\\0%%\\0@\\0^\\0-\\0+\\0,\\0.\\0/\\0:\\0a\\nb\\0' | xargs -0 -t echo\nprintf 'a\\nb c\\n' | xargs -t -I{} echo 'x {}'; printf 'a\\n' | xargs -t -n1 printf '%s\\n'; printf 'a b' | xargs --verbose -P2 echo\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftover-messages",
+      "kind": "parity",
+      "purpose": "Options that exclude each other, a NUL byte and a bad escape.",
+      "requires": [
+        "xargs"
+      ],
+      "script": "set +e\nt() { echo a b | \"$@\" 2>&1; echo \"rc $?\"; }\nt xargs -I{} -n1 echo; t xargs -n1 -I{} echo x{}; t xargs -L1 -n1 echo; t xargs -n1 -L1 echo; t xargs -I{} -L1 echo; t xargs -d '\\z' echo\nprintf 'a\\0b' | xargs echo 2>&1\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

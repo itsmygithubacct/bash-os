@@ -1303,6 +1303,17 @@
       "expected_status": 0,
       "stderr": "nonempty",
       "stdout": "rc=2\nsame\n"
+    },
+    {
+      "id": "r134-leftover-twice",
+      "kind": "parity",
+      "purpose": "A file named twice is stored as a link to its first copy.",
+      "requires": [
+        "tar"
+      ],
+      "script": "set +e\necho a > f; mkdir d; echo b > d/g\ntar cf a.tar f f d d/g; tar tvf a.tar | sed 's/ .*[0-9][0-9]:[0-9][0-9] / /'; rm a.tar\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

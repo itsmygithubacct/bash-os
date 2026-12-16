@@ -196,6 +196,17 @@
       "script": "s() { local rc=0; eval \"$1\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\ns 'printf '\"'\"'bold\\nsetaf 1\\n'\"'\"' | TERM=xterm tput -S | od -An -tx1'\ns 'printf '\"'\"'colors\\n'\"'\"' | tput -S -Txterm'\ns 'printf '\"'\"'colors\\ncols\\n'\"'\"' | tput -Txterm -S'\ns 'printf '\"'\"'bold\\nnosuch\\nsgr0\\n'\"'\"' | TERM=xterm tput -S | od -An -tx1'\ns 'printf '\"'\"'\\n\\nbold\\n  \\n'\"'\"' | TERM=xterm tput -S | od -An -tx1'\ns 'printf '\"'\"'am\\n'\"'\"' | TERM=xterm tput -S'\ns 'printf '\"'\"'hc\\n'\"'\"' | TERM=xterm tput -S'\ns 'printf '\"'\"'hc\\nhc\\n'\"'\"' | TERM=xterm tput -S'\ns 'printf '\"'\"'cup 1 2\\n'\"'\"' | TERM=xterm tput -S | od -An -c'\ns 'printf '\"'\"''\"'\"' | TERM=xterm tput -S'\ns 'TERM=xterm tput -S bold </dev/null'\ns 'printf '\"'\"'bold'\"'\"' | TERM=xterm tput -S | od -An -c'\ns 'printf '\"'\"'colors\\nam\\nbold\\n'\"'\"' | TERM=xterm tput -S | od -An -c'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r134-left-words",
+      "kind": "parity",
+      "purpose": "Several capabilities with their parameters, options after them, and statuses",
+      "requires": [
+        "tput"
+      ],
+      "script": "set +e\nexport TERM=xterm\nfor a in \"cols 5\" \"bold setaf 1\" \"setaf 1 bold\" \"cup 1 2 bold\" \"cup 1 bold\" \"cup bold\" \"nosuch cols\" \"cols nosuch lines\" \"hs cols\" \"cols hs\" \"clear cup 3 4\" \"bold bold 2 rev\" \"setaf x cols\" \"setaf 0x3\" \"setaf -1\" \"sgr 0 1 0 bold\" \"longname cols\" \"colors colors\" \"-v -T ansi cols\" \"-vT ansi cols\" \"-- cols\" \"cols -T ansi\" \"cols -x\" \"ncv it\" \"kf1 kcuu1\"; do\n  echo \"-- $a\"; tput $a 2>e </dev/null | cat -v; r=${PIPESTATUS[0]}; echo; head -n 1 e; echo $r\ndone\nprintf 'cup 1 2 bold\\ncols lines\\nrev\\n' | tput -S | cat -v\n(unset TERM; tput cols) 2>&1\necho $?\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

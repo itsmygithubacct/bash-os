@@ -10,7 +10,7 @@
  *   bashhostname -F FILE       # read hostname from file (requires privilege)
  *   bashhostname NEWNAME       # set hostname (requires privilege)
  *
- * -s/-d/-f/-i/-I/-A are mutually exclusive (coreutils/busybox parity).
+ * Of several forms the last one counts, as on Debian.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
  */
@@ -32,7 +32,7 @@
 #include <netdb.h>
 
 #include "loadables.h"
-#include "longopt-normalize.h"
+#include "gnu-longopt.h"
 
 static const char *
 hostname_fixture_root (void)
@@ -126,170 +126,147 @@ print_fixture_tokens (const char *name)
     return 1;
 }
 
-/* net-tools hostname's long options (getopt_long, any unambiguous prefix,
-   options permuted ahead of a NAME operand). */
-static const struct lon_option hostname_longopts[] = {
-    { "alias",            LON_NONE,     "-a" },
-    { "all-fqdns",        LON_NONE,     "-A" },
-    { "boot",             LON_NONE,     "-b" },
-    { "domain",           LON_NONE,     "-d" },
-    { "fqdn",             LON_NONE,     "-f" },
-    { "long",             LON_NONE,     "-f" },
-    { "file",             LON_REQUIRED, "-F" },
-    { "ip-address",       LON_NONE,     "-i" },
-    { "all-ip-addresses", LON_NONE,     "-I" },
-    { "short",            LON_NONE,     "-s" },
-    { "yp",               LON_NONE,     "-y" },
-    { "nis",              LON_NONE,     "-y" },
-    { "dry-run",          LON_NONE,     "-n" },
-    { "version",          LON_NONE,     "-V" },
-    { "help",             LON_NONE,     NULL },
-    { NULL, 0, NULL }
-};
+/* Usage goes where the caller says; net-tools ends with status 255. */
+static int
+hostname_usage (FILE *out)
+{
+    static const char *const text[] = {
+        "Usage: hostname [-b] {hostname|-F file}         set the host name (from a file)",
+        "       hostname [-a|-A|-d|-f|-i|-I|-s|-y]       show one form of it",
+        "       hostname                                 show the host name",
+        "",
+        "    -a, --alias             other names of this host",
+        "    -A, --all-fqdns         the names of all its addresses",
+        "    -b, --boot              set a name only when there is none",
+        "    -d, --domain            the DNS domain",
+        "    -f, --fqdn, --long      the full name",
+        "    -F, --file FILE         take the new name from FILE",
+        "    -i, --ip-address        the addresses the name has",
+        "    -I, --all-ip-addresses  the addresses of all interfaces",
+        "    -s, --short             the name up to the first dot",
+        "    -y, --yp, --nis         the NIS domain",
+        "    -n, --dry-run NAME      only say what would be set",
+        "    -h, --help  -V, --version", NULL };
+    fflush (stdout);
+    for (const char *const *l = text; *l; l++) fprintf (out, "%s\n", *l);
+    return 255;
+}
 
-static int hostname_run (WORD_LIST *list);
+/* Letters, digits, '-' and '.', none of the latter two at an end or doubled
+   (a '.' beside '-' or '.'). */
+static int
+hostname_valid (const char *name)
+{
+    size_t n = strlen (name);
+#define HOSTNAME_ALNUM(c) (((c) >= 'a' && (c) <= 'z') || ((c) >= 'A' && (c) <= 'Z') || ((c) >= '0' && (c) <= '9'))
+    if (!n || !HOSTNAME_ALNUM (name[0]) || !HOSTNAME_ALNUM (name[n - 1])) return 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!HOSTNAME_ALNUM (name[i]) && name[i] != '-' && name[i] != '.') return 0;
+        if (name[i] == '.' && (name[i - 1] == '-' || name[i + 1] == '-' || name[i + 1] == '.')) return 0;
+    }
+#undef HOSTNAME_ALNUM
+    return 1;
+}
+
+/* The first line of FILE that is neither empty nor a comment; NULL when
+   there is none, *FAILED when FILE cannot be opened. */
+static char *
+hostname_from_file (const char *file, int *failed)
+{
+    FILE *fp = fopen (file, "r");
+    char *line = NULL;
+    size_t size = 0;
+    ssize_t n;
+    if (!fp) { *failed = errno; return NULL; }
+    while ((n = getline (&line, &size, fp)) >= 0) {
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        if (n && line[0] != '#') { fclose (fp); return line; }
+    }
+    free (line);
+    fclose (fp);
+    return NULL;
+}
+
+static int
+hostname_invalid (void)
+{
+    builtin_error ("the specified hostname is invalid");
+    return EXECUTION_FAILURE;
+}
+
+static int hostname_run (int form, int dry_run, const char *name);
 
 int
 hostname_builtin (WORD_LIST *list)
 {
-    WORD_LIST *args;
-    if (lon_normalize (list, hostname_longopts, "aAbdfF:hiIsVyn", 1, &args) < 0)
-        return EX_USAGE;
-    int rc = hostname_run (args);
-    if (args) dispose_words (args);
+    static const struct bos_longopt longopts[] = {
+        { "domain", BOS_NO_ARG, 'd' }, { "boot", BOS_NO_ARG, 'b' },
+        { "file", BOS_REQ_ARG, 'F' }, { "fqdn", BOS_NO_ARG, 'f' },
+        { "all-fqdns", BOS_NO_ARG, 'A' }, { "help", BOS_NO_ARG, 'h' },
+        { "long", BOS_NO_ARG, 'f' }, { "short", BOS_NO_ARG, 's' },
+        { "version", BOS_NO_ARG, 'V' }, { "alias", BOS_NO_ARG, 'a' },
+        { "ip-address", BOS_NO_ARG, 'i' }, { "all-ip-addresses", BOS_NO_ARG, 'I' },
+        { "nis", BOS_NO_ARG, 'y' }, { "yp", BOS_NO_ARG, 'y' },
+        { "dry-run", BOS_NO_ARG, 'n' }, { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int c, rc = 255, form = 0, boot = 0, dry_run = 0;
+    const char *file = NULL;
+
+    bos_getopt_init (&g, "hostname", "aAbdfF:hiIsVyn", longopts, list);
+    g.no_hint = 1;
+    while ((c = bos_getopt_next (&g)) != -1)
+        switch (c) {
+        case 'b': boot = 1; break;
+        case 'n': dry_run = 1; break;
+        case 'F': file = g.optarg; break;
+        case 'V': puts ("hostname (bash-os) 1.0"); rc = EXECUTION_SUCCESS; goto done;
+        case 'h': hostname_usage (stdout); goto done;
+        case BOS_OPT_ERROR: hostname_usage (stdout); goto done;
+        default: form = c;      /* the last one counts */
+        }
+
+    int setting = file || g.noperands;
+    if (g.noperands > 1 || (form && setting) || (file && g.noperands)) {
+        hostname_usage (stderr);
+        goto done;
+    }
+    char current[256];
+    if (!setting) {
+        rc = hostname_run (form, 0, NULL);
+        goto done;
+    }
+    int failed = 0;
+    char *line = file ? hostname_from_file (file, &failed) : NULL;
+    const char *name = file ? line : g.operands[0];
+    /* -b: without a usable FILE the name stays, or becomes localhost. */
+    if (!name && boot) {
+        current[sizeof current - 1] = '\0';
+        name = gethostname (current, sizeof current - 1) == 0 && current[0] && strcmp (current, "(none)")
+               ? current : "localhost";
+    }
+    if (failed && !name) {
+        builtin_error ("%s", strerror (failed));
+        rc = EXECUTION_FAILURE;
+    } else if (!name || !hostname_valid (name))
+        rc = hostname_invalid ();
+    else
+        rc = hostname_run (0, dry_run, name);
+    free (line);
+done:
+    bos_getopt_free (&g);
     return rc;
 }
 
 static int
-hostname_run (WORD_LIST *list)
+hostname_run (int form, int dry_run, const char *name)
 {
-    int short_form = 0;
-    int alias_form = 0;
-    int nis_form = 0;
-    int domain_form = 0;
-    int fqdn_form = 0;
-    int all_ips = 0;
-    int ip_form = 0;
-    int all_fqdns = 0;
-    int file_set = 0;
-    int dry_run = 0;
-    const char *file_arg = NULL;
-    char filebuf[256];
-
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "-s")) { short_form = 1; list = list->next; continue; }
-        if (!strcmp (w, "-d")) { domain_form = 1; list = list->next; continue; }
-        if (!strcmp (w, "-f")) { fqdn_form = 1; list = list->next; continue; }
-        if (!strcmp (w, "-I")) { all_ips = 1; list = list->next; continue; }
-        if (!strcmp (w, "-i") || !strcmp (w, "--ip-address")) { ip_form = 1; list = list->next; continue; }
-        if (!strcmp (w, "-A")) { all_fqdns = 1; list = list->next; continue; }
-        if (!strcmp (w, "-a")) { alias_form = 1; list = list->next; continue; }
-        if (!strcmp (w, "-y")) { nis_form = 1; list = list->next; continue; }
-        /* -b: set a default name only when none is available; a set or a
-           display request behaves the same with or without it here. */
-        if (!strcmp (w, "-b")) { list = list->next; continue; }
-        if (!strcmp (w, "-n") || !strcmp (w, "--dry-run")) {
-            dry_run = 1; list = list->next; continue;
-        }
-        if (!strncmp (w, "-F", 2) && w[2]) {
-            file_set = 1; file_arg = w + 2; list = list->next; continue;
-        }
-        if (!strcmp (w, "-F")) {
-            file_set = 1;
-            list = list->next;
-            if (!list) {
-                builtin_error ("-F: missing file argument");
-                builtin_usage ();
-                return EX_USAGE;
-            }
-            file_arg = list->word->word;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
-            printf ("Usage: %s [-s | -d | -f | -i | -I | -A | -F FILE | [-n|--dry-run] NAME]\n",
-                    "hostname");
-            puts ("Show or set the system's host name.");
-            puts ("  -n, --dry-run  print 'would set' audit line, skip sethostname(2)");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
-            puts ("hostname (bash-os) 1.0");
-            return EXECUTION_SUCCESS;
-        }
-        builtin_error ("unknown flag: %s", w);
-        builtin_usage ();
-        return EX_USAGE;
-    }
-
-    /* Print-mode selectors are mutually exclusive (coreutils/busybox parity). */
-    if (short_form + domain_form + fqdn_form + ip_form + all_ips + all_fqdns
-        + alias_form + nis_form > 1) {
-        builtin_error ("-s, -d, -f, -i, -I, -A are mutually exclusive");
-        builtin_usage ();
-        return EX_USAGE;
-    }
-
-    /* Determine name source for set mode (file or positional). */
-    const char *name = NULL;
-
-    if (file_set) {
-        if (list) {
-            builtin_error ("cannot combine -F with a NAME argument");
-            builtin_usage ();
-            return EX_USAGE;
-        }
-        FILE *fp = fopen (file_arg, "r");
-        if (!fp) {
-            builtin_error ("-F: cannot read '%s': %s",
-                           file_arg, strerror (errno));
-            return EXECUTION_FAILURE;
-        }
-        if (!fgets (filebuf, sizeof filebuf, fp)) {
-            if (ferror (fp))
-                builtin_error ("-F: '%s': %s", file_arg, strerror (errno));
-            else
-                builtin_error ("-F: '%s': empty file", file_arg);
-            fclose (fp);
-            return EXECUTION_FAILURE;
-        }
-        fclose (fp);
-        /* Strip trailing newline / carriage return. */
-        {
-            size_t nlen = strlen (filebuf);
-            while (nlen > 0 && (filebuf[nlen - 1] == '\n'
-                                || filebuf[nlen - 1] == '\r'))
-                filebuf[--nlen] = '\0';
-        }
-        if (filebuf[0] == '\0') {
-            builtin_error ("-F: '%s': empty hostname", file_arg);
-            return EXECUTION_FAILURE;
-        }
-        name = filebuf;
-    } else if (list) {
-        name = list->word->word;
-        if (list->next) {
-            builtin_error ("too many NAME operands");
-            builtin_usage ();
-            return EX_USAGE;
-        }
-    }
+    int short_form = form == 's', alias_form = form == 'a', nis_form = form == 'y';
+    int domain_form = form == 'd', fqdn_form = form == 'f', all_ips = form == 'I';
+    int ip_form = form == 'i', all_fqdns = form == 'A';
 
     if (name) {
-        /* Set form. */
-        if (short_form || domain_form || fqdn_form || ip_form || all_ips || all_fqdns
-            || alias_form || nis_form) {
-            builtin_error ("-s/-d/-f/-i/-I/-A/-a/-y cannot be combined with a set operation");
-            builtin_usage ();
-            return EX_USAGE;
-        }
         size_t nlen = strlen (name);
-        if (strchr (name, '/')) {
-            builtin_error ("invalid hostname: '%s'", name);
-            return EXECUTION_FAILURE;
-        }
         if (dry_run) {
             if (nlen > (size_t)HOST_NAME_MAX) {
                 builtin_error ("hostname too long (max %d bytes)",
@@ -462,7 +439,7 @@ hostname_run (WORD_LIST *list)
         }
         const char *fqdn = res->ai_canonname ? res->ai_canonname : buf;
         const char *dot = strchr (fqdn, '.');
-        puts (domain_form ? (dot ? dot + 1 : "") : fqdn);
+        if (!domain_form || dot) puts (domain_form ? dot + 1 : fqdn);
         freeaddrinfo (res);
         return EXECUTION_SUCCESS;
     }
@@ -472,7 +449,7 @@ hostname_run (WORD_LIST *list)
         puts (buf);
     } else if (domain_form) {
         char *dot = strchr (buf, '.');
-        puts (dot ? dot + 1 : "");
+        if (dot) puts (dot + 1);
     } else {
         /* Default and -f both print the full gethostname() result. */
         (void) fqdn_form;
@@ -493,14 +470,14 @@ char *hostname_doc[] = {
     "    hostname -A         # all discoverable FQDNs for this host",
     "    hostname -a         # resolver aliases for this host",
     "    hostname -y         # NIS/YP domain name (getdomainname(2))",
-    "    hostname -b ...     # accepted; a name or file is still required to set",
+    "    hostname -b NAME    # set NAME; without one, keep the name or use localhost",
     "    hostname -F FILE    # read hostname from FILE (requires privilege)",
     "    hostname NAME       # sethostname(NAME) -- requires privilege",
     "    hostname -n NAME    # dry-run: print 'would set' audit, no sethostname(2)",
     "    hostname -V, --version",
     "",
     "Default form prints the kernel hostname via gethostname(2).",
-    "-s, -d, -f, -i, -I, -A are mutually exclusive.",
+    "Of -s, -d, -f, -i, -I, -A, -a, -y the last counts.",
     "net-tools long options: --short --domain --fqdn/--long --ip-address",
     "  --all-ip-addresses --all-fqdns --alias --yp/--nis --boot --file=FILE",
     "  --dry-run --version --help; any unambiguous prefix is accepted.",

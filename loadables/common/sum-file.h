@@ -14,6 +14,8 @@
 
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
+#include "name-error.h"
+#include "gnu-longopt.h"
 
 #define SUM_MAX_HEX 64
 
@@ -62,6 +64,7 @@ static int sum_digest(const char *name, char hex[SUM_MAX_HEX + 1], int quiet_mis
     unsigned char data[32768], hash[SUM_MAX_HEX / 2];
     SUM_CTX ctx;
     SUM_INIT(&ctx);
+    errno = 0;
     int rc = SUM_STARTS(&ctx);
     while (!rc) {
         ssize_t n = read(fd, data, sizeof data);
@@ -72,8 +75,9 @@ static int sum_digest(const char *name, char hex[SUM_MAX_HEX + 1], int quiet_mis
     }
     if (!rc) rc = SUM_FINISH(&ctx, hash);
     SUM_FREE(&ctx);
-    if (fd && close(fd) < 0) rc = -1;
+    if (strcmp(name, "-") != 0 && close(fd) < 0) { if (!rc) errno = 0; rc = -1; }
     if (rc) {
+        if (errno) { bos_name_error(name, errno); return 1; }
         builtin_error("%s: cannot read or hash input", sum_file_label(name));
         return 1;
     }
@@ -157,16 +161,17 @@ malformed:
         bad++;
         if (o->warn && !o->status) builtin_error("%s: %zu: improperly formatted %s checksum line", sum_list_label(file), number, SUM_TAG);
     }
-    if (ferror(f)) { if (!o->status) builtin_error("%s: read error", sum_list_label(file)); rc = 1; }
+    int readable = !ferror(f);
+    if (!readable) { if (!o->status) builtin_error("%s: read error", sum_list_label(file)); rc = 1; }
     free(line);
     if (fclose(f)) rc = 1;
     /* GNU's summary: with no well-formed line only that error (shown even
        under --status); otherwise, unless --status, the WARNING counts and
        then "no file was verified" when --ignore-missing skipped them all. */
-    if (!valid) {
+    if (!valid && readable) {
         builtin_error("%s: no properly formatted checksum lines found", sum_list_label(file));
         rc = 1;
-    } else {
+    } else if (valid) {
         if (!o->status) {
             if (bad) builtin_error(bad == 1 ? "WARNING: %zu line is improperly formatted" : "WARNING: %zu lines are improperly formatted", bad);
             if (unreadable) builtin_error("WARNING: %zu listed file%s could not be read", unreadable, unreadable == 1 ? "" : "s");
@@ -181,52 +186,55 @@ malformed:
     return rc;
 }
 
+enum { SUM_OPT_TAG = BOS_OPT_FIRST, SUM_OPT_QUIET, SUM_OPT_STATUS, SUM_OPT_STRICT, SUM_OPT_IGNORE };
+
+/* In coreutils' order, which is the order an ambiguous prefix lists. */
+static const struct bos_longopt sum_longopts[] = {
+    { "binary", BOS_NO_ARG, 'b' },
+    { "check", BOS_NO_ARG, 'c' },
+    { "ignore-missing", BOS_NO_ARG, SUM_OPT_IGNORE },
+    { "quiet", BOS_NO_ARG, SUM_OPT_QUIET },
+    { "status", BOS_NO_ARG, SUM_OPT_STATUS },
+    { "warn", BOS_NO_ARG, 'w' },
+    { "strict", BOS_NO_ARG, SUM_OPT_STRICT },
+    { "tag", BOS_NO_ARG, SUM_OPT_TAG },
+    { "text", BOS_NO_ARG, 't' },
+    { "zero", BOS_NO_ARG, 'z' },
+    { "help", BOS_NO_ARG, BOS_OPT_HELP },
+    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+};
+
 static int sum_main(WORD_LIST *list)
 {
-    struct sum_options o = {0};
-    size_t count = 0;
-    for (WORD_LIST *p = list; p; p = p->next) count++;
-    const char **files = calloc(count + 1, sizeof *files);
-    if (!files) { builtin_error("out of memory"); return 1; }
-    size_t used = 0;
-    int end_options = 0, rc = 0;
+    struct sum_options o = { .binary = -1 };
+    char *stdin_only[] = { "-", NULL }, **files = stdin_only;
+    size_t used = 1;
+    int rc = 0, c, used_stdin = 0;
     /* --quiet, --status and --warn are one setting in coreutils: the last
        one given is the one a misuse is reported for. */
     const char *verbosity = NULL;
-    for (; list; list = list->next) {
-        const char *w = list->word->word;
-        if (!end_options && !strcmp(w, "--")) { end_options = 1; continue; }
-        if (!end_options && !strcmp(w, "--help")) {
-            printf("Usage: %s [-bctwz] [--tag] [FILE...]\nCheck options: --quiet --status --strict --warn --ignore-missing\nWith no FILE, or FILE '-', read standard input.\n", SUM_NAME); goto done;
-        }
-        if (!end_options && !strcmp(w, "--version")) { printf("%s (bash-os) 0.1.1\n", SUM_NAME); goto done; }
-        if (!end_options && w[0] == '-' && w[1]) {
-            if (!strcmp(w, "--binary")) o.binary = 1;
-            else if (!strcmp(w, "--text")) o.binary = 0;
-            else if (!strcmp(w, "--check")) o.check = 1;
-            else if (!strcmp(w, "--zero")) o.zero = 1;
-            else if (!strcmp(w, "--tag")) o.tag = 1;
-            else if (!strcmp(w, "--quiet")) o.quiet = 1, verbosity = "quiet";
-            else if (!strcmp(w, "--status")) o.status = 1, verbosity = "status";
-            else if (!strcmp(w, "--strict")) o.strict = 1;
-            else if (!strcmp(w, "--warn")) o.warn = 1, verbosity = "warn";
-            else if (!strcmp(w, "--ignore-missing")) o.ignore = 1;
-            else if (w[1] == '-') {
-                builtin_error("unrecognized option '%s'", w);
-                bos_shim_try_help(SUM_NAME); rc = 1; goto done;
-            }
-            else for (const char *p = w + 1; *p; p++) switch (*p) {
-                case 'b': o.binary = 1; break;
-                case 't': o.binary = 0; break;
-                case 'c': o.check = 1; break;
-                case 'w': o.warn = 1; verbosity = "warn"; break;
-                case 'z': o.zero = 1; break;
-                default:
-                    builtin_error("invalid option -- '%c'", *p);
-                    bos_shim_try_help(SUM_NAME); rc = 1; goto done;
-            }
-        } else files[used++] = w;
+    bos_getopt g;
+
+    bos_getopt_init(&g, bos_shim_prog_name(SUM_NAME), "bctwz", sum_longopts, list);
+    while ((c = bos_getopt_next(&g)) != -1) switch (c) {
+        case 'b': o.binary = 1; break;
+        case 't': o.binary = 0; break;
+        case 'c': o.check = 1; break;
+        case 'w': o.warn = 1; verbosity = "warn"; break;
+        case 'z': o.zero = 1; break;
+        case SUM_OPT_TAG: o.tag = 1; o.binary = 1; break;
+        case SUM_OPT_QUIET: o.quiet = 1; verbosity = "quiet"; break;
+        case SUM_OPT_STATUS: o.status = 1; verbosity = "status"; break;
+        case SUM_OPT_STRICT: o.strict = 1; break;
+        case SUM_OPT_IGNORE: o.ignore = 1; break;
+        case BOS_OPT_HELP:
+            printf("Usage: %s [-bctwz] [--tag] [FILE...]\nCheck options: --quiet --status --strict --warn --ignore-missing\nWith no FILE, or FILE '-', read standard input.\n", SUM_NAME);
+            goto done;
+        case BOS_OPT_VERSION: printf("%s (bash-os) 0.1.1\n", SUM_NAME); goto done;
+        default: rc = 1; goto done;
     }
+    if (g.noperands) { files = g.operands; used = (size_t)g.noperands; }
     if (verbosity) {
         o.quiet = verbosity[0] == 'q';
         o.status = verbosity[0] == 's';
@@ -235,8 +243,10 @@ static int sum_main(WORD_LIST *list)
     {
         /* coreutils' wording for options that do not fit the mode. */
         const char *why = NULL;
-        if (o.check && o.zero) why = "the --zero option is not supported when verifying checksums";
+        if (o.tag && !o.binary) why = "--tag does not support --text mode";
+        else if (o.check && o.zero) why = "the --zero option is not supported when verifying checksums";
         else if (o.check && o.tag) why = "the --tag option is meaningless when verifying checksums";
+        else if (o.check && o.binary >= 0) why = "the --binary and --text options are meaningless when verifying checksums";
         else if (!o.check && o.ignore) why = "the --ignore-missing option is meaningful only when verifying checksums";
         else if (!o.check && verbosity) why = verbosity;
         else if (!o.check && o.strict) why = "the --strict option is meaningful only when verifying checksums";
@@ -246,22 +256,23 @@ static int sum_main(WORD_LIST *list)
         }
         if (why) { builtin_error("%s", why); bos_shim_try_help(SUM_NAME); rc = 1; goto done; }
     }
-    if (!used) files[used++] = "-";
     for (size_t i = 0; i < used; i++) {
+        used_stdin |= !strcmp(files[i], "-");
         if (o.check) { rc |= sum_verify(files[i], &o); continue; }
         char hex[SUM_MAX_HEX + 1]; int missing;
         if (sum_digest(files[i], hex, 0, &missing)) { rc = 1; continue; }
         int escape = !o.zero && sum_needs_escape(files[i]);
         if (escape) putchar('\\');
         if (o.tag) fputs(SUM_TAG " (", stdout);
-        else printf("%s %c", hex, o.binary ? '*' : ' ');
+        else printf("%s %c", hex, o.binary > 0 ? '*' : ' ');
         sum_name(files[i], escape);
         if (o.tag) printf(") = %s", hex);
         putchar(o.zero ? 0 : '\n');
     }
 done:
-    free(files);
-    if (fflush(stdout) || ferror(stdout)) { builtin_error("write error"); clearerr(stdout); rc = 1; }
+    bos_getopt_free(&g);
+    if (used_stdin && fcntl(0, F_GETFD) < 0) { builtin_error("standard input: %s", strerror(errno)); rc = 1; }
+    if (bos_write_failed()) rc = 1;
     return rc;
 }
 

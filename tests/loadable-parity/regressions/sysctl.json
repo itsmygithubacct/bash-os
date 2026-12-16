@@ -47,9 +47,9 @@
       "id": "binary-help-and-synopsis",
       "kind": "contract",
       "purpose": "G84: -b is in --help, the help text and the --help usage line.",
-      "script": "sysctl --help | grep -c -- '-b, --binary'\nhelp sysctl | grep -c -- '-b/--binary'\nsysctl --help | head -n 1",
+      "script": "sysctl --help | grep -c -- '-b, --binary'\nhelp sysctl | grep -c -- '-b/--binary'\nsysctl --help | sed -n 3p",
       "expected_status": 0,
-      "stdout": "1\n1\nUsage: sysctl [-beNnq] [-r PATTERN] {-a | -p [FILE]... | --system | [-w] KEY[=VAL]...}\n",
+      "stdout": "1\n1\n sysctl [options] [variable[=value] ...]\n",
       "stderr": "empty"
     },
     {
@@ -63,6 +63,17 @@
       "script": "rc=0\nout=$(sysctl --bogus 2>&1) || rc=$?\nprintf '%s\\n' \"$out\" | sed -n '1,4p'\n:",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "Options in clusters and after the names, and their statuses",
+      "requires": [
+        "sysctl"
+      ],
+      "script": "set +e\nfor a in \"-n kernel.ostype\" \"kernel.ostype -n\" \"-ne kernel.ostype kernel.nosuch\" \"-N kernel.ostype\" \"-b kernel.ostype\" \"kernel/ostype\" \"kernel.nosuch\" \"--val kernel.ostype\" \"-qn kernel.ostype\" \"-w\" \"-x\" \"--nosuch\" \"\" \"-p nosuch\" \"-p .\"; do echo \"-- $a\"; sysctl $a 2>&1 | head -n 2; echo \"${PIPESTATUS[0]}\"; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

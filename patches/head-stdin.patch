@@ -6,15 +6,16 @@
 +#include <stdint.h>
  #include "chartypes.h"
  
-@@ -41,4 +42,7 @@
+@@ -41,4 +42,8 @@
  #include "bashgetopt.h"
  #include "common.h"
 +#include "gnu-longopt.h"
++#include "name-error.h"
 +#include "shim-prog-name.h"
 +#include "pipe-peek.h"
  
  #if !defined (errno)
-@@ -46,121 +50,485 @@
+@@ -46,121 +51,497 @@
  #endif
  
 +#define HEAD_BUFSIZE 65536
@@ -153,19 +154,7 @@
 -  while (cnt--)
 +  count = o->count;
 +  if (seekable)
-     {
--      while ((ch = getc (fp)) != EOF)
--	{
--	  QUIT;
--	  if (putchar (ch) == EOF)
--	    {
--	      builtin_error ("write error: %s", strerror (errno));
--	      return EXECUTION_FAILURE;
--	    }
--	  QUIT;
--	  if (ch == '\n')
--	    break;
--	}
++    {
 +      while (count)
 +        {
 +          QUIT;
@@ -185,10 +174,21 @@
 +          if (n && head_write (buffer, n) < 0) return -1;
 +          if (n < sizeof buffer) break;
 +        }
-     }
--  return (EXECUTION_SUCCESS);
++    }
 +  else if (bos_peek_open (&peek, fileno (fp)))
-+    {
+     {
+-      while ((ch = getc (fp)) != EOF)
+-	{
+-	  QUIT;
+-	  if (putchar (ch) == EOF)
+-	    {
+-	      builtin_error ("write error: %s", strerror (errno));
+-	      return EXECUTION_FAILURE;
+-	    }
+-	  QUIT;
+-	  if (ch == '\n')
+-	    break;
+-	}
 +      /* A shared pipe or socket keeps every byte after the last line for the
 +         next reader. Peek at a block, then consume only through the Nth
 +         delimiter. A peek waits while a live producer has nothing queued. */
@@ -213,7 +213,8 @@
 +        }
 +      bos_peek_close (&peek);
 +      return r < 0 ? -1 : 0;
-+    }
+     }
+-  return (EXECUTION_SUCCESS);
 +  else
 +    {
 +      /* No read-ahead on a terminal or other shared stream that cannot be
@@ -463,6 +464,14 @@
 +  if (fclose (fp) != 0) result = -1;
 +  return result;
 +open_error:
++  saved_errno = errno;
++  if (standard && header)	/* GNU head fails only as it reads */
++    {
++      printf ("%s==> standard input <==\n", *printed ? "\n" : "");
++      fflush (stdout);
++      *printed = 1;
++    }
++  errno = saved_errno;
 +  head_file_error (standard ? "error reading %s: %s" : "cannot open %s for reading: %s",
 +                   name, standard, errno);
 +  return -1;
@@ -551,6 +560,10 @@
 +    for (i = 0; i < g.noperands && !head_write_failed; i++)
 +      if (head_input (g.operands[i], &o, o.headers == 1 || (o.headers < 0 && g.noperands > 1), &printed) < 0)
 +        result = EXECUTION_FAILURE;
++  for (opt = g.noperands == 0, i = 0; i < g.noperands; i++)
++    opt |= strcmp (g.operands[i], "-") == 0;
++  if (bos_stdin_lost (opt))
++    result = EXECUTION_FAILURE;
 +done:
 +  bos_getopt_free (&g);
 +  if (fflush (stdout) == EOF || ferror (stdout) || head_write_failed)

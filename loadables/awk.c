@@ -4856,6 +4856,16 @@ struct bawk_ctx {
     size_t n_streams, cap_streams;
 };
 
+/* Output printed so far comes before an error message, except where mawk
+   writes to a file or pipe: there it stays buffered until the end. */
+static void
+bawk_flush_for_error (const bawk_ctx *c)
+{
+    if (c->mawk && !c->out_tty) return;
+    if (c->out) fflush (c->out);
+    fflush (stdout);
+}
+
 /* The second line of every mawk run time error. */
 static void
 bawk_mawk_where (bawk_ctx *c)
@@ -4869,7 +4879,7 @@ static void
 bawk_improper_conversion (bawk_ctx *c, FILE *stream, const char *fmt, const char *prefix,
                           size_t len, int n)
 {
-    if (stream) { fwrite (prefix, 1, len, stream); fflush (stream); }
+    if (stream) { fwrite (prefix, 1, len, stream); if (c->out_tty) fflush (stream); }
     builtin_error ("run time error: improper conversion(number %d) in %s(\"%s\")",
                    n, stream ? "printf" : "sprintf", fmt);
     bawk_mawk_where (c);
@@ -4885,7 +4895,7 @@ bawk_missing_format_arg (bawk_ctx *c, FILE *stream, const char *fmt, const char 
         bawk_srcloc (c->cur_off, loc, sizeof loc);
         builtin_error ("%s: fatal: %s: no arguments", loc, stream ? "printf" : "sprintf");
     } else if (c->mawk) {
-        if (stream) { fwrite (prefix, 1, len, stream); fflush (stream); }
+        if (stream) { fwrite (prefix, 1, len, stream); if (c->out_tty) fflush (stream); }
         builtin_error ("run time error: not enough arguments passed to %s(\"%s\")",
                        stream ? "printf" : "sprintf", fmt);
         bawk_mawk_where (c);
@@ -5017,7 +5027,7 @@ bawk_runtime_regex (bawk_ctx *c, regex_t *re, const char *pat, size_t len)
     if (!error) return 0;
     char *shown = bawk_strndup_mem (pat, len);
     if (c->mawk) bawk_mawk_show (shown);
-    fflush (stdout);
+    bawk_flush_for_error (c);
     if (c->mawk) {
         builtin_error ("run time error: regular expression compile failed (%s)\n%s", error, shown);
         bawk_mawk_where (c);
@@ -5036,8 +5046,7 @@ bawk_runtime_regex (bawk_ctx *c, regex_t *re, const char *pat, size_t len)
 static void
 bawk_mawk_run_error (bawk_ctx *c, const char *what)
 {
-    if (c->out) fflush (c->out);
-    fflush (stdout);
+    bawk_flush_for_error (c);
     builtin_error ("run time error: %s", what);
     fprintf (stderr, "\tFILENAME=\"%s\" FNR=%.0f NR=%.0f\n", c->FILENAME ? c->FILENAME : "",
              bawk_val_to_num (&c->FNR), bawk_val_to_num (&c->NR));
@@ -5772,8 +5781,7 @@ bawk_apply_assignment (bawk_ctx *c, const char *w)
 static void
 bawk_input_open_fatal (bawk_ctx *c, const char *name, int err)
 {
-    if (c->out) fflush (c->out);
-    fflush (stdout);
+    bawk_flush_for_error (c);
     if (c->mawk)
         builtin_error ("cannot open \"%s\" (%s)", name, strerror (err));
     else if (c->cur_off_set) {
@@ -5794,8 +5802,7 @@ bawk_input_read_fatal (bawk_ctx *c, int err)
 {
     const char *name = c->FILENAME && c->FILENAME[0] ? c->FILENAME : "-";
     if (!err) err = EIO;
-    if (c->out) fflush (c->out);
-    fflush (stdout);
+    bawk_flush_for_error (c);
     if (c->mawk)
         builtin_error ("read error (%s)", strerror (err));
     else if (c->cur_off_set) {

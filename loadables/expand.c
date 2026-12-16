@@ -328,7 +328,9 @@ expand_builtin (WORD_LIST *list)
             } else
                 f = fopen (files[i], "r");
             if (!f) {
-                bos_name_error (files[i], errno);
+                int error = errno;
+                bx_flush (&output);
+                bos_name_error (files[i], error);
                 rc = EXECUTION_FAILURE;
                 continue;
             }
@@ -347,6 +349,10 @@ expand_builtin (WORD_LIST *list)
         rc = EXECUTION_FAILURE;
     }
     bx_flush (&output);
+    int used_stdin = !n_files;
+    for (size_t i = 0; i < n_files; i++)
+        used_stdin |= !strcmp (files[i], "-");
+    if (bos_stdin_lost (used_stdin)) rc = EXECUTION_FAILURE;
     if ((fflush (stdout) == EOF || ferror (stdout)) && !output.error)
         output.error = errno ? errno : EIO;
     if (output.error) {

@@ -136,6 +136,17 @@
       "script": "printf '%s\\n' '#!/usr/bin/python3' 'import os' 'print(os.getpid()==os.getsid(0)==os.getpgrp())' 'print(os.getpid())' > child\nchmod 755 child\nsetsid ./child > out & p=$!\nwait $p\n{ read -r leader; read -r pid; } < out\necho \"leader=$leader\"\n[[ $pid == \"$p\" ]] && echo 'pid is $!' || echo 'pid differs from $!'\nsetsid -w ./child > out & p=$!\nwait $p\n{ read -r leader; read -r pid; } < out\necho \"wait leader=$leader\"\n[[ $pid == \"$p\" ]] && echo 'pid is $!' || echo 'pid differs from $!'\nrm -f out child\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r134-left-usage",
+      "kind": "parity",
+      "purpose": "No command is a usage error",
+      "requires": [
+        "setsid"
+      ],
+      "script": "set +e\nsetsid; echo $?; setsid -w; echo $?; setsid --nosuch; echo $?; setsid -w nosuchcmd; echo $?\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

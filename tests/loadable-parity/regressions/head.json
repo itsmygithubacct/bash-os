@@ -35,6 +35,17 @@
       ],
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftover-closed",
+      "kind": "parity",
+      "purpose": "A closed standard input is named twice, as it is read and as it is closed.",
+      "requires": [
+        "head"
+      ],
+      "script": "set +e\nprintf 'a\\n' > f\nhead <&-; echo $?; head -n 3 - f <&-; echo $?\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
