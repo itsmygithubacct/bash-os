@@ -62,6 +62,9 @@ br_process (FILE *f)
     struct stat st;
     int batch = !isatty (fileno (stdout)) &&
                 fstat (fileno (f), &st) == 0 && S_ISREG (st.st_mode);
+    /* An input that may wait must not hold back what is done. */
+    if (!batch && used && br_finish () != EXECUTION_SUCCESS)
+        return EXECUTION_FAILURE;
     clearerr (f);
     while ((n = getdelim (&line, &cap, br_sep, f)) != -1) {
         size_t l = (size_t) n;
