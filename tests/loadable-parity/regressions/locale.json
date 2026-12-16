@@ -31,8 +31,8 @@
     {
       "id": "all_and_charmaps",
       "kind": "contract",
-      "purpose": "-a lists the available locales and -m the charmaps (guest compatibility pass 1).",
-      "script": "unset LC_ALL LANG LANGUAGE LC_CTYPE LC_NUMERIC LC_TIME LC_COLLATE LC_MONETARY LC_MESSAGES LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE LC_MEASUREMENT LC_IDENTIFICATION\nlocale -a\nlocale -m",
+      "purpose": "-a lists the available locales and -m the charmaps (guest compatibility pass 1). A build whose C library has en_US.UTF-8 lists it too.",
+      "script": "unset LC_ALL LANG LANGUAGE LC_CTYPE LC_NUMERIC LC_TIME LC_COLLATE LC_MONETARY LC_MESSAGES LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE LC_MEASUREMENT LC_IDENTIFICATION\nlocale -a | { while read -r l; do [[ $l == en_US.utf8 ]] || echo \"$l\"; done; }\nlocale -m",
       "expected_status": 0,
       "stdout": "C\nC.utf8\nPOSIX\nANSI_X3.4-1968\nUTF-8\n",
       "stderr": "empty"
@@ -43,7 +43,16 @@
       "purpose": "Keyword queries: charmap follows LC_ALL/LC_CTYPE/LANG; -k prints name=value; a category name prints its keywords.",
       "script": "unset LC_ALL LANG LANGUAGE LC_CTYPE LC_NUMERIC LC_TIME LC_COLLATE LC_MONETARY LC_MESSAGES LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE LC_MEASUREMENT LC_IDENTIFICATION\nlocale charmap\nLANG=C.UTF-8 locale charmap\nLC_ALL=C locale decimal_point thousands_sep grouping\nlocale -k decimal_point charmap\nlocale -ck grouping\nlocale LC_NUMERIC",
       "expected_status": 0,
-      "stdout": "ANSI_X3.4-1968\nUTF-8\n.\n\n-1\ndecimal_point=\".\"\ncharmap=\"ANSI_X3.4-1968\"\nLC_NUMERIC\ngrouping=-1\n.\n\n-1\n",
+      "stdout": "ANSI_X3.4-1968\nUTF-8\n.\n\n-1\ndecimal_point=\".\"\ncharmap=\"ANSI_X3.4-1968\"\nLC_NUMERIC\ngrouping=-1\n.\n\n-1\n46\n0\nANSI_X3.4-1968\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "numeric_and_collate_categories",
+      "kind": "contract",
+      "purpose": "LC_NUMERIC and LC_COLLATE print every keyword glibc's locale does, with the locale's codeset (r134-a2-036).",
+      "script": "unset LC_ALL LANG LANGUAGE LC_CTYPE LC_NUMERIC LC_TIME LC_COLLATE LC_MONETARY LC_MESSAGES LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE LC_MEASUREMENT LC_IDENTIFICATION\nLC_ALL=C.UTF-8 locale -k LC_NUMERIC\nLC_ALL=C locale -ck LC_COLLATE\nLC_ALL=C.UTF-8 locale collate-codeset numeric-thousands-sep-wc",
+      "expected_status": 0,
+      "stdout": "decimal_point=\".\"\nthousands_sep=\"\"\ngrouping=-1\nnumeric-decimal-point-wc=46\nnumeric-thousands-sep-wc=0\nnumeric-codeset=\"UTF-8\"\nLC_COLLATE\ncollate-nrules=0\ncollate-rulesets=\"\"\ncollate-symb-hash-sizemb=0\ncollate-codeset=\"ANSI_X3.4-1968\"\nUTF-8\n0\n",
       "stderr": "empty"
     },
     {

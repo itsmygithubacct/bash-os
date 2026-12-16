@@ -11,6 +11,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <strings.h>
+#include <locale.h>
 
 #include "loadables.h"
 
@@ -19,10 +20,30 @@ static const char *cats[] = {
   "PAPER", "NAME", "ADDRESS", "TELEPHONE", "MEASUREMENT", "IDENTIFICATION", NULL
 };
 
+/* The bash-os image's C library (musl) also accepts en_US.UTF-8, with the C
+   locale's data.  On glibc it is left to the reference: its data differ. */
+static int
+en_us_locale (const char *s)
+{
+#ifdef __GLIBC__
+  (void) s;
+  return 0;
+#else
+  locale_t l;
+
+  if (strcmp (s, "en_US.UTF-8") && strcmp (s, "en_US.utf8"))
+    return 0;
+  l = newlocale (LC_ALL_MASK, s, (locale_t) 0);
+  if (l)
+    freelocale (l);
+  return l != 0;
+#endif
+}
+
 static int
 recognized_locale (const char *s)
 {
-  return s && (!strcmp (s, "C") || !strcmp (s, "POSIX") || !strcmp (s, "C.UTF-8")
+  return s && (en_us_locale (s) || !strcmp (s, "C") || !strcmp (s, "POSIX") || !strcmp (s, "C.UTF-8")
                || !strcmp (s, "C.utf8") || !strcmp (s, "C.UTF8"));
 }
 
@@ -134,6 +155,13 @@ locale_keyword (const char *k, int show_cat, int show_key)
     { "LC_NUMERIC", "decimal_point", ".", 0 },
     { "LC_NUMERIC", "thousands_sep", "", 0 },
     { "LC_NUMERIC", "grouping", "-1", 1 },
+    { "LC_NUMERIC", "numeric-decimal-point-wc", "46", 1, NULL },
+    { "LC_NUMERIC", "numeric-thousands-sep-wc", "0", 1, NULL },
+    { "LC_NUMERIC", "numeric-codeset", "ANSI_X3.4-1968", 0, "UTF-8" },
+    { "LC_COLLATE", "collate-nrules", "0", 1, NULL },
+    { "LC_COLLATE", "collate-rulesets", "", 0, NULL },
+    { "LC_COLLATE", "collate-symb-hash-sizemb", "0", 1, NULL },
+    { "LC_COLLATE", "collate-codeset", "ANSI_X3.4-1968", 0, "UTF-8" },
     { "LC_CTYPE", "ctype-class-names", "upper\";\"lower\";\"alpha\";\"digit\";\"xdigit\";\"space\";\"print\";\"graph\";\"blank\";\"cntrl\";\"punct\";\"alnum", 0, "upper\";\"lower\";\"alpha\";\"digit\";\"xdigit\";\"space\";\"print\";\"graph\";\"blank\";\"cntrl\";\"punct\";\"alnum\";\"combining\";\"combining_level3" },
     { "LC_CTYPE", "ctype-map-names", "toupper\";\"tolower", 0, "toupper\";\"tolower\";\"totitle" },
     { "LC_CTYPE", "ctype-width", "7", 1, "16" },
@@ -318,7 +346,8 @@ locale_keyword (const char *k, int show_cat, int show_key)
       if (!whole_time && strcmp (k, tkw[i].key)) continue;
       const char *val = tkw[i].val;
       if (!val) val = locale_charmap ();
-      else if (!strcmp (tkw[i].key, "time-era-entries") && is_utf8_locale (effective_locale ("TIME")))
+      else if (!strcmp (tkw[i].key, "time-era-entries") && recognized_locale (effective_locale ("TIME"))
+               && is_utf8_locale (effective_locale ("TIME")))
         val = "S";   /* glibc's C.UTF-8 quirk */
       if (show_cat && (!whole_time || i == 0)) puts ("LC_TIME");
       if (show_key)
@@ -459,6 +488,8 @@ locale_posix (WORD_LIST *list)
       puts ("C");
       puts ("C.utf8");
       puts ("POSIX");
+      if (en_us_locale ("en_US.utf8"))
+        puts ("en_US.utf8");
       return EXECUTION_SUCCESS;
     }
   if (maps)
