@@ -12,6 +12,10 @@ config/**
 !config/*.json
 !config/*.sh
 !config/*.list
+!config/*.inc
+!config/longopts-extra
+!config/gnu-usage/
+!config/gnu-usage/**
 !patches/
 patches/**
 !patches/*.patch
