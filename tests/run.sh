@@ -196,8 +196,10 @@ check 'passwd fields' python3 tests/passwd-fields.py out/bash
 # shadow-utils passwd options on fixture files as namespace root (r95-q-005, r95-q-006).
 check 'passwd options' python3 tests/passwd-options.py out/bash
 check 'passwd asks for a password as Debian does (r134-a5-052)' python3 tests/passwd-dialog.py out/bash
-check 'an ordinary user changes their own password through passwd serve (r134-a5-052)' python3 tests/passwd-service.py out/bash
+check 'passwd, chsh, chfn and gpasswd for an ordinary user through passwd serve (r134-a5-052)' python3 tests/passwd-service.py out/bash
 check 'passwd serve under ASan and UBSan (r134-a5-052)' bash tests/passwd-service-sanitize.sh out/bash
+check 'su, newgrp and sg for an ordinary user through su --serve (r134-a5-052)' python3 tests/su-service.py out/bash
+check 'su --serve under ASan and UBSan (r134-a5-052)' bash tests/passwd-service-sanitize.sh out/bash su
 check 'passwd diagnostics start with "passwd: ", no shell source prefix (r99-a1-006)' bash tests/r99-a1-006.sh out/bash
 # Own-account status records (a2-006, a2-007): fixture accounts in a private
 # user and mount namespace, so it needs a subordinate id range.
@@ -499,9 +501,9 @@ check 'clip sanitizer contracts' env CLIP_LOAD_ENV="$scratch/clip-probe/plain.sh
 check 'clip sanitizer rollback contracts' env CLIP_LOAD_ENV="$scratch/clip-probe/sanitize.sh" CLIP_ASAN_LIB="$(cat "$scratch/clip-probe/asan-runtime.txt")" python3 tests/sol-clip-faults.py out/bash
 check 'clip LONG_MAX index under sanitized probe' env CLIP_LOAD_ENV="$scratch/clip-probe/sanitize.sh" CLIP_ASAN_LIB="$(cat "$scratch/clip-probe/asan-runtime.txt")" python3 tests/sol-clip-check.py out/bash
   check 'su injected fixture build' python3 tests/sol-su-build.py "$scratch/su-native"
-  check 'su authentication boundaries' python3 tests/sol-su-check.py --fixture "$scratch/su-native/fixture" --shell out/bash --oracle
+  check 'su authentication boundaries' python3 tests/sol-su-check.py --fixture "$scratch/su-native/fixture" --shell out/bash
   check 'su sanitized fixture build' python3 tests/sol-su-build.py "$scratch/su-sanitize" --sanitize
-  check 'su boundaries under ASan+UBSan' env ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 python3 tests/sol-su-check.py --fixture "$scratch/su-sanitize/fixture" --oracle
+  check 'su boundaries under ASan+UBSan' env ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 python3 tests/sol-su-check.py --fixture "$scratch/su-sanitize/fixture"
   check 'tui and shared helpers sanitizer contracts' env BASHOS_TASK_DIR="$scratch/tui-contracts" bash tests/sol-tui-sanitize.sh out/bash
   check 'lpr delivery and cancel SIGPIPE under ASan+UBSan' bash tests/opus-lpr-sanitize.sh out/bash
   mkdir -p "$scratch/gpu-frames"

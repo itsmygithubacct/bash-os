@@ -263,6 +263,12 @@ bashos_cred_exec_build_env (const bashos_cred_exec_user *u, int keep_env,
   return bashos_ce_build_env (u, keep_env, env_policy);
 }
 
+int
+bashos_cred_exec_env_dangerous (const char *kv)
+{
+  return bashos_ce_env_name_is_dangerous (kv, strcspn (kv, "="), NULL);
+}
+
 void
 bashos_cred_exec_free_env (char **env)
 {
