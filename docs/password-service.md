@@ -37,10 +37,12 @@ sends nothing unless the kernel reports that root is listening.
   contains text.
 - The service checks passwords itself. An empty or locked hash never
   verifies. After a wrong password the answer takes a second.
-- Five wrong passwords for an account within ten minutes lock it for 15
-  minutes, for all of these commands together: they share one record for each
-  account, and only one guess at an account is checked at a time. A group
-  password has a record of its own.
+- Five wrong passwords within ten minutes stop a caller from guessing for 15
+  minutes. Nobody can lock another user out with this. `passwd`, `chsh` and
+  `chfn` ask only for the caller's own password and share login's record for
+  that account. `su`, `newgrp` and `sg` count for each caller and target,
+  in records (`su.CALLER.TARGET`, `group.CALLER.GID`) that login and `passwd`
+  never read or write. Only one guess under a record is checked at a time.
 - The listener reads nothing from a client. It forks one child per
   connection, at most 8 in total and one per uid, so one user cannot keep
   others out. A child that has not received a complete request after 10
@@ -120,8 +122,9 @@ and reports a code, so the session itself never holds a hash.
   agree as well.
 - `newgrp`, `sg`: a member of the group needs no password, also one listed
   only in `/etc/group`; anybody else needs the group's. Failures are counted
-  for each group. The uid and the supplementary groups stay the caller's
-  own; the groups are read from the kernel (`SO_PEERGROUPS`).
+  for each caller and group. The uid and the supplementary groups stay the
+  caller's own; the groups are read from the kernel (`SO_PEERGROUPS`). As in
+  Debian 13 the new group is not added to them.
 
 Then the session takes the caller's resource limits and priority, which it
 also reads from the kernel, sets the groups, the gid and the uid in that
@@ -172,8 +175,9 @@ gets, because the program runs as the same user. There can be 256 sessions,
 
 - An empty password never passes.
 - After an expired password `su` does not offer to set a new one. It refuses.
-- Five wrong passwords lock the target account for `su` and `passwd`, for
-  everybody, for 15 minutes. Root is not affected by this.
+- Five wrong passwords stop the caller from using `su` to that account, or
+  `newgrp` to that group, for 15 minutes. Other users, login, `passwd` and
+  root are not affected.
 - The program is a child of the service, not of the caller's shell. It is in
   the service's control group, and `ps` shows it there.
 - `SO_PEERPIDFD` needs Linux 6.5. On an older kernel nothing is started.

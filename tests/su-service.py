@@ -121,7 +121,6 @@ class SuService(harness.ServiceTest):
     def test_refusals(self):
         for name in ("bang", "empty", "star"):
             for word in (SECRET, b"", b"!", b"*"):
-                (self.root / f"fail/fail.{name}").unlink(missing_ok=True)
                 self.assertEqual(self.su(name, "-c", "id", data=word + b"\n"), (1, "", REFUSED), (name, word))
         self.assertEqual(self.su("bob", "-c", "id", data=b"wrong\n"), (1, "", REFUSED))
         self.assertEqual(self.su("bob", "-c", "id", data=b""), (1, "", REFUSED))
@@ -143,14 +142,35 @@ class SuService(harness.ServiceTest):
             self.assertEqual((status, out, err[:len(first)]), (1, "", first))
 
     def test_lockout(self):
+        """Wrong guesses stop only their caller, and only at that target."""
+        fail = self.root / "fail"
+        fail.mkdir(mode=0o700, exist_ok=True)
+        root = "COUNT=3\nLAST=1\nLOCKED_UNTIL=0\n"   # a record of login's
+        (fail / "fail.0").write_text(root)
+        for name in ("bob", "root"):
+            for _ in range(5):
+                self.assertEqual(self.su(name, "-c", "id", data=b"wrong\n"), (1, "", REFUSED))
+        def ann_is_locked():
+            for name in ("bob", "root"):
+                status, out, err = self.su(name, "-c", "id")
+                self.assertEqual((status, out), (1, ""))
+                self.assertRegex(err, r"^su: account locked; try again in \d+ seconds\n$")
+        ann_is_locked()
+        self.assertEqual(self.su("bob", "-c", "id", uid=KAY, data=b"wrong\n")[0], 1)
+        for name, uid in (("bob", BOB), ("root", 0)):
+            self.assertEqual(self.su(name, "-c", "id -u", uid=KAY), (0, f"{uid}\n", ""))
+        ann_is_locked()
+        self.assertIn(f"{KAY}\n", self.su("kay", "-c", "id -u")[1])
+        self.assertEqual((fail / "fail.0").read_text(), root)
+        self.assertEqual({x.name for x in fail.glob("fail.*")}, {"fail.0", f"fail.su.{ANN}.{BOB}", f"fail.su.{ANN}.0"})
+
+    def test_lockout_group(self):
         for _ in range(5):
-            self.su("bob", "-c", "id", data=b"wrong\n")
-        status, out, err = self.su("bob", "-c", "id")
-        self.assertEqual((status, out), (1, ""))
-        self.assertRegex(err, r"^su: account locked; try again in \d+ seconds\n$")
-        # passwd keeps the same record.
-        self.assertIn("COUNT=5", (self.root / f"fail/fail.{BOB}").read_text())
-        self.assertEqual(self.su("kay", "-c", "id -u")[0], 0)
+            self.su("--newgrp", "gate", data=b"wrong\n")
+        self.assertIn("locked", self.su("--newgrp", "gate")[2])
+        self.assertEqual(self.su("--sg", "gate", "id -g", uid=KAY), (0, f"Password: {GATE}\n", ""))
+        self.assertIn("locked", self.su("--newgrp", "gate")[2])
+        self.assertEqual([x.name for x in (self.root / "fail").glob("fail.*")], [f"fail.group.{ANN}.{GATE}"])
 
     def test_service_down(self):
         self.stop()
@@ -233,9 +253,15 @@ class SuService(harness.ServiceTest):
         self.assertEqual(self.su("--newgrp", "open"), (1, "", "newgrp: permission denied\n"))
         self.assertEqual(self.su("--newgrp", "nosuch"), (1, "", "newgrp: no such group\n"))
         self.assertEqual(self.su("--newgrp", "club", "-c", "exit 9", data=b"")[0], 9)
-        for _ in range(5):
-            self.su("--newgrp", "gate", data=b"wrong\n")
-        self.assertIn("locked", self.su("--newgrp", "gate")[2])
+
+    def test_newgrp_twice(self):
+        """As Debian's newgrp: the new group is the gid, and does not stay in
+        the list for the next one."""
+        inner = f"{self.binary} --norc -c 'su --newgrp ann -c \"id -G; grep Groups /proc/self/status\"'"
+        for groups, kept in (((ANN,), ""), ((ANN, OPEN), f" {OPEN}")):
+            status, out, err = self.su("--newgrp", "club", "-c", inner, data=b"", groups=groups)
+            self.assertEqual((status, out.split("\n")[0]), (0, f"{ANN}{kept}"), err)
+            self.assertEqual(out.split("Groups:")[1].split(), f"{ANN}{kept}".split())
 
     # On a terminal
 
@@ -244,7 +270,8 @@ class SuService(harness.ServiceTest):
     def test_terminal_shell(self):
         status, out = self.terminal(ANN, ["-s", "/bin/sh", "bob"], [
             (self.ASK, SECRET), ("$ ", b"id -u; stty size; echo $PPID"), ("$ ", b"sleep 60"), ("sleep 60", b"\x03"),
-            ("$ ", b"sleep 61"), ("sleep 61", b"\x1a"), ("$ ", b"jobs; kill -9 %1; wait; stty -echo"), ("$ ", b"exit 5")])
+            ("$ ", b"sleep 61"), ("sleep 61", b"\x1a"), ("$ ", b"jobs; kill -9 %1; wait; stty -echo"),
+            ("$ ", b"exit 5; exit 5")])   # the first one fails if dash has not noticed yet that the job is gone
         self.assertEqual(status, 5, out)
         self.assertIn(f"{BOB}\n", out)
         self.assertIn("Stopped", out)

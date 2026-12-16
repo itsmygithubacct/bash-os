@@ -32,6 +32,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
@@ -80,7 +81,7 @@ asv_unmap (void *p, size_t size)
   munmap (p, size);
 }
 
-/* ---- The failure record of one account or group ---------------------- */
+/* ---- A record of wrong guesses ---------------------------------------- */
 
 typedef struct {
   char path[256];
@@ -96,7 +97,7 @@ asv_failures_close (asv_failures *f)
   f->guard = -1;
 }
 
-/* Read the record of KEY in DIR, after any other guess at it has finished.
+/* Read the record of KEY in DIR, after any other guess under it has finished.
    -1 if it cannot be kept; a service then refuses. */
 static int
 asv_failures_open (asv_failures *f, const char *dir, const char *key)
@@ -326,13 +327,28 @@ asv_unique_uid (const char *passwd, uid_t uid, bashos_auth_user *out)
   return found == 1 && *name && !bashos_lookup_user (name, out) && out->uid == uid ? 0 : -1;
 }
 
+#define ASV_SO_PEERPIDFD 77   /* Linux 6.5; an older C library may not have it */
+
+/* 1 if the process that connected still exists, so that what was read about
+   its pid before was about it; 0 if not, -1 if the kernel cannot tell. */
+static int
+asv_peer_alive (int fd)
+{
+  int pidfd = -1;
+  socklen_t size = sizeof pidfd;
+  if (getsockopt (fd, SOL_SOCKET, ASV_SO_PEERPIDFD, &pidfd, &size) < 0) return errno == ENOPROTOOPT ? -1 : 0;
+  int alive = !syscall (SYS_pidfd_send_signal, pidfd, 0, NULL, 0);
+  close (pidfd);
+  return alive;
+}
+
 /* SO_PEERCRED gives the effective uid at connect time, in this process's
    terms.  Refuse besides a process that a setuid program would not have
    helped either: one that runs under more than one uid, in another user
    namespace or with no_new_privs.  This can only refuse: it never names an
    account. */
 static int
-asv_peer_is_plain (const struct ucred *peer)
+asv_peer_is_plain (int fd, const struct ucred *peer)
 {
   char path[64], ours[64], theirs[64], line[256];
   if (peer->pid <= 0) return 0;   /* not visible here */
@@ -353,7 +369,7 @@ asv_peer_is_plain (const struct ucred *peer)
     else if (sscanf (line, "NoNewPrivs: %u", &fixed) == 1 && fixed)
       plain = 0;
   fclose (f);
-  return plain;
+  return plain && asv_peer_alive (fd);   /* an old kernel cannot tell */
 }
 
 static int
@@ -548,7 +564,7 @@ asv_accept (const asv_service *s, int listener, int lock, asv_child *child,
       /* SIGALRM, the only signal not blocked here, ends a client that does
          not send its request in time.  Nothing has been done before that. */
       alarm (ASV_READ_SECONDS);
-      if (!asv_peer_is_plain (&peer)) { asv_answer (fd, ASV_DENIED, 0); _exit (0); }
+      if (!asv_peer_is_plain (fd, &peer)) { asv_answer (fd, ASV_DENIED, 0); _exit (0); }
       s->serve (fd, &peer, &caller, &started[slot]);
       _exit (0);
     }

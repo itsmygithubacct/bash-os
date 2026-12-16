@@ -27,7 +27,6 @@
 /* Linux values that an older C library may not have. */
 #define SES_TIOCGPTPEER _IO ('T', 0x41)
 #define SES_SO_PEERGROUPS 59
-#define SES_SO_PEERPIDFD 77
 
 enum { SES_SU = 1, SES_NEWGRP };
 enum { SES_NEED_PASSWORD = ASV_OWN };   /* an answer: the group has one */
@@ -447,6 +446,17 @@ ses_run (int sock, int fds[SES_FDS], const ses_plan *p)
 
 /* ---- The service, as root --------------------------------------------- */
 
+/* Wrong guesses are counted for each caller and target, so that nobody can
+   lock an account or a group for others.  Neither login nor passwd reads these
+   records: a name of theirs never has a `.'. */
+enum { SES_KEY = 40 };
+
+static void
+ses_key (char key[SES_KEY], const char *what, uid_t caller, unsigned long target)
+{
+  snprintf (key, SES_KEY, "%s.%lu.%lu", what, (unsigned long) caller, target);
+}
+
 /* Compare SECRET with the hash PHC, whose failures are counted under KEY. */
 static int
 ses_verify (const ses_request *q, const char *key, const char *phc, unsigned int *value)
@@ -464,11 +474,11 @@ ses_verify (const ses_request *q, const char *key, const char *phc, unsigned int
 
 /* Check the password of the account that su is to become. */
 static int
-ses_check_user (const ses_request *q, const bashos_auth_user *u, unsigned int *value)
+ses_check_user (const ses_request *q, uid_t caller, const bashos_auth_user *u, unsigned int *value)
 {
-  char key[16], phc[512] = "";
+  char key[SES_KEY], phc[512] = "";
   int days, fd, code;
-  snprintf (key, sizeof key, "%lu", (unsigned long) u->uid);
+  ses_key (key, "su", caller, u->uid);
   if (bashos_route_present (BASHOS_ROUTE_IDENTITY_NODE))   /* authority-route.h: the kernel decides */
     {
       struct bashos_auth_v2_identity identity;
@@ -502,10 +512,10 @@ ses_check_user (const ses_request *q, const bashos_auth_user *u, unsigned int *v
 
 /* Check the password of the group GID for one who is not a member. */
 static int
-ses_check_group (const ses_request *q, gid_t gid, unsigned int *value)
+ses_check_group (const ses_request *q, uid_t caller, gid_t gid, unsigned int *value)
 {
-  char key[24], *line, *field[4];
-  snprintf (key, sizeof key, "group-%lu", (unsigned long) gid);
+  char key[SES_KEY], *line, *field[4];
+  ses_key (key, "group", caller, gid);
   if (asv_entry (ses_etc ("GSHADOW_FILE", "/etc/gshadow"), q->target, &line, field, 4) < 0
       && asv_entry (ses_group_path (), q->target, &line, field, 4) < 0)
     return ASV_DENIED;
@@ -544,7 +554,8 @@ ses_resolve (const ses_request *q, int sock, const bashos_auth_user *caller, ses
   p->program = "newgrp";
   p->user = *caller;
   p->gid = caller->gid;
-  /* The caller keeps the groups it has, as the kernel knows them. */
+  /* The caller keeps the groups it has, as the kernel knows them.  As on
+     Debian the new one is not added: it lasts until the next newgrp. */
   socklen_t size = 0;
   if (getsockopt (sock, SOL_SOCKET, SES_SO_PEERGROUPS, NULL, &size) < 0 && errno != ERANGE) return -1;
   if (!(p->groups = malloc (size + sizeof *p->groups))
@@ -565,7 +576,7 @@ ses_resolve (const ses_request *q, int sock, const bashos_auth_user *caller, ses
 /* Have a child of our own read the secrets, so that the process which later
    runs with the user's rights has never held any but the request. */
 static asv_reply
-ses_check (const ses_request *q, const ses_plan *p)
+ses_check (const ses_request *q, uid_t caller, const ses_plan *p)
 {
   asv_reply reply = { ASV_FAILED, 0 };
   int pipes[2];
@@ -574,7 +585,8 @@ ses_check (const ses_request *q, const ses_plan *p)
   if (pid == 0)
     {
       unsigned int value = 0;
-      int code = p->kind == SES_SU ? ses_check_user (q, &p->user, &value) : ses_check_group (q, p->gid, &value);
+      int code = p->kind == SES_SU ? ses_check_user (q, caller, &p->user, &value)
+                                     : ses_check_group (q, caller, p->gid, &value);
       reply = (asv_reply) { (uint32_t) code, value };
       _exit (write (pipes[1], &reply, sizeof reply) != sizeof reply);
     }
@@ -590,20 +602,16 @@ ses_check (const ses_request *q, const ses_plan *p)
 
 /* A program that root starts in the caller's place gets the caller's limits
    and priority.  They are read from the kernel: what a client says could
-   raise them.  The pidfd shows that the pid was still the caller's. */
+   raise them.  asv_peer_alive shows that the pid was still the caller's. */
 static int
 ses_limits (int sock, pid_t pid)
 {
   struct rlimit limit[RLIM_NLIMITS];
-  int pidfd = -1;
-  socklen_t size = sizeof pidfd;
-  if (getsockopt (sock, SOL_SOCKET, SES_SO_PEERPIDFD, &pidfd, &size) < 0) return -1;
   int known = 1;
   for (int i = 0; i < RLIM_NLIMITS; i++) if (prlimit (pid, i, NULL, &limit[i]) < 0) known = 0;
   errno = 0;
   int nice = getpriority (PRIO_PROCESS, (id_t) pid);
-  if (errno || syscall (SYS_pidfd_send_signal, pidfd, 0, NULL, 0) < 0) known = 0;
-  close (pidfd);
+  if (errno || asv_peer_alive (sock) != 1) known = 0;
   for (int i = 0; known && i < RLIM_NLIMITS; i++) if (setrlimit (i, &limit[i]) < 0) known = 0;
   return known && !setpriority (PRIO_PROCESS, 0, nice) ? 0 : -1;
 }
@@ -635,7 +643,7 @@ ses_serve (int sock, const struct ucred *peer, const bashos_auth_user *caller,
   if (fds[0] >= 0 && ses_request_ok (q))
     {
       int check = ses_resolve (q, sock, caller, &plan);
-      if (check > 0) reply = ses_check (q, &plan);
+      if (check > 0) reply = ses_check (q, caller->uid, &plan);
       else if (!check) reply.code = ASV_OK;
       if (check >= 0 && reply.code != SES_NEED_PASSWORD)
         {
