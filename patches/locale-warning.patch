@@ -1,0 +1,151 @@
+--- locale.c
++++ locale.c
+@@ -76,6 +76,9 @@
+    if (and only if) LC_ALL has not been assigned a value. */
+ static int reset_locale_vars (void);
+ 
++/* bash-os: in variables.c; no "cannot change locale" warning for a utility. */
++extern int bashos_locale_quiet (void);
++
+ static void locale_setblanks (void);
+ static int locale_isutf8 (char *);
+ 
+@@ -251,7 +254,7 @@
+ 	}
+ #if defined (HAVE_SETLOCALE)
+       r = *lc_all ? ((x = setlocale (LC_ALL, lc_all)) != 0) : reset_locale_vars ();
+-      if (x == 0)
++      if (x == 0 && bashos_locale_quiet () == 0)
+ 	{
+ 	  if (errno == 0)
+ 	    internal_warning ("setlocale: LC_ALL: %s (%s)", _("cannot change locale"), lc_all);
+@@ -326,7 +329,7 @@
+     }
+ #endif /* HAVE_SETLOCALE */
+   
+-  if (x == 0)
++  if (x == 0 && bashos_locale_quiet () == 0)
+     {
+       if (errno == 0)
+ 	internal_warning("setlocale: %s: %s (%s)", var, _("cannot change locale"), get_locale_var (var));
+--- subst.c
++++ subst.c
+@@ -203,6 +203,7 @@
+ /* Extern functions and variables from different files. */
+ extern struct fd_bitmap *current_fds_to_close;
+ extern int wordexp_only;
++extern int bashos_utility_env;	/* bash-os: variables.c */
+ extern int singlequote_translations;
+ extern int extended_quote;
+ 
+@@ -13188,6 +13189,9 @@
+      to exit. See the STRICT_POSIX checks below. */
+   is_special_builtin = posixly_correct && command && find_special_builtin (command);
+ 
++  bashos_utility_env = is_nullcmd == 0 && command && find_function (command) == 0
++			&& bashos_standalone_command (command);
++
+   savecmd = this_command_name;
+   for (temp_list = varlist; temp_list; temp_list = temp_list->next)
+     {
+--- variables.c
++++ variables.c
+@@ -22,6 +22,7 @@
+ 
+ #include "bashtypes.h"
+ #include "posixstat.h"
++#include <errno.h>
+ #include "posixtime.h"
+ 
+ #if defined (__QNX__)
+@@ -1031,9 +1032,52 @@
+    (shell.c), or NULL. */
+ extern const char *bashos_startup_script;
+ 
++/* bash-os: non-zero when FILE, a script in a system command directory, only
++   starts one of the image's programs: it names itself with
++   BASHOS_SHIM_COMMAND or has an exec line for a file under /opt or
++   /bash-os. */
++static int
++bashos_launcher_script (const char *file)
++{
++  static const char *const dirs[] = {
++    "/usr/local/bin/", "/usr/local/sbin/", "/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/"
++  };
++  char buf[8192], *p, *e;
++  ssize_t n;
++  size_t i;
++  int fd;
++
++  for (i = 0; i < sizeof (dirs) / sizeof (dirs[0]); i++)
++    if (STREQN (file, dirs[i], strlen (dirs[i])))
++      break;
++  if (i == sizeof (dirs) / sizeof (dirs[0]))
++    return 0;
++  fd = open (file, O_RDONLY|O_NONBLOCK|O_CLOEXEC);
++  if (fd < 0)
++    return 0;
++  n = read (fd, buf, sizeof (buf) - 1);
++  close (fd);
++  if (n <= 0)
++    return 0;
++  buf[n] = '\0';
++  if (strstr (buf, "BASHOS_SHIM_COMMAND="))
++    return 1;
++  for (p = buf; p; p = e ? e + 1 : e)
++    {
++      e = strchr (p, '\n');
++      if (e)
++	*e = '\0';
++      p += strspn (p, " \t");
++      if (STREQN (p, "exec ", 5) && (strstr (p, " /opt/") || strstr (p, " /bash-os/")))
++	return 1;
++    }
++  return 0;
++}
++
+ /* bash-os: non-zero when the script this shell runs is one of the image's
+    command implementations: the /bin/<cmd> shim (any file named _bash_shim,
+-   reached through its symlinks) or a wrapper directly in /bash-os or /bash.
++   reached through its symlinks), a wrapper directly in /bash-os or /bash, or
++   a launcher.
+    Such a script runs a utility in place of a program, and a program exec'd
+    from a removed directory prints nothing about it (r91-a3-003). */
+ static int
+@@ -1048,7 +1092,7 @@
+   if (real == 0)
+     return 0;
+   slash = strrchr (real, '/');
+-  r = slash && STREQ (slash + 1, "_bash_shim");
++  r = (slash && STREQ (slash + 1, "_bash_shim")) || bashos_launcher_script (real);
+   if (r == 0 && slash && slash != real)
+     {
+       *slash = '\0';
+@@ -1058,6 +1102,27 @@
+   return r;
+ }
+ 
++/* bash-os: non-zero while the assignments before a command are for a builtin
++   that stands in for a utility (subst.c). */
++int bashos_utility_env = 0;
++
++/* bash-os: setlocale's "cannot change locale" warning is the shell's.  It is
++   not given for `LC_ALL=xx sort FILE' or by the script behind a command, as
++   the program either stands in for would not give it (r134-a2-035). */
++int
++bashos_locale_quiet (void)
++{
++  static int script = -1;
++  int e = errno;
++
++  if (bashos_utility_env && assigning_in_environment)
++    return 1;
++  if (script < 0)
++    script = bashos_command_script (bashos_startup_script);
++  errno = e;
++  return script;
++}
++
+ /* bash-os: the working directory at start-up. When getcwd fails because
+    the directory was removed, bash reports "shell-init: error retrieving
+    current directory". A command implementation does not report it, as the
