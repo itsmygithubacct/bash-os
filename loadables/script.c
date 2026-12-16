@@ -253,6 +253,18 @@ bsc_time_stamp (char *stamp, size_t size)
     }
 }
 
+/* The size recorded in the logs: standard output's terminal, else COLUMNS
+   and LINES, else -1, as util-linux has it. */
+static void
+bsc_log_size (int *cols, int *rows)
+{
+    struct winsize ws = { 0 };
+    ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws);
+    const char *c = getenv ("COLUMNS"), *r = getenv ("LINES");
+    *cols = ws.ws_col ? ws.ws_col : c && atoi (c) > 0 ? atoi (c) : -1;
+    *rows = ws.ws_row ? ws.ws_row : r && atoi (r) > 0 ? atoi (r) : -1;
+}
+
 static void
 bsc_session_marker (FILE *fp, int start, int status, const char *cmd)
 {
@@ -272,11 +284,11 @@ bsc_session_marker (FILE *fp, int start, int status, const char *cmd)
         if (isatty (STDIN_FILENO)) {
             const char *term = getenv ("TERM");
             const char *tty = ttyname (STDIN_FILENO);
-            struct winsize ws = { 0 };
+            int cols, rows;
             if (term) { fprintf (fp, "%sTERM=\"%s\"", x ? " " : "", term); x = 1; }
             if (tty) { fprintf (fp, "%sTTY=\"%s\"", x ? " " : "", tty); x = 1; }
-            ioctl (STDIN_FILENO, TIOCGWINSZ, &ws);
-            fprintf (fp, "%sCOLUMNS=\"%d\" LINES=\"%d\"", x ? " " : "", ws.ws_col, ws.ws_row);
+            bsc_log_size (&cols, &rows);
+            fprintf (fp, "%sCOLUMNS=\"%d\" LINES=\"%d\"", x ? " " : "", cols, rows);
         } else
             fprintf (fp, "%s<not executed on terminal>", x ? " " : "");
         fputs ("]\n", fp);
@@ -475,16 +487,23 @@ bsc_record_cmd (WORD_LIST *args)
         char tmp[256];
         bsc_time_stamp (tmp, sizeof tmp);
         bsc_timing_header (ftim, 1, "START_TIME", tmp);
-        bsc_timing_header (ftim, 1, "TERM", getenv ("TERM") ? getenv ("TERM") : "unknown");
-        snprintf (tmp, sizeof tmp, "%u", ws.ws_col ? ws.ws_col : 80);
-        bsc_timing_header (ftim, 1, "COLUMNS", tmp);
-        snprintf (tmp, sizeof tmp, "%u", ws.ws_row ? ws.ws_row : 24);
-        bsc_timing_header (ftim, 1, "LINES", tmp);
+        /* The terminal is described only when there is one (r134-a5-056). */
+        if (isatty (STDIN_FILENO)) {
+            const char *term = getenv ("TERM"), *tty = ttyname (STDIN_FILENO);
+            int cols, rows;
+            bsc_log_size (&cols, &rows);
+            if (term) bsc_timing_header (ftim, 1, "TERM", term);
+            if (tty) bsc_timing_header (ftim, 1, "TTY", tty);
+            snprintf (tmp, sizeof tmp, "%d", cols);
+            bsc_timing_header (ftim, 1, "COLUMNS", tmp);
+            snprintf (tmp, sizeof tmp, "%d", rows);
+            bsc_timing_header (ftim, 1, "LINES", tmp);
+        }
         bsc_timing_header (ftim, 1, "SHELL", rec_shell);
         if (given_cmd) bsc_timing_header (ftim, 1, "COMMAND", given_cmd);
+        if (tim_path) bsc_timing_header (ftim, 1, "TIMING_LOG", tim_path);
         if (out_path) bsc_timing_header (ftim, 1, "OUTPUT_LOG", out_path);
         if (in_path)  bsc_timing_header (ftim, 1, "INPUT_LOG", in_path);
-        if (tim_path) bsc_timing_header (ftim, 1, "TIMING_LOG", tim_path);
     }
 
     /* Inherit window size to slave. */
