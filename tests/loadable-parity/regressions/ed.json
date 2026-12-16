@@ -7,7 +7,8 @@
     "Bash type and help metadata for the ed builtin and its GNU synopsis.",
     "Every existing POSIX case is now compared with GNU ed (parity) instead of a hand-written expectation.",
     "Guest pass 5 G72: addressed a/i/c, g and v, s with \\1..\\9 and &, the diff -e | ed flow, ?/h/H and exit statuses, -p and -s, l wrapping, missing final newline, unreadable FILE.",
-    "GNU ed 1.21.1 script files: standard input that is a regular file stops at the first error."
+    "GNU ed 1.21.1 script files: standard input that is a regular file stops at the first error.",
+    "r134-a5-016: +LINE, +/RE and +?RE operands."
   ],
   "exclusions": [
     "Terminal sessions (prompt echo, interrupts, the modified-buffer warning at a tty) are covered by the parity-vm terminal suites."
@@ -26,7 +27,7 @@
       "id": "metadata_help",
       "kind": "contract",
       "purpose": "The Bash help entry shows the GNU ed synopsis and documents the script-file and exit-status rules.",
-      "script": "doc=$(help ed)\n[[ $doc == *'ed [-EGlqrsv] [-p PROMPT] [--strip-trailing-cr] [FILE | !COMMAND]'* ]]\n[[ $doc == *'Edit text with the standard line editor.'* ]]\n[[ $doc == *'When standard'*'input is a file, the first error ends ed.'* ]]\nprintf 'help metadata ok\\n'\n",
+      "script": "doc=$(help ed)\n[[ $doc == *'ed [-EGlqrsv] [-p PROMPT] [--strip-trailing-cr] [[+LINE] FILE | !COMMAND]'* ]]\n[[ $doc == *'Edit text with the standard line editor.'* ]]\n[[ $doc == *'When standard'*'input is a file, the first error ends ed.'* ]]\nprintf 'help metadata ok\\n'\n",
       "expected_status": 0,
       "stdout": "help metadata ok\n",
       "stderr": "empty"
@@ -248,6 +249,17 @@
       ],
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-start-line",
+      "kind": "parity",
+      "purpose": "r134-a5-016: +LINE, +/RE and +?RE before the file name set the current line, as in GNU ed. Standard error is kept apart because only the order of the two streams differs.",
+      "requires": [
+        "ed"
+      ],
+      "script": "printf 'one\\ntwo\\nthree\\ntwo b\\nfive\\n' > f; : > empty; printf '.=\\nq\\n' > s; mkdir d\nrun () { rc=0; printf '.=\\nq\\n' | ed \"$@\" 2>err || rc=$?; cat err; echo \"rc=$rc\"; }\nfor a in +2 +0 +5 +6 +99 +/two +/TWO '+?two' '+?zz' + +x +-1 +/two/ '+/tw.*b' '+/[' +2x '+$' +02 +/ +,p '+/one/;//' +3p; do run $a f; run -s $a f; done\nrun '+/two b' f; run +3 +2 f; run +3 +/two f; run +/two +3 f; run '+/two\\|five' f; run -E '+/two|five' f\nrun f +2; run -- +2 f; run +2 -- f; run +2; run +2 nosuch; run +2 empty; run +/x empty; run +2 '!echo a; echo b'; run +2 d; run +2 f g\nfor a in +2 +/zz +x; do rc=0; ed $a f < s 2>err || rc=$?; cat err; echo \"rc=$rc\"; done\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
