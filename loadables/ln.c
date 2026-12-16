@@ -137,7 +137,7 @@ ln_make_backup (const char *dst, const ln_opts *o, char **made)
     if (kind == LN_BK_NUMBERED) snprintf (name, len, "%s.~%d~", dst, highest + 1);
     else snprintf (name, len, "%s%s", dst, suffix);
     if (rename (dst, name) < 0) {
-        ln_err ("cannot backup '%s': %s", dst, strerror (errno));
+        ln_err ("cannot backup %s: %s", bos_qaf (dst), strerror (errno));
         free (name);
         return -1;
     }
@@ -313,7 +313,7 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
     if (!o->sym) {
         int r = o->logical ? stat (src, &sst) : lstat (src, &sst);
         if (r < 0) {
-            ln_err ("failed to access '%s': %s", src, strerror (errno));
+            ln_err ("failed to access %s: %s", bos_qaf (src), strerror (errno));
             return 1;
         }
         if (S_ISDIR (sst.st_mode)) {
@@ -330,7 +330,7 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
         if (abs_src && abs_dir) text = ln_relpath (abs_src, abs_dir);
         free (abs_dir); free (dcopy);
         if (!text) {
-            ln_err ("cannot compute a relative name for '%s'", src);
+            ln_err ("cannot compute a relative name for %s", bos_qaf (src));
             free (abs_src);
             return 1;
         }
@@ -345,13 +345,13 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
             && !S_ISDIR (dst_st.st_mode) && (!o->sym || stat (real, &sst) == 0)
             && dst_st.st_dev == sst.st_dev && dst_st.st_ino == sst.st_ino
             && (sst.st_nlink == 1 || ln_same_entry (real, dst))) {
-            ln_err ("'%s' and '%s' are the same file", target, dst);
+            ln_err ("%s and %s are the same file", bos_qaf (target), bos_qaf (dst));
             rc = 1;
             goto out;
         }
         if (o->inter) {
             fflush (stdout);
-            fprintf (stderr, "ln: replace '%s'? ", dst);
+            fprintf (stderr, "ln: replace %s? ", bos_qaf (dst));
             fflush (stderr);
             int c = getchar (), a = c;
             while (c != EOF && c != '\n') c = getchar ();
@@ -366,7 +366,7 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
             for (int i = 0; i < o->nmade; i++)
                 if (o->made[i].dev == dst_st.st_dev && o->made[i].ino == dst_st.st_ino
                     && ln_same_entry (o->made[i].name, dst)) {
-                    ln_err ("will not overwrite just-created '%s' with '%s'", dst, src);
+                    ln_err ("will not overwrite just-created %s with %s", bos_qaf (dst), bos_qaf (src));
                     rc = 1;
                     goto out;
                 }
@@ -381,18 +381,20 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
     if (r < 0) {
         int e = errno;
         /* coreutils names the source only when it may be the culprit. */
-        if (o->sym) ln_err ("failed to create symbolic link '%s': %s", dst, strerror (e));
-        else if (e == EMLINK) ln_err ("failed to create hard link to '%s': %s", src, strerror (e));
+        if (o->sym && (e == ENAMETOOLONG || !*src))
+            ln_err ("failed to create symbolic link %s -> %s: %s", bos_qaf (dst), bos_qaf (src), strerror (e));
+        else if (o->sym) ln_err ("failed to create symbolic link %s: %s", bos_qaf (dst), strerror (e));
+        else if (e == EMLINK) ln_err ("failed to create hard link to %s: %s", bos_qaf (src), strerror (e));
         else if (e == EEXIST || e == EDQUOT || e == ENOSPC || e == EROFS)
-            ln_err ("failed to create hard link '%s': %s", dst, strerror (e));
-        else ln_err ("failed to create hard link '%s' => '%s': %s", dst, src, strerror (e));
+            ln_err ("failed to create hard link %s: %s", bos_qaf (dst), strerror (e));
+        else ln_err ("failed to create hard link %s => %s: %s", bos_qaf (dst), bos_qaf (src), strerror (e));
         if (backup) (void) rename (backup, dst);
         rc = 1;
         goto out;
     }
     if (o->verbose) {
-        if (backup) printf ("'%s' ~ '%s' %s '%s'\n", backup, dst, o->sym ? "->" : "=>", target);
-        else printf ("'%s' %s '%s'\n", dst, o->sym ? "->" : "=>", target);
+        if (backup) printf ("%s ~ %s %s %s\n", bos_qaf (backup), bos_qaf (dst), o->sym ? "->" : "=>", bos_qaf (target));
+        else printf ("%s %s %s\n", bos_qaf (dst), o->sym ? "->" : "=>", bos_qaf (target));
     }
 out:
     free (abs_src);
@@ -527,7 +529,7 @@ ln_builtin (WORD_LIST *list)
     }
     if (o.notarget) {
         if (n < 2) {
-            ln_err ("missing destination file operand after '%s'", ops[0]);
+            ln_err ("missing destination file operand after %s", bos_qaf (ops[0]));
             ln_hint ();
             free (ops);
             return EXECUTION_FAILURE;
@@ -553,8 +555,8 @@ ln_builtin (WORD_LIST *list)
             int sr = o.nodere ? lstat (last, &st) : stat (last, &st), se = errno;
             int isdir = sr == 0 && S_ISDIR (st.st_mode);
             if (n > 2 && !isdir) {
-                if (sr < 0) ln_err ("target '%s': %s", last, strerror (se));
-                else ln_err ("target '%s' is not a directory", last);
+                if (sr < 0) ln_err ("target %s: %s", bos_qaf (last), strerror (se));
+                else ln_err ("target %s is not a directory", bos_qaf (last));
                 free (ops);
                 return EXECUTION_FAILURE;
             }
@@ -569,7 +571,7 @@ ln_builtin (WORD_LIST *list)
     } else {
         struct stat st;
         if (stat (dir, &st) < 0 || !S_ISDIR (st.st_mode)) {
-            ln_err ("target directory '%s': %s", dir, stat (dir, &st) < 0 ? strerror (errno) : "Not a directory");
+            ln_err ("target directory %s: %s", bos_qaf (dir), stat (dir, &st) < 0 ? strerror (errno) : "Not a directory");
             free (ops);
             return EXECUTION_FAILURE;
         }

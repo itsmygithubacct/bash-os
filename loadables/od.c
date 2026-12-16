@@ -40,6 +40,7 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "name-error.h"
 #include "longopt-normalize.h"
 #include "bos-gnu-help.h"
@@ -726,7 +727,7 @@ od_parse_type (const char *type, od_opts *o)
                 bytes = (int) n;
                 if (is_float ? (bytes != 4 && bytes != 8 && (bytes != 16 || !OD_LONG_DOUBLE))
                              : (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8)) {
-                    builtin_error ("invalid type string '%s';", type);
+                    builtin_error ("invalid type string %s;", bos_q (type));
                     fprintf (stderr, "this system doesn't provide a %ld-byte %s type\n",
                              n, is_float ? "floating point" : "integral");
                     return -1;
@@ -742,7 +743,7 @@ od_parse_type (const char *type, od_opts *o)
             added = is_float ? od_add_spec (o, 'f', 0, bytes)
                              : od_add_spec (o, 'i', base, bytes);
         } else {
-            builtin_error ("invalid character '%c' in type string '%s'", base, type);
+            builtin_error ("invalid character '%c' in type string %s", base, bos_q (type));
             return -1;
         }
         if (*p == 'z') {
@@ -887,7 +888,9 @@ od_open_stdin (void)
     if (!in) {
         int error = errno;
         if (fd >= 0) close (fd);
-        builtin_error ("stdin: %s", strerror (error));
+        builtin_error ("'standard input': %s", strerror (error));
+        if (error == EBADF)      /* and once more as od closes it */
+            builtin_error ("standard input: %s", strerror (error));
     }
     return in;
 }
@@ -913,29 +916,20 @@ static const struct lon_option od_longopts[] = {
 static int
 od_parse_endian (const char *v)
 {
-    static const char *const names[] = { "little", "big" };
-    size_t len = strlen (v);
-    int match = -1, count = 0;
-    for (int i = 0; i < 2; i++) {
-        if (!strcmp (v, names[i])) { match = i; count = 1; break; }
-        if (!strncmp (v, names[i], len)) { match = i; count++; }
-    }
-    if (count == 1) {
-        od_big_endian = (match == 1);
-        return 0;
-    }
-    builtin_error ("%s argument '%s' for '--endian'",
-                   count > 1 ? "ambiguous" : "invalid", v);
-    fputs ("Valid arguments are:\n  - 'little'\n  - 'big'\n", stderr);
-    lon_try_help ();
-    return -1;
+    static const char *const names[] = { "little", "big", NULL };
+    static const int values[] = { 0, 1 };
+    int big = bos_argmatch ("od", "--endian", v, names, values);
+    if (big < 0)
+        return -1;
+    od_big_endian = big;
+    return 0;
 }
 
 /* GNU's compatibility-mode operand error. */
 static int
 od_extra_operand (const char *w)
 {
-    builtin_error ("extra operand '%s'", w);
+    builtin_error ("extra operand %s", bos_q (w));
     builtin_error ("compatibility mode supports at most one file");
     lon_try_help ();
     return EXECUTION_FAILURE;

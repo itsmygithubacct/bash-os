@@ -1,14 +1,12 @@
 --- head.c.orig
 +++ head.c
-@@ -34,133 +34,514 @@
- 
+@@ -35,4 +35,5 @@
  #include <stdio.h>
  #include <errno.h>
 +#include <stdint.h>
  #include "chartypes.h"
  
- #include "builtins.h"
- #include "shell.h"
+@@ -41,4 +42,8 @@
  #include "bashgetopt.h"
  #include "common.h"
 +#include "gnu-longopt.h"
@@ -17,7 +15,7 @@
 +#include "pipe-peek.h"
  
  #if !defined (errno)
- extern int errno;
+@@ -46,121 +51,497 @@
  #endif
  
 +#define HEAD_BUFSIZE 65536

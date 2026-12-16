@@ -2518,6 +2518,10 @@ bd_ifdef (bd_parse *ps, const char *name)
 /* Options that take an argument: the rest of the word or the next one. */
 #define BD_SHORT_ARG "CUxXLWIFDS"
 
+/* bd_short's result for a refusal that diffutils prints without its Try
+   line. -1 is one that the line follows. */
+#define BD_NO_HINT (-2)
+
 /* Apply one short option C with argument ARG (NULL when it takes none). */
 static int
 bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
@@ -2576,10 +2580,16 @@ bd_short (bd_parse *ps, int c, const char *arg, int *nlabels)
     case 'Z': o->zflag = 1; break;
     case 'y': return bd_style (ps, BD_SBS);
     case 'x': return bd_add_exclude (ps, arg, strlen (arg));
-    case 'S': o->starting_file = arg; break;
-    case 'X': return bd_exclude_from (ps, arg);
+    case 'S':
+        if (o->starting_file && strcmp (o->starting_file, arg)) {
+            builtin_error ("conflicting -S option value '%s'", arg);
+            return -1;
+        }
+        o->starting_file = arg;
+        break;
+    case 'X': return bd_exclude_from (ps, arg) < 0 ? BD_NO_HINT : 0;
     case 'L':
-        if (*nlabels == 2) { builtin_error ("too many file label options"); return -1; }
+        if (*nlabels == 2) { builtin_error ("too many file label options"); return BD_NO_HINT; }
         o->labels[(*nlabels)++] = arg;
         break;
     case 'W': {
@@ -2721,6 +2731,11 @@ diff_builtin (WORD_LIST *list)
 #define BD_SW(word) bd_switch (switches, (word))
 /* diffutils' usage error: its Try line carries the "diff: " prefix too. */
 #define BD_USAGE_FAIL do { fflush (stdout); builtin_error ("Try '%s --help' for more information.", bos_shim_prog_name ("diff")); rc = EX_USAGE; goto done; } while (0)
+#define BD_SHORT(c) do { \
+        int refused = bd_short (&ps, (c), arg, &nlabels); \
+        if (refused == BD_NO_HINT) { rc = EX_USAGE; goto done; } \
+        if (refused < 0) BD_USAGE_FAIL; \
+    } while (0)
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
         if (strcmp (w, "--help") == 0) { builtin_usage (); rc = EXECUTION_SUCCESS; goto done; }
@@ -2818,7 +2833,7 @@ diff_builtin (WORD_LIST *list)
                 continue;
             }
             if (bd_long[found].arg == 2 && !arg) arg = "3";
-            if (bd_short (&ps, c, arg, &nlabels) < 0) BD_USAGE_FAIL;
+            BD_SHORT (c);
             continue;
         }
         if (w[0] == '-' && w[1] && strcmp (w, "-") != 0) {
@@ -2838,7 +2853,7 @@ diff_builtin (WORD_LIST *list)
                         BD_SW (arg);
                     }
                 }
-                if (bd_short (&ps, w[i], arg, &nlabels) < 0) BD_USAGE_FAIL;
+                BD_SHORT (w[i]);
                 if (arg) break;
             }
         } else {
@@ -2852,7 +2867,8 @@ diff_builtin (WORD_LIST *list)
     }
     if (from_file && to_file) {
         builtin_error ("--from-file and --to-file both specified");
-        BD_USAGE_FAIL;
+        rc = EX_USAGE;
+        goto done;
     }
     /* --from-file and --to-file take any number of operands. */
     if (!from_file && !to_file && npos > 2) {
@@ -2873,6 +2889,7 @@ diff_builtin (WORD_LIST *list)
     if (ps.ignore_pat && !(o.ignore_re = bd_compile (ps.ignore_pat))) { rc = 2; goto done; }
     if (ps.function_pat && !(o.function_re = bd_compile (ps.function_pat))) { rc = 2; goto done; }
 #undef BD_USAGE_FAIL
+#undef BD_SHORT
 #undef BD_SW
     if (palette && bd_out.color) bd_palette (palette);
     o.switches = switches;

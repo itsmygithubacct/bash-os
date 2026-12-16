@@ -214,7 +214,7 @@ stat_quoting_style (void)
   for (i = 0; i < sizeof styles / sizeof styles[0]; i++)
     if (strcmp (v, styles[i].name) == 0)
       return styles[i].style;
-  fprintf (stderr, "stat: ignoring invalid value of environment variable QUOTING_STYLE: '%s'\n", v);
+  fprintf (stderr, "stat: ignoring invalid value of environment variable QUOTING_STYLE: %s\n", bos_q (v));
   return BL_Q_SHELL_ESCAPE_ALWAYS;
 }
 
@@ -563,7 +563,7 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
             }
           /* A sign or a blank before a number that is not negative, for
              the signed fields. */
-          if (!f->is_fs && (flag['+'] || flag[' ']) && strchr ("sWXYZ", *p) && val[0] != '-')
+          if (!f->is_fs && (flag['+'] || flag[' ']) && strchr (flag['+'] ? "WXYZ" : "sWXYZ", *p) && val[0] != '-')
             {
               memmove (val + 1, val, strlen (val) + 1);
               val[0] = flag['+'] ? '+' : ' ';
@@ -583,6 +583,7 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
             case 'b': putchar ('\b'); p++; break;
             case 'f': putchar ('\f'); p++; break;
             case 'v': putchar ('\v'); p++; break;
+            case 'e': putchar ('\033'); p++; break;
             case '\\': putchar ('\\'); p++; break;
             case '"': putchar ('"'); p++; break;
             case 'x':
@@ -754,10 +755,8 @@ stat_main (WORD_LIST *list)
             { builtin_error ("-A cannot be combined with -f"); return EX_USAGE; }
           if (strcmp (f.name, "-") == 0)
             {
-              char *q = bos_quote (f.name);
               fflush (stdout);
-              builtin_error ("using %s to denote standard input does not work in file system mode", q ? q : "'-'");
-              free (q);
+              builtin_error ("using %s to denote standard input does not work in file system mode", bos_qaf (f.name));
               status = EXECUTION_FAILURE;
               continue;
             }

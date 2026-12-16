@@ -228,7 +228,7 @@ px_compile (px_state *st, regex_t *re, const char *emacs)
     if (r != 0) {
         char msg[256];
         regerror (r, re, msg, sizeof msg);
-        builtin_error ("%s (for regexp '%s')", msg, emacs);
+        builtin_error ("%s (for regexp %s)", msg, bos_q (emacs));
         return -1;
     }
     return 0;
@@ -657,7 +657,7 @@ px_number (const char *what, const char *v, long *out)
     errno = 0;
     n = strtol (v, &end, 10);
     if (!*v || *end || errno || n < 0) {
-        builtin_error ("invalid %s: '%s'", what, v);
+        builtin_error ("invalid %s: %s", what, bos_q (v));
         return -1;
     }
     *out = n;
@@ -710,14 +710,13 @@ ptx_builtin (WORD_LIST *list)
         case 'O': format = PX_ROFF; break;
         case 'T': format = PX_TEX; break;
         case PX_OPT_FORMAT:
-            if (!strcmp (g.optarg, "roff")) format = PX_ROFF;
-            else if (!strcmp (g.optarg, "tex")) format = PX_TEX;
-            else {
-                builtin_error ("invalid argument '%s' for '--format'", g.optarg);
-                fputs ("Valid arguments are:\n  - 'roff'\n  - 'tex'\n", stderr);
-                bos_try_help ("ptx");
+        {
+            static const char *const names[] = { "roff", "tex", NULL };
+            static const int values[] = { PX_ROFF, PX_TEX };
+            format = bos_argmatch ("ptx", "--format", g.optarg, names, values);
+            if ((int) format < 0)
                 goto done;
-            }
+        }
             break;
         case 'R': st.right_ref = 1; break;
         case 'S': ctx_re = g.optarg; break;
@@ -726,7 +725,7 @@ ptx_builtin (WORD_LIST *list)
         case 'f': st.fold = 1; break;
         case 'g':
             if (px_number ("gap width", g.optarg, &st.gap) < 0 || st.gap == 0) {
-                if (st.gap == 0) builtin_error ("invalid gap width: '%s'", g.optarg);
+                if (st.gap == 0) builtin_error ("invalid gap width: %s", bos_q (g.optarg));
                 goto done;
             }
             break;
@@ -736,7 +735,7 @@ ptx_builtin (WORD_LIST *list)
         case 't': break;
         case 'w':
             if (px_number ("line width", g.optarg, &st.width) < 0 || st.width == 0) {
-                if (st.width == 0) builtin_error ("invalid line width: '%s'", g.optarg);
+                if (st.width == 0) builtin_error ("invalid line width: %s", bos_q (g.optarg));
                 goto done;
             }
             break;
@@ -762,7 +761,7 @@ ptx_builtin (WORD_LIST *list)
         if (!st.out) { bos_name_error (g.operands[1], errno); st.out = stdout; goto done; }
     }
     if (!st.gnu && g.noperands > 2) {
-        builtin_error ("extra operand '%s'", g.operands[2]);
+        builtin_error ("extra operand %s", bos_q (g.operands[2]));
         bos_try_help ("ptx");
         goto done;
     }

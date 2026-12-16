@@ -38,7 +38,7 @@
 
 #include "loadables.h"
 #include "name-error.h"
-#include "gnu-quote.h"
+#include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "argv-permute.h"
 
@@ -580,8 +580,8 @@ bt_recheck_name (struct bt_follow_file *f, int idx, int n_paths,
             f->renamed = 1;
             return 0;
         }
-        fprintf (stderr, "tail: '%s' has become inaccessible: %s\n",
-                 f->path, strerror (err));
+        fprintf (stderr, "tail: %s has become inaccessible: %s\n",
+                 bos_qaf (f->path), strerror (err));
         close (f->fd);
         f->fd = -1;
         f->wd = -1;
@@ -599,7 +599,7 @@ bt_recheck_name (struct bt_follow_file *f, int idx, int n_paths,
         return 0;
     }
     close (nfd);
-    fprintf (stderr, "tail: '%s' has been replaced;  following new file\n", f->path);
+    fprintf (stderr, "tail: %s has been replaced;  following new file\n", bos_qaf (f->path));
     close (f->fd);
     f->fd = -1;
     f->read_from_start = 1;
@@ -637,7 +637,7 @@ bt_follow_poll (struct bt_follow_file *files, int n_paths, int retry,
                 if (fstat (f->fd, &old_st) == 0 &&
                     old_st.st_dev == new_st.st_dev && old_st.st_ino == new_st.st_ino)
                     continue;
-                fprintf (stderr, "tail: '%s' has been replaced;  following new file\n", f->path);
+                fprintf (stderr, "tail: %s has been replaced;  following new file\n", bos_qaf (f->path));
                 close (f->fd);
                 f->fd = -1;
                 f->read_from_start = 1;
@@ -657,8 +657,8 @@ bt_follow_poll (struct bt_follow_file *files, int n_paths, int retry,
                 if (bt_follow_open_fd (f, 1) != 0)
                     continue;
                 fprintf (stderr, f->missing_errno == ENOENT
-                         ? "tail: '%s' has appeared;  following new file\n"
-                         : "tail: '%s' has become accessible\n", f->path);
+                         ? "tail: %s has appeared;  following new file\n"
+                         : "tail: %s has become accessible\n", bos_qaf (f->path));
                 f->missing_errno = 0;
                 if (bt_follow_drain_one (f, i, n_paths, &last_emitted,
                                          buf, sizeof buf, show_headers) < 0)
@@ -741,14 +741,14 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
                 builtin_error ("inotify_add_watch %s: %s", paths[i], strerror (errno));
             if (retry && !files[i].missing_errno) {
                 files[i].missing_errno = errno;
-                fprintf (stderr, "tail: '%s' has become inaccessible: %s\n",
-                         files[i].path, strerror (errno));
+                fprintf (stderr, "tail: %s has become inaccessible: %s\n",
+                         bos_qaf (files[i].path), strerror (errno));
             }
             files[i].read_from_start = 1;
         } else if (retry && files[i].missing_errno) {
             fprintf (stderr, files[i].missing_errno == ENOENT
-                     ? "tail: '%s' has appeared;  following new file\n"
-                     : "tail: '%s' has become accessible\n", files[i].path);
+                     ? "tail: %s has appeared;  following new file\n"
+                     : "tail: %s has become accessible\n", bos_qaf (files[i].path));
         }
     }
     if (extra) {
@@ -782,7 +782,7 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
                     if (fstat (files[i].fd, &old_st) == 0 && old_st.st_dev == new_st.st_dev &&
                         old_st.st_ino == new_st.st_ino)
                         continue;
-                    fprintf (stderr, "tail: '%s' has been replaced;  following new file\n", files[i].path);
+                    fprintf (stderr, "tail: %s has been replaced;  following new file\n", bos_qaf (files[i].path));
                     inotify_rm_watch (infd, files[i].wd);
                     bt_follow_close_one (&files[i]);
                     files[i].read_from_start = 1;
@@ -801,8 +801,8 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
                 if (files[i].fd < 0 &&
                     bt_follow_open_one (infd, &files[i], retry) == 0) {
                     fprintf (stderr, files[i].missing_errno == ENOENT
-                             ? "tail: '%s' has appeared;  following new file\n"
-                             : "tail: '%s' has become accessible\n", files[i].path);
+                             ? "tail: %s has appeared;  following new file\n"
+                             : "tail: %s has become accessible\n", bos_qaf (files[i].path));
                     files[i].missing_errno = 0;
                     if (bt_follow_drain_one (&files[i], i, n_paths, &last_emitted,
                                              buf, sizeof buf, show_headers) < 0) {
@@ -864,9 +864,9 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
                     }
                     files[idx].renamed = 0;
                     if (new_ok)
-                        fprintf (stderr, "tail: '%s' has been replaced;  following new file\n", files[idx].path);
+                        fprintf (stderr, "tail: %s has been replaced;  following new file\n", bos_qaf (files[idx].path));
                     else
-                        fprintf (stderr, "tail: '%s' has become inaccessible: %s\n", files[idx].path, strerror (err));
+                        fprintf (stderr, "tail: %s has become inaccessible: %s\n", bos_qaf (files[idx].path), strerror (err));
                     inotify_rm_watch (infd, files[idx].wd);
                     bt_follow_close_one (&files[idx]);
                     files[idx].read_from_start = 1;
@@ -1122,6 +1122,16 @@ tail_main (WORD_LIST *list)
             list = list->next;
             continue;
         }
+        if (!strncmp (w, "--follow=", 9)) {
+            static const char *const names[] = { "descriptor", "name", NULL };
+            static const int values[] = { 0, 1 };
+            int how = bos_argmatch ("tail", "--follow", w + 9, names, values);
+            if (how < 0) return EXECUTION_FAILURE;
+            follow = 1;
+            if (how) follow_retry = by_name = name_only = 1;
+            list = list->next;
+            continue;
+        }
         /* --retry alone does not follow (GNU warns and prints the tail). */
         if (!strcmp (w, "--retry")) {
             retry_opt = 1;
@@ -1147,7 +1157,7 @@ tail_main (WORD_LIST *list)
             char *e = NULL;
             double d = strtod (v, &e);
             if (e == v || *e || d < 0) {
-                builtin_error ("invalid number of seconds: '%s'", v);
+                builtin_error ("invalid number of seconds: %s", bos_q (v));
                 return EXECUTION_FAILURE;
             }
             if (d >= 2147483.0)
@@ -1178,7 +1188,7 @@ tail_main (WORD_LIST *list)
             char *e = NULL;
             long pv = strtol (v, &e, 10);
             if (e == v || *e || pv <= 0 || pv > INT_MAX) {
-                builtin_error ("invalid PID: '%s'", v);
+                builtin_error ("invalid PID: %s", bos_q (v));
                 return EXECUTION_FAILURE;
             }
             bt_watch_pid = (pid_t) pv;
@@ -1223,13 +1233,13 @@ tail_main (WORD_LIST *list)
             while (isspace ((unsigned char) *p))
                 p++;
             if (*p == '-' || *p == '\0') {
-                builtin_error ("invalid maximum number of unchanged stats between opens: '%s'", v);
+                builtin_error ("invalid maximum number of unchanged stats between opens: %s", bos_q (v));
                 return EXECUTION_FAILURE;
             }
             errno = 0;
             mv = strtoull (p, &end, 10);
             if (end == p || *end || (errno && errno != ERANGE)) {
-                builtin_error ("invalid maximum number of unchanged stats between opens: '%s'", v);
+                builtin_error ("invalid maximum number of unchanged stats between opens: %s", bos_q (v));
                 return EXECUTION_FAILURE;
             }
             if (errno == ERANGE)
@@ -1353,8 +1363,8 @@ operands:;
                 /* Match GNU tail's open-failure diagnostic. */
                 int open_error = errno;
                 if (!is_stdin)
-                    fprintf (stderr, "tail: cannot open '%s' for reading: %s\n",
-                             p->word->word, strerror (open_error));
+                    fprintf (stderr, "tail: cannot open %s for reading: %s\n",
+                             bos_qaf (p->word->word), strerror (open_error));
                 rc = EXECUTION_FAILURE;
                 if (paths && follow_retry && !name_only) {
                     initial_errors[p_idx] = open_error;
@@ -1374,8 +1384,8 @@ operands:;
                 struct stat dst;
                 if (!is_stdin && fstat (fileno (f), &dst) == 0 && S_ISDIR (dst.st_mode)) {
                     fflush (stdout);
-                    fprintf (stderr, "tail: error reading '%s': %s\n",
-                             p->word->word, strerror (EISDIR));
+                    fprintf (stderr, "tail: error reading %s: %s\n",
+                             bos_qaf (p->word->word), strerror (EISDIR));
                     rc = EXECUTION_FAILURE;
                     fclose (f);
                     continue;

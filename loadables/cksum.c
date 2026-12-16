@@ -51,6 +51,7 @@
 #include "_mbedtls_sha512.h"
 #include "_monocypher_monocypher.h"
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "name-error.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
@@ -836,13 +837,9 @@ cksum_main (WORD_LIST *list)
                 /* GNU's exact-match keyword error, listing its algorithms. */
                 static const char *const names[] = { "bsd", "sysv", "crc", "crc32b", "md5", "sha1",
                     "sha224", "sha256", "sha384", "sha512", "blake2b", "sm3", NULL };
-                char *q = bos_quote (alg_name);
                 fflush (stdout);
-                builtin_error ("invalid argument %s for '--algorithm'", q ? q : alg_name);
-                free (q);
-                fputs ("Valid arguments are:\n", stderr);
-                for (int i = 0; names[i]; i++)
-                    fprintf (stderr, "  - '%s'\n", names[i]);
+                builtin_error ("invalid argument %s for %s", bos_q (alg_name), bos_q ("--algorithm"));
+                bos_argmatch_list (names, NULL);
                 return bck_try ();
             }
             selected_alg = parsed;
@@ -875,7 +872,7 @@ cksum_main (WORD_LIST *list)
             if (bits <= 512) bits = bits * 10 + (unsigned) (*d - '0');
         }
         if (!ok) {
-            builtin_error ("invalid length: '%s'", length_arg);
+            builtin_error ("invalid length: %s", bos_q (length_arg));
             return EXECUTION_FAILURE;
         }
         if (selected_alg != BCK_ALG_BLAKE2B) {
@@ -884,7 +881,7 @@ cksum_main (WORD_LIST *list)
         }
         if (bits > 512) bits = 512;
         if (bits % 8) {
-            builtin_error ("invalid length: '%s'", length_arg);
+            builtin_error ("invalid length: %s", bos_q (length_arg));
             builtin_error ("length is not a multiple of 8");
             return EXECUTION_FAILURE;
         }

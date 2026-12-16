@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "name-error.h"
 #include "shim-prog-name.h"
 #include "argv-permute.h"
@@ -398,22 +399,9 @@ enum { BWC_TOTAL_AUTO, BWC_TOTAL_ALWAYS, BWC_TOTAL_ONLY, BWC_TOTAL_NEVER };
 static int
 bwc_total_mode (const char *when)
 {
-    static const char *const names[] = { "auto", "always", "only", "never" };
-    size_t len = strlen (when);
-    int found = -1, matches = 0;
-    for (int i = 0; i < 4; i++) {
-        if (strncmp (names[i], when, len)) continue;
-        if (!names[i][len]) return i;
-        found = i;
-        matches++;
-    }
-    if (matches == 1) return found;
-    fflush (stdout);
-    builtin_error ("%s argument '%s' for '--total'", matches ? "ambiguous" : "invalid", when);
-    fputs ("Valid arguments are:\n", stderr);
-    for (int i = 0; i < 4; i++) fprintf (stderr, "  - '%s'\n", names[i]);
-    bos_shim_try_help ("wc");
-    return -1;
+    static const char *const names[] = { "auto", "always", "only", "never", NULL };
+    static const int values[] = { 0, 1, 2, 3 };
+    return bos_argmatch (bos_shim_prog_name ("wc"), "--total", when, names, values);
 }
 
 /* One invocation: what to print, and the sums for the total line. */
@@ -583,9 +571,7 @@ wc_main (WORD_LIST *list)
      * GNU) the number_width drops to 1 (the nfiles==0 fstatus path). */
     if (files_from) {
         if (list) {
-            char *q = bos_quote (list->word->word);
-            builtin_error ("extra operand %s", q ? q : list->word->word);
-            free (q);
+            builtin_error ("extra operand %s", bos_qaf (list->word->word));
             fputs ("file operands cannot be combined with --files0-from\n", stderr);
             bos_shim_try_help ("wc");
             return EXECUTION_FAILURE;

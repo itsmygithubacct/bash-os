@@ -57,7 +57,9 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "block-size.h"
+#include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "name-error.h"
 #include "digit-group.h"
@@ -228,7 +230,7 @@ bdu_read_list (const char *file, int delim, bdu_words *words, bdu_words *keep,
         fp = fopen (file, "r");
     }
     if (!fp) {
-        builtin_error ("cannot open '%s' for reading: %s", file, strerror (errno));
+        builtin_error ("cannot open %s for reading: %s", bos_qaf (file), strerror (errno));
         return -1;
     }
     char *buf = NULL;
@@ -316,9 +318,7 @@ bdu_threshold_arg (const char *arg, const char *opt, bdu_opts *o)
     uintmax_t z = strtoumax (a, &end, 0);
     if (*a && isdigit ((unsigned char) *a) && !*end && !errno && z == 0) {
         if (neg) {
-            char *q = bos_quote (arg);
-            builtin_error ("invalid --threshold argument %s", q ? q : arg);
-            free (q);
+            builtin_error ("invalid --threshold argument '%s'", arg);
             return -1;
         }
         o->threshold = 0;
@@ -326,9 +326,7 @@ bdu_threshold_arg (const char *arg, const char *opt, bdu_opts *o)
     }
     bdu_opts t = *o;
     if (bdu_parse_block_size (a, &t) < 0 || t.fmt != BDU_BLOCKS || t.block_size > INT64_MAX) {
-        char *q = bos_quote (arg);
-        builtin_error ("invalid %s argument %s", opt, q ? q : arg);
-        free (q);
+        builtin_error ("invalid %s argument '%s'", opt, arg);
         return -1;
     }
     o->threshold = neg ? -(int64_t) t.block_size : (int64_t) t.block_size;
@@ -793,17 +791,10 @@ du_builtin (WORD_LIST *list)
             continue;
         }
         if (strncmp (w, "--time=", 7) == 0) {
-            const char *k = w + 7;
-            if (!strcmp (k, "atime") || !strcmp (k, "access") || !strcmp (k, "use"))
-                o.time_kind = 'a';
-            else if (!strcmp (k, "ctime") || !strcmp (k, "status"))
-                o.time_kind = 'c';
-            else {
-                char *q = bos_quote (k);
-                builtin_error ("invalid argument %s for '--time'", q ? q : k);
-                free (q);
-                fprintf (stderr, "Valid arguments are:\n  - 'atime', 'access', 'use'\n  - 'ctime', 'status'\n");
-                bos_shim_try_help ("du");
+            static const char *const names[] = { "atime", "access", "use", "ctime", "status", NULL };
+            static const int values[] = { 'a', 'a', 'a', 'c', 'c' };
+            o.time_kind = bos_argmatch (bos_shim_prog_name ("du"), "--time", w + 7, names, values);
+            if (o.time_kind < 0) {
                 rc = EXECUTION_FAILURE;
                 goto out;
             }
@@ -917,8 +908,9 @@ du_builtin (WORD_LIST *list)
     }
     if (files0) {
         if (paths.n) {
-            builtin_error ("extra operand '%s'", paths.v[0]);
+            builtin_error ("extra operand %s", bos_q (paths.v[0]));
             fprintf (stderr, "file operands cannot be combined with --files0-from\n");
+            bos_shim_try_help ("du");
             rc = EXECUTION_FAILURE;
             goto out;
         }
@@ -962,20 +954,16 @@ du_builtin (WORD_LIST *list)
             style += 6;
         if (style[0] == '+')
             o.time_style = style + 1;
-        else if (!strcmp (style, "full-iso"))
-            o.time_style = "";
-        else if (!strcmp (style, "long-iso"))
-            o.time_style = "%Y-%m-%d %H:%M";
-        else if (!strcmp (style, "iso"))
-            o.time_style = "%Y-%m-%d";
         else {
-            char *q = bos_quote (style);
-            builtin_error ("invalid argument %s for 'time style'", q ? q : style);
-            free (q);
-            fprintf (stderr, "Valid arguments are:\n  - 'full-iso'\n  - 'long-iso'\n  - 'iso'\n");
-            rc = EXECUTION_FAILURE;
-            bos_shim_try_help ("du");
-            goto out;
+            static const char *const names[] = { "full-iso", "long-iso", "iso", NULL };
+            static const char *const formats[] = { "", "%Y-%m-%d %H:%M", "%Y-%m-%d" };
+            static const int values[] = { 0, 1, 2 };
+            int which = bos_argmatch (bos_shim_prog_name ("du"), "time style", style, names, values);
+            if (which < 0) {
+                rc = EXECUTION_FAILURE;
+                goto out;
+            }
+            o.time_style = formats[which];
         }
     }
 

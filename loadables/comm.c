@@ -346,7 +346,7 @@ bc_open_stdin (void)
     if (!in) {
         int error = errno;
         if (fd >= 0) close (fd);
-        builtin_error ("stdin: %s", strerror (error));
+        builtin_error ("-: %s", strerror (error));
     }
     return in;
 }
@@ -439,12 +439,12 @@ comm_main (WORD_LIST *list)
         return EXECUTION_FAILURE;
     }
     if (!list->next) {
-        builtin_error ("missing operand after '%s'", list->word->word);
+        builtin_error ("missing operand after %s", bos_q (list->word->word));
         bos_shim_try_help ("comm");
         return EXECUTION_FAILURE;
     }
     if (list->next->next) {
-        builtin_error ("extra operand '%s'", list->next->next->word->word);
+        builtin_error ("extra operand %s", bos_q (list->next->next->word->word));
         bos_shim_try_help ("comm");
         return EXECUTION_FAILURE;
     }

@@ -1,14 +1,15 @@
 --- builtins/tty.c
 +++ builtins/tty.c
-@@ -23,6 +23,7 @@
+@@ -23,6 +23,8 @@
  #include "config.h"
  
  #include <stdio.h>
 +#include <string.h>
++#include "gnu-quote.h"
  #include "../builtins.h"
  #include "../shell.h"
  #include "bashgetopt.h"
-@@ -30,33 +31,82 @@
+@@ -30,33 +32,82 @@
  
  extern char *ttyname (int);
  
@@ -39,7 +40,7 @@
 +      arg = list->word->word;
 +      if (end_options || arg[0] != '-' || arg[1] == 0)
 +	{
-+	  builtin_error ("extra operand '%s'", arg);
++	  builtin_error ("extra operand %s", bos_q (arg));
 +	  fprintf (stderr, "Try 'tty --help' for more information.\n");
 +	  return (2);
 +	}
@@ -106,7 +107,7 @@
    return (t ? EXECUTION_SUCCESS : EXECUTION_FAILURE);
  }
  
-@@ -66,7 +116,8 @@
+@@ -66,7 +117,8 @@
  	"tty writes the name of the terminal that is opened for standard",
  	"input to standard output.  If the `-s' option is supplied, nothing",
  	"is written; the exit status determines whether or not the standard",
@@ -116,7 +117,7 @@
  	(char *)NULL
  };
  
-@@ -77,6 +128,6 @@
+@@ -77,6 +129,6 @@
  	tty_builtin,		/* function implementing the builtin */
  	BUILTIN_ENABLED,	/* initial flags for builtin */
  	tty_doc,		/* array of long documentation strings. */

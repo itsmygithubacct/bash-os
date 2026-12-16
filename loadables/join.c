@@ -613,13 +613,11 @@ bj_options (bos_getopt *g, bj_opts *o)
     /* GNU join's operand diagnostics, status 1. */
     if (g->noperands != 2) {
         int n = g->noperands;
-        char *q = n ? bos_quote (g->operands[n > 2 ? 2 : 0]) : NULL;
         if (n == 0)
             builtin_error ("missing operand");
         else
             builtin_error (n == 1 ? "missing operand after %s" : "extra operand %s",
-                           q ? q : g->operands[n > 2 ? 2 : 0]);
-        free (q);
+                           n == 1 ? bos_q (g->operands[0]) : bos_qaf (g->operands[2]));
         bos_shim_try_help ("join");
         return EXECUTION_FAILURE;
     }
@@ -637,6 +635,13 @@ bj_options (bos_getopt *g, bj_opts *o)
     return -1;
 }
 
+static void
+bj_open_error (const char *name)
+{
+    if (strcmp (name, "-")) bos_name_error (name, errno);
+    else builtin_error ("read error: %s", strerror (errno));
+}
+
 /* Join files P1 and P2. */
 static int
 bj_join (const char *p1, const char *p2, bj_opts *o)
@@ -645,11 +650,11 @@ bj_join (const char *p1, const char *p2, bj_opts *o)
     clearerr (stdout);
 
     FILE *fa = bj_open_input (p1);
-    if (!fa) { bos_name_error (p1, errno); return EXECUTION_FAILURE; }
+    if (!fa) { bj_open_error (p1); return EXECUTION_FAILURE; }
     FILE *fb = bj_open_input (p2);
     if (!fb) {
         fclose (fa);
-        bos_name_error (p2, errno);
+        bj_open_error (p2);
         return EXECUTION_FAILURE;
     }
 

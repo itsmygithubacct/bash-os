@@ -194,14 +194,18 @@ bashenv_record_signal_action (struct bashenv_sig_action *actions, int *n_actions
         if (len > 0) {
             char buf[64];
             if (len >= sizeof buf) {
-                builtin_error ("'%.*s': invalid signal", (int) len, p);
+                char *name = strndup (p, len);
+                builtin_error ("%s: invalid signal", bos_q (name ? name : p));
+                free (name);
+                bos_shim_try_help ("env");
                 return BASHENV_USAGE_ERR;
             }
             memcpy (buf, p, len);
             buf[len] = '\0';
             int signo = bashenv_parse_signal (buf);
             if (signo < 0) {
-                builtin_error ("'%s': invalid signal", buf);
+                builtin_error ("%s: invalid signal", bos_q (buf));
+                bos_shim_try_help ("env");
                 return BASHENV_USAGE_ERR;
             }
             if (*n_actions >= 32) {

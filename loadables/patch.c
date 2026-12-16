@@ -276,17 +276,25 @@ bp_ok_to_reverse (const bp_opts *o, const char *lead)
     return bp_ask_reverse (o, lead);
 }
 
+static const char *const bp_styles[] = {
+    "shell", "literal", "shell-always", "shell-escape", "shell-escape-always",
+    "c", "c-maybe", "escape", "locale", "clocale", NULL
+};
+
 static int
 bp_quote_style (const char *word)
 {
-    static const char *const names[] = {
-        "shell", "literal", "shell-always", "shell-escape", "shell-escape-always",
-        "c", "c-maybe", "escape", "locale", "clocale"
-    };
     if (word)
-        for (size_t i = 0; i < sizeof names / sizeof *names; i++)
-            if (!strcmp (word, names[i])) return (int) i;
+        for (int i = 0; bp_styles[i]; i++)
+            if (!strcmp (word, bp_styles[i])) return i;
     return -1;
+}
+
+static int
+bp_try_help (void)
+{
+    builtin_error ("Try 'patch --help' for more information.");
+    return 2;
 }
 
 /* Keep the display spelling separate from the filesystem operand. Each
@@ -2989,13 +2997,11 @@ bp_number (const char *s, int *out)
 }
 
 /* GNU patch's fatal "**** strip count X is not a number" (or "is
-   negative"), X shell-quoted when it needs it. Returns patch's status 2. */
+   negative"), X quoted as a file name is. Returns patch's status 2. */
 static int
-bp_number_error (const char *what, const char *val, int r)
+bp_number_error (const bp_opts *o, const char *what, const char *val, int r)
 {
-    char *q = bos_quotef (val);
-    builtin_error ("**** %s %s is %s", what, q ? q : val, r == -2 ? "negative" : "not a number");
-    free (q);
+    builtin_error ("**** %s %s is %s", what, bp_qname (o, 0, val), r == -2 ? "negative" : "not a number");
     return 2;
 }
 
@@ -3347,6 +3353,7 @@ patch_builtin (WORD_LIST *list)
     o.backup_kind = BOS_BACKUP_EXISTING;
     char *quoted[2] = { NULL, NULL };
     o.quoted = quoted;
+    bos_quote_posix = 1;
     o.quote_style = bp_quote_style (getenv ("QUOTING_STYLE"));
     if (o.quote_style < 0) o.quote_style = BP_SHELL;
     o.strip = -1;
@@ -3375,7 +3382,7 @@ patch_builtin (WORD_LIST *list)
                 val = p->word->word;
             }
 #define BP_IS(s) (strlen (s) == nl && !strncmp (w, s, nl))
-            if (BP_IS ("--strip")) { int r = bp_number (val, &o.strip); if (r < 0) return bp_number_error ("strip count", val, r); }
+            if (BP_IS ("--strip")) { int r = bp_number (val, &o.strip); if (r < 0) return bp_number_error (&o, "strip count", val, r); }
             else if (BP_IS ("--input")) input = val;
             else if (BP_IS ("--ifdef")) define = val;
             else if (BP_IS ("--output")) o.output = val;
@@ -3384,7 +3391,7 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--version-control")) {
                 /* GNU's context string, not the coreutils "backup type" one.
                    -V wins over PATCH_VERSION_CONTROL and VERSION_CONTROL. */
-                o.backup_kind = bos_argmatch (NULL, "--version-control or -V option", val,
+                o.backup_kind = !*val ? BOS_BACKUP_EXISTING : bos_argmatch (NULL, "--version-control or -V option", val,
                                               bos_backup_names, bos_backup_vals);
                 backup_from_cli = 1;
                 if (o.backup_kind < 0) return 2;
@@ -3400,24 +3407,35 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--reject-format")) {
                 if (!strcmp (val, "context")) o.reject_context = 1;
                 else if (!strcmp (val, "unified")) o.reject_context = 2;
-                else { builtin_error ("invalid reject format: %s", val); return 2; }
+                else return bp_try_help ();
             }
             else if (BP_IS ("--read-only")) {
                 if (!strcmp (val, "warn")) o.read_only = 0;
                 else if (!strcmp (val, "ignore")) o.read_only = 1;
                 else if (!strcmp (val, "fail")) o.read_only = 2;
-                else { builtin_error ("invalid read-only behavior: %s", val); return 2; }
+                else return bp_try_help ();
             }
             else if (BP_IS ("--quoting-style")) {
                 o.quote_style = bp_quote_style (val);
-                if (o.quote_style < 0) { builtin_error ("unsupported quoting style: %s", val); return 2; }
+                if (o.quote_style < 0) {
+                    /* An unambiguous beginning is enough. */
+                    int matches = 0, style = -1;
+                    for (int i = 0; bp_styles[i]; i++)
+                        if (!strncmp (bp_styles[i], val, strlen (val))) { matches++; style = i; }
+                    if (matches != 1) {
+                        builtin_error ("%s argument %s for %s", matches ? "ambiguous" : "invalid",
+                                       bos_q (val), bos_q ("quoting style"));
+                        return bp_try_help ();
+                    }
+                    o.quote_style = style;
+                }
             }
             else if (BP_IS ("--suffix")) o.suffix = val;
-            else if (BP_IS ("--fuzz")) { int r = bp_number (val, &o.maxfuzz); if (r < 0) return bp_number_error ("fuzz factor", val, r); }
+            else if (BP_IS ("--fuzz")) { int r = bp_number (val, &o.maxfuzz); if (r < 0) return bp_number_error (&o, "fuzz factor", val, r); }
             else if (BP_IS ("--merge")) {
                 if (!val || !strcmp (val, "merge")) o.merge = 1;
                 else if (!strcmp (val, "diff3")) o.merge = 2;
-                else { builtin_error ("Try 'patch --help' for more information."); return 2; }
+                else return bp_try_help ();
             }
             else if (BP_IS ("--posix")) { o.posix = 1; o.backup_mismatch = 0; }
             else if (BP_IS ("--reverse")) o.reverse = 1;
@@ -3437,7 +3455,7 @@ patch_builtin (WORD_LIST *list)
             else if (BP_IS ("--binary")) o.binary = 1;
             else if (BP_IS ("--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
             else if (BP_IS ("--version")) { puts ("GNU patch 2.8"); return EXECUTION_SUCCESS; }
-            else { builtin_error ("unrecognized option '%s'", w); builtin_error ("Try 'patch --help' for more information."); return 2; }
+            else { builtin_error ("unrecognized option '%s'", w); return bp_try_help (); }
 #undef BP_IS
             continue;
         }
@@ -3451,12 +3469,12 @@ patch_builtin (WORD_LIST *list)
                         p = p->next;
                         val = p->word->word;
                     }
-                    if (c == 'p') { int r = bp_number (val, &o.strip); if (r < 0) return bp_number_error ("strip count", val, r); }
-                    else if (c == 'F') { int r = bp_number (val, &o.maxfuzz); if (r < 0) return bp_number_error ("fuzz factor", val, r); }
+                    if (c == 'p') { int r = bp_number (val, &o.strip); if (r < 0) return bp_number_error (&o, "strip count", val, r); }
+                    else if (c == 'F') { int r = bp_number (val, &o.maxfuzz); if (r < 0) return bp_number_error (&o, "fuzz factor", val, r); }
                     else if (c == 'i') input = val;
                     else if (c == 'D') define = val;
                     else if (c == 'V') {
-                        o.backup_kind = bos_argmatch (NULL, "--version-control or -V option", val,
+                        o.backup_kind = !*val ? BOS_BACKUP_EXISTING : bos_argmatch (NULL, "--version-control or -V option", val,
                                                       bos_backup_names, bos_backup_vals);
                         backup_from_cli = 1;
                         if (o.backup_kind < 0) return 2;
@@ -3495,9 +3513,8 @@ patch_builtin (WORD_LIST *list)
             continue;
         }
         if (nops >= 2) {
-            builtin_error ("%s: extra operand", w);
-            builtin_error ("Try 'patch --help' for more information.");
-            return 2;
+            builtin_error ("%s: extra operand", bp_qname (&o, 0, w));
+            return bp_try_help ();
         }
         operands[nops++] = w;
         if (o.posix) end_options = 1;
@@ -3524,7 +3541,7 @@ patch_builtin (WORD_LIST *list)
     if (dir) {
         saved_cwd = open (".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (saved_cwd < 0 || chdir (dir) < 0) {
-            builtin_error ("**** Can't change to directory %s : %s", dir, strerror (errno));
+            builtin_error ("**** Can't change to directory %s : %s", bp_qname (&o, 0, dir), strerror (errno));
             if (saved_cwd >= 0) close (saved_cwd);
             return 2;
         }
@@ -3540,7 +3557,7 @@ patch_builtin (WORD_LIST *list)
     }
     int fd = input && strcmp (input, "-") ? open (input, O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
     if (fd < 0 || bp_slurp_fd (fd, &text, &text_len) < 0) {
-        if (fd < 0) builtin_error ("**** Can't open patch file %s : %s", input ? input : "-", strerror (errno));
+        if (fd < 0) builtin_error ("**** Can't open patch file %s : %s", bp_qname (&o, 0, input ? input : "-"), strerror (errno));
         else builtin_error ("**** read error : %s", strerror (errno));
         if (fd > STDIN_FILENO) close (fd);
         rc = 2;

@@ -672,9 +672,7 @@ who_builtin (WORD_LIST *list)
            that exact spelling still means the logind sessions. */
         file_operand = strcmp (path, BW_DEFAULT_PATH) != 0;
         if (list->next) {
-            char *q = bos_quote (list->next->word->word);
-            builtin_error ("extra operand %s", q ? q : list->next->word->word);
-            free (q);
+            builtin_error ("extra operand %s", bos_q (list->next->next->word->word));
             bos_shim_try_help ("who");
             return EXECUTION_FAILURE;
         }

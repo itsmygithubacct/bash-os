@@ -3142,9 +3142,7 @@ sort_builtin (WORD_LIST *list)
         }
         if (from) {
             if (operands) {
-                char *q = bos_quote (first_operand);
-                builtin_error ("extra operand %s", q ? q : first_operand);
-                free (q);
+                builtin_error ("extra operand %s", bos_qaf (first_operand));
                 fprintf (stderr, "file operands cannot be combined with --files0-from\n");
                 bos_shim_try_help ("sort");
                 dispose_words (opts);

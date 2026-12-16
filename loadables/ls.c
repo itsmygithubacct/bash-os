@@ -1892,8 +1892,8 @@ bl_parse_ls_color (ls_opts *o)
                     }
                     if (state == PS_FAIL)
                         fprintf (stderr,
-                                 "%s: unrecognized prefix: '%c%c'\n", bl_prog,
-                                 label0, label1);
+                                 "%s: unrecognized prefix: %s\n", bl_prog,
+                                 bos_q ((char[3]) { label0, label1, 0 }));
                 }
                 break;
 
@@ -3734,15 +3734,15 @@ bl_argmatch (const char *context, const char *arg,
 
     if (!quiet)
     {
-        fprintf (stderr, "%s: %s argument '%s' for '%s'\n", bl_prog,
-                 ambiguous ? "ambiguous" : "invalid", arg, context);
+        fprintf (stderr, "%s: %s argument %s for %s\n", bl_prog,
+                 ambiguous ? "ambiguous" : "invalid", bos_q (arg), bos_q (context));
         fputs ("Valid arguments are:\n", stderr);
         for (int i = 0; args[i]; i++)
         {
             if (i == 0 || vals[i] != vals[i - 1])
-                fprintf (stderr, "%s  - '%s'", i == 0 ? "" : "\n", args[i]);
+                fprintf (stderr, "%s  - %s", i == 0 ? "" : "\n", bos_q (args[i]));
             else
-                fprintf (stderr, ", '%s'", args[i]);
+                fprintf (stderr, ", %s", bos_q (args[i]));
         }
         fputc ('\n', stderr);
         bl_try_help ();
@@ -3991,7 +3991,7 @@ ls_builtin (WORD_LIST *list)
                 width_opt = bl_decode_line_length (optarg);
                 if (width_opt < 0)
                 {
-                    fprintf (stderr, "%s: invalid line width: '%s'\n", bl_prog, optarg);
+                    fprintf (stderr, "%s: invalid line width: %s\n", bl_prog, bos_q (optarg));
                     usage_rc = 2;
                 }
                 break;
@@ -4044,7 +4044,7 @@ ls_builtin (WORD_LIST *list)
                 if (bl_xstrtoumax (optarg, NULL, 0, &v, "") != BL_LONGINT_OK
                     || v > (uintmax_t) (LONG_MAX / 2))
                 {
-                    fprintf (stderr, "%s: invalid tab size: '%s'\n", bl_prog, optarg);
+                    fprintf (stderr, "%s: invalid tab size: %s\n", bl_prog, bos_q (optarg));
                     usage_rc = 2;
                 }
                 else
@@ -4248,8 +4248,7 @@ ls_builtin (WORD_LIST *list)
                     else if (nm > 1)
                     {
                         fprintf (stderr,
-                                 "%s: option '--%.*s' is ambiguous; possibilities:", bl_prog,
-                                 (int) wl, bad + 2);
+                                 "%s: option '%s' is ambiguous; possibilities:", bl_prog, bad);
                         for (const struct option *op = bl_long_options;
                              op->name; op++)
                             if (strncmp (op->name, bad + 2, wl) == 0)
@@ -4357,7 +4356,7 @@ ls_builtin (WORD_LIST *list)
                     if (linelen < 0)
                         fprintf (stderr,
                                  "%s: ignoring invalid width in environment "
-                                 "variable COLUMNS: '%s'\n", bl_prog, p);
+                                 "variable COLUMNS: %s\n", bl_prog, bos_q (p));
                 }
             }
         }
@@ -4385,7 +4384,7 @@ ls_builtin (WORD_LIST *list)
                 else
                     fprintf (stderr,
                              "%s: ignoring invalid tab size in environment "
-                             "variable TABSIZE: '%s'\n", bl_prog, p);
+                             "variable TABSIZE: %s\n", bl_prog, bos_q (p));
             }
         }
     }
@@ -4405,7 +4404,7 @@ ls_builtin (WORD_LIST *list)
                 if (qs < 0)
                     fprintf (stderr,
                              "%s: ignoring invalid value of environment "
-                             "variable QUOTING_STYLE: '%s'\n", bl_prog, q_style);
+                             "variable QUOTING_STYLE: %s\n", bl_prog, bos_q (q_style));
             }
         }
         if (qs < 0)
@@ -4483,8 +4482,8 @@ ls_builtin (WORD_LIST *list)
                         if (strchr (nl + 1, '\n'))
                         {
                             fprintf (stderr,
-                                     "%s: invalid time style format '%s'\n", bl_prog,
-                                     style + 1);
+                                     "%s: invalid time style format %s\n", bl_prog,
+                                     bos_q (style + 1));
                             bl_free_all (&o);
                             free (argv);
                             return 2;
@@ -4512,8 +4511,8 @@ ls_builtin (WORD_LIST *list)
                         if (strncmp (ts_args[i], style, sl) == 0)
                             nm++;
                     ambig = nm > 1;
-                    fprintf (stderr, "%s: %s argument '%s' for 'time style'\n", bl_prog,
-                             ambig ? "ambiguous" : "invalid", style);
+                    fprintf (stderr, "%s: %s argument %s for %s\n", bl_prog,
+                             ambig ? "ambiguous" : "invalid", bos_q (style), bos_q ("time style"));
                     fputs ("Valid arguments are:\n"
                            "  - [posix-]full-iso\n"
                            "  - [posix-]long-iso\n"

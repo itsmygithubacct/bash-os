@@ -172,6 +172,7 @@ bu_process (WORD_LIST *files, const bu_opts *o)
     unsigned char input[65536];
     size_t pos = 0, have = 0;
     bl_output output, *out = NULL;
+    int used_stdin = files == NULL;
     bu_input in = { .files = files, .implicit_stdin = files == NULL };
     int regular = 0;
     int terminal = isatty (STDOUT_FILENO);
@@ -371,6 +372,9 @@ bu_process (WORD_LIST *files, const bu_opts *o)
         builtin_error ("write error: %s", strerror (error ? error : EIO));
         return EXECUTION_FAILURE;
     }
+    for (; files; files = files->next)
+        if (!strcmp (files->word->word, "-")) used_stdin = 1;
+    if (bos_stdin_lost (used_stdin)) return EXECUTION_FAILURE;
     return in.status;
 }
 

@@ -46,6 +46,7 @@
 #include <signal.h>
 #include "loadables.h"
 #include "pax-stream.h"
+#include "gnu-quote.h"
 #include "child-wait.h"
 extern char *this_command_name;
 
@@ -1019,13 +1020,6 @@ static char *tar_quote_shell(const char *name, int style){
     return out;
 }
 
-/* Whether the locale's character set is UTF-8, where GNU's locale and
-   clocale styles quote with U+2018 and U+2019 (no message catalog). */
-static int tar_quote_utf8(void){
-    const char *cs = nl_langinfo(CODESET);
-    return cs && (!strcasecmp(cs, "UTF-8") || !strcasecmp(cs, "UTF8"));
-}
-
 /* locale and clocale are c with the locale's quotes, as GNU's quotearg
    picks them without a message catalog: U+2018/U+2019 in UTF-8, else
    'NAME' for locale and "NAME" for clocale (r99-a6-018). The closing
@@ -1035,7 +1029,7 @@ static char *tar_quote(const char *name, int style){
     if(style >= BASHOS_QUOTE_SHELL) return tar_quote_shell(name, style);
     const char *lq = "\"", *rq = "\"";
     if(style == BASHOS_QUOTE_LOCALE || style == BASHOS_QUOTE_CLOCALE){
-        if(tar_quote_utf8()){ lq = "\xe2\x80\x98"; rq = "\xe2\x80\x99"; }
+        if(bos_quote_utf8()){ lq = "\xe2\x80\x98"; rq = "\xe2\x80\x99"; }
         else if(style == BASHOS_QUOTE_LOCALE) lq = rq = "'";
     }
     size_t n = strlen(name), lql = strlen(lq), rql = strlen(rq);
@@ -1244,7 +1238,7 @@ static int pax_use_dir(const struct bashos_pax_read_options *options, size_t i){
     d->current = i;
     return 0;
 fail:
-    builtin_error("%s: Cannot open: %s", d->v[k].name, strerror(errno));
+    builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(d->v[k].name, BASHOS_QUOTE_ESCAPE), strerror(errno));
     builtin_error("Error is not recoverable: exiting now");
     return -1;
 }
@@ -1303,8 +1297,8 @@ static int pax_finish_links(struct pax_dlink_list *l, const struct bashos_pax_re
         if(entered && lstat(d->name, &st) == 0 && S_ISREG(st.st_mode) && st.st_dev == d->dev &&
            st.st_ino == d->ino && st.st_size == 0 && unlink(d->name) == 0){
             if(symlink(d->target, d->name) < 0){
-                builtin_error(options->tar_mode ? "%s: Cannot create symlink to '%s': %s" : "%s: %s",
-                              d->name, d->target, strerror(errno));
+                builtin_error(options->tar_mode ? "%s: Cannot create symlink to %s: %s" : "%s: %s",
+                              d->name, bos_q (d->target), strerror(errno));
                 if(options->member_errors) ++*options->member_errors;
                 rc = -1;
             } else {
@@ -1786,7 +1780,7 @@ static int pax_apply_dumpdir(const char *dir, const char *dd, size_t len,
                 if(*target) mkpath_parents(to, 0755);
                 if(rename(from, to) == 0) moved = 1;
                 else {
-                    builtin_error("Cannot rename '%s' to '%s': %s", from, to, strerror(errno));
+                    builtin_error("Cannot rename %s to %s: %s", bos_q (from), bos_q (to), strerror(errno));
                     if(options->member_errors) ++*options->member_errors;
                     rc = -1;
                 }
@@ -1813,7 +1807,7 @@ static int pax_apply_dumpdir(const char *dir, const char *dd, size_t len,
         if(!path){ rc = -1; break; }
         snprintf(path, n, "%s/%s", dir, de->d_name);
         /* GNU tar reports this with the verbose listing, on stdout. */
-        if(options->verbose) printf("tar: Deleting '%s'\n", path);
+        if(options->verbose) printf("tar: Deleting %s\n", bos_q(path));
         if(pax_remove_tree(path) < 0){
             builtin_error("%s: Cannot remove: %s", path, strerror(errno));
             if(options->member_errors) ++*options->member_errors;

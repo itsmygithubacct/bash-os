@@ -32,6 +32,7 @@
 
 #include "loadables.h"
 #include "name-error.h"
+#include "gnu-quotearg.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
@@ -294,7 +295,12 @@ paste_main (WORD_LIST *list)
     if (de < 0) return EXECUTION_FAILURE;
     if (de > 0) {
         /* Match GNU paste's diagnostic and failure status. */
-        builtin_error ("delimiter list ends with an unescaped backslash: %s", delim_arg);
+        bl_buf shown = {0};
+        unsigned char colon[32] = {0};
+        BL_QMAP_SET (colon, ':');
+        bl_quotearg_append (&shown, delim_arg, BL_Q_C_MAYBE, colon);
+        builtin_error ("delimiter list ends with an unescaped backslash: %s", shown.p ? shown.p : delim_arg);
+        free (shown.p);
         bp_free_delims (&delims);
         return EXECUTION_FAILURE;
     }
@@ -389,6 +395,16 @@ paste_main (WORD_LIST *list)
             goto done;
         }
         int i = 0;
+        /* With standard input closed, a named file takes its descriptor:
+           Debian's paste stops there. */
+        if (input_error == EBADF)
+            for (WORD_LIST *p = list; p; p = p->next)
+                if (strcmp (p->word->word, "-") && access (p->word->word, R_OK) == 0) {
+                    builtin_error ("standard input is closed");
+                    rc = EXECUTION_FAILURE;
+                    need_stdin = 0;
+                    goto parallel_done;
+                }
         for (WORD_LIST *p = list; i < n_files; i++) {
             const char *name = p ? p->word->word : "-";
             files[i] = bp_open_input (name, &is_stdin[i], input, input_error);

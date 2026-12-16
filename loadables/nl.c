@@ -188,19 +188,39 @@ bnl_number_line (bl_output *out, bnl_state *st, const bnl_opts *o)
     return 0;
 }
 
+/* bnl_apply's result for a value GNU nl refuses at once, without its usage
+   hint. -1 is a refusal that the hint follows. */
+#define BNL_FATAL (-2)
+
+/* A whole decimal number from LOW to HIGH into *OUT, or 0 after GNU's message. */
 static int
-bnl_parse_intmax (const char *v, intmax_t *out)
+bnl_number (const char *what, const char *v, intmax_t low, intmax_t high, intmax_t *out)
 {
-    char *end = NULL;
-    intmax_t n;
-    if (!v || !*v)
-        return -1;
+    char *end;
     errno = 0;
-    n = strtoimax (v, &end, 10);
-    if (errno || !end || end == v || *end)
-        return -1;
+    intmax_t n = strtoimax (v, &end, 10);
+    int bad = !*v || *end || end == v;
+    int why = bad ? 0 : errno || n > high ? EOVERFLOW : n < low ? ERANGE : 0;
     *out = n;
+    if (!bad && !why)
+        return 1;
+    builtin_error (why ? "invalid %s: %s: %s" : "invalid %s: %s", what, bos_q (v), strerror (why));
     return 0;
+}
+
+/* glibc's text for a regcomp error; both regex engines number them alike. */
+static const char *
+bnl_regex_error (int code)
+{
+    static const char *const text[] = {
+        "Success", "No match", "Invalid regular expression", "Invalid collation character",
+        "Invalid character class name", "Trailing backslash", "Invalid back reference",
+        "Unmatched [, [^, [:, [., or [=", "Unmatched ( or \\(", "Unmatched \\{",
+        "Invalid content of \\{\\}", "Invalid range end", "Memory exhausted",
+        "Invalid preceding regular expression", "Premature end of regular expression",
+        "Regular expression too big", "Unmatched ) or \\)"
+    };
+    return code >= 0 && code < (int) (sizeof text / sizeof *text) ? text[code] : text[2];
 }
 
 static int
@@ -216,9 +236,10 @@ bnl_set_style (const char *v, const char *what, bnl_body *out,
         case 'n': *out = BNL_NONE;     return 0;
         case 'p': {
             regex_t next;
-            if (regcomp (&next, v + 1, REG_NOSUB) != 0) {
-                builtin_error ("invalid regular expression");
-                return -1;
+            int error = regcomp (&next, v + 1, REG_NOSUB);
+            if (error) {
+                builtin_error ("%s", bnl_regex_error (error));
+                return BNL_FATAL;
             }
             if (*re_compiled)
                 regfree (re);
@@ -228,7 +249,7 @@ bnl_set_style (const char *v, const char *what, bnl_body *out,
             return 0;
         }
         default:
-            builtin_error ("invalid %s numbering style: '%s'", what, v ? v : "");
+            builtin_error ("invalid %s numbering style: %s", what, bos_q (v ? v : ""));
             return -1;
     }
 }
@@ -265,22 +286,12 @@ bnl_apply (bnl_opts *o, int opt, const char *val)
             return 0;
         }
         case 'i':
-            if (bnl_parse_intmax (val, &o->incr) < 0) {
-                builtin_error ("invalid line number increment: '%s'", val);
-                return -1;
-            }
-            return 0;
+            return bnl_number ("line number increment", val, INTMAX_MIN, INTMAX_MAX, &o->incr) ? 0 : BNL_FATAL;
         case 'v':
-            if (bnl_parse_intmax (val, &o->start) < 0) {
-                builtin_error ("invalid starting line number: '%s'", val);
-                return -1;
-            }
-            return 0;
+            return bnl_number ("starting line number", val, INTMAX_MIN, INTMAX_MAX, &o->start) ? 0 : BNL_FATAL;
         case 'l':
-            if (bnl_parse_intmax (val, &n) < 0 || n < 0) {
-                builtin_error ("invalid line number of blank lines: '%s'", val);
-                return -1;
-            }
+            if (!bnl_number ("line number of blank lines", val, 0, INTMAX_MAX, &n))
+                return BNL_FATAL;
             o->blank_join = n;
             return 0;
         case 's':
@@ -288,10 +299,8 @@ bnl_apply (bnl_opts *o, int opt, const char *val)
             o->sep_len = strlen (val);
             return 0;
         case 'w':
-            if (bnl_parse_intmax (val, &n) < 0 || n < 1 || n > INT_MAX) {
-                builtin_error ("invalid line number field width: '%s'", val);
-                return -1;
-            }
+            if (!bnl_number ("line number field width", val, 1, INT_MAX, &n))
+                return BNL_FATAL;
             o->width = (int) n;
             return 0;
         case 'n':
@@ -299,7 +308,7 @@ bnl_apply (bnl_opts *o, int opt, const char *val)
             else if (!strcmp (val, "rn")) o->fmt = BNL_RN;
             else if (!strcmp (val, "rz")) o->fmt = BNL_RZ;
             else {
-                builtin_error ("invalid line numbering format: '%s'", val);
+                builtin_error ("invalid line numbering format: %s", bos_q (val));
                 return -1;
             }
             return 0;
@@ -577,6 +586,7 @@ nl_builtin (WORD_LIST *list)
     const char **files = NULL;
     size_t nwords = 0, nfiles = 0, k;
     int end_of_options = 0, rc = EXECUTION_SUCCESS;
+    int applied, hint = 0;      /* a bad style is reported, and the rest read */
     WORD_LIST *l;
 
     memset (&o, 0, sizeof o);
@@ -673,8 +683,9 @@ nl_builtin (WORD_LIST *list)
                 builtin_error ("option '--%s' requires an argument", bnl_long[match].name);
                 goto usage;
             }
-            if (bnl_apply (&o, bnl_long[match].opt, val) < 0)
-                goto usage;
+            if ((applied = bnl_apply (&o, bnl_long[match].opt, val)) == BNL_FATAL)
+                goto refused;
+            hint |= applied < 0;
             continue;
         }
         for (const char *p = w + 1; *p; p++) {
@@ -691,11 +702,15 @@ nl_builtin (WORD_LIST *list)
                 builtin_error ("option requires an argument -- '%c'", *p);
                 goto usage;
             }
-            if (bnl_apply (&o, *p, val) < 0)
-                goto usage;
+            if ((applied = bnl_apply (&o, *p, val)) == BNL_FATAL)
+                goto refused;
+            hint |= applied < 0;
             break;                      /* the rest of the word was the value */
         }
     }
+
+    if (hint)
+        goto usage;
 
     st.counter = o.start;
     st.blanks = 0;
@@ -755,6 +770,7 @@ nl_builtin (WORD_LIST *list)
 
 usage:
     bos_shim_try_help ("nl");
+refused:
     bnl_release (&o, files);
     return EXECUTION_FAILURE;
 }

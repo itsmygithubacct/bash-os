@@ -36,6 +36,7 @@
 #include <locale.h>
 #include <math.h>
 #include "loadables.h"
+#include "gnu-quote.h"
 
 #include "shim-prog-name.h"
 
@@ -106,9 +107,9 @@ seq_scan (const char *arg, struct seq_num *n)
   errno = 0;
   n->v = seq_strtold (arg, &end);
   if (end == arg || *end || (errno == ERANGE && !isfinite (n->v)))
-    { builtin_error ("invalid floating point argument: '%s'", arg); return -1; }
+    { builtin_error ("invalid floating point argument: %s", bos_q (arg)); return -1; }
   if (isnan (n->v))
-    { builtin_error ("invalid 'not-a-number' argument: '%s'", arg); return -1; }
+    { builtin_error ("invalid %s argument: %s", bos_q ("not-a-number"), bos_q (arg)); return -1; }
 
   for (s = arg; isspace ((unsigned char) *s) || *s == '+'; s++) ;  /* neither is printed */
   n->width = 0;
@@ -184,7 +185,7 @@ seq_format (const char *fmt, size_t *pre, size_t *suf)
     {
       if (*p == '%' && p[1] == '%') { p += 2; (*pre)++; }
       else if (*p == '%') break;
-      else if (*p == 0) { builtin_error ("format '%s' has no %% directive", fmt); return 0; }
+      else if (*p == 0) { builtin_error ("format %s has no %% directive", bos_q (fmt)); return 0; }
       else { p++; (*pre)++; }
     }
   p++;
@@ -194,13 +195,13 @@ seq_format (const char *fmt, size_t *pre, size_t *suf)
   conv = p;
   has_l = (*p == 'L');
   p += has_l;
-  if (*p == 0) { builtin_error ("format '%s' ends in %%", fmt); return 0; }
+  if (*p == 0) { builtin_error ("format %s ends in %%", bos_q (fmt)); return 0; }
   if (strchr ("efgaEFGA", *p) == 0)
-    { builtin_error ("format '%s' has unknown %%%c directive", fmt, *p); return 0; }
+    { builtin_error ("format %s has unknown %%%c directive", bos_q (fmt), *p); return 0; }
   for (p++; *p; )
     {
       if (*p == '%' && p[1] == '%') { p += 2; (*suf)++; }
-      else if (*p == '%') { builtin_error ("format '%s' has too many %% directives", fmt); return 0; }
+      else if (*p == '%') { builtin_error ("format %s has too many %% directives", bos_q (fmt)); return 0; }
       else { p++; (*suf)++; }
     }
   at = (size_t) (conv - fmt);
@@ -486,7 +487,7 @@ seq_builtin (WORD_LIST *list)
     }
   for (; l; l = l->next)
     {
-      if (nargs == 3) { builtin_error ("extra operand '%s'", l->word->word); seq_try_help (); return EXECUTION_FAILURE; }
+      if (nargs == 3) { builtin_error ("extra operand %s", bos_q (l->word->word)); seq_try_help (); return EXECUTION_FAILURE; }
       args[nargs++] = l->word->word;
     }
   if (nargs == 0) { builtin_error ("missing operand"); seq_try_help (); return EXECUTION_FAILURE; }
@@ -504,7 +505,7 @@ seq_builtin (WORD_LIST *list)
   if (nargs > 2)
     {
       if (seq_scan (args[k++], &step) < 0) goto usage;
-      if (step.v == 0) { builtin_error ("invalid Zero increment value: '%s'", args[1]); goto usage; }
+      if (step.v == 0) { builtin_error ("invalid Zero increment value: %s", bos_q (args[1])); goto usage; }
     }
   if (seq_scan (args[k], &last) < 0) goto usage;
   seplen = strlen (sep);

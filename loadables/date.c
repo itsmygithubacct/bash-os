@@ -64,6 +64,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "shim-prog-name.h"
 
 #include "date-parse.h"
@@ -100,40 +101,18 @@ bd_tm_offset (const struct tm *tm, time_t t, int utc)
     return (long) (timegm (&copy) - t);
 }
 
-/* GNU argmatch: WORD is one of NAMES or an unambiguous prefix of one.
-   Returns the index or -1. */
-static int
-bd_argmatch (const char *word, const char *const *names)
-{
-    size_t n = strlen (word);
-    int found = -1;
-    if (!n)
-        return -1;
-    for (int i = 0; names[i]; i++) {
-        if (!strcmp (word, names[i]))
-            return i;
-        if (!strncmp (word, names[i], n)) {
-            if (found >= 0)
-                return -1;
-            found = i;
-        }
-    }
-    return found;
-}
-
 static const char *
 bd_iso8601_format (const char *level)
 {
     static const char *const names[] = {
-        "date", "hours", "minutes", "seconds", "ns", NULL
+        "hours", "minutes", "date", "seconds", "ns", NULL
     };
+    static const int values[] = { 0, 1, 2, 3, 4 };
     static const char *const fmts[] = {
-        "%Y-%m-%d", "%Y-%m-%dT%H%:z", "%Y-%m-%dT%H:%M%:z",
+        "%Y-%m-%dT%H%:z", "%Y-%m-%dT%H:%M%:z", "%Y-%m-%d",
         "%Y-%m-%dT%H:%M:%S%:z", "%Y-%m-%dT%H:%M:%S,%N%:z"
     };
-    if (level == NULL || *level == '\0')
-        return fmts[0];
-    int i = bd_argmatch (level, names);
+    int i = bos_argmatch ("date", "--iso-8601", level, names, values);
     return i < 0 ? NULL : fmts[i];
 }
 
@@ -141,10 +120,11 @@ static const char *
 bd_rfc3339_format (const char *level)
 {
     static const char *const names[] = { "date", "seconds", "ns", NULL };
+    static const int values[] = { 0, 1, 2 };
     static const char *const fmts[] = {
         "%Y-%m-%d", "%Y-%m-%d %H:%M:%S%:z", "%Y-%m-%d %H:%M:%S.%N%:z"
     };
-    int i = bd_argmatch (level, names);
+    int i = bos_argmatch ("date", "--rfc-3339", level, names, values);
     return i < 0 ? NULL : fmts[i];
 }
 
@@ -372,41 +352,25 @@ date_main (WORD_LIST *list)
         }
         if (!strncmp (w, "-I", 2) && w[2]) {
             const char *f = bd_iso8601_format (w + 2);
-            if (!f) {
-                builtin_error ("invalid ISO-8601 timespec: %s", w + 2);
-                builtin_usage ();
-                return EXECUTION_FAILURE;
-            }
-            if (bd_set_output_format (&opt_fmt, f) < 0)
+            if (!f || bd_set_output_format (&opt_fmt, f) < 0)
                 return EXECUTION_FAILURE;
             list = list->next;
             continue;
         }
         if (!strncmp (w, "--iso-8601=", 11)) {
             const char *f = bd_iso8601_format (w + 11);
-            if (!f) {
-                builtin_error ("invalid ISO-8601 timespec: %s", w + 11);
-                builtin_usage ();
-                return EXECUTION_FAILURE;
-            }
-            if (bd_set_output_format (&opt_fmt, f) < 0)
+            if (!f || bd_set_output_format (&opt_fmt, f) < 0)
                 return EXECUTION_FAILURE;
             list = list->next;
             continue;
         }
         if (!strcmp (w, "--rfc-3339")) {
-            builtin_error ("--rfc-3339 needs TIMESPEC");
-            builtin_usage ();
+            bos_shim_missing_arg (w, 0, "date");
             return EXECUTION_FAILURE;
         }
         if (!strncmp (w, "--rfc-3339=", 11)) {
             const char *f = bd_rfc3339_format (w + 11);
-            if (!f) {
-                builtin_error ("invalid RFC 3339 timespec: %s", w + 11);
-                builtin_usage ();
-                return EXECUTION_FAILURE;
-            }
-            if (bd_set_output_format (&opt_fmt, f) < 0)
+            if (!f || bd_set_output_format (&opt_fmt, f) < 0)
                 return EXECUTION_FAILURE;
             list = list->next;
             continue;
@@ -495,7 +459,7 @@ date_main (WORD_LIST *list)
         }
         /* One operand at most, as GNU: +FORMAT or the POSIX set form. */
         if (w[0] != '-' && (fmt || posix_str)) {
-            fprintf (stderr, "date: extra operand '%s'\nTry 'date --help' for more information.\n", w);
+            fprintf (stderr, "date: extra operand %s\nTry 'date --help' for more information.\n", bos_q (w));
             return EXECUTION_FAILURE;
         }
         if (w[0] == '+') {
@@ -515,7 +479,7 @@ date_main (WORD_LIST *list)
     for (; list; list = list->next) {
         const char *w = list->word->word;
         if (fmt || posix_str) {
-            fprintf (stderr, "date: extra operand '%s'\nTry 'date --help' for more information.\n", w);
+            fprintf (stderr, "date: extra operand %s\nTry 'date --help' for more information.\n", bos_q (w));
             return EXECUTION_FAILURE;
         }
         if (w[0] == '+')
@@ -532,9 +496,9 @@ date_main (WORD_LIST *list)
         return EXECUTION_FAILURE;
     }
     if (posix_str && (set_str || date_str || ref_file || batch_file)) {
-        fprintf (stderr, "date: the argument '%s' lacks a leading '+';\n"
+        fprintf (stderr, "date: the argument %s lacks a leading '+';\n"
                  "when using an option to specify date(s), any non-option\n"
-                 "argument must be a format string beginning with '+'\n", posix_str);
+                 "argument must be a format string beginning with '+'\n", bos_q (posix_str));
         return EXECUTION_FAILURE;
     }
 
