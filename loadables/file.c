@@ -158,9 +158,9 @@ static const bf_sig bf_table[] = {
     { 0, 4, M ("\x27\x05\x19\x56"),     "u-boot legacy uImage" },
     { 8, 13, M ("debian-binary"),        "Debian binary package (format 2.0)" },
     { 0, 8, M ("!<arch>\n"),            "ar archive (deb / .a)" },
-    { 0, 6, M ("070701"),               "cpio archive (newc)" },
-    { 0, 6, M ("070702"),               "cpio archive (crc)" },
-    { 0, 6, M ("070707"),               "cpio archive (odc)" },
+    { 0, 6, M ("070701"),               "ASCII cpio archive (SVR4 with no CRC)" },
+    { 0, 6, M ("070702"),               "ASCII cpio archive (SVR4 with CRC)" },
+    { 0, 6, M ("070707"),               "ASCII cpio archive (pre-SVR4 or odc)" },
     { 0, 4, M ("\xed\xab\xee\xdb"),     "RPM package" },
     { 0, 4, M ("\xca\xfe\xba\xbe"),     "Java class data" },
     { 0, 4, M ("\xac\xed\x00\x05"),     "Java serialization data" },
@@ -1196,7 +1196,7 @@ bf_text_info (const unsigned char *p, size_t n, bf_text *t)
 
 /* The result for one file: the description, MIME type and charset. */
 typedef struct {
-    char desc[512];
+    char desc[2048];
     const char *mime;
     const char *charset;
     const char *zmime;      /* -z: the container's MIME type */
@@ -2258,6 +2258,305 @@ bf_regedit (const unsigned char *p, size_t n, bf_result *r)
     return 0;
 }
 
+static void bf_mpeg_adts (const unsigned char *p, size_t n, bf_result *r);
+static void bf_flac (const unsigned char *p, size_t n, bf_result *r);
+
+/* Text at AT as a %s of file(1) prints it: to a NUL or the end of the
+   line, at most LEN bytes, with \ooo for what is not printable. */
+static void
+bf_add_string (bf_result *r, const unsigned char *p, size_t n, size_t at, size_t len)
+{
+    size_t e = 0;
+    mbstate_t st;
+    memset (&st, 0, sizeof st);
+    while (e < len && at + e < n && p[at + e] && p[at + e] != '\n') e++;
+    for (size_t i = 0, k; i < e; i += k) {
+        wchar_t wc;
+        k = bf_raw ? 1 : mbrtowc (&wc, (const char *) p + at + i, e - i, &st);
+        if (bf_raw || (k != (size_t) -1 && k != (size_t) -2 && k && iswprint ((wint_t) wc)))
+            BF_ADD (r, "%.*s", (int) k, (const char *) p + at + i);
+        else {
+            memset (&st, 0, sizeof st);
+            BF_ADD (r, "\\%03o", p[at + i]);
+            k = 1;
+        }
+    }
+}
+
+/* images: a TIFF header and the entries of its first directory, up to one
+   that has no name here, as file 5.46 prints them. */
+static void
+bf_tiff (const unsigned char *p, size_t n, bf_result *r)
+{
+    static const struct { unsigned short tag; char kind; const char *name; } tags[] = {
+        { 0xfe, 0, NULL }, { 0x100, 'u', "width" }, { 0x101, 'u', "height" }, { 0x102, 'u', "bps" },
+        { 0x103, 'c', "compression" }, { 0x106, 'p', "PhotometricInterpretation" }, { 0x10a, 0, NULL },
+        { 0x10d, 'S', "name" }, { 0x10e, 'S', "description" }, { 0x10f, 'S', "manufacturer" },
+        { 0x110, 'S', "model" }, { 0x111, 0, NULL }, { 0x112, 'o', "orientation" },
+        { 0x11a, 'l', "xresolution" }, { 0x11b, 'l', "yresolution" }, { 0x128, 'u', "resolutionunit" },
+        { 0x131, 's', "software" }, { 0x132, 's', "datetime" }, { 0x13c, 's', "hostcomputer" },
+        { 0x13e, 0, NULL }, { 0x13f, 0, NULL }, { 0x8298, 's', "copyright" }, { 0x8769, 0, NULL },
+        { 0x8825, 0, "GPS-Data" },
+    };
+    static const struct { unsigned short v; const char *name; } codecs[] = {
+        { 1, "none" }, { 2, "huffman" }, { 3, "bi-level group 3" }, { 4, "bi-level group 4" }, { 5, "LZW" },
+        { 6, "JPEG (old)" }, { 7, "JPEG" }, { 8, "deflate" }, { 9, "JBIG, ITU-T T.85" },
+        { 10, "JBIG, ITU-T T.43" }, { 0x8005, "PackBits (Macintosh RLE)" }, { 0x8029, "Thunderscan RLE" },
+        { 0x80b2, "Deflate (PKZIP)" }, { 0x8798, "JPEG2000" },
+    };
+    static const char *const photo[] = { "WhiteIsZero", "BlackIsZero", "RGB", "RGB Palette",
+                                         "Transparency Mask", "CMYK", "YCbCr", NULL, "CIELab" };
+    static const char *const orient[] = { NULL, "upper-left", NULL, "lower-right", NULL, NULL,
+                                          "upper-right", NULL, "lower-left", "undefined" };
+    int big = n >= 4 && !memcmp (p, "MM\0*", 4);
+    if (!big && (n < 4 || memcmp (p, "II*\0", 4))) return;
+#define BF_T16(o) (big ? bf_be16 (p + (o)) : bf_le16 (p + (o)))
+#define BF_T32(o) (big ? bf_be32 (p + (o)) : bf_le32 (p + (o)))
+    BF_ADD (r, "TIFF image data, %s-endian", big ? "big" : "little");
+    if (n < 8) return;
+    size_t at = BF_T32 (4);
+    if (at > n || n - at < 2) return;
+    BF_ADD (r, ", direntries=%u", (unsigned) BF_T16 (at));
+    at += 2;
+    for (int k = 0; k < 98 && n - at >= 12; k++, at += 12) {
+        unsigned tag = BF_T16 (at), v = BF_T16 (at + 8);
+        unsigned long wide = BF_T32 (at + 8);
+        size_t t = 0;
+        while (t < sizeof tags / sizeof tags[0] && tags[t].tag != tag) t++;
+        if (t == sizeof tags / sizeof tags[0]) break;
+        if (tags[t].kind == 'S' || tags[t].kind == 's') {
+            /* Text that is not in the file ends the list, or is left out. */
+            if (wide >= n) { if (tags[t].kind == 'S') break; continue; }
+            BF_ADD (r, ", %s=", tags[t].name);
+            bf_add_string (r, p, n, wide, 127);
+            continue;
+        }
+        if ((tag == 0x100 || tag == 0x101 || tag == 0x103) && BF_T16 (at + 2) != 3 && BF_T16 (at + 2) != 4) continue;
+        if (tags[t].name) BF_ADD (r, ", %s", tags[t].name);
+        const char *word = NULL;
+        switch (tags[t].kind) {
+        case 'u': BF_ADD (r, "=%u", v); break;
+        case 'l': BF_ADD (r, "=%lu", wide); break;
+        case 'c':
+            for (size_t c = 0; c < sizeof codecs / sizeof codecs[0]; c++)
+                if (codecs[c].v == v) word = codecs[c].name;
+            if (word) BF_ADD (r, "=%s", word); else BF_ADD (r, "=(unknown %#x)", v);
+            break;
+        case 'p':
+            if (v < sizeof photo / sizeof photo[0]) word = photo[v];
+            if (word) BF_ADD (r, "=%s", word); else BF_ADD (r, "=(unknown=%#x)", v);
+            break;
+        case 'o':
+            if (v < sizeof orient / sizeof orient[0]) word = orient[v];
+            if (word) BF_ADD (r, "=%s", word); else BF_ADD (r, "=[*%u*]", v);
+            break;
+        }
+    }
+#undef BF_T16
+#undef BF_T32
+}
+
+/* cpio: the binary format, in either byte order, with its header fields. */
+static int
+bf_cpio (const unsigned char *p, size_t n, bf_result *r)
+{
+    if (n < 27 || (memcmp (p, "\307\161", 2) && memcmp (p, "\161\307", 2))) return 0;
+    if (!p[26] && (n < 28 || !p[27])) return 0;
+    int swap = p[0] == 0161;
+    unsigned h[13];
+    for (int i = 0; i < 13; i++) h[i] = swap ? bf_be16 (p + 2 * i) : bf_le16 (p + 2 * i);
+    unsigned long size = ((unsigned long) h[11] << 16 | h[12]) & 0xffffffffUL;
+    time_t when = (time_t) ((unsigned long) h[8] << 16 | h[9]);
+    struct tm tm;
+    char date[64] = "";
+    if (localtime_r (&when, &tm)) strftime (date, sizeof date, "%a %b %e %H:%M:%S %Y", &tm);
+    snprintf (r->desc, sizeof r->desc, "%scpio archive; device %u, inode %u, mode %o, uid %u, gid %u",
+              swap ? "byte-swapped " : "", h[1], h[2], h[3], h[4], h[5]);
+    if (h[6] > 1) BF_ADD (r, ", %u links", h[6]);
+    if (h[7]) BF_ADD (r, ", device 0x%04x", h[7]);
+    BF_ADD (r, ", modified %s, %lu bytes \"", date, size);
+    bf_add_string (r, p, n, 26, 127);
+    BF_ADD (r, "\"");
+    r->mime = "application/x-cpio";
+    r->charset = NULL;
+    return 1;
+}
+
+/* archive, debian: ar archives and the Debian packages among them. */
+static int
+bf_ar (const unsigned char *p, size_t n, bf_result *r)
+{
+    r->charset = NULL;           /* from the text check */
+    if (n >= 8 && !memcmp (p, "!<thin>\n", 8)) {
+        snprintf (r->desc, sizeof r->desc, "thin archive with");
+        if (n >= 72) {
+            long c = (long) (int32_t) bf_be32 (p + 68);
+            if (c == 0) BF_ADD (r, " no symbol entries");
+            else if (c == 1) BF_ADD (r, " 1 symbol entry");
+            else if (c > 1) BF_ADD (r, " %ld symbol entries", c);
+        }
+        r->mime = NULL;
+        return 1;
+    }
+    if (n < 8 || memcmp (p, "!<arch>\n", 8)) { r->charset = "binary"; return 0; }
+    if (n < 14 || memcmp (p + 8, "debian", 6)) {
+        int index = (n >= 17 && !memcmp (p + 8, "__.SYMDEF", 9))
+                    || (n >= 77 && !memcmp (p + 8, "#1/20", 5) && !memcmp (p + 68, "__.SYMDEF", 9));
+        snprintf (r->desc, sizeof r->desc, "current ar archive%s", index ? " random library" : "");
+        r->mime = "application/x-archive";
+        return 1;
+    }
+    int split = n >= 20 && !memcmp (p + 14, "-split", 6);
+    snprintf (r->desc, sizeof r->desc, split ? "part of multipart Debian package" : "Debian binary package");
+    r->mime = "application/vnd.debian.binary-package";
+    if (n <= 68 || !p[68] || !isdigit (p[68])) return 1;
+    BF_ADD (r, " (format ");
+    size_t e = 68;
+    while (e < n && p[e] && p[e] != '\n' && p[e] != '\r') e++;
+    bf_add_string (r, p, n, 68, e - 68);
+    BF_ADD (r, ")");
+    if (split || n <= 72 || memcmp (p + 14, "-binary", 7)) return 1;
+    /* The member after debian-binary, and the packing of data.tar. */
+    size_t next = 68 + (size_t) strtoul ((const char *) p + 56, NULL, 10);
+    if (next & 1) next++;
+    if (next != 72 || n <= next) return 1;
+    BF_ADD (r, ", with ");
+    bf_add_string (r, p, n, next, 15);
+    for (size_t k = next; k + 10 <= n; k++)
+        if (!memcmp (p + k, "data.tar.", 9) && isalpha (p[k + 9])) {
+            e = k + 9;
+            while (e < n && e < k + 14 && isalnum (p[e])) e++;
+            BF_ADD (r, ", data compression %.*s", (int) (e - k - 9), (const char *) p + k + 9);
+            break;
+        }
+    return 1;
+}
+
+/* compress: Zstandard and LZ4 frames with their versions, and the ID of a
+   Zstandard dictionary. */
+static int
+bf_zstd_lz4 (const unsigned char *p, size_t n, bf_result *r)
+{
+    if (n < 4) return 0;
+    r->mime = "application/zstd";
+    r->charset = NULL;
+    if (p[0] >= 0x22 && p[0] <= 0x28 && !memcmp (p + 1, "\xb5\x2f\xfd", 3)) {
+        snprintf (r->desc, sizeof r->desc, "Zstandard compressed data (v0.%d%s)", p[0] - 0x20, p[0] == 0x28 ? "+" : "");
+        if (p[0] < 0x27) return 1;
+        /* The frame header: the low two bits give the size of the ID, which
+           follows the window byte unless bit 5 says there is none. */
+        unsigned kind = n > 4 ? p[4] & 3 : 0;
+        size_t at = n > 4 && p[4] & 0x20 ? 5 : 6;
+        unsigned char id[4] = { 0 };
+        if (!kind) { BF_ADD (r, ", Dictionary ID: None"); return 1; }
+        size_t want = kind == 3 ? 4 : kind;
+        if (at < n) memcpy (id, p + at, n - at < want ? n - at : want);
+        BF_ADD (r, ", Dictionary ID: %lu", bf_le32 (id));
+        return 1;
+    }
+    if (!memcmp (p, "\x37\xa4\x30\xec", 4)) {
+        snprintf (r->desc, sizeof r->desc, "Zstandard dictionary");
+        r->mime = "application/x-std-dictionary";
+        if (n >= 8) BF_ADD (r, " (ID %lu)", bf_le32 (p + 4));
+        return 1;
+    }
+    r->mime = "application/x-lz4";
+    const char *lz = !memcmp (p, "\x04\x22\x4d\x18", 4) ? "v1.4+" : !memcmp (p, "\x03\x21\x4c\x18", 4) ? "v1.0-v1.3"
+                     : !memcmp (p, "\x02\x21\x4c\x18", 4) ? "v0.1-v0.9" : NULL;
+    if (lz) snprintf (r->desc, sizeof r->desc, "LZ4 compressed data (%s)", lz);
+    else { r->mime = NULL; r->charset = "binary"; }
+    return lz != NULL;
+}
+
+/* A tar header without the ustar magic is known by its checksum alone. */
+static int
+bf_old_tar (const unsigned char *p, size_t n)
+{
+    if (n < 512) return 0;
+    unsigned sum = 0, want = 0;
+    const unsigned char *c = p + 148;
+    while (c < p + 156 && *c == ' ') c++;
+    if (c == p + 156 || *c < '0' || *c > '7') return 0;
+    while (c < p + 156 && *c >= '0' && *c <= '7') want = want * 8 + (*c++ - '0');
+    if (c < p + 156 && *c != ' ' && *c) return 0;
+    for (int i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? ' ' : p[i];
+    return sum == want;
+}
+
+/* vorbis: Ogg streams other than Vorbis. */
+static void
+bf_ogg (const unsigned char *p, size_t n, bf_result *r)
+{
+    static const char *const mapped[] = { NULL, "mono", "stereo", "linear surround", "quadraphonic",
+                                          "5.0 surround", "5.1 surround", "6.1 surround", "7.1 surround" };
+    const unsigned char *b = p + 28;
+    size_t m = n > 28 ? n - 28 : 0;
+    snprintf (r->desc, sizeof r->desc, "Ogg data");
+    r->mime = NULL;
+    if (m >= 8 && !memcmp (b, "OpusHead", 8)) {
+        BF_ADD (r, ", Opus audio,");
+        r->mime = "audio/ogg";
+        unsigned ver = m > 8 ? b[8] : 0, family;
+        if (ver >> 4) BF_ADD (r, " UNKNOWN VERSION %u,", ver);
+        if (m > 8 && !(ver & 15)) return;
+        BF_ADD (r, " version 0.%u", ver & 15);
+        if (m <= 18) BF_ADD (r, ",");
+        else {
+            unsigned ch = b[9];
+            family = b[18];
+            const char *name = (family == 0 && ch < 3) || (family == 1 && ch < 9) ? mapped[ch] : NULL;
+            if (name) BF_ADD (r, ", %s", name);
+            else if (family < 2) BF_ADD (r, ",");
+            else {
+                if (family != 255) BF_ADD (r, ", unknown channel mapping family %u", family);
+                BF_ADD (r, ", %u channels", ch);
+            }
+        }
+        if (m >= 16 && bf_le32 (b + 12)) BF_ADD (r, ", %lu Hz (Input Sample Rate)", bf_le32 (b + 12));
+    } else if (m >= 5 && !memcmp (b, "\177FLAC", 5)) {
+        BF_ADD (r, ", FLAC audio");
+        r->mime = "audio/ogg";
+    } else if (m >= 7 && !memcmp (b, "\200theora", 7)) {
+        BF_ADD (r, ", Theora video");
+        r->mime = "video/ogg";
+    } else if (m >= 8 && !memcmp (b, "Speex   ", 8)) {
+        BF_ADD (r, ", Speex audio");
+        r->mime = "audio/ogg";
+    } else if (m >= 10 && !memcmp (b, "fishead\0", 8)) {
+        BF_ADD (r, ", Skeleton v%u.0", (unsigned) bf_le16 (b + 8));
+        r->mime = "video/ogg";
+    } else if (m >= 9 && !memcmp (b, "\1video\0\0\0", 9)) {
+        static const char *const v[][2] = { { "DIV3", "DivX 3" }, { "DIVX", "DivX 4" }, { "DX50", "DivX 5" }, { "XVID", "XviD" } };
+        BF_ADD (r, ", OGM video");
+        for (size_t k = 0; m >= 13 && k < 4; k++)
+            if (!strncasecmp ((const char *) b + 9, v[k][0], 4)) BF_ADD (r, " (%s)", v[k][1]);
+        r->mime = "video/ogg";
+    }
+}
+
+/* audio: an ID3v2 tag, with the stream that follows it. */
+static void
+bf_id3 (const unsigned char *p, size_t n, bf_result *r)
+{
+    static const char *const flag[] = { "unsynchronized frames", "extended header", "experimental", "footer present" };
+    snprintf (r->desc, sizeof r->desc, "Audio file with ID3 version 2");
+    r->mime = NULL;
+    if (n > 3) BF_ADD (r, ".%u", p[3]);
+    if (n > 4) BF_ADD (r, ".%u", p[4]);
+    if (n > 5)
+        for (int k = 0; k < 4; k++) if (p[5] & (0x80 >> k)) BF_ADD (r, ", %s", flag[k]);
+    if (n < 10) return;
+    size_t at = 10 + ((size_t) (p[6] & 0x7f) << 21 | (p[7] & 0x7f) << 14 | (p[8] & 0x7f) << 7 | (p[9] & 0x7f));
+    if (at >= n || n - at < 2) return;
+    bf_result in;
+    memset (&in, 0, sizeof in);
+    if (p[at] == 0xff && (p[at + 1] & 0xe0) == 0xe0) bf_mpeg_adts (p + at, n - at, &in);
+    else if (n - at >= 4 && !memcmp (p + at, "fLaC", 4)) bf_flac (p + at, n - at, &in);
+    /* Only layer III, v1 is named by the rules for ID3 themselves. */
+    if (in.desc[0]) BF_ADD (r, ", contains:%s%s", (p[at + 1] & 0xfe) == 0xfa && p[at] == 0xff ? " " : bf_raw ? "\n- " : "\\012- ", in.desc);
+    r->mime = in.mime;
+}
+
 static int
 bf_detailed (const unsigned char *p, size_t n, const unsigned char *tail, bf_result *r)
 {
@@ -2290,27 +2589,37 @@ bf_detailed (const unsigned char *p, size_t n, const unsigned char *tail, bf_res
             BF_ADD (r, ", density %ux%u, segment length %u", bf_be16 (p + 14), bf_be16 (p + 16), bf_be16 (p + 4));
             if (p[18]) BF_ADD (r, ", thumbnail %ux%u", p[18], p[19]);
         }
-        static const char *const sof[16] = {
-            "baseline", "extended sequential", "progressive", "lossless", NULL,
-            "differential sequential", "differential progressive", "differential lossless", NULL,
-            "extended sequential, arithmetic coding", "progressive, arithmetic coding",
-            "lossless, arithmetic coding", NULL, "differential sequential, arithmetic coding",
-            "differential progressive, arithmetic coding", "differential lossless, arithmetic coding" };
-        size_t at = 2;
+        /* Exif is the first segment, or follows JFIF. */
+        int exif = 0;
+        if (n >= 10 && !memcmp (p + 6, "Exif", 4)) {
+            BF_ADD (r, ", Exif standard: [");
+            if (n > 12) bf_tiff (p + 12, n - 12, r);
+            BF_ADD (r, "]");
+            exif = 1;
+        }
+        /* The segments after the first. file(1) names the frame header
+           last, and a second one before the first. */
+        static const char *const sof[] = { "baseline", "extended sequential", "progressive" };
+        size_t frame[2], frames = 0;
+        size_t at = n >= 6 ? 4 + (size_t) bf_be16 (p + 4) : n;
         while (at + 4 <= n && p[at] == 0xff) {
-            unsigned mk = p[at + 1];
-            if (mk == 0xd8 || mk == 0x01 || (mk >= 0xd0 && mk <= 0xd7) || mk == 0xff) { at += mk == 0xff ? 1 : 2; continue; }
-            if (mk == 0xda || mk == 0xd9) break;
-            unsigned len = bf_be16 (p + at + 2);
-            if (mk == 0xfe && len >= 2 && at + 2 + len <= n) {
-                BF_ADD (r, ", comment: \"%.*s\"", (int) (len - 2 < 200 ? len - 2 : 200), (const char *) p + at + 4);
-            } else if (mk >= 0xc0 && mk <= 0xcf && sof[mk - 0xc0] && at + 10 <= n) {
-                BF_ADD (r, ", %s, precision %u, %ux%u, components %u", sof[mk - 0xc0], p[at + 4],
-                        bf_be16 (p + at + 7), bf_be16 (p + at + 5), p[at + 9]);
-                break;
-            }
-            if (len < 2) break;
+            unsigned mk = p[at + 1], len = bf_be16 (p + at + 2);
+            if (mk < 0xc0 || mk == 0xc3 || (mk > 0xc4 && mk < 0xdb) || mk == 0xff || len < 2) break;
+            if (mk == 0xfe) {
+                BF_ADD (r, ", comment: \"");
+                bf_add_string (r, p, n, at + 4, len < 128 ? len - 2 : 126);
+                BF_ADD (r, "\"");
+            } else if (mk == 0xe1 && at + 8 <= n && !memcmp (p + at + 4, "Exif", 4)) {
+                BF_ADD (r, ", Exif Standard: [%s", !exif++ ? "" : bf_raw ? "\n- " : "\\012- ");
+                if (at + 10 < n) bf_tiff (p + at + 10, n - at - 10, r);
+                BF_ADD (r, "]");
+            } else if (mk <= 0xc2 && at + 10 <= n && frames < 2) frame[frames++] = at;
             at += 2 + len;
+        }
+        while (frames) {
+            at = frame[--frames];
+            BF_ADD (r, ", %s, precision %u, %ux%u, components %d", sof[p[at + 1] - 0xc0], p[at + 4],
+                    bf_be16 (p + at + 7), bf_be16 (p + at + 5), (signed char) p[at + 9]);
         }
         r->mime = "image/jpeg";
         return 1;
@@ -2379,6 +2688,12 @@ bf_detailed (const unsigned char *p, size_t n, const unsigned char *tail, bf_res
         r->mime = "application/x-tar";
         return 1;
     }
+    if (!(bf_excluded & MAGIC_NO_CHECK_TAR) && (n < 263 || memcmp (p + 257, "ustar\0", 6)) && bf_old_tar (p, n)) {
+        snprintf (r->desc, sizeof r->desc, "tar archive");
+        r->mime = "application/x-tar";
+        return 1;
+    }
+    if (bf_cpio (p, n, r) || bf_ar (p, n, r) || bf_zstd_lz4 (p, n, r)) return 1;
     return bf_regedit (p, n, r);
 }
 
@@ -2396,7 +2711,7 @@ static const struct { const char *prefix, *mime; } bf_mimes[] = {
     { "RIFF (little-endian) data, SoundFont", "audio/x-sfbk" },
     { "7-zip", "application/x-7z-compressed" }, { "RAR archive", "application/x-rar" },
     { "POSIX tar", "application/x-tar" }, { "Debian binary package", "application/vnd.debian.binary-package" },
-    { "ar archive", "application/x-archive" }, { "cpio", "application/x-cpio" },
+    { "ar archive", "application/x-archive" }, { "ASCII cpio", "application/x-cpio" },
     { "RPM", "application/x-rpm" }, { "Java class", "application/x-java-applet" },
     { "PNG", "image/png" }, { "JPEG image", "image/jpeg" }, { "GIF", "image/gif" },
     { "BMP", "image/bmp" }, { "TIFF", "image/tiff" }, { "WebP", "image/webp" },
@@ -3413,6 +3728,19 @@ bf_media_details (const unsigned char *p, size_t n, const char *desc, bf_result 
         bf_ogg_vorbis (p, n, r);
         return 1;
     }
+    if (!strncmp (desc, "TIFF image (", 12)) {
+        bf_tiff (p, n, r);
+        r->mime = "image/tiff";
+        return 1;
+    }
+    if (!strncmp (desc, "Ogg ", 4)) {
+        bf_ogg (p, n, r);
+        return 1;
+    }
+    if (n >= 3 && !memcmp (p, "ID3", 3)) {
+        bf_id3 (p, n, r);
+        return 1;
+    }
     if (!strcmp (desc, "MPEG ADTS")) {
         bf_mpeg_adts (p, n, r);
         return 1;
@@ -3472,6 +3800,7 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     /* ELF header signatures are soft tests. The detailed ELF reader
        controlled by MAGIC_NO_CHECK_ELF is used by the libmagic path. */
     if (bf_detailed (buf, n, tail, r)) {
+        if (!r->mime) r->mime = text ? "text/plain" : "application/octet-stream";
         if (!r->charset) r->charset = text ? tx.charset : "binary";
         return;
     }
@@ -3575,7 +3904,10 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         }
         return;
     }
-    if (bf_media_details (buf, n, desc, r)) return;
+    if (bf_media_details (buf, n, desc, r)) {
+        if (!r->mime) r->mime = text ? "text/plain" : "application/octet-stream";
+        return;
+    }
     snprintf (r->desc, sizeof r->desc, "%s", desc);
     bf_set_mime (r);
 }
