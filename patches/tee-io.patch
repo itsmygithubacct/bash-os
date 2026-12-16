@@ -5,12 +5,12 @@
  #include "bashgetopt.h"
  #include "common.h"
 +#include "../unwind_prot.h"
-+#include "gnu-quote.h"
++#include "gnu-longopt.h"
 +#include "shim-prog-name.h"
  
  #if !defined (errno)
  extern int errno;
-@@ -57,49 +60,230 @@
+@@ -57,49 +60,227 @@
  #define TEE_BUFSIZE	8192
  
  extern int interrupt_immediately;
@@ -176,13 +176,10 @@
 +	    mode = TEE_WARN_NOPIPE;
 +	  else
 +	    {
-+	      int m = eq[1] ? tee_match (tee_modes, eq + 1, strlen (eq + 1)) : -1;
++	      static const int values[] = { 0, 1, 2, 3 };
++	      int m = bos_argmatch ("tee", "--output-error", eq + 1, tee_modes, values);
 +	      if (m < 0)
 +		{
-+		  builtin_error ("%s argument '%s' for '--output-error'",
-+				 m == -2 ? "ambiguous" : "invalid", eq + 1);
-+		  fprintf (stderr, "Valid arguments are:\n  - 'warn'\n  - 'warn-nopipe'\n  - 'exit'\n  - 'exit-nopipe'\n");
-+		  tee_try_help ();
 +		  dispose_words (files);
 +		  return (EXECUTION_FAILURE);
 +		}
@@ -258,7 +255,7 @@
    tee_flist->next = (FLIST *)NULL;
  
    /* Add file arguments to list of output files. */
-@@ -109,7 +293,7 @@
+@@ -109,7 +290,7 @@
        fd = open (list->word->word, fflags, 0666);
        if (fd < 0)
          {
@@ -267,7 +264,7 @@
            rval = EXECUTION_FAILURE;
          }
        else
-@@ -123,42 +307,81 @@
+@@ -123,42 +304,81 @@
        QUIT;
      }
  
@@ -371,7 +368,7 @@
    return (rval);
  }
  
-@@ -169,6 +392,13 @@
+@@ -169,6 +389,13 @@
  	"filename argument.  If the `-a' option is given, the specified",
  	"files are appended to, otherwise they are overwritten.  If the",
  	"`-i' option is supplied, tee ignores interrupts.",
@@ -385,7 +382,7 @@
  	(char *)NULL
  };
  
-@@ -177,6 +407,6 @@
+@@ -177,6 +404,6 @@
  	tee_builtin,		/* function implementing the builtin */
  	BUILTIN_ENABLED,	/* initial flags for builtin */
  	tee_doc,		/* array of long documentation strings. */
