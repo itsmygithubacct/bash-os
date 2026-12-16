@@ -31,7 +31,7 @@
       "purpose": "The Bash help text matches the loadable's documented command summary and synopsis.",
       "script": "help uuencode",
       "expected_status": 0,
-      "stdout": "uuencode: uuencode [-m] [FILE] NAME\n    Encode FILE or stdin in uuencode format (classic uu, or base64 with -m).\n        uuencode [-m] [FILE] NAME\n",
+      "stdout": "uuencode: uuencode [-em] [FILE] NAME\n    Encode FILE or stdin in uuencode format (classic uu, or base64 with -m).\n        uuencode [-em] [FILE] NAME\n",
       "stderr": "empty"
     },
     {
@@ -109,9 +109,9 @@
     {
       "id": "missing-operand",
       "kind": "contract",
-      "purpose": "The documented synopsis requires a decode name; omitting all operands reports usage and exits with EX_USAGE.",
+      "purpose": "The documented synopsis requires a decode name; omitting all operands reports usage and exits with 64.",
       "script": "uuencode",
-      "expected_status": 2,
+      "expected_status": 64,
       "stdout": "",
       "stderr": "nonempty"
     },
@@ -144,6 +144,15 @@
       "stderr": "empty",
       "script": "uuencode --help </dev/null | head -1\n",
       "stdout": "Usage:  uuencode [ -<flag> | --<name> ]... [<in-file>] <output-name>\n"
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "contract",
+      "purpose": "Encoded names, clusters and operand errors",
+      "script": "set +e\nprintf 'a b\\nc d\\n' > f; chmod 644 f\nfor a in \"-e f name\" \"-me f name\" \"-m -- f name\" \"--base f n\" \"-em f n\" \"f n x\"; do echo \"-- $a\"; uuencode $a 2>/dev/null; echo $?; done\nuuencode -x f >/dev/null 2>&1; echo $?",
+      "expected_status": 0,
+      "stdout": "-- -e f name\nbegin-encoded 644 bmFtZQ==\n(82!B\"F,@9`H`\n`\nend\n0\n-- -me f name\nbegin-base64-encoded 644 bmFtZQ==\nYSBiCmMgZAo=\n====\n0\n-- -m -- f name\nbegin-base64 644 name\nYSBiCmMgZAo=\n====\n0\n-- --base f n\nbegin-base64 644 n\nYSBiCmMgZAo=\n====\n0\n-- -em f n\nbegin-base64-encoded 644 bg==\nYSBiCmMgZAo=\n====\n0\n-- f n x\n64\n1\n",
+      "stderr": "empty"
     }
   ]
 }

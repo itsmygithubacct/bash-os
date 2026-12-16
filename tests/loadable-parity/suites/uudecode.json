@@ -196,7 +196,16 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "uudecode --help </dev/null | head -1\n",
-      "stdout": "Usage:  uudecode [-o FILE] [<file>...]\n"
+      "stdout": "Usage:  uudecode [ -<flag> [<val>] | --<name>[{=| }<val>] ]... [<file>...]\n"
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "contract",
+      "purpose": "Encoded names, options with arguments and their statuses",
+      "script": "set +e\nprintf 'a b\\nc d\\n' > f; chmod 644 f\nprintf 'begin-encoded 644 b3V0\\n(82!B\"F,@9 H \\n`\\nend\\n' > u; uudecode u; cat out; rm out\nprintf 'begin-base64-encoded 644 b3V0\\nYSBiCmMgZAo=\\n====\\n' | uudecode; cat out\nprintf 'begin 644 out\\n(82!B\"F,@9 H \\n`\\nend\\n' > u; uudecode --output-file=/dev/stdout u; uudecode -o - u; uudecode -co x u; cat x\nuudecode -x >/dev/null 2>&1; echo $?; uudecode -- nosuch >/dev/null 2>&1; echo $?; uudecode f 2>&1; echo $?",
+      "expected_status": 0,
+      "stdout": "a b\nc d\na b\nc d\na b\nc d\na b\nc d\na b\nc d\n1\n4\nuudecode fatal error:\nf: Invalid or missing 'begin' line\n2\n",
+      "stderr": "empty"
     }
   ]
 }

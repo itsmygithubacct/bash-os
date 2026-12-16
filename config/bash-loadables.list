@@ -172,7 +172,7 @@ tinfo|Read compiled terminfo entries
 strings|Print printable character sequences from files or stdin
 ed|ed [-EGlqrsv] [-p PROMPT] [--strip-trailing-cr] [[+LINE] FILE | !COMMAND]
 ar|ar [-D|-U] [-]{dmpqrstx}[abcDfilMNoOPsSTuUvV] [member-name] [count] archive-file file...
-uuencode|uuencode [-m] [FILE] NAME
+uuencode|uuencode [-em] [FILE] NAME
 uudecode|Decode traditional uuencode and base64-uuencode streams
 
 # Process and system tools

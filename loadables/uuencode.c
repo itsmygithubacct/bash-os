@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include "loadables.h"
+#include "gnu-longopt.h"
 
 static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -62,26 +63,55 @@ static int enc_classic(FILE *in) {
     return 0;
 }
 
+static void usage(FILE *out) {
+    fputs("Usage:  uuencode [ -<flag> | --<name> ]... [<in-file>] <output-name>\n", out);
+}
+
+/* NAME in base64, for -e. */
+static void put_encoded_name(const char *name) {
+    size_t n = strlen(name);
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned v = (unsigned)(unsigned char)name[i] << 16;
+        if (i + 1 < n) v |= (unsigned)(unsigned char)name[i+1] << 8;
+        if (i + 2 < n) v |= (unsigned char)name[i+2];
+        putchar(b64[v >> 18 & 63]); putchar(b64[v >> 12 & 63]);
+        putchar(i + 1 < n ? b64[v >> 6 & 63] : '=');
+        putchar(i + 2 < n ? b64[v & 63] : '=');
+    }
+}
+
 int uuencode_builtin(WORD_LIST *list) {
-    int base64_mode = 0; const char *src = NULL, *name = NULL; FILE *f = stdin; struct stat st; int mode = 0644;
-    /* --help and --version, as sharutils takes them (G157): never encode
-       stdin under the name "--help". */
-    if (list && (!strcmp(list->word->word, "--help") || !strcmp(list->word->word, "-h"))) {
-        fputs("Usage:  uuencode [ -<flag> | --<name> ]... [<in-file>] <output-name>\n"
-              "Encode a file into email friendly text.\n\n"
+    static const struct bos_longopt longopts[] = {
+        { "base64", BOS_NO_ARG, 'm' }, { "encode-file-name", BOS_NO_ARG, 'e' },
+        { "version", BOS_NO_ARG, 'v' }, { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
+    };
+    int base64_mode = 0, encode_name = 0, c, mode = 0644;
+    const char *src = NULL, *name = NULL; FILE *f = stdin; struct stat st;
+    bos_getopt g;
+    bos_getopt_init(&g, "uuencode", "mevh", longopts, list);
+    g.posix = 1;
+    g.no_hint = 1;
+    while ((c = bos_getopt_next(&g)) != -1) {
+        if (c == 'm') { base64_mode = 1; continue; }
+        if (c == 'e') { encode_name = 1; continue; }
+        bos_getopt_free(&g);
+        if (c == 'v') { puts("uuencode (bash-os) 4.15.2"); return EXECUTION_SUCCESS; }
+        if (c != 'h') { usage(stderr); bos_try_help("uuencode"); return EXECUTION_FAILURE; }
+        usage(stdout);
+        fputs("Encode a file into email friendly text.\n\n"
               "  -m, --base64               convert using base64\n"
+              "  -e, --encode-file-name     write the output name in base64 as well\n"
               "  -h, --help                 display usage information and exit\n"
               "  -v, --version              output version information and exit\n\n"
               "With no <in-file>, or when it is -, read standard input.\n", stdout);
         return EXECUTION_SUCCESS;
     }
-    if (list && (!strcmp(list->word->word, "--version") || !strcmp(list->word->word, "-v"))) {
-        puts("uuencode (bash-os) 4.15.2"); return EXECUTION_SUCCESS;
+    if (g.noperands != 1 && g.noperands != 2) {
+        bos_getopt_free(&g); usage(stderr); bos_try_help("uuencode"); return 64;
     }
-    if (list && (!strcmp(list->word->word, "-m") || !strcmp(list->word->word, "--base64"))) { base64_mode = 1; list = list->next; }
-    if (!list) { builtin_error("usage: uuencode [-m] [file] decode_path"); return EX_USAGE; }
-    if (list->next) { src = list->word->word; name = list->next->word->word; }
-    else { name = list->word->word; }
+    name = g.operands[g.noperands - 1];
+    if (g.noperands == 2) src = g.operands[0];
+    bos_getopt_free(&g);        /* the words stay */
     if (src && strcmp(src, "-")) {
         f = fopen(src, "rb");
         if (!f) { builtin_error("%s: %s", src, strerror(errno)); return EXECUTION_FAILURE; }
@@ -95,15 +125,19 @@ int uuencode_builtin(WORD_LIST *list) {
         mode_t um = umask(0); umask(um);
         mode = 0666 & ~um;
     }
-    printf(base64_mode ? "begin-base64 %o %s\n" : "begin %o %s\n", mode, name);
+    printf("begin%s%s %o ", base64_mode ? "-base64" : "", encode_name ? "-encoded" : "", mode);
+    if (encode_name) put_encoded_name(name);
+    else fputs(name, stdout);
+    putchar('\n');
     /* stdin's FILE persists between builtin calls; a stale EOF flag would
        encode an empty body and still report success. */
     clearerr(f);
     int rc = base64_mode ? enc_b64(f) : enc_classic(f);
     if (base64_mode) printf("====\n");   /* classic trailer is emitted by enc_classic */
+    if (ferror(f)) builtin_error("%s: %s", src ? src : "standard input", strerror(errno));
     if (f != stdin) fclose(f);
     return rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
-char *uuencode_doc[] = {"Encode FILE or stdin in uuencode format (classic uu, or base64 with -m).", "    uuencode [-m] [FILE] NAME", (char *)NULL};
-struct builtin uuencode_struct = {"uuencode", uuencode_builtin, BUILTIN_ENABLED, uuencode_doc, "uuencode [-m] [FILE] NAME", 0};
+char *uuencode_doc[] = {"Encode FILE or stdin in uuencode format (classic uu, or base64 with -m).", "    uuencode [-em] [FILE] NAME", (char *)NULL};
+struct builtin uuencode_struct = {"uuencode", uuencode_builtin, BUILTIN_ENABLED, uuencode_doc, "uuencode [-em] [FILE] NAME", 0};
