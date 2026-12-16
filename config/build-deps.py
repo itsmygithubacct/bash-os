@@ -37,6 +37,8 @@ def main():
     parser.add_argument('--prefix', type=Path)
     parser.add_argument('--for-builtins', nargs='*', metavar='NAME',
                         help='prepare only the private libraries for the selected builtins and print their prefix')
+    parser.add_argument('--library', action='append', choices=['bzip2'], default=[],
+                        help='with --for-builtins, also build this archive position-independent')
     parser.add_argument('--jobs', type=int, default=int(os.environ.get('JOBS', '4')))
     parser.add_argument('--python', action='store_true',
                         help='also build static OpenSSL and libffi, which bashpython links')
@@ -47,7 +49,7 @@ def main():
     if not cc:
         parser.error('CC is not an executable compiler')
     target = subprocess.check_output([cc, '-dumpmachine'], text=True).strip()
-    needed = sorted({'jq', 'blkid', 'file'}.intersection(args.for_builtins or []))
+    needed = sorted({'jq', 'blkid', 'file'}.intersection(args.for_builtins or []).union(args.library))
     if args.for_builtins is not None and not needed:
         return
     default_prefix = (ROOT/'out/builtin-deps'/target/'-'.join(needed)

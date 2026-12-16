@@ -315,6 +315,10 @@ def main():
     needed = {'jq': ('jq', 'onig'), 'blkid': ('blkid',), 'file': ('magic', 'z', 'lzma', 'bz2')}
     missing = [name for name in private if not deps or
                any(not (deps/'lib'/f'lib{lib}.a').is_file() for lib in needed[name])]
+    # Debian's libbz2.a is not position-independent, so packages use the pinned one.
+    bzip2 = any('-lbz2' in manifest['commands'].get(command, {}).get('libs', []) for command in commands)
+    if bzip2 and not (deps and (deps/'lib/libbz2.a').is_file()):
+        missing.append('--library=bzip2')
     if missing:
         prefix = subprocess.check_output([sys.executable, ROOT/'config/build-deps.py',
                                           '--for-builtins', *missing], text=True).strip()
