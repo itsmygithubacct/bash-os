@@ -55,6 +55,8 @@ enum { LN_BK_NONE, LN_BK_SIMPLE, LN_BK_NUMBERED, LN_BK_EXISTING };
 typedef struct {
     int sym, rel, force, inter, nodere, logical, verbose, notarget, backup;
     const char *suffix;
+    struct ln_made { char *name; dev_t dev; ino_t ino; } *made;  /* links made so far */
+    int nmade;
 } ln_opts;
 
 static void
@@ -240,12 +242,72 @@ out:
     return r;
 }
 
+/* True if A and B name the same entry: equal last components in the same
+   directory. Two hard links to one file are different entries. */
+static int
+ln_same_entry (const char *a, const char *b)
+{
+    const char *path[2] = { a, b }, *base[2];
+    size_t len[2];
+    struct stat st[2];
+    for (int i = 0; i < 2; i++) {
+        size_t end = strlen (path[i]);
+        while (end > 1 && path[i][end - 1] == '/') end--;
+        size_t start = end;
+        while (start > 0 && path[i][start - 1] != '/') start--;
+        base[i] = path[i] + start;
+        len[i] = end - start;
+        char *dir = start ? strndup (path[i], start) : strdup (".");
+        int r = dir ? stat (dir, &st[i]) : -1;
+        free (dir);
+        if (r < 0) return 0;
+    }
+    return len[0] == len[1] && !memcmp (base[0], base[1], len[0])
+           && st[0].st_dev == st[1].st_dev && st[0].st_ino == st[1].st_ino;
+}
+
+static int
+ln_make (const char *src, const char *target, const char *dst, const ln_opts *o)
+{
+    return o->sym ? symlink (target, dst)
+                  : linkat (AT_FDCWD, src, AT_FDCWD, dst, o->logical ? AT_SYMLINK_FOLLOW : 0);
+}
+
+/* Make the link under a temporary name and rename it over DST, so DST is
+   kept when the link cannot be made. Returns -1 with errno set. */
+static int
+ln_replace (const char *src, const char *target, const char *dst, const ln_opts *o)
+{
+    const char *slash = strrchr (dst, '/');
+    int dl = slash ? (int) (slash + 1 - dst) : 0, r = -1;
+    size_t size = (size_t) dl + 48;
+    char *tmp = malloc (size);
+    if (!tmp) return -1;
+    for (unsigned i = 0; i < 10000; i++) {
+        snprintf (tmp, size, "%.*s.ln-%ld-%u", dl, dst, (long) getpid (), i);
+        r = ln_make (src, target, tmp, o);
+        if (r == 0 || errno != EEXIST) break;
+    }
+    if (r == 0) {
+        r = rename (tmp, dst);
+        int e = errno;
+        /* rename leaves both names when they are already the same file. */
+        (void) unlink (tmp);
+        errno = e;
+    }
+    int e = errno;
+    free (tmp);
+    errno = e;
+    return r;
+}
+
 static int
 ln_one (const char *src, const char *dst, const ln_opts *o)
 {
     struct stat sst, dst_st;
-    char *text = NULL, *backup = NULL;
-    const char *target = src;
+    int replace = 0;
+    char *text = NULL, *backup = NULL, *abs_src = NULL;
+    const char *target = src, *real = src;
     int rc = 0;
 
     if (!o->sym) {
@@ -259,28 +321,33 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
             return 1;
         }
     } else if (o->rel) {
-        char *abs_src = ln_canon_missing (src);
+        abs_src = ln_canon_missing (src);
         char *dcopy = strdup (dst);
         char *slash = dcopy ? strrchr (dcopy, '/') : NULL;
         const char *ddir = ".";
         if (slash) { if (slash == dcopy) slash[1] = '\0'; else *slash = '\0'; ddir = dcopy; }
         char *abs_dir = ln_canon_missing (ddir);
         if (abs_src && abs_dir) text = ln_relpath (abs_src, abs_dir);
-        free (abs_src); free (abs_dir); free (dcopy);
+        free (abs_dir); free (dcopy);
         if (!text) {
             ln_err ("cannot compute a relative name for '%s'", src);
+            free (abs_src);
             return 1;
         }
         target = text;
+        real = abs_src;
     }
 
     if (lstat (dst, &dst_st) == 0) {
-        if (!o->sym && dst_st.st_dev == sst.st_dev && dst_st.st_ino == sst.st_ino && !o->backup) {
-            if (o->force) {
-                ln_err ("'%s' and '%s' are the same file", src, dst);
-                rc = 1;
-                goto out;
-            }
+        /* Removing DST must not remove SRC. A symbolic link made after a
+           backup is the exception: it may refer to itself. */
+        if ((o->sym ? o->force && !o->backup : o->force || o->backup)
+            && !S_ISDIR (dst_st.st_mode) && (!o->sym || stat (real, &sst) == 0)
+            && dst_st.st_dev == sst.st_dev && dst_st.st_ino == sst.st_ino
+            && (sst.st_nlink == 1 || ln_same_entry (real, dst))) {
+            ln_err ("'%s' and '%s' are the same file", target, dst);
+            rc = 1;
+            goto out;
         }
         if (o->inter) {
             fflush (stdout);
@@ -288,7 +355,7 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
             fflush (stderr);
             int c = getchar (), a = c;
             while (c != EOF && c != '\n') c = getchar ();
-            if (a != 'y' && a != 'Y') goto out;
+            if (a != 'y' && a != 'Y') { rc = 1; goto out; }
         }
         if (o->backup || o->force || o->inter) {
             if (S_ISDIR (dst_st.st_mode)) {
@@ -296,18 +363,21 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
                 rc = 1;
                 goto out;
             }
+            for (int i = 0; i < o->nmade; i++)
+                if (o->made[i].dev == dst_st.st_dev && o->made[i].ino == dst_st.st_ino
+                    && ln_same_entry (o->made[i].name, dst)) {
+                    ln_err ("will not overwrite just-created '%s' with '%s'", dst, src);
+                    rc = 1;
+                    goto out;
+                }
             if (o->backup) {
                 if (ln_make_backup (dst, o, &backup) < 0) { rc = 1; goto out; }
-            } else if (unlink (dst) < 0 && errno != ENOENT) {
-                ln_err ("cannot remove '%s': %s", dst, strerror (errno));
-                rc = 1;
-                goto out;
-            }
+            } else
+                replace = 1;
         }
     }
 
-    int r = o->sym ? symlink (target, dst)
-                   : linkat (AT_FDCWD, src, AT_FDCWD, dst, o->logical ? AT_SYMLINK_FOLLOW : 0);
+    int r = replace ? ln_replace (src, target, dst, o) : ln_make (src, target, dst, o);
     if (r < 0) {
         int e = errno;
         /* coreutils names the source only when it may be the culprit. */
@@ -325,6 +395,7 @@ ln_one (const char *src, const char *dst, const ln_opts *o)
         else printf ("'%s' %s '%s'\n", dst, o->sym ? "->" : "=>", target);
     }
 out:
+    free (abs_src);
     free (text);
     free (backup);
     return rc;
@@ -503,6 +574,12 @@ ln_builtin (WORD_LIST *list)
         }
     }
 
+    struct ln_made *made = NULL;
+    if (nsrc > 1 && !o.sym && (o.force || o.inter || o.backup)) {
+        made = calloc ((size_t) nsrc, sizeof *made);
+        if (!made) { ln_err ("memory exhausted"); free (ops); return EXECUTION_FAILURE; }
+        o.made = made;
+    }
     for (int i = 0; i < nsrc; i++) {
         const char *src = ops[i];
         size_t end = strlen (src);
@@ -512,14 +589,21 @@ ln_builtin (WORD_LIST *list)
         size_t dl = strlen (dir);
         char *dst = malloc (dl + 2 + (end - start));
         if (!dst) { ln_err ("memory exhausted"); rc = 1; break; }
-        if (!strcmp (dir, ".") && !tdir)
-            snprintf (dst, dl + 2 + (end - start), "%.*s", (int) (end - start), src + start);
-        else
-            snprintf (dst, dl + 2 + (end - start), "%s%s%.*s", dir,
-                      dl && dir[dl - 1] == '/' ? "" : "/", (int) (end - start), src + start);
-        rc |= ln_one (src, dst, &o);
-        free (dst);
+        snprintf (dst, dl + 2 + (end - start), "%s%s%.*s", dir,
+                  dl && dir[dl - 1] == '/' ? "" : "/", (int) (end - start), src + start);
+        int r = ln_one (src, dst, &o);
+        struct stat st;
+        rc |= r;
+        /* With several sources, a later one must not replace this hard link. */
+        if (made && !r && lstat (dst, &st) == 0) {
+            made[o.nmade].name = dst;
+            made[o.nmade].dev = st.st_dev;
+            made[o.nmade++].ino = st.st_ino;
+        } else
+            free (dst);
     }
+    for (int i = 0; i < o.nmade; i++) free (made[i].name);
+    free (made);
     free (ops);
     return rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
