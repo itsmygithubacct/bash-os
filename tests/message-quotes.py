@@ -38,11 +38,12 @@ PRELUDE = r"""
 each(){ local n; for n in 'no such' "it's" 'a"b' 'a\b' '$x' $'n\nl' $'t\ta' $'e\33x' 'é' '‘c’' $'\377x' 'x:y' '{' "a'b c\"d" '*' ''
 do ( eval "${1//@/\"\$n\"}" ) 2>&1; echo "=$?"; done; }
 if [[ $(type -t coreutils) == builtin ]]; then
-    for n in tac shuf factor fmt tsort nproc numfmt shred groups install mknod truncate; do
+    for n in tac shuf factor fmt tsort nproc numfmt shred groups install mknod yes; do
         [[ $(type -t "$n") == builtin ]] ||
             eval "$n(){ BASHOS_SHIM_COMMAND=coreutils=$n coreutils $n \"\$@\"; }"
     done
 fi
+[[ $(type -t bashtermraw) != builtin ]] || stty(){ bashtermraw stty "$@"; }
 unset n
 """
 
@@ -133,8 +134,8 @@ def compare(want, got):
 
 def command(case):
     """The first command a case runs, for which BINARY must have a builtin."""
-    text = re.sub(r"^each '", "", case)
-    words = [word for word in text.split() if not re.match(r"\w+=|[:!;]", word)]
+    text = re.sub(r"^each '(: >@; )?", "", case)
+    words = [word for word in text.split() if not re.match(r"\w+=|[:!;>]", word)]
     return words[0].strip("\"'") if words else ""
 
 
@@ -164,7 +165,7 @@ def check(shell):
     print(f"message-quotes: {len(cases)} cases in {len(LOCALES)} locales, {wrong} wrong")
     print(f"  {other} results differ from Debian in status or wording too (listed in message-quotes/wording):"
           " only their quotation marks were checked")
-    print(f"  {len(recorded) - len(cases)} cases skipped, not builtins here: {' '.join(sorted(outside))}")
+    print(f"  {len(recorded) - len(cases)} cases not run, their commands are not builtins here: {' '.join(sorted(outside))}")
     return wrong != 0
 
 

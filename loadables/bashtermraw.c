@@ -927,7 +927,7 @@ static int bst_col, bst_max_col;
 static const char *
 bst_devname (void)
 {
-  return bst_device ? bst_device : "'standard input'";
+  return bst_device ? bos_qf (bst_device) : "'standard input'";
 }
 
 static void
