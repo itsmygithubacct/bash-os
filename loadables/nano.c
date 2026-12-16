@@ -6833,6 +6833,7 @@ nano_builtin (WORD_LIST *list)
     bn_write ("\033[?1049h");
 
     char keybuf[16];
+    int lost = 0;               /* the input ended: rescue the text as on SIGHUP */
     for (;;) {
         /* Like GNU nano, do not draw while more input is already waiting:
            a pasted or fast-typed burst is drawn once, when it has been
@@ -6849,6 +6850,7 @@ nano_builtin (WORD_LIST *list)
         }
         if (bn_term_signal) break;
         int k = bn_read_key (keybuf, sizeof keybuf);
+        if (k < 0) lost = 1;
         if (bn_term_signal || k < 0) break;
         if (k == 0) continue;
         if (bn_dispatch (keybuf, k) < 0) break;
@@ -6860,7 +6862,8 @@ nano_builtin (WORD_LIST *list)
     int term_sig = bn_term_signal;
     char *rescued = NULL;
     int rescue_errno = 0;
-    if (term_sig && bn_b.dirty) {
+    int rescue = (term_sig || lost) && bn_b.dirty;
+    if (rescue) {
         rescued = bn_emergency_save ();
         if (!rescued) rescue_errno = errno;
     }
@@ -6868,7 +6871,7 @@ nano_builtin (WORD_LIST *list)
     bn_restore_tio ();
     bn_restore_winch ();
     bn_unread = -1;
-    if (term_sig && bn_b.dirty) {
+    if (rescue) {
         if (rescued) {
             bn_outbuf name = { 0 };
             bn_out_text (&name, rescued, strlen (rescued), LONG_MAX);
@@ -6901,13 +6904,14 @@ nano_builtin (WORD_LIST *list)
     memset (&bn_b, 0, sizeof bn_b);
 
     bn_restore_term ();
+    if (!term_sig) term_sig = bn_term_signal;   /* SIGHUP just after the end of input */
     bn_term_signal = 0;
     if (term_sig) {
         /* Deliver the signal again, now under the shell's disposition. */
         kill (getpid (), term_sig);
         return 128 + term_sig;
     }
-    return EXECUTION_SUCCESS;
+    return rescue ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
 char *nano_doc[] = {
