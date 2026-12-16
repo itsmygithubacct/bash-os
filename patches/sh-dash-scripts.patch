@@ -3739,7 +3739,7 @@
 +    test_syntax_error (_("%s: binary operator expected"), argv[pos+1]);
  
    return (value);
-@@ -1658,4 +1653,220 @@ cond_test (char *op, char *arg1, char *arg2, int flags)
+@@ -1658,4 +1653,219 @@ cond_test (char *op, char *arg1, char *arg2, int flags)
  #endif
  
 +/* test and [ of sh, the Debian /bin/sh.  An operator counts as a string when
@@ -3826,7 +3826,6 @@
 +{
 +  char *a, *op, *b;
 +  intmax_t x, y;
-+  struct stat s1, s2;
 +
 +  a = dash_word[0];
 +  op = dash_word[1];
@@ -3840,7 +3839,7 @@
 +  if (STREQ (op, "-ef"))
 +    return (filecomp (a, b, EF));
 +  if (op[2] == 't' && (op[1] == 'n' || op[1] == 'o'))
-+    return (sh_stat (a, &s1) == 0 && sh_stat (b, &s2) == 0 && filecomp (a, b, op[1] == 'n' ? NT : OT));
++    return (filecomp (a, b, op[1] == 'n' ? NT : OT));
 +  x = dash_integer (a);
 +  y = dash_integer (b);
 +  switch (op[1])
@@ -3960,7 +3959,7 @@
 +
  /*
   * [:
-@@ -1680,4 +1891,6 @@ test_command (int margc, char **margv)
+@@ -1680,4 +1890,6 @@ test_command (int margc, char **margv)
    if (margv[0] && bashos_shim_runs (margv[0]))
      test_exit (cu_test_command (margc, margv));
 +  if (bashos_dash_mode)
@@ -4021,7 +4020,7 @@
 -	"BASH_EXECUTION_STRING", 0
 +	"BASH_EXECUTION_STRING", "BASH_COMMAND", "BASH_SUBSHELL", "LINENO",
 +	"FUNCNAME", "COMP_WORDBREAKS", "BASH_LOADABLES_PATH", "OPTERR",
-+	"SHELL", "_", 0
++	"SHELL", "_", "TERM", 0
        };
        int i;
  

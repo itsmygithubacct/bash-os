@@ -884,6 +884,11 @@
 "2\n2\n2\n2\n2\n2\n2\n0\n2\n",
 "t.sh: 1: q: is read only\nt.sh: 1: q: is read only\nt.sh: 1: unset: q: is read only\nt.sh: 1: export: q: is read only\nt.sh: 1: readonly: q: is read only\nt.sh: 1: q: is read only\nt.sh: 1: q: is read only\nt.sh: 1: q: is read only\nt.sh: 1: q: is read only\n"
 ],
+"ro3": [
+2,
+"readonly q='1'\nreadonly z\nreadonly q='1'\nreadonly z\nexport q='1'\n",
+"t.sh: 1: readonly: z: is read only\n"
+],
 "ro4": [
 2,
 "2\n2\n2\n",
@@ -1833,5 +1838,180 @@
 0,
 "a|b\na|b:c:\n|a|b\ny\n1\n2\n2\n",
 "t.sh: 1: read: Illegal option -t\nt.sh: 1: read: 1x: bad variable name\n"
+],
+"c:envi": [
+0,
+"IFS=' \t\n'\nOPTIND='1'\nPATH='BIN:/usr/bin:/bin'\nPS1='$ '\nPS2='> '\nPS4='+ '\nPWD='WORK'\nPATH=BIN:/usr/bin:/bin\nPWD=WORK\n",
+""
+],
+"glob6": [
+0,
+"a t.sh\n. .. .h .hid\na/[y] a/b a/x\na/\na/[y] a/b\na/x\na/[y]\na/*\na/[y] a/b a/x a/*\nnope*\n[a\na/b a/x\na/x\na/b a/x\nm\nq\nn\nc\n",
+""
+],
+"tilde6": [
+0,
+"/h /h/x ~ /root a~ ~nosuchuser\n/h/a:/h/b\na=~ --p=~/q\n/h\n~\nm\n/h/p\n~+ ~-\n",
+""
+],
+"heredoc6": [
+0,
+"v $x c 3 \"q\" 'r' \\ \\a\n$x `no`\ntab v\nlast\nab v 'f' \"i j\"\nPIPED\nafter\nin f z\n",
+""
+],
+"quote6": [
+0,
+"a\tb a\tb atb $x ` \" \\ \n \\\na\nb\nab\nab\n$x $y\na  b a b\nn\nx y\n0000000      \\n\n",
+""
+],
+"subst6": [
+0,
+"a.b a b.c c a.b a.b\na.b.c a.b.c\na b a b a  b\n5\n/a/b\ne  s\na.\nq r 'q r' q r\nnone 0\n",
+""
+],
+"bad6": [
+2,
+"",
+"t.sh: 1: Bad substitution\n"
+],
+"bad6b": [
+2,
+"",
+"t.sh: 1: Bad substitution\n"
+],
+"bad6c": [
+2,
+"",
+"t.sh: 1: Bad substitution\n"
+],
+"bad6d": [
+2,
+"",
+"t.sh: 1: Bad substitution\n"
+],
+"bad6e": [
+2,
+"",
+"t.sh: 1: Syntax error: \"(\" unexpected\n"
+],
+"bad6f": [
+2,
+"",
+"t.sh: 1: Syntax error: \"}\" unexpected\n"
+],
+"bad6g": [
+2,
+"",
+"t.sh: 1: Syntax error: \"&\" unexpected\n"
+],
+"bad6h": [
+2,
+"",
+"t.sh: 1: Syntax error: Bad for loop variable\n"
+],
+"bad6i": [
+2,
+"",
+"t.sh: 1: Syntax error: \"(\" unexpected\n"
+],
+"ifs6": [
+0,
+"4 a:b::c\n2 a|b\n1\n3\na:b a b\na:b\na b\na\nb\n",
+""
+],
+"fnenv6": [
+0,
+"x a\n[]\nn\no\n3\n3\n2\n1\n127\nmyls\n.\n",
+"t.sh: 1: f: not found\n"
+],
+"local6x": [
+2,
+"[g]\ng l\nG\ng\n1\na:b\n0\n1\n2\n",
+"t.sh: 1: local: not in a function\n"
+],
+"trap6x": [
+0,
+"int 0\na\nsub\nb\ninf\nchild\nex\n",
+""
+],
+"exit6": [
+0,
+"3\n3\n0\n0\n44\n0\n1\n2\n1\n",
+"sh: 1: exit: Illegal number: a\n"
+],
+"redir6": [
+0,
+"a\nb\na\nb\na\nb\nc\nd\ncd\n2\nx\n1\n2\n<x>\n2\ns\nf\ng\nh\nn\nt.sh\nn\n1\nrw\n",
+"t.sh: 1: cannot create f: File exists\nt.sh: 1: echo: echo: I/O error\nt.sh: 1: cannot create /nope/x: Directory nonexistent\nt.sh: 1: cannot open /nope: No such file\n"
+],
+"loop6": [
+0,
+"1\n3\n4\n0\n0\na1\nb1\n0\n",
+""
+],
+"andor6": [
+0,
+"a\nb\nc\nd\n1\n0\n1 1\ne\nf\ng\n",
+""
+],
+"vv6": [
+0,
+"a\nend\n",
+"+ y=a b\n+ echo a b a b it's  *\n+ :\n+ :\n+ [ 1 = 1 ]\n+ :\n+ f a b\n+ :\n+ :\n+ echo q\n+ x=q\n+ set +x\n"
+],
+"printf6": [
+0,
+"a-b\nc-\n    a|b    |00003|+4| 5\nff FF 0xff 10\na\n1.00\na\\x41\n\\x41 0 0\n-5\n5\n65\n66\n18446744073709551615\n2\n",
+"t.sh: 1: printf: %5%: invalid directive\n"
+],
+"sleepwait6": [
+0,
+"first\nlate\ndone\n0\n1\nin\n0\n5\n",
+"t.sh: 1: kill: No such process\n\n"
+],
+"cmdpath6": [
+0,
+"/usr/bin/ls\ncommand\n127\n./t.sh\nwhile\nls is a tracked alias for /usr/bin/ls\nwhile is a shell keyword\ncd is a shell builtin\nnosuch: not found\n127\n/\n0\n127\ncd is a shell builtin\n",
+""
+],
+"aliases6": [
+0,
+"L a\nX z\n127\n127\n",
+"t.sh: 3: ll: not found\nt.sh: 4: ll: not found\n"
+],
+"s:stdin6": [
+3,
+"a\nb\nhere\n",
+""
+],
+"arith6x": [
+0,
+"6 7 -5 2 2 16 16 8 1 1 7 7 9 9 -1 0 1 9 9\n0 11\n8 -3 -1\n-9223372036854775808 9223372036854775807\n4\n",
+""
+],
+"testops6": [
+0,
+"-e f 0\n-f f 0\n-d f 1\n-d d 0\n-h l 0\n-L l 0\n-s f 1\n-r f 0\n-w f 0\n-x f 1\n-p f 1\n-S f 1\n-b f 1\n-c f 1\n-c /dev/null 0\n-u f 1\n-g f 1\n-k f 1\n-O f 0\n-G f 0\n-t 0 1\n-n x 0\n-z x 1\nf -nt nope 0\nnope -ot f 0\nf -ef l 0\n1 -eq 01 0\na = a 0\nt.sh: 1: [: a: unexpected operator\na == a 2\na < b 0\nb > a 0\nt.sh: 1: [: -a: unexpected operator\n-a f 2\nt.sh: 1: [: -o: unexpected operator\n-o f 2\nt.sh: 1: [: -v: unexpected operator\n-v x 2\nt.sh: 1: [: -N: unexpected operator\n-N f 2\n1 -lt 2 -a 2 -lt 3 0\n! -e f 1\nt.sh: 1: [: a: unexpected operator\na =~ a 2\nt.sh: 1: [: -R: unexpected operator\n-R x 2\n",
+""
+],
+"read6x": [
+0,
+"1|2 3\n45\n\u0007 b\n1 []\n[  lead trail  ]\na/b,c\neof no\nab\n2\n2\n2\n2\n",
+"t.sh: 1: read: Illegal option -n\nt.sh: 1: read: Illegal option -s\nt.sh: 1: read: Illegal option -a\nt.sh: 1: read: Illegal option -u\n"
+],
+"getopts6": [
+0,
+"a\nb=val\nc\nrest\n? x\n: b\n? []\n? []\n1 ? 2\n",
+"Illegal option -x\nNo arg for -b option\n"
+],
+"envpass6": [
+0,
+"1 2\n[]\n[unset]\n3\n4\n5\nexport C='3'\nexport D='4'\nreadonly D='4'\n12\nE=a\n",
+""
+],
+"cd6": [
+2,
+"WORK/d\nWORK/d/e\nWORK/d\nWORK\nWORK/d/e\nWORK/d/e\nWORK/d\nfail\nWORK/d\nWORK/d\nWORK/d\nWORK/d\n",
+"t.sh: 1: cd: can't cd to nope\nt.sh: 1: pwd: Illegal option -x\n"
 ]
 }
