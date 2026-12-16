@@ -70,6 +70,10 @@ def build(parser, args, cc, target, prefix, needed):
     # OpenSSL and libffi serve only bashpython; a prefix that has them keeps them.
     python = args.python or bool(previous.get('python'))
     names = ['zlib', 'pcre2', 'xz', 'zstd', 'bzip2', 'jq', 'blkid', 'file']
+    if 'gnu' in target.split('-')[-1]:
+        # crypto needs crypt_r. musl has it in libc; glibc leaves it to
+        # libxcrypt, which cross toolchains do not carry.
+        names.append('libxcrypt')
     if needed:
         # A selective update must retain other libraries already installed here.
         selected = set(needed).union(previous.get('packages', {}))
@@ -104,7 +108,8 @@ def build(parser, args, cc, target, prefix, needed):
         identity['magic_patch'] = hashlib.sha256(magic_patch.read_bytes()).hexdigest()
     archives = {'pcre2': ['libpcre2-8.a'], 'zlib': ['libz.a'], 'xz': ['liblzma.a'],
                 'zstd': ['libzstd.a'], 'bzip2': ['libbz2.a'], 'jq': ['libjq.a', 'libonig.a'],
-                'file': ['libmagic.a'], 'blkid': ['libblkid.a'], 'libffi': ['libffi.a'], 'openssl': ['libssl.a', 'libcrypto.a']}
+                'file': ['libmagic.a'], 'blkid': ['libblkid.a'], 'libxcrypt': ['libcrypt.a'],
+                'libffi': ['libffi.a'], 'openssl': ['libssl.a', 'libcrypto.a']}
     libraries = [lib for name in names for lib in archives[name]]
     if cache_valid(prefix, previous, identity, libraries):
         print(f'dependencies: up to date: {prefix}')
@@ -233,6 +238,12 @@ def build(parser, args, cc, target, prefix, needed):
                 (install/'include').mkdir(exist_ok=True)
                 shutil.copy2(source/'libbz2.a', install/'lib/libbz2.a')
                 shutil.copy2(source/'bzlib.h', install/'include/bzlib.h')
+            elif name == 'libxcrypt':
+                run(['./configure', '--host='+target, '--prefix='+str(prefix), '--disable-shared',
+                     '--enable-static', '--with-pic', '--disable-werror',
+                     '--disable-obsolete-api', '--disable-xcrypt-compat-files'])
+                run(['make', '-j'+str(args.jobs)])
+                run(['make', 'install'], environment=install_env)
             elif name == 'libffi':
                 run(['./configure', '--host='+target, '--prefix='+str(prefix), '--disable-shared',
                      '--enable-static', '--with-pic', '--disable-docs', '--disable-multi-os-directory'])

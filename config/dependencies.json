@@ -39,6 +39,11 @@
     "url": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
     "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"
   },
+  "libxcrypt": {
+    "version": "4.4.38",
+    "url": "https://github.com/besser82/libxcrypt/releases/download/v4.4.38/libxcrypt-4.4.38.tar.xz",
+    "sha256": "80304b9c306ea799327f01d9a7549bdb28317789182631f1b54f4511b4206dd6"
+  },
   "libffi": {
     "version": "3.8.0",
     "url": "https://github.com/libffi/libffi/releases/download/v3.8.0/libffi-3.8.0.tar.gz",
