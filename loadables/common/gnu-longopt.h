@@ -273,25 +273,40 @@ bos_argmatch_list (const char *const *names, const int *vals)
     fputc ('\n', stderr);
 }
 
+/* The value of the keyword ARG names, or -1, with *AMBIGUOUS set when more
+   than one begins with it. */
+static inline int
+bos_argmatch_find (const char *arg, const char *const *names, const int *vals, int *ambiguous)
+{
+    size_t i, len = strlen (arg);
+    int found = -1;
+
+    *ambiguous = 0;
+    for (i = 0; names[i]; i++)
+        if (strncmp (names[i], arg, len) == 0)
+        {
+            int value = vals ? vals[i] : (int) i;
+            if (names[i][len] == '\0')
+            {
+                *ambiguous = 0;
+                return value;
+            }
+            if (found >= 0 && found != value)
+                *ambiguous = 1;
+            else
+                found = value;
+        }
+    return *ambiguous ? -1 : found;
+}
+
 static inline int
 bos_argmatch (const char *prog, const char *context, const char *arg,
               const char *const *names, const int *vals)
 {
-    size_t i, len = strlen (arg);
-    int found = -1, ambiguous = 0;
+    int ambiguous, value = bos_argmatch_find (arg, names, vals, &ambiguous);
 
-    for (i = 0; names[i]; i++)
-        if (strncmp (names[i], arg, len) == 0)
-        {
-            if (names[i][len] == '\0')
-                return vals ? vals[i] : (int) i;
-            if (found < 0)
-                found = (int) i;
-            else if (!vals || vals[found] != vals[i])
-                ambiguous = 1;
-        }
-    if (found >= 0 && !ambiguous)
-        return vals ? vals[found] : found;
+    if (value >= 0)
+        return value;
     fflush (stdout);
     builtin_error ("%s argument %s for %s", ambiguous ? "ambiguous" : "invalid",
                    bos_q (arg), bos_q (context));

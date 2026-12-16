@@ -401,6 +401,20 @@ bcu_missing_arg (const char *word, int c, const char *prog)
   bos_shim_try_help (prog);
 }
 
+/* bos_argmatch likewise. */
+static int
+bcu_argmatch (const char *prog, const char *option, const char *arg,
+              const char *const *names, const int *vals)
+{
+  int ambiguous, value = bos_argmatch_find (arg, names, vals, &ambiguous);
+  if (value >= 0)
+    return value;
+  bcu_err (prog, "%s argument %s for %s", ambiguous ? "ambiguous" : "invalid", bos_q (arg), bos_q (option));
+  bos_argmatch_list (names, vals);
+  bos_shim_try_help (prog);
+  return -1;
+}
+
 /* TEXT in the locale's quotation marks; always returns allocated text. */
 static char *
 bcu_quote (const char *text)
@@ -5075,12 +5089,12 @@ bcu_nf_option (bcu_numfmt_t *nf, const char *name, const char *arg,
   int k;
   if (!strcmp (name, "from"))
     {
-      if ((k = bos_argmatch ("numfmt", "--from", arg, bcu_nf_from_names, NULL)) < 0) return EXECUTION_FAILURE;
+      if ((k = bcu_argmatch ("numfmt", "--from", arg, bcu_nf_from_names, NULL)) < 0) return EXECUTION_FAILURE;
       nf->from = bcu_nf_from_types[k];
     }
   else if (!strcmp (name, "to"))
     {
-      if ((k = bos_argmatch ("numfmt", "--to", arg, bcu_nf_to_names, NULL)) < 0) return EXECUTION_FAILURE;
+      if ((k = bcu_argmatch ("numfmt", "--to", arg, bcu_nf_to_names, NULL)) < 0) return EXECUTION_FAILURE;
       nf->to = bcu_nf_to_types[k];
     }
   else if (!strcmp (name, "from-unit"))
@@ -5089,12 +5103,12 @@ bcu_nf_option (bcu_numfmt_t *nf, const char *name, const char *arg,
     { if (bcu_nf_unit_size (arg, &nf->to_unit) < 0) return EXECUTION_FAILURE; }
   else if (!strcmp (name, "round"))
     {
-      if ((k = bos_argmatch ("numfmt", "--round", arg, bcu_nf_round_names, NULL)) < 0) return EXECUTION_FAILURE;
+      if ((k = bcu_argmatch ("numfmt", "--round", arg, bcu_nf_round_names, NULL)) < 0) return EXECUTION_FAILURE;
       nf->round = (bcu_round_t) k;
     }
   else if (!strcmp (name, "invalid"))
     {
-      if ((k = bos_argmatch ("numfmt", "--invalid", arg, bcu_nf_inval_names, NULL)) < 0) return EXECUTION_FAILURE;
+      if ((k = bcu_argmatch ("numfmt", "--invalid", arg, bcu_nf_inval_names, NULL)) < 0) return EXECUTION_FAILURE;
       nf->inval = (bcu_inval_t) k;
     }
   else if (!strcmp (name, "padding"))
@@ -5566,7 +5580,7 @@ bcu_shred_run (WORD_LIST *list)
               const char *how = eq ? eq + 1 : "wipesync";
               static const char *const names[] = { "unlink", "wipe", "wipesync", NULL };
               static const int values[] = { BCU_RM_UNLINK, BCU_RM_WIPE, BCU_RM_WIPESYNC };
-              int chosen = bos_argmatch ("shred", "--remove", how, names, values);
+              int chosen = bcu_argmatch ("shred", "--remove", how, names, values);
               if (chosen < 0) return EXECUTION_FAILURE;
               remove_how = chosen;
               continue;
