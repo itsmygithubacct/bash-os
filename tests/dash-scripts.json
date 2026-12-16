@@ -1,0 +1,2402 @@
+{
+"getopts1": [
+0,
+"hello Ann, rest: a b\nhello Bob, rest: c\nhello world, rest: d\n",
+""
+],
+"getopts-nested": [
+2,
+"",
+"t.sh: 1: Syntax error: \"in\" unexpected\n"
+],
+"getopts-clustered-nested": [
+2,
+"",
+"t.sh: 1: Syntax error: \"in\" unexpected\n"
+],
+"getopts-mix-local": [
+0,
+"[1]\na 2\nb 3\n3\n[1]\na 2\nb 2\n2\n[1]\n",
+""
+],
+"getopts-mix-local1": [
+0,
+"[1]\na 2\nb 3\n3\n[1]\na 2\nb 2\n2\n[1]\n",
+""
+],
+"getopts-optind-set": [
+0,
+"a 2\nb 3\n3\na 2\nb 2\n2\n[2]\n",
+""
+],
+"getopts-break": [
+0,
+"a 2\na 2\nb 2\n2\na 2\nb 2\nc 2\nc 2\n",
+""
+],
+"getopts-badopt": [
+0,
+"? [z] 2\n? 2\n: [b] 2\n? 2\na [] 2\n? 3\n? 1\n? [] 2\n? 2\n? [] 2\n? 2\na [] 2\n? 2\na [] 2\n? [] 2\n? 2\n",
+"Illegal option -z\nNo arg for -b option\nIllegal option -+\n"
+],
+"getopts-errs": [
+0,
+"2\n2\n2\nafter\n",
+"t.sh: 1: getopts: Usage: getopts optstring var [arg...]\nt.sh: 2: getopts: Usage: getopts optstring var [arg...]\nt.sh: 3: getopts: 1x: bad variable name\n"
+],
+"getopts-optind-values": [
+0,
+"0 a 4\n0 a 2\n1 ? 1\n[]\n",
+""
+],
+"getopts-optind-zero": [
+0,
+"0\n0 a 2\n",
+""
+],
+"getopts-optind-bad": [
+2,
+"",
+"t.sh: 1: Illegal number: abc\n"
+],
+"getopts-unset": [
+2,
+"",
+"t.sh: 1: unset: Illegal number: \n"
+],
+"getopts-subshell": [
+0,
+"a 2\nb 3\na 2\nb 3\n1\n2\n",
+""
+],
+"getopts-set": [
+0,
+"a 2\n0 b 2\n",
+""
+],
+"getopts-return-status": [
+0,
+"2\n1\n1\n",
+""
+],
+"getopts-recursion": [
+1,
+"-a a  2\n-a b x 4\n-a a  2\n-a a  3\n-a a  5\n",
+""
+],
+"getopts-dot": [
+0,
+"d a 2\nd b 3\n3\nd a 2\n2\n1\n",
+""
+],
+"getopts-readonly": [
+0,
+"2 \n",
+"t.sh: 1: getopts: o: is read only\n"
+],
+"getopts-unsetarg": [
+0,
+"[]\n[z]\n[z]\n",
+""
+],
+"cdpath1": [
+0,
+"WORK/a/lib\n0\nWORK/a/lib\n",
+""
+],
+"cdpath2": [
+0,
+"WORK/a/lib\n0\nWORK/a/lib\n[]\n",
+""
+],
+"cdpath3": [
+0,
+"0\nWORK/lib\n",
+""
+],
+"cdpath4": [
+0,
+"WORK/a/lib\n0\nWORK/a/lib\n2\n",
+"t.sh: 1: cd: can't cd to nope\n"
+],
+"cdpath5": [
+0,
+"0\nWORK/lib\nWORK\nWORK/a/lib\nWORK/a\n",
+""
+],
+"cdpath6": [
+0,
+"WORK/a/lib\n0\nWORK/a/lib\n2\nWORK/a\n",
+"t.sh: 1: cd: can't cd to lib\n"
+],
+"cdpath-L": [
+0,
+"WORK/a/x\nWORK/a/x\nWORK\nWORK/l/x\nWORK/l/x\n",
+""
+],
+"cdpath-sh-c": [
+0,
+"WORK/a/lib\nWORK/a/lib\n",
+""
+],
+"cd-home-unset": [
+0,
+"0\nWORK\n",
+""
+],
+"cd-home-empty": [
+0,
+"0\nWORK\n",
+""
+],
+"cd-home-bad": [
+0,
+"2\nWORK\n",
+"t.sh: 1: cd: can't cd to /nope\n"
+],
+"cd-two": [
+0,
+"0\n/usr\n2\n",
+"t.sh: 1: cd: can't cd to /usr/nope\n"
+],
+"cd-empty": [
+0,
+"0\nWORK\n",
+""
+],
+"cd-dash": [
+0,
+"WORK\n0\n/usr\n/usr\n0\n/usr\n2\n",
+"t.sh: 1: cd: can't cd to /nope\n"
+],
+"cd-opts": [
+0,
+"2\nWORK\n",
+"t.sh: 1: cd: Illegal option -x\n"
+],
+"cd-opts2": [
+0,
+"/usr\n/\n/usr/bin\n/usr/bin\n/bin\n2\n",
+"t.sh: 1: cd: Illegal option -e\n"
+],
+"cd-file": [
+0,
+"2\n2\n2\n",
+"t.sh: 1: cd: can't cd to f\nt.sh: 1: cd: can't cd to p\nt.sh: 1: cd: can't cd to nope/x\n"
+],
+"cd-removed": [
+0,
+"2\nWORK/d\n0\n",
+"t.sh: 1: cd: can't cd to .\n"
+],
+"cd-dash-first": [
+0,
+"WORK\n0\n",
+""
+],
+"cd-oldpwd-env": [
+0,
+"[]\nWORK\n",
+""
+],
+"cd-unset-pwd": [
+0,
+"/usr\n2\n/usr\n/\n",
+"t.sh: 1: cd: PWD: is read only\n"
+],
+"pwd-args": [
+0,
+"WORK\n0\n2\n/usr/bin\n/bin\n/usr/bin\n",
+"t.sh: 1: pwd: Illegal option -x\n"
+],
+"kill1": [
+0,
+"failed\n2\n",
+"t.sh: 1: kill: No such job: %1\nt.sh: 1: kill: No such job: %1\n"
+],
+"kill2": [
+0,
+"2\n2\n2\n2\n2\n",
+"t.sh: 1: kill: Usage: kill [-s sigspec | -signum | -sigspec] [pid | job]... or\nkill -l [exitstatus]\nt.sh: 1: kill: No arg for -s option\nt.sh: 1: kill: Usage: kill [-s sigspec | -signum | -sigspec] [pid | job]... or\nkill -l [exitstatus]\nt.sh: 1: kill: Illegal number: abc\nt.sh: 1: kill: Illegal number: abc\n"
+],
+"kill3": [
+0,
+"2\n2\n2\n0\n0\n",
+"t.sh: 1: kill: invalid signal number or name: FOO\nt.sh: 1: kill: Illegal option -F\nt.sh: 1: kill: Illegal option -9\n"
+],
+"kill4": [
+0,
+"1\n1\n1\n1\n",
+"t.sh: 1: kill: No such process\n\nt.sh: 1: kill: No such process\n\nt.sh: 1: kill: No such process\n\nt.sh: 1: kill: No such process\n\n"
+],
+"kill5": [
+0,
+"1\n1\n0\n1\n",
+"t.sh: 1: kill: No such process\n\nt.sh: 1: kill: No such process\n\nt.sh: 1: kill: No such process\n\n"
+],
+"kill6": [
+0,
+"1\n1\n2\n2\n2\n2\n2\n",
+"t.sh: 1: kill: No such process\n\nt.sh: 1: kill: No such process\n\nt.sh: 1: kill: No previous job\nt.sh: 1: kill: No such job: %sl\nt.sh: 1: kill: No such job: %?eep\nt.sh: 1: kill: No such job: %2\nt.sh: 1: kill: No such job: %foo\n"
+],
+"kill-l1": [
+0,
+"2\n",
+"t.sh: 1: kill: Illegal number: TERM\n"
+],
+"kill-l2": [
+0,
+"2\nTERM\n0\nTERM\n0\n2\nRTMAX\nRTMIN\n2\n",
+"t.sh: 1: kill: invalid signal number or exit status: 0\nt.sh: 1: kill: invalid signal number or exit status: 999\nt.sh: 1: kill: invalid signal number or exit status: 65\n"
+],
+"kill-l3": [
+0,
+"HUP\n0\n0\nHUP\nINT\nQUIT\nILL\nTRAP\nABRT\nBUS\nFPE\nKILL\nUSR1\nSEGV\nUSR2\nPIPE\nALRM\nTERM\n16\nCHLD\nCONT\nSTOP\nTSTP\nTTIN\nTTOU\nURG\nXCPU\nXFSZ\nVTALRM\nPROF\nWINCH\nIO\nPWR\nSYS\n32\n33\nRTMIN\nRTMIN+1\nRTMIN+2\nRTMIN+3\nRTMIN+4\nRTMIN+5\nRTMIN+6\nRTMIN+7\nRTMIN+8\nRTMIN+9\nRTMIN+10\nRTMIN+11\nRTMIN+12\nRTMIN+13\nRTMIN+14\nRTMIN+15\nRTMAX-14\nRTMAX-13\nRTMAX-12\nRTMAX-11\nRTMAX-10\nRTMAX-9\nRTMAX-8\nRTMAX-7\nRTMAX-6\nRTMAX-5\nRTMAX-4\nRTMAX-3\nRTMAX-2\nRTMAX-1\nRTMAX\n0\n2\n2\n16\n32\n0\n2\n2\nHUP\n",
+"t.sh: 1: kill: Illegal option -1\nt.sh: 1: kill: Illegal number: \nt.sh: 1: kill: invalid signal number or exit status: 127\nt.sh: 1: kill: invalid signal number or exit status: 128\n"
+],
+"kill-case": [
+0,
+"t\nt\n2\n2\nt\n0\nt\nt\n0\n",
+"t.sh: 1: kill: Illegal option -S\nt.sh: 1: kill: invalid signal number or name: SIGTERM\n"
+],
+"kill-n": [
+0,
+"2\n1\n1\n2\n2\n1\n",
+"t.sh: 1: kill: Illegal option -n\nt.sh: 1: kill: No such process\n\nt.sh: 1: kill: No such process\n\nt.sh: 1: kill: Illegal number: -\nt.sh: 1: kill: Illegal option -L\nt.sh: 1: kill: No such process\n\n"
+],
+"kill-e": [
+2,
+"ok\n",
+"t.sh: 1: kill: No such job: %3\n"
+],
+"kill-self": [
+-15,
+"",
+""
+],
+"kill-multi-l": [
+0,
+"2\n2\n2\n",
+"t.sh: 1: kill: Illegal option -x\nt.sh: 1: kill: Illegal number: TERM\nt.sh: 1: kill: Illegal number: abc\n"
+],
+"wait1": [
+0,
+"3\n3\n3\n0\n3\n",
+""
+],
+"wait2": [
+0,
+"1\n2\n1\n2\n",
+""
+],
+"wait3": [
+0,
+"127\n2\n2\n2\n2\n2\n",
+"t.sh: 1: wait: No such job: %1\nt.sh: 1: wait: Illegal number: abc\nt.sh: 1: wait: Illegal number: \nt.sh: 1: wait: Illegal option -5\nt.sh: 1: wait: Illegal number: 1x\n"
+],
+"wait-opts": [
+0,
+"2\n0\n2\n",
+"t.sh: 1: wait: Illegal option -n\nt.sh: 1: wait: Illegal option -p\n"
+],
+"wait4": [
+0,
+"4\n4\n5\n",
+""
+],
+"wait5": [
+0,
+"5\n4\n5\n",
+""
+],
+"wait6": [
+0,
+"0\n4\n127\n",
+""
+],
+"wait7": [
+0,
+"1\n2\n3\n4\n5\n6\n1\n2\n3\n4\n5\n6\n",
+""
+],
+"wait8": [
+0,
+"7\n127\n0\n9\n",
+""
+],
+"wait9": [
+0,
+"127\n3\n",
+""
+],
+"wait-sig": [
+0,
+"usr\n138\n0\n",
+""
+],
+"wait-sete": [
+3,
+"",
+""
+],
+"wait-neg": [
+0,
+"0\nn 127\n",
+""
+],
+"jobs1": [
+0,
+"[1] + Running                    \n0\n0\n[1] + Running                    \n2\n",
+"t.sh: 1: jobs: No such job: %2\n"
+],
+"jobs2": [
+0,
+"[3] + Running                    \n[2] - Running                    \n[1]   Running                    \n[2] - Running                    \n[2] - Running                    \n[3] + Running                    \n[3] + Running                    \n2\n",
+"t.sh: 1: jobs: No such job: %sleep\n"
+],
+"jobs3": [
+-9,
+"0\n[1] + Done                       \n0\n[1] + Done(3)                    \n",
+""
+],
+"jobs4": [
+0,
+"[1] + Done(3)                    \n[1] + Terminated                 \n[1] + Killed                     \n",
+""
+],
+"jobs5": [
+0,
+"2\n2\n2\n2\n0\n0\n",
+"t.sh: 1: jobs: Illegal option -x\nt.sh: 1: jobs: Illegal option -r\nt.sh: 1: jobs: Illegal option -s\nt.sh: 1: jobs: No such job: abc\n"
+],
+"jobs6": [
+0,
+"[1] + Running                     | \n1\n",
+""
+],
+"jobs7": [
+0,
+"[3] + Running                    \n[2] - Running                    \n[1]   Running                    \n[]\n0\n\n\n",
+""
+],
+"jobs8": [
+0,
+"[2] + Done                       \n[1] + Running                    \n[1] + Running                    \n[2] + Running                    \n[1] - Running                    \n",
+""
+],
+"fgbg": [
+0,
+"2\n2\n2\n2\n2\n2\n2\n",
+"t.sh: 1: fg: No current job\nt.sh: 1: bg: No current job\nt.sh: 1: fg: No such job: %1\nt.sh: 1: bg: No such job: %1\nt.sh: 1: fg: job (null) not created under job control\nt.sh: 1: bg: job (null) not created under job control\nt.sh: 1: fg: job %1 not created under job control\n"
+],
+"fgbg-m": [
+0,
+"2\n2\n2\n2\n",
+"t.sh: 1: set: can't access tty; job control turned off\nt.sh: 1: fg: job (null) not created under job control\nt.sh: 1: bg: job (null) not created under job control\nt.sh: 1: bg: job %1 not created under job control\nt.sh: 1: fg: job %% not created under job control\n"
+],
+"set-m-jobs": [
+0,
+"[1] + Running                    \n0\n[1] + Done                       \n",
+"t.sh: 1: set: can't access tty; job control turned off\nt.sh: 1: kill: No such process\n\n"
+],
+"set-m-done": [
+0,
+"x\ny\n",
+"t.sh: 1: set: can't access tty; job control turned off\n"
+],
+"exitneg": [
+2,
+"",
+"t.sh: 1: exit: Illegal number: -1\n"
+],
+"exitneg-sub": [
+0,
+"2\n2\n0\n1\n44\n2\n2\n2\n2\n2\n255\n3\n3\n10\n2\n",
+"t.sh: 1: exit: Illegal number: -1\nt.sh: 1: exit: Illegal number: abc\nt.sh: 1: exit: Illegal number: \nt.sh: 1: exit: Illegal number: 1x\nt.sh: 1: exit: Illegal number: --\nt.sh: 1: exit: Illegal number: 99999999999\nt.sh: 1: exit: Illegal number: 2147483648\nt.sh: 1: exit: Illegal number: 0x1\n"
+],
+"returnneg": [
+2,
+"",
+"t.sh: 1: return: Illegal number: -1\n"
+],
+"return-bad": [
+2,
+"",
+"t.sh: 1: return: Illegal number: abc\n"
+],
+"return-multi": [
+0,
+"3\n",
+""
+],
+"shiftneg": [
+2,
+"",
+"t.sh: 1: shift: Illegal number: -1\n"
+],
+"shift-vals": [
+2,
+"3\n1\n0\n",
+"t.sh: 1: shift: can't shift that many\n"
+],
+"shift-bad": [
+2,
+"",
+"t.sh: 1: shift: Illegal number: x\n"
+],
+"break-neg": [
+2,
+"",
+"t.sh: 1: break: Illegal number: -1\n"
+],
+"break-vals": [
+0,
+"0\n0\n0\n0\n",
+""
+],
+"local1": [
+2,
+"",
+"t.sh: 1: local: -r: bad variable name\n"
+],
+"local2": [
+2,
+"1 [q] []\n0\n",
+"t.sh: 1: local: -x: bad variable name\n"
+],
+"local3": [
+2,
+"",
+"t.sh: 1: local: 1x: bad variable name\n"
+],
+"local5": [
+0,
+"a b c\n1 2\n",
+""
+],
+"local6": [
+0,
+"a b\n",
+""
+],
+"local7": [
+0,
+"*\nf\n\nt.sh\n",
+""
+],
+"local8": [
+1,
+"1\n2\n[]\n1\nx=5\n",
+""
+],
+"local9": [
+0,
+"3 []\n0\n*\nWORK\n",
+""
+],
+"local-ro": [
+2,
+"[1]\n",
+"t.sh: 1: local: r: is read only\n"
+],
+"typeset": [
+0,
+"127\n127\n",
+"t.sh: 1: typeset: not found\nt.sh: 1: declare: not found\n"
+],
+"dupout1": [
+2,
+"",
+"t.sh: 2: Syntax error: Bad fd number\n"
+],
+"dupout2": [
+2,
+"x\ny\n",
+"t.sh: 2: Syntax error: Bad fd number\n"
+],
+"dupin": [
+2,
+"",
+"t.sh: 2: Syntax error: Bad fd number\n"
+],
+"dupmisc": [
+2,
+"x\n1\n2\n2\n",
+"t.sh: 1: echo: echo: I/O error\nt.sh: 1: 9: Bad file descriptor\nt.sh: 1: 9: Bad file descriptor\nq\nt.sh: 2: Syntax error: Bad fd number\n"
+],
+"dupmisc2": [
+0,
+"hi\n2\n0\n",
+"t.sh: 1: 3: Bad file descriptor\n"
+],
+"fd10": [
+127,
+"",
+"t.sh: 1: exec: 10: not found\n"
+],
+"fd10b": [
+0,
+"0\na 10\nb 12\nc\nd2\n",
+""
+],
+"fd10c": [
+2,
+"",
+"t.sh: 1: Syntax error: word unexpected\n"
+],
+"fd9": [
+0,
+"a\na\nx\n",
+""
+],
+"fname1": [
+2,
+"",
+"t.sh: 1: Syntax error: Bad function name\n"
+],
+"fname2": [
+2,
+"",
+"t.sh: 1: Syntax error: Bad function name\n"
+],
+"fname3": [
+2,
+"",
+"t.sh: 1: Syntax error: Bad function name\n"
+],
+"fname4": [
+2,
+"",
+"t.sh: 1: Syntax error: Bad function name\n"
+],
+"fname5": [
+2,
+"",
+"t.sh: 1: Syntax error: Bad function name\n"
+],
+"fname6": [
+0,
+"a\nb\nc\n",
+""
+],
+"fname7": [
+2,
+"",
+"t.sh: 1: Syntax error: Bad function name\n"
+],
+"fname8": [
+2,
+"",
+"t.sh: 1: Syntax error: \")\" unexpected\n"
+],
+"fname9": [
+2,
+"",
+"t.sh: 1: Syntax error: Bad function name\n"
+],
+"fname10": [
+2,
+"",
+"t.sh: 1: Syntax error: Bad function name\n"
+],
+"fname11": [
+2,
+"",
+"t.sh: 1: Syntax error: Bad function name\n"
+],
+"fname12": [
+0,
+"hi\n",
+""
+],
+"fname13": [
+0,
+"a\nsub\ny\n",
+""
+],
+"bang1": [
+2,
+"",
+"t.sh: 1: Syntax error: \";\" unexpected\n"
+],
+"bang2": [
+2,
+"",
+"t.sh: 1: Syntax error: \"!\" unexpected\n"
+],
+"bang3": [
+0,
+"0\ny\n1\n127\n",
+"t.sh: 1: !: not found\n"
+],
+"bang4": [
+0,
+"0\ny\n127\n",
+"t.sh: 1: !true: not found\n"
+],
+"bang5": [
+0,
+"ok\nok2\n",
+""
+],
+"arith0x": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting EOF: \"0x\"\n"
+],
+"arith1": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting EOF: \"08\"\n"
+],
+"arith2": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting primary: \"1+\"\n"
+],
+"arith3": [
+0,
+"31 8 2 8 -2 0 1 2 0 1 1 7 2\nafter\n",
+""
+],
+"arith4": [
+0,
+"5 6 7 7 3 3 0 6 12 6 2 6 7 1 1 0\n",
+""
+],
+"arith5": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting primary: \"x++\"\n"
+],
+"arith6": [
+0,
+"1 1 -1\n1\n",
+""
+],
+"arith7": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting EOF: \"1,2\"\n"
+],
+"arith8": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting primary: \"2**3\"\n"
+],
+"arith9": [
+2,
+"",
+"t.sh: 1: arithmetic expression: division by zero: \"1/0\"\n"
+],
+"arith10": [
+2,
+"",
+"t.sh: 1: arithmetic expression: division by zero: \"1%0\"\n"
+],
+"arith11": [
+2,
+"",
+"t.sh: 1: Illegal number: abc\n"
+],
+"arith12": [
+2,
+"",
+"t.sh: 1: Illegal number: 1+1\n"
+],
+"arith13": [
+0,
+"-9223372036854775808 9223372036854775807\n-9223372036854775808\n",
+""
+],
+"arith14": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting EOF: \"16#ff\"\n"
+],
+"arith15": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting EOF: \"1 2\"\n"
+],
+"arith16": [
+0,
+"9 1 0 1 0 2 3\n5\n16\n8\n-3\n0\n",
+""
+],
+"arith17": [
+0,
+"2\n0\nafter\n",
+""
+],
+"arith18": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting EOF: \"0xg\"\n"
+],
+"arith19": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting EOF: \"a b\"\n"
+],
+"arith20": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting EOF: \"1=2\"\n"
+],
+"arith22": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting EOF: \"foo.bar\"\n"
+],
+"arith23": [
+2,
+"",
+"t.sh: 1: arithmetic expression: expecting EOF: \"1.5\"\n"
+],
+"arith24": [
+0,
+"0 1\n1\n0\nafter\n",
+""
+],
+"arith25": [
+2,
+"",
+"t.sh: 1: r: is read only\n"
+],
+"arith26": [
+2,
+"",
+"t.sh: 2: Syntax error: Missing '))'\n"
+],
+"arith27": [
+0,
+"a\n127\n",
+"t.sh: 1: 1+1: not found\n"
+],
+"arith28": [
+0,
+"7 3 2 7 3\n",
+""
+],
+"test1": [
+0,
+"0\n1\n",
+""
+],
+"test2": [
+0,
+"2\n2\n2\n2\n1\n2\n1\n",
+"t.sh: 1: [: a: unexpected operator\nt.sh: 1: [: a: unexpected operator\nt.sh: 1: [: a: unexpected operator\nt.sh: 1: [: a: unexpected operator\nt.sh: 1: [: missing ]\n"
+],
+"test3": [
+0,
+"2\n2\n0\n2\n0\n2\n0\n2\n",
+"t.sh: 1: [: Illegal number: a\nt.sh: 1: [: Illegal number: \nt.sh: 1: [: Illegal number: 0x1\nt.sh: 1: [: Illegal number: 99999999999999999999\nt.sh: 1: [: Illegal number: 1x\n"
+],
+"test4": [
+0,
+"0\n1\n0\n0\n0\n0\n0\n0\n0\n2\n2\n",
+"t.sh: 1: [: closing paren expected\nt.sh: 1: [: closing paren expected\n"
+],
+"test5": [
+0,
+"1\n0\n2\n0\n0\n1\n2\n2\n2\n",
+"t.sh: 1: [: -a: unexpected operator\nt.sh: 1: [: -a: unexpected operator\nt.sh: 1: [: -o: unexpected operator\nt.sh: 1: [: -o: unexpected operator\n"
+],
+"test6": [
+0,
+"0\n0\n2\n2\n2\n1\n1\n0\n0\n0\n2\n1\n",
+"t.sh: 1: [: a: unexpected operator\nt.sh: 1: [: a: unexpected operator\nt.sh: 1: [: -v: unexpected operator\nt.sh: 1: [: -N: unexpected operator\n"
+],
+"test7": [
+0,
+"0\n1\n2\n2\n1\n",
+"t.sh: 1: [: Illegal number: x\nt.sh: 1: [: Illegal number: \n"
+],
+"test8": [
+0,
+"2\n2\n0\n1\n0\n1\n0\n2\n0\n2\n",
+"t.sh: 1: [: =: argument expected\nt.sh: 1: [: =: unexpected operator\nt.sh: 1: [: -eq: argument expected\nt.sh: 1: [: a: unexpected operator\n"
+],
+"test9": [
+2,
+"",
+"t.sh: 1: Syntax error: \")\" unexpected\n"
+],
+"test10": [
+0,
+"2\n2\n2\n2\n2\n2\n2\n2\n2\n0\n",
+"t.sh: 1: [: a: unexpected operator\nt.sh: 1: [: a: unexpected operator\nt.sh: 1: [: b: unexpected operator\nt.sh: 1: [: a: unexpected operator\nt.sh: 1: test: unexpected operator\nt.sh: 1: test: x: unexpected operator\nt.sh: 1: test: -q: unexpected operator\nt.sh: 1: test: x: unexpected operator\nt.sh: 1: [: missing ]\n"
+],
+"test11": [
+0,
+"2\n2\n1\n0\n2\n0\n2\n2\n",
+"t.sh: 1: [: a: unexpected operator\nt.sh: 1: [: =: unexpected operator\nt.sh: 1: [: =: argument expected\nt.sh: 1: [: Illegal number: a b c\nt.sh: 1: [: -gt: unexpected operator\n"
+],
+"read1": [
+0,
+"read 2\n",
+"t.sh: 1: read: 1a: bad variable name\n"
+],
+"read2": [
+0,
+"2\n2\n2\n2\n2\n2\n2\n",
+"t.sh: 1: read: arg count\nt.sh: 1: read: Illegal option -x\nt.sh: 1: read: No arg for -p option\nt.sh: 1: read: Illegal option -n\nt.sh: 1: read: Illegal option -t\nt.sh: 1: read: arg count\nt.sh: 1: read: a-b: bad variable name\n"
+],
+"read3": [
+0,
+"[ab][cd]\n[x][y]\n1 []\n[a\b][c\\]\n[d]\n",
+""
+],
+"read4": [
+0,
+"[a][b][:c:]\n[][x]\n[a][b]\n",
+""
+],
+"read5": [
+0,
+"1 [nonl]\n0 [ab]\na|b c\nx|y\nx|y:z:\nx|y::\n",
+""
+],
+"read6": [
+0,
+"2\n2 1\n",
+"t.sh: 1: read: r: is read only\nt.sh: 1: read: r: is read only\n"
+],
+"read7": [
+0,
+"1\na  b\ncd\n",
+""
+],
+"umask1": [
+0,
+"0022\nu=rwx,g=rx,o=rx\n0027\n2\n2\n0777\n2\n0777\n2\n",
+"t.sh: 1: umask: Illegal mode: xyz\nt.sh: 1: umask: Illegal number: 9\nt.sh: 1: umask: Illegal mode: u+z\nt.sh: 1: umask: Illegal option -x\n"
+],
+"ro1": [
+0,
+"readonly 2\n",
+"t.sh: 1: q: is read only\n"
+],
+"ro2": [
+0,
+"2\n2\n2\n2\n2\n2\n2\n0\n2\n",
+"t.sh: 1: q: is read only\nt.sh: 1: q: is read only\nt.sh: 1: unset: q: is read only\nt.sh: 1: export: q: is read only\nt.sh: 1: readonly: q: is read only\nt.sh: 1: q: is read only\nt.sh: 1: q: is read only\nt.sh: 1: q: is read only\nt.sh: 1: q: is read only\n"
+],
+"ro3": [
+2,
+"readonly q='1'\nreadonly z\nreadonly q='1'\nreadonly z\nexport q='1'\n",
+"t.sh: 1: readonly: z: is read only\n"
+],
+"ro4": [
+2,
+"2\n2\n2\n",
+"t.sh: 1: readonly: q: is read only\nt.sh: 1: export: q: is read only\nt.sh: 1: unset: q: is read only\nt.sh: 1: eval: q: is read only\n"
+],
+"assign-err": [
+0,
+"assign 2\nassign 2\n2\n0\n0\n0\n0\n",
+"t.sh: 1: 1: bad variable name\nt.sh: 1: 1: bad variable name\nt.sh: 1: @: bad variable name\n"
+],
+"umaskfam": [
+0,
+"kill 2\njobs 2\n",
+"t.sh: 1: kill: No arg for -s option\nt.sh: 1: jobs: No such job: %2\n"
+],
+"cmdV": [
+0,
+"nope: not found\n127\nnope: not found\n127\n127\nnope: not found\n127\nls is /usr/bin/ls\ncd is a shell builtin\ncd\nif is a shell keyword\nif\nls is a tracked alias for /usr/bin/ls\nf is a shell function\nf\nx is an alias for y\nalias x='y'\nexport is a special shell builtin\n: is a special shell builtin\n/bin/ls is /bin/ls\n/bin/nope: not found\n127\n127\n./t.sh\n0\n/usr\n0\n/usr is /usr\n0\n",
+""
+],
+"cmdV2": [
+0,
+"/usr/bin/ls\n0\n127\n0\n0\nt.sh\n/usr/bin/ls\n2\ncd is a shell builtin\ncd is a shell builtin\nhi\ncd\nls is a tracked alias for /usr/bin/ls\n127\n",
+"t.sh: 1: command: Illegal option -x\nt.sh: 1: nope: not found\n"
+],
+"type1": [
+0,
+"ls is /usr/bin/ls\ncd is a shell builtin\nnope: not found\nif is a shell keyword\n127\n0\n-t: not found\nls is a tracked alias for /usr/bin/ls\n127\n--: not found\nls is a tracked alias for /usr/bin/ls\ntest is a shell builtin\n[ is a shell builtin\necho is a shell builtin\nprintf is a shell builtin\ntrue is a shell builtin\nkill is a shell builtin\npwd is a shell builtin\ngetopts is a shell builtin\n. is a special shell builtin\nbreak is a special shell builtin\neval is a special shell builtin\nexec is a special shell builtin\nexit is a special shell builtin\nreturn is a special shell builtin\nset is a special shell builtin\nshift is a special shell builtin\ntimes is a special shell builtin\ntrap is a special shell builtin\nunset is a special shell builtin\nreadonly is a special shell builtin\nlocal is a special shell builtin\nalias is a shell builtin\nulimit is a shell builtin\numask is a shell builtin\nwait is a shell builtin\njobs is a shell builtin\nfg is a shell builtin\nbg is a shell builtin\nhash is a shell builtin\nread is a shell builtin\ntype is a shell builtin\ncommand is a shell builtin\nfalse is a shell builtin\n",
+""
+],
+"type2": [
+0,
+"ls is a tracked alias for /usr/bin/ls\n/usr/bin/ls\nls is /usr/bin/ls\n1\n/usr/bin/ls\n2\n0\n./t.sh is ./t.sh\n./t.sh is ./t.sh\n./t.sh is ./t.sh\n",
+"t.sh: 1: hash: nope: not found\nt.sh: 1: hash: Illegal option -x\nt.sh: 1: hash: Illegal option -v\n"
+],
+"trap1": [
+0,
+"1\n",
+"trap: SIGTERM: bad trap\n"
+],
+"trap2": [
+0,
+"trap -- 'echo x' EXIT\ntrap -- 'echo x' HUP\ntrap -- 'echo x' INT\ntrap -- 'echo x' TERM\ntrap -- 'echo x' EXIT\ntrap -- 'echo x' HUP\ntrap -- 'echo x' INT\ntrap -- 'echo x' EXIT\ntrap -- 'echo x' HUP\ntrap -- 'echo x' EXIT\ntrap -- '' HUP\n0\n",
+""
+],
+"trap3": [
+2,
+"1\n1\ntrap -- 'echo bye' EXIT\ntrap -- 'echo bye' EXIT\ntrap -- 'echo q' USR1\nbye\n",
+"trap: 99: bad trap\ntrap: FOO: bad trap\nt.sh: 1: trap: Illegal option -p\n"
+],
+"trap4": [
+5,
+"in\n[]\nbye 5\n",
+""
+],
+"trap5": [
+0,
+"trap -- 'echo \"it'\"'\"'s\"' INT\ntrap -- 'echo \"it'\"'\"'s\"' INT\ntrap -- 'a\nb' TERM\n1\n1\ntrap -- 'echo \"it'\"'\"'s\"' INT\ntrap -- 'a\nb' TERM\n1\n1\n",
+"trap: foo: bad trap\ntrap: : bad trap\ntrap: -: bad trap\ntrap: -: bad trap\n"
+],
+"trap6": [
+3,
+"t\n",
+""
+],
+"trap7": [
+0,
+"t 0\n0\nsub\nt 0\ninf\nend\nfexit\n",
+""
+],
+"trap8": [
+0,
+"1\n1\n1\n0\ntrap -- 'echo k' KILL\n",
+"trap: ERR: bad trap\ntrap: DEBUG: bad trap\ntrap: RETURN: bad trap\n"
+],
+"trap9": [
+1,
+"e\n",
+""
+],
+"trap10": [
+2,
+"e 2\n",
+"t.sh: 1: x: bad\n"
+],
+"trap11": [
+0,
+"",
+""
+],
+"lineno": [
+0,
+"[]\n",
+""
+],
+"lineno2": [
+0,
+"\n\n\nnone \n7\n7\nLINENO='7'\n[]\n",
+""
+],
+"dashminus": [
+0,
+"[]\n[e]\n[ufe]\n[uCxf]\n[ubaCvf]\n",
+"+ echo [uCxf]\n+ set +x\nt.sh: 1: set: can't access tty; job control turned off\n"
+],
+"c:dashminus-c": [
+0,
+"[]\n[e]\n",
+""
+],
+"s:dashminus-s": [
+0,
+"[s]\nsh 0\n",
+""
+],
+"dashminus2": [
+0,
+"e\nx\nufe\nse\ns a\na\nv\ni\n\ne\n2\n\n",
+"+ echo x\nsh: 0: Illegal option -o -c\nsh: 0: Illegal option -o nope\n"
+],
+"ppid": [
+0,
+"1\n",
+""
+],
+"ppid2": [
+1,
+"set\n1\n0\n[]\n",
+""
+],
+"set1": [
+0,
+"V='a'\"'\"'b'\nW=''\"'\"\nX='a'\"''\"'b'\nY=''\nZ='a\nb'\nT='\t'\nU='a b'\nS=''\"'\"'a'\"'\"\n",
+""
+],
+"set2": [
+0,
+"' HOME IFS LANG OPTIND PATH PPID PS1 PS2 PS4 PWD TERM ",
+""
+],
+"c:set2c": [
+0,
+"' HOME IFS LANG OPTIND PATH PPID PS1 PS2 PS4 PWD TERM \nHOME='WORK'\nIFS=' \t\n'\nLANG='C.UTF-8'\nOPTIND='1'\nPATH='BIN:/usr/bin:/bin'\nPPID='1'\nPS1='$ '\nPS2='> '\nPS4='+ '\nPWD='WORK'\nTERM='dumb'\n",
+""
+],
+"set2v": [
+0,
+"IFS=' \t\n'\nLANG='C.UTF-8'\nOPTIND='1'\nPPID='1'\nPS1='$ '\nPS2='> '\nPS4='+ '\nPWD='WORK'\nTERM='dumb'\n",
+""
+],
+"set3": [
+0,
+"2\nHOME='WORK'\nIFS=' \t\n'\nLANG='C.UTF-8'\nOPTIND='1'\nPATH='BIN:/usr/bin:/bin'\nPPID='1'\nPS1='$ '\nPS2='> '\nPS4='+ '\nPWD='WORK'\nTERM='dumb'\n2\n0\n2 a b\n\na -e \n0\n0\n",
+""
+],
+"set4": [
+2,
+"Current option settings\nerrexit         off\nnoglob          off\nignoreeof       off\ninteractive     off\nmonitor         off\nnoexec          off\nstdin           off\nxtrace          off\nverbose         off\nvi              off\nemacs           off\nnoclobber       off\nallexport       off\nnotify          off\nnounset         off\nprivileged      off\nnolog           off\npipefail        off\ndebug           off\nset +o errexit\nset +o noglob\nset +o ignoreeof\nset +o interactive\nset +o monitor\nset +o noexec\nset +o stdin\nset +o xtrace\nset +o verbose\nset +o vi\nset +o emacs\nset +o noclobber\nset +o allexport\nset +o notify\nset +o nounset\nset +o privileged\nset +o nolog\nset +o pipefail\nset +o debug\nCurrent option settings\nerrexit         on\n",
+"t.sh: 1: set: Illegal option -o nope\n"
+],
+"set5": [
+2,
+"",
+"t.sh: 1: set: Illegal option -z\n"
+],
+"set6": [
+0,
+"u\nue\npipefail        on\n",
+""
+],
+"set7": [
+2,
+"2\n",
+"t.sh: 1: set: Illegal option -z\nt.sh: 1: set: Illegal option -q\n"
+],
+"set8": [
+0,
+"0\nA='b'\n",
+""
+],
+"env1": [
+2,
+"A=1\nexport A='1'\nexport B\nexport C='a b'\nexport A='1'\nexport B\nexport C='a b'\nexport HOME='WORK'\nexport LANG='C.UTF-8'\nexport PATH='BIN:/usr/bin:/bin'\nexport PWD='WORK'\nexport TERM='dumb'\n",
+"t.sh: 1: export: Illegal option -n\n"
+],
+"env2": [
+0,
+"12\n1\n[1]\n[3]\n[]\n4\n[]\n[1]\n[1]\n[x]\n[]\n[3]\n[]\n[]\n",
+""
+],
+"c:nul": [
+0,
+"ab\n\na\nb\n",
+""
+],
+"synt1": [
+2,
+"",
+"t.sh: 1: eval: Syntax error: end of file unexpected (expecting \"then\")\n"
+],
+"synt3": [
+2,
+"a\n",
+"t.sh: 2: Syntax error: \"fi\" unexpected (expecting \"then\")\n"
+],
+"synt4": [
+2,
+"a\n",
+"t.sh: 4: Syntax error: Unterminated quoted string\n"
+],
+"synt5": [
+2,
+"a\n",
+"t.sh: 4: Syntax error: end of file unexpected (expecting \"fi\")\n"
+],
+"synt6": [
+0,
+"a\nb\n",
+""
+],
+"s:synt7": [
+2,
+"a\n",
+"sh: 2: Syntax error: \"fi\" unexpected\n"
+],
+"synt8": [
+2,
+"",
+"t.sh: 1: ./inc: Syntax error: \"fi\" unexpected (expecting \"then\")\n"
+],
+"synt10": [
+2,
+"",
+"t.sh: 1: Syntax error: \"fi\" unexpected\n"
+],
+"sigkilled": [
+0,
+"137\n",
+"Killed\n"
+],
+"sigkilled2": [
+0,
+"143\n0\nx\n137\n137\nin\n129\n",
+"Terminated\nKilled\nKilled\nHangup\n"
+],
+"sigkilled3": [
+0,
+"a\nb\n141\n137\n0\n137\n",
+"Killed\nSegmentation fault\nKilled\n"
+],
+"fc": [
+0,
+"127\n127\nfc: not found\n127\n",
+"t.sh: 1: fc: not found\nt.sh: 1: fc: not found\nt.sh: 1: history: not found\n"
+],
+"notbuiltins": [
+127,
+"fc 127\nfc: not found\nhistory 127\nhistory: not found\nsource 127\nsource: not found\nlet 127\nlet: not found\ndeclare 127\ndeclare: not found\ntypeset 127\ntypeset: not found\nshopt 127\nshopt: not found\npushd 127\npushd: not found\npopd 127\npopd: not found\ndirs 127\ndirs: not found\nmapfile 127\nmapfile: not found\nreadarray 127\nreadarray: not found\nenable 127\nenable: not found\nhelp 127\nhelp: not found\ncaller 127\ncaller: not found\ndisown 127\ndisown: not found\nsuspend 127\nsuspend: not found\ncompgen 127\ncompgen: not found\ncomplete 127\ncomplete: not found\ncompopt 127\ncompopt: not found\nbind 127\nbind: not found\nbuiltin 127\nbuiltin: not found\nlogout 127\nlogout: not found\nselect 127\nselect: not found\nfunction 127\nfunction: not found\ncoproc 127\ncoproc: not found\n",
+""
+],
+"builtinlist": [
+0,
+". is a special shell builtin\n: is a special shell builtin\n[ is a shell builtin\nalias is a shell builtin\nbg is a shell builtin\nbreak is a special shell builtin\ncd is a shell builtin\nchdir is a shell builtin\ncommand is a shell builtin\ncontinue is a special shell builtin\necho is a shell builtin\neval is a special shell builtin\nexec is a special shell builtin\nexit is a special shell builtin\nexport is a special shell builtin\nfalse is a shell builtin\nfg is a shell builtin\ngetopts is a shell builtin\nhash is a shell builtin\njobs is a shell builtin\nkill is a shell builtin\nlocal is a special shell builtin\nprintf is a shell builtin\npwd is a shell builtin\nread is a shell builtin\nreadonly is a special shell builtin\nreturn is a special shell builtin\nset is a special shell builtin\nshift is a special shell builtin\ntest is a shell builtin\ntimes is a special shell builtin\ntrap is a special shell builtin\ntrue is a shell builtin\ntype is a shell builtin\nulimit is a shell builtin\numask is a shell builtin\nunalias is a shell builtin\nunset is a special shell builtin\nwait is a shell builtin\n",
+""
+],
+"shdir": [
+0,
+"0\n0\n0\na\n126\n127\n2\n2\n",
+"t.sh: 1: ./dir: Permission denied\nt.sh: 1: dir/x: not found\nsh: 0: cannot open /nope: No such file\nsh: 0: cannot open : No such file\n"
+],
+"shfile": [
+0,
+"hi s a b\nhi ./s\n2\n2\n2\npath\n0000000   c   r   l   f  \\r  \\n\n0000006\n0\nnonl\n",
+"sh: 0: cannot open s/x: No such file\nsh: 0: cannot open s: Permission denied\nsh: 0: cannot open t2: No such file\n"
+],
+"v1": [
+0,
+"q\nq\nr\na\nb\na\nb\na\nb\nc\n",
+"echo a\n# c\necho b\necho a\n# c\nif true\nthen echo b; fi\necho b\nset +v\n"
+],
+"printf1": [
+0,
+"a\nb\n10 ff 10 a|    a|b    |00003\na\tbAAx%\n2\n0\n1\n3\n1\n97\n31\n8\na b\nc \n1.50 1.500000e+00 1.5 1.5 0x1p+0\n    3|3    |1.23\n\\x41\nA\n-1 18446744073709551615\n0\n\n-a\n2\n",
+"t.sh: 1: printf: usage: printf format [arg ...]\nt.sh: 1: printf: abc: expected numeric value\nt.sh: 1: printf: 3x: not completely converted\nt.sh: 1: printf: %5%: invalid directive\nt.sh: 1: printf: %(: invalid directive\n"
+],
+"printf2": [
+0,
+"9223372036854775807\n1\n0\n0\n3\n0\n3\n1\n0.000000\n1\n1000.000000\n16.000000\ninf\nnan\na\\\n\\q\n0000000 033  \\n\n0000002\n0000000 033   [   \\   x   4   1   \\   u   0   0   e   9  \\n\n0000015\n0000000   a  \\0   b\n0000003\n0000000   a  \\0   b\n0000003\nx0000000  \\0\n0000001\n0000000  \\0   a  \\n\n0000003\n       a\tb|\na|||\n-n\n+1  1 0xff 010\n2\n2\n",
+"t.sh: 1: printf: 99999999999999999999: Numerical result out of range\nt.sh: 1: printf: 3 : not completely converted\nt.sh: 1: printf: x: expected numeric value\nt.sh: 1: printf: %l: invalid directive\nt.sh: 1: printf: %l: invalid directive\n"
+],
+"printf3": [
+0,
+"1\n1\n1 a\n2 \n0000000 303 251  \\n\n0000003\n é|\n0000000 303   |  \\n\n0000003\n195\n97\n0\n97\n0\na2\n2\n2\n",
+"t.sh: 1: printf: printf: I/O error\nt.sh: 1: echo: echo: I/O error\nt.sh: 1: printf: missing format character\nt.sh: 1: printf: %z: invalid directive\nt.sh: 1: printf: %y: invalid directive\n"
+],
+"echo1": [
+0,
+"a\n-e a\tb\na\nb\n-E x\n0000000   A   A   \\   x   4   1 033   \\  \\n\n0000011\n-- a\n-\n-nn a\n-n a\n-ne a\n0000000  \\a  \\b  \\f  \\v  \\r  \\n\n0000006\na\b\na\\\n0000000  \\0  \\n\n0000002\n0000000   S   4  \\n\n0000003\n--help\n--version\na",
+""
+],
+"pe1": [
+0,
+"cabc c abca a 6 abcabc d d d abcabc abcab\n d s \nq q\n0 0 0\n1 2 4 4\nbcabc bcabc\nb\n",
+""
+],
+"pe2": [
+2,
+"",
+"t.sh: 1: x: parameter not set\n"
+],
+"pe3": [
+2,
+"",
+"t.sh: 1: x: msg here\n"
+],
+"pe4": [
+0,
+"2\n\n0\n2\n2\n2\n",
+"t.sh: 1: x: parameter not set or null\nt.sh: 1: nope: a  b\nt.sh: 1: 1: parameter not set\nt.sh: 1: 1: no arg\n"
+],
+"pe5": [
+0,
+"2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n",
+"t.sh: 1: Bad substitution\nt.sh: 1: Bad substitution\nt.sh: 1: Bad substitution\nt.sh: 1: Bad substitution\nt.sh: 1: Bad substitution\nt.sh: 1: Bad substitution\nt.sh: 1: Bad substitution\nt.sh: 1: Bad substitution\nt.sh: 1: Bad substitution\nt.sh: 1: Bad substitution\nt.sh: 1: Bad substitution\nt.sh: 1: Bad substitution\nt.sh: 1: Bad substitution\n"
+],
+"pe6": [
+0,
+"[a]\n[b c]\n[d]\n[a]\n[b]\n[c]\n[d]\n[a b c d]\na,b c,d\na b c d\na,b c,d\na,b c,d\na,b c,d\na,b c,d\nab cd\na b c d\na b c d\n[xa]\n[b c]\n[dy]\n[]\nnone none \n[a]\n",
+""
+],
+"pe7": [
+0,
+"b b *b a\n*b b\na a\na a\na b a  b 'a b' a  b a}b $x c d\na b c\nc.d /a/b d\n",
+""
+],
+"pe8": [
+0,
+"x 0 0\n10 ten eleven 3\nt.sh t.sh\nten\n",
+""
+],
+"pe9": [
+0,
+"a b c\na b  c\na    c\n2\n2\n3\n2 []\n1 [a]\n1 [  a  ]\n",
+""
+],
+"pe10": [
+0,
+"WORK /root ~nosuch WORK/x ~ a~ x=~\nWORK\na:WORK\n~+ ~-\n/x\n~\n/root:/root/a\n/root\na=~root\n--x=~root\n",
+""
+],
+"glob1": [
+0,
+"[z] a b d t.sh x y\n. .. .h\na b\n[z] b d t.sh x y\na\nd/\nnope*\n*\n*\n[z] a b d t.sh x y *\n*\na b d\na b\n[z]\nd/../a\na b d\n[z] a b d t.sh x y\n{a,b}\n[z]\n[!]\n",
+""
+],
+"case1": [
+0,
+"1\n2\n3\n4\n5\n6\n7\n9\n10\n11\n13\n1\n0\n14\n16\n",
+""
+],
+"heredoc1": [
+0,
+"1 a b $x \\ \\a \"q\" 'r' 2 1 d\n$x \\$x `a`\ntab\ntwo\n$x\na\nb\nz\nPIPECONT\n",
+""
+],
+"redir1": [
+2,
+"2\n2\n2\n2\na\n2\nb\nb\nx\n127\ng\nhi\nb\n",
+"t.sh: 1: cannot open nope: No such file\nt.sh: 1: cannot create nope/x: Directory nonexistent\nt.sh: 1: cannot create nope/x: Directory nonexistent\nt.sh: 1: cannot create /: Is a directory\nt.sh: 1: cannot create f: File exists\nt.sh: 1: cannot create f: File exists\nt.sh: 1: cannot open nope: No such file\n"
+],
+"redir2": [
+2,
+"0\n2\n2\n2\n2\n",
+"t.sh: 1: cannot open nope: No such file\nt.sh: 1: cannot open nope: No such file\nt.sh: 1: cannot open nope: No such file\nt.sh: 1: cannot open nope: No such file\nt.sh: 1: cannot open nope: No such file\nt.sh: 1: cannot open nope: No such file\n"
+],
+"redir3": [
+2,
+"",
+"t.sh: 1: cannot open nope: No such file\n"
+],
+"exec1": [
+127,
+"",
+"t.sh: 1: exec: nosuch: not found\n"
+],
+"exec2": [
+0,
+"127\n126\n126\n126\n127\n0\na\nbye\n",
+"t.sh: 1: exec: nosuch: not found\nt.sh: 1: exec: ./t.sh: Permission denied\nt.sh: 1: exec: /: Permission denied\nt.sh: 1: exec: ./d: Permission denied\nt.sh: 1: exec: -a: not found\nt.sh: 1: exec: --: not found\n"
+],
+"exec3": [
+127,
+"",
+"t.sh: 1: exec: nosuch: not found\n"
+],
+"dot1": [
+2,
+"",
+"t.sh: 1: .: nope: not found\n"
+],
+"dot2": [
+0,
+"2\n0\nin\n3\n2\nin\n3\n2\n5\n1\n0\nt.sh\n0\n0\n",
+"t.sh: 1: .: cannot open ./nope: No such file\nt.sh: 1: .: s: not found\nt.sh: 1: .: cannot open ./nope: No such file\n"
+],
+"eval1": [
+0,
+"a\n3\n1\n0\n0\n1\n2\n127\n4\n0\n",
+"t.sh: 1: eval: --: not found\n"
+],
+"alias1": [
+0,
+"ll='echo hi'\nll='echo hi'\n1\n127\n1\nc='d e'\na='b'\n0\n0\n2\n1\nq='it'\"'\"'s'\n0\n1\ne=''\nn='a\nb'\n",
+"t.sh: 1: ll: not found\nalias: nope not found\nt.sh: 1: ll: not found\nunalias: nope not found\nt.sh: 1: x: not found\nt.sh: 1: unalias: Illegal option -x\nalias: -p not found\nalias: =x not found\n"
+],
+"alias2": [
+2,
+"one\ntwo x\n",
+"t.sh: 8: Syntax error: end of file unexpected (expecting \"then\")\n"
+],
+"ulimit1": [
+0,
+"2\nafter\n",
+"t.sh: 1: ulimit: Illegal option -x\n"
+],
+"ulimit2": [
+0,
+"unlimited\n100\n50\n100\n2\n2\n2\n2\n2\n0\nunlimited\n2\nunlimited\n0\n2\nunlimited\n0\n0\n2\n",
+"t.sh: 1: ulimit: too many arguments\nt.sh: 1: ulimit: bad number\nt.sh: 1: ulimit: Illegal option -Z\nt.sh: 1: ulimit: error setting limit (Operation not permitted)\nt.sh: 1: ulimit: Illegal option -u\nt.sh: 1: ulimit: Illegal option -1\nt.sh: 1: ulimit: bad number\nt.sh: 1: ulimit: Illegal option -b\n"
+],
+"ulimit3": [
+0,
+"time(seconds)       \nfile(blocks)        \ndata(kbytes)        \nstack(kbytes)       \ncoredump(blocks)    \nmemory(kbytes)      \nlocked memory(kbytes)\nprocess             \nnofiles             \nvmemory(kbytes)     \nlocks               \nrtprio              \n0\nt 0\nf 0\nd 0\ns 0\nc 0\nm 0\nl 0\np 0\nn 0\nv 0\nw 0\nr 0\ne 2\ni 2\nq 2\nx 2\nR 2\nP 2\nT 2\nk 2\nb 2\n",
+""
+],
+"times1": [
+0,
+"NmN.NNNNNNs NmN.NNNNNNs\nNmN.NNNNNNs NmN.NNNNNNs\n0\n0\n",
+""
+],
+"truefalse": [
+0,
+"0\n1\n0\n0\n--help\n2\n",
+"t.sh: 1: cd: Illegal option --\n"
+],
+"unset1": [
+2,
+"[]\n0\nf\n0\n127\n0\n0\n0 []\n0\n0\n",
+"t.sh: 1: f: not found\nt.sh: 1: unset: x[0]: bad variable name\n"
+],
+"unset2": [
+2,
+"",
+"t.sh: 1: unset: Illegal option -n\n"
+],
+"unset3": [
+0,
+"127\n[]\n127\n127\n",
+"t.sh: 1: ls: not found\nt.sh: 1: ls: not found\nt.sh: 1: ls: not found\n"
+],
+"nf1": [
+0,
+"127\n127\n127\n127\n127\n0\n0\n127\nf\n126\n127\n126\n126\n0\n",
+"t.sh: 1: nosuch: not found\nt.sh: 1: ./nosuch: not found\nt.sh: 1: /nope/x: not found\nt.sh: 1: : Permission denied\nt.sh: 1: : Permission denied\nt.sh: 1: nosuch: not found\nt.sh: 1: nosuch: not found\nt.sh: 1: ./ne: Permission denied\nt.sh: 1: ne: Permission denied\nt.sh: 1: dd/: Permission denied\nt.sh: 1: /: Permission denied\n"
+],
+"nf2": [
+0,
+"127\nno shebang a\n0\n126\n0\n126\n",
+"t.sh: 1: ./bad: not found\nt.sh: 1: ./elf: Exec format error\nt.sh: 1: ./bin: Exec format error\n"
+],
+"sete1": [
+1,
+"a\nb\nd\ne\n",
+""
+],
+"sete2": [
+5,
+"",
+""
+],
+"sete3": [
+1,
+"a\nb\nc\nd\n",
+""
+],
+"sete4": [
+1,
+"a\nex 1\n",
+""
+],
+"sete5": [
+127,
+"",
+"t.sh: 1: nosuch: not found\n"
+],
+"setu": [
+2,
+"2\n2\nok\n2\n\n0\n2\n2\n2\n2\n",
+"t.sh: 1: x: parameter not set\nt.sh: 1: x: parameter not set\nt.sh: 1: 1: parameter not set\nt.sh: 1: x: parameter not set\nt.sh: 1: x: parameter not set\nt.sh: 1: !: parameter not set\nt.sh: 1: x: parameter not set\nt.sh: 1: x: parameter not set\n"
+],
+"setn": [
+0,
+"a\n",
+""
+],
+"cs1": [
+0,
+"[a]\na b \u0007 a x nested\n0\n[]\n3\n4\n\n0\n3\nhi\ns\nc\nh\n",
+""
+],
+"pipe1": [
+0,
+"a\n[]\n0\n1\n4\n3\na\ny\n0\n",
+""
+],
+"loops1": [
+0,
+"0\np\nq\np\nq\n1\n3\n3\n1\n0\nb1\nfb\nl\nfb\nl\n",
+""
+],
+"func1": [
+1,
+"2 a t.sh\n0\n3\n1\n1\n4\na\n127\nz\no\ninner\n3\n2\n1\n",
+""
+],
+"special1": [
+0,
+"1\n0 0 []\n1\nx\n[]\nt.sh\n\na b\nsh\na b sh\n",
+""
+],
+"vars1": [
+0,
+"0000000   [      \\t  \\n   ]  \\n\n0000006\n[$ ][> ][+ ]\n[]\n5\n1\n7\nh\n3\n1\nx\n1\n4\nq\n[x]\n0\nk\n1\n1\nz\n",
+""
+],
+"vars2": [
+0,
+"[][][][][][][][][][][][][]\nHOME=WORK\nLANG=C.UTF-8\nPATH=BIN:/usr/bin:/bin\nPWD=WORK\nTERM=dumb\n",
+""
+],
+"vars3": [
+0,
+"[]\na\nt.sh\nt.sh\nr\nr\nUTC\n",
+""
+],
+"misc1": [
+0,
+"1\nx\n12345\n[]\nb=c\na=2\n1\n127\n127\n127\n127\n127\n127\n",
+"t.sh: 1: a=3: not found\nt.sh: 1: a=4: not found\nt.sh: 1: 1a=3: not found\nt.sh: 1: a-b=3: not found\nt.sh: 1: a+=1: not found\nt.sh: 1: a[0]=1: not found\n"
+],
+"misc2": [
+0,
+"a#b\na\na bcd\na\b$`\"\\'\na b\na\nb\nab\nab\na\\\nb\n$a\tb\n$x\na{1..3}\n$[1+1]\n127\n$ a$\n$ a$\n$%\n$%\n",
+"t.sh: 6: [[: not found\n"
+],
+"misc3": [
+0,
+"a\nb\na\nb\na\ny\na\nb\na\na\nb\nq\n1\n",
+""
+],
+"chdir": [
+0,
+"0\n/usr\n2\n",
+"t.sh: 1: chdir: can't cd to /nope\n"
+],
+"sub1": [
+0,
+"a\n3\n1\nWORK\nt\nt.sh\na\nb\nc\n",
+""
+],
+"sigs1": [
+0,
+"int\nalive\nstill\n143\n44\nlate\n",
+"Terminated\n"
+],
+"sleepbg": [
+0,
+"a\nb\n0\n0\n",
+""
+],
+"c:dollar0": [
+0,
+"sh\nsh\n",
+"sh: 1: nosuch: not found\n"
+],
+"c:emptyc": [
+0,
+"",
+""
+],
+"c:c-args": [
+0,
+"sh||0\nx y\n",
+""
+],
+"pwdlogical": [
+0,
+"WORK/l\nWORK/r\nWORK\nWORK/l\nWORK/l\nWORK/r\nWORK/r\nWORK/r\n",
+""
+],
+"cmdsub-set": [
+1,
+"\n",
+""
+],
+"nounset2": [
+2,
+"[]\nok\n\n\n1\n",
+"t.sh: 1: undef: parameter not set\n"
+],
+"times-builtin-prec": [
+0,
+"w: hi\nhi\n",
+""
+],
+"hash1": [
+0,
+"0\n1\n/usr/bin/cat\n/usr/bin/ls\ne\n2\n2\n2\n2\n",
+"t.sh: 1: hash: nosuch: not found\nt.sh: 1: hash: Illegal option -d\nt.sh: 1: hash: Illegal option -p\nt.sh: 1: hash: Illegal option -t\nt.sh: 1: hash: Illegal option -l\n"
+],
+"wait-trap-chld": [
+0,
+"chld\nchld\ne\n",
+""
+],
+"c:cdlex": [
+0,
+"WORK/l\nWORK\n0\nWORK\n0\nWORK/a\nWORK/a/b\nWORK/a/b\nWORK/a\n//usr\n/usr\n/\n/usr\n2\n/usr\n/usr\n",
+"sh: 1: cd: can't cd to l\n"
+],
+"c:cdlex2": [
+0,
+"2\n0\n2\n0\n2\nWORK\nWORK/a\nWORK/a WORK\n",
+"sh: 1: cd: can't cd to f\nsh: 1: cd: can't cd to a\nsh: 1: cd: can't cd to WORK/a\n"
+],
+"c:um": [
+0,
+"u=s 0 0722\nu=t 2 0022\na+s 0 0022\na+t 2 0022\nu=rwxs 0 0022\nu=rwxt 2 0022\n+t 2 0022\n=t 2 0022\no+t 2 0022\nu=rst 2 0022\na=rwxst 2 0022\ng=u,o=g 0 0002\n,u=r 2 0022\nu=r, 0 0322\nu=r,,g=w 2 0022\n= 0 0777\n+ 0 0022\n- 0 0022\na 2 0022\nug 2 0022\nugo 2 0022\nu=rw+x 0 0022\nu=x-r 0 0622\nu-r+w 0 0422\na=u 0 0000\nu+ug 0 0022\nu=gr 0 0222\ng+X 0 0022\na=X 0 0666\n0x 2 0022\n1 0 0001\n 0 0022\n01777 0 0777\n-w 0 0222\na-w, 0 0222\nu=q 2 0022\nr=u 2 0022\n99 2 0022\n07  2 0022\nrwx 2 0022\n",
+"sh: 1: umask: Illegal mode: u=t\nsh: 1: umask: Illegal mode: a+t\nsh: 1: umask: Illegal mode: u=rwxt\nsh: 1: umask: Illegal mode: +t\nsh: 1: umask: Illegal mode: =t\nsh: 1: umask: Illegal mode: o+t\nsh: 1: umask: Illegal mode: u=rst\nsh: 1: umask: Illegal mode: a=rwxst\nsh: 1: umask: Illegal mode: ,u=r\nsh: 1: umask: Illegal mode: u=r,,g=w\nsh: 1: umask: Illegal mode: a\nsh: 1: umask: Illegal mode: ug\nsh: 1: umask: Illegal mode: ugo\nsh: 1: umask: Illegal number: 0x\nsh: 1: umask: Illegal mode: u=q\nsh: 1: umask: Illegal mode: r=u\nsh: 1: umask: Illegal number: 99\nsh: 1: umask: Illegal number: 07 \nsh: 1: umask: Illegal mode: rwx\n"
+],
+"c:umS": [
+0,
+"u=rwx,g=rwx,o=rwx\nu=rwx,g=rx,o=rx\nu=,g=,o=\nu=rw,g=rx,o=wx\nu=rw,g=rx,o=wx\n0\n2\n",
+"sh: 1: umask: Illegal option -x\n"
+],
+"c:at": [
+0,
+"a:b c:d\na:b c:d\na:b c:d\npa:b c:dq\na:b c:d\na:b c:d\na:b c:d\nm\nm\n b c d\n:b c:d\na:b c:d a:b c:d \"a:b c:d\"\na:b c:d\na:b c:d\nab cd\nab cd\na b c d\n",
+""
+],
+"c:at0": [
+0,
+"  set set \n<>\n<none>\n set none \n<>\n<a>\n<b>\n<x y>\n<x y>\n<z>\n",
+""
+],
+"c:len": [
+0,
+"8 8 8 3 1 1 1 0\n6\n5\n3x 5 6\n3 3\n0 1 0x\n",
+""
+],
+"c:len2": [
+0,
+"0\n\n\n2\nx\n2\n2\n",
+""
+],
+"c:prefixro": [
+2,
+"",
+"sh: 1: r: is read only\n"
+],
+"c:prefixro2": [
+0,
+"2\n2\n",
+"sh: 1: r: is read only\nsh: 1: r: is read only\n"
+],
+"trapsyn": [
+2,
+"a\n",
+"t.sh: 1: Syntax error: end of file unexpected (expecting \"then\")\n"
+],
+"trapsyn2": [
+2,
+"",
+"t.sh: 1: Syntax error: end of file unexpected (expecting \")\")\n"
+],
+"c:trapexit": [
+0,
+"hup\n3\ntrap -- 'echo hup' HUP\ntrap -- 'echo \"it'\"'\"'s\"' EXIT\ntrap -- 'echo hup' HUP\nit's\n",
+""
+],
+"casepat": [
+0,
+"2\n3\n4\na\ndo\ndone\nif then\n1\n",
+""
+],
+"c:casekw": [
+2,
+"",
+"sh: 1: Syntax error: \"do\" unexpected (expecting \"in\")\n"
+],
+"c:casekw2": [
+2,
+"",
+"sh: 1: Syntax error: word unexpected (expecting \")\")\n"
+],
+"c:quotes": [
+2,
+"",
+"sh: 1: Syntax error: Unterminated quoted string\n"
+],
+"pathperm": [
+0,
+"127\nok\n0\n127\n127\n127\nx127\n",
+"t.sh: 1: cmd: Permission denied\nt.sh: 1: dd/: not found\nt.sh: 1: p: not found\nt.sh: 1: ls: not found\nt.sh: 1: cmd2: not found\n"
+],
+"c:dashv": [
+0,
+"a\nb\na\nb\nq\nt\n",
+""
+],
+"envn": [
+1,
+"ok=4\n4\n127\n0\n",
+"sh: 1: f: not found\n"
+],
+"dirs": [
+2,
+"0\n0\n0\n",
+"t.sh: 1: .: cannot open ./f/x: No such file\n"
+],
+"binsh": [
+0,
+"a\nbc\na\nok\n127\n",
+"f: 3: \u0001\u0002: not found\n"
+],
+"c:dupx": [
+2,
+"a\n",
+"sh: 1: Syntax error: Bad fd number\n"
+],
+"c:dupx2": [
+2,
+"",
+"sh: 1: Syntax error: Bad fd number\n"
+],
+"c:dupx3": [
+2,
+"2\n",
+"sh: 1: Syntax error: Bad fd number\n"
+],
+"c:dupx4": [
+2,
+"",
+"sh: 1: Syntax error: Bad fd number\n"
+],
+"c:ev1": [
+2,
+"127\n",
+"sh: 1: eval: nosuch: not found\nsh: 1: cd: can't cd to /nope\nsh: 1: eval: arithmetic expression: expecting primary: \"1+\"\n"
+],
+"c:ev2": [
+2,
+"",
+"sh: 1: eval: nosuch: not found\nsh: 1: eval: ./nosuch2: not found\nsh: 1: eval: cannot create /nope/x: Directory nonexistent\n"
+],
+"c:ev3": [
+2,
+"",
+"sh: 1: [: a: unexpected operator\nsh: 1: shift: can't shift that many\n"
+],
+"dotf": [
+2,
+"",
+"t.sh: 1: ./f: nosuch: not found\nt.sh: 2: cd: can't cd to /nope\nt.sh: 3: ./f: zz: msg\n"
+],
+"dotf2": [
+2,
+"",
+"t.sh: 1: ./f: Syntax error: \"fi\" unexpected\n"
+],
+"dotf3": [
+2,
+"3\nx y\nx y\nin\n0\n",
+"t.sh: 1: .: nosuchfile: not found\n"
+],
+"dotf4": [
+2,
+"2\n",
+"t.sh: 1: .: cannot open /nope: No such file\nt.sh: 1: .: cannot open /nope: No such file\n"
+],
+"exec1x": [
+2,
+"127\n127\n126\n126\n0\n0\n127\n127\n126\n0\n",
+"t.sh: 1: exec: nosuch: not found\nt.sh: 1: exec: ./nosuch: not found\nt.sh: 1: exec: ./d: Permission denied\nt.sh: 1: exec: ./e: Permission denied\nt.sh: 1: ./i: not found\nt.sh: 1: exec: ./i: not found\nt.sh: 1: ./j: Exec format error\nt.sh: 1: cannot create /nope/x: Directory nonexistent\n"
+],
+"exec2x": [
+2,
+"2\n",
+"t.sh: 1: cannot create /nope/x: Directory nonexistent\nt.sh: 1: cannot open /nope: No such file\n"
+],
+"exec3x": [
+0,
+"127\n126\n127\n0\n",
+"t.sh: 1: ne: Permission denied\nt.sh: 1: exec: ne: Permission denied\nt.sh: 1: ne: Permission denied\n"
+],
+"kill1x": [
+0,
+"2\n0\n0\nHUP\nINT\nKILL\nKILL\n2\n2\n2\n2\n2\n2\n",
+"t.sh: 1: kill: Usage: kill [-s sigspec | -signum | -sigspec] [pid | job]... or\nkill -l [exitstatus]\nt.sh: 1: kill: Illegal number: TERM\nt.sh: 1: kill: invalid signal number or exit status: 999\nt.sh: 1: kill: invalid signal number or name: nope\nt.sh: 1: kill: Illegal option -n\nt.sh: 1: kill: Illegal number: abc\nt.sh: 1: kill: Usage: kill [-s sigspec | -signum | -sigspec] [pid | job]... or\nkill -l [exitstatus]\n"
+],
+"kill2x": [
+0,
+"143\n0\n0\n1\nno\n",
+"Terminated\nt.sh: 1: kill: No such process\n\nt.sh: 1: kill: No such process\n\nt.sh: 1: kill: Illegal option -S\n"
+],
+"kill3x": [
+2,
+"got\ngot\ngot\n",
+"t.sh: 1: kill: invalid signal number or name: SIGTERM\nt.sh: 1: kill: Illegal number: -\n"
+],
+"wait1x": [
+0,
+"0\n0\n127\n2\n8\n0\n1\n2\n2\n",
+"t.sh: 1: wait: Illegal number: abc\nt.sh: 1: wait: No such job: %5\nt.sh: 1: wait: Illegal option -n\n"
+],
+"wait2x": [
+0,
+"usr\n138\n0\n",
+""
+],
+"trap1x": [
+2,
+"trap -- 'echo e' EXIT\ntrap -- 'echo e' HUP\ntrap -- 'echo e' EXIT\ntrap -- 'echo e' EXIT\ntrap -- '' INT\ntrap -- '' INT\n1\n1\n",
+"trap: nope: bad trap\ntrap: nope: bad trap\nt.sh: 1: trap: Illegal option -l\n"
+],
+"trap2x": [
+4,
+"sub\nout\n",
+""
+],
+"trap3x": [
+6,
+"",
+""
+],
+"trap4x": [
+9,
+"9\n",
+""
+],
+"trap5x": [
+1,
+"t 1\n",
+""
+],
+"errexit": [
+3,
+"in\np\nq\n",
+""
+],
+"errexit2": [
+1,
+"a\n",
+""
+],
+"errexit3": [
+1,
+"a\n",
+""
+],
+"shift1": [
+2,
+"",
+"t.sh: 1: shift: can't shift that many\n"
+],
+"shift2": [
+2,
+"2\n1\n0\n2\n",
+"t.sh: 1: shift: can't shift that many\nt.sh: 1: shift: Illegal number: x\n"
+],
+"set1x": [
+2,
+"-a\nx=1\nCurrent option settings\nerrexit         off\nnoglob          off\nignoreeof       off\ninteractive     off\nmonitor         off\nnoexec          off\nstdin           off\nxtrace          off\nverbose         off\nvi              off\nemacs           off\nnoclobber       off\nallexport       off\nnotify          off\nnounset         off\nprivileged      off\nnolog           off\npipefail        off\ndebug           off\nset +o errexit\nset +o noglob\nset +o ignoreeof\nset +o interactive\nset +o monitor\nset +o noexec\nset +o stdin\nset +o xtrace\nset +o verbose\nset +o vi\nset +o emacs\nset +o noclobber\nset +o allexport\nset +o notify\nset +o nounset\nset +o privileged\nset +o nolog\nset +o pipefail\nset +o debug\n",
+"t.sh: 1: set: Illegal option -o nope\n"
+],
+"set2x": [
+2,
+"",
+"t.sh: 1: set: Illegal option -q\n"
+],
+"set3x": [
+0,
+"2\nc\n0\ne 0\n",
+"+ set +x\n"
+],
+"alias1x": [
+0,
+"0\na='echo hi'\n1\na='echo hi'\nx='1'\ny='a b'\n127\n1\n0\n",
+"t.sh: 1: a: not found\nalias: b not found\nt.sh: 1: a: not found\nunalias: nope not found\n"
+],
+"alias2x": [
+0,
+"foo\nz\n",
+""
+],
+"type1x": [
+0,
+"ls is /usr/bin/ls\ncd is a shell builtin\nif is a shell keyword\nnosuch: not found\n127\nf is a shell function\nq is an alias for w\n/usr/bin/ls\nif\nf\nalias q='w'\n127\nls is a tracked alias for /usr/bin/ls\nnosuch: not found\n127\n0\n0\na\n2\n",
+"t.sh: 1: command: Illegal option -x\n"
+],
+"times1x": [
+0,
+"NmN.NNNNNNs NmN.NNNNNNs\nNmN.NNNNNNs NmN.NNNNNNs\n0\n",
+""
+],
+"hash1x": [
+0,
+"/usr/bin/ls\n1\n/usr/bin/ls\n0\n0\n",
+"t.sh: 1: hash: nosuch: not found\n"
+],
+"echo1x": [
+0,
+"a-e b\na\tb\nA A \\x41\n-- x\n-nn x\n-ne x\n0000000   a   \\   b 033   \\   q  \\a  \\n\n0000010\n",
+""
+],
+"printf1x": [
+0,
+"a 12 ff\nb 0 0\na\tbA\n 3.14|ab   |00042\n2\n0\n1\n12\n1\n16 8\n97\nad\nA\n2\n",
+"t.sh: 1: printf: usage: printf format [arg ...]\nt.sh: 1: printf: abc: expected numeric value\nt.sh: 1: printf: 12x: not completely converted\nt.sh: 1: printf: %q: invalid directive\n"
+],
+"printf2x": [
+0,
+"\n0\na\\c b\na\nabc\n    3\n3 4 10\n1.500000e+00 2.5 1E+10\nx\n2\n9223372036854775807\n1\n-n\n%\n",
+"t.sh: 1: printf: Illegal option -v\nt.sh: 1: printf: 99999999999999999999: Numerical result out of range\n"
+],
+"read1x": [
+0,
+"a|b c\nab\na\tb\n1 nonl\n1\n[a  b]\na|b|:c\n2\n",
+"t.sh: 1: read: arg count\n"
+],
+"read2x": [
+0,
+"a|b\na|b:c:\n|a|b\ny\n1\n2\n2\n",
+"t.sh: 1: read: Illegal option -t\nt.sh: 1: read: 1x: bad variable name\n"
+],
+"c:envi": [
+0,
+"IFS=' \t\n'\nOPTIND='1'\nPATH='BIN:/usr/bin:/bin'\nPS1='$ '\nPS2='> '\nPS4='+ '\nPWD='WORK'\nPATH=BIN:/usr/bin:/bin\nPWD=WORK\n",
+""
+],
+"glob6": [
+0,
+"a t.sh\n. .. .h .hid\na/[y] a/b a/x\na/\na/[y] a/b\na/x\na/[y]\na/*\na/[y] a/b a/x a/*\nnope*\n[a\na/b a/x\na/x\na/b a/x\nm\nq\nn\nc\n",
+""
+],
+"tilde6": [
+0,
+"/h /h/x ~ /root a~ ~nosuchuser\n/h/a:/h/b\na=~ --p=~/q\n/h\n~\nm\n/h/p\n~+ ~-\n",
+""
+],
+"heredoc6": [
+0,
+"v $x c 3 \"q\" 'r' \\ \\a\n$x `no`\ntab v\nlast\nab v 'f' \"i j\"\nPIPED\nafter\nin f z\n",
+""
+],
+"quote6": [
+0,
+"a\tb a\tb atb $x ` \" \\ \n \\\na\nb\nab\nab\n$x $y\na  b a b\nn\nx y\n0000000      \\n\n",
+""
+],
+"subst6": [
+0,
+"a.b a b.c c a.b a.b\na.b.c a.b.c\na b a b a  b\n5\n/a/b\ne  s\na.\nq r 'q r' q r\nnone 0\n",
+""
+],
+"bad6": [
+2,
+"",
+"t.sh: 1: Bad substitution\n"
+],
+"bad6b": [
+2,
+"",
+"t.sh: 1: Bad substitution\n"
+],
+"bad6c": [
+2,
+"",
+"t.sh: 1: Bad substitution\n"
+],
+"bad6d": [
+2,
+"",
+"t.sh: 1: Bad substitution\n"
+],
+"bad6e": [
+2,
+"",
+"t.sh: 1: Syntax error: \"(\" unexpected\n"
+],
+"bad6f": [
+2,
+"",
+"t.sh: 1: Syntax error: \"}\" unexpected\n"
+],
+"bad6g": [
+2,
+"",
+"t.sh: 1: Syntax error: \"&\" unexpected\n"
+],
+"bad6h": [
+2,
+"",
+"t.sh: 1: Syntax error: Bad for loop variable\n"
+],
+"bad6i": [
+2,
+"",
+"t.sh: 1: Syntax error: \"(\" unexpected\n"
+],
+"ifs6": [
+0,
+"4 a:b::c\n2 a|b\n1\n3\na:b a b\na:b\na b\na\nb\n",
+""
+],
+"fnenv6": [
+0,
+"x a\n[]\nn\no\n3\n3\n2\n1\n127\nmyls\n.\n",
+"t.sh: 1: f: not found\n"
+],
+"local6x": [
+2,
+"[g]\ng l\nG\ng\n1\na:b\n0\n1\n2\n",
+"t.sh: 1: local: not in a function\n"
+],
+"trap6x": [
+0,
+"int 0\na\nsub\nb\ninf\nchild\nex\n",
+""
+],
+"exit6": [
+0,
+"3\n3\n0\n0\n44\n0\n1\n2\n1\n",
+"sh: 1: exit: Illegal number: a\n"
+],
+"redir6": [
+0,
+"a\nb\na\nb\na\nb\nc\nd\ncd\n2\nx\n1\n2\n<x>\n2\ns\nf\ng\nh\nn\nt.sh\nn\n1\nrw\n",
+"t.sh: 1: cannot create f: File exists\nt.sh: 1: echo: echo: I/O error\nt.sh: 1: cannot create /nope/x: Directory nonexistent\nt.sh: 1: cannot open /nope: No such file\n"
+],
+"loop6": [
+0,
+"1\n3\n4\n0\n0\na1\nb1\n0\n",
+""
+],
+"andor6": [
+0,
+"a\nb\nc\nd\n1\n0\n1 1\ne\nf\ng\n",
+""
+],
+"vv6": [
+0,
+"a\nend\n",
+"+ y=a b\n+ echo a b a b it's  *\n+ :\n+ :\n+ [ 1 = 1 ]\n+ :\n+ f a b\n+ :\n+ :\n+ echo q\n+ x=q\n+ set +x\n"
+],
+"printf6": [
+0,
+"a-b\nc-\n    a|b    |00003|+4| 5\nff FF 0xff 10\na\n1.00\na\\x41\n\\x41 0 0\n-5\n5\n65\n66\n18446744073709551615\n2\n",
+"t.sh: 1: printf: %5%: invalid directive\n"
+],
+"sleepwait6": [
+0,
+"first\nlate\ndone\n0\n1\nin\n0\n5\n",
+"t.sh: 1: kill: No such process\n\n"
+],
+"cmdpath6": [
+0,
+"/usr/bin/ls\ncommand\n127\n./t.sh\nwhile\nls is a tracked alias for /usr/bin/ls\nwhile is a shell keyword\ncd is a shell builtin\nnosuch: not found\n127\n/\n0\n127\ncd is a shell builtin\n",
+""
+],
+"aliases6": [
+0,
+"L a\nX z\n127\n127\n",
+"t.sh: 3: ll: not found\nt.sh: 4: ll: not found\n"
+],
+"s:stdin6": [
+3,
+"a\nb\nhere\n",
+""
+],
+"arith6x": [
+0,
+"6 7 -5 2 2 16 16 8 1 1 7 7 9 9 -1 0 1 9 9\n0 11\n8 -3 -1\n-9223372036854775808 9223372036854775807\n4\n",
+""
+],
+"testops6": [
+0,
+"-e f 0\n-f f 0\n-d f 1\n-d d 0\n-h l 0\n-L l 0\n-s f 1\n-r f 0\n-w f 0\n-x f 1\n-p f 1\n-S f 1\n-b f 1\n-c f 1\n-c /dev/null 0\n-u f 1\n-g f 1\n-k f 1\n-O f 0\n-G f 0\n-t 0 1\n-n x 0\n-z x 1\nf -nt nope 0\nnope -ot f 0\nf -ef l 0\n1 -eq 01 0\na = a 0\nt.sh: 1: [: a: unexpected operator\na == a 2\na < b 0\nb > a 0\nt.sh: 1: [: -a: unexpected operator\n-a f 2\nt.sh: 1: [: -o: unexpected operator\n-o f 2\nt.sh: 1: [: -v: unexpected operator\n-v x 2\nt.sh: 1: [: -N: unexpected operator\n-N f 2\n1 -lt 2 -a 2 -lt 3 0\n! -e f 1\nt.sh: 1: [: a: unexpected operator\na =~ a 2\nt.sh: 1: [: -R: unexpected operator\n-R x 2\n",
+""
+],
+"read6x": [
+0,
+"1|2 3\n45\n\u0007 b\n1 []\n[  lead trail  ]\na/b,c\neof no\nab\n2\n2\n2\n2\n",
+"t.sh: 1: read: Illegal option -n\nt.sh: 1: read: Illegal option -s\nt.sh: 1: read: Illegal option -a\nt.sh: 1: read: Illegal option -u\n"
+],
+"getopts6": [
+0,
+"a\nb=val\nc\nrest\n? x\n: b\n? []\n? []\n1 ? 2\n",
+"Illegal option -x\nNo arg for -b option\n"
+],
+"envpass6": [
+0,
+"1 2\n[]\n[unset]\n3\n4\n5\nexport C='3'\nexport D='4'\nreadonly D='4'\n12\nE=a\n",
+""
+],
+"cd6": [
+2,
+"WORK/d\nWORK/d/e\nWORK/d\nWORK\nWORK/d/e\nWORK/d/e\nWORK/d\nfail\nWORK/d\nWORK/d\nWORK/d\nWORK/d\n",
+"t.sh: 1: cd: can't cd to nope\nt.sh: 1: pwd: Illegal option -x\n"
+],
+"t:wait1": [
+0,
+"7\n[1] + Done(7)                    (sleep 0.3; exit 7)\n5\n[1] + Done(5)                    (exit 5)\nend\n",
+""
+],
+"t:waitdone": [
+0,
+"[1] + Done(7)                    (exit 7)\na\n127\n6\n6\n[1] + Done(6)                    (exit 6)\nb\n127\n",
+""
+],
+"t:waitpipe": [
+0,
+"4\n4\n[2] + Running                    (exit 3) | sleep 0.2\n[1] - Done(4)                    sleep 0.3 | (exit 4)\nx\n[2] + Running                    (exit 3) | sleep 0.2\n",
+""
+],
+"t:waitbare": [
+0,
+"0\n[2] + Done(3)                    (sleep 0.2; exit 3)\n[1] + Done(2)                    (exit 2)\nnext\n0\n",
+""
+],
+"t:waitmany": [
+0,
+"3\n2\n3\nt.sh: 1: wait: No such job: %3\n2\n127\n[1] - Done(2)                    (exit 2)\n[2] + Done(3)                    (sleep 0.1; exit 3)\n",
+""
+],
+"t:on": [
+0,
+"4\n[1] + Done(4)                    \nq\n4\n[1] + Done(4)                    (sleep 0.2; exit 4)\n",
+""
+],
+"t:off": [
+0,
+"4\nq\n4\n[1] + Done(4)                    (sleep 0.2; exit 4)\n",
+""
+],
+"t:onjobs": [
+0,
+"[1] + Running                    \n[2] + Running                    sleep 0.5\n[1] - Running                    \n[2] + Running                    sleep 0.5\n[1] - Running                    \n[3] + Running                    \n[2] - Running                    sleep 0.5\n[1]   Running                    \nt.sh: 1: fg: job %3 not created under job control\n2\nt.sh: 1: fg: job %1 not created under job control\n2\nsleep 0.5\nt.sh: 1: fg: Cannot set tty process group (Bad file descriptor)\n2\n",
+""
+],
+"t:kill1": [
+0,
+"Terminated\n143\n[1] + Terminated                 sleep 5\na\nTerminated\n143\n[1] + Terminated                 sleep 5\nb\n0\n[1] + Killed                     sleep 5\nc\nt.sh: 7: kill: No such job: %2\n2\n[1] + Terminated                 (sleep 5; echo no)\nd\n",
+""
+],
+"t:kill2": [
+0,
+"Terminated\n143\nt.sh: 1: kill: No such job: %2\n2\n0\n[1] + Terminated                 \n",
+""
+],
+"t:stop1": [
+0,
+"[1] + Stopped (signal)           sleep 5\n[1] + Stopped (signal)           sleep 5\n147\n0\n[1] sleep 5\n[1] + Running                    sleep 5\n0\n[1] + Terminated                 sleep 5\nz\n",
+""
+],
+"t:stop3": [
+0,
+"147\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\nsh -c \"kill -STOP \\$\\$; exit 3\"\n3\n[1] + Stopped                    sh -c \"kill -TSTP \\$\\$; exit 3\"\n148\n[1] + Done(3)                    sh -c \"kill -TSTP \\$\\$; exit 3\"\nc\n",
+""
+],
+"t:stopexit": [
+0,
+"[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\nYou have stopped jobs.\n",
+""
+],
+"t:fgdone": [
+0,
+"(exit 3)\n3\nt.sh: 1: fg: No current job\n2\n[1] (exit 4)\n0\n[1] (exit 4)\n0\n[1] + Done(4)                    (exit 4)\n",
+""
+],
+"t:names": [
+2,
+"t.sh: 1: jobs: %sl: ambiguous\n[1] - Running                    sleep 1\n[1] - Running                    sleep 1\n[1] - Running                    sleep 1\n[2] + Running                    sleep 2\n0\nt.sh: 1: jobs: No such job: %x\n[2] + Terminated                 sleep 2\n[1] + Terminated                 sleep 1\n",
+""
+],
+"t:cur": [
+0,
+"[3] + Running                    sleep 3\n[2] - Running                    sleep 2\n[1]   Running                    sleep 1\n[1] + Stopped (signal)           sleep 1\n[3] - Running                    sleep 3\n[2]   Running                    sleep 2\n[1] + Stopped (signal)           sleep 1\n[4] - Running                    sleep 4\n[3]   Running                    sleep 3\n[2]   Running                    sleep 2\n[2] + Stopped (signal)           sleep 2\n[1] - Stopped (signal)           sleep 1\n[4]   Running                    sleep 4\n[3]   Running                    sleep 3\n[2] sleep 2\n[1] + Stopped (signal)           sleep 1\n[2] - Running                    sleep 2\n[4]   Running                    sleep 4\n[3]   Running                    sleep 3\n[2] sleep 2\n[1] + Stopped (signal)           sleep 1\n[2] - Running                    sleep 2\n[4]   Running                    sleep 4\n[3]   Running                    sleep 3\n[2] - Terminated                 sleep 2\n[4] - Terminated                 sleep 4\n[3] - Terminated                 sleep 3\nYou have stopped jobs.\n",
+""
+],
+"t:text": [
+0,
+"[11] + Running                   sleep $((1-1)).3 2>/dev/null\n[10] - Running                   !sleep 0.3\n[9]   Running                    sleep 0.3 && echo \"q r\" 1>/dev/null\n[8]   Running                    sleep 0.3\n[7]   Running                    sleep 0.3 | cat 1>/dev/null\n[6]   Running                    case x in x) sleep 0.3;; esac\n[5]   Running                    for i in 1 2; do sleep 0.1; done\n[4]   Running                    if true; then sleep 0.3; fi\n[3]   Running                    (sleep 0.3; exit 1)\n[2]   Running                    sleep 0.3; echo \"a b\"\n[1]   Running                    f\n[11] + Done                      sleep $((1-1)).3 2>/dev/null\n[10] + Done(1)                   !sleep 0.3\n[9] + Done                       sleep 0.3 && echo \"q r\" 1>/dev/null\n[8] + Done                       sleep 0.3\n[7] + Done                       sleep 0.3 | cat 1>/dev/null\n[6] + Done                       case x in x) sleep 0.3;; esac\n[5] + Done                       for i in 1 2; do sleep 0.1; done\n[4] + Done                       if true; then sleep 0.3; fi\n[3] + Done(1)                    (sleep 0.3; exit 1)\n[2] + Done                       sleep 0.3; echo \"a b\"\n[1] + Done                       f\n\n",
+""
+],
+"t:jobsl": [
+0,
+"[2] + PID Running  sleep 0.3 |\n      PID  cat\n[1] - PID Running  sleep 0.3\n[2] + Running                    sleep 0.3 | cat\n[1] - Running                    sleep 0.3\n[2] + PID Done  sleep 0.3 |\n      PID  cat\n[1] + PID Done  sleep 0.3\n",
+""
+],
+"t:subjobs": [
+0,
+"s\n0\n1\n0\n[1] + Done                       sleep 0.3\n",
+""
+],
+"t:trapwait": [
+0,
+"t\n138\n0\n0\n[2] + Done                       sleep 0.5\n[1] + Done                       (sleep 0.1; kill -USR1 ${\\$})\ne\n",
+""
+],
+"t:chld": [
+0,
+"c\n3\n3\n[1] + Done(3)                    (exit 3)\nc\n",
+""
+],
+"t:eval": [
+0,
+"3\nin\n[1] + Done(3)                    (exit 3)\n[1] + Done(4)                    (exit 4)\ndot\nout\n",
+""
+],
+"t:sete": [
+2,
+"3\n[1] + Done(3)                    (exit 3)\nt.sh: 2: wait: No such job: %1\n",
+""
+],
+"t:sig": [
+0,
+"Killed\n137\nSegmentation fault\n139\n130\n0\n[3] + Done                       sh -c \"kill -PIPE \\$\\$\"\n[2] + Interrupt                  sh -c \"kill -INT \\$\\$\"\n[1] + Segmentation fault         sh -c \"kill -SEGV \\$\\$\"\ne\n",
+""
+],
+"i:basic": [
+3,
+"$ (sleep 0.3; exit 7) & wait $!; echo $?\n7\n[1] + Done(7)                    (sleep 0.3; exit 7)\n$ (exit 5) & wait %1; echo $?\n5\n[1] + Done(5)                    (exit 5)\n$ jobs\n$ sleep 0.1 & sleep 0.4\n[1] + Done                       sleep 0.1\n$ echo a\na\n$ sleep 5 &\n$ sleep 6 &\n$ jobs\n[2] + Running                    sleep 6\n[1] - Running                    sleep 5\n$ kill %1; sleep 0.1\n[1] - Terminated                 sleep 5\n$ kill %2; wait; echo $?\n0\n[2] + Terminated                 sleep 6\n$ jobs\n$ exit 3\n",
+""
+],
+"i:stop": [
+0,
+"$ sleep 30\n[1] + Stopped                    sleep 30\n$ echo $?\n148\n$ jobs\n[1] + Stopped                    sleep 30\n$ bg\n[1] sleep 30\n$ sleep 31\n[2] + Stopped                    sleep 31\n$ jobs\n[2] + Stopped                    sleep 31\n[1] - Running                    sleep 30\n$ fg %1\nsleep 30\n\n$ echo $?\n130\n$ jobs\n[2] + Stopped                    sleep 31\n$ kill %2\n$ jobs\n[2] + Stopped                    sleep 31\n$ wait %2; echo $?\n148\n$ exit\nYou have stopped jobs.\n",
+""
+],
+"i:stop2": [
+0,
+"$ sleep 30 | cat\n[1] + Stopped                    sleep 30 | cat\n$ fg\nsleep 30 | cat\n[1] + Stopped                    sleep 30 | cat\n$ jobs -l\n[1] + PID Stopped  sleep 30 |\n      PID  cat\n$ wait %1; echo $?\n148\n$ wait; echo $?\n0\n$ exit\nYou have stopped jobs.\n",
+""
+],
+"i:off": [
+0,
+"$ set +m\n$ sleep 0.2 & wait $!; echo $?\n0\n$ (exit 3) & wait %1; echo $?\n3\n$ jobs\n[1] + Done(3)                    \n$ set -m\n$ (exit 4) & wait %1; echo $?\n4\n[1] + Done(4)                    (exit 4)\n$ jobs\n$ sleep 7\n[1] + Stopped                    sleep 7\n$ set +m\n$ fg\nsleep 7\nsh: 10: fg: Cannot set tty process group (Bad file descriptor)\n$ \n$ echo $?\n130\n$ jobs\n[1] + Running                    sleep 7\n",
+""
+],
+"i:waitint": [
+0,
+"$ sleep 30 &\n$ wait $!\n\n$ echo $?\n130\n$ jobs\n[1] + Running                    sleep 30\n$ kill $!; wait $!; echo $?\nTerminated\n143\n[1] + Terminated                 sleep 30\n$ echo q\nq\n",
+""
+],
+"t:w1": [
+0,
+"t.sh: 1: arithmetic expression: expecting primary: \"1+\"\n[8] + Done                       : a=b c=d\n[7] + Done                       : \"\" \"\" a\"\"b \"x\"\"y\" x\"a b\"y\n[6] + Done(2)                    : \"$(...)\" \"a$((1+${x}))b\" ~ ~/x a~\n[5] + Done                       : ${a:-b c} \"${a-\"q\"}\" ${a#b*} ${a%%\"b\"} ${#a} ${a:=x} ${a+y} ${a:?z} 2>/dev/null\n[4] + Done                       : ${1} ${1}0 ${10} ${@} \"${*}\" ${#} ${?} ${\\$} ${!} ${-} ${0}\n[3] + Done                       : \"a$b\"c`d\\e\\xf*\"\n[2] + Done                       : a*b\"c\\d$e\n[1] + Done                       : \"a\\\"b\\c*?[\\$`\"\n",
+""
+],
+"t:w2": [
+0,
+"[12] + Done                      :\n[11] + Done                      : | (:) | if :; then :; fi\n[10] + Done(1)                   !(:)\n[9] + Done(1)                    !:\n[8] + Done                       until :; do :; done\n[7] + Done                       while :; do break; done\n[6] + Done                       (:; :)\n[5] + Done                       :; (:)\n[4] + Done                       case a in b) :;; d) ;; *) ; :;; esac\n[3] + Done                       for i in \"${@}\" a; do :; done\n[2] + Done                       for i in \"${@}\"; do :; done\n[1] + Done(127)                  if a; then b; else if c; then d; else e; fi; fi\n",
+""
+],
+"t:w4": [
+0,
+"[10] + Done                      : \"${x}\"\"\\$y\"zq \"é\" \"a\nb\"\n[9] + Done                       : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b\n[8] + Done(127)                  exec : 2>/dev/null\n[7] + Done                       . /dev/null\n[6] + Done                       eval :\n[5] + Done                       case x in esac\n[4] + Done                       f() { ... }\n[3] + Done                       f() { ... }\n[2] + Done                       if :; then :; fi\n[1] + Done                       (:; : a; :)\n",
+""
+],
+"t:w5": [
+0,
+"[9] + Done(127)                  a; b || c\n[8] + Done(127)                  a && b; c\n[7] + Done                       : ${x}${y}\"${z}\"\n[6] + Done                       : \"$((x))\" \"${x:-$(...)}\" \"${x:-\\'a\\'}\" \"${x:-a}b}\"\n[5] + Done                       : $((1 + 2))\n[4] + Done                       : a$(...)b\n[3] + Done                       : $(...) \"$(...)\"\n[2] + Done(1)                    !: | :\n[1] + Done                       if !:; then :; fi\n",
+""
+],
+"t:a": [
+0,
+"c\n3\n3\nc\n",
+""
+],
+"t:b": [
+0,
+"c\n3\n3\nx\n",
+""
+],
+"t:b2": [
+0,
+"c\n3\n3\n[1] + Done(3)                    (sleep 0.1; exit 3)\nx\n",
+""
+],
+"t:c": [
+0,
+"c\n145\nc\n4\nx\n",
+""
+],
+"t:d": [
+0,
+"c\n145\nc\n0\nx\n",
+""
+],
+"t:d2": [
+0,
+"c\n145\nc\n0\n[2] + Done(4)                    (sleep 0.2; exit 4)\n[1] + Done(3)                    (sleep 0.1; exit 3)\nx\n",
+""
+],
+"t:inv": [
+2,
+"1\n0\n0\n0\nt.sh: 2: Syntax error: \"!\" unexpected\n",
+""
+],
+"t:stop2": [
+0,
+"[1] + Stopped                    sleep 0.6\na\nsleep 0.6\n0\nb\n",
+""
+],
+"t:stop4": [
+0,
+"147\n147\nf147\n[3] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 5\"\n[2] - Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\n[1]   Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\nsh -c \"kill -STOP \\$\\$; exit 3\"\n3\nsh -c \"kill -STOP \\$\\$; exit 5\"\n5\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\nYou have stopped jobs.\n",
+""
+],
+"t:stop5": [
+0,
+"31\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\n[1] + Killed                     sh -c \"kill -STOP \\$\\$; exit 3\"\ne\n",
+""
+],
+"t:exit1": [
+5,
+"You have stopped jobs.\n0\n",
+""
+],
+"t:exit2": [
+0,
+"You have stopped jobs.\n0\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$\"\na\nYou have stopped jobs.\nb\n",
+""
+],
+"t:exit3": [
+5,
+"You have stopped jobs.\nf\nbye\n",
+""
+],
+"t:m2": [
+0,
+"[2] + Running                    \n[1] - Running                    (sleep 0.1; exit 2)\n[2] + Done(3)                    \n[1] + Done(2)                    (sleep 0.1; exit 2)\n",
+""
+],
+"t:wm": [
+0,
+"0\n4\n[4] + Done                       (exit 4) | true\n[3] + Done(1)                    sleep 0.15 | false\n[2] + Done                       sleep 0.1\n[1] + Done                       sleep 0.2\n",
+""
+],
+"t:killneg": [
+0,
+"Terminated\n143\nt.sh: 1: kill: No such process\n\nTerminated\nTerminated\n143\nt.sh: 1: kill: No such process\n\n1\nTERM\n[2] + Terminated                 sleep 5 | sleep 6\n[1] + Terminated                 sleep 5\n",
+""
+],
+"t:slots": [
+0,
+"[4] + Running                    sleep 0.3\n[4] + Done                       sleep 0.3\n[3] + Done                       true\n[2] + Done                       true\n[1] + Done                       true\n[1] + Running                    sleep 0.3\n[1] + Done                       sleep 0.3\n",
+""
+],
+"t:rename": [
+0,
+"[1] + Running                    sleep 0.2\n\n[1] + Done                       sleep 0.2\n",
+""
+],
+"t:trapstop": [
+0,
+"c\n147\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\nsh -c \"kill -STOP \\$\\$; exit 3\"\nc\n3\n",
+""
+],
+"t:many": [
+0,
+"29\n4\n[30] + Done(29)                  (exit ${i})\n[29] + Done(28)                  (exit ${i})\n[28] + Done(27)                  (exit ${i})\n[27] + Done(26)                  (exit ${i})\n[26] + Done(25)                  (exit ${i})\n[25] + Done(24)                  (exit ${i})\n[24] + Done(23)                  (exit ${i})\n[23] + Done(22)                  (exit ${i})\n[22] + Done(21)                  (exit ${i})\n[21] + Done(20)                  (exit ${i})\n[20] + Done(19)                  (exit ${i})\n[19] + Done(18)                  (exit ${i})\n[18] + Done(17)                  (exit ${i})\n[17] + Done(16)                  (exit ${i})\n[16] + Done(15)                  (exit ${i})\n[15] + Done(14)                  (exit ${i})\n[14] + Done(13)                  (exit ${i})\n[13] + Done(12)                  (exit ${i})\n[12] + Done(11)                  (exit ${i})\n[11] + Done(10)                  (exit ${i})\n[10] + Done(9)                   (exit ${i})\n[9] + Done(8)                    (exit ${i})\n[8] + Done(7)                    (exit ${i})\n[7] + Done(6)                    (exit ${i})\n[6] + Done(5)                    (exit ${i})\n[5] + Done(4)                    (exit ${i})\n[4] + Done(3)                    (exit ${i})\n[3] + Done(2)                    (exit ${i})\n[2] + Done(1)                    (exit ${i})\n[1] + Done                       (exit ${i})\n\n",
+""
+],
+"t:quirk": [
+0,
+"[1] + Done                       : \"${x:-a=b}\" a=b \"c=d\" ${x=1} ${x##*/} \"${x%%\"a\"*}\" ${x:+\"${y}\"} ' \"it\\'s\" \"it\"\"\\'\"\"s\" $(( x = 1 )) ${10:-z} ${#x} ${#} ${#-x} ${x#\"}\"}\n",
+""
+],
+"i:eof": [
+0,
+"$ sh -c 'kill -STOP $$'\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$\"\n$ You have stopped jobs.\n$ echo $?\n147\n$ \n",
+""
+],
+"i:eof2": [
+0,
+"$ sleep 5 &\n$ \n",
+""
+],
+"i:intr": [
+0,
+"$ set -m\n$ for i in 1 2; do sleep 30; echo $i; done\n\n$ echo $?\n130\n$ wait\n$ sleep 30 &\n$ wait\n\n$ echo $?\n130\n$ kill %1; wait %1\nTerminated\n[1] + Terminated                 sleep 30\n$ echo $?\n143\n",
+""
+],
+"i:stoploop": [
+0,
+"$ for i in 1 2; do sleep 1; echo $?; done\n148\n0\n[1] + Stopped                    sleep 1\n$ jobs\n[1] + Stopped                    sleep 1\n$ fg\nsleep 1\n$ echo $?\n0\n$ sleep 30 && echo yes\n[1] + Stopped                    sleep 30\n$ kill %2\nsh: 6: kill: No such job: %2\n$ fg; echo $?\nsleep 30\nexit\nexit\n0\n",
+""
+],
+"i:nom": [
+130,
+"$ set +m\n$ sleep 0.1 & sleep 0.2\n$ jobs\n[1] + Done                       \n$ sleep 2\n\n",
+""
+],
+"i:killed": [
+130,
+"$ sh -c 'kill -9 $$'\nKilled\n$ sh -c 'kill -9 $$' | cat\nKilled\n$ x=$(sh -c 'kill -9 $$')\nKilled\n$ sh -c 'kill -TERM $$' & sleep 0.2\n[1] + Terminated                 sh -c \"kill -TERM \\$\\$\"\n$ sh -c 'kill -INT $$'; echo $?\n\n",
+""
+],
+"i:vi": [
+0,
+"$ cat\n[1] + Stopped                    cat\n$ fg %cat\ncat\n$ echo $?\n0\n$ cat & sleep 0.2\n[1] + Stopped (tty input)        cat\n$ jobs\n[1] + Stopped (tty input)        cat\n$ fg\ncat\n$ echo $?\n0\n",
+""
+],
+"t:d22": [
+0,
+"c\n145\nc\n0\nx\n",
+""
+],
+"t:e": [
+0,
+"c\n145\n3\nc\n145\nc\n0\n5\nx\n",
+""
+],
+"t:f": [
+0,
+"u\n138\nc\n3\nx\n",
+""
+],
+"t:g": [
+0,
+"c\n145\nc\n0\nc\n0\n0\nc\n145\n[3] - Done                       sleep 0.1\n[2] - Done(4)                    (sleep 0.3; exit 4)\n[1] - Done(3)                    (sleep 0.1; exit 3)\nx\n",
+""
+],
+"t:h": [
+0,
+"c\n145\nc\n145\nc\n0\n0\n[3] + Done(3)                    \n[2] + Done(2)                    \n[1] + Done(1)                    \n",
+""
+],
+"t:t1": [
+0,
+"c\nx\n0\nc\na\nc\nb\nc\ne\nc\ny\n",
+""
+],
+"t:t2": [
+0,
+"c\nx\n0\n[1] + Done                       sleep 0.1\nc\na\nc\nb\nc\ny\n[3] + Done                       sleep 0.1\n[2] + Done                       sleep 0.1\n[1] + Done                       sleep 0.1\n",
+""
+],
+"t:t3": [
+0,
+"x\nc\n0\n",
+""
+],
+"t:kt": [
+0,
+"143\nt.sh: 1: kill: No such process\n\n1\nt.sh: 1: kill: No such process\n\n1\n[1] + Terminated                 sleep 0.5\nt.sh: 2: kill: No such job: %1\n2\n",
+""
+],
+"t:bgfg": [
+0,
+"(sleep 0.2; exit 3)\n3\n[1] (sleep 0.2; exit 3)\n(sleep 0.2; exit 3)\n3\nt.sh: 1: fg: No previous job\nsleep 0.2 | (sleep 0.1; exit 2)\n2\n",
+""
+],
+"t:cmd": [
+0,
+"[1] + Done                       sleep 0.1\nt.sh: 1: fg: No current job\n2\nt.sh: 1: jobs: No such job: %9\n2\nt.sh: 1: jobs: Illegal option -x\n2\nt.sh: 1: jobs: No such job: %2\na\n0\nt.sh: 2: wait: Illegal option -x\n2\nt.sh: 2: wait: Illegal number: abc\n2\nt.sh: 2: fg: Illegal option -x\n2\nt.sh: 2: bg: No such job: %7\n2\n",
+""
+],
+"t:fn": [
+0,
+"0\n0\n[2] + Done(4)                    (exit 4)\n[1] + Done                       sleep 0.2\n0\n0\n[1] + Done                       f\n",
+""
+],
+"t:sub": [
+0,
+"0\n[1] + Done                       \n[1] + Running                    \n0\n",
+""
+],
+"t:herefg": [
+0,
+"bbb\n0\n1\n2\n3\n[3] + Done(3)                    echo ${i} | (read x; exit ${x})\n[2] + Done(2)                    echo ${i} | (read x; exit ${x})\n[1] + Done(1)                    echo ${i} | (read x; exit ${x})\n",
+""
+],
+"i:hist": [
+0,
+"$ set -b\n$ (exit 3) & sleep 0.2\n[1] + Done(3)                    (exit 3)\n$ wait $!; echo $?\n127\n$ . /dev/null\n",
+""
+],
+"i:last": [
+130,
+"$ sleep 30\n[1] + Stopped                    sleep 30\n$ kill $!\nsh: 2: kill: Usage: kill [-s sigspec | -signum | -sigspec] [pid | job]... or\nkill -l [exitstatus]\n$ %1\nsh: 3: %1: not found\n$ fg\nsleep 30\n\n",
+""
+],
+"t:race": [
+0,
+"200\n",
+""
+]
+}

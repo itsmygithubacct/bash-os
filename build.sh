@@ -421,6 +421,12 @@ patch -p0 -s < "$HERE/patches/utility-limits.patch" >>"$LOG" 2>&1 \
   || die "utility-limits.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/locale-warning.patch" >>"$LOG" 2>&1 \
   || die "locale-warning.patch did not apply (see $LOG)"
+# Started as sh, the shell follows Debian's dash in more places: its grammar
+# and syntax errors, the place getopts keeps for each function, kill, wait,
+# jobs, test, umask, cd and the other builtins, exit statuses, redirections,
+# expansions and what sh takes from and passes to the environment (r134-a1).
+patch -p0 -s < "$HERE/patches/sh-dash-scripts.patch" >>"$LOG" 2>&1 \
+  || die "sh-dash-scripts.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]
