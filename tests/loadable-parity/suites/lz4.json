@@ -10,7 +10,8 @@
     "-m takes every operand as an input: each FILE gets FILE.lz4; then -d -m --rm turns them back and removes the .lz4 files, with -f replacing the kept originals.",
     "-m -c writes each input's frame to standard output in turn, and -dc -m decodes them back to standard output.",
     "An existing output is not replaced: with -q there is no question and the status is 1; with the default level the question reads its answer from standard input (empty here), and the output is kept.",
-    "Damaged input ends with the reference program's numbered errors: 44 for an unknown first header, 34 for a wrong content checksum, 26 for a frame cut short. The partial output that was already written is kept.",
+    "Damaged input ends with the reference program's numbered errors: 44 for an unknown first header, 34 for a wrong content checksum, 26 for a frame cut short.",
+    "A frame cut short keeps the output already decoded, then fails with status 26. This is a contract because the reference's writer thread sometimes ends before it writes that output.",
     "-dcf copies input that is not LZ4 unchanged, as lz4cat does; without -f the same input is error 44.",
     "-t decodes and checks without writing; a damaged frame fails.",
     "Decompressing a name without .lz4 and no output name cannot choose an output (status 1); a third operand without -m is refused with status 1.",
@@ -109,14 +110,23 @@
     {
       "id": "decompress-errors",
       "kind": "parity",
-      "purpose": "Damaged input ends with the reference program's numbered errors: 44 for an unknown first header, 34 for a wrong content checksum, 26 for a frame cut short. The partial output that was already written is kept.",
+      "purpose": "Damaged input ends with the reference program's numbered errors: 44 for an unknown first header, 34 for a wrong content checksum, 26 for a frame cut short.",
       "requires": [
         "lz4",
         "od",
         "dd"
       ],
-      "script": "printf 'abc' | lz4 > a.lz4\nprintf 'not lz4 data' > bad.lz4\ns=0; lz4 -dc bad.lz4 || s=$?; echo bad=$s\nhead -c 15 a.lz4 > cut.lz4\ns=0; lz4 -dc cut.lz4 || s=$?; echo cut=$s\n/usr/bin/od -An -tx1 a.lz4 > hex\ncp a.lz4 crc.lz4\nprintf 'X' | /usr/bin/dd of=crc.lz4 bs=1 seek=18 conv=notrunc 2>/dev/null\ns=0; lz4 -dc crc.lz4 || s=$?; echo crc=$s\n",
+      "script": "printf 'abc' | lz4 > a.lz4\nprintf 'not lz4 data' > bad.lz4\ns=0; lz4 -dc bad.lz4 || s=$?; echo bad=$s\nhead -c 15 a.lz4 > cut.lz4\ns=0; lz4 -dc cut.lz4 >/dev/null || s=$?; echo cut=$s\n/usr/bin/od -An -tx1 a.lz4 > hex\ncp a.lz4 crc.lz4\nprintf 'X' | /usr/bin/dd of=crc.lz4 bs=1 seek=18 conv=notrunc 2>/dev/null\ns=0; lz4 -dc crc.lz4 || s=$?; echo crc=$s\n",
       "expected_status": 0,
+      "stderr": "nonempty"
+    },
+    {
+      "id": "truncated-frame-keeps-output",
+      "kind": "contract",
+      "purpose": "A frame cut short keeps the output already decoded, then fails with status 26. This is a contract because the reference's writer thread sometimes ends before it writes that output.",
+      "script": "printf 'abc' | lz4 > a.lz4\nhead -c 15 a.lz4 > cut.lz4\ns=0; lz4 -dc cut.lz4 || s=$?; echo \" cut=$s\"\n",
+      "expected_status": 0,
+      "stdout": "abc cut=26\n",
       "stderr": "nonempty"
     },
     {
