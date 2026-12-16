@@ -409,10 +409,10 @@ static bf_expr *bf_parse_list (bf_parse *p, bf_ctx *ctx);
 #define BF_PRINTF_TIMECHARS "@+aAbBcCdDeFgGhHIjklmMnpPrRsStTuUVwWxXyYzZ"
 
 /* Check FMT as GNU find does when it parses -printf: a lone trailing '%'
-   is an error (returns -1); an unknown directive or escape is only
+   and %( %[ %{ are errors (returns -1); an unknown directive or escape is only
    warned about, and printed literally later. */
 static int
-bf_printf_validate (const char *fmt, const char **bad)
+bf_printf_validate (const char *fmt)
 {
     for (const char *s = fmt; *s; s++)
     {
@@ -434,7 +434,12 @@ bf_printf_validate (const char *fmt, const char **bad)
         if (*d == '.') { d++; while (isdigit ((unsigned char) *d)) d++; }
         if (!*d)
         {
-            if (bad) *bad = s;
+            builtin_error ("error: %% at end of format string");
+            return -1;
+        }
+        if (strchr ("{[(", *d))
+        {
+            builtin_error ("error: the format directive `%%%c' is reserved for future use", *d);
             return -1;
         }
         if (!strchr (BF_PRINTF_DIRECTIVES, *d))
@@ -448,6 +453,36 @@ bf_printf_validate (const char *fmt, const char **bad)
         s = d;
     }
     return 0;
+}
+
+/* -execdir and -okdir run in directories others may write to, so GNU find
+   refuses them when PATH would look for the command there. */
+static int
+bf_path_is_safe (const char *action)
+{
+    const char *at = getenv ("PATH");
+
+    while (at)
+    {
+        size_t len = strcspn (at, ":");
+        if (!len || (len == 1 && *at == '.'))
+        {
+            builtin_error ("The current directory is included in the PATH environment variable,"
+                           " which is insecure in combination with the %s action of find.  Please"
+                           " remove the current directory from your $PATH (that is, remove \".\","
+                           " doubled colons, or leading or trailing colons)", action);
+            return 0;
+        }
+        if (*at != '/')
+        {
+            builtin_error ("The relative path '%.*s' is included in the PATH environment variable,"
+                           " which is insecure in combination with the %s action of find.  Please"
+                           " remove that entry from $PATH", (int) len, at, action);
+            return 0;
+        }
+        at = at[len] ? at + len + 1 : NULL;
+    }
+    return 1;
 }
 
 /* File-type letters for -type and -xtype, as bits of a mask. */
@@ -742,9 +777,8 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         if (!file || (fmt_arg && !fmt))
             { builtin_error ("missing argument to `%s'", t); return NULL; }
         if (fmt_arg) {
-            const char *bad = NULL;
-            if (bf_printf_validate (fmt, &bad) != 0)
-                { builtin_error ("error: %% at end of format string"); return NULL; }
+            if (bf_printf_validate (fmt) != 0)
+                return NULL;
             bf_advance (p);
         }
         bf_expr *e = bf_alloc (fmt_arg ? BF_PRINTF : !strcmp (t, "-fprint0") ? BF_PRINT0
@@ -770,6 +804,8 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
            -okdir end only at `;` (GNU: no `+` form). */
         int is_execdir = !strcmp (t, "-execdir") || !strcmp (t, "-okdir");
         int is_ok = t[1] == 'o';
+        if (is_execdir && !bf_path_is_safe (t))
+            return NULL;
         bf_advance (p);
         bf_expr *e = bf_alloc (is_execdir ? BF_EXECDIR : BF_EXEC);
         if (!e) return NULL;
@@ -1105,9 +1141,8 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         }
         else if (k == BF_PRINTF)
         {
-            const char *bad = NULL;
-            if (bf_printf_validate (arg, &bad) != 0)
-                { bf_free (e); builtin_error ("error: %% at end of format string"); return NULL; }
+            if (bf_printf_validate (arg) != 0)
+                { bf_free (e); return NULL; }
             e->sval = strdup (arg);
         }
         else
