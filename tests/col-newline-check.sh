@@ -62,22 +62,11 @@ g=$(LC_ALL=C $GNU -b < bigunterminated | wc -c)
 [[ $b == "$g" ]] && ok "large unterminated fixture matches byte count ($b)" \
   || no "large fixture: builtin $b bytes, util-linux $g bytes"
 
-# File operands are a bash-os extension: util-linux col reads only stdin and
-# rejects an operand ("col: bad usage"). So there is no reference for this path,
-# and the check is internal consistency -- two unterminated operands must gain
-# exactly one newline in total, not one per operand.
-two=$("$BX" --noprofile --norc -c 'PATH=; col -b unterminated unterminated' | wc -c)
-one=$("$BX" --noprofile --norc -c 'PATH=; col -b unterminated' | wc -c)
-raw=$(wc -c < unterminated)
-# one pass = raw + 1 newline; two operands = 2*raw + 1 newline.
-[[ $two -eq $((2 * raw + 1)) && $one -eq $((raw + 1)) ]] \
-  && ok "two operands gain one newline in total ($two bytes for 2x$raw)" \
-  || no "two operands: got $two bytes, expected $((2 * raw + 1)) (one pass $one, raw $raw)"
-if LC_ALL=C $GNU -b unterminated >/dev/null 2>&1; then
-  no "util-linux col accepted a file operand; the extension note above is stale"
-else
-  ok "util-linux col rejects a file operand, so that path has no reference"
-fi
+# col reads standard input only: an operand is a usage error.
+"$BX" --noprofile --norc -c 'PATH=; col -b unterminated' > operand.out 2>&1
+g=$?; b=$(LC_ALL=C $GNU -b unterminated 2>&1); r=$?
+[[ $g == "$r" && $(sed 's/^.*: line [0-9]*: //' operand.out) == "$b" ]] \
+  && ok "an operand is a usage error" || no "operand: got $(<operand.out) ($g), util-linux $b ($r)"
 
 # Repeated invocation in one shell, the no-fork path.
 b=$("$BX" --noprofile --norc -c 'PATH=; for i in 1 2 3; do col -b < unterminated; done' | wc -c)
