@@ -285,6 +285,25 @@ static unsigned bz_xz_chain_ids[BZ_XZ_BLIST_MAX];
 static lzma_action bz_xz_flush_action = LZMA_FULL_BARRIER;
 static uint64_t bz_xz_memlimit = UINT64_MAX;  /* -m BYTES: memory limit for this operation */
 
+/* xz's default block size for CHAIN, UINT64_MAX when it has none.
+   liblzma before 5.6 does not export it; the documented rule is three
+   times the LZMA2 dictionary, and at least 1 MiB. */
+static uint64_t
+bz_xz_default_block (const lzma_filter *chain)
+{
+#if LZMA_VERSION >= UINT32_C(50060002)
+  return lzma_mt_block_size (chain);
+#else
+  for (; chain->id != LZMA_VLI_UNKNOWN; chain++)
+    if (chain->id == LZMA_FILTER_LZMA2)
+      {
+        uint64_t size = (uint64_t) ((const lzma_options_lzma *) chain->options)->dict_size * 3;
+        return size > (UINT64_C(1) << 20) ? size : UINT64_C(1) << 20;
+      }
+  return UINT64_MAX;
+#endif
+}
+
 static int
 bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
 {
@@ -387,7 +406,7 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
                       uint64_t rest = (uint64_t) (st.st_size - at);
                       /* xz's own default for that block, which sizes
                          its header, unless the rest is larger. */
-                      uint64_t dflt = lzma_mt_block_size (chain);
+                      uint64_t dflt = bz_xz_default_block (chain);
                       if (dflt != UINT64_MAX && dflt > bsz) bsz = dflt;
                       if (rest > bsz) bsz = rest;
                     }
