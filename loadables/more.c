@@ -892,12 +892,10 @@ bm_show (bm_session *s, int rows)
         if (!s->row_len && s->opt->repaint == 'c') bm_erase_prompt (s);
         int under = s->prompted;
         if (under) putchar ('\r');
-        if (s->opt->repaint == 'c' && el) fputs (el, stdout);
+        if (el && (under || s->opt->repaint == 'c')) fputs (el, stdout);
         if (s->row_len) fwrite (s->row, 1, s->row_len, stdout);
         if (under) {
-            /* A wide row has covered the prompt: the cursor is on its end. */
             if (!el) printf ("%*s", under > s->row_cols ? under - s->row_cols : 0, "");
-            else if (s->row_cols < s->cols) fputs (el, stdout);
             s->prompted = 0;
         }
         /* A tab may go past the last column without starting a new row. */
