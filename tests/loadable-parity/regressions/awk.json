@@ -1175,7 +1175,7 @@
       "requires": [
         "mawk"
       ],
-      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{\"nosuch-command-1\"|getline}' \\\n  $'BEGIN{print \"a\" | \"nosuch-command-2\"}' \\\n  $'BEGIN{system(\"nosuch-command-3\")}'\n",
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{\"nosuch-command-1\"|getline}' \\\n  $'BEGIN{print \"a\" | \"read -r x; nosuch-command-2\"}' \\\n  $'BEGIN{system(\"nosuch-command-3\")}'\n",
       "expected_status": 0,
       "stderr": "empty"
     },
