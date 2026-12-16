@@ -51,6 +51,7 @@
 #include "_mbedtls_sha512.h"
 #include "_monocypher_monocypher.h"
 #include "loadables.h"
+#include "name-error.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -939,14 +940,14 @@ cksum_main (WORD_LIST *list)
         } else {
             fd = open (path, O_RDONLY);
             if (fd < 0) {
-                builtin_error ("%s: %s", path, strerror (errno));
+                bos_name_error (path, errno);
                 rc = EXECUTION_FAILURE;
                 continue;
             }
             {
                 struct stat st;
                 if (fstat (fd, &st) == 0 && S_ISDIR (st.st_mode)) {
-                    builtin_error ("%s: %s", path, strerror (EISDIR));
+                    bos_name_error (path, EISDIR);
                     close (fd);
                     rc = EXECUTION_FAILURE;
                     continue;
