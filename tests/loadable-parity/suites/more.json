@@ -11,7 +11,7 @@
     "Bash builtin type/help synopsis metadata",
     "Unavailable operands continue without fabricated headers; directory notices retain later file output.",
     "Invalid page-size options fail with status 1 and do not poison a later invocation.",
-    "The documented dash-stdin extension has an independent byte-copy contract."
+    "Standard input comes before the files, and - is a file name."
   ],
   "exclusions": [
     "Interactive page keys, search, resizing, and terminal restoration need a controlling PTY; one focused case is deferred for a future disposable VM runner.",
@@ -120,7 +120,7 @@
       "id": "bash_help_synopsis",
       "kind": "contract",
       "purpose": "Use Bash's help builtin to verify the documented purpose and synopsis without invoking the more operation.",
-      "script": "doc=$(help more); [[ $doc == *'Page through input (POSIX more).'* ]] && [[ $doc == *'more [-cdeflpsu] [-n LINES] [+NUM | +/PATTERN] [FILE...]'* ]] && printf 'help contract ok\\n'",
+      "script": "doc=$(help more); [[ $doc == *'Show text a screen at a time.'* ]] && [[ $doc == *'more [-cdeflpsu] [-n LINES] [+NUM | +/PATTERN] [FILE...]'* ]] && printf 'help contract ok\\n'",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "help contract ok\n"
@@ -206,13 +206,15 @@
       "script": "printf 'complete\\n' > rows\nfor arg in invalid 2147483648; do\n rc=0; more -n \"$arg\" || rc=$?\n printf 'rows=%s status=%s\\n' \"$arg\" \"$rc\"\ndone\nrc=0; more -n || rc=$?\nprintf 'missing-value=%s\\n' \"$rc\"\nmore -n2 rows"
     },
     {
-      "id": "independent-dash-stdin-extension",
-      "kind": "contract",
-      "purpose": "The documented custom dash-stdin operand retains byte-exact nonterminal copying without a named-file header across repeated calls.",
-      "script": "printf 'first\\n' | more -\nprintf 'tail' | more -",
+      "id": "dash-is-a-file-name",
+      "kind": "parity",
+      "purpose": "Standard input is shown when it is not a terminal, and an operand - names a file, as in util-linux more.",
+      "script": "printf 'first\\n' | more -\nprintf 'tail' | more -\nprintf 'named\\n' > -\nprintf 'tail' | more -",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "first\ntail"
+      "stderr": "nonempty",
+      "requires": [
+        "more"
+      ]
     }
   ]
 }

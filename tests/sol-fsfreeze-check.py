@@ -139,7 +139,9 @@ fsfreeze_fixture dump
                  'Suspend or resume access to a filesystem.\n\n'
                  '    fsfreeze -f | --freeze    MOUNTPOINT\n'
                  '    fsfreeze -u | --unfreeze  MOUNTPOINT\n\n'
-                 'Uses the FIFREEZE / FITHAW ioctls; requires root and a freezable fs.\n')
+                 'Uses the FIFREEZE / FITHAW ioctls; requires root and a freezable fs.\n'
+                 '\nLong options also accepted:\n'
+                 '      --freeze\n      --unfreeze\n      --version\n      --help\n')
     check('help without syscalls', '''fsfreeze_fixture reset success
 fsfreeze --help || exit 91
 fsfreeze_fixture dump

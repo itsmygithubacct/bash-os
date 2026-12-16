@@ -1,10 +1,10 @@
 {
   "version": 1,
   "loadable": "su",
-  "reference": "Metadata expectations use GNU Bash's documented type/help builtins and the published su usage/help contract. The util-linux su executable is not a safe or equivalent oracle for this builtin: its operations authenticate against host account services and change process identity, while bash-os su uses a kernel auth token. No operation parity is claimed.",
+  "reference": "Metadata expectations use GNU Bash's documented type/help builtins and the published su usage/help contract. The util-linux su executable is not a safe or equivalent oracle for this builtin: its operations authenticate against host account services and change process identity, while bash-os su uses a root service and a kernel auth token. Its behavior is compared with Debian's in tests/su-service.py.",
   "coverage": [
     "Bash reports su as a registered builtin.",
-    "Bash help exposes the documented su invocation, password model, and kernel-token description.",
+    "Bash help exposes the documented su invocation, service, and password rule.",
     "Deferred operation coverage identifies parser, account-file, authentication, token, privilege-transition, child-execution, and terminal requirements for a disposable VM or injected mock."
   ],
   "exclusions": [
@@ -25,8 +25,8 @@
     {
       "id": "help-contract-metadata",
       "kind": "contract",
-      "purpose": "Check that the registered help text contains the declared invocation form and documented password and auth-token descriptions. The fixed marker is emitted only when all documented anchors are present.",
-      "script": "PATH=\nhelp su >help.txt\nwant_usage='su [--login|--no-login] [--keep-env] [-c CMD] [USER]'\nusage=0\ndescription=0\npassword=0\ntoken=0\nwhile IFS= read -r line; do\n  case $line in\n    *\"$want_usage\"*) usage=1 ;;\n    *'Switch user with C-owned password verification.'*) description=1 ;;\n    *'Argon2id PHC shadow format used by passwd.'*) password=1 ;;\n    *'short-lived kernel auth token is minted and consumed internally'*) token=1 ;;\n  esac\ndone <help.txt\n[[ $usage == 1 && $description == 1 && $password == 1 && $token == 1 ]]\nprintf 'help contract anchors present\\n'",
+      "purpose": "Check that the registered help text names the invocation form, the service and the rule for empty passwords.",
+      "script": "PATH=\nhelp su >help.txt\ntext=$(<help.txt)\nfor want in 'su [options] [-] [USER [ARGUMENT...]]' 'Start a shell, or one command, as another user.' 'su --serve' 'password is never accepted'; do\n  [[ $text == *\"$want\"* ]] || printf 'missing: %s\\n' \"$want\"\ndone\nprintf 'help contract anchors present\\n'",
       "expected_status": 0,
       "stdout": "help contract anchors present\n",
       "stderr": "empty"

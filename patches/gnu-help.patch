@@ -22,7 +22,7 @@
    FREE (command_line);
    dispose_words (words);
    if (builtin)
-@@ -5079,6 +5085,256 @@
+@@ -5079,6 +5085,280 @@
    return (r);
  }
  
@@ -84,7 +84,15 @@
 +          break;
 +        }
 +    if (usage == 0)
-+      return -1;
++      {
++        /* It prints its own usage; bashos_write_status adds the rest. */
++        if (args->next == 0 && (strcmp (args->word->word, "--help") == 0
++                                || strcmp (args->word->word, "-h") == 0))
++          for (i = 0; bashos_help_longopt_table[i].name; i++)
++            if (strcmp (bashos_help_longopt_table[i].name, program) == 0)
++              bashos_help_due = bashos_help_longopt_table[i].name;
++        return -1;
++      }
 +    name = program;
 +  }
 +  /* --help first, or after operands only: an earlier option is the
@@ -117,6 +125,19 @@
 +      return -1;
 +  }
 +  return bashos_gnu_help_print (builtin_name);
++}
++
++/* Print the long options NAME accepts that its own help leaves out
++   (config/help-longopts). */
++static void
++bashos_help_longopts (const char *name)
++{
++  int i;
++
++  for (i = 0; bashos_help_longopt_table[i].name; i++)
++    if (strcmp (bashos_help_longopt_table[i].name, name) == 0)
++      printf ("\nLong options also accepted:\n%s", bashos_help_longopt_table[i].text);
++  fflush (stdout);
 +}
 +
 +/* Print NAME's GNU synopsis line(s) and the builtin's own help. Returns -1
@@ -168,7 +189,7 @@
 +      for (; b->long_doc[i]; i++)
 +        bashos_help_line (b->long_doc[i], program);
 +    }
-+  fflush (stdout);
++  bashos_help_longopts (program);
 +  return ferror (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 +}
 +
@@ -228,6 +249,9 @@
 +  const char *shown;
 +  int e, had_error, flushed, flush_errno;
 +
++  if (bashos_help_due && result == EXECUTION_SUCCESS)
++    bashos_help_longopts (bashos_help_due);
++  bashos_help_due = 0;
 +  e = errno;
 +  had_error = ferror (stdout);
 +  errno = 0;
@@ -279,7 +303,7 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -5193,7 +5449,17 @@
+@@ -5193,7 +5473,17 @@
  
    executing_builtin++;
    executing_command_builtin |= builtin == command_builtin;

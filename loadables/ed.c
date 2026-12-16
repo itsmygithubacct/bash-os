@@ -1768,8 +1768,10 @@ ed_usage_error (const char *fmt, const char *arg)
 static void
 ed_help (void)
 {
-    fputs ("Usage: ed [options] [file]\n"
-           "Edit FILE, or the output of !COMMAND, with the standard line editor.\n\n"
+    fputs ("Usage: ed [options] [[+line] file]\n"
+           "Edit FILE, or the output of !COMMAND, with the standard line editor.\n"
+           "+LINE makes that line the current one; +/RE and +?RE take the first and\n"
+           "the last line that matches RE.\n\n"
            "  -E, --extended-regexp      extended regular expressions\n"
            "  -G, --traditional          accepted for compatibility\n"
            "  -h, --help                 show this help\n"
@@ -1785,6 +1787,51 @@ ed_help (void)
            stdout);
 }
 
+/* Read a +LINE, +/RE or +?RE operand (r134-a5-016). What follows the
+   number or the closing delimiter is passed over, as in GNU ed. */
+static int
+ed_parse_start (const char *a, long *line, const char **pattern)
+{
+    if (a[1] == '/' || a[1] == '?') { *pattern = a; return 1; }
+    if (isdigit ((unsigned char) a[1])) {
+        errno = 0;
+        *line = strtol (a + 1, NULL, 10);
+        if (*line > 0 && !errno) return 1;
+        fprintf (stderr, "ed: %s: Invalid line number; must be >= 1.\n", a + 1);
+        return 0;
+    }
+    fprintf (stderr, "ed: %s: Invalid line number or regular expression.\n", a);
+    return 0;
+}
+
+/* Make the line asked for with + the current one. */
+static int
+ed_go_to_start (ed_state *e, const char *file, long line, const char *pattern)
+{
+    if (line) {
+        e->cur = line < e->last ? line : e->last;
+        return ED_OK;
+    }
+    if (!pattern || !e->last) return ED_OK;
+    int back = pattern[1] == '?', rc = ED_ERR;
+    const char *p = pattern + 2;
+    ed_str text = { 0 };
+    ed_regex *re = NULL;
+    /* Forward the first matching line is found, backward the last one. */
+    e->cur = back ? 1 : e->last;
+    if (!*p) e->errmsg = "No previous pattern";
+    else if (!ed_scan_pattern (e, &p, p + strlen (p), pattern[1], &text))
+        re = ed_pattern_re (e, &text);
+    free (text.s);
+    if (re) rc = ed_search (e, re, back, &e->cur);
+    if (rc) {
+        e->cur = back ? e->last : 1;
+        fprintf (stderr, "%s: %s: No match found.\n", pattern, file);
+        if (e->script) e->status = 1;
+    }
+    return rc;
+}
+
 int
 ed_builtin (WORD_LIST *list)
 {
@@ -1794,7 +1841,8 @@ ed_builtin (WORD_LIST *list)
         "--strip-trailing-cr", NULL
     };
     ed_state st, *e = &st;
-    const char *file = NULL;
+    const char *file = NULL, *pattern = NULL;
+    long line = 0;
     int end_opts = 0;
 
     memset (e, 0, sizeof *e);
@@ -1809,7 +1857,9 @@ ed_builtin (WORD_LIST *list)
         const char *a = w->word->word;
         if (end_opts || a[0] != '-' || !a[1]) {
             if (!end_opts && !strcmp (a, "-")) e->silent = 1;
-            else if (!file) file = a;
+            else if (file) ;
+            else if (a[0] != '+') file = a;
+            else if (!ed_parse_start (a, &line, &pattern)) return EXECUTION_FAILURE;
             continue;
         }
         if (!strcmp (a, "--")) { end_opts = 1; continue; }
@@ -1927,7 +1977,8 @@ ed_builtin (WORD_LIST *list)
             e->status = 1;
         }
     }
-    if (e->status != 2) ed_loop (e);
+    int lost = ed_go_to_start (e, file ? file : "", line, pattern) && e->script;
+    if (e->status != 2 && !lost) ed_loop (e);
 
     fflush (stdout);
     if (e->in_pos < e->in_len)
@@ -1951,7 +2002,10 @@ ed_builtin (WORD_LIST *list)
 char *ed_doc[] = {
     "Edit text with the standard line editor.",
     "",
-    "    ed [-EGlqrsv] [-p PROMPT] [--strip-trailing-cr] [FILE | !COMMAND]",
+    "    ed [-EGlqrsv] [-p PROMPT] [--strip-trailing-cr] [[+LINE] FILE | !COMMAND]",
+    "",
+    "+LINE starts at that line, +/RE and +?RE at the first and the last line",
+    "that matches RE; without it the last line is the current one.",
     "",
     "Commands are read from standard input, as GNU ed reads them: addresses",
     "N . $ +N -N /RE/ ?RE? 'x , ; and the commands a c d e E f g G h H i j k",
@@ -1973,6 +2027,6 @@ struct builtin ed_struct = {
     ed_builtin,
     BUILTIN_ENABLED,
     ed_doc,
-    "ed [-EGlqrsv] [-p PROMPT] [--strip-trailing-cr] [FILE | !COMMAND]",
+    "ed [-EGlqrsv] [-p PROMPT] [--strip-trailing-cr] [[+LINE] FILE | !COMMAND]",
     0
 };

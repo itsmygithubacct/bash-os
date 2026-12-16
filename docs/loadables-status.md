@@ -49,21 +49,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **298 loadables** (275 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 298 full-catalog entries.
+Full catalog: **301 loadables** (278 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 301 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 50 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 53 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **50 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **53 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
-| core | 99 |
-| device | 172 |
-| server | 231 |
-| desktop | 169 |
-| full | 298 |
+| core | 100 |
+| device | 173 |
+| server | 232 |
+| desktop | 172 |
+| full | 301 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -630,7 +630,7 @@ Source comments alone were not treated as proof of an unimplemented feature.
 | `ssh` | Host-key fixtures and loopback SSH interoperability pass; no transfer throughput measurements. signal(SIGPIPE, SIG_IGN) runs only in the double-forked master daemon. tests/secreview-shell-sigpipe.py checks that a refused loopback connect returns ssh's error with the caller's PIPE trap and ignored and caught signal sets unchanged, and tests/secreview-shell-fds.py that 40 refused connects leave /proc/$$/fd unchanged. Session output is written with a plain write(); a closed stdout during a session was not tested. No external host is contacted. |
 | `sshd` | Loopback interoperability and malformed setup cases pass; no concurrent-session measurements. |
 | `strings` | Repeated redirected stdin is fixed; tests/strings-check.sh matches GNU on three fresh redirections. |
-| `su` | Production su is exercised through an injected credential check, private passwd and shadow files, and an owned PTY. A readdir error during descriptor cleanup fails the command instead of continuing with unread descriptors open. A missing kernel auth device is a denial. No host account, shadow, or PAM change is made. Live kernel authority and privileged UID and GID transition remain unqualified. [source](../tests/sol-su-check.py) |
+| `su` | An ordinary user's su, newgrp and sg run against `su --serve` with private account files, real passwords, uids and pseudo-terminals in a user namespace, also under ASan and UBSan. Root's route runs on a fixture with the account files, `/dev/bashos-auth` and the credential calls replaced; it was also compared with Debian's in a private guest with the live authority. `/dev/bashos-auth-v2` with a live device is not covered. [source](../docs/sol-su.md) |
 | `sudo` | Sudo list mode is implemented. The policy must be readable by the caller. With the authority present, -l, -ll and --list read only the policy path the authority advertises; the injected fixture records two POLICY_INFO calls and no authorization request, exec or spawn. The bytes read are checked against the authority's digest before output, and a changed digest prints nothing. An injected open failure, a symlinked policy, a mode 0666 policy and an empty or non-matching policy all fail. Without the authority, list runs only an explicitly set BASHSUDO_EXTERNAL delegate. The listing is a projection, not an execution approval. tests/sol-sudo-userns.py drops from namespace root over private account files; that is not an authentication result. The suite does not authenticate against a live /dev/bashos-auth or read a host policy. No new performance result is claimed. [source](../docs/sol-sudo.md) |
 | `sv` | Private owned-service lifecycle, readiness, backpressure and log framing. Service output drains while readiness probes run. The supervisor ignores SIGHUP and saves the caller's action; the run script, finish script and readiness command get it back before exec, so a default or trapped SIGHUP is the default in the service and an ignored one stays ignored. tests/secreview-shell-sigpipe.py sv-target reads the service's own SIGHUP bit under default, trapped and ignored SIGHUP. Live service configuration, privilege transitions and durability are unqualified. [source](../docs/sol-sv.md) |
 | `swapoff` | Strict proc-swaps snapshot parsing, escape decoding, deduplication and failure continuation. A closed interposer and seccomp guard prevent real swapoff; live reclaim and permission behavior remain VM prerequisites. [source](../docs/sol-swapoff.md) |

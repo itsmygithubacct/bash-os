@@ -290,7 +290,9 @@ bat_date (struct bat_parse *b)
         break;
     case BAT_DIGITS:            /* [M]MDDYY or [M]MDDYYYY */
         if (b->len < 5 || b->len > 8) return bat_syntax (b);
-        n = atoi (strndupa (s, (size_t) b->len));
+        char date[9];
+        snprintf (date, sizeof date, "%.*s", (int) b->len, s);
+        n = atoi (date);
         first = b->len <= 6 ? 100 : 10000;
         day = n / first % 100;
         if (n / first / 100 < 1 || n / first / 100 > 12) return bat_bad (b, "Error in month number");

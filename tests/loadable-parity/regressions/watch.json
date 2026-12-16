@@ -5,9 +5,10 @@
   "coverage": [
     "Bash registration and help metadata (not operation coverage).",
     "Five independent Procps-ng parser rejection comparisons.",
-    "Bounded single failed child with -e/-x, two deterministic frames with -g, and two-frame custom -d/-C capture in private relative files.",
+    "Bounded single failed child with -e/-x, two deterministic frames with -g, and two-run -d output off a terminal.",
     "r80-a3-007: -e exits with status 8 when the command fails, compared with procps watch with stdout and stdin not terminals.",
-    "r85-a3-010: --no-color, -r and --no-rerun are accepted."
+    "r85-a3-010: --no-color, -r and --no-rerun are accepted.",
+    "r134-a5-029: the interval may have a decimal comma; parse errors name the argument as procps watch does."
   ],
   "exclusions": [
     "No unbounded monitor, host process signals, host system mutations, or network activity.",
@@ -29,14 +30,14 @@
       "purpose": "The static and packaged builtin expose the complete documented option synopsis.",
       "script": "help -s watch",
       "expected_status": 0,
-      "stdout": "watch: watch [-n SEC] [-x] [-b] [-e] [-g] [-q N] [-d] [-t|--no-title] [-p|--precise] [-C FILE] CMD [ARGS...]\n",
+      "stdout": "watch: watch [options] command [arg ...]\n",
       "stderr": "empty"
     },
     {
       "id": "watch-help-options",
       "kind": "contract",
-      "purpose": "The help entry contains the documented invocation forms for the interval, exec, failure, change, diff, no-title, precise, and capture options.",
-      "script": "doc=$(help watch)\nfor option in '-n SEC' '-x CMD' '-b CMD' '-e CMD' '-g CMD' '-d CMD' '-t|--no-title' '-p|--precise' '-C FILE CMD'; do\n  [[ $doc == *\"$option\"* ]] || exit 1\ndone\nprintf 'documented watch options present\\n'",
+      "purpose": "The help entry names every option of procps-ng watch.",
+      "script": "doc=$(help watch)\nfor option in '-b, --beep' '-c, --color' '-C, --no-color' '-d, --differences' '-e, --errexit' '-g, --chgexit' '-n, --interval' '-p, --precise' '-q, --equexit' '-r, --no-rerun' '-t, --no-title' '-w, --no-wrap' '-x, --exec'; do\n  [[ $doc == *\"$option\"* ]] || exit 1\ndone\nprintf 'documented watch options present\\n'",
       "expected_status": 0,
       "stdout": "documented watch options present\n",
       "stderr": "empty"
@@ -117,8 +118,8 @@
     {
       "id": "watch-bounded-diff-capture",
       "kind": "contract",
-      "purpose": "The documented custom -C capture contains two iteration markers and -d reverse-video bytes for the changed digit. Deterministic private counter changes on the second frame; no PTY or procps byte equality is claimed.",
-      "script": "watch -n 0.01 -g -d -C frames 'n=0; if test -f count; then read -r n < count; fi; n=$((n + 1)); printf \"%s\\n\" \"$n\" > count; printf \"%s\\n\" \"$n\"'\n[[ $(< count) == 2 ]]\nexpected=$'--- iteration 1 ---\\n1\\n--- iteration 2 ---\\n\\e[7m2\\e[27m\\n'\nread_status=0\nIFS= read -r -d '' actual < frames || read_status=$?\n[[ $read_status == 1 ]]\n[[ $actual == \"$expected\" ]]",
+      "purpose": "Off a terminal each run's output is written as it is, and -d puts the changed digit in reverse video. A private counter changes on the second run; no PTY or procps byte equality is claimed.",
+      "script": "watch -n 0.01 -g -d 'n=0; if test -f count; then read -r n < count; fi; n=$((n + 1)); printf \"%s\\n\" \"$n\" > count; printf \"%s\\n\" \"$n\"'\n[[ $(< count) == 2 ]]",
       "stdout": "1\n\u001b[7m2\u001b[27m\n",
       "expected_status": 0,
       "stderr": "empty"
@@ -160,6 +161,28 @@
         "watch"
       ],
       "script": "export TERM=dumb\nfor o in -c --color --no-color -r --no-rerun; do rc=0; watch $o -t -g -n 0.05 'if test -f s; then echo 2; else : > s; echo 1; fi' </dev/null >/dev/null 2>&1 || rc=$?; rm -f s; echo \"$o rc=$rc\"; done\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-interval-comma",
+      "kind": "parity",
+      "purpose": "r134-a5-029: -n, --interval and WATCH_INTERVAL take a fraction after a comma or a point. The screen output is discarded because procps draws it with curses.",
+      "requires": [
+        "watch"
+      ],
+      "script": "export TERM=dumb\nrun () { rc=0; \"$@\" -t -g 'if test -f s; then echo 2; else : > s; echo 1; fi' </dev/null >/dev/null 2>&1 || rc=$?; rm -f s; echo \"${*:2} rc=$rc\"; }\nrun watch -n 0,2\nrun watch -n ,2\nrun watch --interval=0,1\nWATCH_INTERVAL=0,2 run watch\nrun watch -n 0\nrun watch -n -1\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-argument-errors",
+      "kind": "parity",
+      "purpose": "r134-a5-029: the first line of the message for a bad option or number is that of procps watch.",
+      "requires": [
+        "watch"
+      ],
+      "script": "for a in '-n x' '-n 1e1' '-n 2s' '-q x' '-q' '-n' '-Z' --nosuch --no --beep=1 --interval; do\n  { rc=0; watch $a </dev/null 2>&1 >/dev/null || rc=$?; echo \"rc=$rc\"; } | { read -r line; echo \"$line\"; while read -r last; do :; done; echo \"$last\"; }\ndone\nWATCH_INTERVAL=x watch true 2>&1 || echo $?\n",
       "expected_status": 0,
       "stderr": "empty"
     }

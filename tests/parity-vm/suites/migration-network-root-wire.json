@@ -111,10 +111,10 @@
       "group": "terminal",
       "driver": "pty",
       "kind": "contract",
-      "purpose": "The documented -n 10 page contains exactly ten data rows; space advances by ten rows, with the prompt below the data.",
-      "oracle": "Candidate less help defines -n LINES as page height. Independently numbered fixture data fixes the first and last line of each ten-line page. GNU -z scrolling distance is compared separately.",
-      "comparison": "Decoded rows 0 and 9 establish page contents; row 10 is a nonempty prompt and row 11 is empty. Exact terminal restoration and successful quit are required.",
-      "script": "less -n 10 note",
+      "purpose": "With -z 10 the page still fills the screen and space advances it by ten lines, as in less 668; -n takes no number.",
+      "oracle": "less 668's manual page: -z N sets the scrolling window, -n suppresses line numbers. Independently numbered fixture data fixes each row of the page.",
+      "comparison": "Decoded rows 0, 9 and 10 establish page contents. Exact terminal restoration and successful quit are required.",
+      "script": "less -n -z 10 note",
       "files": {
         "note": "line-001\nline-002\nline-003\nline-004\nline-005\nline-006\nline-007\nline-008\nline-009\nline-010\nline-011\nline-012\nline-013\nline-014\nline-015\nline-016\nline-017\nline-018\nline-019\nline-020\nline-021\nline-022\nline-023\nline-024\nline-025\nline-026\nline-027\nline-028\nline-029\nline-030\nline-031\nline-032\nline-033\nline-034\nline-035\nline-036\nline-037\nline-038\nline-039\nline-040\nline-041\nline-042\nline-043\nline-044\nline-045\nline-046\nline-047\nline-048\nline-049\nline-050\nline-051\nline-052\nline-053\nline-054\nline-055\nline-056\nline-057\nline-058\nline-059\nline-060\nline-061\nline-062\nline-063\nline-064\nline-065\nline-066\nline-067\nline-068\nline-069\nline-070\nline-071\nline-072\nline-073\nline-074\nline-075\nline-076\nline-077\nline-078\nline-079\nline-080\n"
       },
@@ -124,8 +124,7 @@
             "rows": {
               "0": "^line-001$",
               "9": "^line-010$",
-              "10": ".+",
-              "11": "^$"
+              "10": "^line-011$"
             }
           }
         },
@@ -137,8 +136,7 @@
             "rows": {
               "0": "^line-011$",
               "9": "^line-020$",
-              "10": ".+",
-              "11": "^$"
+              "10": "^line-021$"
             }
           }
         },
