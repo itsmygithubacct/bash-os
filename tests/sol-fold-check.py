@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Strict UTF-8 oracle and incremental delivery checks; no compiler required."""
+"""Column oracle and incremental delivery checks; no compiler required."""
 import argparse
 import os
 from pathlib import Path
@@ -16,10 +16,7 @@ import termios
 def oracle(data, width=40, mode='columns', spaces=False, loc='C.UTF-8'):
     # Columns follow GNU fold 9.7 in every locale (LOC does not matter):
     # each byte is one column, except that BS, CR and TAB move the column.
-    # For -c, Python's strict UTF-8 codec with surrogateescape preserves each
-    # rejected byte separately, independently of the production decoder.
-    text = (data.decode('utf-8', 'surrogateescape') if mode == 'characters'
-            else ''.join(map(chr, data)))
+    text = ''.join(map(chr, data))
 
     def advance(column, last, char):
         if mode == 'bytes':
@@ -55,8 +52,7 @@ def oracle(data, width=40, mode='columns', spaces=False, loc='C.UTF-8'):
         pending.append(char)
         column, last = new_column, new_last
     output.extend(pending)
-    text = ''.join(output)
-    return text.encode('utf-8', 'surrogateescape') if mode == 'characters' else bytes(map(ord, text))
+    return bytes(map(ord, ''.join(output)))
 
 
 def main():
@@ -70,7 +66,7 @@ def main():
         env.pop(key, None)
     prefix = 'if [[ -n ${FOLD_MODULE:-} ]]; then enable -f "$FOLD_MODULE" fold || exit; fi; '
     checks = gnu_checks = 0
-    # GNU fold has no -c; where present it validates the byte/column model.
+    # Where present, GNU fold validates the byte/column model.
     gnu = shutil.which('fold', path='/usr/bin:/bin')
     if gnu and b'GNU coreutils' not in subprocess.run([gnu, '--version'], capture_output=True).stdout:
         gnu = None
@@ -96,7 +92,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix='sol-fold-') as tmp:
             source = Path(tmp) / 'in'
             for loc in ['C', 'C.UTF-8']:
-                for mode, flag in [('bytes', '-b'), ('characters', '-c'), ('columns', '')]:
+                for mode, flag in [('bytes', '-b'), ('columns', '')]:
                     for spaces in [False, True]:
                         for width in [1, 3, 8, 40]:
                             # Batch all fixtures in one shell, exercising state reset
@@ -113,7 +109,7 @@ def main():
                             body = 'for file; do ' + ' '.join(command) + ' < "$file" || exit; done'
                             proc = subprocess.run([binary, '-c', prefix + body, '_', *paths],
                                                   env=dict(env, LC_ALL=loc), capture_output=True, timeout=30)
-                            if gnu and mode != 'characters':
+                            if gnu:
                                 # The model itself must agree with GNU fold.
                                 for path, want in zip(paths, expected):
                                     with open(path, 'rb') as stdin:
@@ -126,30 +122,11 @@ def main():
                             assert proc.returncode == 0 and not proc.stderr, (loc, command, proc.stderr)
                             assert proc.stdout == b''.join(expected), (loc, command, 'oracle mismatch')
                             checks += len(fixtures)
-        pairs = b''.join(bytes([a, b]) + b'X\n' for a in range(256) for b in range(256))
-        for loc in ['C', 'C.UTF-8']:
-            proc = subprocess.run([binary, '-c', prefix + 'fold -c -w1'], input=pairs,
-                                  env=dict(env, LC_ALL=loc), capture_output=True, timeout=30)
-            assert proc.returncode == 0 and not proc.stderr, proc.stderr
-            assert proc.stdout == oracle(pairs, 1, 'characters', loc=loc), (loc, 'two-byte matrix')
-            checks += 65536
-        # Canonical encodings of every non-ASCII Unicode scalar: strictness
-        # must not accidentally reject valid encodings. Expected unit breaks
-        # come directly from scalar enumeration, independently of decoding.
-        scalars = [chr(cp).encode() for cp in range(0x80, 0x110000)
-                   if not 0xD800 <= cp <= 0xDFFF]
-        data, expected = b''.join(scalars), b'\n'.join(scalars)
-        for loc in ['C', 'C.UTF-8']:
-            proc = subprocess.run([binary, '-c', prefix + 'fold -c -w1'], input=data,
-                                  env=dict(env, LC_ALL=loc), capture_output=True, timeout=30)
-            assert proc.returncode == 0 and not proc.stderr, proc.stderr
-            assert proc.stdout == expected, (loc, 'canonical scalar enumeration')
-            checks += 1
     if args.only != 'oracle':
         # These are correctness deadlines, not latency measurements. Keep the
         # producer open until each complete result arrives; no extra padding.
         for terminal in [False, True]:
-            for flag in ['', '-b', '-c', '-s', '-bs', '-cs']:
+            for flag in ['', '-b', '-s', '-bs']:
                 master, slave = pty.openpty() if terminal else (None, None)
                 if terminal:
                     settings = termios.tcgetattr(slave)
@@ -173,7 +150,7 @@ def main():
                     for payload in [b'a\n', b'\n', b'ab\n', b'abcde\n', b'\xff\n',
                                     b'\xe0\x80\x80\n', b'\xed\xa0\x80\n', b'\xe2X\n']:
                         proc.stdin.write(payload); proc.stdin.flush()
-                        mode = 'bytes' if 'b' in flag else 'characters' if 'c' in flag else 'columns'
+                        mode = 'bytes' if 'b' in flag else 'columns'
                         receive(oracle(payload, 3, mode, 's' in flag))
                         checks += 1
                     proc.stdin.write(b'abcd'); proc.stdin.flush()
@@ -181,8 +158,7 @@ def main():
                     proc.stdin.write(b'\n'); proc.stdin.flush()
                     receive(b'd\n')
                     checks += 1
-                    # A genuine split sequence must wait only for its own
-                    # continuation bytes, then deliver the complete line.
+                    # A character may arrive in pieces.
                     for char in ['é', '界', '😀', '\u0301']:
                         encoded = char.encode()
                         for split in range(1, len(encoded)):

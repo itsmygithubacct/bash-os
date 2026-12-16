@@ -307,6 +307,18 @@
       "script": "rc=0\nseq 3 | split -a 99999999999999999999 || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-039-names",
+      "kind": "parity",
+      "purpose": "Names with blanks are quoted, also those of the pieces; a directory has no size for -n.",
+      "requires": [
+        "split",
+        "cat"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt split 'd r'; t split 'no such'; t split f 'no/su ch'; t split -b 1 f no/x; t split -n 2 'd r'; t split -n l/2 dir; t split -n r/2 dir; t split f x 'a b'; split -l 1 --verbose f >&- || echo \"rc $?\"; cat xaa\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

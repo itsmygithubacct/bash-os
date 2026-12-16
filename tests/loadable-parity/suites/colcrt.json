@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "loadable": "colcrt",
+  "reference": "util-linux colcrt(1), with the terminfo entries of the reference system where a terminal is named.",
+  "coverage": [
+    "Underlines on a line of their own, -, -2, half lines, long lines and wide characters.",
+    "Operand and option errors, closed standard output and a closed or unreadable input."
+  ],
+  "exclusions": [
+    "Rare mixes of combining characters and half lines."
+  ],
+  "cases": [
+    {
+      "id": "r134-a2-038-text",
+      "kind": "parity",
+      "purpose": "colcrt puts underlines below the text and drops what a screen cannot show.",
+      "requires": [
+        "colcrt"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'N\\bNA\\bAM\\bME\\bE\\n_\\bu_\\bn_\\bd plain a\\b_b\\b_\\nx\\b\\b\\by _ _\\n\\ta\\b_\\tb\\bb\\n' > a\nprintf 'up\\0337\\b2\\n\\n123\\0338sub\\0339x\\nso\\016alt\\017end\\n' > b\nprintf 'f\\ff _\\bg\\n\\rcr\\rCR\\n' > c\nprintf '_\\b_\\b_\\303\\251\\b_\\344\\270\\255\\b\\b_\\n' > d\nfor l in C C.UTF-8; do export LC_ALL=$l; for f in a b c d; do t colcrt $f; t colcrt -2 $f; t colcrt - $f; t colcrt - -2 $f; done; done\ncolcrt a b < c; colcrt < c; printf '%0131d\\n%0132d\\nshort\\n' 1 2 | colcrt\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-038-diagnostics",
+      "kind": "parity",
+      "purpose": "colcrt reports files and options as util-linux does.",
+      "requires": [
+        "colcrt",
+        "mkdir"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nmkdir dir; printf 'a_\\bb\\n' > f\nt colcrt -q; t colcrt --foo; t colcrt nofile; t colcrt 'no such'; t colcrt dir; t colcrt - f; t colcrt f -; t colcrt -- - f; t colcrt --half f; t colcrt --no f f; t colcrt f nofile f\nprintf 'a\\377b\\n' > i; t colcrt i; colcrt f >&- || echo \"rc $?\"; colcrt <&- || echo \"rc $?\"; colcrt < dir || echo \"rc $?\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    }
+  ]
+}

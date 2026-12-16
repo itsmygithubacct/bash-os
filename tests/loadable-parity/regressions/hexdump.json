@@ -159,13 +159,15 @@
       "stderr": "nonempty"
     },
     {
-      "id": "repeated-dash-stream-contract",
-      "kind": "contract",
-      "purpose": "Repeated dash operands share stdin once per invocation; each fresh redirection reads the complete stream. Expected bytes follow the documented logical-stream extension.",
-      "script": "printf 'A' > input\nhexdump -C - - < input\nhexdump -C - - < input",
+      "id": "dash-is-a-file-name",
+      "kind": "parity",
+      "purpose": "A - operand names a file called -, as in util-linux; it does not mean stdin.",
+      "requires": [
+        "hexdump"
+      ],
+      "script": "printf 'A' | hexdump -C - 2>&1 || echo $?\nprintf 'a file\\n' > ./-\nprintf 'A' | hexdump -C - ./-",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "00000000  41                                                |A|\n00000001\n00000000  41                                                |A|\n00000001\n"
+      "stderr": "empty"
     },
     {
       "id": "empty-and-skipped-input",
@@ -375,6 +377,17 @@
       "script": "fmt='1/1 \"%02x_L[red:0x41,green:B,!blue:0x41@2]\"'\nprintf ABC | hexdump --color=always --format \"$fmt\"\nprintf ABC | hexdump --color=never --format \"$fmt\"",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-037-closed-stdout",
+      "kind": "parity",
+      "purpose": "Output to a closed stdout is dropped in silence; nothing readable among the operands is an error with its own message.",
+      "requires": [
+        "hexdump"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nhexdump f >&- || echo \"rc $?\"; hexdump -C < f >&- || echo \"rc $?\"; t hexdump missing; t hexdump missing f; t hexdump missing 'no such'; t hexdump dir; t hexdump -C < dir\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -425,6 +425,17 @@
       "script": "printf 'a\\nb\\nab\\n' > in\nwhile IFS= read -r args; do\n  echo \"== $args\"\n  rc=0; eval \"grep $args\" < in 2>&1 || rc=$?; echo \"rc=$rc\"\ndone <<'EOF'\n--col a\n--colo a\n--colour=never a\n--colo=never a\n--co a\n--c a\n--cou a\n--cou=1 a\n--no a\n--no-i a\n--no-m=1 a\n--i a\n--in a\n--inv a\n--e a\n--ex=a\n--exclude-d x a\n--f a\n--fix a\n--files a\n--files-w a\n--file\n--l a\n--li a\n--line-n a\n--n a\n--nu a\n--null-d a\n--m 1 a\n--max=1 a\n--b a\n--bi a\n--g X a\n--s a\n--q a\n--rec a\n--re a\n--de a\n--d a\n--dir=skip a\n--w a\n--wo a\n--x a\n--xyz a\n-d foo a\n-d read a\n-d sk a\n-d re a\n-d r a\n-d \"\" a\n-dfoo a\n--directories=foo a\n-D foo a\n-D sk a\n--devices=x a\n--binary-files=x a\n--binary-files=t a\n--binary-files=text a\n--color=always a\n--color=ALWAYS a\n--color=no a\n-A x a\n-A -1 a\n-A 1x a\n-A 99999999999999999999 a\n-B x a\n-C x a\n-A\n-m x a\n-m 1K a\n-m -1 a\n-m 2 a\n-m 99999999999999999999 a\n-5x a\n-5n a\n-1 a\n-n1 b\n-1A0 b\n-X egrep a+\n-X foo a\n-E -F a\n-E -E a\n-G -E a\n-j a\n-e\n-f\n-f nosuch a\n--exclude-from=nosuch a\n--label\n--no-messages=1 a\n-hH a\n-Hh a\n-lL a\n-Ll a\nEOF\nfor when in x al a '' y; do rc=0; grep --color=\"$when\" a in > out 2> err || rc=$?; echo \"$when rc=$rc\"; head -n 1 out; cat err; done; rm -f out err\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-042-ambiguous-option",
+      "kind": "parity",
+      "purpose": "A prefix of several long options is reported as ambiguous, with the options it may stand for.",
+      "requires": [
+        "grep"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nfor o in --files-with --files --no --co --line --i --in=x --re --foo --n --b; do t grep \"$o\" a f; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

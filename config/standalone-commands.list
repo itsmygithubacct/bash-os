@@ -41,6 +41,7 @@ cksum
 clear
 cmp
 col
+colcrt
 colrm
 column
 comm
@@ -178,6 +179,7 @@ tr
 truncate
 tty
 uclampset
+ul
 uname
 unexpand
 uniq

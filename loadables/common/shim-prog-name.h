@@ -59,6 +59,34 @@ bos_shim_try_help (const char *fallback)
     fprintf (stderr, "Try '%s --help' for more information.\n", bos_shim_prog_name (fallback));
 }
 
+/* Set by Bash when a word is a prefix of several long options of the
+   builtin: their names, as in config/longopts-extra. Absent when a loadable
+   runs in a Bash without that table. */
+extern const char *bashos_ambiguous_longopts __attribute__ ((weak));
+
+/* The diagnostic for a long option WORD that the command does not have. */
+static inline void
+bos_shim_unrecognized (const char *word)
+{
+    const char *opts = &bashos_ambiguous_longopts ? bashos_ambiguous_longopts : NULL;
+    size_t n = strcspn (word + 2, "="), used = 0;
+    char text[2048];
+    int found = 0;
+
+    for (const char *p = opts; p && *p; p += strcspn (p, " ") + 1) {
+        if (strncmp (p, word + 2, n))
+            continue;
+        int len = (int) strcspn (p, "= ");
+        if (used + (size_t) len + 6 < sizeof text)
+            used += (size_t) sprintf (text + used, " '--%.*s'", len, p);
+        found++;
+    }
+    if (found > 1)
+        builtin_error ("option '%s' is ambiguous; possibilities:%s", word, text);
+    else
+        builtin_error ("unrecognized option '%s'", word);
+}
+
 /* glibc getopt's diagnostic for an unknown option in WORD, then the Try
    line: "unrecognized option '--name'" for a long option (WORD starts with
    "--"), else "invalid option -- 'C'" for the offending character C of a
@@ -69,7 +97,7 @@ bos_shim_bad_option (const char *word, int c, const char *fallback)
 {
     fflush (stdout);
     if (word[0] == '-' && word[1] == '-')
-        builtin_error ("unrecognized option '%s'", word);
+        bos_shim_unrecognized (word);
     else
         builtin_error ("invalid option -- '%c'", c);
     bos_shim_try_help (fallback);
@@ -103,7 +131,7 @@ bos_shim_procps_usage (const char *word, int c, const char *args,
 
     fflush (stdout);
     if (word && word[0] == '-' && word[1] == '-')
-        builtin_error ("unrecognized option '%s'", word);
+        bos_shim_unrecognized (word);
     else if (word)
         builtin_error ("invalid option -- '%c'", c);
     fprintf (stderr, "\nUsage:\n %s %s\n\nFor more details see %s(%s).\n",

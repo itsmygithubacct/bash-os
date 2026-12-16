@@ -111,36 +111,24 @@ with tempfile.TemporaryDirectory(prefix='fold-parity-') as directory:
                 compare(['-b', '-w', width], data, loc)
                 compare(['-bs', '-w', width], data, loc)
 
-        # -c is a builtin extension. Default mode counts columns as GNU fold
+        # Default mode counts columns as GNU fold
         # 9.7 does in every locale: one per byte (NUL included), so a UTF-8
         # character counts its bytes and a wrap may split it. Each literal
         # below is real GNU fold 9.7 output in both C and C.UTF-8, and the
         # host GNU fold is checked as well.
         gnu_only = {'GNU': [gnu]}
         data = 'é界e\u0301XYZ\n'.encode()
-        chars = 'é界e\n\u0301XY\nZ\n'.encode()
         columns = b'\xc3\xa9\xe7\n\x95\x8ce\n\xcc\x81X\nYZ\n'
         contract(['-w3'], data, columns, loc)
         compare(['-w3'], data, loc, gnu_only)
-        for mode in (['-c'], ['--characters'], ['-bc'], ['--bytes', '-c']):
-            contract([*mode, '-w3'], data, chars, loc)
-        for mode in (['-cb'], ['--characters', '--bytes']):
-            contract([*mode, '-w3'], data, b'\xc3\xa9\xe7\n\x95\x8ce\n\xcc\x81X\nYZ\n', loc)
-        contract(['-c', '-w3'], b'abc\bD\tE\rFG\n', b'abc\bD\n\t\nE\rFG\n', loc)
-        contract(['-cs', '-w5'], 'é ab cd\n'.encode(), 'é ab \ncd\n'.encode(), loc)
         contract(['-w3'], b'a\0bc\0def\n', b'a\0b\nc\0d\nef\n', loc)
         compare(['-w3'], b'a\0bc\0def\n', loc, gnu_only)
-        contract(['-c', '-w3'], b'a\0bc\0def\n', b'a\0b\nc\0d\nef\n', loc)
 
-        # Strict scalar decoding: overlong, surrogate and out-of-range
-        # sequences recover one byte at a time, preserving every input byte.
+        # Overlong, surrogate and out-of-range sequences keep every byte.
         malformed = b'A\xc0\x80B\xed\xa0\x80C\xf4\x90\x80\x80D\xe2\x82'
         strict = b'A\xc0\x80\nB\xed\xa0\n\x80C\xf4\n\x90\x80\x80\nD\xe2\x82'
         contract(['-w3'], malformed, strict, loc)
         compare(['-w3'], malformed, loc, gnu_only)
-        contract(['-c', '-w3'], malformed, strict, loc)
-        for fragment in (b'\xc2', b'\xe2\x82', b'\xf0\x9f\x98', b'\xe2X\x82', b'\xff\x80'):
-            contract(['-c', '-w3'], b'abc'+fragment, b'abc\n'+fragment, loc)
         # A wide character is still three one-column bytes, in every locale.
         contract(['-w3'], '界\bABC\n'.encode(), b'\xe7\x95\x8c\bA\nBC\n', loc)
         contract(['-w1'], '界\n'.encode(), b'\xe7\n\x95\n\x8c\n', loc)
@@ -154,9 +142,6 @@ with tempfile.TemporaryDirectory(prefix='fold-parity-') as directory:
         for mode in ([], ['-s'], ['-b']):
             compare([*mode, '-w40'], b'x'*size+b' yz\n')
         compare(['-s', '-w40'], (b'abc\b\r'*size)+b' end\n')
-        contract(['-c', '-w1'], b'a'*size+'é界\n'.encode(), b'a\n'*size+'é\n界\n'.encode())
-    for boundary in (8189, 8190, 8191, 8192, 16381):
-        contract(['-c', '-w1'], b'a'*boundary+b'\xf0\x9f\x98\x80Z', b'a\n'*boundary+b'\xf0\x9f\x98\x80\nZ')
     compare(['-w', '2147483647'], b'small\tinput\n', refs={'GNU': [gnu]})
     # GNU accepts 1 .. SIZE_MAX - 9 columns with a leading blank or '+'.
     for width in ['2147483648', '9223372036854775808', '18446744073709551606', '+5', ' 5', '05']:
@@ -268,7 +253,7 @@ printf survived >&2
         os.close(master); os.close(slave)
     # Once a prefix is known invalid, it must not wait for the nominal
     # sequence length. The invalid byte itself already forces a wrap here.
-    for mode in ('', '-b', '-c', '-s', '-bs', '-cs'):
+    for mode in ('', '-b', '-s', '-bs'):
         for fragment in (b'\xc0', b'\xe0\x80', b'\xed\xa0', b'\xf0\x80',
                          b'\xf4\x90', b'\xf5', b'\xe2X'):
             proc = subprocess.Popen([binary, '-c', prefix+f'fold {mode} -w3'],

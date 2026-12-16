@@ -68,6 +68,8 @@
 
 #include "loadables.h"
 #include "gnu-quote.h"
+#include "gnu-longopt.h"
+#include "md5-digest.h"
 #include "shim-prog-name.h"
 
 typedef struct {
@@ -80,6 +82,7 @@ typedef struct {
     int human_numeric;
     int version;
     int month;
+    int random;
     int reverse;
     int skip_start_blanks;
     int skip_end_blanks;
@@ -99,7 +102,7 @@ typedef struct {
     int check_quiet;
     char tsep;
     int  has_tsep;
-    bs_keydef keys[8];
+    bs_keydef *keys;      /* BS_KEYS, shared by every call */
     int nkeys;            /* after bs_resolve_keys: at least 1 */
 } bs_opts;
 
@@ -108,10 +111,15 @@ typedef struct {
 typedef struct {
     const char *s;      /* key text (no copy, no length limit) */
     size_t len;
-    const char *ip;     /* -n: integer digits, leading zeros stripped */
-    size_t ilen;
-    const char *fp;     /* -n: fraction digits, trailing zeros stripped */
-    size_t flen;
+    union {
+        struct {
+            const char *ip; /* -n: integer digits, leading zeros stripped */
+            size_t ilen;
+            const char *fp; /* -n: fraction digits, trailing zeros stripped */
+            size_t flen;
+        };
+        unsigned char digest[16];   /* -R */
+    };
     int sign;           /* -n: -1, 0 or 1; 0 for zero and for a non-number */
     int unit;           /* -h: signed magnitude of the suffix */
 } bs_keyval;
@@ -120,7 +128,6 @@ typedef struct {
     char *buf;          /* the record, ending in the record delimiter */
     size_t len;
     size_t index;       /* input order */
-    uint64_t random_rank;
     bs_keyval *keys;    /* one per key */
 } bs_line;
 
@@ -143,47 +150,21 @@ typedef struct {
 
 static const bs_opts *bs_cmp_opts;
 
-/* GNU sort's file diagnostics: "WHAT: NAME: ERROR", the name quoted only
-   when a shell (or a "NAME: message" reader) needs it. */
-static char *
-bs_quotef (const char *name)
-{
-    size_t len = strlen (name), i;
-    int need = len == 0;
-    mbstate_t st;
-
-    memset (&st, 0, sizeof st);
-    for (i = 0; i < len && !need;) {
-        unsigned char c = (unsigned char) name[i];
-
-        if (c < 0x80) {
-            if (c < 0x20 || c == 0x7f || strchr (" !\"$&'()*;<=>?[\\^`|:", c))
-                need = 1;
-            else if ((c == '#' || c == '~') && i == 0)
-                need = 1;
-            else if ((c == '{' || c == '}') && len == 1)
-                need = 1;
-            i++;
-        } else {
-            wchar_t w;
-            size_t n = mbrtowc (&w, name + i, len - i, &st);
-
-            if (n == 0 || n == (size_t) -1 || n == (size_t) -2 || !iswprint ((wint_t) w))
-                need = 1;
-            else
-                i += n;
-        }
-    }
-    return need ? bos_quoteaf (name) : strdup (name);
-}
-
+/* GNU sort's file diagnostics: "WHAT: NAME: ERROR". */
 static void
 bs_file_error (const char *what, const char *name, int err)
 {
-    char *q = bs_quotef (name);
+    char *q = bos_quotef (name);
 
     builtin_error ("%s: %s: %s", what, q ? q : name, strerror (err));
     free (q);
+}
+
+/* GNU sort looks at its input first, so a closed stdin fails there. */
+static void
+bs_read_failed (const char *name, int err)
+{
+    bs_file_error (err == EBADF && !strcmp (name, "-") ? "stat failed" : "read failed", name, err);
 }
 
 /* --random-source names its file always quoted, as GNU does. */
@@ -196,66 +177,53 @@ bs_source_error (const char *name, const char *msg)
     free (q);
 }
 
-static uint64_t bs_random_state;
+/* -R orders the keys by the MD5 digest of 16 random bytes and the key, as
+   GNU sort does, so that a --random-source gives the same order. */
+static bos_md5 bs_random_state;
+static int bs_random_collate;   /* the collating locale is not C or POSIX */
 
-static uint64_t
-bs_random_next (void)
+/* The name of a collating locale whose order is named by GNU sort, or NULL
+   for C and POSIX. musl's setlocale calls C.UTF-8 "C" for LC_COLLATE, so
+   the variables decide. */
+static const char *
+bs_collate_name (void)
 {
-    uint64_t x = bs_random_state;
-
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    bs_random_state = x ? x : 0x9e3779b97f4a7c15ULL;
-    return bs_random_state;
+    static const char *const vars[] = { "LC_ALL", "LC_COLLATE", "LANG" };
+    for (size_t i = 0; i < 3; i++) {
+        const char *v = getenv (vars[i]);
+        if (v && *v)
+            return strcmp (v, "C") && strcmp (v, "POSIX") ? v : NULL;
+    }
+    return NULL;
 }
 
 static int
 bs_random_seed (const char *random_source)
 {
-    uint64_t seed = 1469598103934665603ULL;
+    unsigned char salt[16];
+    const char *name = random_source ? random_source : "/dev/urandom";
+    FILE *f = fopen (name, "rb");
 
-    if (random_source) {
-        FILE *f = fopen (random_source, "rb");
-        int ch;
-        size_t nread = 0;
-
-        if (!f) {
-            bs_file_error ("open failed", random_source, errno);
-            return -1;
-        }
-        /* Only the first bytes seed the order, so an endless source such as
-           /dev/urandom or <(yes) works, as with GNU sort. */
-        while (nread < 64 && (ch = fgetc (f)) != EOF) {
-            seed ^= (unsigned char) ch;
-            seed *= 1099511628211ULL;
-            nread++;
-        }
-        if (ferror (f)) {
-            char msg[256];
-            snprintf (msg, sizeof msg, "read error: %s", strerror (errno));
-            bs_source_error (random_source, msg);
-            fclose (f);
-            return -1;
-        }
-        if (fclose (f) != 0) {
-            bs_file_error ("close failed", random_source, errno);
-            return -1;
-        }
-        if (nread == 0) {
-            bs_source_error (random_source, "end of file");
-            return -1;
-        }
-        bs_random_state = seed ? seed : 0x9e3779b97f4a7c15ULL;
-        return 0;
+    if (!f) {
+        bs_file_error ("open failed", name, errno);
+        return -1;
     }
-
-    seed ^= (uint64_t) time (NULL);
-#if defined (HAVE_GETPID) || defined (_POSIX_VERSION)
-    seed ^= ((uint64_t) getpid ()) << 32;
-#endif
-    seed ^= (uint64_t) (uintptr_t) &seed;
-    bs_random_state = seed ? seed : 0x9e3779b97f4a7c15ULL;
+    size_t n = fread (salt, 1, sizeof salt, f);
+    if (n < sizeof salt) {
+        char msg[256] = "end of file";
+        if (ferror (f))
+            snprintf (msg, sizeof msg, "read error: %s", strerror (errno));
+        bs_source_error (name, msg);
+        fclose (f);
+        return -1;
+    }
+    if (fclose (f) != 0) {
+        bs_file_error ("close failed", name, errno);
+        return -1;
+    }
+    bos_md5_init (&bs_random_state);
+    bos_md5_add (&bs_random_state, salt, sizeof salt);
+    bs_random_collate = bs_collate_name () != NULL;
     return 0;
 }
 
@@ -303,6 +271,7 @@ bs_parse_letters (const char **sp, bs_keydef *key, int at_end)
             case 'M': key->month = 1; break;
             case 'n': key->numeric = 1; break;
             case 'r': key->reverse = 1; break;
+            case 'R': key->random = 1; break;
             case 'V': key->version = 1; break;
             default: return -1;
         }
@@ -499,15 +468,26 @@ bs_month_value (const char *s)
     return 0;
 }
 
+/* The keys of the running command; the storage is kept for the next. */
+static bs_keydef *bs_keys;
+static int bs_keys_cap;
+
+static bs_keydef *
+bs_new_key (bs_opts *o)
+{
+    if (o->nkeys == bs_keys_cap) {
+        bs_keys_cap = bs_keys_cap ? bs_keys_cap * 2 : 8;
+        bs_keys = xrealloc (bs_keys, (size_t) bs_keys_cap * sizeof *bs_keys);
+    }
+    o->keys = bs_keys;
+    return &bs_keys[o->nkeys];
+}
+
 static int
 bs_add_keydef (bs_opts *o, const char *s)
 {
-    if (o->nkeys >= (int) (sizeof o->keys / sizeof o->keys[0])) {
-        builtin_error ("too many -k keys");
-        return -1;
-    }
     const char *why = NULL, *at = NULL;
-    if (bs_parse_keydef (s, &o->keys[o->nkeys], &why, &at) < 0) {
+    if (bs_parse_keydef (s, bs_new_key (o), &why, &at) < 0) {
         /* GNU: "REASON: invalid count at start of 'REST'" when a number
            is missing, else "REASON: invalid field specification 'SPEC'". */
         char *q = bos_quote (at ? at : s ? s : "");
@@ -521,15 +501,11 @@ bs_add_keydef (bs_opts *o, const char *s)
     return 0;
 }
 
-static int
+static void
 bs_push_key (bs_opts *o, const bs_keydef *key)
 {
-    if (o->nkeys >= (int) (sizeof o->keys / sizeof o->keys[0])) {
-        builtin_error ("too many -k keys");
-        return -1;
-    }
-    o->keys[o->nkeys++] = *key;
-    return 0;
+    *bs_new_key (o) = *key;
+    o->nkeys++;
 }
 
 /* GNU coreutils posix2_version(): the system _POSIX2_VERSION, unless the
@@ -697,14 +673,14 @@ bs_parse_obsolete_key (bs_keydef *key, const char *plus, const char *minus)
 
 /* GNU sort's inheritance, applied once the options are all read: a key with
    no ordering letter of its own takes every global one (-b -d -f -i -n -g
-   -h -M -V -r); a key with any letter takes none, not even -r, which then
+   -h -M -R -V -r); a key with any letter takes none, not even -r, which then
    only reverses the last-resort comparison. With no -k at all, the whole
    line is the one key. */
 static void
 bs_resolve_keys (bs_opts *o)
 {
     if (o->nkeys == 0) {
-        memset (&o->keys[0], 0, sizeof o->keys[0]);
+        memset (bs_new_key (o), 0, sizeof o->keys[0]);
         o->nkeys = 1;
     }
     for (int i = 0; i < o->nkeys; i++) {
@@ -720,23 +696,22 @@ bs_resolve_keys (bs_opts *o)
         k->human_numeric = o->hflag;
         k->month = o->mflag;
         k->version = o->vflag;
+        k->random = o->Rflag;
         k->reverse = o->rflag;
     }
 }
 
 /* GNU sort allows at most one of -g -h -M -n and one of -d -i -R -V per key
    (counted as one more ordering), and names the conflicting key's letters in
-   its own order, leaving out -b and -r; -d wins over -i. -R reaches only the
-   keys that inherit the global options. */
+   its own order, leaving out -b and -r; -d wins over -i. */
 static int
 bs_check_ordering (const bs_opts *o)
 {
     for (int i = 0; i < o->nkeys; i++) {
         const bs_keydef *k = &o->keys[i];
-        int random = !k->has_ordering && o->Rflag;
         int ignore = k->dictionary_order || k->ignore_nonprinting;
         if (k->numeric + k->general_numeric + k->human_numeric + k->month
-            + (k->version | random | ignore) <= 1)
+            + (k->version | k->random | ignore) <= 1)
             continue;
         char opts[16], *p = opts;
         if (k->dictionary_order) *p++ = 'd';
@@ -746,7 +721,7 @@ bs_check_ordering (const bs_opts *o)
         if (k->ignore_nonprinting && !k->dictionary_order) *p++ = 'i';
         if (k->month) *p++ = 'M';
         if (k->numeric) *p++ = 'n';
-        if (random) *p++ = 'R';
+        if (k->random) *p++ = 'R';
         if (k->version) *p++ = 'V';
         *p = '\0';
         builtin_error ("options '-%s' are incompatible", opts);
@@ -848,7 +823,6 @@ bs_add_input (bs_input *in, char *buf, size_t len, int delim)
         ln->buf = p;
         ln->len = (size_t) (q + 1 - p);
         ln->index = in->n;
-        ln->random_rank = 0;
         ln->keys = NULL;
         in->n++;
         p = q + 1;
@@ -870,7 +844,7 @@ bs_read_input (bs_input *in, FILE *f, const char *name, int delim)
         return -1;
     }
     if (r > 0)
-        bs_file_error ("read failed", name, errno);
+        bs_read_failed (name, errno);
     if (bs_add_input (in, buf, len, delim) < 0) {
         builtin_error ("memory exhausted");
         return -1;
@@ -1111,7 +1085,7 @@ bs_cmp_bytes (const char *a, size_t la, const char *b, size_t lb, int icase, int
 }
 
 /* How a key compares, in GNU sort's precedence. */
-enum { BS_TEXT, BS_NUMERIC, BS_GENERAL, BS_HUMAN, BS_MONTH, BS_VERSION };
+enum { BS_TEXT, BS_NUMERIC, BS_GENERAL, BS_HUMAN, BS_MONTH, BS_RANDOM, BS_VERSION };
 
 static int
 bs_key_mode (const bs_keydef *k)
@@ -1120,8 +1094,54 @@ bs_key_mode (const bs_keydef *k)
     if (k->general_numeric) return BS_GENERAL;
     if (k->human_numeric) return BS_HUMAN;
     if (k->month) return BS_MONTH;
+    if (k->random) return BS_RANDOM;
     if (k->version) return BS_VERSION;
     return BS_TEXT;
+}
+
+/* The digest of a -R key: its text as compared (-d, -i and -f applied),
+   and where the locale collates the NUL of the transformed string too. */
+static void
+bs_random_digest (bs_keyval *kv, const bs_keydef *k)
+{
+    bos_md5 m = bs_random_state;
+    unsigned char buf[256];
+    size_t n = 0, total = 0;
+    int last = 0;
+
+    for (size_t i = 0; i < kv->len; i++) {
+        unsigned char c = (unsigned char) kv->s[i];
+        if ((k->ignore_nonprinting && !isprint (c))
+            || (k->dictionary_order && !bs_dictionary_byte (c)))
+            continue;
+        if (k->ignore_case)
+            c = (unsigned char) toupper (c);
+        if (n == sizeof buf) {
+            bos_md5_add (&m, buf, n);
+            n = 0;
+        }
+        buf[n++] = c;
+        last = c;
+        total++;
+    }
+    bos_md5_add (&m, buf, n);
+    if (bs_random_collate && total && last)
+        bos_md5_add (&m, "", 1);
+    bos_md5_end (&m, kv->digest);
+}
+
+/* Fill KV from the line BUF of LEN bytes (no delimiter) for key K. */
+static void
+bs_load_key (bs_keyval *kv, const char *buf, size_t len, const bs_opts *o, const bs_keydef *k)
+{
+    bs_key_span (buf, len, o, k, &kv->s, &kv->len);
+    kv->ip = kv->fp = kv->s;
+    kv->ilen = kv->flen = 0;
+    kv->sign = 0;
+    if (k->numeric || k->human_numeric)
+        bs_numeric_parse (kv, k->human_numeric);
+    else if (bs_key_mode (k) == BS_RANDOM)
+        bs_random_digest (kv, k);
 }
 
 /* A 64-bit prefix of a key that orders like the key: unequal prefixes give
@@ -1150,6 +1170,12 @@ bs_prefix (const bs_keyval *kv, const bs_keydef *k)
         code = ((uint64_t) (kv->ilen < 8191 ? kv->ilen : 8191) << 50) | d;
         return kv->sign > 0 ? half + code : half - code;
     }
+    if (mode == BS_RANDOM) {
+        uint64_t p = 0;
+        for (int i = 0; i < 8; i++)
+            p = p << 8 | kv->digest[i];
+        return p;
+    }
     if (mode == BS_TEXT) {
         uint64_t p = 0;
         int nb = 0;
@@ -1165,7 +1191,7 @@ bs_prefix (const bs_keyval *kv, const bs_keydef *k)
             p = (p << 8) | c;
             nb++;
         }
-        return p << (8 * (8 - nb));
+        return nb ? p << (8 * (8 - nb)) : 0;
     }
     return 0;
 }
@@ -1178,7 +1204,7 @@ bs_plain_text (const bs_opts *o)
 {
     const bs_keydef *k;
 
-    if (o->nkeys != 1 || o->Rflag)
+    if (o->nkeys != 1)
         return 0;
     k = &o->keys[0];
     if (k->field > 0 || k->end_field > 0 || k->start_char || k->end_char)
@@ -1187,7 +1213,8 @@ bs_plain_text (const bs_opts *o)
         return 0;
     if (k->dictionary_order || k->ignore_case || k->ignore_nonprinting)
         return 0;
-    if (k->numeric || k->general_numeric || k->human_numeric || k->month || k->version)
+    if (k->numeric || k->general_numeric || k->human_numeric || k->month || k->version
+        || k->random)
         return 0;
     return 1;
 }
@@ -1202,7 +1229,7 @@ bs_line_text_prefix (const bs_line *ln)
 
     for (i = 0; i < n; i++)
         p = (p << 8) | (unsigned char) ln->buf[i];
-    return p << (8 * (8 - (int) n));
+    return n ? p << (8 * (8 - (int) n)) : 0;
 }
 
 /* Compute the keys of every line -- one bs_keyval per key, in a single
@@ -1248,14 +1275,8 @@ bs_prepare_keys (bs_line *lines, size_t n, const bs_opts *o, bs_keyval **blockp,
         size_t llen = lines[i].len ? lines[i].len - 1 : 0;
 
         lines[i].keys = kv;
-        for (size_t s = 0; s < nslots; s++) {
-            bs_key_span (lines[i].buf, llen, o, &o->keys[s], &kv[s].s, &kv[s].len);
-            kv[s].ip = kv[s].fp = kv[s].s;
-            kv[s].ilen = kv[s].flen = 0;
-            kv[s].sign = 0;
-            if (o->keys[s].numeric || o->keys[s].human_numeric)
-                bs_numeric_parse (&kv[s], o->keys[s].human_numeric);
-        }
+        for (size_t s = 0; s < nslots; s++)
+            bs_load_key (&kv[s], lines[i].buf, llen, o, &o->keys[s]);
         el[i].pre = bs_prefix (&kv[0], &o->keys[0]);
         el[i].ln = &lines[i];
     }
@@ -1297,7 +1318,9 @@ bs_compare_key (const bs_keyval *a, const bs_keyval *b, const bs_keydef *k)
         return a->unit - b->unit;
     if (mode == BS_NUMERIC || mode == BS_HUMAN)
         return bs_numeric_cmp (a, b);
-    if (mode == BS_TEXT)
+    if (mode == BS_RANDOM && (cmp = memcmp (a->digest, b->digest, sizeof a->digest)) != 0)
+        return cmp;
+    if (mode == BS_TEXT || mode == BS_RANDOM)
         return bs_cmp_bytes (a->s, a->len, b->s, b->len,
                              k->ignore_case, k->ignore_nonprinting, k->dictionary_order);
     ax = bs_key_cstr (a, sa, sizeof sa, &ha);
@@ -1326,60 +1349,6 @@ bs_compare_keys (const bs_line *la, const bs_line *lb, const bs_opts *o)
         if (cmp)
             return o->keys[i].reverse ? -cmp : cmp;
     }
-    return 0;
-}
-
-/* -R: one random rank per class of equal keys, drawn in the order the
-   classes first occur in the input (so --random-source gives the same
-   permutation every run). The classes come from sorting the line indices
-   by key, ties in input order: O(n log n) comparisons rather than one
-   comparison against every earlier line. */
-static const bs_line *bs_rank_lines;
-static const bs_opts *bs_rank_opts;
-
-static int
-bs_rank_cmp (const void *va, const void *vb)
-{
-    size_t a = *(const size_t *) va, b = *(const size_t *) vb;
-    int cmp = bs_compare_keys (&bs_rank_lines[a], &bs_rank_lines[b], bs_rank_opts);
-
-    if (cmp)
-        return cmp;
-    return (a > b) - (a < b);
-}
-
-static int
-bs_random_ranks (bs_line *lines, size_t n, const bs_opts *o)
-{
-    size_t *order, *leader;
-
-    if (n == 0)
-        return 0;
-    if (n > ((size_t) -1) / sizeof *order)
-        return -1;
-    order = malloc (n * sizeof *order);
-    leader = malloc (n * sizeof *leader);
-    if (!order || !leader) {
-        free (order);
-        free (leader);
-        return -1;
-    }
-    for (size_t i = 0; i < n; i++)
-        order[i] = i;
-    bs_rank_lines = lines;
-    bs_rank_opts = o;
-    qsort (order, n, sizeof *order, bs_rank_cmp);
-    /* Each run of equal keys starts with its earliest line. */
-    for (size_t i = 0, first = 0; i < n; i++) {
-        if (i > 0 && bs_compare_keys (&lines[order[i - 1]], &lines[order[i]], o) != 0)
-            first = i;
-        leader[order[i]] = order[first];
-    }
-    for (size_t i = 0; i < n; i++)
-        lines[i].random_rank = leader[i] == i ? bs_random_next ()
-                                              : lines[leader[i]].random_rank;
-    free (order);
-    free (leader);
     return 0;
 }
 
@@ -1419,8 +1388,7 @@ bs_full_compare (const bs_line *la, const bs_line *lb, const bs_opts *o)
     return bs_last_resort (la, lb, o);
 }
 
-/* The prefix order is reversed by the first key's -r (under -R, by the
-   global -r), as the full comparison would reverse a first-key decision. */
+/* The prefix order is reversed by the first key's -r, as the full comparison would reverse a first-key decision. */
 static int bs_pre_reverse;
 
 static int
@@ -1432,7 +1400,7 @@ bs_compare (const void *va, const void *vb)
     int cmp;
 
     /* The prefixes are order-preserving: unequal ones settle the first key
-       (or the random rank) without touching the lines. */
+       without touching the lines. */
     if (ea->pre != eb->pre) {
         cmp = (ea->pre < eb->pre) ? -1 : 1;
         return bs_pre_reverse ? -cmp : cmp;
@@ -1444,15 +1412,6 @@ bs_compare (const void *va, const void *vb)
         if (o->sflag || o->uflag)
             return bs_index_order (ea->ln, eb->ln);
         return 0;
-    }
-    if (o->Rflag) {
-        /* Equal ranks: the same key text, by construction. Within the
-           group, GNU's last resort (or input order under -s and -u). */
-        cmp = bs_compare_keys (ea->ln, eb->ln, o);
-        if (cmp)
-            return o->rflag ? -cmp : cmp;
-        return (o->sflag || o->uflag) ? bs_index_order (ea->ln, eb->ln)
-                                      : bs_last_resort (ea->ln, eb->ln, o);
     }
     return bs_full_compare (ea->ln, eb->ln, o);
 }
@@ -1719,8 +1678,8 @@ bs_debug_warnings (const bs_opts *o, int user_keys)
 
     /* GNU names any collating locale but C/POSIX. bash-os always compares
        bytes, which is C.UTF-8's code point order; elsewhere it says so. */
-    const char *coll = setlocale (LC_COLLATE, NULL);
-    if (coll && (!strcmp (coll, "C.UTF-8") || !strcmp (coll, "C.utf8")))
+    const char *coll = bs_collate_name ();
+    if (coll && (!strcasecmp (coll, "C.UTF-8") || !strcasecmp (coll, "C.utf8")))
         bs_debug_say ("text ordering performed using %s%s%s sorting rules", lq, coll, rq);
     else
         bs_debug_say ("text ordering performed using simple byte comparison");
@@ -1778,7 +1737,7 @@ bs_debug_warnings (const bs_opts *o, int user_keys)
         u_numeric &= !k->numeric;
         u_general &= !k->general_numeric;
         u_human &= !k->human_numeric;
-        u_random &= !(o->Rflag && !k->has_ordering);
+        u_random &= !k->random;
         u_version &= !k->version;
         u_reverse &= !k->reverse;
     }
@@ -1885,43 +1844,79 @@ bs_ext_record_overhead (const bs_opts *o)
     return sizeof (bs_line) + sizeof (bs_elem) + (size_t) o->nkeys * sizeof (bs_keyval);
 }
 
-/* GNU's SIZE: a number with an optional suffix b (bytes), K M G T P E
-   (powers of 1024; K is the default), or % of physical memory. */
+/* The number that option OPTION takes: digits after blanks and a plus sign.
+   *END gets the text after them, which must be one of the SUFFIXES or
+   nothing. A value too large to hold gives UINTMAX_MAX and *BIG. Returns -1
+   after GNU sort's diagnostic. */
 static int
-bs_parse_buffer_size (const char *s, size_t *out)
+bs_option_number (const char *option, const char *arg, const char *suffixes,
+                  uintmax_t *value, const char **end, int *big)
 {
-    char *end;
-    errno = 0;
-    if (!*s || !isdigit ((unsigned char) *s))
+    const char *digits = arg;
+    while (isspace ((unsigned char) *digits)) digits++;
+    if (*digits == '+') digits++;
+    if (!isdigit ((unsigned char) *digits)) {
+        builtin_error ("invalid %s argument '%s'", option, arg);
         return -1;
-    uintmax_t v = strtoumax (s, &end, 10);
-    if (errno == ERANGE)
-        v = UINTMAX_MAX;
-    uintmax_t mult = 1024;
-    if (*end) {
-        static const char suffixes[] = "KMGTPEZY";
-        if (end[1])
-            return -1;
-        if (*end == 'b')
-            mult = 1;
-        else if (*end == '%') {
-            long pages = sysconf (_SC_PHYS_PAGES), psz = sysconf (_SC_PAGESIZE);
-            uintmax_t phys = (pages > 0 && psz > 0) ? (uintmax_t) pages * (uintmax_t) psz : 0;
-            if (v > 100)
-                return -1;
-            *out = (size_t) (phys / 100 * v);
-            return 0;
-        } else {
-            const char *p = strchr (suffixes, toupper ((unsigned char) *end));
-            if (!p)
-                return -1;
-            mult = 1;
-            for (const char *q = suffixes; q <= p; q++)
-                mult = mult > UINTMAX_MAX / 1024 ? UINTMAX_MAX : mult * 1024;
-        }
     }
-    uintmax_t bytes = (v != 0 && mult > UINTMAX_MAX / v) ? UINTMAX_MAX : v * mult;
-    *out = bytes > SIZE_MAX ? SIZE_MAX : (size_t) bytes;
+    char *rest;
+    errno = 0;
+    *value = strtoumax (digits, &rest, 10);
+    *big = errno == ERANGE;
+    *end = rest;
+    if (*rest && (rest[1] || !strchr (suffixes, *rest))) {
+        builtin_error ("invalid suffix in %s argument '%s'", option, arg);
+        return -1;
+    }
+    return 0;
+}
+
+/* GNU's SIZE: a number with an optional suffix b (bytes), K M G T P E Z Y R
+   Q (powers of 1024; K is the default), or % of physical memory. OPTION
+   names the option in diagnostics. */
+static int
+bs_parse_buffer_size (const char *option, const char *arg, size_t *out)
+{
+    static const char powers[] = "KMGTPEZYRQ";
+    const char *end;
+    uintmax_t v, mult = 1024;
+    int big;
+    if (bs_option_number (option, arg, "bkKmMgGtTPEZYRQ%", &v, &end, &big) < 0)
+        return -1;
+    if (*end == '%') {
+        long pages = sysconf (_SC_PHYS_PAGES), psz = sysconf (_SC_PAGESIZE);
+        uintmax_t phys = (pages > 0 && psz > 0) ? (uintmax_t) pages * (uintmax_t) psz : 0;
+        *out = v && phys / 100 > SIZE_MAX / v ? SIZE_MAX : (size_t) (phys / 100 * v);
+        return 0;
+    }
+    if (*end == 'b')
+        mult = 1;
+    else if (*end) {
+        const char *p = strchr (powers, toupper ((unsigned char) *end));
+        mult = 1;
+        for (const char *q = powers; q <= p && !big; q++) {
+            big = mult > UINTMAX_MAX / 1024;
+            mult *= 1024;
+        }
+        big &= v != 0;
+    }
+    if (big || (v && mult > SIZE_MAX / v)) {
+        builtin_error ("%s argument '%s' too large", option, arg);
+        return -1;
+    }
+    *out = (size_t) (v * mult);
+    return 0;
+}
+
+/* Output goes to one file only. */
+static int
+bs_set_output (const char **output, const char *name)
+{
+    if (*output && strcmp (*output, name)) {
+        builtin_error ("multiple output files specified");
+        return -1;
+    }
+    *output = name;
     return 0;
 }
 
@@ -2104,7 +2099,7 @@ bs_ext_read (FILE *f, const char *name, int delim, bs_input *in, size_t *estp,
         len += got;
         int at_end = got < block;
         if (at_end && ferror (f)) {
-            bs_file_error ("read failed", name, errno);
+            bs_read_failed (name, errno);
             rc = 1;
         }
         size_t keep = len;
@@ -2159,7 +2154,7 @@ typedef struct {
     char *buf;
     size_t cap;
     bs_line ln;
-    bs_keyval kv[8];
+    bs_keyval *kv;
     int live;
 } bs_ext_cursor;
 
@@ -2182,20 +2177,13 @@ bs_ext_next (bs_ext_cursor *c, const bs_opts *o, int delim, size_t run)
     c->ln.buf = c->buf;
     c->ln.len = (size_t) got;
     c->ln.index = run;      /* runs are in input order: earliest wins ties */
-    c->ln.random_rank = 0;
     if (bs_plain_text (o))
         c->ln.keys = NULL;
     else {
         size_t llen = c->ln.len - 1;
         c->ln.keys = c->kv;
-        for (int s = 0; s < o->nkeys; s++) {
-            bs_key_span (c->ln.buf, llen, o, &o->keys[s], &c->kv[s].s, &c->kv[s].len);
-            c->kv[s].ip = c->kv[s].fp = c->kv[s].s;
-            c->kv[s].ilen = c->kv[s].flen = 0;
-            c->kv[s].sign = 0;
-            if (o->keys[s].numeric || o->keys[s].human_numeric)
-                bs_numeric_parse (&c->kv[s], o->keys[s].human_numeric);
-        }
+        for (int s = 0; s < o->nkeys; s++)
+            bs_load_key (&c->kv[s], c->ln.buf, llen, o, &o->keys[s]);
     }
     c->live = 1;
     return 1;
@@ -2220,18 +2208,20 @@ bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim)
     char *last = NULL;
     size_t lastcap = 0;
     bs_line lastln;
-    bs_keyval lastkv[8];
+    bs_keyval *lastkv = xmalloc ((size_t) o->nkeys * sizeof *lastkv);
     int have_last = 0, rc = 0;
     bs_out ob;
 
     if (!cur) {
         builtin_error ("memory exhausted");
+        free (lastkv);
         return -1;
     }
     ob.f = out;
     ob.n = 0;
     for (size_t r = 0; r < nruns && rc == 0; r++) {
         cur[r].f = runs[r];
+        cur[r].kv = xmalloc ((size_t) o->nkeys * sizeof *cur[r].kv);
         if (bs_ext_next (&cur[r], o, delim, r) < 0) {
             bs_ext_read_error (r);
             rc = -1;
@@ -2273,6 +2263,8 @@ bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim)
                     for (int s = 0; s < o->nkeys; s++) {
                         lastkv[s] = ln->keys[s];
                         lastkv[s].s = last + (ln->keys[s].s - ln->buf);
+                        if (bs_key_mode (&o->keys[s]) == BS_RANDOM)
+                            continue;
                         lastkv[s].ip = last + (ln->keys[s].ip - ln->buf);
                         lastkv[s].fp = last + (ln->keys[s].fp - ln->buf);
                     }
@@ -2287,10 +2279,13 @@ bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim)
         }
     }
     bs_out_flush (&ob);
-    for (size_t r = 0; r < nruns; r++)
+    for (size_t r = 0; r < nruns; r++) {
         free (cur[r].buf);
+        free (cur[r].kv);
+    }
     free (cur);
     free (last);
+    free (lastkv);
     return rc;
 }
 
@@ -2308,7 +2303,7 @@ bs_ext_reduce (bs_runs *r, const bs_opts *o, const bs_ext *x)
 }
 
 /* The whole external path: 0/1 as the builtin's status, after writing. */
-static void bs_write_error (FILE *);
+static void bs_write_error (const char *);
 static int bs_stream_merge (const char **, size_t, const bs_opts *);
 
 static int
@@ -2385,7 +2380,7 @@ bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long
         } else if (bs_ext_merge (runs.f, runs.n, outf, o, delim) < 0)
             fatal = 1;
         if (fflush (outf) == EOF || ferror (outf)) {
-            bs_write_error (outf);
+            bs_write_error (outf == stdout ? NULL : output_file);
             rc = BS_TROUBLE;
         }
         if (outf != stdout && fclose (outf) != 0) {
@@ -2455,6 +2450,19 @@ bs_set_tab (bs_opts *o, const char *sep)
     return 0;
 }
 
+/* -c or -C, which exclude each other. */
+static int
+bs_set_check (bs_opts *o, int how)
+{
+    if (o->cflag && o->Cflag != (how == 'C')) {
+        builtin_error ("options '-cC' are incompatible");
+        return -1;
+    }
+    o->cflag = 1;
+    o->Cflag = o->check_quiet = how == 'C';
+    return 0;
+}
+
 static int
 bs_sort (WORD_LIST *list, const char **files)
 {
@@ -2492,8 +2500,7 @@ bs_sort (WORD_LIST *list, const char **files)
                     bs_keydef key;
                     int parsed = bs_parse_obsolete_key (&key, w, minus_pos ? endarg : NULL);
                     if (parsed > 0) {
-                        if (bs_push_key (&o, &key) < 0)
-                            return EX_USAGE;
+                        bs_push_key (&o, &key);
                         list = list->next;
                         if (minus_pos)
                             list = list->next;
@@ -2522,15 +2529,25 @@ bs_sort (WORD_LIST *list, const char **files)
                 value = list->word->word;
             }
             if (batch) {
-                char *end;
-                unsigned long b = strtoul (value, &end, 10);
-                if (!isdigit ((unsigned char) *value) || *end) {
-                    builtin_error ("invalid --batch-size argument '%s'", value);
+                const char *end;
+                uintmax_t b;
+                int big;
+                if (bs_option_number ("--batch-size", value, "", &b, &end, &big) < 0)
                     return EX_USAGE;
-                }
-                if (b < 2) {
-                    builtin_error ("invalid --batch-size argument '%s'", value);
-                    fprintf (stderr, "sort: minimum --batch-size argument is '2'\n");
+                struct rlimit rl;
+                uintmax_t most = getrlimit (RLIMIT_NOFILE, &rl) == 0 ? rl.rlim_cur : 1024;
+                most = (most > INT_MAX ? INT_MAX : most) - 3;
+                if (b < 2 || b > most) {
+                    char *q = bos_quote (value), *two = bos_quote ("2");
+                    if (b < 2) {
+                        builtin_error ("invalid --batch-size argument %s", q ? q : value);
+                        builtin_error ("minimum --batch-size argument is %s", two ? two : "2");
+                    } else {
+                        builtin_error ("--batch-size argument %s too large", q ? q : value);
+                        builtin_error ("maximum --batch-size argument with current rlimit is %ju", most);
+                    }
+                    free (q);
+                    free (two);
                     return EX_USAGE;
                 }
             }
@@ -2545,15 +2562,12 @@ bs_sort (WORD_LIST *list, const char **files)
                 list = list->next;
                 value = list->word->word;
             }
-            const char *digits = value;
-            while (isspace ((unsigned char) *digits)) digits++;
-            if (*digits == '+') digits++;
-            char *end;
-            workers = strtoul (digits, &end, 10);
-            if (!isdigit ((unsigned char) *digits) || *end) {
-                builtin_error ("invalid --parallel argument '%s'", value);
+            const char *end;
+            uintmax_t n;
+            int big;
+            if (bs_option_number ("--parallel", value, "", &n, &end, &big) < 0)
                 return EX_USAGE;
-            }
+            workers = n > ULONG_MAX ? ULONG_MAX : (unsigned long) n;
             if (!workers) {
                 builtin_error ("number in parallel must be nonzero");
                 return EX_USAGE;
@@ -2570,23 +2584,41 @@ bs_sort (WORD_LIST *list, const char **files)
             return EXECUTION_SUCCESS;
         }
         if (!strcmp (w, "--numeric-sort")) { o.nflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--sort=numeric")) { o.nflag = 1; list = list->next; continue; }
-        if (!strcmp (w, "--general-numeric-sort") || !strcmp (w, "--sort=general-numeric")) {
+        if (!strcmp (w, "--sort") || !strncmp (w, "--sort=", 7)) {
+            static const char *const names[] = { "general-numeric", "human-numeric", "month",
+                                                 "numeric", "random", "version", NULL };
+            static const int vals[] = { 'g', 'h', 'M', 'n', 'R', 'V' };
+            if (!w[6] && !list->next) { bos_shim_missing_arg (w, 0, "sort"); return EX_USAGE; }
+            if (!w[6]) list = list->next;
+            switch (bos_argmatch (bos_shim_prog_name ("sort"), "--sort",
+                                  w[6] ? w + 7 : list->word->word, names, vals)) {
+                case 'g': o.gflag = 1; break;
+                case 'h': o.hflag = 1; break;
+                case 'M': o.mflag = 1; break;
+                case 'n': o.nflag = 1; break;
+                case 'R': o.Rflag = 1; break;
+                case 'V': o.vflag = 1; break;
+                default: return EXECUTION_FAILURE;
+            }
+            list = list->next;
+            continue;
+        }
+        if (!strcmp (w, "--general-numeric-sort")) {
             o.gflag = 1;
             list = list->next;
             continue;
         }
-        if (!strcmp (w, "--human-numeric-sort") || !strcmp (w, "--sort=human-numeric")) {
+        if (!strcmp (w, "--human-numeric-sort")) {
             o.hflag = 1;
             list = list->next;
             continue;
         }
-        if (!strcmp (w, "--version-sort") || !strcmp (w, "--sort=version")) {
+        if (!strcmp (w, "--version-sort")) {
             o.vflag = 1;
             list = list->next;
             continue;
         }
-        if (!strcmp (w, "--random-sort") || !strcmp (w, "--sort=random")) {
+        if (!strcmp (w, "--random-sort")) {
             o.Rflag = 1;
             list = list->next;
             continue;
@@ -2611,7 +2643,7 @@ bs_sort (WORD_LIST *list, const char **files)
             list = list->next;
             continue;
         }
-        if (!strcmp (w, "--month-sort") || !strcmp (w, "--sort=month")) { o.mflag = 1; list = list->next; continue; }
+        if (!strcmp (w, "--month-sort")) { o.mflag = 1; list = list->next; continue; }
         if (!strcmp (w, "--merge")) { o.mergeflag = 1; list = list->next; continue; }
         if (!strcmp (w, "--buffer-size") || !strncmp (w, "--buffer-size=", 14)
             || !strcmp (w, "--temporary-directory") || !strncmp (w, "--temporary-directory=", 22)) {
@@ -2626,10 +2658,8 @@ bs_sort (WORD_LIST *list, const char **files)
                 val = list->word->word;
             }
             if (is_size) {
-                if (bs_parse_buffer_size (val, &buffer_size) < 0) {
-                    builtin_error ("invalid --buffer-size argument '%s'", val);
+                if (bs_parse_buffer_size ("--buffer-size", val, &buffer_size) < 0)
                     return EX_USAGE;
-                }
                 have_buffer_size = 1;
             } else if (!tmpdir)
                 tmpdir = val;
@@ -2646,9 +2676,13 @@ bs_sort (WORD_LIST *list, const char **files)
         if (!strcmp (w, "--debug")) { bs_debug = 1; list = list->next; continue; }
         if (!strcmp (w, "--zero-terminated")) { o.zflag = 1; list = list->next; continue; }
         if (!strcmp (w, "--check") || !strncmp (w, "--check=", 8)) {
-            o.cflag = 1;
-            if (!strcmp (w, "--check=quiet") || !strcmp (w, "--check=silent"))
-                o.check_quiet = 1;
+            static const char *const names[] = { "quiet", "silent", "diagnose-first", NULL };
+            static const int vals[] = { 'C', 'C', 'c' };
+            int how = w[7] ? bos_argmatch (bos_shim_prog_name ("sort"), "--check", w + 8, names, vals) : 'c';
+            if (how < 0)
+                return EXECUTION_FAILURE;
+            if (bs_set_check (&o, how) < 0)
+                return EX_USAGE;
             list = list->next;
             continue;
         }
@@ -2683,12 +2717,12 @@ bs_sort (WORD_LIST *list, const char **files)
         if (!strcmp (w, "-o") || !strcmp (w, "--output")) {
             if (!list->next) { bos_shim_missing_arg (w, 'o', "sort"); return EX_USAGE; }
             list = list->next;
-            output_file = list->word->word;
+            if (bs_set_output (&output_file, list->word->word) < 0) return EX_USAGE;
             list = list->next;
             continue;
         }
         if (!strncmp (w, "--output=", 9)) {
-            output_file = w + 9;
+            if (bs_set_output (&output_file, w + 9) < 0) return EX_USAGE;
             list = list->next;
             continue;
         }
@@ -2716,8 +2750,10 @@ bs_sort (WORD_LIST *list, const char **files)
                 case 'r': o.rflag = 1; break;
                 case 'u': o.uflag = 1; break;
                 case 'f': o.fflag = 1; break;
-                case 'c': o.cflag = 1; break;
-                case 'C': o.cflag = 1; o.Cflag = 1; o.check_quiet = 1; break;
+                case 'c': case 'C':
+                    if (bs_set_check (&o, *p) < 0)
+                        return EX_USAGE;
+                    break;
                 case 'i': o.iflag = 1; break;
                 case 's': o.sflag = 1; break;
                 case 'z': o.zflag = 1; break;
@@ -2760,10 +2796,8 @@ bs_sort (WORD_LIST *list, const char **files)
                         val = list->word->word;
                     }
                     if (opt == 'S') {
-                        if (bs_parse_buffer_size (val, &buffer_size) < 0) {
-                            builtin_error ("invalid -S argument '%s'", val);
+                        if (bs_parse_buffer_size ("-S", val, &buffer_size) < 0)
                             return EX_USAGE;
-                        }
                         have_buffer_size = 1;
                     } else if (!tmpdir)
                         tmpdir = val;
@@ -2771,12 +2805,12 @@ bs_sort (WORD_LIST *list, const char **files)
                 }
                 case 'o':
                     if (p[1]) {
-                        output_file = p + 1;
+                        if (bs_set_output (&output_file, p + 1) < 0) return EX_USAGE;
                         p += strlen (p) - 1;
                     } else {
                         if (!list->next) { bos_shim_missing_arg ("-o", 'o', "sort"); return EX_USAGE; }
                         list = list->next;
-                        output_file = list->word->word;
+                        if (bs_set_output (&output_file, list->word->word) < 0) return EX_USAGE;
                     }
                     break;
                 default:  bos_shim_bad_option (w, *p, "sort"); return EX_USAGE;
@@ -2803,9 +2837,23 @@ bs_sort (WORD_LIST *list, const char **files)
         bs_debug_warnings (&o, user_keys);
     }
 
+    for (int i = 0; i < o.nkeys; i++)
+        if (o.keys[i].random) {
+            if (bs_random_seed (random_source) < 0)
+                return BS_TROUBLE;
+            break;
+        }
+
+    if (o.cflag && n_files > 1) {
+        char *q = bos_quoteaf (files[1]);
+        builtin_error ("extra operand %s not allowed with -%c", q ? q : files[1], o.Cflag ? 'C' : 'c');
+        free (q);
+        return BS_TROUBLE;
+    }
+
     /* Larger than the budget (or -S): sort in runs through temporary files.
        --debug output is annotated in memory. */
-    if (!o.cflag && !o.mergeflag && !o.Rflag && !bs_debug) {
+    if (!o.cflag && !o.mergeflag && !bs_debug) {
         bs_ext x;
         x.tmpdir = tmpdir;
         if (!x.tmpdir || !*x.tmpdir)
@@ -2828,7 +2876,7 @@ bs_sort (WORD_LIST *list, const char **files)
        as it goes, so endless or live inputs stream, as in GNU sort. With
        -o the output may be one of the inputs, so that keeps the path
        below, which reads every input first. */
-    if (o.mergeflag && !o.cflag && !o.Rflag && !bs_debug
+    if (o.mergeflag && !o.cflag && !bs_debug
         && (!output_file || !strcmp (output_file, "-")))
         return bs_stream_merge (files, n_files, &o);
 
@@ -2900,22 +2948,6 @@ bs_sort (WORD_LIST *list, const char **files)
     bs_cmp_opts = &o;
     bs_pre_reverse = o.keys[0].reverse;
 
-    if (o.Rflag) {
-        if (bs_random_seed (random_source) < 0) {
-            rc = BS_TROUBLE;
-            goto out;
-        }
-        if (bs_random_ranks (lines, n, &o) < 0) {
-            builtin_error ("memory exhausted");
-            rc = BS_TROUBLE;
-            goto out;
-        }
-        /* Under -R the rank is the first-order key. */
-        for (size_t i = 0; i < n; i++)
-            elems[i].pre = lines[i].random_rank;
-        bs_pre_reverse = o.rflag;
-    }
-
     if (o.cflag) {
         /* -c / -C: check if input is already sorted, by the whole order the
          * sort would use; under -u, two lines with equal keys are disorder
@@ -2982,7 +3014,7 @@ bs_sort (WORD_LIST *list, const char **files)
             bs_emit_lines (&ob, elems, n, &o);
         bs_out_flush (&ob);
         if (fflush (outf) == EOF || ferror (outf)) {
-            bs_write_error (outf);
+            bs_write_error (outf == stdout ? NULL : output_file);
             rc = BS_TROUBLE;
         }
     }
@@ -3038,7 +3070,7 @@ bs_stream_merge (const char **files, size_t n_files, const bs_opts *o)
             builtin_error ("write error");
             rc = BS_TROUBLE;
         } else if (fflush (stdout) == EOF || ferror (stdout)) {
-            bs_write_error (stdout);
+            bs_write_error (NULL);
             rc = BS_TROUBLE;
         }
     }
@@ -3049,17 +3081,16 @@ bs_stream_merge (const char **files, size_t n_files, const bs_opts *o)
     return rc;
 }
 
-/* GNU sort names standard output when its final flush fails, then says
-   "write error"; other outputs keep the single line. */
+/* The final flush of the output file NAME (NULL: standard output) failed. */
 static void
-bs_write_error (FILE *outf)
+bs_write_error (const char *name)
 {
     int e = errno ? errno : EIO;
-    if (outf == stdout) {
+    if (name)
+        bs_file_error ("fflush failed", name, e);
+    else
         builtin_error ("fflush failed: 'standard output': %s", strerror (e));
-        builtin_error ("write error");
-    } else
-        builtin_error ("write error: %s", strerror (e));
+    builtin_error ("write error");
 }
 
 int
@@ -3086,7 +3117,9 @@ sort_builtin (WORD_LIST *list)
         }
         if (from) {
             if (operands) {
-                builtin_error ("extra operand '%s'", first_operand);
+                char *q = bos_quote (first_operand);
+                builtin_error ("extra operand %s", q ? q : first_operand);
+                free (q);
                 fprintf (stderr, "file operands cannot be combined with --files0-from\n");
                 bos_shim_try_help ("sort");
                 dispose_words (opts);
@@ -3094,7 +3127,7 @@ sort_builtin (WORD_LIST *list)
             }
             FILE *f = strcmp (from, "-") ? fopen (from, "r") : stdin;
             if (!f) {
-                builtin_error ("cannot open '%s' for reading: %s", from, strerror (errno));
+                bs_file_error ("open failed", from, errno);
                 dispose_words (opts);
                 return 2;
             }
@@ -3111,7 +3144,15 @@ sort_builtin (WORD_LIST *list)
                 names = make_word_list (make_word (line), names);
             }
             free (line);
+            int unread = ferror (f);
             if (f != stdin) fclose (f);
+            if (unread) {
+                char *q = bos_quoteaf (from);
+                builtin_error ("cannot read file names from %s", q ? q : from);
+                free (q);
+                dispose_words (opts); dispose_words (names);
+                return 2;
+            }
             if (bad) {
                 builtin_error ("%s:%lu: invalid zero-length file name", from, bad);
                 dispose_words (opts); dispose_words (names);
@@ -3158,6 +3199,8 @@ char *sort_doc[] = {
     "    -h   human numeric compare (SI suffix order)",
     "    -V   version/natural compare",
     "    -R   random compare (shuffle, grouping equal keys)",
+    "    --sort=WORD  general-numeric, human-numeric, month, numeric, random",
+    "         or version: the same as -g, -h, -M, -n, -R or -V",
     "         --random-source=FILE  seed random ordering from FILE bytes",
     "    -M   month compare (Jan..Dec; unknown names sort before Jan)",
     "    --parallel=N  use up to N concurrent sorting workers",
@@ -3173,6 +3216,7 @@ char *sort_doc[] = {
     "    -f   case-insensitive",
     "    -c   check-only: exit 0 if sorted, 1 otherwise (GNU-style disorder diagnostic)",
     "    -C   check-only, silent: exit 0 if sorted, 1 otherwise (no diagnostic)",
+    "    --check[=WORD]  -c for diagnose-first, -C for quiet or silent",
     "    -i   ignore non-printable characters in keys",
     "    -s   stable: preserve input order for equal keys",
     "    -z, --zero-terminated  use NUL as the record delimiter",

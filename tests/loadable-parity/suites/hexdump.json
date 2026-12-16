@@ -163,13 +163,15 @@
       "stderr": "nonempty"
     },
     {
-      "id": "repeated-dash-stream-contract",
-      "kind": "contract",
-      "purpose": "Repeated dash operands share stdin once per invocation; each fresh redirection reads the complete stream. Expected bytes follow the documented logical-stream extension.",
-      "script": "printf 'A' > input\nhexdump -C - - < input\nhexdump -C - - < input",
+      "id": "dash-is-a-file-name",
+      "kind": "parity",
+      "purpose": "A - operand names a file called -, as in util-linux; it does not mean stdin.",
+      "requires": [
+        "hexdump"
+      ],
+      "script": "printf 'A' | hexdump -C - 2>&1 || echo $?\nprintf 'a file\\n' > ./-\nprintf 'A' | hexdump -C - ./-",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "00000000  41                                                |A|\n00000001\n00000000  41                                                |A|\n00000001\n"
+      "stderr": "empty"
     },
     {
       "id": "empty-and-skipped-input",

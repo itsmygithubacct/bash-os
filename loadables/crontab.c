@@ -161,104 +161,6 @@ bct_unchanged (const char *path, const char *edited)
     return same;
 }
 
-static int
-bct_edit (const char *path)
-{
-    const char *ed = getenv ("VISUAL");
-    if (!ed || !*ed)
-        ed = getenv ("EDITOR");
-    if (!ed || !*ed)
-        ed = "vi";
-
-    char tmp[PATH_MAX];
-    FILE *out = bct_temp (path, "edit", tmp, sizeof tmp);
-    if (!out) {
-        builtin_error ("create temp crontab: %s", strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-    FILE *in = fopen (path, "r");
-    int bad = 0;
-    if (in) {
-        bad = bct_copy_stream (in, out) < 0;
-        if (fclose (in) != 0) bad = 1;
-    } else if (errno != ENOENT) bad = 1;
-    if (fclose (out) != 0) bad = 1;
-    if (bad) {
-        unlink (tmp);
-        builtin_error ("could not copy the current crontab for editing");
-        return EXECUTION_FAILURE;
-    }
-
-    struct sigaction chld_dfl, chld_save;
-    memset (&chld_dfl, 0, sizeof chld_dfl);
-    chld_dfl.sa_handler = SIG_DFL;
-    sigemptyset (&chld_dfl.sa_mask);
-    sigset_t chld_set, prev_mask;
-    sigemptyset (&chld_set);
-    sigaddset (&chld_set, SIGCHLD);
-    if (sigprocmask (SIG_BLOCK, &chld_set, &prev_mask) < 0) {
-        unlink (tmp);
-        return EXECUTION_FAILURE;
-    }
-    if (sigaction (SIGCHLD, &chld_dfl, &chld_save) < 0) {
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        unlink (tmp);
-        return EXECUTION_FAILURE;
-    }
-
-    pid_t pid = fork ();
-    if (pid < 0) {
-        sigaction (SIGCHLD, &chld_save, NULL);
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        unlink (tmp);
-        return EXECUTION_FAILURE;
-    }
-    if (pid == 0) {
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        char *command = NULL;
-        if (asprintf (&command, "%s \"$1\"", ed) >= 0)
-            execl ("/bin/sh", "sh", "-c", command, "crontab-editor", tmp, (char *) NULL);
-        _exit (127);
-    }
-    int st;
-    pid_t w;
-    while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-    sigaction (SIGCHLD, &chld_save, NULL);
-    sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-    if (w < 0 || !WIFEXITED (st) || WEXITSTATUS (st) != 0) {
-        unlink (tmp);
-        builtin_error ("editor failed");
-        return EXECUTION_FAILURE;
-    }
-    /* Editors may replace their input file. Publish a regular file with
-       private permissions, never an editor-created symlink or special file. */
-    int fd = open (tmp, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-    struct stat stbuf;
-    bad = fd < 0;
-    if (fd >= 0) {
-        if (fstat (fd, &stbuf) < 0 || !S_ISREG (stbuf.st_mode) ||
-            fchmod (fd, stbuf.st_mode & 0600) < 0) bad = 1;
-        if (close (fd) < 0) bad = 1;
-    }
-    if (bad) {
-        unlink (tmp);
-        builtin_error ("editor did not leave a readable regular crontab");
-        return EXECUTION_FAILURE;
-    }
-    if (bct_unchanged (path, tmp)) {
-        unlink (tmp);
-        fputs ("crontab: no changes made to crontab\n", stderr);
-        return EXECUTION_SUCCESS;
-    }
-    if (bct_validate (tmp, tmp) < 0 || rename (tmp, path) < 0) {
-        unlink (tmp);
-        return EXECUTION_FAILURE;
-    }
-    fputs ("crontab: installing new crontab\n", stderr);
-    return EXECUTION_SUCCESS;
-}
-
-
 /* Syntax check as Debian's crontab makes before it installs a tab: each
    line is blank, a comment, NAME=VALUE, an @keyword entry or five time
    fields then a command (x6-016). Returns 0, or prints Debian's
@@ -497,15 +399,15 @@ bct_stdin_copy (char *tmp, size_t size)
     return 0;
 }
 
-/* Ask before -r -i removes a table. The prompt is flushed before the
-   reply is read, and the reply is read from descriptor 0 one byte at a
+/* Read a yes or no answer. The prompt, already printed, is flushed before
+   the reply is read, and the reply is read from descriptor 0 one byte at a
    time, so a builtin's redirections ("crontab -ri <answer 2>log") see the
    prompt and the answer in order and stdio keeps no stale input or EOF
-   state between calls. */
+   state between calls. End of input and Ctrl-C answer no. */
+enum { BCT_NO, BCT_YES, BCT_OTHER };
 static int
-bct_confirm_remove (const char *user)
+bct_answer (void)
 {
-    fprintf (stderr, "Remove %s's crontab? (y/N) ", user);
     fflush (stderr);
     char c, first = 0;
     int got = 0;
@@ -513,38 +415,58 @@ bct_confirm_remove (const char *user)
         ssize_t n = read (0, &c, 1);
         if (n < 0 && errno == EINTR) {
             /* bash's SIGINT handler is installed without SA_RESTART, so
-               Ctrl-C lands here. It cancels the prompt: answer no and leave
-               the table, as the old fgets(stdin) did; the shell then acts
+               Ctrl-C lands here. It cancels the prompt; the shell then acts
                on the pending interrupt. Other signals (SIGCHLD, SIGWINCH)
                just resume the read. */
             if (interrupt_state || terminating_signal) {
                 fputc ('\n', stderr);
-                return 0;
+                return BCT_NO;
             }
             continue;
         }
+        if (n <= 0 && !got) return BCT_NO;
         if (n <= 0 || c == '\n') break;
         if (!got++) first = c;
     }
-    return got && tolower ((unsigned char) first) == 'y';
+    first = tolower ((unsigned char) first);
+    return first == 'y' ? BCT_YES : first == 'n' ? BCT_NO : BCT_OTHER;
+}
+
+/* Ask before -r -i removes a table. */
+static int
+bct_confirm_remove (const char *user)
+{
+    int answer;
+    fprintf (stderr, "crontab: really delete %s's crontab? (y/n) ", user);
+    while ((answer = bct_answer ()) == BCT_OTHER)
+        fputs ("Please enter Y or N: ", stderr);
+    return answer == BCT_YES;
+}
+
+/* Refuse a command line as Debian's crontab does: the reason, the usage,
+   exit 1. */
+static int
+bct_usage (const char *reason)
+{
+    if (reason) builtin_error ("usage error: %s", reason);
+    fputs ("usage: crontab [-u USER] [-n] [FILE|-]\n"
+           "       crontab [-u USER] [-i] -e | -l | -r\n"
+           "Try 'crontab --help' for more information.\n", stderr);
+    return EXECUTION_FAILURE;
 }
 
 static const char *bct_helper (void);
 static int bct_list_helper (const char *helper, const char *user);
 static int bct_install_helper (const char *helper, const char *src);
 static int bct_remove_helper (const char *helper, const char *user, int interactive);
-static int bct_edit_helper (const char *helper);
+static int bct_edit (const char *helper, const char *path, const char *user);
 
 int
 crontab_builtin (WORD_LIST *list)
 {
     char path[PATH_MAX];
     const char *user = NULL;
-    if (!list) {
-        builtin_error ("usage: crontab FILE | -l | -e | -r");
-        return EXECUTION_FAILURE;
-    }
-    const char *arg = list->word->word;
+    const char *arg = list ? list->word->word : "";
     if (!strcmp (arg, "--help") || !strcmp (arg, "-h")) {
         extern char *crontab_doc[];
         char *const *dp;
@@ -552,7 +474,7 @@ crontab_builtin (WORD_LIST *list)
             puts (*dp);
         return EXECUTION_SUCCESS;
     }
-    int dry_run = 0, interactive = 0, opts_done = 0;
+    int dry_run = 0, interactive = 0, opts_done = 0, argc_given = list != NULL;
     char op = 0;
     arg = NULL;
     /* Single-letter options may be clustered as with getopt(3) ("-il",
@@ -563,8 +485,7 @@ crontab_builtin (WORD_LIST *list)
     for (; list; list = list->next) {
         const char *word = list->word->word;
         if (opts_done || word[0] != '-' || !word[1]) {
-            if (arg || op) { builtin_error ("unexpected extra argument"); return EXECUTION_FAILURE; }
-            arg = word;
+            if (!arg) arg = word;   /* more operands are ignored, as by Debian's */
             continue;
         }
         if (!strcmp (word, "--")) {
@@ -572,20 +493,27 @@ crontab_builtin (WORD_LIST *list)
             continue;
         }
         if (word[1] == '-') {
-            builtin_error ("unknown option: %s", word);
-            return EXECUTION_FAILURE;
+            builtin_error ("invalid option -- '-'");
+            return bct_usage ("unrecognized option");
         }
         for (const char *c = word + 1; *c; c++) {
             if (*c == 'u') {
                 const char *name = c + 1;
                 if (!*name) {
-                    if (!list->next) { builtin_error ("-u needs a user"); return EXECUTION_FAILURE; }
+                    if (!list->next) {
+                        builtin_error ("option requires an argument -- 'u'");
+                        return bct_usage ("unrecognized option");
+                    }
                     list = list->next;
                     name = list->word->word;
                 }
                 struct passwd *pw = getpwnam (name);
-                if (!pw || (getuid () && pw->pw_uid != getuid ())) {
-                    builtin_error ("must be privileged to use -u for another user");
+                if (!pw) {
+                    builtin_error (" user `%s' unknown", name);
+                    return EXECUTION_FAILURE;
+                }
+                if (getuid () && pw->pw_uid != getuid ()) {
+                    fputs ("must be privileged to use -u\n", stderr);
                     return EXECUTION_FAILURE;
                 }
                 user = name;
@@ -593,19 +521,19 @@ crontab_builtin (WORD_LIST *list)
             } else if (*c == 'i') interactive = 1;
             else if (*c == 'n') dry_run = 1;
             else if (*c == 'l' || *c == 'e' || *c == 'r') {
-                if (arg || op) { builtin_error ("unexpected extra argument"); return EXECUTION_FAILURE; }
+                if (op) return bct_usage ("only one operation permitted");
                 op = *c;
             } else {
-                builtin_error ("unknown option: -%c", *c);
-                return EXECUTION_FAILURE;
+                builtin_error ("invalid option -- '%c'", *c);
+                return bct_usage ("unrecognized option");
             }
         }
     }
-    if (!arg && !op) { builtin_error ("missing operation or file"); return EXECUTION_FAILURE; }
-    if (dry_run && op) {
-        builtin_error ("-n requires a file or standard input");
-        return EXECUTION_FAILURE;
+    if (!arg && !op) {
+        if (argc_given) return bct_usage ("file name must be specified for replace");
+        arg = "-";   /* plain "crontab" reads the table from standard input */
     }
+    if (op && arg) return bct_usage ("no arguments permitted after this option");
     const char *caller = bct_user ();
     if (!caller) {
         builtin_error ("cannot determine current user");
@@ -656,11 +584,8 @@ crontab_builtin (WORD_LIST *list)
         builtin_error ("create crontab directory: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
-    if (op == 'e') {
-        if (helper)
-            return bct_edit_helper (helper);
-        return bct_edit (path);
-    }
+    if (op == 'e')
+        return bct_edit (helper, path, user);
     char tmp[PATH_MAX];
     const char *src = arg;
     if (!strcmp (arg, "-")) {
@@ -863,45 +788,35 @@ bct_copy_path (const char *src, const char *dst)
     return bad ? -1 : 0;
 }
 
-static int
-bct_edit_helper (const char *helper)
+/* crontab -e starts a new table from this. */
+static const char bct_template[] =
+    "# One scheduled command per line: five time fields, then the command.\n"
+    "# A field is a number, a list (1,15), a range (1-5), a step (*/10) or\n"
+    "# * for every value. Times are in the system's time zone. Output is\n"
+    "# mailed to you unless the command redirects it. Example, at 04:30 on\n"
+    "# Mondays:\n"
+    "# 30 4 * * 1 $HOME/bin/weekly-backup\n"
+    "#\n"
+    "# See crontab(5) for the format.\n"
+    "#\n"
+    "# m h  dom mon dow   command\n";
+
+/* The editor the caller named, else Debian's chooser, else vi. */
+static const char *
+bct_editor (void)
 {
     const char *ed = getenv ("VISUAL");
     if (!ed || !*ed)
         ed = getenv ("EDITOR");
     if (!ed || !*ed)
-        ed = "vi";
-    const char *td = getenv ("TMPDIR");
-    if (!td || !*td)
-        td = "/tmp";
-    char orig[PATH_MAX], edited[PATH_MAX];
-    if (snprintf (orig, sizeof orig, "%s/crontab.orig.XXXXXX", td) >= (int) sizeof orig ||
-        snprintf (edited, sizeof edited, "%s/crontab.edit.XXXXXX", td) >= (int) sizeof edited)
-        return EXECUTION_FAILURE;
-    int ofd = mkstemp (orig);
-    int efd = mkstemp (edited);
-    if (ofd < 0 || efd < 0) {
-        if (ofd >= 0) { close (ofd); unlink (orig); }
-        if (efd >= 0) { close (efd); unlink (edited); }
-        builtin_error ("create temp crontab: %s", strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-    close (efd);
-    char *argv[] = { (char *) "crontab-spool", (char *) "list", NULL };
-    int rc = bct_run_helper (helper, argv, -1, ofd);
-    if (rc != 0 && rc != 2) {
-        unlink (orig);
-        unlink (edited);
-        (void) bct_helper_failed (rc);
-        return EXECUTION_FAILURE;
-    }
-    if (bct_copy_path (orig, edited) < 0) {
-        unlink (orig);
-        unlink (edited);
-        builtin_error ("could not copy the current crontab for editing");
-        return EXECUTION_FAILURE;
-    }
+        ed = access ("/usr/bin/sensible-editor", X_OK) == 0 ? "/usr/bin/sensible-editor" : "vi";
+    return ed;
+}
 
+/* Run the editor on FILE. Returns its exit status, 128+N after signal N. */
+static int
+bct_run_editor (const char *ed, const char *file)
+{
     struct sigaction chld_dfl, chld_save;
     memset (&chld_dfl, 0, sizeof chld_dfl);
     chld_dfl.sa_handler = SIG_DFL;
@@ -909,92 +824,153 @@ bct_edit_helper (const char *helper)
     sigset_t chld_set, prev_mask;
     sigemptyset (&chld_set);
     sigaddset (&chld_set, SIGCHLD);
-    if (sigprocmask (SIG_BLOCK, &chld_set, &prev_mask) < 0) {
-        unlink (orig);
-        unlink (edited);
-        return EXECUTION_FAILURE;
-    }
+    if (sigprocmask (SIG_BLOCK, &chld_set, &prev_mask) < 0)
+        return -1;
     if (sigaction (SIGCHLD, &chld_dfl, &chld_save) < 0) {
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        unlink (orig);
-        unlink (edited);
-        return EXECUTION_FAILURE;
+        return -1;
     }
+    fflush (stdout);
+    fflush (stderr);
     pid_t pid = fork ();
-    if (pid < 0) {
-        sigaction (SIGCHLD, &chld_save, NULL);
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        unlink (orig);
-        unlink (edited);
-        return EXECUTION_FAILURE;
-    }
     if (pid == 0) {
         sigprocmask (SIG_SETMASK, &prev_mask, NULL);
         char *command = NULL;
         if (asprintf (&command, "%s \"$1\"", ed) >= 0)
-            execl ("/bin/sh", "sh", "-c", command, "crontab-editor", edited, (char *) NULL);
+            execl ("/bin/sh", "sh", "-c", command, "crontab-editor", file, (char *) NULL);
         _exit (127);
     }
-    int st;
-    pid_t waited;
-    while ((waited = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
-        ;
+    int st = 0;
+    pid_t w = pid;
+    if (pid > 0)
+        while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
+            ;
     sigaction (SIGCHLD, &chld_save, NULL);
     sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-    if (waited < 0 || !WIFEXITED (st) || WEXITSTATUS (st) != 0) {
-        unlink (orig);
-        unlink (edited);
-        builtin_error ("editor failed");
+    if (w < 0)
+        return -1;
+    return WIFEXITED (st) ? WEXITSTATUS (st) : 128 + WTERMSIG (st);
+}
+
+/* Fill FD with the caller's table, or with the template when there is none. */
+static int
+bct_current_table (const char *helper, const char *path, const char *user, int fd)
+{
+    int absent = 0, rc = -1;
+    if (helper) {
+        char *argv[] = { (char *) "crontab-spool", (char *) "list", NULL };
+        int out = fcntl (fd, F_DUPFD_CLOEXEC, 3);
+        if (out < 0)
+            return -1;
+        rc = bct_run_helper (helper, argv, -1, out);
+        absent = rc == 2;
+        if (bct_helper_failed (rc) || (rc && !absent))
+            return -1;
+    } else {
+        FILE *in = fopen (path, "r");
+        if (in) {
+            FILE *out = fdopen (fcntl (fd, F_DUPFD_CLOEXEC, 3), "w");
+            rc = out ? bct_copy_stream (in, out) : -1;
+            if (out && fclose (out) != 0) rc = -1;
+            if (fclose (in) != 0) rc = -1;
+            if (rc < 0) return -1;
+        } else if (errno == ENOENT) absent = 1;
+        else return -1;
+    }
+    if (absent) {
+        fprintf (stderr, "no crontab for %s - using an empty one\n", user);
+        size_t n = sizeof bct_template - 1;
+        if (write (fd, bct_template, n) != (ssize_t) n)
+            return -1;
+    }
+    return 0;
+}
+
+/* crontab -e: edit a private copy, check it, install it. A table with an
+   error can be edited again; refusing leaves the copy for the caller. */
+static int
+bct_edit (const char *helper, const char *path, const char *user)
+{
+    const char *ed = bct_editor (), *td = getenv ("TMPDIR");
+    char dir[PATH_MAX - 16], file[PATH_MAX], orig[PATH_MAX];
+    if (snprintf (dir, sizeof dir, "%s/crontab.XXXXXX", td && *td ? td : "/tmp") >= (int) sizeof dir
+        || !mkdtemp (dir)) {
+        builtin_error ("create temp crontab: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
-    int fd = open (edited, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-    struct stat stbuf;
-    int bad = fd < 0;
-    if (fd >= 0) {
-        if (fstat (fd, &stbuf) < 0 || !S_ISREG (stbuf.st_mode) ||
-            fchmod (fd, stbuf.st_mode & 0600) < 0 ||
-            lseek (fd, 0, SEEK_SET) < 0)
-            bad = 1;
+    snprintf (file, sizeof file, "%s/crontab", dir);
+    snprintf (orig, sizeof orig, "%s/.orig", dir);
+    int rc = EXECUTION_FAILURE, keep = 0;
+    struct stat before, after;
+    int fd = open (orig, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    int bad = fd < 0 || bct_current_table (helper, path, user, fd) < 0;
+    if (fd >= 0 && close (fd) < 0) bad = 1;
+    if (bad || bct_copy_path (orig, file) < 0 || chmod (file, 0600) < 0 || stat (file, &before) < 0) {
+        builtin_error ("could not copy the current crontab for editing");
+        goto done;
     }
-    if (bad) {
-        if (fd >= 0)
-            close (fd);
-        unlink (orig);
-        unlink (edited);
-        builtin_error ("editor did not leave a readable regular crontab");
-        return EXECUTION_FAILURE;
+    for (;;) {
+        int st = bct_run_editor (ed, file);
+        if (st) {
+            if (st < 0) builtin_error ("cannot run the editor: %s", strerror (errno));
+            else builtin_error ("\"%s\" exited with status %d", ed, st);
+            goto done;
+        }
+        /* Editors may replace their input file. Install a regular file with
+           private permissions, never an editor-created symlink or special
+           file. */
+        fd = open (file, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        bad = fd < 0 || fstat (fd, &after) < 0 || !S_ISREG (after.st_mode)
+              || fchmod (fd, after.st_mode & 0600) < 0;
+        if (fd >= 0) close (fd);
+        if (bad) {
+            builtin_error ("editor did not leave a readable regular crontab");
+            goto done;
+        }
+        /* Saving the table unchanged installs it, as Debian's does. */
+        if (before.st_mtim.tv_sec == after.st_mtim.tv_sec
+            && before.st_mtim.tv_nsec == after.st_mtim.tv_nsec
+            && bct_unchanged (orig, file)) {
+            fputs ("No modification made\n", stderr);
+            rc = EXECUTION_SUCCESS;
+            goto done;
+        }
+        fputs ("crontab: installing new crontab\n", stderr);
+        if (bct_validate (file, file) == 0) {
+            rc = helper ? bct_install_helper (helper, file) : bct_copy_file (file, path);
+            goto done;
+        }
+        int answer;
+        do {
+            fputs ("Do you want to retry the same edit? (y/n) ", stderr);
+            answer = bct_answer ();
+            if (answer == BCT_OTHER) fputs ("Enter Y or N\n", stderr);
+        } while (answer == BCT_OTHER);
+        if (answer == BCT_YES) continue;
+        fprintf (stderr, "crontab: edits left in %s\n", file);
+        keep = 1;
+        rc = EXECUTION_SUCCESS;
+        goto done;
     }
-    if (bct_unchanged (orig, edited)) {
-        close (fd);
-        unlink (orig);
-        unlink (edited);
-        fputs ("crontab: no changes made to crontab\n", stderr);
-        return EXECUTION_SUCCESS;
-    }
-    if (bct_validate (edited, edited) < 0) {
-        close (fd);
-        unlink (orig);
-        unlink (edited);
-        return EXECUTION_FAILURE;
-    }
-    rc = bct_install_fd (helper, fd);
+done:
     unlink (orig);
-    unlink (edited);
-    if (rc != EXECUTION_SUCCESS)
-        return rc;
-    fputs ("crontab: installing new crontab\n", stderr);
-    return EXECUTION_SUCCESS;
+    if (!keep) {
+        unlink (file);
+        rmdir (dir);
+    }
+    return rc;
 }
 
 char *crontab_doc[] = {
     "Install, list, edit, or remove a user crontab.",
     "",
     "    crontab FILE",
-    "    crontab -         (read the tab from standard input)",
+    "    crontab [-]       (read the table from standard input)",
     "    crontab -n FILE   (check FILE, or -, and install nothing)",
     "    crontab -l",
-    "    crontab -e",
-    "    crontab -r",
+    "    crontab -e        (edit with $VISUAL, $EDITOR or sensible-editor)",
+    "    crontab [-i] -r   (-i asks first)",
+    "    crontab -u USER ...  (root: another user's table)",
     "",
     "Crontabs live under ${BASHCRON_SPOOL_DIR:-/var/spool/cron}/tabs.",
     (char *)NULL

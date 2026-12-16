@@ -13,6 +13,14 @@ BX=$(readlink -f "${1:-$HERE/out/bash}")
 kind=$("$BX" -c 'PATH=; type -t bashgettext' 2>/dev/null || true)
 [[ $kind == builtin ]] || { echo "gettext-catalog: SKIP (bashgettext is not a builtin)"; exit 0; }
 
+# The message locale: en_US.UTF-8, or another installed one. Without any there
+# is nothing to translate, as in GNU gettext.
+EN=
+for l in en_US.UTF-8 $(locale -a 2>/dev/null | grep -vE '^(C|POSIX)([.@]|$)'); do
+  [[ -n $(LC_ALL=$l "$BX" --norc -c : 2>&1) ]] || { EN=$l; break; }
+done
+[[ -n $EN ]] || { echo "gettext-catalog: SKIP (no locale but C installed)"; exit 0; }
+
 mkdir -p "$HERE/build"
 work=$(mktemp -d "$HERE/build/.gettext-catalog.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -70,11 +78,11 @@ mkdir -p "$L/ffo/LC_MESSAGES" && mkfifo "$L/ffo/LC_MESSAGES/t.mo"
 
 TIMEOUT=$(command -v timeout) || { echo "gettext-catalog: SKIP (no timeout command)"; exit 0; }
 run() {
-  env -i PATH=/nonexistent TEXTDOMAINDIR="$L" TEXTDOMAIN=t LANG=en_US.UTF-8 "$@" 2>&1
+  env -i PATH=/nonexistent TEXTDOMAINDIR="$L" TEXTDOMAIN=t LANG="$EN" "$@" 2>&1
   printf '[%s]' "$?"
 }
 
-is 'LANGUAGE=de with LANG=en_US.UTF-8: builtin and $"..."' \
+is 'LANGUAGE=de with LANG set: builtin and $"..."' \
   "$(run LANGUAGE=de "$BX" -c 'bashgettext t Hello; echo; echo $"Hello"')" $'Hallo Welt\nHallo Welt\n[0]'
 is 'plural forms by COUNT, -v VAR, -c CONTEXT' \
   "$(run LANGUAGE=de "$BX" -c 'bashgettext t "%d file" "%d files" 3; echo; bashgettext t "%d file" "%d files" 1; echo; bashgettext -v x t Hello && echo "$x"; bashgettext -c menu t Open')" \
@@ -86,9 +94,20 @@ is 'LANGUAGE list: languages without the message or catalog fall through' \
 is 'C, POSIX and C.UTF-8 translate nothing; LANGUAGE entry C stops the search' \
   "$(run LANGUAGE=de LANG=C.UTF-8 "$BX" -c 'echo $"Hello"'; run LANGUAGE=de LC_ALL=POSIX "$BX" -c 'bashgettext t Hello'; run LANGUAGE=fr:C:de "$BX" -c 'bashgettext t Hello')" \
   $'Hello\n[0][1][1]'
-is 'locale name variants: pt_BR.UTF-8@x finds pt_BR, de_AT.utf8 finds de' \
-  "$(run LANG=pt_BR.UTF-8@x "$BX" -c 'bashgettext t Hello'; run LC_MESSAGES=de_AT.utf8 "$BX" -c 'echo $"Hello"')" \
+is 'language name variants: pt_BR.UTF-8@x finds pt_BR, de_AT.utf8 finds de' \
+  "$(run LANGUAGE=pt_BR.UTF-8@x "$BX" -c 'bashgettext t Hello'; run LANGUAGE=de_AT.utf8 "$BX" -c 'echo $"Hello"')" \
   $'Ola[0]Hallo Welt\n[0]'
+# r134-a4-008: setlocale (LC_ALL, "") fails when any category names a locale
+# that is not installed, and a program then stays in the C locale. The shell
+# sets each category by itself, so $"..." depends on the message locale only.
+if [[ -n $(LC_ALL=xx_YY.UTF-8 "$BX" --norc -c : 2>&1) ]]; then
+  is 'a locale that is not installed translates nothing' \
+    "$(run LANG=xx_YY.UTF-8 "$BX" -c 'bashgettext t Hello'; run LANG=xx_YY.UTF-8 LANGUAGE=de "$BX" -c 'bashgettext t Hello; echo $"Hello"'; run LC_PAPER=xx_YY LANGUAGE=de "$BX" -c 'bashgettext t Hello')" \
+    $'[1]Hello\n[0][1]'
+  is 'bash $"..." needs the message locale only' \
+    "$(run LC_TIME=xx_YY LANGUAGE=de "$BX" -c 'echo $"Hello"'; run LANG=xx_YY LC_MESSAGES="$EN" LANGUAGE=de "$BX" -c 'echo $"Hello"')" \
+    $'Hallo Welt\n[0]Hello\n[0]'
+fi
 is 'big-endian catalog' \
   "$(run LANGUAGE=big "$BX" -c 'bashgettext t Hello')" 'Hallo (BE)[0]'
 is 'three-form Plural-Forms rule; COUNT that is not a number counts as 99' \
@@ -155,7 +174,7 @@ if [[ $sigign =~ ^[0-9a-fA-F]+$ ]] && ((16#$sigign & 2)); then
   ok "SIGINT interrupts a lookup between catalogs # SKIP SIGINT is ignored here"
 else
   t0=$(date +%s%N)
-  got=$(env -i PATH=/nonexistent TEXTDOMAINDIR="$L" LANG=en_US.UTF-8 LANGUAGE="$LL" \
+  got=$(env -i PATH=/nonexistent TEXTDOMAINDIR="$L" LANG="$EN" LANGUAGE="$LL" \
     "$TIMEOUT" -s INT 0.3 "$BX" --norc -i -c 'bashgettext t Nope; echo finished' </dev/null 2>/dev/null)
   st=$?
   t1=$(date +%s%N)

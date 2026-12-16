@@ -235,6 +235,17 @@
       "script": "uniq a b c </dev/null || echo \"rc=$?\"\nuniq nosuch b c </dev/null || echo \"rc=$?\"\nuniq --all-repeated=x </dev/null || echo \"rc=$?\"\nuniq --all-repeated= </dev/null || echo \"rc=$?\"\nuniq --group=x </dev/null || echo \"rc=$?\"\nuniq -c -D </dev/null || echo \"rc=$?\"\nuniq --group -c </dev/null || echo \"rc=$?\"\nprintf 'a\\na\\nb\\n' | uniq --all-repeated=p || echo \"rc=$?\"\nprintf 'a\\na\\nb\\n' | uniq --group=b || echo \"rc=$?\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-012-check-chars-are-bytes",
+      "kind": "parity",
+      "purpose": "-w counts bytes while -s counts characters.",
+      "requires": [
+        "uniq"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nexport LC_ALL=C.UTF-8\nprintf '\\303\\251a\\n\\303\\250b\\n\\303\\251c\\n' > w; for k in 0 1 2 3 4; do echo \"$k\"; uniq -c -w \"$k\" w; uniq -c -s \"$k\" w; uniq -c -s 1 -w \"$k\" w; done\nt uniq dir; t uniq 'd r'; t uniq - < dir; t uniq --c f; t uniq 'no such'; t uniq f 'no/such x'; t uniq a b 'c d'\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

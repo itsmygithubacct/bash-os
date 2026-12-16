@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "loadable": "ul",
+  "reference": "util-linux ul(1), with the terminfo entries of the reference system where a terminal is named.",
+  "coverage": [
+    "Underline and bold by overstriking, half lines, shifts, tabs and wide characters on several terminals.",
+    "-i, an unknown and an unset terminal, unknown sequences, operand and option errors.",
+    "Closed standard output and a closed or unreadable input."
+  ],
+  "exclusions": [
+    "Rare mixes of combining characters and half lines."
+  ],
+  "cases": [
+    {
+      "id": "r134-a2-038-text",
+      "kind": "parity",
+      "purpose": "ul shows underlines and bold text with the sequences of each terminal.",
+      "requires": [
+        "ul"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'N\\bNA\\bAM\\bME\\bE\\n_\\bu_\\bn_\\bd plain a\\b_b\\b_\\nx\\b\\b\\by _ _\\n\\ta\\b_\\tb\\bb\\n' > a\nprintf 'up\\0337\\b2\\n\\n123\\0338sub\\0339x\\nso\\016alt\\017end\\n' > b\nprintf 'f\\ff _\\bg\\n\\rcr\\rCR\\n' > c\nprintf '_\\b_\\b_\\303\\251\\b_\\344\\270\\255\\b\\b_\\n' > d\nfor l in C C.UTF-8; do export LC_ALL=$l; for m in xterm linux vt100 dumb; do for f in a b c d; do t ul -t $m $f; done; done; done\nfor f in a b c d; do TERM=xterm t ul -i $f; TERM=dumb t ul -i $f; done; TERM=xterm ul a b < c; TERM=xterm ul < c\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-038-diagnostics",
+      "kind": "parity",
+      "purpose": "ul reports terminals, sequences, files and options as util-linux does.",
+      "requires": [
+        "ul",
+        "mkdir"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nmkdir dir; echo x > f; export TERM=xterm\nt ul -q; t ul --foo; t ul nofile; t ul 'no such'; t ul dir; t ul -t; t ul --t; t ul -t nosuch f; t ul f nofile f\n(unset TERM; t ul f); TERM= t ul f; printf 'a\\033qb\\n' > e; t ul e; printf 'a\\377b\\n' > i; t ul i\nul f >&- || echo \"rc $?\"; ul <&- || echo \"rc $?\"; ul < dir || echo \"rc $?\"; ul < f >&- || echo \"rc $?\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    }
+  ]
+}
