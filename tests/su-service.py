@@ -460,7 +460,7 @@ class SuService(harness.ServiceTest):
         traced, and holds nothing of the service."""
         def look():
             return [os.stat(f"/proc/{p}/status").st_uid for p in os.listdir("/proc") if p.isdigit()
-                    and Path(f"/proc/{p}/comm").read_text() == "bash\n" and f"\nUid:\t{BOB}\t" in Path(f"/proc/{p}/status").read_text()]
+                    and Path(f"/proc/{p}/comm").read_text() not in ("sh\n", "sleep\n") and f"\nUid:\t{BOB}\t" in Path(f"/proc/{p}/status").read_text()]
         p = subprocess.Popen([self.binary, "--norc", "-c", 'su -s /bin/sh bob -c "echo up; exec sleep 60"; exit $?'], env=self.env, cwd="/",
                              user=ANN, group=ANN, extra_groups=[], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, start_new_session=True)
