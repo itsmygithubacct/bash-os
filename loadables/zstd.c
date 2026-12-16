@@ -1287,6 +1287,31 @@ zs_show_version (int display)
   return EXECUTION_SUCCESS;
 }
 
+static int
+zs_compare_names (const void *a, const void *b)
+{
+  return strcmp (*(char *const *) a, *(char *const *) b);
+}
+
+/* With --output-dir-flat, input files of the same name in different
+   directories make the same output: say which. */
+static void
+zs_same_names (int n)
+{
+  const char **base = zs_display >= 2 ? malloc (n * sizeof *base) : NULL;
+  if (!base) return;
+  for (int i = 0; i < n; i++)
+    {
+      const char *slash = strrchr (zs_names[i], '/');
+      base[i] = slash ? slash + 1 : zs_names[i];
+    }
+  qsort (base, n, sizeof *base, zs_compare_names);
+  for (int i = 1; i < n; i++)
+    if (!strcmp (base[i - 1], base[i]))
+      fprintf (stderr, "WARNING: Two files have same filename: %s\n", base[i]);
+  free (base);
+}
+
 /* The work, shared with zstdcat. */
 int
 bashos_zstd_run (WORD_LIST *list, int cat_mode)
@@ -1596,6 +1621,7 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       int r = 0;
       for (int i = 0; r >= -1 && i < (nfiles ? nfiles : 1); i++)
         if ((r = zs_one (nfiles ? zs_names[i] : "-", &o)) < 0) status = -r;
+      if (r >= -1 && o.output_dir && nfiles > 1) zs_same_names (nfiles);
       if (r >= -1) zs_summary_total (o.decompress || o.test);
     }
   if (fflush (stdout) == EOF) status = EXECUTION_FAILURE;
