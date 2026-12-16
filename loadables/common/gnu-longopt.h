@@ -48,6 +48,7 @@ typedef struct
     int optopt;                         /* the last short option character */
     int ended;                          /* "--" seen, or POSIXLY_CORRECT stop */
     int no_hint;                        /* the caller prints the help hint */
+    int silent;                         /* ... and the diagnostics too */
     int posix;
     char **operands;                    /* operands, in order; NULL-terminated */
     int noperands, cap;
@@ -79,6 +80,17 @@ bos_try_help (const char *prog)
 {
     fflush (stdout);
     fprintf (stderr, "Try '%s --help' for more information.\n", prog);
+}
+
+/* Say "BEFOREWHATAFTER" and the hint. */
+static inline int
+bos_getopt_wrong (const bos_getopt *g, const char *before, const char *what, const char *after)
+{
+    if (!g->silent)
+        builtin_error ("%s%s%s", before, what, after);
+    if (!g->silent && !g->no_hint)
+        bos_try_help (g->prog);
+    return BOS_OPT_ERROR;
 }
 
 static inline int
@@ -142,41 +154,24 @@ bos_getopt_long (bos_getopt *g, const char *word)
             if (strncmp (o->name, name, len) == 0
                 && (o == found || found->has_arg != o->has_arg || found->val != o->val))
                 at += (size_t) snprintf (text + at, size - at, " '--%s'", o->name);
-        builtin_error ("%s", text);
+        bos_getopt_wrong (g, "", text, "");
         free (text);
-        if (!g->no_hint)
-            bos_try_help (g->prog);
         return BOS_OPT_ERROR;
     }
     if (found == NULL)
-    {
-        builtin_error ("unrecognized option '%s'", word);
-        if (!g->no_hint)
-            bos_try_help (g->prog);
-        return BOS_OPT_ERROR;
-    }
+        return bos_getopt_wrong (g, "unrecognized option '", word, "'");
     g->longname = found->name;
     g->optarg = NULL;
     if (eq)
     {
         if (found->has_arg == BOS_NO_ARG)
-        {
-            builtin_error ("option '--%s' doesn't allow an argument", found->name);
-            if (!g->no_hint)
-                bos_try_help (g->prog);
-            return BOS_OPT_ERROR;
-        }
+            return bos_getopt_wrong (g, "option '--", found->name, "' doesn't allow an argument");
         g->optarg = eq + 1;
     }
     else if (found->has_arg == BOS_REQ_ARG)
     {
         if (g->next == NULL)
-        {
-            builtin_error ("option '--%s' requires an argument", found->name);
-            if (!g->no_hint)
-                bos_try_help (g->prog);
-            return BOS_OPT_ERROR;
-        }
+            return bos_getopt_wrong (g, "option '--", found->name, "' requires an argument");
         g->optarg = g->next->word->word;
         g->next = g->next->next;
     }
@@ -190,6 +185,7 @@ static inline int
 bos_getopt_next (bos_getopt *g)
 {
     const char *spec;
+    char letter[2] = "";
     int c;
 
     g->optarg = NULL;
@@ -225,14 +221,10 @@ bos_getopt_next (bos_getopt *g)
     }
     c = (unsigned char) *g->cluster++;
     g->optopt = c;
+    letter[0] = (char) c;
     spec = c == ':' ? NULL : strchr (g->shortopts, c);
     if (spec == NULL)
-    {
-        builtin_error ("invalid option -- '%c'", c);
-        if (!g->no_hint)
-            bos_try_help (g->prog);
-        return BOS_OPT_ERROR;
-    }
+        return bos_getopt_wrong (g, "invalid option -- '", letter, "'");
     if (spec[1] == ':')
     {
         if (*g->cluster)
@@ -240,12 +232,7 @@ bos_getopt_next (bos_getopt *g)
         else if (spec[2] != ':')
         {
             if (g->next == NULL)
-            {
-                builtin_error ("option requires an argument -- '%c'", c);
-                if (!g->no_hint)
-                    bos_try_help (g->prog);
-                return BOS_OPT_ERROR;
-            }
+                return bos_getopt_wrong (g, "option requires an argument -- '", letter, "'");
             g->optarg = g->next->word->word;
             g->next = g->next->next;
         }

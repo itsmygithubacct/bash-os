@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "killall",
+  "reference": "psmisc killall; processes are only looked for, never signalled.",
+  "coverage": [
+    "Option parsing and diagnostics."
+  ],
+  "exclusions": [
+    "Usage texts beyond their first line."
+  ],
+  "cases": [
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "Clusters, -n, long-option prefixes and wrong times",
+      "requires": [
+        "killall"
+      ],
+      "script": "set +e\nfor a in \"-Iq nosuchp\" \"-vg nosuchp\" \"-n 0 nosuchp\" \"-y 5s -o 1d nosuchp\" \"-s 99 nosuchp\" \"-99 nosuchp\" \"--si=HUP nosuchp\" \"nosuchp -HUP\" \"-HUP -- nosuchp\" \"-i nosuchp\" \"-sTERM nosuchp\"; do echo \"-- $a\"; killall $a 2>&1 </dev/null; echo $?; done\nfor a in \"-n x nosuchp\" \"-o 5 nosuchp\" \"-Q a\"; do killall $a 2>&1 </dev/null | { read -r line; echo \"$line\"; }; done\ntrue\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    }
+  ]
+}
