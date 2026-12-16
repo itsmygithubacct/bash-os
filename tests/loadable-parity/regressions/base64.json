@@ -54,6 +54,18 @@
       "requires": [
         "base64"
       ]
+    },
+    {
+      "id": "r134-short-padding-at-line-end",
+      "kind": "parity",
+      "purpose": "r134-a3-013: one \"=\" where two belong is accepted when the line ends there; elsewhere it is not.",
+      "requires": [
+        "base64",
+        "cat"
+      ],
+      "script": "set +e\nfor x in 'YQ=\\n' 'YQ=\\n\\n' 'YWJjYQ=\\n' 'YQ=' 'YQ\\n' 'YQ==\\n' 'YR=\\n' 'YQ=\\nQ' 'YQ=x\\n' 'YQ=\\n=\\n' 'YWI\\n' 'YWI=\\n' 'Y=\\n' 'Y\\n' '=\\n' 'YQ=\\nYQ==\\n'; do\n  for o in -d -di; do printf \"$x\" | base64 $o; echo \" [$x $o] ${PIPESTATUS[1]}\"; done\ndone",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
