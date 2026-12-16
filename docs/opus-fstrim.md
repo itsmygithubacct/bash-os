@@ -92,7 +92,7 @@ these runs, so treat the spread in the raw samples as part of the result.
 
 ## Limits
 
-* `/dev/root` and udev-encoded label characters are not resolved, and
+* Udev-encoded label characters are not resolved, and
   bind mounts of the same device are not mountpoints (as in libmount).
 * Real FITRIM on a discard-capable device has not been run. Hardware
   qualification would need a privileged host with a scratch device.

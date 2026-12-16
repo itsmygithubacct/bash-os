@@ -53,6 +53,7 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "kernel-root.h"
 
 #ifndef MS_LAZYTIME
 #  define MS_LAZYTIME (1<<25)
@@ -255,7 +256,7 @@ bm_list_mounts (void)
     bm_utab *utab = NULL;
     bm_list_row *rows = NULL;
     size_t count = 0, alloc = 0, cap = 0;
-    char *line = NULL;
+    char *line = NULL, *sysroot = NULL;
     int rc = EXECUTION_FAILURE;
     if (bm_read_utab (&utab) < 0) goto done;
     ssize_t len;
@@ -301,6 +302,17 @@ bm_list_mounts (void)
         bm_unescape (tok[3]);
         bm_unescape (dst);
         bm_unescape (src);
+
+        /* As libmount: the first /dev/root is resolved to its device, and
+           the result serves every later one. */
+        if (!strcmp (src, "/dev/root")) {
+            unsigned maj, min;
+            if (!sysroot) {
+                if (sscanf (tok[2], "%u:%u", &maj, &min) != 2) maj = min = 0;
+                sysroot = kr_mount_root (maj, min);
+            }
+            if (sysroot) src = sysroot;
+        }
 
         /* As libmount: the superblock's own ro/rw is not repeated after
            the mount options. */
@@ -362,6 +374,7 @@ done:
         utab = next;
     }
     free (line);
+    free (sysroot);
     fclose (f);
     return rc;
 }

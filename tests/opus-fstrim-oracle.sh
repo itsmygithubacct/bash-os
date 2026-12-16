@@ -77,6 +77,14 @@ p '# c\n\n  /dev/fx1 %s/m1 ext4\n/dev/fx2\t%s/m2\text4 defaults\n/dev/fx4 %s/m4\
 dry -I $L/short
 p '36 35 98:0 / %s/m1 rw,noatime master:1 - ext4 /dev/fx1 rw,errors=continue\n37 35 98:0 / %s/m2 rw - xfs /dev/fx2 rw\n38 35 98:0 / %s/un rw - xfs /dev/fx3 rw\n39 35 98:0 / %s/m4 ro - xfs /dev/fx4 rw\n40 35 98:0 / %s/m\\0403 rw - xfs /dev/fx5 ro\n41 35 98:0 /sub %s/m5 rw shared:2 master:3 - ext4 /dev/f\\040x6 rw\n42 35 98:0 / %s/t1 rw - tmpfs /dev/fx7 rw\n43 35 98:0 / %s/t2 rw - ext4 /dev/fx8 rw,X-fstrim.notrim\n44 35 98:0 / %s/t3 rw - ext4\n45 35 98:0 / %s/t4 rw ext4 /dev/fx9 rw\n46 35 98:0 / %s/t5 rw - ext4 /dev/fx10\n' $B $B $B $B $B $B $B $B $B $B $B > $L/mi
 dry -I $L/mi; dry -t xfs -I $L/mi
+# /dev/root in a kernel table: no device number, then the host's own root device
+p '36 35 0:99 / %s/m1 rw - ext4 /dev/root rw\n37 35 0:98 / %s/m2 rw - ext4 /dev/root rw\n' $B $B > $L/kroot
+dry -I $L/kroot
+while read -r _ _ dev _ target _; do [[ $target == / ]] && rootdev=$dev; done < /proc/self/mountinfo
+p '36 35 %s / %s/m1 rw - ext4 /dev/root rw\n' "$rootdev" $B > $L/kroot
+dry -I $L/kroot
+p '/dev/root %s/m1 ext4\n' $B > $L/kroot
+dry -I $L/kroot
 p '/dev/fx7 %s/un ext4 defaults\n/dev/fx7 %s/m1 ext4\n/dev/fx8 %s/ro ext4\n/dev/fx8 %s/m2 ext4\n/dev/fx9 %s/file ext4\n/dev/fx9 %s/m4 ext4\n/dev/fy %s/m5 tmpfs\n/dev/fy %s/m\\0403 ext4\n' $B $B $B $B $B $B $B $B > $L/ord
 dry -I $L/ord
 p '/dev/fx1 %s/m1 ext4\n' $B > $L/one; : > $L/empty; p '# only\n\n' > $L/comment; p 'garbage\n' > $L/garb

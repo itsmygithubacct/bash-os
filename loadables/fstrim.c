@@ -67,6 +67,10 @@
 #ifndef FSTRIM_DEVDISK_ROOT
 #  define FSTRIM_DEVDISK_ROOT "/dev/disk"
 #endif
+#define KERNEL_ROOT_CMDLINE FSTRIM_CMDLINE_PATH
+#define KERNEL_ROOT_SYSFS FSTRIM_SYSFS_ROOT
+#define KERNEL_ROOT_DEVDISK FSTRIM_DEVDISK_ROOT
+#include "kernel-root.h"
 
 #define BF_AUTOFS_MAGIC 0x0187
 
@@ -693,19 +697,26 @@ bf_parse_fstab_line (bf_table *t, const char *s)
 }
 
 /* mountinfo: ID PARENT MAJ:MIN ROOT TARGET VFS-OPTS [OPTIONAL...] - TYPE
- * SOURCE FS-OPTS. Options are matched against both option lists. */
+ * SOURCE FS-OPTS. Options are matched against both option lists. As in
+ * libmount, the first /dev/root source is resolved to its device and the
+ * result, kept in SYSROOT, serves every later one. */
 static int
-bf_parse_mountinfo_line (bf_table *t, const char *s)
+bf_parse_mountinfo_line (bf_table *t, const char *s, char **sysroot)
 {
     const char *sep;
     size_t l, tl, sl, vl, fl = 0;
     const char *tgt, *vfs, *type, *src, *fso = NULL;
-    char *opts;
+    char *opts, *dev;
+    unsigned maj = 0, min = 0;
     int i;
 
-    for (i = 0; i < 4; i++)
-        if (!bf_word (&s, &l))
+    for (i = 0; i < 4; i++) {
+        const char *w = bf_word (&s, &l);
+        if (!w)
             return 0;
+        if (i == 2 && sscanf (w, "%u:%u", &maj, &min) != 2)
+            maj = min = 0;
+    }
     if (!(tgt = bf_word (&s, &tl)) || !(vfs = bf_word (&s, &vl)))
         return 0;
     sep = strstr (s, " - ");
@@ -727,7 +738,13 @@ bf_parse_mountinfo_line (bf_table *t, const char *s)
         opts[vl] = ',';
         memcpy (opts + vl + 1, fso, fl);
         opts[vl + 1 + fl] = '\0';
-        return bf_table_add (t, bf_dup_unmangled (src, sl), bf_dup_unmangled (tgt, tl),
+        dev = bf_dup_unmangled (src, sl);
+        if (dev && !strcmp (dev, "/dev/root")
+            && (*sysroot || (*sysroot = kr_mount_root (maj, min)))) {
+            free (dev);
+            dev = strdup (*sysroot);
+        }
+        return bf_table_add (t, dev, bf_dup_unmangled (tgt, tl),
                              bf_dup_unmangled (type, typel), opts);
     }
 }
@@ -738,7 +755,7 @@ static int
 bf_table_parse (bf_table *t, const char *file)
 {
     FILE *f = fopen (file, "re");
-    char *line = NULL;
+    char *line = NULL, *sysroot = NULL;
     size_t cap = 0;
     int mountinfo = -1, rc = 0;
 
@@ -754,7 +771,7 @@ bf_table_parse (bf_table *t, const char *file)
             continue;
         if (mountinfo < 0)
             mountinfo = sscanf (s, "%u %u", &a, &b) == 2;
-        if ((mountinfo ? bf_parse_mountinfo_line (t, s)
+        if ((mountinfo ? bf_parse_mountinfo_line (t, s, &sysroot)
                        : bf_parse_fstab_line (t, s)) < 0) {
             rc = -1;
             errno = ENOMEM;
@@ -767,119 +784,23 @@ bf_table_parse (bf_table *t, const char *file)
             errno = EIO;
     }
     free (line);
+    free (sysroot);
     fclose (f);
     return rc;
 }
 
-static int
-bf_is_tag (const char *s, const char **val)
-{
-    static const char *const tags[] = { "LABEL", "UUID", "PARTLABEL", "PARTUUID", "ID", NULL };
-    for (int i = 0; tags[i]; i++) {
-        size_t n = strlen (tags[i]);
-        if (!strncmp (s, tags[i], n) && s[n] == '=') {
-            if (val)
-                *val = s + n + 1;
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* LABEL=, UUID=, PARTLABEL=, PARTUUID= and ID= through the udev symlinks */
-static char *
-bf_resolve_tag (const char *spec)
-{
-    static const char *const tags[] = { "LABEL", "UUID", "PARTLABEL", "PARTUUID", "ID", NULL };
-    static const char *const dirs[] = { "by-label", "by-uuid", "by-partlabel", "by-partuuid", "by-id", NULL };
-    char path[PATH_MAX], val[NAME_MAX + 1];
-    struct stat st;
-    const char *v;
-    size_t n;
-
-    for (int i = 0; tags[i]; i++) {
-        size_t tl = strlen (tags[i]);
-        if (strncmp (spec, tags[i], tl) || spec[tl] != '=')
-            continue;
-        v = spec + tl + 1;
-        n = strlen (v);
-        if (n >= 2 && (v[0] == '"' || v[0] == '\'') && v[n - 1] == v[0]) {
-            v++;
-            n -= 2;
-        }
-        if (!n || n > NAME_MAX || memchr (v, '/', n))
-            return NULL;
-        memcpy (val, v, n);
-        val[n] = '\0';
-        snprintf (path, sizeof path, "%s/%s/%s", FSTRIM_DEVDISK_ROOT, dirs[i], val);
-        /* libblkid accepts udev tag links only when they name a block device. */
-        if (stat (path, &st) != 0 || !S_ISBLK (st.st_mode))
-            return NULL;
-        return realpath (path, NULL);
-    }
-    return NULL;
-}
-
-/* libmount mnt_guess_system_root(): root= from the kernel command line,
+/* fstrim -A without a "/" entry: root= from the kernel command line,
  * otherwise the device holding "/". */
 static char *
 bf_guess_root (void)
 {
-    FILE *f = fopen (FSTRIM_CMDLINE_PATH, "re");
-    char *line = NULL, *spec = NULL;
-    size_t cap = 0;
-    unsigned maj = 0, min = 0;
-    int have = 0;
+    struct stat st;
+    int given;
+    char *root = kr_cmdline_root (&given);
 
-    if (f) {
-        if (getline (&line, &cap, f) > 0) {
-            for (char *tok = strtok (line, " \t\n"); tok; tok = strtok (NULL, " \t\n"))
-                if (!strncmp (tok, "root=", 5)) {
-                    free (spec);
-                    spec = strdup (tok + 5);
-                }
-        }
-        free (line);
-        fclose (f);
-    }
-    if (spec && *spec) {
-        char *r = NULL;
-        if (spec[0] == '/')
-            return spec;
-        if (bf_is_tag (spec, NULL))
-            r = bf_resolve_tag (spec);
-        else if (sscanf (spec, "%u:%u", &maj, &min) == 2)
-            have = 1;
-        free (spec);
-        if (r || !have)
-            return r;
-    } else
-        free (spec);
-
-    if (!have) {
-        struct stat st;
-        if (stat ("/", &st) != 0)
-            return NULL;
-        maj = major (st.st_dev);
-        min = minor (st.st_dev);
-    }
-
-    char path[PATH_MAX], buf[PATH_MAX];
-    snprintf (path, sizeof path, "%s/dev/block/%u:%u/uevent", FSTRIM_SYSFS_ROOT, maj, min);
-    f = fopen (path, "re");
-    if (!f)
-        return NULL;
-    char *res = NULL;
-    while (fgets (buf, sizeof buf, f))
-        if (!strncmp (buf, "DEVNAME=", 8)) {
-            buf[strcspn (buf, "\n")] = '\0';
-            size_t n = strlen (buf + 8) + 6;
-            if ((res = malloc (n)))
-                snprintf (res, n, "/dev/%s", buf + 8);
-            break;
-        }
-    fclose (f);
-    return res;
+    if (given || stat ("/", &st) != 0)
+        return root;
+    return kr_devno_path (major (st.st_dev), minor (st.st_dev));
 }
 
 /* util-linux is_unwanted_fs() plus the access() test of the trim loop */
@@ -1027,11 +948,11 @@ bf_all_from_file (const bf_opts *o, const char *file)
             fs->gone = 1;
             continue;
         }
-        /* An unresolvable tag drops the entry, also for "/"; a "/" source
-           such as /dev/root is reported as written (util-linux 2.41: the
+        /* An unresolvable tag drops the entry, also for "/"; an fstab "/"
+           source such as /dev/root is reported as written (util-linux 2.41: the
            root= guess only stands in for a missing "/" entry). */
-        if (bf_is_tag (fs->src, NULL)) {
-            char *r = o->fstab ? bf_resolve_tag (fs->src) : NULL;
+        if (kr_tag (fs->src) >= 0) {
+            char *r = o->fstab ? kr_resolve_tag (fs->src) : NULL;
             if (!r) {
                 fs->gone = 1;
                 continue;

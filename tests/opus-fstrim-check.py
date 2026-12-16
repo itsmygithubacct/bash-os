@@ -51,6 +51,7 @@ NODES = [
     ('/mnt/eperm', 'd', '7:20', 'err=1'),
     ('/mnt/ebadf', 'd', '7:21', 'err=9'),
     ('/mnt/unplanned', 'd', '7:22'),
+    ('/dev/md0', 'b', '1:5', 'rdev=9:0'),
 ]
 
 def mi(target, typ, src, vfs='rw,relatime', fso='rw'):
@@ -115,6 +116,7 @@ def sysfs(root):
         w(f'devices/nvme0n1/nvme0n1p{n}/uevent', f'MAJOR=259\nMINOR={n}\nDEVNAME=nvme0n1p{n}\n')
     w('devices/dm-7/ro', '0\n')                      # no queue attribute: cannot discard
     w('devices/md0/queue/discard_granularity', '4096\n'); w('devices/md0/ro', '0\n')
+    w('devices/md0/uevent', 'MAJOR=9\nMINOR=0\nDEVNAME=md0\n')
     links = {'8:0': 'sda', '8:1': 'sda/sda1', '259:0': 'nvme0n1', '259:1': 'nvme0n1/nvme0n1p1',
              '259:2': 'nvme0n1/nvme0n1p2', '259:6': 'nvme0n1/nvme0n1p6', '253:7': 'dm-7',
              '9:0': 'md0'}
@@ -260,6 +262,27 @@ def main():
         check(f'-A drops an unresolvable / tag {label}', 'fstrim -n -A',
               '', cmdline=cmdline, trace='')
     (root / 'fstab').write_text(saved)
+
+    # --- /dev/root in the kernel's table ---------------------------------------
+    # The mount's device number wins when it has a matching device node. Without
+    # one the root= option decides. The first answer serves every later line.
+    root_line = '36 1 {} / {} rw shared:1 - ext4 /dev/root rw\n'
+    for label, dev, cmdline, want in (
+            ('from the device number', '9:0', 'root=UUID=rootuuid\n', '/dev/md0'),
+            ('from root= without a device node', '259:6', 'root=UUID=rootuuid\n', '/dev/nvme0n1'),
+            ('from root=PATH', '0:30', 'root=/dev/fx20 root=/dev/fx1 ro\n', '/dev/fx20'),
+            ('from root=MAJ:MIN', '0:30', 'root=259:6\n', '/dev/nvme0n1p6'),
+            ('from a packed root= number', '0:30', 'root=900\n', '/dev/md0'),
+            ('unresolved', '0:30', 'root=UUID=missing\n', '/dev/root'),
+            ('unresolved without root=', '0:30', 'quiet\n', '/dev/root')):
+        (root / 'mountinfo').write_text(root_line.format(dev, '/mnt/a'))
+        check(f'-a resolves /dev/root {label}', 'fstrim -n -a',
+              f'/mnt/a: 0 B (dry run) trimmed on {want}\n', cmdline=cmdline, trace=oc('/mnt/a'))
+    (root / 'mountinfo').write_text(root_line.format('9:0', '/mnt/a')
+                                    + root_line.format('259:6', '/mnt/sub/over'))
+    check('-a reuses the first resolved root', 'fstrim -n -a',
+          '/mnt/a: 0 B (dry run) trimmed on /dev/md0\n', trace=oc('/mnt/a'))
+    (root / 'mountinfo').write_text(MOUNTINFO)
 
     # --- -I: ordinary files, unmounted directories, nested paths ---------------
     (L / 'notmounted').write_text(

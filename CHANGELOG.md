@@ -10,6 +10,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `tar --listed-incremental` starts each snapshot after every earlier file time on Linux 6.13 and later, where a file time can be ahead of the kernel's coarse clock. A file changed just before a dump is no longer stored again at the next level.
 - `dmesg -T` shows the time since boot when the boot time is too large to hold in microseconds.
 - The utmp readers and writers, including `top`'s user count, use the target C library's record size. This fixes the build for glibc targets such as aarch64, where a record is 400 bytes.
+- `fstrim --all` and `mount` show the real device for a root filesystem the kernel lists as `/dev/root`, as util-linux does. `fstrim` also skips that device when it cannot discard.
 - `xz` builds with liblzma older than 5.6 and computes the same default block size.
 
 ### Building and testing
