@@ -31,13 +31,16 @@
 #endif
 
 #include <stdio.h>
+#include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <ctype.h>
 #include <regex.h>
 
 #include "loadables.h"
 #include "gnu-quote.h"
+#include "closed-stdout.h"
 #include "shim-prog-name.h"
 #include "argv-permute.h"
 
@@ -88,29 +91,47 @@ cs_print_size (FILE *f, int silent)
     printf ("%ld\n", pos);
 }
 
-/* Validate a -b suffix-format: GNU requires exactly one printf integer
-   conversion specification (% ... d/i/o/u/x/X) and rejects others. We do a
-   light check: there must be a '%' that is not '%%', and the conversion
-   letter must be an integer conversion. Returns 0 on success, -1 on error. */
+/* Whether the -b format has exactly one conversion, of an integer and with
+   flags that fit it. GNU's diagnostic otherwise. */
 static int
 cs_check_suffix_format (const char *fmt)
 {
     int conversions = 0;
-    const char *p = fmt;
-    while ((p = strchr (p, '%')) != NULL) {
-        if (p[1] == '%') { p += 2; continue; }
-        /* Skip flags, width, precision up to the conversion letter. */
+
+    for (const char *p = fmt; (p = strchr (p, '%')) != NULL; p++) {
+        if (p[1] == '%') { p++; continue; }
+        if (conversions++) {
+            builtin_error ("too many %% conversion specifications in suffix");
+            return 0;
+        }
+        int grouped = 0, alternate = 0;
         const char *q = p + 1;
-        while (*q && (strchr ("-+ #0", *q) != NULL)) q++;
-        while (*q >= '0' && *q <= '9') q++;
-        if (*q == '.') { q++; while (*q >= '0' && *q <= '9') q++; }
-        if (*q == '\0') return -1;
-        if (strchr ("diouxX", *q) == NULL) return -1;
-        conversions++;
-        p = q + 1;
+        for (; *q && strchr ("-'#0", *q); q++) {
+            grouped |= *q == '\'';
+            alternate |= *q == '#';
+        }
+        while (isdigit ((unsigned char) *q)) q++;
+        if (*q == '.') { q++; while (isdigit ((unsigned char) *q)) q++; }
+        if (!*q) {
+            builtin_error ("missing conversion specifier in suffix");
+            return 0;
+        }
+        if (!strchr ("diuoxX", *q)) {
+            builtin_error (isprint ((unsigned char) *q)
+                           ? "invalid conversion specifier in suffix: %c"
+                           : "invalid conversion specifier in suffix: \\%.3o", (unsigned char) *q);
+            return 0;
+        }
+        if ((alternate && strchr ("diu", *q)) || (grouped && strchr ("oxX", *q))) {
+            builtin_error ("invalid flags in conversion specification: %%%.*s",
+                           (int) (q - p), p + 1);
+            return 0;
+        }
+        p = q;
     }
-    if (conversions != 1) return -1;
-    return 0;
+    if (!conversions)
+        builtin_error ("missing %% conversion specification in suffix");
+    return conversions;
 }
 
 static int
@@ -192,7 +213,7 @@ cs_open_stdin (void)
     if (!in) {
         int error = errno;
         if (fd >= 0) close (fd);
-        builtin_error ("stdin: %s", strerror (error));
+        builtin_error ("read error: %s", strerror (error));
     }
     return in;
 }
@@ -206,6 +227,129 @@ cs_bad_pattern (const char *w)
     free (q);
 }
 
+/* The decimal number that TEXT is: blanks, a plus sign and digits, nothing
+   more. 0 when it is something else or too large. */
+static int
+cs_number (const char *text, long *value)
+{
+    char *end;
+    const char *d = text;
+    while (isspace ((unsigned char) *d)) d++;
+    if (*d == '+') d++;
+    if (!isdigit ((unsigned char) *d)) return 0;
+    errno = 0;
+    *value = strtol (d, &end, 10);
+    return !*end && errno != ERANGE;
+}
+
+/* "{N}" or "{*}" after a pattern: how often to repeat it, -1 for "{*}". */
+static int
+cs_repeat (const char *w, cs_pat *cp)
+{
+    size_t n = strlen (w);
+    /* GNU names the word without its last character here. */
+    char *inner = savestring (w);
+    int ok = 1;
+    if (w[n - 1] != '}') {
+        char *q = bos_quote (w);
+        builtin_error ("%s: '}' is required in repeat count", q ? q : w);
+        free (q);
+        ok = 0;
+    } else {
+        inner[n - 1] = '\0';
+        if (!strcmp (inner, "{*"))
+            cp->repeat = -1;
+        else if (!cs_number (inner + 1, &cp->repeat)) {
+            char *q = bos_quote (inner);
+            builtin_error ("%s}: integer required between '{' and '}'", q ? q : inner);
+            free (q);
+            ok = 0;
+        }
+    }
+    free (inner);
+    return ok;
+}
+
+/* Read the words of LIST into PATS and set *N_PAT to how many there are,
+   counting only complete ones after an error. 1 when all are good. */
+static int
+cs_parse_patterns (WORD_LIST *list, cs_pat *pats, int *n_pat)
+{
+    int i = 0;
+    long previous = 0;
+    *n_pat = 0;
+    for (WORD_LIST *p = list; p; p = p->next, *n_pat = ++i) {
+        const char *w = p->word->word;
+        cs_pat *cp = &pats[i];
+        cp->word = w;        /* original token, used verbatim in GNU errors */
+        if (w[0] == '/' || w[0] == '%') {
+            const char *end = strrchr (w + 1, w[0]);
+            if (!end) {
+                builtin_error ("%s: closing delimiter '%c' missing", w, w[0]);
+                return 0;
+            }
+            char *re_buf = savestring (w + 1);
+            re_buf[end - w - 1] = '\0';
+            int rc = regcomp (&cp->re, re_buf, REG_EXTENDED);
+            free (re_buf);
+            if (rc != 0) {
+                char why[256], *q = bos_quote (w);
+                regerror (rc, &cp->re, why, sizeof why);
+                builtin_error ("%s: invalid regular expression: %s", q ? q : w, why);
+                free (q);
+                return 0;
+            }
+            cp->re_compiled = 1;
+            cp->kind = (w[0] == '/') ? CS_REGEX : CS_SKIP;
+            /* Trailing [+OFF], [-OFF] or unsigned [OFF] after the closing
+               delimiter; anything else there is an error, as in GNU. */
+            if (end[1]) {
+                int minus = end[1] == '-';
+                const char *d = end + 1 + minus;
+                if ((minus && !isdigit ((unsigned char) *d)) || !cs_number (d, &cp->offset)) {
+                    char *q = bos_quote (w);
+                    builtin_error ("%s: integer expected after delimiter", q ? q : w);
+                    free (q);
+                    regfree (&cp->re);
+                    return 0;
+                }
+                if (minus) cp->offset = -cp->offset;
+            }
+        } else {
+            cp->kind = CS_LINENO;
+            if (!cs_number (w, &cp->lineno)) {
+                cs_bad_pattern (w);
+                return 0;
+            }
+            if (cp->lineno == 0) {
+                builtin_error ("%s: line number must be greater than zero", w);
+                return 0;
+            }
+            if (cp->lineno <= previous) {
+                char *q = bos_quote (w);
+                if (cp->lineno < previous)
+                    builtin_error ("line number %s is smaller than preceding line number, %ld",
+                                   q ? q : w, previous);
+                else
+                    builtin_error ("warning: line number %s is the same as preceding line number",
+                                   q ? q : w);
+                free (q);
+                if (cp->lineno < previous)
+                    return 0;
+            }
+            previous = cp->lineno;
+        }
+        if (p->next && p->next->word->word[0] == '{') {
+            p = p->next;
+            if (!cs_repeat (p->word->word, cp)) {
+                if (cp->re_compiled) regfree (&cp->re);
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 static int csplit_main (WORD_LIST *);
 
 /* Options may follow the operands and short options may share a word, as
@@ -215,7 +359,9 @@ csplit_builtin (WORD_LIST *list)
 {
     static const char *const long_args[] = { "prefix", "suffix-format", "digits", NULL };
     WORD_LIST *args = bos_permute (list, "f:b:kn:sqz", long_args);
+    int held = bos_hold_stdout ();
     int rc = csplit_main (args);
+    bos_release_stdout (held);
     dispose_words (args);
     return rc;
 }
@@ -289,8 +435,7 @@ csplit_main (WORD_LIST *list)
             prefix = val;
         else if (opt == 'b') {
             sfmt = val;
-            if (cs_check_suffix_format (sfmt) != 0)
-                { builtin_error ("invalid suffix format: %s", sfmt); return EXECUTION_FAILURE; }
+            if (!cs_check_suffix_format (sfmt)) return EXECUTION_FAILURE;
         }
         list = list->next;
     }
@@ -307,102 +452,31 @@ csplit_main (WORD_LIST *list)
     const char *fname = list->word->word;
     list = list->next;
 
-    /* Parse the pattern list (each token from the WORD_LIST). */
-    int n_pat = 0;
-    for (WORD_LIST *p = list; p; p = p->next) n_pat++;
-    cs_pat *pats = calloc ((size_t) (n_pat + 1), sizeof *pats);
-    if (!pats) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
-    int i = 0;
-    long previous = 0;
-    for (WORD_LIST *p = list; p; p = p->next) {
-        const char *w = p->word->word;
-        cs_pat *cp = &pats[i];
-        cp->repeat = 0;
-        cp->word = w;        /* original token — used verbatim in GNU errors */
-        if (w[0] == '{' && (w[1] == '*' || (w[1] >= '0' && w[1] <= '9'))) {
-            /* repeat directive — modifies the PREVIOUS pattern. */
-            if (i == 0) { cs_bad_pattern (w); free (pats); return EXECUTION_FAILURE; }
-            if (w[1] == '*') pats[i - 1].repeat = -1;
-            else             pats[i - 1].repeat = atol (w + 1);
-            n_pat--;
-            continue;
-        }
-        if (w[0] == '/' || w[0] == '%') {
-            const char *end = strrchr (w + 1, w[0]);
-            if (!end || end == w) { builtin_error ("%s: closing delimiter '%c' missing", w, w[0]); free (pats); return EXECUTION_FAILURE; }
-            size_t rl = (size_t) (end - w - 1);
-            char *re_buf = malloc (rl + 1);
-            if (!re_buf) { builtin_error ("out of memory"); free (pats); return EXECUTION_FAILURE; }
-            memcpy (re_buf, w + 1, rl);
-            re_buf[rl] = '\0';
-            int rc = regcomp (&cp->re, re_buf, REG_EXTENDED);
-            free (re_buf);
-            if (rc != 0) {
-                char why[256], *q = bos_quote (w);
-                regerror (rc, &cp->re, why, sizeof why);
-                builtin_error ("%s: invalid regular expression: %s", q ? q : w, why);
-                free (q);
-                free (pats);
-                return EXECUTION_FAILURE;
-            }
-            cp->re_compiled = 1;
-            cp->kind = (w[0] == '/') ? CS_REGEX : CS_SKIP;
-            /* Trailing [+OFF], [-OFF] or unsigned [OFF] after the closing
-               delimiter; anything else there is an error, as in GNU. */
-            if (end[1]) {
-                const char *d = end + 1;
-                if (*d == '+' || *d == '-') d++;
-                char *stop = NULL;
-                errno = 0;
-                long off = (*d >= '0' && *d <= '9') ? strtol (d, &stop, 10) : 0;
-                if (!stop || *stop || errno == ERANGE) {
-                    char *q = bos_quote (w);
-                    builtin_error ("%s: integer expected after delimiter", q ? q : w);
-                    free (q);
-                    regfree (&cp->re);
-                    free (pats);
-                    return EXECUTION_FAILURE;
-                }
-                cp->offset = end[1] == '-' ? -off : off;
-            }
-            i++;
-            continue;
-        }
-        if (w[0] >= '0' && w[0] <= '9') {
-            cp->kind = CS_LINENO;
-            cp->lineno = atol (w);
-            if (cp->lineno <= previous) {
-                char *q = bos_quote (w);
-                if (cp->lineno == 0)
-                    builtin_error ("0: line number must be greater than zero");
-                else if (cp->lineno < previous)
-                    builtin_error ("line number %s is smaller than preceding line number, %ld",
-                                   q ? q : w, previous);
-                else
-                    builtin_error ("warning: line number %s is the same as preceding line number",
-                                   q ? q : w);
-                free (q);
-                if (!cp->lineno || cp->lineno < previous) {
-                    for (int j = 0; j < i; j++)
-                        if (pats[j].re_compiled) regfree (&pats[j].re);
-                    free (pats);
-                    return EXECUTION_FAILURE;
-                }
-            }
-            previous = cp->lineno;
-            i++;
-            continue;
-        }
-        cs_bad_pattern (w);
-        free (pats);
-        return EXECUTION_FAILURE;
-    }
-
     int from_stdin = !strcmp (fname, "-");
     FILE *fin = from_stdin ? cs_open_stdin () : fopen (fname, "r");
     if (!fin) {
-        if (!from_stdin) builtin_error ("%s: %s", fname, strerror (errno));
+        if (!from_stdin) {
+            int error = errno;
+            char *q = bos_quoteaf (fname);
+            builtin_error ("cannot open %s for reading: %s", q ? q : fname, strerror (error));
+            free (q);
+        }
+        return EXECUTION_FAILURE;
+    }
+
+    /* Parse the pattern list (each token from the WORD_LIST). */
+    int n_pat = 0, parsed = 0;
+    for (WORD_LIST *p = list; p; p = p->next) n_pat++;
+    cs_pat *pats = calloc ((size_t) (n_pat + 1), sizeof *pats);
+    if (!pats)
+        builtin_error ("out of memory");
+    else
+        parsed = cs_parse_patterns (list, pats, &n_pat);
+    if (parsed <= 0) {
+        for (int j = 0; pats && j < n_pat; j++)
+            if (pats[j].re_compiled) regfree (&pats[j].re);
         free (pats);
+        fclose (fin);
         return EXECUTION_FAILURE;
     }
 
@@ -611,6 +685,15 @@ finish:
         if (pats[j].re_compiled) regfree (&pats[j].re);
     free (pats);
 
+    /* Sizes that could not be written leave the pieces in place. */
+    int unwritten = 0;
+    if (fflush (stdout) == EOF || ferror (stdout)) {
+        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        __fpurge (stdout);
+        clearerr (stdout);
+        unwritten = 1;
+    }
+
     if (err && !keep) {
         for (int j = 0; j < chunk_idx && j < 1024; j++)
             if (created_names[j]) unlink (created_names[j]);
@@ -620,7 +703,7 @@ finish:
     for (long j = 0; j < nlines; j++) free (lines[j].buf);
     free (lines);
 #undef EMIT_CHUNK
-    return err ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+    return err || unwritten ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
 char *csplit_doc[] = {
