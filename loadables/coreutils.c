@@ -74,6 +74,7 @@
 #include "error.h"
 #include "bl-output.h"
 #include "gnu-quote.h"
+#include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include <limits.h>
 
@@ -517,7 +518,7 @@ bcu_shell_quote (const char *s)
 }
 
 /* A file name in a diagnostic: bare when that is unambiguous. */
-#define bcu_quotef bcu_shell_quote
+#define bcu_quotef bos_quotef
 
 /* Option scanning in the manner of glibc getopt_long: short clusters,
    "-oARG" and "-o ARG", long options as "--name=ARG" or "--name ARG",
@@ -4523,39 +4524,6 @@ bcu_nf_try (void)
   return EXECUTION_FAILURE;
 }
 
-/* An exact name or a unique abbreviation, as GNU argmatch accepts. */
-static int
-bcu_nf_argmatch (const char *opt, const char *arg, const char *const *names)
-{
-  size_t len = strlen (arg);
-  int found = -1, ambiguous = 0;
-  for (int i = 0; names[i]; i++)
-    {
-      if (strcmp (names[i], arg) == 0)
-        return i;
-      if (len && strncmp (names[i], arg, len) == 0)
-        {
-          if (found >= 0) ambiguous = 1;
-          else found = i;
-        }
-    }
-  if (found >= 0 && !ambiguous)
-    return found;
-  char *q = bos_quote (arg);
-  builtin_error ("%s argument %s for '%s'", ambiguous ? "ambiguous" : "invalid",
-                 q ? q : arg, opt);
-  free (q);
-  fprintf (stderr, "Valid arguments are:\n");
-  for (int i = 0; names[i]; i++)
-    {
-      q = bos_quote (names[i]);
-      fprintf (stderr, "  - %s\n", q ? q : names[i]);
-      free (q);
-    }
-  bcu_nf_try ();
-  return -1;
-}
-
 static void
 bcu_nf_error_quoted (const char *fmt, const char *arg)
 {
@@ -5107,12 +5075,12 @@ bcu_nf_option (bcu_numfmt_t *nf, const char *name, const char *arg,
   int k;
   if (!strcmp (name, "from"))
     {
-      if ((k = bcu_nf_argmatch ("--from", arg, bcu_nf_from_names)) < 0) return EXECUTION_FAILURE;
+      if ((k = bos_argmatch ("numfmt", "--from", arg, bcu_nf_from_names, NULL)) < 0) return EXECUTION_FAILURE;
       nf->from = bcu_nf_from_types[k];
     }
   else if (!strcmp (name, "to"))
     {
-      if ((k = bcu_nf_argmatch ("--to", arg, bcu_nf_to_names)) < 0) return EXECUTION_FAILURE;
+      if ((k = bos_argmatch ("numfmt", "--to", arg, bcu_nf_to_names, NULL)) < 0) return EXECUTION_FAILURE;
       nf->to = bcu_nf_to_types[k];
     }
   else if (!strcmp (name, "from-unit"))
@@ -5121,12 +5089,12 @@ bcu_nf_option (bcu_numfmt_t *nf, const char *name, const char *arg,
     { if (bcu_nf_unit_size (arg, &nf->to_unit) < 0) return EXECUTION_FAILURE; }
   else if (!strcmp (name, "round"))
     {
-      if ((k = bcu_nf_argmatch ("--round", arg, bcu_nf_round_names)) < 0) return EXECUTION_FAILURE;
+      if ((k = bos_argmatch ("numfmt", "--round", arg, bcu_nf_round_names, NULL)) < 0) return EXECUTION_FAILURE;
       nf->round = (bcu_round_t) k;
     }
   else if (!strcmp (name, "invalid"))
     {
-      if ((k = bcu_nf_argmatch ("--invalid", arg, bcu_nf_inval_names)) < 0) return EXECUTION_FAILURE;
+      if ((k = bos_argmatch ("numfmt", "--invalid", arg, bcu_nf_inval_names, NULL)) < 0) return EXECUTION_FAILURE;
       nf->inval = (bcu_inval_t) k;
     }
   else if (!strcmp (name, "padding"))
@@ -5504,7 +5472,7 @@ bcu_shred_one (const char *path, int passes, int zero_pass, int remove_how,
       else
         errno = EACCES;
     }
-  if (fd < 0) { builtin_error ("%s: failed to open for writing: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+  if (fd < 0) { builtin_error ("%s: failed to open for writing: %s", bos_qf (path), strerror (errno)); return EXECUTION_FAILURE; }
   off_t sz;
   if (fixed_size >= 0) sz = (off_t) fixed_size;
   else
@@ -5596,16 +5564,11 @@ bcu_shred_run (WORD_LIST *list)
           if (n == 8 && strncmp (a, "--remove", n) == 0)
             {
               const char *how = eq ? eq + 1 : "wipesync";
-              if (strcmp (how, "unlink") == 0) remove_how = BCU_RM_UNLINK;
-              else if (strcmp (how, "wipe") == 0) remove_how = BCU_RM_WIPE;
-              else if (strcmp (how, "wipesync") == 0) remove_how = BCU_RM_WIPESYNC;
-              else
-                {
-                  builtin_error ("invalid argument '%s' for '--remove'", how);
-                  fputs ("Valid arguments are:\n  - 'unlink'\n  - 'wipe'\n  - 'wipesync'\n", stderr);
-                  bos_shim_try_help ("shred");
-                  return EXECUTION_FAILURE;
-                }
+              static const char *const names[] = { "unlink", "wipe", "wipesync", NULL };
+              static const int values[] = { BCU_RM_UNLINK, BCU_RM_WIPE, BCU_RM_WIPESYNC };
+              int chosen = bos_argmatch ("shred", "--remove", how, names, values);
+              if (chosen < 0) return EXECUTION_FAILURE;
+              remove_how = chosen;
               continue;
             }
           char opt = 0;
@@ -5823,7 +5786,6 @@ bcu_groups_cmd (WORD_LIST *list)
  * failure gives status 1; diagnostics read "install: ...".
  * =================================================================== */
 
-#include "gnu-longopt.h"
 #include "gnu-mode.h"
 #include "child-wait.h"
 #include "findcmd.h"
@@ -5858,6 +5820,14 @@ bcu_inst_fail (const char *before, const char *name, const char *after, int erro
   builtin_error ("%s%s%s%s%s", before, q ? q : name, after,
                  error ? ": " : "", error ? strerror (error) : "");
   free (q);
+}
+
+/* "BEFORE NAME: ERROR" for a directory, whose name install -d puts in the
+   locale's quotation marks and -D in the shell's. */
+static void
+bcu_inst_dir_fail (const bcu_inst *o, const char *before, const char *name, int error)
+{
+  builtin_error ("%s %s: %s", before, o->dir_arg ? bos_q (name) : bos_qaf (name), strerror (error));
 }
 
 /* Print "install: creating directory 'NAME'" for -v. */
@@ -5927,7 +5897,7 @@ bcu_inst_mkdirs (const bcu_inst *o, const char *path, int with_last)
         }
       else if (error == EEXIST)
         error = errno;
-      bcu_inst_fail ("cannot create directory ", name, "", error);
+      bcu_inst_dir_fail (o, "cannot create directory", name, error);
       free (prefix);
       return -1;
     }
@@ -5951,26 +5921,26 @@ bcu_inst_make_dir (const bcu_inst *o, const char *path)
     {
       int stat_error = errno;
       if (made || error == ENOENT || error == ENOTDIR)
-        bcu_inst_fail ("cannot create directory ", path, "", made ? stat_error : error);
+        bcu_inst_dir_fail (o, "cannot create directory", path, made ? stat_error : error);
       else
-        bcu_inst_fail ("cannot change permissions of ", path, "", stat_error);
+        bcu_inst_dir_fail (o, "cannot change permissions of", path, stat_error);
       return -1;
     }
   if (!S_ISDIR (st.st_mode))
     {
-      bcu_inst_fail ("cannot create directory ", path, "", made ? ENOTDIR : error);
+      bcu_inst_dir_fail (o, "cannot create directory", path, made ? ENOTDIR : error);
       return -1;
     }
   if (o->uid != (uid_t) -1 || o->gid != (gid_t) -1)
     {
       if (lchown (path, o->uid, o->gid) < 0)
         {
-          bcu_inst_fail ("cannot change owner and permissions of ", path, "", errno);
+          bcu_inst_dir_fail (o, "cannot change owner and permissions of", path, errno);
           return -1;
         }
       if (stat (path, &st) < 0)
         {
-          bcu_inst_fail ("cannot change permissions of ", path, "", errno);
+          bcu_inst_dir_fail (o, "cannot change permissions of", path, errno);
           return -1;
         }
     }
@@ -5981,7 +5951,7 @@ bcu_inst_make_dir (const bcu_inst *o, const char *path)
     : 0755;
   if ((st.st_mode & BOS_MODE_BITS) != want && chmod (path, want) < 0)
     {
-      bcu_inst_fail ("cannot change permissions of ", path, "", errno);
+      bcu_inst_dir_fail (o, "cannot change permissions of", path, errno);
       return -1;
     }
   return 0;
@@ -6991,7 +6961,7 @@ bcu_mknod_run (WORD_LIST *list)
   if (explicit_mode) umask (saved_mask);
   if (result < 0)
     {
-      builtin_error ("%s: %s", path, strerror (saved_errno));
+      builtin_error ("%s: %s", bos_qf (path), strerror (saved_errno));
       return EXECUTION_FAILURE;
     }
   return EXECUTION_SUCCESS;
