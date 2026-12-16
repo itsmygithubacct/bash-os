@@ -194,6 +194,15 @@
       "script": "rc=0\nout=$(pgrep -Y </dev/null 2>&1) || rc=$?\nprintf '%s\\n' \"$out\" | sed -n '1,4p'\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "long-name-warning",
+      "kind": "contract",
+      "purpose": "r134-a6-029: a pattern of more than 15 characters cannot match a process name; pgrep and pkill say so unless -f or -v is given or the pattern has alternatives.",
+      "script": "for a in 1234567890123456 123456789012345 \"-x 1234567890123456\" \"-f nosuch[9]0123456\" \"1234567890|23456789\" \"[1234567890123456]x\" éééééééé; do rc=0; pgrep $a 2>&1 || rc=$?; echo \"pgrep $a: $rc\"; done\nrc=0; pkill 1234567890123456 2>&1 || rc=$?; echo \"pkill: $rc\"\n",
+      "expected_status": 0,
+      "stdout": "pgrep: pattern that searches for process name longer than 15 characters will result in zero matches\nTry `pgrep -f' option to match against the complete command line.\npgrep 1234567890123456: 1\npgrep 123456789012345: 1\npgrep: pattern that searches for process name longer than 15 characters will result in zero matches\nTry `pgrep -f' option to match against the complete command line.\npgrep -x 1234567890123456: 1\npgrep -f nosuch[9]0123456: 1\npgrep 1234567890|23456789: 1\npgrep [1234567890123456]x: 1\npgrep: pattern that searches for process name longer than 15 characters will result in zero matches\nTry `pgrep -f' option to match against the complete command line.\npgrep éééééééé: 1\npkill: pattern that searches for process name longer than 15 characters will result in zero matches\nTry `pkill -f' option to match against the complete command line.\npkill: 1\n",
+      "stderr": "empty"
     }
   ]
 }
