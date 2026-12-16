@@ -501,9 +501,9 @@ cpio -o --bogus
 cpio -i nosuch </dev/null
 cpio -i -F nosuch
 echo nosuch | cpio -o
-echo f | cpio -o -H x
-echo f | cpio -p nosuch
-echo f | cpio -p
+cpio -o -H x <f
+cpio -p nosuch <f
+cpio -p <f
 cpio -o x </dev/null
 cpio -it <f
 cpio -i -R nosuchuser </dev/null
