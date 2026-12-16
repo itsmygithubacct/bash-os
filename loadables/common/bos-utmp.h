@@ -8,7 +8,9 @@
  * record (utmp(5)): 32-bit ut_session and 32-bit tv_sec/tv_usec. Each
  * loadable that reads or writes these files directly includes this after
  * <utmp.h>, so struct utmp means the glibc record everywhere (guest pass
- * 53, G252). With glibc it is the system's own struct.
+ * 53, G252). With glibc it is the system's own struct, which is 400 bytes
+ * on 64-bit targets such as aarch64 that never had a 32-bit time ABI to
+ * share the files with.
  */
 #ifndef BOS_UTMP_H
 #define BOS_UTMP_H
@@ -36,6 +38,8 @@ struct bos_utmp
 #define utmp bos_utmp
 #endif
 
+#if !defined (__GLIBC__) || defined (__x86_64__)
 _Static_assert (sizeof (struct utmp) == 384, "utmp record must be glibc's 384 bytes");
+#endif
 
 #endif

@@ -67,6 +67,7 @@
  * flattened to builtins/_bl_key_bl_key.{c,h} by patch-bash-loadables.sh).
  * Bashtop uses it for arrow/PgUp/PgDn/Home/End scroll of the process
  * list — see btop_run_interactive's input dispatch. */
+#include "bos-utmp.h"
 #include "_bl_key_bl_key.h"
 #include "_bl_screen_screen.h"   /* ncurses-subset cell/diff TUI engine */
 
@@ -684,17 +685,13 @@ btop_meminfo_extra (long *free_kb, long *cache_kb)
 static int
 btop_user_sessions (void)
 {
-    /* utmp records: ut_type (short) first, USER_PROCESS == 7, 384 bytes each. */
     int fd = open ("/run/utmp", O_RDONLY | O_CLOEXEC);
     if (fd < 0) fd = open ("/var/run/utmp", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
-    unsigned char rec[384];
+    struct utmp rec;
     int users = 0;
-    while (read (fd, rec, sizeof rec) == (ssize_t) sizeof rec) {
-        short type;
-        memcpy (&type, rec, sizeof type);
-        if (type == 7 && rec[44]) users++;
-    }
+    while (read (fd, &rec, sizeof rec) == (ssize_t) sizeof rec)
+        if (rec.ut_type == USER_PROCESS && rec.ut_user[0]) users++;
     close (fd);
     return users;
 }
