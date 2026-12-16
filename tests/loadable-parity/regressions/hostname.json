@@ -40,6 +40,17 @@
       "requires": [
         "hostname"
       ]
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "The last form counts; usage errors end with 255",
+      "requires": [
+        "hostname"
+      ],
+      "script": "set +e\nfor a in \"-x\" \"a b\" \"-F\" \"-s x\" \"-d -s\" \"-s -d\" \"--nosuch\" \"--fqdn=x\" \"--a\" \"-F nosuch\"; do echo \"-- $a\"; hostname $a >o 2>e; r=$?; head -n 1 e | grep -v Usage; head -n 1 o | grep -v Usage; echo $r; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
