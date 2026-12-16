@@ -40,24 +40,30 @@ coverage and no historical timings. The broad inventory review date/source
 and measurement provenance remain unchanged; their scope notes identify the
 later addition separately.
 
+The [0.1.6 catalog](https://github.com/itsmygithubacct/bash-os/blob/v0.1.6/config/bash-loadables.list)
+adds `bashgettext`, `bashproctitle`, `bzip2recover`, `lz4`, `lz4cat` and
+`unlz4` to the last documented inventory. These six entries have no
+historical measurements. Their CSV rows carry the dates of the same broad
+review and timing dataset as the other rows.
+
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **292 loadables** (269 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 292 full-catalog entries.
+Full catalog: **298 loadables** (275 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 298 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 44 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **297 cases covering 248 loadables**; 248 passed the selected output checks and 0 failed on that measured binary. The other 50 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **44 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **93 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **50 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
 | core | 99 |
-| device | 171 |
-| server | 226 |
-| desktop | 165 |
-| full | 292 |
+| device | 172 |
+| server | 231 |
+| desktop | 169 |
+| full | 298 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -188,6 +194,7 @@ separate package. Fixture tests use a stand-in
 | [`bashclear`](../loadables/bashclear.c) | C D S T F | [Parity](../tests/loadable-parity/regressions/bashclear.json); [limited](#scope-notes) | clear; ncurses clear | N/M | P3 | Decide required option scope; see limitations. |
 | [`bashclock`](../loadables/bashclock.c) | D S F | [Bench checked](#case-bashclock-sleep) | —; Bash EPOCHREALTIME / Python time | 11.268 / 101.577 / 86.586; [bashclock-sleep](#case-bashclock-sleep), 126 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`bashdhcp`](../loadables/bashdhcp.c) | D S F | [Bench checked](#case-bashdhcp-parse-message) | udhcpc; dhclient / udhcpc | 5.662 / — / —; [bashdhcp-parse-message](#case-bashdhcp-parse-message), 126 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
+| [`bashgettext`](../loadables/bashgettext.c) | F | [Contract](../tests/gettext-catalog.sh) | —; API fixture | N/M | P3 | Define an API workload and metric, then measure. |
 | [`bashinotify`](../loadables/bashinotify.c) | D S F | [Contract](../tests/loadable-parity/regressions/bashinotify.json) | inotifyd (not in build); inotifywait (missing) | 11.727 / — / —; [bashinotify-drain](#case-bashinotify-drain), 123 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`bashio`](../loadables/bashio.c) | D S F | [Bench checked](#case-bashio-pread-hex) | —; Python os.pread/os.pwrite | 13.266 / 417.067 / 119.680; [bashio-pread-hex](#case-bashio-pread-hex), 80 passes; 2 cases total | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`bashjson`](../loadables/bashjson.c) | D S F | [Parity](../tests/loadable-parity/regressions/bashjson.json) | —; jq | 35.133 / — / 282.417; [bashjson](#case-bashjson), 67 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
@@ -195,6 +202,7 @@ separate package. Fixture tests use a stand-in
 | [`bashlogger`](../loadables/bashlogger.c) | D S F | [Contract](../tests/sol-bashlogger-socket.py); [S](../tests/sol-bashlogger-build-fixtures.sh) | logger; logger | N/M | P3 | Qualify additional logger CLI or daemon integration behavior when required; current API measurement is separate from the historical catalog timings. |
 | [`bashmount`](../loadables/bashmount.c) | D S F | [Parity](../tests/loadable-parity/regressions/bashmount.json) | mount; mount / umount / findmnt | 63.388 / — / 461.233; [bashmount-findmnt](#case-bashmount-findmnt), 42 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`bashpoll`](../loadables/bashpoll.c) | D S T F | [Contract](../tests/pty-primitives.py) | —; Python selectors / socket | 6.634 / — / —; [bashpoll-wait](#case-bashpoll-wait), 130 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
+| [`bashproctitle`](../loadables/bashproctitle.c) | D S F | [Contract](../tests/proctitle-check.sh) | —; API fixture | N/M | P3 | Define an API workload and metric, then measure. |
 | [`bashsyslogd`](../loadables/bashsyslogd.c) | D S F | [Contract](../tests/sol-bashsyslogd-check.py); [S](../tests/sol-bashsyslogd-build-fixtures.sh) | syslogd; rsyslogd / syslogd | N/M | P3 | Qualify deployment-specific transport and persistence requirements; UDP forwarding and the single-daemon spool remain best effort without acknowledgements or crash durability. |
 | [`bashtermraw`](../loadables/bashtermraw.c) | D S F | [Build/help](../tests/loadable-parity/regressions/bashtermraw.json) | stty; stty | 7.277 / — / —; [bashtermraw-stty-g](#case-bashtermraw-stty-g), 122 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`batch`](../loadables/batch.c) | S F | [Contract](../tests/misc-smoke.py) | —; batch (missing) | 4.539 / — / —; [batch-queue](#case-batch-queue), 20 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
@@ -205,6 +213,7 @@ separate package. Fixture tests use a stand-in
 | [`blockdev`](../loadables/blockdev.c) | D S F | [Contract](../tests/sol-blockdev-check.py); [S](../tests/sol-blockdev-build.sh) | blockdev; blockdev | N/M | P3 | Actual device geometry, privileges, driver errors, flush and partition reread effects still need device qualification. |
 | [`bsdgames`](../loadables/bsdgames.c) | F | [Contract](../tests/large-smoke.py); [S](../tests/large-sanitize.sh) | —; bsdgames (missing) | 100.655 / 13.390 / 8.014; [bsdgames-rot13](#case-bsdgames-rot13), 3 passes; 2 cases total | P3 | Qualify other game adapters and pipe/TTY throughput if required. |
 | [`buf`](../loadables/buf.c) | T F | [Contract](../tests/vt-buf-edges.py); [limited](#scope-notes); [S](../tests/vt-buf-sanitize.sh) | —; API fixture | 52.113 / 18.860 / 16.641; [buf-text](#case-buf-text), 19 passes; 2 cases total | P3 | Retain documented platform and deployment qualification limits; historical measurements keep their original source provenance. |
+| [`bzip2recover`](../loadables/bzip2recover.c) | S T F | [Parity](../tests/loadable-parity/suites/bzip2recover.json) | —; bzip2recover (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`cal`](../loadables/cal.c) | T F | [Contract](../tests/misc-smoke.py) | cal; cal (missing) | 4.041 / 67.281 / —; [cal](#case-cal), 87 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`caps`](../loadables/caps.c) | S F | [Smoke](../tests/system-smoke.sh) | —; capsh / setpriv | 4.926 / — / —; [caps-probe](#case-caps-probe), 98 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`cat`](../loadables/cat.c) | P C D S T F | [Parity](../tests/gnu-command-compat.py); [S](../tests/gnu-command-sanitize.sh) | cat; cat | 7.979 / 58.076 / 57.517; [cat](#case-cat), 80 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
@@ -312,6 +321,8 @@ separate package. Fixture tests use a stand-in
 | [`lsattr`](../loadables/lsattr.c) | D S F | [Parity](../tests/loadable-parity/regressions/lsattr.json) | —; lsattr | 41.320 / — / —; [lsattr](#case-lsattr), 73 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`lsblk`](../loadables/lsblk.c) | D S F | [Contract](../tests/device-fixtures.py); [S](../tests/system-process-sanitize.sh) | —; lsblk | 44.954 / — / 99.149; [lsblk](#case-lsblk), 61 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`lsof`](../loadables/lsof.c) | D S T F | [Parity](../tests/loadable-parity/regressions/lsof.json) | —; lsof | 80.041 / — / —; [lsof-walk](#case-lsof-walk), 14 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
+| [`lz4`](../loadables/lz4.c) | S T F | [Parity](../tests/loadable-parity/suites/lz4.json) | —; lz4 (missing) | N/M | P3 | Add a matched workload and timing. |
+| [`lz4cat`](../loadables/lz4cat.c) | S T F | Build/help | —; lz4cat (missing) | N/M | P3 | Add behavioral fixtures, then timing. |
 | [`mail`](../loadables/mail.c) | S F | [Contract](../tests/final-smoke.py); [limited](#scope-notes); [S](../tests/final-sanitize.sh) | sendmail (not in build); sendmail / mailq | 74.488 / — / —; [mail-newaliases](#case-mail-newaliases), 32 passes; self-timed | P3 | No message reaches a live mail service. Historical measurements retain their original source provenance; corrected-code timing is not claimed. |
 | [`man`](../loadables/man.c) | T F | [Contract](../tests/misc-smoke.py) | —; man | 4.080 / — / 1280.398; [man](#case-man), 93 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`md5sum`](../loadables/md5sum.c) | C D S T F | [Parity](../tests/gnu-command-compat.py) | md5sum; md5sum (missing) | N/M | P3 | Add a matched workload and timing. |
@@ -435,6 +446,7 @@ separate package. Fixture tests use a stand-in
 | [`unexpand`](../loadables/unexpand.c) | C D S T F | [Parity](../tests/text-tools-parity.sh); [limited](#scope-notes); [S](../tests/sol-unexpand-sanitize.sh) | unexpand; unexpand | 77.234 / 98.328 / 38.787; [unexpand](#case-unexpand), 9 passes | P3 | Keep the 64-stop and INT_MAX tab limits explicit; other locales and unlimited GNU CLI scope are not qualified. |
 | [`uniq`](../loadables/uniq.c) | C D S T F | [Parity](../tests/paste-uniq-parity.py); [S](../tests/paste-uniq-sanitize.sh) | uniq; uniq | 75.157 / 430.537 / 88.138; [uniq](#case-uniq), 19 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | `unlink`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/unlink.json) | unlink; unlink | 6.687 / 115.302 / 98.092; [unlink](#case-unlink), 120 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
+| [`unlz4`](../loadables/unlz4.c) | S T F | Build/help | —; unlz4 (missing) | N/M | P3 | Add behavioral fixtures, then timing. |
 | [`uptime`](../loadables/uptime.c) | D S T F | [Contract](../tests/uptime-check.sh) | uptime; uptime | 8.099 / INVALID / 123.802; [uptime](#case-uptime), 108 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`userdb`](../loadables/userdb.c) | S F | [Contract](../tests/userdb-records.py); [S](../tests/userdb-sanitize.sh) | —; getent | 43.921 / — / —; [userdb-lookup](#case-userdb-lookup), 58 passes; self-timed | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |
 | [`utf8`](../loadables/utf8.c) | T F | [Parity](../tests/loadable-parity/regressions/utf8.json); [S](../tests/helper-sanitize.sh) | —; Python Unicode / grapheme library | 10.202 / — / —; [utf8-length-grapheme](#case-utf8-length-grapheme), 128 passes; self-timed; 2 cases total | P4 | Historical self-timed baseline; rerun the same workload to assess the current implementation. No external ratio applies. |

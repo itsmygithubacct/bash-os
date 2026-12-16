@@ -1,7 +1,7 @@
 # bash-os
 
 GNU bash, plus a curated set of **loadables compiled in as static builtins** —
-so `ls`, `grep`, `sed`, `ps`, `httpd`, `pax`, `flock`, `expr` and 274 more are builtins,
+so `ls`, `grep`, `sed`, `ps`, `httpd`, `pax`, `flock`, `expr` and 290 more are builtins,
 reached with an empty `PATH`, no busybox and no coreutils. One binary is the
 shell and the userland.
 
@@ -28,12 +28,14 @@ Three uses drive it:
 
 ## Build
 
-Prebuilt Linux x86-64 binaries are available in the
-[0.1.4 release](https://github.com/itsmygithubacct/bash-os/releases/tag/v0.1.4).
-Choose the static archive for a standalone executable. The dynamic archive
-requires glibc 2.38 or newer and the shared libraries listed in its build record.
-Both include the full 290-builtin collection; optional Perl, Python and uv
-integrations are separate. Verify downloads against the release's `SHA256SUMS`.
+The full 0.1.6 build includes 298 injected builtins. Optional Perl, Python
+and uv integrations are separate.
+
+Find prebuilt Linux x86-64 binaries on the
+[releases page](https://github.com/itsmygithubacct/bash-os/releases).
+Check the version before downloading. Choose the static archive for a
+standalone executable or see the release manifest for the dynamic build's
+library requirements. Verify downloads against the release's `SHA256SUMS`.
 
 ```sh
 ./build.sh                                     # full collection -> out/bash
@@ -58,17 +60,20 @@ compilation; shared C helpers and libraries are selected automatically.
 
 Outputs are stripped (`--no-strip` keeps symbols). Each binary comes with a
 resolved `.loadables.list`, a `.manifest.json` with its selection and checksum,
-and a readable `.manifest.txt`. The Bash 5.3 source and official patches 001–015
+and a readable `.manifest.txt`. The Bash 5.3 source and official patches 001–020
 are pinned by SHA-256 in `config/versions.sh`.
 
 All builds need Python 3 and the usual C build tools. The `shell` and `pure`
 profiles need no additional development libraries. The `core` and `device`
-profiles require PCRE2 for grep. Larger selections may also need zlib, liblzma,
-libzstd and bzip2. Builds that select `jq`, `blkid`, or `file` automatically prepare
-the pinned libjq, Oniguruma, libblkid, or libmagic archives they need. The first such
+profiles need PCRE2 for `grep` and both zlib and bzip2 for `pax`. Larger
+selections may also need liblzma and libzstd. On glibc systems, the `server`
+and `full` profiles also need libcrypt for `crypto`.
+
+Builds that select `jq`, `blkid`, or `file` automatically prepare the pinned
+libjq, Oniguruma, libblkid, or libmagic archives they need. The first such
 build downloads sources and needs Python 3.12+ and make. Selecting `file` also
-builds zlib, bzip2 and liblzma for compressed input and requires CMake. To prepare all
-libraries for a host or cross compiler in a private prefix, run
+builds zlib, bzip2 and liblzma for compressed input and requires CMake. To prepare
+the pinned libraries for a host or cross compiler in a private prefix, run
 
 ```sh
 CC=riscv64-unknown-linux-musl-gcc ./build-deps.sh
@@ -248,7 +253,7 @@ config/
   loadables.sh                  shell interface to the parser
   profiles.json                 named inclusion profiles
   dependencies.json             pinned external libraries
-  bash-loadables.list           the full set (NAME|short-doc per line), 290 entries
+  bash-loadables.list           the full set (NAME|short-doc per line), 298 entries
   bash-loadables-pure.list      the curated 28-command baseline
 loadables/                      the loadable C sources this repo carries
   common/  _jsmn/               shared headers and a vendored JSON tokenizer

@@ -9,11 +9,11 @@ choice, not a runtime disable list.
 |---:|---|---:|---:|---|
 | 0 | `shell` | 0 | 1,364,160 | GNU Bash alone |
 | 1 | `pure` | 28 | 1,447,520 | Small baseline of POSIX utilities |
-| 2 | `core` | 98 | 2,067,616 | Everyday files, text processing and processes |
-| 3 | `device` | 169 | 2,734,528 | Core plus Linux devices, processes and basic networking |
-| 4 | `server` | 224 | — | Device plus services, TLS, SSH, accounts and data |
-| 4 | `desktop` | 164 | — | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 290 | — | Standard collection; optional integrations selected separately |
+| 2 | `core` | 99 | 2,067,616 | Everyday files, text processing and processes |
+| 3 | `device` | 172 | 2,734,528 | Core plus Linux devices, processes and basic networking |
+| 4 | `server` | 231 | — | Device plus services, TLS, SSH, accounts and data |
+| 4 | `desktop` | 169 | — | Core plus editors, terminal graphics and interactive tools |
+| 5 | `full` | 298 | — | Standard collection; optional integrations selected separately |
 
 Sizes are historical stripped x86-64 builds with GCC 14.2 and the default flags. See the
 [benchmarks](../bench/README.md) for static sizes, startup and resident memory.
@@ -117,8 +117,14 @@ See [Perl inside Bash](perl.md) for module data, runtime loading and checks.
 All builds need a C compiler, make, Python 3.9+, curl, patch, GNU binutils and
 `flock`. The `shell` and `pure` profiles need no extra codec, regex, database
 or TLS development libraries. The `core` and `device` profiles require PCRE2
-for grep. Other selections may also use zlib, liblzma, libzstd and bzip2. The build resolves only the libraries needed by
-the selected commands. Static builds require static archives.
+for `grep` and both zlib and bzip2 for `pax`. Other selections may also need
+liblzma and libzstd. Static builds require static archives.
+
+The `server` and `full` profiles include `crypto`. On a glibc target that
+needs libcrypt. Distribution toolchains normally install it for the host. For a
+cross build, use the prefix from `build-deps.sh`, which includes a pinned
+static libxcrypt for glibc targets. On musl the
+build detects `crypt_r` in libc and omits the extra link flag.
 
 Selecting `jq` adds libjq and its bundled Oniguruma regex engine. Selecting
 `blkid` adds libblkid for low-level probing. Selecting `file` adds libmagic
@@ -132,7 +138,8 @@ host NSS plugins for these lookups; a missing name produces an error. Dynamic
 builds retain the host's NSS lookup behavior. Static glibc builds also use
 `/etc/passwd` for `ps` user lookups and display numeric IDs for unknown users.
 
-`build-deps.sh` builds pinned static archives for all external command libraries.
+`build-deps.sh` builds the pinned static archives listed in the dependency file.
+For glibc targets that includes libxcrypt. The toolchain supplies the C library.
 It additionally needs CMake and Python 3.12+. URLs and SHA-256 checksums are in
 [`config/dependencies.json`](../config/dependencies.json). It installs headers,
 archives, license notices and a build record into a private prefix, and refuses
@@ -141,7 +148,7 @@ serialize; cache hits verify the recorded installed headers and archives by
 SHA-256 as well as the compiler and archive-tool selection.
 
 ```sh
-# Host libraries, independent of distribution development packages:
+# Pinned host libraries:
 ./build-deps.sh
 ./build.sh --static --deps-prefix "out/deps/$(cc -dumpmachine)"
 
