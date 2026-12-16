@@ -41,7 +41,7 @@ install() {
 waiting() {
   local p=$1 i st wchan
   for ((i = 0; i < 200; i++)); do
-    if grep -q 'crontab? (y/N)' "$d/err" 2>/dev/null; then
+    if grep -q 'crontab? (y/n)' "$d/err" 2>/dev/null; then
       st=$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)
       wchan=$(cat "/proc/$p/wchan" 2>/dev/null)
       if [[ $st == S ]] && { [[ $wchan == *pipe* || $wchan == *fifo* ]] || [[ -z $wchan || $wchan == 0 ]] && ((i > 10)); }; then
