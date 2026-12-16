@@ -44,8 +44,8 @@ The installed tools cover these areas:
   Supporting tools are installed, but an independently specified model, protocol
   peer or separately qualified backend remains necessary.
 
-The current catalog has 290 standard and two optional entries: 182 `cli`,
-98 `adapter` and 12 `contract-only` mappings. The contract cases include the
+The current catalog has 298 standard and two optional entries: 187 `cli`,
+101 `adapter` and 12 `contract-only` mappings. The contract cases include the
 project authority ABI, package/payload policy, membership protocol, integrity
 policy and shell-local queues/buffers. Presence of a supporting tool never
 changes those entries into CLI parity claims. Tree-sitter fixtures must supply

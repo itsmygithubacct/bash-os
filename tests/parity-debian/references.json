@@ -70,7 +70,8 @@
         "cksum",
         "base64",
         "sha256sum",
-        "md5sum"
+        "md5sum",
+        "ptx"
       ],
       "kind": "cli",
       "packages": [
@@ -2330,6 +2331,78 @@
         "write"
       ],
       "notes": "Unmodified upstream util-linux write is built from the Debian-pinned source archive because Debian 13 omits the executable. Traditional UTMP and private PTY/session fixtures are required."
+    },
+    {
+      "loadables": [
+        "bzip2recover"
+      ],
+      "kind": "cli",
+      "packages": [
+        "bzip2"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "lz4",
+        "unlz4",
+        "lz4cat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "lz4"
+      ],
+      "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "bashgettext"
+      ],
+      "kind": "adapter",
+      "packages": [
+        "gettext-base"
+      ],
+      "programs": [
+        "gettext",
+        "ngettext"
+      ],
+      "notes": "Compare the selected translation and plural form for the same catalog, domain and locale. Option names and diagnostics belong to the project interface."
+    },
+    {
+      "loadables": [
+        "bashproctitle"
+      ],
+      "kind": "adapter",
+      "packages": [
+        "procps",
+        "python3"
+      ],
+      "programs": [
+        "ps",
+        "pgrep",
+        "python3"
+      ],
+      "python_modules": [
+        "ctypes"
+      ],
+      "notes": "No Debian command rewrites the calling shell. Read the resulting command line with independent procps tools and /proc."
+    },
+    {
+      "loadables": [
+        "ramdisk"
+      ],
+      "kind": "adapter",
+      "packages": [
+        "mount",
+        "util-linux"
+      ],
+      "programs": [
+        "mount",
+        "umount",
+        "findmnt",
+        "zramctl"
+      ],
+      "notes": "Compare the resulting mounts and zram devices with util-linux in a disposable VM. The listing and setup policy belong to the project interface."
     }
   ]
 }

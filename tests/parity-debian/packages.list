@@ -42,6 +42,7 @@ findutils
 fontconfig
 fonts-dejavu-core
 gawk
+gettext-base
 git
 grep
 gzip
@@ -75,6 +76,7 @@ locales
 login
 lpr
 lsof
+lz4
 man-db
 manpages
 mesa-utils
