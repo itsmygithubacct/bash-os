@@ -289,6 +289,17 @@
       "expected_status": 0,
       "stdout": "-- 1+1\n(standard_in) 1: syntax error\n-- 1\\n2\n1\n(standard_in) 1: syntax error\n-- 1;2\n(standard_in) 1: syntax error\n-- a=1\n(standard_in) 1: syntax error\n-- {1\n(standard_in) 1: syntax error\n-- print 1\n(standard_in) 1: syntax error\n-- 1\\nquit\n1\n-- 1\\n# c\n1\n-- 1\\n/* c */\n1\n-- 1 /* c\nEOF encountered in a comment.\n(standard_in) 1: syntax error\n-- /* c\nEOF encountered in a comment.\n-- 1\\n \n1\n-- define f(x){\\nreturn(x)\\n}\n-- if(1){\\n2\\n}\n(standard_in) 1: syntax error\n-- files\na:\n(standard_in) 1: syntax error\na b:\nb 1: syntax error\nc a:\n4\n(standard_in) 1: syntax error\nc b c:\n4\nc 1: syntax error\na c:\nc 1: syntax error\n7\n2\n42\n",
       "stderr": "empty"
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "Option errors end with status 1",
+      "requires": [
+        "bc"
+      ],
+      "script": "set +e\nfor a in -x --nosuch --interactive=x; do bc $a </dev/null 2>&1 | head -n 1; echo \"${PIPESTATUS[0]}\"; done\necho 1/3 | bc -ql; echo 2+2 > f; bc f -q </dev/null; bc -- f </dev/null\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

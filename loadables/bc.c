@@ -37,6 +37,7 @@
 #include <termios.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 
 #define BC_NOINLINE __attribute__ ((noinline))
 
@@ -4925,7 +4926,19 @@ bc_next_file (bc_src *s)
 static void
 bc_usage (FILE *fp)
 {
-    fprintf (fp, "usage: bc [-hilqsvw] [--strict-errors] [-e EXPR] [-f FILE] [FILE...]\n");
+    static const char *const text[] = {
+        "usage: bc [options] [file ...]",
+        "  -e  --expression EXPR  calculate this",
+        "  -f  --file FILE        read this file, in order with -e",
+        "  -h  --help             show this text",
+        "  -i  --interactive      accepted",
+        "  -l  --mathlib          load the functions s c a l e j; scale is 20",
+        "  -q  --quiet            accepted; there is no greeting",
+        "  -s  --standard         no extensions to POSIX",
+        "      --strict-errors    end with status 1 after any error",
+        "  -v  --version          show the version",
+        "  -w  --warn             warn about extensions to POSIX", NULL };
+    for (const char *const *l = text; *l; l++) fprintf (fp, "%s\n", *l);
 }
 
 static int
@@ -4961,78 +4974,47 @@ bc_run_args (WORD_LIST *list)
     bc_operand *ops = calloc (1, sizeof (bc_operand) * (size_t) (list_length ((GENERIC_LIST *) list) + 1));
     int nops = 0, had_e = 0, had_files = 0, read_stdin_after = 0, rc = EXECUTION_SUCCESS;
     int strict_errors = 0;
-    WORD_LIST *rest = NULL;
     if (!ops) { free (ip); builtin_error ("out of memory"); return EXECUTION_FAILURE; }
 
-    /* Options, GNU style, plus -e/-f for unambiguous expressions and files.
-       Short options may be grouped (-lq). */
-    while (list) {
-        const char *w = list->word->word;
-        if (w[0] != '-' || w[1] == '\0') break;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (w[1] == '-') {
-            const char *opt = w + 2;
-            const char *eq = strchr (opt, '=');
-            size_t olen = eq ? (size_t) (eq - opt) : strlen (opt);
-            if (!strcmp (opt, "strict-errors")) strict_errors = 1;
-            else if (!strncmp (opt, "mathlib", olen) && olen && !eq) ip->mathlib = 1;
-            else if (olen && !eq && !strncmp (opt, "standard", olen)) ip->standard = 1;
-            else if (olen && !eq && !strncmp (opt, "warn", olen)) ip->warn = 1;
-            else if (olen && !eq && (!strncmp (opt, "quiet", olen) || !strncmp (opt, "interactive", olen)))
-                ;
-            else if (olen && !eq && !strncmp (opt, "help", olen)) { bc_usage (stdout); free (ops); bc_interp_free (ip); free (ip); return sh_chkwrite (EXECUTION_SUCCESS); }
-            else if (olen && !eq && !strncmp (opt, "version", olen)) { puts ("bc (bash-os builtin)"); free (ops); bc_interp_free (ip); free (ip); return sh_chkwrite (EXECUTION_SUCCESS); }
-            else if (olen && (!strncmp (opt, "expression", olen) || !strncmp (opt, "file", olen))) {
-                int kind = opt[0] == 'e' ? 'e' : 'f';
-                const char *arg = eq ? eq + 1 : NULL;
-                if (!arg) {
-                    list = list->next;
-                    if (!list) { builtin_error ("%s: option requires an argument", w); goto usage; }
-                    arg = list->word->word;
-                }
-                ops[nops].kind = kind;
-                ops[nops++].text = arg;
-                strict_errors = 1;
-                if (kind == 'e') had_e = 1;
-                else if (!strcmp (arg, "-")) read_stdin_after = -1;
-            } else {
-                builtin_error ("unrecognized option '%s'", w);
-                goto usage;
-            }
-            list = list->next;
-            continue;
+    /* Options, GNU style, plus -e/-f for unambiguous expressions and files. */
+    static const struct bos_longopt longopts[] = {
+        { "expression", BOS_REQ_ARG, 'e' }, { "file", BOS_REQ_ARG, 'f' },
+        { "help", BOS_NO_ARG, 'h' }, { "interactive", BOS_NO_ARG, 'i' },
+        { "mathlib", BOS_NO_ARG, 'l' }, { "quiet", BOS_NO_ARG, 'q' },
+        { "standard", BOS_NO_ARG, 's' }, { "strict-errors", BOS_NO_ARG, BOS_OPT_FIRST },
+        { "version", BOS_NO_ARG, 'v' }, { "warn", BOS_NO_ARG, 'w' }, { NULL, 0, 0 }
+    };
+    bos_getopt g;
+    int c;
+    bos_getopt_init (&g, "bc", "e:f:hilqsvw", longopts, list);
+    g.no_hint = 1;
+    while ((c = bos_getopt_next (&g)) != -1) {
+        switch (c) {
+        case 'l': ip->mathlib = 1; break;
+        case 's': ip->standard = 1; break;
+        case 'w': ip->warn = 1; break;
+        case 'q': case 'i': break;
+        case BOS_OPT_FIRST: strict_errors = 1; break;
+        case 'e': case 'f':
+            ops[nops].kind = c;
+            ops[nops++].text = g.optarg;
+            strict_errors = 1;
+            if (c == 'e') had_e = 1;
+            else if (!strcmp (g.optarg, "-")) read_stdin_after = -1;
+            break;
+        default:
+            if (c == 'h') bc_usage (stdout);
+            else if (c == 'v') puts ("bc (bash-os builtin)");
+            else bc_usage (stderr);
+            bos_getopt_free (&g);
+            bc_interp_free (ip);
+            free (bc_spare_block);
+            bc_spare_block = NULL;
+            free (ip);
+            free (ops);
+            return c == 'h' || c == 'v' ? sh_chkwrite (EXECUTION_SUCCESS) : EXECUTION_FAILURE;
         }
-        for (const char *c = w + 1; *c; c++) {
-            switch (*c) {
-            case 'l': ip->mathlib = 1; break;
-            case 's': ip->standard = 1; break;
-            case 'w': ip->warn = 1; break;
-            case 'q': case 'i': break;
-            case 'h': bc_usage (stdout); free (ops); bc_interp_free (ip); free (ip); return sh_chkwrite (EXECUTION_SUCCESS);
-            case 'v': puts ("bc (bash-os builtin)"); free (ops); bc_interp_free (ip); free (ip); return sh_chkwrite (EXECUTION_SUCCESS);
-            case 'e': case 'f': {
-                const char *arg = c[1] ? c + 1 : NULL;
-                if (!arg) {
-                    list = list->next;
-                    if (!list) { builtin_error ("-%c: option requires an argument", *c); goto usage; }
-                    arg = list->word->word;
-                }
-                ops[nops].kind = *c;
-                ops[nops++].text = arg;
-                strict_errors = 1;
-                if (*c == 'e') had_e = 1;
-                else if (!strcmp (arg, "-")) read_stdin_after = -1;
-                goto next_word;   /* the rest of the word was the argument */
-            }
-            default:
-                builtin_error ("invalid option -- '%c'", *c);
-                goto usage;
-            }
-        }
-    next_word:
-        list = list->next;
     }
-    rest = list;
 
     if (ip->mathlib) {
         ip->scale = 20;
@@ -5044,10 +5026,11 @@ bc_run_args (WORD_LIST *list)
 
     /* A bare operand is always a file, even when it does not exist.
        Expressions use the explicit -e interface. */
-    for (WORD_LIST *w = rest; w; w = w->next) {
+    for (int i = 0; i < g.noperands; i++) {
         ops[nops].kind = 'b';
-        ops[nops++].text = w->word->word;
+        ops[nops++].text = g.operands[i];
     }
+    bos_getopt_free (&g);
     for (int k = 0; k < nops; k++) if (ops[k].kind != 'e') had_files = 1;
 
     if (nops == 0)
@@ -5091,15 +5074,6 @@ bc_run_args (WORD_LIST *list)
         if (interrupted) QUIT;
         return rc;
     }
-
-usage:
-    bc_usage (stderr);
-    bc_interp_free (ip);
-    free (bc_spare_block);
-    bc_spare_block = NULL;
-    free (ip);
-    free (ops);
-    return EX_USAGE;
 }
 
 static void
