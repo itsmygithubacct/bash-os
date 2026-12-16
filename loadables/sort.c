@@ -206,10 +206,11 @@ bs_locale_works (void)
         { "LC_TIME", LC_TIME_MASK }, { "LC_COLLATE", LC_COLLATE_MASK },
         { "LC_MONETARY", LC_MONETARY_MASK }, { "LC_MESSAGES", LC_MESSAGES_MASK },
     };
-    const char *all = getenv ("LC_ALL"), *lang = getenv ("LANG");
     for (size_t i = 0; i < sizeof cats / sizeof cats[0]; i++) {
-        const char *v = all && *all ? all : getenv (cats[i].var);
-        if (!v || !*v) v = lang;
+        /* The shell's getenv may free what the call before returned. */
+        const char *v = getenv ("LC_ALL");
+        if (!v || !*v) v = getenv (cats[i].var);
+        if (!v || !*v) v = getenv ("LANG");
         if (!v || !*v) continue;
         locale_t l = newlocale (cats[i].mask, v, (locale_t) 0);
         if (!l) return 0;

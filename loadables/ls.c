@@ -2835,7 +2835,7 @@ bl_sort_entries (ls_opts *o)
     }
 
     bl_sort_opts = o;
-    if (!o->fflag)
+    if (!o->fflag && o->n_used)
         qsort (ents, o->n_used, sizeof *ents, bl_entcmp);
 }
 
