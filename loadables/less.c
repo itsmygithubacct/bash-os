@@ -598,21 +598,25 @@ static int bl_no_lessopen;
 
 /* less's input preprocessor: LESSOPEN="|cmd %s" (or "||cmd %s") supplies the
    input on the command's output, "cmd %s" names a replacement file, cleaned
-   up by LESSCLOSE. Returns 1 when PATH was handled, 0 to read it directly. */
+   up by LESSCLOSE. A "-" ahead of cmd asks for standard input too, as the
+   name "-". Without output, "||" with status 0 is an empty file; else the
+   file itself is read. Returns 1 when PATH was handled, 0 to read it directly. */
 static int
 bl_lessopen (const char *path, bl_lines *ls, int *rc)
 {
     const char *lo = getenv ("LESSOPEN");
-    if (bl_no_lessopen || !lo || !*lo || getenv ("LESSSECURE") || !strcmp (path, "-")) return 0;
+    if (bl_no_lessopen || !lo || !*lo || getenv ("LESSSECURE")) return 0;
     int pipe_form = 0;
     while (*lo == '|') { pipe_form++; lo++; }
+    if (*lo == '-') lo++;
+    else if (!strcmp (path, "-")) return 0;
     size_t len = 0;
     int status = 0;
     char *out = bl_lessopen_run (lo, path, NULL, &len, &status);
     if (!out) return 0;
     if (pipe_form) {
-        bl_preproc_status = status > 0 ? status : 0;
-        if (len == 0 && pipe_form == 1) { free (out); return 0; }
+        if (len == 0 && (pipe_form == 1 || status)) { free (out); return 0; }
+        bl_preproc_status = status > 0 && strcmp (path, "-") ? status : 0;   /* "-" is not reported */
         FILE *f = len ? fmemopen (out, len, "r") : NULL;
         *rc = f ? (ls ? bl_read_stream (f, ls) : bl_copy_stream (f)) : 0;
         if (f) fclose (f);
@@ -623,7 +627,15 @@ bl_lessopen (const char *path, bl_lines *ls, int *rc)
     out[len] = '\0';
     if (!len) { free (out); return 0; }
     FILE *f = fopen (out, "r");
-    if (!f) { free (out); return 0; }
+    if (!f)
+    {
+        /* less 668 names the replacement; see bl_read_file_operand(). */
+        if (!strcmp (path, "-")) *rc = 0;
+        else if (ls) { bl_less_error ("%s: %s\n", out, strerror (errno)); *rc = -1; }
+        else *rc = fprintf (stdout, "%s: %s\n", out, strerror (errno)) < 0 ? -1 : 0;
+        free (out);
+        return 1;
+    }
     *rc = ls ? bl_read_stream (f, ls) : bl_copy_stream (f);
     fclose (f);
     const char *lc = getenv ("LESSCLOSE");
@@ -8069,7 +8081,9 @@ less_builtin (WORD_LIST *list)
                an option needs all of it first: -o logs it, -s squeezes
                it, and +G, +N, +N%, -p and +F start at its end or in it. */
             struct stat in_st;
-            int lazy = !pages.count && !o.logfile && !o.squeeze && !o.start_end && o.start_line <= 0
+            int filter_rc = 0;
+            int filtered = !pages.count && bl_lessopen ("-", &ls, &filter_rc);
+            int lazy = !pages.count && !filtered && !o.logfile && !o.squeeze && !o.start_end && o.start_line <= 0
                        && o.start_pct <= 0 && !o.pattern && !o.follow
                        && fstat (STDIN_FILENO, &in_st) == 0 && !S_ISREG (in_st.st_mode);
             if (lazy)
@@ -8080,7 +8094,7 @@ less_builtin (WORD_LIST *list)
                 clock_gettime (CLOCK_MONOTONIC, &bl_pending_last);
                 bl_pending_cut = bl_pending_keyed = 0;
             }
-            else if (!pages.count && bl_read_stream (stdin, &ls) < 0) {
+            else if (filtered ? filter_rc < 0 : !pages.count && bl_read_stream (stdin, &ls) < 0) {
                 rc = EXECUTION_FAILURE;
                 break;
             }
@@ -8173,10 +8187,11 @@ less_builtin (WORD_LIST *list)
         bl_files_unready (&pages);
         bl_lines_free (&pages.input);
     } else {
-        if (!nfiles && bl_copy_stream (stdin) < 0) rc = EXECUTION_FAILURE;
-        for (int i = 0; i < nfiles; ++i) {
-            if (bl_less_skip_directory (files[i], o.force)) continue;
-            if (bl_read_file_operand (files[i], NULL, NULL) < 0) rc = EXECUTION_FAILURE;
+        for (int i = 0; i < (nfiles ? nfiles : 1); ++i) {
+            if (nfiles && bl_less_skip_directory (files[i], o.force)) continue;
+            if (bl_read_file_operand (nfiles ? files[i] : "-", NULL, NULL) < 0) rc = EXECUTION_FAILURE;
+            if (o.preproc_errors && WIFEXITED (bl_preproc_status) && WEXITSTATUS (bl_preproc_status))
+                printf ("Input preprocessor failed (status %d)\n", WEXITSTATUS (bl_preproc_status));
         }
         if (!owned && nfiles) free (files[0]);
         if (fflush (stdout) == EOF || ferror (stdout)) {

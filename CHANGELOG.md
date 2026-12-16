@@ -41,7 +41,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `cron` starts jobs at the beginning of the minute and beside each other. `crontab -e` lets a table with an error be edited again. `at` accepts Debian's times and lists single jobs.
 - `nano` always writes unsaved text to FILE.save when its terminal disappears. Before, it could lose the text if the end of input arrived before the hang-up signal.
 - A limit set with `ulimit` ends the command that meets it, not the shell.
-- `top` has Debian's summary, columns and interactive keys. `more`, `less`, `watch` and `ed` follow Debian's programs on a terminal.
+- `top` has Debian's summary, columns and interactive keys. `more`, `less`, `watch` and `ed` follow Debian's programs on a terminal. `less` takes a `-` in `LESSOPEN`, which filters standard input too, and reads the file itself when a `||` filter fails without output.
 - A locale that is not installed is refused with Debian's warnings. Dates read by `jq` and `date` follow glibc for weekdays, clock changes and times before 1970. Signals have glibc's numbers and descriptions.
 - Error messages use the quotation marks of Debian's programs: ‘x’ in a UTF-8 locale where they print it, 'x' in the C locale. `tar`, `tail`, `du` and `date` list the valid words of an option and accept abbreviations.
 - `ps`, `pgrep`, `free`, `vmstat`, `fuser`, `nice`, `ionice`, `prlimit`, `df` and `du` follow Debian in options, block sizes and usage errors. `chrt`, `taskset`, `setsid`, `sysctl`, `strings`, `uuidgen` and `wall` take clustered and abbreviated options and check their arguments.
