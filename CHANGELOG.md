@@ -3,6 +3,38 @@
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 
+## 0.1.8 — unreleased
+
+### New
+
+- Commands `ncal`, `ul` and `colcrt`.
+- `passwd serve`, a root service with which ordinary users change their own password as on Debian, without a setuid program.
+- The standalone `tar` reads and writes bzip2 archives. `dd` has `iseek=` and `oseek=`. `cal`, `bc`, `jq` and others gained the options and functions Debian has.
+
+### Changed behaviour
+
+- `at`: a bare number is a clock time (`at 930`), not seconds since 1970, and `+5m` is refused.
+- `cal`: `-m` names a month and `-M` starts weeks on Monday. Errors have status 64.
+- `bc` treats a last line without a newline as an error.
+- `skill` and `snice` choose commands by exact name: `skill slee` no longer ends `sleep`.
+- `watch -C` turns colours off, as in procps. It no longer names a capture file.
+- `fold -c` and file operands of `col` are refused.
+- `sh` has no `fc`, refuses syntax that only Bash has, and no longer imports exported Bash functions.
+
+### Fixes
+
+- `sh` follows Debian's dash much more closely: grammar and error messages, `getopts` in functions, `kill`, `wait`, `jobs`, `cd`, `umask`, `test`, `local`, `trap`, `read`, `printf` and `unset`, exit statuses, the environment, and job control. `wait` keeps the status of a child that ends just as a trapped signal arrives.
+- `awk` follows mawk 1.3.4 by default in grammar, regular expressions, `for`-`in` order, random numbers, evaluation order, errors and exit status. `BASHOS_AWK_DIALECT=gawk` follows gawk. A command that stops reading awk's output no longer ends the shell.
+- `grep`, `sed`, `awk` and `[[ =~ ]]` use one GNU-compatible regular expression engine in musl builds. `grep` and `sed` match GNU on misplaced operators, invalid patterns, addresses, labels and abbreviated options.
+- `patch` refuses a damaged or cut-off patch instead of applying part of a line. `zstd` asks before it overwrites a file. `tar` keeps the old data when an archive or a disk fails, and follows GNU tar's options and messages.
+- `base64` and `base32` accept short padding. `diff -N`, `stat -`, `xargs -t`, `find`, `cksum --debug` and `dd` match GNU in more cases. `file` names old tar, cpio, ar, Debian packages, Zstandard, LZ4, TIFF, ID3 and Ogg data.
+- `fmt`, `shuf`, `sort`, `column`, `col`, `rev`, `tr`, `join`, `pr`, `uniq`, `csplit`, `split` and `wc` follow Debian in option checks, random sources and input that is not text.
+- `cron` starts jobs at the beginning of the minute and beside each other. `crontab -e` lets a table with an error be edited again. `at` accepts Debian's times and lists single jobs.
+- A limit set with `ulimit` ends the command that meets it, not the shell.
+- `top` has Debian's summary, columns and interactive keys. `more`, `less`, `watch` and `ed` follow Debian's programs on a terminal.
+- A locale that is not installed is refused with Debian's warnings. Dates read by `jq` and `date` follow glibc for weekdays, clock changes and times before 1970. Signals have glibc's numbers and descriptions.
+- `ps`, `pgrep`, `free`, `vmstat`, `fuser`, `nice`, `ionice`, `prlimit`, `df` and `du` follow Debian in options, block sizes and usage errors.
+
 ## 0.1.7 — 2026-12-15
 
 ### Fixes
