@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: MIT
 # r134-a6-003: a resource limit a program runs into ends that program, not
 # the shell. A builtin that stands for a program runs in a child process
 # while the shell has a file size, CPU time or memory limit.
