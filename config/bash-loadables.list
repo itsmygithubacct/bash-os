@@ -225,6 +225,7 @@ mkfs|mkfs IMAGE [-L LABEL] [-b BLOCKSIZE] [-m PCT] [-F] [-n]
 lpr|lpr {submit FILE|- | list [-l] | cancel ID}
 opt|opt
 cal|cal
+ncal|ncal
 man|man
 apropos|apropos
 whatis|whatis NAME [NAME ...]
