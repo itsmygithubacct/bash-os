@@ -65,7 +65,7 @@
       "id": "wide_active_two_samples",
       "kind": "contract",
       "purpose": "Exercise wide columns, -a memory labels, decimal-kilobyte scaling, since-boot CPU percentages/rates, and a second zero-delay sample with counter deltas.",
-      "script": "printf '%s\\n' 'cpu 100 20 30 400 5 6 7 8 9 10' 'intr 1234 5 6' 'ctxt 2345' 'btime 1111111111' 'processes 321' 'procs_running 2' 'procs_blocked 1' > stat\nprintf '%s\\n' 'pgpgin 600' 'pgpgout 700' 'pswpin 12' 'pswpout 13' > vmstat\nprintf '%s\\n' 'MemTotal: 2048 kB' 'MemFree: 512 kB' 'Buffers: 128 kB' 'Cached: 256 kB' 'Active: 768 kB' 'Inactive: 384 kB' 'SwapTotal: 1024 kB' 'SwapFree: 768 kB' > meminfo\nprintf '%s\\n' '10.50 0.00' > uptime\nBASHOS_PROC_ROOT=. vmstat -a -w -S k 0 2",
+      "script": "printf '%s\\n' 'cpu 100 20 30 400 5 6 7 8 9 10' 'intr 1234 5 6' 'ctxt 2345' 'btime 1111111111' 'processes 321' 'procs_running 2' 'procs_blocked 1' > stat\nprintf '%s\\n' 'pgpgin 600' 'pgpgout 700' 'pswpin 12' 'pswpout 13' > vmstat\nprintf '%s\\n' 'MemTotal: 2048 kB' 'MemFree: 512 kB' 'Buffers: 128 kB' 'Cached: 256 kB' 'Active: 768 kB' 'Inactive: 384 kB' 'SwapTotal: 1024 kB' 'SwapFree: 768 kB' > meminfo\nprintf '%s\\n' '10.50 0.00' > uptime\nBASHOS_PROC_ROOT=. vmstat -a -w -S k 1 2",
       "expected_status": 0,
       "stdout": "--procs-- -----------------------memory---------------------- ---swap-- -----io---- -system-- ----------cpu----------\n   r    b         swpd         free        inact       active   si   so    bi    bo   in   cs  us  sy  id  wa  st  gu\n   2    1          262          524          393          786    4    5    60    70  123  234  20   7  67   1   1   3\n   2    1          262          524          393          786    0    0     0     0    0    0   0   0   0   0   0   0\n",
       "stderr": "empty"
@@ -134,6 +134,15 @@
       ],
       "script": "rc=0\nout=$(vmstat -Y </dev/null 2>&1) || rc=$?\nprintf '%s\\n' \"$out\" | sed -n '1,4p'\necho \"rc=$rc\"",
       "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "argument-errors",
+      "kind": "contract",
+      "purpose": "r134-a6-034: a bad delay, unit or option is status 1, with the message procps gives.",
+      "script": "for a in x \"1 x\" 1.5 0 \"-- -1\" 99999999999999999999 \"-S z\" -S -p \"-d -s\" \"1 2 3\" \"-d -D\" -z --bogus \"-p nosuch\" \"-d 1 x\"; do rc=0; vmstat $a >out 2>&1 || rc=$?; echo \"-- $a: rc=$rc\"; sed -n 1,3p out; done\n",
+      "expected_status": 0,
+      "stdout": "-- x: rc=1\nvmstat: failed to parse argument: 'x'\n-- 1 x: rc=1\nvmstat: failed to parse argument: 'x'\n-- 1.5: rc=1\nvmstat: failed to parse argument: '1.5'\n-- 0: rc=1\nvmstat: delay must be positive integer\n-- -- -1: rc=1\nvmstat: delay must be positive integer\n-- 99999999999999999999: rc=1\nvmstat: failed to parse argument: '99999999999999999999': Numerical result out of range\n-- -S z: rc=1\nvmstat: -S requires k, K, m or M (default is KiB)\n-- -S: rc=1\nvmstat: option requires an argument -- 'S'\n\nUsage:\n-- -p: rc=1\nvmstat: option requires an argument -- 'p'\n\nUsage:\n-- -d -s: rc=1\n\nUsage:\n vmstat [options] [delay [count]]\n-- 1 2 3: rc=1\n\nUsage:\n vmstat [options] [delay [count]]\n-- -d -D: rc=1\n\nUsage:\n vmstat [options] [delay [count]]\n-- -z: rc=1\nvmstat: invalid option -- 'z'\n\nUsage:\n-- --bogus: rc=1\nvmstat: unrecognized option '--bogus'\n\nUsage:\n-- -p nosuch: rc=1\nvmstat: Disk/Partition nosuch not found\n-- -d 1 x: rc=1\nvmstat: failed to parse argument: 'x'\n",
       "stderr": "empty"
     }
   ]

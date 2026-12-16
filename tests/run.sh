@@ -193,6 +193,8 @@ check 'passwd fields' python3 tests/passwd-fields.py out/bash
 # shadow-utils passwd options on fixture files as namespace root (r95-q-005, r95-q-006).
 check 'passwd options' python3 tests/passwd-options.py out/bash
 check 'passwd asks for a password as Debian does (r134-a5-052)' python3 tests/passwd-dialog.py out/bash
+check 'an ordinary user changes their own password through passwd serve (r134-a5-052)' python3 tests/passwd-service.py out/bash
+check 'passwd serve under ASan and UBSan (r134-a5-052)' bash tests/passwd-service-sanitize.sh out/bash
 check 'passwd diagnostics start with "passwd: ", no shell source prefix (r99-a1-006)' bash tests/r99-a1-006.sh out/bash
 # Own-account status records (a2-006, a2-007): fixture accounts in a private
 # user and mount namespace, so it needs a subordinate id range.
@@ -458,6 +460,9 @@ for name in process-wrapper-state process-numeric device-fixtures signal-lookup 
 done
 check 'cron spool containment' python3 tests/cron-containment.py out/bash
 check 'static cron spool containment' python3 tests/cron-containment.py out/bash-static
+check 'cron schedules, job environment and long jobs' python3 tests/cron-schedule.py out/bash
+check 'limits and changes made by a utility stay its own' bash tests/utility-limits.sh out/bash
+check 'static limits and changes made by a utility stay its own' bash tests/utility-limits.sh out/bash-static
 check 'watch -x argv' python3 tests/watch-exec.py out/bash
 check 'static package publication and rollback safety' python3 tests/pkg-safety.py out/bash-static
 check 'static package trust files' python3 tests/pkg-trust.py out/bash-static

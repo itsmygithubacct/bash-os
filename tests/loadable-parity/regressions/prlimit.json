@@ -30,7 +30,7 @@
       "id": "help-documented-forms",
       "purpose": "Check Bash help against the declared documented query, command, range, and output forms without invoking prlimit itself.",
       "kind": "contract",
-      "script": "doc=$(help prlimit)\n[[ $doc == *'prlimit(8) subset over prlimit(2).'* ]] || exit 1\n[[ $doc == *'prlimit --pid PID --resource RES SOFT[:HARD]'* ]] || exit 1\n[[ $doc == *'prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]'* ]] || exit 1\n[[ $doc == *'Ranges: SOFT, SOFT:HARD, SOFT: (keep hard), :HARD (keep soft), unlimited.'* ]] || exit 1\n[[ $doc == *'Output: RESOURCE DESCRIPTION SOFT HARD UNITS, --raw escaped fields, or --json.'* ]] || exit 1\nprintf '%s\\n' 'pid query/set, command mode, ranges, and output formats documented'",
+      "script": "doc=$(help prlimit)\n[[ $doc == *'prlimit(8) subset over prlimit(2).'* ]] || exit 1\n[[ $doc == *'prlimit --pid PID --resource RES SOFT[:HARD]'* ]] || exit 1\n[[ $doc == *'prlimit [--nofile=SOFT[:HARD]]... COMMAND [ARG...]'* ]] || exit 1\n[[ $doc == *'Ranges: SOFT, SOFT:HARD, SOFT: (keep hard), :HARD (keep soft), unlimited.'* ]] || exit 1\n[[ $doc == *'Output: RESOURCE DESCRIPTION SOFT HARD UNITS, --raw escaped fields, or --json.'* ]] || exit 1\nprintf '%s\\n' 'pid query/set, command mode, ranges, and output formats documented'",
       "expected_status": 0,
       "stdout": "pid query/set, command mode, ranges, and output formats documented\n",
       "stderr": "empty"
@@ -100,6 +100,15 @@
       "script": "prlimit --nofile=128:128 --core=0:0 /bin/sh -c 'ulimit -n; ulimit -c; exit 7'",
       "expected_status": 7,
       "stderr": "exact"
+    },
+    {
+      "id": "command-forms",
+      "kind": "contract",
+      "purpose": "r134-a6-012: prlimit runs a command with or without new limits, takes several limits, and refuses --pid with a command.",
+      "script": "prlimit /bin/echo plain\nprlimit --nofile=100 --cpu=9 /bin/sh -c 'ulimit -n; ulimit -t'\nprlimit --nofile=50:100 /bin/sh -c 'ulimit -Sn; ulimit -Hn'\nprlimit --nofile --noheadings -o RESOURCE /bin/sh -c :\nfor a in \"--pid $$ echo x\" \"--nofile=x echo\" \"--nofile=9:5 echo\" \"-n100 nosuch\" \"--bogus\" \"--pid x\"; do rc=0; prlimit $a >out 2>&1 || rc=$?; sed -n 1p out; echo \"rc=$rc\"; done\n",
+      "expected_status": 0,
+      "stdout": "plain\n100\n9\n50\n100\nprlimit: options --pid and COMMAND are mutually exclusive\nrc=1\nprlimit: failed to parse NOFILE limit\nrc=1\nprlimit: the soft limit NOFILE cannot exceed the hard limit\nrc=1\nprlimit: failed to execute nosuch: No such file or directory\nrc=127\nprlimit: unrecognized option '--bogus'\nrc=1\nprlimit: invalid PID argument: 'x'\nrc=1\n",
+      "stderr": "empty"
     }
   ]
 }

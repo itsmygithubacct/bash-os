@@ -30,7 +30,15 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/xattr.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 #include <dirent.h>
+#include <poll.h>
+#include <signal.h>
+#include <syslog.h>
 
 #include "_monocypher_monocypher-ed25519.h"
 #include "_bashauth_pwverify.h"
@@ -67,12 +75,15 @@ bpw_check_signals (void)
 /* "passwd: message" on stderr, as shadow-utils passwd prints its
    diagnostics: builtin_error would add the calling shell's
    "bash: line N: " source prefix (r99-a1-006).  Standard output is
-   flushed first so the two streams interleave as a program's would. */
+   flushed first so the two streams interleave as a program's would.
+   bpw_quiet drops the message (bpw_own_change). */
+static int bpw_quiet;
 static void bpw_error (const char *fmt, ...) __attribute__ ((format (printf, 1, 2)));
 static void
 bpw_error (const char *fmt, ...)
 {
   va_list ap;
+  if (bpw_quiet) return;
   fflush (stdout);
   fputs ("passwd: ", stderr);
   va_start (ap, fmt);
@@ -197,6 +208,17 @@ bpw_wipe (void *p, size_t n)
 {
   if (!p || n == 0) return;
   crypto_wipe (p, n);
+}
+
+/* Memory for a password: kept out of swap, where allowed, and core files. */
+static void *
+bpw_private_map (size_t size)
+{
+  void *p = mmap (NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) return NULL;
+  (void) mlock (p, size);
+  (void) madvise (p, size, MADV_DONTDUMP);
+  return p;
 }
 
 static void
@@ -348,12 +370,9 @@ bpw_secret_same (const bpw_secret_ref *a, const bpw_secret_ref *b)
 static int
 bpw_secret_export_once (const bpw_secret_ref *s, unsigned char **out, size_t *out_len)
 {
-  unsigned char *buf = mmap (NULL, BPW_MAX_PASSWORD, PROT_READ | PROT_WRITE,
-                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (buf == MAP_FAILED)
+  unsigned char *buf = bpw_private_map (BPW_MAX_PASSWORD);
+  if (!buf)
     return -1;
-  if (mlock (buf, BPW_MAX_PASSWORD) < 0)
-    ; /* best effort; exported bytes are wiped before munmap */
 
   struct bpw_auth_secret_export e;
   memset (&e, 0, sizeof e);
@@ -412,7 +431,7 @@ bpw_valid_user (const char *u)
    later environment lookup cannot invalidate a path retained by a mutation.
    A stack of snapshots also preserves an outer invocation across a trap. */
 typedef struct bpw_environment {
-  char *passwd_path, *shadow_path, *group_path, *lock_dir, *user, *status_dir;
+  char *passwd_path, *shadow_path, *group_path, *lock_dir, *user, *status_dir, *socket_path;
   /* status_system: the account files are /etc/passwd and /etc/shadow, and
      the record directory is always BPW_STATUS_DIR.  status_dir_explicit:
      other account files with BASHOS_ACCOUNT_STATUS_DIR naming their own
@@ -1410,8 +1429,12 @@ bpw_snapshot_unwind (void *arg)
   if (state->active) { state->active = 0; (void) bpw_snapshot_finish (state->snap, state->count, 1); }
 }
 
+/* The shadow file or the hash is no longer the one in AUTH. */
+#define BPW_AUTH_CHANGED (-2)
+
 /* A shadow rewrite can fail after rename (for example on directory fsync).
-   Keep the old file until that outcome is known. */
+   Keep the old file until that outcome is known.  Nothing is written, and
+   nothing is said, when BPW_AUTH_CHANGED is returned. */
 static int
 bpw_shadow_set_transaction_checked (const char *user, const char *phc,
                                     int add_missing, const bpw_auth_snapshot *auth)
@@ -1436,8 +1459,7 @@ bpw_shadow_set_transaction_checked (const char *user, const char *phc,
                  strcmp (current, auth->phc) == 0;
       if (now.fd >= 0) close (now.fd);
       bpw_wipe (current, sizeof current);
-      if (!same)
-        { bpw_error ("authentication changed; retry password change"); goto done; }
+      if (!same) { rc = BPW_AUTH_CHANGED; goto done; }
     }
   bpw_snapshot snap[1] = { { .path = paths[0] } };
   bpw_unwind_snapshot cleanup = { .snap = snap, .count = 1, .active = 1 };
@@ -1588,10 +1610,8 @@ bpw_read_tty_password (const char *prompt, unsigned char **out, size_t *out_len)
   begin_unwind_frame ("passwd tty");
   add_unwind_protect (bpw_tty_cleanup, &s);
   if (bpw_tty_open (&s, prompt) < 0) { err = errno; goto done; }
-  s.buf = mmap (NULL, BPW_MAX_PASSWORD, PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (s.buf == MAP_FAILED) { s.buf = NULL; err = errno; goto newline; }
-  (void) mlock (s.buf, BPW_MAX_PASSWORD);
+  s.buf = bpw_private_map (BPW_MAX_PASSWORD);
+  if (!s.buf) { err = errno; goto newline; }
   for (;;)
     {
       unsigned char c;
@@ -2396,6 +2416,14 @@ done:
 }
 
 static int
+bpw_set_hash (const char *user, const char *phc, const bpw_auth_snapshot *auth)
+{
+  int rc = bpw_shadow_set_transaction_checked (user, phc, 1, auth);
+  if (rc == BPW_AUTH_CHANGED) bpw_error ("authentication changed; retry password change");
+  return rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
+
+static int
 bpw_set_user (const char *user, const bpw_auth_snapshot *auth)
 {
   bpw_secret_ref secret = { -1, 0, 0 };
@@ -2407,7 +2435,7 @@ bpw_set_user (const char *user, const bpw_auth_snapshot *auth)
       int rc = bpw_hash_secret_ref (&secret, phc, sizeof phc);
       bpw_secret_clear (&secret);
       if (rc < 0) return EXECUTION_FAILURE;
-      return bpw_shadow_set_transaction_checked (user, phc, 1, auth) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+      return bpw_set_hash (user, phc, auth);
     }
   if (sr != -2)
     return EXECUTION_FAILURE;
@@ -2417,7 +2445,7 @@ bpw_set_user (const char *user, const bpw_auth_snapshot *auth)
   int rc = bpw_hash_secret (pw, pw_len, phc, sizeof phc);
   bpw_release_tty_password (pw);
   if (rc < 0) return EXECUTION_FAILURE;
-  return bpw_shadow_set_transaction_checked (user, phc, 1, auth) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  return bpw_set_hash (user, phc, auth);
 }
 
 static int
@@ -2529,10 +2557,8 @@ bpw_read_stdin_password (const char *prompt, unsigned char **out, size_t *out_le
 {
   fputs (prompt, stderr);
   fflush (stderr);
-  unsigned char *buf = mmap (NULL, BPW_MAX_PASSWORD, PROT_READ | PROT_WRITE,
-                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (buf == MAP_FAILED) return -1;
-  (void) mlock (buf, BPW_MAX_PASSWORD);
+  unsigned char *buf = bpw_private_map (BPW_MAX_PASSWORD);
+  if (!buf) return -1;
   size_t len = 0;
   int rc = 0;
   for (;;)
@@ -2559,11 +2585,528 @@ bpw_read_login_password (const char *prompt, unsigned char **out, size_t *out_le
   return bpw_read_tty_password (prompt, out, out_len);
 }
 
+/* Changing one's own password (r134-a5-052).
+
+   An ordinary user cannot read or replace /etc/shadow.  passwd therefore
+   keeps its dialog in the user's process and asks `passwd serve', a root
+   service on a Unix socket, to check and change the password.  Both sides
+   are in this file, and bpw_own_change below is the only code that decides.
+
+   Trust boundary:
+   - The account is the single /etc/passwd entry with the uid that
+     SO_PEERCRED reports.  A request holds no name and no uid.
+   - A request is one bpw_request of fixed size and the answer is one
+     bpw_reply.  The answer holds a code, never text.
+   - The listener reads no client data.  It admits a connection by uid and
+     forks; the child reads one request, answers and exits.
+   - One connection per uid is served at a time.  This keeps the failure
+     count exact and a user from taking the places of others.  */
+#define BPW_SOCKET "/run/bash-os/passwd/socket"
+#define BPW_REQUEST_MAGIC 0x31575042u   /* "BPW1" */
+#define BPW_SERVE_MAX 8                 /* connections served at a time */
+#define BPW_SERVE_READ_SECONDS 10       /* to send a complete request */
+#define BPW_REPLY_SECONDS 60
+#define BPW_BUSY_TRIES 50               /* a tenth of a second apart */
+#define BPW_OVERFLOW_UID 65534          /* a uid this namespace cannot name */
+/* Debian's limits for a new password. */
+#define BPW_NEW_MIN 6
+#define BPW_NEW_MAX 511
+
+enum { BPW_ASK_CHECK = 1, BPW_ASK_CHANGE = 2 };
+
+typedef struct {
+  uint32_t magic, ask, current_len, new_len;
+  unsigned char current[BPW_MAX_PASSWORD];
+  unsigned char new[BPW_NEW_MAX + 1];
+} bpw_request;
+
+typedef struct {
+  uint32_t code, seconds;
+} bpw_reply;
+
+enum {
+  BPW_OWN_OK, BPW_OWN_DENIED, BPW_OWN_LOCKED, BPW_OWN_EARLY, BPW_OWN_SAME,
+  BPW_OWN_SHORT, BPW_OWN_LONG, BPW_OWN_FAILED, BPW_OWN_BUSY,
+  BPW_OWN_NO_ANSWER   /* client only: the connection ended without a reply */
+};
+
+/* May USER change the password today?  The rules and their order are those
+   of Debian's pam_unix.  FD is the shadow file the hash was read from. */
+static int
+bpw_own_aging (int fd, const char *user)
+{
+  int copy = fcntl (fd, F_DUPFD_CLOEXEC, 3);
+  FILE *f = copy < 0 ? NULL : fdopen (copy, "r");
+  if (!f) { if (copy >= 0) close (copy); return BPW_OWN_FAILED; }
+  rewind (f);
+  enum { LAST, MIN, MAX, WARN, INACTIVE, EXPIRE, DAYS };
+  long long day[DAYS], today = time (NULL) / 86400;
+  char *line = NULL;
+  size_t cap = 0;
+  int rows = 0, bad = 0;
+  while (getline (&line, &cap, f) >= 0)
+    {
+      char *rest = line;
+      line[strcspn (line, "\n")] = '\0';
+      if (strcmp (strsep (&rest, ":"), user)) continue;
+      rows++;
+      strsep (&rest, ":");   /* the hash */
+      for (int i = 0; i < DAYS; i++)
+        {
+          char *text = strsep (&rest, ":");
+          unsigned int value;
+          day[i] = -1;       /* an empty or missing field sets no limit */
+          if (!text || !*text || !strcmp (text, "-1")) continue;
+          if (bpw_parse_id (text, &value) < 0) bad = 1;
+          else day[i] = value;
+        }
+    }
+  if (ferror (f)) bad = 1;
+  if (line) bpw_wipe (line, cap);
+  free (line);
+  fclose (f);
+  if (rows != 1 || bad) return BPW_OWN_DENIED;
+  if (day[EXPIRE] >= 0 && today >= day[EXPIRE]) return BPW_OWN_DENIED;
+  if (day[LAST] <= 0 || day[LAST] > today) return BPW_OWN_OK;
+  long long age = today - day[LAST];
+  if (day[MAX] >= 0 && day[INACTIVE] >= 0 && age >= day[MAX] + day[INACTIVE])
+    return BPW_OWN_DENIED;
+  if (day[MAX] >= 0 && age >= day[MAX]) return BPW_OWN_OK;   /* it must be changed */
+  return age < day[MIN] ? BPW_OWN_EARLY : BPW_OWN_OK;
+}
+
+/* Verify USER's current password and, unless NEW is null, replace it.
+   Returns a BPW_OWN_ code; *SECONDS is the time left of a lockout. */
+static int
+bpw_own_change (const char *user, const unsigned char *current, size_t current_len,
+                const unsigned char *new, size_t new_len, unsigned int *seconds)
+{
+  char path[256], verified[512] = "", phc[512] = "";
+  int count, code = BPW_OWN_DENIED;
+  long last, locked_until, now = (long) time (NULL);
+  if (bpw_lock_path (user, path, sizeof path) < 0) return BPW_OWN_FAILED;
+  bpw_read_lock_state (path, &count, &last, &locked_until);
+  if (locked_until > now)
+    {
+      *seconds = (unsigned int) (locked_until - now);
+      return BPW_OWN_LOCKED;
+    }
+  bpw_change_state state = { .auth = { .fd = -1 }, .secret = { -1, 0, 0 }, .old = NULL };
+  begin_unwind_frame ("passwd own change");
+  add_unwind_protect (bpw_change_cleanup, &state);
+  /* Another account's change replaces the shadow file too.  Read it again
+     then, so that a busy user cannot make other users' changes fail. */
+  for (int tries = 0; tries < 10; tries++)
+    {
+      bpw_quiet = 1;   /* a user could fill the service's log with these */
+      int r = bpw_shadow_phc_capture (user, state.auth.phc, sizeof state.auth.phc, &state.auth);
+      if (!r && strcmp (verified, state.auth.phc))
+        {
+          r = bpw_verify_secret (current, current_len, state.auth.phc);
+          if (r == 1)
+            {
+              bpw_record_failure (user);
+              sleep (1);   /* slow guesses also if the count cannot be kept */
+            }
+          if (!r)
+            {
+              bpw_record_success (user);
+              strcpy (verified, state.auth.phc);
+            }
+        }
+      bpw_quiet = 0;
+      code = r ? BPW_OWN_DENIED : bpw_own_aging (state.auth.fd, user);
+      if (code || !new) break;
+      if (new_len == current_len && !memcmp (new, current, new_len)) code = BPW_OWN_SAME;
+      else if (new_len < BPW_NEW_MIN) code = BPW_OWN_SHORT;
+      else if (new_len > BPW_NEW_MAX) code = BPW_OWN_LONG;
+      else if (!*phc && bpw_hash_secret (new, new_len, phc, sizeof phc) < 0) code = BPW_OWN_FAILED;
+      if (code) break;
+      r = bpw_shadow_set_transaction_checked (user, phc, 0, &state.auth);
+      code = r ? BPW_OWN_FAILED : BPW_OWN_OK;
+      if (r != BPW_AUTH_CHANGED) break;
+      bpw_change_cleanup (&state);
+    }
+  run_unwind_frame ("passwd own change");
+  bpw_wipe (verified, sizeof verified);
+  bpw_wipe (phc, sizeof phc);
+  return code;
+}
+
+/* Find the one account with this uid: -1 if there is none or several share
+   it, or if its name is not the first entry of that name. */
+static int
+bpw_unique_uid (uid_t uid, bpw_user *out)
+{
+  FILE *f = fopen (bpw_passwd_path (), "r");
+  if (!f) return -1;
+  char *line = NULL, name[sizeof out->name] = "";
+  size_t cap = 0;
+  int found = 0;
+  while (getline (&line, &cap, f) >= 0)
+    {
+      char *field[7];
+      unsigned int id;
+      line[strcspn (line, "\n")] = '\0';
+      if (bpw_passwd_fields (line, field) < 0 || bpw_parse_id (field[2], &id) < 0 || id != uid)
+        continue;
+      found++;
+      if (bpw_valid_user (field[0]) && strlen (field[0]) < sizeof name) strcpy (name, field[0]);
+    }
+  if (ferror (f)) found = 0;
+  free (line);
+  fclose (f);
+  return found == 1 && *name && !bpw_lookup_user (name, out, "/bin/sh") && out->uid == uid ? 0 : -1;
+}
+
+/* SO_PEERCRED gives the effective uid at connect time, in this process's
+   terms.  Refuse besides a process that runs under more than one uid or in
+   another user namespace.  This can only refuse: it never names an account. */
+static int
+bpw_peer_is_plain (const struct ucred *peer)
+{
+  char path[64], ours[64], theirs[64];
+  if (peer->pid <= 0) return 0;   /* not visible here */
+  ssize_t n = readlink ("/proc/self/ns/user", ours, sizeof ours);
+  if (n > 0)                      /* else a kernel without user namespaces */
+    {
+      snprintf (path, sizeof path, "/proc/%ld/ns/user", (long) peer->pid);
+      if (readlink (path, theirs, sizeof theirs) != n || memcmp (ours, theirs, (size_t) n)) return 0;
+    }
+  snprintf (path, sizeof path, "/proc/%ld/status", (long) peer->pid);
+  FILE *f = fopen (path, "r");
+  if (!f) return 0;
+  char line[256];
+  unsigned int id[4];
+  int plain = 0;
+  while (fgets (line, sizeof line, f))
+    if (sscanf (line, "Uid: %u %u %u %u", &id[0], &id[1], &id[2], &id[3]) == 4)
+      {
+        plain = id[0] == peer->uid && id[1] == peer->uid && id[2] == peer->uid && id[3] == peer->uid;
+        break;
+      }
+  fclose (f);
+  return plain;
+}
+
+static int
+bpw_peer (int fd, struct ucred *peer)
+{
+  socklen_t len = sizeof *peer;
+  return getsockopt (fd, SOL_SOCKET, SO_PEERCRED, peer, &len) || len != sizeof *peer ? -1 : 0;
+}
+
+static int
+bpw_receive (int fd, void *data, size_t size)
+{
+  unsigned char *p = data;
+  while (size)
+    {
+      ssize_t n = recv (fd, p, size, 0);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) return -1;
+      p += n;
+      size -= (size_t) n;
+    }
+  return 0;
+}
+
+static void
+bpw_answer (int fd, int code, unsigned int seconds)
+{
+  bpw_reply reply = { .code = (uint32_t) code, .seconds = seconds };
+  (void) send (fd, &reply, sizeof reply, MSG_NOSIGNAL | MSG_DONTWAIT);
+}
+
+static void
+bpw_request_free (bpw_request *q)
+{
+  if (!q) return;
+  bpw_wipe (q, sizeof *q);
+  munlock (q, sizeof *q);
+  munmap (q, sizeof *q);
+}
+
+/* Every byte that the lengths do not cover must be zero. */
+static int
+bpw_request_ok (const bpw_request *q)
+{
+  if (q->magic != BPW_REQUEST_MAGIC || (q->ask != BPW_ASK_CHECK && q->ask != BPW_ASK_CHANGE)
+      || q->current_len > sizeof q->current || q->new_len > sizeof q->new
+      || (q->ask == BPW_ASK_CHANGE) != (q->new_len != 0))
+    return 0;
+  for (size_t i = q->current_len; i < sizeof q->current; i++) if (q->current[i]) return 0;
+  for (size_t i = q->new_len; i < sizeof q->new; i++) if (q->new[i]) return 0;
+  return 1;
+}
+
+/* The child of one connection.  U is the account of the peer's uid. */
+static void __attribute__ ((noreturn))
+bpw_serve_one (int fd, const struct ucred *peer, const bpw_user *u)
+{
+  const struct rlimit none = { 0, 0 };
+  (void) setrlimit (RLIMIT_CORE, &none);
+  (void) prctl (PR_SET_DUMPABLE, 0);
+  unsigned int seconds = 0;
+  int code = BPW_OWN_DENIED, change = 0;
+  bpw_request *q = NULL;
+  /* SIGALRM, the only signal not blocked here, ends a client that does not
+     send its request in time.  Nothing has been changed before that. */
+  alarm (BPW_SERVE_READ_SECONDS);
+  if (bpw_peer_is_plain (peer))
+    {
+      q = bpw_private_map (sizeof *q);
+      if (!q || bpw_receive (fd, q, sizeof *q) < 0) { bpw_request_free (q); _exit (1); }
+      alarm (0);
+      if (bpw_request_ok (q))
+        {
+          change = q->ask == BPW_ASK_CHANGE;
+          code = bpw_own_change (u->name, q->current, q->current_len,
+                                 change ? q->new : NULL, q->new_len, &seconds);
+        }
+      bpw_request_free (q);
+    }
+  bpw_answer (fd, code, seconds);
+  if (change && code == BPW_OWN_OK)
+    {
+      openlog ("passwd", LOG_PID, LOG_AUTHPRIV);
+      syslog (LOG_NOTICE, "password changed for %s", u->name);
+    }
+  _exit (0);
+}
+
+static volatile sig_atomic_t bpw_serve_stop;
+
+static void
+bpw_serve_signal (int sig)
+{
+  if (sig != SIGCHLD) bpw_serve_stop = 1;
+}
+
+/* Open the listening socket.  Its directory must belong to root alone and
+   is locked while the service runs, so a second one cannot take its place. */
+static int
+bpw_serve_open (const char *path, int *lock)
+{
+  struct sockaddr_un at = { .sun_family = AF_UNIX };
+  char dir[sizeof at.sun_path];
+  struct stat st;
+  if (strlen (path) >= sizeof at.sun_path || bpw_parent_dir (path, dir, sizeof dir) < 0)
+    { bpw_error ("serve: %s: unusable socket path", path); return -1; }
+  strcpy (at.sun_path, path);
+  if (mkdir (dir, 0755) < 0 && errno != EEXIST)
+    { bpw_error ("serve: %s: %s", dir, strerror (errno)); return -1; }
+  *lock = open (dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (*lock < 0 || fstat (*lock, &st) < 0)
+    { bpw_error ("serve: %s: %s", dir, strerror (errno)); return -1; }
+  if (st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)))
+    { bpw_error ("serve: %s must belong to root and not be writable by others", dir); return -1; }
+  if (fchmod (*lock, 0755) < 0 || flock (*lock, LOCK_EX | LOCK_NB) < 0)
+    {
+      bpw_error ("serve: %s: %s", dir, errno == EWOULDBLOCK ? "the service is already running" : strerror (errno));
+      return -1;
+    }
+  int fd = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+  if (fd < 0) { bpw_error ("serve: socket: %s", strerror (errno)); return -1; }
+  if (lstat (path, &st) == 0 && S_ISSOCK (st.st_mode)) (void) unlink (path);
+  if (bind (fd, (struct sockaddr *) &at, sizeof at) < 0 || chmod (path, 0666) < 0
+      || listen (fd, 32) < 0)
+    {
+      bpw_error ("serve: %s: %s", path, strerror (errno));
+      close (fd);
+      return -1;
+    }
+  return fd;
+}
+
+typedef struct { pid_t pid; uid_t uid; } bpw_served;
+
+/* Accept one connection and fork its child, or answer why not.  Nothing is
+   read from the client here. */
+static void
+bpw_serve_accept (int listener, int lock, bpw_served *served)
+{
+  struct ucred peer;
+  bpw_user u;
+  int slot = -1, busy = 0;
+  int fd = accept4 (listener, NULL, NULL, SOCK_CLOEXEC);
+  if (fd < 0)
+    {
+      struct timespec pause = { .tv_nsec = 50000000 };
+      /* Out of descriptors or memory: the connection is still waiting. */
+      if (errno != EAGAIN && errno != EINTR && errno != ECONNABORTED) nanosleep (&pause, NULL);
+      return;
+    }
+  if (bpw_peer (fd, &peer) < 0 || peer.uid == 0 || peer.uid == BPW_OVERFLOW_UID
+      || bpw_unique_uid (peer.uid, &u) < 0)
+    { bpw_answer (fd, BPW_OWN_DENIED, 0); close (fd); return; }
+  for (int i = 0; i < BPW_SERVE_MAX; i++)
+    if (!served[i].pid) slot = i;
+    else if (served[i].uid == peer.uid) busy = 1;
+  pid_t pid = busy || slot < 0 ? -1 : fork ();
+  if (pid == 0)
+    {
+      sigset_t blocked;
+      close (listener);
+      close (lock);
+      signal (SIGALRM, SIG_DFL);
+      sigfillset (&blocked);
+      sigdelset (&blocked, SIGALRM);
+      sigprocmask (SIG_SETMASK, &blocked, NULL);
+      bpw_serve_one (fd, &peer, &u);
+    }
+  if (pid < 0) bpw_answer (fd, BPW_OWN_BUSY, 0);
+  else { served[slot].pid = pid; served[slot].uid = peer.uid; }
+  close (fd);
+}
+
+static int
+bpw_serve_reap (bpw_served *served)
+{
+  int left = 0;
+  for (int i = 0; i < BPW_SERVE_MAX; i++)
+    if (served[i].pid && waitpid (served[i].pid, NULL, WNOHANG) != 0) served[i].pid = 0;
+    else if (served[i].pid) left++;
+  return left;
+}
+
+/* passwd serve: run the service in the foreground until a signal ends it. */
+static int
+bpw_serve_cmd (WORD_LIST *args)
+{
+  if (args) { bpw_error ("serve takes no arguments"); return EX_USAGE; }
+  if (getuid () || geteuid ()) { bpw_error ("Permission denied."); return EXECUTION_FAILURE; }
+  const char *path = bpw_current_environment->socket_path;
+  int lock = -1, listener = bpw_serve_open (path, &lock);
+  if (listener < 0) { if (lock >= 0) close (lock); return EXECUTION_FAILURE; }
+
+  /* These signals are delivered only inside ppoll, and to the handler here:
+     Bash's own would collect the children and forget them. */
+  static const int caught[] = { SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGQUIT };
+  enum { CAUGHT = sizeof caught / sizeof *caught };
+  struct sigaction action = { .sa_handler = bpw_serve_signal }, old[CAUGHT];
+  sigset_t block, before, waiting;
+  sigemptyset (&action.sa_mask);
+  sigemptyset (&block);
+  for (int i = 0; i < CAUGHT; i++) sigaddset (&block, caught[i]);
+  sigprocmask (SIG_BLOCK, &block, &before);
+  waiting = before;
+  for (int i = 0; i < CAUGHT; i++)
+    {
+      sigdelset (&waiting, caught[i]);
+      sigaction (caught[i], &action, &old[i]);
+    }
+  bpw_serve_stop = 0;
+
+  bpw_served served[BPW_SERVE_MAX] = { { 0 } };
+  struct pollfd ready = { .fd = listener, .events = POLLIN };
+  while (!bpw_serve_stop)
+    {
+      int n = ppoll (&ready, 1, NULL, &waiting);
+      (void) bpw_serve_reap (served);
+      if (n > 0 && !bpw_serve_stop) bpw_serve_accept (listener, lock, served);
+    }
+  (void) unlink (path);
+  close (listener);
+  /* Let a change that has begun finish; the supervisor allows two seconds. */
+  for (int i = 0; i < 180 && bpw_serve_reap (served); i++)
+    {
+      struct timespec pause = { .tv_nsec = 10000000 };
+      nanosleep (&pause, NULL);
+    }
+  close (lock);
+  for (int i = 0; i < CAUGHT; i++) sigaction (caught[i], &old[i], NULL);
+  sigprocmask (SIG_SETMASK, &before, NULL);
+  return EXECUTION_SUCCESS;
+}
+
+/* Connect to the service and make sure that root is listening. */
+static int
+bpw_service_connect (void)
+{
+  const char *path = bpw_current_environment->socket_path;
+  struct sockaddr_un at = { .sun_family = AF_UNIX };
+  const struct timeval limit = { .tv_sec = BPW_REPLY_SECONDS };
+  struct ucred peer;
+  if (strlen (path) >= sizeof at.sun_path) { errno = ENAMETOOLONG; return -1; }
+  strcpy (at.sun_path, path);
+  int fd = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0), r;
+  if (fd < 0) return -1;
+  (void) setsockopt (fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
+  (void) setsockopt (fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+  do r = connect (fd, (struct sockaddr *) &at, sizeof at);
+  while (r < 0 && errno == EINTR);
+  if (!r && !(r = bpw_peer (fd, &peer)) && peer.uid != 0) { errno = EPERM; r = -1; }
+  if (r < 0) { int saved = errno; close (fd); errno = saved; return -1; }
+  return fd;
+}
+
+/* Send one request and wait for its answer.  There is no QUIT here, so an
+   interrupt cannot leave the passwords behind or hide the outcome. */
+static int
+bpw_service_ask (const unsigned char *current, size_t current_len,
+                 const unsigned char *new, size_t new_len, unsigned int *seconds)
+{
+  if (new && new_len > BPW_NEW_MAX) return BPW_OWN_LONG;   /* does not fit */
+  bpw_request *q = bpw_private_map (sizeof *q);
+  if (!q) return BPW_OWN_FAILED;
+  q->magic = BPW_REQUEST_MAGIC;
+  q->ask = new ? BPW_ASK_CHANGE : BPW_ASK_CHECK;
+  q->current_len = (uint32_t) current_len;
+  memcpy (q->current, current, current_len);
+  if (new)
+    {
+      q->new_len = (uint32_t) new_len;
+      memcpy (q->new, new, new_len);
+    }
+  bpw_reply reply = { .code = BPW_OWN_BUSY };
+  for (int tries = 0; tries < BPW_BUSY_TRIES && reply.code == BPW_OWN_BUSY; tries++)
+    {
+      struct timespec pause = { .tv_nsec = 100000000 };
+      if (tries) nanosleep (&pause, NULL);
+      int fd = bpw_service_connect ();
+      if (fd < 0) { reply.code = BPW_OWN_FAILED; break; }
+      const unsigned char *p = (const unsigned char *) q;
+      for (size_t left = sizeof *q; left;)
+        {
+          ssize_t n = send (fd, p, left, MSG_NOSIGNAL);
+          if (n < 0 && errno == EINTR) continue;
+          if (n <= 0) break;   /* refused early: the answer says why */
+          p += n;
+          left -= (size_t) n;
+        }
+      if (bpw_receive (fd, &reply, sizeof reply) < 0 || reply.code > BPW_OWN_BUSY)
+        reply.code = BPW_OWN_NO_ANSWER;
+      close (fd);
+    }
+  bpw_request_free (q);
+  *seconds = reply.seconds;
+  return (int) reply.code;
+}
+
+/* What the user is told about a code; nothing for BPW_OWN_DENIED, as on
+   Debian.  Returns 1 if another new password may be tried. */
+static int
+bpw_own_message (int code, unsigned int seconds)
+{
+  switch (code)
+    {
+    case BPW_OWN_LOCKED: bpw_error ("account locked; try again in %u seconds", seconds); break;
+    case BPW_OWN_EARLY: fputs ("You must wait longer to change your password.\n", stderr); break;
+    case BPW_OWN_BUSY: bpw_error ("the password service is busy; try again later"); break;
+    case BPW_OWN_FAILED: bpw_error ("the password could not be changed"); break;
+    case BPW_OWN_SAME: fputs ("The password has not been changed.\n", stderr); return 1;
+    case BPW_OWN_SHORT: fputs ("You must choose a longer password.\n", stderr); return 1;
+    case BPW_OWN_LONG: fputs ("You must choose a shorter password.\n", stderr); return 1;
+    }
+  return 0;
+}
+
 /* passwd [LOGIN] as Debian's: an ordinary user proves the current password
    first, root does not; then the new one twice.  Exit 10 when the password
    stays as it was, 1 for an account the caller may not change. */
 static int
-bpw_login_cmd (const char *name)
+bpw_login_cmd (const char *name, int quiet)
 {
   struct passwd *caller = name ? NULL : getpwuid (getuid ());
   char own[sizeof ((bpw_user *) 0)->name];
@@ -2575,41 +3118,48 @@ bpw_login_cmd (const char *name)
     }
   bpw_user u;
   if (bpw_require_user (name, &u, 1) < 0) return EXECUTION_FAILURE;
-  if (getuid () && getuid () != u.uid)
+  int ordinary = getuid () != 0;
+  if (ordinary && getuid () != u.uid)
     {
       bpw_error ("You may not view or modify password information for %s.", u.name);
       return EXECUTION_FAILURE;
     }
-  /* Never ask for a password that cannot be checked or replaced. */
-  if (geteuid () && access (bpw_shadow_path (), R_OK | W_OK) < 0)
+  int service = ordinary && geteuid () && access (bpw_shadow_path (), R_OK | W_OK) < 0;
+  if (service)
     {
-      bpw_error ("Permission denied: only root can change passwords on this system");
-      bpw_error ("password unchanged");
-      return EXECUTION_FAILURE;
+      /* Never ask for a password that cannot be checked. */
+      int fd = bpw_service_connect ();
+      if (fd < 0)
+        {
+          bpw_error ("cannot reach the password service: %s", strerror (errno));
+          bpw_error ("password unchanged");
+          return 10;
+        }
+      close (fd);
     }
   bpw_change_state state = { .auth = { .fd = -1 }, .secret = { -1, 0, 0 }, .old = NULL };
   unsigned char *pw = NULL;
-  size_t len = 0;
-  int r, changed = 0;
+  size_t len = 0, old_len = 0;
+  unsigned int seconds = 0;
+  int r, code, changed = 0, unknown = 0;
   begin_unwind_frame ("passwd login change");
   add_unwind_protect (bpw_change_cleanup, &state);
   add_unwind_protect (bpw_unwind_password, &pw);
-  if (getuid ())
+  if (ordinary)
     {
-      fprintf (stderr, "Changing password for %s.\n", u.name);
-      if (bpw_read_login_password ("Current password: ", &state.old, &len) < 0
-          || bpw_check_lockout (u.name) < 0
-          || bpw_shadow_phc_capture (u.name, state.auth.phc, sizeof state.auth.phc, &state.auth))
-        goto done;
-      r = bpw_verify_secret (state.old, len, state.auth.phc);
-      if (r == 1) bpw_record_failure (u.name);
-      if (r) goto done;
-      bpw_record_success (u.name);
+      if (!quiet) { printf ("Changing password for %s.\n", u.name); fflush (stdout); }
+      if (bpw_read_login_password ("Current password: ", &state.old, &old_len) < 0) goto done;
+      code = service ? bpw_service_ask (state.old, old_len, NULL, 0, &seconds)
+                     : bpw_own_change (u.name, state.old, old_len, NULL, 0, &seconds);
+      bpw_check_signals ();
+      if (code == BPW_OWN_NO_ANSWER) code = BPW_OWN_FAILED;
+      if (code) { bpw_own_message (code, seconds); goto done; }
     }
   for (int tries = 0; tries < 3 && !changed; tries++)
     {
       unsigned char *again = NULL;
       size_t again_len = 0;
+      bpw_unwind_password (&pw);
       r = bpw_read_login_password ("New password: ", &pw, &len);
       if (!r)
         {
@@ -2622,16 +3172,20 @@ bpw_login_cmd (const char *name)
       if (r)
         { fputs ("Password change has been aborted.\n", stderr); break; }
       if (!len)
+        { fputs ("No password has been supplied.\n", stderr); continue; }
+      if (ordinary)
+        code = service ? bpw_service_ask (state.old, old_len, pw, len, &seconds)
+                       : bpw_own_change (u.name, state.old, old_len, pw, len, &seconds);
+      else if (len > BPW_NEW_MAX) code = BPW_OWN_LONG;
+      else
         {
-          fputs ("No password has been supplied.\n", stderr);
-          bpw_unwind_password (&pw);
-          continue;
+          char phc[512];
+          code = bpw_hash_secret (pw, len, phc, sizeof phc) < 0
+                 || bpw_shadow_set_transaction (u.name, phc, 1) ? BPW_OWN_DENIED : BPW_OWN_OK;
         }
-      char phc[512];
-      if (bpw_hash_secret (pw, len, phc, sizeof phc) < 0
-          || bpw_shadow_set_transaction_checked (u.name, phc, 1, getuid () ? &state.auth : NULL))
-        break;
-      changed = 1;
+      changed = code == BPW_OWN_OK;
+      unknown = code == BPW_OWN_NO_ANSWER;
+      if (!changed && !bpw_own_message (code, seconds)) break;
     }
 done:
   run_unwind_frame ("passwd login change");
@@ -2639,6 +3193,11 @@ done:
     {
       fputs ("passwd: password updated successfully\n", stderr);
       return EXECUTION_SUCCESS;
+    }
+  if (unknown)
+    {
+      bpw_error ("the password service did not answer; check which password is valid");
+      return 10;
     }
   bpw_error ("Authentication token manipulation error");
   bpw_error ("password unchanged");
@@ -3499,6 +4058,83 @@ bpw_published_status_cmd (WORD_LIST *args)
   return EXECUTION_SUCCESS;
 }
 
+/* shadow-utils' refusal of another user's account. */
+static int
+bpw_not_yours (const char *name)
+{
+  bpw_error ("You may not view or modify password information for %s.", name);
+  return EXECUTION_FAILURE;
+}
+
+/* The line of passwd -S for NAME with FIELD, the shadow fields after the
+   name. */
+static void
+bpw_status_line (const char *name, char *const field[7])
+{
+  const char *hash = field[0];
+  char date[32] = "-1";
+  unsigned int days;
+  if (bpw_parse_id (field[1], &days) == 0)
+    {
+      time_t stamp = (time_t)days * 86400LL;
+      struct tm tm;
+      if (gmtime_r (&stamp, &tm)) strftime (date, sizeof date, "%Y-%m-%d", &tm);
+    }
+  printf ("%s %s %s", name, !*hash ? "NP" : (*hash == '!' || *hash == '*') ? "L" : "P", date);
+  for (int i = 2; i <= 5; i++) printf (" %s", *field[i] ? field[i] : "-1");
+  putchar ('\n');
+}
+
+/* passwd -S -a: every account, in the order of the passwd file. */
+static int
+bpw_status_all (void)
+{
+  if (getuid ()) { bpw_error ("Permission denied."); return EXECUTION_FAILURE; }
+  FILE *users = fopen (bpw_passwd_path (), "r");
+  if (!users)
+    { bpw_error ("%s: %s", bpw_passwd_path (), strerror (errno)); return EXECUTION_FAILURE; }
+  FILE *shadow = fopen (bpw_shadow_path (), "r");
+  if (!shadow)
+    {
+      bpw_error ("%s: %s", bpw_shadow_path (), strerror (errno));
+      fclose (users);
+      return EXECUTION_FAILURE;
+    }
+  char *user = NULL, *line = NULL;
+  size_t usercap = 0, cap = 0;
+  while (getline (&user, &usercap, users) >= 0)
+    {
+      char *name_end = strchr (user, ':');
+      if (!name_end || name_end == user || *user == '#') continue;
+      size_t len = (size_t) (name_end - user);
+      int found = 0;
+      rewind (shadow);
+      while (!found && getline (&line, &cap, shadow) >= 0)
+        {
+          char *rest = line + len + 1, *field[7];
+          if (strncmp (line, user, len + 1)) continue;
+          for (int i = 0; i < 7; i++) field[i] = strsep (&rest, ":\n");
+          if (!field[6]) break;
+          *name_end = '\0';
+          bpw_status_line (user, field);
+          found = 1;
+        }
+      if (!found)
+        {
+          /* No shadow row: the passwd file's own field gives the state. */
+          char hash = name_end[1];
+          printf ("%.*s %s\n", (int) len, user,
+                  hash == ':' ? "NP" : hash == '!' || hash == '*' ? "L" : "P");
+        }
+    }
+  free (user);
+  bpw_wipe (line, cap);
+  free (line);
+  fclose (shadow);
+  fclose (users);
+  return EXECUTION_SUCCESS;
+}
+
 static int
 bpw_status (WORD_LIST *args)
 {
@@ -3509,7 +4145,7 @@ bpw_status (WORD_LIST *args)
     { bpw_error ("Cannot determine your user name."); return EXECUTION_FAILURE; }
   if (bpw_require_user (name, &u, 0) < 0) return EXECUTION_FAILURE;
   if (getuid () && getuid () != u.uid)
-    { bpw_error ("Permission denied."); return EXECUTION_FAILURE; }
+    return bpw_not_yours (name);
   FILE *f = fopen (bpw_shadow_path (), "r");
   if (!f)
     {
@@ -3552,17 +4188,7 @@ bpw_status (WORD_LIST *args)
       for (int i = 0; i < 7; i++)
         field[i] = strsep (&rest, ":\n");
       if (!field[6]) break;
-      char *hash = field[0], date[32] = "-1";
-      unsigned int days;
-      if (bpw_parse_id (field[1], &days) == 0)
-        {
-          time_t stamp = (time_t)days * 86400LL;
-          struct tm tm;
-          if (gmtime_r (&stamp, &tm)) strftime (date, sizeof date, "%Y-%m-%d", &tm);
-        }
-      printf ("%s %s %s", u.name, !*hash ? "NP" : (*hash == '!' || *hash == '*') ? "L" : "P", date);
-      for (int i = 2; i <= 5; i++) printf (" %s", *field[i] ? field[i] : "-1");
-      putchar ('\n');
+      bpw_status_line (u.name, field);
       rc = EXECUTION_SUCCESS;
       break;
     }
@@ -3625,14 +4251,14 @@ bpw_option_days (const char *arg, long long *out)
 /* shadow-utils 4.17 long options, so an abbreviation is ambiguous or
    unique as it is there; KEY 0 marks one this passwd does not provide. */
 static const struct { const char *name; int key; int has_arg; } bpw_long_options[] = {
-  { "all", 0, 0 }, { "delete", 'd', 0 }, { "expire", 'e', 0 }, { "help", 'h', 0 },
+  { "all", 'a', 0 }, { "delete", 'd', 0 }, { "expire", 'e', 0 }, { "help", 'h', 0 },
   { "keep-tokens", 0, 0 }, { "inactive", 'i', 1 }, { "lock", 'l', 0 },
   { "mindays", 'n', 1 }, { "quiet", 'q', 0 }, { "repository", 0, 1 },
   { "root", 0, 1 }, { "prefix", 0, 1 }, { "status", 'S', 0 }, { "unlock", 'u', 0 },
   { "warndays", 'w', 1 }, { "maxdays", 'x', 1 }, { "stdin", 0, 0 },
 };
 
-/* passwd [-S] [-l|-u|-d|-e] [-n MIN] [-x MAX] [-w WARN] [-i INACTIVE] [-q]
+/* passwd [-S [-a]] [-l|-u|-d|-e] [-n MIN] [-x MAX] [-w WARN] [-i INACTIVE] [-q]
    [LOGIN] in shadow-utils' syntax: clustered short options, attached or
    separate arguments, unique long-option prefixes, --opt=ARG, operands in
    any position and "--".  -S stands alone; -l/-u/-d/-e combine with each
@@ -3640,7 +4266,7 @@ static const struct { const char *name; int key; int has_arg; } bpw_long_options
 static int
 bpw_options (WORD_LIST *list)
 {
-  int status = 0, quiet = 0, actions = 0;
+  int status = 0, all = 0, quiet = 0, actions = 0;
   bpw_aging ag = { { 0 } };
   const char *operand[2] = { NULL, NULL };
   int noperands = 0, only_operands = 0;
@@ -3696,12 +4322,12 @@ bpw_options (WORD_LIST *list)
           else
             {
               key = *c;
-              if (!strchr ("SludeqhnxwiakrRPs", key))
+              if (!strchr ("aSludeqhnxwikrRPs", key))
                 {
                   bpw_error ("invalid option -- '%c'", key);
                   return bpw_option_bad ();
                 }
-              if (strchr ("akrRPs", key))
+              if (strchr ("krRPs", key))
                 {
                   bpw_error ("option '-%c' is not supported", key);
                   return bpw_option_bad ();
@@ -3724,6 +4350,7 @@ bpw_options (WORD_LIST *list)
             {
             case 'h': return bpw_help ();
             case 'S': status = 1; break;
+            case 'a': all = 1; break;
             case 'q': quiet = 1; break;
             case 'd': actions |= BPW_ACT_DELETE; break;
             case 'u': actions |= BPW_ACT_UNLOCK; break;
@@ -3740,9 +4367,10 @@ bpw_options (WORD_LIST *list)
         }
     }
   int aging = ag.set[0] || ag.set[1] || ag.set[2] || ag.set[3];
-  if (noperands > 1 || (status && (actions || aging))
-      || (noperands == 0 && (actions || aging)))
+  if (noperands > 1 || (status && (actions || aging)) ||
+      (all && (!status || noperands)) || ((actions || aging) && noperands == 0))
     return bpw_option_usage ();
+  if (all) return bpw_status_all ();
   if (status)
     {
       if (noperands == 0) return bpw_status (NULL);
@@ -3750,7 +4378,7 @@ bpw_options (WORD_LIST *list)
       WORD_LIST wl = { .next = NULL, .word = &wd };
       return bpw_status (&wl);
     }
-  if (!actions && !aging) return bpw_login_cmd (operand[0]);
+  if (!actions && !aging) return bpw_login_cmd (operand[0], quiet);
   if (getuid ()) { bpw_error ("Permission denied."); return EXECUTION_FAILURE; }
   const char *name = operand[0];
   bpw_user target;
@@ -3766,7 +4394,7 @@ bpw_options (WORD_LIST *list)
 static int
 bpw_dispatch (WORD_LIST *list)
 {
-  if (!list) return bpw_login_cmd (NULL);
+  if (!list) return bpw_login_cmd (NULL, 0);
   const char *cmd = list->word->word;
   if (strcmp (cmd, "--help") == 0 || strcmp (cmd, "-h") == 0)
     return bpw_help ();
@@ -3785,18 +4413,15 @@ bpw_dispatch (WORD_LIST *list)
   if (strcmp (cmd, "info") == 0) return bpw_info_cmd (args);
   if (strcmp (cmd, "publish-status") == 0) return bpw_publish_status_cmd (args);
   if (strcmp (cmd, "published-status") == 0) return bpw_published_status_cmd (args);
+  if (strcmp (cmd, "serve") == 0) return bpw_serve_cmd (args);
   if (strcmp (cmd, "verify") == 0) return bpw_verify_cmd (args);
   if (strcmp (cmd, "verify-fd") == 0) return bpw_verify_fd_cmd (args);
   /* shadow-utils lets LOGIN precede the options (passwd LOGIN -x 3).  A
      first word naming one of the subcommands above is always that
-     subcommand; any other first word followed by an option word is read
-     as Debian's syntax (r95-q-007).  An account named like a subcommand is
-     reached with the options first or after "--" (passwd -l -- lock). */
-  for (WORD_LIST *w = args; w; w = w->next)
-    if (w->word->word[0] == '-' && w->word->word[1])
-      return bpw_options (list);
-  if (args) return bpw_option_usage ();
-  return bpw_login_cmd (cmd);
+     subcommand; any other first word is LOGIN (r95-q-007, r134-a6-026).
+     An account named like a subcommand is reached with the options first
+     or after "--" (passwd -l -- lock). */
+  return bpw_options (list);
 }
 
 static void
@@ -3810,6 +4435,7 @@ bpw_environment_cleanup (void *arg)
   free (environment->lock_dir);
   free (environment->user);
   free (environment->status_dir);
+  free (environment->socket_path);
 }
 
 int
@@ -3839,9 +4465,11 @@ passwd_builtin (WORD_LIST *list)
   environment.status_dir_ignored = status_named && environment.status_system &&
                                    strcmp (status_dir, BPW_STATUS_DIR) != 0;
   environment.status_dir = strdup (environment.status_dir_explicit ? status_dir : BPW_STATUS_DIR);
+  const char *socket_path = getenv ("BPW_PASSWD_SOCKET");
+  environment.socket_path = strdup (socket_path && *socket_path ? socket_path : BPW_SOCKET);
   if (!environment.passwd_path || !environment.shadow_path ||
       !environment.group_path || !environment.lock_dir || !environment.user ||
-      !environment.status_dir)
+      !environment.status_dir || !environment.socket_path)
     bpw_error ("cannot copy account environment: out of memory");
   else
     {
@@ -3855,12 +4483,14 @@ passwd_builtin (WORD_LIST *list)
 char *passwd_doc[] = {
   "Password and account management for bash-os.",
   "",
-  "    passwd [LOGIN]",
+  "    passwd [-q] [LOGIN]",
   "        Change a password: your own, after the current one, or as root",
   "        any account's.  An account named like a subcommand below is",
-  "        reached with `passwd -- LOGIN'.",
-  "    passwd -S|--status [USER]",
-  "        Print the password state and aging fields.",
+  "        reached with `passwd -- LOGIN'.  A user who cannot write the",
+  "        shadow file is served by `passwd serve'.",
+  "    passwd -S|--status [USER | -a|--all]",
+  "        Print the password state and aging fields; with -a, as root, of",
+  "        every account.",
   "    passwd -l|--lock|-u|--unlock|-e|--expire|-d|--delete USER",
   "        As root, lock, unlock, expire or clear the password.  Several",
   "        may be given; they apply as -d, -u, -l, and -e sets the last",
@@ -3887,6 +4517,9 @@ char *passwd_doc[] = {
   "        that account's own passwd -S and chage -l.",
   "    passwd published-status [USER]",
   "        Print the caller's own published status fields.",
+  "    passwd serve",
+  "        As root, serve users who change their own password, on the",
+  "        socket /run/bash-os/passwd/socket, until a signal ends it.",
   "    passwd verify USER",
   "        Prompt on /dev/tty and verify USER's password.",
   "",
@@ -3902,6 +4535,6 @@ struct builtin passwd_struct = {
   passwd_builtin,
   BUILTIN_ENABLED,
   passwd_doc,
-  "passwd [LOGIN] | add|change|set|delete|lock|unlock|list|expire|info|verify|verify-fd ...",
+  "passwd [LOGIN] | add|change|set|delete|lock|unlock|list|expire|info|serve|verify|verify-fd ...",
   0
 };

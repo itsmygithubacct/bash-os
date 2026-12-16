@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /* batch.c - small batch(1)-shaped wrapper for bash-os.
  *
- * batch reads a script from stdin and queues it for immediate execution
- * by cron. bash-os does not yet track system load, so "low load" is
- * interpreted as now.
+ * batch reads a script from stdin and queues it in queue b, which cron
+ * runs while the load average is below 1.5, one job a minute at most.
  */
 
 #include <config.h>
@@ -36,19 +35,22 @@ batch_builtin (WORD_LIST *list)
     }
     char *script;
     size_t len;
-    if (list) { builtin_error ("batch takes no arguments"); return EX_USAGE; }
-    if (bat_read_stdin (&script, &len) < 0) {
-        builtin_error ("read stdin: %s", strerror (errno));
+    if (list) {
+        puts ("batch accepts no parameters");
         return EXECUTION_FAILURE;
     }
     time_t now = time (NULL);
-    int rc = bat_schedule (now - now % 60, script, len, 'b');
+    now -= now % 60;
+    bat_warn_shell ();
+    if (bat_read_job (now, &script, &len) < 0)
+        return EXECUTION_FAILURE;
+    int rc = bat_schedule (now, script, len, 'b', 0, NULL);
     free (script);
     return rc;
 }
 
 char *batch_doc[] = {
-    "Schedule a job for low-load execution (currently immediate).",
+    "Schedule a job for when the system is quiet.",
     "",
     "    batch < script",
     "",

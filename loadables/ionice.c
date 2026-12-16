@@ -43,29 +43,50 @@ extern char *ionice_doc[];
 #define IOPRIO_PRIO_VALUE(c, d) (((c) << IOPRIO_CLASS_SHIFT) | (d))
 
 enum { IOPRIO_CLASS_NONE = 0, IOPRIO_CLASS_RT = 1, IOPRIO_CLASS_BE = 2, IOPRIO_CLASS_IDLE = 3 };
-enum { IOPRIO_WHO_PROCESS = 1 };
+enum { IOPRIO_WHO_PROCESS = 1, IOPRIO_WHO_PGRP = 2, IOPRIO_WHO_USER = 3 };
 
 static const char *class_names[] = { "none", "realtime", "best-effort", "idle" };
 
+/* A kernel built without block devices has no I/O priorities and answers
+   ENOSYS. There is no I/O to order then, so a class that would have been
+   accepted is, and everything reads as "none" (r134-a6-011). */
 static int
-ioprio_get_p (int pid)
+ioprio_absent (int who, int id, int class, int data)
 {
-    return (int) syscall (SYS_ioprio_get, IOPRIO_WHO_PROCESS, pid);
+    if (class < 0 || class > IOPRIO_CLASS_IDLE || data < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (class == IOPRIO_CLASS_RT && geteuid () != 0) {
+        errno = EPERM;
+        return -1;
+    }
+    if (who == IOPRIO_WHO_USER || id == 0)
+        return 0;
+    return kill (who == IOPRIO_WHO_PGRP ? -id : id, 0) < 0 && errno == ESRCH ? -1 : 0;
 }
+
 static int
-ioprio_set_p (int pid, int class, int data)
+ioprio_get_id (int who, int id)
 {
-    return (int) syscall (SYS_ioprio_set, IOPRIO_WHO_PROCESS, pid,
-                          IOPRIO_PRIO_VALUE (class, data));
+    int v = (int) syscall (SYS_ioprio_get, who, id);
+    return v < 0 && errno == ENOSYS ? ioprio_absent (who, id, 0, 0) : v;
+}
+
+static int
+ioprio_set_id (int who, int id, int class, int data)
+{
+    int v = (int) syscall (SYS_ioprio_set, who, id, IOPRIO_PRIO_VALUE (class, data));
+    return v < 0 && errno == ENOSYS ? ioprio_absent (who, id, class, data) : v;
 }
 
 static int
 parse_class (const char *s, int *out)
 {
-    if (!strcmp (s, "none") || !strcmp (s, "0")) { *out = IOPRIO_CLASS_NONE; return 0; }
-    if (!strcmp (s, "realtime") || !strcmp (s, "rt") || !strcmp (s, "1")) { *out = IOPRIO_CLASS_RT; return 0; }
-    if (!strcmp (s, "best-effort") || !strcmp (s, "be") || !strcmp (s, "2")) { *out = IOPRIO_CLASS_BE; return 0; }
-    if (!strcmp (s, "idle") || !strcmp (s, "3")) { *out = IOPRIO_CLASS_IDLE; return 0; }
+    if (!strcasecmp (s, "none") || !strcmp (s, "0")) { *out = IOPRIO_CLASS_NONE; return 0; }
+    if (!strcasecmp (s, "realtime") || !strcmp (s, "rt") || !strcmp (s, "1")) { *out = IOPRIO_CLASS_RT; return 0; }
+    if (!strcasecmp (s, "best-effort") || !strcmp (s, "be") || !strcmp (s, "2")) { *out = IOPRIO_CLASS_BE; return 0; }
+    if (!strcasecmp (s, "idle") || !strcmp (s, "3")) { *out = IOPRIO_CLASS_IDLE; return 0; }
     return -1;
 }
 
@@ -117,9 +138,9 @@ ion_add_id (int **ids, int *n, int *cap, int id)
 }
 
 static int
-print_ioprio (int pid)
+print_ioprio (int who, int id)
 {
-    int v = ioprio_get_p (pid);
+    int v = ioprio_get_id (who, id);
     if (v < 0) {
         /* util-linux err(EXIT_FAILURE, "ioprio_get failed"): the first
            failure ends the id list. */
@@ -145,7 +166,8 @@ ionice_builtin (WORD_LIST *list)
     int klass = IOPRIO_CLASS_BE, level = 4, ignore_fail = 0;
     int class_set = 0, data_set = 0;
     int *pids = NULL;
-    int npid = 0, pcap = 0;
+    int npid = 0, pcap = 0, who = 0;
+    const char *bad_id = "invalid PID argument";
 
     while (list && list->word->word[0] == '-' && list->word->word[1]) {
         char *w = list->word->word;
@@ -173,7 +195,11 @@ ionice_builtin (WORD_LIST *list)
         else if (!strcmp (w, "--classdata")) { opt = 'n'; longname = "classdata"; }
         else if (!strncmp (w, "--pid=", 6)) { opt = 'p'; val = w + 6; }
         else if (!strcmp (w, "--pid")) { opt = 'p'; longname = "pid"; }
-        else if (w[1] == 'c' || w[1] == 'n' || w[1] == 'p') {
+        else if (!strncmp (w, "--pgid=", 7)) { opt = 'P'; val = w + 7; }
+        else if (!strcmp (w, "--pgid")) { opt = 'P'; longname = "pgid"; }
+        else if (!strncmp (w, "--uid=", 6)) { opt = 'u'; val = w + 6; }
+        else if (!strcmp (w, "--uid")) { opt = 'u'; longname = "uid"; }
+        else if (w[1] && strchr ("cnpPu", w[1])) {
             opt = w[1];
             if (w[2]) val = w + 2;
         } else {
@@ -214,7 +240,15 @@ ionice_builtin (WORD_LIST *list)
             data_set = 1;
         } else {
             int id;
-            if (ion_s32 (val, &id, "invalid PID argument") < 0
+            int kind = opt == 'p' ? IOPRIO_WHO_PROCESS : opt == 'P' ? IOPRIO_WHO_PGRP : IOPRIO_WHO_USER;
+            if (who && who != kind) {
+                fprintf (stderr, "ionice: can handle only one of pid, pgid or uid at once\n");
+                free (pids);
+                return EXECUTION_FAILURE;
+            }
+            who = kind;
+            bad_id = opt == 'p' ? "invalid PID argument" : opt == 'P' ? "invalid PGID argument" : "invalid UID argument";
+            if (ion_s32 (val, &id, bad_id) < 0
                 || ion_add_id (&pids, &npid, &pcap, id) < 0) {
                 free (pids);
                 return EXECUTION_FAILURE;
@@ -237,7 +271,7 @@ ionice_builtin (WORD_LIST *list)
     if (npid > 0) {
         while (list) {
             int id;
-            if (ion_s32 (list->word->word, &id, "invalid PID argument") < 0
+            if (ion_s32 (list->word->word, &id, bad_id) < 0
                 || ion_add_id (&pids, &npid, &pcap, id) < 0) {
                 free (pids);
                 return EXECUTION_FAILURE;
@@ -251,12 +285,12 @@ ionice_builtin (WORD_LIST *list)
         int rc = EXECUTION_SUCCESS;
         for (int i = 0; i < npid; i++) {
             if (set_mode) {
-                if (ioprio_set_p (pids[i], klass, level) < 0 && !ignore_fail) {
+                if (ioprio_set_id (who, pids[i], klass, level) < 0 && !ignore_fail) {
                     fprintf (stderr, "ionice: ioprio_set failed: %s\n", strerror (errno));
                     rc = EXECUTION_FAILURE;
                     break;
                 }
-            } else if (print_ioprio (pids[i]) != EXECUTION_SUCCESS) {
+            } else if (print_ioprio (who, pids[i]) != EXECUTION_SUCCESS) {
                 rc = EXECUTION_FAILURE;
                 break;
             }
@@ -272,7 +306,7 @@ ionice_builtin (WORD_LIST *list)
             fprintf (stderr, "ionice: bad usage\n");
             return ion_tryhelp ();
         }
-        return print_ioprio (0);
+        return print_ioprio (IOPRIO_WHO_PROCESS, 0);
     }
 
     /* Command form: set our intended class, then fork+exec it. */
@@ -295,13 +329,13 @@ ionice_builtin (WORD_LIST *list)
     if (pid < 0) { builtin_error ("fork: %s", strerror (errno)); bos_child_wait_end (&child_wait); free (argv); return EXECUTION_FAILURE; }
     if (pid == 0) {
         bos_child_wait_child (&child_wait);
-        if (ioprio_set_p (0, klass, level) < 0 && !ignore_fail) {
+        if (ioprio_set_id (IOPRIO_WHO_PROCESS, 0, klass, level) < 0 && !ignore_fail) {
             fprintf (stderr, "ionice: ioprio_set failed: %s\n", strerror (errno));
             _exit (EXECUTION_FAILURE);
         }
         execvp (argv[0], argv);
         int saved = errno;
-        fprintf (stderr, "ionice: %s: %s\n", argv[0], strerror (saved));
+        fprintf (stderr, "ionice: failed to execute %s: %s\n", argv[0], strerror (saved));
         _exit (saved == ENOENT ? 127 : 126);
     }
     free (argv);
@@ -324,7 +358,12 @@ char *ionice_doc[] = {
     "    -c CLASS  none|0, realtime|rt|1, best-effort|be|2, idle|3",
     "    -n LEVEL  0 (highest) .. 7 (lowest); default 4",
     "    -p PID    operate on an existing process (repeatable)",
+    "    -P PGID   operate on a process group",
+    "    -u UID    operate on all processes of a user",
     "    -t        ignore set failures",
+    "",
+    "On a kernel without I/O priorities every process reads as none, and",
+    "setting a class has no effect.",
     (char *) NULL
 };
 
@@ -333,6 +372,6 @@ struct builtin ionice_struct = {
     ionice_builtin,
     BUILTIN_ENABLED,
     ionice_doc,
-    "ionice [-c CLASS] [-n LEVEL] [-t] {-p PID... | command [args]}",
+    "ionice [-c CLASS] [-n LEVEL] [-t] {-p PID... | -P PGID... | -u UID... | command [args]}",
     0
 };

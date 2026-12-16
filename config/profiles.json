@@ -252,6 +252,7 @@
     "include": [
       "file",
       "cal",
+      "ncal",
       "man",
       "apropos",
       "whatis",

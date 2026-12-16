@@ -2092,7 +2092,7 @@ bps_run (WORD_LIST *list)
     int bsd_X = 0, label = 0, m_threads = 0, negate = 0;
     int sysv_a = 0, sysv_d = 0, bsd_T = 0, running_only = 0;
     int out_cols = 0, wide = 0;
-    int fmt_psr = 0, multi_headers = 0, screen_rows = 0;
+    int fmt_psr = 0, fmt_class = 0, multi_headers = 0, screen_rows = 0;
     bps_bsd_n = bps_bsd_c = bps_bsd_e = bps_m_row = 0;
     bps_cumulative = bps_signames = 0;
     bps_lstart_fmt[0] = '\0';
@@ -2416,6 +2416,8 @@ bps_run (WORD_LIST *list)
                 case 'N':           negate = 1; break;
                 /* -P: a PSR column in the standard formats (r85-a3-013). */
                 case 'P':           fmt_psr = 1; break;
+                /* -c: scheduling class and priority instead of C, PRI and NI. */
+                case 'c':           fmt_class = 1; break;
                 /* -D FORMAT: the strftime format of lstart, as the next word. */
                 case 'D':
                     if (c[1] || !list->next || !list->next->word->word[0]) {
@@ -2544,13 +2546,17 @@ bps_run (WORD_LIST *list)
         bps_usage_error ("conflicting format options");
         return EXECUTION_FAILURE;
     }
-    if (fmt_psr && n_cols > 0) {
+    if ((fmt_psr || yflag) && n_cols > 0) {
         bps_usage_error ("can not use output modifiers with user-defined output");
+        return EXECUTION_FAILURE;
+    }
+    if (yflag && !longf) {
+        bps_usage_error ("modifier -y without format -l makes no sense");
         return EXECUTION_FAILURE;
     }
     /* Without any format option, an exported PS_FORMAT is the -o list;
        one procps cannot parse is ignored with a warning (r84-a3-006). */
-    if (n_cols == 0 && !O_list[0] && !(full || Full || longf || jobs || yflag || label || fmt_psr
+    if (n_cols == 0 && !O_list[0] && !(full || Full || longf || jobs || yflag || label || fmt_psr || fmt_class
                                        || bsd_u || bsd_j || bsd_l || bsd_v || bsd_s || bsd_X)) {
         SHELL_VAR *fv = find_variable ("PS_FORMAT");
         const char *fs = fv && exported_p (fv) && !invisible_p (fv) && !array_p (fv)
@@ -2581,15 +2587,15 @@ bps_run (WORD_LIST *list)
         else if (bsd_l)
             snprintf (fmt, sizeof fmt, "f uid pid ppid priority ni vsz rss wchan stat tname bsdtime args");
         else if (longf)
-            snprintf (fmt, sizeof fmt, "%s state %s pid ppid%s c%s _opri ni %s wchan%s%s tname time %s",
+            snprintf (fmt, sizeof fmt, "%s state %s pid ppid%s%s c%s _opri ni %s wchan%s%s tname time %s",
                       yflag ? "" : "f", sysv_full ? "_uidname" : "uid",
-                      threads == 'L' ? " lwp" : "", threads == 'L' && sysv_full ? " nlwp" : "",
+                      jobs ? " pgid sid" : "", threads == 'L' ? " lwp" : "", threads == 'L' && sysv_full ? " nlwp" : "",
                       yflag ? "rss sz" : "_addrl _szl",
                       Full ? " rss psr" : "", sysv_full ? " stime" : "",
                       sysv_full ? "cmd" : "ucmd");
         else if (Full)
-            snprintf (fmt, sizeof fmt, "_uidname pid ppid%s c%s sz rss psr stime tname time cmd",
-                      threads == 'L' ? " lwp" : "", threads == 'L' ? " nlwp" : "");
+            snprintf (fmt, sizeof fmt, "_uidname pid ppid%s%s c%s sz rss psr stime tname time cmd",
+                      jobs ? " pgid sid" : "", threads == 'L' ? " lwp" : "", threads == 'L' ? " nlwp" : "");
         else if (full)
             snprintf (fmt, sizeof fmt, "_uidname pid ppid%s%s c%s stime tname time cmd",
                       jobs ? " pgid sid" : "", threads == 'L' ? " lwp" : "", threads == 'L' ? " nlwp" : "");
@@ -2613,6 +2619,12 @@ bps_run (WORD_LIST *list)
             bps_format_replace (fmt, sizeof fmt, "psr", "");
             if (strstr (fmt, " c ")) bps_format_replace (fmt, sizeof fmt, "c", "psr c");
             else bps_format_replace (fmt, sizeof fmt, "tname", "psr tname");
+        }
+        if (fmt_class && !(bsd_v || bsd_s || bsd_u || bsd_j || bsd_l)) {
+            bps_format_replace (fmt, sizeof fmt, "_opri ni", "");
+            bps_format_replace (fmt, sizeof fmt, "c nlwp", "nlwp c");
+            if (strstr (fmt, " c ")) bps_format_replace (fmt, sizeof fmt, "c", "class pri");
+            else bps_format_replace (fmt, sizeof fmt, "tname", "class pri tname");
         }
         if (bsd_X)
             snprintf (fmt, sizeof fmt, "pid stackp esp eip tmout alarm stat tname bsdtime args");
@@ -2866,6 +2878,8 @@ char *ps_doc[] = {
     "    --headers repeat the header each screen: --rows N or --lines N, else",
     "              an exported LINES, else 24 lines",
     "    -P        add a PSR column (processor) to the standard formats",
+    "    -c        show CLS and PRI (scheduling class and priority) in them instead",
+    "              of C, PRI and NI",
     "    -D FORMAT strftime FORMAT for lstart",
     "    --signames  signal masks as names (pending blocked ignored caught)",
     "    --cumulative  bsdtime, %cpu, c and cp include dead children (also BSD S)",

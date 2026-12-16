@@ -189,8 +189,8 @@ with tempfile.TemporaryDirectory(prefix='sol-bc-') as tmp:
     assert p.returncode == 0 and b'not defined' in p.stderr, p
     checks += 1
 
-for data, out, rc in [(b'{1;2}', b'1\n2\n', 0),
-                      (b'define f(){return 7}\nf()', b'7\n', 0),
+for data, out, rc in [(b'{1;2}\n', b'1\n2\n', 0),
+                      (b'define f(){return 7}\nf()\n', b'7\n', 0),
                       (b'1+\n3\n', b'3\n', 1),
                       (b'1/0\n3\n', b'3\n', 1),
                       (b'/* unfinished', b'', 1)]:

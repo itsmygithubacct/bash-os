@@ -630,6 +630,15 @@
       ]
     },
     {
+      "id": "empty-long-date",
+      "kind": "contract",
+      "purpose": "r134-a6-020: --date= with nothing after it is the start of today, as -d with an empty word is.",
+      "script": "date --date= +%T; date --date '' +%T; date -d '' +%T\n[[ $(date --date= +%F) == $(date +%F) ]] && echo today\n",
+      "expected_status": 0,
+      "stdout": "00:00:00\n00:00:00\n00:00:00\ntoday\n",
+      "stderr": "empty"
+    },
+    {
       "id": "r134-a2-039-names",
       "kind": "parity",
       "purpose": "A file name with a blank or another special character is quoted in errors.",

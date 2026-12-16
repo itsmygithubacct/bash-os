@@ -59,8 +59,8 @@ def repeated(directory, program, count=3, options=(), name='program'):
     checks += 1
 
 
-# Programs both implementations agree on. Every one ends with a newline: an
-# unterminated final line is a documented divergence, checked separately.
+# Programs both implementations agree on. Every one ends with a newline; an
+# unterminated final line is checked separately.
 PROGRAMS = [
     b'1+1\n',
     b'scale=20; sqrt(2)\n',                       # the benchmark fixture
@@ -239,11 +239,12 @@ with tempfile.TemporaryDirectory(prefix='bash-os-bc-') as tmp:
     assert p.stdout == b'5\nrest=[]\n', (p.stdout, p.stderr)
     checks += 1
 
-    # 12. A final line with no newline: bash-os evaluates it; GNU bc reports a
-    #     syntax error. Recorded here so the divergence stays deliberate.
-    (d/'unterminated').write_bytes(b'7*6')
-    p = bashos('bc < "$1"; bc < "$1"', d/'unterminated')
-    assert (p.returncode, p.stdout) == (0, b'42\n42\n'), (p.returncode, p.stdout, p.stderr)
+    # 12. Input that ends inside a line is a syntax error, as in GNU bc, and
+    #     the next bc in the same shell starts afresh.
+    (d/'unterminated').write_bytes(b'1\n7*6')
+    p = bashos('bc < "$1"; bc < "$1"; bc -e "7*6"', d/'unterminated')
+    assert (p.returncode, p.stdout) == (0, b'1\n1\n42\n'), (p.returncode, p.stdout, p.stderr)
+    assert p.stderr.count(b'(standard_in) 1: syntax error') == 2, p.stderr
     reference = subprocess.run([external], input=b'7*6', capture_output=True,
                                env=host_environment, timeout=60)
     assert b'syntax error' in reference.stderr, reference.stderr

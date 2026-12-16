@@ -278,6 +278,58 @@ bf_print_snapshot (bf_unit u, int human, int si, int total, int wide, int line)
     return EXECUTION_SUCCESS;
 }
 
+/* One unit may be given once. */
+static int
+bf_set_unit (bf_unit *u, int *units, bf_unit to)
+{
+    if (++*units > 1) {
+        builtin_error ("Multiple unit options don't make sense.");
+        return -1;
+    }
+    *u = to;
+    return 0;
+}
+
+static int
+bf_seconds_arg (const char *s, struct timespec *seconds)
+{
+    if (bf_parse_seconds (s, seconds) == 0)
+        return 0;
+    char *end;
+    double v = strtod (s, &end);
+    if (end != s && !*end && v <= 0)
+        builtin_error ("seconds argument `%s' is not positive number", s);
+    else
+        builtin_error ("seconds argument failed: '%s': %s", s, strerror (EINVAL));
+    return -1;
+}
+
+static int
+bf_count_arg (const char *s, unsigned int *count)
+{
+    if (bf_parse_count (s, count) == 0)
+        return 0;
+    char *end;
+    strtol (s, &end, 10);
+    if (end != s && !*end)
+        builtin_error ("failed to parse count argument: '%s': %s", s, strerror (ERANGE));
+    else
+        builtin_error ("failed to parse count argument: '%s'", s);
+    return -1;
+}
+
+/* The error for an option without its argument: WORD, or letter C of a
+   group. */
+static void
+bf_missing_arg (const char *word, int c)
+{
+    if (word && word[1] == '-')
+        builtin_error ("option '%s' requires an argument", word);
+    else
+        builtin_error ("option requires an argument -- '%c'", word ? word[1] : c);
+    bos_shim_procps_usage (NULL, 0, "[options]", "1", "free");
+}
+
 int
 free_builtin (WORD_LIST *list)
 {
@@ -287,6 +339,7 @@ free_builtin (WORD_LIST *list)
         && bos_gnu_help ("free"))
         return EXECUTION_SUCCESS;
     bf_unit u = BF_K;
+    int units = 0;
     bf_lohi = bf_comm = 0;
     int human = 0;
     int si = 0;
@@ -306,82 +359,62 @@ free_builtin (WORD_LIST *list)
         }
         else if (!strcmp (w, "--si")) { si = 1; }
         else if (!strcmp (w, "--human")) { human = 1; }
-        else if (!strcmp (w, "--bytes")) { u = BF_B; }
-        else if (!strcmp (w, "--kibi")) { u = BF_K; }
-        else if (!strcmp (w, "--mebi")) { u = BF_M; }
-        else if (!strcmp (w, "--gibi")) { u = BF_G; }
+        else if (!strcmp (w, "--bytes")) { if (bf_set_unit (&u, &units, BF_B) < 0) return EXECUTION_FAILURE; }
+        else if (!strcmp (w, "--kibi")) { if (bf_set_unit (&u, &units, BF_K) < 0) return EXECUTION_FAILURE; }
+        else if (!strcmp (w, "--mebi")) { if (bf_set_unit (&u, &units, BF_M) < 0) return EXECUTION_FAILURE; }
+        else if (!strcmp (w, "--gibi")) { if (bf_set_unit (&u, &units, BF_G) < 0) return EXECUTION_FAILURE; }
         else if (!strcmp (w, "--total")) { total = 1; }
         else if (!strcmp (w, "--wide")) { wide = 1; }
         else if (!strcmp (w, "--line")) { line = 1; }
-        else if (!strcmp (w, "--kilo")) { u = BF_K; si = 1; }
-        else if (!strcmp (w, "--mega")) { u = BF_M; si = 1; }
-        else if (!strcmp (w, "--giga")) { u = BF_G; si = 1; }
-        else if (!strcmp (w, "--tera")) { u = BF_T; si = 1; }
-        else if (!strcmp (w, "--peta")) { u = BF_P; si = 1; }
-        else if (!strcmp (w, "--tebi")) { u = BF_T; }
-        else if (!strcmp (w, "--pebi")) { u = BF_P; }
+        else if (!strcmp (w, "--kilo")) { if (bf_set_unit (&u, &units, BF_K) < 0) return EXECUTION_FAILURE; si = 1; }
+        else if (!strcmp (w, "--mega")) { if (bf_set_unit (&u, &units, BF_M) < 0) return EXECUTION_FAILURE; si = 1; }
+        else if (!strcmp (w, "--giga")) { if (bf_set_unit (&u, &units, BF_G) < 0) return EXECUTION_FAILURE; si = 1; }
+        else if (!strcmp (w, "--tera")) { if (bf_set_unit (&u, &units, BF_T) < 0) return EXECUTION_FAILURE; si = 1; }
+        else if (!strcmp (w, "--peta")) { if (bf_set_unit (&u, &units, BF_P) < 0) return EXECUTION_FAILURE; si = 1; }
+        else if (!strcmp (w, "--tebi")) { if (bf_set_unit (&u, &units, BF_T) < 0) return EXECUTION_FAILURE; }
+        else if (!strcmp (w, "--pebi")) { if (bf_set_unit (&u, &units, BF_P) < 0) return EXECUTION_FAILURE; }
         else if (!strcmp (w, "--lohi")) { bf_lohi = 1; }
         else if (!strcmp (w, "--committed")) { bf_comm = 1; }
         else if (!strcmp (w, "-s") || !strcmp (w, "--seconds")) {
             if (list->next == NULL) {
-                builtin_error ("%s requires seconds", w);
-                builtin_usage ();
+                bf_missing_arg (w, 0);
                 return EXECUTION_FAILURE;
             }
             list = list->next;
-            if (bf_parse_seconds (list->word->word, &seconds) < 0) {
-                builtin_error ("invalid seconds: %s", list->word->word);
-                builtin_usage ();
+            if (bf_seconds_arg (list->word->word, &seconds) < 0)
                 return EXECUTION_FAILURE;
-            }
             repeat = 1;
         }
         else if (!strcmp (w, "-c") || !strcmp (w, "--count")) {
             if (list->next == NULL) {
-                builtin_error ("%s requires a count", w);
-                builtin_usage ();
+                bf_missing_arg (w, 0);
                 return EXECUTION_FAILURE;
             }
             list = list->next;
-            if (bf_parse_count (list->word->word, &count) < 0) {
-                builtin_error ("invalid count: %s", list->word->word);
-                builtin_usage ();
+            if (bf_count_arg (list->word->word, &count) < 0)
                 return EXECUTION_FAILURE;
-            }
             repeat = 1;
             count_set = 1;
         }
         else if (!strncmp (w, "-s", 2) && w[2] != '\0') {
-            if (bf_parse_seconds (w + 2, &seconds) < 0) {
-                builtin_error ("invalid seconds: %s", w + 2);
-                builtin_usage ();
+            if (bf_seconds_arg (w + 2, &seconds) < 0)
                 return EXECUTION_FAILURE;
-            }
             repeat = 1;
         }
         else if (!strncmp (w, "--seconds=", 10)) {
-            if (bf_parse_seconds (w + 10, &seconds) < 0) {
-                builtin_error ("invalid seconds: %s", w + 10);
-                builtin_usage ();
+            if (bf_seconds_arg (w + 10, &seconds) < 0)
                 return EXECUTION_FAILURE;
-            }
             repeat = 1;
         }
         else if (!strncmp (w, "-c", 2) && w[2] != '\0') {
-            if (bf_parse_count (w + 2, &count) < 0) {
-                builtin_error ("invalid count: %s", w + 2);
-                builtin_usage ();
+            if (bf_count_arg (w + 2, &count) < 0)
                 return EXECUTION_FAILURE;
-            }
             repeat = 1;
             count_set = 1;
         }
         else if (!strncmp (w, "--count=", 8)) {
-            if (bf_parse_count (w + 8, &count) < 0) {
-                builtin_error ("invalid count: %s", w + 8);
-                builtin_usage ();
+            if (bf_count_arg (w + 8, &count) < 0)
                 return EXECUTION_FAILURE;
-            }
             repeat = 1;
             count_set = 1;
         }
@@ -392,10 +425,10 @@ free_builtin (WORD_LIST *list)
                     case 'V':
                         puts ("free (bash-os) 1.0");
                         return EXECUTION_SUCCESS;
-                    case 'b': u = BF_B; break;
-                    case 'k': u = BF_K; break;
-                    case 'm': u = BF_M; break;
-                    case 'g': u = BF_G; break;
+                    case 'b': if (bf_set_unit (&u, &units, BF_B) < 0) return EXECUTION_FAILURE; break;
+                    case 'k': if (bf_set_unit (&u, &units, BF_K) < 0) return EXECUTION_FAILURE; break;
+                    case 'm': if (bf_set_unit (&u, &units, BF_M) < 0) return EXECUTION_FAILURE; break;
+                    case 'g': if (bf_set_unit (&u, &units, BF_G) < 0) return EXECUTION_FAILURE; break;
                     case 't': total = 1; break;
                     case 'w': wide = 1; break;
                     case 'L': line = 1; break;
@@ -403,46 +436,32 @@ free_builtin (WORD_LIST *list)
                     case 'v': bf_comm = 1; break;
                     case 's':
                         if (w[i + 1] != '\0') {
-                            if (bf_parse_seconds (w + i + 1, &seconds) < 0) {
-                                builtin_error ("invalid seconds: %s", w + i + 1);
-                                builtin_usage ();
-                                return EXECUTION_FAILURE;
-                            }
+                            if (bf_seconds_arg (w + i + 1, &seconds) < 0)
+                return EXECUTION_FAILURE;
                         } else {
                             if (list->next == NULL) {
-                                builtin_error ("-s requires seconds");
-                                builtin_usage ();
+                                bf_missing_arg (NULL, 's');
                                 return EXECUTION_FAILURE;
                             }
                             list = list->next;
-                            if (bf_parse_seconds (list->word->word, &seconds) < 0) {
-                                builtin_error ("invalid seconds: %s", list->word->word);
-                                builtin_usage ();
-                                return EXECUTION_FAILURE;
-                            }
+                            if (bf_seconds_arg (list->word->word, &seconds) < 0)
+                return EXECUTION_FAILURE;
                         }
                         repeat = 1;
                         i = strlen (w) - 1;
                         break;
                     case 'c':
                         if (w[i + 1] != '\0') {
-                            if (bf_parse_count (w + i + 1, &count) < 0) {
-                                builtin_error ("invalid count: %s", w + i + 1);
-                                builtin_usage ();
-                                return EXECUTION_FAILURE;
-                            }
+                            if (bf_count_arg (w + i + 1, &count) < 0)
+                return EXECUTION_FAILURE;
                         } else {
                             if (list->next == NULL) {
-                                builtin_error ("-c requires a count");
-                                builtin_usage ();
+                                bf_missing_arg (NULL, 'c');
                                 return EXECUTION_FAILURE;
                             }
                             list = list->next;
-                            if (bf_parse_count (list->word->word, &count) < 0) {
-                                builtin_error ("invalid count: %s", list->word->word);
-                                builtin_usage ();
-                                return EXECUTION_FAILURE;
-                            }
+                            if (bf_count_arg (list->word->word, &count) < 0)
+                return EXECUTION_FAILURE;
                         }
                         repeat = 1;
                         count_set = 1;
@@ -462,8 +481,7 @@ free_builtin (WORD_LIST *list)
     }
 
     if (list != NULL) {
-        builtin_error ("unexpected operand: %s", list->word->word);
-        builtin_usage ();
+        bos_shim_procps_usage (NULL, 0, "[options]", "1", "free");
         return EXECUTION_FAILURE;
     }
 

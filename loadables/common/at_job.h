@@ -54,45 +54,67 @@ bat_at_dir (char *buf, size_t buflen)
     return bat_mkdir_p (buf);
 }
 
-static int
-bat_read_stdin (char **out, size_t *outlen)
+static void
+bat_warn_shell (void)
 {
-    size_t cap = 4096, len = 0;
-    char *buf = malloc (cap);
-    if (!buf)
-        return -1;
-    for (;;) {
-        if (len + 2048 + 1 > cap) {
-            if (cap > SIZE_MAX / 2) { free (buf); errno = EOVERFLOW; return -1; }
-            cap *= 2;
-            char *nb = realloc (buf, cap);
-            if (!nb) {
-                free (buf);
-                return -1;
-            }
-            buf = nb;
-        }
-        ssize_t n = read (STDIN_FILENO, buf + len, 2048);
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0) { free (buf); return -1; }
-        if (n == 0) break;
-        len += (size_t) n;
-    }
-    buf[len] = '\0';
-    *out = buf;
-    *outlen = len;
-    return 0;
+    fputs ("warning: commands will be executed using /bin/sh\n", stderr);
 }
 
+/* Read the job to run at RUN_AT from standard input. On a terminal show the
+   time and a prompt for each line. Returns -1 having said why; Ctrl-C queues
+   nothing. */
+static int
+bat_read_job (time_t run_at, char **out, size_t *outlen)
+{
+    size_t cap = 4096, len = 0;
+    char *buf = malloc (cap), when[64];
+    struct tm tm;
+    int tty = isatty (STDIN_FILENO);
+    if (tty && localtime_r (&run_at, &tm) && strftime (when, sizeof when, "%a %b %e %H:%M:%S %Y", &tm))
+        fprintf (stderr, "at %s\nat> ", when);
+    while (buf) {
+        if (len + 2048 + 1 > cap) {
+            char *nb = cap > SIZE_MAX / 2 ? NULL : realloc (buf, cap *= 2);
+            if (!nb) break;
+            buf = nb;
+        }
+        fflush (stderr);
+        ssize_t n = read (STDIN_FILENO, buf + len, 2048);
+        if (n < 0 && errno == EINTR && !interrupt_state && !terminating_signal) continue;
+        if (n < 0) {
+            if (errno == EINTR) fputc ('\n', stderr);
+            else builtin_error ("Input error");
+            free (buf);
+            return -1;
+        }
+        if (n == 0) {
+            if (tty) fputs ("<EOT>\n", stderr);
+            buf[len] = '\0';
+            *out = buf;
+            *outlen = len;
+            return 0;
+        }
+        len += (size_t) n;
+        if (tty && buf[len - 1] == '\n') fputs ("at> ", stderr);
+    }
+    free (buf);
+    builtin_error ("out of memory");
+    return -1;
+}
+
+/* Quote V so that the shell reads it back as it is. */
 static void
 bat_quote (FILE *f, const char *v)
 {
-    fputc ('\'', f);
     for (; *v; v++) {
-        if (*v == '\'') fputs ("'\\''", f);
-        else fputc (*v, f);
+        if (*v == '\n') {
+            fputs ("\"\n\"", f);
+            continue;
+        }
+        if (!isalnum ((unsigned char) *v) && !strchr ("%@_.,:/=+-#", *v) && !((unsigned char) *v & 0x80))
+            fputc ('\\', f);
+        fputc (*v, f);
     }
-    fputc ('\'', f);
 }
 
 static int
@@ -104,24 +126,46 @@ bat_valid_name (const char *s, size_t n)
     return 1;
 }
 
-/* The job runs where it was submitted, with the submitter's umask and
-   exported variables, as at(1) jobs do (x6-107). */
-static void
-bat_write_context (FILE *f)
+static const char *
+bat_user (void)
 {
-    static const char *const skip[] = { "TERM", "DISPLAY", "_", "SHELLOPTS", "BASHOPTS",
-        "BASH_VERSINFO", "EUID", "GROUPS", "PPID", "UID", "SHLVL", NULL };
+    struct passwd *pw = getpwuid (geteuid ());
+    if (pw && pw->pw_name) return pw->pw_name;
+    const char *u = getenv ("USER");
+    return u && *u ? u : "unknown";
+}
+
+/* Whether a variable stays out of the job: what belongs to this shell or
+   terminal, and this system's own settings (r134-a6-038). */
+static int
+bat_skip_name (const char *name, size_t n)
+{
+    static const char *const skip[] = { "TERM", "DISPLAY", "_", "SHELL", "SHELLOPTS", "BASHOPTS",
+        "BASH_VERSINFO", "EUID", "GROUPS", "PPID", "UID", NULL };
+    static const char *const prefix[] = { "BASHPKG_", "BASHOS_", "BASHCRON_", "BASHAT_",
+        "bl_9p_", "SV_NAME=", NULL };
+    for (int k = 0; skip[k]; k++)
+        if (strlen (skip[k]) == n && !strncmp (name, skip[k], n)) return 1;
+    for (int k = 0; prefix[k]; k++)
+        if (!strncmp (name, prefix[k], strlen (prefix[k]))) return 1;
+    return 0;
+}
+
+/* The job runs where it was submitted, with the submitter's umask and
+   exported variables, as at(1) jobs do (x6-107). MAIL is 1 for at -m, -1
+   for at -M, else 0; MAIL_TO is at -u's user or NULL. */
+static void
+bat_write_context (FILE *f, int mail, const char *mail_to)
+{
     mode_t mask = umask (0);
     umask (mask);
-    fprintf (f, "umask %03o\n", (unsigned) mask);
+    fprintf (f, "#!/bin/sh\n# atrun uid=%ld gid=%ld\n# mail %s %d\numask %o\n",
+             (long) getuid (), (long) getgid (), mail_to ? mail_to : bat_user (), mail, (unsigned) mask);
     maybe_make_export_env ();
     for (char **e = export_env; e && *e; e++) {
         const char *eq = strchr (*e, '=');
         if (!eq || !bat_valid_name (*e, (size_t) (eq - *e))) continue;
-        int skipped = 0;
-        for (int k = 0; skip[k]; k++)
-            if (strlen (skip[k]) == (size_t) (eq - *e) && !strncmp (*e, skip[k], eq - *e)) skipped = 1;
-        if (skipped) continue;
+        if (bat_skip_name (*e, (size_t) (eq - *e))) continue;
         fprintf (f, "%.*s=", (int) (eq - *e), *e);
         bat_quote (f, eq + 1);
         fprintf (f, "; export %.*s\n", (int) (eq - *e), *e);
@@ -132,15 +176,6 @@ bat_write_context (FILE *f)
         bat_quote (f, cwd);
         fputs (" || {\n\t echo 'Execution directory inaccessible' >&2\n\t exit 1\n}\n", f);
     }
-}
-
-static const char *
-bat_user (void)
-{
-    struct passwd *pw = getpwuid (geteuid ());
-    if (pw && pw->pw_name) return pw->pw_name;
-    const char *u = getenv ("USER");
-    return u && *u ? u : "unknown";
 }
 
 /* Import existing numeric job IDs when initializing an upgraded spool. */
@@ -320,7 +355,7 @@ bat_announce (long seq, time_t run_at)
     struct tm tm;
     if (!localtime_r (&run_at, &tm) || !strftime (when, sizeof when, "%a %b %e %H:%M:%S %Y", &tm))
         return EXECUTION_FAILURE;
-    return fprintf (stderr, "warning: commands will be executed using /bin/sh\njob %ld at %s\n", seq, when) < 0
+    return fprintf (stderr, "job %ld at %s\n", seq, when) < 0
            ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
@@ -328,15 +363,15 @@ bat_announce (long seq, time_t run_at)
    the job number; the builtin supplies the context and the script. */
 static int
 bat_schedule_helper (const char *helper, time_t run_at, const char *script,
-                     size_t script_len, char queue)
+                     size_t script_len, char queue, int mail, const char *mail_to)
 {
     char *body = NULL;
     size_t body_len = 0;
     FILE *f = open_memstream (&body, &body_len);
     if (!f) { builtin_error ("create job: %s", strerror (errno)); return EXECUTION_FAILURE; }
-    bat_write_context (f);
+    bat_write_context (f, mail, mail_to);
     if (script_len) fwrite (script, 1, script_len, f);
-    if (script_len == 0 || script[script_len - 1] != '\n') fputc ('\n', f);
+    fputc ('\n', f);
     int bad = ferror (f);
     if (fclose (f) != 0) bad = 1;
     if (bad || !body) { free (body); builtin_error ("create job: %s", strerror (errno)); return EXECUTION_FAILURE; }
@@ -354,12 +389,12 @@ bat_schedule_helper (const char *helper, time_t run_at, const char *script,
 }
 
 static int
-bat_schedule (time_t run_at, const char *script, size_t script_len, char queue)
+bat_schedule (time_t run_at, const char *script, size_t script_len, char queue, int mail, const char *mail_to)
 {
     char dir[PATH_MAX], path[PATH_MAX], tmp[PATH_MAX];
     const char *helper = bat_helper ();
     if (helper)
-        return bat_schedule_helper (helper, run_at, script, script_len, queue);
+        return bat_schedule_helper (helper, run_at, script, script_len, queue, mail, mail_to);
     if (bat_at_dir (dir, sizeof dir) < 0) {
         builtin_error ("mkdir atjobs: %s", strerror (errno));
         return EXECUTION_FAILURE;
@@ -381,10 +416,9 @@ bat_schedule (time_t run_at, const char *script, size_t script_len, char queue)
     }
     int bad = fprintf (f, "# run_at=%lld\n# queue=%c\n# user=%s\n",
                        (long long) run_at, queue, bat_user ()) < 0;
-    bat_write_context (f);
+    bat_write_context (f, mail, mail_to);
     if (script_len && fwrite (script, 1, script_len, f) != script_len) bad = 1;
-    if (script_len == 0 || script[script_len - 1] != '\n')
-        if (fputc ('\n', f) == EOF) bad = 1;
+    if (fputc ('\n', f) == EOF) bad = 1;
     if (ferror (f)) bad = 1;
     if (fclose (f) != 0) bad = 1;
     if (bad) {

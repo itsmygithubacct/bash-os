@@ -398,8 +398,8 @@ successful allocation returning null; both paths were reviewed.
 
 ## Small utilities and file identification
 
-A further 21 MIT collection sources supply `totp scrub bignum tz locale scm
-notify cluster at batch crontab payload fsck mkfs lpr opt cal man apropos
+A further 22 MIT collection sources supply `totp scrub bignum tz locale scm
+notify cluster at batch crontab payload fsck mkfs lpr opt cal ncal man apropos
 whatis file`; `asort` comes from Bash's stock examples at build time.
 `tests/misc-smoke.py` compares arbitrary-precision arithmetic with Python,
 checks option quoting against getopt, exercises descriptor passing and Unix

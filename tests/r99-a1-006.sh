@@ -33,7 +33,7 @@ check() {
 check '-S unknown user' 1 "passwd: user 'nosuch_r99' does not exist" -S nosuch_r99
 check '-S invalid name' 1 'passwd: Provided user name is not a valid name' -S a/b
 check 'unknown long option' 6 "passwd: unrecognized option '--bogus'" --bogus
-check 'unknown user' 1 "passwd: user 'zz' does not exist" zz
+check 'a lone word is an account' 1 "passwd: user 'zz' does not exist" zz
 
 # The same command from a script file: no "SCRIPT: line 1: " prefix either.
 printf 'passwd -S nosuch_r99\n' > "$d/script"
