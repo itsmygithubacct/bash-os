@@ -182,7 +182,7 @@ bf_parse_seconds (const char *s, struct timespec *out)
     errno = 0;
     seconds = strtod (s, &end);
     if (errno || *end || end == s || !isfinite (seconds) ||
-        seconds < 0.000001 || seconds > UINT_MAX)
+        seconds < 0.000001 || seconds > 9e15)
         return -1;
     out->tv_sec = (time_t) seconds;
     out->tv_nsec = (long)((seconds - out->tv_sec) * 1000000) * 1000;
