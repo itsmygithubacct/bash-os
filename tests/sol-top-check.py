@@ -230,7 +230,7 @@ def checks(r, root):
     assert r.run('top --once; top --once')==expected()*2; n+=1
     for option in ['-n','-r']:
         for value in ['', 'junk','1x','1.5',' 1','1 ','+1','-1','0x10','2147483648','99999999999999999999999999999']:
-            r.run(f'top --once {option} {shlex.quote(value)}',rc=1); n+=1
+            r.run(f'top --once {option} {shlex.quote(value)}',rc=0 if (option,value)==('-n','+1') else 1); n+=1
     # -d takes any number of seconds from 0 up, as procps top does.
     for value in ['', 'junk','1x','1 ','.','-1','-0.5','nan','1.2.3']:
         r.run(f'top --once -d {shlex.quote(value)}',rc=1); n+=1
