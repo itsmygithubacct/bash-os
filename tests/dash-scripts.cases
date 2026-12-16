@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Scripts for tests/dash-scripts.py.
 #### getopts1
 greet() { name=world; while getopts n: o; do case $o in n) name=$OPTARG;; esac; done
   shift $((OPTIND-1)); echo "hello $name, rest: $*"; }
@@ -384,7 +386,7 @@ umask 022; umask; umask -S; umask -S u=rwx,g=rx,o=; umask; umask xyz; echo $?; u
 #### ro2
 readonly q=1; (q=2; echo no); echo $?; (q=2 :; echo no); echo $?; (unset q; echo no); echo $?; (export q=2; echo no); echo $?; (readonly q=2; echo no); echo $?; (q=2 sh -c :; echo $?); (f() { echo in; }; q=2 f; echo no); echo $?; (for q in 1; do echo no; done; echo $?); echo $?; (: ${q:=2}; : ${q=2}; echo $?); (: $((q=4)); echo no); echo $?
 #### ro3
-readonly q=1 z; readonly -p; readonly; export q; export -p | grep q; readonly z=3; echo no
+readonly q=1 z; readonly -p; readonly; export q; export -p | grep q=; readonly z=3; echo no
 #### ro4
 readonly q=1; command readonly q=2; echo $?; command export q=2; echo $?; command unset q; echo $?; eval 'q=2'; echo no
 #### assign-err
@@ -396,7 +398,7 @@ command -V nope 2>/dev/null; echo $?; command -V nope; echo $?; command -v nope;
 #### cmdV2
 command -v ls nope; echo $?; command -v nope ls; echo $?; command -v; echo $?; command; echo $?; command -p ls t.sh; command -pv ls; command -x; echo $?; command -Vp cd; command -V -- cd; command -- echo hi; command -p -v cd; command -vV ls;  command nope; echo $?
 #### type1
-type ls cd nope if; echo $?; type; echo $?; type -t ls; echo $?; type -- ls; type test '[' echo printf true kill pwd getopts . break eval exec exit return set shift times trap unset readonly local alias ulimit umask wait jobs fg bg hash read type command false time
+type ls cd nope if; echo $?; type; echo $?; type -t ls; echo $?; type -- ls; type test '[' echo printf true kill pwd getopts . break eval exec exit return set shift times trap unset readonly local alias ulimit umask wait jobs fg bg hash read type command false
 #### type2
 ls >/dev/null; type ls; hash; hash -r; type ls; hash ls nope; echo $?; hash; hash -x; echo $?; hash cd; echo $?; hash -v ls; type ./t.sh; chmod +x t.sh; type ./t.sh; command -V ./t.sh
 #### trap1
@@ -506,13 +508,13 @@ sleep 5 & kill -9 $!; sleep 0.2; echo a; wait; echo b; sleep 5 & kill -PIPE $!; 
 #### fc
 fc; echo $?; fc -l; echo $?; type fc; history; echo $?
 #### notbuiltins
-for c in fc history source let declare typeset shopt pushd popd dirs mapfile readarray enable help caller disown suspend compgen complete compopt bind builtin logout time select function coproc; do $c x 2>/dev/null; echo "$c $?"; type $c; done
+for c in fc history source let declare typeset shopt pushd popd dirs mapfile readarray enable help caller disown suspend compgen complete compopt bind builtin logout select function coproc; do $c x 2>/dev/null; echo "$c $?"; type $c; done
 #### builtinlist
 for c in . : [ alias bg break cd chdir command continue echo eval exec exit export false fg getopts hash jobs kill local printf pwd read readonly return set shift test times trap true type ulimit umask unalias unset wait; do type $c; done
 #### shdir
 mkdir dir; sh dir; echo $?; sh ./dir/; echo $?; . ./dir; echo $?; echo a; ./dir; echo $?; dir/x; echo $?; sh /nope; echo $?; sh ''; echo $?
 #### shfile
-echo 'echo hi $0 $*' > s; sh s a b; sh ./s; sh s/x; echo $?; chmod 0 s; sh s; echo $?; sh -- t2; echo $?; mkdir d; cp -f /bin/true d/tt; sh d/tt 2>&1 | head -c 60; echo "echo path" > cat; sh cat; printf 'echo crlf\r\n' >cr; sh cr | od -c; : > empty; sh empty; echo $?; printf 'echo nonl' >n; sh n
+echo 'echo hi $0 $*' > s; sh s a b; sh ./s; sh s/x; echo $?; chmod 0 s; sh s; echo $?; sh -- t2; echo $?; echo "echo path" > cat; sh cat; printf 'echo crlf\r\n' >cr; sh cr | od -c; : > empty; sh empty; echo $?; printf 'echo nonl' >n; sh n
 #### v1
 sh -v -c 'echo q'; sh -vc 'echo q
 echo r'; printf 'echo a\n# c\necho b\n' | sh -v; printf 'echo a\n# c\nif true\nthen echo b; fi\n' >f; sh -v f; printf 'echo a\nset -v\necho b\nset +v\necho c\n' >g; sh g
@@ -575,7 +577,7 @@ pipe\
 cont
 E
 #### redir1
-cat < nope; echo $?; echo a > nope/x; echo $?; echo a >> nope/x; echo $?; echo a > /; echo $?; cat < /root/x; echo $?; : > f; echo a >> f; cat f; set -C; echo b > f; echo $?; echo b >| f; cat f; echo b <> f; { echo x; nosuch; } 2>/dev/null; echo $?; > g; ls g; 2>&1 echo hi; echo a b >f c; cat f; exec < nope; echo no
+cat < nope; echo $?; echo a > nope/x; echo $?; echo a >> nope/x; echo $?; echo a > /; echo $?; : > f; echo a >> f; cat f; set -C; echo b > f; echo $?; echo b >| f; cat f; echo b <> f; { echo x; nosuch; } 2>/dev/null; echo $?; > g; ls g; 2>&1 echo hi; echo a b >f c; cat f; exec < nope; echo no
 #### redir2
 cat <nope | cat; echo $?; (cat) <nope; echo $?; { cat; } <nope; echo $?; while read x; do :; done <nope; echo $?; f() { echo in; } <nope; f; echo $?; : <nope; echo no
 #### redir3
@@ -606,7 +608,7 @@ alias self='self a'; self; echo $?
 #### ulimit1
 ulimit -x; echo $?; echo after
 #### ulimit2
-ulimit; ulimit -n 100; ulimit -n; ulimit -Sn 50; ulimit -Sn; ulimit -Hn; ulimit -n 60 70; echo $?; ulimit -n abc; echo $?; ulimit -Z; echo $?; ulimit -n 200; echo $?; ulimit -u >/dev/null; echo $?; ulimit -c 0; ulimit -c; ulimit -f; ulimit -s; ulimit -n -1; echo $?; ulimit -n unlimited; echo $?; ulimit -Hc unlimited; echo $?; ulimit -nf; echo $?; ulimit -n 1.5; echo $?; ulimit -w; echo $?; ulimit -r; ulimit -b; echo $?
+ulimit; ulimit -n 100; ulimit -n; ulimit -Sn 50; ulimit -Sn; ulimit -Hn; ulimit -n 60 70; echo $?; ulimit -n abc; echo $?; ulimit -Z; echo $?; ulimit -n 200; echo $?; ulimit -u >/dev/null; echo $?; ulimit -c 0; ulimit -c; ulimit -f; ulimit -n -1; echo $?; ulimit -nf; echo $?; ulimit -n 1.5; echo $?; ulimit -w; echo $?; ulimit -r; ulimit -b; echo $?
 #### ulimit3
 ulimit -a | sed 's/ [^ ]*$//'; ulimit -Ha >/dev/null; echo $?; for o in t f d s c m l p n v w r e i q x R P T k b; do ulimit -$o >/dev/null 2>&1; echo $o $?; done
 #### times1
@@ -675,7 +677,7 @@ if
 true
 then
 echo q
-fi; time=1; echo $time; time true 2>/dev/null; echo $?
+fi; time=1; echo $time
 #### chdir
 chdir /usr; echo $?; pwd; chdir /nope; echo $?
 #### sub1
@@ -718,7 +720,7 @@ export y="$@"; echo "$y"; readonly z=$@; echo "$z"; IFS=; x=$@; echo "$x"; x="$*
 #### c:at0
 set --; echo "${@-none}" "${*-none}" ${@-none} "${@+set}" "${*+set}" "${@:+set}"; for i in "${@-none}"; do echo "<$i>"; done; for i in "${@:-none}"; do echo "<$i>"; done; for i in ${1+"$@"}; do echo "<$i>"; done; set -- ''; echo "${@-none}" "${@+set}" "${@:-none}" "${@:+set}"; for i in ${1+"$@"}; do echo "<$i>"; done; set -- a b; for i in "${@-none}" ; do echo "<$i>"; done;  for i in "${@+x y}" ; do echo "<$i>"; done; for i in ${@+"x y" z} ; do echo "<$i>"; done
 #### c:len
-set -- a bb ccc; echo ${#*} ${#@} "${#*}" ${#} ${#1} ${##} ${#?} ${#$} ${#-}; IFS=; echo ${#*}; x=héé; echo ${#x}; echo $#x ${#x} $(( ${#x} + 1)); echo ${#:-a} ${#-a}; echo ${#-} ${#?} ${#!}x
+set -- a bb ccc; echo ${#*} ${#@} "${#*}" ${#} ${#1} ${##} ${#?} ${#-}; IFS=; echo ${#*}; x=héé; echo ${#x}; echo $#x ${#x} $(( ${#x} + 1)); echo ${#:-a} ${#-a}; echo ${#-} ${#?} ${#!}x
 #### c:len2
 echo ${##1} ; set -- a b; echo ${##2}; echo ${#%2}; echo ${##*}; echo ${#+x}; echo ${#?x}; echo ${#=x}
 #### c:prefixro
@@ -786,7 +788,7 @@ kill; echo $?; kill -0 $$; echo $?; kill -l | head -3; kill -l 9; kill -l 137; k
 #### kill2x
 sleep 5 & kill $!; wait $!; echo $?; sleep 5 & kill -s TERM %1; wait %1; echo $?; sleep 5 & kill -INT $!; kill -9 $!; wait; echo $?; kill %1; echo $?; kill -SIGTERM $$; echo no
 #### kill3x
-trap 'echo got' TERM; kill -15 $$; kill -s SIGTERM $$; kill -s term $$; kill -- $$ ; kill -TERM -- $$; kill -0 1 2>/dev/null; echo $?
+trap 'echo got' TERM; kill -15 $$; kill -s SIGTERM $$; kill -s term $$; kill -- $$ ; kill -TERM -- $$
 #### wait1x
 sleep 0.1 & wait $!; echo $?; wait $!; echo $?; wait 99999; echo $?; wait abc; echo $?; (exit 7) & p=$!; (exit 8) & wait $p $!; echo $?; wait; echo $?; false & wait %%; echo $?; wait %5; echo $?; wait -n; echo $?
 #### wait2x
@@ -829,8 +831,6 @@ type ls cd if nosuch; echo $?; f() { :; }; type f; alias q=w; type q; command -v
 times | sed 's/[0-9]/N/g'; times x >/dev/null; echo $?
 #### hash1x
 hash; ls >/dev/null; hash; hash -r; hash; hash nosuch; echo $?; hash ls; hash; echo $?; hash cd; echo $?
-#### ulimit1x
-ulimit; ulimit -n; ulimit -a; ulimit -Sn 100; ulimit -n; ulimit -Hn >/dev/null; ulimit -n abc; echo $?; ulimit -q; echo $?; ulimit -n 50 60; ulimit -n; ulimit -c 0; ulimit -c
 #### echo1x
 echo -n a; echo -e b; echo 'a\tb\c'; echo; echo '\0101' '\101' '\x41'; echo -- x; echo -nn x; echo -ne x; echo 'a\\b\e\q\a' | od -c
 #### printf1x

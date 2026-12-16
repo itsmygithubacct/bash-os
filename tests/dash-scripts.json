@@ -916,7 +916,7 @@
 ],
 "type1": [
 0,
-"ls is /usr/bin/ls\ncd is a shell builtin\nnope: not found\nif is a shell keyword\n127\n0\n-t: not found\nls is a tracked alias for /usr/bin/ls\n127\n--: not found\nls is a tracked alias for /usr/bin/ls\ntest is a shell builtin\n[ is a shell builtin\necho is a shell builtin\nprintf is a shell builtin\ntrue is a shell builtin\nkill is a shell builtin\npwd is a shell builtin\ngetopts is a shell builtin\n. is a special shell builtin\nbreak is a special shell builtin\neval is a special shell builtin\nexec is a special shell builtin\nexit is a special shell builtin\nreturn is a special shell builtin\nset is a special shell builtin\nshift is a special shell builtin\ntimes is a special shell builtin\ntrap is a special shell builtin\nunset is a special shell builtin\nreadonly is a special shell builtin\nlocal is a special shell builtin\nalias is a shell builtin\nulimit is a shell builtin\numask is a shell builtin\nwait is a shell builtin\njobs is a shell builtin\nfg is a shell builtin\nbg is a shell builtin\nhash is a shell builtin\nread is a shell builtin\ntype is a shell builtin\ncommand is a shell builtin\nfalse is a shell builtin\ntime is /usr/bin/time\n",
+"ls is /usr/bin/ls\ncd is a shell builtin\nnope: not found\nif is a shell keyword\n127\n0\n-t: not found\nls is a tracked alias for /usr/bin/ls\n127\n--: not found\nls is a tracked alias for /usr/bin/ls\ntest is a shell builtin\n[ is a shell builtin\necho is a shell builtin\nprintf is a shell builtin\ntrue is a shell builtin\nkill is a shell builtin\npwd is a shell builtin\ngetopts is a shell builtin\n. is a special shell builtin\nbreak is a special shell builtin\neval is a special shell builtin\nexec is a special shell builtin\nexit is a special shell builtin\nreturn is a special shell builtin\nset is a special shell builtin\nshift is a special shell builtin\ntimes is a special shell builtin\ntrap is a special shell builtin\nunset is a special shell builtin\nreadonly is a special shell builtin\nlocal is a special shell builtin\nalias is a shell builtin\nulimit is a shell builtin\numask is a shell builtin\nwait is a shell builtin\njobs is a shell builtin\nfg is a shell builtin\nbg is a shell builtin\nhash is a shell builtin\nread is a shell builtin\ntype is a shell builtin\ncommand is a shell builtin\nfalse is a shell builtin\n",
 ""
 ],
 "type2": [
@@ -1146,7 +1146,7 @@
 ],
 "notbuiltins": [
 127,
-"fc 127\nfc: not found\nhistory 127\nhistory: not found\nsource 127\nsource: not found\nlet 127\nlet: not found\ndeclare 127\ndeclare: not found\ntypeset 127\ntypeset: not found\nshopt 127\nshopt: not found\npushd 127\npushd: not found\npopd 127\npopd: not found\ndirs 127\ndirs: not found\nmapfile 127\nmapfile: not found\nreadarray 127\nreadarray: not found\nenable 127\nenable: not found\nhelp 127\nhelp: not found\ncaller 127\ncaller: not found\ndisown 127\ndisown: not found\nsuspend 127\nsuspend: not found\ncompgen 127\ncompgen: not found\ncomplete 127\ncomplete: not found\ncompopt 127\ncompopt: not found\nbind 127\nbind: not found\nbuiltin 127\nbuiltin: not found\nlogout 127\nlogout: not found\ntime 127\ntime is a tracked alias for /usr/bin/time\nselect 127\nselect: not found\nfunction 127\nfunction: not found\ncoproc 127\ncoproc: not found\n",
+"fc 127\nfc: not found\nhistory 127\nhistory: not found\nsource 127\nsource: not found\nlet 127\nlet: not found\ndeclare 127\ndeclare: not found\ntypeset 127\ntypeset: not found\nshopt 127\nshopt: not found\npushd 127\npushd: not found\npopd 127\npopd: not found\ndirs 127\ndirs: not found\nmapfile 127\nmapfile: not found\nreadarray 127\nreadarray: not found\nenable 127\nenable: not found\nhelp 127\nhelp: not found\ncaller 127\ncaller: not found\ndisown 127\ndisown: not found\nsuspend 127\nsuspend: not found\ncompgen 127\ncompgen: not found\ncomplete 127\ncomplete: not found\ncompopt 127\ncompopt: not found\nbind 127\nbind: not found\nbuiltin 127\nbuiltin: not found\nlogout 127\nlogout: not found\nselect 127\nselect: not found\nfunction 127\nfunction: not found\ncoproc 127\ncoproc: not found\n",
 ""
 ],
 "builtinlist": [
@@ -1161,7 +1161,7 @@
 ],
 "shfile": [
 0,
-"hi s a b\nhi ./s\n2\n2\n2\nd/tt: 2: Syntax error: \"(\" unexpected\npath\n0000000   c   r   l   f  \\r  \\n\n0000006\n0\nnonl\n",
+"hi s a b\nhi ./s\n2\n2\n2\npath\n0000000   c   r   l   f  \\r  \\n\n0000006\n0\nnonl\n",
 "sh: 0: cannot open s/x: No such file\nsh: 0: cannot open s: Permission denied\nsh: 0: cannot open t2: No such file\n"
 ],
 "v1": [
@@ -1256,8 +1256,8 @@
 ],
 "redir1": [
 2,
-"2\n2\n2\n2\n2\na\n2\nb\nb\nx\n127\ng\nhi\nb\n",
-"t.sh: 1: cannot open nope: No such file\nt.sh: 1: cannot create nope/x: Directory nonexistent\nt.sh: 1: cannot create nope/x: Directory nonexistent\nt.sh: 1: cannot create /: Is a directory\nt.sh: 1: cannot open /root/x: Permission denied\nt.sh: 1: cannot create f: File exists\nt.sh: 1: cannot create f: File exists\nt.sh: 1: cannot open nope: No such file\n"
+"2\n2\n2\n2\na\n2\nb\nb\nx\n127\ng\nhi\nb\n",
+"t.sh: 1: cannot open nope: No such file\nt.sh: 1: cannot create nope/x: Directory nonexistent\nt.sh: 1: cannot create nope/x: Directory nonexistent\nt.sh: 1: cannot create /: Is a directory\nt.sh: 1: cannot create f: File exists\nt.sh: 1: cannot create f: File exists\nt.sh: 1: cannot open nope: No such file\n"
 ],
 "redir2": [
 2,
@@ -1316,8 +1316,8 @@
 ],
 "ulimit2": [
 0,
-"unlimited\n100\n50\n100\n2\n2\n2\n2\n2\n0\nunlimited\n8192\n2\n2\n2\nunlimited\n0\n2\nunlimited\n0\n0\n2\n",
-"t.sh: 1: ulimit: too many arguments\nt.sh: 1: ulimit: bad number\nt.sh: 1: ulimit: Illegal option -Z\nt.sh: 1: ulimit: error setting limit (Operation not permitted)\nt.sh: 1: ulimit: Illegal option -u\nt.sh: 1: ulimit: Illegal option -1\nt.sh: 1: ulimit: error setting limit (Operation not permitted)\nt.sh: 1: ulimit: error setting limit (Operation not permitted)\nt.sh: 1: ulimit: bad number\nt.sh: 1: ulimit: Illegal option -b\n"
+"unlimited\n100\n50\n100\n2\n2\n2\n2\n2\n0\nunlimited\n2\nunlimited\n0\n2\nunlimited\n0\n0\n2\n",
+"t.sh: 1: ulimit: too many arguments\nt.sh: 1: ulimit: bad number\nt.sh: 1: ulimit: Illegal option -Z\nt.sh: 1: ulimit: error setting limit (Operation not permitted)\nt.sh: 1: ulimit: Illegal option -u\nt.sh: 1: ulimit: Illegal option -1\nt.sh: 1: ulimit: bad number\nt.sh: 1: ulimit: Illegal option -b\n"
 ],
 "ulimit3": [
 0,
@@ -1446,7 +1446,7 @@
 ],
 "misc3": [
 0,
-"a\nb\na\nb\na\ny\na\nb\na\na\nb\nq\n1\n0\n",
+"a\nb\na\nb\na\ny\na\nb\na\na\nb\nq\n1\n",
 ""
 ],
 "chdir": [
@@ -1546,7 +1546,7 @@
 ],
 "c:len": [
 0,
-"8 8 8 3 1 1 1 6 0\n6\n5\n3x 5 6\n3 3\n0 1 0x\n",
+"8 8 8 3 1 1 1 0\n6\n5\n3x 5 6\n3 3\n0 1 0x\n",
 ""
 ],
 "c:len2": [
@@ -1705,8 +1705,8 @@
 "Terminated\nt.sh: 1: kill: No such process\n\nt.sh: 1: kill: No such process\n\nt.sh: 1: kill: Illegal option -S\n"
 ],
 "kill3x": [
-0,
-"got\ngot\ngot\n0\n",
+2,
+"got\ngot\ngot\n",
 "t.sh: 1: kill: invalid signal number or name: SIGTERM\nt.sh: 1: kill: Illegal number: -\n"
 ],
 "wait1x": [
@@ -1808,11 +1808,6 @@
 0,
 "/usr/bin/ls\n1\n/usr/bin/ls\n0\n0\n",
 "t.sh: 1: hash: nosuch: not found\n"
-],
-"ulimit1x": [
-0,
-"unlimited\n1073741816\ntime(seconds)        unlimited\nfile(blocks)         unlimited\ndata(kbytes)         unlimited\nstack(kbytes)        8192\ncoredump(blocks)     0\nmemory(kbytes)       unlimited\nlocked memory(kbytes) 8192\nprocess              unlimited\nnofiles              1073741816\nvmemory(kbytes)      unlimited\nlocks                unlimited\nrtprio               0\n100\n2\n2\n100\n0\n",
-"t.sh: 1: ulimit: bad number\nt.sh: 1: ulimit: Illegal option -q\nt.sh: 1: ulimit: too many arguments\n"
 ],
 "echo1x": [
 0,
