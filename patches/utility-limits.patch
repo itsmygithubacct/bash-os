@@ -1,0 +1,92 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -62,6 +62,7 @@
+ #define NEED_CLOCK_FUNCS_DECL
+ #define NEED_TIMEVAL_FUNCS_DECL
+ 
++#include <sys/resource.h>
+ #include "bashansi.h"
+ #include "bashintl.h"
+ 
+@@ -4590,6 +4591,41 @@
+ /* The meaty part of all the executions.  We have to start hacking the
+    real execution of commands here.  Fork a process, set things up,
+    execute the command. */
++/* A file size, processor time or memory limit is in force. */
++static int
++bashos_limits_set (void)
++{
++  static const int kinds[] = { RLIMIT_FSIZE, RLIMIT_CPU, RLIMIT_AS, RLIMIT_DATA };
++  struct rlimit lim;
++
++  for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; i++)
++    if (getrlimit (kinds[i], &lim) == 0 && lim.rlim_cur != RLIM_INFINITY)
++      return 1;
++  return 0;
++}
++
++/* The few utilities that can also store their result in a shell variable
++   (mktemp -v, cut -a, jq -V, ...) must then run in the shell. */
++static int
++bashos_sets_variable (WORD_LIST *words)
++{
++  static const char *const names[] = { "mktemp", "cut", "jq", "tput", "stat", NULL };
++  const char *n = words->word->word;
++  int i;
++
++  if (STREQN (n, "bash", 4) && n[4])
++    n += 4;
++  if (STREQ (n, "sv") || STREQ (n, "locale"))
++    return 1;
++  for (i = 0; names[i] && STREQ (n, names[i]) == 0; i++)
++    ;
++  if (names[i])
++    for (words = words->next; words; words = words->next)
++      if (words->word->word[0] == '-' && words->word->word[1] && strchr ("vVaA", words->word->word[1]))
++	return 1;
++  return 0;
++}
++
+ static int
+ execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, int async, struct fd_bitmap *fds_to_close)
+ {
+@@ -5013,6 +5049,7 @@
+ 	      unwind_protect_int (executing_command_builtin);	/* ditto and set above */
+ 	    }
+         }
++      extern int bashos_util_child;
+ #if defined (JOB_CONTROL)
+       /* Let a terminal stop the blocking utilities independently of its
+          interactive shell. Resolve functions and expand arguments first. */
+@@ -5025,7 +5062,6 @@
+         "strings", "comm", "join", "shuf", "column", "iconv", "jq", "xargs",
+         "split", "csplit", "seq", "timeout", NULL };
+       const char *bashos_util = NULL;
+-      extern int bashos_util_child;
+       if (builtin && this_command_name &&
+           (interactive_shell || (cmdflags & CMD_NO_FORK)))
+         {
+@@ -5070,6 +5106,23 @@
+           set_signal_handler (SIGTTOU, SIG_DFL);
+         }
+ #endif
++      /* Under a limit whose signal or failure would end the shell itself, a
++         utility gets a process of its own, as the program has. */
++      if (builtin && already_forked == 0 && bashos_standalone_command (this_command_name) &&
++          bashos_limits_set () && bashos_sets_variable (words) == 0)
++        {
++          char *label = savestring (the_printed_command_except_trap ?
++                                    the_printed_command_except_trap : this_command_name);
++          if (make_child (label, 0) != 0)
++            goto return_result;
++          free (label);
++          already_forked = 1;
++          subshell_environment = SUBSHELL_FORK | SUBSHELL_IGNTRAP;
++#if defined (PROCESS_SUBSTITUTION)
++          clear_fifo_list ();
++#endif
++          bashos_util_child = job_control;
++        }
+       if (already_forked)
+ 	{
+ 	  /* The builtin runs in this process. Release the parent before
