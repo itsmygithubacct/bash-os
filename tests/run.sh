@@ -242,6 +242,7 @@ check 'awk newline after a comma (r90-a3-002)' bash tests/r90-a3-002.sh out/bash
 check 'awk comparison after cmd | getline (r90-a3-003)' bash tests/r90-a3-003.sh out/bash
 check 'awk literal { outside an interval (r90-a3-004)' bash tests/r90-a3-004.sh out/bash
 check 'grep/sed bare [:class:] diagnosed (r91-a3-001)' bash tests/r91-a3-001.sh out/bash
+check 'regular expressions follow one GNU engine (r134-a2-025)' bash tests/r134-a2-025.sh out/bash
 check 'awk getline into a[i] and $n (r91-a3-005)' bash tests/r91-a3-005.sh out/bash
 check 'awk backslash before an ordinary char in sub/gsub (r91-a3-004)' bash tests/r91-a3-004.sh out/bash
 check 'awk backslash pairs in a sub/gsub replacement (r98-a4-001)' bash tests/r98-a4-001.sh out/bash
@@ -378,6 +379,7 @@ check final-smoke python3 tests/final-smoke.py out/bash
 check 'builds out/bash-static' ./build.sh --static
 check 'static builtin regressions' python3 tests/regressions.py out/bash-static
 check 'static printf leading-quote byte in the C locale (r94-a1-003)' bash tests/printf-quote-byte.sh out/bash-static
+check 'static regular expressions follow one GNU engine (r134-a2-025)' bash tests/r134-a2-025.sh out/bash-static
 check 'static readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash-static
 check 'static timeout relays TERM, INT and HUP to its command (r97-a6-008)' bash tests/r97-a6-008.sh out/bash-static
 check 'static $_ after an abbreviated trailing long option (r98-c-006)' bash tests/r98-c-006.sh out/bash-static

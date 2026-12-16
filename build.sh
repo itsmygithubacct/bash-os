@@ -411,6 +411,10 @@ patch -p0 -s < "$HERE/patches/builtin-trap-restart.patch" >>"$LOG" 2>&1 \
   || die "builtin-trap-restart.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/env-command-context.patch" >>"$LOG" 2>&1 \
   || die "env-command-context.patch did not apply (see $LOG)"
+# [[ string =~ re ]] uses the GNU regex engine outside glibc, as grep and sed
+# do: musl's matcher rejects [[.a.]] and [[=e=]] (r134-a2-026).
+patch -p0 -s < "$HERE/patches/regex-match-gnu.patch" >>"$LOG" 2>&1 \
+  || die "regex-match-gnu.patch did not apply (see $LOG)"
 # Under ulimit -f, -t, -v or -d a builtin that stands in for a program runs in
 # its own process: the limit then ends the command, not the shell.
 patch -p0 -s < "$HERE/patches/utility-limits.patch" >>"$LOG" 2>&1 \

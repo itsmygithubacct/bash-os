@@ -15,7 +15,8 @@
     "The 'binary file matches' notice is omitted when standard output is /dev/null, and kept for a file, a pipe, or /dev/zero",
     "Invalid -P reports the PCRE2 message with no offset clause, and a basic-regex error stays 'Invalid regular expression'",
     "A fixed -f pattern containing NUL, with -z, selects every record the match touches",
-    "Basic regular expressions (-G), ignore-case (-y), leading context (-B), symlink-following recursion (-R), binary skip (-I), a NUL after the file name (-Z), --exclude-dir, and --color=always with --color=never; byte offsets (-b), -NUM context, patterns from standard input (-f -), suppressed file messages (-s), and trailing context with -H, -h, -l, -L, --include and --exclude"
+    "Basic regular expressions (-G), ignore-case (-y), leading context (-B), symlink-following recursion (-R), binary skip (-I), a NUL after the file name (-Z), --exclude-dir, and --color=always with --color=never; byte offsets (-b), -NUM context, patterns from standard input (-f -), suppressed file messages (-s), and trailing context with -H, -h, -l, -L, --include and --exclude",
+    "r134-a2: multibyte range endpoints, misplaced repetition operators, invalid pattern messages, abbreviated options and refused option arguments."
   ],
   "exclusions": [
     "GNU grep parity is representative rather than exhaustive; other locale encodings, recursive traversal, buffer-sized binary detection, large block boundaries, stdin repositioning, output failures, and PCRE match-limit behavior are not covered.",
@@ -380,6 +381,50 @@
         "grep",
         "mkdir"
       ]
+    },
+    {
+      "id": "r134-a2-025-multibyte-ranges",
+      "kind": "parity",
+      "purpose": "C.UTF-8 and C have no collation table: a range with a multibyte endpoint is an error, other bracket items are not.",
+      "requires": [
+        "grep"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf 'é\\nab\\nz\\n' > in\nwhile IFS= read -r re; do\n  echo \"== $re\"\n  for how in -G -E -o -i -c; do\n    rc=0; grep $how -e \"$re\" in 2>&1 || rc=$?; echo \"rc=$rc\"\n  done\ndone <<'EOF'\n[à-ü]\n[a-é]\n[é-z]\n[а-я]\n[é]\n[^é]\n[éa-z]\n[[=é=]]\n[[.é.]]\n[[.a.]-c]\n[[:alpha:]]\n[z-a]\nEOF\nfor p in '[à-ü]' '[é]'; do rc=0; LC_ALL=C grep -c \"$p\" in 2>&1 || rc=$?; echo \"rc=$rc\"; rc=0; grep -P \"$p\" in 2>&1 || rc=$?; echo \"rc=$rc\"; done\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-027-misplaced-operators",
+      "kind": "parity",
+      "purpose": "A repetition operator at the start of an ERE, or after an anchor, is warned about and repeats the anchor or nothing; -o and -w use what the regex engine matches.",
+      "requires": [
+        "grep"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf '%s\\n' a b ab abc '*a' 'a*' '^a' '+a' 'a{1' 'a{,2}' '(a' 'a)' 'a|b' '' alice carol '{1}a' 'a{x' 'a$b' é '?a' 'foo bar' '{\"k\": 1}' '{b}' > in\nwhile IFS= read -r re; do\n  echo \"== $re\"\n  for how in -nE -nEo -nEw -cEx -cEv -cEi; do\n    rc=0; grep $how -e \"$re\" in 2>&1 || rc=$?; echo \"rc=$rc\"\n  done\n  grep --color=always -E -e \"$re\" in 2>&1 || :\ndone <<'EOF'\n^*a\n(^*a)\nb|^*a\n*a\n(*a)\na|*b\n^+a\n^?a\n^{1}a\n^{0,1}a\n{1}a\n({1}a)\na|{1}b\n^**a\n^*+a\na$*\na$*b\na^*b\n^*[a-z]\n^*[[:alpha:]]\n\\<*b\na\\b*b\n{\n{1\n{[^}]*}\n^{\n(*)\n(a|*)\na||b\n|a\na|\n()\nEOF\nexport LC_ALL=C\nfor re in '^*a' '(^*a)' 'b|^*a' '^{1}a' '{1}a' '{' '{1' '^*' 'a$*' 'a^*b' 'a\\b*b' '{[^}]*}'; do\n  for how in -nEw -nEow; do rc=0; grep $how -e \"$re\" in 2>&1 || rc=$?; echo \"$re $how rc=$rc\"; done\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-030-pattern-errors",
+      "kind": "parity",
+      "purpose": "The message for an invalid pattern is the one of the GNU compiler, for every bad pattern, with the place in a -f file.",
+      "requires": [
+        "grep"
+      ],
+      "script": "printf '%s\\n' a b ab abc '*a' 'a*' '^a' '+a' 'a{1' 'a{,2}' '(a' 'a)' 'a|b' '' alice carol '{1}a' 'a{x' 'a$b' é '?a' 'foo bar' '{\"k\": 1}' '{b}' > in\nprintf 'a(\\nb\\n[z\\n' > pf\nwhile IFS= read -r re; do\n  echo \"== $re\"\n  for how in -G -E; do rc=0; grep -c $how -e \"$re\" in 2>&1 || rc=$?; echo \"rc=$rc\"; done\ndone <<'EOF'\na\\)\n\\)\n\\(a\n\\(\na)\n(a\n)\n[\n[a\n[]\n[[:foo:]]\n[[:alpha:]\na{2,1}\na\\{2,1\\}\na\\{1\na\\{1,x\\}\na{1,x}\na{99999}\na\\{99999\\}\n\\\na\\\n(a)\\2\n\\1\n[[.hyphen.]]\nEOF\nt() { local rc=0; grep \"$@\" in 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -E -f pf\nt -f pf\nt -E -f pf -e '('\nt -e '[' -e 'a\\)' -e b\nt -E -n -e '^b' -e 'b$' -e '^'\nt -n -e '^b' -e '*a'\nt -E -e '(a)\\1' -e b\nt -E -e 'a)' -e b\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-028-029-options",
+      "kind": "parity",
+      "purpose": "Abbreviated options, ambiguous ones, and option arguments that are not accepted.",
+      "requires": [
+        "grep"
+      ],
+      "script": "printf 'a\\nb\\nab\\n' > in\nwhile IFS= read -r args; do\n  echo \"== $args\"\n  rc=0; eval \"grep $args\" < in 2>&1 || rc=$?; echo \"rc=$rc\"\ndone <<'EOF'\n--col a\n--colo a\n--colour=never a\n--colo=never a\n--co a\n--c a\n--cou a\n--cou=1 a\n--no a\n--no-i a\n--no-m=1 a\n--i a\n--in a\n--inv a\n--e a\n--ex=a\n--exclude-d x a\n--f a\n--fix a\n--files a\n--files-w a\n--file\n--l a\n--li a\n--line-n a\n--n a\n--nu a\n--null-d a\n--m 1 a\n--max=1 a\n--b a\n--bi a\n--g X a\n--s a\n--q a\n--rec a\n--re a\n--de a\n--d a\n--dir=skip a\n--w a\n--wo a\n--x a\n--xyz a\n-d foo a\n-d read a\n-d sk a\n-d re a\n-d r a\n-d \"\" a\n-dfoo a\n--directories=foo a\n-D foo a\n-D sk a\n--devices=x a\n--binary-files=x a\n--binary-files=t a\n--binary-files=text a\n--color=always a\n--color=ALWAYS a\n--color=no a\n-A x a\n-A -1 a\n-A 1x a\n-A 99999999999999999999 a\n-B x a\n-C x a\n-A\n-m x a\n-m 1K a\n-m -1 a\n-m 2 a\n-m 99999999999999999999 a\n-5x a\n-5n a\n-1 a\n-n1 b\n-1A0 b\n-X egrep a+\n-X foo a\n-E -F a\n-E -E a\n-G -E a\n-j a\n-e\n-f\n-f nosuch a\n--exclude-from=nosuch a\n--label\n--no-messages=1 a\n-hH a\n-Hh a\n-lL a\n-Ll a\nEOF\nfor when in x al a '' y; do rc=0; grep --color=\"$when\" a in > out 2> err || rc=$?; echo \"$when rc=$rc\"; head -n 1 out; cat err; done; rm -f out err\n",
+      "expected_status": 0,
+      "stderr": "empty"
     },
     {
       "id": "r134-a2-042-ambiguous-option",

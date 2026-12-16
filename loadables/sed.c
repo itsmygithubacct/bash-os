@@ -109,6 +109,7 @@
 #include "loadables.h"
 #include "text-ctype.h"
 #include "bracket-class.h"
+#include "gnu-longopt.h"
 #include "quit.h"
 #include "trap.h"
 
@@ -164,6 +165,17 @@ bs_seg_at (size_t off)
     return found;
 }
 
+/* Does the newline at P join two -e expressions or -f files? */
+static int
+bs_piece_end (const char *p)
+{
+    if (*p != '\n' || !bs_script_base) return 0;
+    size_t next = (size_t) (p - bs_script_base) + 1;
+    for (int i = 1; i < bs_nsegs; i++)
+        if (bs_segs[i].off == next) return 1;
+    return 0;
+}
+
 /* Report MESSAGE with the location of AT, the script position just past
    the last character read. BLOCK_START: the location of an unmatched '{'
    (GNU: "char 0" for an expression, the brace's line for a file). */
@@ -185,6 +197,22 @@ bs_perr_loc (const char *at, int block_start, const char *msg)
     } else
         builtin_error ("-e expression #%d, char %zu: %s", g->expr,
                        block_start ? (size_t) 0 : off - g->off, msg);
+}
+
+/* An empty regex met while running with none used before it: GNU sed gives
+   the place where it finished reading the script. */
+static long bs_last_line;
+static int bs_runtime_error;
+
+static void
+bs_no_regex (void)
+{
+    const char *msg = "no previous regular expression";
+    const bs_seg *g = bs_nsegs ? &bs_segs[bs_nsegs - 1] : NULL;
+    if (!g) builtin_error ("%s", msg);
+    else if (g->file) builtin_error ("file %s line %ld: %s", g->file, bs_last_line, msg);
+    else builtin_error ("-e expression #%d, char 0: %s", g->expr, msg);
+    bs_runtime_error = 1;
 }
 
 static void bs_perr (const char *at, const char *fmt, ...) __attribute__ ((format (printf, 2, 3)));
@@ -1446,6 +1474,7 @@ bs_y_decode (const char **pp, char delim, unsigned char *out, size_t cap, size_t
     size_t n = 0;
     while (*p && *p != delim && *p != '\n') {
         unsigned char ch;
+        if (*p == '\\' && bs_piece_end (p + 1)) { p++; break; }
         if (*p == '\\' && p[1] == delim) {
             ch = (unsigned char) delim; p += 2;
         } else if (*p == '\\' && p[1]) {
@@ -1570,11 +1599,19 @@ bs_text_push (char **buf, size_t *len, size_t *cap, char ch)
     return 0;
 }
 
+/* A label ends at a blank, a ';', a '}' or the end of the line. */
+static const char *
+bs_label_end (const char *p)
+{
+    while (*p && !strchr (" \t;}\n", *p)) p++;
+    return p;
+}
+
 /* After a command, GNU sed allows only a comment, ';', newline, '}' or the
    end of the script. '}' stays so the next iteration can parse it. '{' is
-   the exception: the following command needs no separator. 'v' is the other
-   exception: its token already stopped on a blank, and that blank is the
-   separator before the next command. */
+   the exception: the following command needs no separator. 'v' and the
+   commands with a label are the others: the token already stopped on a blank,
+   and that blank is the separator before the next command. */
 static int
 bs_finish_cmd (const char **pp)
 {
@@ -1593,19 +1630,22 @@ bs_finish_cmd (const char **pp)
 }
 
 static int
-bs_parse_addr (const char **psp, bs_addr *a, int extended)
+bs_parse_addr (const char **psp, bs_addr *a, int extended, int first)
 {
     const char *p = *psp;
     while (*p == ' ' || *p == '\t') p++;
     a->kind = BS_ADDR_NONE; a->re_ok = 0;
     if (*p == '$') { a->kind = BS_ADDR_LAST; *psp = p + 1; return 1; }
-    /* GNU relative end-addresses (valid only as addr2): ,+N and ,~N. */
+    /* GNU relative end-addresses ,+N and ,~N. As a first address only a
+       missing or zero N is taken, and then it is as if none was given. */
     if (!bs_posix && (*p == '+' || *p == '~')) {
         int mult = (*p == '~');
         p++;
         long n = 0;
+        while (*p == ' ' || *p == '\t') p++;
         /* GNU reads a missing N as 0. */
         if (isdigit ((unsigned char) *p) && bs_number (&p, &n) < 0) return -1;
+        if (first && n) { bs_perr (p, "invalid usage of +N or ~N as first address"); return -1; }
         a->kind = mult ? BS_ADDR_MULT : BS_ADDR_PLUS;
         a->step = n;
         *psp = p;
@@ -1618,9 +1658,12 @@ bs_parse_addr (const char **psp, bs_addr *a, int extended)
         if (bs_number (&p, &n) < 0) return -1;
         a->line = n;
         /* GNU step address: first~step (e.g. 1~2 = every other line). */
-        if (!bs_posix && *p == '~') {
-            p++;
+        const char *step = p;
+        while (*step == ' ' || *step == '\t') step++;
+        if (!bs_posix && *step == '~') {
+            p = step + 1;
             long st = 0;
+            while (*p == ' ' || *p == '\t') p++;
             /* GNU reads a missing STEP as 0. */
             if (isdigit ((unsigned char) *p) && bs_number (&p, &st) < 0) return -1;
             /* GNU keeps a step address only for STEP > 0; FIRST~0 is the
@@ -1653,9 +1696,12 @@ bs_parse_addr (const char **psp, bs_addr *a, int extended)
         int flags = extended ? REG_EXTENDED : 0;
         p++;
         const char *after_delim = p;
-        while (!bs_posix && (*p == 'I' || *p == 'M')) {
-            if (*p++ == 'I') flags |= REG_ICASE;
-            else flags |= REG_NEWLINE;
+        for (const char *q = p; !bs_posix && *q; q++) {
+            if (*q == ' ' || *q == '\t') continue;
+            if (*q == 'I') flags |= REG_ICASE;
+            else if (*q == 'M') flags |= REG_NEWLINE;
+            else break;
+            p = q + 1;
         }
         if (!rlen && (flags & (REG_ICASE | REG_NEWLINE))) {
             bs_perr (after_delim + 1, "cannot specify modifiers on empty regexp"); free (pat); return -1;
@@ -1684,7 +1730,6 @@ static regex_t *bs_last_re = NULL;
    before processing. */
 static int bs_quit_signaled = 0;
 static int bs_quit_code = 0;
-static int bs_runtime_error = 0;
 
 static int
 bs_exec_allowed (void)
@@ -1845,8 +1890,7 @@ bs_addr_match (bs_addr *a, long lineno, int is_last, const char *line, size_t le
         case BS_ADDR_LAST: return is_last;
         case BS_ADDR_REGEX:
             if (!bs_last_re) {
-                builtin_error ("no previous regular expression");
-                bs_runtime_error = 1;
+                bs_no_regex ();
                 return 0;
             }
             return bs_search (bs_last_re, line, len, 0, 0, NULL, 0) == 0;
@@ -1953,22 +1997,26 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
         if (*p == '#') { while (*p && *p != '\n') p++; continue; }
 
         /* Parse address(es). */
-        int got_a = bs_parse_addr (&p, &c->addr1, extended);
+        int got_a = bs_parse_addr (&p, &c->addr1, extended, 1);
         if (got_a < 0) goto err;
         c->has_a1 = got_a;
-        if (c->has_a1 && *p == ',')
+        const char *comma = p;
+        while (*comma == ' ' || *comma == '\t') comma++;
+        if (c->has_a1 && *comma == ',')
         {
-            p++;
-            int got2 = bs_parse_addr (&p, &c->addr2, extended);
+            p = comma + 1;
+            int got2 = bs_parse_addr (&p, &c->addr2, extended, 0);
             if (got2 < 0) goto err;
             if (got2 == 0) {
                 /* GNU reads the next character, then reports the comma. */
                 const char *q = p;
                 while (*q == ' ' || *q == '\t') q++;
-                bs_perr (*q ? q + 1 : q, "unexpected `,'"); goto err;
+                bs_perr (*q && !bs_piece_end (q) ? q + 1 : q, "unexpected `,'"); goto err;
             }
             c->has_a2 = got2;
         }
+        if (c->addr1.kind == BS_ADDR_PLUS || c->addr1.kind == BS_ADDR_MULT)
+            c->has_a1 = c->has_a2 = 0;
         while (*p == ' ' || *p == '\t') p++;
 
         /* GNU checks address 0 once it has read the character after the
@@ -1993,10 +2041,11 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
             if (strchr ("eFvzQTRW", op)) {
                 bs_perr (p, "unknown command: `%c'", op); goto err;
             }
-            if (c->has_a2 && strchr ("ail=rq", op)) {
-                bs_perr (p, "command only uses one address"); goto err;
-            }
         }
+        if (c->has_a2 && strchr (bs_posix ? "ail=rq" : "qQ", op)) {
+            bs_perr (p, "command only uses one address"); goto err;
+        }
+        if (op == '#' && c->has_a1) { bs_perr (p, "comments don't accept any addresses"); goto err; }
         if (op == '}' && depth == 0) { bs_perr (p, "unexpected `}'"); goto err; }
         if (c->has_a1 && op == ':') { bs_perr (p, ": doesn't want any addresses"); goto err; }
         if (c->has_a1 && op == '}') { bs_perr (p, "`}' doesn't want any addresses"); goto err; }
@@ -2023,7 +2072,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                 const char *rep_start = p;
                 /* An unescaped newline ends the replacement (GNU). */
                 while (*p && *p != delim && *p != '\n') {
-                    if (*p == '\\' && p[1]) p++;
+                    if (*p == '\\' && p[1] && !bs_piece_end (p + 1)) p++;
                     p++;
                 }
                 if (*p != delim) { free (pat); bs_perr (p, "unterminated `s' command"); goto err; }
@@ -2069,7 +2118,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                         const char *wf = p;
                         while (*p && *p != '\n') p++;
                         if (wf == p) {
-                            free (pat); bs_perr (*p ? p + 1 : p, "missing filename in r/R/w/W commands"); goto err;
+                            free (pat); bs_perr (*p && !bs_piece_end (p) ? p + 1 : p, "missing filename in r/R/w/W commands"); goto err;
                         }
                         c->s_wfile = strndup (wf, (size_t) (p - wf));
                         break;
@@ -2257,7 +2306,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                 while (*p == ' ' || *p == '\t') p++;
                 {
                     const char *s = p;
-                    while (*p && *p != ' ' && *p != '\t' && *p != ';' && *p != '\n') p++;
+                    p = bs_label_end (p);
                     if (p == s) { bs_perr (p, "\":\" lacks a label"); goto err; }
                     c->label = strndup (s, (size_t) (p - s));
                 }
@@ -2269,7 +2318,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                 while (*p == ' ' || *p == '\t') p++;
                 const char *s = p;
                 while (*p && *p != '\n') p++;
-                if (p == s) { bs_perr (*p ? p + 1 : p, "missing filename in r/R/w/W commands"); goto err; }
+                if (p == s) { bs_perr (*p && !bs_piece_end (p) ? p + 1 : p, "missing filename in r/R/w/W commands"); goto err; }
                 c->text = strndup (s, (size_t) (p - s));
                 break;
             }
@@ -2280,7 +2329,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                 while (*p == ' ' || *p == '\t') p++;
                 const char *s = p;
                 while (*p && *p != '\n') p++;
-                if (p == s) { bs_perr (*p ? p + 1 : p, "missing filename in r/R/w/W commands"); goto err; }
+                if (p == s) { bs_perr (*p && !bs_piece_end (p) ? p + 1 : p, "missing filename in r/R/w/W commands"); goto err; }
                 c->text = strndup (s, (size_t) (p - s));
                 break;
             }
@@ -2289,11 +2338,8 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                 while (*p == ' ' || *p == '\t') p++;
                 {
                     const char *s = p;
-                    while (*p && *p != ';' && *p != '}' && *p != '\n') p++;
-                    /* trim trailing space */
-                    const char *e = p;
-                    while (e > s && (e[-1] == ' ' || e[-1] == '\t')) e--;
-                    c->label = strndup (s, (size_t) (e - s));
+                    p = bs_label_end (p);
+                    c->label = strndup (s, (size_t) (p - s));
                     c->target_idx = -1;
                 }
                 break;
@@ -2393,8 +2439,9 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                 {
                     if (bs_posix) {
                         while (*p == ' ' || *p == '\t') ++p;
+                        if (*p == '\\' && bs_piece_end (p + 1)) { bs_perr (p + 1, "incomplete command"); goto err; }
                         if (*p != '\\' || !p[1]) {
-                            bs_perr (p, "expected \\ after `a', `c' or `i'"); goto err;
+                            bs_perr (*p && !bs_piece_end (p) ? p + 1 : p, "expected \\ after `a', `c' or `i'"); goto err;
                         }
                         ++p;
                         if (*p == '\n') ++p;
@@ -2419,7 +2466,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                         break;
                     }
                     while (*p == ' ' || *p == '\t') p++;
-                    if (!*p) {
+                    if (!*p || bs_piece_end (p)) {
                         bs_perr (p, "expected \\ after `a', `c' or `i'");
                         goto err;
                     }
@@ -2454,7 +2501,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                 bs_perr (p, "unknown command: `%c'", op);
                 goto err;
         }
-        if (op != '{' && op != 'v' && bs_finish_cmd (&p) < 0) goto err;
+        if (!strchr ("{v:btT", op) && bs_finish_cmd (&p) < 0) goto err;
         n++;
     }
 
@@ -2848,7 +2895,7 @@ bs_apply_s (bs_cmd *c, bs_string *pat, int *chomped)
     size_t off = 0;
     /* Effective regex: an empty s// reuses the last regex used at runtime. */
     regex_t *re = c->s_empty_re ? bs_last_re : &c->s_re;
-    if (!re) { builtin_error ("no previous regular expression"); bs_runtime_error = 1; return -1; }
+    if (!re) { bs_no_regex (); return -1; }
     bs_last_re = re;
     if (!bs_posix && (size_t) c->s_needed_sub > re->re_nsub) {
         builtin_error ("invalid backreference in replacement"); bs_runtime_error = 1; return -1;
@@ -3007,12 +3054,12 @@ bs_follow (const char *path)
     for (int depth = 0; cur; depth++) {
         struct stat sb;
         if (lstat (cur, &sb) != 0) {
-            builtin_error ("couldn't follow symlink %s: %s", cur, strerror (errno));
+            builtin_error ("couldn't readlink %s: %s", cur, strerror (errno));
             break;
         }
         if (!S_ISLNK (sb.st_mode)) return cur;
         if (depth >= 40) {
-            builtin_error ("couldn't follow symlink %s: %s", path, strerror (ELOOP));
+            builtin_error ("couldn't readlink %s: %s", path, strerror (ELOOP));
             break;
         }
         size_t cap = 128;
@@ -3051,7 +3098,7 @@ bs_follow (const char *path)
    live here so n/N and dollar lookahead can cross empty/error operands too. */
 typedef struct {
     FILE *fp;
-    const char **files;
+    const char *const *files;
     int count, next, owned, use_stdin, seekable, canonical, error, buffer_output;
     const char *name;
     char *resolved;      /* --follow-symlinks name of the current operand */
@@ -4014,7 +4061,12 @@ bs_inplace (bs_cmd *cmds, int n_cmds, const char *path, const char *suffix, int 
     if (bs_walk (root, path[0] == '/' ? path + 1 : path, bs_follow_symlinks, 0, &anc) < 0) {
         int err = errno;
         int input_error = err == ENOENT || err == EACCES || err == ENOTDIR;
-        builtin_error (input_error ? "can't read %s: %s" : "%s: %s", path, strerror (err));
+        if (!*path) err = ENOENT, input_error = 1;
+        if (err == EINVAL) {                /* ., .., / and the like */
+            builtin_error ("couldn't edit %s: not a regular file", path);
+            bs_inplace_fatal = 1;
+        }
+        else builtin_error (input_error ? "can't read %s: %s" : "%s: %s", path, strerror (err));
         if (!input_error) bs_io_error = 4;
         else if (bs_io_error < 2) bs_io_error = 2;
         free (logical); return -1;
@@ -4186,6 +4238,22 @@ bs_usage (FILE *fp)
         fp);
 }
 
+enum { BS_OPT_POSIX = BOS_OPT_FIRST, BS_OPT_DEBUG, BS_OPT_SANDBOX, BS_OPT_FOLLOW };
+
+/* In the order sed lists them when an abbreviation fits several. */
+static const struct bos_longopt bs_long_options[] = {
+    {"binary", BOS_NO_ARG, 'b'}, {"regexp-extended", BOS_NO_ARG, 'r'},
+    {"debug", BOS_NO_ARG, BS_OPT_DEBUG}, {"expression", BOS_REQ_ARG, 'e'},
+    {"file", BOS_REQ_ARG, 'f'}, {"in-place", BOS_OPT_ARG, 'i'},
+    {"line-length", BOS_REQ_ARG, 'l'}, {"null-data", BOS_NO_ARG, 'z'},
+    {"zero-terminated", BOS_NO_ARG, 'z'}, {"quiet", BOS_NO_ARG, 'n'},
+    {"posix", BOS_NO_ARG, BS_OPT_POSIX}, {"silent", BOS_NO_ARG, 'n'},
+    {"sandbox", BOS_NO_ARG, BS_OPT_SANDBOX}, {"separate", BOS_NO_ARG, 's'},
+    {"unbuffered", BOS_NO_ARG, 'u'}, {"version", BOS_NO_ARG, BOS_OPT_VERSION},
+    {"help", BOS_NO_ARG, BOS_OPT_HELP}, {"follow-symlinks", BOS_NO_ARG, BS_OPT_FOLLOW},
+    {NULL, 0, 0}
+};
+
 static int
 sed_main (WORD_LIST *list)
 {
@@ -4197,23 +4265,20 @@ sed_main (WORD_LIST *list)
     char *script = NULL;
     FILE *script_file = NULL;
     size_t script_cap = 0, script_len = 0;
-    int n_files = 0, files_cap = 8;
-    const char **files = malloc ((size_t) files_cap * sizeof *files);
-    if (!files) return EXECUTION_FAILURE;
 
     /* Append text to the script buffer. */
     #define APP_SCRIPT(text, tlen, separator) do { \
         size_t chunk_len = (tlen); \
         if (chunk_len > SIZE_MAX - 2 || script_len > SIZE_MAX - chunk_len - 2) { \
             if (script_file && script_file != stdin) fclose (script_file); \
-            free (files); free (script); return 4; \
+            bos_getopt_free (&opts); free (script); return 4; \
         } \
         size_t need = script_len + chunk_len + 2; \
         if (script_cap < need) { \
             size_t nc = script_cap ? script_cap : 256; \
             while (nc < need) { if (nc > SIZE_MAX / 2) { nc = need; break; } nc *= 2; } \
             char *ns = realloc (script, nc); \
-            if (!ns) { if (script_file && script_file != stdin) fclose (script_file); free (files); free (script); return 4; } \
+            if (!ns) { if (script_file && script_file != stdin) fclose (script_file); bos_getopt_free (&opts); free (script); return 4; } \
             script = ns; script_cap = nc; \
         } \
         if ((separator) && script_len > 0) { script[script_len++] = '\n'; } \
@@ -4222,43 +4287,95 @@ sed_main (WORD_LIST *list)
         script[script_len] = '\0'; \
     } while (0)
 
-    int script_seen = 0, options = 1, n_exprs = 0;
+    int script_seen = 0, n_exprs = 0;
     bs_nsegs = 0;
     bs_script_base = NULL;
-    /* GNU permutes options: when -e or -f appears anywhere before "--",
-       every operand is an input file, even one that comes first. */
     bs_posixly_correct = getenv ("POSIXLY_CORRECT") != NULL;
     bs_inplace_fatal = 0;
-    for (WORD_LIST *q = list; q && !script_seen; q = q->next) {
-        const char *w = q->word->word;
-        if (!strcmp (w, "--")) break;
-        if (w[0] != '-' || !w[1]) { if (bs_posixly_correct) break; continue; }
-        if (w[1] == '-') {
-            if (!strncmp (w, "--expression", 12) || !strncmp (w, "--file", 6)) script_seen = 1;
-            else if (!strcmp (w, "--line-length") && q->next) q = q->next;
-            continue;
-        }
-        for (const char *c = w + 1; *c; c++) {
-            if (*c == 'e' || *c == 'f') { script_seen = 1; break; }
-            if (*c == 'i') break;
-            if (*c == 'l') { if (!c[1] && q->next) q = q->next; break; }
-        }
-    }
-    WORD_LIST *p = list;
-    while (p)
+    bos_getopt opts;
+    bos_getopt_init (&opts, "sed", "bsnrzuEe:f:l:i::V:", bs_long_options, list);
+    opts.no_hint = 1;
+    int c;
+    while ((c = bos_getopt_next (&opts)) != -1)
     {
-        const char *w = p->word->word;
-        if (options && !strcmp (w, "--")) { options = 0; goto next_word; }
-        if (options && w[0] == '-' && w[1] != '\0')
+        const char *value = opts.optarg;
+        switch (c)
         {
-            if (!strcmp (w, "--help") || !strcmp (w, "--version")) {
+            case 'n': suppress_default = 1; break;
+            case 'E': case 'r': extended = 1; break;
+            case 's': separate = 1; break;
+            case 'u': unbuffered = 1; break;
+            case 'z': bs_delim = '\0'; break;
+            case 'b': break;   /* --binary: no text mode on POSIX */
+            case BS_OPT_POSIX: bs_posix = 1; break;
+            case BS_OPT_DEBUG: bs_debug = 1; break;
+            case BS_OPT_SANDBOX: bs_sandbox = 1; break;
+            case BS_OPT_FOLLOW: bs_follow_symlinks = 1; break;
+            case 'i': {
+                inplace = 1;
+                size_t slen = value ? strlen (value) : 0;
+                if (slen >= sizeof inplace_suffix) {
+                    builtin_error ("-i suffix too long");
+                    bos_getopt_free (&opts); free (script); return 1;
+                }
+                memcpy (inplace_suffix, value ? value : "", slen + 1);
+                break;
+            }
+            case 'l': {
+                /* As atoi reads it: "x" is 0, "5x" is 5. */
+                char *end;
+                bs_list_width = (int) strtol (value, &end, 10);
+                if (bs_list_width < 0) bs_list_width = 0;
+                break;
+            }
+            case 'e': {
+                size_t seg_off = script_len ? script_len + 1 : 0;
+                APP_SCRIPT (value, strlen (value), 1);
+                if (bs_seg_add (seg_off, NULL, ++n_exprs) < 0) { bos_getopt_free (&opts); free (script); return 4; }
+                script_seen = 1;
+                break;
+            }
+            case 'f': {
+                /* "-f -" reads the script from standard input (GNU). */
+                int from_stdin = !strcmp (value, "-");
+                script_seen = 1;
+                /* GNU reads a closed script input as an empty -f.
+                   A subsequent data read on fd 0 still fails. */
+                if (from_stdin && (bs_reserved_fds & (1 << STDIN_FILENO))) break;
+                FILE *sf = script_file = from_stdin ? stdin : fopen (value, "r");
+                if (!sf) {
+                    builtin_error ("couldn't open file %s: %s", value, strerror (errno));
+                    bos_getopt_free (&opts); free (script); return 4;
+                }
+                char buf[4096];
+                size_t rd;
+                int first = 1;
+                if (bs_seg_add (script_len ? script_len + 1 : 0, value, 0) < 0) {
+                    if (!from_stdin) fclose (sf);
+                    bos_getopt_free (&opts); free (script); return 4;
+                }
+                while ((rd = fread (buf, 1, sizeof buf, sf)) > 0) {
+                    APP_SCRIPT (buf, rd, first);
+                    first = 0;
+                }
+                int failed = ferror (sf);
+                if (from_stdin) clearerr (sf);
+                else if (fclose (sf) != 0) failed = 1;
+                script_file = NULL;
+                if (failed) {
+                    builtin_error ("-f %s: read error", value);
+                    bos_getopt_free (&opts); free (script); return 4;
+                }
+                break;
+            }
+            case BOS_OPT_HELP: case BOS_OPT_VERSION: {
                 errno = 0;
-                if (w[2] == 'v')
+                if (c == BOS_OPT_VERSION)
                     puts ("sed (GNU sed) 4.9\n"
                           "This is the bash-os built-in sed; see sed --help.");
                 else
                     bs_usage (stdout);
-                free (files); free (script);
+                bos_getopt_free (&opts); free (script);
                 int failed = fflush (stdout) == EOF || ferror (stdout);
                 if (failed || bs_stdout_closed ()) {
                     /* As GNU sed's close_stdout reports it. */
@@ -4272,167 +4389,37 @@ sed_main (WORD_LIST *list)
                 clearerr (stdout);
                 return failed ? 4 : EXECUTION_SUCCESS;
             }
-            /* GNU long spellings and attached option arguments. */
-            const char *long_value = NULL, *given = w;
-            if (!strcmp (w, "--quiet") || !strcmp (w, "--silent")) w = "-n";
-            else if (!strcmp (w, "--separate")) w = "-s";
-            else if (!strcmp (w, "--regexp-extended")) w = "-E";
-            else if (!strcmp (w, "--unbuffered")) w = "-u";
-            else if (!strcmp (w, "--expression")) w = "-e";
-            else if (!strncmp (w, "--expression=", 13)) { long_value = w + 13; w = "-e"; }
-            else if (!strcmp (w, "--file")) w = "-f";
-            else if (!strncmp (w, "--file=", 7)) { long_value = w + 7; w = "-f"; }
-            else if (!strcmp (w, "--line-length")) w = "-l";
-            else if (!strncmp (w, "--line-length=", 14)) { long_value = w + 14; w = "-l"; }
-            else if (!strcmp (w, "--in-place")) w = "-i";
-            else if (!strncmp (w, "--in-place=", 11)) { long_value = w + 11; w = "-i"; }
-            else if (!strcmp (w, "--null-data") || !strcmp (w, "--zero-terminated")) w = "-z";
-            else if (!strcmp (w, "--binary")) w = "-b";
-            else if (!strcmp (w, "--posix")) { bs_posix = 1; goto next_word; }
-            else if (!strcmp (w, "--debug")) { bs_debug = 1; goto next_word; }
-            else if (!strcmp (w, "--sandbox")) { bs_sandbox = 1; goto next_word; }
-            else if (!strcmp (w, "--follow-symlinks")) { bs_follow_symlinks = 1; goto next_word; }
-            else if (w[1] == '-') {
-                /* glibc getopt's wording; GNU sed then prints its usage. */
-                builtin_error ("unrecognized option '%s'", w);
+            default:
                 bs_usage (stderr);
-                free (files); free (script);
+                bos_getopt_free (&opts); free (script);
                 return 1;
-            }
-            for (const char *c = w + 1; *c; c++)
-            {
-                switch (*c)
-                {
-                    case 'n': suppress_default = 1; break;
-                    case 'E': case 'r': extended = 1; break;
-                    case 's': separate = 1; break;
-                    case 'u': unbuffered = 1; break;
-                    case 'z': bs_delim = '\0'; break;
-                    case 'b': break;   /* --binary: no text mode on POSIX */
-                    case 'i': {
-                        inplace = 1;
-                        const char *suffix = long_value ? long_value : c + 1;
-                        size_t slen = strlen (suffix);
-                        if (slen >= sizeof inplace_suffix) {
-                            builtin_error ("-i suffix too long");
-                            free (files); free (script); return 1;
-                        }
-                        memcpy (inplace_suffix, suffix, slen + 1);
-                        goto next_word;
-                    }
-                    case 'e': case 'f': case 'l': {
-                        char opt = *c;
-                        const char *value = long_value ? long_value : c[1] ? c + 1 : NULL;
-                        if (!value) {
-                            if (!p->next) {
-                                if (given[1] == '-')
-                                    builtin_error ("option '%s' requires an argument", given);
-                                else
-                                    builtin_error ("option requires an argument -- '%c'", opt);
-                                bs_usage (stderr);
-                                free (files); free (script); return 1;
-                            }
-                            p = p->next;
-                            value = p->word->word;
-                        }
-                        if (opt == 'l') {
-                            const char *end = value;
-                            if (bs_number (&end, &bs_list_width) < 0 || *end) {
-                                builtin_error ("invalid list width");
-                                free (files); free (script); return 1;
-                            }
-                        } else if (opt == 'e') {
-                            size_t seg_off = script_len ? script_len + 1 : 0;
-                            APP_SCRIPT (value, strlen (value), 1);
-                            if (bs_seg_add (seg_off, NULL, ++n_exprs) < 0) { free (files); free (script); return 4; }
-                            script_seen = 1;
-                        } else {
-                            /* "-f -" reads the script from standard input (GNU). */
-                            int from_stdin = !strcmp (value, "-");
-                            if (from_stdin && (bs_reserved_fds & (1 << STDIN_FILENO))) {
-                                /* GNU reads a closed script input as an empty -f.
-                                   A subsequent data read on fd 0 still fails. */
-                                script_seen = 1;
-                                goto next_word;
-                            }
-                            FILE *sf = script_file = from_stdin ? stdin : fopen (value, "r");
-                            if (!sf) {
-                                builtin_error ("couldn't open file %s: %s", value, strerror (errno));
-                                free (files); free (script); return 4;
-                            }
-                            char buf[4096];
-                            size_t rd;
-                            int first = 1;
-                            if (bs_seg_add (script_len ? script_len + 1 : 0, value, 0) < 0) {
-                                if (!from_stdin) fclose (sf);
-                                free (files); free (script); return 4;
-                            }
-                            while ((rd = fread (buf, 1, sizeof buf, sf)) > 0) {
-                                APP_SCRIPT (buf, rd, first);
-                                first = 0;
-                            }
-                            int failed = ferror (sf);
-                            if (from_stdin) clearerr (sf);
-                            else if (fclose (sf) != 0) failed = 1;
-                            script_file = NULL;
-                            if (failed) {
-                                builtin_error ("-f %s: read error", value);
-                                free (files); free (script); return 4;
-                            }
-                            script_seen = 1;
-                        }
-                        goto next_word;
-                    }
-                    default:
-                        builtin_error ("invalid option -- '%c'", *c);
-                        bs_usage (stderr);
-                        free (files); free (script);
-                        return 1;
-                }
-            }
         }
-        else
-        {
-            /* POSIXLY_CORRECT: options end at the first operand, as getopt. */
-            if (bs_posixly_correct) options = 0;
-            if (!script_seen)
-            {
-                APP_SCRIPT (w, strlen (w), 1);
-                if (bs_seg_add (0, NULL, ++n_exprs) < 0) { free (files); free (script); return 4; }
-                script_seen = 1;
-            }
-            else
-            {
-                if (n_files == files_cap) {
-                    if (files_cap > INT_MAX / 2 || (size_t) files_cap > SIZE_MAX / sizeof *files / 2)
-                        { free (files); free (script); return EXECUTION_FAILURE; }
-                    int new_cap = files_cap * 2;
-                    const char **bigger = realloc (files, (size_t) new_cap * sizeof *files);
-                    if (!bigger) { free (files); free (script); return EXECUTION_FAILURE; }
-                    files = bigger;
-                    files_cap = new_cap;
-                }
-                files[n_files++] = w;
-            }
-        }
-    next_word:
-        p = p->next;
+    }
+    /* Without -e or -f the first operand is the script. */
+    const char *const *files = (const char *const *) opts.operands;
+    int n_files = opts.noperands;
+    if (!script_seen && n_files)
+    {
+        APP_SCRIPT (files[0], strlen (files[0]), 1);
+        if (bs_seg_add (0, NULL, ++n_exprs) < 0) { bos_getopt_free (&opts); free (script); return 4; }
+        script_seen = 1;
+        files++; n_files--;
     }
 
-    if (!script_seen) { free (files); free (script); bs_usage (stderr); return 1; }
+    if (!script_seen) { bos_getopt_free (&opts); free (script); bs_usage (stderr); return 1; }
 
-    if (!script) { script = strdup (""); if (!script) { free (files); return 4; } }
+    if (!script) { script = strdup (""); if (!script) { bos_getopt_free (&opts); return 4; } }
     if (script[0] == '#' && script[1] == 'n') suppress_default = 1;
-    if (inplace && !n_files) {
-        builtin_error ("no input files"); free (files); free (script); return 4;
-    }
     bs_cmd *cmds = NULL; int n_cmds = 0;
     bs_script_base = script;
     bs_script_len = strlen (script);
     int parsed = bs_parse_script (script, &cmds, &n_cmds, extended);
+    bs_last_line = 1;
+    if (bs_nsegs)
+        for (const char *q = script + bs_segs[bs_nsegs - 1].off; *q; q++) bs_last_line += *q == '\n';
     bs_script_base = NULL;
     if (parsed < 0) {
-        free (files); free (script);
+        bos_getopt_free (&opts); free (script);
         return -parsed;
     }
     bs_prog_bind (cmds, n_cmds);
@@ -4482,6 +4469,7 @@ sed_main (WORD_LIST *list)
     if (bs_io_error) rc = bs_io_error;
     else if (inplace)
     {
+        if (!n_files) { builtin_error ("no input files"); rc = 4; }
         for (int i = 0; i < n_files; i++) {
             if (bs_inplace (cmds, n_cmds, files[i], inplace_suffix, suppress_default) < 0)
                 rc = EXECUTION_FAILURE;
@@ -4496,7 +4484,7 @@ sed_main (WORD_LIST *list)
     {
         const char *standard_input = "-";
         int count = n_files ? n_files : 1;
-        const char **operands = n_files ? files : &standard_input;
+        const char *const *operands = n_files ? files : &standard_input;
         for (int i = 0; i < count; ) {
             bs_input input = { .files = operands + i, .count = separate ? 1 : count,
                                .out = &bs_stdout, .buffer_output = buffer_output };
@@ -4505,6 +4493,7 @@ sed_main (WORD_LIST *list)
             bs_input_close (&input);
             free (input.resolved);
             if (input.error) rc = input.error;
+            if (input.error >= 4) break;
             if (bs_quit_signaled) {
                 if (rc == EXECUTION_SUCCESS) rc = bs_quit_code;
                 break;
@@ -4536,7 +4525,7 @@ sed_main (WORD_LIST *list)
     bs_str_free (&bs_s_scratch);
     for (int i = 0; i < n_cmds; i++) bs_cmd_free (&cmds[i]);
     free (cmds);
-    free (files);
+    bos_getopt_free (&opts);
     free (script);
     if (bs_io_error) rc = bs_io_error;
     if (bs_interrupt_signal && signal_is_trapped (bs_interrupt_signal)) {

@@ -137,8 +137,10 @@ bos_getopt_long (bos_getopt *g, const char *word)
             return BOS_OPT_ERROR;
         }
         at = (size_t) snprintf (text, size, "option '%s' is ambiguous; possibilities:", word);
+        /* Another name of the first candidate is not listed. */
         for (o = g->longopts; o->name; o++)
-            if (strncmp (o->name, name, len) == 0)
+            if (strncmp (o->name, name, len) == 0
+                && (o == found || found->has_arg != o->has_arg || found->val != o->val))
                 at += (size_t) snprintf (text + at, size - at, " '--%s'", o->name);
         builtin_error ("%s", text);
         free (text);

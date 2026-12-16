@@ -1,11 +1,13 @@
 # Sed's portable GNU regex backend
 
-`loadables/common/sed-regex.h` is private to `loadables/sed.c`,
-`loadables/grep.c`, `loadables/awk.c` and `loadables/ed.c`. Non-glibc builds
-use this length-aware GNU engine for their regular expressions (musl's regexec
-has no `REG_STARTEND` and stops at a NUL); `BASHGREP_PORTABLE_REGEX`,
-`BASHAWK_PORTABLE_REGEX` and `BASHED_PORTABLE_REGEX` select it for grep, awk
-and ed on glibc.
+`loadables/common/sed-regex.h` is included by `loadables/sed.c`,
+`loadables/grep.c`, `loadables/awk.c`, `loadables/ed.c`, `loadables/find.c`,
+`loadables/tac.c` and, through `patches/regex-match-gnu.patch`, by the shell's
+own `[[ string =~ re ]]`. Non-glibc builds use this length-aware GNU engine for
+their regular expressions: musl's regexec has no `REG_STARTEND` and stops at a
+NUL, and its matcher has no `[[.a.]]` or `[[=e=]]`. awk uses it in every build,
+as gawk does. `BASHGREP_PORTABLE_REGEX`, `BASHED_PORTABLE_REGEX` and
+`BASHOS_PORTABLE_REGEX` select it for grep, ed and `=~` on glibc.
 Glibc builds retain their system engine. Defining `BASHSED_PORTABLE_REGEX`
 selects the private engine on glibc as well, so the same production path can
 be checked with native address and undefined-behavior sanitizers.
@@ -35,5 +37,9 @@ Regenerate with `python3 tests/sol-sed-vendor-regex.py sed-4.9.tar.xz`.
 The generator verifies the archive hash, makes the API private, supplies
 compiler compatibility definitions, and replaces the one-use dynamic capture
 array with a checked allocation while retaining its failure and cleanup paths.
+It also makes a bracket range with a multibyte endpoint (`[à-ü]`) an error,
+`Invalid collation character`, as glibc does in C.UTF-8, which has no collation
+table. `BASHOS_REGEX_WIDE_RANGES` turns that off; awk defines it because gawk
+brings its own engine and accepts such ranges.
 It does not change the regex matching algorithms. GCC or Clang overflow and
 attribute builtins are required, as with the supported Bash-OS toolchains.
