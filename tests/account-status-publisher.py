@@ -277,9 +277,9 @@ is_(run('passwd -S', user='nopw').stdout, 'nopw NP 2024-06-26 0 99999 7 -1\n', '
 is_(run('passwd -S', user='starl').stdout, 'starl L 2024-08-15 -1 -1 -1 -1\n', 'passwd -S: empty aging fields')
 r = run('passwd -S peerb', user='selfa')
 is_((r.returncode, r.stdout), (1, ''), 'passwd -S other: refused')
-ok('Permission denied.' in r.stderr, 'passwd -S other: keeps "Permission denied."', r.stderr)
+ok('You may not view or modify password information for peerb.' in r.stderr, 'passwd -S other: refused in Debian\'s words', r.stderr)
 r = run('passwd -S root', user='selfa')
-ok(r.returncode == 1 and r.stdout == '' and 'Permission denied.' in r.stderr, 'passwd -S root as user: refused')
+ok(r.returncode == 1 and r.stdout == '' and 'You may not view or modify password information for root.' in r.stderr, 'passwd -S root as user: refused', r.stderr)
 r = run(f'IFS= read -r x < {SD}/peerb && echo READ', user='selfa')
 ok(r.returncode != 0 and 'READ' not in r.stdout and 'Permission denied' in r.stderr,
    'shared gid 100: selfa cannot open peerb record', r.stderr)
