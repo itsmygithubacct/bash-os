@@ -474,18 +474,18 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
         {
           zs_outbuf ob = { out, ZS_CHUNK, 0 };
           size_t before = ib.pos;
-          if (decompress && pass_through && frame_start && !raw)
+          size_t left = ib.size - ib.pos;
+          /* A pipe may split the magic anywhere. Retain the undecided
+             prefix; never fall back after a recognized frame has begun. */
+          if (decompress && frame_start && !raw && left < 4 && !eof)
             {
-              size_t left = ib.size - ib.pos;
-              /* A pipe may split the magic anywhere. Retain the undecided
-                 prefix; never fall back after a recognized frame has begun. */
-              if (left < 4 && !eof)
-                {
-                  memmove (in, in + ib.pos, left);
-                  pending = left;
-                  break;
-                }
-              if (left < 4 || !zs_frame_magic (in + ib.pos)) raw = 1;
+              memmove (in, in + ib.pos, left);
+              pending = left;
+              break;
+            }
+          if (decompress && frame_start && !raw)
+            {
+              if (pass_through && (left < 4 || !zs_frame_magic (in + ib.pos))) raw = 1;
               frame_start = 0;
             }
           if (raw)
@@ -925,6 +925,7 @@ zs_concat (const struct zs_opts *o)
     }
   if (!o->force)
     {
+      if (zs_stdin_input) { fprintf (stderr, "stdin is an input - not proceeding.\n"); return EXECUTION_FAILURE; }
       fprintf (stderr, "Proceed? (y/n): ");
       if (!zs_confirm ("Aborting...")) return EXECUTION_FAILURE;
     }
@@ -973,7 +974,7 @@ zs_list_row (const struct zs_info *i, const char *name, int files)
   else
     printf ("                     ");
   printf ("%5s  ", i->check ? "XXH64" : "None");
-  if (files) printf ("%d files\n", files); else printf ("%s\n", name);
+  if (!name) printf ("%d files\n", files); else printf ("%s\n", name);
 }
 
 /* Read FILE whole and walk its frames. Returns 0, or -1 after a message. */
@@ -1008,7 +1009,11 @@ zs_list_one (const char *name, struct zs_info *i)
       len += (size_t) n;
     }
   if (len < 4 || !zs_frame_magic (b))
-    { fprintf (stderr, "File \"%s\" not compressed by zstd \n", name); goto done; }
+    {
+      if (len < 6 && zs_display >= 1) fprintf (stderr, "Error: reached end of file with incomplete frame \n");
+      printf ("File \"%s\" not compressed by zstd \n", name);
+      goto done;
+    }
   while (off < len)
     {
       if (len - off >= 8 && (b[off] & 0xf0) == 0x50 && b[off + 1] == 0x2a && b[off + 2] == 0x4d && b[off + 3] == 0x18)
@@ -1079,7 +1084,7 @@ zs_list (int verbose)
   if (zs_stdin_input) ZS_ERR ("--list does not support reading from standard input \n");
   if (!zs_nnames || zs_stdin_input)
     {
-      if (zs_display >= 1) fprintf (stderr, "No files given \n");
+      if (!zs_nnames && zs_display >= 1) fprintf (stderr, "No files given \n");
       return EXECUTION_FAILURE;
     }
   if (verbose)
@@ -1110,7 +1115,7 @@ zs_list (int verbose)
       t.frames += i.frames; t.skips += i.skips; t.csize += i.csize; t.dsize += i.dsize;
       t.dknown &= i.dknown; t.check &= i.check; n++;
     }
-  if (n > 1)
+  if (zs_nnames > 1)
     {
       printf ("----------------------------------------------------------------- \n");
       zs_list_row (&t, NULL, n);
@@ -1307,11 +1312,23 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
       else o.level = lv > 22 ? 22 : (int) lv;
     }
 
+  /* Options count wherever they are, up to "--". The operands go into a
+     list of their own, which the next run reuses. */
+  static WORD_LIST *words;
+  int nwords = 1, nops = 0;
+  for (l = list; l; l = l->next) nwords++;
+  WORD_LIST *more = realloc (words, (size_t) nwords * sizeof *words);
+  if (!more) { builtin_error ("%s", strerror (ENOMEM)); return EXECUTION_FAILURE; }
+  words = more;
   for (l = list; l; l = l->next)
     {
       char *w = l->word->word, *p; int done = 0;
-      if (w[0] != '-' || w[1] == 0) break;
-      if (strcmp (w, "--") == 0) { l = l->next; break; }
+      if (w[0] != '-' || w[1] == 0) { words[nops++].word = l->word; continue; }
+      if (strcmp (w, "--") == 0)
+        {
+          while ((l = l->next)) words[nops++].word = l->word;
+          break;
+        }
       if (strcmp (w, "--rm") == 0) { o.remove = 1; continue; }
       if (strcmp (w, "--keep") == 0) { o.remove = 0; continue; }
       if (strcmp (w, "--force") == 0) { o.force = 1; continue; }
@@ -1460,6 +1477,8 @@ bashos_zstd_run (WORD_LIST *list, int cat_mode)
           default: return zs_bad_option ((char[]) { '-', *p, 0 }, display);
           }
     }
+  for (int i = 0; i < nops; i++) words[i].next = i + 1 < nops ? &words[i + 1] : NULL;
+  l = nops ? words : NULL;
   zs_display = display;
   /* zstd 1.5 skips a symbolic-link operand unless -f says to follow it
      (zstdcat implies -f): a warning each, and status 1 when no operand is
