@@ -1,10 +1,10 @@
 {
   "version": 1,
   "loadable": "rev",
-  "reference": "Parity cases run unchanged under reference Bash with the host rev(1) CLI on PATH; the runner also runs them under bash-os with an empty PATH so rev resolves to the loadable. The independent parity oracle is the external rev command, listed in each parity case. Two documented behaviors use contract cases because this host CLI does not match them: in LC_ALL=C it rejects the invalid high byte in the byte-reversal input, and it treats - as a filename. Those outputs are specified independently from the source contract and byte encoding.",
+  "reference": "Parity cases run unchanged under reference Bash with the host rev(1) CLI on PATH; the runner also runs them under bash-os with an empty PATH so rev resolves to the loadable. The independent parity oracle is the external rev command, listed in each parity case. One documented behavior uses a contract case because this host CLI does not match it: it treats - as a filename.",
   "coverage": [
     "Blank lines, multiple records, newline termination, and an unterminated final record from stdin.",
-    "A contract case checks embedded NUL and high-bit byte reversal against independently encoded bytes; ordinary stdin records use GNU parity.",
+    "Embedded NUL bytes, and the error at a byte that is not part of a character.",
     "Regular files, stdin selected by - (documented contract), multiple-file argument order, and same-shell repeated redirected stdin.",
     "A deterministic regular-file record exactly 65,536 bytes including LF, at the implementation's output-batch boundary.",
     "Empty stdin and empty files.",
@@ -29,13 +29,15 @@
       ]
     },
     {
-      "id": "binary-byte-contract",
-      "kind": "contract",
-      "purpose": "Check the documented byte-reversal contract with embedded NUL and 0xff; the C-locale reference CLI rejects this byte sequence, so stdout is checked against an independent byte encoding.",
-      "script": "printf '\\000A\\377\\nx\\000y\\n' | rev\n",
+      "id": "binary-bytes-refused",
+      "kind": "parity",
+      "purpose": "NUL is an ordinary character, but a byte that is not part of a character ends the output with an error, in C and in C.UTF-8.",
+      "requires": [
+        "rev"
+      ],
+      "script": "for l in C C.UTF-8; do\n  printf '\\000A\\nx\\000y\\n' | LC_ALL=$l rev\n  printf '\\000A\\377\\nx\\000y\\n' | LC_ALL=$l rev || echo \"status $?\"\ndone",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout_base64": "/0EACnkAeAo="
+      "stderr": "exact"
     },
     {
       "id": "multiple-files-order",
