@@ -5077,6 +5077,9 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         have_tstp = sigaction (SIGTSTP, &sa, NULL) == 0;
     }
     int first_paint = 1, redraw = 0;
+    /* The screen holds one whole page of text of this size, and the last
+       key only moved through it: what stays on the screen is scrolled. */
+    int whole_page = 0, scrolled = 0, drawn_rows = 0, drawn_cols = 0;
     bl_pos drawn_top = { 0 };
     bl_hist_load ();
     /* Marks the history file has for this file (r81-a2-013). */
@@ -5301,6 +5304,25 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (partial) skip = (size_t) was.used - moved;
             else bl_write (STDOUT_FILENO, "...skipping...\n");
         }
+        int scroll_up = 0, scroll_down = 0;
+        if (scrolled && whole_page && rows == drawn_rows && cols == drawn_cols && !redraw && !squish
+            && !hdr && !keep_page && !blank && !view.lead && view.used == rows && bl_pos_after (top, was_top))
+        {
+            bl_pos at = was_top;
+            while (scroll_up < rows && bl_pos_after (top, at) && !bl_rows_on (ls, o, body_cols, &at, 1))
+                scroll_up++;
+            if (bl_pos_after (top, at) || bl_pos_after (at, top)) scroll_up = 0;
+            else skip = (size_t) (rows - scroll_up);
+        }
+        else if (scrolled && whole_page && rows == drawn_rows && cols == drawn_cols && !redraw && !squish
+                 && !hdr && !keep_page && !blank && !view.lead && view.used == rows && bl_pos_after (was_top, top))
+        {
+            bl_pos at = top;
+            while (scroll_down < rows && bl_pos_after (was_top, at) && !bl_rows_on (ls, o, body_cols, &at, 1))
+                scroll_down++;
+            if (scroll_down == rows || bl_pos_after (was_top, at) || bl_pos_after (at, was_top)) scroll_down = 0;
+        }
+        scrolled = whole_page = 0;
         int refill = still && squish && !keep_page && file->n != squished;
         if (refill) bl_write (STDOUT_FILENO, "\033[H\033[J");
         if (squish) squished = file->n;
@@ -5314,6 +5336,13 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             if (rows + 1 < brow) brow = rows + 1;
             snprintf (bottom, sizeof bottom, "\033[%d;1H\n", brow);
             bl_write (STDOUT_FILENO, bottom);
+        }
+        else if (scroll_up)
+            bl_write (STDOUT_FILENO, "\r\033[K");     /* from the prompt's row on */
+        else if (scroll_down)
+        {
+            bl_write (STDOUT_FILENO, "\r\033[K\033[H");
+            for (int i = 0; i < scroll_down; i++) bl_write (STDOUT_FILENO, "\033M");
         }
         else
             bl_write (STDOUT_FILENO, bl_dumb ? "\r" : "\033[H\033[J");
@@ -5332,9 +5361,21 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         {
             if (!still || refill) bl_paint (ls, o, body_cols, top, &view, skip, &pm);
         }
+        else if (scroll_up)
+            bl_paint (ls, o, body_cols, top, &view, skip, &pm);
+        else if (scroll_down)
+        {
+            bl_view above = bl_view_from (ls, o, body_cols, top, scroll_down);
+            bl_paint (ls, o, body_cols, top, &above, 0, &pm);
+        }
         else
             bl_paint_page (ls, o, body_cols, hstart, hdr, top, &view, rows, &pm);
         bl_hl_pat = NULL;
+        whole_page = !bl_dumb && !squish && !blank && !keep_page && !hdr && !view.lead && view.used == rows
+                     && rows + 1 >= brow && !o->clear_screen && !o->attn && !o->header_cols && o->rawctl != 'r'
+                     && !notice && !follow;
+        drawn_rows = rows;
+        drawn_cols = cols;
         int used = (int) hdr + view.used;
         /* The prompt sits below the page: on the terminal's last row for a
            full-screen page, even when fewer lines remain, and directly under
@@ -5921,6 +5962,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (forward && at_end && o->eof_quit == 1 && ++ends_seen >= 1) break;
         size_t last = ls->n ? ls->n - 1 : 0, page = (size_t) body_room;
         if (scroll) {
+            scrolled = 1;
             size_t step = 1;
             /* The scrolling window (-z N): N lines, or the terminal height
                less N (header lines not counted) when N is negative; a
