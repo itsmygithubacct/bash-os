@@ -1615,7 +1615,6 @@ memory:
     double div = 1;
     for (int i = 0; i < btop_mem_unit; i++) div *= 1024.0;
     const char *ul = &"KMGTPE"[btop_mem_unit];
-    const char *fmt = btop_mem_unit ? "%8.1f" : "%8.0f";
     double v[8] = { sys->mem_total_kb / div, free_kb / div,
                     (sys->mem_total_kb - sys->mem_avail_kb) / div, cache_kb / div,
                     sys->swap_total_kb / div, sys->swap_free_kb / div,
@@ -1630,12 +1629,14 @@ memory:
         }
         return;
     }
-    static const char *const sep[8] = { " total, ", " free, ", " used, ", " buff/cache     ",
-                                        " total, ", " free, ", " used. ", " avail Mem " };
+    static const char *const sep[8] = { "total, ", "free, ", "used, ", "buff/cache     ",
+                                        "total, ", "free, ", "used. ", "avail Mem " };
     for (int i = 0; i < 8; i++) {
         if (i % 4 == 0) fprintf (out, "%ciB %s: ", *ul, i ? "Swap" : "Mem ");
-        fprintf (out, fmt, v[i]);
-        fputs (sep[i], out);
+        char num[400];
+        /* A + stands for the digits that have no room. */
+        if (snprintf (num, sizeof num, "%8.*f ", btop_mem_unit ? 1 : 0, v[i]) > 9) strcpy (num + 8, "+");
+        fprintf (out, "%s%s", num, sep[i]);
         if (i % 4 == 3) fputs (beside && i == 3 ? "  " : "\n", out);
     }
 }
@@ -1687,10 +1688,27 @@ btop_set_user (const char *name, int any)
     return 0;
 }
 
+/* The headings and tasks of the window in btop_set. With every window shown,
+   a first column has the number of the window. */
+static void
+btop_batch_tasks (btop_proc *procs, int n, long mem_total_kb, int ncpu, int width, int row_cap)
+{
+    if (!row_cap) row_cap = btop_set.max_tasks;
+    if (btop_alt) putchar ('1' + btop_cur);
+    btop_put_line (stdout, NULL, 0, ncpu, width - btop_alt);
+    for (int i = 0, shown = 0; i < n && (!row_cap || shown < row_cap); i++) {
+        if (!btop_selected (&procs[i]) || !btop_filtered_in (&procs[i], mem_total_kb, ncpu)) continue;
+        if (btop_alt) putchar (' ');
+        btop_put_line (stdout, &procs[i], mem_total_kb, ncpu, width - btop_alt);
+        shown++;
+    }
+}
+
 static int
 btop_run_batch (int frames, int row_cap, int width,
                 const int *pids, int npids)
 {
+    int current = btop_cur;
     btop_proc *procs = (btop_proc *) calloc (BTOP_MAX_PROCS, sizeof (btop_proc));
     if (!procs) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
     btop_sys sys; memset (&sys, 0, sizeof sys);
@@ -1724,14 +1742,13 @@ btop_run_batch (int frames, int row_cap, int width,
             printf ("%.*s\n", (int) (e - l < width ? e - l : width), l);
         free (text);
         putchar ('\n');
-        btop_put_line (stdout, NULL, 0, ncpu, width);
-        int shown = 0;
-        for (int i = 0; i < n && (row_cap == 0 || shown < row_cap); i++) {
-            btop_proc *p = &procs[i];
-            if (!btop_selected (p)) continue;
-            btop_put_line (stdout, p, sys.mem_total_kb, ncpu, width);
-            shown++;
+        for (int win = btop_alt ? 0 : current; win < (btop_alt ? BTOP_WINDOWS : current + 1); win++) {
+            btop_use_window (win);
+            if (btop_alt && !btop_set.visible) continue;
+            if (win != current) btop_arrange (procs, n);
+            btop_batch_tasks (procs, n, sys.mem_total_kb, ncpu, width, row_cap);
         }
+        btop_use_window (current);
         if (fflush (stdout) == EOF || ferror (stdout)) {
             builtin_error ("write error: %s", strerror (errno));
             rc = EXECUTION_FAILURE;
@@ -1744,7 +1761,31 @@ btop_run_batch (int frames, int row_cap, int width,
     return rc;
 }
 
+/* Add the condition S, [!]FIELD?VALUE. -1: it is none, MSG says why. */
+static int
+btop_new_filter (char *s, int nocase, char *msg, size_t n)
+{
+    btop_filter f = { .field = -1, .nocase = nocase };
+    if (btop_set.nfilters == BTOP_MAX_FILTERS) return -1;
+    if (*s == '!') { f.negate = 1; s++; }
+    const char *kind = f.negate ? "exclude" : "include";
+    char *op = strpbrk (s, "=<>");
+    if (!op) { snprintf (msg, n, " '%s' filter delimiter is missing", kind); return -1; }
+    f.op = *op;
+    *op = '\0';
+    for (int id = 0; id < BTOP_NFIELDS; id++)
+        if (!strcmp (s, btop_fields[id].field)) f.field = id;
+    if (f.field < 0) { snprintf (msg, n, " unrecognized field name '%s'", s); return -1; }
+    if (!op[1]) { snprintf (msg, n, " '%s' filter value is missing", kind); return -1; }
+    snprintf (f.text, sizeof f.text, "%.63s", op + 1);
+    btop_set.filter[btop_set.nfilters++] = f;
+    return 0;
+}
+
 /* --- the saved configuration (W) --------------------------------------- */
+
+#define BTOP_RC_FILTERS_BEGIN "begin: saved other filter data -------------------\n"
+#define BTOP_RC_FILTERS_END   "end  : saved other filter data -------------------\n"
 
 /* The file is procps-ng top's toprc, so either program reads the other's.
    Fields are numbered as here, plus 37, doubled, with one more when the
@@ -1819,8 +1860,8 @@ btop_rc_save (char *msg, size_t n)
         fprintf (fp, "%s\tfieldscur=", btop_set.name);
         for (int i = 0; i < BTOP_RC_SLOTS; i++) {
             int id = i < BTOP_NFIELDS ? btop_set.order[i] : i;
-            if (i && i % 20 == 0) fputs ("\n\t\t   ", fp);
-            fprintf (fp, " %4d", (id + 37) * 2 + (id < BTOP_NFIELDS && btop_set.shown[id]));
+            if (i && i % 20 == 0) fputs ("\n\t\t  ", fp);
+            fprintf (fp, "%4d ", (id + 37) * 2 + (id < BTOP_NFIELDS && btop_set.shown[id]));
         }
         fprintf (fp, "\n\twinflags=%d, sortindx=%d, maxtasks=%d, graph_cpus=%d, graph_mems=%d, "
                  "double_up=%d, combine_cpus=%d, core_types=0\n"
@@ -1834,6 +1875,19 @@ btop_rc_save (char *msg, size_t n)
              btop_widen, btop_mem_unit, btop_task_unit > 0 ? btop_task_unit : 0, btop_blank_zeros,
              btop_time_scale);
     if (btop_inspect) fputs (btop_inspect, fp);
+    int filters = 0;
+    for (int win = 0; win < BTOP_WINDOWS; win++) {
+        btop_use_window (win);
+        if (!btop_set.nfilters) continue;
+        fprintf (fp, "%swindow #%d, osel_tot=%d\n", filters++ ? "" : "\n" BTOP_RC_FILTERS_BEGIN, win, btop_set.nfilters);
+        for (int i = btop_set.nfilters - 1; i >= 0; i--) {       /* the latest first */
+            const btop_filter *f = &btop_set.filter[i];
+            fprintf (fp, "\ttype=%d,\tfilter=%s%s%c%s\n", f->nocase ? 'o' : 'O', f->negate ? "!" : "",
+                     btop_fields[f->field].field, f->op, f->text);
+        }
+    }
+    btop_use_window (current);
+    if (filters) fputs (BTOP_RC_FILTERS_END, fp);
     int bad = ferror (fp);
     if (fclose (fp) || bad) snprintf (msg, n, " Failed '%s' write: %s", path, strerror (errno));
     else snprintf (msg, n, " Wrote configuration to '%s'", path);
@@ -1894,6 +1948,37 @@ btop_rc_window (char *text, char *end)
     return 0;
 }
 
+/* The saved filters, which are cut out of TEXT. */
+static void
+btop_rc_filters (char *text)
+{
+    char *begin = strstr (text, "\n" BTOP_RC_FILTERS_BEGIN), *end, *saved[BTOP_MAX_FILTERS], why[160];
+    if (!begin || !(end = strstr (begin, "\n" BTOP_RC_FILTERS_END))) return;
+    *end = '\0';
+    int win = -1, n = 0;
+    for (char *l = begin + 1, *next; l; l = next) {
+        if ((next = strchr (l, '\n'))) *next++ = '\0';
+        int window, type;
+        char *filter = strstr (l, "\tfilter=");
+        int heading = sscanf (l, "window #%d", &window) == 1;
+        if (filter && n < BTOP_MAX_FILTERS && sscanf (l, "\ttype=%d", &type) == 1) {
+            filter += 7;
+            *filter = (char) type;
+            saved[n++] = filter;
+        }
+        if (heading || !next) {
+            if (win >= 0 && win < BTOP_WINDOWS) {
+                btop_use_window (win);
+                while (n) { n--; btop_new_filter (saved[n] + 1, *saved[n] == 'o', why, sizeof why); }
+            }
+            n = 0;
+            win = heading ? window : -1;
+        }
+    }
+    end += strlen ("\n" BTOP_RC_FILTERS_END);
+    memmove (begin, end, strlen (end) + 1);
+}
+
 static int
 btop_rc_parse (char *text)
 {
@@ -1922,12 +2007,25 @@ btop_rc_parse (char *text)
         return -1;
     /* What follows is for Y; W writes it back. */
     at += strcspn (at, "\n");
-    if (*at && at[1]) btop_inspect = strdup (at + 1);
+    if (*at) at++;
+    char *rest = strdup (at);
     for (int win = 0; win < BTOP_WINDOWS; win++) {
         char *end = part[win + 1], keep = *end;
         btop_use_window (win);
         if (btop_rc_window (part[win], end) < 0) return -1;
         *end = keep;
+    }
+    /* The line break ahead of the filters is theirs too. */
+    if (rest) {
+        char *with = malloc (strlen (rest) + 2);
+        if (with) {
+            sprintf (with, "\n%s", rest);
+            btop_rc_filters (with);
+            strcpy (rest, *with ? with + 1 : "");
+            free (with);
+        }
+        if (*rest) btop_inspect = rest;
+        else free (rest);
     }
     btop_use_window (current);
     btop_delay_ms = (int) (delay * 1000 + 0.5);
@@ -2500,20 +2598,8 @@ btop_add_filter (struct btop_ui *ui, int nocase)
     if (btop_set.nfilters == BTOP_MAX_FILTERS) { snprintf (ui->msg, sizeof ui->msg, " Too many filters"); return; }
     snprintf (prompt, sizeof prompt, "add filter #%d (%s case) as: [!]FLD?VAL ", btop_set.nfilters + 1,
               nocase ? "ignoring" : "respecting");
-    if (btop_ask (ui, prompt, buf, sizeof buf) <= 0) return;
-    btop_filter f = { .field = -1, .nocase = nocase };
-    char *s = buf;
-    if (*s == '!') { f.negate = 1; s++; }
-    char *op = strpbrk (s, "=<>");
-    if (!op) { snprintf (ui->msg, sizeof ui->msg, " '%s' filter delimiter is missing", f.negate ? "exclude" : "include"); return; }
-    f.op = *op;
-    *op = '\0';
-    for (int id = 0; id < BTOP_NFIELDS; id++)
-        if (!strcmp (s, btop_fields[id].field)) f.field = id;
-    if (f.field < 0) { snprintf (ui->msg, sizeof ui->msg, " unrecognized field name '%s'", s); return; }
-    if (!op[1]) { snprintf (ui->msg, sizeof ui->msg, " '%s' filter value is missing", f.negate ? "exclude" : "include"); return; }
-    snprintf (f.text, sizeof f.text, "%.63s", op + 1);
-    btop_set.filter[btop_set.nfilters++] = f;
+    if (btop_ask (ui, prompt, buf, sizeof buf) > 0)
+        btop_new_filter (buf, nocase, ui->msg, sizeof ui->msg);
 }
 
 static void
@@ -3043,7 +3129,7 @@ top_builtin (WORD_LIST *list)
     int       once = 0, batch = 0;
     int       iters = 0;
     int       row_cap = 0, width = 0;
-    int       pids[64], npids = 0;
+    int       pids[64], npids = 0, picked_user = 0;
 
     btop_defaults ();
     /* The saved configuration comes first, the options change it; --once
@@ -3184,6 +3270,7 @@ top_builtin (WORD_LIST *list)
             }
             case 'u': case 'U':
                 if (!*v || btop_set_user (v, c == 'U') < 0) { builtin_error ("invalid user: %s", v); return EXECUTION_FAILURE; }
+                picked_user++;
                 break;
             }
             break;   /* the value used the rest of this word */
@@ -3191,6 +3278,10 @@ top_builtin (WORD_LIST *list)
         list = list->next;
     }
 
+    if (npids ? picked_user : picked_user > 1) {
+        builtin_error ("conflicting process selections (U/p/u)");
+        return EXECUTION_FAILURE;
+    }
     if (list) { builtin_error ("unexpected operand: %s", list->word->word); return EXECUTION_FAILURE; }
     /* Previous samples belong only to this invocation, including failure paths. */
     btop_prev_n = 0; btop_prev_total = 0;
@@ -3205,7 +3296,7 @@ top_builtin (WORD_LIST *list)
             const char *cols = getenv ("COLUMNS");
             if (!cols || btop_parse_int (cols, 3, 512, &width) < 0) width = 80;
         }
-        rc = btop_run_batch (iters, row_cap ? row_cap : btop_set.max_tasks, width, pids, npids);
+        rc = btop_run_batch (iters, row_cap, width, pids, npids);
     } else {
         rc = btop_run_interactive (iters, row_cap, width, pids, npids);
     }

@@ -2609,7 +2609,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
        of a file that is not there: GNU's question and its default answer. */
     int all_empty_new = 1;
     for (size_t i = 0; i < f->nh; i++) if (f->hunks[i].new_count) all_empty_new = 0;
-    int deleting = !creating && !o->origfile
+    int deleting = !creating && (!o->origfile || !bp_exists (name))
         && (f->new_null || f->git_delete || f->new_absent || (bp_is_epoch (f->new_time) && all_empty_new));
     if (deleting && !name) name = old ? old : new;
     /* When -p leaves no name, only the missing-file report below applies. */
