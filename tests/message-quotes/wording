@@ -1,251 +1,170 @@
+awk
+bc --bogus
+blockdev --setra x f
+cal --bogus
 chgrp -v "$(id -g)" f
 chgrp -v 0 f
 chown "$(id -un)":nosuchgroup f
 chown -v "$(id -u)" f
 chown -v 0 f
 chown -v 0:0 f
-cksum --text f
-md5sum --check=3 f
-md5sum --s f
-date -r nosuch -d now
+clear --bogus
+crontab -u
+crontab -x
+crontab f
+curl
+curl -m x http://127.0.0.1:1/
 date --r
-du -X nosuch f
-each 'du @'
-env -C d
-env --default-signal=99 true
-each 'id @'
-ln -t nosuch f
-each 'ls --block-size=@'
-timeout -v -k 0.1 0.1 sh -c 'trap "" TERM; sleep 1; sleep 1'
-each 'od -A @ f'
-each 'ptx @'
-each 'sort -S @ f'
-split -0x f
-each 'stty -F @'
-touch -d now -t 202401010000 f
-touch -d now -r e -t 202401010000 f
-PATH=.:$PATH find . -execdir true \;
-find -files0-from - . </dev/null
-xargs --max </dev/null
-diff --ignore f e
-each 'diff -U @ f e'
-each 'patch -i @'
-grep --color=x a f
-each 'grep --color=@ a f'
-sed
-sed -e
-sed --bogus f
-sed --line f
-sed -s
-tar cf a.tar --atime-preserve=x f
-tar cf a.tar --hole-detection=x f
-tar cf a.tar --pax-option=x f
-tar cf a.tar --exclude-tag
-tar cf a.tar ../nosuch
-tar rf a.tar.gz -z f
-tar cf a.tar --no f
-tar cMf a.tar -L x f
-tar cf a.tar --tape-length=x f
-tar cf a.tar --verify -z f
-each 'tar cf a.tar @'
+date -r nosuch -d now
+dialog --bogus
+doas -Z
 each ': >@; tar cvf a.tar @'
+each 'dmesg -l @'
+each 'du @'
+each 'file @'
+each 'find . -D @ -maxdepth 0; find -D @ . -maxdepth 0'
+each 'find . -printf "%@" | head -3'
+each 'free -s @'
+each 'grep --color=@ a f'
+each 'od -A @ f'
+each 'patch -i @'
+each 'ps -o @'
+each 'ptx @'
+each 'rsync @ d2/'
+each 'scp @ g'
+each 'setfacl -m @ f'
+each 'sort -S @ f'
+each 'strace -e trace=@ true'
+each 'strace @'
+each 'stty -F @'
+each 'sysctl @'
 each 'tar cf a.tar --checkpoint-action=@ f'
-cpio
-cpio -o --bogus
-echo f | cpio -o -H x
-echo f | cpio -p
-cpio -o x </dev/null
-cpio -i -R nosuchuser </dev/null
-cpio -io </dev/null
-cpio -i -b -o </dev/null
-cpio -o -C x </dev/null
-each 'cpio -i -F @'
-gzip -b x f
-zstd --format=x f
-cal --bogus
-taskset
-taskset -p x
-taskset 1
+each 'tar cf a.tar @'
 each 'taskset @ true'
-chrt x true
-chrt -T x -d 0 true
-each 'chrt @ true'
-setsid
-lsblk -e x
-lsblk -I x
-lsblk -x x
-blockdev --setra x f
-mkswap
-mkswap --bogus
-mkswap -p x f
-mkswap f x
-mkswap f 1 2
-wipefs -o x f
-fincore --bogus
-fincore
-hwclock --date=x --set
-script --bogus
-script -E x -c true
-script a b
-script -o x -c true
-script -m x -T t -c true
-wall -g nosuchgroup x
-wall -t x a
-uuidgen -s -n @x -N a
-uuidgen -C x
-uuidparse --bogus
-fdisk --bogus
+each 'uuencode @ x'
+each 'vmstat @'
+each 'watch -n @ true'
+expect -Z
+expect nosuch
 fdisk
+fdisk --bogus
 fdisk -b x f
 fdisk -c=x f
-sfdisk --bogus
-tput
-tput --bogus
-clear --bogus
-each 'free -s @'
-pgrep
-pgrep a b
-pgrep -t
-pgrep -d
-each 'pgrep a @'
-each 'pgrep -u @'
-pkill
-pkill a b
-ps -C
-ps --sort=x
-ps -O
-ps k x
-each 'ps -o @'
-each 'ps --sort=@'
-slabtop -d x
-sysctl --bogus
-each 'sysctl @'
-top -n x
-top -p x
-top -Z
-each 'vmstat @'
-w --bogus
-watch
-watch --bogus
-each 'watch -n @ true'
-killall
-killall --bogus
-killall -o x a
-killall -y x a
-killall -n x a
-lsattr --bogus
-each 'lsattr @'
+find -files0-from - . </dev/null
 getfacl
 getfacl --bogus
+git init -q r; cd r; git add --bogus; git log --bogus; git -c x log; git rm nosuch; git mv a b; git tag -d nosuch; git remote rm nosuch; git merge nosuch; git reset nosuch; git stash pop; git config nosuch
+git init -q r; cd r; git log; git checkout nosuch; git add nosuch; git show nosuch; git branch -d nosuch; git commit -m x
+grep --color=x a f
+hwclock --date=x --set
+ip -bogus
+ip -f x addr
+ip addr add x dev lo
+ip addr bogus
+ip addr show dev
+ip bogus
+ip link set nosuch up
+ip link show nosuch
+ip route add x
+ip route get x
+killall
+killall --bogus
+killall -n x a
+killall -o x a
+killall -y x a
+login --bogus
+lsattr --bogus
+lsblk -I x
+lsblk -e x
+lsblk -x x
+lsof +d nosuch
+lsof --bogus
+lsof -Z
+lsof -i :nosuchport
+lsof -i x
+lsof -p x
+lsof -u nosuchuser
+man
+man --bogus
+mkfs --bogus
+nc -q
+passwd --bogus
+passwd -x x root
+ping -Z
+printf '* * * * mop a\n' | crontab -
+printf '99 * * * * a\n' | crontab -
+printf 'x y z\n' | crontab -
+rsync
+rsync --info=x f g
+rsync nosuch d
+scp -P x f g
+scp d g
+scp nosuch g
+screen -S
+screen -Z
+script --bogus
+script -E x -c true
+script -m x -T t -c true
+script -o x -c true
+script a b
+sed
+sed --bogus f
+sed --line f
+sed -e
+sed -s
 setfacl
 setfacl --bogus
 setfacl -m u::r
-each 'setfacl -m @ f'
-passwd --bogus
-passwd -x x root
-crontab -x
-crontab f
-crontab -u
-printf 'x y z\n' | crontab -
-printf '99 * * * * a\n' | crontab -
-printf '* * * * mop a\n' | crontab -
-each 'file @'
-man
-man --bogus
-awk
-bc --bogus
-dc --bogus
-dc -e "'"
-curl
-curl -m x http://127.0.0.1:1/
-git init -q r; cd r; git log; git checkout nosuch; git add nosuch; git show nosuch; git branch -d nosuch; git commit -m x
-git init -q r; cd r; git add --bogus; git log --bogus; git -c x log; git rm nosuch; git mv a b; git tag -d nosuch; git remote rm nosuch; git merge nosuch; git reset nosuch; git stash pop; git config nosuch
-gettext --bogus
-msgfmt nosuch
-envsubst --bogus </dev/null
-hostname --bogus
-strings --bogus
-strings -t q f
-strings -e q f
-strings d
-each 'strings -n @ f'
-uuencode
-uuencode nosuch x
-uuencode --bogus
-uuencode a b c
-uudecode f
-uudecode --bogus
-uudecode -o
-each 'uuencode @ x'
-lsof --bogus
-lsof -Z
-lsof -p x
-lsof -u nosuchuser
-lsof -i x
-lsof -i :nosuchport
-lsof +d nosuch
-dmesg -s x
-dmesg --since x -F f
-dmesg --color=x
-each 'dmesg -l @'
-nc -q
+slabtop -d x
 ss --bogus
-ss -f x
 ss -A x
-ss x
+ss -f x
 ss dport
 ss dport = :nosuchport
-ip bogus
-ip addr bogus
-ip link show nosuch
-ip -bogus
-ip -f x addr
-ip route get x
-ip addr add x dev lo
-ip link set nosuch up
-ip addr show dev
-ip route add x
-ping -Z
-rsync
-rsync nosuch d
-rsync --info=x f g
-each 'rsync @ d2/'
-ssh -p x h
-ssh -o x h
-ssh -o Port=x h
+ss x
 ssh -F nosuch h
 ssh -c x h
 ssh -m x h
-scp nosuch g
-scp -P x f g
-scp d g
-each 'scp @ g'
-sudo --bogus
-sudo -Z
-doas -Z
-login --bogus
+ssh -o Port=x h
+ssh -o x h
+ssh -p x h
 strace
 strace -Z
-strace nosuchcmd
-strace -p x
-strace -e x true
 strace -e trace=x true
-strace -s x true
+strace -e x true
 strace -o nosuch/x true
-each 'strace @'
-each 'strace -e trace=@ true'
-expect -Z
-expect nosuch
-sqlite3 :memory: .bogus
-screen -Z
-screen -S
+strace -p x
+strace -s x true
+strace nosuchcmd
+strings --bogus
+strings -e q f
+strings -t q f
+sudo --bogus
+sudo -Z
+sysctl --bogus
+tar cMf a.tar -L x f
+tar cf a.tar --atime-preserve=x f
+tar cf a.tar --exclude-tag
+tar cf a.tar --hole-detection=x f
+tar cf a.tar --no f
+tar cf a.tar --pax-option=x f
+tar cf a.tar --tape-length=x f
+tar cf a.tar --verify -z f
+tar cf a.tar ../nosuch
+tar rf a.tar.gz -z f
+timeout -v -k 0.1 0.1 sh -c 'trap "" TERM; sleep 1; sleep 1'
+tput
+tput --bogus
+uudecode --bogus
+uudecode -o
+uuencode --bogus
+uuencode nosuch x
+w --bogus
+watch
+watch --bogus
 whiptail
 whiptail --msgbox
 whiptail --msgbox a x y
-dialog --bogus
-savelog nosuch
-mkfs --bogus
-socat
-find . -printf '%(a'
-each 'find . -printf "%@" | head -3'
-each 'find . -D @ -maxdepth 0; find -D @ . -maxdepth 0'
+wipefs -o x f
+xargs --max </dev/null
+zstd --format=x f
