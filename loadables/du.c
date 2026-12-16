@@ -57,7 +57,7 @@
 #include <time.h>
 
 #include "loadables.h"
-#include "gnu-quote.h"
+#include "block-size.h"
 #include "shim-prog-name.h"
 
 /* GNU du's operand diagnostics: "cannot access 'NAME'" for a failed stat,
@@ -346,79 +346,26 @@ bdu_parse_depth (const char *arg, int *out)
     return 0;
 }
 
-/* GNU du's SIZE for -B, --block-size and the DU_BLOCK_SIZE, BLOCK_SIZE and
-   BLOCKSIZE variables (coreutils manual, "Block size", and observed
-   coreutils 9.7): "human-readable" or "si", or a positive integer (C
-   notation: 0x10 and 010 work) and/or a unit letter K, M, G, T, P or E
-   (k, m, g and t also), powers of 1024, followed by "B" for powers of 1000
-   or "iB" for powers of 1024. A unit without a number also names the
-   suffix printed after each amount ("K", "kB", "MiB"). Returns 0, or -1
-   for an invalid argument, -2 for an invalid suffix, -3 for a size that
-   does not fit in 64 bits. */
+static void
+bdu_use_block_size (bdu_opts *o, const struct bos_block_size *b)
+{
+    o->fmt = b->human ? (b->human == 1000 ? BDU_SI : BDU_HUMAN) : BDU_BLOCKS;
+    if (!b->human) {
+        o->block_size = b->size;
+        memcpy (o->unit, b->unit, sizeof o->unit);
+    }
+}
+
+/* SIZE in O, whatever unit it had before; the codes of block-size.h. */
 static int
 bdu_parse_block_size (const char *arg, bdu_opts *o)
 {
-    const char *p = arg;
-    uint64_t n = 1, mult = 1, base = 1024;
-    int have_number = 0, power = 0;
-    char *end;
+    struct bos_block_size b;
+    int r = bos_parse_block_size (arg, &b);
 
-    if (!arg)
-        return -1;
-    if (!strcmp (arg, "human-readable") || !strcmp (arg, "si")) {
-        o->fmt = arg[0] == 'h' ? BDU_HUMAN : BDU_SI;
-        return 0;
-    }
-    while (*p == ' ' || (*p >= '\t' && *p <= '\r'))
-        p++;
-    if (*p == '-')
-        return -1;
-    if (isdigit ((unsigned char) *p) || (*p == '+' && isdigit ((unsigned char) p[1]))) {
-        uintmax_t v;
-        errno = 0;
-        v = strtoumax (p, &end, 0);
-        if (errno == ERANGE || v > UINT64_MAX)
-            return -3;
-        n = (uint64_t) v;
-        if (n == 0)
-            return -1;    /* "0K", "08" and "0x" too: zero comes first */
-        have_number = 1;
-        p = end;
-    } else if (p != arg || !*p || !strchr ("KMGTPEZYkmgtpezy", *p)) {
-        return -1;
-    }
-    if (*p) {
-        static const char letters[] = "KMGTPEZY";
-        const char *l = strchr (letters, toupper ((unsigned char) *p));
-        if (!l || strchr ("pezy", *p))
-            return -2;
-        power = (int) (l - letters) + 1;
-        p++;
-        if (p[0] == 'B' && !p[1])
-            base = 1000;
-        else if (p[0] == 'i' && p[1] == 'B' && !p[2])
-            base = 1024;
-        else if (*p)
-            return -2;
-        for (int i = 0; i < power; i++) {
-            if (mult > UINT64_MAX / base)
-                return -3;
-            mult *= base;
-        }
-    }
-    if (n > UINT64_MAX / mult)
-        return -3;
-    o->fmt = BDU_BLOCKS;
-    o->block_size = n * mult;
-    o->unit[0] = '\0';
-    if (!have_number && power) {
-        char letter = "KMGTPEZY"[power - 1];
-        if (base == 1000 && letter == 'K')
-            letter = 'k';
-        snprintf (o->unit, sizeof o->unit, "%c%s", letter,
-                  base == 1000 ? "B" : strchr (arg, 'i') ? "iB" : "");
-    }
-    return 0;
+    if (r == 0)
+        bdu_use_block_size (o, &b);
+    return r;
 }
 
 static void
@@ -578,22 +525,15 @@ bdu_walk (const char *path, int depth, dev_t root_dev, const bdu_opts *o, int *e
     return total;
 }
 
-/* -B/--block-size SIZE: GNU's three diagnostics (no Try line), status 1. */
 static int
 bdu_block_size_arg (const char *arg, const char *opt, bdu_opts *o)
 {
-    int r = bdu_parse_block_size (arg, o);
-    if (r == 0)
-        return 0;
-    char *q = bos_quote (arg);
-    if (r == -2)
-        builtin_error ("invalid suffix in %s argument %s", opt, q ? q : arg);
-    else if (r == -3)
-        builtin_error ("%s argument %s too large", opt, q ? q : arg);
-    else
-        builtin_error ("invalid %s argument %s", opt, q ? q : arg);
-    free (q);
-    return -1;
+    struct bos_block_size b;
+
+    if (bos_block_size_arg (arg, opt, &b) < 0)
+        return -1;
+    bdu_use_block_size (o, &b);
+    return 0;
 }
 
 /* The unit before any option: the first of DU_BLOCK_SIZE, BLOCK_SIZE and

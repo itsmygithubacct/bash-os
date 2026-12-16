@@ -2093,6 +2093,7 @@ enum {
     /* expressions */
     E_NUM = 1, E_VAR, E_ELEM, E_SPECIAL, E_NEG, E_NOT, E_BIN, E_AND, E_OR,
     E_ASSIGN, E_INCDEC, E_CALL, E_ARRARG, E_LENGTH, E_SQRT, E_SCALEF, E_READ,
+    E_RANDOM,
     /* statements */
     S_EXPR, S_STR, S_PRINT, S_BLOCK, S_IF, S_WHILE, S_FOR, S_BREAK,
     S_CONTINUE, S_RETURN, S_HALT, S_EMPTY
@@ -2235,6 +2236,8 @@ typedef struct {
     size_t     addr;     /* instruction reporting a runtime error or warning */
     char      *stack_base;
     size_t     stack_limit;
+    uint32_t   random[31];   /* the state of random() */
+    int        random_at, random_ready;
 } bc_interp;
 
 /* ---- diagnostics ---- */
@@ -2245,6 +2248,11 @@ struct bc_src {
     size_t      slen, spos;
     const char *name;
     int         line;
+    /* Files are read as one text. At the end of one, NEXT turns this source
+       into the following one and returns 1, or 0 after the last. */
+    int       (*next) (bc_src *);
+    void       *next_arg;
+    int         gap;     /* between two files; read as a space */
 };
 
 static void
@@ -2508,8 +2516,8 @@ enum {
     T_EQ, T_NE, T_LE, T_GE, T_AND, T_OR, T_INC, T_DEC, T_ASSIGN,
     /* keywords */
     T_AUTO, T_BREAK, T_CONTINUE, T_DEFINE, T_ELSE, T_FOR, T_HALT, T_IBASE,
-    T_IF, T_LAST, T_LENGTH, T_LIMITS, T_OBASE, T_PRINT, T_QUIT, T_READ,
-    T_RETURN, T_SCALE, T_SQRT, T_WARRANTY, T_WHILE
+    T_IF, T_LAST, T_LENGTH, T_LIMITS, T_OBASE, T_PRINT, T_QUIT, T_RANDOM,
+    T_READ, T_RETURN, T_SCALE, T_SQRT, T_WARRANTY, T_WHILE
 };
 
 static const struct { const char *word; int tok; } bc_keywords[] = {
@@ -2518,6 +2526,7 @@ static const struct { const char *word; int tok; } bc_keywords[] = {
     { "halt", T_HALT }, { "ibase", T_IBASE }, { "if", T_IF },
     { "last", T_LAST }, { "length", T_LENGTH }, { "limits", T_LIMITS },
     { "obase", T_OBASE }, { "print", T_PRINT }, { "quit", T_QUIT },
+    { "random", T_RANDOM },
     { "read", T_READ }, { "return", T_RETURN }, { "scale", T_SCALE },
     { "sqrt", T_SQRT }, { "warranty", T_WARRANTY }, { "while", T_WHILE },
 };
@@ -2543,8 +2552,13 @@ static inline int
 bc_src_peek (bc_src *s)
 {
     if (s->in) {
+        if (s->gap) return ' ';
         if (s->in->pos < s->in->len) return (unsigned char) s->in->buf[s->in->pos];
-        if (!bc_input_fill (s->in)) return EOF;
+        if (!bc_input_fill (s->in)) {
+            if (!s->in->eof || s->in->error || !s->next) return EOF;
+            s->gap = 1;
+            return ' ';
+        }
         return (unsigned char) s->in->buf[s->in->pos];
     }
     return s->spos < s->slen ? (unsigned char) s->str[s->spos] : EOF;
@@ -2555,6 +2569,11 @@ bc_src_get (bc_src *s)
 {
     int c = bc_src_peek (s);
     if (c == EOF) return EOF;
+    if (s->gap) {
+        s->gap = 0;
+        if (!s->next (s)) s->next = NULL;
+        return c;
+    }
     if (s->in) s->in->pos++;
     else s->spos++;
     if (c == '\n') s->line++;
@@ -2690,7 +2709,7 @@ bc_lex (bc_parser *p, bc_tok *t)
         if (c == ' ' || c == '\t') { bc_src_get (s); continue; }
         if (c == '\\' && bc_skip_continuation (s)) continue;
         if (c == '#') {
-            while ((c = bc_src_peek (s)) != EOF && c != '\n') bc_src_get (s);
+            while ((c = bc_src_peek (s)) != EOF && c != '\n' && !s->gap) bc_src_get (s);
             continue;
         }
         if (c == '/' ) {
@@ -2723,15 +2742,18 @@ bc_lex (bc_parser *p, bc_tok *t)
                 comment = s->spos + 1 < s->slen && s->str[s->spos + 1] == '*';
             }
             if (!comment) break;
-            int start = s->line;
             bc_src_get (s);
             bc_src_get (s);
             int prev = 0;
             for (;;) {
                 c = bc_src_get (s);
                 if (c == EOF) {
-                    bc_lex_error (p, start, "EOF encountered in a comment");
-                    t->type = T_ILLEGAL;
+                    if (!p->err && !p->suppress) {
+                        bc_flush_for_message (p->ip);
+                        fputs ("EOF encountered in a comment.\n", stderr);
+                        p->ip->failed = 1;
+                    }
+                    t->type = T_EOF;
                     t->line = s->line;
                     return;
                 }
@@ -2787,7 +2809,7 @@ bc_lex (bc_parser *p, bc_tok *t)
             c = bc_src_get (s);
             if (c == EOF) {
                 free (b.p);
-                bc_lex_error (p, start, "EOF encountered in a string");
+                bc_lex_error (p, start, "illegal character: \"");
                 t->type = T_ILLEGAL;
                 return;
             }
@@ -3189,6 +3211,16 @@ bc_parse_primary (bc_parser *p)
         if (!bc_expect (p, '(') || !bc_expect (p, ')')) return NULL;
         p->pc += 2;
         return bc_mk (p, E_READ);
+    case T_RANDOM:
+        if (p->ip->standard) bc_semantic_error (p, "Error: random function");
+        else if (p->ip->warn) {
+            bc_flush_for_message (p->ip);
+            fprintf (stderr, "%s %d: (Warning) random function\n", p->src->name, p->src->line);
+        }
+        bc_consume (p);
+        if (!bc_expect (p, '(') || !bc_expect (p, ')')) return NULL;
+        p->pc += 2;
+        return bc_mk (p, E_RANDOM);
     default:
         bc_syntax_error (p);
         return NULL;
@@ -3857,6 +3889,7 @@ bc_arith (bc_interp *ip, int op, const bc_num *l, const bc_num *r)
 static int bc_is_void_call (bc_interp *ip, bc_node *n);
 static bc_num bc_call (bc_interp *ip, bc_node *n, int allow_void);
 static bc_num bc_read (bc_interp *ip);
+static uint32_t bc_random (bc_interp *ip);
 
 /* Can evaluating N change a variable, call a function or read input?  The
    answer is cached in the node. */
@@ -3869,7 +3902,7 @@ bc_pure (bc_interp *ip, bc_node *n)
            expression. Conservatively disable borrowing at the stack bound. */
         if (bc_stack_exhausted (ip)) return 0;
         switch (n->kind) {
-        case E_ASSIGN: case E_INCDEC: case E_CALL: case E_READ: case E_ARRARG:
+        case E_ASSIGN: case E_INCDEC: case E_CALL: case E_READ: case E_RANDOM: case E_ARRARG:
             n->pure = 0;
             break;
         default:
@@ -4104,6 +4137,8 @@ bc_eval (bc_interp *ip, bc_node *n)
         return r;
     case E_READ:
         return bc_read (ip);
+    case E_RANDOM:
+        return bc_from_int ((long long) bc_random (ip));
     }
     return bc_zero ();
 }
@@ -4311,6 +4346,29 @@ bc_call (bc_interp *ip, bc_node *n, int allow_void)
     return result;
 }
 
+/* random(): the numbers Debian's bc gives, the same in every run. Each is
+   the sum of the 3rd and the 31st before it, modulo 2^32, with the lowest
+   bit dropped. The first 31 come from multiplying by 16807 modulo 2^31-1,
+   starting at 1, and 310 sums are thrown away. */
+static uint32_t
+bc_random (bc_interp *ip)
+{
+    uint32_t *r = ip->random;
+    if (!ip->random_ready) {
+        r[0] = 1;
+        for (int i = 1; i < 31; i++)
+            r[i] = (uint32_t) (r[i - 1] * 16807ull % 2147483647u);
+        ip->random_at = 3;
+        ip->random_ready = 1;
+        for (int i = 0; i < 310; i++) bc_random (ip);
+    }
+    /* r[at] is the 31st number back and is replaced by the new one. */
+    int at = ip->random_at;
+    r[at] += r[(at + 28) % 31];
+    ip->random_at = (at + 1) % 31;
+    return r[at] >> 1;
+}
+
 /* read(): one line of standard input, evaluated as an expression. */
 static BC_NOINLINE bc_num
 bc_read (bc_interp *ip)
@@ -4325,7 +4383,7 @@ bc_read (bc_interp *ip)
     }
     if (n < 0) { free (line); return bc_zero (); }
 
-    bc_src src = { NULL, line, (size_t) n, 0, "(read)", 1 };
+    bc_src src = { .str = line, .slen = (size_t) n, .name = "(read)", .line = 1 };
     bc_arena arena = { NULL };
     bc_parser rp;
     memset (&rp, 0, sizeof rp);
@@ -4542,7 +4600,7 @@ bc_stmt_start (int type)
     case T_BREAK: case T_CONTINUE: case T_QUIT: case T_HALT: case T_RETURN:
     case T_LIMITS: case T_WARRANTY: case T_PRINT:
     case T_SCALE: case T_IBASE: case T_OBASE: case T_LAST:
-    case T_LENGTH: case T_SQRT: case T_READ:
+    case T_LENGTH: case T_SQRT: case T_READ: case T_RANDOM:
         return 1;
     default:
         return 0;
@@ -4626,6 +4684,7 @@ bc_run_source (bc_interp *ip, bc_src *src)
         p.loops = 0;
         p.in_func = 0;
 
+        int first = p.steps;
         type = bc_peek_type (&p);
         if (type == T_EOF && !p.err) { bc_arena_free (&arena); break; }
         if (type == T_DEFINE && !bc_parse_define (&p)) {
@@ -4647,7 +4706,15 @@ bc_run_source (bc_interp *ip, bc_src *src)
                    earlier item must not end every later item unparsed. */
                 if (p.quit || (ip->fatal && !fatal_before)) break;
                 type = bc_peek_type (&p);
-                if (type == T_EOF) break;
+                if (type == T_EOF) {
+                    /* A last line must end with a newline, except in -e. */
+                    if (src->in && p.steps != first && !src->in->error && !ip->stop) {
+                        if (src->in->eof) src->line = 1;
+                        bc_syntax_error (&p);
+                        tainted = 1;
+                    }
+                    break;
+                }
                 if (type == T_NL) { bc_consume (&p); break; }
                 if (type == ';') { bc_consume (&p); after_semi = 1; continue; }
                 s = bc_parse_stmt (&p);
@@ -4804,6 +4871,57 @@ bc_init_statics (void)
 /* 'e' expression, 'f' explicit file (- is stdin), 'b' bare filename. */
 typedef struct { int kind; const char *text; } bc_operand;
 
+/* The files and standard input still to be read. */
+typedef struct {
+    bc_interp  *ip;
+    bc_operand *ops;
+    int         at, nops;
+    int         then_standard;     /* read standard input after the files */
+    bc_input   *standard;
+    bc_input    file;
+    int         open;
+} bc_files;
+
+static void
+bc_close_file (bc_files *f)
+{
+    if (f->open) close (f->file.fd);
+    f->open = 0;
+}
+
+/* Make S the next file, up to an expression operand. 0 when there is none,
+   or when it cannot be opened, which ends bc. */
+static int
+bc_next_file (bc_src *s)
+{
+    bc_files *f = s->next_arg;
+
+    bc_close_file (f);
+    if (f->at == f->nops ? !f->then_standard : f->ops[f->at].kind == 'e')
+        return 0;
+    if (f->at == f->nops || (f->ops[f->at].kind == 'f' && !strcmp (f->ops[f->at].text, "-"))) {
+        if (f->at == f->nops) f->then_standard = 0;
+        else f->at++;
+        s->in = f->standard;
+        s->name = "(standard_in)";
+    } else {
+        const char *name = f->ops[f->at++].text;
+        int fd = open (name, O_RDONLY);
+        if (fd < 0) {
+            bc_flush_for_message (f->ip);
+            fprintf (stderr, "File %s is unavailable.\n", name);
+            f->ip->failed = f->ip->fatal = f->ip->stop = 1;
+            return 0;
+        }
+        bc_input_init (&f->file, fd);
+        f->open = 1;
+        s->in = &f->file;
+        s->name = name;
+    }
+    s->line = 1;
+    return 1;
+}
+
 static void
 bc_usage (FILE *fp)
 {
@@ -4944,34 +5062,19 @@ bc_run_args (WORD_LIST *list)
         bc_tty_enter ();
     }
 
-    for (int k = 0; k < nops && !ip->stop; k++) {
-        if (ops[k].kind == 'e') {
-            bc_src src = { NULL, ops[k].text, strlen (ops[k].text), 0,
-                           "(expression)", 1 };
-            bc_run_source (ip, &src);
-        } else if (ops[k].kind == 'f' && !strcmp (ops[k].text, "-")) {
-            bc_src src = { &input, NULL, 0, 0, "(standard_in)", 1 };
-            bc_run_source (ip, &src);
-        } else {
-            int fd = open (ops[k].text, O_RDONLY);
-            if (fd < 0) {
-                bc_flush_for_message (ip);
-                fprintf (stderr, "File %s is unavailable.\n", ops[k].text);
-                ip->failed = 1;
-                ip->fatal = 1;
-                ip->stop = 1;
-                break;
-            }
-            bc_input fin;
-            bc_input_init (&fin, fd);
-            bc_src src = { &fin, NULL, 0, 0, ops[k].text, 1 };
-            bc_run_source (ip, &src);
-            close (fd);
-        }
-    }
-    if (read_stdin_after > 0 && !ip->stop) {
-        bc_src src = { &input, NULL, 0, 0, "(standard_in)", 1 };
+    bc_files files = { .ip = ip, .ops = ops, .nops = nops, .standard = &input,
+                       .then_standard = read_stdin_after > 0 };
+    while (!ip->stop) {
+        bc_src src = { .next = bc_next_file, .next_arg = &files };
+        if (files.at < nops && ops[files.at].kind == 'e') {
+            src.str = ops[files.at++].text;
+            src.slen = strlen (src.str);
+            src.name = "(expression)";
+            src.line = 1;
+        } else if (!bc_next_file (&src))
+            break;
         bc_run_source (ip, &src);
+        bc_close_file (&files);
     }
 
     bc_out_flush (&ip->out);
@@ -5043,7 +5146,7 @@ char *bc_doc[] = {
     "    void functions and recursion; if/else, while, for, break, continue,",
     "    return, halt and quit; print and quoted strings; /* */ and #",
     "    comments; scale, ibase (2-36), obase (2 and up) and last; length(),",
-    "    scale(), sqrt() and read(); ++, --, op=, relational, ! && ||.",
+    "    scale(), sqrt(), read() and random(); ++, --, op=, relational, ! && ||.",
     "",
     "    -l / --mathlib  set scale=20 and define s c a l e j (sine, cosine,",
     "                    arctangent, natural log, exponential, Bessel)",

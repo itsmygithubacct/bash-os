@@ -83,6 +83,7 @@ check 'file names glTF, Protracker, GPT, PlaySID, and SoundFont (r100-a3-004)' b
 check 'file --extension reports gz and Z (r100-a3-005)' bash tests/r100-a3-005.sh out/bash
 check 'file keeps DDS and FWS sentences as text (r100-a3-006)' bash tests/r100-a3-006.sh out/bash
 check 'bashproctitle shim command line (r76-a3-008)' bash tests/proctitle-check.sh out/bash
+check 'missing-locale warning: the shell only, not utilities (r134-a2-035)' bash tests/locale-warning.sh out/bash
 check 'bashgettext and $"..." read a script catalog (r97-a5-004)' bash tests/gettext-catalog.sh out/bash
 check 'bashgettext and $"..." convert a catalog charset (r98-a5-005)' bash tests/gettext-charset.sh out/bash
 check 'pipeline utility builtin command line (r78-a3-004)' bash tests/pipeline-utility-proctitle.sh out/bash
@@ -192,6 +193,9 @@ done
 check 'passwd fields' python3 tests/passwd-fields.py out/bash
 # shadow-utils passwd options on fixture files as namespace root (r95-q-005, r95-q-006).
 check 'passwd options' python3 tests/passwd-options.py out/bash
+check 'passwd asks for a password as Debian does (r134-a5-052)' python3 tests/passwd-dialog.py out/bash
+check 'an ordinary user changes their own password through passwd serve (r134-a5-052)' python3 tests/passwd-service.py out/bash
+check 'passwd serve under ASan and UBSan (r134-a5-052)' bash tests/passwd-service-sanitize.sh out/bash
 check 'passwd diagnostics start with "passwd: ", no shell source prefix (r99-a1-006)' bash tests/r99-a1-006.sh out/bash
 # Own-account status records (a2-006, a2-007): fixture accounts in a private
 # user and mount namespace, so it needs a subordinate id range.
@@ -285,6 +289,7 @@ check 'chrt -p shows no runtime line for SCHED_IDLE (r97-a1-002)' bash tests/r97
 check 'ps takes every procps header spelling: --header, --no-header(s), --no-heading(s) (r97-a1-003)' bash tests/r97-a1-003.sh out/bash
 check 'ps accepts the wname format code (r100-a1-005)' bash tests/r100-a1-005.sh out/bash
 check 'top argument errors exit 1 as procps top does (r97-a1-004)' bash tests/r97-a1-004.sh out/bash
+check 'top on a terminal: procps layout, keys, fields, saved settings (r134-a5-030 to 032)' python3 tests/top-interactive.py out/bash
 check 'top -H summary says Threads: as procps-ng does (r99-a1-007)' bash tests/r99-a1-007.sh out/bash
 check 'pgrep -L -F accepts a pidfile locked with flock or fcntl (r97-a1-005)' bash tests/r97-a1-005.sh out/bash
 check 'pgrep -F reports a missing, empty or non-numeric pidfile (r97-a1-006)' bash tests/r97-a1-006.sh out/bash
@@ -305,6 +310,7 @@ check 'xargs -n/-L run a complete batch before reading on (r98-a3-006)' bash tes
 check 'patch -R with no filename restores the --- file (r100-a3-001)' bash tests/r100-a3-001.sh out/bash
 check 'csplit percent skip and a passed line number (r100-a3-002)' bash tests/r100-a3-002.sh out/bash
 check 'xargs closed stdin is a bad file descriptor (r100-a3-007)' bash tests/r100-a3-007.sh out/bash
+check 'crontab -e and -i questions on a terminal (r134-a5-053)' python3 tests/crontab-edit.py out/bash
 check 'crontab -ri: SIGINT at the prompt cancels it and keeps the table' bash tests/r99-crontab-ri-sigint.sh out/bash
 check 'crontab of a missing file keeps the table and names the path (r100-a1-008)' bash tests/r100-a1-008.sh out/bash
 check 'date parser preserves unit counts and local dates with zones' python3 tests/date-unit-zone.py out/bash
@@ -453,6 +459,9 @@ for name in process-wrapper-state process-numeric device-fixtures signal-lookup 
 done
 check 'cron spool containment' python3 tests/cron-containment.py out/bash
 check 'static cron spool containment' python3 tests/cron-containment.py out/bash-static
+check 'cron schedules, job environment and long jobs' python3 tests/cron-schedule.py out/bash
+check 'limits and changes made by a utility stay its own' bash tests/utility-limits.sh out/bash
+check 'static limits and changes made by a utility stay its own' bash tests/utility-limits.sh out/bash-static
 check 'watch -x argv' python3 tests/watch-exec.py out/bash
 check 'static package publication and rollback safety' python3 tests/pkg-safety.py out/bash-static
 check 'static package trust files' python3 tests/pkg-trust.py out/bash-static

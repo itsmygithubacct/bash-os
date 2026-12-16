@@ -9,6 +9,9 @@ statuses (checked against Debian's passwd -P on the same fixture).
 r95-q-007: -l/-u/-d/-e alone or combined, in shadow-utils' order, with its
 last-change day, "password changed." message and unlock refusal (status
 3), and LOGIN given before the options.
+r134-a6-026/027: a lone LOGIN is an account, not a subcommand: root sets
+its password on the terminal and anyone else is refused another user's.
+-S -a lists every account for root.
 
 The shell runs as namespace root under `unshare -r` so the root-only
 options are reachable; PHCLIB_PASSWD/PHCLIB_SHADOW name fixture files in a
@@ -17,6 +20,7 @@ private temporary directory.  No system account file is read or written.
   usage: passwd-options.py BASH   (bash with the passwd builtin)
 """
 import os
+import pty
 from pathlib import Path
 import shutil
 import subprocess
@@ -242,8 +246,63 @@ with tempfile.TemporaryDirectory(prefix='bash-os-passwd-opts-') as directory:
     r = passwd('lock', '-x', '3')
     check(r.returncode == 2 and 'lock needs USER' in r.err and (root / 'shadow').read_text() == SHADOW,
           'q007: "lock -x 3" is still the lock subcommand', (r.returncode, r.stderr))
-    r = passwd('qxage')
-    check(r.returncode == 2 and 'unknown subcommand: qxage' in r.err, 'q007: a lone unknown word is unchanged',
+
+    # ---- r134-a6-026, 027: LOGIN alone, and -S -a -----------------------
+    def on_terminal(*args):
+        """Run passwd as namespace root with a terminal that answers each
+        password prompt with "new words"."""
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execvpe('unshare', ['unshare', '-r', binary, '--norc', '--noprofile', '-c',
+                                   'passwd "$@"', 'passwd', *args], env)
+        text, answered = '', 0
+        while True:
+            try:
+                piece = os.read(fd, 1000).decode(errors='replace')
+            except OSError:
+                break
+            if not piece:
+                break
+            text += piece
+            while text.count('assword: ') > answered:
+                answered += 1
+                os.write(fd, b'new words\n')
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), text
+
+    for args in (('qxage',), ('--', 'qxage'), ('-q', 'qxage')):
+        reset()
+        rc, text = on_terminal(*args)
+        check(rc == 0 and fields('qxage')[1].startswith('$argon2id$'),
+              f'a6-026: root sets the password with {" ".join(args)}', (rc, text, row('qxage')))
+    for args in (('nosuch',), ('--', 'nosuch'), ('-S', 'nosuch')):
+        r = passwd(*args)
+        check(r.returncode == 1 and r.stderr == "passwd: user 'nosuch' does not exist\n",
+              f'a6-026: {" ".join(args)}: no such account', (r.returncode, r.stderr))
+    reset()
+    with open(root / 'passwd', 'a') as f:
+        f.write('bare::4204:4204::/nonexistent:/bin/bash\n')
+    for args in (('-S', '-a'), ('-Sa',), ('--all', '--status')):
+        r = passwd(*args)
+        check(r.returncode == 0 and r.stdout == (
+                  'root L 2022-01-08 0 99999 7 -1\nqx.dot P 2024-10-04 0 99999 7 -1\n'
+                  'qxage L 2024-10-04 0 99999 7 -1\nWeb.Adm P 2024-10-04 0 99999 7 -1\n'
+                  'nopw L 2024-10-04 0 99999 7 -1\nbare NP\n'),
+              f'a6-027: {" ".join(args)} lists every account', (r.returncode, r.stdout, r.stderr))
+    for args in (('-a',), ('-S', '-a', 'qxage'), ('qxage', 'nopw')):
+        r = passwd(*args)
+        check(r.returncode == 2 and r.stderr.startswith('Usage: passwd [options] [LOGIN]'),
+              f'a6-027: {" ".join(args)}: usage message, rc 2', (r.returncode, r.stderr))
+    if os.getuid():
+        for args in (('qxage',), ('--', 'qxage'), ('-S', 'qxage')):
+            r = passwd(*args, user_root=False)
+            check(r.returncode == 1 and r.stderr == 'passwd: You may not view or modify password '
+                  'information for qxage.\n', f'a6-026: {" ".join(args)} as another user is refused',
+                  (r.returncode, r.stderr))
+        r = passwd('-S', '-a', user_root=False)
+        check(r.returncode == 1 and r.stderr == 'passwd: Permission denied.\n',
+              'a6-027: -S -a needs root', (r.returncode, r.stderr))
+    r = passwd('nosuch')
+    check(r.returncode == 1 and "user 'nosuch' does not exist" in r.err, 'r134-a5-052: a lone word is a LOGIN',
           (r.returncode, r.stderr))
 
 if failures:

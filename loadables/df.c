@@ -40,8 +40,10 @@
 #include <sys/sysmacros.h>
 
 #include "loadables.h"
+#include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
+#include "block-size.h"
 
 
 /* Runtime diagnostics use GNU df's "df: MESSAGE" form; usage errors keep the
@@ -58,14 +60,21 @@ bdf_diag (const char *fmt, ...)
     fputc ('\n', stderr);
 }
 
+static void
+bdf_name_error (const char *name, int error)
+{
+    char *q = bos_quotef (name);
+    bdf_diag ("%s: %s", q ? q : name, strerror (error));
+    free (q);
+}
+
 typedef struct {
-    int aflag, hflag, Hflag, iflag, kflag, lflag, mflag, Pflag, Tflag;
+    int aflag, hflag, Hflag, iflag, lflag, Pflag, Tflag;
     int totalflag, output_count, block_explicit;
     const char **type_filter, **exclude_type;
     int ntype, nexclude;
     uint64_t block_size;
-    char block_suffix;
-    char block_label[32];
+    char block_unit[4];
     int output_all;         /* bare --output seen */
     int output_fields[16];
 } bdf_opts;
@@ -210,88 +219,23 @@ bdf_div_ceil (uint64_t n, uint64_t d)
     return n / d + (n % d != 0);
 }
 
-static uint64_t
-bdf_block_size (const bdf_opts *o)
-{
-    if (o->block_explicit && o->block_size)
-        return o->block_size;
-    if (o->mflag)
-        return 1024ULL * 1024ULL;
-    return 1024;
-}
-
 static void
 bdf_block_value (uint64_t bytes, const bdf_opts *o, char *out, size_t outsz)
 {
-    uint64_t v = bdf_div_ceil (bytes, bdf_block_size (o));
-    if (o->block_suffix)
-        snprintf (out, outsz, "%" PRIu64 "%c", v, o->block_suffix);
-    else
-        snprintf (out, outsz, "%" PRIu64, v);
+    uint64_t v = bdf_div_ceil (bytes, o->block_size);
+    snprintf (out, outsz, "%" PRIu64 "%s", v, o->block_unit);
 }
 
-static int
-bdf_parse_block_size (const char *arg, bdf_opts *o)
+static void
+bdf_use_block_size (bdf_opts *o, const struct bos_block_size *b)
 {
-    char *end = NULL;
-    uint64_t n = 1, mult = 1;
-    char suffix = '\0';
-
-    if (arg == NULL || *arg == '\0')
-        return -1;
-    errno = 0;
-    if (arg[0] >= '0' && arg[0] <= '9') {
-        unsigned long long parsed = strtoull (arg, &end, 10);
-        if (errno || parsed == 0)
-            return -1;
-        n = (uint64_t) parsed;
-    } else {
-        end = (char *) arg;
-    }
-    int bare_unit = end == arg, si = 0;
-    if (*end) {
-        char c = *end++;
-        if (*end == 'B' && end[1] == '\0') {
-            end++;
-            si = c != 'B';
-        } else if (*end == 'i' && end[1] == 'B' && end[2] == '\0')
-            end += 2;
-        if (*end != '\0')
-            return -1;
-        switch (c) {
-        case 'K': case 'k': mult = 1024ULL; suffix = 'K'; break;
-        case 'M': case 'm': mult = 1024ULL * 1024ULL; suffix = 'M'; break;
-        case 'G': case 'g': mult = 1024ULL * 1024ULL * 1024ULL; suffix = 'G'; break;
-        case 'T': case 't': mult = 1024ULL * 1024ULL * 1024ULL * 1024ULL; suffix = 'T'; break;
-        case 'P': case 'p': mult = 1024ULL * 1024ULL * 1024ULL * 1024ULL * 1024ULL; suffix = 'P'; break;
-        case 'E': case 'e': mult = 1024ULL * 1024ULL * 1024ULL * 1024ULL * 1024ULL * 1024ULL; suffix = 'E'; break;
-        case 'B': mult = 1; suffix = '\0'; break;
-        default: return -1;
-        }
-        /* KB, MB, ...: powers of 1000 (GNU); the header says so. */
-        if (si) {
-            uint64_t m = 1;
-            for (uint64_t k = mult; k > 1; k /= 1024)
-                m *= 1000;
-            mult = m;
-            suffix = '\0';
-        }
-    }
-    if (n > UINT64_MAX / mult)
-        return -1;
-    o->block_size = n * mult;
     o->block_explicit = 1;
-    o->mflag = 0;
-    /* Amounts carry the unit letter only for a bare unit such as -BM;
-       -B1M labels the column 1M-blocks and prints plain numbers. */
-    o->block_suffix = bare_unit ? suffix : '\0';
-    if (si)
-        o->block_label[0] = '\0';
-    else if (suffix)
-        snprintf (o->block_label, sizeof o->block_label, "%" PRIu64 "%c-blocks", n, suffix);
-    else
-        snprintf (o->block_label, sizeof o->block_label, "%" PRIu64 "B-blocks", n);
-    return 0;
+    o->hflag = b->human == 1024;
+    o->Hflag = b->human == 1000;
+    if (!b->human) {
+        o->block_size = b->size;
+        memcpy (o->block_unit, b->unit, sizeof o->block_unit);
+    }
 }
 
 static int
@@ -324,8 +268,7 @@ bdf_output_add (bdf_opts *o, int id)
 static int
 bdf_parse_output (const char *spec, bdf_opts *o)
 {
-    char *copy, *tok, *save;
-
+    char *copy, *tok;
 
     /* A bare --output asks for every field, unless a named --output list
        also appears (GNU); the caller adds them after option parsing. */
@@ -333,30 +276,31 @@ bdf_parse_output (const char *spec, bdf_opts *o)
         o->output_all = 1;
         return 0;
     }
-    /* strtok_r skips empty fields, but GNU df rejects them. */
-    if (*spec == '\0' || *spec == ',' || spec[strlen (spec) - 1] == ','
-        || strstr (spec, ",,") != NULL)
-        return -1;
-
-    copy = strdup (spec);
+    char *rest = copy = strdup (spec);
     if (copy == NULL)
         return -1;
-    for (tok = strtok_r (copy, ",", &save); tok; tok = strtok_r (NULL, ",", &save)) {
+    while ((tok = strsep (&rest, ",")) != NULL) {
+        const char *problem = NULL;
         int id = bdf_field_id (tok);
-        for (int i = 0; i < o->output_count; i++) {
-            if (o->output_fields[i] == id) {
-                bdf_diag ("option --output: field '%s' used more than once", tok);
-                free (copy);
-                return -2;
-            }
+        if (id < 0)
+            problem = "unknown";
+        for (int i = 0; i < o->output_count; i++)
+            if (o->output_fields[i] == id)
+                problem = "used more than once";
+        if (problem) {
+            char *q = bos_quote (tok);
+            bdf_diag ("option --output: field %s %s", q ? q : tok, problem);
+            free (q);
+            free (copy);
+            return -2;
         }
-        if (id < 0 || bdf_output_add (o, id) < 0) {
+        if (bdf_output_add (o, id) < 0) {
             free (copy);
             return -1;
         }
     }
     free (copy);
-    return o->output_count > 0 ? 0 : -1;
+    return 0;
 }
 
 static int
@@ -417,7 +361,7 @@ bdf_fill_row (const char *path, const char *fs, const char *type, bdf_row *row)
     uint64_t bsize;
 
     if (statvfs (path, &vfs) < 0) {
-        bdf_diag ("%s: %s", path, strerror (errno));
+        bdf_name_error (path, errno);
         return -1;
     }
 
@@ -523,15 +467,10 @@ bdf_blocks_header (const bdf_opts *o, char *out, size_t outsz)
 
     /* -P always names the block size in bytes: "1024-blocks", "2048-blocks". */
     if (o->Pflag && !o->output_count) {
-        snprintf (out, outsz, "%" PRIu64 "-blocks", bdf_block_size (o));
+        snprintf (out, outsz, "%" PRIu64 "-blocks", o->block_size);
         return;
     }
-    /* A suffixed -B (1K, 2M) already spells GNU's binary unit. */
-    if (o->block_suffix && o->block_label[0]) {
-        snprintf (out, outsz, "%s", o->block_label);
-        return;
-    }
-    n = bdf_block_size (o);
+    n = o->block_size;
     if (n == 0) {
         snprintf (out, outsz, "0B-blocks");
         return;
@@ -915,6 +854,7 @@ df_builtin (WORD_LIST *list)
     bdf_words positional = {0};
     o.block_size = 1024;
     int do_sync = 0;
+    char conflict = 0;
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
         if (strcmp (w, "--help") == 0) {
@@ -935,10 +875,8 @@ df_builtin (WORD_LIST *list)
             o.hflag = 0;
             continue;
         }
-        if (strcmp (w, "--print-type") == 0) {
-            o.Tflag = 1;
-            continue;
-        }
+        if (strcmp (w, "--print-type") == 0)
+            w = "-T";
         if (strcmp (w, "--all") == 0) {
             o.aflag = 1;
             continue;
@@ -951,16 +889,15 @@ df_builtin (WORD_LIST *list)
             o.totalflag = 1;
             continue;
         }
-        if (strcmp (w, "--inodes") == 0) {
-            o.iflag = 1;
-            continue;
-        }
+        if (strcmp (w, "--inodes") == 0)
+            w = "-i";
         if (strcmp (w, "--no-sync") == 0) { do_sync = 0; continue; }
         if (strcmp (w, "--sync") == 0) { do_sync = 1; continue; }
         if (strcmp (w, "--portability") == 0)
             w = "-P";
         if (strcmp (w, "--output") == 0 || strncmp (w, "--output=", 9) == 0) {
-            if (o.Pflag) goto output_conflict;
+            conflict = o.iflag ? 'i' : o.Pflag ? 'P' : 'T';
+            if (o.iflag || o.Pflag || o.Tflag) goto output_conflict;
             int result = bdf_parse_output (w[8] ? w + 9 : NULL, &o);
             if (result < 0) {
                 if (result == -2) bos_shim_try_help ("df");
@@ -970,19 +907,21 @@ df_builtin (WORD_LIST *list)
             }
             continue;
         }
-        if (strncmp (w, "--block-size=", 13) == 0) {
-            if (bdf_parse_block_size (w + 13, &o) < 0) {
-                builtin_error ("--block-size: invalid size");
+        if (strncmp (w, "--block-size", 12) == 0 && (w[12] == '=' || w[12] == '\0')) {
+            struct bos_block_size b;
+            if (w[12] == '\0' && p->next == NULL) {
+                builtin_error ("option '--block-size' requires an argument");
+                bos_shim_try_help ("df");
+                free (positional.v);
                 return EXECUTION_FAILURE;
             }
-            continue;
-        }
-        if (strcmp (w, "--block-size") == 0) {
-            if (p->next == NULL || bdf_parse_block_size (p->next->word->word, &o) < 0) {
-                builtin_error ("--block-size: invalid size");
+            if (w[12] == '\0')
+                p = p->next;
+            if (bos_block_size_arg (w[12] ? w + 13 : p->word->word, "--block-size", &b) < 0) {
+                free (positional.v);
                 return EXECUTION_FAILURE;
             }
-            p = p->next;
+            bdf_use_block_size (&o, &b);
             continue;
         }
         if (strncmp (w, "--type=", 7) == 0) {
@@ -1053,37 +992,30 @@ df_builtin (WORD_LIST *list)
                 case 'a': o.aflag = 1; break;
                 case 'h': o.hflag = 1; o.Hflag = 0; break;
                 case 'H': o.Hflag = 1; o.hflag = 0; break;
-                case 'i': o.iflag = 1; break;
-                case 'k':
-                    o.kflag = 1;
-                    o.mflag = 0;
-                    o.block_explicit = 0;
-                    o.block_suffix = '\0';
-                    o.block_label[0] = '\0';
-                    break;
-                case 'm':
-                    o.mflag = 1;
-                    o.block_explicit = 0;
-                    o.block_suffix = '\0';
-                    o.block_label[0] = '\0';
-                    break;
-                case 'B':
-                    if (w[i + 1]) {
-                        if (bdf_parse_block_size (w + i + 1, &o) < 0) {
-                            builtin_error ("-B: invalid size");
-                            return EXECUTION_FAILURE;
-                        }
-                        i = (int) strlen (w) - 1;
-                    } else {
-                        if (p->next == NULL || bdf_parse_block_size (p->next->word->word, &o) < 0) {
-                            builtin_error ("-B: invalid size");
-                            return EXECUTION_FAILURE;
-                        }
-                        p = p->next;
+                case 'i': o.iflag = 1; conflict = 'i'; if (o.output_count || o.output_all) goto output_conflict; break;
+                case 'k': bdf_use_block_size (&o, &(struct bos_block_size) { 0, 1024, "" }); break;
+                case 'm': bdf_use_block_size (&o, &(struct bos_block_size) { 0, 1024 * 1024, "" }); break;
+                case 'B': {
+                    struct bos_block_size b;
+                    if (!w[i + 1] && p->next == NULL) {
+                        builtin_error ("option requires an argument -- 'B'");
+                        bos_shim_try_help ("df");
+                        free (positional.v);
+                        return EXECUTION_FAILURE;
                     }
+                    if (!w[i + 1])
+                        p = p->next;
+                    if (bos_block_size_arg (w[i + 1] ? w + i + 1 : p->word->word, "-B", &b) < 0) {
+                        free (positional.v);
+                        return EXECUTION_FAILURE;
+                    }
+                    bdf_use_block_size (&o, &b);
+                    i = (int) strlen (w) - 1;
                     break;
+                }
                 case 'l': o.lflag = 1; break;
                 case 'P':
+                    conflict = 'P';
                     if (o.output_count || o.output_all) goto output_conflict;
                     o.Pflag = 1;
                     break;
@@ -1106,7 +1038,7 @@ df_builtin (WORD_LIST *list)
                         }
                     }
                     break;
-                case 'T': o.Tflag = 1; break;
+                case 'T': o.Tflag = 1; conflict = 'T'; if (o.output_count || o.output_all) goto output_conflict; break;
                 case 'x':
                     if (w[i + 1]) {
                         o.exclude_type[o.nexclude++] = w + i + 1;
@@ -1175,22 +1107,20 @@ df_builtin (WORD_LIST *list)
 
     /* Without a size option, DF_BLOCK_SIZE, BLOCK_SIZE, then BLOCKSIZE set
        the unit, as GNU df; the first one set decides, and an invalid value
-       leaves the default. -P keeps its POSIX unit (x1-112). */
-    if (!o.block_explicit && !o.kflag && !o.mflag && !o.hflag && !o.Hflag && !o.Pflag) {
-        const char *spec = getenv ("DF_BLOCK_SIZE");
-        if (!spec) spec = getenv ("BLOCK_SIZE");
-        if (!spec) spec = getenv ("BLOCKSIZE");
-        if (spec && *spec == '\'')
-            spec++;
-        if (spec && strcmp (spec, "human-readable") == 0)
-            o.hflag = 1;
-        else if (spec && strcmp (spec, "si") == 0)
-            o.Hflag = 1;
-        else if (spec) {
-            bdf_opts t = o;
-            if (bdf_parse_block_size (spec, &t) == 0)
-                o = t;
+       leaves the default: 1024 bytes, or 512 under POSIXLY_CORRECT. -P keeps
+       that default (x1-112). */
+    if (!o.block_explicit && !o.hflag && !o.Hflag) {
+        const char *spec = NULL;
+        struct bos_block_size b;
+        if (getenv ("POSIXLY_CORRECT"))
+            o.block_size = 512;
+        if (!o.Pflag) {
+            spec = getenv ("DF_BLOCK_SIZE");
+            if (!spec) spec = getenv ("BLOCK_SIZE");
+            if (!spec) spec = getenv ("BLOCKSIZE");
         }
+        if (spec && bos_parse_block_size (spec, &b) == 0)
+            bdf_use_block_size (&o, &b);
     }
 
     int header_emitted = 0;
@@ -1205,7 +1135,7 @@ df_builtin (WORD_LIST *list)
             char fs[512], type[64], mnt[512];
             struct stat st;
             if (stat (positional.v[i], &st) < 0) {
-                bdf_diag ("%s: %s", positional.v[i], strerror (errno));
+                bdf_name_error (positional.v[i], errno);
                 rc = EXECUTION_FAILURE;
                 continue;
             }
@@ -1393,7 +1323,7 @@ df_builtin (WORD_LIST *list)
     return rc;
 
 output_conflict:
-    bdf_diag ("options -P and --output are mutually exclusive");
+    bdf_diag ("options -%c and --output are mutually exclusive", conflict);
     bos_shim_try_help ("df");
     free (positional.v);
     return EXECUTION_FAILURE;

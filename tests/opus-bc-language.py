@@ -480,10 +480,10 @@ x'; echo "rc=$?"; bc <<< '2 + 2'
     checks += 1
 
     # 5. Final newline and exit status (docs/bc.md).  An unterminated final
-    #    line is evaluated, where GNU reports a syntax error; a syntax or
+    #    line is a syntax error, as in GNU bc, and is not run; a syntax or
     #    runtime error with --strict-errors makes status 1 although later lines still
     #    run; warnings, quit and halt leave it 0.
-    for data, out, rc in [(b'7*6', b'42\n', 0), (b'x=2\nx*3', b'6\n', 0), (b'define f() { return (5) }\nf()', b'5\n', 0),
+    for data, out, rc in [(b'7*6', b'', 1), (b'x=2\nx\nx*3', b'2\n', 1), (b'define f() { return (5) }\nf()\n', b'5\n', 0),
                           (b'1/0\n2\n', b'2\n', 1), (b'1 +\n2\n', b'2\n', 1), (b'f()\n3\n', b'3\n', 1),
                           (b'scale=-1\n2\n', b'2\n', 0), (b'2^1.5\n', b'2\n', 0), (b'ibase=99\n', b'', 0),
                           (b'1\nquit\n2\n', b'1\n', 0), (b'1\nhalt\n2\n', b'1\n', 0), (b'', b'', 0), (b'\n\n', b'', 0),

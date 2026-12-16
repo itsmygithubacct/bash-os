@@ -145,6 +145,7 @@ class CrontabTests(SpoolFixture):
 def when_and_commands(job):
     """The time line and the commands, without the saved environment between."""
     when, rest = job.read_bytes().split(b"\n", 1)
+    assert rest.split(b"\n")[2:4] == [b"#!/bin/sh", b"# atrun uid=%d gid=%d" % (os.getuid(), os.getgid())], rest
     preamble, commands = rest.split(b"\n\t exit 1\n}\n", 1)
     assert b"umask " in preamble and b"\ncd " in preamble, preamble
     return when, commands
@@ -159,8 +160,8 @@ class AtTests(SpoolFixture):
         jobs = sorted((self.spool / "atjobs").glob("*.job"))
         self.assertEqual(len(jobs), 3)
         self.assertEqual({when_and_commands(job) for job in jobs}, {
-            (b"# run_at=2000000000", b"echo first\n"), (b"# run_at=2000000000", b"echo second\n"),
-            (b"# run_at=2000000001", b"echo third\n")})
+            (b"# run_at=2000000000", b"echo first\n\n"), (b"# run_at=2000000000", b"echo second\n\n"),
+            (b"# run_at=2000000001", b"echo third\n\n")})
         # Only the job counter joins the jobs; no temporary file is left.
         self.assertEqual({path.name for path in (self.spool / "atjobs").iterdir()},
                          {job.name for job in jobs} | {".SEQ"})
@@ -170,7 +171,7 @@ class AtTests(SpoolFixture):
             self.assertEqual(stat.S_IMODE(job.stat().st_mode) & 0o077, 0)
             dumped = self.run_shell('at -c "$1"', job.stem)
             self.assertEqual(dumped.returncode, 0, dumped.stderr)
-            self.assertEqual(dumped.stdout, job.read_bytes().split(b"\n", 1)[1])
+            self.assertEqual(dumped.stdout, job.read_bytes().split(b"\n", 3)[3])
 
     def test_existing_pid_job_remains_untouched(self):
         jobs = self.spool / "atjobs"
@@ -206,7 +207,7 @@ class AtTests(SpoolFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         jobs = list((self.spool / "atjobs").glob("*.job"))
         self.assertEqual(len(jobs), 1)
-        self.assertEqual(when_and_commands(jobs[0]), (b"# run_at=2000000001", b"echo after-error\n"))
+        self.assertEqual(when_and_commands(jobs[0]), (b"# run_at=2000000001", b"echo after-error\n\n"))
 
     def test_dump_is_binary_exact_and_reports_output_errors(self):
         jobs = self.spool / "atjobs"

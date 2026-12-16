@@ -54,7 +54,7 @@ bw_iso_times (void)
     for (i = 0; i < sizeof vars / sizeof vars[0]; i++) {
         const char *v = get_string_value (vars[i]);
         if (v && *v)
-            return bw_hard_name (v);
+            return strncmp (v, "C.", 2) == 0;
     }
     return 0;
 }

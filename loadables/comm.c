@@ -29,6 +29,7 @@
 #include <fcntl.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 #include "argv-permute.h"
@@ -67,7 +68,7 @@ bc_read_record (struct bc_line *line, FILE *f, int delim, int file_no,
     if (line->len == -1 && ferror (f)) {
         int error = errno ? errno : EIO;
         bc_ob_sync (ob);
-        builtin_error ("%s: %s", bc_names[file_no - 1], strerror (error));
+        bos_name_error (bc_names[file_no - 1], error);
         return -2;
     }
     return line->len;
@@ -467,14 +468,14 @@ comm_main (WORD_LIST *list)
     if (!fa) {
         int error = errno;
         if (input) fclose (input);
-        builtin_error ("%s: %s", p1, strerror (error));
+        bos_name_error (p1, error);
         return EXECUTION_FAILURE;
     }
     FILE *fb = !strcmp (p2, "-") ? input : fopen (p2, "r");
     if (!fb) {
         int error = errno;
         fclose (fa);
-        builtin_error ("%s: %s", p2, strerror (error));
+        bos_name_error (p2, error);
         return EXECUTION_FAILURE;
     }
     if (fa != input)

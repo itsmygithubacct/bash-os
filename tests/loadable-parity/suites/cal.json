@@ -31,7 +31,7 @@
       "id": "monday_first_month",
       "kind": "contract",
       "purpose": "Check Monday-first headings and place September 1, 2024, a Sunday, in the final weekday column.",
-      "script": "out=$(cal -m 9 2024)\nmapfile -t lines <<< \"$out\"\n[[ ${lines[1]:0:20} == 'Mo Tu We Th Fr Sa Su' ]]\n[[ ${lines[2]:18:2} == ' 1' ]]\nprintf 'Monday-first grid verified\\n'",
+      "script": "out=$(cal -M 9 2024)\nmapfile -t lines <<< \"$out\"\n[[ ${lines[1]:0:20} == 'Mo Tu We Th Fr Sa Su' ]]\n[[ ${lines[2]:18:2} == ' 1' ]]\nprintf 'Monday-first grid verified\\n'",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "Monday-first grid verified\n"
@@ -84,9 +84,9 @@
     {
       "id": "invalid_month",
       "kind": "contract",
-      "purpose": "Check rejection of a month outside the documented 1 through 12 range; like util-linux cal, it exits 1 (was EX_USAGE 2 before G69).",
+      "purpose": "Check rejection of a month outside 1 through 12; like Debian's cal, it exits 64.",
       "script": "cal 13 2024",
-      "expected_status": 1,
+      "expected_status": 64,
       "stderr": "nonempty",
       "stdout": ""
     },

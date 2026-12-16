@@ -23,8 +23,8 @@
     {
       "id": "help-contract",
       "kind": "contract",
-      "purpose": "Bash help metadata must contain the documented stdin usage, immediate-as-low-load description, and job ID shape. The checks use only help and shell pattern matching; batch is not called.",
-      "script": "doc=$(help batch)\n[[ $doc == *'batch < script'* && $doc == *'currently immediate'* && $doc == *'Batch and at share integer job IDs.'* ]]\nprintf '%s\\n' 'documented-interface-ok'",
+      "purpose": "Bash help metadata must contain the documented stdin usage, low-load description, and job ID shape. The checks use only help and shell pattern matching; batch is not called.",
+      "script": "doc=$(help batch)\n[[ $doc == *'batch < script'* && $doc == *'when the system is quiet'* && $doc == *'Batch and at share integer job IDs.'* ]]\nprintf '%s\\n' 'documented-interface-ok'",
       "expected_status": 0,
       "stdout": "documented-interface-ok\n",
       "stderr": "empty"
@@ -42,10 +42,10 @@
       "id": "argument-and-spool-errors",
       "kind": "contract",
       "purpose": "Reject operands, a regular-file spool parent and closed stdin; verify no partial job directory is created.",
-      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\nif batch unexpected; then rc=0; else rc=$?; fi\nprintf 'argument=%s\\n' \"$rc\"\n[[ ! -e spool ]]\nprintf obstacle > blocked\nexport BASHCRON_SPOOL_DIR=blocked/sub\nif batch <<< input; then rc=0; else rc=$?; fi\nprintf 'spool=%s\\n' \"$rc\"\nexport BASHCRON_SPOOL_DIR=spool\nif batch <&-; then rc=0; else rc=$?; fi\nprintf 'read=%s\\n' \"$rc\"\n[[ ! -e spool ]]\n",
+      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\nif batch unexpected <<< input; then rc=0; else rc=$?; fi\nprintf 'argument=%s\\n' \"$rc\"\n[[ ! -e spool ]]\nprintf obstacle > blocked\nexport BASHCRON_SPOOL_DIR=blocked/sub\nif batch <<< input; then rc=0; else rc=$?; fi\nprintf 'spool=%s\\n' \"$rc\"\nexport BASHCRON_SPOOL_DIR=spool\nif batch <&-; then rc=0; else rc=$?; fi\nprintf 'read=%s\\n' \"$rc\"\n[[ ! -e spool ]]\n",
       "expected_status": 0,
       "stderr": "nonempty",
-      "stdout": "argument=2\nspool=1\nread=1\n"
+      "stdout": "batch accepts no parameters\nargument=1\nspool=1\nread=1\n"
     },
     {
       "id": "cron-consumer-semantics",
@@ -85,8 +85,8 @@
     {
       "id": "empty-and-terminated-job",
       "kind": "contract",
-      "purpose": "Empty stdin adds one script newline; terminated input retains exactly one terminator.",
-      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\n: > empty\nprintf 'inert\\n' > input\nfor f in empty input; do\n batch < \"$f\" 2> receipt\n read -r word job rest < <(tail -1 receipt)\n sed '1,/^}$/d' \"spool/atjobs/$job.job\" > payload\n if [[ $f == empty ]]; then printf '\\n' > expected; else cp input expected; fi\n cmp payload expected\ndone\nprintf 'newline boundaries verified\\n'\n",
+      "purpose": "The saved job is the input followed by one newline, as at writes it, for empty and for terminated input.",
+      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\n: > empty\nprintf 'inert\\n' > input\nfor f in empty input; do\n batch < \"$f\" 2> receipt\n read -r word job rest < <(tail -1 receipt)\n sed '1,/^}$/d' \"spool/atjobs/$job.job\" > payload\n if [[ $f == empty ]]; then printf '\\n' > expected; else { cat input; echo; } > expected; fi\n cmp payload expected\ndone\nprintf 'newline boundaries verified\\n'\n",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "newline boundaries verified\n"

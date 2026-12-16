@@ -46,6 +46,7 @@ struct bls_win {
 static struct {
     int    fd;            /* tty fd (read + write) */
     int    own_fd;        /* close on end (opened /dev/tty) */
+    int    alt;           /* drawing on the alternate screen */
     pid_t  owner_pid;     /* process that called bls_init (fork guard) */
     int    rows, cols;
     int    active;
@@ -288,6 +289,19 @@ query_size(void)
     }
 }
 
+static int use_alt = 1;
+
+void bls_use_alt_screen(int on) { use_alt = on; }
+
+/* Give the terminal back: the screen that was there before, or with the
+   normal screen a new line below the last frame. Signal-safe. */
+static void
+leave_screen(void)
+{
+    raw_write(S.fd, S.alt ? "\033[0m\033[?25h\033[?1049l"
+                          : "\033[0m\033[?25h\033[999;1H\r\n\033[K");
+}
+
 static void winch_handler(int sig) { (void) sig; g_winch = 1; }
 
 static void
@@ -295,7 +309,7 @@ fatal_handler(int sig)
 {
     /* Do not free heap objects from a signal handler. The process exits. */
     if (S.active && S.owner_pid == getpid()) {
-        raw_write(S.fd, "\033[0m\033[?25h\033[?1049l");
+        leave_screen();
         if (S.saved_valid) tcsetattr(S.fd, TCSANOW, &S.saved);
     }
     signal(sig, SIG_DFL);
@@ -402,6 +416,7 @@ bls_init(void)
     if (S.active) return 0;
     memset(&S, 0, sizeof S);
     S.timeout_ms = -1;
+    S.alt = use_alt;
     g_winch = 0; resize_event = 0;
 
     if (isatty(STDIN_FILENO)) { S.fd = STDIN_FILENO; S.own_fd = 0; }
@@ -435,7 +450,7 @@ bls_init(void)
     S.active = 1;
 
     /* alt screen + hide cursor + home + clear */
-    ob_puts("\033[?1049h\033[?25l\033[0m\033[H\033[2J");
+    ob_puts(S.alt ? "\033[?1049h\033[?25l\033[0m\033[H\033[2J" : "\033[?25l\033[0m\033[H\033[2J");
     ob_flush();
 
     struct sigaction sa;
@@ -464,8 +479,7 @@ bls_end(void)
     sigaction(SIGTERM, &S.old_term, NULL);
     sigaction(SIGHUP, &S.old_hup, NULL);
     g_winch = 0; resize_event = 0;
-    /* leave alt screen, show cursor, reset rendition — unbuffered, signal-safe */
-    raw_write(S.fd, "\033[0m\033[?25h\033[?1049l");
+    leave_screen();
     if (S.saved_valid) tcsetattr(S.fd, TCSANOW, &S.saved);
     bls_delwin(S.stdscr); S.stdscr = NULL;
     free_screens();

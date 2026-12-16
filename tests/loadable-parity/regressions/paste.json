@@ -206,6 +206,17 @@
       "script": "rc=0\npaste -d || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-040-read-errors",
+      "kind": "parity",
+      "purpose": "Read errors name the file, and nothing is merged when one cannot be opened.",
+      "requires": [
+        "paste"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt paste dir; t paste f dir f; t paste -s dir f; t paste -s f 'd r'; t paste f missing 'no such'; t paste -s missing f 'no such'; t paste - < dir\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

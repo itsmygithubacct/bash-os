@@ -162,6 +162,7 @@ ptx|Produce a permuted index of file contents
 column|column [-xL] [-c WIDTH] [-t [-s SEPSTR] [-o OUTSTR] [-N NAMES] [-dLe] [-l NUM] [-R|-H|-O|-T|-W|-E COLS] [-r COL -i COL -p COL]] [-J -N NAMES [-n NAME]] [FILE...]
 col|col [OPTION]...
 colrm|colrm [START [END]]
+colcrt|colcrt [-] [-2] [FILE...]
 expr|Evaluate POSIX expr(1) expressions
 hexdump|hexdump [OPTION]... [FILE]...
 bashclear|bashclear [-x] [-T TERM] | -V | --version | --help
@@ -225,6 +226,7 @@ mkfs|mkfs IMAGE [-L LABEL] [-b BLOCKSIZE] [-m PCT] [-F] [-n]
 lpr|lpr {submit FILE|- | list [-l] | cancel ID}
 opt|opt
 cal|cal
+ncal|ncal
 man|man
 apropos|apropos
 whatis|whatis NAME [NAME ...]
@@ -335,3 +337,4 @@ iconv|iconv [-cs] [-f FROM] [-t TO] [-o FILE] [FILE...]
 patch|patch [-bEefNRst] [-p N] [-F N] [-i PATCH] [-o OUT] [-d DIR] [FILE [PATCH]]
 gzip|gzip [-cdfkntq1-9] [-S SUFFIX] [FILE...]
 tar|tar -c|-t|-x|-d|--delete [-zvhPSG] [-H FORMAT] [-f ARCHIVE] [-C DIR] [-g SNAPSHOT] [-N DATE] [FILE...]
+ul|ul [-i] [-t TERMINAL] [FILE...]

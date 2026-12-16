@@ -996,7 +996,9 @@ bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
     }
     int first_print = 1;
     struct dirent *de;
-    pid_t self_pid = getpid ();
+    /* A fixture's record of this shell stands for pgrep itself, also when the
+       shell runs pgrep in a child process (as it does under a limit). */
+    pid_t self_pid = bp_using_proc_fixture () ? dollar_dollar_pid : getpid ();
     if (mode == BP_MODE_KILLALL)
         ka_collect_shell_copies (self_pid);
 
@@ -1776,6 +1778,17 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
             return 2;
         }
         compiled = 1;
+        /* /proc/PID/comm holds 15 characters, so a longer name without
+           alternatives finds nothing (r134-a6-029). */
+        if (!by_cmdline && !vflag && strlen (patterns->word->word) > 15
+            && !strpbrk (patterns->word->word, "|[")) {
+            const char *name = bos_shim_prog_name (mode == BP_MODE_KILL ? "pkill" : "pgrep");
+            fflush (stdout);
+            builtin_error ("pattern that searches for process name longer than 15 characters"
+                           " will result in zero matches");
+            fprintf (stderr, "Try `%s -f' option to match against the complete command line.\n",
+                     name);
+        }
     }
     /* A standalone pgrep has its own PID, distinct from its caller.  Use a
        child for live pgrep enumeration so excluding self does not also hide

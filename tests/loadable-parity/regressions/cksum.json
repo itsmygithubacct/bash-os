@@ -378,6 +378,17 @@
       "script": "echo 1 > a; cksum --debug a 2>/dev/null; cksum --debug -a sha256 a; cksum --debug -a crc32b a a 2>/dev/null; cksum --debug < a 2>/dev/null\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-039-names",
+      "kind": "parity",
+      "purpose": "A file name with a blank or another special character is quoted in errors.",
+      "requires": [
+        "cksum"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt cksum \"no such\" f; t cksum \"d r\"; t cksum missing\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -51,10 +51,10 @@ def expect_live(process, expected):
 with tempfile.TemporaryDirectory(prefix='rev-streams-') as directory:
     os.chdir(directory)
     payloads = [b'', b'\n\n', b'one\ntwo\nlast', b'one\ntwo\n',
-                b'a\x00b\nlast\xff\x00', 'café\n界'.encode(),
-                bytes(range(256)) * 257, b'ab\x00cd\xff\n' * 17000]
+                b'a\x00b\nlast\x7f\x00', 'caf\n'.encode(),
+                bytes(range(128)) * 514, b'ab\x00cd\x7f\n' * 17000]
     for length in (65535, 65536, 65537, 131073):
-        line = (b'ab\x00CD\xff' * ((length + 5) // 6))[:length - 1]
+        line = (b'ab\x00CD\x7f' * ((length + 5) // 6))[:length - 1]
         payloads.append(b'prefix\n' + line + b'\nlast')
     # Two records exactly fill the output block; the following one forces a flush.
     payloads.append((b'a' * 32766 + b'Z\n') * 2 + b'after\n')
@@ -63,24 +63,27 @@ with tempfile.TemporaryDirectory(prefix='rev-streams-') as directory:
         expected = reverse(payload)
         run('rev "$1"', 'input', expected=expected)
         run('rev', data=payload, expected=expected)
-        run('rev -', data=payload, expected=expected)
+        run('rev', data=payload, expected=expected)
         run('rev < "$1"', 'input', expected=expected)
 
-    # UTF-8: whole characters are reversed (util-linux). An invalid byte is
-    # kept as one character; util-linux stops with an fgetwc() error there.
+    # UTF-8: whole characters are reversed. An invalid byte ends the output
+    # with an error, after the lines before it.
     for payload, want in (('café\n界'.encode(), 'éfac\n界'.encode()),
-                          (b'a\xc3\xa9\xffb\n', b'b\xff\xc3\xa9a\n')):
+                          (b'a\xc3\xa9b\n', b'b\xc3\xa9a\n')):
         Path('input').write_bytes(payload)
         run('rev "$1"', 'input', expected=want, locale='C.UTF-8')
         run('rev', data=payload, expected=want, locale='C.UTF-8')
+    for locale in ('C', 'C.UTF-8'):
+        run('rev 2>err || echo "$?" "$(<err)"', data=b'one\na\xffb\ntwo\n', locale=locale,
+            expected=b'eno\n1 rev: fgetwc() failed: Invalid or incomplete multibyte or wide character\n')
 
     first = b'first\x00record\nunterminated'
-    second = b'SECOND\xff\nlast\n'
+    second = b'SECOND\x7f\nlast\n'
     Path('first').write_bytes(first)
     Path('second').write_bytes(second)
     Path('empty').write_bytes(b'')
     run('rev first empty second', expected=reverse(first) + reverse(second))
-    run('rev first - second', data=b'pipe\x00bytes',
+    run('rev first; rev; rev second', data=b'pipe\x00bytes',
         expected=reverse(first) + reverse(b'pipe\x00bytes') + reverse(second))
     run('rev < first; rev < empty; rev < second; rev < first',
         expected=reverse(first) + reverse(second) + reverse(first))
@@ -107,7 +110,7 @@ with tempfile.TemporaryDirectory(prefix='rev-streams-') as directory:
                         stdout=sink if fail_output else subprocess.PIPE,
                         stderr=subprocess.PIPE, env=env, bufsize=0)
                     try:
-                        for payload in (b'live\x00one\n', b'second\xff\n'):
+                        for payload in (b'live\x00one\n', b'second\x7f\n'):
                             if fifo:
                                 os.write(writer, payload)
                             else:

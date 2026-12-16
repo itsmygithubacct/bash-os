@@ -72,6 +72,7 @@
 #endif
 
 #include "loadables.h"
+#include "shim-prog-name.h"
 #include "text-ctype.h"
 #include "bracket-class.h"
 #include "stdbuf-mode.h"
@@ -2602,7 +2603,7 @@ grep_main (WORD_LIST *list)
                 int excl = n == 9 && !strncmp (w, "--exclude", n);
                 int dir = n == 13 && !strncmp (w, "--exclude-dir", n);
                 int file = n == 14 && !strncmp (w, "--exclude-from", n);
-                if (!(incl || excl || dir || file)) { builtin_error ("unrecognized option '%s'", w); BG_FAIL (2); }
+                if (!(incl || excl || dir || file)) { bos_shim_unrecognized (w); BG_FAIL (2); }
                 if (w[n]) val = w + n + 1;
                 else if (p->next) { p = p->next; val = p->word->word; }
                 else { builtin_error ("option '%s' requires an argument", w); BG_FAIL (2); }
@@ -2620,7 +2621,7 @@ grep_main (WORD_LIST *list)
             }
             else
             {
-                builtin_error ("unrecognized option '%s'", w);
+                bos_shim_unrecognized (w);
                 bg_usage ();
                 BG_FAIL (EX_USAGE);
             }

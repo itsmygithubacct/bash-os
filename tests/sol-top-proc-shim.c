@@ -16,14 +16,14 @@
 
 static unsigned sample;
 static unsigned frame;
-static const char *redirect(const char *path, char *buf, size_t size)
+static const char *redirect(const char *path, char *buf, size_t size, int advance)
 {
     const char *root = getenv("TOP_FIXTURE");
     if (!root || strncmp(path, "/proc", 5) || (path[5] && path[5] != '/'))
         return path;
     const char *mode = getenv("TOP_FIXTURE_MODE");
     if (mode && !strcmp(mode, "pair")) {
-        if (!strcmp(path, "/proc/stat")) frame = sample++ % 2;
+        if (advance && !strcmp(path, "/proc/stat")) frame = sample++ % 2;
         snprintf(buf, size, "%s/%u%s", root, frame, path + 5);
     } else {
         snprintf(buf, size, "%s/current%s", root, path + 5);
@@ -36,13 +36,19 @@ int open(const char *path, int flags, ...)
     mode_t mode = 0;
     if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap); }
     char buf[4096];
-    return real_open(redirect(path, buf, sizeof buf), flags, mode);
+    return real_open(redirect(path, buf, sizeof buf, 1), flags, mode);
+}
+FILE *fopen(const char *path, const char *mode)
+{
+    FILE *(*real_fopen)(const char *, const char *) = dlsym(RTLD_NEXT, "fopen");
+    char buf[4096];
+    return real_fopen(redirect(path, buf, sizeof buf, 0), mode);
 }
 DIR *opendir(const char *path)
 {
     DIR *(*real_opendir)(const char *) = dlsym(RTLD_NEXT, "opendir");
     char buf[4096];
-    return real_opendir(redirect(path, buf, sizeof buf));
+    return real_opendir(redirect(path, buf, sizeof buf, 0));
 }
 static void record(const char *kind, int a, int b)
 {

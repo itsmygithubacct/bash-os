@@ -267,6 +267,15 @@
       "stderr": "empty",
       "timeout": 10,
       "stdout": "START_TIME is a date\nadv\n"
+    },
+    {
+      "id": "record-without-terminal",
+      "kind": "contract",
+      "purpose": "r134-a5-056: with no terminal on standard input, util-linux script 2.41 writes no TERM, TTY, COLUMNS or LINES entry in the advanced timing log, and names the timing log before the output log.",
+      "script": "script record -m advanced -T tim -O out -q -c 'printf x' </dev/null >shown\nwhile read -r kind _ name value; do\n  if [[ $kind == H && $name != START_TIME && $name != DURATION ]]; then printf '%s=%s\\n' \"$name\" \"$value\"; fi\ndone <tim",
+      "expected_status": 0,
+      "stdout": "SHELL=/bin/sh\nCOMMAND=printf x\nTIMING_LOG=tim\nOUTPUT_LOG=out\nEXIT_CODE=0\n",
+      "stderr": "empty"
     }
   ]
 }

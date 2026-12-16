@@ -244,6 +244,26 @@
       "script": "df -i . | sed -n 1p | tr -s ' '\ndf --inodes . | sed -n 1p | tr -s ' '\ndf -h --inodes . | sed -n 1p | tr -s ' '\nset -- $(df --inodes --total . | sed -n '$p'); echo \"$1 fields=$#\"\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "block-sizes-and-conflicts",
+      "kind": "contract",
+      "purpose": "r134-a6-021, 022, 023: a block size may start with ', -i and -T exclude --output, and POSIXLY_CORRECT counts in 512-byte blocks.",
+      "script": "head() { sed -n 1p | tr -s ' ' | cut -d' ' -f2; }\nfor a in -k \"-B 'K\" \"-B '1M\" \"-B 1kB\" \"-P\" \"-P -B 1M\" -h; do echo \"$a: $(df $a . | head)\"; done\necho \"POSIXLY_CORRECT: $(POSIXLY_CORRECT=1 df . | head)\"; echo \"with -k: $(POSIXLY_CORRECT=1 df -k . | head)\"\nfor a in \"-i --output=size\" \"--output -T\" \"-P --output\"; do rc=0; df $a . 2>&1 || rc=$?; echo \"rc=$rc\"; done\nfor a in \"-B 'x\" \"-B 0\" \"-B 1kx\"; do rc=0; df $a . >/dev/null 2>&1 || rc=$?; echo \"$a: rc=$rc\"; done\n",
+      "expected_status": 0,
+      "stdout": "-k: 1K-blocks\n-B 'K: 1K-blocks\n-B '1M: 1M-blocks\n-B 1kB: 1kB-blocks\n-P: 1024-blocks\n-P -B 1M: 1048576-blocks\n-h: Size\nPOSIXLY_CORRECT: 512B-blocks\nwith -k: 1K-blocks\ndf: options -i and --output are mutually exclusive\nTry 'df --help' for more information.\nrc=1\ndf: options -T and --output are mutually exclusive\nTry 'df --help' for more information.\nrc=1\ndf: options -P and --output are mutually exclusive\nTry 'df --help' for more information.\nrc=1\n-B 'x: rc=1\n-B 0: rc=1\n-B 1kx: rc=1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-039-names",
+      "kind": "parity",
+      "purpose": "A file name with a blank or another special character is quoted in errors.",
+      "requires": [
+        "df"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt df \"no such\"; t df missing\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

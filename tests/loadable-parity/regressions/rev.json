@@ -1,10 +1,10 @@
 {
   "version": 1,
   "loadable": "rev",
-  "reference": "Parity cases run unchanged under reference Bash with the host rev(1) CLI on PATH; the runner also runs them under bash-os with an empty PATH so rev resolves to the loadable. The independent parity oracle is the external rev command, listed in each parity case. Two documented behaviors use contract cases because this host CLI does not match them: in LC_ALL=C it rejects the invalid high byte in the byte-reversal input, and it treats - as a filename. Those outputs are specified independently from the source contract and byte encoding.",
+  "reference": "Parity cases run unchanged under reference Bash with the host rev(1) CLI on PATH; the runner also runs them under bash-os with an empty PATH so rev resolves to the loadable. The independent parity oracle is the external rev command, listed in each parity case. One documented behavior uses a contract case because this host CLI does not match it: it treats - as a filename.",
   "coverage": [
     "Blank lines, multiple records, newline termination, and an unterminated final record from stdin.",
-    "A contract case checks embedded NUL and high-bit byte reversal against independently encoded bytes; ordinary stdin records use GNU parity.",
+    "Embedded NUL bytes, and the error at a byte that is not part of a character.",
     "Regular files, stdin selected by - (documented contract), multiple-file argument order, and same-shell repeated redirected stdin.",
     "A deterministic regular-file record exactly 65,536 bytes including LF, at the implementation's output-batch boundary.",
     "Empty stdin and empty files.",
@@ -30,13 +30,15 @@
       ]
     },
     {
-      "id": "binary-byte-contract",
-      "kind": "contract",
-      "purpose": "Check the documented byte-reversal contract with embedded NUL and 0xff; the C-locale reference CLI rejects this byte sequence, so stdout is checked against an independent byte encoding.",
-      "script": "printf '\\000A\\377\\nx\\000y\\n' | rev\n",
+      "id": "binary-bytes-refused",
+      "kind": "parity",
+      "purpose": "NUL is an ordinary character, but a byte that is not part of a character ends the output with an error, in C and in C.UTF-8.",
+      "requires": [
+        "rev"
+      ],
+      "script": "for l in C C.UTF-8; do\n  printf '\\000A\\nx\\000y\\n' | LC_ALL=$l rev\n  printf '\\000A\\377\\nx\\000y\\n' | LC_ALL=$l rev || echo \"status $?\"\ndone",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout_base64": "/0EACnkAeAo="
+      "stderr": "exact"
     },
     {
       "id": "multiple-files-order",
@@ -50,13 +52,15 @@
       ]
     },
     {
-      "id": "dash-stdin-contract",
-      "kind": "contract",
-      "purpose": "Check the documented behavior that a - operand reads stdin between named files; the host rev CLI treats - as a filename, so the result is checked against the documented contract.",
-      "script": "printf 'first\\n' > first\nprintf 'third' > third\nprintf 'middle\\n' | rev first - third\n",
+      "id": "dash-is-a-file-name",
+      "kind": "parity",
+      "purpose": "A - operand names a file called -, as in util-linux; it does not mean stdin.",
+      "requires": [
+        "rev"
+      ],
+      "script": "printf 'middle\\n' | rev - 2>&1 || echo $?\nprintf 'a file\\n' > ./-\nprintf 'middle\\n' | rev - ./-",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "tsrif\nelddim\ndriht"
+      "stderr": "empty"
     },
     {
       "id": "repeated-redirected-stdin",
@@ -149,11 +153,11 @@
     {
       "id": "utf8_characters",
       "kind": "parity",
-      "purpose": "rev reverses characters in a UTF-8 locale, keeping multibyte characters and combining marks' bytes whole (it used to reverse bytes, garbling \u00e9) (guest pass 3, G50).",
+      "purpose": "rev reverses characters in a UTF-8 locale, keeping multibyte characters and combining marks' bytes whole (it used to reverse bytes, garbling é) (guest pass 3, G50).",
       "requires": [
         "rev"
       ],
-      "script": "export LC_ALL=C.UTF-8\nprintf 'h\u00e9\\nabc\\n\u65e5\u672c\u8a9e ok\\n\u00e7\u00e0\\n\\n' | rev\nprintf 'e\\xcc\\x81x\\n' | rev | /usr/bin/python3 -c 'import sys; print(sys.stdin.buffer.read().hex())'",
+      "script": "export LC_ALL=C.UTF-8\nprintf 'hé\\nabc\\n日本語 ok\\nçà\\n\\n' | rev\nprintf 'e\\xcc\\x81x\\n' | rev | /usr/bin/python3 -c 'import sys; print(sys.stdin.buffer.read().hex())'",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -176,6 +180,17 @@
         "rev"
       ],
       "script": "rc=0\nrev -Y </dev/null || rc=$?\necho \"rc=$rc\"",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-011-invalid-bytes",
+      "kind": "parity",
+      "purpose": "rev stops with an error at a byte that is not part of a character; a character cut off by the end of the input is dropped. Closed stdout is silent.",
+      "requires": [
+        "rev"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nfor l in C C.UTF-8; do export LC_ALL=$l; t rev u8; t rev u8 f; printf 'ab\\303' | t rev; printf 'a\\377\\nb\\n' | t rev; done\nt rev missing; t rev 'no such' f; t rev dir; rev f >&- || echo \"rc $?\"; rev < f >&- || echo \"rc $?\"; t rev f missing n\n",
       "expected_status": 0,
       "stderr": "exact"
     }

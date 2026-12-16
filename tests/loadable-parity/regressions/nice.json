@@ -50,6 +50,15 @@
       "script": "rc=0\nnice -n 1 || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "older-adjustment-forms",
+      "kind": "contract",
+      "purpose": "r134-a6-025: --N is a negative and -+N a positive adjustment, and a number too large is the largest one.",
+      "script": "for a in \"-5\" \"-+5\" \"-n 5\" \"-n+5\" \"--adjustment=5\" \"-5 -3\" \"-n 5 -n 3\" \"-n 99999999999999999999\"; do echo \"nice $a: $(nice $a nice)\"; done\nnice --5 nice 2>/dev/null; nice --5 /bin/sh -c 'exit 7' 2>/dev/null || echo \"rc=$?\"\n",
+      "expected_status": 0,
+      "stdout": "nice -5: 5\nnice -+5: 5\nnice -n 5: 5\nnice -n+5: 5\nnice --adjustment=5: 5\nnice -5 -3: 3\nnice -n 5 -n 3: 3\nnice -n 99999999999999999999: 19\n0\nrc=7\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -31,6 +31,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
@@ -336,7 +337,7 @@ paste_main (WORD_LIST *list)
                 bl_output_write (&output, line, len);
                 first = 0;
             }
-            if (ferror (f)) { builtin_error ("read error: %s", strerror (errno)); rc = EXECUTION_FAILURE; }
+            if (ferror (f)) { bos_name_error ("-", errno); rc = EXECUTION_FAILURE; }
             bl_output_byte (&output, line_delim);
             free (line);
         } else {
@@ -344,7 +345,7 @@ paste_main (WORD_LIST *list)
                 int is_stdin = 0;
                 FILE *f = bp_open_input (p->word->word, &is_stdin, input, input_error);
                 if (!f) {
-                    builtin_error ("%s: %s", p->word->word, strerror (errno));
+                    bos_name_error (p->word->word, errno);
                     rc = EXECUTION_FAILURE;
                     if (is_stdin && input_error == EBADF)
                         bl_output_byte (&output, line_delim);
@@ -360,7 +361,7 @@ paste_main (WORD_LIST *list)
                     bl_output_write (&output, line, len);
                     first = 0;
                 }
-                if (ferror (f)) { builtin_error ("read error: %s", strerror (errno)); rc = EXECUTION_FAILURE; }
+                if (ferror (f)) { bos_name_error (p->word->word, errno); rc = EXECUTION_FAILURE; }
                 bl_output_byte (&output, line_delim);
                 free (line);
                 bp_close_input (f, is_stdin);
@@ -392,8 +393,10 @@ paste_main (WORD_LIST *list)
             const char *name = p ? p->word->word : "-";
             files[i] = bp_open_input (name, &is_stdin[i], input, input_error);
             if (!files[i]) {
-                builtin_error ("%s: %s", name, strerror (errno));
+                /* Nothing is merged without all the files. */
+                bos_name_error (name, errno);
                 rc = EXECUTION_FAILURE;
+                break;
             } else if (!is_stdin[i]) {
                 struct stat st;
                 if (fstat (fileno (files[i]), &st) == 0 && S_ISREG (st.st_mode)) {
@@ -422,7 +425,12 @@ paste_main (WORD_LIST *list)
                                             line_delim, &records[i]);
                 if (rd == -1) {
                     if (ferror (files[i]) || errno) {
-                        builtin_error ("read error: %s", strerror (errno)); rc = EXECUTION_FAILURE;
+                        int error = errno;
+                        WORD_LIST *p = list;
+                        for (int k = 0; p && k < i; k++) p = p->next;
+                        bl_output_flush (&output);
+                        bos_name_error (p ? p->word->word : "-", error);
+                        rc = EXECUTION_FAILURE;
                     }
                     bp_close_input (files[i], is_stdin[i]); files[i] = NULL;
                     lens[i] = 0;

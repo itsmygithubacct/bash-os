@@ -76,7 +76,8 @@ program:
   continuation, `limits`.
 * `++ --` (prefix and postfix), `= += -= *= /= %= ^=`, relational operators
   anywhere in an expression, `! && ||` with GNU's precedence (`a = 3 < 5`
-  assigns 3), `length()`, `scale()`, `sqrt()`, `read()`.
+  assigns 3), `length()`, `scale()`, `sqrt()`, `read()` and `random()`, whose numbers are
+  those of Debian's bc.
 
 Execution follows GNU bc: a top-level item — the statements up to a newline,
 or one function definition — is parsed completely and then run. A syntax
@@ -103,7 +104,7 @@ deliberate differences are:
 
 | Behavior | GNU bc 1.07.1 | This builtin |
 | --- | --- | --- |
-| Final line without a newline | syntax error, line ignored | evaluated |
+| Final line without a newline | syntax error, line ignored | the same, except in `-e EXPR` |
 | Exit status after a syntax or runtime error | 0 | 0 by default; 1 with `--strict-errors`, `-e` or `-f` |
 | Exit status when a named file cannot be opened | 1 | 1 |
 | Exit status after an output write error (`/dev/full`) | 1 | 1 |
@@ -116,18 +117,19 @@ deliberate differences are:
 | `-s`, `-w`, `BC_ENV_ARGS`, `POSIXLY_CORRECT` | POSIX checks, extra options | not implemented |
 
 File-open, descriptor read, output and reported resource failures return 1
-independently of the language-error status policy. Evaluating a complete final
-statement without a newline preserves the explicit expression and redirected
-input contracts. This includes complete blocks and function calls; unfinished
-strings, comments and blocks still produce diagnostics. A shell here-string
-already supplies a newline.
+independently of the language-error status policy. Input that ends inside a
+line is a syntax error, and that line is not run: `printf '1+1' | bc` prints an
+error, as on Debian. `quit`, a comment or the end of a function definition
+needs no newline, and neither does an `-e` expression. A shell here-string
+already supplies a newline. Files named one after the other, then standard
+input, are read as one text.
 
 Syntax recovery follows GNU bc. An error before a statement separator
 discards the rest of that line, and the next line runs (`1+` then `42` prints
 42). An error after a completed statement and `;` discards that statement and
 one following statement with the same item (`a=7`, then `a=8; (`, then `a`,
 then `a` prints 7 from the assignment and 7 from the last `a`, and `a` stays
-7). A complete final statement with no newline is still evaluated.
+7).
 
 On a terminal, SIGINT at the prompt writes `(interrupt) use quit to exit.`
 and waits for another line. SIGINT during a program stops that program,

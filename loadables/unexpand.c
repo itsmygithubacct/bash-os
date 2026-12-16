@@ -31,6 +31,7 @@
 #include <fcntl.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "shim-prog-name.h"
 #include "tablist.h"
 #include "unwind_prot.h"
@@ -116,7 +117,7 @@ bu_open_next (bu_input *input)
         } else input->stream = fopen (name, "r");
         input->name = name;
         if (!input->stream) {
-            builtin_error ("%s: %s", name, strerror (errno));
+            bos_name_error (name, errno);
             input->status = EXECUTION_FAILURE;
             continue;
         }
@@ -207,7 +208,7 @@ bu_process (WORD_LIST *files, const bu_opts *o)
                     if (c != EOF) break;
                 }
                 if (ferror (in.stream)) {
-                    builtin_error ("%s: read error: %s", in.name, strerror (errno ? errno : EIO));
+                    bos_name_error (in.name, errno ? errno : EIO);
                     in.status = EXECUTION_FAILURE;
                 }
                 /* Flush emitted bytes before opening another operand. Keep

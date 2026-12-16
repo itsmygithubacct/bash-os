@@ -58,6 +58,7 @@
 #include <limits.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "gnu-longopt.h"
 
 typedef struct { long s, e; } px_span;
@@ -243,7 +244,7 @@ px_slurp (const char *file, px_text *t)
     size_t cap = 8192, len = 0;
     char *buf;
 
-    if (fd < 0) { builtin_error ("%s: %s", file, strerror (errno)); return -1; }
+    if (fd < 0) { bos_name_error (file, errno); return -1; }
     buf = malloc (cap + 1);
     if (!buf) { if (fd) close (fd); builtin_error ("memory exhausted"); return -1; }
     for (;;) {
@@ -256,7 +257,7 @@ px_slurp (const char *file, px_text *t)
         r = read (fd, buf + len, cap - len);
         if (r < 0) {
             if (errno == EINTR) continue;
-            builtin_error ("%s: %s", file && strcmp (file, "-") ? file : "-", strerror (errno));
+            bos_name_error (file && strcmp (file, "-") ? file : "-", errno);
             free (buf); if (fd) close (fd); return -1;
         }
         if (r == 0) break;
@@ -670,21 +671,21 @@ ptx_builtin (WORD_LIST *list)
 {
     static const struct bos_longopt longopts[] = {
         { "auto-reference", BOS_NO_ARG, 'A' },
-        { "traditional", BOS_NO_ARG, 'G' },
-        { "flag-truncation", BOS_REQ_ARG, 'F' },
-        { "macro-name", BOS_REQ_ARG, 'M' },
-        { "format", BOS_REQ_ARG, PX_OPT_FORMAT },
-        { "right-side-refs", BOS_NO_ARG, 'R' },
-        { "sentence-regexp", BOS_REQ_ARG, 'S' },
-        { "word-regexp", BOS_REQ_ARG, 'W' },
         { "break-file", BOS_REQ_ARG, 'b' },
+        { "flag-truncation", BOS_REQ_ARG, 'F' },
         { "ignore-case", BOS_NO_ARG, 'f' },
         { "gap-size", BOS_REQ_ARG, 'g' },
         { "ignore-file", BOS_REQ_ARG, 'i' },
+        { "macro-name", BOS_REQ_ARG, 'M' },
         { "only-file", BOS_REQ_ARG, 'o' },
         { "references", BOS_NO_ARG, 'r' },
+        { "right-side-refs", BOS_NO_ARG, 'R' },
+        { "format", BOS_REQ_ARG, PX_OPT_FORMAT },
+        { "sentence-regexp", BOS_REQ_ARG, 'S' },
+        { "traditional", BOS_NO_ARG, 'G' },
         { "typeset-mode", BOS_NO_ARG, 't' },
         { "width", BOS_REQ_ARG, 'w' },
+        { "word-regexp", BOS_REQ_ARG, 'W' },
         { "help", BOS_NO_ARG, BOS_OPT_HELP },
         { "version", BOS_NO_ARG, BOS_OPT_VERSION },
         { NULL, 0, 0 }
@@ -758,7 +759,7 @@ ptx_builtin (WORD_LIST *list)
        at any further operand. */
     if (!st.gnu && g.noperands >= 2) {
         st.out = fopen (g.operands[1], "w");
-        if (!st.out) { builtin_error ("%s: %s", g.operands[1], strerror (errno)); st.out = stdout; goto done; }
+        if (!st.out) { bos_name_error (g.operands[1], errno); st.out = stdout; goto done; }
     }
     if (!st.gnu && g.noperands > 2) {
         builtin_error ("extra operand '%s'", g.operands[2]);

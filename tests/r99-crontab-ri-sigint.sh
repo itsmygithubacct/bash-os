@@ -41,7 +41,7 @@ install() {
 waiting() {
   local p=$1 i st wchan
   for ((i = 0; i < 200; i++)); do
-    if grep -q 'crontab? (y/N)' "$d/err" 2>/dev/null; then
+    if grep -q 'crontab? (y/n)' "$d/out" 2>/dev/null; then
       st=$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)
       wchan=$(cat "/proc/$p/wchan" 2>/dev/null)
       if [[ $st == S ]] && { [[ $wchan == *pipe* || $wchan == *fifo* ]] || [[ -z $wchan || $wchan == 0 ]] && ((i > 10)); }; then
@@ -57,9 +57,9 @@ waiting() {
 # it waits, then write "y". Leaves the shell's status in $rc.
 run() {
   local sig=$1
-  rm -f "$d/in" "$d/err"; mkfifo "$d/in" || return 1
+  rm -f "$d/in" "$d/err" "$d/out"; mkfifo "$d/in" || return 1
   exec 3<>"$d/in"
-  "$bash" --noprofile --norc -i -c 'crontab -ri <"$1"; echo "after rc=$?" >&2' _ "$d/in" 2>"$d/err" &
+  "$bash" --noprofile --norc -i -c 'crontab -ri <"$1"; echo "after rc=$?" >&2' _ "$d/in" >"$d/out" 2>"$d/err" &
   pid=$!
   if ! waiting "$pid"; then
     echo "  (no prompt seen: $(tr '\n' '|' <"$d/err" 2>/dev/null))"
@@ -86,8 +86,8 @@ else no "SIGINT at the -ri prompt: table removed (rc=$rc)"; fi
 
 # Non-interactive shell: SIGINT also leaves the table.
 install || exit 1
-rm -f "$d/in" "$d/err"; mkfifo "$d/in"; exec 3<>"$d/in"
-"$bash" --noprofile --norc -c 'crontab -ri <"$1"' _ "$d/in" 2>"$d/err" &
+rm -f "$d/in" "$d/err" "$d/out"; mkfifo "$d/in"; exec 3<>"$d/in"
+"$bash" --noprofile --norc -c 'crontab -ri <"$1"' _ "$d/in" >"$d/out" 2>"$d/err" &
 pid=$!
 waiting "$pid" || echo "  (no prompt seen)"
 kill -INT "$pid"; sleep 0.2; printf 'y\n' >&3

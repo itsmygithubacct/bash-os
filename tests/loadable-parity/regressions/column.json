@@ -159,13 +159,15 @@
       "stdout": "column 1.0 (bash-loadable)\n"
     },
     {
-      "id": "repeated-dash-stream-contract",
-      "kind": "contract",
-      "purpose": "Repeated dash operands share stdin once per invocation; each fresh redirection reads the complete stream. Expected bytes follow the documented logical-stream extension.",
-      "script": "printf 'A' > input\ncolumn -t - - < input\ncolumn -t - - < input",
+      "id": "dash-is-a-file-name",
+      "kind": "parity",
+      "purpose": "A - operand names a file called -, as in util-linux; it does not mean stdin.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'A b\\n' | column -t - 2>&1 || echo $?\nprintf 'a file\\n' > ./-\nprintf 'A\\n' | column -t - ./-",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "A\nA\n"
+      "stderr": "empty"
     },
     {
       "id": "blank-records-and-ragged-rows",
@@ -207,7 +209,7 @@
       "requires": [
         "column"
       ],
-      "script": "export LC_ALL=C.UTF-8\nprintf 'é x\\n日本 y\\nz w\\n' > u\ncolumn -t u\ncolumn -t -o '|' u\nprintf 'a\\tb\\n日本語\\tc\\n' | column -t -s \"$(printf '\\t')\"",
+      "script": "export LC_ALL=C.UTF-8\nprintf '\u00e9 x\\n\u65e5\u672c y\\nz w\\n' > u\ncolumn -t u\ncolumn -t -o '|' u\nprintf 'a\\tb\\n\u65e5\u672c\u8a9e\\tc\\n' | column -t -s \"$(printf '\\t')\"",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -542,6 +544,50 @@
         "column"
       ],
       "script": "printf '%s\\n' Makefile VERSION __init__.py calc.py conf.tmpl main.py x > items\nfor width in 60 80; do\n  column -c \"$width\" items\n  column -x -c \"$width\" items\ndone\nprintf '%s\\n' a 12345678 1234567890123456 b c | column -x -c 80",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-008-shrink-widths",
+      "kind": "parity",
+      "purpose": "-T, -W and -E split the missing width between columns as util-linux does.",
+      "requires": [
+        "column"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nprintf 'id,name,note\\n1,Widget,first\\n2,Gadget,a much longer note here\\n3,Gizmo,another fairly long note\\n' > csv\nfor w in 10 12 16 20 25 30 34; do for o in -T -W -E; do for c in 1 2 3 1,2,3 0 -1 2,3; do [[ $o$c == -E@(0|-1|*,*) ]] && continue; echo \"$o $c $w\"; column -s, -t -c \"$w\" \"$o\" \"$c\" csv; done; done; done\ncolumn -s, -t -N A,B,C -T C -W B -c 18 csv; column -t -c 3 f\nprintf 'aaaaaaaaaa b cccccccccccccccccccc dd\\na bbbbbbbbbbbb c ddddddd\\n' > w; for w in 12 20 28 36; do column -t -c \"$w\" -T 0 w; column -t -c \"$w\" -W 1,3 w; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-009-column-properties",
+      "kind": "parity",
+      "purpose": "-C describes one column: name, right, hidden, trunc, wrap, noextreme and json=TYPE; unknown words are ignored, width= and what follows too.",
+      "requires": [
+        "column"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt column -t -C name=x,width=10 f; t column -t -C name=x -C name=y,hidden f; t column -t -C name=x,right -C name=y f\nt column -t -C right n; t column -t -C foo f; t column -t -C '' f; t column -t -C name=x,trunc -C name=y -c 3 f\nt column -J -C name=A,json=number n; t column -J -C name=A,json=boolean -C name=B,json=float f\nt column -t -C name=A -N B f; t column -J f; t column -J -N A f\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-010-c-locale-bytes",
+      "kind": "parity",
+      "purpose": "In the C locale every byte above 127 shows as \\xNN; in C.UTF-8 only invalid ones do.",
+      "requires": [
+        "column"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nfor l in C C.UTF-8; do export LC_ALL=$l; column -t u8; column u8; column -c 30 u8 u8; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-037-closed-stdout",
+      "kind": "parity",
+      "purpose": "Output to a closed stdout is dropped in silence with status 0; a full device is an error. Messages name the bad argument.",
+      "requires": [
+        "column"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\ncolumn f >&- || echo \"rc $?\"; column -t f >&- || echo \"rc $?\"; column -J -N a,b f >&- || echo \"rc $?\"\nt column -c x f; t column -c -1 f; t column -S x f; t column -l x -t f; t column missing; t column 'no such'; t column dir; t column -t dir\nt column -x -t f; t column -N A f; t column -T 1 f; t column -q; t column --tab f; t column -S 0 n; t column -c 99999999999999999999 f\n",
       "expected_status": 0,
       "stderr": "exact"
     }

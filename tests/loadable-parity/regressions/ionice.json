@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "loadable": "ionice",
+  "reference": "Debian 13. The expected output was recorded by running each script there.",
+  "coverage": [],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "runs-a-command",
+      "kind": "contract",
+      "purpose": "r134-a6-011: ionice starts a command with the class it was given and passes its status on; a missing command is 127.",
+      "script": "ionice -c 3 /bin/sh -c 'echo run; exit 3' || echo \"rc=$?\"\nionice -c 2 -n 7 /bin/echo two\nionice -c 2 nosuch 2>&1 || echo \"rc=$?\"\nionice -c x /bin/echo no 2>&1 || echo \"rc=$?\"\n",
+      "expected_status": 0,
+      "stdout": "run\nrc=3\ntwo\nionice: failed to execute nosuch: No such file or directory\nrc=127\nionice: unknown scheduling class: 'x'\nrc=1\n",
+      "stderr": "empty"
+    }
+  ]
+}
