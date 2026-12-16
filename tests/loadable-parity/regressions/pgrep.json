@@ -214,6 +214,17 @@
       "script": "set +e\nt() { printf '== %s\\n' \"$*\"; \"$@\" 2>&1 | sed '/^Options:/,$d'; echo \"rc ${PIPESTATUS[0]}\"; }\nt pgrep; t pgrep a b; t pgrep -u; t pgrep --euid; t pgrep -d; t pgrep -xu; t pgrep --bogus; t pgrep -n -o x; t pgrep -v -n x\nt pgrep -u nosuch x; t pgrep -G nosuch x; t pgrep -g x a; t pgrep -s x a; t pgrep -P 1,x a; t pgrep '['; t pgrep -L x\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-left-ns",
+      "kind": "parity",
+      "purpose": "--ns with a negative number",
+      "requires": [
+        "pgrep"
+      ],
+      "script": "set +e\npgrep --ns -1 a; echo $?\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

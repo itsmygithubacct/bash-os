@@ -1541,6 +1541,10 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 case 4: bp_x.lightweight = 1; break;
                 case 5: {
                     long np = strtol (value, NULL, 10);   /* what is no number is 0: no process */
+                    if (np < 0) {
+                        builtin_error ("Error reading reference namespace information");
+                        return 3;
+                    }
                     if (!bp_x.ns_mask) bp_x.ns_mask = (1 << BP_NS_KINDS) - 1;
                     for (int k = 0; k < BP_NS_KINDS; k++)
                         if (bp_ns_link ((int) np, k, bp_x.ns_links[k], sizeof bp_x.ns_links[k]) < 0)
@@ -1563,7 +1567,14 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 case 12: bp_x.icase = 1; break;
                 case 13: bp_x.terminals = value; has_selection = 1; break;
                 case 14: {
-                    long ov = strtol (value, NULL, 10);
+                    /* procps takes a word that is no number for 0 here, and
+                       `pkill --older WORD` then ends every process. */
+                    char *e = NULL;
+                    long ov = strtol (value, &e, 10);
+                    if (e == value || *e) {
+                        builtin_error ("not a number: %s", value);
+                        return bp_bad_option (NULL, 0, mode);
+                    }
                     bp_x.older = ov; has_selection = 1; break; }
                 case 11: {
                     char *e = NULL; long qv = strtol (value, &e, 10);

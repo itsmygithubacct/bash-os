@@ -300,6 +300,7 @@ check 'top on a terminal: procps layout, keys, fields, saved settings (r134-a5-0
 check 'top -H summary says Threads: as procps-ng does (r99-a1-007)' bash tests/r99-a1-007.sh out/bash
 check 'pgrep -L -F accepts a pidfile locked with flock or fcntl (r97-a1-005)' bash tests/r97-a1-005.sh out/bash
 check 'pgrep -F reports a missing, empty or non-numeric pidfile (r97-a1-006)' bash tests/r97-a1-006.sh out/bash
+check 'pkill --older with no number signals nothing' bash tests/pkill-older.sh out/bash
 check 'NAME --help lists the long options a builtin accepts (r134-a5-051)' bash tests/help-longopts.sh out/bash
 check 'killall takes options after NAME, as psmisc getopt does (r97-a1-010)' bash tests/r97-a1-010.sh out/bash
 check 'tail -n N / -n +N read a pipe in blocks (r97-a3-002)' bash tests/r97-a3-002.sh out/bash
