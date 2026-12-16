@@ -26,6 +26,7 @@
 #include <wchar.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "shim-prog-name.h"
 #include "gnu-longopt.h"
 #include "bl-output.h"
@@ -190,10 +191,10 @@ bu_is_plus_number (const char *s)
     return 1;
 }
 
-/* Both -s and -w count characters. Treat an invalid byte as a
-   single unit, and never consume the record delimiter. */
+/* -s counts characters, an invalid byte as one, and never consumes the
+   record delimiter. */
 static size_t
-bu_prefix_bytes (const char *line, size_t len, size_t count)
+bu_skip_bytes (const char *line, size_t len, size_t count)
 {
     if (count >= len) return len;
     if (MB_CUR_MAX == 1) return count;
@@ -225,7 +226,18 @@ bu_compare_start (const char *line, size_t len, const bu_opts *o)
         while (pos < lim && line[pos] != ' ' && line[pos] != '\t' && line[pos] != '\n')
             pos++;
     }
-    return pos + bu_prefix_bytes (line + pos, lim - pos, o->skip_chars);
+    return pos + bu_skip_bytes (line + pos, lim - pos, o->skip_chars);
+}
+
+/* -w as GNU uniq 9.7 applies it: the count times the bytes of the first
+   character compared, so plain bytes after an ASCII character. */
+static size_t
+bu_checked_bytes (const char *text, size_t len, const bu_opts *o)
+{
+    size_t first = bu_skip_bytes (text, len, 1);
+    if (o->check_chars >= len)
+        return len;
+    return first * o->check_chars < len ? first * o->check_chars : len;
 }
 
 /* NUL-safe comparison: memcmp over the exact byte length (NUL bytes
@@ -243,8 +255,8 @@ bu_eq (const char *a, size_t alen, const char *b, size_t blen, const bu_opts *o,
         alen--;
     if (blen > 0 && b[boff + blen - 1] == o->delimiter)
         blen--;
-    alen = bu_prefix_bytes (a + aoff, alen, o->check_chars);
-    blen = bu_prefix_bytes (b + boff, blen, o->check_chars);
+    alen = bu_checked_bytes (a + aoff, alen, o);
+    blen = bu_checked_bytes (b + boff, blen, o);
     if (alen != blen) return 0;
     if (!icase) return memcmp (a + aoff, b + boff, alen) == 0;
     for (size_t i = 0; i < alen; i++) {
@@ -456,20 +468,19 @@ uniq_main (WORD_LIST *list)
         bos_shim_try_help ("uniq");
         return EXECUTION_FAILURE;
     }
+    const char *input = "-";
     FILE *f = stdin;
     FILE *fopened = NULL;
     FILE *out = stdout;
     FILE *outopened = NULL;
     if (list) {
-        const char *input = list->word->word;
+        input = list->word->word;
         list = list->next;
         if (strcmp (input, "-") != 0) {
             fopened = fopen (input, "r");
             if (!fopened) {
                 int err = errno;
-                char *q = bos_quotef (input);
-                builtin_error ("%s: %s", q ? q : input, strerror (err));
-                free (q);
+                bos_name_error (input, err);
                 return EXECUTION_FAILURE;
             }
             f = fopened;
@@ -481,9 +492,7 @@ uniq_main (WORD_LIST *list)
                 outopened = fopen (output, "w");
                 if (!outopened) {
                     int err = errno;
-                    char *q = bos_quotef (output);
-                    builtin_error ("%s: %s", q ? q : output, strerror (err));
-                    free (q);
+                    bos_name_error (output, err);
                     if (fopened) fclose (fopened);
                     return EXECUTION_FAILURE;
                 }
@@ -588,7 +597,13 @@ uniq_main (WORD_LIST *list)
         }
     }
     int rc = EXECUTION_SUCCESS;
-    if (ferror (f)) { builtin_error ("read error: %s", strerror (errno)); rc = EXECUTION_FAILURE; }
+    if (ferror (f)) {
+        int error = errno;
+        char *q = bos_quoteaf (input);
+        builtin_error ("error reading %s: %s", q ? q : input, strerror (error));
+        free (q);
+        rc = EXECUTION_FAILURE;
+    }
     bl_output_flush (&output);
     if (output.error) { builtin_error ("write error: %s", strerror (output.error)); rc = EXECUTION_FAILURE; }
     free (prev); free (cur); free (group);
