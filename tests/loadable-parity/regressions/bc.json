@@ -15,7 +15,7 @@
     "GNU recovered-error statuses and unambiguous bare file operands, with explicit strict-status contracts"
   ],
   "exclusions": [
-    "Syntax/runtime diagnostic wording and complete final statements without a newline remain documented differences. Default stdin/file invocation compares actual GNU recovery statuses; explicit -e/-f and --strict-errors retain failing statuses.",
+    "Syntax/runtime diagnostic wording remains a documented difference. Default stdin/file invocation compares actual GNU recovery statuses; explicit -e/-f and --strict-errors retain failing statuses.",
     "Interactive readline and terminal rendering need a PTY fixture; no terminal is allocated by this runner.",
     "This suite does not claim coverage of every language production, warning, resource limit or diagnostic wording."
   ],
@@ -271,6 +271,24 @@
       "script": "if bc <<'BC' >&-\n1+1\nBC\nthen rc=0; else rc=$?; fi\nprintf 'write-status=%s\\n' \"$rc\"\nbc <<'BC'\n42\nBC",
       "expected_status": 0,
       "stderr": "nonempty"
+    },
+    {
+      "id": "random-function",
+      "kind": "contract",
+      "purpose": "r134-a6-031: random() gives the numbers Debian's bc gives.",
+      "script": "printf 'random()\\nrandom()\\nscale=5\\nrandom()/random()\\nobase=16\\nrandom()\\n' | bc\nprintf 'for (i = 0; i < 1000; i++) x = random()\\nx\\nrandom(1)\\n' | bc 2>&1\nprintf 'random()\\n' | bc -s 2>&1\nprintf 'random()\\n' | bc -w 2>&1\n",
+      "expected_status": 0,
+      "stdout": "1804289383\n846930886\n.98078\n74B0DC51\n1143565421\n(standard_in) 3: syntax error\n(standard_in) 1: Error: random function\n(standard_in) 1: (Warning) random function\n1804289383\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "last-line-without-newline",
+      "kind": "contract",
+      "purpose": "r134-a6-032: input that ends inside a line is a syntax error, files are read as one text, and a comment or quit needs no newline.",
+      "script": "t() { printf \"$1\" | bc 2>&1; }\nfor p in '1+1' '1\\n2' '1;2' 'a=1' '{1' 'print 1' '1\\nquit' '1\\n# c' '1\\n/* c */' '1 /* c' '/* c' '1\\n ' 'define f(x){\\nreturn(x)\\n}' 'if(1){\\n2\\n}'; do echo \"-- $p\"; t \"$p\"; done\nprintf '1+1' >a; printf '3' >b; printf '4\\n' >c\necho -- files; for f in \"a\" \"a b\" \"c a\" \"c b c\" \"a c\"; do echo \"$f:\"; bc $f </dev/null 2>&1; done\nprintf '+5\\n' | bc a; printf '\\n' | bc a; bc <<< 6*7\n",
+      "expected_status": 0,
+      "stdout": "-- 1+1\n(standard_in) 1: syntax error\n-- 1\\n2\n1\n(standard_in) 1: syntax error\n-- 1;2\n(standard_in) 1: syntax error\n-- a=1\n(standard_in) 1: syntax error\n-- {1\n(standard_in) 1: syntax error\n-- print 1\n(standard_in) 1: syntax error\n-- 1\\nquit\n1\n-- 1\\n# c\n1\n-- 1\\n/* c */\n1\n-- 1 /* c\nEOF encountered in a comment.\n(standard_in) 1: syntax error\n-- /* c\nEOF encountered in a comment.\n-- 1\\n \n1\n-- define f(x){\\nreturn(x)\\n}\n-- if(1){\\n2\\n}\n(standard_in) 1: syntax error\n-- files\na:\n(standard_in) 1: syntax error\na b:\nb 1: syntax error\nc a:\n4\n(standard_in) 1: syntax error\nc b c:\n4\nc 1: syntax error\na c:\nc 1: syntax error\n7\n2\n42\n",
+      "stderr": "empty"
     }
   ]
 }
