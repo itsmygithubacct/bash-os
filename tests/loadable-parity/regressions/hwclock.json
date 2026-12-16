@@ -39,7 +39,7 @@
       "requires": [
         "hwclock"
       ],
-      "script": "set +e\nexport TZ=UTC0\nprintf '2.0 1577836800 0.75\\n1577836800\\nUTC\\n' > adj\nfor a in \"--predict --date=2020-01-11\" \"--predict --date=2020-01-11 --adjfile=adj\" \"--predict --date=@1578700830 --adjfile=adj -l\" \"--predict\" \"--set\" \"--set --date=x\" \"--predict --date=x\" \"--set --predict --date=now\" \"--update-drift\" \"--update-drift -s\" \"--delay=x\" \"--get\" \"--sho\" \"-D\" \"--rtc=/dev/nosuch\" \"--epoch\" \"-c\" \"--set --get\" \"--pred --dat=2020-01-11\"; do echo \"-- $a\"; hwclock $a 2>&1 </dev/null; echo $?; done\n",
+      "script": "set +e\nexport TZ=UTC0\nprintf '2.0 1577836800 0.75\\n1577836800\\nUTC\\n' > adj\nfor a in \"--predict --date=2020-01-11\" \"--predict --date=2020-01-11 --adjfile=adj\" \"--predict --date=@1578700800 --adjfile=adj -l\" \"--predict\" \"--set\" \"--set --date=nosuch\" \"--predict --date=nosuch\" \"--set --predict --date=now\" \"--update-drift\" \"--update-drift -s\" \"--delay=x\" \"--get\" \"--sho\" \"-D\" \"--rtc=/dev/nosuch\" \"--epoch\" \"-c\" \"--set --get\" \"--pred --dat=2020-01-11\"; do echo \"-- $a\"; hwclock $a 2>&1 </dev/null; echo $?; done\n",
       "expected_status": 0,
       "stderr": "exact"
     }
