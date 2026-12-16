@@ -897,6 +897,8 @@ bcol_number (const char *arg, const char *what, unsigned long *value)
     p++;
   errno = 0;
   unsigned long long v = strtoull (p, &end, 10);
+  if (end == p)
+    errno = 0;                  /* musl sets EINVAL here */
   int bad = errno == 0 && (end == p || *end);
   if (!bad && !errno && *p != '-' && v <= 0xffffffffULL)
     {
