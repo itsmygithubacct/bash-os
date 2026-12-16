@@ -61,11 +61,22 @@
       "id": "r87_zero_iterations",
       "kind": "contract",
       "purpose": "r87-a3-004: a supplied iteration count of 0 is not 'until killed'. Batch mode rejects 0, 00, -bn0 and --iterations=0 before writing a frame. A positive count still prints that many frames.",
-      "script": "check() {\n  local label=$1 want=$2; shift 2\n  local rc=0 out frames\n  out=$(builtin top \"$@\" 2>&1) || rc=$?\n  frames=$(printf '%s\\n' \"$out\" | grep -c '^top -' || true)\n  [[ $rc == 1 && $frames == 0 && $out == \"top: invalid count: $want\" ]] && printf '%s\\n' \"$label\"\n}\ncheck zero 0 -b -n 0 -d 0.5\ncheck double 00 -b -n 00 -d 0.5\ncheck cluster 0 -bn0\ncheck long 0 -b --iterations=0\n[[ $(builtin top -b -n 1 -d 0.1 | grep -c '^top -') == 1 ]] && echo one\nbuiltin top -b -d 0.5 >frames &\ntp=$!\nsleep 0.8\nkill \"$tp\" 2>/dev/null || true\nwait \"$tp\" 2>/dev/null || true\nframes=$(grep -c '^top -' frames || true)\n[[ $frames -ge 1 ]] && echo until-killed\nrm -f frames\n",
+      "script": "check() {\n  local label=$1 want=$2; shift 2\n  local rc=0 out frames\n  out=$(builtin top \"$@\" 2>&1) || rc=$?\n  frames=$(printf '%s\\n' \"$out\" | grep -c '^top -' || true)\n  [[ $rc == 1 && $frames == 0 && $out == \"top: bad iterations argument '$want'\" ]] && printf '%s\\n' \"$label\"\n}\ncheck zero 0 -b -n 0 -d 0.5\ncheck double 00 -b -n 00 -d 0.5\ncheck cluster 0 -bn0\ncheck long 0 -b --iterations=0\n[[ $(builtin top -b -n 1 -d 0.1 | grep -c '^top -') == 1 ]] && echo one\nbuiltin top -b -d 0.5 >frames &\ntp=$!\nsleep 0.8\nkill \"$tp\" 2>/dev/null || true\nwait \"$tp\" 2>/dev/null || true\nframes=$(grep -c '^top -' frames || true)\n[[ $frames -ge 1 ]] && echo until-killed\nrm -f frames\n",
       "expected_status": 0,
       "stdout": "zero\ndouble\ncluster\nlong\none\nuntil-killed\n",
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "r134-left-argument-errors",
+      "kind": "parity",
+      "purpose": "Wrong arguments and abbreviated long options",
+      "requires": [
+        "top"
+      ],
+      "script": "set +e\nexport TERM=xterm\nfor a in \"x\" \"-p x\" \"-p 1,x\" \"-n\" \"-d\" \"-bn\" \"--pid\" \"--bogus\" \"--iter=x\" \"-d 1x\" \"-n 1x\" \"-n -5\" \"-n 0\" \"-U nosuch\" \"-w x\" \"-E kk\" \"-x\" \"-\" \"--delay=x\" \"-s -d 1\" \"-bn1 -- x\"; do echo \"-- $a\"; top $a 2>&1 </dev/null; echo $?; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -3142,7 +3142,7 @@ top_builtin (WORD_LIST *list)
     while (list) {
         const char *w = list->word->word;
         if (!w || !*w || w[0] != '-') break;
-        if (!w[1]) { builtin_error ("unknown option: %s", w); return EXECUTION_FAILURE; }
+        if (!w[1]) { builtin_error ("unknown option '%s'", w); return EXECUTION_FAILURE; }
 
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (!strcmp (w, "--once")) { once = 1; list = list->next; continue; }
@@ -3163,16 +3163,28 @@ top_builtin (WORD_LIST *list)
                 "scale-summary-mem", "E", "scale-task-mem", "e", "single-cpu-toggle", "1", "secure-mode", "s", "list-fields", "O", "version", "V", "help", "h", NULL };
             const char *eq = strchr (w + 2, '=');
             size_t nl = eq ? (size_t) (eq - w - 2) : strlen (w + 2);
-            const char *sc = NULL;
-            for (int k = 0; lmap[k]; k += 2)
-                if (strlen (lmap[k]) == nl && !strncmp (w + 2, lmap[k], nl)) sc = lmap[k + 1];
+            const char *sc = NULL, *name = w + 2;
+            for (int k = 0; lmap[k]; k += 2) {
+                if (strncmp (w + 2, lmap[k], nl)) continue;
+                if (sc && lmap[k][nl]) {
+                    builtin_error ("option '%s' is ambiguous", w);
+                    return EXECUTION_FAILURE;
+                }
+                sc = lmap[k + 1];
+                name = lmap[k];
+                if (!name[nl]) break;
+            }
             if (!sc || (eq && strchr ("bcHiShOV1s", *sc))) {
                 builtin_error ("unrecognized option '%s'", w);
                 return EXECUTION_FAILURE;
             }
             snprintf (synth, sizeof synth, "-%s%s", sc, eq ? eq + 1 : "");
             if (eq && !eq[1] && *sc != 'w') {
-                builtin_error ("option '--%.*s' requires an argument", (int) nl, w + 2);
+                builtin_error ("option '--%s' requires an argument", name);
+                return EXECUTION_FAILURE;
+            }
+            if (!eq && strchr ("ndopuUEe", *sc) && !list->next) {
+                builtin_error ("option '--%s' requires an argument", name);
                 return EXECUTION_FAILURE;
             }
             w = synth;
@@ -3200,7 +3212,7 @@ top_builtin (WORD_LIST *list)
                 for (char **dp = top_doc; *dp; dp++) puts (*dp);
                 return EX_USAGE;
             }
-            if (!strchr ("ndorwpuUEe", c)) { builtin_error ("unknown option: -%c", c); return EXECUTION_FAILURE; }
+            if (!strchr ("ndorwpuUEe", c)) { builtin_error ("invalid option -- '%c'", c); return EXECUTION_FAILURE; }
             const char *v = NULL;
             if (w[i + 1]) v = w + i + 1;
             else if (c == 'w') {
@@ -3210,11 +3222,7 @@ top_builtin (WORD_LIST *list)
                 }
             } else if (list->next) { list = list->next; v = list->word->word; }
             else {
-                static const char *const need[] = { "n", "COUNT", "d", "SEC", "o", "COLUMN",
-                    "r", "N", "p", "PID", "u", "USER", "U", "USER", "E", "UNIT", "e", "UNIT", NULL };
-                const char *what = "VALUE";
-                for (int k = 0; need[k]; k += 2) if (need[k][0] == c) what = need[k + 1];
-                builtin_error ("-%c requires %s", c, what);
+                builtin_error ("option requires an argument -- '%c'", c);
                 return EXECUTION_FAILURE;
             }
             switch (c) {
@@ -3222,9 +3230,13 @@ top_builtin (WORD_LIST *list)
                 /* A supplied count is at least 1. 0 used to mean "until
                    killed", so `top -b -n 0` never returned. Omitting -n
                    still leaves iters at 0, which means until killed. */
-                if (btop_parse_int (v, 1, INT_MAX, &iters) < 0) { builtin_error ("invalid count: %s", v); return EXECUTION_FAILURE; }
+                if (btop_parse_int (*v == '+' ? v + 1 : v, 1, INT_MAX, &iters) < 0) { builtin_error ("bad iterations argument '%s'", v); return EXECUTION_FAILURE; }
                 break;
             case 'd': {
+                if (btop_secure) {
+                    builtin_error ("-d disallowed in \"secure\" mode");
+                    return EXECUTION_FAILURE;
+                }
                 int bad = btop_parse_delay (v, &btop_delay_ms);
                 if (bad == -2) builtin_error ("-d requires positive argument");
                 else if (bad) builtin_error ("bad delay interval '%s'", v);
@@ -3260,16 +3272,21 @@ top_builtin (WORD_LIST *list)
                 const char *q = v;
                 while (*q) {
                     char *end; long pid = strtol (q, &end, 10);
-                    if (end == q || pid <= 0 || pid > INT_MAX || (*end && *end != ',') || npids == 64) {
-                        builtin_error ("invalid PID list: %s", v); return EXECUTION_FAILURE;
+                    if (end == q || pid < 0 || pid > INT_MAX || (*end && *end != ',')) {
+                        builtin_error ("bad pid '%.*s'", (int) strcspn (q, ","), q);
+                        return EXECUTION_FAILURE;
                     }
-                    pids[npids++] = (int) pid;
+                    if (npids == 64) {
+                        builtin_error ("pid limit (%d) exceeded", npids);
+                        return EXECUTION_FAILURE;
+                    }
+                    pids[npids++] = pid ? (int) pid : (int) getpid ();     /* 0 is top */
                     q = *end ? end + 1 : end;
                 }
                 break;
             }
             case 'u': case 'U':
-                if (!*v || btop_set_user (v, c == 'U') < 0) { builtin_error ("invalid user: %s", v); return EXECUTION_FAILURE; }
+                if (!*v || btop_set_user (v, c == 'U') < 0) { builtin_error ("Invalid user"); return EXECUTION_FAILURE; }
                 picked_user++;
                 break;
             }
@@ -3282,7 +3299,7 @@ top_builtin (WORD_LIST *list)
         builtin_error ("conflicting process selections (U/p/u)");
         return EXECUTION_FAILURE;
     }
-    if (list) { builtin_error ("unexpected operand: %s", list->word->word); return EXECUTION_FAILURE; }
+    if (list) { builtin_error ("unknown option '%s'", list->word->word); return EXECUTION_FAILURE; }
     /* Previous samples belong only to this invocation, including failure paths. */
     btop_prev_n = 0; btop_prev_total = 0;
     int rc;
