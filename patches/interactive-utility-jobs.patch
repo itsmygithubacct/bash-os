@@ -14,7 +14,7 @@
 +        "fold", "dd", "od", "head", "uniq", "cut", "sed", "awk", "tee", "paste",
 +        "expand", "unexpand", "rev", "tac", "fmt", "pr", "xxd", "hexdump",
 +        "strings", "comm", "join", "shuf", "column", "iconv", "jq", "xargs",
-+        "split", "csplit", "seq", "timeout", NULL };
++        "split", "csplit", "seq", "timeout", "more", "watch", "ed", NULL };
 +      const char *bashos_util = NULL;
 +      extern int bashos_util_child;
 +      if (builtin && this_command_name &&

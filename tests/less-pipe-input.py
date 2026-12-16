@@ -218,7 +218,14 @@ def run_steps(command, steps, root, rows=8, interactive=False):
 YES = "while :; do echo y; done"
 # A wait in the shell alone (PATH is empty): a read that times out.
 PAUSE = "read -t 20 <> <(:)"
-WAITING = "Waiting for data... (^X or interrupt to"[:COLS - 1]
+
+
+def bottom(*lines):
+    """The first page of input that does not fill the screen yet: its
+    lines are just above the last row."""
+    return [""] * (ROWS - 1 - len(lines)) + list(lines) + [""]
+
+
 COUNT = "i=0; while :; do echo $((i+=1)); done"
 FIFTY = "for ((i = 1; i <= 50; i++)); do echo $i; done"
 
@@ -303,14 +310,13 @@ class LessSlowPipe(unittest.TestCase):
     def test_slow_input_draws_at_once_and_q_quits(self):
         screens, _ = run_steps(f"{{ echo a; echo b; {PAUSE}; }} | (less; echo LESS-EXIT=$?)",
                                ["q"], self.root)
-        self.assertEqual(screens[0], ["a", "b"] + ["~"] * 5 + [WAITING])
+        self.assertEqual(screens[0], bottom("a", "b"))
         self.assertIn("LESS-EXIT=0", screens[1])
 
     def test_more_input_is_drawn_as_it_comes(self):
         screens, _ = run_steps(f"{{ echo a; read -t 1 <> <(:); echo b; {PAUSE}; }} | less -M",
                                [1.5], self.root)
-        self.assertEqual(screens[0][:2], ["a", "~"])
-        self.assertEqual(screens[1], ["a", "b"] + ["~"] * 5 + [WAITING])
+        self.assertEqual(screens[:2], [bottom("a"), bottom("a", "b")])
 
     def test_tail_f_of_a_short_log(self):
         tail = shutil.which("tail")
@@ -318,7 +324,7 @@ class LessSlowPipe(unittest.TestCase):
             self.skipTest("no tail")
         (self.root / "shortlog").write_text("one\ntwo\nthree\n")
         screens, _ = run_steps(f"{tail} -f shortlog | (less; echo LESS-EXIT=$?)", ["q"], self.root)
-        self.assertEqual(screens[0], ["one", "two", "three"] + ["~"] * 4 + [WAITING])
+        self.assertEqual(screens[0], bottom("one", "two", "three"))
         self.assertIn("LESS-EXIT=0", screens[1])
 
     def test_interrupt_or_ctrl_x_ends_the_wait(self):
@@ -338,7 +344,7 @@ class LessSlowPipe(unittest.TestCase):
             with self.subTest(keys=keys):
                 screens, _ = run_steps(f"less < <(trap '' INT; echo a; {PAUSE})",
                                        keys + ["echo ALIVE-$((6*7))\r"], self.root, interactive=True)
-                self.assertEqual(screens[0][0], "a")
+                self.assertEqual(screens[0][-2], "a")
                 self.assertIn("ALIVE-42", screens[-1])
 
     def test_q_while_a_command_waits_for_input(self):
@@ -351,13 +357,13 @@ class LessSlowPipe(unittest.TestCase):
     def test_commands_use_lines_already_available(self):
         cmd = f"less -X < <(echo one; echo two; {PAUSE}); echo LESS-EXIT=$?"
         for keys, expected in (([":n"], "No next file"), (["/[\r"], "Invalid pattern"),
-                               (["2G"], "two"), (["j"], "two"), (["/two\r"], "two")):
+                               (["2G"], "two"), (["j"], "Waiting for data"), (["/two\r"], "two")):
             with self.subTest(keys=keys):
                 screens, _ = run_steps(cmd, keys + ["q"], self.root)
                 if expected == "two":
                     self.assertEqual(screens[1][0], expected)
                 else:
-                    self.assertIn(expected, screens[1][-1])
+                    self.assertIn(expected, "\n".join(screens[1]))
                 self.assertIn("LESS-EXIT=0", screens[-1])
 
     def test_search_displays_a_new_match_before_eof(self):
@@ -369,7 +375,7 @@ class LessSlowPipe(unittest.TestCase):
     def test_startup_reads_only_the_requested_prefix(self):
         cmd = f"less --modelines=1 < <(echo one; echo two; {PAUSE}); echo LESS-EXIT=$?"
         screens, _ = run_steps(cmd, ["q"], self.root)
-        self.assertEqual(screens[0][:2], ["one", "two"])
+        self.assertEqual(screens[0], bottom("one", "two"))
         self.assertIn("LESS-EXIT=0", screens[-1])
         cmd = f"less -F -K < <(trap '' INT; echo one; {PAUSE}); echo LESS-EXIT=$?"
         screens, _ = run_steps(cmd, ["^C"], self.root)
@@ -387,8 +393,7 @@ class LessSlowPipe(unittest.TestCase):
                     f"fcntl.fcntl(3, fcntl.F_SETFL, fcntl.fcntl(3, fcntl.F_GETFL) | os.O_NONBLOCK)'")
         screens, _ = run_steps(f"exec 3< <(echo a; read -t 1 <> <(:); echo b; {PAUSE}); {nonblock}; "
                                f"less -M <&3; echo LESS-EXIT=$?", [1.5, "q"], self.root)
-        self.assertEqual(screens[0][:2], ["a", "~"])
-        self.assertEqual(screens[1], ["a", "b"] + ["~"] * 5 + [WAITING])
+        self.assertEqual(screens[:2], [bottom("a"), bottom("a", "b")])
         self.assertIn("LESS-EXIT=0", screens[2])
 
 

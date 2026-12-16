@@ -176,6 +176,7 @@ check 'unexpand tab and stream contracts' python3 tests/sol-unexpand-parity.py o
 check 'crypto independent byte contracts' python3 tests/sol-crypto-check.py out/bash
 check 'P-256 and ACME independent interoperability' python3 tests/p256-check.py out/bash --report out/p256-native.json
 check 'more paging contracts' python3 tests/sol-more-check.py out/bash
+check 'less, more and watch screens as Debian 13 shows them (r134-a5-006 to r134-a5-029)' python3 tests/pager-screens.py out/bash
 check 'more shared key consumers' python3 tests/sol-more-helper-check.py out/bash
 check 'vi deletion and UTF-8 endpoints' env OPUS_VI_REQUIRE_NVIM=1 python3 tests/opus-vi-dd.py out/bash
 for name in comm-stdin cmp-streams cp-safety cp-parents mv-safety split-safety sort-version-parity truncate-size-parity diff-safety dd-safety; do
@@ -295,6 +296,7 @@ check 'top on a terminal: procps layout, keys, fields, saved settings (r134-a5-0
 check 'top -H summary says Threads: as procps-ng does (r99-a1-007)' bash tests/r99-a1-007.sh out/bash
 check 'pgrep -L -F accepts a pidfile locked with flock or fcntl (r97-a1-005)' bash tests/r97-a1-005.sh out/bash
 check 'pgrep -F reports a missing, empty or non-numeric pidfile (r97-a1-006)' bash tests/r97-a1-006.sh out/bash
+check 'NAME --help lists the long options a builtin accepts (r134-a5-051)' bash tests/help-longopts.sh out/bash
 check 'killall takes options after NAME, as psmisc getopt does (r97-a1-010)' bash tests/r97-a1-010.sh out/bash
 check 'tail -n N / -n +N read a pipe in blocks (r97-a3-002)' bash tests/r97-a3-002.sh out/bash
 check 'head -n N reads a pipe in peeked blocks, stops at line N (r97-a3-004)' bash tests/r97-a3-004.sh out/bash

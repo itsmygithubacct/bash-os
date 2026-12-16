@@ -149,6 +149,40 @@ class LessDisplay(unittest.TestCase):
                     ref = gnu_screen(on_terminal([gnu, *options.split(), "f"], self.root, genv))
                     self.assertEqual(got, ref, "GNU less 668 differs")
 
+    def test_moving_writes_only_the_new_rows(self):
+        """r134-a5-006: j and k scroll the screen, also inside a folded line."""
+        for body in ("".join(f"line{i}\n" for i in range(40)), "x" * 900 + "\n" + "end\n" * 30):
+            (self.root / "f").write_text(body)
+            pid, master = pty.fork()
+            if pid == 0:
+                os.chdir(self.root)
+                os.execve(BINARY, [BINARY, "--noprofile", "--norc", "-c",
+                                   "stty cols 40 rows 10; exec 2>&1; less f"],
+                          {**self.env, "PATH": "/usr/bin:/bin"})
+            seen = []
+            try:
+                for key in (b"", b"j", b"k", b"3j"):
+                    os.write(master, key) if key else None
+                    output = b""
+                    while select.select([master], [], [], 2 if not output else 0.4)[0]:
+                        output += os.read(master, 65536)
+                    seen.append(output)
+                os.write(master, b"q")
+                while select.select([master], [], [], 2)[0]:
+                    try:
+                        if not os.read(master, 65536):
+                            break
+                    except OSError:
+                        break
+            finally:
+                os.close(master)
+                os.waitpid(pid, 0)
+            self.assertGreater(seen[0].count(b"\n") + seen[0].count(b"x") // 40, 8, seen)
+            for output, rows in zip(seen[1:], (1, 1, 3)):
+                self.assertLessEqual(output.count(b"\n"), rows, output)
+                self.assertNotIn(b"\033[J", output)
+                self.assertLessEqual(output.count(b"x"), 40 * rows, output)
+
     def test_redirected_output_is_unchanged(self):
         data = b"\033[31mr\033[0m\001\b\r\n\200\n"
         (self.root / "f").write_bytes(data)

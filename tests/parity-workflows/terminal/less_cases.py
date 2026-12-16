@@ -142,31 +142,17 @@ COMBINED = {
     ],
 }
 
-# -n differs by design: the builtin documents -n LINES (page height), while in
-# GNU less -n takes no argument and turns line numbers off.
+# -n takes no argument: it turns line numbers off.
 DASH_N = {
-    "builtin": {
-        "id": "option-n",
-        "purpose": "-n 10 shows ten-line pages (the builtin's documented meaning)",
-        "script": "less -n 10 note",
-        "files": {"note": NOTE},
-        "steps": [
-            rows(None, r0=line(1), r9=line(10), r10=".", r11="^$"),
-            send(" "), rows(None, r0=line(11), r9=line(20), r10=".", r11="^$"),
-            send("q"),
-        ],
-    },
-    "external": {
-        "id": "option-n",
-        "purpose": "-n after -N turns line numbers off (GNU meaning); -z 10 scrolls by ten",
-        "script": "less -N -n -z 10 note",
-        "files": {"note": NOTE},
-        "steps": [
-            rows(r0=line(1), r22=line(23)),
-            send(" "), rows(r0=line(11), r22=line(33)),
-            send("q"),
-        ],
-    },
+    "id": "option-n",
+    "purpose": "-n after -N turns line numbers off; -z 10 scrolls by ten",
+    "script": "less -N -n -z 10 note",
+    "files": {"note": NOTE},
+    "steps": [
+        rows(r0=line(1), r22=line(23)),
+        send(" "), rows(r0=line(11), r22=line(33)),
+        send("q"),
+    ],
 }
 
 RESIZE = {
@@ -254,5 +240,5 @@ SHORT_INLINE = {
 
 def cases(less):
     """The cases for LESS, "builtin" or "external"."""
-    return [NAVIGATION, FORWARD, REVERSE, CURSOR_EDIT, ONE_SCREEN, COMBINED, DASH_N[less],
+    return [NAVIGATION, FORWARD, REVERSE, CURSOR_EDIT, ONE_SCREEN, COMBINED, DASH_N,
             RESIZE, MODES, WINCH, READ_E, SHORT_INLINE]
