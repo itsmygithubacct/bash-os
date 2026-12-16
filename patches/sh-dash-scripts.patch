@@ -1,0 +1,4226 @@
+--- /dev/null
++++ builtins/bashos-dash.h
+@@ -0,0 +1,1501 @@
++/* bashos-dash.h - built-in commands of sh, where they differ from Bash's.
++   Included at the end of common.c.
++
++   Copyright (C) 2026 bash-os contributors
++
++   This program is free software: you can redistribute it and/or modify
++   it under the terms of the GNU General Public License as published by
++   the Free Software Foundation, either version 3 of the License, or
++   (at your option) any later version.
++
++   This program is distributed in the hope that it will be useful,
++   but WITHOUT ANY WARRANTY; without even the implied warranty of
++   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++   GNU General Public License for more details.
++
++   You should have received a copy of the GNU General Public License
++   along with this program.  If not, see <http://www.gnu.org/licenses/>.  */
++
++/* Run as sh, Bash-OS is the Debian /bin/sh, dash.  bashos_dash_builtins ()
++   puts these functions in the table of built-in commands; Bash run as bash
++   never reaches them. */
++
++#include <limits.h>
++#include <sys/resource.h>
++#include "../hashcmd.h"
++
++static char *dash_optp;		/* rest of the current option word */
++static char *dash_optarg;
++static WORD_LIST *dash_args;	/* operands, once dash_nextopt returns 0 */
++
++/* Report "NAME: LINE: COMMAND: MESSAGE".  The value returned gives status 2,
++   and ends a script when the command is a special built-in. */
++int
++bashos_dash_err (const char *format, ...)
++{
++  va_list ap;
++  char *msg;
++
++  va_start (ap, format);
++  if (vasprintf (&msg, format, ap) < 0)
++    msg = 0;
++  va_end (ap);
++  builtin_error ("%s", msg ? msg : "");
++  free (msg);
++  return (EX_USAGE);
++}
++
++static void
++dash_startopt (WORD_LIST *list)
++{
++  dash_args = list;
++  dash_optp = 0;
++}
++
++/* The next option letter of ALLOWED (a `:' after a letter means it takes an
++   argument), 0 at the operands, or -1 after reporting an error. */
++static int
++dash_nextopt (const char *allowed)
++{
++  const char *p;
++  char *w;
++  int c;
++
++  if (dash_optp == 0 || *dash_optp == '\0')
++    {
++      w = dash_args ? dash_args->word->word : 0;
++      if (w == 0 || w[0] != '-' || w[1] == '\0')
++	return 0;
++      dash_args = dash_args->next;
++      if (w[1] == '-' && w[2] == '\0')
++	return 0;
++      dash_optp = w + 1;
++    }
++  c = (unsigned char)*dash_optp++;
++  p = (c == ':') ? 0 : strchr (allowed, c);
++  if (p == 0)
++    {
++      bashos_dash_err ("Illegal option -%c", c);
++      return -1;
++    }
++  if (p[1] == ':')
++    {
++      if (*dash_optp)
++	dash_optarg = dash_optp;
++      else if (dash_args)
++	{
++	  dash_optarg = dash_args->word->word;
++	  dash_args = dash_args->next;
++	}
++      else
++	{
++	  bashos_dash_err ("No arg for -%c option", c);
++	  return -1;
++	}
++      dash_optp = 0;
++    }
++  return c;
++}
++
++/* Read a decimal number from 0 to INT_MAX.  Return 0 if S is not one. */
++int
++bashos_dash_number (const char *s, int *np)
++{
++  char *ep;
++  intmax_t n;
++
++  errno = 0;
++  n = strtoimax (s, &ep, 10);
++  if (ep == s || errno || n < 0 || n > INT_MAX)
++    return 0;
++  while (whitespace (*ep) || *ep == '\n')
++    ep++;
++  if (*ep)
++    return 0;
++  *np = n;
++  return 1;
++}
++
++static int
++dash_badnumber (const char *s)
++{
++  return (bashos_dash_err ("Illegal number: %s", s));
++}
++
++/* Quote S as dash writes values: 'a'"'"'b'. */
++char *
++bashos_dash_quote (const char *s)
++{
++  char *r, *q;
++  size_t n;
++
++  q = r = xmalloc (5 * strlen (s) + 3);
++  do
++    {
++      n = strcspn (s, "'");
++      *q++ = '\'';
++      memcpy (q, s, n);
++      q += n;
++      *q++ = '\'';
++      s += n;
++      if (*s == '\0')
++	break;
++      *q++ = '"';
++      while (*s == '\'')
++	*q++ = *s++;
++      *q++ = '"';
++    }
++  while (*s);
++  *q = '\0';
++  return r;
++}
++
++/* **************************************************************** */
++/*			Signal names, kill, trap		    */
++/* **************************************************************** */
++
++static const char *
++dash_signame (int sig)
++{
++  static char buf[INT_STRLEN_BOUND (int) + 1];
++  char *s;
++
++  s = signal_name (sig);
++  if (STREQN (s, "SIGJUNK", 7) || STREQN (s, "Unknown", 7) || STREQN (s, "unknown", 7) || STREQ (s, "SIGSTKFLT"))
++    {
++      snprintf (buf, sizeof (buf), "%d", sig);
++      return buf;
++    }
++  return (STREQN (s, "SIG", 3) ? s + 3 : s);
++}
++
++/* The signal S names: a number, or a name without SIG in either case.
++   Signal 0 is named EXIT when FIRST is 0.  Return -1 for any other word. */
++int
++bashos_dash_signal (const char *s, int first)
++{
++  int i;
++
++  if (*s && all_digits (s))
++    {
++      for (i = 0; *s && i < NSIG; s++)
++	i = i * 10 + *s - '0';
++      return ((i < NSIG) ? i : -1);
++    }
++  for (i = first; i < NSIG; i++)
++    if (strcasecmp (s, dash_signame (i)) == 0)
++      return i;
++  return -1;
++}
++
++static int dash_job_pid (char *, pid_t *);
++
++static int
++dash_kill (WORD_LIST *list)
++{
++  static const char usage[] =
++    "Usage: kill [-s sigspec | -signum | -sigspec] [pid | job]... or\nkill -l [exitstatus]";
++  int c, sig, listing, n, r;
++  char *w;
++  pid_t pid;
++
++  sig = -1;
++  listing = 0;
++  if (list == 0)
++    return (bashos_dash_err (usage));
++  dash_startopt (list);
++  w = list->word->word;
++  if (*w == '-')
++    {
++      if ((sig = bashos_dash_signal (w + 1, 1)) >= 0)
++	dash_args = list->next;
++      else
++	while ((c = dash_nextopt ("ls:")) != 0)
++	  {
++	    if (c < 0)
++	      return (EX_USAGE);
++	    if (c == 'l')
++	      listing = 1;
++	    else if ((sig = bashos_dash_signal (dash_optarg, 1)) < 0)
++	      return (bashos_dash_err ("invalid signal number or name: %s", dash_optarg));
++	  }
++    }
++  list = dash_args;
++  if (listing == 0 && sig < 0)
++    sig = SIGTERM;
++  if (listing ? sig >= 0 : list == 0)
++    return (bashos_dash_err (usage));
++
++  if (listing)
++    {
++      if (list == 0)
++	{
++	  for (n = 0; n < NSIG; n++)
++	    puts (n ? dash_signame (n) : "0");
++	  return (sh_chkwrite (EXECUTION_SUCCESS));
++	}
++      if (bashos_dash_number (list->word->word, &n) == 0)
++	return (dash_badnumber (list->word->word));
++      if (n > 128)
++	n -= 128;
++      if (n <= 0 || n >= NSIG)
++	return (bashos_dash_err ("invalid signal number or exit status: %s", list->word->word));
++      puts (dash_signame (n));
++      return (sh_chkwrite (EXECUTION_SUCCESS));
++    }
++
++  for (r = EXECUTION_SUCCESS; list; list = list->next)
++    {
++      w = list->word->word;
++      if (*w == '%')
++	{
++	  if (dash_job_pid (w, &pid) == 0)
++	    return (EX_USAGE);
++	  pid = -pid;
++	}
++      else
++	{
++	  if (bashos_dash_number (w + (*w == '-'), &n) == 0)
++	    return (dash_badnumber (w + (*w == '-')));
++	  pid = (*w == '-') ? -n : n;
++	}
++      if (kill (pid, sig) < 0)
++	{
++	  builtin_error ("%s\n", strerror (errno));	/* and an empty line */
++	  r = EXECUTION_FAILURE;
++	}
++      else if (pid == getpid ())
++	QUIT;
++    }
++  return r;
++}
++
++/* `trap' alone.  A subshell lists only the signals it ignores. */
++void
++bashos_dash_showtraps (void)
++{
++  char *t, *q;
++  int i, own;
++
++  own = (subshell_environment & (SUBSHELL_RESETTRAP|SUBSHELL_IGNTRAP)) == 0;
++  for (i = 0; i < NSIG; i++)
++    {
++      t = trap_list[i];
++      if (t == (char *)DEFAULT_SIG || signal_is_hard_ignored (i))
++	continue;
++      if (t == (char *)IGNORE_SIG)
++	printf ("trap -- '' %s\n", dash_signame (i));
++      else if (own || signal_is_trapped (i))
++	{
++	  q = bashos_dash_quote (t);
++	  printf ("trap -- %s %s\n", q, dash_signame (i));
++	  free (q);
++	}
++    }
++}
++
++/* **************************************************************** */
++/*				Jobs				    */
++/* **************************************************************** */
++
++/* Without job control, which is how scripts run, dash keeps a finished job
++   until it has been waited for and its slot is needed again, or until jobs
++   has listed it; wait PID gives its status again till then.  Bash forgets
++   the job at the first wait, so sh keeps its own table of the background
++   jobs.  jobs.c says when a process starts and ends. */
++
++struct dash_proc
++{
++  pid_t pid;
++  WAIT status;
++  char running;
++  char unseen;		/* ended since sh last looked at its children */
++};
++
++struct dash_job
++{
++  struct dash_proc *procs;	/* 0 in a free slot */
++  int nprocs;
++  int waited;
++  unsigned long order;		/* the current job has the highest */
++};
++
++static struct dash_job *dash_jobs;
++static int dash_njobs;
++static unsigned long dash_order;
++static int dash_waiting;
++
++static int
++dash_job_running (struct dash_job *j)
++{
++  int i;
++
++  for (i = 0; i < j->nprocs; i++)
++    if (j->procs[i].running)
++      return 1;
++  return 0;
++}
++
++static void
++dash_job_free (struct dash_job *j)
++{
++  FREE (j->procs);
++  memset (j, 0, sizeof (*j));
++}
++
++/* Find a slot for a new job, as dash does for each command it forks: the
++   first that is free or has a finished job that was waited for. */
++static int
++dash_job_slot (void)
++{
++  int i;
++
++  for (i = 0; i < dash_njobs; i++)
++    {
++      if (dash_jobs[i].procs == 0)
++	break;
++      if (dash_jobs[i].waited && job_control == 0 && dash_job_running (&dash_jobs[i]) == 0)
++	{
++	  dash_job_free (&dash_jobs[i]);
++	  break;
++	}
++    }
++  return i;
++}
++
++void
++bashos_dash_job_fork (void)
++{
++  dash_waiting = 0;
++  if (dash_njobs)
++    dash_job_slot ();
++}
++
++/* A forked child has no jobs. */
++void
++bashos_dash_job_child (void)
++{
++  while (dash_njobs > 0)
++    dash_job_free (&dash_jobs[--dash_njobs]);
++}
++
++/* JOB, a background job, was started.  SIGCHLD is blocked. */
++void
++bashos_dash_job_start (JOB *job)
++{
++  struct dash_job *j;
++  PROCESS *p;
++  int i, n;
++
++  i = dash_job_slot ();
++  if (i == dash_njobs)
++    {
++      dash_jobs = xrealloc (dash_jobs, (dash_njobs + 1) * sizeof (*dash_jobs));
++      memset (&dash_jobs[dash_njobs++], 0, sizeof (*dash_jobs));
++    }
++  j = &dash_jobs[i];
++  for (n = 1, p = job->pipe; p->next != job->pipe; p = p->next)
++    n++;
++  j->procs = xmalloc (n * sizeof (*j->procs));
++  j->nprocs = n;
++  j->waited = 0;
++  j->order = ++dash_order;
++  for (i = 0, p = job->pipe; i < n; i++, p = p->next)
++    {
++      j->procs[i].pid = p->pid;
++      j->procs[i].status = p->status;
++      j->procs[i].running = p->running != PS_DONE;
++      j->procs[i].unseen = p->running == PS_DONE;
++    }
++}
++
++/* A child ended.  Called from waitchld, so from a signal handler too. */
++void
++bashos_dash_job_exit (pid_t pid, int status)
++{
++  struct dash_proc *p;
++  int i, k;
++
++  for (i = dash_njobs - 1; i >= 0; i--)
++    for (k = 0, p = dash_jobs[i].procs; k < dash_jobs[i].nprocs; k++, p++)
++      if (p->pid == pid && p->running)
++	{
++	  WSTATUS (p->status) = status;
++	  p->running = 0;
++	  p->unseen = 1;
++	  return;
++	}
++}
++
++/* sh has waited for a foreground command, which also collects the jobs that
++   ended before: wait will not report the signal that ended them. */
++void
++bashos_dash_job_seen (void)
++{
++  int i, k;
++
++  if (dash_waiting)
++    return;
++  for (i = 0; i < dash_njobs; i++)
++    for (k = 0; k < dash_jobs[i].nprocs; k++)
++      dash_jobs[i].procs[k].unseen = 0;
++}
++
++static struct dash_job *
++dash_job_before (struct dash_job *next)
++{
++  struct dash_job *best;
++  int i;
++
++  for (best = 0, i = 0; i < dash_njobs; i++)
++    if (dash_jobs[i].procs && (next == 0 || dash_jobs[i].order < next->order) &&
++	(best == 0 || dash_jobs[i].order > best->order))
++      best = &dash_jobs[i];
++  return best;
++}
++
++/* The job NAME (0 for the current one) stands for, or 0 after an error.  No
++   command text is kept without job control, so %name matches nothing. */
++static struct dash_job *
++dash_job_find (char *name)
++{
++  struct dash_job *j;
++  char *p;
++  int n;
++
++  if (name && *name == '%')
++    {
++      p = name + 1;
++      if (*p == '\0' || STREQ (p, "%") || STREQ (p, "+"))
++	name = 0;
++      else if (STREQ (p, "-"))
++	{
++	  if ((j = dash_job_before ((struct dash_job *)0)) && (j = dash_job_before (j)))
++	    return j;
++	  bashos_dash_err ("No previous job");
++	  return 0;
++	}
++      else if (all_digits (p) && bashos_dash_number (p, &n) && n > 0 && n <= dash_njobs && dash_jobs[n-1].procs)
++	return &dash_jobs[n-1];
++    }
++  if (name)
++    {
++      bashos_dash_err ("No such job: %s", name);
++      return 0;
++    }
++  if ((j = dash_job_before ((struct dash_job *)0)) == 0)
++    bashos_dash_err ("No current job");
++  return j;
++}
++
++/* With job control the jobs are Bash's own. */
++static int
++dash_bash_job (char *name)
++{
++  WORD_DESC w;
++  WORD_LIST l;
++  int job;
++
++  if (name && *name != '%')
++    job = NO_JOB;
++  else if (name)
++    {
++      w.word = name;
++      w.flags = 0;
++      l.word = &w;
++      l.next = 0;
++      job = get_job_spec (&l);
++    }
++  else
++    job = js.j_current;
++  if (INVALID_JOB (job))
++    {
++      if (name == 0 || STREQ (name, "%") || STREQ (name, "%%") || STREQ (name, "%+"))
++	bashos_dash_err ("No current job");
++      else if (STREQ (name, "%-"))
++	bashos_dash_err ("No previous job");
++      else if (job != DUP_JOB)
++	bashos_dash_err ("No such job: %s", name);
++      return -1;
++    }
++  return job;
++}
++
++static int
++dash_job_pid (char *name, pid_t *pidp)
++{
++  struct dash_job *j;
++  int job;
++
++  if (job_control)
++    {
++      if ((job = dash_bash_job (name)) < 0)
++	return 0;
++      *pidp = jobs[job]->pipe->pid;
++      return 1;
++    }
++  if ((j = dash_job_find (name)) == 0)
++    return 0;
++  *pidp = j->procs[0].pid;
++  return 1;
++}
++
++static void
++dash_job_print (struct dash_job *j, int format)
++{
++  struct dash_job *cur;
++  WAIT s;
++  char buf[256];
++  int i, n, indent;
++
++  if (format == 'p')
++    {
++      printf ("%ld\n", (long)j->procs[0].pid);
++      return;
++    }
++  cur = dash_job_before ((struct dash_job *)0);
++  indent = snprintf (buf, sizeof (buf), "[%d] %c ", (int)(j - dash_jobs) + 1,
++		     j == cur ? '+' : j == dash_job_before (cur) ? '-' : ' ');
++  n = indent;
++  if (format == 'l')
++    n += snprintf (buf + n, sizeof (buf) - n, "%ld ", (long)j->procs[0].pid);
++  s = j->procs[j->nprocs-1].status;
++  if (dash_job_running (j))
++    snprintf (buf + n, sizeof (buf) - n, "Running");
++  else if (WIFSIGNALED (s))
++    snprintf (buf + n, sizeof (buf) - n, "%s%s", j_strsignal (WTERMSIG (s)), WIFCORED (s) ? " (core dumped)" : "");
++  else if (WEXITSTATUS (s))
++    snprintf (buf + n, sizeof (buf) - n, "Done(%d)", WEXITSTATUS (s));
++  else
++    snprintf (buf + n, sizeof (buf) - n, "Done");
++  /* dash pads to column 33 and writes the command, which only a shell with
++     job control has. */
++  n = strlen (buf);
++  printf ("%s%*c", buf, n < 33 ? 33 - n : 0, ' ');
++  for (i = 1; i < j->nprocs; i++)
++    if (format == 'l')
++      {
++	n = snprintf (buf, sizeof (buf), " |\n%*c%ld ", indent, ' ', (long)j->procs[i].pid) - 3;
++	printf ("%s%*c", buf, n < 33 ? 33 - n : 0, ' ');
++      }
++    else
++      printf (" | ");
++  putchar ('\n');
++}
++
++static int
++dash_jobs_builtin (WORD_LIST *list)
++{
++  struct dash_job *j, *next;
++  int c, format;
++
++  format = 0;
++  dash_startopt (list);
++  while ((c = dash_nextopt ("lp")) != 0)
++    if (c < 0)
++      return (EX_USAGE);
++    else
++      format = c;
++
++  if (job_control)
++    {
++      for (next = 0, c = 0, list = dash_args; list; list = list->next)
++	if ((c = dash_bash_job (list->word->word)) < 0)
++	  return (EX_USAGE);
++	else
++	  list_one_job ((JOB *)NULL, format == 'l' ? JLIST_LONG : format == 'p' ? JLIST_PID_ONLY : JLIST_STANDARD, 0, c);
++      if (dash_args == 0)
++	list_all_jobs (format == 'l' ? JLIST_LONG : format == 'p' ? JLIST_PID_ONLY : JLIST_STANDARD);
++      notify_and_cleanup (-1);
++      return (sh_chkwrite (EXECUTION_SUCCESS));
++    }
++
++  if (dash_args)
++    for (list = dash_args; list; list = list->next)
++      {
++	if ((j = dash_job_find (list->word->word)) == 0)
++	  return (EX_USAGE);
++	dash_job_print (j, format);
++	if (format != 'p' && dash_job_running (j) == 0)
++	  dash_job_free (j);
++      }
++  else
++    for (j = dash_job_before ((struct dash_job *)0); j; j = next)
++      {
++	next = dash_job_before (j);
++	dash_job_print (j, format);
++	if (format != 'p' && dash_job_running (j) == 0)
++	  dash_job_free (j);
++      }
++  bashos_dash_job_seen ();
++  return (sh_chkwrite (EXECUTION_SUCCESS));
++}
++
++static int
++dash_job_status (struct dash_job *j)
++{
++  WAIT s;
++  int i;
++
++  s = j->procs[j->nprocs-1].status;
++  if (pipefail_opt)
++    for (i = j->nprocs - 1; i >= 0; i--)
++      if (WSTATUS (j->procs[i].status))
++	{
++	  s = j->procs[i].status;
++	  break;
++	}
++  return (WIFSIGNALED (s) ? 128 + WTERMSIG (s) : WEXITSTATUS (s));
++}
++
++/* wait, called by wait_builtin once a trapped signal can interrupt it. */
++int
++bashos_dash_wait (WORD_LIST *list)
++{
++  struct dash_job *j;
++  struct dash_proc *p;
++  struct procstat ps;
++  char *w;
++  int i, n, r, job;
++
++  dash_waiting = 0;
++  if (list == 0)
++    {
++      wait_for_background_pids (&ps);
++      for (i = 0; i < dash_njobs; i++)
++	dash_jobs[i].waited = 1;
++      bashos_dash_job_seen ();
++      return (EXECUTION_SUCCESS);
++    }
++
++  for (r = 127; list; list = list->next)
++    {
++      w = list->word->word;
++      if (*w == '%' && job_control)
++	{
++	  if ((job = dash_bash_job (w)) < 0)
++	    return (EX_USAGE);
++	  r = wait_for_job (job, 0, &ps);
++	  continue;
++	}
++      if (*w == '%')
++	{
++	  if ((j = dash_job_find (w)) == 0)
++	    return (EX_USAGE);
++	}
++      else
++	{
++	  if (bashos_dash_number (w, &n) == 0)
++	    return (dash_badnumber (w));
++	  for (j = dash_job_before ((struct dash_job *)0); j; j = dash_job_before (j))
++	    if (j->procs[j->nprocs-1].pid == n)
++	      break;
++	  if (j == 0)
++	    continue;
++	}
++      i = j - dash_jobs;
++      if (dash_job_running (j))
++	{
++	  dash_waiting = 1;
++	  n = wait_for_single_pid (j->procs[j->nprocs-1].pid, 0);
++	  dash_waiting = 0;
++	  j = &dash_jobs[i];
++	  for (i = 0; i < j->nprocs; i++)	/* lost, or stopped */
++	    if (j->procs[i].running)
++	      {
++		j->procs[i].running = 0;
++		WSTATUS (j->procs[i].status) = (n & 255) << 8;
++	      }
++	}
++      for (i = 0, p = j->procs; i < j->nprocs; i++, p++)
++	if (p->unseen && WIFSIGNALED (p->status) && WTERMSIG (p->status) != SIGINT && WTERMSIG (p->status) != SIGPIPE)
++	  fprintf (stderr, "%s%s\n", j_strsignal (WTERMSIG (p->status)), WIFCORED (p->status) ? " (core dumped)" : "");
++      bashos_dash_job_seen ();
++      j->waited = 1;
++      r = dash_job_status (j);
++    }
++  return r;
++}
++
++/* fg and bg.  Only a shell with job control has jobs they can move. */
++static int
++dash_fgbg (WORD_LIST *list)
++{
++  char *name;
++  int bg, r;
++
++  bg = STREQ (this_command_name, "bg");
++  dash_startopt (list);
++  if (dash_nextopt ("") < 0)
++    return (EX_USAGE);
++  list = dash_args;
++  if (job_control == 0)
++    {
++      name = list ? list->word->word : 0;
++      if (dash_job_find (name) == 0)
++	return (EX_USAGE);
++      return (bashos_dash_err ("job %s not created under job control", name ? name : "(null)"));
++    }
++  do
++    {
++      if (dash_bash_job (list ? list->word->word : 0) < 0)
++	return (EX_USAGE);
++      r = bg ? bg_builtin (list) : fg_builtin (list);
++      if (list)
++	list = bg ? 0 : list->next;	/* bg_builtin takes all of them */
++    }
++  while (list);
++  return r;
++}
++
++/* **************************************************************** */
++/*				getopts				    */
++/* **************************************************************** */
++
++/* dash keeps the place in the options by itself, and a new one for each
++   function call; $OPTIND only shows it.  An assignment to OPTIND moves it. */
++static int dash_optind = 1;	/* as OPTIND: the word after the current one */
++static int dash_optoff = -1;	/* next letter in the current word, or -1 */
++static int dash_setting_optind;
++
++struct dash_optplace { int ind, off, local; };
++
++void
++bashos_dash_getopts_reset (void)
++{
++  dash_optind = 1;
++  dash_optoff = -1;
++}
++
++void *
++bashos_dash_getopts_call (void)
++{
++  struct dash_optplace *s;
++
++  s = xmalloc (sizeof (*s));
++  s->ind = dash_optind;
++  s->off = dash_optoff;
++  s->local = 0;
++  bashos_dash_getopts_reset ();
++  return s;
++}
++
++/* The function had a local OPTIND: the caller's value, when it comes back,
++   counts as an assignment. */
++void
++bashos_dash_getopts_local (void *place)
++{
++  ((struct dash_optplace *)place)->local = 1;
++}
++
++void
++bashos_dash_getopts_return (void *place)
++{
++  struct dash_optplace *s = place;
++
++  if (s->local == 0)
++    {
++      dash_optind = s->ind;
++      dash_optoff = s->off;
++    }
++  free (s);
++}
++
++/* OPTIND was assigned VALUE. */
++void
++bashos_dash_optind (const char *value)
++{
++  int n;
++
++  if (dash_setting_optind)
++    return;
++  if (bashos_dash_number (value, &n) == 0)
++    {
++      if (this_command_name && *this_command_name && builtin_address_internal (this_command_name, 1))
++	dash_badnumber (value);
++      else
++	internal_error ("Illegal number: %s", value);
++      last_command_exit_value = EX_BADUSAGE;
++      jump_to_top_level (interactive_shell ? DISCARD : EXITPROG);
++    }
++  dash_optind = n ? n : 1;
++  dash_optoff = -1;
++}
++
++static int
++dash_getopts (WORD_LIST *list)
++{
++  WORD_LIST *args, *l;
++  const char *spec, *q;
++  char *p, *arg, *prev, buf[INT_STRLEN_BOUND (int) + 1], letter[2];
++  int c, i, n, own, done, missing;
++  SHELL_VAR *v;
++
++  if (list == 0 || list->next == 0)
++    return (bashos_dash_err ("Usage: getopts optstring var [arg...]"));
++  spec = list->word->word;
++  own = list->next->next == 0;
++  args = own ? list_rest_of_args () : list->next->next;
++  list = list->next;
++  n = list_length ((GENERIC_LIST *)args);
++  if (dash_optind > n + 1)
++    bashos_dash_getopts_reset ();
++
++  /* ARG is the word at dash_optind, PREV the one before it. */
++  for (i = 1, prev = 0, l = args; l && i < dash_optind; i++, l = l->next)
++    prev = l->word->word;
++  p = 0;
++  if (prev && dash_optoff >= 0 && strlen (prev) >= dash_optoff)
++    p = prev + dash_optoff;
++  arg = 0;
++  done = missing = 0;
++  c = '?';
++  if (p == 0 || *p == '\0')
++    {
++      p = l ? l->word->word : 0;
++      if (p == 0 || p[0] != '-' || p[1] == '\0')
++	done = 1;
++      else
++	{
++	  prev = p++;
++	  l = l->next;
++	  dash_optind++;
++	  done = p[0] == '-' && p[1] == '\0';
++	}
++    }
++
++  if (done)
++    p = 0;
++  else
++    {
++      c = (unsigned char)*p++;
++      letter[0] = c;
++      letter[1] = '\0';
++      for (q = spec; *q && *q != c; q++)
++	if (q[1] == ':')
++	  q++;
++      if (*q == '\0')
++	{
++	  if (*spec == ':')
++	    bind_variable ("OPTARG", letter, 0);
++	  else
++	    {
++	      fprintf (stderr, "Illegal option -%c\n", c);
++	      unbind_variable ("OPTARG");
++	    }
++	  c = '?';
++	}
++      else if (q[1] != ':')
++	bind_variable ("OPTARG", "", 0);
++      else if (*p || l)
++	{
++	  if (*p)
++	    arg = p;
++	  else
++	    {
++	      arg = l->word->word;
++	      dash_optind++;
++	    }
++	  bind_variable ("OPTARG", arg, 0);
++	  p = 0;
++	}
++      else if (*spec == ':')
++	{
++	  bind_variable ("OPTARG", letter, 0);
++	  c = ':';
++	}
++      else
++	{
++	  fprintf (stderr, "No arg for -%c option\n", c);
++	  unbind_variable ("OPTARG");
++	  c = '?';
++	}
++    }
++  dash_optoff = p ? p - prev : -1;
++  if (own)
++    dispose_words (args);
++
++  dash_setting_optind = 1;
++  snprintf (buf, sizeof (buf), "%d", dash_optind);
++  bind_variable ("OPTIND", buf, 0);
++  dash_setting_optind = 0;
++  letter[0] = c;
++  letter[1] = '\0';
++  if (valid_identifier (list->word->word) == 0)
++    {
++      sh_invalidid (list->word->word);
++      return (EX_USAGE);
++    }
++  v = find_variable (list->word->word);
++  if (v && readonly_p (v))
++    return (bashos_dash_err ("%s: is read only", list->word->word));
++  v = bind_variable (list->word->word, letter, 0);
++  if (v)
++    stupidly_hack_special_variables (list->word->word);
++  return (done ? EXECUTION_FAILURE : EXECUTION_SUCCESS);
++}
++
++/* **************************************************************** */
++/*			umask and ulimit			    */
++/* **************************************************************** */
++
++/* Apply the symbolic mode S to MODE.  Return -1 if it is not valid. */
++static int
++dash_symbolic_mode (const char *s, int mode)
++{
++  int who, op, perm, new;
++
++  new = mode;
++  while (*s)
++    {
++      for (who = 0; *s && strchr ("ugoa", *s); s++)
++	who |= (*s == 'u') ? 0700 : (*s == 'g') ? 0070 : (*s == 'o') ? 0007 : 0777;
++      if (*s == '\0' || strchr ("+-=", *s) == 0)
++	return -1;
++      while (*s && strchr ("+-=", *s))
++	{
++	  op = *s++;
++	  for (perm = 0; *s && strchr ("rwxXsugo", *s); s++)
++	    switch (*s)
++	      {
++	      case 'r': perm |= 0444; break;
++	      case 'w': perm |= 0222; break;
++	      case 'x': perm |= 0111; break;
++	      case 'X': perm |= (mode & 0111) ? 0111 : 0; break;
++	      case 'u': perm |= ((mode >> 6) & 7) * 0111; break;
++	      case 'g': perm |= ((mode >> 3) & 7) * 0111; break;
++	      case 'o': perm |= (mode & 7) * 0111; break;
++	      }
++	  perm &= who ? who : 0777;
++	  if (op == '+')
++	    new |= perm;
++	  else if (op == '-')
++	    new &= ~perm;
++	  else
++	    new = (new & ~(who ? who : 0777)) | perm;
++	}
++      if (*s && *s++ != ',')
++	return -1;
++    }
++  return new;
++}
++
++static int
++dash_umask (WORD_LIST *list)
++{
++  int c, symbolic, mask, n;
++  char *s, *p;
++
++  symbolic = 0;
++  dash_startopt (list);
++  while ((c = dash_nextopt ("S")) != 0)
++    if (c < 0)
++      return (EX_USAGE);
++    else
++      symbolic = 1;
++
++  mask = umask (0);
++  umask (mask);
++  if (dash_args == 0)
++    {
++      if (symbolic)
++	{
++	  for (n = 6; n >= 0; n -= 3)
++	    printf ("%c=%s%s%s%c", "ogu"[n / 3], (mask >> n) & 4 ? "" : "r", (mask >> n) & 2 ? "" : "w",
++		    (mask >> n) & 1 ? "" : "x", n ? ',' : '\n');
++	}
++      else
++	printf ("%.4o\n", mask);
++      return (sh_chkwrite (EXECUTION_SUCCESS));
++    }
++
++  s = dash_args->word->word;
++  if (DIGIT (*s))
++    {
++      for (n = 0, p = s; *p; p++)
++	{
++	  if (*p < '0' || *p > '7')
++	    return (dash_badnumber (s));
++	  n = ((n << 3) | (*p - '0')) & 07777;
++	}
++      umask (n & 0777);
++    }
++  else
++    {
++      if ((n = dash_symbolic_mode (s, ~mask & 0777)) < 0)
++	return (bashos_dash_err ("Illegal mode: %s", s));
++      umask (~n & 0777);
++    }
++  return (EXECUTION_SUCCESS);
++}
++
++static const struct { char letter; int resource; int unit; const char *name; } dash_limits[] = {
++  { 't', RLIMIT_CPU, 1, "time(seconds)" },
++  { 'f', RLIMIT_FSIZE, 512, "file(blocks)" },
++  { 'd', RLIMIT_DATA, 1024, "data(kbytes)" },
++  { 's', RLIMIT_STACK, 1024, "stack(kbytes)" },
++  { 'c', RLIMIT_CORE, 512, "coredump(blocks)" },
++  { 'm', RLIMIT_RSS, 1024, "memory(kbytes)" },
++  { 'l', RLIMIT_MEMLOCK, 1024, "locked memory(kbytes)" },
++  { 'p', RLIMIT_NPROC, 1, "process" },
++  { 'n', RLIMIT_NOFILE, 1, "nofiles" },
++  { 'v', RLIMIT_AS, 1024, "vmemory(kbytes)" },
++  { 'w', RLIMIT_LOCKS, 1, "locks" },
++  { 'r', RLIMIT_RTPRIO, 1, "rtprio" },
++};
++
++static void
++dash_print_limit (int i, int hard)
++{
++  struct rlimit l;
++  rlim_t v;
++
++  if (getrlimit (dash_limits[i].resource, &l) < 0)
++    l.rlim_cur = l.rlim_max = RLIM_INFINITY;
++  v = hard ? l.rlim_max : l.rlim_cur;
++  if (v == RLIM_INFINITY)
++    puts ("unlimited");
++  else
++    printf ("%jd\n", (intmax_t)(v / dash_limits[i].unit));
++}
++
++static int
++dash_ulimit (WORD_LIST *list)
++{
++  struct rlimit l;
++  rlim_t v;
++  char *p;
++  int c, i, what, hard, soft, all;
++
++  what = 'f';
++  hard = soft = all = 0;
++  dash_startopt (list);
++  while ((c = dash_nextopt ("HSatfdscmlpnvwr")) != 0)
++    switch (c)
++      {
++      case -1:
++	return (EX_USAGE);
++      case 'H':
++	hard = 1;
++	soft = 0;
++	break;
++      case 'S':
++	soft = 1;
++	hard = 0;
++	break;
++      case 'a':
++	all = 1;
++	break;
++      default:
++	what = c;
++      }
++  for (i = 0; dash_limits[i].letter != what; i++)
++    ;
++
++  if (dash_args == 0)
++    {
++      if (all == 0)
++	dash_print_limit (i, hard);
++      else
++	for (i = 0; i < sizeof (dash_limits) / sizeof (dash_limits[0]); i++)
++	  {
++	    printf ("%-20s ", dash_limits[i].name);
++	    dash_print_limit (i, hard);
++	  }
++      return (sh_chkwrite (EXECUTION_SUCCESS));
++    }
++
++  if (all || dash_args->next)
++    return (bashos_dash_err ("too many arguments"));
++  p = dash_args->word->word;
++  if (STREQ (p, "unlimited"))
++    v = RLIM_INFINITY;
++  else
++    {
++      for (v = 0; DIGIT (*p); p++)
++	v = v * 10 + *p - '0';
++      if (*p)
++	return (bashos_dash_err ("bad number"));
++      v *= dash_limits[i].unit;
++    }
++  if (getrlimit (dash_limits[i].resource, &l) < 0)
++    l.rlim_cur = l.rlim_max = RLIM_INFINITY;
++  if (soft == 0)
++    l.rlim_max = v;
++  if (hard == 0)
++    l.rlim_cur = v;
++  if (setrlimit (dash_limits[i].resource, &l) < 0)
++    return (bashos_dash_err ("error setting limit (%s)", strerror (errno)));
++  return (EXECUTION_SUCCESS);
++}
++
++/* **************************************************************** */
++/*		    set, alias, type, hash and times		    */
++/* **************************************************************** */
++
++/* The length of the variable name S starts with, when it is followed by `='
++   or the end; otherwise 0. */
++static int
++dash_name_length (const char *s)
++{
++  int n;
++
++  if (legal_variable_starter ((unsigned char)*s) == 0)
++    return 0;
++  for (n = 1; legal_variable_char ((unsigned char)s[n]); n++)
++    ;
++  return ((s[n] == '\0' || s[n] == '=') ? n : 0);
++}
++
++/* Check the NAME and NAME=VALUE words in LIST.  It is an error to assign to
++   a read-only variable, or with UNSET to name one. */
++static int
++dash_check_names (WORD_LIST *list, int unset)
++{
++  SHELL_VAR *v;
++  char *s;
++  int n;
++
++  for (; list; list = list->next)
++    {
++      s = list->word->word;
++      n = dash_name_length (s);
++      if (n == 0)
++	return (bashos_dash_err ("%.*s: bad variable name", (int)strcspn (s, "="), s));
++      if (unset || s[n])
++	{
++	  s = substring (s, 0, n);
++	  v = find_variable (s);
++	  if (v && readonly_p (v))
++	    {
++	      bashos_dash_err ("%s: is read only", s);
++	      free (s);
++	      return (EX_USAGE);
++	    }
++	  free (s);
++	}
++    }
++  return 0;
++}
++
++static int
++dash_export (WORD_LIST *list)
++{
++  sh_builtin_func_t *f;
++  int c, print;
++
++  f = STREQ (this_command_name, "export") ? export_builtin : readonly_builtin;
++  this_shell_builtin = f;
++  print = 0;
++  dash_startopt (list);
++  while ((c = dash_nextopt ("p")) != 0)
++    if (c < 0)
++      return (EX_USAGE);
++    else
++      print = 1;
++  if (print || dash_args == 0)
++    return (f ((WORD_LIST *)NULL));
++  return (dash_check_names (dash_args, 0) ? EX_USAGE : f (dash_args));
++}
++
++static int
++dash_local (WORD_LIST *list)
++{
++  WORD_LIST *l;
++
++  if (variable_context && list == 0)
++    return (EXECUTION_SUCCESS);
++  if (variable_context)
++    for (l = list; l; l = l->next)
++      if (STREQ (l->word->word, "-") == 0)
++	{
++	  WORD_LIST one = { 0, l->word };
++
++	  if (dash_check_names (&one, 0))
++	    return (EX_USAGE);
++	}
++  this_shell_builtin = local_builtin;
++  return (local_builtin (list));
++}
++
++/* The last of -f and -v counts.  Without them only a variable is unset. */
++static int
++dash_unset (WORD_LIST *list)
++{
++  int c, function;
++
++  function = 0;
++  dash_startopt (list);
++  while ((c = dash_nextopt ("fv")) != 0)
++    if (c < 0)
++      return (EX_USAGE);
++    else
++      function = c == 'f';
++  list = dash_args;
++  if (function)
++    {
++      for (; list; list = list->next)
++	unbind_func (list->word->word);
++      return (EXECUTION_SUCCESS);
++    }
++  if (dash_check_names (list, 1))
++    return (EX_USAGE);
++  for (; list; list = list->next)
++    {
++      list->word->word[strcspn (list->word->word, "=")] = '\0';
++      unbind_variable (list->word->word);
++      stupidly_hack_special_variables (list->word->word);
++    }
++  return (EXECUTION_SUCCESS);
++}
++
++/* The options and operands of read.  Return 0 if they are valid. */
++int
++bashos_dash_read_args (WORD_LIST **list, int *raw, char **prompt)
++{
++  int c;
++
++  dash_startopt (*list);
++  while ((c = dash_nextopt ("rp:")) != 0)
++    if (c < 0)
++      return (EX_USAGE);
++    else if (c == 'r')
++      *raw = 1;
++    else
++      *prompt = dash_optarg;
++  *list = dash_args;
++  if (dash_args == 0)
++    return (bashos_dash_err ("arg count"));
++  return (dash_check_names (dash_args, 1));
++}
++
++static int
++dash_pwd (WORD_LIST *list)
++{
++  char *dir;
++  int c, physical;
++
++  physical = no_symbolic_links;
++  dash_startopt (list);
++  while ((c = dash_nextopt ("LP")) != 0)
++    if (c < 0)
++      return (EX_USAGE);
++    else
++      physical = c == 'P';
++  dir = the_current_working_directory ? savestring (the_current_working_directory) : get_working_directory ("");
++  if (dir && physical)
++    {
++      char *real = sh_physpath (dir, 0);
++
++      if (real)
++	{
++	  free (dir);
++	  dir = real;
++	}
++    }
++  if (dir)
++    printf ("%s\n", dir);
++  free (dir);
++  return (sh_chkwrite (EXECUTION_SUCCESS));
++}
++
++/* `set' alone. */
++void
++bashos_dash_showvars (void)
++{
++  SHELL_VAR **vars;
++  char *q;
++  int i;
++
++  vars = all_shell_variables ();
++  for (i = 0; vars && vars[i]; i++)
++    if (invisible_p (vars[i]) == 0 && var_isset (vars[i]) && array_p (vars[i]) == 0 && assoc_p (vars[i]) == 0)
++      {
++	q = bashos_dash_quote (value_cell (vars[i]));
++	printf ("%s=%s\n", vars[i]->name, q);
++	free (q);
++      }
++  free (vars);
++}
++
++static void
++dash_print_alias (alias_t *a)
++{
++  char *q;
++
++  q = bashos_dash_quote (a->value);
++  printf ("%s=%s\n", a->name, q);
++  free (q);
++}
++
++/* The chain of dash's alias table a name is in: aliases are listed in this
++   order. */
++static int
++dash_alias_bucket (const char *s)
++{
++  unsigned int h;
++
++  for (h = (unsigned char)*s << 4; *s; s++)
++    h += (unsigned char)*s;
++  return (h % 39);
++}
++
++static int
++dash_alias (WORD_LIST *list)
++{
++  alias_t **all, *a;
++  char *name, *eq;
++  int i, h, r;
++
++  if (list == 0)
++    {
++      all = aliases ? all_aliases () : 0;
++      for (h = 0; all && h < 39; h++)
++	for (i = 0; all[i]; i++)
++	  if (dash_alias_bucket (all[i]->name) == h)
++	    dash_print_alias (all[i]);
++      FREE (all);
++      return (sh_chkwrite (EXECUTION_SUCCESS));
++    }
++  for (r = EXECUTION_SUCCESS; list; list = list->next)
++    {
++      name = list->word->word;
++      eq = *name ? strchr (name + 1, '=') : 0;
++      if (eq)
++	{
++	  *eq = '\0';
++	  add_alias (name, eq + 1);
++	  *eq = '=';
++	}
++      else if (a = find_alias (name))
++	dash_print_alias (a);
++      else
++	{
++	  /* no shell name and line */
++	  fprintf (stderr, "%s: %s not found\n", this_command_name, name);
++	  r = EXECUTION_FAILURE;
++	}
++    }
++  return (sh_chkwrite (r));
++}
++
++static int
++dash_unalias (WORD_LIST *list)
++{
++  int c, r;
++
++  dash_startopt (list);
++  while ((c = dash_nextopt ("a")) != 0)
++    {
++      if (c < 0)
++	return (EX_USAGE);
++      delete_all_aliases ();
++      return (EXECUTION_SUCCESS);
++    }
++  for (r = EXECUTION_SUCCESS, list = dash_args; list; list = list->next)
++    if (remove_alias (list->word->word) < 0)
++      {
++	fprintf (stderr, "%s: %s not found\n", this_command_name, list->word->word);
++	r = EXECUTION_FAILURE;
++      }
++  return r;
++}
++
++/* type takes no options. */
++static int
++dash_type (WORD_LIST *list)
++{
++  int r;
++
++  for (r = EXECUTION_SUCCESS; list; list = list->next)
++    if (describe_command (list->word->word, CDESC_SHORTDESC|CDESC_ABSPATH) == 0)
++      {
++	printf ("%s: not found\n", list->word->word);
++	r = EX_NOTFOUND;
++      }
++  return (sh_chkwrite (r));
++}
++
++static int
++dash_hash (WORD_LIST *list)
++{
++  int c;
++
++  dash_startopt (list);
++  if ((c = dash_nextopt ("r")) < 0)
++    return (EX_USAGE);
++  if (c == 'r')
++    {
++      phash_flush ();
++      return (EXECUTION_SUCCESS);
++    }
++  return (hash_builtin (dash_args));
++}
++
++static int
++dash_times (WORD_LIST *list)
++{
++  return (times_builtin ((WORD_LIST *)NULL));
++}
++
++static int
++dash_true (WORD_LIST *list)
++{
++  return (EXECUTION_SUCCESS);
++}
++
++static int
++dash_false (WORD_LIST *list)
++{
++  return (EXECUTION_FAILURE);
++}
++
++/* **************************************************************** */
++
++/* Set up the built-in commands of sh. */
++static void
++bashos_dash_builtins (void)
++{
++  static const char *const absent[] = {
++    "source", "let", "declare", "typeset", "shopt", "pushd", "popd",
++    "dirs", "mapfile", "readarray", "enable", "help", "caller",
++    "disown", "suspend", "compgen", "complete", "bind",
++    "builtin", "logout", "history", "fc", 0
++  };
++  static const struct { const char *name; sh_builtin_func_t *function; } own[] = {
++    { "kill", dash_kill }, { "jobs", dash_jobs_builtin }, { "fg", dash_fgbg },
++    { "bg", dash_fgbg }, { "getopts", dash_getopts }, { "umask", dash_umask },
++    { "ulimit", dash_ulimit }, { "alias", dash_alias }, { "unalias", dash_unalias },
++    { "type", dash_type }, { "hash", dash_hash }, { "times", dash_times },
++    { "export", dash_export }, { "readonly", dash_export }, { "local", dash_local },
++    { "unset", dash_unset }, { "pwd", dash_pwd },
++    { "true", dash_true }, { ":", dash_true }, { "false", dash_false },
++    { 0, 0 }
++  };
++  extern const char *const bashos_injected_builtins[];
++  struct builtin *b;
++  int i;
++
++  /* The image's utility commands are found through PATH, so a replacement
++     the script supplies is used. */
++  for (i = 0; bashos_injected_builtins[i]; i++)
++    if (b = builtin_address_internal (bashos_injected_builtins[i], 1))
++      b->flags &= ~BUILTIN_ENABLED;
++  for (i = 0; absent[i]; i++)
++    if (b = builtin_address_internal (absent[i], 1))
++      b->flags &= ~BUILTIN_ENABLED;
++  for (i = 0; own[i].name; i++)
++    if (b = builtin_address_internal (own[i].name, 1))
++      b->function = own[i].function;
++  if (b = builtin_address_internal ("local", 1))
++    b->flags |= SPECIAL_BUILTIN;
++
++  /* dash's other name for cd takes the place of a command sh lacks. */
++  if (b = builtin_address_internal ("compopt", 1))
++    {
++      b->name = "chdir";
++      b->function = cd_builtin;
++      qsort (shell_builtins, num_shell_builtins, sizeof (struct builtin),
++	     (QSFUNC *)shell_builtin_compare);
++    }
++}
+--- builtins/break.def
++++ builtins/break.def
+@@ -149,9 +149,9 @@ static int
+ bashos_dash_loopcount (WORD_LIST *list)
+ {
+-  intmax_t n;
++  int n;
+ 
+   if (list == 0 || list->word == 0)
+     return 0;
+-  if (valid_number (list->word->word, &n) && n > 0)
++  if (bashos_dash_number (list->word->word, &n) && n > 0)
+     return 0;
+   builtin_error ("Illegal number: %s", list->word->word);
+--- builtins/cd.def
++++ builtins/cd.def
+@@ -255,4 +255,89 @@ resetxattr (void)
+ #define LCD_FREEDIRNAME	0x008
+ 
++static void
++dash_print_cwd (void)
++{
++  if (the_current_working_directory)
++    printf ("%s\n", the_current_working_directory);
++}
++
++/* cd and chdir of sh.  An empty name is the current directory, operands
++   after the first are ignored, and the new directory is printed after `cd -'
++   or a match in CDPATH. */
++static int
++dash_cd (WORD_LIST *list)
++{
++  char *dirname, *cdpath, *path, *temp, *end, *old;
++  int physical, print, index, r;
++  SHELL_VAR *v;
++
++  physical = no_symbolic_links;
++  for (; list && list->word->word[0] == '-' && list->word->word[1]; list = list->next)
++    {
++      path = list->word->word + 1;
++      if (STREQ (path, "-"))
++	{
++	  list = list->next;
++	  break;
++	}
++      for (; *path; path++)
++	if (*path == 'L' || *path == 'P')
++	  physical = *path == 'P';
++	else
++	  return (bashos_dash_err ("Illegal option -%c", *path));
++    }
++
++  eflag = print = 0;
++  old = the_current_working_directory ? savestring (the_current_working_directory) : get_working_directory ("");
++  dirname = list ? list->word->word : get_string_value ("HOME");
++  if (list && STREQ (dirname, "-"))
++    {
++      dirname = get_string_value ("OLDPWD");
++      print = 1;
++    }
++  if (dirname == 0 || *dirname == '\0')
++    dirname = ".";
++  else if (absolute_pathname (dirname) == 0 && (cdpath = get_string_value ("CDPATH")))
++    for (index = 0; path = extract_colon_unit (cdpath, &index); )
++      {
++	temp = *path ? sh_makepath (path, dirname, 0) : savestring (dirname);
++	if (file_isdir (temp))
++	  {
++	    print |= *path != '\0';
++	    free (path);
++	    r = change_to_directory (temp, physical, 0);
++	    free (temp);
++	    if (r)
++	      goto changed;
++	    break;
++	  }
++	free (path);
++	free (temp);
++      }
++
++  if (change_to_directory (dirname, physical, 0) == 0)
++    {
++      free (old);
++      return (bashos_dash_err ("can't cd to %s", dirname));
++    }
++
++changed:
++  if (print)
++    dash_print_cwd ();
++  if ((v = find_variable (end = "OLDPWD")) && readonly_p (v) ||
++      (v = find_variable (end = "PWD")) && readonly_p (v))
++    {
++      free (old);
++      return (bashos_dash_err ("%s: is read only", end));
++    }
++  if (old && (v = bind_variable ("OLDPWD", old, 0)))
++    VSETATTR (v, att_exported);
++  if (the_current_working_directory && (v = bind_variable ("PWD", the_current_working_directory, 0)))
++    VSETATTR (v, att_exported);
++  array_needs_making = 1;
++  free (old);
++  return (sh_chkwrite (EXECUTION_SUCCESS));
++}
++
+ /* This builtin is ultimately the way that all user-visible commands should
+    change the current working directory.  It is called by cd_to_string (),
+@@ -273,4 +358,7 @@ cd_builtin (WORD_LIST *list)
+ #endif /* RESTRICTED_SHELL */
+ 
++  if (bashos_dash_mode)
++    return (dash_cd (list));
++
+   eflag = 0;
+   no_symlinks = no_symbolic_links;
+@@ -425,13 +513,9 @@ cd_builtin (WORD_LIST *list)
+   e = errno;
+   temp = printable_filename (dirname, 0);
+-  if (bashos_dash_mode)
+-    builtin_error ("can't cd to %s", temp);
+-  else
+-    builtin_error ("%s: %s", temp, strerror (e));
++  builtin_error ("%s: %s", temp, strerror (e));
+   if (temp != dirname)
+     free (temp);
+   /* posix says to return >1 if eflag && no_symlinks?? */
+-  /* dash fails a cd with status 2. */
+-  return (bashos_dash_mode ? 2 : EXECUTION_FAILURE);
++  return (EXECUTION_FAILURE);
+ }
+ 
+@@ -544,5 +628,5 @@ change_to_directory (char *newdir, int nolinks, int xattr)
+   if (t && *t)
+     tdir = nolinks ? sh_physpath (t, 0)
+-		   : sh_canonpath (t, PATH_CHECKDOTDOT|PATH_CHECKEXISTS);
++		   : sh_canonpath (t, bashos_dash_mode ? 0 : PATH_CHECKDOTDOT|PATH_CHECKEXISTS);
+   else
+     tdir = NULL;
+--- builtins/command.def
++++ builtins/command.def
+@@ -112,6 +112,10 @@ command_builtin (WORD_LIST *list)
+ 	{
+ 	  found = describe_command (list->word->word, verbose|use_standard_path);
+-	  if (bashos_dash_mode && verbose == CDESC_REUSABLE)
+-	    return (found ? EXECUTION_SUCCESS : EX_NOTFOUND);
++	  if (bashos_dash_mode)
++	    {
++	      if (found == 0 && verbose != CDESC_REUSABLE)
++		printf ("%s: not found\n", list->word->word);
++	      return (sh_chkwrite (found ? EXECUTION_SUCCESS : EX_NOTFOUND));
++	    }
+ 
+ 	  if (found == 0 && verbose != CDESC_REUSABLE)
+--- builtins/common.c
++++ builtins/common.c
+@@ -412,5 +412,8 @@ sh_wrerror (void)
+       return;
+     }
+-  builtin_error ("%s: %s", _("write error"), strerror (errno));
++  if (bashos_dash_mode)
++    builtin_error ("%s: I/O error", this_command_name ? this_command_name : "");
++  else
++    builtin_error ("%s: %s", _("write error"), strerror (errno));
+ }
+ 
+@@ -604,4 +607,17 @@ get_numeric_arg (WORD_LIST *list, int fatal, intmax_t *count)
+     *count = 1;
+ 
++  if (list && bashos_dash_mode)
++    {
++      int n;
++
++      if (bashos_dash_number (list->word->word, &n) == 0)
++	{
++	  sh_neednumarg (list->word->word);
++	  return 0;
++	}
++      *count = n;
++      return 1;
++    }
++
+   if (list && list->word && ISOPTION (list->word->word, '-'))
+     list = list->next;
+@@ -634,4 +650,14 @@ get_exitstat (WORD_LIST *list)
+   char *arg;
+ 
++  if (list && bashos_dash_mode)
++    {
++      if (bashos_dash_number (list->word->word, &status) == 0)
++	{
++	  sh_neednumarg (list->word->word);
++	  return EX_USAGE;
++	}
++      return (status & 255);
++    }
++
+   if (list && list->word && ISOPTION (list->word->word, '-'))
+     list = list->next;
+@@ -1048,4 +1074,6 @@ shell_builtin_compare (const struct builtin *sbp1, const struct builtin *sbp2)
+ /* Sort the table of shell builtins so that the binary search will work
+    in find_shell_builtin. */
++static void bashos_dash_builtins (void);
++
+ void
+ initialize_shell_builtins (void)
+@@ -1054,32 +1082,6 @@ initialize_shell_builtins (void)
+     (QSFUNC *)shell_builtin_compare);
+ 
+-  /* sh resolves the image's utility commands through PATH, including
+-     replacements supplied by the script. Leave Bash's own builtins alone. */
+   if (bashos_dash_mode)
+-    {
+-      extern const char *const bashos_injected_builtins[];
+-      const char *const *name;
+-      struct builtin *b;
+-
+-      static const char *const bash_only[] = {
+-        "source", "let", "declare", "typeset", "shopt", "pushd", "popd",
+-        "dirs", "mapfile", "readarray", "enable", "help", "caller",
+-        "disown", "suspend", "compgen", "complete", "compopt", "bind",
+-        "builtin", "logout", "history", 0
+-      };
+-
+-      for (name = bashos_injected_builtins; *name; name++)
+-        {
+-          b = builtin_address_internal (*name, 1);
+-          if (b)
+-            b->flags &= ~BUILTIN_ENABLED;
+-        }
+-      for (name = bash_only; *name; name++)
+-        {
+-          b = builtin_address_internal ((char *)*name, 1);
+-          if (b)
+-            b->flags &= ~BUILTIN_ENABLED;
+-        }
+-    }
++    bashos_dash_builtins ();
+ }
+ 
+@@ -1256,2 +1258,4 @@ set_expand_once (int nval, int uwp)
+ }
+ #endif
++
++#include "bashos-dash.h"
+--- builtins/common.h
++++ builtins/common.h
+@@ -87,4 +87,28 @@ extern void builtin_warning (const char *, ...)  __attribute__((__format__ (prin
+ extern void builtin_usage (void);
+ extern void bashos_dash_fatal (void);
++struct job;
++/* bashos-dash.h: the built-in commands of sh */
++extern char *j_strsignal (int);	/* jobs.c */
++extern int bashos_dash_err (const char *, ...) __attribute__((__format__ (printf, 1, 2)));
++extern int bashos_dash_badopt (WORD_LIST *, const char *);
++extern int bashos_dash_option_name (const char *);
++extern int bashos_dash_have_tty (void);		/* jobs.c */
++extern int bashos_dash_number (const char *, int *);
++extern char *bashos_dash_quote (const char *);
++extern int bashos_dash_signal (const char *, int);
++extern void bashos_dash_showtraps (void);
++extern void bashos_dash_showvars (void);
++extern void bashos_dash_job_fork (void);
++extern void bashos_dash_job_child (void);
++extern void bashos_dash_job_start (struct job *);
++extern void bashos_dash_job_exit (pid_t, int);
++extern void bashos_dash_job_seen (void);
++extern int bashos_dash_wait (WORD_LIST *);
++extern int bashos_dash_read_args (WORD_LIST **, int *, char **);
++extern void *bashos_dash_getopts_call (void);
++extern void bashos_dash_getopts_local (void *);
++extern void bashos_dash_getopts_return (void *);
++extern void bashos_dash_getopts_reset (void);
++extern void bashos_dash_optind (const char *);
+ extern void no_args (WORD_LIST *, int);
+ extern int no_options (WORD_LIST *);
+--- builtins/eval.def
++++ builtins/eval.def
+@@ -49,8 +49,21 @@ int
+ eval_builtin (WORD_LIST *list)
+ {
+-  if (no_options (list))
++  if (bashos_dash_mode)
++    loptend = list;
++  else if (no_options (list))
+     return (EX_USAGE);
+   list = loptend;	/* skip over possible `--' */
+ 
++  if (list && bashos_dash_mode)
++    {
++      int r;
++
++      begin_unwind_frame ("eval context");
++      unwind_protect_pointer (bashos_dash_context);
++      bashos_dash_context = "eval";
++      r = evalstring (string_list (list), "eval", SEVAL_NOHIST|SEVAL_NOOPTIMIZE);
++      run_unwind_frame ("eval context");
++      return r;
++    }
+   return (list ? evalstring (string_list (list), "eval", SEVAL_NOHIST|SEVAL_NOOPTIMIZE) : EXECUTION_SUCCESS);
+ }
+--- builtins/evalfile.c
++++ builtins/evalfile.c
+@@ -146,6 +146,8 @@ file_error_and_exit:
+   if (S_ISDIR (finfo.st_mode))
+     {
+-      (*errfunc) (_("%s: is a directory"), filename);
+       close (fd);
++      if (bashos_dash_mode)	/* as if it was empty */
++	return ((flags & FEVAL_BUILTIN) ? EXECUTION_SUCCESS : 0);
++      (*errfunc) (_("%s: is a directory"), filename);
+       return ((flags & FEVAL_BUILTIN) ? EXECUTION_FAILURE : -1);
+     }
+@@ -196,5 +198,5 @@ file_error_and_exit:
+     }
+       
+-  if ((flags & FEVAL_CHECKBINARY) && 
++  if ((flags & FEVAL_CHECKBINARY) && bashos_dash_mode == 0 &&
+       check_binary_file (string, (nr > 80) ? 80 : nr))
+     {
+--- builtins/evalstring.c
++++ builtins/evalstring.c
+@@ -595,4 +595,12 @@ INTERNAL_DEBUG(("parse_and_execute: calling cat_file, parse_and_execute_level =
+ 	    }
+ 
++	  /* bash-os: in dash, so does one in a trap */
++	  if (bashos_dash_mode && interactive_shell == 0 && running_trap > 0 && this_shell_builtin != eval_builtin)
++	    {
++	      should_jump_to_top_level = 1;
++	      code = EXITPROG;
++	      last_command_exit_value = EX_BADUSAGE;
++	    }
++
+ 	  /* Since we are shell compatible, syntax errors in a script
+ 	     abort the execution of the script.  Right? */
+--- builtins/exec.def
++++ builtins/exec.def
+@@ -167,5 +167,5 @@ exec_builtin (WORD_LIST *list)
+   /* bash-os: dash's exec takes no options, only `--'. */
+   if (bashos_dash_mode)
+-    loptend = (list && STREQ (list->word->word, "--")) ? list->next : list;
++    loptend = list;
+   else
+   while ((opt = internal_getopt (list, "cla:")) != -1)
+@@ -214,5 +214,10 @@ exec_builtin (WORD_LIST *list)
+   if (command == 0)
+     {
+-      if (file_isdir (args[0]))
++      if (bashos_dash_mode)
++	{
++	  builtin_error ("%s: not found", args[0]);
++	  exit_value = EX_NOTFOUND;
++	}
++      else if (file_isdir (args[0]))
+ 	{
+ #if defined (EISDIR)
+@@ -324,4 +329,12 @@ exec_builtin (WORD_LIST *list)
+ #endif
+     goto failed_exec;
++  else if (bashos_dash_mode)
++    {
++      if (opt != ENOEXEC || exit_value != EXECUTION_SUCCESS)	/* an empty script */
++	{
++	  builtin_error ("%s: %s", args[0], strerror (opt));
++	  exit_value = EX_NOEXEC;
++	}
++    }
+   else	/* catchall */
+     {
+--- builtins/exit.def
++++ builtins/exit.def
+@@ -55,5 +55,6 @@ int
+ exit_builtin (WORD_LIST *list)
+ {
+-  CHECK_HELPOPT (list);
++  if (bashos_dash_mode == 0)
++    CHECK_HELPOPT (list);
+ 
+   /* dash leaves without a word. */
+@@ -80,5 +81,6 @@ int
+ logout_builtin (WORD_LIST *list)
+ {
+-  CHECK_HELPOPT (list);
++  if (bashos_dash_mode == 0)
++    CHECK_HELPOPT (list);
+ 
+   if (login_shell == 0 /* && interactive */)
+--- builtins/printf.def
++++ builtins/printf.def
+@@ -487,10 +487,12 @@ printf_builtin (WORD_LIST *list)
+ 	    }
+ 	    
++	  if (bashos_dash_mode && fmt != modstart)
++	    {
++	      builtin_error ("%.*s: invalid directive", (int)(modstart - start + 1), start);
++	      PRETURN (EX_BADUSAGE);
++	    }
+ 	  if (*fmt == 0 && bashos_dash_mode)
+ 	    {
+-	      if (fmt - start == 2 && start[1] == 'z')
+-		builtin_error ("%s: invalid directive", start);
+-	      else
+-		builtin_error ("missing format character");
++	      builtin_error ("missing format character");
+ 	      PRETURN (EX_BADUSAGE);
+ 	    }
+@@ -502,7 +504,7 @@ printf_builtin (WORD_LIST *list)
+ 
+ 	  convch = *fmt;
+-	  if (bashos_dash_mode && (convch == 'q' || convch == 'Q'))
++	  if (bashos_dash_mode && strchr ("qQ(", convch))
+ 	    {
+-	      builtin_error (_("%%%c: invalid directive"), convch);
++	      builtin_error ("%.*s: invalid directive", (int)(fmt - start + 1), start);
+ 	      PRETURN (EX_BADUSAGE);
+ 	    }
+@@ -832,5 +834,5 @@ printf_builtin (WORD_LIST *list)
+ 	      if (bashos_dash_mode)
+ 		{
+-		  builtin_error ("%%%c: invalid directive", convch);
++		  builtin_error ("%s: invalid directive", start);
+ 		  PRETURN (EX_BADUSAGE);
+ 		}
+--- builtins/read.def
++++ builtins/read.def
+@@ -305,11 +305,14 @@ read_builtin (WORD_LIST *list)
+   ignore_delim = nflag = 0;
+ 
++  if (bashos_dash_mode)
++    {
++      if (bashos_dash_read_args (&list, &raw, &prompt))
++	return (EX_USAGE);
++      loptend = list;
++    }
++  else
++    {
+   reset_internal_getopt ();
+-  {
+-    extern int bashos_dash_badopt (WORD_LIST *, const char *);
+-    if (bashos_dash_mode && bashos_dash_badopt (list, "rp"))
+-      return (EX_BADUSAGE);
+-  }
+-  while ((opt = internal_getopt (list, bashos_dash_mode ? "rp:" : "Eersa:d:i:n:p:t:u:N:")) != -1)
++  while ((opt = internal_getopt (list, "Eersa:d:i:n:p:t:u:N:")) != -1)
+     {
+       switch (opt)
+@@ -391,24 +394,13 @@ read_builtin (WORD_LIST *list)
+ 	  break;
+ 	case GETOPT_HELP:
+-	  if (bashos_dash_mode)
+-	    {
+-	      builtin_error (_("Illegal option --"));
+-	      return (EX_BADUSAGE);
+-	    }
+ 	  builtin_help ();
+ 	  return (EX_USAGE);
+ 	default:
+-	  if (bashos_dash_mode)
+-	    return (EX_BADUSAGE);
+ 	  builtin_usage ();
+ 	  return (EX_USAGE);
+ 	}
+     }
+-  list = loptend;
+-  if (bashos_dash_mode && list == 0)
+-    {
+-      builtin_error (_("arg count"));
+-      return (EX_BADUSAGE);
+     }
++  list = loptend;
+ 
+   /* `read -t 0 var' tests whether input is available with select/FIONREAD,
+@@ -764,5 +756,5 @@ read_builtin (WORD_LIST *list)
+ 
+       /* dash treats a read from a directory as EOF, clearing the targets. */
+-      if (bashos_dash_mode && retval < 0 && errno == EISDIR)
++      if (bashos_dash_mode && retval < 0 && (errno == EISDIR || errno == EBADF))
+         retval = 0;
+ 
+--- builtins/return.def
++++ builtins/return.def
+@@ -57,5 +57,6 @@ int
+ return_builtin (WORD_LIST *list)
+ {
+-  CHECK_HELPOPT (list);
++  if (bashos_dash_mode == 0)
++    CHECK_HELPOPT (list);
+ 
+   return_catch_value = get_exitstat (list);
+--- builtins/set.def
++++ builtins/set.def
+@@ -698,4 +698,21 @@ reset_shell_options (void)
+ }
+ 
++/* NAME is one sh takes after -o. */
++int
++bashos_dash_option_name (const char *name)
++{
++  static const char *const dash_o[] = {
++	"errexit", "noglob", "ignoreeof", "interactive", "monitor", "noexec",
++	"stdin", "xtrace", "verbose", "vi", "emacs", "noclobber", "allexport",
++	"notify", "nounset", "privileged", "nolog", "pipefail", "debug", 0
++  };
++  int i;
++
++  for (i = 0; dash_o[i]; i++)
++    if (STREQ (dash_o[i], name))
++      return 1;
++  return 0;
++}
++
+ /* Set some flags from the word values in the input list.  If LIST is empty,
+    then print out the values of the variables instead.  If LIST contains
+@@ -710,5 +727,8 @@ set_builtin (WORD_LIST *list)
+   if (list == 0)
+     {
+-      print_all_shell_variables ();
++      if (bashos_dash_mode)
++	bashos_dash_showvars ();
++      else
++	print_all_shell_variables ();
+       return (sh_chkwrite (EXECUTION_SUCCESS));
+     }
+@@ -720,9 +740,4 @@ set_builtin (WORD_LIST *list)
+       char *a;
+       int k;
+-      static const char *const dash_o[] = {
+-	"errexit", "noglob", "ignoreeof", "interactive", "monitor", "noexec",
+-	"stdin", "xtrace", "verbose", "vi", "emacs", "noclobber", "allexport",
+-	"notify", "nounset", "privileged", "nolog", "pipefail", "debug", 0
+-      };
+ 
+       for (l = list; l && ((a = l->word->word)[0] == '-' || a[0] == '+') && a[1]; l = l->next)
+@@ -736,7 +751,5 @@ set_builtin (WORD_LIST *list)
+ 		  continue;
+ 		l = l->next;
+-		for (k = 0; dash_o[k] && STREQ (dash_o[k], l->word->word) == 0; k++)
+-		  ;
+-		if (dash_o[k] == 0)
++		if (bashos_dash_option_name (l->word->word) == 0)
+ 		  {
+ 		    builtin_error ("Illegal option -o %s", l->word->word);
+@@ -868,5 +881,9 @@ set_builtin (WORD_LIST *list)
+   /* Assigning $1 ... $n */
+   if (list || force_assignment)
+-    remember_args (list, 1);
++    {
++      remember_args (list, 1);
++      if (bashos_dash_mode)
++	bashos_dash_getopts_reset ();
++    }
+   /* Set up new value of $SHELLOPTS */
+   if (opts_changed)
+@@ -934,5 +951,4 @@ unset_builtin (WORD_LIST *list)
+ 
+   {
+-    extern int bashos_dash_badopt (WORD_LIST *, const char *);
+     if (bashos_dash_mode && bashos_dash_badopt (list, "fv"))
+       return (EX_USAGE);
+--- builtins/setattr.def
++++ builtins/setattr.def
+@@ -76,5 +76,4 @@ int
+ export_builtin (WORD_LIST *list)
+ {
+-  extern int bashos_dash_badopt (WORD_LIST *, const char *);
+   if (bashos_dash_mode && bashos_dash_badopt (list, "p"))
+     return (EX_USAGE);
+@@ -109,5 +108,4 @@ int
+ readonly_builtin (WORD_LIST *list)
+ {
+-  extern int bashos_dash_badopt (WORD_LIST *, const char *);
+   if (bashos_dash_mode && bashos_dash_badopt (list, "p"))
+     return (EX_USAGE);
+--- builtins/shift.def
++++ builtins/shift.def
+@@ -61,5 +61,6 @@ shift_builtin (WORD_LIST *list)
+   int itimes, nargs;
+ 
+-  CHECK_HELPOPT (list);
++  if (bashos_dash_mode == 0)
++    CHECK_HELPOPT (list);
+ 
+   if (get_numeric_arg (list, 0, &times) == 0)
+@@ -105,4 +106,6 @@ shift_builtin (WORD_LIST *list)
+ 
+   invalidate_cached_quoted_dollar_at ();
++  if (bashos_dash_mode)
++    bashos_dash_getopts_reset ();
+ 
+   return (EXECUTION_SUCCESS);
+--- builtins/source.def
++++ builtins/source.def
+@@ -139,4 +139,6 @@ source_builtin (WORD_LIST *list)
+   list = loptend;
+ 
++  if (list == 0 && bashos_dash_mode)
++    return (EXECUTION_SUCCESS);
+   if (list == 0)
+     {
+@@ -222,4 +224,6 @@ source_builtin (WORD_LIST *list)
+     }
+ 
++  unwind_protect_pointer (bashos_dash_context);
++  bashos_dash_context = filename;
+   result = source_file (filename, (list && list->next && bashos_dash_mode == 0));
+ 
+--- builtins/test.def
++++ builtins/test.def
+@@ -146,5 +146,5 @@ test_builtin (WORD_LIST *list)
+       if (this_command_name[0] == '[' && !this_command_name[1])
+ 	{
+-	  builtin_error (_("missing `]'"));
++	  builtin_error (bashos_dash_mode ? "missing ]" : _("missing `]'"));
+ 	  return (EX_BADUSAGE);
+ 	}
+--- builtins/trap.def
++++ builtins/trap.def
+@@ -119,5 +119,4 @@ trap_builtin (WORD_LIST *list)
+ 
+   {
+-    extern int bashos_dash_badopt (WORD_LIST *, const char *);
+     if (bashos_dash_mode && bashos_dash_badopt (list, ""))
+       return (EX_USAGE);
+@@ -164,4 +163,9 @@ trap_builtin (WORD_LIST *list)
+       initialize_terminating_signals ();
+       get_all_original_signals ();
++      if (bashos_dash_mode)
++	{
++	  bashos_dash_showtraps ();
++	  return (sh_chkwrite (EXECUTION_SUCCESS));
++	}
+       if (dflags & DISP_TRAPCMD)
+ 	dflags |= posixly_correct ? DISP_ALLSIGS : 0;
+@@ -190,4 +194,6 @@ trap_builtin (WORD_LIST *list)
+ 		signal_object_p (first_arg, opt) && list->next == 0)
+ 	operation = REVERT;
++      else if (bashos_dash_mode && list->next == 0)
++	operation = REVERT;
+       else
+ 	{
+@@ -216,7 +222,8 @@ trap_builtin (WORD_LIST *list)
+       while (list)
+ 	{
+-	  sig = decode_signal (list->word->word, opt);
++	  sig = bashos_dash_mode ? bashos_dash_signal (list->word->word, 0)
++				 : decode_signal (list->word->word, opt);
+ 
+-	  if (bashos_dash_mode && (sig >= NSIG || sig == NO_SIG))
++	  if (bashos_dash_mode && sig < 0)
+ 	    {
+ 	      /* dash writes this one without the shell name and line */
+--- builtins/type.def
++++ builtins/type.def
+@@ -193,4 +193,19 @@ type_builtin (WORD_LIST *list)
+ }
+ 
++/* Reserved words of Bash that are plain words in sh. */
++static int
++bash_only_keyword (const char *s)
++{
++  static const char *const words[] = {
++    "time", "select", "function", "coproc", "[[", "]]", 0
++  };
++  int i;
++
++  for (i = 0; words[i]; i++)
++    if (STREQ (s, words[i]))
++      return 1;
++  return 0;
++}
++
+ /*
+  * Describe COMMAND as required by the type and command builtins.
+@@ -234,5 +249,5 @@ describe_command (char *command, int dflags)
+       else if (dflags & CDESC_REUSABLE)
+ 	{
+-	  x = sh_single_quote (alias->value);
++	  x = bashos_dash_mode ? bashos_dash_quote (alias->value) : sh_single_quote (alias->value);
+ 	  printf ("alias %s=%s\n", command, x);
+ 	  free (x);
+@@ -247,5 +262,6 @@ describe_command (char *command, int dflags)
+ 
+   /* Command is a shell reserved word? */
+-  if (((dflags & CDESC_FORCE_PATH) == 0) && (i = find_reserved_word (command)) >= 0)
++  if (((dflags & CDESC_FORCE_PATH) == 0) && (i = find_reserved_word (command)) >= 0 &&
++      (bashos_dash_mode == 0 || bash_only_keyword (command) == 0))
+     {
+       if (dflags & CDESC_TYPE)
+@@ -344,5 +360,5 @@ describe_command (char *command, int dflags)
+     {
+       f = file_status (command);
+-      if (f & FS_EXECABLE)
++      if (bashos_dash_mode ? (f & FS_EXISTS) : (f & FS_EXECABLE))
+ 	{
+ 	  if (dflags & CDESC_TYPE)
+@@ -440,4 +456,8 @@ describe_command (char *command, int dflags)
+ 	printf ("%s\n", full_path);
+ 
++      /* sh remembers where it found the command. */
++      if (bashos_dash_mode && (dflags & CDESC_STDPATH) == 0 && absolute_program (command) == 0)
++	phash_insert (command, full_path, 0, 0);
++
+       free (full_path);
+       full_path = (char *)NULL;
+--- builtins/wait.def
++++ builtins/wait.def
+@@ -123,4 +123,12 @@ wait_builtin (WORD_LIST *list)
+   vname = NULL;
+   pidvar = (SHELL_VAR *)NULL;
++  if (bashos_dash_mode)
++    {
++      if (bashos_dash_badopt (list, ""))
++	return (EX_USAGE);
++      loptend = (list && STREQ (list->word->word, "--")) ? list->next : list;
++    }
++  else
++    {
+   reset_internal_getopt ();
+   while ((opt = internal_getopt (list, "fnp:")) != -1)
+@@ -146,4 +154,5 @@ wait_builtin (WORD_LIST *list)
+ 	}
+     }
++    }
+   list = loptend;
+ 
+@@ -206,4 +215,10 @@ wait_builtin (WORD_LIST *list)
+     }
+ 
++  if (bashos_dash_mode)
++    {
++      status = bashos_dash_wait (list);
++      WAIT_RETURN (status);
++    }
++
+   /* We support jobs or pids.
+      wait <pid-or-job> [pid-or-job ...] */
+--- /dev/null
++++ dash-syntax.h
+@@ -0,0 +1,568 @@
++/* dash-syntax.h - the grammar of sh, for syntax errors.  Included by parse.y.
++
++   Copyright (C) 2026 bash-os contributors
++
++   This program is free software: you can redistribute it and/or modify
++   it under the terms of the GNU General Public License as published by
++   the Free Software Foundation, either version 3 of the License, or
++   (at your option) any later version.
++
++   This program is distributed in the hope that it will be useful,
++   but WITHOUT ANY WARRANTY; without even the implied warranty of
++   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++   GNU General Public License for more details.
++
++   You should have received a copy of the GNU General Public License
++   along with this program.  If not, see <http://www.gnu.org/licenses/>.  */
++
++/* Run as sh, each token goes through syntax_token () on its way to the
++   parser.  It follows the grammar of the Debian /bin/sh, dash, with a stack
++   of the open constructs, so that an error names the same token and the same
++   expected word as dash does, and things only Bash's grammar takes are
++   errors.  It also puts braces round a function body that is a simple
++   command, which dash takes and Bash's grammar does not. */
++
++/* The open constructs, by what can end their list of commands. */
++enum { IN_TOP, IN_IF, IN_THEN, IN_ELSE, IN_WHILE, IN_DO, IN_CASE, IN_PAREN, IN_BRACE, IN_COMSUB, IN_FUNCTION };
++
++/* The place in the innermost construct. */
++enum {
++  AT_LIST,		/* start of a list that needs a command */
++  AT_OPTLIST,		/* start of a list that may be empty */
++  AT_NEXT,		/* after a separator */
++  AT_OPERAND,		/* after && or || */
++  AT_PIPE,		/* after | */
++  AT_NEGATED,		/* after ! */
++  AT_BODY,		/* after NAME () */
++  IN_SIMPLE,		/* in a simple command */
++  AFTER_COMPOUND,	/* after a compound command; redirections may follow */
++  AFTER_COMMAND,
++  AT_PAREN,		/* after NAME ( */
++  AT_FORVAR, AFTER_FORVAR, AT_FORWORD, AT_DO,
++  AT_CASEWORD, AFTER_CASEWORD, AT_CLAUSE, AT_PATTERN, AFTER_PATTERN
++};
++
++struct syntax_state
++{
++  unsigned char *open;		/* stack of constructs */
++  int depth, size;
++  int place;
++  int filename;			/* a redirection needs its word */
++  int words, other;		/* words, and other parts, of the simple command */
++  int bad_name;
++  int queued;			/* tokens to return before reading more */
++  int recheck;			/* the last of them is not checked yet */
++  struct { int token; YYSTYPE value; } queue[2];
++};
++
++static struct syntax_state *syntax;
++static char *syntax_msg;	/* the error, until it is reported */
++static int syntax_at_newline;	/* a newline was the wrong token */
++
++/* Start with the next command. */
++void
++bashos_syntax_reset (void)
++{
++  if (bashos_dash_mode == 0)
++    return;
++  if (syntax == 0)
++    {
++      syntax = (struct syntax_state *)xmalloc (sizeof (*syntax));
++      syntax->size = 16;
++      syntax->open = (unsigned char *)xmalloc (syntax->size);
++    }
++  syntax->depth = syntax->queued = syntax->recheck = syntax->filename = 0;
++  syntax->open[0] = IN_TOP;
++  syntax->place = AT_LIST;
++  FREE (syntax_msg);
++  syntax_msg = 0;
++  syntax_at_newline = 0;
++}
++
++static void
++syntax_free (struct syntax_state *s)
++{
++  if (s)
++    {
++      free (s->open);
++      free (s);
++    }
++}
++
++static void
++syntax_open (int construct, int place)
++{
++  if (++syntax->depth == syntax->size)
++    syntax->open = (unsigned char *)xrealloc (syntax->open, syntax->size *= 2);
++  syntax->open[syntax->depth] = construct;
++  syntax->place = place;
++}
++
++static int
++syntax_is_redirection (int tok)
++{
++  switch (tok)
++    {
++    case NUMBER: case '<': case '>': case LESS_LESS: case LESS_LESS_MINUS: case GREATER_GREATER:
++    case LESS_AND: case GREATER_AND: case LESS_GREATER: case GREATER_BAR:
++      return 1;
++    }
++  return 0;
++}
++
++static int
++syntax_is_word (int tok)
++{
++  return (tok == WORD || tok == ASSIGNMENT_WORD);
++}
++
++/* TOK is not what the grammar wants, which is EXPECTED if that is not 0. */
++static int
++syntax_fail (int tok, const char *expected)
++{
++  char *text, *quoted;
++  const char *what;
++
++  syntax_at_newline = tok == '\n';
++  text = 0;
++  if (tok == 0 || tok == yacc_EOF)
++    what = "end of file";
++  else if (tok == '\n')
++    what = "newline";
++  else if (syntax_is_word (tok))
++    what = "word";
++  else if (syntax_is_redirection (tok))
++    what = "redirection";
++  else
++    {
++      text = error_token_from_token (tok);
++      what = text ? text : "";
++    }
++  quoted = (char *)xmalloc (strlen (what) + 32);
++  sprintf (quoted, text ? "\"%s\" unexpected" : "%s unexpected", what);
++  FREE (text);
++  if (expected)
++    {
++      quoted = (char *)xrealloc (quoted, strlen (quoted) + strlen (expected) + 32);
++      sprintf (quoted + strlen (quoted), STREQ (expected, "word") ? " (expecting %s)" : " (expecting \"%s\")", expected);
++    }
++  syntax_msg = quoted;
++  return 0;
++}
++
++static int
++syntax_is_reserved (int tok)
++{
++  switch (tok)
++    {
++    case IF: case THEN: case ELSE: case ELIF: case FI: case CASE: case ESAC: case FOR: case WHILE:
++    case UNTIL: case DO: case DONE: case IN: case BANG: case '{': case '}':
++      return 1;
++    }
++  return 0;
++}
++
++/* TOK, or the token for the reserved word it spells. */
++static int
++syntax_reserved (int tok)
++{
++  int i;
++
++  if (tok == WORD)
++    for (i = 0; word_token_alist[i].word; i++)
++      if (STREQ (yylval.word->word, word_token_alist[i].word) && syntax_is_reserved (word_token_alist[i].token))
++	return word_token_alist[i].token;
++  return tok;
++}
++
++static int
++syntax_fail_name (const char *what)
++{
++  syntax_msg = (char *)xmalloc (32);
++  sprintf (syntax_msg, "Bad %s", what);
++  return 0;
++}
++
++static int
++syntax_ends_list (int tok)
++{
++  switch (tok)
++    {
++    case 0: case yacc_EOF: case ')': case SEMI_SEMI: case THEN: case DO: case DONE:
++    case ELIF: case ELSE: case ESAC: case FI: case '}':
++      return 1;
++    }
++  return 0;
++}
++
++/* The list of commands in the innermost construct ended before TOK. */
++static int
++syntax_end_list (int tok)
++{
++  unsigned char *in = &syntax->open[syntax->depth];
++  int again;
++
++  again = -1;
++  switch (*in)
++    {
++    case IN_IF:
++      if (tok != THEN)
++	return syntax_fail (tok, "then");
++      again = IN_THEN;
++      break;
++    case IN_THEN:
++      if (tok == ELIF)
++	again = IN_IF;
++      else if (tok == ELSE)
++	again = IN_ELSE;
++      else if (tok != FI)
++	return syntax_fail (tok, "fi");
++      break;
++    case IN_ELSE:
++      if (tok != FI)
++	return syntax_fail (tok, "fi");
++      break;
++    case IN_WHILE:
++      if (tok != DO)
++	return syntax_fail (tok, "do");
++      again = IN_DO;
++      break;
++    case IN_DO:
++      if (tok != DONE)
++	return syntax_fail (tok, "done");
++      break;
++    case IN_CASE:
++      if (tok == SEMI_SEMI)
++	{
++	  syntax->place = AT_CLAUSE;
++	  return 1;
++	}
++      if (tok != ESAC)
++	return syntax_fail (tok, ";;");
++      break;
++    case IN_PAREN:
++    case IN_COMSUB:
++      if (tok != ')')
++	return syntax_fail (tok, ")");
++      break;
++    case IN_BRACE:
++      if (tok != '}')
++	return syntax_fail (tok, "}");
++      break;
++    }
++  if (again >= 0)
++    {
++      *in = again;
++      syntax->place = AT_LIST;
++    }
++  else
++    {
++      syntax->depth--;
++      syntax->place = AFTER_COMPOUND;
++    }
++  return 1;
++}
++
++/* Return TOK, now or after what is queued, with its value. */
++static int
++syntax_queue (int first, int tok)
++{
++  syntax->queue[syntax->queued].token = tok;
++  syntax->queue[syntax->queued++].value = yylval;
++  return first;
++}
++
++/* TOK starts a command, or is an error. */
++static int
++syntax_start (int tok)
++{
++  int place = syntax->place;
++
++  switch (tok)
++    {
++    case IF:
++      syntax_open (IN_IF, AT_LIST);
++      return 1;
++    case WHILE:
++    case UNTIL:
++      syntax_open (IN_WHILE, AT_LIST);
++      return 1;
++    case FOR:
++      syntax_open (IN_DO, AT_FORVAR);
++      return 1;
++    case CASE:
++      syntax_open (IN_CASE, AT_CASEWORD);
++      return 1;
++    case '(':
++      syntax_open (IN_PAREN, AT_LIST);
++      return 1;
++    case '{':
++      syntax_open (IN_BRACE, AT_LIST);
++      return 1;
++    case BANG:
++      if (place == AT_PIPE || place == AT_NEGATED || place == AT_BODY)
++	return syntax_fail (tok, 0);
++      syntax->place = AT_NEGATED;
++      return 1;
++    }
++  if (syntax_is_word (tok) == 0 && syntax_is_redirection (tok) == 0)
++    return syntax_fail (tok, 0);
++  if (place == AT_BODY)
++    syntax_open (IN_FUNCTION, IN_SIMPLE);
++  syntax->place = IN_SIMPLE;
++  syntax->words = tok == WORD;
++  syntax->other = tok != WORD;
++  syntax->filename = tok == NUMBER ? 1 : (syntax->other && tok != ASSIGNMENT_WORD) ? 2 : 0;
++  if (tok == WORD)
++    syntax->bad_name = (yylval.word->flags & (W_QUOTED|W_HASDOLLAR)) || legal_identifier (yylval.word->word) == 0 ||
++		       find_special_builtin (yylval.word->word) != 0;
++  return 1;
++}
++
++/* Follow the grammar over TOK.  Return 0 if it is an error, otherwise 1, or
++   2 if the simple command that is a function body ended before TOK. */
++static int
++syntax_step (int tok)
++{
++  if (tok == '\n' && syntax->filename == 0)
++    switch (syntax->place)
++      {
++      case AT_LIST: case AT_OPTLIST: case AT_NEXT: case AT_OPERAND: case AT_PIPE: case AT_BODY:
++      case AFTER_FORVAR: case AT_DO: case AFTER_CASEWORD: case AT_CLAUSE:
++	return 1;
++      }
++
++  if (syntax->filename)
++    {
++      if (syntax_is_redirection (tok) && syntax->filename == 1)
++	{
++	  syntax->filename = tok == NUMBER ? 1 : 2;
++	  return 1;
++	}
++      if (tok == NUMBER && shell_input_line && shell_input_line[shell_input_line_index] &&
++	  strchr ("<>", shell_input_line[shell_input_line_index]))
++	return syntax_fail ('>', 0);
++      if (syntax_is_word (tok) == 0 && tok != NUMBER && tok != '-')
++	return syntax_fail (tok, 0);
++      syntax->filename = 0;
++      return 1;
++    }
++
++  switch (syntax->place)
++    {
++    case AT_LIST:
++    case AT_OPTLIST:
++    case AT_NEXT:
++      if (syntax->depth == 0)
++	{
++	  if (tok == 0 || tok == yacc_EOF)
++	    return 1;
++	}
++      else if (syntax_ends_list (tok) && (syntax->place != AT_LIST || tok == 0 || tok == yacc_EOF))
++	return syntax_end_list (tok);
++      return syntax_start (tok);
++
++    case AT_OPERAND:
++    case AT_PIPE:
++    case AT_NEGATED:
++    case AT_BODY:
++      return syntax_start (tok);
++
++    case IN_SIMPLE:
++      if (tok == '(' && syntax->words == 1 && syntax->other == 0)
++	{
++	  syntax->place = AT_PAREN;
++	  return 1;
++	}
++      if (syntax_is_word (tok))
++	{
++	  syntax->words++;
++	  return 1;
++	}
++      /* FALLTHROUGH */
++    case AFTER_COMPOUND:
++      if (syntax_is_redirection (tok))
++	{
++	  syntax->other = 1;
++	  syntax->filename = tok == NUMBER ? 1 : 2;
++	  return 1;
++	}
++      syntax->place = AFTER_COMMAND;
++      /* FALLTHROUGH */
++    case AFTER_COMMAND:
++      if (syntax->open[syntax->depth] == IN_FUNCTION)
++	return 2;
++      switch (tok)
++	{
++	case AND_AND:
++	case OR_OR:
++	  syntax->place = AT_OPERAND;
++	  return 1;
++	case '|':
++	  syntax->place = AT_PIPE;
++	  return 1;
++	case ';':
++	case '&':
++	case '\n':
++	  syntax->place = AT_NEXT;
++	  return 1;
++	}
++      if (syntax->depth == 0)
++	return ((tok == 0 || tok == yacc_EOF) ? 1 : syntax_fail (tok, 0));
++      return syntax_end_list (tok);
++
++    case AT_PAREN:
++      if (tok != ')')
++	return syntax_fail (syntax_is_reserved (tok) ? WORD : tok, ")");
++      if (syntax->bad_name)
++	return syntax_fail_name ("function name");
++      syntax->place = AT_BODY;
++      return 1;
++
++    case AT_FORVAR:
++      if (tok != WORD || (yylval.word->flags & W_QUOTED) || legal_identifier (yylval.word->word) == 0)
++	{
++	  syntax_at_newline = tok == '\n';
++	  return syntax_fail_name ("for loop variable");
++	}
++      syntax->place = AFTER_FORVAR;
++      return 1;
++    case AFTER_FORVAR:
++      if (tok == IN || tok == ';')
++	{
++	  syntax->place = tok == IN ? AT_FORWORD : AT_DO;
++	  return 1;
++	}
++      /* FALLTHROUGH */
++    case AT_DO:
++      if (tok != DO)
++	return syntax_fail (syntax_reserved (tok), "do");
++      syntax->place = AT_LIST;
++      return 1;
++    case AT_FORWORD:
++      if (syntax_is_word (tok))
++	return 1;
++      if (tok != ';' && tok != '\n')
++	return syntax_fail (tok, 0);
++      syntax->place = AT_DO;
++      return 1;
++
++    case AT_CASEWORD:
++      if (syntax_is_word (tok) == 0)
++	return syntax_fail (tok, "word");
++      syntax->place = AFTER_CASEWORD;
++      return 1;
++    case AFTER_CASEWORD:
++      if (tok != IN)
++	return syntax_fail (syntax_reserved (tok), "in");
++      syntax->place = AT_CLAUSE;
++      return 1;
++    case AT_CLAUSE:
++      if (tok == ESAC)
++	{
++	  syntax->depth--;
++	  syntax->place = AFTER_COMPOUND;
++	  return 1;
++	}
++      if (tok == '(')
++	{
++	  syntax->place = AT_PATTERN;
++	  return 1;
++	}
++      /* FALLTHROUGH */
++    case AT_PATTERN:
++      if (syntax_is_word (tok) == 0)
++	{
++	  /* dash takes it for the pattern and stops at the next one. */
++	  if (tok != 0 && tok != yacc_EOF)
++	    {
++	      last_read_token = current_token;
++	      tok = current_token = read_token (READ);
++	      if (last_read_token == NUMBER)
++		tok = current_token = read_token (READ);
++	      if (syntax_is_reserved (tok))
++		tok = WORD;
++	    }
++	  return syntax_fail (tok, ")");
++	}
++      syntax->place = AFTER_PATTERN;
++      return 1;
++    case AFTER_PATTERN:
++      if (tok != '|' && tok != ')')
++	return syntax_fail (tok, ")");
++      syntax->place = tok == '|' ? AT_PATTERN : AT_OPTLIST;
++      return 1;
++    }
++  return 1;
++}
++
++/* TOK was read.  Return the token for the parser. */
++static int
++syntax_token (int tok)
++{
++  int place, seen;
++
++  if (tok == DOLPAREN)
++    {
++      syntax_open (IN_COMSUB, AT_OPTLIST);
++      return tok;
++    }
++  if (syntax == 0 || syntax_msg)
++    return tok;
++
++  /* The newline Bash adds to a string is dash's end of file. */
++  seen = tok;
++  if (tok == '\n' && bash_input.type == st_string && bash_input.location.string && *bash_input.location.string == '\0' &&
++      pushed_string_list == 0)
++    seen = yacc_EOF;
++
++  place = syntax->place;
++  switch (syntax_step (seen))
++    {
++    case 0:
++      /* The parser has no rule for this one.  A script ends here; an
++	 interactive shell goes on after the line. */
++      syntax->queued = syntax->recheck = 0;
++      if (interactive == 0)
++	syntax_queue (0, yacc_EOF);
++      else if (tok == '\n' || tok == 0 || tok == yacc_EOF)
++	syntax_queue (0, tok);
++      return COND_ERROR;
++    case 1:
++      if (place != AT_BODY || syntax->open[syntax->depth] != IN_FUNCTION)
++	return tok;
++      open_brace_count++;
++      set_compoundcmd_top ('{');	/* } */
++      return syntax_queue ('{', tok);	/* } */
++    default:
++      syntax->depth--;
++      open_brace_count--;
++      syntax->queue[0].token = '}';
++      syntax->queued = 1;
++      syntax->recheck = 1;
++      syntax_queue (0, tok);
++      return ';';
++    }
++}
++
++static int
++syntax_next (void)
++{
++  int tok;
++
++  tok = syntax->queue[0].token;
++  yylval = syntax->queue[0].value;
++  syntax->queue[0] = syntax->queue[1];
++  if (--syntax->queued == 0 && syntax->recheck)
++    {
++      syntax->recheck = 0;
++      tok = syntax_token (tok);
++    }
++  return tok;
++}
++
++static int
++syntax_queued (void)
++{
++  return (syntax && syntax->queued);
++}
+--- error.c
++++ error.c
+@@ -61,4 +61,9 @@ extern const char * const bash_badsub_errmsg;
+ static void error_prolog (int);
+ 
++/* bash-os: eval, or the file named to `.', when one is running.  As sh, the
++   errors of the commands in it start with that. */
++char *bashos_dash_context;
++
++
+ /* The current maintainer of the shell.  You change this in the
+    Makefile. */
+@@ -204,4 +209,6 @@ error_prolog (int print_lineno)
+   else
+     fprintf (stderr, "%s: ", ename);
++  if (bashos_dash_mode && bashos_dash_context)
++    fprintf (stderr, "%s: ", bashos_dash_context);
+ }
+ 
+@@ -622,4 +629,11 @@ void
+ err_readonly (const char *s)
+ {
++  extern void builtin_error (const char *, ...);
++
++  if (bashos_dash_mode && executing_builtin && this_command_name && *this_command_name)
++    {
++      builtin_error ("%s: is read only", s);
++      return;
++    }
+   report_error (bashos_dash_mode ? _("%s: is read only") : _("%s: readonly variable"), s);
+ }
+--- error.h
++++ error.h
+@@ -22,4 +22,6 @@
+ #define _ERROR_H_
+ 
++extern char *bashos_dash_context;
++
+ #include "stdc.h"
+ 
+--- eval.c
++++ eval.c
+@@ -115,4 +115,6 @@ reader_loop (void)
+ 	      if (last_command_exit_value == 0)
+ 		set_exit_status (EXECUTION_FAILURE);
++	      if (bashos_dash_mode && last_command_exit_value == EXECUTION_FAILURE)
++		set_exit_status (EX_BADUSAGE);
+ 	      if (subshell_environment)
+ 		{
+@@ -367,4 +369,5 @@ parse_command (void)
+   parsing_command = 1;
+   current_command_line_count = 0;
++  bashos_syntax_reset ();
+   r = yyparse ();
+ 
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -3094,6 +3094,6 @@ execute_for_command (FOR_COM *for_command)
+ 	  if (v && readonly_p (v) && interactive_shell == 0 && posixly_correct)
+ 	    {
+-	      last_command_exit_value = EXECUTION_FAILURE;
+-	      jump_to_top_level (FORCE_EOF);
++	      last_command_exit_value = bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE;
++	      jump_to_top_level (bashos_dash_mode ? EXITPROG : FORCE_EOF);
+ 	    }
+ 	  else
+@@ -3596,6 +3596,6 @@ execute_select_command (SELECT_COM *select_command)
+ 	  if (v && readonly_p (v) && interactive_shell == 0 && posixly_correct)
+ 	    {
+-	      last_command_exit_value = EXECUTION_FAILURE;
+-	      jump_to_top_level (FORCE_EOF);
++	      last_command_exit_value = bashos_dash_mode ? EX_BADUSAGE : EXECUTION_FAILURE;
++	      jump_to_top_level (bashos_dash_mode ? EXITPROG : FORCE_EOF);
+ 	    }
+ 	  else
+@@ -4616,4 +4616,7 @@ execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, i
+   if (the_printed_command)
+     the_printed_command[0] = '\0';
++  if (bashos_dash_mode && simple_command->redirects)
++    bashos_dash_check_redirections (simple_command->redirects);
++
+   print_simple_command (simple_command);
+ 
+@@ -4862,4 +4865,9 @@ itrace("execute_simple_command: posix mode tempenv assignment error");
+ #endif
+       last_command_exit_value = EXECUTION_FAILURE;
++      if (bashos_dash_mode && interactive_shell == 0)
++	{
++	  last_command_exit_value = EX_BADUSAGE;
++	  jump_to_top_level (EXITPROG);
++	}
+ #if defined (STRICT_POSIX)
+       jump_to_top_level ((interactive_shell == 0) ? FORCE_EOF : DISCARD);
+@@ -5561,5 +5569,6 @@ execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int su
+      posixly_correct is set, but we should propagate the temporary environment
+      to the enclosing environment only for special builtins. */
+-  isbltinenv = (builtin == source_builtin || builtin == eval_builtin || builtin == unset_builtin || builtin == mapfile_builtin);
++  isbltinenv = (builtin == source_builtin || builtin == eval_builtin || builtin == unset_builtin || builtin == mapfile_builtin ||
++		 (bashos_dash_mode && this_command_name && STREQ (this_command_name, "unset")));
+   should_keep = isbltinenv && builtin != mapfile_builtin;
+ #if defined (HISTORY) && defined (READLINE)
+@@ -5760,4 +5769,5 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
+   char *sfile, *t;
+   sh_getopt_state_t *gs;
++  void *dash_optplace;
+   SHELL_VAR *gv;
+ 
+@@ -5802,4 +5812,9 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
+ 	 OPTIND to force a getopts state reset. */
+       add_unwind_protect (uw_maybe_restore_getopt_state, gs);
++      if (bashos_dash_mode)
++	{
++	  dash_optplace = bashos_dash_getopts_call ();
++	  add_unwind_protect (bashos_dash_getopts_return, dash_optplace);
++	}
+       /* This also, because pop_context has to decrement variable_context */
+       add_unwind_protect (uw_function_misc_cleanup, NULL);      
+@@ -5980,5 +5995,9 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
+   gv = find_variable ("OPTIND");
+   if (gv && gv->context == variable_context)
+-    gs->gs_flags |= 1;
++    {
++      gs->gs_flags |= 1;
++      if (bashos_dash_mode && subshell == 0)
++	bashos_dash_getopts_local (dash_optplace);
++    }
+ 
+   if (subshell == 0)
+@@ -6477,9 +6496,12 @@ execute_disk_command (WORD_LIST *words, REDIRECT *redirects, char *command_line,
+       if (command == 0)
+ 	{
+-	  hookf = find_function (NOTFOUND_HOOK);
++	  hookf = bashos_dash_mode ? (SHELL_VAR *)NULL : find_function (NOTFOUND_HOOK);
+ 	  if (hookf == 0)
+ 	    {
++	      if (bashos_dash_mode && *pathname == '\0')
++		notfound_str = "Permission denied";
+ 	      /* Make sure filenames are displayed using printable characters */
+-	      pathname = printable_filename (pathname, 0);
++	      if (bashos_dash_mode == 0)
++		pathname = printable_filename (pathname, 0);
+ 	      internal_error ("%s: %s", pathname, notfound_str);
+ 	      exit (EX_NOTFOUND);	/* Posix.2 says the exit status is 127 */
+@@ -6716,8 +6738,19 @@ shell_execve (char *command, char **args, char **env)
+       /* make sure this is set correctly for file_error/report_error */
+       last_command_exit_value = (i == ENOENT) ?  EX_NOTFOUND : EX_NOEXEC; /* XXX Posix.2 says that exit status is 126 */
++      if (bashos_dash_mode && i == EACCES && absolute_program (args[0]) == 0 && this_shell_builtin != exec_builtin)
++	last_command_exit_value = EX_NOTFOUND;
+       /* bash-os: for dash, a path through a non-directory or a symlink loop
+ 	 is a command that was not found. */
+       if (bashos_dash_mode && (i == ENOTDIR || i == ELOOP))
+ 	last_command_exit_value = EX_NOTFOUND;
++      if (bashos_dash_mode)
++	{
++	  /* the name as it was typed, and the plain reason */
++	  (this_shell_builtin == exec_builtin ? builtin_error : internal_error)
++	    ("%s: %s", args[0], (i == ENOENT || i == ENOTDIR || i == ELOOP) ? "not found" :
++			       i == EISDIR ? strerror (EACCES) : strerror (i));
++	  errno = i;
++	  return (last_command_exit_value);
++	}
+       if (file_isdir (command))
+ #if defined (EISDIR)
+@@ -6812,5 +6845,8 @@ shell_execve (char *command, char **args, char **env)
+       if (check_binary_file (sample, sample_len))
+ 	{
+-	  internal_error ("%s: %s: %s", command, _("cannot execute binary file"), strerror (i));
++	  if (bashos_dash_mode)
++	    (this_shell_builtin == exec_builtin ? builtin_error : internal_error) ("%s: %s", args[0], strerror (i));
++	  else
++	    internal_error ("%s: %s: %s", command, _("cannot execute binary file"), strerror (i));
+ 	  errno = i;
+ 	  return (EX_BINARY_FILE);
+--- expr.c
++++ expr.c
+@@ -1196,5 +1196,5 @@ expr_streval (char *tok, int e, struct lvalue *lvalue)
+     v = find_variable_last_nameref (tok, 0);  
+ 
+-  if ((v == 0 || invisible_p (v)) && unbound_vars_is_error)
++  if ((v == 0 || invisible_p (v)) && unbound_vars_is_error && bashos_dash_mode == 0)
+     {
+ #if defined (ARRAY_VARS)
+@@ -1564,8 +1564,16 @@ evalerror (const char *msg)
+   if (bashos_dash_mode)
+     {
+-      if (STREQ (msg, _("value too great for base")))
++      if (STREQ (msg, _("value too great for base")) ||
++	  STREQ (msg, _("arithmetic syntax error in expression")) ||
++	  STREQ (msg, _("attempted assignment to non-variable")) ||
++	  STREQ (msg, _("arithmetic syntax error: invalid arithmetic operator")))
+         msg = "expecting EOF";
+-      else if (STREQ (msg, _("arithmetic syntax error: operand expected")))
++      else if (STREQ (msg, _("arithmetic syntax error: operand expected")) ||
++	       STREQ (msg, _("expression expected")))
+         msg = "expecting primary";
++      else if (STREQ (msg, _("missing `)'")))
++        msg = "expecting ')'";
++      else if (STREQ (msg, _("`:' expected for conditional expression")))
++        msg = "expecting ':'";
+       /* dash preserves whitespace in the original expression. */
+       internal_error (_("arithmetic expression: %s: \"%s\""),
+@@ -1616,4 +1624,6 @@ strlong (char *num, char *end)
+ 	  base = 16;
+ 	  s++;
++	  if (bashos_dash_mode && (s == end || ISXDIGIT (*s) == 0))
++	    evalerror ("expecting EOF");
+ #if STRICT_ARITH_PARSING
+ 	  if (s == end)
+--- flags.c
++++ flags.c
+@@ -28,4 +28,5 @@
+ #include "execute_cmd.h"
+ #include "flags.h"
++#include "builtins/common.h"
+ 
+ #if defined (BANG_HISTORY)
+@@ -255,4 +256,10 @@ change_flag (int flag, int on_or_off)
+ #if defined (JOB_CONTROL)
+     case 'm':
++      if (bashos_dash_mode && on_or_off == FLAG_ON && shell_initialized && bashos_dash_have_tty () == 0)
++	{
++	  builtin_error ("can't access tty; job control turned off");
++	  *value = 0;
++	  break;
++	}
+       set_job_control (on_or_off == FLAG_ON);
+       break;
+@@ -297,4 +304,26 @@ which_set_flags (void)
+   int i, string_index;
+ 
++  /* bash-os: the letters of sh, the Debian /bin/sh, in its order */
++  if (bashos_dash_mode)
++    {
++      static const char letters[] = "pubaCvxnmfe";
++      const char *s;
++      int *value;
++
++      temp = (char *)xmalloc (sizeof (letters) + 3);
++      for (i = 0, s = letters; *s; s++)
++	{
++	  if (*s == 'n' && read_from_stdin)
++	    temp[i++] = 's';
++	  if (*s == 'f' && interactive)
++	    temp[i++] = 'i';
++	  value = find_flag (*s);
++	  if (value != (int *)FLAG_UNKNOWN && *value)
++	    temp[i++] = *s;
++	}
++      temp[i] = '\0';
++      return (temp);
++    }
++
+   temp = (char *)xmalloc (1 + NUM_SHELL_FLAGS + read_from_stdin + want_pending_command);
+   for (i = string_index = 0; shell_flags[i].name; i++)
+--- general.c
++++ general.c
+@@ -1452,4 +1452,7 @@ get_group_array (int *ngp)
+ char *
+ conf_standard_path (void)
++{
++  if (bashos_dash_mode)
++    return (savestring ("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"));
+ {
+ #if defined (_CS_PATH) && defined (HAVE_CONFSTR)
+@@ -1475,4 +1478,5 @@ conf_standard_path (void)
+ #endif /* !_CS_PATH || !HAVE_CONFSTR */
+ }
++}
+ 
+ int
+--- jobs.c
++++ jobs.c
+@@ -257,5 +257,5 @@ static PROCESS *find_process (pid_t, int, int *);
+ static char *current_working_directory (void);
+ static char *job_working_directory (void);
+-static char *j_strsignal (int);
++char *j_strsignal (int);
+ static char *printable_job_status (int, PROCESS *, int);
+ 
+@@ -711,4 +711,6 @@ stop_pipeline (int async, COMMAND *deferred)
+ 	  newjob->flags |= J_ASYNC;
+ 	  js.j_lastasync = newjob;
++	  if (bashos_dash_mode && job_control == 0)
++	    bashos_dash_job_start (newjob);
+ 	}
+       reset_current ();
+@@ -1944,4 +1946,7 @@ describe_pid (pid_t pid)
+   sigset_t set, oset;
+ 
++  if (bashos_dash_mode)
++    return;
++
+   BLOCK_CHILD (set, oset);
+ 
+@@ -1956,5 +1961,5 @@ describe_pid (pid_t pid)
+ }
+ 
+-static char *
++char *
+ j_strsignal (int s)
+ {
+@@ -2142,8 +2147,8 @@ print_pipeline (PROCESS *p, int job_index, int format, FILE *stream)
+ 	  temp = current_working_directory ();
+ 
+-	  if (RUNNING (job_index) && (IS_FOREGROUND (job_index) == 0))
++	  if (RUNNING (job_index) && (IS_FOREGROUND (job_index) == 0) && bashos_dash_mode == 0)
+ 	    fprintf (stream, " &");
+ 
+-	  if (strcmp (temp, jobs[job_index]->wd) != 0)
++	  if (bashos_dash_mode == 0 && strcmp (temp, jobs[job_index]->wd) != 0)
+ 	    fprintf (stream,
+ 	      _("  (wd: %s)"), polite_directory_format (jobs[job_index]->wd));
+@@ -2227,5 +2232,5 @@ pretty_print_job (int job_index, int format, FILE *stream)
+ 
+   if (format != JLIST_NONINTERACTIVE)
+-    fprintf (stream, "[%d]%c ", job_index + 1,
++    fprintf (stream, bashos_dash_mode ? "[%d] %c " : "[%d]%c ", job_index + 1,
+ 	      (job_index == js.j_current) ? '+':
+ 		(job_index == js.j_previous) ? '-' : ' ');
+@@ -2234,5 +2239,5 @@ pretty_print_job (int job_index, int format, FILE *stream)
+     format = JLIST_LONG;
+ 
+-  if (format == JLIST_STANDARD)
++  if (format == JLIST_STANDARD && bashos_dash_mode == 0)
+     fprintf (stream, "%c", ' ');		/* used to be in print_pipeline */
+ 
+@@ -2374,4 +2379,6 @@ make_child (char *command, int flags)
+ 
+       subshell_environment |= SUBSHELL_IGNTRAP;
++      if (bashos_dash_mode)
++	bashos_dash_job_child ();
+ 
+       /* If this ends up being changed to modify or use `command' in the
+@@ -2488,4 +2495,6 @@ make_child (char *command, int flags)
+       /* Place all processes into the jobs array regardless of the
+ 	 state of job_control. */
++      if (bashos_dash_mode && the_pipeline == 0)
++	bashos_dash_job_fork ();
+       child = add_process (command, pid);
+ 
+@@ -3420,4 +3429,7 @@ if (job == NO_JOB)
+ 	}
+ 
++      if (bashos_dash_mode)
++	bashos_dash_job_seen ();
++
+       /* Moved here from set_job_status_and_cleanup, which is in the SIGCHLD
+ 	 signal handler path */
+@@ -3941,8 +3953,8 @@ start_job (int job, int foreground)
+   while (p != jobs[job]->pipe);
+ 
+-  if (foreground == 0)
++  if (foreground == 0 && bashos_dash_mode == 0)
+     printf (" &");
+ 
+-  if (strcmp (wd, jobs[job]->wd) != 0)
++  if (bashos_dash_mode == 0 && strcmp (wd, jobs[job]->wd) != 0)
+     printf ("	(wd: %s)", polite_directory_format (jobs[job]->wd));
+ 
+@@ -4253,4 +4265,6 @@ itrace("waitchld: waitpid returns %d block = %d children_exited = %d", pid, bloc
+       child->status = status;
+       child->running = WIFCONTINUED(status) ? PS_RUNNING : PS_DONE;
++      if (bashos_dash_mode && PEXITED (child))
++	bashos_dash_job_exit (pid, WSTATUS (status));
+ 
+       if (PEXITED (child))
+@@ -4674,5 +4688,5 @@ notify_of_job_status (int wanted)
+ 	    {
+ 	    case JDEAD:
+-	      if (interactive_shell == 0 && termsig && WIFSIGNALED (s) &&
++	      if (bashos_dash_mode == 0 && interactive_shell == 0 && termsig && WIFSIGNALED (s) &&
+ 		  termsig != SIGINT &&
+ #if defined (DONT_REPORT_SIGTERM)
+@@ -4705,5 +4719,8 @@ notify_of_job_status (int wanted)
+ 		      fprintf (stderr, "\n");
+ #else
+-		      print_pipeline (jobs[job]->pipe, job, JLIST_STANDARD, stderr);
++		      if (bashos_dash_mode)
++			fprintf (stderr, "%s%s\n", j_strsignal (termsig), WIFCORED (s) ? " (core dumped)" : "");
++		      else
++			print_pipeline (jobs[job]->pipe, job, JLIST_STANDARD, stderr);
+ #endif
+ 		    }
+@@ -4719,5 +4736,5 @@ notify_of_job_status (int wanted)
+ 		    dir = current_working_directory ();
+ 		  pretty_print_job (job, JLIST_STANDARD, stderr);
+-		  if (dir && strcmp (dir, jobs[job]->wd) != 0)
++		  if (bashos_dash_mode == 0 && dir && strcmp (dir, jobs[job]->wd) != 0)
+ 		    fprintf (stderr,
+ 			     _("(wd now: %s)\n"), polite_directory_format (dir));
+@@ -4774,4 +4791,21 @@ maybe_print_job_notifications (int job)
+ 
+ /* Initialize the job control mechanism, and set up the tty stuff. */
++/* bash-os: sh has job control only with a terminal. */
++int
++bashos_dash_have_tty (void)
++{
++  int fd;
++
++  if ((fd = open ("/dev/tty", O_RDWR)) >= 0)
++    {
++      close (fd);
++      return 1;
++    }
++  for (fd = 2; fd >= 0; fd--)
++    if (isatty (fd))
++      return 1;
++  return 0;
++}
++
+ int
+ initialize_job_control (int force)
+@@ -4783,4 +4817,11 @@ initialize_job_control (int force)
+   shell_pgrp = getpgid (0);
+ 
++  if (bashos_dash_mode && (interactive || force) && bashos_dash_have_tty () == 0)
++    {
++      fprintf (stderr, "%s: 0: can't access tty; job control turned off\n", get_name_for_error ());
++      jobs_m_flag = 0;
++      force = -1;
++    }
++
+   if (shell_pgrp == -1)
+     {
+@@ -4790,5 +4831,5 @@ initialize_job_control (int force)
+ 
+   /* We can only have job control if we are interactive unless we force it. */
+-  if (interactive == 0 && force == 0)
++  if ((interactive == 0 && force == 0) || force < 0)
+     {
+       job_control = 0;
+--- lib/glob/sm_loop.c
++++ lib/glob/sm_loop.c
+@@ -415,5 +415,5 @@ BRACKMATCH (CHAR *p, U_CHAR test, int flags)
+      expression starting with an unquoted circumflex character produces
+      unspecified results.  This implementation treats the two identically. */
+-  if (not = (*p == L('!') || *p == L('^')))
++  if (not = (*p == L('!') || (*p == L('^') && bashos_dash_mode == 0)))
+     ++p;
+ 
+@@ -711,5 +711,5 @@ PATSCAN (CHAR *string, CHAR *end, INT delim,  int flags)
+ 	    {
+ 	      bfirst = s + 1;
+-	      if (*bfirst == L('!') || *bfirst == L('^'))
++	      if (*bfirst == L('!') || (*bfirst == L('^') && bashos_dash_mode == 0))
+ 		bfirst++;
+ 	      bnest++;
+--- lib/glob/smatch.c
++++ lib/glob/smatch.c
+@@ -333,4 +333,5 @@ is_cclass (int c, const char *name)
+ #define CTYPE_T			enum char_class
+ #define IS_CCLASS(C, S)		is_cclass((C), (S))
++extern int bashos_dash_mode;	/* shell.c */
+ #include "sm_loop.c"
+ 
+--- make_cmd.c
++++ make_cmd.c
+@@ -625,5 +625,6 @@ make_here_document (REDIRECT *temp, int lineno)
+ 
+   if (full_line == 0)
+-    internal_warning (_("here-document at line %d delimited by end-of-file (wanted `%s')"), lineno, redir_word);
++    if (bashos_dash_mode == 0)
++      internal_warning (_("here-document at line %d delimited by end-of-file (wanted `%s')"), lineno, redir_word);
+ 
+ document_done:
+@@ -704,5 +705,5 @@ make_redirection (REDIRECTEE source, enum r_instruction instruction, REDIRECTEE
+       w = dest_and_filename.filename;
+       wlen = strlen (w->word) - 1;
+-      if (w->word[wlen] == '-')		/* Yuck */
++      if (w->word[wlen] == '-' && bashos_dash_mode == 0)		/* Yuck */
+         {
+           w->word[wlen] = '\0';
+--- parse.y
++++ parse.y
+@@ -362,4 +362,11 @@ static int compoundcmd_top = -1;
+ static const char *bashos_expect[MAX_COMPOUND_NEST+1];
+ static void bashos_dash_syntax_error (int, const char *);
++static int syntax_next (void);
++static int syntax_token (int);
++static struct syntax_state *syntax;
++static char *syntax_msg;
++static int syntax_at_newline;
++static void syntax_free (struct syntax_state *);
++static int syntax_queued (void);
+ 
+ /* If non-zero, it is the token that we want read_token to return
+@@ -2719,5 +2726,7 @@ shell_getc (int remove_quoted_newline)
+ 				       (shell_input_line_terminator != EOF &&
+ 				        shell_input_line_terminator != READERR)) &&
+-				     shell_eof_token == 0)
++				     shell_eof_token == 0 &&
++	      (bashos_dash_mode == 0 || bash_input.type != st_string ||
++	       (sourcelevel && STREQ (yy_input_name (), "eval") == 0)))	/* only files */
+ 	    fprintf (stderr, "%s\n", shell_input_line);
+ 	}
+@@ -2879,5 +2888,8 @@ pop_alias:
+     {
+ #if defined (FATAL_READERROR)
+-      report_error ("%s: %s", _("script file read error"), strerror (errno));
++      if (bashos_dash_mode == 0 || errno != EISDIR)	/* sh: the same as empty */
++	report_error ("%s: %s", _("script file read error"), strerror (errno));
++      else
++	exit_shell (EXECUTION_SUCCESS);
+       exit_shell (128);		/* POSIX mandated error status */
+ #else
+@@ -3082,4 +3094,6 @@ yylex (void)
+   token_before_that = last_read_token;
+   last_read_token = current_token;
++  if (bashos_dash_mode)
++    return (current_token = syntax_queued () ? syntax_next () : syntax_token (read_token (READ)));
+   current_token = read_token (READ);
+ 
+@@ -3920,5 +3934,6 @@ parse_matched_pair (int qc, int open, int close, size_t *lenp, int flags)
+ 	  free (ret);
+ 	  if ((parser_state & PST_NOERROR) == 0 && bashos_dash_mode)
+-	    bashos_dash_syntax_error (close, 0);
++	    bashos_dash_syntax_error (close, (flags & P_ARITH) ? "Missing '))'" :
++				      (close == '}' && (qc == '"' || (flags & P_DQUOTE))) ? "Unterminated quoted string" : 0);
+ 	  else if ((parser_state & PST_NOERROR) == 0)
+ 	    parser_error (start_lineno, _("unexpected EOF while looking for matching `%c'"), close);
+@@ -5750,5 +5765,6 @@ got_token:
+   if MBTEST(all_digit_token && (character == '<' || character == '>' ||
+ 		    last_read_token == LESS_AND ||
+-		    last_read_token == GREATER_AND))
++		    last_read_token == GREATER_AND) &&
++	    (bashos_dash_mode == 0 || token_index == 1))
+       {
+ 	if (valid_number (token, &lvalue) && (int)lvalue == lvalue)
+@@ -6967,4 +6983,20 @@ report_syntax_error (const char *message)
+ }
+ 
++/* NAME, of the input being parsed, is not one sh puts in an error. */
++static int
++input_is_command_text (const char *name)
++{
++  static const char *const names[] = {
++    "-c", "trap", "exit trap", "command substitution", "process substitution", "fc", 0
++  };
++  int i;
++
++  for (i = 0; names[i]; i++)
++    if (STREQ (name, names[i]))
++      return 1;
++  i = strlen (name) - 5;
++  return ((i > 0 && STREQ (name + i, " trap")) || STREQ (name, get_name_for_error ()));
++}
++
+ /* bash-os: as /bin/sh, report a syntax error in dash's words:
+    `Syntax error: "fi" unexpected', `Syntax error: end of file unexpected
+@@ -6972,5 +7004,5 @@ report_syntax_error (const char *message)
+    nested construct still needs. */
+ static void
+-bashos_dash_syntax_error (int close, const char *unused)
++bashos_dash_syntax_error (int close, const char *message)
+ {
+   char *ename, *msg;
+@@ -6988,9 +7020,20 @@ bashos_dash_syntax_error (int close, const char *unused)
+   if (at_eof && bash_input.type == st_string && lineno > 1)
+     lineno--;
++  /* dash has counted the newline it read */
++  if (close == 0 && syntax_msg && syntax_at_newline)
++    lineno++;
+   if (yy_input_name () && STREQ (yy_input_name (), ename) == 0 && bash_input.type != st_string)
+     ename = yy_input_name ();
+-  fprintf (stderr, "%s: %d: Syntax error: ", ename, lineno);
+-
+-  if (close == '"' || close == '\'')
++  fprintf (stderr, "%s: %d: ", ename, lineno);
++  /* eval and . say where the text came from. */
++  if (bash_input.type == st_string && (what = yy_input_name ()) && input_is_command_text (what) == 0)
++    fprintf (stderr, "%s: ", what);
++  fprintf (stderr, "Syntax error: ");
++
++  if (close == 0 && syntax_msg)
++    fprintf (stderr, "%s\n", syntax_msg);
++  else if (message)
++    fprintf (stderr, "%s\n", message);
++  else if (close == '"' || close == '\'')
+     fprintf (stderr, "Unterminated quoted string\n");
+   else if (close == '`')
+@@ -7402,4 +7445,7 @@ save_parser_state (sh_parser_state_t *ps)
+   ps->token = token;
+   ps->token_buffer_size = token_buffer_size;
++  ps->syntax = syntax;
++  syntax = 0;
++  bashos_syntax_reset ();
+   /* Force reallocation on next call to read_token_word */
+   token = 0;
+@@ -7472,4 +7518,6 @@ restore_parser_state (sh_parser_state_t *ps)
+   token = ps->token;
+   token_buffer_size = ps->token_buffer_size;
++  syntax_free (syntax);
++  syntax = ps->syntax;
+   shell_eof_token = ps->eof_token;
+ }
+@@ -7656,2 +7704,4 @@ set_line_mbstate (void)
+ }
+ #endif /* HANDLE_MULTIBYTE */
++
++#include "dash-syntax.h"
+--- parser.h
++++ parser.h
+@@ -113,3 +113,6 @@ extern int eof_encountered_limit;
+ extern int line_number, line_number_base;
+ 
++/* bash-os: dash-syntax.h */
++extern void bashos_syntax_reset (void);
++
+ #endif /* _PARSER_H_ */
+--- redir.c
++++ redir.c
+@@ -229,4 +229,10 @@ redirection_error (REDIRECT *temp, int error, char *fn)
+ 	     output, with its words for a missing file or directory. */
+ 	  int in = temp->instruction == r_input_direction || temp->instruction == r_inputa_direction;
++
++	  if (error == EBADF)
++	    {
++	      internal_error ("%s: %s", filename, strerror (error));
++	      break;
++	    }
+ 	  internal_error ("cannot %s %s: %s", in ? "open" : "create", filename,
+ 			  error == ENOENT ? (in ? "No such file" : "Directory nonexistent") : strerror (error));
+@@ -801,4 +807,36 @@ undoablefd (int fd)
+    close-on-exec. FNP, if non-null is a pointer to a location where the
+    expanded filename is stored. The caller will free it. */
++/* bash-os: only a single digit, or `-', can follow >& and <& in sh.
++   Anything else is a syntax error, and it is found as late as this; dash has
++   read the rest of the line by then, so in a file it counts the next one. */
++static void
++dash_bad_fd (void)
++{
++  fprintf (stderr, "%s: %d: Syntax error: Bad fd number\n", get_name_for_error (),
++	   executing_line_number () + (command_execution_string == 0));
++  last_command_exit_value = EX_BADUSAGE;
++  jump_to_top_level (interactive_shell ? DISCARD : EXITPROG);
++}
++
++/* Check this before a fork, so that the shell itself exits.  A word with a
++   side effect is left until the redirection is made. */
++void
++bashos_dash_check_redirections (REDIRECT *list)
++{
++  char *s, *word;
++
++  for (; list; list = list->next)
++    if (list->instruction == r_duplicating_input_word || list->instruction == r_duplicating_output_word)
++      {
++	word = list->redirectee.filename->word;
++	if (strchr (word, '`') || strstr (word, "$(") || (strchr (word, '{') && strpbrk (word, "=?")))
++	  continue;
++	s = expand_string_unsplit_to_string (word, 0);
++	if (s == 0 || *s == '\0' || s[1] || (DIGIT (*s) == 0 && *s != '-'))
++	  dash_bad_fd ();
++	free (s);
++      }
++}
++
+ static int
+ do_redirection_internal (REDIRECT *redirect, int flags, char **fnp)
+@@ -828,4 +866,8 @@ do_redirection_internal (REDIRECT *redirect, int flags, char **fnp)
+       /* XXX - what to do with [N]<&$w- where w is unset or null?  ksh93
+ 	       turns it into [N]<&- or [N]>&- and closes N. */
++      if (bashos_dash_mode && (redirectee_word == 0 || redirectee_word[0] == '\0' || redirectee_word[1] ||
++			       (DIGIT (*redirectee_word) == 0 && *redirectee_word != '-')))
++	dash_bad_fd ();
++
+       if ((ri == r_move_input_word || ri == r_move_output_word) && redirectee_word == 0)
+ 	{
+--- redir.h
++++ redir.h
+@@ -39,4 +39,5 @@
+ extern void redirection_error (REDIRECT *, int, char *);
+ extern int do_redirections (REDIRECT *, int);
++extern void bashos_dash_check_redirections (REDIRECT *);
+ extern char *redirection_expand (WORD_DESC *);
+ extern int stdin_redirects (REDIRECT *);
+--- shell.c
++++ shell.c
+@@ -608,6 +608,9 @@ main (int argc, char **argv, char **env)
+   if (posixly_correct)
+     {
+-      bind_variable ("POSIXLY_CORRECT", "y", 0);
++      if (bashos_dash_mode == 0 || find_variable ("POSIXLY_CORRECT") == 0)
++	bind_variable ("POSIXLY_CORRECT", "y", 0);
+       sv_strict_posix ("POSIXLY_CORRECT");
++      if (bashos_dash_mode)	/* only the mode, not the variable */
++	bashos_unset_unless_imported ("POSIXLY_CORRECT");
+     }
+ 
+@@ -781,6 +784,9 @@ main (int argc, char **argv, char **env)
+   if (act_like_sh)
+     {
+-      bind_variable ("POSIXLY_CORRECT", "y", 0);
++      if (bashos_dash_mode == 0 || find_variable ("POSIXLY_CORRECT") == 0)
++	bind_variable ("POSIXLY_CORRECT", "y", 0);
+       sv_strict_posix ("POSIXLY_CORRECT");
++      if (bashos_dash_mode)	/* only the mode, not the variable */
++	bashos_unset_unless_imported ("POSIXLY_CORRECT");
+     }
+ 
+@@ -1001,4 +1007,6 @@ parse_shell_options (char **argv, int arg_start, int arg_end)
+ 		  break;
+ 		}
++	      if (bashos_sh_mode && bashos_dash_option_name (o_option) == 0)
++		bashos_sh_usage_error ("Illegal option -o %s", o_option);
+ 	      if (set_minus_o_option (on_or_off, o_option) != EXECUTION_SUCCESS)
+ 		exit (EX_BADUSAGE);
+@@ -1751,4 +1759,6 @@ open_shell_script (char *script_name)
+   if (file_isdir (filename))
+     {
++      if (bashos_dash_mode)	/* as if it was empty */
++	sh_exit (EXECUTION_SUCCESS);
+ #if defined (EISDIR)
+       errno = EISDIR;
+@@ -1813,5 +1823,5 @@ open_shell_script (char *script_name)
+ 	  exit (EX_NOEXEC);
+ 	}
+-      else if (sample_len > 0 && (check_binary_file (sample, sample_len)))
++      else if (sample_len > 0 && bashos_dash_mode == 0 && (check_binary_file (sample, sample_len)))
+ 	{
+ 	  internal_error ("%s: %s", filename, _("cannot execute binary file"));
+--- shell.h
++++ shell.h
+@@ -225,4 +225,6 @@ typedef struct _sh_parser_state_t
+   void *pushed_strings;
+   REDIRECT *redir_stack[HEREDOC_MAX];
++
++  struct syntax_state *syntax;	/* bash-os: dash-syntax.h */
+ } sh_parser_state_t;
+ 
+--- subst.c
++++ subst.c
+@@ -341,4 +341,6 @@ static void parameter_brace_expand_error (char *, char *, int);
+ 
+ static int valid_length_expression (const char *);
++static int dash_joining;
++static int dash_joins_args (int, int);
+ static intmax_t parameter_brace_expand_length (char *);
+ 
+@@ -6723,5 +6725,5 @@ read_comsub (int fd, int quoted, int flags, int *rflag)
+ 	{
+ #if 1
+-	  if (nullbyte == 0)
++	  if (nullbyte == 0 && bashos_dash_mode == 0)
+ 	    {
+ 	      internal_warning ("%s", _("command substitution: ignored null byte in input"));
+@@ -7355,4 +7357,5 @@ command_substitute (char *string, int quoted, int flags)
+       /* This is a subshell environment. */
+       subshell_environment |= SUBSHELL_COMSUB;
++      dash_joining = 0;
+ 
+       /* Many shells do not appear to inherit the -v option for command
+@@ -8237,5 +8240,5 @@ parameter_brace_expand_error (char *name, char *value, int check_null)
+     report_error (_("%s: parameter not set"), name);
+   else
+-    report_error (_("%s: parameter null or not set"), name);
++    report_error (bashos_dash_mode ? "%s: parameter not set or null" : _("%s: parameter null or not set"), name);
+ 
+   /* Free the data we have allocated during this expansion, since we
+@@ -8274,4 +8277,11 @@ parameter_brace_expand_length (char *name)
+   if (name[1] == '\0')			/* ${#} */
+     number = number_of_args ();
++  else if (DOLLAR_AT_STAR (name[1]) && name[2] == '\0' && bashos_dash_mode)
++    {
++      /* bash-os: in dash this is the length of "$*" */
++      t = string_rest_of_args (1);
++      number = MB_STRLEN (t);
++      FREE (t);
++    }
+   else if (DOLLAR_AT_STAR (name[1]) && name[2] == '\0')	/* ${#@}, ${#*} */
+     number = number_of_args ();
+@@ -9779,4 +9789,19 @@ chk_arithsub (const char *s, int len)
+ /****************************************************************/
+ 
++/* bash-os: in dash, $@ is the same as $* where the result is one word, such
++   as an assignment or a here-document.  This is nonzero in the double quotes
++   of such a word. */
++static int dash_joining;
++
++static int
++dash_joins_args (int quoted, int pflags)
++{
++  if (bashos_dash_mode == 0)
++    return 0;
++  if (quoted & Q_DOUBLE_QUOTES)
++    return dash_joining;
++  return ((quoted & Q_HERE_DOCUMENT) || (pflags & (PF_ASSIGNRHS|PF_NOSPLIT2)));
++}
++
+ /* ${[#][!]name[[:][^[^]][,[,]]#[#]%[%]-=?+[word][:e1[:e2]]]} */
+ static WORD_DESC *
+@@ -9900,5 +9925,8 @@ parameter_brace_expand (char *string, size_t *indexp, int quoted, int pflags, in
+     }
+ 
+-  if (bashos_dash_mode && (c == ':' || want_patsub || want_casemod || c == '@' || (name[0] == '!' && name[1]) || strchr (name, '[')))
++  if (STREQ (name, "@") && dash_joins_args (quoted, pflags))
++    *name = '*';
++
++  if (bashos_dash_mode && (c == ':' || want_patsub || want_casemod || (c == '@' && STREQ (name, "#") == 0) || (name[0] == '!' && name[1]) || strchr (name, '[')))
+     goto bad_substitution;
+ 
+@@ -10138,4 +10166,14 @@ parameter_brace_expand (char *string, size_t *indexp, int quoted, int pflags, in
+ #endif
+ 
++  /* bash-os: dash has $@ and $* set even when there are no arguments */
++  if (temp == 0 && bashos_dash_mode && c != RBRACE && strchr ("-=?+", c) && DOLLAR_AT_STAR (name[0]) && name[1] == '\0')
++    {
++      temp = (quoted & (Q_HERE_DOCUMENT|Q_DOUBLE_QUOTES)) ? make_quoted_char ('\0') : savestring ("");
++      if (quoted_dollar_atp)
++	*quoted_dollar_atp = 0;
++      if (contains_dollar_at)
++	*contains_dollar_at = 0;
++    }
++
+   var_is_set = temp != (char *)0;
+   var_is_null = check_nullness && (var_is_set == 0 || *temp == 0);
+@@ -10422,5 +10460,8 @@ bad_substitution:
+ 	    {
+ 	      set_exit_status (EXECUTION_FAILURE);
+-	      report_error (_("$%s: cannot assign in this way"), name);
++	      if (bashos_dash_mode)
++		report_error ("%s: bad variable name", name);
++	      else
++		report_error (_("$%s: cannot assign in this way"), name);
+ 	      free (name);
+ 	      free (value);
+@@ -10428,5 +10469,5 @@ bad_substitution:
+ 	      flush_eltstate (&es);
+ #endif
+-	      return &expand_wdesc_error;
++	      return (bashos_dash_mode && interactive_shell == 0) ? &expand_wdesc_fatal : &expand_wdesc_error;
+ 	    }
+ 	  else if (c == '?')
+@@ -10500,4 +10541,6 @@ param_expand (char *string, size_t *sindex, int quoted,
+   c = string[++zindex];
+ 
++  if (c == '@' && dash_joins_args (quoted, pflags))
++    c = '*';
+   temp = (char *)NULL;
+   ret = tdesc = (WORD_DESC *)NULL;
+@@ -10528,5 +10571,5 @@ param_expand (char *string, size_t *sindex, int quoted,
+ 	  uerror[2] = '\0';
+ 	  set_exit_status (EXECUTION_FAILURE);
+-	  err_unboundvar (uerror);
++	  err_unboundvar (bashos_dash_mode && uerror[0] == '$' ? uerror + 1 : uerror);
+ 	  return (interactive_shell ? &expand_wdesc_error : &expand_wdesc_fatal);
+ 	}
+@@ -10570,5 +10613,5 @@ param_expand (char *string, size_t *sindex, int quoted,
+ 	      uerror[2] = '\0';
+ 	      set_exit_status (EXECUTION_FAILURE);
+-	      err_unboundvar (uerror);
++	      err_unboundvar (bashos_dash_mode && uerror[0] == '$' ? uerror + 1 : uerror);
+ 	      return (interactive_shell ? &expand_wdesc_error : &expand_wdesc_fatal);
+ 	    }
+@@ -10597,5 +10640,5 @@ param_expand (char *string, size_t *sindex, int quoted,
+ 	  uerror[2] = '\0';
+ 	  set_exit_status (EXECUTION_FAILURE);
+-	  err_unboundvar (uerror);
++	  err_unboundvar (bashos_dash_mode && uerror[0] == '$' ? uerror + 1 : uerror);
+ 	  return (interactive_shell ? &expand_wdesc_error : &expand_wdesc_fatal);
+ 	}
+@@ -10729,5 +10772,5 @@ param_expand (char *string, size_t *sindex, int quoted,
+ 	  uerror[2] = '\0';
+ 	  set_exit_status (EXECUTION_FAILURE);
+-	  err_unboundvar (uerror);
++	  err_unboundvar (bashos_dash_mode && uerror[0] == '$' ? uerror + 1 : uerror);
+ 	  return (interactive_shell ? &expand_wdesc_error : &expand_wdesc_fatal);
+ 	}
+@@ -11251,4 +11294,5 @@ static WORD_LIST *
+ expand_word_internal (WORD_DESC *word, int quoted, int isexp, int *contains_dollar_at, int *expanded_something)
+ {
++  int joining;
+   WORD_LIST *list;
+   WORD_DESC *tword;
+@@ -11743,5 +11787,8 @@ add_twochars:
+ 	      /* Need to get W_HASQUOTEDNULL flag through this function. */
+ 	      /* XXX - preserve Q_ARITH here? */
++	      joining = dash_joining;
++	      dash_joining = bashos_dash_mode && (word->flags & (W_ASSIGNRHS|W_NOSPLIT|W_NOSPLIT2));
+ 	      list = expand_word_internal (tword, Q_DOUBLE_QUOTES|(quoted&Q_ARITH), 0, &temp_has_dollar_at, (int *)NULL);
++	      dash_joining = joining;
+ 	      has_dollar_at += temp_has_dollar_at;
+ 
+@@ -13221,4 +13268,6 @@ do_assignment_statements (WORD_LIST *varlist, char *command, int is_nullcmd)
+ 	      posix_variable_assignment_error (1);
+ #else
++	      if (bashos_dash_mode)
++		posix_variable_assignment_error (1);
+ 	      bash_variable_assignment_error (is_special_builtin);
+ #endif
+--- test.c
++++ test.c
+@@ -163,5 +163,5 @@ static void
+ integer_expected_error (char *pch)
+ {
+-  test_syntax_error (bashos_dash_mode ? _("Illegal number: %s") : _("%s: integer expected"), pch);
++  test_syntax_error (_("%s: integer expected"), pch);
+ }
+ 
+@@ -466,6 +466,4 @@ binary_operator (void)
+ 
+   w = argv[pos + 1];
+-  if (bashos_dash_mode && STREQ (w, "=="))
+-    test_syntax_error (_("%s: unexpected operator"), argv[pos]);
+   if ((w[0] == '=' && (w[1] == '\0' || (w[1] == '=' && w[2] == '\0'))) || /* =, == */
+       ((w[0] == '>' || w[0] == '<') && w[1] == '\0') ||		/* <, > */
+@@ -766,6 +764,4 @@ test_unop (char *op)
+     return (0);
+ 
+-  if (bashos_dash_mode && (op[1] == 'v' || op[1] == 'R'))
+-    return (0);
+   switch (op[1])
+     {
+@@ -795,8 +791,8 @@ two_arguments (void)
+ 	return (unary_operator ());
+       else
+-	test_syntax_error (bashos_dash_mode ? _("%s: unexpected operator") : _("%s: unary operator expected"), argv[pos]);
++	test_syntax_error (_("%s: unary operator expected"), argv[pos]);
+     }
+   else
+-    test_syntax_error (bashos_dash_mode ? _("%s: unexpected operator") : _("%s: unary operator expected"), argv[pos]);
++    test_syntax_error (_("%s: unary operator expected"), argv[pos]);
+ 
+   return (0);
+@@ -834,6 +830,5 @@ three_arguments (void)
+     }
+   else
+-    /* bash-os: dash names the left operand. */
+-    test_syntax_error (bashos_dash_mode ? "%s: unexpected operator" : _("%s: binary operator expected"), argv[bashos_dash_mode ? pos : pos+1]);
++    test_syntax_error (_("%s: binary operator expected"), argv[pos+1]);
+ 
+   return (value);
+@@ -1658,4 +1653,220 @@ cond_test (char *op, char *arg1, char *arg2, int flags)
+ #endif
+ 
++/* test and [ of sh, the Debian /bin/sh.  An operator counts as a string when
++   what follows makes it one operand of a comparison, -a and -o take any
++   number of operands, and a comparison is numeric only with decimal numbers.
++   DASH_WORD is the word being looked at. */
++
++static char **dash_word;
++
++enum { DT_END, DT_STRING, DT_UNARY, DT_BINARY, DT_NOT, DT_AND, DT_OR, DT_OPEN, DT_CLOSE };
++
++static int
++dash_operator (const char *s)
++{
++  static const char *const binary[] = {
++    "=", "!=", "<", ">", "-eq", "-ne", "-ge", "-gt", "-le", "-lt", "-nt", "-ot", "-ef", 0
++  };
++  int i;
++
++  if (STREQ (s, "!"))
++    return DT_NOT;
++  if (STREQ (s, "("))
++    return DT_OPEN;
++  if (STREQ (s, ")"))
++    return DT_CLOSE;
++  if (STREQ (s, "-a"))
++    return DT_AND;
++  if (STREQ (s, "-o"))
++    return DT_OR;
++  for (i = 0; binary[i]; i++)
++    if (STREQ (s, binary[i]))
++      return DT_BINARY;
++  if (s[0] == '-' && s[1] && s[2] == '\0' && strchr ("rwxefdcbpugkstznhOGLS", s[1]))
++    return DT_UNARY;
++  return DT_STRING;
++}
++
++/* What the word W is here. */
++static int
++dash_token (char **w)
++{
++  int t;
++
++  if (*w == 0)
++    return DT_END;
++  t = dash_operator (*w);
++  if (t == DT_OPEN && w[1] == 0)
++    return DT_STRING;
++  if (t == DT_UNARY && (w[1] == 0 || (w[2] && dash_operator (w[1]) == DT_BINARY && STREQ (w[2], ")") == 0)))
++    return DT_STRING;
++  return t;
++}
++
++static void
++dash_test_error (const char *op, const char *message)
++{
++  if (op && *op)
++    builtin_error ("%s: %s", op, message);
++  else
++    builtin_error ("%s", message);
++  test_exit (TEST_ERREXIT_STATUS);
++}
++
++static intmax_t
++dash_integer (const char *s)
++{
++  char *ep;
++  intmax_t n;
++
++  errno = 0;
++  n = strtoimax (s, &ep, 10);
++  while (ep != s && whitespace (*ep))
++    ep++;
++  if (ep == s || *ep || errno)
++    {
++      builtin_error ("Illegal number: %s", s);
++      test_exit (TEST_ERREXIT_STATUS);
++    }
++  return n;
++}
++
++static int
++dash_compare (void)
++{
++  char *a, *op, *b;
++  intmax_t x, y;
++  struct stat s1, s2;
++
++  a = dash_word[0];
++  op = dash_word[1];
++  if ((b = dash_word[2]) == 0)
++    dash_test_error (op, "argument expected");
++  dash_word += 2;
++  if (op[0] == '!')
++    return (STREQ (a, b) == 0);
++  if (op[0] != '-')
++    return (op[0] == '=' ? STREQ (a, b) : op[0] == '<' ? strcmp (a, b) < 0 : strcmp (a, b) > 0);
++  if (STREQ (op, "-ef"))
++    return (filecomp (a, b, EF));
++  if (op[2] == 't' && (op[1] == 'n' || op[1] == 'o'))
++    return (sh_stat (a, &s1) == 0 && sh_stat (b, &s2) == 0 && filecomp (a, b, op[1] == 'n' ? NT : OT));
++  x = dash_integer (a);
++  y = dash_integer (b);
++  switch (op[1])
++    {
++    case 'e':
++      return (x == y);
++    case 'n':
++      return (x != y);
++    case 'g':
++      return (op[2] == 'e' ? x >= y : x > y);
++    default:
++      return (op[2] == 'e' ? x <= y : x < y);
++    }
++}
++
++static int dash_or (int);
++
++static int
++dash_primary (int t)
++{
++  char *op;
++  int r;
++
++  if (t == DT_END)
++    return 0;
++  if (t == DT_OPEN)
++    {
++      t = dash_token (++dash_word);
++      if (t == DT_CLOSE)
++	return 0;
++      r = dash_or (t);
++      if (*dash_word == 0 || dash_token (++dash_word) != DT_CLOSE)
++	dash_test_error ((char *)0, "closing paren expected");
++      return r;
++    }
++  if (t == DT_UNARY)
++    {
++      op = *dash_word;
++      if (*++dash_word == 0)
++	dash_test_error (op, "argument expected");
++      if (op[1] == 't')
++	return (isatty (dash_integer (*dash_word)));
++      return (unary_test (op, *dash_word, 0));
++    }
++  if (dash_token (dash_word + 1) == DT_BINARY)
++    return (dash_compare ());
++  return (**dash_word != '\0');
++}
++
++static int
++dash_not (int t)
++{
++  if (t != DT_NOT)
++    return (dash_primary (t));
++  t = dash_token (dash_word + 1);
++  if (t != DT_END)
++    dash_word++;
++  return (dash_not (t) == 0);
++}
++
++static int
++dash_and (int t)
++{
++  int r;
++
++  for (r = 1; ; t = dash_token (dash_word))
++    {
++      r &= dash_not (t);
++      if (*dash_word == 0 || dash_token (dash_word + 1) != DT_AND)
++	return r;
++      dash_word += 2;
++    }
++}
++
++static int
++dash_or (int t)
++{
++  int r;
++
++  for (r = 0; ; t = dash_token (dash_word))
++    {
++      r |= dash_and (t);
++      if (*dash_word == 0 || dash_token (dash_word + 1) != DT_OR)
++	return r;
++      dash_word += 2;
++    }
++}
++
++static int
++dash_test (int n, char **w)
++{
++  int r;
++
++  if (n > 0 && STREQ (w[0], "["))
++    {
++      if (n < 2 || STREQ (w[n-1], "]") == 0)
++	dash_test_error ((char *)0, "missing ]");
++      w[--n] = 0;
++    }
++  w++;
++  n--;
++  if (n < 1)
++    return (EXECUTION_FAILURE);
++  if ((n == 4 || (n == 3 && dash_operator (w[1]) != DT_BINARY)) && STREQ (w[0], "(") && STREQ (w[n-1], ")"))
++    {
++      w[--n] = 0;
++      w++;
++    }
++  dash_word = w;
++  if (n == 3 && dash_operator (w[1]) == DT_BINARY)
++    return (SHELL_BOOLEAN (dash_compare ()));
++  r = dash_or (dash_token (w));
++  if (dash_word[0] && dash_word[1])
++    dash_test_error (*dash_word, "unexpected operator");
++  return (SHELL_BOOLEAN (r));
++}
++
+ /*
+  * [:
+@@ -1680,4 +1891,6 @@ test_command (int margc, char **margv)
+   if (margv[0] && bashos_shim_runs (margv[0]))
+     test_exit (cu_test_command (margc, margv));
++  if (bashos_dash_mode)
++    test_exit (dash_test (margc, margv));
+ 
+   argv = margv;
+--- variables.c
++++ variables.c
+@@ -451,4 +451,17 @@ bashos_restore_initial_env_order (char **array)
+ }
+ 
++void
++bashos_unset_unless_imported (const char *name)
++{
++  SHELL_VAR *v;
++
++  v = find_variable (name);
++  if (v && imported_p (v) == 0)
++    {
++      VUNSETATTR (v, att_readonly);
++      unbind_variable_noref (name);
++    }
++}
++
+ /* Initialize the shell variables from the current environment.
+    If PRIVMODE is nonzero, don't import functions from ENV or
+@@ -488,5 +501,5 @@ initialize_shell_variables (char **env, int privmode)
+       /* If exported function, define it now.  Don't import functions from
+ 	 the environment in privileged mode. */
+-      if (privmode == 0 && read_but_dont_execute == 0 && 
++      if (privmode == 0 && read_but_dont_execute == 0 && bashos_dash_mode == 0 &&
+           STREQN (BASHFUNC_PREFIX, name, BASHFUNC_PREFLEN) &&
+           STREQ (BASHFUNC_SUFFIX, name + char_index - BASHFUNC_SUFFLEN) &&
+@@ -609,5 +622,5 @@ initialize_shell_variables (char **env, int privmode)
+ 		}
+ 	    }
+-	  else
++	  else if (bashos_dash_mode == 0)	/* dash drops it */
+ 	    {
+ 	      temp_var = bind_invalid_envvar (name, string, 0);
+@@ -708,7 +721,11 @@ initialize_shell_variables (char **env, int privmode)
+   /* Initialize the `getopts' stuff. */
+   temp_var = bind_variable ("OPTIND", "1", 0);
+-  VSETATTR (temp_var, att_integer);
++  if (bashos_dash_mode == 0)
++    VSETATTR (temp_var, att_integer);
+   getopts_reset (0);
+-  bind_variable ("OPTERR", "1", 0);
++  if (bashos_dash_mode)
++    set_if_not ("OPTERR", "1");
++  else
++    bind_variable ("OPTERR", "1", 0);
+   sh_opterr = 1;
+ 
+@@ -818,17 +835,12 @@ initialize_shell_variables (char **env, int privmode)
+ 	"HISTCMD", "DIRSTACK", "PIPESTATUS", "BASH_SOURCE", "BASH_LINENO",
+ 	"BASH_ARGC", "BASH_ARGV", "BASH_ALIASES", "BASH_CMDS",
+-	"BASH_EXECUTION_STRING", 0
++	"BASH_EXECUTION_STRING", "BASH_COMMAND", "BASH_SUBSHELL", "LINENO",
++	"FUNCNAME", "COMP_WORDBREAKS", "BASH_LOADABLES_PATH", "OPTERR",
++	"SHELL", "_", 0
+       };
+       int i;
+ 
+       for (i = 0; bash_vars[i]; i++)
+-	{
+-	  temp_var = find_variable (bash_vars[i]);
+-	  if (temp_var && imported_p (temp_var) == 0)
+-	    {
+-	      VUNSETATTR (temp_var, att_readonly);
+-	      unbind_variable_noref (bash_vars[i]);
+-	    }
+-	}
++	bashos_unset_unless_imported (bash_vars[i]);
+     }
+ }
+@@ -860,4 +872,7 @@ char *
+ sh_get_home_dir (void)
+ {
++  /* dash leaves a tilde as it is when HOME is not set. */
++  if (bashos_dash_mode)
++    return "~";
+   if (current_user.home_dir == 0)
+     get_current_user_info ();
+@@ -1148,4 +1163,6 @@ set_pwd (void)
+ #endif
+     {
++      if (bashos_dash_mode)
++	return;
+       temp_var = bind_variable ("OLDPWD", (char *)NULL, 0);
+       VSETATTR (temp_var, (att_exported | att_invisible));
+@@ -1165,5 +1182,8 @@ set_ppid (void)
+     VUNSETATTR (temp_var, att_exported);
+   temp_var = bind_variable ("PPID", name, ASS_FORCE);
+-  VSETATTR (temp_var, (att_readonly | att_integer));
++  if (bashos_dash_mode)
++    VUNSETATTR (temp_var, (att_readonly | att_integer));
++  else
++    VSETATTR (temp_var, (att_readonly | att_integer));
+ }
+ 
+@@ -2842,4 +2862,6 @@ make_local_variable (const char *name, int flags)
+ 		 (readonly_p (old_var) && old_var->context == 0)))
+     {
++      if (bashos_dash_mode && noassign_p (old_var) == 0)
++	return (old_var);
+       if (readonly_p (old_var))
+ 	sh_readonly (name);
+@@ -6078,4 +6100,8 @@ stupidly_hack_special_variables (const char *name)
+ 
+   i = find_special_var (name);
++  /* Most of these mean nothing to sh. */
++  if (i != -1 && bashos_dash_mode && name[0] != 'L' && STREQ (name, "IFS") == 0 && STREQ (name, "OPTIND") == 0 &&
++      STREQ (name, "PATH") == 0 && STREQ (name, "TZ") == 0 && STREQ (name, "TERM") == 0 && STREQN (name, "MAIL", 4) == 0)
++    return;
+   if (i != -1)
+     (*(special_vars[i].function)) ((char *)name);
+@@ -6415,4 +6441,9 @@ sv_optind (const char *name)
+   var = find_variable ("OPTIND");
+   tt = var ? get_variable_value (var) : (char *)NULL;
++  if (bashos_dash_mode)
++    {
++      bashos_dash_optind (tt ? tt : "");
++      return;
++    }
+ 
+   /* Assume that if var->context < variable_context and variable_context > 0
+--- variables.h
++++ variables.h
+@@ -437,4 +437,5 @@ extern void stupidly_hack_special_variables (const char *);
+    when the shell reinitializes itself. */
+ extern void reinit_special_variables (void);
++extern void bashos_unset_unless_imported (const char *);
+ 
+ extern int get_random_number (void);
+--- y.tab.c
++++ y.tab.c
+@@ -412,4 +412,11 @@ static int compoundcmd_top = -1;
+ static const char *bashos_expect[MAX_COMPOUND_NEST+1];
+ static void bashos_dash_syntax_error (int, const char *);
++static int syntax_next (void);
++static int syntax_token (int);
++static struct syntax_state *syntax;
++static char *syntax_msg;
++static int syntax_at_newline;
++static void syntax_free (struct syntax_state *);
++static int syntax_queued (void);
+ 
+ /* If non-zero, it is the token that we want read_token to return
+@@ -5078,5 +5085,7 @@ shell_getc (int remove_quoted_newline)
+ 				       (shell_input_line_terminator != EOF &&
+ 				        shell_input_line_terminator != READERR)) &&
+-				     shell_eof_token == 0)
++				     shell_eof_token == 0 &&
++	      (bashos_dash_mode == 0 || bash_input.type != st_string ||
++	       (sourcelevel && STREQ (yy_input_name (), "eval") == 0)))	/* only files */
+ 	    fprintf (stderr, "%s\n", shell_input_line);
+ 	}
+@@ -5238,5 +5247,8 @@ pop_alias:
+     {
+ #if defined (FATAL_READERROR)
+-      report_error ("%s: %s", _("script file read error"), strerror (errno));
++      if (bashos_dash_mode == 0 || errno != EISDIR)	/* sh: the same as empty */
++	report_error ("%s: %s", _("script file read error"), strerror (errno));
++      else
++	exit_shell (EXECUTION_SUCCESS);
+       exit_shell (128);		/* POSIX mandated error status */
+ #else
+@@ -5441,4 +5453,6 @@ yylex (void)
+   token_before_that = last_read_token;
+   last_read_token = current_token;
++  if (bashos_dash_mode)
++    return (current_token = syntax_queued () ? syntax_next () : syntax_token (read_token (READ)));
+   current_token = read_token (READ);
+ 
+@@ -6279,5 +6293,6 @@ parse_matched_pair (int qc, int open, int close, size_t *lenp, int flags)
+ 	  free (ret);
+ 	  if ((parser_state & PST_NOERROR) == 0 && bashos_dash_mode)
+-	    bashos_dash_syntax_error (close, 0);
++	    bashos_dash_syntax_error (close, (flags & P_ARITH) ? "Missing '))'" :
++				      (close == '}' && (qc == '"' || (flags & P_DQUOTE))) ? "Unterminated quoted string" : 0);
+ 	  else if ((parser_state & PST_NOERROR) == 0)
+ 	    parser_error (start_lineno, _("unexpected EOF while looking for matching `%c'"), close);
+@@ -8109,5 +8124,6 @@ got_token:
+   if MBTEST(all_digit_token && (character == '<' || character == '>' ||
+ 		    last_read_token == LESS_AND ||
+-		    last_read_token == GREATER_AND))
++		    last_read_token == GREATER_AND) &&
++	    (bashos_dash_mode == 0 || token_index == 1))
+       {
+ 	if (valid_number (token, &lvalue) && (int)lvalue == lvalue)
+@@ -9326,4 +9342,20 @@ report_syntax_error (const char *message)
+ }
+ 
++/* NAME, of the input being parsed, is not one sh puts in an error. */
++static int
++input_is_command_text (const char *name)
++{
++  static const char *const names[] = {
++    "-c", "trap", "exit trap", "command substitution", "process substitution", "fc", 0
++  };
++  int i;
++
++  for (i = 0; names[i]; i++)
++    if (STREQ (name, names[i]))
++      return 1;
++  i = strlen (name) - 5;
++  return ((i > 0 && STREQ (name + i, " trap")) || STREQ (name, get_name_for_error ()));
++}
++
+ /* bash-os: as /bin/sh, report a syntax error in dash's words:
+    `Syntax error: "fi" unexpected', `Syntax error: end of file unexpected
+@@ -9331,5 +9363,5 @@ report_syntax_error (const char *message)
+    nested construct still needs. */
+ static void
+-bashos_dash_syntax_error (int close, const char *unused)
++bashos_dash_syntax_error (int close, const char *message)
+ {
+   char *ename, *msg;
+@@ -9347,9 +9379,20 @@ bashos_dash_syntax_error (int close, const char *unused)
+   if (at_eof && bash_input.type == st_string && lineno > 1)
+     lineno--;
++  /* dash has counted the newline it read */
++  if (close == 0 && syntax_msg && syntax_at_newline)
++    lineno++;
+   if (yy_input_name () && STREQ (yy_input_name (), ename) == 0 && bash_input.type != st_string)
+     ename = yy_input_name ();
+-  fprintf (stderr, "%s: %d: Syntax error: ", ename, lineno);
+-
+-  if (close == '"' || close == '\'')
++  fprintf (stderr, "%s: %d: ", ename, lineno);
++  /* eval and . say where the text came from. */
++  if (bash_input.type == st_string && (what = yy_input_name ()) && input_is_command_text (what) == 0)
++    fprintf (stderr, "%s: ", what);
++  fprintf (stderr, "Syntax error: ");
++
++  if (close == 0 && syntax_msg)
++    fprintf (stderr, "%s\n", syntax_msg);
++  else if (message)
++    fprintf (stderr, "%s\n", message);
++  else if (close == '"' || close == '\'')
+     fprintf (stderr, "Unterminated quoted string\n");
+   else if (close == '`')
+@@ -9761,4 +9804,7 @@ save_parser_state (sh_parser_state_t *ps)
+   ps->token = token;
+   ps->token_buffer_size = token_buffer_size;
++  ps->syntax = syntax;
++  syntax = 0;
++  bashos_syntax_reset ();
+   /* Force reallocation on next call to read_token_word */
+   token = 0;
+@@ -9831,4 +9877,6 @@ restore_parser_state (sh_parser_state_t *ps)
+   token = ps->token;
+   token_buffer_size = ps->token_buffer_size;
++  syntax_free (syntax);
++  syntax = ps->syntax;
+   shell_eof_token = ps->eof_token;
+ }
+@@ -10015,2 +10063,4 @@ set_line_mbstate (void)
+ }
+ #endif /* HANDLE_MULTIBYTE */
++
++#include "dash-syntax.h"
