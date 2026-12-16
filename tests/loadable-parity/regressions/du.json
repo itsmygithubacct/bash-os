@@ -283,6 +283,15 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "block-sizes",
+      "kind": "contract",
+      "purpose": "r134-a6-021: a block size may start with ', and POSIXLY_CORRECT counts in 512-byte blocks.",
+      "script": "printf '%05000d' 0 > f\nfor a in \"-B '1\" \"-B '1K\" \"-B 1\" \"--block-size='2\" \"-B K\" \"-B 1kB\"; do echo \"$a: $(du --apparent-size $a f)\"; done\necho \"POSIXLY_CORRECT: $(POSIXLY_CORRECT=1 du --apparent-size f)\"\nfor a in \"-B 'x\" \"-B 0\" \"-B 1kx\" \"-B 1Y\"; do rc=0; du $a f >/dev/null 2>&1 || rc=$?; echo \"$a: rc=$rc\"; done\n",
+      "expected_status": 0,
+      "stdout": "-B '1: 5000\tf\n-B '1K: 5\tf\n-B 1: 5000\tf\n--block-size='2: 2500\tf\n-B K: 5K\tf\n-B 1kB: 5\tf\nPOSIXLY_CORRECT: 10\tf\n-B 'x: rc=1\n-B 0: rc=1\n-B 1kx: rc=1\n-B 1Y: rc=1\n",
+      "stderr": "empty"
     }
   ]
 }
