@@ -130,6 +130,7 @@ int bashos_pax_delete(FILE *in, FILE *out, const struct bashos_pax_read_options 
 struct pax_exclude_rule;
 struct bashos_pax_archived;
 struct bashos_pax_hardlink;
+#define PAX_LINK_BUCKETS 4096
 /* Archive formats a writer can produce (tar --format, pax -x). DEFAULT is
    ustar with pax extended headers only for what ustar cannot hold (also
    tar --format=ustar|posix|pax); GNU and OLDGNU use GNU tar's magic and
@@ -139,7 +140,8 @@ enum { BASHOS_PAX_FMT_DEFAULT = 0, BASHOS_PAX_FMT_GNU, BASHOS_PAX_FMT_OLDGNU, BA
 /* Zero-initialize once per output archive and clear on every exit path. */
 struct bashos_pax_write_context {
     const struct pax_owner_filter *owners;
-    struct bashos_pax_hardlink *links;
+    struct bashos_pax_hardlink **links;   /* by inode, PAX_LINK_BUCKETS lists */
+    int many_names;
     int omit_dirs, no_recurse, hard_dereference, override_mtime, clamp_mtime, reset_atime;
     time_t mtime;
     long mtime_nsec;

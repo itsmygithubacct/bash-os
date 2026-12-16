@@ -3448,10 +3448,12 @@ void bashos_pax_write_clear(struct bashos_pax_write_context *ctx){
         struct pax_exclude_rule *r = ctx->rule_files;
         ctx->rule_files = r->next; free(r);
     }
-    while(ctx->links){
-        struct bashos_pax_hardlink *next = ctx->links->next;
-        free(ctx->links->path); free(ctx->links); ctx->links = next;
-    }
+    for(size_t i = 0; ctx->links && i < PAX_LINK_BUCKETS; i++)
+        while(ctx->links[i]){
+            struct bashos_pax_hardlink *next = ctx->links[i]->next;
+            free(ctx->links[i]->path); free(ctx->links[i]); ctx->links[i] = next;
+        }
+    free(ctx->links); ctx->links = NULL;
     while(ctx->archived){
         struct bashos_pax_archived *next = ctx->archived->next;
         free(ctx->archived->name); free(ctx->archived); ctx->archived = next;
@@ -3459,14 +3461,31 @@ void bashos_pax_write_clear(struct bashos_pax_write_context *ctx){
     free(ctx->dotdot_seen); ctx->dotdot_seen = NULL; ctx->dotdot_len = 0;
 }
 
+static size_t hardlink_bucket(const struct stat *st){
+    return (size_t)(((unsigned long long)st->st_ino ^ ((unsigned long long)st->st_dev << 5)) % PAX_LINK_BUCKETS);
+}
+
+/* The file ST if it is in the archive already. */
+static const struct bashos_pax_hardlink *stored_hardlink(const struct bashos_pax_write_context *ctx, const struct stat *st){
+    const struct bashos_pax_hardlink *entry = ctx->links ? ctx->links[hardlink_bucket(st)] : NULL;
+    while(entry && (entry->device != st->st_dev || entry->inode != st->st_ino)) entry = entry->next;
+    return entry;
+}
+
+/* tar: with several operands, or when links are followed, a file with one
+   name can be met twice as well. */
 static int remember_hardlink(struct bashos_pax_write_context *ctx, const struct stat *st, const char *path){
-    if(ctx->hard_dereference || st->st_nlink < 2) return 0;
+    if(ctx->hard_dereference || (st->st_nlink < 2 && !(ctx->tar_words && (ctx->many_names || ctx->dereference)))) return 0;
+    if(!ctx->links && !(ctx->links = calloc(PAX_LINK_BUCKETS, sizeof *ctx->links))){
+        builtin_error("out of memory tracking hardlinks"); return 1;
+    }
     struct bashos_pax_hardlink *entry = malloc(sizeof *entry);
     if(!entry){ builtin_error("out of memory tracking hardlinks"); return 1; }
     entry->path = strdup(path);
     if(!entry->path){ free(entry); builtin_error("out of memory tracking hardlinks"); return 1; }
     entry->device = st->st_dev; entry->inode = st->st_ino;
-    entry->next = ctx->links; ctx->links = entry;
+    struct bashos_pax_hardlink **bucket = &ctx->links[hardlink_bucket(st)];
+    entry->next = *bucket; *bucket = entry;
     return 0;
 }
 
@@ -3815,8 +3834,7 @@ static void tar_create_verbose(struct bashos_pax_write_context *ctx, const char 
         if(r > 0) target[r] = 0;
     }
     /* A file already stored under another name goes in as a link to it. */
-    const struct bashos_pax_hardlink *stored = S_ISREG(st->st_mode) ? ctx->links : NULL;
-    while(stored && (stored->device != st->st_dev || stored->inode != st->st_ino)) stored = stored->next;
+    const struct bashos_pax_hardlink *stored = S_ISREG(st->st_mode) ? stored_hardlink(ctx, st) : NULL;
     char *ql = tar_quote(stored ? stored->path : target, ctx->quoting);
     snprintf((char *)fh + 108, 8, "%07lo", (unsigned long)st->st_uid & 07777777);
     snprintf((char *)fh + 116, 8, "%07lo", (unsigned long)st->st_gid & 07777777);
@@ -3970,9 +3988,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     DIR *pre_d = NULL;
     FILE *pre_in = NULL;
     if(ctx->tar_words && !skip_header && (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))){
-        int linked = 0;
-        for(struct bashos_pax_hardlink *entry = ctx->links; entry && !linked; entry = entry->next)
-            linked = entry->device == st.st_dev && entry->inode == st.st_ino;
+        int linked = stored_hardlink(ctx, &st) != NULL;
         if(S_ISDIR(st.st_mode)) pre_d = opendir(path);
         else if(!linked) pre_in = fopen(path, "rb");
         if(S_ISDIR(st.st_mode) ? !pre_d : !linked && !pre_in){
@@ -4078,8 +4094,8 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
         builtin_error("%s: unsupported file type for ustar", path); free(extra); return 1;
     }
 
-    for(struct bashos_pax_hardlink *entry = ctx->links; entry; entry = entry->next){
-        if(entry->device != st.st_dev || entry->inode != st.st_ino) continue;
+    const struct bashos_pax_hardlink *entry = stored_hardlink(ctx, &st);
+    if(entry){
         int need_link_ext = strlen(entry->path) > (fmt == BASHOS_PAX_FMT_OLDGNU ? 99U : 100U);
         char cut[101];
         const char *target = entry->path;
@@ -4193,7 +4209,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     if(ferror(in)) failed = 1;
     if(fclose(in)) failed = 1;
     if(failed || ferror(out)) return 1;
-    if(ctx->hard_dereference || st.st_nlink < 2) return 0;
+    if(ctx->hard_dereference) return 0;
     char *hard = archive_name(ctx, path, XF_HARD);
     if(!hard){ builtin_error("out of memory"); return 1; }
     int rc = remember_hardlink(ctx, &st, hard);
@@ -5587,7 +5603,7 @@ static int pax_main(WORD_LIST *list, struct pax_owner_filter *owners){
         const char *as = get_string_value("BASHOS_PAX_AS");
         char *saved_name = this_command_name;
         int as_tar = as && !strcmp(as, "tar");
-        if(as_tar){ writer.tar_words = 1; writer.quoting = BASHOS_QUOTE_ESCAPE; this_command_name = "tar"; }
+        if(as_tar){ writer.tar_words = 1; writer.many_names = nfiles > 1; writer.quoting = BASHOS_QUOTE_ESCAPE; this_command_name = "tar"; }
         else { writer.pax_words = 1; if(verbose) writer.verbose_out = stderr; }
         if(cpio_fmt){
             if(append){ builtin_error("-a is not supported for %s archives", pax_cpio_name(cpio_fmt)); rc = EX_USAGE; }
