@@ -125,6 +125,17 @@
       "expected_status": 0,
       "stderr": "exact",
       "compare_tree": true
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "Length errors, clusters, directories and abbreviated options",
+      "requires": [
+        "strings"
+      ],
+      "script": "set +e\nmkdir d; printf 'ab\\0abcdef\\0abcdefghijkl\\0' > f\nfor a in \"-n 0 f\" \"-n -1 f\" \"-0 f\" \"-n 3x f\" \"-n 0x3 f\" \"-n 99999999999 f\" \"-fn2 f\" \"-2 f\" \"-12 f\" \"-ato f\" \"-at x f\" \"--by=2 f\" \"--print f\" \"-U zz f\" \"-T x f\" \"d\" \"d f\" \"nosuch f\"; do echo \"-- $a\"; strings $a 2>&1; echo $?; done\nfor a in -Z \"-t y f\" \"-n\" \"-3x f\" \"--bogus\"; do strings $a >/dev/null 2>&1; echo $?; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
