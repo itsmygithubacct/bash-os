@@ -4,6 +4,7 @@
 environment and input, and jobs that take long."""
 import os
 import pathlib
+import pty
 import shutil
 import signal
 import subprocess
@@ -136,6 +137,47 @@ class CronTests(unittest.TestCase):
             if daemon.poll() is None:
                 daemon.kill()
                 daemon.wait()
+
+    def test_a_later_queue_is_nicer(self):
+        for queue in "ace":
+            result = self.shell("at -q %s now" % queue, data=b"echo %s $(nice) >>%s\n" % (queue.encode(), str(self.log).encode()))
+            self.assertEqual(result.returncode, 0, result.stderr)
+        daemon = subprocess.Popen([BINARY, "--norc", "-c", "cron run"], env=self.env, start_new_session=True)
+        try:
+            end = time.monotonic() + 15
+            while (not self.log.exists() or self.log.read_text().count("\n") < 3) and time.monotonic() < end:
+                time.sleep(0.1)
+        finally:
+            daemon.terminate()
+            daemon.wait()
+        base = os.nice(0)
+        self.assertEqual(sorted(self.log.read_text().splitlines()),
+                         ["%s %d" % (queue, min(base + 2 * (ord(queue) - ord("a")), 19)) for queue in "ace"])
+
+    def test_at_prompts_on_a_terminal(self):
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve(BINARY, [BINARY, "--norc", "-c", "at 0930 2037-01-02"], self.env)
+        text = b""
+        for wait, keys in ((b"at> ", b"echo one\n"), (b"at> ", b"\x04"), (None, b"")):
+            got = b""
+            try:
+                while wait is None or wait not in got:
+                    piece = os.read(fd, 1000)
+                    if not piece:
+                        break
+                    got += piece
+            except OSError:
+                pass
+            text += got
+            if keys:
+                os.write(fd, keys)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
+        lines = [line.rstrip() for line in text.decode().replace("\r", "").replace("\x08", "").split("\n")]
+        self.assertIn("warning: commands will be executed using /bin/sh", lines[0])
+        self.assertEqual(lines[1:3], ["at Fri Jan  2 09:30:00 2037", "at> echo one"], text)
+        self.assertTrue(lines[3].startswith("at> ") and lines[3].endswith("<EOT>"), text)
+        self.assertRegex(lines[4], "^job [0-9]+ at Fri Jan  2 09:30:00 2037$")
 
 
 if __name__ == "__main__":
