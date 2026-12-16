@@ -173,6 +173,7 @@ check 'unexpand tab and stream contracts' python3 tests/sol-unexpand-parity.py o
 check 'crypto independent byte contracts' python3 tests/sol-crypto-check.py out/bash
 check 'P-256 and ACME independent interoperability' python3 tests/p256-check.py out/bash --report out/p256-native.json
 check 'more paging contracts' python3 tests/sol-more-check.py out/bash
+check 'less, more and watch screens as Debian 13 shows them (r134-a5-006 to r134-a5-029)' python3 tests/pager-screens.py out/bash
 check 'more shared key consumers' python3 tests/sol-more-helper-check.py out/bash
 check 'vi deletion and UTF-8 endpoints' env OPUS_VI_REQUIRE_NVIM=1 python3 tests/opus-vi-dd.py out/bash
 for name in comm-stdin cmp-streams cp-safety cp-parents mv-safety split-safety sort-version-parity truncate-size-parity diff-safety dd-safety; do

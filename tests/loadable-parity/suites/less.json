@@ -62,7 +62,7 @@
       "id": "bash-help-synopsis-options",
       "kind": "contract",
       "purpose": "Bash help metadata should document the source-declared synopsis and the supported -F, -N, -S, and -n options.",
-      "script": "doc=$(help less); [[ $doc == *\"less [-F] [-N] [-S] [-n LINES] [FILE...]\"* ]] || exit 1; [[ $doc == *\"quit if content fits on one screen\"* ]] || exit 1; [[ $doc == *\"show line numbers\"* ]] || exit 1; [[ $doc == *\"chop long lines to screen width\"* ]] || exit 1; [[ $doc == *\"override screen-page size\"* ]] || exit 1; printf 'synopsis and options documented\\n'",
+      "script": "doc=$(help less); [[ $doc == *\"less [OPTION]... [+COMMAND] [FILE]...\"* ]] || exit 1; [[ $doc == *\"quit at once if everything fits on one screen\"* ]] || exit 1; [[ $doc == *\"show the number before each line\"* ]] || exit 1; [[ $doc == *\"cut long lines at the edge\"* ]] || exit 1; [[ $doc == *\"-n, --line-numbers         no line numbers\"* ]] || exit 1; printf 'synopsis and options documented\\n'",
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "synopsis and options documented\n"

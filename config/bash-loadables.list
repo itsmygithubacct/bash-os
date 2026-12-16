@@ -271,7 +271,7 @@ zlib|zlib
 zcat|zcat
 netids|netids
 more|more [-cdeflpsu] [-n LINES] [+NUM | +/PATTERN] [FILE...]
-less|less
+less|less [OPTION]... [+COMMAND] [FILE]...
 top|top
 slabtop|slabtop [-d SEC] [-o] [-s CHAR] [-h|-V]
 ncdu|ncdu [-aeptx] [--exclude PAT] [-X FILE] [-o FILE] [-f FILE | PATH]
