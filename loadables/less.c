@@ -363,7 +363,7 @@ bl_quiet_left (void)
 static int
 bl_fill_wait (bl_lines *ls, size_t want, int can_read, int wait_ms)
 {
-    int said = 0, tty = wait_ms < 0 ? bl_pending_tty : -1;
+    int said = 0, waited = 0, tty = wait_ms < 0 ? bl_pending_tty : -1;
     struct timespec t0;
     clock_gettime (CLOCK_MONOTONIC, &t0);
     bl_pending_keyed = 0;
@@ -371,10 +371,10 @@ bl_fill_wait (bl_lines *ls, size_t want, int can_read, int wait_ms)
     {
         if (bl_intr)
         {
-            /* Only a wait for more is given up as the end of the input;
-               input that keeps coming stays, for the next command. */
-            struct pollfd more = { .fd = bl_pending_fd, .events = POLLIN };
-            return poll (&more, 1, 0) > 0 ? 0 : bl_pending_stop (ls);
+            /* Interrupted while it waited for more or read it, less takes
+               that as the end of the input; between two reads the rest
+               stays, for the next command. */
+            return waited ? bl_pending_stop (ls) : 0;
         }
         size_t avail = bl_pending_len - bl_pending_off;
         char *nl = NULL;
@@ -423,6 +423,7 @@ bl_fill_wait (bl_lines *ls, size_t want, int can_read, int wait_ms)
         else if (wait_ms < 0)
             timeout = said ? -1 : BL_FILL_GRACE;
         int ready = poll (pfd, tty >= 0 ? 2 : 1, timeout);
+        waited = bl_intr;
         if (ready < 0)
         {
             if (errno == EINTR || errno == EAGAIN) continue;
@@ -459,6 +460,7 @@ bl_fill_wait (bl_lines *ls, size_t want, int can_read, int wait_ms)
             continue;
         }
         ssize_t got = read (bl_pending_fd, bl_pending_buf + bl_pending_len, 65536);
+        waited = bl_intr;
         if (got < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (got <= 0)
         {
