@@ -993,6 +993,14 @@ ses_wants_pty (int kind, int command, int same_session)
   return (kind == SES_NEWGRP || !command || same_session) && isatty (0) && isatty (1) ? SES_PTY : 0;
 }
 
+static void
+ses_warn (int days)
+{
+  if (days <= 0) return;
+  printf ("Warning: your password will expire in %d day%s.\n", days, days == 1 ? "" : "s");
+  fflush (stdout);
+}
+
 /* Say in Debian's words why su was refused. */
 static void
 ses_refused (const ses_wish *w, asv_reply r)
@@ -1053,11 +1061,7 @@ ses_client (const char *target, const ses_wish *w)
   else if (reply.code != ASV_OK) { ses_refused (w, reply); rc = EXECUTION_FAILURE; }
   else
     {
-      if (w->kind == SES_SU && reply.value)
-        {
-          printf ("Warning: your password will expire in %u day%s.\n", reply.value, reply.value == 1 ? "" : "s");
-          fflush (stdout);
-        }
+      if (w->kind == SES_SU) ses_warn ((int) reply.value);
       rc = ses_begin (sock, w, &hold);
       close (sock);
     }

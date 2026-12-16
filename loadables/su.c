@@ -195,6 +195,7 @@ typedef struct {
   int fast;                     /* -f/--fast */
   int pty;                      /* -P/--pty, unless -T/--no-pty follows */
   int same_session;             /* --session-command */
+  int any_account;              /* --no-account-check (no effect but for root) */
   const char *cmd;              /* -c/--command/--session-command */
   const char *shell;            /* -s/--shell */
   int use_gid, use_supp;        /* -g/--group, -G/--supp-group (root only) */
@@ -257,7 +258,7 @@ bsu_add_whitelist (bsu_opts *o, const char *list)
 
 enum {
   BSU_O_LOGIN, BSU_O_NOLOGIN, BSU_O_KEEP, BSU_O_PRESERVE, BSU_O_FAST,
-  BSU_O_PTY, BSU_O_NO_PTY, BSU_O_HELP, BSU_O_VERSION,
+  BSU_O_PTY, BSU_O_NO_PTY, BSU_O_ANY, BSU_O_HELP, BSU_O_VERSION,
   BSU_O_COMMAND, BSU_O_SESSION, BSU_O_SHELL, BSU_O_GROUP, BSU_O_SUPP, BSU_O_WHITELIST   /* take a value */
 };
 
@@ -270,6 +271,7 @@ static const struct { const char *name; int id; int arg; } bsu_long_opts[] = {
   { "fast", BSU_O_FAST, 0 },
   { "pty", BSU_O_PTY, 0 },
   { "no-pty", BSU_O_NO_PTY, 0 },
+  { "no-account-check", BSU_O_ANY, 0 },
   { "help", BSU_O_HELP, 0 },
   { "version", BSU_O_VERSION, 0 },
   { "command", BSU_O_COMMAND, 1 },
@@ -295,6 +297,7 @@ bsu_apply_opt (bsu_opts *o, int id, const char *arg)
     case BSU_O_FAST: o->fast = 1; return 0;
     case BSU_O_PTY: o->pty = 1; return 0;
     case BSU_O_NO_PTY: o->pty = 0; return 0;
+    case BSU_O_ANY: o->any_account = 1; return 0;
     case BSU_O_HELP: return -1;
     case BSU_O_VERSION: return -2;
     case BSU_O_COMMAND: o->cmd = arg; o->same_session = 0; return 0;
@@ -486,6 +489,23 @@ bsu_direct (const ses_plan *plan, const ses_wish *w)
   return rc;
 }
 
+/* Root needs no password, but as on Debian the account must be in use. */
+static int
+bsu_account_ok (const ses_plan *plan, const ses_wish *wish)
+{
+  int days = -1, fd = open (bsu_shadow_path (), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 1;
+  int state = asv_shadow (fd, plan->user.name, NULL, 0, &days);
+  close (fd);
+  if (state == ASV_EXPIRED || state == ASV_MUST_CHANGE)
+    {
+      ses_refused (wish, (asv_reply) { (uint32_t) state, days == 1 });
+      return 0;
+    }
+  ses_warn (days);
+  return 1;
+}
+
 static int
 su_run (bsu_opts *o, const char *target)
 {
@@ -520,6 +540,7 @@ su_run (bsu_opts *o, const char *target)
       return ses_client (plan.user.name, &wish);
     }
 
+  if (!o->any_account && !bsu_account_ok (&plan, &wish)) return EXECUTION_FAILURE;
   if (ses_user_groups (&plan) < 0)
     { builtin_error ("%s", strerror (errno)); return EXECUTION_FAILURE; }
   if (o->use_gid || o->use_supp)
@@ -681,6 +702,7 @@ char *su_doc[] = {
   "    -g, --group GROUP      primary group (root only)",
   "    -G, --supp-group GROUP supplementary group (root only); the first",
   "                           is the primary group when -g is not given",
+  "    --no-account-check     as root, also for an expired account, as runuser",
   "    -h, --help             print this text",
   "    -V, --version          print the version",
   "",

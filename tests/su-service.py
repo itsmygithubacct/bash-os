@@ -135,6 +135,13 @@ class SuService(harness.ServiceTest):
                                                    "contain all the required fields\n"))
         self.assertEqual(self.su("bob", "-c", "id", uid=TWIN), (1, "", REFUSED))
 
+    def test_root_and_expired_accounts(self):
+        """Root needs neither password nor service, but su checks the account."""
+        for args, first in [(["gone"], "Your account has expired;"), (["must"], "You are required to change your password"),
+                            (["--no-account-check", "gone"], "su: kernel auth")]:
+            status, out, err = self.su(*args, "-c", "id", uid=0)
+            self.assertEqual((status, out, err[:len(first)]), (1, "", first))
+
     def test_lockout(self):
         for _ in range(5):
             self.su("bob", "-c", "id", data=b"wrong\n")
@@ -454,7 +461,7 @@ class SuService(harness.ServiceTest):
         def look():
             return [os.stat(f"/proc/{p}/status").st_uid for p in os.listdir("/proc") if p.isdigit()
                     and Path(f"/proc/{p}/comm").read_text() == "bash\n" and f"\nUid:\t{BOB}\t" in Path(f"/proc/{p}/status").read_text()]
-        p = subprocess.Popen([self.binary, "--norc", "-c", 'su bob -c "echo up; exec sleep 60"; exit $?'], env=self.env, cwd="/",
+        p = subprocess.Popen([self.binary, "--norc", "-c", 'su -s /bin/sh bob -c "echo up; exec sleep 60"; exit $?'], env=self.env, cwd="/",
                              user=ANN, group=ANN, extra_groups=[], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, start_new_session=True)
         p.stdin.write(SECRET + b"\n")
