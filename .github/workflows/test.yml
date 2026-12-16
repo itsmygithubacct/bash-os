@@ -88,28 +88,47 @@ jobs:
             out/python/*/bash-os-installation.json
           retention-days: 14
 
+  # The suite compares against the commands Debian 13 ships, so it runs there
+  # instead of against the runner's older tools. Privileged: the fixtures use
+  # user and network namespaces, mounts and ptrace.
   native:
     runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+      options: --privileged --init
     timeout-minutes: 180
     steps:
+      - name: Install git for the checkout
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install build tools and fixture dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential curl bison python3-cryptography \
-            libpcre2-dev zlib1g-dev liblzma-dev libzstd-dev libbz2-dev \
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get install -y build-essential curl bison python3 python3-cryptography \
+            libpcre2-dev zlib1g-dev liblzma-dev libzstd-dev libbz2-dev libcrypt-dev \
             busybox bsdextrautils bc ed sharutils zstd openssh-client bubblewrap \
-            neovim python3-argon2 util-linux-extra e2fsprogs jq uidmap
+            neovim python3-argon2 util-linux-extra e2fsprogs jq uidmap \
+            acl dbus file iproute2 kmod less locales lsof man-db nano \
+            netcat-openbsd procps psmisc rsync sudo time tree unzip vim wget \
+            xz-utils zip
           if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-          sudo locale-gen en_US.UTF-8
-          grep -q "^$(id -un):" /etc/subuid || sudo usermod --add-subuids 200000-265535 --add-subgids 200000-265535 "$(id -un)"
-          sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+          sysctl -w net.ipv4.ping_group_range="0 2147483647"
+          sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
+          locale-gen
+          # The checks run as an ordinary user, as they do outside a container.
+          useradd -m -s /bin/bash tester
+          grep -q '^tester:' /etc/subuid ||
+            usermod --add-subuids 200000-265535 --add-subgids 200000-265535 tester
+          chown -R tester: .
       - name: Record the runner toolchain
         # Report every fact, even when one is missing; the checks below fail on it.
+        shell: sudo -EHu tester bash {0}
         run: |
           set +e +o pipefail
           locale -a
@@ -123,6 +142,7 @@ jobs:
           python3 --version
           exit 0
       - name: Build and check full, pure, static and runtime modules
+        shell: sudo -EHu tester bash -eo pipefail {0}
         run: |
           python3 bench/catalog.py --check
           bash tests/run.sh | tee test.log
@@ -132,7 +152,7 @@ jobs:
           python3 tests/profile-smoke.py out/bash-static
           python3 tests/profile-smoke.py out/bash-pure
       - name: Check root credential drops
-        run: sudo -n env BASHOS_REQUIRE_ROOT_TRANSITIONS=1 python3 tests/final-smoke.py out/bash accounts
+        run: env BASHOS_REQUIRE_ROOT_TRANSITIONS=1 python3 tests/final-smoke.py out/bash accounts
       - name: Preserve logs
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
