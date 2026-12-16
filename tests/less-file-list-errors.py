@@ -349,7 +349,7 @@ class LessFileListErrors(unittest.TestCase):
     # either it is hidden. -u and -U are one option with three settings.
     def test_u_shows_cr_of_crlf(self):
         (self.root / "crlf").write_bytes(b"a\r\nb\r\n")
-        for option, shown in (("-u", "a^M\nb^M"), ("-U", "a^M\nb^M"), ("", "a\nb\n~")):
+        for option, shown in (("-u", "a^M\nb^M"), ("-U", "a^M\nb^M"), ("", "a\nb\ncrlf (END)")):
             page, _ = run_less(f"less -X {option} crlf", [], self.root)
             self.assertIn(shown, page, option)
         page, _ = run_less("less -X -u -+u crlf", [], self.root)

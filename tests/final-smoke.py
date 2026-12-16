@@ -242,7 +242,9 @@ auth peruser reset fixture
 auth peruser check fixture
 ''', env={'BASHAUTH_PERUSER_MAX':'2'})
     # Parser rejection happens before any authentication or credential transition.
-    for name in ['su','doas','sudo']: run(name, '--invalid-fixture-option', rc=2)
+    # util-linux su exits 1 for a malformed option; doas and sudo here exit 2.
+    for name, status in (('su', 1), ('doas', 2), ('sudo', 2)):
+        run(name, '--invalid-fixture-option', rc=status)
 
     # Root doas/sudo transitions run in a child. Dropping that child to the
     # system's unprivileged nobody account must leave this test shell as root.

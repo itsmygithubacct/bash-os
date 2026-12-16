@@ -239,9 +239,8 @@ class SoleChildExecTests(BuiltinTest):
                     '[[ $(</proc/$p/comm) == sleep ]] && break; done; '
                     'printf "%s " "$(</proc/$p/comm)"; kill $p; wait $p; printf "%s\\n" "$?"')
                 self.assertEqual(result.returncode, 0, result.stderr)
-                # timeout keeps a forked shell as the parent: its comm is the
-                # binary's own name (bash, bash-static, ...), at most 15 bytes.
-                comm = Path(BINARY).name[:15] if wrapper.startswith("timeout") else "sleep"
+                # timeout stays as the parent, named after the utility.
+                comm = "timeout" if wrapper.startswith("timeout") else "sleep"
                 self.assertEqual(result.stdout, comm + " 143\n")
 
     def test_timeout_forwards_term_to_the_command(self):
@@ -259,14 +258,14 @@ class SoleChildExecTests(BuiltinTest):
             "{ env /bin/true; echo group-after; } & wait\n"
             "( nice /bin/true; echo paren-after ) & wait\n"
             "eval 'env /bin/true; echo eval-after' & wait\n"
-            "env eval 'nice /bin/true; echo nested-after' & wait\n"
+            "env \"$1\" -c 'nice /bin/true; echo nested-after' & wait\n"
             "f() { nohup /bin/true 2>/dev/null; echo func-after; }; f & wait\n"
             "env printf 'pipe-ok\\n' | { read -r l; echo \"$l\"; }\n"
             "env false & wait $!; echo env-false=$?\n"
             "nice /bin/sh -c 'exit 3' & wait $!; echo nice-3=$?\n"
             "env missing-command 2>/dev/null & wait $!; echo env-missing=$?\n"
             "timeout 0.2 /bin/sleep 5 & wait $!; echo timeout-expired=$?\n"
-            "env /bin/true; echo fg-env=$?\n")
+            "env /bin/true; echo fg-env=$?\n", BINARY)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout,
                          "group-after\nparen-after\neval-after\nnested-after\n"
@@ -289,10 +288,10 @@ class WrapperTests(BuiltinTest):
 
     def test_builtin_statuses_and_missing_commands(self):
         for wrapper in self.wrappers:
-            for command, status in (("true", 0), ("false", 1), ("exit 23", 23),
-                                    ("missing-command", 127), ("/bin/false", 1)):
+            for command, status in (("true", 0), ("false", 1), ('"$1" -c "exit 23"', 23),
+                                    ("exit 23", 127), ("missing-command", 127), ("/bin/false", 1)):
                 with self.subTest(wrapper=wrapper, command=command):
-                    result = self.shell(wrapper + " " + command)
+                    result = self.shell(wrapper + " " + command, BINARY)
                     self.assertEqual(result.returncode, status, result.stderr)
 
     def test_disabled_builtin_and_explicit_external_path(self):
@@ -301,7 +300,8 @@ class WrapperTests(BuiltinTest):
         executable.chmod(0o755)
         for wrapper in self.wrappers:
             for script, expected in (
-                ('PATH=.; printf() { echo shadow; }; ' + wrapper + ' printf builtin', "builtin"),
+                ('PATH=.; printf() { echo shadow; }; ' + wrapper + ' printf builtin', "external\n"),
+                ('PATH=subdir; printf() { echo shadow; }; ' + wrapper + ' printf builtin', "builtin"),
                 ('PATH=.; enable -n printf; ' + wrapper + ' printf', "external\n"),
                 (wrapper + ' ./printf', "external\n"),
                 ('enable -n printf; ' + wrapper + ' printf', "external\n"),
@@ -317,23 +317,24 @@ class WrapperTests(BuiltinTest):
         for wrapper in self.wrappers:
             with self.subTest(wrapper=wrapper):
                 result = self.shell(
-                    "trap 'printf exit-trap' EXIT; " + wrapper + " exit 23; "
-                    "printf 'status=%s:after:' \"$?\""
+                    "trap 'printf exit-trap' EXIT; " + wrapper + " \"$1\" -c 'exit 23'; "
+                    "printf 'status=%s:after:' \"$?\"", BINARY
                 )
                 self.assertEqual(result.stdout, "status=23:after:exit-trap")
                 result = self.shell(
                     'f() { for i in 1; do ' + wrapper +
                     ' return 7; printf "after:%s" "$?"; done; }; f'
                 )
-                self.assertEqual(result.stdout, "after:2")
-                self.assertIn("can only `return'", result.stderr)
+                # return is the shell's own; the wrappers run programs.
+                self.assertEqual(result.stdout, "after:127")
+                self.assertIn("No such file or directory", result.stderr)
 
     def test_nested_shell_execution_and_signal_options(self):
         for wrapper in self.wrappers:
             with self.subTest(wrapper=wrapper):
                 result = self.shell(
-                    wrapper + " eval 'printf one; (printf two); printf three'; "
-                    "printf after"
+                    wrapper + " \"$1\" -c 'printf one; (printf two); printf three'; "
+                    "printf after", BINARY
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, "onetwothreeafter")
@@ -412,10 +413,11 @@ class WrapperTests(BuiltinTest):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(sorted(result.stdout.splitlines()), sorted(args))
                 self.assertFalse((self.root / "injected").exists())
-        for command, data, status in (("false", "", 123), ("exit", "255\0", 124),
-                                      ("missing-command", "", 127)):
+        for command, data, status in ((["false"], "", 123), (["exit"], "255\0", 127),
+                                      ([BINARY, "-c", 'exit "$0"'], "255\0", 124),
+                                      (["missing-command"], "", 127)):
             with self.subTest(command=command):
-                result = self.shell('xargs -0 "$1"', command, input=data)
+                result = self.shell('xargs -0 "$@"', *command, input=data)
                 self.assertEqual(result.returncode, status, result.stderr)
 
     def test_find_exec_modes(self):
@@ -673,7 +675,7 @@ class ShimCommandTests(BuiltinTest):
         result = self.shell('BASHOS_SHIM_COMMAND=[=[; [ --help')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.startswith("Usage: test EXPRESSION\n"))
-        self.assertIn("INTEGER may also be -l STRING", result.stdout)
+        self.assertIn("INTEGER can also be written -l STRING", result.stdout)
         result = self.shell('BASHOS_SHIM_COMMAND=[=[; [ --version')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.startswith("[ (bash-os) "))
