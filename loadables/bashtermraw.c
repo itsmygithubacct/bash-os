@@ -79,6 +79,7 @@
 
 #include "loadables.h"
 #include "clear-impl.h"
+#include "gnu-quote.h"
 
 /* --- termios state -------------------------------------------------------
  * Static save: a single saved-termios slot. Sufficient for the
@@ -1283,7 +1284,7 @@ bst_parse_ulong_arg (const char *name, const char *v, unsigned long max, unsigne
   if (!v)
     {
       fflush (stdout);
-      fprintf (stderr, "stty: missing argument to '%s'\n", name);
+      fprintf (stderr, "stty: missing argument to %s\n", bos_q (name));
       fputs ("Try 'stty --help' for more information.\n", stderr);
       return -1;
     }
@@ -1293,7 +1294,7 @@ bst_parse_ulong_arg (const char *name, const char *v, unsigned long max, unsigne
   if (errno || end == v || *end || x > max || v[0] == '-')
     {
       fflush (stdout);
-      fprintf (stderr, "stty: invalid integer argument: '%s'\n", v);
+      fprintf (stderr, "stty: invalid integer argument: %s\n", bos_q (v));
       return -1;
     }
   *out = x;
@@ -1332,7 +1333,7 @@ bst_check (const char **modes, int nmodes)
           if (!next)
             {
               fflush (stdout);
-              fprintf (stderr, "stty: missing argument to '%s'\n", w);
+              fprintf (stderr, "stty: missing argument to %s\n", bos_q (w));
               bst_usage_hint ();
               return -1;
             }
@@ -1341,7 +1342,7 @@ bst_check (const char **modes, int nmodes)
               if (bst_speed_code (next, &sp) < 0)
                 {
                   fflush (stdout);
-                  fprintf (stderr, "stty: invalid %s '%s'\n", w, next);
+                  fprintf (stderr, "stty: invalid %s %s\n", w, bos_q (next));
                   return -1;
                 }
               if (w[0] == 'i') is = (long) sp; else os = (long) sp;
@@ -1358,7 +1359,7 @@ bst_check (const char **modes, int nmodes)
       else if (!(strchr (w, ':') && bst_parse_gnu_state (w, &scratch) == 0))
         {
           fflush (stdout);
-          fprintf (stderr, "stty: invalid argument '%s'\n", w);
+          fprintf (stderr, "stty: invalid argument %s\n", bos_q (w));
           bst_usage_hint ();
           return -1;
         }
@@ -1504,7 +1505,7 @@ btr_stty (WORD_LIST *args)
           if (!next)
             {
               fflush (stdout);
-              fprintf (stderr, "stty: missing argument to '%s'\n", w);
+              fprintf (stderr, "stty: missing argument to %s\n", bos_q (w));
               bst_usage_hint ();
               rc = 1;
               goto done;
@@ -1518,7 +1519,7 @@ btr_stty (WORD_LIST *args)
           else if (bst_cc_value (next, &v) < 0)
             {
               fflush (stdout);
-              fprintf (stderr, "stty: invalid integer argument: '%s'\n", next);
+              fprintf (stderr, "stty: invalid integer argument: %s\n", bos_q (next));
               rc = 1;
               goto done;
             }
@@ -1537,8 +1538,8 @@ btr_stty (WORD_LIST *args)
           if (!next || bst_speed_code (next, &sp) < 0)
             {
               fflush (stdout);
-              if (next) fprintf (stderr, "stty: invalid %s '%s'\n", w, next);
-              else fprintf (stderr, "stty: missing argument to '%s'\n", w);
+              if (next) fprintf (stderr, "stty: invalid %s %s\n", w, bos_q (next));
+              else fprintf (stderr, "stty: missing argument to %s\n", bos_q (w));
               rc = 1;
               goto done;
             }
@@ -1603,7 +1604,7 @@ btr_stty (WORD_LIST *args)
       else
         {
           fflush (stdout);
-          fprintf (stderr, "stty: invalid argument '%s'\n", w);
+          fprintf (stderr, "stty: invalid argument %s\n", bos_q (w));
           bst_usage_hint ();
           rc = 1;
           goto done;
