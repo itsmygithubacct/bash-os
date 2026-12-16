@@ -199,7 +199,13 @@ static time_t
 bd_boot_epoch (void)
 {
     const char *env = getenv ("BASHDMESG_BOOT_EPOCH");
-    if (env && *env) return (time_t) strtoll (env, NULL, 10) * 1000000;
+    if (env && *env) {
+        time_t us;
+        /* A boot time that cannot be held in microseconds makes every record
+           fall back to its seconds since boot. */
+        if (__builtin_mul_overflow (strtoll (env, NULL, 10), 1000000LL, &us)) return (time_t) LLONG_MAX;
+        return us;
+    }
     struct timespec mono, boot;
     struct timeval now;
     if (clock_gettime (CLOCK_BOOTTIME, &boot) == 0 && gettimeofday (&now, NULL) == 0) {
