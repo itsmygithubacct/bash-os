@@ -4,13 +4,14 @@ set -u
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 ws=${PARITY_WORKSPACE:-/home/pleb/projects/fix-0.1.5/debian-git-shell-parity}
 fix=$root/tests/docker-parity/debian-git-shell/tree
+candidate=${PARITY_CANDIDATE:-bash-os:parity-bash-os-perl}
 mkdir -p "$ws"
 cd "$root"
 fail=0
 for case in "$root"/tests/docker-parity/debian-git-shell/cases/*.sh; do
     name=$(basename "$case" .sh)
     printf '==== %s ====\n' "$name"
-    if python3 scripts/docker-parity.py run --workspace "$ws" --fixture "$fix" --script "$case" --timeout 90; then
+    if python3 scripts/docker-parity.py run --candidate "$candidate" --workspace "$ws" --fixture "$fix" --script "$case" --timeout 90; then
         printf 'PASS %s\n' "$name"
     else
         printf 'FAIL %s\n' "$name"

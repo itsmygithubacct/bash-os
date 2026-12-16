@@ -1,30 +1,21 @@
 #!/bin/sh
 # Lay command paths into an image root. Does not replace /bin/bash-os.
-# Usage: install.sh ROOT [BINDIR]
+# Usage: install.sh ROOT
 set -eu
 root=${1-}
 tools=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-bindir=${2:-$tools/bin}
 
 mkdir -p "$root/bin" "$root/usr/bin" "$root/usr/lib/bash-os" \
     "$root/usr/lib/x86_64-linux-gnu" "$root/opt/bash-reference/bin" \
     "$root/usr/share/dpkg/sh"
 
 cp -f "$tools/exec-builtin.sh" "$root/usr/lib/bash-os/exec-builtin"
-cp -f "$tools/dd-wrapper.sh" "$root/usr/lib/bash-os/dd-wrapper"
-cp -f "$tools/dd-as-command.sh" "$root/usr/lib/bash-os/dd-as-command.sh"
-cp -f "$bindir/dd-status-fix" "$root/usr/lib/bash-os/dd-status-fix"
-chmod 755 "$root/usr/lib/bash-os/exec-builtin" \
-    "$root/usr/lib/bash-os/dd-wrapper" \
-    "$root/usr/lib/bash-os/dd-status-fix"
-chmod 644 "$root/usr/lib/bash-os/dd-as-command.sh"
+chmod 755 "$root/usr/lib/bash-os/exec-builtin"
 
-for name in cat grep sed awk gzip; do
+for name in cat dd grep sed awk gzip; do
     ln -sfn /usr/lib/bash-os/exec-builtin "$root/usr/bin/$name"
     ln -sfn /usr/lib/bash-os/exec-builtin "$root/bin/$name"
 done
-ln -sfn /usr/lib/bash-os/dd-wrapper "$root/usr/bin/dd"
-ln -sfn /usr/lib/bash-os/dd-wrapper "$root/bin/dd"
 ln -sfn /bin/bash-os "$root/usr/bin/bash"
 ln -sfn /bin/bash-os "$root/usr/bin/sh"
 ln -sfn /bin/bash-os "$root/opt/bash-reference/bin/bash"

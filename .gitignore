@@ -2,7 +2,6 @@
 /build/
 /dl/
 /out/
-tests/parity-bash-os/debian-tools/bin/
 *.stage.*
 
 # Python helper bytecode
