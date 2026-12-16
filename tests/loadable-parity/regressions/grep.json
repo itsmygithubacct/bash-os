@@ -400,7 +400,7 @@
       "requires": [
         "grep"
       ],
-      "script": "export LC_ALL=C.UTF-8\nprintf '%s\\n' a b ab abc '*a' 'a*' '^a' '+a' 'a{1' 'a{,2}' '(a' 'a)' 'a|b' '' alice carol '{1}a' 'a{x' 'a$b' é '?a' 'foo bar' '{\"k\": 1}' '{b}' > in\nwhile IFS= read -r re; do\n  echo \"== $re\"\n  for how in -nE -nEo -nEw -cEx -cEv -cEi; do\n    rc=0; grep $how -e \"$re\" in 2>&1 || rc=$?; echo \"rc=$rc\"\n  done\n  grep --color=always -E -e \"$re\" in 2>&1 || :\ndone <<'EOF'\n^*a\n(^*a)\nb|^*a\n*a\n(*a)\na|*b\n^+a\n^?a\n^{1}a\n^{0,1}a\n{1}a\n({1}a)\na|{1}b\n^**a\n^*+a\na$*\na$*b\na^*b\n^*[a-z]\n^*[[:alpha:]]\n\\<*b\na\\b*b\n{\n{1\n{[^}]*}\n^{\n(*)\n(a|*)\na||b\n|a\na|\n()\nEOF\n",
+      "script": "export LC_ALL=C.UTF-8\nprintf '%s\\n' a b ab abc '*a' 'a*' '^a' '+a' 'a{1' 'a{,2}' '(a' 'a)' 'a|b' '' alice carol '{1}a' 'a{x' 'a$b' é '?a' 'foo bar' '{\"k\": 1}' '{b}' > in\nwhile IFS= read -r re; do\n  echo \"== $re\"\n  for how in -nE -nEo -nEw -cEx -cEv -cEi; do\n    rc=0; grep $how -e \"$re\" in 2>&1 || rc=$?; echo \"rc=$rc\"\n  done\n  grep --color=always -E -e \"$re\" in 2>&1 || :\ndone <<'EOF'\n^*a\n(^*a)\nb|^*a\n*a\n(*a)\na|*b\n^+a\n^?a\n^{1}a\n^{0,1}a\n{1}a\n({1}a)\na|{1}b\n^**a\n^*+a\na$*\na$*b\na^*b\n^*[a-z]\n^*[[:alpha:]]\n\\<*b\na\\b*b\n{\n{1\n{[^}]*}\n^{\n(*)\n(a|*)\na||b\n|a\na|\n()\nEOF\nexport LC_ALL=C\nfor re in '^*a' '(^*a)' 'b|^*a' '^{1}a' '{1}a' '{' '{1' '^*' 'a$*' 'a^*b' 'a\\b*b' '{[^}]*}'; do\n  for how in -nEw -nEow; do rc=0; grep $how -e \"$re\" in 2>&1 || rc=$?; echo \"$re $how rc=$rc\"; done\ndone\n",
       "expected_status": 0,
       "stderr": "empty"
     },

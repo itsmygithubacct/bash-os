@@ -919,12 +919,13 @@ bg_re_search (const bg_opts *o, char *line, size_t llen, size_t start, size_t en
     return found;
 }
 
-/* The same for what a match covers. */
+/* The same for what a match covers. -w looks for a word there too, except
+   that in a single-byte locale GNU grep's line chooser knows words itself. */
 static int
 bg_span_search (const bg_opts *o, char *line, size_t llen, size_t start, size_t end,
                 int eflags, regmatch_t *m)
 {
-    if (o->span) return bg_re_exec (o->span, line, llen, start, end, eflags, m, o->delim);
+    if (o->span && (o->covers || o->mb)) return bg_re_exec (o->span, line, llen, start, end, eflags, m, o->delim);
     return bg_re_search (o, line, llen, start, end, eflags, m);
 }
 
