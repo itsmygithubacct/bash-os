@@ -4,7 +4,8 @@
   "reference": "GNU sed from the runner's read-only /usr tree is the parity oracle; each parity case runs the same script under reference Bash with GNU sed on PATH and under bash-os with PATH empty. Cases that need multibyte behaviour export LC_ALL=C.UTF-8 themselves.",
   "coverage": [
     "UTF-8 y/// character pairing and \\U \\L \\u \\l case conversion of non-ASCII letters (guest pass 3).",
-    "a/i/c text to the end of the line in every form (one-liner, a\\ plus newline, -e continuation, -f files), and sed -i through search-only directories (guest pass 6). Successful d deletions; FIRST~STEP, ADDR,+N and ADDR,~N addresses on successful edits; --sandbox rejection of e, R, W, s///w and s///e."
+    "a/i/c text to the end of the line in every form (one-liner, a\\ plus newline, -e continuation, -f files), and sed -i through search-only directories (guest pass 6). Successful d deletions; FIRST~STEP, ADDR,+N and ADDR,~N addresses on successful edits; --sandbox rejection of e, R, W, s///w and s///e.",
+    "r134-a2: +N and ~N first addresses, -l arguments, script errors before file errors, labels, -e boundaries, regular expression errors and abbreviated options."
   ],
   "exclusions": [
     "Unibyte-locale y/// and case conversion are covered by suites/sed.json."
@@ -13,11 +14,11 @@
     {
       "id": "utf8_transliterate_and_case",
       "kind": "parity",
-      "purpose": "In a UTF-8 locale y/// pairs characters, not bytes (y/éà/ea/ used to fail with 'SET1 and SET2 must be same length'), and \\U \\L \\u \\l convert non-ASCII letters (guest pass 3, G49).",
+      "purpose": "In a UTF-8 locale y/// pairs characters, not bytes (y/\u00e9\u00e0/ea/ used to fail with 'SET1 and SET2 must be same length'), and \\U \\L \\u \\l convert non-ASCII letters (guest pass 3, G49).",
       "requires": [
         "sed"
       ],
-      "script": "export LC_ALL=C.UTF-8\nprintf 'éàx\\n' | sed 'y/éà/ea/'\nprintf 'abc\\n' | sed 'y/abc/αβγ/'\nprintf 'αβγ abc\\n' | sed 'y/αβγ/abc/'\nprintf 'école ÉCOLE ça\\n' | sed 's/.*/\\U&/'\nprintf 'École ÉCOLE\\n' | sed 's/.*/\\L&/'\nprintf 'école\\n' | sed 's/.*/\\u&/'\nprintf 'École\\n' | sed 's/\\(.\\)\\(.*\\)/\\l\\1\\U\\2/'\nprintf 'x\\n' | sed 's/x/\\Uéà\\E-é/'\nprintf 'é\\n' | sed 'y/é/ab/' 2>/dev/null || echo rc=$?",
+      "script": "export LC_ALL=C.UTF-8\nprintf '\u00e9\u00e0x\\n' | sed 'y/\u00e9\u00e0/ea/'\nprintf 'abc\\n' | sed 'y/abc/\u03b1\u03b2\u03b3/'\nprintf '\u03b1\u03b2\u03b3 abc\\n' | sed 'y/\u03b1\u03b2\u03b3/abc/'\nprintf '\u00e9cole \u00c9COLE \u00e7a\\n' | sed 's/.*/\\U&/'\nprintf '\u00c9cole \u00c9COLE\\n' | sed 's/.*/\\L&/'\nprintf '\u00e9cole\\n' | sed 's/.*/\\u&/'\nprintf '\u00c9cole\\n' | sed 's/\\(.\\)\\(.*\\)/\\l\\1\\U\\2/'\nprintf 'x\\n' | sed 's/x/\\U\u00e9\u00e0\\E-\u00e9/'\nprintf '\u00e9\\n' | sed 'y/\u00e9/ab/' 2>/dev/null || echo rc=$?",
       "expected_status": 0,
       "stderr": "empty"
     },
@@ -394,6 +395,72 @@
         "sed"
       ],
       "script": "printf 'x\\n' > in\nprintf 'r\\n' > rd\nt() { local rc=0; sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt --sandbox 'e echo hi' in\nt --sandbox e in\nt --sandbox 'R rd' in\nt --sandbox 'W wout' in\nt --sandbox '1{W wout2\n}' in\nt --sandbox 's/x/y/w sout' in\nt --sandbox 's/x/echo hi/e' in\nt --sandbox -e p -e 'R rd' in\nprintf 'W fout\\n' > f.sed\nt --sandbox -f f.sed in\nt --sandbox 's/x/y/' in\nls",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-031-addresses",
+      "kind": "parity",
+      "purpose": "+N and ~N as a first address are refused unless N is missing or zero; blanks may stand around the parts of an address; q and Q take one address.",
+      "requires": [
+        "sed"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nt() { local rc=0; echo \"== $*\"; printf 'a\\nbb\\na{1\\ncaf\u00e9\\nfoo  bar\\n' | sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -n $'+2p'\nt -n $'~2p'\nt -n $'+p'\nt -n $'~p'\nt -n $'+0p'\nt -n $' +2p'\nt -n $'+ 2p'\nt -n $'+2,3p'\nt -n $'+,3p'\nt -n $'+!p'\nt -n $'1,+2p'\nt -n $'1,~4p'\nt -n $'1,+p'\nt -n $'2,3{+p}'\nt -n $'+2'\nt -n $'~2!p'\nt -n $'+1~2p'\nt -n $'1 ,3p'\nt -n $'1\t,\t3p'\nt -n $'1 ~2p'\nt -n $'1~ 2p'\nt -n $'/a/ I p'\nt -n $'/a/ ,3p'\nt -n $'1,,3p'\nt -n $'1,'\nt -n $',3p'\nt -n $'1,2q'\nt -n $'1,2Q'\nt -n $'1,2q5'\nt -n $'/a/,2q'\nt -n $'1#x'\nt -n $'1:a'\nt -n $'0p'\nt -n $'0,3p'\nt -n $'0~0p'\nt -n -e p -e '+1p'\nt --posix -n '+2p'\nt --posix -n '1,2='\nt --debug '+1p'\nprintf 'p\\n+2p\\n' > s; t -f s\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-032-line-length",
+      "kind": "parity",
+      "purpose": "-l reads its argument as atoi does: what is no number is 0.",
+      "requires": [
+        "sed"
+      ],
+      "script": "t() { local rc=0; echo \"== $*\"; printf 'a longer line here\\n\\tx\\n' | sed -n \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -l x l\nt -l 5 l\nt -l 5x l\nt -l -5 l\nt -l 0 l\nt -l 1 l\nt -l 2 l\nt -l +7 l\nt -l '' l\nt -l 010 l\nt -l 0x8 l\nt -l 99999999999999999999 l\nt --line-length=x l\nt --line-length=7 l\nt --line-length 7 l\nt --li=7 l\nt -l7 l\nt -nl7 l\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-033-script-before-files",
+      "kind": "parity",
+      "purpose": "The script is compiled before missing input files are reported, also with -i.",
+      "requires": [
+        "sed"
+      ],
+      "script": "t() { local rc=0; echo \"== $*\"; printf 'a\\nbb\\na{1\\ncaf\u00e9\\nfoo  bar\\n' | sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -i .\nt -i . nosuch\nt -i p\nt -i s/x\nt -i p nosuch\nt -i p .\nt -i p ''\nt -i.bak p nosuch\nt p nosuch\nt . nosuch\nt -n -e p -e . nosuch\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-sed-regex-errors",
+      "kind": "parity",
+      "purpose": "Invalid regular expressions, misplaced operators and multibyte range endpoints.",
+      "requires": [
+        "sed"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nt() { local rc=0; echo \"== $*\"; printf 'a\\nbb\\na{1\\ncaf\u00e9\\nfoo  bar\\n' | sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -n $'s/a\\\\)/b/'\nt -n $'s/\\\\(a/b/'\nt -n $'s/[/b/'\nt -n $'s/[a/b/'\nt -n $'s/a\\\\{1/b/'\nt -n $'s/a\\\\{2,1\\\\}/b/'\nt -n $'s/a\\\\{1,x\\\\}/b/'\nt -n $'s/a\\\\{99999\\\\}/b/'\nt -n $'s/*a/x/p'\nt -n $'s/\\\\(*a\\\\)/x/p'\nt -n $'s/^*a/x/p'\nt -n $'s/a/\\\\1/'\nt -n $'s/\\\\(a\\\\)\\\\2/x/'\nt -n $'s/[[:foo:]]/x/'\nt -n $'s/[:alpha:]/x/'\nt -n $'s/[z-a]/x/'\nt -n $'s/[\u00e0-\u00fc]/x/'\nt -n $'s/[a-\u00e9]/x/'\nt -n $'s/[\u00e9]/X/p'\nt -n $'s/[[.\u00e9.]]/x/p'\nt -n $'s/[[.hyphen.]]/x/'\nt -n $'s/[[=a=]]/x/p'\nt -n $'/[\u00e0-\u00fc]/p'\nt -n $'/a\\\\)/p'\nt -n $'s//x/'\nt -n $'//p'\nt -n $'/a/s//x/p'\nt -nE $'s/(a/x/'\nt -nE $'s/a)/x/'\nt -nE $'s/a{2,1}/x/'\nt -nE $'s/a{1/x/p'\nt -nE $'s/a{1,x}/x/p'\nt -nE $'s/a{/x/p'\nt -nE $'s/{/x/p'\nt -nE $'s/{1}a/x/p'\nt -nE $'s/*a/x/p'\nt -nE $'s/^*a/x/p'\nt -nE $'s/a|*b/x/p'\nt -nE $'s/a||b/x/p'\nt -nE $'s/()/x/p'\nt -nE $'s/a**/x/p'\nt -nE $'s/[\u0430-\u044f]+/X/p'\nt -n -e 1p -e 's//x/'\nprintf 'p\\n//p\\n' > s; t -f s\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-sed-labels-and-pieces",
+      "kind": "parity",
+      "purpose": "A label ends at a blank or a }, and a command cannot go on from one -e to the next unless GNU sed lets it.",
+      "requires": [
+        "sed"
+      ],
+      "script": "t() { local rc=0; echo \"== $*\"; printf 'a\\nbb\\na{1\\ncaf\u00e9\\nfoo  bar\\n' | sed \"$@\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\nt -n $':a p'\nt -n $':a b;n;ba'\nt -n $':a p;n;ba p'\nt -n $'ba p;:a'\nt -n $':a};p'\nt -n $'{:a}'\nt -n $'{:a;p}'\nt -n $'{ba};:a'\nt -n $'{ba }'\nt -n $':a p q'\nt -n $'bx;:x p'\nt -n $'b;p'\nt -n $'t }'\nt -n $':'\nt -n $': '\nt -n $'b p'\nt -n $':a #x\\np'\nt -n $'a'\nt -n $'a\\nfoo'\nt -n $'1a\tx'\nt -e a -e foo\nt -e 'a\\' -e foo\nt -e '1a x\\' -e p\nt -e '1a ' -e p\nt -e 's/a/b\\' -e 'c/'\nt -e 'y/a/\\' -e '/'\nt -e r -e x\nt -e w -e x\nt -e 1, -e 2p\nt -e '1{p' -e '}'\nt --posix -e 'a\\' -e x\nt --posix 'a x'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-sed-options",
+      "kind": "parity",
+      "purpose": "Abbreviated, ambiguous and refused options; sed prints its usage after them, of which only the first line is compared.",
+      "requires": [
+        "sed"
+      ],
+      "script": "t() { local rc=0; echo \"== $*\"; printf 'a\\nb\\n' | sed \"$@\" > out 2> err || rc=$?; echo \"rc=$rc\"; head -n 2 err; grep -q \"Usage\\|GNU\" out || cat out; }\nt --n p\nt --q p\nt --s p\nt --si p\nt --sa p\nt --se p\nt --f p\nt --fo p\nt --e p\nt --ex=p\nt --ex\nt --li\nt --l 5\nt --i p\nt --p p\nt --r p\nt --u p\nt --b p\nt --d p\nt --z p\nt --null p\nt --x p\nt --silent=x p\nt --debug=1 p\nt --version=1\nt --e=p nosuch\nt -j\nt -5 p\nt -V\nt -e\nt -f\nt -f nosuch\nt -n\nt -s\nrm -f out err\n",
       "expected_status": 0,
       "stderr": "empty"
     }
