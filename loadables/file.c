@@ -2315,8 +2315,9 @@ bf_tiff (const unsigned char *p, size_t n, bf_result *r)
     BF_ADD (r, "TIFF image data, %s-endian", big ? "big" : "little");
     if (n < 8) return;
     size_t at = BF_T32 (4);
-    if (at > n || n - at < 2) return;
-    BF_ADD (r, ", direntries=%u", (unsigned) BF_T16 (at));
+    if (at > n) return;
+    BF_ADD (r, ", direntries=%u", n - at < 2 ? 0 : (unsigned) BF_T16 (at));
+    if (n - at < 2) return;
     at += 2;
     for (int k = 0; k < 98 && n - at >= 12; k++, at += 12) {
         unsigned tag = BF_T16 (at), v = BF_T16 (at + 8);
