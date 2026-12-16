@@ -15,7 +15,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "gnu-quote.h"
 
 struct bos_block_size {
     int human;                  /* 1024 or 1000 for "human-readable" and "si" */
@@ -103,21 +102,19 @@ bos_parse_block_size (const char *arg, struct bos_block_size *o)
     return 0;
 }
 
-/* -B/--block-size SIZE: GNU's three diagnostics (no Try line), status 1. */
+/* -B/--block-size SIZE: GNU's three diagnostics (plain quotes, no Try line), status 1. */
 static inline int
 bos_block_size_arg (const char *arg, const char *opt, struct bos_block_size *o)
 {
     int r = bos_parse_block_size (arg, o);
     if (r == 0)
         return 0;
-    char *q = bos_quote (arg);
     if (r == -2)
-        builtin_error ("invalid suffix in %s argument %s", opt, q ? q : arg);
+        builtin_error ("invalid suffix in %s argument '%s'", opt, arg);
     else if (r == -3)
-        builtin_error ("%s argument %s too large", opt, q ? q : arg);
+        builtin_error ("%s argument '%s' too large", opt, arg);
     else
-        builtin_error ("invalid %s argument %s", opt, q ? q : arg);
-    free (q);
+        builtin_error ("invalid %s argument '%s'", opt, arg);
     return -1;
 }
 

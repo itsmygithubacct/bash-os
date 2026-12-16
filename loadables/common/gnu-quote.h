@@ -5,12 +5,17 @@
 #ifndef BASHOS_GNU_QUOTE_H
 #define BASHOS_GNU_QUOTE_H
 
+#include <errno.h>
 #include <langinfo.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <wchar.h>
 #include <wctype.h>
+
+/* Set in a command whose GNU program never reads the locale (patch): its
+   messages are those of the C locale everywhere. */
+static int bos_quote_posix;
 
 /* Byte length of the next character and whether it is printable. */
 static inline size_t
@@ -21,8 +26,14 @@ bos_quote_next (const char *text, size_t left, mbstate_t *state, int *printable)
         *printable = c >= 0x20 && c != 0x7f;
         return 1;
     }
+    if (bos_quote_posix) {
+        *printable = 0;
+        return 1;
+    }
     wchar_t wide;
+    int saved = errno;      /* callers pass strerror (errno) beside the name */
     size_t n = mbrtowc (&wide, text, left, state);
+    errno = saved;
     if (n == 0 || n == (size_t) -1 || n == (size_t) -2) {
         memset (state, 0, sizeof *state);
         *printable = 0;
@@ -149,20 +160,17 @@ bos_quotef (const char *name)
                 need = 1;
             i++;
         } else {
-            wchar_t w;
-            size_t n = mbrtowc (&w, name + i, len - i, &st);
+            int printable;
+            size_t n = bos_quote_next (name + i, len - i, &st, &printable);
 
-            if (n == 0 || n == (size_t) -1 || n == (size_t) -2 || !iswprint ((wint_t) w))
+            if (!printable)
                 need = 1;
-            else
-                i += n;
+            i += n;
         }
     }
     return need ? bos_quoteaf (name) : strdup (name);
 }
 
-/* A word between the locale's quotation marks: U+2018 and U+2019 under a
-   UTF-8 character set, apostrophes otherwise. */
 /* Whether bos_quote uses the curly quotation marks: a UTF-8 locale that
    a locale variable selects (musl's default with none set is UTF-8,
    coreutils' is the POSIX locale). */
@@ -173,19 +181,15 @@ bos_quote_utf8 (void)
     const char *locale = getenv ("LC_ALL");
     if (!locale || !*locale) locale = getenv ("LC_CTYPE");
     if (!locale || !*locale) locale = getenv ("LANG");
-    return locale && *locale && codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
+    return !bos_quote_posix && locale && *locale && codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
 }
 
+/* A word between the locale's quotation marks: U+2018 and U+2019 under a
+   UTF-8 character set, apostrophes otherwise. */
 static inline char *
 bos_quote (const char *text)
 {
-    const char *codeset = nl_langinfo (CODESET);
-    /* musl's default for setlocale(LC_ALL, "") is UTF-8 even when
-       no locale was requested. Use POSIX quotation marks in that case. */
-    const char *locale = getenv ("LC_ALL");
-    if (!locale || !*locale) locale = getenv ("LC_CTYPE");
-    if (!locale || !*locale) locale = getenv ("LANG");
-    int utf8 = locale && *locale && codeset && (!strcasecmp (codeset, "UTF-8") || !strcasecmp (codeset, "UTF8"));
+    int utf8 = bos_quote_utf8 ();
     const char *left = utf8 ? "\xe2\x80\x98" : "'";
     const char *right = utf8 ? "\xe2\x80\x99" : "'";
     size_t length = strlen (text), mark = strlen (right), at = 0;
@@ -224,6 +228,42 @@ bos_quote (const char *text)
     }
     memcpy (out + at, right, mark + 1);
     return out;
+}
+
+/* The same three forms for use inside a message's argument list. The text
+   stays valid for the next seven calls; without memory it is TEXT itself.
+   Which one a message takes is Debian's choice, per message: see
+   tests/message-quotes. */
+static inline const char *
+bos_quote_keep (char *quoted, const char *text)
+{
+    static char *kept[8];
+    static unsigned int next;
+    char **slot = &kept[next++ % 8];
+    free (*slot);
+    *slot = quoted;
+    return quoted ? quoted : text;
+}
+
+/* A word or an option's argument, in the locale's quotation marks. */
+static inline const char *
+bos_q (const char *text)
+{
+    return bos_quote_keep (bos_quote (text), text);
+}
+
+/* A file name inside a message, always quoted. */
+static inline const char *
+bos_qaf (const char *name)
+{
+    return bos_quote_keep (bos_quoteaf (name), name);
+}
+
+/* A file name that starts a message, quoted when it needs to be. */
+static inline const char *
+bos_qf (const char *name)
+{
+    return bos_quote_keep (bos_quotef (name), name);
 }
 
 #endif

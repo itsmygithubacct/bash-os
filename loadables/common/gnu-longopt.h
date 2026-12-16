@@ -259,7 +259,8 @@ bos_getopt_next (bos_getopt *g)
    Written for bash-os from the coreutils manual and observed GNU behaviour:
    an argument names a keyword exactly, or is a prefix of keywords that all
    mean the same thing; otherwise the diagnostic lists the keywords, with
-   synonyms (adjacent names sharing a value) on one line. */
+   synonyms (adjacent names sharing a value) on one line. Without VALS the
+   value is the index of the name, and there are no synonyms. */
 
 static inline void
 bos_argmatch_list (const char *const *names, const int *vals)
@@ -268,14 +269,7 @@ bos_argmatch_list (const char *const *names, const int *vals)
 
     fputs ("Valid arguments are:", stderr);
     for (i = 0; names[i]; i++)
-    {
-        char *q = bos_quote (names[i]);
-        if (i == 0 || vals[i] != vals[i - 1])
-            fprintf (stderr, "\n  - %s", q ? q : names[i]);
-        else
-            fprintf (stderr, ", %s", q ? q : names[i]);
-        free (q);
-    }
+        fprintf (stderr, !i || !vals || vals[i] != vals[i - 1] ? "\n  - %s" : ", %s", bos_q (names[i]));
     fputc ('\n', stderr);
 }
 
@@ -285,27 +279,22 @@ bos_argmatch (const char *prog, const char *context, const char *arg,
 {
     size_t i, len = strlen (arg);
     int found = -1, ambiguous = 0;
-    char *qa, *qc;
 
     for (i = 0; names[i]; i++)
         if (strncmp (names[i], arg, len) == 0)
         {
             if (names[i][len] == '\0')
-                return vals[i];
+                return vals ? vals[i] : (int) i;
             if (found < 0)
                 found = (int) i;
-            else if (vals[found] != vals[i])
+            else if (!vals || vals[found] != vals[i])
                 ambiguous = 1;
         }
     if (found >= 0 && !ambiguous)
-        return vals[found];
+        return vals ? vals[found] : found;
     fflush (stdout);
-    qa = bos_quote (arg);
-    qc = bos_quote (context);
     builtin_error ("%s argument %s for %s", ambiguous ? "ambiguous" : "invalid",
-                   qa ? qa : arg, qc ? qc : context);
-    free (qa);
-    free (qc);
+                   bos_q (arg), bos_q (context));
     bos_argmatch_list (names, vals);
     if (prog)
         bos_try_help (prog);
