@@ -215,6 +215,14 @@ bd_parse_span (const char *s)
     return parts && total < 1e12 ? (long long) (total * 1e6) : -1;
 }
 
+/* A time since boot as a time of day, LLONG_MAX when that is out of range. */
+static long long
+bd_wall (long long boot, long long us)
+{
+    long long wall;
+    return __builtin_add_overflow (boot, us, &wall) ? LLONG_MAX : wall;
+}
+
 /* A point in time as --since takes it, in microseconds since the epoch. */
 static int
 bd_parse_time (const char *s, long long boot, long long *out)
@@ -231,8 +239,8 @@ bd_parse_time (const char *s, long long boot, long long *out)
     struct tm today, tm;
     time_t t;
 
-    if (bd_parse_seconds_us (s, &since_boot) == 0 && strspn (s, "0123456789.") == len && len != 14) {
-        *out = boot + (long long) since_boot;
+    if (bd_parse_seconds_us (s, &since_boot) == 0 && strspn (s, "0123456789.eE") == len && len != 14) {
+        *out = bd_wall (boot, since_boot > LLONG_MAX ? LLONG_MAX : (long long) since_boot);
         return 0;
     }
     clock_gettime (CLOCK_REALTIME, &now);
@@ -394,10 +402,10 @@ static int
 bd_put_times (bd_view *v, const bd_record *r)
 {
     long long delta = v->last_us ? r->us - v->last_us : 0;
-    long long wall = v->boot + r->us;
+    long long wall = bd_wall (v->boot, r->us);
     time_t when = (time_t) (wall / 1000000);
     struct tm tm;
-    int width = 0, with_delta = 0, any_break = 0, have_tm = localtime_r (&when, &tm) != NULL;
+    int width = 0, with_delta = 0, any_break = 0, have_tm = wall != LLONG_MAX && localtime_r (&when, &tm) != NULL;
     char buf[128], change[32], all[BD_NFORMATS * 128] = "";
 
     for (int i = 0; i < v->nformats; i++)
@@ -494,8 +502,8 @@ bd_selected (const bd_view *v, const bd_record *r)
     if (v->facilities && (BD_FACILITY (r->pri) >= BD_FACILITY_COUNT
                           || !(v->facilities >> BD_FACILITY (r->pri) & 1))) return 0;
     if (v->levels && !(v->levels >> BD_LEVEL (r->pri) & 1)) return 0;
-    if (v->have_since && v->boot + r->us < v->since) return 0;
-    if (v->have_until && v->boot + r->us > v->until) return 0;
+    if (v->have_since && bd_wall (v->boot, r->us) < v->since) return 0;
+    if (v->have_until && bd_wall (v->boot, r->us) > v->until) return 0;
     return 1;
 }
 
