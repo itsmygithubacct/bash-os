@@ -2033,7 +2033,7 @@ xargs_builtin (WORD_LIST *list)
     if (arg_file && strcmp (arg_file, "-") != 0) {
         in = fopen (arg_file, "re");
         if (!in) {
-            builtin_error ("Cannot open input file '%s': %s", arg_file, strerror (errno));
+            builtin_error ("Cannot open input file %s: %s", bos_q (arg_file), strerror (errno));
             rc = BX_BAD;
             goto cleanup;
         }
