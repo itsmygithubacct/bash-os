@@ -88,11 +88,11 @@ def main():
         run('-f', '--rm', '-o', 'alias', 'input', expected=1)
         check(Path('alias').read_bytes() == data and Path('input').exists(), 'same-inode destination rejected before --rm')
         os.symlink('dest', 'symlink')
-        run('-f', '-o', 'symlink', 'input', expected=1)
-        check(Path('symlink').is_symlink() and Path('dest').read_bytes() == b'keep existing', 'forced symlink target is refused safely')
+        run('-f', '-o', 'symlink', 'input')
+        check(not Path('symlink').is_symlink() and Path('dest').read_bytes() == b'keep existing', 'a forced symlink target is replaced, and the file it named is kept, as zstd does')
         with open('/dev/full', 'wb') as full:
             p = subprocess.run([BINARY, '-c', 'PATH=; zstd --rm -c input; rc=$?; [[ -f input ]] || exit 9; exit "$rc"'], env=ENV, stdout=full, stderr=subprocess.PIPE)
-        check(p.returncode == 1 and b'write' in p.stderr, 'stdout ENOSPC reports failure and keeps --rm input')
+        check(p.returncode == 70 and b'Write error' in p.stderr, 'stdout ENOSPC reports failure and keeps --rm input')
         script = 'PATH=; for ((i=0;i<30;i++)); do zstd -f -o repeat.zst input || exit; zstd -df -o repeat.back repeat.zst || exit; zstd -dc broken.zst >/dev/null 2>/dev/null; rc=$?; [[ $rc == 1 ]] || exit 9; done'
         p = subprocess.run([BINARY, '-c', script], env=ENV, capture_output=True)
         check(p.returncode == 0 and Path('repeat.back').read_bytes() == data, '30 repeated success/error calls in one empty-PATH shell')

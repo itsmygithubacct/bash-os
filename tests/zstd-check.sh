@@ -58,7 +58,7 @@ B zstd -df --rm -o preserved damaged.zst 2>err
 [[ $? == 1 && -f damaged.zst ]] && cmp -s preserved sentinel && ok "decode failure preserves forced destination and --rm source" || no "atomic decode failure"
 B zstd -o stdin-named.zst - < text && zstd -q -dc stdin-named.zst | cmp -s - text && ok "stdin to named destination" || no "stdin named destination"
 B zstd --rm -c text > /dev/full 2>err
-[[ $? == 1 && -f text ]] && ok "stdout write error preserves --rm source" || no "stdout write error"
+[[ $? == 70 && -f text ]] && ok "stdout write error preserves --rm source" || no "stdout write error"
 "$BX" -c 'PATH=; for ((i=0;i<10;i++)); do zstd -f -o repeated.zst text || exit; zstd -df -o repeated repeated.zst || exit; done' && cmp -s text repeated && ok "repeat invocations in one empty-PATH shell" || no "repeat invocations"
 echo "== -o /dev/null, with or without -f (r83-a3-011) =="
 seq 2000 > dn; zstd -q -c dn > dn.zst

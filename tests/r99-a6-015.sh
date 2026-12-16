@@ -43,7 +43,7 @@ t 'decompress: bytes' 'f\.zst               : 21 bytes '$'\n''rc=0' -d -f f.zst
 t 'test: bytes' 'f\.zst               : 21 bytes '$'\n''rc=0' -t f.zst
 t 'decompress several: one total' '2 files decompressed :     42 bytes total '$'\n''rc=0' -d -f f.zst g.zst
 t '-dc: no summary' 'rc=0' -dc f.zst
-t 'a failed input is not counted' "zstd: can't stat nosuch : No such file or directory -- ignored"$'\n''  1 files compressed : [0-9.]+% \(    21   B => +[0-9]+   B\)'$'\n''rc=1' -f nosuch f
+t 'a failed input is not counted' "zstd: can't stat nosuch : No such file or directory -- ignored "$'\n''  1 files compressed : [0-9.]+% \(    21   B => +[0-9]+   B\)'$'\n''rc=1' -f nosuch f
 mkdir -p r/s; seq 3 > r/a; seq 4 > r/s/b
 t '-r: the files below count' '  2 files compressed : [0-9.]+% \(    14   B => +[0-9]+   B\)'$'\n''rc=0' -r -f r
 echo "r99-a6-015: $pass passed, $fail failed"
