@@ -40,6 +40,7 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
+#include "closed-stdout.h"
 
 /* Print-unit kinds: one conversion (or plain text) inside a format unit. */
 enum { PR_TEXT, PR_ADDR, PR_CHAR, PR_INT, PR_UINT, PR_DBL, PR_STR,
@@ -606,10 +607,10 @@ typedef struct {
     WORD_LIST *files;
     int use_stdin, done;
     FILE *cur, *stdin_f;
-    const char *name;
+    const char *name, *stdin_name;
     long long skip, length;    /* length -1 = unlimited */
     long long skipped;
-    int rc;
+    int rc, opened;            /* opened: some input was there */
 } hd_in;
 
 /* Own stdin's stdio state for this invocation. Bash's persistent stdin FILE
@@ -623,7 +624,7 @@ hd_open_stdin (void)
     if (!in) {
         int error = errno;
         if (fd >= 0) close (fd);
-        builtin_error ("stdin: %s", strerror (error));
+        builtin_error ("%s: %s", bos_shim_prog_name ("hexdump"), strerror (error));
     }
     return in;
 }
@@ -658,13 +659,14 @@ hd_in_next (hd_in *in)
         if (path[0] == '-' && path[1] == '\0') {
             if (!in->stdin_f) in->stdin_f = hd_open_stdin ();
             in->cur = in->stdin_f;
-            if (!in->cur) { in->rc = EXECUTION_FAILURE; continue; }
+            if (!in->cur) { in->opened = 1; continue; }
         } else if (!(in->cur = fopen (path, "rb"))) {
             builtin_error ("%s: %s", path, strerror (errno));
             in->rc = EXECUTION_FAILURE;
             continue;
         }
-        in->name = strcmp (path, "-") ? path : "stdin";
+        in->name = strcmp (path, "-") ? path : in->stdin_name;
+        in->opened = 1;
         if (in->skip > 0) {
             long long got = hd_skip_bytes (in->cur, in->skip);
             in->skip -= got;
@@ -934,6 +936,8 @@ hexdump_builtin (WORD_LIST *list)
     int r = 0;
     int posix = getenv ("POSIXLY_CORRECT") != NULL;
     WORD_LIST *ops = NULL, **ops_tail = &ops;
+    /* util-linux names standard input after the word before the operands. */
+    const char *last_word = bos_shim_prog_name ("hexdump");
     while (list) {
         const char *w = list->word->word;
         if (w[0] != '-' || !w[1]) {
@@ -943,6 +947,7 @@ hexdump_builtin (WORD_LIST *list)
             list = list->next;
             continue;
         }
+        last_word = w;
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (w[1] == '-') {
             const char *name = w + 2, *eq = strchr (name, '=');
@@ -1012,6 +1017,7 @@ hexdump_builtin (WORD_LIST *list)
             if (r != 0 || arg) break;
         }
         if (r != 0) break;
+        last_word = list->word->word;
         list = list->next;
     }
     if (r != 0) {
@@ -1044,12 +1050,17 @@ hexdump_builtin (WORD_LIST *list)
     memset (&in, 0, sizeof in);
     in.files = ops;
     in.use_stdin = ops == NULL;
+    in.stdin_name = last_word;
     in.skip = skip;
     in.length = limit;
     in.rc = EXECUTION_SUCCESS;
+    int held = bos_hold_stdout ();
     hd_display (&pg, &in, verbose);
+    if (!in.opened && in.rc != EXECUTION_SUCCESS)
+        builtin_error ("all input file arguments failed");
     hd_in_close (&in);
     fflush (stdout);
+    bos_release_stdout (held);
     hd_prog_free (&pg);
     dispose_words (ops);
     return in.rc;
