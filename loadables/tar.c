@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "pax-stream.h"
 #include "gzip-stream.h"
 #include "date-parse.h"
@@ -93,7 +94,7 @@ static int tar_newer_date(struct tar_newer *n, const char *option, const char *v
     clock_gettime(CLOCK_REALTIME, &now);
     time_t t; long ns;
     if (bd_parse_date(value, &now, &t, &ns, 0) < 0) {
-        builtin_error("Substituting %lld for unknown date format '%s'", LLONG_MIN + 1, value);
+        builtin_error("Substituting %lld for unknown date format %s", LLONG_MIN + 1, bos_q(value));
         n->sec = (time_t)(LLONG_MIN + 1); n->nsec = 0; n->unknown = 1;
         return 0;
     }
@@ -390,7 +391,7 @@ static int tar_walk(struct tar_tree *t, const char *path, const struct stat *st,
         return 2;
     }
     if (in->verbose && fresh) builtin_error("%s: Directory is new", path);
-    if (in->verbose && old) builtin_error("%s: Directory has been renamed from '%s'", path, old);
+    if (in->verbose && old) builtin_error("%s: Directory has been renamed from %s", path, bos_q(old));
     struct dirent *de;
     struct tar_ent *e = NULL; size_t n = 0, cap = 0;
     int rc = 0;
@@ -617,7 +618,7 @@ static int tar_set_format(struct bashos_pax_write_context *writer, const char *n
 {
     int format = bashos_pax_format(name);
     if (format < 0) {
-        builtin_error("%s: Invalid archive format", name);
+        builtin_error("%s: Invalid archive format", bashos_pax_tar_name(name, BASHOS_QUOTE_ESCAPE));
         fputs(TAR_TRY, stderr);
         return -1;
     }
@@ -653,9 +654,10 @@ static int tar_set_warning(struct bashos_pax_write_context *w, int *quiet_zero, 
     if (!strcmp(value, "cachedir")) { w->quiet_cachedir = 0; return 0; }
     const char *k = strncmp(value, "no-", 3) ? value : value + 3;
     for (size_t i = 0; words[i]; i++) if (!strcmp(k, words[i])) return 0;
-    builtin_error("invalid argument '%s' for '--warning'", value);
-    fputs("Valid arguments are:\n", stderr);
-    for (size_t i = 0; words[i]; i++) fprintf(stderr, "  - '%s'\n", words[i]);
+    int matches = 0;
+    for (size_t i = 0; words[i]; i++) matches += !strncmp(k, words[i], strlen(k));
+    builtin_error("%s argument %s for %s", matches > 1 ? "ambiguous" : "invalid", bos_q(k), bos_q("--warning"));
+    bos_argmatch_list(words, NULL);
     return -1;
 }
 
@@ -906,13 +908,11 @@ int tar_builtin(WORD_LIST *list)
             continue;
         }
         else if (!end_options && !strncmp(w, "--sort=", 7)) {
-            if (!strcmp(w + 7, "name")) writer.sort_names = 1;
-            else if (!strcmp(w + 7, "none") || !strcmp(w + 7, "inode")) writer.sort_names = 0;
-            else {
-                builtin_error("invalid argument '%s' for '--sort'", w + 7);
-                fputs("Valid arguments are:\n  - 'none'\n  - 'name'\n  - 'inode'\n", stderr);
-                rc = 2; goto done;
-            }
+            static const char *const names[] = { "none", "name", "inode", NULL };
+            static const int values[] = { 0, 1, 2 };
+            int sort = bos_argmatch(NULL, "--sort", w + 7, names, values);
+            if (sort < 0) { rc = 2; goto done; }
+            writer.sort_names = sort == 1;
             continue;
         }
         else if (!end_options && (!strcmp(w, "--format") || !strncmp(w, "--format=", 9))) {
@@ -1033,7 +1033,7 @@ int tar_builtin(WORD_LIST *list)
             const char *eq = strchr(w, '=');
             if (eq) value = eq + 1;
             else { if (!(list = list->next)) { bad = w; goto missing_long; } value = list->word->word; }
-            if (bashos_pax_xform_add(&xforms, value) < 0) { rc = 2; goto done; }
+            if (bashos_pax_xform_add(&xforms, value) < 0) { fputs(TAR_TRY, stderr); rc = 2; goto done; }
             continue;
         }
         else if (!end_options && !strcmp(w, "--one-top-level")) { derive_top = 1; continue; }
@@ -1369,7 +1369,7 @@ int tar_builtin(WORD_LIST *list)
         for (size_t i = 0; i < used; i++) {
             if (args[i].directory) {
                 if (chdir(args[i].text)) {
-                    builtin_error("%s: Cannot open: %s", args[i].text, strerror(errno));
+                    builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(args[i].text, BASHOS_QUOTE_ESCAPE), strerror(errno));
                     builtin_error("Error is not recoverable: exiting now"); rc = 2; break;
                 }
             } else {
@@ -1431,7 +1431,7 @@ int tar_builtin(WORD_LIST *list)
             }
             read_options.dirs = &dirs; read_options.member_dirs = member_dirs;
         } else for (size_t i = 0; i < used; i++) if (args[i].directory && chdir(args[i].text)) {
-            builtin_error("%s: Cannot open: %s", args[i].text, strerror(errno));
+            builtin_error("%s: Cannot open: %s", bashos_pax_tar_name(args[i].text, BASHOS_QUOTE_ESCAPE), strerror(errno));
             builtin_error("Error is not recoverable: exiting now"); rc = 2; goto done;
         }
         read_options.extract = mode == 'x'; read_options.verbose = verbose;
