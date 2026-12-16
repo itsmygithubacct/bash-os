@@ -242,8 +242,8 @@ with tempfile.TemporaryDirectory(prefix='bash-os-passwd-opts-') as directory:
     r = passwd('lock', '-x', '3')
     check(r.returncode == 2 and 'lock needs USER' in r.err and (root / 'shadow').read_text() == SHADOW,
           'q007: "lock -x 3" is still the lock subcommand', (r.returncode, r.stderr))
-    r = passwd('qxage')
-    check(r.returncode == 2 and 'unknown subcommand: qxage' in r.err, 'q007: a lone unknown word is unchanged',
+    r = passwd('nosuch')
+    check(r.returncode == 1 and "user 'nosuch' does not exist" in r.err, 'r134-a5-052: a lone word is a LOGIN',
           (r.returncode, r.stderr))
 
 if failures:
