@@ -613,13 +613,11 @@ bj_options (bos_getopt *g, bj_opts *o)
     /* GNU join's operand diagnostics, status 1. */
     if (g->noperands != 2) {
         int n = g->noperands;
-        char *q = n ? bos_quote (g->operands[n > 2 ? 2 : 0]) : NULL;
         if (n == 0)
             builtin_error ("missing operand");
         else
             builtin_error (n == 1 ? "missing operand after %s" : "extra operand %s",
-                           q ? q : g->operands[n > 2 ? 2 : 0]);
-        free (q);
+                           n == 1 ? bos_q (g->operands[0]) : bos_qaf (g->operands[2]));
         bos_shim_try_help ("join");
         return EXECUTION_FAILURE;
     }

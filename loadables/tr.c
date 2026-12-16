@@ -133,6 +133,8 @@ btr_show (char *out, unsigned char c)
 {
     if (c == '\\')
         return (size_t) sprintf (out, "\\\\");
+    if (c >= '\a' && c <= '\r')
+        return (size_t) sprintf (out, "\\%c", "abtnvfr"[c - '\a']);
     return (size_t) sprintf (out, c >= 0x20 && c < 0x7f ? "%c" : "\\%03o", c);
 }
 

@@ -178,10 +178,12 @@ typedef struct {
     int          argc;
     char       **argv;
     int          pos;
+    const char  *pred;          /* the last predicate or operator read */
 } bf_parse;
 
 static const char *bf_peek (bf_parse *p) { return (p->pos < p->argc) ? p->argv[p->pos] : NULL; }
 static void        bf_advance (bf_parse *p) { p->pos++; }
+static void        bf_operator (bf_parse *p) { p->pred = p->argv[p->pos]; p->pos++; }
 
 static bf_expr *
 bf_alloc (bf_kind k)
@@ -615,7 +617,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
     if (!t) return NULL;
 
     if (!strcmp (t, "(")) {
-        bf_advance (p);
+        bf_operator (p);
         if (!bf_files_options (p, ctx) || bf_no_operand (p, ctx, "(")) return NULL;
         bf_expr *inner = bf_parse_list (p, ctx);
         if (!inner) return NULL;
@@ -624,11 +626,11 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             builtin_error ("invalid expression; I was expecting to find a ')' somewhere but did not see one.");
             return NULL;
         }
-        bf_advance (p);
+        bf_operator (p);
         return inner;
     }
     if (!strcmp (t, "!") || !strcmp (t, "-not")) {
-        bf_advance (p);
+        bf_operator (p);
         if (!bf_files_options (p, ctx) || bf_no_operand (p, ctx, t)) return NULL;
         bf_expr *inner = bf_parse_primary (p, ctx);
         if (!inner) return NULL;
@@ -638,6 +640,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         return e;
     }
 
+    if (t[0] == '-') p->pred = t;
     bf_kind k = BF_TRUE;
     int needs_arg = 0;
     int is_action = 0;
@@ -768,7 +771,25 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         const char *tok;
         while ((tok = bf_peek (p)) != NULL) {
             if (!strcmp (tok, ";")) { e->exec_batch = 0; bf_advance (p); break; }
-            if (!is_ok && !strcmp (tok, "+"))  { e->exec_batch = 1; bf_advance (p); break; }
+            if (!is_ok && !strcmp (tok, "+") && e->exec_argc
+                && strstr (e->exec_argv[e->exec_argc - 1], "{}")) {
+                const char *name = e->exec_argv[e->exec_argc - 1];
+                int braces = 0;
+                for (int i = 0; i < e->exec_argc; i++)
+                    braces += strstr (e->exec_argv[i], "{}") != NULL;
+                if (braces > 1)
+                    builtin_error ("Only one instance of {} is supported with %s ... +", t);
+                else if (strcmp (name, "{}")) {
+                    char form[32];
+                    snprintf (form, sizeof form, "%s ... {} +", t);
+                    builtin_error ("In %s the %s must appear by itself, but you specified %s",
+                                   bos_q (form), bos_q ("{}"), bos_q (name));
+                }
+                if (braces > 1 || strcmp (name, "{}")) { bf_free (e); return NULL; }
+                e->exec_batch = 1;
+                bf_advance (p);
+                break;
+            }
             if (e->exec_argc >= cap) {
                 cap = cap ? cap * 2 : 8;
                 char **n = realloc (e->exec_argv, (size_t) cap * sizeof *n);
@@ -788,13 +809,6 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             builtin_error ("missing argument to `%s'", t);
             return NULL;
         }
-        /* For `+` form, POSIX requires `{}` immediately before `+`. */
-        if (e->exec_batch && (e->exec_argc == 0 ||
-            strcmp (e->exec_argv[e->exec_argc - 1], "{}") != 0)) {
-            bf_free (e);
-            builtin_error ("-exec ... +: `{}` must be the last argument before `+`");
-            return NULL;
-        }
         is_action = 1;
         ctx->had_action = 1;
         return e;
@@ -802,18 +816,12 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
     else if (t[0] != '-')
     {
         /* GNU's wording for a starting point after the expression, with a
-           hint when it follows an unquoted pattern the shell expanded. */
+           hint when the word is an existing file: perhaps a pattern that
+           the shell expanded. */
         builtin_error ("paths must precede expression: `%s'", t);
-        if (p->pos >= 2) {
-            const char *pred = p->argv[p->pos - 2], *pat = p->argv[p->pos - 1];
-            static const char *const names[] = { "-name", "-iname", "-path", "-ipath",
-                "-wholename", "-iwholename", "-lname", "-ilname", NULL };
-            for (int i = 0; names[i]; i++)
-                if (!strcmp (pred, names[i]) && !strpbrk (pat, "*?[")) {
-                    builtin_error ("possible unquoted pattern after predicate `%s'?", pred);
-                    break;
-                }
-        }
+        struct stat st;
+        if (p->pred && lstat (t, &st) == 0)
+            builtin_error ("possible unquoted pattern after predicate `%s'?", p->pred);
         return NULL;
     }
     else
@@ -919,7 +927,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             reg_syntax_t saved = re_set_syntax (syntax);
             const char *error = re_compile_pattern (arg, strlen (arg), &e->re);
             re_set_syntax (saved);
-            if (error) { regfree (&e->re); bf_free (e); builtin_error ("bad regex: %s", arg); return NULL; }
+            if (error) { builtin_error ("failed to compile regular expression '%s': %s", arg, error); regfree (&e->re); bf_free (e); return NULL; }
             e->re.newline_anchor = 0;
             e->re_ok = 1;
         }
@@ -989,7 +997,18 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             for (int i = 0; bre[i]; i++) if (!strcmp (arg, bre[i])) { ctx->regex_syntax = RE_SYNTAX_POSIX_BASIC; found = 1; }
             for (int i = 0; ere[i]; i++) if (!strcmp (arg, ere[i])) { ctx->regex_syntax = RE_SYNTAX_POSIX_EXTENDED; found = 1; }
             if (!found)
-                { bf_free (e); builtin_error ("Unknown regular expression type '%s'; valid types are 'findutils-default', 'ed', 'emacs', 'gnu-awk', 'grep', 'posix-awk', 'awk', 'posix-basic', 'posix-egrep', 'egrep', 'posix-extended', 'posix-minimal-basic', 'sed'.", arg); return NULL; }
+            {
+                static const char *const types[] = { "findutils-default", "ed", "emacs", "gnu-awk", "grep",
+                    "posix-awk", "awk", "posix-basic", "posix-egrep", "egrep", "posix-extended",
+                    "posix-minimal-basic", "sed", NULL };
+                char list[512];
+                size_t at = 0;
+                for (int i = 0; types[i]; i++)
+                    at += (size_t) snprintf (list + at, sizeof list - at, i ? ", %s" : "%s", bos_q (types[i]));
+                bf_free (e);
+                builtin_error ("Unknown regular expression type %s; valid types are %s.", bos_q (arg), list);
+                return NULL;
+            }
         }
         else if (k == BF_MAXDEPTH || k == BF_MINDEPTH)
         {
@@ -1002,7 +1021,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             }
             if (q == arg || *q) {
                 bf_free (e);
-                builtin_error ("Expected a positive decimal integer argument to %s, but got '%s'", t, arg);
+                builtin_error ("Expected a positive decimal integer argument to %s, but got %s", t, bos_q (arg));
                 return NULL;
             }
             if (v > INT_MAX) {
@@ -1023,7 +1042,12 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             else if (!strcmp (t, "-cnewer")) x = 'c';
             else if (t[6]) { x = t[6]; y = t[7]; }
             if (x == 'B' || y == 'B')
-                { bf_free (e); builtin_error ("%s: birth times are not supported", t); return NULL; }
+                {
+                    bf_free (e);
+                    builtin_error ("This system does not provide a way to find the birth time of a file.");
+                    builtin_error ("invalid predicate `%s'", t);
+                    return NULL;
+                }
             if (!strchr ("amc", x) || !strchr ("amct", y))
                 { bf_free (e); builtin_error ("invalid predicate `%s'", t); return NULL; }
             e->ncmp = x;
@@ -1038,7 +1062,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
                     long ns;
                     clock_gettime (CLOCK_REALTIME, &now);
                     if (bd_parse_date (arg, &now, &t, &ns, 0) != 0)
-                        { bf_free (e); builtin_error ("I cannot figure out how to interpret `%s' as a date or time", arg); return NULL; }
+                        { bf_free (e); builtin_error ("I cannot figure out how to interpret %s as a date or time", bos_q (arg)); return NULL; }
                     e->tval = t;
                     e->tnsec = ns;
                 }
@@ -1048,7 +1072,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
                 struct stat st;
                 int r = ctx->follow == BF_FOLLOW_NONE ? lstat (arg, &st) : stat (arg, &st);
                 if (r != 0)
-                    { bf_free (e); builtin_error ("'%s': %s", arg, strerror (errno)); return NULL; }
+                    { bf_free (e); builtin_error ("%s: %s", bos_q (arg), strerror (errno)); return NULL; }
                 struct timespec ts = y == 'a' ? st.st_atim : y == 'c' ? st.st_ctim : st.st_mtim;
                 e->tval = ts.tv_sec;
                 e->tnsec = ts.tv_nsec;
@@ -1059,7 +1083,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             struct stat st;
             int r = ctx->follow == BF_FOLLOW_NONE ? lstat (arg, &st) : stat (arg, &st);
             if (r != 0)
-                { bf_free (e); builtin_error ("'%s': %s", arg, strerror (errno)); return NULL; }
+                { bf_free (e); builtin_error ("%s: %s", bos_q (arg), strerror (errno)); return NULL; }
             e->nval = (long long) st.st_ino;
             e->tval = (time_t) st.st_dev;
         }
@@ -1232,7 +1256,7 @@ bf_exec_once (bf_expr *e, const char *path)
         {
             /* As GNU find reports a command it could not run (G219). */
             int err = errno;
-            fprintf (stderr, "find: '%s': %s\n", argv[0], strerror (err));
+            fprintf (stderr, "find: %s: %s\n", bos_q (argv[0]), strerror (err));
             _exit (err == ENOENT ? 127 : 126);
         }
     } else if (pid > 0) {
@@ -1320,7 +1344,7 @@ bf_exec_once_in_dir (bf_expr *e, const char *dir, const char *arg_path)
         {
             /* As GNU find reports a command it could not run (G219). */
             int err = errno;
-            fprintf (stderr, "find: '%s': %s\n", argv[0], strerror (err));
+            fprintf (stderr, "find: %s: %s\n", bos_q (argv[0]), strerror (err));
             _exit (err == ENOENT ? 127 : 126);
         }
     } else if (pid > 0) {
@@ -1383,7 +1407,7 @@ bf_exec_flush (bf_expr *e, int dir_fd)
         {
             /* As GNU find reports a command it could not run (G219). */
             int err = errno;
-            fprintf (stderr, "find: '%s': %s\n", argv[0], strerror (err));
+            fprintf (stderr, "find: %s: %s\n", bos_q (argv[0]), strerror (err));
             _exit (err == ENOENT ? 127 : 126);
         }
     } else if (pid > 0) {
@@ -2687,7 +2711,11 @@ find_builtin (WORD_LIST *list)
                 for (int k = 0; known[k]; k++)
                     if (strlen (known[k]) == n && !strncmp (known[k], f, n)) ok = 1;
                 if (n == 4 && !strncmp (f, "help", 4)) want_help = 1;
-                if (n && !ok) builtin_error ("Ignoring unrecognised debug flag '%.*s'", (int) n, f);
+                if (n && !ok) {
+                    char *flag = strndup (f, n);
+                    builtin_error ("Ignoring unrecognised debug flag %s", bos_q (flag ? flag : f));
+                    free (flag);
+                }
                 f += n;
                 if (*f == ',') f++;
             }
@@ -2711,7 +2739,8 @@ find_builtin (WORD_LIST *list)
             const char *digits = a + 2;
             if (!*digits || digits[strspn (digits, "0123456789")] ||
                 strtoul (digits, NULL, 10) > USHRT_MAX) {
-                builtin_error ("invalid optimization level: %s", digits);
+                builtin_error (*digits ? "invalid optimization level: %s"
+                                       : "The -O option must be immediately followed by a decimal integer", digits);
                 free (argv);
                 return EXECUTION_FAILURE;
             }

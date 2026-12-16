@@ -22,6 +22,7 @@
 #include <ctype.h>
 
 #include "loadables.h"
+#include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -104,7 +105,7 @@ hostid_builtin (WORD_LIST *list)
     if (list && !strcmp (list->word->word, "--"))
         list = list->next;
     if (list) {
-        builtin_error ("extra operand '%s'", list->word->word);
+        builtin_error ("extra operand %s", bos_q (list->word->word));
         bos_shim_try_help ("hostid");
         return EXECUTION_FAILURE;
     }

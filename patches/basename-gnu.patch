@@ -1,7 +1,8 @@
 --- builtins/basename.c
 +++ builtins/basename.c
-@@ -33,79 +33,121 @@
+@@ -33,79 +33,122 @@
  #include "bashgetopt.h"
++#include "gnu-quote.h"
  
 +extern char *this_command_name;
 +
@@ -174,7 +175,7 @@
 -          if (strcmp (fn + off, suffix) == 0)
 -            fn[off] = '\0';
 -        }
-+      builtin_error ("extra operand '%s'", list->next->next->word->word);
++      builtin_error ("extra operand %s", bos_q (list->next->next->word->word));
 +      basename_try_help ();
 +      return (EXECUTION_FAILURE);
      }
@@ -188,7 +189,7 @@
 +  return sh_chkwrite (EXECUTION_SUCCESS);
  }
  
-@@ -116,4 +158,8 @@
+@@ -116,4 +159,8 @@
  	"pathname component in STRING.  If the suffix string SUFFIX is",
  	"supplied, it is removed.",
 +	"With -a or --multiple, print the basename of every operand.",
@@ -197,7 +198,7 @@
 +	"Long options take any unambiguous prefix.",
  	(char *)NULL
  };
-@@ -126,5 +172,5 @@
+@@ -126,5 +173,5 @@
  	BUILTIN_ENABLED,	/* initial flags for builtin */
  	basename_doc,		/* array of long documentation strings. */
 -	"basename string [suffix]",	/* usage synopsis */

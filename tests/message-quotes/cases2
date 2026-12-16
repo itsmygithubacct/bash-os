@@ -1,0 +1,564 @@
+
+## find
+find nosuch
+find -bogus
+find . -bogus
+find . -name
+find . -type x
+find . -type
+find . -type f,
+find . -type ff
+find . -type f,f
+find . -newer nosuch
+find . -newermt bogus
+find . -newerxy f
+find . -newerBt f
+find . -perm x
+find . -size x
+find . -size 1x
+find . -size
+find . -mtime x
+find . -mmin x
+find . -mtime
+find . -user nosuchuser
+find . -user ''
+find . -group nosuchgroup
+find . -uid x
+find . -gid x
+find . -links x
+find . -inum x
+find . -maxdepth x
+find . -maxdepth -1
+find . -mindepth x
+find . -name f -maxdepth 1
+find . -maxdepth
+find . -regextype x
+find . -regextype
+find . -regex '['
+find . -regex '\('
+find . -samefile nosuch
+find . -fstype
+find . -printf
+find . -printf '%'
+find . -printf '%z'
+find . -printf '%A'
+find . -printf '%Aq'
+find . -printf '\z'
+find . -fprintf nosuch/x a
+find . -fprint nosuch/x
+find . -fls nosuch/x
+find . -exec
+find . -exec echo
+find . -exec echo {} +
+find . -exec nosuchcmd \;
+find . -exec nosuchcmd {} +
+find . -exec echo {} {} +
+find . -exec echo a{} +
+find . -maxdepth 0 -execdir nosuchcmd \;
+PATH=.:$PATH find . -execdir true \;
+find . -ok nosuchcmd \; </dev/null
+find . -delete -prune
+find . -prune -delete
+find . '(' -name f
+find . -name f ')'
+find . ')'
+find . '(' ')'
+find . -o -name f
+find . -name f -o
+find . ! 
+find . -a -name f
+find . -not
+find . , -name f
+find -O9 .
+find -O
+find -D x .
+find -D
+find -files0-from nosuch
+find -files0-from - . </dev/null
+printf '\0' | find -files0-from -
+find . -files0-from
+find . -name f .
+find . -empty f
+find f -name x nosuch
+find . -xtype x
+find . -used x
+find . -path
+find . -name a/b
+find . -iname a/b -print
+find . -lname
+find . -context x
+find . -wholename './f/'
+find . -anewer nosuch
+find . -cnewer nosuch
+find . -follow -newer l
+chmod 0 d; find d
+find d -delete -bogus
+find l -delete nosuch
+chmod 555 d; find d -name x -delete
+find d2 d -maxdepth 0 -delete
+find -L . -delete -quit
+find . -fstype nosuch -quit
+find . -depth -prune
+find --bogus
+find -regex
+each 'find @'
+each 'find . @'
+each 'find . -type @'
+each 'find . -newer @'
+each 'find . -user @'
+each 'find . -perm @'
+each 'find . -size @'
+each 'find . -mtime @'
+each 'find . -regextype @'
+each 'find . -maxdepth @'
+each 'find . -maxdepth 0 -exec @ \;'
+each 'find . -maxdepth 0 -ok @ {} \; </dev/null'
+each 'find . -samefile @'
+each 'find . -newermt @'
+## xargs
+xargs --bogus </dev/null
+xargs -n x </dev/null
+xargs -n 0 </dev/null
+xargs -L x </dev/null
+xargs -s x </dev/null
+xargs -s 1 </dev/null
+xargs -P x </dev/null
+xargs -P -1 </dev/null
+xargs -d xx </dev/null
+xargs -d '\z' </dev/null
+xargs -d '\x' </dev/null
+xargs -d '' </dev/null
+xargs -I {} -n 2 echo {} </dev/null
+xargs -I {} -L 2 echo {} </dev/null
+xargs -L 1 -n 2 echo </dev/null
+xargs -0 -d x </dev/null
+xargs -a nosuch
+xargs --process-slot-var=a=b </dev/null
+echo "a'b" | xargs
+echo 'a"b' | xargs
+echo a | xargs nosuchcmd
+echo a | xargs ./f
+echo a | xargs sh -c 'exit 255'
+echo a | xargs sh -c 'kill -9 $$'
+echo a | xargs -x -s 5 echo aaaaaaaa
+echo a | xargs sh -c 'exit 3'
+printf 'a\0b\n' | xargs
+echo a | xargs -p </dev/null
+xargs -E </dev/null
+xargs --max </dev/null
+each 'echo a | xargs @'
+each 'xargs -a @'
+each 'xargs -n @ </dev/null'
+each 'xargs -d @ </dev/null'
+## diff, cmp, diff3, sdiff
+diff
+diff f
+diff f nosuch
+diff nosuch1 nosuch2
+diff f e f
+diff d d2
+diff -r d d2
+diff -rN d nosuch
+diff d f
+diff -q f e
+diff -s f f
+diff -C x f e
+diff -U x f e
+diff -U -1 f e
+diff -W x f e
+diff -W 0 f e
+diff --tabsize=x f e
+diff --tabsize=0 f e
+diff --horizon-lines=x f e
+diff -I '[' f e
+diff -I '\(' f e
+diff -F '[' f e
+diff --color=x f e
+diff --palette=x --color=always f e
+diff --palette --color=always f e
+diff -u -c f e
+diff -y -u f e
+diff -y -e f e
+diff --line-format=% f e
+diff --line-format=%z f e
+diff --line-format='%(a' f e
+diff --line-format="%c'x" f e
+diff --line-format=a --line-format=b f e
+diff --old-group-format='%<' -u f e
+diff --LTYPE-line-format f e
+diff --GTYPE-group-format=x f e
+diff -X nosuch f e
+diff -x
+diff --from-file=f
+diff --from-file=f --to-file=e
+diff --to-file=nosuch f e
+diff -D
+diff -D x -D y f e
+diff -D x -u f e
+diff -u --label=a --label=b --label=c f e
+diff -S
+diff -S x -S y d d2
+diff --starting-file=x f e
+diff --bogus
+diff --ignore f e
+diff -l -q f e
+diff - -
+diff -99999999999999999999999 f e
+diff f l
+diff -r l d
+mkfifo p; diff -r d p
+mkdir a b; mkdir a/q; : >b/q; diff -r a b
+mkdir a b; ln -s x a/q; ln -s y b/q; diff -r --no-dereference a b
+mkdir a b; : >'a/x y'; echo 1 >'b/z w'; diff -r a b
+mkdir a b; : >"a/it's"; echo 1 >"b/it's"; diff -r a b; diff -qr a b
+printf 'a\0' >b1; printf 'b\0' >b2; diff b1 b2; diff -u b1 b2
+each 'diff @ f'
+each 'echo 1 >@; diff -u @ f | head -1'
+each 'diff -x @ f'
+each 'diff -U @ f e'
+each 'diff --color=@ f e'
+each 'diff f e @'
+each ': >@; diff -q @ f; diff -s @ @'
+cmp
+cmp f nosuch
+cmp nosuch
+cmp f e
+cmp f d
+cmp f e x
+cmp f e 1 x
+cmp f e 1 2 3
+cmp -i x f e
+cmp -n x f e
+cmp -l -s f e
+cmp --bogus
+cmp -n
+each 'cmp @ f'
+each 'cmp -n @ f e'
+each 'cmp -i @ f e'
+each 'cmp f e 1 2 @'
+each 'echo 1 >@; cmp @ f; cmp @ e'
+diff3
+diff3 f
+diff3 f e nosuch
+diff3 a b c d
+diff3 --bogus
+diff3 -e -m f f e
+diff3 -x -X f e f
+diff3 -L a -L b -L c -L d -m f e f
+diff3 f e d
+diff3 -i f f f
+each 'diff3 f e @'
+each 'diff3 a b c @'
+sdiff
+sdiff f
+sdiff f nosuch
+sdiff a b c
+sdiff -w x f e
+sdiff --bogus
+sdiff -o g f d
+each 'sdiff f e @'
+each 'sdiff -w @ f e'
+## patch
+patch --bogus </dev/null
+patch -p x </dev/null
+patch -F x </dev/null
+patch -i nosuch
+patch -d nosuch </dev/null
+patch a b c </dev/null
+patch nosuch f
+patch -D '' f </dev/null
+patch --quoting-style=x </dev/null
+patch --reject-format=x </dev/null
+patch -V x </dev/null
+patch --read-only=x </dev/null
+patch -B
+patch f </etc/hostname
+each 'patch -p @ </dev/null'
+each 'patch -d @ </dev/null'
+each 'patch -i @'
+each 'patch a b @ </dev/null'
+each 'patch -V @ </dev/null'
+each 'printf "1\n2\n" >@; printf -- "--- a\n+++ b\n@@ -1,2 +1,2 @@\n-1\n+one\n 2\n" | sed "s/@@/@@/" | patch @'
+printf -- '--- f\n+++ f\n@@ -1,2 +1,2 @@\n-zz\n+one\n yy\n' | patch
+printf -- '--- nosuch\n+++ nosuch\n@@ -1,2 +1,2 @@\n-zz\n+one\n yy\n' | patch -f
+printf -- '--- a b\t2024-01-01 00:00:00\n+++ a b\t2024-01-01 00:00:00\n@@ -1 +1 @@\n-text\n+one\n' | patch
+printf -- '--- a b\t2024-01-01 00:00:00\n+++ a b\t2024-01-01 00:00:00\n@@ -1 +1 @@\n-nope\n+one\n' | patch
+## grep, egrep, fgrep
+grep
+grep a nosuch
+grep a d
+grep -A x a f
+grep -m x a f
+grep -C -1 a f
+grep --context=x a f
+grep -e
+grep '[' f
+grep '[[:foo:]]' f
+grep '[:space:]' f
+grep -E '(' f
+grep 'a\' f
+grep -E 'a{1' f
+grep -E 'a{2,1}' f
+grep -E 'a{99999}' f
+grep -E '*a' f
+grep '\q' f
+grep -P '(' f
+grep -EP a f
+grep --color=x a f
+grep --binary-files=x a f
+grep -D x a f
+grep -d x a f
+grep --include
+grep --bogus a f
+grep --file a f
+grep -f nosuch f
+grep --exclude-from=nosuch a f
+grep -r a nosuch
+grep a f >>f
+grep -P 'a\' f
+printf 'a\0\n' >b; grep a b
+printf 'a\0\n' >'b c'; grep a 'b c'
+GREP_COLOR=x grep a f
+egrep '(' f
+fgrep --bogus a f
+each 'grep a @'
+each 'grep -A @ a f'
+each 'grep --color=@ a f'
+each 'grep -d @ a f'
+each 'printf "a\0\n" >@; grep a @'
+## sed
+sed
+sed x nosuch
+sed p d
+sed y/a f
+sed y/a/bc/ f
+sed s/a f
+sed s/a/b/q f
+sed s/a/b/gg f
+sed s/a/b/pp f
+sed s/a/b/0 f
+sed 's/a/b/2 3' f
+sed 's/a/\1/' f
+sed 's/[/b/' f
+sed 's/\(/b/' f
+sed '/a' f
+sed '/a/,' f
+sed k f
+sed 'p p' f
+sed '1,2=' f
+sed '1!!p' f
+sed '1,2,3p' f
+sed ':' f
+sed ': a b' f
+sed ':a;:a' f
+sed 'b nosuch' f
+sed 't nosuch' f
+sed '{p' f
+sed 'p}' f
+sed '}' f
+sed '0p' f
+sed '0,5p' f
+sed '1~p' f
+sed 'a' f
+sed 'a\' f
+sed 'i' f
+sed 'r' f
+sed 'w' f
+sed 'w nosuch/x' f
+sed 'r nosuch' f
+sed 'q x' f
+sed '1,2q' f
+sed 'l x' f
+sed '3v' f
+sed 'v 9.0' f
+sed '//p' f
+sed 's//x/' f
+sed '# a
+p x' f
+sed -f nosuch f
+sed -f f f
+sed -e
+sed -e p -f nosuch f
+sed -l x f
+sed -l 0 f
+sed -i p nosuch
+sed -i p d
+sed -i p
+sed --bogus f
+sed --line f
+sed --in p l
+sed --posix 's/a/b/I' f
+sed --posix -z ':a;N;$!ba' e
+sed -s
+sed -E 's/(/x/' f
+sed -E 's/a{1/x/' f
+sed '5!' f
+sed '$!{$!N' f
+sed '\,a,x,' f
+sed 's/a/b/w' f
+sed 'y/a\bc/def/' f
+sed 'c' f
+sed 'D x' f
+sed --sandbox 'w x' f
+sed '\a' f
+sed 'e nosuchcmd' e
+each 'sed p @'
+each 'sed -n @ e'
+each 'sed -i p @'
+each 'sed "b @" e'
+each 'sed -l @ p e'
+each 'sed -f @ e'
+## tar
+tar
+tar --bogus
+tar -Q
+tar cf
+tar x -f nosuch
+tar tf nosuch
+tar tf f
+tar tf e
+tar cf a.tar nosuch
+tar cf a.tar
+tar cf nosuch/x.tar f
+tar cf a.tar f; tar xf a.tar nosuch
+tar cf a.tar f; tar tf a.tar nosuch
+tar cf a.tar d f; tar df a.tar; rm f; tar df a.tar
+tar cf a.tar f; echo 1 >f; tar df a.tar
+tar cf a.tar -C nosuch f
+tar cf a.tar -T nosuch
+tar cf a.tar -X nosuch f
+tar xcf a.tar
+tar cf a.tar --format=x f
+tar cf a.tar -H x f
+tar cf a.tar --sort=x f
+tar cf a.tar --mtime=x f
+tar cf a.tar --owner=nosuchuser f
+tar cf a.tar --owner=:x f
+tar cf a.tar --group=nosuchgroup f
+tar cf a.tar --mode=x f
+tar cf a.tar --transform=x f
+tar cf a.tar --transform=s/a/b f
+tar cf a.tar --transform='s/a/b/q' f
+tar cf a.tar --transform='s/[/b/' f
+tar cf a.tar -b x f
+tar cf a.tar -b 0 f
+tar cf a.tar --record-size=x f
+tar cf a.tar --record-size=1 f
+tar cf a.tar --strip-components=x f
+tar cf a.tar --warning=x f
+tar cf a.tar --quoting-style=x f
+tar cf a.tar --totals=x f
+tar cf a.tar --checkpoint=x f
+tar cf a.tar --checkpoint-action=x f
+tar cf a.tar --atime-preserve=x f
+tar cf a.tar --hole-detection=x f
+tar cf a.tar --pax-option=x f
+tar cf a.tar -g nosuch/x f
+tar cf a.tar --newer=x f
+tar cf a.tar --newer=nosuch f
+tar cf a.tar --newer=./nosuch f
+tar cf a.tar --exclude-tag
+tar cf a.tar --use-compress-program=nosuchcmd f
+tar cf a.tar a.tar f
+tar cf a.tar /etc/hostname
+tar cf a.tar ../nosuch
+tar czf a.tgz f; tar tf a.tgz nosuch; tar xJf a.tgz
+tar cf a.tar f; tar xf a.tar -C nosuch
+tar cf a.tar f; tar xf a.tar --strip-components=1
+tar cf a.tar f; chmod 555 .; tar xf a.tar -C /; chmod 755 .
+tar cf a.tar f; tar xkf a.tar
+tar cf a.tar f; tar --delete -f a.tar nosuch
+tar rf a.tar.gz -z f
+tar cf a.tar -a -z f; tar Af a.tar nosuch
+tar cvf a.tar 'a b' d
+tar cf a.tar l f; tar tvf a.tar | sed 's/.* l/l/'
+tar cf a.tar --one-file-system --files-from=f
+tar cf a.tar --level=x f
+tar cf a.tar --blocking f
+tar cf a.tar --no f
+tar cMf a.tar -L x f
+tar cf a.tar --tape-length=x f
+tar cf a.tar --verify -z f
+tar cf a.tar --format=gnu --format=x f
+tar tvf a.tar --occurrence=x
+tar cf a.tar --owner-map=nosuch f
+tar czjf a.tar f
+tar zcf a.tar -I gzip f
+mkfifo p; tar cvf a.tar d p l; chmod 0 d; tar cf a.tar d
+each 'tar cf a.tar @'
+each 'tar tf @'
+each 'tar cf a.tar --format=@ f'
+each ': >@; tar cvf a.tar @'
+each 'tar cf a.tar --transform=@ f'
+each 'tar cf a.tar -C @ f'
+each 'tar cf a.tar f; tar xf a.tar @'
+each 'tar cf a.tar --mtime=@ f'
+each 'tar cf a.tar --owner=@ f'
+each 'tar cf a.tar --checkpoint-action=@ f'
+## cpio
+cpio
+cpio -o --bogus
+cpio -i nosuch </dev/null
+cpio -i -F nosuch
+echo nosuch | cpio -o
+echo f | cpio -o -H x
+echo f | cpio -p nosuch
+echo f | cpio -p
+cpio -o x </dev/null
+cpio -it <f
+cpio -i -R nosuchuser </dev/null
+cpio -io </dev/null
+cpio -i -b -o </dev/null
+cpio -o -C x </dev/null
+each 'cpio -i -F @'
+## gzip, gunzip, zcat, bzip2, xz, zstd
+gzip nosuch
+gzip d
+gzip -d f
+gzip -d nosuch
+gzip --bogus
+gzip -Q
+gzip -t f
+gzip -S
+gzip l
+gzip -b x f
+gzip -S .x -k f; gzip -d f.x
+gzip -k f; gzip -k f </dev/null
+gzip -kv 'a b' | cat
+zcat nosuch
+zcat f
+zcat --bogus
+gunzip nosuch
+gunzip f
+each 'gzip @'
+each 'gzip -d @'
+each 'zcat @'
+bzip2 nosuch
+bzip2 -d f
+bzip2 --bogus
+bzip2 d
+bunzip2 nosuch
+bzcat nosuch
+each 'bzip2 @'
+xz nosuch
+xz -d f
+xz --bogus
+xz -T x f
+xz --format=x f
+xz -C x f
+xz d
+xz --memlimit=x f
+xz --lzma2=x f
+xzcat nosuch
+each 'xz @'
+zstd nosuch
+zstd -d f
+zstd d
+zstd --format=x f
+zstd -T
+each 'zstd @'
+lz4 nosuch
+lz4 --bogus
+## time, which
+which --bogus
+which nosuch

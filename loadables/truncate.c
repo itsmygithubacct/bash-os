@@ -217,13 +217,13 @@ bt_run (char **files, int nfiles, const char *ref, int got_size, bt_relmode mode
         long long mag, int no_create, int block_mode)
 {
     if (!ref && !got_size) {
-        builtin_error ("you must specify either '--size' or '--reference'");
+        builtin_error ("you must specify either %s or %s", bos_q ("--size"), bos_q ("--reference"));
         bos_shim_try_help ("truncate");
         return EXECUTION_FAILURE;
     }
     /* GNU: a reference file combined with -s requires a relative modifier. */
     if (ref && got_size && mode == RM_ABS) {
-        builtin_error ("you must specify a relative '--size' with '--reference'");
+        builtin_error ("you must specify a relative %s with %s", bos_q ("--size"), bos_q ("--reference"));
         bos_shim_try_help ("truncate");
         return EXECUTION_FAILURE;
     }

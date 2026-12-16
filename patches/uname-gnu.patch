@@ -17,8 +17,9 @@
  
  #include "bashtypes.h"
  
-@@ -47,75 +48,157 @@
+@@ -47,75 +48,158 @@
  #include "bashgetopt.h"
++#include "gnu-quote.h"
  #include "common.h"
  
 -#define FLAG_SYSNAME	0x01	/* -s */
@@ -196,7 +197,7 @@
      {
 -      builtin_usage ();
 -      return (EX_USAGE);
-+      builtin_error ("extra operand '%s'", operand);
++      builtin_error ("extra operand %s", bos_q (operand));
 +      fprintf (stderr, "Try 'uname --help' for more information.\n");
 +      return (EXECUTION_FAILURE);
      }
@@ -226,7 +227,7 @@
        return (EXECUTION_FAILURE);
      }
  #else
-@@ -123,37 +206,53 @@
+@@ -123,37 +207,53 @@
    return (EXECUTION_FAILURE);
  #endif
  

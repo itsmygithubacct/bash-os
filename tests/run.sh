@@ -91,6 +91,8 @@ check 'utility builtin environment in /proc (r79-a3-005)' bash tests/utility-env
 check 'exec -a NAME of a shim utility (r80-a3-008)' bash tests/exec-argv0-title.sh out/bash
 check 'shim from a removed directory: no shell-init error (r91-a3-003)' bash tests/shell-init-cwd.sh out/bash
 check 'printf leading-quote byte in the C locale (r94-a1-003)' bash tests/printf-quote-byte.sh out/bash
+check 'quotation marks of messages, in the C locale and in UTF-8 (r134-a1-033, a2-039, a2-041, a3-031, a4-014, a5-055, a6-033)' \
+  python3 tests/message-quotes.py out/bash
 check 'readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash
 check 'lib/termcap terminfo reader: padding, broken entries, opens (r97-a2-001)' python3 tests/terminfo-termcap-unit.py "$BT"
 check 'timeout relays TERM, INT and HUP to its command (r97-a6-008)' bash tests/r97-a6-008.sh out/bash

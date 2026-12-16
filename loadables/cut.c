@@ -107,9 +107,10 @@ cut_parse_num (struct cut_state *st, const char **sp, uintmax_t *out)
       unsigned d = (unsigned) (*s - '0');
       if (v > (UINTMAX_MAX - d) / 10 || (v = v * 10 + d) == UINTMAX_MAX)
         {
-          int len = (int) strspn (start, "0123456789");
-          builtin_error (st->mode == 'f' ? "field number '%.*s' is too large"
-                                         : "byte/character offset '%.*s' is too large", len, start);
+          char *digits = strndup (start, strspn (start, "0123456789"));
+          builtin_error (st->mode == 'f' ? "field number %s is too large"
+                                         : "byte/character offset %s is too large", bos_q (digits ? digits : start));
+          free (digits);
           return -1;
         }
       s++;
@@ -153,7 +154,7 @@ cut_parse_list (struct cut_state *st, const char *s)
         }
       if (*s != '\0' && *s != ',' && *s != ' ' && *s != '\t')
         {
-          builtin_error (fields ? "invalid field value '%s'" : "invalid byte/character position '%s'", s);
+          builtin_error (fields ? "invalid field value %s" : "invalid byte/character position %s", bos_q (s));
           return -1;
         }
       if (!dash)

@@ -40,6 +40,7 @@
 #include <sys/random.h>
 
 #include "loadables.h"
+#include "gnu-quote.h"
 
 #define MKT_DEFAULT "tmp.XXXXXXXXXX"
 
@@ -235,11 +236,11 @@ mktemp_builtin (WORD_LIST *list)
     size_t xend;
     if (suffix) {
         if (strchr (suffix, '/')) {
-            mkt_err (0, "invalid suffix '%s', contains directory separator%s", suffix, "");
+            mkt_err (0, "invalid suffix %s, contains directory separator%s", bos_q (suffix), "");
             return EXECUTION_FAILURE;
         }
         if (tlen == 0 || template[tlen - 1] != 'X') {
-            mkt_err (0, "with --suffix, template '%s' must end in X%s", template, "");
+            mkt_err (0, "with --suffix, template %s must end in X%s", bos_q (template), "");
             return EXECUTION_FAILURE;
         }
         xend = tlen;
@@ -248,7 +249,7 @@ mktemp_builtin (WORD_LIST *list)
         xend = last ? (size_t) (last - template) + 1 : 0;
         suffix = template + xend;
         if (strchr (suffix, '/')) {
-            mkt_err (0, "invalid suffix '%s', contains directory separator%s", suffix, "");
+            mkt_err (0, "invalid suffix %s, contains directory separator%s", bos_q (suffix), "");
             return EXECUTION_FAILURE;
         }
     }
@@ -256,7 +257,7 @@ mktemp_builtin (WORD_LIST *list)
     while (xstart > 0 && template[xstart - 1] == 'X')
         xstart--;
     if (xend - xstart < 3) {
-        mkt_err (0, "too few X's in template '%s'%s", template, "");
+        mkt_err (0, "too few X's in template %s%s", bos_q (template), "");
         return EXECUTION_FAILURE;
     }
 
@@ -265,14 +266,14 @@ mktemp_builtin (WORD_LIST *list)
         const char *env = getenv ("TMPDIR");
         dir = env && *env ? env : (dir_arg && *dir_arg ? dir_arg : "/tmp");
         if (strchr (template, '/')) {
-            mkt_err (0, "invalid template, '%s', contains directory separator%s", template, "");
+            mkt_err (0, "invalid template, %s, contains directory separator%s", bos_q (template), "");
             return EXECUTION_FAILURE;
         }
     } else if (use_dir) {
         const char *env = getenv ("TMPDIR");
         dir = dir_arg && *dir_arg ? dir_arg : (env && *env ? env : "/tmp");
         if (template[0] == '/') {
-            mkt_err (0, "invalid template, '%s'; with --tmpdir, it may not be absolute%s", template, "");
+            mkt_err (0, "invalid template, %s; with --tmpdir, it may not be absolute%s", bos_q (template), "");
             return EXECUTION_FAILURE;
         }
     }
@@ -305,12 +306,12 @@ mktemp_builtin (WORD_LIST *list)
     int rc = EXECUTION_SUCCESS;
     if (mkt_create (path, at + xstart, xend - xstart, dflag, uflag) < 0) {
         if (uflag)
-            mkt_err (qflag, "failed to create file via template '%s': %s",
-                     shown ? shown : template, strerror (errno));
+            mkt_err (qflag, "failed to create file via template %s: %s",
+                     bos_q (shown ? shown : template), strerror (errno));
         else
-            mkt_err (qflag, dflag ? "failed to create directory via template '%s': %s"
-                                  : "failed to create file via template '%s': %s",
-                     shown ? shown : template, strerror (errno));
+            mkt_err (qflag, dflag ? "failed to create directory via template %s: %s"
+                                  : "failed to create file via template %s: %s",
+                     bos_q (shown ? shown : template), strerror (errno));
         rc = EXECUTION_FAILURE;
     } else {
         puts (path);

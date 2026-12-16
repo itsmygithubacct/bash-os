@@ -98,16 +98,20 @@ dd_parsesize (const char *expr)
 {
     const char *s = expr;
     long long n = 1;
+    int too_big = 0;
     char *end;
     for (;;) {
         long long v;
         long long factor = 1;
-        if (*s == '-') return -1;
         errno = 0;
+        if (*s == '-') return -1;
         v = strtoll (s, &end, 10);
-        if (errno || end == s || v < 0) return -1;
-        if (n != 0 && v > LLONG_MAX / n) return -1;
-        n *= v;
+        if (end == s || v < 0) { errno = 0; return -1; }
+        if (v == 0 && s[0] == '0' && s[1] == 'x')
+            builtin_error ("warning: %s is a zero multiplier; use %s if that is intended",
+                           bos_q ("0x"), bos_q ("00x"));
+        if (errno || (n != 0 && v > LLONG_MAX / n)) { too_big = 1; n = 1; }
+        else n *= v;
         s = end;
         switch (*s) {
             case 'c': factor = 1;          s++; break;
@@ -126,13 +130,15 @@ dd_parsesize (const char *expr)
             default: break;
         }
         if (factor != 1) {
-            if (n != 0 && factor > LLONG_MAX / n) return -1;
-            n *= factor;
+            if (n != 0 && factor > LLONG_MAX / n) { too_big = 1; n = 1; }
+            else n *= factor;
         }
         if (*s != 'x' || !s[1]) break;
         s++;
     }
-    if (*s || n < 0) return -1;
+    errno = 0;
+    if (*s) return -1;
+    if (too_big) { errno = EOVERFLOW; return -1; }
     return n;
 }
 
@@ -365,15 +371,21 @@ typedef struct { const char *name; int bit; } dd_flag_entry;
 
 extern char *dd_doc[];
 
-/* GNU dd's "WHAT: 'VALUE'" diagnostic; with TRY, its Try line. */
+/* GNU dd's "WHAT: ‘VALUE’" diagnostic for a word of a list. An operand as a
+   whole, or its number, is quoted as a file name is. */
 static void
-dd_bad_value (const char *what, const char *value, int try)
+dd_bad_word (const char *what, const char *value)
 {
-    char *q = bos_quote (value);
-    builtin_error ("%s%s%s", what, *what ? " " : "", q ? q : value);
-    free (q);
-    if (try)
-        bos_shim_try_help ("dd");
+    builtin_error ("%s %s", what, bos_q (value));
+    bos_shim_try_help ("dd");
+}
+
+static int
+dd_bad_operand (const char *operand)
+{
+    builtin_error ("unrecognized operand %s", bos_qaf (operand));
+    bos_shim_try_help ("dd");
+    return EXECUTION_FAILURE;
 }
 
 /* Parse a comma-separated flag list and OR matching bits into *out. WHAT
@@ -383,11 +395,10 @@ dd_parse_flags (const char *spec, const dd_flag_entry *table, int *out,
                 const char *what)
 {
     char buf[256];
-    if (strlen (spec) >= sizeof buf) { dd_bad_value (what, spec, 1); return -1; }
+    if (strlen (spec) >= sizeof buf) { dd_bad_word (what, spec); return -1; }
     strcpy (buf, spec);
-    char *save = NULL;
-    for (char *tok = strtok_r (buf, ",", &save); tok;
-         tok = strtok_r (NULL, ",", &save)) {
+    char *rest = buf;
+    for (char *tok; (tok = strsep (&rest, ","));) {
         int hit = 0;
         for (int i = 0; table[i].name; i++) {
             if (!strcmp (tok, table[i].name)) {
@@ -397,7 +408,7 @@ dd_parse_flags (const char *spec, const dd_flag_entry *table, int *out,
             }
         }
         if (!hit) {
-            dd_bad_value (what, tok, 1);
+            dd_bad_word (what, tok);
             return -1;
         }
     }
@@ -428,12 +439,7 @@ dd_read_full (int fd, void *buf, size_t want)
 static void
 dd_file_error (const char *what, const char *name, int err)
 {
-    fprintf (stderr, "dd: %s '", what);
-    for (const char *q = name; *q; q++) {
-        if (*q == '\'') fputs ("'\\''", stderr);
-        else fputc (*q, stderr);
-    }
-    fprintf (stderr, "': %s\n", strerror (err));
+    fprintf (stderr, "dd: %s %s: %s\n", what, bos_qaf (name), strerror (err));
 }
 
 /* A failed positioning request is reported as GNU dd reports it and, like
@@ -745,10 +751,8 @@ dd_builtin (WORD_LIST *list)
             return EXECUTION_FAILURE;
         }
         const char *eq = strchr (arg, '=');
-        if (!eq) {
-            dd_bad_value ("unrecognized operand", arg, 1);
-            return EXECUTION_FAILURE;
-        }
+        if (!eq)
+            return dd_bad_operand (arg);
         size_t klen = (size_t) (eq - arg);
         const char *val = eq + 1;
 #define K(s) (klen == strlen (s) && !memcmp (arg, s, klen))
@@ -774,14 +778,13 @@ dd_builtin (WORD_LIST *list)
         else if (K ("iflag"))  { if (dd_parse_flags (val, iflag_tbl,  &iflag, "invalid input flag:") < 0) return EXECUTION_FAILURE; }
         else if (K ("oflag"))  { if (dd_parse_flags (val, oflag_tbl,  &oflag, "invalid output flag:") < 0) return EXECUTION_FAILURE; }
         else if (K ("status")) { if (dd_parse_flags (val, status_tbl, &status, "invalid status level:") < 0) return EXECUTION_FAILURE; }
-        else {
-            dd_bad_value ("unrecognized operand", arg, 1);
-            return EXECUTION_FAILURE;
-        }
+        else
+            return dd_bad_operand (arg);
 #undef K
         continue;
     bad_size:
-        dd_bad_value ("invalid number:", val, 0);
+        int err = errno;
+        builtin_error (err ? "invalid number: %s: %s" : "invalid number: %s", bos_qaf (val), strerror (err));
         return EXECUTION_FAILURE;
     }
     if (bs > 0) { ibs = bs; obs = bs; }
@@ -790,9 +793,18 @@ dd_builtin (WORD_LIST *list)
         builtin_error ("cannot combine any two of {ascii,ebcdic,ibm}");
         return EXECUTION_FAILURE;
     }
-    /* GNU dd rejects combining the two reblocking modes. */
-    if ((conv & DDC_BLOCK) && (conv & DDC_UNBLOCK)) {
+    /* GNU dd rejects combining the two reblocking modes, once cbs= makes
+       them do anything. */
+    if ((conv & DDC_BLOCK) && (conv & DDC_UNBLOCK) && cbs > 0) {
         builtin_error ("cannot combine block and unblock");
+        return EXECUTION_FAILURE;
+    }
+    if ((conv & DDC_LCASE) && (conv & DDC_UCASE)) {
+        builtin_error ("cannot combine lcase and ucase");
+        return EXECUTION_FAILURE;
+    }
+    if ((conv & DDC_EXCL) && (conv & DDC_NOCREAT)) {
+        builtin_error ("cannot combine excl and nocreat");
         return EXECUTION_FAILURE;
     }
     /* conv=block/unblock with cbs unset (0) is an identity passthrough in

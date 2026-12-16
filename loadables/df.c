@@ -1080,8 +1080,8 @@ df_builtin (WORD_LIST *list)
         for (int i = o.ntype - 1; i >= 0; i--)
             for (int j = 0; j < o.nexclude; j++)
                 if (strcmp (o.type_filter[i], o.exclude_type[j]) == 0) {
-                    bdf_diag ("file system type '%s' both selected and excluded",
-                              o.type_filter[i]);
+                    bdf_diag ("file system type %s both selected and excluded",
+                              bos_q (o.type_filter[i]));
                     clash = 1;
                     break;
                 }

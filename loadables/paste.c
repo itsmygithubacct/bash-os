@@ -32,6 +32,7 @@
 
 #include "loadables.h"
 #include "name-error.h"
+#include "gnu-quotearg.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
@@ -294,7 +295,12 @@ paste_main (WORD_LIST *list)
     if (de < 0) return EXECUTION_FAILURE;
     if (de > 0) {
         /* Match GNU paste's diagnostic and failure status. */
-        builtin_error ("delimiter list ends with an unescaped backslash: %s", delim_arg);
+        bl_buf shown = {0};
+        unsigned char colon[32] = {0};
+        BL_QMAP_SET (colon, ':');
+        bl_quotearg_append (&shown, delim_arg, BL_Q_C_MAYBE, colon);
+        builtin_error ("delimiter list ends with an unescaped backslash: %s", shown.p ? shown.p : delim_arg);
+        free (shown.p);
         bp_free_delims (&delims);
         return EXECUTION_FAILURE;
     }
