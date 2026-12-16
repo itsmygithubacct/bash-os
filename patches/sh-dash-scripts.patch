@@ -1,6 +1,6 @@
 --- /dev/null
 +++ builtins/bashos-dash.h
-@@ -0,0 +1,1501 @@
+@@ -0,0 +1,1694 @@
 +/* bashos-dash.h - built-in commands of sh, where they differ from Bash's.
 +   Included at the end of common.c.
 +
@@ -26,6 +26,8 @@
 +#include <limits.h>
 +#include <sys/resource.h>
 +#include "../hashcmd.h"
++#include "../bashjmp.h"
++#include "../trap.h"
 +
 +static char *dash_optp;		/* rest of the current option word */
 +static char *dash_optarg;
@@ -304,44 +306,82 @@
 +/* Without job control, which is how scripts run, dash keeps a finished job
 +   until it has been waited for and its slot is needed again, or until jobs
 +   has listed it; wait PID gives its status again till then.  Bash forgets
-+   the job at the first wait, so sh keeps its own table of the background
-+   jobs.  jobs.c says when a process starts and ends. */
++   the job at the first wait, so sh keeps its own table of jobs.  jobs.c says
++   when a process starts, stops and ends.  With job control the table also
++   holds the text of each command, and a job stays until it was shown. */
++
++enum { DASH_DONE, DASH_RUNNING, DASH_STOPPED };
 +
 +struct dash_proc
 +{
 +  pid_t pid;
 +  WAIT status;
-+  char running;
++  char state;
 +  char unseen;		/* ended since sh last looked at its children */
++  char *text;		/* the command, if started under job control */
 +};
 +
++/* Every job started with &, and the foreground jobs that stopped.  Bash's
++   own table still starts, continues and waits for the processes. */
 +struct dash_job
 +{
 +  struct dash_proc *procs;	/* 0 in a free slot */
 +  int nprocs;
-+  int waited;
-+  unsigned long order;		/* the current job has the highest */
++  char state;
++  char waited;
++  char changed;		/* ended or stopped, and not shown since */
++  char jobctl;
++  WAIT stopstatus;
++  int next;		/* slot + 1 of the job that was current before */
 +};
 +
++/* waitchld can call bashos_dash_job_exit from the SIGCHLD handler, so all
++   other functions that use the table run with SIGCHLD blocked. */
 +static struct dash_job *dash_jobs;
 +static int dash_njobs;
-+static unsigned long dash_order;
++static int dash_current;	/* slot + 1 of the current job */
 +static int dash_waiting;
++static int dash_exit_warning;
 +
-+static int
-+dash_job_running (struct dash_job *j)
++#define DASH_JOB(n)	((n) ? &dash_jobs[(n) - 1] : (struct dash_job *)0)
++
++static void
++dash_job_unlink (struct dash_job *j)
 +{
-+  int i;
++  int *np;
 +
-+  for (i = 0; i < j->nprocs; i++)
-+    if (j->procs[i].running)
-+      return 1;
-+  return 0;
++  for (np = &dash_current; *np; np = &DASH_JOB (*np)->next)
++    if (DASH_JOB (*np) == j)
++      {
++	*np = j->next;
++	break;
++      }
++}
++
++/* A job that stops becomes the current one; one that runs in the background
++   comes after those that are stopped. */
++static void
++dash_job_link (struct dash_job *j)
++{
++  int *np;
++
++  dash_job_unlink (j);
++  np = &dash_current;
++  if (j->state != DASH_STOPPED)
++    while (*np && DASH_JOB (*np)->state == DASH_STOPPED)
++      np = &DASH_JOB (*np)->next;
++  j->next = *np;
++  *np = (j - dash_jobs) + 1;
 +}
 +
 +static void
 +dash_job_free (struct dash_job *j)
 +{
++  int i;
++
++  dash_job_unlink (j);
++  for (i = 0; i < j->nprocs; i++)
++    FREE (j->procs[i].text);
 +  FREE (j->procs);
 +  memset (j, 0, sizeof (*j));
 +}
@@ -357,7 +397,7 @@
 +    {
 +      if (dash_jobs[i].procs == 0)
 +	break;
-+      if (dash_jobs[i].waited && job_control == 0 && dash_job_running (&dash_jobs[i]) == 0)
++      if (dash_jobs[i].waited && job_control == 0 && dash_jobs[i].state == DASH_DONE)
 +	{
 +	  dash_job_free (&dash_jobs[i]);
 +	  break;
@@ -369,20 +409,72 @@
 +void
 +bashos_dash_job_fork (void)
 +{
++  sigset_t set, oset;
++
 +  dash_waiting = 0;
 +  if (dash_njobs)
-+    dash_job_slot ();
++    {
++      BLOCK_CHILD (set, oset);
++      dash_job_slot ();
++      UNBLOCK_CHILD (oset);
++    }
 +}
 +
 +/* A forked child has no jobs. */
 +void
 +bashos_dash_job_child (void)
 +{
-+  while (dash_njobs > 0)
-+    dash_job_free (&dash_jobs[--dash_njobs]);
++  sigset_t set, oset;
++
++  BLOCK_CHILD (set, oset);
++  for (; dash_njobs > 0; dash_njobs--)
++    dash_job_free (&dash_jobs[dash_njobs - 1]);
++  UNBLOCK_CHILD (oset);
 +}
 +
-+/* JOB, a background job, was started.  SIGCHLD is blocked. */
++static void
++dash_job_state (struct dash_job *j)
++{
++  int i, state;
++
++  for (state = DASH_DONE, i = 0; i < j->nprocs; i++)
++    if (j->procs[i].state == DASH_RUNNING)
++      {
++	j->state = DASH_RUNNING;
++	return;
++      }
++    else if (j->procs[i].state == DASH_STOPPED)
++      {
++	state = DASH_STOPPED;
++	j->stopstatus = j->procs[i].status;
++      }
++  j->changed = 1;
++  if (state != j->state)
++    {
++      j->state = state;
++      if (state == DASH_STOPPED)
++	dash_job_link (j);
++    }
++}
++
++static struct dash_job *
++dash_job_of (pid_t pid, int *procp)
++{
++  struct dash_job *j;
++  int i;
++
++  for (j = DASH_JOB (dash_current); j; j = DASH_JOB (j->next))
++    for (i = 0; i < j->nprocs; i++)
++      if (j->procs[i].pid == pid && j->procs[i].state != DASH_DONE)
++	{
++	  *procp = i;
++	  return j;
++	}
++  return 0;
++}
++
++/* JOB was started in the background, or stopped in the foreground.  SIGCHLD
++   is blocked. */
 +void
 +bashos_dash_job_start (JOB *job)
 +{
@@ -390,6 +482,10 @@
 +  PROCESS *p;
 +  int i, n;
 +
++  if (job->state == JSTOPPED && dash_job_of (job->pipe->pid, &i))
++    return;
++  for (n = 1, p = job->pipe; p->next != job->pipe; p = p->next)
++    n++;
 +  i = dash_job_slot ();
 +  if (i == dash_njobs)
 +    {
@@ -397,37 +493,38 @@
 +      memset (&dash_jobs[dash_njobs++], 0, sizeof (*dash_jobs));
 +    }
 +  j = &dash_jobs[i];
-+  for (n = 1, p = job->pipe; p->next != job->pipe; p = p->next)
-+    n++;
 +  j->procs = xmalloc (n * sizeof (*j->procs));
 +  j->nprocs = n;
-+  j->waited = 0;
-+  j->order = ++dash_order;
++  j->jobctl = (job->flags & J_JOBCONTROL) != 0;
++  j->state = DASH_RUNNING;
 +  for (i = 0, p = job->pipe; i < n; i++, p = p->next)
 +    {
 +      j->procs[i].pid = p->pid;
 +      j->procs[i].status = p->status;
-+      j->procs[i].running = p->running != PS_DONE;
-+      j->procs[i].unseen = p->running == PS_DONE;
++      j->procs[i].state = (p->running != PS_DONE) ? DASH_RUNNING : WIFSTOPPED (p->status) ? DASH_STOPPED : DASH_DONE;
++      j->procs[i].unseen = j->procs[i].state == DASH_DONE;
++      j->procs[i].text = (j->jobctl && p->command) ? savestring (p->command) : 0;
 +    }
++  dash_job_link (j);
++  dash_job_state (j);
 +}
 +
-+/* A child ended.  Called from waitchld, so from a signal handler too. */
++/* A child ended or stopped.  Called from waitchld, so from a signal handler
++   too. */
 +void
 +bashos_dash_job_exit (pid_t pid, int status)
 +{
++  struct dash_job *j;
 +  struct dash_proc *p;
-+  int i, k;
++  int i;
 +
-+  for (i = dash_njobs - 1; i >= 0; i--)
-+    for (k = 0, p = dash_jobs[i].procs; k < dash_jobs[i].nprocs; k++, p++)
-+      if (p->pid == pid && p->running)
-+	{
-+	  WSTATUS (p->status) = status;
-+	  p->running = 0;
-+	  p->unseen = 1;
-+	  return;
-+	}
++  if ((j = dash_job_of (pid, &i)) == 0)
++    return;
++  p = &j->procs[i];
++  WSTATUS (p->status) = status;
++  p->state = WIFSTOPPED (p->status) ? DASH_STOPPED : DASH_DONE;
++  p->unseen = p->state == DASH_DONE;
++  dash_job_state (j);
 +}
 +
 +/* sh has waited for a foreground command, which also collects the jobs that
@@ -444,107 +541,89 @@
 +      dash_jobs[i].procs[k].unseen = 0;
 +}
 +
++/* The job NAME (0 for the current one) stands for, or 0 after an error.
++   CONTROL asks for a job that was started under job control. */
 +static struct dash_job *
-+dash_job_before (struct dash_job *next)
++dash_job_find (char *name, int control)
 +{
-+  struct dash_job *best;
-+  int i;
-+
-+  for (best = 0, i = 0; i < dash_njobs; i++)
-+    if (dash_jobs[i].procs && (next == 0 || dash_jobs[i].order < next->order) &&
-+	(best == 0 || dash_jobs[i].order > best->order))
-+      best = &dash_jobs[i];
-+  return best;
-+}
-+
-+/* The job NAME (0 for the current one) stands for, or 0 after an error.  No
-+   command text is kept without job control, so %name matches nothing. */
-+static struct dash_job *
-+dash_job_find (char *name)
-+{
-+  struct dash_job *j;
-+  char *p;
++  struct dash_job *j, *found;
++  char *p, *t;
 +  int n;
 +
-+  if (name && *name == '%')
++  found = 0;
++  p = name ? name + 1 : "";
++  if (name && *name != '%')
++    ;
++  else if (*p == '\0' || STREQ (p, "%") || STREQ (p, "+"))
 +    {
-+      p = name + 1;
-+      if (*p == '\0' || STREQ (p, "%") || STREQ (p, "+"))
-+	name = 0;
-+      else if (STREQ (p, "-"))
++      if ((found = DASH_JOB (dash_current)) == 0)
 +	{
-+	  if ((j = dash_job_before ((struct dash_job *)0)) && (j = dash_job_before (j)))
-+	    return j;
++	  bashos_dash_err ("No current job");
++	  return 0;
++	}
++    }
++  else if (STREQ (p, "-"))
++    {
++      if ((j = DASH_JOB (dash_current)) == 0 || (found = DASH_JOB (j->next)) == 0)
++	{
 +	  bashos_dash_err ("No previous job");
 +	  return 0;
 +	}
-+      else if (all_digits (p) && bashos_dash_number (p, &n) && n > 0 && n <= dash_njobs && dash_jobs[n-1].procs)
-+	return &dash_jobs[n-1];
 +    }
-+  if (name)
++  else if (all_digits (p))
 +    {
-+      bashos_dash_err ("No such job: %s", name);
-+      return 0;
-+    }
-+  if ((j = dash_job_before ((struct dash_job *)0)) == 0)
-+    bashos_dash_err ("No current job");
-+  return j;
-+}
-+
-+/* With job control the jobs are Bash's own. */
-+static int
-+dash_bash_job (char *name)
-+{
-+  WORD_DESC w;
-+  WORD_LIST l;
-+  int job;
-+
-+  if (name && *name != '%')
-+    job = NO_JOB;
-+  else if (name)
-+    {
-+      w.word = name;
-+      w.flags = 0;
-+      l.word = &w;
-+      l.next = 0;
-+      job = get_job_spec (&l);
++      if (bashos_dash_number (p, &n) && n > 0 && n <= dash_njobs && dash_jobs[n-1].procs)
++	found = &dash_jobs[n-1];
 +    }
 +  else
-+    job = js.j_current;
-+  if (INVALID_JOB (job))
++    for (j = DASH_JOB (dash_current); j; j = DASH_JOB (j->next))
++      {
++	t = j->procs[0].text ? j->procs[0].text : "";
++	if ((*p == '?') ? strstr (t, p + 1) == 0 : strncmp (t, p, strlen (p)) != 0)
++	  continue;
++	if (found)
++	  {
++	    bashos_dash_err ("%s: ambiguous", name);
++	    return 0;
++	  }
++	found = j;
++      }
++  if (found == 0)
++    bashos_dash_err ("No such job: %s", name);
++  else if (control && found->jobctl == 0)
 +    {
-+      if (name == 0 || STREQ (name, "%") || STREQ (name, "%%") || STREQ (name, "%+"))
-+	bashos_dash_err ("No current job");
-+      else if (STREQ (name, "%-"))
-+	bashos_dash_err ("No previous job");
-+      else if (job != DUP_JOB)
-+	bashos_dash_err ("No such job: %s", name);
-+      return -1;
++      bashos_dash_err ("job %s not created under job control", name ? name : "(null)");
++      found = 0;
 +    }
-+  return job;
++  return found;
 +}
 +
 +static int
 +dash_job_pid (char *name, pid_t *pidp)
 +{
 +  struct dash_job *j;
-+  int job;
++  sigset_t set, oset;
 +
-+  if (job_control)
-+    {
-+      if ((job = dash_bash_job (name)) < 0)
-+	return 0;
-+      *pidp = jobs[job]->pipe->pid;
-+      return 1;
-+    }
-+  if ((j = dash_job_find (name)) == 0)
-+    return 0;
-+  *pidp = j->procs[0].pid;
-+  return 1;
++  BLOCK_CHILD (set, oset);
++  if (j = dash_job_find (name, 0))
++    *pidp = j->procs[0].pid;
++  UNBLOCK_CHILD (oset);
++  return (j != 0);
 +}
 +
 +static void
-+dash_job_print (struct dash_job *j, int format)
++dash_job_pipe (struct dash_job *j, int first, FILE *fp)
++{
++  int i;
++
++  for (i = first; i < j->nprocs; i++)
++    fprintf (fp, "%s%s", i ? " | " : "", j->procs[i].text ? j->procs[i].text : "");
++  putc ('\n', fp);
++}
++
++/* Show J and, once it has ended, forget it. */
++static void
++dash_job_print (struct dash_job *j, int format, FILE *fp)
 +{
 +  struct dash_job *cur;
 +  WAIT s;
@@ -553,44 +632,98 @@
 +
 +  if (format == 'p')
 +    {
-+      printf ("%ld\n", (long)j->procs[0].pid);
++      fprintf (fp, "%ld\n", (long)j->procs[0].pid);
 +      return;
 +    }
-+  cur = dash_job_before ((struct dash_job *)0);
-+  indent = snprintf (buf, sizeof (buf), "[%d] %c ", (int)(j - dash_jobs) + 1,
-+		     j == cur ? '+' : j == dash_job_before (cur) ? '-' : ' ');
++  cur = DASH_JOB (dash_current);
++  indent = snprintf (buf, sizeof (buf), "[%d]   ", (int)(j - dash_jobs) + 1);
++  if (j == cur)
++    buf[indent-2] = '+';
++  else if (cur && j == DASH_JOB (cur->next))
++    buf[indent-2] = '-';
 +  n = indent;
 +  if (format == 'l')
 +    n += snprintf (buf + n, sizeof (buf) - n, "%ld ", (long)j->procs[0].pid);
-+  s = j->procs[j->nprocs-1].status;
-+  if (dash_job_running (j))
++  s = (j->state == DASH_STOPPED) ? j->stopstatus : j->procs[j->nprocs-1].status;
++  if (j->state == DASH_RUNNING)
 +    snprintf (buf + n, sizeof (buf) - n, "Running");
++  else if (WIFSTOPPED (s))
++    snprintf (buf + n, sizeof (buf) - n, "%s", strsignal (WSTOPSIG (s)));
 +  else if (WIFSIGNALED (s))
 +    snprintf (buf + n, sizeof (buf) - n, "%s%s", j_strsignal (WTERMSIG (s)), WIFCORED (s) ? " (core dumped)" : "");
 +  else if (WEXITSTATUS (s))
 +    snprintf (buf + n, sizeof (buf) - n, "Done(%d)", WEXITSTATUS (s));
 +  else
 +    snprintf (buf + n, sizeof (buf) - n, "Done");
-+  /* dash pads to column 33 and writes the command, which only a shell with
-+     job control has. */
 +  n = strlen (buf);
-+  printf ("%s%*c", buf, n < 33 ? 33 - n : 0, ' ');
-+  for (i = 1; i < j->nprocs; i++)
-+    if (format == 'l')
-+      {
-+	n = snprintf (buf, sizeof (buf), " |\n%*c%ld ", indent, ' ', (long)j->procs[i].pid) - 3;
-+	printf ("%s%*c", buf, n < 33 ? 33 - n : 0, ' ');
-+      }
-+    else
-+      printf (" | ");
-+  putchar ('\n');
++  fprintf (fp, "%s%*c", buf, n < 33 ? 33 - n : 0, ' ');
++  if (format == 'l')
++    {
++      for (i = 0; ; )
++	{
++	  fprintf (fp, "%s", j->procs[i].text ? j->procs[i].text : "");
++	  if (++i == j->nprocs)
++	    break;
++	  n = snprintf (buf, sizeof (buf), " |\n%*c%ld ", indent, ' ', (long)j->procs[i].pid) - 3;
++	  fprintf (fp, "%s%*c", buf, n < 33 ? 33 - n : 0, ' ');
++	}
++      putc ('\n', fp);
++    }
++  else
++    dash_job_pipe (j, 0, fp);
++  j->changed = 0;
++  if (j->state == DASH_DONE)
++    dash_job_free (j);
++}
++
++/* With job control, sh tells before each command it reads which jobs ended
++   or stopped. */
++void
++bashos_dash_job_notify (void)
++{
++  struct dash_job *j, *next;
++  sigset_t set, oset;
++
++  if (job_control == 0 || dash_current == 0)
++    return;
++  fflush (stdout);
++  BLOCK_CHILD (set, oset);
++  for (j = DASH_JOB (dash_current); j; j = next)
++    {
++      next = DASH_JOB (j->next);
++      if (j->changed)
++	dash_job_print (j, 0, stderr);
++    }
++  bashos_dash_job_seen ();
++  UNBLOCK_CHILD (oset);
++  fflush (stderr);
++}
++
++/* A command is about to run: forget an earlier warning about stopped jobs,
++   unless it came from the command just before. */
++void
++bashos_dash_job_command (void)
++{
++  dash_exit_warning = (dash_exit_warning == 2);
++}
++
++/* Whether sh must stay because it has a stopped job. */
++int
++bashos_dash_job_stopped (void)
++{
++  if (dash_exit_warning || dash_current == 0 || DASH_JOB (dash_current)->state != DASH_STOPPED)
++    return 0;
++  fprintf (stderr, "You have stopped jobs.\n");
++  dash_exit_warning = 2;
++  return 1;
 +}
 +
 +static int
 +dash_jobs_builtin (WORD_LIST *list)
 +{
 +  struct dash_job *j, *next;
-+  int c, format;
++  sigset_t set, oset;
++  int c, format, r;
 +
 +  format = 0;
 +  dash_startopt (list);
@@ -600,38 +733,28 @@
 +    else
 +      format = c;
 +
-+  if (job_control)
-+    {
-+      for (next = 0, c = 0, list = dash_args; list; list = list->next)
-+	if ((c = dash_bash_job (list->word->word)) < 0)
-+	  return (EX_USAGE);
-+	else
-+	  list_one_job ((JOB *)NULL, format == 'l' ? JLIST_LONG : format == 'p' ? JLIST_PID_ONLY : JLIST_STANDARD, 0, c);
-+      if (dash_args == 0)
-+	list_all_jobs (format == 'l' ? JLIST_LONG : format == 'p' ? JLIST_PID_ONLY : JLIST_STANDARD);
-+      notify_and_cleanup (-1);
-+      return (sh_chkwrite (EXECUTION_SUCCESS));
-+    }
-+
++  r = EXECUTION_SUCCESS;
++  BLOCK_CHILD (set, oset);
 +  if (dash_args)
 +    for (list = dash_args; list; list = list->next)
 +      {
-+	if ((j = dash_job_find (list->word->word)) == 0)
-+	  return (EX_USAGE);
-+	dash_job_print (j, format);
-+	if (format != 'p' && dash_job_running (j) == 0)
-+	  dash_job_free (j);
++	if ((j = dash_job_find (list->word->word, 0)) == 0)
++	  {
++	    r = EX_USAGE;
++	    break;
++	  }
++	dash_job_print (j, format, stdout);
 +      }
 +  else
-+    for (j = dash_job_before ((struct dash_job *)0); j; j = next)
++    for (j = DASH_JOB (dash_current); j; j = next)
 +      {
-+	next = dash_job_before (j);
-+	dash_job_print (j, format);
-+	if (format != 'p' && dash_job_running (j) == 0)
-+	  dash_job_free (j);
++	next = DASH_JOB (j->next);
++	dash_job_print (j, format, stdout);
 +      }
-+  bashos_dash_job_seen ();
-+  return (sh_chkwrite (EXECUTION_SUCCESS));
++  if (r == EXECUTION_SUCCESS)
++    bashos_dash_job_seen ();
++  UNBLOCK_CHILD (oset);
++  return (r == EXECUTION_SUCCESS ? sh_chkwrite (r) : r);
 +}
 +
 +static int
@@ -648,7 +771,47 @@
 +	  s = j->procs[i].status;
 +	  break;
 +	}
++  if (WIFSTOPPED (s))
++    return (128 + WSTOPSIG (s));
 +  return (WIFSIGNALED (s) ? 128 + WTERMSIG (s) : WEXITSTATUS (s));
++}
++
++/* Wait until the job in slot I, or every job if I is -1, has ended or
++   stopped.  SIGCHLD is blocked. */
++static void
++dash_job_wait (int i, sigset_t *osetp)
++{
++  int k, n, more;
++
++  dash_waiting = 1;
++  for (more = 1; more; )
++    {
++      for (k = (i < 0) ? 0 : i, n = (i < 0) ? dash_njobs : i + 1; k < n; k++)
++	if (dash_jobs[k].procs && dash_jobs[k].state == DASH_RUNNING)
++	  break;
++      if (k == n)
++	break;
++      more = bashos_dash_wait_child (osetp);
++      if (dash_jobs[k].state == DASH_RUNNING && wait_signal_received)
++	{
++	  dash_waiting = 0;
++	  UNBLOCK_CHILD (*osetp);
++	  sh_longjmp (wait_intr_buf, 1);
++	}
++    }
++  for (k = 0; more == 0 && k < dash_njobs; k++)	/* no child is left */
++    {
++      for (n = 0; n < dash_jobs[k].nprocs; n++)
++	if (dash_jobs[k].procs[n].state == DASH_RUNNING)
++	  {
++	    dash_jobs[k].procs[n].state = DASH_DONE;
++	    WSTATUS (dash_jobs[k].procs[n].status) = 127 << 8;
++	  }
++      if (dash_jobs[k].state == DASH_RUNNING)
++	dash_job_state (&dash_jobs[k]);
++    }
++  dash_waiting = 0;
++  notify_and_cleanup (-1);
 +}
 +
 +/* wait, called by wait_builtin once a trapped signal can interrupt it. */
@@ -657,59 +820,48 @@
 +{
 +  struct dash_job *j;
 +  struct dash_proc *p;
-+  struct procstat ps;
++  sigset_t set, oset;
 +  char *w;
-+  int i, n, r, job;
++  int i, n, r;
 +
 +  dash_waiting = 0;
++  BLOCK_CHILD (set, oset);
 +  if (list == 0)
 +    {
-+      wait_for_background_pids (&ps);
++      dash_job_wait (-1, &oset);
 +      for (i = 0; i < dash_njobs; i++)
 +	dash_jobs[i].waited = 1;
 +      bashos_dash_job_seen ();
++      UNBLOCK_CHILD (oset);
 +      return (EXECUTION_SUCCESS);
 +    }
 +
 +  for (r = 127; list; list = list->next)
 +    {
 +      w = list->word->word;
-+      if (*w == '%' && job_control)
-+	{
-+	  if ((job = dash_bash_job (w)) < 0)
-+	    return (EX_USAGE);
-+	  r = wait_for_job (job, 0, &ps);
-+	  continue;
-+	}
 +      if (*w == '%')
 +	{
-+	  if ((j = dash_job_find (w)) == 0)
-+	    return (EX_USAGE);
++	  if ((j = dash_job_find (w, 0)) == 0)
++	    {
++	      r = EX_USAGE;
++	      break;
++	    }
 +	}
 +      else
 +	{
 +	  if (bashos_dash_number (w, &n) == 0)
-+	    return (dash_badnumber (w));
-+	  for (j = dash_job_before ((struct dash_job *)0); j; j = dash_job_before (j))
++	    {
++	      r = dash_badnumber (w);
++	      break;
++	    }
++	  for (j = DASH_JOB (dash_current); j; j = DASH_JOB (j->next))
 +	    if (j->procs[j->nprocs-1].pid == n)
 +	      break;
 +	  if (j == 0)
 +	    continue;
 +	}
 +      i = j - dash_jobs;
-+      if (dash_job_running (j))
-+	{
-+	  dash_waiting = 1;
-+	  n = wait_for_single_pid (j->procs[j->nprocs-1].pid, 0);
-+	  dash_waiting = 0;
-+	  j = &dash_jobs[i];
-+	  for (i = 0; i < j->nprocs; i++)	/* lost, or stopped */
-+	    if (j->procs[i].running)
-+	      {
-+		j->procs[i].running = 0;
-+		WSTATUS (j->procs[i].status) = (n & 255) << 8;
-+	      }
-+	}
++      dash_job_wait (i, &oset);
 +      for (i = 0, p = j->procs; i < j->nprocs; i++, p++)
 +	if (p->unseen && WIFSIGNALED (p->status) && WTERMSIG (p->status) != SIGINT && WTERMSIG (p->status) != SIGPIPE)
 +	  fprintf (stderr, "%s%s\n", j_strsignal (WTERMSIG (p->status)), WIFCORED (p->status) ? " (core dumped)" : "");
@@ -717,37 +869,78 @@
 +      j->waited = 1;
 +      r = dash_job_status (j);
 +    }
++  UNBLOCK_CHILD (oset);
 +  return r;
 +}
 +
-+/* fg and bg.  Only a shell with job control has jobs they can move. */
++/* fg and bg. */
 +static int
 +dash_fgbg (WORD_LIST *list)
 +{
-+  char *name;
-+  int bg, r;
++  struct dash_job *j;
++  sigset_t set, oset;
++  pid_t pid;
++  int bg, i, job, r;
 +
 +  bg = STREQ (this_command_name, "bg");
 +  dash_startopt (list);
 +  if (dash_nextopt ("") < 0)
 +    return (EX_USAGE);
 +  list = dash_args;
-+  if (job_control == 0)
-+    {
-+      name = list ? list->word->word : 0;
-+      if (dash_job_find (name) == 0)
-+	return (EX_USAGE);
-+      return (bashos_dash_err ("job %s not created under job control", name ? name : "(null)"));
-+    }
++  BLOCK_CHILD (set, oset);
 +  do
 +    {
-+      if (dash_bash_job (list ? list->word->word : 0) < 0)
-+	return (EX_USAGE);
-+      r = bg ? bg_builtin (list) : fg_builtin (list);
-+      if (list)
-+	list = bg ? 0 : list->next;	/* bg_builtin takes all of them */
++      if ((j = dash_job_find (list ? list->word->word : 0, 1)) == 0)
++	{
++	  r = EX_USAGE;
++	  break;
++	}
++      pid = j->procs[0].pid;
++      if (bg)
++	printf ("[%d] ", (int)(j - dash_jobs) + 1);
++      dash_job_pipe (j, 0, stdout);
++      fflush (stdout);
++      r = EXECUTION_SUCCESS;
++      if (j->state != DASH_DONE)
++	{
++	  for (i = 0; i < j->nprocs; i++)
++	    if (j->procs[i].state == DASH_STOPPED)
++	      j->procs[i].state = DASH_RUNNING;
++	  j->state = DASH_RUNNING;
++	  j->changed = 0;
++	  if (bg == 0 && job_control == 0)
++	    {
++	      r = bashos_dash_err ("Cannot set tty process group (%s)", strerror (EBADF));
++	      break;
++	    }
++	}
++      if (bg)
++	dash_job_link (j);
++      if (j->state == DASH_RUNNING)
++	{
++	  job = get_job_by_pid (j->procs[j->nprocs-1].pid, 0, (PROCESS **)NULL);
++	  if (INVALID_JOB (job) || (bg && RUNNING (job)))
++	    killpg (pid, SIGCONT);
++	  else
++	    {
++	      i = j - dash_jobs;
++	      UNBLOCK_CHILD (oset);
++	      r = start_job (job, bg == 0);
++	      BLOCK_CHILD (set, oset);
++	      j = &dash_jobs[i];
++	      if (i >= dash_njobs || j->procs == 0 || j->procs[0].pid != pid)
++		continue;
++	    }
++	}
++      if (bg == 0)
++	{
++	  r = dash_job_status (j);
++	  if (j->state == DASH_DONE)
++	    dash_job_free (j);
++	}
 +    }
-+  while (list);
++  while (list && (list = list->next));
++  UNBLOCK_CHILD (oset);
 +  return r;
 +}
 +
@@ -1747,7 +1940,7 @@
 +#include "bashos-dash.h"
 --- builtins/common.h
 +++ builtins/common.h
-@@ -87,4 +87,28 @@ extern void builtin_warning (const char *, ...)  __attribute__((__format__ (prin
+@@ -87,4 +87,33 @@ extern void builtin_warning (const char *, ...)  __attribute__((__format__ (prin
  extern void builtin_usage (void);
  extern void bashos_dash_fatal (void);
 +struct job;
@@ -1767,7 +1960,12 @@
 +extern void bashos_dash_job_start (struct job *);
 +extern void bashos_dash_job_exit (pid_t, int);
 +extern void bashos_dash_job_seen (void);
++extern void bashos_dash_job_notify (void);
++extern void bashos_dash_job_command (void);
++extern int bashos_dash_job_stopped (void);
++extern char *bashos_dash_text (COMMAND *, SIMPLE_COM *);
 +extern int bashos_dash_wait (WORD_LIST *);
++extern int bashos_dash_wait_child (sigset_t *);	/* jobs.c */
 +extern int bashos_dash_read_args (WORD_LIST **, int *, char **);
 +extern void *bashos_dash_getopts_call (void);
 +extern void bashos_dash_getopts_local (void *);
@@ -1822,7 +2020,16 @@
      {
 --- builtins/evalstring.c
 +++ builtins/evalstring.c
-@@ -595,4 +595,12 @@ INTERNAL_DEBUG(("parse_and_execute: calling cat_file, parse_and_execute_level =
+@@ -361,4 +361,8 @@ parse_and_execute (char *string, const char *from_file, int flags)
+       command = (COMMAND *)NULL;
+ 
++      /* bash-os: sh reports jobs between the commands of a dot script. */
++      if (bashos_dash_mode && (flags & SEVAL_RESETLINE) && (flags & SEVAL_NONINT) == 0 && running_trap == 0)
++	bashos_dash_job_notify ();
++
+       if (interrupt_state)
+ 	{
+@@ -595,4 +599,12 @@ INTERNAL_DEBUG(("parse_and_execute: calling cat_file, parse_and_execute_level =
  	    }
  
 +	  /* bash-os: in dash, so does one in a trap */
@@ -1887,6 +2094,27 @@
 +    CHECK_HELPOPT (list);
  
    if (login_shell == 0 /* && interactive */)
+@@ -104,4 +106,11 @@ exit_or_logout (WORD_LIST *list)
+ 			 last_shell_builtin == jobs_builtin);
+ 
++  if (bashos_dash_mode)
++    {
++      if (bashos_dash_job_stopped ())
++	return (EXECUTION_SUCCESS);
++      exit_immediate_okay = 1;
++    }
++
+   /* Check for stopped jobs if the user wants to. */
+   if (exit_immediate_okay == 0)
+@@ -114,7 +123,5 @@ exit_or_logout (WORD_LIST *list)
+ 	  stopmsg = JRUNNING;
+ 
+-      if (stopmsg == JSTOPPED && bashos_dash_mode)
+-	fprintf (stderr, "You have stopped jobs.\n");
+-      else if (stopmsg == JSTOPPED)
++      if (stopmsg == JSTOPPED)
+ 	fprintf (stderr, _("There are stopped jobs.\n"));
+       else if (stopmsg == JRUNNING)
 --- builtins/printf.def
 +++ builtins/printf.def
 @@ -487,10 +487,12 @@ printf_builtin (WORD_LIST *list)
@@ -2225,17 +2453,20 @@
 +    }
    list = loptend;
  
-@@ -206,4 +215,10 @@ wait_builtin (WORD_LIST *list)
+@@ -191,4 +200,13 @@ wait_builtin (WORD_LIST *list)
      }
  
 +  if (bashos_dash_mode)
 +    {
++      /* dash looks for a pending trap only if it has to wait. */
++      if ((opt = first_pending_trap ()) > 0)
++	wait_signal_received = opt;
 +      status = bashos_dash_wait (list);
 +      WAIT_RETURN (status);
 +    }
 +
-   /* We support jobs or pids.
-      wait <pid-or-job> [pid-or-job ...] */
+   opt = first_pending_trap ();
+ #if defined (SIGCHLD)
 --- /dev/null
 +++ dash-syntax.h
 @@ -0,0 +1,568 @@
@@ -2807,6 +3038,344 @@
 +{
 +  return (syntax && syntax->queued);
 +}
+--- /dev/null
++++ dash-text.h
+@@ -0,0 +1,335 @@
++/* dash-text.h - the text of a command as sh shows it for a job.  Included at
++   the end of print_cmd.c.
++
++   Copyright (C) 2026 bash-os contributors
++
++   This program is free software: you can redistribute it and/or modify
++   it under the terms of the GNU General Public License as published by
++   the Free Software Foundation, either version 3 of the License, or
++   (at your option) any later version.
++
++   This program is distributed in the hope that it will be useful,
++   but WITHOUT ANY WARRANTY; without even the implied warranty of
++   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++   GNU General Public License for more details.
++
++   You should have received a copy of the GNU General Public License
++   along with this program.  If not, see <http://www.gnu.org/licenses/>.  */
++
++/* The text dash shows for a command in the list of jobs: the program as it
++   was read, without assignments, braces and redirections of a group, with
++   every quote a double quote, and $(...) for a command substitution. */
++
++static const char *dash_text_word (const char *, int, int, FILE *);
++
++/* S points after a $. */
++static const char *
++dash_text_dollar (const char *s, int quoted, FILE *fp)
++{
++  const char *e;
++  size_t i;
++  int op, length;
++
++  if (*s == '(' && s[1] == '(')
++    {
++      fputs ("$((", fp);
++      s = dash_text_word (s + 2, 1, ')', fp);
++      fputs ("))", fp);
++      return (s + (*s != 0) + (*s && s[1]));
++    }
++  if (*s == '(')
++    {
++      i = 1;
++      free (extract_command_subst (s, &i, 0));
++      fputs ("$(...)", fp);
++      return (s + i + (s[i] != 0));
++    }
++  if (*s != '{')
++    {
++      for (e = s; legal_variable_starter ((unsigned char)*s) ? legal_variable_char ((unsigned char)*e) : e == s && *e && (isdigit ((unsigned char)*e) || strchr ("$!#?-*@", *e)); e++)
++	;
++      if (e == s)
++	{
++	  fputs ("\\$", fp);
++	  return s;
++	}
++      fprintf (fp, "${%s%.*s}", *s == '$' ? "\\" : "", (int)(e - s), s);
++      return e;
++    }
++  fputs ("${", fp);
++  s++;
++  length = *s == '#' && s[1] != '}' && strchr (":-+=?%#", s[1]) == 0;
++  if (length)
++    putc (*s++, fp);
++  if (*s == '$')
++    putc ('\\', fp);
++  for (putc (*s++, fp); legal_variable_starter ((unsigned char)s[-1]) || isdigit ((unsigned char)s[-1]) || legal_variable_char ((unsigned char)s[-1]); s++)
++    if (legal_variable_char ((unsigned char)*s))
++      putc (*s, fp);
++    else
++      break;
++  if (*s != '}' && length == 0)
++    {
++      if (*s == ':')
++	putc (*s++, fp);
++      for (op = *s; *s == op && *s; s++)
++	{
++	  putc (*s, fp);
++	  if (op != '%' && op != '#')
++	    {
++	      s++;
++	      break;
++	    }
++	}
++      s = dash_text_word (s, (op == '%' || op == '#') ? 0 : quoted, '}', fp);
++    }
++  putc ('}', fp);
++  return (s + (*s != 0));
++}
++
++/* Write the word S up to END.  QUOTED is set inside double quotes. */
++static const char *
++dash_text_word (const char *s, int quoted, int end, FILE *fp)
++{
++  int depth, quoted0;
++
++  depth = 0;
++  for (quoted0 = quoted; *s; )
++    {
++      if (*s == end && quoted == quoted0 && depth == 0)
++	break;
++      if (end == ')')
++	depth += (*s == '(') - (*s == ')');
++      switch (*s)
++	{
++	case '\\':
++	  if (s[1] == '\0')
++	    putc (*s++, fp);
++	  else if (s[1] == '\n')
++	    s += 2;
++	  else
++	    {
++	      if (quoted && strchr ("$`\"\\", s[1]) == 0 && s[1] != end)
++		putc ('\\', fp);
++	      putc (s[1], fp);
++	      s += 2;
++	    }
++	  break;
++	case '\'':
++	  if (quoted)
++	    {
++	      fputs ("\\'", fp);
++	      s++;
++	      break;
++	    }
++	  putc ('"', fp);
++	  for (s++; *s && *s != '\''; s++)
++	    {
++	      if (*s == '"' || *s == '$')
++		putc ('\\', fp);
++	      putc (*s, fp);
++	    }
++	  putc ('"', fp);
++	  s += *s != 0;
++	  break;
++	case '"':
++	  putc (*s++, fp);
++	  quoted = !quoted;
++	  break;
++	case '`':
++	  for (s++; *s && *s != '`'; s++)
++	    if (*s == '\\' && s[1])
++	      s++;
++	  s += *s != 0;
++	  fputs ("$(...)", fp);
++	  break;
++	case '$':
++	  s = dash_text_dollar (s + 1, quoted, fp);
++	  break;
++	default:
++	  putc (*s++, fp);
++	}
++    }
++  return s;
++}
++
++static void
++dash_text_words (WORD_LIST *l, FILE *fp)
++{
++  for (; l; l = l->next)
++    {
++      dash_text_word (l->word->word, 0, 0, fp);
++      if (l->next)
++	putc (' ', fp);
++    }
++}
++
++static void
++dash_text_redirect (REDIRECT *r, FILE *fp)
++{
++  const char *op;
++  int file;
++
++  file = 1;
++  switch (r->instruction)
++    {
++    case r_reading_until:
++    case r_deblank_reading_until:
++      fputs ("<<...", fp);
++      return;
++    case r_input_direction:
++    case r_inputa_direction:
++      op = "<";
++      break;
++    case r_appending_to:
++      op = ">>";
++      break;
++    case r_input_output:
++      op = "<>";
++      break;
++    case r_output_force:
++      op = ">|";
++      break;
++    case r_duplicating_input:
++    case r_duplicating_input_word:
++      op = "<&";
++      file = r->instruction == r_duplicating_input_word;
++      break;
++    case r_duplicating_output:
++    case r_duplicating_output_word:
++      op = ">&";
++      file = r->instruction == r_duplicating_output_word;
++      break;
++    case r_close_this:
++      /* dash writes the digit of descriptor -1. */
++      fprintf (fp, "%d%s/", r->redirector.dest, r->redirector.dest ? ">&" : "<&");
++      return;
++    default:
++      op = ">";
++      break;
++    }
++  fprintf (fp, "%d%s", r->redirector.dest, op);
++  if (file)
++    dash_text_word (r->redirectee.filename->word, 0, 0, fp);
++  else
++    fprintf (fp, "%d", r->redirectee.dest);
++}
++
++static void
++dash_text (COMMAND *c, FILE *fp)
++{
++  PATTERN_LIST *cl;
++  WORD_LIST *l;
++  REDIRECT *r;
++
++  if (c == 0)
++    return;
++  if (c->flags & CMD_INVERT_RETURN)
++    putc ('!', fp);
++  switch (c->type)
++    {
++    case cm_simple:
++      for (l = c->value.Simple->words; l && (l->word->flags & W_ASSIGNMENT); l = l->next)
++	;
++      dash_text_words (l, fp);
++      for (r = c->value.Simple->redirects; r; r = r->next)
++	{
++	  putc (' ', fp);
++	  dash_text_redirect (r, fp);
++	}
++      break;
++    case cm_connection:
++      dash_text (c->value.Connection->first, fp);
++      if (c->value.Connection->second)
++	{
++	  fputs (c->value.Connection->connector == '|' ? " | " :
++		 c->value.Connection->connector == AND_AND ? " && " :
++		 c->value.Connection->connector == OR_OR ? " || " : "; ", fp);
++	  dash_text (c->value.Connection->second, fp);
++	}
++      break;
++    case cm_group:
++      dash_text (c->value.Group->command, fp);
++      break;
++    case cm_subshell:
++      putc ('(', fp);
++      dash_text (c->value.Subshell->command, fp);
++      putc (')', fp);
++      break;
++    case cm_if:
++      fputs ("if ", fp);
++      dash_text (c->value.If->test, fp);
++      fputs ("; then ", fp);
++      dash_text (c->value.If->true_case, fp);
++      if (c->value.If->false_case)
++	{
++	  fputs ("; else ", fp);
++	  dash_text (c->value.If->false_case, fp);
++	}
++      fputs ("; fi", fp);
++      break;
++    case cm_while:
++    case cm_until:
++      fputs (c->type == cm_while ? "while " : "until ", fp);
++      dash_text (c->value.While->test, fp);
++      fputs ("; do ", fp);
++      dash_text (c->value.While->action, fp);
++      fputs ("; done", fp);
++      break;
++    case cm_for:
++      fprintf (fp, "for %s in ", c->value.For->name->word);
++      dash_text_words (c->value.For->map_list, fp);
++      fputs ("; do ", fp);
++      dash_text (c->value.For->action, fp);
++      fputs ("; done", fp);
++      break;
++    case cm_case:
++      fputs ("case ", fp);
++      dash_text_word (c->value.Case->word->word, 0, 0, fp);
++      fputs (" in ", fp);
++      for (cl = c->value.Case->clauses; cl; cl = cl->next)
++	{
++	  dash_text_word (cl->patterns->word->word, 0, 0, fp);
++	  fputs (") ", fp);
++	  dash_text (cl->action, fp);
++	  fputs (";; ", fp);
++	}
++      fputs ("esac", fp);
++      break;
++    case cm_function_def:
++      fprintf (fp, "%s() { ... }", c->value.Function_def->name->word);
++      break;
++    default:
++      break;
++    }
++}
++
++/* The text for COMMAND or SIMPLE in allocated memory, or 0 when dash would
++   keep none. */
++char *
++bashos_dash_text (COMMAND *command, SIMPLE_COM *simple)
++{
++  COMMAND c;
++  FILE *fp;
++  char *s, *r;
++  size_t n;
++
++  if (bashos_dash_mode == 0 || job_control == 0)
++    return 0;
++  if (command == 0)
++    {
++      memset (&c, 0, sizeof (c));
++      c.type = cm_simple;
++      c.flags = simple->flags & CMD_INVERT_RETURN;
++      c.value.Simple = simple;
++      command = &c;
++    }
++  s = 0;
++  if ((fp = open_memstream (&s, &n)) == 0)
++    return 0;
++  dash_text (command, fp);
++  fclose (fp);
++  r = savestring (s ? s : "");
++  (free) (s);		/* not from the shell's malloc */
++  return r;
++}
 --- error.c
 +++ error.c
 @@ -61,4 +61,9 @@ extern const char * const bash_badsub_errmsg;
@@ -2856,7 +3425,33 @@
 +		set_exit_status (EX_BADUSAGE);
  	      if (subshell_environment)
  		{
-@@ -367,4 +369,5 @@ parse_command (void)
+@@ -136,4 +138,7 @@ reader_loop (void)
+ 	}
+ 
++      if (bashos_dash_mode)
++	bashos_dash_job_notify ();
++
+       executing = 0;
+       if (temporary_env)
+@@ -156,4 +161,6 @@ reader_loop (void)
+ 	    {
+ 	      global_command = (COMMAND *)NULL;
++	      if (bashos_dash_mode)
++		bashos_dash_job_command ();
+ 
+ 	      /* If the shell is interactive, expand and display $PS0 after reading a
+@@ -207,4 +214,10 @@ reader_loop (void)
+ 	EOF_Reached = EOF;
+     }
++  /* bash-os: dash also reports the jobs at the end of the script. */
++  if (bashos_dash_mode && interactive == 0 && EOF_Reached != EOF)
++    {
++      bashos_dash_job_notify ();
++      bashos_dash_job_stopped ();
++    }
+   indirection_level--;
+   return (last_command_exit_value);
+@@ -367,4 +380,5 @@ parse_command (void)
    parsing_command = 1;
    current_command_line_count = 0;
 +  bashos_syntax_reset ();
@@ -2864,7 +3459,26 @@
  
 --- execute_cmd.c
 +++ execute_cmd.c
-@@ -3094,6 +3094,6 @@ execute_for_command (FOR_COM *for_command)
+@@ -699,5 +699,6 @@ execute_command_internal (COMMAND *command, int asynchronous, int pipe_in, int p
+       tcmd = make_command_string (command);
+       fork_flags = asynchronous ? FORK_ASYNC : 0;
+-      paren_pid = make_child (p = savestring (tcmd), fork_flags);
++      p = bashos_dash_text (command, (SIMPLE_COM *)NULL);
++      paren_pid = make_child (p = p ? p : savestring (tcmd), fork_flags);
+ 
+       if (user_subshell && signal_is_trapped (ERROR_TRAP) && 
+@@ -2834,4 +2835,10 @@ execute_connection (COMMAND *command, int asynchronous, int pipe_in, int pipe_ou
+       if (tc == 0)
+ 	return (EXECUTION_SUCCESS);
++      /* bash-os: ! counts for the status of a background job in dash */
++      if (bashos_dash_mode && (tc->flags & CMD_INVERT_RETURN))
++	tc = command->value.Connection->first = make_group_command (tc);
++      if (bashos_dash_mode && asynchronous && command->value.Connection->second &&
++	  (command->value.Connection->second->flags & CMD_INVERT_RETURN))
++	command->value.Connection->second = make_group_command (command->value.Connection->second);
+ 
+       if (ignore_return)
+@@ -3094,6 +3101,6 @@ execute_for_command (FOR_COM *for_command)
  	  if (v && readonly_p (v) && interactive_shell == 0 && posixly_correct)
  	    {
 -	      last_command_exit_value = EXECUTION_FAILURE;
@@ -2873,7 +3487,7 @@
 +	      jump_to_top_level (bashos_dash_mode ? EXITPROG : FORCE_EOF);
  	    }
  	  else
-@@ -3596,6 +3596,6 @@ execute_select_command (SELECT_COM *select_command)
+@@ -3596,6 +3603,6 @@ execute_select_command (SELECT_COM *select_command)
  	  if (v && readonly_p (v) && interactive_shell == 0 && posixly_correct)
  	    {
 -	      last_command_exit_value = EXECUTION_FAILURE;
@@ -2882,7 +3496,7 @@
 +	      jump_to_top_level (bashos_dash_mode ? EXITPROG : FORCE_EOF);
  	    }
  	  else
-@@ -4616,4 +4616,7 @@ execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, i
+@@ -4616,4 +4623,7 @@ execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, i
    if (the_printed_command)
      the_printed_command[0] = '\0';
 +  if (bashos_dash_mode && simple_command->redirects)
@@ -2890,7 +3504,22 @@
 +
    print_simple_command (simple_command);
  
-@@ -4862,4 +4865,9 @@ itrace("execute_simple_command: posix mode tempenv assignment error");
+@@ -4659,5 +4669,5 @@ execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, i
+ 	simple_command->words && simple_command->words->word &&
+ 	simple_command->words->word->word &&
+-	(simple_command->words->word->word[0] == '%'))
++	(simple_command->words->word->word[0] == '%') && bashos_dash_mode == 0)
+     dofork = 0;
+ 
+@@ -4698,5 +4708,6 @@ execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, i
+ 	}
+       xc = the_printed_command_except_trap;
+-      if (make_child (p = xc ? savestring (xc) : savestring (""), fork_flags) == 0)
++      p = bashos_dash_text ((COMMAND *)NULL, simple_command);
++      if (make_child (p = p ? p : xc ? savestring (xc) : savestring (""), fork_flags) == 0)
+ 	{
+ 	  already_forked = 1;
+@@ -4862,4 +4873,9 @@ itrace("execute_simple_command: posix mode tempenv assignment error");
  #endif
        last_command_exit_value = EXECUTION_FAILURE;
 +      if (bashos_dash_mode && interactive_shell == 0)
@@ -2900,7 +3529,21 @@
 +	}
  #if defined (STRICT_POSIX)
        jump_to_top_level ((interactive_shell == 0) ? FORCE_EOF : DISCARD);
-@@ -5561,5 +5569,6 @@ execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int su
+@@ -4927,5 +4943,5 @@ itrace("execute_simple_command: posix mode tempenv assignment error");
+ #if defined (JOB_CONTROL)
+   /* Is this command a job control related thing? */
+-  if (words->word->word[0] == '%' && already_forked == 0)
++  if (words->word->word[0] == '%' && already_forked == 0 && bashos_dash_mode == 0)
+     {
+       this_command_name = async ? "bg" : "fg";
+@@ -5195,4 +5211,6 @@ run_builtin:
+ 
+ execute_from_filesystem:
++  if (command_line == 0)
++    command_line = bashos_dash_text ((COMMAND *)NULL, simple_command);
+   if (command_line == 0)
+     command_line = savestring (the_printed_command_except_trap ? the_printed_command_except_trap : "");
+@@ -5561,5 +5579,6 @@ execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int su
       posixly_correct is set, but we should propagate the temporary environment
       to the enclosing environment only for special builtins. */
 -  isbltinenv = (builtin == source_builtin || builtin == eval_builtin || builtin == unset_builtin || builtin == mapfile_builtin);
@@ -2908,13 +3551,13 @@
 +		 (bashos_dash_mode && this_command_name && STREQ (this_command_name, "unset")));
    should_keep = isbltinenv && builtin != mapfile_builtin;
  #if defined (HISTORY) && defined (READLINE)
-@@ -5760,4 +5769,5 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
+@@ -5760,4 +5779,5 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
    char *sfile, *t;
    sh_getopt_state_t *gs;
 +  void *dash_optplace;
    SHELL_VAR *gv;
  
-@@ -5802,4 +5812,9 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
+@@ -5802,4 +5822,9 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
  	 OPTIND to force a getopts state reset. */
        add_unwind_protect (uw_maybe_restore_getopt_state, gs);
 +      if (bashos_dash_mode)
@@ -2924,7 +3567,7 @@
 +	}
        /* This also, because pop_context has to decrement variable_context */
        add_unwind_protect (uw_function_misc_cleanup, NULL);      
-@@ -5980,5 +5995,9 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
+@@ -5980,5 +6005,9 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
    gv = find_variable ("OPTIND");
    if (gv && gv->context == variable_context)
 -    gs->gs_flags |= 1;
@@ -2935,7 +3578,7 @@
 +    }
  
    if (subshell == 0)
-@@ -6477,9 +6496,12 @@ execute_disk_command (WORD_LIST *words, REDIRECT *redirects, char *command_line,
+@@ -6477,9 +6506,12 @@ execute_disk_command (WORD_LIST *words, REDIRECT *redirects, char *command_line,
        if (command == 0)
  	{
 -	  hookf = find_function (NOTFOUND_HOOK);
@@ -2950,7 +3593,7 @@
 +		pathname = printable_filename (pathname, 0);
  	      internal_error ("%s: %s", pathname, notfound_str);
  	      exit (EX_NOTFOUND);	/* Posix.2 says the exit status is 127 */
-@@ -6716,8 +6738,19 @@ shell_execve (char *command, char **args, char **env)
+@@ -6716,8 +6748,19 @@ shell_execve (char *command, char **args, char **env)
        /* make sure this is set correctly for file_error/report_error */
        last_command_exit_value = (i == ENOENT) ?  EX_NOTFOUND : EX_NOEXEC; /* XXX Posix.2 says that exit status is 126 */
 +      if (bashos_dash_mode && i == EACCES && absolute_program (args[0]) == 0 && this_shell_builtin != exec_builtin)
@@ -2970,7 +3613,7 @@
 +	}
        if (file_isdir (command))
  #if defined (EISDIR)
-@@ -6812,5 +6845,8 @@ shell_execve (char *command, char **args, char **env)
+@@ -6812,5 +6855,8 @@ shell_execve (char *command, char **args, char **env)
        if (check_binary_file (sample, sample_len))
  	{
 -	  internal_error ("%s: %s: %s", command, _("cannot execute binary file"), strerror (i));
@@ -3023,9 +3666,12 @@
 +#include "builtins/common.h"
  
  #if defined (BANG_HISTORY)
-@@ -255,4 +256,10 @@ change_flag (int flag, int on_or_off)
+@@ -255,4 +256,13 @@ change_flag (int flag, int on_or_off)
  #if defined (JOB_CONTROL)
      case 'm':
++      /* bash-os: dash has job control only in the main shell. */
++      if (bashos_dash_mode && on_or_off == FLAG_ON && subshell_environment)
++	break;
 +      if (bashos_dash_mode && on_or_off == FLAG_ON && shell_initialized && bashos_dash_have_tty () == 0)
 +	{
 +	  builtin_error ("can't access tty; job control turned off");
@@ -3034,7 +3680,7 @@
 +	}
        set_job_control (on_or_off == FLAG_ON);
        break;
-@@ -297,4 +304,26 @@ which_set_flags (void)
+@@ -297,4 +307,26 @@ which_set_flags (void)
    int i, string_index;
  
 +  /* bash-os: the letters of sh, the Debian /bin/sh, in its order */
@@ -3089,7 +3735,7 @@
 @@ -711,4 +711,6 @@ stop_pipeline (int async, COMMAND *deferred)
  	  newjob->flags |= J_ASYNC;
  	  js.j_lastasync = newjob;
-+	  if (bashos_dash_mode && job_control == 0)
++	  if (bashos_dash_mode)
 +	    bashos_dash_job_start (newjob);
  	}
        reset_current ();
@@ -3108,31 +3754,6 @@
 +char *
  j_strsignal (int s)
  {
-@@ -2142,8 +2147,8 @@ print_pipeline (PROCESS *p, int job_index, int format, FILE *stream)
- 	  temp = current_working_directory ();
- 
--	  if (RUNNING (job_index) && (IS_FOREGROUND (job_index) == 0))
-+	  if (RUNNING (job_index) && (IS_FOREGROUND (job_index) == 0) && bashos_dash_mode == 0)
- 	    fprintf (stream, " &");
- 
--	  if (strcmp (temp, jobs[job_index]->wd) != 0)
-+	  if (bashos_dash_mode == 0 && strcmp (temp, jobs[job_index]->wd) != 0)
- 	    fprintf (stream,
- 	      _("  (wd: %s)"), polite_directory_format (jobs[job_index]->wd));
-@@ -2227,5 +2232,5 @@ pretty_print_job (int job_index, int format, FILE *stream)
- 
-   if (format != JLIST_NONINTERACTIVE)
--    fprintf (stream, "[%d]%c ", job_index + 1,
-+    fprintf (stream, bashos_dash_mode ? "[%d] %c " : "[%d]%c ", job_index + 1,
- 	      (job_index == js.j_current) ? '+':
- 		(job_index == js.j_previous) ? '-' : ' ');
-@@ -2234,5 +2239,5 @@ pretty_print_job (int job_index, int format, FILE *stream)
-     format = JLIST_LONG;
- 
--  if (format == JLIST_STANDARD)
-+  if (format == JLIST_STANDARD && bashos_dash_mode == 0)
-     fprintf (stream, "%c", ' ');		/* used to be in print_pipeline */
- 
 @@ -2374,4 +2379,6 @@ make_child (char *command, int flags)
  
        subshell_environment |= SUBSHELL_IGNTRAP;
@@ -3147,57 +3768,125 @@
 +	bashos_dash_job_fork ();
        child = add_process (command, pid);
  
-@@ -3420,4 +3429,7 @@ if (job == NO_JOB)
+@@ -3405,5 +3414,5 @@ if (job == NO_JOB)
+ 	 that a signal killed; marking the job notified keeps bash's own
+ 	 longer report from following. */
+-      if (bashos_dash_mode && interactive_shell == 0 && DEADJOB (job) &&
++      if (bashos_dash_mode && DEADJOB (job) &&
+ 	  IS_FOREGROUND (job) && IS_NOTIFIED (job) == 0)
+ 	{
+@@ -3420,4 +3429,9 @@ if (job == NO_JOB)
  	}
  
++      if (bashos_dash_mode && STOPPED (job))
++	bashos_dash_job_start (jobs[job]);
 +      if (bashos_dash_mode)
 +	bashos_dash_job_seen ();
 +
        /* Moved here from set_job_status_and_cleanup, which is in the SIGCHLD
  	 signal handler path */
-@@ -3941,8 +3953,8 @@ start_job (int job, int foreground)
-   while (p != jobs[job]->pipe);
+@@ -3433,5 +3447,5 @@ if (job == NO_JOB)
+ 	notify_and_cleanup (job);
+     }
+-  else if (bashos_dash_mode && interactive_shell == 0 && pid != ANY_PID)
++  else if (bashos_dash_mode && pid != ANY_PID)
+     bashos_dash_signal_report (child);	/* command substitution */
  
--  if (foreground == 0)
-+  if (foreground == 0 && bashos_dash_mode == 0)
-     printf (" &");
+@@ -3921,4 +3935,6 @@ start_job (int job, int foreground)
+   p = jobs[job]->pipe;
  
--  if (strcmp (wd, jobs[job]->wd) != 0)
-+  if (bashos_dash_mode == 0 && strcmp (wd, jobs[job]->wd) != 0)
-     printf ("	(wd: %s)", polite_directory_format (jobs[job]->wd));
++  if (bashos_dash_mode == 0)	/* fg and bg of sh did it */
++    {
+   if (foreground == 0)
+     {
+@@ -3948,4 +3964,5 @@ start_job (int job, int foreground)
  
-@@ -4253,4 +4265,6 @@ itrace("waitchld: waitpid returns %d block = %d children_exited = %d", pid, bloc
+   printf ("\n");
++    }
+ 
+   /* Run the job. */
+@@ -4136,5 +4153,6 @@ waitchld (pid_t wpid, int block)
+       CHECK_TERMSIG;
+       /* Check for a trapped signal interrupting the wait builtin and jump out */
+-      CHECK_WAIT_INTR;
++      if (bashos_dash_mode == 0)	/* see bashos_dash_wait_child */
++	CHECK_WAIT_INTR;
+ 
+       if (block == 1 && queue_sigchld == 0 && (waitpid_flags & WNOHANG) == 0)
+@@ -4184,5 +4202,6 @@ itrace("waitchld: waitpid returns %d block = %d children_exited = %d", pid, bloc
+ 	break;
+       CHECK_TERMSIG;
+-      CHECK_WAIT_INTR;
++      if (bashos_dash_mode == 0)
++	CHECK_WAIT_INTR;
+ 
+       /* If waitpid returns -1/EINTR and the shell saw a SIGINT, then we
+@@ -4253,4 +4272,6 @@ itrace("waitchld: waitpid returns %d block = %d children_exited = %d", pid, bloc
        child->status = status;
        child->running = WIFCONTINUED(status) ? PS_RUNNING : PS_DONE;
-+      if (bashos_dash_mode && PEXITED (child))
++      if (bashos_dash_mode && WIFCONTINUED (status) == 0)
 +	bashos_dash_job_exit (pid, WSTATUS (status));
  
        if (PEXITED (child))
-@@ -4674,5 +4688,5 @@ notify_of_job_status (int wanted)
- 	    {
- 	    case JDEAD:
--	      if (interactive_shell == 0 && termsig && WIFSIGNALED (s) &&
-+	      if (bashos_dash_mode == 0 && interactive_shell == 0 && termsig && WIFSIGNALED (s) &&
- 		  termsig != SIGINT &&
- #if defined (DONT_REPORT_SIGTERM)
-@@ -4705,5 +4719,8 @@ notify_of_job_status (int wanted)
- 		      fprintf (stderr, "\n");
- #else
--		      print_pipeline (jobs[job]->pipe, job, JLIST_STANDARD, stderr);
-+		      if (bashos_dash_mode)
-+			fprintf (stderr, "%s%s\n", j_strsignal (termsig), WIFCORED (s) ? " (core dumped)" : "");
-+		      else
-+			print_pipeline (jobs[job]->pipe, job, JLIST_STANDARD, stderr);
- #endif
- 		    }
-@@ -4719,5 +4736,5 @@ notify_of_job_status (int wanted)
- 		    dir = current_working_directory ();
- 		  pretty_print_job (job, JLIST_STANDARD, stderr);
--		  if (dir && strcmp (dir, jobs[job]->wd) != 0)
-+		  if (bashos_dash_mode == 0 && dir && strcmp (dir, jobs[job]->wd) != 0)
- 		    fprintf (stderr,
- 			     _("(wd now: %s)\n"), polite_directory_format (dir));
-@@ -4774,4 +4791,21 @@ maybe_print_job_notifications (int job)
+@@ -4296,5 +4317,5 @@ itrace("waitchld: waitpid returns %d block = %d children_exited = %d", pid, bloc
+ 	  /* If we're in a signal handler, let CHECK_WAIT_INTR pick it up;
+ 	     run_pending_traps will call run_sigchld_trap later  */
+-	  if (sigchld == 0 && wait_intr_flag)
++	  if (sigchld == 0 && wait_intr_flag && bashos_dash_mode == 0)
+ 	    sh_longjmp (wait_intr_buf, 1);
+ 	}
+@@ -4328,4 +4349,34 @@ itrace("waitchld: waitpid returns %d block = %d children_exited = %d", pid, bloc
+ }
+ 
++/* bash-os: called by wait of sh, with SIGCHLD blocked, until the job it waits
++   for has ended.  OSET is the signal mask from before.  wait_for would lose
++   the status of a child that ends just when a trapped signal arrives, as it
++   jumps out of waitpid; here only sigsuspend is interrupted.  Returns 0 when
++   there are no children. */
++int
++bashos_dash_wait_child (sigset_t *oset)
++{
++  sigset_t set;
++  int r;
++
++  r = waitchld (ANY_PID, 0);
++  if (r != 0)
++    return (r > 0);
++  /* With all signals blocked none can come between the test and the wait. */
++  sigfillset (&set);
++  sigprocmask (SIG_SETMASK, &set, (sigset_t *)NULL);
++  set = *oset;
++  sigdelset (&set, SIGCHLD);
++  if (wait_signal_received == 0 && interrupt_state == 0 && terminating_signal == 0)
++    sigsuspend (&set);
++  UNBLOCK_CHILD (*oset);
++  CHECK_TERMSIG;
++  if (interrupt_state)
++    wait_signal_received = 0;
++  QUIT;
++  BLOCK_CHILD (set, *oset);
++  return 1;
++}
++
+ /* Set the status of JOB and perform any necessary cleanup if the job is
+    marked as JDEAD.
+@@ -4386,5 +4437,5 @@ set_job_status_and_cleanup (int job)
+       call_set_current++;
+       /* Suspending a job with SIGTSTP breaks all active loops. */
+-      if (any_tstped && loop_level)
++      if (any_tstped && loop_level && bashos_dash_mode == 0)
+ 	breaking = loop_level;
+     }
+@@ -4614,4 +4665,8 @@ notify_of_job_status (int wanted)
+ 	continue;
+ 
++      /* bash-os: sh reports its jobs itself. */
++      if (bashos_dash_mode && jobs[job] && RUNNING (job) == 0)
++	jobs[job]->flags |= J_NOTIFIED;
++
+       if (jobs[job] && IS_NOTIFIED (job) == 0)
+ 	{
+@@ -4774,4 +4829,21 @@ maybe_print_job_notifications (int job)
  
  /* Initialize the job control mechanism, and set up the tty stuff. */
 +/* bash-os: sh has job control only with a terminal. */
@@ -3219,7 +3908,7 @@
 +
  int
  initialize_job_control (int force)
-@@ -4783,4 +4817,11 @@ initialize_job_control (int force)
+@@ -4783,4 +4855,11 @@ initialize_job_control (int force)
    shell_pgrp = getpgid (0);
  
 +  if (bashos_dash_mode && (interactive || force) && bashos_dash_have_tty () == 0)
@@ -3231,7 +3920,7 @@
 +
    if (shell_pgrp == -1)
      {
-@@ -4790,5 +4831,5 @@ initialize_job_control (int force)
+@@ -4790,5 +4869,5 @@ initialize_job_control (int force)
  
    /* We can only have job control if we are interactive unless we force it. */
 -  if (interactive == 0 && force == 0)
@@ -3387,7 +4076,20 @@
 +  else if (close == '"' || close == '\'')
      fprintf (stderr, "Unterminated quoted string\n");
    else if (close == '`')
-@@ -7402,4 +7445,7 @@ save_parser_state (sh_parser_state_t *ps)
+@@ -7106,4 +7149,12 @@ handle_eof_input_unit (void)
+ 	EOF_Reached = 0;
+ 
++      /* bash-os: end of input leaves sh on a line of its own. */
++      if (bashos_dash_mode && ignoreeof == 0)
++	{
++	  if (bashos_dash_job_stopped ())
++	    return;
++	  putc ('\n', stderr);
++	}
++
+       /* If the user wants to "ignore" eof, then let her do so, kind of. */
+       if (ignoreeof && handle_ignoreeof (1))
+@@ -7402,4 +7453,7 @@ save_parser_state (sh_parser_state_t *ps)
    ps->token = token;
    ps->token_buffer_size = token_buffer_size;
 +  ps->syntax = syntax;
@@ -3395,14 +4097,14 @@
 +  bashos_syntax_reset ();
    /* Force reallocation on next call to read_token_word */
    token = 0;
-@@ -7472,4 +7518,6 @@ restore_parser_state (sh_parser_state_t *ps)
+@@ -7472,4 +7526,6 @@ restore_parser_state (sh_parser_state_t *ps)
    token = ps->token;
    token_buffer_size = ps->token_buffer_size;
 +  syntax_free (syntax);
 +  syntax = ps->syntax;
    shell_eof_token = ps->eof_token;
  }
-@@ -7656,2 +7704,4 @@ set_line_mbstate (void)
+@@ -7656,2 +7712,4 @@ set_line_mbstate (void)
  }
  #endif /* HANDLE_MULTIBYTE */
 +
@@ -3416,6 +4118,14 @@
 +extern void bashos_syntax_reset (void);
 +
  #endif /* _PARSER_H_ */
+--- print_cmd.c
++++ print_cmd.c
+@@ -1705,2 +1705,5 @@ xprintf (const char *format, ...)
+   va_end (args);
+ }
++
++#include "jobs.h"		/* bash-os */
++#include "dash-text.h"
 --- redir.c
 +++ redir.c
 @@ -229,4 +229,10 @@ redirection_error (REDIRECT *temp, int error, char *fn)
@@ -3966,6 +4676,18 @@
 +    test_exit (dash_test (margc, margv));
  
    argv = margv;
+--- trap.c
++++ trap.c
+@@ -806,5 +806,8 @@ queue_sigchld_trap (int nchild)
+     {
+       catch_flag = 1;
+-      pending_traps[SIGCHLD] += nchild;
++      if (bashos_dash_mode)	/* bash-os: dash runs the trap once */
++	pending_traps[SIGCHLD] = 1;
++      else
++	pending_traps[SIGCHLD] += nchild;
+       trapped_signal_received = SIGCHLD;
+     }
 --- variables.c
 +++ variables.c
 @@ -451,4 +451,17 @@ bashos_restore_initial_env_order (char **array)
@@ -4203,7 +4925,20 @@
 +  else if (close == '"' || close == '\'')
      fprintf (stderr, "Unterminated quoted string\n");
    else if (close == '`')
-@@ -9761,4 +9804,7 @@ save_parser_state (sh_parser_state_t *ps)
+@@ -9465,4 +9508,12 @@ handle_eof_input_unit (void)
+ 	EOF_Reached = 0;
+ 
++      /* bash-os: end of input leaves sh on a line of its own. */
++      if (bashos_dash_mode && ignoreeof == 0)
++	{
++	  if (bashos_dash_job_stopped ())
++	    return;
++	  putc ('\n', stderr);
++	}
++
+       /* If the user wants to "ignore" eof, then let her do so, kind of. */
+       if (ignoreeof && handle_ignoreeof (1))
+@@ -9761,4 +9812,7 @@ save_parser_state (sh_parser_state_t *ps)
    ps->token = token;
    ps->token_buffer_size = token_buffer_size;
 +  ps->syntax = syntax;
@@ -4211,14 +4946,14 @@
 +  bashos_syntax_reset ();
    /* Force reallocation on next call to read_token_word */
    token = 0;
-@@ -9831,4 +9877,6 @@ restore_parser_state (sh_parser_state_t *ps)
+@@ -9831,4 +9885,6 @@ restore_parser_state (sh_parser_state_t *ps)
    token = ps->token;
    token_buffer_size = ps->token_buffer_size;
 +  syntax_free (syntax);
 +  syntax = ps->syntax;
    shell_eof_token = ps->eof_token;
  }
-@@ -10015,2 +10063,4 @@ set_line_mbstate (void)
+@@ -10015,2 +10071,4 @@ set_line_mbstate (void)
  }
  #endif /* HANDLE_MULTIBYTE */
 +

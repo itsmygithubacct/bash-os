@@ -2008,5 +2008,395 @@
 2,
 "WORK/d\nWORK/d/e\nWORK/d\nWORK\nWORK/d/e\nWORK/d/e\nWORK/d\nfail\nWORK/d\nWORK/d\nWORK/d\nWORK/d\n",
 "t.sh: 1: cd: can't cd to nope\nt.sh: 1: pwd: Illegal option -x\n"
+],
+"t:wait1": [
+0,
+"7\n[1] + Done(7)                    (sleep 0.3; exit 7)\n5\n[1] + Done(5)                    (exit 5)\nend\n",
+""
+],
+"t:waitdone": [
+0,
+"[1] + Done(7)                    (exit 7)\na\n127\n6\n6\n[1] + Done(6)                    (exit 6)\nb\n127\n",
+""
+],
+"t:waitpipe": [
+0,
+"4\n4\n[2] + Running                    (exit 3) | sleep 0.2\n[1] - Done(4)                    sleep 0.3 | (exit 4)\nx\n[2] + Running                    (exit 3) | sleep 0.2\n",
+""
+],
+"t:waitbare": [
+0,
+"0\n[2] + Done(3)                    (sleep 0.2; exit 3)\n[1] + Done(2)                    (exit 2)\nnext\n0\n",
+""
+],
+"t:waitmany": [
+0,
+"3\n2\n3\nt.sh: 1: wait: No such job: %3\n2\n127\n[1] - Done(2)                    (exit 2)\n[2] + Done(3)                    (sleep 0.1; exit 3)\n",
+""
+],
+"t:on": [
+0,
+"4\n[1] + Done(4)                    \nq\n4\n[1] + Done(4)                    (sleep 0.2; exit 4)\n",
+""
+],
+"t:off": [
+0,
+"4\nq\n4\n[1] + Done(4)                    (sleep 0.2; exit 4)\n",
+""
+],
+"t:onjobs": [
+0,
+"[1] + Running                    \n[2] + Running                    sleep 0.5\n[1] - Running                    \n[2] + Running                    sleep 0.5\n[1] - Running                    \n[3] + Running                    \n[2] - Running                    sleep 0.5\n[1]   Running                    \nt.sh: 1: fg: job %3 not created under job control\n2\nt.sh: 1: fg: job %1 not created under job control\n2\nsleep 0.5\nt.sh: 1: fg: Cannot set tty process group (Bad file descriptor)\n2\n",
+""
+],
+"t:kill1": [
+0,
+"Terminated\n143\n[1] + Terminated                 sleep 5\na\nTerminated\n143\n[1] + Terminated                 sleep 5\nb\n0\n[1] + Killed                     sleep 5\nc\nt.sh: 7: kill: No such job: %2\n2\n[1] + Terminated                 (sleep 5; echo no)\nd\n",
+""
+],
+"t:kill2": [
+0,
+"Terminated\n143\nt.sh: 1: kill: No such job: %2\n2\n0\n[1] + Terminated                 \n",
+""
+],
+"t:stop1": [
+0,
+"[1] + Stopped (signal)           sleep 5\n[1] + Stopped (signal)           sleep 5\n147\n0\n[1] sleep 5\n[1] + Running                    sleep 5\n0\n[1] + Terminated                 sleep 5\nz\n",
+""
+],
+"t:stop3": [
+0,
+"147\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\nsh -c \"kill -STOP \\$\\$; exit 3\"\n3\n[1] + Stopped                    sh -c \"kill -TSTP \\$\\$; exit 3\"\n148\n[1] + Done(3)                    sh -c \"kill -TSTP \\$\\$; exit 3\"\nc\n",
+""
+],
+"t:stopexit": [
+0,
+"[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\nYou have stopped jobs.\n",
+""
+],
+"t:fgdone": [
+0,
+"(exit 3)\n3\nt.sh: 1: fg: No current job\n2\n[1] (exit 4)\n0\n[1] (exit 4)\n0\n[1] + Done(4)                    (exit 4)\n",
+""
+],
+"t:names": [
+2,
+"t.sh: 1: jobs: %sl: ambiguous\n[1] - Running                    sleep 1\n[1] - Running                    sleep 1\n[1] - Running                    sleep 1\n[2] + Running                    sleep 2\n0\nt.sh: 1: jobs: No such job: %x\n[2] + Terminated                 sleep 2\n[1] + Terminated                 sleep 1\n",
+""
+],
+"t:cur": [
+0,
+"[3] + Running                    sleep 3\n[2] - Running                    sleep 2\n[1]   Running                    sleep 1\n[1] + Stopped (signal)           sleep 1\n[3] - Running                    sleep 3\n[2]   Running                    sleep 2\n[1] + Stopped (signal)           sleep 1\n[4] - Running                    sleep 4\n[3]   Running                    sleep 3\n[2]   Running                    sleep 2\n[2] + Stopped (signal)           sleep 2\n[1] - Stopped (signal)           sleep 1\n[4]   Running                    sleep 4\n[3]   Running                    sleep 3\n[2] sleep 2\n[1] + Stopped (signal)           sleep 1\n[2] - Running                    sleep 2\n[4]   Running                    sleep 4\n[3]   Running                    sleep 3\n[2] sleep 2\n[1] + Stopped (signal)           sleep 1\n[2] - Running                    sleep 2\n[4]   Running                    sleep 4\n[3]   Running                    sleep 3\n[2] - Terminated                 sleep 2\n[4] - Terminated                 sleep 4\n[3] - Terminated                 sleep 3\nYou have stopped jobs.\n",
+""
+],
+"t:text": [
+0,
+"[11] + Running                   sleep $((1-1)).3 2>/dev/null\n[10] - Running                   !sleep 0.3\n[9]   Running                    sleep 0.3 && echo \"q r\" 1>/dev/null\n[8]   Running                    sleep 0.3\n[7]   Running                    sleep 0.3 | cat 1>/dev/null\n[6]   Running                    case x in x) sleep 0.3;; esac\n[5]   Running                    for i in 1 2; do sleep 0.1; done\n[4]   Running                    if true; then sleep 0.3; fi\n[3]   Running                    (sleep 0.3; exit 1)\n[2]   Running                    sleep 0.3; echo \"a b\"\n[1]   Running                    f\n[11] + Done                      sleep $((1-1)).3 2>/dev/null\n[10] + Done(1)                   !sleep 0.3\n[9] + Done                       sleep 0.3 && echo \"q r\" 1>/dev/null\n[8] + Done                       sleep 0.3\n[7] + Done                       sleep 0.3 | cat 1>/dev/null\n[6] + Done                       case x in x) sleep 0.3;; esac\n[5] + Done                       for i in 1 2; do sleep 0.1; done\n[4] + Done                       if true; then sleep 0.3; fi\n[3] + Done(1)                    (sleep 0.3; exit 1)\n[2] + Done                       sleep 0.3; echo \"a b\"\n[1] + Done                       f\n\n",
+""
+],
+"t:jobsl": [
+0,
+"[2] + PID Running  sleep 0.3 |\n      PID  cat\n[1] - PID Running  sleep 0.3\n[2] + Running                    sleep 0.3 | cat\n[1] - Running                    sleep 0.3\n[2] + PID Done  sleep 0.3 |\n      PID  cat\n[1] + PID Done  sleep 0.3\n",
+""
+],
+"t:subjobs": [
+0,
+"s\n0\n1\n0\n[1] + Done                       sleep 0.3\n",
+""
+],
+"t:trapwait": [
+0,
+"t\n138\n0\n0\n[2] + Done                       sleep 0.5\n[1] + Done                       (sleep 0.1; kill -USR1 ${\\$})\ne\n",
+""
+],
+"t:chld": [
+0,
+"c\n3\n3\n[1] + Done(3)                    (exit 3)\nc\n",
+""
+],
+"t:eval": [
+0,
+"3\nin\n[1] + Done(3)                    (exit 3)\n[1] + Done(4)                    (exit 4)\ndot\nout\n",
+""
+],
+"t:sete": [
+2,
+"3\n[1] + Done(3)                    (exit 3)\nt.sh: 2: wait: No such job: %1\n",
+""
+],
+"t:sig": [
+0,
+"Killed\n137\nSegmentation fault\n139\n130\n0\n[3] + Done                       sh -c \"kill -PIPE \\$\\$\"\n[2] + Interrupt                  sh -c \"kill -INT \\$\\$\"\n[1] + Segmentation fault         sh -c \"kill -SEGV \\$\\$\"\ne\n",
+""
+],
+"i:basic": [
+3,
+"$ (sleep 0.3; exit 7) & wait $!; echo $?\n7\n[1] + Done(7)                    (sleep 0.3; exit 7)\n$ (exit 5) & wait %1; echo $?\n5\n[1] + Done(5)                    (exit 5)\n$ jobs\n$ sleep 0.1 & sleep 0.4\n[1] + Done                       sleep 0.1\n$ echo a\na\n$ sleep 5 &\n$ sleep 6 &\n$ jobs\n[2] + Running                    sleep 6\n[1] - Running                    sleep 5\n$ kill %1; sleep 0.1\n[1] - Terminated                 sleep 5\n$ kill %2; wait; echo $?\n0\n[2] + Terminated                 sleep 6\n$ jobs\n$ exit 3\n",
+""
+],
+"i:stop": [
+0,
+"$ sleep 30\n[1] + Stopped                    sleep 30\n$ echo $?\n148\n$ jobs\n[1] + Stopped                    sleep 30\n$ bg\n[1] sleep 30\n$ sleep 31\n[2] + Stopped                    sleep 31\n$ jobs\n[2] + Stopped                    sleep 31\n[1] - Running                    sleep 30\n$ fg %1\nsleep 30\n\n$ echo $?\n130\n$ jobs\n[2] + Stopped                    sleep 31\n$ kill %2\n$ jobs\n[2] + Stopped                    sleep 31\n$ wait %2; echo $?\n148\n$ exit\nYou have stopped jobs.\n",
+""
+],
+"i:stop2": [
+0,
+"$ sleep 30 | cat\n[1] + Stopped                    sleep 30 | cat\n$ fg\nsleep 30 | cat\n[1] + Stopped                    sleep 30 | cat\n$ jobs -l\n[1] + PID Stopped  sleep 30 |\n      PID  cat\n$ wait %1; echo $?\n148\n$ wait; echo $?\n0\n$ exit\nYou have stopped jobs.\n",
+""
+],
+"i:off": [
+0,
+"$ set +m\n$ sleep 0.2 & wait $!; echo $?\n0\n$ (exit 3) & wait %1; echo $?\n3\n$ jobs\n[1] + Done(3)                    \n$ set -m\n$ (exit 4) & wait %1; echo $?\n4\n[1] + Done(4)                    (exit 4)\n$ jobs\n$ sleep 7\n[1] + Stopped                    sleep 7\n$ set +m\n$ fg\nsleep 7\nsh: 10: fg: Cannot set tty process group (Bad file descriptor)\n$ \n$ echo $?\n130\n$ jobs\n[1] + Running                    sleep 7\n",
+""
+],
+"i:waitint": [
+0,
+"$ sleep 30 &\n$ wait $!\n\n$ echo $?\n130\n$ jobs\n[1] + Running                    sleep 30\n$ kill $!; wait $!; echo $?\nTerminated\n143\n[1] + Terminated                 sleep 30\n$ echo q\nq\n",
+""
+],
+"t:w1": [
+0,
+"t.sh: 1: arithmetic expression: expecting primary: \"1+\"\n[8] + Done                       : a=b c=d\n[7] + Done                       : \"\" \"\" a\"\"b \"x\"\"y\" x\"a b\"y\n[6] + Done(2)                    : \"$(...)\" \"a$((1+${x}))b\" ~ ~/x a~\n[5] + Done                       : ${a:-b c} \"${a-\"q\"}\" ${a#b*} ${a%%\"b\"} ${#a} ${a:=x} ${a+y} ${a:?z} 2>/dev/null\n[4] + Done                       : ${1} ${1}0 ${10} ${@} \"${*}\" ${#} ${?} ${\\$} ${!} ${-} ${0}\n[3] + Done                       : \"a$b\"c`d\\e\\xf*\"\n[2] + Done                       : a*b\"c\\d$e\n[1] + Done                       : \"a\\\"b\\c*?[\\$`\"\n",
+""
+],
+"t:w2": [
+0,
+"[12] + Done                      :\n[11] + Done                      : | (:) | if :; then :; fi\n[10] + Done(1)                   !(:)\n[9] + Done(1)                    !:\n[8] + Done                       until :; do :; done\n[7] + Done                       while :; do break; done\n[6] + Done                       (:; :)\n[5] + Done                       :; (:)\n[4] + Done                       case a in b) :;; d) ;; *) ; :;; esac\n[3] + Done                       for i in \"${@}\" a; do :; done\n[2] + Done                       for i in \"${@}\"; do :; done\n[1] + Done(127)                  if a; then b; else if c; then d; else e; fi; fi\n",
+""
+],
+"t:w4": [
+0,
+"[10] + Done                      : \"${x}\"\"\\$y\"zq \"é\" \"a\nb\"\n[9] + Done                       : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b\n[8] + Done(127)                  exec : 2>/dev/null\n[7] + Done                       . /dev/null\n[6] + Done                       eval :\n[5] + Done                       case x in esac\n[4] + Done                       f() { ... }\n[3] + Done                       f() { ... }\n[2] + Done                       if :; then :; fi\n[1] + Done                       (:; : a; :)\n",
+""
+],
+"t:w5": [
+0,
+"[9] + Done(127)                  a; b || c\n[8] + Done(127)                  a && b; c\n[7] + Done                       : ${x}${y}\"${z}\"\n[6] + Done                       : \"$((x))\" \"${x:-$(...)}\" \"${x:-\\'a\\'}\" \"${x:-a}b}\"\n[5] + Done                       : $((1 + 2))\n[4] + Done                       : a$(...)b\n[3] + Done                       : $(...) \"$(...)\"\n[2] + Done(1)                    !: | :\n[1] + Done                       if !:; then :; fi\n",
+""
+],
+"t:a": [
+0,
+"c\n3\n3\nc\n",
+""
+],
+"t:b": [
+0,
+"c\n3\n3\nx\n",
+""
+],
+"t:b2": [
+0,
+"c\n3\n3\n[1] + Done(3)                    (sleep 0.1; exit 3)\nx\n",
+""
+],
+"t:c": [
+0,
+"c\n145\nc\n4\nx\n",
+""
+],
+"t:d": [
+0,
+"c\n145\nc\n0\nx\n",
+""
+],
+"t:d2": [
+0,
+"c\n145\nc\n0\n[2] + Done(4)                    (sleep 0.2; exit 4)\n[1] + Done(3)                    (sleep 0.1; exit 3)\nx\n",
+""
+],
+"t:inv": [
+2,
+"1\n0\n0\n0\nt.sh: 2: Syntax error: \"!\" unexpected\n",
+""
+],
+"t:stop2": [
+0,
+"[1] + Stopped                    sleep 0.6\na\nsleep 0.6\n0\nb\n",
+""
+],
+"t:stop4": [
+0,
+"147\n147\nf147\n[3] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 5\"\n[2] - Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\n[1]   Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\nsh -c \"kill -STOP \\$\\$; exit 3\"\n3\nsh -c \"kill -STOP \\$\\$; exit 5\"\n5\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\nYou have stopped jobs.\n",
+""
+],
+"t:stop5": [
+0,
+"31\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\n[1] + Killed                     sh -c \"kill -STOP \\$\\$; exit 3\"\ne\n",
+""
+],
+"t:exit1": [
+5,
+"You have stopped jobs.\n0\n",
+""
+],
+"t:exit2": [
+0,
+"You have stopped jobs.\n0\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$\"\na\nYou have stopped jobs.\nb\n",
+""
+],
+"t:exit3": [
+5,
+"You have stopped jobs.\nf\nbye\n",
+""
+],
+"t:m2": [
+0,
+"[2] + Running                    \n[1] - Running                    (sleep 0.1; exit 2)\n[2] + Done(3)                    \n[1] + Done(2)                    (sleep 0.1; exit 2)\n",
+""
+],
+"t:wm": [
+0,
+"0\n4\n[4] + Done                       (exit 4) | true\n[3] + Done(1)                    sleep 0.15 | false\n[2] + Done                       sleep 0.1\n[1] + Done                       sleep 0.2\n",
+""
+],
+"t:killneg": [
+0,
+"Terminated\n143\nt.sh: 1: kill: No such process\n\nTerminated\nTerminated\n143\nt.sh: 1: kill: No such process\n\n1\nTERM\n[2] + Terminated                 sleep 5 | sleep 6\n[1] + Terminated                 sleep 5\n",
+""
+],
+"t:slots": [
+0,
+"[4] + Running                    sleep 0.3\n[4] + Done                       sleep 0.3\n[3] + Done                       true\n[2] + Done                       true\n[1] + Done                       true\n[1] + Running                    sleep 0.3\n[1] + Done                       sleep 0.3\n",
+""
+],
+"t:rename": [
+0,
+"[1] + Running                    sleep 0.2\n\n[1] + Done                       sleep 0.2\n",
+""
+],
+"t:trapstop": [
+0,
+"c\n147\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$; exit 3\"\nsh -c \"kill -STOP \\$\\$; exit 3\"\nc\n3\n",
+""
+],
+"t:many": [
+0,
+"29\n4\n[30] + Done(29)                  (exit ${i})\n[29] + Done(28)                  (exit ${i})\n[28] + Done(27)                  (exit ${i})\n[27] + Done(26)                  (exit ${i})\n[26] + Done(25)                  (exit ${i})\n[25] + Done(24)                  (exit ${i})\n[24] + Done(23)                  (exit ${i})\n[23] + Done(22)                  (exit ${i})\n[22] + Done(21)                  (exit ${i})\n[21] + Done(20)                  (exit ${i})\n[20] + Done(19)                  (exit ${i})\n[19] + Done(18)                  (exit ${i})\n[18] + Done(17)                  (exit ${i})\n[17] + Done(16)                  (exit ${i})\n[16] + Done(15)                  (exit ${i})\n[15] + Done(14)                  (exit ${i})\n[14] + Done(13)                  (exit ${i})\n[13] + Done(12)                  (exit ${i})\n[12] + Done(11)                  (exit ${i})\n[11] + Done(10)                  (exit ${i})\n[10] + Done(9)                   (exit ${i})\n[9] + Done(8)                    (exit ${i})\n[8] + Done(7)                    (exit ${i})\n[7] + Done(6)                    (exit ${i})\n[6] + Done(5)                    (exit ${i})\n[5] + Done(4)                    (exit ${i})\n[4] + Done(3)                    (exit ${i})\n[3] + Done(2)                    (exit ${i})\n[2] + Done(1)                    (exit ${i})\n[1] + Done                       (exit ${i})\n\n",
+""
+],
+"t:quirk": [
+0,
+"[1] + Done                       : \"${x:-a=b}\" a=b \"c=d\" ${x=1} ${x##*/} \"${x%%\"a\"*}\" ${x:+\"${y}\"} ' \"it\\'s\" \"it\"\"\\'\"\"s\" $(( x = 1 )) ${10:-z} ${#x} ${#} ${#-x} ${x#\"}\"}\n",
+""
+],
+"i:eof": [
+0,
+"$ sh -c 'kill -STOP $$'\n[1] + Stopped (signal)           sh -c \"kill -STOP \\$\\$\"\n$ You have stopped jobs.\n$ echo $?\n147\n$ \n",
+""
+],
+"i:eof2": [
+0,
+"$ sleep 5 &\n$ \n",
+""
+],
+"i:intr": [
+0,
+"$ set -m\n$ for i in 1 2; do sleep 30; echo $i; done\n\n$ echo $?\n130\n$ wait\n$ sleep 30 &\n$ wait\n\n$ echo $?\n130\n$ kill %1; wait %1\nTerminated\n[1] + Terminated                 sleep 30\n$ echo $?\n143\n",
+""
+],
+"i:stoploop": [
+0,
+"$ for i in 1 2; do sleep 1; echo $?; done\n148\n0\n[1] + Stopped                    sleep 1\n$ jobs\n[1] + Stopped                    sleep 1\n$ fg\nsleep 1\n$ echo $?\n0\n$ sleep 30 && echo yes\n[1] + Stopped                    sleep 30\n$ kill %2\nsh: 6: kill: No such job: %2\n$ fg; echo $?\nsleep 30\nexit\nexit\n0\n",
+""
+],
+"i:nom": [
+130,
+"$ set +m\n$ sleep 0.1 & sleep 0.2\n$ jobs\n[1] + Done                       \n$ sleep 2\n\n",
+""
+],
+"i:killed": [
+130,
+"$ sh -c 'kill -9 $$'\nKilled\n$ sh -c 'kill -9 $$' | cat\nKilled\n$ x=$(sh -c 'kill -9 $$')\nKilled\n$ sh -c 'kill -TERM $$' & sleep 0.2\n[1] + Terminated                 sh -c \"kill -TERM \\$\\$\"\n$ sh -c 'kill -INT $$'; echo $?\n\n",
+""
+],
+"i:vi": [
+0,
+"$ cat\n[1] + Stopped                    cat\n$ fg %cat\ncat\n$ echo $?\n0\n$ cat & sleep 0.2\n[1] + Stopped (tty input)        cat\n$ jobs\n[1] + Stopped (tty input)        cat\n$ fg\ncat\n$ echo $?\n0\n",
+""
+],
+"t:d22": [
+0,
+"c\n145\nc\n0\nx\n",
+""
+],
+"t:e": [
+0,
+"c\n145\n3\nc\n145\nc\n0\n5\nx\n",
+""
+],
+"t:f": [
+0,
+"u\n138\nc\n3\nx\n",
+""
+],
+"t:g": [
+0,
+"c\n145\nc\n0\nc\n0\n0\nc\n145\n[3] - Done                       sleep 0.1\n[2] - Done(4)                    (sleep 0.3; exit 4)\n[1] - Done(3)                    (sleep 0.1; exit 3)\nx\n",
+""
+],
+"t:h": [
+0,
+"c\n145\nc\n145\nc\n0\n0\n[3] + Done(3)                    \n[2] + Done(2)                    \n[1] + Done(1)                    \n",
+""
+],
+"t:t1": [
+0,
+"c\nx\n0\nc\na\nc\nb\nc\ne\nc\ny\n",
+""
+],
+"t:t2": [
+0,
+"c\nx\n0\n[1] + Done                       sleep 0.1\nc\na\nc\nb\nc\ny\n[3] + Done                       sleep 0.1\n[2] + Done                       sleep 0.1\n[1] + Done                       sleep 0.1\n",
+""
+],
+"t:t3": [
+0,
+"x\nc\n0\n",
+""
+],
+"t:kt": [
+0,
+"143\nt.sh: 1: kill: No such process\n\n1\nt.sh: 1: kill: No such process\n\n1\n[1] + Terminated                 sleep 0.5\nt.sh: 2: kill: No such job: %1\n2\n",
+""
+],
+"t:bgfg": [
+0,
+"(sleep 0.2; exit 3)\n3\n[1] (sleep 0.2; exit 3)\n(sleep 0.2; exit 3)\n3\nt.sh: 1: fg: No previous job\nsleep 0.2 | (sleep 0.1; exit 2)\n2\n",
+""
+],
+"t:cmd": [
+0,
+"[1] + Done                       sleep 0.1\nt.sh: 1: fg: No current job\n2\nt.sh: 1: jobs: No such job: %9\n2\nt.sh: 1: jobs: Illegal option -x\n2\nt.sh: 1: jobs: No such job: %2\na\n0\nt.sh: 2: wait: Illegal option -x\n2\nt.sh: 2: wait: Illegal number: abc\n2\nt.sh: 2: fg: Illegal option -x\n2\nt.sh: 2: bg: No such job: %7\n2\n",
+""
+],
+"t:fn": [
+0,
+"0\n0\n[2] + Done(4)                    (exit 4)\n[1] + Done                       sleep 0.2\n0\n0\n[1] + Done                       f\n",
+""
+],
+"t:sub": [
+0,
+"0\n[1] + Done                       \n[1] + Running                    \n0\n",
+""
+],
+"t:herefg": [
+0,
+"bbb\n0\n1\n2\n3\n[3] + Done(3)                    echo ${i} | (read x; exit ${x})\n[2] + Done(2)                    echo ${i} | (read x; exit ${x})\n[1] + Done(1)                    echo ${i} | (read x; exit ${x})\n",
+""
+],
+"i:hist": [
+0,
+"$ set -b\n$ (exit 3) & sleep 0.2\n[1] + Done(3)                    (exit 3)\n$ wait $!; echo $?\n127\n$ . /dev/null\n",
+""
+],
+"i:last": [
+130,
+"$ sleep 30\n[1] + Stopped                    sleep 30\n$ kill $!\nsh: 2: kill: Usage: kill [-s sigspec | -signum | -sigspec] [pid | job]... or\nkill -l [exitstatus]\n$ %1\nsh: 3: %1: not found\n$ fg\nsleep 30\n\n",
+""
+],
+"t:race": [
+0,
+"200\n",
+""
 ]
 }

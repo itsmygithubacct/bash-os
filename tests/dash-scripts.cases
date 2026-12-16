@@ -943,3 +943,358 @@ set -- -a -b val -c rest; while getopts :ab:c o; do case $o in b) echo "b=$OPTAR
 A=1; export A; B=2 sh -c 'echo $A $B'; unset A; sh -c 'echo "[$A]"'; export C; sh -c 'echo "[${C-unset}]"'; C=3; sh -c 'echo $C'; readonly D=4; export D; sh -c 'echo $D; D=5; echo $D'; export -p | grep ' [CD]='; readonly -p; A=1 B=2; echo $A$B; export E=a F; env | grep '^[EF]='
 #### cd6
 mkdir -p d/e; cd d/e; cd ..; pwd; cd - ; echo $OLDPWD; cd; pwd; CDPATH=d cd e; pwd; cd ../..; (cd d && pwd); cd nope || echo fail; cd d e; pwd; cd -P .; PWD=x; cd .; pwd; echo $PWD; pwd -P; pwd -x
+#### t:wait1
+set -m; (sleep 0.3; exit 7) & wait $!; echo $?
+(exit 5) & wait %1; echo $?
+jobs; echo end
+#### t:waitdone
+set -m
+(exit 7) & p=$!
+sleep 0.2
+echo a
+wait $p; echo $?
+(exit 6) & p=$!; sleep 0.2; wait $p; echo $?; wait $p; echo $?
+echo b
+wait $p; echo $?
+#### t:waitpipe
+set -m; sleep 0.3 | (exit 4) & wait $!; echo $?; (exit 3) | sleep 0.2 & wait %1; echo $?; jobs; echo x
+jobs
+#### t:waitbare
+set -m; (exit 2) & (sleep 0.2; exit 3) & wait; echo $?; jobs
+echo next
+jobs
+wait; echo $?
+#### t:waitmany
+set -m; (exit 2) & a=$!; (sleep 0.1; exit 3) & b=$!; wait $a $b; echo $?; wait $b $a; echo $?; wait %1 %2; echo $?; wait %3; echo $?; wait 1; echo $?; jobs %1
+#### t:on
+(sleep 0.2; exit 4) & set -m; wait $!; echo $?
+echo q
+(sleep 0.2; exit 4) & wait %1; echo $?
+#### t:off
+set -m; (sleep 0.2; exit 4) & set +m; wait $!; echo $?
+echo q
+wait %1; echo $?; jobs
+#### t:onjobs
+sleep 0.5 & set -m; jobs; sleep 0.5 & jobs; set +m; jobs; sleep 0.5 & jobs; fg %3; echo $?; fg %1; echo $?; fg %2; echo $?
+#### t:kill1
+set -m; sleep 5 & kill %1; wait %1; echo $?
+echo a
+sleep 5 & kill $!; wait $!; echo $?
+echo b
+sleep 5 & kill -9 $!; wait; echo $?
+echo c
+(sleep 5; echo no) & kill %1; kill %2; echo $?; wait
+echo d
+#### t:kill2
+set -m; sleep 5 & set +m; kill %1; wait %1; echo $?; sleep 5 & set -m; kill %2; echo $?; kill $!; wait; echo $?
+jobs
+#### t:stop1
+set -m; sleep 5 & kill -STOP $!; sleep 0.1; jobs
+jobs
+wait $!; echo $?; wait; echo $?; bg; jobs; kill %1; wait; echo $?
+echo z
+#### t:stop3
+set -m; sh -c 'kill -STOP $$; exit 3'; echo $?
+jobs; fg; echo $?; sh -c 'kill -TSTP $$; exit 3'
+echo $?
+kill -CONT %1; sleep 0.1; jobs
+echo c
+#### t:stopexit
+set -m; sh -c 'kill -STOP $$; exit 3'
+exit 4
+#### t:fgdone
+set -m; (exit 3) & sleep 0.1; fg; echo $?; fg; echo $?; (exit 4) & sleep 0.1; bg; echo $?; bg %1; echo $?
+#### t:names
+set -m; sleep 1 & sleep 2 & jobs %sl; jobs %?1; jobs '%sleep 1'; jobs %-; jobs %+; kill %?2; kill '%?1'; echo $?; wait; jobs %x
+#### t:cur
+set -m; sleep 1 & sleep 2 & sleep 3 & jobs; kill -STOP %1; sleep 0.1; jobs; sleep 4 & jobs; kill -STOP %2; sleep 0.1; jobs; bg; jobs; bg %2; jobs; kill %1 %2 %3 %4; wait
+#### t:text
+set -m; f() { sleep 0.3; }; f & { sleep 0.3; echo "a b"; } >/dev/null & (sleep 0.3; exit 1) & if true; then sleep 0.3; fi & for i in 1 2; do sleep 0.1; done & case x in x) sleep 0.3;; esac & sleep 0.3 | cat >/dev/null & x=1 sleep 0.3 & sleep 0.3 && echo 'q r' >/dev/null & ! sleep 0.3 & sleep $((1-1)).3 2>/dev/null & jobs; wait
+echo
+#### t:jobsl
+set -m; sleep 0.3 & sleep 0.3 | cat & jobs -l; jobs -p >/dev/null; jobs; wait; jobs -l
+jobs
+#### t:subjobs
+set -m; sleep 0.3 & (jobs; echo s; sleep 0.1 & wait $!; echo $?); x=$(jobs); echo "$x" | wc -l; jobs | wc -l; wait
+#### t:trapwait
+set -m; trap 'echo t' USR1; (sleep 0.1; kill -USR1 $$) & sleep 0.5 & wait $!; echo $?; wait $!; echo $?; wait; echo $?
+echo e
+#### t:chld
+set -m; trap 'echo c' CHLD; (exit 3) & wait $!; echo $?; wait $!; echo $?
+true; sleep 0.1
+#### t:eval
+set -m; eval '(exit 3) & wait $!; echo $?
+echo in
+jobs'
+echo '(exit 4) & wait $!
+echo dot
+jobs' > f; . ./f
+echo out
+#### t:sete
+set -m -e; (exit 3) & wait $! || echo $?
+wait %1
+echo no
+#### t:sig
+set -m; sh -c 'kill -9 $$'; echo $?; sh -c 'kill -SEGV $$' & wait $!; echo $?; sh -c 'kill -INT $$' & wait $!; echo $?; sh -c 'kill -PIPE $$' & wait $!; echo $?
+echo e
+#### i:basic
+(sleep 0.3; exit 7) & wait $!; echo $?
+(exit 5) & wait %1; echo $?
+jobs
+sleep 0.1 & sleep 0.4
+echo a
+sleep 5 &
+sleep 6 &
+jobs
+kill %1; sleep 0.1
+kill %2; wait; echo $?
+jobs
+exit 3
+#### i:stop
+sleep 30
+^Z
+echo $?
+jobs
+bg
+sleep 31
+^Z
+jobs
+fg %1
+^C
+echo $?
+jobs
+kill %2
+jobs
+wait %2; echo $?
+exit
+exit
+#### i:stop2
+sleep 30 | cat
+^Z
+fg
+^Z
+jobs -l
+wait %1; echo $?
+wait; echo $?
+exit
+exit
+#### i:off
+set +m
+sleep 0.2 & wait $!; echo $?
+(exit 3) & wait %1; echo $?
+jobs
+set -m
+(exit 4) & wait %1; echo $?
+jobs
+sleep 7
+^Z
+set +m
+fg
+^C
+echo $?
+jobs
+exit
+#### i:waitint
+sleep 30 &
+wait $!
+^C
+echo $?
+jobs
+kill $!; wait $!; echo $?
+echo q
+exit
+#### t:w1
+set -m; : 'a"b\c*?[$`' & : a\*b\"c\\d\$e & : "a\$b\"c\`d\\e\xf*" & : $1 $10 ${10} $@ "$*" $# $? $$ $! $- $0 & : ${a:-b c} "${a-"q"}" ${a#b*} ${a%%"b"} ${#a} ${a:=x} ${a+y} ${a:?z} 2>/dev/null & : "$(echo x)" "a$((1+$x))b" ~ ~/x a~ & : '' "" a''b 'x'"y" x"a b"y & : a=b c=d & sleep .2; jobs
+#### t:w2
+set -m; if a; then b; elif c; then d; else e; fi 2>/dev/null & for i; do :; done & for i in "$@" a; do :; done & case a in b|c) :;; (d) ;; *) a=1; :;; esac & { :; (:); } & (:; { :; })  >g & while :; do break; done </dev/null & until :; do :; done & ! { :; } & ! (:) & { :; } | (:) | if :; then :; fi & : & sleep .2; jobs
+#### t:w4
+set -m; (:
+: a
+:) & if :
+then :
+fi & f() ( : ) & f() { :; } >x & case x in esac & eval : & . /dev/null & exec : 2>/dev/null & : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b & : "$x"'$y'z\q 'é' 'a
+b' & sleep .2; jobs
+#### t:w5
+exec 2>/dev/null
+set -m; if ! :; then :; fi & ! : | : & : `: "a"` "`: b`" & : a`:`b & : $((1 + 2)) & : "$((x))" "${x:-$(a)}" "${x:-'a'}" "${x:-a\}b}" & : $x$y"$z" & a && { b; c; } 2>/dev/null & { a; b; } 2>/dev/null || c & sleep .2; jobs
+#### t:a
+trap 'echo c' CHLD; (exit 3) & wait $!; echo $?; wait $!; echo $?
+true; sleep 0.1
+#### t:b
+trap 'echo c' CHLD; (sleep 0.1; exit 3) & wait $!; echo $?; wait $!; echo $?
+echo x
+#### t:b2
+set -m; trap 'echo c' CHLD; (sleep 0.1; exit 3) & wait $!; echo $?; wait $!; echo $?
+echo x
+#### t:c
+trap 'echo c' CHLD; (sleep 0.1; exit 3) & (sleep 0.2; exit 4) & wait $!; echo $?; wait $!; echo $?
+echo x
+#### t:d
+trap 'echo c' CHLD; (sleep 0.1; exit 3) & (sleep 0.2; exit 4) & wait; echo $?; wait; echo $?
+echo x
+#### t:d2
+set -m; trap 'echo c' CHLD; (sleep 0.1; exit 3) & (sleep 0.2; exit 4) & wait; echo $?; wait; echo $?
+echo x
+#### t:inv
+! true & wait $!; echo $?; ! false & wait $!; echo $?; ! true | false & wait $!; echo $?; ! (exit 3) & wait $!; echo $?
+! { false; } & wait $!; echo $?; ! ! true & wait $!; echo $?; ! while false; do :; done & wait %1; echo $?; ! true && echo no & wait $!; echo $?
+#### t:stop2
+set -m; sleep 0.6 & sleep 0.1; kill -TSTP %1; sleep 0.1
+echo a
+fg; echo $?; jobs
+echo b
+#### t:stop4
+set -m; for i in 1 2; do sh -c 'kill -STOP $$; exit 3'; echo $?; done; f() { sh -c 'kill -STOP $$; exit 5'; echo f$?; }; f; jobs
+fg %2; echo $?; fg; echo $?; jobs; exit 7
+#### t:stop5
+set -m; sh -c 'kill -STOP $$; exit 3'; x=$(sh -c 'echo 1; exit 3'); echo $?$x; jobs
+kill -9 %1; sleep 0.1
+jobs; echo e
+#### t:exit1
+set -m; sh -c 'kill -STOP $$'; exit 4; echo $?; exit 5
+#### t:exit2
+set -m; sh -c 'kill -STOP $$'; exit 4; echo $?
+echo a
+exit 6
+echo b
+#### t:exit3
+set -m; trap 'echo bye' EXIT; sh -c 'kill -STOP $$'; f() { exit 4; echo f; }; f; exit 5
+#### t:m2
+set -m; (sleep 0.1; exit 2) & set +m; (sleep 0.1; exit 3) & jobs; wait; jobs; true; set -m; jobs
+#### t:wm
+set -m; sleep 0.2 & sleep 0.1 & sleep 0.15 | false & wait %2 %3 %1; echo $?; set -o pipefail; (exit 4) | true & wait $!; echo $?
+#### t:killneg
+set -m; sleep 5 & p=$!; kill -- -$p; wait $p; echo $?; sleep 5 | sleep 6 & kill %1 %2; wait %2; echo $?; kill -0 %1; echo $?; kill -l 143
+#### t:slots
+set -m; true & true & true & wait; sleep 0.3 & jobs %4; wait
+sleep 0.3 & jobs; wait
+jobs
+#### t:rename
+set -m; sleep 0.2 & exec 3>&1; jobs >f; cat f; jobs | cat; echo "$(jobs)"; wait
+#### t:trapstop
+set -m; trap 'echo c' CHLD; sh -c 'kill -STOP $$; exit 3'; echo $?
+fg; echo $?
+#### t:many
+set -m; i=0; while [ $i -lt 30 ]; do (exit $i) & i=$((i+1)); done; wait %30; echo $?; wait %5; echo $?; wait
+echo
+#### t:quirk
+set -m; : "${x:-a=b}" a=b "c=d" ${x=1} ${x##*/} "${x%%'a'*}" ${x:+"$y"} \' "it's" 'it'"'"'s' $(( x = 1 )) ${10:-z} ${#x} ${#} ${#-x} ${x#"}"} & sleep 0.1; jobs
+#### i:eof
+sh -c 'kill -STOP $$'
+^D
+echo $?
+^D
+^D
+#### i:eof2
+sleep 5 &
+^D
+#### i:intr
+set -m
+for i in 1 2; do sleep 30; echo $i; done
+^C
+echo $?
+wait
+sleep 30 &
+wait
+^C
+echo $?
+kill %1; wait %1
+echo $?
+exit
+#### i:stoploop
+for i in 1 2; do sleep 1; echo $?; done
+^Z
+jobs
+fg
+echo $?
+sleep 30 && echo yes
+^Z
+kill %2
+fg; echo $?
+exit
+exit
+#### i:nom
+set +m
+sleep 0.1 & sleep 0.2
+jobs
+sleep 2
+^C
+exit
+#### i:killed
+sh -c 'kill -9 $$'
+sh -c 'kill -9 $$' | cat
+x=$(sh -c 'kill -9 $$')
+sh -c 'kill -TERM $$' & sleep 0.2
+sh -c 'kill -INT $$'; echo $?
+exit
+#### i:vi
+cat
+^Z
+fg %cat
+^D
+echo $?
+cat & sleep 0.2
+jobs
+fg
+^D
+echo $?
+exit
+#### t:d22
+trap 'echo c' CHLD; (sleep 0.1; exit 3) & (sleep 0.3; exit 4) & wait; echo $?; wait; echo $?
+echo x
+#### t:e
+trap 'echo c' CHLD; (sleep 0.1; exit 3) & a=$!; (sleep 0.3; exit 4) & (sleep 0.5; exit 5) & wait $!; echo $?; wait $a; echo $?; wait; echo $?; wait; echo $?; wait $!; echo $?
+echo x
+#### t:f
+trap 'echo c' CHLD; trap 'echo u' USR1; (sleep 0.1; kill -USR1 $$; sleep 0.1; exit 3) & wait $!; echo $?; wait $!; echo $?
+echo x
+#### t:g
+set -m; trap 'echo c' CHLD; (sleep 0.1; exit 3) & (sleep 0.3; exit 4) & wait $!; echo $?; wait; echo $?; sleep 0.1 & sleep 0.3; echo $?; wait; echo $?; sleep 0.2 | sleep 0.1 & wait; echo $?
+echo x
+#### t:h
+trap 'echo c' CHLD; for i in 1 2 3; do (sleep 0.$i; exit $i) & done; n=0; while [ $n -lt 4 ]; do wait; echo $?; n=$((n+1)); done; jobs
+#### t:t1
+trap 'echo c' CHLD; sleep 0.1 & sleep 0.3; echo x; wait; echo $?
+true | true; echo a; : $(true); echo b; (sleep 0.1 & sleep 0.2 & sleep 0.3); echo e
+sleep 0.1 & sleep 0.1 & sleep 0.1 & sleep 0.4; echo y; wait
+#### t:t2
+set -m; trap 'echo c' CHLD; sleep 0.1 & sleep 0.3; echo x; wait; echo $?
+true | true; echo a; : $(true); echo b
+sleep 0.1 & sleep 0.1 & sleep 0.1 & sleep 0.4; echo y; wait
+#### t:t3
+trap 'echo c; true' CHLD; true; echo x; sleep 0.1 & wait $!; echo $?
+#### t:kt
+set -m; sleep 0.5 & sleep 0.1; kill -TERM %1; sleep 0.1; wait $!; echo $?; kill %1; echo $?; kill $!; echo $?
+kill %1; echo $?
+#### t:bgfg
+set -m; (sleep 0.2; exit 3) & fg; echo $?; (sleep 0.2; exit 3) & sleep 0.1; bg; fg %1; echo $?; sleep 0.2 | (sleep 0.1; exit 2) & fg %-; fg %+; echo $?
+#### t:cmd
+set -m; sleep 0.1 & command wait; command jobs; command fg; echo $?; sleep 0.1 & command jobs %9; echo $?; jobs -x; echo $?; jobs -- %2; echo a
+jobs -l -p >/dev/null; echo $?; wait -x; echo $?; wait abc; echo $?; fg -x; echo $?; bg %7; echo $?
+#### t:fn
+set -m; f() { sleep 0.2 & wait $!; echo $?; (exit 4) & }; f; wait; echo $?; jobs
+f & wait; echo $?
+jobs
+#### t:sub
+set -m; (sleep 0.1 & wait $!; echo $?; jobs; set -m; sleep 0.1 & jobs; wait); echo $?
+#### t:herefg
+set -m; cat <<E | tr a b
+aaa
+E
+echo $?; for i in 1 2 3; do echo $i | (read x; exit $x) & wait $!; echo $?; done; wait
+#### i:hist
+set -b
+(exit 3) & sleep 0.2
+wait $!; echo $?
+. /dev/null
+exit
+#### i:last
+sleep 30
+^Z
+kill $!
+%1
+fg
+^C
+exit
+#### t:race
+set -m; i=0; while [ $i -lt 200 ]; do (exit $((i % 7))) & : $(true) & jobs >/dev/null; wait $!; i=$((i + 1)); done; wait; jobs >/dev/null; echo $i
