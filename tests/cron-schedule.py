@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: MIT
 """When cron runs its jobs, and how: clock changes, bad tables, the job's
 environment and input, and jobs that take long."""
+import grp
 import os
 import pathlib
 import pty
+import pwd
 import shutil
 import signal
 import subprocess
@@ -21,6 +23,20 @@ ZONE = "America/New_York"
 
 def at(text):
     return int(datetime.fromisoformat(text).replace(tzinfo=ZoneInfo(ZONE)).timestamp())
+
+
+def session_umask():
+    """What pam_umask gives this user: UMASK, with the owner's bits for the
+    group as well when the user's group is theirs alone."""
+    try:
+        with open("/etc/login.defs") as lines:
+            defs = dict(line.split()[:2] for line in lines if line.strip() and line[0] != "#" and len(line.split()) > 1)
+    except OSError:
+        defs = {}
+    mask, user = int(defs.get("UMASK", "022"), 8), pwd.getpwuid(os.getuid())
+    if user.pw_uid and defs.get("USERGROUPS_ENAB") == "yes" and grp.getgrgid(user.pw_gid).gr_name == user.pw_name:
+        mask = mask & ~0o070 | mask >> 3 & 0o070
+    return mask
 
 
 class CronTests(unittest.TestCase):
@@ -103,7 +119,7 @@ class CronTests(unittest.TestCase):
         out.mkdir()
         self.table(("LOGNAME=other\nA=one\n\"BC\" = ' two '\n* * * * * env >OUT/env\nA=later\n"
                     "* * * * * cat >OUT/lines%a\\%b%c\n* * * * * cat >OUT/blank%%\n* * * * * cat >OUT/none%\n"
-                    "SHELL=/bin/echo\n* * * * * shell\n").replace("OUT", str(out)))
+                    "* * * * * umask >OUT/umask\nSHELL=/bin/echo\n* * * * * shell\n").replace("OUT", str(out)))
         now = at("2027-06-01T05:00")
         self.step(now - 60, now)
         env = (out / "env").read_text().splitlines()
@@ -116,6 +132,22 @@ class CronTests(unittest.TestCase):
         self.assertEqual((out / "lines").read_bytes(), b"a%b\nc\n")
         self.assertEqual((out / "blank").read_bytes(), b"\n")
         self.assertEqual((out / "none").read_bytes(), b"")
+        self.assertEqual((out / "umask").read_text(), "%04o\n" % session_umask())
+
+    def test_a_job_starts_as_the_minute_begins(self):
+        """Not at the second the daemon happened to start at."""
+        if time.time() % 60 > 50:
+            time.sleep(15)
+        self.table("* * * * * date +\\%S >>LOG\n")
+        daemon = subprocess.Popen([BINARY, "--norc", "-c", "cron run"], env=self.env, start_new_session=True)
+        try:
+            end = time.monotonic() + 65
+            while not (self.log.exists() and self.log.read_text()) and time.monotonic() < end:
+                time.sleep(0.2)
+        finally:
+            daemon.terminate()
+            daemon.wait()
+        self.assertLessEqual(int(self.log.read_text().split()[0]), 5)
 
     def test_a_long_job_delays_no_other(self):
         daemon = subprocess.Popen([BINARY, "--norc", "-c", "cron run"], env=self.env, start_new_session=True)
