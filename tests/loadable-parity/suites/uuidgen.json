@@ -61,12 +61,12 @@
       "stderr": "empty"
     },
     {
-      "id": "count-repeats-name-uuid",
+      "id": "count-excludes-a-name",
       "kind": "contract",
-      "purpose": "A count of three should produce three identical deterministic UUIDv5 values; the expected bytes are the RFC vector, and -CNUM parsing is exercised.",
-      "script": "uuidgen -s -n @dns -N www.widgets.com -C3",
+      "purpose": "The UUID of a name is always the same one, so --count does not go with --md5 or --sha1.",
+      "script": "uuidgen -s -n @dns -N www.widgets.com -C3 2>&1 || echo $?",
       "expected_status": 0,
-      "stdout": "21f7f8de-8051-5b89-8680-0195ef798b6a\n21f7f8de-8051-5b89-8680-0195ef798b6a\n21f7f8de-8051-5b89-8680-0195ef798b6a\n",
+      "stdout": "uuidgen: mutually exclusive arguments: --count --md5 --sha1\n1\n",
       "stderr": "empty"
     },
     {

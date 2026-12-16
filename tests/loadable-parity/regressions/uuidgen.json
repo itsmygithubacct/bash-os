@@ -39,6 +39,15 @@
       "script": "rc=0\nuuidgen -n || rc=$?\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "contract",
+      "purpose": "Clusters, prefixes, options that exclude each other and wrong names, as util-linux 2.41 answers",
+      "script": "set +e\nfor a in \"-s -N a\" \"-sm\" \"-s -n @dns\" \"-s\" \"-sxn @dns -N 4142\" \"-s -n@x500 -Na b\" \"-s -n @DNS -N a\" \"-n dns -N a -s\" \"-s -n 6ba7b8109dad11d180b400c04fd430c8 -N a\" \"-x -s -n @dns -N abc\" \"-n @dns -N a\" \"-n @dns -N a -t\" \"-r -N a\" \"-C x\" \"-C -1\" \"-C 0\" \"--na a\" \"--sha --names=@oid --name=x\" \"-N\" \"--bogus\"; do echo \"-- $a\"; uuidgen $a 2>&1; echo $?; done\n",
+      "expected_status": 0,
+      "stdout": "-- -s -N a\nuuidgen: --name requires --namespace argument\nTry 'uuidgen --help' for more information.\n1\n-- -sm\nuuidgen: mutually exclusive arguments: --time-v6 --time-v7 --md5 --random --sha1 --time\n1\n-- -s -n @dns\nuuidgen: --namespace requires --name argument\nTry 'uuidgen --help' for more information.\n1\n-- -s\nuuidgen: --md5 or --sha1 requires --namespace argument\nTry 'uuidgen --help' for more information.\n1\n-- -sxn @dns -N 4142\n5d4a3987-48c9-54a4-b128-2f98d6a6ad9b\n0\n-- -s -n@x500 -Na b\n54a0a790-c611-5b5b-b50e-ff01490ecdfa\n0\n-- -s -n @DNS -N a\nuuidgen: unknown namespace alias: '@DNS'\nTry 'uuidgen --help' for more information.\n1\n-- -n dns -N a -s\nuuidgen: invalid uuid for namespace: 'dns'\nTry 'uuidgen --help' for more information.\n1\n-- -s -n 6ba7b8109dad11d180b400c04fd430c8 -N a\nuuidgen: invalid uuid for namespace: '6ba7b8109dad11d180b400c04fd430c8'\nTry 'uuidgen --help' for more information.\n1\n-- -x -s -n @dns -N abc\nuuidgen: not a valid hex string\nTry 'uuidgen --help' for more information.\n1\n-- -n @dns -N a\nuuidgen: --namespace requires --md5 or --sha1\nTry 'uuidgen --help' for more information.\n1\n-- -n @dns -N a -t\nuuidgen: mutually exclusive arguments: --name --random --time\n1\n-- -r -N a\nuuidgen: mutually exclusive arguments: --name --random --time\n1\n-- -C x\nuuidgen: invalid count argument: 'x'\n1\n-- -C -1\nuuidgen: invalid count argument: '-1': Numerical result out of range\n1\n-- -C 0\n0\n-- --na a\nuuidgen: option '--na' is ambiguous; possibilities: '--namespace' '--name'\nTry 'uuidgen --help' for more information.\n1\n-- --sha --names=@oid --name=x\n8558d34a-d3c6-5881-a6e3-bf8f3e6110ea\n0\n-- -N\nuuidgen: option requires an argument -- 'N'\nTry 'uuidgen --help' for more information.\n1\n-- --bogus\nuuidgen: unrecognized option '--bogus'\nTry 'uuidgen --help' for more information.\n1\n",
+      "stderr": "empty"
     }
   ]
 }
