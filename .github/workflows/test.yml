@@ -111,7 +111,7 @@ jobs:
           apt-get install -y build-essential curl bison python3 python3-cryptography \
             libpcre2-dev zlib1g-dev liblzma-dev libzstd-dev libbz2-dev libcrypt-dev \
             busybox bsdextrautils bc ed sharutils zstd openssh-client bubblewrap \
-            neovim python3-argon2 util-linux-extra e2fsprogs jq uidmap \
+            cmake neovim python3-argon2 util-linux-extra e2fsprogs jq uidmap \
             acl dbus file iproute2 kmod less locales lsof man-db nano \
             netcat-openbsd procps psmisc rsync sudo time tree unzip vim wget \
             xz-utils zip
@@ -121,6 +121,8 @@ jobs:
           sysctl -w net.ipv4.ping_group_range="0 2147483647"
           sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
           locale-gen
+          # Debian's at package ships this file; without it only root may use at.
+          touch /etc/at.deny
           # The checks run as an ordinary user, as they do outside a container.
           useradd -m -s /bin/bash tester
           grep -q '^tester:' /etc/subuid ||
