@@ -198,7 +198,7 @@ class SuService(harness.ServiceTest):
                           f"SigBlk: {zero}", f"SigIgn: {zero}", f"SigCgt: {zero}", f"CapInh: {zero}", f"CapPrm: {zero}",
                           f"CapEff: {zero}", f"CapAmb: {zero}", "NoNewPrivs: 0",
                           "4",   # the three, and the directory that ls reads
-                          "200", "200", "2048", "2048", "1024", "0007", "5", "/", "not a tty"])
+                          "200", "200", "2048", "2048", "1024", "0007", str(min(os.nice(0) + 5, 19)), "/", "not a tty"])
         self.assertEqual(self.su("kay", "-c", "umask", before=lambda: os.umask(0o022))[1].splitlines()[1], "0022")
 
     def test_environment(self):
