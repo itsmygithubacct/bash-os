@@ -411,6 +411,8 @@ patch -p0 -s < "$HERE/patches/builtin-trap-restart.patch" >>"$LOG" 2>&1 \
   || die "builtin-trap-restart.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/env-command-context.patch" >>"$LOG" 2>&1 \
   || die "env-command-context.patch did not apply (see $LOG)"
+patch -p0 -s < "$HERE/patches/locale-warning.patch" >>"$LOG" 2>&1 \
+  || die "locale-warning.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

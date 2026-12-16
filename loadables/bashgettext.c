@@ -9,6 +9,9 @@
  *   - the message locale is the first non-empty one of LC_ALL,
  *     LC_MESSAGES and LANG; when it is C or POSIX (or C.<codeset>),
  *     or none is set, nothing is translated;
+ *   - nothing is translated either when a locale the environment names, for
+ *     any category, is not installed: setlocale (LC_ALL, "") then fails and
+ *     leaves a program in the C locale;
  *   - otherwise each colon-separated entry of LANGUAGE is tried in turn,
  *     or the locale name when LANGUAGE is empty; an entry of C or POSIX
  *     ends the search untranslated;
@@ -49,7 +52,8 @@
  *
  * Bash's $"..." uses the same lookup (bashos_gettext_localetrans, called
  * from locale.c when this builtin is compiled in), with TEXTDOMAIN and
- * TEXTDOMAINDIR as the domain and directory.
+ * TEXTDOMAINDIR as the domain and directory.  The shell sets its locale
+ * category by category, so only the message locale it has in effect counts.
  *
  * Exit status: 0 with the translation printed (no newline added) or
  * assigned to VAR; 1, with nothing printed and VAR left alone, when there
@@ -72,6 +76,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <langinfo.h>
+#include <locale.h>
 #include <iconv.h>
 
 #include "loadables.h"
@@ -879,6 +884,45 @@ bgt_c_locale (const char *l, size_t len)
   return 0;
 }
 
+/* Non-zero when every locale the variables name is installed, as
+   setlocale (LC_ALL, "") needs. */
+static int
+bgt_locales_installed (void)
+{
+  static const struct { const char *name; int mask; } cat[] = {
+    { "LC_CTYPE", LC_CTYPE_MASK }, { "LC_NUMERIC", LC_NUMERIC_MASK },
+    { "LC_TIME", LC_TIME_MASK }, { "LC_COLLATE", LC_COLLATE_MASK },
+    { "LC_MONETARY", LC_MONETARY_MASK }, { "LC_MESSAGES", LC_MESSAGES_MASK },
+#ifdef LC_PAPER_MASK
+    { "LC_PAPER", LC_PAPER_MASK }, { "LC_NAME", LC_NAME_MASK },
+    { "LC_ADDRESS", LC_ADDRESS_MASK }, { "LC_TELEPHONE", LC_TELEPHONE_MASK },
+    { "LC_MEASUREMENT", LC_MEASUREMENT_MASK },
+    { "LC_IDENTIFICATION", LC_IDENTIFICATION_MASK },
+#else
+    { "LC_PAPER", LC_CTYPE_MASK }, { "LC_NAME", LC_CTYPE_MASK },
+    { "LC_ADDRESS", LC_CTYPE_MASK }, { "LC_TELEPHONE", LC_CTYPE_MASK },
+    { "LC_MEASUREMENT", LC_CTYPE_MASK }, { "LC_IDENTIFICATION", LC_CTYPE_MASK },
+#endif
+  };
+  const char *all = bgt_var ("LC_ALL"), *lang = bgt_var ("LANG"), *v;
+  locale_t l;
+  size_t i;
+
+  for (i = 0; i < sizeof (cat) / sizeof (cat[0]); i++)
+    {
+      v = all ? all : bgt_var (cat[i].name);
+      if (v == 0)
+	v = lang;
+      if (v == 0)
+	continue;
+      l = newlocale (cat[i].mask, v, (locale_t) 0);
+      if (l == (locale_t) 0)
+	return 0;
+      freelocale (l);
+    }
+  return 1;
+}
+
 /* A locale name usable as a directory component. */
 static int
 bgt_name_ok (const char *s, size_t len)
@@ -887,13 +931,25 @@ bgt_name_ok (const char *s, size_t len)
 	 && memchr (s, '/', len) == 0;
 }
 
-/* The lookup itself; returns a string inside a cached catalog or the
-   conversion buffer (bgt_conv_buf), valid until the next lookup, or 0. */
+/* The message locale the variables name, or 0. */
 static const char *
-bgt_translate (const char *domain, const char *dir, const char *ctx,
-	       const char *msgid, int plural, unsigned long n)
+bgt_message_locale (void)
 {
-  const char *loc, *langs, *p, *e, *r;
+  const char *loc = bgt_var ("LC_ALL");
+
+  if (loc == 0)
+    loc = bgt_var ("LC_MESSAGES");
+  return loc ? loc : bgt_var ("LANG");
+}
+
+/* The lookup itself, in the message locale LOC; returns a string inside a
+   cached catalog or the conversion buffer (bgt_conv_buf), valid until the
+   next lookup, or 0. */
+static const char *
+bgt_translate (const char *loc, const char *domain, const char *dir,
+	       const char *ctx, const char *msgid, int plural, unsigned long n)
+{
+  const char *langs, *p, *e, *r;
   char *key;
   size_t dl, kl, cl;
 
@@ -907,11 +963,6 @@ bgt_translate (const char *domain, const char *dir, const char *ctx,
   if (strlen (dir) >= PATH_MAX)
     return 0;
 
-  loc = bgt_var ("LC_ALL");
-  if (loc == 0)
-    loc = bgt_var ("LC_MESSAGES");
-  if (loc == 0)
-    loc = bgt_var ("LANG");
   if (loc == 0 || bgt_c_locale (loc, strlen (loc)))
     return 0;
   langs = bgt_var ("LANGUAGE");
@@ -958,9 +1009,10 @@ char *
 bashos_gettext_localetrans (const char *domain, const char *dir,
 			    const char *string)
 {
-  const char *r = bgt_translate (domain, dir, 0, string, 0, 1);
+  const char *r;
   char *t;
 
+  r = bgt_translate (setlocale (LC_MESSAGES, 0), domain, dir, 0, string, 0, 1);
   if (r == 0)
     return 0;
   t = xmalloc (strlen (r) + 1);
@@ -1020,8 +1072,11 @@ bashgettext_builtin (WORD_LIST *list)
 	n = 99;
     }
 
-  r = bgt_translate (domain, get_string_value ("TEXTDOMAINDIR"), ctx,
-		     msgid, mplural != 0, n);
+  r = bgt_locales_installed ()
+	? bgt_translate (bgt_message_locale (), domain,
+			 get_string_value ("TEXTDOMAINDIR"), ctx, msgid,
+			 mplural != 0, n)
+	: 0;
   /* bgt_translate has freed what it allocated; nothing leaks if this
      longjmps. */
   QUIT;
@@ -1054,7 +1109,8 @@ char *bashgettext_doc[] = {
   "",
   "Prints the translation of MSGID, or with -v assigns it to VAR, the way",
   "GNU gettext finds it: the message locale is LC_ALL, LC_MESSAGES or LANG",
-  "(nothing is translated in C or POSIX); the languages tried are those in",
+  "(nothing is translated in C or POSIX, or when a locale the environment",
+  "names is not installed); the languages tried are those in",
   "LANGUAGE, else the locale's; each catalog is",
   "$TEXTDOMAINDIR/LANG/LC_MESSAGES/DOMAIN.mo (/usr/share/locale when",
   "TEXTDOMAINDIR is unset), LANG running from LL_TT.CODESET@MOD down to LL.",
