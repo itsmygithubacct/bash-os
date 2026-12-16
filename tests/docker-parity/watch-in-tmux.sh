@@ -46,6 +46,7 @@ run() {  # run WORKSPACE SCRIPT [ARG...]: the progress pane
     printf '\n%s passed, %s failed, exit status %s. Enter closes this session.\n' \
         "$(grep -c '^PASS ' "$ws/.watch/log")" "$(grep -c '^FAIL ' "$ws/.watch/log")" "$rc"
     printf '%s\n' "$rc" > "$ws/.watch/status.new" && mv "$ws/.watch/status.new" "$ws/.watch/status"
+    tmux set-option @parity-finished 1
     read -r
     tmux kill-session
 }
@@ -58,7 +59,7 @@ esac
 session=$1 ws=$2; shift 2
 mkdir -p "$ws/.watch" "$ws/results"
 if tmux has-session -t "=$session" 2>/dev/null; then
-    if [[ ! -e $ws/.watch/status ]]; then
+    if [[ $(tmux show-options -qv -t "=$session:" @parity-finished) != 1 ]]; then
         printf 'A run is in progress: tmux attach -t %s\n' "$session" >&2; exit 2
     fi
     tmux kill-session -t "=$session"
