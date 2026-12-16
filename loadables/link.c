@@ -27,6 +27,7 @@
 #include <errno.h>
 
 #include "loadables.h"
+#include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -58,9 +59,9 @@ link_builtin (WORD_LIST *list)
         if (!list)
             builtin_error ("missing operand");
         else if (!list->next)
-            builtin_error ("missing operand after '%s'", list->word->word);
+            builtin_error ("missing operand after %s", bos_q (list->word->word));
         else
-            builtin_error ("extra operand '%s'", list->next->next->word->word);
+            builtin_error ("extra operand %s", bos_q (list->next->next->word->word));
         bos_shim_try_help ("link");
         return EXECUTION_FAILURE;
     }
@@ -68,8 +69,8 @@ link_builtin (WORD_LIST *list)
     const char *linkname = list->next->word->word;
     if (link (target, linkname) < 0) {
         int link_errno = errno;
-        fprintf (stderr, "link: cannot create link '%s' to '%s': %s\n",
-                 linkname, target, strerror (link_errno));
+        fprintf (stderr, "link: cannot create link %s to %s: %s\n",
+                 bos_qaf (linkname), bos_qaf (target), strerror (link_errno));
         return EXECUTION_FAILURE;
     }
     return EXECUTION_SUCCESS;

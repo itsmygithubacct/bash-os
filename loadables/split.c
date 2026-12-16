@@ -738,7 +738,7 @@ start_too_large:
         if (!strncmp (w, "--additional-suffix=", 20)) {
             const char *v = w + 20;
             if (strchr (v, '/')) {
-                builtin_error ("invalid suffix '%s', contains directory separator", v);
+                builtin_error ("invalid suffix %s, contains directory separator", bos_q (v));
                 lon_try_help ();
                 return EXECUTION_FAILURE;
             }
@@ -760,7 +760,7 @@ start_too_large:
             split_type = '0';
             long long value = bs_parse_count (w + 1);
             if (value <= 0 || value > LONG_MAX) {
-                builtin_error ("invalid number of lines: '%s'", w + 1);
+                builtin_error ("invalid number of lines: %s", bos_q (w + 1));
                 return EXECUTION_FAILURE;
             }
             line_chunk = (long) value;
@@ -882,7 +882,9 @@ one_way:
     if (chunks) {
         int bad = bs_parse_chunks (chunks, &chunk_mode, &chunk_k, &chunk_n);
         if (bad == -2) {
-            builtin_error ("invalid chunk number: '%ju'", chunk_k);
+            char number[24];
+            snprintf (number, sizeof number, "%ju", chunk_k);
+            builtin_error ("invalid chunk number: %s", bos_q (number));
             return EXECUTION_FAILURE;
         } else if (bad == 0 && chunk_k && bs_filter) {
             builtin_error ("--filter does not process a chunk extracted to stdout");
@@ -891,8 +893,9 @@ one_way:
         } else if (bad < 0) {
             const char *num = chunks;
             if ((num[0] == 'l' || num[0] == 'r') && num[1] == '/') num += 2;
-            const char *slash = strrchr (num, '/');
-            builtin_error ("invalid number of chunks: '%s'", slash ? slash + 1 : num);
+            /* K of K/N is only split off when it is a number. */
+            size_t k = strspn (num, "0123456789");
+            builtin_error ("invalid number of chunks: %s", bos_q (k && num[k] == '/' ? num + k + 1 : num));
             return EXECUTION_FAILURE;
         }
         uintmax_t end = chunk_n - 1;

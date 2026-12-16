@@ -213,7 +213,7 @@ stat_quoting_style (void)
   for (i = 0; i < sizeof styles / sizeof styles[0]; i++)
     if (strcmp (v, styles[i].name) == 0)
       return styles[i].style;
-  fprintf (stderr, "stat: ignoring invalid value of environment variable QUOTING_STYLE: '%s'\n", v);
+  fprintf (stderr, "stat: ignoring invalid value of environment variable QUOTING_STYLE: %s\n", bos_q (v));
   return BL_Q_SHELL_ESCAPE_ALWAYS;
 }
 
@@ -552,7 +552,8 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
                 int v = 0, k = 0;
                 p++;
                 while (k < 2 && ISXDIGIT ((unsigned char) *p)) { v = v * 16 + (ISDIGIT ((unsigned char)*p) ? *p - '0' : (*p | 32) - 'a' + 10); p++; k++; }
-                if (k) putchar (v); else fputs ("\\x", stdout);
+                if (k) putchar (v);
+                else { putchar ('x'); builtin_warning ("unrecognized escape '\\x'"); }
               }
               break;
             case '0': case '1': case '2': case '3': case '4': case '5': case '6': case '7':
@@ -562,8 +563,15 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
                 putchar (v & 0xff);
               }
               break;
-            case 0: putchar ('\\'); break;
-            default: putchar ('\\'); putchar (*p); p++; break;
+            case 0:
+              putchar ('\\');
+              builtin_warning ("backslash at end of format");
+              break;
+            default:
+              putchar (*p);
+              builtin_warning ("unrecognized escape '\\%c'", *p);
+              p++;
+              break;
             }
         }
       else
@@ -712,10 +720,8 @@ stat_main (WORD_LIST *list)
             { builtin_error ("-A cannot be combined with -f"); return EX_USAGE; }
           if (strcmp (f.name, "-") == 0)
             {
-              char *q = bos_quote (f.name);
               fflush (stdout);
-              builtin_error ("using %s to denote standard input does not work in file system mode", q ? q : "'-'");
-              free (q);
+              builtin_error ("using %s to denote standard input does not work in file system mode", bos_qaf (f.name));
               status = EXECUTION_FAILURE;
               continue;
             }

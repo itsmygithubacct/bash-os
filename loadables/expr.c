@@ -38,6 +38,7 @@
 #include <wctype.h>
 
 #include "loadables.h"
+#include "gnu-quote.h"
 #include "bos-gnu-help.h"
 
 /* Token / value type. POSIX expr operates on a stack of strings; numeric
@@ -1904,7 +1905,7 @@ static int
 bex_need_operand (bex_parser *p, const char *op)
 {
     if (!p->cur) {
-        builtin_error ("syntax error: missing argument after '%s'", op);
+        builtin_error ("syntax error: missing argument after %s", bos_q (op));
         p->err = 2;
         return 1;
     }
@@ -1936,7 +1937,7 @@ bex_parse_primary (bex_parser *p, int evaluate)
 {
     const char *w = bex_take (p);
     if (!w) {
-        builtin_error ("syntax error: missing argument after '%s'", p->last);
+        builtin_error ("syntax error: missing argument after %s", bos_q (p->last));
         p->err = 2;
         return bex_make ("");
     }
@@ -1945,7 +1946,7 @@ bex_parse_primary (bex_parser *p, int evaluate)
     if (!strcmp (w, "+")) {
         const char *t = bex_take (p);
         if (!t) {
-            builtin_error ("syntax error: missing argument after '%s'", w);
+            builtin_error ("syntax error: missing argument after %s", bos_q (w));
             p->err = 2;
             return bex_make ("");
         }
@@ -1956,10 +1957,10 @@ bex_parse_primary (bex_parser *p, int evaluate)
         if (p->err) return v;
         const char *r = bex_take (p);
         if (!r) {
-            builtin_error ("syntax error: expecting ')' after '%s'", p->last);
+            builtin_error ("syntax error: expecting ')' after %s", bos_q (p->last));
             p->err = 2;
         } else if (strcmp (r, ")") != 0) {
-            builtin_error ("syntax error: expecting ')' instead of '%s'", r);
+            builtin_error ("syntax error: expecting ')' instead of %s", bos_q (r));
             p->err = 2;
         }
         return v;
@@ -2206,7 +2207,7 @@ expr_builtin (WORD_LIST *list)
     bex_val v = bex_parse_or (&p, 1);
     if (p.err) { bex_free (&v); return p.err; }
     if (p.cur) {
-        builtin_error ("syntax error: unexpected argument '%s'", p.cur->word->word);
+        builtin_error ("syntax error: unexpected argument %s", bos_q (p.cur->word->word));
         bex_free (&v);
         return 2;
     }
