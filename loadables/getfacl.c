@@ -31,6 +31,7 @@
 #include <dirent.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 
 #define ACL_USER_OBJ  0x01
 #define ACL_USER      0x02
@@ -126,6 +127,7 @@ show_file (const char *path, int omit_header, int selection)
                     st.st_mode & S_ISGID ? 's' : '-', st.st_mode & S_ISVTX ? 't' : '-');
     }
 
+    int shown_any = !omit_header;
     for (int want_default = 0; want_default <= 1; want_default++) {
         if (!(selection & (want_default ? 2 : 1))) continue;
         const char *xname = want_default ? "system.posix_acl_default" : "system.posix_acl_access";
@@ -133,6 +135,7 @@ show_file (const char *path, int omit_header, int selection)
         ssize_t n = getxattr (path, xname, buf, sizeof buf);
 
         if (n >= 8 && rd32 (buf) == 2) {
+            shown_any = 1;
             int mask = -1;
             for (ssize_t off = 4; off + 8 <= n; off += 8)
                 if (rd16 (buf + off) == ACL_MASK) mask = rd16 (buf + off + 2);
@@ -141,6 +144,7 @@ show_file (const char *path, int omit_header, int selection)
                 print_entry (rd16 (buf + off), rd16 (buf + off + 2), rd32 (buf + off + 4),
                              mask, want_default && selection == 3);
         } else if (!want_default) {
+            shown_any = 1;
             /* no extended ACL → synthesise the three base entries from the mode */
             char ps[4];
             perm_str ((st.st_mode >> 6) & 7, ps); printf ("user::%s\n", ps);
@@ -148,7 +152,7 @@ show_file (const char *path, int omit_header, int selection)
             perm_str ( st.st_mode       & 7, ps); printf ("other::%s\n", ps);
         }
     }
-    printf ("\n");
+    if (shown_any) putchar ('\n');
     return 0;
 }
 
@@ -180,56 +184,46 @@ show_tree (const char *path, int omit_header, int selection, int recursive, int 
 int
 getfacl_builtin (WORD_LIST *list)
 {
-    /* --version as Debian's getfacl has it (guest pass 38, G230). */
-    if (list && !list->next && (!strcmp (list->word->word, "--version")))
-      {
-        puts ("getfacl (bash-os) 0.1.5");
-        return EXECUTION_SUCCESS;
-      }
-    int omit_header = 0, selection = 0, recursive = 0;
+    static const struct bos_longopt longopts[] = {
+        { "access", BOS_NO_ARG, 'a' }, { "default", BOS_NO_ARG, 'd' }, { "omit-header", BOS_NO_ARG, 'c' },
+        { "all-effective", BOS_NO_ARG, 'e' }, { "no-effective", BOS_NO_ARG, 'E' }, { "skip-base", BOS_NO_ARG, 's' },
+        { "recursive", BOS_NO_ARG, 'R' }, { "logical", BOS_NO_ARG, 'L' }, { "physical", BOS_NO_ARG, 'P' },
+        { "numeric", BOS_NO_ARG, 'n' }, { "absolute-names", BOS_NO_ARG, 'p' },
+        { "version", BOS_NO_ARG, 'v' }, { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 } };
+    extern char *getfacl_doc[];
+    int omit_header = 0, selection = 0, recursive = 0, c, rc = EXECUTION_SUCCESS;
+    bos_getopt g;
+
     gf_absolute = 0; gf_warned = 0; gf_numeric = 0; gf_effective = 0; gf_skip_base = 0;
-
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) { extern char *getfacl_doc[]; for (char **lp = getfacl_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "-a") || !strcmp (w, "--access")) { selection |= 1; list = list->next; continue; }
-        if (!strcmp (w, "-d") || !strcmp (w, "--default")) { selection |= 2; list = list->next; continue; }
-        if (!strcmp (w, "-c") || !strcmp (w, "--omit-header")) { omit_header = 1; list = list->next; continue; }
-        /* -p/--absolute-names controls leading-'/' stripping in the "# file:"
-           name, NOT the header — it must NOT suppress the header (GNU getfacl). */
-        if (!strcmp (w, "-p") || !strcmp (w, "--absolute-names")) { gf_absolute = 1; list = list->next; continue; }
-        if (!strcmp (w, "-R") || !strcmp (w, "--recursive")) { recursive = 1; list = list->next; continue; }
-        if (!strcmp (w, "-P") || !strcmp (w, "--physical") || !strcmp (w, "-L") || !strcmp (w, "--logical")) { list = list->next; continue; }
-        if (!strcmp (w, "--numeric")) { gf_numeric = 1; list = list->next; continue; }
-        if (!strcmp (w, "--all-effective")) { gf_effective = 1; list = list->next; continue; }
-        if (!strcmp (w, "--no-effective")) { gf_effective = -1; list = list->next; continue; }
-        if (!strcmp (w, "--skip-base")) { gf_skip_base = 1; list = list->next; continue; }
-        /* Short options, alone or clustered: -nc, -cR, -Rp, -ac ... */
-        if (w[1] != '-' && strspn (w + 1, "adcpRPLneEs") == strlen (w + 1)) {
-            for (const char *c = w + 1; *c; c++)
-                switch (*c) {
-                case 'a': selection |= 1; break;
-                case 'd': selection |= 2; break;
-                case 'c': omit_header = 1; break;
-                case 'p': gf_absolute = 1; break;
-                case 'R': recursive = 1; break;
-                case 'n': gf_numeric = 1; break;
-                case 'e': gf_effective = 1; break;
-                case 'E': gf_effective = -1; break;
-                case 's': gf_skip_base = 1; break;
-                }
-            list = list->next;
-            continue;
+    bos_getopt_init (&g, "getfacl", "aceEsRLPpndvh", longopts, list);
+    g.no_hint = 1;
+    while ((c = bos_getopt_next (&g)) != -1)
+        switch (c) {
+        case 'a': selection |= 1; break;
+        case 'd': selection |= 2; break;
+        case 'c': omit_header = 1; break;
+        /* -p controls the leading '/' in the "# file:" name, not the header. */
+        case 'p': gf_absolute = 1; break;
+        case 'R': recursive = 1; break;
+        case 'L': case 'P': break;
+        case 'n': gf_numeric = 1; break;
+        case 'e': gf_effective = 1; break;
+        case 'E': gf_effective = -1; break;
+        case 's': gf_skip_base = 1; break;
+        case 'v': puts ("getfacl (bash-os) 0.1.5"); goto done;
+        case 'h': for (char **lp = getfacl_doc; *lp; lp++) puts (*lp); goto done;
+        default: goto usage;
         }
-        builtin_error ("unknown option: %s", w); builtin_usage (); return EX_USAGE;
-    }
-
-    if (!list) { builtin_error ("no files specified"); builtin_usage (); return EX_USAGE; }
+    if (!g.noperands) goto usage;
     if (!selection) selection = 3;
-    int rc = EXECUTION_SUCCESS;
-    for (WORD_LIST *p = list; p; p = p->next)
-        if (show_tree (p->word->word, omit_header, selection, recursive, 1) < 0) rc = EXECUTION_FAILURE;
+    for (int i = 0; i < g.noperands; i++)
+        if (show_tree (g.operands[i], omit_header, selection, recursive, 1) < 0) rc = EXECUTION_FAILURE;
+    goto done;
+usage:
+    fputs ("Usage: getfacl [-aceEsRLPpndvh] file ...\nTry `getfacl --help' for more information.\n", stderr);
+    rc = EX_USAGE;
+done:
+    bos_getopt_free (&g);
     return rc;
 }
 

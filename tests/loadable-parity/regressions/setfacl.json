@@ -120,6 +120,17 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "r134-left-usage",
+      "kind": "parity",
+      "purpose": "Wrong use prints the usage and gives status 2",
+      "requires": [
+        "setfacl"
+      ],
+      "script": "set +e\n: > f\nfor a in \"\" \"-m u::r\" \"-x\" \"-Z f\" \"--bogus f\" \"--modify\" \"--set\" \"-b\" \"f\" \"-b nosuch\"; do echo \"-- $a\"; setfacl $a 2>&1; echo $?; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
