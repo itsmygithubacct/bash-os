@@ -391,6 +391,16 @@ cut_line (struct cut_state *st, const unsigned char *p, size_t len, int delimite
 
 /* ---- one file ---------------------------------------------------------- */
 
+/* What is already selected goes out before the message, as GNU's order is. */
+static void
+cut_name_error (struct cut_state *st, const char *name, int err)
+{
+  cut_flush (st);
+  if (!st->array)
+    fflush (stdout);
+  bos_name_error (name, err);
+}
+
 static int
 cut_fd (struct cut_state *st, int fd, const char *name)
 {
@@ -421,7 +431,7 @@ cut_fd (struct cut_state *st, int fd, const char *name)
               QUIT;
               continue;
             }
-          bos_name_error (name, errno);
+          cut_name_error (st, name, errno);
           rc = EXECUTION_FAILURE;
           break;
         }
@@ -544,7 +554,7 @@ cut_builtin (WORD_LIST *list)
   WORD_LIST *l;
   char **files = NULL;
   size_t nfiles = 0, fcap = 0, i;
-  int end_opts = 0, posix = getenv ("POSIXLY_CORRECT") != NULL;
+  int used_stdin = 0, end_opts = 0, posix = getenv ("POSIXLY_CORRECT") != NULL;
   int rc = EXECUTION_SUCCESS, r;
 
   memset (&st, 0, sizeof st);
@@ -737,6 +747,7 @@ cut_builtin (WORD_LIST *list)
   st.line_out = !st.array && bos_stdbuf_line_output (fileno (stdout));
   st.out_failed = ferror (stdout);
 
+  used_stdin = nfiles == 0;
   if (nfiles == 0)
     rc = cut_fd (&st, 0, "-");
   for (i = 0; i < nfiles; i++)
@@ -745,13 +756,16 @@ cut_builtin (WORD_LIST *list)
       int fd, fr;
 
       if (name[0] == '-' && name[1] == '\0')
-        fd = 0;
+        {
+          fd = 0;
+          used_stdin = 1;
+        }
       else
         {
           fd = open (name, O_RDONLY);
           if (fd < 0)
             {
-              bos_name_error (name, errno);
+              cut_name_error (&st, name, errno);
               rc = EXECUTION_FAILURE;
               continue;
             }
@@ -763,6 +777,8 @@ cut_builtin (WORD_LIST *list)
         rc = fr;
     }
   cut_flush (&st);
+  if (bos_stdin_lost (used_stdin))
+    rc = EXECUTION_FAILURE;
   goto done;
 
 usage:

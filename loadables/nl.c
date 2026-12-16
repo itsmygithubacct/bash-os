@@ -526,6 +526,7 @@ bnl_process (bnl_input *in, const char *name, char **line, size_t *cap,
             bl_output_byte (out, '\n');
     }
     if (status == BNL_OK && in->error) {
+        bl_output_flush (out);
         bos_name_error (name, in->error);
         status = BNL_FILE_ERROR;
     }
@@ -610,6 +611,7 @@ nl_builtin (WORD_LIST *list)
 
         if (end_of_options || w[0] != '-' || w[1] == '\0') {
             files[nfiles++] = w;
+            if (getenv ("POSIXLY_CORRECT")) end_of_options = 1;
             continue;
         }
         if (w[1] == '-') {
@@ -718,7 +720,9 @@ nl_builtin (WORD_LIST *list)
         for (k = 0; k < nfiles; k++) {
             int status, fd = bnl_open_fd (files[k]);
             if (fd < 0) {
-                bos_name_error (files[k], errno);
+                int error = errno;
+                bl_output_flush (&out);
+                bos_name_error (files[k], error);
                 rc = EXECUTION_FAILURE;
                 continue;
             }
@@ -737,6 +741,11 @@ nl_builtin (WORD_LIST *list)
     free (in.data);
     free (line);
     bl_output_flush (&out);
+    int used_stdin = nfiles == 0;
+    for (k = 0; k < nfiles; k++)
+        used_stdin |= strcmp (files[k], "-") == 0;
+    if (bos_stdin_lost (used_stdin))
+        rc = EXECUTION_FAILURE;
     if (out.error) {
         builtin_error ("write error: %s", strerror (out.error));
         rc = EXECUTION_FAILURE;

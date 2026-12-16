@@ -1145,12 +1145,13 @@ bcol_column (WORD_LIST *list, bos_getopt *g)
       int rc = EXECUTION_SUCCESS;
       int n_streams = n_files ? n_files : 1;
       FILE *in_stdin = NULL;
+      int unopened = 0;
 
       for (int fi = 0; fi < n_streams; fi++)
         {
           FILE *fp = bcol_open (n_files ? files[fi] : NULL, &in_stdin);
           if (!fp)
-            { rc = EXECUTION_FAILURE; continue; }
+            { unopened++; continue; }
           char *line = NULL;
           size_t cap = 0;
           ssize_t got;
@@ -1192,6 +1193,9 @@ bcol_column (WORD_LIST *list, bos_getopt *g)
           if (got < 0)
             { rc = EXECUTION_FAILURE; goto columnar_cleanup; }
         }
+      /* The status counts them when there is nothing to print. */
+      if (unopened)
+        rc = n_items > 0 ? EXECUTION_FAILURE : unopened & 255;
 
       if (n_items > 0)
         {
@@ -1278,11 +1282,12 @@ columnar_cleanup:
   int header = (colnames || nattrs) && !jflag && !noheadings;
   int hdr = header;     /* rows[0] is the header */
 
+  int unopened = 0;
   for (int fi = 0; fi < n_streams; fi++)
     {
       FILE *fp = bcol_open (n_files ? files[fi] : NULL, &in_stdin);
       if (!fp)
-        { rc = EXECUTION_FAILURE; continue; }
+        { unopened++; continue; }
       char *line = NULL;
       size_t cap = 0;
       ssize_t got = 0;
@@ -1355,6 +1360,12 @@ columnar_cleanup:
     {
       bcol_row_free (&rows[0]);
       n_rows = 0;
+    }
+  /* A table is a success, whatever could not be opened for it. */
+  if (n_rows == 0 && unopened)
+    {
+      rc = unopened & 255;
+      goto cleanup;
     }
   int n_data = n_rows - hdr;
   int total = n_cols > names.n ? n_cols : names.n;

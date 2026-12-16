@@ -505,6 +505,7 @@ ln_builtin (WORD_LIST *list)
             ops = g;
         }
         ops[n++] = w;
+        if (getenv ("POSIXLY_CORRECT")) endopts = 1;
     }
     if (!o.suffix) o.suffix = getenv ("SIMPLE_BACKUP_SUFFIX");
 

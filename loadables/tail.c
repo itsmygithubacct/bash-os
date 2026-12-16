@@ -59,7 +59,7 @@ bt_open_stdin (void)
     if (!f) {
         int e = errno;
         if (fd >= 0) close (fd);
-        builtin_error ("stdin: %s", strerror (e));
+        builtin_error ("cannot fstat 'standard input': %s", strerror (e));
         return NULL;
     }
     if (lseek (fd, 0, SEEK_CUR) == (off_t) -1) {
@@ -1290,7 +1290,10 @@ operands:;
         /* No FILE reads standard input. -f is ignored for a pipe or FIFO.
            A regular file is followed, as GNU tail does. */
         stdin_f = bt_open_stdin ();
-        if (!stdin_f) return EXECUTION_FAILURE;
+        if (!stdin_f) {
+            bos_stdin_lost (1);
+            return EXECUTION_FAILURE;
+        }
         if (!initial_zero &&
             bt_process (stdin_f, n_bytes, from_start, start_count,
                         n_lines, delim) < 0)
@@ -1336,6 +1339,11 @@ operands:;
             named_files += !is_stdin;
             last_followed = 0;
             if (is_stdin) {
+                if (show_headers && fcntl (STDIN_FILENO, F_GETFD) < 0) {
+                    printf ("%s==> standard input <==\n", first ? "" : "\n");
+                    fflush (stdout);
+                    first = 0;
+                }
                 if (!stdin_f) stdin_f = bt_open_stdin ();
                 f = stdin_f;
             } else {
@@ -1421,6 +1429,8 @@ operands:;
         free (initial_errors);
     }
     if (stdin_f && bt_close_stdin (stdin_f) < 0)
+        rc = EXECUTION_FAILURE;
+    if (bos_stdin_lost (stdin_operand))
         rc = EXECUTION_FAILURE;
     return rc;
 }

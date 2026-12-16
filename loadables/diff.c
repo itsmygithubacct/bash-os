@@ -1786,7 +1786,7 @@ static int
 bd_finish_output (int status)
 {
     if (fflush (stdout) == EOF || ferror (stdout)) {
-        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        builtin_error ("standard output: %s", strerror (errno ? errno : EIO));
         clearerr (stdout);
         return 2;
     }
@@ -1969,7 +1969,7 @@ bd_compare_files (const char *p0, const char *p1, const bd_opts *o, const char *
             fclose (page);
         }
         if (out.error) {
-            builtin_error ("write error: %s", strerror (out.error));
+            builtin_error ("standard output: %s", strerror (out.error));
             clearerr (stdout);
             rc = 2;
         }

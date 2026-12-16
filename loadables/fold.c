@@ -267,6 +267,7 @@ bf_fold_stream (FILE *in, const bf_opts *o, const char *name, bl_output *out)
     if (len > 0) bl_output_write (out, buf, len);
     free (buf);
     if (read_error) {
+        bl_output_flush (out);
         bos_name_error (name ? name : "-", read_error);
         return EXECUTION_FAILURE;
     }
@@ -391,6 +392,12 @@ fold_builtin (WORD_LIST *list)
                 free (files.v);
                 return EXECUTION_FAILURE;
             }
+            if (getenv ("POSIXLY_CORRECT"))   /* the options end here */
+                for (; p->next; p = p->next)
+                    if (bf_files_add (&files, p->next->word->word) < 0) {
+                        free (files.v);
+                        return EXECUTION_FAILURE;
+                    }
         }
     }
 
@@ -398,6 +405,7 @@ fold_builtin (WORD_LIST *list)
     bl_output output;
     bl_output_init (&output, stdout);
     FILE *input = NULL;
+    int used_stdin = files.n == 0;
     if (files.n == 0) {
         input = bf_open_stdin ();
         if (!input || bf_fold_stream (input, &o, NULL, &output) != EXECUTION_SUCCESS)
@@ -406,12 +414,15 @@ fold_builtin (WORD_LIST *list)
         for (int i = 0; i < files.n && !output.error; i++) {
             FILE *fp;
             if (strcmp (files.v[i], "-") == 0) {
+                used_stdin = 1;
                 if (!input) input = bf_open_stdin ();
                 if (!input) { rc = EXECUTION_FAILURE; continue; }
                 fp = input;
             } else fp = fopen (files.v[i], "r");
             if (!fp) {
-                bos_name_error (files.v[i], errno);
+                int error = errno;
+                bl_output_flush (&output);
+                bos_name_error (files.v[i], error);
                 rc = EXECUTION_FAILURE;
                 continue;
             }
@@ -421,6 +432,7 @@ fold_builtin (WORD_LIST *list)
     }
     if (input) fclose (input);
     bl_output_flush (&output);
+    if (bos_stdin_lost (used_stdin)) rc = EXECUTION_FAILURE;
     if (output.error) {
         builtin_error ("write error: %s", strerror (output.error));
         rc = EXECUTION_FAILURE;

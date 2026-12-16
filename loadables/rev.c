@@ -28,6 +28,28 @@
 
 static int br_sep = '\n';
 static int br_closed;          /* stdout is not open */
+/* Output that does not go to a terminal is held back, across the operands,
+   so messages about files come before it, as with rev's own buffer: 4 KiB
+   when there are more files, else more at once. */
+static unsigned char output[65536];
+static size_t used, held;
+
+/* Send what is held back. Returns the status. */
+static int
+br_finish (void)
+{
+    int failed = used && fwrite (output, 1, used, stdout) != used;
+    used = 0;
+    if (failed || ferror (stdout) || fflush (stdout) == EOF) {
+        if (!br_closed) {
+            builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+            return EXECUTION_FAILURE;
+        }
+        __fpurge (stdout);
+        clearerr (stdout);
+    }
+    return EXECUTION_SUCCESS;
+}
 
 static int
 br_process (FILE *f)
@@ -37,8 +59,6 @@ br_process (FILE *f)
     int multibyte = MB_CUR_MAX > 1;
     ssize_t n;
     int out_failed = 0, invalid = 0;
-    unsigned char output[65536];
-    size_t used = 0;
     struct stat st;
     int batch = !isatty (fileno (stdout)) &&
                 fstat (fileno (f), &st) == 0 && S_ISREG (st.st_mode);
@@ -96,8 +116,8 @@ br_process (FILE *f)
            without changing that persistent setting; live inputs keep their
            original per-line delivery and output-failure detection. */
         size_t len = (size_t) n;
-        if (batch && len <= sizeof output) {
-            if (len > sizeof output - used) {
+        if (batch && len <= held) {
+            if (len > held - used) {
                 if (fwrite (output, 1, used, stdout) != used) {
                     out_failed = 1;
                     break;
@@ -123,19 +143,13 @@ br_process (FILE *f)
                      : ferror (f) ? (errno ? errno : EIO) : 0;
     free (line);
     free (rev);
-    if (!out_failed && used && fwrite (output, 1, used, stdout) != used)
-        out_failed = 1;
-    if (out_failed || ferror (stdout) || fflush (stdout) == EOF) {
-        if (!br_closed) {
-            builtin_error ("write error: %s", strerror (errno ? errno : EIO));
-            return EXECUTION_FAILURE;
-        }
-        __fpurge (stdout);
-        clearerr (stdout);
+    if (out_failed || ferror (stdout) || (!used && fflush (stdout) == EOF)) {
+        used = 0;
+        return br_finish ();
     }
     /* A read error (a directory operand gives EISDIR) is fatal, in
        util-linux rev's words; later operands are not read (round 79,
-       a3-003). Output already reversed is flushed first. */
+       a3-003). */
     if (read_errno) {
         builtin_error ("fgetwc() failed: %s", strerror (read_errno));
         return EXECUTION_FAILURE;
@@ -220,7 +234,12 @@ int
 rev_builtin (WORD_LIST *list)
 {
     br_closed = bos_hold_stdout ();
+    size_t words = 0;
+    for (WORD_LIST *p = list; p; p = p->next) words++;
+    held = words > 1 ? 4096 : sizeof output;
+    used = 0;
     int rc = br_main (list);
+    if (br_finish () != EXECUTION_SUCCESS) rc = EXECUTION_FAILURE;
     bos_release_stdout (br_closed);
     return rc;
 }

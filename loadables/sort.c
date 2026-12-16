@@ -197,6 +197,27 @@ bs_collate_name (void)
     return NULL;
 }
 
+/* Whether the C library has every locale the environment names. */
+static int
+bs_locale_works (void)
+{
+    static const struct { const char *var; int mask; } cats[] = {
+        { "LC_CTYPE", LC_CTYPE_MASK }, { "LC_NUMERIC", LC_NUMERIC_MASK },
+        { "LC_TIME", LC_TIME_MASK }, { "LC_COLLATE", LC_COLLATE_MASK },
+        { "LC_MONETARY", LC_MONETARY_MASK }, { "LC_MESSAGES", LC_MESSAGES_MASK },
+    };
+    const char *all = getenv ("LC_ALL"), *lang = getenv ("LANG");
+    for (size_t i = 0; i < sizeof cats / sizeof cats[0]; i++) {
+        const char *v = all && *all ? all : getenv (cats[i].var);
+        if (!v || !*v) v = lang;
+        if (!v || !*v) continue;
+        locale_t l = newlocale (cats[i].mask, v, (locale_t) 0);
+        if (!l) return 0;
+        freelocale (l);
+    }
+    return 1;
+}
+
 static int
 bs_random_seed (const char *random_source)
 {
@@ -1679,6 +1700,10 @@ bs_debug_warnings (const bs_opts *o, int user_keys)
     /* GNU names any collating locale but C/POSIX. bash-os always compares
        bytes, which is C.UTF-8's code point order; elsewhere it says so. */
     const char *coll = bs_collate_name ();
+    if (!bs_locale_works ()) {
+        bs_debug_say ("failed to set locale");
+        coll = NULL;
+    }
     if (coll && (!strcasecmp (coll, "C.UTF-8") || !strcasecmp (coll, "C.utf8")))
         bs_debug_say ("text ordering performed using %s%s%s sorting rules", lq, coll, rq);
     else

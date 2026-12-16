@@ -433,12 +433,14 @@ bwc_stream (bwc_run *r, FILE *f, const char *name)
 
     errno = 0;
     bwc_count_selected (f, &c, r->lflag, r->wflag, r->cflag, r->mflag, r->Lflag);
-    if (ferror (f)) {
-        bos_name_error (name ? name : "standard input", errno ? errno : EIO);
-        rc = EXECUTION_FAILURE;
-    }
+    int error = ferror (f) ? (errno ? errno : EIO) : 0;
     if (r->total_mode != BWC_TOTAL_ONLY)
         bwc_print (&c, r->lflag, r->wflag, r->cflag, r->mflag, r->Lflag, r->width, name);
+    if (error) {
+        fflush (stdout);   /* the counts come first, as in wc */
+        bos_name_error (name ? name : "standard input", error);
+        rc = EXECUTION_FAILURE;
+    }
     r->total.lines += c.lines;
     r->total.words += c.words;
     r->total.bytes += c.bytes;
@@ -482,14 +484,7 @@ bwc_print_total (const bwc_run *r, int names)
 static int
 bwc_finish (int rc)
 {
-    if (fflush (stdout) == EOF || ferror (stdout)) {
-        int error = errno ? errno : EIO;
-        __fpurge (stdout);
-        clearerr (stdout);
-        builtin_error ("write error: %s", strerror (error));
-        return EXECUTION_FAILURE;
-    }
-    return rc;
+    return bos_write_failed () ? EXECUTION_FAILURE : rc;
 }
 
 static int wc_main (WORD_LIST *);
@@ -654,6 +649,7 @@ wc_main (WORD_LIST *list)
             run.width = bwc_number_width ((char *[]){ (char *) "-" }, 1, ncols, 0);
         rc = bwc_stream (&run, stdin, NULL);
         bwc_print_total (&run, 1);
+        if (bos_stdin_lost (1)) rc = EXECUTION_FAILURE;
         return bwc_finish (rc);
     }
 
@@ -677,6 +673,10 @@ wc_main (WORD_LIST *list)
             rc = EXECUTION_FAILURE;
     }
     bwc_print_total (&run, n_files);
+    int used_stdin = 0;
+    for (int k = 0; k < n_files; k++)
+        used_stdin |= strcmp (files[k], "-") == 0;
+    if (bos_stdin_lost (used_stdin)) rc = EXECUTION_FAILURE;
     free (files);
     return bwc_finish (rc);
 }

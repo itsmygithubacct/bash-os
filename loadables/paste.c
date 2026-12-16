@@ -458,6 +458,7 @@ parallel_done:
         free (blocks); free (records); free (lines); free (caps); free (lens); free (files); free (is_stdin);
     }
 done:
+    if (bos_stdin_lost (need_stdin)) rc = EXECUTION_FAILURE;
     if (input) fclose (input);
     bl_output_flush (&output);
     if (output.error) { builtin_error ("write error: %s", strerror (output.error)); rc = EXECUTION_FAILURE; }
