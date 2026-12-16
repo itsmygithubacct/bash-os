@@ -61,6 +61,61 @@
       "script": "printf '<6>[    1.234567] hello\\n' > k\ndmesg -F k --notime",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-left-formats",
+      "kind": "parity",
+      "purpose": "Filters, decoding, deltas, JSON, raw and colors of a saved buffer",
+      "requires": [
+        "dmesg"
+      ],
+      "script": "set +e\nexport TZ=UTC0\nprintf '<5>[    0.000000] Linux version 6.12 #1\\n<6>[    0.000001] Command line: a\\n<6>[    1.500000] pci 0: x\\n second line\\nthird\\n<3>[    1.500100] usb 1-1: device error\\n<4>[    2.000000] warn \"q\" \\\\ \\001 \\n<2>[   70.123456] crit: bad\\n<30>[ 4000.000000] systemd[1]: daemon\\n<6>x: segfault at 0\\n<13>user\\n' > k\nfor a in \"\" -x -d -t -tx -dx -r -J -Jx -u -k \"--time-format delta\" \"--time-format raw\" \"-l err\" \"--level=err,warn\" \"-l +err\" \"-l err+\" \"-f daemon,user\" --color=always \"-L=always\" \"-Lalways -tx\" \"--colo -k\" \"-s 100 -P\" \"--noescape -t\" \"-w\"; do echo \"-- $a\"; dmesg -F k $a 2>&1; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-left-local-times",
+      "kind": "parity",
+      "purpose": "Local times: the stamps are there and relative times follow a first one",
+      "requires": [
+        "dmesg"
+      ],
+      "script": "set +e\nexport TZ=UTC0\nprintf '<5>[    0.000000] Linux version 6.12 #1\\n<6>[    0.000001] Command line: a\\n<6>[    1.500000] pci 0: x\\n second line\\nthird\\n<3>[    1.500100] usb 1-1: device error\\n<4>[    2.000000] warn \"q\" \\\\ \\001 \\n<2>[   70.123456] crit: bad\\n<30>[ 4000.000000] systemd[1]: daemon\\n<6>x: segfault at 0\\n<13>user\\n' > k\nfor a in -T -e -H -eT -dT -de \"--time-format iso\" \"-T --time-format iso\"; do echo \"-- $a\"; dmesg -F k $a --color=always 2>&1 | sed 's/20[0-9]*-[0-9-]*T[0-9:,]*/ISO/g; s/[A-Z][a-z][a-z] [A-Z][a-z][a-z] .. ..:..:.. 20../CTIME/g; s/[A-Z][a-z][a-z][ 0-9]* ..:..\\]/REL]/'; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-left-kmsg-file",
+      "kind": "parity",
+      "purpose": "A record in /dev/kmsg's format, with several lines and a caller",
+      "requires": [
+        "dmesg"
+      ],
+      "script": "set +e\nprintf '3,2,1500000,-,caller=T1;a: multi\\\\x0aline two\\\\x0a\\\\x0athird\\\\x09tab\\\\x1b[1m \\\\xc3\\\\xa9 \\\\xff end\\n SUBSYSTEM=pci\\n' > k\nfor a in \"\" -x -r -J -p -px -pt -d -t \"--color=always\" \"--color=always -p\" \"--noescape\"; do echo \"-- $a\"; dmesg -K k $a 2>&1; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-left-errors",
+      "kind": "parity",
+      "purpose": "Wrong and contradicting options",
+      "requires": [
+        "dmesg"
+      ],
+      "script": "set +e\necho '<6>a' > k\nfor a in -rT -rx -rd -re -rt -rH \"-F k -rk\" \"-F k -p\" \"-K k -F k\" -cC -DE \"-n4 -r\" \"-L -r\" \"--color=x\" \"-s x\" \"-s -5\" \"-l x\" \"-l warning\" \"-l err,\" \"-l 8\" \"-f x\" \"-f kern+\" \"-f 24\" \"-n x\" \"--time-format x\" \"--since x\" \"--until 5min\" \"--since 25:00\" \"-F nosuch\" \"-K nosuch\" \"--until\" \"-L never\" \"x\"; do echo \"-- $a\"; dmesg $a 2>&1 </dev/null; echo $?; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-left-since",
+      "kind": "parity",
+      "purpose": "The times --since and --until take",
+      "requires": [
+        "dmesg"
+      ],
+      "script": "set +e\nexport TZ=UTC0\nprintf '<5>[ 1.0] a\\n<5>[90000000.0] b\\n' > k\nfor s in yesterday now tomorrow -5min \"+5 min\" \"2 hours ago\" \"1h 5 min ago\" @100 12:00 \"2020-01-01 10:00\" 2020-01-01T10:00:00 \"2020-01-01 10:00:00.5\" 20200101100000 \"Wed 2020-01-01\" \"Mon 2020-01-01\" -1y -1M \"-1h5\"; do echo \"-- $s\"; dmesg -F k -t --since \"$s\" 2>&1; dmesg -F k -t --until \"$s\" 2>&1; done; true\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

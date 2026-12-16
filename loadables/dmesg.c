@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* dmesg.c — dmesg(1) subset: read the kernel ring buffer via
+/* dmesg.c — dmesg(1): read the kernel ring buffer via
  *               /dev/kmsg (record-level, RFC-shaped) instead of the
  *               legacy klogctl(SYSLOG_ACTION_READ_ALL) path.
  *
@@ -7,20 +7,9 @@
  * sys-utils/dmesg.c + toybox toys/lsb/dmesg.c. Mode flags follow the
  * dmesg(1) UX:
  *
- *   dmesg            print decoded ring buffer (default output)
- *   dmesg -k         kernel-facility messages only
- *   dmesg -T         human-readable timestamps via boot offset
- *   dmesg -r         raw "<priority>[timestamp] message" lines
- *   dmesg -x         decode facility and level names
- *   dmesg -t         suppress timestamp column
- *   dmesg -l LEVELS  comma list: emerg/alert/crit/err/warn/notice/info/debug
- *   dmesg -f FACILS  comma list: kern/user/mail/daemon/... facilities
- *   dmesg --since S  print records at/after S seconds since boot
- *   dmesg --until S  print records at/before S seconds since boot
- *   dmesg -w|--follow
- *                        keep waiting for new records after current drain
- *   dmesg -n LEVEL   set console log level (CAP_SYSLOG via klogctl 8)
- *   dmesg -c         clear ring buffer (CAP_SYSLOG via klogctl 5)
+ * The options, their combinations and the output formats are those of
+ * util-linux 2.41, as seen in runs of it. --since and --until also take a
+ * plain number: seconds since boot.
  *
  * /dev/kmsg record format (each read returns exactly one record,
  * Linux >= 3.5):
@@ -34,7 +23,7 @@
  * Test hook: $BASHDMESG_DEV_KMSG_FILE overrides the device path so a
  * fixture file with mock records can be parsed without CAP_SYSLOG or
  * an actual kernel ring buffer. $BASHDMESG_BOOT_EPOCH overrides the
- * monotonic offset used by -T so the rendered wall-clock string is
+ * boot time used by -T so the rendered wall-clock string is
  * deterministic across hosts.
  *
  * --- LICENSE ---
@@ -61,6 +50,10 @@
 #include <poll.h>
 #include <limits.h>
 #include <math.h>
+#include <limits.h>
+#include <stdint.h>
+#include <wchar.h>
+#include <wctype.h>
 
 /* Userspace declarations of klogctl(3). musl ships <sys/klog.h>; we
    prefer the syscall wrapper to keep the header surface portable. */
@@ -70,11 +63,16 @@
 #ifndef SYSLOG_ACTION_CONSOLE_LEVEL
 #  define SYSLOG_ACTION_CONSOLE_LEVEL 8
 #endif
+#define BD_READ_ALL    3
+#define BD_CONSOLE_OFF 6
+#define BD_CONSOLE_ON  7
+#define BD_BUFFER_SIZE 10
 #ifndef SEEK_DATA
 #  define SEEK_DATA 3
 #endif
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "shim-prog-name.h"
 
 /* Linux ABI: priority byte = (facility << 3) | level. */
@@ -96,79 +94,69 @@ static const char * const bd_facility_names[BD_FACILITY_COUNT] = {
     "local0", "local1", "local2", "local3", "local4", "local5", "local6", "local7"
 };
 
-/* Resolve a level token (numeric or name) to 0..7, or -1 on unknown. */
+extern int bt_compiled_lookup (const char *, const char *, int *, int32_t *, char **, int *)
+    __attribute__ ((weak));
+
+#define BD_JSON_START "{\n   \"dmesg\": ["
+
+enum { BD_RAWTIME, BD_CTIME, BD_RELTIME, BD_ISO, BD_DELTA, BD_NFORMATS };
+static const char *const bd_formats[BD_NFORMATS] = { "raw", "ctime", "reltime", "iso", "delta" };
+
+typedef struct {
+    unsigned facilities, levels;        /* masks; 0 is no filter */
+    int have_since, have_until;
+    long long since, until;             /* microseconds since the epoch */
+    int formats[BD_NFORMATS], nformats; /* what to print, in order */
+    int notime, raw, decode, json, color, prefix_lines, noescape;
+    long long boot;                     /* microseconds since the epoch */
+    /* what the last record printed left behind */
+    long long last_us;
+    struct tm last_tm;
+    int have_tm, json_records;
+} bd_view;
+
+typedef struct {
+    int pri;                            /* -1: the record has none */
+    long long us;
+    int have_time;
+    const char *caller, *text;
+    int caller_len;
+    size_t len;
+} bd_record;
+
+/* NAME or a number among NAMES (COUNT of them, in any case), or -1. */
 static int
-bd_level_index (const char *tok)
+bd_name_index (const char *name, size_t len, const char *const *names, int count)
 {
-    if (!tok || !*tok) return -1;
-    if (tok[0] >= '0' && tok[0] <= '7' && tok[1] == '\0')
-        return tok[0] - '0';
-    for (int i = 0; i < 8; i++)
-        if (!strcmp (tok, bd_level_names[i]))
+    if (len && strspn (name, "0123456789") >= len) {
+        long v = len < 4 ? strtol (name, NULL, 10) : count;
+        return v < count ? (int) v : -1;
+    }
+    for (int i = 0; i < count; i++)
+        if (strlen (names[i]) == len && strncasecmp (name, names[i], len) == 0)
             return i;
-    /* dmesg(1) also accepts the older "warning" spelling for "warn". */
-    if (!strcmp (tok, "warning")) return 4;
     return -1;
 }
 
-/* Resolve a facility token (numeric or name) to 0..23, or -1 on unknown. */
-static int
-bd_facility_index (const char *tok)
+/* A list of NAMES as a mask. Of the levels, NAME+ is that one and the more
+   severe, +NAME that one and the less severe. 0: not such a list. */
+static unsigned
+bd_parse_mask (const char *list, const char *const *names, int count)
 {
-    if (!tok || !*tok) return -1;
-    if (isdigit ((unsigned char) tok[0])) {
-        char *end = NULL;
-        long v = strtol (tok, &end, 10);
-        if (end && *end == '\0' && v >= 0 && v < BD_FACILITY_COUNT)
-            return (int) v;
-        return -1;
-    }
-    for (int i = 0; i < BD_FACILITY_COUNT; i++)
-        if (!strcmp (tok, bd_facility_names[i]))
-            return i;
-    /* Common alias; util-linux accepts the canonical authpriv spelling. */
-    if (!strcmp (tok, "auth-private")) return 10;
-    return -1;
-}
+    unsigned mask = 0;
 
-/* Parse comma-separated list of level names/numbers into a bitmask
-   over 0..7. Returns -1 if any token is unknown. */
-static int
-bd_parse_level_mask (const char *spec)
-{
-    int mask = 0;
-    char buf[64];
-    if (strlen (spec) >= sizeof buf) return -1;
-    strcpy (buf, spec);
-    char *save = NULL;
-    char *t = strtok_r (buf, ",", &save);
-    while (t) {
-        int idx = bd_level_index (t);
-        if (idx < 0) return -1;
-        mask |= 1 << idx;
-        t = strtok_r (NULL, ",", &save);
-    }
-    return mask ? mask : -1;
-}
+    while (*list == ',') list++;
+    for (;;) {
+        size_t len = strcspn (list, ",");
+        int below = count == 8 && len && *list == '+';
+        int above = count == 8 && len > 1 && list[len - 1] == '+';
+        int i = bd_name_index (list + below, len - (size_t) below - (size_t) above, names, count);
 
-/* Parse comma-separated list of facility names/numbers into a bitmask
-   over 0..23. Returns -1 if any token is unknown. */
-static int
-bd_parse_facility_mask (const char *spec)
-{
-    int mask = 0;
-    char buf[128];
-    if (strlen (spec) >= sizeof buf) return -1;
-    strcpy (buf, spec);
-    char *save = NULL;
-    char *t = strtok_r (buf, ",", &save);
-    while (t) {
-        int idx = bd_facility_index (t);
-        if (idx < 0) return -1;
-        mask |= 1 << idx;
-        t = strtok_r (NULL, ",", &save);
+        if (i < 0) return 0;
+        mask |= below ? ~0U << i & 0xff : above ? (2U << i) - 1 : 1U << i;
+        if (!list[len]) return mask;
+        list += len + 1;
     }
-    return mask ? mask : -1;
 }
 
 static int
@@ -187,6 +175,125 @@ bd_parse_seconds_us (const char *spec, unsigned long long *out)
     if (!isfinite (us) || us >= (double) ULLONG_MAX) return -1;
     *out = (unsigned long long) us;
     return 0;
+}
+
+/* "1h 30min" in microseconds, or -1. */
+static long long
+bd_parse_span (const char *s)
+{
+    static const struct { const char *name; double seconds; } units[] = {
+        { "usec", 1e-6 }, { "us", 1e-6 }, { "msec", 1e-3 }, { "ms", 1e-3 },
+        { "seconds", 1 }, { "second", 1 }, { "sec", 1 }, { "s", 1 },
+        { "minutes", 60 }, { "minute", 60 }, { "min", 60 },
+        { "months", 2629800 }, { "month", 2629800 }, { "m", 60 },
+        { "hours", 3600 }, { "hour", 3600 }, { "hr", 3600 }, { "h", 3600 },
+        { "days", 86400 }, { "day", 86400 }, { "d", 86400 },
+        { "weeks", 604800 }, { "week", 604800 }, { "w", 604800 },
+        { "years", 31557600 }, { "year", 31557600 }, { "y", 31557600 },
+    };
+    double total = 0;
+    int parts = 0;
+
+    for (;; parts++) {
+        char *end;
+        size_t i, len;
+        double v;
+
+        s += strspn (s, " \t");
+        if (!*s) break;
+        if (!isdigit ((unsigned char) *s)) return -1;
+        v = strtod (s, &end);
+        s = end + strspn (end, " \t");
+        len = strspn (s, "abcdefghijklmnopqrstuvwxyz");
+        for (i = 0; i < sizeof units / sizeof *units; i++)
+            if (strlen (units[i].name) == len && !strncmp (s, units[i].name, len))
+                break;
+        if (i == sizeof units / sizeof *units) return -1;
+        total += v * units[i].seconds;
+        s += len;
+    }
+    return parts && total < 1e12 ? (long long) (total * 1e6) : -1;
+}
+
+/* A point in time as --since takes it, in microseconds since the epoch. */
+static int
+bd_parse_time (const char *s, long long boot, long long *out)
+{
+    static const char *const days[] = { "sunday", "monday", "tuesday", "wednesday",
+                                        "thursday", "friday", "saturday" };
+    static const char *const layouts[] = {
+        "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
+        "%y-%m-%d %H:%M", "%Y-%m-%d", "%y-%m-%d", "%H:%M:%S", "%H:%M", "%Y%m%d%H%M%S", NULL };
+    struct timespec now;
+    unsigned long long since_boot;
+    long long span, usec = 0;
+    size_t len = strlen (s);
+    struct tm today, tm;
+    time_t t;
+
+    if (bd_parse_seconds_us (s, &since_boot) == 0 && strspn (s, "0123456789.") == len && len != 14) {
+        *out = boot + (long long) since_boot;
+        return 0;
+    }
+    clock_gettime (CLOCK_REALTIME, &now);
+    *out = (long long) now.tv_sec * 1000000 + now.tv_nsec / 1000;
+    if (!strcmp (s, "now")) return 0;
+    localtime_r (&now.tv_sec, &today);
+    today.tm_isdst = -1;
+    if (!strcmp (s, "today") || !strcmp (s, "yesterday") || !strcmp (s, "tomorrow")) {
+        today.tm_hour = today.tm_min = today.tm_sec = 0;
+        today.tm_mday += *s == 'y' ? -1 : s[2] == 'm' ? 1 : 0;
+        *out = (long long) mktime (&today) * 1000000;
+        return 0;
+    }
+    if (*s == '@') {
+        char *end;
+        double v = strtod (s + 1, &end);
+        if (end == s + 1 || *end || fabs (v) > 1e12) return -1;
+        *out = (long long) (v * 1e6);
+        return 0;
+    }
+    if (*s == '+' || *s == '-') {
+        if ((span = bd_parse_span (s + 1)) < 0) return -1;
+        *out += *s == '+' ? span : -span;
+        return 0;
+    }
+    if (len > 4 && !strcmp (s + len - 4, " ago")) {
+        char *copy = strndup (s, len - 4);
+        span = copy ? bd_parse_span (copy) : -1;
+        free (copy);
+        *out -= span;
+        return span < 0 ? -1 : 0;
+    }
+    int weekday = -1;
+    for (int i = 0; i < 7; i++) {
+        size_t n = strcspn (s, " ");
+        if (s[n] && (n == 3 || n == strlen (days[i])) && !strncasecmp (s, days[i], n)) {
+            weekday = i;
+            s += n + 1;
+            break;
+        }
+    }
+    for (int i = 0; layouts[i]; i++) {
+        tm = today;
+        tm.tm_sec = 0;
+        if (!strstr (layouts[i], "%H")) tm.tm_hour = tm.tm_min = 0;
+        if (!strcmp (layouts[i], "%Y%m%d%H%M%S") && len != 14) continue;
+        const char *end = strptime (s, layouts[i], &tm);
+        if (!end) continue;
+        if ((*end == '.' || *end == ',') && strstr (layouts[i], "%S") && isdigit ((unsigned char) end[1])) {
+            int scale = 100000;
+            for (end++; isdigit ((unsigned char) *end); end++, scale /= 10)
+                usec += (*end - '0') * scale;
+        }
+        if (*end) { usec = 0; continue; }
+        tm.tm_isdst = -1;
+        t = mktime (&tm);
+        if (weekday >= 0 && tm.tm_wday != weekday) return -1;
+        *out = (long long) t * 1000000 + usec;
+        return 0;
+    }
+    return -1;
 }
 
 /* Boot wall-clock offset for -T, in microseconds since the epoch. The
@@ -231,248 +338,351 @@ bd_kmsg_path (void)
     return e ? e : "/dev/kmsg";
 }
 
-/* Decode one /dev/kmsg record line into priority/seq/time_us + pointer
-   to the message text. Returns 0 on success, -1 on malformed input. */
-static int
-bd_parse_record (const char *line, unsigned int *pri,
-                 unsigned long long *seq, unsigned long long *us,
-                 const char **text)
+/* One character of TEXT, with a \x escape when it cannot be shown. */
+static size_t
+bd_put_char (const char *text, size_t len, int noescape)
 {
-    const char *semi = strchr (line, ';');
-    if (!semi) return -1;
+    unsigned char c = (unsigned char) *text;
+    wchar_t wc;
+    mbstate_t state;
+    size_t n;
+
+    if (noescape || c == '\n' || c == '\t' || (c < 0x80 && isprint (c))) {
+        putchar (c);
+        return 1;
+    }
+    memset (&state, 0, sizeof state);
+    n = mbrtowc (&wc, text, len, &state);
+    if (n == 0 || n > len || !iswprint ((wint_t) wc)) {
+        printf ("\\x%02x", c);
+        return 1;
+    }
+    fwrite (text, 1, n, stdout);
+    return n;
+}
+
+static void
+bd_put_text (const char *text, size_t len, int indent, int noescape)
+{
+    for (size_t i = 0; i < len; ) {
+        char c = text[i];
+        i += bd_put_char (text + i, len - i, noescape);
+        if (c == '\n') printf ("%*s", indent, "");
+    }
+}
+
+static void
+bd_put_json (const char *text, size_t len)
+{
+    putchar ('"');
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char) text[i];
+        const char *at = c ? strchr ("\"\"\\\\\nn\tt\rr\bb\ff", c) : NULL;
+        if (at && c != 'n' && c != 't' && c != 'r' && c != 'b' && c != 'f')
+            printf ("\\%c", at[1]);
+        else if (c < 0x20 || c == 0x7f)
+            printf ("\\u%04x", c);
+        else
+            putchar (c);
+    }
+    putchar ('"');
+}
+
+/* The times before a message, each as its format has it. The width of the
+   last one is what later lines of the message are moved in by. */
+static int
+bd_put_times (bd_view *v, const bd_record *r)
+{
+    long long delta = v->last_us ? r->us - v->last_us : 0;
+    long long wall = v->boot + r->us;
+    time_t when = (time_t) (wall / 1000000);
+    struct tm tm;
+    int width = 0, with_delta = 0, any_break = 0, have_tm = localtime_r (&when, &tm) != NULL;
+    char buf[128], change[32], all[BD_NFORMATS * 128] = "";
+
+    for (int i = 0; i < v->nformats; i++)
+        if (v->formats[i] == BD_DELTA) with_delta = 1;
+    snprintf (change, sizeof change, "<%12.6f>", (double) delta / 1e6);
+    for (int i = 0; i < v->nformats; i++) {
+        int format = v->formats[i], breaks = 0;
+        size_t n = 0;
+
+        if (format == BD_CTIME && !have_tm) format = BD_RAWTIME;
+        switch (format) {
+        case BD_RAWTIME:
+            n = (size_t) snprintf (buf, sizeof buf, "[%5lld.%06lld", r->us / 1000000, r->us % 1000000);
+            break;
+        case BD_CTIME:
+            n = strftime (buf, sizeof buf, "[%a %b %e %H:%M:%S %Y", &tm);
+            break;
+        case BD_RELTIME:
+            breaks = have_tm && (!v->have_tm || tm.tm_min != v->last_tm.tm_min || tm.tm_hour != v->last_tm.tm_hour
+                                 || tm.tm_yday != v->last_tm.tm_yday || tm.tm_year != v->last_tm.tm_year);
+            if (breaks) strftime (buf, sizeof buf, "[%b%e %H:%M] ", &tm);
+            else snprintf (buf, sizeof buf, "[%+11.6f] ", (double) delta / 1e6);
+            break;
+        case BD_ISO:
+            {
+                char zone[16] = "";
+                n = have_tm ? strftime (buf, sizeof buf, "%Y-%m-%dT%H:%M:%S", &tm) : 0;
+                if (have_tm) strftime (zone, sizeof zone, "%z", &tm);
+                snprintf (buf + n, sizeof buf - n, ",%06lld%.3s:%s ", wall % 1000000, zone,
+                          strlen (zone) > 3 ? zone + 3 : "");
+                break;
+            }
+        default:
+            if (with_delta == 2) continue;      /* printed with the time before */
+            snprintf (buf, sizeof buf, "[%s] ", change);
+        }
+        if (format == BD_RAWTIME || format == BD_CTIME) {
+            if (with_delta == 1) with_delta = 2;
+            else change[0] = '\0';
+            snprintf (buf + n, sizeof buf - n, "%s%s] ", *change ? " " : "", change);
+        }
+        width = (int) strlen (buf);
+        strcat (all, buf);
+        any_break |= breaks;
+    }
+    if (v->color) printf ("\033[32m%s%s\033[0m", any_break ? "\033[1m" : "", all);
+    else fputs (all, stdout);
+    v->last_us = r->us;
+    if (have_tm) { v->last_tm = tm; v->have_tm = 1; }
+    return width;
+}
+
+/* One line, or a whole message when its lines are not printed one by one. */
+static void
+bd_put_message (bd_view *v, const bd_record *r, const char *text, size_t len)
+{
+    static const char *const colors[8] = { "", "\033[7m\033[31m", "\033[1m\033[31m", "\033[31m", "\033[1m", "", "", "" };
+    const char *color = "";
+    int indent = 0;
+
+    if (v->raw)
+        indent += printf ("<%d>", r->pri < 0 ? 0 : r->pri);
+    else if (v->decode && r->pri >= 0 && BD_FACILITY (r->pri) < BD_FACILITY_COUNT)
+        indent += printf ("%-6s:%-6s: ", bd_facility_names[BD_FACILITY (r->pri)],
+                          bd_level_names[BD_LEVEL (r->pri)]);
+    if (!v->notime) indent += bd_put_times (v, r);
+    if (r->caller_len) indent += printf ("[%8.*s] ", r->caller_len, r->caller);
+    if (v->color) {
+        /* "usb 1-1: " and the like, when something follows it */
+        const char *end = text, *stop = text + len;
+        while (end + 2 < stop && *end != '\n' && !(end[0] == ':' && end[1] == ' ')) end++;
+        if (end + 2 < stop && *end == ':') {
+            fputs ("\033[33m", stdout);
+            bd_put_text (text, (size_t) (end + 2 - text), 0, v->noescape);
+            fputs ("\033[0m", stdout);
+            len -= (size_t) (end + 2 - text);
+            text = end + 2;
+        }
+        if (r->pri >= 0) color = colors[BD_LEVEL (r->pri)];
+        if (!*color)
+            for (size_t i = 0; i + 11 <= len; i++)
+                if (!memcmp (text + i, "segfault at", 11)) { color = "\033[2m\033[31m"; break; }
+    }
+    fputs (color, stdout);
+    bd_put_text (text, len, indent, v->noescape);
+    if (*color) fputs ("\033[0m", stdout);
+    putchar ('\n');
+}
+
+static int
+bd_selected (const bd_view *v, const bd_record *r)
+{
+    if ((v->facilities || v->levels) && r->pri < 0) return 0;
+    if (v->facilities && (BD_FACILITY (r->pri) >= BD_FACILITY_COUNT
+                          || !(v->facilities >> BD_FACILITY (r->pri) & 1))) return 0;
+    if (v->levels && !(v->levels >> BD_LEVEL (r->pri) & 1)) return 0;
+    if (v->have_since && v->boot + r->us < v->since) return 0;
+    if (v->have_until && v->boot + r->us > v->until) return 0;
+    return 1;
+}
+
+/* Print R if it is wanted; 1 when it was. */
+static int
+bd_emit (bd_view *v, const bd_record *r)
+{
+    if (!bd_selected (v, r)) return 0;
+    if (v->json && !r->len) return 0;
+    if (v->json) {
+        fputs (v->json_records++ ? ",{\n" : BD_JSON_START "\n      {\n", stdout);
+        if (r->pri >= 0 && v->decode && BD_FACILITY (r->pri) < BD_FACILITY_COUNT)
+            printf ("         \"fac\": \"%s\",\n         \"pri\": \"%s\",\n",
+                    bd_facility_names[BD_FACILITY (r->pri)], bd_level_names[BD_LEVEL (r->pri)]);
+        else if (r->pri >= 0)
+            printf ("         \"pri\": %d,\n", r->pri);
+        printf ("         \"time\": %5lld.%06lld,\n", r->us / 1000000, r->us % 1000000);
+        if (r->caller_len) {
+            fputs ("         \"caller\": ", stdout);
+            bd_put_json (r->caller, (size_t) r->caller_len);
+            fputs (",\n", stdout);
+        }
+        fputs ("         \"msg\": ", stdout);
+        bd_put_json (r->text, r->len);
+        fputs ("\n      }", stdout);
+    } else if (!r->len)
+        putchar ('\n');
+    else if (!v->prefix_lines)
+        bd_put_message (v, r, r->text, r->len);
+    else
+        for (size_t at = 0; at < r->len; ) {
+            const char *nl = memchr (r->text + at, '\n', r->len - at);
+            size_t n = nl ? (size_t) (nl - r->text) - at : r->len - at;
+            if (n) bd_put_message (v, r, r->text + at, n);
+            at += n + 1;
+        }
+    return 1;
+}
+
+/* The records of a text as syslog(2) returns it, LEN bytes: each starts with
+   "<PRIORITY>[SECONDS.MICROSECONDS] "; lines without go with the last one. */
+static void
+bd_emit_syslog (bd_view *v, const char *buf, size_t len)
+{
+    const char *end = buf + len;
+
+    while (buf < end) {
+        bd_record r = { .pri = -1 };
+        const char *stop = buf, *at = buf;
+        while ((stop = memchr (stop, '\n', (size_t) (end - stop))) && stop + 1 < end && stop[1] != '<')
+            stop++;
+        if (!stop) stop = end;
+        if (v->raw && !v->json) {
+            bd_put_text (buf, (size_t) (stop - buf), 0, v->noescape);
+            putchar ('\n');
+            buf = stop + 1;
+            continue;
+        }
+        if (*at == '<') {
+            int n = 0, pri = 0;
+            while (at + 1 + n < stop && n < 4 && isdigit ((unsigned char) at[1 + n]))
+                pri = pri * 10 + (at[1 + n++] - '0');
+            if (n && at + 1 + n < stop && at[1 + n] == '>' && BD_FACILITY (pri) < BD_FACILITY_COUNT)
+                r.pri = pri;
+            const char *close = memchr (at, '>', (size_t) (stop - at));
+            if (close) at = close + 1;
+        }
+        if (at < stop && *at == '[') {
+            char head[48];
+            long long sec, usec;
+            int used = 0;
+            snprintf (head, sizeof head, "%.*s", (int) (stop - at < 47 ? stop - at : 47), at);
+            if (sscanf (head, "[%lld.%lld]%n", &sec, &usec, &used) == 2 && used
+                && sec >= 0 && sec < 1000000000000LL && usec >= 0 && usec < 1000000) {
+                r.us = sec * 1000000 + usec;
+                at += used;
+                if (at < stop && *at == ' ') at++;
+            }
+        }
+        r.text = at;
+        r.len = (size_t) (stop - at);
+        bd_emit (v, &r);
+        buf = stop + 1;
+    }
+}
+
+/* The \xHH escapes of a /dev/kmsg text, undone in place; the new length. */
+static size_t
+bd_unescape (char *s, size_t len)
+{
+    size_t to = 0;
+
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] == '\\' && i + 3 < len && s[i + 1] == 'x'
+            && isxdigit ((unsigned char) s[i + 2]) && isxdigit ((unsigned char) s[i + 3])) {
+            char hex[3] = { s[i + 2], s[i + 3], 0 };
+            s[to++] = (char) strtoul (hex, NULL, 16);
+            i += 3;
+        } else
+            s[to++] = s[i];
+    }
+    return to;
+}
+
+/* One /dev/kmsg record, which is changed. Printed: 1. Malformed or not
+   wanted: 0. */
+static int
+bd_process_record (bd_view *v, char *line)
+{
+    bd_record r = { .pri = -1 };
+    char *semi = strchr (line, ';'), *cursor = line;
     unsigned long long fields[3];
-    const char *cursor = line;
+
+    if (!semi) return 0;
     for (int i = 0; i < 3; i++) {
-        if (*cursor < '0' || *cursor > '9') return -1;
         char *end;
+        if (!isdigit ((unsigned char) *cursor)) return 0;
         errno = 0;
         fields[i] = strtoull (cursor, &end, 10);
-        if (errno || end > semi) return -1;
-        if (i < 2 && *end != ',') return -1;
-        if (i == 2 && *end != ',' && end != semi) return -1;
+        if (errno || end > semi) return 0;
+        if (i < 2 && *end != ',') return 0;
+        if (i == 2 && *end != ',' && end != semi) return 0;
         cursor = end + 1;
     }
     /* The ABI reserves three priority bits and eight facility bits. */
-    if (fields[0] > 2047) return -1;
-    *pri = (unsigned int) fields[0];
-    *seq = fields[1];
-    *us = fields[2];
-    *text = semi + 1;
-    return 0;
-}
-
-/* Print one record honoring the mode flags. text already points past
-   the ';' delimiter; the trailing newline (if any) is stripped. */
-static void
-bd_emit (unsigned int pri, unsigned long long us, const char *text,
-         int raw, int no_ts, int human_ts, time_t boot_epoch, int decode)
-{
-    char tbuf[64];
-    tbuf[0] = '\0';
-    if (!no_ts) {
-        if (human_ts) {
-            time_t when;
-            struct tm tm;
-            if (us <= (unsigned long long) LLONG_MAX
-                && !__builtin_add_overflow (boot_epoch, (time_t) us, &when)
-                && (when /= 1000000, 1) &&
-                localtime_r (&when, &tm))
-                strftime (tbuf, sizeof tbuf, "[%a %b %e %H:%M:%S %Y] ", &tm);
-        }
-        if (!tbuf[0]) {
-            unsigned long long secs = us / 1000000ULL;
-            unsigned long long frac = us % 1000000ULL;
-            snprintf (tbuf, sizeof tbuf, "[%5llu.%06llu] ", secs, frac);
-        }
+    if (fields[0] > 2047 || fields[2] > LLONG_MAX / 4) return 0;
+    r.pri = (int) fields[0];
+    r.us = (long long) fields[2];
+    *semi = '\0';
+    char *caller = cursor < semi ? strstr (cursor, "caller=") : NULL;
+    if (caller) {
+        r.caller = caller + 7;
+        r.caller_len = (int) strcspn (r.caller, ",");
     }
-
-    /* Strip a trailing newline; the kernel always terminates a record
-       with \n. */
-    size_t tl = strlen (text);
-    char *copy = malloc (tl + 1);
-    if (!copy) return;
-    memcpy (copy, text, tl + 1);
-    if (tl && copy[tl - 1] == '\n') copy[tl - 1] = '\0';
-
-    if (decode && BD_FACILITY (pri) < BD_FACILITY_COUNT)
-        printf ("%-6s:%-6s: ", bd_facility_names[BD_FACILITY (pri)],
-                bd_level_names[BD_LEVEL (pri)]);
-    if (raw) {
-        /* "<pri>tbuf<text>" — keeps callers that grep for <N> happy. */
-        printf ("<%u>%s%s\n", pri, tbuf, copy);
-    } else {
-        printf ("%s%s\n", tbuf, copy);
-    }
-    free (copy);
+    r.text = semi + 1;
+    r.len = bd_unescape (semi + 1, strcspn (semi + 1, "\n"));
+    return bd_emit (v, &r);
 }
 
+/* Read records until there is no more, or the end of a file. */
 static int
-bd_selected (unsigned int pri, unsigned long long us, int kernel_only,
-             int facility_mask, int level_mask, int have_since,
-             unsigned long long since_us, int have_until, unsigned long long until_us)
-{
-    if (kernel_only && BD_FACILITY (pri) != 0) return 0;
-    if (facility_mask && (BD_FACILITY (pri) >= BD_FACILITY_COUNT ||
-                          !((facility_mask >> BD_FACILITY (pri)) & 1))) return 0;
-    if (level_mask && !((level_mask >> BD_LEVEL (pri)) & 1)) return 0;
-    if (have_since && us < since_us) return 0;
-    if (have_until && us > until_us) return 0;
-
-    return 1;
-}
-
-/* -F reads the textual syslog format, not /dev/kmsg's comma-separated records. */
-static int
-bd_read_syslog (const char *path, int kernel_only, int facility_mask, int level_mask,
-                int raw, int no_ts, int human_ts, int decode, int have_since,
-                unsigned long long since_us, int have_until, unsigned long long until_us)
-{
-    FILE *fp = fopen (path, "r");
-    if (!fp) { builtin_error ("cannot open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
-    char *line = NULL;
-    size_t cap = 0;
-    ssize_t n;
-    time_t boot = bd_boot_epoch ();
-    unsigned int pri = 0;
-    unsigned long long us = 0;
-    int first = 1;
-    while ((n = getline (&line, &cap, fp)) >= 0) {
-        char *text = line, *end;
-        int continuation = !first;
-        first = 0;
-        if (*text == '<' && isdigit ((unsigned char)text[1])) {
-            unsigned long v = strtoul (text + 1, &end, 10);
-            if (*end == '>' && v <= 191) {
-                pri = (unsigned int)v; text = end + 1;
-                continuation = 0; us = 0;
-            }
-        }
-        if (*text == '[' && (end = strchr (text + 1, ']'))) {
-            *end = 0;
-            unsigned long long stamp;
-            if (bd_parse_seconds_us (text + 1, &stamp) == 0) {
-                us = stamp; text = end + 1;
-                if (*text == ' ') text++;
-                continuation = 0;
-            }
-            *end = ']';
-        }
-        if (!bd_selected (pri, us, kernel_only, facility_mask, level_mask,
-                          have_since, since_us, have_until, until_us)) continue;
-        if (raw) {
-            fwrite (line, 1, (size_t)n, stdout);
-            if (!n || line[n - 1] != '\n') putchar ('\n');
-        } else if (continuation) {
-            printf ("%*s", (no_ts ? 0 : human_ts ? 27 : 15) + (decode ? 15 : 0), "");
-            fputs (text, stdout);
-            if (!n || line[n - 1] != '\n') putchar ('\n');
-        } else bd_emit (pri, us, text, 0, no_ts, human_ts, boot, decode);
-    }
-    int failed = ferror (fp) || ferror (stdout);
-    free (line);
-    fclose (fp);
-    return failed ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-}
-
-/* Read /dev/kmsg records until EAGAIN (no more records) or EOF on a
-   fixture file. Decoded records that pass the filters are emitted. */
-static int
-bd_process_record (const char *record, int kernel_only, int facility_mask,
-                   int level_mask,
-                   int raw, int no_ts, int human_ts, time_t boot_epoch,
-                   int have_since, unsigned long long since_us,
-                   int have_until, unsigned long long until_us, int decode)
-{
-    unsigned int pri;
-    unsigned long long seq, us;
-    const char *text;
-
-    if (bd_parse_record (record, &pri, &seq, &us, &text) != 0) return 0;
-    (void) seq;
-
-    if (!bd_selected (pri, us, kernel_only, facility_mask, level_mask,
-                      have_since, since_us, have_until, until_us)) return 0;
-
-    bd_emit (pri, us, text, raw, no_ts, human_ts, boot_epoch, decode);
-    return 1;
-}
-
-static int
-bd_drain (int fd, int kernel_only, int facility_mask, int level_mask,
-          int raw, int no_ts,
-          int human_ts, time_t boot_epoch,
-          int have_since, unsigned long long since_us,
-          int have_until, unsigned long long until_us,
-          unsigned long long *emitted, int decode)
+bd_drain (bd_view *v, int fd, const char *path, int fixture_file, unsigned long long *emitted)
 {
     char *buf = malloc (BD_RECORD_CAP + 1);
-    int fixture_file = getenv ("BASHDMESG_DEV_KMSG_FILE") != NULL;
     char *pending = NULL;
     size_t pending_len = 0;
-    if (!buf) { builtin_error ("out of memory reading %s", bd_kmsg_path ()); return EXECUTION_FAILURE; }
+
+    if (!buf) { builtin_error ("out of memory reading %s", path); return EXECUTION_FAILURE; }
     for (;;) {
         ssize_t n = read (fd, buf, BD_RECORD_CAP);
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-            /* EPIPE on /dev/kmsg means the record we tried to read
-               was overrun while we were reading; just keep going. */
+            /* EPIPE: the record was overwritten while it was read. */
             if (errno == EPIPE) continue;
-            if (errno == EINTR) continue;
-            builtin_error ("read %s: %s", bd_kmsg_path (), strerror (errno));
+            if (errno == EINTR) { QUIT; continue; }
+            builtin_error ("read %s: %s", path, strerror (errno));
             free (pending);
             free (buf);
             return EXECUTION_FAILURE;
         }
         if (n == 0) {
-            if (pending_len) {
-                pending[pending_len] = '\0';
-                *emitted += bd_process_record (pending, kernel_only,
-                                               facility_mask, level_mask,
-                                               raw, no_ts, human_ts,
-                                               boot_epoch, have_since,
-                                               since_us, have_until, until_us, decode);
-            }
+            if (pending_len) *emitted += bd_process_record (v, pending);
             break;
         }
         buf[n] = '\0';
-
-        if (fixture_file) {
-            size_t need = pending_len + (size_t)n + 1;
-            char *grown = realloc (pending, need);
-            if (!grown) {
-                builtin_error ("out of memory reading %s", bd_kmsg_path ());
-                free (pending);
-                free (buf);
-                return EXECUTION_FAILURE;
-            }
-            pending = grown;
-            memcpy (pending + pending_len, buf, (size_t)n);
-            pending_len += (size_t)n;
-            pending[pending_len] = '\0';
-
-            char *line = pending;
-            char *nl;
-            while ((nl = memchr (line, '\n',
-                                 pending_len - (size_t)(line - pending))) != NULL) {
-                *nl = '\0';
-                *emitted += bd_process_record (line, kernel_only,
-                                               facility_mask, level_mask,
-                                               raw, no_ts, human_ts,
-                                               boot_epoch, have_since,
-                                               since_us, have_until,
-                                               until_us, decode);
-                line = nl + 1;
-            }
-            pending_len -= (size_t)(line - pending);
-            if (pending_len)
-                memmove (pending, line, pending_len);
-            pending[pending_len] = '\0';
-        } else {
-            *emitted += bd_process_record (buf, kernel_only, facility_mask,
-                                           level_mask, raw, no_ts, human_ts,
-                                           boot_epoch, have_since, since_us,
-                                           have_until, until_us, decode);
+        if (!fixture_file) {
+            *emitted += bd_process_record (v, buf);
+            continue;
         }
+        char *grown = realloc (pending, pending_len + (size_t) n + 1);
+        if (!grown) {
+            builtin_error ("out of memory reading %s", path);
+            free (pending);
+            free (buf);
+            return EXECUTION_FAILURE;
+        }
+        pending = grown;
+        memcpy (pending + pending_len, buf, (size_t) n + 1);
+        pending_len += (size_t) n;
+        char *line = pending, *nl;
+        while ((nl = memchr (line, '\n', pending_len - (size_t) (line - pending)))) {
+            *nl = '\0';
+            *emitted += bd_process_record (v, line);
+            line = nl + 1;
+        }
+        pending_len -= (size_t) (line - pending);
+        memmove (pending, line, pending_len + 1);
     }
     free (pending);
     free (buf);
@@ -503,7 +713,7 @@ bd_wait_for_more (int fd, int fixture_file)
         ts.tv_sec = 0;
         ts.tv_nsec = 100000000L;
         while (nanosleep (&ts, &ts) < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR) { QUIT; continue; }
             return EXECUTION_FAILURE;
         }
         return EXECUTION_SUCCESS;
@@ -518,7 +728,7 @@ bd_wait_for_more (int fd, int fixture_file)
         pfd.revents = 0;
         prc = poll (&pfd, 1, -1);
         if (prc > 0) return EXECUTION_SUCCESS;
-        if (prc < 0 && errno == EINTR) continue;
+        if (prc < 0 && errno == EINTR) { QUIT; continue; }
         if (prc < 0) {
             builtin_error ("poll %s: %s", bd_kmsg_path (), strerror (errno));
             return EXECUTION_FAILURE;
@@ -526,244 +736,358 @@ bd_wait_for_more (int fd, int fixture_file)
     }
 }
 
-int
-dmesg_builtin (WORD_LIST *list)
+/* Whether the terminal shows colors: $TERM, $NO_COLOR and stdout decide. */
+static int
+bd_auto_color (void)
 {
-    int kernel_only = 0;
-    int facility_mask = 0;    /* 0 = no filter */
-    int level_mask  = 0;       /* 0 = no filter */
-    int raw         = 0;
-    int decode      = 0;
-    int no_ts       = 0;
-    int human_ts    = 0;
-    int do_clear    = 0;
-    const char *saved = NULL;
-    int set_console = -1;      /* -n LEVEL */
-    int have_since = 0;
-    int have_until = 0;
-    int follow = 0;
-    unsigned long long since_us = 0;
-    unsigned long long until_us = 0;
+    const char *term;
+    int32_t colors = 0;
 
-    while (list && list->word->word[0] == '-') {
-        const char *w = list->word->word;
-        if (!strcmp (w, "-k")) kernel_only = 1;
-        else if (!strcmp (w, "--kernel")) kernel_only = 1;
-        else if (!strcmp (w, "-T") || !strcmp (w, "--ctime")) human_ts = 1;
-        else if (!strcmp (w, "-r") || !strcmp (w, "--raw")) raw = 1;
-        else if (!strcmp (w, "-x") || !strcmp (w, "--decode")) decode = 1;
-        else if (!strcmp (w, "-t") || !strcmp (w, "--notime")) no_ts = 1;
-        else if (!strcmp (w, "-w") || !strcmp (w, "--follow")) follow = 1;
-        else if (!strcmp (w, "-c") || !strcmp (w, "-C")) do_clear = 1;
-        else if (!strcmp (w, "--since")) {
-            list = list->next;
-            if (!list) { bos_shim_missing_arg ("--since", 0, "dmesg"); return EXECUTION_FAILURE; }
-            if (bd_parse_seconds_us (list->word->word, &since_us) < 0) {
-                builtin_error ("--since: invalid seconds '%s'", list->word->word);
-                bos_shim_try_help ("dmesg");
-                return EXECUTION_FAILURE;
-            }
-            have_since = 1;
-        }
-        else if (!strncmp (w, "--since=", 8)) {
-            if (bd_parse_seconds_us (w + 8, &since_us) < 0) {
-                builtin_error ("--since: invalid seconds '%s'", w + 8);
-                bos_shim_try_help ("dmesg");
-                return EXECUTION_FAILURE;
-            }
-            have_since = 1;
-        }
-        else if (!strcmp (w, "--until")) {
-            list = list->next;
-            if (!list) { bos_shim_missing_arg ("--until", 0, "dmesg"); return EXECUTION_FAILURE; }
-            if (bd_parse_seconds_us (list->word->word, &until_us) < 0) {
-                builtin_error ("--until: invalid seconds '%s'", list->word->word);
-                bos_shim_try_help ("dmesg");
-                return EXECUTION_FAILURE;
-            }
-            have_until = 1;
-        }
-        else if (!strncmp (w, "--until=", 8)) {
-            if (bd_parse_seconds_us (w + 8, &until_us) < 0) {
-                builtin_error ("--until: invalid seconds '%s'", w + 8);
-                bos_shim_try_help ("dmesg");
-                return EXECUTION_FAILURE;
-            }
-            have_until = 1;
-        }
-        else if (!strcmp (w, "-F") || !strcmp (w, "--file")) {
-            if (!(list = list->next)) { bos_shim_missing_arg (w, 'F', "dmesg"); return EXECUTION_FAILURE; }
-            saved = list->word->word;
-        }
-        else if (!strncmp (w, "--file=", 7)) saved = w + 7;
-        else if (!strncmp (w, "-F", 2) && w[2]) saved = w + 2;
-        else if (!strcmp (w, "-f")) {
-            list = list->next;
-            if (!list) { bos_shim_missing_arg ("-f", 'f', "dmesg"); return EXECUTION_FAILURE; }
-            int mask = bd_parse_facility_mask (list->word->word);
-            if (mask < 0) {
-                builtin_error ("unknown facility '%s'", list->word->word);
-                return EXECUTION_FAILURE;
-            }
-            facility_mask = mask;
-        }
-        else if (!strcmp (w, "-l")) {
-            list = list->next;
-            if (!list) { bos_shim_missing_arg ("-l", 'l', "dmesg"); return EXECUTION_FAILURE; }
-            int mask = bd_parse_level_mask (list->word->word);
-            if (mask < 0) {
-                builtin_error ("unknown level '%s'", list->word->word);
-                return EXECUTION_FAILURE;
-            }
-            level_mask = mask;
-        }
-        else if (!strcmp (w, "-n")) {
-            list = list->next;
-            if (!list) {
-                /* util-linux's getopt diagnostic and status. */
-                bos_shim_missing_arg ("-n", 'n', "dmesg");
-                return EXECUTION_FAILURE;
-            }
-            const char *arg = list->word->word;
-            /* Console thresholds are 1..8; named priorities are 0..7.
-               Numeric arguments already denote the kernel threshold. */
-            int lvl = (arg[0] >= '0' && arg[0] <= '8' && !arg[1])
-                ? arg[0] - '0' : bd_level_index (arg) + 1;
-            if (lvl == 0 && strcmp (arg, "0") != 0) {
-                builtin_error ("unknown level '%s'", list->word->word);
-                return EXECUTION_FAILURE;
-            }
-            set_console = lvl;
-        }
-        else if (!strcmp (w, "--version") || !strcmp (w, "-V")) {
-            puts ("dmesg from util-linux 2.41.5");
-            return EXECUTION_SUCCESS;
-        }
-        else if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
-            builtin_help ();
-            return EXECUTION_SUCCESS;
-        }
-        else {
-            bos_shim_bad_option (w, w[1], "dmesg");
-            return EXECUTION_FAILURE;
-        }
-        list = list->next;
-    }
-    if (list) {
-        builtin_error ("bad usage");
-        bos_shim_try_help ("dmesg");
-        return EXECUTION_FAILURE;
-    }
+    if (!isatty (STDOUT_FILENO) && !getenv ("BASHDMESG_PAGED")) return 0;
+    if (getenv ("NO_COLOR")) return 0;
+    term = getenv ("TERM");
+    if (!term || !*term) return 0;
+    if (bt_compiled_lookup && bt_compiled_lookup (term, "colors", NULL, &colors, NULL, NULL) >= 0)
+        return colors > 1;
+    return !strncmp (term, "xterm", 5) || !strncmp (term, "screen", 6) || !strncmp (term, "tmux", 4)
+           || !strncmp (term, "linux", 5) || strstr (term, "color") != NULL;
+}
 
-    /* These output formats are mutually exclusive in dmesg(1), including
-       fixture reads. A test hook must not change option semantics. */
-    if (raw && (no_ts || human_ts || decode)) {
-        builtin_error ("mutually exclusive arguments: --raw %s",
-                       no_ts ? "--notime" : human_ts ? "--ctime" : "--decode");
-        return EXECUTION_FAILURE;
-    }
+static void
+bd_usage (void)
+{
+    static const char *const text[] = {
+        "Usage:", " dmesg [options]", "", "Show the messages of the kernel, or control their buffer.", "",
+        "What to read:",
+        " -F, --file FILE             a file of messages instead of the buffer",
+        " -K, --kmsg-file FILE        the same, in the format of /dev/kmsg",
+        " -S, --syslog                read with syslog(2) instead of /dev/kmsg",
+        " -s, --buffer-size SIZE      how much to read that way",
+        " -w, --follow                then wait for new messages",
+        " -W, --follow-new            only wait for new messages",
+        "Which messages:",
+        " -f, --facility LIST         of these facilities",
+        " -l, --level LIST            of these levels; err+ adds the more severe",
+        "                               ones, +err the less severe ones",
+        " -k, --kernel                from the kernel",
+        " -u, --userspace             from programs",
+        "     --since TIME            from this time on, such as 10:30, \"1 hour ago\" or",
+        "                               yesterday; a number is seconds since boot",
+        "     --until TIME            up to this time",
+        "How to show them:",
+        " -d, --show-delta            also the time since the message before",
+        " -e, --reltime               local time, then the time that passed",
+        " -T, --ctime                 date and time; wrong after a suspend",
+        " -t, --notime                no time",
+        "     --time-format FORMAT    delta, reltime, ctime, notime, iso or raw",
+        " -x, --decode                facility and level by name",
+        " -H, --human                 -e, with colors and a pager on a terminal",
+        " -P, --nopager               no pager",
+        " -p, --force-prefix          the time before every line of a message",
+        " -L, --color[=WHEN]          colors: auto, always or never",
+        " -J, --json                  JSON",
+        " -r, --raw                   as the buffer has them",
+        "     --noescape              unprintable characters as they are",
+        "Control:",
+        " -C, --clear                 clear the buffer",
+        " -c, --read-clear            show it, then clear it",
+        " -D, --console-off           no messages on the console",
+        " -E, --console-on            messages on the console again",
+        " -n, --console-level LEVEL   which ones appear there",
+        "",
+        " -h, --help                  show this text",
+        " -V, --version               show the version",
+        "",
+        "Facilities: kern user mail daemon auth syslog lpr news uucp cron authpriv ftp",
+        "            local0 to local7",
+        "Levels:     emerg alert crit err warn notice info debug", NULL };
 
-    if (saved) {
-        if (do_clear || set_console >= 0 || follow) {
-            builtin_error ("--file cannot be combined with a live kernel operation");
-            return EXECUTION_FAILURE;
+    for (const char *const *l = text; *l; l++) puts (*l);
+}
+
+static int
+bd_klogctl (int action, int value)
+{
+    if (syscall (SYS_syslog, action, (char *) NULL, value) == 0) return EXECUTION_SUCCESS;
+    builtin_error (action == SYSLOG_ACTION_CLEAR ? "clear kernel buffer failed: %s" : "klogctl failed: %s",
+                   strerror (errno));
+    return EXECUTION_FAILURE;
+}
+
+static int
+bd_show_file (bd_view *v, const char *path)
+{
+    int fd = open (path, O_RDONLY | O_CLOEXEC);
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    ssize_t n = 1;
+
+    if (fd < 0) { builtin_error ("cannot open %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
+    while (n > 0) {
+        if (cap - len < 4096) {
+            char *grown = realloc (buf, cap = cap ? cap * 2 : 65536);
+            if (!grown) { n = -1; break; }
+            buf = grown;
         }
-        return bd_read_syslog (saved, kernel_only, facility_mask, level_mask,
-                               raw, no_ts, human_ts, decode, have_since, since_us,
-                               have_until, until_us);
+        n = read (fd, buf + len, cap - len);
+        if (n > 0) len += (size_t) n;
     }
+    if (n < 0) builtin_error ("%s: %s", path, strerror (errno));
+    close (fd);
+    if (n == 0) bd_emit_syslog (v, buf, len);
+    free (buf);
+    return n < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
 
-    /* -n LEVEL: set console log level. SYSLOG_ACTION_CONSOLE_LEVEL
-       expects level in arg3 (the "len" slot of klogctl). */
-    if (set_console >= 0) {
-        long rc = syscall (SYS_syslog, SYSLOG_ACTION_CONSOLE_LEVEL,
-                           (char *) NULL, set_console);
-        if (rc < 0) {
-            builtin_error ("klogctl failed: %s", strerror (errno));
-            return EXECUTION_FAILURE;
-        }
-        return EXECUTION_SUCCESS;
-    }
+static int
+bd_show_syslog (bd_view *v, int size)
+{
+    long n;
+    char *buf;
 
-    /* Reader path: open /dev/kmsg (or fixture) non-blocking so we
-       stop at the end of the current buffer rather than blocking
-       forever waiting for new records. */
-    const char *path = bd_kmsg_path ();
-    int fd = open (path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) {
+    if (!size) size = (int) syscall (SYS_syslog, BD_BUFFER_SIZE, (char *) NULL, 0);
+    if (size <= 0) size = 1 << 20;
+    if (!(buf = malloc ((size_t) size))) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+    if ((n = syscall (SYS_syslog, BD_READ_ALL, buf, size)) < 0)
         builtin_error ("read kernel buffer failed: %s", strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-    int fixture_file = getenv ("BASHDMESG_DEV_KMSG_FILE") != NULL;
-    /* SEEK_DATA starts after the last SYSLOG_ACTION_CLEAR. SEEK_SET would
-       replay records that remain physically stored before that clear point. */
-    if (fixture_file)
-        (void) lseek (fd, 0, SEEK_SET);
-    else if (lseek (fd, 0, SEEK_DATA) < 0) {
-        builtin_error ("seek kernel buffer failed: %s", strerror (errno));
-        close (fd);
-        return EXECUTION_FAILURE;
-    }
+    else
+        bd_emit_syslog (v, buf, (size_t) n);
+    free (buf);
+    return n < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+}
 
-    time_t boot_epoch = human_ts ? bd_boot_epoch () : 0;
-    unsigned long long emitted = 0;
-    unsigned long long follow_max = bd_follow_max_records ();
-    int rc;
+/* The records of PATH in /dev/kmsg's format. 2: it cannot be opened. */
+static int
+bd_show_kmsg (bd_view *v, const char *path, int fixture_file, int follow)
+{
+    unsigned long long emitted = 0, most = bd_follow_max_records ();
+    int rc, fd = open (path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 
+    if (fd < 0) return 2;
+    /* SEEK_DATA starts after the last clear; SEEK_SET would show what the
+       buffer still has from before it. */
+    if (!fixture_file)
+        (void) lseek (fd, 0, follow == 'W' ? SEEK_END : SEEK_DATA);
     for (;;) {
-        rc = bd_drain (fd, kernel_only, facility_mask, level_mask, raw, no_ts,
-                       human_ts, boot_epoch, have_since, since_us,
-                       have_until, until_us, &emitted, decode);
+        rc = bd_drain (v, fd, path, fixture_file, &emitted);
         if (rc != EXECUTION_SUCCESS) break;
         fflush (stdout);
-        if (!follow) break;
-        if (follow_max && emitted >= follow_max) break;
+        if (!follow || ferror (stdout) || (most && emitted >= most)) break;
         rc = bd_wait_for_more (fd, fixture_file);
         if (rc != EXECUTION_SUCCESS) break;
     }
     close (fd);
-    if (rc != EXECUTION_SUCCESS) return rc;
+    return rc;
+}
 
-    /* -c after printing: SYSLOG_ACTION_CLEAR. Ignored for fixture
-       paths so the test hook cannot accidentally drain the host's
-       ring buffer when BASHDMESG_DEV_KMSG_FILE is set. */
-    if (do_clear) {
-        if (getenv ("BASHDMESG_DEV_KMSG_FILE")) return EXECUTION_SUCCESS;
-        if (syscall (SYS_syslog, SYSLOG_ACTION_CLEAR,
-                     (char *) NULL, 0) < 0) {
-            builtin_error ("clear ring buffer: %s",
-                           errno == EPERM ? "need CAP_SYSLOG" : strerror (errno));
-            return EXECUTION_FAILURE;
+int
+dmesg_builtin (WORD_LIST *list)
+{
+    enum { O_NOESCAPE = BOS_OPT_FIRST, O_SINCE, O_UNTIL, O_FORMAT };
+    static const struct bos_longopt longopts[] = {
+        { "buffer-size", BOS_REQ_ARG, 's' }, { "clear", BOS_NO_ARG, 'C' },
+        { "color", BOS_OPT_ARG, 'L' }, { "console-level", BOS_REQ_ARG, 'n' },
+        { "console-off", BOS_NO_ARG, 'D' }, { "console-on", BOS_NO_ARG, 'E' },
+        { "decode", BOS_NO_ARG, 'x' }, { "facility", BOS_REQ_ARG, 'f' },
+        { "file", BOS_REQ_ARG, 'F' }, { "follow", BOS_NO_ARG, 'w' },
+        { "follow-new", BOS_NO_ARG, 'W' }, { "force-prefix", BOS_NO_ARG, 'p' },
+        { "help", BOS_NO_ARG, 'h' }, { "human", BOS_NO_ARG, 'H' },
+        { "json", BOS_NO_ARG, 'J' }, { "kernel", BOS_NO_ARG, 'k' },
+        { "kmsg-file", BOS_REQ_ARG, 'K' }, { "level", BOS_REQ_ARG, 'l' },
+        { "noescape", BOS_NO_ARG, O_NOESCAPE }, { "nopager", BOS_NO_ARG, 'P' },
+        { "notime", BOS_NO_ARG, 't' }, { "raw", BOS_NO_ARG, 'r' },
+        { "read-clear", BOS_NO_ARG, 'c' }, { "reltime", BOS_NO_ARG, 'e' },
+        { "show-delta", BOS_NO_ARG, 'd' }, { "ctime", BOS_NO_ARG, 'T' },
+        { "since", BOS_REQ_ARG, O_SINCE }, { "syslog", BOS_NO_ARG, 'S' },
+        { "time-format", BOS_REQ_ARG, O_FORMAT }, { "until", BOS_REQ_ARG, O_UNTIL },
+        { "userspace", BOS_NO_ARG, 'u' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+    };
+    /* Options that exclude each other: a letter of one side with one of the
+       other, or any two where there is one side only. */
+    static const struct { const char *a, *b, *names; } exclusive[] = {
+        { "CDEcnr", NULL, "--clear --console-off --console-on --read-clear --console-level --raw" },
+        { "L", "r", "--color --raw" }, { "T", "r", "--ctime --raw" }, { "r", "x", "--raw --decode" },
+        { "d", "r", "--show-delta --raw" }, { "e", "r", "--reltime --raw" },
+        { "H", "r", "--human --raw" }, { "r", "t", "--raw --notime" },
+        { "F", "K", "--file --kmsg-file" },
+    };
+    const char *since = NULL, *until = NULL, *file = NULL;
+    const char *fixture = getenv ("BASHDMESG_DEV_KMSG_FILE");
+    int from = 0, color = 2, level = 0, size = 0, rc = EXECUTION_FAILURE, c, plain_filter = 0;
+    unsigned char seen[128] = "";
+    bd_view v;
+    bos_getopt g;
+
+    memset (&v, 0, sizeof v);
+    bos_getopt_init (&g, "dmesg", "CcDdEeF:f:HhJK:kL::l:n:iPprSs:TtuVWwx", longopts, list);
+    while ((c = bos_getopt_next (&g)) != -1) {
+        int format = -1;
+        if (c < 128) {
+            if (c != '?') seen[c] = 1;
+            for (size_t i = 0; i < sizeof exclusive / sizeof *exclusive; i++) {
+                int a = 0, b = 0;
+                for (const char *p = exclusive[i].a; *p; p++) a += seen[(int) *p];
+                for (const char *p = exclusive[i].b; p && *p; p++) b += seen[(int) *p];
+                if (exclusive[i].b ? a && b : a > 1) {
+                    builtin_error ("mutually exclusive arguments: %s", exclusive[i].names);
+                    goto done;
+                }
+            }
+        }
+        switch (c) {
+        case 'C': case 'c': case 'D': case 'E': case 'P': case 'W': case 'w': break;
+        case 'S': case 'F': case 'K': from = c; file = c == 'S' ? NULL : g.optarg; break;   /* the last counts */
+        case 'H': format = BD_RELTIME; color = 2; break;
+        case 'J': v.json = 1; break;
+        case 'p': v.prefix_lines = 1; break;
+        case 'r': v.raw = 1; break;
+        case 'x': v.decode = 1; break;
+        case 't': v.notime = 1; break;
+        case 'T': format = BD_CTIME; break;
+        case 'e': format = BD_RELTIME; break;
+        case 'd': format = BD_DELTA; break;
+        case 'k': v.facilities |= 1; plain_filter = 1; break;
+        case 'u': v.facilities |= ((1U << BD_FACILITY_COUNT) - 1) & ~1U; plain_filter = 1; break;
+        case O_NOESCAPE: v.noescape = 1; break;
+        case O_SINCE: since = g.optarg; break;
+        case O_UNTIL: until = g.optarg; break;
+        case O_FORMAT:
+            if (!strcmp (g.optarg, "notime")) { v.notime = 1; break; }
+            for (int i = 0; i < BD_NFORMATS; i++)
+                if (!strcmp (g.optarg, bd_formats[i])) format = i;
+            if (format < 0) { builtin_error ("unknown time format: %s", g.optarg); goto done; }
+            break;
+        case 'f': case 'l':
+            {
+                unsigned mask = c == 'f' ? bd_parse_mask (g.optarg, bd_facility_names, BD_FACILITY_COUNT)
+                                         : bd_parse_mask (g.optarg, bd_level_names, 8);
+                if (!mask) {
+                    builtin_error ("unknown %s '%s'", c == 'f' ? "facility" : "level", g.optarg);
+                    goto done;
+                }
+                *(c == 'f' ? &v.facilities : &v.levels) |= mask;
+                plain_filter = 1;
+                break;
+            }
+        case 'L':
+            {
+                const char *when = g.optarg && *g.optarg == '=' ? g.optarg + 1 : g.optarg;
+                color = !when || !strcmp (when, "auto") ? 2 : !strcmp (when, "always") ? 1
+                        : !strcmp (when, "never") ? 0 : -1;
+                if (color < 0) { builtin_error ("unsupported color mode: '%s'", when); goto done; }
+                break;
+            }
+        case 'n':
+            /* A number is the console's own level, 1 to 8; a name the last
+               level that appears there. */
+            level = g.optarg[0] >= '0' && g.optarg[0] <= '8' && !g.optarg[1] ? g.optarg[0] - '0'
+                    : bd_name_index (g.optarg, strlen (g.optarg), bd_level_names, 8) + 1;
+            if (!level && strcmp (g.optarg, "0")) { builtin_error ("unknown level '%s'", g.optarg); goto done; }
+            break;
+        case 's':
+            {
+                char *end;
+                errno = 0;
+                long n = strtol (g.optarg, &end, 10);
+                int wide = errno == ERANGE || n < 0 || n > INT_MAX;
+                if (end == g.optarg || *end || wide) {
+                    builtin_error ("invalid buffer size argument: '%s'%s", g.optarg,
+                                   end != g.optarg && !*end ? ": Numerical result out of range" : "");
+                    goto done;
+                }
+                size = n && n < 4096 ? 4096 : (int) n;
+                break;
+            }
+        case 'h': bd_usage (); rc = EXECUTION_SUCCESS; goto done;
+        case 'V': puts ("dmesg from util-linux 2.41.5"); rc = EXECUTION_SUCCESS; goto done;
+        default: goto done;
+        }
+        if (format >= 0) {
+            int i = 0;
+            while (i < v.nformats && v.formats[i] != format) i++;
+            if (i == v.nformats) v.formats[v.nformats++] = format;
         }
     }
-    return EXECUTION_SUCCESS;
+    if (g.noperands) {
+        builtin_error ("bad usage");
+        bos_try_help ("dmesg");
+        goto done;
+    }
+    if (from == 'F' && v.raw && plain_filter) {
+        builtin_error ("--raw can be used together with --level or --facility only when"
+                       " reading messages from /dev/kmsg");
+        goto done;
+    }
+    if (v.prefix_lines && (from == 'F' || from == 'S')) {
+        builtin_error ("only kmsg supports multi-line messages");
+        goto done;
+    }
+    /* The delta comes last. -d adds it to the time since boot, unless another
+       time was asked for; --time-format delta is the delta alone. */
+    {
+        int n = 0, delta = 0;
+        for (int i = 0; i < v.nformats; i++)
+            if (v.formats[i] == BD_DELTA) delta = 1;
+            else v.formats[n++] = v.formats[i];
+        if (!n && (!delta || seen['d'])) v.formats[n++] = BD_RAWTIME;
+        if (delta) v.formats[n++] = BD_DELTA;
+        v.nformats = n;
+    }
+    if (v.raw) { v.formats[0] = BD_RAWTIME; v.nformats = 1; v.notime = v.json ? v.notime : 0; }
+    v.boot = bd_boot_epoch ();
+    if ((since && bd_parse_time (since, v.boot, &v.since) < 0)
+        || (until && bd_parse_time (until, v.boot, &v.until) < 0)) {
+        builtin_error ("invalid time value \"%s\"", since && bd_parse_time (since, v.boot, &v.since) < 0 ? since : until);
+        goto done;
+    }
+    v.have_since = since != NULL;
+    v.have_until = until != NULL;
+    v.color = v.raw || v.json ? 0 : color == 2 ? bd_auto_color () : color;
+
+    if (seen['C']) rc = fixture ? EXECUTION_SUCCESS : bd_klogctl (SYSLOG_ACTION_CLEAR, 0);
+    else if (seen['D']) rc = bd_klogctl (BD_CONSOLE_OFF, 0);
+    else if (seen['E']) rc = bd_klogctl (BD_CONSOLE_ON, 0);
+    else if (seen['n']) rc = bd_klogctl (SYSLOG_ACTION_CONSOLE_LEVEL, level);
+    else {
+        struct stat st;
+        if (from == 'F' && stat (file, &st) == 0 && S_ISREG (st.st_mode) && !st.st_size) {
+            builtin_error ("cannot mmap: %s: %s", file, strerror (EINVAL));
+            goto done;
+        }
+        if (from == 'F')
+            rc = bd_show_file (&v, file);
+        else if (from == 'K') {
+            rc = bd_show_kmsg (&v, file, 1, 0);
+            if (rc == 2) { builtin_error ("cannot open %s: %s", file, strerror (errno)); rc = EXECUTION_FAILURE; }
+        } else if (from == 'S')
+            rc = bd_show_syslog (&v, size);
+        else {
+            rc = bd_show_kmsg (&v, bd_kmsg_path (), fixture != NULL, seen['W'] ? 'W' : seen['w'] ? 'w' : 0);
+            if (rc == 2 && fixture) {
+                builtin_error ("read kernel buffer failed: %s", strerror (errno));
+                rc = EXECUTION_FAILURE;
+            } else if (rc == 2)
+                rc = bd_show_syslog (&v, size);
+        }
+        if (v.json_records) puts ("\n   ]\n}");
+        if (seen['c'] && !fixture && bd_klogctl (SYSLOG_ACTION_CLEAR, 0) != EXECUTION_SUCCESS)
+            rc = EXECUTION_FAILURE;
+    }
+    if (rc == EXECUTION_SUCCESS) rc = sh_chkwrite (rc);
+done:
+    bos_getopt_free (&g);
+    return rc;
 }
 
 char *dmesg_doc[] = {
     "Read / control the kernel ring buffer via /dev/kmsg.",
     "",
-    "    dmesg [-k] [-T] [-r] [-t] [-x] [--since S] [--until S]",
-    "               [-f FACILITIES] [-l LEVELS] [-w|--follow] [-n LEVEL] [-c]",
+    "The options are those of util-linux; dmesg --help lists them. --since S",
+    "and --until S also take a number of seconds since boot.",
     "",
-    "    -k, --kernel  kernel-facility messages only",
-    "    -T, --ctime   human-readable wall-clock timestamps",
-    "    -r, --raw   raw output (keeps the leading <priority> column)",
-    "    -x          decode facility and level names (may be combined with -t)",
-    "                -r is incompatible with -t, -T and -x",
-    "    -t, --notime  suppress the timestamp column",
-    "    -f FACILS   comma list: kern,user,mail,daemon,auth,syslog,...",
-    "    -l LEVELS   comma list: emerg,alert,crit,err,warn,notice,info,debug",
-    "    --since S   records at/after S seconds since boot",
-    "    --until S   records at/before S seconds since boot",
-    "    -w, --follow",
-    "                wait for new records after the current drain",
-    "    -n LEVEL    set console log level (needs CAP_SYSLOG)",
-    "    -c          clear ring buffer after printing (needs CAP_SYSLOG)",
-    "",
-    "Reads /dev/kmsg non-blocking, stopping at the current end of the",
-    "ring buffer unless --follow is set. Set $BASHDMESG_DEV_KMSG_FILE to point at a fixture",
-    "file for testing without root; -c is suppressed in that mode so",
-    "the host's real ring buffer is never touched.",
+    "$BASHDMESG_DEV_KMSG_FILE names a file in the format of /dev/kmsg to read",
+    "instead, and BASHDMESG_BOOT_EPOCH the time of the boot, for tests without",
+    "root. The real buffer is then never cleared.",
     (char *)NULL
 };
 
@@ -772,6 +1096,6 @@ struct builtin dmesg_struct = {
     dmesg_builtin,
     BUILTIN_ENABLED,
     dmesg_doc,
-    "dmesg [-k] [-T] [-r] [-t] [-x] [--since S] [--until S] [-f FACILITIES] [-l LEVELS] [-w|--follow] [-n LEVEL] [-c]",
+    "dmesg [options]",
     0
 };
