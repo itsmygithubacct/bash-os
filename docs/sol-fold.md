@@ -15,6 +15,9 @@ Byte mode extends the existing ASCII span path to every byte except newline,
 including non-ASCII and controls. Its span scan records both spaces and tabs
 for `-s`; other modes retain the ASCII-only shortcut.
 
+The `-c` (characters) mode described below was removed after 0.1.7: GNU fold 9.7
+rejects the option, and so does this one now.
+
 ## Counting contract
 
 | Input | `-b` | `-c` | Display columns |

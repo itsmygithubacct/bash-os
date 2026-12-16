@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "fold",
-  "reference": "GNU coreutils fold from the runner's reference PATH for parity cases. The -c UTF-8 character-count contract is independently taken from docs/sol-fold.md and strict UTF-8 byte encodings; Bash type/help metadata is asserted directly.",
+  "reference": "GNU coreutils fold from the runner's reference PATH for parity cases. Bash type/help metadata is asserted directly.",
   "coverage": [
     "Default 80-column behavior and explicit-width wrapping, including an unterminated final line.",
     "Byte mode over NUL, multibyte bytes, spaces, and tabs, with and without word wrapping.",
@@ -9,10 +9,9 @@
     "Space and tab word-wrap behavior, including words longer than the selected width.",
     "Ordered file operands, empty files, repeated stdin operands, and per-file column reset.",
     "A leading-dash filename protected by --, invalid width status, and continuation after a missing input file.",
-    "Bash type/help metadata and the documented -c scalar counting and malformed-byte preservation contract."
+    "Bash type/help metadata."
   ],
   "exclusions": [
-    "GNU fold has no matching -c character-count option; that behavior is checked against the independent documented UTF-8 contract.",
     "Locale-dependent non-ASCII display widths are not compared; parity display-column cases use ASCII and LC_ALL=C.",
     "Incremental output while a producer remains open is deferred because this fixture runner has no concurrent open-producer or PTY driver."
   ],
@@ -115,13 +114,15 @@
       "stderr": "nonempty"
     },
     {
-      "id": "utf8_character_contract",
-      "kind": "contract",
-      "purpose": "Check the documented -c rule that each valid UTF-8 scalar and each malformed byte counts as one, while preserving input bytes.",
-      "script": "printf '\\303\\251\\347\\225\\214ab\\nA\\300\\200B\\n' | fold -c -w2",
+      "id": "no_character_option",
+      "kind": "parity",
+      "purpose": "-c is not an option of Debian 13's fold (r134-a2-034), alone or in a cluster, nor is --characters.",
+      "script": "rc=0\nprintf 'abcdef\\n' | fold -c -w 3 || rc=$?\necho \"rc=$rc\"\nrc=0\nprintf 'abcdef\\n' | fold -sc -w 3 || rc=$?\necho \"rc=$rc\"\nrc=0\nprintf 'abcdef\\n' | fold --characters -w 3 || rc=$?\necho \"rc=$rc\"",
+      "requires": [
+        "fold"
+      ],
       "expected_status": 0,
-      "stdout_base64": "w6nnlYwKYWIKQcAKgEIK",
-      "stderr": "empty"
+      "stderr": "nonempty"
     },
     {
       "id": "incremental_open_producer",
