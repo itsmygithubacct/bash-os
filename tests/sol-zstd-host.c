@@ -17,8 +17,6 @@
 
 /* The parts of the shell that QUIT uses. */
 volatile sig_atomic_t interrupt_state, terminating_signal;
-sighandler termsig_handler (int sig) { exit (128 + sig); }
-void throw_to_top_level (void) { exit (130); }
 
 static int allocation = -1, read_fault, write_fault, short_io;
 static int close_fault, mode_fault, times_fault, publish_fault, remove_fault;
