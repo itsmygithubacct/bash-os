@@ -34,6 +34,8 @@ EMPTY_SHA = hashlib.sha256(b'').hexdigest()
 INDEX_LEN = 80
 SUFFIX = '/mutants/m00895.index'
 assert len(SUFFIX) == 21
+# Real git lists this damaged index in one of two ways, by its own heap layout.
+LAYOUT_DEPENDENT = {'m00895.index'}
 WORK_LEN = INDEX_LEN - len(SUFFIX)
 
 V1 = [
@@ -304,9 +306,9 @@ def check_case(binary, case, oracle, live, work, env, entries):
         if live:
             proc = run_git(oracle, repo, dst, env, kind == 'hang')
             obs = observe(proc)
-            if kind == 'overrun':
+            if kind == 'overrun' or key in LAYOUT_DEPENDENT:
                 if not live_ok(kind, proc, obs, entry):
-                    print('NOTE', key, 'overrun live git differs from the record;',
+                    print('NOTE', key, kind, 'live git differs from the record;',
                           'the builtin check stays strict',
                           'exit', obs['exit'], 'out', len(proc.stdout))
             elif not live_ok(kind, proc, obs, entry):

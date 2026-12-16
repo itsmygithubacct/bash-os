@@ -29,6 +29,8 @@ check() {
   shift 3
   ( cd "$work" && PATH="$d/bin:$PATH" "$@" >"$d/out" 2>"$d/err" )
   rc=$?
+  # A core_pattern that pipes to a handler dumps core whatever ulimit -c says.
+  sed -i 's/^\(Segmentation fault\) (core dumped)$/\1/' "$d/err"
   # dash prints in the order it reaps the processes; compare a pipeline's
   # lines as a set
   [[ $name == *pipeline ]] && { sort "$d/err" >"$d/err.sorted"; mv "$d/err.sorted" "$d/err"; }
