@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "loadable": "at",
+  "reference": "Debian 13's at 3.2.5: each case's output is what its at, atq, atrm and batch print for the same words. The private spool stands in for the system queue and no job is run.",
+  "coverage": [
+    "Every form of time, date and increment, and the errors for the rest",
+    "Times relative to the clock",
+    "The text at -c prints",
+    "Listing selected jobs and the errors for wrong words"
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "time-words",
+      "kind": "contract",
+      "purpose": "r134-a6-004, 005: at reads a time of day, a date and an increment in any of the forms of Debian's at, and shows when the job will run. Forms that name a whole date do not depend on the clock.",
+      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\nwhen() {\n  local o rc=0\n  o=$(printf x | at $1 2>&1) || rc=$?\n  o=${o#warning: commands will be executed using /bin/sh$'\\n'}\n  [[ $o != job* ]] || o=${o#job * at }\n  printf '%s: %s\\n' \"$1\" \"${o//$'\\n'/|}\"\n}\nwhile IFS= read -r t; do when \"$t\"; done <<'X'\nnoon 2030-01-05\n5pm jan 5 2030\n5 pm 5 january 2030\n5:30PM 1/5/2030\n17.30 5.1.2030\n1730 010530\n0:15 01052030\n12am jan 5, 2030\n12pm jan 5 30\nteatime 2030-01-05 + 3 days\nmidnight jan 31 2030 + 1 month\nnoon utc 2030-01-05\nnoon2030-01-05+2hours\n10:00 2030-01-05 - 90 minutes\n2400 2030-01-05\n13pm jan 5 2030\n25:00\n10:61\nnoon feb 30 2030 x\nnoon 2030-02-30\nnoon 2030-13-01\nnoon someday\n930\n1900000000\n+5 minutes\nnoon noon\nnow + 1 parsec\nnoon 2001-01-01\nX",
+      "expected_status": 0,
+      "stdout": "noon 2030-01-05: Sat Jan  5 12:00:00 2030\n5pm jan 5 2030: Sat Jan  5 17:00:00 2030\n5 pm 5 january 2030: Sat Jan  5 17:00:00 2030\n5:30PM 1/5/2030: Sat Jan  5 17:30:00 2030\n17.30 5.1.2030: Sat Jan  5 17:30:00 2030\n1730 010530: Sat Jan  5 17:30:00 2030\n0:15 01052030: Sat Jan  5 00:15:00 2030\n12am jan 5, 2030: Sat Jan  5 00:00:00 2030\n12pm jan 5 30: Sat Jan  5 12:00:00 2030\nteatime 2030-01-05 + 3 days: Tue Jan  8 16:00:00 2030\nmidnight jan 31 2030 + 1 month: Sun Mar  3 00:00:00 2030\nnoon utc 2030-01-05: Sat Jan  5 12:00:00 2030\nnoon2030-01-05+2hours: Sat Jan  5 14:00:00 2030\n10:00 2030-01-05 - 90 minutes: Sat Jan  5 08:30:00 2030\n2400 2030-01-05: Sun Jan  6 00:00:00 2030\n13pm jan 5 2030: Hour too large for PM. Last token seen: pm|Garbled time\n25:00: Problem in hours specification. Last token seen: 25:00|Garbled time\n10:61: Problem in minutes specification. Last token seen: 10:61|Garbled time\nnoon feb 30 2030 x: syntax error. Last token seen: x|Garbled time\nnoon 2030-02-30: Error in day of month. Last token seen: 2030-02-30|Garbled time\nnoon 2030-13-01: Error in month number. Last token seen: 2030-13-01|Garbled time\nnoon someday: syntax error. Last token seen: s|Garbled time\n930: syntax error. Last token seen: 930|Garbled time\n1900000000: syntax error. Last token seen: 1900000000|Garbled time\n+5 minutes: syntax error. Last token seen: +|Garbled time\nnoon noon: syntax error. Last token seen: noon|Garbled time\nnow + 1 parsec: syntax error. Last token seen: p|Garbled time\nnoon 2001-01-01: at: refusing to create job destined in the past\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "relative-times",
+      "kind": "contract",
+      "purpose": "r134-a6-004: times that depend on the clock: the next such time of day, the weekday after today, whole minutes, and increments.",
+      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\nexport TZ=UTC0\n/usr/bin/python3 - \"$BASH\" <<'PY'\nimport datetime as d, re, subprocess, sys\ndef at(words):\n    r = subprocess.run([sys.argv[1], '--norc', '-c', 'at $1', 'bash', words], input='x', text=True, capture_output=True)\n    m = re.search('^job [0-9]+ at (.+)$', r.stderr, re.M)\n    assert r.returncode == 0 and m, (words, r)\n    return d.datetime.strptime(m[1], '%a %b %d %H:%M:%S %Y')\ndef want(now):\n    m = now.replace(second=0, microsecond=0)\n    day = d.timedelta(days=1)\n    next = lambda t: t if t >= now else t + day\n    noon = m.replace(hour=12, minute=0)\n    ahead = lambda n: ((n - m.weekday() - 1) % 7 + 1) * day\n    return {'now': m, 'now + 1 min': m + d.timedelta(minutes=1), 'now+90minutes': m + d.timedelta(minutes=90),\n            'now + 2 weeks': m + 14 * day, 'NOON': next(noon), 'noon today + 1 day': noon + day, 'tomorrow': m + day,\n            '12:00 tomorrow': noon + day, 'friday': m + ahead(4), 'noon next friday': noon + ahead(4),\n            'next week': m + 7 * day, 'noon + 1 day': next(noon) + day}\nnow = lambda: d.datetime.now(d.timezone.utc).replace(tzinfo=None)\nfor words in want(now()):\n    before = want(now())[words]; got = at(words); after = want(now())[words]\n    assert before <= got <= after, (words, before, got)\nprint('ok')\nPY",
+      "expected_status": 0,
+      "stdout": "ok\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "job-text",
+      "kind": "contract",
+      "purpose": "r134-a6-038: at -c prints the job as Debian saves it: the shell line, owner and mail lines, umask, variables quoted for the shell, the directory, and the commands. Variables of the terminal and the shell itself are left out. at -m, -M and -u set the mail line.",
+      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\numask 027\n(\n  export PLAIN=a/b:c.d-e+f=g,h@i%j_k ODD=$'a b\\'c\"d\\\\e$f`g!h~i#j\\nk\\tl' EMPTY= TERM=foo DISPLAY=:1 SHELL=/bin/zz\n  echo 'echo hi' | at @1893499200\n) 2>/dev/null\numask 22\nat -c 1 > text\nme=$(id -un) ids=\"uid=$(id -u) gid=$(id -g)\"\nwhile IFS= read -r line; do\n  line=${line/\"$ids\"/IDS}; line=${line/\"# mail $me\"/# mail ME}\n  case $line in\n    *export\\ PLAIN|*export\\ ODD|*export\\ EMPTY|k*|'# '*|'#!'*|umask*|*export\\ TERM|*export\\ SHELL|*export\\ DISPLAY|*export\\ BASHCRON*|ODD=*) printf '%s\\n' \"$line\" ;;\n    'cd '*) printf 'cd\\n'; while IFS= read -r line; do printf '%s\\n' \"$line\"; done ;;\n  esac\ndone < text\nfor o in -m -M \"-u $(id -un)\"; do at $o @1893499200 <<< x 2>/dev/null; done\nfor j in 2 3 4; do at -c $j; done | while IFS= read -r line; do [[ $line != '# mail'* ]] || printf '%s\\n' \"${line/ $me / ME }\"; done",
+      "expected_status": 0,
+      "stdout": "#!/bin/sh\n# atrun IDS\n# mail ME 0\numask 27\nEMPTY=; export EMPTY\nODD=a\\ b\\'c\\\"d\\\\e\\$f\\`g\\!h\\~i#j\"\n\"k\\\tl; export ODD\nPLAIN=a/b:c.d-e+f=g,h@i%j_k; export PLAIN\ncd\n\t echo 'Execution directory inaccessible' >&2\n\t exit 1\n}\necho hi\n\n# mail ME 1\n# mail ME -1\n# mail ME 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "listing-and-errors",
+      "kind": "contract",
+      "purpose": "r134-a6-009, 010: at -l takes job numbers, a queue and a time format; errors have Debian's wording and status 1.",
+      "script": "export BASHCRON_SPOOL_DIR=spool BASHCRON_ETC_DIR=etc\nmkdir etc\n: > etc/at.deny\nat -q b @1893499200 <<< x 2>/dev/null; at @1893502800 <<< x 2>/dev/null\nme=$(id -un)\nrun() { local rc=0; \"$@\" >out 2>err </dev/null || rc=$?; printf '%s: %s\\n' \"$*\" \"$rc\"; local l; while IFS= read -r l; do printf '  %s\\n' \"${l/ $me/ ME}\"; done < <(while IFS= read -r l; do echo \"$l\"; done <out; IFS= read -r l <err && echo \"${l#*: at: }\"); }\nexport TZ=UTC0\nrun at -l\nrun at -l 2\nrun at -l 99\nrun at -l x\nrun at -l -q b\nrun at -l -o '%F %H' 1 2\nrun at -c 99\nrun at -c x\nrun at -r 99\nrun at\nrun at -z noon\nrun at -q 1 noon\nrun at -f missing noon\nrun at -t 203013011200\nrun at -t 203001011200 noon\nrun at noon 2001-01-01",
+      "expected_status": 0,
+      "stdout": "at -l: 0\n  1\tTue Jan  1 12:00:00 2030 b ME\n  2\tTue Jan  1 13:00:00 2030 a ME\nat -l 2: 0\n  2\tTue Jan  1 13:00:00 2030 a ME\nat -l 99: 0\nat -l x: 1\n  at: invalid job number\nat -l -q b: 0\n  1\tTue Jan  1 12:00:00 2030 b ME\nat -l -o %F %H 1 2: 0\n  1\t2030-01-01 12 b ME\n  2\t2030-01-01 13 a ME\nat -c 99: 1\n  Cannot find jobid 99\nat -c x: 1\n  at: unknown jobid: x\nat -r 99: 1\n  Cannot find jobid 99\nat: 1\n  Garbled time\nat -z noon: 1\n  at: invalid option -- 'z'\nat -q 1 noon: 1\n  Usage: at [-V] [-q queue] [-f file] [-u user] [-mMlbv] time\nat -f missing noon: 1\n  warning: commands will be executed using /bin/sh\nat -t 203013011200: 1\n  invalid date format: 203013011200\nat -t 203001011200 noon: 1\n  Cannot give time twice.\nat noon 2001-01-01: 1\n  at: refusing to create job destined in the past\n",
+      "stderr": "empty"
+    }
+  ]
+}
