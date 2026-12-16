@@ -295,10 +295,9 @@
       "purpose": "-s with several columns keeps the column positions of input tabs, +PAGE with more than digits is a file name, and option values are checked as GNU pr does.",
       "requires": [
         "pr",
-        "od",
-        "head"
+        "od"
       ],
-      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nprintf 'a\\tb\\tc\\nd\\te\\tf\\ng\\th\\n' > p\nfor o in '-2 -s' '-3 -s:' '-2 -S' '-2 -S+' '-2 -s -a' '-2 -e' '-2 -i' '-2'; do echo \"$o\"; pr -t -l 2 $o p | od -c; done\npr -m -s -t p n | od -c | head -n 8\nt pr -t +x f; t pr -t +2x f; t pr -t +1 f; t pr -t +0 f; t pr -t +2:1 f; t pr -t -1 -2 -l 5 f\nfor o in -l -w -W -o -N; do t pr -t \"$o\" x f; t pr -t \"$o\" 0 f; t pr -t \"$o\" -1 f; done; t pr -m -2 f; t pr -a -m f; t pr missing; t pr 'no such'; t pr dir; t pr --n f\n",
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nprintf 'a\\tb\\tc\\nd\\te\\tf\\ng\\th\\n' > p\nfor o in '-2 -s' '-3 -s:' '-2 -S' '-2 -S+' '-2 -s -a' '-2 -e' '-2 -i' '-2'; do echo \"$o\"; pr -t -l 2 $o p | od -c; done\npr -m -s -t p n | od -c\nt pr -t +x f; t pr -t +2x f; t pr -t +1 f; t pr -t +0 f; t pr -t +2:1 f; t pr -t -1 -2 -l 5 f\nfor o in -l -w -W -o -N; do t pr -t \"$o\" x f; t pr -t \"$o\" 0 f; t pr -t \"$o\" -1 f; done; t pr -m -2 f; t pr -a -m f; t pr missing; t pr 'no such'; t pr dir; t pr --n f\n",
       "expected_status": 0,
       "stderr": "exact"
     }
