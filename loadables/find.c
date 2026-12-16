@@ -340,7 +340,7 @@ bf_parse_perm_mode (const char *s, mode_t *out)
     if (all_octal) {
         char *end;
         long mode = strtol (s, &end, 8);
-        if (*end || mode < 0) return -1;
+        if (*end || mode < 0 || mode > 07777) return -1;
         *out = (mode_t) mode;
         return 0;
     }
@@ -580,6 +580,33 @@ bf_files_options (bf_parse *p, bf_ctx *ctx)
     return 1;
 }
 
+/* OP, an operator or "(", wants an expression next. Says so and returns 1
+   when the command line ends there, or has ")" or a binary operator. */
+static int
+bf_no_operand (bf_parse *p, bf_ctx *ctx, const char *op)
+{
+    const char *t = bf_peek (p);
+    if (!t) {
+        if (op[0] == '(')
+            builtin_error ("invalid expression; expected to find a ')' but didn't see one. "
+                           "Perhaps you need an extra predicate after '('");
+        else if (ctx->had_action) builtin_error ("invalid expression");
+        else builtin_error ("expected an expression after '%s'", op);
+        return 1;
+    }
+    if (!strcmp (t, ")")) {
+        if (op[0] == '(') builtin_error ("invalid expression; empty parentheses are not allowed.");
+        else builtin_error ("expected an expression between '%s' and ')'", op);
+        return 1;
+    }
+    if (!strcmp (t, ",") || !strcmp (t, "-o") || !strcmp (t, "-or")
+        || !strcmp (t, "-a") || !strcmp (t, "-and")) {
+        builtin_error ("invalid expression; you have used a binary operator '%s' with nothing before it.", t);
+        return 1;
+    }
+    return 0;
+}
+
 static bf_expr *
 bf_parse_primary (bf_parse *p, bf_ctx *ctx)
 {
@@ -589,15 +616,20 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
 
     if (!strcmp (t, "(")) {
         bf_advance (p);
+        if (!bf_files_options (p, ctx) || bf_no_operand (p, ctx, "(")) return NULL;
         bf_expr *inner = bf_parse_list (p, ctx);
-        if (!inner && ctx->early_exit) return NULL;
-        if (!inner || !bf_peek (p) || strcmp (bf_peek (p), ")") != 0)
-            { bf_free (inner); builtin_error ("expected )"); return NULL; }
+        if (!inner) return NULL;
+        if (!bf_peek (p) || strcmp (bf_peek (p), ")") != 0) {
+            bf_free (inner);
+            builtin_error ("invalid expression; I was expecting to find a ')' somewhere but did not see one.");
+            return NULL;
+        }
         bf_advance (p);
         return inner;
     }
     if (!strcmp (t, "!") || !strcmp (t, "-not")) {
         bf_advance (p);
+        if (!bf_files_options (p, ctx) || bf_no_operand (p, ctx, t)) return NULL;
         bf_expr *inner = bf_parse_primary (p, ctx);
         if (!inner) return NULL;
         bf_expr *e = bf_alloc (BF_NOT);
@@ -750,6 +782,9 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
         }
         if (e->exec_argc == 0 || (tok == NULL)) {
             bf_free (e);
+            if (tok)
+                builtin_error ("invalid argument `%s' to `%s'", tok, t);
+            else
             builtin_error ("missing argument to `%s'", t);
             return NULL;
         }
@@ -897,7 +932,7 @@ bf_parse_primary (bf_parse *p, bf_ctx *ctx)
             else if (*m == '/') { op = 'n'; m++; }
             mode_t mode = 0;
             if (bf_parse_perm_mode (m, &mode) != 0)
-                { bf_free (e); builtin_error ("-perm: bad mode: %s", arg); return NULL; }
+                { bf_free (e); char *q = bos_quote (arg); builtin_error ("invalid mode %s", q ? q : arg); free (q); return NULL; }
             if (op == 'n' && !mode)
                 builtin_warning ("mode pattern %s is equivalent to /000 and matches all files", arg);
             e->nval = mode;
@@ -1054,7 +1089,10 @@ bf_parse_and (bf_parse *p, bf_ctx *ctx)
         const char *op = bf_peek (p);
         if (!op || !strcmp (op, ")") || !strcmp (op, ",") ||
             !strcmp (op, "-o") || !strcmp (op, "-or")) break;
-        if (!strcmp (op, "-a") || !strcmp (op, "-and")) bf_advance (p);
+        if (!strcmp (op, "-a") || !strcmp (op, "-and")) {
+            bf_advance (p);
+            if (!bf_files_options (p, ctx) || bf_no_operand (p, ctx, op)) { bf_free (lhs); return NULL; }
+        }
         bf_expr *rhs = bf_parse_primary (p, ctx);
         if (!rhs) { bf_free (lhs); return NULL; }
         bf_expr *and_node = bf_alloc (BF_AND);
@@ -1072,7 +1110,9 @@ bf_parse_or (bf_parse *p, bf_ctx *ctx)
     if (!lhs) return NULL;
     while (bf_peek (p) && (!strcmp (bf_peek (p), "-o") || !strcmp (bf_peek (p), "-or")))
     {
+        const char *op = bf_peek (p);
         bf_advance (p);
+        if (!bf_files_options (p, ctx) || bf_no_operand (p, ctx, op)) { bf_free (lhs); return NULL; }
         bf_expr *rhs = bf_parse_and (p, ctx);
         if (!rhs) { bf_free (lhs); return NULL; }
         bf_expr *or_node = bf_alloc (BF_OR);
@@ -1089,6 +1129,7 @@ bf_parse_list (bf_parse *p, bf_ctx *ctx)
     bf_expr *lhs = bf_parse_or (p, ctx);
     while (lhs && bf_peek (p) && !strcmp (bf_peek (p), ",")) {
         bf_advance (p);
+        if (!bf_files_options (p, ctx) || bf_no_operand (p, ctx, ",")) { bf_free (lhs); return NULL; }
         bf_expr *rhs = bf_parse_or (p, ctx);
         if (!rhs) { bf_free (lhs); return NULL; }
         bf_expr *node = bf_alloc (BF_COMMA);
@@ -2703,7 +2744,9 @@ find_builtin (WORD_LIST *list)
     if (!bf_files_options (&pp, &ctx)) { free (argv); return EXECUTION_FAILURE; }
     if (pp.pos < pp.argc)
     {
-        ctx.root = bf_parse_list (&pp, &ctx);
+        ctx.root = bf_no_operand (&pp, &ctx, "") ? NULL : bf_parse_list (&pp, &ctx);
+        if (ctx.root && pp.pos < pp.argc && !strcmp (pp.argv[pp.pos], ")"))
+            builtin_error ("you have too many ')'");
         if (ctx.early_exit)
         {
             bf_free (ctx.root);

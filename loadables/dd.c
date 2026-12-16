@@ -442,13 +442,17 @@ static void
 dd_position_error (const char *name, const char *what, int err, int status_none, int status_noxfer);
 
 /* Skip bytes on input. Try lseek first; if input is a pipe /
-   non-seekable, fall back to read-and-discard (POSIX skip semantic). */
+   non-seekable, fall back to read-and-discard (POSIX skip semantic).
+   Returns -1 on error and 1 when the input ends before NBYTES. */
 static int
 dd_skip_bytes (int fd, long long nbytes)
 {
     if (nbytes <= 0) return 0;
-    off_t total = (off_t) nbytes;
-    if (lseek (fd, total, SEEK_CUR) >= 0) return 0;
+    off_t total = (off_t) nbytes, at;
+    struct stat st;
+    if ((at = lseek (fd, total, SEEK_CUR)) >= 0)
+        return fstat (fd, &st) == 0 && S_ISREG (st.st_mode)
+               && st.st_size > 0 && at > st.st_size;
     if (errno != ESPIPE) return -1;
     /* Pipe: read+discard. */
     char buf[8192];
@@ -459,7 +463,7 @@ dd_skip_bytes (int fd, long long nbytes)
         if (r == 0) break;
         total -= r;
     }
-    return 0;
+    return total > 0;
 }
 
 static double
@@ -758,11 +762,11 @@ dd_builtin (WORD_LIST *list)
             if (dd_parse_nonnegative (val, &count) < 0) goto bad_size;
             if (val[strlen (val) - 1] == 'B') iflag |= DDI_COUNT_BYTES;
         }
-        else if (K ("skip")) {
+        else if (K ("skip") || K ("iseek")) {
             if (dd_parse_nonnegative (val, &skip) < 0) goto bad_size;
             if (val[strlen (val) - 1] == 'B') iflag |= DDI_SKIP_BYTES;
         }
-        else if (K ("seek")) {
+        else if (K ("seek") || K ("oseek")) {
             if (dd_parse_nonnegative (val, &seek) < 0) goto bad_size;
             if (val[strlen (val) - 1] == 'B') oflag |= DDO_SEEK_BYTES;
         }
@@ -855,7 +859,14 @@ dd_builtin (WORD_LIST *list)
     }
 
     /* Apply skip / seek. */
-    if (skip > 0 && dd_skip_bytes (ifd, skip_bytes) < 0) {
+    int skipped = skip > 0 ? dd_skip_bytes (ifd, skip_bytes) : 0;
+    if (skipped > 0 && !(status & DDS_NONE)) {
+        /* As GNU dd says it; nothing is copied, and the status is 0. */
+        char *q = bos_quotef (input_owned ? iname : "standard input");
+        fprintf (stderr, "dd: %s: cannot skip to specified offset\n", q ? q : iname);
+        free (q);
+    }
+    if (skipped < 0) {
         dd_position_error (input_owned ? iname : "standard input", "cannot skip", errno,
                            status & DDS_NONE, status & DDS_NOXFER);
         if (input_owned) close (ifd);

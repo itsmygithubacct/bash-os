@@ -361,8 +361,21 @@
       "id": "r76-a3-005-directory",
       "kind": "parity",
       "purpose": "A directory is reported as a directory, not as a read of that directory. A missing file keeps the open error.",
-      "requires": ["cksum"],
+      "requires": [
+        "cksum"
+      ],
       "script": "cksum . || echo rc=$?\ncksum nosuch || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "debug-option",
+      "kind": "parity",
+      "purpose": "r134-a3-027: --debug is accepted; what it says depends on the processor.",
+      "requires": [
+        "cksum"
+      ],
+      "script": "echo 1 > a; cksum --debug a 2>/dev/null; cksum --debug -a sha256 a; cksum --debug -a crc32b a a 2>/dev/null; cksum --debug < a 2>/dev/null\n",
       "expected_status": 0,
       "stderr": "exact"
     }

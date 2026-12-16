@@ -190,7 +190,7 @@ cmp_builtin (WORD_LIST *list)
     g.no_hint = 1;
     while ((c = bos_getopt_next (&g)) != -1) {
         switch (c) {
-        case 'b': bflag = 1; break;
+        case 'b': case 'c': bflag = 1; break;
         case 'l': lflag = 1; break;
         case 's': sflag = 1; break;
         case 'i': {

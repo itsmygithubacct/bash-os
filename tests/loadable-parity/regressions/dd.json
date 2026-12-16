@@ -88,6 +88,18 @@
       "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\nprintf '%025d' 0 > f\ndd if=f of=o bs=10 2>&1 | head -n 2; wc -c < o\ndd if=f of=o2 ibs=7 obs=3 2>&1 | head -n 2\ndd if=f of=u conv=ucase ibs=7 obs=3 2>&1 | head -n 2; wc -c < u\ndd if=f bs=4 count=2 iflag=count_bytes status=none; echo\ne dd --bogus\ne dd -@\ne dd bs=x\ne dd foo\ne dd if=nosuch\ne dd count=-1\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "skip-past-the-end",
+      "kind": "parity",
+      "purpose": "r134-a3-028: a skip past the end of the input is said, with status 0.",
+      "requires": [
+        "dd",
+        "cat"
+      ],
+      "script": "set +e\necho 1 > a; echo 2 > 'a b'; : > empty; D='of=b status=noxfer'\nd() { dd \"$@\" $D; echo \"rc=$? $(cat -v b)\"; }\nd if=a bs=1K skip=10; d if=a bs=1 skip=2; d if=a bs=1 skip=3; d if=a bs=1 skip=1; d if='a b' skip=9; d if=empty skip=1; d if=/dev/null skip=1; d if=a skip=4 iflag=skip_bytes; d if=a iseek=3 bs=1; d if=a oseek=1 bs=1\ncat a | d bs=1 skip=2; cat a | d bs=1 skip=3; cat empty | d skip=1; d bs=1 skip=3 < a\ndd if=a of=b skip=9 status=none; echo \"rc=$?\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -687,6 +687,19 @@
       "script": "printf '\\303\\251\\303\\250\\303\\252\\303\\253\\303\\240\\303\\242\\303\\244\\303\\264\\n' > a\nprintf 'x\\n' > b\nunset LC_ALL LC_CTYPE LANG\ndiff -y -W 40 a b || echo rc=$?\nexport LANG=C.UTF-8\ndiff -y -W 40 a b || echo rc=$?\nexport LC_CTYPE=C\ndiff -y -W 40 a b || echo rc=$?\nexport LC_ALL=C.UTF-8\ndiff -y -W 40 a b || echo rc=$?\nexport LC_ALL=C\ndiff -y -W 40 a b || echo rc=$?",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "dangling-link-with-new-file",
+      "kind": "parity",
+      "purpose": "r134-a3-012: with -N a listed name that cannot be reached, such as a dangling link, is an error and not an empty file.",
+      "requires": [
+        "diff",
+        "mkdir",
+        "ln"
+      ],
+      "script": "set +e\nmkdir A B; ln -s nope A/l; echo 1 > B/l; ln -s nope A/only; ln -s nope B/ob; ln -s n1 A/both; ln -s n2 B/both; mkdir A/d; ln -s nope B/d; echo f > A/f\nfor o in -r -rN -rq -rNq '-r --unidirectional-new-file'; do echo \"== $o\"; diff $o A B; echo \"rc=$?\"; diff $o B A; echo \"rc=$?\"; done\ndiff -N A/l A/f; echo \"rc=$?\"; diff -N nofile A/f; echo \"rc=$?\"; diff -N A/f nofile; echo \"rc=$?\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

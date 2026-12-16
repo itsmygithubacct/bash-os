@@ -825,6 +825,18 @@
       "script": "mkdir -p 'lib/my album/sub'\nln -s .. 'lib/my album/sub/up'\nfor locale in C C.UTF-8; do\n  LC_ALL=$locale find -L lib -type f || echo \"$?\"\ndone\nrm 'lib/my album/sub/up'\nln -s 'my album' lib/alias\n: > 'lib/my album/file'\nfind -L lib -type f | sort\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "expression-errors",
+      "kind": "parity",
+      "purpose": "r134-a3-024: what is wrong with an expression is said in the words of GNU find.",
+      "requires": [
+        "find",
+        "mkdir"
+      ],
+      "script": "set +e\nmkdir t; cd t\nf() { find \"$@\"; echo \"rc=$?\"; }\nfor o in -o -a , ! -or -and -not; do f . -name a $o; f . -print $o; f . \\( -name a $o \\); done\nfor o in -o -a -or -and; do f . $o -name a; f . -name a -o $o -name b; f . ! $o -name b; done\nf . -name a , , ; f . \\( -name x; f . \\( -name x -o; f . \\(; f . \\( \\); f . -name a \\); f . \\( -name a \\) \\) ; f . -name a \\( \\); f . \\( -name a \\) \\(; f . ! ; f . ! \\( ; f . -quit -o; f . -name a -o -print -o\nfor m in 999 u+q '' /999 -8 77777 a=q u; do f . -perm \"$m\"; done\nf . -exec \\; ; f . -exec echo; f . ! ! -name a; f . \\( -name a \\) \\( -name b \\)\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

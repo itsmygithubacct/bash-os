@@ -720,6 +720,15 @@ static int cksum_main (WORD_LIST *);
 
 /* Options may follow the operands and short options may share a word, as
    getopt allows (round 69, a7-003). */
+/* --debug: how a CRC is worked out. GNU cksum names the processor feature
+   it uses, and says nothing for the other algorithms; here it is a table. */
+static void
+bck_debug (enum bck_alg alg)
+{
+    if (alg == BCK_ALG_CRC || alg == BCK_ALG_CRC32B)
+        builtin_error ("using a lookup table, no hardware support");
+}
+
 int
 cksum_builtin (WORD_LIST *list)
 {
@@ -747,7 +756,7 @@ cksum_main (WORD_LIST *list)
     int rc = EXECUTION_SUCCESS;
     int delim = '\n';   /* '\0' under -z/--zero */
     enum bck_alg selected_alg = BCK_ALG_CRC;
-    int untagged = 0, check = 0, tag_given = 0, base64 = 0, raw = 0, enc;
+    int untagged = 0, check = 0, tag_given = 0, base64 = 0, raw = 0, debug = 0, enc;
     struct bck_check co = { 0, 0, 0, 0, 0, 0, BCK_ALG_CRC };
     const char *length_arg = NULL;
     bck_b2_len = 64;
@@ -779,6 +788,7 @@ cksum_main (WORD_LIST *list)
         if (!strcmp (w, "--ignore-missing")) { co.ignore = 1; list = list->next; continue; }
         if (!strcmp (w, "--base64")) { base64 = 1; list = list->next; continue; }
         if (!strcmp (w, "--raw")) { raw = 1; list = list->next; continue; }
+        if (!strcmp (w, "--debug")) { debug = 1; list = list->next; continue; }
         if (!strcmp (w, "--untagged")) {
             untagged = 1;
             list = list->next;
@@ -926,6 +936,7 @@ cksum_main (WORD_LIST *list)
             return EXECUTION_FAILURE;
         }
         bck_print_legacy (selected_alg, crc, bytes, NULL, delim, enc == BCK_ENC_RAW);
+        if (debug) bck_debug (selected_alg);
         return EXECUTION_SUCCESS;
     }
     for (WORD_LIST *p = list; p; p = p->next) {
@@ -974,6 +985,7 @@ cksum_main (WORD_LIST *list)
             continue;
         }
         bck_print_legacy (selected_alg, crc, bytes, path, delim, enc == BCK_ENC_RAW);
+        if (debug) { bck_debug (selected_alg); debug = 0; }
         if (!from_stdin) close (fd);
     }
     return rc;
@@ -994,6 +1006,7 @@ char *cksum_doc[] = {
     "    -a, --algorithm=ALG   bsd, sysv, crc, crc32b, md5, sha1, sha224, sha256, sha384,",
     "                          sha512, blake2b or sm3 (bsd and sysv as GNU sum -r and sum -s;",
     "                          crc32b is the zlib CRC-32)",
+    "    --debug               say how a CRC is worked out, on standard error",
     "    -l, --length=BITS     blake2b digest length: a multiple of 8, at most 512",
     "                          (larger values mean 512); tagged 'BLAKE2b-BITS'",
     "    -c, --check           verify tagged lines (any digest) or, with -a,",
