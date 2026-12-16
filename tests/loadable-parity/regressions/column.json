@@ -159,13 +159,15 @@
       "stdout": "column 1.0 (bash-loadable)\n"
     },
     {
-      "id": "repeated-dash-stream-contract",
-      "kind": "contract",
-      "purpose": "Repeated dash operands share stdin once per invocation; each fresh redirection reads the complete stream. Expected bytes follow the documented logical-stream extension.",
-      "script": "printf 'A' > input\ncolumn -t - - < input\ncolumn -t - - < input",
+      "id": "dash-is-a-file-name",
+      "kind": "parity",
+      "purpose": "A - operand names a file called -, as in util-linux; it does not mean stdin.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'A b\\n' | column -t - 2>&1; echo $?\nprintf 'a file\\n' > ./-\nprintf 'A\\n' | column -t - ./-",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "A\nA\n"
+      "stderr": "empty"
     },
     {
       "id": "blank-records-and-ragged-rows",
@@ -207,7 +209,7 @@
       "requires": [
         "column"
       ],
-      "script": "export LC_ALL=C.UTF-8\nprintf 'é x\\n日本 y\\nz w\\n' > u\ncolumn -t u\ncolumn -t -o '|' u\nprintf 'a\\tb\\n日本語\\tc\\n' | column -t -s \"$(printf '\\t')\"",
+      "script": "export LC_ALL=C.UTF-8\nprintf '\u00e9 x\\n\u65e5\u672c y\\nz w\\n' > u\ncolumn -t u\ncolumn -t -o '|' u\nprintf 'a\\tb\\n\u65e5\u672c\u8a9e\\tc\\n' | column -t -s \"$(printf '\\t')\"",
       "expected_status": 0,
       "stderr": "empty"
     },

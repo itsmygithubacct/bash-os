@@ -51,13 +51,15 @@
       ]
     },
     {
-      "id": "dash-stdin-contract",
-      "kind": "contract",
-      "purpose": "Check the documented behavior that a - operand reads stdin between named files; the host rev CLI treats - as a filename, so the result is checked against the documented contract.",
-      "script": "printf 'first\\n' > first\nprintf 'third' > third\nprintf 'middle\\n' | rev first - third\n",
+      "id": "dash-is-a-file-name",
+      "kind": "parity",
+      "purpose": "A - operand names a file called -, as in util-linux; it does not mean stdin.",
+      "requires": [
+        "rev"
+      ],
+      "script": "printf 'middle\\n' | rev - 2>&1; echo $?\nprintf 'a file\\n' > ./-\nprintf 'middle\\n' | rev - ./-",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "tsrif\nelddim\ndriht"
+      "stderr": "empty"
     },
     {
       "id": "repeated-redirected-stdin",

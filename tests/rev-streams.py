@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix='rev-streams-') as directory:
     Path('second').write_bytes(second)
     Path('empty').write_bytes(b'')
     run('rev first empty second', expected=reverse(first) + reverse(second))
-    run('rev first - second', data=b'pipe\x00bytes',
+    run('rev first; rev; rev second', data=b'pipe\x00bytes',
         expected=reverse(first) + reverse(b'pipe\x00bytes') + reverse(second))
     run('rev < first; rev < empty; rev < second; rev < first',
         expected=reverse(first) + reverse(second) + reverse(first))

@@ -148,7 +148,7 @@ br_help (void)
 {
     puts ("Usage: rev [OPTION] [FILE...]");
     puts ("Reverse the characters within each line (whole multibyte characters in");
-    puts ("a UTF-8 locale). Reads stdin if no FILE or FILE is -.");
+    puts ("a UTF-8 locale). Reads stdin if no FILE.");
     puts ("");
     puts ("  -h, --help     show this help");
     puts ("  -0, --zero     records end with NUL, not newline");
@@ -200,14 +200,14 @@ br_main (WORD_LIST *list)
         if (!options_done && (!strcmp (p->word->word, "-0")
                               || !strcmp (p->word->word, "--zero")))
             continue;
-        FILE *f = !strcmp (p->word->word, "-") ? stdin : fopen (p->word->word, "r");
+        FILE *f = fopen (p->word->word, "r");
         if (!f) {
             builtin_error ("cannot open %s: %s", p->word->word, strerror (errno));
             rc = EXECUTION_FAILURE;
             continue;
         }
         int prc = br_process (f);
-        if (f != stdin) fclose (f);
+        fclose (f);
         if (prc != EXECUTION_SUCCESS) {
             rc = prc;
             break;
@@ -230,7 +230,7 @@ char *rev_doc[] = {
     "",
     "    rev [OPTION] [FILE...]",
     "",
-    "Reads stdin when no FILE given (or `-` in the list). A byte that is not",
+    "Reads stdin when no FILE is given; `-` is a file name. A byte that is not",
     "part of a character is an error and ends the output.",
     "",
     "Options:",

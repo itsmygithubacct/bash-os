@@ -125,7 +125,7 @@ bcol_read_failed (void)
 static FILE *
 bcol_open (const char *path, FILE **in_stdin)
 {
-  if (path == NULL || (path[0] == '-' && path[1] == '\0'))
+  if (path == NULL)
     {
       if (*in_stdin == NULL)
         *in_stdin = bcol_open_stdin ();

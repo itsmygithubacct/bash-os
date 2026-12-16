@@ -19,7 +19,7 @@
  * length), %_a/%_A[dox] for the offset, %_c, %_p and %_u for one byte.
  * Color directives (_L[...]) apply to individual conversions.
  *
- * Reads stdin when no FILE is given (or `-` as FILE name). Multiple FILEs
+ * Reads stdin when no FILE is given; `-` is a file name. Multiple FILEs
  * form one stream; -s and -n apply across it.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
@@ -653,10 +653,10 @@ hd_in_next (hd_in *in)
         if (in->cur && in->cur != in->stdin_f) fclose (in->cur);
         in->cur = NULL;
         const char *path;
-        if (in->use_stdin) { in->use_stdin = 0; path = "-"; }
+        if (in->use_stdin) { in->use_stdin = 0; path = NULL; }
         else if (in->files) { path = in->files->word->word; in->files = in->files->next; }
         else return 0;
-        if (path[0] == '-' && path[1] == '\0') {
+        if (!path) {
             if (!in->stdin_f) in->stdin_f = hd_open_stdin ();
             in->cur = in->stdin_f;
             if (!in->cur) { in->opened = 1; continue; }
@@ -665,7 +665,7 @@ hd_in_next (hd_in *in)
             in->rc = EXECUTION_FAILURE;
             continue;
         }
-        in->name = strcmp (path, "-") ? path : in->stdin_name;
+        in->name = path ? path : in->stdin_name;
         in->opened = 1;
         if (in->skip > 0) {
             long long got = hd_skip_bytes (in->cur, in->skip);
