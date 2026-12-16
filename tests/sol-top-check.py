@@ -30,7 +30,8 @@ def stat(pid, ticks, rss, start=100, comm=None):
 
 
 def fixture(root, count=None):
-    root = Path(root)
+    global FIXTURE
+    FIXTURE = root = Path(root)
     uid = os.getuid()
     for frame in (0, 1):
         d = root / str(frame)
@@ -89,8 +90,12 @@ def expected(sort='cpu', cap=0, count=None):
                 (909,0.,1,'[odd) name]',0)]
     else:
         data = [(1000+i, (i%5)*100/max(200,count*5), i%100+1, f'proc{i:05} --fixture', i+i%5) for i in range(count)]
-    keys = {'cpu':lambda p:(-p[1],-p[0]), 'mem':lambda p:(-p[2],-p[0]),
-            'pid':lambda p:-p[0], 'time':lambda p:(-p[4],-p[0])}
+    # Tasks that sort alike stay in the order /proc lists them.
+    frame = FIXTURE/('1' if (FIXTURE/'1').is_dir() else 'current')   # the second sample
+    found = [int(n) for n in os.listdir(frame) if n.isdigit()]
+    data.sort(key=lambda p:found.index(p[0]))
+    keys = {'cpu':lambda p:-p[1], 'mem':lambda p:-p[2],
+            'pid':lambda p:-p[0], 'time':lambda p:-p[4]}
     data.sort(key=keys[sort])
     lines = [f'top - load 2.00 0.50 0.25  procs {len(data)}  sort {sort.upper()}  every 0s',
              'Mem: 100000 kB total, 60000 kB used, 40000 kB avail',
@@ -100,10 +105,16 @@ def expected(sort='cpu', cap=0, count=None):
     return ('\n'.join(lines)+'\n').encode()
 
 
+def tty_row(pid, cpu, name):
+    """Does a terminal row start with PID and USER and show CPU and NAME?"""
+    user=re.escape(pwd.getpwuid(os.getuid()).pw_name[:8])
+    return re.compile(rf'(?m)^ *{pid} {user} .* S +{cpu:.1f} +[0-9.]+ +[0-9:.]+ {re.escape(name)}$')
+
+
 class Runner:
     def __init__(self, binary, shim, root, loader=None, asan=None):
         self.binary = str(Path(binary).resolve())
-        self.env = {**os.environ, 'LC_ALL':'C', 'TERM':'xterm-256color', 'COLORTERM':'truecolor',
+        self.env = {**os.environ, 'LC_ALL':'C', 'HOME':str(root/'home'), 'TERM':'xterm-256color', 'COLORTERM':'truecolor',
                     'TOP_FIXTURE':str(root), 'TOP_FIXTURE_MODE':'pair',
                     'TOP_MUTATION_LOG':str(Path(root)/'mutations'),
                     'LD_PRELOAD':':'.join(filter(None,[asan,str(Path(shim).resolve())]))}
@@ -158,11 +169,11 @@ class Screen:
     def text(self): return '\n'.join(''.join(r).rstrip() for r in self.cells)
     def pids(self):
         return [int(m.group(1)) for line in self.text().splitlines()
-                if (m:=re.match(r'^\s*(\d+)\s+\S+\s+[\d.]+\s+\d+\s+[A-Z]\s',line))]
+                if (m:=re.match(r'^\s*(\d+)\s+\S+\s+\d+\s+-?\d+\s+\S+\s+\S+',line))]
 
 
 class Terminal:
-    def __init__(self, runner, script='top -d 3599 -o pid', rows=12, cols=100):
+    def __init__(self, runner, script='top -d 3599 -o pid', rows=16, cols=100):
         self.master,self.slave=pty.openpty()
         self.before=termios.tcgetattr(self.slave)
         fcntl.ioctl(self.slave,termios.TIOCSWINSZ,struct.pack('HHHH',rows,cols,0,0))
@@ -197,7 +208,8 @@ class Terminal:
         self.until(lambda:self.proc.poll() is not None)
         assert self.proc.wait(timeout=2)==rc, bytes(self.raw)
         assert termios.tcgetattr(self.slave)==self.before, 'termios not restored'
-        assert b'\x1b[?25h\x1b[?1049l' in self.raw, 'cursor/alternate screen not restored'
+        assert b'\x1b[?25h' in self.raw, 'cursor not restored'
+        assert b'\x1b[?1049' not in self.raw, 'procps top stays on the normal screen'
         assert b'AddressSanitizer' not in self.raw and b'runtime error:' not in self.raw,bytes(self.raw)
     def close(self):
         if self.proc.poll() is None: self.proc.kill(); self.proc.wait()
@@ -216,10 +228,15 @@ def checks(r, root):
                 actual=r.run(f'top {alias} -o {sort} -r {cap}')
                 assert actual==expected(sort,cap),(sort,cap,actual,expected(sort,cap)); n+=1
     assert r.run('top --once; top --once')==expected()*2; n+=1
-    for option in ['-n','-r','-d']:
+    for option in ['-n','-r']:
         for value in ['', 'junk','1x','1.5',' 1','1 ','+1','-1','0x10','2147483648','99999999999999999999999999999']:
             r.run(f'top --once {option} {shlex.quote(value)}',rc=1); n+=1
-    for args in ['-d 0','-d 3600','-n','-r','-d','-o','-o bad','--wat','operand','-- operand']:
+    # -d takes any number of seconds from 0 up, as procps top does.
+    for value in ['', 'junk','1x','1 ','.','-1','-0.5','nan','1.2.3']:
+        r.run(f'top --once -d {shlex.quote(value)}',rc=1); n+=1
+    for value in ['0','.5','0.5','1,5',' 1','+1','3600','99999999999999999999999999999']:
+        assert r.run(f'top --once -d {shlex.quote(value)}')==expected(); n+=1
+    for args in ['-n','-r','-d','-o','-o bad','--wat','operand','-- operand','-w 2','-w 513','-w x']:
         r.run('top --once '+args,rc=1); n+=1
     r.run('top -n 1',rc=1); n+=1  # no controlling terminal
     r.run('top --once >/dev/full',rc=1); n+=1
@@ -234,7 +251,7 @@ def checks(r, root):
         out=r.run('top --once -o pid')
         assert all(float(line.split()[2])==0 for line in out.decode().splitlines()[5:]); n+=1
     (root/'1/stat').write_bytes(saved)
-    for key in [b'q',b'Q',b'\x1b',b'\x03']:
+    for key in [b'q',b'\x03']:
         switch(root,0)
         with Terminal(r) as t:
             t.until(lambda:len(t.screen.pids())==7)
@@ -251,37 +268,54 @@ def checks(r, root):
         assert t.screen.pids()==[909,707,505]
         for key,want in [(b'\x1b[B',[707,505,404]),(b'\x1b[A',[909,707,505]),
                          (b'\x1b[6~',[505,404,303]),(b'\x1b[5~',[909,707,505]),
-                         (b'\x1b[F',[101]),(b'\x1b[H',[909,707,505])]:
+                         (b'\x1b[F',[303,202,101]),(b'\x1b[H',[909,707,505])]:
             t.send(key); t.until(lambda:t.screen.pids()==want); n+=1
         # Every key takes a new sample, so scroll before the measured interval.
-        t.send(b'\x1b[F'); t.until(lambda:t.screen.pids()==[101])
+        t.send(b'\x1b[F'); t.until(lambda:t.screen.pids()==[303,202,101])
         switch(root,1); t.send(b' ')
-        t.until(lambda:'load 2.00' in t.screen.text())
-        assert t.screen.pids()==[101]
-        assert row(101,10.,25,'alpha --fixture') in t.screen.text(); n+=1
+        t.until(lambda:'load average: 2.00' in t.screen.text())
+        assert t.screen.pids()==[303,202,101]
+        assert tty_row(101,10.,'alpha').search(t.screen.text()),t.screen.text(); n+=1
+        assert '%Cpu(s): 25.0 us, 10.0 sy,  0.0 ni, 50.0 id,  5.0 wa' in t.screen.text(); n+=1
+        assert 'Tasks:   7 total,   0 running,   7 sleeping' in t.screen.text(); n+=1
         t.send(b'\x1b[H'); t.until(lambda:t.screen.pids()==[909,707,606])
-        t.send(b'o'); t.until(lambda:'sort (cpu|mem|pid|time' in t.screen.text())
-        t.send(b'\r'); t.until(lambda:'sort TIME' in t.screen.text())
-        assert t.screen.pids()==[404,707,303]; n+=1
-        t.send(b'n'); t.until(lambda:'delay (s):' in t.screen.text()); t.send(b'2junk\r')
-        t.until(lambda:'invalid delay' in t.screen.text()); assert 'every 3599s' in t.screen.text(); n+=1
-        t.send(b'n'); t.until(lambda:'delay (s):' in t.screen.text()); t.send(b'3\r')
-        t.until(lambda:'every 3s' in t.screen.text()); n+=1
+        ask=lambda key,prompt,text:(t.send(key),t.until(lambda:prompt in t.screen.text()),t.send(text+b'\r'))
+        # Equal times stay in the order the directory lists the processes.
+        read=[int(x) for x in os.listdir(root/'1') if x.isdigit()].index
+        mid,new=sorted([202,303],key=read),sorted([606,909],key=read)
+        t.send(b'T'); t.until(lambda:t.screen.pids()==[404,707,mid[0]]); n+=1
+        t.send(b'R'); t.until(lambda:t.screen.pids()==[*new,101]); n+=1
+        t.send(b'R'); t.until(lambda:t.screen.pids()==[404,707,mid[0]])
+        ask(b'd','Change delay from 3599.0 to',b'2junk')
+        t.until(lambda:'Unacceptable floating point' in t.screen.text()); n+=1
+        ask(b'd','Change delay from 3599.0 to',b'3598.5')
+        t.send(b'd'); t.until(lambda:'Change delay from 3598.5 to' in t.screen.text()); t.send(b'\r'); n+=1
+        t.send(b'c'); t.until(lambda:'reused --fixture' in t.screen.text()); n+=1
+        t.send(b'c'); t.until(lambda:'--fixture' not in t.screen.text())
+        ask(b'o','add filter #1',b'COMMAND=ET'); t.until(lambda:t.screen.pids()==[707,202]); n+=1
+        ask(b'o','add filter #2',b'!pid>500'); t.until(lambda:t.screen.pids()==[202]); n+=1
+        t.send(b'='); t.until(lambda:t.screen.pids()==[404,707,*mid,101,*new]); n+=1
+        ask(b'n','Maximum tasks = 0',b'3'); t.until(lambda:t.screen.pids()==[404,707,mid[0]]); n+=1
         # Production kill/renice request construction, all intercepted by shim.
-        for key,a,b,want in [(b'k',b'202',b'15','kill -15 202 ok'),
-                             (b'k',b'202junk',b'15','invalid PID or signal'),
-                             (b'r',b'303',b'-2','renice 303 → 3'),
-                             (b'r',b'0',b'2','invalid PID or nice delta')]:
-            t.send(key); t.until(lambda:('kill PID:' if key==b'k' else 'renice PID:') in t.screen.text())
-            t.send(a+b'\r'); t.until(lambda:('signal [TERM]:' if key==b'k' else 'delta:') in t.screen.text())
-            t.send(b+b'\r'); t.until(lambda:want in t.screen.text()); n+=1
+        ask(b'k','PID to signal/kill [default pid = 404]',b'202junk')
+        t.until(lambda:'Unacceptable integer' in t.screen.text()); n+=1
+        ask(b'k','PID to signal/kill',b'202'); ask(b'','Send pid 202 signal [15/sigterm]',b'99')
+        t.until(lambda:'Invalid signal' in t.screen.text()); n+=1
+        ask(b'k','PID to signal/kill',b'202'); ask(b'','Send pid 202 signal',b'term')
+        t.until(lambda:'Send pid' not in t.screen.text()); n+=1
+        ask(b'k','PID to signal/kill',b''); ask(b'','Send pid 404 signal',b'')
+        t.until(lambda:'Send pid' not in t.screen.text()); n+=1
+        ask(b'r','PID to renice',b'303'); ask(b'','Renice PID 303 to value',b'3')
+        t.until(lambda:'Renice' not in t.screen.text()); n+=1
+        t.send(b'h'); t.until(lambda:'Help for Interactive' in t.screen.text()); n+=1
+        t.send(b'q'); t.until(lambda:t.screen.pids()==[404,707,mid[0]]); n+=1
         t.finish()
-    assert (root/'mutations').read_text()=='kill 202 15\ngetpriority 0 303\nsetpriority 303 3\n'; n+=1
+    assert (root/'mutations').read_text()=='kill 202 15\nkill 404 15\nsetpriority 303 3\n'; n+=1
     switch(root,0)
     # Shrink, grow, and redraw immediately using new dimensions.
-    with Terminal(r,rows=8,cols=90) as t:
+    with Terminal(r,rows=11,cols=90) as t:
         t.until(lambda:len(t.screen.pids())==4)
-        t.resize(6,60); t.until(lambda:len(t.screen.pids())==2)
+        t.resize(9,60); t.until(lambda:len(t.screen.pids())==2)
         assert t.screen.pids()==[909,707]; n+=1
         t.resize(14,110); t.until(lambda:len(t.screen.pids())==7); n+=1
         t.finish()
@@ -291,11 +325,11 @@ def checks(r, root):
         (empty/name).write_bytes((root/'0'/name).read_bytes())
     with Terminal(r,'top -d 3599 -o pid -r 3') as t:
         t.until(lambda:len(t.screen.pids())==3)
-        t.send(b'\x1b[F'); t.until(lambda:t.screen.pids()==[101])
+        t.send(b'\x1b[F'); t.until(lambda:t.screen.pids()==[303,202,101])
         switch(root,'empty'); t.send(b' ')
-        t.until(lambda:'procs 0' in t.screen.text()); assert not t.screen.pids(); n+=1
+        t.until(lambda:'Tasks:   0 total' in t.screen.text()); assert not t.screen.pids(); n+=1
         switch(root,1); t.send(b' ')
-        t.until(lambda:'procs 7' in t.screen.text())
+        t.until(lambda:'Tasks:   7 total' in t.screen.text())
         assert t.screen.pids()==[909,707,606]; n+=1
         t.finish()
     # Repeated calls restore both terminal settings and Bash's trap handlers.
@@ -310,7 +344,7 @@ def checks(r, root):
     with Terminal(r,'top -n 2 -d 1 -o pid') as t:
         t.until(lambda:len(t.screen.pids())==7)
         switch(root,1)
-        t.finish(key=None); assert 'load 2.00' in t.screen.text(); n+=1
+        t.finish(key=None); assert 'load average: 2.00' in t.screen.text(); n+=1
     # Missing proc directory fails and restores a private terminal.
     env=r.env.copy(); r.env['TOP_FIXTURE']=str(root/'missing')
     r.run('top --once',rc=1); n+=1

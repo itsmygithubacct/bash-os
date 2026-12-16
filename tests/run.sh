@@ -285,6 +285,7 @@ check 'chrt -p shows no runtime line for SCHED_IDLE (r97-a1-002)' bash tests/r97
 check 'ps takes every procps header spelling: --header, --no-header(s), --no-heading(s) (r97-a1-003)' bash tests/r97-a1-003.sh out/bash
 check 'ps accepts the wname format code (r100-a1-005)' bash tests/r100-a1-005.sh out/bash
 check 'top argument errors exit 1 as procps top does (r97-a1-004)' bash tests/r97-a1-004.sh out/bash
+check 'top on a terminal: procps layout, keys, fields, saved settings (r134-a5-030 to 032)' python3 tests/top-interactive.py out/bash
 check 'top -H summary says Threads: as procps-ng does (r99-a1-007)' bash tests/r99-a1-007.sh out/bash
 check 'pgrep -L -F accepts a pidfile locked with flock or fcntl (r97-a1-005)' bash tests/r97-a1-005.sh out/bash
 check 'pgrep -F reports a missing, empty or non-numeric pidfile (r97-a1-006)' bash tests/r97-a1-006.sh out/bash
