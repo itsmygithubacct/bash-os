@@ -220,18 +220,20 @@ static int tar_snapshot_read(struct tar_incr *in)
     return 0;
 }
 
-/* The dump's start, on the clock file times come from (the kernel's coarse
-   clock), once it has moved on: a file changed before has an older time, one
-   changed while the dump runs this time or a later one. So the next level
-   neither misses a change made just after the start (as a start read from
-   the fine clock can) nor stores again one made just before it. */
+/* The dump's start, on the kernel's coarse clock, which file times come from,
+   once it has passed the fine clock's time on entry. Since Linux 6.13 a file
+   can also get a fine time, ahead of the coarse clock. A file changed before
+   has an older time either way, one changed while the dump runs this time or
+   a later one. So the next level neither misses a change made just after the
+   start (as a start read from the fine clock can) nor stores again one made
+   just before it. */
 static void tar_dump_start(struct timespec *start)
 {
 #ifdef CLOCK_REALTIME_COARSE
-    struct timespec first, now;
-    if (clock_gettime(CLOCK_REALTIME_COARSE, &first) == 0) {
-        now = first;
-        for (int i = 0; i < 200 && now.tv_sec == first.tv_sec && now.tv_nsec == first.tv_nsec; i++) {
+    struct timespec entry, now;
+    if (clock_gettime(CLOCK_REALTIME, &entry) == 0 && clock_gettime(CLOCK_REALTIME_COARSE, &now) == 0) {
+        for (int i = 0; i < 200 && (now.tv_sec < entry.tv_sec ||
+                                    (now.tv_sec == entry.tv_sec && now.tv_nsec <= entry.tv_nsec)); i++) {
             struct timespec ms = { 0, 1000000 };
             nanosleep(&ms, NULL);
             if (clock_gettime(CLOCK_REALTIME_COARSE, &now)) break;
