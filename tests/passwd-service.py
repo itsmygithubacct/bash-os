@@ -335,6 +335,10 @@ class Service(harness.ServiceTest):
         got = self.terminal(ALICE, ["chfn"], [(self.PASSWORD, OLD), (prompts[0], b" 11 "), (prompts[1], b""), (prompts[2], b"33")])
         self.assertEqual(got, (0, asked + "\tFull Name: Al\n" + prompts[0] + " 11 \n" + prompts[1] + "\n" + prompts[2] + "33\n"))
         self.assertEqual(self.gecos(), "Al,11,2,33,x=1,o")
+        self.terminal(ALICE, ["chfn"], [(self.PASSWORD, OLD), (prompts[0].replace("1", "11"), b""), (prompts[1], b" "), ("[33]: ", b"")])
+        self.assertEqual(self.gecos(), "Al,11,,33,x=1,o")
+        self.gecos("Al,11,2,33,x=1,o")
+        before = self.others()
         for args, code, text, result in [
                 (["r", "5", "h", "6"], 0, "", "Al,5,2,6,x=1,o"), (["w", ""], 0, "", "Al,5,,6,x=1,o"),
                 (["r", "a,b"], 1, "chfn: invalid room number: 'a,b'\n", "Al,5,,6,x=1,o"),

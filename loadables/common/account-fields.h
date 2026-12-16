@@ -276,24 +276,26 @@ bpw_account_change (const bpw_request *q, const char *user, unsigned int *value)
 
 /* ---- The dialogs, run as the user ------------------------------------- */
 
-/* One line of standard input without surrounding blanks; -1 at its end. */
+/* One line of standard input without surrounding blanks.  Returns 0 if it was
+   empty, which keeps the old value; blanks alone clear it, as in Debian. */
 static int
 bpw_read_answer (char *out, size_t outsz)
 {
   size_t len = 0;
+  int seen = 0;
   char c;
   for (;;)
     {
       ssize_t n = read (STDIN_FILENO, &c, 1);
       bpw_check_signals ();
       if (n < 0 && errno == EINTR) continue;
-      if (n <= 0 && !len) return -1;
       if (n <= 0 || c == '\n') break;
+      seen = 1;
       if (len + 1 < outsz && (len || (c != ' ' && c != '\t'))) out[len++] = c;
     }
   while (len && (out[len - 1] == ' ' || out[len - 1] == '\t')) len--;
   out[len] = '\0';
-  return 0;
+  return seen;
 }
 
 /* Ask for the caller's password and have the service check it. */
@@ -372,7 +374,7 @@ bpw_chsh_run (const char *shell, bpw_request *q)
       printf ("Changing the login shell for %s\nEnter the new value, or press ENTER for the default\n"
               "\tLogin Shell [%s]: ", u.name, now);
       fflush (stdout);
-      shell = bpw_read_answer (answer, sizeof answer) < 0 || !*answer ? now : answer;
+      shell = bpw_read_answer (answer, sizeof answer) ? answer : now;
     }
   if (bpw_text_kind (shell, ":,=") < 0)
     { bpw_error ("Invalid entry: %s", shell); return EXECUTION_FAILURE; }
@@ -408,7 +410,7 @@ bpw_chfn_run (char *const given[BPW_FINGERS], bpw_request *q)
           if (!(allowed & 1u << i)) { printf ("\t%s: %s\n", bpw_finger[i].prompt, old[i]); continue; }
           printf ("\t%s [%s]: ", bpw_finger[i].prompt, old[i]);
           fflush (stdout);
-          if (bpw_read_answer (answer[i], sizeof answer[i]) < 0 || !*answer[i]) continue;
+          if (!bpw_read_answer (answer[i], sizeof answer[i])) continue;
           new[i] = answer[i];
           fields |= 1u << i;
         }
