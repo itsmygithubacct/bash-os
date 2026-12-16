@@ -5396,6 +5396,58 @@ bawk_assign_field (bawk_ctx *c, int n, bawk_val *rhs)
     if (n) bawk_rebuild_record (c);
 }
 
+/* What is printed to a command goes through these, so that a command that
+   has gone ends awk and not the shell awk runs in. */
+static int bawk_pipe_broken;
+static ssize_t
+bawk_pipe_write (void *cookie, const char *buf, size_t size)
+{
+    int fd = *(int *) cookie;
+    sigset_t pipe_set, old, pending;
+    size_t done = 0;
+    sigemptyset (&pipe_set);
+    sigaddset (&pipe_set, SIGPIPE);
+    sigprocmask (SIG_BLOCK, &pipe_set, &old);
+    sigpending (&pending);
+    while (done < size) {
+        ssize_t n = write (fd, buf + done, size - done);
+        if (n >= 0) { done += (size_t) n; continue; }
+        if (errno == EINTR) {
+            if (interrupt_state || terminating_signal) break;
+            continue;
+        }
+        if (errno == EPIPE) {
+            static const struct timespec now = { 0, 0 };
+            bawk_pipe_broken = 1;
+            if (!sigismember (&pending, SIGPIPE)) sigtimedwait (&pipe_set, NULL, &now);
+            errno = EPIPE;
+        }
+        break;
+    }
+    int e = errno;
+    sigprocmask (SIG_SETMASK, &old, NULL);
+    errno = e;
+    return (ssize_t) done;
+}
+static int
+bawk_pipe_close (void *cookie)
+{
+    int rc = close (*(int *) cookie);
+    free (cookie);
+    return rc;
+}
+static FILE *
+bawk_pipe_open (int fd)
+{
+    cookie_io_functions_t io = { .write = bawk_pipe_write, .close = bawk_pipe_close };
+    int *cookie = malloc (sizeof *cookie);
+    if (!cookie) return NULL;
+    *cookie = fd;
+    FILE *fp = fopencookie (cookie, "w", io);
+    if (!fp) free (cookie);
+    return fp;
+}
+
 /* V42-11 helper-exec hardening: explicit fork+execv replacement for
    popen(3). Preserves /bin/sh -c quoting and command semantics while
    adding three properties popen() does not give us:
@@ -5494,7 +5546,7 @@ bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out, int *status_
     if (read_mode) { close (pfd[1]); parent_fd = pfd[0]; }
     else           { close (pfd[0]); parent_fd = pfd[1]; }
 
-    FILE *fp = fdopen (parent_fd, read_mode ? "r" : "w");
+    FILE *fp = read_mode ? fdopen (parent_fd, "r") : bawk_pipe_open (parent_fd);
     if (!fp) {
         int save = errno;
         close (parent_fd);
@@ -6422,6 +6474,19 @@ bawk_eval_binop (bawk_ctx *c, bawk_node *n)
 static FILE *
 bawk_print_stream (bawk_ctx *c, bawk_node *n)
 {
+    if (bawk_pipe_broken && !c->fatal_flag) {
+        /* mawk dies of the signal; gawk reports the error. */
+        for (size_t i = 0; i < c->n_streams && !c->mawk; i++)
+            if (c->streams[i].op == 3 && ferror (c->streams[i].fp)) {
+                char loc[512];
+                bawk_srcloc (c->cur_off, loc, sizeof loc);
+                builtin_error ("%s: fatal: print to \"%s\" failed: %s", loc, c->streams[i].key, strerror (EPIPE));
+                break;
+            }
+        c->exit_flag = c->fatal_flag = 1;
+        c->exit_code = c->mawk ? 128 + SIGPIPE : 2;
+        return NULL;
+    }
     if (!n->nval || !n->B) return c->out;
     bawk_val tv = bawk_eval (c, n->B);
     FILE *out = NULL;
@@ -7904,9 +7969,15 @@ awk_builtin (WORD_LIST *list)
     int sb = bos_stdbuf_output ();
     if (sb != BOS_STDBUF_LINE && sb != BOS_STDBUF_NONE && !bawk_stdout_changed
         && !isatty (fileno (stdout)) && __flbf (stdout)
-        && setvbuf (stdout, NULL, _IOFBF, 0) == 0)
+        && setvbuf (stdout, NULL, _IOFBF, 0) == 0) {
         bawk_stdout_changed = 1;
-    bawk_stdout_errno = 0;
+#if defined (__GLIBC__)
+        /* glibc keeps the empty space of a line buffer until the next write,
+           and would send the first piece printed ahead of the rest. */
+        if (stdout->_IO_write_base) stdout->_IO_write_end = stdout->_IO_buf_end;
+#endif
+    }
+    bawk_stdout_errno = bawk_pipe_broken = 0;
     rc = bos_run_text_command (bawk_main, list, bawk_mawk_dialect ());
     /* mawk checks standard output as it closes it, status 2. */
     if (bawk_mawk_dialect ()) {
@@ -8417,6 +8488,7 @@ bawk_main (WORD_LIST *list)
 
     int rc = ctx.exit_code;
     bawk_free_all (&P, &ctx);
+    if (bawk_pipe_broken && bawk_lex_mawk) rc = 128 + SIGPIPE;
     bawk_lex_free (&L);
     free (script); free ((void *) files);
     for (int i = 0; i < n_pre; i++) { free (pre_vars[i].name); free (pre_vars[i].val); }
