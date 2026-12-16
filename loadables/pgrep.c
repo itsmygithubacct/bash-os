@@ -1542,7 +1542,7 @@ bp_dispatch_words (WORD_LIST *list, int mode, struct bp_selection *selp)
                 case 5: {
                     long np = strtol (value, NULL, 10);   /* what is no number is 0: no process */
                     if (np < 0) {
-                        builtin_error ("Error reading reference namespace information");
+                        builtin_error ("Error reading reference namespace information\n");
                         return 3;
                     }
                     if (!bp_x.ns_mask) bp_x.ns_mask = (1 << BP_NS_KINDS) - 1;
