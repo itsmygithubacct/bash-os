@@ -203,7 +203,7 @@ def main():
           'blockdev --getsize64 --getss /fixture/a /fixture/b >/dev/null 2>/dev/null\n'
           '[[ $? == 1 ]] || exit 99\ndone\nblockdev_fixture stats',
           'stats 100 100 100 0 0\nro /fixture/a 0\nro /fixture/b 7\n')
-    for option, needle in [('--help', '--getsize '), ('--version', 'blockdev 1.0')]:
+    for option, needle in [('--help', '--getsize '), ('--version', 'blockdev from util-linux ')]:
         r = invoke(binary, prefix + f'blockdev {option}', args.preload)
         if r.returncode == 0 and needle in r.stdout and not r.stderr:
             passed += 1; print('PASS', option)

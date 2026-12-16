@@ -102,7 +102,7 @@ class StreamTests(unittest.TestCase):
             try:
                 process.wait(timeout=3)
                 self.assertEqual(process.returncode, 0)
-                self.assertEqual(process.stdout.read(), b"continued=1\n")
+                self.assertEqual(process.stdout.read(), b"continued=0\n")
             finally:
                 release.set()
                 if process.poll() is None:

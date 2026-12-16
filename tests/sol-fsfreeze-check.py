@@ -135,7 +135,8 @@ fsfreeze -u /fixture/mount || exit 93
 fsfreeze_fixture dump
 ''', counts(1, 1, 0, 1, 1, 'open,fstat,thaw,close,'))
 
-    help_text = ('Suspend or resume access to a filesystem.\n\n'
+    help_text = ('Usage:\n fsfreeze [options] <mountpoint>\n'
+                 'Suspend or resume access to a filesystem.\n\n'
                  '    fsfreeze -f | --freeze    MOUNTPOINT\n'
                  '    fsfreeze -u | --unfreeze  MOUNTPOINT\n\n'
                  'Uses the FIFREEZE / FITHAW ioctls; requires root and a freezable fs.\n')

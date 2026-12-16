@@ -90,7 +90,7 @@ def expected(sort='cpu', cap=0, count=None):
     else:
         data = [(1000+i, (i%5)*100/max(200,count*5), i%100+1, f'proc{i:05} --fixture', i+i%5) for i in range(count)]
     keys = {'cpu':lambda p:(-p[1],-p[0]), 'mem':lambda p:(-p[2],-p[0]),
-            'pid':lambda p:p[0], 'time':lambda p:(-p[4],-p[0])}
+            'pid':lambda p:-p[0], 'time':lambda p:(-p[4],-p[0])}
     data.sort(key=keys[sort])
     lines = [f'top - load 2.00 0.50 0.25  procs {len(data)}  sort {sort.upper()}  every 0s',
              'Mem: 100000 kB total, 60000 kB used, 40000 kB avail',
@@ -238,7 +238,7 @@ def checks(r, root):
         switch(root,0)
         with Terminal(r) as t:
             t.until(lambda:len(t.screen.pids())==7)
-            assert t.screen.pids()==[101,202,303,404,505,707,909]
+            assert t.screen.pids()==[909,707,505,404,303,202,101]
             t.finish(key); n+=1
     for sig in [signal.SIGTERM,signal.SIGHUP]:
         with Terminal(r) as t:
@@ -248,15 +248,18 @@ def checks(r, root):
     switch(root,0)
     with Terminal(r,'top -d 3599 -o pid -r 3') as t:
         t.until(lambda:len(t.screen.pids())==3)
-        assert t.screen.pids()==[101,202,303]
-        for key,want in [(b'\x1b[B',[202,303,404]),(b'\x1b[A',[101,202,303]),
-                         (b'\x1b[6~',[303,404,505]),(b'\x1b[5~',[101,202,303]),
-                         (b'\x1b[F',[909]),(b'\x1b[H',[101,202,303])]:
+        assert t.screen.pids()==[909,707,505]
+        for key,want in [(b'\x1b[B',[707,505,404]),(b'\x1b[A',[909,707,505]),
+                         (b'\x1b[6~',[505,404,303]),(b'\x1b[5~',[909,707,505]),
+                         (b'\x1b[F',[101]),(b'\x1b[H',[909,707,505])]:
             t.send(key); t.until(lambda:t.screen.pids()==want); n+=1
+        # Every key takes a new sample, so scroll before the measured interval.
+        t.send(b'\x1b[F'); t.until(lambda:t.screen.pids()==[101])
         switch(root,1); t.send(b' ')
         t.until(lambda:'load 2.00' in t.screen.text())
-        assert t.screen.pids()==[101,202,303]
+        assert t.screen.pids()==[101]
         assert row(101,10.,25,'alpha --fixture') in t.screen.text(); n+=1
+        t.send(b'\x1b[H'); t.until(lambda:t.screen.pids()==[909,707,606])
         t.send(b'o'); t.until(lambda:'sort (cpu|mem|pid|time' in t.screen.text())
         t.send(b'\r'); t.until(lambda:'sort TIME' in t.screen.text())
         assert t.screen.pids()==[404,707,303]; n+=1
@@ -279,7 +282,7 @@ def checks(r, root):
     with Terminal(r,rows=8,cols=90) as t:
         t.until(lambda:len(t.screen.pids())==4)
         t.resize(6,60); t.until(lambda:len(t.screen.pids())==2)
-        assert t.screen.pids()==[101,202]; n+=1
+        assert t.screen.pids()==[909,707]; n+=1
         t.resize(14,110); t.until(lambda:len(t.screen.pids())==7); n+=1
         t.finish()
     # Empty-list churn while scrolled, followed by repopulation.
@@ -288,12 +291,12 @@ def checks(r, root):
         (empty/name).write_bytes((root/'0'/name).read_bytes())
     with Terminal(r,'top -d 3599 -o pid -r 3') as t:
         t.until(lambda:len(t.screen.pids())==3)
-        t.send(b'\x1b[F'); t.until(lambda:t.screen.pids()==[909])
+        t.send(b'\x1b[F'); t.until(lambda:t.screen.pids()==[101])
         switch(root,'empty'); t.send(b' ')
         t.until(lambda:'procs 0' in t.screen.text()); assert not t.screen.pids(); n+=1
         switch(root,1); t.send(b' ')
         t.until(lambda:'procs 7' in t.screen.text())
-        assert t.screen.pids()==[101,202,303]; n+=1
+        assert t.screen.pids()==[909,707,606]; n+=1
         t.finish()
     # Repeated calls restore both terminal settings and Bash's trap handlers.
     script="trap 'printf TERM_OK' TERM; trap 'printf HUP_OK' HUP; top -n 1; top -n 1; printf READY; while [[ $done != finish ]]; do read -r done; done"

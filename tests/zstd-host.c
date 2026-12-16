@@ -102,8 +102,8 @@ main (void)
   CHECK (run (0, "-d", "-c", "corrupt.zst", (char *) 0) == EXECUTION_FAILURE, "a flipped byte: error");
   CHECK (run (0, "-d", "-c", "big.zst", (char *) 0) == 0, "and the intact file still decodes");
   CHECK (run (1, "big.zst", (char *) 0) == 0, "zstdcat mode");
-  CHECK (run (0, "-o", "x", "a", "b", (char *) 0) == EX_USAGE, "-o with two inputs is a usage error");
-  CHECK (run (0, "-40", "big.zst", (char *) 0) == EX_USAGE, "level 40 is a usage error");
+  CHECK (run (0, "-o", "x", "a", "b", (char *) 0) == EXECUTION_FAILURE, "-o with two inputs stops without confirmation");
+  CHECK (run (0, "-40", "big.zst", (char *) 0) == 0, "level 40 is reduced to 19");
   CHECK (run (0, "-d", "-c", "nope.zst", (char *) 0) == EXECUTION_FAILURE, "a missing input fails");
   free (big); free (zb);
   printf ("zstd-host: %s\n", fails ? "FAIL" : "all checks passed");

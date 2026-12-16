@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Scheduler file handling in a private spool; no daemon or real jobs run."""
 import os
+import pwd
 from pathlib import Path
 import stat
 import subprocess
@@ -11,6 +12,8 @@ import unittest
 
 BINARY = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/bash").resolve())
 ENV = dict(os.environ)
+# crontab acts for the calling account, whatever USER says.
+ACCOUNT = pwd.getpwuid(os.getuid()).pw_name
 if ENV.get("SPOOL_LOAD_ENV"):
     ENV["BASH_ENV"] = ENV["SPOOL_LOAD_ENV"]
 if ENV.get("SPOOL_ASAN_LIB"):
@@ -27,14 +30,14 @@ class SpoolFixture(unittest.TestCase):
         self.spool = self.directory / "spool"
         self.tabs = self.spool / "tabs"
         self.tabs.mkdir(parents=True)
-        self.target = self.tabs / "fixture"
+        self.target = self.tabs / ACCOUNT
         self.target.write_bytes(b"original\n")
         self.source = self.directory / "source"
         self.source.write_bytes(b"* * * * * echo private-fixture\n")
         self.editor = self.directory / "editor"
         self.editor.write_text(f"#!{sys.executable}\n")
         self.editor.chmod(0o700)
-        self.env = ENV | {"BASHCRON_SPOOL_DIR": str(self.spool), "USER": "fixture",
+        self.env = ENV | {"BASHCRON_SPOOL_DIR": str(self.spool), "USER": ACCOUNT,
                           "VISUAL": str(self.editor), "EDITOR": str(self.editor)}
 
     def run_shell(self, script, *args):
@@ -57,7 +60,7 @@ class CrontabTests(SpoolFixture):
                     process = subprocess.Popen(
                         [BINARY, "-c", 'PATH=; read -r; crontab "$1"', "cron-spool", argument],
                         env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                    stale = self.tabs / f"fixture.{operation}.{process.pid}"
+                    stale = self.tabs / f"{ACCOUNT}.{operation}.{process.pid}"
                     try:
                         if symlink:
                             stale.symlink_to(victim)
@@ -80,7 +83,7 @@ class CrontabTests(SpoolFixture):
 
     def test_edit_read_error_keeps_existing_table_and_does_not_run_editor(self):
         self.target.unlink()
-        self.target.symlink_to("fixture")
+        self.target.symlink_to(ACCOUNT)
         marker = self.directory / "editor-ran"
         self.editor.write_text(f"#!{sys.executable}\nfrom pathlib import Path\n"
                                f"Path({str(marker)!r}).write_text('ran')\n")
@@ -111,10 +114,10 @@ class CrontabTests(SpoolFixture):
 
     def test_replacement_from_editor_is_private(self):
         self.editor.write_text(f"#!{sys.executable}\nimport os, sys\nfrom pathlib import Path\n"
-                               "os.umask(0); p=Path(sys.argv[1]); p.unlink(); p.write_text('edited\\n')\n")
+                               "os.umask(0); p=Path(sys.argv[1]); p.unlink(); p.write_text('0 0 * * * edited\\n')\n")
         result = self.run_shell("crontab -e")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.target.read_bytes(), b"edited\n")
+        self.assertEqual(self.target.read_bytes(), b"0 0 * * * edited\n")
         self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
 
     def test_copy_respects_restrictive_umask(self):
@@ -139,6 +142,14 @@ class CrontabTests(SpoolFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+def when_and_commands(job):
+    """The time line and the commands, without the saved environment between."""
+    when, rest = job.read_bytes().split(b"\n", 1)
+    preamble, commands = rest.split(b"\n\t exit 1\n}\n", 1)
+    assert b"umask " in preamble and b"\ncd " in preamble, preamble
+    return when, commands
+
+
 class AtTests(SpoolFixture):
     def test_multiple_jobs_from_one_shell_keep_every_script(self):
         result = self.run_shell('at @2000000000 <<<"echo first" && '
@@ -147,11 +158,14 @@ class AtTests(SpoolFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         jobs = sorted((self.spool / "atjobs").glob("*.job"))
         self.assertEqual(len(jobs), 3)
-        self.assertEqual({job.read_bytes() for job in jobs}, {
-            b"# run_at=2000000000\necho first\n", b"# run_at=2000000000\necho second\n",
-            b"# run_at=2000000001\necho third\n"})
-        self.assertEqual(len(list((self.spool / "atjobs").iterdir())), 3)
-        self.assertEqual(len(result.stdout.splitlines()), 3)
+        self.assertEqual({when_and_commands(job) for job in jobs}, {
+            (b"# run_at=2000000000", b"echo first\n"), (b"# run_at=2000000000", b"echo second\n"),
+            (b"# run_at=2000000001", b"echo third\n")})
+        # Only the job counter joins the jobs; no temporary file is left.
+        self.assertEqual({path.name for path in (self.spool / "atjobs").iterdir()},
+                         {job.name for job in jobs} | {".SEQ"})
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(sum(line.startswith(b"job ") for line in result.stderr.splitlines()), 3, result.stderr)
         for job in jobs:
             self.assertEqual(stat.S_IMODE(job.stat().st_mode) & 0o077, 0)
             dumped = self.run_shell('at -c "$1"', job.stem)
@@ -182,7 +196,7 @@ class AtTests(SpoolFixture):
                       "+1mextra", "4294967296:00", "12:4294967296", "12:00extra"):
             with self.subTest(value=value):
                 result = self.run_shell('at "$1" <<<"never queued"', value)
-                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(result.stdout, b"")
         self.assertEqual(list(self.spool.glob("atjobs/*")), [])
 
@@ -192,7 +206,7 @@ class AtTests(SpoolFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         jobs = list((self.spool / "atjobs").glob("*.job"))
         self.assertEqual(len(jobs), 1)
-        self.assertEqual(jobs[0].read_bytes(), b"# run_at=2000000001\necho after-error\n")
+        self.assertEqual(when_and_commands(jobs[0]), (b"# run_at=2000000001", b"echo after-error\n"))
 
     def test_dump_is_binary_exact_and_reports_output_errors(self):
         jobs = self.spool / "atjobs"

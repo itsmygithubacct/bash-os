@@ -239,7 +239,9 @@ with tempfile.TemporaryDirectory(prefix='git-ssh-') as name:
     if b'sshd' in subprocess.run([str(binary), '--noprofile', '--norc', '-c',
                                   'PATH=; enable -a'], capture_output=True,
                                  timeout=60).stdout:
-        (tmp/'.ssh').mkdir(exist_ok=True)
+        # sshd refuses a key file below a directory others can write to,
+        # which a 002 umask would make this one.
+        (tmp/'.ssh').mkdir(mode=0o700, exist_ok=True)
         identity = tmp/'.ssh'/'id_ed25519'
         hostkey = tmp/'hostkey'
         keygen = shutil.which('ssh-keygen')

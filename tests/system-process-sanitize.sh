@@ -6,13 +6,15 @@ HERE=$(cd "$(dirname "$0")/.." && pwd); cd "$HERE"
 CC=${CC:-cc}
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+deps_prefix=$(CC="$CC" ./build-deps.sh --for-builtins blkid)
 flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic
   -fsanitize=address,undefined,float-cast-overflow -DHAVE_CONFIG_H
   -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables"
-  -Iloadables/common)
+  -Iloadables/common -I"$deps_prefix/include")
 : > "$d/load.sh"
 for name in flock setsid ionice taskset chrt prlimit nice nohup timeout renice uclampset dmesg blkid lsblk losetup signal sysctl; do
-  shim=()
+  shim=() libraries=()
+  [[ $name != blkid ]] || libraries=("$deps_prefix/lib/libblkid.a")
   case "$name" in
     nice|nohup|blkid|lsblk)
       cat > "$d/$name-entry.c" <<EOF
@@ -26,7 +28,7 @@ struct builtin ${name}_struct = {
 EOF
       shim=("$d/$name-entry.c") ;;
   esac
-  "$CC" "${flags[@]}" "loadables/$name.c" "${shim[@]}" -o "$d/$name.so"
+  "$CC" "${flags[@]}" "loadables/$name.c" "${shim[@]}" "${libraries[@]}" -o "$d/$name.so"
   printf 'enable -f %q %q || exit\n' "$d/$name.so" "$name" >> "$d/load.sh"
 done
 printf '#!/bin/bash\nexport LD_PRELOAD=%q${LD_PRELOAD:+:$LD_PRELOAD}\nexport BASH_ENV=%q\nexec %q "$@"\n' \

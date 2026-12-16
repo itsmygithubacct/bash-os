@@ -59,7 +59,7 @@ print(json.dumps({'argv':sys.argv[1:], 'uid':os.getuid(), 'gid':os.getgid(), 'fd
             assert proc.returncode==rc,(script,proc.returncode,proc.stdout,proc.stderr)
             return proc.stdout
         for command in ['doas','sudo','su']:
-            shell_run(f'{command} --invalid-fixture-option',2)
+            shell_run(f'{command} --invalid-fixture-option',1 if command=='su' else 2)
         for command in ['doas','sudo']:
             assert shell_run(f'{command} --version')==f'{command} 0.1\n'.encode()
             shell_run(f'{command} --version >/dev/full',1)

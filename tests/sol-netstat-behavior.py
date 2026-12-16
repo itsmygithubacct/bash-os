@@ -21,6 +21,13 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = 'Proto Recv-Q Send-Q Local Address               Foreign Address             State'
 
+OWNER = '        PID/Program name'
+ALL, LISTENING, ESTABLISHED = 'servers and established', 'only servers', 'w/o servers'
+
+def heading(which=ALL, owner=''):
+    """net-tools' title line and columns; a Unix-only listing has neither."""
+    return f'Active Internet connections ({which})\n{HEADER}{owner}\n'
+
 def row(proto, recv, send, local, peer, state, owner=''):
     return f'{proto:<5} {recv:<6} {send:<6} {local:<26} {peer:<26} {state}{owner}\n'
 
@@ -89,11 +96,12 @@ def fixtures(base, large=0):
         (base/f'diag/{name}.bin').write_bytes(data + msg(kind=3))
     return base
 
-def expected_inet(proto='tcp', listen=False, large=0):
+def expected_inet(proto='tcp', listen=False, large=0, backlog=0):
+    # netstat shows no send queue for a TCP listener; ss shows its backlog.
     if large:
-        return ''.join(row('tcp',3,5,f'127.0.0.1:{10000+i}', '0.0.0.0:*' if i%3==0 else '127.0.0.1:60000', 'LISTEN' if i%3==0 else 'ESTABLISHED') for i in range(large) if not listen or i%3==0)
+        return ''.join(row('tcp',3,backlog if i%3==0 else 5,f'127.0.0.1:{10000+i}', '0.0.0.0:*' if i%3==0 else '127.0.0.1:60000', 'LISTEN' if i%3==0 else 'ESTABLISHED') for i in range(large) if not listen or i%3==0)
     if proto == 'tcp':
-        return row('tcp',3,5,'127.0.0.1:41001','0.0.0.0:*','LISTEN') + ('' if listen else row('tcp',3,5,'127.0.0.1:41002','127.0.0.1:41003','ESTABLISHED')) + row('tcp6',3,5,'::1:42001',':::*','LISTEN')
+        return row('tcp',3,backlog,'127.0.0.1:41001','0.0.0.0:*','LISTEN') + ('' if listen else row('tcp',3,5,'127.0.0.1:41002','127.0.0.1:41003','ESTABLISHED')) + row('tcp6',3,backlog,'::1:42001',':::*','LISTEN')
     return row('udp',3,5,'127.0.0.1:43001','0.0.0.0:*','UNCONN') + ('' if listen else row('udp',3,5,'127.0.0.1:43002','127.0.0.1:43003','ESTAB'))
 
 def environment(shim=None, fixture=None, transport=None):
@@ -143,25 +151,27 @@ class Suite:
                 ('--unix --listening',row('u_str',0,0,'/fixture/listener','*','LISTENING')),
                 ('-xna',row('u_str',0,0,'/fixture/listener','*','LISTENING')+row('u_str',0,0,'/fixture/connected','*','CONNECTED')),
             ):
-                self.case(f'{transport} {opts}',lambda opts=opts,expect=expect,env=env:self.check('netstat '+opts,env,HEADER+'\n'+expect))
-            combined=HEADER+'\n'+expected_inet()+expected_inet('udp')+row('u_str',0,0,'/fixture/listener','*','LISTENING')+row('u_str',0,0,'/fixture/connected','*','CONNECTED')
-            self.case(f'{transport} default families',lambda env=env,combined=combined:self.check('netstat',env,combined))
+                self.case(f'{transport} {opts}',lambda opts=opts,expect=expect,env=env:self.check('netstat '+opts,env,expect if opts.startswith(('-x','--unix')) else
+                              heading(LISTENING if '-tnl' in opts or '-unl' in opts or '--listening' in opts else ALL)+expect))
+            combined=heading()+expected_inet()+expected_inet('udp')+row('u_str',0,0,'/fixture/listener','*','LISTENING')+row('u_str',0,0,'/fixture/connected','*','CONNECTED')
+            established=heading(ESTABLISHED)+row('tcp',3,5,'127.0.0.1:41002','127.0.0.1:41003','ESTABLISHED')+row('udp',3,5,'127.0.0.1:43002','127.0.0.1:43003','ESTAB')+row('u_str',0,0,'/fixture/connected','*','CONNECTED')
+            self.case(f'{transport} default families',lambda env=env,established=established:self.check('netstat',env,established))
             self.case(f'{transport} combined families',lambda env=env,combined=combined:self.check('netstat -tuxan',env,combined))
-            self.case(f'{transport} option state resets',lambda env=env:self.check('netstat -tna; netstat -una',env,HEADER+'\n'+expected_inet()+HEADER+'\n'+expected_inet('udp')))
+            self.case(f'{transport} option state resets',lambda env=env:self.check('netstat -tna; netstat -una',env,heading()+expected_inet()+heading()+expected_inet('udp')))
             def ownership(env=env):
                 r = self.check('netstat --tcp --listening --programs',env)
-                assert r.stdout.splitlines()[0] == HEADER+'        PID/Program',r.stdout
+                assert r.stdout.startswith(heading(LISTENING,OWNER)),r.stdout
                 line = next(x for x in r.stdout.splitlines() if '127.0.0.1:41001' in x)
-                assert line.endswith(' users:(("fixture",pid=4242,fd=7))'),line
+                assert line.endswith(' LISTEN 4242/fixture'),line
                 assert '9999' not in r.stdout,r.stdout
             self.case(f'{transport} -p ownership and denied fd dir',ownership)
             self.case(f'{transport} repeated calls and output recovery',lambda env=env:self.check(
                 'netstat -tnl >/dev/full; a=$?; netstat -tnl >/dev/null; b=$?; netstat --version >/dev/full; c=$?; netstat -tnl >/dev/null; d=$?; printf "%s %s %s %s\\n" "$a" "$b" "$c" "$d"', env, '1 0 1 0\n'))
-            self.case(f'{transport} exact output after failed write',lambda env=env:self.check('netstat -tnl >/dev/full; s=$?; netstat -tna; printf "<status>%s\\n" "$s"',env,HEADER+'\n'+expected_inet()+'<status>1\n'))
+            self.case(f'{transport} exact output after failed write',lambda env=env:self.check('netstat -tnl >/dev/full; s=$?; netstat -tna; printf "<status>%s\\n" "$s"',env,heading()+expected_inet()+'<status>1\n'))
             self.case(f'{transport} FD cleanup 100 calls',lambda env=env:self.fd_cleanup(env))
         def denied_tables():
             r = self.check('netstat -tuxa',environment(self.shim,base,'denied'),
-                           output=HEADER+'\n',code=1)
+                           output=heading(),code=1)
             for name in ('tcp', 'tcp6', 'udp', 'udp6', 'unix'):
                 assert f'/proc/net/{name}: Permission denied' in r.stderr, r.stderr
         self.case('both transports and tables denied return failure with diagnostics',denied_tables)
@@ -222,23 +232,23 @@ class Suite:
                 if interrupted:
                     assert 'socket diagnostic dump interrupted' in r.stderr, r.stderr
                 if interrupted or name=='mismatched seq':
-                    assert r.stdout==HEADER+'\n'+row('tcp6',3,5,'::1:42001',':::*','LISTEN'),r.stdout
+                    assert r.stdout==heading()+row('tcp6',3,0,'::1:42001',':::*','LISTEN'),r.stdout
                 else:
                     expected = (row('u_str',0,0,'/fixture/listener','*','LISTENING')+row('u_str',0,0,'/fixture/connected','*','CONNECTED')) if target=='1-0' else expected_inet()
-                    assert r.stdout==HEADER+'\n'+expected,r.stdout
+                    assert r.stdout==('' if target=='1-0' else heading())+expected,r.stdout
             self.case('malformed '+name,check)
         base=fixtures(Path(tmp)/'invalid-unix-attr')
         payload=struct.pack('=BBBBIII',1,1,10,0,301,0xffffffff,0xffffffff)+struct.pack('=HH',3,0)
         (base/'diag/1-0.bin').write_bytes(msg(payload)+msg(kind=3))
-        self.case('malformed Unix attribute falls back',lambda:self.check('netstat -xnl',environment(self.shim,base,'diag'),HEADER+'\n'+row('u_str',0,0,'/fixture/listener','*','LISTENING')))
+        self.case('malformed Unix attribute falls back',lambda:self.check('netstat -xnl',environment(self.shim,base,'diag'),row('u_str',0,0,'/fixture/listener','*','LISTENING')))
         base=fixtures(Path(tmp)/'malformed-proc')
         bad='not a socket row\n0: Z:1 Z:2 01 0:0 0:0 0 1000 0 555\n0: 1:1 1:2 01 0:0 0:0 0 1000 0 556\n'
         (base/'proc/net/tcp').write_text('header\n'+bad+proc_row(1,2,1,41002,41003,102))
         (base/'proc/net/tcp6').write_text('header\n0: x:1 x:2 01 0:0 0:0 0 1000 0 557\n')
-        self.case('malformed proc rows skipped',lambda:self.check('netstat -tna',environment(self.shim,base,'proc'),HEADER+'\n'+row('tcp',3,5,'127.0.0.1:41002','127.0.0.1:41003','ESTABLISHED')))
+        self.case('malformed proc rows skipped',lambda:self.check('netstat -tna',environment(self.shim,base,'proc'),heading()+row('tcp',3,5,'127.0.0.1:41002','127.0.0.1:41003','ESTABLISHED')))
         base=fixtures(Path(tmp)/'partial-error')
         (base/'diag/2-6.bin').write_bytes(inet(2,10,41001)+msg(struct.pack('=i',-13)+bytes(16),kind=2))
-        self.case('partial netlink failure has no duplicate rows',lambda:self.check('netstat -tna',environment(self.shim,base,'diag'),HEADER+'\n'+expected_inet()))
+        self.case('partial netlink failure has no duplicate rows',lambda:self.check('netstat -tna',environment(self.shim,base,'diag'),heading()+expected_inet()))
 
     def live(self, tmp):
         with contextlib.ExitStack() as stack:
@@ -258,7 +268,7 @@ class Suite:
             unixs=[(listener,'LISTENING'),(client,'CONNECTED')]
             def inet_check(options,listen=False,udp_only=False):
                 r=self.check('netstat '+options,environment())
-                assert r.stdout.splitlines()[0] == HEADER+'        PID/Program',r.stdout
+                assert r.stdout.startswith(heading(LISTENING if listen else ALL,OWNER)),r.stdout
                 for s,state in sockets:
                     if udp_only and s.type!=socket.SOCK_DGRAM:continue
                     if not udp_only and s.type!=socket.SOCK_STREAM:continue
@@ -267,25 +277,25 @@ class Suite:
                         peer=s.getpeername();peer=f'{peer[0]}:{peer[1]}'
                     except OSError:peer='0.0.0.0:*' if s.family==2 else ':::*'
                     # Select exact owned endpoint pair and verify one row only.
-                    found=[x.split() for x in r.stdout.splitlines()[1:] if len(x.split())>=6 and x.split()[3:5]==[endpoint,peer]]
+                    found=[x.split() for x in r.stdout.splitlines()[2:] if len(x.split())>=6 and x.split()[3:5]==[endpoint,peer]]
                     eligible=not listen or state in ('LISTEN','UNCONN')
                     assert len(found)==int(eligible),(options,endpoint,peer,found)
                     if found:
                         fields=found[0]
                         assert fields[0]==('udp' if udp_only else 'tcp')+('6' if s.family==10 else '')
-                        assert fields[1]=='0' and fields[2]==('8' if state=='LISTEN' else '0'),fields
+                        assert fields[1]=='0' and fields[2]=='0',fields
                         assert fields[5]==state,fields
-                        assert f'pid={os.getpid()},fd={s.fileno()}' in ' '.join(fields),fields
+                        assert fields[6].startswith(f'{os.getpid()}/'),fields
             for opts,l,u in (('-tanp',False,False),('--tcp --listening --programs',True,False),('-uanp',False,True),('--udp --listening --programs',True,True)):
                 self.case('owned loopback '+opts,lambda opts=opts,l=l,u=u:inet_check(opts,l,u))
             for opts,listen in (('-xanp',False),('--unix --listening --programs',True)):
                 def check(opts=opts,listen=listen):
                     r=self.check('netstat '+opts,environment())
                     for s,state in unixs:
-                        lines=[x.split() for x in r.stdout.splitlines()[1:] if s.getsockname() in x.split()]
-                        # Accepted endpoint shares the listener path, so ownership
-                        # selects this exact socket among the path matches.
-                        own=[x for x in lines if f'pid={os.getpid()},fd={s.fileno()}' in ' '.join(x)]
+                        lines=[x.split() for x in r.stdout.splitlines() if s.getsockname() in x.split()]
+                        # The accepted endpoint shares the listener's path, so the
+                        # state selects this socket among the path matches.
+                        own=[x for x in lines if x[5]==state and x[6].startswith(f'{os.getpid()}/')]
                         assert len(own)==int(not listen or state=='LISTENING'),(opts,own)
                         if own:assert own[0][:6]==['u_str','0','8' if state=='LISTENING' else '0',s.getsockname(),'*',state],own
                 self.case('owned private Unix '+opts,check)

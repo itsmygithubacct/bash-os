@@ -42,7 +42,7 @@ def convert(text):
     return out
 
 def expected(proto='tcp', listen=False, large=0):
-    return convert(f.expected_inet(proto, listen, large))
+    return convert(f.expected_inet(proto, listen, large, backlog=5))
 
 def unixmsg(state, path, inode=301, recv=0, send=0):
     original = f.unix(state, path, inode)

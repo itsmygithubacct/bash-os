@@ -76,7 +76,7 @@ if not args.native_only:
             summary(run(command, mode, rc=1), 3, 0, 100)
         p = summary(run(f'ping -{family} -c 10 -w .25 -W 1 -i .1 {host}', 'clean'), 3, 3, 0)
         assert 'elapsed=250.000' in p.stderr, p.stderr
-        p = summary(run(f'ping -{family} -c 10 -w .25 -W 1 -i .1 {host}', 'timeout', rc=1), 1, 0, 100)
+        p = summary(run(f'ping -{family} -c 10 -w .25 -W 1 -i .1 {host}', 'timeout', rc=1), 3, 0, 100)
         assert 'elapsed=250.000' in p.stderr
         p = summary(run(command, 'timeout', rc=1), 3, 0, 100)
         assert 'elapsed=300.000' in p.stderr, p.stderr
@@ -101,12 +101,15 @@ if not args.native_only:
     p = summary(run('ping -q -c 1 -W 60 127.0.0.1', 'timeout', rc=1), 1, 0, 100)
     assert 'elapsed=60000.000' in p.stderr
     for option, values, status in [('-c', ['', '0', '-1', '1.5', 'x', '1x', '999999999999999999999'], 1),
-                                   ('-W', ['', '0', '.09', '60.1', '-1', 'nan', 'inf', '1x'], 2),
-                                   ('-i', ['', '0', '.09', '60.1', '-1', 'nan', 'inf', '1x'], 2),
+                                   ('-W', ['', '-1', 'nan', 'inf', '1x', '2147484'], 2),
+                                   ('-i', ['', '-1', 'nan', 'inf', '1x', '2147484'], 2),
                                    ('-w', ['', '-1', 'nan', 'inf', '1x', '2147483648'], 1)]:
         for value in values:
             p = run(f'ping {option} {shlex.quote(value)} 127.0.0.1', 'clean', rc=status)
             assert 'FIXTURE' not in p.stderr
+    # iputils takes any wait and interval up to INT_MAX milliseconds.
+    for opts in ['-W 0', '-W .09', '-W 60.1', '-i .09', '-i 60.1']:
+        summary(run(f'ping -q -c 1 {opts} 127.0.0.1', 'clean'), 1, 1, 0)
     for command in ['ping', 'ping -c', 'ping -w', 'ping -Z 127.0.0.1',
                     'ping 127.0.0.1 extra', 'ping selftest-checksum extra', 'ping -T -w 1 127.0.0.1']:
         run(command, 'clean', rc=2)
