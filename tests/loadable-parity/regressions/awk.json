@@ -27,11 +27,12 @@
     "mawk numeric literals are decimal (0x10 is 0 beside x10, 010 is ten); the gawk dialect reads 0x10 as 16.",
     "-f - and -f- read the awk program from standard input for the awk, mawk, and nawk names. A named program file and a data operand - stay as they are. --file=- stays rejected on the mawk-compatible path.",
     "r83-a1-003: printf and sprintf accept the ' (thousands grouping) flag in the gawk and mawk dialects and pass it to the C library for d, i, u, f, g and G; the C locale has no separator, so the digits print ungrouped.",
-    "r121-a3: > and >> share one stream per open file, array names used as scalars, and mawk's negative substr lengths, %s of infinity, directory operands and command line statuses."
+    "r121-a3: > and >> share one stream per open file, array names used as scalars, and mawk's negative substr lengths, %s of infinity, directory operands and command line statuses.",
+    "r134-a2: mawk's grammar and its error reports, name and type checks, regular expressions, for-in order, rand and srand sequences in both dialects, exit status and continued strings."
   ],
   "exclusions": [
     "RT is outside the implementation's documented scope.",
-    "Time-dependent functions, random-number sequences, and ENVIRON contents are omitted because their values depend on runtime state.",
+    "Time-dependent functions and ENVIRON contents are omitted because their values depend on runtime state.",
     "print-to-command and command-pipe getline behavior are not covered; the system() fixture exercises only a fixed printf command that writes inside the private fixture tree.",
     "Locale-sensitive behavior beyond the harness's C locale is not covered."
   ],
@@ -979,6 +980,182 @@
       "script": "mawk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nmawk_cmd 'BEGIN { print int(c++/2)+1 }'\nmawk_cmd 'BEGIN { print c-- /abc }'\nmawk_cmd '/123456789012'\n",
       "expected_status": 2,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-001-exit-status",
+      "kind": "parity",
+      "purpose": "exit takes its status modulo 256, as every process status is.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{exit 259}' \\\n  $'BEGIN{exit 300}' \\\n  $'BEGIN{exit 512}' \\\n  $'BEGIN{exit -1}' \\\n  $'BEGIN{exit 2.9}' \\\n  $'BEGIN{exit -2.9}' \\\n  $'BEGIN{exit -256}' \\\n  $'BEGIN{exit 4294967299}' \\\n  $'BEGIN{exit \"3x\"}' \\\n  $'BEGIN{exit \"abc\"}' \\\n  $'BEGIN{exit 1e30}' \\\n  $'BEGIN{exit -1e30}' \\\n  $'BEGIN{exit 300}END{print \"end\"}' \\\n  $'END{exit 300}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-001-exit-status-gnu",
+      "kind": "parity",
+      "purpose": "exit takes its status modulo 256 in the gawk dialect too.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{exit 259}' \\\n  $'BEGIN{exit 300}' \\\n  $'BEGIN{exit 512}' \\\n  $'BEGIN{exit -1}' \\\n  $'BEGIN{exit 2.9}' \\\n  $'BEGIN{exit -2.9}' \\\n  $'BEGIN{exit -256}' \\\n  $'BEGIN{exit 4294967299}' \\\n  $'BEGIN{exit \"3x\"}' \\\n  $'BEGIN{exit \"abc\"}' \\\n  $'BEGIN{exit 1e30}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-002-random-numbers",
+      "kind": "parity",
+      "purpose": "srand and rand give the sequence mawk gives, on any C library.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{srand(1);print rand(),rand()}' \\\n  $'BEGIN{srand(0);print rand()}' \\\n  $'BEGIN{srand(-1);print rand();print srand()}' \\\n  $'BEGIN{srand(2.7);print rand();print srand()}' \\\n  $'BEGIN{srand(\"3x\");print rand();print srand()}' \\\n  $'BEGIN{srand(4294967297);print rand();print srand()}' \\\n  $'BEGIN{srand(42);for(i=0;i<40;i++)printf \"%d \",rand()*1000000}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-002-random-numbers-gnu",
+      "kind": "parity",
+      "purpose": "srand and rand give the sequence gawk gives, which also starts from a fixed seed.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{srand(1);print rand(),rand()}' \\\n  $'BEGIN{srand(0);print rand()}' \\\n  $'BEGIN{srand(-1);print rand();print srand()}' \\\n  $'BEGIN{srand(2.7);print rand();print srand()}' \\\n  $'BEGIN{srand(\"3x\");print rand();print srand()}' \\\n  $'BEGIN{srand(4294967297);print rand();print srand()}' \\\n  $'BEGIN{srand(42);for(i=0;i<40;i++)printf \"%d \",rand()*1000000}' \\\n  $'BEGIN{print rand(),rand(),srand()}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-003-continued-string",
+      "kind": "parity",
+      "purpose": "A backslash before a newline joins the two lines inside a string or a regular expression; mawk allows blanks between the two outside them.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{print \"abc\\\\\\ndef\"}' \\\n  $'BEGIN{x=\"a\\\\\\n  b\";print x}' \\\n  $'BEGIN{print \"ab\" ~ /a\\\\\\nb/}' \\\n  $'BEGIN{print 1 \\\\\\n+2}' \\\n  $'BEGIN{print 1 \\\\  \\n+2}' \\\n  $'BEGIN{print \"abc\\ndef\"}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-003-continued-string-gnu",
+      "kind": "parity",
+      "purpose": "The same for the gawk dialect.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{print \"abc\\\\\\ndef\"}' \\\n  $'BEGIN{x=\"a\\\\\\n  b\";print x}' \\\n  $'BEGIN{print \"ab\" ~ /a\\\\\\nb/}' \\\n  $'BEGIN{print 1 \\\\\\n+2}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-004-rejected-programs",
+      "kind": "parity",
+      "purpose": "mawk rejects what its grammar has no place for, reports each error in its own words and goes on reading, up to five errors.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{x=1 y=2;print x,y}' \\\n  $'BEGIN{x+1=2}' \\\n  $'BEGIN{(x)=2}' \\\n  $'BEGIN{!x=2}' \\\n  $'BEGIN{1=2}' \\\n  $'BEGIN{x=1+y=2}' \\\n  $'BEGIN{f()=2}' \\\n  $'BEGIN{\"a\"++}' \\\n  $'BEGIN{++ ++x}' \\\n  $'BEGIN{x y print}' \\\n  $'/a/ /b/' \\\n  $'/a/ END{}' \\\n  $'xx BEGIN{print 1}' \\\n  $'BEGIN{print 1};;END{}' \\\n  $';' \\\n  $'BEGIN{print 1}}' \\\n  $'BEGIN{print 1)}' \\\n  $'BEGIN{print (1}' \\\n  $'BEGIN{print 1' \\\n  $'BEGIN{if(1) print 1 else print 2}' \\\n  $'BEGIN{if(1){print 1};else print 2}' \\\n  $'BEGIN{do print 1; while}' \\\n  $'BEGIN{print 1,,2}' \\\n  $'BEGIN{print ,1}' \\\n  $'BEGIN{print (1,2) 3}' \\\n  $'BEGIN{x=(1,2)}' \\\n  $'BEGIN{a[]=1}' \\\n  $'BEGIN{print a[1}' \\\n  $'BEGIN{print 1 & 2}' \\\n  $'BEGIN{@}' \\\n  $'BEGIN{print 2**3}' \\\n  $'BEGIN{print 1e400}' \\\n  $'BEGIN{print \"abc' \\\n  $'BEGIN{print /abc' \\\n  $'BEGIN{print (}\\nBEGIN{print )}\\nBEGIN{x=}\\nBEGIN{y=}\\nBEGIN{z=}\\nBEGIN{u=}\\nBEGIN{v=}' \\\n  $'BEGIN{do print 1;while(0) print 2}' \\\n  $'= x {next;return;break;getline} END{next}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-004-accepted-programs",
+      "kind": "parity",
+      "purpose": "What mawk accepts though other awks may not, and where an operator or a redirection ends.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{print 1==1==1, 1~1~1, 1<2<3}' \\\n  $'BEGIN{print 1&&x=2;print x}' \\\n  $'BEGIN{print 1 == x = 5, x}' \\\n  $'BEGIN{print 2^3^2, -2^2, !1+1, 1 - -1, 2 \" \" -1}' \\\n  $'BEGIN{print 1,2 > \"/dev/stdout\"; x = 2 > 1; print x}' \\\n  $'BEGIN{print \"a\" > \"/dev/\" \"stdout\"}' \\\n  $'BEGIN{print (1,2) in a, (1)(2)}' \\\n  $'BEGIN{\"echo 5\" | getline x + 1; print x}' \\\n  $'BEGIN{if(1);else print 3;while(0);print 4}' \\\n  $'BEGIN{do{print 1}\\n\\nwhile(0)}' \\\n  $'BEGIN{print 1}\\n;BEGIN{print 2}' \\\n  $'{print $NF--; print}' \\\n  $'{$0=\"1 5 6 7\";print $$1++;print}' \\\n  $'{($1)=5;print}' \\\n  $'{($1)++;print}' \\\n  $'{print x++ /2/ 1}' \\\n  $'BEGIN{f=1;print f(1)}' \\\n  $'function f(x){return x+1}BEGIN{print f (1)}' \\\n  $'BEGIN{getline ($1)}' \\\n  $'BEGIN{func=1;print func}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-004-names",
+      "kind": "parity",
+      "purpose": "mawk settles while it reads whether a name is a scalar, an array or a function.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{print x[1]; print x}' \\\n  $'BEGIN{x=1; x[1]=2}' \\\n  $'BEGIN{x=1; for(k in x)print}' \\\n  $'BEGIN{x=1; delete x}' \\\n  $'BEGIN{split(\"a\",x);x=1}' \\\n  $'BEGIN{f(1)}' \\\n  $'BEGIN{f(1,2);g()}\\nfunction f(x){}' \\\n  $'function f(x){x[1]}BEGIN{a=1;f(a)}' \\\n  $'function f(x){x=1}BEGIN{a[1];f(a)}' \\\n  $'BEGIN{f(a);a=1}function f(x){x[1]}' \\\n  $'function f(f){return 1} BEGIN{print f()}' \\\n  $'function f(x,x){return 1} BEGIN{print f(1)}' \\\n  $'function f(x){return 1} function f(y){return 2} BEGIN{print f(1)}' \\\n  $'function f(x){return x}BEGIN{f=1}' \\\n  $'function f(NR){return NR} BEGIN{print f(1)}' \\\n  $'function f(NF){}' \\\n  $'BEGIN{break}' \\\n  $'BEGIN{next}' \\\n  $'BEGIN{return 1}' \\\n  $'BEGIN{print length(x);x[1];print length(x)}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-004-rejected-programs-gnu",
+      "kind": "parity",
+      "purpose": "The gawk dialect also rejects an assignment to a value, a statement without a terminator and a misused function name.",
+      "requires": [
+        "gawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; builtin awk \"$@\"; else gawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; sed \"s/^g\\?awk: //\" err; done; rm -f err; }\nt $'BEGIN{x=1 y=2;print x,y}' \\\n  $'BEGIN{x+1=2}' \\\n  $'BEGIN{(x)=2}' \\\n  $'BEGIN{!x=2;print x}' \\\n  $'BEGIN{\"a\" print}' \\\n  $'BEGIN{print 1&&x=2;print x}' \\\n  $'BEGIN{print 1 & 2}' \\\n  $'function f(f){}BEGIN{}' \\\n  $'function f(x,x){}BEGIN{}' \\\n  $'function f(NR){print NR}BEGIN{f(1)}' \\\n  $'function f(x){return x}function f(y){}BEGIN{}' \\\n  $'function f(){}BEGIN{print f}' \\\n  $'BEGIN{x=1;x[1]=2}' \\\n  $'BEGIN{print /(/}' \\\n  $'BEGIN{print \"a\"~\"(\"}' \\\n  $'BEGIN{print /*/}' \\\n  $';'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-005-regular-expressions",
+      "kind": "parity",
+      "purpose": "mawk's regular expressions: which patterns are errors and their messages, ) without (, reversed ranges, [= =] and [. .] as ordinary characters.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nwhile IFS= read -r re; do\n  printf '%s ' \"$re\"; rc=0\n  RE=$re awk_cmd 'BEGIN { n = split(\"a b c z - ] ) = [ ab abc d abcd aa \", s, \" \"); for (i = 1; i <= n; i++) { match(s[i], ENVIRON[\"RE\"]); printf \"%d:%d \", RSTART, RLENGTH }; print \"\" }' 2>&1 || rc=$?\n  echo \"rc=$rc\"\ndone <<'EOF'\n(\n(a\n(a|b\na|\n|a\n(|a)\n()\na||b\n*\n+\n?\n(*a)\na|*b\n^*\na^+\n^?\na{2,1}\na{}\n[\n[]\n[^]\n[a\n[[:alpha:]\n[[:foo:]]\na)\na)b\n)\na(|c)\nab(c|)d\nab(*)\na()b\n^^a\na$b\na**\na+*\na{,2}\na{\na{1\na{1}\n(^a)*\n$*\n[z-a]\n[a-c]\n[a-b-z]\n[[=a=]]\n[[.a.]]\n[=a]\n[a-]\n[]a]\n[^]a]\n[[a]\n[[:digit:]-z]\n[%--]\nEOF\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-005-regular-expression-constants",
+      "kind": "parity",
+      "purpose": "A regular expression constant, or a string given to split, sub or match, is checked while the program is read; bytes, not characters, are matched.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'/(/' \\\n  $'BEGIN{print /[/;print /a||b/}' \\\n  $'BEGIN{split(\"abc\",a,\"(a\")}' \\\n  $'BEGIN{gsub(\"(a\",\"x\")}' \\\n  $'BEGIN{x=\"(\";print \"a\"~x}' \\\n  $'BEGIN{FS=\"(a\";$0=\"xa\"}' \\\n  $'/[z-a]/' \\\n  $'BEGIN{print \"a\\xc3\\xa9b\" ~ /a..b/, \"a\\xc3\\xa9b\" ~ /a.b/, match(\"\\xc3\\xa9\",/.$/), \"\\xc3\" ~ /[\\xc3\\xa9]/}' \\\n  $'BEGIN{print \"w\" ~ /\\\\w/, \"a\" ~ /\\\\w/, \"a.b\" ~ /a\\\\.b/, \"aXb\" ~ /a\\\\.b/, \"A\" ~ /\\\\x41/}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-006-loop-order",
+      "kind": "parity",
+      "purpose": "for (k in a) visits the elements in mawk's order.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{n=split(\"the quick brown fox jumps over the lazy dog\",w,\" \");for(i=1;i<=n;i++)c[w[i]]++;for(k in c)print k,c[k]}' \\\n  $'BEGIN{for(i=1;i<=20;i++)a[i]=i;for(k in a)printf \"%s \",k}' \\\n  $'BEGIN{for(i=20;i>0;i--)a[i]=i;for(k in a)printf \"%s \",k}' \\\n  $'BEGIN{for(i=-5;i<2000;i+=3)a[i];for(k in a)printf \"%s \",k}' \\\n  $'BEGIN{for(i=0;i<2000;i+=3)a[\"k\" i];for(k in a)printf \"%s \",k}' \\\n  $'BEGIN{split(\"a b c d e f g h i j k l\",a);a[\"x\"];a[3]=1;delete a[12];a[12];delete a[\"x\"];for(k in a)printf \"%s \",k}' \\\n  $'BEGIN{a[1];a[2];a[\"1\"];a[3];delete a[2];a[2];for(k in a)printf \"%s \",k;delete a;a[\"z\"];a[1];for(k in a)printf \"%s \",k}' \\\n  $'BEGIN{a[\"a\",1];a[1.5];a[1e10];a[\"b\"];for(k in a){gsub(SUBSEP,\",\",k);printf \"%s \",k}}' \\\n  $'{for(i=1;i<=NF;i++)c[$i]++}END{for(k in c)print k,c[k]}' \\\n  $'{a[NR]=$0}END{for(k in a)print k,a[k]}' \\\n  $'BEGIN{a[1];a[2];a[3];for(k in a){printf \"%s \",k;delete a[k]};print length(a)}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-a2-043-printf",
+      "kind": "parity",
+      "purpose": "printf in mawk: unknown and unfinished conversions, length letters, and a field that looks like a number for %c.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{printf \"%z\"}' \\\n  $'BEGIN{printf \"%\"}' \\\n  $'BEGIN{printf \"a%5\"}' \\\n  $'BEGIN{printf \"%z\", 1}' \\\n  $'BEGIN{printf \"%d%k%d\", 1, 2, 3}' \\\n  $'BEGIN{printf \"%n\", 1}' \\\n  $'BEGIN{printf \"%ld %hd %lf\", 1, 2, 3}' \\\n  $'BEGIN{printf}' \\\n  $'BEGIN{printf()}' \\\n  $'BEGIN{x=sprintf(\"%z\",1);print x}' \\\n  $'{printf \"%c|\", $1}' \\\n  $'BEGIN{printf \"%c|%c|%c\", \"65\", 65, \"abc\"}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-awk-function-scope",
+      "kind": "parity",
+      "purpose": "A parameter hides a variable of the same name only in its own function, and an array passed on keeps its elements.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'function f(x){g()}function g(){print x \"|\"}BEGIN{f(1)}' \\\n  $'function f(x){g();return x}function g(){x=7}BEGIN{print f(1),x}' \\\n  $'function g(y,t){t[1]=5;return length(y)}function f(t){t[7]=1;t[8];return g(t)}BEGIN{print f(q)}' \\\n  $'function f(a,n){if(n==0)return;a[n]=n;f(a,n-1)}BEGIN{f(z,5);for(i=1;i<=5;i++)printf \"%s \",z[i]}' \\\n  $'function f(n){return n?1+f(n-1):0}BEGIN{print f(1000)}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-awk-command-shell",
+      "kind": "parity",
+      "purpose": "A command that the shell cannot find is reported by /bin/sh, the name mawk gives its shell.",
+      "requires": [
+        "mawk"
+      ],
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_SHIM_COMMAND=awk=mawk; builtin awk \"$@\"; else mawk \"$@\"; fi; }\nprintf 'a b c\\n1 2 3\\n' > in\nt() { local p rc; for p; do rc=0; printf '%s\\n' \"$p\"; awk_cmd \"$p\" < in 2> err || rc=$?; echo \"rc=$rc\"; cat err; done; rm -f err; }\nt $'BEGIN{\"nosuch-command-1\"|getline}' \\\n  $'BEGIN{print \"a\" | \"nosuch-command-2\"}' \\\n  $'BEGIN{system(\"nosuch-command-3\")}'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

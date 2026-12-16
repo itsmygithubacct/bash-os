@@ -35,6 +35,9 @@
  *
  * Also supported (added since v1, code-vs-doc audit 2026-05-07):
  *   - user-defined functions: `function name(args, locals) { body }`
+ *   - two dialects, each with its own parser and messages: mawk 1.3.4, the
+ *     default, with its regular expressions, for-in order, random numbers
+ *     and error recovery; and gawk with BASHOS_AWK_DIALECT=gawk
  *   - do-while loops
  *   - nextfile statement
  *   - ENVIRON associative array (populated from host environment)
@@ -83,14 +86,11 @@
 #include <errno.h>
 #include <limits.h>
 /* Records may hold NUL bytes, so matching needs REG_STARTEND and GNU syntax
-   bits. Non-glibc C libraries (musl) lack them; those builds use sed's
-   private copy of the GNU regex engine. BASHAWK_PORTABLE_REGEX selects that
-   engine on glibc too, so the same path can be checked on the host. */
-#if defined (__GLIBC__) && !defined (BASHAWK_PORTABLE_REGEX)
-#  include <regex.h>
-#else
-#  include "sed-regex.h"
-#endif
+   bits: use sed's private copy of the GNU regex engine. glibc has both, but
+   refuses ranges such as [à-ü] in C.UTF-8, which gawk, with an engine of its
+   own, takes. */
+#define BASHOS_REGEX_WIDE_RANGES 1
+#include "sed-regex.h"
 #include <math.h>
 #include <ctype.h>
 #include <wchar.h>
@@ -102,6 +102,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 
 #include "loadables.h"
 #include "civil-time.h"
@@ -146,9 +147,7 @@ static char *bawk_strndup_mem (const char *s, size_t len)
    *M are from S. Process-global syntax is restored for other loadables. */
 static const char *bawk_regcomp_raw (regex_t *, const char *, size_t);
 
-/* Set for a mawk run (bawk_lex_mawk): mawk's regex dialect has no GNU
-   operators, so \w \W \s \S \y \B \< \> \` and \' match the escaped
-   character itself. */
+/* Set for a mawk run. */
 static int bawk_lex_mawk;
 
 /* A '{' that cannot begin an interval is an ordinary character in awk
@@ -220,40 +219,286 @@ bawk_regex_literal_braces (const char *pat, size_t len, size_t *olen)
     return out;
 }
 
+/* Hard limit on nested expressions and regex groups: prevents stack
+   exhaustion by input like `((((((((((((...))))))))))))`. */
+#define BAWK_MAX_DEPTH 256
+
+/* ---- mawk's regular expressions ---- */
+
+/* mawk has a matcher of its own: bytes rather than characters, no GNU
+   operators (\w is just w), a ')' that closes nothing is an ordinary
+   character, [z-a] is the three characters z, - and a, and only [: :] is
+   special inside brackets. Rather than teach the matcher all that, rewrite a
+   pattern in mawk's syntax as a plain POSIX one, compiled in the C locale. */
+
+typedef struct {
+    const char *p, *end;
+    const char *error;
+    int         some;           /* an operand has been read */
+} bawk_mre;
+typedef struct {                /* a growing piece of the new pattern */
+    char  *s;
+    size_t n, cap;
+} bawk_mre_text;
+
+static void
+bawk_mre_put (bawk_mre_text *t, const char *s, size_t n)
+{
+    if (t->n + n + 1 > t->cap) {
+        t->cap = 2 * (t->n + n) + 16;
+        t->s = xrealloc (t->s, t->cap);
+    }
+    memcpy (t->s + t->n, s, n);
+    t->n += n;
+    t->s[t->n] = 0;
+}
+/* T becomes BEFORE T AFTER. */
+static void
+bawk_mre_wrap (bawk_mre_text *t, const char *before, const char *after)
+{
+    bawk_mre_text old = *t;
+    *t = (bawk_mre_text){0};
+    bawk_mre_put (t, before, strlen (before));
+    bawk_mre_put (t, old.s ? old.s : "", old.n);
+    bawk_mre_put (t, after, strlen (after));
+    free (old.s);
+}
+static void
+bawk_mre_put_literal (bawk_mre_text *t, char ch)
+{
+    if (ch && strchr ("\\^$.[]|()*+?{}", ch)) bawk_mre_put (t, "\\", 1);
+    bawk_mre_put (t, &ch, 1);
+}
+/* The character after a backslash at M->p. */
+static char
+bawk_mre_escape (bawk_mre *m)
+{
+    static const char from[] = "abfnrtv", to[] = "\a\b\f\n\r\t\v";
+    const char *at;
+    int n = 0, v = 0;
+    if (*m->p >= '0' && *m->p <= '7') {
+        for (; n < 3 && m->p < m->end && *m->p >= '0' && *m->p <= '7'; n++) v = v * 8 + (*m->p++ - '0');
+        return (char) v;
+    }
+    if (*m->p == 'x' && m->p + 1 < m->end && isxdigit ((unsigned char) m->p[1])) {
+        for (m->p++; n < 2 && m->p < m->end && isxdigit ((unsigned char) *m->p); n++, m->p++)
+            v = v * 16 + (isdigit ((unsigned char) *m->p) ? *m->p - '0' : tolower ((unsigned char) *m->p) - 'a' + 10);
+        return (char) v;
+    }
+    char ch = *m->p++;
+    return ch && (at = strchr (from, ch)) ? to[at - from] : ch;
+}
+
+/* A bracket expression whose '[' has been read. */
+static void
+bawk_mre_bracket (bawk_mre *m, bawk_mre_text *t)
+{
+    static const struct { const char *name; int (*test) (int); } classes[] = {
+        {"alnum", isalnum}, {"alpha", isalpha}, {"blank", isblank}, {"cntrl", iscntrl},
+        {"digit", isdigit}, {"graph", isgraph}, {"lower", islower}, {"print", isprint},
+        {"punct", ispunct}, {"space", isspace}, {"upper", isupper}, {"xdigit", isxdigit},
+    };
+    char in[256] = {0};
+    int negate = 0, prev = -1, first = 1;       /* PREV: what a '-' would extend */
+    if (m->p < m->end && *m->p == '^') { negate = 1; m->p++; }
+    for (;; first = 0) {
+        if (m->p >= m->end) goto bad;
+        char ch = *m->p++;
+        if (ch == ']' && !first) break;
+        if (ch == '[' && m->p < m->end && *m->p == ':') {
+            size_t i, n = 0;
+            for (i = 0; i < sizeof classes / sizeof *classes; i++) {
+                n = strlen (classes[i].name);
+                if ((size_t) (m->end - m->p) >= n + 3 && !memcmp (m->p + 1, classes[i].name, n)
+                    && !memcmp (m->p + 1 + n, ":]", 2)) break;
+            }
+            if (i == sizeof classes / sizeof *classes) goto bad;
+            for (int k = 0; k < 128; k++) if (classes[i].test (k)) in[k] = 1;
+            m->p += n + 3;
+            prev = -1;
+            continue;
+        }
+        if (ch == '-' && prev >= 0 && m->p < m->end && *m->p != ']' && !(m->p[0] == '[' && m->p + 1 < m->end && m->p[1] == ':')) {
+            const char *back = m->p;
+            unsigned char hi = (unsigned char) *m->p++;
+            if (hi == '\\' && m->p < m->end) hi = (unsigned char) bawk_mre_escape (m);
+            if (hi >= prev) {
+                for (int k = prev; k <= hi; k++) in[k] = 1;
+                prev = -1;
+                continue;
+            }
+            m->p = back;                        /* not a range */
+        } else if (ch == '\\' && m->p < m->end)
+            ch = bawk_mre_escape (m);
+        prev = (unsigned char) ch;
+        in[prev] = 1;
+    }
+    bawk_mre_put (t, "[", 1);
+    for (int k = 0, some = 0; k <= 256; k++) {
+        if (k == 256) {
+            if (!some) { t->n--; bawk_mre_put (t, "($a)", 4); return; }     /* matches nothing */
+            break;
+        }
+        if (in[k] == negate) continue;
+        char ch = (char) k;
+        if (k && strchr ("\\]^-[", k)) bawk_mre_put (t, "\\", 1);
+        bawk_mre_put (t, &ch, 1);
+        some = 1;
+    }
+    bawk_mre_put (t, "]", 1);
+    return;
+bad:
+    m->error = "bad class -- [], [^] or [";
+}
+
+/* The branches up to a ')' that closes DEPTH, or the end. EMPTY is set when
+   one of them is empty: 1 if that is the only '|'. */
+static void
+bawk_mre_branches (bawk_mre *m, bawk_mre_text *out, int depth, int *empty)
+{
+    int bars = 0;
+    *empty = 0;
+    if (depth > BAWK_MAX_DEPTH) { m->error = "expression too deep"; return; }
+    for (;;) {
+        bawk_mre_text t = {0};          /* this branch, its last atom starting at ATOM */
+        size_t atom = 0;
+        int have = 0, anchor = 0;       /* ANCHOR: the last atom is a '^' */
+        while (!m->error && m->p < m->end && *m->p != '|' && !(*m->p == ')' && depth)) {
+            char ch = *m->p++;
+            const char *brace = m->p;
+            if (ch == '{') {            /* DIGITS[,[DIGITS]]} or it is an ordinary '{' */
+                while (brace < m->end && isdigit ((unsigned char) *brace)) brace++;
+                if (brace < m->end && *brace == ',')
+                    for (brace++; brace < m->end && isdigit ((unsigned char) *brace); brace++) ;
+                if (brace >= m->end || *brace != '}' || (!have && brace > m->p)) brace = NULL;
+            }
+            if (strchr ("*+?", ch) ? ch != 0 : ch == '{' && brace) {
+                if (!have) { m->error = ch == '{' ? "bad interval expression" : "missing operand"; break; }
+                if (anchor) {
+                    if (ch == '*' || ch == '+') m->error = "syntax error ^* or ^+";
+                    else if (ch == '?' || atoi (m->p) == 0) {
+                        t.n = atom;
+                        bawk_mre_put (&t, "()", 2);
+                    }
+                    anchor = 0;
+                    if (ch == '{') m->p = brace + 1;
+                    continue;
+                }
+                if (t.s[atom] == '$') {                 /* the matcher takes no bare $* */
+                    t.n = atom;
+                    bawk_mre_put (&t, "($)", 3);
+                }
+                if (ch == '{') {
+                    const char *comma = memchr (m->p, ',', (size_t) (brace - m->p));
+                    long lo = strtol (m->p, NULL, 10);
+                    if (brace == m->p || (comma && comma + 1 < brace && strtol (comma + 1, NULL, 10) < lo)) {
+                        m->error = "bad interval expression";
+                        break;
+                    }
+                    bawk_mre_put (&t, *m->p == ',' ? "{0" : "{", *m->p == ',' ? 2 : 1);
+                    bawk_mre_put (&t, m->p, (size_t) (brace + 1 - m->p));
+                    m->p = brace + 1;
+                } else
+                    bawk_mre_put (&t, &ch, 1);
+                continue;
+            }
+            if (ch == '\\' && m->p < m->end && *m->p == '\n') { m->p++; continue; }     /* a line continued */
+            if (ch == '(') {
+                bawk_mre_text in = {0};
+                int gap;
+                if (have && !bars && m->p < m->end && *m->p && strchr ("*+?", *m->p)) {
+                    char op[] = { ')', *m->p++, 0 };    /* ab(*) is (ab)* */
+                    bawk_mre_wrap (&t, "(", op);
+                }
+                const char *start = m->p;
+                bawk_mre_branches (m, &in, depth + 1, &gap);
+                if (!m->error && m->p >= m->end) m->error = "missing ')'";
+                else if (!m->error && gap && !have) m->error = "missing operand";
+                else if (!m->error && gap && m->p > start && gap > 1) m->error = "missing operand";
+                if (m->error) { free (in.s); break; }
+                m->p++;
+                if (m->p - start == 1) {                /* ab() is ab, as one operand */
+                    bawk_mre_wrap (&t, "(", ")");
+                    atom = 0;
+                } else if (gap) {
+                    /* What stands before the group fills the empty branch:
+                       ab(|c) is (ab|c). */
+                    if (bars) { m->error = "missing operand"; free (in.s); break; }
+                    bawk_mre_wrap (&t, "(", "|");
+                    bawk_mre_put (&t, in.s, in.n);
+                    bawk_mre_put (&t, ")", 1);
+                    atom = 0;
+                } else {
+                    atom = t.n;
+                    bawk_mre_put (&t, "(", 1);
+                    bawk_mre_put (&t, in.s, in.n);
+                    bawk_mre_put (&t, ")", 1);
+                }
+                free (in.s);
+                have = 1;
+                anchor = 0;
+                continue;
+            }
+            atom = t.n;
+            have = m->some = 1;
+            anchor = ch == '^';
+            if (ch == '[') bawk_mre_bracket (m, &t);
+            else if (ch == '.' || ch == '^' || ch == '$') bawk_mre_put (&t, &ch, 1);
+            else if (ch == '\\' && m->p < m->end) bawk_mre_put_literal (&t, bawk_mre_escape (m));
+            else bawk_mre_put_literal (&t, ch);
+        }
+        if (!m->error && !have) {
+            if (m->p >= m->end ? bars && depth : *m->p == '|' && depth && !m->some) m->error = "missing operand";
+            ++*empty;
+        } else if (!m->error) {
+            if (out->n) bawk_mre_put (out, "|", 1);
+            bawk_mre_put (out, t.s ? t.s : "", t.n);
+        }
+        free (t.s);
+        if (m->error || m->p >= m->end || *m->p != '|') break;
+        m->p++;
+        bars++;
+    }
+    if (*empty && bars > 1) *empty = 2;
+}
+
+static const char *
+bawk_mre_compile (regex_t *re, const char *pat, size_t len)
+{
+    static locale_t plain;
+    bawk_mre m = { .p = pat, .end = pat + len };
+    bawk_mre_text t = {0};
+    int empty;
+    bawk_mre_branches (&m, &t, 0, &empty);
+    if (!m.error && empty && len)
+        m.error = m.some ? "missing operand" : "resource exhaustion -- regular expression too large";
+    if (!m.error) {
+        if (!plain) plain = newlocale (LC_ALL_MASK, "C", (locale_t) 0);
+        locale_t saved = plain ? uselocale (plain) : (locale_t) 0;
+        m.error = bawk_regcomp_raw (re, t.s ? t.s : "", t.n);
+        if (plain) uselocale (saved);
+    }
+    free (t.s);
+    return m.error;
+}
+
+/* Write the text of a pattern or string in an error message the way mawk
+   does, with '@' for a byte that does not print in the C locale. */
+static void
+bawk_mawk_show (char *s)
+{
+    for (; *s; s++)
+        if (!(*s >= ' ' && *s < 127) && !strchr ("\t\n\v\f\r", *s)) *s = '@';
+}
+
 static const char *
 bawk_regcomp (regex_t *re, const char *pat, size_t len)
 {
-    char *plain = NULL;
-    if (bawk_lex_mawk && memchr (pat, '\\', len)) {
-        size_t o = 0;
-        int bracket = 0;
-        plain = xmalloc (len + 1);
-        for (size_t i = 0; i < len; i++) {
-            char ch = pat[i];
-            if (bracket) {
-                if (ch == ']' && bracket > 1) bracket = 0;
-                else bracket++;
-            } else if (ch == '[') {
-                bracket = 1;
-                plain[o++] = ch;
-                if (i + 1 < len && pat[i + 1] == '^') plain[o++] = pat[++i];
-                continue;
-            } else if (ch == '\\' && i + 1 < len) {
-                if (strchr ("wWsSyB<>`'", pat[i + 1]) && pat[i + 1]) i++;
-                else plain[o++] = pat[i++];
-                ch = pat[i];
-            }
-            plain[o++] = ch;
-        }
-        pat = plain;
-        len = o;
-    }
+    if (bawk_lex_mawk) return bawk_mre_compile (re, pat, len);
     size_t blen = 0;
     char *braces = bawk_regex_literal_braces (pat, len, &blen);
-    if (braces) { pat = braces; len = blen; }
-    const char *error = bawk_regcomp_raw (re, pat, len);
+    const char *error = bawk_regcomp_raw (re, braces ? braces : pat, braces ? blen : len);
     free (braces);
-    free (plain);
     return error;
 }
 
@@ -263,7 +508,9 @@ bawk_regcomp_raw (regex_t *re, const char *pat, size_t len)
     memset (re, 0, sizeof *re);
     re->fastmap = malloc (256);
     if (!re->fastmap) return "out of memory";
-    reg_syntax_t saved = re_set_syntax ((RE_SYNTAX_POSIX_EXTENDED | RE_BACKSLASH_ESCAPE_IN_LISTS) & ~RE_DOT_NOT_NULL);
+    /* gawk takes a * with nothing before it for an ordinary character. */
+    reg_syntax_t saved = re_set_syntax ((RE_SYNTAX_POSIX_EXTENDED | RE_BACKSLASH_ESCAPE_IN_LISTS)
+                                        & ~(RE_DOT_NOT_NULL | RE_CONTEXT_INDEP_OPS | RE_CONTEXT_INVALID_OPS));
     const char *error = re_compile_pattern (pat, len, re);
     re_set_syntax (saved);
     re->newline_anchor = 0;
@@ -312,7 +559,8 @@ typedef enum {
     T_KW_NEXT, T_KW_EXIT, T_KW_RETURN,
     T_KW_PRINT, T_KW_PRINTF, T_KW_GETLINE, T_KW_DELETE,
     T_KW_FUNCTION, T_KW_DO, T_KW_NEXTFILE,
-    T_BUILTIN
+    T_BUILTIN,
+    T_UNEXPECTED      /* a character that is in no token */
 } bawk_tok;
 
 typedef struct {
@@ -321,7 +569,8 @@ typedef struct {
     size_t    slen;       /* STRING: byte length (NUL bytes are data) */
     double    nval;       /* for NUMBER */
     int       builtin_id; /* for BUILTIN */
-    size_t    off;        /* byte offset of the token in the program text */
+    size_t    off, end;   /* where the token starts and ends in the program text */
+    char     *note;       /* mawk: an error to report when the parser gets here */
 } bawk_token;
 
 /* Builtin function ids. */
@@ -362,12 +611,12 @@ bawk_match_kw (const char *s, bawk_token *out, int *bid)
         {"next", T_KW_NEXT}, {"exit", T_KW_EXIT}, {"return", T_KW_RETURN},
         {"print", T_KW_PRINT}, {"printf", T_KW_PRINTF},
         {"getline", T_KW_GETLINE}, {"delete", T_KW_DELETE},
-        {"function", T_KW_FUNCTION}, {"do", T_KW_DO},
+        {"function", T_KW_FUNCTION}, {"func", T_KW_FUNCTION}, {"do", T_KW_DO},
         {"nextfile", T_KW_NEXTFILE},
         {NULL, T_EOF}
     };
     for (int i = 0; kws[i].kw; i++)
-        if (!strcmp (s, kws[i].kw)) { out->kind = kws[i].t; return 1; }
+        if (!strcmp (s, kws[i].kw) && !(bawk_lex_mawk && !strcmp (s, "func"))) { out->kind = kws[i].t; return 1; }
     if (!bawk_lex_mawk && !strcmp (s, "gensub")) {
         out->kind = T_BUILTIN;
         *bid = BFN_GENSUB;
@@ -472,6 +721,7 @@ bawk_regex_unescape (const char *s, size_t *lenp)
     char *out = xmalloc (l + 1), *o = out;
     if (!out) return NULL;
     for (const char *p = s; *p; ) {
+        if (*p == '\\' && p[1] == '\n') { p += 2; continue; }     /* a line continued */
         if (*p == '\\' && p[1]) {
             char e = p[1];
             if (strchr ("ntrabfv/\"x", e) || (e >= '0' && e <= '7')) {
@@ -504,6 +754,41 @@ bawk_operand_assignment (const char *w)
 static unsigned char bawk_esc_warned[32];
 static void bawk_srcloc (size_t off, char *buf, size_t size);
 
+/* mawk rejects a number that a normal double cannot hold: the error for the
+   number P..END with the value V, or NULL. */
+static char *
+bawk_lex_range (const char *p, const char *end, double v)
+{
+    size_t n = (size_t) (end - p);
+    int zero = 1;
+    if (isnormal (v)) return NULL;
+    for (const char *q = p; q < end && *q != 'e' && *q != 'E'; q++) zero &= *q == '0' || *q == '.';
+    if (zero) return NULL;
+    char *note = xmalloc (n + 32);
+    sprintf (note, "%.*s : decimal %s", (int) n, p, v == 0 ? "underflow" : "overflow");
+    return note;
+}
+
+/* mawk stops reading at a string or regular expression that its line does not
+   close: the rest of the program is one end token that carries the error.
+   S is the first byte after the opening QUOTE, LE where its line ends. */
+static int
+bawk_lex_runaway (bawk_lex *L, const char *src, const char *s, char quote, size_t le)
+{
+    char shown[11];
+    size_t n = 0;
+    for (; s < src + le && n < 10; s++) {
+        if (quote == '/' && s[0] == '\\' && s[1] == '/') s++;
+        shown[n++] = *s;
+    }
+    shown[n] = '\0';
+    bawk_mawk_show (shown);
+    bawk_token t = { .kind = T_EOF, .off = (size_t) (s - src), .end = (size_t) (s - src) };
+    t.note = xmalloc (64);
+    sprintf (t.note, quote == '/' ? "runaway regular expression /%s ..." : "runaway string constant \"%s ...", shown);
+    return bawk_addtok (L, t);
+}
+
 /* Lex a script string into the L->toks array. Returns 0 on success. */
 static int
 bawk_lex_string (bawk_lex *L, const char *src)
@@ -517,6 +802,12 @@ bawk_lex_string (bawk_lex *L, const char *src)
             if (*p == '\\') p++;
             p++; continue;
         }
+        if (bawk_lex_mawk && *p == '\\') {
+            /* mawk lets blanks come between the backslash and the newline. */
+            const char *q = p + 1;
+            while (*q == ' ' || *q == '\t' || *q == '\r') q++;
+            if (*q == '\n') { p = q + 1; continue; }
+        }
         if (*p == '#') { while (*p && *p != '\n') p++; continue; }
         t.off = (size_t) (p - src);
         /* POSIX: a newline may follow a comma (print and printf lists,
@@ -529,6 +820,7 @@ bawk_lex_string (bawk_lex *L, const char *src)
         if (*p == '\n' || *p == ';') {
             t.kind = (*p == ';') ? T_SEMI : T_NEWLINE;
             p++;
+            t.end = (size_t) (p - src);
             if (bawk_addtok (L, t) < 0) return -1;
             prev_can_regex = 1;
             continue;
@@ -538,6 +830,7 @@ bawk_lex_string (bawk_lex *L, const char *src)
             char *buf = NULL; size_t blen = 0, bcap = 0;
             const char *sstart = p;
             while (*p && *p != '"' && *p != '\n') {
+                if (*p == '\\' && p[1] == '\n') { p += 2; continue; }   /* a line continued */
                 if (*p == '\\' && p[1]) {
                     p++;
                     if (!strchr ("ntrabfv\\\"x01234567", *p)) {
@@ -580,17 +873,13 @@ bawk_lex_string (bawk_lex *L, const char *src)
             if (*p != '"') {
                 /* A string may not run past the end of its line. */
                 size_t ls = (size_t) (sstart - 1 - src), le = ls;
-                long line = 1;
                 while (ls > 0 && src[ls - 1] != '\n') ls--;
                 while (src[le] && src[le] != '\n') le++;
                 free (buf);
                 fflush (stdout);
-                if (bawk_lex_mawk) {
-                    for (const char *k = src; k < sstart; k++) if (*k == '\n') line++;
-                    size_t n = (size_t) (src + le - sstart);
-                    builtin_error ("line %ld: runaway string constant \"%.*s ...", line,
-                                   (int) (n < 10 ? n : 10), sstart);
-                } else {
+                if (bawk_lex_mawk)
+                    return bawk_lex_runaway (L, src, sstart, '"', le);
+                else {
                     char loc[512];
                     bawk_srcloc ((size_t) (sstart - 1 - src), loc, sizeof loc);
                     builtin_error ("%s: %.*s", loc, (int) (le - ls), src + ls);
@@ -602,12 +891,18 @@ bawk_lex_string (bawk_lex *L, const char *src)
             if (!buf) buf = bawk_strdup ("");
             else buf[blen] = '\0';
             t.kind = T_STRING; t.sval = buf; t.slen = blen;
+            t.end = (size_t) (p - src);
             if (bawk_addtok (L, t) < 0) { free(buf); return -1; }
             prev_can_regex = 0;
             continue;
         }
         if (*p == '/' && prev_can_regex) {
             p++;
+            /* After ++ or -- mawk has taken one byte of the pattern as it
+               looked for a following operator. */
+            if (bawk_lex_mawk && L->n && *p && *p != '/' && *p != '\n'
+                && (L->toks[L->n - 1].kind == T_INC || L->toks[L->n - 1].kind == T_DEC))
+                p++;
             const char *s = p;
             while (*p && *p != '/' && *p != '\n') {
                 if (*p == '\\' && p[1]) p += 2;
@@ -637,21 +932,12 @@ bawk_lex_string (bawk_lex *L, const char *src)
             }
             if (*p != '/') {
                 size_t ls = (size_t) (s - src), le = ls;
-                long line = 1;
                 while (ls > 0 && src[ls - 1] != '\n') ls--;
                 while (src[le] && src[le] != '\n') le++;
                 fflush (stdout);
-                if (bawk_lex_mawk) {
-                    for (const char *k = src; k < s; k++) if (*k == '\n') line++;
-                    /* After ++ or -- mawk has consumed one lookahead
-                       byte from the pattern before reporting this error. */
-                    if (s < src + le && L->n &&
-                        (L->toks[L->n - 1].kind == T_INC ||
-                         L->toks[L->n - 1].kind == T_DEC))
-                        s++;
-                    builtin_error ("line %ld: runaway regular expression /%.*s ...", line,
-                                   (int) ((size_t) (src + le - s) < 10 ? (size_t) (src + le - s) : 10), s);
-                } else {
+                if (bawk_lex_mawk)
+                    return bawk_lex_runaway (L, src, s, '/', le);
+                else {
                     char loc[512];
                     bawk_srcloc ((size_t) (s - src), loc, sizeof loc);
                     builtin_error ("%s: %.*s", loc, (int) (le - ls), src + ls);
@@ -661,6 +947,7 @@ bawk_lex_string (bawk_lex *L, const char *src)
             }
             t.kind = T_REGEX; t.sval = bawk_strndup (s, (size_t)(p-s));
             p++;
+            t.end = (size_t) (p - src);
             if (bawk_addtok (L, t) < 0) { free(t.sval); return -1; }
             prev_can_regex = 0;
             continue;
@@ -681,7 +968,9 @@ bawk_lex_string (bawk_lex *L, const char *src)
                     end = (char *) p + 1;
             }
             t.kind = T_NUMBER;
+            if (bawk_lex_mawk) t.note = bawk_lex_range (p, end, t.nval);
             p = end;
+            t.end = (size_t) (p - src);
             if (bawk_addtok (L, t) < 0) return -1;
             prev_can_regex = 0;
             continue;
@@ -699,8 +988,13 @@ bawk_lex_string (bawk_lex *L, const char *src)
             } else {
                 t.kind = T_IDENT; t.sval = id;
             }
+            /* A '/' after a keyword such as print or return starts a regex;
+               after a name it divides. mawk takes the same view of a '/'
+               after a built-in function, gawk does not. */
+            int is_name = t.kind == T_IDENT || t.kind == T_KW_GETLINE || (t.kind == T_BUILTIN && !bawk_lex_mawk);
+            t.end = (size_t) (p - src);
             if (bawk_addtok (L, t) < 0) { free(id); return -1; }
-            prev_can_regex = 0;
+            prev_can_regex = !is_name;
             continue;
         }
         switch (*p) {
@@ -717,7 +1011,7 @@ bawk_lex_string (bawk_lex *L, const char *src)
             case '+': p++; if (*p=='+'){p++;t.kind=T_INC;}else if (*p=='='){p++;t.kind=T_PLUSEQ;}else t.kind=T_PLUS; break;
             case '-': p++; if (*p=='-'){p++;t.kind=T_DEC;}else if (*p=='='){p++;t.kind=T_MINUSEQ;}else t.kind=T_MINUS; break;
             case '*': p++;
-                if (*p=='*') { p++; if (*p=='='){p++;t.kind=T_POWEQ;}else t.kind=T_POW; }
+                if (*p=='*' && !bawk_lex_mawk) { p++; if (*p=='='){p++;t.kind=T_POWEQ;}else t.kind=T_POW; }
                 else if (*p=='='){p++;t.kind=T_MULEQ;}
                 else t.kind=T_MUL;
                 break;
@@ -737,16 +1031,19 @@ bawk_lex_string (bawk_lex *L, const char *src)
                 else t.kind=T_NOT;
                 break;
             case '~': t.kind=T_TILDE; p++; break;
-            case '&': p++; if (*p=='&'){p++;t.kind=T_AND;}else { builtin_error("unexpected &"); return -1; } break;
+            case '&': p++; if (*p=='&'){p++;t.kind=T_AND;}else t.kind = T_UNEXPECTED; break;
             case '|': p++; if (*p=='|'){p++;t.kind=T_OR;}else { t.kind=T_PIPE; } break;
-            default: builtin_error ("unexpected char '%c' at offset %ld", *p, (long)(p - src)); return -1;
+            default:
+                t.kind = T_UNEXPECTED; p++; break;
         }
+        t.end = (size_t) (p - src);
         if (bawk_addtok (L, t) < 0) return -1;
         prev_can_regex = (t.kind != T_RPAREN && t.kind != T_RBRACK
                        && t.kind != T_NUMBER && t.kind != T_STRING
-                       && t.kind != T_IDENT  && t.kind != T_DOLLAR);
+                       && t.kind != T_IDENT  && t.kind != T_DOLLAR
+                       && (bawk_lex_mawk || (t.kind != T_INC && t.kind != T_DEC)));
     }
-    bawk_token eof = { .kind = T_EOF, .off = (size_t) (p - src) };
+    bawk_token eof = { .kind = T_EOF, .off = (size_t) (p - src), .end = (size_t) (p - src) };
     bawk_addtok (L, eof);
     return 0;
 }
@@ -758,6 +1055,7 @@ bawk_lex_free (bawk_lex *L)
         if (L->toks[i].kind == T_IDENT || L->toks[i].kind == T_STRING
          || L->toks[i].kind == T_REGEX || L->toks[i].kind == T_BUILTIN)
             free (L->toks[i].sval);
+    for (int i = 0; i < L->n; i++) free (L->toks[i].note);
     free (L->toks);
     memset (L, 0, sizeof *L);
 }
@@ -945,20 +1243,16 @@ typedef struct {
     int         const_div_errors;  /* x/0, x%0 with a constant zero divisor */
     int         err_set;   /* a syntax error was found at token err_tok */
     int         err_tok;
-    int         mawk;      /* report errors the way mawk does */
     int         in_func;   /* parsing a function body */
     int         rule_kind; /* 1 BEGIN, 2 END, 0 other */
-    /* The current function's parameters and how each global name has been
-       used (bawk_mawk_name_use), and bawk_mawk_error's count. */
-    bawk_node  *fparams;
-    char      **names;
-    int        *name_use;  /* 1 array, 2 scalar */
-    int         n_names, cap_names;
+    int         loops;     /* loops around the current statement */
+    bawk_node  *fparams;   /* mawk: the function's parameters */
     int         sem_errors;
     int         sem_set;   /* a compile error found by a check (first kept) */
     int         sem_tok;   /* its token, or -1 for the end of the program */
     int         sem_caret; /* gawk shows the source line and a caret */
     char        sem_msg[256];
+    struct bawk_mk *mk;        /* state of the mawk dialect's parser */
 } bawk_parser;
 
 /* Where each piece of the program text came from, for gawk-style source
@@ -1020,15 +1314,6 @@ bawk_const_value (const bawk_node *n, double *v)
     return 0;
 }
 
-/* Hard limit for recursive-descent parser depth — prevents stack
-   exhaustion via deeply-nested input like `((((((((((((...))))))))))))`. */
-#define BAWK_MAX_DEPTH 256
-
-/* Default runtime eval/user-call stack limit. BASHAWK_MAX_STACK=N can
-   lower or raise this guard for focused recursion tests or constrained
-   guests without changing the parser recursion limit above. */
-#define BAWK_DEFAULT_MAX_STACK 256
-
 static bawk_node *
 bawk_new (bawk_parser *P, bawk_nkind k)
 {
@@ -1077,54 +1362,6 @@ bawk_syntax_report (bawk_parser *P)
     bawk_lex *L = P->L;
     int i = P->err_tok < L->n ? P->err_tok : L->n - 1;
     bawk_token *t = &L->toks[i];
-    if (bawk_lex_mawk) {
-        /* mawk's form: "mawk: line N: syntax error at or near TOKEN". */
-        const char *s = bawk_src + t->off;
-        int line = 1, tl = 1;
-        for (const char *q = bawk_src; q < s; q++) line += *q == '\n';
-        if (t->kind != T_EOF && t->kind != T_NEWLINE) {
-            if (isalnum ((unsigned char) *s) || *s == '_' || *s == '.')
-                while (isalnum ((unsigned char) s[tl]) || s[tl] == '_' || s[tl] == '.') tl++;
-            else if (s[1] && strchr ("=&|+-<>!", s[1]) && strchr ("=&|+-<>!*/%^", *s))
-                tl = 2;
-        }
-        int braces = 0, parens = 0;
-        for (int b = 0; b < i; b++) {
-            bawk_tok k = L->toks[b].kind;
-            braces += k == T_LBRACE ? 1 : k == T_RBRACE ? -1 : 0;
-            parens += k == T_LPAREN ? 1 : k == T_RPAREN ? -1 : 0;
-        }
-        char near[64];
-        int ends = t->kind == T_NEWLINE || t->kind == T_SEMI || t->kind == T_RBRACE || t->kind == T_EOF;
-        if (t->kind == T_EOF || t->kind == T_NEWLINE)
-            snprintf (near, sizeof near, "end of %s", t->kind == T_EOF ? "file" : "line");
-        else
-            near[0] = '\0';
-        const char *what = near[0] ? near : s;
-        if (near[0]) tl = (int) strlen (near);
-        fflush (stdout);
-        if (parens > 0 && ends)
-            builtin_error ("line %d: missing ) near %.*s", line, tl, what);
-        else if (t->kind == T_EOF && braces > 0)
-            builtin_error ("line %d: missing } near end of file", line);
-        else if (t->kind == T_RPAREN && parens <= 0)
-            builtin_error ("line %d: extra ')'", line);
-        else if (t->kind == T_RBRACE && braces <= 0)
-            builtin_error ("line %d: extra '}'", line);
-        else
-            builtin_error ("line %d: syntax error at or near %.*s", line, tl, what);
-        /* mawk reads on after an error inside an action, so it also notices
-           an action the program never closes. */
-        if (t->kind != T_EOF && braces > 0) {
-            for (; i < L->n && L->toks[i].kind != T_EOF && braces > 0; i++)
-                braces += L->toks[i].kind == T_LBRACE ? 1 : L->toks[i].kind == T_RBRACE ? -1 : 0;
-            if (braces > 0) {
-                for (line = 1, s = bawk_src; *s; s++) line += *s == '\n';
-                builtin_error ("line %d: missing } near end of file", line);
-            }
-        }
-        return;
-    }
     int at_end = t->kind == T_EOF || t->kind == T_NEWLINE;
     size_t off = t->off;
     if (t->kind == T_EOF) {
@@ -1166,22 +1403,6 @@ bawk_sem_report (bawk_parser *P)
     bawk_lex *L = P->L;
     size_t off = P->sem_tok >= 0 && P->sem_tok < L->n ? L->toks[P->sem_tok].off : strlen (bawk_src);
     fflush (stdout);
-    if (P->mawk) {
-        /* mawk: "line N: MSG", with "FILE: " before it for -f programs;
-           the program already ends with the newline mawk adds. */
-        const char *name = "cmd. line";
-        size_t start = 0;
-        long line = 1;
-        for (int i = 0; i < bawk_nsegs; i++)
-            if (bawk_segs[i].off <= off) { start = bawk_segs[i].off; name = bawk_segs[i].name; }
-        for (size_t k = start; k < off && bawk_src[k]; k++)
-            if (bawk_src[k] == '\n') line++;
-        if (strcmp (name, "cmd. line"))
-            builtin_error ("%s: line %ld: %s", name, line, P->sem_msg);
-        else
-            builtin_error ("line %ld: %s", line, P->sem_msg);
-        return;
-    }
     char loc[512];
     bawk_srcloc (off, loc, sizeof loc);
     if (!P->sem_caret) { builtin_error ("%s: %s", loc, P->sem_msg); return; }
@@ -1210,65 +1431,6 @@ bawk_parse_body (bawk_parser *P)
         return bawk_new (P, N_BLOCK);
     }
     return bawk_parse_stmt (P);
-}
-
-/* mawk rejects some programs at compile time that would otherwise run:
-   report "line N: MESSAGE" once per error; the run then exits 2. */
-static void
-bawk_mawk_error (bawk_parser *P, size_t off, const char *fmt, const char *arg)
-{
-    int line = 1;
-    char msg[256];
-    if (bawk_src)
-        for (size_t i = 0; i < off && bawk_src[i]; i++) line += bawk_src[i] == '\n';
-    snprintf (msg, sizeof msg, fmt, arg);
-    fflush (stdout);
-    builtin_error ("line %d: %s", line, msg);
-    P->sem_errors++;
-}
-
-/* A NAME used as an array (USE 1) or assigned as a scalar (USE 2): mawk
-   refuses a name used both ways. A function's parameters are tracked
-   apart, as "local" names, for the length of its body. */
-static void
-bawk_mawk_name_use (bawk_parser *P, const char *name, int use, size_t off)
-{
-    char key[256];
-    int local = 0;
-    if (!bawk_lex_mawk || !name) return;
-    if (P->in_func)
-        for (bawk_node *q = P->fparams; q; q = q->next)
-            if (q->sval && !strcmp (q->sval, name)) local = 1;
-    snprintf (key, sizeof key, "%s%s", local ? "\001" : "", name);
-    name = key;
-    for (int i = 0; i < P->n_names; i++)
-        if (!strcmp (P->names[i], name)) {
-            if (P->name_use[i] != use)
-                bawk_mawk_error (P, off, P->name_use[i] == 1
-                                 ? (local ? "illegal reference to local array %s" : "illegal reference to array %s")
-                                 : (local ? "illegal reference to local variable %s" : "illegal reference to variable %s"),
-                                 name + local);
-            return;
-        }
-    if (P->n_names == P->cap_names) {
-        P->cap_names = P->cap_names ? P->cap_names * 2 : 16;
-        P->names = xrealloc (P->names, (size_t) P->cap_names * sizeof *P->names);
-        P->name_use = xrealloc (P->name_use, (size_t) P->cap_names * sizeof *P->name_use);
-    }
-    P->names[P->n_names] = bawk_strdup (name);
-    P->name_use[P->n_names++] = use;
-}
-
-/* Is NAME defined as a function anywhere in the program? */
-static int
-bawk_is_function_name (bawk_parser *P, const char *name)
-{
-    bawk_lex *L = P->L;
-    for (int i = 0; i + 1 < L->n; i++)
-        if (L->toks[i].kind == T_KW_FUNCTION && L->toks[i + 1].kind == T_IDENT
-            && L->toks[i + 1].sval && !strcmp (L->toks[i + 1].sval, name))
-            return 1;
-    return 0;
 }
 
 /* forward decls */
@@ -1318,7 +1480,8 @@ bawk_compile_regex (bawk_parser *P, bawk_node *n)
     if (error) {
         char loc[512];
         bawk_srcloc (n->src_off, loc, sizeof loc);
-        builtin_error ("%s: regular expression compile failed (%s): %s", loc, error, pat);
+        fflush (stdout);
+        builtin_error ("%s: error: %s: /%s/", loc, error, pat);
         P->regex_error = 1;
     }
     free (pat);
@@ -1361,7 +1524,6 @@ bawk_parse_getline_after_keyword (bawk_parser *P, bawk_getline_source source,
             lv->sval = n->sval;
             n->sval = NULL;
             lv->A = idx_head;
-            bawk_mawk_name_use (P, lv->sval, 1, id->off);
             n->B = lv;
             n->getline_target = BAWK_GETLINE_TARGET_LVALUE;
         }
@@ -1443,11 +1605,9 @@ bawk_parse_field_operand (bawk_parser *P)
     }
     if (t->kind == T_IDENT) {
         bawk_token *id = bawk_advance(P);
-        /* A blank separates a variable from a concatenated expression.
-           mawk also accepts a space after a known function name. */
+        /* A blank separates a variable from a concatenated expression. */
         if (bawk_peek(P)->kind == T_LPAREN &&
-            (bawk_peek(P)->off == id->off + strlen (id->sval) ||
-             (bawk_lex_mawk && bawk_is_function_name (P, id->sval)))) {
+            bawk_peek(P)->off == id->off + strlen (id->sval)) {
             bawk_advance(P);
             bawk_node *n = bawk_new (P, N_USERCALL);
             n->sval = bawk_strdup (id->sval);
@@ -1471,20 +1631,18 @@ bawk_parse_field_operand (bawk_parser *P)
         if (bawk_peek(P)->kind == T_LBRACK) {
             bawk_advance(P);
             bawk_node *idx_head = bawk_parse_expr_allow_gt (P);
-            if (idx_head) {
-                bawk_node *tail = idx_head;
-                while (bawk_accept (P, T_COMMA)) {
-                    bawk_node *next_idx = bawk_parse_expr_allow_gt (P);
-                    if (!next_idx) break;
-                    tail->next = next_idx;
-                    tail = next_idx;
-                }
+            if (!idx_head) return NULL;
+            bawk_node *tail = idx_head;
+            while (bawk_accept (P, T_COMMA)) {
+                bawk_node *next_idx = bawk_parse_expr_allow_gt (P);
+                if (!next_idx) return NULL;
+                tail->next = next_idx;
+                tail = next_idx;
             }
             if (bawk_expect (P, T_RBRACK, "expected ]") < 0) return NULL;
             bawk_node *n = bawk_new (P, N_INDEX);
             n->sval = bawk_strdup (id->sval);
             n->A = idx_head;
-            bawk_mawk_name_use (P, id->sval, 1, id->off);
             return n;
         }
         bawk_node *n = bawk_new (P, N_IDENT);
@@ -1493,6 +1651,25 @@ bawk_parse_field_operand (bawk_parser *P)
     }
     return bawk_parse_primary (P);
 }
+
+/* Argument counts: gawk min, max; mawk min, max (-1: no limit);
+   whether mawk's grammar (not a count check) rejects the call. */
+static const struct { const char *name; signed char gmin, gmax, mmin, mmax, mgram; } bawk_arity[] = {
+    [BFN_LENGTH] = {"length", 0, 1, 0, 1, 1},   [BFN_SUBSTR] = {"substr", 2, 3, 2, 3, 0},
+    [BFN_INDEX] = {"index", 2, 2, 2, 2, 0},     [BFN_SPLIT] = {"split", 2, 4, 2, 3, 1},
+    [BFN_SPRINTF] = {"sprintf", 0, -1, 1, -1, 0}, [BFN_GSUB] = {"gsub", 2, 3, 2, 3, 1},
+    [BFN_SUB] = {"sub", 2, 3, 2, 3, 1},         [BFN_MATCH] = {"match", 2, 3, 2, 2, 1},
+    [BFN_INT] = {"int", 1, 1, 1, 1, 0},         [BFN_SQRT] = {"sqrt", 1, 1, 1, 1, 0},
+    [BFN_SIN] = {"sin", 1, 1, 1, 1, 0},         [BFN_COS] = {"cos", 1, 1, 1, 1, 0},
+    [BFN_LOG] = {"log", 1, 1, 1, 1, 0},         [BFN_EXP] = {"exp", 1, 1, 1, 1, 0},
+    [BFN_ATAN2] = {"atan2", 2, 2, 2, 2, 0},     [BFN_RAND] = {"rand", 0, 0, 0, 0, 0},
+    [BFN_SRAND] = {"srand", 0, 1, 0, 1, 0},     [BFN_CLOSE] = {"close", 1, 2, 1, 1, 0},
+    [BFN_FFLUSH] = {"fflush", 0, 1, 0, 1, 0},   [BFN_SYSTEM] = {"system", 1, 1, 1, 1, 0},
+    [BFN_TOLOWER] = {"tolower", 1, 1, 1, 1, 0}, [BFN_TOUPPER] = {"toupper", 1, 1, 1, 1, 0},
+    [BFN_SYSTIME] = {"systime", 0, 0, 0, 0, 0}, [BFN_STRFTIME] = {"strftime", 0, 3, 0, 3, 0},
+    [BFN_GENSUB] = {"gensub", 3, 4, 0, 0, 0},
+    [BFN_MKTIME] = {"mktime", 1, 2, 1, 2, 0},
+};
 
 /* primary = NUMBER | STRING | REGEX | IDENT (with optional [...] index)
             | $ primary | (expr) | builtin(args) | getline */
@@ -1575,25 +1752,7 @@ bawk_parse_primary (bawk_parser *P)
             return n;
         }
         if (bawk_expect (P, T_LPAREN, "expected ( after builtin") < 0) return NULL;
-        /* Argument counts: gawk min, max; mawk min, max (-1: no limit);
-           whether mawk's grammar (not a count check) rejects the call. */
-        static const struct { const char *name; signed char gmin, gmax, mmin, mmax, mgram; } ac[] = {
-            [BFN_LENGTH] = {"length", 0, 1, 0, 1, 1},   [BFN_SUBSTR] = {"substr", 2, 3, 2, 3, 0},
-            [BFN_INDEX] = {"index", 2, 2, 2, 2, 0},     [BFN_SPLIT] = {"split", 2, 4, 2, 3, 1},
-            [BFN_SPRINTF] = {"sprintf", 0, -1, 1, -1, 0}, [BFN_GSUB] = {"gsub", 2, 3, 2, 3, 1},
-            [BFN_SUB] = {"sub", 2, 3, 2, 3, 1},         [BFN_MATCH] = {"match", 2, 3, 2, 2, 1},
-            [BFN_INT] = {"int", 1, 1, 1, 1, 0},         [BFN_SQRT] = {"sqrt", 1, 1, 1, 1, 0},
-            [BFN_SIN] = {"sin", 1, 1, 1, 1, 0},         [BFN_COS] = {"cos", 1, 1, 1, 1, 0},
-            [BFN_LOG] = {"log", 1, 1, 1, 1, 0},         [BFN_EXP] = {"exp", 1, 1, 1, 1, 0},
-            [BFN_ATAN2] = {"atan2", 2, 2, 2, 2, 0},     [BFN_RAND] = {"rand", 0, 0, 0, 0, 0},
-            [BFN_SRAND] = {"srand", 0, 1, 0, 1, 0},     [BFN_CLOSE] = {"close", 1, 2, 1, 1, 0},
-            [BFN_FFLUSH] = {"fflush", 0, 1, 0, 1, 0},   [BFN_SYSTEM] = {"system", 1, 1, 1, 1, 0},
-            [BFN_TOLOWER] = {"tolower", 1, 1, 1, 1, 0}, [BFN_TOUPPER] = {"toupper", 1, 1, 1, 1, 0},
-            [BFN_SYSTIME] = {"systime", 0, 0, 0, 0, 0}, [BFN_STRFTIME] = {"strftime", 0, 3, 0, 3, 0},
-            [BFN_GENSUB] = {"gensub", 3, 4, 0, 0, 0},
-            [BFN_MKTIME] = {"mktime", 1, 2, 1, 2, 0},
-        };
-        int nargs = 0, extra_comma = -1;
+        int nargs = 0;
         bawk_node *head = NULL, *tail = NULL;
         if (bawk_peek(P)->kind != T_RPAREN) {
             for (;;) {
@@ -1605,9 +1764,6 @@ bawk_parse_primary (bawk_parser *P)
                 if (tail) tail->next = cell;
                 tail = cell;
                 nargs++;
-                if (bawk_peek (P)->kind == T_COMMA && extra_comma < 0
-                    && P->mawk && ac[n->builtin_id].mmax >= 0 && nargs >= ac[n->builtin_id].mmax)
-                    extra_comma = P->L->pos;
                 if (!bawk_accept (P, T_COMMA)) break;
             }
         }
@@ -1615,20 +1771,9 @@ bawk_parse_primary (bawk_parser *P)
         if (bawk_expect (P, T_RPAREN, "expected ) at builtin args") < 0) return NULL;
         {
             int id = n->builtin_id;
-            int mn = P->mawk ? ac[id].mmin : ac[id].gmin, mx = P->mawk ? ac[id].mmax : ac[id].gmax;
-            if (nargs < mn || (mx >= 0 && nargs > mx)) {
-                if (!P->mawk)
-                    bawk_sem_error (P, rparen, 1, "%d is invalid as number of arguments for %s", nargs, ac[id].name);
-                else if (ac[id].mgram)
-                    bawk_sem_error (P, nargs < mn ? rparen : extra_comma, 0, "syntax error at or near %s",
-                                    nargs < mn ? ")" : ",");
-                else if (nargs < mn)
-                    bawk_sem_error (P, rparen, 0, "not enough arguments in call to %s: %d (need %d)",
-                                    ac[id].name, nargs, mn);
-                else
-                    bawk_sem_error (P, rparen, 0, "too many arguments in call to %s: %d (maximum %d)",
-                                    ac[id].name, nargs, mx);
-            }
+            int mn = bawk_arity[id].gmin, mx = bawk_arity[id].gmax;
+            if (nargs < mn || (mx >= 0 && nargs > mx))
+                bawk_sem_error (P, rparen, 1, "%d is invalid as number of arguments for %s", nargs, bawk_arity[id].name);
         }
         n->A = head;
         return n;
@@ -1640,11 +1785,9 @@ bawk_parse_primary (bawk_parser *P)
     if (t->kind == T_IDENT) {
         bawk_token *id = bawk_advance(P);
         /* User-function call: IDENT immediately followed by `(`. */
-        /* A blank separates a variable from a concatenated expression.
-           mawk also accepts a space after a known function name. */
+        /* A blank separates a variable from a concatenated expression. */
         if (bawk_peek(P)->kind == T_LPAREN &&
-            (bawk_peek(P)->off == id->off + strlen (id->sval) ||
-             (bawk_lex_mawk && bawk_is_function_name (P, id->sval)))) {
+            bawk_peek(P)->off == id->off + strlen (id->sval)) {
             bawk_advance(P);
             bawk_node *n = bawk_new (P, N_USERCALL);
             n->sval = bawk_strdup (id->sval);
@@ -1670,20 +1813,18 @@ bawk_parse_primary (bawk_parser *P)
             /* Parse comma-separated index list. Multiple parts are
                joined with SUBSEP at eval time per POSIX awk. */
             bawk_node *idx_head = bawk_parse_expr_allow_gt (P);
-            if (idx_head) {
-                bawk_node *tail = idx_head;
-                while (bawk_accept (P, T_COMMA)) {
-                    bawk_node *next_idx = bawk_parse_expr_allow_gt (P);
-                    if (!next_idx) break;
-                    tail->next = next_idx;
-                    tail = next_idx;
-                }
+            if (!idx_head) return NULL;
+            bawk_node *tail = idx_head;
+            while (bawk_accept (P, T_COMMA)) {
+                bawk_node *next_idx = bawk_parse_expr_allow_gt (P);
+                if (!next_idx) return NULL;
+                tail->next = next_idx;
+                tail = next_idx;
             }
             if (bawk_expect (P, T_RBRACK, "expected ]") < 0) return NULL;
             bawk_node *n = bawk_new (P, N_INDEX);
             n->sval = bawk_strdup (id->sval);
             n->A = idx_head;
-            bawk_mawk_name_use (P, id->sval, 1, id->off);
             if (bawk_peek(P)->kind == T_INC || bawk_peek(P)->kind == T_DEC) {
                 bawk_tok op = bawk_advance(P)->kind;
                 return bawk_parse_incdec_node (P, n, op, 0);
@@ -1745,11 +1886,13 @@ bawk_parse_unary (bawk_parser *P)
     return bawk_parse_power (P);
 }
 
-/* multiplicative: * / %  (left-assoc) */
+/* multiplicative: * / %  (left-assoc). LHS is an operand already read, or
+   NULL. */
 static bawk_node *
-bawk_parse_mul (bawk_parser *P)
+bawk_parse_mul (bawk_parser *P, bawk_node *lhs)
 {
-    bawk_node *lhs = bawk_parse_unary (P); if (!lhs) return NULL;
+    if (!lhs) lhs = bawk_parse_unary (P);
+    if (!lhs) return NULL;
     while (1) {
         bawk_tok t = bawk_peek(P)->kind;
         if (t != T_MUL && t != T_DIV && t != T_MOD) break;
@@ -1763,7 +1906,7 @@ bawk_parse_mul (bawk_parser *P)
         /* gawk rejects a constant zero divisor while parsing: an "error"
            (not fatal), parsing goes on, and nothing runs; status 1. */
         double dv;
-        if (t != T_MUL && !bawk_lex_mawk && bawk_const_value (rhs, &dv) && dv == 0) {
+        if (t != T_MUL && bawk_const_value (rhs, &dv) && dv == 0) {
             char loc[512];
             bawk_srcloc (off, loc, sizeof loc);
             builtin_error ("%s: error: division by zero attempted%s", loc, t == T_MOD ? " in `%'" : "");
@@ -1776,14 +1919,14 @@ bawk_parse_mul (bawk_parser *P)
 
 /* additive: + -  (left-assoc) */
 static bawk_node *
-bawk_parse_add (bawk_parser *P)
+bawk_parse_add (bawk_parser *P, bawk_node *lhs)
 {
-    bawk_node *lhs = bawk_parse_mul (P); if (!lhs) return NULL;
+    lhs = bawk_parse_mul (P, lhs); if (!lhs) return NULL;
     while (1) {
         bawk_tok t = bawk_peek(P)->kind;
         if (t != T_PLUS && t != T_MINUS) break;
         bawk_advance(P);
-        bawk_node *rhs = bawk_parse_mul (P); if (!rhs) return NULL;
+        bawk_node *rhs = bawk_parse_mul (P, NULL); if (!rhs) return NULL;
         bawk_node *n = bawk_new (P, N_BINOP);
         bawk_n_op (n) = bawk_binop_from_token (t);
         bawk_n_lhs (n) = lhs; bawk_n_rhs (n) = rhs;
@@ -1792,17 +1935,37 @@ bawk_parse_add (bawk_parser *P)
     return lhs;
 }
 
-/* concatenation: juxtaposition (no operator). Parse strings of additive. */
+/* concatenation: juxtaposition (no operator). Parse strings of additive.
+   `cmd | getline [VAR]` takes the concatenation before it as the command
+   and is an operand in its own right: arithmetic, more text or another
+   `| getline` may follow, and a comparison comes after all of them, so
+   `while (cmd | getline line > 0)` is `(cmd | getline line) > 0`. */
 static bawk_node *
 bawk_parse_concat (bawk_parser *P)
 {
-    bawk_node *lhs = bawk_parse_add (P); if (!lhs) return NULL;
+    bawk_node *lhs = bawk_parse_add (P, NULL); if (!lhs) return NULL;
     while (1) {
         bawk_tok t = bawk_peek(P)->kind;
+        if (t == T_PIPE && P->L->pos + 1 < P->L->n && P->L->toks[P->L->pos + 1].kind == T_KW_GETLINE) {
+            bawk_advance (P);
+            bawk_advance (P);
+            lhs = bawk_parse_getline_after_keyword (P, BAWK_GETLINE_PIPE, lhs);
+            if (lhs && bawk_peek (P)->kind == T_POW) {
+                bawk_advance (P);
+                bawk_node *n = bawk_new (P, N_BINOP);
+                bawk_n_op (n) = BAWK_BINOP_POW;
+                bawk_n_lhs (n) = lhs;
+                if (!(bawk_n_rhs (n) = bawk_parse_unary (P))) return NULL;
+                lhs = n;
+            }
+            if (lhs) lhs = bawk_parse_add (P, lhs);
+            if (!lhs) return NULL;
+            continue;
+        }
         /* concat continues if the next token can start a primary, including
            prefix ++/-- and other unary forms used in compact awk scripts. */
         if (bawk_tok_starts_primary (t)) {
-            bawk_node *rhs = bawk_parse_add (P); if (!rhs) return NULL;
+            bawk_node *rhs = bawk_parse_add (P, NULL); if (!rhs) return NULL;
             bawk_node *n = bawk_new (P, N_BINOP);
             bawk_n_op (n) = BAWK_BINOP_CONCAT;
             bawk_n_lhs (n) = lhs; bawk_n_rhs (n) = rhs;
@@ -1900,44 +2063,6 @@ bawk_parse_or (bawk_parser *P)
         bawk_n_lhs (n) = lhs; bawk_n_rhs (n) = rhs;
         lhs = n;
     }
-    /* Stage B-final: `cmd | getline [VAR]` form. Recognized AFTER the
-       OR-precedence level so most expressions with `|` are unaffected
-       (and awk has no other operator semantics for single `|`). */
-    if (bawk_peek (P)->kind == T_PIPE) {
-        int p2 = P->L->pos + 1;
-        bawk_token *peek2 = (p2 < P->L->n) ? &P->L->toks[p2] : NULL;
-        if (peek2 && peek2->kind == T_KW_GETLINE) {
-            bawk_advance (P);   /* eat | */
-            bawk_advance (P);   /* eat getline */
-            lhs = bawk_parse_getline_after_keyword (P, BAWK_GETLINE_PIPE, lhs);
-            if (!lhs) return NULL;
-            /* `cmd | getline [VAR]` is an operand in its own right: a
-               comparison may follow (`while (cmd | getline line > 0)` is
-               `(cmd | getline line) > 0`), then && and ||. In a print
-               list a '>' stays the output redirection. */
-            bawk_tok t = bawk_peek (P)->kind;
-            if ((t == T_LT || t == T_LE || t == T_GT || t == T_GE
-                 || t == T_EQ || t == T_NEQ)
-                && !(t == T_GT && P->print_arg_stop_depth == P->depth)) {
-                bawk_advance (P);
-                bawk_node *rhs = bawk_parse_concat (P); if (!rhs) return NULL;
-                bawk_node *n = bawk_new (P, N_BINOP);
-                bawk_n_op (n) = bawk_binop_from_token (t);
-                bawk_n_lhs (n) = lhs; bawk_n_rhs (n) = rhs;
-                lhs = n;
-            }
-            while ((t = bawk_peek (P)->kind) == T_AND || t == T_OR) {
-                bawk_advance (P);
-                while (bawk_peek (P)->kind == T_NEWLINE) bawk_advance (P);
-                bawk_node *rhs = t == T_AND ? bawk_parse_in (P) : bawk_parse_and (P);
-                if (!rhs) return NULL;
-                bawk_node *n = bawk_new (P, N_BINOP);
-                bawk_n_op (n) = t == T_AND ? BAWK_BINOP_AND : BAWK_BINOP_OR;
-                bawk_n_lhs (n) = lhs; bawk_n_rhs (n) = rhs;
-                lhs = n;
-            }
-        }
-    }
     return lhs;
 }
 
@@ -1982,11 +2107,20 @@ bawk_parse_expr (bawk_parser *P)
      || t == T_MULEQ  || t == T_DIVEQ  || t == T_MODEQ
      || t == T_POWEQ) {
         size_t off = bawk_peek(P)->off;
-        if (bawk_lex_mawk && lhs->kind == N_IDENT && lhs->sval) {
-            if (bawk_is_function_name (P, lhs->sval))
-                bawk_mawk_error (P, off, "syntax error at or near %s", "=");
-            else
-                bawk_mawk_name_use (P, lhs->sval, 2, off);
+        /* Only a variable, an element or a field takes a value. It may be
+           the last operand of a comparison, && or ||: 1 && x = 2. */
+        bawk_node **target = &lhs;
+        while (!(*target)->parenthesized
+               && ((*target)->kind == N_REGEX_MATCH
+                   || ((*target)->kind == N_BINOP
+                       && ((*target)->op == BAWK_BINOP_AND || (*target)->op == BAWK_BINOP_OR
+                           || ((*target)->op >= BAWK_BINOP_LT && (*target)->op <= BAWK_BINOP_NE)))))
+            target = &(*target)->B;
+        if ((*target)->parenthesized
+            || ((*target)->kind != N_IDENT && (*target)->kind != N_INDEX && (*target)->kind != N_DOLLAR)) {
+            bawk_syntax_error (P);
+            P->depth--;
+            return NULL;
         }
         bawk_advance(P);
         bawk_node *rhs = bawk_parse_expr (P);
@@ -1994,12 +2128,22 @@ bawk_parse_expr (bawk_parser *P)
         bawk_node *n = bawk_new (P, N_ASSIGN);
         n->src_off = off;
         n->nval = (double) t;
-        n->A = lhs; n->B = rhs;
+        n->A = *target; n->B = rhs;
+        *target = n;
         P->depth--;
-        return n;
+        return lhs;
     }
     P->depth--;
     return lhs;
+}
+
+static bawk_node *
+bawk_parse_loop_body (bawk_parser *P)
+{
+    P->loops++;
+    bawk_node *n = bawk_parse_body (P);
+    P->loops--;
+    return n;
 }
 
 /* statement: print | printf | if | while | for | break | continue
@@ -2076,7 +2220,7 @@ bawk_parse_stmt (bawk_parser *P)
     if (t->kind == T_KW_DELETE) {
         bawk_advance (P);
         bawk_token *nm = bawk_peek (P);
-        if (nm->kind != T_IDENT) { builtin_error ("delete: expected array name"); return NULL; }
+        if (nm->kind != T_IDENT) { bawk_syntax_error (P); return NULL; }
         bawk_advance (P);
         bawk_node *n = bawk_new (P, N_DELETE);
         n->sval = bawk_strdup (nm->sval);
@@ -2115,7 +2259,7 @@ bawk_parse_stmt (bawk_parser *P)
         if (bawk_expect (P, T_LPAREN, "expected ( after while") < 0) return NULL;
         bawk_node *cond = bawk_parse_expr (P); if (!cond) return NULL;
         if (bawk_expect (P, T_RPAREN, "expected )") < 0) return NULL;
-        bawk_node *body = bawk_parse_body (P); if (!body) return NULL;
+        bawk_node *body = bawk_parse_loop_body (P); if (!body) return NULL;
         bawk_node *n = bawk_new (P, N_WHILE);
         n->A = cond; n->B = body;
         return n;
@@ -2130,10 +2274,10 @@ bawk_parse_stmt (bawk_parser *P)
             if (bawk_peek(P)->kind == T_KW_IN) {
                 bawk_advance(P);
                 bawk_token *arr = bawk_peek(P);
-                if (arr->kind != T_IDENT) { builtin_error("for-in needs array name"); return NULL; }
+                if (arr->kind != T_IDENT) { bawk_syntax_error (P); return NULL; }
                 bawk_advance(P);
                 if (bawk_expect (P, T_RPAREN, "expected )") < 0) return NULL;
-                bawk_node *body = bawk_parse_body (P); if (!body) return NULL;
+                bawk_node *body = bawk_parse_loop_body (P); if (!body) return NULL;
                 bawk_node *n = bawk_new (P, N_FORIN);
                 n->sval = bawk_strdup (id->sval);
                 n->array_name = bawk_strdup (arr->sval);
@@ -2154,27 +2298,23 @@ bawk_parse_stmt (bawk_parser *P)
         while (bawk_peek(P)->kind == T_NEWLINE) bawk_advance(P);
         if (bawk_peek(P)->kind != T_RPAREN) step = bawk_parse_expr (P);
         if (bawk_expect (P, T_RPAREN, "expected )") < 0) return NULL;
-        bawk_node *body = bawk_parse_body (P); if (!body) return NULL;
+        bawk_node *body = bawk_parse_loop_body (P); if (!body) return NULL;
         bawk_node *n = bawk_new (P, N_FOR);
         n->A = init; n->B = cond; n->C = step; n->body = body;
         return n;
     }
+    if ((t->kind == T_KW_BREAK || t->kind == T_KW_CONTINUE) && !P->loops)
+        bawk_sem_error (P, P->L->pos, 0, "error: `%s' is not allowed outside a loop%s",
+                        t->kind == T_KW_BREAK ? "break" : "continue", t->kind == T_KW_BREAK ? " or switch" : "");
     if (t->kind == T_KW_BREAK)    { bawk_advance(P); return bawk_new (P, N_BREAK); }
     if (t->kind == T_KW_CONTINUE) { bawk_advance(P); return bawk_new (P, N_CONTINUE); }
     if (t->kind == T_KW_NEXT) {
-        /* mawk also refuses next inside a function body. */
-        if (P->mawk && P->in_func)
-            bawk_sem_error (P, P->L->pos, 0, "improper use of next");
-        else if (P->rule_kind && !P->in_func) {
-            if (P->mawk) bawk_sem_error (P, P->L->pos, 0, "improper use of next");
-            else bawk_sem_error (P, P->L->pos, 0, "error: `next' used in %s action",
-                                 P->rule_kind == 1 ? "BEGIN" : "END");
-        }
+        if (P->rule_kind && !P->in_func)
+            bawk_sem_error (P, P->L->pos, 0, "error: `next' used in %s action",
+                            P->rule_kind == 1 ? "BEGIN" : "END");
         bawk_advance(P); return bawk_new (P, N_NEXT);
     }
     if (t->kind == T_KW_NEXTFILE) {
-        if (P->mawk && (P->in_func || P->rule_kind))
-            bawk_sem_error (P, P->L->pos, 0, "improper use of nextfile");
         bawk_advance(P); return bawk_new (P, N_NEXTFILE);
     }
     if (t->kind == T_KW_EXIT) {
@@ -2187,8 +2327,7 @@ bawk_parse_stmt (bawk_parser *P)
     }
     if (t->kind == T_KW_RETURN) {
         if (!P->in_func)
-            bawk_sem_error (P, P->L->pos, !P->mawk, P->mawk ? "return outside function body"
-                                                          : "`return' used outside function context");
+            bawk_sem_error (P, P->L->pos, 1, "`return' used outside function context");
         bawk_advance(P);
         bawk_node *n = bawk_new (P, N_RETURN);
         if (bawk_peek(P)->kind != T_NEWLINE && bawk_peek(P)->kind != T_SEMI
@@ -2200,7 +2339,7 @@ bawk_parse_stmt (bawk_parser *P)
         /* do { body } while (cond) — represented as N_WHILE with a flag.
            Use sval = "do" to distinguish from regular while. */
         bawk_advance(P);
-        bawk_node *body = bawk_parse_body (P); if (!body) return NULL;
+        bawk_node *body = bawk_parse_loop_body (P); if (!body) return NULL;
         bawk_skip_nl (P);
         if (bawk_expect (P, T_KW_WHILE, "expected while after do-body") < 0) return NULL;
         if (bawk_expect (P, T_LPAREN, "expected ( after while") < 0) return NULL;
@@ -2226,7 +2365,15 @@ bawk_parse_block (bawk_parser *P)
         if (bawk_peek(P)->kind == T_RBRACE) break;
         if (bawk_peek(P)->kind == T_EOF) { bawk_syntax_error (P); return NULL; }
         size_t stmt_off = bawk_peek(P)->off;
+        bawk_tok first = bawk_peek(P)->kind;
         bawk_node *s = bawk_parse_stmt (P); if (!s) return NULL;
+        /* A simple statement ends at a ';', a newline or the '}'. */
+        bawk_tok next = bawk_peek(P)->kind;
+        if (first != T_LBRACE && first != T_KW_DO && first != T_KW_IF && first != T_KW_WHILE && first != T_KW_FOR
+            && next != T_SEMI && next != T_NEWLINE && next != T_RBRACE && next != T_EOF) {
+            bawk_syntax_error (P);
+            return NULL;
+        }
         bawk_node *cell = bawk_new (P, N_LIST);
         cell->A = s;
         cell->src_off = stmt_off;   /* where the statement starts, for diagnostics */
@@ -2238,6 +2385,94 @@ bawk_parse_block (bawk_parser *P)
     if (bawk_expect (P, T_RBRACE, "expected }") < 0) return NULL;
     blk->A = head;
     return blk;
+}
+
+/* Variables the interpreter keeps outside the variable list. */
+static int
+bawk_special_name (const char *name)
+{
+    static const char *const names[] = { "NR", "FNR", "NF", "FS", "OFS", "ORS",
+        "SUBSEP", "CONVFMT", "OFMT", "FILENAME", "RSTART", "RLENGTH", NULL };
+    for (int i = 0; names[i]; i++) if (!strcmp (name, names[i])) return 1;
+    return 0;
+}
+
+/* Give the parameters of DEF names of their own in the nodes made for its
+   body, from node FROM on: a \001 before the name. A parameter hides a
+   global of the same name only inside the function, not in the functions it
+   calls. (The gawk dialect refuses a built-in variable as a parameter.) */
+static void
+bawk_localize (bawk_parser *P, bawk_node *def, int from)
+{
+    for (bawk_node *q = def->A; q; q = q->next) {
+        char *name = q->sval, *local = xmalloc (strlen (name) + 2);
+        local[0] = '\001';
+        strcpy (local + 1, name);
+        q->sval = local;
+        for (int i = from; i < P->n_all; i++) {
+            bawk_node *u = P->all[i];
+            char **refs[] = { &u->sval, &u->array_name };
+            if (u->kind == N_STRING || u->kind == N_REGEX || u->kind == N_USERCALL || u->kind == N_FUNCDEF) continue;
+            for (int k = 0; k < 2; k++)
+                if (*refs[k] && !strcmp (*refs[k], name)) {
+                    free (*refs[k]);
+                    *refs[k] = bawk_strdup (local);
+                }
+        }
+        free (name);
+    }
+}
+/* NAME without the mark bawk_localize gives a parameter. */
+static const char *
+bawk_shown_name (const char *name)
+{
+    return name + (*name == '\001');
+}
+
+/* gawk's checks of the names in a function definition; HEAD holds the items
+   read before it. */
+static void
+bawk_check_function (bawk_parser *P, bawk_node *head, bawk_node *def)
+{
+    int tok = P->L->pos - 1, i = 1;
+    for (bawk_node *c = head; c; c = c->next)
+        if (c->A->kind == N_FUNCDEF && !strcmp (c->A->sval, def->sval))
+            bawk_sem_error (P, tok, 0, "error: function name `%s' previously defined", def->sval);
+    for (bawk_node *q = def->A; q; q = q->next, i++) {
+        int j = 1;
+        if (!strcmp (q->sval, def->sval))
+            bawk_sem_error (P, tok, 0, "error: function `%s': cannot use function name as parameter name", def->sval);
+        if (bawk_special_name (q->sval) || !strcmp (q->sval, "RS") || !strcmp (q->sval, "ENVIRON"))
+            bawk_sem_error (P, tok, 0, "error: function `%s': cannot use special variable `%s' as a function parameter",
+                            def->sval, q->sval);
+        for (bawk_node *r = def->A; r != q; r = r->next, j++)
+            if (!strcmp (r->sval, q->sval))
+                bawk_sem_error (P, tok, 0, "error: function `%s': parameter #%d, `%s', duplicates parameter #%d",
+                                def->sval, i, q->sval, j);
+    }
+}
+/* Once the program is read: no function may also be used as a variable, and
+   no variable named before the call called. */
+static void
+bawk_check_names (bawk_parser *P, bawk_node *head)
+{
+    for (int i = 0; i < P->n_all; i++) {
+        bawk_node *n = P->all[i], *c = head;
+        if (!n->sval || (n->kind != N_IDENT && n->kind != N_INDEX && n->kind != N_USERCALL)) continue;
+        while (c && !(c->A->kind == N_FUNCDEF && !strcmp (c->A->sval, n->sval))) c = c->next;
+        if (n->kind != N_USERCALL && c)
+            bawk_sem_error (P, P->L->n - 1, 0, "error: function `%s' called with space between name and `(',\n"
+                            "or used as a variable or an array", n->sval);
+        if (n->kind != N_USERCALL || c) continue;
+        /* A name that only becomes a variable after the call is left for the
+           call itself to report. */
+        int variable = bawk_special_name (n->sval) || !strcmp (n->sval, "RS") || !strcmp (n->sval, "ENVIRON");
+        for (int k = 0; k < i && !variable; k++)
+            variable = (P->all[k]->kind == N_IDENT || P->all[k]->kind == N_INDEX)
+                && P->all[k]->sval && !strcmp (P->all[k]->sval, n->sval);
+        if (variable)
+            bawk_sem_error (P, P->L->n - 1, 0, "error: attempt to use non-function `%s' in function call", n->sval);
+    }
 }
 
 /*
@@ -2289,14 +2524,23 @@ bawk_parse_program (bawk_parser *P)
     bawk_node *prog = bawk_new (P, N_LIST);
     bawk_node *head = NULL, *tail = NULL;
     while (1) {
-        bawk_skip_nl (P);
+        while (bawk_accept (P, T_NEWLINE)) ;
+        /* One ';' may follow an item, on its line or after it. */
+        if (P->L->pos && P->L->toks[P->L->pos - 1].kind == T_NEWLINE && head) bawk_accept (P, T_SEMI);
+        while (bawk_accept (P, T_NEWLINE)) ;
         if (bawk_peek(P)->kind == T_EOF) break;
+        if (bawk_peek(P)->kind == T_SEMI) {
+            bawk_sem_error (P, P->L->pos, 0, "each rule must have a pattern or an action part");
+            bawk_advance (P);
+            continue;
+        }
         /* Function definition at top level. */
         if (bawk_peek(P)->kind == T_KW_FUNCTION) {
             bawk_advance (P);
             if (bawk_peek(P)->kind != T_IDENT) {
                 bawk_syntax_error (P); return NULL;
             }
+            int nodes = P->n_all;
             bawk_node *fdef = bawk_new (P, N_FUNCDEF);
             fdef->sval = bawk_strdup (bawk_peek(P)->sval);
             bawk_advance (P);
@@ -2315,18 +2559,13 @@ bawk_parse_program (bawk_parser *P)
             }
             if (bawk_expect (P, T_RPAREN, "expected ) after parameters") < 0) return NULL;
             fdef->A = plist;
+            bawk_check_function (P, head, fdef);
             bawk_skip_nl (P);
-            P->in_func = 1; P->fparams = plist;
+            P->in_func = 1;
             fdef->B = bawk_parse_block (P);
-            P->in_func = 0; P->fparams = NULL;
-            /* Forget this function's parameters (bawk_mawk_name_use). */
-            for (int i = 0; i < P->n_names; )
-                if (P->names[i][0] == '\001') {
-                    free (P->names[i]);
-                    P->names[i] = P->names[--P->n_names];
-                    P->name_use[i] = P->name_use[P->n_names];
-                } else i++;
+            P->in_func = 0;
             if (!fdef->B) return NULL;
+            bawk_localize (P, fdef, nodes);
             bawk_node *cell = bawk_new (P, N_LIST);
             cell->A = fdef;
             if (!head) head = cell;
@@ -2363,7 +2602,7 @@ bawk_parse_program (bawk_parser *P)
         } else {
             /* BEGIN and END need an action that starts on the same line. */
             bawk_token *nt = bawk_peek (P);
-            if (!P->mawk && (nt->kind == T_NEWLINE || nt->kind == T_SEMI || nt->kind == T_EOF)) {
+            if (nt->kind == T_NEWLINE || nt->kind == T_SEMI || nt->kind == T_EOF) {
                 char loc[512];
                 bawk_srcloc (nt->off + (nt->kind == T_NEWLINE), loc, sizeof loc);
                 fflush (stdout);
@@ -2380,17 +2619,1167 @@ bawk_parse_program (bawk_parser *P)
         tail = cell;
         bawk_accept (P, T_SEMI);
     }
+    bawk_check_names (P, head);
     prog->A = head;
-    if (P->mawk && !P->sem_set) {
-        /* mawk resolves every call once the whole program is read. */
-        for (int i = 0; i < P->n_all; i++) {
-            bawk_node *c = P->all[i], *q;
-            if (c->kind != N_USERCALL) continue;
-            for (q = head; q && !(q->A->kind == N_FUNCDEF && !strcmp (q->A->sval, c->sval)); q = q->next) ;
-            if (!q) { bawk_sem_error (P, -1, 0, "function %s never defined", c->sval); break; }
+    return prog;
+}
+
+/* ================================================================ */
+/* The mawk dialect's parser                                         */
+/* ================================================================ */
+
+/* Debian's awk is mawk, whose grammar is stricter than gawk's in places (an
+   assignment needs a plain lvalue before it, a pattern without an action
+   needs a terminator) and looser in others (1 == x = 5). It also checks how
+   each name is used while it reads: a name is a scalar, an array or a
+   function for good. These functions build the same tree as the parser
+   above, report every error in mawk's words and go on reading after one, so
+   that several errors in a program are all shown (at most five). A function
+   that returns NULL has reported its error; bawk_mk_stmt resumes. */
+
+#define BAWK_MK_MAX_ERRORS 5
+
+enum { BAWK_T_NONE, BAWK_T_ARRAY, BAWK_T_VAR, BAWK_T_FUNC };
+
+typedef struct {
+    char      *name;
+    int        type;
+    int        defined;     /* BAWK_T_FUNC: its definition has been read */
+    bawk_node *params;      /* N_IDENT chain; ->op holds the type of each */
+    int        n_params;
+} bawk_mk_sym;
+
+typedef struct {            /* a call argument that is a bare name, or a value */
+    int        type;        /* its type when the call was read */
+    int        sym;         /* index of the global name, or -1 */
+    bawk_node *param;       /* or the caller's own parameter */
+} bawk_mk_arg;
+
+typedef struct {
+    int          func;
+    size_t       off;
+    int          n_args;
+    bawk_mk_arg *args;
+    int          settled;   /* reported, so not checked again */
+} bawk_mk_call;
+
+struct bawk_mk {
+    int           admitted;     /* tokens counted by bawk_mk_tok so far */
+    int           parens, braces;
+    int           redirect;     /* a '>' or '|' outside parentheses redirects */
+    int           list_at;      /* print's '(', which may hold a list */
+    int           group_at;     /* where an operand may be (e1, e2) in NAME */
+    int           loops;
+    int           stop;         /* give up: end of input, or too many errors */
+    int           extra;        /* a ')' or '}' was dropped from this line */
+    bawk_mk_sym  *syms;
+    int           n_syms, cap_syms;
+    bawk_mk_call *calls;
+    int           n_calls, cap_calls;
+};
+
+static bawk_node *bawk_mk_expr (bawk_parser *P, int min);
+static bawk_node *bawk_mk_operators (bawk_parser *P, int min);
+static bawk_node *bawk_mk_pow (bawk_parser *P);
+static bawk_node *bawk_mk_stmt (bawk_parser *P);
+static bawk_node *bawk_mk_atom (bawk_parser *P);
+static bawk_node *bawk_mk_lvalue (bawk_parser *P);
+
+/* These five behave as fields in mawk's grammar: they take no subscript and
+   cannot be parameters. */
+static int
+bawk_mk_pseudo_field (const char *name)
+{
+    return !strcmp (name, "NF") || !strcmp (name, "FS") || !strcmp (name, "RS")
+        || !strcmp (name, "CONVFMT") || !strcmp (name, "OFMT");
+}
+
+/* "line N: MESSAGE", after "FILE: " when the program came from -f. */
+static void
+bawk_mk_error (bawk_parser *P, size_t off, const char *fmt, ...)
+{
+    char msg[512];
+    const char *name = "cmd. line";
+    size_t start = 0;
+    long line = 1;
+    va_list ap;
+    if (P->mk->stop) return;
+    va_start (ap, fmt);
+    vsnprintf (msg, sizeof msg, fmt, ap);
+    va_end (ap);
+    for (int i = 0; i < bawk_nsegs; i++)
+        if (bawk_segs[i].off <= off) { start = bawk_segs[i].off; name = bawk_segs[i].name; }
+    for (size_t k = start; k < off && bawk_src[k]; k++) line += bawk_src[k] == '\n';
+    fflush (stdout);
+    if (strcmp (name, "cmd. line")) builtin_error ("%s: line %ld: %s", name, line, msg);
+    else builtin_error ("line %ld: %s", line, msg);
+    if (++P->sem_errors >= BAWK_MK_MAX_ERRORS) P->mk->stop = 1;
+}
+
+/* The current token. The first look at a token counts its bracket, reports
+   what the lexer found wrong with it, and drops a ')' or '}' that closes
+   nothing. */
+static bawk_token *
+bawk_mk_tok (bawk_parser *P)
+{
+    bawk_lex *L = P->L;
+    struct bawk_mk *M = P->mk;
+    while (M->admitted <= L->pos) {
+        bawk_token *t = &L->toks[L->pos];
+        M->admitted = L->pos + 1;
+        if (t->note) bawk_mk_error (P, t->off, "%s", t->note);
+        if (t->kind == T_EOF) {
+            if (t->note) M->stop = 1;       /* a string or regex that runs on */
+            break;
+        }
+        if (t->kind == T_LPAREN) M->parens++;
+        else if (t->kind == T_LBRACE) M->braces++;
+        else if (t->kind == T_RPAREN && M->parens-- == 0) {
+            bawk_mk_error (P, t->off, "extra ')'");
+            M->parens = 0;
+            M->extra = 1;
+            L->pos++;
+        } else if (t->kind == T_RBRACE && M->braces-- == 0) {
+            bawk_mk_error (P, t->off, "extra '}'");
+            M->braces = 0;
+            M->extra = 1;
+            if (L->toks[++L->pos].kind == T_SEMI) L->pos++;
         }
     }
-    return prog;
+    if (M->stop) L->pos = L->n - 1;
+    return &L->toks[L->pos];
+}
+static bawk_tok bawk_mk_kind (bawk_parser *P) { return bawk_mk_tok (P)->kind; }
+static bawk_token *bawk_mk_advance (bawk_parser *P)
+{
+    bawk_token *t = bawk_mk_tok (P);
+    if (t->kind != T_EOF) P->L->pos++;
+    return t;
+}
+static int bawk_mk_accept (bawk_parser *P, bawk_tok k)
+{
+    if (bawk_mk_kind (P) != k) return 0;
+    bawk_mk_advance (P);
+    return 1;
+}
+static void bawk_mk_newlines (bawk_parser *P) { while (bawk_mk_accept (P, T_NEWLINE)) ; }
+
+/* Report a syntax error at the current token; returns NULL. */
+static bawk_node *
+bawk_mk_syntax (bawk_parser *P)
+{
+    bawk_token *t = bawk_mk_tok (P);
+    struct bawk_mk *M = P->mk;
+    const char *near = bawk_src + t->off;
+    size_t n = t->end - t->off;
+    if (t->kind == T_UNEXPECTED) {
+        unsigned char ch = (unsigned char) *near;
+        int line = 1;
+        if (M->stop) return NULL;
+        size_t start = 0;
+        for (int i = 0; i < bawk_nsegs; i++) if (bawk_segs[i].off <= t->off) start = bawk_segs[i].off;
+        for (size_t k = start; k < t->off; k++) line += bawk_src[k] == '\n';
+        fflush (stdout);
+        if (ch > ' ' && ch < 127) builtin_error ("%d: unexpected character '%c'", line, ch);
+        else builtin_error ("%d: unexpected character 0x%02x", line, ch);
+        if (++P->sem_errors >= BAWK_MK_MAX_ERRORS) M->stop = 1;
+        return NULL;
+    }
+    if (t->kind == T_EOF) { near = "end of file"; n = strlen (near); }
+    else if (t->kind == T_NEWLINE) { near = "end of line"; n = strlen (near); }
+    else if (t->kind == T_STRING) { near = t->sval; n = t->slen; }
+    else if (t->kind == T_APPEND) n = 1;
+    else if (t->kind == T_IDENT && bawk_mk_pseudo_field (t->sval)) { near = "$"; n = 1; }
+    if (n > 200) n = 200;
+    if (M->parens > 0 && (t->kind == T_NEWLINE || t->kind == T_SEMI || t->kind == T_RBRACE || t->kind == T_EOF)) {
+        M->parens = 0;
+        bawk_mk_error (P, t->off, "missing ) near %.*s", (int) n, near);
+    } else if (M->braces > 0 && (t->kind == T_EOF || t->kind == T_KW_BEGIN || t->kind == T_KW_END)) {
+        M->braces = 0;
+        bawk_mk_error (P, t->off, "missing } near %.*s", (int) n, near);
+    } else
+        bawk_mk_error (P, t->off, "syntax error at or near %.*s", (int) n, near);
+    if (t->kind == T_EOF) M->stop = 1;
+    return NULL;
+}
+static int
+bawk_mk_expect (bawk_parser *P, bawk_tok k)
+{
+    if (bawk_mk_accept (P, k)) return 1;
+    bawk_mk_syntax (P);
+    return 0;
+}
+
+/* Compile a regex constant; an error in it does not stop the parse. */
+static void
+bawk_mk_compile (bawk_parser *P, bawk_node *n, const char *pat, size_t len)
+{
+    const char *error = bawk_regcomp (&n->re, pat, len);
+    if (error) {
+        char *shown = bawk_strndup_mem (pat, len);
+        bawk_mawk_show (shown);
+        bawk_mk_error (P, n->src_off, "regular expression compile failed (%s)\n%.400s", error, shown);
+        free (shown);
+    } else n->re_ok = 1;
+}
+
+/* ---- names ---- */
+
+static int
+bawk_mk_symbol (bawk_parser *P, const char *name)
+{
+    struct bawk_mk *M = P->mk;
+    for (int i = 0; i < M->n_syms; i++)
+        if (!strcmp (M->syms[i].name, name)) return i;
+    if (M->n_syms == M->cap_syms) {
+        M->cap_syms = M->cap_syms ? M->cap_syms * 2 : 32;
+        M->syms = xrealloc (M->syms, (size_t) M->cap_syms * sizeof *M->syms);
+    }
+    bawk_mk_sym *s = &M->syms[M->n_syms];
+    memset (s, 0, sizeof *s);
+    s->name = bawk_strdup (name);
+    if (!strcmp (name, "ENVIRON") || !strcmp (name, "ARGV")) s->type = BAWK_T_ARRAY;
+    else if (bawk_special_name (name) || !strcmp (name, "RS") || !strcmp (name, "ARGC")) s->type = BAWK_T_VAR;
+    return M->n_syms++;
+}
+static bawk_node *
+bawk_mk_param (bawk_parser *P, const char *name)
+{
+    for (bawk_node *q = P->fparams; q; q = q->next)
+        if (!strcmp (q->sval, name)) return q;
+    return NULL;
+}
+static int *
+bawk_mk_type (bawk_parser *P, const char *name)
+{
+    bawk_node *q = bawk_mk_param (P, name);
+    if (q) return &q->op;
+    int i = bawk_mk_symbol (P, name);       /* may move the table */
+    return &P->mk->syms[i].type;
+}
+static int
+bawk_mk_is_func (bawk_parser *P, const char *name)
+{
+    return *bawk_mk_type (P, name) == BAWK_T_FUNC;
+}
+/* NAME, at token T, is used as TYPE here. */
+static void
+bawk_mk_use (bawk_parser *P, const bawk_token *t, int type)
+{
+    int *have = bawk_mk_type (P, t->sval);
+    if (*have == BAWK_T_NONE) *have = type;
+    else if (*have != type)
+        bawk_mk_error (P, t->off, "illegal reference to %s%s %s", bawk_mk_param (P, t->sval) ? "local " : "",
+                       *have == BAWK_T_ARRAY ? "array" : "variable", t->sval);
+}
+/* The array named by the current token, or NULL after an error. */
+static bawk_token *
+bawk_mk_array_name (bawk_parser *P)
+{
+    bawk_token *t = bawk_mk_tok (P);
+    if (t->kind != T_IDENT || bawk_mk_pseudo_field (t->sval) || bawk_mk_is_func (P, t->sval)) {
+        bawk_mk_syntax (P);
+        return NULL;
+    }
+    bawk_mk_use (P, t, BAWK_T_ARRAY);
+    return bawk_mk_advance (P);
+}
+
+/* ---- function calls ---- */
+
+static int *
+bawk_mk_arg_type (bawk_parser *P, bawk_mk_arg *a)
+{
+    return a->param ? &a->param->op : a->sym >= 0 ? &P->mk->syms[a->sym].type : &a->type;
+}
+/* Compare a call with what is known of its function, and let each side tell
+   the other the type it lacks. Returns whether anything was learnt. */
+static int
+bawk_mk_check_call (bawk_parser *P, bawk_mk_call *k)
+{
+    bawk_mk_sym *f = &P->mk->syms[k->func];
+    int learnt = 0;
+    if (k->settled || !f->defined) return 0;
+    if (k->n_args > f->n_params) {
+        bawk_mk_error (P, k->off, "too many arguments in call to %s", f->name);
+        k->settled = 1;
+        return 0;
+    }
+    for (int i = k->n_args - 1; i >= 0; i--) {
+        bawk_node *q = f->params;
+        for (int j = 0; j < i; j++) q = q->next;
+        int *have = bawk_mk_arg_type (P, &k->args[i]);
+        if (q->op == *have) continue;
+        if (q->op == BAWK_T_NONE) { q->op = *have; learnt = 1; }
+        else if (*have == BAWK_T_NONE) { *have = q->op; learnt = 1; }
+        else {
+            bawk_mk_error (P, k->off, "type error in arg(%d) in call to %s (actual local %s vs local %s)", i + 1, f->name,
+                           *have == BAWK_T_ARRAY ? "array" : "variable", q->op == BAWK_T_ARRAY ? "array" : "variable");
+            k->settled = 1;
+        }
+    }
+    return learnt;
+}
+static void
+bawk_mk_add_call (bawk_parser *P, const bawk_token *name, bawk_node *args)
+{
+    struct bawk_mk *M = P->mk;
+    if (M->n_calls == M->cap_calls) {
+        M->cap_calls = M->cap_calls ? M->cap_calls * 2 : 16;
+        M->calls = xrealloc (M->calls, (size_t) M->cap_calls * sizeof *M->calls);
+    }
+    bawk_mk_call *k = &M->calls[M->n_calls++];
+    memset (k, 0, sizeof *k);
+    k->func = bawk_mk_symbol (P, name->sval);
+    k->off = name->off;
+    for (bawk_node *p = args; p; p = p->next) k->n_args++;
+    k->args = bawk_calloc ((size_t) k->n_args + 1, sizeof *k->args);
+    int i = 0;
+    for (bawk_node *p = args; p; p = p->next, i++) {
+        bawk_mk_arg *a = &k->args[i];
+        a->sym = -1;
+        if (p->A->kind == N_IDENT && !p->A->parenthesized) {
+            a->param = bawk_mk_param (P, p->A->sval);
+            if (!a->param) a->sym = bawk_mk_symbol (P, p->A->sval);
+            a->type = *bawk_mk_arg_type (P, a);
+        } else
+            a->type = BAWK_T_VAR;
+    }
+    bawk_mk_check_call (P, k);
+}
+/* Once the program is read, settle what calls made before a definition left
+   open, the latest call first. */
+static void
+bawk_mk_resolve_calls (bawk_parser *P)
+{
+    struct bawk_mk *M = P->mk;
+    for (int i = M->n_calls - 1; i >= 0; i--)
+        if (!M->syms[M->calls[i].func].defined)
+            bawk_mk_error (P, strlen (bawk_src), "function %s never defined", M->syms[M->calls[i].func].name);
+    for (int learnt = 1; learnt; ) {
+        learnt = 0;
+        for (int i = M->n_calls - 1; i >= 0; i--) learnt |= bawk_mk_check_call (P, &M->calls[i]);
+    }
+}
+
+/* ---- expressions ---- */
+
+/* Enter a nested expression, unless it is nested too deeply. */
+static int
+bawk_mk_deeper (bawk_parser *P)
+{
+    if (P->depth < BAWK_MAX_DEPTH) { P->depth++; return 1; }
+    builtin_error ("parse depth limit (%d) exceeded", BAWK_MAX_DEPTH);
+    P->sem_errors++;
+    P->mk->stop = 1;
+    return 0;
+}
+
+/* Append A to the N_LIST chain HEAD..TAIL. */
+static void
+bawk_mk_append (bawk_parser *P, bawk_node **head, bawk_node **tail, bawk_node *a)
+{
+    bawk_node *cell = bawk_new (P, N_LIST);
+    cell->A = a;
+    if (*tail) (*tail)->next = cell; else *head = cell;
+    *tail = cell;
+}
+/* e1, e2, ... linked through ->next, as a subscript is. */
+static bawk_node *
+bawk_mk_subscript (bawk_parser *P)
+{
+    bawk_node *head = bawk_mk_expr (P, 0), *tail = head;
+    while (tail && bawk_mk_accept (P, T_COMMA)) {
+        tail->next = bawk_mk_expr (P, 0);
+        tail = tail->next;
+    }
+    return tail ? head : NULL;
+}
+static bawk_node *
+bawk_mk_binary (bawk_parser *P, int op, bawk_node *a, bawk_node *b, size_t off)
+{
+    bawk_node *n = bawk_new (P, N_BINOP);
+    bawk_n_op (n) = op; bawk_n_lhs (n) = a; bawk_n_rhs (n) = b;
+    n->src_off = off;
+    return n;
+}
+/* $x, or a variable that the grammar takes for a field: parentheses around
+   it do not make it a value. */
+static int
+bawk_mk_is_field (const bawk_node *n)
+{
+    return n->kind == N_DOLLAR || (n->kind == N_IDENT && bawk_mk_pseudo_field (n->sval));
+}
+static int
+bawk_mk_is_lvalue (const bawk_node *n)
+{
+    return n && !n->parenthesized && (n->kind == N_IDENT || n->kind == N_INDEX || n->kind == N_DOLLAR);
+}
+
+/* Does a function call start at the current token, a name? "name(" makes an
+   unused name a function; a space may come before the '(' of a function seen
+   already. A parameter hides a function of the same name. */
+static int
+bawk_mk_at_call (bawk_parser *P)
+{
+    bawk_token *t = bawk_mk_tok (P);
+    int *type = bawk_mk_type (P, t->sval);
+    if (*type == BAWK_T_NONE && bawk_src[t->end] == '(' && !bawk_mk_param (P, t->sval))
+        *type = BAWK_T_FUNC;
+    return *type == BAWK_T_FUNC;
+}
+
+/* What follows a '$'. A ++ or -- after $NAME changes the field, but after
+   $NF or $$1 it changes NF or $1. */
+static bawk_node *
+bawk_mk_field_index (bawk_parser *P)
+{
+    bawk_tok k = bawk_mk_kind (P);
+    bawk_node *n, *a;
+    if (k == T_IDENT && !bawk_mk_pseudo_field (bawk_mk_tok (P)->sval) && !bawk_mk_at_call (P)) return bawk_mk_lvalue (P);
+    if (k != T_MINUS && k != T_PLUS && k != T_NOT) return bawk_mk_atom (P);
+    bawk_mk_advance (P);
+    if (!(a = bawk_mk_field_index (P))) return NULL;
+    n = bawk_new (P, N_UNARY);
+    n->nval = (double) k;
+    n->A = a;
+    return n;
+}
+
+/* NAME, NAME[...] or $x, without ++ or -- after it. */
+static bawk_node *
+bawk_mk_lvalue (bawk_parser *P)
+{
+    bawk_token *t = bawk_mk_tok (P);
+    bawk_node *n;
+    if (t->kind == T_DOLLAR) {
+        bawk_mk_advance (P);
+        n = bawk_new (P, N_DOLLAR);
+        if (!bawk_mk_deeper (P)) return NULL;
+        n->A = bawk_mk_field_index (P);
+        P->depth--;
+        return n->A ? n : NULL;
+    }
+    if (t->kind == T_LPAREN) {          /* a field may be in parentheses */
+        bawk_mk_advance (P);
+        t = bawk_mk_tok (P);
+        if (t->kind != T_DOLLAR && t->kind != T_LPAREN && !(t->kind == T_IDENT && bawk_mk_pseudo_field (t->sval)))
+            return bawk_mk_syntax (P);
+        if (!bawk_mk_deeper (P)) return NULL;
+        n = bawk_mk_lvalue (P);
+        P->depth--;
+        return n && bawk_mk_expect (P, T_RPAREN) ? n : NULL;
+    }
+    if (t->kind != T_IDENT || bawk_mk_is_func (P, t->sval)) return bawk_mk_syntax (P);
+    bawk_mk_advance (P);
+    if (bawk_mk_kind (P) == T_LBRACK && !bawk_mk_pseudo_field (t->sval)) {
+        bawk_mk_use (P, t, BAWK_T_ARRAY);
+        bawk_mk_advance (P);
+        n = bawk_new (P, N_INDEX);
+        n->sval = bawk_strdup (t->sval);
+        n->A = bawk_mk_subscript (P);
+        return n->A && bawk_mk_expect (P, T_RBRACK) ? n : NULL;
+    }
+    bawk_mk_use (P, t, BAWK_T_VAR);
+    n = bawk_new (P, N_IDENT);
+    n->sval = bawk_strdup (t->sval);
+    return n;
+}
+
+static bawk_node *
+bawk_mk_getline (bawk_parser *P, bawk_node *cmd)
+{
+    bawk_node *n = bawk_new (P, cmd ? N_GETLINE_PIPE : N_GETLINE);
+    bawk_token *t = bawk_mk_tok (P);
+    n->getline_source = cmd ? BAWK_GETLINE_PIPE : BAWK_GETLINE_MAIN;
+    n->getline_target = BAWK_GETLINE_TARGET_RECORD;
+    n->A = cmd;
+    if (t->kind == T_DOLLAR || t->kind == T_LPAREN || (t->kind == T_IDENT && !bawk_mk_is_func (P, t->sval))) {
+        bawk_node *lv = bawk_mk_lvalue (P);
+        if (!lv) return NULL;
+        if (lv->kind == N_IDENT) {
+            n->sval = bawk_strdup (lv->sval);
+            n->getline_target = BAWK_GETLINE_TARGET_SCALAR;
+        } else {
+            n->B = lv;
+            n->getline_target = BAWK_GETLINE_TARGET_LVALUE;
+        }
+    }
+    if (!cmd && bawk_mk_accept (P, T_LT)) {
+        n->getline_source = BAWK_GETLINE_FILE;
+        n->A = bawk_mk_pow (P);
+        if (!n->A) return NULL;
+    }
+    return n;
+}
+
+/* A string given as a regular expression (a match's right side, or the
+   pattern argument of split, sub, gsub and match) is compiled now, so that
+   an error in it is found before anything runs. */
+static bawk_node *
+bawk_mk_as_regex (bawk_parser *P, bawk_node *n, size_t off)
+{
+    if (!n || n->kind != N_STRING || n->parenthesized) return n;
+    bawk_node *r = bawk_new (P, N_REGEX);
+    r->sval = bawk_strndup_mem (n->sval, n->slen);
+    r->src_off = off;
+    bawk_mk_compile (P, r, n->sval, n->slen);
+    return r;
+}
+
+static bawk_node *
+bawk_mk_builtin (bawk_parser *P)
+{
+    bawk_token *bt = bawk_mk_advance (P);
+    int id = bt->builtin_id, mn = bawk_arity[id].mmin, mx = bawk_arity[id].mmax, nargs = 0;
+    bawk_node *n = bawk_new (P, N_CALL), *head = NULL, *tail = NULL;
+    n->builtin_id = id;
+    n->src_off = bt->off;
+    if (id == BFN_LENGTH && bawk_mk_kind (P) != T_LPAREN) return n;
+    if (!bawk_mk_expect (P, T_LPAREN)) return NULL;
+    /* These take fixed kinds of argument, so a wrong one is a syntax error
+       rather than a wrong count. */
+    int fixed = bawk_arity[id].mgram;
+    while (bawk_mk_kind (P) != T_RPAREN || (nargs && nargs <= mx) || (fixed && nargs < mn)) {
+        bawk_token *t = bawk_mk_tok (P);
+        bawk_node *a;
+        if (nargs && !bawk_mk_expect (P, T_COMMA)) return NULL;
+        if (nargs) t = bawk_mk_tok (P);
+        if (id == BFN_SPLIT && nargs == 1) {
+            if (!bawk_mk_array_name (P)) return NULL;
+            a = bawk_new (P, N_IDENT);
+            a->sval = bawk_strdup (t->sval);
+        } else if (id == BFN_LENGTH && t->kind == T_IDENT && P->L->toks[P->L->pos + 1].kind == T_RPAREN
+                   && !bawk_mk_is_func (P, t->sval)) {
+            bawk_mk_advance (P);                /* a scalar or an array */
+            a = bawk_new (P, N_IDENT);
+            a->sval = bawk_strdup (t->sval);
+        } else if ((id == BFN_SUB || id == BFN_GSUB) && nargs == 2)
+            a = bawk_mk_lvalue (P);
+        else
+            a = bawk_mk_expr (P, 0);
+        if (!a) return NULL;
+        if ((id == BFN_SPLIT && nargs == 2 && !(a->kind == N_STRING && a->slen <= 1))
+            || ((id == BFN_SUB || id == BFN_GSUB) && nargs == 0) || (id == BFN_MATCH && nargs == 1))
+            a = bawk_mk_as_regex (P, a, t->off);
+        bawk_mk_append (P, &head, &tail, a);
+        nargs++;
+        if (bawk_mk_kind (P) == T_RPAREN && !(fixed && nargs < mn)) break;
+        if (fixed && nargs == mx) { bawk_mk_syntax (P); return NULL; }
+    }
+    size_t off = bawk_mk_tok (P)->off;
+    bawk_mk_advance (P);
+    if (nargs < mn)
+        bawk_mk_error (P, off, "not enough arguments in call to %s: %d (need %d)", bawk_arity[id].name, nargs, mn);
+    else if (mx >= 0 && nargs > mx)
+        bawk_mk_error (P, off, "too many arguments in call to %s: %d (maximum %d)", bawk_arity[id].name, nargs, mx);
+    n->A = head;
+    return n;
+}
+
+/* An operand with the ++ or -- that belongs to it. */
+static bawk_node *
+bawk_mk_atom (bawk_parser *P)
+{
+    bawk_token *t = bawk_mk_tok (P);
+    bawk_node *n, *head = NULL, *tail = NULL;
+    int at = P->L->pos;
+    switch (t->kind) {
+        case T_NUMBER:
+            bawk_mk_advance (P);
+            n = bawk_new (P, N_NUMBER);
+            n->nval = t->nval;
+            return n;
+        case T_STRING:
+            bawk_mk_advance (P);
+            n = bawk_new (P, N_STRING);
+            n->sval = bawk_strndup_mem (t->sval, t->slen);
+            n->slen = t->slen;
+            return n;
+        case T_REGEX: {
+            bawk_mk_advance (P);
+            n = bawk_new (P, N_REGEX);
+            n->sval = bawk_strdup (t->sval);
+            n->src_off = t->off;
+            bawk_mk_compile (P, n, n->sval, strlen (n->sval));
+            return n;
+        }
+        case T_INC: case T_DEC:
+            bawk_mk_advance (P);
+            n = bawk_mk_lvalue (P);
+            return n ? bawk_parse_incdec_node (P, n, t->kind, 1) : NULL;
+        case T_KW_GETLINE:
+            bawk_mk_advance (P);
+            return bawk_mk_getline (P, NULL);
+        case T_BUILTIN:
+            return bawk_mk_builtin (P);
+        case T_LPAREN: {
+            int redirect = P->mk->redirect, group = at == P->mk->group_at;
+            bawk_mk_advance (P);
+            P->mk->redirect = 0;
+            n = bawk_mk_expr (P, 0);
+            if (n && bawk_mk_kind (P) == T_COMMA && !group) return bawk_mk_syntax (P);
+            if (n && bawk_mk_kind (P) == T_COMMA) {
+                /* (e1, e2, ...) in NAME, or the list of a print or printf. */
+                head = tail = n;
+                while (tail && bawk_mk_accept (P, T_COMMA)) {
+                    tail->next = bawk_mk_expr (P, 0);
+                    tail = tail->next;
+                }
+                if (!tail || !bawk_mk_expect (P, T_RPAREN)) return NULL;
+                P->mk->redirect = redirect;
+                if (bawk_mk_kind (P) != T_KW_IN) {
+                    if (at != P->mk->list_at) return bawk_mk_syntax (P);
+                    n = bawk_new (P, N_LIST);
+                    n->A = head;
+                    return n;
+                }
+                bawk_mk_advance (P);
+                if (!(t = bawk_mk_array_name (P))) return NULL;
+                n = bawk_new (P, N_INARRAY);
+                n->sval = bawk_strdup (t->sval);
+                n->A = head;
+                return n;
+            }
+            if (!n || !bawk_mk_expect (P, T_RPAREN)) return NULL;
+            P->mk->redirect = redirect;
+            if (bawk_mk_is_field (n)) goto postfix;
+            n->parenthesized = 1;
+            return n;
+        }
+        case T_IDENT:
+            if (bawk_mk_at_call (P)) {
+                int redirect = P->mk->redirect;
+                bawk_mk_advance (P);
+                if (!bawk_mk_expect (P, T_LPAREN)) return NULL;
+                P->mk->redirect = 0;
+                if (bawk_mk_kind (P) != T_RPAREN)
+                    do {
+                        bawk_token *a = bawk_mk_tok (P);
+                        bawk_tok after = a->kind == T_IDENT ? P->L->toks[P->L->pos + 1].kind : T_EOF;
+                        if ((after == T_COMMA || after == T_RPAREN) && !bawk_mk_pseudo_field (a->sval)
+                            && !bawk_mk_is_func (P, a->sval)) {
+                            bawk_mk_advance (P);        /* a scalar or an array */
+                            n = bawk_new (P, N_IDENT);
+                            n->sval = bawk_strdup (a->sval);
+                        } else if (!(n = bawk_mk_expr (P, 0)))
+                            return NULL;
+                        bawk_mk_append (P, &head, &tail, n);
+                    } while (bawk_mk_accept (P, T_COMMA));
+                if (!bawk_mk_expect (P, T_RPAREN)) return NULL;
+                P->mk->redirect = redirect;
+                n = bawk_new (P, N_USERCALL);
+                n->sval = bawk_strdup (t->sval);
+                n->A = head;
+                bawk_mk_add_call (P, t, head);
+                return n;
+            }
+        /* FALLTHROUGH */
+        case T_DOLLAR:
+            n = bawk_mk_lvalue (P);
+postfix:
+            if (n && (bawk_mk_kind (P) == T_INC || bawk_mk_kind (P) == T_DEC))
+                return bawk_parse_incdec_node (P, n, bawk_mk_advance (P)->kind, 0);
+            return n;
+        default:
+            return bawk_mk_syntax (P);
+    }
+}
+
+static bawk_node *
+bawk_mk_unary (bawk_parser *P, bawk_node *(*operand) (bawk_parser *))
+{
+    bawk_tok t = bawk_mk_kind (P);
+    if (t != T_NOT && t != T_MINUS && t != T_PLUS) return operand (P);
+    bawk_mk_advance (P);
+    if (!bawk_mk_deeper (P)) return NULL;
+    bawk_node *a = bawk_mk_unary (P, operand), *n = NULL;
+    P->depth--;
+    if (a) { n = bawk_new (P, N_UNARY); n->nval = (double) t; n->A = a; }
+    return n;
+}
+static bawk_node *
+bawk_mk_pow (bawk_parser *P)
+{
+    bawk_node *a = bawk_mk_atom (P);
+    if (!a || a->kind == N_LIST || bawk_mk_kind (P) != T_POW) return a;
+    size_t off = bawk_mk_advance (P)->off;
+    bawk_node *b = bawk_mk_unary (P, bawk_mk_pow);
+    return b ? bawk_mk_binary (P, BAWK_BINOP_POW, a, b, off) : NULL;
+}
+/* CMD | getline binds tighter than the arithmetic before it. */
+static bawk_node *
+bawk_mk_pipe (bawk_parser *P)
+{
+    bawk_node *a = bawk_mk_pow (P);
+    while (a && a->kind != N_LIST && bawk_mk_kind (P) == T_PIPE && !P->mk->redirect) {
+        bawk_mk_advance (P);
+        if (!bawk_mk_expect (P, T_KW_GETLINE)) return NULL;
+        a = bawk_mk_getline (P, a);
+    }
+    return a;
+}
+static bawk_node *
+bawk_mk_mul (bawk_parser *P)
+{
+    bawk_node *a = bawk_mk_unary (P, bawk_mk_pipe), *b;
+    bawk_tok t;
+    while (a && a->kind != N_LIST && ((t = bawk_mk_kind (P)) == T_MUL || t == T_DIV || t == T_MOD)) {
+        size_t off = bawk_mk_advance (P)->off;
+        if (!(b = bawk_mk_unary (P, bawk_mk_pipe))) return NULL;
+        a = bawk_mk_binary (P, bawk_binop_from_token (t), a, b, off);
+    }
+    return a;
+}
+static bawk_node *
+bawk_mk_add (bawk_parser *P)
+{
+    bawk_node *a = bawk_mk_mul (P), *b;
+    bawk_tok t;
+    while (a && a->kind != N_LIST && ((t = bawk_mk_kind (P)) == T_PLUS || t == T_MINUS)) {
+        size_t off = bawk_mk_advance (P)->off;
+        if (!(b = bawk_mk_mul (P))) return NULL;
+        a = bawk_mk_binary (P, bawk_binop_from_token (t), a, b, off);
+    }
+    return a;
+}
+static bawk_node *
+bawk_mk_cat (bawk_parser *P)
+{
+    bawk_node *a = bawk_mk_add (P), *b;
+    while (a && a->kind != N_LIST && bawk_tok_starts_primary (bawk_mk_kind (P))) {
+        if (!(b = bawk_mk_add (P))) return NULL;
+        a = bawk_mk_binary (P, BAWK_BINOP_CONCAT, a, b, 0);
+    }
+    return a;
+}
+
+/* How tightly the operators above concatenation bind, or 0. */
+static int
+bawk_mk_prec (bawk_tok t)
+{
+    switch (t) {
+        case T_QMARK: return 1;
+        case T_OR:    return 2;
+        case T_AND:   return 3;
+        case T_KW_IN: return 4;
+        case T_TILDE: case T_NTILDE: return 5;
+        case T_EQ: case T_NEQ: case T_LT: case T_LE: case T_GT: case T_GE: return 6;
+        default:      return 0;
+    }
+}
+
+/* An expression of operators that bind more tightly than MIN. All of them
+   group to the left, comparisons too. An assignment may be the last operand
+   of any of them: 1 && x = 2. */
+static bawk_node *
+bawk_mk_expr (bawk_parser *P, int min)
+{
+    if (!bawk_mk_deeper (P)) return NULL;
+    bawk_node *n = bawk_mk_operators (P, min);
+    P->depth--;
+    return n;
+}
+static bawk_node *
+bawk_mk_operators (bawk_parser *P, int min)
+{
+    P->mk->group_at = P->L->pos;
+    bawk_node *a = bawk_mk_cat (P), *b, *n;
+    bawk_tok t = bawk_mk_kind (P);
+    int prec;
+    if (!a || a->kind == N_LIST) return a;
+    if (bawk_mk_is_lvalue (a) && t >= T_ASSIGN && t <= T_POWEQ) {
+        size_t off = bawk_mk_advance (P)->off;
+        if (!(b = bawk_mk_expr (P, 0))) return NULL;
+        n = bawk_new (P, N_ASSIGN);
+        n->src_off = off;
+        n->nval = (double) t;
+        n->A = a; n->B = b;
+        return n;
+    }
+    while ((prec = bawk_mk_prec (t = bawk_mk_kind (P))) > min && !(t == T_GT && P->mk->redirect)) {
+        size_t off = bawk_mk_advance (P)->off;
+        if (t == T_KW_IN) {
+            bawk_token *nm = bawk_mk_array_name (P);
+            if (!nm) return NULL;
+            n = bawk_new (P, N_INARRAY);
+            n->sval = bawk_strdup (nm->sval);
+            n->A = a;
+        } else if (t == T_QMARK) {
+            if (!(b = bawk_mk_expr (P, 0)) || !bawk_mk_expect (P, T_COLON)) return NULL;
+            n = bawk_new (P, N_TERNARY);
+            n->A = a; n->B = b;
+            if (!(n->C = bawk_mk_expr (P, 0))) return NULL;
+        } else {
+            if (t == T_AND || t == T_OR) bawk_mk_newlines (P);
+            size_t at = bawk_mk_tok (P)->off;
+            if (!(b = bawk_mk_expr (P, prec))) return NULL;
+            if (prec == 5) {
+                n = bawk_new (P, N_REGEX_MATCH);
+                n->A = a; n->B = bawk_mk_as_regex (P, b, at);
+                n->nval = t == T_NTILDE;
+            } else
+                n = bawk_mk_binary (P, bawk_binop_from_token (t), a, b, off);
+        }
+        a = n;
+    }
+    return a;
+}
+
+/* ---- statements ---- */
+
+/* A ';' or newline ends a statement; a '}' does too, but stays. */
+static int
+bawk_mk_end (bawk_parser *P)
+{
+    bawk_tok t = bawk_mk_kind (P);
+    if (t == T_SEMI || t == T_NEWLINE) bawk_mk_advance (P);
+    else if (t != T_RBRACE) { bawk_mk_syntax (P); return 0; }
+    return 1;
+}
+
+/* The statements up to the '}' of a block whose '{' is the current token. */
+static bawk_node *
+bawk_mk_block (bawk_parser *P)
+{
+    if (!bawk_mk_expect (P, T_LBRACE)) return NULL;
+    bawk_node *blk = bawk_new (P, N_BLOCK), *tail = NULL;
+    while (!bawk_mk_accept (P, T_RBRACE)) {
+        if (bawk_mk_kind (P) == T_EOF) return P->mk->stop ? NULL : bawk_mk_syntax (P);
+        size_t off = bawk_mk_tok (P)->off;
+        bawk_node *s = bawk_mk_stmt (P);
+        if (!s) return NULL;
+        bawk_mk_append (P, &blk->A, &tail, s);
+        tail->src_off = off;
+    }
+    return blk;
+}
+
+static bawk_node *
+bawk_mk_print (bawk_parser *P)
+{
+    bawk_token *t = bawk_mk_advance (P);
+    bawk_node *n = bawk_new (P, t->kind == T_KW_PRINT ? N_PRINT : N_PRINTF), *tail = NULL, *a;
+    struct bawk_mk *M = P->mk;
+    bawk_tok k = bawk_mk_kind (P);
+    if (k == T_LPAREN && P->L->toks[P->L->pos + 1].kind == T_RPAREN) {
+        bawk_mk_advance (P);
+        bawk_mk_advance (P);
+    } else if (k != T_RBRACE && k != T_NEWLINE && k != T_SEMI && k != T_GT && k != T_APPEND && k != T_PIPE) {
+        M->list_at = P->L->pos;
+        M->redirect = 1;
+        do {
+            if (!(a = bawk_mk_expr (P, 0))) return NULL;
+            M->list_at = -1;
+            if (a->kind == N_LIST) {
+                for (a = a->A; a; ) {
+                    bawk_node *next = a->next;
+                    a->next = NULL;
+                    bawk_mk_append (P, &n->A, &tail, a);
+                    a = next;
+                }
+                break;
+            }
+            bawk_mk_append (P, &n->A, &tail, a);
+        } while (bawk_mk_accept (P, T_COMMA));
+        M->redirect = 0;
+        M->list_at = -1;
+    }
+    k = bawk_mk_kind (P);
+    if (k == T_GT || k == T_APPEND || k == T_PIPE) {
+        bawk_mk_advance (P);
+        n->nval = k == T_GT ? 1 : k == T_APPEND ? 2 : 3;
+        if (!(n->B = bawk_mk_expr (P, 0))) return NULL;
+    }
+    if (n->kind == N_PRINTF && !n->A)
+        bawk_mk_error (P, t->off, "no arguments in call to printf");
+    return bawk_mk_end (P) ? n : NULL;
+}
+
+static bawk_node *
+bawk_mk_body (bawk_parser *P, int loop)
+{
+    bawk_mk_newlines (P);
+    if (bawk_mk_kind (P) == T_RBRACE) return bawk_new (P, N_BLOCK);
+    if (!bawk_mk_deeper (P)) return NULL;
+    P->mk->loops += loop;
+    bawk_node *n = bawk_mk_stmt (P);
+    P->mk->loops -= loop;
+    P->depth--;
+    return n;
+}
+static bawk_node *
+bawk_mk_condition (bawk_parser *P)
+{
+    bawk_node *n;
+    return bawk_mk_expect (P, T_LPAREN) && (n = bawk_mk_expr (P, 0)) && bawk_mk_expect (P, T_RPAREN) ? n : NULL;
+}
+
+static bawk_node *
+bawk_mk_for (bawk_parser *P)
+{
+    bawk_node *n;
+    bawk_mk_advance (P);
+    if (!bawk_mk_expect (P, T_LPAREN)) return NULL;
+    bawk_token *t = bawk_mk_tok (P), *arr;
+    if (t->kind == T_IDENT && P->L->toks[P->L->pos + 1].kind == T_KW_IN && !bawk_mk_pseudo_field (t->sval)) {
+        bawk_mk_advance (P);
+        if (bawk_mk_is_func (P, t->sval)) return bawk_mk_syntax (P);
+        bawk_mk_use (P, t, BAWK_T_VAR);
+        bawk_mk_advance (P);
+        if (!(arr = bawk_mk_array_name (P)) || !bawk_mk_expect (P, T_RPAREN)) return NULL;
+        n = bawk_new (P, N_FORIN);
+        n->sval = bawk_strdup (t->sval);
+        n->array_name = bawk_strdup (arr->sval);
+        return (n->C = bawk_mk_body (P, 1)) ? n : NULL;
+    }
+    /* A newline may follow each semicolon, though not come before it. */
+    n = bawk_new (P, N_FOR);
+    if (t->kind != T_SEMI && !(n->A = bawk_mk_expr (P, 0))) return NULL;
+    if (!bawk_mk_expect (P, T_SEMI)) return NULL;
+    bawk_mk_newlines (P);
+    if (bawk_mk_kind (P) != T_SEMI && !(n->B = bawk_mk_expr (P, 0))) return NULL;
+    if (!bawk_mk_expect (P, T_SEMI)) return NULL;
+    bawk_mk_newlines (P);
+    if (bawk_mk_kind (P) != T_RPAREN && !(n->C = bawk_mk_expr (P, 0))) return NULL;
+    if (!bawk_mk_expect (P, T_RPAREN)) return NULL;
+    return (n->body = bawk_mk_body (P, 1)) ? n : NULL;
+}
+
+/* After a syntax error, skip the rest of the statement. Returns 0 at the end
+   of the program. */
+static int
+bawk_mk_recover (bawk_parser *P)
+{
+    P->mk->redirect = 0;
+    P->mk->list_at = -1;
+    for (;;) {
+        bawk_tok t = bawk_mk_kind (P);
+        if (P->mk->stop || t == T_EOF) return !P->mk->stop;
+        if (t == T_RBRACE) break;
+        bawk_mk_advance (P);
+        if (t == T_LBRACE) bawk_mk_newlines (P);
+        if (t == T_SEMI || t == T_NEWLINE) break;
+    }
+    P->mk->parens = 0;
+    return 1;
+}
+
+/* One statement with its terminator, or NULL after a syntax error. */
+static bawk_node *
+bawk_mk_statement (bawk_parser *P)
+{
+    bawk_token *t = bawk_mk_tok (P);
+    bawk_node *n;
+    switch (t->kind) {
+        case T_LBRACE:
+            if (!bawk_mk_deeper (P)) return NULL;
+            n = bawk_mk_block (P);
+            P->depth--;
+            return n;
+        case T_SEMI: case T_NEWLINE:
+            bawk_mk_advance (P);
+            return bawk_new (P, N_BLOCK);
+        case T_KW_PRINT: case T_KW_PRINTF:
+            return bawk_mk_print (P);
+        case T_KW_IF:
+            bawk_mk_advance (P);
+            n = bawk_new (P, N_IF);
+            if (!(n->A = bawk_mk_condition (P)) || !(n->B = bawk_mk_body (P, 0))) return NULL;
+            bawk_mk_newlines (P);
+            if (bawk_mk_accept (P, T_KW_ELSE) && !(n->C = bawk_mk_body (P, 0))) return NULL;
+            return n;
+        case T_KW_WHILE:
+            bawk_mk_advance (P);
+            n = bawk_new (P, N_WHILE);
+            return (n->A = bawk_mk_condition (P)) && (n->B = bawk_mk_body (P, 1)) ? n : NULL;
+        case T_KW_DO:
+            bawk_mk_advance (P);
+            n = bawk_new (P, N_WHILE);
+            n->nval = 1;                        /* the body runs first */
+            if (!(n->B = bawk_mk_body (P, 1))) return NULL;
+            bawk_mk_newlines (P);
+            for (;;) {
+                /* What follows an error in the loop must again be its while. */
+                bawk_tok k = bawk_mk_kind (P);
+                if (bawk_mk_expect (P, T_KW_WHILE) && (n->A = bawk_mk_condition (P)) && bawk_mk_end (P)) return n;
+                if (k == T_RBRACE || !bawk_mk_recover (P)) return NULL;
+            }
+        case T_KW_FOR:
+            return bawk_mk_for (P);
+        case T_KW_BREAK: case T_KW_CONTINUE:
+            bawk_mk_advance (P);
+            n = bawk_new (P, t->kind == T_KW_BREAK ? N_BREAK : N_CONTINUE);
+            if (!bawk_mk_end (P)) return NULL;
+            if (!P->mk->loops && !P->sem_errors)
+                bawk_mk_error (P, t->off, "%s statement outside of loop", t->kind == T_KW_BREAK ? "break" : "continue");
+            return n;
+        case T_KW_NEXT: case T_KW_NEXTFILE:
+            bawk_mk_advance (P);
+            n = bawk_new (P, t->kind == T_KW_NEXT ? N_NEXT : N_NEXTFILE);
+            if (!bawk_mk_end (P)) return NULL;
+            if (P->in_func || P->rule_kind)
+                bawk_mk_error (P, t->off, "improper use of %s", t->kind == T_KW_NEXT ? "next" : "nextfile");
+            return n;
+        case T_KW_EXIT: case T_KW_RETURN:
+            bawk_mk_advance (P);
+            n = bawk_new (P, t->kind == T_KW_EXIT ? N_EXIT : N_RETURN);
+            if (t->kind == T_KW_RETURN && !P->in_func)
+                bawk_mk_error (P, t->off, "return outside function body");
+            if (bawk_mk_kind (P) != T_SEMI && bawk_mk_kind (P) != T_NEWLINE && bawk_mk_kind (P) != T_RBRACE
+                && !(n->A = bawk_mk_expr (P, 0))) return NULL;
+            break;
+        case T_KW_DELETE: {
+            bawk_mk_advance (P);
+            bawk_token *nm = bawk_mk_array_name (P);
+            if (!nm) return NULL;
+            n = bawk_new (P, N_DELETE);
+            n->sval = bawk_strdup (nm->sval);
+            if (bawk_mk_accept (P, T_LBRACK)
+                && (!(n->A = bawk_mk_subscript (P)) || !bawk_mk_expect (P, T_RBRACK))) return NULL;
+            break;
+        }
+        default:
+            if (!(n = bawk_mk_expr (P, 0))) return NULL;
+    }
+    return bawk_mk_end (P) ? n : NULL;
+}
+
+/* A statement. After a syntax error the rest of it is skipped and an empty
+   one stands in for it, so that reading goes on; NULL only to give up. */
+static bawk_node *
+bawk_mk_stmt (bawk_parser *P)
+{
+    int depth = P->depth, loops = P->mk->loops;
+    bawk_node *n = bawk_mk_statement (P);
+    if (n) return n;
+    P->depth = depth;
+    P->mk->loops = loops;
+    return bawk_mk_recover (P) ? bawk_new (P, N_BLOCK) : NULL;
+}
+
+/* function NAME (PARAMS) { ... } */
+static bawk_node *
+bawk_mk_function (bawk_parser *P)
+{
+    bawk_mk_advance (P);
+    bawk_token *t = bawk_mk_tok (P);
+    if (t->kind != T_IDENT || bawk_mk_pseudo_field (t->sval)) return bawk_mk_syntax (P);
+    bawk_mk_advance (P);
+    int at = bawk_mk_symbol (P, t->sval);
+    bawk_mk_sym *f = &P->mk->syms[at];
+    if (f->type != BAWK_T_NONE && f->type != BAWK_T_FUNC)
+        bawk_mk_error (P, t->off, "illegal reference to %s %s", f->type == BAWK_T_ARRAY ? "array" : "variable", t->sval);
+    else if (f->defined)
+        bawk_mk_error (P, t->off, "redefinition of %s", t->sval);
+    else
+        f->type = BAWK_T_FUNC;
+    int nodes = P->n_all;
+    bawk_node *def = bawk_new (P, N_FUNCDEF), *tail = NULL;
+    def->sval = bawk_strdup (t->sval);
+    if (!bawk_mk_expect (P, T_LPAREN)) return NULL;
+    int count = 0;
+    if (bawk_mk_kind (P) != T_RPAREN)
+        do {
+            bawk_token *a = bawk_mk_tok (P);
+            if (a->kind != T_IDENT || bawk_mk_pseudo_field (a->sval)) return bawk_mk_syntax (P);
+            if (!strcmp (a->sval, t->sval)) {
+                bawk_mk_error (P, a->off, "function parameter cannot be the function");
+                return bawk_mk_syntax (P);
+            }
+            for (bawk_node *q = def->A; q; q = q->next)
+                if (!strcmp (q->sval, a->sval)) {
+                    bawk_mk_error (P, a->off, "%s is duplicated in argument list", a->sval);
+                    break;
+                }
+            bawk_mk_advance (P);
+            bawk_node *q = bawk_new (P, N_IDENT);
+            q->sval = bawk_strdup (a->sval);
+            if (tail) tail->next = q; else def->A = q;
+            tail = q;
+            count++;
+        } while (bawk_mk_accept (P, T_COMMA));
+    if (!bawk_mk_expect (P, T_RPAREN)) return NULL;
+    bawk_mk_newlines (P);
+    f = &P->mk->syms[at];
+    f->params = def->A;
+    f->n_params = count;
+    f->defined = 1;
+    /* A parameter has the type of the argument in the latest earlier call. */
+    for (int i = P->mk->n_calls - 1; i >= 0; i--) {
+        bawk_mk_call *k = &P->mk->calls[i];
+        bawk_node *q = def->A;
+        if (k->func != at) continue;
+        for (int j = 0; j < k->n_args && q; j++, q = q->next)
+            if (q->op == BAWK_T_NONE) q->op = k->args[j].type;
+    }
+    P->in_func = 1; P->fparams = def->A;
+    def->B = bawk_mk_block (P);
+    P->in_func = 0; P->fparams = NULL;
+    if (!def->B) return NULL;
+    bawk_localize (P, def, nodes);
+    return def;
+}
+
+/* One function definition or rule, or NULL after a syntax error outside its
+   action. */
+static bawk_node *
+bawk_mk_item (bawk_parser *P)
+{
+    bawk_token *t = bawk_mk_tok (P);
+    P->rule_kind = t->kind == T_KW_BEGIN ? 1 : t->kind == T_KW_END ? 2 : 0;
+    if (t->kind == T_KW_FUNCTION) return bawk_mk_function (P);
+    bawk_node *r = bawk_new (P, N_RULE);
+    r->src_off = t->off;
+    r->nval = P->rule_kind;
+    if (P->rule_kind)
+        bawk_mk_advance (P);
+    else if (t->kind != T_LBRACE) {
+        if (!(r->A = bawk_mk_expr (P, 0))) return NULL;
+        if (bawk_mk_accept (P, T_COMMA) && !(r->C = bawk_mk_expr (P, 0))) return NULL;
+        if (bawk_mk_kind (P) != T_LBRACE) {     /* no action: print the record */
+            if (!bawk_mk_accept (P, T_SEMI) && bawk_mk_kind (P) != T_NEWLINE) return bawk_mk_syntax (P);
+            r->B = bawk_new (P, N_PRINT);
+            return r;
+        }
+    }
+    return (r->B = bawk_mk_block (P)) ? r : NULL;
+}
+
+static bawk_node *
+bawk_mk_program (bawk_parser *P)
+{
+    struct bawk_mk M = { .list_at = -1, .admitted = 0 };
+    bawk_node *prog = bawk_new (P, N_LIST), *tail = NULL;
+    P->mk = &M;
+    bawk_mk_kind (P);
+    if (!M.extra) bawk_mk_newlines (P);
+    while (!M.stop && bawk_mk_kind (P) != T_EOF) {
+        /* After a bracket that closes nothing the rest of the line must be
+           an item. */
+        bawk_node *item = M.extra && bawk_mk_kind (P) == T_NEWLINE ? bawk_mk_syntax (P) : bawk_mk_item (P);
+        M.extra = 0;
+        if (item) bawk_mk_append (P, &prog->A, &tail, item);
+        else {
+            /* Skip to the next action, which is only checked. */
+            P->rule_kind = P->in_func = M.redirect = M.loops = P->depth = 0;
+            M.list_at = -1;
+            P->fparams = NULL;
+            while (!M.stop && bawk_mk_kind (P) != T_LBRACE && bawk_mk_kind (P) != T_EOF) bawk_mk_advance (P);
+            if (bawk_mk_kind (P) == T_LBRACE) bawk_mk_block (P);
+        }
+        /* An item may be followed by one ';' on its last line. */
+        if (P->L->pos && P->L->toks[P->L->pos - 1].kind == T_RBRACE) bawk_mk_accept (P, T_SEMI);
+        bawk_mk_kind (P);
+        if (!M.extra) bawk_mk_newlines (P);
+    }
+    if (!P->sem_errors) bawk_mk_resolve_calls (P);
+    for (int i = 0; i < M.n_syms; i++) free (M.syms[i].name);
+    for (int i = 0; i < M.n_calls; i++) free (M.calls[i].args);
+    free (M.syms);
+    free (M.calls);
+    P->mk = NULL;
+    return P->sem_errors ? NULL : prog;
 }
 
 static bawk_special_id
@@ -2671,6 +4060,11 @@ bawk_num_to_str (double n, const char *fmt, char *buf, size_t bufsz)
         snprintf (buf, bufsz, "+inf");
         return buf;
     }
+    /* gawk gives each of these values a sign, whatever the format. */
+    if (!bawk_lex_mawk && !isfinite (n)) {
+        snprintf (buf, bufsz, "%c%s", signbit (n) ? '-' : '+', isnan (n) ? "nan" : "inf");
+        return buf;
+    }
     if (!fmt) fmt = "%.6g";
     /* An integer conversion (CONVFMT = "%d", OFMT = "%x", ...) takes the
        value truncated toward zero, as in gawk: rebuild the format with a
@@ -2786,13 +4180,15 @@ bawk_format_chunk (char *scratch, size_t size, char **large, const char *spec, .
 
 typedef struct bawk_ctx bawk_ctx;
 static void bawk_missing_format_arg (bawk_ctx *, FILE *, const char *, const char *, size_t);
+static int bawk_str_looks_numeric (const bawk_val *);
 static void bawk_improper_conversion (bawk_ctx *, FILE *, const char *, const char *, size_t, int);
 
 /* Shared awk-style printf formatter. Walks `fmt`, consuming one entry from
    `args[]` per conversion. Returns malloc'd output (caller frees) or NULL
    on internal error / disallowed conversion. Rejects %n/%N (write-pointer
-   primitive). An unknown conversion character is absorbed, except under
-   mawk, which stops with its "improper conversion" run time error.
+   primitive). A directive with an unknown conversion character is
+   copied, except under mawk, which stops with its "improper conversion" run
+   time error.
    FMT is FMTLEN bytes and the result is *OUTLEN bytes: either may hold NUL
    bytes (gawk), and %s copies its argument's NUL bytes. */
 static char *
@@ -2815,6 +4211,7 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
         if (*p != '%') { out[op++] = *p; continue; }
         p++;
         if (*p == '%') { out[op++] = '%'; continue; }
+        const char *start = p - 1;
         nconv++;
 
         char spec[64]; int sp = 0;
@@ -2857,19 +4254,22 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
            modifiers do not add storage precision here. Accept the common C
            modifiers for script compatibility, but normalize them away before
            dispatching to snprintf with awk's scalar argument types. */
-        if (*p == 'h' || *p == 'l') {
+        int modifier = *p == 'h' || *p == 'l';
+        if (modifier) {
             int c = *p++;
             if (*p == c) p++;
-        } else if (*p == 'L' || *p == 'j' || *p == 'z' || *p == 't') {
+        } else if (!bawk_lex_mawk && *p && strchr ("Ljzt", *p) && p + 1 < fend) {
             p++;
         }
-        if (*p == 'n' || *p == 'N') {
+        if (!bawk_lex_mawk && (*p == 'n' || *p == 'N')) {
             builtin_error ("awk: %%n/%%N is not allowed in format");
             free (out); return NULL;
         }
-        if (p >= fend) break;
-        if (!*p || !strchr ("dioxXucsfeEgG", *p)) {
-            if (!bawk_lex_mawk || !*p) continue;
+        if (!*p || !strchr (modifier && bawk_lex_mawk ? "dioxXu" : "dioxXucsfeEgG", *p)) {
+            if (!bawk_lex_mawk) {               /* gawk copies it */
+                for (const char *q = start; q <= p && q < fend && op + 1 < cap; q++) out[op++] = *q;
+                continue;
+            }
             if (ai == nargs) goto missing_arg;
             bawk_improper_conversion (c, stream, fmt, out, op, nconv);
             free (out);
@@ -2946,12 +4346,15 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
         } else if (conv == 'c') {
             /* POSIX: a numeric argument is a character code; a string
                argument contributes its first character. awk stores
-               pure numbers with s==NULL and strings with s!=NULL. */
+               pure numbers with s==NULL and strings with s!=NULL; an input
+               field that looks like a number is one. */
+            int text = a->s && !((a->strnum == BAWK_STRNUM || a->strnum == BAWK_MAWK_FIELD)
+                                 && bawk_str_looks_numeric (a));
             char mbc[MB_LEN_MAX + 1]; size_t mbl = 0;
             if (bawk_mb ()) {
                 /* One character, possibly several bytes: a string's first
                    character, or the encoding of a numeric code point. */
-                if (a->s != NULL) {
+                if (text) {
                     char b3[64]; size_t al;
                     const char *av = bawk_val_to_strl (a, b3, sizeof b3, &al);
                     mbl = bawk_mb_clen (av, al);
@@ -2972,21 +4375,21 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
                     if (width > (INT_MAX - 10) / 10) { free (out); return NULL; }
                     width = width * 10 + (*q - '0');
                 }
-                size_t used = a->s != NULL ? 1 : mbl;
+                size_t used = text ? 1 : mbl;
                 size_t pad = (size_t) width > used ? (size_t) width - used : 0;
                 char *dst = chunk;
                 if (mbl + pad > sizeof chunk) dst = big = xmalloc (mbl + pad);
                 if (left) { memcpy (dst, mbc, mbl); memset (dst + mbl, ' ', pad); }
                 else { memset (dst, ' ', pad); memcpy (dst + pad, mbc, mbl); }
                 cn = (int) (mbl + pad);
-            } else if (a->s != NULL)
+            } else if (text)
                 cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (int) (unsigned char) a->s[0]);
             else
                 cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (int) bawk_val_to_num (a));
         } else {
             double fv = bawk_val_to_num (a);
-            /* mawk's printf writes positive infinity as "+inf" too. */
-            if (bawk_lex_mawk && isinf (fv) && fv > 0 && sp + 2 <= (int) sizeof spec) {
+            /* Both write positive infinity as "+inf", and gawk a NaN as "+nan". */
+            if (((isinf (fv) && fv > 0) || (!bawk_lex_mawk && isnan (fv) && !signbit (fv))) && sp + 2 <= (int) sizeof spec) {
                 memmove (spec + 2, spec + 1, (size_t) sp);
                 spec[1] = '+';
             }
@@ -3017,17 +4420,244 @@ missing_arg:
     return NULL;
 }
 
-/* Variable / array store. Linear search — fine for the sizes typical
-   awk scripts use. */
-typedef struct bawk_var {
-    char  *name;
+/* ---- arrays ---- */
+
+/* An element is found by the hash of its key. A for (k in a) loop visits the
+   elements in creation order in the gawk dialect. mawk's order follows from
+   the tables it keeps, and scripts that print an array show it, so the mawk
+   dialect keeps the same ones:
+     - an element made with a whole number as its subscript sits in a table
+       indexed by that number, one made with a string in a table indexed by
+       the FNV-1a hash of the string, and it is added to the other table when
+       it is looked up that way;
+     - a new or found element moves to the front of its list, and both tables
+       double once their lists hold more than 12 elements on average;
+     - a[1], a[2], ... as split makes them are a plain vector until some
+       other subscript is used;
+     - a loop adds every element to the string table and walks that. */
+#define BAWK_ARRAY_BUCKETS 64u
+#define BAWK_ARRAY_LOAD    12u
+
+typedef struct bawk_elem {
+    struct bawk_elem *next_str, *next_int;      /* lists in the two tables */
+    struct bawk_elem *prev, *next;              /* creation order */
+    char    *key;           /* NULL until needed for an element made by number */
+    size_t   klen;          /* subscripts may contain NUL bytes */
+    unsigned hash;
+    long     num;
+    char     in_str, in_int;
     bawk_val val;
-    int    is_array;
-    /* If is_array, key/val arrays. */
-    char     **akey;
-    size_t    *aklen;     /* key lengths: subscripts may contain NUL bytes */
-    bawk_val  *aval;
-    int       n_a, cap_a;
+} bawk_elem;
+
+typedef struct {
+    bawk_elem **by_str, **by_int;
+    bawk_elem **vec;        /* elements 1..n while the array is a vector */
+    size_t      cap_vec;
+    unsigned    mask;
+    int         has_str;    /* every element is in the string table */
+    size_t      n;
+    bawk_elem  *first, *last;
+} bawk_array;
+
+static unsigned
+bawk_array_hash (const char *key, size_t len)
+{
+    unsigned h = 2166136261u;
+    for (size_t i = 0; i < len; i++) h = (h ^ (unsigned char) key[i]) * 16777619u;
+    return h;
+}
+static void
+bawk_array_tables (bawk_array *a, size_t n)
+{
+    size_t size = BAWK_ARRAY_BUCKETS;
+    while (n > size * BAWK_ARRAY_LOAD) size *= 2;
+    a->mask = (unsigned) size - 1;
+    a->by_str = bawk_calloc (size, sizeof *a->by_str);
+    a->by_int = bawk_calloc (size, sizeof *a->by_int);
+}
+static void
+bawk_array_link_str (bawk_array *a, bawk_elem *e)
+{
+    char text[32];
+    if (!e->key) {
+        int n = snprintf (text, sizeof text, "%ld", e->num);
+        e->klen = (size_t) n;
+        e->key = bawk_memdup (text, e->klen);
+    }
+    e->hash = bawk_array_hash (e->key, e->klen);
+    bawk_elem **list = &a->by_str[e->hash & a->mask];
+    e->next_str = *list;
+    *list = e;
+    e->in_str = 1;
+}
+static void
+bawk_array_link_int (bawk_array *a, bawk_elem *e, long num)
+{
+    bawk_elem **list = &a->by_int[(unsigned long) num & a->mask];
+    e->num = num;
+    e->next_int = *list;
+    *list = e;
+    e->in_int = 1;
+}
+/* Turn a vector into tables. */
+static void
+bawk_array_hashed (bawk_array *a)
+{
+    if (a->by_str) return;
+    bawk_array_tables (a, a->n);
+    for (size_t i = 0; a->vec && i < a->n; i++) bawk_array_link_int (a, a->vec[i], a->vec[i]->num);
+    free (a->vec);
+    a->vec = NULL;
+    a->cap_vec = 0;
+}
+/* Make sure the string table holds every element. */
+static void
+bawk_array_stringed (bawk_array *a)
+{
+    bawk_array_hashed (a);
+    if (a->has_str) return;
+    for (size_t i = 0; i <= a->mask; i++)
+        for (bawk_elem *e = a->by_int[i]; e; e = e->next_int)
+            if (!e->in_str) bawk_array_link_str (a, e);
+    a->has_str = 1;
+}
+/* Double the tables. Each list splits in two that keep its order. */
+static void
+bawk_array_double (bawk_array *a)
+{
+    size_t old = (size_t) a->mask + 1;
+    a->by_str = xrealloc (a->by_str, 2 * old * sizeof *a->by_str);
+    a->by_int = xrealloc (a->by_int, 2 * old * sizeof *a->by_int);
+    a->mask = (unsigned) (2 * old - 1);
+    for (size_t i = 0; i < old; i++) {
+        bawk_elem *e = a->by_str[i], **low = &a->by_str[i], **high = &a->by_str[i + old];
+        for (; e; e = e->next_str)
+            if (e->hash & old) { *high = e; high = &e->next_str; } else { *low = e; low = &e->next_str; }
+        *low = *high = NULL;
+        e = a->by_int[i]; low = &a->by_int[i]; high = &a->by_int[i + old];
+        for (; e; e = e->next_int)
+            if ((unsigned long) e->num & old) { *high = e; high = &e->next_int; } else { *low = e; low = &e->next_int; }
+        *low = *high = NULL;
+    }
+}
+/* Add a new element, which is in no table yet. */
+static bawk_elem *
+bawk_array_add (bawk_array *a)
+{
+    bawk_elem *e = bawk_calloc (1, sizeof *e);
+    e->prev = a->last;
+    if (a->last) a->last->next = e; else a->first = e;
+    a->last = e;
+    a->n++;
+    return e;
+}
+static bawk_elem *
+bawk_array_find (bawk_array *a, const char *key, size_t klen, int create)
+{
+    if (!a->n && !create) return NULL;
+    bawk_array_stringed (a);
+    unsigned h = bawk_array_hash (key, klen);
+    bawk_elem **list = &a->by_str[h & a->mask], *e;
+    for (bawk_elem **at = list; (e = *at); at = &e->next_str)
+        if (e->hash == h && e->klen == klen && !memcmp (e->key, key, klen)) {
+            *at = e->next_str;
+            e->next_str = *list;
+            *list = e;
+            return e;
+        }
+    if (!create) return NULL;
+    e = bawk_array_add (a);
+    e->key = bawk_memdup (key, klen);
+    e->klen = klen;
+    bawk_array_link_str (a, e);
+    if (a->n > ((size_t) a->mask + 1) * BAWK_ARRAY_LOAD) bawk_array_double (a);
+    return e;
+}
+/* The same for a whole number as the mawk dialect keeps it. */
+static bawk_elem *
+bawk_array_find_int (bawk_array *a, long num, int create)
+{
+    bawk_elem *e;
+    if (!a->n && !create) return NULL;
+    if (!a->by_str && (a->vec || num == 1)) {
+        if (num >= 1 && (unsigned long) num <= a->n) return a->vec[num - 1];
+        if (create && num > 0 && (unsigned long) num == a->n + 1) {
+            if (a->n == a->cap_vec) {
+                a->cap_vec = a->cap_vec ? a->cap_vec * 2 : 8;
+                a->vec = xrealloc (a->vec, a->cap_vec * sizeof *a->vec);
+            }
+            e = bawk_array_add (a);
+            e->num = num;
+            return a->vec[num - 1] = e;
+        }
+    }
+    bawk_array_hashed (a);
+    bawk_elem **list = &a->by_int[(unsigned long) num & a->mask];
+    for (bawk_elem **at = list; (e = *at); at = &e->next_int)
+        if (e->num == num) {
+            *at = e->next_int;
+            e->next_int = *list;
+            *list = e;
+            return e;
+        }
+    if (a->has_str) {
+        char key[32];
+        int n = snprintf (key, sizeof key, "%ld", num);
+        if ((e = bawk_array_find (a, key, (size_t) n, create))) bawk_array_link_int (a, e, num);
+        return e;
+    }
+    if (!create) return NULL;
+    e = bawk_array_add (a);
+    bawk_array_link_int (a, e, num);
+    if (a->n > ((size_t) a->mask + 1) * BAWK_ARRAY_LOAD) bawk_array_double (a);
+    return e;
+}
+static void
+bawk_array_free (bawk_array *a)
+{
+    for (bawk_elem *e = a->first, *next; e; e = next) {
+        next = e->next;
+        free (e->key);
+        bawk_val_free (&e->val);
+        free (e);
+    }
+    free (a->by_str);
+    free (a->by_int);
+    free (a->vec);
+    memset (a, 0, sizeof *a);
+}
+static void
+bawk_array_remove (bawk_array *a, bawk_elem *e)
+{
+    if (a->n == 1) { bawk_array_free (a); return; }     /* an empty array starts afresh */
+    if (a->vec && e->num == (long) a->n)
+        a->vec[a->n - 1] = NULL;
+    else
+        bawk_array_hashed (a);
+    if (e->in_str) {
+        bawk_elem **at = &a->by_str[e->hash & a->mask];
+        while (*at != e) at = &(*at)->next_str;
+        *at = e->next_str;
+    }
+    if (e->in_int) {
+        bawk_elem **at = &a->by_int[(unsigned long) e->num & a->mask];
+        while (*at != e) at = &(*at)->next_int;
+        *at = e->next_int;
+    }
+    if (e->prev) e->prev->next = e->next; else a->first = e->next;
+    if (e->next) e->next->prev = e->prev; else a->last = e->prev;
+    a->n--;
+    free (e->key);
+    bawk_val_free (&e->val);
+    free (e);
+}
+
+/* Variable store. */
+typedef struct bawk_var {
+    char      *name;
+    bawk_val   val;
+    int        is_array;
+    bawk_array arr;
     /* A function parameter bound to the caller's array (or to an untyped
        variable that may become one): array operations act on *ref. */
     struct bawk_var *ref;
@@ -3067,6 +4697,8 @@ struct bawk_ctx {
     int       fatal_flag;         /* fatal runtime error: skip END rules too */
     int       eval_depth;
     int       max_stack;
+    char     *stack_base;       /* where awk started, and how far it may go */
+    size_t    stack_room;
     /* User-function support. */
     int       return_flag;        /* set by N_RETURN; consumed by N_USERCALL */
     bawk_val  return_val;
@@ -3076,7 +4708,7 @@ struct bawk_ctx {
     FILE     *out;
     int       interactive, posix_space;
     int       out_unbuffered;     /* stdbuf -o0: flush each print to stdout */
-    unsigned  random_seed;
+    double    random_seed;
     size_t    sprintf_size;
     int       out_tty;            /* stdout is a terminal: flush before tty reads */
     /* Main input, shared by the rules' record loop and plain `getline
@@ -3136,9 +4768,11 @@ bawk_improper_conversion (bawk_ctx *c, FILE *stream, const char *fmt, const char
 static void
 bawk_missing_format_arg (bawk_ctx *c, FILE *stream, const char *fmt, const char *prefix, size_t len)
 {
-    if (!fmt)
-        builtin_error ("%s: no arguments", stream ? "printf" : "sprintf");
-    else if (c->mawk) {
+    if (!fmt) {
+        char loc[512];
+        bawk_srcloc (c->cur_off, loc, sizeof loc);
+        builtin_error ("%s: fatal: %s: no arguments", loc, stream ? "printf" : "sprintf");
+    } else if (c->mawk) {
         if (stream) { fwrite (prefix, 1, len, stream); fflush (stream); }
         builtin_error ("run time error: not enough arguments passed to %s(\"%s\")",
                        stream ? "printf" : "sprintf", fmt);
@@ -3160,6 +4794,8 @@ typedef struct bawk_func {
     struct bawk_func *next;
 } bawk_func;
 
+static bawk_elem *bawk_eval_element (bawk_ctx *c, bawk_var *v, bawk_node *head, int create);
+
 static bawk_var *
 bawk_lookup_or_create (bawk_ctx *c, const char *name)
 {
@@ -3170,16 +4806,6 @@ bawk_lookup_or_create (bawk_ctx *c, const char *name)
     v->next = c->head;
     c->head = v;
     return v;
-}
-
-/* Variables the interpreter keeps outside the variable list. */
-static int
-bawk_special_name (const char *name)
-{
-    static const char *const names[] = { "NR", "FNR", "NF", "FS", "OFS", "ORS",
-        "SUBSEP", "CONVFMT", "OFMT", "FILENAME", "RSTART", "RLENGTH", NULL };
-    for (int i = 0; names[i]; i++) if (!strcmp (name, names[i])) return 1;
-    return 0;
 }
 
 /* The variable an array operation on NAME acts on. */
@@ -3206,26 +4832,21 @@ bawk_lookup_scalar (bawk_ctx *c, const char *name)
 }
 
 static bawk_val *
-bawk_array_slot (bawk_var *arr, const char *key, size_t klen, int create)
+bawk_array_slot (bawk_var *v, const char *key, size_t klen, int create)
 {
-    arr->is_array = 1;
-    for (int i = 0; i < arr->n_a; i++)
-        if (arr->aklen[i] == klen && !memcmp (arr->akey[i], key, klen)) return &arr->aval[i];
-    if (!create) return NULL;
-    if (arr->n_a == arr->cap_a) {
-        int nc = arr->cap_a ? arr->cap_a * 2 : 8;
-        char **nk = xrealloc (arr->akey, (size_t) nc * sizeof *nk);
-        arr->akey = nk;
-        size_t *nl = xrealloc (arr->aklen, (size_t) nc * sizeof *nl);
-        arr->aklen = nl;
-        bawk_val *nv = xrealloc (arr->aval, (size_t) nc * sizeof *nv);
-        if (!nk || !nl || !nv) return NULL;
-        arr->aval = nv; arr->cap_a = nc;
-    }
-    arr->aklen[arr->n_a] = klen;
-    arr->akey[arr->n_a] = bawk_memdup (key, klen);
-    memset (&arr->aval[arr->n_a], 0, sizeof arr->aval[arr->n_a]);
-    return &arr->aval[arr->n_a++];
+    v->is_array = 1;
+    bawk_elem *e = bawk_array_find (&v->arr, key, klen, create);
+    return e ? &e->val : NULL;
+}
+static bawk_val *
+bawk_array_slot_int (bawk_ctx *c, bawk_var *v, long num, int create)
+{
+    char key[32];
+    if (!c->mawk)
+        return bawk_array_slot (v, key, (size_t) snprintf (key, sizeof key, "%ld", num), create);
+    v->is_array = 1;
+    bawk_elem *e = bawk_array_find_int (&v->arr, num, create);
+    return e ? &e->val : NULL;
 }
 
 /* Ensure c->fld[] has space for index n. Returns 0 on success, -1 on OOM. */
@@ -3282,12 +4903,18 @@ bawk_runtime_regex (bawk_ctx *c, regex_t *re, const char *pat, size_t len)
 {
     const char *error = bawk_regcomp (re, pat, len);
     if (!error) return 0;
+    char *shown = bawk_strndup_mem (pat, len);
+    if (c->mawk) bawk_mawk_show (shown);
     fflush (stdout);
-    builtin_error ("run time error: regular expression compile failed (%s)\n%.*s",
-                   error, (int) (len > INT_MAX ? INT_MAX : len), pat);
-    if (c->FILENAME)
-        fprintf (stderr, "\tFILENAME=\"%s\" FNR=%.0f NR=%.0f\n", c->FILENAME,
-                 bawk_val_to_num (&c->FNR), bawk_val_to_num (&c->NR));
+    if (c->mawk) {
+        builtin_error ("run time error: regular expression compile failed (%s)\n%s", error, shown);
+        bawk_mawk_where (c);
+    } else {
+        char loc[512];
+        bawk_srcloc (c->cur_off, loc, sizeof loc);
+        builtin_error ("%s: fatal: invalid regexp: %s: /%s/", loc, error, shown);
+    }
+    free (shown);
     c->exit_code = 2;
     c->fatal_flag = c->exit_flag = 1;
     return -1;
@@ -3319,6 +4946,7 @@ bawk_array_as_scalar (bawk_ctx *c, const bawk_var *v, const char *name)
     if (c->fatal_flag) return 1;
     if (c->out) fflush (c->out);
     fflush (stdout);
+    name = bawk_shown_name (name);
     if (c->mawk)
         builtin_error ("illegal reference to array %s", name);
     else {
@@ -3746,7 +5374,7 @@ bawk_popen_guarded (const char *cmd, int read_mode, pid_t *pid_out, int *status_
             close (pfd[0]);
         }
         sigprocmask (SIG_SETMASK, &oldmask, NULL);
-        char *sh_argv[] = { "sh", "-c", (char *) cmd, NULL };
+        char *sh_argv[] = { bawk_lex_mawk ? "/bin/sh" : "sh", "-c", (char *) cmd, NULL };
         execve ("/bin/sh", sh_argv, export_env);
         _exit (127);
     }
@@ -3905,16 +5533,20 @@ bawk_fflush_stream_key (bawk_ctx *c, const char *key)
 
 static bawk_val bawk_eval_inner (bawk_ctx *c, bawk_node *n);
 
+/* Every level of recursion pays for the frame of bawk_eval_inner, so what
+   needs large buffers stays out of it. */
+#define BAWK_OWN_FRAME __attribute__ ((noinline))
+
 /* Depth-guarded entry. Wrapping the recursive interior is enough — every
    recursive call in bawk_eval_inner spells `bawk_eval(...)` and so is
    re-checked. */
 static bawk_val
 bawk_eval (bawk_ctx *c, bawk_node *n)
 {
-    int limit = c->max_stack > 0 ? c->max_stack : BAWK_DEFAULT_MAX_STACK;
-    if (++c->eval_depth > limit) {
+    size_t used = (size_t) labs ((char *) __builtin_frame_address (0) - c->stack_base);
+    if (++c->eval_depth > c->max_stack || used > c->stack_room) {
         c->eval_depth--;
-        builtin_error ("awk: eval depth limit (%d) exceeded", limit);
+        if (!c->fatal_flag) builtin_error ("function calls are nested too deeply (%d levels)", c->eval_depth);
         c->exit_flag = 1; c->exit_code = 2; c->fatal_flag = 1;
         bawk_val r = {0};
         return r;
@@ -3997,9 +5629,8 @@ static int
 bawk_input_open_next (bawk_ctx *c)
 {
     while (c->in_next < bawk_val_to_num (&c->argc_var->val) && c->in_next < LONG_MAX) {
-        char key[32], text[64];
-        snprintf (key, sizeof key, "%ld", c->in_next++);
-        bawk_val *slot = bawk_array_slot (c->argv_var, key, strlen (key), 0);
+        char text[64];
+        bawk_val *slot = bawk_array_slot_int (c, c->argv_var, c->in_next++, 0);
         if (!slot) continue;
         const char *w = bawk_val_to_str (slot, text, sizeof text);
         if (!*w) continue;
@@ -4157,14 +5788,10 @@ bawk_lref_resolve (bawk_ctx *c, bawk_node *lhs)
     }
     if (lhs->kind == N_INDEX) {
         bawk_var *v = bawk_lookup_array (c, lhs->sval);
-        size_t skey_len;
-        char *skey = bawk_eval_subscript_key (c, lhs->A, &skey_len);
-        if (!skey) return ref;
-        bawk_val *slot = bawk_array_slot (v, skey, skey_len, 1);
-        free (skey);
-        if (slot) {
+        bawk_elem *e = bawk_eval_element (c, v, lhs->A, 1);
+        if (e) {
             ref.kind = BAWK_LREF_SLOT;
-            ref.slot = slot;
+            ref.slot = &e->val;
         }
         return ref;
     }
@@ -4260,7 +5887,7 @@ bawk_assign_lhs (bawk_ctx *c, bawk_node *lhs, bawk_val rhs)
     bawk_lref_set (c, &ref, rhs);
 }
 
-static bawk_val
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_getline (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
@@ -4445,7 +6072,7 @@ bawk_both_numeric (bawk_val *a, bawk_val *b)
     return bawk_val_numeric (a) && bawk_val_numeric (b);
 }
 
-static bawk_val
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_ident (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
@@ -4484,17 +6111,14 @@ bawk_eval_ident (bawk_ctx *c, bawk_node *n)
     return r;
 }
 
-static bawk_val
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_index (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
     bawk_var *v = bawk_lookup_array (c, n->sval);
-    size_t skey_len;
-    char *skey = bawk_eval_subscript_key (c, n->A, &skey_len);
-    if (!skey) { bawk_val_set_str (&r, ""); return r; }
-    bawk_val *slot = bawk_array_slot (v, skey, skey_len, 1);
-    free (skey);
-    bawk_val_read (&r, slot);
+    bawk_elem *e = bawk_eval_element (c, v, n->A, 1);
+    if (e) bawk_val_read (&r, &e->val);
+    else bawk_val_set_str (&r, "");
     return r;
 }
 
@@ -4521,7 +6145,7 @@ bawk_div_zero_fatal (bawk_ctx *c, size_t off, const char *what)
     c->fatal_flag = 1;
 }
 
-static bawk_val
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_assign (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
@@ -4557,7 +6181,7 @@ bawk_eval_assign (bawk_ctx *c, bawk_node *n)
     return r;
 }
 
-static bawk_val
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_binop (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
@@ -4681,7 +6305,7 @@ bawk_stdout_sent (bawk_ctx *c)
     }
 }
 
-static bawk_val
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_print (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
@@ -4722,7 +6346,7 @@ bawk_eval_print (bawk_ctx *c, bawk_node *n)
     return r;
 }
 
-static bawk_val
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_printf (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
@@ -4750,7 +6374,7 @@ bawk_eval_printf (bawk_ctx *c, bawk_node *n)
     return r;
 }
 
-static bawk_val
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_if (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
@@ -4762,7 +6386,7 @@ bawk_eval_if (bawk_ctx *c, bawk_node *n)
     return r;
 }
 
-static bawk_val
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_while (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
@@ -4789,7 +6413,82 @@ bawk_eval_while (bawk_ctx *c, bawk_node *n)
     return r;
 }
 
-static bawk_val
+/* ---- random numbers ---- */
+
+/* rand() gives the numbers that Debian's awk gives for the same srand(), on
+   any C library. Both programs use an additive feedback generator: each
+   number is the sum of the ones DEG and DEG - SEP places before it, the first
+   DEG coming from a multiplicative one. mawk calls glibc's random() (31, 3);
+   gawk has its own with 63 terms (63, 1), shuffles the result through a
+   table of 512 numbers and takes two of them for one value. */
+#define BAWK_RAND_SHUFFLE 512
+static struct {
+    unsigned r[63];
+    int      deg, front, back;
+    unsigned shuffle[BAWK_RAND_SHUFFLE], last;
+} bawk_rng;
+
+static unsigned
+bawk_random_raw (void)
+{
+    unsigned v = bawk_rng.r[bawk_rng.front] += bawk_rng.r[bawk_rng.back];
+    if (++bawk_rng.front == bawk_rng.deg) bawk_rng.front = 0;
+    if (++bawk_rng.back == bawk_rng.deg) bawk_rng.back = 0;
+    return v >> 1;
+}
+static unsigned
+bawk_random (void)
+{
+    if (bawk_rng.deg == 31) return bawk_random_raw ();
+    unsigned *slot = &bawk_rng.shuffle[bawk_rng.last % BAWK_RAND_SHUFFLE];
+    bawk_rng.last = *slot;
+    *slot = bawk_random_raw ();
+    return bawk_rng.last;
+}
+static void
+bawk_srand (bawk_ctx *c, double value)
+{
+    unsigned seed = fabs (value) < 0x1p63 ? (unsigned) (long long) value : 0;
+    bawk_rng.deg = c->mawk ? 31 : 63;
+    bawk_rng.front = c->mawk ? 3 : 1;
+    bawk_rng.back = 0;
+    if (!seed) seed = c->mawk ? 1 : 0;
+    bawk_rng.r[0] = seed;
+    int32_t w = (int32_t) seed;
+    for (int i = 1; i < bawk_rng.deg; i++) {
+        if (!w) w = 123459876;
+        w = 16807 * (w % 127773) - 2836 * (w / 127773);
+        if (w < 0) w += 2147483647;
+        bawk_rng.r[i] = (unsigned) w;
+    }
+    if (!c->mawk) {
+        for (int i = 0; i < BAWK_RAND_SHUFFLE; i++) bawk_rng.shuffle[i] = bawk_random_raw ();
+        bawk_rng.last = bawk_random_raw ();
+    }
+    for (int i = 0; i < 10 * bawk_rng.deg; i++) bawk_random ();
+}
+/* mawk seeds from the clock in nanoseconds. */
+static double
+bawk_clock_seed (void)
+{
+    struct timespec ts;
+    clock_gettime (CLOCK_REALTIME, &ts);
+    return (double) ts.tv_sec * 1e9 + (double) ts.tv_nsec;
+}
+static double
+bawk_rand (bawk_ctx *c)
+{
+    double v;
+    if (c->mawk) return bawk_random () / 2147483647.0;
+    do {
+        double low = bawk_random () / 2147483648.0;
+        v = 0.5 + (low + bawk_random ()) / 2147483648.0;
+        v -= 0.5;
+    } while (v >= 1);
+    return v;
+}
+
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_for (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
@@ -4811,17 +6510,23 @@ bawk_eval_for (bawk_ctx *c, bawk_node *n)
     return r;
 }
 
-static bawk_val
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_forin (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
     bawk_var *arr = bawk_lookup_array (c, bawk_n_array_name (n));
-    /* Deleting an element shifts the live array. Iterate its original keys
-       so the body can delete entries or replace the whole array. */
-    int count = arr->n_a;
-    bawk_val *keys = bawk_calloc ((size_t) count, sizeof *keys);
-    for (int i = 0; i < count; i++)
-        bawk_val_set_mem (&keys[i], arr->akey[i], arr->aklen[i]);
+    /* The body can delete entries or replace the whole array, so collect the
+       keys first. */
+    int count = 0;
+    bawk_val *keys = bawk_calloc (arr->arr.n + 1, sizeof *keys);
+    if (c->mawk && arr->arr.n) {
+        bawk_array_stringed (&arr->arr);
+        for (size_t i = 0; i <= arr->arr.mask; i++)
+            for (bawk_elem *e = arr->arr.by_str[i]; e; e = e->next_str)
+                bawk_val_set_mem (&keys[count++], e->key, e->klen);
+    } else
+        for (bawk_elem *e = arr->arr.first; e; e = e->next)
+            bawk_val_set_mem (&keys[count++], e->key, e->klen);
 
     for (int i = 0; i < count; i++) {
         bawk_var *kv = bawk_lookup_scalar (c, n->sval);
@@ -4872,70 +6577,806 @@ bawk_eval_subscript_key (bawk_ctx *c, bawk_node *head, size_t *lenp)
 static void
 bawk_array_clear (bawk_var *v)
 {
-    for (int i = 0; i < v->n_a; i++) {
-        free (v->akey[i]);
-        bawk_val_free (&v->aval[i]);
-    }
-    v->n_a = 0;
+    bawk_array_free (&v->arr);
     v->is_array = 1;
 }
 
 static void
 bawk_split_put (bawk_ctx *c, bawk_var *arr, int index, const char *piece, size_t len)
 {
-    char key[16];
-    int n = snprintf (key, sizeof key, "%d", index);
-    bawk_val *slot = bawk_array_slot (arr, key, (size_t) n, 1);
+    bawk_val *slot = bawk_array_slot_int (c, arr, index, 1);
     if (slot) bawk_val_set_field (c, slot, piece, len);
 }
 
-static bawk_val
+/* The element of V that the subscript HEAD names, or NULL if there is none
+   and CREATE is 0. */
+static bawk_elem *
+bawk_eval_element (bawk_ctx *c, bawk_var *v, bawk_node *head, int create)
+{
+    size_t len;
+    char *key;
+    bawk_elem *e;
+    if (!v->is_array && (v->val.have_n || (v->val.s && v->val.strnum != BAWK_UNINIT))) {
+        /* mawk found this while it read the program. */
+        char loc[512];
+        if (c->fatal_flag) return NULL;
+        bawk_srcloc (c->cur_off, loc, sizeof loc);
+        fflush (stdout);
+        builtin_error ("%s: fatal: attempt to use scalar %s`%s' as an array", loc,
+                       *v->name == '\001' ? "parameter " : "", bawk_shown_name (v->name));
+        c->exit_code = 2;
+        c->fatal_flag = c->exit_flag = 1;
+        return NULL;
+    }
+    if (c->mawk && !head->next) {
+        bawk_val kv = bawk_eval (c, head);
+        if (!kv.s && kv.have_n && kv.n > INT_MIN && kv.n < INT_MAX && kv.n == (int) kv.n)
+            e = bawk_array_find_int (&v->arr, (int) kv.n, create);
+        else {
+            char tmp[64];
+            const char *ks = bawk_val_to_strl (&kv, tmp, sizeof tmp, &len);
+            e = bawk_array_find (&v->arr, ks, len, create);
+        }
+        bawk_val_free (&kv);
+    } else {
+        if (!(key = bawk_eval_subscript_key (c, head, &len))) return NULL;
+        e = bawk_array_find (&v->arr, key, len, create);
+        free (key);
+    }
+    v->is_array = 1;
+    return e;
+}
+
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_delete (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
     bawk_var *v = bawk_lookup_array (c, n->sval);
-    v->is_array = 1;
-    if (!n->A) {
-        bawk_array_clear (v);
-        return r;
-    }
-    size_t skey_len;
-    char *skey = bawk_eval_subscript_key (c, n->A, &skey_len);
-    if (!skey) return r;
-    for (int i = 0; i < v->n_a; i++) {
-        if (v->aklen[i] == skey_len && !memcmp (v->akey[i], skey, skey_len)) {
-            free (v->akey[i]);
-            bawk_val_free (&v->aval[i]);
-            for (int j = i + 1; j < v->n_a; j++) { v->akey[j-1] = v->akey[j]; v->aklen[j-1] = v->aklen[j]; v->aval[j-1] = v->aval[j]; }
-            v->n_a--;
-            break;
-        }
-    }
-    free (skey);
+    bawk_elem *e;
+    if (!n->A) bawk_array_clear (v);
+    else if ((e = bawk_eval_element (c, v, n->A, 0))) bawk_array_remove (&v->arr, e);
     return r;
 }
 
-static bawk_val
+static BAWK_OWN_FRAME bawk_val
 bawk_eval_inarray (bawk_ctx *c, bawk_node *n)
 {
     bawk_val r = {0};
     bawk_var *v = bawk_lookup_array (c, n->sval);
-    if (n->A && !n->A->next) {
-        bawk_val kv = bawk_eval (c, n->A);
-        char tmp[64]; size_t kl;
-        const char *ks = bawk_val_to_strl (&kv, tmp, sizeof tmp, &kl);
-        bawk_val *slot = bawk_array_slot (v, ks, kl, 0);
-        bawk_val_set_num (&r, slot ? 1.0 : 0.0);
-        bawk_val_free (&kv);
+    bawk_val_set_num (&r, bawk_eval_element (c, v, n->A, 0) ? 1.0 : 0.0);
+    return r;
+}
+
+/* The status for exit V. Like any status it is taken modulo 256; a value that
+   no long holds counts as the nearest one in mawk and as 0 in gawk. */
+static int
+bawk_exit_status (bawk_ctx *c, double v)
+{
+    if (isnan (v)) return 0;
+    if (fabs (v) < 0x1p63) return (int) ((long long) v & 255);
+    return !c->mawk ? 0 : v > 0 ? 255 : 1;
+}
+
+static BAWK_OWN_FRAME bawk_val
+bawk_eval_match (bawk_ctx *c, bawk_node *n)
+{
+    bawk_val r = {0};
+    bawk_val A = bawk_eval (c, n->A);
+    char buf[64]; size_t sl;
+    const char *s = bawk_val_to_strl (&A, buf, sizeof buf, &sl);
+    int ok;
+    if (n->B->kind == N_REGEX) {
+        ok = (bawk_regexec (&n->B->re, s, sl, 0, NULL) == 0);
+    } else {
+        bawk_val B = bawk_eval (c, n->B);
+        regex_t re;
+        char pb[64]; size_t pl;
+        const char *ps = bawk_val_to_strl (&B, pb, sizeof pb, &pl);
+        if (bawk_runtime_regex (c, &re, ps, pl) != 0) ok = 0;
+        else { ok = (bawk_regexec (&re, s, sl, 0, NULL) == 0); regfree (&re); }
+        bawk_val_free (&B);
+    }
+    if ((int) n->nval == 1) ok = !ok;
+    bawk_val_free (&A);
+    bawk_val_set_num (&r, ok);
+    return r;
+}
+
+/* A call of a built-in function. */
+static BAWK_OWN_FRAME bawk_val
+bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
+{
+    bawk_val r = {0};
+    /* gather args */
+    int n_args = 0;
+    for (bawk_node *p = n->A; p; p = p->next) n_args++;
+    bawk_val *args = bawk_calloc ((size_t) (n_args + 1), sizeof *args);
+    int i = 0;
+    for (bawk_node *p = n->A; p; p = p->next, i++) {
+        /* split's destinations, match's third argument (GNU mode) and
+           length(ARRAY) name an array, which has no value to read. */
+        if (p->A->kind == N_IDENT
+            && ((n->builtin_id == BFN_SPLIT && (i == 1 || i == 3))
+                || (n->builtin_id == BFN_MATCH && i == 2)
+                || (n->builtin_id == BFN_LENGTH
+                    && bawk_lookup_array (c, p->A->sval)->is_array)))
+            continue;
+        args[i] = bawk_eval (c, p->A);
+    }
+    /* A fatal error in an argument: do not make the call (system()
+       would run a command built from the missing value). */
+    if (c->fatal_flag) {
+        for (int j = 0; j < n_args; j++) bawk_val_free (&args[j]);
+        free (args);
         return r;
     }
-    size_t skey_len;
-    char *skey = bawk_eval_subscript_key (c, n->A, &skey_len);
-    if (!skey) return r;
-    bawk_val *slot = bawk_array_slot (v, skey, skey_len, 0);
-    bawk_val_set_num (&r, slot ? 1.0 : 0.0);
-    free (skey);
+    switch (n->builtin_id) {
+        case BFN_LENGTH: {
+            if (n_args == 0) { bawk_val_set_num (&r, (double) bawk_mb_count (c->fld[0].s, c->fld[0].len)); break; }
+            /* length(array) returns the element count. Detect an array
+               argument from the AST (the evaluated value can't tell us). */
+            bawk_node *arg0 = n->A ? n->A->A : NULL;
+            if (arg0 && arg0->kind == N_IDENT) {
+                bawk_var *v = bawk_lookup_array (c, arg0->sval);
+                if (v && v->is_array) { bawk_val_set_num (&r, (double) v->arr.n); break; }
+            }
+            char b[64]; size_t sl;
+            const char *ls = bawk_val_to_strl (&args[0], b, sizeof b, &sl);
+            bawk_val_set_num (&r, (double) bawk_mb_count (ls, sl));
+            break;
+        }
+        case BFN_SUBSTR: {
+            char b[64]; size_t slen;
+            const char *s = bawk_val_to_strl (&args[0], b, sizeof b, &slen);
+            long long sl = (long long) bawk_mb_count (s, slen);
+            /* Clamp inputs through double to avoid signed-int overflow on
+               attacker-controlled arguments (e.g. INT_MIN start). */
+            double dstart = bawk_val_to_num (&args[1]);
+            double dlen = (n_args >= 3) ? bawk_val_to_num (&args[2]) : (double) sl;
+            if (dstart < -1e15) dstart = -1e15;
+            if (dstart > 1e15)  dstart = 1e15;
+            int neg_len = dlen < 0;
+            if (dlen < -1e15) dlen = -1e15;
+            if (dlen > 1e15) dlen = 1e15;
+            long long start = (long long) dstart;
+            long long len = (long long) dlen;
+            /* A negative length is empty, except that mawk first
+               lengthens it when the start is below 1 (see below):
+               substr("hello", -4, -1) is "hel". */
+            if (neg_len && !(c->mawk && start < 1)) { bawk_val_set_str (&r, ""); break; }
+            /* mawk (Debian awk/nawk): a start below 1 lengthens the
+               slice by the distance below 1 and takes that many
+               characters from the front, so substr("hello", -1, 3)
+               is "hell" and an omitted length (the string length)
+               makes substr(s, 0) and substr(s, -1) the whole string.
+               gawk clamps the start to 1 and keeps the length
+               ("hel"). Start and length truncate toward zero.
+               Offsets stay in characters (bawk_mb_off). */
+            if (c->mawk && start < 1) {
+                len -= start;
+                start = 1;
+            } else if (start < 1)
+                start = 1;
+            if (len < 0) len = 0;
+            if (start - 1 > sl) { bawk_val_set_str (&r, ""); break; }
+            if (start - 1 + len > sl) len = sl - (start - 1);
+            if (len < 0) len = 0;
+            size_t b0 = bawk_mb_off (s, slen, (size_t) (start - 1));
+            size_t b1 = bawk_mb_off (s, slen, (size_t) (start - 1 + len));
+            bawk_val_set_mem (&r, s + b0, b1 - b0);
+            break;
+        }
+        case BFN_INDEX: {
+            char ab[64], bb[64]; size_t hl, nl;
+            const char *hay = bawk_val_to_strl (&args[0], ab, sizeof ab, &hl);
+            const char *nd  = bawk_val_to_strl (&args[1], bb, sizeof bb, &nl);
+            const char *p = memmem (hay, hl, nd, nl);
+            bawk_val_set_num (&r, p ? (double) (bawk_mb_count (hay, (size_t) (p - hay)) + 1) : 0);
+            break;
+        }
+        case BFN_SPRINTF: {
+            if (n_args == 0) {
+                bawk_missing_format_arg (c, NULL, NULL, NULL, 0);
+                break;
+            }
+            char b[64]; size_t fl; const char *fmt = bawk_val_to_strl (&args[0], b, sizeof b, &fl);
+            size_t rl = 0;
+            char *res = c->fatal_flag ? NULL : bawk_format (c, NULL, fmt, fl, args + 1, n_args - 1, &rl, c->sprintf_size);
+            bawk_val_set_mem (&r, res ? res : "", res ? rl : 0);
+            free (res);
+            break;
+        }
+        case BFN_INT: {
+            bawk_val_set_num (&r, trunc (bawk_val_to_num (&args[0])));
+            break;
+        }
+        case BFN_SQRT: bawk_val_set_num (&r, sqrt (bawk_val_to_num (&args[0]))); break;
+        case BFN_SIN:  bawk_val_set_num (&r, sin  (bawk_val_to_num (&args[0]))); break;
+        case BFN_COS:  bawk_val_set_num (&r, cos  (bawk_val_to_num (&args[0]))); break;
+        case BFN_LOG:  bawk_val_set_num (&r, log  (bawk_val_to_num (&args[0]))); break;
+        case BFN_EXP:  bawk_val_set_num (&r, exp  (bawk_val_to_num (&args[0]))); break;
+        case BFN_ATAN2:
+            bawk_val_set_num (&r, atan2 (bawk_val_to_num (&args[0]),
+                                         bawk_val_to_num (&args[1])));
+            break;
+        case BFN_RAND:
+            bawk_val_set_num (&r, bawk_rand (c));
+            break;
+        case BFN_SRAND: {
+            /* Returns the previous seed. mawk keeps the number given,
+               gawk its whole part. */
+            double prev = c->random_seed;
+            double seed = n_args >= 1 ? bawk_val_to_num (&args[0])
+                        : c->mawk ? bawk_clock_seed () : (double) time (NULL);
+            if (!c->mawk) seed = fabs (seed) < 0x1p63 ? (double) (long long) seed : -0x1p63;
+            bawk_srand (c, seed);
+            c->random_seed = seed;
+            bawk_val_set_num (&r, prev);
+            break;
+        }
+        case BFN_CLOSE: {
+            if (n_args < 1) { bawk_val_set_num (&r, -1); break; }
+            char b[256];
+            const char *key = bawk_val_to_str (&args[0], b, sizeof b);
+            /* gawk synchronizes regular output before closing. */
+            fflush (stdout);
+            bawk_val_set_num (&r, (double) bawk_close_stream_key (c, key));
+            break;
+        }
+        case BFN_FFLUSH: {
+            int rc;
+            if (n_args == 0) {
+                rc = fflush (NULL);
+            } else {
+                char b[256];
+                const char *key = bawk_val_to_str (&args[0], b, sizeof b);
+                if (*key == '\0') rc = fflush (NULL);
+                else if (!strcmp (key, "/dev/stdout")) rc = fflush (stdout);
+                else if (!strcmp (key, "/dev/stderr")) rc = fflush (stderr);
+                else rc = bawk_fflush_stream_key (c, key);
+            }
+            bawk_val_set_num (&r, rc == 0 ? 0 : -1);
+            break;
+        }
+        case BFN_SYSTIME: {
+            bawk_val_set_num (&r, (double) time (NULL));
+            break;
+        }
+        case BFN_STRFTIME: {
+            const char *fmt = "%a %b %e %H:%M:%S %Z %Y";
+            char fb[128];
+            time_t ts = time (NULL);
+            if (n_args >= 1) {
+                fmt = bawk_val_to_str (&args[0], fb, sizeof fb);
+            }
+            if (n_args >= 2)
+                ts = (time_t) bawk_val_to_num (&args[1]);
+            struct tm tmv;
+            char out[256];
+            int utc = n_args >= 3 && bawk_val_true (&args[2]);
+            if (!(utc ? gmtime_r (&ts, &tmv) : localtime_r (&ts, &tmv))) {
+                bawk_val_set_str (&r, "");
+                break;
+            }
+            char *zfmt = bawk_zone_format (fmt, &tmv, utc);
+            if (strftime (out, sizeof out, zfmt ? zfmt : fmt, &tmv) == 0)
+                bawk_val_set_str (&r, "");
+            else
+                bawk_val_set_str (&r, out);
+            free (zfmt);
+            break;
+        }
+        case BFN_MKTIME: {
+            if (n_args < 1) { bawk_val_set_num (&r, -1); break; }
+            char mb[128];
+            const char *s = bawk_val_to_str (&args[0], mb, sizeof mb);
+            int y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0, dst = -1;
+            int got = sscanf (s, "%d %d %d %d %d %d %d",
+                              &y, &mo, &d, &h, &mi, &se, &dst);
+            if (got < 6) { bawk_val_set_num (&r, -1); break; }
+            struct tm tmv;
+            memset (&tmv, 0, sizeof tmv);
+            tmv.tm_year = y - 1900;
+            tmv.tm_mon = mo - 1;
+            tmv.tm_mday = d;
+            tmv.tm_hour = h;
+            tmv.tm_min = mi;
+            tmv.tm_sec = se;
+            tmv.tm_isdst = dst;
+            int utc = n_args >= 2 && bawk_val_true (&args[1]);
+            time_t ts = utc ? timegm (&tmv) : bawk_local_time (tmv);
+            bawk_val_set_num (&r, ts == (time_t) -1 ? -1.0 : (double) ts);
+            break;
+        }
+        case BFN_TOLOWER: {
+            char b[64]; size_t sl;
+            const char *s = bawk_val_to_strl (&args[0], b, sizeof b, &sl);
+            size_t ol; char *lo = bawk_mb_case (s, sl, 0, &ol);
+            bawk_val_set_mem (&r, lo ? lo : s, lo ? ol : sl); free (lo);
+            break;
+        }
+        case BFN_TOUPPER: {
+            char b[64]; size_t sl;
+            const char *s = bawk_val_to_strl (&args[0], b, sizeof b, &sl);
+            size_t ol; char *up = bawk_mb_case (s, sl, 1, &ol);
+            bawk_val_set_mem (&r, up ? up : s, up ? ol : sl); free (up);
+            break;
+        }
+        case BFN_SYSTEM: {
+            const char *allow = getenv ("BASHAWK_ALLOW_SYSTEM");
+            if (allow && strcmp (allow, "0") == 0) {
+                builtin_error ("system() refused: BASHAWK_ALLOW_SYSTEM=0");
+                bawk_val_set_num (&r, 1);
+            } else {
+                char b[64]; const char *cmd = bawk_val_to_str (&args[0], b, sizeof b);
+                fflush (NULL);      /* gawk/mawk: output precedes the command's */
+                /* The command gets the shell's exports, as ENVIRON shows. */
+                extern char **environ;
+                char **saved_env = environ;
+                maybe_make_export_env ();
+                environ = export_env;
+                int st = system (cmd);
+                environ = saved_env;
+                if (st >= 0)
+                    st = WIFEXITED (st) ? WEXITSTATUS (st) : 256 + WTERMSIG (st);
+                bawk_val_set_num (&r, (double) st);
+            }
+            break;
+        }
+        case BFN_GENSUB:
+        case BFN_GSUB:
+        case BFN_SUB: {
+            /* gensub returns a new string. Only sub and gsub write
+               through an lvalue and return a substitution count. */
+            int gen = n->builtin_id == BFN_GENSUB;
+            if (n_args < (gen ? 3 : 2)) break;
+            double which = n->builtin_id == BFN_SUB ? 1 : 0;
+            if (gen) {
+                char buf[64];
+                size_t len;
+                const char *how = bawk_val_to_strl (&args[2], buf, sizeof buf, &len);
+                if (!len || (*how != 'g' && *how != 'G')) {
+                    which = trunc (bawk_val_to_num (&args[2]));
+                    if (!(which >= 1)) {
+                        char loc[512];
+                        bawk_srcloc (n->src_off, loc, sizeof loc);
+                        double fnr = bawk_val_to_num (&c->FNR);
+                        if (fnr > 0)
+                            builtin_error ("%s: (FILENAME=%s FNR=%.0f) warning: gensub: third argument `%s' treated as 1",
+                                           loc, c->FILENAME && *c->FILENAME ? c->FILENAME : "-", fnr, how);
+                        else
+                            builtin_error ("%s: warning: gensub: third argument `%s' treated as 1",
+                                           loc, how);
+                        which = 1;
+                    }
+                }
+            }
+            char *src; size_t srclen;
+            bawk_lref target_ref = {0};
+            int have_target = 0;
+            if (!gen && n_args >= 3) {
+                bawk_node *cell = n->A;
+                if (cell) cell = cell->next;
+                if (cell) cell = cell->next;
+                if (cell && cell->A) {
+                    target_ref = bawk_lref_resolve (c, cell->A);
+                    have_target = (target_ref.kind != BAWK_LREF_BAD);
+                }
+            }
+            if (gen && n_args >= 4) {
+                char sb[64];
+                const char *ts = bawk_val_to_strl (&args[3], sb, sizeof sb, &srclen);
+                src = bawk_memdup (ts, srclen);
+            } else if (have_target) {
+                bawk_val tv = bawk_lref_get (c, &target_ref);
+                char sb[64];
+                const char *ts = bawk_val_to_strl (&tv, sb, sizeof sb, &srclen);
+                src = bawk_memdup (ts, srclen);
+                bawk_val_free (&tv);
+            } else {
+                srclen = c->fld[0].len;
+                src = bawk_memdup (c->fld[0].s ? c->fld[0].s : "", srclen);
+            }
+            if (!src) {
+                bawk_val_set_num (&r, 0);
+                break;
+            }
+            char rb[64]; size_t repllen;
+            const char *replstr = bawk_val_to_strl (&args[1], rb, sizeof rb, &repllen);
+            const char *replend = replstr + repllen;
+            /* Use the AST node's pre-compiled regex when the first arg
+               is a literal /…/ — avoids per-record regcomp in hot loops. */
+            regex_t local_re;
+            regex_t *re_p = NULL;
+            int own_re = 0;
+            if (n->A->A->kind == N_REGEX && n->A->A->re_ok) {
+                re_p = &n->A->A->re;
+            } else {
+                char ab[64]; size_t patlen;
+                const char *patstr = bawk_val_to_strl (&args[0], ab, sizeof ab, &patlen);
+                if (bawk_runtime_regex (c, &local_re, patstr, patlen) != 0) {
+                    bawk_val_set_num (&r, 0); free (src); break;
+                }
+                own_re = 1;
+                re_p = &local_re;
+            }
+#define re (*re_p)  /* lets the unchanged body below say `regexec(&re, ...)` */
+            regmatch_t groups[10];
+            long count = 0;
+            char *out = NULL; size_t olen = 0, ocap = 0;
+            size_t off = 0;
+            /* Grow `out` to hold at least `need` bytes; on OOM, jump to gsub_oom. */
+#define GSUB_GROW(need_n) do { \
+    if ((need_n) >= ocap) { \
+size_t nc = ocap ? ocap : 64; \
+while (nc < (need_n)) { if (nc > SIZE_MAX/2) goto gsub_oom; nc *= 2; } \
+char *nb = xrealloc (out, nc); \
+if (!nb) goto gsub_oom; \
+out = nb; ocap = nc; \
+    } \
+} while (0)
+            int previous_nonempty = 0;
+            while (bawk_regexec_groups (&re, src, srclen, off, gen ? 10 : 1, groups) == 0) {
+                size_t mso = (size_t) groups[0].rm_so, meo = (size_t) groups[0].rm_eo;
+                if (previous_nonempty && mso == off && meo == off) {
+                    if (off == srclen) break;
+                    size_t step = bawk_mb_clen (src + off, srclen - off);
+                    GSUB_GROW (olen + step + 1);
+                    memcpy (out + olen, src + off, step);
+                    olen += step;
+                    off += step;
+                    previous_nonempty = 0;
+                    continue;
+                }
+                /* Suppress an adjacent empty match only after an
+                   actual replacement, not a skipped occurrence. */
+                previous_nonempty = !which && meo > mso;
+                GSUB_GROW (olen + (mso - off) + repllen + 1);
+                memcpy (out + olen, src + off, mso - off);
+                olen += mso - off;
+                count++;
+                int replace = !which || count == which;
+                if (!replace) {
+                    GSUB_GROW (olen + (meo - mso) + 1);
+                    memcpy (out + olen, src + mso, meo - mso);
+                    olen += meo - mso;
+                }
+                for (const char *rp = replstr; replace && rp < replend; rp++) {
+                    if (gen && *rp == '\\' && rp + 1 < replend) {
+                        ++rp;
+                        if (*rp >= '0' && *rp <= '9') {
+                            regmatch_t part = groups[*rp - '0'];
+                            if (part.rm_so >= 0) {
+                                size_t len = (size_t) (part.rm_eo - part.rm_so);
+                                GSUB_GROW (olen + len + 1);
+                                memcpy (out + olen, src + part.rm_so, len);
+                                olen += len;
+                            }
+                        } else {
+                            GSUB_GROW (olen + 2);
+                            out[olen++] = *rp;
+                        }
+                        continue;
+                    }
+                    /* mawk and gawk: a run of N backslashes followed
+                       by & gives N/2 backslashes, then a literal & when
+                       N is odd or the match when N is even. mawk copies
+                       a run before any other character (or at the end)
+                       as is, so "\\\\" (the string \\) inserts two
+                       backslashes and gsub("/", "\\/") gives \/. gawk
+                       does the same except that each \\\\ in such a run
+                       gives \\ (N=4 -> 2, N=5 -> 3, N=6 -> 4). */
+                    if (*rp == '\\') {
+                        const char *bs = rp;
+                        while (rp < replend && *rp == '\\') rp++;
+                        size_t nbs = (size_t) (rp - bs);
+                        if (rp < replend && *rp == '&') {
+                            GSUB_GROW (olen + nbs / 2 + 1);
+                            memset (out + olen, '\\', nbs / 2);
+                            olen += nbs / 2;
+                            if (nbs % 2) { out[olen++] = '&'; continue; }
+                        } else {
+                            if (!bawk_lex_mawk) nbs = nbs / 4 * 2 + nbs % 4;
+                            GSUB_GROW (olen + nbs + 1);
+                            memset (out + olen, '\\', nbs);
+                            olen += nbs;
+                            rp--;
+                            continue;
+                        }
+                    }
+                    if (*rp == '&') {
+                        size_t mlen = meo - mso;
+                        GSUB_GROW (olen + mlen + 1);
+                        memcpy (out + olen, src + mso, mlen);
+                        olen += mlen;
+                        continue;
+                    }
+                    GSUB_GROW (olen + 1);
+                    out[olen++] = *rp;
+                }
+                off = meo;
+                if (which && count == which) break;
+                if (mso == meo) {
+                    if (off >= srclen) break;
+                    size_t step = bawk_mb_clen (src + off, srclen - off);
+                    GSUB_GROW (olen + step + 1);
+                    memcpy (out + olen, src + off, step);
+                    olen += step;
+                    off += step;
+                }
+            }
+            /* Append rest. */
+            size_t restlen = srclen - off;
+            GSUB_GROW (olen + restlen + 1);
+            memcpy (out + olen, src + off, restlen);
+            olen += restlen;
+            if (!out) out = bawk_strdup ("");
+            goto gsub_done;
+        gsub_oom:
+            builtin_error ("awk: out of memory in gsub/sub");
+            free (out); out = bawk_strdup ("");
+            olen = 0; count = 0;
+        gsub_done:
+#undef GSUB_GROW
+            if (out) out[olen] = '\0';
+            if (gen) {
+                bawk_val_set_mem (&r, out ? out : "", olen);
+            } else if (count && have_target) {
+                bawk_val nv = {0};
+                bawk_val_set_mem (&nv, out ? out : "", out ? olen : 0);
+                bawk_lref_set (c, &target_ref, nv);
+            } else if (count) {
+                bawk_split_record (c, out ? out : "", out ? olen : 0);
+                c->fld[0].strnum = 0;
+            }
+            if (!gen) bawk_val_set_num (&r, (double) count);
+            free (out); free (src);
+            if (own_re) regfree (&re);
+#undef re
+            break;
+        }
+        case BFN_MATCH: {
+            /* Detect a regex-literal /…/ as the second arg and
+             * use the AST node's pre-compiled regex directly.
+             * Without this, the eager `bawk_eval(c, p->A)` at
+             * the top of N_CALL would route N_REGEX through
+             * its eval-as-expression path (line 1948-1956),
+             * collapsing /re/ to the boolean ($0 ~ /re/) and
+             * leaving args[1] holding "1" or "0". The
+             * regcomp("1") fallback would then look for the
+             * literal digit `1` in $0, producing the
+             * RSTART=4/RLENGTH=1 partial-match shape and the
+             * /b/-against-"abc" not-found shape that the
+             * 2026-05-19 C02 dialect-counterpart strict-parity
+             * sweep surfaced. Mirrors the BFN_GSUB/BFN_SUB
+             * pattern at lines 2181–2191; the regex-typed
+             * arg is `n->A->next->A` (second arg-list cell,
+             * its expression node). */
+            char ab[64]; size_t sl;
+            const char *s = bawk_val_to_strl (&args[0], ab, sizeof ab, &sl);
+            regex_t local_re;
+            regex_t *re_p;
+            int own_re = 0;
+            if (n->A->next && n->A->next->A->kind == N_REGEX
+                && n->A->next->A->re_ok) {
+                re_p = &n->A->next->A->re;
+            } else {
+                char bb[64]; size_t pl;
+                const char *p = bawk_val_to_strl (&args[1], bb, sizeof bb, &pl);
+                if (bawk_runtime_regex (c, &local_re, p, pl) != 0) {
+                    bawk_val_set_num (&r, 0); break;
+                }
+                own_re = 1;
+                re_p = &local_re;
+            }
+            regmatch_t m;
+            int rrc = bawk_regexec (re_p, s, sl, 0, &m);
+            if (own_re) regfree (re_p);
+            if (rrc != 0) {
+                c->RSTART = 0;
+                c->RLENGTH = -1;
+                bawk_val_set_num (&r, 0);
+            } else {
+                c->RSTART = (long) bawk_mb_count (s, (size_t) m.rm_so) + 1;
+                c->RLENGTH = (long) bawk_mb_count (s + m.rm_so, (size_t) (m.rm_eo - m.rm_so));
+                bawk_val_set_num (&r, (double) c->RSTART);
+            }
+            break;
+        }
+        case BFN_SPLIT: {
+            /* split(str, arr [, sep [, seps]]) */
+            if (n_args < 2) { bawk_val_set_num (&r, 0); break; }
+            char ab[64]; size_t sl;
+            const char *s = bawk_val_to_strl (&args[0], ab, sizeof ab, &sl);
+            const char *send = s + sl;
+            /* Need the array name from the AST, not the value. */
+            bawk_node *arr_node = n->A->next ? n->A->next->A : NULL;
+            if (!arr_node || arr_node->kind != N_IDENT) { bawk_val_set_num (&r, 0); break; }
+            bawk_var *arr = bawk_lookup_array (c, arr_node->sval);
+            bawk_var *seps = NULL;
+            if (n_args == 4) {
+                bawk_node *dest = n->A->next->next->next->A;
+                if (dest->kind == N_IDENT)
+                    seps = bawk_lookup_array (c, dest->sval);
+                if (!seps || seps == arr) {
+                    char loc[512];
+                    bawk_srcloc (n->src_off, loc, sizeof loc);
+                    builtin_error ("%s: fatal: split: %s", loc, seps
+                                   ? "cannot use the same array for second and fourth args"
+                                   : "fourth argument is not an array");
+                    c->exit_flag = c->fatal_flag = 1;
+                    c->exit_code = 2;
+                    break;
+                }
+            }
+            bawk_array_clear (arr);
+            if (seps) bawk_array_clear (seps);
+            int cnt = 0;
+            /* Detect a regex-literal /.../ as the third arg and
+             * use the AST node's pre-compiled regex directly.
+             * Without this, the eager `bawk_eval(c, p->A)` at
+             * the top of N_CALL would route N_REGEX through
+             * its eval-as-expression path, collapsing /sep/ to
+             * the boolean ($0 ~ /sep/) and leaving args[2]
+             * holding "1" or "0", so the split would use the
+             * literal `1` or `0` character instead of the
+             * intended regex. Mirrors the BFN_GSUB/BFN_SUB and
+             * BFN_MATCH handling; the regex-typed arg is
+             * `n->A->next->next->A` (third arg-list cell, its
+             * expression node). String / variable separator
+             * forms fall through to the string-delim paths
+             * (whitespace / single-char / regcomp). */
+            bawk_node *sep_node = (n_args >= 3 && n->A->next && n->A->next->next)
+                                  ? n->A->next->next->A : NULL;
+            regex_t sre;
+            regex_t *re_p = NULL;
+            int own_re = 0;
+            char db[64]; size_t dl = 0;
+            const char *delim = NULL;
+            if (sep_node && sep_node->kind == N_REGEX && sep_node->re_ok) {
+                re_p = &sep_node->re;
+            } else {
+                if (n_args >= 3) delim = bawk_val_to_strl (&args[2], db, sizeof db, &dl);
+                else { delim = c->FS ? c->FS : " "; dl = c->FS ? c->FSlen : 1; }
+            }
+            if (re_p) {
+                ;
+            } else if (!dl) {
+                /* Empty FS: one element per character. awk is
+                   byte-oriented, so each byte becomes a field (matches
+                   GNU awk for single-byte/ASCII text). */
+                for (const char *p = s; p < send; ) {
+                    size_t k = bawk_mb_clen (p, (size_t) (send - p));
+                    if (seps && cnt) bawk_split_put (c, seps, cnt, "", 0);
+                    bawk_split_put (c, arr, ++cnt, p, k);
+                    p += k;
+                }
+            } else if (dl == 1 && delim[0] == ' ') {
+                const char *blanks = bawk_field_blanks (c);
+                const char *p = s;
+                while (p < send) {
+                    const char *ws = p;
+                    while (p < send && (*p && strchr (blanks, *p))) p++;
+                    if (seps && p > ws)
+                        bawk_split_put (c, seps, cnt, ws, (size_t) (p - ws));
+                    if (p >= send) break;
+                    const char *q = p;
+                    while (p < send && (!*p || !strchr (blanks, *p))) p++;
+                    bawk_split_put (c, arr, ++cnt, q, (size_t) (p - q));
+                }
+            } else if (dl == 1) {
+                char d = delim[0];
+                const char *p = s;
+                for (;;) {
+                    const char *q = p;
+                    while (p < send && *p != d) p++;
+                    if (sl) bawk_split_put (c, arr, ++cnt, q, (size_t) (p - q));
+                    if (p >= send) break;
+                    if (seps) bawk_split_put (c, seps, cnt, p, 1);
+                    p++;
+                }
+            } else {
+                /* multi-char delim: regex split, matching POSIX awk. */
+                if (bawk_runtime_regex (c, &sre, delim, dl) != 0) break;
+                own_re = 1;
+                re_p = &sre;
+            }
+            if (re_p) {
+                regmatch_t m;
+                size_t off = 0;
+                while (bawk_find_separator (re_p, s, sl, off, &m)) {
+                    bawk_split_put (c, arr, ++cnt, s + off, (size_t) m.rm_so - off);
+                    if (seps) bawk_split_put (c, seps, cnt, s + m.rm_so,
+                                             (size_t) (m.rm_eo - m.rm_so));
+                    off = (size_t) m.rm_eo;
+                }
+                if (sl) bawk_split_put (c, arr, ++cnt, s + off, sl - off);
+                if (own_re) regfree (re_p);
+            }
+            bawk_val_set_num (&r, (double) cnt);
+            break;
+        }
+    }
+    for (int j = 0; j < n_args; j++) bawk_val_free (&args[j]);
+    free (args);
     return r;
+}
+
+/* A call of a function the program defines. */
+static BAWK_OWN_FRAME bawk_val
+bawk_eval_usercall (bawk_ctx *c, bawk_node *n)
+{
+    bawk_val r = {0};
+    /* Find function by name. */
+    bawk_func *f = c->funcs;
+    while (f && strcmp (f->name, n->sval) != 0) f = f->next;
+    if (!f) {
+        char loc[512];
+        bawk_srcloc (c->cur_off, loc, sizeof loc);
+        fflush (stdout);
+        builtin_error ("%s: fatal: function `%s' not defined", loc, n->sval);
+        c->exit_flag = 1;
+        c->exit_code = 2;
+        c->fatal_flag = 1;
+        return r;
+    }
+    /* Evaluate args first (in caller scope). */
+    int n_args = 0;
+    for (bawk_node *p = n->A; p; p = p->next) n_args++;
+    bawk_val *args = (n_args > 0) ? bawk_calloc ((size_t) n_args, sizeof *args) : NULL;
+    /* An argument naming an array, or an untyped variable, is passed
+       by reference: resolve the targets before any parameter is
+       rebound, since parameters share the global name space. Such an
+       argument is not evaluated as a scalar (that would turn an
+       untyped forwarded parameter into a local scalar). */
+    bawk_var **byref = (f->n_params > 0) ? bawk_calloc ((size_t) f->n_params, sizeof *byref) : NULL;
+    int ai = 0;
+    for (bawk_node *p = n->A; p && ai < f->n_params; p = p->next, ai++) {
+        if (!p->A || p->A->kind != N_IDENT || bawk_special_name (p->A->sval)) continue;
+        bawk_var *t = bawk_lookup_array (c, p->A->sval);
+        if (t->is_array || (!t->val.s && !t->val.have_n && !t->arr.n))
+            byref[ai] = t;
+    }
+    ai = 0;
+    for (bawk_node *p = n->A; p; p = p->next, ai++) {
+        if (ai < f->n_params && byref[ai]) { args[ai].strnum = BAWK_UNINIT; continue; }
+        args[ai] = bawk_eval (c, p->A);
+    }
+    /* Each parameter is a new variable that takes the place of the one
+       with its name until the call returns. */
+    bawk_var *locals = (f->n_params > 0) ? bawk_calloc ((size_t) f->n_params, sizeof *locals) : NULL;
+    bawk_var **hidden = (f->n_params > 0) ? bawk_calloc ((size_t) f->n_params, sizeof *hidden) : NULL;
+    for (int j = 0; j < f->n_params; j++) {
+        bawk_var **at;
+        bawk_lookup_or_create (c, f->params[j]);
+        for (at = &c->head; strcmp ((*at)->name, f->params[j]); at = &(*at)->next) ;
+        hidden[j] = *at;
+        locals[j].name = f->params[j];
+        locals[j].next = hidden[j]->next;
+        locals[j].ref = byref[j];
+        if (j < n_args) locals[j].val = args[j];
+        *at = &locals[j];
+    }
+    free (byref);
+    /* Eval body. */
+    bawk_val v = bawk_eval (c, f->body);
+    bawk_val_free (&v);
+    /* Capture return value. */
+    bawk_val ret = c->return_val;
+    c->return_val = (bawk_val){0};
+    c->return_flag = 0;
+    for (int j = 0; j < f->n_params; j++) {
+        bawk_var **at = &c->head;
+        while (*at != &locals[j]) at = &(*at)->next;
+        hidden[j]->next = locals[j].next;
+        *at = hidden[j];
+        bawk_val_free (&locals[j].val);
+        bawk_array_free (&locals[j].arr);
+    }
+    free (locals);
+    free (hidden);
+    free (args);
+    return ret;
 }
 
 static bawk_val
@@ -4996,27 +7437,8 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
             bawk_val_set_num (&r, ok);
             return r;
         }
-        case N_REGEX_MATCH: {
-            bawk_val A = bawk_eval (c, n->A);
-            char buf[64]; size_t sl;
-            const char *s = bawk_val_to_strl (&A, buf, sizeof buf, &sl);
-            int ok;
-            if (n->B->kind == N_REGEX) {
-                ok = (bawk_regexec (&n->B->re, s, sl, 0, NULL) == 0);
-            } else {
-                bawk_val B = bawk_eval (c, n->B);
-                regex_t re;
-                char pb[64]; size_t pl;
-                const char *ps = bawk_val_to_strl (&B, pb, sizeof pb, &pl);
-                if (bawk_runtime_regex (c, &re, ps, pl) != 0) ok = 0;
-                else { ok = (bawk_regexec (&re, s, sl, 0, NULL) == 0); regfree (&re); }
-                bawk_val_free (&B);
-            }
-            if ((int) n->nval == 1) ok = !ok;
-            bawk_val_free (&A);
-            bawk_val_set_num (&r, ok);
-            return r;
-        }
+        case N_REGEX_MATCH:
+            return bawk_eval_match (c, n);
         case N_TERNARY: {
             bawk_val cv = bawk_eval (c, n->A);
             int t = bawk_val_true (&cv);
@@ -5027,624 +7449,8 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
         case N_GETLINE:
         case N_GETLINE_PIPE:
             return bawk_eval_getline (c, n);
-        case N_CALL: {
-            /* gather args */
-            int n_args = 0;
-            for (bawk_node *p = n->A; p; p = p->next) n_args++;
-            bawk_val *args = bawk_calloc ((size_t) (n_args + 1), sizeof *args);
-            int i = 0;
-            for (bawk_node *p = n->A; p; p = p->next, i++) {
-                /* split's destinations, match's third argument (GNU mode) and
-                   length(ARRAY) name an array, which has no value to read. */
-                if (p->A->kind == N_IDENT
-                    && ((n->builtin_id == BFN_SPLIT && (i == 1 || i == 3))
-                        || (n->builtin_id == BFN_MATCH && i == 2)
-                        || (n->builtin_id == BFN_LENGTH
-                            && bawk_lookup_array (c, p->A->sval)->is_array)))
-                    continue;
-                args[i] = bawk_eval (c, p->A);
-            }
-            /* A fatal error in an argument: do not make the call (system()
-               would run a command built from the missing value). */
-            if (c->fatal_flag) {
-                for (int j = 0; j < n_args; j++) bawk_val_free (&args[j]);
-                free (args);
-                return r;
-            }
-            switch (n->builtin_id) {
-                case BFN_LENGTH: {
-                    if (n_args == 0) { bawk_val_set_num (&r, (double) bawk_mb_count (c->fld[0].s, c->fld[0].len)); break; }
-                    /* length(array) returns the element count. Detect an array
-                       argument from the AST (the evaluated value can't tell us). */
-                    bawk_node *arg0 = n->A ? n->A->A : NULL;
-                    if (arg0 && arg0->kind == N_IDENT) {
-                        bawk_var *v = bawk_lookup_array (c, arg0->sval);
-                        if (v && v->is_array) { bawk_val_set_num (&r, (double) v->n_a); break; }
-                    }
-                    char b[64]; size_t sl;
-                    const char *ls = bawk_val_to_strl (&args[0], b, sizeof b, &sl);
-                    bawk_val_set_num (&r, (double) bawk_mb_count (ls, sl));
-                    break;
-                }
-                case BFN_SUBSTR: {
-                    char b[64]; size_t slen;
-                    const char *s = bawk_val_to_strl (&args[0], b, sizeof b, &slen);
-                    long long sl = (long long) bawk_mb_count (s, slen);
-                    /* Clamp inputs through double to avoid signed-int overflow on
-                       attacker-controlled arguments (e.g. INT_MIN start). */
-                    double dstart = bawk_val_to_num (&args[1]);
-                    double dlen = (n_args >= 3) ? bawk_val_to_num (&args[2]) : (double) sl;
-                    if (dstart < -1e15) dstart = -1e15;
-                    if (dstart > 1e15)  dstart = 1e15;
-                    int neg_len = dlen < 0;
-                    if (dlen < -1e15) dlen = -1e15;
-                    if (dlen > 1e15) dlen = 1e15;
-                    long long start = (long long) dstart;
-                    long long len = (long long) dlen;
-                    /* A negative length is empty, except that mawk first
-                       lengthens it when the start is below 1 (see below):
-                       substr("hello", -4, -1) is "hel". */
-                    if (neg_len && !(c->mawk && start < 1)) { bawk_val_set_str (&r, ""); break; }
-                    /* mawk (Debian awk/nawk): a start below 1 lengthens the
-                       slice by the distance below 1 and takes that many
-                       characters from the front, so substr("hello", -1, 3)
-                       is "hell" and an omitted length (the string length)
-                       makes substr(s, 0) and substr(s, -1) the whole string.
-                       gawk clamps the start to 1 and keeps the length
-                       ("hel"). Start and length truncate toward zero.
-                       Offsets stay in characters (bawk_mb_off). */
-                    if (c->mawk && start < 1) {
-                        len -= start;
-                        start = 1;
-                    } else if (start < 1)
-                        start = 1;
-                    if (len < 0) len = 0;
-                    if (start - 1 > sl) { bawk_val_set_str (&r, ""); break; }
-                    if (start - 1 + len > sl) len = sl - (start - 1);
-                    if (len < 0) len = 0;
-                    size_t b0 = bawk_mb_off (s, slen, (size_t) (start - 1));
-                    size_t b1 = bawk_mb_off (s, slen, (size_t) (start - 1 + len));
-                    bawk_val_set_mem (&r, s + b0, b1 - b0);
-                    break;
-                }
-                case BFN_INDEX: {
-                    char ab[64], bb[64]; size_t hl, nl;
-                    const char *hay = bawk_val_to_strl (&args[0], ab, sizeof ab, &hl);
-                    const char *nd  = bawk_val_to_strl (&args[1], bb, sizeof bb, &nl);
-                    const char *p = memmem (hay, hl, nd, nl);
-                    bawk_val_set_num (&r, p ? (double) (bawk_mb_count (hay, (size_t) (p - hay)) + 1) : 0);
-                    break;
-                }
-                case BFN_SPRINTF: {
-                    if (n_args == 0) {
-                        bawk_missing_format_arg (c, NULL, NULL, NULL, 0);
-                        break;
-                    }
-                    char b[64]; size_t fl; const char *fmt = bawk_val_to_strl (&args[0], b, sizeof b, &fl);
-                    size_t rl = 0;
-                    char *res = c->fatal_flag ? NULL : bawk_format (c, NULL, fmt, fl, args + 1, n_args - 1, &rl, c->sprintf_size);
-                    bawk_val_set_mem (&r, res ? res : "", res ? rl : 0);
-                    free (res);
-                    break;
-                }
-                case BFN_INT: {
-                    bawk_val_set_num (&r, trunc (bawk_val_to_num (&args[0])));
-                    break;
-                }
-                case BFN_SQRT: bawk_val_set_num (&r, sqrt (bawk_val_to_num (&args[0]))); break;
-                case BFN_SIN:  bawk_val_set_num (&r, sin  (bawk_val_to_num (&args[0]))); break;
-                case BFN_COS:  bawk_val_set_num (&r, cos  (bawk_val_to_num (&args[0]))); break;
-                case BFN_LOG:  bawk_val_set_num (&r, log  (bawk_val_to_num (&args[0]))); break;
-                case BFN_EXP:  bawk_val_set_num (&r, exp  (bawk_val_to_num (&args[0]))); break;
-                case BFN_ATAN2:
-                    bawk_val_set_num (&r, atan2 (bawk_val_to_num (&args[0]),
-                                                 bawk_val_to_num (&args[1])));
-                    break;
-                case BFN_RAND:
-                    /* Uniform in [0,1). bash-os uses random(); values differ
-                       from gawk's PRNG but the contract (range + reproducible
-                       after srand(seed)) matches. */
-                    bawk_val_set_num (&r, (double) random () / 2147483648.0);
-                    break;
-                case BFN_SRAND: {
-                    /* Seed the PRNG; return the PREVIOUS seed (POSIX). No arg
-                       seeds from the wall clock. */
-                    unsigned prev = c->random_seed;
-                    unsigned seed = (n_args >= 1)
-                        ? (unsigned) bawk_val_to_num (&args[0])
-                        : (unsigned) time (NULL);
-                    srandom (seed);
-                    c->random_seed = seed;
-                    bawk_val_set_num (&r, (double) prev);
-                    break;
-                }
-                case BFN_CLOSE: {
-                    if (n_args < 1) { bawk_val_set_num (&r, -1); break; }
-                    char b[256];
-                    const char *key = bawk_val_to_str (&args[0], b, sizeof b);
-                    /* gawk synchronizes regular output before closing. */
-                    fflush (stdout);
-                    bawk_val_set_num (&r, (double) bawk_close_stream_key (c, key));
-                    break;
-                }
-                case BFN_FFLUSH: {
-                    int rc;
-                    if (n_args == 0) {
-                        rc = fflush (NULL);
-                    } else {
-                        char b[256];
-                        const char *key = bawk_val_to_str (&args[0], b, sizeof b);
-                        if (*key == '\0') rc = fflush (NULL);
-                        else if (!strcmp (key, "/dev/stdout")) rc = fflush (stdout);
-                        else if (!strcmp (key, "/dev/stderr")) rc = fflush (stderr);
-                        else rc = bawk_fflush_stream_key (c, key);
-                    }
-                    bawk_val_set_num (&r, rc == 0 ? 0 : -1);
-                    break;
-                }
-                case BFN_SYSTIME: {
-                    bawk_val_set_num (&r, (double) time (NULL));
-                    break;
-                }
-                case BFN_STRFTIME: {
-                    const char *fmt = "%a %b %e %H:%M:%S %Z %Y";
-                    char fb[128];
-                    time_t ts = time (NULL);
-                    if (n_args >= 1) {
-                        fmt = bawk_val_to_str (&args[0], fb, sizeof fb);
-                    }
-                    if (n_args >= 2)
-                        ts = (time_t) bawk_val_to_num (&args[1]);
-                    struct tm tmv;
-                    char out[256];
-                    int utc = n_args >= 3 && bawk_val_true (&args[2]);
-                    if (!(utc ? gmtime_r (&ts, &tmv) : localtime_r (&ts, &tmv))) {
-                        bawk_val_set_str (&r, "");
-                        break;
-                    }
-                    char *zfmt = bawk_zone_format (fmt, &tmv, utc);
-                    if (strftime (out, sizeof out, zfmt ? zfmt : fmt, &tmv) == 0)
-                        bawk_val_set_str (&r, "");
-                    else
-                        bawk_val_set_str (&r, out);
-                    free (zfmt);
-                    break;
-                }
-                case BFN_MKTIME: {
-                    if (n_args < 1) { bawk_val_set_num (&r, -1); break; }
-                    char mb[128];
-                    const char *s = bawk_val_to_str (&args[0], mb, sizeof mb);
-                    int y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0, dst = -1;
-                    int got = sscanf (s, "%d %d %d %d %d %d %d",
-                                      &y, &mo, &d, &h, &mi, &se, &dst);
-                    if (got < 6) { bawk_val_set_num (&r, -1); break; }
-                    struct tm tmv;
-                    memset (&tmv, 0, sizeof tmv);
-                    tmv.tm_year = y - 1900;
-                    tmv.tm_mon = mo - 1;
-                    tmv.tm_mday = d;
-                    tmv.tm_hour = h;
-                    tmv.tm_min = mi;
-                    tmv.tm_sec = se;
-                    tmv.tm_isdst = dst;
-                    int utc = n_args >= 2 && bawk_val_true (&args[1]);
-                    time_t ts = utc ? timegm (&tmv) : bawk_local_time (tmv);
-                    bawk_val_set_num (&r, ts == (time_t) -1 ? -1.0 : (double) ts);
-                    break;
-                }
-                case BFN_TOLOWER: {
-                    char b[64]; size_t sl;
-                    const char *s = bawk_val_to_strl (&args[0], b, sizeof b, &sl);
-                    size_t ol; char *lo = bawk_mb_case (s, sl, 0, &ol);
-                    bawk_val_set_mem (&r, lo ? lo : s, lo ? ol : sl); free (lo);
-                    break;
-                }
-                case BFN_TOUPPER: {
-                    char b[64]; size_t sl;
-                    const char *s = bawk_val_to_strl (&args[0], b, sizeof b, &sl);
-                    size_t ol; char *up = bawk_mb_case (s, sl, 1, &ol);
-                    bawk_val_set_mem (&r, up ? up : s, up ? ol : sl); free (up);
-                    break;
-                }
-                case BFN_SYSTEM: {
-                    const char *allow = getenv ("BASHAWK_ALLOW_SYSTEM");
-                    if (allow && strcmp (allow, "0") == 0) {
-                        builtin_error ("system() refused: BASHAWK_ALLOW_SYSTEM=0");
-                        bawk_val_set_num (&r, 1);
-                    } else {
-                        char b[64]; const char *cmd = bawk_val_to_str (&args[0], b, sizeof b);
-                        fflush (NULL);      /* gawk/mawk: output precedes the command's */
-                        /* The command gets the shell's exports, as ENVIRON shows. */
-                        extern char **environ;
-                        char **saved_env = environ;
-                        maybe_make_export_env ();
-                        environ = export_env;
-                        int st = system (cmd);
-                        environ = saved_env;
-                        if (st >= 0)
-                            st = WIFEXITED (st) ? WEXITSTATUS (st) : 256 + WTERMSIG (st);
-                        bawk_val_set_num (&r, (double) st);
-                    }
-                    break;
-                }
-                case BFN_GENSUB:
-                case BFN_GSUB:
-                case BFN_SUB: {
-                    /* gensub returns a new string. Only sub and gsub write
-                       through an lvalue and return a substitution count. */
-                    int gen = n->builtin_id == BFN_GENSUB;
-                    if (n_args < (gen ? 3 : 2)) break;
-                    double which = n->builtin_id == BFN_SUB ? 1 : 0;
-                    if (gen) {
-                        char buf[64];
-                        size_t len;
-                        const char *how = bawk_val_to_strl (&args[2], buf, sizeof buf, &len);
-                        if (!len || (*how != 'g' && *how != 'G')) {
-                            which = trunc (bawk_val_to_num (&args[2]));
-                            if (!(which >= 1)) {
-                                char loc[512];
-                                bawk_srcloc (n->src_off, loc, sizeof loc);
-                                double fnr = bawk_val_to_num (&c->FNR);
-                                if (fnr > 0)
-                                    builtin_error ("%s: (FILENAME=%s FNR=%.0f) warning: gensub: third argument `%s' treated as 1",
-                                                   loc, c->FILENAME && *c->FILENAME ? c->FILENAME : "-", fnr, how);
-                                else
-                                    builtin_error ("%s: warning: gensub: third argument `%s' treated as 1",
-                                                   loc, how);
-                                which = 1;
-                            }
-                        }
-                    }
-                    char *src; size_t srclen;
-                    bawk_lref target_ref = {0};
-                    int have_target = 0;
-                    if (!gen && n_args >= 3) {
-                        bawk_node *cell = n->A;
-                        if (cell) cell = cell->next;
-                        if (cell) cell = cell->next;
-                        if (cell && cell->A) {
-                            target_ref = bawk_lref_resolve (c, cell->A);
-                            have_target = (target_ref.kind != BAWK_LREF_BAD);
-                        }
-                    }
-                    if (gen && n_args >= 4) {
-                        char sb[64];
-                        const char *ts = bawk_val_to_strl (&args[3], sb, sizeof sb, &srclen);
-                        src = bawk_memdup (ts, srclen);
-                    } else if (have_target) {
-                        bawk_val tv = bawk_lref_get (c, &target_ref);
-                        char sb[64];
-                        const char *ts = bawk_val_to_strl (&tv, sb, sizeof sb, &srclen);
-                        src = bawk_memdup (ts, srclen);
-                        bawk_val_free (&tv);
-                    } else {
-                        srclen = c->fld[0].len;
-                        src = bawk_memdup (c->fld[0].s ? c->fld[0].s : "", srclen);
-                    }
-                    if (!src) {
-                        bawk_val_set_num (&r, 0);
-                        break;
-                    }
-                    char rb[64]; size_t repllen;
-                    const char *replstr = bawk_val_to_strl (&args[1], rb, sizeof rb, &repllen);
-                    const char *replend = replstr + repllen;
-                    /* Use the AST node's pre-compiled regex when the first arg
-                       is a literal /…/ — avoids per-record regcomp in hot loops. */
-                    regex_t local_re;
-                    regex_t *re_p = NULL;
-                    int own_re = 0;
-                    if (n->A->A->kind == N_REGEX && n->A->A->re_ok) {
-                        re_p = &n->A->A->re;
-                    } else {
-                        char ab[64]; size_t patlen;
-                        const char *patstr = bawk_val_to_strl (&args[0], ab, sizeof ab, &patlen);
-                        if (bawk_runtime_regex (c, &local_re, patstr, patlen) != 0) {
-                            bawk_val_set_num (&r, 0); free (src); break;
-                        }
-                        own_re = 1;
-                        re_p = &local_re;
-                    }
-#define re (*re_p)  /* lets the unchanged body below say `regexec(&re, ...)` */
-                    regmatch_t groups[10];
-                    long count = 0;
-                    char *out = NULL; size_t olen = 0, ocap = 0;
-                    size_t off = 0;
-                    /* Grow `out` to hold at least `need` bytes; on OOM, jump to gsub_oom. */
-#define GSUB_GROW(need_n) do { \
-    if ((need_n) >= ocap) { \
-        size_t nc = ocap ? ocap : 64; \
-        while (nc < (need_n)) { if (nc > SIZE_MAX/2) goto gsub_oom; nc *= 2; } \
-        char *nb = xrealloc (out, nc); \
-        if (!nb) goto gsub_oom; \
-        out = nb; ocap = nc; \
-    } \
-} while (0)
-                    int previous_nonempty = 0;
-                    while (bawk_regexec_groups (&re, src, srclen, off, gen ? 10 : 1, groups) == 0) {
-                        size_t mso = (size_t) groups[0].rm_so, meo = (size_t) groups[0].rm_eo;
-                        if (previous_nonempty && mso == off && meo == off) {
-                            if (off == srclen) break;
-                            size_t step = bawk_mb_clen (src + off, srclen - off);
-                            GSUB_GROW (olen + step + 1);
-                            memcpy (out + olen, src + off, step);
-                            olen += step;
-                            off += step;
-                            previous_nonempty = 0;
-                            continue;
-                        }
-                        /* Suppress an adjacent empty match only after an
-                           actual replacement, not a skipped occurrence. */
-                        previous_nonempty = !which && meo > mso;
-                        GSUB_GROW (olen + (mso - off) + repllen + 1);
-                        memcpy (out + olen, src + off, mso - off);
-                        olen += mso - off;
-                        count++;
-                        int replace = !which || count == which;
-                        if (!replace) {
-                            GSUB_GROW (olen + (meo - mso) + 1);
-                            memcpy (out + olen, src + mso, meo - mso);
-                            olen += meo - mso;
-                        }
-                        for (const char *rp = replstr; replace && rp < replend; rp++) {
-                            if (gen && *rp == '\\' && rp + 1 < replend) {
-                                ++rp;
-                                if (*rp >= '0' && *rp <= '9') {
-                                    regmatch_t part = groups[*rp - '0'];
-                                    if (part.rm_so >= 0) {
-                                        size_t len = (size_t) (part.rm_eo - part.rm_so);
-                                        GSUB_GROW (olen + len + 1);
-                                        memcpy (out + olen, src + part.rm_so, len);
-                                        olen += len;
-                                    }
-                                } else {
-                                    GSUB_GROW (olen + 2);
-                                    out[olen++] = *rp;
-                                }
-                                continue;
-                            }
-                            /* mawk and gawk: a run of N backslashes followed
-                               by & gives N/2 backslashes, then a literal & when
-                               N is odd or the match when N is even. mawk copies
-                               a run before any other character (or at the end)
-                               as is, so "\\\\" (the string \\) inserts two
-                               backslashes and gsub("/", "\\/") gives \/. gawk
-                               does the same except that each \\\\ in such a run
-                               gives \\ (N=4 -> 2, N=5 -> 3, N=6 -> 4). */
-                            if (*rp == '\\') {
-                                const char *bs = rp;
-                                while (rp < replend && *rp == '\\') rp++;
-                                size_t nbs = (size_t) (rp - bs);
-                                if (rp < replend && *rp == '&') {
-                                    GSUB_GROW (olen + nbs / 2 + 1);
-                                    memset (out + olen, '\\', nbs / 2);
-                                    olen += nbs / 2;
-                                    if (nbs % 2) { out[olen++] = '&'; continue; }
-                                } else {
-                                    if (!bawk_lex_mawk) nbs = nbs / 4 * 2 + nbs % 4;
-                                    GSUB_GROW (olen + nbs + 1);
-                                    memset (out + olen, '\\', nbs);
-                                    olen += nbs;
-                                    rp--;
-                                    continue;
-                                }
-                            }
-                            if (*rp == '&') {
-                                size_t mlen = meo - mso;
-                                GSUB_GROW (olen + mlen + 1);
-                                memcpy (out + olen, src + mso, mlen);
-                                olen += mlen;
-                                continue;
-                            }
-                            GSUB_GROW (olen + 1);
-                            out[olen++] = *rp;
-                        }
-                        off = meo;
-                        if (which && count == which) break;
-                        if (mso == meo) {
-                            if (off >= srclen) break;
-                            size_t step = bawk_mb_clen (src + off, srclen - off);
-                            GSUB_GROW (olen + step + 1);
-                            memcpy (out + olen, src + off, step);
-                            olen += step;
-                            off += step;
-                        }
-                    }
-                    /* Append rest. */
-                    size_t restlen = srclen - off;
-                    GSUB_GROW (olen + restlen + 1);
-                    memcpy (out + olen, src + off, restlen);
-                    olen += restlen;
-                    if (!out) out = bawk_strdup ("");
-                    goto gsub_done;
-                gsub_oom:
-                    builtin_error ("awk: out of memory in gsub/sub");
-                    free (out); out = bawk_strdup ("");
-                    olen = 0; count = 0;
-                gsub_done:
-#undef GSUB_GROW
-                    if (out) out[olen] = '\0';
-                    if (gen) {
-                        bawk_val_set_mem (&r, out ? out : "", olen);
-                    } else if (count && have_target) {
-                        bawk_val nv = {0};
-                        bawk_val_set_mem (&nv, out ? out : "", out ? olen : 0);
-                        bawk_lref_set (c, &target_ref, nv);
-                    } else if (count) {
-                        bawk_split_record (c, out ? out : "", out ? olen : 0);
-                        c->fld[0].strnum = 0;
-                    }
-                    if (!gen) bawk_val_set_num (&r, (double) count);
-                    free (out); free (src);
-                    if (own_re) regfree (&re);
-#undef re
-                    break;
-                }
-                case BFN_MATCH: {
-                    /* Detect a regex-literal /…/ as the second arg and
-                     * use the AST node's pre-compiled regex directly.
-                     * Without this, the eager `bawk_eval(c, p->A)` at
-                     * the top of N_CALL would route N_REGEX through
-                     * its eval-as-expression path (line 1948-1956),
-                     * collapsing /re/ to the boolean ($0 ~ /re/) and
-                     * leaving args[1] holding "1" or "0". The
-                     * regcomp("1") fallback would then look for the
-                     * literal digit `1` in $0, producing the
-                     * RSTART=4/RLENGTH=1 partial-match shape and the
-                     * /b/-against-"abc" not-found shape that the
-                     * 2026-05-19 C02 dialect-counterpart strict-parity
-                     * sweep surfaced. Mirrors the BFN_GSUB/BFN_SUB
-                     * pattern at lines 2181–2191; the regex-typed
-                     * arg is `n->A->next->A` (second arg-list cell,
-                     * its expression node). */
-                    char ab[64]; size_t sl;
-                    const char *s = bawk_val_to_strl (&args[0], ab, sizeof ab, &sl);
-                    regex_t local_re;
-                    regex_t *re_p;
-                    int own_re = 0;
-                    if (n->A->next && n->A->next->A->kind == N_REGEX
-                        && n->A->next->A->re_ok) {
-                        re_p = &n->A->next->A->re;
-                    } else {
-                        char bb[64]; size_t pl;
-                        const char *p = bawk_val_to_strl (&args[1], bb, sizeof bb, &pl);
-                        if (bawk_runtime_regex (c, &local_re, p, pl) != 0) {
-                            bawk_val_set_num (&r, 0); break;
-                        }
-                        own_re = 1;
-                        re_p = &local_re;
-                    }
-                    regmatch_t m;
-                    int rrc = bawk_regexec (re_p, s, sl, 0, &m);
-                    if (own_re) regfree (re_p);
-                    if (rrc != 0) {
-                        c->RSTART = 0;
-                        c->RLENGTH = -1;
-                        bawk_val_set_num (&r, 0);
-                    } else {
-                        c->RSTART = (long) bawk_mb_count (s, (size_t) m.rm_so) + 1;
-                        c->RLENGTH = (long) bawk_mb_count (s + m.rm_so, (size_t) (m.rm_eo - m.rm_so));
-                        bawk_val_set_num (&r, (double) c->RSTART);
-                    }
-                    break;
-                }
-                case BFN_SPLIT: {
-                    /* split(str, arr [, sep [, seps]]) */
-                    if (n_args < 2) { bawk_val_set_num (&r, 0); break; }
-                    char ab[64]; size_t sl;
-                    const char *s = bawk_val_to_strl (&args[0], ab, sizeof ab, &sl);
-                    const char *send = s + sl;
-                    /* Need the array name from the AST, not the value. */
-                    bawk_node *arr_node = n->A->next ? n->A->next->A : NULL;
-                    if (!arr_node || arr_node->kind != N_IDENT) { bawk_val_set_num (&r, 0); break; }
-                    bawk_var *arr = bawk_lookup_array (c, arr_node->sval);
-                    bawk_var *seps = NULL;
-                    if (n_args == 4) {
-                        bawk_node *dest = n->A->next->next->next->A;
-                        if (dest->kind == N_IDENT)
-                            seps = bawk_lookup_array (c, dest->sval);
-                        if (!seps || seps == arr) {
-                            char loc[512];
-                            bawk_srcloc (n->src_off, loc, sizeof loc);
-                            builtin_error ("%s: fatal: split: %s", loc, seps
-                                           ? "cannot use the same array for second and fourth args"
-                                           : "fourth argument is not an array");
-                            c->exit_flag = c->fatal_flag = 1;
-                            c->exit_code = 2;
-                            break;
-                        }
-                    }
-                    bawk_array_clear (arr);
-                    if (seps) bawk_array_clear (seps);
-                    int cnt = 0;
-                    /* Detect a regex-literal /.../ as the third arg and
-                     * use the AST node's pre-compiled regex directly.
-                     * Without this, the eager `bawk_eval(c, p->A)` at
-                     * the top of N_CALL would route N_REGEX through
-                     * its eval-as-expression path, collapsing /sep/ to
-                     * the boolean ($0 ~ /sep/) and leaving args[2]
-                     * holding "1" or "0", so the split would use the
-                     * literal `1` or `0` character instead of the
-                     * intended regex. Mirrors the BFN_GSUB/BFN_SUB and
-                     * BFN_MATCH handling; the regex-typed arg is
-                     * `n->A->next->next->A` (third arg-list cell, its
-                     * expression node). String / variable separator
-                     * forms fall through to the string-delim paths
-                     * (whitespace / single-char / regcomp). */
-                    bawk_node *sep_node = (n_args >= 3 && n->A->next && n->A->next->next)
-                                          ? n->A->next->next->A : NULL;
-                    regex_t sre;
-                    regex_t *re_p = NULL;
-                    int own_re = 0;
-                    char db[64]; size_t dl = 0;
-                    const char *delim = NULL;
-                    if (sep_node && sep_node->kind == N_REGEX && sep_node->re_ok) {
-                        re_p = &sep_node->re;
-                    } else {
-                        if (n_args >= 3) delim = bawk_val_to_strl (&args[2], db, sizeof db, &dl);
-                        else { delim = c->FS ? c->FS : " "; dl = c->FS ? c->FSlen : 1; }
-                    }
-                    if (re_p) {
-                        ;
-                    } else if (!dl) {
-                        /* Empty FS: one element per character. awk is
-                           byte-oriented, so each byte becomes a field (matches
-                           GNU awk for single-byte/ASCII text). */
-                        for (const char *p = s; p < send; ) {
-                            size_t k = bawk_mb_clen (p, (size_t) (send - p));
-                            if (seps && cnt) bawk_split_put (c, seps, cnt, "", 0);
-                            bawk_split_put (c, arr, ++cnt, p, k);
-                            p += k;
-                        }
-                    } else if (dl == 1 && delim[0] == ' ') {
-                        const char *blanks = bawk_field_blanks (c);
-                        const char *p = s;
-                        while (p < send) {
-                            const char *ws = p;
-                            while (p < send && (*p && strchr (blanks, *p))) p++;
-                            if (seps && p > ws)
-                                bawk_split_put (c, seps, cnt, ws, (size_t) (p - ws));
-                            if (p >= send) break;
-                            const char *q = p;
-                            while (p < send && (!*p || !strchr (blanks, *p))) p++;
-                            bawk_split_put (c, arr, ++cnt, q, (size_t) (p - q));
-                        }
-                    } else if (dl == 1) {
-                        char d = delim[0];
-                        const char *p = s;
-                        for (;;) {
-                            const char *q = p;
-                            while (p < send && *p != d) p++;
-                            if (sl) bawk_split_put (c, arr, ++cnt, q, (size_t) (p - q));
-                            if (p >= send) break;
-                            if (seps) bawk_split_put (c, seps, cnt, p, 1);
-                            p++;
-                        }
-                    } else {
-                        /* multi-char delim: regex split, matching POSIX awk. */
-                        if (bawk_runtime_regex (c, &sre, delim, dl) != 0) break;
-                        own_re = 1;
-                        re_p = &sre;
-                    }
-                    if (re_p) {
-                        regmatch_t m;
-                        size_t off = 0;
-                        while (bawk_find_separator (re_p, s, sl, off, &m)) {
-                            bawk_split_put (c, arr, ++cnt, s + off, (size_t) m.rm_so - off);
-                            if (seps) bawk_split_put (c, seps, cnt, s + m.rm_so,
-                                                     (size_t) (m.rm_eo - m.rm_so));
-                            off = (size_t) m.rm_eo;
-                        }
-                        if (sl) bawk_split_put (c, arr, ++cnt, s + off, sl - off);
-                        if (own_re) regfree (re_p);
-                    }
-                    bawk_val_set_num (&r, (double) cnt);
-                    break;
-                }
-            }
-            for (int j = 0; j < n_args; j++) bawk_val_free (&args[j]);
-            free (args);
-            return r;
-        }
+        case N_CALL:
+            return bawk_eval_builtin (c, n);
         case N_PRINT:
             return bawk_eval_print (c, n);
         case N_PRINTF:
@@ -5671,7 +7477,7 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
                set, which silently turned `exit 3` into `exit 0`. */
             if (n->A) {
                 bawk_val v = bawk_eval (c, n->A);
-                if (!c->fatal_flag) c->exit_code = (int) bawk_val_to_num (&v);
+                if (!c->fatal_flag) c->exit_code = bawk_exit_status (c, bawk_val_to_num (&v));
                 bawk_val_free (&v);
             }
             c->exit_flag = 1;
@@ -5708,89 +7514,8 @@ bawk_eval_inner (bawk_ctx *c, bawk_node *n)
             f->body = n->B;
             return r;
         }
-        case N_USERCALL: {
-            /* Find function by name. */
-            bawk_func *f = c->funcs;
-            while (f && strcmp (f->name, n->sval) != 0) f = f->next;
-            if (!f) {
-                char loc[512];
-                bawk_srcloc (c->cur_off, loc, sizeof loc);
-                fflush (stdout);
-                builtin_error ("%s: fatal: function `%s' not defined", loc, n->sval);
-                c->exit_flag = 1;
-                c->exit_code = 2;
-                c->fatal_flag = 1;
-                return r;
-            }
-            /* Evaluate args first (in caller scope). */
-            int n_args = 0;
-            for (bawk_node *p = n->A; p; p = p->next) n_args++;
-            bawk_val *args = (n_args > 0) ? bawk_calloc ((size_t) n_args, sizeof *args) : NULL;
-            /* An argument naming an array, or an untyped variable, is passed
-               by reference: resolve the targets before any parameter is
-               rebound, since parameters share the global name space. Such an
-               argument is not evaluated as a scalar (that would turn an
-               untyped forwarded parameter into a local scalar). */
-            bawk_var **byref = (f->n_params > 0) ? bawk_calloc ((size_t) f->n_params, sizeof *byref) : NULL;
-            int ai = 0;
-            for (bawk_node *p = n->A; p && ai < f->n_params; p = p->next, ai++) {
-                if (!p->A || p->A->kind != N_IDENT || bawk_special_name (p->A->sval)) continue;
-                bawk_var *t = bawk_lookup_array (c, p->A->sval);
-                if (t->is_array || (!t->val.s && !t->val.have_n && t->n_a == 0))
-                    byref[ai] = t;
-            }
-            ai = 0;
-            for (bawk_node *p = n->A; p; p = p->next, ai++) {
-                if (ai < f->n_params && byref[ai]) { args[ai].strnum = BAWK_UNINIT; continue; }
-                args[ai] = bawk_eval (c, p->A);
-            }
-            /* Save each parameter's whole state (for local-scope semantics):
-               its scalar, its array and any reference binding. */
-            bawk_var *saved = (f->n_params > 0) ? bawk_calloc ((size_t) f->n_params, sizeof *saved) : NULL;
-            unsigned char *kept = (f->n_params > 0) ? bawk_calloc ((size_t) f->n_params, 1) : NULL;
-            for (int j = 0; j < f->n_params; j++) {
-                bawk_var *v = bawk_lookup_or_create (c, f->params[j]);
-                bawk_var *self = v;
-                while (self->ref) self = self->ref;
-                if (byref[j] && byref[j] == self) {
-                    /* f(a) with parameter a: the same array already. */
-                    kept[j] = 1;
-                    if (j < n_args) bawk_val_free (&args[j]);
-                    continue;
-                }
-                saved[j] = *v;
-                v->val = (bawk_val){0};
-                v->is_array = 0; v->akey = NULL; v->aklen = NULL; v->aval = NULL;
-                v->n_a = v->cap_a = 0; v->ref = byref[j];
-                /* Bind to arg value (or zero if not enough args). */
-                if (j < n_args) v->val = args[j];
-            }
-            free (byref);
-            /* Eval body. */
-            bawk_val v = bawk_eval (c, f->body);
-            bawk_val_free (&v);
-            /* Capture return value. */
-            bawk_val ret = c->return_val;
-            c->return_val = (bawk_val){0};
-            c->return_flag = 0;
-            /* Restore params, dropping the call's local arrays. */
-            for (int j = 0; j < f->n_params; j++) {
-                if (kept[j]) continue;
-                bawk_var *v2 = bawk_lookup_or_create (c, f->params[j]);
-                bawk_val_free (&v2->val);
-                for (int k = 0; k < v2->n_a; k++) { free (v2->akey[k]); bawk_val_free (&v2->aval[k]); }
-                free (v2->akey); free (v2->aklen); free (v2->aval);
-                v2->val = saved[j].val;
-                v2->is_array = saved[j].is_array;
-                v2->akey = saved[j].akey; v2->aklen = saved[j].aklen; v2->aval = saved[j].aval;
-                v2->n_a = saved[j].n_a; v2->cap_a = saved[j].cap_a;
-                v2->ref = saved[j].ref;
-            }
-            free (saved);
-            free (kept);
-            free (args);
-            return ret;
-        }
+        case N_USERCALL:
+            return bawk_eval_usercall (c, n);
         case N_BLOCK: {
             for (bawk_node *p = n->A; p; p = p->next) {
                 c->cur_off = p->src_off;
@@ -5823,9 +7548,6 @@ bawk_free_all (bawk_parser *P, bawk_ctx *c)
             free (n);
         }
         free (P->all);
-        for (int i = 0; i < P->n_names; i++) free (P->names[i]);
-        free (P->names); free (P->name_use);
-        P->names = NULL; P->name_use = NULL; P->n_names = P->cap_names = 0;
     }
     if (c) {
         for (int i = 0; i <= c->nf; i++) bawk_val_free (&c->fld[i]);
@@ -5835,11 +7557,7 @@ bawk_free_all (bawk_parser *P, bawk_ctx *c)
             bawk_var *nx = v->next;
             free (v->name);
             bawk_val_free (&v->val);
-            for (int i = 0; i < v->n_a; i++) {
-                free (v->akey[i]);
-                bawk_val_free (&v->aval[i]);
-            }
-            free (v->akey); free (v->aklen); free (v->aval);
+            bawk_array_free (&v->arr);
             free (v);
             v = nx;
         }
@@ -6053,18 +7771,18 @@ bawk_main (WORD_LIST *list)
     ctx.mawk = bawk_mawk_dialect ();
     /* Each run starts a fresh generator: from a fixed seed as gawk does,
        or, for mawk, from the clock (-W random=N overrides it). */
-    if (ctx.mawk) {
-        struct timespec ts;
-        clock_gettime (CLOCK_REALTIME, &ts);
-        ctx.random_seed = (unsigned) ts.tv_sec ^ (unsigned) ts.tv_nsec ^ ((unsigned) getpid () << 16);
-        srandom (ctx.random_seed);
-    } else
-        srandom (1);
+    ctx.random_seed = ctx.mawk ? bawk_clock_seed () : 1;
+    bawk_srand (&ctx, ctx.random_seed);
     bawk_val_set_num (&ctx.NR, 0); bawk_val_set_num (&ctx.FNR, 0);
     ctx.out = stdout;
     ctx.out_tty = isatty (fileno (stdout));
     ctx.out_unbuffered = bos_stdbuf_output () == BOS_STDBUF_NONE;
-    ctx.max_stack = BAWK_DEFAULT_MAX_STACK;
+    struct rlimit lim;
+    ctx.max_stack = INT_MAX;
+    ctx.stack_base = __builtin_frame_address (0);
+    ctx.stack_room = 8 << 20;
+    if (getrlimit (RLIMIT_STACK, &lim) == 0 && lim.rlim_cur < ctx.stack_room) ctx.stack_room = lim.rlim_cur;
+    ctx.stack_room = ctx.stack_room / 8 * 5;
     ctx.FS = bawk_strdup (" "); ctx.OFS = bawk_strdup (" "); ctx.ORS = bawk_strdup ("\n");
     ctx.SUBSEP = bawk_strdup ("\034");
     ctx.FSlen = ctx.OFSlen = ctx.ORSlen = ctx.SUBSEPlen = 1;
@@ -6210,9 +7928,10 @@ bawk_main (WORD_LIST *list)
                                 goto err_usage;
                             }
                             if (!strncasecmp ("random", opt, n)) {
-                                srandom ((unsigned) num);
-                                /* srand() then reports 0 as the old seed, as mawk does. */
-                                ctx.random_seed = ctx.mawk ? 0 : (unsigned) num;
+                                /* mawk starts from the same seed for any N, and
+                                   srand() then reports 0 as the old one. */
+                                ctx.random_seed = 0;
+                                bawk_srand (&ctx, 0);
                             } else if (num > 0) ctx.sprintf_size = num > 65536 ? 65536 : (size_t) num;
                             continue;
                         }
@@ -6383,14 +8102,12 @@ bawk_main (WORD_LIST *list)
         bawk_var *argv = bawk_lookup_or_create (&ctx, "ARGV");
         ctx.argc_var = argc;
         ctx.argv_var = argv;
-        char key[32];
         bawk_val_set_num (&argc->val, (double) (n_files + 1));
         argv->is_array = 1;
-        bawk_val *slot = bawk_array_slot (argv, "0", 1, 1);
+        bawk_val *slot = bawk_array_slot_int (&ctx, argv, 0, 1);
         if (slot) bawk_val_set_str (slot, "awk");
         for (int i = 0; i < n_files; i++) {
-            snprintf (key, sizeof key, "%d", i + 1);
-            slot = bawk_array_slot (argv, key, strlen (key), 1);
+            slot = bawk_array_slot_int (&ctx, argv, i + 1, 1);
             if (slot) bawk_val_set_input (slot, files[i]);
         }
     }
@@ -6406,8 +8123,8 @@ bawk_main (WORD_LIST *list)
     memset (bawk_esc_warned, 0, sizeof bawk_esc_warned);
     if (bawk_lex_string (&L, script) < 0) { bawk_lex_free (&L); if (ctx.mawk) goto err_fatal; goto err; }
 
-    bawk_parser P = { .L = &L, .mawk = ctx.mawk };
-    bawk_node *prog = bawk_parse_program (&P);
+    bawk_parser P = { .L = &L };
+    bawk_node *prog = ctx.mawk ? bawk_mk_program (&P) : bawk_parse_program (&P);
     if (prog && P.sem_set) {
         bawk_sem_report (&P);
         bawk_lex_free (&L); bawk_free_all (&P, NULL);
