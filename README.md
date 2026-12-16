@@ -28,7 +28,7 @@ Three uses drive it:
 
 ## Build
 
-The full 0.1.6 build includes 298 injected builtins. Optional Perl, Python
+The full 0.1.7 build includes 298 injected builtins. Optional Perl, Python
 and uv integrations are separate.
 
 Find prebuilt Linux x86-64 binaries on the
