@@ -9,6 +9,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - Commands `ncal`, `ul` and `colcrt`.
 - `passwd serve` and `su --serve`, root services with which ordinary users use `passwd`, `su`, `chsh`, `chfn`, `newgrp`, `sg` and `gpasswd` as on Debian, without setuid programs. Wrong passwords are counted per caller and target, and lock out only that caller.
+- `dmesg` has all options of util-linux: levels, facilities, time formats, colours, `--json`, `--since` and `--until`.
+- `top` has four windows, filters, saved colours and Debian's argument checks. Batch mode shows every window.
+- `mkswap` can make the swap file itself (`--file`, `--size`), takes `--offset`, `--endianness`, `--check` and `--lock`, and warns about holes and file modes.
+- `hwclock` has `--get`, `--set`, `--predict`, `--systz`, `--verbose` and `--test`. `lsattr` has `-l`, `-p` and `-v`, `chattr` `-V`, `-f`, `-p` and `-v`, `killall` `-i` and `-n`, `uuencode` `-e` and `uudecode` `-c`. `fincore` has `--json` and all of util-linux's columns. `tput` takes several capabilities in one run.
 - The standalone `tar` reads and writes bzip2 archives. `dd` has `iseek=` and `oseek=`. `cal`, `bc`, `jq` and others gained the options and functions Debian has.
 
 ### Changed behaviour
@@ -24,6 +28,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `mkswap` refuses a device with a mounted file system, or one that is in use in another way. Before, it wrote its header there.
+- `hwclock --adjust` and `--hctosys` correct the drift in the right direction.
+- `sort` and `ls` no longer read a locale name after it was freed.
+- `tar` stores a file that is named twice as a hard link.
 - `sh` follows Debian's dash much more closely: grammar and error messages, `getopts` in functions, `kill`, `wait`, `jobs`, `cd`, `umask`, `test`, `local`, `trap`, `read`, `printf` and `unset`, exit statuses, the environment, and job control. `wait` keeps the status of a child that ends just as a trapped signal arrives.
 - `awk` follows mawk 1.3.4 by default in grammar, regular expressions, `for`-`in` order, random numbers, evaluation order, errors and exit status. `BASHOS_AWK_DIALECT=gawk` follows gawk. A command that stops reading awk's output no longer ends the shell.
 - `grep`, `sed`, `awk` and `[[ =~ ]]` use one GNU-compatible regular expression engine in musl builds. `grep` and `sed` match GNU on misplaced operators, invalid patterns, addresses, labels and abbreviated options.
@@ -36,7 +44,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `top` has Debian's summary, columns and interactive keys. `more`, `less`, `watch` and `ed` follow Debian's programs on a terminal.
 - A locale that is not installed is refused with Debian's warnings. Dates read by `jq` and `date` follow glibc for weekdays, clock changes and times before 1970. Signals have glibc's numbers and descriptions.
 - Error messages use the quotation marks of Debian's programs: ‘x’ in a UTF-8 locale where they print it, 'x' in the C locale. `tar`, `tail`, `du` and `date` list the valid words of an option and accept abbreviations.
-- `ps`, `pgrep`, `free`, `vmstat`, `fuser`, `nice`, `ionice`, `prlimit`, `df` and `du` follow Debian in options, block sizes and usage errors.
+- `ps`, `pgrep`, `free`, `vmstat`, `fuser`, `nice`, `ionice`, `prlimit`, `df` and `du` follow Debian in options, block sizes and usage errors. `chrt`, `taskset`, `setsid`, `sysctl`, `strings`, `uuidgen` and `wall` take clustered and abbreviated options and check their arguments.
 
 ## 0.1.7 — 2026-12-15
 

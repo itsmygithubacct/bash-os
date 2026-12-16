@@ -28,6 +28,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
+#include <sys/sysmacros.h>
 #include <linux/fs.h>
 #include <linux/fiemap.h>
 
@@ -163,6 +164,25 @@ mkswap_check_file (int fd, const struct stat *st, const struct mkswap_request *r
     fputc ('\n', stderr);
 }
 
+/* Is a file system of the block device DEV mounted? The numbers are compared,
+   so another name for the device does not hide it. */
+static int
+mkswap_is_mounted (dev_t dev)
+{
+    FILE *fp = fopen ("/proc/self/mountinfo", "re");
+    char *line = NULL;
+    size_t cap = 0;
+    unsigned major_no, minor_no;
+    int found = 0;
+
+    while (fp && !found && getline (&line, &cap, fp) >= 0)
+        found = sscanf (line, "%*d %*d %u:%u", &major_no, &minor_no) == 2
+                && major_no == major (dev) && minor_no == minor (dev);
+    free (line);
+    if (fp) fclose (fp);
+    return found;
+}
+
 static int
 mkswap_write (const struct mkswap_request *r)
 {
@@ -183,7 +203,12 @@ mkswap_write (const struct mkswap_request *r)
         builtin_error ("error: swap area needs to be at least %llu KiB", (unsigned long long) (10 * ps / 1024));
         return rc;
     }
-    fd = open (r->dev, O_RDWR | O_CLOEXEC | (r->create && r->file_size ? O_CREAT | O_EXCL : 0), 0600);
+    if (exists && S_ISBLK (st.st_mode) && mkswap_is_mounted (st.st_rdev)) {
+        builtin_error ("error: %s is mounted; will not make swapspace", r->dev);
+        return rc;
+    }
+    /* With O_EXCL the kernel refuses a device that is in use in another way. */
+    fd = open (r->dev, O_RDWR | O_CLOEXEC | (exists && S_ISBLK (st.st_mode) ? O_EXCL : 0) | (r->create && r->file_size ? O_CREAT | O_EXCL : 0), 0600);
     if (fd < 0) { builtin_error ("cannot open %s: %s", r->dev, strerror (errno)); return rc; }
     if (r->create && (errno = posix_fallocate (fd, 0, (off_t) r->file_size)) != 0) {
         builtin_error ("cannot allocate %s: %s", r->dev, strerror (errno));
