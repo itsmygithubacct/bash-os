@@ -173,6 +173,28 @@
       "script": "printf x > f\nfincore -r -o RES,PAGES,SIZE f",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-left-options",
+      "kind": "parity",
+      "purpose": "JSON, clusters and options after the files",
+      "requires": [
+        "fincore"
+      ],
+      "script": "set +e\n: > f; : > 'a \"b'\nfor a in \"f -n\" \"-nJ f\" \"-Jb f f\" \"-bo size,file f\" \"-o +size f\" \"-o x,y f\" \"-no size f\" \"-J nosuch\" \"nosuch f\" \"-R f\" \"--by f\" \"--no --ou=file f\" \"\"; do echo \"-- $a\"; fincore $a 2>&1; echo $?; done; fincore -J 'a \"b'\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-left-output-all",
+      "kind": "parity",
+      "purpose": "The columns of cachestat",
+      "requires": [
+        "fincore"
+      ],
+      "script": "set +e\n: > f; mkdir d; fincore --output-all f; fincore -n --output-all f; fincore d f; echo $?; fincore -o DIRTY,EVICTED,WRITEBACK_PAGES f; fincore -J d; echo $?\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

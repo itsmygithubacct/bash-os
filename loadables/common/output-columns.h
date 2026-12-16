@@ -27,7 +27,7 @@ bos_select_columns (struct bos_columns *cols, const char *list,
                          strncasecmp (list, names[col], len)))
         col++;
       if (col == n)
-        { builtin_error ("unknown column: %.*s", (int) len, list); return -1; }
+        { builtin_error ("unknown column: %s", list); return -1; }
       if (cols->count == sizeof cols->index / sizeof cols->index[0])
         { builtin_error ("too many output columns"); return -1; }
       cols->index[cols->count++] = col;
