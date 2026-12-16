@@ -41,6 +41,7 @@
 #include <regex.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "shim-prog-name.h"
 
 #define BSC_PROC_SYS  "/proc/sys"
@@ -58,6 +59,7 @@
 #define BSC_F_NAMES_ONLY     (1 << 7)
 #define BSC_F_IGNORE_PERM    (1 << 8)
 #define BSC_F_BINARY         (1 << 9)   /* -b: values without their newlines */
+#define BSC_F_DRY_RUN        (1 << 10)  /* --dry-run: print, do not write */
 
 /* -r/--pattern: when set, only keys whose dotted name matches this
  * POSIX extended regex are read/written (procps-ng semantics). Reset at
@@ -229,6 +231,7 @@ bsc_write_key (const char *display_name, const char *fspath,
         return EXECUTION_SUCCESS;
     }
 
+    if (flags & BSC_F_DRY_RUN) goto written;
     int fd = open (fspath, O_WRONLY | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT && !(flags & BSC_F_SHOW_KEY_ERROR))
@@ -254,6 +257,7 @@ bsc_write_key (const char *display_name, const char *fspath,
                        w < 0 ? strerror (saved) : "short write");
         return EXECUTION_FAILURE;
     }
+written:
     if (!(flags & BSC_F_QUIET)) {
         if (flags & BSC_F_NAMES_ONLY)
             printf ("%s\n", display_name);
@@ -303,7 +307,8 @@ bsc_dump_dir (const char *path, int flags)
             /* Suppress per-key ENOENT/EACCES warnings during dump-all
              * — many entries are write-only. */
             int sub_flags = flags & ~BSC_F_SHOW_KEY_ERROR;
-            (void) bsc_read_key (keybuf, childpath, sub_flags);
+            if (bsc_read_key (keybuf, childpath, sub_flags) != EXECUTION_SUCCESS && !(flags & BSC_F_DUMP_ALL))
+                rc = EXECUTION_FAILURE;
         }
     }
     closedir (d);
@@ -341,7 +346,7 @@ bsc_apply_token (char *raw, int flags)
     }
 
     if (raw[0] == '\0') {
-        builtin_error ("empty key");
+        builtin_error ("Path is not under " BSC_PROC_SYS "/: " BSC_PROC_SYS "/");
         return EXECUTION_FAILURE;
     }
 
@@ -416,7 +421,7 @@ bsc_load_file (const char *path, int flags, int optional, int announce,
         **tail = item;
         *tail = &item->next;
     }
-    if (ferror (fp)) { builtin_error ("read '%s': %s", path, strerror (errno)); rc = EXECUTION_FAILURE; }
+    if (ferror (fp) && errno != EISDIR) { builtin_error ("read '%s': %s", path, strerror (errno)); rc = EXECUTION_FAILURE; }
     free (line);
     fclose (fp);
     return rc;
@@ -507,70 +512,93 @@ bsc_load_system (int flags)
 
 /* --- builtin entry point -------------------------------------------- */
 
+static void
+bsc_usage (FILE *out)
+{
+    static const char *const text[] = {
+        "",
+        "Usage:",
+        " sysctl [options] [variable[=value] ...]",
+        "",
+        "Options:",
+        "  -a, --all            show every variable that can be read (also -A and -X)",
+        "      --deprecated     leave no variable out of that",
+        "      --dry-run        say what would be set, and set nothing",
+        "  -b, --binary         print values alone, without line ends",
+        "  -e, --ignore         do not complain about unknown variables",
+        "  -N, --names          print names alone",
+        "  -n, --values         print values alone",
+        "  -p, --load[=FILE]    set what FILE says, /etc/sysctl.conf if none (also -f)",
+        "      --system         set what all the system's configuration files say",
+        "  -r, --pattern EXPR   only variables whose name matches this expression",
+        "  -q, --quiet          do not print what was set",
+        "  -w, --write          all operands are VARIABLE=VALUE",
+        "  -o, -x               accepted, without effect",
+        "",
+        " -h, --help     print this and end (also -d)",
+        " -V, --version  print the version and end", NULL };
+    fflush (stdout);
+    for (const char *const *l = text; *l; l++) fprintf (out, "%s\n", *l);
+}
+
+static int bsc_run (WORD_LIST *list, int flags, const char *load_first);
+
 int
 sysctl_builtin (WORD_LIST *list)
 {
+    enum { OPT_SYSTEM = BOS_OPT_FIRST, OPT_DRY_RUN, OPT_DEPRECATED };
+    static const struct bos_longopt longopts[] = {
+        { "all", BOS_NO_ARG, 'a' }, { "deprecated", BOS_NO_ARG, OPT_DEPRECATED },
+        { "dry-run", BOS_NO_ARG, OPT_DRY_RUN }, { "binary", BOS_NO_ARG, 'b' },
+        { "ignore", BOS_NO_ARG, 'e' }, { "names", BOS_NO_ARG, 'N' },
+        { "values", BOS_NO_ARG, 'n' }, { "load", BOS_OPT_ARG, 'p' },
+        { "quiet", BOS_NO_ARG, 'q' }, { "write", BOS_NO_ARG, 'w' },
+        { "system", BOS_NO_ARG, OPT_SYSTEM }, { "pattern", BOS_REQ_ARG, 'r' },
+        { "help", BOS_NO_ARG, 'h' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+    };
     /* Defaults match procps-ng: show keys + warn on unknown. */
-    int flags = BSC_F_SHOW_KEYS | BSC_F_SHOW_KEY_ERROR;
-    bsc_pattern = NULL;   /* reset -r/--pattern from any prior invocation */
-
+    int flags = BSC_F_SHOW_KEYS | BSC_F_SHOW_KEY_ERROR, c, rc;
     const char *load_first = NULL;   /* --load=FILE */
+    WORD_LIST *operands = NULL;
+    bos_getopt g;
 
-    /* Phase 1: collect leading flags. */
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-
-        if (!strcmp (w, "-V") || !strcmp (w, "--version")) {
-            puts ("sysctl from procps-ng 4.0.4");
-            return EXECUTION_SUCCESS;
+    bsc_pattern = NULL;   /* reset -r/--pattern from any prior invocation */
+    bos_getopt_init (&g, "sysctl", "abdefhnNopqr:wxAVX", longopts, list);
+    g.no_hint = 1;
+    while ((c = bos_getopt_next (&g)) != -1)
+        switch (c) {
+        case 'a': case 'A': case 'X': flags |= BSC_F_DUMP_ALL; break;
+        case 'b': flags = (flags & ~BSC_F_SHOW_KEYS) | BSC_F_BINARY; break;
+        case 'e': flags &= ~BSC_F_SHOW_KEY_ERROR; break;
+        case 'n': flags &= ~BSC_F_SHOW_KEYS; break;
+        case 'N': flags |= BSC_F_NAMES_ONLY; break;
+        case 'p': case 'f': flags |= BSC_F_PRELOAD; if (g.optarg) load_first = g.optarg; break;
+        case 'q': flags |= BSC_F_QUIET; break;
+        case 'r': bsc_pattern = g.optarg; break;
+        case 'w': flags |= BSC_F_WRITE; break;
+        case 'o': case 'x': case OPT_DEPRECATED: break;
+        case OPT_SYSTEM: flags |= BSC_F_SYSTEM; break;
+        case OPT_DRY_RUN: flags |= BSC_F_DRY_RUN; break;
+        case 'V': puts ("sysctl from procps-ng 4.0.4"); rc = EXECUTION_SUCCESS; goto done;
+        case 'h': case 'd': bsc_usage (stdout); rc = EXECUTION_SUCCESS; goto done;
+        default: bsc_usage (stderr); rc = EXECUTION_SUCCESS; goto done;   /* procps' status */
         }
-        if (!strcmp (w, "-h") || !strcmp (w, "--help")) {
-            printf ("Usage: sysctl [-beNnq] [-r PATTERN] {-a | -p [FILE]... | "
-                    "--system | [-w] KEY[=VAL]...}\n");
-            printf ("  -a  dump all readable keys under /proc/sys\n");
-            printf ("  -w  write mode (KEY=VAL is implicit -w too)\n");
-            printf ("  -p  load conf file(s); default /etc/sysctl.conf\n");
-            printf ("  --system  load standard sysctl.d locations in order\n");
-            printf ("  -n, --values  print values without 'KEY = ' prefix\n");
-            printf ("  -b, --binary  print values without 'KEY = ' prefix or newline\n");
-            printf ("  -N, --names   print key names only (no values)\n");
-            printf ("  -r, --pattern EXPR  only keys whose name matches EXPR (regex)\n");
-            printf ("  -e, --ignore  ignore 'unknown key' errors\n");
-            printf ("  -q, --quiet   quiet (do not echo on write)\n");
-            printf ("  -a, --all; -w, --write; -p, --load[=FILE]  long forms\n");
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--system")) { flags |= BSC_F_SYSTEM; list = list->next; continue; }
-        /* procps's long spellings of the short options. */
-        if (!strcmp (w, "--all")) w = "-a";
-        else if (!strcmp (w, "--write")) w = "-w";
-        else if (!strcmp (w, "--load")) w = "-p";
-        else if (!strcmp (w, "--ignore")) w = "-e";
-        else if (!strcmp (w, "--quiet")) w = "-q";
-        if (!strncmp (w, "--load=", 7)) { flags |= BSC_F_PRELOAD; load_first = w + 7; list = list->next; continue; }
-        if (!strcmp (w, "-a") || !strcmp (w, "-A")) {
-            flags |= BSC_F_DUMP_ALL; list = list->next; continue;
-        }
-        if (!strcmp (w, "-w")) { flags |= BSC_F_WRITE; list = list->next; continue; }
-        if (!strcmp (w, "-p")) { flags |= BSC_F_PRELOAD; list = list->next; continue; }
-        if (!strcmp (w, "-n") || !strcmp (w, "--values")) { flags &= ~BSC_F_SHOW_KEYS; list = list->next; continue; }
-        if (!strcmp (w, "-b") || !strcmp (w, "--binary")) { flags &= ~BSC_F_SHOW_KEYS; flags |= BSC_F_BINARY; list = list->next; continue; }
-        if (!strcmp (w, "-N") || !strcmp (w, "--names")) { flags |= BSC_F_NAMES_ONLY; list = list->next; continue; }
-        if (!strcmp (w, "-e")) { flags &= ~BSC_F_SHOW_KEY_ERROR; list = list->next; continue; }
-        if (!strcmp (w, "-q")) { flags |= BSC_F_QUIET; list = list->next; continue; }
-        if (!strcmp (w, "-r") || !strcmp (w, "--pattern")) {
-            if (!list->next) { bos_shim_missing_arg (w, 'r', "sysctl"); return EX_USAGE; }
-            list = list->next;
-            bsc_pattern = list->word->word;
-            list = list->next;
-            continue;
-        }
-        if (!strncmp (w, "--pattern=", 10)) { bsc_pattern = w + 10; list = list->next; continue; }
-        bos_shim_procps_usage (w, w[1], "[options] [variable[=value] ...]", "8", "sysctl");
-        return EX_USAGE;
+    if (!list) {
+        bsc_usage (stderr);
+        return EXECUTION_FAILURE;
     }
+    for (int i = g.noperands - 1; i >= 0; i--)
+        operands = make_word_list (make_word (g.operands[i]), operands);
+    rc = bsc_run (operands, flags, load_first);
+    if (operands) dispose_words (operands);
+done:
+    bos_getopt_free (&g);
+    return rc;
+}
 
+static int
+bsc_run (WORD_LIST *list, int flags, const char *load_first)
+{
     /* Phase 2: dispatch. */
     if (flags & BSC_F_SYSTEM)
         return bsc_load_system (flags);
@@ -600,8 +628,9 @@ sysctl_builtin (WORD_LIST *list)
     }
 
     if (!list) {
-        builtin_error ("missing key (try -a or -p)");
-        return EX_USAGE;
+        builtin_error ("no variables specified");
+        fprintf (stderr, "Try `sysctl --help' for more information.\n");
+        return EXECUTION_FAILURE;
     }
 
     /* Per-token apply (read or write). */
