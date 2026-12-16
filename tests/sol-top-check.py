@@ -293,7 +293,7 @@ def checks(r, root):
         t.send(b'c'); t.until(lambda:'reused --fixture' in t.screen.text()); n+=1
         t.send(b'c'); t.until(lambda:'--fixture' not in t.screen.text())
         ask(b'o','add filter #1',b'COMMAND=ET'); t.until(lambda:t.screen.pids()==[707,202]); n+=1
-        ask(b'o','add filter #2',b'!pid>500'); t.until(lambda:t.screen.pids()==[202]); n+=1
+        ask(b'o','add filter #2',b'!PID>500'); t.until(lambda:t.screen.pids()==[202]); n+=1
         t.send(b'='); t.until(lambda:t.screen.pids()==[404,707,*mid,101,*new]); n+=1
         ask(b'n','Maximum tasks = 0',b'3'); t.until(lambda:t.screen.pids()==[404,707,mid[0]]); n+=1
         # Production kill/renice request construction, all intercepted by shim.
