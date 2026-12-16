@@ -246,7 +246,7 @@ buf|buf
 undo|undo
 clip|clip
 nano2|nano2 selftest
-watch|watch [-n SEC] [-x] [-b] [-e] [-g] [-q N] [-d] [-t|--no-title] [-p|--precise] [-C FILE] CMD [ARGS...]
+watch|watch [options] command [arg ...]
 wall|wall [-n|--nobanner] [-t|--timeout N] [-g GROUP|--group GROUP] [-h|--help] [MSG ...]
 write|write
 
@@ -270,7 +270,7 @@ pcre|pcre
 zlib|zlib
 zcat|zcat
 netids|netids
-more|more [-ds] [-n LINES] [+NUM | +/PATTERN] [FILE...]
+more|more [-cdeflpsu] [-n LINES] [+NUM | +/PATTERN] [FILE...]
 less|less
 top|top
 slabtop|slabtop [-d SEC] [-o] [-s CHAR] [-h|-V]
