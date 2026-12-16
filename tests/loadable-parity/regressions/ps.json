@@ -626,6 +626,17 @@
       "expected_status": 0,
       "stdout": "-c:     PID CLS PRI TTY          TIME CMD\n-cf: UID          PID    PPID CLS PRI STIME TTY          TIME CMD\n-cl: F S   UID     PID    PPID CLS PRI ADDR SZ WCHAN  TTY          TIME CMD\n-cj:     PID    PGID     SID CLS PRI TTY          TIME CMD\n-cF: UID          PID    PPID CLS PRI    SZ   RSS PSR STIME TTY          TIME CMD\n-clf: F S UID          PID    PPID CLS PRI ADDR SZ WCHAN  STIME TTY          TIME CMD\n-cfj: UID          PID    PPID    PGID     SID CLS PRI STIME TTY          TIME CMD\n-cL:     PID     LWP CLS PRI TTY          TIME CMD\n-cT:     PID    SPID CLS PRI TTY          TIME CMD\n-cfL: UID          PID    PPID     LWP NLWP CLS PRI STIME TTY          TIME CMD\n-clL: F S   UID     PID    PPID     LWP CLS PRI ADDR SZ WCHAN  TTY          TIME CMD\n-cP:     PID PSR CLS PRI TTY          TIME CMD\n-cM: LABEL                               PID CLS PRI TTY          TIME CMD\n-clj: F S   UID     PID    PPID    PGID     SID CLS PRI ADDR SZ WCHAN  TTY          TIME CMD\n-cly: S   UID     PID    PPID CLS PRI   RSS    SZ WCHAN  TTY          TIME CMD\n-c -o pid:     PID\n-lj: F S   UID     PID    PPID    PGID     SID  C PRI  NI ADDR SZ WCHAN  TTY          TIME CMD\n TS  19\nTS 19 ?\nerror: modifier -y without format -l makes no sense\n",
       "stderr": "empty"
+    },
+    {
+      "id": "r134-leftover-messages",
+      "kind": "parity",
+      "purpose": "Error messages of lists and sort keys, and -Z with each format.",
+      "requires": [
+        "ps"
+      ],
+      "script": "set +e\nt() { printf '== %s\\n' \"$*\"; \"$@\" 2>&1; echo \"rc $?\"; }\nt ps -o; t ps --format; t ps -p; t ps -C; t ps --sort; t ps --sort foo; t ps -O; t ps -99999; t ps -1x; t ps -0; t ps -p x; t ps -p 1 --width=x\nps -Z | sed 's/ *$//;1!d'; ps -lZ | sed 's/ *$//;1!d'; ps -fZ | sed 's/ *$//;1!d'\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

@@ -2125,6 +2125,14 @@ bps_run (WORD_LIST *list)
                 return EXECUTION_FAILURE;
             }
         }
+        /* -7 is the process 7, as the operand 7 is. */
+        if (!bsd_word && isdigit ((unsigned char) w[1])) {
+            bsd = 1;
+            if (bps_add_pid_list (w + 1, explicit_pids, &n_pids,
+                                  (int) (sizeof explicit_pids / sizeof explicit_pids[0])) < 0)
+                return EXECUTION_FAILURE;
+            continue;
+        }
         if (bsd_word) {
             int b = bps_bsd_word (w);
             if (b < 0) {

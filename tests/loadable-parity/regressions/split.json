@@ -319,6 +319,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt split 'd r'; t split 'no such'; t split f 'no/su ch'; t split -b 1 f no/x; t split -n 2 'd r'; t split -n l/2 dir; t split -n r/2 dir; t split f x 'a b'; split -l 1 --verbose f >&- || echo \"rc $?\"; cat xaa\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "split"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'split -5x g; echo $?; split -0x g; echo $?; split -0 g; echo $?; split -1 g; ls; split -1 -l 1 g; echo $?'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

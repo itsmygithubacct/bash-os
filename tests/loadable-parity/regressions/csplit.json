@@ -142,6 +142,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt csplit missing x; t csplit 'no such' 1; for p in 1x x 0 00 + '' '{1}' /a / /a/x /a/+ /a/-+1 %a%-x ' 1' +1 0x1 99; do t csplit n \"$p\"; done\nfor r in '{2}' '{x}' '{' '{}' '{2' '{*}' '{+1}' '{-1}' '{ 1}'; do t csplit n 3 \"$r\"; done; t csplit n 3 2; t csplit n 2 2 5; rm -f xx*\nfor b in %d%d x %s % %5 %% '' %+d \"%'d\" %#d %ld %.3d%% '%-5x|' '% d' %d% %#x \"%'x\"; do t csplit -b \"$b\" n 2; done; rm -f xx*\nt csplit --s n 2; csplit n 3 >&- || echo \"rc $?\"; cat xx00\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "csplit"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'csplit -n 0 g 2; ls; echo $?'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

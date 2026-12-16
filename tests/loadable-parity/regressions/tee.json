@@ -200,6 +200,28 @@
       ],
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "tee"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'tee x <f >&-'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-leftover-closed",
+      "kind": "parity",
+      "purpose": "A file does not take the place of a closed standard output.",
+      "requires": [
+        "tee"
+      ],
+      "script": "set +e\nprintf 'a\\n' > f\ntee x >&- < f; echo $?; cat x; tee y z >&- < f; echo $?; cat y z\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

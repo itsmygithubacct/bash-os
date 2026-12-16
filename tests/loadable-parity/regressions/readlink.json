@@ -126,7 +126,10 @@
       "id": "multiple-ignore-no-newline",
       "kind": "parity",
       "purpose": "Warn and retain newline or NUL separators with multiple operands even when quiet or when only one target succeeds.",
-      "requires": ["readlink", "ln"],
+      "requires": [
+        "readlink",
+        "ln"
+      ],
       "script": "ln -s one a; ln -s two b; readlink -n a b 2>&1 || exit 2; readlink -nzq a b 2>&1 || exit 3; readlink --no-newline a missing 2>&1",
       "expected_status": 1,
       "stderr": "empty"
@@ -135,7 +138,11 @@
       "id": "canonicalize-f-trailing-slash",
       "kind": "parity",
       "purpose": "Reject a trailing slash on a regular file or a link to it while permitting a missing final component and a directory.",
-      "requires": ["readlink", "ln", "mkdir"],
+      "requires": [
+        "readlink",
+        "ln",
+        "mkdir"
+      ],
       "script": ": > file; ln -s file sym; mkdir dir; readlink -f file/; echo $?; readlink -f missing/ dir/ || exit 2; readlink -vf sym/ 2>&1",
       "expected_status": 1,
       "stderr": "empty"
@@ -148,6 +155,17 @@
         "readlink"
       ],
       "script": "s() { local rc=0; eval \"$1\" 2>&1 || rc=$?; echo \"rc=$rc\"; }\ns 'readlink -Q'\ns 'readlink --bogus'\ns readlink\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "readlink"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'POSIXLY_CORRECT=1 readlink f -f'\n",
       "expected_status": 0,
       "stderr": "empty"
     }

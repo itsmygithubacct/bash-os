@@ -1030,6 +1030,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "rc=0 y\nrc=2 keep\n"
+    },
+    {
+      "id": "r134-leftover-named",
+      "kind": "parity",
+      "purpose": "A named file that a patch creates or deletes.",
+      "requires": [
+        "patch"
+      ],
+      "script": "set +e\nprintf -- '--- f\\n+++ /dev/null\\n@@ -1 +0,0 @@\\n-a\\n' > del; printf -- '--- /dev/null\\n+++ f\\n@@ -0,0 +1 @@\\n+a\\n' > new\npatch f del < /dev/null; echo $?; patch f new < /dev/null; echo $?; patch f new < /dev/null; echo $?; cat f; patch f del < /dev/null; echo $?; ls\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

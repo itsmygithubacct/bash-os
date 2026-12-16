@@ -837,6 +837,17 @@
       "script": "set +e\nmkdir t; cd t\nf() { find \"$@\"; echo \"rc=$?\"; }\nfor o in -o -a , ! -or -and -not; do f . -name a $o; f . -print $o; f . \\( -name a $o \\); done\nfor o in -o -a -or -and; do f . $o -name a; f . -name a -o $o -name b; f . ! $o -name b; done\nf . -name a , , ; f . \\( -name x; f . \\( -name x -o; f . \\(; f . \\( \\); f . -name a \\); f . \\( -name a \\) \\) ; f . -name a \\( \\); f . \\( -name a \\) \\(; f . ! ; f . ! \\( ; f . -quit -o; f . -name a -o -print -o\nfor m in 999 u+q '' /999 -8 77777 a=q u; do f . -perm \"$m\"; done\nf . -exec \\; ; f . -exec echo; f . ! ! -name a; f . \\( -name a \\) \\( -name b \\)\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "find"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'find . -context x; echo $?; find . -wholename '\"'\"'./f/'\"'\"'; echo $?; find . -path '\"'\"'./f/'\"'\"'; echo $?; find . -name '\"'\"'a/b'\"'\"'; echo $?; find -files0-from nosuch; echo $?; find . -files0-from -; echo $?'\nt 'find . >&-'\nt 'find . -daystart -o -print'\nt 'find -- . '\nt 'find . -daystart -o -name f'\nt 'find . \\( -daystart \\)'\nt 'find -- f'\nt 'find -- -x'\nt 'find -- f -name f'\nt 'find -P -- f'\nt 'find -L -- f'\nt 'find . -delete -name f'\nt 'find . -path '\"'\"'./f/'\"'\"''\nt 'find f -printf '\"'\"'%A\\n'\"'\"''\nt 'find f -printf '\"'\"'%T\\n'\"'\"''\nt 'find f -printf '\"'\"'%Tq|%TE|%T+\\n'\"'\"' | cut -c1-5'\nt 'find f -printf '\"'\"'a\\'\"'\"''\nt 'find -Ox f'\nt 'find . -delete; echo $?; ls -A'\nt 'find . -delete -print; echo $?; ls -A'\nt 'find ./ -delete; echo $?; ls -A'\nt 'find . -iwholename '\"'\"'./D/'\"'\"''\nt 'find . -wholename '\"'\"'x/'\"'\"''\nt 'find . -ipath '\"'\"'x/'\"'\"''\nt 'find f -printf '\"'\"'%Aq|%A\\n|%AY\\n'\"'\"' | cut -c1-9'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

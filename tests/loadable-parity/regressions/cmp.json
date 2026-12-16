@@ -249,6 +249,17 @@
       "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\nprintf 'abcdef' > a; printf 'abXdeY' > b; printf 'abc' > c1; printf 'abd' > c2; : > empty\ne cmp -b a b\ne cmp -i 3 a b\ne cmp --verbose a b\ne cmp -i 1:1 a b\ne cmp -l -b c1 c2\ne cmp -i 1K c1 c2\ne cmp -i 0x1 c1 c2\ne cmp -n 2 c1 c2\ne cmp empty c1\ne cmp --bogus\ne cmp -@\ne cmp\ne cmp -n\ne cmp -n x a b\ne cmp -i x a b\ne cmp nosuch a\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "cmp"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'cmp f g >&-'\nt 'cmp -l f g >&-'\nt 'cmp d d'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

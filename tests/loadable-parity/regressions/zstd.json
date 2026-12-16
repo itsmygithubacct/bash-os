@@ -451,6 +451,17 @@
       "expected_status": 0,
       "stderr": "nonempty",
       "stdout": "rc=1 old\nrc=1 old\nrc=1 new\nrc=1 two\n"
+    },
+    {
+      "id": "r134-leftover-same-name",
+      "kind": "parity",
+      "purpose": "--output-dir-flat warns about two files of the same name.",
+      "requires": [
+        "zstd"
+      ],
+      "script": "set +e\nmkdir p q out; echo a > p/f; echo b > q/f; echo c > p/g; echo d > q/g\nzstd --output-dir-flat=out p/f q/f p/g q/g < /dev/null; echo $?; ls out\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

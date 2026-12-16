@@ -70,10 +70,23 @@
       "id": "r76-a3-005-directory",
       "kind": "parity",
       "purpose": "A directory is reported as a directory. A missing file keeps the open error.",
-      "requires": ["sha256sum"],
+      "requires": [
+        "sha256sum"
+      ],
       "script": "sha256sum . || echo rc=$?\nsha256sum nosuch || echo rc=$?",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "sha256sum"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'sha256sum f >&-'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -3466,10 +3466,15 @@ static const struct bashos_pax_hardlink *stored_hardlink(const struct bashos_pax
     return entry;
 }
 
-/* tar: with several operands, or when links are followed, a file with one
-   name can be met twice as well. */
+/* Can the file ST be met again? tar: with several operands, or when links
+   are followed, one with a single name can as well. */
+static int may_meet_again(const struct bashos_pax_write_context *ctx, const struct stat *st){
+    return !ctx->hard_dereference
+           && (st->st_nlink > 1 || (ctx->tar_words && (ctx->many_names || ctx->dereference)));
+}
+
 static int remember_hardlink(struct bashos_pax_write_context *ctx, const struct stat *st, const char *path){
-    if(ctx->hard_dereference || (st->st_nlink < 2 && !(ctx->tar_words && (ctx->many_names || ctx->dereference)))) return 0;
+    if(!may_meet_again(ctx, st)) return 0;
     if(!ctx->links && !(ctx->links = calloc(PAX_LINK_BUCKETS, sizeof *ctx->links))){
         builtin_error("out of memory tracking hardlinks"); return 1;
     }
@@ -4203,7 +4208,7 @@ static int write_member_named(FILE *out, const char *path, const char *arc, stru
     if(ferror(in)) failed = 1;
     if(fclose(in)) failed = 1;
     if(failed || ferror(out)) return 1;
-    if(ctx->hard_dereference) return 0;
+    if(!may_meet_again(ctx, &st)) return 0;
     char *hard = archive_name(ctx, path, XF_HARD);
     if(!hard){ builtin_error("out of memory"); return 1; }
     int rc = remember_hardlink(ctx, &st, hard);

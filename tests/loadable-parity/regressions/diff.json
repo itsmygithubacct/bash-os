@@ -700,6 +700,17 @@
       "script": "set +e\nmkdir A B; ln -s nope A/l; echo 1 > B/l; ln -s nope A/only; ln -s nope B/ob; ln -s n1 A/both; ln -s n2 B/both; mkdir A/d; ln -s nope B/d; echo f > A/f\nfor o in -r -rN -rq -rNq '-r --unidirectional-new-file'; do echo \"== $o\"; diff $o A B; echo \"rc=$?\"; diff $o B A; echo \"rc=$?\"; done\ndiff -N A/l A/f; echo \"rc=$?\"; diff -N nofile A/f; echo \"rc=$?\"; diff -N A/f nofile; echo \"rc=$?\"\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-leftovers",
+      "kind": "parity",
+      "purpose": "Messages, order and odd option values as Debian's command gives them.",
+      "requires": [
+        "diff"
+      ],
+      "script": "set +e\nt() { chmod -R u+rwX w 2>/dev/null; rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > f; printf 'x\\ny\\nz\\n' > g; mkdir d; printf nonl > n; : > e; eval \"$1\") 2>&1; echo \"rc $?\"; }\nt 'diff -u /dev/null g > p; patch nw p; echo $?; cat nw; patch nw p < /dev/null; echo $?'\nt 'diff f g >&-'\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
