@@ -1,0 +1,660 @@
+--- make_cmd.c
++++ make_cmd.c
+@@ -61,6 +61,135 @@
+ #endif
+ static COMMAND *make_until_or_while (enum command_type, COMMAND *, COMMAND *);
+ 
++/* bash-os: sh reports the lines of the script for what runs in $( ). Bash
++   runs a text it has printed from the parsed command, without the blank
++   lines and comments, so the lines are kept beside it: one for every command
++   in the order they are made, which is the same when the text is parsed
++   again. The latest COMSUB_KEPT of them are remembered. */
++#define COMSUB_KEPT	1024
++
++struct comsub_lines
++{
++  char *text;			/* without the space around it */
++  size_t len;
++  int *lines, n;
++};
++
++int bashos_comsub_text;
++
++static struct comsub_lines comsubs[COMSUB_KEPT];
++static int comsubs_next;
++static int *made_lines;		/* of the $( ) being parsed, nested ones too */
++static int made_n, made_size, made_depth;
++static struct { int *lines, n, at; } known_lines;	/* of the text being parsed */
++
++static const char *
++comsub_trim (const char *text, size_t *len)
++{
++  while (whitespace (*text) || *text == '\n')
++    text++;
++  *len = strlen (text);
++  while (*len && (whitespace (text[*len - 1]) || text[*len - 1] == '\n'))
++    (*len)--;
++  return (text);
++}
++
++/* The line of a command made at LINE of what is being parsed. */
++static int
++command_line (int line)
++{
++  if (bashos_dash_mode == 0)
++    return (line);
++  if (known_lines.at < known_lines.n)
++    line = known_lines.lines[known_lines.at++];
++  if (made_depth > 0)
++    {
++      if (made_n == made_size)
++	made_lines = (int *)xrealloc (made_lines, (made_size += 64) * sizeof (int));
++      made_lines[made_n++] = line;
++    }
++  return (line);
++}
++
++/* parse_comsub is about to parse a $( ); the result is for the call below. */
++int
++bashos_comsub_begin (void)
++{
++  made_depth++;
++  return (made_n);
++}
++
++/* It has, and TEXT is what will be run; null if it failed. */
++void
++bashos_comsub_end (int begun, const char *text)
++{
++  struct comsub_lines *c;
++  size_t len;
++
++  if (text && made_n > begun)
++    {
++      c = &comsubs[comsubs_next];
++      comsubs_next = (comsubs_next + 1) % COMSUB_KEPT;
++      FREE (c->text);
++      FREE (c->lines);
++      text = comsub_trim (text, &len);
++      c->text = substring (text, 0, len);
++      c->len = len;
++      c->n = made_n - begun;
++      c->lines = (int *)xmalloc (c->n * sizeof (int));
++      memcpy (c->lines, made_lines + begun, c->n * sizeof (int));
++    }
++  if (made_depth > 0 && --made_depth == 0)
++    made_n = 0;
++}
++
++/* The commands of the text parsed next are those of the $( ) TEXT, which
++   runs at LINE; null: of some other text. Returns what to give to
++   bashos_comsub_unuse afterwards. */
++void *
++bashos_comsub_use (const char *text, int line)
++{
++  struct comsub_lines *best;
++  void *old;
++  size_t len;
++  int i, far, best_far;
++
++  old = xmalloc (sizeof (known_lines));
++  memcpy (old, &known_lines, sizeof (known_lines));
++  known_lines.lines = 0;
++  known_lines.n = known_lines.at = 0;
++  if (text == 0 || bashos_dash_mode == 0)
++    return (old);
++  text = comsub_trim (text, &len);
++  for (best = 0, best_far = i = 0; i < COMSUB_KEPT && comsubs[i].text; i++)
++    if (comsubs[i].len == len && memcmp (comsubs[i].text, text, len) == 0)
++      {
++	/* The same text can be in several places. */
++	far = comsubs[i].lines[0] - line;
++	far = far < 0 ? -far : far;
++	if (best == 0 || far <= best_far)
++	  {
++	    best = &comsubs[i];
++	    best_far = far;
++	  }
++      }
++  if (best)
++    {
++      known_lines.n = best->n;
++      known_lines.lines = (int *)xmalloc (best->n * sizeof (int));
++      memcpy (known_lines.lines, best->lines, best->n * sizeof (int));
++    }
++  return (old);
++}
++
++void
++bashos_comsub_unuse (void *old)
++{
++  FREE (known_lines.lines);
++  memcpy (&known_lines, old, sizeof (known_lines));
++  free (old);
++}
++
+ void
+ cmd_init (void)
+ {
+@@ -193,7 +322,7 @@
+   temp = (FOR_COM *)xmalloc (sizeof (FOR_COM));
+   temp->flags = 0;
+   temp->name = name;
+-  temp->line = lineno;
++  temp->line = command_line (lineno);
+   temp->map_list = map_list;
+   temp->action = action;
+   return (make_command (type, (SIMPLE_COM *)temp));
+@@ -296,7 +425,7 @@
+ 
+   temp = (ARITH_FOR_COM *)xmalloc (sizeof (ARITH_FOR_COM));
+   temp->flags = 0;
+-  temp->line = lineno;
++  temp->line = command_line (lineno);
+   temp->init = init ? init : make_arith_for_expr ("1");
+   temp->test = test ? test : make_arith_for_expr ("1");
+   temp->step = step ? step : make_arith_for_expr ("1");
+@@ -328,7 +457,7 @@
+ 
+   temp = (CASE_COM *)xmalloc (sizeof (CASE_COM));
+   temp->flags = 0;
+-  temp->line = lineno;
++  temp->line = command_line (lineno);
+   temp->word = word;
+   temp->clauses = REVERSE_LIST (clauses, PATTERN_LIST *);
+   return (make_command (cm_case, (SIMPLE_COM *)temp));
+@@ -395,7 +524,7 @@
+   command->value.Arith = temp = (ARITH_COM *)xmalloc (sizeof (ARITH_COM));
+ 
+   temp->flags = 0;
+-  temp->line = line_number;
++  temp->line = command_line (line_number);
+   temp->exp = exp;
+ 
+   command->type = cm_arith;
+@@ -417,7 +546,7 @@
+ 
+   temp = (COND_COM *)xmalloc (sizeof (COND_COM));
+   temp->flags = 0;
+-  temp->line = line_number;
++  temp->line = command_line (line_number);
+   temp->type = type;
+   temp->op = op;
+   temp->left = left;
+@@ -458,7 +587,7 @@
+   command->value.Simple = temp = (SIMPLE_COM *)xmalloc (sizeof (SIMPLE_COM));
+ 
+   temp->flags = 0;
+-  temp->line = line;
++  temp->line = command_line (line);
+   temp->words = (WORD_LIST *)NULL;
+   temp->redirects = (REDIRECT *)NULL;
+ 
+@@ -739,7 +868,7 @@
+   temp = (FUNCTION_DEF *)xmalloc (sizeof (FUNCTION_DEF));
+   temp->command = command;
+   temp->name = name;
+-  temp->line = lineno;
++  temp->line = command_line (lineno);
+   temp->flags = 0;
+   command->line = lstart;
+ 
+@@ -782,7 +911,7 @@
+   temp = (SUBSHELL_COM *)xmalloc (sizeof (SUBSHELL_COM));
+   temp->command = command;
+   temp->flags = CMD_WANT_SUBSHELL;
+-  temp->line = line_number;
++  temp->line = command_line (line_number);
+   return (make_command (cm_subshell, (SIMPLE_COM *)temp));
+ }
+ 
+--- make_cmd.h
++++ make_cmd.h
+@@ -69,4 +69,11 @@
+ 
+ extern COMMAND *connect_async_list (COMMAND *, COMMAND *, int);
+ 
++/* bash-os, as sh: the script's lines for the commands of a $( ). */
++extern int bashos_comsub_text;	/* the next parse_and_execute runs one */
++extern int bashos_comsub_begin (void);
++extern void bashos_comsub_end (int, const char *);
++extern void *bashos_comsub_use (const char *, int);
++extern void bashos_comsub_unuse (void *);
++
+ #endif /* !_MAKE_CMD_H */
+--- parse.y
++++ parse.y
+@@ -308,6 +308,9 @@
+ /* Either zero or EOF. */
+ static int shell_input_line_terminator;
+ 
++/* bash-os: the last line read had no newline. */
++static int input_unended;
++
+ /* This implements one-character lookahead/lookbehind across physical input
+    lines, to avoid something being lost because it's pushed back with
+    shell_ungetc when we're at the start of a line. */
+@@ -2618,6 +2621,8 @@
+ 
+ 	      if (i == 0)
+ 		shell_input_line_terminator = EOF;
++	      else
++		input_unended = 1;
+ 
+ 	      if (bash_input.type == st_bstream && fd_berror (default_buffered_input))
+ 		shell_input_line_terminator = READERR;
+@@ -2643,6 +2648,7 @@
+ 	    {
+ 	      shell_input_line[--i] = '\0';
+ 	      current_command_line_count++;
++	      input_unended = 0;
+ 	      break;
+ 	    }
+ 
+@@ -4479,7 +4485,7 @@
+ {
+   int peekc, r;
+   int dolbrace_spec, local_extglob, was_extpat;
+-  int start_lineno, save_lineno;
++  int start_lineno, save_lineno, begun;
+   int was_word, was_newline, was_semi, was_amp;
+   char *ret, *tcmd;
+   size_t retlen;
+@@ -4522,6 +4528,7 @@
+   /*debug_parser(1);*/
+   start_lineno = line_number;
+   save_lineno = simplecmd_lineno;
++  begun = bashos_comsub_begin ();
+ 
+   save_parser_state (&ps);
+ 
+@@ -4605,6 +4612,8 @@
+       shell_eof_token = ps.eof_token;
+       expand_aliases = ps.expand_aliases;
+ 
++      bashos_comsub_end (begun, (char *)NULL);
++
+       /* yyparse() has already called yyerror() and reset_parser(), so we set
+ 	 PST_NOERROR to avoid a redundant error message. */
+       parser_state |= PST_NOERROR;
+@@ -4640,6 +4649,7 @@
+     {
+ INTERNAL_DEBUG(("current_token (%d) != shell_eof_token (%c)", current_token, shell_eof_token));
+       token_to_read = current_token;
++      bashos_comsub_end (begun, (char *)NULL);
+ 
+       /* If we get here we can check eof_encountered and if it's 1 but the
+ 	 previous EOF_Reached test didn't succeed, we can assume that the shell
+@@ -4662,6 +4672,7 @@
+   simplecmd_lineno = save_lineno;
+ 
+   tcmd = print_comsub (parsed_command);		/* returns static memory */
++  bashos_comsub_end (begun, tcmd);
+   retlen = strlen (tcmd);
+   if (open == '(')			/* ) */
+     {
+@@ -4720,6 +4731,7 @@
+   sh_parser_state_t ps;
+   sh_input_line_state_t ls;
+   size_t orig_ind;
++  void *lines;
+   int nc, sflags, start_lineno, local_extglob, funsub, closer;
+   int save_lineno;
+   char *ret, *ep, *ostring;
+@@ -4777,7 +4789,9 @@
+ 
+   token_to_read = funsub ? DOLBRACE : DOLPAREN;			/* let's trick the parser */
+ 
++  lines = bashos_comsub_use ((char *)NULL, 0);
+   nc = parse_string (string, "command substitution", sflags, (COMMAND **)NULL, &ep);
++  bashos_comsub_unuse (lines);
+ 
+   /* Should we save and restore the bison/yacc lookahead token (yychar) here?
+      Or only if it's not YYEMPTY? */
+@@ -7016,9 +7030,13 @@
+       bash_input.location.string && *bash_input.location.string == '\0')
+     at_eof = 1;
+   lineno = line_number;
+-  /* bash ends a -c string with a newline that dash does not count */
+-  if (at_eof && bash_input.type == st_string && lineno > 1)
+-    lineno--;
++  /* dash counts the newlines it has read. bash adds one to a last line
++     without and counts it, but not the last one of a string. */
++  if (close || (at_eof && bash_input.type != st_string))
++    lineno -= input_unended;
++  else if (bash_input.type == st_string && input_unended == 0 &&
++	   (at_eof || (syntax_msg && STREQN (syntax_msg, "end of file", 11))))
++    lineno++;
+   /* dash has counted the newline it read */
+   if (close == 0 && syntax_msg && syntax_at_newline)
+     lineno++;
+--- y.tab.c
++++ y.tab.c
+@@ -358,6 +358,9 @@
+ /* Either zero or EOF. */
+ static int shell_input_line_terminator;
+ 
++/* bash-os: the last line read had no newline. */
++static int input_unended;
++
+ /* This implements one-character lookahead/lookbehind across physical input
+    lines, to avoid something being lost because it's pushed back with
+    shell_ungetc when we're at the start of a line. */
+@@ -4977,6 +4980,8 @@
+ 
+ 	      if (i == 0)
+ 		shell_input_line_terminator = EOF;
++	      else
++		input_unended = 1;
+ 
+ 	      if (bash_input.type == st_bstream && fd_berror (default_buffered_input))
+ 		shell_input_line_terminator = READERR;
+@@ -5002,6 +5007,7 @@
+ 	    {
+ 	      shell_input_line[--i] = '\0';
+ 	      current_command_line_count++;
++	      input_unended = 0;
+ 	      break;
+ 	    }
+ 
+@@ -6838,7 +6844,7 @@
+ {
+   int peekc, r;
+   int dolbrace_spec, local_extglob, was_extpat;
+-  int start_lineno, save_lineno;
++  int start_lineno, save_lineno, begun;
+   int was_word, was_newline, was_semi, was_amp;
+   char *ret, *tcmd;
+   size_t retlen;
+@@ -6881,6 +6887,7 @@
+   /*debug_parser(1);*/
+   start_lineno = line_number;
+   save_lineno = simplecmd_lineno;
++  begun = bashos_comsub_begin ();
+ 
+   save_parser_state (&ps);
+ 
+@@ -6964,6 +6971,8 @@
+       shell_eof_token = ps.eof_token;
+       expand_aliases = ps.expand_aliases;
+ 
++      bashos_comsub_end (begun, (char *)NULL);
++
+       /* yyparse() has already called yyerror() and reset_parser(), so we set
+ 	 PST_NOERROR to avoid a redundant error message. */
+       parser_state |= PST_NOERROR;
+@@ -6999,6 +7008,7 @@
+     {
+ INTERNAL_DEBUG(("current_token (%d) != shell_eof_token (%c)", current_token, shell_eof_token));
+       token_to_read = current_token;
++      bashos_comsub_end (begun, (char *)NULL);
+ 
+       /* If we get here we can check eof_encountered and if it's 1 but the
+ 	 previous EOF_Reached test didn't succeed, we can assume that the shell
+@@ -7021,6 +7031,7 @@
+   simplecmd_lineno = save_lineno;
+ 
+   tcmd = print_comsub (parsed_command);		/* returns static memory */
++  bashos_comsub_end (begun, tcmd);
+   retlen = strlen (tcmd);
+   if (open == '(')			/* ) */
+     {
+@@ -7079,6 +7090,7 @@
+   sh_parser_state_t ps;
+   sh_input_line_state_t ls;
+   size_t orig_ind;
++  void *lines;
+   int nc, sflags, start_lineno, local_extglob, funsub, closer;
+   int save_lineno;
+   char *ret, *ep, *ostring;
+@@ -7136,7 +7148,9 @@
+ 
+   token_to_read = funsub ? DOLBRACE : DOLPAREN;			/* let's trick the parser */
+ 
++  lines = bashos_comsub_use ((char *)NULL, 0);
+   nc = parse_string (string, "command substitution", sflags, (COMMAND **)NULL, &ep);
++  bashos_comsub_unuse (lines);
+ 
+   /* Should we save and restore the bison/yacc lookahead token (yychar) here?
+      Or only if it's not YYEMPTY? */
+@@ -9375,9 +9389,13 @@
+       bash_input.location.string && *bash_input.location.string == '\0')
+     at_eof = 1;
+   lineno = line_number;
+-  /* bash ends a -c string with a newline that dash does not count */
+-  if (at_eof && bash_input.type == st_string && lineno > 1)
+-    lineno--;
++  /* dash counts the newlines it has read. bash adds one to a last line
++     without and counts it, but not the last one of a string. */
++  if (close || (at_eof && bash_input.type != st_string))
++    lineno -= input_unended;
++  else if (bash_input.type == st_string && input_unended == 0 &&
++	   (at_eof || (syntax_msg && STREQN (syntax_msg, "end of file", 11))))
++    lineno++;
+   /* dash has counted the newline it read */
+   if (close == 0 && syntax_msg && syntax_at_newline)
+     lineno++;
+--- subst.c
++++ subst.c
+@@ -7420,6 +7420,7 @@
+       else
+ 	{
+ 	  subshell_level++;
++	  bashos_comsub_text = 1;
+ 	  rc = parse_and_execute (string, "command substitution", pflags|SEVAL_NOHIST);
+ 	  /* leave subshell level intact for any exit trap */
+ 	}
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -5241,7 +5241,9 @@
+ 	    }
+ 	  else		/* function */
+ 	    {
+-	      if (result == EX_USAGE)
++	      if (bashos_dash_mode && result == return_catch_value)
++		;		/* bash-os: `return 300' */
++	      else if (result == EX_USAGE)
+ 		result = EX_BADUSAGE;
+ 	      else if (result > EX_SHERRBASE)
+ 		result = builtin_status (result);
+@@ -6008,6 +6010,13 @@
+     unwind_protect_pointer (currently_executing_command);
+   fc = tc;
+ 
++  if (bashos_dash_bad_local && bashos_dash_bad_local_level >= variable_context)
++    {
++      /* Left over from a function that an interactive shell gave up. */
++      FREE (bashos_dash_bad_local);
++      bashos_dash_bad_local = 0;
++    }
++
+   from_return_trap = 0;
+ 
+   return_catch_flag++;
+@@ -6054,6 +6063,15 @@
+       showing_function_line = 0;
+     }
+ 
++  if (bashos_dash_bad_local && bashos_dash_bad_local_level == variable_context)
++    {
++      report_error ("%s: bad variable name", bashos_dash_bad_local);
++      FREE (bashos_dash_bad_local);
++      bashos_dash_bad_local = 0;
++      last_command_exit_value = EX_BADUSAGE;
++      jump_to_top_level (interactive_shell ? DISCARD : ERREXIT);
++    }
++
+   /* If we have a local copy of OPTIND, note it in the saved getopts state. */
+   gv = find_variable ("OPTIND");
+   if (gv && gv->context == variable_context)
+--- builtins/common.h
++++ builtins/common.h
+@@ -86,6 +86,8 @@
+ extern void builtin_warning (const char *, ...)  __attribute__((__format__ (printf, 1, 2)));
+ extern void builtin_usage (void);
+ extern void bashos_dash_fatal (void);
++extern char *bashos_dash_bad_local;
++extern int bashos_dash_bad_local_level;
+ struct job;
+ /* bashos-dash.h: the built-in commands of sh */
+ extern char *j_strsignal (int);	/* jobs.c */
+--- builtins/bashos-dash.h
++++ builtins/bashos-dash.h
+@@ -1391,10 +1391,15 @@
+   return (dash_check_names (dash_args, 0) ? EX_USAGE : f (dash_args));
+ }
+ 
++/* dash reads the name in `local a-b=1' only when the function ends and the
++   variable goes away: the body runs, then the script stops. */
++char *bashos_dash_bad_local;
++int bashos_dash_bad_local_level;	/* variable_context of that function */
++
+ static int
+ dash_local (WORD_LIST *list)
+ {
+-  WORD_LIST *l;
++  WORD_LIST *l, *good;
+ 
+   if (variable_context && list == 0)
+     return (EXECUTION_SUCCESS);
+@@ -1404,6 +1409,23 @@
+ 	{
+ 	  WORD_LIST one = { 0, l->word };
+ 
++	  if (dash_name_length (l->word->word) == 0 && strchr (l->word->word, '='))
++	    {
++	      if (bashos_dash_bad_local == 0 || bashos_dash_bad_local_level < variable_context)
++		{
++		  FREE (bashos_dash_bad_local);
++		  bashos_dash_bad_local = substring (l->word->word, 0, strcspn (l->word->word, "="));
++		  bashos_dash_bad_local_level = variable_context;
++		}
++	      /* The names around it are still made local. */
++	      for (good = list; good != l; good = good->next)
++		{
++		  one.word = good->word;
++		  if (dash_local (&one) != EXECUTION_SUCCESS)
++		    return (EX_USAGE);
++		}
++	      return (l->next ? dash_local (l->next) : EXECUTION_SUCCESS);
++	    }
+ 	  if (dash_check_names (&one, 0))
+ 	    return (EX_USAGE);
+ 	}
+--- builtins/return.def
++++ builtins/return.def
+@@ -56,22 +56,28 @@
+ int
+ return_builtin (WORD_LIST *list)
+ {
++  int bad;
++
+   if (bashos_dash_mode == 0)
+     CHECK_HELPOPT (list);
+ 
+   return_catch_value = get_exitstat (list);
++  bad = return_catch_value > EX_SHERRBASE;
++  /* bash-os: in dash, `return 300' is 300 to the caller, not 44. */
++  if (bashos_dash_mode)
++    bad = list && bashos_dash_number (list->word->word, &return_catch_value) == 0;
+   /* return is a special builtin, so non-interactive shells in posix mode
+      exit on an invalid numeric argument. We have to do it this way because
+      the return_catch targets aren't set up to deal with EXITSHELL, so we
+      just jump_to_top_level directly. */
+-  if (interactive_shell == 0 && posixly_correct && executing_command_builtin == 0 && return_catch_value > EX_SHERRBASE)
++  if (interactive_shell == 0 && posixly_correct && executing_command_builtin == 0 && bad)
+     return (return_catch_value);
+ 
+   if (return_catch_flag)
+     sh_longjmp (return_catch, 1);
+   /* bash-os: in dash, `return' outside a function or sourced script ends
+      the script as `exit' does. An invalid number was reported above. */
+-  else if (bashos_dash_mode && interactive_shell == 0 && return_catch_value <= EX_SHERRBASE)
++  else if (bashos_dash_mode && interactive_shell == 0 && bad == 0)
+     {
+       last_command_exit_value = return_catch_value;
+       jump_to_top_level (EXITBLTIN);
+--- builtins/evalstring.c
++++ builtins/evalstring.c
+@@ -237,6 +237,11 @@
+   orig_string = string;
+   /* Unwind protect this invocation of parse_and_execute (). */
+   begin_unwind_frame (tag);
++  /* As sh: the commands of a $( ) have the lines they had in the script. */
++  add_unwind_protect (bashos_comsub_unuse,
++		      bashos_comsub_use (STREQ (tag, PE_TAG) && bashos_comsub_text ? string : (char *)NULL,
++					 line_number));
++  bashos_comsub_text = 0;
+   unwind_protect_int (parse_and_execute_level);
+   unwind_protect_jmp_buf (top_level);
+   unwind_protect_int (indirection_level);
+--- builtins/getopt.c
++++ builtins/getopt.c
+@@ -215,8 +215,21 @@
+ void
+ sh_getopt_restore_state (char **argv)
+ {
+-  if (nextchar && argv && argv[sh_curopt])
+-    nextchar = argv[sh_curopt] + sh_charindex;
++  size_t len;
++  int i;
++
++  if (nextchar == 0)
++    return;
++  /* bash-os: the arguments can be others than at the last call; stay within
++     the word there is now. */
++  for (i = 0; argv && argv[i] && i < sh_curopt; i++)
++    ;
++  nextchar = argv ? argv[i] : 0;
++  if (nextchar)
++    {
++      len = strlen (nextchar);
++      nextchar += (size_t)sh_charindex < len ? (size_t)sh_charindex : len;
++    }
+ }
+ 
+ sh_getopt_state_t *
+--- builtins/exec.def
++++ builtins/exec.def
+@@ -347,7 +347,8 @@
+ failed_exec:
+   FREE (command);
+ 
+-  if (subshell_environment || (interactive == 0 && no_exit_on_failed_exec == 0))
++  if (subshell_environment || (interactive == 0 && no_exit_on_failed_exec == 0) ||
++      bashos_dash_mode)		/* dash leaves an interactive shell too */
+     exit_shell (last_command_exit_value = exit_value);
+ 
+   if (args)
+--- builtins/eval.def
++++ builtins/eval.def
+@@ -44,6 +44,8 @@
+ #include "bashgetopt.h"
+ #include "common.h"
+ 
++extern int line_number;
++
+ /* Parse the string that these words make, and execute the command found. */
+ int
+ eval_builtin (WORD_LIST *list)
+@@ -61,6 +63,9 @@
+       begin_unwind_frame ("eval context");
+       unwind_protect_pointer (bashos_dash_context);
+       bashos_dash_context = "eval";
++      /* dash counts the lines of the text from 1 */
++      unwind_protect_int (line_number);
++      line_number = 1;
+       r = evalstring (string_list (list), "eval", SEVAL_NOHIST|SEVAL_NOOPTIMIZE);
+       run_unwind_frame ("eval context");
+       return r;
+--- shell.c
++++ shell.c
+@@ -647,6 +647,8 @@
+       int emacs_term, in_emacs;
+ 
+       term = get_string_value ("TERM");
++      if (term == 0)		/* bash-os: sh does not set it */
++	term = "dumb";
+       emacs = get_string_value ("EMACS");
+       inside_emacs = get_string_value ("INSIDE_EMACS");
+ 
