@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Lay command paths into an image root. Does not replace /bin/bash-os.
 # Usage: install.sh ROOT
 set -eu
@@ -12,10 +12,13 @@ mkdir -p "$root/bin" "$root/usr/bin" "$root/usr/lib/bash-os" \
 cp -f "$tools/exec-builtin.sh" "$root/usr/lib/bash-os/exec-builtin"
 chmod 755 "$root/usr/lib/bash-os/exec-builtin"
 
-for name in cat dd grep sed awk gzip; do
+# sh finds these commands only through PATH, as dash does, and Debian's
+# scripts run under sh. Keep any external program already in place.
+while IFS='|' read -r name _; do
+    [[ -n $name && $name != bash && $name != sh && ! -e $root/usr/bin/$name ]] || continue
     ln -sfn /usr/lib/bash-os/exec-builtin "$root/usr/bin/$name"
     ln -sfn /usr/lib/bash-os/exec-builtin "$root/bin/$name"
-done
+done < "$root/usr/share/bash-os/loadables.list"
 ln -sfn /bin/bash-os "$root/usr/bin/bash"
 ln -sfn /bin/bash-os "$root/usr/bin/sh"
 ln -sfn /bin/bash-os "$root/opt/bash-reference/bin/bash"
