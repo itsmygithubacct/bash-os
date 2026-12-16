@@ -1041,11 +1041,6 @@ date_main (WORD_LIST *list)
             continue;
         }
         if (!strncmp (w, "--date=", 7)) {
-            if (w[7] == '\0') {
-                builtin_error ("--date needs STRING");
-                builtin_usage ();
-                return EXECUTION_FAILURE;
-            }
             date_str = w + 7;
             list = list->next;
             continue;
