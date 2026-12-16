@@ -15,7 +15,7 @@
     "GNU recovered-error statuses and unambiguous bare file operands, with explicit strict-status contracts"
   ],
   "exclusions": [
-    "Syntax/runtime diagnostic wording and complete final statements without a newline remain documented differences. Default stdin/file invocation compares actual GNU recovery statuses; explicit -e/-f and --strict-errors retain failing statuses.",
+    "Syntax/runtime diagnostic wording remains a documented difference. Default stdin/file invocation compares actual GNU recovery statuses; explicit -e/-f and --strict-errors retain failing statuses.",
     "Interactive readline and terminal rendering need a PTY fixture; no terminal is allocated by this runner.",
     "This suite does not claim coverage of every language production, warning, resource limit or diagnostic wording."
   ],

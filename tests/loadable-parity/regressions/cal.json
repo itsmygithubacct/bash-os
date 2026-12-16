@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "cal",
-  "reference": "util-linux 2.41 cal, built from the kernel.org release tarball (configure --disable-all-programs --enable-cal) because the reference host has no cal; its stdout under LC_ALL=C TZ=UTC is recorded as each contract's expected stdout. No expected value is taken from bash-os output. The runner's reference PATH has no cal, so these are contracts.",
+  "reference": "util-linux 2.41 cal, built from the kernel.org release tarball (configure --disable-all-programs --enable-cal) because the reference host has no cal; its stdout under LC_ALL=C TZ=UTC is recorded as each contract's expected stdout. No expected value is taken from bash-os output. The runner's reference PATH has no cal, so these are contracts. The cases about -m, -d, operands and errors were recorded with the cal of Debian 13, which is the ncal package's and differs from util-linux there.",
   "coverage": [
     "G69: -w week numbers in util-linux's horizontal layout, US (Sunday) and ISO 8601 (-m) numbering, Julian cells, the 1752 reform, three-month spans and whole years, bundled short options; invalid months and years exit 1.",
     "Guest compatibility pass 5 (G74/G83): pass5-month-names, pass5-y-flag-anywhere, pass5-day-month-year, pass5-operand-diagnostics, pass5-option-order-and-forms."
@@ -24,7 +24,7 @@
       "id": "week-iso-month",
       "kind": "contract",
       "purpose": "G69: -w with -m numbers weeks by ISO 8601, so 1-3 January 2021 are week 53 of 2020.",
-      "script": "cal -w -m 1 2021",
+      "script": "cal -w -M 1 2021",
       "stdout": "      January 2021     \n   Mo Tu We Th Fr Sa Su\n53              1  2  3\n 1  4  5  6  7  8  9 10\n 2 11 12 13 14 15 16 17\n 3 18 19 20 21 22 23 24\n 4 25 26 27 28 29 30 31\n                       \n",
       "expected_status": 0,
       "stderr": "empty"
@@ -33,7 +33,7 @@
       "id": "week-iso-bundled",
       "kind": "contract",
       "purpose": "G69: bundled -wm; ISO week 1 of 2025 starts on Monday 30 December 2024.",
-      "script": "cal -wm 12 2024",
+      "script": "cal -wM 12 2024",
       "stdout": "     December 2024     \n   Mo Tu We Th Fr Sa Su\n48                    1\n49  2  3  4  5  6  7  8\n50  9 10 11 12 13 14 15\n51 16 17 18 19 20 21 22\n52 23 24 25 26 27 28 29\n 1 30 31               \n",
       "expected_status": 0,
       "stderr": "empty"
@@ -87,28 +87,10 @@
       "id": "week-iso-year-view",
       "kind": "contract",
       "purpose": "G69: a whole ISO-week year beginning in week 53.",
-      "script": "cal -wm 2021",
+      "script": "cal -wM 2021",
       "stdout": "                                    2021                                   \n\n        January                   February                   March         \n   Mo Tu We Th Fr Sa Su      Mo Tu We Th Fr Sa Su      Mo Tu We Th Fr Sa Su\n53              1  2  3    5  1  2  3  4  5  6  7    9  1  2  3  4  5  6  7\n 1  4  5  6  7  8  9 10    6  8  9 10 11 12 13 14   10  8  9 10 11 12 13 14\n 2 11 12 13 14 15 16 17    7 15 16 17 18 19 20 21   11 15 16 17 18 19 20 21\n 3 18 19 20 21 22 23 24    8 22 23 24 25 26 27 28   12 22 23 24 25 26 27 28\n 4 25 26 27 28 29 30 31                             13 29 30 31            \n                                                                           \n         April                      May                       June         \n   Mo Tu We Th Fr Sa Su      Mo Tu We Th Fr Sa Su      Mo Tu We Th Fr Sa Su\n13           1  2  3  4   17                 1  2   22     1  2  3  4  5  6\n14  5  6  7  8  9 10 11   18  3  4  5  6  7  8  9   23  7  8  9 10 11 12 13\n15 12 13 14 15 16 17 18   19 10 11 12 13 14 15 16   24 14 15 16 17 18 19 20\n16 19 20 21 22 23 24 25   20 17 18 19 20 21 22 23   25 21 22 23 24 25 26 27\n17 26 27 28 29 30         21 24 25 26 27 28 29 30   26 28 29 30            \n                          22 31                                            \n          July                     August                  September       \n   Mo Tu We Th Fr Sa Su      Mo Tu We Th Fr Sa Su      Mo Tu We Th Fr Sa Su\n26           1  2  3  4   30                    1   35        1  2  3  4  5\n27  5  6  7  8  9 10 11   31  2  3  4  5  6  7  8   36  6  7  8  9 10 11 12\n28 12 13 14 15 16 17 18   32  9 10 11 12 13 14 15   37 13 14 15 16 17 18 19\n29 19 20 21 22 23 24 25   33 16 17 18 19 20 21 22   38 20 21 22 23 24 25 26\n30 26 27 28 29 30 31      34 23 24 25 26 27 28 29   39 27 28 29 30         \n                          35 30 31                                         \n        October                   November                  December       \n   Mo Tu We Th Fr Sa Su      Mo Tu We Th Fr Sa Su      Mo Tu We Th Fr Sa Su\n39              1  2  3   44  1  2  3  4  5  6  7   48        1  2  3  4  5\n40  4  5  6  7  8  9 10   45  8  9 10 11 12 13 14   49  6  7  8  9 10 11 12\n41 11 12 13 14 15 16 17   46 15 16 17 18 19 20 21   50 13 14 15 16 17 18 19\n42 18 19 20 21 22 23 24   47 22 23 24 25 26 27 28   51 20 21 22 23 24 25 26\n43 25 26 27 28 29 30 31   48 29 30                  52 27 28 29 30 31      \n                                                                           \n",
       "expected_status": 0,
       "stderr": "empty"
-    },
-    {
-      "id": "invalid-month-status",
-      "kind": "contract",
-      "purpose": "G69: an out-of-range month exits 1 with util-linux's diagnostic, as does an invalid year.",
-      "script": "for a in '13 2024' '0 2024' '1 0' '1x 2024'; do rc=0; cal $a || rc=$?; echo \"$a rc=$rc\"; done",
-      "stdout": "13 2024 rc=1\n0 2024 rc=1\n1 0 rc=1\n1x 2024 rc=1\n",
-      "expected_status": 0,
-      "stderr": "nonempty"
-    },
-    {
-      "id": "pass5-month-names",
-      "kind": "contract",
-      "purpose": "G83: util-linux month names and abbreviations, any case, equal the numeric month; a bad name keeps util-linux's message.",
-      "script": "[[ $(cal feb 2024) == \"$(cal 2 2024)\" && $(cal February 2024) == \"$(cal 2 2024)\" && $(cal SEP 2024) == \"$(cal 9 2024)\" ]] && echo names; { cal fe 2024 || echo rc=$?; } 2>&1 | sed 's/^fixture: line [0-9]*: //'",
-      "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "names\ncal: unknown month name: fe\nrc=1\n"
     },
     {
       "id": "pass5-y-flag-anywhere",
@@ -120,31 +102,58 @@
       "stdout": "year-views\n"
     },
     {
-      "id": "pass5-day-month-year",
+      "id": "debian-options",
       "kind": "contract",
-      "purpose": "G83: three operands are DAY MONTH YEAR (the month holding that day); a day past the month's end is rejected.",
-      "script": "[[ $(cal 29 2 2024) == \"$(cal 2 2024)\" ]] && echo dmy; { cal 29 2 2023 || echo rc=$?; } 2>&1 | sed 's/^fixture: line [0-9]*: //'",
+      "purpose": "r134-a6-015, 016, 017: a month given with -m as a number, a name, or the next or last one, the current month set with -d, the spans, and errors with status 64, as the cal of the ncal package has them.",
+      "script": "r() { echo \"-- cal $*\"; rc=0; cal \"$@\" 2>err || rc=$?; echo \"rc=$rc\"; sed -n '/^cal: [^i]/p' err; }\nr -m 2 2024; r -m feb 2024; r -d 2024-05; r -d 2024-05 -m 2f; r -d 2024-05 -m 8p; r -3 -d 2024-01; r -A 1 -m 12 2023\nr 13 2024; r 0 2024; r 2 0; r 2 10000; r -d 2024-13; r -3 2024\nfor a in \"-z\" \"1 2 2024\" \"-m\" \"-w x y z\"; do rc=0; cal $a >/dev/null 2>&1 || rc=$?; echo \"cal $a: $rc\"; done\n",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "dmy\ncal: illegal day value: use 1-28\nrc=1\n"
+      "stdout": "-- cal -m 2 2024\n   February 2024      \nSu Mo Tu We Th Fr Sa  \n             1  2  3  \n 4  5  6  7  8  9 10  \n11 12 13 14 15 16 17  \n18 19 20 21 22 23 24  \n25 26 27 28 29        \n                      \nrc=0\n-- cal -m feb 2024\n   February 2024      \nSu Mo Tu We Th Fr Sa  \n             1  2  3  \n 4  5  6  7  8  9 10  \n11 12 13 14 15 16 17  \n18 19 20 21 22 23 24  \n25 26 27 28 29        \n                      \nrc=0\n-- cal -d 2024-05\n      May 2024        \nSu Mo Tu We Th Fr Sa  \n          1  2  3  4  \n 5  6  7  8  9 10 11  \n12 13 14 15 16 17 18  \n19 20 21 22 23 24 25  \n26 27 28 29 30 31     \n                      \nrc=0\n-- cal -d 2024-05 -m 2f\n   February 2025      \nSu Mo Tu We Th Fr Sa  \n                   1  \n 2  3  4  5  6  7  8  \n 9 10 11 12 13 14 15  \n16 17 18 19 20 21 22  \n23 24 25 26 27 28     \n                      \nrc=0\n-- cal -d 2024-05 -m 8p\n    August 2023       \nSu Mo Tu We Th Fr Sa  \n       1  2  3  4  5  \n 6  7  8  9 10 11 12  \n13 14 15 16 17 18 19  \n20 21 22 23 24 25 26  \n27 28 29 30 31        \n                      \nrc=0\n-- cal -3 -d 2024-01\n   December 2023          January 2024         February 2024      \nSu Mo Tu We Th Fr Sa  Su Mo Tu We Th Fr Sa  Su Mo Tu We Th Fr Sa  \n                1  2      1  2  3  4  5  6               1  2  3  \n 3  4  5  6  7  8  9   7  8  9 10 11 12 13   4  5  6  7  8  9 10  \n10 11 12 13 14 15 16  14 15 16 17 18 19 20  11 12 13 14 15 16 17  \n17 18 19 20 21 22 23  21 22 23 24 25 26 27  18 19 20 21 22 23 24  \n24 25 26 27 28 29 30  28 29 30 31           25 26 27 28 29        \n31                                                                \nrc=0\n-- cal -A 1 -m 12 2023\n   December 2023          January 2024      \nSu Mo Tu We Th Fr Sa  Su Mo Tu We Th Fr Sa  \n                1  2      1  2  3  4  5  6  \n 3  4  5  6  7  8  9   7  8  9 10 11 12 13  \n10 11 12 13 14 15 16  14 15 16 17 18 19 20  \n17 18 19 20 21 22 23  21 22 23 24 25 26 27  \n24 25 26 27 28 29 30  28 29 30 31           \n31                                          \nrc=0\n-- cal 13 2024\nrc=64\ncal: 13 is neither a month number (1..12) nor a name\n-- cal 0 2024\nrc=64\ncal: 0 is neither a month number (1..12) nor a name\n-- cal 2 0\nrc=64\ncal: year `0' not in range 1..9999\n-- cal 2 10000\nrc=64\ncal: year `10000' not in range 1..9999\n-- cal -d 2024-13\n    January 2025      \nSu Mo Tu We Th Fr Sa  \n          1  2  3  4  \n 5  6  7  8  9 10 11  \n12 13 14 15 16 17 18  \n19 20 21 22 23 24 25  \n26 27 28 29 30 31     \n                      \nrc=0\n-- cal -3 2024\nrc=64\ncal: -3 together with a given year but no given month is not supported.\ncal -z: 64\ncal 1 2 2024: 64\ncal -m: 64\ncal -w x y z: 64\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "invalid-month-status",
+      "kind": "contract",
+      "purpose": "G69, r134-a6-017: a month or year out of range is status 64 with Debian's message.",
+      "script": "for a in '13 2024' '0 2024' '1 0' '1x 2024'; do rc=0; cal $a 2>&1 || rc=$?; echo \"$a rc=$rc\"; done\n",
+      "expected_status": 0,
+      "stdout": "cal: 13 is neither a month number (1..12) nor a name\n13 2024 rc=64\ncal: 0 is neither a month number (1..12) nor a name\n0 2024 rc=64\ncal: year `0' not in range 1..9999\n1 0 rc=64\ncal: 1x is neither a month number (1..12) nor a name\n1x 2024 rc=64\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "pass5-month-names",
+      "kind": "contract",
+      "purpose": "G83: month names and abbreviations in any case equal the numeric month; a bad name is status 64.",
+      "script": "[[ $(cal feb 2024) == \"$(cal 2 2024)\" && $(cal February 2024) == \"$(cal 2 2024)\" && $(cal SEP 2024) == \"$(cal 9 2024)\" ]] && echo names\nfor a in 'fe 2024' 'sept 2024' 'feb'; do rc=0; cal $a 2>&1 || rc=$?; echo \"$a rc=$rc\"; done\n",
+      "expected_status": 0,
+      "stdout": "names\ncal: fe is neither a month number (1..12) nor a name\nfe 2024 rc=64\n   September 2024     \nSu Mo Tu We Th Fr Sa  \n 1  2  3  4  5  6  7  \n 8  9 10 11 12 13 14  \n15 16 17 18 19 20 21  \n22 23 24 25 26 27 28  \n29 30                 \n                      \nsept 2024 rc=0\ncal: not a valid year feb\nfeb rc=64\n",
+      "stderr": "empty"
     },
     {
       "id": "pass5-operand-diagnostics",
       "kind": "contract",
-      "purpose": "G83: util-linux's operand and option diagnostics, status 1: non-numeric and out-of-range days (checked against 1-31 first, then the month), month and year values, int overflow, bad usage, a negative operand read as an option, invalid --week values.",
-      "script": "for a in 'x' '1x 2 2024' 'x 13 2024' '0 13 2024' '32 1 x' '31 4 2024' '30 2 2024' '1 2 3 4' '-y 1 2 3 4' '13 x' '1 99999999999' '99999999999 2 2024' '-- -y 2024' '1 -5' '-q' '--foo' '--week=x 2 2024' '--week=60 2 2024' '-y 30 2 2023' '-y x'; do cal $a > /dev/null || echo \"[$a] rc=$?\"; done 2>&1 | sed 's/^fixture: line [0-9]*: //'",
+      "purpose": "G83, r134-a6-017: operands and options that Debian's cal refuses, with its message and status 64. Three operands are too many.",
+      "script": "for a in x '29 2 2024' '13 x' '1 99999999999' '1 10000' '-- -y 2024' '1 -5' -q '-y x' '-m 13 2024' '-m 0' '-d 2024' '-d x' '-A x 2 2024' '-A 1 -B x 2 2024' '1 2 3 4'; do rc=0; cal $a >out 2>err || rc=$?; echo \"[$a] rc=$rc\"; ((rc == 0)) || grep '^cal: ' err || :; done\n",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "cal: failed to parse timestamp or unknown month name: x\n[x] rc=1\ncal: illegal day value: '1x'\n[1x 2 2024] rc=1\ncal: illegal day value: 'x'\n[x 13 2024] rc=1\ncal: illegal day value: use 1-31\n[0 13 2024] rc=1\ncal: illegal day value: use 1-31\n[32 1 x] rc=1\ncal: illegal day value: use 1-30\n[31 4 2024] rc=1\ncal: illegal day value: use 1-29\n[30 2 2024] rc=1\ncal: bad usage\nTry 'cal --help' for more information.\n[1 2 3 4] rc=1\ncal: bad usage\nTry 'cal --help' for more information.\n[-y 1 2 3 4] rc=1\ncal: illegal month value: use 1-12\n[13 x] rc=1\ncal: illegal year value: '99999999999': Numerical result out of range\n[1 99999999999] rc=1\ncal: illegal day value: '99999999999': Numerical result out of range\n[99999999999 2 2024] rc=1\ncal: unknown month name: -y\n[-- -y 2024] rc=1\ncal: invalid option -- '5'\nTry 'cal --help' for more information.\n[1 -5] rc=1\ncal: invalid option -- 'q'\nTry 'cal --help' for more information.\n[-q] rc=1\ncal: unrecognized option '--foo'\nTry 'cal --help' for more information.\n[--foo] rc=1\ncal: invalid week argument: 'x'\n[--week=x 2 2024] rc=1\ncal: illegal week value: use 1-54\n[--week=60 2 2024] rc=1\ncal: illegal day value: use 1-28\n[-y 30 2 2023] rc=1\ncal: failed to parse timestamp or unknown month name: x\n[-y x] rc=1\n"
+      "stdout": "[x] rc=64\ncal: not a valid year x\n[29 2 2024] rc=64\n[13 x] rc=64\ncal: not a valid year x\n[1 99999999999] rc=64\ncal: year `99999999999' not in range 1..9999\n[1 10000] rc=64\ncal: year `10000' not in range 1..9999\n[-- -y 2024] rc=64\ncal: -y is neither a month number (1..12) nor a name\n[1 -5] rc=64\ncal: invalid option -- '5'\n[-q] rc=64\ncal: invalid option -- 'q'\n[-y x] rc=64\ncal: not a valid year x\n[-m 13 2024] rc=64\ncal: 13 is neither a month number (1..12) nor a name\n[-m 0] rc=64\ncal: 0 is neither a month number (1..12) nor a name\n[-d 2024] rc=0\n[-d x] rc=64\ncal: year `0' not in range 1..9999\n[-A x 2 2024] rc=0\n[-A 1 -B x 2 2024] rc=0\n[1 2 3 4] rc=64\n",
+      "stderr": "empty"
     },
     {
       "id": "pass5-option-order-and-forms",
       "kind": "contract",
-      "purpose": "G83: options after operands, last of -1/-3 wins, long-option prefixes, -y with a month name or DAY MONTH YEAR shows the year, and a month name alone shows that month.",
-      "script": "[[ $(cal 2 2024 -m) == \"$(cal -m 2 2024)\" && $(cal 2 2024 -3) == \"$(cal -3 2 2024)\" && $(cal -3 -1 2 2024) == \"$(cal 2 2024)\" && $(cal -1 2 2024 -3) == \"$(cal -3 2 2024)\" && $(cal --jul 2 2024) == \"$(cal -j 2 2024)\" && $(cal --thr 2 2024) == \"$(cal -3 2 2024)\" && $(cal -y feb) == \"$(cal -y)\" && $(cal -y 15 2 2024) == \"$(cal 2024)\" && $(cal 1 feb 2024) == \"$(cal 2 2024)\" && $(cal jun 2024) == \"$(cal 6 2024)\" ]] && echo order; out=$(cal feb); [[ $out == *February* ]] && echo name-alone; { cal sept 2024 || echo rc=$?; cal 2 2024 --bogus || echo rc=$?; } 2>&1 | sed 's/^fixture: line [0-9]*: //'",
+      "purpose": "G83: options after operands, the last of -1 and -3 wins, and -y with a month shows the year.",
+      "script": "[[ $(cal 2 2024 -j) == \"$(cal -j 2 2024)\" && $(cal 2 2024 -3) == \"$(cal -3 2 2024)\" && $(cal -3 -1 2 2024) == \"$(cal 2 2024)\" && $(cal -1 2 2024 -3) == \"$(cal -3 2 2024)\" && $(cal -y 2 2024) == \"$(cal 2024)\" && $(cal jun 2024) == \"$(cal 6 2024)\" && $(cal 2024 -m 6) == \"$(cal 6 2024)\" ]] && echo order\n",
       "expected_status": 0,
-      "stderr": "empty",
-      "stdout": "order\nname-alone\ncal: unknown month name: sept\nrc=1\ncal: unrecognized option '--bogus'\nTry 'cal --help' for more information.\nrc=1\n"
+      "stdout": "order\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "long-options",
+      "kind": "contract",
+      "purpose": "Long options, their prefixes and Monday weeks with -M are additions to Debian's cal.",
+      "script": "[[ $(cal --jul 2 2024) == \"$(cal -j 2 2024)\" && $(cal --thr 2 2024) == \"$(cal -3 2 2024)\" && $(cal --monday 2 2024) == \"$(cal -M 2 2024)\" ]] && echo long\nrc=0; cal 2 2024 --bogus 2>err || rc=$?; sed -n 1p err; echo rc=$rc\nncal -b -M 2 2024 > want; cal -M 2 2024 | cmp - want && echo monday",
+      "expected_status": 0,
+      "stdout": "long\ncal: unrecognized option '--bogus'\nrc=64\nmonday\n",
+      "stderr": "empty"
     }
   ]
 }

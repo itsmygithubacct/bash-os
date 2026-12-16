@@ -411,6 +411,10 @@ patch -p0 -s < "$HERE/patches/builtin-trap-restart.patch" >>"$LOG" 2>&1 \
   || die "builtin-trap-restart.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/env-command-context.patch" >>"$LOG" 2>&1 \
   || die "env-command-context.patch did not apply (see $LOG)"
+# Under ulimit -f, -t, -v or -d a builtin that stands in for a program runs in
+# its own process: the limit then ends the command, not the shell.
+patch -p0 -s < "$HERE/patches/utility-limits.patch" >>"$LOG" 2>&1 \
+  || die "utility-limits.patch did not apply (see $LOG)"
 patch -p0 -s < "$HERE/patches/locale-warning.patch" >>"$LOG" 2>&1 \
   || die "locale-warning.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"

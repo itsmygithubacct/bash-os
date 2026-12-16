@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <errno.h>
 #include <signal.h>
 #include <sys/resource.h>
@@ -45,7 +46,7 @@ bnice_parse_adj (const char *s, int *out)
     char *end = NULL;
     errno = 0;
     long v = strtol (s, &end, 10);
-    if (errno != 0 || end == s || *end != '\0')
+    if ((errno && errno != ERANGE) || end == s || *end != '\0')
         return -1;
     /* Linux clamps niceness to -20..19. Larger adjustments have the same
        effect as +/-40, without narrowing or overflowing current + delta. */
@@ -94,12 +95,12 @@ nice_builtin (WORD_LIST *list)
 	        list = list->next;
 	        continue;
 	    }
-	    if (w[1] == '-') {
+	    if (w[1] == '-' && !isdigit ((unsigned char) w[2])) {
 	        bos_shim_bad_option (w, 0, "nice");
 	        return BNICE_CANCELED;
 	    }
-	    /* POSIX/obsolete shorthand: -N (e.g. nice -10 CMD). */
-	    if (w[1] >= '0' && w[1] <= '9') {
+	    /* The old forms -N, -+N and --N. */
+	    if (isdigit ((unsigned char) w[1 + (w[1] == '-' || w[1] == '+')])) {
 	        if (bnice_parse_adj (w + 1, &incr) < 0)
 	            { char *q_ = bos_quote (w + 1); builtin_error ("invalid adjustment %s", q_ ? q_ : w + 1); free (q_); return BNICE_CANCELED; }
 	        adjustment_given = 1;
@@ -189,7 +190,7 @@ char *nice_doc[] = {
     "Run CMD with adjusted scheduling niceness (POSIX nice).",
     "Search PATH for CMD. A standalone builtin can supply a missing program.",
     "",
-    "    bashnice [--help|--version] [-n N | --adjustment=N | -N] CMD [ARGS...]",
+    "    bashnice [--help|--version] [-n N | --adjustment=N | -N | --N] CMD [ARGS...]",
     "    bashnice                 (print current niceness)",
     "",
     "    -n, --adjustment=N  add N to the niceness (default +10)",

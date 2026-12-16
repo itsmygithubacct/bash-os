@@ -197,6 +197,15 @@
       "script": "rc=0\nout=$(free -Y </dev/null 2>&1) || rc=$?\nprintf '%s\\n' \"$out\" | sed -n '1,4p'\necho \"rc=$rc\"",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "one-unit",
+      "kind": "contract",
+      "purpose": "r134-a6-024: free takes one unit only, and reports a missing argument or an operand with its usage.",
+      "script": "for a in \"-k -m\" \"-h -k\" \"-m -m\" \"--si -k\" \"--mega --kilo\" \"-h --si\" -s -c x \"-s 0\" \"-c 0\" \"-c x\"; do rc=0; free $a >out 2>&1 || rc=$?; echo \"-- $a: rc=$rc\"; ((rc == 0)) || sed -n 1,3p out; done\n",
+      "expected_status": 0,
+      "stdout": "-- -k -m: rc=1\nfree: Multiple unit options don't make sense.\n-- -h -k: rc=0\n-- -m -m: rc=1\nfree: Multiple unit options don't make sense.\n-- --si -k: rc=0\n-- --mega --kilo: rc=1\nfree: Multiple unit options don't make sense.\n-- -h --si: rc=0\n-- -s: rc=1\nfree: option requires an argument -- 's'\n\nUsage:\n-- -c: rc=1\nfree: option requires an argument -- 'c'\n\nUsage:\n-- x: rc=1\n\nUsage:\n free [options]\n-- -s 0: rc=1\nfree: seconds argument `0' is not positive number\n-- -c 0: rc=1\nfree: failed to parse count argument: '0': Numerical result out of range\n-- -c x: rc=1\nfree: failed to parse count argument: 'x'\n",
+      "stderr": "empty"
     }
   ]
 }

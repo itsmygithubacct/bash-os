@@ -350,28 +350,39 @@ bv_print_summary (void)
     return EXECUTION_SUCCESS;
 }
 
+/* DELAY or COUNT. Says what is wrong with S and returns -1. */
 static int
-bv_parse_nonnegative_long (const char *s, long *out)
+bv_parse_long (const char *s, long *out)
 {
-    char *end = NULL;
-    long v;
-    if (s == NULL || *s == '\0') return -1;
+    char *end;
+
     errno = 0;
-    v = strtol (s, &end, 10);
-    if (errno == ERANGE || end == s || *end != '\0' || v < 0) return -1;
-    *out = v;
-    return 0;
+    *out = strtol (s, &end, 10);
+    if (errno == ERANGE)
+        builtin_error ("failed to parse argument: '%s': %s", s, strerror (errno));
+    else if (end == s || *end)
+        builtin_error ("failed to parse argument: '%s'", s);
+    else
+        return 0;
+    return -1;
 }
 
+/* The first letter of U is the unit; procps also takes b or B for bytes. */
 static int
 bv_set_unit (const char *u)
 {
-    if (!u) return -1;
-    if (!strcmp (u, "k")) { bv_data_unit = BV_UNIT_k; strcpy (bv_unit_str, "k"); return 0; }
-    if (!strcmp (u, "K")) { bv_data_unit = BV_UNIT_K; strcpy (bv_unit_str, "K"); return 0; }
-    if (!strcmp (u, "m")) { bv_data_unit = BV_UNIT_m; strcpy (bv_unit_str, "m"); return 0; }
-    if (!strcmp (u, "M")) { bv_data_unit = BV_UNIT_M; strcpy (bv_unit_str, "M"); return 0; }
-    return -1;
+    switch (*u) {
+        case 'b': case 'B': bv_data_unit = 1; break;
+        case 'k': bv_data_unit = BV_UNIT_k; break;
+        case 'K': bv_data_unit = BV_UNIT_K; break;
+        case 'm': bv_data_unit = BV_UNIT_m; break;
+        case 'M': bv_data_unit = BV_UNIT_M; break;
+        default:
+            builtin_error ("-S requires k, K, m or M (default is KiB)");
+            return -1;
+    }
+    bv_unit_str[0] = *u; bv_unit_str[1] = '\0';
+    return 0;
 }
 
 typedef struct {
@@ -411,7 +422,7 @@ bv_print_disk_row (const bv_diskstat *d)
 }
 
 static int
-bv_print_diskstats (int summary, const char *partition)
+bv_print_diskstats (int summary, const char *partition, int header)
 {
     char path[512], line[1024];
     FILE *fp = fopen (bv_proc_path ("diskstats", path, sizeof path), "re");
@@ -425,7 +436,7 @@ bv_print_diskstats (int summary, const char *partition)
         return EXECUTION_FAILURE;
     }
 
-    if (!summary && !partition)
+    if (!summary && !partition && header)
         bv_print_disk_header ();
 
     while (fgets (line, sizeof line, fp)) {
@@ -450,8 +461,9 @@ bv_print_diskstats (int summary, const char *partition)
 
         if (partition) {
             /* procps partition mode: reads, read sectors, writes, requested writes. */
-            printf ("%-10s %10s %17s %11s %17s\n", d.name,
-                    "reads", "read sectors", "writes", "requested writes");
+            if (header)
+                printf ("%-10s %10s %17s %11s %17s\n", d.name,
+                        "reads", "read sectors", "writes", "requested writes");
             printf ("%21llu %17llu %11llu %17llu\n",
                     d.reads, d.read_sectors, d.writes, d.write_sectors);
         } else if (!summary)
@@ -482,7 +494,7 @@ bv_print_diskstats (int summary, const char *partition)
 }
 
 static int
-bv_print_slabs (void)
+bv_print_slabs (int header)
 {
     blp_slabinfo slabs;
     int errnum = 0;
@@ -497,7 +509,8 @@ bv_print_slabs (void)
         return EXECUTION_FAILURE;
     }
 
-    printf ("%-32s %12s %12s %8s %8s %8s\n",
+    if (header)
+        printf ("%-32s %12s %12s %8s %8s %8s\n",
             "Cache", "Num", "Total", "Size", "Objs", "Pages");
     for (size_t i = 0; i < slabs.len; i++) {
         const blp_slabinfo_row *row = &slabs.rows[i];
@@ -509,107 +522,157 @@ bv_print_slabs (void)
     return EXECUTION_SUCCESS;
 }
 
+static const struct { const char *name; char letter; } bv_long_options[] = {
+    { "active", 'a' }, { "forks", 'f' }, { "slabs", 'm' }, { "one-header", 'n' },
+    { "stats", 's' }, { "disk", 'd' }, { "disk-sum", 'D' }, { "partition", 'p' },
+    { "unit", 'S' }, { "wide", 'w' }, { "timestamp", 't' }, { "no-first", 'y' },
+    { "help", 'h' }, { "version", 'V' },
+};
+#define BV_NLONG ((int) (sizeof bv_long_options / sizeof *bv_long_options))
+
+static int
+bv_usage (const char *word, int letter)
+{
+    bos_shim_procps_usage (word, letter, "[options] [delay [count]]", "8", "vmstat");
+    return EXECUTION_FAILURE;
+}
+
+/* The letter of the long option WORD (after its "--"), which may be
+   shortened; its value, if any, is left in *VALUE. 0 after a message. */
+static int
+bv_long_option (const char *word, const char **value)
+{
+    size_t len = strcspn (word + 2, "=");
+    int found = -1, several = 0;
+
+    for (int i = 0; i < BV_NLONG; i++) {
+        if (strncmp (bv_long_options[i].name, word + 2, len)) continue;
+        if (strlen (bv_long_options[i].name) == len) { found = i; several = 0; break; }
+        several = found >= 0;
+        if (found < 0) found = i;
+    }
+    if (several) {
+        builtin_error ("option '%s' is ambiguous", word);
+        bv_usage (NULL, 0);
+        return 0;
+    }
+    if (found < 0) {
+        bv_usage (word, 0);
+        return 0;
+    }
+    char letter = bv_long_options[found].letter;
+    *value = word[2 + len] ? word + 2 + len + 1 : NULL;
+    if (*value && letter != 'p' && letter != 'S') {
+        builtin_error ("option '--%s' doesn't allow an argument", bv_long_options[found].name);
+        bv_usage (NULL, 0);
+        return 0;
+    }
+    return letter;
+}
+
 int
 vmstat_builtin (WORD_LIST *list)
 {
-    int summary = 0, wide = 0, a_option = 0, f_option = 0, t_option = 0,
-        one_header = 0, table_mode = 0, no_first = 0, count_given = 0;
-    const char *partition = NULL;
+    int wide = 0, a_option = 0, t_option = 0, one_header = 0, no_first = 0;
+    char mode = 0;              /* one of s, d, D, p and m, or the main report */
+    const char *partition = NULL, *operand[2] = { NULL, NULL };
+    int operands = 0, literal = 0, conflict = 0;
     long delay = 0, count = 1;
 
     /* reset module-level unit state for a fresh invocation */
     bv_data_unit = BV_UNIT_K; strcpy (bv_unit_str, "K");
 
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
+    for (; list; list = list->next) {
         const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "-h") || !strcmp (w, "--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "-V") || !strcmp (w, "--version")) { puts ("vmstat 2.0 (bash-loadable, procps-shape)"); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "-s") || !strcmp (w, "--stats")) { summary = 1; list = list->next; continue; }
-        if (!strcmp (w, "-w") || !strcmp (w, "--wide")) { wide = 1; list = list->next; continue; }
-        if (!strcmp (w, "-a") || !strcmp (w, "--active")) { a_option = 1; list = list->next; continue; }
-        if (!strcmp (w, "-f") || !strcmp (w, "--forks")) { f_option = 1; list = list->next; continue; }
-        if (!strcmp (w, "-t") || !strcmp (w, "--timestamp")) { t_option = 1; list = list->next; continue; }
-        if (!strcmp (w, "-y") || !strcmp (w, "--no-first")) { no_first = 1; list = list->next; continue; }
-        if (!strcmp (w, "-n") || !strcmp (w, "--one-header")) { one_header = 1; list = list->next; continue; }
-        if (!strcmp (w, "-S") || !strcmp (w, "--unit")) {
-            list = list->next;
-            if (!list || bv_set_unit (list->word->word) < 0) {
-                builtin_error ("-S: unit must be one of k, K, m, M");
-                builtin_usage (); return EX_USAGE;
+        if (literal || w[0] != '-' || !w[1]) {
+            if (operands < 2) operand[operands] = w;
+            operands++;
+            continue;
+        }
+        if (!strcmp (w, "--")) { literal = 1; continue; }
+        int is_long = w[1] == '-';
+        const char *next = is_long ? "" : w + 1;
+        do {
+            const char *value = NULL;
+            int letter = is_long ? bv_long_option (w, &value) : *next++;
+            if (!letter) return EXECUTION_FAILURE;
+            if (letter == 'p' || letter == 'S') {
+                if (!value && *next) value = next;
+                next = "";
+                if (!value) {
+                    if (!list->next) {
+                        if (is_long)
+                            builtin_error ("option '--%s' requires an argument",
+                                           letter == 'p' ? "partition" : "unit");
+                        else
+                            builtin_error ("option requires an argument -- '%c'", letter);
+                        return bv_usage (NULL, 0);
+                    }
+                    list = list->next;
+                    value = list->word->word;
+                }
             }
-            list = list->next; continue;
+            switch (letter) {
+                case 'a': a_option = 1; break;
+                case 'n': one_header = 1; break;
+                case 't': t_option = 1; break;
+                case 'w': wide = 1; break;
+                case 'y': no_first = 1; break;
+                case 'S':
+                    if (bv_set_unit (value) < 0) return EXECUTION_FAILURE;
+                    break;
+                case 'p':
+                    partition = strncmp (value, "/dev/", 5) ? value : value + 5;
+                    /* FALLTHROUGH */
+                case 's': case 'd': case 'D': case 'm':
+                    if (mode && mode != letter) conflict = 1;
+                    mode = (char) letter;
+                    break;
+                case 'f': {
+                    bv_sample s; bv_read_sample (&s);
+                    printf ("%13lld forks\n", s.procs);
+                    return EXECUTION_SUCCESS;
+                }
+                case 'h':
+                    builtin_usage ();
+                    return EXECUTION_SUCCESS;
+                case 'V':
+                    puts ("vmstat 2.0 (bash-loadable, procps-shape)");
+                    return EXECUTION_SUCCESS;
+                default:
+                    return bv_usage (w, letter);
+            }
+        } while (*next);
+    }
+
+    if (operands) {
+        if (bv_parse_long (operand[0], &delay) < 0) return EXECUTION_FAILURE;
+        if (delay < 1) {
+            builtin_error ("delay must be positive integer");
+            return EXECUTION_FAILURE;
         }
-        if (!strncmp (w, "--unit=", 7)) {
-            if (bv_set_unit (w + 7) < 0) { builtin_error ("-S: unit must be one of k, K, m, M"); builtin_usage (); return EX_USAGE; }
-            list = list->next; continue;
-        }
-        if (!strcmp (w, "-d") || !strcmp (w, "--disk")) {
-            if (table_mode && table_mode != 1) { builtin_error ("%s: conflicting table mode", w); return EX_USAGE; }
-            table_mode = 1; list = list->next; continue;
-        }
-        if (!strcmp (w, "-D") || !strcmp (w, "--disk-sum")) {
-            if (table_mode && table_mode != 2) { builtin_error ("%s: conflicting table mode", w); return EX_USAGE; }
-            table_mode = 2; list = list->next; continue;
-        }
-        if (!strcmp (w, "-p") || !strcmp (w, "--partition")) {
-            if (table_mode && table_mode != 3) { builtin_error ("%s: conflicting table mode", w); return EX_USAGE; }
-            list = list->next;
-            if (!list) { builtin_error ("%s: requires a device or partition name", w); builtin_usage (); return EX_USAGE; }
-            partition = list->word->word;
-            table_mode = 3; list = list->next; continue;
-        }
-        if (!strncmp (w, "--partition=", 12)) {
-            if (table_mode && table_mode != 3) { builtin_error ("%s: conflicting table mode", w); return EX_USAGE; }
-            if (w[12] == '\0') { builtin_error ("--partition: requires a device or partition name"); builtin_usage (); return EX_USAGE; }
-            partition = w + 12;
-            table_mode = 3; list = list->next; continue;
-        }
-        if (!strcmp (w, "-m") || !strcmp (w, "--slabs")) {
-            if (table_mode && table_mode != 4) { builtin_error ("%s: conflicting table mode", w); return EX_USAGE; }
-            table_mode = 4; list = list->next; continue;
-        }
-        bos_shim_procps_usage (w, w[1], "[options] [delay [count]]", "8", "vmstat");
+    }
+    if (operands > 1 && bv_parse_long (operand[1], &count) < 0)
         return EXECUTION_FAILURE;
+    if (operands > 2 || conflict)
+        return bv_usage (NULL, 0);
+    int count_given = operands > 1;
+
+    if (mode == 's') return bv_print_summary ();
+    if (mode == 'D') return bv_print_diskstats (1, NULL, 0);
+    if (mode) {
+        int rc;
+        if (delay && !count_given) count = 0x7fffffff;
+        for (long i = 0; ; ) {
+            rc = mode == 'm' ? bv_print_slabs (i == 0)
+                 : bv_print_diskstats (0, partition, mode == 'd' ? i == 0 || !one_header : i == 0);
+            if (rc != EXECUTION_SUCCESS || ++i >= count) return rc;
+            fflush (stdout);
+            sleep ((unsigned) delay);
+            QUIT;
+        }
     }
 
-    if (table_mode) {
-        if (summary || f_option) {
-            builtin_error ("disk/slab table modes cannot be combined with -s or -f");
-            builtin_usage ();
-            return EX_USAGE;
-        }
-        if (list) { builtin_error ("unexpected operand: %s", list->word->word); builtin_usage (); return EX_USAGE; }
-        if (table_mode == 2) return bv_print_diskstats (1, NULL);
-        if (table_mode == 3) return bv_print_diskstats (0, partition);
-        if (table_mode == 4) return bv_print_slabs ();
-        return bv_print_diskstats (0, NULL);
-    }
-
-    if (f_option) {
-        bv_sample s; bv_read_sample (&s);
-        printf ("%13lld forks\n", s.procs);
-        return EXECUTION_SUCCESS;
-    }
-    if (summary) {
-        if (list) { builtin_error ("unexpected operand: %s", list->word->word); builtin_usage (); return EX_USAGE; }
-        return bv_print_summary ();
-    }
-
-    if (list) {
-        if (bv_parse_nonnegative_long (list->word->word, &delay) < 0) {
-            builtin_error ("invalid delay: %s", list->word->word); builtin_usage (); return EX_USAGE;
-        }
-        list = list->next;
-    }
-    if (list) {
-        if (bv_parse_nonnegative_long (list->word->word, &count) < 0 || count == 0) {
-            builtin_error ("invalid count: %s", list->word->word); builtin_usage (); return EX_USAGE;
-        }
-        count_given = 1;
-        list = list->next;
-    }
-    if (list) { builtin_error ("unexpected operand: %s", list->word->word); builtin_usage (); return EX_USAGE; }
     if (no_first && delay == 0) delay = 1;   /* -y alone: one interval sample */
     else if (delay > 0 && !count_given) count = (long) 0x7fffffff;  /* DELAY w/o COUNT loops */
 
@@ -626,6 +689,7 @@ vmstat_builtin (WORD_LIST *list)
     /* -y skips the since-boot row; COUNT still counts printed reports. */
     for (long i = no_first ? 0 : 1; i < count; i++) {
         if (delay > 0) sleep ((unsigned) delay);
+        QUIT;
         bv_sample cur; bv_read_sample (&cur);
         if (!one_header && i && (i % 22) == 0) bv_print_header (wide, a_option, t_option);
         bv_compute (&prev, &cur, delay, a_option, v);
@@ -647,7 +711,7 @@ char *vmstat_doc[] = {
     "    -n, --one-header  display the header only once",
     "    -y, --no-first    leave out the since-boot report",
     "    -w, --wide        wide output columns",
-    "    -S, --unit UNIT   memory unit: k 1000, K 1024, m 1000000, M 1048576",
+    "    -S, --unit UNIT   memory unit: b 1, k 1000, K 1024, m 1000000, M 1048576",
     "    -d, --disk        diskstats table",
     "    -D, --disk-sum    aggregate diskstats counters",
     "    -p, --partition D diskstats row for one device/partition",

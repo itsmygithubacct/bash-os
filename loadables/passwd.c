@@ -3499,6 +3499,83 @@ bpw_published_status_cmd (WORD_LIST *args)
   return EXECUTION_SUCCESS;
 }
 
+/* shadow-utils' refusal of another user's account. */
+static int
+bpw_not_yours (const char *name)
+{
+  bpw_error ("You may not view or modify password information for %s.", name);
+  return EXECUTION_FAILURE;
+}
+
+/* The line of passwd -S for NAME with FIELD, the shadow fields after the
+   name. */
+static void
+bpw_status_line (const char *name, char *const field[7])
+{
+  const char *hash = field[0];
+  char date[32] = "-1";
+  unsigned int days;
+  if (bpw_parse_id (field[1], &days) == 0)
+    {
+      time_t stamp = (time_t)days * 86400LL;
+      struct tm tm;
+      if (gmtime_r (&stamp, &tm)) strftime (date, sizeof date, "%Y-%m-%d", &tm);
+    }
+  printf ("%s %s %s", name, !*hash ? "NP" : (*hash == '!' || *hash == '*') ? "L" : "P", date);
+  for (int i = 2; i <= 5; i++) printf (" %s", *field[i] ? field[i] : "-1");
+  putchar ('\n');
+}
+
+/* passwd -S -a: every account, in the order of the passwd file. */
+static int
+bpw_status_all (void)
+{
+  if (getuid ()) { bpw_error ("Permission denied."); return EXECUTION_FAILURE; }
+  FILE *users = fopen (bpw_passwd_path (), "r");
+  if (!users)
+    { bpw_error ("%s: %s", bpw_passwd_path (), strerror (errno)); return EXECUTION_FAILURE; }
+  FILE *shadow = fopen (bpw_shadow_path (), "r");
+  if (!shadow)
+    {
+      bpw_error ("%s: %s", bpw_shadow_path (), strerror (errno));
+      fclose (users);
+      return EXECUTION_FAILURE;
+    }
+  char *user = NULL, *line = NULL;
+  size_t usercap = 0, cap = 0;
+  while (getline (&user, &usercap, users) >= 0)
+    {
+      char *name_end = strchr (user, ':');
+      if (!name_end || name_end == user || *user == '#') continue;
+      size_t len = (size_t) (name_end - user);
+      int found = 0;
+      rewind (shadow);
+      while (!found && getline (&line, &cap, shadow) >= 0)
+        {
+          char *rest = line + len + 1, *field[7];
+          if (strncmp (line, user, len + 1)) continue;
+          for (int i = 0; i < 7; i++) field[i] = strsep (&rest, ":\n");
+          if (!field[6]) break;
+          *name_end = '\0';
+          bpw_status_line (user, field);
+          found = 1;
+        }
+      if (!found)
+        {
+          /* No shadow row: the passwd file's own field gives the state. */
+          char hash = name_end[1];
+          printf ("%.*s %s\n", (int) len, user,
+                  hash == ':' ? "NP" : hash == '!' || hash == '*' ? "L" : "P");
+        }
+    }
+  free (user);
+  bpw_wipe (line, cap);
+  free (line);
+  fclose (shadow);
+  fclose (users);
+  return EXECUTION_SUCCESS;
+}
+
 static int
 bpw_status (WORD_LIST *args)
 {
@@ -3509,7 +3586,7 @@ bpw_status (WORD_LIST *args)
     { bpw_error ("Cannot determine your user name."); return EXECUTION_FAILURE; }
   if (bpw_require_user (name, &u, 0) < 0) return EXECUTION_FAILURE;
   if (getuid () && getuid () != u.uid)
-    { bpw_error ("Permission denied."); return EXECUTION_FAILURE; }
+    return bpw_not_yours (name);
   FILE *f = fopen (bpw_shadow_path (), "r");
   if (!f)
     {
@@ -3552,17 +3629,7 @@ bpw_status (WORD_LIST *args)
       for (int i = 0; i < 7; i++)
         field[i] = strsep (&rest, ":\n");
       if (!field[6]) break;
-      char *hash = field[0], date[32] = "-1";
-      unsigned int days;
-      if (bpw_parse_id (field[1], &days) == 0)
-        {
-          time_t stamp = (time_t)days * 86400LL;
-          struct tm tm;
-          if (gmtime_r (&stamp, &tm)) strftime (date, sizeof date, "%Y-%m-%d", &tm);
-        }
-      printf ("%s %s %s", u.name, !*hash ? "NP" : (*hash == '!' || *hash == '*') ? "L" : "P", date);
-      for (int i = 2; i <= 5; i++) printf (" %s", *field[i] ? field[i] : "-1");
-      putchar ('\n');
+      bpw_status_line (u.name, field);
       rc = EXECUTION_SUCCESS;
       break;
     }
@@ -3625,14 +3692,14 @@ bpw_option_days (const char *arg, long long *out)
 /* shadow-utils 4.17 long options, so an abbreviation is ambiguous or
    unique as it is there; KEY 0 marks one this passwd does not provide. */
 static const struct { const char *name; int key; int has_arg; } bpw_long_options[] = {
-  { "all", 0, 0 }, { "delete", 'd', 0 }, { "expire", 'e', 0 }, { "help", 'h', 0 },
+  { "all", 'a', 0 }, { "delete", 'd', 0 }, { "expire", 'e', 0 }, { "help", 'h', 0 },
   { "keep-tokens", 0, 0 }, { "inactive", 'i', 1 }, { "lock", 'l', 0 },
   { "mindays", 'n', 1 }, { "quiet", 'q', 0 }, { "repository", 0, 1 },
   { "root", 0, 1 }, { "prefix", 0, 1 }, { "status", 'S', 0 }, { "unlock", 'u', 0 },
   { "warndays", 'w', 1 }, { "maxdays", 'x', 1 }, { "stdin", 0, 0 },
 };
 
-/* passwd [-S] [-l|-u|-d|-e] [-n MIN] [-x MAX] [-w WARN] [-i INACTIVE] [-q]
+/* passwd [-S [-a]] [-l|-u|-d|-e] [-n MIN] [-x MAX] [-w WARN] [-i INACTIVE] [-q]
    [LOGIN] in shadow-utils' syntax: clustered short options, attached or
    separate arguments, unique long-option prefixes, --opt=ARG, operands in
    any position and "--".  -S stands alone; -l/-u/-d/-e combine with each
@@ -3640,7 +3707,7 @@ static const struct { const char *name; int key; int has_arg; } bpw_long_options
 static int
 bpw_options (WORD_LIST *list)
 {
-  int status = 0, quiet = 0, actions = 0;
+  int status = 0, all = 0, quiet = 0, actions = 0;
   bpw_aging ag = { { 0 } };
   const char *operand[2] = { NULL, NULL };
   int noperands = 0, only_operands = 0;
@@ -3696,12 +3763,12 @@ bpw_options (WORD_LIST *list)
           else
             {
               key = *c;
-              if (!strchr ("SludeqhnxwiakrRPs", key))
+              if (!strchr ("aSludeqhnxwikrRPs", key))
                 {
                   bpw_error ("invalid option -- '%c'", key);
                   return bpw_option_bad ();
                 }
-              if (strchr ("akrRPs", key))
+              if (strchr ("krRPs", key))
                 {
                   bpw_error ("option '-%c' is not supported", key);
                   return bpw_option_bad ();
@@ -3724,6 +3791,7 @@ bpw_options (WORD_LIST *list)
             {
             case 'h': return bpw_help ();
             case 'S': status = 1; break;
+            case 'a': all = 1; break;
             case 'q': quiet = 1; break;
             case 'd': actions |= BPW_ACT_DELETE; break;
             case 'u': actions |= BPW_ACT_UNLOCK; break;
@@ -3740,9 +3808,10 @@ bpw_options (WORD_LIST *list)
         }
     }
   int aging = ag.set[0] || ag.set[1] || ag.set[2] || ag.set[3];
-  if (noperands > 1 || (status && (actions || aging))
-      || (noperands == 0 && (actions || aging)))
+  if (noperands > 1 || (status && (actions || aging)) ||
+      (all && (!status || noperands)) || ((actions || aging) && noperands == 0))
     return bpw_option_usage ();
+  if (all) return bpw_status_all ();
   if (status)
     {
       if (noperands == 0) return bpw_status (NULL);
@@ -3789,14 +3858,10 @@ bpw_dispatch (WORD_LIST *list)
   if (strcmp (cmd, "verify-fd") == 0) return bpw_verify_fd_cmd (args);
   /* shadow-utils lets LOGIN precede the options (passwd LOGIN -x 3).  A
      first word naming one of the subcommands above is always that
-     subcommand; any other first word followed by an option word is read
-     as Debian's syntax (r95-q-007).  An account named like a subcommand is
-     reached with the options first or after "--" (passwd -l -- lock). */
-  for (WORD_LIST *w = args; w; w = w->next)
-    if (w->word->word[0] == '-' && w->word->word[1])
-      return bpw_options (list);
-  if (args) return bpw_option_usage ();
-  return bpw_login_cmd (cmd);
+     subcommand; any other first word is LOGIN (r95-q-007, r134-a6-026).
+     An account named like a subcommand is reached with the options first
+     or after "--" (passwd -l -- lock). */
+  return bpw_options (list);
 }
 
 static void
@@ -3855,12 +3920,13 @@ passwd_builtin (WORD_LIST *list)
 char *passwd_doc[] = {
   "Password and account management for bash-os.",
   "",
-  "    passwd [LOGIN]",
+  "    passwd [-q] [LOGIN]",
   "        Change a password: your own, after the current one, or as root",
   "        any account's.  An account named like a subcommand below is",
   "        reached with `passwd -- LOGIN'.",
-  "    passwd -S|--status [USER]",
-  "        Print the password state and aging fields.",
+  "    passwd -S|--status [USER | -a|--all]",
+  "        Print the password state and aging fields; with -a, as root, of",
+  "        every account.",
   "    passwd -l|--lock|-u|--unlock|-e|--expire|-d|--delete USER",
   "        As root, lock, unlock, expire or clear the password.  Several",
   "        may be given; they apply as -d, -u, -l, and -e sets the last",

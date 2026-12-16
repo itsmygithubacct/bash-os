@@ -483,7 +483,6 @@ static int
 bpl_show_all (pid_t pid, int json, int raw, int noheadings, const struct bos_columns *cols,
               const bpl_request *selected, int nselected)
 {
-  int rc = EXECUTION_SUCCESS;
   int first = 1;
   const bpl_res *rows[64];
   char soft[64][64], hard[64][64];
@@ -500,9 +499,8 @@ bpl_show_all (pid_t pid, int json, int raw, int noheadings, const struct bos_col
       struct rlimit oldlim;
       if (bpl_prlimit (pid, r->resource, NULL, &oldlim) < 0)
         {
-          builtin_error ("pid %ld %s: %s", (long) pid, r->name, strerror (errno));
-          rc = EXECUTION_FAILURE;
-          continue;
+          builtin_error ("failed to get the %s resource limit: %s", r->name, strerror (errno));
+          return EXECUTION_FAILURE;
         }
       if (json)
         {
@@ -523,7 +521,7 @@ bpl_show_all (pid_t pid, int json, int raw, int noheadings, const struct bos_col
     puts ("]}");
   else
     bpl_print_table (rows, soft, hard, n, raw, noheadings, cols);
-  return rc;
+  return EXECUTION_SUCCESS;
 }
 
 static int
@@ -616,7 +614,7 @@ bpl_spawn (const bpl_request *selected, int nselected, WORD_LIST *cmd)
           }
       execvp (argv[0], argv);
       int saved = errno;
-      builtin_error ("%s: %s", argv[0], strerror (saved));
+      builtin_error ("failed to execute %s: %s", argv[0], strerror (saved));
       _exit (saved == ENOENT ? 127 : 126);
     }
 
@@ -664,7 +662,7 @@ int
 prlimit_builtin (WORD_LIST *list)
 {
   pid_t pid = -1;
-  int has_spec = 0;
+  int resource_operand = 0;
   WORD_LIST *command = NULL;
   int json = 0;
   int raw = 0;
@@ -708,7 +706,7 @@ prlimit_builtin (WORD_LIST *list)
         {
           p = p->next;
           if (bpl_parse_pid (p->word->word, &pid) < 0)
-            { builtin_error ("invalid pid: %s", p->word->word); return EXECUTION_FAILURE; }
+            { builtin_error ("invalid PID argument: '%s'", p->word->word); return EXECUTION_FAILURE; }
         }
       else if (strcmp (w, "--pid") == 0 || strcmp (w, "-p") == 0)
         {
@@ -719,12 +717,12 @@ prlimit_builtin (WORD_LIST *list)
       else if (strncmp (w, "-p", 2) == 0 && w[2] != '-')
         {
           if (bpl_parse_pid (w + 2, &pid) < 0)
-            { builtin_error ("invalid pid: %s", w + 2); return EXECUTION_FAILURE; }
+            { builtin_error ("invalid PID argument: '%s'", w + 2); return EXECUTION_FAILURE; }
         }
       else if (strncmp (w, "--pid=", 6) == 0)
         {
           if (bpl_parse_pid (w + 6, &pid) < 0)
-            { builtin_error ("invalid pid: %s", w + 6); return EXECUTION_FAILURE; }
+            { builtin_error ("invalid PID argument: '%s'", w + 6); return EXECUTION_FAILURE; }
         }
       /* --resource RES (a bash-os extension) shows RES alone; -r is
          util-linux's --rtprio. */
@@ -734,6 +732,8 @@ prlimit_builtin (WORD_LIST *list)
           if (bpl_select_resource (selected, &nselected,
                                    p->word->word, NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
+          resource_operand = 1;
+          continue;
         }
       else if (strcmp (w, "--resource") == 0)
         { bos_shim_missing_arg (w, 'r', "prlimit"); return EXECUTION_FAILURE; }
@@ -742,6 +742,8 @@ prlimit_builtin (WORD_LIST *list)
           if (bpl_select_resource (selected, &nselected,
                                    w + 11, NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
+          resource_operand = 1;
+          continue;
         }
       else if (strncmp (w, "--", 2) == 0)
         {
@@ -768,45 +770,40 @@ prlimit_builtin (WORD_LIST *list)
                                    w[2] ? w + 2 + (w[2] == '=') : NULL) != EXECUTION_SUCCESS)
             return EX_USAGE;
         }
-      else if (nselected && !has_spec)
+      else if (resource_operand)
         selected[nselected - 1].spec = w;  /* --resource RES SOFT[:HARD] */
       else
         {
           command = p;
           break;
         }
-      if (nselected && selected[nselected - 1].spec)
-        has_spec = 1;
+      resource_operand = 0;
     }
 
   if (command && pid > 0)
-    { builtin_error ("--pid cannot be combined with command mode"); return EX_USAGE; }
+    { builtin_error ("options --pid and COMMAND are mutually exclusive"); return EXECUTION_FAILURE; }
   if (json && raw)
     { builtin_error ("choose only one output mode"); return EX_USAGE; }
-  if (command && (json || raw))
-    { builtin_error ("output modes require a target pid"); return EX_USAGE; }
   /* Without --pid (and without a command) operate on the calling
    * process, matching prlimit(1). Using getpid() rather than 0 keeps
    * --json's pid field meaningful; prlimit(2) treats them alike. */
   if (!command && pid < 0)
     pid = getpid ();
   if (command)
-    {
-      if (!nselected)
-        { builtin_error ("command mode requires a resource"); return EX_USAGE; }
-      return bpl_spawn (selected, nselected, command);
-    }
+    return bpl_spawn (selected, nselected, command);
   if (!nselected)
     return bpl_show_all (pid, json, raw, noheadings, &cols, NULL, 0);
-  if (nselected > 1)
-    {
-      if (has_spec)
-        { builtin_error ("only one resource may be set on a target pid"); return EX_USAGE; }
-      return bpl_show_all (pid, json, raw, noheadings, &cols, selected, nselected);
-    }
-  if (has_spec)
-    return bpl_set_one (pid, selected[0].res, selected[0].spec) == 0
-           ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  /* Set the limits that have a value, then show the ones that have none. */
+  int shown = 0;
+  for (int i = 0; i < nselected; i++)
+    if (!selected[i].spec)
+      selected[shown++] = selected[i];
+    else if (bpl_set_one (pid, selected[i].res, selected[i].spec) != EXECUTION_SUCCESS)
+      return EXECUTION_FAILURE;
+  if (shown == 0)
+    return EXECUTION_SUCCESS;
+  if (shown > 1)
+    return bpl_show_all (pid, json, raw, noheadings, &cols, selected, shown);
   return bpl_show_one (pid, selected[0].res, json, raw, noheadings, &cols);
 }
 
@@ -820,7 +817,7 @@ char *prlimit_doc[] = {
   "    prlimit --pid PID --nofile[=SOFT[:HARD]]",
   "    prlimit --json --pid PID [--resource RES]",
   "    prlimit --raw --noheadings --pid PID [--resource RES]",
-  "    prlimit --nofile=SOFT[:HARD] COMMAND [ARG...]",
+  "    prlimit [--nofile=SOFT[:HARD]]... COMMAND [ARG...]",
   "    prlimit --help | --version",
   "",
   "RES names: AS CORE CPU DATA FSIZE LOCKS MEMLOCK MSGQUEUE NICE",
