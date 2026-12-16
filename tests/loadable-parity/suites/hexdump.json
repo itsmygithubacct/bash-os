@@ -169,7 +169,7 @@
       "requires": [
         "hexdump"
       ],
-      "script": "printf 'A' | hexdump -C - 2>&1; echo $?\nprintf 'a file\\n' > ./-\nprintf 'A' | hexdump -C - ./-",
+      "script": "printf 'A' | hexdump -C - 2>&1 || echo $?\nprintf 'a file\\n' > ./-\nprintf 'A' | hexdump -C - ./-",
       "expected_status": 0,
       "stderr": "empty"
     },
