@@ -365,25 +365,28 @@ def signals(d):
     check(saved.read_bytes() == b"XYoriginal\n" and (d / "t.txt.save.1").read_bytes() == b"Zoriginal\n",
           "a second rescue goes to t.txt.save.1 and leaves t.txt.save alone")
 
-    # The terminal disappears: closing the master hangs up the session.
-    s = Session("printf 'READY\\n'; read -r go; nano t.txt", d)
-    s.wait_for(b"READY")
-    s.key(b"go\r")
-    s.wait_for(b"nano  t.txt")
-    s.keys(b"H")
-    os.close(s.fd)
-    end = time.monotonic() + 10
-    while time.monotonic() < end:
-        pid, st = os.waitpid(s.pid, os.WNOHANG)
-        if pid:
-            break
-        time.sleep(0.05)
-    else:
-        os.kill(s.pid, signal.SIGKILL)
-        os.waitpid(s.pid, 0)
-        raise AssertionError("session survived its terminal")
-    check((d / "t.txt.save.2").read_bytes() == b"Horiginal\n",
-          "closing the terminal (hangup) rescues the buffer to t.txt.save.2")
+    # The terminal disappears: closing the master hangs up the session. The
+    # end of the input may be seen before SIGHUP, or without it when the
+    # shell ignores the signal.
+    for setup, key, name in (("", b"H", "t.txt.save.2"), ("trap '' HUP; ", b"I", "t.txt.save.3")):
+        s = Session(f"{setup}printf 'READY\\n'; read -r go; nano t.txt", d)
+        s.wait_for(b"READY")
+        s.key(b"go\r")
+        s.wait_for(b"nano  t.txt")
+        s.keys(key)
+        os.close(s.fd)
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            pid, st = os.waitpid(s.pid, os.WNOHANG)
+            if pid:
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(s.pid, signal.SIGKILL)
+            os.waitpid(s.pid, 0)
+            raise AssertionError("session survived its terminal")
+        check((d / name).read_bytes() == key + b"original\n",
+              f"closing the terminal rescues the buffer to {name}")
 
     # An unmodified buffer writes nothing; termios is restored even though
     # the shell is then killed.
@@ -401,7 +404,7 @@ def signals(d):
     st = s.finish()
     check(raw != cooked and after == cooked and st == -signal.SIGTERM,
           "SIGTERM restores the cooked termios before the default action kills the shell")
-    check(not (d / "t.txt.save.3").exists(), "an unmodified buffer is not rescued")
+    check(not (d / "t.txt.save.4").exists(), "an unmodified buffer is not rescued")
 
     # A signal the shell ignores stays ignored; later calls work normally.
     s = ours_session(d, "trap '' TERM; nano t.txt; echo FIRST=$?; nano t.txt; echo SECOND=$?")
@@ -415,7 +418,7 @@ def signals(d):
     s.key(EXIT, frame=False)
     st = s.finish()
     check(st == 0 and b"SECOND=0" in s.out and (d / "t.txt").read_bytes() == b"IJoriginal\n"
-          and not (d / "t.txt.save.3").exists(),
+          and not (d / "t.txt.save.4").exists(),
           "with TERM ignored the editor keeps running, and the next call is unaffected")
 
     # A trapped signal ends only the current call: the next call in the same
