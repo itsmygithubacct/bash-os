@@ -43,6 +43,8 @@
 #include <signal.h>
 
 #include "loadables.h"
+#include "name-error.h"
+#include "closed-stdout.h"
 #include "command-run.h"
 #include "gnu-quote.h"
 #include "longopt-normalize.h"
@@ -172,7 +174,7 @@ bs_open_stdin (void)
     if (!in) {
         int error = errno;
         if (fd >= 0) close (fd);
-        builtin_error ("stdin: %s", strerror (error));
+        builtin_error ("-: %s", strerror (error));
     }
     return in;
 }
@@ -366,7 +368,7 @@ bs_open_output (const char *name, const struct stat *input)
         return bs_filter_open (name);
     int fd = open (name, O_WRONLY | O_CREAT, 0666);
     if (fd < 0) {
-        builtin_error ("create %s: %s", name, strerror (errno));
+        bos_name_error (name, errno);
         return NULL;
     }
     struct stat output;
@@ -604,8 +606,25 @@ bs_parse_chunks (const char *v, int *mode, uintmax_t *k, uintmax_t *n)
 
 static int bs_split (WORD_LIST *list);
 
+static int split_main (WORD_LIST *);
+
 int
 split_builtin (WORD_LIST *list)
+{
+    int held = bos_hold_stdout ();
+    int rc = split_main (list);
+    if (fflush (stdout) == EOF || ferror (stdout)) {
+        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        __fpurge (stdout);
+        clearerr (stdout);
+        rc = EXECUTION_FAILURE;
+    }
+    bos_release_stdout (held);
+    return rc;
+}
+
+static int
+split_main (WORD_LIST *list)
 {
     /* GNU split's long options, with abbreviations and permuted operands. */
     static const struct lon_option longopts[] = {
@@ -1074,12 +1093,13 @@ one_way:
         /* GNU names the input ("-" for standard input): split: DIR: Is a directory */
         int error = errno ? errno : EIO;
         const char *name = from_stdin ? "-" : input;
-        int plain = name[0] && strspn (name, "abcdefghijklmnopqrstuvwxyz"
-                                        "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./+-,@%^")
-                                == strlen (name);
-        char *q = plain ? NULL : bos_quoteaf (name);
-        builtin_error ("%s: %s", q ? q : name, strerror (error));
-        free (q);
+        /* Equal pieces need the size of the input. */
+        if (chunks && chunk_mode != 'r') {
+            char *q = bos_quotef (name);
+            builtin_error ("%s: cannot determine file size: %s", q ? q : name, strerror (error));
+            free (q);
+        } else
+            bos_name_error (name, error);
         rc = EXECUTION_FAILURE;
     }
     if (fclose (fin) == EOF) {

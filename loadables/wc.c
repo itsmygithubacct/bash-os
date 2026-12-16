@@ -14,6 +14,7 @@
 #endif
 
 #include <stdio.h>
+#include <stdio_ext.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "shim-prog-name.h"
 #include "argv-permute.h"
 #include "gnu-quote.h"
@@ -307,7 +309,10 @@ bwc_slurp (const char *file, size_t *lenp)
     int ch;
 
     if (!f) {
-        builtin_error ("cannot open '%s' for reading: %s", file, strerror (errno));
+        int error = errno;
+        char *q = bos_quoteaf (file);
+        builtin_error ("cannot open %s for reading: %s", q ? q : file, strerror (error));
+        free (q);
         return NULL;
     }
     while ((ch = fgetc (f)) != EOF) {
@@ -325,7 +330,10 @@ bwc_slurp (const char *file, size_t *lenp)
         buf[len++] = (char) ch;
     }
     if (ferror (f)) {
-        builtin_error ("%s: read error: %s", file, strerror (errno ? errno : EIO));
+        int error = errno ? errno : EIO;
+        char *q = bos_quotef (file);
+        builtin_error ("%s: read error: %s", q ? q : file, strerror (error));
+        free (q);
         free (buf);
         if (f != stdin) fclose (f);
         return NULL;
@@ -406,6 +414,82 @@ bwc_total_mode (const char *when)
     for (int i = 0; i < 4; i++) fprintf (stderr, "  - '%s'\n", names[i]);
     bos_shim_try_help ("wc");
     return -1;
+}
+
+/* One invocation: what to print, and the sums for the total line. */
+typedef struct {
+    int lflag, wflag, cflag, mflag, Lflag;
+    int width, total_mode;
+    bwc_counts total;
+} bwc_run;
+
+/* Count F and print its line with NAME (NULL: standard input without an
+   operand). Returns the status. */
+static int
+bwc_stream (bwc_run *r, FILE *f, const char *name)
+{
+    bwc_counts c = {0};
+    int rc = EXECUTION_SUCCESS;
+
+    errno = 0;
+    bwc_count_selected (f, &c, r->lflag, r->wflag, r->cflag, r->mflag, r->Lflag);
+    if (ferror (f)) {
+        bos_name_error (name ? name : "standard input", errno ? errno : EIO);
+        rc = EXECUTION_FAILURE;
+    }
+    if (r->total_mode != BWC_TOTAL_ONLY)
+        bwc_print (&c, r->lflag, r->wflag, r->cflag, r->mflag, r->Lflag, r->width, name);
+    r->total.lines += c.lines;
+    r->total.words += c.words;
+    r->total.bytes += c.bytes;
+    r->total.chars += c.chars;
+    if (c.max_line > r->total.max_line)
+        r->total.max_line = c.max_line;
+    return rc;
+}
+
+/* Count the file NAME, or standard input for "-". A directory opens but
+   cannot be read: its zero counts follow the diagnostic. */
+static int
+bwc_file (bwc_run *r, const char *name)
+{
+    int from_stdin = strcmp (name, "-") == 0;
+    FILE *f = from_stdin ? stdin : fopen (name, "r");
+    int rc;
+
+    if (!f) {
+        bos_name_error (name, errno);
+        return EXECUTION_FAILURE;
+    }
+    rc = bwc_stream (r, f, name);
+    if (!from_stdin)
+        fclose (f);
+    return rc;
+}
+
+/* The total line, when NAMES files call for one. */
+static void
+bwc_print_total (const bwc_run *r, int names)
+{
+    int only = r->total_mode == BWC_TOTAL_ONLY;
+
+    if (only || r->total_mode == BWC_TOTAL_ALWAYS
+        || (r->total_mode == BWC_TOTAL_AUTO && names > 1))
+        bwc_print (&r->total, r->lflag, r->wflag, r->cflag, r->mflag, r->Lflag, r->width,
+                   only ? NULL : "total");
+}
+
+static int
+bwc_finish (int rc)
+{
+    if (fflush (stdout) == EOF || ferror (stdout)) {
+        int error = errno ? errno : EIO;
+        __fpurge (stdout);
+        clearerr (stdout);
+        builtin_error ("write error: %s", strerror (error));
+        return EXECUTION_FAILURE;
+    }
+    return rc;
 }
 
 static int wc_main (WORD_LIST *);
@@ -495,7 +579,8 @@ wc_main (WORD_LIST *list)
         ncols = 3;   /* default -lwc */
     }
 
-    bwc_counts total = {0};
+    bwc_run run = { .lflag = lflag, .wflag = wflag, .cflag = cflag, .mflag = mflag,
+                    .Lflag = Lflag, .width = 1, .total_mode = total_mode };
     int rc = EXECUTION_SUCCESS;
 
     /* --files0-from: read NUL-separated filenames; counts each like an
@@ -518,31 +603,18 @@ wc_main (WORD_LIST *list)
         /* Split on NUL into a name array. */
         char **names = NULL;
         int nnames = 0, ncap = 0;
-        int tokpos = 0;       /* 1-based NUL-delimited token position */
         size_t i = 0;
         while (i < blen) {
             size_t start = i;
             while (i < blen && blob[i] != '\0') i++;
-            if (i == start && i < blen) {
-                /* Empty (zero-length) file name. */
-                tokpos++;
-                builtin_error ("%s:%d: invalid zero-length file name", files_from, tokpos);
-                rc = EXECUTION_FAILURE;
-                i++;
-                continue;
-            }
-            if (i >= blen && start == i)
-                break;
-            tokpos++;
             if (nnames >= ncap) {
                 ncap = ncap ? ncap * 2 : 16;
                 char **nn = realloc (names, (size_t) ncap * sizeof *nn);
                 if (!nn) { free (names); free (blob); return EXECUTION_FAILURE; }
                 names = nn;
             }
-            blob[i] = '\0';
+            blob[i++] = '\0';
             names[nnames++] = blob + start;
-            i++;
         }
 
         /* GNU wc width rule for --files0-from (coreutils 9.x):
@@ -552,156 +624,61 @@ wc_main (WORD_LIST *list)
          *     is computed from the operand files' sizes (the normal path).
          *   - list from a non-regular stream (pipe/tty via --files0-from=-):
          *     names are streamed one at a time, nfiles==0, so width is 1. */
-        int width;
-        if (strcmp (files_from, "-") == 0) {
-            struct stat lst;
-            if (fstat (STDIN_FILENO, &lst) == 0 && S_ISREG (lst.st_mode))
-                width = bwc_number_width (names, nnames, ncols, 1);
-            else
-                width = 1;
-        } else {
-            width = bwc_number_width (names, nnames, ncols, 0);
-        }
-        if (total_mode == BWC_TOTAL_ONLY) width = 1;
+        struct stat lst;
+        int listed = strcmp (files_from, "-") == 0;
+        if (total_mode != BWC_TOTAL_ONLY
+            && (!listed || (fstat (STDIN_FILENO, &lst) == 0 && S_ISREG (lst.st_mode))))
+            run.width = bwc_number_width (names, nnames, ncols, listed);
 
         for (int k = 0; k < nnames; k++) {
-            int from_stdin = strcmp (names[k], "-") == 0;
-            /* Stdin cannot supply both the filename list and file data. */
-            if (from_stdin && strcmp (files_from, "-") == 0) {
-                builtin_error ("when reading file names from stdin, no file name of '-' allowed");
-                rc = EXECUTION_FAILURE;
-                continue;
-            }
-            FILE *f = from_stdin ? stdin : fopen (names[k], "r");
-            if (!f) {
-                int err = errno;
-                char *q = bos_quotef (names[k]);
-                builtin_error ("%s: %s", q ? q : names[k], strerror (err));
+            if (!names[k][0]) {
+                char *q = bos_quotef (files_from);
+                builtin_error ("%s:%d: invalid zero-length file name", q ? q : files_from, k + 1);
                 free (q);
                 rc = EXECUTION_FAILURE;
-                continue;
-            }
-            int is_dir = 0;
-            if (!from_stdin) {
-                struct stat dst;
-                if (fstat (fileno (f), &dst) == 0 && S_ISDIR (dst.st_mode)) {
-                    /* GNU wc: one diagnostic, status 1, and a zero count
-                       line. Do not read the directory: that adds a second
-                       "read error" line. */
-                    builtin_error ("%s: Is a directory", names[k]);
-                    rc = EXECUTION_FAILURE;
-                    is_dir = 1;
-                }
-            }
-            bwc_counts c = {0};
-            if (!is_dir)
-                bwc_count_selected (f, &c, lflag, wflag, cflag, mflag, Lflag);
-            if (!is_dir && ferror (f)) {
-                builtin_error ("read error: %s", strerror (errno ? errno : EIO));
+            } else if (listed && strcmp (names[k], "-") == 0) {
+                /* Stdin cannot supply both the filename list and file data. */
+                builtin_error ("when reading file names from stdin, no file name of '-' allowed");
                 rc = EXECUTION_FAILURE;
-            }
-            if (!from_stdin)
-                fclose (f);
-            if (total_mode != BWC_TOTAL_ONLY)
-                bwc_print (&c, lflag, wflag, cflag, mflag, Lflag, width, names[k]);
-            total.lines += c.lines;
-            total.words += c.words;
-            total.bytes += c.bytes;
-            total.chars += c.chars;
-            if (c.max_line > total.max_line)
-                total.max_line = c.max_line;
+            } else if (bwc_file (&run, names[k]) != EXECUTION_SUCCESS)
+                rc = EXECUTION_FAILURE;
         }
-        if (total_mode == BWC_TOTAL_ONLY)
-            bwc_print (&total, lflag, wflag, cflag, mflag, Lflag, width, NULL);
-        else if (total_mode == BWC_TOTAL_ALWAYS || (total_mode == BWC_TOTAL_AUTO && nnames > 1))
-            bwc_print (&total, lflag, wflag, cflag, mflag, Lflag, width, "total");
+        bwc_print_total (&run, nnames);
         free (names);
         free (blob);
-        if (fflush (stdout) == EOF || ferror (stdout)) {
-            builtin_error ("write error");
-            return EXECUTION_FAILURE;
-        }
-        return rc;
+        return bwc_finish (rc);
     }
 
     if (!list) {
-        int width = bwc_number_width ((char *[]){ (char *) "-" }, 1, ncols, 0);
-        if (total_mode == BWC_TOTAL_ONLY) width = 1;
-        bwc_counts c = {0};
-        bwc_count_selected (stdin, &c, lflag, wflag, cflag, mflag, Lflag);
-        if (ferror (stdin)) {
-            builtin_error ("read error: %s", strerror (errno ? errno : EIO));
-            rc = EXECUTION_FAILURE;
-        }
-        bwc_print (&c, lflag, wflag, cflag, mflag, Lflag, width, NULL);
-        if (total_mode == BWC_TOTAL_ALWAYS)
-            bwc_print (&c, lflag, wflag, cflag, mflag, Lflag, width, "total");
-    } else {
-        int n_files = 0;
-        for (WORD_LIST *p = list; p; p = p->next) n_files++;
-        char **files = malloc ((size_t) n_files * sizeof *files);
-        if (!files)
-            return EXECUTION_FAILURE;
-        {
-            int k = 0;
-            for (WORD_LIST *p = list; p; p = p->next)
-                files[k++] = p->word->word;
-        }
-        int width = bwc_number_width (files, n_files, ncols, 0);
-        if (total_mode == BWC_TOTAL_ONLY) width = 1;
-        free (files);
+        if (total_mode != BWC_TOTAL_ONLY)
+            run.width = bwc_number_width ((char *[]){ (char *) "-" }, 1, ncols, 0);
+        rc = bwc_stream (&run, stdin, NULL);
+        bwc_print_total (&run, 1);
+        return bwc_finish (rc);
+    }
 
-        for (WORD_LIST *p = list; p; p = p->next) {
-            int from_stdin = strcmp (p->word->word, "-") == 0;
-            FILE *f = from_stdin ? stdin : fopen (p->word->word, "r");
-            if (!f) {
-                int err = errno;
-                char *q = bos_quotef (p->word->word);
-                builtin_error ("%s: %s", q ? q : p->word->word, strerror (err));
-                free (q);
-                rc = EXECUTION_FAILURE;
-                continue;
-            }
-            int is_dir = 0;
-            if (!from_stdin) {
-                struct stat dst;
-                if (fstat (fileno (f), &dst) == 0 && S_ISDIR (dst.st_mode)) {
-                    /* GNU wc: one diagnostic, status 1, and a zero count
-                       line. Do not read the directory: that adds a second
-                       "read error" line. */
-                    builtin_error ("%s: Is a directory", p->word->word);
-                    rc = EXECUTION_FAILURE;
-                    is_dir = 1;
-                }
-            }
-            bwc_counts c = {0};
-            if (!is_dir)
-                bwc_count_selected (f, &c, lflag, wflag, cflag, mflag, Lflag);
-            if (!is_dir && ferror (f)) {
-                builtin_error ("read error: %s", strerror (errno ? errno : EIO));
-                rc = EXECUTION_FAILURE;
-            }
-            if (!from_stdin)
-                fclose (f);
-            if (total_mode != BWC_TOTAL_ONLY)
-                bwc_print (&c, lflag, wflag, cflag, mflag, Lflag, width, p->word->word);
-            total.lines += c.lines;
-            total.words += c.words;
-            total.bytes += c.bytes;
-            total.chars += c.chars;
-            if (c.max_line > total.max_line)
-                total.max_line = c.max_line;
-        }
-        if (total_mode == BWC_TOTAL_ONLY)
-            bwc_print (&total, lflag, wflag, cflag, mflag, Lflag, width, NULL);
-        else if (total_mode == BWC_TOTAL_ALWAYS || (total_mode == BWC_TOTAL_AUTO && n_files > 1))
-            bwc_print (&total, lflag, wflag, cflag, mflag, Lflag, width, "total");
-    }
-    if (fflush (stdout) == EOF || ferror (stdout)) {
-        builtin_error ("write error");
+    int n_files = 0;
+    for (WORD_LIST *p = list; p; p = p->next) n_files++;
+    char **files = malloc ((size_t) n_files * sizeof *files);
+    if (!files)
         return EXECUTION_FAILURE;
+    {
+        int k = 0;
+        for (WORD_LIST *p = list; p; p = p->next)
+            files[k++] = p->word->word;
     }
-    return rc;
+    if (total_mode != BWC_TOTAL_ONLY)
+        run.width = bwc_number_width (files, n_files, ncols, 0);
+    for (int k = 0; k < n_files; k++) {
+        if (!files[k][0]) {
+            builtin_error ("invalid zero-length file name");
+            rc = EXECUTION_FAILURE;
+        } else if (bwc_file (&run, files[k]) != EXECUTION_SUCCESS)
+            rc = EXECUTION_FAILURE;
+    }
+    bwc_print_total (&run, n_files);
+    free (files);
+    return bwc_finish (rc);
 }
 
 char *wc_doc[] = {

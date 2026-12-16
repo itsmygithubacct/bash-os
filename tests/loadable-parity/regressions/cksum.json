@@ -361,8 +361,21 @@
       "id": "r76-a3-005-directory",
       "kind": "parity",
       "purpose": "A directory is reported as a directory, not as a read of that directory. A missing file keeps the open error.",
-      "requires": ["cksum"],
+      "requires": [
+        "cksum"
+      ],
       "script": "cksum . || echo rc=$?\ncksum nosuch || echo rc=$?",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-039-names",
+      "kind": "parity",
+      "purpose": "A file name with a blank or another special character is quoted in errors.",
+      "requires": [
+        "cksum"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nt cksum \"no such\" f; t cksum \"d r\"; t cksum missing\n",
       "expected_status": 0,
       "stderr": "exact"
     }

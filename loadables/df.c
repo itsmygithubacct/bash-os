@@ -40,6 +40,7 @@
 #include <sys/sysmacros.h>
 
 #include "loadables.h"
+#include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -56,6 +57,14 @@ bdf_diag (const char *fmt, ...)
     vfprintf (stderr, fmt, ap);
     va_end (ap);
     fputc ('\n', stderr);
+}
+
+static void
+bdf_name_error (const char *name, int error)
+{
+    char *q = bos_quotef (name);
+    bdf_diag ("%s: %s", q ? q : name, strerror (error));
+    free (q);
 }
 
 typedef struct {
@@ -417,7 +426,7 @@ bdf_fill_row (const char *path, const char *fs, const char *type, bdf_row *row)
     uint64_t bsize;
 
     if (statvfs (path, &vfs) < 0) {
-        bdf_diag ("%s: %s", path, strerror (errno));
+        bdf_name_error (path, errno);
         return -1;
     }
 
@@ -1205,7 +1214,7 @@ df_builtin (WORD_LIST *list)
             char fs[512], type[64], mnt[512];
             struct stat st;
             if (stat (positional.v[i], &st) < 0) {
-                bdf_diag ("%s: %s", positional.v[i], strerror (errno));
+                bdf_name_error (positional.v[i], errno);
                 rc = EXECUTION_FAILURE;
                 continue;
             }

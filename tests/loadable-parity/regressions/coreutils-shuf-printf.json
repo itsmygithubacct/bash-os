@@ -108,6 +108,37 @@
         "shuf",
         "od"
       ]
+    },
+    {
+      "id": "r134-a2-007-fmt-long-paragraph",
+      "kind": "parity",
+      "purpose": "fmt breaks a paragraph of 1000 words or more in the same places, keeps prefixes and indents, and widens over a tab only after one was read.",
+      "requires": [
+        "fmt",
+        "cksum",
+        "seq",
+        "head",
+        "tr",
+        "tail",
+        "sed"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\ncu() { local c=$1; shift; if [[ $(type -t coreutils) == builtin ]]; then BASHOS_SHIM_COMMAND=coreutils=$c coreutils \"$c\" \"$@\"; else \"$c\" \"$@\"; fi; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nfor n in 999 1000 1001 2500; do seq \"$n\" | cu fmt | cksum; seq \"$n\" | cu fmt -w 40 | cksum; done\nseq 1200 | sed 's/^/# /' | cu fmt -p '#' -w 30 | tail -n 2\nhead -c 12000 /dev/zero | tr '\\0' x | cu fmt | cksum\nprintf 'a b c d\\n  e f g h\\n' > p; for o in -c -t -s -u; do t cu fmt $o -w 9 p; done\nprintf '  one two three four five six\\n\\tseven eight nine ten\\n' | cu fmt -w 20\nprintf '# a b c d e f\\n#    g h i j k l\\n' | cu fmt -c -t -w 12 -p '#'\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-a6-030-shuf-reservoir",
+      "kind": "parity",
+      "purpose": "shuf -n from standard input samples with a reservoir, so a given random source picks the same lines; -n0 does not open the file.",
+      "requires": [
+        "shuf",
+        "head",
+        "paste",
+        "seq"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\ncu() { local c=$1; shift; if [[ $(type -t coreutils) == builtin ]]; then BASHOS_SHIM_COMMAND=coreutils=$c coreutils \"$c\" \"$@\"; else \"$c\" \"$@\"; fi; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nprintf 'y\\n%.0s' {1..10000} > seed\nfor k in 1 2 3 7 19 20 30; do cu shuf -n \"$k\" --random-source=seed < n | paste -s -; cu shuf -n \"$k\" --random-source=seed n | paste -s -; done\nseq 3000 | cu shuf -n 5 --random-source=seed | paste -s -\nseq 3000 | cu shuf -rn 5 --random-source=seed | paste -s -\nt cu shuf -n 0 missing; t cu shuf -n 1 missing; t cu shuf -n 1 'no such'\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

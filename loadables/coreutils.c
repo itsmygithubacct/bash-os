@@ -991,6 +991,19 @@ bcu_umap_get (const bcu_umap *m, uintmax_t key)
   return m->used[i] ? m->vals[i] : key;
 }
 
+/* As GNU shuf, a sample (-n) of input whose size is unknown or above 8 MiB
+   is drawn while reading: each line after the first COUNT takes the place
+   of a random one of the lines so far, if that is among the COUNT kept. FD
+   is the input, before it is read. */
+static int
+bcu_shuf_samples (int fd)
+{
+  struct stat st;
+  off_t at;
+  return fstat (fd, &st) < 0 || !S_ISREG (st.st_mode)
+         || (at = lseek (fd, 0, SEEK_CUR)) < 0 || st.st_size - at > 8192 * 1024;
+}
+
 static void
 bcu_shuf_usage (void)
 {
@@ -1173,6 +1186,8 @@ bcu_shuf_cmd (WORD_LIST *list)
       nlines = (size_t) g.nops;
       total = nlines;
     }
+  else if (head == 0)
+    total = 0;                  /* GNU shuf -n0 does not open its input */
   else
     {
       const char *name = g.nops ? g.ops[0] : "-";
@@ -1188,15 +1203,14 @@ bcu_shuf_cmd (WORD_LIST *list)
               goto out;
             }
         }
+      int sample = !repeat && head != UINTMAX_MAX && bcu_shuf_samples (fd);
       ssize_t len = bcu_tac_slurp (fd, &data);
       int e = errno;
       if (fd)
         close (fd);
       if (len < 0)
         {
-          char *q = bcu_quotef (name);
-          bcu_err ("shuf", "%s: read error: %s", q, strerror (e));
-          free (q);
+          bcu_err ("shuf", "read error: %s", strerror (e));
           goto out;
         }
       size_t cap = 0;
@@ -1213,6 +1227,21 @@ bcu_shuf_cmd (WORD_LIST *list)
           loff[nlines] = at;
           llen[nlines++] = stop - at;
           at = stop + 1;
+        }
+      if (sample && head && nlines >= head)
+        {
+          /* The draw for the line after the last one changes nothing but
+             the state of the source. */
+          for (size_t i = (size_t) head; i <= nlines && !rnd.failed; i++)
+            {
+              size_t j = (size_t) bcu_rand_below (&rnd, (uintmax_t) i + 1);
+              if (j < head && i < nlines)
+                {
+                  loff[j] = loff[i];
+                  llen[j] = llen[i];
+                }
+            }
+          nlines = (size_t) head;
         }
       total = nlines;
     }
@@ -2637,8 +2666,11 @@ bcu_yes_cmd (WORD_LIST *list)
  *   first word of a sentence; then -16 before a word opening with ( [ " '
  *   or `, otherwise +225/(length+2) before the last word of a sentence.
  *   Ties go to the shorter line. A paragraph is refilled in windows of
- *   about 5000 bytes of words: each full window prints all but its last
- *   line, which starts the next window.
+ *   5000 bytes of words or 999 words. A full window (its newest word set
+ *   aside) is broken into lines and printed up to the cheapest of its line
+ *   breaks, each later one being allowed 0.09 more than the one before;
+ *   the rest starts the next window, whose first line is weighed against
+ *   the last one printed. A word that fills a window is copied through.
  *
  *   Output. Lead, prefix and indentation are rebuilt in columns; once any
  *   line read so far held a tab, runs of blanks that reach a tab stop at
@@ -2646,7 +2678,9 @@ bcu_yes_cmd (WORD_LIST *list)
  * =================================================================== */
 
 #define BCU_FMT_WINDOW 5000
-#define BCU_FMT_MAXWORDS 1000
+#define BCU_FMT_MAXWORDS 999
+/* What a later break of a full window may cost more than an earlier one. */
+#define BCU_FMT_LATER 9
 
 typedef struct
 {
@@ -2671,14 +2705,13 @@ typedef struct
   /* paragraph */
   int open;             /* a paragraph is being collected */
   int lines;            /* text lines in it */
-  int first_done;       /* its first output line has been printed */
+  long last_len;        /* length of its last printed line, 0 if none */
   long last_other;      /* other indentation of the previous paragraph */
   long lead, tc1, tc2;  /* lead column, first and other text columns */
   char *arena;
-  size_t alen, acap;
+  size_t alen;
   bcu_fmt_word *w;
   size_t nw, wcap;
-  size_t wbytes;
 } bcu_fmt_ctx;
 
 static long
@@ -2759,15 +2792,15 @@ bcu_fmt_spacing (const bcu_fmt_ctx *f, const bcu_fmt_word *x)
   return x->gap;
 }
 
-/* Print the lines chosen for words [0, n); with KEEP_LAST the words of
-   the final line stay in the paragraph. */
+/* Print the lines chosen for words [0, n). For a full WINDOW the words
+   after its cheapest break stay in the paragraph, as do any past N. */
 static void
-bcu_fmt_emit (bcu_fmt_ctx *f, size_t n, int keep_last)
+bcu_fmt_emit (bcu_fmt_ctx *f, size_t n, int window)
 {
   if (!n)
     return;
-  int saved_final = f->w[n - 1].final;
-  f->w[n - 1].final = 1;
+  if (!window)
+    f->w[n - 1].final = 1;
   long maxl = f->width - 1, goal = f->goal;
   long long *best = xmalloc ((n + 1) * sizeof *best);
   size_t *next = xmalloc ((n + 1) * sizeof *next);
@@ -2780,7 +2813,7 @@ bcu_fmt_emit (bcu_fmt_ctx *f, size_t n, int keep_last)
   flen[n] = 0;
   for (size_t a = n; a-- > 0;)
     {
-      long len = (a == 0 && !f->first_done ? f->tc1 : f->tc2) + (long) f->w[a].len;
+      long len = (a == 0 ? f->tc1 : f->tc2) + (long) f->w[a].len;
       long long bc = 0;
       size_t bb = n;
       long bl = len;
@@ -2804,6 +2837,11 @@ bcu_fmt_emit (bcu_fmt_ctx *f, size_t n, int keep_last)
                   c += r * r * BCU_FMT_UNIT / 2;
                 }
             }
+          if (a == 0 && f->last_len > 0)
+            {
+              long long r = len - f->last_len;
+              c += r * r * BCU_FMT_UNIT / 2;
+            }
           if (!have || c < bc)
             {
               have = 1;
@@ -2817,13 +2855,33 @@ bcu_fmt_emit (bcu_fmt_ctx *f, size_t n, int keep_last)
       flen[a] = bl;
     }
 
+  size_t stop = n;
+  if (window)
+    {
+      long long least = LLONG_MAX - n * BCU_FMT_LATER;
+      for (size_t i = next[0]; i < n; i = next[i])
+        {
+          /* The line from I with the break before it, without what
+             follows its end. */
+          long long c = best[i] + bk[i - 1] - best[next[i]];
+          if (next[i] < n)
+            c -= bk[next[i] - 1];
+          else
+            c += 49 * BCU_FMT_UNIT;
+          if (c < least)
+            {
+              least = c;
+              stop = i;
+            }
+          least += BCU_FMT_LATER;
+        }
+    }
+
   size_t a = 0;
-  while (a < n)
+  while (a < stop)
     {
       size_t b = next[a];
-      if (keep_last && b == n)
-        break;
-      long col = bcu_fmt_head (f, f->first_done ? f->tc2 : f->tc1);
+      long col = bcu_fmt_head (f, a ? f->tc2 : f->tc1);
       for (size_t j = a; j < b; j++)
         {
           bcu_output_append (f->out, f->arena + f->w[j].off, f->w[j].len);
@@ -2836,35 +2894,50 @@ bcu_fmt_emit (bcu_fmt_ctx *f, size_t n, int keep_last)
             }
         }
       bcu_output_append (f->out, "\n", 1);
-      f->first_done = 1;
+      f->last_len = col;
       a = b;
     }
   free (best);
   free (next);
   free (flen);
   free (bk);
-  f->w[n - 1].final = saved_final;
 
-  /* Keep words [a, n) for the next window. */
-  if (a && a < n)
+  /* Keep the words from A on for the next window. */
+  if (a < f->nw)
     {
-      size_t base = f->w[a].off, bytes = 0;
+      size_t base = f->w[a].off;
       memmove (f->arena, f->arena + base, f->alen - base);
       f->alen -= base;
-      for (size_t j = a; j < n; j++)
+      for (size_t j = a; j < f->nw; j++)
         {
           f->w[j - a] = f->w[j];
           f->w[j - a].off -= base;
-          bytes += f->w[j].len;
         }
-      f->nw = n - a;
-      f->wbytes = bytes;
+      f->nw -= a;
     }
-  else if (a >= n)
+  else
+    f->nw = f->alen = 0;
+}
+
+/* A full window in the middle of a line, the text having reached column
+   COL: GNU decides the other indentation from that column. N words are
+   refilled, or the window's single unfinished word is copied. */
+static void
+bcu_fmt_window (bcu_fmt_ctx *f, size_t n, long col)
+{
+  if (f->split || !(f->crown || f->tagged))
+    f->tc2 = f->tc1;
+  else if (f->crown || col != f->tc1)
+    f->tc2 = col;
+  else
+    f->tc2 = f->last_other != f->tc1 ? f->last_other : f->tc1 == 0 ? 3 : 0;
+  f->last_other = f->tc2;
+  if (n)
+    bcu_fmt_emit (f, n, 1);
+  else
     {
-      f->nw = 0;
+      bcu_output_append (f->out, f->arena, f->alen);
       f->alen = 0;
-      f->wbytes = 0;
     }
 }
 
@@ -2876,20 +2949,11 @@ bcu_fmt_flush (bcu_fmt_ctx *f)
   if (f->lines == 1 && !f->split)
     {
       /* No second line decided the other indentation. */
-      if (f->tagged)
+      if (f->tagged && !f->crown)
         {
-          long min = 0;
-          if (f->has_prefix)
-            {
-              min = f->lead;
-              for (size_t i = 0; i < f->core_len; i++)
-                min = bcu_fmt_advance (min, (unsigned char) f->core[i]);
-            }
           f->tc2 = f->last_other;
           if (f->tc2 == f->tc1)
             f->tc2 = f->tc1 == 0 ? 3 : 0;
-          if (f->tc2 < min)
-            f->tc2 = min;
         }
       else
         f->tc2 = f->tc1;
@@ -2897,65 +2961,79 @@ bcu_fmt_flush (bcu_fmt_ctx *f)
   bcu_fmt_emit (f, f->nw, 0);
   f->last_other = f->tc2;
   f->open = 0;
-  f->nw = f->alen = f->wbytes = 0;
+  f->nw = f->alen = 0;
+}
+
+/* Read the blank C at column COL. Output uses tabs only once the input
+   read so far has one. */
+static long
+bcu_fmt_blank (bcu_fmt_ctx *f, long col, char c)
+{
+  if (c == '\t')
+    f->tabs = 1;
+  return bcu_fmt_advance (col, (unsigned char) c);
 }
 
 /* Add the words of a text line starting at byte P, column COL. */
 static void
-bcu_fmt_add_words (bcu_fmt_ctx *f, const char *s, size_t len, size_t p, long col)
+bcu_fmt_add_words (bcu_fmt_ctx *f, const char *s, size_t len, size_t p, long col, int nl)
 {
   while (p < len)
     {
-      size_t start = p;
-      long scol = col;
-      while (p < len && s[p] != ' ' && s[p] != '\t')
-        {
-          p++;
-          col++;
-        }
-      size_t wl = p - start;
-      long ecol = col;
-      while (p < len && (s[p] == ' ' || s[p] == '\t'))
-        col = bcu_fmt_advance (col, (unsigned char) s[p++]);
-      (void) scol;
+      size_t off = f->alen;
       if (f->nw == f->wcap)
         {
           f->wcap = f->wcap ? f->wcap * 2 : 256;
           f->w = xrealloc (f->w, f->wcap * sizeof *f->w);
         }
-      if (f->alen + wl > f->acap)
+      if (!f->arena)
+        f->arena = xmalloc (BCU_FMT_WINDOW);
+      bcu_fmt_word *x = &f->w[f->nw];
+      x->off = off;
+      /* Other white space than blanks ends a word and starts the next. */
+      do
         {
-          while (f->alen + wl > f->acap)
-            f->acap = f->acap ? f->acap * 2 : 4096;
-          f->arena = xrealloc (f->arena, f->acap);
+          if (f->alen == BCU_FMT_WINDOW)
+            {
+              x->len = f->alen - x->off;
+              f->nw++;
+              bcu_fmt_window (f, f->nw - 1, col);
+              if (f->alen)
+                f->nw--;
+              else
+                f->nw = 0;
+              x = &f->w[f->nw];
+              if (!f->alen)
+                x->off = 0;
+            }
+          f->arena[f->alen++] = s[p++];
         }
-      memcpy (f->arena + f->alen, s + start, wl);
-      bcu_fmt_word *x = &f->w[f->nw++];
-      x->off = f->alen;
-      x->len = wl;
-      f->alen += wl;
-      f->wbytes += wl;
+      while (p < len && !isspace ((unsigned char) s[p]));
+      x->len = f->alen - x->off;
+      col += (long) x->len;
+      long ecol = col;
+      while (p < len && (s[p] == ' ' || s[p] == '\t'))
+        col = bcu_fmt_blank (f, col, s[p++]);
       x->at_eol = p >= len;
       x->gap = col - ecol;
-      size_t k = wl;
-      while (k && strchr (")]\"'", s[start + k - 1]))
+      const char *t = f->arena + x->off;
+      size_t k = x->len;
+      while (k && strchr (")]\"'", t[k - 1]))
         k--;
-      x->endp = k && (s[start + k - 1] == '.' || s[start + k - 1] == '?'
-                      || s[start + k - 1] == '!');
-      x->final = x->endp && (x->at_eol || x->gap >= 2);
+      x->endp = k && (t[k - 1] == '.' || t[k - 1] == '?' || t[k - 1] == '!');
+      x->final = (x->endp && (x->at_eol || x->gap >= 2)) || (x->at_eol && !nl);
+      if (++f->nw == BCU_FMT_MAXWORDS)
+        bcu_fmt_window (f, f->nw - 1, col);
     }
 }
 
 static void
 bcu_fmt_line (bcu_fmt_ctx *f, const char *s, size_t len, int nl)
 {
-  if (memchr (s, '\t', len))
-    f->tabs = 1;
-
   size_t p = 0;
   long col = 0;
   while (p < len && (s[p] == ' ' || s[p] == '\t'))
-    col = bcu_fmt_advance (col, (unsigned char) s[p++]);
+    col = bcu_fmt_blank (f, col, s[p++]);
   if (p == len)
     {
       bcu_fmt_flush (f);
@@ -2979,7 +3057,7 @@ bcu_fmt_line (bcu_fmt_ctx *f, const char *s, size_t len, int nl)
             col = bcu_fmt_advance (col, (unsigned char) f->core[i]);
           after = col;
           while (p < len && (s[p] == ' ' || s[p] == '\t'))
-            col = bcu_fmt_advance (col, (unsigned char) s[p++]);
+            col = bcu_fmt_blank (f, col, s[p++]);
           if (p == len)
             {
               bcu_fmt_flush (f);
@@ -3008,7 +3086,7 @@ bcu_fmt_line (bcu_fmt_ctx *f, const char *s, size_t len, int nl)
   if (f->open && !f->split && lead == f->lead)
     {
       if (f->lines == 1 && (f->crown || f->tagged))
-        join = !f->tagged || tc != f->tc1;
+        join = f->crown || tc != f->tc1;
       else if (f->lines == 1)
         join = tc == f->tc1;
       else
@@ -3019,29 +3097,14 @@ bcu_fmt_line (bcu_fmt_ctx *f, const char *s, size_t len, int nl)
       bcu_fmt_flush (f);
       f->open = 1;
       f->lines = 0;
-      f->first_done = 0;
+      f->last_len = 0;
       f->lead = lead;
       f->tc1 = f->tc2 = tc;
     }
   else if (f->lines == 1)
     f->tc2 = tc;
   f->lines++;
-  bcu_fmt_add_words (f, s, len, p, col);
-
-  if (f->wbytes >= BCU_FMT_WINDOW || f->nw >= BCU_FMT_MAXWORDS)
-    {
-      if (f->lines == 1 && !f->split)
-        {
-          f->tc2 = f->tc1;
-          if (f->tagged)
-            {
-              f->tc2 = f->last_other;
-              if (f->tc2 == f->tc1)
-                f->tc2 = f->tc1 == 0 ? 3 : 0;
-            }
-        }
-      bcu_fmt_emit (f, f->nw, 1);
-    }
+  bcu_fmt_add_words (f, s, len, p, col, nl);
 }
 
 /* Width as fmt reads it: blanks and '+' allowed, decimal, at most MAX. */

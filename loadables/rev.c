@@ -3,8 +3,8 @@
  *   bashrev [OPTION] [FILE...]
  *
  * Reverse the characters within each line (multibyte characters stay whole
- * in a UTF-8 locale, as util-linux rev does; an invalid byte counts as one
- * character). Reads stdin if no FILE.
+ * in a UTF-8 locale). As util-linux rev, stop at a byte that is not part of
+ * a character. Reads stdin if no FILE.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
  */
@@ -23,8 +23,11 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
+#include "closed-stdout.h"
+#include "mb-valid.h"
 
 static int br_sep = '\n';
+static int br_closed;          /* stdout is not open */
 
 static int
 br_process (FILE *f)
@@ -33,7 +36,7 @@ br_process (FILE *f)
     size_t cap = 0, rev_cap = 0;
     int multibyte = MB_CUR_MAX > 1;
     ssize_t n;
-    int out_failed = 0;
+    int out_failed = 0, invalid = 0;
     unsigned char output[65536];
     size_t used = 0;
     struct stat st;
@@ -44,6 +47,17 @@ br_process (FILE *f)
         size_t l = (size_t) n;
         int trail_nl = (l > 0 && line[l - 1] == br_sep);
         if (trail_nl) l--;
+        int partial;
+        size_t valid = bos_mb_valid (line, l, &partial);
+        if (valid < l) {
+            if (!partial || trail_nl) {
+                invalid = 1;
+                break;
+            }
+            /* The end of the input cut this character off. */
+            l = valid;
+            n = (ssize_t) l;
+        }
         /* Reverse the existing line storage, then emit all of its bytes in
            one call. The newline and embedded NUL bytes retain their places
            in the record format without per-byte stdio locking. */
@@ -105,14 +119,19 @@ br_process (FILE *f)
             break;
         }
     }
-    int read_errno = (!out_failed && ferror (f)) ? (errno ? errno : EIO) : 0;
+    int read_errno = out_failed ? 0 : invalid ? EILSEQ
+                     : ferror (f) ? (errno ? errno : EIO) : 0;
     free (line);
     free (rev);
     if (!out_failed && used && fwrite (output, 1, used, stdout) != used)
         out_failed = 1;
     if (out_failed || ferror (stdout) || fflush (stdout) == EOF) {
-        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
-        return EXECUTION_FAILURE;
+        if (!br_closed) {
+            builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+            return EXECUTION_FAILURE;
+        }
+        __fpurge (stdout);
+        clearerr (stdout);
     }
     /* A read error (a directory operand gives EISDIR) is fatal, in
        util-linux rev's words; later operands are not read (round 79,
@@ -136,8 +155,8 @@ br_help (void)
     puts ("  -V, --version  show version");
 }
 
-int
-rev_builtin (WORD_LIST *list)
+static int
+br_main (WORD_LIST *list)
 {
     br_sep = '\n';
     if (!list) return br_process (stdin);
@@ -183,7 +202,7 @@ rev_builtin (WORD_LIST *list)
             continue;
         FILE *f = !strcmp (p->word->word, "-") ? stdin : fopen (p->word->word, "r");
         if (!f) {
-            builtin_error ("%s: %s", p->word->word, strerror (errno));
+            builtin_error ("cannot open %s: %s", p->word->word, strerror (errno));
             rc = EXECUTION_FAILURE;
             continue;
         }
@@ -197,12 +216,22 @@ rev_builtin (WORD_LIST *list)
     return rc;
 }
 
+int
+rev_builtin (WORD_LIST *list)
+{
+    br_closed = bos_hold_stdout ();
+    int rc = br_main (list);
+    bos_release_stdout (br_closed);
+    return rc;
+}
+
 char *rev_doc[] = {
     "Reverse the characters within each line (util-linux rev; multibyte-aware).",
     "",
     "    rev [OPTION] [FILE...]",
     "",
-    "Reads stdin when no FILE given (or `-` in the list).",
+    "Reads stdin when no FILE given (or `-` in the list). A byte that is not",
+    "part of a character is an error and ends the output.",
     "",
     "Options:",
     "    -h, --help     show this help",

@@ -49,6 +49,7 @@
 #include <wctype.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "shim-prog-name.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
@@ -254,22 +255,26 @@ pr_spaces (bl_output *out, int count)
     }
 }
 
+/* Read ARG as a number from MIN to INT_MAX. A bad one is reported after WHAT
+   in GNU pr's words, with the reason when it is only out of range. */
 static int
-pr_parse_int_arg (const char *opt, const char *arg, int *out)
+pr_number (const char *what, const char *arg, long min, int *out)
 {
     char *end = NULL;
     long v;
 
     errno = 0;
     v = strtol (arg, &end, 10);
-    if (end == arg || *end != '\0' || errno == ERANGE || v > INT_MAX || v < 0) {
-        builtin_error ("%s: invalid number: %s", opt, arg);
-        builtin_usage ();
-        return EXECUTION_FAILURE;
+    int bad = end == arg || *end != '\0';
+    if (!bad && errno != ERANGE && v <= INT_MAX && v >= min) {
+        *out = (int) v;
+        return 0;
     }
-
-    *out = (int) v;
-    return EXECUTION_SUCCESS;
+    char *q = bos_quote (arg);
+    int error = min > 0 && v < min ? ERANGE : EOVERFLOW;
+    builtin_error ("%s: %s%s%s", what, q ? q : arg, bad ? "" : ": ", bad ? "" : strerror (error));
+    free (q);
+    return -1;
 }
 
 /* Header alignment uses display columns. Preserve the original bytes for
@@ -631,7 +636,7 @@ pr_row_cell (pr_row *r, const pr_cell *cell, int i, const long *colnum, long lin
     /* Down-column pages replay stored records. Their final input
        position becomes the origin for the next separator/number,
        even when raw TABs had zero physical output width. */
-    if (colnum && !o->across && !w->pending)
+    if (!o->merge && !o->across && r->ncol > 1 && !w->pending)
         w->pos = (o->join ? (i ? 0 : o->offset) : o->offset + i * r->stride) + input_end;
     if (o->merge && cell->renumber && o->number) {
         if (w->pending > 0) pr_tw_flush (w);
@@ -1029,24 +1034,6 @@ pr_merge (bl_output *out, pr_input *ins, int n, const pr_opts *o)
     return failed ? -1 : 0;
 }
 
-/* -l/--length: GNU pr rejects a zero page length, and prints a page of ten
-   lines or fewer without the five-line header and five-line footer that
-   would not fit. */
-static int
-pr_set_length (pr_opts *o, const char *opt, const char *arg)
-{
-    int parsed;
-    if (pr_parse_int_arg (opt, arg, &parsed) != EXECUTION_SUCCESS)
-        return EXECUTION_FAILURE;
-    if (parsed < 1) {
-        builtin_error ("%s: invalid number of lines: %s", opt, arg);
-        builtin_usage ();
-        return EXECUTION_FAILURE;
-    }
-    o->page_lines = parsed;
-    return EXECUTION_SUCCESS;
-}
-
 /* Report a failed read and turn it into a non-zero exit status. Buffered
    output is flushed first so the diagnostic keeps its place relative to the
    records already produced. */
@@ -1054,19 +1041,49 @@ static void
 pr_report (bl_output *out, const char *name, int number)
 {
     bl_output_flush (out);
-    builtin_error ("%s: %s", name ? name : "standard input", strerror (number));
+    bos_name_error (name ? name : "standard input", number);
+}
+
+/* Report that NAME could not be opened (unless -r hides that). A directory
+   opens but cannot be read, which ends GNU pr: returns 1. */
+static int
+pr_open_failed (bl_output *out, const pr_opts *o, const char *name, int number)
+{
+    if (number == EISDIR || !o->no_warn) pr_report (out, name, number);
+    return number == EISDIR;
 }
 
 /* CLI parsing is kept separate from descriptor ownership and rendering. */
+/* The [CHAR][WIDTH] argument of option KEY (-e, -i or -n). */
 static int
-pr_optional_format (const char *arg, unsigned char *sep, int *width)
+pr_optional_format (char key, const char *arg, unsigned char *sep, int *width)
 {
+    char what[80];
     if (!arg) return 0;
-    if (!*arg) return EXECUTION_FAILURE;
-    if (!isdigit ((unsigned char) *arg)) *sep = *arg++;
-    if (*arg) {
-        if (pr_parse_int_arg ("format", arg, width) || *width < 1) return EXECUTION_FAILURE;
+    if (!*arg) {
+        char *q = bos_quote (arg);
+        builtin_error ("'-%c': Invalid argument: %s", key, q ? q : "''");
+        free (q);
+        bos_shim_try_help ("pr");
+        return -1;
     }
+    if (!isdigit ((unsigned char) *arg)) *sep = *arg++;
+    if (!*arg) return 0;
+    snprintf (what, sizeof what, "'-%c' extra characters or invalid number in the argument", key);
+    /* Zero is reported without a reason. */
+    int value = 0;
+    if (pr_number (what, arg, INT_MIN, &value) < 0) {
+        bos_shim_try_help ("pr");
+        return -1;
+    }
+    if (value < 1) {
+        char *q = bos_quote (arg);
+        builtin_error ("%s: %s", what, q ? q : arg);
+        free (q);
+        bos_shim_try_help ("pr");
+        return -1;
+    }
+    *width = value;
     return 0;
 }
 
@@ -1119,6 +1136,8 @@ pr_options (WORD_LIST *list, pr_opts *o, const char ***files, int *count)
     if (!*files) { builtin_error ("out of memory"); return 1; }
     const char *old_sep = NULL, *new_sep = NULL;
     int old_s = 0, new_s = 0, end_options = 0;
+    char digits[32];
+    size_t ndigits = 0;
     struct option_name { const char *name; char key; int argument; };
     static const struct option_name names[] = {
         {"across", 'a', 0}, {"show-control-chars", 'c', 0},
@@ -1142,8 +1161,7 @@ pr_options (WORD_LIST *list, pr_opts *o, const char ***files, int *count)
             else puts ("pr 1.1 (bash-loadable)");
             return -1;
         }
-        if (end_options || (!word[0] || (word[0] != '-' && word[0] != '+')) || !word[1]
-            || (word[0] == '+' && !isdigit ((unsigned char) word[1]))) {
+        if (end_options || (word[0] != '+' && (word[0] != '-' || !word[1]))) {
             (*files)[(*count)++] = word; continue;
         }
         int long_option = word[0] == '-' && word[1] == '-';
@@ -1161,15 +1179,22 @@ pr_options (WORD_LIST *list, pr_opts *o, const char ***files, int *count)
                     if (strlen (names[k].name) == len && !strncmp (cursor, names[k].name, len)) { found = k; break; }
                 if (found < 0) { bos_shim_bad_option (word, 0, "pr"); return EXECUTION_FAILURE; }
                 key = names[found].key; kind = names[found].argument;
-                if (equals) { if (!kind) goto invalid; arg = equals + 1; }
+                if (equals) {
+                    if (!kind) {
+                        builtin_error ("option '--%s' doesn't allow an argument", names[found].name);
+                        bos_shim_try_help ("pr");
+                        return EXECUTION_FAILURE;
+                    }
+                    arg = equals + 1;
+                }
                 cursor += strlen (cursor);
             } else if (isdigit ((unsigned char) *cursor)) {
-                /* -COLUMN's digits end at the next letter: "-2t" is -2 -t. */
-                static char digits[32];
+                /* -COLUMN's digits end at the next letter: "-2t" is -2 -t.
+                   Those of neighbouring words make one number (-1 -2). */
                 size_t run = strspn (cursor, "0123456789");
-                size_t keep = run < sizeof digits ? run : sizeof digits - 1;
-                memcpy (digits, cursor, keep);
-                digits[keep] = '\0';
+                for (size_t k = 0; k < run; k++)
+                    if (ndigits + 1 < sizeof digits) digits[ndigits++] = cursor[k];
+                digits[ndigits] = '\0';
                 key = '#'; arg = digits; cursor += run;
             } else {
                 key = *cursor++;
@@ -1181,6 +1206,7 @@ pr_options (WORD_LIST *list, pr_opts *o, const char ***files, int *count)
                 if (!list->next) { bos_shim_missing_arg (long_option ? word : "-", key, "pr"); return EXECUTION_FAILURE; }
                 list = list->next; arg = list->word->word;
             }
+            if (key != '#' || long_option) ndigits = 0;
             int value = 0;
             switch (key) {
             case 'a': o->across = 1; break;
@@ -1189,30 +1215,35 @@ pr_options (WORD_LIST *list, pr_opts *o, const char ***files, int *count)
             case 'd': o->dbl = 1; break;
             case 'D': o->date_format = arg; break;
             case 'e': o->expand = 1;
-                if (pr_optional_format (arg, &o->in_tab, &o->in_tab_width)) goto invalid;
+                if (pr_optional_format ('e', arg, &o->in_tab, &o->in_tab_width)) return EXECUTION_FAILURE;
                 break;
             case 'f': case 'F': o->formfeed = 1; break;
             case 'h': o->header = arg; break;
             case 'i': o->tabify = 1;
-                if (pr_optional_format (arg, &o->out_tab, &o->out_tab_width)) goto invalid;
+                if (pr_optional_format ('i', arg, &o->out_tab, &o->out_tab_width)) return EXECUTION_FAILURE;
                 break;
             case 'J': o->join = 1; break;
-            case 'l': if (pr_set_length (o, word, arg)) goto invalid; break;
+            case 'l':
+                if (pr_number ("'-l PAGE_LENGTH' invalid number of lines", arg, 1, &o->page_lines) < 0)
+                    return EXECUTION_FAILURE;
+                break;
             case 'm': o->merge = 1; break;
             case 'n': {
                 unsigned char sep = o->num_sep;
                 o->number = 1;
-                if (pr_optional_format (arg, &sep, &o->num_width)) goto invalid;
-                if (o->num_width > INT_MAX - 8) goto invalid;
+                if (pr_optional_format ('n', arg, &sep, &o->num_width)) return EXECUTION_FAILURE;
+                if (o->num_width > INT_MAX - 8) o->num_width = INT_MAX - 8;
                 o->num_sep = sep; break;
             }
-            case 'N': {
-                char *end; errno = 0;
-                long n = strtol (arg, &end, 10);
-                if (!*arg || *end || errno || n < INT_MIN || n > INT_MAX) goto invalid;
-                o->first_number = n; o->number_set = 1; break;
-            }
-            case 'o': if (pr_parse_int_arg (word, arg, &o->offset)) goto invalid; break;
+            case 'N':
+                if (pr_number ("'-N NUMBER' invalid starting line number", arg, INT_MIN, &o->first_number) < 0)
+                    return EXECUTION_FAILURE;
+                o->number_set = 1;
+                break;
+            case 'o':
+                if (pr_number ("'-o MARGIN' invalid line offset", arg, 0, &o->offset) < 0)
+                    return EXECUTION_FAILURE;
+                break;
             case 'r': o->no_warn = 1; break;
             case 's': old_s = 1; old_sep = arg; break;
             case 'S': new_s = 1; new_sep = arg ? arg : ""; break;
@@ -1220,13 +1251,15 @@ pr_options (WORD_LIST *list, pr_opts *o, const char ***files, int *count)
             case 'T': o->terse = o->omit_pagination = 1; break;
             case 'v': o->show_octal = 1; break;
             case 'w': case 'W':
-                if (pr_parse_int_arg (word, arg, &value) || value < 1) goto invalid;
+                if (pr_number (key == 'W' ? "'-W PAGE_WIDTH' invalid number of characters"
+                               : "'-w PAGE_WIDTH' invalid number of characters", arg, 1, &value) < 0)
+                    return EXECUTION_FAILURE;
                 if (key == 'W' || !o->page_width) o->width = value;
                 if (key == 'W') o->page_width = 1;
                 else o->width_set = 1;
                 break;
             case '#':
-                if (pr_parse_int_arg (word, arg, &value) || value < 1) goto invalid;
+                if (pr_number ("invalid number of columns", arg, 1, &value) < 0) return EXECUTION_FAILURE;
                 o->columns = value; o->columns_set = 1; break;
             case '+': {
                 int bad = pr_page_range (o, long_option ? "--pages" : "+", arg);
@@ -1242,14 +1275,11 @@ pr_options (WORD_LIST *list, pr_opts *o, const char ***files, int *count)
             default: bos_shim_bad_option (word, key, "pr"); return EXECUTION_FAILURE;
             }
         } while (*cursor && !long_option);
-        continue;
-invalid:
-        builtin_error ("invalid option or argument: %s", word);
-        builtin_usage ();
-        return EXECUTION_FAILURE;
     }
     if (o->merge && (o->columns_set || o->across)) {
-        builtin_error ("cannot combine merge with columns or across"); return 1;
+        builtin_error (o->columns_set ? "cannot specify number of columns when printing in parallel"
+                       : "cannot specify both printing across and printing in parallel");
+        return 1;
     }
     if (o->page_lines <= 10) {
         o->terse = 1;
@@ -1328,8 +1358,12 @@ pr_builtin (WORD_LIST *list)
             int opened = 0;
             for (int f = 0; f < n_files; f++) {
                 if (pr_input_open (&ins[opened], files[f]) < 0) {
-                    if (!o.no_warn) pr_report (&output, files[f], errno);
                     rc = EXECUTION_FAILURE;
+                    if (pr_open_failed (&output, &o, files[f], errno)) {
+                        for (int j = 0; j < opened; j++) pr_input_close (&ins[j]);
+                        opened = 0;
+                        break;
+                    }
                     continue;
                 }
                 opened++;
@@ -1354,8 +1388,8 @@ pr_builtin (WORD_LIST *list)
             in = is_standard ? &standard_input : &file_input;
             if (!is_standard || !standard_open) {
                 if (pr_input_open (in, files[f]) < 0) {
-                    if (!o.no_warn) pr_report (&output, files[f], errno);
                     rc = EXECUTION_FAILURE;
+                    if (pr_open_failed (&output, &o, files[f], errno)) break;
                     continue;
                 }
                 if (is_standard) standard_open = 1;
@@ -1368,6 +1402,7 @@ pr_builtin (WORD_LIST *list)
                 rc = EXECUTION_FAILURE;
             }
             if (!is_standard) pr_input_close (in);
+            if (bad < 0) break;
         }
         if (standard_open) pr_input_close (&standard_input);
     }

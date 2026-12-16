@@ -85,6 +85,7 @@
         "blockdev",
         "chrt",
         "col",
+        "colcrt",
         "colrm",
         "column",
         "dmesg",
@@ -110,6 +111,7 @@
         "swapon",
         "taskset",
         "uclampset",
+        "ul",
         "wall",
         "wipefs"
       ],

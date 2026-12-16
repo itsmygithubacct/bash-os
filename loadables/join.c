@@ -40,10 +40,11 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "name-error.h"
 #include "gnu-quote.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
-#include "argv-permute.h"
+#include "gnu-longopt.h"
 
 typedef struct {
     int   field1;       /* 1-based; 0 = an index beyond INT_MAX (missing) */
@@ -145,10 +146,11 @@ bj_split (bj_record *r, size_t len, int sep, const char *mb, size_t mblen)
     size_t pos = 0;
     if (sep == 0) {
         while (pos < len) {
-            while (pos < len && (r->line[pos] == ' ' || r->line[pos] == '\t')) pos++;
+            /* With -z a newline separates fields like a blank. */
+            while (pos < len && memchr (" \t\n", r->line[pos], 3)) pos++;
             if (pos == len) break;
             size_t start = pos;
-            while (pos < len && r->line[pos] != ' ' && r->line[pos] != '\t') pos++;
+            while (pos < len && !memchr (" \t\n", r->line[pos], 3)) pos++;
             if (bj_add_field (r, start, pos) < 0) return -1;
         }
     } else if (sep == BJ_SEP_LINE) {
@@ -288,41 +290,85 @@ bj_sync_out (const bj_opts *o)
     fflush (o->out);
 }
 
-static int
-bj_parse_ofmt (bj_opts *o, const char *s)
+/* GNU join's diagnostic for a bad option argument: WHAT (with any colon)
+   then the quoted value; usage errors exit 1. */
+static void
+bj_bad_value (const char *what, const char *value)
 {
-    if (!*s) return -1;
-    while (*s) {
-        int file = 0, field = 0;
-        if (*s == '0') s++;
-        else {
-            if ((s[0] != '1' && s[0] != '2') || s[1] != '.') return -1;
-            file = *s - '0';
-            s += 2;
-            if (!isdigit ((unsigned char) *s)) return -1;
-            char *end;
-            errno = 0;
-            uintmax_t n = strtoumax (s, &end, 10);
-            if (n == 0) return -1;
-            /* A field beyond the representable record count is missing.
-               GNU accepts arbitrarily large positive indexes as well. */
-            field = n > INT_MAX ? 0 : (int) n;
-            s = end;
-        }
-        if (*s && *s != ',' && *s != ' ' && *s != '\t') return -1;
-        if (o->n_ofmt == INT_MAX) return -1;
-        if ((size_t) o->n_ofmt == o->ofmt_cap) {
-            size_t cap = o->ofmt_cap ? o->ofmt_cap * 2 : 8;
-            if (cap > SIZE_MAX / sizeof (*o->ofmt)) return -1;
-            void *v = realloc (o->ofmt, cap * sizeof (*o->ofmt));
-            if (!v) return -1;
-            o->ofmt = v;
-            o->ofmt_cap = cap;
-        }
-        o->ofmt[o->n_ofmt][0] = file;
-        o->ofmt[o->n_ofmt++][1] = field;
-        if (*s) s++;
+    char *q = bos_quote (value);
+    builtin_error ("%s %s", what, q ? q : value);
+    free (q);
+}
+
+/* A field number from 1; one too large to count is a field no line has (0). */
+static int
+bj_field_number (const char *arg, int *field)
+{
+    const char *digits = arg;
+    while (isspace ((unsigned char) *digits)) digits++;
+    char *end;
+    errno = 0;
+    uintmax_t n = strtoumax (arg, &end, 10);
+    if (*digits == '-' || end == arg || *end || n == 0) {
+        bj_bad_value ("invalid field number:", arg);
+        return -1;
     }
+    *field = n > INT_MAX ? 0 : (int) n;
+    return 0;
+}
+
+/* Add the fields that the -o argument ARG lists, separated by commas or
+   blanks, to the output format. */
+static int
+bj_parse_ofmt (bj_opts *o, const char *arg)
+{
+    char *copy = strdup (arg), *next = copy;
+    int rc = copy ? 0 : -1;
+    if (!copy) builtin_error ("out of memory");
+    while (rc == 0 && next) {
+        char *spec = next;
+        int file = *spec - '0', field = 0;
+        next = strpbrk (spec, ", \t");
+        if (next) *next++ = '\0';
+        if (*spec < '0' || *spec > '2') {
+            bj_bad_value ("invalid file number in field spec:", spec);
+            rc = -1;
+        } else if (spec[1] != (file ? '.' : '\0')) {
+            bj_bad_value ("invalid field specifier:", spec);
+            rc = -1;
+        } else if (file)
+            rc = bj_field_number (spec + 2, &field);
+        if (rc == 0 && (size_t) o->n_ofmt == o->ofmt_cap) {
+            size_t cap = o->ofmt_cap ? o->ofmt_cap * 2 : 8;
+            void *v = cap > INT_MAX ? NULL : reallocarray (o->ofmt, cap, sizeof (*o->ofmt));
+            if (v) {
+                o->ofmt = v;
+                o->ofmt_cap = cap;
+            } else {
+                builtin_error ("out of memory");
+                rc = -1;
+            }
+        }
+        if (rc == 0) {
+            o->ofmt[o->n_ofmt][0] = file;
+            o->ofmt[o->n_ofmt++][1] = field;
+        }
+        /* A separator at the end adds nothing. */
+        if (next && !*next && next[-1] == '\0') next = NULL;
+    }
+    free (copy);
+    return rc;
+}
+
+/* Set a join field. Options that name different ones conflict. */
+static int
+bj_set_field (int *var, int field)
+{
+    if (*var >= 0 && *var != field) {
+        builtin_error ("incompatible join fields %d, %d", *var - 1, field - 1);
+        return -1;
+    }
+    *var = field;
     return 0;
 }
 
@@ -333,7 +379,8 @@ bj_keycmp (bj_value a, bj_value b, const bj_opts *o)
     int cmp = 0;
     if (o->ignore_case) {
         for (size_t i = 0; i < len; i++) {
-            cmp = tolower ((unsigned char) a.data[i]) - tolower ((unsigned char) b.data[i]);
+            /* Upper case, as sort -f folds its keys. */
+            cmp = toupper ((unsigned char) a.data[i]) - toupper ((unsigned char) b.data[i]);
             if (cmp) break;
         }
     } else if (len) cmp = memcmp (a.data, b.data, len);
@@ -368,7 +415,7 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
         if (ferror (f)) {
             int error = errno ? errno : EIO;
             bj_sync_out (o);
-            builtin_error ("%s: read error: %s", ord->name[which], strerror (error));
+            builtin_error ("read error: %s", strerror (error));
             return -1;
         }
         return 0;
@@ -403,20 +450,6 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
     return 0;
 }
 
-/* Resolve a short option's argument, supporting both the attached form
-   (-t:, -a1, -o1.1) and the separate form (-t : / -a 1). ATTACHED is the
-   suffix of the current option word (w+2) or NULL when the word is bare.
-   When separate, advances *lp to the next word (the argument). Returns the
-   argument string, or NULL if one is required but missing. */
-static const char *
-bj_optarg (WORD_LIST **lp, const char *attached)
-{
-    if (attached) return attached;
-    if (!(*lp)->next) return NULL;
-    *lp = (*lp)->next;
-    return (*lp)->word->word;
-}
-
 static FILE *
 bj_open_input (const char *name)
 {
@@ -435,185 +468,188 @@ bj_open_input (const char *name)
     return input;
 }
 
-/* GNU join's diagnostic for a bad option argument: WHAT (with any colon)
-   then the quoted value; usage errors exit 1. */
-static void
-bj_bad_value (const char *what, const char *value)
+/* -t CHAR: one character, or '' for whole lines, or \\0 for NUL. */
+static int
+bj_set_sep (bj_opts *o, const char *arg)
 {
-    char *q = bos_quote (value);
-    builtin_error ("%s %s", what, q ? q : value);
-    free (q);
+    int sep = (unsigned char) arg[0];
+    size_t len = strlen (arg);
+    if (len == 0)
+        sep = BJ_SEP_LINE;
+    else if (!strcmp (arg, "\\0"))
+        sep = BJ_SEP_NUL;
+    else if (len > 1) {
+        /* One character of the locale's multibyte encoding
+           (C.UTF-8: '\xc2\xb7', '\xe2\x86\x92') is accepted. */
+        mbstate_t st;
+        memset (&st, 0, sizeof st);
+        if (len > sizeof o->sepmb || MB_CUR_MAX == 1 || mbrlen (arg, len, &st) != len) {
+            bj_bad_value ("multi-character tab", arg);
+            return -1;
+        }
+        sep = BJ_SEP_MB;
+    }
+    if (o->sep && (sep != o->sep || (sep == BJ_SEP_MB
+                                     && (len != o->sepmb_len || memcmp (arg, o->sepmb, len))))) {
+        builtin_error ("incompatible tabs");
+        return -1;
+    }
+    if (sep == BJ_SEP_MB) {
+        memcpy (o->sepmb, arg, len);
+        o->sepmb_len = len;
+    }
+    o->sep = sep;
+    return 0;
 }
 
-static int
-bj_join (WORD_LIST *list, bj_opts *o)
-{
-    clearerr (stdin);
-    clearerr (stdout);
+static const struct bos_longopt bj_longopts[] = {
+    { "ignore-case", BOS_NO_ARG, 'i' },
+    { "check-order", BOS_NO_ARG, BOS_OPT_FIRST },
+    { "nocheck-order", BOS_NO_ARG, BOS_OPT_FIRST + 1 },
+    { "zero-terminated", BOS_NO_ARG, 'z' },
+    { "header", BOS_NO_ARG, BOS_OPT_FIRST + 2 },
+    { "help", BOS_NO_ARG, BOS_OPT_HELP },
+    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+};
 
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        /* Long options. */
-        if (!strcmp (w, "--help")) {
+/* Parse the options; the operands are left in G. Returns the status to end
+   with, or -1 to go on. Two old forms are kept: "-o LIST" may go on in the
+   words after it, and "-j1 N" and "-j2 N" mean -1 N and -2 N. Such words
+   are operands until there turn out to be more than two. */
+static int
+bj_options (bos_getopt *g, bj_opts *o)
+{
+    int jfield = -1, oldj = 0, last = 0, seen = 0, c;
+    int first_old = -1, old_kind = 0;
+    o->field1 = o->field2 = -1;
+    do {
+        c = bos_getopt_next (g);
+        /* The words gathered by that call followed option LAST. */
+        if (g->noperands > seen && first_old < 0 && last) {
+            first_old = seen;
+            old_kind = last;
+        }
+        while (g->noperands > 2 && first_old >= 0) {
+            char *word = g->operands[first_old];
+            int field;
+            if (old_kind == 'o') {
+                if (bj_parse_ofmt (o, word) < 0) return EXECUTION_FAILURE;
+            } else {
+                if (bj_field_number (word, &field) < 0
+                    || bj_set_field (old_kind == '1' ? &o->field1 : &o->field2, field) < 0)
+                    return EXECUTION_FAILURE;
+                oldj = 0;
+            }
+            memmove (g->operands + first_old, g->operands + first_old + 1,
+                     (size_t) (g->noperands - first_old) * sizeof *g->operands);
+            g->noperands--;
+            if (old_kind != 'o' || first_old >= g->noperands) first_old = -1;
+        }
+        seen = g->noperands;
+        last = 0;
+        int field;
+        switch (c) {
+        case -1:
+            break;
+        case 'i': o->ignore_case = 1; break;
+        case 'z': bj_eol = '\0'; break;
+        case BOS_OPT_FIRST: o->order = BJ_ORDER_ON; break;
+        case BOS_OPT_FIRST + 1: o->order = BJ_ORDER_OFF; break;
+        case BOS_OPT_FIRST + 2: o->header = 1; break;
+        case '1':
+        case '2':
+            if (bj_field_number (g->optarg, &field) < 0
+                || bj_set_field (c == '1' ? &o->field1 : &o->field2, field) < 0)
+                return EXECUTION_FAILURE;
+            break;
+        case 'j':
+            if (g->optarg == g->word + 2 && (*g->optarg == '1' || *g->optarg == '2')
+                && !g->optarg[1]) {
+                oldj = last = *g->optarg;
+                break;
+            }
+            if (bj_field_number (g->optarg, &field) < 0 || bj_set_field (&jfield, field) < 0)
+                return EXECUTION_FAILURE;
+            break;
+        case 't':
+            if (bj_set_sep (o, g->optarg) < 0) return EXECUTION_FAILURE;
+            break;
+        case 'a':
+        case 'v':
+            if (strcmp (g->optarg, "1") && strcmp (g->optarg, "2")) {
+                bj_bad_value ("invalid file number:", g->optarg);
+                return EXECUTION_FAILURE;
+            }
+            if (*g->optarg == '1') o->show_unmatched_1 = 1;
+            else                   o->show_unmatched_2 = 1;
+            if (c == 'v') o->only_unmatched = 1;
+            break;
+        case 'e':
+            if (o->empty && strcmp (o->empty, g->optarg)) {
+                builtin_error ("conflicting empty-field replacement strings");
+                return EXECUTION_FAILURE;
+            }
+            o->empty = g->optarg;
+            break;
+        case 'o':
+            if (!strcmp (g->optarg, "auto"))
+                o->auto_fmt = 1;
+            else if (bj_parse_ofmt (o, g->optarg) < 0)
+                return EXECUTION_FAILURE;
+            last = 'o';
+            break;
+        case BOS_OPT_HELP:
             bj_print_help ();
             return EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "--version")) {
+        case BOS_OPT_VERSION:
             puts ("join 1.0 (bash-loadable)");
             return EXECUTION_SUCCESS;
+        default:
+            return EXECUTION_FAILURE;
         }
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--ignore-case")) {
-            o->ignore_case = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--zero-terminated")) {
-            bj_eol = '\0';
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--header")) {
-            o->header = 1;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--nocheck-order")) {
-            o->order = BJ_ORDER_OFF;
-            list = list->next;
-            continue;
-        }
-        if (!strcmp (w, "--check-order")) {
-            o->order = BJ_ORDER_ON;
-            list = list->next;
-            continue;
-        }
-        /* Short options. w[1] is the flag; w+2 is any attached argument
-           (e.g. -t:, -a1, -o1.1, -j2). Arg-taking flags accept both the
-           attached and the separate (-t :) form via bj_optarg(). */
-        char flag = w[1];
-        const char *attached = w[2] ? w + 2 : NULL;
-        const char *arg;
-        switch (flag) {
-            case 'z': case 'i':
-                /* -i and -z bundle with each other (-zi, -iz). */
-                if (attached && attached[strspn (attached, "iz")]) {
-                    bos_shim_bad_option (w, attached[strspn (attached, "iz")], "join");
-                    return EXECUTION_FAILURE;
-                }
-                for (const char *c = w + 1; *c; c++) {
-                    if (*c == 'z') bj_eol = '\0';
-                    else o->ignore_case = 1;
-                }
-                list = list->next;
-                continue;
-            case '1': case '2': case 'j': {
-                arg = bj_optarg (&list, attached);
-                if (!arg) { bos_shim_missing_arg ("-", flag, "join"); return EXECUTION_FAILURE; }
-                char *end;
-                errno = 0;
-                const char *digits = arg;
-                while (isspace ((unsigned char) *digits)) digits++;
-                uintmax_t fld = strtoumax (arg, &end, 10);
-                if (*digits == '-' || end == arg || *end || fld == 0) { bj_bad_value ("invalid field number:", arg); return EXECUTION_FAILURE; }
-                int field = fld > INT_MAX ? 0 : (int) fld;
-                if (flag == '1' || flag == 'j') o->field1 = field;
-                if (flag == '2' || flag == 'j') o->field2 = field;
-                list = list->next;
-                continue;
-            }
-            case 't': {
-                arg = bj_optarg (&list, attached);
-                if (!arg) { bos_shim_missing_arg ("-", 't', "join"); return EXECUTION_FAILURE; }
-                if (arg[0] == '\0')
-                    o->sep = BJ_SEP_LINE;
-                else if (!strcmp (arg, "\\0"))
-                    o->sep = BJ_SEP_NUL;
-                else if (arg[1] != '\0') {
-                    /* One character of the locale's multibyte encoding
-                       (C.UTF-8: '\xc2\xb7', '\xe2\x86\x92') is accepted. */
-                    size_t al = strlen (arg);
-                    mbstate_t st;
-                    memset (&st, 0, sizeof st);
-                    size_t cl = MB_CUR_MAX > 1 ? mbrlen (arg, al, &st) : 1;
-                    if (cl != al || al > sizeof o->sepmb) {
-                        bj_bad_value ("multi-character tab", arg);
-                        return EXECUTION_FAILURE;
-                    }
-                    memcpy (o->sepmb, arg, al);
-                    o->sepmb_len = al;
-                    o->sep = BJ_SEP_MB;
-                } else
-                    o->sep = (unsigned char) arg[0];
-                list = list->next;
-                continue;
-            }
-            case 'a': case 'v': {
-                arg = bj_optarg (&list, attached);
-                if (!arg) { bos_shim_missing_arg ("-", flag, "join"); return EXECUTION_FAILURE; }
-                if (strcmp (arg, "1") && strcmp (arg, "2")) {
-                    bj_bad_value ("invalid file number:", arg);
-                    return EXECUTION_FAILURE;
-                }
-                if (arg[0] == '1') o->show_unmatched_1 = 1;
-                else               o->show_unmatched_2 = 1;
-                if (flag == 'v') o->only_unmatched = 1;
-                list = list->next;
-                continue;
-            }
-            case 'e': {
-                arg = bj_optarg (&list, attached);
-                if (!arg) { bos_shim_missing_arg ("-", 'e', "join"); return EXECUTION_FAILURE; }
-                o->empty = arg;
-                list = list->next;
-                continue;
-            }
-            case 'o': {
-                arg = bj_optarg (&list, attached);
-                if (!arg) { bos_shim_missing_arg ("-", 'o', "join"); return EXECUTION_FAILURE; }
-                if (!strcmp (arg, "auto")) {
-                    o->auto_fmt = 1;
-                    list = list->next;
-                    continue;
-                }
-                if (bj_parse_ofmt (o, arg) < 0) {
-                    builtin_error ("-o: bad format: %s", arg);
-                    return EXECUTION_FAILURE;
-                }
-                list = list->next;
-                continue;
-            }
-            default:
-                bos_shim_bad_option (w, flag, "join");
-                return EXECUTION_FAILURE;
-        }
-    }
+    } while (c != -1);
 
     /* GNU join's operand diagnostics, status 1. */
-    if (!list || !list->next || list->next->next) {
-        char *q = list ? bos_quote (list->next ? list->next->next->word->word : list->word->word) : NULL;
-        if (!list)
+    if (g->noperands != 2) {
+        int n = g->noperands;
+        char *q = n ? bos_quote (g->operands[n > 2 ? 2 : 0]) : NULL;
+        if (n == 0)
             builtin_error ("missing operand");
-        else if (!list->next)
-            builtin_error ("missing operand after %s", q ? q : list->word->word);
         else
-            builtin_error ("extra operand %s", q ? q : list->next->next->word->word);
+            builtin_error (n == 1 ? "missing operand after %s" : "extra operand %s",
+                           q ? q : g->operands[n > 2 ? 2 : 0]);
         free (q);
         bos_shim_try_help ("join");
         return EXECUTION_FAILURE;
     }
-    const char *p1 = list->word->word;
-    const char *p2 = list->next->word->word;
-    if (!strcmp (p1, "-") && !strcmp (p2, "-")) {
+    if (oldj && bj_set_field (&jfield, oldj - '0') < 0)
+        return EXECUTION_FAILURE;
+    if (jfield >= 0 && (bj_set_field (&o->field1, jfield) < 0
+                        || bj_set_field (&o->field2, jfield) < 0))
+        return EXECUTION_FAILURE;
+    if (o->field1 < 0) o->field1 = 1;
+    if (o->field2 < 0) o->field2 = 1;
+    if (!strcmp (g->operands[0], "-") && !strcmp (g->operands[1], "-")) {
         builtin_error ("both files cannot be standard input");
         return EXECUTION_FAILURE;
     }
+    return -1;
+}
+
+/* Join files P1 and P2. */
+static int
+bj_join (const char *p1, const char *p2, bj_opts *o)
+{
+    clearerr (stdin);
+    clearerr (stdout);
+
     FILE *fa = bj_open_input (p1);
-    if (!fa) { builtin_error ("%s: %s", p1, strerror (errno)); return EXECUTION_FAILURE; }
+    if (!fa) { bos_name_error (p1, errno); return EXECUTION_FAILURE; }
     FILE *fb = bj_open_input (p2);
     if (!fb) {
         fclose (fa);
-        builtin_error ("%s: %s", p2, strerror (errno));
+        bos_name_error (p2, errno);
         return EXECUTION_FAILURE;
     }
 
@@ -777,19 +813,20 @@ static int join_main (WORD_LIST *);
 int
 join_builtin (WORD_LIST *list)
 {
-    static const char *const long_args[] = { NULL };
-    WORD_LIST *args = bos_permute (list, "a:e:ij:o:t:v:z1:2:", long_args);
-    int rc = join_main (args);
-    dispose_words (args);
-    return rc;
+    return join_main (list);
 }
 
 static int
 join_main (WORD_LIST *list)
 {
-    bj_opts o = { .field1 = 1, .field2 = 1, .order = BJ_ORDER_DEFAULT, .out = stdout };
+    bj_opts o = { .order = BJ_ORDER_DEFAULT, .out = stdout };
+    bos_getopt g;
     bj_eol = '\n';
-    int rc = bj_join (list, &o);
+    bos_getopt_init (&g, bos_shim_prog_name ("join"), "a:e:ij:o:t:v:z1:2:", bj_longopts, list);
+    int rc = bj_options (&g, &o);
+    if (rc < 0)
+        rc = bj_join (g.operands[0], g.operands[1], &o);
+    bos_getopt_free (&g);
     free (o.ofmt);
     return rc;
 }

@@ -343,6 +343,45 @@
       "script": "for o in '-n -M' '-n -g' '-h -n' '-V -n' '-R -n' '-k1nM' '-dn' '-in' '-fnM' '-gnhMRV' '-k1b,1rnM' '-c -nM'; do\n  rc=0\n  printf '10\\n9\\n' | sort $o || rc=$?\n  echo \"$o rc=$rc\"\ndone\nfor o in '-n -r' '-dV' '-di' '-k1,1d -n' '-n -k1M' '-k1n -k2M' '-R -k1n'; do\n  rc=0\n  printf '10\\n9\\n' | sort $o >/dev/null || rc=$?\n  echo \"$o rc=$rc\"\ndone",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-020-021-022-option-words",
+      "kind": "parity",
+      "purpose": "-c takes one file; --check and --sort take their words, also shortened; -o and the numeric options are checked as GNU sort does.",
+      "requires": [
+        "sort",
+        "cat"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nprintf '10\\n9\\n2K\\n1M\\nJan\\nv1.10\\nv1.9\\n1e2\\n' > m\nt sort -c f n; t sort -C f n 'a b'; t sort --check=quiet m; t sort --check=silent m; t sort --check=diagnose-first m; t sort --check=q m; t sort --check=foo m; t sort --check= m\nfor w in general-numeric human-numeric month numeric version g h m n v; do t sort --sort=$w m; done; t sort --sort=foo m; t sort --sort= m\nt sort -o a -o b f; t sort -o a -o a f; cat a; t sort --r f\nfor v in 5q 5kk x -1 101% ' 5' +5 5K 5R 0 1 2 99999999999999999999; do t sort -S \"$v\" f; t sort --batch-size=\"$v\" f; done; t sort --parallel=0 f; t sort --parallel=x f\nt sort missing; t sort 'no such'; t sort dir; t sort 'd r'; t sort --files0-from=dir; t sort --files0-from=missing; t sort --files0-from=f 'a b'\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-023-random-order",
+      "kind": "parity",
+      "purpose": "sort -R --random-source gives the order of GNU sort for the same source, alone and with keys.",
+      "requires": [
+        "sort",
+        "head",
+        "seq",
+        "tr",
+        "paste"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nprintf 'y\\n%.0s' {1..2048} > seed; seq 64 | tr -d '\\n' | head -c 64 > seed2\nfor s in seed seed2; do seq 30 | sort -R --random-source=$s | paste -s -; seq 30 | sort -rR --random-source=$s | paste -s -; printf '%s\\n' a b a c b a | sort -R --random-source=$s | paste -s -; printf '1 x\\n2 x\\n3 y\\n' | sort -k2,2R --random-source=$s; seq 30 | sort -uR --random-source=$s | paste -s -; done\nt sort -R --random-source=missing n; t sort -R --random-source='no such' n; t sort -R --random-source=e n; t sort -R -n n\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "r134-a2-024-debug-locale",
+      "kind": "parity",
+      "purpose": "--debug names the sorting rules of a locale other than C.",
+      "requires": [
+        "sort",
+        "tr"
+      ],
+      "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nprintf 'a b\\nc d\\n' > f; seq 20 > n; mkdir dir 'd r'; printf 'caf\\303\\251 x\\nbad\\377end\\ntwo\\n' > u8; : > e\nfor l in C POSIX C.UTF-8; do export LC_ALL=$l; t sort --debug f 2>&1 | LC_ALL=C tr -d '\\200-\\377' | tr -d \"'\"; done\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
