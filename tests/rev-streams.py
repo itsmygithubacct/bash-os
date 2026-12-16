@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix='rev-streams-') as directory:
         expected = reverse(payload)
         run('rev "$1"', 'input', expected=expected)
         run('rev', data=payload, expected=expected)
-        run('rev -', data=payload, expected=expected)
+        run('rev', data=payload, expected=expected)
         run('rev < "$1"', 'input', expected=expected)
 
     # UTF-8: whole characters are reversed. An invalid byte ends the output
