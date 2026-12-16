@@ -820,9 +820,15 @@ bm_search (bm_session *s, long count)
         if (bm_read_line (s) < 0) break;
         lines++;
         /* REG_STARTEND also searches past embedded NUL bytes. */
+#ifdef REG_STARTEND
         regmatch_t bounds = { .rm_so = 0, .rm_eo = (regoff_t) s->row_len - 1 };
         if (s->row_len <= INT_MAX
             && regexec (&s->re, s->row, 1, &bounds, REG_STARTEND) == 0 && --count == 0) {
+#else
+        /* musl has no REG_STARTEND: the search stops at a NUL byte. */
+        if (s->row_len <= INT_MAX
+            && regexec (&s->re, s->row, 0, NULL, 0) == 0 && --count == 0) {
+#endif
             found = 1;
             break;
         }
